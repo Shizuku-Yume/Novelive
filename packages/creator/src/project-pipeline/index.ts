@@ -23,12 +23,19 @@ export interface PrepareVolumeOptions
 	extends Omit<SynthesisOptions, 'connection'> {
 	previewConnection: TextConnection
 	synthesisConnection: TextConnection
+	/** Text-stage parallelism (preview chapters); defaults inside previewBook. */
+	concurrency?: number
 }
 
 export async function prepareVolume(
 	project: Project,
 	volumeId: string,
-	{ previewConnection, synthesisConnection, ...options }: PrepareVolumeOptions,
+	{
+		previewConnection,
+		synthesisConnection,
+		concurrency,
+		...options
+	}: PrepareVolumeOptions,
 ): Promise<{
 	previews: ChapterPreview[]
 	digests: PreviewDigest[]
@@ -65,10 +72,12 @@ export async function prepareVolume(
 		const body = (
 			await project.readFile(projectFiles.chapterText(chapterId))
 		).toString('utf8')
+		const owner = works.find((work) => work.chapterIds.includes(chapterId))
 		chapters.push({
 			chapterId,
 			volumeId,
 			paragraphs: body ? body.replace(/\n$/, '').split('\n\n') : [],
+			...(owner ? { workId: owner.workId } : {}),
 		})
 	}
 	const preview = await previewBook(project, chapters, {
@@ -77,6 +86,7 @@ export async function prepareVolume(
 		preserveSourceWording: options.preserveSourceWording,
 		fetch: options.fetch,
 		signal: options.signal,
+		concurrency,
 	})
 	const synthesis = await synthesizeVolume(project, volumeId, chapterIds, {
 		...options,

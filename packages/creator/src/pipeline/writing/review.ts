@@ -1,11 +1,17 @@
 import type { Message, Tool } from '@earendil-works/pi-ai'
 import { arr, compile, obj, oneOf, str } from '@earendil-works/pi-schema'
 import { paragraphIdPattern } from '@novelive/format/model'
-import { ContextLimitError, fitUnits, promptFits } from './budget'
+import { runStructured } from '../../agent/index.js'
+import { loadPrompt } from '../../agent/prompts.js'
 import {
-	requestWritingJson,
+	buildTextModel,
+	createTextStream,
+	type TextConnection,
+} from '../../models/text'
+import { fitUnits, promptFits } from './budget'
+import {
 	userMessage,
-	writingJsonPromptFits,
+	type WritingTransport,
 	type writingModel,
 } from './request'
 import {
@@ -33,7 +39,6 @@ const reviewIssue = obj({
 	issue: str({ minLength: 1 }),
 })
 const review = compile(obj({ issues: arr(reviewIssue) }))
-const style = compile(obj({ issues: arr(str({ minLength: 1 })) }))
 const overflow =
 	'Tool result exceeds the remaining context. Request a smaller range or submit now.'
 type Issue = (typeof categories)[number]
@@ -444,36 +449,66 @@ async function reviewWindow(
 	)
 }
 
+const styleOutputSchema = obj({ issues: arr(str({ minLength: 1 })) })
+type StyleInput = { language: string; script: string }
+
+const styleReviewPrompt = loadPrompt('writing.review-style')
+
+/**
+ * Style review of one scene script on the agent kernel: whole-scene structured
+ * output, no windowing — modern context windows hold a scene, and per-line
+ * excerpts made cross-line style problems invisible.
+ */
 export async function reviewStyle(
-	model: ReturnType<typeof writingModel>,
+	connection: TextConnection,
 	script: string,
+	language: string,
+	transport: WritingTransport = {},
 ) {
-	const prompt = (draft: string) =>
-		`Review prose style only (voice, rhythm and wording). Do not evaluate fidelity or plot. Return JSON {"issues":["..."]}; use an empty array when no issues.\n${draft}`
-	const fits = (draft: string) => writingJsonPromptFits(model, prompt(draft))
-	const request = (draft: string, phase: string) =>
-		requestWritingJson(
-			model,
-			prompt(draft),
-			phase,
-			(value) => {
-				const checked = style.validate(value)
-				return checked.ok ? checked.value.issues : undefined
+	const model = buildTextModel(connection)
+	const stream = createTextStream({ fetch: transport.fetch })
+	const result = await runStructured(
+		{
+			prompt: styleReviewPrompt.ref,
+			role: 'writing',
+			finishTool: {
+				name: 'submit_style_review',
+				description:
+					'Submit the style review findings for this scene; use an empty issues array when the prose reads cleanly.',
 			},
-			'Style review returned invalid issues',
-		)
-	if (fits(script)) return request(script, 'Style review')
-	const [heading, range, , ...lines] = script.trimEnd().split('\n')
-	const excerpt = (body: readonly string[]) =>
-		[heading, range, '', ...body].join('\n')
-	const issues = new Set<string>()
-	if (!lines.length) throw new ContextLimitError('Style review')
-	for (const body of fitUnits(
-		lines,
-		(batch) => fits(excerpt(batch)),
-		'Style review line',
-	))
-		for (const issue of await request(excerpt(body), 'Style review line'))
-			issues.add(issue)
-	return [...issues]
+			system: (input: StyleInput) => [
+				{
+					title: 'role',
+					body: styleReviewPrompt.render({ language: input.language }),
+				},
+			],
+			context: (input: StyleInput) => [
+				{ type: 'text', text: `Scene script under review:\n${input.script}` },
+			],
+			task: () =>
+				'Review the prose style of the scene and submit the findings through the submit_style_review tool.',
+			tools: [],
+			output: styleOutputSchema,
+			budget: { turns: 2, softAt: 1 },
+			onExhausted: 'finalize',
+			scope: { stage: 'review', key: 'review:style' },
+		},
+		{ language, script },
+		{
+			model,
+			stream: (current, context, streamOptions) =>
+				stream(current, context, {
+					...streamOptions,
+					apiKey: connection.apiKey,
+					signal: transport.signal,
+				} as Parameters<typeof stream>[2]),
+			apiKey: connection.apiKey,
+			signal: transport.signal,
+		},
+	)
+	if (result.status === 'escalated')
+		throw new Error(`Style review escalated: ${result.reason}`)
+	if (result.status === 'policy_blocked')
+		throw new Error('Style review blocked by content policy')
+	return result.value.issues
 }

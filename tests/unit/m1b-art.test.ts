@@ -27,6 +27,7 @@ import { Project } from '../../packages/creator/src/project'
 import {
 	projectSpend,
 	quoteSpend,
+	type RunBudget,
 } from '../../packages/creator/src/usage/spend'
 import {
 	bible,
@@ -153,98 +154,97 @@ test('does not retry a live capped rewrite, but a later request can recover past
 		const fetch = artReplies('{"pass":true}').mockImplementationOnce(async () =>
 			reasoningReply(),
 		)
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '1000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-		try {
-			const request = () =>
-				artModels.artJson(
-					{ ...main, maxOutputTokens: 1024 },
-					'Rewrite the image brief.',
-					obj({ pass: bool() }),
-					{
-						maxTokens: 1024,
-						reasoningRetry: true,
-						replay: {
-							mode: 'record',
-							directory: join(project.root, 'rewrite-recordings'),
-							checkpointDirectory: join(project.root, 'rewrite'),
-							fetch,
-							spend: projectSpend(project.database),
-						},
+		const budget: RunBudget = { tokens: 1000000, images: 0 }
+		const request = () =>
+			artModels.artJson(
+				{ ...main, maxOutputTokens: 1024 },
+				'Rewrite the image brief.',
+				obj({ pass: bool() }),
+				{
+					maxTokens: 1024,
+					reasoningRetry: true,
+					replay: {
+						mode: 'record',
+						directory: join(project.root, 'rewrite-recordings'),
+						checkpointDirectory: join(project.root, 'rewrite'),
+						fetch,
+						spend: projectSpend(project.database, budget),
 					},
-				)
-			await expect(request()).rejects.toMatchObject({ code: 'reasoning_limit' })
-			expect(fetch).toHaveBeenCalledTimes(1)
-			await expect(request()).resolves.toEqual({ pass: true })
-			expect(fetch).toHaveBeenCalledTimes(2)
-			await expect(request()).resolves.toEqual({ pass: true })
-			expect(fetch).toHaveBeenCalledTimes(2)
-			expect(
-				project.database
-					.prepare('SELECT actual_tokens FROM spend_reservation')
-					.all(),
-			).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
-		} finally {
-			vi.unstubAllEnvs()
-		}
+				},
+			)
+		await expect(request()).rejects.toMatchObject({ code: 'reasoning_limit' })
+		expect(fetch).toHaveBeenCalledTimes(1)
+		await expect(request()).resolves.toEqual({ pass: true })
+		expect(fetch).toHaveBeenCalledTimes(2)
+		await expect(request()).resolves.toEqual({ pass: true })
+		expect(fetch).toHaveBeenCalledTimes(2)
+		expect(
+			project.database
+				.prepare('SELECT actual_tokens FROM spend_reservation')
+				.all(),
+		).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
 	})
 })
 
 test('a raised-cap visual audit reuses the legacy checkpoint without a new reservation', async () => {
 	await projectTest(async (project) => {
-		const connection = { ...main, model: 'devin-swe-2', maxOutputTokens: 2048 }
+		const connection = {
+			...main,
+			model: 'devin-swe-2-1',
+			maxOutputTokens: 2048,
+		}
 		const prompt = 'Visually audit the first image.'
 		const schema = obj({ pass: bool() })
 		const images = [await picture(32, 32, false)]
+		const budget: RunBudget = { tokens: 1000000, images: 0 }
 		const replay = {
 			mode: 'record' as const,
 			directory: join(project.root, 'audit-recordings'),
 			checkpointDirectory: join(project.root, 'audit'),
-			spend: projectSpend(project.database),
+			spend: projectSpend(project.database, budget),
 		}
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '1000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-		try {
-			const seed = artReplies('{"pass":true}')
-			await artModels.artJson(
+		const seed = artReplies('{"pass":true}')
+		await artModels.artJson(
+			connection,
+			prompt,
+			schema,
+			{
+				maxTokens: 2048,
+				replay: { ...replay, fetch: seed },
+			},
+			images,
+		)
+		expect(seed).toHaveBeenCalledTimes(1)
+
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => reasoningReply())
+		const request = () =>
+			artModels.artJson(
 				connection,
 				prompt,
 				schema,
 				{
-					maxTokens: 2048,
-					replay: { ...replay, fetch: seed },
+					// Reasoning models no longer shave the output cap by default, so
+					// the raised-cap retry path only exists below an explicit lower
+					// cap: attempt zero at 1024 misses the 2048 seed checkpoint,
+					// and the retry at the raised 2048 cap reuses it.
+					maxTokens: 1024,
+					reasoningRetry: true,
+					replay: { ...replay, fetch },
 				},
 				images,
 			)
-			expect(seed).toHaveBeenCalledTimes(1)
-
-			const fetch = vi.fn<typeof globalThis.fetch>(async () => reasoningReply())
-			const request = () =>
-				artModels.artJson(
-					connection,
-					prompt,
-					schema,
-					{
-						reasoningRetry: true,
-						replay: { ...replay, fetch },
-					},
-					images,
-				)
-			await expect(request()).resolves.toEqual({ pass: true })
-			await expect(request()).resolves.toEqual({ pass: true })
-			expect(fetch).toHaveBeenCalledTimes(1)
-			expect(
-				project.database
-					.prepare('SELECT actual_tokens FROM spend_reservation')
-					.all(),
-			).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
-		} finally {
-			vi.unstubAllEnvs()
-		}
+		await expect(request()).resolves.toEqual({ pass: true })
+		await expect(request()).resolves.toEqual({ pass: true })
+		expect(fetch).toHaveBeenCalledTimes(1)
+		expect(
+			project.database
+				.prepare('SELECT actual_tokens FROM spend_reservation')
+				.all(),
+		).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
 	})
 })
 
-test('stops without a staging repair when the malformed reply did not settle', async () => {
+test('fails a malformed staging reply after one repair attempt and leaves both reservations unsettled', async () => {
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-staging-usage-'))
 	using db = new DatabaseSync(':memory:')
 	const fetch = vi.fn<typeof globalThis.fetch>(async () => {
@@ -261,26 +261,25 @@ test('stops without a staging repair when the malformed reply did not settle', a
 			headers: { 'content-type': 'text/event-stream' },
 		})
 	})
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '1000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-	vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '1')
-	try {
-		await expect(
-			directChapterArt(script, bible, empty, {
-				main,
-				replay: { mode: 'record', directory, fetch, spend: projectSpend(db) },
-			}),
-		).rejects.toThrow(
-			'Model request outcome unknown; not retried automatically',
-		)
-		expect(fetch).toHaveBeenCalledTimes(1)
-		expect(
-			db.prepare('SELECT actual_tokens FROM spend_reservation').all(),
-		).toEqual([{ actual_tokens: null }])
-	} finally {
-		vi.unstubAllEnvs()
-		await rm(directory, { recursive: true, force: true })
-	}
+	const budget: RunBudget = { tokens: 1000000, images: 0, softFraction: 1 }
+	await expect(
+		directChapterArt(script, bible, empty, {
+			main,
+			replay: {
+				mode: 'record',
+				directory,
+				fetch,
+				spend: projectSpend(db, budget),
+			},
+		}),
+	).rejects.toThrow('Art model returned invalid JSON')
+	// The malformed first reply earns exactly one format-repair resend; both
+	// replies stream without usage, so neither reservation settles.
+	expect(fetch).toHaveBeenCalledTimes(2)
+	expect(
+		db.prepare('SELECT actual_tokens FROM spend_reservation').all(),
+	).toEqual([{ actual_tokens: null }, { actual_tokens: null }])
+	await rm(directory, { recursive: true, force: true })
 })
 
 test('parallel jobs serialize registry updates across art service instances', async () => {
@@ -390,6 +389,7 @@ test('confirms three main visuals and costumes, stages the chapter and draws can
 }, 45_000)
 
 test('bounds chapter review quotes without shrinking generation references or saved images', async () => {
+	const budget: RunBudget = { tokens: 1000000, images: 0 }
 	const render = vi
 		.spyOn(artModels, 'imageRenderer')
 		.mockReturnValue(async (_prompt, refs, size) => {
@@ -441,6 +441,7 @@ test('bounds chapter review quotes without shrinking generation references or sa
 							],
 						}),
 					}),
+					budget,
 				)
 				expect(quote.tokens).toBeGreaterThan(2 * 53_248)
 				expect(quote.tokens).toBeLessThan(120_000)
@@ -2355,6 +2356,7 @@ test('reuses a settled staging repair with its pre-upgrade request text', async 
 			JSON.stringify(rejected),
 			JSON.stringify(corrected),
 		)
+		const budget: RunBudget = { tokens: 1000000, images: 0 }
 		const request = () =>
 			directChapterArt(script, bible, empty, {
 				main,
@@ -2362,39 +2364,33 @@ test('reuses a settled staging repair with its pre-upgrade request text', async 
 					mode: 'record',
 					directory: join(project.root, 'recordings'),
 					checkpointDirectory: join(project.root, 'staging'),
-					spend: projectSpend(project.database),
+					spend: projectSpend(project.database, budget),
 					fetch,
 				},
 			})
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '1000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-		try {
-			await expect(request()).resolves.toMatchObject({ script })
-			expect(fetch).toHaveBeenCalledTimes(2)
-			const prompts = await Promise.all(
-				fetch.mock.calls.map(async ([input, init]) => {
-					const { messages } = await new Request(input, init).json()
-					return messages[0].content[0].text
-				}),
-			)
-			expect(prompts[1]).toBe(
-				[
-					prompts[0],
-					'Repair the staging patch and manifest: Invalid staging patch operation: PUT 4.=3:',
-					'Return only the corrected JSON object. Apply the asset ID contract above to every item, and update affected patch and merge references together. Preserve unchanged items and stage directions.',
-					`Rejected response:\n${JSON.stringify(rejected)}`,
-				].join('\n'),
-			)
-			await expect(request()).resolves.toMatchObject({ script })
-			expect(fetch).toHaveBeenCalledTimes(2)
-			expect(
-				project.database
-					.prepare('SELECT actual_tokens FROM spend_reservation ORDER BY id')
-					.all(),
-			).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
-		} finally {
-			vi.unstubAllEnvs()
-		}
+		await expect(request()).resolves.toMatchObject({ script })
+		expect(fetch).toHaveBeenCalledTimes(2)
+		const prompts = await Promise.all(
+			fetch.mock.calls.map(async ([input, init]) => {
+				const { messages } = await new Request(input, init).json()
+				return messages[0].content[0].text
+			}),
+		)
+		expect(prompts[1]).toBe(
+			[
+				prompts[0],
+				'Repair the staging patch and manifest: Invalid staging patch operation: PUT 4.=3:',
+				'Return only the corrected JSON object. Apply the asset ID contract above to every item, and update affected patch and merge references together. Preserve unchanged items and stage directions.',
+				`Rejected response:\n${JSON.stringify(rejected)}`,
+			].join('\n'),
+		)
+		await expect(request()).resolves.toMatchObject({ script })
+		expect(fetch).toHaveBeenCalledTimes(2)
+		expect(
+			project.database
+				.prepare('SELECT actual_tokens FROM spend_reservation ORDER BY id')
+				.all(),
+		).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
 	})
 })
 

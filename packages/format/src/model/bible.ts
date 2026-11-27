@@ -7,7 +7,7 @@ import {
 	type Static,
 	str,
 } from '@earendil-works/pi-schema'
-import { entityId, open, version } from './metadata'
+import { entityId, open, paragraphId, version } from './metadata'
 
 const entry = {
 	id: entityId,
@@ -17,6 +17,11 @@ const entry = {
 	conflict: opt(str()),
 }
 const change = obj({ chapterId: entityId, field: str(), value: str() }, open)
+export const paragraphRefSchema = obj(
+	{ chapterId: entityId, paragraphId },
+	open,
+)
+const voiceSample = obj({ paragraphId, quote: str() }, open)
 const shape = obj({ id: entityId, description: str() }, open)
 const reference = obj({ path: str(), description: str() }, open)
 const named = { name: str(), originalName: opt(str()) }
@@ -53,6 +58,16 @@ const characterFields = {
 	expressions: opt(arr(shape)),
 	references: opt(arr(reference)),
 	reuse: opt(oneOf(['reusable', 'one-off'])),
+	voice: opt(
+		obj(
+			{
+				samples: arr(voiceSample, { minItems: 2, maxItems: 3 }),
+				notes: opt(str()),
+			},
+			open,
+		),
+	),
+	evidence: opt(arr(paragraphRefSchema)),
 	knows: opt(arr(obj({ chapterId: entityId, fact: str() }, open))),
 	changes: opt(arr(change)),
 }
@@ -120,6 +135,8 @@ export const glossaryEntrySchema = obj(
 	},
 	open,
 )
+
+export type ParagraphRef = Static<typeof paragraphRefSchema>
 
 export const characterFileSchema = obj(
 	{ ...version, entries: arr(characterSchema) },

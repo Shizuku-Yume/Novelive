@@ -3,7 +3,6 @@ import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import {
 	buildTextModel,
 	createTextStream,
-	outputTokenBudget,
 	parseModelJson,
 	type TextConnection,
 	TextModelError,
@@ -29,12 +28,6 @@ export function writingModel(
 	options: WritingTransport,
 ) {
 	const model = buildTextModel(connection)
-	const policy = {
-		fetch: options.fetch,
-		...(process.env.NL_REPLAY === 'record'
-			? { requestRetries: 0, streamRetries: 0 }
-			: {}),
-	}
 	let reply: { save?: () => Promise<void> } = {}
 	const saveReply = async () => {
 		const save = reply.save
@@ -43,24 +36,34 @@ export function writingModel(
 	}
 	const checkpoint = options.checkpoint
 	const stream = createTextStream({
-		...policy,
-		...(checkpoint && {
-			onReasoningRetry: saveReply,
-			fetch: createReplayFetch({
-				...checkpoint,
-				onCheckpointReply: (save) => {
-					reply.save = save
-				},
-			}),
-		}),
-		stopOnUnknownOutcome: true,
+		fetch: checkpoint
+			? createReplayFetch({
+					...checkpoint,
+					onCheckpointReply: (save) => {
+						reply.save = save
+					},
+				})
+			: options.fetch,
+		...(checkpoint && { onReasoningRetry: saveReply }),
+		// Reply-checkpoint callers opt into transparent resends of usage-free
+		// successes, matching the art path: the spend ledger cannot settle
+		// them, so they are re-sent inside the stream instead of consumed or
+		// checkpointed. Without checkpoint machinery the reply is delivered
+		// and output validation decides.
+		...(checkpoint?.checkpointDirectory && { resendUnsettled: true }),
 	})
-	const outputLimit = outputTokenBudget(model)
-	const outputTokens = Math.min(
-		4096,
-		Math.floor(model.contextWindow / 4),
-		outputLimit,
-	)
+	// The output budget feeds both the pre-flight batching heuristic and the
+	// per-request cap. Batching must reserve room for the reply inside the
+	// window, so the budget is bounded proportionally to the window, and the
+	// reasoning retry can still raise the cap toward `outputLimit` when a
+	// reply starves (spec §2.4 keeps the provider-facing clamp inside
+	// `streamSimple`'s input-aware `clampMaxTokensToContext`). The budget is
+	// the batching derivation, not operator intent: an explicitly configured
+	// `maxOutputTokens` replaces it entirely rather than clamping it, so the
+	// operator can size the reply budget above or below the derived quarter.
+	const derivedTokens = Math.floor(model.contextWindow / 4)
+	const outputTokens =
+		connection.maxOutputTokens ?? Math.min(model.maxTokens, derivedTokens)
 	const limits = {
 		outputTokens,
 		inputLimit: model.contextWindow - outputTokens - 256,
@@ -81,9 +84,16 @@ export function writingModel(
 				{
 					apiKey: connection.apiKey,
 					signal: options.signal,
-					cacheRetention: 'none',
-					outputLimit,
-					maxTokens: connection.maxOutputTokens ?? undefined,
+					// The reasoning retry needs headroom beyond the first send:
+					// doubling the initial cap keeps the raise from clamping back
+					// to the cap that already starved the first attempt. The raise
+					// never passes the operator's configured output cap: an explicit
+					// `maxOutputTokens` is the ceiling and a request already at it
+					// fails reasoning_limit instead of multiplying spend past the
+					// configured bound. An unset cap imposes no ceiling — the
+					// derived model ceiling is a default, not operator intent.
+					outputLimit: connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
+					maxTokens: outputTokens,
 				},
 			).result()
 			options.signal?.throwIfAborted()

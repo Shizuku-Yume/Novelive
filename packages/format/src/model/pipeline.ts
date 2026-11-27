@@ -137,6 +137,41 @@ export const biblePatchSchema = arr(
 )
 export const glossaryPatchSchema = arr(glossaryEntrySchema)
 
+export const ledgerNarrativeSchema = obj(
+	{
+		facts: arr(
+			obj({ characterId: entityId, chapterId: entityId, fact: str() }, open),
+		),
+		injuries: arr(obj({ characterId: entityId, description: str() }, open)),
+		openThreads: arr(str()),
+	},
+	open,
+)
+export const stagePresenceSchema = obj(
+	{
+		character: entityId,
+		costume: opt(str()),
+		expression: opt(str()),
+	},
+	open,
+)
+export const stageStateSchema = obj(
+	{
+		background: opt(str()),
+		present: arr(stagePresenceSchema),
+	},
+	open,
+)
+export const continuityLedgerSchema = obj(
+	{
+		...version,
+		chapterId: entityId,
+		stage: stageStateSchema,
+		narrative: ledgerNarrativeSchema,
+	},
+	open,
+)
+
 export type ChapterPreview = Static<typeof chapterPreviewSchema>
 export type VolumeDigest = Static<typeof volumeDigestSchema>
 export type VolumeSkeleton = Static<typeof volumeSkeletonSchema>
@@ -145,3 +180,7 @@ export type ImportCheckResult = Static<typeof importCheckResultSchema>
 export type ImportReport = Static<typeof importReportSchema>
 export type BiblePatch = Static<typeof biblePatchSchema>
 export type GlossaryPatch = Static<typeof glossaryPatchSchema>
+export type LedgerNarrative = Static<typeof ledgerNarrativeSchema>
+export type StagePresence = Static<typeof stagePresenceSchema>
+export type StageState = Static<typeof stageStateSchema>
+export type ContinuityLedger = Static<typeof continuityLedgerSchema>

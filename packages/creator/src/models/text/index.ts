@@ -9,23 +9,23 @@ import {
 	type StreamFunction,
 	type Usage,
 } from '@earendil-works/pi-ai'
-import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
 import { streamSimple } from '@earendil-works/pi-ai/compat'
 import {
 	type BuiltinProvider,
 	getBuiltinModels,
 	getBuiltinProviders,
 } from '@earendil-works/pi-ai/providers/all'
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
-import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
+import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
+import {
+	isRetryableAssistantError,
+	retryDelayMs,
+} from '@earendil-works/pi-ai/utils/retry'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import type { MaskedConfig } from '../../config/index.js'
 import {
 	checkpointReplyRejection,
 	createReplayFetch,
 	isCheckpointReply,
-	isSpendGuardedFetch,
-	wasDispatched,
 } from '../../replay/index.js'
 import { recordTextUsage } from '../../usage'
 import { SpendBudgetError, textSettlement } from '../../usage/spend'
@@ -55,6 +55,8 @@ export type TextModelErrorCode = (typeof textModelErrorCodes)[number]
 type Code = TextModelErrorCode
 export type TextConnection = Omit<Settings, 'apiKeyMasked'> & {
 	apiKey: string
+	/** Provider-model vision capability, resolved at the config layer. */
+	vision?: boolean
 }
 
 const vendors: Record<Exclude<Settings['compat'], 'auto'>, BuiltinProvider> = {
@@ -65,8 +67,6 @@ const vendors: Record<Exclude<Settings['compat'], 'auto'>, BuiltinProvider> = {
 	openrouter: 'openrouter',
 	'anthropic-compat': 'anthropic',
 }
-const minimumContext = 4096
-const relayReasoningModels = new Set(['devin-swe-2'])
 const watchdogMs = 90_000
 const minHeaderDeadlineMs = 90_000
 const maxHeaderDeadlineMs = 600_000
@@ -136,7 +136,7 @@ export function suggestContextWindow(
 	config: Pick<Settings, 'model' | 'format' | 'compat'>,
 ) {
 	const context = catalogModel(config)?.contextWindow
-	return context !== undefined && context >= minimumContext ? context : null
+	return context !== undefined && context > 0 ? context : null
 }
 
 export class TextModelError extends Error {
@@ -147,12 +147,6 @@ export class TextModelError extends Error {
 		options?: ErrorOptions,
 	) {
 		super(message, options)
-	}
-}
-
-export class UnknownTextOutcomeError extends TextModelError {
-	constructor(message: string, usage?: Usage) {
-		super('internal', message, usage)
 	}
 }
 
@@ -183,31 +177,41 @@ export function buildTextModel(
 	}
 	const entry = catalogModel(config)
 	const contextWindow = config.contextWindow ?? entry?.contextWindow
-	if (
-		contextWindow === undefined ||
-		!Number.isSafeInteger(contextWindow) ||
-		contextWindow < minimumContext
-	) {
+	if (contextWindow === undefined || !Number.isSafeInteger(contextWindow)) {
 		throw new TextModelError(
 			'invalid_config',
-			'Enter a context window of at least 4096 tokens',
+			'Enter the model context window in tokens',
 		)
 	}
 	const provider = config.compat === 'auto' ? 'custom' : vendor(config)
-	const relayReasoning = relayReasoningModels.has(config.model)
-	const nativeCompat =
-		entry?.provider === provider && entry.api === config.format
-			? entry.compat
-			: undefined
-	const qwenCompat =
+	// Relay and custom endpoints inherit the catalog compat of the configured
+	// wire format (strict mode, thinking format, token field); requiring a
+	// provider match would silently drop every capability behind a relay.
+	// pi-ai openai-completions only sends `prompt_cache_key` in 'auto' mode
+	// against api.openai.com or with long retention — a relayed or custom
+	// endpoint with default short retention would drop the key, and the key
+	// is what routes the request to the cache-owning backend (spec §2.3).
+	// 'enabled' sends it whenever caching is active and a sessionId is
+	// present; endpoints that reject the field can pin a compat preset.
+	// openai-responses already sends the key whenever caching is active in
+	// 'auto' mode, so only openai-completions needs the explicit mode.
+	// An explicit `qwen` preset is the operator's wire-format choice and wins
+	// over the catalog entry: the token-plan endpoint only accepts the legacy
+	// `max_tokens` field regardless of which model sits behind it.
+	let compat: NonNullable<Model<Format>['compat']> | undefined =
 		config.compat === 'qwen' && config.format === 'openai-completions'
 			? {
 					supportsStore: false,
 					supportsDeveloperRole: false,
 					maxTokensField: 'max_tokens' as const,
 				}
-			: undefined
+			: entry && entry.api === config.format
+				? entry.compat
+				: undefined
+	if (config.format === 'openai-completions')
+		compat = { ...compat, promptCacheKeyMode: 'enabled' }
 	const normalizedUrl = url.href.replace(/\/$/, '')
+	const vision = image || config.vision === true
 	const model: Model<Format> = {
 		id: config.model,
 		name: entry?.name ?? config.model,
@@ -217,14 +221,16 @@ export function buildTextModel(
 			config.format === 'anthropic-messages'
 				? normalizedUrl.replace(/\/v1$/, '')
 				: normalizedUrl,
-		input: image ? ['text', 'image'] : (entry?.input ?? ['text']),
+		input: vision ? ['text', 'image'] : (entry?.input ?? ['text']),
 		cost: entry?.cost ?? cost,
-		reasoning: entry?.reasoning ?? relayReasoning,
-		thinkingLevelMap: relayReasoning
-			? { off: null }
-			: entry?.api === config.format
-				? entry.thinkingLevelMap
-				: undefined,
+		reasoning: entry?.reasoning ?? false,
+		// The thinking-level map is a model capability, not a wire-format
+		// property: null entries mark levels the model cannot do at all (most
+		// importantly `off` for always-reasoning models), and pi-ai needs them
+		// on every API to avoid sending an unsupported effort. Relayed connections
+		// would otherwise lose the map whenever the catalog entry is compiled
+		// for a different wire format than the configured one.
+		thinkingLevelMap: entry?.thinkingLevelMap,
 		contextWindow,
 		maxTokens: Math.min(
 			contextWindow,
@@ -233,20 +239,11 @@ export function buildTextModel(
 				Math.floor(contextWindow / 2),
 			entry?.maxTokens ?? contextWindow,
 		),
-		compat: nativeCompat ?? qwenCompat,
+		compat,
 	}
 	const slot = textUsageSlots.get(config)
 	if (slot) textUsageSlots.set(model, slot)
 	return model
-}
-
-export function outputTokenBudget(
-	model: Pick<Model<Api>, 'reasoning' | 'contextWindow' | 'maxTokens'>,
-) {
-	return Math.min(
-		model.maxTokens,
-		Math.floor(model.contextWindow / (model.reasoning ? 2 : 4)),
-	)
 }
 
 export function parseModelJson(text: string): unknown {
@@ -277,16 +274,6 @@ const temporary =
 const interruption =
 	/(?:stream ended|connection|socket|terminated|fetch failed|network[_ -]error|timed? ?out|unexpected eof|malformed server-sent event)/i
 
-function requestFailureReason(message: AssistantMessage) {
-	const detail = message.errorMessage ?? ''
-	if (/timed? ?out|timeout/i.test(detail)) return 'request timeout'
-	if (/malformed|parse|syntaxerror|invalid json|unexpected token/i.test(detail))
-		return 'invalid provider response'
-	if (/abort/i.test(detail)) return 'transport aborted'
-	if (interruption.test(detail)) return 'connection or stream interrupted'
-	return 'provider did not return a usable response'
-}
-
 function errorFields(value: unknown): string {
 	if (typeof value !== 'object' || value === null) return ''
 	return Object.entries(value)
@@ -310,6 +297,7 @@ function classify(
 	message: AssistantMessage,
 	status: number | undefined,
 	fields: string,
+	contextWindow?: number,
 ): Code {
 	const reason = `${fields} ${message.rawStopReason ?? ''}`
 	if (
@@ -319,6 +307,11 @@ function classify(
 	)
 		return 'moderation'
 	if (temporary.test(reason)) return 'network'
+	// Provider context-overflow rejections (typically a 400/413 whose error
+	// text matches the provider patterns pi-ai knows) must classify as
+	// context_limit, not invalid_config: callers use the code to distinguish
+	// "shrink the input" from "the request configuration is wrong" (spec §2.4).
+	if (isContextOverflow(message, contextWindow)) return 'context_limit'
 	if (/(?:model_not_found|not_found_error)/i.test(reason) || status === 404)
 		return 'not_found'
 	if (status === 401 || status === 403) return 'auth'
@@ -354,339 +347,376 @@ function failed(
 	}
 }
 
-type StreamPolicy = {
+export type StreamPolicy = {
 	fetch?: typeof globalThis.fetch
-	stopOnUnknownOutcome?: boolean
 	idleMs?: number
-	requestRetries?: number
-	streamRetries?: number
 	streaming?: boolean
+	/**
+	 * Whole-turn resends after a stream interruption with no side effects
+	 * (no events reached the caller). Default 2.
+	 */
+	turnRetries?: number
+	/**
+	 * Resend a successful reply that never reported billable usage, within
+	 * the same `turnRetries` budget. Callers behind reply checkpoints opt in:
+	 * the provider may still bill a usage-free answer, so consuming it would
+	 * desync the spend ledger — yet the reply was complete, so pi-ai's
+	 * transport retry never applies. Without the opt-in (no checkpoint
+	 * machinery) the response is delivered as-is and the caller's own output
+	 * validation decides.
+	 */
+	resendUnsettled?: boolean
 	onReasoningRetry?: () => Promise<void>
 }
 
-type TextStreamOptions = SimpleStreamOptions & { outputLimit?: number }
+export type TextStreamOptions = SimpleStreamOptions & {
+	/** Additional output ceiling on top of the model and context clamp. */
+	outputLimit?: number
+}
 const spendRefusals = new WeakMap<AssistantMessage, SpendBudgetError>()
-const unknownOutcomes = new WeakSet<AssistantMessage>()
+
+function sleep(ms: number, signal?: AbortSignal) {
+	const { promise, resolve } = Promise.withResolvers<boolean>()
+	const timer = setTimeout(() => {
+		signal?.removeEventListener('abort', aborted)
+		resolve(false)
+	}, ms)
+	function aborted() {
+		clearTimeout(timer)
+		resolve(true)
+	}
+	if (signal?.aborted) resolve(true)
+	else signal?.addEventListener('abort', aborted, { once: true })
+	return promise
+}
 
 export function createTextStream(
 	policy: StreamPolicy = {},
 ): StreamFunction<Api, TextStreamOptions> {
 	const fetch = policy.fetch ?? createReplayFetch()
-	const guarded = policy.stopOnUnknownOutcome && isSpendGuardedFetch(fetch)
 	return (model, context, options) => {
 		const output = createAssistantMessageEventStream()
-		const limit = policy.streamRetries ?? 2
-		const smallCompletionsWindow =
-			model.reasoning &&
-			model.api === 'openai-completions' &&
-			model.contextWindow <= 8192
-		const input = smallCompletionsWindow
-			? estimateContextTokens(context).tokens
-			: 0
-		const smallWindowRoom = smallCompletionsWindow
-			? Math.max(
-					1,
-					model.contextWindow - input - Math.max(256, Math.ceil(input * 0.15)),
-				)
-			: Infinity
-		const outputLimit = Math.min(
-			model.maxTokens,
-			smallWindowRoom,
-			options?.outputLimit ??
-				(model.reasoning ? outputTokenBudget(model) : model.maxTokens),
-		)
-		let maxTokens = Math.min(
-			outputLimit,
-			options?.maxTokens ??
-				(model.reasoning
-					? Math.max(1, Math.floor(outputLimit * 0.75))
-					: outputLimit),
-		)
+		// streamSimple already clamps maxTokens into the context window with a
+		// usage-anchored estimate plus safety margin. `outputLimit` is the
+		// caller-side ceiling for the reasoning-retry raise: a reasoning-only
+		// reply may be resent once at up to twice the request cap, bounded by
+		// this ceiling. Callers derive it from the operator's configured output
+		// cap — a request already capped at the configured ceiling cannot be
+		// raised and fails reasoning_limit instead of multiplying spend.
+		const outputLimit = options?.outputLimit ?? model.maxTokens
+		let maxTokens = Math.min(outputLimit, options?.maxTokens ?? model.maxTokens)
 		let usage: Usage | undefined
 		let reasoningRetried = false
+		let turnRetries = 0
 		const fail = (
 			code: Code,
 			detail?: string,
 			previous?: AssistantMessage,
 			spendRefusal?: SpendBudgetError,
-			unknownOutcome = false,
 		) => {
 			const error = failed(model, code, detail, previous)
 			if (usage) error.usage = usage
 			if (spendRefusal) spendRefusals.set(error, spendRefusal)
-			if (unknownOutcome) unknownOutcomes.add(error)
+			// The terminal error event both resolves stream.result() and ends iteration.
 			output.push({
 				type: 'error',
 				reason: code === 'cancelled' ? 'aborted' : 'error',
 				error,
 			})
 		}
-		async function run() {
-			for (let attempt = 0; ; ) {
-				if (options?.signal?.aborted) return fail('cancelled')
-				const headerDeadline =
-					options?.timeoutMs ??
-					Math.min(
-						maxHeaderDeadlineMs,
-						Math.max(
-							minHeaderDeadlineMs,
-							headerMsPerOutputToken *
-								(smallCompletionsWindow
-									? maxTokens
-									: clampMaxTokensToContext(model, context, maxTokens)),
-						),
-					)
-				const idle = new AbortController()
-				const signal = options?.signal
-					? AbortSignal.any([options.signal, idle.signal])
-					: idle.signal
-				let timer: ReturnType<typeof setTimeout> | undefined
-				let status: number | undefined
-				let replayedCheckpoint = false
-				let rejectCheckpoint: (() => void) | undefined
-				let fields = ''
-				let spendError: SpendBudgetError | undefined
-				let headersReceived = false
-				let request: Request | undefined
-				let settlement: ReturnType<typeof textSettlement>
-				const started = Date.now()
-				const resetWatchdog = () => {
-					clearTimeout(timer)
-					timer = setTimeout(() => idle.abort(), policy.idleMs ?? watchdogMs)
-				}
-				const buffered: AssistantMessageEvent[] = []
-				let live = false
-				let result: AssistantMessage
-				try {
-					const stream = streamSimple(model, context, {
-						...options,
-						maxTokens,
-						async onPayload(payload, currentModel) {
-							// pi reserves 4096 tokens even on a 4096-token model.
-							if (
-								smallCompletionsWindow &&
-								typeof payload === 'object' &&
-								payload !== null
-							) {
-								const key = Object.hasOwn(payload, 'max_completion_tokens')
-									? 'max_completion_tokens'
-									: 'max_tokens'
-								payload = { ...payload, [key]: maxTokens }
-							}
-							return (
-								(await options?.onPayload?.(payload, currentModel)) ?? payload
-							)
-						},
-						signal,
-						timeoutMs: headerDeadline,
-						maxRetries: guarded ? 0 : (policy.requestRetries ?? 2),
-						fetch: async (input, init) => {
-							status = undefined
-							replayedCheckpoint = false
-							rejectCheckpoint = undefined
-							fields = ''
-							if (spendError) throw spendError
-							request = guarded ? new Request(input, init) : undefined
-							const pending = request ? fetch(request) : fetch(input, init)
-							const response = await pending.catch((error) => {
-								if (error instanceof SpendBudgetError) spendError = error
-								throw error
-							})
-							status = response.status
-							replayedCheckpoint = isCheckpointReply(response)
-							rejectCheckpoint = checkpointReplyRejection(response)
-							settlement = guarded ? textSettlement(response) : undefined
-							if (
-								!response.ok &&
-								response.headers.get('content-type')?.includes('json')
-							) {
-								fields = await response
-									.clone()
-									.json()
-									.then(errorFields, () => '')
-							}
-							return response
-						},
-						async onResponse(response, currentModel) {
-							headersReceived = true
-							resetWatchdog()
-							await options?.onResponse?.(response, currentModel)
-						},
-						async onProviderStreamEvent(event, currentModel) {
-							resetWatchdog()
-							const codes = errorFields(event)
-							if (codes) fields = codes
-							await options?.onProviderStreamEvent?.(event, currentModel)
-						},
-					})
-					for await (const event of stream) {
-						if (event.type === 'done' || event.type === 'error') continue
+		async function attempt(): Promise<void> {
+			if (options?.signal?.aborted) return fail('cancelled')
+			const headerDeadline =
+				options?.timeoutMs ??
+				Math.min(
+					maxHeaderDeadlineMs,
+					Math.max(minHeaderDeadlineMs, headerMsPerOutputToken * maxTokens),
+				)
+			const idle = new AbortController()
+			const signal = options?.signal
+				? AbortSignal.any([options.signal, idle.signal])
+				: idle.signal
+			let timer: ReturnType<typeof setTimeout> | undefined
+			let status: number | undefined
+			let replayedCheckpoint = false
+			let rejectCheckpoint: (() => void) | undefined
+			let fields = ''
+			let spendError: SpendBudgetError | undefined
+			let headersReceived = false
+			let settledUsage: (() => boolean) | undefined
+			const started = Date.now()
+			const resetWatchdog = () => {
+				clearTimeout(timer)
+				timer = setTimeout(() => idle.abort(), policy.idleMs ?? watchdogMs)
+			}
+			const buffered: AssistantMessageEvent[] = []
+			let live = false
+			let result: AssistantMessage
+			try {
+				// Header-stage transport retry (connection errors, 408/429/5xx
+				// rejections before the response starts) is delegated to pi-ai.
+				const stream = streamSimple(model, context, {
+					...options,
+					maxTokens,
+					signal,
+					timeoutMs: headerDeadline,
+					maxRetries: 2,
+					fetch: async (input, init) => {
+						status = undefined
+						replayedCheckpoint = false
+						rejectCheckpoint = undefined
+						fields = ''
+						settledUsage = undefined
+						if (spendError) throw spendError
+						const response = await fetch(input, init).catch((error) => {
+							if (error instanceof SpendBudgetError) spendError = error
+							throw error
+						})
+						status = response.status
+						replayedCheckpoint = isCheckpointReply(response)
+						rejectCheckpoint = checkpointReplyRejection(response)
+						settledUsage = textSettlement(response)
 						if (
-							!live &&
-							policy.streaming &&
-							((event.type === 'text_delta' && event.delta.trim()) ||
-								event.type === 'toolcall_start')
+							!response.ok &&
+							response.headers.get('content-type')?.includes('json')
 						) {
-							live = true
-							for (const pending of buffered) output.push(pending)
-							buffered.length = 0
+							fields = await response
+								.clone()
+								.json()
+								.then(errorFields, () => '')
 						}
-						if (live) output.push(event)
-						else buffered.push(event)
+						return response
+					},
+					async onResponse(response, currentModel) {
+						headersReceived = true
+						resetWatchdog()
+						await options?.onResponse?.(response, currentModel)
+					},
+					async onProviderStreamEvent(event, currentModel) {
+						resetWatchdog()
+						const codes = errorFields(event)
+						if (codes) fields = codes
+						await options?.onProviderStreamEvent?.(event, currentModel)
+					},
+				})
+				for await (const event of stream) {
+					if (event.type === 'done' || event.type === 'error') continue
+					if (
+						!live &&
+						policy.streaming &&
+						((event.type === 'text_delta' && event.delta.trim()) ||
+							event.type === 'toolcall_start')
+					) {
+						live = true
+						for (const pending of buffered) output.push(pending)
+						buffered.length = 0
 					}
-					result = await stream.result()
-				} finally {
-					clearTimeout(timer)
+					if (live) output.push(event)
+					else buffered.push(event)
 				}
-				if (spendError)
+				result = await stream.result()
+			} finally {
+				clearTimeout(timer)
+			}
+			if (spendError)
+				return fail(spendError.code, spendError.message, undefined, spendError)
+			// Failed transports report zero usage; recording those rows would
+			// write noise into the consumer-facing usage table, while a reply
+			// that actually carried billable usage must be attributed even when
+			// the stream then failed.
+			if (
+				!replayedCheckpoint &&
+				result.usage.totalTokens +
+					result.usage.cacheRead +
+					result.usage.cacheWrite >
+					0
+			)
+				recordTextUsage(model.id, result.usage, textUsageSlots.get(model))
+			usage = usage ? sumUsage(usage, result.usage) : result.usage
+			const empty =
+				(result.stopReason === 'stop' || result.stopReason === 'length') &&
+				!result.content.some(
+					(part) =>
+						(part.type === 'text' && part.text.trim()) ||
+						(result.stopReason === 'length' && part.type === 'toolCall'),
+				)
+			const watchdog = idle.signal.aborted
+			const reasoningOnly =
+				!watchdog &&
+				empty &&
+				result.content.some(
+					(part) => part.type === 'thinking' && part.thinking.trim(),
+				)
+			const code =
+				watchdog || empty
+					? 'network'
+					: classify(result, status, fields, model.contextWindow)
+			const failedResult =
+				result.stopReason === 'error' ||
+				result.stopReason === 'aborted' ||
+				result.stopReason === 'pending'
+			const cancelled = options?.signal?.aborted
+			if (cancelled) return fail('cancelled', undefined, result)
+			if (reasoningOnly) {
+				// The raise is only worthwhile when it actually admits more output
+				// than the current cap. `streamSimple` clamps every request into
+				// the remaining context window, so compare what the clamp would
+				// admit for both caps — but measure the clamp against the caps
+				// themselves, since pi-ai's floor for tiny windows inflates small
+				// values and would make a real raise look impossible.
+				const raised = Math.min(maxTokens * 2, outputLimit)
+				// The clamp shrinks both caps by the same context reservation, so
+				// the raw comparison decides whether a retry would actually send
+				// a larger request; `model.maxTokens` is the configured default
+				// ceiling, not a hard cap — `outputLimit` is the caller's
+				// deliberate override and may exceed it.
+				const canRaise = raised > maxTokens
+				if (!reasoningRetried && !live && canRaise) {
+					await policy.onReasoningRetry?.()
+					reasoningRetried = true
+					maxTokens = raised
+					return attempt()
+				}
+				// A persistent reasoning-only reply at the raised cap would
+				// re-dispatch paid requests in a tight loop forever without a
+				// bound (spec §2.5 caps every retry class). The reply was a
+				// checkpoint, so rejecting it makes the resend transparent to the
+				// caller — but only within the same whole-turn budget as every
+				// other resend. Usage is NOT rolled back: the checkpoint row is
+				// skipped by the usage ledger, yet the provider billed the tokens,
+				// so the error/result usage must keep accounting them.
+				if (rejectCheckpoint && !live) {
+					if (turnRetries < (policy.turnRetries ?? 2)) {
+						turnRetries++
+						rejectCheckpoint()
+						if (
+							await sleep(
+								retryDelayMs({ baseDelayMs: 1000 }, turnRetries),
+								options?.signal,
+							)
+						)
+							return fail('cancelled', undefined, result)
+						return attempt()
+					}
+				}
+				return fail('reasoning_limit', undefined, result)
+			}
+			if (
+				!watchdog &&
+				!empty &&
+				(result.stopReason === 'stop' ||
+					result.stopReason === 'length' ||
+					result.stopReason === 'toolUse' ||
+					result.stopReason === 'deferred')
+			) {
+				// A successful reply that never reports billable usage is an
+				// unknown outcome for the spend ledger: the provider may still
+				// bill it. Callers behind reply checkpoints opt into transparent
+				// resends (the turn had no side effects beyond the model reply
+				// itself); without the opt-in the reply is delivered and the
+				// caller's output validation decides. Once the resend budget is
+				// exhausted the outcome is final: the step fails rather than
+				// consuming a reply the ledger cannot settle.
+				if (
+					policy.resendUnsettled &&
+					settledUsage !== undefined &&
+					!replayedCheckpoint &&
+					!settledUsage()
+				) {
+					if (!live && turnRetries < (policy.turnRetries ?? 2)) {
+						turnRetries++
+						if (
+							await sleep(
+								retryDelayMs({ baseDelayMs: 1000 }, turnRetries),
+								options?.signal,
+							)
+						)
+							return fail('cancelled', undefined, result)
+						return attempt()
+					}
 					return fail(
-						spendError.code,
-						spendError.message,
-						undefined,
-						spendError,
+						'internal',
+						'Successful response did not report billable usage',
+						result,
 					)
-				if (!replayedCheckpoint)
-					recordTextUsage(model.id, result.usage, textUsageSlots.get(model))
-				const previousUsage = usage
-				usage = usage ? sumUsage(usage, result.usage) : result.usage
-				const empty =
-					(result.stopReason === 'stop' || result.stopReason === 'length') &&
-					!result.content.some(
-						(part) =>
-							(part.type === 'text' && part.text.trim()) ||
-							(result.stopReason === 'length' && part.type === 'toolCall'),
-					)
-				const watchdog = idle.signal.aborted
-				const reasoningOnly =
-					!watchdog &&
-					empty &&
-					result.content.some(
-						(part) => part.type === 'thinking' && part.thinking.trim(),
-					)
-				const code =
-					watchdog || empty ? 'network' : classify(result, status, fields)
-				const failedResult =
-					result.stopReason === 'error' ||
-					result.stopReason === 'aborted' ||
-					result.stopReason === 'pending'
-				const ok = status !== undefined && status >= 200 && status < 300
-				const rejected =
+				}
+				const message = { ...result, usage }
+				for (const event of buffered) output.push(event)
+				// The terminal done event both resolves stream.result() and ends iteration.
+				output.push({
+					type: 'done',
+					reason: result.stopReason,
+					message,
+				})
+				return
+			}
+			// so the turn had no side effects and restarting it is safe. pi-ai's
+			// transport retries already cover connection failures and 408/409/429/5xx
+			// rejections before the response starts, so a definitive HTTP error
+			// status is final here — resending the turn would multiply requests
+			// against a provider that already answered. Resends cover the
+			// complementary set pi-ai cannot retry: watchdog aborts, mid-stream
+			// interruptions, empty replies, and rejections whose provider error
+			// is transient despite a definitive status (e.g. a 400 that carries
+			// service_unavailable, which pi-ai's status-based policy skips).
+			const interrupted =
+				watchdog ||
+				empty ||
+				(headersReceived &&
+					(failedResult || isRetryableAssistantError(result))) ||
+				// Definitive-status rejections pi-ai's status-based retry policy
+				// skips (4xx other than 408/409/429) can still carry a transient
+				// provider error (e.g. a 400 service_unavailable); they are the
+				// one header-stage failure class a whole-turn resend covers,
+				// because pi-ai never retried them.
+				(!headersReceived &&
 					status !== undefined &&
 					status >= 400 &&
 					status < 500 &&
 					status !== 408 &&
-					status !== 409
-				const settled = settlement?.()
-				const dispatched = request !== undefined && wasDispatched(request)
-				const cancelled = options?.signal?.aborted
-				const interrupted = cancelled && dispatched && !settled && !rejected
-				if (cancelled && !interrupted)
-					return fail('cancelled', undefined, result)
+					status !== 409 &&
+					status !== 429 &&
+					isRetryableAssistantError(result))
+			const transient = code === 'network' && interrupted
+			if (!live && transient && turnRetries < (policy.turnRetries ?? 2)) {
+				turnRetries++
 				if (
-					interrupted ||
-					(dispatched && status === undefined) ||
-					(settlement &&
-						!rejected &&
-						((ok && (!settled || (failedResult && code === 'internal'))) ||
-							watchdog ||
-							(code === 'network' &&
-								(failedResult || (empty && !(settled && reasoningOnly))))))
-				) {
-					const reason = interrupted
-						? 'cancelled after dispatch without settled usage'
-						: watchdog
-							? 'stream idle timeout (watchdog)'
-							: empty
-								? 'empty model response'
-								: failedResult
-									? requestFailureReason(result)
-									: 'successful response did not report billable usage'
-					const outcome = settled
-						? 'Model response incomplete'
-						: 'Model request outcome unknown'
-					console.warn(outcome, {
-						model: model.id,
-						status,
-						errorClass: failedResult || empty ? code : 'missing_usage',
-						reason,
-						elapsedMs: Date.now() - started,
-					})
-					return fail(
-						'internal',
-						`${outcome}; not retried automatically (${status === undefined ? 'no HTTP status' : `HTTP ${status}`}: ${reason})`,
-						result,
-						undefined,
-						!settled,
+					await sleep(
+						retryDelayMs({ baseDelayMs: 1000 }, turnRetries),
+						options?.signal,
 					)
-				}
-				if (reasoningOnly) {
-					const raised = Math.min(maxTokens * 2, outputLimit)
-					const canRaise = smallCompletionsWindow
-						? raised > maxTokens
-						: clampMaxTokensToContext(model, context, raised) >
-							clampMaxTokensToContext(model, context, maxTokens)
-					if (!reasoningRetried && !live && canRaise) {
-						await policy.onReasoningRetry?.()
-						reasoningRetried = true
-						maxTokens = raised
-						continue
-					}
-					if (rejectCheckpoint) {
-						rejectCheckpoint()
-						usage = previousUsage
-						continue
-					}
-					return fail('reasoning_limit', undefined, result)
-				}
-				if (
-					!watchdog &&
-					!empty &&
-					result.stopReason !== 'error' &&
-					result.stopReason !== 'aborted' &&
-					result.stopReason !== 'pending'
-				) {
-					const message = { ...result, usage }
-					for (const event of buffered) output.push(event)
-					output.push({
-						type: 'done',
-						reason: result.stopReason,
-						message,
-					})
-					return output.end(message)
-				}
-				const retryable =
-					watchdog ||
-					empty ||
-					headersReceived ||
-					(status !== undefined &&
-						status >= 400 &&
-						status < 500 &&
-						temporary.test(fields) &&
-						![408, 409, 429].includes(status))
-				if (
-					code === 'network' &&
-					retryable &&
-					!(guarded && rejected) &&
-					!live &&
-					attempt < limit
-				) {
-					attempt++
-					continue
-				}
-				return fail(
-					code,
-					watchdog
-						? 'Model stream idle timeout (watchdog)'
-						: empty
-							? 'Model returned an empty response'
-							: undefined,
-					result,
 				)
+					return fail('cancelled', undefined, result)
+				return attempt()
 			}
+			if (transient)
+				console.warn('Model request failed after retries', {
+					model: model.id,
+					status,
+					errorClass: code,
+					reason: watchdog
+						? 'stream idle timeout (watchdog)'
+						: empty
+							? 'empty model response'
+							: (result.errorMessage ?? 'provider error'),
+					elapsedMs: Date.now() - started,
+				})
+			return fail(
+				code,
+				watchdog
+					? 'Model stream idle timeout (watchdog)'
+					: empty
+						? 'Model returned an empty response'
+						: undefined,
+				result,
+			)
 		}
-		void run().catch(() =>
-			fail(options?.signal?.aborted ? 'cancelled' : 'internal'),
-		)
+		void attempt().catch((error: unknown) => {
+			// Preserve the original error so real bugs surface with their message
+			// instead of a bare generic failure.
+			const detail = error instanceof Error ? error.message : String(error)
+			fail(options?.signal?.aborted ? 'cancelled' : 'internal', detail)
+		})
 		return output
 	}
 }
@@ -695,8 +725,6 @@ const descriptionsByPrefix = /^\[([a-z_]+)\] /
 
 export function textResultError(result: AssistantMessage, fallback: string) {
 	const message = result.errorMessage ?? fallback
-	if (unknownOutcomes.has(result))
-		return new UnknownTextOutcomeError(message, result.usage)
 	const match = descriptionsByPrefix.exec(message)
 	return new TextModelError(
 		(match?.[1] as Code | undefined) ?? 'internal',
@@ -734,6 +762,8 @@ export async function testTextConnection(
 			apiKey: config.apiKey,
 			signal: options.signal,
 			maxTokens: 32,
+			// A 32-token connectivity probe has no reusable prefix, so caching
+			// would only write noise into the provider's cache.
 			cacheRetention: 'none',
 		},
 	)

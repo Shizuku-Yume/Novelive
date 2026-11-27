@@ -23,7 +23,7 @@ test('admits a large serialized vision review at the recorded smoke totals', () 
 	const serializedBytes = 5_000_000
 	expect(fitsSmokeBudget(rows, serializedBytes + 32_768, 0)).toBe(false)
 	const reservation = reserveSmokeTextTokens(
-		'devin-swe-2',
+		'devin-swe-2-1',
 		serializedBytes,
 		6_000,
 	)
@@ -32,7 +32,7 @@ test('admits a large serialized vision review at the recorded smoke totals', () 
 })
 
 test('keeps byte reservations for small requests and unknown models', () => {
-	expect(reserveSmokeTextTokens('devin-swe-2', 1_000, 6_000)).toBe(33_768)
+	expect(reserveSmokeTextTokens('devin-swe-2-1', 1_000, 6_000)).toBe(33_768)
 	expect(reserveSmokeTextTokens('unknown', 5_000_000, 6_000)).toBe(5_032_768)
 })
 

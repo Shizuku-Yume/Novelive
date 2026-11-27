@@ -8,6 +8,7 @@ import {
 } from '@novelive/format/model'
 import { ImportFailureError } from '../../contract/errors'
 import type { Project } from '../../project'
+import { SourceIndex } from '../../source-index'
 import { decodeTxt, type TxtEncoding } from './encoding'
 import {
 	type HeadingRule,
@@ -155,6 +156,11 @@ export async function writeTxtLayout(
 			await project.writeFile(
 				projectFiles.chapterNotes(chapter.chapterId),
 				chapter.notes.join('\n') + (chapter.notes.length ? '\n' : ''),
+			)
+			new SourceIndex(project.database).updateChapter(
+				workId,
+				chapter.chapterId,
+				chapter.paragraphs,
 			)
 		}
 	}

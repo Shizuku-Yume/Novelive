@@ -6,7 +6,7 @@ type BudgetUsage = {
 }
 
 const textContextLimits = new Map([
-	['devin-swe-2', 256 * 1024],
+	['devin-swe-2-1', 256 * 1024],
 	['deepseek-v4.1-flash', 1024 * 1024],
 ])
 

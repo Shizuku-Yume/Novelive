@@ -810,7 +810,7 @@ test.describe('M4 longform and queue', () => {
 			})
 			await expect(
 				page.getByRole('region', { name: '按模型汇总' }),
-			).toContainText('devin-swe-2')
+			).toContainText('devin-swe-2-1')
 			await expect(
 				page.getByRole('region', { name: '按模型汇总' }),
 			).toContainText('fixture-art-image')

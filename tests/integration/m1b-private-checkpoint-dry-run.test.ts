@@ -55,17 +55,19 @@ test.skipIf(!checkpoint || !profile)(
 			{ fetch },
 			() => {},
 			() => {},
+			{
+				tokens: 2_000_000,
+				images: 50,
+				softFraction: 0.8,
+				runId: 'offline-private-checkpoint',
+				usageCsv: join(root, 'usage.csv'),
+			},
 		)
 		try {
 			vi.stubGlobal('fetch', () => {
 				throw new Error('Network is forbidden in the dry run')
 			})
 			vi.stubEnv('NL_REPLAY', '')
-			vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-			vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '0.8')
-			vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
-			vi.stubEnv('NL_RUN_ID', 'offline-private-checkpoint')
-			vi.stubEnv('NL_USAGE_CSV', join(root, 'usage.csv'))
 			await cp(checkpoint, directory, { recursive: true })
 			using project = await Project.open(directory)
 			const series = await project.read(projectFiles.series)
@@ -201,18 +203,20 @@ test.skipIf(!drawingCheckpoint || !profile)(
 			},
 			() => {},
 			() => {},
+			{
+				tokens: 2_000_000,
+				images: 50,
+				softFraction: 0.8,
+				imageTokenReserve: 7000,
+				runId: 'offline-private-drawing',
+				usageCsv: join(root, 'usage.csv'),
+			},
 		)
 		try {
 			vi.stubGlobal('fetch', () => {
 				throw new Error('Network is forbidden in the dry run')
 			})
 			vi.stubEnv('NL_REPLAY', '')
-			vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-			vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '0.8')
-			vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
-			vi.stubEnv('NL_RUN_IMAGE_TOKEN_RESERVE', '7000')
-			vi.stubEnv('NL_RUN_ID', 'offline-private-drawing')
-			vi.stubEnv('NL_USAGE_CSV', join(root, 'usage.csv'))
 			await cp(drawingCheckpoint, directory, { recursive: true })
 			using project = await Project.open(directory)
 			const series = await project.read(projectFiles.series)

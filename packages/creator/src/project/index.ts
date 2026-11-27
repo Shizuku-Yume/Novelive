@@ -17,6 +17,11 @@ import {
 	type Series,
 	workSchema,
 } from '@novelive/format/model'
+import {
+	backfillSourceIndex,
+	markSourceIndexBackfilled,
+	needsSourceIndexBackfill,
+} from '../source-index'
 import { openProjectDatabase, ProjectTasks } from './database'
 import { ProjectError } from './error'
 
@@ -127,7 +132,12 @@ export class Project {
 		await readDocument(root, projectFiles.series)
 		const path = join(root, projectFiles.database)
 		await access(path)
-		return new Project(root, openProjectDatabase(path, false))
+		const project = new Project(root, openProjectDatabase(path, false))
+		if (needsSourceIndexBackfill(project.database)) {
+			await backfillSourceIndex(project)
+			markSourceIndexBackfilled(project.database)
+		}
+		return project
 	}
 
 	read<T>(file: ProjectDocument<T>): Promise<T> {

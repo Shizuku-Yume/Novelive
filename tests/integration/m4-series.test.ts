@@ -21,6 +21,12 @@ import {
 } from '../../packages/format/src/model'
 import { connection } from '../fixtures/cassettes/m1a-synthesis/fixture'
 import { fixtureOptions } from '../fixtures/cassettes/m1b-writer/fixture'
+import {
+	isDigestRequest,
+	isPreviewSegmentRequest,
+	kernelRequestText,
+	kernelSse,
+} from '../fixtures/kernel-sse'
 
 const roots: string[] = []
 const network = vi.fn(async () => {
@@ -351,22 +357,23 @@ test('incremental preparation reports volume one before later work, passes diges
 	const requests: string[] = []
 	const synthetic: typeof fetch = async (input, init) => {
 		const body = await new Request(input, init).json()
-		const prompt = body.messages[0].content as string
+		const prompt = kernelRequestText(body)
 		requests.push(prompt)
-		if (ready.length && prompt.startsWith('Preview fiction')) {
-			enteredSecond.resolve()
-			await release.promise
-		}
-		if (prompt.startsWith('Preview fiction'))
-			return sse({
+		if (isPreviewSegmentRequest(body)) {
+			if (ready.length) {
+				enteredSecond.resolve()
+				await release.promise
+			}
+			return kernelSse('submit_preview', {
 				summary: 'Arrival',
 				characters: [],
 				locations: [],
 				timelineNotes: [],
 				foreshadowingHints: [],
 			})
-		if (prompt.startsWith('Summarize volume'))
-			return sse({ summary: 'Earlier arrival digest' })
+		}
+		if (isDigestRequest(body))
+			return kernelSse('submit_digest', { summary: 'Earlier arrival digest' })
 		const chapterId = ready.length ? second.chapterIds[0] : first.chapterIds[0]
 		return sse({
 			overview: 'Arrival',
@@ -412,10 +419,10 @@ test.each([false, true])(
 		let previews = 0
 		const synthetic: typeof fetch = async (input, init) => {
 			const body = await new Request(input, init).json()
-			const prompt = body.messages[0].content as string
-			if (prompt.startsWith('Preview fiction')) {
+			const prompt = kernelRequestText(body)
+			if (isPreviewSegmentRequest(body)) {
 				previews++
-				return sse({
+				return kernelSse('submit_preview', {
 					summary: 'Arrival',
 					characters: [],
 					locations: [],
@@ -423,8 +430,8 @@ test.each([false, true])(
 					foreshadowingHints: [],
 				})
 			}
-			if (prompt.startsWith('Summarize volume'))
-				return sse({ summary: 'Earlier digest' })
+			if (isDigestRequest(body))
+				return kernelSse('submit_digest', { summary: 'Earlier digest' })
 			const later = prompt.includes(second.chapterIds[0])
 			if (later) {
 				secondCalls++

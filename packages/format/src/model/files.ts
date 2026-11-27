@@ -20,6 +20,7 @@ import {
 } from './metadata'
 import {
 	chapterPreviewSchema,
+	continuityLedgerSchema,
 	importReportSchema,
 	volumeDigestSchema,
 	volumeSkeletonSchema,
@@ -81,6 +82,8 @@ export const projectFiles = {
 	importReport: document('source/import-report.json', importReportSchema),
 	preview: (chapterId: string) =>
 		document(`source/preview/${id(chapterId)}.json`, chapterPreviewSchema),
+	ledger: (chapterId: string) =>
+		document(`source/ledger/${id(chapterId)}.json`, continuityLedgerSchema),
 	digest: (volumeId: string) =>
 		document(`${volumeDir(volumeId)}/bible/digest.json`, volumeDigestSchema),
 	skeleton: (volumeId: string) =>

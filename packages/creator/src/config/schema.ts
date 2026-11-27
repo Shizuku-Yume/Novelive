@@ -104,7 +104,11 @@ const writerSettings = obj({
 	defaultPresetId: entityId,
 	presets: arr(writerPreset, { minItems: 1 }),
 })
-const productionFields = { roleModels, writer: writerSettings }
+const productionFields = {
+	roleModels,
+	writer: writerSettings,
+	textConcurrency: opt(int({ minimum: 1, maximum: 64 })),
+}
 const productionSettings = obj(productionFields)
 
 export type WriterPreset = Static<typeof writerPreset>

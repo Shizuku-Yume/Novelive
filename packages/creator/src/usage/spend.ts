@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { addAbortListener } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import sharp from 'sharp'
@@ -12,6 +12,48 @@ export class SpendBudgetError extends Error {
 	constructor(detail: string) {
 		super(`已停止模型请求：${detail}`)
 	}
+}
+
+/**
+ * Explicit per-run spending limits. Production runs without a budget
+ * (`undefined`); evaluation harnesses and tests pass one explicitly.
+ * Nothing in this module reads environment variables: the budget is the
+ * single source of truth.
+ */
+export type RunBudget = {
+	/** Hard cap on total tokens (input + output, cache traffic included). */
+	tokens: number
+	/** Hard cap on generated/edited images. */
+	images: number
+	/**
+	 * Soft-stop fraction of `tokens` (default 0.8). Once settled plus
+	 * reserved usage crosses `tokens * softFraction`, no new request is
+	 * admitted; in-flight requests still settle.
+	 */
+	softFraction?: number
+	/**
+	 * Per-model output overshoot reservation factor. Defaults to 5 for
+	 * `devin-swe-2-1` and 1 for everything else.
+	 */
+	outputOvershootFactors?: Readonly<Record<string, number>>
+	/** Tokens reserved per image (default 7000). */
+	imageTokenReserve?: number
+	/**
+	 * Run identifier scoping the reservation ledger. Reservations made
+	 * under the same run id are counted together.
+	 */
+	runId?: string
+	/**
+	 * Usage CSV path of the recording harness, if any. When unset (or the
+	 * file contains no billable rows), reservations recorded without a run
+	 * id are conservatively charged to the first run that sees them.
+	 */
+	usageCsv?: string
+	/**
+	 * Harness stop switch: when it returns true, new requests are refused
+	 * with `SpendBudgetError` while in-flight settlement continues.
+	 */
+	stopped?: () => boolean
 }
 
 const valid = (value: unknown): value is number =>
@@ -39,11 +81,10 @@ export function inheritSettlement(source: Response, target: Response) {
 	return target
 }
 
-function cap(value: string | undefined, name: string) {
-	const amount = Number(value)
-	if (!value || !/^\d+$/.test(value) || !valid(amount))
+function cap(value: number, name: string) {
+	if (!valid(value))
 		throw new SpendBudgetError(`请设置有效的 ${name}（非负整数）`)
-	return amount
+	return value
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -52,38 +93,33 @@ function object(value: unknown): Record<string, unknown> {
 		: {}
 }
 
-function outputFactor(model: unknown) {
-	const name = 'NL_RUN_OUTPUT_OVERSHOOT_FACTORS'
-	const raw = process.env[name]
-	if (raw !== undefined) {
-		try {
-			const value: unknown = JSON.parse(raw)
-			const factors = object(value)
-			if (
-				factors !== value ||
-				Object.values(factors).some((factor) => !valid(factor) || factor < 1)
-			)
-				throw new Error()
-			if (typeof model === 'string' && Object.hasOwn(factors, model))
-				return factors[model] as number
-		} catch {
-			throw new SpendBudgetError(
-				`请将 ${name} 设置为模型名到正整数的 JSON 对象`,
-			)
-		}
-	}
-	return model === 'devin-swe-2' ? 5 : 1
+function outputOvershootFactors(budget: RunBudget | undefined) {
+	const factors = budget?.outputOvershootFactors
+	if (!factors) return {}
+	if (Object.values(factors).some((factor) => !valid(factor) || factor < 1))
+		throw new SpendBudgetError(
+			'请将 outputOvershootFactors 设置为模型名到正整数的对象',
+		)
+	return factors
 }
 
-function softTokenLimit(tokenCap: number) {
-	const name = 'NL_RUN_TOKEN_SOFT_FRACTION'
-	const raw = process.env[name] ?? '0.8'
-	const [, whole, decimal = ''] = /^(\d*)(?:\.(\d+))?$/.exec(raw) ?? []
-	const denominator = 10n ** BigInt(decimal.length)
-	const numerator = BigInt((whole ?? '') + decimal)
-	if (numerator <= 0n || numerator > denominator)
-		throw new SpendBudgetError(`请将 ${name} 设置为大于 0 且不超过 1 的小数`)
-	return Number((BigInt(tokenCap) * numerator + denominator - 1n) / denominator)
+function outputFactor(model: unknown, budget?: RunBudget) {
+	const factors = outputOvershootFactors(budget)
+	if (typeof model === 'string' && Object.hasOwn(factors, model))
+		return factors[model] as number
+	return model === 'devin-swe-2-1' ? 5 : 1
+}
+
+function softTokenLimit(tokenCap: number, fraction = 0.8) {
+	if (!(fraction > 0) || fraction > 1)
+		throw new SpendBudgetError(
+			'请将 softFraction 设置为大于 0 且不超过 1 的小数',
+		)
+	// Ceiling division avoids binary floating point so that fractions like
+	// 0.8 reserve exactly 80% of the cap.
+	const scale = 1_000_000n
+	const numerator = BigInt(Math.round(fraction * Number(scale)))
+	return Number((BigInt(tokenCap) * numerator + scale - 1n) / scale)
 }
 
 function totalUsage(value: unknown) {
@@ -144,7 +180,7 @@ async function reserveImage(data: string) {
 	return 4096 + 8192 * tiles(width) * tiles(height)
 }
 
-export async function quoteSpend(request: Request) {
+export async function quoteSpend(request: Request, budget?: RunBudget) {
 	const path = new URL(request.url).pathname.replace(/\/$/, '')
 	try {
 		if (request.method !== 'POST') throw new Error()
@@ -159,8 +195,8 @@ export async function quoteSpend(request: Request) {
 			const count = typeof n === 'string' && /^\d+$/.test(n) ? Number(n) : n
 			if (!valid(count) || count < 1) throw new Error()
 			const perImage = cap(
-				process.env.NL_RUN_IMAGE_TOKEN_RESERVE ?? '7000',
-				'NL_RUN_IMAGE_TOKEN_RESERVE',
+				budget?.imageTokenReserve ?? 7000,
+				'imageTokenReserve',
 			)
 			const sunburst = model === 'gpt-image-2.6-sunburst'
 			const images = count * (sunburst ? 3 : 1)
@@ -181,7 +217,7 @@ export async function quoteSpend(request: Request) {
 			(!Array.isArray(input) && !(responses && typeof input === 'string'))
 		)
 			throw new Error()
-		const outputReserve = output * outputFactor(body.model)
+		const outputReserve = output * outputFactor(body.model, budget)
 		if (!valid(outputReserve)) throw new Error()
 		const fields: string[] = []
 		const images: string[] = []
@@ -331,8 +367,9 @@ function spendLedger(database: DatabaseSync) {
 function includeLegacyReservations(
 	database: DatabaseSync,
 	runId: string | null,
+	usageCsv: string | undefined,
 ) {
-	const csv = process.env.NL_USAGE_CSV
+	const csv = usageCsv
 	if (
 		!runId ||
 		!database
@@ -370,10 +407,10 @@ function hasBillableUsage(csv: string) {
 	}
 }
 
-function spendRunId() {
-	const csv = process.env.NL_USAGE_CSV
+function spendRunId(budget: RunBudget | undefined) {
+	const csv = budget?.usageCsv
 	return (
-		process.env.NL_RUN_ID ||
+		budget?.runId ||
 		(csv && createHash('sha256').update(resolve(csv)).digest('hex')) ||
 		null
 	)
@@ -401,8 +438,9 @@ export async function noteReplayedImage(
 	database: DatabaseSync,
 	request: Request,
 	response: Response,
+	budget?: RunBudget,
 ) {
-	const runId = spendRunId()
+	const runId = spendRunId(budget)
 	if (
 		!runId ||
 		request.method !== 'POST' ||
@@ -422,12 +460,21 @@ export async function noteReplayedImage(
 	windows?.set(runId, (windows.get(runId) ?? 0) + images)
 }
 
-export function chapterImageBudget(database: DatabaseSync, workId: string) {
-	const runId = spendRunId()
+export function chapterImageBudget(
+	database: DatabaseSync,
+	workId: string,
+	budget?: RunBudget,
+) {
+	if (!budget) return
+	const runId = spendRunId(budget)
 	if (!runId) return
-	const imageCap = cap(process.env.NL_RUN_IMAGE_CAP, 'NL_RUN_IMAGE_CAP')
+	const imageCap = cap(budget.images, 'images')
 	spendLedger(database)
-	const includeLegacy = includeLegacyReservations(database, runId)
+	const includeLegacy = includeLegacyReservations(
+		database,
+		runId,
+		budget.usageCsv,
+	)
 	const { images } = database
 		.prepare(
 			'SELECT COALESCE(SUM(COALESCE(actual_images, images)), 0) AS images FROM spend_reservation WHERE run_id = ? OR (? AND run_id IS NULL)',
@@ -501,21 +548,23 @@ export async function settledChapterImageBudget(
 	database: DatabaseSync,
 	workId: string,
 	signal: AbortSignal,
+	budget?: RunBudget,
 ) {
-	const runId = spendRunId()
+	if (!budget) return
+	const runId = spendRunId(budget)
 	if (!runId) return
 	for (;;) {
 		const live = Array.from(
 			liveImageSpend.get(database.location() ?? database)?.values() ?? [],
 		).filter((entry) => entry.runId === runId)
-		if (!live.length) return chapterImageBudget(database, workId)
+		if (!live.length) return chapterImageBudget(database, workId, budget)
 		await waitForSettlement(live, signal)
 	}
 }
 
-export function projectSpend(database: DatabaseSync) {
-	const runId = spendRunId()
-	const stopFile = process.env.NL_RUN_STOP_FILE
+export function projectSpend(database: DatabaseSync, budget: RunBudget) {
+	const runId = spendRunId(budget)
+	const stopped = budget.stopped
 	return async (
 		request: Request,
 		send: (
@@ -523,14 +572,18 @@ export function projectSpend(database: DatabaseSync) {
 			quote: Awaited<ReturnType<typeof quoteSpend>>,
 		) => Promise<Response>,
 	) => {
-		const tokenCap = cap(process.env.NL_RUN_TOKEN_CAP, 'NL_RUN_TOKEN_CAP')
-		const imageCap = cap(process.env.NL_RUN_IMAGE_CAP, 'NL_RUN_IMAGE_CAP')
-		const softLimit = softTokenLimit(tokenCap)
-		const quote = await quoteSpend(request)
+		const tokenCap = cap(budget.tokens, 'tokens')
+		const imageCap = cap(budget.images, 'images')
+		const softLimit = softTokenLimit(tokenCap, budget.softFraction)
+		const quote = await quoteSpend(request, budget)
 		const { tokens, images } = quote
 		request.signal.throwIfAborted()
 		spendLedger(database)
-		const includeLegacy = includeLegacyReservations(database, runId)
+		const includeLegacy = includeLegacyReservations(
+			database,
+			runId,
+			budget.usageCsv,
+		)
 		const reserve = database.prepare(`
 			INSERT INTO spend_reservation (tokens, images, run_id)
 			SELECT ?, ?, ? FROM (
@@ -543,8 +596,7 @@ export function projectSpend(database: DatabaseSync) {
 			RETURNING id
 		`)
 		const admit = () => {
-			if (stopFile && existsSync(stopFile))
-				throw new SpendBudgetError('本次运行已停止接受新请求')
+			if (stopped?.()) throw new SpendBudgetError('本次运行已停止接受新请求')
 			return reserve.get(
 				tokens,
 				images,

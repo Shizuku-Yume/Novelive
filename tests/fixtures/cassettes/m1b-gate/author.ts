@@ -8,6 +8,12 @@ import { importTxtProject } from '../../../../packages/creator/src/import/wizard
 import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
+import {
+	isDigestRequest,
+	isPreviewSegmentRequest,
+	kernelRequestText,
+	kernelSse,
+} from '../../kernel-sse'
 import { bible, picture } from '../m1b-art/fixture'
 import {
 	artDirectory,
@@ -17,6 +23,14 @@ import {
 	recoveredWriter,
 	rejectedWriter,
 } from './fixture'
+
+// The author is invoked with NL_REPLAY=strict like every cassette build, but
+// the production service would otherwise wrap the fetch below in its own
+// strict replay layer against the default cassette directory and miss every
+// kernel-era request before it reaches the synthetic responder. Blank the
+// environment mode so the inner layer stays transparent; the outer fetch
+// handles art-cassette reuse and recording itself.
+process.env.NL_REPLAY = ''
 
 const existing = createReplayFetch({ mode: 'strict', directory: artDirectory })
 let hits = 0
@@ -134,20 +148,20 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 		)
 	if (prompt.startsWith('Visually audit'))
 		return completion('{"pass":true,"failedChecks":[],"feedback":""}')
-	if (prompt.startsWith('Preview fiction'))
-		return completion(
-			JSON.stringify({
-				summary: prompt.includes('桥边的灯亮了')
-					? '灯火照亮纸船的去路。'
-					: '纸船在暮色中经过桥下。',
-				characters: [],
-				locations: [],
-				timelineNotes: [],
-				foreshadowingHints: [],
-			}),
-		)
-	if (prompt.startsWith('Summarize volume'))
-		return completion('{"summary":"一只纸船在暮光中启程。"}')
+	if (isPreviewSegmentRequest(body))
+		return kernelSse('submit_preview', {
+			summary: kernelRequestText(body).includes('桥边的灯亮了')
+				? '灯火照亮纸船的去路。'
+				: '纸船在暮色中经过桥下。',
+			characters: [],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	if (isDigestRequest(body))
+		return kernelSse('submit_digest', {
+			summary: '一只纸船在暮光中启程。',
+		})
 	assert.ok(prompt.includes('Chapter previews:'), prompt.slice(0, 120))
 	return completion(
 		JSON.stringify({
@@ -187,6 +201,7 @@ const record = createReplayFetch({
 })
 const fetch: typeof globalThis.fetch = async (input, init) => {
 	const request = new Request(input, init)
+	if (process.env.NL_DBG) console.error('OUTER', request.method, request.url)
 	try {
 		const response = await existing(request.clone())
 		hits++

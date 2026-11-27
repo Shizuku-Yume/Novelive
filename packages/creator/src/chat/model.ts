@@ -31,16 +31,10 @@ export class ChatModels {
 		const stream = createTextStream({
 			fetch: this.fetch,
 			streaming: true,
-			requestRetries: 0,
-			streamRetries: 0,
 		})
 		const agent = new Agent({
 			...options,
-			streamFn: (model, context, options) =>
-				stream(model, context, {
-					...options,
-					cacheRetention: 'none',
-				}),
+			streamFn: stream,
 			getApiKey: () => connection.apiKey,
 			initialState: {
 				...options.initialState,
@@ -56,7 +50,6 @@ export class ChatModels {
 					),
 				),
 			},
-			toolExecution: 'sequential',
 		})
 		const abort = () => agent.abort()
 		signal.addEventListener('abort', abort, { once: true })
@@ -86,8 +79,6 @@ export class ChatModels {
 	) {
 		const stream = createTextStream({
 			fetch: this.fetch,
-			requestRetries: 0,
-			streamRetries: 0,
 		})(
 			buildTextModel(connection),
 			normalizeContext({
@@ -106,7 +97,6 @@ export class ChatModels {
 			{
 				apiKey: connection.apiKey,
 				signal,
-				cacheRetention: 'none',
 			},
 		)
 		const result = await stream.result()

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Project } from '../../packages/creator/src/project'
+import { projectDatabaseVersion } from '../../packages/creator/src/project/database'
 import { formatVersion, projectFiles } from '../../packages/format/src/model'
 import {
 	chapterText,
@@ -80,7 +81,9 @@ test('persists all six SQLite categories with foreign keys, version and WAL', as
 		const db = project.database
 		expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal')
 		expect(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1)
-		expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+		expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(
+			projectDatabaseVersion,
+		)
 		db.prepare(
 			"INSERT INTO run (run_id, work_id, kind, ref, status, started_at) VALUES ('run1', ?, 'preview', 'ch1', 'done', 1)",
 		).run(ref.workId)

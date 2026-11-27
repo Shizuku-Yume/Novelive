@@ -11,7 +11,7 @@ export async function retryOwnerBookUnavailable(
 	pause: (ms: number) => Promise<void> = (ms) =>
 		setTimeout(ms, undefined, { signal }),
 ) {
-	for (const ms of model === 'devin-swe-2' ? [5_000, 15_000] : []) {
+	for (const ms of model === 'devin-swe-2-1' ? [5_000, 15_000] : []) {
 		const response = await send(true)
 		if (response.status !== 503) return response
 		await response.body?.cancel()

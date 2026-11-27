@@ -16,7 +16,7 @@ export const chapter: WritingChapter = {
 	],
 	settings: defaultWorkSettings(),
 }
-export const writer = 'devin-swe-2'
+export const writer = 'devin-swe-2-1'
 export const reviewer = 'deepseek-v4.1-flash'
 export const contextWindow = 16384
 

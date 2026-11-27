@@ -7,31 +7,31 @@ import {
 
 const sampleCatalog: OpenRouterModelEntry[] = [
 	{
-		id: 'anthropic/claude-sonnet-5.5:batch',
+		id: 'deepseek/deepseek-v4.1-flash:batch',
 		context_length: 1_000_000,
 		top_provider: { max_completion_tokens: 128_000 },
 		architecture: { input_modalities: ['text', 'image'] },
 	},
 	{
-		id: 'anthropic/claude-sonnet-5.5',
+		id: 'deepseek/deepseek-v4.1-flash',
 		context_length: 1_000_000,
 		top_provider: { max_completion_tokens: 128_000 },
 		architecture: { input_modalities: ['text', 'image', 'file'] },
 	},
 	{
-		id: 'google/gemini-4-hydrogen',
+		id: 'google/gemini-3.8-flash',
 		context_length: 1_048_576,
 		top_provider: { max_completion_tokens: 65_536 },
 		architecture: { input_modalities: ['text', 'image', 'audio'] },
 	},
 	{
-		id: 'deepseek/deepseek-v4.1-flash-1017',
+		id: 'cognition/devin-swe-2-1-1017',
 		context_length: 1_048_576,
 		top_provider: { max_completion_tokens: 393_216 },
 		architecture: { input_modalities: ['text'] },
 	},
 	{
-		id: 'deepseek/deepseek-v4.1-flash',
+		id: 'cognition/devin-swe-2-1',
 		context_length: 1_048_576,
 		top_provider: { max_completion_tokens: 65_536 },
 		architecture: { input_modalities: ['text', 'image'] },
@@ -40,18 +40,18 @@ const sampleCatalog: OpenRouterModelEntry[] = [
 
 describe('OpenRouter model catalog enrichment', () => {
 	test('matches vendor-stripped, hyphen/dot normalized, and canonical entries over :batch variants', () => {
-		expect(matchOpenRouterEntry('claude-sonnet-5-5', sampleCatalog)?.id).toBe(
-			'anthropic/claude-sonnet-5.5',
+		expect(matchOpenRouterEntry('deepseek-v4-1-flash', sampleCatalog)?.id).toBe(
+			'deepseek/deepseek-v4.1-flash',
 		)
-		expect(matchOpenRouterEntry('gemini-4-hydrogen', sampleCatalog)?.id).toBe(
-			'google/gemini-4-hydrogen',
+		expect(matchOpenRouterEntry('gemini-3.8-flash', sampleCatalog)?.id).toBe(
+			'google/gemini-3.8-flash',
 		)
 		expect(matchOpenRouterEntry('deepseek-v4.1-flash', sampleCatalog)?.id).toBe(
 			'deepseek/deepseek-v4.1-flash',
 		)
 		expect(
-			matchOpenRouterEntry('claude-sonnet-5-5-20260401', sampleCatalog)?.id,
-		).toBe('anthropic/claude-sonnet-5.5')
+			matchOpenRouterEntry('deepseek-v4-1-flash-20260401', sampleCatalog)?.id,
+		).toBe('deepseek/deepseek-v4.1-flash')
 		expect(
 			matchOpenRouterEntry('unknown-custom-model-xyz', sampleCatalog),
 		).toBeUndefined()
@@ -65,8 +65,8 @@ describe('OpenRouter model catalog enrichment', () => {
 			})
 		const { results } = await enrichModelsWithOpenRouter(
 			[
-				{ id: '1', name: 'claude-sonnet-5-5' },
-				{ id: '2', name: 'gemini-4-hydrogen' },
+				{ id: '1', name: 'deepseek-v4.1-flash' },
+				{ id: '2', name: 'gemini-3.8-flash' },
 				{ id: '3', name: 'totally-unknown-xyz-999' },
 			],
 			{ fetch: fakeFetch, bypassCache: true },
@@ -75,7 +75,7 @@ describe('OpenRouter model catalog enrichment', () => {
 			{
 				id: '1',
 				matched: true,
-				matchedId: 'anthropic/claude-sonnet-5.5',
+				matchedId: 'deepseek/deepseek-v4.1-flash',
 				contextWindow: 1_000_000,
 				maxOutputTokens: 128_000,
 				vision: true,
@@ -83,7 +83,7 @@ describe('OpenRouter model catalog enrichment', () => {
 			{
 				id: '2',
 				matched: true,
-				matchedId: 'google/gemini-4-hydrogen',
+				matchedId: 'google/gemini-3.8-flash',
 				contextWindow: 1_048_576,
 				maxOutputTokens: 65_536,
 				vision: true,

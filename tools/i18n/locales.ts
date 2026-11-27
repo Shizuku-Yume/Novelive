@@ -186,7 +186,7 @@ async function translateBatch(
 ) {
 	const base = process.env.NL_IMAGE_BASE_URL
 	const key = process.env.NL_IMAGE_API_KEY
-	const model = process.env.NL_TRANSLATE_MODEL ?? 'devin-swe-2'
+	const model = process.env.NL_TRANSLATE_MODEL ?? 'devin-swe-2-1'
 	if (process.env.NL_REPLAY === 'strict')
 		throw new Error('Translation makes paid calls; unset NL_REPLAY=strict')
 	if (!base || !key)

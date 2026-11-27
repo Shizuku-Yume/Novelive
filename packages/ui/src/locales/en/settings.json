@@ -43,6 +43,8 @@
 	"写作模型": "Writing model",
 	"写手": "Writer",
 	"写手预设": "Writer preset",
+	"同时进行文本模型请求的数量上限，调高可加快制作，受供应商限速影响。": "Maximum number of concurrent text model requests. Raising it speeds up production, subject to provider rate limits.",
+	"文本并发": "Text concurrency",
 	"写手预设 · {{name}}": "Writer preset · {{name}}",
 	"写手预设已保存": "Writer preset saved",
 	"创作端已断开，重新连接后可再测试。": "The creation client has disconnected; reconnect to test again.",

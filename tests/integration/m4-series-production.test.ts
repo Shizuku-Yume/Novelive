@@ -16,6 +16,12 @@ import {
 	completion,
 	configuration,
 } from '../fixtures/cassettes/m4-gate/fixture'
+import {
+	isDigestRequest,
+	isPreviewSegmentRequest,
+	kernelRequestText,
+	kernelSse,
+} from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 
 const workers = new Map<string, ScriptedWorker>()
@@ -86,8 +92,6 @@ let laterEntered: ReturnType<typeof Promise.withResolvers<void>>
 let laterRelease: ReturnType<typeof Promise.withResolvers<void>> | undefined
 
 beforeEach(async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 	root = await mkdtemp(join(tmpdir(), 'novelive-series-production-'))
 	hosts = []
 	requests = []
@@ -119,14 +123,14 @@ function sse(content: unknown) {
 }
 const synthetic: typeof fetch = async (input, init) => {
 	const body = await new Request(input, init).json()
-	const prompt = body.messages[0].content as string
+	const prompt = kernelRequestText(body)
 	requests.push(prompt)
-	if (prompt.startsWith('Preview fiction')) {
+	if (isPreviewSegmentRequest(body)) {
 		if (prompt.includes('后卷')) {
 			laterEntered.resolve()
 			await laterRelease?.promise
 		}
-		return sse({
+		return kernelSse('submit_preview', {
 			summary: 'Arrival',
 			characters: [],
 			locations: [],
@@ -134,8 +138,8 @@ const synthetic: typeof fetch = async (input, init) => {
 			foreshadowingHints: [],
 		})
 	}
-	if (prompt.startsWith('Summarize volume'))
-		return sse({ summary: 'Earlier digest' })
+	if (isDigestRequest(body))
+		return kernelSse('submit_digest', { summary: 'Earlier digest' })
 	const ids = prompt.includes('ch0005')
 		? ['ch0005']
 		: prompt.includes('ch0003')
@@ -155,6 +159,7 @@ function production() {
 		{ mode: 'record', directory: join(root, 'cassettes'), fetch: synthetic },
 		(event) => events.push(event),
 		(value) => hostBusy.set(host, value),
+		{ tokens: 2_000_000, images: 50 },
 	)
 	hosts.push(host)
 	return host
@@ -285,14 +290,15 @@ test('opening the first work prepares each volume in its own work language', asy
 			requests.filter((prompt) => prompt.startsWith('Synthesize the ordered')),
 		).toHaveLength(2),
 	)
-	const previews = requests.filter((prompt) =>
-		prompt.startsWith('Preview fiction'),
-	)
+	// Kernel-era previews carry the work language inside the system-prompt
+	// body of the submit_preview run ('write them in <language>'), not in a
+	// 'Preview fiction in …' user prefix.
+	const previews = requests.filter((prompt) => prompt.includes('write them in'))
 	expect(
-		previews.filter((prompt) => prompt.startsWith('Preview fiction in zh-CN.')),
+		previews.filter((prompt) => prompt.includes('write them in zh-CN')),
 	).toHaveLength(2)
 	expect(
-		previews.filter((prompt) => prompt.startsWith('Preview fiction in ja.')),
+		previews.filter((prompt) => prompt.includes('write them in ja')),
 	).toHaveLength(2)
 	expect(
 		requests

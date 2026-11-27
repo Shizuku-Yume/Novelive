@@ -48,8 +48,6 @@ for (const profile of smokeProfiles) {
 			{
 				image: profile.image,
 				fetch,
-				requestRetries: 0,
-				streamRetries: 0,
 			},
 		)
 		if (usage.totalTokens > 0) tokens = String(usage.totalTokens)

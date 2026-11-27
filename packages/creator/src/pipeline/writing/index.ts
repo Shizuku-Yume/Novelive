@@ -486,7 +486,15 @@ export async function reviewChapter(
 	const styleByScene = new Map<Scene, string[]>()
 	if (settings.styleReview) {
 		for (const { scene } of draft.scenes)
-			styleByScene.set(scene, await reviewStyle(reviewer, formatScene(scene)))
+			styleByScene.set(
+				scene,
+				await reviewStyle(
+					options.reviewer,
+					formatScene(scene),
+					chapter.language,
+					options,
+				),
+			)
 	}
 	const style = [...styleByScene.values()].flat()
 	if (!fidelity.length && !style.length)

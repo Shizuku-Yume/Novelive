@@ -171,12 +171,18 @@ function imageRequest(
 				fetch: inheritSpendGuard(upstream, (input, init) => {
 					if (!metered) return upstream(input, init)
 					const request = new Request(input, init)
+					// The timeout must start at dispatch, not when the SDK call
+					// begins waiting for budget admission. The SDK-level signal is
+					// composed with the client timer (which starts before
+					// admission), so the metered request listens only to the
+					// caller's own signal and the dispatch-time deadline instead.
 					return upstream(
 						new Request(request, {
-							signal: AbortSignal.any([
-								request.signal,
-								AbortSignal.timeout(timeout),
-							]),
+							signal: AbortSignal.any(
+								[options.signal, AbortSignal.timeout(timeout)].filter(
+									(signal): signal is AbortSignal => signal !== undefined,
+								),
+							),
 						}),
 					)
 				}),
@@ -189,9 +195,8 @@ function imageRequest(
 		baseURL: config.baseUrl,
 		apiKey: config.apiKey,
 		fetch: Object.assign(replay.fetch, { Response }),
-		// The SDK starts its timer before admission; metered requests time out at dispatch.
-		timeout: metered ? 2 ** 31 - 1 : timeout,
-		maxRetries: 0,
+		timeout,
+		maxRetries: 2,
 	})
 	return async (
 		prompt: string,
@@ -217,12 +222,33 @@ function imageRequest(
 			? ({ background: 'transparent', output_format: 'png' } as const)
 			: {}
 		const seedream = provider !== 'openai'
+		const requestOptions = {
+			signal,
+			...(metered
+				? {
+						// Metered requests diverge from unmetered ones twice over.
+						// The SDK timer starts before budget admission, while the
+						// metered network deadline only starts at dispatch (the
+						// admission wrapper applies it to the underlying request), so
+						// the per-request timeout is the SDK's own ten-minute backstop
+						// for the whole operation. And once admitted, every transport
+						// failure is a post-dispatch unknown outcome — the provider may
+						// still complete and bill the generation, and the unsettled
+						// reservation conservatively counts as spent, so an automatic
+						// re-dispatch would multiply spend and deadlock the budget.
+						// Retry decisions for metered calls belong to the pipeline,
+						// which knows the failure type.
+						timeout: 600_000,
+						maxRetries: 0,
+					}
+				: {}),
+		}
 		let generationSucceeded = false
 		try {
 			signal?.throwIfAborted()
 			const generation = seedream
 				? client.images.generate(parameters, {
-						signal,
+						...requestOptions,
 						body: {
 							...parameters,
 							...output,
@@ -251,11 +277,11 @@ function imageRequest(
 									),
 								),
 							},
-							{ signal },
+							requestOptions,
 						)
 					: client.images.generate(
 							{ ...parameters, ...output, n: 1, quality: config.quality },
-							{ signal },
+							requestOptions,
 						)
 			const raw = await generation.asResponse()
 			generationSucceeded = raw.ok
@@ -329,7 +355,10 @@ function imageRequest(
 				const downloadSignal = signal
 					? AbortSignal.any([signal, deadline])
 					: deadline
-				for (let attempt = 0; attempt < (metered ? 2 : 1); attempt++) {
+				// Downloads retry by error category regardless of spend metering:
+				// connection failures, timeouts, 429 and 5xx are transient; other
+				// statuses are definitive.
+				for (let attempt = 0; attempt < 3; attempt++) {
 					try {
 						const response = await download(url, {
 							signal: downloadSignal,
@@ -346,7 +375,7 @@ function imageRequest(
 						if (response.status < 500 && response.status !== 429) break
 					} catch (error) {
 						downloadSignal.throwIfAborted()
-						if (!metered || attempt > 0) throw error
+						if (attempt === 2) throw error
 					}
 				}
 				throw new OpenAI.APIConnectionError({
@@ -426,7 +455,11 @@ async function requestArtJson<T>(
 		fetch: inheritSpendGuard(replay.fetch, (input, init) =>
 			replay.fetch(input, init),
 		),
-		stopOnUnknownOutcome: true,
+		// Reply-checkpoint callers opt into transparent resends of usage-free
+		// successes: the spend ledger cannot settle them, so they are re-sent
+		// inside the stream instead of consumed. Without checkpoint machinery
+		// the reply is delivered and output validation decides.
+		...(options.replay?.checkpointDirectory && { resendUnsettled: true }),
 		...(options.reasoningRetry && {
 			async onReasoningRetry() {
 				await saveReply?.()
@@ -442,13 +475,45 @@ async function requestArtJson<T>(
 		{
 			apiKey: connection.apiKey,
 			signal: options.signal,
-			cacheRetention: 'none',
-			...(options.maxTokens === undefined
-				? {}
-				: {
-						maxTokens: options.maxTokens,
-						outputLimit: options.maxTokens * (options.reasoningRetry ? 2 : 1),
-					}),
+			// A reasoning-only reply is resent once at up to twice the initial
+			// cap (createTextStream). `outputLimit` is the ceiling for that raise:
+			// the operator's configured `maxOutputTokens` when set, uncapped when
+			// unset (the derived model ceiling is a default, not operator intent).
+			// The initial cap reserves exactly one doubling of headroom below the
+			// ceiling unless the caller pins `maxTokens` explicitly — without
+			// that headroom the first reasoning-only answer would end the step in
+			// reasoning_limit with no room for the transparent retry, and a cap
+			// already at the ceiling fails instead of multiplying spend past the
+			// configured bound.
+			...(options.reasoningRetry
+				? {
+						maxTokens:
+							options.maxTokens !== undefined
+								? Math.min(
+										options.maxTokens,
+										connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
+									)
+								: Math.max(
+										1,
+										Math.floor(
+											Math.min(
+												model.maxTokens,
+												connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
+											) / 2,
+										),
+									),
+						outputLimit: connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
+					}
+				: options.maxTokens === undefined
+					? {}
+					: {
+							maxTokens: Math.min(
+								options.maxTokens,
+								connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
+							),
+							outputLimit:
+								connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
+						}),
 		},
 	).result()
 	options.signal?.throwIfAborted()

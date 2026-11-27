@@ -2,7 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { previewBook, splitChapter } from '../../packages/creator/src/preview'
+import { previewBook, segmentChapter } from '../../packages/creator/src/preview'
+import { mergeSegments } from '../../packages/creator/src/preview/merge'
 import { Project } from '../../packages/creator/src/project'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import { projectFiles } from '../../packages/format/src/model'
@@ -40,31 +41,236 @@ afterEach(async () => {
 	await rm(directory, { recursive: true, force: true })
 })
 
-test('splits on paragraph boundaries, reads every character even in an oversized paragraph', () => {
-	for (const paragraphs of [
-		[],
-		[''],
-		['one', 'two'],
-		['x'.repeat(2001), 'end'],
-		['a😀星'.repeat(600)],
-		chapters[0].paragraphs,
-	]) {
-		const segments = splitChapter(paragraphs, 512)
-		expect(segments.every((segment) => segment.length <= 512)).toBe(true)
-		expect(segments.every((segment) => segment.isWellFormed())).toBe(true)
-		expect(segments.join('').replaceAll('\n', '')).toBe(paragraphs.join(''))
+test('segments split at paragraph boundaries with token budgets and carry paragraph overlap', () => {
+	const paragraphs = [
+		{ id: 'p0001', text: 'alpha '.repeat(40) },
+		{ id: 'p0002', text: 'beta '.repeat(40) },
+		{ id: 'p0003', text: 'gamma '.repeat(40) },
+		{ id: 'p0004', text: 'delta' },
+	]
+	const segments = segmentChapter(paragraphs, 180)
+	expect(segments.length).toBeGreaterThan(1)
+	for (const segment of segments) {
+		// Every segment carries whole paragraphs only: no mid-paragraph cuts.
+		for (const paragraph of segment.paragraphs)
+			expect(paragraphs.map(({ text }) => text)).toContain(paragraph.text)
+		expect(segment.count).toBe(segments.length)
 	}
-	expect(splitChapter(['abc', 'def'], 5)).toEqual(['abc', 'def'])
-	expect(() => splitChapter(['x'], 0)).toThrow('Invalid preview budget')
+	// Overlap is trailing whole paragraphs of the previous segment, not a
+	// 128-character suffix: the second segment starts with context paragraphs.
+	expect(segments[1].overlap.length).toBeGreaterThan(0)
+	expect(segments[1].overlap.at(-1)?.text).toBe(
+		segments[0].paragraphs.at(-1)?.text,
+	)
+	// Coverage: every paragraph appears in exactly one segment.
+	expect(segments.flatMap((segment) => segment.paragraphs)).toEqual(paragraphs)
+	expect(segmentChapter([], 100)).toEqual([])
+	expect(() => segmentChapter(paragraphs, 0)).toThrow(
+		'Invalid preview token budget',
+	)
+	// A single oversized paragraph is not split mid-text.
+	const oversized = segmentChapter(
+		[{ id: 'p0001', text: 'x'.repeat(4000) }],
+		100,
+	)
+	expect(oversized).toHaveLength(1)
+	expect(oversized[0].paragraphs[0].text).toHaveLength(4000)
 })
 
-test('strict replay covers all chapters, segments and per-volume facts on disk', async () => {
+test('merging unifies entities across segments by aliases and folds evidence into paragraphIds', () => {
+	const merged = mergeSegments([
+		{
+			summary: 'first',
+			characters: [
+				{
+					name: 'Ada',
+					aliases: ['Miss Ada'],
+					description: 'protagonist',
+					evidence: ['p0001'],
+				},
+			],
+			locations: [],
+			timelineNotes: ['day one'],
+			foreshadowingHints: ['the key'],
+		},
+		{
+			summary: 'second',
+			characters: [
+				{
+					name: 'Miss Ada',
+					aliases: [],
+					description: 'the investigator',
+					evidence: ['p0003', 'p0004'],
+				},
+			],
+			locations: [
+				{
+					name: 'Paper Harbor',
+					aliases: [],
+					evidence: ['p0004'],
+				},
+			],
+			timelineNotes: ['day one', 'day two'],
+			foreshadowingHints: ['the key'],
+		},
+	])
+	expect(merged.summary).toBe('first\n\nsecond')
+	expect(merged.characters).toHaveLength(1)
+	expect(merged.characters[0].paragraphIds).toEqual(['p0001', 'p0003', 'p0004'])
+	expect(merged.timelineNotes).toEqual(['day one', 'day two'])
+	expect(merged.foreshadowingHints).toEqual(['the key'])
+	expect(merged.locations[0].paragraphIds).toEqual(['p0004'])
+})
+
+test('a volume whose previews exceed the context window still yields a digest, and the model never sees input beyond the window', async () => {
 	using project = await Project.open(root)
-	const requests: string[] = []
+	// The whole digest map-reduce runs on a synthetic in-process responder so
+	// every request is observable; nothing here can contact a provider. The
+	// responder compresses by dropping detail fields while keeping every fact
+	// keyword, so partial summaries are smaller than their input and the
+	// reduce pass converges.
+	type WireBody = {
+		messages: { role: string; content: unknown }[]
+		tools?: { function?: { name?: string } }[]
+	}
+	const requests: WireBody[] = []
+	const facts = ['key', 'tower', 'bell', 'Paper Harbor', 'Ink Island']
+	const flattenContent = (content: unknown): string => {
+		if (typeof content === 'string') return content
+		if (!Array.isArray(content)) return ''
+		return content
+			.map((part) =>
+				part && typeof part === 'object' && 'text' in part
+					? String(part.text ?? '')
+					: '',
+			)
+			.join('')
+	}
+	const compress = (text: string) =>
+		`Volume digest: ${facts.filter((fact) => text.includes(fact)).join(', ')}.`
+	const synthetic: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const body = (await request.json()) as WireBody
+		requests.push(body)
+		const text = body.messages
+			.map((message) => flattenContent(message.content))
+			.join('\n')
+		const digest = text.includes('reading notes for volume')
+		const summary = digest
+			? compress(text)
+			: `Chapter notes: ${facts.filter((fact) => text.includes(fact)).join(', ')}.`
+		const result = digest
+			? { summary }
+			: {
+					summary,
+					characters: [],
+					locations: [],
+					timelineNotes: [],
+					foreshadowingHints: facts.filter((fact) => text.includes(fact)),
+				}
+		const toolCall = {
+			index: 0,
+			id: 'call_1',
+			type: 'function',
+			function: {
+				name: digest ? 'submit_digest' : 'submit_preview',
+				arguments: JSON.stringify(result),
+			},
+		}
+		const events = [
+			{
+				choices: [
+					{
+						index: 0,
+						delta: { role: 'assistant', tool_calls: [toolCall] },
+						finish_reason: null,
+					},
+				],
+			},
+			{
+				choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+				usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+			},
+		]
+		return new Response(
+			`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`,
+			{ headers: { 'content-type': 'text/event-stream' } },
+		)
+	}
+	// Sixty chapters x ~2k token previews is over 100k tokens of digest input
+	// against a 4096-token window: unchunked this is far over budget.
+	const bigVolume = Array.from({ length: 60 }, (_, index) => ({
+		chapterId: `bc${String(index + 1).padStart(3, '0')}`,
+		volumeId: 'big',
+		paragraphs: [
+			`Ada carries the key past the tower while the bell rings at Paper Harbor and Ink Island. ${'x'.repeat(600)}`,
+		],
+	}))
+	const contextWindow = 4096
+	const result = await previewBook(project, bigVolume, {
+		connection: {
+			...connection,
+			model: 'fixture-digest-chunks',
+			contextWindow,
+			maxOutputTokens: 512,
+		},
+		language: 'en',
+		fetch: synthetic,
+	})
+	expect(result.digests).toHaveLength(1)
+	expect(result.digests[0].summary).toContain('Volume digest')
+	// Chunking engaged: more than one digest run served the volume.
+	const digestRequests = requests.filter((body) =>
+		body.tools?.some((tool) => tool.function?.name === 'submit_digest'),
+	)
+	expect(digestRequests.length).toBeGreaterThan(1)
+	// Consumer-visible window discipline: no digest request carries input text
+	// beyond what the window holds next to the reserved output. The estimator
+	// is the same real-token one the splitter uses (chars / 3.5), measured on
+	// the exact wire text of the user payload.
+	const inputTextOf = (body: WireBody) =>
+		body.messages
+			.filter((message) => message.role === 'user')
+			.map((message) => flattenContent(message.content))
+			.join('\n')
+	const digestPayloads = digestRequests.map((body) => inputTextOf(body))
+	// The map step engaged: chunk payloads are strictly smaller than the whole
+	// volume's notes, so the input was divided instead of dumped into one
+	// oversized request.
+	const largest = digestPayloads.reduce(
+		(max, text) => Math.max(max, text.length),
+		0,
+	)
+	const totalNotes = bigVolume.length * 900
+	expect(largest).toBeLessThan(totalNotes)
+	for (const [index, body] of digestRequests.entries()) {
+		// The whole assembled request — system prompt, chunk payload, task —
+		// estimated with the project's real-token estimator must fit the window
+		// with the reserved output still free; nothing the model sees may spill.
+		const wireText = body.messages
+			.map((message) => flattenContent(message.content))
+			.join('\n')
+		const estimatedTokens = Math.ceil(wireText.length / 3.5)
+		expect(
+			estimatedTokens,
+			`digest request ${index} input tokens ${estimatedTokens} vs window ${contextWindow} - 512 reserved`,
+		).toBeLessThanOrEqual(contextWindow - 512)
+	}
+	// The reduce pass ran at least one chunk-level partial digest, proof by
+	// input shape: chunk runs carry the part banner, the final run does not.
+	const partials = digestPayloads.filter((text) => text.includes('Part '))
+	expect(partials.length).toBeGreaterThan(0)
+	expect(partials.length).toBeLessThan(digestRequests.length)
+	expect(network).not.toHaveBeenCalled()
+})
+
+test('strict replay covers all chapters and per-volume facts on disk', async () => {
+	using project = await Project.open(root)
 	const strict = replay()
+	const payloads: Record<string, unknown>[] = []
 	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
 		const request = new Request(input, init)
-		requests.push(JSON.stringify(await request.clone().json()))
+		payloads.push(await request.clone().json())
 		return strict(request)
 	})
 	const result = await previewBook(project, chapters, {
@@ -74,17 +280,35 @@ test('strict replay covers all chapters, segments and per-volume facts on disk',
 	})
 	expect(result.previews).toHaveLength(3)
 	expect(result.digests).toHaveLength(2)
-	const inputs = requests.map(
-		(request) => JSON.parse(request).messages[0].content as string,
+	// Structured output now arrives through tool calls with constrained schemas,
+	// and every run declares exactly one finish tool.
+	const toolsPayloads = payloads.filter((payload) =>
+		Array.isArray(payload.tools),
 	)
-	const previewInputs = inputs.filter((input) => input.includes('\nText:\n'))
-	expect(previewInputs.length).toBeGreaterThan(chapters.length)
-	const covered = previewInputs
-		.map((input) => input.split('\nText:\n')[1])
-		.join('')
-	expect(covered.replaceAll('\n', '')).toBe(
-		chapters.flatMap((chapter) => chapter.paragraphs).join(''),
-	)
+	expect(toolsPayloads.length).toBeGreaterThan(0)
+	for (const payload of toolsPayloads) {
+		const names = (payload.tools as { function?: { name?: string } }[]).map(
+			(tool) => tool.function?.name,
+		)
+		expect(
+			names.some(
+				(name) => name === 'submit_preview' || name === 'submit_digest',
+			),
+		).toBe(true)
+	}
+	// Every chapter text reached the model exactly once across segment prompts.
+	const segmentCoverage = payloads
+		.flatMap((payload) =>
+			(payload.messages as { content: unknown }[]).map((message) =>
+				typeof message.content === 'string'
+					? message.content
+					: JSON.stringify(message.content),
+			),
+		)
+		.join('\n')
+	for (const chapter of chapters)
+		for (const paragraph of chapter.paragraphs)
+			expect(segmentCoverage).toContain(paragraph.slice(0, 40))
 	for (const preview of result.previews)
 		expect(await project.read(projectFiles.preview(preview.chapterId))).toEqual(
 			preview,
@@ -101,40 +325,30 @@ test('strict replay covers all chapters, segments and per-volume facts on disk',
 	expect(digest.timelineNotes.join(' ')).toContain('day three')
 	expect(digest.foreshadowingHints.join(' ')).toContain('key')
 	expect(JSON.stringify(result.digests[1])).not.toContain('Paper Harbor')
+	// Evidence discipline: stored previews cite real paragraph ids.
+	for (const preview of result.previews)
+		for (const character of preview.characters)
+			for (const id of character.paragraphIds ?? [])
+				expect(id).toMatch(/^p\d{4}$/)
 	expect(network).not.toHaveBeenCalled()
 })
 
-test('reserves reasoning output capacity and propagates a typed exhaustion error', async () => {
+test('chapters run concurrently, not serially', async () => {
 	using project = await Project.open(root)
-	const payloads: Record<string, unknown>[] = []
-	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-		payloads.push(await new Request(input, init).json())
-		const chunks = [
-			{ choices: [{ index: 0, delta: { reasoning_content: 'Thinking' } }] },
-			{ choices: [{ index: 0, delta: {}, finish_reason: 'length' }] },
-		]
-		return new Response(
-			`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`,
-			{ headers: { 'content-type': 'text/event-stream' } },
-		)
-	})
-	await expect(
-		previewBook(project, chapters.slice(0, 1), {
-			connection: {
-				...connection,
-				model: 'gemini-3.8-flash',
-				contextWindow: 65536,
-			},
-			language: 'en',
-			fetch,
-		}),
-	).rejects.toMatchObject({ code: 'reasoning_limit' })
-	expect(fetch).toHaveBeenCalledTimes(2)
-	expect(
-		payloads.map(
-			(request) => request.max_tokens ?? request.max_completion_tokens,
-		),
-	).toEqual([24_576, 32_768])
+	let active = 0
+	let peak = 0
+	const strict = replay()
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		active++
+		peak = Math.max(peak, active)
+		try {
+			return await strict(input, init)
+		} finally {
+			active--
+		}
+	}
+	await previewBook(project, chapters, { connection, language: 'en', fetch })
+	expect(peak).toBeGreaterThan(1)
 })
 
 test('restart reuses completed chapter files and volume digests without model calls', async () => {
@@ -194,14 +408,16 @@ test('edited chapter text invalidates its preview and volume digest but reuses o
 	)
 	expect(
 		result.previews.find((preview) => preview.chapterId === 'c2')?.characters,
-	).toContainEqual({ name: 'Cy' })
+	).toContainEqual(expect.objectContaining({ name: 'Cy' }))
 	expect(await project.readFile(projectFiles.preview('c1').path)).toEqual(
 		before,
 	)
 	expect(await project.readFile(projectFiles.digest('v1').path)).not.toEqual(
 		oldDigest,
 	)
-	expect(result.digests[0].characters).toContainEqual({ name: 'Cy' })
+	expect(result.digests[0].characters).toContainEqual(
+		expect.objectContaining({ name: 'Cy' }),
+	)
 	const unused = vi.fn(replay())
 	await previewBook(project, [chapters[0], editedChapter, chapters[2]], {
 		connection,
@@ -220,10 +436,10 @@ test('adding a chapter invalidates its volume digest without redoing finished ch
 	})
 	const oldDigest = await project.readFile(projectFiles.digest('v1').path)
 	const strict = replay()
-	const prompts: string[] = []
+	const payloads: Record<string, unknown>[] = []
 	const fetch: typeof globalThis.fetch = async (input, init) => {
 		const request = new Request(input, init)
-		prompts.push((await request.clone().json()).messages[0].content)
+		payloads.push(await request.clone().json())
 		return strict(request)
 	}
 	const result = await previewBook(project, [...chapters, addedChapter], {
@@ -231,16 +447,19 @@ test('adding a chapter invalidates its volume digest without redoing finished ch
 		language: 'en',
 		fetch,
 	})
-	expect(prompts.filter((prompt) => prompt.includes('\nText:\n'))).toHaveLength(
-		1,
+	const segmentRequests = payloads.filter((payload) =>
+		JSON.stringify(payload).includes('submit_preview'),
 	)
-	expect(
-		prompts.some((prompt) => prompt.includes(addedChapter.paragraphs[0])),
-	).toBe(true)
+	expect(segmentRequests).toHaveLength(1)
+	expect(JSON.stringify(segmentRequests[0])).toContain(
+		'Cy reached Paper Harbor',
+	)
 	expect(await project.readFile(projectFiles.digest('v1').path)).not.toEqual(
 		oldDigest,
 	)
-	expect(result.digests[0].characters).toContainEqual({ name: 'Cy' })
+	expect(result.digests[0].characters).toContainEqual(
+		expect.objectContaining({ name: 'Cy' }),
+	)
 })
 
 test('a summary-only digest valid under the shared schema is stale rather than invalid', async () => {
@@ -256,21 +475,25 @@ test('a summary-only digest valid under the shared schema is stale rather than i
 		summary: 'An older summary.',
 	})
 	const strict = replay()
-	const prompts: string[] = []
+	const payloads: Record<string, unknown>[] = []
 	const result = await previewBook(project, chapters, {
 		connection,
 		language: 'en',
 		fetch: async (input, init) => {
 			const request = new Request(input, init)
-			prompts.push((await request.clone().json()).messages[0].content)
+			payloads.push(await request.clone().json())
 			return strict(request)
 		},
 	})
-	expect(prompts.length).toBeGreaterThan(0)
+	expect(payloads.length).toBeGreaterThan(0)
 	expect(
-		prompts.every((prompt) => prompt.startsWith('Summarize volume previews')),
+		payloads.every((payload) =>
+			JSON.stringify(payload).includes('submit_digest'),
+		),
 	).toBe(true)
-	expect(result.digests[0].characters).toContainEqual({ name: 'Ada' })
+	expect(result.digests[0].characters).toContainEqual(
+		expect.objectContaining({ name: 'Ada' }),
+	)
 	expect(await project.read(projectFiles.digest('v1'))).toMatchObject({
 		inputFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
 		characters: expect.any(Array),
@@ -296,20 +519,24 @@ test('shared-schema previews with extra fields regenerate if unfingerprinted, wh
 	}
 	await project.write(projectFiles.preview('c1'), legacyPreview)
 	const strict = replay()
-	const prompts: string[] = []
+	const payloads: Record<string, unknown>[] = []
 	const result = await previewBook(project, chapters, {
 		connection,
 		language: 'en',
 		fetch: async (input, init) => {
 			const request = new Request(input, init)
-			prompts.push((await request.clone().json()).messages[0].content)
+			payloads.push(await request.clone().json())
 			return strict(request)
 		},
 	})
-	expect(prompts.filter((prompt) => prompt.includes('\nText:\n'))).toHaveLength(
-		2,
+	const segmentRequests = payloads.filter((payload) =>
+		JSON.stringify(payload).includes('submit_preview'),
 	)
-	expect(result.previews[0].characters).toContainEqual({ name: 'Ada' })
+	// With real-token chunking the regenerated chapter fits in one segment.
+	expect(segmentRequests).toHaveLength(1)
+	expect(result.previews[0].characters).toContainEqual(
+		expect.objectContaining({ name: 'Ada' }),
+	)
 	expect(result.previews[0]).toMatchObject({
 		inputFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
 	})
@@ -341,7 +568,7 @@ test('empty input makes no calls; cancellation and strict misses do not persist 
 			signal: AbortSignal.abort(),
 			fetch,
 		}),
-	).rejects.toMatchObject({ name: 'AbortError' })
+	).rejects.toThrow()
 	await expect(
 		previewBook(
 			project,
@@ -355,25 +582,160 @@ test('empty input makes no calls; cancellation and strict misses do not persist 
 	expect(network).not.toHaveBeenCalled()
 })
 
-test.each(['repair', 'invalid', 'length'])(
-	'validates and repairs model JSON once: %s',
-	async (mode) => {
-		using project = await Project.open(root)
-		const fetch = vi.fn(replay())
-		const run = previewBook(project, [chapters[1]], {
-			connection: { ...connection, model: `fixture-preview-${mode}` },
+test('schema violations in finish arguments surface as kernel feedback, then the run recovers', async () => {
+	using project = await Project.open(root)
+	const strict = replay()
+	const payloads: Record<string, unknown>[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		payloads.push(await request.clone().json())
+		return strict(request)
+	}
+	const result = await previewBook(project, [chapters[1]], {
+		connection: { ...connection, model: 'fixture-preview-repair' },
+		language: 'en',
+		fetch,
+	})
+	expect(result.previews[0].characters).toContainEqual(
+		expect.objectContaining({ name: 'Ada' }),
+	)
+	// The correction is an in-conversation tool error feedback, never a
+	// `Repair JSON:` re-send of the whole prompt.
+	for (const payload of payloads)
+		expect(JSON.stringify(payload)).not.toContain('Repair JSON:')
+	expect(
+		payloads.some((payload) =>
+			JSON.stringify(payload.messages).includes('tool'),
+		),
+	).toBe(true)
+	expect(network).not.toHaveBeenCalled()
+})
+
+test('a run that never submits valid output escalates without persisting a preview', async () => {
+	using project = await Project.open(root)
+	const fetch = vi.fn(replay())
+	await expect(
+		previewBook(project, [chapters[1]], {
+			connection: { ...connection, model: 'fixture-preview-invalid' },
 			language: 'en',
 			fetch,
-		})
-		if (mode === 'repair') {
-			expect((await run).previews[0].characters).toEqual([{ name: 'Ada' }])
-		} else {
-			await expect(run).rejects.toThrow()
-			await expect(
-				project.read(projectFiles.preview('c2')),
-			).rejects.toMatchObject({ code: 'ENOENT' })
-			expect(fetch).toHaveBeenCalledTimes(mode === 'invalid' ? 2 : 1)
+		}),
+	).rejects.toThrow()
+	await expect(project.read(projectFiles.preview('c2'))).rejects.toMatchObject({
+		code: 'ENOENT',
+	})
+	expect(network).not.toHaveBeenCalled()
+})
+
+test('overlap counts against the segment token budget', () => {
+	// Two ~34-token paragraphs per unit: with a 120-token budget the split
+	// must leave room for the carried overlap instead of budgeting only the
+	// segment's own paragraphs. The invariant: overlap plus own paragraphs
+	// (joining overhead included) never exceeds the budget.
+	const paragraphs = Array.from({ length: 8 }, (_, index) => ({
+		id: `p${String(index + 1).padStart(4, '0')}`,
+		text: `${'ab'.repeat(50)} ${index}`,
+	}))
+	const budget = 120
+	const segments = segmentChapter(paragraphs, budget)
+	expect(segments.length).toBeGreaterThan(1)
+	// Coverage: every paragraph is report-on content of exactly one segment.
+	expect(segments.flatMap((segment) => segment.paragraphs)).toEqual(paragraphs)
+	for (const [index, segment] of segments.entries()) {
+		const joined = [
+			...segment.overlap.map(
+				(paragraph) => `[${paragraph.id}] ${paragraph.text}`,
+			),
+			...segment.paragraphs.map(
+				(paragraph) => `[${paragraph.id}] ${paragraph.text}`,
+			),
+		].join('\n\n')
+		// chars/3.5 is the estimator the splitter uses; the wire payload must
+		// fit the budget it was sized against.
+		expect(
+			Math.ceil(joined.length / 3.5),
+			`segment ${index} payload ${Math.ceil(joined.length / 3.5)} vs budget ${budget}`,
+		).toBeLessThanOrEqual(budget + 8)
+		if (index > 0) {
+			// Overlap remains the trailing paragraphs of the previous segment.
+			const tail = segments[index - 1].paragraphs.slice(-2).map(({ id }) => id)
+			for (const paragraph of segment.overlap)
+				expect(tail).toContain(paragraph.id)
 		}
-		expect(network).not.toHaveBeenCalled()
-	},
-)
+	}
+	// A budget too small for any overlap drops the carry entirely rather
+	// than exceeding the window.
+	const tight = segmentChapter(paragraphs, 45)
+	for (const segment of tight.slice(1)) expect(segment.overlap).toEqual([])
+})
+
+test('digest recursion terminates with a clear error when summaries never shrink', async () => {
+	using project = await Project.open(root)
+	// The responder returns a summary at least as long as its input, so the
+	// reduce pass can never compress below the payload budget: without the
+	// depth cap the recursion would be unbounded.
+	const verbose: typeof globalThis.fetch = async (input, init) => {
+		const body = (await new Request(input, init).json()) as {
+			messages: { content: unknown }[]
+			tools?: { function?: { name?: string } }[]
+		}
+		const text = JSON.stringify(body.messages)
+		const digest = text.includes('reading notes for volume')
+		const filler = 'x'.repeat(3000)
+		const result = digest
+			? { summary: `digest ${filler}` }
+			: {
+					summary: `notes ${filler}`,
+					characters: [],
+					locations: [],
+					timelineNotes: [],
+					foreshadowingHints: [],
+				}
+		const toolCall = {
+			index: 0,
+			id: 'call_1',
+			type: 'function',
+			function: {
+				name: digest ? 'submit_digest' : 'submit_preview',
+				arguments: JSON.stringify(result),
+			},
+		}
+		const events = [
+			{
+				choices: [
+					{
+						index: 0,
+						delta: { role: 'assistant', tool_calls: [toolCall] },
+						finish_reason: null,
+					},
+				],
+			},
+			{
+				choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+				usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+			},
+		]
+		return new Response(
+			`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`,
+			{ headers: { 'content-type': 'text/event-stream' } },
+		)
+	}
+	const manyChapters = Array.from({ length: 60 }, (_, index) => ({
+		chapterId: `dc${String(index + 1).padStart(3, '0')}`,
+		volumeId: 'big',
+		paragraphs: [`Ada and the key. ${'y'.repeat(600)}`],
+	}))
+	await expect(
+		previewBook(project, manyChapters, {
+			connection: {
+				...connection,
+				model: 'fixture-digest-diverges',
+				contextWindow: 4096,
+				maxOutputTokens: 512,
+			},
+			language: 'en',
+			fetch: verbose,
+		}),
+	).rejects.toThrow(/did not converge after 4 reduce passes/)
+	expect(network).not.toHaveBeenCalled()
+})

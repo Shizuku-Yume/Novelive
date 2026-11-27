@@ -24,6 +24,7 @@ import {
 	chapterImageBudget,
 	noteReplayedImage,
 	projectSpend,
+	type RunBudget,
 } from '../usage/spend'
 import { Project } from './index'
 import { loadPlayerChapter, loadPlayerStatus } from './player'
@@ -46,7 +47,12 @@ export function createProduction(
 	replay: ReplayOptions | undefined,
 	publish: (event: EventEnvelope) => void,
 	active: (busy: boolean) => void,
+	budget?: RunBudget | (() => RunBudget | undefined),
 ) {
+	// A getter form lets test harnesses install or replace the budget after
+	// startup (the e2e harness sets it over IPC once the app is ready);
+	// production callers themselves always pass a plain object or nothing.
+	const currentBudget = () => (typeof budget === 'function' ? budget() : budget)
 	const cacheDir = join(dataDir, 'cache')
 	const bindingsDir = join(dataDir, 'projects')
 	const binding = (workId: string) => join(bindingsDir, workId)
@@ -62,11 +68,20 @@ export function createProduction(
 				: {}),
 			...replay,
 			reuseRecorded: mode !== 'record' && replay?.reuseRecorded,
-			spend: projectSpend(project.database),
+			spend: (request, send) => {
+				const active = currentBudget()
+				if (!active) return send(request, { tokens: 0, images: 0 })
+				return projectSpend(project.database, active)(request, send)
+			},
 			onReplay:
-				mode === 'strict'
+				mode === 'strict' && currentBudget()
 					? (request, response) =>
-							noteReplayedImage(project.database, request, response)
+							noteReplayedImage(
+								project.database,
+								request,
+								response,
+								currentBudget(),
+							)
 					: undefined,
 		}
 	}
@@ -302,6 +317,7 @@ export function createProduction(
 				language,
 				fetch: createReplayFetch(productionReplay(project)),
 				signal: controller.signal,
+				concurrency: await config.resolveTextConcurrency(),
 				skipVolume: async (volumeId) => {
 					if (!volumes.has(volumeId)) return true
 					const volume = await project.read(projectFiles.volume(volumeId))
@@ -394,7 +410,7 @@ export function createProduction(
 			const models = await settings()
 			const projectReplay = productionReplay(project)
 			const { art, worker, setModels, rewriteScene, redraw, adoptImage } =
-				chapterWorker(project, volumeId, work, models, projectReplay)
+				chapterWorker(project, volumeId, work, models, projectReplay, budget)
 			const service = art(shutdown.signal)
 			const data = project.database
 			data
@@ -493,7 +509,7 @@ export function createProduction(
 			}
 			const queue = new ChapterScheduler(data, worker, {
 				imageConcurrency: models.image.concurrency,
-				imageBudget: (id) => chapterImageBudget(data, id),
+				imageBudget: (id) => chapterImageBudget(data, id, currentBudget()),
 				onChange: emit,
 				slot: {
 					workId,

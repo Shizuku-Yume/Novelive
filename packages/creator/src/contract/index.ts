@@ -6,6 +6,7 @@ import {
 	int,
 	lit,
 	nullable,
+	num,
 	obj,
 	oneOf,
 	opt,
@@ -199,6 +200,21 @@ export const commands = {
 		output: obj({ ok: bool(), journalMode: lit('wal'), value: int() }),
 	},
 	'debug.sharpSmoke': { input: empty, output: obj({ ok: bool() }) },
+	// Test/eval harnesses install the explicit run budget production would
+	// otherwise never have; production code itself reads no budget env vars.
+	'debug.setRunBudget': {
+		input: obj({
+			budget: nullable(
+				obj({
+					tokens: int({ minimum: 0 }),
+					images: int({ minimum: 0 }),
+					softFraction: opt(num({ minimum: 0, maximum: 1 })),
+					runId: opt(str()),
+				}),
+			),
+		}),
+		output: obj({ ok: bool() }),
+	},
 }
 
 export type Command = keyof typeof commands

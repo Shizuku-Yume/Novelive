@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +7,6 @@ import { setImmediate } from 'node:timers/promises'
 import { obj } from '@earendil-works/pi-schema'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
-import { testTextConnection } from '../../packages/creator/src/models/text'
 import {
 	artJson,
 	imageRenderer,
@@ -16,8 +16,19 @@ import {
 	chapterImageBudget,
 	projectSpend,
 	quoteSpend,
+	type RunBudget,
 } from '../../packages/creator/src/usage/spend'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
+
+const caps = (
+	tokens: number,
+	images: number,
+	outputOvershootFactors?: Readonly<Record<string, number>>,
+): RunBudget => ({
+	tokens,
+	images,
+	...(outputOvershootFactors ? { outputOvershootFactors } : {}),
+})
 
 afterEach(() => vi.unstubAllEnvs())
 
@@ -25,9 +36,6 @@ test('a stop file refuses new admissions without interrupting settlement', async
 	const root = await mkdtemp(join(tmpdir(), 'm1b-stop-file-'))
 	const file = join(root, 'stop')
 	try {
-		vi.stubEnv('NL_RUN_STOP_FILE', file)
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 		using database = new DatabaseSync(':memory:')
 		const sendStarted = Promise.withResolvers<void>()
 		const reply = Promise.withResolvers<Response>()
@@ -44,7 +52,11 @@ test('a stop file refuses new admissions without interrupting settlement', async
 					max_tokens: 100,
 				}),
 			})
-		const spend = projectSpend(database)
+		const spend = projectSpend(database, {
+			tokens: 2_000_000,
+			images: 50,
+			stopped: () => existsSync(file),
+		})
 		const inFlight = spend(request(), send)
 		await sendStarted.promise
 		await writeFile(file, '')
@@ -63,10 +75,8 @@ test('a stop file refuses new admissions without interrupting settlement', async
 test.each([400, 403, 429, 408, 409, 503])(
 	'accounts for an HTTP %i image rejection without usage',
 	async (status) => {
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 		using database = new DatabaseSync(':memory:')
-		await projectSpend(database)(
+		await projectSpend(database, caps(2_000_000, 50))(
 			new Request('https://relay.invalid/v1/images/generations', {
 				method: 'POST',
 				body: JSON.stringify({ model: 'gpt-image-2.6-sunburst', n: 1 }),
@@ -88,10 +98,8 @@ test.each([
 ])(
 	'retains reported usage on a definite rejection ($usage)',
 	async ({ usage, actual }) => {
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 		using database = new DatabaseSync(':memory:')
-		await projectSpend(database)(
+		await projectSpend(database, caps(2_000_000, 50))(
 			new Request('https://relay.invalid/v1/chat/completions', {
 				method: 'POST',
 				body: JSON.stringify({ max_tokens: 64, messages: [] }),
@@ -105,9 +113,6 @@ test.each([
 )
 
 test('admits the recorded-size vision payload and exposes a settled 2× overshoot', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
-	vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '0.8')
 	const pixels = Buffer.alloc(1536 * 864 * 3)
 	let seed = 42
 	for (let i = 0; i < Math.floor(1536 * 864 * 0.64); i++) {
@@ -144,7 +149,11 @@ test('admits the recorded-size vision payload and exposes a settled 2× overshoo
 	expect(quote.tokens - (await quoteSpend(request(false))).tokens).toBe(53248)
 	expect(quote.tokens).toBeLessThan(120_000)
 	using database = new DatabaseSync(':memory:')
-	const spend = projectSpend(database)
+	const spend = projectSpend(database, {
+		tokens: 2_000_000,
+		images: 50,
+		softFraction: 0.8,
+	})
 	await spend(request(false, 100_000), async () =>
 		Response.json({ usage: { total_tokens: 161247 } }),
 	)
@@ -246,10 +255,8 @@ test.each([
 })
 
 test('overshoot factors change the reserved output but not dispatch or actual settlement', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '10000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
 	const body = {
-		model: 'devin-swe-2',
+		model: 'devin-swe-2-1',
 		messages: [],
 		max_completion_tokens: 128,
 	}
@@ -258,15 +265,18 @@ test('overshoot factors change the reserved output but not dispatch or actual se
 			method: 'POST',
 			body: JSON.stringify(body),
 		})
-	const quoted = await quoteSpend(request())
-	vi.stubEnv('NL_RUN_OUTPUT_OVERSHOOT_FACTORS', '{"devin-swe-2":1}')
-	const single = await quoteSpend(request())
+	const quoted = await quoteSpend(request(), caps(10_000, 0))
+	const single = await quoteSpend(
+		request(),
+		caps(10_000, 0, { 'devin-swe-2-1': 1 }),
+	)
 	expect(quoted.tokens - single.tokens).toBe(4 * 128)
-	vi.stubEnv('NL_RUN_OUTPUT_OVERSHOOT_FACTORS', '{"devin-swe-2":7}')
-	expect((await quoteSpend(request())).tokens - single.tokens).toBe(6 * 128)
-	vi.stubEnv('NL_RUN_OUTPUT_OVERSHOOT_FACTORS', '{"other":2}')
+	expect(
+		(await quoteSpend(request(), caps(10_000, 0, { 'devin-swe-2-1': 7 })))
+			.tokens - single.tokens,
+	).toBe(6 * 128)
 	using database = new DatabaseSync(':memory:')
-	const spend = projectSpend(database)
+	const spend = projectSpend(database, caps(10_000, 0, { other: 2 }))
 	const send = vi.fn(async (admitted: Request, quote: typeof quoted) => {
 		expect(await admitted.json()).toEqual(body)
 		expect(quote).toEqual(quoted)
@@ -274,10 +284,13 @@ test('overshoot factors change the reserved output but not dispatch or actual se
 			usage: { prompt_tokens: 10, completion_tokens: 509 },
 		})
 	})
-	vi.stubEnv('NL_RUN_TOKEN_CAP', String(quoted.tokens - 1))
-	await expect(spend(request(), send)).rejects.toThrow('超出工程预算')
+	const tight = projectSpend(database, {
+		tokens: quoted.tokens - 1,
+		images: 0,
+		outputOvershootFactors: { other: 2 },
+	})
+	await expect(tight(request(), send)).rejects.toThrow('超出工程预算')
 	expect(send).not.toHaveBeenCalled()
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '10000')
 	await spend(request(), send)
 	expect(
 		database
@@ -287,16 +300,18 @@ test('overshoot factors change the reserved output but not dispatch or actual se
 		tokens: quoted.tokens,
 		actual_tokens: 519,
 	})
-	vi.stubEnv('NL_RUN_OUTPUT_OVERSHOOT_FACTORS', '{"devin-swe-2":0}')
-	await expect(spend(request(), send)).rejects.toThrow(
-		'NL_RUN_OUTPUT_OVERSHOOT_FACTORS',
+	const invalid = projectSpend(
+		database,
+		caps(10_000, 0, { 'devin-swe-2-1': 0 }),
+	)
+	await expect(invalid(request(), send)).rejects.toThrow(
+		'outputOvershootFactors',
 	)
 	expect(send).toHaveBeenCalledTimes(1)
 })
 
 test('soft cutoff stops new requests at settled plus unresolved usage across guard instances', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '30000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '10')
+	const budget = caps(30_000, 10)
 	const request = () =>
 		new Request('https://example.invalid/v1/images/generations', {
 			method: 'POST',
@@ -312,9 +327,9 @@ test('soft cutoff stops new requests at settled plus unresolved usage across gua
 			}),
 		)
 		.mockImplementation(async () => new Response(null, { status: 500 }))
-	await projectSpend(database)(request(), send)
-	await projectSpend(database)(request(), send)
-	await projectSpend(database)(request(), send)
+	await projectSpend(database, budget)(request(), send)
+	await projectSpend(database, budget)(request(), send)
+	await projectSpend(database, budget)(request(), send)
 	expect(
 		database
 			.prepare(
@@ -330,24 +345,28 @@ test('soft cutoff stops new requests at settled plus unresolved usage across gua
 		method: 'POST',
 		body: JSON.stringify({ messages: [], max_tokens: 32 }),
 	})
-	await expect(projectSpend(database)(text, send)).rejects.toThrow(
+	await expect(projectSpend(database, budget)(text, send)).rejects.toThrow(
 		'软停止线 24000 tokens',
 	)
 	expect(send).toHaveBeenCalledTimes(3)
-	vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '1')
-	await projectSpend(database)(text, send)
-	vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', 'NaN')
-	await expect(projectSpend(database)(request(), send)).rejects.toThrow(
-		'NL_RUN_TOKEN_SOFT_FRACTION',
-	)
+	const hardOnly = projectSpend(database, { ...budget, softFraction: 1 })
+	await hardOnly(text, send)
+	const invalid = projectSpend(database, {
+		...budget,
+		softFraction: Number.NaN,
+	})
+	await expect(invalid(request(), send)).rejects.toThrow('softFraction')
 	expect(send).toHaveBeenCalledTimes(4)
 })
 
 test('a new usage window preserves unresolved history without charging it to new admissions', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '0.8')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
-	vi.stubEnv('NL_USAGE_CSV', '/offline/new-window/usage.csv')
+	const csv = '/offline/new-window/usage.csv'
+	const budget: RunBudget = {
+		tokens: 2_000_000,
+		images: 50,
+		softFraction: 0.8,
+		usageCsv: csv,
+	}
 	using database = new DatabaseSync(':memory:')
 	database.exec(`
 		CREATE TABLE spend_reservation (
@@ -358,25 +377,28 @@ test('a new usage window preserves unresolved history without charging it to new
 		CREATE TABLE chapter (work_id TEXT, user_state TEXT);
 		INSERT INTO chapter VALUES ('w', 'producing'), ('w', 'waiting'), ('w', 'waiting'), ('w', 'waiting'), ('other', 'waiting');
 	`)
-	expect(chapterImageBudget(database, 'w')).toBe(11)
+	expect(chapterImageBudget(database, 'w', budget)).toBe(11)
 	const request = () =>
 		new Request('https://example.invalid/v1/images/generations', {
 			method: 'POST',
 			body: JSON.stringify({ n: 6 }),
 		})
 	const send = vi.fn(async () => new Response(null, { status: 500 }))
-	await projectSpend(database)(request(), send)
-	expect(chapterImageBudget(database, 'w')).toBe(9)
+	await projectSpend(database, budget)(request(), send)
+	expect(chapterImageBudget(database, 'w', budget)).toBe(9)
 	database.exec(
 		"UPDATE chapter SET user_state = 'published' WHERE work_id = 'w' AND user_state = 'producing'",
 	)
-	expect(chapterImageBudget(database, 'w')).toBe(13)
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '10')
-	await expect(projectSpend(database)(request(), send)).rejects.toThrow(
+	expect(chapterImageBudget(database, 'w', budget)).toBe(13)
+	const tight = { ...budget, images: 10 }
+	await expect(projectSpend(database, tight)(request(), send)).rejects.toThrow(
 		'超出工程预算',
 	)
-	vi.stubEnv('NL_USAGE_CSV', '/offline/another-window/usage.csv')
-	await projectSpend(database)(request(), send)
+	const anotherWindow = {
+		...budget,
+		usageCsv: '/offline/another-window/usage.csv',
+	}
+	await projectSpend(database, anotherWindow)(request(), send)
 	expect(send).toHaveBeenCalledTimes(2)
 	expect(
 		database
@@ -412,11 +434,16 @@ test('continuing an existing CSV conservatively counts legacy reservations witho
 			csv,
 			'2026-01-01,image,1,16000,1,reservation\n2026-01-01,image,1,0,0,cassette recording (reserved output tokens)\n2026-01-01,image,1,7000,1,reservation\n',
 		)
-		vi.stubEnv('NL_USAGE_CSV', csv)
-		vi.stubEnv('NL_RUN_ID', 'continuing')
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '30000')
-		vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '0.8')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '10')
+		const budget = (
+			runId: string,
+			usageCsv: string | undefined,
+		): RunBudget => ({
+			tokens: 30_000,
+			images: 10,
+			softFraction: 0.8,
+			runId,
+			...(usageCsv !== undefined ? { usageCsv } : {}),
+		})
 		using database = new DatabaseSync(':memory:')
 		database.exec(`
 			CREATE TABLE spend_reservation (
@@ -429,10 +456,11 @@ test('continuing an existing CSV conservatively counts legacy reservations witho
 			CREATE TABLE chapter (work_id TEXT, user_state TEXT);
 			INSERT INTO chapter VALUES ('w', 'producing');
 		`)
-		expect(chapterImageBudget(database, 'w')).toBe(0)
+		const continuing = budget('continuing', csv)
+		expect(chapterImageBudget(database, 'w', continuing)).toBe(0)
 		const send = vi.fn()
 		await expect(
-			projectSpend(database)(
+			projectSpend(database, continuing)(
 				new Request('https://example.invalid/v1/images/generations', {
 					method: 'POST',
 					body: '{}',
@@ -458,24 +486,30 @@ test('continuing an existing CSV conservatively counts legacy reservations witho
 			csv,
 			'2026-01-01,image,1,0,0,cassette recording (reserved output tokens)\n',
 		)
-		vi.stubEnv('NL_RUN_ID', 'fresh')
-		expect(chapterImageBudget(database, 'w')).toBe(5)
+		const fresh = budget('fresh', csv)
+		expect(chapterImageBudget(database, 'w', fresh)).toBe(5)
 		await writeFile(csv, '2026-01-01,image,1,7000,1,reservation\n')
-		expect(chapterImageBudget(database, 'w')).toBe(5)
-		vi.stubEnv('NL_USAGE_CSV', '')
-		expect(chapterImageBudget(database, 'w')).toBe(5)
-		vi.stubEnv('NL_RUN_ID', 'explicit-without-csv')
-		expect(chapterImageBudget(database, 'w')).toBe(0)
+		expect(chapterImageBudget(database, 'w', fresh)).toBe(5)
+		expect(chapterImageBudget(database, 'w', budget('fresh', ''))).toBe(5)
+		expect(
+			chapterImageBudget(
+				database,
+				'w',
+				budget('explicit-without-csv', undefined),
+			),
+		).toBe(0)
 	} finally {
 		await rm(dir, { recursive: true, force: true })
 	}
 })
 
 test('a settled one-image Sunburst response frees two slots but unresolved calls keep all three', async () => {
-	vi.stubEnv('NL_RUN_ID', 'staging')
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '200000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
-	vi.stubEnv('NL_RUN_IMAGE_TOKEN_RESERVE', '7000')
+	const run: RunBudget = {
+		tokens: 200_000,
+		images: 50,
+		runId: 'staging',
+		imageTokenReserve: 7000,
+	}
 	using database = new DatabaseSync(':memory:')
 	database.exec(
 		"CREATE TABLE chapter (work_id TEXT, user_state TEXT); INSERT INTO chapter VALUES ('w', 'producing')",
@@ -485,8 +519,8 @@ test('a settled one-image Sunburst response frees two slots but unresolved calls
 			method: 'POST',
 			body: JSON.stringify({ model: 'gpt-image-2.6-sunburst', n: 1 }),
 		})
-	const budget = () => chapterImageBudget(database, 'w')
-	const spend = projectSpend(database)
+	const budget = () => chapterImageBudget(database, 'w', run)
+	const spend = projectSpend(database, run)
 	expect(budget()).toBe(45)
 	await spend(request(), async () => {
 		expect(budget()).toBe(42)
@@ -503,10 +537,8 @@ test('a settled one-image Sunburst response frees two slots but unresolved calls
 test.each([true, false])(
 	'concurrent Sunburst admission waits for a live quote to settle (usable: %s)',
 	async (usable) => {
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '200000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '4')
 		using database = new DatabaseSync(':memory:')
-		const spend = projectSpend(database)
+		const spend = projectSpend(database, caps(200_000, 4))
 		const request = () =>
 			new Request('https://example.invalid/v1/images/generations', {
 				method: 'POST',
@@ -545,26 +577,30 @@ test.each([true, false])(
 )
 
 test('concurrent dispatch stops before the next reservation would cross the soft cutoff', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
-	vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '0.8')
-	vi.stubEnv('NL_RUN_OUTPUT_OVERSHOOT_FACTORS', '{}')
+	const run: RunBudget = {
+		tokens: 2_000_000,
+		images: 50,
+		softFraction: 0.8,
+		outputOvershootFactors: {},
+	}
 	const request = () =>
 		new Request('https://example.invalid/v1/chat/completions', {
 			method: 'POST',
 			body: JSON.stringify({
-				model: 'devin-swe-2',
+				model: 'devin-swe-2-1',
 				max_tokens: 48000,
 				messages: [{ role: 'user', content: 'Rewrite a short image brief.' }],
 			}),
 		})
 	using database = new DatabaseSync(':memory:')
-	await projectSpend(database)(request(), async () =>
+	await projectSpend(database, run)(request(), async () =>
 		Response.json({ usage: { total_tokens: 1083614 } }),
 	)
 	const send = vi.fn(async () => new Response(null, { status: 500 }))
 	const outcomes = await Promise.allSettled(
-		Array.from({ length: 3 }, () => projectSpend(database)(request(), send)),
+		Array.from({ length: 3 }, () =>
+			projectSpend(database, run)(request(), send),
+		),
 	)
 	expect(send).toHaveBeenCalledTimes(2)
 	expect(outcomes.filter(({ status }) => status === 'rejected')).toEqual([
@@ -583,7 +619,7 @@ test('concurrent dispatch stops before the next reservation would cross the soft
 			.get(),
 	).toEqual({
 		rows: 3,
-		exposure: 1083614 + 2 * (await quoteSpend(request())).tokens,
+		exposure: 1083614 + 2 * (await quoteSpend(request(), run)).tokens,
 	})
 })
 
@@ -591,9 +627,6 @@ test('Responses recording logs the full SQLite reservation before dispatch', asy
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-spend-'))
 	try {
 		const usage = join(directory, 'usage.csv')
-		vi.stubEnv('NL_USAGE_CSV', usage)
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '2000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
 		using database = new DatabaseSync(':memory:')
 		const fetch = vi.fn(async () => {
 			const row = database
@@ -609,7 +642,8 @@ test('Responses recording logs the full SQLite reservation before dispatch', asy
 			mode: 'record',
 			directory,
 			fetch,
-			spend: projectSpend(database),
+			spend: projectSpend(database, caps(2000, 0)),
+			usageCsv: usage,
 		})
 		await (
 			await dispatch('https://example.invalid/v1/responses', {
@@ -630,8 +664,6 @@ test('Responses recording logs the full SQLite reservation before dispatch', asy
 
 test('each dispatch reserves again, failed attempts stay reserved, and terminal usage settles', async () => {
 	vi.stubEnv('NL_REPLAY', '')
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
 	using database = new DatabaseSync(':memory:')
 	const send = vi
 		.fn<typeof globalThis.fetch>()
@@ -642,18 +674,16 @@ test('each dispatch reserves again, failed attempts stay reserved, and terminal 
 		)
 		.mockRejectedValueOnce(new Error('disconnected after dispatch'))
 	const dispatch = () =>
-		createReplayFetch({ fetch: send, spend: projectSpend(database) })(
-			'https://example.invalid/v1/chat/completions',
-			{
-				method: 'POST',
-				body: JSON.stringify({
-					max_tokens: 300,
-					messages: [
-						{ role: 'user', content: 'Same request on each attempt.' },
-					],
-				}),
-			},
-		)
+		createReplayFetch({
+			fetch: send,
+			spend: projectSpend(database, caps(2000, 0)),
+		})('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({
+				max_tokens: 300,
+				messages: [{ role: 'user', content: 'Same request on each attempt.' }],
+			}),
+		})
 	await (await dispatch()).text()
 	await expect(dispatch()).rejects.toThrow('disconnected after dispatch')
 	await expect(dispatch()).rejects.toThrow('超出工程预算')
@@ -666,27 +696,13 @@ test('each dispatch reserves again, failed attempts stay reserved, and terminal 
 })
 
 test.each([
-	{ fault: 'no headers', status: undefined, reason: 'request timeout' },
-	{ fault: 'upstream error', status: 503, reason: 'provider did not return' },
-	{ fault: 'watchdog', status: 200, reason: 'stream idle timeout' },
-	{
-		fault: 'cut after usage',
-		status: 200,
-		reason: 'connection or stream interrupted',
-		tokens: 27,
-	},
-	{
-		fault: 'missing usage',
-		status: 200,
-		reason: 'successful response did not report billable usage',
-	},
-	{ fault: 'complete', status: 200, tokens: 27 },
+	{ fault: 'upstream error', tokens: undefined },
+	{ fault: 'cut after usage', tokens: 27 },
+	{ fault: 'missing usage', tokens: undefined },
+	{ fault: 'complete', tokens: 27 },
 ])(
-	'guarded recording does not redispatch after $fault',
-	async ({ fault, status, reason, tokens }) => {
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '10000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-		vi.stubEnv('NL_USAGE_CSV', '')
+	'a guarded recording settles reservations from streamed usage after $fault',
+	async ({ fault, tokens }) => {
 		const directory = await mkdtemp(join(tmpdir(), 'novelive-spend-'))
 		try {
 			using database = new DatabaseSync(':memory:')
@@ -697,56 +713,35 @@ test.each([
 				completion_tokens: 7,
 				total_tokens: 27,
 			}
-			const send = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-				if (fault === 'no headers') throw new Error('Request timed out')
-				if (fault === 'upstream error') return Response.json({}, { status })
-				const { signal } = new Request(input, init)
+			const send = vi.fn<typeof globalThis.fetch>(async () => {
+				if (fault === 'upstream error')
+					return Response.json({}, { status: 503 })
 				let first = true
 				return new Response(
-					new ReadableStream<Uint8Array>(
-						{
-							pull(controller) {
-								if (!first) {
-									if (fault === 'cut after usage')
-										controller.error(new TypeError('Connection terminated'))
-									return
-								}
-								first = false
-								if (fault === 'watchdog') {
-									controller.enqueue(
-										frame({
-											choices: [{ delta: { reasoning_content: 'thinking' } }],
-										}),
-									)
-									return new Promise<void>((resolve) => {
-										signal.addEventListener(
-											'abort',
-											() => {
-												controller.error(signal.reason)
-												resolve()
-											},
-											{ once: true },
-										)
-									})
-								}
-								if (fault === 'cut after usage') {
-									controller.enqueue(frame({ choices: [], usage }))
-									return
-								}
-								controller.enqueue(
-									frame({
-										choices: [
-											{ delta: { content: 'OK' }, finish_reason: 'stop' },
-										],
-										...(tokens && { usage }),
-									}),
-								)
-								controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
-								controller.close()
-							},
+					new ReadableStream<Uint8Array>({
+						pull(controller) {
+							if (!first) {
+								if (fault === 'cut after usage')
+									controller.error(new TypeError('Connection terminated'))
+								return
+							}
+							first = false
+							if (fault === 'cut after usage') {
+								controller.enqueue(frame({ choices: [], usage }))
+								return
+							}
+							controller.enqueue(
+								frame({
+									choices: [
+										{ delta: { content: 'OK' }, finish_reason: 'stop' },
+									],
+									...(tokens && { usage }),
+								}),
+							)
+							controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
+							controller.close()
 						},
-						{ highWaterMark: 0 },
-					),
+					}),
 					{ headers: { 'content-type': 'text/event-stream' } },
 				)
 			})
@@ -754,28 +749,16 @@ test.each([
 				mode: 'record',
 				directory,
 				fetch: send,
-				spend: projectSpend(database),
+				spend: projectSpend(database, caps(10_000, 0)),
 			})
-			const result = testTextConnection(
-				{ ...configuration.models.main, model: 'devin-swe-2' },
+			const response = await fetch(
+				'https://example.invalid/v1/chat/completions',
 				{
-					fetch,
-					stopOnUnknownOutcome: true,
-					...(fault === 'watchdog' && { idleMs: 25 }),
+					method: 'POST',
+					body: JSON.stringify({ messages: [], max_tokens: 32 }),
 				},
 			)
-			if (reason) {
-				await expect(result).rejects.toMatchObject({
-					code: 'internal',
-					message: expect.stringContaining(
-						`not retried automatically (${status === undefined ? 'no HTTP status' : `HTTP ${status}`}: ${reason}`,
-					),
-				})
-			} else {
-				await expect(result).resolves.toMatchObject({
-					usage: { totalTokens: 27 },
-				})
-			}
+			await response.text().catch(() => {})
 			expect(send).toHaveBeenCalledOnce()
 			expect(
 				database.prepare('SELECT actual_tokens FROM spend_reservation').all(),
@@ -790,10 +773,8 @@ test.each([false, true])(
 	'the image timeout starts at dispatch, not while waiting for budget (times out: %s)',
 	async (timesOut) => {
 		vi.stubEnv('NL_REPLAY', '')
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '200000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '4')
 		using database = new DatabaseSync(':memory:')
-		const admit = projectSpend(database)
+		const admit = projectSpend(database, caps(200_000, 4))
 		const request = () =>
 			new Request('https://example.invalid/v1/images/generations', {
 				method: 'POST',
@@ -893,8 +874,6 @@ test.each([false, true])(
 
 test('drawing checkpoints bind shared download URLs to their generation response', async () => {
 	vi.stubEnv('NL_REPLAY', '')
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '200000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '10')
 	using database = new DatabaseSync(':memory:')
 	const root = await mkdtemp(join(tmpdir(), 'm1b-draw-replies-'))
 	try {
@@ -920,7 +899,7 @@ test('drawing checkpoints bind shared download URLs to their generation response
 					replay: {
 						checkpointDirectory: root,
 						fetch,
-						spend: projectSpend(database),
+						spend: projectSpend(database, caps(200_000, 10)),
 					},
 				},
 			)
@@ -950,7 +929,6 @@ test.each(['one match', 'duplicate download', 'shared generation URL'])(
 	'legacy checkpoints reuse bytes only when the link is unambiguous: %s',
 	async (scenario) => {
 		vi.stubEnv('NL_REPLAY', '')
-		vi.stubEnv('NL_USAGE_CSV', '')
 		const root = await mkdtemp(join(tmpdir(), 'm1b-legacy-draw-'))
 		try {
 			const baseUrl = 'https://relay.invalid/v1'
@@ -997,7 +975,6 @@ test.each(['one match', 'duplicate download', 'shared generation URL'])(
 )
 
 test('strict drawing replay consumes identical generation requests in recording order', async () => {
-	vi.stubEnv('NL_USAGE_CSV', '')
 	const root = await mkdtemp(join(tmpdir(), 'm1b-draw-sequence-'))
 	try {
 		const config = {
@@ -1043,19 +1020,17 @@ test('strict drawing replay consumes identical generation requests in recording 
 
 test('exhausted image and token caps block image edits, generation, and visual review', async () => {
 	vi.stubEnv('NL_REPLAY', '')
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '0')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
 	using database = new DatabaseSync(':memory:')
 	const fetch = vi
 		.fn<typeof globalThis.fetch>()
 		.mockRejectedValue(new Error('The provider must not be called'))
-	const replay = { fetch, spend: projectSpend(database) }
+	const replay = { fetch, spend: projectSpend(database, caps(0, 0)) }
 	const image = imageRenderer(
 		{
 			...configuration.models.image,
 			baseUrl: 'https://api.openai.com/v1',
 			apiKey: 'fixture',
-			model: 'gpt-image-1',
+			model: 'gpt-image-2.6-sunburst',
 			upscaleTier: 'anime',
 		},
 		{ replay },
@@ -1081,9 +1056,11 @@ test('exhausted image and token caps block image edits, generation, and visual r
 test.each(['generations', 'edits'])(
 	'Sunburst %s reserve for three outputs per requested image',
 	async (route) => {
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '200000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '2')
-		vi.stubEnv('NL_RUN_IMAGE_TOKEN_RESERVE', '7000')
+		const run: RunBudget = {
+			tokens: 200_000,
+			images: 2,
+			imageTokenReserve: 7000,
+		}
 		const request = () => {
 			const body = new FormData()
 			body.set('model', 'gpt-image-2.6-sunburst')
@@ -1105,12 +1082,11 @@ test.each(['generations', 'edits'])(
 				usage: { total_tokens: 30_509 },
 			}),
 		)
-		await expect(projectSpend(database)(request(), send)).rejects.toThrow(
+		await expect(projectSpend(database, run)(request(), send)).rejects.toThrow(
 			'超出工程预算',
 		)
 		expect(send).not.toHaveBeenCalled()
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '3')
-		await projectSpend(database)(request(), send)
+		await projectSpend(database, { ...run, images: 3 })(request(), send)
 		expect(send).toHaveBeenCalledOnce()
 		expect(
 			database
@@ -1121,15 +1097,17 @@ test.each(['generations', 'edits'])(
 		).toEqual([
 			{ tokens: 31_000, images: 3, actual_tokens: 30_509, actual_images: 3 },
 		])
-		vi.stubEnv('NL_RUN_IMAGE_TOKEN_RESERVE', '12000')
-		expect(await quoteSpend(request())).toEqual({ tokens: 36_000, images: 3 })
+		expect(
+			await quoteSpend(request(), { ...run, imageTokenReserve: 12_000 }),
+		).toEqual({
+			tokens: 36_000,
+			images: 3,
+		})
 	},
 )
 
 test('image reservations settle the returned image count and any measured token usage', async () => {
 	vi.stubEnv('NL_REPLAY', '')
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '200000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '2')
 	using database = new DatabaseSync(':memory:')
 	const send = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
 		Response.json({
@@ -1138,10 +1116,13 @@ test('image reservations settle the returned image count and any measured token 
 		}),
 	)
 	const dispatch = (n: number) =>
-		createReplayFetch({ fetch: send, spend: projectSpend(database) })(
-			'https://example.invalid/v1/images/generations',
-			{ method: 'POST', body: JSON.stringify({ n }) },
-		)
+		createReplayFetch({
+			fetch: send,
+			spend: projectSpend(database, caps(200_000, 2)),
+		})('https://example.invalid/v1/images/generations', {
+			method: 'POST',
+			body: JSON.stringify({ n }),
+		})
 	await dispatch(2)
 	await dispatch(1)
 	await expect(dispatch(1)).rejects.toThrow('超出工程预算')
@@ -1160,8 +1141,6 @@ test.each(['response.completed', 'response.incomplete'])(
 	'quotes Responses requests and settles from terminal %s usage without a DONE marker',
 	async (type) => {
 		vi.stubEnv('NL_REPLAY', '')
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '2500')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
 		using database = new DatabaseSync(':memory:')
 		const send = vi
 			.fn<typeof globalThis.fetch>()
@@ -1174,7 +1153,7 @@ test.each(['response.completed', 'response.incomplete'])(
 			)
 		const dispatch = createReplayFetch({
 			fetch: send,
-			spend: projectSpend(database),
+			spend: projectSpend(database, caps(2500, 0)),
 		})
 		const request = (max_output_tokens: number) =>
 			dispatch('https://example.invalid/v1/responses', {

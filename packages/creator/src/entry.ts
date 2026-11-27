@@ -275,9 +275,14 @@ function loadProduction() {
 			publish,
 			(active) =>
 				parent.postMessage({ type: 'production.active', generation, active }),
+			() => runBudget,
 		),
 	)
 }
+
+// Test harnesses (e2e/eval) install an explicit run budget and usage CSV
+// before production starts; production itself never reads env budget vars.
+let runBudget: import('./usage/spend').RunBudget | undefined
 
 function getProduction() {
 	if (closing) throw { code: 'cancelled', message: '创作端正在关闭' }
@@ -581,6 +586,10 @@ if (process.env.NL_E2E === '1') {
 		return {
 			ok: decoded.length === 12 && decoded.every((byte) => byte === 255),
 		}
+	})
+	registry.register('debug.setRunBudget', async (input) => {
+		runBudget = input.budget ?? undefined
+		return { ok: true }
 	})
 }
 

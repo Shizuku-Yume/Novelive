@@ -12,7 +12,7 @@ test('W4 reuses a directory only when its saved selection has matching model pro
 	const path = join(dir, 'models.json')
 	const models = {
 		synthesisModel: 'gemini-3.8-flash',
-		selectionModel: 'devin-swe-2',
+		selectionModel: 'devin-swe-2-1',
 	}
 	try {
 		await expect(bindOwnerBookRunModels(path, models, true)).rejects.toThrow(

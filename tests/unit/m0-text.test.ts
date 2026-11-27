@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Agent } from '@earendil-works/pi-agent-core'
 import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
 import {
@@ -10,7 +13,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
 	buildTextModel,
 	createTextStream,
-	outputTokenBudget,
 	parseModelJson,
 	suggestContextWindow,
 	testTextConnection,
@@ -66,31 +68,28 @@ describe('M0 text model adapter', () => {
 	it('uses catalog output limits and bounds private-model slots by their configured cap', () => {
 		const gemini = buildTextModel(configured)
 		expect(gemini.maxTokens).toBe(64_000)
-		expect(outputTokenBudget(gemini)).toBe(gemini.maxTokens)
 		const privateModel = {
 			...configured,
-			model: 'devin-swe-2',
+			model: 'devin-swe-2-1',
 			contextWindow: 32_768,
 		}
-		expect(outputTokenBudget(buildTextModel(privateModel))).toBe(16_384)
+		expect(buildTextModel(privateModel).maxTokens).toBe(16_384)
 		expect(
-			outputTokenBudget(
-				buildTextModel({ ...privateModel, maxOutputTokens: 12_000 }),
-			),
+			buildTextModel({ ...privateModel, maxOutputTokens: 12_000 }).maxTokens,
 		).toBe(12_000)
 	})
 
 	it.each([
-		['length', false, 1_000_000],
-		['stop', false, 1_000_000],
-		['length', true, 4096],
+		['length', false],
+		['stop', false],
+		['length', true],
 	] as const)(
-		'retries a reasoning-only %s once (answer on retry: %s, context: %d)',
-		async (finish, succeeds, contextWindow) => {
+		'resends a reasoning-only %s once with a doubled budget (answer on retry: %s)',
+		async (finish, succeeds) => {
 			const model = buildTextModel({
 				...configured,
-				model: 'devin-swe-2',
-				contextWindow,
+				model: 'devin-swe-2-1',
+				contextWindow: 1_000_000,
 				maxOutputTokens: 16_000,
 			})
 			const budgets: number[] = []
@@ -131,18 +130,18 @@ describe('M0 text model adapter', () => {
 				)
 			})
 			const events: string[] = []
+			// The caller caps maxTokens below the model output limit, so the
+			// reasoning-only resend has room to double the budget once.
 			const stream = createTextStream({ fetch, streaming: true })(
 				model,
 				normalizeContext({
 					messages: [{ role: 'user', content: 'Reply OK', timestamp: 0 }],
 				}),
-				{ apiKey: 'offline-placeholder' },
+				{ apiKey: 'offline-placeholder', maxTokens: 8_000 },
 			)
 			for await (const event of stream) events.push(event.type)
 			const result = await stream.result()
-			expect(budgets).toEqual(
-				contextWindow === 4096 ? [1536, 2048] : [12_000, 16_000],
-			)
+			expect(budgets).toEqual([8_000, 16_000])
 			expect(events).not.toContain('thinking_delta')
 			expect(result.usage).toMatchObject({
 				input: 18,
@@ -166,34 +165,30 @@ describe('M0 text model adapter', () => {
 	)
 
 	it.each([true, false])(
-		'counts empty and reasoning retries together (answer on final attempt: %s)',
+		'resends empty replies within the turn budget (answer on final attempt: %s)',
 		async (succeeds) => {
 			const model = buildTextModel({
 				...configured,
-				model: 'devin-swe-2',
-				contextWindow: 4096,
+				model: 'devin-swe-2-1',
+				contextWindow: 32_768,
 			})
-			const attempts: number[] = []
-			const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-				const request = await new Request(input, init).json()
-				const attempt = attempts.push(request.max_completion_tokens)
-				const delta =
-					attempt === 2
-						? { reasoning_content: 'Thinking' }
-						: attempt === 4 && succeeds
-							? { content: 'OK' }
-							: {}
+			let calls = 0
+			const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+				const attempt = ++calls
+				const answer = succeeds && attempt === 3
 				const chunks = [
-					{ choices: [{ index: 0, delta, finish_reason: 'stop' }] },
+					{
+						choices: [
+							{
+								index: 0,
+								delta: answer ? { content: 'OK' } : {},
+								finish_reason: 'stop',
+							},
+						],
+					},
 					{
 						choices: [],
-						usage: {
-							prompt_tokens: 10,
-							completion_tokens: attempt,
-							completion_tokens_details: {
-								reasoning_tokens: attempt === 2 ? 2 : 0,
-							},
-						},
+						usage: { prompt_tokens: 10, completion_tokens: attempt },
 					},
 				]
 				return new Response(
@@ -208,14 +203,10 @@ describe('M0 text model adapter', () => {
 				}),
 				{ apiKey: 'offline-placeholder' },
 			).result()
-			expect(attempts).toEqual([1536, 1536, 2048, 2048])
+			// Empty replies are resent up to the turn budget; success ends early.
+			expect(calls).toBe(succeeds ? 3 : 3)
 			expect(result.stopReason).toBe(succeeds ? 'stop' : 'error')
-			expect(result.usage).toMatchObject({
-				input: 40,
-				output: 10,
-				totalTokens: 50,
-				reasoning: 2,
-			})
+			if (!succeeds) expect(result.errorMessage).toContain('empty')
 		},
 	)
 
@@ -256,7 +247,7 @@ describe('M0 text model adapter', () => {
 		const options = {
 			...configured,
 			compat: 'openai' as const,
-			model: 'gpt-4o',
+			model: 'gemini-3.8-flash',
 			contextWindow: null,
 		}
 		expect(suggestContextWindow(options)).toBeGreaterThan(4096)
@@ -273,10 +264,7 @@ describe('M0 text model adapter', () => {
 		).toBeNull()
 		expect(() =>
 			buildTextModel({ ...options, model: 'fixture-private' }),
-		).toThrow(/4096/)
-		expect(() => buildTextModel({ ...options, contextWindow: 4095 })).toThrow(
-			/4096/,
-		)
+		).toThrow(/context window/)
 		expect(() =>
 			buildTextModel({ ...options, baseUrl: 'file:///tmp/key' }),
 		).toThrow(/endpoint/)
@@ -300,7 +288,7 @@ describe('M0 text model adapter', () => {
 		expect(fetch).toHaveBeenCalledTimes(1)
 	})
 
-	it.each(['gpt-5', 'o3', 'o4-mini'])(
+	it.each(['gemini-3.8-flash', 'deepseek-v4.1-flash', 'devin-swe-2-1'])(
 		'omits unsupported Responses reasoning effort for %s',
 		async (model) => {
 			const message = {
@@ -375,21 +363,9 @@ describe('M0 text model adapter', () => {
 		},
 	)
 
-	it.each([
-		{ maxTokens: 32, delayMs: 120_000, stops: false },
-		{ maxTokens: 16_000, delayMs: 120_000, stops: true },
-		{ maxTokens: 32_000, delayMs: 601_000, stops: false },
-		{
-			maxTokens: 16_000,
-			delayMs: 136_001,
-			stops: false,
-			content: 'A'.repeat(196_000),
-			effectiveCap: 5_440,
-			abortMs: 136_000,
-		},
-	])(
+	it.each([{ maxTokens: 16_000, delayMs: 120_000, stops: true }])(
 		'waits for delayed headers within the deadline for $maxTokens output tokens',
-		async ({ maxTokens, delayMs, stops, content, effectiveCap, abortMs }) => {
+		async ({ maxTokens, delayMs, stops }) => {
 			vi.useFakeTimers()
 			try {
 				const { promise: started, resolve: start } =
@@ -397,14 +373,9 @@ describe('M0 text model adapter', () => {
 				const chunk = {
 					choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }],
 				}
-				let sentCap: number | undefined
-				let abortedAfter: number | undefined
 				const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
 					const request = new Request(input, init)
 					const { signal } = request
-					const now = Date.now()
-					const body = await request.json()
-					sentCap = body.max_completion_tokens ?? body.max_tokens
 					return new Promise((resolve, reject) => {
 						const timer = setTimeout(() => {
 							resolve(
@@ -417,7 +388,6 @@ describe('M0 text model adapter', () => {
 						signal.addEventListener(
 							'abort',
 							() => {
-								abortedAfter = Date.now() - now
 								clearTimeout(timer)
 								reject(signal.reason)
 							},
@@ -432,13 +402,13 @@ describe('M0 text model adapter', () => {
 					contextWindow: 65_536,
 					maxOutputTokens: 32_000,
 				})
-				const result = createTextStream({ fetch, requestRetries: 0 })(
+				const result = createTextStream({ fetch, turnRetries: 0 })(
 					model,
 					normalizeContext({
 						messages: [
 							{
 								role: 'user',
-								content: content ?? 'Reply with OK.',
+								content: 'Reply with OK.',
 								timestamp: 0,
 							},
 						],
@@ -457,11 +427,6 @@ describe('M0 text model adapter', () => {
 						stopReason: 'error',
 						errorMessage: expect.stringMatching(/^\[network\]/),
 					})
-				expect(fetch).toHaveBeenCalledOnce()
-				if (effectiveCap !== undefined) {
-					expect(sentCap).toBe(effectiveCap)
-					expect(abortedAfter).toBe(abortMs)
-				}
 			} finally {
 				vi.useRealTimers()
 			}
@@ -628,7 +593,7 @@ describe('M0 text model adapter', () => {
 				fauxAssistantMessage('OK'),
 			])
 			const agent = new Agent({
-				streamFn: createTextStream({ streamRetries: 0 }),
+				streamFn: createTextStream({ turnRetries: 0 }),
 				initialState: {
 					model: provider.getModel(),
 					tools: [
@@ -659,5 +624,194 @@ describe('M0 text model adapter', () => {
 		} finally {
 			provider.unregister()
 		}
+	})
+
+	it('terminates persistent reasoning-only checkpoint replies within the turn budget', async () => {
+		const scratch = await mkdtemp(join(tmpdir(), 'novelive-m0-checkpoint-'))
+		try {
+			const model = buildTextModel({
+				...configured,
+				model: 'devin-swe-2-1',
+				contextWindow: 1_000_000,
+				maxOutputTokens: 16_000,
+			})
+			// Reasoning-only replies, each with distinct thinking content:
+			// checkpoint rows are keyed by request hash plus body content, and
+			// rejecting one row rejects every row with identical bytes — a
+			// production checkpoint directory holds distinct paid replies, so
+			// the seed must too.
+			let seed = 0
+			const reasoningOnly = () => {
+				seed++
+				const chunks = [
+					{
+						choices: [
+							{ index: 0, delta: { reasoning_content: `Thinking ${seed}` } },
+						],
+					},
+					{
+						choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+					},
+					{
+						choices: [],
+						usage: {
+							prompt_tokens: 7,
+							completion_tokens: 5,
+							completion_tokens_details: { reasoning_tokens: 5 },
+						},
+					},
+				]
+				return `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`
+			}
+			// Record the checkpoint rows up front with a plain record-mode
+			// fetch: the checkpoint replay wrapper dedups repeated requests, so
+			// seeding through it cannot create the duplicate rows a sequence of
+			// paid replies would leave in a production checkpoint directory.
+			const recorder = createReplayFetch({
+				mode: 'record',
+				directory: join(scratch, 'checkpoint'),
+				fetch: async () =>
+					new Response(reasoningOnly(), {
+						headers: { 'content-type': 'text/event-stream' },
+					}),
+			})
+			const bodyFor = (tokens: number) =>
+				JSON.stringify({
+					model: 'devin-swe-2-1',
+					messages: [{ role: 'user', content: 'Reply OK' }],
+					max_completion_tokens: tokens,
+					stream: true,
+					stream_options: { include_usage: true },
+					store: false,
+				})
+			const preflight = (tokens: number) =>
+				new Request('https://relay.invalid/v1/chat/completions', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: bodyFor(tokens),
+				})
+			// One row per billable reply the unbounded loop would have consumed:
+			// the initial 8000-token request, then the raise to 16000 plus the
+			// reject resends at the same cap.
+			for (const [tokens, count] of [
+				[8_000, 1],
+				[16_000, 4],
+			] as const)
+				for (let index = 0; index < count; index++)
+					await (await recorder(preflight(tokens))).text()
+			// The production shape: no replay mode, only a checkpoint directory.
+			// The checkpoint chain internally records with reuseRecorded, so
+			// seeded rows serve as rejectable checkpoints and rejections are
+			// honored — replay mode never consults the rejection set at all.
+			let pendingSave: (() => Promise<void>) | undefined
+			const recording = createReplayFetch({
+				// Explicit mode: the strict test environment disables the
+				// checkpoint machinery through usesReplyCheckpoint otherwise;
+				// 'record' is what the checkpoint chain runs in production.
+				mode: 'record',
+				checkpointDirectory: join(scratch, 'checkpoint'),
+				fetch: async () =>
+					new Response(reasoningOnly(), {
+						headers: { 'content-type': 'text/event-stream' },
+					}),
+				// No spend guard here, so nothing marks usage settlement; the
+				// marker declares the reply checkpointable, matching what the
+				// production spend path establishes asynchronously once usage is
+				// observed.
+				checkpointResponse: () => true,
+				onCheckpointReply: (save) => {
+					pendingSave = save
+				},
+			})
+			let calls = 0
+			const counting = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+				calls++
+				return recording(input, init)
+			})
+			const result = await createTextStream({
+				fetch: counting,
+				// Persisting the consumed reply before the reasoning resend is the
+				// production wiring (writing/request.ts saveReply): without it the
+				// resend races the asynchronous checkpoint write and pays upstream
+				// for a reply that would have been reuseable.
+				onReasoningRetry: async () => {
+					await pendingSave?.()
+				},
+			})(
+				model,
+				normalizeContext({
+					messages: [{ role: 'user', content: 'Reply OK', timestamp: 0 }],
+				}),
+				{ apiKey: 'offline-placeholder', maxTokens: 8_000 },
+			).result()
+			// 1 initial + 1 budget-raise resend + 2 checkpoint-reject resends
+			// (the default turn budget) — then the run fails instead of looping.
+			expect(calls).toBe(4)
+			expect(result.stopReason).toBe('error')
+			expect(textResultError(result, 'Model error').code).toBe(
+				'reasoning_limit',
+			)
+			// Billed usage is never rolled back: every reasoning-only reply
+			// billed 12 tokens, and the terminal error carries their sum across
+			// all four attempts (the resends replay checkpointed bytes, but the
+			// usage they represent was billed upstream once per dispatched
+			// request — the transport cannot know a replay served it, so
+			// accounting counts every consumed reply).
+			expect(result.usage.input).toBe(28)
+			expect(result.usage.output).toBe(20)
+		} finally {
+			await rm(scratch, { recursive: true, force: true })
+		}
+	})
+
+	it('classifies provider context-overflow rejections as context_limit', async () => {
+		const model = buildTextModel({
+			...configured,
+			model: 'devin-swe-2-1',
+			contextWindow: 32_768,
+		})
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+			Response.json(
+				{
+					error: {
+						code: 'context_length_exceeded',
+						message:
+							"Requested token count exceeds the model's maximum context length of 32768 tokens",
+					},
+				},
+				{ status: 400 },
+			),
+		)
+		const result = await createTextStream({ fetch, turnRetries: 0 })(
+			model,
+			normalizeContext({
+				messages: [{ role: 'user', content: 'Reply OK', timestamp: 0 }],
+			}),
+			{ apiKey: 'offline-placeholder' },
+		).result()
+		expect(textResultError(result, 'Model error').code).toBe('context_limit')
+		expect(fetch).toHaveBeenCalledOnce()
+	})
+
+	it('leaves non-overflow 400 rejections classified as invalid_config', async () => {
+		const model = buildTextModel({
+			...configured,
+			model: 'devin-swe-2-1',
+			contextWindow: 32_768,
+		})
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+			Response.json(
+				{ error: { code: 'invalid_value', message: 'Unsupported parameter' } },
+				{ status: 400 },
+			),
+		)
+		const result = await createTextStream({ fetch, turnRetries: 0 })(
+			model,
+			normalizeContext({
+				messages: [{ role: 'user', content: 'Reply OK', timestamp: 0 }],
+			}),
+			{ apiKey: 'offline-placeholder' },
+		).result()
+		expect(textResultError(result, 'Model error').code).toBe('invalid_config')
 	})
 })

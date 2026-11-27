@@ -23,7 +23,7 @@ export const model = {
 	baseUrl: 'https://relay.invalid/v1',
 	apiKey: 'offline-placeholder',
 	format: 'openai-completions',
-	model: 'devin-swe-2',
+	model: 'devin-swe-2-1',
 	contextWindow: 4096,
 	compat: 'auto',
 } as const

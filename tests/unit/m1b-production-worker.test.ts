@@ -32,6 +32,7 @@ import {
 	chapterImageBudget,
 	projectSpend,
 	quoteSpend,
+	type RunBudget,
 	requestedOutputTokens,
 	SpendBudgetError,
 } from '../../packages/creator/src/usage/spend'
@@ -183,14 +184,25 @@ test.each([
 			contextWindow: 4096,
 			maxOutputTokens: 256,
 		}
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', failure === 'higher allowance' ? '5' : '50')
-		vi.stubEnv('NL_RUN_ID', 'before-reopen')
+		const budget = () => ({
+			tokens: 2000000,
+			images: failure === 'higher allowance' ? 5 : 50,
+			runId: 'before-reopen',
+		})
 		vi.stubEnv('NL_REPLAY', '')
 		const chapterId = 'ch0001'
 		const prompts: string[] = []
 		const draws: string[] = []
 		let unavailable = true
+		// pi-ai retries a header-stage 503 twice inside one stream (spec §2.5:
+		// transport retries are pi-ai maxRetries 2) and the scheduler's transient
+		// retries then repeat the whole stage step twice more, so a persistent
+		// 503 costs 3 x 3 repair requests before the chapter is blocked.
+		// Truncated and invalid-patch replies are complete responses the
+		// transport does not retry, so those variants fail after one request.
+		const transportRetried =
+			failure !== 'truncated' && failure !== 'rejected patch'
+		const firstWindowPrompts = transportRetried ? 11 : 3
 		const fetch: typeof globalThis.fetch = async (input, init) => {
 			const { messages } = await new Request(input, init).json()
 			prompts.push(JSON.stringify(messages))
@@ -218,12 +230,19 @@ test.each([
 				})
 			return completion({ patch: '', items: [], merges: {} })
 		}
-		async function scheduler(project: Project) {
+		async function scheduler(project: Project, workerBudget: RunBudget) {
 			const work = await project.read(projectFiles.work('v0001', workId))
-			const { worker } = chapterWorker(project, 'v0001', work, models, {
-				fetch,
-				spend: projectSpend(project.database),
-			})
+			const { worker } = chapterWorker(
+				project,
+				'v0001',
+				work,
+				models,
+				{
+					fetch,
+					spend: projectSpend(project.database, workerBudget),
+				},
+				workerBudget,
+			)
 			return new ChapterScheduler(project.database, {
 				...worker,
 				async write() {},
@@ -247,54 +266,69 @@ test.each([
 				`source/production/${chapterId}/draft.nvs`,
 				'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。\n\nscene 灯火\nsource p0002\n\n: 桥边的灯亮了。\n',
 			)
-			const queue = await scheduler(project)
+			const queue = await scheduler(project, budget())
 			try {
 				project.tasks.registerWork({ workId, title: 'Paper boat' })
 				queue.start(workId, [chapterId])
 				queue.confirmVisual(workId)
 				await queue.idle()
-				expect(prompts).toHaveLength(3)
+				expect(prompts).toHaveLength(firstWindowPrompts)
 				expect(prompts[2]).toContain(
 					failure === 'rejected patch'
 						? 'Repair the staging patch and manifest'
 						: 'Repair the JSON manifest',
 				)
 				before = reservations(project)
-				expect(before.map(({ actual_tokens }) => actual_tokens)).toEqual([
-					15,
-					15,
-					failure === 'truncated' || failure === 'rejected patch' ? 15 : null,
-				])
+				expect(before.map(({ actual_tokens }) => actual_tokens)).toEqual(
+					transportRetried
+						? [15, 15, ...Array.from({ length: 9 }, () => null)]
+						: [15, 15, 15],
+				)
 			} finally {
 				queue.dispose()
 			}
 		}
 		unavailable = false
-		vi.stubEnv('NL_RUN_ID', 'after-reopen')
-		if (failure === 'lower allowance') vi.stubEnv('NL_RUN_IMAGE_CAP', '5')
-		if (failure === 'higher allowance') vi.stubEnv('NL_RUN_IMAGE_CAP', '6')
+		const resumedBudget = {
+			tokens: 2000000,
+			images:
+				failure === 'lower allowance'
+					? 5
+					: failure === 'higher allowance'
+						? 6
+						: 50,
+			runId: 'after-reopen',
+		}
 		using project = await Project.open(projectDir)
-		const queue = await scheduler(project)
+		const queue = await scheduler(project, resumedBudget)
 		try {
 			await queue.idle()
-			expect(prompts).toHaveLength(3)
+			expect(prompts).toHaveLength(firstWindowPrompts)
 			expect(reservations(project)).toEqual(before)
 			if (failure === 'lower allowance') {
-				expect(chapterImageBudget(project.database, workId)).toBe(0)
+				expect(
+					chapterImageBudget(project.database, workId, resumedBudget),
+				).toBe(0)
 				expect(prompts[2]).toContain('Hard limit for this whole chapter: 45')
 				expect(prompts[2]).toContain('cg-window')
 			}
 			if (failure === 'higher allowance') {
-				expect(chapterImageBudget(project.database, workId)).toBe(1)
+				expect(
+					chapterImageBudget(project.database, workId, resumedBudget),
+				).toBe(1)
 				expect(prompts[2]).toContain('Hard limit for this whole chapter: 0')
 			}
 			queue.retryChapter(workId, chapterId)
 			await queue.idle()
-			expect(prompts.slice(3)).toEqual([prompts[2]])
+			expect(prompts.slice(firstWindowPrompts)).toEqual([prompts[2]])
 			const after = reservations(project)
-			expect(after.slice(0, 3)).toEqual(before)
-			expect(after.slice(3)).toEqual([
-				{ id: 4, run_id: 'after-reopen', actual_tokens: 15 },
+			expect(after.slice(0, firstWindowPrompts)).toEqual(before)
+			expect(after.slice(firstWindowPrompts)).toEqual([
+				{
+					id: firstWindowPrompts + 1,
+					run_id: 'after-reopen',
+					actual_tokens: 15,
+				},
 			])
 			expect(queue.snapshot(workId).chapters[0].status).toBe('published')
 			expect(draws).toEqual(failure === 'higher allowance' ? ['room/day'] : [])
@@ -366,8 +400,11 @@ test('a painter format error after one repair materializes both base and variant
 })
 
 test('a later volume publishes with the reason from a reused series placeholder', async () => {
-	vi.stubEnv('NL_RUN_ID', 'offline-placeholder')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '5')
+	const budget: RunBudget = {
+		tokens: 2000000,
+		images: 5,
+		runId: 'offline-placeholder',
+	}
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
@@ -414,9 +451,14 @@ test('a later volume publishes with the reason from a reused series placeholder'
 		workId: laterWork.workId,
 		title: laterWork.title,
 	})
-	const { worker } = chapterWorker(project, 'v0002', laterWork, models, {
-		fetch,
-	})
+	const { worker } = chapterWorker(
+		project,
+		'v0002',
+		laterWork,
+		models,
+		{ fetch },
+		budget,
+	)
 	await project.writeFile(
 		`source/production/${laterWork.chapterIds[0]}/draft.nvs`,
 		'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。\n',
@@ -530,8 +572,11 @@ test('resume replaces an oversized drawing queue with one bounded staging repair
 		`stage:${chapterId}`,
 	])
 
-	vi.stubEnv('NL_RUN_ID', 'offline-restage')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '6')
+	const budget: RunBudget = {
+		tokens: 2000000,
+		images: 6,
+		runId: 'offline-restage',
+	}
 	const prompts: string[] = []
 	const { worker } = chapterWorker(
 		project,
@@ -559,6 +604,7 @@ test('resume replaces an oversized drawing queue with one bounded staging repair
 						})
 			},
 		},
+		budget,
 	)
 	const draws: string[] = []
 	const resumed = new ChapterScheduler(
@@ -576,7 +622,7 @@ test('resume replaces an oversized drawing queue with one bounded staging repair
 				return { status: 'drawn' }
 			},
 		},
-		{ imageBudget: (id) => chapterImageBudget(project.database, id) },
+		{ imageBudget: (id) => chapterImageBudget(project.database, id, budget) },
 	)
 	try {
 		resumed.continue(workId)
@@ -781,8 +827,6 @@ test('a reused pending variant queues its missing base before the variant', asyn
 })
 
 test('a settings save changes the next step of an active production session', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 	const { projectDir, workId } = await fixture()
 	const config = createConfigStore(directory)
 	await config.update(configuration)
@@ -825,6 +869,7 @@ test('a settings save changes the next step of an active production session', as
 		{ fetch },
 		() => {},
 		() => {},
+		{ tokens: 2000000, images: 50 },
 	)
 	try {
 		await production.remember(workId, projectDir)
@@ -868,11 +913,8 @@ test.each([
 ])(
 	'recording resumes an image budget pause: $scenario',
 	async ({ redraw, reject, firstImage, localRejection, zero }) => {
-		if (zero) {
-			vi.stubEnv('NL_RUN_ID', 'drawing')
-			vi.stubEnv('NL_RUN_TOKEN_CAP', '1000000')
-			vi.stubEnv('NL_RUN_IMAGE_CAP', '7')
-		}
+		let budget: RunBudget | undefined
+		if (zero) budget = { tokens: 1000000, images: 7, runId: 'drawing' }
 		const { projectDir, workId } = await fixture()
 		const config = createConfigStore(directory)
 		await config.update(configuration)
@@ -889,70 +931,82 @@ test.each([
 		let blockRewrite = false
 		const open = async () => {
 			const project = await Project.open(projectDir)
-			const admit = projectSpend(project.database)
+			const admit = budget ? projectSpend(project.database, budget) : undefined
 			const work = await project.read(projectFiles.work('v0001', workId))
-			const { worker, art } = chapterWorker(project, 'v0001', work, models, {
-				mode: 'record',
-				directory: join(directory, 'cassettes'),
-				async spend(request, send) {
-					if (blockImage && request.url.endsWith('/images/generations'))
-						throw new SpendBudgetError('超出工程预算')
-					if (request.url.endsWith('/chat/completions')) {
-						const { model } = await request.clone().json()
-						if (
-							(model === models.visual.model && !allowReview) ||
-							(model === models.main.model && blockRewrite)
-						)
+			const { worker, art } = chapterWorker(
+				project,
+				'v0001',
+				work,
+				models,
+				{
+					mode: 'record',
+					directory: join(directory, 'cassettes'),
+					async spend(request, send) {
+						if (blockImage && request.url.endsWith('/images/generations'))
 							throw new SpendBudgetError('超出工程预算')
-					}
-					return zero
-						? admit(request, send)
-						: send(request, await quoteSpend(request))
-				},
-				async fetch(input, init) {
-					const request = new Request(input, init)
-					const body = await request.json()
-					requests.push(body.model)
-					if (body.model === models.main.model)
-						painterPrompts.push(JSON.stringify(body.messages))
-					if (request.url.endsWith('/images/generations')) {
-						imagePrompts.push(body.prompt)
-						if (localRejection && imagePrompts.length === 1) {
-							blockRewrite = true
+						if (request.url.endsWith('/chat/completions')) {
+							const { model } = await request.clone().json()
+							if (
+								(model === models.visual.model && !allowReview) ||
+								(model === models.main.model && blockRewrite)
+							)
+								throw new SpendBudgetError('超出工程预算')
+						}
+						return zero && admit
+							? admit(request, send)
+							: send(request, await quoteSpend(request))
+					},
+					async fetch(input, init) {
+						const request = new Request(input, init)
+						const body = await request.json()
+						requests.push(body.model)
+						if (body.model === models.main.model)
+							painterPrompts.push(JSON.stringify(body.messages))
+						if (request.url.endsWith('/images/generations')) {
+							imagePrompts.push(body.prompt)
+							if (localRejection && imagePrompts.length === 1) {
+								blockRewrite = true
+								return Response.json({
+									data: [
+										{ b64_json: Buffer.from('not a PNG').toString('base64') },
+									],
+								})
+							}
+							const png = await sharp({
+								create: {
+									width: 64,
+									height: 36,
+									channels: 3,
+									background: 'red',
+								},
+							})
+								.png()
+								.toBuffer()
 							return Response.json({
-								data: [
-									{ b64_json: Buffer.from('not a PNG').toString('base64') },
-								],
+								data: [{ b64_json: png.toString('base64') }],
 							})
 						}
-						const png = await sharp({
-							create: { width: 64, height: 36, channels: 3, background: 'red' },
-						})
-							.png()
-							.toBuffer()
-						return Response.json({
-							data: [{ b64_json: png.toString('base64') }],
-						})
-					}
-					if (body.model === models.visual.model && rejectReview) {
-						rejectReview = false
-						if (!zero) blockImage = true
-						return completion({
-							pass: false,
-							failedChecks: ['description'],
-							feedback: 'Move the window to the center.',
-						})
-					}
-					return body.model === models.visual.model
-						? completion({ pass: true, failedChecks: [], feedback: '' })
-						: completion({
-								content:
-									localRejection && painterPrompts.length > 1
-										? 'A bright room with clear edges.'
-										: 'A sunny room.',
+						if (body.model === models.visual.model && rejectReview) {
+							rejectReview = false
+							if (!zero) blockImage = true
+							return completion({
+								pass: false,
+								failedChecks: ['description'],
+								feedback: 'Move the window to the center.',
 							})
+						}
+						return body.model === models.visual.model
+							? completion({ pass: true, failedChecks: [], feedback: '' })
+							: completion({
+									content:
+										localRejection && painterPrompts.length > 1
+											? 'A bright room with clear edges.'
+											: 'A sunny room.',
+								})
+					},
 				},
-			})
+				budget,
+			)
 			const queue = new ChapterScheduler(
 				project.database,
 				{
@@ -963,7 +1017,7 @@ test.each([
 				},
 				{
 					imageBudget: zero
-						? (id) => chapterImageBudget(project.database, id)
+						? (id) => chapterImageBudget(project.database, id, budget)
 						: undefined,
 				},
 			)
@@ -1013,8 +1067,7 @@ test.each([
 		blockImage = false
 		blockRewrite = false
 		if (zero) {
-			vi.stubEnv('NL_RUN_ID', 'review-only')
-			vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
+			budget = { tokens: 1000000, images: 0, runId: 'review-only' }
 			const { project, queue } = await open()
 			try {
 				queue.continue(workId)
@@ -1104,8 +1157,7 @@ test.each([
 )
 
 async function verifyFreshCandidates(returnUrl: boolean) {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
+	const budget: RunBudget = { tokens: 2000000, images: 50 }
 	const { projectDir, workId } = await fixture()
 	const config = createConfigStore(directory)
 	await config.update(configuration)
@@ -1187,6 +1239,7 @@ async function verifyFreshCandidates(returnUrl: boolean) {
 			},
 			() => {},
 			() => {},
+			budget,
 		)
 		try {
 			await production.remember(workId, projectDir)
@@ -1235,8 +1288,7 @@ async function verifyFreshCandidates(returnUrl: boolean) {
 test.each([false, true])(
 	'drawing tasks claim distinct legacy replies and reuse them on audit retry (%s)',
 	async (retryAudit) => {
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
+		const budget: RunBudget = { tokens: 2000000, images: 50 }
 		const { projectDir, workId } = await fixture()
 		using project = await Project.open(projectDir)
 		const work = await project.read(projectFiles.work('v0001', workId))
@@ -1250,7 +1302,7 @@ test.each([false, true])(
 		const red = await colored('red')
 		const blue = await colored('blue')
 		const generationRequests: Request[] = []
-		let rateLimitAudit = false
+		let rateLimitAudit = 0
 		const fetch: typeof globalThis.fetch = async (input, init) => {
 			const request = new Request(input, init)
 			if (request.url.endsWith('/images/generations')) {
@@ -1260,8 +1312,11 @@ test.each([false, true])(
 			const { model } = await request.json()
 			if (model !== configuration.models.visual.model)
 				return completion({ content: 'A sunny room.' })
-			if (rateLimitAudit) {
-				rateLimitAudit = false
+			// pi-ai retries a header-stage 429 twice inside one stream (spec
+			// §2.5), so a transient audit failure only surfaces once the
+			// provider stays down through all three transport attempts.
+			if (rateLimitAudit > 0) {
+				rateLimitAudit--
 				return new Response('rate limited', { status: 429 })
 			}
 			return completion({ pass: true, failedChecks: [], feedback: '' })
@@ -1271,7 +1326,8 @@ test.each([false, true])(
 			'v0001',
 			work,
 			await productionModels(config),
-			{ fetch, spend: projectSpend(project.database) },
+			{ fetch, spend: projectSpend(project.database, budget) },
+			budget,
 		)
 		const service = art()
 		const [seed, ...jobs] = await service.register(
@@ -1314,7 +1370,7 @@ test.each([false, true])(
 					},
 				)
 			if (i === 0 && retryAudit) {
-				rateLimitAudit = true
+				rateLimitAudit = 3
 				await expect(draw()).rejects.toMatchObject({ kind: 'transient' })
 				expect(imageReservations.all()).toEqual(initialImageReservations)
 			}
@@ -1345,8 +1401,6 @@ test('recording downloads fresh candidate bytes when generation returns the same
 })
 
 test('production records to NL_CASSETTE_DIR when no production directory is set', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 	const cassette = join(directory, 'general-cassette')
 	vi.stubEnv('NL_CASSETTE_DIR', cassette)
 	const { projectDir, workId } = await fixture()
@@ -1366,6 +1420,7 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 		{ mode: 'record', fetch },
 		() => {},
 		() => {},
+		{ tokens: 2000000, images: 50 },
 	)
 	try {
 		await production.remember(workId, projectDir)
@@ -1377,17 +1432,18 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 			.trim()
 			.split('\n')
 			.map((line) => JSON.parse(line))
-		expect(rows).toMatchObject([{ status: 400, path: '/v1/chat/completions' }])
+		expect(rows).toMatchObject([
+			{ status: 400, path: '/v1/chat/completions' },
+			{ status: 400, path: '/v1/chat/completions' },
+		])
 	} finally {
 		await production.close()
 	}
 })
 
 test('production refuses over-cap background preparation before the provider fetch', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '0')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 	const ledger = join(directory, 'usage.csv')
-	vi.stubEnv('NL_USAGE_CSV', ledger)
+	const budget: RunBudget = { tokens: 0, images: 50, usageCsv: ledger }
 	const { projectDir, workId } = await fixture()
 	const config = createConfigStore(directory)
 	await config.update(configuration)
@@ -1397,9 +1453,15 @@ test('production refuses over-cap background preparation before the provider fet
 	const production = createProduction(
 		directory,
 		config,
-		{ mode: 'record', directory: join(directory, 'cassettes'), fetch },
+		{
+			mode: 'record',
+			directory: join(directory, 'cassettes'),
+			fetch,
+			usageCsv: ledger,
+		},
 		() => {},
 		() => {},
+		budget,
 	)
 	try {
 		await production.remember(workId, projectDir)
@@ -1415,8 +1477,6 @@ test('production refuses over-cap background preparation before the provider fet
 })
 
 test('creator config.update applies the new image model and concurrency to queued draws', async () => {
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '2000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
 	const { projectDir, workId } = await fixture()
 	const config = createConfigStore(directory)
 	await config.update(configuration)
@@ -1514,6 +1574,7 @@ test('creator config.update applies the new image model and concurrency to queue
 		await (requests.length === 1 ? oldDraw.promise : newDraws.promise)
 		return Response.json({ data: [{ b64_json: 'dGVzdA==' }] })
 	}
+	vi.stubEnv('NL_E2E', '1')
 	vi.stubEnv('NL_CREATOR_GENERATION', String(generation))
 	vi.stubEnv('NL_CREATOR_DATA_DIR', directory)
 	vi.stubGlobal('fetch', fetch)
@@ -1524,6 +1585,9 @@ test('creator config.update applies the new image model and concurrency to queue
 		parent.emit('message', { ports: [transport] })
 		connected = true
 		await ready
+		await call('debug.setRunBudget', {
+			budget: { tokens: 2000000, images: 50 },
+		})
 		await call('production.continue', { workId })
 		await expect
 			.poll(() => requests)

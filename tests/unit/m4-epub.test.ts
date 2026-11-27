@@ -24,7 +24,10 @@ import type { TextConnection } from '../../packages/creator/src/models/text'
 import { artJson } from '../../packages/creator/src/pipeline/art/models'
 import { Project } from '../../packages/creator/src/project'
 import { createReplayFetch } from '../../packages/creator/src/replay'
-import { projectSpend } from '../../packages/creator/src/usage/spend'
+import {
+	projectSpend,
+	type RunBudget,
+} from '../../packages/creator/src/usage/spend'
 import {
 	classificationCases,
 	classificationExtraction,
@@ -49,11 +52,16 @@ vi.mock('../../packages/creator/src/pipeline/art/models', async (original) => {
 const connection: TextConnection = {
 	baseUrl: 'https://epub.invalid/v1',
 	apiKey: 'offline',
-	model: 'gpt-4o',
+	model: 'gemini-3.8-flash',
 	format: 'openai-completions',
 	compat: 'auto',
 	contextWindow: 128_000,
 }
+
+const caps = (tokens: number, images: number): RunBudget => ({
+	tokens,
+	images,
+})
 const image =
 	'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>'
 const xhtml = (body: string) =>
@@ -776,9 +784,7 @@ test.each(classificationCases)(
 				fallback: true,
 				candidates: [{ ...candidate, recommended: false }],
 			})
-			vi.stubEnv('NL_RUN_TOKEN_CAP', '0')
-			vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-			try {
+			{
 				using project = await Project.open(view.projectDir)
 				await expect(
 					screenImportedIllustrations(
@@ -793,13 +799,11 @@ test.each(classificationCases)(
 								mode: 'replay',
 								directory: folder,
 								fetch,
-								spend: projectSpend(project.database),
+								spend: projectSpend(project.database, caps(0, 0)),
 							},
 						},
 					),
 				).rejects.toThrow('超出工程预算')
-			} finally {
-				vi.unstubAllEnvs()
 			}
 			expect(fetch).not.toHaveBeenCalled()
 		} finally {

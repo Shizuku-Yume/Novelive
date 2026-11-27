@@ -20,7 +20,7 @@ test.each([
 		)
 		const pause = vi.fn(async (_ms: number) => {})
 		const result = await retryOwnerBookUnavailable(
-			'devin-swe-2',
+			'devin-swe-2-1',
 			new AbortController().signal,
 			send,
 			pause,
@@ -35,7 +35,7 @@ test.each([
 
 test.each([
 	['gemini-3.8-flash', 503],
-	['devin-swe-2', 429],
+	['devin-swe-2-1', 429],
 ] as const)('does not retry %s on HTTP %s', async (model, status) => {
 	const send = vi.fn(
 		async (_canRetry: boolean) => new Response(null, { status }),

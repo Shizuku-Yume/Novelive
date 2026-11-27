@@ -6,6 +6,11 @@ import { createConfigStore } from '../../../../packages/creator/src/config'
 import { importFileProject } from '../../../../packages/creator/src/import/wizard'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
+import {
+	isDigestRequest,
+	isPreviewSegmentRequest,
+	kernelSse,
+} from '../../kernel-sse'
 import { bible, picture } from '../m1b-art/fixture'
 import { writeScreeningEpub } from './books'
 import {
@@ -85,16 +90,16 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 		return completion({ content: '安静的河岸，远处一点灯火。' })
 	if (prompt.startsWith('Visually audit'))
 		return completion({ pass: true, failedChecks: [], feedback: '' })
-	if (prompt.startsWith('Preview fiction'))
-		return completion({
+	if (isPreviewSegmentRequest(body))
+		return kernelSse('submit_preview', {
 			summary: '纸船启程。',
 			characters: [],
 			locations: [],
 			timelineNotes: [],
 			foreshadowingHints: [],
 		})
-	if (prompt.startsWith('Summarize volume'))
-		return completion({ summary: '纸船继续前行。' })
+	if (isDigestRequest(body))
+		return kernelSse('submit_digest', { summary: '纸船继续前行。' })
 	assert.ok(prompt.includes('Chapter previews:'), prompt.slice(0, 200))
 	const ids = [
 		...new Set(

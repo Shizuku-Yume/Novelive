@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 1
+export const projectDatabaseVersion = 3
 
 const sqlLiterals = (values: readonly string[]) =>
 	values.map((value) => `'${value}'`).join(',')
@@ -168,13 +168,115 @@ const schema = `
 		next TEXT CHECK (json_valid(next))
 	) STRICT;
 	CREATE INDEX history_work_date ON history(work_id, at);
+	CREATE VIRTUAL TABLE source_paragraph USING fts5(
+		text,
+		work_id UNINDEXED,
+		chapter_id UNINDEXED,
+		paragraph_id UNINDEXED,
+		tokenize = 'trigram'
+	);
+	CREATE TABLE agent_run (
+		run_id TEXT PRIMARY KEY,
+		parent_run_id TEXT,
+		work_id TEXT NOT NULL,
+		stage TEXT NOT NULL,
+		scope_key TEXT NOT NULL,
+		chapter_id TEXT,
+		scene_id TEXT,
+		asset_id TEXT,
+		prompt_id TEXT NOT NULL,
+		prompt_version INTEGER NOT NULL,
+		role TEXT NOT NULL,
+		model TEXT NOT NULL,
+		api TEXT NOT NULL,
+		input_hash TEXT NOT NULL,
+		status TEXT NOT NULL CHECK (status IN ('running','ok','partial','escalated','interrupted')),
+		result_json TEXT CHECK (result_json IS NULL OR json_valid(result_json)),
+		unresolved_json TEXT CHECK (unresolved_json IS NULL OR json_valid(unresolved_json)),
+		usage_json TEXT CHECK (usage_json IS NULL OR json_valid(usage_json)),
+		reason TEXT,
+		started_at INTEGER NOT NULL,
+		ended_at INTEGER
+	) STRICT;
+	CREATE INDEX agent_run_scope ON agent_run(work_id, scope_key, input_hash, status);
+	CREATE TABLE agent_event (
+		run_id TEXT NOT NULL,
+		seq INTEGER NOT NULL,
+		kind TEXT NOT NULL,
+		payload_json TEXT CHECK (json_valid(payload_json)),
+		at INTEGER NOT NULL,
+		PRIMARY KEY (run_id, seq)
+	) STRICT;
 `
+
+type Migration = { version: number; statements: readonly string[] }
+// Additive schema migrations applied in order to existing project databases.
+// Version 1 is the baseline; fresh databases are created with the full
+// `schema` (which already contains every table), so migrations only run for
+// databases written before a table existed. Each entry raises user_version
+// to `migration.version`.
+const migrations: readonly Migration[] = [
+	{
+		version: 2,
+		statements: [
+			`CREATE VIRTUAL TABLE source_paragraph USING fts5(
+				text,
+				work_id UNINDEXED,
+				chapter_id UNINDEXED,
+				paragraph_id UNINDEXED,
+				tokenize = 'trigram'
+			)`,
+		],
+	},
+	{
+		version: 3,
+		statements: [
+			`CREATE TABLE agent_run (
+				run_id TEXT PRIMARY KEY,
+				parent_run_id TEXT,
+				work_id TEXT NOT NULL,
+				stage TEXT NOT NULL,
+				scope_key TEXT NOT NULL,
+				chapter_id TEXT,
+				scene_id TEXT,
+				asset_id TEXT,
+				prompt_id TEXT NOT NULL,
+				prompt_version INTEGER NOT NULL,
+				role TEXT NOT NULL,
+				model TEXT NOT NULL,
+				api TEXT NOT NULL,
+				input_hash TEXT NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('running','ok','partial','escalated','interrupted')),
+				result_json TEXT CHECK (result_json IS NULL OR json_valid(result_json)),
+				unresolved_json TEXT CHECK (unresolved_json IS NULL OR json_valid(unresolved_json)),
+				usage_json TEXT CHECK (usage_json IS NULL OR json_valid(usage_json)),
+				reason TEXT,
+				started_at INTEGER NOT NULL,
+				ended_at INTEGER
+			) STRICT`,
+			`CREATE INDEX agent_run_scope ON agent_run(work_id, scope_key, input_hash, status)`,
+			`CREATE TABLE agent_event (
+				run_id TEXT NOT NULL,
+				seq INTEGER NOT NULL,
+				kind TEXT NOT NULL,
+				payload_json TEXT CHECK (json_valid(payload_json)),
+				at INTEGER NOT NULL,
+				PRIMARY KEY (run_id, seq)
+			) STRICT`,
+		],
+	},
+]
 
 export function openProjectDatabase(path: string, create: boolean) {
 	const db = new DatabaseSync(path)
 	try {
 		const version = db.prepare('PRAGMA user_version').get()?.user_version
-		if (!(create ? version === 0 : version === projectDatabaseVersion)) {
+		const unsupported = create
+			? version !== 0
+			: typeof version !== 'number' ||
+				version < 1 ||
+				version > projectDatabaseVersion
+		if (unsupported) {
 			throw new ProjectError(
 				'unsupported_database',
 				path,
@@ -186,6 +288,23 @@ export function openProjectDatabase(path: string, create: boolean) {
 			db.exec(
 				`BEGIN; ${schema} PRAGMA user_version = ${projectDatabaseVersion}; COMMIT;`,
 			)
+		} else if (
+			typeof version === 'number' &&
+			version < projectDatabaseVersion
+		) {
+			for (const migration of migrations) {
+				if (typeof version !== 'number' || migration.version <= version)
+					continue
+				db.exec('BEGIN')
+				try {
+					for (const statement of migration.statements) db.exec(statement)
+					db.exec(`PRAGMA user_version = ${migration.version}`)
+					db.exec('COMMIT')
+				} catch (error) {
+					db.exec('ROLLBACK')
+					throw error
+				}
+			}
 		}
 		return db
 	} catch (error) {

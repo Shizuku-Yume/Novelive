@@ -134,7 +134,7 @@ test('M4 usage and stale assets', async () => {
 			// 模型 id 只出现在汇总表的行标签里，不再主导每一行
 			const byModelTable = page.getByRole('region', { name: '按模型汇总' })
 			await expect(byModelTable).toContainText('fixture-art-image')
-			await expect(byModelTable).toContainText('devin-swe-2')
+			await expect(byModelTable).toContainText('devin-swe-2-1')
 			const byDayTable = page.getByRole('region', { name: '按日汇总' })
 			await expect(byDayTable).toContainText('缓存命中')
 			// 内部 id（卷 id joined-<uuid>）绝不出现在界面上

@@ -10,7 +10,8 @@
 			"tests/**",
 			"!!**/node_modules",
 			"!!**/out",
-			"!!**/dist"
+			"!!**/dist",
+			"!!packages/creator/src/prompts/index.ts"
 		]
 	},
 	"javascript": {

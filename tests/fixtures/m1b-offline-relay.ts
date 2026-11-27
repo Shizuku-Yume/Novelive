@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFile } from 'node:fs/promises'
 import { bible, picture } from './cassettes/m1b-art/fixture'
+import {
+	isDigestRequest,
+	isPreviewSegmentRequest,
+	kernelSse,
+} from './kernel-sse'
 
 export const chapters = [
 	[
@@ -35,7 +39,6 @@ export type Admission = {
 	chapter: number
 	tokens: number | null
 	images: number | null
-	run: string
 	fault?: Fault
 	requestKey: string
 	outputCap?: number
@@ -151,6 +154,42 @@ export function fakeRelay(
 	let currentChapter = 0
 	let rejectedCandidates = 0
 	let clippedPortraits = 0
+	// Chapter-step transport faults (write/review/stage 429/503) must hold through
+	// pi-ai's two header-stage retries inside each stream plus the scheduler's
+	// two transient step retries on top — three whole streams of three requests
+	// each — so the chapter blocks and the eventual success is a
+	// consumer-visible explicit retry. Usage-free successes instead reject the
+	// replay checkpoint inside the same stream (no scheduler retry), so
+	// `missing-usage` holds through only pi-ai's retries: three hits exhaust
+	// the first step attempt and the consumer-visible pause follows. The
+	// drawing audit verifies the scheduler's in-band recovery: one stream of
+	// three transport attempts fails the draw step once, and the automatic
+	// second scheduler attempt then succeeds against a cleared fault.
+	const outageHits = (fault: Fault) =>
+		fault === 'drawing-rate-limit' ||
+		fault === 'review-raised-cap-rate-limit' ||
+		fault === 'missing-usage'
+			? 3
+			: 9
+	const transientHits = new Map<Fault, number>()
+	const consume = (fault: Fault) => {
+		const hits = (transientHits.get(fault) ?? 0) + 1
+		if (hits < outageHits(fault)) {
+			transientHits.set(fault, hits)
+			return true
+		}
+		transientHits.delete(fault)
+		return pending.delete(fault)
+	}
+	// Fidelity reviews every scene of a chapter in turn, so a scene-scoped
+	// review fault must only fire inside the retry chain of its first hit:
+	// later scenes and later chapters are reviewed through separate requests
+	// that are not the outage the scenario injects. The fault is armed once it
+	// starts firing and is dropped as soon as the chain is exhausted; a scene
+	// that did not match while the chain was live (or matches only after the
+	// chain ended) is never faulted.
+	const reviewFaultArmed = new Set<Fault>()
+
 	const fetch: typeof globalThis.fetch = async (input, init) => {
 		const request = new Request(input, init)
 		const url = new URL(request.url)
@@ -223,16 +262,16 @@ export function fakeRelay(
 						? 'quality'
 						: tools.includes('submit_review')
 							? 'review'
-							: prompt.startsWith('Write a visual novel adaptation')
-								? 'write'
-								: prompt.startsWith('You are the art director')
-									? 'stage'
-									: prompt.startsWith('Write only visible content')
-										? 'painter'
-										: prompt.startsWith('Visually audit')
-											? 'visual'
-											: prompt.startsWith('Preview fiction')
-												? 'preview'
+							: isPreviewSegmentRequest(body) || isDigestRequest(body)
+								? 'preview'
+								: prompt.startsWith('Write a visual novel adaptation')
+									? 'write'
+									: prompt.startsWith('You are the art director')
+										? 'stage'
+										: prompt.startsWith('Write only visible content')
+											? 'painter'
+											: prompt.startsWith('Visually audit')
+												? 'visual'
 												: 'synthesis'
 		const source = prompt.split('Source paragraphs:').at(-1) ?? ''
 		const paragraphs = [...source.matchAll(/^p(\d{4}): (.+)$/gm)]
@@ -255,6 +294,10 @@ export function fakeRelay(
 					)?.[1]
 				: undefined
 		const previous = admissions.at(-1)
+		const reviewDenials: Fault[] = [
+			'review-rate-limit',
+			'review-raised-cap-rate-limit',
+		]
 		const fault = faults.find(
 			(candidate) =>
 				pending.has(candidate) &&
@@ -291,15 +334,33 @@ export function fakeRelay(
 						currentChapter === 1) ||
 					(candidate === 'review-rate-limit' &&
 						operation === 'review' &&
-						prompt.includes('scene 河灯-1-2')) ||
+						prompt.includes('scene 河灯-1-2') &&
+						(!reviewFaultArmed.has(candidate) ||
+							!reviewDenials.some(
+								(denial) =>
+									denial !== candidate &&
+									admissions.some((row) => row.fault === denial),
+							))) ||
 					(candidate === 'review-raised-cap-rate-limit' &&
 						operation === 'review' &&
 						prompt.includes('scene 河灯-1-1') &&
-						previous?.fault === 'review-reasoning' &&
-						outputCap > (previous.outputCap ?? Infinity)) ||
+						Number(outputCap) > 3000 &&
+						(!reviewFaultArmed.has(candidate) ||
+							!reviewDenials.some(
+								(denial) =>
+									denial !== candidate &&
+									admissions.some((row) => row.fault === denial),
+							))) ||
 					(candidate === 'review-reasoning' &&
 						operation === 'review' &&
-						prompt.includes('scene 河灯-1-1')) ||
+						prompt.includes('scene 河灯-1-1') &&
+						!admissions.some(
+							(row) =>
+								row.operation === 'review' &&
+								row.chapter === 1 &&
+								row.tokens !== null &&
+								!row.fault,
+						)) ||
 					(candidate === 'drawing-framing-exhausted' &&
 						operation === 'image' &&
 						body.background === 'transparent' &&
@@ -328,8 +389,22 @@ export function fakeRelay(
 			fault &&
 			(fault !== 'drawing-technical-rejection' || ++rejectedCandidates === 2) &&
 			(fault !== 'drawing-framing-exhausted' || ++clippedPortraits === 4)
-		)
-			pending.delete(fault)
+		) {
+			if (reviewDenials.includes(fault)) reviewFaultArmed.add(fault)
+			if (
+				fault === 'missing-usage' ||
+				[
+					'staging-503',
+					'writing-503',
+					'rate-limit',
+					'drawing-rate-limit',
+					'review-rate-limit',
+					'review-raised-cap-rate-limit',
+				].includes(fault)
+			)
+				consume(fault)
+			else pending.delete(fault)
+		}
 		const status =
 			fault === 'rate-limit' ||
 			fault === 'drawing-rate-limit' ||
@@ -366,7 +441,6 @@ export function fakeRelay(
 						? 3
 						: Number(image)
 		if (fault === 'image-overdelivery') assert.equal(Number(body.n), 1)
-		const run = process.env.NL_RUN_ID ?? ''
 		const attributedChapter = /(?:scene 河灯-|fixture-(?:bank|cg)-)(\d+)/.exec(
 			String(image ? body.prompt : prompt),
 		)?.[1]
@@ -379,7 +453,6 @@ export function fakeRelay(
 			chapter,
 			tokens,
 			images,
-			run,
 			fault,
 			outputCap,
 			stagingRepair: /^Repair the staging patch and manifest: (.+)$/m.exec(
@@ -406,22 +479,13 @@ export function fakeRelay(
 		}
 		admissions.push(admission)
 		onAdmission?.(admission)
-		const csv = process.env.NL_USAGE_CSV
-		assert.ok(csv, 'Offline admission needs a run-specific CSV')
-		const log = () =>
-			appendFile(
-				csv,
-				`${run},${operation},1,${admission.tokens ?? ''},${admission.images ?? ''},${fault ?? ''}\n`,
-			)
 		try {
 			if (status === 200 && operation === 'visual' && chapter > 0)
 				await beforeAuditReply?.(request)
 		} catch (error) {
 			admission.tokens = admission.images = null
-			await log()
 			throw error
 		}
-		await log()
 		if (status !== 200)
 			return Response.json(
 				{
@@ -478,7 +542,7 @@ export function fakeRelay(
 				'stop',
 				'submit_quality',
 			)
-		if (operation === 'review')
+		if (operation === 'review') {
 			return fault === 'review-reasoning'
 				? completion(
 						'Considering the cited source.',
@@ -488,6 +552,7 @@ export function fakeRelay(
 						true,
 					)
 				: reply({ issues: [] }, 'stop', 'submit_review')
+		}
 		if (operation === 'visual')
 			return fault === 'audit-reasoning'
 				? completion(
@@ -511,17 +576,34 @@ export function fakeRelay(
 				: reply({
 						content: `A lantern on a quiet stone bridge at dusk. ${/fixture-(?:(?:bank|cg)-[\d-]+|framing-portrait)/.exec(prompt)?.[0] ?? ''}`,
 					})
-		if (operation === 'preview')
-			return reply({
-				summary: 'A paper boat drifts beneath a bridge.',
-				characters: [],
-				locations: [],
-				timelineNotes: [],
-				foreshadowingHints: [],
-			})
+		if (operation === 'preview') {
+			// No fault targets preview or digest, so admissions always carry the
+			// flat text tokens here; the SSE usage must match the admission row.
+			const usage = {
+				prompt_tokens: (tokens ?? 2000) - 200,
+				completion_tokens: 200,
+				total_tokens: tokens ?? 2000,
+			}
+			if (isDigestRequest(body))
+				return kernelSse(
+					'submit_digest',
+					{ summary: 'The paper boat follows the river.' },
+					usage,
+				)
+			return kernelSse(
+				'submit_preview',
+				{
+					summary: 'A paper boat drifts beneath a bridge.',
+					characters: [],
+					locations: [],
+					timelineNotes: [],
+					foreshadowingHints: [],
+				},
+				usage,
+			)
+		}
+
 		if (operation === 'synthesis') {
-			if (prompt.startsWith('Summarize volume'))
-				return reply({ summary: 'The paper boat follows the river.' })
 			assert.ok(
 				prompt.includes('Chapter previews:'),
 				'Unexpected synthesis request',

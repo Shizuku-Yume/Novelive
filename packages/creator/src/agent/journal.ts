@@ -1,0 +1,188 @@
+import { createHash } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import type { InputLike, PromptRef, RunScope } from './kernel.js'
+
+/**
+ * Canonical JSON: object keys sorted, undefined dropped. Stable across
+ * structurally-equal inputs so equal logical units share one input hash.
+ */
+function canonical(value: InputLike | undefined): string {
+	if (value === undefined) return 'null'
+	if (value === null || typeof value !== 'object') return JSON.stringify(value)
+	if (Array.isArray(value))
+		return `[${value.map((item) => canonical(item)).join(',')}]`
+	const record = value as { readonly [key: string]: InputLike | undefined }
+	const entries = Object.keys(record)
+		.sort()
+		.filter((key) => record[key] !== undefined)
+		.map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`)
+	return `{${entries.join(',')}}`
+}
+
+export function stableInputHash(
+	prompt: PromptRef,
+	model: string,
+	api: string,
+	input: InputLike,
+): string {
+	return createHash('sha256')
+		.update(
+			canonical({
+				prompt: { id: prompt.id, version: prompt.version },
+				model,
+				api,
+				input,
+			}),
+		)
+		.digest('hex')
+}
+
+// The agent_run/agent_event tables are created by project/database.ts
+// (migration version 3). This journal reads and writes them; it never creates them.
+export const projectDatabaseMinVersion = 3
+
+type RunningRow = {
+	runId: string
+	scope: RunScope
+	prompt: PromptRef
+	role: string
+	model: string
+	api: string
+	inputHash: string
+	parentRunId?: string
+	startedAt: number
+}
+
+type FinalRow = {
+	status: 'ok' | 'partial' | 'escalated' | 'interrupted'
+	resultJson?: string
+	unresolvedJson?: string
+	usageJson?: string
+	reason?: string
+	endedAt: number
+}
+
+export type ReusedRun<O> = {
+	runId: string
+	result: O
+	status: 'ok' | 'partial'
+	unresolved: { pointer: string; reason: string }[]
+}
+
+export class AgentRunJournal {
+	constructor(private readonly db: DatabaseSync) {}
+
+	/**
+	 * Insert the new running row. Any older `running` rows for the same scope
+	 * key are superseded: they were interrupted mid-flight (process died or the
+	 * run was never finalized) and the new run re-does the work from scratch.
+	 */
+	recordRunning(row: RunningRow) {
+		const workId = row.scope.workId
+		if (workId === undefined)
+			throw new Error('agent runs in the journal require scope.workId')
+		const insert = this.db.prepare(`INSERT INTO agent_run
+			(run_id, parent_run_id, work_id, stage, scope_key, chapter_id, scene_id, asset_id,
+			 prompt_id, prompt_version, role, model, api, input_hash, status, started_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`)
+		const supersede = this.db.prepare(
+			`UPDATE agent_run SET status = 'interrupted', ended_at = ?
+			 WHERE scope_key = ? AND status = 'running' AND run_id <> ?`,
+		)
+		this.db.exec('BEGIN')
+		try {
+			supersede.run(row.startedAt, row.scope.key, row.runId)
+			insert.run(
+				row.runId,
+				row.parentRunId ?? null,
+				workId,
+				row.scope.stage,
+				row.scope.key,
+				row.scope.chapterId ?? null,
+				row.scope.sceneId ?? null,
+				row.scope.assetId ?? null,
+				row.prompt.id,
+				row.prompt.version,
+				row.role,
+				row.model,
+				row.api,
+				row.inputHash,
+				row.startedAt,
+			)
+			this.db.exec('COMMIT')
+		} catch (error) {
+			this.db.exec('ROLLBACK')
+			throw error
+		}
+	}
+
+	finalize(runId: string, row: FinalRow) {
+		this.db
+			.prepare(
+				`UPDATE agent_run SET status = ?, result_json = ?, unresolved_json = ?,
+				 usage_json = ?, reason = ?, ended_at = ? WHERE run_id = ?`,
+			)
+			.run(
+				row.status,
+				row.resultJson ?? null,
+				row.unresolvedJson ?? null,
+				row.usageJson ?? null,
+				row.reason ?? null,
+				row.endedAt,
+				runId,
+			)
+	}
+
+	recordEvent(runId: string, seq: number, kind: string, payload: unknown) {
+		this.db
+			.prepare(
+				`INSERT OR REPLACE INTO agent_event (run_id, seq, kind, payload_json, at)
+				 VALUES (?, ?, ?, ?, ?)`,
+			)
+			.run(runId, seq, kind, JSON.stringify(payload ?? {}), Date.now())
+	}
+
+	/**
+	 * A successful run with the same scope key and input hash is reused verbatim.
+	 * 'interrupted' means an unfinished run exists for this scope key: the caller
+	 * must re-run (and supersede) it. undefined means nothing to reuse.
+	 */
+	reuse<O>(
+		scopeKey: string,
+		inputHash: string,
+	): ReusedRun<O> | 'interrupted' | undefined {
+		const completed = this.db
+			.prepare(
+				`SELECT run_id, status, result_json, unresolved_json FROM agent_run
+				 WHERE scope_key = ? AND input_hash = ? AND status IN ('ok','partial')
+				 ORDER BY ended_at DESC LIMIT 1`,
+			)
+			.get(scopeKey, inputHash) as
+			| {
+					run_id: string
+					status: 'ok' | 'partial'
+					result_json: string | null
+					unresolved_json: string | null
+			  }
+			| undefined
+		if (completed?.result_json != null) {
+			return {
+				runId: completed.run_id,
+				result: JSON.parse(completed.result_json) as O,
+				status: completed.status,
+				unresolved: completed.unresolved_json
+					? (JSON.parse(completed.unresolved_json) as {
+							pointer: string
+							reason: string
+						}[])
+					: [],
+			}
+		}
+		const running = this.db
+			.prepare(
+				`SELECT 1 FROM agent_run WHERE scope_key = ? AND status = 'running' LIMIT 1`,
+			)
+			.get(scopeKey)
+		return running ? 'interrupted' : undefined
+	}
+}

@@ -8,6 +8,7 @@ import {
 	chapterImageBudget,
 	noteReplayedImage,
 	projectSpend,
+	type RunBudget,
 } from '../../packages/creator/src/usage/spend'
 
 const origin = 'https://relay.example.test'
@@ -38,9 +39,11 @@ test('strict replay requires its own recording even when a project checkpoint ma
 })
 
 test('non-strict replay checkpoints a settled live miss instead of paying for it again', async () => {
-	vi.stubEnv('NL_RUN_ID', 'checkpoint-miss')
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '100000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '50')
+	const budget: RunBudget = {
+		tokens: 100000,
+		images: 50,
+		runId: 'checkpoint-miss',
+	}
 	using database = new DatabaseSync(':memory:')
 	const body = 'data: {"usage":{"total_tokens":15}}\n\ndata: [DONE]\n\n'
 	const fetch = vi.fn(
@@ -56,7 +59,7 @@ test('non-strict replay checkpoints a settled live miss instead of paying for it
 			directory,
 			checkpointDirectory: join(directory, 'checkpoint'),
 			fetch,
-			spend: projectSpend(database),
+			spend: projectSpend(database, budget),
 			onCheckpointReply: (callback) => {
 				save = callback
 			},
@@ -112,9 +115,7 @@ test('normalized replay rebinds UUID-bearing chapter IDs in authored responses',
 test.each([{ n: 2 }, { model: 'gpt-image-2.6-sunburst', n: 1 }])(
 	'strict replay reproduces settled image counts for %j and selects the budget-specific staging response',
 	async (imageRequest) => {
-		vi.stubEnv('NL_RUN_ID', 'staging')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '16')
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '100000')
+		const budget: RunBudget = { tokens: 100000, images: 16, runId: 'staging' }
 		using live = new DatabaseSync(':memory:')
 		const replayDb = join(directory, 'project.db')
 		using offline = new DatabaseSync(replayDb)
@@ -155,7 +156,7 @@ test.each([{ n: 2 }, { model: 'gpt-image-2.6-sunburst', n: 1 }])(
 			mode: 'record',
 			directory,
 			fetch: upstream,
-			spend: projectSpend(live),
+			spend: projectSpend(live, budget),
 		})
 		const recordStage = createReplayFetch({
 			mode: 'record',
@@ -163,7 +164,7 @@ test.each([{ n: 2 }, { model: 'gpt-image-2.6-sunburst', n: 1 }])(
 			fetch: upstream,
 		})
 		const staging = (database: DatabaseSync, workId = 'w') => {
-			const limit = chapterImageBudget(database, workId)
+			const limit = chapterImageBudget(database, workId, budget)
 			if (limit === undefined) throw new Error('Missing staging budget')
 			return request(limit)
 		}
@@ -175,7 +176,7 @@ test.each([{ n: 2 }, { model: 'gpt-image-2.6-sunburst', n: 1 }])(
 			directory,
 			fetch: upstream,
 			onReplay: (request, response) =>
-				noteReplayedImage(offline, request, response),
+				noteReplayedImage(offline, request, response, budget),
 		})
 		await (await replay(image())).text()
 		expect(await (await replay(staging(laterWork, 'later'))).json()).toEqual({
@@ -289,9 +290,13 @@ test('successful recording reuse composes with replay failure filtering without 
 
 test('recording an image download does not write a usage reservation row', async () => {
 	const usage = join(directory, 'usage.csv')
-	vi.stubEnv('NL_USAGE_CSV', usage)
 	const fetch = vi.fn(async () => new Response('image'))
-	const record = createReplayFetch({ mode: 'record', directory, fetch })
+	const record = createReplayFetch({
+		mode: 'record',
+		directory,
+		fetch,
+		usageCsv: usage,
+	})
 	expect(await (await record(`${origin}/rendered-image.png`)).text()).toBe(
 		'image',
 	)
@@ -303,7 +308,6 @@ test('recording an image download does not write a usage reservation row', async
 test('gate recording reserves private usage and strict misses retain only the request identity', async () => {
 	const usage = join(directory, 'usage.csv')
 	const missing = join(directory, 'missing.txt')
-	vi.stubEnv('NL_USAGE_CSV', usage)
 	vi.stubEnv('NL_REPLAY_MISSING_LOG', missing)
 	const upstream = vi.fn(async () => new Response('recorded'))
 	const request = {
@@ -315,10 +319,12 @@ test('gate recording reserves private usage and strict misses retain only the re
 		body: JSON.stringify({ model: 'gate-model', max_tokens: 512 }),
 	}
 	await (
-		await createReplayFetch({ mode: 'record', directory, fetch: upstream })(
-			`${origin}${path}`,
-			request,
-		)
+		await createReplayFetch({
+			mode: 'record',
+			directory,
+			fetch: upstream,
+			usageCsv: usage,
+		})(`${origin}${path}`, request)
 	).text()
 	expect(await readFile(usage, 'utf8')).toMatch(
 		/,gate-model,1,512,0,cassette recording/,

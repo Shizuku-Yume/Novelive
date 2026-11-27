@@ -134,6 +134,9 @@ describe('M0 configuration store', () => {
 				...fastConnection,
 				model: `${slot}-model`,
 				contextWindow,
+				// The legacy visual slot resolves with vision capability; the
+				// provider-model path carries the catalog flag instead.
+				...(slot === 'visual' ? { vision: true } : {}),
 			})
 		}
 		await store.update({ models: { main: { inheritFast: false } } })
@@ -271,14 +274,14 @@ describe('M0 configuration store', () => {
 					models: [
 						{
 							id: 'm-text',
-							name: 'claude-sonnet',
+							name: 'deepseek-v4.1-flash',
 							kind: 'text',
 							vision: true,
 							contextWindow: 200000,
 						},
 						{
 							id: 'm-img',
-							name: 'gpt-image-1',
+							name: 'gpt-image-2.6-sunburst',
 							kind: 'image',
 							quality: 'medium',
 							nativeMaxEdge: 2560,
@@ -300,13 +303,13 @@ describe('M0 configuration store', () => {
 			compat: 'anthropic-compat',
 			baseUrl: 'https://relay.example.test',
 			apiKey: secret,
-			model: 'claude-sonnet',
+			model: 'deepseek-v4.1-flash',
 			contextWindow: 200000,
 		})
 		expect(await store.resolveImageModel()).toMatchObject({
 			baseUrl: 'https://relay.example.test',
 			apiKey: secret,
-			model: 'gpt-image-1',
+			model: 'gpt-image-2.6-sunburst',
 			quality: 'medium',
 			nativeMaxEdge: 2560,
 			concurrency: 8,
@@ -323,7 +326,7 @@ describe('M0 configuration store', () => {
 					models: [
 						{
 							id: 'm-text',
-							name: 'claude-sonnet',
+							name: 'deepseek-v4.1-flash',
 							kind: 'text',
 							vision: true,
 							contextWindow: 200000,
@@ -344,26 +347,27 @@ describe('M0 configuration store', () => {
 					compat: 'openai',
 					baseUrl: 'https://shared.example.test/v1',
 					apiKey: 'legacy-key',
-					model: 'gpt-4o-mini',
+					model: 'deepseek-v4.1-flash',
 				},
-				main: { inheritFast: true, model: 'gpt-4o' },
-				visual: { inheritFast: true, model: 'gpt-4o' },
+				main: { inheritFast: true, model: 'gemini-3.8-flash' },
+				visual: { inheritFast: true, model: 'gemini-3.8-flash' },
 				image: {
 					baseUrl: 'https://shared.example.test/v1',
 					apiKey: 'legacy-key',
-					model: 'gpt-image-1',
+					model: 'gpt-image-2.6-sunburst',
 				},
 			},
 		})
 		const migrated = await store.migrateLegacyProviders()
 		expect(migrated.providers).toHaveLength(1)
 		expect(migrated.providers[0].models.map((m) => m.name)).toEqual([
-			'gpt-4o-mini',
-			'gpt-4o',
-			'gpt-image-1',
+			'deepseek-v4.1-flash',
+			'gemini-3.8-flash',
+			'gpt-image-2.6-sunburst',
 		])
 		expect(
-			migrated.providers[0].models.find((m) => m.name === 'gpt-4o')?.vision,
+			migrated.providers[0].models.find((m) => m.name === 'gemini-3.8-flash')
+				?.vision,
 		).toBe(true)
 		expect(migrated.assignments.fast).toBeDefined()
 		expect(migrated.assignments.main).toEqual(migrated.assignments.visual)

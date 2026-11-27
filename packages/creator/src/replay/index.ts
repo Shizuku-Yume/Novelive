@@ -35,6 +35,12 @@ export interface ReplayOptions {
 	reportMissing?: boolean
 	ignoreRecordedFailures?: boolean
 	spend?: ReturnType<typeof projectSpend>
+	/**
+	 * Recording-harness CSV log path. When set, cassette recording appends
+	 * one row per POST with the reserved/quoted token and image counts so
+	 * the harness can account spend outside the app.
+	 */
+	usageCsv?: string
 	onReplay?: (request: Request, response: Response) => Promise<void>
 	checkpointDirectory?: string
 	checkpointFallbackDirectory?: string
@@ -197,6 +203,17 @@ async function requestIdentity(
 			try {
 				const value = JSON.parse(text)
 				if (imageRequest && value?.n === 1) delete value.n
+				// prompt_cache_key is a cache-routing hint derived from the
+				// caller's session id (spec §2.3), not semantic request content:
+				// chat sessions and run scopes generate fresh ids per run, so the
+				// key would otherwise make every cassette identity volatile.
+				if (
+					value &&
+					typeof value === 'object' &&
+					'prompt_cache_key' in (value as Record<string, unknown>)
+				)
+					(value as Record<string, unknown>).prompt_cache_key =
+						'[prompt-cache-key]'
 				canonical = JSON.stringify(sortJson(value))
 			} catch {
 				canonical = text
@@ -662,7 +679,7 @@ function replayFetch(
 				admitted: Request,
 				quote?: Awaited<ReturnType<typeof quoteSpend>>,
 			) => {
-				if (process.env.NL_USAGE_CSV && admitted.method === 'POST') {
+				if (options.usageCsv && admitted.method === 'POST') {
 					const reservation =
 						quote ?? (await quoteSpend(admitted).catch(() => undefined))
 					const body = admitted.headers
@@ -671,7 +688,7 @@ function replayFetch(
 						? await admitted.clone().json()
 						: {}
 					await appendFile(
-						process.env.NL_USAGE_CSV,
+						options.usageCsv,
 						`${new Date().toISOString().slice(0, 10)},${String(body.model ?? 'image').replaceAll(',', '')},1,${reservation?.tokens ?? requestedOutputTokens(admitted, body) ?? 0},${reservation?.images ?? 0},cassette recording (${reservation ? 'reserved tokens and images' : 'reserved output tokens'})\n`,
 					)
 				}

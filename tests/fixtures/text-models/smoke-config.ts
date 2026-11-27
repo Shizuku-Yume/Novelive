@@ -14,7 +14,7 @@ export const smokeProfiles = [
 	},
 	{
 		format: 'openai-responses',
-		model: 'devin-swe-2',
+		model: 'devin-swe-2-1',
 		basePath: '/v1',
 		contextWindow: 256_000,
 	},

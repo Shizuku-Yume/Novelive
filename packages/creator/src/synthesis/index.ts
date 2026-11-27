@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import {
 	arr,
@@ -29,13 +30,10 @@ import {
 import {
 	buildTextModel,
 	createTextStream,
-	outputTokenBudget,
 	parseModelJson,
 	type TextConnection,
 	textResultError,
-	UnknownTextOutcomeError,
 } from '../models/text'
-import { splitChapter } from '../preview'
 import type { Project } from '../project'
 import { canonicalizeAdditions } from './canonicalize'
 import {
@@ -54,6 +52,54 @@ import {
 	validatePatch,
 } from './patch'
 import { validateStylePatch } from './style-references'
+
+// Legacy byte-based splitter retained verbatim from the pre-kernel preview
+// module so synthesis packet packing keeps its current behavior until window 03
+// migrates synthesis onto the agent kernel (real-token chunking).
+function splitChapter(paragraphs: string[], budget: number): string[] {
+	if (!Number.isSafeInteger(budget) || budget < 1)
+		throw new Error('Invalid preview budget')
+	const segments: string[] = []
+	let current = ''
+	for (const paragraph of paragraphs) {
+		if (current && current.length + 2 + paragraph.length > budget) {
+			segments.push(current)
+			current = ''
+		}
+		for (let offset = 0; offset < paragraph.length; ) {
+			const separator = current ? '\n\n' : ''
+			if (current.length + separator.length >= budget) {
+				segments.push(current)
+				current = ''
+				continue
+			}
+			let count = Math.min(
+				paragraph.length - offset,
+				budget - current.length - separator.length,
+			)
+			if (
+				offset + count < paragraph.length &&
+				/[\uD800-\uDBFF]/.test(paragraph[offset + count - 1])
+			)
+				count--
+			if (count === 0) {
+				if (!current)
+					throw new Error('Preview budget cannot fit Unicode character')
+				segments.push(current)
+				current = ''
+				continue
+			}
+			current += separator + paragraph.slice(offset, offset + count)
+			offset += count
+			if (offset < paragraph.length) {
+				segments.push(current)
+				current = ''
+			}
+		}
+	}
+	if (current) segments.push(current)
+	return segments
+}
 
 export class BibleChangedDuringSynthesisError extends Error {
 	constructor() {
@@ -493,7 +539,6 @@ export async function synthesizeVolume(
 		: model
 	const stream = createTextStream({
 		fetch: options.fetch,
-		stopOnUnknownOutcome: true,
 	})
 	if (
 		options.maxEvents !== undefined &&
@@ -555,7 +600,7 @@ export async function synthesizeVolume(
 	const contextBible = options.scope
 		? await readBible(project, options.scope)
 		: bible
-	const outputLimit = outputTokenBudget(model)
+	const outputLimit = model.maxTokens
 	const historyBudget = Math.min(1024, Math.floor(model.contextWindow / 16))
 	const registryBudget = Math.max(
 		0,
@@ -623,8 +668,6 @@ ${packetText.join('\n')}`
 	const inputFingerprint = hash(inputs)
 	const fingerprint = hash({ packetFormat, ...inputs })
 	const matching = saved?.fingerprint === fingerprint ? saved : legacyState
-	if (matching?.requestFailure)
-		throw new UnknownTextOutcomeError(matching.requestFailure)
 	let quarantineReason =
 		matching?.ready && matching.basis !== basis
 			? 'Bible changed before synthesis publication'
@@ -713,7 +756,6 @@ ${nextEvent.instructions}`
 					signal: options.signal,
 					timeoutMs: options.requestTimeoutMs,
 					outputLimit: requestOutputLimit,
-					cacheRetention: 'none',
 				},
 			).result()
 			if (response.stopReason !== 'stop') {
@@ -721,11 +763,6 @@ ${nextEvent.instructions}`
 					response,
 					`Synthesis stopped: ${response.stopReason}`,
 				)
-				if (error instanceof UnknownTextOutcomeError) {
-					state.requestFailure = error.message
-					await project.write(files.checkpoint, state)
-					throw error
-				}
 				if (focusedPrompt && error.code === 'reasoning_limit')
 					return request(focusedPrompt, contract, check)
 				throw error
@@ -986,8 +1023,24 @@ ${packets[packet]}`
 		state.selectionVersion = selectionVersion
 	}
 	async function choose(groups: readonly SelectionGroup[]) {
-		const selectionOutput = outputTokenBudget(selector)
-		const selectionBudget = selector.contextWindow - selectionOutput - 1024
+		const selectionOutput = selector.maxTokens
+		// Reserve what the transport can actually emit: the stream clamps
+		// maxTokens into the context window with a usage-anchored estimate plus
+		// safety margin, so a catalog model whose maxTokens equals its context
+		// window (e.g. relayed gemini-3.8-flash) never consumes the whole window
+		// as output reserve — which would leave a negative input budget and make
+		// every selection batch impossible. The estimate derives from each
+		// prompt, so the budget is computed per batch below.
+		const inputBudget = (prompt: string) =>
+			selector.contextWindow -
+			clampMaxTokensToContext(
+				selector,
+				normalizeContext({
+					messages: [{ role: 'user' as const, content: prompt, timestamp: 0 }],
+				}),
+				selectionOutput,
+			) -
+			1024
 		const progressBudget = Math.min(
 			8192,
 			Math.floor(selector.contextWindow / 8),
@@ -1029,7 +1082,7 @@ Candidates:
 ${scopes.flatMap(({ lines }) => lines).join('\n')}`
 		}
 		const fits = (prompt: string) =>
-			bytes(prompt) + bytes(repairPrefix) < selectionBudget
+			bytes(prompt) + bytes(repairPrefix) < inputBudget(prompt)
 		const whole = promptFor(numbered)
 		const batches: (typeof numbered)[] = []
 		const addBatch = (group: (typeof numbered)[number]) => {
@@ -1099,8 +1152,9 @@ ${scopes.flatMap(({ lines }) => lines).join('\n')}`
 			const { last } = scopes[scopes.length - 1]
 			let keep = state.selections?.[index]
 			if (!keep) {
+				const batchPrompt = promptFor(scopes)
 				const answer = await request(
-					promptFor(scopes),
+					batchPrompt,
 					selection,
 					(value) => {
 						if (
@@ -1129,7 +1183,7 @@ ${scopes.flatMap(({ lines }) => lines).join('\n')}`
 					{
 						connection: options.selectionConnection,
 						requestModel: selector,
-						inputBudget: selectionBudget,
+						inputBudget: inputBudget(batchPrompt),
 						requestOutputLimit: selectionOutput,
 					},
 				)

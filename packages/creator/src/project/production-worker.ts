@@ -12,7 +12,7 @@ import type { createConfigStore } from '../config'
 import { withProjectEdits } from '../editor/history/storage'
 import { replaceMarkSuggestions } from '../editor/marks'
 import { type CapturedChapterRules, captureChapterRules } from '../editor/rules'
-import { TextModelError, UnknownTextOutcomeError } from '../models/text'
+import { TextModelError } from '../models/text'
 import {
 	type ArtBible,
 	type ArtJob,
@@ -42,7 +42,11 @@ import {
 import { existing, readBible } from '../synthesis/patch'
 import { validateStyleReferences } from '../synthesis/style-references'
 import { usageMethods, withUsage } from '../usage'
-import { SpendBudgetError, settledChapterImageBudget } from '../usage/spend'
+import {
+	type RunBudget,
+	SpendBudgetError,
+	settledChapterImageBudget,
+} from '../usage/spend'
 import type { Project } from './index'
 import { resolveBible } from './series/resolve'
 
@@ -145,7 +149,10 @@ export function chapterWorker(
 	work: Work,
 	models: Awaited<ReturnType<typeof productionModels>>,
 	replay?: ReplayOptions,
+	runBudget?: RunBudget | (() => RunBudget | undefined),
 ) {
+	const currentBudget = () =>
+		typeof runBudget === 'function' ? runBudget() : runBudget
 	const fetch = createReplayFetch(replay)
 	const legacyDrawingClaims = new Map<string, Map<string, number>>()
 	const art = (
@@ -372,7 +379,6 @@ export function chapterWorker(
 						error instanceof SpendBudgetError ||
 						(error instanceof Error &&
 							error.cause instanceof SpendBudgetError) ||
-						error instanceof UnknownTextOutcomeError ||
 						ctx.signal.aborted ||
 						((checkpoint || ctx.resumingBudget) &&
 							error instanceof TextModelError &&
@@ -446,6 +452,7 @@ export function chapterWorker(
 					project.database,
 					work.workId,
 					ctx.signal,
+					currentBudget(),
 				)
 				const registry = await service.registry()
 				const journal = stagingJournal(ctx.workId, ctx.chapterId)

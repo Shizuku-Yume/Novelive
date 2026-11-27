@@ -7,9 +7,13 @@ synthetic M1a unit inputs while real-book quality acceptance remains separate.
 
 `fixture.ts` supplies two volumes and three fictional chapters. `author.ts`
 rebuilds request hashes with the existing replay recorder against an in-process
-SSE responder only; it cannot access the network. It includes successful preview
-and digest responses, one schema repair, repeated invalid JSON and token-limit
-termination. No credentials or paid model calls are needed.
+SSE responder only; it cannot access the network. Preview runs on the agent
+kernel: structured output arrives as `submit_preview` / `submit_digest` tool
+calls, so the cassette exercises the kernel path end to end — constrained
+finish tools, schema-validation feedback on malformed finish arguments
+(`fixture-preview-repair`), and escalation when a run never submits valid
+output (`fixture-preview-invalid`). No credentials or paid model calls are
+needed.
 
 Regenerate from the repository root with:
 

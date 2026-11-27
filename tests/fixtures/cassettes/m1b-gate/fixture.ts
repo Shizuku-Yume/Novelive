@@ -27,7 +27,7 @@ export const configuration = {
 		main: { ...text, model: 'fixture-art-main', inheritFast: false },
 		writing: {
 			...text,
-			model: 'devin-swe-2',
+			model: 'devin-swe-2-1',
 			maxOutputTokens: 3000,
 			inheritFast: false,
 		},

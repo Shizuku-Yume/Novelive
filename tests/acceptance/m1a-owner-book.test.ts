@@ -16,7 +16,6 @@ import { expect, test } from 'vitest'
 import { headingRules } from '../../packages/creator/src/import/txt'
 import {
 	buildTextModel,
-	outputTokenBudget,
 	type TextConnection,
 	TextModelError,
 } from '../../packages/creator/src/models/text'
@@ -113,12 +112,12 @@ test.skipIf(
 	'M1a/07 imports a complete public-domain book and compares one real volume on disk',
 	async () => {
 		const synthesisModel =
-			process.env.NL_OWNER_BOOK_SYNTHESIS_MODEL ?? 'devin-swe-2'
+			process.env.NL_OWNER_BOOK_SYNTHESIS_MODEL ?? 'devin-swe-2-1'
 		const selectionModel =
 			process.env.NL_OWNER_BOOK_SELECTION_MODEL ?? synthesisModel
 		if (
 			[synthesisModel, selectionModel].some(
-				(model) => !['devin-swe-2', 'gemini-3.8-flash'].includes(model),
+				(model) => !['devin-swe-2-1', 'gemini-3.8-flash'].includes(model),
 			)
 		)
 			throw new Error('Unexpected synthesis or selection model')
@@ -209,7 +208,7 @@ test.skipIf(
 			maxOutputTokens: 32_768,
 		}
 		const timeoutFor = (slot: TextConnection) =>
-			requestTimeout(outputTokenBudget(buildTextModel(slot)))
+			requestTimeout(buildTextModel(slot).maxTokens)
 		const stats = {
 			calls: 0,
 			tokens: 0,

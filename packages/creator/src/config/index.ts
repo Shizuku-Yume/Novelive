@@ -122,7 +122,12 @@ function pruneAssignments(
 	return next
 }
 
-function textModel(config: Config, slot: TextSlot): Config['models']['fast'] {
+export type ResolvedTextModel = Config['models']['fast'] & {
+	/** Provider-model vision capability; legacy visual slot implies it. */
+	vision?: boolean
+}
+
+function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 	const hit = findProviderModel(config.providers, config.assignments?.[slot])
 	if (hit && hit.model.kind === 'text') {
 		return withTextSlot(
@@ -136,16 +141,22 @@ function textModel(config: Config, slot: TextSlot): Config['models']['fast'] {
 				...(hit.model.maxOutputTokens !== undefined
 					? { maxOutputTokens: hit.model.maxOutputTokens }
 					: {}),
+				...(hit.model.vision !== undefined ? { vision: hit.model.vision } : {}),
 			},
 			slot,
 		)
 	}
 	const { models } = config
-	if (slot === 'fast') return withTextSlot(models.fast, slot)
+	const legacy = (resolved: Config['models']['fast']): ResolvedTextModel =>
+		slot === 'visual' ? { ...resolved, vision: true } : resolved
+	if (slot === 'fast') return withTextSlot(legacy(models.fast), slot)
 	const { inheritFast, ...model } = models[slot]
-	if (!inheritFast) return withTextSlot(model, slot)
+	if (!inheritFast) return withTextSlot(legacy(model), slot)
 	const { format, compat, baseUrl, apiKey } = models.fast
-	return withTextSlot({ ...model, format, compat, baseUrl, apiKey }, slot)
+	return withTextSlot(
+		legacy({ ...model, format, compat, baseUrl, apiKey }),
+		slot,
+	)
 }
 
 function imageModel(config: Config): Config['models']['image'] {
@@ -467,6 +478,8 @@ export function createConfigStore(userData: string) {
 								...production.roleModels,
 							},
 							writer: production.writer ?? currentProduction.writer,
+							textConcurrency:
+								production.textConcurrency ?? currentProduction.textConcurrency,
 						},
 					}),
 					models: {
@@ -496,12 +509,10 @@ export function createConfigStore(userData: string) {
 				return mask(config)
 			})
 		},
-		async resolveTextModel(slot: TextSlot): Promise<Config['models']['fast']> {
+		async resolveTextModel(slot: TextSlot): Promise<ResolvedTextModel> {
 			return textModel(requireConfig(await read()), slot)
 		},
-		async resolveRoleModel(
-			role: ProductionRole,
-		): Promise<Config['models']['fast']> {
+		async resolveRoleModel(role: ProductionRole): Promise<ResolvedTextModel> {
 			const config = requireConfig(await read())
 			return textModel(
 				config,
@@ -516,6 +527,10 @@ export function createConfigStore(userData: string) {
 				writer.presets.find(({ id }) => id === writer.defaultPresetId) ??
 				defaultProduction.writer.presets[0]
 			)
+		},
+		async resolveTextConcurrency(): Promise<number> {
+			const { production } = requireConfig(await read())
+			return production?.textConcurrency ?? 6
 		},
 		async resolveImageModel(): Promise<Config['models']['image']> {
 			return imageModel(requireConfig(await read()))

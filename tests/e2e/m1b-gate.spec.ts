@@ -300,13 +300,18 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 				NL_PRODUCTION_FALLBACK_DIR: '',
 				NL_IMAGE_BASE_URL: baseUrl,
 				NL_IMAGE_API_KEY: 'offline-placeholder',
-				NL_RUN_TOKEN_CAP: '0',
-				NL_RUN_IMAGE_CAP: '0',
+				NL_E2E: '1',
 			},
 		})
 		try {
 			const page = await app.firstWindow()
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
+			await page.evaluate(
+				() =>
+					window.novelive.call('debug.setRunBudget', {
+						budget: { tokens: 0, images: 0 },
+					}).promise,
+			)
 			await page
 				.evaluate(
 					async ({ configuration, baseUrl, projects, source }) => {
@@ -400,9 +405,7 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 					NL_PRODUCTION_FALLBACK_DIR: fallback,
 					NL_IMAGE_BASE_URL: baseUrl,
 					NL_IMAGE_API_KEY: 'offline-placeholder',
-					NL_RUN_TOKEN_CAP: '1000000',
-					NL_RUN_IMAGE_CAP: '0',
-					NL_USAGE_CSV: '',
+					NL_E2E: '1',
 				},
 			})
 		const expectProductionError = async (page: Page, workId: string) => {
@@ -422,6 +425,12 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 			})
 			const page = await app.firstWindow()
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
+			await page.evaluate(
+				() =>
+					window.novelive.call('debug.setRunBudget', {
+						budget: { tokens: 1_000_000, images: 0 },
+					}).promise,
+			)
 			return page
 		}
 		const app = await launch()
@@ -555,7 +564,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			throw new Error('Missing stub address')
 		const baseUrl = `http://127.0.0.1:${address.port}/v1`
 		skipOnboarding(join(root, 'profile'))
-		const launch = (cap: string) =>
+		const launch = () =>
 			electron.launch({
 				executablePath: require('electron'),
 				args: ['apps/desktop', `--user-data-dir=${join(root, 'profile')}`],
@@ -568,10 +577,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 					NL_PRODUCTION_FALLBACK_DIR: fallback,
 					NL_IMAGE_BASE_URL: baseUrl,
 					NL_IMAGE_API_KEY: 'offline-placeholder',
-					NL_RUN_TOKEN_CAP: cap,
-					NL_RUN_TOKEN_SOFT_FRACTION: '0.8',
-					NL_RUN_IMAGE_CAP: '0',
-					NL_USAGE_CSV: '',
+					NL_E2E: '1',
 				},
 			})
 		const openQueue = async (page: Page) => {
@@ -587,7 +593,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			})
 			await app.close()
 		}
-		const app = await launch('100000')
+		const app = await launch()
 		try {
 			await app.evaluate(
 				({ dialog }, answers) => {
@@ -600,6 +606,12 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			)
 			const page = await app.firstWindow()
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
+			await page.evaluate(
+				() =>
+					window.novelive.call('debug.setRunBudget', {
+						budget: { tokens: 100_000, images: 0, softFraction: 0.8 },
+					}).promise,
+			)
 			await page.evaluate(
 				({ models }) =>
 					window.novelive.call('config.update', { models }).promise,
@@ -656,10 +668,16 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 		} finally {
 			await close(app)
 		}
-		const resumed = await launch('200000')
+		const resumed = await launch()
 		try {
 			const page = await resumed.firstWindow()
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
+			await page.evaluate(
+				() =>
+					window.novelive.call('debug.setRunBudget', {
+						budget: { tokens: 200_000, images: 0, softFraction: 0.8 },
+					}).promise,
+			)
 			await page.evaluate(
 				(image) =>
 					window.novelive.call('config.update', { models: { image } }).promise,

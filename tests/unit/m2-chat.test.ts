@@ -253,7 +253,11 @@ test('persists a branch-local summary without deleting the original history', as
 
 test('uses the catalog context window when the model limit is automatic', async () => {
 	const chat = await openFixture({
-		mainModel: () => ({ ...model, model: 'gpt-4.1', contextWindow: null }),
+		mainModel: () => ({
+			...model,
+			model: 'gemini-3.8-flash',
+			contextWindow: null,
+		}),
 	})
 	const { session } = await chat.call('chat.create', { workId })
 	const { sessionId } = session

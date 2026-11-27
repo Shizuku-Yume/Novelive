@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
+import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { compile, obj, opt, str } from '@earendil-works/pi-schema'
 import {
 	type ChapterPreview,
@@ -11,24 +11,42 @@ import {
 	version,
 } from '@novelive/format/model'
 import {
+	type AgentContext,
+	type AgentSpec,
+	pool,
+	runStructured,
+} from '../agent/index.js'
+import { loadPrompt } from '../agent/prompts.js'
+import {
 	buildTextModel,
 	createTextStream,
-	outputTokenBudget,
-	parseModelJson,
 	type TextConnection,
-	textResultError,
 } from '../models/text'
 import type { Project } from '../project'
 import { usagePhase } from '../usage'
+import { chunkDigestItems } from './digest.js'
+import {
+	mergeSegments,
+	type SegmentOutput,
+	segmentOutputSchema,
+} from './merge.js'
+import { type PreviewParagraph, segmentChapter } from './segments.js'
+
+export { chunkDigestItems } from './digest.js'
+export { mergeSegments, segmentOutputSchema } from './merge.js'
+export type { PreviewParagraph, PreviewSegment } from './segments.js'
+export { segmentChapter } from './segments.js'
 
 export interface PreviewChapter {
 	chapterId: string
 	volumeId: string
 	paragraphs: string[]
+	/** Real work id when the caller knows it; activates journal reuse per segment. */
+	workId?: string
 }
 
-const fields = compile(obj(chapterPreviewFields))
-const digestFields = compile(obj({ summary: str() }))
+const digestOutputSchema = obj({ summary: str() })
+
 const storedDigestSchema = obj(
 	{
 		...version,
@@ -38,6 +56,7 @@ const storedDigestSchema = obj(
 	},
 	{ open: true },
 )
+const storedDigest = compile(storedDigestSchema)
 type Details = Omit<ChapterPreview, 'chapterId' | 'formatVersion'>
 export type PreviewDigest = VolumeDigest & Omit<Details, 'summary'>
 
@@ -45,67 +64,137 @@ function fingerprint(input: unknown): string {
 	return createHash('sha256').update(JSON.stringify(input)).digest('hex')
 }
 
-function merge(parts: Details[]): Details {
-	return {
-		summary: parts.map((part) => part.summary).join('\n\n'),
-		characters: unique(parts.flatMap((part) => part.characters)),
-		locations: unique(parts.flatMap((part) => part.locations)),
-		timelineNotes: unique(parts.flatMap((part) => part.timelineNotes)),
-		foreshadowingHints: unique(
-			parts.flatMap((part) => part.foreshadowingHints),
-		),
+function tagged(paragraph: PreviewParagraph): string {
+	return `[${paragraph.id}] ${paragraph.text}`
+}
+
+type SegmentInput = {
+	language: string
+	preserveSourceWording: boolean
+	chapterId: string
+	segment: {
+		index: number
+		count: number
+		overlap: readonly string[]
+		paragraphs: readonly { id: string; text: string }[]
 	}
 }
 
-function unique<T>(items: T[]): T[] {
-	return [
-		...new Map(items.map((item) => [JSON.stringify(item), item])).values(),
-	]
+const chapterPrompt = loadPrompt('preview.chapter')
+
+const segmentSpec: Omit<AgentSpec<SegmentInput, SegmentOutput>, 'scope'> = {
+	prompt: chapterPrompt.ref,
+	role: 'fast',
+	finishTool: {
+		name: 'submit_preview',
+		description:
+			'Submit the structured reading notes for this text segment. Partial submissions are merged; rejected items come back with reasons.',
+	},
+	system: (input) => [
+		{ title: 'role', body: chapterPrompt.render({ language: input.language }) },
+		...(input.preserveSourceWording
+			? [
+					{
+						title: 'strict-extraction',
+						body: 'Keep characters concise: active on-stage cast, immediate family and spouses, and named recurring allies, antagonists or officials only. Omit one-line background guests and non-acting historical mentions. Quote distinctive specialized or technical terms verbatim in foreshadowingHints.',
+					},
+				]
+			: []),
+	],
+	context: (input) => [
+		{
+			type: 'text',
+			text: [
+				...(input.segment.overlap.length
+					? [
+							`End of the previous segment (continuity only; report nothing that happens exclusively inside it):\n${input.segment.overlap.join('\n\n')}`,
+						]
+					: []),
+				`Chapter ${input.chapterId}, segment ${input.segment.index + 1} of ${input.segment.count}:\n${input.segment.paragraphs.map(tagged).join('\n\n')}`,
+			].join('\n\n'),
+		},
+	],
+	task: () =>
+		'Read the text and submit the reading notes through the submit_preview tool.',
+	tools: [],
+	output: segmentOutputSchema,
+	verify: (output, input) => {
+		const known = new Set(input.segment.paragraphs.map(({ id }) => id))
+		const rejected: { item: unknown; pointer: string; reason: string }[] = []
+		const clean = (
+			entries: SegmentOutput['characters'],
+			kind: 'characters' | 'locations',
+		) => {
+			const accepted: SegmentOutput['characters'] = []
+			for (const [index, entry] of entries.entries()) {
+				const unknown = entry.evidence.filter((id) => !known.has(id))
+				if (entry.evidence.length > 0 && unknown.length === 0) {
+					accepted.push(entry)
+					continue
+				}
+				rejected.push({
+					item: entry,
+					pointer: `/${kind}/${index}`,
+					reason:
+						unknown.length > 0
+							? `evidence ids not in this segment: ${unknown.join(', ')}; cite only the paragraph ids of the text above`
+							: `no evidence; cite the paragraphs that show this ${kind === 'characters' ? 'character' : 'location'}`,
+				})
+			}
+			return accepted
+		}
+		return {
+			accepted: {
+				...output,
+				characters: clean(output.characters, 'characters'),
+				locations: clean(output.locations, 'locations'),
+			},
+			rejected,
+		}
+	},
+	budget: { turns: 2, softAt: 1 },
+	onExhausted: 'escalate',
 }
 
-export function splitChapter(paragraphs: string[], budget: number): string[] {
-	if (!Number.isSafeInteger(budget) || budget < 1)
-		throw new Error('Invalid preview budget')
-	const segments: string[] = []
-	let current = ''
-	for (const paragraph of paragraphs) {
-		if (current && current.length + 2 + paragraph.length > budget) {
-			segments.push(current)
-			current = ''
-		}
-		for (let offset = 0; offset < paragraph.length; ) {
-			const separator = current ? '\n\n' : ''
-			if (current.length + separator.length >= budget) {
-				segments.push(current)
-				current = ''
-				continue
-			}
-			let count = Math.min(
-				paragraph.length - offset,
-				budget - current.length - separator.length,
-			)
-			if (
-				offset + count < paragraph.length &&
-				/[\uD800-\uDBFF]/.test(paragraph[offset + count - 1])
-			)
-				count--
-			if (count === 0) {
-				if (!current)
-					throw new Error('Preview budget cannot fit Unicode character')
-				segments.push(current)
-				current = ''
-				continue
-			}
-			current += separator + paragraph.slice(offset, offset + count)
-			offset += count
-			if (offset < paragraph.length) {
-				segments.push(current)
-				current = ''
-			}
-		}
-	}
-	if (current) segments.push(current)
-	return segments
+type DigestInput = {
+	language: string
+	volumeId: string
+	previews: string
+	/** Chunk index within the volume reduce pass, when this is a partial. */
+	part?: { index: number; count: number }
+}
+
+const digestPrompt = loadPrompt('preview.digest')
+
+const digestSpec: Omit<AgentSpec<DigestInput, { summary: string }>, 'scope'> = {
+	prompt: digestPrompt.ref,
+	role: 'fast',
+	finishTool: {
+		name: 'submit_digest',
+		description: 'Submit the volume-level digest summary.',
+	},
+	system: (input) => [
+		{ title: 'role', body: digestPrompt.render({ language: input.language }) },
+	],
+	context: (input) => [
+		{
+			type: 'text',
+			text: input.part
+				? `Part ${input.part.index + 1} of ${input.part.count} of the reading notes for volume ${input.volumeId}, in reading order. Compress only this part; a later pass combines the partial summaries:\n${input.previews}`
+				: `Chapter reading notes for volume ${input.volumeId}, in reading order:\n${input.previews}`,
+		},
+	],
+	task: (input) =>
+		input.part
+			? 'Compress this part of the notes into a partial digest that preserves every fact, and submit it through the submit_digest tool.'
+			: 'Compress the chapter notes into the volume digest and submit it through the submit_digest tool.',
+	tools: [],
+	output: digestOutputSchema,
+	budget: { turns: 2, softAt: 1 },
+	onExhausted: 'escalate',
+	// Digest input covers the whole volume, not one chapter: pin the cache
+	// session to the logical unit key instead of sharing the chapter prefix.
+	cacheScope: 'key',
 }
 
 async function existing<T>(read: () => Promise<T>): Promise<T | undefined> {
@@ -118,6 +207,57 @@ async function existing<T>(read: () => Promise<T>): Promise<T | undefined> {
 	}
 }
 
+function normalized(value: string): string {
+	return value.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function uniqueStrings(items: readonly string[]): string[] {
+	const seen = new Set<string>()
+	const out: string[] = []
+	for (const item of items) {
+		const id = normalized(item)
+		if (seen.has(id)) continue
+		seen.add(id)
+		out.push(item)
+	}
+	return out
+}
+
+type StoredEntity = {
+	name: string
+	description?: string
+	paragraphIds?: string[]
+}
+
+function mergeEntityLists(entries: readonly StoredEntity[]): StoredEntity[] {
+	const byName = new Map<
+		string,
+		{ name: string; description?: string; paragraphIds: string[] }
+	>()
+	for (const entry of entries) {
+		const id = normalized(entry.name)
+		const target = byName.get(id)
+		if (!target) {
+			byName.set(id, {
+				name: entry.name,
+				...(entry.description ? { description: entry.description } : {}),
+				paragraphIds: [...(entry.paragraphIds ?? [])],
+			})
+			continue
+		}
+		if (!target.description && entry.description)
+			target.description = entry.description
+		for (const evidence of entry.paragraphIds ?? [])
+			if (!target.paragraphIds.includes(evidence))
+				target.paragraphIds.push(evidence)
+	}
+	return [...byName.values()].map(({ name, description, paragraphIds }) => ({
+		name,
+		...(description ? { description } : {}),
+		...(paragraphIds.length ? { paragraphIds } : {}),
+	}))
+}
+
 export async function previewBook(
 	project: Project,
 	chapters: PreviewChapter[],
@@ -127,133 +267,277 @@ export async function previewBook(
 		preserveSourceWording?: boolean
 		signal?: AbortSignal
 		fetch?: typeof globalThis.fetch
+		concurrency?: number
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
-	const stream = createTextStream({ fetch: options.fetch })
-	const outputTokens = outputTokenBudget(model)
-	// Four tokens per UTF-16 unit conservatively cover UTF-8, with room for repair.
-	const budget = Math.floor((model.contextWindow - outputTokens - 1024) / 4)
+	// Real-token budgeting: reserve the model's own output allowance plus prompt
+	// overhead; what remains is the input room shared by overlap and new text.
+	// No character-per-token heuristics anywhere in the split path.
+	const outputReserve = Math.min(model.maxTokens, model.contextWindow >> 1)
+	const budget = model.contextWindow - outputReserve - 1024
 	if (budget < 1) throw new Error('Insufficient preview context')
-	async function request(
-		prompt: string,
-		digest: boolean,
-	): Promise<Details | { summary: string }> {
-		const messages: { role: 'user'; content: string; timestamp: number }[] = [
-			{ role: 'user', content: prompt, timestamp: 0 },
-		]
-		for (let attempt = 0; ; attempt++) {
-			options.signal?.throwIfAborted()
-			const result = await usagePhase('preview', () =>
-				stream(model, normalizeContext({ messages }), {
+	// Digest input room comes from the model's output allowance and prompt
+	// overhead exactly like the segment budget above; the payload cap derives
+	// the stable prompt prefix (system + context wrapper + task) with real-token
+	// estimation so a chunk never pushes the assembled request beyond the
+	// window. No ctx/4-style divisors: the reserve is the model's maxTokens.
+	const digestOverhead =
+		estimateTextTokens(
+			digestSpec
+				.system({ language: options.language, volumeId: '', previews: '' })
+				.map(
+					(section) =>
+						`<${section.title}>\n${section.body}\n</${section.title}>`,
+				)
+				.join('\n\n'),
+		) +
+		estimateTextTokens(
+			// The part banner is the larger of the two context wrappers, so
+			// chunking never underestimates what a request really carries.
+			`Part 1 of 1 of the reading notes for volume , in reading order. Compress only this part; a later pass combines the partial summaries:\n`,
+		) +
+		estimateTextTokens(
+			digestSpec.task({
+				language: options.language,
+				volumeId: '',
+				previews: '',
+				part: { index: 0, count: 1 },
+			}),
+		)
+	const digestPayloadBudget = budget - digestOverhead
+	if (digestPayloadBudget < 1)
+		throw new Error('Insufficient digest context after prompt overhead')
+	const stream = createTextStream({ fetch: options.fetch })
+	const ctx = {
+		model,
+		stream: (current, context, streamOptions) =>
+			usagePhase('preview', () =>
+				stream(current, context, {
+					...streamOptions,
 					apiKey: options.connection.apiKey,
 					signal: options.signal,
-					outputLimit: outputTokens,
-					cacheRetention: 'none',
-				}).result(),
-			)
-			if (['error', 'aborted', 'length'].includes(result.stopReason))
-				throw textResultError(result, `Preview stopped: ${result.stopReason}`)
-			const text = result.content
-				.flatMap((part) => (part.type === 'text' ? [part.text] : []))
-				.join('')
-			try {
-				const value = parseModelJson(text)
-				const checked = (digest ? digestFields : fields).validate(value)
-				if (!checked.ok) throw new Error(JSON.stringify(checked.errors))
-				return checked.value
-			} catch (error) {
-				if (attempt === 1) throw error
-				messages.push({
-					role: 'user',
-					content: options.preserveSourceWording
-						? `Repair JSON (keep exact keys summary, characters, locations, timelineNotes as string[], foreshadowingHints as string[]): ${String(error).slice(0, 240)}`
-						: `Repair JSON: ${String(error).slice(0, 64)}`,
-					timestamp: 0,
-				})
-			}
-		}
-	}
-	const previews: ChapterPreview[] = []
-	const digests: PreviewDigest[] = []
-	for (const volumeId of unique(chapters.map((chapter) => chapter.volumeId))) {
-		const volume: ChapterPreview[] = []
-		for (const chapter of chapters.filter(
+				} as Parameters<typeof stream>[2]),
+			),
+		apiKey: options.connection.apiKey,
+		db: project.database,
+		signal: options.signal,
+	} satisfies AgentContext
+	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
+	// Volumes are independent units: chapters fan out across the shared lane
+	// pool and each volume's digest starts as soon as its own chapters finish,
+	// so volumes overlap instead of waiting for one another.
+	async function previewVolume(volumeId: string) {
+		const volumeChapters = chapters.filter(
 			(chapter) => chapter.volumeId === volumeId,
-		)) {
-			options.signal?.throwIfAborted()
-			const file = projectFiles.preview(chapter.chapterId)
-			const inputFingerprint = fingerprint({
-				paragraphs: chapter.paragraphs,
-				language: options.language,
-				...(options.preserveSourceWording
-					? { preserveSourceWording: true }
-					: {}),
-			})
-			let preview = await existing(() => project.read(file))
-			if (
-				!preview ||
-				!('inputFingerprint' in preview) ||
-				preview.inputFingerprint !== inputFingerprint
-			) {
-				const parts: Details[] = []
-				let previous = ''
-				for (const segment of splitChapter(chapter.paragraphs, budget)) {
-					parts.push(
-						(await request(
-							`Preview fiction in ${options.language}. Return JSON with summary, characters and locations (arrays of {name, description}), timelineNotes and foreshadowingHints (string arrays). Report only visible unexplained hooks, not narrator predictions.${options.preserveSourceWording ? ' Keep characters concise: list active on-stage characters, immediate family/spouses, and named recurring allies/antagonists/officials with short role descriptions and any alternate/short names or titles used in the text; omit one-line background guests and non-acting historical mentions. List named settlements, landmarks, and primary venues in locations with exact names and alternate/short forms. For timelineNotes, emit 1-2 plain-text string items (main plot climax first, preferring decisive plot action over dialogue/monologue), each quoting contiguous turning-point sentence(s) verbatim from the text without ellipsis splicing and with only its direct actors (substituting canonical full names for pronouns or bare titles, keeping the immediate trigger clause and omitting bystander clauses or commentary). In foreshadowingHints, emit plain-text string items quoting the exact unresolved clue phrase verbatim and retaining distinctive specialized, architectural, occult/medical, or technical terms.' : ''}\nPrevious ending: ${previous}\nText:\n${segment}`,
-							false,
-						)) as Details,
+		)
+		const volume: (ChapterPreview | undefined)[] = new Array(
+			volumeChapters.length,
+		)
+		await Promise.all(
+			volumeChapters.map((chapter, position) =>
+				lanes.run(async () => {
+					options.signal?.throwIfAborted()
+					const file = projectFiles.preview(chapter.chapterId)
+					const inputFingerprint = fingerprint({
+						paragraphs: chapter.paragraphs,
+						language: options.language,
+						prompt: chapterPrompt.ref,
+						...(options.preserveSourceWording
+							? { preserveSourceWording: true }
+							: {}),
+					})
+					const stored = await existing(() => project.read(file))
+					if (
+						stored &&
+						'inputFingerprint' in stored &&
+						stored.inputFingerprint === inputFingerprint
+					) {
+						volume[position] = stored
+						return
+					}
+					const withIds: PreviewParagraph[] = chapter.paragraphs.map(
+						(text, index) => ({
+							id: `p${String(index + 1).padStart(4, '0')}`,
+							text,
+						}),
 					)
-					previous = segment.slice(-128)
-				}
-				const completed: ChapterPreview & { inputFingerprint: string } = {
-					formatVersion,
-					chapterId: chapter.chapterId,
-					...merge(parts),
-					inputFingerprint,
-				}
-				await project.write(file, completed)
-				preview = completed
-			}
-			volume.push(preview)
-			previews.push(preview)
-		}
+					const parts: SegmentOutput[] = []
+					for (const segment of segmentChapter(withIds, budget)) {
+						options.signal?.throwIfAborted()
+						const result = await runStructured(
+							{
+								...segmentSpec,
+								scope: {
+									...(chapter.workId !== undefined
+										? { workId: chapter.workId }
+										: {}),
+									stage: 'preview',
+									chapterId: chapter.chapterId,
+									key: `preview:${chapter.chapterId}:segment:${segment.index}`,
+								},
+							},
+							{
+								language: options.language,
+								preserveSourceWording: options.preserveSourceWording ?? false,
+								chapterId: chapter.chapterId,
+								segment: {
+									index: segment.index,
+									count: segment.count,
+									overlap: segment.overlap.map(tagged),
+									paragraphs: segment.paragraphs,
+								},
+							},
+							ctx,
+						)
+						if (result.status === 'policy_blocked')
+							throw new Error(
+								`Preview blocked by content policy in chapter ${chapter.chapterId}`,
+							)
+						if (result.status === 'escalated')
+							throw new Error(
+								`Preview segment ${segment.index + 1} of chapter ${chapter.chapterId} escalated: ${result.reason}`,
+							)
+						parts.push(result.value)
+					}
+					const completed: ChapterPreview & { inputFingerprint: string } = {
+						formatVersion,
+						chapterId: chapter.chapterId,
+						...mergeSegments(parts),
+						inputFingerprint,
+					}
+					await project.write(file, completed)
+					volume[position] = completed
+				}),
+			),
+		)
+		const finished = volume.map((preview) => {
+			if (!preview) throw new Error('Internal preview ordering error')
+			return preview
+		})
 		const file = projectFiles.digest(volumeId)
 		const cachedDigest = await existing(() => project.read(file))
-		let digest = compile(storedDigestSchema).check(cachedDigest)
-			? cachedDigest
-			: undefined
-		const inputFingerprint = fingerprint({ volume, language: options.language })
-		if (!digest || digest.inputFingerprint !== inputFingerprint) {
-			const details = merge(volume)
-			const summaries: string[] = []
-			for (const segment of splitChapter(
-				volume.map((preview) => JSON.stringify(preview)),
-				budget,
-			)) {
-				summaries.push(
-					(
-						await request(
-							`Summarize volume previews in ${options.language}; preserve characters, places, timeline and foreshadowing. Return JSON {"summary": string}.\n${segment}`,
-							true,
-						)
-					).summary,
+		let digest = storedDigest.check(cachedDigest) ? cachedDigest : undefined
+		const inputFingerprint = fingerprint({
+			volume: finished,
+			language: options.language,
+			prompt: digestPrompt.ref,
+		})
+		const firstWorkId = volumeChapters.find(
+			(chapter) => chapter.workId !== undefined,
+		)?.workId
+		// Map-reduce over real tokens: chapter notes are chunked at item
+		// boundaries so every request fits the payload budget; each chunk yields
+		// a partial summary and the partials are compressed again — recursively
+		// when a single volume outgrows even the reduce pass. Every run carries a
+		// distinct scope key so the journal reuses completed chunks individually.
+		// The recursion is depth-capped: a model emitting partial summaries at
+		// maximum length could otherwise keep items over the payload budget
+		// forever (an over-budget item forms a singleton chunk, so the item
+		// count never decreases) and recurse without end. Four passes compress
+		// even a library-sized volume; beyond that the model output is
+		// pathological and the volume escalates instead of burning budget.
+		const digestDepthCap = 4
+		const runDigest = async (
+			items: readonly string[],
+			depth: number,
+		): Promise<string> => {
+			const chunks = chunkDigestItems(items, digestPayloadBudget)
+			const summarize = async (
+				previews: string,
+				part: { index: number; count: number } | undefined,
+				key: string,
+			) => {
+				const result = await lanes.run(() =>
+					runStructured(
+						{
+							...digestSpec,
+							scope: {
+								...(firstWorkId !== undefined ? { workId: firstWorkId } : {}),
+								stage: 'preview',
+								key,
+							},
+						},
+						{
+							language: options.language,
+							volumeId,
+							previews,
+							...(part !== undefined ? { part } : {}),
+						},
+						ctx,
+					),
 				)
+				if (result.status === 'escalated')
+					throw new Error(
+						`Digest for volume ${volumeId} escalated: ${result.reason}`,
+					)
+				if (result.status === 'policy_blocked')
+					throw new Error(
+						`Digest for volume ${volumeId} blocked by content policy`,
+					)
+				return result.value.summary
 			}
+			if (chunks.length === 1)
+				return summarize(
+					chunks[0].join('\n'),
+					undefined,
+					depth === 0
+						? `preview-digest:${volumeId}`
+						: `preview-digest:${volumeId}:reduce:${depth}`,
+				)
+			if (depth >= digestDepthCap)
+				throw new Error(
+					`Digest for volume ${volumeId} did not converge after ${digestDepthCap} reduce passes: the model returns summaries too long to compress; rerun with a larger-context model`,
+				)
+			const partials = await Promise.all(
+				chunks.map((chunk, index) =>
+					summarize(
+						chunk.join('\n'),
+						{ index, count: chunks.length },
+						`preview-digest:${volumeId}:chunk:${depth}:${index}`,
+					),
+				),
+			)
+			return runDigest(partials, depth + 1)
+		}
+		const characters = mergeEntityLists(
+			finished.flatMap((preview) => preview.characters),
+		)
+		const locations = mergeEntityLists(
+			finished.flatMap((preview) => preview.locations),
+		)
+		const timelineNotes = uniqueStrings(
+			finished.flatMap((preview) => preview.timelineNotes),
+		)
+		const foreshadowingHints = uniqueStrings(
+			finished.flatMap((preview) => preview.foreshadowingHints),
+		)
+		if (!digest || digest.inputFingerprint !== inputFingerprint) {
+			const summary = await runDigest(
+				finished.map((preview) => JSON.stringify(preview)),
+				0,
+			)
 			digest = {
 				formatVersion,
 				volumeId,
-				summary: summaries.join('\n\n'),
-				characters: details.characters,
-				locations: details.locations,
-				timelineNotes: details.timelineNotes,
-				foreshadowingHints: details.foreshadowingHints,
+				summary,
+				characters,
+				locations,
+				timelineNotes,
+				foreshadowingHints,
 				inputFingerprint,
 			}
 			await project.write(file, digest)
 		}
-		digests.push(digest)
+		return { previews: finished, digest }
 	}
-	return { previews, digests }
+	const volumes = await Promise.all(
+		[...new Set(chapters.map((chapter) => chapter.volumeId))].map((volumeId) =>
+			previewVolume(volumeId),
+		),
+	)
+	return {
+		previews: volumes.flatMap((volume) => volume.previews),
+		digests: volumes.map((volume) => volume.digest),
+	}
 }

@@ -14,7 +14,7 @@ export const configuration = {
 	...base,
 	models: {
 		...base.models,
-		writing: { ...base.models.writing, model: 'devin-swe-2' },
+		writing: { ...base.models.writing, model: 'devin-swe-2-1' },
 	},
 } satisfies CommandInput<'config.update'>
 

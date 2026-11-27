@@ -7,6 +7,7 @@ import {
 	projectFiles,
 	type WorkSettings,
 } from '@novelive/format/model'
+import { SourceIndex } from '../../source-index'
 import type { Project } from '../index'
 
 export type JoinBook = {
@@ -150,6 +151,14 @@ async function writeVolume(
 			sceneIds: [],
 			cg: [],
 		})
+		new SourceIndex(project.database).updateChapter(
+			workId,
+			chapterId,
+			chapter.paragraphs.map((text, i) => ({
+				id: `p${String(i + 1).padStart(4, '0')}`,
+				text,
+			})),
+		)
 	}
 	if (book.original)
 		await writeFile(

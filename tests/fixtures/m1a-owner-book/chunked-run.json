@@ -1,7 +1,7 @@
 {
 	"formatVersion": 1,
 	"volumeId": "v0001",
-	"model": "devin-swe-2",
+	"model": "devin-swe-2-1",
 	"biblePatch": [
 		{
 			"op": "add",

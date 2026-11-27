@@ -7,6 +7,12 @@
 - **桌面宿主**：Novelive 是基于 Electron 的桌面应用，支持 Windows、macOS、Linux。正式版只提供 Electron 桌面应用，不做网页播放器。
 - **IPC 与自定义资源协议**：界面与后台之间通过 IPC 传递命令和事件；图片等资源通过自定义协议直接从 `.novelive` 作品包或工程文件夹读取。**不起本地 HTTP 服务。**
 - **模型接入与凭据**：文本模型通过 Agent 底座 pi（`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`）接入，pi 作为库直接嵌在创作端进程里；会话存储、上下文维护、子 Agent 和按角色选模型由我们在 pi 之上实现。图片模型只接 OpenAI 兼容的图片接口，支持自定义地址，用 `openai` 官方 SDK 调用。API Key 简单加密后存在应用的配置文件里，方便备份和迁移；加密密钥写在程序里，只防止别人扫一眼配置文件就看到 Key。界面不持有明文 Key：配置查询返回掩码哨兵，发回哨兵或空串时保留旧值。
+  - **传输层**（`packages/creator/src/models/text`）：所有文本请求经 `createTextStream` 收口。模型能力取 pi-ai 内置 catalog——上下文窗口、输出上限、推理支持、`thinkingLevelMap` 与完整 `compat`（strict 模式、prompt cache key、思考格式、`maxTokens` 字段名）按配置的 wire format 继承，自定义与中转端点不因 provider 不匹配丢失能力；推理能力只来自 catalog，不做硬编码名单。供应商模型的 `vision` 标志从配置层贯通到解析后的连接，带图请求只在配置声明支持时发出。
+  - **缓存默认开启**：`cacheRetention` 默认 `'short'`（pi-ai 默认），全书稳定块所在 run 用 `'long'`；每个 run 传稳定 `sessionId`（`workId:promptId:scopeKey`），anthropic 走 `cache_control` 断点与 message threads，openai 系走 `prompt_cache_key`。唯一例外是连通性探针（32 token，无可复用前缀）。
+  - **Token 与输出长度**：输入估算用 pi-ai `estimateContextTokens`（以上一条响应的真实 usage 为锚，只估新增部分），溢出判定用 `isContextOverflow`；输出上限取 catalog/连接 `maxOutputTokens`，由 pi-ai `clampMaxTokensToContext` 收入上下文窗口。不再用字节数、字符数或窗口魔法除数充当 token 估算。
+  - **重试**：header 阶段的传输重试交给 pi-ai（`maxRetries` 默认 2，尊重 `Retry-After`）；流中断、空闲看门狗（90 秒无事件）与空响应在本轮无副作用（未向调用方流出任何事件）时整轮重发，默认最多 2 次。推理模型只输出思考未输出答案时，在输出上限内加倍 `maxTokens` 重试一次。瞬时失败不写进 journal 或断点作为终态。审核拦截按 `moderation` 错误码上抛给调用方处理，不与普通重试混用。
+  - **图片传输**：图片 SDK 用 `maxRetries: 2` 与 90 秒超时；图片下载按错误类别重试（连接失败、超时、429、5xx 最多 3 次，其余状态为终态），与是否计量无关。
+  - **并发**：文本并发上限由设置「生产」里的 `production.textConcurrency` 配置（默认 6），图片并发沿用图片模型连接的 `concurrency` 配置。
 - **工程数据**：每个创作工程是一个独立文件夹，新建作品时由创作者选择位置（默认在 `文档/Novelive` 下），里面保存解包后的作品及创作专用数据（原文、任务记录、候选图、对话记录、用量记录）。作品内容是普通文件；任务状态、用量记录和对话记录存在工程里的一个 SQLite 数据库文件中，用 `node:sqlite` 在创作端 utility process 里读写（在 Electron 45.4.1 的 utility process 中 WAL 正常）。
 - **Schema**：数据格式统一用 `@earendil-works/pi-schema`（pi-schema）定义，同一份定义用于加载作品包时的检查、代码类型和交给模型的输出格式与工具参数。剧本例外：剧本用文本剧本语言写，pi-schema 定义它解析后的结构（见[作品格式与工程](./work-format.md)）。
 

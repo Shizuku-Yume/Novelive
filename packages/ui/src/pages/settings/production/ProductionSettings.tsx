@@ -10,6 +10,7 @@ import { Button } from '../../../components/Button'
 import { Collapse } from '../../../components/Collapse'
 import { ConfirmDialog } from '../../../components/Extended'
 import { ErrorNotice } from '../../../components/Feedback'
+import { Field, TextInput } from '../../../components/Form'
 import { useToast } from '../../../components/Toast'
 import { scoped } from '../../../i18n'
 import styles from '../SettingsPage.module.css'
@@ -30,6 +31,9 @@ export function ProductionSettings({
 	const [notice, setNotice] = useState<'saved' | 'failed'>()
 	const [editing, setEditing] = useState<WriterPreset>()
 	const [deleting, setDeleting] = useState<WriterPreset>()
+	const [textConcurrency, setTextConcurrency] = useState(
+		String(config.textConcurrency ?? 6),
+	)
 	const { writer } = config
 	async function save(production: NonNullable<ConfigUpdate['production']>) {
 		setBusy(true)
@@ -69,6 +73,40 @@ export function ProductionSettings({
 			</h2>
 			<Collapse open={open}>
 				<div className={styles.cards} id="production-settings-panel">
+					<section
+						className={`glass-panel ${styles.card}`}
+						aria-label={t('文本并发')}
+					>
+						<Field
+							label={t('文本并发')}
+							hint={t(
+								'同时进行文本模型请求的数量上限，调高可加快制作，受供应商限速影响。',
+							)}
+						>
+							<TextInput
+								type="number"
+								min={1}
+								max={64}
+								step={1}
+								value={textConcurrency}
+								disabled={busy}
+								onChange={setTextConcurrency}
+								onBlur={() => {
+									const parsed = Number(textConcurrency)
+									if (
+										Number.isSafeInteger(parsed) &&
+										parsed >= 1 &&
+										parsed <= 64 &&
+										parsed !== (config.textConcurrency ?? 6)
+									) {
+										void save({ textConcurrency: parsed })
+									} else {
+										setTextConcurrency(String(config.textConcurrency ?? 6))
+									}
+								}}
+							/>
+						</Field>
+					</section>
 					<section
 						className={`glass-panel ${styles.card} ${styles.presets}`}
 						aria-label={t('写手预设')}

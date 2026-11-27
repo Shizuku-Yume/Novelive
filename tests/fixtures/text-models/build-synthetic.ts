@@ -90,75 +90,81 @@ const success = [
 	{ profile: responses, body: successfulResponses },
 	{ profile: messages, body: successfulMessages },
 ]
-const fixtures = [
-	...success.map(({ profile, body }) => ({ profile, body, status: 200 })),
+const singleFixtures = [
+	...success.map(({ profile, body }) => ({
+		profile,
+		sequence: [{ body, status: 200 }],
+	})),
 	{
 		profile: { ...chat, model: 'fixture-auth' },
-		body: { error: { code: 'invalid_api_key' } },
-		status: 401,
+		sequence: [{ body: { error: { code: 'invalid_api_key' } }, status: 401 }],
 	},
 	{
 		profile: { ...chat, model: 'fixture-missing' },
-		body: { error: { code: 'model_not_found' } },
-		status: 404,
+		sequence: [{ body: { error: { code: 'model_not_found' } }, status: 404 }],
 	},
 	{
 		profile: { ...chat, model: 'fixture-moderation' },
-		body: completions('', 'content_filter'),
-		status: 200,
-	},
-	{
-		profile: { ...chat, model: 'fixture-temporary' },
-		body: { error: { code: 'service_unavailable' } },
-		status: 400,
-	},
-	{
-		profile: { ...chat, model: 'fixture-temporary' },
-		body: completions('OK'),
-		status: 200,
-	},
-	{
-		profile: { ...chat, model: 'fixture-header-retry' },
-		body: { error: { code: 'overloaded' } },
-		status: 500,
-	},
-	{
-		profile: { ...chat, model: 'fixture-header-retry' },
-		body: { error: { code: 'rate_limit' } },
-		status: 429,
-	},
-	{
-		profile: { ...chat, model: 'fixture-header-retry' },
-		body: completions('OK'),
-		status: 200,
-	},
-	{
-		profile: { ...chat, model: 'fixture-empty' },
-		body: completions(''),
-		status: 200,
-	},
-	{
-		profile: { ...chat, model: 'fixture-empty' },
-		body: completions('OK'),
-		status: 200,
+		sequence: [{ body: completions('', 'content_filter'), status: 200 }],
 	},
 ]
 
-for (const { profile, body, status } of fixtures) {
-	const fetch = createReplayFetch({
-		mode: 'record',
-		directory,
-		case: profile.model,
-		tags: ['synthetic', 'not-a-provider-recording'],
-		fetch: async () =>
-			new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+// Sequence fixtures: one connection test per group, the mock advancing through
+// the provider responses per request. The transport decides how many entries
+// it consumes (pi-ai transport retries inside a turn, whole-turn resends for
+// post-header failures); the cassette records exactly that consumption, so
+// regenerating is convergent — no hand-editing.
+const sequenceFixtures = [
+	{
+		profile: { ...chat, model: 'fixture-temporary' },
+		sequence: [
+			{ body: { error: { code: 'service_unavailable' } }, status: 400 },
+			{ body: completions('OK'), status: 200 },
+		],
+	},
+	{
+		profile: { ...chat, model: 'fixture-header-retry' },
+		sequence: [
+			{ body: { error: { code: 'overloaded' } }, status: 500 },
+			{ body: { error: { code: 'rate_limit' } }, status: 429 },
+			{ body: completions('OK'), status: 200 },
+		],
+	},
+	{
+		profile: { ...chat, model: 'fixture-empty' },
+		sequence: [
+			{ body: completions(''), status: 200 },
+			{ body: completions('OK'), status: 200 },
+		],
+	},
+]
+
+for (const { profile, sequence } of [...singleFixtures, ...sequenceFixtures]) {
+	const served: number[] = []
+	const upstream = async () => {
+		// Requests beyond the recorded sequence repeat the last response; strict
+		// replay then surfaces any over-retrying as a behavior change in tests.
+		const position = Math.min(served.length, sequence.length - 1)
+		served.push(position)
+		const { body, status } = sequence[position]
+		return new Response(
+			typeof body === 'string' ? body : JSON.stringify(body),
+			{
 				status,
 				headers: {
 					'content-type':
 						typeof body === 'string' ? 'text/event-stream' : 'application/json',
 					'retry-after': '0',
 				},
-			}),
+			},
+		)
+	}
+	const fetch = createReplayFetch({
+		mode: 'record',
+		directory,
+		case: profile.model,
+		tags: ['synthetic', 'not-a-provider-recording'],
+		fetch: upstream,
 	})
 	try {
 		await testTextConnection(
@@ -166,8 +172,6 @@ for (const { profile, body, status } of fixtures) {
 			{
 				image: profile.image,
 				fetch,
-				requestRetries: 0,
-				streamRetries: 0,
 			},
 		)
 	} catch (error) {

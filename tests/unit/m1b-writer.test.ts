@@ -102,23 +102,6 @@ function responses(...replies: Reply[]) {
 const scene =
 	'scene Bridge\nsource p0001\n: A paper boat drifted under the bridge.'
 
-test.each([true, false])(
-	'bounds style review JSON repair (valid repair: %s)',
-	async (valid) => {
-		const malformed = '{"issues":["tone" "rhythm"]}'
-		const { options, requests } = responses(
-			malformed,
-			valid ? '{"issues":[]}' : malformed,
-		)
-		const result = reviewStyle(writingModel(options.writer, options), scene)
-		if (valid) await expect(result).resolves.toEqual([])
-		else
-			await expect(result).rejects.toThrow('Style review returned invalid JSON')
-		expect(requests).toHaveLength(2)
-		expect(requests[1]).toContain('Return only corrected JSON')
-	},
-)
-
 test('repairs source alignment JSON before validating ranges', async () => {
 	const { options, requests } = responses(
 		'[{"paragraphCount":1 "lineCount":1,"targets":[]}]',
@@ -134,61 +117,6 @@ test('repairs source alignment JSON before validating ranges', async () => {
 	).resolves.toMatchObject([{ paragraphs }])
 	expect(requests).toHaveLength(2)
 	expect(requests[1]).toContain('Return only corrected JSON')
-})
-
-test('leaves room to repair a style review split near the model limit', async () => {
-	const { options, requests } = responses(
-		'{"issues":["tone" "rhythm"]}',
-		'{"issues":[]}',
-		'{"issues":[]}',
-	)
-	const model = writingModel(
-		{ ...options.writer, contextWindow: 4096 },
-		options,
-	)
-	const draft = [
-		'scene Bridge',
-		'source p0001-p0001',
-		'',
-		`: first ${'a'.repeat(1260)}`,
-		`: second ${'b'.repeat(1260)}`,
-	].join('\n')
-	await expect(reviewStyle(model, draft)).resolves.toEqual([])
-	expect(requests).toHaveLength(3)
-	expect(requests[0]).toContain(': first')
-	expect(requests[0]).not.toContain(': second')
-	expect(requests[1]).toContain(': first')
-	expect(requests[1]).toContain('Return only corrected JSON')
-	expect(requests[2]).toContain(': second')
-})
-
-test('stops without a style repair when the malformed reply did not settle', async () => {
-	const directory = await mkdtemp(join(tmpdir(), 'novelive-style-usage-'))
-	using db = new DatabaseSync(':memory:')
-	const provider = responses('{"issues":["tone" "rhythm"]}')
-	const fetch = createReplayFetch({
-		mode: 'record',
-		directory,
-		fetch: provider.fetch,
-		spend: projectSpend(db),
-	})
-	vi.stubEnv('NL_RUN_TOKEN_CAP', '1000000')
-	vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-	vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '1')
-	try {
-		await expect(
-			reviewStyle(writingModel(provider.options.writer, { fetch }), scene),
-		).rejects.toThrow(
-			'Model request outcome unknown; not retried automatically',
-		)
-		expect(provider.requests).toHaveLength(1)
-		expect(
-			db.prepare('SELECT actual_tokens FROM spend_reservation').all(),
-		).toEqual([{ actual_tokens: null }])
-	} finally {
-		vi.unstubAllEnvs()
-		await rm(directory, { recursive: true, force: true })
-	}
 })
 
 test('separates new mark proposals from NVS and skips unsafe or registered marks', async () => {
@@ -373,7 +301,10 @@ describe('M1b writer', () => {
 	test('separates style-only review and carries the priority preview and chapter constraints', async () => {
 		const { options, requests } = responses(
 			scene,
-			'{"issues":["Sharpen the rhythm."]}',
+			{
+				tool: 'submit_style_review',
+				arguments: { issues: ['Sharpen the rhythm.'] },
+			},
 			scene,
 		)
 		const input = {
@@ -403,7 +334,8 @@ describe('M1b writer', () => {
 		expect(requests[0]).toContain('15–45')
 		expect(requests[0]).toContain('frequent text-compatible')
 		expect(requests[0].match(/No invented dialogue\./g)).toHaveLength(2)
-		expect(requests[1]).toContain('Review prose style only')
+		expect(requests[1]).toContain('A paper boat drifted under the bridge.')
+		expect(requests[1]).toContain('submit_style_review')
 	})
 
 	test('segments long inputs at paragraph boundaries and keeps completed scenes', async () => {
@@ -494,16 +426,21 @@ describe('M1b writer', () => {
 			{ script: second, tokens: 1500 },
 		)
 		let firstReserve = 0
+		let cap = 100000
 		const fetch = () =>
 			createReplayFetch({
 				mode: 'record',
 				directory,
 				fetch: provider.fetch,
 				spend: (request, send) =>
-					projectSpend(db)(request, async (admitted, quote) => {
+					projectSpend(db, {
+						tokens: cap,
+						images: 0,
+						softFraction: 1,
+					})(request, async (admitted, quote) => {
 						if (!firstReserve) {
 							firstReserve = quote.tokens
-							vi.stubEnv('NL_RUN_TOKEN_CAP', String(firstReserve))
+							cap = firstReserve
 						}
 						return send(admitted, quote)
 					}),
@@ -513,16 +450,13 @@ describe('M1b writer', () => {
 			fetch: fetch(),
 			writer: { ...provider.options.writer, contextWindow: 4096 },
 		})
-		vi.stubEnv('NL_RUN_TOKEN_CAP', '100000')
-		vi.stubEnv('NL_RUN_IMAGE_CAP', '0')
-		vi.stubEnv('NL_RUN_TOKEN_SOFT_FRACTION', '1')
 		const progress: WritingProgress = []
 		try {
 			await expect(writeChapter(input, options(), progress)).rejects.toThrow(
 				'超出工程预算',
 			)
 			expect(provider.requests).toHaveLength(1)
-			vi.stubEnv('NL_RUN_TOKEN_CAP', '100000')
+			cap = 100000
 			const { scenes } = await writeChapter(
 				input,
 				options(),
@@ -597,7 +531,17 @@ describe('M1b writer', () => {
 		}
 		const { options, requests } = responses(
 			draftText,
-			'{"issues":["Shorten draft 0.","Shorten draft 1.","Shorten draft 2.","Shorten draft 3."]}',
+			{
+				tool: 'submit_style_review',
+				arguments: {
+					issues: [
+						'Shorten draft 0.',
+						'Shorten draft 1.',
+						'Shorten draft 2.',
+						'Shorten draft 3.',
+					],
+				},
+			},
 			JSON.stringify([
 				{
 					paragraphCount: 1,
@@ -646,8 +590,11 @@ describe('M1b writer', () => {
 		}
 		const { options, requests } = responses(
 			`${scene}\n${second}`,
-			'{"issues":[]}',
-			'{"issues":["Sharpen the rhythm."]}',
+			{ tool: 'submit_style_review', arguments: { issues: [] } },
+			{
+				tool: 'submit_style_review',
+				arguments: { issues: ['Sharpen the rhythm.'] },
+			},
 			second,
 		)
 		const draft = await writeChapter(input, options)
@@ -709,21 +656,16 @@ describe('M1b writer', () => {
 		expect(requests[1]).not.toContain('p0001: At dusk')
 	})
 
-	test('retries an empty stream in strict mode but not in record mode', async () => {
+	test('retries an empty stream regardless of replay mode', async () => {
 		try {
-			vi.stubEnv('NL_REPLAY', 'strict')
-			const strict = responses('', scene)
-			await expect(
-				writeChapter(chapter, strict.options),
-			).resolves.toMatchObject({ ok: true })
-			expect(strict.requests).toHaveLength(2)
-
-			vi.stubEnv('NL_REPLAY', 'record')
-			const record = responses('', scene)
-			await expect(writeChapter(chapter, record.options)).rejects.toThrow(
-				'empty response',
-			)
-			expect(record.requests).toHaveLength(1)
+			for (const mode of ['strict', 'record'] as const) {
+				vi.stubEnv('NL_REPLAY', mode)
+				const provider = responses('', scene)
+				await expect(
+					writeChapter(chapter, provider.options),
+				).resolves.toMatchObject({ ok: true })
+				expect(provider.requests).toHaveLength(2)
+			}
 		} finally {
 			vi.unstubAllEnvs()
 		}
@@ -779,10 +721,10 @@ describe('M1b writer', () => {
 					styleReview: phase === 'revision',
 				},
 			}
-			const { options: original, requests } = responses(
-				draftText,
-				'{"issues":["Shorten this line."]}',
-			)
+			const { options: original, requests } = responses(draftText, {
+				tool: 'submit_style_review',
+				arguments: { issues: ['Shorten this line.'] },
+			})
 			const options = {
 				...original,
 				script: { ...original.script, speakers: ['char001'] },
@@ -873,7 +815,12 @@ describe('M1b writer', () => {
 		}
 		const { options, requests } = responses(
 			`${scene.replace('p0001', 'p0001-p0002')}\n: A bell rang.`,
-			'{"issues":["Sharpen the boat line.","Sharpen the bell line."]}',
+			{
+				tool: 'submit_style_review',
+				arguments: {
+					issues: ['Sharpen the boat line.', 'Sharpen the bell line.'],
+				},
+			},
 			JSON.stringify([
 				{ paragraphCount: 1, lineCount: 1, targets: [{ finding: 0, line: 0 }] },
 				{ paragraphCount: 1, lineCount: 1, targets: [{ finding: 1, line: 0 }] },
@@ -1172,4 +1119,26 @@ describe('M1b writer', () => {
 			expect(requests[3]).not.toContain(unrelated)
 		},
 	)
+
+	test('style review reads the whole scene in one structured call', async () => {
+		const { options, requests } = responses({
+			tool: 'submit_style_review',
+			arguments: { issues: ['Sharpen the rhythm.'] },
+		})
+		const issues = await reviewStyle(options.reviewer, scene, 'en', options)
+		expect(issues).toEqual(['Sharpen the rhythm.'])
+		expect(requests).toHaveLength(1)
+		expect(requests[0]).toContain('A paper boat drifted under the bridge.')
+	})
+
+	test('style review escalates when the model never submits findings', async () => {
+		const { options } = responses(
+			{ tool: 'submit_style_review', arguments: { wrong: true } },
+			{ tool: 'submit_style_review', arguments: { still: 'wrong' } },
+			{ tool: 'submit_style_review', arguments: { again: 'wrong' } },
+		)
+		await expect(
+			reviewStyle(options.reviewer, scene, 'en', options),
+		).rejects.toThrow('Style review escalated')
+	})
 })

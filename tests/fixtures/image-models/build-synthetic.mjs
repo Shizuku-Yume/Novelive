@@ -52,7 +52,6 @@ for (const scenario of [
 		const client = new OpenAI({
 			baseURL: 'https://relay.invalid/v1',
 			apiKey: 'synthetic-key',
-			maxRetries: 0,
 			fetch: createReplayFetch({
 				mode: 'record',
 				directory,

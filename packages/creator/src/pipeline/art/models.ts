@@ -154,6 +154,13 @@ function imageRequest(
 	const provider = imageProvider(config.baseUrl, config.model)
 	const timeout = 90_000
 	const upstream = generationReplay?.fetch ?? globalThis.fetch
+	// One render invocation's metered dispatch accounting: the SDK retries
+	// transient failures behind its own backoff, so a refusal surfacing here
+	// lets the catch below rethrow the budget error itself instead of the
+	// SDK's connection-error wrap.
+	const meteredAttempts: { dispatches: number; refusal?: SpendBudgetError } = {
+		dispatches: 0,
+	}
 	const replay = checkedReplay(
 		createReplayFetch(
 			{
@@ -171,11 +178,14 @@ function imageRequest(
 				fetch: inheritSpendGuard(upstream, (input, init) => {
 					if (!metered) return upstream(input, init)
 					const request = new Request(input, init)
-					// The timeout must start at dispatch, not when the SDK call
-					// begins waiting for budget admission. The SDK-level signal is
-					// composed with the client timer (which starts before
-					// admission), so the metered request listens only to the
-					// caller's own signal and the dispatch-time deadline instead.
+					// An SDK retry re-dispatches through this wrapper as a fresh
+					// request; budget admission then runs per attempt, so a retry
+					// can itself be refused when the budget is exhausted. Refusals
+					// are recorded here because the SDK's retry backoff treats
+					// every fetch rejection as a retryable connection failure —
+					// including the SpendBudgetError, whose message would otherwise
+					// be swallowed behind two paid-backoff retries.
+					meteredAttempts.dispatches++
 					return upstream(
 						new Request(request, {
 							signal: AbortSignal.any(
@@ -184,7 +194,11 @@ function imageRequest(
 								),
 							),
 						}),
-					)
+					).catch((error) => {
+						if (error instanceof SpendBudgetError)
+							meteredAttempts.refusal = error
+						throw error
+					})
 				}),
 			},
 			generationPositions,
@@ -226,20 +240,22 @@ function imageRequest(
 			signal,
 			...(metered
 				? {
-						// Metered requests diverge from unmetered ones twice over.
 						// The SDK timer starts before budget admission, while the
 						// metered network deadline only starts at dispatch (the
 						// admission wrapper applies it to the underlying request), so
 						// the per-request timeout is the SDK's own ten-minute backstop
-						// for the whole operation. And once admitted, every transport
-						// failure is a post-dispatch unknown outcome — the provider may
-						// still complete and bill the generation, and the unsettled
-						// reservation conservatively counts as spent, so an automatic
-						// re-dispatch would multiply spend and deadlock the budget.
-						// Retry decisions for metered calls belong to the pipeline,
-						// which knows the failure type.
+						// for the whole operation. Retries keep the SDK default
+						// (maxRetries 2): each retry is a fresh dispatch through the
+						// spend guard with its own admission and reservation, so the
+						// budget check runs per attempt and the ledger accounts every
+						// billed attempt honestly. A retry after a post-dispatch
+						// transport failure can double-bill one generation when the
+						// provider completed the interrupted request — the
+						// reservation of the interrupted attempt stays unsettled
+						// (conservatively counted as spent either way), so the ledger
+						// never undercounts; the alternative, disabling retries,
+						// converts every transient failure into a permanent stop.
 						timeout: 600_000,
-						maxRetries: 0,
 					}
 				: {}),
 		}
@@ -390,6 +406,11 @@ function imageRequest(
 				error.message.startsWith('Missing strict replay cassette:')
 			)
 				throw error
+			// A budget refusal wrapped by the SDK's retry machinery surfaces as
+			// an APIConnectionError after the backoff retries exhaust — rethrow
+			// the SpendBudgetError itself so callers keep the budget semantics
+			// (hard stop, not a retryable network failure).
+			if (meteredAttempts.refusal) throw meteredAttempts.refusal
 			const failure = imageError(error, capability, signal)
 			const status = error instanceof OpenAI.APIError ? error.status : undefined
 			const doNotRegenerate =

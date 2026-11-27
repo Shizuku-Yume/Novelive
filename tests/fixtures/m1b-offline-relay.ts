@@ -165,10 +165,15 @@ export function fakeRelay(
 	// drawing audit verifies the scheduler's in-band recovery: one stream of
 	// three transport attempts fails the draw step once, and the automatic
 	// second scheduler attempt then succeeds against a cleared fault.
+	// `image-failure` is a generation-level 503: the SDK retries it twice
+	// inside the same render call (three hits), after which the failure is
+	// consumer-visible exactly as before — the pipeline does not add another
+	// generation attempt on top of a do-not-regenerate network failure.
 	const outageHits = (fault: Fault) =>
 		fault === 'drawing-rate-limit' ||
 		fault === 'review-raised-cap-rate-limit' ||
-		fault === 'missing-usage'
+		fault === 'missing-usage' ||
+		fault === 'image-failure'
 			? 3
 			: 9
 	const transientHits = new Map<Fault, number>()
@@ -400,6 +405,7 @@ export function fakeRelay(
 					'drawing-rate-limit',
 					'review-rate-limit',
 					'review-raised-cap-rate-limit',
+					'image-failure',
 				].includes(fault)
 			)
 				consume(fault)

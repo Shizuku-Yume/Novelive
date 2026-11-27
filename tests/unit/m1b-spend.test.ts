@@ -851,19 +851,30 @@ test.each([false, true])(
 			await beforeRenderSettles(dispatched.promise, 'provider dispatch')
 			expect(deadline).toHaveBeenCalledExactlyOnceWith(90_000)
 			await vi.advanceTimersByTimeAsync(90_000)
-			expect(await result).toEqual(
-				timesOut
-					? {
-							error: expect.objectContaining({ code: 'network' }),
-							doNotRegenerate: true,
-						}
-					: { bytes: Buffer.from('fixture') },
-			)
+			if (timesOut) {
+				// The first timed-out attempt's reservation never settles (the
+				// provider may still bill it), so the SDK's automatic retry hits
+				// the budget check on admission: at this tight cap the chain
+				// cannot afford a second generation reservation, the refusal is
+				// surfaced as the spend error itself rather than the SDK's
+				// connection-error wrap, and no further dispatch happens.
+				for (let attempt = 0; attempt < 3; attempt++)
+					await vi.advanceTimersByTimeAsync(91_000)
+				await expect(result).rejects.toThrow('超出工程预算')
+				expect(send).toHaveBeenCalledTimes(1)
+			} else {
+				expect(await result).toEqual({ bytes: Buffer.from('fixture') })
+				expect(send).toHaveBeenCalledTimes(1)
+			}
 			expect(
 				database
 					.prepare('SELECT actual_images FROM spend_reservation ORDER BY id')
 					.all(),
-			).toEqual([{ actual_images: 1 }, { actual_images: timesOut ? null : 1 }])
+			).toEqual(
+				timesOut
+					? [{ actual_images: 1 }, { actual_images: null }]
+					: [{ actual_images: 1 }, { actual_images: 1 }],
+			)
 		} finally {
 			release.resolve()
 			deadline.mockRestore()

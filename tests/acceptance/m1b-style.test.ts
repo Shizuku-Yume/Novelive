@@ -226,7 +226,6 @@ test.skipIf(
 			const client = new OpenAI({
 				baseURL: endpoint.href,
 				apiKey,
-				maxRetries: 0,
 				timeout: 90_000,
 				fetch: createReplayFetch(replay),
 			})

@@ -962,12 +962,24 @@ test.each(scenarios)(
 					fault === 'download-failure' ||
 					fault === 'download-body-failure',
 			)) {
-				expect(
-					relay.admissions.filter(
-						({ requestKey }) => requestKey === failed.requestKey,
-					),
-					`${failed.fault} must not repeat a generation`,
-				).toHaveLength(1)
+				if (failed.fault === 'image-failure')
+					// A generation-level 503 is retried by the SDK inside the same
+					// render call (spec §2.5 default maxRetries): the outage holds
+					// through all three attempts, after which the failure surfaces
+					// exactly once — no further generation beyond the retry chain.
+					expect(
+						relay.admissions.filter(
+							({ requestKey }) => requestKey === failed.requestKey,
+						),
+						'image-failure retries the generation exactly through the SDK chain',
+					).toHaveLength(3)
+				else
+					expect(
+						relay.admissions.filter(
+							({ requestKey }) => requestKey === failed.requestKey,
+						),
+						`${failed.fault} must not repeat a generation`,
+					).toHaveLength(1)
 				if (
 					failed.fault === 'download-failure' ||
 					failed.fault === 'download-body-failure'

@@ -1,0 +1,98 @@
+import type { Novelive } from '@novelive/creator/contract'
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { ToastProvider } from './components/Toast'
+import { BiblePage } from './pages/bible/BiblePage'
+import { ConfirmFirstPage } from './pages/confirm/ConfirmFirstPage'
+import { ConfirmVisualPage } from './pages/confirm/ConfirmVisualPage'
+import { EditorPage } from './pages/editor/EditorPage'
+import { ImportPage } from './pages/import/ImportPage'
+import { LibraryPage } from './pages/library/LibraryPage'
+import { PlayerPage } from './pages/player/PlayerPage'
+import { ProductionPage } from './pages/production/ProductionPage'
+import { ModelSettingsPage } from './pages/settings/models/ModelSettingsPage'
+import { SettingsPage } from './pages/settings/SettingsPage'
+import { UsagePage } from './pages/usage/UsagePage'
+import { WelcomePage } from './pages/welcome/WelcomePage'
+import { WorkPage } from './pages/work/WorkPage'
+import { WorkProduction } from './pages/work/WorkProduction'
+import { productionRoutes } from './routes/production'
+import { AppShell } from './shell/AppShell'
+import { TitleBar } from './shell/TitleBar'
+import '@fontsource/hanken-grotesk/400.css'
+import '@fontsource/hanken-grotesk/500.css'
+import '@fontsource/hanken-grotesk/600.css'
+import '@fontsource/manrope/400.css'
+import '@fontsource/manrope/600.css'
+import '@fontsource/manrope/700.css'
+import '@fontsource/noto-sans-sc/chinese-simplified-400.css'
+import '@fontsource/noto-sans-tc/chinese-traditional-400.css'
+import '@fontsource/noto-sans-jp/japanese-400.css'
+import './styles/tokens.css'
+import './styles/shell.css'
+import './styles/base.css'
+
+declare global {
+	interface Window {
+		novelive: Novelive
+	}
+}
+
+const root = document.getElementById('root')
+if (root)
+	createRoot(root).render(
+		<StrictMode>
+			<ToastProvider>
+				<HashRouter>
+					<div className="nl-frame">
+						<TitleBar />
+						<div className="nl-frame-body">
+							<Routes>
+								<Route path={productionRoutes.play} element={<PlayerPage />} />
+								<Route path="/package/:id/:version" element={<PlayerPage />} />
+								<Route path="/welcome" element={<WelcomePage />} />
+								<Route element={<AppShell />}>
+									<Route index element={<LibraryPage />} />
+									<Route path="import" element={<ImportPage />} />
+									<Route path="usage" element={<UsagePage />} />
+									<Route path="settings" element={<SettingsPage />} />
+									<Route
+										path="settings/models"
+										element={<ModelSettingsPage />}
+									/>
+									<Route
+										path={productionRoutes.editor}
+										element={<EditorPage />}
+									/>
+									<Route
+										path={productionRoutes.bible}
+										element={<BiblePage />}
+									/>
+									<Route element={<WorkProduction />}>
+										<Route
+											path={productionRoutes.work}
+											element={<WorkPage />}
+										/>
+										<Route
+											path={productionRoutes.production}
+											element={<ProductionPage />}
+										/>
+										<Route
+											path={productionRoutes.confirmVisual}
+											element={<ConfirmVisualPage />}
+										/>
+										<Route
+											path={productionRoutes.confirmFirst}
+											element={<ConfirmFirstPage />}
+										/>
+									</Route>
+									<Route path="*" element={<Navigate to="/" replace />} />
+								</Route>
+							</Routes>
+						</div>
+					</div>
+				</HashRouter>
+			</ToastProvider>
+		</StrictMode>,
+	)

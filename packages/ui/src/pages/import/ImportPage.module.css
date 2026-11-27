@@ -1,0 +1,407 @@
+.flow {
+	display: grid;
+	gap: var(--space-5);
+	margin-top: var(--space-5);
+}
+
+.stepperHost {
+	margin-bottom: var(--space-1);
+}
+
+/* 卡片内容栅格：玻璃 Card 外壳在共享组件里，这里只管内部排版 */
+.cardBody {
+	display: grid;
+	gap: var(--space-4);
+	padding: var(--space-6);
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-6);
+	min-width: 0;
+}
+
+.fieldLabel {
+	padding: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+	letter-spacing: 0.12em;
+}
+
+.hint {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+/* ---- 第一步：文件选择 ---- */
+.drops {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: var(--space-4);
+}
+
+.drop {
+	display: grid;
+	justify-items: center;
+	gap: var(--space-1);
+	width: 100%;
+	padding: var(--space-6) var(--space-4);
+	border: 1.5px dashed var(--color-outline-variant);
+	border-radius: var(--radius-lg);
+	background: var(--white-35);
+	color: var(--color-on-surface-variant);
+	font: inherit;
+	cursor: pointer;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		border-color var(--dur-fast) var(--ease-out);
+}
+
+.drop strong {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+}
+
+.drop span {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.drop:hover:not(:disabled) {
+	border-color: var(--color-primary);
+	background: var(--white-60);
+}
+
+.drop:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.drop:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.files {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.fileRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-height: 52px;
+	padding: 0 var(--space-4);
+	border: 1px solid var(--white-60);
+	border-radius: var(--radius-lg);
+	color: var(--color-on-surface-variant);
+}
+
+.fileIcon {
+	flex-shrink: 0;
+	color: var(--color-primary);
+}
+
+.fileName {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fileTag {
+	flex-shrink: 0;
+	padding: var(--space-px-3) var(--space-2);
+	border-radius: var(--radius-sm);
+	background: var(--color-tertiary-fixed);
+	color: var(--color-on-secondary-container);
+	font-size: var(--text-11);
+}
+
+.meta {
+	flex-shrink: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+/* ---- 工程位置与系列 ---- */
+.grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-4);
+}
+
+.picker {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-height: 42px;
+	padding: var(--space-1) var(--space-1) var(--space-1) var(--space-px-14);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-md);
+	background: var(--white-60);
+	box-shadow: var(--shadow-glass);
+}
+
+/* formatPath 已按宽度中间省略；这里只兜底头向省略，保住最有意义的末尾 */
+.pickerValue {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--color-on-surface);
+	direction: rtl;
+	font-size: var(--text-13);
+	text-align: left;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pickerValue[data-placeholder] {
+	color: var(--color-outline);
+	direction: ltr;
+}
+
+.seriesValue {
+	overflow: hidden;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.placementLabel {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+}
+
+/* ---- 原文编码候选 ---- */
+.encodings {
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+	padding: var(--space-4);
+	border: 0;
+	border-radius: var(--radius-lg);
+	background: var(--white-35);
+}
+
+.encodings legend {
+	margin-bottom: var(--space-2);
+}
+
+.encodingLead {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.encodings .encodingOptions {
+	flex-direction: column;
+	align-items: stretch;
+	gap: var(--space-2);
+}
+
+.encodingOption {
+	display: grid;
+	gap: var(--space-px-2);
+	min-width: 0;
+}
+
+.encodingOption strong {
+	font-size: var(--text-13);
+}
+
+.encodingPreview {
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ---- 页脚 ---- */
+.footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.footerActions {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+/* ---- 第二步：核对信息 ---- */
+.findings {
+	display: grid;
+	gap: var(--space-2);
+	padding: var(--space-4);
+	border-radius: var(--radius-lg);
+	background: var(--accent-wash);
+}
+
+.sectionHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.finding {
+	display: flex;
+	gap: var(--space-3);
+	font-size: var(--text-13);
+}
+
+.finding strong {
+	flex-shrink: 0;
+	font-weight: 600;
+}
+
+.finding span {
+	color: var(--color-on-surface-variant);
+}
+
+.volume {
+	padding: var(--space-3);
+	border-radius: var(--radius-lg);
+	background: var(--white-35);
+}
+
+.volumeHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-1) var(--space-2) var(--space-2);
+	border-radius: var(--radius-md);
+}
+
+/* 覆盖共享 .input 的宽度、内边距与字号（原内联样式移入此处） */
+.volumeTitle {
+	flex-shrink: 0;
+	width: 150px;
+	padding: var(--space-px-5) var(--space-px-10);
+	font-size: var(--text-13);
+	font-weight: 600;
+}
+
+.volumeActions {
+	display: inline-flex;
+	gap: var(--space-px-2);
+	margin-left: auto;
+	flex-shrink: 0;
+}
+
+.chapter {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 44px;
+	margin: 0;
+	padding: 0 var(--space-2);
+	border: 0;
+	border-top: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+}
+
+.chapterTitle {
+	flex: 1;
+	min-width: 0;
+	padding: var(--space-px-7) var(--space-px-10);
+	font-size: var(--text-13);
+}
+
+.chapterActions {
+	display: inline-flex;
+	gap: var(--space-px-2);
+	flex-shrink: 0;
+}
+
+.index {
+	flex-shrink: 0;
+	width: 26px;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 600;
+	letter-spacing: 0.08em;
+}
+
+/* ---- 第三步：插图与参考 ---- */
+.illustrations {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-3);
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.illustrations legend {
+	margin-bottom: var(--space-2);
+}
+
+label.illustration {
+	position: relative;
+	display: grid;
+	align-content: start;
+	align-items: stretch;
+	justify-items: stretch;
+	gap: var(--space-2);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+/* 复选框圆点叠在缩略图左上角 */
+.illustration :global(.nl-check-box) {
+	position: absolute;
+	z-index: 1;
+	top: var(--space-2);
+	left: var(--space-2);
+	box-shadow: var(--shadow-chip);
+}
+
+.illustrationBody {
+	display: grid;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.illustrationBody img {
+	width: 100%;
+	height: 140px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	object-fit: cover;
+}
+
+.illustrationSelected img {
+	border: 2px solid var(--color-primary);
+}
+
+.toggleRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-4);
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--white-60);
+	border-radius: var(--radius-lg);
+	background: var(--white-40);
+}
+
+.toggleCopy {
+	display: grid;
+	gap: var(--space-1);
+	font-size: var(--text-13);
+}

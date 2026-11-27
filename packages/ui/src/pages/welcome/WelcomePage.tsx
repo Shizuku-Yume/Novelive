@@ -1,0 +1,373 @@
+import type { CommandOutput, ConfigUpdate } from '@novelive/creator/contract'
+import {
+	BookOpen,
+	BookOpenText,
+	Clapperboard,
+	Info,
+	LibraryBig,
+	type LucideIcon,
+	Menu,
+	NotebookPen,
+	Palette,
+	Play,
+	PlayCircle,
+	Plus,
+	Sparkles,
+	Upload,
+} from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
+import { Button } from '../../components/Button'
+import { RadioGroup, Stepper, Tooltip } from '../../components/Extended'
+import { LoadingState } from '../../components/Feedback'
+import { ScrollArea } from '../../components/ScrollArea'
+import { useToast } from '../../components/Toast'
+import {
+	type Locale,
+	localeNames,
+	locales,
+	msg,
+	scoped,
+	setLocale,
+} from '../../i18n'
+import { productionRoutes } from '../../routes/production'
+import { useAppearance } from '../../shell/appearance'
+import markLight from '../../shell/brand/novelive-mark.svg'
+import markDark from '../../shell/brand/novelive-mark-dark.svg'
+import { WelcomeModels } from './WelcomeModels'
+import styles from './WelcomePage.module.css'
+
+const t = scoped('welcome')
+
+type Path = 'create' | 'play'
+
+const flows: Record<
+	Path,
+	{
+		title: string
+		steps: [LucideIcon, string, string][]
+		sidebar: string
+		items: [LucideIcon, string][]
+	}
+> = {
+	create: {
+		title: msg('创作分四步'),
+		steps: [
+			[
+				Plus,
+				msg('新建工程'),
+				msg(
+					'在书库点“新建工程”，导入 TXT、EPUB、Markdown、DOCX 或 PDF 原文，核对作品信息和章节划分后开始制作。',
+				),
+			],
+			[
+				Palette,
+				msg('确认角色设定'),
+				msg('制作先停在角色设定，选好主视觉和主要角色的造型。'),
+			],
+			[
+				Play,
+				msg('过目第一章'),
+				msg('第一章做好后先试玩，满意了点“继续制作”，其余章节在后台连续制作。'),
+			],
+			[
+				NotebookPen,
+				msg('边玩边改'),
+				msg(
+					'已发布的章节随时能玩；哪里不满意，在编辑器里直接改，或者让 Novelive Agent 重做。',
+				),
+			],
+		],
+		sidebar: msg('建好第一部工程后，侧边栏会多出这部作品的入口：'),
+		items: [
+			[BookOpen, msg('概览')],
+			[PlayCircle, msg('游玩')],
+			[Clapperboard, msg('制作')],
+			[NotebookPen, msg('编辑')],
+			[BookOpenText, msg('设定集')],
+			[Sparkles, 'Novelive Agent'],
+		],
+	},
+	play: {
+		title: msg('游玩分三步'),
+		steps: [
+			[
+				Upload,
+				msg('导入作品包'),
+				msg(
+					'在书库点“导入作品包”，选择别人分享的 .novelive 文件，不需要配置模型。',
+				),
+			],
+			[
+				PlayCircle,
+				msg('直接开玩'),
+				msg('点作品卡进入播放器，下次从上次读到的地方继续。'),
+			],
+			[
+				Menu,
+				msg('菜单与存档'),
+				msg(
+					'按 Esc 或点右键打开菜单，可以存读档、查看记录、跳转章节和调整设置。',
+				),
+			],
+		],
+		sidebar: msg('导入后，侧边栏会多出这部作品的入口：'),
+		items: [
+			[BookOpen, msg('概览')],
+			[PlayCircle, msg('游玩')],
+		],
+	},
+}
+
+function Steps({ current, path }: { current: number; path: Path }) {
+	const steps = [t('界面语言'), t('创作还是游玩'), t('使用流程')]
+	return (
+		<Stepper
+			className={styles.steps}
+			steps={path === 'play' ? steps : [...steps, t('模型配置')]}
+			current={current}
+		/>
+	)
+}
+
+export function WelcomePage() {
+	useTranslation('welcome')
+	const navigate = useNavigate()
+	const toast = useToast()
+	const [step, setStep] = useState(0)
+	const [path, setPath] = useState<Path>('create')
+	const [config, setConfig] = useState<CommandOutput<'config.get'>>()
+	const { language } = useAppearance(config)
+	const flow = flows[path]
+
+	useEffect(() => {
+		let active = true
+		const load = () =>
+			void window.novelive.call('config.get', {}).promise.then(
+				(saved) => {
+					if (active) setConfig(saved)
+				},
+				() => {},
+			)
+		const off = window.novelive.on('creator.ready', load)
+		void window.novelive.host.appState().then(
+			(state) => {
+				if (state.creator === 'ready') load()
+			},
+			() => {},
+		)
+		return () => {
+			active = false
+			off()
+		}
+	}, [])
+	const update = useCallback(async (patch: ConfigUpdate) => {
+		const saved = await window.novelive.call('config.update', patch).promise
+		setConfig(saved)
+		return saved
+	}, [])
+	// 走完或跳过都算看过引导，之后启动直接进书库
+	const leave = (to: string) => {
+		void window.novelive.host.onboarding?.done().catch(() => {})
+		navigate(to)
+	}
+	const enterLibrary = () => {
+		toast(t('已进入书库'), LibraryBig)
+		leave('/?tab=imported')
+	}
+
+	return (
+		<ScrollArea className={styles.scroll}>
+			<main className={styles.page}>
+				<div className={styles.brand}>
+					<img
+						className="brand-mark-light"
+						src={markLight}
+						alt=""
+						width={28}
+						height={28}
+					/>
+					<img
+						className="brand-mark-dark"
+						src={markDark}
+						alt=""
+						width={28}
+						height={28}
+					/>
+					<span>NOVELIVE</span>
+				</div>
+				{step === 0 && (
+					<section className={`glass-panel ${styles.card}`} key={0}>
+						<Steps current={0} path={path} />
+						<h1 className="headline">{t('欢迎使用 Novelive')}</h1>
+						<fieldset className={styles.languages}>
+							<legend className="label-caps label-caps-zh">
+								{t('界面语言')}
+							</legend>
+							<RadioGroup
+								name="language"
+								value={(language ?? document.documentElement.lang) as Locale}
+								options={locales.map((locale) => ({
+									value: locale,
+									label: localeNames[locale],
+								}))}
+								onChange={(locale) => {
+									setLocale(locale)
+									if (config && 'language' in config)
+										void update({ language: locale }).catch(() => {})
+								}}
+							/>
+						</fieldset>
+						<div className={styles.footer}>
+							<Button variant="ghost" onClick={() => leave('/')}>
+								{t('跳过引导')}
+							</Button>
+							<Button variant="primary" onClick={() => setStep(1)}>
+								{t('继续')}
+							</Button>
+						</div>
+					</section>
+				)}
+				{step === 1 && (
+					<section className={`glass-panel ${styles.card}`} key={1}>
+						<Steps current={1} path={path} />
+						<h1 className="headline">{t('创作还是游玩')}</h1>
+						<div className={styles.paths}>
+							{(
+								[
+									[
+										'create',
+										BookOpen,
+										t('创作'),
+										t('导入原文，改编成视觉小说'),
+									],
+									[
+										'play',
+										PlayCircle,
+										t('游玩'),
+										t('导入 .novelive 作品包直接玩'),
+									],
+								] as const
+							).map(([key, Icon, title, desc]) => (
+								<button
+									key={key}
+									type="button"
+									aria-pressed={path === key}
+									className={styles.path}
+									onClick={() => setPath(key)}
+								>
+									<span className={`glass-panel ${styles.pathIcon}`}>
+										<Icon size={19} strokeWidth={1.8} aria-hidden="true" />
+									</span>
+									<strong>{title}</strong>
+									<span>{desc}</span>
+								</button>
+							))}
+						</div>
+						<div className={styles.footer}>
+							<Button variant="ghost" onClick={() => setStep(0)}>
+								{t('上一步')}
+							</Button>
+							<Button variant="primary" onClick={() => setStep(2)}>
+								{t('继续')}
+							</Button>
+						</div>
+					</section>
+				)}
+				{step === 2 && (
+					<section className={`glass-panel ${styles.card}`} key={2}>
+						<Steps current={2} path={path} />
+						<h1 className="headline">{t(flow.title)}</h1>
+						<ol className={styles.flow}>
+							{flow.steps.map(([Icon, title, desc], index) => (
+								<li key={title} className={styles.flowItem}>
+									<Icon
+										className={styles.flowIcon}
+										size={19}
+										strokeWidth={1.8}
+										aria-hidden="true"
+									/>
+									<div>
+										<strong>
+											{index + 1}. {t(title)}
+										</strong>
+										<p>{t(desc)}</p>
+									</div>
+								</li>
+							))}
+						</ol>
+						<div className={styles.sidebarPreview}>
+							<p>{t(flow.sidebar)}</p>
+							<ul>
+								{flow.items.map(([Icon, name]) => (
+									<li key={name}>
+										<Icon size={14} strokeWidth={1.8} aria-hidden="true" />
+										{name === 'Novelive Agent' ? name : t(name)}
+									</li>
+								))}
+							</ul>
+						</div>
+						<div className={styles.footer}>
+							<Button variant="ghost" onClick={() => setStep(1)}>
+								{t('上一步')}
+							</Button>
+							{path === 'play' ? (
+								<Button variant="primary" onClick={enterLibrary}>
+									{t('进入书库')}
+								</Button>
+							) : (
+								<Button variant="primary" onClick={() => setStep(3)}>
+									{t('继续')}
+								</Button>
+							)}
+						</div>
+					</section>
+				)}
+				{step === 3 && (
+					<section className={`glass-panel ${styles.card}`} key={3}>
+						<Steps current={3} path="create" />
+						<div className={styles.modelTitle}>
+							<h1 className="headline">{t('模型配置')}</h1>
+							<Tooltip text={t('Key 只保存在本机配置文件中')}>
+								<Info size={15} strokeWidth={1.8} aria-hidden="true" />
+							</Tooltip>
+						</div>
+						<p className={styles.modelIntro}>
+							{t(
+								'先配置一个供应商，再填写或拉取对应模型；之后可在设置中继续添加更多供应商。',
+							)}
+						</p>
+						{config && 'models' in config ? (
+							<WelcomeModels
+								config={config}
+								update={update}
+								onDone={() => leave(productionRoutes.import)}
+							/>
+						) : (
+							<LoadingState text={t('正在读取设置…')} />
+						)}
+						<div className={styles.footer}>
+							<Button variant="ghost" onClick={() => setStep(2)}>
+								{t('上一步')}
+							</Button>
+							<div className={styles.footerActions}>
+								<Button variant="ghost" onClick={() => leave('/')}>
+									{t('跳过')}
+								</Button>
+								<Button
+									variant="primary"
+									type="submit"
+									form="welcome-model-config"
+									disabled={!config || !('models' in config)}
+								>
+									{t('完成，新建工程')}
+								</Button>
+							</div>
+						</div>
+					</section>
+				)}
+			</main>
+		</ScrollArea>
+	)
+}

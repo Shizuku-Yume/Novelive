@@ -1,0 +1,310 @@
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-6);
+}
+
+.fieldLabel {
+	color: var(--color-on-surface-variant);
+}
+
+.hint {
+	font-size: var(--text-12);
+	color: var(--color-outline);
+}
+
+.input {
+	width: 100%;
+	padding: var(--space-px-10) var(--space-px-14);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-md);
+	background: var(--white-60);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+}
+
+.textarea {
+	padding: var(--space-px-10);
+	font-size: var(--text-13);
+	line-height: 1.6;
+	resize: vertical;
+}
+
+.input:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+/* ---- 下拉（自定义 chevron + 自绘弹出列表，沿用原生 select 的语义与键盘操作） ---- */
+.selectShell {
+	position: relative;
+	display: inline-flex;
+	width: 100%;
+}
+
+.compactSelectShell {
+	position: relative;
+	display: inline-flex;
+	width: fit-content;
+}
+
+.select {
+	width: 100%;
+	appearance: none;
+	padding: var(--space-px-10) 34px var(--space-px-10) var(--space-px-14);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-md);
+	background: var(--white-60);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+}
+
+.compactSelect {
+	width: 100%;
+	appearance: none;
+	padding: var(--space-px-7) 30px var(--space-px-7) var(--space-px-10);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-md);
+	background: var(--white-60);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+}
+
+.select:disabled,
+.compactSelect:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+.chevron {
+	position: absolute;
+	top: 50%;
+	right: var(--space-px-10);
+	transform: translateY(-50%);
+	pointer-events: none;
+	color: var(--color-on-surface-variant);
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.compactSelectShell .chevron {
+	right: var(--space-px-9);
+}
+
+/* 支持可定制 select 的环境（Electron / Chromium）改用自绘弹出列表；
+   其他浏览器保留上面的 appearance: none。 */
+.select,
+.compactSelect,
+.select::picker(select),
+.compactSelect::picker(select) {
+	appearance: base-select;
+}
+
+.select::picker-icon,
+.compactSelect::picker-icon {
+	display: none;
+}
+
+.select:open + .chevron,
+.compactSelect:open + .chevron {
+	transform: translateY(-50%) rotate(180deg);
+}
+
+.select::picker(select),
+.compactSelect::picker(select) {
+	max-height: min(320px, 50vh);
+	margin-block: var(--space-px-6);
+	padding: var(--space-px-6);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-lg);
+	background: var(--veil-95);
+	box-shadow: var(--shadow-pop);
+	backdrop-filter: blur(16px);
+	color: var(--color-on-surface);
+	scrollbar-width: thin;
+	scrollbar-color: var(--scrollbar-thumb) transparent;
+	opacity: 0;
+	translate: 0 -4px;
+	transition:
+		opacity var(--dur-fast) var(--ease-out),
+		translate var(--dur-fast) var(--ease-out),
+		overlay var(--dur-fast) allow-discrete,
+		display var(--dur-fast) allow-discrete;
+}
+
+.select:open::picker(select),
+.compactSelect:open::picker(select) {
+	opacity: 1;
+	translate: 0 0;
+}
+
+@starting-style {
+	.select:open::picker(select),
+	.compactSelect:open::picker(select) {
+		opacity: 0;
+		translate: 0 -4px;
+	}
+}
+
+.select option,
+.compactSelect option {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-10);
+	min-height: 34px;
+	padding: var(--space-px-7) var(--space-px-10);
+	border-radius: var(--radius-md);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.select option:hover,
+.select option:focus-visible,
+.compactSelect option:hover,
+.compactSelect option:focus-visible {
+	outline: none;
+	background: var(--white-70);
+}
+
+.select option:checked,
+.compactSelect option:checked {
+	color: var(--color-primary);
+	font-weight: 600;
+}
+
+.select option:disabled,
+.compactSelect option:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.select optgroup,
+.compactSelect optgroup {
+	padding-top: var(--space-px-6);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+}
+
+.select optgroup:first-of-type,
+.compactSelect optgroup:first-of-type {
+	padding-top: var(--space-px-2);
+}
+
+.select optgroup option,
+.compactSelect optgroup option {
+	font-weight: 400;
+	letter-spacing: normal;
+}
+
+/* 选中项行尾的对勾：lucide check 线稿，颜色跟随文字 */
+.select option::checkmark,
+.compactSelect option::checkmark {
+	order: 1;
+	width: 14px;
+	height: 14px;
+	margin-inline-start: auto;
+	background: currentcolor;
+	content: "";
+	mask:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E")
+		center / contain no-repeat;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.chevron,
+	.select::picker(select),
+	.compactSelect::picker(select),
+	.select option,
+	.compactSelect option {
+		transition: none;
+	}
+}
+
+/* ---- 三档选择卡 ---- */
+.tierGrid {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.tier {
+	padding: var(--space-px-14) var(--space-4);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-lg);
+	background: var(--white-50);
+	text-align: left;
+	transition: all var(--dur-base) var(--ease-out);
+	cursor: pointer;
+}
+
+.tierActive {
+	border: 1px solid var(--color-primary);
+	background: var(--accent-wash);
+}
+
+.tierHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	margin-bottom: var(--space-px-6);
+}
+
+.tierCheck {
+	color: var(--color-primary);
+	flex-shrink: 0;
+}
+
+.tierLabel {
+	font-size: var(--text-14);
+	font-weight: 700;
+}
+
+.tierDesc {
+	display: block;
+	font-size: var(--text-12);
+	line-height: 1.5;
+	color: var(--color-on-surface-variant);
+}
+
+/* ---- 开关 ---- */
+.toggle {
+	position: relative;
+	width: 40px;
+	height: 23px;
+	flex-shrink: 0;
+	border-radius: var(--radius-full);
+	background: var(--color-surface-container-highest);
+	transition: background var(--dur-base) var(--ease-out);
+	cursor: pointer;
+}
+
+.toggleOn {
+	background: var(--color-primary);
+}
+
+.toggle:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.knob {
+	position: absolute;
+	top: var(--space-px-3);
+	left: var(--space-px-3);
+	width: 17px;
+	height: 17px;
+	border-radius: var(--radius-full);
+	background: var(--color-surface-container-lowest);
+	box-shadow: var(--shadow-raised);
+	transition: left var(--dur-base) var(--ease-out);
+}
+
+.knobOn {
+	left: var(--space-px-20);
+}

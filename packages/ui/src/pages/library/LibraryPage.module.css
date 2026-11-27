@@ -1,0 +1,265 @@
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.tabs {
+	margin-bottom: var(--space-6);
+}
+
+.projects {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-7);
+}
+
+.alert {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--space-2);
+}
+
+.alertDetail {
+	margin: 0;
+}
+
+.group {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-5);
+}
+
+.groupTitle {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-primary);
+}
+
+.groupPath {
+	overflow: hidden;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 400;
+	letter-spacing: normal;
+	text-overflow: ellipsis;
+	text-transform: none;
+	white-space: nowrap;
+}
+
+.volume {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.volumeTitle {
+	color: var(--color-on-surface-variant);
+	font-family: var(--font-body);
+	font-size: var(--text-13);
+	font-weight: 600;
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+	gap: var(--space-4);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.card {
+	display: flex;
+	align-items: stretch;
+	gap: var(--space-4);
+	height: 100%;
+	padding: var(--space-3);
+	border-radius: var(--radius-2xl);
+	color: inherit;
+	text-decoration: none;
+}
+
+/* 不可点击的卡片（暂无可游玩章节）：降低存在感，不暗示可交互 */
+.card[data-disabled="true"] {
+	cursor: default;
+	opacity: 0.72;
+}
+
+.cover {
+	width: 88px;
+	flex-shrink: 0;
+	aspect-ratio: 3 / 4;
+	overflow: hidden;
+	border: 1px solid var(--white-40);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-glass);
+}
+
+.cardBody {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	padding: var(--space-px-2) var(--space-1) var(--space-px-2) 0;
+}
+
+.cardHead {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.cardTitles {
+	min-width: 0;
+}
+
+.cardBody .title {
+	overflow: hidden;
+	margin-bottom: var(--space-px-2);
+	font-size: var(--text-16);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cardBadge {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.cardFoot {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin-top: auto;
+	padding-top: var(--space-3);
+}
+
+.status {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	font-size: var(--text-12);
+	font-weight: 500;
+}
+
+.statusQuiet {
+	color: var(--color-on-surface-variant);
+}
+
+.statusAttention {
+	color: var(--color-on-error-container);
+}
+
+.statusDone {
+	color: var(--color-success);
+}
+
+.readingCaption {
+	display: flex;
+	justify-content: space-between;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.readingPercent {
+	color: var(--color-primary);
+	font-weight: 500;
+}
+
+/* ---- 导入作品包弹窗 ---- */
+
+.packageHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.packageIcon {
+	display: flex;
+	width: 44px;
+	height: 44px;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-lg);
+	color: var(--color-primary);
+}
+
+.packageName {
+	overflow: hidden;
+	font-weight: 700;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.packageMeta {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.packageWorks {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.packageWork {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-md);
+	background: var(--white-50);
+}
+
+.packageWorkTitle {
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.packageWorkVersion {
+	flex-shrink: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.packageWorkVersion[data-relation="update"] {
+	color: var(--color-on-error-container);
+}
+
+.packageNote {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	line-height: 1.7;
+}
+
+.packageDone {
+	margin: 0;
+	padding: var(--space-4) var(--space-1);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.packageContent {
+	display: grid;
+	gap: var(--space-3);
+	padding: var(--space-1);
+}
+
+.packageContent :is(p, ul) {
+	margin: 0;
+}

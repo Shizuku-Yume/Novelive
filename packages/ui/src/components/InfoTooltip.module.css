@@ -1,0 +1,50 @@
+.anchor {
+	display: inline-flex;
+}
+
+.anchor > button.trigger[type="button"] {
+	display: inline-flex;
+	align-items: center;
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: var(--color-outline);
+	cursor: help;
+}
+
+.anchor > button.trigger:focus-visible {
+	border-radius: var(--radius-sm);
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+/* 外层定位壳：只负责 fixed 定位与 translate，不做位移动画 */
+.tipShell {
+	position: fixed;
+	z-index: 200;
+	transform: translate(-50%, -100%);
+	pointer-events: none;
+}
+
+.tipShell[data-below="true"] {
+	transform: translate(-50%, 0);
+}
+
+/* 内层气泡：fade-up 入场动画 */
+.tipBubble {
+	display: block;
+	max-width: calc(100vw - var(--space-5));
+	padding: var(--space-px-5) var(--space-px-10);
+	border-radius: var(--radius-md);
+	background: var(--color-primary);
+	box-shadow: var(--shadow-pop);
+	color: var(--color-on-primary);
+	font-size: var(--text-12);
+	animation: fade-up var(--dur-fast) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tipBubble {
+		animation: none;
+	}
+}

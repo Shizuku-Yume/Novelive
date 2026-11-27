@@ -1,0 +1,78 @@
+name: Release
+
+# Push a `v<version>` tag matching apps/desktop/package.json to verify CI,
+# build all three platforms, and publish a GitHub Release in `updateRepository`.
+# Installed apps read update metadata from that repository's latest release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      repository: ${{ steps.meta.outputs.repository }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          node -e '
+            const { version, updateRepository } = require("./apps/desktop/package.json")
+            if (!updateRepository) throw new Error("apps/desktop/package.json updateRepository is empty")
+            if (process.env.GITHUB_REF_NAME !== `v${version}`)
+              throw new Error(`Tag ${process.env.GITHUB_REF_NAME} does not match version v${version}`)
+            const prerelease = version.includes("-") ? "true" : "false"
+            require("node:fs").appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `repository=${updateRepository}\nversion=${version}\nprerelease=${prerelease}\n`,
+            )
+          '
+
+  ci:
+    needs: meta
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: meta
+    uses: ./.github/workflows/package.yml
+
+  publish:
+    needs: [meta, ci, package]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: novelive-*
+          path: release
+      - name: Publish GitHub Release
+        env:
+          # A release repository other than this one needs a token with
+          # contents write access stored as NL_RELEASE_TOKEN.
+          GH_TOKEN: ${{ secrets.NL_RELEASE_TOKEN || github.token }}
+          REPOSITORY: ${{ needs.meta.outputs.repository }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          mapfile -t files < <(find release -type f \( \
+            -name '*.AppImage' -o -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \
+            -o -name '*.blockmap' -o -name 'latest*.yml' \) | sort)
+          for metadata in latest.yml latest-linux.yml latest-mac.yml; do
+            printf '%s\n' "${files[@]}" | grep -q "/$metadata$" || { echo "Missing $metadata"; exit 1; }
+          done
+          find release -name 'SHA256SUMS' -type f | sort | xargs cat | sort -k2 > release/SHA256SUMS.txt
+          files+=(release/SHA256SUMS.txt)
+          args=(
+            release create "v$VERSION" "${files[@]}"
+            --repo "$REPOSITORY"
+            --title "Novelive $VERSION"
+            --generate-notes
+          )
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"

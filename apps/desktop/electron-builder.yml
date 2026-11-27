@@ -1,0 +1,77 @@
+appId: dev.novelive.desktop
+productName: Novelive
+icon: assets/icons/linux/512x512.png
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+fileAssociations:
+  - ext: novelive
+    name: Novelive Work Package
+    mimeType: application/vnd.novelive+zip
+files:
+  - out/**
+  - "!out/licenses/**"
+asar: true
+asarUnpack:
+  - "**/*.node"
+  - "**/*.so*"
+  - "**/node_modules/sharp/**"
+  - "**/node_modules/@img/**"
+  - "**/node_modules/onnxruntime-node/**"
+npmRebuild: false
+publish:
+  provider: generic
+  url: https://updates.invalid/
+  channel: latest
+extraResources:
+  - from: ../../bin/matting
+    to: matting
+  - from: ../../bin/upscale
+    to: upscale
+    filter:
+      - models/**
+      - licenses/**
+  - from: ../../LICENSE
+    to: licenses/LICENSE.txt
+  - from: out/licenses/THIRD_PARTY_NOTICES.txt
+    to: licenses/THIRD_PARTY_NOTICES.txt
+  - from: assets/icons
+    to: icons
+    filter:
+      - linux/256x256.png
+      - icon.ico
+      - tray*.png
+linux:
+  icon: assets/icons/linux
+  target: AppImage
+  syncDesktopName: true
+  executableName: novelive
+  category: Game
+  extraResources:
+    - from: ../../bin/upscale
+      to: upscale
+      filter:
+        - linux/upscayl-bin
+win:
+  icon: assets/icons/icon.ico
+  target: nsis
+  signExecutable: false
+  extraResources:
+    - from: ../../bin/upscale
+      to: upscale
+      filter:
+        - win32/upscayl-bin.exe
+nsis:
+  installerIcon: assets/icons/icon.ico
+  uninstallerIcon: assets/icons/icon.ico
+  installerHeaderIcon: assets/icons/icon.ico
+mac:
+  icon: assets/icons/icon.icns
+  target: [dmg, zip]
+  identity: null
+  notarize: false
+  extraResources:
+    - from: ../../bin/upscale
+      to: upscale
+      filter:
+        - darwin/upscayl-bin
+dmg:
+  sign: false

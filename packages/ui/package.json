@@ -1,0 +1,29 @@
+{
+	"name": "@novelive/ui",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@assistant-ui/react": "0.15.37",
+		"@codemirror/state": "6.7.6",
+		"@codemirror/view": "6.43.15",
+		"@fontsource/hanken-grotesk": "5.3.0",
+		"@fontsource/manrope": "5.3.0",
+		"@fontsource/noto-sans-jp": "5.3.1",
+		"@fontsource/noto-sans-sc": "5.3.1",
+		"@fontsource/noto-sans-tc": "5.3.1",
+		"@novelive/creator": "workspace:*",
+		"@novelive/format": "workspace:*",
+		"@novelive/player": "workspace:*",
+		"i18next": "27.1.1",
+		"lucide-react": "1.77.0",
+		"react": "19.3.1",
+		"react-dom": "19.3.1",
+		"react-i18next": "18.0.1",
+		"react-router-dom": "6.30.6",
+		"streamdown": "2.8.0"
+	},
+	"devDependencies": {
+		"@types/react": "19.3.0",
+		"@types/react-dom": "19.3.0"
+	}
+}

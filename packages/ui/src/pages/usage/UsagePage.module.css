@@ -1,0 +1,321 @@
+.content {
+	display: grid;
+	gap: var(--space-7);
+	font-family: var(--font-body);
+}
+
+.filters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.totals {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: var(--space-4);
+}
+
+.stat {
+	padding: var(--space-5);
+}
+
+.statLabel {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	margin-bottom: var(--space-px-10);
+	color: var(--color-outline);
+}
+
+.statValue {
+	font-family: var(--font-display);
+	font-size: var(--text-24);
+	font-weight: 700;
+}
+
+.statHint {
+	margin-top: var(--space-px-6);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.panel {
+	padding: var(--space-5);
+	overflow: visible;
+}
+
+/* ---- 无法读取作品警示横幅 ---- */
+.unreadable {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.unreadableLead {
+	font-weight: 600;
+}
+
+.unreadableDetails {
+	margin-top: var(--space-1);
+	font-size: var(--text-12);
+}
+
+/* ---- 调用量柱状图 ---- */
+.chart {
+	display: flex;
+	align-items: flex-end;
+	gap: var(--space-px-10);
+	height: 180px;
+	padding: var(--space-2) var(--space-px-2) 0;
+}
+
+/* 柱条是「钉住提示卡」的真按钮：点击切换 aria-pressed，
+   底部为轴标签预留固定高度，未标的柱条不渲染空元素 */
+.bar {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	align-items: center;
+	min-width: 0;
+	height: 100%;
+	padding: 0 0 var(--space-5);
+	border-radius: var(--radius-sm);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	text-align: center;
+	position: relative;
+}
+
+.barActive {
+	color: var(--color-on-surface);
+}
+
+.barTrack {
+	display: flex;
+	flex: 1;
+	align-items: flex-end;
+	justify-content: center;
+	width: 100%;
+	max-width: 64px;
+	min-height: 0;
+}
+
+.barFill {
+	width: 100%;
+	border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+	background: color-mix(in srgb, var(--color-primary) 78%, transparent);
+	transition:
+		height var(--dur-slow) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+}
+
+.barFillActive {
+	background: var(--color-primary);
+}
+
+.barTime {
+	position: absolute;
+	bottom: 0;
+	font-size: var(--text-10);
+	white-space: nowrap;
+	transition: color var(--dur-fast) var(--ease-out);
+}
+
+/* ---- 图表玻璃提示卡：外层定位壳只做 fixed 定位与 clamp，内层气泡负责入场动画 ---- */
+.tipShell {
+	position: fixed;
+	z-index: 200;
+	transform: translate(-50%, -100%);
+	pointer-events: none;
+}
+
+.tipCard {
+	display: flex;
+	flex-direction: column;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-md);
+	background: var(--veil-95);
+	backdrop-filter: blur(14px);
+	-webkit-backdrop-filter: blur(14px);
+	box-shadow: var(--shadow-pop);
+	color: var(--color-on-surface);
+	font-size: var(--text-12);
+	line-height: 1.5;
+	white-space: nowrap;
+	animation: fade-up var(--dur-fast) var(--ease-out);
+}
+
+.tipTitle {
+	margin-bottom: var(--space-px-2);
+	font-weight: 700;
+}
+
+.tipLine {
+	color: var(--color-on-surface-variant);
+}
+
+.tipCost {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tipCard {
+		animation: none;
+	}
+}
+
+/* ---- 汇总表格 ---- */
+.table {
+	width: 100%;
+	table-layout: fixed;
+	overflow-wrap: anywhere;
+	border-collapse: collapse;
+	font-size: var(--text-13);
+}
+
+.table th {
+	padding: var(--space-2) var(--space-px-10);
+	color: var(--color-outline);
+	font-weight: 600;
+	text-align: right;
+}
+
+.table td {
+	padding: var(--space-3) var(--space-px-10);
+	border-top: 1px solid var(--divider);
+	text-align: right;
+}
+
+.table th:first-child,
+.table td:first-child {
+	width: 24%;
+	text-align: left;
+}
+
+.table td:first-child {
+	font-weight: 600;
+}
+
+/* 模型 id 是次级信息：行标签不加粗，安静呈现（L11） */
+.table td.quietLead {
+	color: var(--color-on-surface-variant);
+	font-weight: 400;
+}
+
+.none {
+	color: var(--color-outline);
+}
+
+/* ---- 日期/月范围输入：原生控件负责交互，覆盖层负责本地化显示 ---- */
+.range {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.dateField {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+}
+
+/* 玻璃拟态（--shadow-glass + --white-60/--white-80），
+   聚焦态由全局 .nl-input:focus 提供柔和聚焦阴影 */
+.rangeInput {
+	width: 136px;
+	padding: var(--space-px-7) var(--space-px-10);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-md);
+	background: var(--white-60);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+}
+
+/* 未聚焦时隐藏原生 mm/dd/yyyy 编辑文本（Linux Chromium 无视 lang），
+   覆盖层展示本地化格式；::-webkit-calendar-picker-indicator 不受影响 */
+.rangeInput:not(:focus)::-webkit-datetime-edit {
+	color: transparent;
+}
+
+.dateOverlay {
+	position: absolute;
+	inset-inline-start: var(--space-px-10);
+	inset-inline-end: var(--space-5);
+	overflow: hidden;
+	pointer-events: none;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* 聚焦时露出原生编辑文本（此时用户正在操作分段，原生格式可接受） */
+.dateField:focus-within .dateOverlay {
+	display: none;
+}
+
+.datePlaceholder {
+	color: var(--color-outline);
+}
+
+@media (max-width: 1200px) {
+	.table thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+
+	.table tbody {
+		display: grid;
+		gap: var(--space-5);
+	}
+
+	.table tbody tr {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: var(--space-4);
+	}
+
+	.table td {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding-inline: 0;
+		text-align: right;
+	}
+
+	.table td::before {
+		content: attr(data-label);
+		color: var(--color-outline);
+		text-align: left;
+	}
+
+	.table td:first-child,
+	.table td:last-child {
+		grid-column: 1 / -1;
+		width: auto;
+	}
+
+	.table td:first-child::before {
+		content: none;
+	}
+}
+
+@media (max-width: 800px) {
+	.table tbody tr {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.totals {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}

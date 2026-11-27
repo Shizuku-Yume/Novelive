@@ -1,0 +1,139 @@
+import {
+	type ProductionSnapshot,
+	productionSnapshotEvent,
+} from '@novelive/creator/contract'
+import {
+	type BrowserWindow,
+	ipcMain,
+	type NativeImage,
+	Notification,
+} from 'electron'
+import { msg, t } from '../i18n'
+
+const titles = {
+	confirm: msg('等待确认'),
+	attention: msg('需要处理'),
+	done: msg('制作完成'),
+	chapter: msg('新章已就绪'),
+} as const
+
+export function cleanText(value: string) {
+	return value
+		.replace(/<[^>]*>/g, '')
+		.replace(/[\r\n\t]+/g, ' ')
+		.slice(0, 1000)
+}
+
+export function installNotifications(
+	window: () => BrowserWindow | undefined,
+	show: () => void,
+	icon?: NativeImage,
+) {
+	const previous = new Map<string, ProductionSnapshot>()
+	const notifications = new Set<Notification>()
+	let waiting: string | undefined
+	ipcMain.on('novelive:player-waiting', (event, workId: unknown) => {
+		if (event.sender !== window()?.webContents) return
+		if (workId === null) waiting = undefined
+		else if (
+			typeof workId === 'string' &&
+			workId.length > 0 &&
+			workId.length <= 1000
+		)
+			waiting = workId
+	})
+	function notify(
+		kind: keyof typeof titles,
+		body: string,
+		workId: string,
+		suffix: string,
+	) {
+		if (!Notification.isSupported()) return
+		const notification = new Notification({
+			title: t(titles[kind]),
+			body: cleanText(body),
+			...(icon && process.platform !== 'darwin' ? { icon } : {}),
+		})
+		notifications.add(notification)
+		notification.once('close', () => notifications.delete(notification))
+		notification.once('failed', () => notifications.delete(notification))
+		notification.once('click', () => {
+			show()
+			window()?.webContents.send(
+				'novelive:locate',
+				`/work/${encodeURIComponent(workId)}${suffix}`,
+			)
+			notifications.delete(notification)
+		})
+		notification.show()
+	}
+	ipcMain.on('novelive:production-event', (event, input: unknown) => {
+		if (
+			event.sender !== window()?.webContents ||
+			!productionSnapshotEvent.check(input)
+		)
+			return
+		const snapshot = input.payload
+		if (snapshot.workId.length > 1000 || (snapshot.title?.length ?? 0) > 1000)
+			return
+		const before = previous.get(snapshot.workId)
+		previous.set(snapshot.workId, snapshot)
+		const title = snapshot.title ?? t('作品')
+		if (
+			snapshot.status === 'confirm' &&
+			(before?.phase !== snapshot.phase || before.status !== 'confirm')
+		) {
+			const visual = snapshot.phase === 'confirm-visual'
+			notify(
+				'confirm',
+				`${title} · ${visual ? t('角色设定 / 主视觉') : t('第一章试玩')}`,
+				snapshot.workId,
+				`/confirm/${visual ? 'visual' : 'first'}`,
+			)
+		}
+		if (snapshot.phase === 'done' && before?.phase !== 'done')
+			notify('done', `${title} · ${t('全部章节')}`, snapshot.workId, '')
+		const issue = snapshot.chapters.find(
+			(chapter) =>
+				chapter.issue &&
+				!before?.chapters.some(
+					(old) =>
+						old.chapterId === chapter.chapterId && old.issue === chapter.issue,
+				),
+		)
+		if (
+			issue ||
+			(snapshot.blockedChapterId &&
+				snapshot.blockedChapterId !== before?.blockedChapterId)
+		)
+			notify(
+				'attention',
+				`${title} · ${t('制作')}`,
+				snapshot.workId,
+				'/production',
+			)
+		if (waiting === snapshot.workId && !window()?.isFocused()) {
+			const chapter = snapshot.chapters.find(
+				(item) =>
+					item.status === 'published' &&
+					before?.chapters.some(
+						(old) =>
+							old.chapterId === item.chapterId && old.status !== 'published',
+					),
+			)
+			if (chapter) {
+				notify(
+					'chapter',
+					`${title} · ${snapshot.chapterTitles?.[chapter.chapterId] ?? t('新章')}`,
+					snapshot.workId,
+					'/play',
+				)
+				waiting = undefined
+			}
+		}
+	})
+	return () => {
+		for (const notification of notifications) notification.close()
+		notifications.clear()
+	}
+}

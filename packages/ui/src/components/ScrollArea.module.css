@@ -1,0 +1,67 @@
+.host {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.viewport {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden auto;
+	scrollbar-width: none;
+}
+
+.viewport::-webkit-scrollbar {
+	display: none;
+}
+
+.track {
+	position: absolute;
+	width: var(--space-2);
+	z-index: 6;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-base) var(--ease-out);
+	user-select: none;
+}
+
+.track[data-active="true"],
+.track:hover,
+.host:hover > .track,
+.host:focus-within > .track[data-active="true"] {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+.thumb {
+	position: absolute;
+	top: 0;
+	right: 1px;
+	width: var(--space-1);
+	border-radius: var(--radius-full);
+	background: var(--scrollbar-thumb);
+	cursor: pointer;
+	touch-action: none;
+	transition:
+		width var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+}
+
+.track:hover .thumb,
+.track[data-dragging="true"] .thumb {
+	width: var(--space-px-5);
+	background: var(--scrollbar-thumb-hover);
+}
+
+.track[data-dragging="true"] .thumb {
+	background: var(--scrollbar-thumb-active);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.track,
+	.thumb {
+		transition: none;
+	}
+}

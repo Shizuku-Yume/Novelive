@@ -1,0 +1,87 @@
+.page {
+	width: 100%;
+	margin: 0 auto;
+	padding: var(--space-7) var(--space-7) var(--space-8);
+}
+
+.header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: var(--space-5);
+	margin-bottom: var(--space-7);
+}
+
+.heading {
+	flex: 1 1 320px;
+	min-width: 0;
+}
+
+.eyebrow {
+	margin-bottom: var(--space-px-10);
+	color: var(--color-outline);
+}
+
+.page .title {
+	font-size: var(--text-32);
+}
+
+.subtitle {
+	margin-top: var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-14);
+	line-height: 1.6;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	padding: var(--space-8) var(--space-5);
+	color: var(--color-on-surface-variant);
+	text-align: center;
+}
+
+.empty h2 {
+	color: var(--color-on-surface);
+	font-size: var(--text-20);
+}
+
+.empty p {
+	max-width: 420px;
+	margin: 0;
+	line-height: 1.6;
+}
+
+.emptyCard {
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-2xl);
+	background: var(--panel-70);
+	box-shadow: var(--shadow-glass);
+}
+
+.emptyActions {
+	display: flex;
+	gap: var(--space-3);
+	margin-top: var(--space-px-20);
+}
+
+.icon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--space-8);
+	height: var(--space-8);
+	margin-bottom: var(--space-3);
+	border-radius: var(--radius-full);
+}

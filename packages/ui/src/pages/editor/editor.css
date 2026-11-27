@@ -1,0 +1,1420 @@
+/* 编辑器工作台样式。
+   颜色全部取 tokens.css（含舞台专用的 --stage-*  tokens），文字标签禁用胶囊圆角。 */
+
+.editor-workbench {
+	display: grid;
+	gap: var(--space-5);
+	color: var(--color-on-surface);
+	container-type: inline-size;
+}
+
+.editor-actions,
+.editor-panel-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+:where(.editor-workbench, .editor-actions, .editor-subtitle)
+	:is(button, select, input, textarea) {
+	font: inherit;
+	color: inherit;
+}
+
+/* ---- 页头操作区 ---- */
+
+.editor-workbench .editor-jumps button:not(.editor-jump-item) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	min-height: 36px;
+	padding: 0 var(--space-4);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-md);
+	background: var(--panel-75);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	font-weight: 600;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.editor-draft-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	margin-left: var(--space-2);
+}
+
+.editor-subtitle {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.editor-subtitle-separator {
+	color: var(--color-outline);
+}
+
+/* 页头「更多」Dropdown 触发钮：与 secondary Button 同高的玻璃外观 */
+.editor-toolbar-dropdown {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	min-height: 36px;
+	padding: 0 var(--space-4);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-md);
+	background: var(--panel-70);
+	color: var(--color-primary);
+	font-size: var(--text-13);
+	font-weight: 600;
+	white-space: nowrap;
+	cursor: pointer;
+	backdrop-filter: blur(16px);
+	-webkit-backdrop-filter: blur(16px);
+	box-shadow: var(--shadow-glass);
+	transition:
+		background var(--dur-fast) var(--ease-in-out),
+		box-shadow var(--dur-fast) var(--ease-in-out);
+}
+
+.editor-toolbar-dropdown:hover:not(:disabled) {
+	background: var(--white-90);
+}
+
+.editor-toolbar-dropdown:active:not(:disabled) {
+	box-shadow: var(--shadow-inset);
+}
+
+:is(.editor-workbench, .editor-actions, .editor-subtitle)
+	:is(button, select, input, textarea):focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+:is(.editor-workbench, .editor-actions, .editor-subtitle)
+	:is(select, input, textarea):focus {
+	outline: none;
+	background: var(--white-90);
+	box-shadow: var(--shadow-focus);
+}
+
+:is(.editor-workbench, .editor-actions, .editor-subtitle) button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.editor-label {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.editor-panel-note {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+/* ErrorNotice 里的多行文案（编译诊断）保留换行 */
+.editor-error {
+	white-space: pre-line;
+}
+
+.editor-banners {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.editor-mark-sample {
+	display: inline-block;
+	padding: 0 var(--space-1);
+	font-size: var(--text-14);
+}
+
+.editor-mark-sample-empty {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.editor-mark-mode {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.editor-mark-details {
+	margin-top: var(--space-1);
+}
+
+.editor-mark-css {
+	overflow-wrap: anywhere;
+	font-family: var(--font-mono);
+	font-size: var(--text-12);
+}
+
+.editor-banner-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+/* ---- 主区编排：舞台列 + 句子列（宽屏并排、容器查询驱动） ---- */
+
+.editor-main {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-5);
+	align-items: start;
+}
+
+.editor-stage-column {
+	min-width: 0;
+}
+
+@container (min-width: 1060px) {
+	.editor-main {
+		grid-template-columns: minmax(0, 1fr) 452px;
+	}
+
+	.editor-stage-column {
+		position: sticky;
+		top: var(--space-5);
+	}
+
+	.editor-main[data-source] .editor-source-panel {
+		grid-column: 2;
+	}
+}
+
+@container (min-width: 1400px) {
+	.editor-main[data-source] {
+		grid-template-columns: minmax(0, 1fr) 452px 320px;
+	}
+
+	.editor-main[data-source] .editor-source-panel {
+		grid-column: 3;
+		grid-row: 1;
+	}
+}
+
+.editor-panel {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+	padding: var(--space-4);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-lg);
+	background: var(--panel-75);
+	box-shadow: var(--shadow-glass);
+}
+
+.editor-panel-head {
+	gap: var(--space-3);
+}
+
+.editor-marks {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+/* 高级模式开关：与 Chip 同一视觉（紧凑圆角矩形标签），
+   但必须是带 aria-pressed 的原生 button。 */
+.editor-mode-toggle {
+	margin-inline-start: auto;
+	padding: var(--space-px-3) var(--space-2);
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: var(--color-tertiary-fixed);
+	color: var(--color-on-secondary-container);
+	font-size: var(--text-11);
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	line-height: 1.35;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.editor-mode-toggle[aria-pressed="true"] {
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+/* ============================================================
+   舞台（EditorStage.tsx）
+   ============================================================ */
+
+.editor-stage-frame {
+	display: grid;
+	gap: var(--space-3);
+	width: 100%;
+	max-width: max(440px, calc((100vh - 620px) * 16 / 9));
+	margin: 0 auto;
+	padding: var(--space-3);
+	border: 1px solid var(--stage-border);
+	border-radius: var(--radius-xl);
+	background: var(--stage-frame);
+	color: var(--stage-text);
+	box-shadow: var(--shadow-glass);
+}
+
+/* 宽屏并排时舞台不再限宽，占满左栏 */
+@container (min-width: 1060px) {
+	.editor-stage-frame {
+		max-width: none;
+	}
+}
+
+.editor-stage {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	overflow: hidden;
+	border-radius: var(--radius-md);
+	background: var(--stage-frame);
+}
+
+.editor-stage-surface {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	color: var(--color-on-surface);
+}
+
+/* 静态预览下 PixiJS 挂载点是空 div，不能拦截舞台角色/剪影的点击 */
+.editor-stage-surface:not([data-playing="true"]),
+.editor-stage-surface[data-paused="true"] {
+	pointer-events: none;
+}
+
+.editor-stage-surface[data-paused="true"] * {
+	animation-play-state: paused;
+}
+
+/* 播放器覆盖层按 960×540 设计稿等比缩放到舞台宽度 */
+.editor-stage .nl-player-overlay {
+	right: auto;
+	bottom: auto;
+	width: 960px;
+	height: 540px;
+	transform: scale(var(--editor-stage-scale, 1));
+	transform-origin: 0 0;
+}
+
+.editor-stage-bg-fallback {
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(
+		160deg,
+		var(--stage-frame) 0%,
+		color-mix(in srgb, var(--stage-accent) 18%, var(--stage-frame)) 55%,
+		var(--stage-panel) 100%
+	);
+}
+
+.editor-stage-bg-img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	animation: fade-in var(--dur-slow) var(--ease-out);
+}
+
+.editor-stage-horizon {
+	position: absolute;
+	bottom: 22%;
+	left: 5%;
+	right: 5%;
+	height: 1.5px;
+	background: color-mix(in srgb, var(--stage-accent) 20%, transparent);
+	pointer-events: none;
+}
+
+/* ---- 舞台角色（立绘 / 剪影占位） ---- */
+
+.editor-stage-cast {
+	position: absolute;
+	bottom: 0;
+	transform: translateX(-50%);
+	width: 24%;
+	height: 78%;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+	transition:
+		filter var(--dur-slow) var(--ease-out),
+		opacity var(--dur-slow) var(--ease-out);
+}
+
+.editor-stage-cast[data-slot="left"] {
+	left: 27%;
+}
+
+.editor-stage-cast[data-slot="center"] {
+	left: 50%;
+}
+
+.editor-stage-cast[data-slot="right"] {
+	left: 73%;
+}
+
+.editor-stage-cast[data-speaking="false"] {
+	filter: brightness(0.72);
+}
+
+.editor-stage-cast[data-speaking="true"] {
+	filter: none;
+	z-index: 2;
+}
+
+.editor-stage-portrait {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	object-position: bottom center;
+	pointer-events: none;
+}
+
+.editor-stage-silhouette {
+	position: absolute;
+	bottom: 0;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	justify-content: center;
+	width: 78%;
+	height: 90%;
+	padding-top: 12%;
+	border: 1px solid color-mix(in srgb, var(--stage-accent) 32%, transparent);
+	border-radius: 48% 48% 0 0 / 26% 26% 0 0;
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--stage-accent) 24%, transparent),
+		color-mix(in srgb, var(--stage-accent) 6%, transparent)
+	);
+	color: color-mix(in srgb, var(--stage-text) 50%, transparent);
+}
+
+.editor-stage-cast[data-speaking="true"] .editor-stage-silhouette {
+	border-color: color-mix(in srgb, var(--stage-accent) 70%, transparent);
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--stage-accent) 52%, transparent),
+		color-mix(in srgb, var(--stage-accent) 12%, transparent)
+	);
+}
+
+.editor-stage-silhouette[data-tint="1"] {
+	border-color: color-mix(in srgb, var(--color-success) 32%, transparent);
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--color-success) 24%, transparent),
+		color-mix(in srgb, var(--color-success) 6%, transparent)
+	);
+}
+
+.editor-stage-cast[data-speaking="true"]
+	.editor-stage-silhouette[data-tint="1"] {
+	border-color: color-mix(in srgb, var(--color-success) 70%, transparent);
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--color-success) 52%, transparent),
+		color-mix(in srgb, var(--color-success) 12%, transparent)
+	);
+}
+
+.editor-stage-silhouette[data-tint="2"] {
+	border-color: color-mix(
+		in srgb,
+		var(--color-on-secondary-container) 32%,
+		transparent
+	);
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--color-on-secondary-container) 24%, transparent),
+		color-mix(in srgb, var(--color-on-secondary-container) 6%, transparent)
+	);
+}
+
+.editor-stage-cast[data-speaking="true"]
+	.editor-stage-silhouette[data-tint="2"] {
+	border-color: color-mix(
+		in srgb,
+		var(--color-on-secondary-container) 70%,
+		transparent
+	);
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--color-on-secondary-container) 52%, transparent),
+		color-mix(in srgb, var(--color-on-secondary-container) 12%, transparent)
+	);
+}
+
+.editor-stage-cast-badge {
+	position: absolute;
+	top: -6px;
+	left: 50%;
+	transform: translateX(-50%);
+	padding: 3px 8px;
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
+	color: var(--stage-accent);
+	font-size: var(--text-10);
+	letter-spacing: 0.02em;
+	white-space: nowrap;
+	opacity: 0;
+	transition: opacity var(--dur-base) var(--ease-out);
+	pointer-events: none;
+}
+
+.editor-stage-cast[data-speaking="true"] .editor-stage-cast-badge {
+	opacity: 1;
+}
+
+/* ---- 场景名 / 句子位置角标 ---- */
+
+.editor-stage-chip {
+	position: absolute;
+	top: 10px;
+	z-index: 3;
+	padding: 4px 10px;
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
+	color: var(--stage-accent);
+	font-size: var(--text-10);
+}
+
+.editor-stage-chip-left {
+	left: 10px;
+}
+
+.editor-stage-chip-right {
+	right: 10px;
+}
+
+/* ---- 上一句 / 下一句圆形导航钮 ---- */
+
+.editor-stage-nav-btn {
+	position: absolute;
+	top: 44%;
+	z-index: 3;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 6px;
+	border-radius: var(--radius-full);
+	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
+	color: var(--stage-accent);
+	cursor: pointer;
+	transition:
+		opacity var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+}
+
+.editor-stage-nav-prev {
+	left: 8px;
+}
+
+.editor-stage-nav-next {
+	right: 8px;
+}
+
+.editor-stage-nav-btn:disabled {
+	opacity: 0.3;
+	cursor: default;
+}
+
+/* ---- 字幕 / 对话框 ---- */
+
+.editor-stage-caption-wrap {
+	position: absolute;
+	top: 38%;
+	left: 0;
+	right: 0;
+	z-index: 3;
+	display: flex;
+	justify-content: center;
+	padding: 0 var(--space-5);
+	pointer-events: none;
+}
+
+.editor-stage-caption {
+	padding: 8px 22px;
+	border: 1px solid var(--stage-border);
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
+	color: var(--stage-text);
+	font-family: var(--font-display);
+	font-size: var(--text-16);
+	letter-spacing: 0.16em;
+}
+
+.editor-stage-dialogue {
+	position: absolute;
+	left: 3.5%;
+	right: 3.5%;
+	bottom: 4%;
+	z-index: 3;
+	pointer-events: none;
+}
+
+.editor-stage-speaker-tab {
+	display: inline-block;
+	padding: 4px 16px;
+	border: 1px solid var(--stage-border);
+	border-bottom: 0;
+	border-radius: var(--radius-md) var(--radius-md) 0 0;
+	background: var(--stage-panel);
+	color: var(--stage-accent);
+	font-family: var(--font-display);
+	font-size: var(--text-13);
+	font-weight: 700;
+	letter-spacing: 0.08em;
+}
+
+.editor-stage-textbox {
+	min-height: 56px;
+	padding: 12px 18px 14px;
+	border: 1px solid var(--stage-border);
+	border-radius: var(--radius-md);
+	background: var(--stage-panel);
+	color: var(--stage-text);
+	font-size: var(--text-14);
+	line-height: 1.8;
+	backdrop-filter: blur(6px);
+	-webkit-backdrop-filter: blur(6px);
+}
+
+.editor-stage-textbox[data-has-speaker="true"] {
+	border-top-left-radius: 0;
+}
+
+.editor-stage-textbox[data-kind="inner"] {
+	border-style: dashed;
+}
+
+.editor-stage-textbox[data-kind="narration"] {
+	font-style: italic;
+}
+
+/* ---- 播放中的浮动控制 ---- */
+
+.editor-stage-playback {
+	position: absolute;
+	top: 10px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 5;
+	display: flex;
+	gap: var(--space-2);
+}
+
+.editor-stage-pill-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 6px 12px;
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
+	color: var(--stage-accent);
+	cursor: pointer;
+	font-size: var(--text-11);
+}
+
+/* ---- 重绘扫光遮罩 ---- */
+
+.editor-stage-shimmer {
+	position: absolute;
+	inset: 0;
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: linear-gradient(
+		110deg,
+		color-mix(in srgb, var(--stage-frame) 72%, transparent) 30%,
+		color-mix(in srgb, var(--stage-accent) 18%, var(--stage-frame)) 50%,
+		color-mix(in srgb, var(--stage-frame) 72%, transparent) 70%
+	);
+	background-size: 200% 100%;
+	animation:
+		skeleton-wave 1.5s linear infinite,
+		fade-in var(--dur-fast) var(--ease-out);
+	backdrop-filter: blur(3px);
+	-webkit-backdrop-filter: blur(3px);
+}
+
+.editor-stage-shimmer-inner {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--stage-text);
+}
+
+/* ============================================================
+   舞台暗色底栏 + 候选图选择（SceneImages.tsx）
+   ============================================================ */
+
+.editor-stage-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-1) var(--space-2) 0;
+}
+
+.editor-stage-footer-item {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex: 1 1 220px;
+	min-width: 0;
+	font-size: var(--text-12);
+	color: color-mix(in srgb, var(--stage-text) 72%, transparent);
+}
+
+.editor-stage-footer-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Dropdown 自带的触发 <button>：sm ghost 外观、舞台文字色 */
+.editor-stage-footer-btn {
+	display: inline-flex;
+	align-items: center;
+	flex-shrink: 0;
+	padding: 4px 10px;
+	border-radius: var(--radius-md);
+	background: transparent;
+	color: var(--stage-text);
+	font-size: var(--text-12);
+	font-weight: 600;
+	cursor: pointer;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.editor-stage-footer-btn:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--stage-text) 14%, transparent);
+}
+
+.editor-stage-footer-trigger {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+
+/* ---- 候选图三列网格 ---- */
+
+.editor-candidates-grid {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	gap: 10px;
+}
+
+.editor-candidate-card {
+	position: relative;
+	display: block;
+	width: 100%;
+	aspect-ratio: 16 / 10;
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-md);
+	background: var(--stage-frame);
+	cursor: pointer;
+	transition:
+		box-shadow var(--dur-fast) var(--ease-out),
+		border-color var(--dur-fast) var(--ease-out);
+}
+
+.editor-candidate-card:hover:not(:disabled) {
+	border-color: var(--color-primary);
+	box-shadow: var(--shadow-raised);
+}
+
+.editor-candidate-card img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.editor-candidate-badge {
+	position: absolute;
+	top: 6px;
+	left: 6px;
+	padding: 2px 8px;
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
+	color: var(--stage-accent);
+	font-size: var(--text-10);
+}
+
+/* ============================================================
+   句子列表（SentenceList.tsx）
+   ============================================================ */
+
+.editor-sentences-scroll {
+	max-height: 540px;
+}
+
+@container (min-width: 1060px) {
+	.editor-sentences-scroll {
+		max-height: calc(100vh - 230px);
+	}
+}
+
+.editor-sentence-list {
+	display: grid;
+	gap: var(--space-2);
+	padding-right: var(--space-2);
+}
+
+.editor-sentence-card {
+	border: 1px solid transparent;
+	border-radius: var(--radius-md);
+	background: transparent;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		border-color var(--dur-fast) var(--ease-out);
+}
+
+.editor-sentence-card[data-active] {
+	border-color: var(--accent-border-30);
+	background: var(--accent-wash);
+}
+
+.editor-sentence-card[data-playing="true"] {
+	box-shadow: 0 0 0 2px var(--accent-border-30);
+}
+
+.editor-sentence-row {
+	display: flex;
+	align-items: flex-start;
+}
+
+.editor-sentence-trigger {
+	display: flex;
+	align-items: flex-start;
+	flex: 1;
+	gap: var(--space-3);
+	min-width: 0;
+	min-height: 52px;
+	padding: 10px var(--space-3);
+	border: 0;
+	border-radius: var(--radius-md);
+	background: transparent;
+	text-align: start;
+	cursor: pointer;
+}
+
+.editor-sentence-row-actions {
+	display: inline-flex;
+	align-items: center;
+	flex-shrink: 0;
+	margin-top: 10px;
+	margin-inline-end: var(--space-2);
+}
+
+.editor-edited-dot {
+	flex-shrink: 0;
+	width: 7px;
+	height: 7px;
+	margin-top: 6px;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+}
+
+.editor-sentence-kind {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	flex-shrink: 0;
+	min-width: 68px;
+	margin-top: 2px;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-10);
+}
+
+.editor-sentence-kind[data-active] {
+	color: var(--color-primary);
+}
+
+.editor-sentence-summary {
+	display: grid;
+	flex: 1;
+	gap: 2px;
+	min-width: 0;
+}
+
+.editor-sentence-speaker {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 600;
+}
+
+.editor-sentence-preview {
+	display: -webkit-box;
+	overflow: hidden;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	line-height: 1.55;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow-wrap: anywhere;
+}
+
+.editor-sentence-preview[data-expanded] {
+	display: block;
+	overflow: visible;
+	-webkit-line-clamp: unset;
+}
+
+/* ---- 选中句就地展开编辑 ---- */
+
+.editor-sentence-body {
+	display: grid;
+	gap: var(--space-3);
+	padding: 0 var(--space-3) var(--space-4);
+}
+
+.editor-sentence-chips {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.editor-sentence-meta {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.editor-sentence-meta[data-two-col] {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.editor-field {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.editor-textarea-wrap {
+	position: relative;
+}
+
+.editor-textarea {
+	display: block;
+	width: 100%;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-md);
+	background: var(--white-80);
+	font-size: var(--text-14);
+	line-height: 1.6;
+	resize: vertical;
+}
+
+/* ---- 加标记工具条 ---- */
+
+.editor-marks-head {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.editor-info-icon {
+	color: var(--color-outline);
+	vertical-align: -2px;
+}
+
+/* Dropdown 触发钮本体：sm secondary 玻璃外观（className 落在 Dropdown 的 button 上） */
+.editor-more-marks-trigger {
+	gap: var(--space-px-5);
+	padding: var(--space-px-5) var(--space-px-10);
+	font-size: var(--text-11);
+}
+
+.editor-more-marks-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-5);
+}
+
+/* ---- 这句里的标记 ---- */
+
+.editor-mark-spans {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.editor-mark-span {
+	padding: 6px 10px;
+	border: 1px solid var(--white-60);
+	border-radius: var(--radius-md);
+	background: var(--white-50);
+}
+
+.editor-mark-span[data-open] {
+	border-color: var(--accent-border-30);
+	background: var(--accent-wash);
+}
+
+.editor-mark-span-toggle {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	text-align: start;
+	cursor: pointer;
+}
+
+.editor-mark-span-summary {
+	flex: 1;
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.editor-mark-span-editor {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	padding-top: var(--space-2);
+}
+
+.editor-mark-span-editor .editor-mark-param {
+	flex: 0 0 72px;
+	width: 72px;
+}
+
+.editor-sentence-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--space-2);
+}
+
+/* ============================================================
+   原文对照（SourcePanel.tsx）
+   ============================================================ */
+
+.editor-source-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: var(--space-1);
+}
+
+.editor-source-range {
+	margin: calc(-1 * var(--space-1)) 0 var(--space-2);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.editor-source {
+	height: 420px;
+}
+
+.editor-source-card {
+	margin-bottom: var(--space-2);
+	padding: 10px 12px;
+	border: 1px solid transparent;
+	border-radius: var(--radius-md);
+	background: var(--white-50);
+	transition:
+		background var(--dur-fast) var(--ease-in-out),
+		border-color var(--dur-fast) var(--ease-in-out);
+}
+
+.editor-source-card[data-linked] {
+	border-color: color-mix(
+		in srgb,
+		var(--color-on-secondary-container) 40%,
+		transparent
+	);
+	background: var(--color-secondary-container);
+}
+
+.editor-workbench .editor-source-item {
+	display: block;
+	width: 100%;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	line-height: 1.7;
+	text-align: start;
+	cursor: pointer;
+}
+
+.editor-source-actions {
+	display: flex;
+	justify-content: flex-end;
+	margin-top: var(--space-1);
+}
+
+.editor-source-ask {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: 3px 8px;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: var(--white-60);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-10);
+	letter-spacing: 0.02em;
+	cursor: pointer;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.editor-source-ask:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+/* ============================================================
+   修改历史抽屉 / 存为规则（EditorPanels.tsx）
+   ============================================================ */
+
+.editor-history-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.editor-history-card {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 2px 10px;
+	padding: 10px 12px;
+	border-radius: var(--radius-lg);
+}
+
+.editor-history-desc {
+	font-size: var(--text-13);
+	font-weight: 600;
+}
+
+.editor-history-meta {
+	grid-column: 1;
+	margin-top: 2px;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.editor-history-old,
+.editor-history-new {
+	grid-column: 1 / -1;
+	display: block;
+	margin-top: var(--space-1);
+	font-size: var(--text-12);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.editor-history-old {
+	color: var(--color-error);
+}
+
+.editor-history-new {
+	color: var(--color-success);
+	text-decoration: none;
+}
+
+.editor-history-card .nl-btn {
+	grid-row: 1 / span 2;
+	grid-column: 2;
+}
+
+.editor-rules-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-4);
+}
+
+.editor-rule-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: 6px 8px;
+	border-radius: var(--radius-md);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.editor-rule-text {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+/* ============================================================
+   重写场景 / 按原文修改（RewriteModal.tsx）
+   ============================================================ */
+
+.editor-source-excerpt {
+	padding: 10px 12px;
+	border-radius: var(--radius-md);
+	background: var(--color-secondary-container);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	line-height: 1.7;
+}
+
+.editor-source-excerpt-label {
+	display: block;
+	margin-bottom: var(--space-1);
+	color: var(--color-outline);
+	font-size: var(--text-10);
+}
+
+.editor-source-rewrite-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.editor-rewrite-form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.editor-rewrite-loading {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding-top: var(--space-1);
+	animation: fade-in var(--dur-fast) var(--ease-out);
+}
+
+.editor-rewrite-loading-status {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-primary);
+	font-size: var(--text-13);
+}
+
+.editor-rewrite-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--space-2);
+}
+
+.editor-diffs {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.editor-diffs-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.editor-diffs-summary {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.editor-hunk-card {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 12px;
+	border-radius: var(--radius-lg);
+}
+
+.editor-hunk-check {
+	align-items: flex-start;
+	flex: 1;
+	min-width: 0;
+}
+
+/* Checkbox 组件用无类名 <span> 包裹 label 内容，撑满剩余宽度 */
+.editor-hunk-check > span:last-child {
+	flex: 1;
+	min-width: 0;
+}
+
+.editor-hunk-body {
+	display: grid;
+	gap: 2px;
+	width: 100%;
+	min-width: 0;
+}
+
+.editor-hunk-head {
+	display: block;
+	margin-bottom: var(--space-1);
+	color: var(--color-outline);
+	font-size: var(--text-10);
+}
+
+.editor-hunk-old {
+	display: block;
+	color: var(--color-outline);
+	font-size: var(--text-13);
+	line-height: 1.6;
+	text-decoration: line-through;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.editor-hunk-new {
+	display: block;
+	margin-top: 3px;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.editor-hunk-line {
+	display: block;
+}
+
+.editor-hunk-note {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.editor-diffs-foot {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--space-2);
+}
+
+/* ============================================================
+   NVS 剧本编辑（ScriptEditor.tsx + JumpPoints.tsx）
+   ============================================================ */
+
+.editor-code {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	border-radius: var(--radius-lg);
+	background: var(--panel-75);
+}
+
+.editor-script-panel .editor-code {
+	min-height: 420px;
+}
+
+.editor-code .cm-editor {
+	height: 360px;
+	font-family: var(--font-body);
+}
+
+.editor-code .cm-scroller {
+	scrollbar-width: none;
+	font-family: var(--font-body);
+}
+
+.editor-code .cm-scroller::-webkit-scrollbar {
+	display: none;
+}
+
+.editor-code .cm-focused {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.editor-code .cm-gutters {
+	background: var(--panel-75);
+	color: var(--color-on-surface-variant);
+	border: 0;
+}
+
+.editor-code .cm-cursor {
+	border-left-color: var(--color-primary);
+}
+
+.editor-jumps {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.editor-jump-menu {
+	position: fixed;
+	inset: auto;
+	width: min(30rem, calc(100vw - var(--space-8)));
+	margin: 0;
+	padding: var(--space-2);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-lg);
+	background: var(--veil-95);
+	color: var(--color-on-surface);
+	box-shadow: var(--shadow-glass);
+}
+
+.editor-jump-scroll {
+	height: min(16rem, 40vh);
+}
+
+.editor-workbench .editor-jump-item {
+	display: block;
+	width: 100%;
+	border: 0;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+
+/* ---- 底部 aux（历史 / 规则触发区） ---- */
+
+/* ---- 动效降级 ---- */
+
+@media (prefers-reduced-motion: reduce) {
+	.editor-stage-cast,
+	.editor-stage-cast-badge,
+	.editor-stage-nav-btn,
+	.editor-stage-footer-btn,
+	.editor-candidate-card,
+	.editor-sentence-card,
+	.editor-source-card,
+	.editor-source-ask {
+		transition: none;
+	}
+
+	.editor-stage-bg-img,
+	.editor-stage-shimmer,
+	.editor-rewrite-loading {
+		animation: none;
+	}
+}

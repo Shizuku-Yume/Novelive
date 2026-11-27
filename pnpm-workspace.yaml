@@ -1,0 +1,17 @@
+packages:
+  - apps/*
+  - packages/*
+  - tools/dev-bridge
+nodeLinker: hoisted
+shamefullyHoist: true
+engineStrict: true
+allowBuilds:
+  '@google/genai': false
+  electron: true
+  electron-winstaller: false
+  esbuild: true
+  onnxruntime-node: false
+  protobufjs: false
+  sharp: true
+overrides:
+  vite: 7.2.7

@@ -1,0 +1,93 @@
+.panel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-5);
+}
+
+.sectionLabel {
+	margin-bottom: var(--space-px-10);
+	color: var(--color-outline);
+}
+
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.rows > li {
+	min-width: 0;
+	list-style: none;
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-px-10) var(--space-3);
+	border-radius: var(--radius-lg);
+}
+
+a.row {
+	color: var(--color-on-surface);
+	text-decoration: none;
+}
+
+.cover {
+	width: 28px;
+	height: 38px;
+	flex-shrink: 0;
+	border-radius: var(--radius-sm);
+}
+
+.rowText {
+	display: flex;
+	min-width: 0;
+	flex: 1;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--space-px-2);
+}
+
+.rowLink {
+	max-width: 100%;
+}
+
+a.rowLink {
+	color: var(--color-on-surface);
+	text-decoration: none;
+}
+
+.title {
+	overflow: hidden;
+	max-width: 100%;
+	font-size: var(--text-14);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.rowLink:hover .title {
+	text-decoration: underline;
+}
+
+.status {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.confirm {
+	color: var(--color-on-error-container);
+}
+
+.chevron {
+	flex-shrink: 0;
+	color: var(--color-outline);
+}
+
+.topAction {
+	width: 100%;
+}

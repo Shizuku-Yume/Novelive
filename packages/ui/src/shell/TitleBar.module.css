@@ -1,0 +1,80 @@
+.bar {
+	position: relative;
+	z-index: 400;
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+	height: var(--titlebar-height);
+	padding: 0 var(--space-px-6);
+	-webkit-app-region: drag;
+	user-select: none;
+}
+
+.controls {
+	display: flex;
+	gap: var(--space-px-2);
+	-webkit-app-region: no-drag;
+}
+
+.control {
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 26px;
+	border-radius: var(--radius-md);
+	color: var(--color-on-surface-variant);
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.control:hover {
+	background: var(--white-70);
+	color: var(--color-on-surface);
+}
+
+.control:active {
+	background: var(--white-90);
+}
+
+.close:hover,
+.close:active {
+	background: var(--color-error-container);
+	color: var(--color-on-error-container);
+}
+
+.restore {
+	transform: scaleX(-1);
+}
+
+/* 播放器铺满窗口：只在右上角浮一组控件，不占位也不拦截画面点击，移上去才出现 */
+.bar[data-player] {
+	position: fixed;
+	top: 0;
+	right: 0;
+	height: 36px;
+	-webkit-app-region: no-drag;
+	opacity: 0;
+	transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.bar[data-player]:hover,
+.bar[data-player]:focus-within {
+	opacity: 1;
+}
+
+.bar[data-player] .controls {
+	padding: var(--space-px-2);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-lg);
+	background: var(--veil-95);
+	box-shadow: var(--shadow-glass);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.bar[data-player],
+	.control {
+		transition: none;
+	}
+}

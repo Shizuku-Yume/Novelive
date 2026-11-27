@@ -1,0 +1,71 @@
+.card {
+	overflow: hidden;
+	border-radius: var(--radius-2xl);
+}
+
+.statusMark {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+}
+
+.pill {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	padding: var(--space-px-5) var(--space-px-10);
+	border-radius: var(--radius-md);
+	white-space: nowrap;
+}
+
+.statusMark .publishedQuiet {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-5);
+	font-size: var(--text-10);
+	color: var(--color-outline);
+}
+
+.track {
+	width: 100%;
+	overflow: hidden;
+	border-radius: var(--radius-full);
+	background: var(--color-surface-container-high);
+	box-shadow: var(--shadow-inset);
+}
+
+.fill {
+	height: 100%;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+	transition: width var(--dur-slow) var(--ease-out);
+}
+
+.chip {
+	display: inline-flex;
+	align-items: center;
+	padding: var(--space-px-3) var(--space-2);
+	border-radius: var(--radius-sm);
+	background: var(--color-tertiary-fixed);
+	color: var(--color-on-secondary-container);
+	font-size: var(--text-11);
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	line-height: 1.35;
+	white-space: nowrap;
+	transition: all var(--dur-fast) var(--ease-out);
+}
+
+.chipActive {
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+.chipInteractive {
+	cursor: pointer;
+}
+
+.section {
+	margin-bottom: var(--space-2);
+	color: var(--color-on-surface-variant);
+}

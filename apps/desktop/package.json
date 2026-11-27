@@ -1,0 +1,32 @@
+{
+	"name": "@novelive/desktop",
+	"version": "0.1.0",
+	"description": "Novelive desktop",
+	"author": "Novelive",
+	"updateRepository": "Shizuku-Yume/Novelive",
+	"desktopName": "novelive.desktop",
+	"private": true,
+	"type": "module",
+	"main": "./out/main/index.js",
+	"scripts": {
+		"dev": "electron-vite dev",
+		"build": "electron-vite build",
+		"package:linux": "node ../../tools/package/build.mjs linux",
+		"package:windows": "node ../../tools/package/build.mjs win32",
+		"package:macos": "node ../../tools/package/build.mjs darwin",
+		"postinstall": "node ../../tools/patch-sharp.mjs"
+	},
+	"dependencies": {
+		"@novelive/creator": "workspace:*",
+		"@novelive/ui": "workspace:*",
+		"electron-updater": "6.8.11",
+		"sharp": "0.35.5"
+	},
+	"devDependencies": {
+		"@vitejs/plugin-react": "5.1.1",
+		"electron": "45.4.1",
+		"electron-builder": "26.18.0",
+		"electron-vite": "6.0.0",
+		"vite": "7.2.7"
+	}
+}

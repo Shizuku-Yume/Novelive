@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+out/
+*.tsbuildinfo
+
+# Test & runtime caches
+coverage/
+playwright-report/
+test-results/
+blob-report/
+.vitest-cache/
+.vite/
+.vite-temp/
+
+# Local secrets & environment
+.env
+.env.local
+.env.*.local
+
+# Local workflow & agent tooling
+.workflow/
+.agents/
+.claude/
+.omp/
+DESIGN.md
+
+# Python tooling
+.venv/
+__pycache__/
+*.pyc
+
+# Logs, OS & editor files
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+*.swp
+*.swo
+*~

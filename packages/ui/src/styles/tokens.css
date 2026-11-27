@@ -1,0 +1,309 @@
+/* Novelive Design Tokens — "深邃蔚蓝灰" 设计体系
+   亮/暗双主题：由 <html data-theme="light|dark"> 切换，"跟随系统"由 JS 解析后写入 */
+:root,
+:root[data-theme="light"] {
+	color-scheme: light;
+
+	/* 色板 — 暖灰纸感 */
+	--color-background: #faf9f7;
+	--color-surface-container-lowest: #ffffff;
+	--color-surface-container-low: #f4f3f1;
+	--color-surface-container: #efeeec;
+	--color-surface-container-high: #e9e8e6;
+	--color-surface-container-highest: #e3e2e0;
+	--color-surface-variant: #e3e2e0;
+
+	--color-primary: #181916;
+	--color-on-primary: #ffffff;
+	--color-primary-container: #2d2d2a;
+	--color-secondary-container: #e8e2d9;
+	--color-on-secondary-container: #67645d;
+	--color-tertiary-fixed: #eae1d5;
+
+	--color-on-surface: #1a1c1b;
+	--color-on-surface-variant: #474741;
+	--color-outline: #777770;
+	--color-outline-variant: #c8c7bf;
+
+	/* 强调色 — 陶土与苔绿，贴合暖纸拟物质感（替代高饱和红绿） */
+	--color-error: #9c4a35;
+	--color-error-container: #f0e0d8;
+	--color-on-error-container: #7c3a28;
+
+	--color-success: #4a6b52;
+	--color-success-container: #e2eae0;
+
+	/* 玻璃 / 表面 tint（亮色下为白色透明层） */
+	--white-90: rgba(255, 255, 255, 0.9);
+	--white-80: rgba(255, 255, 255, 0.8);
+	--white-70: rgba(255, 255, 255, 0.7);
+	--white-60: rgba(255, 255, 255, 0.6);
+	--white-55: rgba(255, 255, 255, 0.55);
+	--white-50: rgba(255, 255, 255, 0.5);
+	--white-45: rgba(255, 255, 255, 0.45);
+	--white-40: rgba(255, 255, 255, 0.4);
+	--white-35: rgba(255, 255, 255, 0.35);
+
+	--veil-80: rgba(250, 249, 247, 0.8);
+	--veil-90: rgba(250, 249, 247, 0.9);
+	--veil-95: rgba(250, 249, 247, 0.95);
+	--panel-70: rgba(244, 243, 241, 0.7);
+	--panel-75: rgba(244, 243, 241, 0.75);
+	--divider: rgba(200, 199, 191, 0.35);
+	--accent-wash: rgba(24, 25, 22, 0.08);
+	--accent-border-20: rgba(24, 25, 22, 0.2);
+	--accent-border-30: rgba(24, 25, 22, 0.3);
+	--accent-border-35: rgba(24, 25, 22, 0.35);
+	--scrim: rgba(26, 28, 27, 0.35);
+	--scrollbar-thumb: rgba(24, 25, 22, 0.18);
+	--scrollbar-thumb-hover: rgba(24, 25, 22, 0.34);
+	--scrollbar-thumb-active: rgba(24, 25, 22, 0.48);
+
+	/* 阴影 */
+	--shadow-glass: 0 4px 12px rgba(0, 0, 0, 0.03);
+	/* 小组件阴影：按钮悬起、进度条凹槽、选项卡选中、开关滑块、浮出气泡 */
+	--shadow-raised: 0 2px 8px rgba(0, 0, 0, 0.15);
+	--shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+	--shadow-chip: 0 1px 3px rgba(0, 0, 0, 0.08);
+	--shadow-pop: 0 6px 20px rgba(0, 0, 0, 0.1);
+	--shadow-focus:
+		0 4px 16px rgba(24, 25, 22, 0.09), 0 0 0 3px var(--accent-wash);
+
+	/* 质感：玻璃描边、柔光 */
+	--glass-border: rgba(255, 255, 255, 0.8);
+
+	/* 纸张底纹：细颗粒 + 横向纤维 + 顶部一点自然光 */
+	--page-texture:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='280' height='280'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.40 0 0 0 0 0.34 0 0 0 0 0.26 0 0 0 0.15 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.006 0.32' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.45 0 0 0 0 0.38 0 0 0 0 0.28 0 0 0 0.10 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)'/%3E%3C/svg%3E"),
+		radial-gradient(
+			ellipse 80% 60% at 50% 0%,
+			rgba(255, 255, 255, 0.55),
+			transparent 70%
+		),
+		radial-gradient(
+			ellipse 120% 90% at 50% 50%,
+			transparent 60%,
+			rgba(120, 100, 70, 0.06) 100%
+		);
+}
+
+/* 暗色：黑曜石——近黑底色，带一点冷色反光 */
+:root[data-theme="dark"] {
+	color-scheme: dark;
+
+	--color-background: #111114;
+	--color-surface-container-lowest: #121214;
+	--color-surface-container-low: #17171a;
+	--color-surface-container: #1c1c20;
+	--color-surface-container-high: #222226;
+	--color-surface-container-highest: #2a2a2f;
+	--color-surface-variant: #2a2a2f;
+
+	--color-primary: #e3e1dc;
+	--color-on-primary: #1c1c19;
+	--color-primary-container: #cfcdc8;
+	--color-secondary-container: #3a382f;
+	--color-on-secondary-container: #cbc6bd;
+	--color-tertiary-fixed: #3a352c;
+
+	--color-on-surface: #e4e3e0;
+	--color-on-surface-variant: #b3b2ab;
+	--color-outline: #8c8b84;
+	--color-outline-variant: #45443f;
+
+	--color-error: #dba08c;
+	--color-error-container: #45291f;
+	--color-on-error-container: #ecc2b3;
+
+	--color-success: #a4c7ad;
+	--color-success-container: #2b3d30;
+
+	--white-90: rgba(255, 255, 255, 0.1);
+	--white-80: rgba(255, 255, 255, 0.08);
+	--white-70: rgba(255, 255, 255, 0.07);
+	--white-60: rgba(255, 255, 255, 0.06);
+	--white-55: rgba(255, 255, 255, 0.055);
+	--white-50: rgba(255, 255, 255, 0.05);
+	--white-45: rgba(255, 255, 255, 0.045);
+	--white-40: rgba(255, 255, 255, 0.04);
+	--white-35: rgba(255, 255, 255, 0.035);
+
+	--veil-80: rgba(14, 14, 16, 0.8);
+	--veil-90: rgba(14, 14, 16, 0.9);
+	--veil-95: rgba(18, 18, 21, 0.96);
+	--panel-70: rgba(22, 22, 26, 0.75);
+	--panel-75: rgba(22, 22, 26, 0.8);
+	--divider: rgba(255, 255, 255, 0.06);
+	--accent-wash: rgba(227, 225, 220, 0.08);
+	--accent-border-20: rgba(227, 225, 220, 0.2);
+	--accent-border-30: rgba(227, 225, 220, 0.3);
+	--accent-border-35: rgba(227, 225, 220, 0.35);
+	--scrim: rgba(0, 0, 0, 0.55);
+	--scrollbar-thumb: rgba(227, 225, 220, 0.18);
+	--scrollbar-thumb-hover: rgba(227, 225, 220, 0.34);
+	--scrollbar-thumb-active: rgba(227, 225, 220, 0.48);
+
+	--shadow-glass: 0 4px 14px rgba(0, 0, 0, 0.35);
+	/* 小组件阴影：暗色下用更重的黑影，层次和亮色一致 */
+	--shadow-raised: 0 2px 8px rgba(0, 0, 0, 0.45);
+	--shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+	--shadow-chip: 0 1px 3px rgba(0, 0, 0, 0.35);
+	--shadow-pop: 0 6px 20px rgba(0, 0, 0, 0.5);
+	--shadow-focus: 0 4px 18px rgba(0, 0, 0, 0.45), 0 0 0 3px var(--accent-wash);
+	--glass-border: rgba(120, 118, 140, 0.1);
+
+	/* 黑曜石的冷色反光，左上方一片、右下方一片 */
+	--page-texture:
+		radial-gradient(
+			ellipse 70% 50% at 15% -5%,
+			rgba(130, 140, 165, 0.09),
+			transparent 70%
+		),
+		radial-gradient(
+			ellipse 60% 50% at 100% 110%,
+			rgba(110, 100, 140, 0.06),
+			transparent 70%
+		);
+}
+
+:root {
+	/* 播放器作品主题（雾港来信 — 独立于系统主题） */
+	--stage-panel: rgba(16, 24, 33, 0.82);
+	--stage-border: rgba(148, 180, 209, 0.35);
+	--stage-text: #e8eef4;
+	--stage-accent: #8fb4d4;
+	--stage-frame: #0a0e13;
+	--stage-scrim: rgba(10, 14, 19, 0.72);
+
+	/* 字号：排版阶梯，界面只用这一组整数值（见 DESIGN.md 排版） */
+	--text-10: 10px;
+	--text-11: 11px;
+	--text-12: 12px;
+	--text-13: 13px;
+	--text-14: 14px;
+	--text-16: 16px;
+	--text-18: 18px;
+	--text-20: 20px;
+	--text-22: 22px;
+	--text-24: 24px;
+	--text-28: 28px;
+	--text-32: 32px;
+	--text-36: 36px;
+
+	/* 字体 */
+	--font-display:
+		"Manrope", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB",
+		"Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC",
+		"WenQuanYi Micro Hei", sans-serif;
+	--font-body:
+		"Hanken Grotesk", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB",
+		"Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC",
+		"WenQuanYi Micro Hei", sans-serif;
+	--font-mono:
+		ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", "Noto Sans SC",
+		"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+		"Source Han Sans SC", "WenQuanYi Micro Hei", monospace;
+
+	/* 圆角 */
+	--radius-sm: 0.25rem;
+	--radius-md: 0.5rem;
+	--radius-lg: 0.75rem;
+	--radius-xl: 1rem;
+	--radius-2xl: 1.5rem;
+	--radius-full: 9999px;
+
+	--container-max: 1280px;
+
+	/* 间距：页面留白和区块间距统一从这里取 */
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 24px;
+	--space-6: 32px;
+	--space-7: 48px;
+	--space-8: 64px;
+
+	/* 动效：纸墨质感（Paper & Ink Motion） */
+	--ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+	--ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+	--dur-fast: 140ms;
+	--dur-base: 200ms;
+	--dur-slow: 260ms;
+	--dur-breath: 2200ms;
+
+	/* 自绘窗口顶栏：桌面端非全屏时为 36px，浮层从它下方开始 */
+	--titlebar-height: 0px;
+}
+
+:root[data-titlebar] {
+	--titlebar-height: 36px;
+}
+
+:root:lang(zh-TW) {
+	--font-display:
+		"Manrope", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei",
+		"Noto Sans CJK TC", "Source Han Sans TC", sans-serif;
+	--font-body:
+		"Hanken Grotesk", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei",
+		"Noto Sans CJK TC", "Source Han Sans TC", sans-serif;
+}
+
+:root:lang(ja) {
+	--font-display:
+		"Manrope", "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo",
+		"Noto Sans CJK JP", "Source Han Sans JP", sans-serif;
+	--font-body:
+		"Hanken Grotesk", "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo",
+		"Noto Sans CJK JP", "Source Han Sans JP", sans-serif;
+}
+
+/* Printed cover ink: artwork colors that intentionally ignore the UI theme. */
+:root {
+	--cover-0: linear-gradient(160deg, #5b7a99 0%, #8fa9c2 55%, #c9d6e2 100%);
+	--cover-1: linear-gradient(160deg, #8a6a3f 0%, #c7a46c 55%, #e8d5b0 100%);
+	--cover-2: linear-gradient(160deg, #3f6b5e 0%, #6f9c8c 55%, #c3d9cf 100%);
+	--cover-3: linear-gradient(160deg, #c97b5a 0%, #e6a77f 50%, #f5dcc4 100%);
+	--cover-4: linear-gradient(160deg, #2f3550 0%, #59608a 55%, #a9acc9 100%);
+	--cover-5: linear-gradient(160deg, #6d6a73 0%, #a8a3ad 55%, #e4e1e6 100%);
+	--cover-spine-shade: linear-gradient(
+		90deg,
+		rgba(0, 0, 0, 0.28),
+		rgba(0, 0, 0, 0.05) 70%,
+		transparent
+	);
+	--cover-spine-line: rgba(255, 255, 255, 0.28);
+	--cover-gloss:
+		radial-gradient(
+			ellipse at 30% 15%,
+			rgba(255, 255, 255, 0.28),
+			transparent 55%
+		),
+		linear-gradient(200deg, rgba(255, 255, 255, 0.1), transparent 40%),
+		radial-gradient(ellipse at 80% 95%, rgba(0, 0, 0, 0.18), transparent 55%);
+	--cover-frame: rgba(255, 255, 255, 0.35);
+	--cover-motif: rgba(255, 255, 255, 0.8);
+	--cover-title: rgba(255, 255, 255, 0.92);
+	--cover-title-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+	--cover-author: rgba(255, 255, 255, 0.55);
+}
+
+/* Off-scale spacing kept from the prototype for exact parity. */
+:root {
+	--space-px-2: 2px;
+	--space-px-3: 3px;
+	--space-px-5: 5px;
+	--space-px-6: 6px;
+	--space-px-7: 7px;
+	--space-px-9: 9px;
+	--space-px-10: 10px;
+	--space-px-11: 11px;
+	--space-px-14: 14px;
+	--space-px-18: 18px;
+	--space-px-20: 20px;
+	--dur-cover: 300ms;
+	--dur-spin: 1200ms;
+	--dur-blink: 1100ms;
+	--dur-sheen: 2400ms;
+}

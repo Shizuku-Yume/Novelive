@@ -1,0 +1,471 @@
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+}
+
+.sectionLabel {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+}
+
+.sectionHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.flow {
+	display: grid;
+	gap: var(--space-4);
+	margin-top: var(--space-6);
+}
+
+.flow > * {
+	margin-block: 0;
+}
+
+.flow .sectionLabel {
+	margin-top: var(--space-3);
+}
+
+.panel {
+	min-width: 0;
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-xl);
+	background: var(--panel-70);
+	box-shadow: var(--shadow-glass);
+	backdrop-filter: blur(16px);
+}
+
+.panelBody {
+	padding: var(--space-5);
+}
+
+.headline {
+	margin: 0;
+	font: 600 var(--text-20) / 1.3 var(--font-display);
+}
+
+.secondaryLine {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.muted {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.statusGrid {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-4);
+}
+
+.statusGrid > div {
+	display: grid;
+	flex: 1;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.statusGrid .headline {
+	margin-bottom: var(--space-1);
+}
+
+.rows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.rows > li + li {
+	border-top: 1px solid var(--divider);
+}
+
+.chapterRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-height: 52px;
+	padding: var(--space-2) var(--space-4);
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.chapterRow:hover {
+	background: var(--white-50);
+}
+
+.chapterRow .index {
+	flex-shrink: 0;
+	width: 26px;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 600;
+	letter-spacing: 0.08em;
+}
+
+.chapterRow .name {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.spacer {
+	flex: 1;
+}
+
+.stepBar {
+	flex-shrink: 0;
+	width: 72px;
+}
+
+.rowActions {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--space-1);
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.headlineStep {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-14);
+	font-weight: 400;
+}
+
+.issueLine {
+	margin: 0;
+	padding: 0 var(--space-4) var(--space-3)
+		calc(var(--space-4) + 26px + var(--space-3));
+	overflow-wrap: anywhere;
+}
+
+.steps {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-primary);
+	font-size: var(--text-12);
+	white-space: nowrap;
+}
+
+.stepItem {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.stepSep {
+	display: inline-flex;
+	color: var(--color-outline);
+}
+
+.stepActive {
+	position: relative;
+	display: inline-flex;
+	font-weight: 600;
+}
+
+.stepActive::after {
+	position: absolute;
+	right: 0;
+	bottom: -3px;
+	left: 0;
+	height: 2px;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+	content: "";
+}
+
+.stepActiveIdle {
+	color: var(--color-primary);
+}
+
+.stepDone {
+	color: var(--color-on-surface-variant);
+	font-weight: 500;
+}
+
+.stepUpcoming {
+	color: var(--color-outline);
+	opacity: 0.55;
+}
+
+.waitChip {
+	padding: var(--space-px-2) var(--space-2);
+	border-radius: var(--radius-sm);
+	background: var(--color-surface-container-high);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	white-space: nowrap;
+}
+
+.priorityMark {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-primary);
+	font-size: var(--text-11);
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	white-space: nowrap;
+}
+
+.staleList {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.staleCard {
+	position: relative;
+	overflow: hidden;
+	padding: var(--space-4);
+	border-radius: var(--radius-lg);
+}
+
+.staleRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.staleThumb {
+	flex-shrink: 0;
+	width: 72px;
+	height: 72px;
+	overflow: hidden;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: linear-gradient(
+		180deg,
+		var(--color-surface-container-high),
+		var(--color-surface-container-highest)
+	);
+}
+
+/* 警示斜纹只在图片真的加载失败时出现（img onError 或素材无法解析） */
+.staleThumb[data-failed="true"] {
+	background:
+		linear-gradient(
+			135deg,
+			transparent 46%,
+			var(--color-on-error-container) 46%,
+			var(--color-on-error-container) 54%,
+			transparent 54%
+		),
+		linear-gradient(
+			180deg,
+			var(--color-surface-container-high),
+			var(--color-surface-container-highest)
+		);
+}
+
+.staleImage {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.staleMeta {
+	flex: 1;
+	min-width: 0;
+}
+
+.staleName {
+	overflow: hidden;
+	font-size: var(--text-14);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.staleKind {
+	margin-top: var(--space-1);
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.staleUsage {
+	margin-top: var(--space-1);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.staleProgress {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-top: var(--space-2);
+	color: var(--color-primary);
+	font-size: var(--text-12);
+	font-weight: 500;
+}
+
+.staleActions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-top: var(--space-3);
+}
+
+.staleCascade {
+	flex: 1;
+	min-width: 0;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	line-height: 1.5;
+}
+
+.staleCandidates {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1);
+	margin: var(--space-2) 0 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.staleNotice {
+	margin-top: var(--space-2);
+}
+
+.recordSteps {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-6);
+}
+
+.recordStep {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.recordHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-10);
+}
+
+.recordIndex {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	border-radius: var(--radius-full);
+	color: var(--color-primary);
+	font-size: var(--text-11);
+	font-weight: 700;
+}
+
+.recordStepName {
+	color: var(--color-on-surface);
+	font-family: var(--font-display);
+	font-size: var(--text-13);
+	font-weight: 700;
+	letter-spacing: 0.04em;
+}
+
+.recordStatus {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	font-size: var(--text-11);
+}
+
+.recordStatus[data-tone="done"] {
+	color: var(--color-success);
+}
+
+.recordStatus[data-tone="running"] {
+	color: var(--color-primary);
+}
+
+.recordStatus[data-tone="failed"] {
+	color: var(--color-error);
+}
+
+.recordStatus[data-tone="cancelled"] {
+	color: var(--color-outline);
+}
+
+.recordRule {
+	flex: 1;
+	height: 1px;
+	background: var(--divider);
+}
+
+.recordCards {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.recordCard {
+	overflow: hidden;
+	border-radius: var(--radius-lg);
+}
+
+.recordCardMain {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-2);
+	width: 100%;
+	padding: var(--space-2) var(--space-3);
+	text-align: left;
+}
+
+.recordMessage {
+	flex: 1;
+	min-width: 0;
+	color: var(--color-on-surface);
+	font-size: var(--text-12);
+	font-weight: 600;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.recordTime {
+	flex-shrink: 0;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	line-height: 1.8;
+}
+
+.recordDetail {
+	padding: 0 var(--space-3) var(--space-px-10);
+}
+
+.recordDetailText {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.recordNotice {
+	margin: 0 0 var(--space-3);
+	font-size: var(--text-13);
+}

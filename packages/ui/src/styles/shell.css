@@ -1,0 +1,48 @@
+* {
+	box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+	height: 100%;
+	margin: 0;
+	overflow: hidden;
+}
+
+/* 顶栏（桌面端自绘标题栏）+ 页面主体 */
+.nl-frame {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.nl-frame-body {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+
+body {
+	background-color: var(--color-background);
+	background-image: var(--page-texture);
+	background-attachment: fixed;
+	color: var(--color-on-surface);
+	font: var(--text-14) / 1.5 var(--font-body);
+	-webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+	font: inherit;
+}
+
+pre,
+code,
+kbd,
+samp {
+	font-family: var(--font-mono);
+}

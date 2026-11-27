@@ -1,16 +1,18 @@
 /**
- * `pnpm eval` entry point: dispatches to the run driver or the comparison
- * tool. The subcommand implementations own their argument parsing; this
- * file only routes.
+ * `pnpm eval` entry point: dispatches to the run driver, the comparison
+ * tool, or the merge tool. The subcommand implementations own their
+ * argument parsing; this file only routes.
  *
  *   pnpm eval run --label L --out DIR …
  *   pnpm eval compare <baseline-dir> <candidate-dir> [--out DIR]
+ *   pnpm eval merge --label L --out DIR <partDir>…
  */
 import { spawnSync } from 'node:child_process'
 
 const commands: Record<string, string> = {
 	run: new URL('./run.ts', import.meta.url).pathname,
 	compare: new URL('./compare.ts', import.meta.url).pathname,
+	merge: new URL('./merge.ts', import.meta.url).pathname,
 }
 
 const [subcommand, ...rest] = process.argv.slice(2)
@@ -19,7 +21,8 @@ if (!target) {
 	console.error(
 		`Usage: pnpm eval <${Object.keys(commands).join('|')}> [args…]\n\n` +
 			'  run      drive the real-model eval pipeline over the sample books\n' +
-			'  compare  diff two eval run directories and write compare.json/md',
+			'  compare  diff two eval run directories and write compare.json/md\n' +
+			'  merge    combine per-sample run directories into one report',
 	)
 	process.exit(1)
 }

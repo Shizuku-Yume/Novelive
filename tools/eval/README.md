@@ -19,12 +19,39 @@ pnpm eval run --label baseline --out <输出目录> \
 pnpm eval compare <baseline目录> <candidate目录> --out <输出目录>
 ```
 
+```sh
+# 把若干按样本分开跑的部分运行合并成一次完整运行的目录
+pnpm eval merge --label baseline --out <输出目录> <部分运行目录>…
+```
+
 - `--samples`：`tools/eval/samples.json` 里的样本 id，逗号分隔；默认全部。
 - `--chapters`：每个样本进入生产的章数。
 - `--stages`：截断流水线；缺省跑全部五个阶段。
 - `--image-cap` / `--token-cap`：本次运行的显式上限。硬上限（spec §5）：文本 1500 万 token、图片 30 张，不得超过。上限通过显式 `RunBudget` 传入运行时，不用环境变量。
 - `--source-chapters`：只导入原文前 N 章（长篇抽样）。
 - `--baseline`：把本次运行标记为未改动基线（写入 report 的 `source.baseline`，默认 false）。官方基线运行应带上该标志。
+
+## merge（合并部分运行）
+
+真实评测一次跑几个小时，容易被中断；基线因此常按样本分开跑（`pnpm eval run --samples X --out parts/X`），再用 merge 合成一份完整 report：
+
+```sh
+pnpm eval merge --label baseline --out runs/baseline parts/yesou parts/fusheng parts/botchan
+```
+
+合并语义：
+
+- 各部分的 report.json 必须一致：`formatVersion`、`chaptersPerSample`、`stagesRequested`、模型清单、`source.commit` 有任何不同即拒绝（否则合成报告没有意义）；样本 id 不得重复。
+- `samples` 取各部分并集；`total` / `totalCostUsd` / `wallClockMs` 用与单次运行相同的聚合（`mergeTotalMetrics`）从合并后的样本重算：计数器求和、可空 agent 比率按桶加权平均、墙钟为各样本 run 墙钟之和。
+- **caps 为各部分之和**：每个部分运行各自在上限下执行，合并报告代表的工作总量消耗的预算是各部分预算之和。这只是记账约定——合并报告上的 caps 从未作为单一预算被执行过。任一部分 uncapped（null）则合并后该项为 null。
+- `startedAt` 取各部分最早值，`finishedAt` 取最晚值；`source.baseline` 仅当所有部分都是基线时为 true；`label` 取命令行给定值。
+- 各部分 report 引用的产物文件（剧本、previews、bible 副本与 manifest、asset registry 副本与 manifest，包括 manifest 里列出的每个文件）按原相对路径复制进合并目录。样本 id 不重复因此不会碰撞；同路径同字节视为共享，同路径不同字节直接报错。写完后校验合并 report 引用的每个产物路径在合并目录里真实存在。
+
+## 已知限制：中断时的清理竞态（BUG-A）
+
+样本被 watchdog 或失败中断时，harness 在删除临时工程目录前会 `await runtime.shutdown()`。但**旧管线的 shutdown 不保证在写管线 worker 真正停笔**（scheduler dispose 会提前清掉任务跟踪，`close()` 也不等 scheduler 排空）：中断瞬间仍在写的 worker 可能在目录被删后继续写入，留下半拉路径碎片并打出 ENOENT 噪音行。失败本身已作为数据记录，指标不受影响，但日志里出现的 ENOENT 失败行可能来自这个竞态而不是样本本身。
+
+harness 侧的保证只有：shutdown 本身抛错时**不删任何目录**并打印保留路径（陈旧临时目录可恢复，半删除的工程不可恢复）。真正的修复属于旧管线 shutdown 语义（scheduler dispose/close 排空 in-flight 任务），归 agent kernel/run 生命周期（窗口 02）范围，harness 无法在自己一侧绕过。跑基线时如需规避：按样本分开跑再 merge，且不要并行启动多个 harness 进程（首次中断的事后分析见 `/tmp/agrt-01-base/DIAGNOSIS.md`）。
 
 ## 模型配置
 
@@ -160,8 +187,8 @@ Agent 指标（来自 `agent_run`/`agent_event` 表；**旧管线没有这两张
 
 ## 测试
 
-`tests/unit/eval-metrics.test.ts` 用合成 SQLite 与临时工程目录测指标计算，不碰真实模型，`NL_REPLAY=strict` 下可跑：
+`tests/unit/eval-metrics.test.ts` 用合成 SQLite 与临时工程目录测指标计算，`tests/unit/eval-merge.test.ts` 用合成部分运行目录测 merge 的汇总、产物复制与兼容性拒绝。两者都不碰真实模型，`NL_REPLAY=strict` 下可跑：
 
 ```sh
-NL_REPLAY=strict pnpm exec vitest run tests/unit/eval-metrics.test.ts
+NL_REPLAY=strict pnpm exec vitest run tests/unit/eval-metrics.test.ts tests/unit/eval-merge.test.ts
 ```

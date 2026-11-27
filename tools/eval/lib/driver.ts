@@ -545,7 +545,29 @@ export async function runSample(
 		return buildResult(models)
 	} finally {
 		clearTimeout(watchdog)
-		await runtime.shutdown().catch(() => {})
-		if (!projectDir) await cleanup()
+		// Shutdown is awaited before ANY directory is removed. NOTE: in the
+		// legacy pipeline `runtime.shutdown()` does not guarantee in-flight
+		// production workers have stopped writing (scheduler dispose clears
+		// task tracking before the worker actually finishes), so when a
+		// sample is aborted mid-flight the cleanup below can still delete
+		// directories a dying worker writes into — the half-written path
+		// fragments and ENOENT noise of harness post-mortem BUG-A. That is
+		// a legacy-pipeline shutdown-semantics issue owned by the agent
+		// kernel/run lifecycle work, not fixable from the harness side.
+		// What the harness does guarantee: when the drain itself throws,
+		// every directory is left in place — a stale temp dir is
+		// recoverable, a half-deleted project is not.
+		let drained = true
+		try {
+			await runtime.shutdown()
+		} catch (error) {
+			drained = false
+			const message = error instanceof Error ? error.message : String(error)
+			console.error(
+				`${sample.id}: runtime shutdown failed; temp dirs retained at ` +
+					`${projectsRoot} — ${message.slice(0, 200)}`,
+			)
+		}
+		if (drained && !projectDir) await cleanup()
 	}
 }

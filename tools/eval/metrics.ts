@@ -262,6 +262,56 @@ function composeMetrics(usage: UsageAcc, agent: AgentNullables): StageMetrics {
 }
 
 /**
+ * Merges already-finalized per-bucket metrics into one cross-bucket total:
+ * token/request/image counters sum; nullable agent metrics merge as
+ * per-bucket weighted means (null contributes nothing — null means the
+ * pipeline cannot produce the metric, never zero); wallClockMs is the sum
+ * of the contributing bucket spans, matching how a single run's report
+ * totals per-sample wall clocks. Used both for the cross-sample total of
+ * one run (collectMetrics) and for the cross-part total of `pnpm eval
+ * merge`, so the two aggregations can never drift apart.
+ */
+export function mergeTotalMetrics(
+	buckets: readonly StageMetrics[],
+): StageMetrics {
+	const usage = emptyUsage()
+	for (const bucket of buckets) {
+		const acc = emptyUsage()
+		acc.inputTokens = bucket.inputTokens
+		acc.outputTokens = bucket.outputTokens
+		acc.cacheReadTokens = bucket.cacheReadTokens
+		acc.cacheWriteTokens = bucket.cacheWriteTokens
+		acc.textRequests = bucket.textRequests
+		acc.imageRequests = bucket.imageRequests
+		acc.images = bucket.images
+		acc.costUsd = bucket.costUsd ?? 0
+		acc.pricedRows = bucket.costUsd === null ? 0 : 1
+		mergeUsage(usage, acc)
+	}
+	let agent = nullAgentMetrics()
+	for (const [index, bucket] of buckets.entries()) {
+		agent = mergeAgentMetrics(
+			agent,
+			{
+				firstPassRate: bucket.firstPassRate,
+				verifyRejectionRate: bucket.verifyRejectionRate,
+				repairTurnsMean: bucket.repairTurnsMean,
+				reviewIssuesBySeverity: bucket.reviewIssuesBySeverity,
+				revisionFixRate: bucket.revisionFixRate,
+				reviewRoundsMean: bucket.reviewRoundsMean,
+				visualAuditFirstPassRate: bucket.visualAuditFirstPassRate,
+			},
+			{ target: index, source: 1 },
+		)
+	}
+	return {
+		...usageFields(usage),
+		...agent,
+		wallClockMs: buckets.reduce((sum, bucket) => sum + bucket.wallClockMs, 0),
+	}
+}
+
+/**
  * Merges nullable agent metrics. Rates combine as weighted means (weights =
  * number of contributing buckets); severity counts sum. A null on both sides
  * stays null — null means "pipeline cannot produce this", never zero.
@@ -937,42 +987,12 @@ export async function collectMetrics(input: CollectInput): Promise<EvalReport> {
 
 	// Aggregate across samples. Token/request/image counters sum; nullable
 	// agent metrics merge as per-sample means; the wall clock sums per-sample
-	// run times (samples run sequentially in one eval invocation).
-	const total = emptyUsage()
-	for (const sample of Object.values(samples)) {
-		const acc = emptyUsage()
-		acc.inputTokens = sample.total.inputTokens
-		acc.outputTokens = sample.total.outputTokens
-		acc.cacheReadTokens = sample.total.cacheReadTokens
-		acc.cacheWriteTokens = sample.total.cacheWriteTokens
-		acc.textRequests = sample.total.textRequests
-		acc.imageRequests = sample.total.imageRequests
-		acc.images = sample.total.images
-		acc.costUsd = sample.total.costUsd ?? 0
-		acc.pricedRows = sample.total.costUsd === null ? 0 : 1
-		acc.firstAt = null
-		acc.lastAt = null
-		mergeUsage(total, acc)
-	}
+	// run times (samples run sequentially in one eval invocation). The
+	// cross-bucket merge itself is shared with `pnpm eval merge`.
 	const sampleList = Object.values(samples)
-	let totalAgent = nullAgentMetrics()
-	for (const [index, sample] of sampleList.entries()) {
-		totalAgent = mergeAgentMetrics(
-			totalAgent,
-			{
-				firstPassRate: sample.total.firstPassRate,
-				verifyRejectionRate: sample.total.verifyRejectionRate,
-				repairTurnsMean: sample.total.repairTurnsMean,
-				reviewIssuesBySeverity: sample.total.reviewIssuesBySeverity,
-				revisionFixRate: sample.total.revisionFixRate,
-				reviewRoundsMean: sample.total.reviewRoundsMean,
-				visualAuditFirstPassRate: sample.total.visualAuditFirstPassRate,
-			},
-			{ target: index, source: 1 },
-		)
-	}
-
-	const totalUsageFields = usageFields(total)
+	const totalMetrics = mergeTotalMetrics(
+		sampleList.map((sample) => sample.total),
+	)
 	const report: EvalReport = {
 		formatVersion: REPORT_FORMAT_VERSION,
 		label: input.label,
@@ -984,8 +1004,8 @@ export async function collectMetrics(input: CollectInput): Promise<EvalReport> {
 		caps: input.caps,
 		models: input.models,
 		samples,
-		total: { ...totalUsageFields, ...totalAgent },
-		totalCostUsd: totalUsageFields.costUsd,
+		total: totalMetrics,
+		totalCostUsd: totalMetrics.costUsd,
 		wallClockMs: sampleList.reduce(
 			(sum, sample) => sum + sample.runWallClockMs,
 			0,

@@ -352,6 +352,13 @@ function isFsError(error: unknown, code: string) {
 	return error instanceof Error && 'code' in error && error.code === code
 }
 
+/**
+ * The config store handle returned by `createConfigStore`: read/update/reset
+ * the user config plus per-slot and per-role model resolution. Named here at
+ * the owning module so consumers stop spelling `ReturnType<typeof …>`.
+ */
+export type ConfigStore = ReturnType<typeof createConfigStore>
+
 export function createConfigStore(userData: string) {
 	const path = join(userData, 'config.json')
 	let writes: Promise<unknown> = Promise.resolve()

@@ -11,7 +11,12 @@ type Handler<K extends Command> = (
 	signal: AbortSignal,
 ) => CommandOutput<K> | Promise<CommandOutput<K>>
 
-export function createRegistry() {
+export interface Registry {
+	register<K extends Command>(name: K, handler: Handler<K>): void
+	run(name: string, payload: unknown, signal: AbortSignal): Promise<unknown>
+}
+
+export function createRegistry(): Registry {
 	const handlers = new Map<
 		string,
 		(payload: unknown, signal: AbortSignal) => Promise<unknown>

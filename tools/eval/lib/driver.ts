@@ -1,0 +1,551 @@
+/**
+ * In-process eval driver: imports one sample book into a temporary project,
+ * writes the spec §5 model configuration, and drives the production pipeline
+ * through the same command registry the desktop UI uses — no Electron, no
+ * message-port transport. Stage outcomes (including failures) are observed
+ * from `production.get` snapshots and handed to the metric collector; a
+ * failure never throws the run away, it is recorded and the run continues
+ * with the remaining samples.
+ *
+ * Pipeline driving (spec §5):
+ *   truncate source (optional) → import.txt → production.get polling
+ *   → confirm point 1 (first candidate of every visual group)
+ *   → produce N chapters → production.continue at the first-chapter
+ *   confirmation → wait until the requested stages complete for every
+ *   requested chapter → production.stop.
+ *
+ * `--source-chapters` is implemented by pre-truncating the source text with
+ * the creator's own `parseTxt` structure detection: `import.revise` cannot
+ * drop volumes (the layout invariant forbids it), so the truncated copy is
+ * what gets imported — chapter detection in the import then sees exactly
+ * the same headings the truncation measured.
+ */
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type {
+	Command,
+	CommandInput,
+	CommandOutput,
+	ProductionSnapshot,
+} from '../../../packages/creator/src/contract'
+import {
+	headingRules,
+	parseTxt,
+} from '../../../packages/creator/src/import/txt/structure'
+import {
+	type CreatorRuntime,
+	createCreatorRuntime,
+} from '../../../packages/creator/src/runtime'
+import type { CollectSample } from '../metrics'
+import type {
+	EvalModelConfig,
+	EvalStage,
+	ReportStage,
+	SampleDefinition,
+	StageOutcome,
+} from '../types'
+import { EVAL_STAGES } from '../types'
+import { applyRunBudget, type RunBudget } from './driver-budget'
+import { writeEvalModelConfig } from './driver-config'
+import type { RelayCredentials } from './driver-env'
+import { verifySampleFile } from './driver-samples'
+
+export type DriverOptions = {
+	/** Chapters to produce per sample (`--chapters`). */
+	chapters: number
+	/** Requested stages in pipeline order (`--stages`). */
+	stages: readonly EvalStage[]
+	/** Validated run budget; applied to the harness process environment. */
+	budget: RunBudget
+	/** Relay credentials loaded read-only from .env.local. */
+	relay: RelayCredentials
+	/** Import only the first N source chapters (`--source-chapters`). */
+	sourceChapters?: number
+	/** Poll interval for snapshot watching, ms. */
+	pollIntervalMs?: number
+	/** Overall per-sample watchdog, ms. Defaults to 6 hours. */
+	sampleTimeoutMs?: number
+	/** Root for temp dirs; defaults to os tmpdir. */
+	tempRoot?: string
+	/** Receives one line of driver progress per state transition. */
+	log?: (line: string) => void
+}
+
+export type SampleRunResult = {
+	collect: CollectSample
+	models: EvalModelConfig[]
+	/** Temp dirs retained until the metric collector has read them. */
+	projectDir: string
+	dataDir: string
+	cleanup(): Promise<void>
+}
+
+/* ------------------------------------------------------------------ *
+ * Stage truncation geometry
+ * ------------------------------------------------------------------ */
+
+/**
+ * The pipeline order of chapter-level report stages. preview/synthesis are
+ * preparation stages (they always run as a pair inside `prepareVolume`);
+ * writing/review/art are per-chapter scheduler steps (`stage`+`draw` both
+ * count as art).
+ */
+
+const CHAPTER_STAGE_ORDER = ['writing', 'review', 'art'] as const
+type ChapterStage = (typeof CHAPTER_STAGE_ORDER)[number]
+
+/** The last chapter-level stage the run must reach; null when the run
+ *  truncates after preparation (preview/synthesis only). */
+function targetChapterStage(stages: readonly EvalStage[]): ChapterStage | null {
+	let target: ChapterStage | null = null
+	for (const stage of CHAPTER_STAGE_ORDER)
+		if (stages.includes(stage)) target = stage
+	return target
+}
+
+/** Snapshot steps that prove a chapter finished the writing step. */
+const PAST_WRITE: Record<string, true> = {
+	review: true,
+	stage: true,
+	draw: true,
+}
+/** Snapshot steps that prove a chapter finished the review step. */
+const PAST_REVIEW: Record<string, true> = { stage: true, draw: true }
+
+function chapterPassed(
+	chapter: ProductionSnapshot['chapters'][number],
+	stage: ChapterStage,
+): boolean {
+	if (chapter.status === 'published') return true
+	if (chapter.status !== 'producing') return false
+	if (stage === 'writing') return PAST_WRITE[chapter.step] === true
+	if (stage === 'review') return PAST_REVIEW[chapter.step] === true
+	// art is only finished once the chapter is fully published (draw included).
+	return false
+}
+
+function chapterStageOfStep(
+	step: 'write' | 'review' | 'stage' | 'draw',
+): ChapterStage {
+	if (step === 'write') return 'writing'
+	if (step === 'review') return 'review'
+	return 'art'
+}
+
+/* ------------------------------------------------------------------ *
+ * Source pre-truncation
+ * ------------------------------------------------------------------ */
+
+/**
+ * Writes a copy of the source containing only the first `count` chapters,
+ * using the creator's own structure detection so chapter boundaries match
+ * what the import wizard will see. Returns the path to use for import —
+ * the original when no truncation is needed.
+ */
+async function truncateSource(
+	sourcePath: string,
+	count: number,
+	directory: string,
+): Promise<{ path: string; truncated: boolean }> {
+	const text = (await readFile(sourcePath, 'utf8'))
+		.replace(/^﻿/, '')
+		.replace(/\r\n?/g, '\n')
+	const structure = parseTxt(text)
+	const chapters = structure.volumes
+		.flatMap((volume) => volume.chapters)
+		.sort((a, b) => a.line - b.line)
+	if (chapters.length <= count) return { path: sourcePath, truncated: false }
+	const cut = chapters[count]
+	// Chapter lines are 1-based; everything before the (count+1)-th chapter
+	// heading stays. A volume/part heading immediately above the cut (blank
+	// lines aside) opens the dropped volume — keeping it would make parseTxt
+	// yield a trailing volume with no chapters — so strip it together with
+	// the blank lines above it.
+	const lines = text.split('\n')
+	const kept = lines.slice(0, cut.line - 1)
+	const volumeHeading = headingRules
+		.filter((rule) => rule.kind === 'volume' && rule.enable)
+		.map((rule) => rule.pattern)
+	const isVolumeHeading = (line: string) => {
+		const title = line.trim()
+		return (
+			title.length <= 100 &&
+			volumeHeading.some((pattern) => {
+				pattern.lastIndex = 0
+				return pattern.test(title)
+			})
+		)
+	}
+	let end = kept.length
+	while (end > 0 && kept[end - 1].trim() === '') end--
+	if (end > 0 && isVolumeHeading(kept[end - 1])) {
+		end--
+		while (end > 0 && kept[end - 1].trim() === '') end--
+	}
+	const path = join(directory, 'source-truncated.txt')
+	await writeFile(
+		path,
+		`${kept.slice(0, end).join('\n').replace(/\n+$/, '')}\n`,
+	)
+	return { path, truncated: true }
+}
+
+/* ------------------------------------------------------------------ *
+ * The sample driver
+ * ------------------------------------------------------------------ */
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+	const { promise, resolve, reject } = Promise.withResolvers<void>()
+	const timer = setTimeout(() => {
+		signal.removeEventListener('abort', onAbort)
+		resolve()
+	}, ms)
+	const onAbort = () => {
+		clearTimeout(timer)
+		reject(new Error('eval sample watchdog expired'))
+	}
+	signal.addEventListener('abort', onAbort, { once: true })
+	return promise
+}
+
+export async function runSample(
+	sample: SampleDefinition,
+	options: DriverOptions,
+): Promise<SampleRunResult> {
+	const startedAt = Date.now()
+	const log = options.log ?? (() => {})
+	const pollMs = options.pollIntervalMs ?? 2_000
+	const timeoutMs = options.sampleTimeoutMs ?? 6 * 60 * 60 * 1_000
+	const tempRoot = options.tempRoot ?? tmpdir()
+	const dataDir = await mkdtemp(join(tempRoot, `agrt-eval-${sample.id}-data-`))
+	const projectsRoot = await mkdtemp(
+		join(tempRoot, `agrt-eval-${sample.id}-projects-`),
+	)
+
+	let projectDir = ''
+	let workId = ''
+	let title = sample.id
+	let targetChapters: string[] = []
+	const stageOutcomes: StageOutcome[] = []
+	const outcome = (
+		stage: ReportStage,
+		status: StageOutcome['status'],
+		error: string | null = null,
+	) => {
+		if (stageOutcomes.some((entry) => entry.stage === stage)) return
+		stageOutcomes.push({ stage, status, error })
+	}
+	const failStage = (stage: ReportStage, error: unknown) => {
+		const message = error instanceof Error ? error.message : String(error)
+		outcome(stage, 'failed', message.slice(0, 500))
+		log(`${sample.id}: stage ${stage} FAILED — ${message.slice(0, 200)}`)
+	}
+
+	const cleanup = async () => {
+		await Promise.all([
+			rm(dataDir, { recursive: true, force: true }),
+			rm(projectsRoot, { recursive: true, force: true }),
+		])
+	}
+
+	const buildResult = (models: EvalModelConfig[]): SampleRunResult => ({
+		collect: {
+			sampleId: sample.id,
+			projectDir,
+			workId,
+			volumeId: 'v0001',
+			chapterIds: targetChapters,
+			stageOutcomes,
+			runWallClockMs: Date.now() - startedAt,
+			title,
+		},
+		models,
+		projectDir,
+		dataDir,
+		cleanup,
+	})
+
+	applyRunBudget(options.budget)
+	// The spend guard partitions reservations per run id; the eval run is one
+	// partition shared by every sample in this harness process, which is
+	// exactly the run-wide accounting the caps are meant to enforce.
+	process.env.NL_RUN_ID ||= 'eval'
+
+	const runtime: CreatorRuntime = createCreatorRuntime({
+		dataDir,
+		generation: 1,
+	})
+	const controller = new AbortController()
+	const watchdog = setTimeout(() => controller.abort(), timeoutMs)
+	const call = <K extends Command>(
+		command: K,
+		payload: CommandInput<K>,
+	): Promise<CommandOutput<K>> =>
+		runtime.registry.run(command, payload, controller.signal) as Promise<
+			CommandOutput<K>
+		>
+
+	let models: EvalModelConfig[] = []
+	try {
+		models = await writeEvalModelConfig(runtime.config, options.relay)
+
+		/* ---- import ---------------------------------------------------- */
+		const verifiedPath = await verifySampleFile(sample)
+		const sourceChapters = options.sourceChapters ?? sample.sourceChapters
+		let importPath = verifiedPath
+		if (
+			typeof sourceChapters === 'number' &&
+			Number.isSafeInteger(sourceChapters) &&
+			sourceChapters > 0
+		) {
+			const truncated = await truncateSource(
+				verifiedPath,
+				sourceChapters,
+				dataDir,
+			)
+			if (truncated.truncated) {
+				importPath = truncated.path
+				log(
+					`${sample.id}: source truncated to first ${sourceChapters} chapters`,
+				)
+			}
+		}
+		log(`${sample.id}: importing ${importPath}`)
+		type ImportResult = CommandOutput<'import.file'>
+		let wizard: Extract<ImportResult, { status: 'ready' }>
+		try {
+			const imported = await call('import.txt', {
+				sourcePath: importPath,
+				folder: projectsRoot,
+				title: sample.id,
+				references: [],
+			})
+			if (imported.status === 'error')
+				throw new Error(
+					`import failed: ${imported.code} ${imported.detail ?? ''}`,
+				)
+			if (imported.status !== 'ready')
+				throw new Error(`unexpected import status: ${imported.status}`)
+			wizard = imported
+		} catch (error) {
+			failStage('import', error)
+			await cleanup()
+			projectDir = ''
+			return buildResult(models)
+		}
+		outcome('import', 'ok')
+		projectDir = wizard.projectDir
+		workId = wizard.workId
+		title = wizard.layout.title || sample.id
+
+		/* ---- production driving ---------------------------------------- */
+		const get = () => call('production.get', { workId })
+
+		const targetStage = targetChapterStage(options.stages)
+
+		// Poll until the confirm-visual phase or a preparation failure.
+		let snapshot: ProductionSnapshot | undefined
+		let preparationError: unknown
+		log(`${sample.id}: waiting for preview/synthesis preparation`)
+		for (;;) {
+			controller.signal.throwIfAborted()
+			try {
+				snapshot = await get()
+			} catch (error) {
+				preparationError = error
+				break
+			}
+			if (snapshot.phase !== 'preview') break
+			await sleep(pollMs, controller.signal)
+		}
+
+		if (preparationError) {
+			// prepareVolume runs preview then synthesis as one inseparable
+			// pipeline per volume — there is no way to tell which of the two
+			// actually failed from the outside, so every requested preparation
+			// stage records the same failure. When neither was requested the
+			// failure belongs to the first stage that was: the run cannot reach
+			// it because preparation never completed.
+			const preparationStages = (['preview', 'synthesis'] as const).filter(
+				(name) => options.stages.includes(name),
+			)
+			if (preparationStages.length) {
+				for (const name of preparationStages) failStage(name, preparationError)
+			} else {
+				const first = EVAL_STAGES.find((stage) =>
+					options.stages.includes(stage),
+				)
+				if (first) failStage(first, preparationError)
+			}
+			return buildResult(models)
+		}
+		if (!snapshot) throw new Error('unreachable: snapshot missing')
+		for (const name of ['preview', 'synthesis'] as const)
+			if (options.stages.includes(name)) outcome(name, 'ok')
+		log(`${sample.id}: preparation complete (phase=${snapshot.phase})`)
+
+		// The snapshot lists every chapter of the work in production order;
+		// the first --chapters of them are the measurement target.
+		targetChapters = snapshot.chapters
+			.slice(0, Math.min(options.chapters, snapshot.chapters.length))
+			.map((chapter) => chapter.chapterId)
+		if (!targetChapters.length) {
+			failStage('import', new Error('no chapters available after import'))
+			return buildResult(models)
+		}
+
+		if (!targetStage) return buildResult(models)
+
+		/* ---- confirmation point 1: pick the first candidate everywhere - */
+		if (snapshot.phase === 'confirm-visual') {
+			const visual = snapshot.visual
+			if (!visual) {
+				failStage(
+					'writing',
+					new Error('confirm-visual phase without visual payload'),
+				)
+				return buildResult(models)
+			}
+			const mainVisualId =
+				visual.mainVisuals[0]?.id ??
+				visual.importedIllustrations?.candidates[0]?.id
+			if (!mainVisualId) {
+				failStage('writing', new Error('no main visual candidates to confirm'))
+				return buildResult(models)
+			}
+			const characters = visual.characters.flatMap((entry) => {
+				const candidate = entry.candidates[0]
+				return candidate
+					? [
+							{
+								characterId: entry.characterId,
+								costumeId: entry.costumeId,
+								candidateId: candidate.id,
+							},
+						]
+					: []
+			})
+			const supplementalIds = visual.supplemental
+				.slice(0, 2)
+				.map((candidate) => candidate.id)
+			log(`${sample.id}: confirming visual (main=${mainVisualId})`)
+			try {
+				await call('production.confirmVisual', {
+					workId,
+					mainVisualId,
+					characters,
+					supplementalIds,
+				})
+			} catch (error) {
+				failStage('writing', error)
+				return buildResult(models)
+			}
+		}
+
+		/* ---- produce chapters: continue at confirm-first, watch steps -- */
+		let continued = false
+		let failedStage: ChapterStage | null = null
+		let failureDetail = ''
+
+		for (;;) {
+			controller.signal.throwIfAborted()
+			try {
+				snapshot = await get()
+			} catch (error) {
+				failStage('writing', error)
+				return buildResult(models)
+			}
+			if (snapshot.phase === 'confirm-first' && !continued) {
+				log(`${sample.id}: first chapter done at confirm point 2 — continuing`)
+				try {
+					await call('production.continue', { workId })
+					continued = true
+				} catch (error) {
+					failStage('writing', error)
+					return buildResult(models)
+				}
+			}
+
+			// Failure detection: the work pauses with a chapter issue.
+			const failing = snapshot.chapters.find(
+				(chapter) =>
+					chapter.issue && targetChapters.includes(chapter.chapterId),
+			)
+			if (
+				failing &&
+				(snapshot.status === 'stopped' || snapshot.blockedChapterId)
+			) {
+				failedStage =
+					failing.status === 'producing'
+						? chapterStageOfStep(failing.step)
+						: targetStage
+				failureDetail = `${failing.chapterId}: ${failing.issue?.kind ?? 'unknown'} ${failing.issue?.detail ?? ''}`
+				break
+			}
+
+			// Completion: every requested chapter passed the target stage.
+			const tracked = snapshot.chapters.filter((chapter) =>
+				targetChapters.includes(chapter.chapterId),
+			)
+			const passed = tracked.filter((chapter) =>
+				chapterPassed(chapter, targetStage),
+			)
+			if (
+				tracked.length >= targetChapters.length &&
+				passed.length >= targetChapters.length
+			)
+				break
+			// Budget-paused or generically stopped without a per-chapter issue is
+			// still a failure of the stage in flight.
+			if (snapshot.status === 'stopped' && snapshot.phase === 'producing') {
+				const inFlight = tracked.find(
+					(chapter) => chapter.status === 'producing',
+				)
+				failedStage = inFlight ? chapterStageOfStep(inFlight.step) : targetStage
+				failureDetail = inFlight
+					? `${inFlight.chapterId}: work stopped mid-stage (${inFlight.issue?.kind ?? 'no detail'})`
+					: 'work stopped with no chapter in flight'
+				break
+			}
+			if (snapshot.phase === 'done') break
+			await sleep(pollMs, controller.signal)
+		}
+
+		try {
+			await call('production.stop', { workId })
+		} catch {
+			// Stopping is best-effort; the measurement is already final.
+		}
+
+		if (failedStage) {
+			for (const stage of CHAPTER_STAGE_ORDER) {
+				if (!options.stages.includes(stage)) continue
+				if (stage === failedStage) failStage(stage, new Error(failureDetail))
+				else if (
+					CHAPTER_STAGE_ORDER.indexOf(stage) <
+					CHAPTER_STAGE_ORDER.indexOf(failedStage)
+				)
+					outcome(stage, 'ok')
+				else outcome(stage, 'skipped')
+			}
+		} else {
+			for (const stage of CHAPTER_STAGE_ORDER)
+				if (options.stages.includes(stage)) outcome(stage, 'ok')
+		}
+
+		return buildResult(models)
+	} catch (error) {
+		// Abort (watchdog) or unexpected driver error: record against the first
+		// stage that has no outcome yet, so the sample is never silently empty.
+		const pending = (
+			['import', 'preview', 'synthesis', 'writing', 'review', 'art'] as const
+		).find((stage) => stageOutcomes.every((entry) => entry.stage !== stage))
+		if (pending) failStage(pending, error)
+		return buildResult(models)
+	} finally {
+		clearTimeout(watchdog)
+		await runtime.shutdown().catch(() => {})
+		if (!projectDir) await cleanup()
+	}
+}

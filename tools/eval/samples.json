@@ -1,0 +1,33 @@
+[
+	{
+		"id": "yesou",
+		"title": "野叟曝言",
+		"path": "~/novelive-testbooks/yesou-puyan.txt",
+		"url": null,
+		"sha256": "b8142265e2506899a6683be88fcd8d018a8050f7c42437160e34c7636475b2ad",
+		"language": "zh",
+		"targetLanguage": "zh-CN",
+		"sourceChapters": 6
+	},
+	{
+		"id": "fusheng",
+		"title": "浮生六记",
+		"path": "~/novelive-testbooks/fusheng-liuji.txt",
+		"url": null,
+		"sha256": "85da3916858117a28245ea0b9ab99de7e23d59340fc22703c7c4338932d18a0e",
+		"language": "zh",
+		"targetLanguage": "zh-CN",
+		"sourceChapters": null
+	},
+	{
+		"id": "botchan",
+		"title": "坊っちゃん",
+		"path": "~/novelive-testbooks/botchan.txt",
+		"url": "https://www.aozora.gr.jp/cards/000148/files/752_ruby_2438.zip",
+		"sourceCard": "https://www.aozora.gr.jp/cards/000148/card752.html",
+		"sha256": "835f8a4f3769d89cb58be6697137f29eab3c751ff4566fe884077bf96d935974",
+		"language": "ja",
+		"targetLanguage": "zh-CN",
+		"sourceChapters": null
+	}
+]

@@ -1,0 +1,167 @@
+# 评测 harness（`tools/eval/`）
+
+真实模型评测 harness，设计依据 agent-runtime spec §5。之后每个窗口与 gate 都用它证明改动没有让管线变差。
+
+## 用法
+
+```sh
+# 只读加载 relay 凭据（不写入任何文件）
+set -a; source /home/shizuku/Project/Novelive/.env.local; set +a
+
+# 跑一次评测
+pnpm eval run --label baseline --out <输出目录> \
+  [--samples yesou,fusheng,botchan] [--chapters 2] \
+  [--stages preview,synthesis,writing,review,art] \
+  [--image-cap 30] [--token-cap 15000000] \
+  [--source-chapters 6] [--baseline]
+
+# 对比两次运行（读两边的 report.json 与产物副本）
+pnpm eval compare <baseline目录> <candidate目录> --out <输出目录>
+```
+
+- `--samples`：`tools/eval/samples.json` 里的样本 id，逗号分隔；默认全部。
+- `--chapters`：每个样本进入生产的章数。
+- `--stages`：截断流水线；缺省跑全部五个阶段。
+- `--image-cap` / `--token-cap`：本次运行的显式上限。硬上限（spec §5）：文本 1500 万 token、图片 30 张，不得超过。上限通过显式 `RunBudget` 传入运行时，不用环境变量。
+- `--source-chapters`：只导入原文前 N 章（长篇抽样）。
+- `--baseline`：把本次运行标记为未改动基线（写入 report 的 `source.baseline`，默认 false）。官方基线运行应带上该标志。
+
+## 模型配置
+
+**模型白名单（维护者硬性规定）**：只允许 `gpt-image-2.6-sunburst`、`devin-swe-2-1`、`deepseek-v4.1-flash`、`gemini-3.8-flash`。其他模型（claude、gpt-6、gemini-4 家族以及裸名 `devin-swe-2` 等）一律不得出现在代码、脚本、测试、评测与冒烟中。harness 启动时校验配置里的模型全部在白名单内，否则拒绝运行。
+
+基线与之后所有运行必须一致，经 `.env.local` 的 relay（anthropic-messages 用根地址，openai 格式加 `/v1`）：
+
+| 角色       | 模型                     | API                          |
+| ---------- | ------------------------ | ---------------------------- |
+| main       | `devin-swe-2-1`          | openai-responses（`/v1`）    |
+| writing    | `devin-swe-2-1`          | openai-completions（`/v1`）  |
+| fast       | `deepseek-v4.1-flash`    | anthropic-messages（根地址） |
+| visual     | `gemini-3.8-flash`       | openai-completions（`/v1`）  |
+| image      | `gpt-image-2.6-sunburst` | —                            |
+| judge 主评 | `devin-swe-2-1`          | openai-responses（`/v1`）    |
+| judge 副评 | `gemini-3.8-flash`       | openai-completions（`/v1`）  |
+
+## 样本
+
+`tools/eval/samples.json` 记录每个样本的 `id`、`path`、`url`、`sha256`、`language`、`targetLanguage`：
+
+- `yesou` — `~/novelive-testbooks/yesou-puyan.txt`（长篇，`--source-chapters 6` 抽样；设定召回对照 `tests/fixtures/m1a-owner-book/`）
+- `fusheng` — `~/novelive-testbooks/fusheng-liuji.txt`（第一人称散文体）
+- `botchan` — 青空文库公版『坊っちゃん』（夏目漱石，UTF-8），目标语言 zh-CN（跨语言）
+
+## 输出目录布局
+
+```
+<out>/report.json
+<out>/<sampleId>/artifacts/scripts/<chapterId>.nvs   # 每章剧本（全部场景拼接）
+<out>/<sampleId>/artifacts/previews/<chapterId>.json
+<out>/<sampleId>/artifacts/bible/…                   # 三个作用域（series/volume/work）的设定集与术语表
+<out>/<sampleId>/artifacts/bible-manifest.json       # 已复制的设定文件清单
+<out>/<sampleId>/artifacts/assets/…                  # asset-registry.json 副本
+<out>/<sampleId>/artifacts/asset-manifest.json
+```
+
+report.json 内的产物路径全部相对于 `<out>`，整个目录可以整体移动。
+
+## report.json schema
+
+```
+formatVersion: 1
+label, startedAt, finishedAt: string
+source: { commit: string | null, baseline: boolean }
+chaptersPerSample: number
+stagesRequested: EvalStage[]
+caps: { tokenCap: number | null, imageCap: number | null }
+models: [{ role, model, provider }]
+samples: { [sampleId]: SampleMetrics }
+total: StageMetrics
+totalCostUsd: number | null
+wallClockMs: number
+```
+
+说明：
+
+- **测量范围**：对多卷且未用 `--source-chapters` 截断的样本，harness 只测量第一卷（v0001 的 work）；其余卷不参与指标与产物副本。
+- `source.baseline` 由驱动器根据 `pnpm eval run` 的裸 `--baseline` 标志写入（默认 false）；官方基线运行应带上该标志。注意：第一次基线运行（label `baseline`，commit `4785e07`）早于该标志，报告中为 false；识别它请靠 `--label` 与 `source.commit`，不要依赖这个布尔值。
+
+`SampleMetrics`：
+
+```
+sampleId, title, status: 'ok' | 'partial' | 'failed'
+stageOutcomes: [{ stage, status: 'ok'|'failed'|'skipped', error }]
+chapterIds: string[]
+total: StageMetrics
+byStage: { [stage]: StageMetrics }         # stage ∈ import|preview|synthesis|writing|review|art
+byChapter: [{ chapterId, stagesCompleted, stagesFailed, total, byStage }]
+assets: AssetMetrics
+artifacts: QualityArtifacts                # 产物副本相对路径；缺失为 null
+runWallClockMs: number
+```
+
+## 指标定义（`StageMetrics`）
+
+用量指标（来自工程 SQLite `usage` 表，按 `purpose` 归阶段）：
+
+| 字段                                   | 定义                                                                                                                                                           |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inputTokens` / `outputTokens`         | 文本请求输入/输出 token 总和                                                                                                                                   |
+| `cacheReadTokens` / `cacheWriteTokens` | 提供商提示缓存读/写 token                                                                                                                                      |
+| `textRequests` / `imageRequests`       | 文本/图片请求数                                                                                                                                                |
+| `images`                               | 生成图片总张数（`image_count` 求和）                                                                                                                           |
+| `wallClockMs`                          | 该桶首条到末条 usage 记录的时间跨度；少于两行记 0                                                                                                              |
+| `costUsd`                              | 有定价行（`cost_priced=1`）的金额总和；**一行定价都没有时为 null**（区分"未知"与"免费"）。relay 不回报价格，通常为 null，参考金额由对比/检查环节按模型价目估算 |
+| `cacheHitRate`                         | `cacheRead / (cacheRead + input)`；无输入 token 时为 null                                                                                                      |
+
+Agent 指标（来自 `agent_run`/`agent_event` 表；**旧管线没有这两张表，全部为 null**，null 表示"该管线产不出此指标"，不是 0）：
+
+| 字段                       | 定义                                                     | 来源事件                      |
+| -------------------------- | -------------------------------------------------------- | ----------------------------- |
+| `firstPassRate`            | 首次提交即被接受的 finish / 全部 finish 提交             | `finish {ok, first}`          |
+| `verifyRejectionRate`      | verify 退回项 / 全部 verify 判定项                       | `verify {accepted, rejected}` |
+| `repairTurnsMean`          | 每 run 平均修复轮数（schema 无效或 verify 退回的重提交） | `repair`                      |
+| `reviewIssuesBySeverity`   | 审稿问题数 `{blocker, major, minor}`                     | `review_issue {severity}`     |
+| `revisionFixRate`          | 复核判 `fixed` / 进入复核的返修项                        | `verify_fix {verdict}`        |
+| `reviewRoundsMean`         | 每 run 平均复核轮数                                      | `review_round`                |
+| `visualAuditFirstPassRate` | 视觉审核首轮通过 / 全部首轮审核                          | `visual_audit {firstPass}`    |
+
+未知的 event kind 被忽略，schema 向前兼容。
+
+资源指标（`AssetMetrics`，来自 `asset`/`task` 表）：
+
+| 字段                                         | 定义                                                                  |
+| -------------------------------------------- | --------------------------------------------------------------------- |
+| `total` / `placeholder` / `failed` / `stale` | 各状态素材数                                                          |
+| `placeholderRate`                            | `placeholder / total`；无素材时 null（不是满分）                      |
+| `needsAttention`                             | 结束时 `needs_attention` 状态的任务总数（spec 的 needs_attention 数） |
+| `assetsNeedingAttention`                     | 其中 kind=image 的任务数                                              |
+
+## 阶段归属与章节归属
+
+- 阶段：`usage.purpose` 映射（`preview→preview`、`synthesize→synthesis`、`write→writing`、`review→review`、`stage`/`draw→art`、其余→`import`）。
+- 章节：`usage` 表没有章节列。写作/审稿/美术阶段的行通过 `run` 表归属：`run.ref` 是章节 id，`started_at`/`ended_at` 给出区间；usage 时间戳落在哪个章节 run 区间就归哪章。图片行优先归 image run，文本行优先归 chapter run。预览/综合/导入不属于任何章节，只进样本级汇总。
+- 样本总览的 `byStage` 覆盖所有章节；`byChapter` 是每章分解。跨样本汇总在 report 顶层 `total`。
+
+## 费用记录方式
+
+管线把每次文本/图片调用写进 `usage` 表（token、缓存读写、图片张数）；relay 不回报单价时 `cost_priced=0`、`costUsd` 为 null。评测报告的金额因此是**参考金额**：compare 按样本的模型价目（每百万 token 输入/输出/缓存读/缓存写单价、每张图片单价）从 token 用量估算。每次运行的实际 token、图片张数与参考金额写进 `progress-01.md`。
+
+## compare 输出
+
+`pnpm eval compare A B` 产出：
+
+- `compare.json` / `compare.md` — 指标差异表（上表所有指标按阶段并排）
+- 剧本成对评审：主评 `devin-swe-2-1`、副评 `gemini-3.8-flash` 双 judge 各自对同一章的新旧两份剧本 + 原文按忠实度/可读性/演出三维打分，A/B 位置随机化，每对评两次交换顺序；输出两个 judge 的各自结果与一致率（主评与写手同模型，新旧两边对称偏差可抵消，副评用于交叉校验）
+- 设定召回分：复用 `tests/acceptance/bible-patch-score.ts`，限定在抽样章节出现的条目
+
+## 验收线（spec §5）
+
+缓存命中率 > 0；墙钟与每章成本不高于基线；成对评审新管线胜率 ≥ 50% 且忠实度不低于基线；设定召回不低于基线；占位图率不高于基线。
+
+## 测试
+
+`tests/unit/eval-metrics.test.ts` 用合成 SQLite 与临时工程目录测指标计算，不碰真实模型，`NL_REPLAY=strict` 下可跑：
+
+```sh
+NL_REPLAY=strict pnpm exec vitest run tests/unit/eval-metrics.test.ts
+```

@@ -1,0 +1,658 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, extname, join } from 'node:path'
+import { projectFiles } from '@novelive/format/model'
+import { getBible, openBibleProject } from './bible/editing'
+import { EventReplay } from './chat/events'
+import { registerChat } from './chat/register'
+import { type ConfigStore, createConfigStore } from './config'
+import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
+import { createRegistry, type Registry } from './registry'
+import { createReplayFetch, type ReplayOptions } from './replay'
+import { listUsage } from './usage'
+
+export type CreatorRuntimeOptions = {
+	/** Creator data directory (config store, project bindings, cache). */
+	dataDir: string
+	/** Creator generation stamped on every published frame. */
+	generation: number
+	/**
+	 * Receives every event frame the runtime publishes. Events published
+	 * before a sink attaches are dropped, matching the utility-process
+	 * transport where frames only flow once the port connects.
+	 */
+	onEvent?: (frame: CreatorFrame) => void
+	/** Receives production busy/idle transitions. */
+	onActive?: (active: boolean) => void
+}
+
+export type CreatorRuntime = {
+	registry: Registry
+	config: ConfigStore
+	dataDir: string
+	cacheDir: string
+	/** True once shutdown has started; no new sessions open afterwards. */
+	closing(): boolean
+	/**
+	 * Attaches the event sink after construction (the transport connects).
+	 * Pass undefined to detach; frames published while detached are dropped.
+	 */
+	attachEventSink(sink: ((frame: CreatorFrame) => void) | undefined): void
+	/** Drains production, chats and editor sessions (idempotent). */
+	shutdown(): Promise<void>
+}
+
+/**
+ * In-process creator runtime: the same command registry the desktop utility
+ * process serves over its message port, without the transport. `entry.ts`
+ * wires this factory to `process.parentPort`; the evaluation harness drives
+ * the registry directly. This module is a mechanical extraction of what used
+ * to be entry.ts module scope — behavior is unchanged.
+ */
+export function createCreatorRuntime(
+	options: CreatorRuntimeOptions,
+): CreatorRuntime {
+	const generation = options.generation
+	const registry = createRegistry()
+	const dataDir = options.dataDir
+	assert(dataDir, 'Creator data directory is required')
+	const config = createConfigStore(dataDir)
+	const cacheDir = join(dataDir, 'cache')
+	let sendEvent: ((frame: CreatorFrame) => void) | undefined = options.onEvent
+	let production: ReturnType<typeof loadProduction> | undefined
+	const editorWorks = new Map<string, ReturnType<typeof openEditorWork>>()
+	const onActive = (active: boolean) => options.onActive?.(active)
+
+	async function openEditorWork(workId: string) {
+		const [{ Project }, { ProjectEditor }] = await Promise.all([
+			import('./project'),
+			import('./editor/history'),
+		])
+		let directory: string
+		try {
+			directory = await readFile(join(dataDir, 'projects', workId), 'utf8')
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+			throw { code: 'not_found', message: '工程中找不到这部作品' }
+		}
+		const project = await Project.open(directory)
+		try {
+			const series = await project.read(projectFiles.series)
+			for (const volumeId of series.volumeIds) {
+				const volume = await project.read(projectFiles.volume(volumeId))
+				if (!volume.workIds.includes(workId)) continue
+				const work = await project.read(projectFiles.work(volumeId, workId))
+				if (
+					!project.database
+						.prepare('SELECT 1 FROM work WHERE work_id = ?')
+						.get(workId)
+				)
+					project.tasks.registerWork({ workId, title: work.title })
+				return {
+					project,
+					volumeId,
+					editor: new ProjectEditor(project, volumeId, workId),
+				}
+			}
+			throw { code: 'not_found', message: '工程中找不到这部作品' }
+		} catch (error) {
+			project.close()
+			throw error
+		}
+	}
+
+	async function revisionsFor(workId: string) {
+		const session = await editorWork(workId)
+		const { CreativeRevisions } = await import('./editor/revisions')
+		return new CreativeRevisions(session.project, workId, session.editor, {
+			rewriteScene: async (...args) =>
+				(await productionSession(workId)).rewriteScene(...args),
+			redraw: async (...args) =>
+				(await productionSession(workId)).redraw(...args),
+			adoptImage: async (...args) =>
+				(await productionSession(workId)).adoptImage(...args),
+			redo: async (...args) => (await productionSession(workId)).redo(...args),
+		})
+	}
+
+	registry.register('editor.resolveMark', async (input) => {
+		const { editor } = await editorWork(input.workId)
+		return editor.resolveMark(input)
+	})
+	registry.register('editor.rewriteScene', async (input, signal) =>
+		(await revisionsFor(input.workId)).rewriteScene(input, signal),
+	)
+	registry.register('editor.applyRewrite', async (input) =>
+		(await revisionsFor(input.workId)).applyRewrite(input),
+	)
+	registry.register('editor.selectImage', async (input) =>
+		(await revisionsFor(input.workId)).selectImage(input),
+	)
+	registry.register('editor.imageRevision', async (input) => ({
+		revision: await (await revisionsFor(input.workId)).imageRevision(
+			input.assetId,
+		),
+	}))
+	registry.register('editor.regenerateImage', async (input, signal) => {
+		const result = await (await revisionsFor(input.workId)).regenerateImage(
+			input,
+			signal,
+		)
+		if (result.status !== 'candidates') return result
+		const { project } = await editorWork(input.workId)
+		return {
+			...result,
+			candidates: await Promise.all(
+				result.candidates.map(async (candidate) => {
+					const bytes = await project.readFile(candidate.cachePath)
+					const cachePath = `editor/${createHash('sha256').update(bytes).digest('hex')}${extname(candidate.cachePath)}`
+					const destination = join(cacheDir, cachePath)
+					await mkdir(dirname(destination), { recursive: true })
+					await writeFile(destination, bytes)
+					return { ...candidate, cachePath }
+				}),
+			),
+		}
+	})
+
+	function editorWork(workId: string) {
+		let session = editorWorks.get(workId)
+		if (!session) {
+			session = openEditorWork(workId).catch((error) => {
+				editorWorks.delete(workId)
+				throw error
+			})
+			editorWorks.set(workId, session)
+		}
+		return session
+	}
+
+	registry.register('editor.open', async (input) => {
+		const { project, editor } = await editorWork(input.workId)
+		const result = await editor.open(input)
+		try {
+			const entries = await Promise.all(
+				result.registry.entries.map(async (entry) => {
+					const unavailable = () => ({
+						...entry,
+						path: `editor/unavailable/${createHash('sha256').update(`${project.root}/${entry.id}`).digest('hex')}${extname(entry.path)}`,
+					})
+					if (entry.status === 'pending') return unavailable()
+					let bytes: Buffer
+					try {
+						bytes = await project.readFile(entry.path)
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+							return unavailable()
+						throw error
+					}
+					const path = `editor/${createHash('sha256').update(bytes).digest('hex')}${extname(entry.path)}`
+					const destination = join(cacheDir, path)
+					await mkdir(dirname(destination), { recursive: true })
+					await writeFile(destination, bytes)
+					return { ...entry, path }
+				}),
+			)
+			return { ...result, registry: { ...result.registry, entries } }
+		} catch (error) {
+			await editor.close({ ...input, editorId: result.editorId })
+			throw error
+		}
+	})
+	registry.register('editor.close', async (input) =>
+		(await editorWork(input.workId)).editor.close(input),
+	)
+	registry.register('editor.editLine', async (input) =>
+		(await editorWork(input.workId)).editor.editLine(input),
+	)
+	registry.register('editor.undo', async (input) =>
+		(await editorWork(input.workId)).editor.undo(input),
+	)
+	registry.register('editor.snapshot', async (input) =>
+		(await editorWork(input.workId)).editor.snapshotDetails(input),
+	)
+	registry.register('editor.history', async (input) => {
+		const { project } = await editorWork(input.workId)
+		const { listHistory, withProjectEdits } = await import('./editor/history')
+		return withProjectEdits(project, async () => listHistory(project, input))
+	})
+	registry.register('editor.saveRules', async (input) => {
+		const { project, volumeId } = await editorWork(input.workId)
+		const { saveRules } = await import('./editor/rules')
+		return saveRules(project, volumeId, input)
+	})
+	const chats = new Map<string, ReturnType<typeof openChat>>()
+	const events = new EventReplay()
+	// Sequences belong to this creator generation. Reopened sessions republish their
+	// persisted chapter records with new seqs; clients must reset afterSeq when the
+	// creator generation changes.
+	let eventSeq = 0
+	let closing = false
+
+	function publish(envelope: EventEnvelope) {
+		envelope.seq = ++eventSeq
+		events.append(envelope)
+		sendEvent?.({ type: 'event', generation, envelope })
+	}
+
+	async function openChat(workId: string) {
+		const project = await openBibleProject(dataDir, workId)
+		try {
+			const { projectChat } = await import('./chat/project')
+			const chat = await projectChat(
+				project,
+				workId,
+				config,
+				cacheDir,
+				process.env.NL_CHAT_CASSETTE_DIR
+					? {
+							directory: process.env.NL_CHAT_CASSETTE_DIR,
+							normalizeIds: true,
+							reuseRecorded: true,
+						}
+					: strictReplayOptions(),
+				(event) => {
+					const envelope: EventEnvelope = {
+						scope: 'work',
+						scopeId: workId,
+						seq: 0,
+						at: new Date().toISOString(),
+						event,
+					}
+					publish(envelope)
+				},
+				await revisionsFor(workId),
+			)
+			return { chat, project }
+		} catch (error) {
+			project.close()
+			throw error
+		}
+	}
+
+	async function getChat(workId: string) {
+		if (closing) throw { code: 'cancelled', message: '创作端正在关闭' }
+		let opening = chats.get(workId)
+		if (!opening) {
+			opening = openChat(workId)
+			chats.set(workId, opening)
+			opening.catch(() => chats.delete(workId))
+		}
+		return (await opening).chat
+	}
+
+	function strictReplayOptions(): ReplayOptions | undefined {
+		if (process.env.NL_REPLAY !== 'strict') return undefined
+		const delay = Number(process.env.NL_REPLAY_DELAY_MS)
+		const fault = process.env.NL_REPLAY_FAULT
+		return {
+			delayMs: Number.isSafeInteger(delay) && delay > 0 ? delay : undefined,
+			fault:
+				fault === 'disconnect' || fault === 'bad-image' ? fault : undefined,
+		}
+	}
+
+	function loadProduction() {
+		const directory = process.env.NL_PRODUCTION_CASSETTE_DIR
+		return import('./project/production').then(({ createProduction }) =>
+			createProduction(
+				dataDir,
+				config,
+				{
+					...strictReplayOptions(),
+					...(directory
+						? { directory, normalizeIds: true, reuseRecorded: true }
+						: {}),
+					fallbackDirectory: process.env.NL_PRODUCTION_FALLBACK_DIR,
+				},
+				publish,
+				(active) => onActive(active),
+			),
+		)
+	}
+
+	function getProduction() {
+		if (closing) throw { code: 'cancelled', message: '创作端正在关闭' }
+		production ??= loadProduction()
+		return production
+	}
+
+	async function productionSession(workId: string) {
+		return (await getProduction()).get(workId)
+	}
+
+	registry.register('config.get', () => config.get())
+	registry.register('library.list', async () =>
+		(await import('./project/library')).listLibrary(dataDir),
+	)
+	registry.register('usage.list', () => listUsage(dataDir))
+	registry.register('bible.get', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		return await getBible(project, input)
+	})
+	registerChat(registry, getChat)
+	registry.register('config.update', async (patch) => {
+		const value = await config.update(patch)
+		await (await production)?.refreshSettings()
+		return value
+	})
+	registry.register('config.reset', async () => {
+		const value = await config.reset()
+		await (await production)?.refreshSettings()
+		return value
+	})
+	registry.register(
+		'production.playerChapter',
+		async ({ directory, workId, chapterId }) =>
+			(await getProduction()).player(workId, directory, chapterId),
+	)
+	registry.register('production.playerStatus', async ({ directory, workId }) =>
+		(await getProduction()).playerStatus(workId, directory),
+	)
+	registry.register('production.get', async ({ workId }) =>
+		(await productionSession(workId)).snapshot(),
+	)
+	registry.register('production.resolveAsset', async ({ workId, assetId }) =>
+		(await productionSession(workId)).asset(assetId),
+	)
+	registry.register('production.confirmVisual', async (input) =>
+		(await productionSession(input.workId)).confirm(input),
+	)
+	registry.register('production.continue', async ({ workId }) =>
+		(await productionSession(workId)).continue(),
+	)
+	registry.register('production.getQueue', async () =>
+		(await getProduction()).getQueue(),
+	)
+	registry.register('production.moveQueueWork', async ({ workId, direction }) =>
+		(await getProduction()).moveQueueWork(workId, direction),
+	)
+	registry.register('production.stop', async ({ workId }) =>
+		(await productionSession(workId)).queue.stop(workId),
+	)
+	registry.register(
+		'production.prioritizeChapter',
+		async ({ workId, chapterId }) => {
+			const session = await productionSession(workId)
+			session.queue.prioritizeChapter(workId, chapterId)
+			return session.snapshot()
+		},
+	)
+	registry.register('production.retryChapter', async ({ workId, chapterId }) =>
+		(await productionSession(workId)).retry(chapterId),
+	)
+	registry.register('model.suggestContextWindow', async (model) => {
+		const { suggestContextWindow } = await import('./models/text')
+		return suggestContextWindow(model)
+	})
+	registry.register('config.migrateLegacyProviders', () =>
+		config.migrateLegacyProviders(),
+	)
+	registry.register(
+		'model.fetchProviderModels',
+		async ({ providerId }, signal) => {
+			const provider = await config.resolveProvider(providerId)
+			const base = provider.baseUrl.trim().replace(/\/+$/, '')
+			if (!base) {
+				throw { code: 'invalid_config', message: '请先填写接口地址。' }
+			}
+			const isAnthropic = provider.format === 'anthropic-messages'
+			const url = isAnthropic
+				? `${base.endsWith('/v1') ? base : `${base}/v1`}/models`
+				: `${base}/models`
+			const headers: Record<string, string> = { Accept: 'application/json' }
+			if (provider.apiKey) {
+				if (isAnthropic) {
+					headers['x-api-key'] = provider.apiKey
+					headers['anthropic-version'] = '2023-06-01'
+				} else {
+					headers.Authorization = `Bearer ${provider.apiKey}`
+				}
+			}
+			let response: Response
+			try {
+				response = await fetch(url, { headers, signal })
+			} catch (error) {
+				if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
+				throw {
+					code: 'network',
+					message:
+						error instanceof Error ? error.message : '无法连接到供应商接口',
+				}
+			}
+			if (response.status === 401 || response.status === 403) {
+				throw { code: 'auth', message: `HTTP ${response.status}` }
+			}
+			if (response.status === 404) {
+				throw { code: 'not_found', message: `HTTP 404 (${url})` }
+			}
+			if (!response.ok) {
+				throw { code: 'network', message: `HTTP ${response.status}` }
+			}
+			let payload: unknown
+			try {
+				payload = await response.json()
+			} catch {
+				throw { code: 'network', message: '模型列表响应不是有效的 JSON' }
+			}
+			const rawList = Array.isArray(payload)
+				? payload
+				: payload &&
+						typeof payload === 'object' &&
+						'data' in payload &&
+						Array.isArray((payload as { data: unknown }).data)
+					? (payload as { data: unknown[] }).data
+					: []
+			const seen = new Set<string>()
+			const models: { id: string; label?: string }[] = []
+			for (const item of rawList) {
+				if (!item || typeof item !== 'object' || !('id' in item)) continue
+				const id = typeof item.id === 'string' ? item.id.trim() : ''
+				if (!id || seen.has(id)) continue
+				seen.add(id)
+				const display =
+					'display_name' in item && typeof item.display_name === 'string'
+						? item.display_name.trim()
+						: ''
+				models.push(display && display !== id ? { id, label: display } : { id })
+			}
+			models.sort((a, b) => a.id.localeCompare(b.id))
+			return { models }
+		},
+	)
+	registry.register('model.enrichModels', async ({ models }, signal) => {
+		const { enrichModelsWithOpenRouter } = await import(
+			'./models/catalog/openrouter'
+		)
+		return enrichModelsWithOpenRouter(models, { signal })
+	})
+	registry.register(
+		'model.testText',
+		async ({ slot, providerId, modelId, vision }, signal) => {
+			const { testTextConnection, textConnectionImage, TextModelError } =
+				await import('./models/text')
+			const resolved =
+				providerId && modelId
+					? await config.resolveProviderModel(providerId, modelId)
+					: undefined
+			if (resolved && resolved.kind !== 'text') {
+				throw { code: 'invalid_config', message: '所选模型不是文本模型' }
+			}
+			const targetSlot = slot ?? 'fast'
+			const model = resolved
+				? resolved.connection
+				: await config.resolveTextModel(targetSlot)
+			const testVision = resolved
+				? (vision ?? resolved.vision)
+				: (vision ?? targetSlot === 'visual')
+			const replay = strictReplayOptions()
+			try {
+				await testTextConnection(model, {
+					signal,
+					image: testVision ? textConnectionImage : undefined,
+					fetch: createReplayFetch(replay),
+				})
+				return { ok: true } as const
+			} catch (error) {
+				if (error instanceof TextModelError)
+					throw { code: error.code, message: error.message }
+				throw error
+			}
+		},
+	)
+	registry.register('model.testImage', async (payload, signal) => {
+		const { testImage } = await import('./models/image')
+		const resolved =
+			payload.providerId && payload.modelId
+				? await config.resolveProviderModel(payload.providerId, payload.modelId)
+				: undefined
+		if (resolved && resolved.kind !== 'image') {
+			throw { code: 'invalid_config', message: '所选模型不是图片模型' }
+		}
+		const model = resolved
+			? resolved.connection
+			: await config.resolveImageModel()
+		return testImage(model, {
+			cacheDir,
+			signal,
+			replay: strictReplayOptions(),
+		})
+	})
+
+	async function importSource(
+		payload: CommandInput<'import.file'>,
+		txtOnly: boolean,
+	) {
+		const { importFileProject, importTxtProject } = await import(
+			'./import/wizard'
+		)
+		const staged: string[] = []
+		async function register(workIds: string[], projectDir: string) {
+			const service = await getProduction()
+			for (const workId of workIds) {
+				staged.push(workId)
+				await service.remember(workId, projectDir)
+			}
+		}
+		try {
+			return await (txtOnly ? importTxtProject : importFileProject)(
+				payload,
+				register,
+			)
+		} catch (error) {
+			await Promise.allSettled(
+				staged.map((id) => rm(join(dataDir, 'projects', id), { force: true })),
+			)
+			throw error
+		}
+	}
+	registry.register('import.file', (payload) => importSource(payload, false))
+	registry.register('import.txt', (payload) => importSource(payload, true))
+	registry.register('import.target', async ({ projectDir }) => {
+		const { readImportTarget } = await import('./import/wizard/join')
+		return readImportTarget(projectDir)
+	})
+	registry.register(
+		'import.revise',
+		async ({ projectDir, layout, selectedIllustrations }) => {
+			const { reviseTxtProject } = await import('./project-pipeline')
+			const result = await reviseTxtProject(
+				projectDir,
+				layout,
+				selectedIllustrations,
+			)
+			if (result.status === 'error') return result
+			const service = await getProduction()
+			for (const workId of result.workIds)
+				await service.remember(workId, result.projectDir)
+			return result
+		},
+	)
+
+	registry.register('events.list', async ({ scope, scopeId, afterSeq }) => {
+		const service =
+			scope === 'work' && production ? await production : undefined
+		return {
+			...events.list(
+				scopeId,
+				afterSeq,
+				scope,
+				service?.records(scopeId) ?? [],
+				service?.hasRecords(scopeId) ?? false,
+			),
+			snapshot: scope === 'app' ? { ready: true, generation } : null,
+		}
+	})
+	if (process.env.NL_E2E === '1') {
+		registry.register('debug.sqliteSmoke', async () => {
+			const { DatabaseSync } = await import('node:sqlite')
+			const directory = await mkdtemp(join(tmpdir(), 'novelive-sqlite-'))
+			try {
+				using db = new DatabaseSync(join(directory, 'smoke.sqlite'))
+				const journalMode = db
+					.prepare('PRAGMA journal_mode = WAL')
+					.get()?.journal_mode
+				assert.equal(journalMode, 'wal')
+				db.exec('CREATE TABLE smoke (value INTEGER NOT NULL)')
+				db.prepare('INSERT INTO smoke (value) VALUES (?)').run(1)
+				const value = db.prepare('SELECT value FROM smoke').get()?.value
+				assert.equal(value, 1)
+				return { ok: true, journalMode, value } as const
+			} finally {
+				await rm(directory, { recursive: true, force: true })
+			}
+		})
+		registry.register('debug.sharpSmoke', async () => {
+			const { default: sharp } = await import('sharp')
+			const png = await sharp({
+				create: { width: 2, height: 2, channels: 3, background: '#ffffff' },
+			})
+				.png()
+				.toBuffer()
+			const decoded = await sharp(png).raw().toBuffer()
+			return {
+				ok: decoded.length === 12 && decoded.every((byte) => byte === 255),
+			}
+		})
+	}
+
+	let draining: Promise<void> | undefined
+
+	async function shutdownRuntime() {
+		sendEvent = undefined
+		closing = true
+		await Promise.allSettled([
+			production?.then((session) => session.close()),
+			...[...chats.values()].map(async (opening) => {
+				const { chat, project } = await opening
+				await chat.close()
+				project.close()
+			}),
+		])
+		await Promise.allSettled(
+			[...editorWorks.values()].map(async (session) => {
+				const { project } = await session
+				const { withProjectEdits } = await import('./editor/history')
+				await withProjectEdits(project, async () => project.close())
+			}),
+		)
+		editorWorks.clear()
+	}
+
+	return {
+		registry,
+		config,
+		dataDir,
+		cacheDir,
+		closing: () => closing,
+		attachEventSink(sink) {
+			sendEvent = sink
+		},
+		shutdown() {
+			draining ??= shutdownRuntime()
+			return draining
+		},
+	}
+}

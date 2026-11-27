@@ -15,7 +15,8 @@
 		"lint": "biome check && stylelint 'packages/ui/src/**/*.css'",
 		"test": "vitest run",
 		"check": "pnpm typecheck && pnpm lint && pnpm test",
-		"test:e2e": "pnpm build && playwright test"
+		"test:e2e": "pnpm build && playwright test",
+		"eval": "tsx tools/eval/eval.ts"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.8",
@@ -24,6 +25,7 @@
 		"js-tiktoken": "1.0.21",
 		"openai": "7.62.0",
 		"stylelint": "18.1.0",
+		"tsx": "4.21.0",
 		"typescript": "5.9.3",
 		"vitest": "5.1.1"
 	}

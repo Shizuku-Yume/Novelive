@@ -406,4 +406,106 @@ describe('M0 configuration store', () => {
 		expect((await store.resolveTextModel('fast')).apiKey).toBe('legacy-key')
 		expect((await store.resolveImageModel()).apiKey).toBe('legacy-key')
 	})
+
+	test('rejects non-vision connections at config resolution for visual roles, naming role and connection', async () => {
+		const store = createConfigStore(userData, createTestCipher(), true)
+		await store.update({
+			providers: [
+				{
+					id: 'p1',
+					name: 'TextRelay',
+					format: 'openai-completions',
+					compat: 'auto',
+					baseUrl: 'https://relay.example.test/v1',
+					apiKey: 'offline-key',
+					models: [
+						{
+							id: 'm-plain',
+							name: 'deepseek-v4.1-flash',
+							kind: 'text',
+							vision: false,
+							contextWindow: 128000,
+						},
+						{
+							id: 'm-vision',
+							name: 'gemini-3.8-flash',
+							kind: 'text',
+							vision: true,
+							contextWindow: 128000,
+						},
+					],
+				},
+			],
+			assignments: {
+				fast: { providerId: 'p1', modelId: 'm-plain' },
+				visual: { providerId: 'p1', modelId: 'm-plain' },
+			},
+			production: {
+				roleModels: {
+					'reviewer-visual': 'fast',
+					'illustration-screening': 'visual',
+				},
+				writer: {
+					defaultPresetId: 'default',
+					presets: [
+						{
+							id: 'default',
+							name: '默认',
+							style: '简洁',
+							constraints: '',
+							replacements: [],
+						},
+					],
+				},
+			},
+		})
+		await expect(store.resolveTextModel('visual')).rejects.toMatchObject({
+			code: 'vision_unsupported',
+			message: expect.stringMatching(
+				/visual.*TextRelay \/ deepseek-v4\.1-flash/,
+			),
+		})
+		await expect(
+			store.resolveRoleModel('reviewer-visual'),
+		).rejects.toMatchObject({
+			code: 'vision_unsupported',
+			message: expect.stringMatching(
+				/reviewer-visual.*TextRelay \/ deepseek-v4\.1-flash/,
+			),
+		})
+		await expect(
+			store.resolveRoleModel('illustration-screening'),
+		).rejects.toMatchObject({
+			code: 'vision_unsupported',
+			message: expect.stringMatching(
+				/illustration-screening.*TextRelay \/ deepseek-v4\.1-flash/,
+			),
+		})
+		// Non-vision roles on the same connection resolve cleanly.
+		expect((await store.resolveRoleModel('organizer')).vision).toBe(false)
+		// Assigning the vision-enabled model satisfies all three vision roles.
+		await store.update({
+			assignments: { visual: { providerId: 'p1', modelId: 'm-vision' } },
+			production: {
+				roleModels: { 'reviewer-visual': 'visual' },
+				writer: {
+					defaultPresetId: 'default',
+					presets: [
+						{
+							id: 'default',
+							name: '默认',
+							style: '简洁',
+							constraints: '',
+							replacements: [],
+						},
+					],
+				},
+			},
+		})
+		expect((await store.resolveTextModel('visual')).vision).toBe(true)
+		expect((await store.resolveRoleModel('reviewer-visual')).vision).toBe(true)
+		expect(
+			(await store.resolveRoleModel('illustration-screening')).vision,
+		).toBe(true)
+	})
 })

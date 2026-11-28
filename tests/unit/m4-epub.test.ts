@@ -161,6 +161,7 @@ const connection: TextConnection = {
 	model: 'gemini-3.8-flash',
 	format: 'openai-completions',
 	compat: 'auto',
+	vision: true,
 	contextWindow: 128_000,
 }
 

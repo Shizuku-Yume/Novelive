@@ -70,6 +70,7 @@ function screeningSpec(
 	return {
 		prompt: screeningPrompt.ref,
 		role: 'visual',
+		cache: 'long',
 		finishTool: {
 			name: 'submit_screening',
 			description:
@@ -188,7 +189,7 @@ export async function classifyIllustrations(
 	failures: { archivePath: string; message: string }[]
 }> {
 	if (!images.length) return { candidates: [], failures: [] }
-	const model = buildTextModel(connection, true)
+	const model = buildTextModel(connection)
 	const stream = createTextStream({
 		fetch: options.replay ? createReplayFetch(options.replay) : undefined,
 	})

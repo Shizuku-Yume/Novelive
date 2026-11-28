@@ -8,6 +8,7 @@ export const visualConnection: TextConnection = {
 	model: 'gemini-3.8-flash',
 	format: 'openai-completions',
 	compat: 'auto',
+	vision: true,
 	contextWindow: 16_384,
 }
 export const syntheticDirectory = 'tests/fixtures/source/epub/synthetic'

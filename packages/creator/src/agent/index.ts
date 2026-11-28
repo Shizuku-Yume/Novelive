@@ -1,9 +1,5 @@
 export type { ReusedRun } from './journal.js'
-export {
-	AgentRunJournal,
-	projectDatabaseMinVersion,
-	stableInputHash,
-} from './journal.js'
+export { AgentRunJournal, stableInputHash } from './journal.js'
 export type {
 	AgentBudget,
 	AgentContext,
@@ -37,7 +33,5 @@ export {
 	InvalidPromptError,
 	loadPrompt,
 	MissingPromptVariableError,
-	promptCatalog,
-	renderPrompt,
 	UnknownPromptError,
 } from './prompts.js'

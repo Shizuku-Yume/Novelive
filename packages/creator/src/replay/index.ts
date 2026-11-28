@@ -5,12 +5,10 @@ import { setTimeout } from 'node:timers/promises'
 import { arr, compile, int, obj, opt, str } from '@earendil-works/pi-schema'
 import type { Dispatcher } from 'undici'
 import {
-	inheritSettlement,
 	isResponsesTerminal,
 	type projectSpend,
 	quoteSpend,
 	requestedOutputTokens,
-	textSettlement,
 } from '../usage/spend'
 
 export type ReplayMode = 'record' | 'replay' | 'strict'
@@ -42,41 +40,9 @@ export interface ReplayOptions {
 	 */
 	usageCsv?: string
 	onReplay?: (request: Request, response: Response) => Promise<void>
-	checkpointDirectory?: string
-	checkpointFallbackDirectory?: string
-	checkpointFallbackClaim?: (
-		source: string,
-		key: string,
-		count: number,
-	) => number | undefined
-	checkpointResponse?: (response: Response) => boolean
-	checkpointResponseId?: string
-	normalizeCheckpointIds?: boolean
-	onCheckpointReply?: (save: () => Promise<void>) => void
-	checkpointAllowance?: { images?: number }
-	onCheckpointHit?: (
-		allowance: ReplayOptions['checkpointAllowance'],
-		responseId?: string,
-		source?: string,
-	) => void
 }
 
 const spendGuardedFetches = new WeakSet<typeof globalThis.fetch>()
-const dispatchedRequests = new WeakSet<Request>()
-const checkpointReplies = new WeakMap<Response, () => void>()
-
-export function wasDispatched(request: Request) {
-	return dispatchedRequests.has(request)
-}
-
-export function isCheckpointReply(response: Response) {
-	return checkpointReplies.has(response)
-}
-
-export function checkpointReplyRejection(response: Response) {
-	return checkpointReplies.get(response)
-}
-
 export function isSpendGuardedFetch(fetch: typeof globalThis.fetch) {
 	return spendGuardedFetches.has(fetch)
 }
@@ -104,8 +70,6 @@ const cassette = compile(
 		recordedAt: str(),
 		case: str(),
 		tags: arr(str()),
-		checkpointAllowance: opt(obj({ images: opt(int({ minimum: 0 })) })),
-		checkpointResponseId: opt(sha),
 	}),
 )
 
@@ -290,47 +254,6 @@ async function readCassetteBody(
 	return bytes
 }
 
-export async function legacyImageDownload(directory: string, url: URL) {
-	const { key } = await requestIdentity(new Request(url))
-	const rows = (
-		await readCassetteRows(join(directory, 'cassette.jsonl'))
-	).filter(({ status }) => status < 300)
-	const downloads = rows.filter(
-		(row) => row.method === 'GET' && row.key === key,
-	)
-	if (downloads.length !== 1) return
-	let generations = 0
-	for (const row of rows) {
-		if (
-			row.method !== 'POST' ||
-			!/\/images\/(?:generations|edits)\/?(?:\?|$)/.test(row.path)
-		)
-			continue
-		const bytes = await readCassetteBody(directory, row.body)
-		let link: unknown
-		try {
-			link = JSON.parse(bytes.toString('utf8'))?.data?.[0]?.url
-		} catch {
-			continue
-		}
-		if (
-			typeof link === 'string' &&
-			URL.canParse(link) &&
-			(await requestIdentity(new Request(link))).key === key &&
-			++generations > 1
-		)
-			return
-	}
-	if (generations !== 1) return
-	const bytes = await readCassetteBody(directory, downloads[0].body)
-	if (bytes.length) return bytes
-}
-
-export function usesReplyCheckpoint(options: ReplayOptions = {}) {
-	const mode = options.mode ?? modeFromEnvironment()
-	return mode !== 'strict'
-}
-
 function terminalSse(bytes: Buffer) {
 	const lines = bytes.toString('utf8').split(/\r\n|[\r\n]/)
 	let event = ''
@@ -424,34 +347,13 @@ function corruptImage(bytes: Uint8Array): Uint8Array {
 
 export function createReplayFetch(
 	options: ReplayOptions = {},
-	positions?: Map<string, number>,
+	positions = new Map<string, number>(),
 ): typeof globalThis.fetch {
-	const { checkpointDirectory, ...upstream } = options
-	return checkpointDirectory && usesReplyCheckpoint(upstream)
-		? replayFetch(
-				{
-					mode: 'record',
-					directory: checkpointDirectory,
-					reuseRecorded: true,
-					fetch: replayFetch(upstream, false, positions),
-					onCheckpointReply: options.onCheckpointReply,
-					checkpointAllowance: options.checkpointAllowance,
-					onCheckpointHit: options.onCheckpointHit,
-					checkpointResponse: options.checkpointResponse,
-					checkpointResponseId: options.checkpointResponseId,
-					normalizeIds: options.normalizeCheckpointIds,
-					checkpointFallbackDirectory: options.checkpointFallbackDirectory,
-					checkpointFallbackClaim: options.checkpointFallbackClaim,
-				},
-				true,
-				positions,
-			)
-		: replayFetch(upstream, false, positions)
+	return replayFetch(options, positions)
 }
 
 function replayFetch(
 	options: ReplayOptions,
-	checkpoint = false,
 	positions = new Map<string, number>(),
 ): typeof globalThis.fetch {
 	const mode = options.mode ?? modeFromEnvironment()
@@ -468,27 +370,18 @@ function replayFetch(
 				| RequestInit
 				| undefined,
 		)
-	const sendAdmitted = (
-		input: RequestInfo | URL,
-		admitted: Request,
-		init?: WithDispatcher,
-	) => {
+	const sendAdmitted = (admitted: Request, init?: WithDispatcher) => {
 		admitted.signal.throwIfAborted()
-		if (input instanceof Request) dispatchedRequests.add(input)
 		return sendWithDispatcher(admitted, init)
 	}
-	const sendLive = (
-		request: Request,
-		original: RequestInfo | URL,
-		init?: WithDispatcher,
-	) =>
+	const sendLive = (request: Request, init?: WithDispatcher) =>
 		spend
-			? spend(request, (admitted) => sendAdmitted(original, admitted, init))
+			? spend(request, (admitted) => sendAdmitted(admitted, init))
 			: sendWithDispatcher(request, init)
 	if (!mode) {
 		if (!spend) return send
 		const upstream: typeof fetch = (input, init) =>
-			sendLive(new Request(input, init), input)
+			sendLive(new Request(input, init))
 		spendGuardedFetches.add(upstream)
 		return upstream
 	}
@@ -513,12 +406,6 @@ function replayFetch(
 			)
 		: undefined
 	let pending: Promise<unknown> = Promise.resolve()
-	const rejectedReplies = new Set<string>()
-	const replyKey = (
-		source: string,
-		row: Awaited<ReturnType<typeof readCassetteRows>>[number],
-	) => JSON.stringify([source, row.key, row.body.sha ?? row.body.b64])
-
 	async function store(
 		identity: Awaited<ReturnType<typeof requestIdentity>>,
 		response: Response,
@@ -572,8 +459,6 @@ function replayFetch(
 			recordedAt: new Date().toISOString(),
 			case: options.case ?? '',
 			tags: options.tags ?? [],
-			...(checkpoint && { checkpointAllowance: options.checkpointAllowance }),
-			...(checkpoint && { checkpointResponseId: options.checkpointResponseId }),
 		}
 		const write = pending.then(() =>
 			appendFile(index, `${JSON.stringify(row)}\n`),
@@ -583,10 +468,7 @@ function replayFetch(
 	}
 
 	const dispatch: typeof fetch = async (input, init) => {
-		const request = new Request(
-			checkpoint && input instanceof Request ? input.clone() : input,
-			init,
-		)
+		const request = new Request(input, init)
 		const rebindIds =
 			options.rebindIds ?? process.env.NL_REPLAY_REBIND_IDS === '1'
 		const identity = await requestIdentity(
@@ -627,18 +509,6 @@ function replayFetch(
 				status: row.status,
 				headers: row.headers,
 			})
-			if (checkpoint) {
-				checkpointReplies.set(response, () => {
-					rejectedReplies.add(replyKey(source, row))
-					const key = cursorKey(source)
-					positions.set(key, Math.max(0, (positions.get(key) ?? 0) - 1))
-				})
-				options.onCheckpointHit?.(
-					row.checkpointAllowance,
-					row.checkpointResponseId,
-					source,
-				)
-			}
 			await options.onReplay?.(request, response)
 			return response
 		}
@@ -655,28 +525,13 @@ function replayFetch(
 		}
 		if (mode === 'record') {
 			if (options.reuseRecorded) {
-				for (const source of [directory, options.checkpointFallbackDirectory]) {
-					if (!source) continue
-					const rows = (
-						await readCassetteRows(join(source, 'cassette.jsonl'))
-					).filter(
-						(row) =>
-							row.key === identity.key &&
-							row.status < 300 &&
-							(!rejectedReplies.size ||
-								!rejectedReplies.has(replyKey(source, row))),
-					)
-					if (!rows.length) continue
+				const rows = (await readCassetteRows(index)).filter(
+					(row) => row.key === identity.key && row.status < 300,
+				)
+				if (rows.length) {
 					request.signal.throwIfAborted()
-					const position =
-						source !== directory && options.checkpointFallbackClaim
-							? options.checkpointFallbackClaim(
-									source,
-									identity.key,
-									rows.length,
-								)
-							: Math.min(nextPosition(source), rows.length - 1)
-					if (position !== undefined) return reply(rows[position], source)
+					const position = Math.min(nextPosition(directory), rows.length - 1)
+					return reply(rows[position], directory)
 				}
 			}
 			const recordSend = async (
@@ -697,41 +552,25 @@ function replayFetch(
 					)
 				}
 				return spend
-					? sendAdmitted(input, admitted, init)
+					? sendAdmitted(admitted, init)
 					: sendWithDispatcher(admitted, init)
 			}
-			const response = await (checkpoint
-				? sendWithDispatcher(
-						input instanceof Request ? input : new Request(input, init),
-						init,
-					)
-				: spend
-					? spend(request, recordSend)
-					: recordSend(request))
+			const response = await (spend
+				? spend(request, recordSend)
+				: recordSend(request))
 			if (!response.body) {
-				if (!checkpoint) await store(identity, response, Buffer.alloc(0))
+				await store(identity, response, Buffer.alloc(0))
 				return response
 			}
 			const isSse = /^text\/event-stream(?:[;\s]|$)/i.test(
 				response.headers.get('content-type') ?? '',
 			)
-			const settled = textSettlement(response)
-			const usable = options.checkpointResponse
-			if (checkpoint && (!response.ok || (!settled && !usable?.(response))))
-				return response
 			const chunks: Buffer[] = []
 			const reader = response.body.getReader()
 			let cancelled = false
 			let writing: Promise<void> | undefined
 			const persist = (bytes: Buffer) =>
-				(writing ??= (async () => {
-					if (!checkpoint) return store(identity, response, bytes)
-					if (
-						(settled?.() || usable?.(response)) &&
-						(!isSse || terminalSse(bytes))
-					)
-						options.onCheckpointReply?.(() => store(identity, response, bytes))
-				})())
+				(writing ??= store(identity, response, bytes))
 			const stream = new ReadableStream<Uint8Array>(
 				{
 					async pull(controller) {
@@ -757,13 +596,10 @@ function replayFetch(
 				},
 				{ highWaterMark: 0 },
 			)
-			return inheritSettlement(
-				response,
-				new Response(stream, {
-					status: response.status,
-					headers: response.headers,
-				}),
-			)
+			return new Response(stream, {
+				status: response.status,
+				headers: response.headers,
+			})
 		}
 		const rows = (await readCassetteRows(index)).filter(
 			(row) =>
@@ -783,7 +619,7 @@ function replayFetch(
 					await appendFile(process.env.NL_REPLAY_MISSING_LOG, `${message}\n`)
 				throw new Error(message)
 			}
-			return sendLive(request, input, init)
+			return sendLive(request, init)
 		}
 		return reply(
 			rows[Math.min(nextPosition(directory), rows.length - 1)],
@@ -791,5 +627,5 @@ function replayFetch(
 		)
 	}
 	if (spend && mode !== 'strict') spendGuardedFetches.add(dispatch)
-	return checkpoint ? inheritSpendGuard(send, dispatch) : dispatch
+	return dispatch
 }

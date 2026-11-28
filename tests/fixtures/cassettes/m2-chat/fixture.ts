@@ -27,7 +27,7 @@ export const model = {
 	contextWindow: 4096,
 	compat: 'auto',
 } as const
-const syntheticModel = { ...model, maxOutputTokens: 1 } as const
+const syntheticModel = { ...model, vision: true, maxOutputTokens: 1 } as const
 export const image =
 	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
 export const prompts = {

@@ -959,7 +959,7 @@ test('exhausted image and token caps block image edits, generation, and visual r
 	await expect(
 		auditImage(
 			{
-				model: buildTextModel(configuration.models.visual, true),
+				model: buildTextModel({ ...configuration.models.visual, vision: true }),
 				stream: (current, context, streamOptions) =>
 					stream(current, context, {
 						...streamOptions,

@@ -152,6 +152,45 @@ function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 	)
 }
 
+const visionRoles: Record<string, true> = {
+	visual: true,
+	'reviewer-visual': true,
+	'illustration-screening': true,
+}
+
+function connectionDescription(
+	config: Config,
+	slot: TextSlot,
+	resolved: ResolvedTextModel,
+): string {
+	const hit = findProviderModel(config.providers, config.assignments?.[slot])
+	if (hit && hit.model.kind === 'text') {
+		const modelName = hit.model.label?.trim() || hit.model.name
+		return `${hit.provider.name} / ${modelName}`
+	}
+	return resolved.model.trim()
+		? `${resolved.model} (${resolved.baseUrl})`
+		: resolved.baseUrl
+}
+
+function requireVisionForRole(
+	role: string,
+	config: Config,
+	slot: TextSlot,
+	resolved: ResolvedTextModel,
+): ResolvedTextModel {
+	if (visionRoles[role] && resolved.vision !== true) {
+		const connection = connectionDescription(config, slot, resolved)
+		throw Object.assign(
+			new Error(
+				`角色 ${role} 所用连接「${connection}」不支持图片输入，请在模型设置中开启识图或改用支持识图的模型。`,
+			),
+			{ code: 'vision_unsupported' as const },
+		)
+	}
+	return resolved
+}
+
 function imageModel(config: Config): Config['models']['image'] {
 	const hit = findProviderModel(config.providers, config.assignments?.image)
 	if (hit && hit.model.kind === 'image') {
@@ -707,14 +746,14 @@ export function createConfigStore(
 			})
 		},
 		async resolveTextModel(slot: TextSlot): Promise<ResolvedTextModel> {
-			return textModel(requireConfig(await read()), slot)
+			const config = requireConfig(await read())
+			return requireVisionForRole(slot, config, slot, textModel(config, slot))
 		},
 		async resolveRoleModel(role: ProductionRole): Promise<ResolvedTextModel> {
 			const config = requireConfig(await read())
-			return textModel(
-				config,
-				config.production?.roleModels[role] ?? roleModelDefaults[role],
-			)
+			const slot =
+				config.production?.roleModels[role] ?? roleModelDefaults[role]
+			return requireVisionForRole(role, config, slot, textModel(config, slot))
 		},
 		async resolveWriterPreset(presetId?: string) {
 			const { writer } =

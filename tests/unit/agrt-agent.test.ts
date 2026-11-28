@@ -125,11 +125,16 @@ function openDb(directory: string): DatabaseSync {
 	return openProjectDatabase(join(directory, 'project.db'), true)
 }
 
-function seedWork(db: DatabaseSync) {
+function seedWork(
+	db: DatabaseSync,
+	workId = 'w1',
+	queuePos = 1,
+	status = 'active',
+) {
 	db.prepare(
 		`INSERT INTO work (work_id, title, queue_pos, status, created_at)
-		 VALUES ('w1', '测试作品', 1, 'active', 1)`,
-	).run()
+		 VALUES (?, '测试作品', ?, ?, 1)`,
+	).run(workId, queuePos, status)
 }
 
 describe('agent kernel', () => {
@@ -445,6 +450,122 @@ describe('agent kernel', () => {
 			}
 		} finally {
 			db.close()
+		}
+	})
+
+	it('isolates journal reuse and running-supersede by work_id for shared scope keys', async () => {
+		const db = openDb(directory)
+		try {
+			seedWork(db, 'w1', 1, 'active')
+			seedWork(db, 'w2', 2, 'queued')
+			const provider = registerFauxProvider({ api: 'agrt-work-isolation' })
+			try {
+				provider.setResponses([
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				])
+				// Seed an active running row in w1 under the same scope key.
+				db.prepare(
+					`INSERT INTO agent_run
+					 (run_id, work_id, stage, scope_key, prompt_id, prompt_version, role, model, api, input_hash, status, started_at)
+					 VALUES ('w1-running', 'w1', 'draw', 'audit:shared:0', 'preview.chapter', 1, 'visual', 'm', 'api', 'h', 'running', 1)`,
+				).run()
+				// Running w2 on the shared scope key must NOT supersede w1's running row.
+				const w2First = await runAgent(
+					makeSpec({
+						scope: { workId: 'w2', stage: 'draw', key: 'audit:shared:0' },
+					}),
+					{ chapter: 'ch01' },
+					ctxFor(provider, { db }),
+				)
+				expect(w2First.status).toBe('ok')
+				expect(
+					db
+						.prepare(`SELECT status FROM agent_run WHERE run_id = 'w1-running'`)
+						.get(),
+				).toEqual({ status: 'running' })
+				// Running w1 supersedes only w1's own running row and must NOT reuse w2's ok run.
+				const w1First = await runAgent(
+					makeSpec({
+						scope: { workId: 'w1', stage: 'draw', key: 'audit:shared:0' },
+					}),
+					{ chapter: 'ch01' },
+					ctxFor(provider, { db }),
+				)
+				expect(w1First.status).toBe('ok')
+				expect(w1First.runId).not.toBe(w2First.runId)
+				expect(provider.state.callCount).toBe(2)
+				expect(
+					db
+						.prepare(`SELECT status FROM agent_run WHERE run_id = 'w1-running'`)
+						.get(),
+				).toEqual({ status: 'interrupted' })
+				// Re-running w2 reuses w2's own run.
+				const w2Again = await runAgent(
+					makeSpec({
+						scope: { workId: 'w2', stage: 'draw', key: 'audit:shared:0' },
+					}),
+					{ chapter: 'ch01' },
+					ctxFor(provider, { db }),
+				)
+				expect(w2Again.runId).toBe(w2First.runId)
+				expect(provider.state.callCount).toBe(2)
+			} finally {
+				provider.unregister()
+			}
+		} finally {
+			db.close()
+		}
+	})
+
+	it('threads spec.cache to stream options and degrades long to short when compat lacks support', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-cache-tier' })
+		try {
+			const seenRetention: unknown[] = []
+			const makeCtx = (compat?: Record<string, unknown>): AgentContext => {
+				const base = ctxFor(provider)
+				return {
+					...base,
+					model: { ...base.model, ...(compat ? { compat } : {}) },
+					stream: (model, context, options) => {
+						seenRetention.push(options?.cacheRetention)
+						return base.stream(model, context, options)
+					},
+				}
+			}
+			provider.setResponses([
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+			])
+			await runStructured(
+				makeSpec({ budget: { turns: 2, softAt: 1 } }),
+				{ chapter: 'ch01' },
+				makeCtx(),
+			)
+			await runStructured(
+				makeSpec({ cache: 'long', budget: { turns: 2, softAt: 1 } }),
+				{ chapter: 'ch02' },
+				makeCtx({ supportsLongCacheRetention: true }),
+			)
+			await runStructured(
+				makeSpec({ cache: 'long', budget: { turns: 2, softAt: 1 } }),
+				{ chapter: 'ch03' },
+				makeCtx({ supportsLongCacheRetention: false }),
+			)
+			expect(seenRetention).toEqual(['short', 'long', 'short'])
+		} finally {
+			provider.unregister()
 		}
 	})
 	it('shares one cache session across chapters for non-ch-prefixed chapter ids', async () => {

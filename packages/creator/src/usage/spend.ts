@@ -59,26 +59,8 @@ export type RunBudget = {
 const valid = (value: unknown): value is number =>
 	typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
-const textSettlements = new WeakMap<Response, () => boolean>()
-const imageSettlements = new WeakSet<Response>()
-
-export function hasSettledImage(response: Response) {
-	return imageSettlements.has(response)
-}
-
 function definiteRejection(status: number) {
 	return status >= 400 && status < 500 && status !== 408 && status !== 409
-}
-
-export function textSettlement(response: Response) {
-	return textSettlements.get(response)
-}
-
-export function inheritSettlement(source: Response, target: Response) {
-	const settlement = textSettlement(source)
-	if (settlement) textSettlements.set(target, settlement)
-	if (hasSettledImage(source)) imageSettlements.add(target)
-	return target
 }
 
 function cap(value: number, name: string) {
@@ -713,16 +695,12 @@ export function projectSpend(database: DatabaseSync, budget: RunBudget) {
 					const tokens = totalUsage(body.usage)
 					const count = returnedImageCount(body)
 					settle(tokens ?? null, count ?? null)
-					if (tokens !== undefined && count !== undefined)
-						imageSettlements.add(response)
 				}
 			} else {
 				const actual = totalUsage(body.usage)
 				if (actual !== undefined) settleText(actual)
 			}
 		}
-		if (!images)
-			textSettlements.set(response, () => settledTokens !== undefined)
 		return response
 	}
 }

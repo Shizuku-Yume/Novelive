@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -16,69 +16,6 @@ const path = '/v1/chat/completions'
 const rowFile = 'cassette.jsonl'
 const stream =
 	'data: {"delta":"first"}\n\ndata: {"delta":"second"}\n\ndata: [DONE]\n\n'
-
-test('strict replay requires its own recording even when a project checkpoint matches', async () => {
-	const checkpointDirectory = join(directory, 'checkpoint')
-	const upstream = vi.fn(async () => new Response('checkpoint'))
-	const record = createReplayFetch({
-		mode: 'record',
-		directory: checkpointDirectory,
-		fetch: upstream,
-	})
-	await (await record(origin)).text()
-	const strict = createReplayFetch({
-		mode: 'strict',
-		directory,
-		checkpointDirectory,
-		fetch: upstream,
-	})
-	await expect(strict(origin)).rejects.toThrow(
-		'Missing strict replay cassette:',
-	)
-	expect(upstream).toHaveBeenCalledTimes(1)
-})
-
-test('non-strict replay checkpoints a settled live miss instead of paying for it again', async () => {
-	const budget: RunBudget = {
-		tokens: 100000,
-		images: 50,
-		runId: 'checkpoint-miss',
-	}
-	using database = new DatabaseSync(':memory:')
-	const body = 'data: {"usage":{"total_tokens":15}}\n\ndata: [DONE]\n\n'
-	const fetch = vi.fn(
-		async () =>
-			new Response(body, {
-				headers: { 'content-type': 'text/event-stream' },
-			}),
-	)
-	let save: (() => Promise<void>) | undefined
-	const replay = () =>
-		createReplayFetch({
-			mode: 'replay',
-			directory,
-			checkpointDirectory: join(directory, 'checkpoint'),
-			fetch,
-			spend: projectSpend(database, budget),
-			onCheckpointReply: (callback) => {
-				save = callback
-			},
-		})
-	const request = () =>
-		new Request(origin + path, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ model: 'fixture', messages: [], max_tokens: 256 }),
-		})
-	expect(await (await replay()(request())).text()).toBe(body)
-	expect(save).toBeDefined()
-	await save?.()
-	expect(await (await replay()(request())).text()).toBe(body)
-	expect(fetch).toHaveBeenCalledTimes(1)
-	expect(
-		database.prepare('SELECT actual_tokens FROM spend_reservation').all(),
-	).toEqual([{ actual_tokens: 15 }])
-})
 
 test('normalized replay rebinds UUID-bearing chapter IDs in authored responses', async () => {
 	const oldId = '11111111-1111-4111-8111-111111111111'
@@ -440,52 +377,6 @@ test('gate fallback reuses existing cassettes before recording and a missing fal
 	expect(upstream).toHaveBeenCalledTimes(1)
 })
 let directory: string
-
-test('checkpoint fallback reuses successive candidates with matching response IDs', async () => {
-	const fallback = join(directory, 'fallback')
-	const candidates = ['first', 'second', 'third']
-	const ids = candidates.map((_, i) => String(i + 1).repeat(64))
-	const upstream = vi.fn(async () => new Response('unexpected dispatch'))
-	for (const candidate of candidates) {
-		const record = createReplayFetch({
-			mode: 'record',
-			directory: fallback,
-			fetch: async () => new Response(candidate),
-		})
-		await (await record(origin)).text()
-	}
-	const index = join(fallback, rowFile)
-	const rows = (await readFile(index, 'utf8')).trimEnd().split('\n')
-	await writeFile(
-		index,
-		rows
-			.map(
-				(row, i) =>
-					`${JSON.stringify({
-						...JSON.parse(row),
-						checkpointResponseId: ids[i],
-					})}\n`,
-			)
-			.join(''),
-	)
-	const positions = new Map<string, number>()
-	for (const [i, candidate] of candidates.entries()) {
-		const hit = vi.fn()
-		const replay = createReplayFetch(
-			{
-				mode: 'replay',
-				checkpointDirectory: join(directory, 'primary', String(i)),
-				checkpointFallbackDirectory: fallback,
-				onCheckpointHit: hit,
-				fetch: upstream,
-			},
-			positions,
-		)
-		expect(await (await replay(origin)).text()).toBe(candidate)
-		expect(hit).toHaveBeenCalledWith(undefined, ids[i], fallback)
-	}
-	expect(upstream).not.toHaveBeenCalled()
-})
 
 beforeEach(async () => {
 	directory = await mkdtemp(join(tmpdir(), 'novelive-replay-'))

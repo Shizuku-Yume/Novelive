@@ -1192,3 +1192,61 @@ test('survives a failing summarizer and compacts on a later run', async () => {
 		true,
 	)
 })
+
+test('falls back to text placeholder for image attachments when main connection lacks vision', async () => {
+	const seenBodies: Record<string, unknown>[] = []
+	const chat = await openFixture({
+		mainModel: () => ({ ...model, vision: false }),
+		replay: {
+			mode: 'replay',
+			fetch: async (input, init) => {
+				const body = (await new Request(input, init).json()) as Record<
+					string,
+					unknown
+				>
+				seenBodies.push(body)
+				return new Response(
+					`${[
+						{
+							choices: [
+								{
+									index: 0,
+									delta: {
+										role: 'assistant',
+										content: 'Understood without image.',
+									},
+									finish_reason: null,
+								},
+							],
+						},
+						{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+					]
+						.map((event) => `data: ${JSON.stringify(event)}\n\n`)
+						.join('')}data: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const attachment = await chat.call('chat.attach', {
+		workId,
+		sessionId,
+		name: 'photo.png',
+		mimeType: 'image/png',
+		base64: image,
+	})
+	const headId = await chat.send(sessionId, 'Check this image.', null, [
+		attachment.id,
+	])
+	const done = await chat.done(headId)
+	expect(done.message.parts).toEqual([
+		{ type: 'text', text: 'Understood without image.' },
+	])
+	expect(seenBodies).toHaveLength(1)
+	const wire = JSON.stringify(seenBodies[0].messages)
+	expect(wire).not.toContain('image_url')
+	expect(wire).toContain('this connection cannot see images')
+})

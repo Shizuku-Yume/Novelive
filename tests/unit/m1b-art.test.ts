@@ -784,7 +784,7 @@ test('bounds chapter review quotes without shrinking generation references or sa
 				replay: { ...replay, mode: 'replay', fetch },
 				main,
 				fast: main,
-				visual: main,
+				visual: { ...main, vision: true },
 				image: {
 					baseUrl: main.baseUrl,
 					apiKey: main.apiKey,
@@ -3349,7 +3349,7 @@ test('visual review candidateDigest distinguishes reference image changes in the
 			fetch: createReplayFetch({ mode: 'replay', fetch }),
 		})
 		const ctx = {
-			model: buildTextModel(main, true),
+			model: buildTextModel({ ...main, vision: true }),
 			stream: (current, context, streamOptions) =>
 				stream(current, context, {
 					...streamOptions,

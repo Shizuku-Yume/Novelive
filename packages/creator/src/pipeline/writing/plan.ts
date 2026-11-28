@@ -147,6 +147,7 @@ function verifyPlan(
 const planSpec: Omit<AgentSpec<PlanInput, ChapterPlanOutput>, 'scope'> = {
 	prompt: planPrompt.ref,
 	role: 'writing',
+	cache: 'long',
 	finishTool: {
 		name: 'submit_plan',
 		description:

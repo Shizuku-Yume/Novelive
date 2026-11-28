@@ -349,6 +349,7 @@ function cardSpec(): Omit<
 	return {
 		prompt: cardPrompt.ref,
 		role: 'main',
+		cache: 'long',
 		finishTool: {
 			name: 'submit_entity_card',
 			description:

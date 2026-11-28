@@ -814,7 +814,7 @@ export class ArtProduction {
 				: this.options.main
 		const signal = this.options.signal
 		const painterCtx = this.agentContext(painterConnection)
-		const visualCtx = this.agentContext(this.options.visual, true)
+		const visualCtx = this.agentContext(this.options.visual)
 		let issue = '没有生成可用图片。'
 		let feedback = framingRecovery
 			? 'Keep the entire head and both sides of the character inside the canvas, with clear transparent margins at the top and sides.'
@@ -1175,8 +1175,8 @@ export class ArtProduction {
 		return stopped('retries')
 	}
 
-	private agentContext(connection: TextConnection, vision = false) {
-		const model = buildTextModel(connection, vision)
+	private agentContext(connection: TextConnection) {
+		const model = buildTextModel(connection)
 		const stream = createTextStream({
 			fetch: this.options.replay
 				? createReplayFetch(this.options.replay)

@@ -115,7 +115,7 @@ test.each(scenarios)(
 			allowance: ReturnType<typeof spend.settledChapterImageBudget>
 		}>()
 		let readHeldImageSettlement: (() => number | null | undefined) | undefined
-		const imageSettlementsAtStage: (number | null | undefined)[] = []
+		const heldImagesAtStage: (number | null | undefined)[] = []
 		const settledBudget = spend.settledChapterImageBudget
 		const stagingBudget = overlap
 			? vi
@@ -149,7 +149,7 @@ test.each(scenarios)(
 			},
 			({ chapter, operation }) => {
 				if (overlap && chapter === 3 && operation === 'stage')
-					imageSettlementsAtStage.push(readHeldImageSettlement?.())
+					heldImagesAtStage.push(readHeldImageSettlement?.())
 			},
 			async ({ signal }) => {
 				if (!reopenDrawing || ++auditCount !== 2) return
@@ -481,7 +481,7 @@ test.each(scenarios)(
 						expect(
 							await Promise.race([allowance, Promise.resolve('waiting')]),
 						).toBe('waiting')
-						expect(imageSettlementsAtStage).toEqual([])
+						expect(heldImagesAtStage).toEqual([])
 						settleDrawing.resolve()
 						await allowance
 					}
@@ -1130,7 +1130,7 @@ test.each(scenarios)(
 							`chapter ${chapter} allowance`,
 						)
 						if (overlap && chapter === 3) {
-							expect(imageSettlementsAtStage).toEqual(stages.map(() => 1))
+							expect(heldImagesAtStage).toEqual(stages.map(() => 1))
 							allowance.toBeGreaterThanOrEqual(
 								Math.floor((50 - 5 - images) / 3),
 							)

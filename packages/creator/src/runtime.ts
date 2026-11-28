@@ -551,11 +551,14 @@ export function createCreatorRuntime(
 				: (vision ?? targetSlot === 'visual')
 			const replay = strictReplayOptions()
 			try {
-				await testTextConnection(model, {
-					signal,
-					image: testVision ? textConnectionImage : undefined,
-					fetch: createReplayFetch(replay),
-				})
+				await testTextConnection(
+					testVision ? { ...model, vision: true } : model,
+					{
+						signal,
+						image: testVision ? textConnectionImage : undefined,
+						fetch: createReplayFetch(replay),
+					},
+				)
 				return { ok: true } as const
 			} catch (error) {
 				if (error instanceof TextModelError)

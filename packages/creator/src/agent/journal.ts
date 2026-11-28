@@ -39,8 +39,6 @@ export function stableInputHash(
 
 // The agent_run/agent_event tables are created by project/database.ts
 // (migration version 3). This journal reads and writes them; it never creates them.
-export const projectDatabaseMinVersion = 3
-
 type RunningRow = {
 	runId: string
 	scope: RunScope
@@ -87,11 +85,11 @@ export class AgentRunJournal {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`)
 		const supersede = this.db.prepare(
 			`UPDATE agent_run SET status = 'interrupted', ended_at = ?
-			 WHERE scope_key = ? AND status = 'running' AND run_id <> ?`,
+			 WHERE work_id = ? AND scope_key = ? AND status = 'running' AND run_id <> ?`,
 		)
 		this.db.exec('BEGIN')
 		try {
-			supersede.run(row.startedAt, row.scope.key, row.runId)
+			supersede.run(row.startedAt, workId, row.scope.key, row.runId)
 			insert.run(
 				row.runId,
 				row.parentRunId ?? null,
@@ -148,16 +146,17 @@ export class AgentRunJournal {
 	 * must re-run (and supersede) it. undefined means nothing to reuse.
 	 */
 	reuse<O>(
+		workId: string,
 		scopeKey: string,
 		inputHash: string,
 	): ReusedRun<O> | 'interrupted' | undefined {
 		const completed = this.db
 			.prepare(
 				`SELECT run_id, status, result_json, unresolved_json FROM agent_run
-				 WHERE scope_key = ? AND input_hash = ? AND status IN ('ok','partial')
+				 WHERE work_id = ? AND scope_key = ? AND input_hash = ? AND status IN ('ok','partial')
 				 ORDER BY ended_at DESC LIMIT 1`,
 			)
-			.get(scopeKey, inputHash) as
+			.get(workId, scopeKey, inputHash) as
 			| {
 					run_id: string
 					status: 'ok' | 'partial'
@@ -180,9 +179,9 @@ export class AgentRunJournal {
 		}
 		const running = this.db
 			.prepare(
-				`SELECT 1 FROM agent_run WHERE scope_key = ? AND status = 'running' LIMIT 1`,
+				`SELECT 1 FROM agent_run WHERE work_id = ? AND scope_key = ? AND status = 'running' LIMIT 1`,
 			)
-			.get(scopeKey)
+			.get(workId, scopeKey)
 		return running ? 'interrupted' : undefined
 	}
 }

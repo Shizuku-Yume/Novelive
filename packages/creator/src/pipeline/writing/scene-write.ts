@@ -441,6 +441,7 @@ export async function writeScene(
 	const spec: AgentSpec<SceneInput, SceneWriteOutput> = {
 		prompt: scenePrompt.ref,
 		role: 'writing',
+		cache: 'long',
 		finishTool: {
 			name: 'submit_scene',
 			description:

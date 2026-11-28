@@ -21,7 +21,10 @@ import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import type { CoercingValidator } from '@earendil-works/pi-schema'
 import { compile, type Schema } from '@earendil-works/pi-schema'
 import { formats } from '@earendil-works/pi-schema/formats'
-import { textResultError } from '../models/text/index.js'
+import {
+	supportsLongCacheRetention,
+	textResultError,
+} from '../models/text/index.js'
 import { SpendBudgetError } from '../usage/spend.js'
 import { AgentRunJournal, stableInputHash } from './journal.js'
 
@@ -104,6 +107,8 @@ export interface AgentSpec<I extends InputLike, O> {
 	 * distinct logical units never share a cache conversation.
 	 */
 	cacheScope?: 'chapter' | 'key'
+	/** Prompt cache retention tier; defaults to `'short'`. Degrades to `'short'` if compat does not support long retention. */
+	cache?: 'short' | 'long'
 	scope: RunScope
 }
 
@@ -407,12 +412,13 @@ async function execute<I extends InputLike, O>(
 		String(ctx.model.api),
 		input,
 	)
+	const workId = spec.scope.workId
 	const journal =
-		ctx.db !== undefined && spec.scope.workId !== undefined
+		ctx.db !== undefined && workId !== undefined
 			? new AgentRunJournal(ctx.db)
 			: undefined
-	if (journal) {
-		const reused = journal.reuse<O>(spec.scope.key, inputHash)
+	if (journal && workId !== undefined) {
+		const reused = journal.reuse<O>(workId, spec.scope.key, inputHash)
 		if (reused && reused !== 'interrupted') {
 			if (reused.status === 'ok')
 				return { status: 'ok', value: reused.result, runId: reused.runId }
@@ -494,6 +500,10 @@ async function execute<I extends InputLike, O>(
 	// Requests pass through this wrapper: it clamps maxTokens against the real
 	// context measurement and switches to the provider-native forced tool choice
 	// once the turn budget is spent (or on the first turn of a structured run).
+	const cacheRetention =
+		spec.cache === 'long' && !supportsLongCacheRetention(ctx.model)
+			? 'short'
+			: (spec.cache ?? 'short')
 	const streamFn = (
 		model: Model<Api>,
 		context: TranscriptContext,
@@ -511,6 +521,7 @@ async function execute<I extends InputLike, O>(
 		return ctx.stream(model, context, {
 			apiKey: ctx.apiKey,
 			...options,
+			cacheRetention: options?.cacheRetention ?? cacheRetention,
 			maxTokens,
 			...(choice !== undefined ? { toolChoice: choice } : {}),
 		})

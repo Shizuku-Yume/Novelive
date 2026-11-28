@@ -189,6 +189,7 @@
 	"设置": "Settings",
 	"识图": "Vision",
 	"该供应商下还没有添加模型": "No models added for this provider yet",
+	"该角色所选模型不支持图片输入，请在模型设置中开启识图或更换支持识图的模型。": "The model selected for this role does not support image input. Enable vision in Model Settings or switch to a model that supports images.",
 	"请填写供应商名称。": "Enter a provider name.",
 	"请填写模型 ID。": "Enter a model ID.",
 	"请求被内容审核拒绝。": "Request rejected by content moderation.",

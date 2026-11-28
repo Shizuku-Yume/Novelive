@@ -125,7 +125,7 @@ export function service(
 		replay,
 		main,
 		fast: { ...text, model: 'fixture-art-fast' },
-		visual: { ...text, model: visualModel },
+		visual: { ...text, model: visualModel, vision: true },
 		image: {
 			baseUrl,
 			apiKey,

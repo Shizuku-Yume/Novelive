@@ -153,7 +153,7 @@ async function run() {
 			},
 			main: { ...connection, model: mainModel },
 			fast: { ...connection, model: fastModel },
-			visual: { ...connection, model: visualModel },
+			visual: { ...connection, model: visualModel, vision: true },
 			image: {
 				baseUrl: connection.baseUrl,
 				apiKey,

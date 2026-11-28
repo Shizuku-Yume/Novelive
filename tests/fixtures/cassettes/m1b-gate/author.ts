@@ -11,8 +11,10 @@ import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
+	kernelRequest,
 	kernelRequestText,
 	kernelSse,
+	kernelSseTurn,
 } from '../../kernel-sse'
 import { bible, picture } from '../m1b-art/fixture'
 import {
@@ -34,6 +36,103 @@ process.env.NL_REPLAY = ''
 
 const existing = createReplayFetch({ mode: 'strict', directory: artDirectory })
 let hits = 0
+
+/** One scene per chapter: both fixture chapters are a single paragraph. */
+const sceneNvs = {
+	paperBoat: 'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。',
+	lamplight:
+		'scene 灯火\nsource p0001-p0001\n\n: 桥边的灯亮了，纸船继续向前漂。',
+} as const
+
+const proposedMarks = [
+	{ name: 'dusk-glow', css: 'color: #aabbff;', perChar: true },
+	{ name: 'boat-trail', css: 'opacity: 0.8;', perChar: false },
+]
+
+// The kernel-era writer/review flow (spec §4.3/§4.4): chapter.plan once,
+// scene.write per scene with check_nvs before submit_scene, fidelity and
+// style review lanes per scene, ledger.update at chapter close. The finish
+// tools declared on each request identify the stage; model, prompt text and
+// tool-result count carry the rest. The rejected-writer chapter two gate
+// fails on its very first writer request (chapter.plan), so the failure
+// branch never reaches scene.write; the recovered run starts from the plan
+// again because the planner is not journaled.
+function kernelStage(
+	body: Parameters<typeof kernelRequest>[0],
+): Response | undefined {
+	const { tools, toolResults, text } = kernelRequest(body)
+	const model: string = kernelRequest(body).body.model ?? ''
+	const lamplight = text.includes('桥边的灯亮了，纸船继续向前漂')
+
+	if (tools.includes('submit_plan')) {
+		if (lamplight && model === rejectedWriter)
+			return Response.json(
+				{ error: { message: 'Temporary fixture rejection' } },
+				{ status: 400 },
+			)
+		if (lamplight) assert.equal(model, recoveredWriter)
+		return kernelSse('submit_plan', {
+			scenes: [
+				{
+					title: lamplight ? '灯火' : '纸船',
+					from: 'p0001',
+					to: 'p0001',
+					cast: [],
+					beats: ['adapt the single paragraph'],
+					targetLines: 1,
+				},
+			],
+		})
+	}
+
+	if (tools.includes('submit_scene')) {
+		if (lamplight && model === rejectedWriter)
+			return Response.json(
+				{ error: { message: 'Temporary fixture rejection' } },
+				{ status: 400 },
+			)
+		if (lamplight) assert.equal(model, recoveredWriter)
+		const nvs = lamplight ? sceneNvs.lamplight : sceneNvs.paperBoat
+		if (toolResults === 0)
+			return kernelSseTurn('Drafting the scene, then checking it compiles.', [
+				{ name: 'check_nvs', args: { nvs } },
+			])
+		return kernelSseTurn('The draft compiles; submitting the scene.', [
+			{
+				name: 'submit_scene',
+				args: {
+					nvs,
+					// Only the first chapter proposes the custom marks the gate
+					// resolves in the editor; chapter two keeps the proposal list empty.
+					proposedMarks: lamplight ? [] : proposedMarks,
+				},
+			},
+		])
+	}
+
+	if (tools.includes('submit_review')) {
+		if (toolResults === 0)
+			return kernelSseTurn('Checking the chapter context before judging.', [
+				{ name: 'read_preview', args: {} },
+			])
+		return kernelSseTurn('The adaptation covers the source faithfully.', [
+			{ name: 'submit_review', args: { issues: [] } },
+		])
+	}
+
+	if (tools.includes('submit_style_review'))
+		return kernelSse('submit_style_review', { issues: [] })
+
+	if (tools.includes('submit_ledger'))
+		return kernelSse('submit_ledger', {
+			facts: [],
+			injuries: [],
+			openThreads: [],
+		})
+
+	return undefined
+}
+
 function completion(content: string, tool?: string) {
 	const delta = tool
 		? {
@@ -85,33 +184,10 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			: await picture(width, height, body.background === 'transparent')
 		return Response.json({ data: [{ b64_json: bytes.toString('base64') }] })
 	}
+	const kernel = kernelStage(body)
+	if (kernel) return kernel
 	const last = body.messages.at(-1).content
 	const prompt: string = typeof last === 'string' ? last : last[0].text
-	if (
-		body.tools?.some(
-			({ function: { name } }: { function: { name: string } }) =>
-				name === 'submit_review',
-		)
-	)
-		return completion('{"issues":[]}', 'submit_review')
-	if (prompt.startsWith('Write a visual novel adaptation')) {
-		const second = prompt.includes('p0001: 桥边的灯亮了')
-		if (second && body.model === rejectedWriter)
-			return Response.json(
-				{ error: { message: 'Temporary fixture rejection' } },
-				{ status: 400 },
-			)
-		if (second) assert.equal(body.model, recoveredWriter)
-		return completion(
-			second
-				? 'scene 灯火\nsource p0001\n\n: 桥边的灯亮了，纸船继续向前漂。'
-				: [
-						'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。',
-						'@propose-mark {"name":"dusk-glow","css":"color: #aabbff;","perChar":true}',
-						'@propose-mark {"name":"boat-trail","css":"opacity: 0.8;","perChar":false}',
-					].join('\n'),
-		)
-	}
 	if (prompt.startsWith('You are the art director')) {
 		const second = prompt.includes('scene 灯火')
 		return completion(
@@ -195,13 +271,13 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 const record = createReplayFetch({
 	mode: 'record',
 	directory: gateDirectory,
+	normalizeIds: true,
 	fetch: synthetic,
 	case: 'm1b-gate',
 	tags: ['synthetic', 'no-provider'],
 })
 const fetch: typeof globalThis.fetch = async (input, init) => {
 	const request = new Request(input, init)
-	if (process.env.NL_DBG) console.error('OUTER', request.method, request.url)
 	try {
 		const response = await existing(request.clone())
 		hits++

@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 3
+export const projectDatabaseVersion = 4
 
 const sqlLiterals = (values: readonly string[]) =>
 	values.map((value) => `'${value}'`).join(',')
@@ -207,6 +207,12 @@ const schema = `
 		at INTEGER NOT NULL,
 		PRIMARY KEY (run_id, seq)
 	) STRICT;
+	CREATE TABLE file_write_intent (
+		intent_id TEXT PRIMARY KEY,
+		path TEXT NOT NULL,
+		content TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	) STRICT;
 `
 
 type Migration = { version: number; statements: readonly string[] }
@@ -262,6 +268,17 @@ const migrations: readonly Migration[] = [
 				payload_json TEXT CHECK (json_valid(payload_json)),
 				at INTEGER NOT NULL,
 				PRIMARY KEY (run_id, seq)
+			) STRICT`,
+		],
+	},
+	{
+		version: 4,
+		statements: [
+			`CREATE TABLE file_write_intent (
+				intent_id TEXT PRIMARY KEY,
+				path TEXT NOT NULL,
+				content TEXT NOT NULL,
+				created_at INTEGER NOT NULL
 			) STRICT`,
 		],
 	},

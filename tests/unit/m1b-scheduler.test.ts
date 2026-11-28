@@ -216,7 +216,12 @@ test('a failed chapter pauses the work until it is retried and resumes from the 
 	const worker = new ScriptedWorker({ ch2: [cg('cg-x')] })
 	const target = open(worker)
 	target.start(workId, ['ch1', 'ch2', 'ch3'])
-	worker.script('write:ch1', new ProductionTaskError('moderation', 'refused'))
+	// write:ch1 fails once transiently and recovers inside the scheduler's
+	// transient retry allowance; ch2 burns every transient retry and blocks;
+	// ch3 fails final at review. Text moderation no longer re-runs the
+	// chapter desensitized (spec §4.9): the write step rewrites only the
+	// blocked scene internally, so no text step ever carries the flag.
+	worker.script('write:ch1', new ProductionTaskError('transient', 'reset'))
 	worker.script(
 		'write:ch2',
 		new ProductionTaskError('transient', 'reset'),
@@ -231,7 +236,7 @@ test('a failed chapter pauses the work until it is retried and resumes from the 
 	await throughConfirmations(target)
 	await vi.waitFor(() => expect(snapshot().blockedChapterId).toBe('ch3'))
 
-	expect(worker.desensitized).toEqual(['write:ch1', 'review:ch1', 'stage:ch1'])
+	expect(worker.desensitized).toEqual([])
 	expect(worker.count('write:ch2')).toBe(3)
 	expect(snapshot()).toMatchObject({
 		status: 'stopped',
@@ -588,17 +593,20 @@ test('a refused writing request surfaces the budget pause and continues the same
 	})
 })
 
-test('continuing a budget pause preserves the moderation retry', async () => {
-	const worker = new ScriptedWorker()
-	const write = vi
-		.spyOn(worker, 'write')
+test('continuing a budget pause preserves the image moderation retry', async () => {
+	// Only image tasks carry the desensitized retry (spec §4.9): a draw
+	// blocked by moderation retries once desensitized; a budget pause inside
+	// that retry must not lose the flag when the operator continues.
+	const worker = new ScriptedWorker({ ch1: [cg('cg-x')] })
+	const draw = vi
+		.spyOn(worker, 'draw')
 		.mockRejectedValueOnce(new ProductionTaskError('moderation', 'refused'))
 		.mockRejectedValueOnce(new SpendBudgetError('超出工程预算'))
 	const target = open(worker)
 	target.start(workId, ['ch1'])
 	target.confirmVisual(workId)
 	await target.idle()
-	expect(write.mock.calls.map(([ctx]) => ctx.desensitized)).toEqual([
+	expect(draw.mock.calls.map(([, ctx]) => ctx.desensitized)).toEqual([
 		false,
 		true,
 	])
@@ -606,7 +614,7 @@ test('continuing a budget pause preserves the moderation retry', async () => {
 
 	target.continue(workId)
 	await target.idle()
-	expect(write.mock.calls.map(([ctx]) => ctx.desensitized)).toEqual([
+	expect(draw.mock.calls.map(([, ctx]) => ctx.desensitized)).toEqual([
 		false,
 		true,
 		true,
@@ -673,4 +681,36 @@ test('crash recovery keeps confirmed work, skips saved images and leaves a repla
 			.runLog(workId)
 			.map((run) => run.runId),
 	).toEqual(runIds)
+})
+
+test('a soft write-step issue survives publishing as the flagged chapter issue', async () => {
+	const worker = new ScriptedWorker()
+	const write = worker.write.bind(worker)
+	vi.spyOn(worker, 'write').mockImplementation(async (context) => {
+		const result = await write(context)
+		context.recordStepIssue?.('写作未完全通过校验，剧本可能需要人工处理。')
+		return result
+	})
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await target.idle()
+	expect(snapshot()).toMatchObject({
+		phase: 'confirm-first',
+		chapters: [
+			{
+				chapterId: 'ch1',
+				status: 'published',
+				issue: {
+					kind: 'unknown',
+					detail: expect.stringContaining('写作未完全通过校验'),
+				},
+			},
+		],
+	})
+	expect(
+		row<{ flagged: number }>(
+			"SELECT flagged FROM chapter WHERE chapter_id = 'ch1'",
+		).flagged,
+	).toBe(1)
 })

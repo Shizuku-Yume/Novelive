@@ -20,7 +20,10 @@ import {
 	runStructured,
 	stubOldToolResults,
 } from '../../packages/creator/src/agent/index.js'
-import { openProjectDatabase } from '../../packages/creator/src/project/database.js'
+import {
+	openProjectDatabase,
+	projectDatabaseVersion,
+} from '../../packages/creator/src/project/database.js'
 
 type Output = {
 	summary: string
@@ -592,7 +595,7 @@ describe('project database migrations', () => {
 		const db = openProjectDatabase(join(directory, 'fresh.db'), true)
 		try {
 			const version = db.prepare('PRAGMA user_version').get()?.user_version
-			expect(version).toBe(3)
+			expect(version).toBe(projectDatabaseVersion)
 			expect(
 				db
 					.prepare(
@@ -624,7 +627,9 @@ describe('project database migrations', () => {
 		}
 		const db = openProjectDatabase(path, false)
 		try {
-			expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+			expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(
+				projectDatabaseVersion,
+			)
 			expect(
 				db.prepare(`SELECT title FROM work WHERE work_id = 'w9'`).get(),
 			).toMatchObject({ title: '旧工程' })

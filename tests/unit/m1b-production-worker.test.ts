@@ -38,7 +38,14 @@ import {
 } from '../../packages/creator/src/usage/spend'
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
 import { configuration, original } from '../fixtures/cassettes/m1b-gate/fixture'
+import {
+	isDigestRequest,
+	isPreviewSegmentRequest,
+	kernelSse,
+	kernelSseTurn,
+} from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { writerFlow } from '../fixtures/writer-flow'
 
 let directory: string
 
@@ -848,20 +855,57 @@ test('a settings save changes the next step of an active production session', as
 	const writerStarted = Promise.withResolvers<void>()
 	const releaseWriter = Promise.withResolvers<void>()
 	const requests: string[] = []
+	const nvs = 'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
+	const flow = writerFlow({
+		scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs }],
+	})
 	const fetch: typeof globalThis.fetch = async (input, init) => {
-		const { model } = await new Request(input, init).json()
-		requests.push(model)
-		if (requests.length === 1) {
+		const request = new Request(input, init)
+		const body = await request.json()
+		const replay = () =>
+			new Request(request.url, {
+				method: request.method,
+				headers: request.headers,
+				body: JSON.stringify(body),
+			})
+		requests.push(body.model)
+		const tools = ((body.tools ?? []) as { function?: { name?: string } }[])
+			.map((tool) => tool.function?.name)
+			.filter((name): name is string => typeof name === 'string')
+		if (isPreviewSegmentRequest(body))
+			return kernelSse('submit_preview', {
+				summary: '纸船在暮色中漂流。',
+				characters: [],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			})
+		if (isDigestRequest(body))
+			return kernelSse('submit_digest', { summary: '纸船继续漂流。' })
+		if (!tools.length)
+			return completion({
+				overview: '暮色下纸船穿过旧桥。',
+				chapters: [{ chapterId: 'ch0001', progress: '纸船继续漂流。' }],
+				biblePatch: [],
+				glossaryPatch: [],
+			})
+		if (tools.includes('submit_plan')) {
+			// chapter.plan is held open so the settings save lands mid-write;
+			// afterwards the scripted kernel flow answers every stage until the
+			// review lane, which the test stops on.
 			writerStarted.resolve()
 			await releaseWriter.promise
-			return completion(
-				'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。\n',
-			)
+			return flow(replay())
 		}
-		return Response.json(
-			{ error: { message: 'Stop after observing review model' } },
-			{ status: 400 },
+		if (
+			tools.includes('submit_review') ||
+			tools.includes('submit_style_review')
 		)
+			return Response.json(
+				{ error: { message: 'Stop after observing review model' } },
+				{ status: 400 },
+			)
+		return flow(replay())
 	}
 	const production = createProduction(
 		directory,
@@ -883,10 +927,10 @@ test('a settings save changes the next step of an active production session', as
 		await production.refreshSettings()
 		releaseWriter.resolve()
 		await session.queue.idle()
-		expect(requests).toEqual([
-			configuration.models.writing.model,
-			'fixture-art-visual',
-		])
+		expect(requests[0]).toBe(configuration.models.writing.model)
+		// The reviewer-script slot was re-resolved to the visual model after the
+		// settings save; the first review-lane request the flow stops on is it.
+		expect(requests.at(-1)).toBe('fixture-art-visual')
 	} finally {
 		releaseWriter.resolve()
 		await production.close()
@@ -1629,12 +1673,25 @@ test('a rule saved between two scene rewrites reaches the second rewrite but not
 	await config.update(configuration)
 	const models = await productionModels(config)
 	const chapterId = work.chapterIds[0]
+
+	const nvs = 'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
 	const prompts: string[] = []
+	const flow = writerFlow({
+		scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs }],
+		onRequest: ({ text }) => {
+			prompts.push(text)
+		},
+	})
 	const fetch: typeof globalThis.fetch = async (input, init) => {
-		const { messages } = await new Request(input, init).json()
-		prompts.push(JSON.stringify(messages))
-		return completion(
-			'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。',
+		const request = new Request(input, init)
+		// Read the body once so the flow can re-read it.
+		const body = await request.arrayBuffer()
+		return flow(
+			new Request(request.url, {
+				method: request.method,
+				headers: request.headers,
+				body,
+			}),
 		)
 	}
 	project.tasks.registerWork({ workId, title: work.title })
@@ -1677,4 +1734,122 @@ test('a rule saved between two scene rewrites reaches the second rewrite but not
 	expect(prompts.slice(before).some((prompt) => prompt.includes(rule))).toBe(
 		false,
 	)
+})
+
+test('a moderation-blocked scene is rewritten alone with red lines while the other scene stays untouched', async () => {
+	// Chapter one carries two paragraphs so the plan can split it into two
+	// scenes; the second scene's initial write is refused by moderation.
+	const source = [
+		'第一章 纸船',
+		'暮色中，一只纸船从桥下漂过。',
+		'桥边的灯亮了，纸船继续向前漂。',
+		'',
+	].join('\n')
+	const { projectDir, workId } = await fixture(source)
+	using project = await Project.open(projectDir)
+	const work = await project.read(projectFiles.work('v0001', workId))
+	const config = createConfigStore(directory)
+	await config.update(configuration)
+	const models = await productionModels(config)
+	const chapterId = work.chapterIds[0]
+
+	const sceneOneNvs =
+		'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
+	const sceneTwoNvs =
+		'scene 灯火\nsource p0002-p0002\n\n: 桥边的灯亮了，纸船继续向前漂。'
+	const rewrittenNvs =
+		'scene 灯火\nsource p0002-p0002\n\n: 桥边的灯亮起来，纸船在光影里前行。'
+	const flow = writerFlow({
+		scenes: [
+			{ title: '纸船', from: 'p0001', to: 'p0001', nvs: sceneOneNvs },
+			{ title: '灯火', from: 'p0002', to: 'p0002', nvs: sceneTwoNvs },
+		],
+		onSceneTurn: ({ scene, toolResults, text }) => {
+			if (scene.from !== 'p0002') return undefined
+			if (text.includes('This is a rewrite of an existing scene')) {
+				// The red-lined rewrite probes once, then submits the reworded scene.
+				if (toolResults === 0)
+					return kernelSseTurn('Checking the rewrite.', [
+						{ name: 'check_nvs', args: { nvs: rewrittenNvs } },
+					])
+				return kernelSseTurn('The rewrite compiles; submitting.', [
+					{
+						name: 'submit_scene',
+						args: { nvs: rewrittenNvs, proposedMarks: [] },
+					},
+				])
+			}
+			// The scene's first write is refused by moderation on every turn:
+			// content_filter over the wire is the provider's policy signal.
+			return new Response(
+				`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'content_filter' }], usage: { prompt_tokens: 12, completion_tokens: 1, total_tokens: 13 } })}\n\ndata: [DONE]\n\n`,
+				{ headers: { 'content-type': 'text/event-stream' } },
+			)
+		},
+	})
+	const blockedRewritePrompts: string[] = []
+	const sceneWriteTurns: string[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.arrayBuffer()
+		const text = new TextDecoder().decode(body)
+		const parsed = JSON.parse(text) as {
+			tools?: { function?: { name?: string } }[]
+		}
+		if (
+			(parsed.tools ?? []).some(
+				(tool) => tool.function?.name === 'submit_scene',
+			)
+		) {
+			sceneWriteTurns.push(text)
+			if (text.includes('This is a rewrite of an existing scene'))
+				blockedRewritePrompts.push(text)
+		}
+		return flow(
+			new Request(request.url, {
+				method: request.method,
+				headers: request.headers,
+				body,
+			}),
+		)
+	}
+	project.tasks.registerWork({ workId, title: work.title })
+	const worker = chapterWorker(project, 'v0001', work, models, { fetch })
+	const signal = new AbortController().signal
+	const stepIssues: string[] = []
+	await worker.worker.write({
+		workId,
+		chapterId,
+		link: 'none',
+		desensitized: false,
+		signal,
+		recordStepIssue: (detail) => stepIssues.push(detail),
+	})
+
+	const script = (
+		await project.readFile(`source/production/${chapterId}/draft.nvs`)
+	).toString()
+	// The rewritten scene replaces the blocked one…
+	expect(script).toContain('桥边的灯亮起来，纸船在光影里前行')
+	// …while the never-blocked scene survives untouched: the flow only ever
+	// answered one scene-one write, and the draft carries it verbatim.
+	expect(script).toContain('暮色中，一只纸船从桥下漂过。')
+	// The red-lined rewrite is a single scene.write run that carries the red
+	// lines as mandatory constraints; the original scene writes never saw them.
+	expect(blockedRewritePrompts.length).toBeGreaterThan(0)
+	expect(
+		blockedRewritePrompts.every((prompt) =>
+			prompt.includes('Keep the adaptation non-graphic'),
+		),
+	).toBe(true)
+	const initialWrites = sceneWriteTurns.filter(
+		(text) => !text.includes('This is a rewrite of an existing scene'),
+	)
+	expect(
+		initialWrites.every(
+			(text) => !text.includes('Keep the adaptation non-graphic'),
+		),
+	).toBe(true)
+	// The rewrite converged, so the write step reports no leftover blockage.
+	expect(stepIssues).toEqual([])
 })

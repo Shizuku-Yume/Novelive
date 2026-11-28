@@ -9,7 +9,9 @@ import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
+	kernelRequest,
 	kernelSse,
+	kernelSseTurn,
 } from '../../kernel-sse'
 import { bible, picture } from '../m1b-art/fixture'
 import { writeScreeningEpub } from './books'
@@ -57,27 +59,61 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 				? { label: 'character', characterId: 'ada', reason: screeningReason }
 				: { label: 'irrelevant', reason: screeningReason },
 		)
-	if (
-		body.tools?.some(
-			(tool: { function: { name: string } }) =>
-				tool.function.name === 'submit_review',
-		)
-	)
-		return completion({ issues: [] }, 'submit_review')
-	if (prompt.startsWith('Write a visual novel adaptation')) {
-		const response = completion(
-			'scene 启程\nsource p0001\n\n: 一只纸船驶向灯火。',
-		)
-		if (prompt.includes('p0001: 旅人走过山路。'))
-			return new Response(
-				': synthetic scheduling window\n\n'.repeat(80) +
-					(await response.text()),
-				{ headers: response.headers },
-			)
-		return response
+	// Kernel-era writer/review flow (spec §4.3/§4.4): chapter.plan once,
+	// scene.write per scene (check_nvs probe, then submit_scene), fidelity and
+	// style review lanes, ledger.update at chapter close. Every fixture chapter
+	// is a single paragraph, so one scene covers it exactly once.
+	const kernel = kernelRequest(body)
+	if (kernel.tools.includes('submit_plan'))
+		return kernelSse('submit_plan', {
+			scenes: [
+				{
+					title: 'Scene',
+					from: 'p0001',
+					to: 'p0001',
+					cast: [],
+					beats: ['adapt the single paragraph'],
+					targetLines: 1,
+				},
+			],
+		})
+	if (kernel.tools.includes('submit_scene')) {
+		const nvs = 'scene 启程\nsource p0001-p0001\n\n: 一只纸船驶向灯火。'
+		if (kernel.toolResults === 0) {
+			const probe = kernelSseTurn('Drafting the scene, then checking it.', [
+				{ name: 'check_nvs', args: { nvs } },
+			])
+			// The scheduling-window gate measures a slow writer turn: the '山路'
+			// chapter's first scene.write answer carries a long SSE comment
+			// preamble before the tool call frames.
+			if (kernel.text.includes('旅人走过山路'))
+				return new Response(
+					`: synthetic scheduling window\n\n${await probe.text()}`,
+					{ headers: probe.headers },
+				)
+			return probe
+		}
+		return kernelSseTurn('The draft compiles; submitting the scene.', [
+			{ name: 'submit_scene', args: { nvs, proposedMarks: [] } },
+		])
 	}
-	if (prompt.startsWith('Review prose style only'))
-		return completion({ issues: [] })
+	if (kernel.tools.includes('submit_review')) {
+		if (kernel.toolResults === 0)
+			return kernelSseTurn('Checking the chapter context before judging.', [
+				{ name: 'read_preview', args: {} },
+			])
+		return kernelSseTurn('The adaptation covers the source faithfully.', [
+			{ name: 'submit_review', args: { issues: [] } },
+		])
+	}
+	if (kernel.tools.includes('submit_style_review'))
+		return kernelSse('submit_style_review', { issues: [] })
+	if (kernel.tools.includes('submit_ledger'))
+		return kernelSse('submit_ledger', {
+			facts: [],
+			injuries: [],
+			openThreads: [],
+		})
 	if (prompt.startsWith('You are the art director'))
 		return completion({
 			patch: 'PUT <4:\n@bg gate-room/day',

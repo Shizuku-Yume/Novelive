@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { kernelRequest, kernelSse, kernelSseTurn } from '../../kernel-sse'
 import { picture } from '../m1b-art/fixture'
 import {
 	directory,
@@ -17,6 +18,14 @@ function sse(content: string) {
 		{ headers: { 'content-type': 'text/event-stream' } },
 	)
 }
+
+// The author is invoked with NL_REPLAY=strict like every cassette build; the
+// production worker would otherwise wrap the fetch below in its own strict
+// replay layer against the default cassette directory and miss every
+// kernel-era request before it reaches the synthetic responder. Blank the
+// environment mode so the inner layer stays transparent; the explicit record
+// options carry the cassette.
+process.env.NL_REPLAY = ''
 
 let rewrites = 0
 // Synthetic SSE and images generated in-process; never contacts a provider.
@@ -42,18 +51,42 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 	}
 	assert.equal(url.pathname, '/v1/chat/completions')
 	const body = await request.json()
+	const { tools, toolResults, text } = kernelRequest(body)
+
+	// Kernel-era scene rewrite (spec §4.3): a single scene.write run with the
+	// creator instruction — first turn checks the draft, second submits it.
+	if (tools.includes('submit_scene')) {
+		assert.ok(
+			text.includes(`Creator rewrite instruction: ${instruction}`),
+			'rewrite instruction missing from the scene.write assignment',
+		)
+		assert.match(text, /暮色中，一只纸船从桥下漂过。/)
+		// The chapter rule is saved between the editor rewrite and the chat
+		// entry; each rewrite turn repeats its assignment, so only count the
+		// first turn of every run.
+		if (toolResults === 0) {
+			rewrites++
+			assert.equal(text.includes(rule), rewrites > 1)
+		}
+		if (toolResults === 0)
+			return kernelSseTurn('Rewriting the scene.', [
+				{ name: 'check_nvs', args: { nvs: rewritten } },
+			])
+		return kernelSseTurn('The rewrite compiles; submitting.', [
+			{ name: 'submit_scene', args: { nvs: rewritten, proposedMarks: [] } },
+		])
+	}
+	if (tools.includes('submit_ledger'))
+		return kernelSse('submit_ledger', {
+			facts: [],
+			injuries: [],
+			openThreads: [],
+		})
+
+	// Legacy art-director/painter/audit freeform shapes (window 05 territory,
+	// unchanged here).
 	const content = body.messages[0].content
 	const prompt: string = typeof content === 'string' ? content : content[0].text
-	if (prompt.includes('Rewrite this existing scene')) {
-		assert.match(
-			prompt,
-			new RegExp(`Creator rewrite instruction: ${instruction}`),
-		)
-		assert.match(prompt, /暮色中，一只纸船从桥下漂过。/)
-		// The chapter rule is saved between the two rewrites; only the later one sees it.
-		assert.equal(prompt.includes(rule), ++rewrites === 2)
-		return sse(rewritten)
-	}
 	if (prompt.startsWith('Visually audit'))
 		return sse(JSON.stringify({ pass: true, failedChecks: [], feedback: '' }))
 	return sse(JSON.stringify({ content: '柔和的暮光照着 Ada。' }))

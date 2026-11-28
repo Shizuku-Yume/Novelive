@@ -5,6 +5,7 @@ import type {
 	ImageQueueItem,
 	WorkPhase,
 } from '@novelive/format/model'
+import { AgentRunError } from '../../agent/index.js'
 import type { IssueKind } from '../../contract/errors'
 import { issueKinds } from '../../contract/errors'
 import type {
@@ -26,6 +27,14 @@ export type StepContext = {
 	chapterId: string
 	link: ChapterLink
 	desensitized: boolean
+	/**
+	 * Soft-failure channel: the step finished but left something for the
+	 * creator — a partial scene, review blockers that survived the fix-verify
+	 * rounds, a ledger update that never landed. The chapter still advances
+	 * and publishes; the detail surfaces through the chapter issue instead of
+	 * pausing the work. May be called several times per step; details accumulate.
+	 */
+	recordStepIssue?(detail: string): void
 	resumingBudget?: boolean
 	recordStageTrim?(trimmed: readonly StageTrim[]): void
 	signal: AbortSignal
@@ -111,10 +120,15 @@ export function failureKind(error: Error): IssueKind {
 		if (error.kind === 'reasoning_limit') return 'reasoning_limit'
 		if (error.code) return error.code
 	}
-	// Production steps mostly rethrow the model error bare; every text model
-	// error code is already an issue kind; command-transport codes
-	// (unsupported/stale_revision/creator_down) and anything else collapse to unknown.
-	if (error instanceof TextModelError)
+	// Production steps mostly rethrow the model error bare; kernel runs wrap it
+	// in an AgentRunError that carries the same provider classification on
+	// `code`. Every text model error code is already an issue kind;
+	// command-transport codes (unsupported/stale_revision/creator_down) and
+	// anything else collapse to unknown.
+	if (
+		(error instanceof TextModelError || error instanceof AgentRunError) &&
+		error.code !== undefined
+	)
 		return (issueKinds as readonly string[]).includes(error.code)
 			? (error.code as IssueKind)
 			: 'unknown'
@@ -368,7 +382,7 @@ export class ChapterScheduler {
 				)) {
 					this.exec(
 						`UPDATE task SET status = 'queued', attempts = 0,
-						desensitized = CASE WHEN error_type = 'reasoning_limit' THEN desensitized ELSE 0 END,
+						desensitized = CASE WHEN error_type IN ('reasoning_limit', 'budget_paused') THEN desensitized ELSE 0 END,
 						error_type = CASE WHEN error_type IN ('budget_paused', 'portrait_framing') THEN error_type END WHERE task_id = ?`,
 						task.task_id,
 					)
@@ -847,7 +861,11 @@ export class ChapterScheduler {
 					)
 					continue
 				}
-				if (kind === 'moderation' && task.desensitized === 0) {
+				if (
+					kind === 'moderation' &&
+					task.kind === 'image' &&
+					task.desensitized === 0
+				) {
 					task.desensitized = 1
 					this.exec(
 						'UPDATE task SET desensitized = 1 WHERE task_id = ?',
@@ -878,6 +896,10 @@ export class ChapterScheduler {
 					link,
 					desensitized,
 					resumingBudget: task.error_type === 'budget_paused',
+					recordStepIssue: (detail: string) => {
+						if (!this.current(task)) return
+						this.recordStepIssue(task, name, detail)
+					},
 					signal,
 				}
 				return name === 'stage'
@@ -907,6 +929,13 @@ export class ChapterScheduler {
 					nextPhase[name],
 					task.task_id,
 				)
+				if (this.stepIssueReported(task, name)) {
+					this.exec(
+						'UPDATE chapter SET flagged = 1 WHERE work_id = ? AND chapter_id = ?',
+						task.work_id,
+						task.ref_id,
+					)
+				}
 				if (name !== 'stage') return
 				for (const item of result.value) {
 					const imageTask = this.ensureImageTask(
@@ -1168,7 +1197,7 @@ export class ChapterScheduler {
 			task.task_id,
 		)
 		this.exec(
-			"UPDATE chapter SET user_state = 'published', placeholder = ?, flagged = ? WHERE work_id = ? AND chapter_id = ?",
+			"UPDATE chapter SET user_state = 'published', placeholder = ?, flagged = CASE WHEN ? = 1 THEN 1 ELSE flagged END WHERE work_id = ? AND chapter_id = ?",
 			Number(!!placeholder),
 			Number(!!placeholder),
 			task.work_id,
@@ -1240,6 +1269,43 @@ export class ChapterScheduler {
 			purpose,
 			kind,
 			task.run_id,
+		)
+	}
+
+	/**
+	 * Soft step issues accumulate in the run meta as a JSON array per step
+	 * purpose. The step still completes; the flagging happens when the step
+	 * transaction closes (see runChapter), and `chapterIssue` surfaces the
+	 * details while the chapter waits on nothing.
+	 */
+	private recordStepIssue(task: TaskRow, purpose: string, detail: string) {
+		if (!task.run_id) return
+		const row = this.get<{ meta: string }>(
+			'SELECT meta FROM run WHERE run_id = ?',
+			task.run_id,
+		)
+		const meta = JSON.parse(row?.meta ?? '{}') as {
+			stepIssues?: Record<string, string[]>
+		}
+		const issues = meta.stepIssues ?? {}
+		issues[purpose] = [...(issues[purpose] ?? []), detail]
+		meta.stepIssues = issues
+		this.exec(
+			'UPDATE run SET meta = ? WHERE run_id = ?',
+			JSON.stringify(meta),
+			task.run_id,
+		)
+	}
+
+	private stepIssueReported(task: TaskRow, purpose: string) {
+		if (!task.run_id) return false
+		return !!this.get(
+			`SELECT 1 FROM run WHERE run_id = ?
+			AND json_type(meta, '$.stepIssues.' || ?) = 'array'
+			AND json_array_length(json_extract(meta, '$.stepIssues.' || ?)) > 0`,
+			task.run_id,
+			purpose,
+			purpose,
 		)
 	}
 
@@ -1587,7 +1653,33 @@ export class ChapterScheduler {
 				...(matting ? { detail: matting.error_message } : {}),
 			}
 		}
+		const soft = this.stepIssueDetails(row.task_id)
+		if (soft) return soft
 		return undefined
+	}
+
+	/**
+	 * Soft issue fallback: the chapter is flagged but nothing failed hard —
+	 * the write/review step finished with leftovers (partial scene, surviving
+	 * review blockers, a missing ledger). The details ride the run meta of the
+	 * chapter's most recent run.
+	 */
+	private stepIssueDetails(taskId: string): ProductionChapter['issue'] {
+		const row = this.get<{ meta: string }>(
+			`SELECT meta FROM run WHERE kind = 'chapter' AND json_extract(meta, '$.taskId') = ?
+			AND json_type(meta, '$.stepIssues') = 'object'
+			ORDER BY started_at DESC, rowid DESC LIMIT 1`,
+			taskId,
+		)
+		if (!row) return undefined
+		const meta = JSON.parse(row.meta) as {
+			stepIssues?: Record<string, string[]>
+		}
+		const details = Object.entries(meta.stepIssues ?? {}).flatMap(
+			([purpose, issues]) => issues.map((detail) => `${purpose}: ${detail}`),
+		)
+		if (!details.length) return undefined
+		return { kind: 'unknown', detail: details.join('\n') }
 	}
 
 	private transaction(body: () => void) {

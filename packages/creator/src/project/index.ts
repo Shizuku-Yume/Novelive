@@ -17,6 +17,7 @@ import {
 	type Series,
 	workSchema,
 } from '@novelive/format/model'
+import { reconcileAuditedWrites } from '../editor/history/storage'
 import {
 	backfillSourceIndex,
 	markSourceIndexBackfilled,
@@ -133,6 +134,10 @@ export class Project {
 		const path = join(root, projectFiles.database)
 		await access(path)
 		const project = new Project(root, openProjectDatabase(path, false))
+		// Materialize audited file writes whose database half committed but whose
+		// file half never landed before the last close — the database is the
+		// source of truth and the intent rows carry the full content.
+		await reconcileAuditedWrites(project)
 		if (needsSourceIndexBackfill(project.database)) {
 			await backfillSourceIndex(project)
 			markSourceIndexBackfilled(project.database)

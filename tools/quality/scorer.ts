@@ -1,7 +1,12 @@
+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { arr, compile, int, obj, str } from '@earendil-works/pi-schema'
 import { compileScript } from '@novelive/format/script'
-import type { TextConnection } from '../../packages/creator/src/models/text'
-import { writingModel } from '../../packages/creator/src/pipeline/writing/request'
+import {
+	buildTextModel,
+	createTextStream,
+	type TextConnection,
+	textResultError,
+} from '../../packages/creator/src/models/text'
 
 const rubric = {
 	fidelity:
@@ -87,15 +92,17 @@ export async function evaluate(
 	judge: TextConnection,
 	fetch: typeof globalThis.fetch,
 ) {
-	const model = writingModel(judge, { fetch })
+	const model = buildTextModel(judge)
+	const stream = createTextStream({ fetch })
 	const trials: Report[] = []
 	for (const test of cases) {
 		if (test.producer === judge.model)
 			throw new Error('The quality judge must differ from the script producer')
 		const mechanics = measure(test)
 		try {
-			const result = await model.request(
-				{
+			const result = await stream(
+				model,
+				normalizeContext({
 					systemPrompt:
 						'Independently judge this visual-novel adaptation using the checklist. Score each dimension 0–4 (4 excellent, 3 adequate, 0–2 a material failure). List every dimension with a material failure in failedChecks. Identify the relevant source paragraph and draft evidence in reasons. Submit via submit_quality; do not rewrite the draft.',
 					messages: [
@@ -118,9 +125,13 @@ export async function evaluate(
 							parameters: submissionSchema,
 						},
 					],
-				},
-				'Quality judge',
-			)
+				}),
+				{ apiKey: judge.apiKey, cacheRetention: 'short' },
+			).result()
+			if (result.stopReason === 'error' || result.stopReason === 'aborted')
+				throw textResultError(result, 'Quality judge model failed')
+			if (result.stopReason === 'length')
+				throw new Error('Quality judge output was truncated')
 			const calls = result.content.filter((part) => part.type === 'toolCall')
 			const checked = submission.validate(calls[0]?.arguments)
 			if (

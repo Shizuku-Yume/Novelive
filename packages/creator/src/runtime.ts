@@ -303,9 +303,12 @@ export function createCreatorRuntime(
 				config,
 				{
 					...strictReplayOptions(),
-					...(directory
-						? { directory, normalizeIds: true, reuseRecorded: true }
-						: {}),
+					// Kernel-era write/review requests embed generated NVS line
+					// ids (random per compile), so production replay identities must
+					// normalize them no matter which env var supplies the cassette
+					// directory; the kernel cassettes are recorded normalized too.
+					normalizeIds: true,
+					...(directory ? { directory, reuseRecorded: true } : {}),
 					fallbackDirectory: process.env.NL_PRODUCTION_FALLBACK_DIR,
 				},
 				publish,

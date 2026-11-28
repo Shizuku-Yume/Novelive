@@ -13,7 +13,7 @@ import type { ProjectEditor } from '../history'
 import {
 	contentRevision,
 	recordHistory,
-	withProjectEdits,
+	withResourceLock,
 } from '../history/storage'
 
 /** The production session pieces that revisions reuse: writer, artist and scheduler. */
@@ -172,39 +172,43 @@ export class CreativeRevisions {
 	}
 
 	selectImage(input: ImageTarget): Promise<{ revision: string }> {
-		return withProjectEdits(this.project, async () => {
-			const { assetId } = input
-			if (!candidateId.test(input.candidateId))
-				throw { code: 'not_found', message: '找不到候选图。' }
-			const source = candidatePath(assetId, input.candidateId)
-			if (!(await existing(() => this.project.readFile(source))))
-				throw { code: 'not_found', message: '找不到候选图。' }
-			const { entry, bytes } = await this.checkImage(input)
-			const archive = bytes
-				? `history/assets/${assetId}/${randomUUID()}.webp`
-				: null
-			if (archive && bytes) await this.project.writeFile(archive, bytes)
-			await this.worker.adoptImage(assetId, source)
-			try {
-				this.project.database
-					.prepare(
-						`UPDATE asset SET status = 'drawn', version = version + 1,
+		return withResourceLock(
+			this.project,
+			`asset:${input.assetId}`,
+			async () => {
+				const { assetId } = input
+				if (!candidateId.test(input.candidateId))
+					throw { code: 'not_found', message: '找不到候选图。' }
+				const source = candidatePath(assetId, input.candidateId)
+				if (!(await existing(() => this.project.readFile(source))))
+					throw { code: 'not_found', message: '找不到候选图。' }
+				const { entry, bytes } = await this.checkImage(input)
+				const archive = bytes
+					? `history/assets/${assetId}/${randomUUID()}.webp`
+					: null
+				if (archive && bytes) await this.project.writeFile(archive, bytes)
+				await this.worker.adoptImage(assetId, source)
+				try {
+					this.project.database
+						.prepare(
+							`UPDATE asset SET status = 'drawn', version = version + 1,
 						draw_count = draw_count + 1 WHERE work_id = ? AND asset_key = ?`,
-					)
-					.run(this.workId, assetId)
-				recordHistory(this.project, this.workId, {
-					origin: 'agent',
-					kind: 'image',
-					assetId,
-					previous: archive,
-					next: entry.path,
-				})
-			} catch (error) {
-				if (bytes) await this.project.writeFile(entry.path, bytes)
-				throw error
-			}
-			return { revision: (await this.imageState(assetId)).revision }
-		})
+						)
+						.run(this.workId, assetId)
+					recordHistory(this.project, this.workId, {
+						origin: 'agent',
+						kind: 'image',
+						assetId,
+						previous: archive,
+						next: entry.path,
+					})
+				} catch (error) {
+					if (bytes) await this.project.writeFile(entry.path, bytes)
+					throw error
+				}
+				return { revision: (await this.imageState(assetId)).revision }
+			},
+		)
 	}
 
 	async redoChapter(input: {

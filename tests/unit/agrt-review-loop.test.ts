@@ -1,0 +1,811 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
+import {
+	type FauxResponseStep,
+	fauxAssistantMessage,
+	fauxToolCall,
+} from '@earendil-works/pi-ai/providers/faux'
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
+import { defaultWorkSettings } from '@novelive/format/model'
+import type { CompiledScene } from '@novelive/format/script'
+import { compileScript, formatScene } from '@novelive/format/script'
+import { describe, expect, it } from 'vitest'
+import type { TextConnection } from '../../packages/creator/src/models/text'
+import { openProjectDatabase } from '../../packages/creator/src/project/database'
+import {
+	applyRevisionEdits,
+	maxVerifyRounds,
+	type ReviewInput,
+	type ReviewOptions,
+	reviewChapter,
+} from '../../packages/creator/src/pipeline/writing/review'
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const paragraphs = [
+	{
+		id: 'p0001',
+		text: '春はあけぼの。やうやう白くなりゆく山ぎは、すこしあかりて。',
+	},
+	{
+		id: 'p0002',
+		text: '紫だちたる雲のほそくたなびきたる。',
+	},
+]
+
+const chapter: ReviewInput = {
+	chapterId: 'ch01',
+	language: '中文',
+	paragraphs,
+	settings: {
+		...defaultWorkSettings(),
+		fidelityReview: true,
+		styleReview: true,
+	},
+}
+
+function sceneNvs(body: readonly string[]): string {
+	return ['scene 春の冒頭', 'source p0001-p0002', '', ...body].join('\n')
+}
+
+function compile(input: string) {
+	return compileScript(input, {
+		paragraphIds: paragraphs.map(({ id }) => id),
+		assets: [],
+		speakers: ['narrator'],
+	})
+}
+
+/** Compile one scene's body, return the CompiledScene-bearing draft object. */
+function draftOf(body: readonly string[]) {
+	const compiled = compile(sceneNvs(body))
+	if (!compiled.ok) throw new Error('fixture scene does not compile')
+	return { scenes: compiled.scenes }
+}
+
+/** The first text line id of a one-scene fixture compile. */
+function firstLineId(draft: { scenes: CompiledScene[] }): string {
+	const scene = draft.scenes[0].scene as {
+		lines: { type: string; id?: string }[]
+	}
+	const line = scene.lines.find((entry) => entry.type !== 'action' && entry.id)
+	if (!line?.id) throw new Error('fixture scene has no line ids')
+	return line.id
+}
+
+function connection(api: string): TextConnection {
+	// The faux provider's api string satisfies the wire-format slot at runtime;
+	// the connection type only admits real wire formats, so tests document the
+	// deviation at the cast.
+	return {
+		baseUrl: 'http://faux.invalid/v1',
+		apiKey: 'faux',
+		model: 'faux-model',
+		format: api,
+		compat: 'auto',
+		contextWindow: 131072,
+	} as unknown as TextConnection
+}
+
+function options(api: string): ReviewOptions {
+	return {
+		writer: connection(api),
+		reviewer: connection(api),
+		script: { assets: [], speakers: ['narrator'] },
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Context-aware scripted responses: the review lanes fire concurrently, so a
+// positional queue would be fragile. These helpers answer by inspecting the
+// transcript: whichever finish tool the kernel constrains, the factory serves.
+// ---------------------------------------------------------------------------
+
+type ToolName =
+	| 'submit_review'
+	| 'submit_style_review'
+	| 'submit_revision'
+	| 'verify_fixes'
+
+function constrainedTool(context: {
+	messages: readonly unknown[]
+}): ToolName | undefined {
+	// Tool declarations ride the transcript's system messages, not a top-level
+	// field. getCurrentTools replays them into the active set.
+	const tools = getCurrentTools(context.messages as never)
+	const names = new Set(tools.map((tool) => tool.name))
+	for (const name of [
+		'submit_review',
+		'submit_style_review',
+		'submit_revision',
+		'verify_fixes',
+	] as const)
+		if (names.has(name)) return name
+	return undefined
+}
+
+function answer(tool: ToolName, args: Record<string, unknown>) {
+	return fauxAssistantMessage(fauxToolCall(tool, args as never), {
+		stopReason: 'toolUse',
+	})
+}
+
+/**
+ * Script responses by finish-tool identity. `handlers` maps the finish tool
+ * the model is about to be asked to call to the payload it submits. A missing
+ * handler produces an empty/default submission so unexpected extra rounds
+ * degrade gracefully instead of erroring the run.
+ */
+function scripted(
+	handlers: Partial<Record<ToolName, (() => unknown) | unknown>>,
+): FauxResponseStep {
+	return (context) => {
+		const tool = constrainedTool(context)
+		if (!tool) return fauxAssistantMessage('(no tool available)')
+		const handler = handlers[tool]
+		const payload = typeof handler === 'function' ? handler() : handler
+		if (payload === undefined) {
+			const empty =
+				tool === 'submit_revision'
+					? { edits: [] }
+					: tool === 'verify_fixes'
+						? { results: [] }
+						: { issues: [] }
+			return answer(tool, empty)
+		}
+		return answer(tool, payload)
+	}
+}
+
+// One scripted step answers exactly one provider request. Repeat each script
+// enough times to cover every round the kernel may take: review lanes each run
+// up to 8 turns, and fix/verify pairs iterate per round. 64 copies keeps the
+// order context-correct (each copy inspects the live transcript) while never
+// running dry.
+function repeating(step: FauxResponseStep, copies = 64): FauxResponseStep[] {
+	return Array.from({ length: copies }, () => step)
+}
+
+const clean = scripted({})
+
+function fidelityIssue(overrides: Record<string, unknown> = {}) {
+	return {
+		category: 'omission',
+		severity: 'blocker',
+		sourceRef: { paragraphId: 'p0001', quote: 'やうやう白くなりゆく山ぎは' },
+		scriptRef: { lineIds: [] },
+		problem: '源段落的山边泛白描写在改编中缺失',
+		suggestedFix: '补一行叙述',
+		...overrides,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// applyRevisionEdits
+// ---------------------------------------------------------------------------
+
+describe('applyRevisionEdits', () => {
+	const scene = [
+		'scene 标题',
+		'source p0001-p0002',
+		'',
+		'@bg school/ryoute',
+		'narrator: 第一行 #aaaa',
+		': 第二行 #bbbb',
+		'narrator: 第三行 #cccc',
+	].join('\n')
+
+	it('replaces a line by id, dropping the old id', () => {
+		const out = applyRevisionEdits(scene, [
+			{
+				op: 'replace',
+				lineId: 'bbbb',
+				nvs: ': 改后的第二行',
+				issueIds: ['rv01'],
+			},
+		])
+		expect(out).toContain(': 改后的第二行')
+		expect(out).not.toContain('第二行 #bbbb')
+		expect(out).toContain('第一行 #aaaa')
+		expect(out.startsWith('scene 标题\nsource p0001-p0002')).toBe(true)
+	})
+
+	it('inserts after the anchor without consuming it', () => {
+		const out = applyRevisionEdits(scene, [
+			{
+				op: 'insertAfter',
+				lineId: 'aaaa',
+				nvs: ': 插入的行',
+				issueIds: ['rv02'],
+			},
+		])
+		const lines = out.split('\n')
+		const anchor = lines.indexOf('narrator: 第一行 #aaaa')
+		expect(lines[anchor + 1]).toBe(': 插入的行')
+	})
+
+	it('deletes the anchored line', () => {
+		const out = applyRevisionEdits(scene, [
+			{ op: 'delete', lineId: 'cccc', issueIds: ['rv03'] },
+		])
+		expect(out).not.toContain('第三行')
+		expect(out).toContain('第一行 #aaaa')
+	})
+
+	it('applies multiple edits in one batch without position drift', () => {
+		const out = applyRevisionEdits(scene, [
+			{ op: 'delete', lineId: 'aaaa', issueIds: ['rv01'] },
+			{
+				op: 'replace',
+				lineId: 'cccc',
+				nvs: ': 替换尾行',
+				issueIds: ['rv01'],
+			},
+		])
+		expect(out).not.toContain('第一行')
+		expect(out).toContain(': 替换尾行')
+		expect(out).toContain(': 第二行 #bbbb')
+	})
+
+	it('ignores edits anchored on unknown ids', () => {
+		const out = applyRevisionEdits(scene, [
+			{ op: 'delete', lineId: 'ffff', issueIds: ['rv09'] },
+		])
+		expect(out).toContain('第一行 #aaaa')
+		expect(out).toContain('第三行 #cccc')
+	})
+})
+
+/**
+ * The shared one-scene draft most tests review. Compile once per test so the
+ * scripted revision anchors on the line ids the review loop actually sees —
+ * `assignScriptIds` allocates random ids, so recompiling the same source text
+ * yields different anchors every time.
+ */
+function standardDraft() {
+	return draftOf(['narrator: x', ': y'])
+}
+
+// ---------------------------------------------------------------------------
+// reviewChapter orchestration
+// ---------------------------------------------------------------------------
+
+describe('reviewChapter', () => {
+	it('passes the draft through unchanged when no lane reports issues', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-review-clean' })
+		try {
+			provider.setResponses(repeating(clean))
+			const outcome = await reviewChapter(
+				chapter,
+				draftOf(['narrator: 春はあけぼの。', ': やうやう白くなりゆく山ぎは。']),
+				options('agrt-review-clean'),
+			)
+			expect(outcome.needsAttention).toBe(false)
+			expect(outcome.revised).toBe(false)
+			expect(outcome.issues).toEqual([])
+			expect(outcome.remainingBlockers).toEqual([])
+			expect(outcome.scenes).toHaveLength(1)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('rejects fabricated quotes and keeps only verified issues', async () => {
+		const fabricated = fidelityIssue({
+			sourceRef: { paragraphId: 'p0001', quote: '完全捏造的文章引用' },
+			problem: '捏造引用的问题',
+		})
+		const real = fidelityIssue({ problem: '真实存在的问题' })
+		const provider = registerFauxProvider({ api: 'agrt-review-qv' })
+		try {
+			let anchor = ''
+			let firstSubmission = true
+			provider.setResponses(
+				repeating((context) => {
+					const tool = constrainedTool(context)
+					if (tool === 'submit_review' && firstSubmission) {
+						firstSubmission = false
+						return answer('submit_review', { issues: [fabricated, real] })
+					}
+					if (tool === 'submit_review') {
+						// After the rejection feedback the reviewer has nothing to add.
+						return answer('submit_review', { issues: [] })
+					}
+					if (tool === 'submit_revision')
+						return answer('submit_revision', {
+							edits: [
+								{
+									op: 'insertAfter',
+									lineId: anchor,
+									nvs: ': 补充やうやう白くなりゆく山ぎは的描写',
+									issueIds: ['rv01'],
+								},
+							],
+						})
+					if (tool === 'verify_fixes')
+						return answer('verify_fixes', {
+							results: [{ issueId: 'rv01', status: 'fixed' }],
+						})
+					return answer(tool ?? 'submit_style_review', { issues: [] })
+				}),
+			)
+			const draft = standardDraft()
+			anchor = firstLineId(draft)
+			const outcome = await reviewChapter(
+				chapter,
+				draft,
+				options('agrt-review-qv'),
+			)
+			expect(outcome.issues).toHaveLength(1)
+			expect(outcome.issues[0].problem).toBe('真实存在的问题')
+			expect(outcome.remainingBlockers).toEqual([])
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('accepts a corrected resubmission of a rejected issue inside the same review conversation', async () => {
+		// Per-issue accept/reject (spec §4.4): the rejected item goes back into
+		// the conversation with its reason, and the reviewer resubmits it with a
+		// verbatim quote — the corrected issue is verified and revised like any
+		// accepted finding.
+		const fabricated = fidelityIssue({
+			sourceRef: { paragraphId: 'p0001', quote: '完全捏造的文章引用' },
+			problem: '山边泛白的描写缺失',
+		})
+		const corrected = fidelityIssue({ problem: '山边泛白的描写缺失' })
+		const provider = registerFauxProvider({ api: 'agrt-review-resub' })
+		try {
+			let anchor = ''
+			let firstSubmission = true
+			let sawRejectionFeedback = false
+			provider.setResponses(
+				repeating((context) => {
+					const tool = constrainedTool(context)
+					const text = JSON.stringify(context.messages)
+					if (
+						text.includes('rejected') &&
+						text.includes('quote not found in p0001')
+					)
+						sawRejectionFeedback = true
+					if (tool === 'submit_review' && firstSubmission) {
+						firstSubmission = false
+						return answer('submit_review', { issues: [fabricated] })
+					}
+					if (tool === 'submit_review')
+						return answer('submit_review', { issues: [corrected] })
+					if (tool === 'submit_revision')
+						return answer('submit_revision', {
+							edits: [
+								{
+									op: 'insertAfter',
+									lineId: anchor,
+									nvs: ': 补充やうやう白くなりゆく山ぎは的描写',
+									issueIds: ['rv01'],
+								},
+							],
+						})
+					if (tool === 'verify_fixes')
+						return answer('verify_fixes', {
+							results: [{ issueId: 'rv01', status: 'fixed' }],
+						})
+					return answer(tool ?? 'submit_style_review', { issues: [] })
+				}),
+			)
+			const draft = standardDraft()
+			anchor = firstLineId(draft)
+			const outcome = await reviewChapter(
+				chapter,
+				draft,
+				options('agrt-review-resub'),
+			)
+			// The rejection feedback reached the reviewer in-conversation…
+			expect(sawRejectionFeedback).toBe(true)
+			// …and the corrected resubmission was accepted, revised and verified.
+			expect(outcome.issues).toHaveLength(1)
+			expect(outcome.issues[0].problem).toBe('山边泛白的描写缺失')
+			expect(outcome.revised).toBe(true)
+			expect(outcome.remainingBlockers).toEqual([])
+			expect(outcome.needsAttention).toBe(false)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('minor issues are collected but never sent to revision', async () => {
+		const minor = fidelityIssue({
+			severity: 'minor',
+			problem: '轻微问题，不返修',
+		})
+		const provider = registerFauxProvider({ api: 'agrt-review-minor' })
+		try {
+			provider.setResponses(
+				repeating(scripted({ submit_review: { issues: [minor] } })),
+			)
+			const outcome = await reviewChapter(
+				chapter,
+				standardDraft(),
+				options('agrt-review-minor'),
+			)
+			expect(outcome.issues).toHaveLength(1)
+			expect(outcome.issues[0].severity).toBe('minor')
+			expect(outcome.remainingBlockers).toEqual([])
+			expect(outcome.revised).toBe(false)
+			expect(outcome.needsAttention).toBe(false)
+			// Two calls only: fidelity + style. No revision/verify rounds for minors.
+			expect(provider.state.callCount).toBe(2)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('caps the fix/verify loop at maxVerifyRounds and flags stubborn blockers without throwing', async () => {
+		const blocker = fidelityIssue()
+		const provider = registerFauxProvider({ api: 'agrt-review-stubborn' })
+		try {
+			let anchor = ''
+			provider.setResponses(
+				repeating(
+					scripted({
+						submit_review: { issues: [blocker] },
+						submit_revision: () => ({
+							edits: [
+								{
+									op: 'insertAfter',
+									lineId: anchor,
+									nvs: ': 修补尝试',
+									issueIds: ['rv01'],
+								},
+							],
+						}),
+						verify_fixes: {
+							results: [{ issueId: 'rv01', status: 'not_fixed' }],
+						},
+					}),
+				),
+			)
+			const draft = standardDraft()
+			anchor = firstLineId(draft)
+			const outcome = await reviewChapter(
+				chapter,
+				draft,
+				options('agrt-review-stubborn'),
+			)
+			expect(outcome.needsAttention).toBe(true)
+			expect(outcome.remainingBlockers).toHaveLength(1)
+			expect(outcome.remainingBlockers[0].severity).toBe('blocker')
+			// 2 review lane calls + exactly maxVerifyRounds revision/verify pairs.
+			expect(provider.state.callCount).toBe(2 + maxVerifyRounds * 2)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('clears fixed findings after round one and stops the loop early', async () => {
+		const blocker = fidelityIssue()
+		const provider = registerFauxProvider({ api: 'agrt-review-fixed' })
+		try {
+			let anchor = ''
+			provider.setResponses(
+				repeating(
+					scripted({
+						submit_review: { issues: [blocker] },
+						submit_revision: () => ({
+							edits: [
+								{
+									op: 'insertAfter',
+									lineId: anchor,
+									nvs: ': 补一行白くなりゆく山ぎは的描写',
+									issueIds: ['rv01'],
+								},
+							],
+						}),
+						verify_fixes: { results: [{ issueId: 'rv01', status: 'fixed' }] },
+					}),
+				),
+			)
+			const draft = standardDraft()
+			anchor = firstLineId(draft)
+			const outcome = await reviewChapter(
+				chapter,
+				draft,
+				options('agrt-review-fixed'),
+			)
+			expect(outcome.needsAttention).toBe(false)
+			expect(outcome.remainingBlockers).toEqual([])
+			expect(outcome.revised).toBe(true)
+			// Exactly one fix + one verify round happened.
+			expect(provider.state.callCount).toBe(4)
+			const text = formatScene(outcome.scenes[0].scene)
+			expect(text).toContain('山ぎは的描写')
+			// Retained lines keep their ids through the chapter recompile.
+			expect(text).toMatch(/narrator: x #[0-9a-f]{4}/)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('keeps the original scene when the revision does not compile', async () => {
+		const blocker = fidelityIssue()
+		const provider = registerFauxProvider({ api: 'agrt-review-broken' })
+		try {
+			const anchor = ''
+			provider.setResponses(
+				repeating(
+					scripted({
+						submit_review: { issues: [blocker] },
+						submit_revision: () => ({
+							edits: [
+								{
+									op: 'replace',
+									lineId: anchor,
+									// Unclosed inline tag: the patched scene cannot compile.
+									nvs: ': 坏行{unclosed',
+									issueIds: ['rv01'],
+								},
+							],
+						}),
+					}),
+				),
+			)
+			const outcome = await reviewChapter(
+				chapter,
+				draftOf(['narrator: x', ': y']),
+				options('agrt-review-broken'),
+			)
+			expect(outcome.needsAttention).toBe(true)
+			const text = formatScene(outcome.scenes[0].scene)
+			expect(text).toContain('narrator: x')
+			expect(text).not.toContain('坏行')
+			expect(outcome.revised).toBe(false)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('flags needsAttention when a review lane never produces a usable submission', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-review-silent' })
+		try {
+			provider.setResponses(
+				repeating((context) => {
+					const tool = constrainedTool(context)
+					if (tool === 'submit_style_review')
+						return answer('submit_style_review', { issues: [] })
+					if (tool === 'submit_review') {
+						// A finish whose every item is rejected forever: quotes fabricated,
+						// resubmission never accepted — the lane ends partial with nothing.
+						return answer('submit_review', {
+							issues: [
+								fidelityIssue({
+									sourceRef: {
+										paragraphId: 'p0001',
+										quote: '永远不存在的引用文字',
+									},
+								}),
+							],
+						})
+					}
+					return fauxAssistantMessage('(idle)')
+				}),
+			)
+			const outcome = await reviewChapter(
+				chapter,
+				draftOf(['narrator: x', ': y']),
+				options('agrt-review-silent'),
+			)
+			// Every fidelity submission was rejected: no verified issues, but the
+			// lane itself produced nothing usable as a *review* — the scene's
+			// fidelity was never assessed. That fact must surface.
+			expect(outcome.issues).toEqual([])
+			expect(outcome.needsAttention).toBe(true)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('respects both lanes disabled', async () => {
+		const disabled: ReviewInput = {
+			...chapter,
+			settings: {
+				...defaultWorkSettings(),
+				fidelityReview: false,
+				styleReview: false,
+			},
+		}
+		const provider = registerFauxProvider({ api: 'agrt-review-off' })
+		try {
+			provider.setResponses([])
+			const outcome = await reviewChapter(
+				disabled,
+				draftOf(['narrator: x', ': y']),
+				options('agrt-review-off'),
+			)
+			expect(outcome.revised).toBe(false)
+			expect(outcome.needsAttention).toBe(false)
+			expect(provider.state.callCount).toBe(0)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('allows a second verify round to edit a line created in the first round', async () => {
+		const blocker = fidelityIssue()
+		const provider = registerFauxProvider({
+			api: 'agrt-review-round2-newline',
+		})
+		try {
+			const draft = standardDraft()
+			const originalAnchor = firstLineId(draft)
+			let round1NewLineId = ''
+			let revisionRound = 0
+			let verifyRound = 0
+			provider.setResponses(
+				repeating((context) => {
+					const tool = constrainedTool(context)
+					if (tool === 'submit_review')
+						return answer('submit_review', { issues: [blocker] })
+					if (tool === 'submit_style_review')
+						return answer('submit_style_review', { issues: [] })
+					if (tool === 'submit_revision') {
+						revisionRound++
+						if (revisionRound === 1) {
+							return answer('submit_revision', {
+								edits: [
+									{
+										op: 'insertAfter',
+										lineId: originalAnchor,
+										nvs: ': 第一轮新增草稿行',
+										issueIds: ['rv01'],
+									},
+								],
+							})
+						}
+						// Round 2 must see the #xxxx id allocated when Round 1 compiled,
+						// and target it directly with a replace edit.
+						const promptText = JSON.stringify(context.messages)
+						const match = /: 第一轮新增草稿行 #([0-9a-f]{4})/.exec(promptText)
+						if (match) round1NewLineId = match[1]
+						return answer('submit_revision', {
+							edits: [
+								{
+									op: 'replace',
+									lineId: round1NewLineId,
+									nvs: ': 第二轮精修后定稿行',
+									issueIds: ['rv01'],
+								},
+							],
+						})
+					}
+					if (tool === 'verify_fixes') {
+						verifyRound++
+						return answer('verify_fixes', {
+							results: [
+								{
+									issueId: 'rv01',
+									status: verifyRound === 1 ? 'not_fixed' : 'fixed',
+								},
+							],
+						})
+					}
+					return fauxAssistantMessage('(idle)')
+				}),
+			)
+			const outcome = await reviewChapter(
+				chapter,
+				draft,
+				options('agrt-review-round2-newline'),
+			)
+			expect(round1NewLineId).toMatch(/^[0-9a-f]{4}$/)
+			expect(round1NewLineId).not.toBe(originalAnchor)
+			expect(outcome.needsAttention).toBe(false)
+			expect(outcome.remainingBlockers).toEqual([])
+			expect(outcome.revised).toBe(true)
+			const finalText = formatScene(outcome.scenes[0].scene)
+			expect(finalText).toContain('第二轮精修后定稿行')
+			expect(finalText).not.toContain('第一轮新增草稿行')
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('reruns revision rather than reusing the journal when the writer preset changes', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'agrt-review-preset-'))
+		const db = openProjectDatabase(join(dir, 'project.db'), true)
+		try {
+			db.prepare(
+				`INSERT INTO work (work_id, title, queue_pos, status, created_at)
+				 VALUES ('work-review', '测试作品', 1, 'active', 1)`,
+			).run()
+			const blocker = fidelityIssue()
+			const draft = standardDraft()
+			const anchor = firstLineId(draft)
+			const runWithPreset = async (
+				api: string,
+				preset: ReviewOptions['preset'],
+				replacementLine: string,
+			) => {
+				let nextId = 0
+				const makeId = (size: number) =>
+					(++nextId)
+						.toString(16)
+						.padStart(size * 2, '0')
+						.slice(0, size * 2)
+				const provider = registerFauxProvider({ api })
+				try {
+					provider.setResponses(
+						repeating(
+							scripted({
+								submit_review: { issues: [blocker] },
+								submit_revision: () => ({
+									edits: [
+										{
+											op: 'insertAfter',
+											lineId: anchor,
+											nvs: replacementLine,
+											issueIds: ['rv01'],
+										},
+									],
+								}),
+								verify_fixes: {
+									results: [{ issueId: 'rv01', status: 'fixed' }],
+								},
+							}),
+						),
+					)
+					const base = options(api)
+					const outcome = await reviewChapter(chapter, draft, {
+						...base,
+						script: { ...base.script, makeId },
+						db,
+						workId: 'work-review',
+						preset,
+					})
+					return { outcome, calls: provider.state.callCount }
+				} finally {
+					provider.unregister()
+				}
+			}
+
+			const presetA = {
+				style: '',
+				constraints: '',
+				temperature: 0.2,
+				replacements: [{ find: '山辺', replace: '山边' }],
+			}
+			const first = await runWithPreset(
+				'agrt-review-journal',
+				presetA,
+				': 补一行山辺描写',
+			)
+			expect(first.calls).toBe(4)
+			expect(formatScene(first.outcome.scenes[0].scene)).toContain('山边描写')
+
+			// Same preset: all four runs reuse the journal.
+			const second = await runWithPreset(
+				'agrt-review-journal',
+				presetA,
+				': 不应执行',
+			)
+			expect(second.calls).toBe(0)
+
+			// Changed preset: review lanes reuse, revision reruns (and verify sees updated sceneText).
+			const third = await runWithPreset(
+				'agrt-review-journal',
+				{
+					...presetA,
+					replacements: [{ find: '山辺', replace: '山际' }],
+				},
+				': 补一行山辺描写',
+			)
+			expect(third.calls).toBe(2)
+			expect(formatScene(third.outcome.scenes[0].scene)).toContain('山际描写')
+		} finally {
+			db.close()
+			await rm(dir, { recursive: true, force: true })
+		}
+	})
+})

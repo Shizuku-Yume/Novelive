@@ -55,6 +55,79 @@ export function textSse(content: unknown) {
 	)
 }
 
+/**
+ * Multi-tool-call SSE reply for `runAgent` conversations: the writer's
+ * scene.write and the fidelity review loop call read-only tools (check_nvs,
+ * read_source…) before their finish tool, so a single-call frame does not
+ * script them. `content` is the assistant text accompanying the calls.
+ */
+export function kernelSseTurn(
+	content: string,
+	toolCalls: readonly { name: string; args: unknown }[],
+	usage = { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 },
+) {
+	const events = [
+		{
+			choices: [
+				{
+					index: 0,
+					delta: {
+						role: 'assistant',
+						content,
+						tool_calls: toolCalls.map((call, index) => ({
+							index,
+							id: `call_fixture_${index}`,
+							type: 'function',
+							function: {
+								name: call.name,
+								arguments: JSON.stringify(call.args),
+							},
+						})),
+					},
+					finish_reason: null,
+				},
+			],
+		},
+		{
+			choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+			usage,
+		},
+	]
+	return new Response(
+		`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`,
+		{ headers: { 'content-type': 'text/event-stream' } },
+	)
+}
+
+export type KernelRequest = {
+	tools: string[]
+	toolResults: number
+	text: string
+	body: {
+		model?: string
+		tools?: { function?: { name?: string } }[]
+		messages?: { role?: string; content?: unknown }[]
+	}
+}
+
+/**
+ * Inspect one kernel-era request body: which finish/read-only tools are
+ * declared, how many tool results the transcript already carries (the turn
+ * count signal for scripted loops), and the flattened prompt text. Tests key
+ * their scripted answers on these instead of legacy freeform prompt shapes.
+ */
+export function kernelRequest(body: unknown): KernelRequest {
+	const typed = body as KernelRequest['body']
+	return {
+		tools: (typed?.tools ?? [])
+			.map((tool) => tool.function?.name)
+			.filter((name): name is string => typeof name === 'string'),
+		toolResults: (typed?.messages ?? []).filter(({ role }) => role === 'tool')
+			.length,
+		text: kernelRequestText(typed ?? {}),
+		body: typed ?? {},
+	}
+}
 type KernelRequestBody = {
 	messages?: {
 		role?: string

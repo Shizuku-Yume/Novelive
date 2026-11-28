@@ -86,6 +86,7 @@ const error = obj({
 		'network',
 		'moderation',
 		'invalid_config',
+		'vision_unsupported',
 		'context_limit',
 		'reasoning_limit',
 		'stale_revision',

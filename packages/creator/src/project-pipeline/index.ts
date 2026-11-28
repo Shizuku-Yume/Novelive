@@ -164,5 +164,11 @@ export async function prepareVolume(
 	synthesis: VolumeSynthesis
 }> {
 	const prepared = await prepareChapters(project, volumeId, options)
-	return synthesizePreparedVolume(project, volumeId, prepared, options)
+	const volume = await project.read(projectFiles.volume(volumeId))
+	const workId = volume.workIds[0]
+	const runSynthesis = () =>
+		synthesizePreparedVolume(project, volumeId, prepared, options)
+	return workId
+		? withUsage(project, workId, 'synthesize', runSynthesis)
+		: runSynthesis()
 }

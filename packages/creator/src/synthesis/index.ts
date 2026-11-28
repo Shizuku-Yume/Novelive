@@ -144,7 +144,7 @@ export interface SynthesisOptions {
 	/** Digests of earlier volumes, carried into the arcs pass as context. */
 	previousDigests?: readonly { summary: string }[]
 	scope?: ProjectScope
-	/** Bypass journal reuse and re-run every unit (results are not journaled). */
+	/** Bypass journal reuse and re-run every unit (still records runs and events in the journal). */
 	rerun?: boolean
 	/** Text-stage parallelism; defaults to 6 like every other stage. */
 	concurrency?: number
@@ -487,7 +487,8 @@ export async function synthesizeVolume(
 				} as Parameters<typeof stream>[2]),
 			),
 		apiKey: options.connection.apiKey,
-		db: options.rerun ? undefined : project.database,
+		db: project.database,
+		reuse: !options.rerun,
 		signal: options.signal,
 	} satisfies AgentContext
 	const concurrency = Math.max(1, Math.floor(options.concurrency ?? 6))
@@ -556,13 +557,45 @@ export async function synthesizeVolume(
 		],
 		chapterOrder: chapterIds,
 	})
-	const readEvidence = (chapterId: string, paragraphId: string): string => {
+	const sourceReadFailures: SynthesisFailure[] = []
+	const recordedSourceReads = new Set<string>()
+	const recordSourceReadFailure = (
+		entityId: string,
+		chapterId: string,
+		paragraphId: string,
+		error: unknown,
+	) => {
+		const key = `${entityId}\0${chapterId}\0${paragraphId}`
+		if (recordedSourceReads.has(key)) return
+		recordedSourceReads.add(key)
+		sourceReadFailures.push({
+			entityId,
+			kind: 'source-read',
+			status: 'failed',
+			reason: `${chapterId} ${paragraphId}: ${error instanceof Error ? error.message : String(error)}`,
+		})
+	}
+	const readEvidence = (
+		entityId: string,
+		chapterId: string,
+		paragraphId: string,
+	): string => {
 		try {
 			const rows = index.read(workId, chapterId, paragraphId, paragraphId)
 			return rows[0] ? excerpt(rows[0].text) : ''
-		} catch {
+		} catch (error) {
+			recordSourceReadFailure(entityId, chapterId, paragraphId, error)
 			return ''
 		}
+	}
+	const volumeStats = { attempted: 0, succeeded: 0, errors: [] as unknown[] }
+	const recordVolumeUnit = (
+		outcome: 'ok' | 'degraded' | 'error',
+		error?: unknown,
+	) => {
+		volumeStats.attempted++
+		if (outcome === 'ok') volumeStats.succeeded++
+		else if (outcome === 'error') volumeStats.errors.push(error)
 	}
 	const { clusters, verdicts: disambiguationVerdicts } =
 		await disambiguateClusters(
@@ -577,12 +610,16 @@ export async function synthesizeVolume(
 						.slice(0, 3)
 						.map((paragraphId) => ({
 							paragraphId,
-							text: readEvidence(member.chapterId, paragraphId),
+							text: readEvidence(
+								`${member.chapterId}:${member.name}`,
+								member.chapterId,
+								paragraphId,
+							),
 						}))
 						.filter((entry) => entry.text),
 			},
 			ctx,
-			{ concurrency },
+			{ concurrency, onUnitOutcome: recordVolumeUnit },
 		)
 	const seeds = clusters.map(clusterSeed)
 
@@ -649,7 +686,13 @@ export async function synthesizeVolume(
 							ref.paragraphId,
 							ref.paragraphId,
 						)[0]?.text ?? ''
-				} catch {
+				} catch (error) {
+					recordSourceReadFailure(
+						seed.id,
+						ref.chapterId,
+						ref.paragraphId,
+						error,
+					)
 					continue
 				}
 				const opener = text.replace(/^[\s\u3000]+/u, '').slice(0, 48)
@@ -708,7 +751,7 @@ export async function synthesizeVolume(
 			...(workId !== undefined ? { workId } : {}),
 		},
 		ctx,
-		{ concurrency },
+		{ concurrency, onUnitOutcome: recordVolumeUnit },
 	)
 	for (const [id, verdict] of adjudicated) decisions.set(id, verdict)
 	const unavailableImportanceCount = [...adjudicated.values()].filter(
@@ -746,6 +789,7 @@ export async function synthesizeVolume(
 			].map((entry) => [entry.id, entry]),
 		).values(),
 	]
+	const cardStats = { attempted: 0, succeeded: 0, errors: [] as unknown[] }
 	const cards = await buildEntityCards(
 		{
 			language: options.language,
@@ -760,8 +804,22 @@ export async function synthesizeVolume(
 		},
 		{ sourceIndex: index },
 		ctx,
-		{ concurrency },
+		{
+			concurrency,
+			onUnitOutcome: (outcome, error) => {
+				cardStats.attempted++
+				if (outcome === 'ok') cardStats.succeeded++
+				else if (outcome === 'error') cardStats.errors.push(error)
+				recordVolumeUnit(outcome, error)
+			},
+		},
 	)
+	if (
+		keptSeeds.length > 0 &&
+		cards.entries.length === 0 &&
+		cardStats.errors.length === keptSeeds.length
+	)
+		throw cardStats.errors[0]
 	// --- Step 5: plot arcs + volume-level timeline/foreshadowing ---
 	const arcs = await summarizeVolumeArcs(
 		{
@@ -799,8 +857,17 @@ export async function synthesizeVolume(
 			})),
 		},
 		ctx,
-		{ ...(workId !== undefined ? { workId } : {}) },
+		{
+			...(workId !== undefined ? { workId } : {}),
+			onUnitOutcome: recordVolumeUnit,
+		},
 	)
+	if (
+		volumeStats.attempted > 0 &&
+		volumeStats.succeeded === 0 &&
+		volumeStats.errors.length === volumeStats.attempted
+	)
+		throw volumeStats.errors[0]
 
 	// --- Assembly: cards + arcs into one patch ---
 	// Only top-tier new characters (score >= importanceMajorThreshold, capped
@@ -1113,6 +1180,7 @@ export async function synthesizeVolume(
 			reason: failure.reason,
 		})),
 		...validationFailures,
+		...sourceReadFailures,
 	]
 	if (arcs.status === 'failed')
 		failures.push({

@@ -81,6 +81,8 @@
 	"请换一个位置或作品名。": "Please choose a different location or title.",
 	"请检查分卷与章节的设置。": "Check the volume and chapter settings.",
 	"请调整分卷设置。": "Please adjust the volume settings.",
+	"请在模型设置中开启识图或更换支持识图的模型。": "Enable vision in Model Settings or switch to a model that supports images.",
+	"该角色所选模型不支持图片输入。": "The model selected for this role does not support image input.",
 	"调整相关文字或画面后重试。": "Adjust the related text or imagery and try again.",
 	"这份 DOCX 的格式不受支持，无法导入。": "This DOCX’s format is not supported, so it cannot be imported.",
 	"这份 DOCX 缺少正文，无法导入。": "This DOCX is missing its body text and cannot be imported.",

@@ -57,7 +57,8 @@ export function importanceScore(
 	volumeChapters: number,
 ): number {
 	const chapters = Math.max(1, volumeChapters)
-	const spread = Math.min(1, signals.chapters / Math.max(2, chapters * 0.4))
+	const spreadTarget = Math.min(chapters, Math.max(2, chapters * 0.4))
+	const spread = Math.min(1, signals.chapters / spreadTarget)
 	const density = Math.min(1, signals.paragraphs / 12)
 	const voice = Math.min(1, signals.dialogueLines / 6)
 	return 0.6 * spread + 0.25 * density + 0.15 * voice
@@ -238,7 +239,13 @@ export async function adjudicateImportance(
 		workId?: string
 	},
 	ctx: AgentContext,
-	options: { concurrency?: number } = {},
+	options: {
+		concurrency?: number
+		onUnitOutcome?: (
+			outcome: 'ok' | 'degraded' | 'error',
+			error?: unknown,
+		) => void
+	} = {},
 ): Promise<Map<string, { keep: boolean; reason?: string }>> {
 	const verdicts = new Map<string, { keep: boolean; reason?: string }>()
 	if (!borderline.length) return verdicts
@@ -279,7 +286,8 @@ export async function adjudicateImportance(
 						},
 						ctx,
 					)
-					if (result.status === 'ok' || result.status === 'partial')
+					if (result.status === 'ok' || result.status === 'partial') {
+						options.onUnitOutcome?.('ok')
 						for (const verdict of result.value.verdicts) {
 							answered.add(verdict.id)
 							verdicts.set(verdict.id, {
@@ -287,8 +295,12 @@ export async function adjudicateImportance(
 								reason: verdict.reason,
 							})
 						}
+					} else {
+						options.onUnitOutcome?.('degraded')
+					}
 				} catch (error) {
 					if (isFatalRunError(error, ctx.signal)) throw error
+					options.onUnitOutcome?.('error', error)
 				}
 				for (const candidate of shard)
 					if (!answered.has(candidate.id))

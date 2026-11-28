@@ -1,18 +1,28 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
+import { contentText } from '@earendil-works/pi-ai'
+import {
+	defaultWorkSettings,
+	formatVersion,
+	projectFiles,
+} from '@novelive/format/model'
+import { afterEach, expect, test, vi } from 'vitest'
 import { ChatService, registerChat } from '../../packages/creator/src/chat'
+import { readTraceTool } from '../../packages/creator/src/chat/read-tools'
+import { createReadBible } from '../../packages/creator/src/chat/read-tools-bible'
 import { ChatStore } from '../../packages/creator/src/chat/store'
 import {
 	type CommandOutput,
 	chatMessageEvent,
 } from '../../packages/creator/src/contract'
+import { Project } from '../../packages/creator/src/project'
 import {
 	openProjectDatabase,
 	ProjectTasks,
 } from '../../packages/creator/src/project/database'
 import { createRegistry } from '../../packages/creator/src/registry'
+import { SourceIndex } from '../../packages/creator/src/source-index'
 import {
 	createChatFixture,
 	image,
@@ -116,6 +126,16 @@ test('preserves an interrupted reply in reopened history and follow-up context',
 			}),
 		]),
 	)
+	const failedRuns = chat.database
+		.prepare(
+			`SELECT run_id, status FROM agent_run WHERE work_id = ? AND prompt_id = 'chat.main' ORDER BY started_at`,
+		)
+		.all(workId) as { run_id: string; status: string }[]
+	expect(failedRuns.map((row) => row.status)).toEqual(['interrupted', 'ok'])
+	const failedEvents = chat.database
+		.prepare(`SELECT kind FROM agent_event WHERE run_id = ?`)
+		.all(failedRuns[0].run_id) as { kind: string }[]
+	expect(failedEvents.some((event) => event.kind === 'error')).toBe(true)
 })
 
 test('streams an attached image reply, cancels a retry, and reopens both branches', async () => {
@@ -930,6 +950,35 @@ test('forces a tool-less wrap-up reply when the turn budget is exhausted', async
 		type: 'text',
 		text: 'Wrapping up within budget.',
 	})
+	const runs = chat.database
+		.prepare(`SELECT * FROM agent_run WHERE work_id = ?`)
+		.all(workId) as {
+		run_id: string
+		status: string
+		prompt_id: string
+		prompt_version: number
+		scope_key: string
+	}[]
+	expect(runs).toHaveLength(1)
+	expect(runs[0]).toMatchObject({
+		prompt_id: 'chat.main',
+		prompt_version: 1,
+		scope_key: `chat-main:${sessionId}:1`,
+		status: 'escalated',
+	})
+	const events = chat.database
+		.prepare(
+			`SELECT kind, payload_json FROM agent_event WHERE run_id = ? ORDER BY seq`,
+		)
+		.all(runs[0].run_id) as { kind: string; payload_json: string }[]
+	expect(events.filter((e) => e.kind === 'request')).toHaveLength(41)
+	expect(events.filter((e) => e.kind === 'tool_call')).toHaveLength(40)
+	expect(events.filter((e) => e.kind === 'tool_result')).toHaveLength(40)
+	expect(
+		events
+			.filter((e) => e.kind === 'budget')
+			.map((e) => JSON.parse(e.payload_json).remaining),
+	).toEqual([10, 0])
 })
 
 test('recalls compacted-away history through the recall_history tool', async () => {
@@ -1068,6 +1117,19 @@ test('recalls compacted-away history through the recall_history tool', async () 
 	expect(snapshot.entries.some((entry) => entry.kind === 'compaction')).toBe(
 		true,
 	)
+	const compactRun = chat.database
+		.prepare(`SELECT run_id FROM agent_run WHERE work_id = ? AND scope_key = ?`)
+		.get(workId, `chat-main:${sessionId}:3`) as { run_id: string } | undefined
+	if (!compactRun) throw new Error('missing compact run')
+	const compactEvents = chat.database
+		.prepare(`SELECT kind, payload_json FROM agent_event WHERE run_id = ?`)
+		.all(compactRun.run_id) as { kind: string; payload_json: string }[]
+	expect(
+		compactEvents.some(
+			(e) =>
+				e.kind === 'compact' && JSON.parse(e.payload_json).reason === 'summary',
+		),
+	).toBe(true)
 })
 
 test('survives a failing summarizer and compacts on a later run', async () => {
@@ -1191,4 +1253,614 @@ test('survives a failing summarizer and compacts on a later run', async () => {
 	expect(snapshot.entries.some((entry) => entry.kind === 'compaction')).toBe(
 		true,
 	)
+})
+
+test('falls back to text placeholder for image attachments when main connection lacks vision', async () => {
+	const seenBodies: Record<string, unknown>[] = []
+	const chat = await openFixture({
+		mainModel: () => ({ ...model, vision: false }),
+		replay: {
+			mode: 'replay',
+			fetch: async (input, init) => {
+				const body = (await new Request(input, init).json()) as Record<
+					string,
+					unknown
+				>
+				seenBodies.push(body)
+				return new Response(
+					`${[
+						{
+							choices: [
+								{
+									index: 0,
+									delta: {
+										role: 'assistant',
+										content: 'Understood without image.',
+									},
+									finish_reason: null,
+								},
+							],
+						},
+						{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+					]
+						.map((event) => `data: ${JSON.stringify(event)}\n\n`)
+						.join('')}data: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const attachment = await chat.call('chat.attach', {
+		workId,
+		sessionId,
+		name: 'photo.png',
+		mimeType: 'image/png',
+		base64: image,
+	})
+	const headId = await chat.send(sessionId, 'Check this image.', null, [
+		attachment.id,
+	])
+	const done = await chat.done(headId)
+	expect(done.message.parts).toEqual([
+		{ type: 'text', text: 'Understood without image.' },
+	])
+	expect(seenBodies).toHaveLength(1)
+	const wire = JSON.stringify(seenBodies[0].messages)
+	expect(wire).not.toContain('image_url')
+	expect(wire).toContain('this connection cannot see images')
+})
+test('records agent_run and agent_event rows for a tool-using chat turn and reads them via read_trace', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-chat-trace-'))
+	try {
+		const project = await Project.create(join(directory, 'project'), {
+			formatVersion,
+			seriesId: 'series',
+			title: '测试工程',
+			volumeIds: ['vol01'],
+		})
+		try {
+			await project.write(projectFiles.volume('vol01'), {
+				formatVersion,
+				volumeId: 'vol01',
+				title: '第一卷',
+				workIds: [workId],
+			})
+			await project.write(projectFiles.work('vol01', workId), {
+				formatVersion,
+				workId,
+				title: '测试作品',
+				version: 0,
+				appVersion: '0.1.0',
+				minReaderVersion: 1,
+				language: 'zh-CN',
+				chapterIds: ['ch0001'],
+				settings: defaultWorkSettings(),
+			})
+			project.tasks.registerWork({ workId, title: '测试作品' })
+			let turn = 0
+			const sse = (events: unknown[]) =>
+				new Response(
+					`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			const doneEvents: { status: string; headId: string }[] = []
+			const service = new ChatService({
+				database: project.database,
+				workId,
+				cacheDir: join(directory, 'cache'),
+				mainModel: () => model,
+				readTools: [
+					{
+						name: 'inspect_note',
+						label: 'inspect_note',
+						description: 'Read a note',
+						parameters: {
+							type: 'object',
+							properties: { id: { type: 'string' } },
+							required: ['id'],
+							additionalProperties: false,
+						},
+						async execute(_id, args) {
+							return {
+								content: [
+									{
+										type: 'text',
+										text: `note:${(args as { id: string }).id}`,
+									},
+								],
+								details: undefined,
+							}
+						},
+					},
+				],
+				replay: {
+					mode: 'replay',
+					fetch: async () => {
+						turn++
+						if (turn === 1) {
+							return sse([
+								{
+									choices: [
+										{
+											index: 0,
+											delta: {
+												role: 'assistant',
+												tool_calls: [
+													{
+														index: 0,
+														id: 'call_inspect',
+														type: 'function',
+														function: {
+															name: 'inspect_note',
+															arguments: JSON.stringify({ id: 'n1' }),
+														},
+													},
+												],
+											},
+											finish_reason: null,
+										},
+									],
+								},
+								{
+									choices: [
+										{ index: 0, delta: {}, finish_reason: 'tool_calls' },
+									],
+									usage: {
+										prompt_tokens: 120,
+										completion_tokens: 18,
+										total_tokens: 138,
+										prompt_tokens_details: { cached_tokens: 24 },
+									},
+								},
+							])
+						}
+						return sse([
+							{
+								choices: [
+									{
+										index: 0,
+										delta: { role: 'assistant', content: 'Checked note n1.' },
+										finish_reason: null,
+									},
+								],
+							},
+							{
+								choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+								usage: {
+									prompt_tokens: 180,
+									completion_tokens: 12,
+									total_tokens: 192,
+									prompt_tokens_details: { cached_tokens: 60 },
+								},
+							},
+						])
+					},
+				},
+				emit(event) {
+					if (event.payload.status !== 'streaming')
+						doneEvents.push({
+							status: event.payload.status,
+							headId: event.payload.headId,
+						})
+				},
+			})
+			try {
+				const { session } = service.create()
+				const { headId } = service.send(
+					{
+						workId,
+						sessionId: session.sessionId,
+						expectedHeadId: null,
+						parentId: null,
+						content: { text: 'Inspect note n1', attachmentIds: [] },
+					},
+					new AbortController().signal,
+				)
+				await vi.waitFor(() => {
+					expect(doneEvents).toContainEqual({ status: 'done', headId })
+				})
+				const runs = project.database
+					.prepare(`SELECT * FROM agent_run WHERE work_id = ?`)
+					.all(workId) as {
+					run_id: string
+					stage: string
+					prompt_id: string
+					prompt_version: number
+					scope_key: string
+					role: string
+					model: string
+					status: string
+					usage_json: string
+					ended_at: number | null
+				}[]
+				expect(runs).toHaveLength(1)
+				expect(runs[0]).toMatchObject({
+					stage: 'chat',
+					prompt_id: 'chat.main',
+					prompt_version: 1,
+					scope_key: `chat-main:${session.sessionId}:1`,
+					role: 'main',
+					model: model.model,
+					status: 'ok',
+				})
+				expect(runs[0].ended_at).not.toBeNull()
+				expect(JSON.parse(runs[0].usage_json)).toMatchObject({
+					output: 30,
+					cacheRead: 84,
+				})
+				const events = project.database
+					.prepare(
+						`SELECT seq, kind, payload_json FROM agent_event WHERE run_id = ? ORDER BY seq`,
+					)
+					.all(runs[0].run_id) as {
+					seq: number
+					kind: string
+					payload_json: string
+				}[]
+				expect(events.map((event) => event.kind)).toEqual([
+					'request',
+					'tool_call',
+					'tool_result',
+					'request',
+				])
+				expect(JSON.parse(events[0].payload_json)).toMatchObject({
+					turn: 1,
+					cacheRead: 24,
+				})
+				expect(JSON.parse(events[1].payload_json)).toMatchObject({
+					tool: 'inspect_note',
+					args: '{"id":"n1"}',
+				})
+				expect(JSON.parse(events[2].payload_json)).toMatchObject({
+					tool: 'inspect_note',
+					isError: false,
+				})
+				expect(JSON.parse(events[3].payload_json)).toMatchObject({
+					turn: 2,
+					cacheRead: 60,
+				})
+				const traceTool = readTraceTool({
+					project,
+					workId,
+					volumeId: 'vol01',
+					sourceIndex: new SourceIndex(project.database),
+					bible: createReadBible(),
+				})
+				const listResult = await traceTool.execute('trace-list', {
+					stage: 'chat',
+				})
+				const listText = contentText(listResult.content)
+				expect(listText).toContain(runs[0].run_id.slice(0, 8))
+				expect(listText).toContain('chat.main@1')
+				expect(listText).toContain('ok')
+				const detailResult = await traceTool.execute('trace-detail', {
+					runId: runs[0].run_id.slice(0, 8),
+				})
+				const detailText = contentText(detailResult.content)
+				expect(detailText).toContain(`run ${runs[0].run_id}`)
+				expect(detailText).toContain('prompt chat.main@1')
+				expect(detailText).toContain('turns 2, tool calls 1')
+				expect(detailText).toContain('cache read 84')
+				expect(detailText).toContain('inspect_note')
+			} finally {
+				await service.close()
+			}
+		} finally {
+			project.close()
+		}
+	} finally {
+		await rm(directory, { recursive: true, force: true })
+	}
+})
+
+test('marks crashed running chat.main runs interrupted on reopen and never reuses them', async () => {
+	let calls = 0
+	const chat = await openFixture({
+		replay: {
+			mode: 'replay',
+			fetch: async () => {
+				calls++
+				return new Response(
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: 'Fresh reply.' }, finish_reason: null }] })}\n\n` +
+						`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n` +
+						'data: [DONE]\n\n',
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	chat.database
+		.prepare(
+			`INSERT INTO agent_run
+			 (run_id, work_id, stage, scope_key, prompt_id, prompt_version, role, model, api, input_hash, status, started_at)
+			 VALUES ('crashed-chat', ?, 'chat', ?, 'chat.main', 1, 'main', ?, 'openai-completions', 'hash-crashed', 'running', 1)`,
+		)
+		.run(workId, `chat-main:${sessionId}:1`, model.model)
+	await chat.reopen()
+	const crashed = chat.database
+		.prepare(
+			`SELECT status, ended_at FROM agent_run WHERE run_id = 'crashed-chat'`,
+		)
+		.get() as { status: string; ended_at: number | null }
+	expect(crashed.status).toBe('interrupted')
+	expect(crashed.ended_at).not.toBeNull()
+
+	const first = await chat.send(sessionId, 'Hello again')
+	expect((await chat.done(first)).status).toBe('done')
+	const second = await chat.send(sessionId, 'Hello again', null)
+	expect((await chat.done(second)).status).toBe('done')
+	expect(calls).toBe(2)
+	const rows = chat.database
+		.prepare(
+			`SELECT run_id, scope_key, status FROM agent_run WHERE work_id = ? ORDER BY started_at`,
+		)
+		.all(workId) as { run_id: string; scope_key: string; status: string }[]
+	expect(rows).toHaveLength(3)
+	expect(rows[0]).toMatchObject({
+		run_id: 'crashed-chat',
+		status: 'interrupted',
+	})
+	expect(rows[1]).toMatchObject({
+		scope_key: `chat-main:${sessionId}:1`,
+		status: 'ok',
+	})
+	expect(rows[2]).toMatchObject({
+		scope_key: `chat-main:${sessionId}:2`,
+		status: 'ok',
+	})
+})
+
+test('second ChatService keeps in-flight live runs running while interrupting orphan rows', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-chat-live-'))
+	const db = openProjectDatabase(join(directory, 'project.db'), true)
+	new ProjectTasks(db).registerWork({ workId, title: 'Paper Boats' })
+	const { promise: inFlight, resolve: markInFlight } =
+		Promise.withResolvers<void>()
+	const { promise: fetchGate, resolve: releaseFetch } =
+		Promise.withResolvers<void>()
+	const doneEvents: { headId: string; status: string }[] = []
+	const first = new ChatService({
+		database: db,
+		workId,
+		cacheDir: join(directory, 'cache'),
+		mainModel: () => model,
+		replay: {
+			mode: 'replay',
+			fetch: async () => {
+				markInFlight()
+				await fetchGate
+				return new Response(
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: 'Completed.' }, finish_reason: null }] })}\n\n` +
+						`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n` +
+						'data: [DONE]\n\n',
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+		emit(event) {
+			if (event.payload.status !== 'streaming')
+				doneEvents.push({
+					headId: event.payload.headId,
+					status: event.payload.status,
+				})
+		},
+	})
+	let second: ChatService | undefined
+	try {
+		const { session } = first.create()
+		const { headId } = first.send(
+			{
+				workId,
+				sessionId: session.sessionId,
+				expectedHeadId: null,
+				parentId: null,
+				content: { text: 'Stay alive', attachmentIds: [] },
+			},
+			new AbortController().signal,
+		)
+		await inFlight
+		const liveBefore = db
+			.prepare(
+				`SELECT run_id, status FROM agent_run WHERE work_id = ? AND status = 'running'`,
+			)
+			.all(workId) as { run_id: string; status: string }[]
+		expect(liveBefore).toHaveLength(1)
+		const liveRunId = liveBefore[0].run_id
+
+		db.prepare(
+			`INSERT INTO agent_run
+			 (run_id, work_id, stage, scope_key, prompt_id, prompt_version, role, model, api, input_hash, status, started_at)
+			 VALUES ('orphan-run', ?, 'chat', 'chat-main:dead:1', 'chat.main', 1, 'main', ?, 'openai-completions', 'hash-orphan', 'running', 1)`,
+		).run(workId, model.model)
+
+		second = new ChatService({
+			database: db,
+			workId,
+			cacheDir: join(directory, 'cache'),
+			mainModel: () => model,
+			emit() {},
+		})
+
+		const orphan = db
+			.prepare(
+				`SELECT status, ended_at FROM agent_run WHERE run_id = 'orphan-run'`,
+			)
+			.get() as { status: string; ended_at: number | null }
+		expect(orphan.status).toBe('interrupted')
+		expect(orphan.ended_at).not.toBeNull()
+
+		const liveDuring = db
+			.prepare(`SELECT status, ended_at FROM agent_run WHERE run_id = ?`)
+			.get(liveRunId) as { status: string; ended_at: number | null }
+		expect(liveDuring.status).toBe('running')
+		expect(liveDuring.ended_at).toBeNull()
+
+		releaseFetch()
+		await vi.waitFor(() => {
+			expect(doneEvents).toContainEqual({ status: 'done', headId })
+		})
+
+		const liveAfter = db
+			.prepare(`SELECT status, ended_at FROM agent_run WHERE run_id = ?`)
+			.get(liveRunId) as { status: string; ended_at: number | null }
+		expect(liveAfter.status).toBe('ok')
+		expect(liveAfter.ended_at).not.toBeNull()
+	} finally {
+		releaseFetch()
+		await second?.close()
+		await first.close()
+		db.close()
+		await rm(directory, { recursive: true, force: true })
+	}
+})
+
+test('injectJobResult surfaces non-not_found database errors instead of treating them as session deletion', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-chat-joberr-'))
+	const db = openProjectDatabase(join(directory, 'project.db'), true)
+	new ProjectTasks(db).registerWork({ workId, title: 'Paper Boats' })
+	const errors: unknown[] = []
+	const events: { headId: string; status: string }[] = []
+	const { promise: watchGate, resolve: releaseWatch } =
+		Promise.withResolvers<void>()
+	const sse = (chunks: unknown[]) =>
+		new Response(
+			`${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('')}data: [DONE]\n\n`,
+			{ headers: { 'content-type': 'text/event-stream' } },
+		)
+	const service = new ChatService({
+		database: db,
+		workId,
+		cacheDir: join(directory, 'cache'),
+		mainModel: () => model,
+		proposals: {
+			async prepare(intent) {
+				if (intent.kind !== 'redoChapter') throw new Error('unexpected')
+				return {
+					prompt: intent.reason,
+					payload: {
+						kind: 'redoChapter',
+						chapterId: intent.chapterId,
+						expectedRevision: 'r1',
+					},
+					chapterIds: [intent.chapterId],
+				}
+			},
+			async applyIfCurrent() {
+				return {
+					status: 'applied',
+					job: {
+						jobId: 'redo:ch0001',
+						summary: '章节重做',
+						async watch() {
+							await watchGate
+							return { status: 'done', summary: '章节重做完成' }
+						},
+					},
+				}
+			},
+		},
+		replay: {
+			mode: 'replay',
+			fetch: async () =>
+				sse([
+					{
+						choices: [
+							{
+								index: 0,
+								delta: {
+									role: 'assistant',
+									tool_calls: [
+										{
+											index: 0,
+											id: 'call_redo',
+											type: 'function',
+											function: {
+												name: 'propose_redo_chapter',
+												arguments: JSON.stringify({
+													chapterId: 'ch0001',
+													reason: '重做第一章',
+												}),
+											},
+										},
+									],
+								},
+								finish_reason: null,
+							},
+						],
+					},
+					{ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+				]),
+		},
+		emit(event) {
+			if (event.payload.status !== 'streaming')
+				events.push({
+					headId: event.payload.headId,
+					status: event.payload.status,
+				})
+		},
+		onError(error) {
+			errors.push(error)
+		},
+	})
+	try {
+		const { session } = service.create()
+		const { headId } = service.send(
+			{
+				workId,
+				sessionId: session.sessionId,
+				expectedHeadId: null,
+				parentId: null,
+				content: { text: '重做第一章', attachmentIds: [] },
+			},
+			new AbortController().signal,
+		)
+		await vi.waitFor(() => {
+			expect(events).toContainEqual({ headId, status: 'done' })
+		})
+		const snapshot = service.get(session.sessionId)
+		const assistant = snapshot.entries.find((e) => e.id === headId)
+		if (assistant?.kind !== 'message') throw new Error('missing assistant')
+		const proposalPart = assistant.parts.find((p) => p.type === 'proposal')
+		if (proposalPart?.type !== 'proposal') throw new Error('missing proposal')
+		// Verify the parked run recorded partial status.
+		const parkedRun = db
+			.prepare(`SELECT status FROM agent_run WHERE work_id = ?`)
+			.get(workId) as { status: string }
+		expect(parkedRun.status).toBe('partial')
+
+		const spy = vi
+			.spyOn(ChatStore.prototype, 'session')
+			.mockImplementation(() => {
+				throw Object.assign(new Error('SQLITE_IOERR: disk I/O error'), {
+					code: 'SQLITE_IOERR',
+				})
+			})
+		try {
+			await service.resolve(
+				{
+					workId,
+					proposalId: proposalPart.proposal.id,
+					decision: { kind: 'approve' },
+				},
+				new AbortController().signal,
+			)
+			releaseWatch()
+			await vi.waitFor(() => {
+				expect(errors).toHaveLength(1)
+			})
+			expect(errors[0]).toMatchObject({ code: 'SQLITE_IOERR' })
+		} finally {
+			spy.mockRestore()
+		}
+	} finally {
+		await service.close()
+		db.close()
+		await rm(directory, { recursive: true, force: true })
+	}
 })

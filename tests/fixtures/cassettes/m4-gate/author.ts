@@ -6,6 +6,7 @@ import { createConfigStore } from '../../../../packages/creator/src/config'
 import { importFileProject } from '../../../../packages/creator/src/import/wizard'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
+import { entitySlug } from '../../../../packages/creator/src/synthesis/cluster'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -15,10 +16,9 @@ import {
 	kernelSseTurn,
 } from '../../kernel-sse'
 import { createTestCipher } from '../../test-cipher'
-import { bible, picture } from '../m1b-art/fixture'
+import { picture } from '../m1b-art/fixture'
 import { writeScreeningEpub } from './books'
 import {
-	completion,
 	configuration,
 	directory,
 	first,
@@ -30,8 +30,8 @@ import {
 
 process.env.NL_REPLAY = ''
 const screening = process.argv.includes('--epub')
+const gateRoomId = `new-location-${entitySlug('河岸')}`
 const target = screening ? screeningDirectory : directory
-let classified = 0
 
 // Authored synthetic responses only: this fetch never delegates to a network.
 const synthetic: typeof globalThis.fetch = async (input, init) => {
@@ -53,36 +53,24 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
 		})
 	}
-	// Legacy branches key on the single user message's opening line; kernel
-	// requests declare their finish tool instead. Flattening every block keeps
-	// the detection working when the last message is a tool result or a
-	// structured content array.
-	const flattened = kernelRequestText(body)
-	const last = body.messages.at(-1).content
-	const prompt: string =
-		typeof last === 'string'
-			? last
-			: Array.isArray(last) && typeof last[0]?.text === 'string'
-				? last[0].text
-				: flattened
-	if (prompt.startsWith('Classify this EPUB illustration'))
-		return completion(
-			classified++ === 0
-				? { label: 'character', characterId: 'ada', reason: screeningReason }
-				: { label: 'irrelevant', reason: screeningReason },
-		)
-	// Kernel-era writer/review flow (spec §4.3/§4.4): chapter.plan once,
-	// scene.write per scene (check_nvs probe, then submit_scene), fidelity and
-	// style review lanes, ledger.update at chapter close. Every fixture chapter
-	// is a single paragraph, so one scene covers it exactly once.
+	// Kernel-era screening, writer/review, and synthesis requests declare their
+	// finish tool on the request body.
 	const kernel = kernelRequest(body)
+	if (kernel.tools.includes('submit_screening')) {
+		const isScene = kernel.text.includes('Archive path: scene.png')
+		return kernelSse('submit_screening', {
+			label: isScene ? 'character' : 'irrelevant',
+			...(isScene ? { characterId: 'new-character-ada' } : {}),
+			reason: screeningReason,
+		})
+	}
 	if (kernel.tools.includes('submit_plan'))
 		return kernelSse('submit_plan', {
 			scenes: [
 				{
 					title: 'Scene',
 					from: 'p0001',
-					to: 'p0001',
+					to: screening ? 'p0005' : 'p0001',
 					cast: [],
 					beats: ['adapt the single paragraph'],
 					targetLines: 1,
@@ -90,7 +78,7 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			],
 		})
 	if (kernel.tools.includes('submit_scene')) {
-		const nvs = 'scene 启程\nsource p0001-p0001\n\n: 一只纸船驶向灯火。'
+		const nvs = `scene 启程\nsource ${screening ? 'p0001-p0005' : 'p0001-p0001'}\n\n: 一只纸船驶向灯火。`
 		if (kernel.toolResults === 0) {
 			const probe = kernelSseTurn('Drafting the scene, then checking it.', [
 				{ name: 'check_nvs', args: { nvs } },
@@ -131,21 +119,28 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			(tool: { function: { name: string } }) =>
 				tool.function.name === 'submit_staging',
 		)
-	)
+	) {
+		const alreadyDeclared =
+			kernel.text.includes('Chapter 2') ||
+			kernel.text.includes('第二章') ||
+			kernel.text.includes('第三章')
 		return kernelSse('submit_staging', {
 			directives: [
-				{ afterLineId: '', op: 'bg', args: { asset: 'gate-room/day' } },
+				{ afterLineId: '', op: 'bg', args: { asset: `${gateRoomId}/day` } },
 			],
-			newAssets: [
-				{
-					id: 'gate-room/day',
-					kind: 'location',
-					description: '安静的河岸',
-					reason: '首次出现',
-				},
-			],
+			newAssets: alreadyDeclared
+				? []
+				: [
+						{
+							id: `${gateRoomId}/day`,
+							kind: 'location',
+							description: '安静的河岸',
+							reason: '首次出现',
+						},
+					],
 			merges: {},
 		})
+	}
 	// Kernel-era painter slots and visual audit answer through finish tools.
 	if (
 		body.tools?.some(
@@ -178,62 +173,89 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 	if (isPreviewSegmentRequest(body))
 		return kernelSse('submit_preview', {
 			summary: '纸船启程。',
-			characters: [],
-			locations: [],
+			characters: screening
+				? [
+						{
+							name: 'Ada',
+							aliases: [],
+							description: '黑发、蓝眼',
+							evidence: ['p0001', 'p0002', 'p0003', 'p0004', 'p0005'],
+						},
+					]
+				: [],
+			locations: screening
+				? []
+				: [
+						{
+							name: '河岸',
+							aliases: [],
+							description: '安静的河岸',
+							evidence: ['p0001'],
+						},
+					],
 			timelineNotes: [],
 			foreshadowingHints: [],
 		})
 	if (isDigestRequest(body))
 		return kernelSse('submit_digest', { summary: '纸船继续前行。' })
-	assert.ok(prompt.includes('Chapter previews:'), prompt.slice(0, 200))
-	const ids = [
-		...new Set(
-			[
-				...prompt
-					.split('Chapter previews:')[1]
-					.matchAll(/"chapterId":"([^"]+)"/g),
-			].map((match) => match[1]),
-		),
-	]
-	return completion({
-		overview: '纸船与旅人的旅程。',
-		chapters: ids.map((chapterId) => ({ chapterId, progress: '继续前行。' })),
-		biblePatch: [
-			{
-				op: 'add',
-				kind: 'style',
-				entry: {
-					id: 'style',
-					status: 'candidate',
-					description: '柔和赛璐璐插画',
+	if (kernel.tools.includes('submit_disambiguation'))
+		return kernelSse('submit_disambiguation', {
+			verdict: 'merge',
+			canonicalName: 'Ada',
+			reason: 'Same entity',
+			evidence: [],
+		})
+	if (kernel.tools.includes('submit_importance_verdicts')) {
+		const section = kernel.text.split('Borderline candidates:\n')[1] ?? ''
+		const ids = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map((m) => m[1])
+		return kernelSse('submit_importance_verdicts', {
+			verdicts: ids.map((id) => ({ id, keep: true, reason: 'gate fixture' })),
+		})
+	}
+	if (kernel.tools.includes('submit_entity_card')) {
+		const name = /^Entity: (.+) \(/m.exec(kernel.text)?.[1] ?? ''
+		if (name === 'Ada')
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: '黑发、蓝眼的少女。',
+				evidence: [{ chapterId: 'ch0001', paragraphId: 'p0001' }],
+				relations: [],
+				visual: {
+					anchors: ['黑发', '发卡'],
+					colors: {
+						hair: 'black hair',
+						eyes: 'blue eyes',
+						outfit: 'blue uniform',
+					},
+					costumes: [{ id: 'uniform', description: '蓝色制服' }],
 				},
-			},
-			{
-				op: 'add',
-				kind: 'location',
-				entry: {
-					id: 'gate-room',
-					name: '河岸',
-					status: 'candidate',
-					description: '安静的河岸',
-				},
-			},
-			...(screening
-				? [
-						{
-							op: 'add',
-							kind: 'character',
-							entry: {
-								...bible.characters[0],
-								status: 'candidate',
-								firstSeenChapter: ids[0],
-							},
-						},
-					]
-				: []),
-		],
-		glossaryPatch: [],
-	})
+			})
+		const chapterId =
+			/^Appears in chapters:\s*([\w-]+)/m.exec(kernel.text)?.[1] ?? 'ch0001'
+		if (name === '河岸')
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: '安静的河岸',
+				evidence: [{ chapterId, paragraphId: 'p0001' }],
+				relations: [],
+			})
+		return kernelSse('submit_entity_card', {
+			aliases: [],
+			description: `${name || 'Entity'}。`,
+			evidence: [{ chapterId, paragraphId: 'p0001' }],
+			relations: [],
+		})
+	}
+	if (kernel.tools.includes('submit_volume_arcs'))
+		return kernelSse('submit_volume_arcs', {
+			arcs: [],
+			timeline: [],
+			foreshadowing: [],
+			glossary: [],
+		})
+	throw new Error(
+		`Unexpected m4-gate request; finish tools: ${kernel.tools.join(', ') || '(none)'}`,
+	)
 }
 
 const root = await mkdtemp(join(homedir(), '.m4-gate-author-'))

@@ -26,7 +26,6 @@ export type StepContext = {
 	workId: string
 	chapterId: string
 	link: ChapterLink
-	desensitized: boolean
 	/**
 	 * Soft-failure channel: the step finished but left something for the
 	 * creator — a partial scene, review blockers that survived the fix-verify
@@ -133,9 +132,8 @@ export function failureKind(error: Error): IssueKind {
 		(error instanceof TextModelError || error instanceof AgentRunError) &&
 		error.code !== undefined
 	)
-		return (issueKinds as readonly string[]).includes(error.code)
-			? (error.code as IssueKind)
-			: 'unknown'
+		return issueKindOf(error.code) ?? 'unknown'
+	if ('code' in error) return issueKindOf(error.code) ?? 'unknown'
 	return 'unknown'
 }
 
@@ -949,12 +947,11 @@ export class ChapterScheduler {
 			)
 			task.phase = name
 			this.onChange?.()
-			const result = await this.attempt(task, name, (desensitized, signal) => {
+			const result = await this.attempt(task, name, (_desensitized, signal) => {
 				const context = {
 					workId: task.work_id,
 					chapterId: task.ref_id,
 					link,
-					desensitized,
 					resumingBudget: task.error_type === 'budget_paused',
 					recordStepIssue: (detail: string) => {
 						if (!this.current(task)) return

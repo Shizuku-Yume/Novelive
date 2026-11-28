@@ -46,33 +46,6 @@ export interface ToolDisplay {
 	suppressResultText: boolean
 }
 
-/** 已登记的全部后端工具名，单元测试用 */
-export const toolNames: readonly string[] = [
-	'get_work_overview',
-	'search_source',
-	'read_source',
-	'read_script',
-	'search_bible',
-	'read_bible_entry',
-	'list_assets',
-	'view_asset',
-	'get_production_issues',
-	'read_rules',
-	'diff_versions',
-	'read_trace',
-	'draft_rules',
-	'recall_history',
-	'propose_bible_change',
-	'propose_glossary_change',
-	'propose_adaptation_notes',
-	'propose_rule',
-	'propose_rewrite_scene',
-	'propose_redraw_image',
-	'propose_redo_chapter',
-	'propose_resynthesize_volume',
-	'spawn_agent',
-]
-
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value)
 

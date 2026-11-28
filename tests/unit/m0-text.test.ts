@@ -13,7 +13,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
 	buildTextModel,
 	createTextStream,
-	parseModelJson,
 	suggestContextWindow,
 	testTextConnection,
 	textResultError,
@@ -29,6 +28,7 @@ const directory =
 	process.env.NL_CASSETTE_DIR ?? 'tests/fixtures/text-models/synthetic'
 const [chat] = smokeProfiles
 const configured = smokeConnection(chat, baseUrl, 'offline-placeholder')
+const visionConfigured = { ...configured, vision: true }
 const format = (options: Parameters<typeof createReplayFetch>[0] = {}) =>
 	createReplayFetch({
 		mode: 'strict',
@@ -40,31 +40,6 @@ const format = (options: Parameters<typeof createReplayFetch>[0] = {}) =>
 	})
 
 describe('M0 text model adapter', () => {
-	it.each([
-		'{"ok":true}',
-		'```json\n{"ok":true}\n```',
-		'```json{"ok":true}```',
-		'```{"ok":true}```',
-		'Before\n```JSON {"ok":true}\n```\nAfter\n```json\n{"ok":false}\n```',
-		'Unexpected preamble\n```json\n{"ok":true}\n```',
-		'```text\nIgnore this block.\n```\n```\n{"ok":true}\n```\n```json\n{"ok":false}\n```',
-		'```json5\n{"ok":false}\n```\n```json\n{"ok":true}\n```',
-		'```json-schema\n{"ok":false}\n```\n```json\n{"ok":true}\n```',
-		'```json5{"ok":false}```\n```json\n{"ok":true}\n```',
-	])('decodes bare or fenced JSON: %s', (text) => {
-		expect(parseModelJson(text)).toEqual({ ok: true })
-	})
-
-	it.each([
-		'Unexpected preamble\n{"ok":true}',
-		'```json\nInvalid JSON\n```\n```json\n{"ok":true}\n```',
-	])(
-		'rejects invalid JSON rather than looking for another object: %s',
-		(text) => {
-			expect(() => parseModelJson(text)).toThrow(SyntaxError)
-		},
-	)
-
 	it('uses catalog output limits and bounds private-model slots by their configured cap', () => {
 		const gemini = buildTextModel(configured)
 		expect(gemini.maxTokens).toBe(64_000)
@@ -232,7 +207,10 @@ describe('M0 text model adapter', () => {
 			})
 			await expect(
 				testTextConnection(
-					smokeConnection(profile, baseUrl, 'offline-placeholder'),
+					{
+						...smokeConnection(profile, baseUrl, 'offline-placeholder'),
+						...(profile.image ? { vision: true } : {}),
+					},
 					{
 						image: profile.image,
 						fetch,
@@ -281,7 +259,7 @@ describe('M0 text model adapter', () => {
 		const fetch = vi.fn(format())
 		await expect(
 			testTextConnection(
-				{ ...configured, model: `fixture-${fixture}` },
+				{ ...visionConfigured, model: `fixture-${fixture}` },
 				{ fetch, image: chat.image },
 			),
 		).rejects.toMatchObject({ code })
@@ -345,7 +323,7 @@ describe('M0 text model adapter', () => {
 		const fetch = vi.fn(format())
 		await expect(
 			testTextConnection(
-				{ ...configured, model: `fixture-${fixture}` },
+				{ ...visionConfigured, model: `fixture-${fixture}` },
 				{ fetch, image: chat.image },
 			),
 		).resolves.toMatchObject({ usage: { totalTokens } })
@@ -357,7 +335,7 @@ describe('M0 text model adapter', () => {
 		async (fault) => {
 			const fetch = vi.fn(format()).mockImplementationOnce(format({ fault }))
 			await expect(
-				testTextConnection(configured, { fetch, image: chat.image }),
+				testTextConnection(visionConfigured, { fetch, image: chat.image }),
 			).resolves.toMatchObject({ usage: { totalTokens: 13 } })
 			expect(fetch).toHaveBeenCalledTimes(2)
 		},
@@ -436,7 +414,7 @@ describe('M0 text model adapter', () => {
 	it('reports exhausted disconnects as network errors after two retries', async () => {
 		const fetch = vi.fn(format({ fault: 'disconnect' }))
 		await expect(
-			testTextConnection(configured, { fetch, image: chat.image }),
+			testTextConnection(visionConfigured, { fetch, image: chat.image }),
 		).rejects.toMatchObject({ code: 'network' })
 		expect(fetch).toHaveBeenCalledTimes(3)
 	})
@@ -444,7 +422,11 @@ describe('M0 text model adapter', () => {
 	it('attributes idle aborts to the watchdog and retries twice', async () => {
 		const fetch = vi.fn(format({ delayMs: 100 }))
 		await expect(
-			testTextConnection(configured, { fetch, image: chat.image, idleMs: 5 }),
+			testTextConnection(visionConfigured, {
+				fetch,
+				image: chat.image,
+				idleMs: 5,
+			}),
 		).rejects.toMatchObject({
 			code: 'network',
 			message: expect.stringContaining('watchdog'),
@@ -494,7 +476,7 @@ describe('M0 text model adapter', () => {
 	it('does not send an already-cancelled request', async () => {
 		const fetch = vi.fn(format())
 		await expect(
-			testTextConnection(configured, {
+			testTextConnection(visionConfigured, {
 				fetch,
 				signal: AbortSignal.abort(),
 				image: chat.image,
@@ -512,7 +494,7 @@ describe('M0 text model adapter', () => {
 			return response
 		})
 		await expect(
-			testTextConnection(configured, {
+			testTextConnection(visionConfigured, {
 				fetch,
 				signal: controller.signal,
 				image: chat.image,
@@ -626,144 +608,6 @@ describe('M0 text model adapter', () => {
 		}
 	})
 
-	it('terminates persistent reasoning-only checkpoint replies within the turn budget', async () => {
-		const scratch = await mkdtemp(join(tmpdir(), 'novelive-m0-checkpoint-'))
-		try {
-			const model = buildTextModel({
-				...configured,
-				model: 'devin-swe-2-1',
-				contextWindow: 1_000_000,
-				maxOutputTokens: 16_000,
-			})
-			// Reasoning-only replies, each with distinct thinking content:
-			// checkpoint rows are keyed by request hash plus body content, and
-			// rejecting one row rejects every row with identical bytes — a
-			// production checkpoint directory holds distinct paid replies, so
-			// the seed must too.
-			let seed = 0
-			const reasoningOnly = () => {
-				seed++
-				const chunks = [
-					{
-						choices: [
-							{ index: 0, delta: { reasoning_content: `Thinking ${seed}` } },
-						],
-					},
-					{
-						choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-					},
-					{
-						choices: [],
-						usage: {
-							prompt_tokens: 7,
-							completion_tokens: 5,
-							completion_tokens_details: { reasoning_tokens: 5 },
-						},
-					},
-				]
-				return `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`
-			}
-			// Record the checkpoint rows up front with a plain record-mode
-			// fetch: the checkpoint replay wrapper dedups repeated requests, so
-			// seeding through it cannot create the duplicate rows a sequence of
-			// paid replies would leave in a production checkpoint directory.
-			const recorder = createReplayFetch({
-				mode: 'record',
-				directory: join(scratch, 'checkpoint'),
-				fetch: async () =>
-					new Response(reasoningOnly(), {
-						headers: { 'content-type': 'text/event-stream' },
-					}),
-			})
-			const bodyFor = (tokens: number) =>
-				JSON.stringify({
-					model: 'devin-swe-2-1',
-					messages: [{ role: 'user', content: 'Reply OK' }],
-					max_completion_tokens: tokens,
-					stream: true,
-					stream_options: { include_usage: true },
-					store: false,
-				})
-			const preflight = (tokens: number) =>
-				new Request('https://relay.invalid/v1/chat/completions', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: bodyFor(tokens),
-				})
-			// One row per billable reply the unbounded loop would have consumed:
-			// the initial 8000-token request, then the raise to 16000 plus the
-			// reject resends at the same cap.
-			for (const [tokens, count] of [
-				[8_000, 1],
-				[16_000, 4],
-			] as const)
-				for (let index = 0; index < count; index++)
-					await (await recorder(preflight(tokens))).text()
-			// The production shape: no replay mode, only a checkpoint directory.
-			// The checkpoint chain internally records with reuseRecorded, so
-			// seeded rows serve as rejectable checkpoints and rejections are
-			// honored — replay mode never consults the rejection set at all.
-			let pendingSave: (() => Promise<void>) | undefined
-			const recording = createReplayFetch({
-				// Explicit mode: the strict test environment disables the
-				// checkpoint machinery through usesReplyCheckpoint otherwise;
-				// 'record' is what the checkpoint chain runs in production.
-				mode: 'record',
-				checkpointDirectory: join(scratch, 'checkpoint'),
-				fetch: async () =>
-					new Response(reasoningOnly(), {
-						headers: { 'content-type': 'text/event-stream' },
-					}),
-				// No spend guard here, so nothing marks usage settlement; the
-				// marker declares the reply checkpointable, matching what the
-				// production spend path establishes asynchronously once usage is
-				// observed.
-				checkpointResponse: () => true,
-				onCheckpointReply: (save) => {
-					pendingSave = save
-				},
-			})
-			let calls = 0
-			const counting = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-				calls++
-				return recording(input, init)
-			})
-			const result = await createTextStream({
-				fetch: counting,
-				// Persisting the consumed reply before the reasoning resend is the
-				// production wiring (writing/request.ts saveReply): without it the
-				// resend races the asynchronous checkpoint write and pays upstream
-				// for a reply that would have been reuseable.
-				onReasoningRetry: async () => {
-					await pendingSave?.()
-				},
-			})(
-				model,
-				normalizeContext({
-					messages: [{ role: 'user', content: 'Reply OK', timestamp: 0 }],
-				}),
-				{ apiKey: 'offline-placeholder', maxTokens: 8_000 },
-			).result()
-			// 1 initial + 1 budget-raise resend + 2 checkpoint-reject resends
-			// (the default turn budget) — then the run fails instead of looping.
-			expect(calls).toBe(4)
-			expect(result.stopReason).toBe('error')
-			expect(textResultError(result, 'Model error').code).toBe(
-				'reasoning_limit',
-			)
-			// Billed usage is never rolled back: every reasoning-only reply
-			// billed 12 tokens, and the terminal error carries their sum across
-			// all four attempts (the resends replay checkpointed bytes, but the
-			// usage they represent was billed upstream once per dispatched
-			// request — the transport cannot know a replay served it, so
-			// accounting counts every consumed reply).
-			expect(result.usage.input).toBe(28)
-			expect(result.usage.output).toBe(20)
-		} finally {
-			await rm(scratch, { recursive: true, force: true })
-		}
-	})
-
 	it('classifies provider context-overflow rejections as context_limit', async () => {
 		const model = buildTextModel({
 			...configured,
@@ -816,5 +660,50 @@ describe('M0 text model adapter', () => {
 			{ apiKey: 'offline-placeholder' },
 		).result()
 		expect(textResultError(result, 'Model error').code).toBe('invalid_config')
+	})
+
+	it('sends long cacheRetention when compat supports it and degrades to short otherwise', async () => {
+		const bodies: Record<string, unknown>[] = []
+		const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+			bodies.push(JSON.parse(String(init?.body ?? '{}')))
+			return new Response(
+				'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+				{ headers: { 'content-type': 'text/event-stream' } },
+			)
+		})
+		const supported = buildTextModel({
+			...configured,
+			model: 'devin-swe-2-1',
+			contextWindow: 32_768,
+		})
+		const unsupported = {
+			...supported,
+			compat: { ...supported.compat, supportsLongCacheRetention: false },
+		}
+		for (const model of [supported, unsupported]) {
+			await createTextStream({ fetch, turnRetries: 0 })(
+				model,
+				normalizeContext({
+					messages: [{ role: 'user', content: 'Reply OK', timestamp: 0 }],
+				}),
+				{ apiKey: 'offline-placeholder', cacheRetention: 'long' },
+			).result()
+		}
+		expect(bodies).toHaveLength(2)
+		expect(bodies[0].prompt_cache_retention).toBe('24h')
+		expect(bodies[1].prompt_cache_retention).toBeUndefined()
+	})
+
+	it('sets image input modality strictly from config.vision without forcing', () => {
+		// Catalog model gemini-3.8-flash supports images in pi-ai catalog, but
+		// buildTextModel must only enable image input when config.vision is true.
+		expect(buildTextModel(configured).input).toEqual(['text'])
+		expect(buildTextModel({ ...configured, vision: false }).input).toEqual([
+			'text',
+		])
+		expect(buildTextModel({ ...configured, vision: true }).input).toEqual([
+			'text',
+			'image',
+		])
 	})
 })

@@ -286,24 +286,6 @@ function temporalPoint(
 const pointKey = ({ field, value, chapterId }: Point) =>
 	JSON.stringify([field, value, chapterId])
 
-export function proposalKeys(item: Patch, observedChapter?: string) {
-	const located =
-		observedChapter &&
-		temporalField(item.kind) &&
-		(item.op === 'add' || item.op === 'update')
-	const point = located
-		? temporalPoint(item.kind, item.entry, observedChapter)
-		: undefined
-	return {
-		content: JSON.stringify(item),
-		observation: point
-			? pointKey(point)
-			: located
-				? observedChapter
-				: undefined,
-	}
-}
-
 function existingHistory(
 	current: Entry | undefined,
 	kind: keyof Bible,

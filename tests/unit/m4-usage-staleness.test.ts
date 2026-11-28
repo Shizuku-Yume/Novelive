@@ -314,7 +314,6 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 				workId,
 				chapterId: 'c1',
 				link: 'none',
-				desensitized: false,
 				signal: new AbortController().signal,
 			})
 			await expect(art().candidates(bible, ['c1'])).rejects.toBe(painted)

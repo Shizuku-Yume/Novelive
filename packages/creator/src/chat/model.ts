@@ -1,4 +1,8 @@
-import { Agent, type AgentOptions } from '@earendil-works/pi-agent-core'
+import {
+	Agent,
+	type AgentMessage,
+	type AgentOptions,
+} from '@earendil-works/pi-agent-core'
 import { cleanupSessionResources, type Message } from '@earendil-works/pi-ai'
 import {
 	type AgentContext as KernelContext,
@@ -18,6 +22,28 @@ import {
 	compactionSummarySchema,
 	transcriptLines,
 } from './compaction'
+
+const imageUnsupportedText =
+	'[this connection cannot see images — do not describe what the image looks like; work from textual evidence only]'
+
+function stripImagesForTextOnly<T extends AgentMessage | Message>(
+	message: T,
+): T {
+	if (
+		!('role' in message) ||
+		message.role !== 'user' ||
+		!Array.isArray(message.content)
+	)
+		return message
+	let changed = false
+	const content = message.content.map((part) => {
+		if (typeof part !== 'object' || part === null || part.type !== 'image')
+			return part
+		changed = true
+		return { type: 'text' as const, text: imageUnsupportedText }
+	})
+	return changed ? { ...message, content } : message
+}
 
 export class ChatModels {
 	private readonly fetch: typeof globalThis.fetch
@@ -47,34 +73,36 @@ export class ChatModels {
 		onEvent?: Parameters<Agent['subscribe']>[0],
 	) {
 		signal.throwIfAborted()
+		const model = buildTextModel(connection)
+		const canSeeImages = model.input.includes('image')
+		const initialMessages = options.initialState?.messages?.map((message) =>
+			canSeeImages ? message : stripImagesForTextOnly(message),
+		)
+		const safePrompt =
+			prompt && !canSeeImages ? stripImagesForTextOnly(prompt) : prompt
 		const stream = createTextStream({
 			fetch: this.fetch,
 			streaming: true,
 		})
 		const agent = new Agent({
 			...options,
-			streamFn: stream,
+			streamFn: (current, context, streamOptions) =>
+				stream(current, context, {
+					...streamOptions,
+					cacheRetention: 'long',
+				}),
 			getApiKey: () => connection.apiKey,
 			initialState: {
 				...options.initialState,
-				model: buildTextModel(
-					connection,
-					[...(options.initialState?.messages ?? []), prompt].some(
-						(message) =>
-							message?.role === 'user' &&
-							Array.isArray(message.content) &&
-							message.content.some(
-								(part: { type?: string }) => part.type === 'image',
-							),
-					),
-				),
+				...(initialMessages !== undefined ? { messages: initialMessages } : {}),
+				model,
 			},
 		})
 		const abort = () => agent.abort()
 		signal.addEventListener('abort', abort, { once: true })
 		const unsubscribe = onEvent && agent.subscribe(onEvent)
 		try {
-			if (prompt) await agent.prompt(prompt)
+			if (safePrompt) await agent.prompt(safePrompt)
 			else await agent.continue()
 			signal.throwIfAborted()
 			if (agent.state.errorMessage) {

@@ -17,7 +17,7 @@ import {
 	kernelSseTurn,
 } from '../../kernel-sse'
 import { createTestCipher } from '../../test-cipher'
-import { bible, picture } from '../m1b-art/fixture'
+import { picture } from '../m1b-art/fixture'
 import {
 	artDirectory,
 	configuration,
@@ -40,9 +40,9 @@ let hits = 0
 
 /** One scene per chapter: both fixture chapters are a single paragraph. */
 const sceneNvs = {
-	paperBoat: 'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。',
+	paperBoat: 'scene 纸船\nsource p0001-p0003\n\n: 暮色中，一只纸船从桥下漂过。',
 	lamplight:
-		'scene 灯火\nsource p0001-p0001\n\n: 桥边的灯亮了，纸船继续向前漂。',
+		'scene 灯火\nsource p0001-p0002\n\n: 桥边的灯亮了，纸船继续向前漂。',
 } as const
 
 const proposedMarks = [
@@ -77,7 +77,7 @@ function kernelStage(
 				{
 					title: lamplight ? '灯火' : '纸船',
 					from: 'p0001',
-					to: 'p0001',
+					to: lamplight ? 'p0002' : 'p0003',
 					cast: [],
 					beats: ['adapt the single paragraph'],
 					targetLines: 1,
@@ -134,43 +134,6 @@ function kernelStage(
 	return undefined
 }
 
-function completion(content: string, tool?: string) {
-	const delta = tool
-		? {
-				tool_calls: [
-					{
-						index: 0,
-						id: 'submit-review',
-						type: 'function',
-						function: { name: tool, arguments: content },
-					},
-				],
-			}
-		: { content }
-	const frames = [
-		{
-			choices: [
-				{
-					index: 0,
-					delta: { role: 'assistant', ...delta },
-					finish_reason: null,
-				},
-			],
-		},
-		{
-			choices: [
-				{ index: 0, delta: {}, finish_reason: tool ? 'tool_calls' : 'stop' },
-			],
-		},
-	]
-	return new Response(
-		`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`,
-		{
-			headers: { 'content-type': 'text/event-stream' },
-		},
-	)
-}
-
 const synthetic: typeof globalThis.fetch = async (input, init) => {
 	const request = new Request(input, init)
 	assert.equal(new URL(request.url).origin, 'https://relay.invalid')
@@ -209,7 +172,10 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 						{
 							afterLineId: '',
 							op: 'show',
-							args: { asset: 'ada/uniform/neutral', slot: 'center' },
+							args: {
+								asset: 'new-character-ada/uniform/neutral',
+								slot: 'center',
+							},
 						},
 					],
 			newAssets: second
@@ -226,12 +192,6 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 							id: 'room/day',
 							kind: 'location',
 							description: '暮色中的安静桥边',
-							reason: '首次出现',
-						},
-						{
-							id: 'ada/uniform/neutral',
-							kind: 'character',
-							description: '暮色中的制服身影',
 							reason: '首次出现',
 						},
 					],
@@ -274,7 +234,16 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			summary: kernelRequestText(body).includes('桥边的灯亮了')
 				? '灯火照亮纸船的去路。'
 				: '纸船在暮色中经过桥下。',
-			characters: [],
+			characters: [
+				{
+					name: 'Ada',
+					aliases: [],
+					description: '黑发、蓝眼',
+					evidence: kernelRequestText(body).includes('桥边的灯亮了')
+						? ['p0001', 'p0002']
+						: ['p0001', 'p0002', 'p0003'],
+				},
+			],
 			locations: [],
 			timelineNotes: [],
 			foreshadowingHints: [],
@@ -283,33 +252,49 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 		return kernelSse('submit_digest', {
 			summary: '一只纸船在暮光中启程。',
 		})
-	assert.ok(prompt.includes('Chapter previews:'), prompt.slice(0, 120))
-	return completion(
-		JSON.stringify({
-			overview: '暮色下，纸船穿过旧桥，随灯火继续漂流。',
-			chapters: ['ch0001', 'ch0002'].map((chapterId) => ({
-				chapterId,
-				progress: '纸船继续漂流。',
-			})),
-			biblePatch: [
-				{ op: 'add', kind: 'style', entry: bible.style },
-				{
-					op: 'add',
-					kind: 'character',
-					entry: {
-						...bible.characters[0],
-						status: 'candidate',
-						firstSeenChapter: 'ch0001',
-					},
-				},
-				{
-					op: 'add',
-					kind: 'location',
-					entry: { ...bible.locations[0], status: 'candidate' },
-				},
+	const { tools, text } = kernelRequest(body)
+	if (tools.includes('submit_disambiguation'))
+		return kernelSse('submit_disambiguation', {
+			verdict: 'merge',
+			canonicalName: 'Ada',
+			reason: 'Same entity',
+			evidence: [],
+		})
+	if (tools.includes('submit_importance_verdicts')) {
+		const section = text.split('Borderline candidates:\n')[1] ?? ''
+		const ids = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map((m) => m[1])
+		return kernelSse('submit_importance_verdicts', {
+			verdicts: ids.map((id) => ({ id, keep: true, reason: 'gate fixture' })),
+		})
+	}
+	if (tools.includes('submit_entity_card'))
+		return kernelSse('submit_entity_card', {
+			aliases: [],
+			description: '黑发、蓝眼的少女。',
+			evidence: [
+				{ chapterId: 'ch0001', paragraphId: 'p0001' },
+				{ chapterId: 'ch0002', paragraphId: 'p0001' },
 			],
-			glossaryPatch: [],
-		}),
+			relations: [],
+			visual: {
+				anchors: ['黑发', '发卡'],
+				colors: {
+					hair: 'black hair',
+					eyes: 'blue eyes',
+					outfit: 'blue uniform',
+				},
+				costumes: [{ id: 'uniform', description: '蓝色制服' }],
+			},
+		})
+	if (tools.includes('submit_volume_arcs'))
+		return kernelSse('submit_volume_arcs', {
+			arcs: [],
+			timeline: [],
+			foreshadowing: [],
+			glossary: [],
+		})
+	throw new Error(
+		`Unexpected m1b-gate request; finish tools: ${tools.join(', ') || '(none)'}`,
 	)
 }
 
@@ -374,7 +359,11 @@ try {
 			workId,
 			mainVisualId: 'visual-1',
 			characters: [
-				{ characterId: 'ada', costumeId: 'uniform', candidateId: 'costume-1' },
+				{
+					characterId: visual!.characters[0].characterId,
+					costumeId: 'uniform',
+					candidateId: 'costume-1',
+				},
 			],
 			supplementalIds: [],
 		})
@@ -417,6 +406,7 @@ try {
 			'done',
 			JSON.stringify(session.snapshot()),
 		)
+		assert.equal(session.snapshot().chapters[0].issue, undefined)
 		assert.ok(session.snapshot().chapters[1].issue)
 		assert.ok(hits > 0, 'Expected exact matches from the existing art cassette')
 		console.log(

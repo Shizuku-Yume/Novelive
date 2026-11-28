@@ -4,8 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
 	loadPrompt,
 	MissingPromptVariableError,
-	promptCatalog,
-	renderPrompt,
 	UnknownPromptError,
 } from '../../packages/creator/src/agent/index.js'
 import { pool } from '../../packages/creator/src/agent/pool.js'
@@ -38,16 +36,8 @@ describe('prompt assets', () => {
 		expect(rendered).not.toContain('{{language}}')
 	})
 
-	it('catalog enumerates every bundled prompt', () => {
-		const ids = promptCatalog.map((ref) => ref.id)
-		expect(ids).toContain('preview.chapter')
-		expect(ids.length).toBe(Object.keys(promptAssets).length)
-		for (const ref of promptCatalog)
-			expect(ref.version).toBeGreaterThanOrEqual(1)
-	})
-
 	it('throws on missing variables and unknown prompts', () => {
-		expect(() => renderPrompt('preview.chapter', {})).toThrow(
+		expect(() => loadPrompt('preview.chapter').render({})).toThrow(
 			MissingPromptVariableError,
 		)
 		expect(() => loadPrompt('no.such.prompt')).toThrow(UnknownPromptError)

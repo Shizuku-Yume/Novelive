@@ -17,7 +17,9 @@ import { runSample, type SampleRunResult } from './lib/driver'
 import {
 	EVAL_HARD_IMAGE_CAP,
 	EVAL_HARD_TOKEN_CAP,
-	type RunBudget,
+	type EvalBudget,
+	readSampleSpend,
+	remainingRunBudget,
 	validateRunBudget,
 } from './lib/driver-budget'
 import { loadRelayCredentials } from './lib/driver-env'
@@ -33,7 +35,7 @@ type CliOptions = {
 	chapters: number
 	stages: EvalStage[]
 	sourceChapters?: number
-	budget: RunBudget
+	budget: EvalBudget
 	/** `--baseline`: marks the report as the unmodified-baseline run. */
 	baseline: boolean
 }
@@ -144,17 +146,24 @@ export async function main(argv: readonly string[]): Promise<void> {
 	const samples = await resolveSamples(cli.samples)
 	const results: SampleRunResult[] = []
 	const failures: { sampleId: string; error: string }[] = []
-
+	const spent = { tokens: 0, images: 0 }
 	for (const sample of samples) {
 		try {
+			const runBudget = remainingRunBudget(cli.budget, spent, {
+				runId: 'eval',
+			})
 			const result = await runSample(sample, {
 				chapters: cli.chapters,
 				stages: cli.stages,
 				budget: cli.budget,
+				runBudget,
 				relay,
 				sourceChapters: cli.sourceChapters,
 				log: (line) => console.log(`  ${line}`),
 			})
+			const sampleSpend = readSampleSpend(result.projectDir, 'eval')
+			spent.tokens += sampleSpend.tokens
+			spent.images += sampleSpend.images
 			results.push(result)
 		} catch (error) {
 			// A driver-level crash on one sample must not kill the run: the

@@ -3670,3 +3670,164 @@ test('failed entity card does not consume a major character slot and leading U+3
 	expect(majors).toHaveLength(cap)
 	expect(majors.map((c) => c.name)).toContain(names[charCount - 1])
 })
+
+test('all units fail → throws, nothing persisted', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	const calledTools: string[] = []
+	const unavailableFetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		calledTools.push(...kernelFinishTools(body))
+		return new Response(
+			JSON.stringify({ error: { message: 'Service unavailable' } }),
+			{ status: 503 },
+		)
+	}
+
+	await expect(
+		synthesizeVolume(project, 'v1', chapters, {
+			...options,
+			fetch: unavailableFetch,
+		}),
+	).rejects.toBeInstanceOf(AgentRunError)
+	expect(calledTools).not.toContain('submit_volume_arcs')
+	await expect(project.read(files.result)).rejects.toMatchObject({
+		code: 'ENOENT',
+	})
+	expect((await readBible(project)).character).toEqual([confirmed])
+
+	// Zero entity seeds: when arcs fails with a transport/model error, volume still throws and writes nothing.
+	const zeroSeedRoot = await mkdtemp(join(tmpdir(), 'novelive-synth-allfail-'))
+	try {
+		using zeroProject = await Project.create(join(zeroSeedRoot, 'project'), {
+			formatVersion,
+			seriesId: 'paper',
+			title: 'Paper Sea',
+			volumeIds: ['v1'],
+		})
+		await zeroProject.write(projectFiles.volume('v1'), {
+			formatVersion,
+			volumeId: 'v1',
+			title: 'v1',
+			workIds: [workId],
+		})
+		await zeroProject.write(projectFiles.work('v1', workId), {
+			formatVersion,
+			workId,
+			title: 'v1',
+			chapterIds: ['c1'],
+			version: 0,
+			minReaderVersion: 1,
+			appVersion: '0.1.0',
+			language: 'en',
+			settings: defaultWorkSettings(),
+		})
+		await zeroProject.write(
+			projectFiles.chapter({ volumeId: 'v1', workId, chapterId: 'c1' }),
+			{
+				formatVersion,
+				chapterId: 'c1',
+				title: 'c1',
+				sceneIds: [],
+				paragraphIds: ['p0001'],
+				cg: [],
+			},
+		)
+		await zeroProject.writeFile(
+			projectFiles.chapterText('c1'),
+			'An empty shore.\n',
+		)
+		await new SourceIndex(zeroProject.database).importChapter(
+			zeroProject,
+			workId,
+			'c1',
+			['p0001'],
+		)
+		await zeroProject.write(projectFiles.preview('c1'), {
+			formatVersion,
+			chapterId: 'c1',
+			summary: 'Empty shore.',
+			characters: [],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+		await expect(
+			synthesizeVolume(zeroProject, 'v1', ['c1'], {
+				...options,
+				fetch: unavailableFetch,
+			}),
+		).rejects.toBeInstanceOf(AgentRunError)
+		await expect(zeroProject.read(files.result)).rejects.toMatchObject({
+			code: 'ENOENT',
+		})
+	} finally {
+		await rm(zeroSeedRoot, { recursive: true, force: true })
+	}
+})
+
+test('rerun skips journal reuse while still recording agent_run and agent_event trace rows', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	let requestCount = 0
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		requestCount++
+		const body = await new Request(input, init).json()
+		const tools = kernelFinishTools(body)
+		const text = kernelRequestText(body)
+		if (tools.includes('submit_importance_verdicts')) {
+			const section = text.split('Borderline candidates:\n')[1] ?? ''
+			const candidates = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map(
+				(m) => m[1],
+			)
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: candidates.map((id) => ({ id, keep: true, reason: 'x' })),
+			})
+		}
+		if (tools.includes('submit_entity_card')) {
+			const name = /^Entity: (.+) \(/m.exec(text)?.[1] ?? ''
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: name === 'Ada' ? confirmed.identity : `${name} card.`,
+				evidence: [{ chapterId: 'c1', paragraphId: 'p0001' }],
+				relations: [],
+			})
+		}
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		throw new Error(`unexpected request: ${tools.join(',')}`)
+	}
+	const countRows = (table: 'agent_run' | 'agent_event') =>
+		(
+			project.database
+				.prepare(`SELECT COUNT(*) AS count FROM ${table}`)
+				.get() as { count: number }
+		).count
+
+	// Run 1 & Run 2 settle the bible; Run 3 verifies normal journal reuse (0 new requests/rows).
+	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
+	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
+	const settledRequests = requestCount
+	const settledRuns = countRows('agent_run')
+	const settledEvents = countRows('agent_event')
+
+	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
+	expect(requestCount).toBe(settledRequests)
+	expect(countRows('agent_run')).toBe(settledRuns)
+	expect(countRows('agent_event')).toBe(settledEvents)
+
+	// Rerun with identical inputs bypasses reuse (3 entity cards + 1 arcs) while still writing trace rows.
+	await synthesizeVolume(project, 'v1', chapters, {
+		...options,
+		rerun: true,
+		fetch,
+	})
+	expect(requestCount).toBe(settledRequests + 4)
+	expect(countRows('agent_run')).toBe(settledRuns + 4)
+	expect(countRows('agent_event')).toBeGreaterThan(settledEvents)
+})

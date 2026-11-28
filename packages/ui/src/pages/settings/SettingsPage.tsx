@@ -88,6 +88,11 @@ export function readableError(error: unknown): ReadableError {
 		stale_revision: t('内容已改变，请刷新后重试。'),
 		invalid_config:
 			readable ?? t('配置无效，请检查接口地址、API Key、模型名和上下文长度。'),
+		vision_unsupported:
+			readable ??
+			t(
+				'该角色所选模型不支持图片输入，请在模型设置中开启识图或更换支持识图的模型。',
+			),
 		unsupported: readable ?? t('当前模型不支持此项。'),
 		cancelled: t('已取消测试。'),
 		creator_down: t('创作端已断开，重新连接后可再测试。'),

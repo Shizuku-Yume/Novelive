@@ -12,6 +12,7 @@ export const issueKinds = [
 	'not_found',
 	'moderation',
 	'invalid_config',
+	'vision_unsupported',
 	'reasoning_limit',
 	'context_limit',
 	'cancelled',

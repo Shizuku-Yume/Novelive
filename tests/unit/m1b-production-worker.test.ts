@@ -35,7 +35,7 @@ import {
 	SpendBudgetError,
 } from '../../packages/creator/src/usage/spend'
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
-import { configuration, original } from '../fixtures/cassettes/m1b-gate/fixture'
+import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -57,6 +57,14 @@ afterEach(async () => {
 	vi.unstubAllEnvs()
 	await rm(directory, { recursive: true, force: true })
 })
+
+const original = [
+	'第一章 纸船',
+	'暮色中，一只纸船从桥下漂过。',
+	'第二章 灯火',
+	'桥边的灯亮了，纸船继续向前漂。',
+	'',
+].join('\n')
 
 async function fixture(source = original) {
 	const sourcePath = join(directory, 'paper-boat.txt')
@@ -186,7 +194,6 @@ test('staging and portrait painting dispatch to their configured role models', a
 		workId,
 		chapterId,
 		link: 'none',
-		desensitized: false,
 		signal: new AbortController().signal,
 	})
 	const service = art()
@@ -398,7 +405,6 @@ test('staging queues only referenced images and their bases, including reused pe
 	const ctx = {
 		workId,
 		link: 'none',
-		desensitized: false,
 		signal: new AbortController().signal,
 	} as const
 	const [first, second] = work.chapterIds
@@ -668,7 +674,6 @@ test('invalid staging does not advertise assets without drawing metadata on retr
 		workId,
 		chapterId,
 		link: 'none',
-		desensitized: false,
 		signal: new AbortController().signal,
 	} as const
 	await expect(worker.stage(ctx)).rejects.toThrow('舞台上找不到')
@@ -727,7 +732,6 @@ test('a reused pending variant queues its missing base before the variant', asyn
 		workId,
 		chapterId: first,
 		link: 'none',
-		desensitized: false,
 		signal: new AbortController().signal,
 	})
 	project.tasks.registerWork({ workId, title: work.title })
@@ -1506,7 +1510,6 @@ test('a rule saved between two scene rewrites reaches the second rewrite but not
 		workId,
 		chapterId,
 		link: 'none',
-		desensitized: false,
 		signal,
 	} as const
 	const scene = { sourceIds: ['p0001'], nvs: ': 暮色中。\n', instruction: 'x' }
@@ -1760,7 +1763,6 @@ test('a moderation-blocked scene is rewritten alone with red lines while the oth
 		workId,
 		chapterId,
 		link: 'none',
-		desensitized: false,
 		signal,
 		recordStepIssue: (detail) => stepIssues.push(detail),
 	})
@@ -1791,4 +1793,83 @@ test('a moderation-blocked scene is rewritten alone with red lines while the oth
 	).toBe(true)
 	// The rewrite converged, so the write step reports no leftover blockage.
 	expect(stepIssues).toEqual([])
+})
+
+test('closeLedger swallows model errors as needs-attention but rethrows cancellation and SpendBudgetError', async () => {
+	const { projectDir, workId } = await fixture()
+	using project = await Project.open(projectDir)
+	const work = await project.read(projectFiles.work('v0001', workId))
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const models = await productionModels(config)
+	const sceneNvs =
+		'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
+	const chapterId = work.chapterIds[0]
+	project.tasks.registerWork({ workId, title: work.title })
+
+	const runWithLedgerFetch = async (
+		onLedger: (controller: AbortController) => Response | Promise<Response>,
+	) => {
+		const controller = new AbortController()
+		const stepIssues: string[] = []
+		const flow = writerFlow({
+			scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs: sceneNvs }],
+		})
+		const customFetch: typeof globalThis.fetch = async (input, init) => {
+			const request = new Request(input, init)
+			const body = await request.arrayBuffer()
+			const text = new TextDecoder().decode(body)
+			const parsed = JSON.parse(text) as {
+				tools?: { function?: { name?: string } }[]
+			}
+			if (
+				(parsed.tools ?? []).some(
+					(tool) => tool.function?.name === 'submit_ledger',
+				)
+			)
+				return onLedger(controller)
+			return flow(
+				new Request(request.url, {
+					method: request.method,
+					headers: request.headers,
+					body,
+				}),
+			)
+		}
+		const { worker } = chapterWorker(project, 'v0001', work, models, {
+			fetch: customFetch,
+		})
+		await worker.write({
+			workId,
+			chapterId,
+			link: 'none',
+			signal: controller.signal,
+			recordStepIssue: (detail) => stepIssues.push(detail),
+		})
+		return stepIssues
+	}
+
+	// 1. Model error on submit_ledger is swallowed and surfaces as a step issue.
+	const issues = await runWithLedgerFetch(() =>
+		Response.json(
+			{ error: { message: 'ledger bad request' } },
+			{ status: 400 },
+		),
+	)
+	expect(issues.length).toBeGreaterThan(0)
+
+	// 2. SpendBudgetError during submit_ledger is rethrown, never swallowed.
+	await expect(
+		runWithLedgerFetch(() => {
+			throw new SpendBudgetError('ledger budget stop')
+		}),
+	).rejects.toThrow(SpendBudgetError)
+
+	// 3. Cancellation during submit_ledger is rethrown, never swallowed.
+	await expect(
+		runWithLedgerFetch((controller) => {
+			controller.abort()
+			return new Response('', { status: 500 })
+		}),
+	).rejects.toThrow(/cancelled|abort/i)
 })

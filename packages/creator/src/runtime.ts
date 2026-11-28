@@ -14,6 +14,7 @@ import {
 	createConfigStore,
 } from './config'
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
+import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import { createReplayFetch, type ReplayOptions } from './replay'
 import { listUsage } from './usage'
@@ -45,6 +46,17 @@ export type CreatorRuntimeOptions = {
 	 * only obfuscated (Linux without a secret service).
 	 */
 	keychainAvailable: boolean
+	/**
+	 * Explicit per-run spending limits. Production (the desktop app) leaves
+	 * this unset; evaluation harnesses and tests pass it explicitly.
+	 */
+	runBudget?: RunBudget
+	/**
+	 * Optional stage filter for evaluation runs. Production leaves this unset
+	 * (all stages run); when provided, excluded stages (such as visual
+	 * preparation when `art` is omitted) do not trigger model calls.
+	 */
+	stages?: readonly ProductionStage[]
 }
 
 export type CreatorRuntime = {
@@ -240,8 +252,8 @@ export function createCreatorRuntime(
 	)
 	registry.register('editor.history', async (input) => {
 		const { project } = await editorWork(input.workId)
-		const { listHistory, withProjectEdits } = await import('./editor/history')
-		return withProjectEdits(project, async () => listHistory(project, input))
+		const { listHistory } = await import('./editor/history')
+		return listHistory(project, input)
 	})
 	registry.register('editor.saveRules', async (input) => {
 		const { project, volumeId } = await editorWork(input.workId)
@@ -338,14 +350,15 @@ export function createCreatorRuntime(
 				publish,
 				(active) => onActive(active),
 				() => runBudget,
+				options.stages,
 			),
 		)
 	}
 
-	// Test harnesses (e2e/eval) install an explicit run budget and usage CSV
-	// before production starts; production itself never reads env budget vars.
-	let runBudget: RunBudget | undefined
-
+	// Evaluation harnesses pass `options.runBudget` at construction; e2e tests
+	// install or update it via `debug.setRunBudget`. Production itself never
+	// sets a budget and reads no budget environment variables.
+	let runBudget: RunBudget | undefined = options.runBudget
 	function getProduction() {
 		if (closing) throw { code: 'cancelled', message: '创作端正在关闭' }
 		production ??= loadProduction()
@@ -538,11 +551,14 @@ export function createCreatorRuntime(
 				: (vision ?? targetSlot === 'visual')
 			const replay = strictReplayOptions()
 			try {
-				await testTextConnection(model, {
-					signal,
-					image: testVision ? textConnectionImage : undefined,
-					fetch: createReplayFetch(replay),
-				})
+				await testTextConnection(
+					testVision ? { ...model, vision: true } : model,
+					{
+						signal,
+						image: testVision ? textConnectionImage : undefined,
+						fetch: createReplayFetch(replay),
+					},
+				)
 				return { ok: true } as const
 			} catch (error) {
 				if (error instanceof TextModelError)
@@ -681,14 +697,17 @@ export function createCreatorRuntime(
 			...[...chats.values()].map(async (opening) => {
 				const { chat, project } = await opening
 				await chat.close()
+				const { drainResourceLocks } = await import('./editor/history')
+				await drainResourceLocks(project)
 				project.close()
 			}),
 		])
 		await Promise.allSettled(
 			[...editorWorks.values()].map(async (session) => {
 				const { project } = await session
-				const { withProjectEdits } = await import('./editor/history')
-				await withProjectEdits(project, async () => project.close())
+				const { drainResourceLocks } = await import('./editor/history')
+				await drainResourceLocks(project)
+				project.close()
 			}),
 		)
 		editorWorks.clear()

@@ -70,7 +70,8 @@ const result = await runStructured(
 - **`budget`**：`{ turns, softAt, outputTokens?, forcedOutputTokens? }`，语义见 §5.2。
 - **`onExhausted`**：到顶语义，`'finalize'` 尽量产出 `partial`，`'escalate'` 直接 `escalated`（细节见 §5.1，注意实际判定比直觉宽）。
 - **`cacheScope`**：可选 `'chapter' | 'key'`，默认 `'chapter'`（章/场/素材级单元跨章共享缓存前缀）。输入覆盖整卷或整作品的 agent 标 `'key'`，缓存会话按 `scope.key` 各自独立（见 §4.2）。
-- **`scope`**：`run journal` 归属。`key` 是逻辑单元唯一键（如 `preview:ch07:segment:0`、`review:ch01:s02`），同一个 key 表示"同一件事"；`workId`/`stage`/`chapterId`/`sceneId`/`assetId` 用于查询、用量归属与降敏定位。**`run journal` 复用要求 `scope.workId` 存在**且 `ctx.db` 传入。
+- **`cache`**：可选 `'short' | 'long'`，默认 `'short'`。system 含全书稳定块的 spec（如 `writing.scene-write`、`writing.chapter-plan`、`synthesis.entity-card`、`import.screening`）设为 `'long'`；内核将其传给 `createTextStream`，当连接 `compat` 不支持长缓存保留（`supportsLongCacheRetention === false` 或不支持该能力的端点）时自动降级为 `'short'`。
+- **`scope`**：journal 归属。`key` 是逻辑单元唯一键（如 `preview:ch07:segment:0`、`review:ch01:s02`），同一个 key 表示"同一件事"；`workId`/`stage`/`chapterId`/`sceneId`/`assetId` 用于查询、用量归属与降敏定位。**journal 复用要求 `scope.workId` 存在**且 `ctx.db` 传入。
 
 `input` 必须是可 JSON 序列化的纯数据（`InputLike`：string/number/boolean/null/数组/对象）——它整体进输入哈希。不要把函数、类实例、数据库句柄放进 input；确定性输入（章节号、原文段落、剧本行）放 input，运行时依赖（db、stream、signal）放 `ctx`。
 
@@ -150,14 +151,13 @@ export const promptAssets: Record<string, string> = {
 }
 ```
 
-`promptCatalog` 是全部已注册提示词的 `{id, version}` 枚举，构建产物中的存在性由单测验证。加载：
+所有已注册提示词在 `packages/creator/src/prompts/index.ts` 的 `promptAssets` 中导出，构建产物中的存在性由单测验证。加载：
 
 ```ts
-import { loadPrompt, renderPrompt, promptCatalog } from '../agent/index.js'
+import { loadPrompt } from '../agent/index.js'
 
 const prompt = loadPrompt('preview.chapter')   // { ref, role, inputs, body, render }
 const text = prompt.render({ language: '中文' })
-// 或一步：renderPrompt('preview.chapter', { language: '中文' })
 ```
 
 未注册 id 抛 `UnknownPromptError`。`prompt.id@version` 进 trace、`run journal` 输入哈希与缓存 sessionId，用量面板和 `agent_event` 里能直接看出一次 run 用的是哪版提示词。
@@ -184,7 +184,7 @@ system（<role> 角色指令 → 全书稳定规范与示例、写手预设等�
 
 ### 4.2 缓存机制与 sessionId
 
-- `cacheRetention` 默认 `'short'`（pi-ai 默认）；全书稳定块所在 run 用 `'long'`（compat 支持时 Anthropic 走 1h TTL，`cacheWrite1h` 会计入 usage）。
+- `cacheRetention` 默认 `'short'`（pi-ai 默认）；system 含全书稳定块所在 run（`writing.scene-write`、`writing.chapter-plan`、`synthesis.entity-card`、`import.screening` 与 `chat.main`）传 `'long'`（compat 支持时 Anthropic 走 1h TTL、`cacheWrite1h` 会计入 usage，OpenAI 系走 `24h`；`compat` 不支持长缓存保留时 `createTextStream` 自动降级为 `'short'`）。
 - anthropic-messages：pi-ai 自动把 `cache_control` 断点打在 system、最后一个工具、最后一条消息上。
 - openai 系：`prompt_cache_key` 取自 `sessionId`。
 - 内核默认 `sessionId = ${workId}:${prompt.id}:${鉴别段}`，鉴别段从**结构化 scope 字段**推导（`defaultSessionId`），从不解析 key 字符串、没有任何 `ch\d+` 前缀假设：章/场/素材级单元共享 `stage`（同一作品同一提示词跨章共享，命中稳定前缀，任何章节 id 格式都正确共享）；无位置字段的单元用 `work`。输入覆盖整卷/整作品的 agent（如卷 digest）在 spec 上标 `cacheScope: 'key'`，鉴别段改用 `scope.key`——不同逻辑单元各自一个缓存会话，互不污染。需要更细的划分可以传 `ctx.sessionId` 覆盖。
@@ -276,7 +276,7 @@ verify?: (output: O, input: I) => {
 
 ### 7.1 表结构
 
-`agent_run`/`agent_event` 两表在 `project/database.ts` 迁移 v3 引入（当前库版本 v5；`projectDatabaseMinVersion = 3` 是启用 `run journal` 复用的最低 `user_version`）：
+`agent_run`/`agent_event` 两表由 `project/database.ts` 迁移创建（迁移版本 3）：
 
 - `agent_run(run_id, parent_run_id, work_id, stage, scope_key, chapter_id, scene_id, asset_id, prompt_id, prompt_version, role, model, api, input_hash, status, result_json, unresolved_json, usage_json, reason, started_at, ended_at)`，`status ∈ running/ok/partial/escalated/interrupted`；
 - `agent_event(run_id, seq, kind, payload_json, at)`：`kind ∈ request/tool_call/tool_result/verify/budget/retry/compact/error`——每轮请求摘要（含 input/output/cacheRead/cacheWrite）、工具调用与结果摘要、verify 判定、预算提醒、重试、存根化。`ctx.events` 回调实时收到同样的事件（用于 UI 进度）。
@@ -290,7 +290,7 @@ inputHash = stableInputHash(prompt, model, api, input)
 
 canonical JSON：对象键排序、undefined 丢弃——结构相等的输入哈希相等。
 
-- run 开始前先查：同 `scope.key` + 同 `input_hash` 且 `status IN ('ok','partial')` 的 run 存在 → **直接复用结果，一次模型调用都不发**（partial 连同 unresolved 一起返回）。这就是断点续跑。
+- run 开始前先查：同 `work_id` + `scope.key` + `input_hash` 且 `status IN ('ok','partial')` 的 run 存在 → **直接复用结果，一次模型调用都不发**（partial 连同 unresolved 一起返回）。这就是断点续跑。
 - 输入任何变化（改了原文、换了模型、升了提示词版本）→ 哈希变化，自然失效重跑。
 - 同 key 存在 `running` 行（上次进程死在中途）→ 新 run 插入时在同一事务里把旧的标成 `interrupted`，**从头重跑**——工具只读 + finish 无副作用，重跑安全。
 - `policy_blocked`、用户取消、重试耗尽的模型错误都把 run 落成 `interrupted`：瞬时失败**绝不**作为终态留在 `run journal` 里毒化复用。`run journal` 仅对 `status IN ('ok','partial')` 复用，`escalated` 与 `interrupted` 均不复用。

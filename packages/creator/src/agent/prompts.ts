@@ -123,15 +123,3 @@ export function loadPrompt(id: string): LoadedPrompt {
 	cache.set(id, loaded)
 	return loaded
 }
-
-export const promptCatalog: readonly PromptRef[] = Object.keys(
-	promptAssets,
-).map((id) => loadPrompt(id).ref)
-
-/** Render shorthand: load + render in one call. */
-export function renderPrompt(
-	id: string,
-	values: Record<string, string>,
-): string {
-	return loadPrompt(id).render(values)
-}

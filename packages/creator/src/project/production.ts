@@ -12,7 +12,11 @@ import type {
 import type { ProductionQueue } from '../contract/queue'
 import { readImportWizard, screenImportedIllustrations } from '../import/wizard'
 import { createReplayFetch, type ReplayOptions } from '../replay'
-import { ChapterScheduler, recoverChapterWork } from '../scheduler/chapter'
+import {
+	ChapterScheduler,
+	type ProductionWorker,
+	recoverChapterWork,
+} from '../scheduler/chapter'
 import {
 	type QueueMove,
 	readQueueWork,
@@ -42,6 +46,13 @@ const fail = (
 	throw { code, message }
 }
 
+export type ProductionStage =
+	| 'preview'
+	| 'synthesis'
+	| 'writing'
+	| 'review'
+	| 'art'
+
 export function createProduction(
 	dataDir: string,
 	config: ReturnType<typeof createConfigStore>,
@@ -49,6 +60,7 @@ export function createProduction(
 	publish: (event: EventEnvelope) => void,
 	active: (busy: boolean) => void,
 	budget?: RunBudget | (() => RunBudget | undefined),
+	stages?: readonly ProductionStage[],
 ) {
 	// A getter form lets test harnesses install or replace the budget after
 	// startup (the e2e harness sets it over IPC once the app is ready);
@@ -554,8 +566,19 @@ export function createProduction(
 								attentionCopyMemo.set(memoKey, file)
 							}
 							return [{ id: candidate.id, cachePath: file }]
-						} catch {
-							return []
+						} catch (error) {
+							if (
+								error instanceof Error &&
+								'code' in error &&
+								error.code === 'ENOENT'
+							) {
+								console.warn(
+									`Attention candidate missing on disk (${candidate.path}):`,
+									error,
+								)
+								return []
+							}
+							throw error
 						}
 					})
 					if (!candidates.length) return []
@@ -612,7 +635,20 @@ export function createProduction(
 				}
 				publish(envelope('production.snapshot', status))
 			}
-			const queue = new ChapterScheduler(data, worker, {
+			const chapterSteps: ProductionWorker = stages
+				? {
+						...worker,
+						...(stages.includes('writing') ? {} : { write: async () => {} }),
+						...(stages.includes('review') ? {} : { review: async () => {} }),
+						...(stages.includes('art')
+							? {}
+							: {
+									stage: async () => [],
+									draw: async () => ({ status: 'drawn' }),
+								}),
+					}
+				: worker
+			const queue = new ChapterScheduler(data, chapterSteps, {
 				imageConcurrency: models.image.concurrency,
 				imageBudget: (id) => chapterImageBudget(data, id, currentBudget()),
 				onChange: emit,
@@ -668,6 +704,12 @@ export function createProduction(
 					summary = (await project.read(projectFiles.skeleton(volumeId)))
 						.overview
 				}
+				if (stages && !stages.includes('art')) {
+					if (!started) queue.start(workId, work.chapterIds)
+					if (stages.some((stage) => stage === 'writing' || stage === 'review'))
+						queue.confirmVisual(workId)
+					return
+				}
 				const inherited = await admitVisual(project, workId)
 				admitted = true
 				await refresh()
@@ -697,12 +739,17 @@ export function createProduction(
 					if (!started) queue.start(workId, work.chapterIds)
 					queue.confirmVisual(workId)
 				} else {
+					const screeningConcurrency = await config.resolveTextConcurrency()
 					const imported = await withUsage(project, workId, 'draw', () =>
 						screenImportedIllustrations(
 							project,
 							JSON.stringify(bible),
 							() => config.resolveRoleModel('illustration-screening'),
-							{ replay: projectReplay, signal: shutdown.signal },
+							{
+								replay: projectReplay,
+								signal: shutdown.signal,
+								concurrency: screeningConcurrency,
+							},
 							bible.characters
 								.filter(
 									({ major, firstSeenChapter }) =>

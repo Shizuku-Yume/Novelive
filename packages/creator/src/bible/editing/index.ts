@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { formatVersion, projectFiles, type Work } from '@novelive/format/model'
 import { ChatStore, type ProposalSource } from '../../chat/store'
 import type { CommandInput, CommandOutput, Proposal } from '../../contract'
+import { withResourceLock } from '../../editor/history/storage'
 import { Project } from '../../project'
 import { SourceIndex } from '../../source-index'
 import { readBible } from '../../synthesis/patch'
@@ -23,21 +24,6 @@ type ApplicationResult =
 	| { status: 'applied' }
 	| { status: 'stale' }
 	| { status: 'restricted'; reason: string }
-const locks = new Map<string, Promise<unknown>>()
-
-async function exclusive<T>(
-	project: Project,
-	action: () => Promise<T>,
-): Promise<T> {
-	const prior = locks.get(project.root) ?? Promise.resolve()
-	const next = prior.catch(() => {}).then(action)
-	locks.set(project.root, next)
-	try {
-		return await next
-	} finally {
-		if (locks.get(project.root) === next) locks.delete(project.root)
-	}
-}
 
 export function bibleRevision(bible: Bible): string {
 	return sourceRevision(bible)
@@ -263,7 +249,7 @@ export async function applyBibleProposal(
 	const payload = proposal.payload
 	if (payload.kind !== 'bible' && payload.kind !== 'glossary')
 		throw { code: 'unsupported', message: '不是设定或术语候选' }
-	return exclusive(project, async () => {
+	return withResourceLock(project, `bible:${proposal.workId}`, async () => {
 		const { source } = new ChatStore(
 			project.database,
 			proposal.workId,

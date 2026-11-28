@@ -1,14 +1,11 @@
 export type { ReusedRun } from './journal.js'
-export {
-	AgentRunJournal,
-	projectDatabaseMinVersion,
-	stableInputHash,
-} from './journal.js'
+export { AgentRunJournal, stableInputHash } from './journal.js'
 export type {
 	AgentBudget,
 	AgentContext,
 	AgentEvent,
 	AgentEventKind,
+	AgentRunRecorder,
 	AgentSpec,
 	FinishToolSpec,
 	InputLike,
@@ -16,6 +13,7 @@ export type {
 	OutputSubmission,
 	PolicyLocation,
 	PromptRef,
+	RecordedRunOptions,
 	RejectedItem,
 	RoleSlot,
 	RunResult,
@@ -26,8 +24,10 @@ export type {
 } from './kernel.js'
 export {
 	AgentRunError,
+	liveAgentRunIds,
 	runAgent,
 	runStructured,
+	startAgentRun,
 	stubOldToolResults,
 } from './kernel.js'
 export type { Pool } from './pool.js'
@@ -37,7 +37,5 @@ export {
 	InvalidPromptError,
 	loadPrompt,
 	MissingPromptVariableError,
-	promptCatalog,
-	renderPrompt,
 	UnknownPromptError,
 } from './prompts.js'

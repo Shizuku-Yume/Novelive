@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest'
 import {
 	describeTool,
 	type ToolDisplayContext,
-	toolNames,
 } from '../../packages/ui/src/panels/agent/tool-display'
 
 /*
@@ -117,6 +116,8 @@ const samples: Record<string, { input: unknown; result?: unknown }> = {
 		result: 'The bridge scene is consistent.',
 	},
 }
+
+const toolNames = Object.keys(samples)
 
 describe('tool display registry', () => {
 	it('covers every tool name literally defined in the creator chat sources', () => {

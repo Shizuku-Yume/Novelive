@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
-import { obj } from '@earendil-works/pi-schema'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
-	artJson,
-	imageRenderer,
-} from '../../packages/creator/src/pipeline/art/models'
+	buildTextModel,
+	createTextStream,
+} from '../../packages/creator/src/models/text'
+import { imageRenderer } from '../../packages/creator/src/pipeline/art/models'
+import { auditImage } from '../../packages/creator/src/pipeline/art/review'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import {
 	chapterImageBudget,
@@ -883,108 +884,6 @@ test.each([false, true])(
 	},
 )
 
-test('drawing checkpoints bind shared download URLs to their generation response', async () => {
-	vi.stubEnv('NL_REPLAY', '')
-	using database = new DatabaseSync(':memory:')
-	const root = await mkdtemp(join(tmpdir(), 'm1b-draw-replies-'))
-	try {
-		let generations = 0
-		const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
-			if (new Request(input).method === 'GET')
-				return new Response(`bytes-${generations}`)
-			generations++
-			return Response.json({
-				data: [{ url: 'https://relay.invalid/v1/same-image.png' }],
-				usage: { total_tokens: 7000 },
-			})
-		})
-		const renderer = () =>
-			imageRenderer(
-				{
-					...configuration.models.image,
-					baseUrl: 'https://relay.invalid/v1',
-					model: 'gpt-image-2.6-sunburst',
-					upscaleTier: 'anime',
-				},
-				{
-					replay: {
-						checkpointDirectory: root,
-						fetch,
-						spend: projectSpend(database, caps(200_000, 10)),
-					},
-				},
-			)
-		const size = { width: 1024, height: 1024 }
-		const first = renderer()
-		await expect(first('first', [], size, false)).resolves.toEqual({
-			bytes: Buffer.from('bytes-1'),
-		})
-		await expect(first('second', [], size, false)).resolves.toEqual({
-			bytes: Buffer.from('bytes-2'),
-		})
-		expect(fetch).toHaveBeenCalledTimes(4)
-		const reopened = renderer()
-		await expect(reopened('second', [], size, false)).resolves.toEqual({
-			bytes: Buffer.from('bytes-2'),
-		})
-		await expect(reopened('first', [], size, false)).resolves.toEqual({
-			bytes: Buffer.from('bytes-1'),
-		})
-		expect(fetch).toHaveBeenCalledTimes(4)
-	} finally {
-		await rm(root, { recursive: true, force: true })
-	}
-})
-
-test.each(['one match', 'duplicate download', 'shared generation URL'])(
-	'legacy checkpoints reuse bytes only when the link is unambiguous: %s',
-	async (scenario) => {
-		vi.stubEnv('NL_REPLAY', '')
-		const root = await mkdtemp(join(tmpdir(), 'm1b-legacy-draw-'))
-		try {
-			const baseUrl = 'https://relay.invalid/v1'
-			const url = `${baseUrl}/expired.png`
-			const config = {
-				...configuration.models.image,
-				baseUrl,
-				model: 'gpt-image-2.6-sunburst',
-				upscaleTier: 'anime' as const,
-			}
-			const fetch = vi.fn<typeof globalThis.fetch>(async (input) =>
-				new Request(input).method === 'GET'
-					? new Response('original bytes')
-					: Response.json({ data: [{ url }] }),
-			)
-			const record = { mode: 'record' as const, directory: root, fetch }
-			const size = { width: 1024, height: 1024 }
-			await imageRenderer(config, { replay: record })('prompt', [], size, false)
-			const append = createReplayFetch(record)
-			if (scenario === 'duplicate download') await (await append(url)).text()
-			if (scenario === 'shared generation URL')
-				await (
-					await append(`${baseUrl}/images/generations`, {
-						method: 'POST',
-						body: JSON.stringify({ prompt: 'other prompt' }),
-					})
-				).text()
-			const expired = vi.fn(async () => new Response(null, { status: 404 }))
-			const render = imageRenderer(config, {
-				replay: { checkpointDirectory: root, fetch: expired },
-			})
-			const reply = await render('prompt', [], size, false)
-			if (scenario === 'one match') {
-				expect(reply).toEqual({ bytes: Buffer.from('original bytes') })
-				expect(expired).not.toHaveBeenCalled()
-			} else {
-				expect(reply).toHaveProperty('error')
-				expect(expired).toHaveBeenCalledTimes(1)
-			}
-		} finally {
-			await rm(root, { recursive: true, force: true })
-		}
-	},
-)
-
 test('strict drawing replay consumes identical generation requests in recording order', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'm1b-draw-sequence-'))
 	try {
@@ -1056,10 +955,22 @@ test('exhausted image and token caps block image edits, generation, and visual r
 	})
 		.png()
 		.toBuffer()
+	const stream = createTextStream({ fetch: createReplayFetch(replay) })
 	await expect(
-		artJson(configuration.models.visual, 'review', obj({}), { replay }, [
-			review,
-		]),
+		auditImage(
+			{
+				model: buildTextModel({ ...configuration.models.visual, vision: true }),
+				stream: (current, context, streamOptions) =>
+					stream(current, context, {
+						...streamOptions,
+						apiKey: configuration.models.visual.apiKey,
+					} as Parameters<typeof stream>[2]),
+				apiKey: configuration.models.visual.apiKey,
+			},
+			[{ png: review }],
+			{ kind: 'character', imagePrompt: 'review', brief: 'review' },
+			'audit:spend-test',
+		),
 	).rejects.toThrow('超出工程预算')
 	expect(fetch).not.toHaveBeenCalled()
 })

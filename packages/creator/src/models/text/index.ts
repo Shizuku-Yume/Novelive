@@ -22,13 +22,9 @@ import {
 } from '@earendil-works/pi-ai/utils/retry'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import type { MaskedConfig } from '../../config/index.js'
-import {
-	checkpointReplyRejection,
-	createReplayFetch,
-	isCheckpointReply,
-} from '../../replay/index.js'
+import { createReplayFetch } from '../../replay/index.js'
 import { recordTextUsage } from '../../usage'
-import { SpendBudgetError, textSettlement } from '../../usage/spend'
+import { SpendBudgetError } from '../../usage/spend'
 import { textUsageSlots } from '../../usage/text-slots'
 
 type Settings = MaskedConfig['models']['fast']
@@ -150,10 +146,7 @@ export class TextModelError extends Error {
 	}
 }
 
-export function buildTextModel(
-	config: TextConnection,
-	image = false,
-): Model<Format> {
+export function buildTextModel(config: TextConnection): Model<Format> {
 	let url: URL
 	try {
 		url = new URL(config.baseUrl)
@@ -211,7 +204,6 @@ export function buildTextModel(
 	if (config.format === 'openai-completions')
 		compat = { ...compat, promptCacheKeyMode: 'enabled' }
 	const normalizedUrl = url.href.replace(/\/$/, '')
-	const vision = image || config.vision === true
 	const model: Model<Format> = {
 		id: config.model,
 		name: entry?.name ?? config.model,
@@ -221,7 +213,7 @@ export function buildTextModel(
 			config.format === 'anthropic-messages'
 				? normalizedUrl.replace(/\/v1$/, '')
 				: normalizedUrl,
-		input: vision ? ['text', 'image'] : (entry?.input ?? ['text']),
+		input: config.vision === true ? ['text', 'image'] : ['text'],
 		cost: entry?.cost ?? cost,
 		reasoning: entry?.reasoning ?? false,
 		// The thinking-level map is a model capability, not a wire-format
@@ -244,17 +236,6 @@ export function buildTextModel(
 	const slot = textUsageSlots.get(config)
 	if (slot) textUsageSlots.set(model, slot)
 	return model
-}
-
-export function parseModelJson(text: string): unknown {
-	const fences =
-		/^[ \t]*```(?!`)(?:(?:json)?(?=[ \t{[])[ \t]*(?=[{["\d-]|(?:true|false|null)\b)([\s\S]*?)|[^\r\n]*?|([^\r\n]*)\r?\n([\s\S]*?)^[ \t]*)```[ \t]*\r?$/gim
-	for (const [, compact, language, content] of text.matchAll(fences)) {
-		if (compact !== undefined) return JSON.parse(compact)
-		const tag = language?.trim().toLowerCase()
-		if (tag === '' || tag === 'json') return JSON.parse(content)
-	}
-	return JSON.parse(text)
 }
 
 const descriptions: Record<Code, string> = {
@@ -357,17 +338,37 @@ export type StreamPolicy = {
 	 * (no events reached the caller). Default 2.
 	 */
 	turnRetries?: number
-	/**
-	 * Resend a successful reply that never reported billable usage, within
-	 * the same `turnRetries` budget. Callers behind reply checkpoints opt in:
-	 * the provider may still bill a usage-free answer, so consuming it would
-	 * desync the spend ledger — yet the reply was complete, so pi-ai's
-	 * transport retry never applies. Without the opt-in (no checkpoint
-	 * machinery) the response is delivered as-is and the caller's own output
-	 * validation decides.
-	 */
-	resendUnsettled?: boolean
-	onReasoningRetry?: () => Promise<void>
+}
+
+export function supportsLongCacheRetention(model: Model<Api>): boolean {
+	const compat = model.compat as
+		| { supportsLongCacheRetention?: boolean }
+		| undefined
+	if (compat?.supportsLongCacheRetention !== undefined)
+		return compat.supportsLongCacheRetention
+	if (model.api === 'openai-completions') {
+		const { provider, baseUrl } = model
+		if (
+			provider === 'together' ||
+			baseUrl.includes('api.together.ai') ||
+			baseUrl.includes('api.together.xyz') ||
+			provider === 'cloudflare-workers-ai' ||
+			baseUrl.includes('api.cloudflare.com') ||
+			provider === 'cloudflare-ai-gateway' ||
+			baseUrl.includes('gateway.ai.cloudflare.com') ||
+			provider === 'nvidia' ||
+			baseUrl.includes('integrate.api.nvidia.com') ||
+			provider === 'ant-ling' ||
+			baseUrl.includes('api.ant-ling.com')
+		)
+			return false
+		return true
+	}
+	return (
+		model.api === 'anthropic-messages' ||
+		model.api === 'openai-responses' ||
+		model.api === 'bedrock-converse-stream'
+	)
 }
 
 export type TextStreamOptions = SimpleStreamOptions & {
@@ -439,12 +440,9 @@ export function createTextStream(
 				: idle.signal
 			let timer: ReturnType<typeof setTimeout> | undefined
 			let status: number | undefined
-			let replayedCheckpoint = false
-			let rejectCheckpoint: (() => void) | undefined
 			let fields = ''
 			let spendError: SpendBudgetError | undefined
 			let headersReceived = false
-			let settledUsage: (() => boolean) | undefined
 			const started = Date.now()
 			const resetWatchdog = () => {
 				clearTimeout(timer)
@@ -453,30 +451,29 @@ export function createTextStream(
 			const buffered: AssistantMessageEvent[] = []
 			let live = false
 			let result: AssistantMessage
+			const cacheRetention =
+				options?.cacheRetention === 'long' && !supportsLongCacheRetention(model)
+					? 'short'
+					: options?.cacheRetention
 			try {
 				// Header-stage transport retry (connection errors, 408/429/5xx
 				// rejections before the response starts) is delegated to pi-ai.
 				const stream = streamSimple(model, context, {
 					...options,
+					...(cacheRetention !== undefined ? { cacheRetention } : {}),
 					maxTokens,
 					signal,
 					timeoutMs: headerDeadline,
 					maxRetries: 2,
 					fetch: async (input, init) => {
 						status = undefined
-						replayedCheckpoint = false
-						rejectCheckpoint = undefined
 						fields = ''
-						settledUsage = undefined
 						if (spendError) throw spendError
 						const response = await fetch(input, init).catch((error) => {
 							if (error instanceof SpendBudgetError) spendError = error
 							throw error
 						})
 						status = response.status
-						replayedCheckpoint = isCheckpointReply(response)
-						rejectCheckpoint = checkpointReplyRejection(response)
-						settledUsage = textSettlement(response)
 						if (
 							!response.ok &&
 							response.headers.get('content-type')?.includes('json')
@@ -526,11 +523,10 @@ export function createTextStream(
 			// that actually carried billable usage must be attributed even when
 			// the stream then failed.
 			if (
-				!replayedCheckpoint &&
 				result.usage.totalTokens +
 					result.usage.cacheRead +
 					result.usage.cacheWrite >
-					0
+				0
 			)
 				recordTextUsage(model.id, result.usage, textUsageSlots.get(model))
 			usage = usage ? sumUsage(usage, result.usage) : result.usage
@@ -573,32 +569,9 @@ export function createTextStream(
 				// deliberate override and may exceed it.
 				const canRaise = raised > maxTokens
 				if (!reasoningRetried && !live && canRaise) {
-					await policy.onReasoningRetry?.()
 					reasoningRetried = true
 					maxTokens = raised
 					return attempt()
-				}
-				// A persistent reasoning-only reply at the raised cap would
-				// re-dispatch paid requests in a tight loop forever without a
-				// bound (spec §2.5 caps every retry class). The reply was a
-				// checkpoint, so rejecting it makes the resend transparent to the
-				// caller — but only within the same whole-turn budget as every
-				// other resend. Usage is NOT rolled back: the checkpoint row is
-				// skipped by the usage ledger, yet the provider billed the tokens,
-				// so the error/result usage must keep accounting them.
-				if (rejectCheckpoint && !live) {
-					if (turnRetries < (policy.turnRetries ?? 2)) {
-						turnRetries++
-						rejectCheckpoint()
-						if (
-							await sleep(
-								retryDelayMs({ baseDelayMs: 1000 }, turnRetries),
-								options?.signal,
-							)
-						)
-							return fail('cancelled', undefined, result)
-						return attempt()
-					}
 				}
 				return fail('reasoning_limit', undefined, result)
 			}
@@ -610,37 +583,6 @@ export function createTextStream(
 					result.stopReason === 'toolUse' ||
 					result.stopReason === 'deferred')
 			) {
-				// A successful reply that never reports billable usage is an
-				// unknown outcome for the spend ledger: the provider may still
-				// bill it. Callers behind reply checkpoints opt into transparent
-				// resends (the turn had no side effects beyond the model reply
-				// itself); without the opt-in the reply is delivered and the
-				// caller's output validation decides. Once the resend budget is
-				// exhausted the outcome is final: the step fails rather than
-				// consuming a reply the ledger cannot settle.
-				if (
-					policy.resendUnsettled &&
-					settledUsage !== undefined &&
-					!replayedCheckpoint &&
-					!settledUsage()
-				) {
-					if (!live && turnRetries < (policy.turnRetries ?? 2)) {
-						turnRetries++
-						if (
-							await sleep(
-								retryDelayMs({ baseDelayMs: 1000 }, turnRetries),
-								options?.signal,
-							)
-						)
-							return fail('cancelled', undefined, result)
-						return attempt()
-					}
-					return fail(
-						'internal',
-						'Successful response did not report billable usage',
-						result,
-					)
-				}
 				const message = { ...result, usage }
 				for (const event of buffered) output.push(event)
 				// The terminal done event both resolves stream.result() and ends iteration.
@@ -743,7 +685,7 @@ export async function testTextConnection(
 	config: TextConnection,
 	options: StreamPolicy & { signal?: AbortSignal; image?: ImageContent } = {},
 ) {
-	const model = buildTextModel(config, options.image !== undefined)
+	const model = buildTextModel(config)
 	const stream = createTextStream(options)(
 		model,
 		normalizeContext({

@@ -56,9 +56,12 @@ export async function writeChapterScript(
 	options: WriteOptions,
 ): Promise<WriteChapterResult> {
 	const planned = await planChapter(input, options)
+	const plan: WriteChapterResult['plan'] = planned.policyBlocked
+		? { ...planned, needsAttention: true, policyBlocked: true }
+		: planned
 	const outcomes: SceneWriteOutcome[] = []
 	let previousEnding: string | undefined
-	for (const scene of planned.scenes) {
+	for (const scene of plan.scenes) {
 		options.signal?.throwIfAborted()
 		const outcome = await writeScene(
 			{
@@ -72,7 +75,7 @@ export async function writeChapterScript(
 		outcomes.push(outcome)
 		previousEnding = lastLine(outcome.nvs) ?? previousEnding
 	}
-	return assembleChapter(input, options, planned, outcomes)
+	return assembleChapter(input, options, plan, outcomes)
 }
 
 /**
@@ -108,7 +111,9 @@ function assembleChapter(
 		outcomes.flatMap(({ proposedMarks }) => proposedMarks),
 	)
 	const needsAttention =
-		plan.needsAttention || outcomes.some((outcome) => outcome.needsAttention)
+		plan.needsAttention ||
+		Boolean(plan.policyBlocked) ||
+		outcomes.some((outcome) => outcome.needsAttention)
 	const policyBlockedScenes = outcomes
 		.filter((outcome) => outcome.policyBlocked)
 		.map(({ index }) => index)

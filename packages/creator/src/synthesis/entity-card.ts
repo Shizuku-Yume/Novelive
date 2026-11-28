@@ -349,6 +349,7 @@ function cardSpec(): Omit<
 	return {
 		prompt: cardPrompt.ref,
 		role: 'main',
+		cache: 'long',
 		finishTool: {
 			name: 'submit_entity_card',
 			description:
@@ -375,7 +376,7 @@ function cardSpec(): Omit<
 				)
 			if (input.seedExcerpts.length)
 				lines.push(
-					`First evidence excerpts:\n${input.seedExcerpts.map((entry) => `[${entry.chapterId} ${entry.paragraphId}] ${entry.text}`).join('\n')}`,
+					`Key source passages (verbatim excerpts — cite their [chapterId paragraphId] and quote verbatim directly when they suffice):\n${input.seedExcerpts.map((entry) => `[${entry.chapterId} ${entry.paragraphId}] ${entry.text}`).join('\n')}`,
 				)
 			lines.push(
 				`Roster of entities you may reference in relations (use the exact id):`,
@@ -896,6 +897,130 @@ export interface EntityCardDeps {
 	sourceIndex: SourceIndex
 }
 
+const maxKeyPassages = 6
+const maxDialoguePassages = 3
+const passageExcerptLimit = 1200
+
+function selectKeyPassages(
+	seed: EntitySeed,
+	chapterParagraphs: readonly {
+		chapterId: string
+		paragraphs: readonly { id: string; text: string }[]
+	}[],
+): { chapterId: string; paragraphId: string; text: string }[] {
+	const paragraphLookup = new Map<
+		string,
+		{ chapterOrder: number; paragraphOrder: number; text: string }
+	>()
+	for (const [chapterOrder, chapter] of chapterParagraphs.entries())
+		for (const [paragraphOrder, paragraph] of chapter.paragraphs.entries())
+			paragraphLookup.set(`${chapter.chapterId}\0${paragraph.id}`, {
+				chapterOrder,
+				paragraphOrder,
+				text: paragraph.text,
+			})
+
+	const candidates: {
+		chapterId: string
+		paragraphId: string
+		text: string
+		chapterOrder: number
+		paragraphOrder: number
+	}[] = []
+	const seen = new Set<string>()
+	const pushCandidate = (chapterId: string, paragraphId: string) => {
+		const key = `${chapterId}\0${paragraphId}`
+		if (seen.has(key)) return
+		const found = paragraphLookup.get(key)
+		if (!found) return
+		seen.add(key)
+		candidates.push({
+			chapterId,
+			paragraphId,
+			text: found.text,
+			chapterOrder: found.chapterOrder,
+			paragraphOrder: found.paragraphOrder,
+		})
+	}
+	for (const ref of seed.evidence) pushCandidate(ref.chapterId, ref.paragraphId)
+
+	const labels = [seed.name, ...seed.aliases]
+		.map((label) => label.trim())
+		.filter(Boolean)
+	if (candidates.length < maxKeyPassages && labels.length) {
+		for (const chapter of chapterParagraphs) {
+			for (const paragraph of chapter.paragraphs) {
+				if (labels.some((label) => paragraph.text.includes(label)))
+					pushCandidate(chapter.chapterId, paragraph.id)
+				if (candidates.length >= maxKeyPassages * 3) break
+			}
+			if (candidates.length >= maxKeyPassages * 3) break
+		}
+	}
+	if (!candidates.length) return []
+
+	const chosen: typeof candidates = []
+	const picked = new Set<string>()
+	const pick = (candidate: (typeof candidates)[number]) => {
+		const key = `${candidate.chapterId}\0${candidate.paragraphId}`
+		if (picked.has(key) || chosen.length >= maxKeyPassages) return false
+		picked.add(key)
+		chosen.push(candidate)
+		return true
+	}
+
+	pick(candidates[0])
+
+	if (seed.kind === 'character') {
+		const isDialogue = (text: string) =>
+			/[「『“"]/u.test(text) ||
+			labels.some((label) => {
+				const opener = text.replace(/^[\s\u3000]+/u, '').slice(0, 48)
+				return opener.startsWith(`${label}：`) || opener.startsWith(`${label}:`)
+			})
+		let dialogueCount = chosen.filter((entry) => isDialogue(entry.text)).length
+		const dialogueChapters = new Set(
+			chosen.filter((entry) => isDialogue(entry.text)).map((e) => e.chapterId),
+		)
+		for (const pass of [0, 1]) {
+			for (const candidate of candidates) {
+				if (
+					dialogueCount >= maxDialoguePassages ||
+					chosen.length >= maxKeyPassages
+				)
+					break
+				if (!isDialogue(candidate.text)) continue
+				if (pass === 0 && dialogueChapters.has(candidate.chapterId)) continue
+				if (pick(candidate)) {
+					dialogueCount++
+					dialogueChapters.add(candidate.chapterId)
+				}
+			}
+		}
+	}
+
+	const coveredChapters = new Set(chosen.map((entry) => entry.chapterId))
+	for (const candidate of candidates) {
+		if (chosen.length >= maxKeyPassages) break
+		if (coveredChapters.has(candidate.chapterId)) continue
+		if (pick(candidate)) coveredChapters.add(candidate.chapterId)
+	}
+	for (const candidate of candidates) {
+		if (chosen.length >= maxKeyPassages) break
+		pick(candidate)
+	}
+
+	chosen.sort(
+		(a, b) =>
+			a.chapterOrder - b.chapterOrder || a.paragraphOrder - b.paragraphOrder,
+	)
+	return chosen.map((entry) => ({
+		chapterId: entry.chapterId,
+		paragraphId: entry.paragraphId,
+		text: excerpt(entry.text, passageExcerptLimit),
+	}))
+}
+
 /**
  * Author one reference card per entity, concurrently through the shared
  * lane pool (default 6 lanes — pass `production.textConcurrency`). The
@@ -907,7 +1032,13 @@ export async function buildEntityCards(
 	input: EntityCardInput,
 	deps: EntityCardDeps,
 	ctx: AgentContext,
-	options: { concurrency?: number } = {},
+	options: {
+		concurrency?: number
+		onUnitOutcome?: (
+			outcome: 'ok' | 'degraded' | 'error',
+			error?: unknown,
+		) => void
+	} = {},
 ): Promise<EntityCardResult> {
 	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
 	const toolInput: EntityCardToolInput = {
@@ -957,19 +1088,7 @@ export async function buildEntityCards(
 			lanes.run(async () => {
 				ctx.signal?.throwIfAborted()
 				const existing = existingByKey.get(`${seed.kind}:${seed.id}`)
-				const seedExcerpts = seed.evidence.slice(0, 4).map((ref) => {
-					const chapter = chapterParagraphs.find(
-						(entry) => entry.chapterId === ref.chapterId,
-					)
-					const paragraph = chapter?.paragraphs.find(
-						(entry) => entry.id === ref.paragraphId,
-					)
-					return {
-						chapterId: ref.chapterId,
-						paragraphId: ref.paragraphId,
-						text: excerpt(paragraph?.text ?? ''),
-					}
-				})
+				const seedExcerpts = selectKeyPassages(seed, chapterParagraphs)
 				const agentInput: CardAgentInput = {
 					language: input.language,
 					volumeId: input.volumeId,
@@ -1026,6 +1145,7 @@ export async function buildEntityCards(
 							throw error
 						current = current.cause
 					}
+					options.onUnitOutcome?.('error', error)
 					failures.push({
 						entityId: seed.id,
 						kind: seed.kind,
@@ -1035,6 +1155,7 @@ export async function buildEntityCards(
 					return
 				}
 				if (result.status === 'policy_blocked') {
+					options.onUnitOutcome?.('degraded')
 					failures.push({
 						entityId: seed.id,
 						kind: seed.kind,
@@ -1045,6 +1166,7 @@ export async function buildEntityCards(
 					return
 				}
 				if (result.status === 'escalated') {
+					options.onUnitOutcome?.('degraded')
 					failures.push({
 						entityId: seed.id,
 						kind: seed.kind,
@@ -1054,6 +1176,7 @@ export async function buildEntityCards(
 					})
 					return
 				}
+				options.onUnitOutcome?.('ok')
 				entries[position] = {
 					entityId: seed.id,
 					kind: seed.kind,

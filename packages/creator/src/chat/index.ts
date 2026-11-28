@@ -3,7 +3,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core'
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
-import { loadPrompt, stubOldToolResults } from '../agent/index.js'
+import {
+	AgentRunJournal,
+	type AgentRunRecorder,
+	liveAgentRunIds,
+	loadPrompt,
+	startAgentRun,
+	stubOldToolResults,
+} from '../agent/index.js'
 import type { CommandInput, CommandOutput, Proposal } from '../contract'
 import { buildTextModel, type TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
@@ -187,6 +194,12 @@ export class ChatService {
 		this.attachments = new ChatAttachments(options.cacheDir)
 		this.models = new ChatModels(options.replay)
 		this.reads = options.readTools ?? []
+		new AgentRunJournal(options.database).interruptRunning(
+			options.workId,
+			'chat',
+			mainPromptAsset.ref.id,
+			{ excludeRunIds: liveAgentRunIds() },
+		)
 	}
 
 	list() {
@@ -445,8 +458,15 @@ export class ChatService {
 			if (signal.aborted || this.closing) return
 			try {
 				this.store.session(sessionId)
-			} catch {
-				return // Session deleted: drop the result.
+			} catch (error) {
+				if (
+					error &&
+					typeof error === 'object' &&
+					'code' in error &&
+					error.code === 'not_found'
+				)
+					return // Session deleted: drop the result.
+				throw error
 			}
 			const running = this.active.get(sessionId)
 			if (running?.task) {
@@ -661,6 +681,8 @@ export class ChatService {
 		let parked = false
 		let retitled: string | undefined
 		let requests = 0
+		let requestTurns = 0
+		let recorder: AgentRunRecorder | undefined
 		try {
 			const connection = await this.options.mainModel()
 			const prompt =
@@ -672,6 +694,38 @@ export class ChatService {
 				historyHead,
 			)
 			const model = buildTextModel(connection)
+			const entries = this.store.entries(sessionId)
+			const assistantEntries = entries.filter(
+				(row) => row.kind === 'message' && row.data.role === 'assistant',
+			)
+			const assistantIndex = assistantEntries.findIndex(
+				(row) => row.id === run.message.id,
+			)
+			const turnOrdinal =
+				assistantIndex >= 0 ? assistantIndex + 1 : assistantEntries.length + 1
+			const scopeKey = user
+				? `chat-main:${sessionId}:${turnOrdinal}`
+				: `chat-main:${sessionId}:${turnOrdinal}:resume:${this.resumeCount(sessionId, turnOrdinal) + 1}`
+			recorder = startAgentRun({
+				prompt: mainPromptAsset.ref,
+				role: 'main',
+				scope: {
+					workId: this.options.workId,
+					stage: 'chat',
+					...(position?.kind === 'editor'
+						? { chapterId: position.chapterId, sceneId: position.sceneId }
+						: {}),
+					key: scopeKey,
+				},
+				model,
+				input: {
+					sessionId,
+					messageId: run.message.id,
+					turnOrdinal,
+					resumed: user === undefined,
+				},
+				db: this.options.database,
+			})
 			const children = this.options.children ?? {}
 			const spawnRoles = subagentRoles.filter((role) => children[role])
 			// Proposals made in the current run, keyed by tool call; the batch is
@@ -710,7 +764,14 @@ export class ChatService {
 						})
 					: []),
 				...spawnTool(spawnRoles, (toolCallId, dispatch, index) =>
-					this.delegate(sessionId, run, toolCallId, dispatch, index),
+					this.delegate(
+						sessionId,
+						run,
+						toolCallId,
+						dispatch,
+						index,
+						recorder?.runId,
+					),
 				),
 			]
 
@@ -773,6 +834,7 @@ export class ChatService {
 			// for the rest of the reply after one flaky-network blip.
 			let compacting: Promise<void> | undefined
 			let compactionRetryAbove = 0
+			let recordedStubs = 0
 
 			const runCompaction = async () => {
 				const cut = compactionCut(history.groups)
@@ -826,11 +888,25 @@ export class ChatService {
 				const tailStart =
 					groupStarts[history.groups.length - cut.retained.length]
 				compaction = { body, tailStart }
+				recorder?.recordCompact('summary')
 			}
 
 			const transformContext = async (messages: AgentMessage[]) => {
 				// First level: re-callable stubs for old tool results (spec §4.8).
 				let next = stubOldToolResults(messages, model)
+				if (next !== messages) {
+					const stubbed = next.filter(
+						(msg) =>
+							msg.role === 'toolResult' &&
+							msg.content.length === 1 &&
+							msg.content[0]?.type === 'text' &&
+							msg.content[0].text.startsWith('[cleared:'),
+					).length
+					if (stubbed > recordedStubs) {
+						recordedStubs = stubbed
+						recorder?.recordCompact('stub_tool_results')
+					}
+				}
 				// Second level: structured compaction, pinned as a system section.
 				// pi-agent-core requires this hook never to throw: a compaction
 				// failure is reported through the service's error channel and the
@@ -906,6 +982,7 @@ export class ChatService {
 					prepareNextTurnWithContext: (turn) => {
 						if (requests >= mainBudget.turns && !forcedWrapUp) {
 							forcedWrapUp = true
+							recorder?.recordBudget(0, mainBudget.softAt)
 							return {
 								context: {
 									messages: turn.context.messages.slice(),
@@ -925,6 +1002,7 @@ export class ChatService {
 						) {
 							reminded = true
 							const remaining = mainBudget.turns - requests
+							recorder?.recordBudget(remaining, mainBudget.softAt)
 							return {
 								messages: [
 									reminder(
@@ -963,10 +1041,19 @@ export class ChatService {
 					) {
 						run.preview = assistantParts(event.message)
 						this.emit(sessionId, run, 'streaming')
+					} else if (event.type === 'tool_execution_start') {
+						recorder?.recordToolCall(event.toolName, event.args)
+					} else if (event.type === 'tool_execution_end') {
+						recorder?.recordToolResult(
+							event.toolName,
+							event.isError,
+							event.durationMs,
+						)
 					} else if (
 						event.type === 'message_end' &&
 						event.message.role === 'assistant'
 					) {
+						recorder?.recordRequest(event.message, ++requestTurns)
 						const interrupted =
 							event.message.stopReason === 'aborted' ||
 							event.message.stopReason === 'error'
@@ -1003,6 +1090,13 @@ export class ChatService {
 					}
 				},
 			)
+			if (forcedWrapUp)
+				recorder.finalize('escalated', { reason: 'turn budget exhausted' })
+			else if (parked)
+				recorder.finalize('partial', {
+					reason: 'awaiting proposal resolution',
+				})
+			else recorder.finalize('ok')
 			if (
 				status === 'done' &&
 				user &&
@@ -1012,8 +1106,20 @@ export class ChatService {
 				retitled = await this.retitle(sessionId, user, run.message, signal)
 		} catch (error) {
 			status = signal.aborted ? 'cancelled' : 'failed'
-			if (!signal.aborted) this.options.onError?.(error)
+			const reason = signal.aborted
+				? 'cancelled'
+				: error instanceof Error
+					? error.message
+					: String(error)
+			if (!signal.aborted) {
+				this.options.onError?.(error)
+				recorder?.recordError(reason)
+			}
+			recorder?.finalize('interrupted', { reason })
 		} finally {
+			recorder?.finalize('interrupted', {
+				reason: status === 'cancelled' ? 'cancelled' : 'interrupted',
+			})
 			if (run.preview.length) run.message.parts.push(...run.preview)
 			run.preview = []
 			if (status === 'cancelled' || status === 'failed')
@@ -1030,6 +1136,19 @@ export class ChatService {
 				if (card?.type === 'proposal') this.resume(sessionId, card.proposal.id)
 			}
 		}
+	}
+
+	private resumeCount(sessionId: string, turnOrdinal: number): number {
+		const row = this.options.database
+			.prepare(
+				`SELECT COUNT(*) AS count FROM agent_run
+				 WHERE work_id = ? AND scope_key LIKE ?`,
+			)
+			.get(
+				this.options.workId,
+				`chat-main:${sessionId}:${turnOrdinal}:resume:%`,
+			) as { count: number } | undefined
+		return typeof row?.count === 'number' ? row.count : 0
 	}
 
 	/** All proposal ids the current context still depends on: summary-tracked plus this run's. */
@@ -1107,6 +1226,7 @@ export class ChatService {
 		id: string,
 		dispatch: SubagentDispatch,
 		index: number,
+		parentRunId?: string,
 	) {
 		const model = this.options.children?.[dispatch.role]
 		if (!model) throw new Error('子任务角色未配置')
@@ -1127,6 +1247,7 @@ export class ChatService {
 				signal,
 				fetch: this.models.transportFetch,
 				db: this.options.database,
+				...(parentRunId !== undefined ? { parentRunId } : {}),
 			})
 			part.status = 'done'
 			return outcome

@@ -1,27 +1,32 @@
 /**
  * Run budget enforcement for eval runs.
  *
- * The baseline pipeline only understands the `NL_RUN_TOKEN_CAP` /
- * `NL_RUN_IMAGE_CAP` environment variables (its spend guard reads them per
- * request inside the creator process). spec §0.4 requires budgets to become
- * an explicit `RunBudget` parameter once window 02 lands; this module is the
- * single entry point where that migration happens. `applyRunBudget` is a
- * real, complete function today — it validates the budget against the spec
- * §5 hard caps and sets the environment variables the baseline spend guard
- * consumes — and window 02 will extend the same function to thread the
- * budget object through the (by then) parameterised creator runtime instead,
- * without any call site changing.
+ * Spec §0.4 / §5: budgets are passed explicitly as `RunBudget` to the creator
+ * runtime — nothing reads or writes `NL_RUN_*` environment variables.
+ * `validateRunBudget` enforces the spec §5 hard caps (15,000,000 tokens and
+ * 30 images per eval run), and `applyRunBudget` / `remainingRunBudget` produce
+ * the `RunBudget` consumed by `packages/creator/src/usage/spend.ts`.
  */
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type { RunBudget as CreatorRunBudget } from '../../../packages/creator/src/usage/spend'
 
 /** Hard limits from spec §5 — no eval run may exceed these. */
 export const EVAL_HARD_TOKEN_CAP = 15_000_000
 export const EVAL_HARD_IMAGE_CAP = 30
 
-export type RunBudget = {
+export type EvalBudget = {
 	/** Total token cap (input + output + cache) across the whole eval run. */
 	tokenCap: number
 	/** Total generated-image cap across the whole eval run. */
 	imageCap: number
+}
+
+export type EvalRunBudgetOptions = {
+	runId?: string
+	softFraction?: number
+	usageCsv?: string
 }
 
 function validCap(value: number, name: string): number {
@@ -30,7 +35,7 @@ function validCap(value: number, name: string): number {
 	return value
 }
 
-export function validateRunBudget(budget: RunBudget): RunBudget {
+export function validateRunBudget(budget: EvalBudget): EvalBudget {
 	const tokenCap = validCap(budget.tokenCap, '--token-cap')
 	const imageCap = validCap(budget.imageCap, '--image-cap')
 	if (tokenCap > EVAL_HARD_TOKEN_CAP)
@@ -45,28 +50,72 @@ export function validateRunBudget(budget: RunBudget): RunBudget {
 }
 
 /**
- * Puts a validated budget in force for the current (harness) process.
- *
- * Today the baseline creator reads the caps from its process environment at
- * request time, so this sets `NL_RUN_TOKEN_CAP` / `NL_RUN_IMAGE_CAP` on
- * `process.env` — the harness process *is* the creator process, since the
- * runtime runs in-process. The caps are deliberately process-wide and the
- * function returns the exact budget in force so the report records it.
- *
- * Window 02 note: this is the single place to change when `RunBudget`
- * becomes a creator-runtime parameter — the env writes below are the
- * baseline mechanism, not a placeholder.
+ * Validates the CLI caps against spec §5 hard limits and constructs an
+ * explicit `RunBudget` for `createCreatorRuntime`.
  */
-export function applyRunBudget(budget: RunBudget): RunBudget {
+export function applyRunBudget(
+	budget: EvalBudget,
+	options: EvalRunBudgetOptions = {},
+): CreatorRunBudget {
 	const valid = validateRunBudget(budget)
-	process.env.NL_RUN_TOKEN_CAP = String(valid.tokenCap)
-	process.env.NL_RUN_IMAGE_CAP = String(valid.imageCap)
-	return valid
+	return {
+		tokens: valid.tokenCap,
+		images: valid.imageCap,
+		runId: options.runId ?? 'eval',
+		...(options.softFraction !== undefined
+			? { softFraction: options.softFraction }
+			: {}),
+		...(options.usageCsv !== undefined ? { usageCsv: options.usageCsv } : {}),
+	}
 }
 
-/** Removes the budget variables (used between samples is not needed: the
- *  caps are run-wide, but tests and shutdown paths restore a clean env). */
-export function clearRunBudget(): void {
-	delete process.env.NL_RUN_TOKEN_CAP
-	delete process.env.NL_RUN_IMAGE_CAP
+/**
+ * Computes the remaining `RunBudget` for the next sample in a multi-sample
+ * eval invocation so cumulative spend across samples stays within the caps.
+ */
+export function remainingRunBudget(
+	initial: EvalBudget,
+	spent: { tokens: number; images: number },
+	options: EvalRunBudgetOptions = {},
+): CreatorRunBudget {
+	const base = applyRunBudget(initial, options)
+	const spentTokens = Math.max(0, Math.trunc(spent.tokens))
+	const spentImages = Math.max(0, Math.trunc(spent.images))
+	return {
+		...base,
+		tokens: Math.max(0, base.tokens - spentTokens),
+		images: Math.max(0, base.images - spentImages),
+	}
+}
+
+/**
+ * Reads total settled + reserved spend recorded for `runId` in a sample's
+ * `project.db`, or `{ tokens: 0, images: 0 }` if no reservations were written.
+ */
+export function readSampleSpend(
+	projectDir: string,
+	runId = 'eval',
+): { tokens: number; images: number } {
+	if (!projectDir) return { tokens: 0, images: 0 }
+	const dbPath = join(projectDir, 'project.db')
+	if (!existsSync(dbPath)) return { tokens: 0, images: 0 }
+	using database = new DatabaseSync(dbPath, { readOnly: true })
+	const hasTable = database
+		.prepare(
+			"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'spend_reservation'",
+		)
+		.get()
+	if (!hasTable) return { tokens: 0, images: 0 }
+	const row = database
+		.prepare(
+			`SELECT COALESCE(SUM(COALESCE(actual_tokens, tokens)), 0) AS used_tokens,
+				COALESCE(SUM(COALESCE(actual_images, images)), 0) AS used_images
+			FROM spend_reservation
+			WHERE run_id = ?`,
+		)
+		.get(runId) as { used_tokens: number; used_images: number } | undefined
+	return {
+		tokens: Number(row?.used_tokens ?? 0),
+		images: Number(row?.used_images ?? 0),
+	}
 }

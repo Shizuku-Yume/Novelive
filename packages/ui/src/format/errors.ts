@@ -48,6 +48,10 @@ const table: Record<AnyCode, Entry> = {
 	invalid_config: {
 		message: msg('模型请求的配置无效，请在设置中检查模型参数。'),
 	},
+	vision_unsupported: {
+		message: msg('该角色所选模型不支持图片输入。'),
+		hint: msg('请在模型设置中开启识图或更换支持识图的模型。'),
+	},
 	reasoning_limit: { message: msg('模型没能给出正文结果，请重试。') },
 	cancelled: { message: msg('操作已取消。') },
 	internal: { message: msg('模型返回了无法理解的回复，请重试。') },

@@ -53,7 +53,11 @@ import {
 import { existing, readBible } from '../synthesis/patch'
 import { validateStyleReferences } from '../synthesis/style-references'
 import { usageMethods, usagePhase, withUsage } from '../usage'
-import { type RunBudget, settledChapterImageBudget } from '../usage/spend'
+import {
+	type RunBudget,
+	SpendBudgetError,
+	settledChapterImageBudget,
+} from '../usage/spend'
 import type { Project } from './index'
 import { resolveBible } from './series/resolve'
 
@@ -429,11 +433,28 @@ export function chapterWorker(
 				writingAgent(models.organizer, 'write', signal),
 			)
 			return result.status === 'ok'
-		} catch {
-			// A ledger failure must never poison an otherwise finished chapter:
-			// the ledger is a continuity aid, not a gate. The next chapter falls
-			// back to no prior ledger, which the writer tolerates by design.
-			return false
+		} catch (error) {
+			let current: unknown = error
+			while (current instanceof Error) {
+				if (current instanceof SpendBudgetError) throw error
+				current = current.cause
+			}
+			if (
+				signal.aborted ||
+				(error instanceof AgentRunError && error.kind === 'cancelled') ||
+				(error instanceof Error && error.name === 'AbortError')
+			)
+				throw error
+			if (
+				(error instanceof AgentRunError && error.kind === 'model_error') ||
+				error instanceof TextModelError
+			) {
+				// A ledger failure must never poison an otherwise finished chapter:
+				// the ledger is a continuity aid, not a gate. The next chapter falls
+				// back to no prior ledger, which the writer tolerates by design.
+				return false
+			}
+			throw error
 		}
 	}
 
@@ -590,6 +611,7 @@ export function chapterWorker(
 				// converged does.
 				const needsAttention =
 					result.plan.needsAttention ||
+					Boolean(result.plan.policyBlocked) ||
 					stillBlocked.length > 0 ||
 					scenes.some((scene) => scene.needsAttention)
 				if (needsAttention || !ledgerClean)
@@ -709,6 +731,9 @@ export function chapterWorker(
 					workId: work.workId,
 					chapterId: ctx.chapterId,
 					assetDescriptions,
+					...(ctx.recordStepIssue
+						? { recordStepIssue: ctx.recordStepIssue }
+						: {}),
 					...(textConcurrency !== undefined
 						? { concurrency: textConcurrency }
 						: {}),
@@ -726,6 +751,10 @@ export function chapterWorker(
 				})
 				ctx.signal.throwIfAborted()
 				if (staged.trimmed.length) ctx.recordStageTrim?.(staged.trimmed)
+				if (staged.unresolved.length)
+					ctx.recordStepIssue?.(
+						'美术导演未完全通过校验，舞台指令可能需要人工处理。',
+					)
 				const dependencies = new Map<string, ArtJob>()
 				const sceneIds: string[] = []
 				await service.register(
@@ -860,7 +889,6 @@ export function chapterWorker(
 							workId: work.workId,
 							chapterId,
 							link: 'none',
-							desensitized: false,
 							signal,
 						},
 						false,

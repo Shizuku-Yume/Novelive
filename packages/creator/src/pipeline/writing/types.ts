@@ -38,8 +38,10 @@ export interface PlanScene {
 
 export interface ChapterPlan {
 	scenes: PlanScene[]
-	/** True when the planning run degraded (partial/escalated) and the plan is a best-effort fallback. */
+	/** True when the planning run degraded (partial/escalated/policy_blocked) and the plan is a best-effort fallback. */
 	needsAttention: boolean
+	/** True when content moderation blocked the planning run. */
+	policyBlocked?: boolean
 }
 
 /** Writer preset: every field is live configuration consumed by scene.write. */

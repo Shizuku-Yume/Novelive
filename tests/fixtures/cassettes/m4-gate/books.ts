@@ -26,7 +26,7 @@ export async function writeScreeningEpub(root: string) {
 		'nav.xhtml':
 			'<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="body.xhtml#one">Chapter 1</a></li></ol></nav></body></html>',
 		'body.xhtml':
-			'<html><body><p id="one">A paper boat drifted beneath the bridge.</p><img src="scene.png"/><p>The lamp lit the river.</p><img src="irrelevant.png"/></body></html>',
+			'<html><body><p id="one">A paper boat drifted beneath the bridge.</p><img src="scene.png"/><p>Ada: "The boat is drifting fast."</p><p>Ada: "Hold the lantern steady."</p><p>Ada: "We will reach the shore soon."</p><p>The lamp lit the river.</p><img src="irrelevant.png"/></body></html>',
 	}
 	for (const [path, source] of Object.entries(sources))
 		await zip.add(path, new TextReader(source))

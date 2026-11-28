@@ -42,12 +42,6 @@ export function resolveUpscale(runtime: Runtime = {}) {
 	}
 }
 
-export function checkVariantProfile(base: Profile, variant: Profile) {
-	if (base.mode !== variant.mode || base.tier !== variant.tier) {
-		throw new Error('差分后处理档位与基准不一致')
-	}
-}
-
 export function variantProfile(base: Profile): Profile {
 	return { mode: base.mode, tier: base.tier }
 }

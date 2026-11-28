@@ -731,6 +731,9 @@ export function chapterWorker(
 					workId: work.workId,
 					chapterId: ctx.chapterId,
 					assetDescriptions,
+					...(ctx.recordStepIssue
+						? { recordStepIssue: ctx.recordStepIssue }
+						: {}),
 					...(textConcurrency !== undefined
 						? { concurrency: textConcurrency }
 						: {}),
@@ -748,6 +751,10 @@ export function chapterWorker(
 				})
 				ctx.signal.throwIfAborted()
 				if (staged.trimmed.length) ctx.recordStageTrim?.(staged.trimmed)
+				if (staged.unresolved.length)
+					ctx.recordStepIssue?.(
+						'美术导演未完全通过校验，舞台指令可能需要人工处理。',
+					)
 				const dependencies = new Map<string, ArtJob>()
 				const sceneIds: string[] = []
 				await service.register(

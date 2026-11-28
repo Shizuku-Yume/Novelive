@@ -10,7 +10,12 @@ import {
 	type Style,
 } from '@novelive/format/model'
 import sharp from 'sharp'
-import { type AgentContext, pool, runStructured } from '../../agent/index.js'
+import {
+	type AgentContext,
+	loadPrompt,
+	pool,
+	runStructured,
+} from '../../agent/index.js'
 import {
 	type ImageConfig,
 	imageProvider,
@@ -28,7 +33,6 @@ import { resolveRegistry } from '../../project/series/resolve'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
 import { usagePhase } from '../../usage'
 import {
-	checkVariantProfile,
 	type Profile,
 	postprocess,
 	readProfiles,
@@ -59,6 +63,7 @@ import {
 	auditPassed,
 	compareAudits,
 	type VisualAudit,
+	VisualAuditEscalated,
 	VisualAuditPolicyBlocked,
 	worstFailure,
 } from './review'
@@ -78,6 +83,7 @@ type PaintStop =
 	| 'unsupported'
 	| 'provider-unsupported'
 	| 'provider-outcome'
+	| 'escalated'
 type Candidate = { id: string; cachePath: string }
 type VisualCandidates = {
 	mainVisuals: Candidate[]
@@ -181,6 +187,8 @@ const baseKeep = ['脸型', '发型', '瞳色', '服装', '姿势', '取景', '�
 const registryWrites = new Map<string, Promise<unknown>>()
 const isDrawnBase = ({ type, status }: RegistryEntry) =>
 	status === 'drawn' && (type === 'character' || type === 'location')
+const styleAdvisoryPrompt = loadPrompt('art.review-style-advisory')
+const nonGraphicPrompt = loadPrompt('art.non-graphic')
 
 export class ArtProduction {
 	private render: ReturnType<typeof imageRenderer> | undefined
@@ -400,11 +408,6 @@ export class ArtProduction {
 				throw new Error(`Asset is not waiting for a pick: ${assetId}`)
 			const profiles = await readProfiles(this.project)
 			const profile = profiles[picked.path]?.profile ?? this.resizeProfile()
-			if (isDrawnBase(entry))
-				checkVariantProfile(
-					profiles[entry.path]?.profile ?? this.resizeProfile(),
-					profile,
-				)
 			await this.project.writeFile(
 				entry.path,
 				await this.project.readFile(picked.path),
@@ -423,12 +426,9 @@ export class ArtProduction {
 			const entry = registry.entries.find((item) => item.id === id)
 			if (!entry) throw new Error(`Unregistered asset: ${id}`)
 			const profiles = await readProfiles(this.project)
-			const profile = profiles[source]?.profile ?? this.resizeProfile()
-			if (isDrawnBase(entry))
-				checkVariantProfile(
-					profiles[entry.path]?.profile ?? this.resizeProfile(),
-					profile,
-				)
+			const profile = isDrawnBase(entry)
+				? (profiles[entry.path]?.profile ?? this.resizeProfile())
+				: (profiles[source]?.profile ?? this.resizeProfile())
 			await this.project.writeFile(
 				entry.path,
 				await this.project.readFile(source),
@@ -837,8 +837,7 @@ export class ArtProduction {
 		// The non-graphic constraint reaches the painter two ways: up front
 		// for a desensitized work, or on the retry after a policy block (spec
 		// §4.9) regardless of the work's desensitization.
-		const nonGraphic =
-			'Keep the adaptation non-graphic. Use implication instead of explicit detail.'
+		const nonGraphic = nonGraphicPrompt.render({}).trim()
 		const moderationGuidance = this.options.desensitized
 			? nonGraphic
 			: undefined
@@ -891,14 +890,17 @@ export class ArtProduction {
 					...(textOnlyStyle &&
 					promptDrawing.references.length < auditRefs.length
 						? {
-								styleAdvisory: [
-									...references.flatMap(({ role }, index) =>
-										role === 'style'
-											? [`Image ${index + 2} is a style reference only.`]
-											: [],
-									),
-									'The painter cannot see the style images. Put differences that are not specified in the written style description in the optional styleReferenceFeedback string. Treat these as advisory only: they must not affect the scores, failedChecks, or blocking feedback. Describe style differences and concrete corrections in words; do not refer to reference images by number.',
-								].join(' '),
+								styleAdvisory: styleAdvisoryPrompt
+									.render({
+										references: references
+											.flatMap(({ role }, index) =>
+												role === 'style'
+													? [`Image ${index + 2} is a style reference only.`]
+													: [],
+											)
+											.join(' '),
+									})
+									.trim(),
 							}
 						: {}),
 					...(moderationGuidance || moderated
@@ -910,6 +912,7 @@ export class ArtProduction {
 				},
 				`audit:${unit}:${round}:${index}`,
 				workId,
+				scopeId,
 			)
 		}
 		while (attempt <= this.options.image.retries) {
@@ -921,6 +924,7 @@ export class ArtProduction {
 						scope: {
 							stage: 'draw',
 							workId,
+							...(scopeId !== undefined ? { assetId: scopeId } : {}),
 							key: `painter:${unit}:${attempt}`,
 						},
 					},
@@ -933,7 +937,14 @@ export class ArtProduction {
 					painterCtx,
 				)
 				if (result.status === 'escalated')
-					throw new Error(`Painter slots escalated: ${result.reason}`)
+					return stopped(
+						'escalated',
+						auditedCandidates.length
+							? issue
+							: result.reason
+								? `Painter slots escalated: ${result.reason}`
+								: 'Painter slots escalated',
+					)
 				if (result.status === 'policy_blocked') {
 					// A moderated slot fill is the asset-level policy block (spec
 					// §4.9): the painter rewrites under the non-graphic constraint
@@ -966,6 +977,7 @@ export class ArtProduction {
 			let generationFailed = 0
 			let generationModerated = false
 			let auditModerated = false
+			let auditEscalated: string | undefined
 			// Both candidates of a round audit concurrently: the audits are
 			// independent visual reviews and the round only continues once every
 			// technically valid candidate has its scores.
@@ -1035,6 +1047,8 @@ export class ArtProduction {
 							// auditor, and a repeated block ends the asset as moderated.
 							if (error instanceof VisualAuditPolicyBlocked)
 								auditModerated = true
+							else if (error instanceof VisualAuditEscalated)
+								auditEscalated ??= error.message
 							else throw error
 						},
 					),
@@ -1058,6 +1072,11 @@ export class ArtProduction {
 				adjustment = { kind: 'moderation' }
 				continue
 			}
+			if (auditEscalated && round.length === 0)
+				return stopped(
+					'escalated',
+					auditedCandidates.length ? issue : auditEscalated,
+				)
 			attempt++
 			const passing = round.filter(({ audit }) => auditPassed(audit))
 			if (passing.length) {

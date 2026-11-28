@@ -35,7 +35,7 @@ import {
 	SpendBudgetError,
 } from '../../packages/creator/src/usage/spend'
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
-import { configuration, original } from '../fixtures/cassettes/m1b-gate/fixture'
+import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -57,6 +57,14 @@ afterEach(async () => {
 	vi.unstubAllEnvs()
 	await rm(directory, { recursive: true, force: true })
 })
+
+const original = [
+	'第一章 纸船',
+	'暮色中，一只纸船从桥下漂过。',
+	'第二章 灯火',
+	'桥边的灯亮了，纸船继续向前漂。',
+	'',
+].join('\n')
 
 async function fixture(source = original) {
 	const sourcePath = join(directory, 'paper-boat.txt')

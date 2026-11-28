@@ -898,35 +898,8 @@ export async function synthesizeVolume(
 				b.seed.chapters.length - a.seed.chapters.length ||
 				a.index - b.index,
 		)
-	const fallbackMajorCandidates =
-		majorCandidateSeeds.length === 0 &&
-		chapterIds.length <= 2 &&
-		!existingEntities.some((entry) => entry.kind === 'character' && entry.major)
-			? keptSeeds
-					.map((seed, index) => ({
-						seed,
-						index,
-						score: scoresById.get(seed.id) ?? 0,
-					}))
-					.filter(
-						({ seed }) =>
-							seed.kind === 'character' &&
-							!existingEntityKeys.has(`character:${seed.id}`) &&
-							succeededCharacterIds.has(seed.id) &&
-							seed.chapters.length === chapterIds.length,
-					)
-					.sort(
-						(a, b) =>
-							b.score - a.score ||
-							b.seed.evidence.length - a.seed.evidence.length ||
-							a.index - b.index,
-					)
-			: []
 	const majorCharacterIds = new Set(
-		(majorCandidateSeeds.length > 0
-			? majorCandidateSeeds
-			: fallbackMajorCandidates
-		)
+		majorCandidateSeeds
 			.slice(0, maxMajorCharacters(chapterIds.length))
 			.map(({ seed }) => seed.id),
 	)

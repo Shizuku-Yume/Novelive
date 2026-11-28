@@ -5,8 +5,11 @@ import type { CommandInput } from '../../../../packages/creator/src/contract'
 export const original = [
 	'第一章 纸船',
 	'暮色中，一只纸船从桥下漂过。',
+	'Ada：「纸船快漂远了。」',
+	'Ada：「我们顺着岸边走吧。」',
 	'第二章 灯火',
 	'桥边的灯亮了，纸船继续向前漂。',
+	'Ada：「灯火亮起来了。」',
 	'',
 ].join('\n')
 

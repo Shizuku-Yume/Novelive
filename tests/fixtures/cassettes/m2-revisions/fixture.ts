@@ -16,7 +16,15 @@ import {
 import type { ReplayOptions } from '../../../../packages/creator/src/replay'
 import { createTestCipher } from '../../test-cipher'
 import { picture } from '../m1b-art/fixture'
-import { configuration, original } from '../m1b-gate/fixture'
+import { configuration } from '../m1b-gate/fixture'
+
+const original = [
+	'第一章 纸船',
+	'暮色中，一只纸船从桥下漂过。',
+	'第二章 灯火',
+	'桥边的灯亮了，纸船继续向前漂。',
+	'',
+].join('\n')
 
 export const directory = import.meta.dirname
 export const volumeId = 'v0001'

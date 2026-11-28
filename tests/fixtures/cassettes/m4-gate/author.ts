@@ -70,7 +70,7 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 				{
 					title: 'Scene',
 					from: 'p0001',
-					to: 'p0001',
+					to: screening ? 'p0005' : 'p0001',
 					cast: [],
 					beats: ['adapt the single paragraph'],
 					targetLines: 1,
@@ -78,7 +78,7 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			],
 		})
 	if (kernel.tools.includes('submit_scene')) {
-		const nvs = 'scene 启程\nsource p0001-p0001\n\n: 一只纸船驶向灯火。'
+		const nvs = `scene 启程\nsource ${screening ? 'p0001-p0005' : 'p0001-p0001'}\n\n: 一只纸船驶向灯火。`
 		if (kernel.toolResults === 0) {
 			const probe = kernelSseTurn('Drafting the scene, then checking it.', [
 				{ name: 'check_nvs', args: { nvs } },
@@ -179,7 +179,7 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 							name: 'Ada',
 							aliases: [],
 							description: '黑发、蓝眼',
-							evidence: ['p0001'],
+							evidence: ['p0001', 'p0002', 'p0003', 'p0004', 'p0005'],
 						},
 					]
 				: [],

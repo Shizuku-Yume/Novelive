@@ -343,7 +343,7 @@ export type ArcsResult =
 			value: ArcsOutput
 			unresolved?: { pointer: string; reason: string }[]
 	  }
-	| { status: 'failed'; reason: string; error?: unknown }
+	| { status: 'failed'; reason: string }
 
 /**
  * Run the volume-level arcs/timeline/foreshadowing pass. Failures do not
@@ -389,7 +389,6 @@ export async function summarizeVolumeArcs(
 		return {
 			status: 'failed',
 			reason: error instanceof Error ? error.message : String(error),
-			error,
 		}
 	}
 	if (result.status === 'escalated') {

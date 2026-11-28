@@ -505,7 +505,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 	const project = join(projects, '纸船与灯火')
 	const writer = 'loopback-writing-budget'
 	const script =
-		'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
+		'scene 纸船\nsource p0001-p0003\n\n: 暮色中，一只纸船从桥下漂过。'
 	const calls: { model: string; tools: string[]; messages: unknown }[] = []
 	const unexpected: string[] = []
 	// Kernel-era writer flow (spec §4.3/§4.4): chapter.plan once, scene.write
@@ -580,7 +580,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 							{
 								title: '纸船',
 								from: 'p0001',
-								to: 'p0001',
+								to: 'p0003',
 								cast: [],
 								beats: ['the paper boat drifts under the bridge'],
 								targetLines: 1,

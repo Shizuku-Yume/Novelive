@@ -40,9 +40,9 @@ let hits = 0
 
 /** One scene per chapter: both fixture chapters are a single paragraph. */
 const sceneNvs = {
-	paperBoat: 'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。',
+	paperBoat: 'scene 纸船\nsource p0001-p0003\n\n: 暮色中，一只纸船从桥下漂过。',
 	lamplight:
-		'scene 灯火\nsource p0001-p0001\n\n: 桥边的灯亮了，纸船继续向前漂。',
+		'scene 灯火\nsource p0001-p0002\n\n: 桥边的灯亮了，纸船继续向前漂。',
 } as const
 
 const proposedMarks = [
@@ -77,7 +77,7 @@ function kernelStage(
 				{
 					title: lamplight ? '灯火' : '纸船',
 					from: 'p0001',
-					to: 'p0001',
+					to: lamplight ? 'p0002' : 'p0003',
 					cast: [],
 					beats: ['adapt the single paragraph'],
 					targetLines: 1,
@@ -239,7 +239,9 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 					name: 'Ada',
 					aliases: [],
 					description: '黑发、蓝眼',
-					evidence: ['p0001'],
+					evidence: kernelRequestText(body).includes('桥边的灯亮了')
+						? ['p0001', 'p0002']
+						: ['p0001', 'p0002', 'p0003'],
 				},
 			],
 			locations: [],

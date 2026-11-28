@@ -273,7 +273,8 @@ async function createFakeTransport(): Promise<{
 	return { fetch, log }
 }
 
-test('validateRunBudget and applyRunBudget build an explicit RunBudget without env vars', () => {
+test('validateRunBudget and applyRunBudget build an explicit RunBudget', () => {
+	const envBefore = { ...process.env }
 	const budget = applyRunBudget(
 		{ tokenCap: 15_000_000, imageCap: 30 },
 		{ runId: 'eval' },
@@ -283,10 +284,7 @@ test('validateRunBudget and applyRunBudget build an explicit RunBudget without e
 		images: 30,
 		runId: 'eval',
 	})
-	expect(process.env.NL_RUN_TOKEN_CAP).toBeUndefined()
-	expect(process.env.NL_RUN_IMAGE_CAP).toBeUndefined()
-	expect(process.env.NL_RUN_ID).toBeUndefined()
-	expect(process.env.NL_RUN_STOP_FILE).toBeUndefined()
+	expect({ ...process.env }).toEqual(envBefore)
 
 	expect(() =>
 		validateRunBudget({ tokenCap: EVAL_HARD_TOKEN_CAP + 1, imageCap: 1 }),

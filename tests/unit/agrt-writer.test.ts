@@ -19,11 +19,11 @@ import {
 import { applyReplacements } from '../../packages/creator/src/pipeline/writing/nvs'
 import { planChapter } from '../../packages/creator/src/pipeline/writing/plan'
 import { writeScene } from '../../packages/creator/src/pipeline/writing/scene-write'
-import { openProjectDatabase } from '../../packages/creator/src/project/database'
 import type {
 	WriteChapterInput,
 	WriteOptions,
 } from '../../packages/creator/src/pipeline/writing/types'
+import { openProjectDatabase } from '../../packages/creator/src/project/database'
 
 // ---------------------------------------------------------------------------
 // Fixtures: one chapter, one character, deterministic ids.

@@ -72,6 +72,7 @@ test('M1b make and play publishes through both confirmation points in real Elect
 			},
 		})
 		try {
+			const page = await app.firstWindow()
 			await app.evaluate(
 				({ dialog, BrowserWindow }, answers) => {
 					dialog.showOpenDialog = async () => ({
@@ -82,7 +83,6 @@ test('M1b make and play publishes through both confirmation points in real Elect
 				},
 				[source, projects],
 			)
-			const page = await app.firstWindow()
 			const setWritingModel = (model: string) =>
 				page.evaluate(
 					(model) =>

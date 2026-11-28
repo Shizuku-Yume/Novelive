@@ -45,8 +45,8 @@ import {
 	kernelSseTurn,
 } from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
-import { writerFlow } from '../fixtures/writer-flow'
 import { createTestCipher, testCipherKey } from '../fixtures/test-cipher'
+import { writerFlow } from '../fixtures/writer-flow'
 
 let directory: string
 

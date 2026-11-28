@@ -13,7 +13,6 @@ import type { CompiledScene } from '@novelive/format/script'
 import { compileScript, formatScene } from '@novelive/format/script'
 import { describe, expect, it } from 'vitest'
 import type { TextConnection } from '../../packages/creator/src/models/text'
-import { openProjectDatabase } from '../../packages/creator/src/project/database'
 import {
 	applyRevisionEdits,
 	maxVerifyRounds,
@@ -21,6 +20,7 @@ import {
 	type ReviewOptions,
 	reviewChapter,
 } from '../../packages/creator/src/pipeline/writing/review'
+import { openProjectDatabase } from '../../packages/creator/src/project/database'
 
 // ---------------------------------------------------------------------------
 // Fixtures

@@ -477,7 +477,7 @@ export function chapterWorker(
 				// orchestration lives inside the pipeline; the worker supplies the
 				// context pack, the ledger and the writer connection, and consumes
 				// the compiled chapter. Journal reuse (per scene, keyed by input
-				// hash) replaces the deleted writing-resume.json checkpoint.
+				// hash) replaces the former per-chapter resume checkpoint file.
 				const result: WriteChapterResult = await writeChapterScript(
 					shared.writeInput,
 					{

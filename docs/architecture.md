@@ -6,13 +6,13 @@
 
 - **桌面宿主**：Novelive 是基于 Electron 的桌面应用，支持 Windows、macOS、Linux。正式版只提供 Electron 桌面应用，不做网页播放器。
 - **IPC 与自定义资源协议**：界面与后台之间通过 IPC 传递命令和事件；图片等资源通过自定义协议直接从 `.novelive` 作品包或工程文件夹读取。**不起本地 HTTP 服务。**
-- **模型接入与凭据**：文本模型通过 Agent 底座 pi（`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`）接入，pi 作为库直接嵌在创作端进程里；会话存储、上下文维护、子 Agent 和按角色选模型由我们在 pi 之上实现。图片模型只接 OpenAI 兼容的图片接口，支持自定义地址，用 `openai` 官方 SDK 调用。API Key 用信封加密存在应用的配置文件里，方便备份和迁移：主进程持有一个随机 32 字节数据密钥，用 Electron `safeStorage` 加密后存进用户数据目录（`secrets.key`），首次启动生成；创作端 utility process 启动时经 `parentPort` 收到数据密钥（不走环境变量、命令行或明文文件），配置存取用它做 AES-256-GCM（密文带 `v2:` 前缀），数据密钥只存在于内存。旧格式（程序内硬编码密钥）只在 `config/legacy-secrets.ts` 中用于一次性迁移：首次加载即解开并用新密钥重新加密、原子写回，配置备份同样重写，之后不再存在旧密文。系统钥匙串不可用（Linux `basic_text`）时照常工作，但此时密钥仅被混淆，设置页"模型/供应商"区域明确提示（配置快照的 `secretStorage.protected`）；数据密钥解不开时走现有 `decrypt_failed` 路径，界面提示重新填写 Key，不崩溃、不静默丢配置。界面不持有明文 Key：配置查询返回掩码哨兵，发回哨兵或空串时保留旧值。
+- **模型接入与凭据**：文本模型通过 Agent 底座 pi（`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`）接入，pi 作为库直接嵌在创作端进程里；Agent 运行内核（见[Agent 运行内核](./agent-runtime.md)）、会话存储、上下文维护、子 Agent 和按角色选模型由我们在 pi 之上实现。图片模型只接 OpenAI 兼容的图片接口，支持自定义地址，用 `openai` 官方 SDK 调用。API Key 用信封加密存在应用的配置文件里，方便备份和迁移：主进程持有一个随机 32 字节数据密钥，用 Electron `safeStorage` 异步 API 加密后存进用户数据目录（`secrets.key`），首次启动生成；创作端 utility process 启动时经 `parentPort` 收到数据密钥（不走环境变量、命令行或明文文件），配置存取用它做 AES-256-GCM（密文带 `v2:` 前缀），数据密钥只存在于内存。旧格式（程序内硬编码密钥，仅在 `config/legacy-secrets.ts` 中解封）用于一次性迁移：首次加载即解开并用新密钥重新加密、原子写回，配置备份同样重写（无法解开的遗留密文在备份中原地脱敏，不删除备份），之后不再存在旧密文。系统钥匙串不可用（Linux `basic_text`）时照常工作，但此时密钥仅被混淆，模型配置页顶部明确提示（配置快照的 `secretStorage.protected`）；数据密钥解不开时走 `decrypt_failed` 路径，界面提示重新填写 Key 或重置，不崩溃、不静默丢配置。界面不持有明文 Key：配置查询返回掩码哨兵，发回哨兵或空串时保留旧值。
   - **传输层**（`packages/creator/src/models/text`）：所有文本请求经 `createTextStream` 收口。模型能力取 pi-ai 内置 catalog——上下文窗口、输出上限、推理支持、`thinkingLevelMap` 与完整 `compat`（strict 模式、prompt cache key、思考格式、`maxTokens` 字段名）按配置的 wire format 继承，自定义与中转端点不因 provider 不匹配丢失能力；推理能力只来自 catalog，不做硬编码名单。供应商模型的 `vision` 标志从配置层贯通到解析后的连接，带图请求只在配置声明支持时发出。
-  - **缓存默认开启**：`cacheRetention` 默认 `'short'`（pi-ai 默认），全书稳定块所在 run 用 `'long'`；每个 run 传稳定 `sessionId`（`workId:promptId:scopeKey`），anthropic 走 `cache_control` 断点与 message threads，openai 系走 `prompt_cache_key`。唯一例外是连通性探针（32 token，无可复用前缀）。
+  - **缓存默认开启**：`cacheRetention` 默认 `'short'`（pi-ai 默认），全书稳定块所在 run 用 `'long'`；每个 run 传稳定 `sessionId`（`${workId}:${prompt.id}:${鉴别段}`），anthropic 走 `cache_control` 断点与 message threads，openai 系走 `prompt_cache_key`。唯一例外是连通性探针（32 token，无可复用前缀）。
   - **Token 与输出长度**：输入估算用 pi-ai `estimateContextTokens`（以上一条响应的真实 usage 为锚，只估新增部分），溢出判定用 `isContextOverflow`；输出上限取 catalog/连接 `maxOutputTokens`，由 pi-ai `clampMaxTokensToContext` 收入上下文窗口。不再用字节数、字符数或窗口魔法除数充当 token 估算。
-  - **重试**：header 阶段的传输重试交给 pi-ai（`maxRetries` 默认 2，尊重 `Retry-After`）；流中断、空闲看门狗（90 秒无事件）与空响应在本轮无副作用（未向调用方流出任何事件）时整轮重发，默认最多 2 次。推理模型只输出思考未输出答案时，在输出上限内加倍 `maxTokens` 重试一次。瞬时失败不写进 journal 或断点作为终态。审核拦截按 `moderation` 错误码上抛给调用方处理，不与普通重试混用。
-  - **图片传输**：图片 SDK 用 `maxRetries: 2` 与 90 秒超时；图片下载按错误类别重试（连接失败、超时、429、5xx 最多 3 次，其余状态为终态），与是否计量无关。
-  - **并发**：文本并发上限由设置「生产」里的 `production.textConcurrency` 配置（默认 6），图片并发沿用图片模型连接的 `concurrency` 配置。
+  - **重试**：header 阶段的传输重试交给 pi-ai（`maxRetries` 默认 2，尊重 `Retry-After`）；流中断、空闲看门狗（90 秒无事件）与空响应在本轮无副作用（未向调用方流出任何事件）时整轮重发，默认最多 2 次。推理模型只输出思考未输出答案时，在输出上限内加倍 `maxTokens` 重试一次。瞬时失败不写进 `run journal` 作为终态。审核拦截按 `moderation` 错误码上抛给调用方处理，不与普通重试混用。
+  - **图片传输**：图片 SDK 用 `maxRetries: 2` 与 90 秒超时（带显式 `RunBudget` 计量时外层 SDK 超时放宽至 600 秒以覆盖准入排队，单次底层请求仍受 90 秒超时约束）；图片下载按错误类别重试（连接失败、超时、429、5xx 最多 3 次，其余状态为终态），与是否计量无关。
+  - **并发**：文本并发上限由设置「高级」里的 `production.textConcurrency` 配置（默认 6），图片并发沿用图片模型连接的 `concurrency` 配置。
 - **工程数据**：每个创作工程是一个独立文件夹，新建作品时由创作者选择位置（默认在 `文档/Novelive` 下），里面保存解包后的作品及创作专用数据（原文、任务记录、候选图、对话记录、用量记录）。作品内容是普通文件；任务状态、用量记录和对话记录存在工程里的一个 SQLite 数据库文件中，用 `node:sqlite` 在创作端 utility process 里读写（在 Electron 45.4.1 的 utility process 中 WAL 正常）。
 - **Schema**：数据格式统一用 `@earendil-works/pi-schema`（pi-schema）定义，同一份定义用于加载作品包时的检查、代码类型和交给模型的输出格式与工具参数。剧本例外：剧本用文本剧本语言写，pi-schema 定义它解析后的结构（见[作品格式与工程](./work-format.md)）。
 
@@ -60,7 +60,7 @@
 | 数据库 | `node:sqlite`（Node 24 内置，在 utility process 中可用） |
 | 图片处理 | sharp（libvips LGPL-3.0 动态加载，进 THIRD_PARTY_NOTICES；Electron/Linux 下解码会崩，见下「打包注意」）；图片模型用 `openai` 官方 SDK（多参考图编辑、透明底、生成预览流、识别审核拒绝） |
 | 对话界面 | `assistant-ui`（无样式组件，接自己的数据源）加 `streamdown`（流式 Markdown） |
-| 作品包 | yauzl 读、yazl 写，按条目流式读取 |
+| 作品包与压缩包 | `.novelive` 作品包用 yauzl 读、yazl 写，按条目流式读取；EPUB / DOCX 导入用 `@zip.js/zip.js` 按条目流式读取 |
 | 播放器舞台 | PixiJS 8，代码直接控制舞台（不用 `@pixi/react`）；对白等文本用 DOM 覆盖层显示 |
 | 剧本编辑器 | CodeMirror 6 |
 | 剧本解析 | `format` 里手写解析器 |

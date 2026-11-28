@@ -220,18 +220,11 @@ function kernelFetch(routes: {
 	})
 }
 
-test.each([
-	['fenced JSON', '```json\n{"pass":true}\n```'],
-	['compact fenced JSON', '```json{"pass":true}```'],
-	['leading prose', 'Here is the review:\n\n```\n{"pass":true}\n```'],
-	[
-		'trailing prose',
-		'```json\n{"pass":true}\n```\n\nThe result is acceptable.',
-	],
-	['bare JSON', '{"pass":true}'],
-])('decodes a visual-review JSON object with %s', async (_shape, content) => {
+test('decodes a bare JSON object via artJson', async () => {
 	const chunk = {
-		choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
+		choices: [
+			{ index: 0, delta: { content: '{"pass":true}' }, finish_reason: 'stop' },
+		],
 	}
 	const result = await artModels.artJson(
 		main,
@@ -265,28 +258,18 @@ function artReplies(...replies: string[]) {
 	})
 }
 
-test.each([true, false])(
-	'bounds art JSON repair (valid repair: %s)',
-	async (valid) => {
-		const malformed = '{"pass":true "unused":false}'
-		const fetch = artReplies(malformed, valid ? '{"pass":true}' : malformed)
-		const result = artModels.artJson(
-			main,
-			'Review the image.',
-			obj({ pass: bool() }),
-			{
-				replay: { ...replay, mode: 'replay', fetch },
-			},
-		)
-		if (valid) await expect(result).resolves.toEqual({ pass: true })
-		else await expect(result).rejects.toThrow('Art model returned invalid JSON')
-		expect(fetch).toHaveBeenCalledTimes(2)
-		const [input, init] = fetch.mock.calls[1]
-		expect(
-			JSON.stringify((await new Request(input, init).json()).messages),
-		).toContain('Return only corrected JSON')
-	},
-)
+test.each([
+	['fenced JSON', '```json\n{"pass":true}\n```'],
+	['malformed JSON', '{"pass":true "unused":false}'],
+])('rejects %s from artJson without repair resends', async (_kind, reply) => {
+	const fetch = artReplies(reply)
+	await expect(
+		artModels.artJson(main, 'Review the image.', obj({ pass: bool() }), {
+			replay: { ...replay, mode: 'replay', fetch },
+		}),
+	).rejects.toThrow('Art model returned invalid JSON')
+	expect(fetch).toHaveBeenCalledTimes(1)
+})
 
 async function projectTest(run: (project: Project) => Promise<void>) {
 	const dir = await mkdtemp(join(tmpdir(), 'novelive-m1b-art-'))

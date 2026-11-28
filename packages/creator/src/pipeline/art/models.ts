@@ -14,7 +14,6 @@ import { imageDownloadUpstream } from '../../models/image/download'
 import {
 	buildTextModel,
 	createTextStream,
-	parseModelJson,
 	type TextConnection,
 	textResultError,
 } from '../../models/text'
@@ -54,19 +53,8 @@ export async function artJson<T>(
 	schema: Schema<T>,
 	options: JsonOptions,
 	images: readonly Buffer[] = [],
-	formatRepair: 'once' | 'caller' = 'once',
 ): Promise<T> {
-	const request = (suffix: string) =>
-		requestArtJson(connection, prompt + suffix, schema, options, images)
-	try {
-		return await request('')
-	} catch (error) {
-		if (formatRepair === 'caller' || !(error instanceof ArtResponseFormatError))
-			throw error
-		return request(
-			`\nThe previous reply was invalid: ${error.message}. Return only corrected JSON matching the requested format.`,
-		)
-	}
+	return requestArtJson(connection, prompt, schema, options, images)
 }
 
 function checkedReplay(fetch: typeof globalThis.fetch) {
@@ -540,7 +528,7 @@ async function requestArtJson<T>(
 	}
 	let value: unknown
 	try {
-		value = parseModelJson(text)
+		value = JSON.parse(text)
 	} catch (error) {
 		if (!(error instanceof SyntaxError)) throw error
 		throw new ArtResponseFormatError(

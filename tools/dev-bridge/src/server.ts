@@ -135,7 +135,22 @@ export async function startDevBridge(options: Options = {}) {
 		port = undefined
 		for (const route of routes.values()) route.pending.delete(route.id)
 		routes.clear()
-		return old?.terminate()
+		if (!old) return undefined
+		// Ask the creator for a drained shutdown first (the same message the
+		// desktop main process sends): in-flight requests settle and the
+		// worker exits on its own. Terminate only as the fallback for a
+		// wedged creator — bare termination would silently drop work the
+		// drained path exists to finish.
+		old.postMessage({ type: 'shutdown', generation })
+		const { promise, resolve } = Promise.withResolvers<void>()
+		const wedged = setTimeout(() => {
+			void old.terminate()
+		}, 2_000)
+		old.once('exit', () => {
+			clearTimeout(wedged)
+			resolve()
+		})
+		return promise
 	}
 	function start() {
 		void stop()

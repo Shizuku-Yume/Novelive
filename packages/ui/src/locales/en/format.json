@@ -42,7 +42,7 @@
 	"无法生成 {{count}} 张图像，已先用占位图代替。": "Unable to generate some images ({{count}} affected); placeholders are in use for now.",
 	"无法生成图像，已先用占位图代替。": "Unable to generate the image; a placeholder is in use for now.",
 	"无法继续，所选的作品范围无效，请重新选择。": "Unable to continue; the selected work scope is invalid. Please select again.",
-	"无法解密 API Key。": "Unable to decrypt the API key.",
+	"无法解密保存的 API Key，请在设置中重新填写。": "The saved API key could not be decrypted. Please re-enter it in Settings.",
 	"无法识别原文的编码。": "Unable to detect the source text encoding.",
 	"无法识别这份文本文件的编码，请手动选择。": "Unable to detect this text file’s encoding. Please choose it manually.",
 	"无法读取这个作品包，文件已损坏。": "Unable to read this work package; the file is corrupted.",

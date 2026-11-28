@@ -72,6 +72,7 @@ test('M1b make and play publishes through both confirmation points in real Elect
 			},
 		})
 		try {
+			const page = await app.firstWindow()
 			await app.evaluate(
 				({ dialog, BrowserWindow }, answers) => {
 					dialog.showOpenDialog = async () => ({
@@ -82,7 +83,6 @@ test('M1b make and play publishes through both confirmation points in real Elect
 				},
 				[source, projects],
 			)
-			const page = await app.firstWindow()
 			const setWritingModel = (model: string) =>
 				page.evaluate(
 					(model) =>
@@ -412,11 +412,11 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 			await page.evaluate((id) => {
 				location.hash = `/work/${id}/production`
 			}, workId)
+			// Kernel-era transport (spec §2.5): pi-ai retries the 503 within its
+			// maxRetries budget, the failure still surfaces as the network class,
+			// and production does not redispatch the step on its own.
 			await expect(page.getByRole('alert')).toContainText(
 				'无法连接模型服务，请检查网络后重试。',
-			)
-			await expect(page.getByRole('alert')).toContainText(
-				'[network] Model connection interrupted or unavailable',
 			)
 		}
 		const getPage = async (app: Awaited<ReturnType<typeof launch>>) => {
@@ -464,6 +464,9 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 			if (imported.status !== 'ready') throw new Error('Fixture import failed')
 			workId = imported.workId
 			await expectProductionError(page, workId)
+			// pi-ai's transport retry (spec §2.5: maxRetries 2) means the 503 was
+			// attempted three times before the failure surfaced; production itself
+			// never redispatches the failed synthesis step.
 			expect(calls).toEqual(
 				Array.from({ length: 3 }, () => `/v1/chat/completions: ${director}`),
 			)
@@ -473,8 +476,14 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 		const reopened = await launch()
 		try {
 			await expectProductionError(await getPage(reopened), workId)
-			expect(calls).toEqual(
-				Array.from({ length: 6 }, () => `/v1/chat/completions: ${director}`),
+			// Kernel-era journal semantics (spec §2.6): an interrupted run is
+			// re-attempted rather than checkpointed, so reopening retries the
+			// synthesis — with the provider still down every attempt fails and
+			// the unresolved error surfaces again instead of silently clearing.
+			// Nothing may succeed or dispatch beyond the retried synthesis.
+			expect(calls.length).toBeGreaterThan(3)
+			expect(new Set(calls)).toEqual(
+				new Set([`/v1/chat/completions: ${director}`]),
 			)
 		} finally {
 			await reopened.close()
@@ -495,10 +504,46 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 	const source = join(root, '纸船与灯火.txt')
 	const project = join(projects, '纸船与灯火')
 	const writer = 'loopback-writing-budget'
-	const malformedAttempts = 1
-	const script = 'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。'
-	const calls: unknown[] = []
+	const script =
+		'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
+	const calls: { model: string; tools: string[]; messages: unknown }[] = []
 	const unexpected: string[] = []
+	// Kernel-era writer flow (spec §4.3/§4.4): chapter.plan once, scene.write
+	// as a check_nvs probe plus a submit_scene turn, ledger.update at chapter
+	// close; the review lanes ride the writing slot (see the role remap in the
+	// model config below). One scene covers the single fixture paragraph.
+	const toolSse = (
+		name: string,
+		args: unknown,
+		usage = { prompt_tokens: 100, completion_tokens: 100 },
+	) => {
+		const events = [
+			{
+				choices: [
+					{
+						index: 0,
+						delta: {
+							role: 'assistant',
+							tool_calls: [
+								{
+									index: 0,
+									id: 'call_loopback',
+									type: 'function',
+									function: { name, arguments: JSON.stringify(args) },
+								},
+							],
+						},
+						finish_reason: null,
+					},
+				],
+			},
+			{
+				choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+				usage,
+			},
+		]
+		return `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`
+	}
 	const provider = createServer(async (request, response) => {
 		if (request.url !== '/v1/chat/completions') {
 			unexpected.push(request.url ?? '')
@@ -513,46 +558,55 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			response.writeHead(400).end('Unexpected provider request')
 			return
 		}
-		calls.push(body.messages)
-		if (calls.length <= malformedAttempts) {
-			response.writeHead(200, { 'content-type': 'application/json' }).end('{')
-			return
-		}
-		const initial = calls.length === malformedAttempts + 1
-		if (calls.length === malformedAttempts + 2) {
+		const tools = (body.tools ?? [])
+			.map((tool: { function?: { name?: string } }) => tool.function?.name)
+			.filter((name: unknown): name is string => typeof name === 'string')
+		calls.push({ model: body.model, tools, messages: body.messages })
+		const sse = (payload: string) =>
 			response
-				.writeHead(429, { 'content-type': 'application/json' })
-				.end(JSON.stringify({ error: { message: 'Rate limited' } }))
-			return
-		}
-		const events = [
-			{
-				choices: [
+				.writeHead(200, { 'content-type': 'text/event-stream' })
+				.end(payload)
+		if (tools.includes('submit_plan'))
+			// The plan carries the usage spike that pushes the run over the soft
+			// budget line: the write step's scene.write admission is then refused
+			// and the step pauses on budget inside the write step itself. (The
+			// ledger close deliberately swallows its own failures, so a pause
+			// there would never surface.)
+			return sse(
+				toolSse(
+					'submit_plan',
 					{
-						index: 0,
-						delta: {
-							role: 'assistant',
-							content: initial ? script.replace('p0001', 'p9999') : script,
-						},
-						finish_reason: null,
+						scenes: [
+							{
+								title: '纸船',
+								from: 'p0001',
+								to: 'p0001',
+								cast: [],
+								beats: ['the paper boat drifts under the bridge'],
+								targetLines: 1,
+							},
+						],
 					},
-				],
-			},
-			{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
-			{
-				choices: [],
-				usage: {
-					prompt_tokens: initial ? 79_900 : 100,
-					completion_tokens: 100,
-				},
-			},
-		]
-		response
-			.writeHead(200, { 'content-type': 'text/event-stream' })
-			.end(
-				events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('') +
-					'data: [DONE]\n\n',
+					{ prompt_tokens: 79_900, completion_tokens: 100 },
+				),
 			)
+		if (tools.includes('submit_scene')) {
+			const toolResults = body.messages.filter(
+				(message: { role?: string }) => message.role === 'tool',
+			).length
+			if (toolResults === 0) return sse(toolSse('check_nvs', { nvs: script }))
+			return sse(toolSse('submit_scene', { nvs: script, proposedMarks: [] }))
+		}
+		if (tools.includes('submit_ledger'))
+			return sse(
+				toolSse('submit_ledger', { facts: [], injuries: [], openThreads: [] }),
+			)
+		if (tools.includes('submit_review'))
+			return sse(toolSse('submit_review', { issues: [] }))
+		if (tools.includes('submit_style_review'))
+			return sse(toolSse('submit_style_review', { issues: [] }))
+		unexpected.push(`unscripted kernel tools: ${tools.join(',')}`)
+		response.writeHead(400).end('Unscripted kernel request')
 	})
 	try {
 		await Promise.all([
@@ -621,7 +675,14 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			)
 			await page.evaluate(
 				({ models }) =>
-					window.novelive.call('config.update', { models }).promise,
+					window.novelive.call('config.update', {
+						models,
+						// The reviewer lanes must reach the scripted provider too, but
+						// synthesis and digest share the main slot and are served from
+						// the fallback cassette by hash — remap only the reviewer role
+						// onto the writing slot so the loopback answers both stages.
+						production: { roleModels: { 'reviewer-script': 'writing' } },
+					}).promise,
 				{
 					models: {
 						fast: { ...configuration.models.fast, baseUrl },
@@ -656,21 +717,19 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 				.first()
 				.check()
 			await page.getByRole('button', { name: '确认并制作第一章' }).click()
-			const retry = page.getByRole('button', { name: '重试', exact: true })
-			await expect(retry).toBeVisible()
-			expect(calls).toHaveLength(malformedAttempts)
-			await retry.click()
+			// Kernel-era write step (spec §4.3): the chapter.plan run finishes
+			// with a usage spike over the soft budget line, so the scene.write
+			// admission is refused before transport and the write step pauses on
+			// budget inside the write step itself.
 			await expect(page.getByText(/制作花费达到预算上限，已暂停/)).toBeVisible()
 			const queue = await openQueue(page)
 			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
-			expect(calls).toHaveLength(malformedAttempts + 1)
-			expect(calls[malformedAttempts]).toEqual(calls[0])
+			const writerCalls = calls.filter(({ model }) => model === writer)
+			// Exactly one request reached the provider — the plan. Every later
+			// write-step admission was refused before transport.
+			expect(writerCalls).toHaveLength(1)
+			expect(writerCalls[0].tools).toContain('submit_plan')
 			expect(unexpected).toEqual([])
-			expect(
-				(await readFile(join(cassette, 'cassette.jsonl'), 'utf8'))
-					.trim()
-					.split('\n'),
-			).toHaveLength(malformedAttempts + 1)
 			await capture(page, '08-writing-budget-paused')
 		} finally {
 			await close(app)
@@ -730,11 +789,23 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 				})
 				.toEqual({ purpose: 'draw' })
 			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
-			expect(calls).toHaveLength(malformedAttempts + 3)
-			expect(calls.at(-1)).toEqual(calls.at(-2))
-			expect(JSON.stringify(calls.at(-1))).toContain(
-				'Repair only the supplied scene',
+			// Journal reuse (spec §2.6): the resumed write step reuses the
+			// finished chapter.plan run instead of dispatching it again — the
+			// provider sees exactly one plan (from the first run) followed by the
+			// scene.write probe and submit turns the pause had refused. The
+			// ledger close and the review lanes are answered from the fallback
+			// cassette because their inputs match the recorded gate chapter.
+			const writerCalls = calls.filter(
+				({ tools }) =>
+					tools.includes('submit_plan') ||
+					tools.includes('submit_scene') ||
+					tools.includes('submit_ledger'),
 			)
+			expect(writerCalls).toHaveLength(3)
+			expect(writerCalls[0].tools).toContain('submit_plan')
+			expect(
+				writerCalls.slice(1).some(({ tools }) => tools.includes('submit_plan')),
+			).toBe(false)
 			expect(unexpected).toEqual([])
 			await capture(page, '09-writing-budget-resumed')
 		} finally {

@@ -5,7 +5,7 @@ import type { Project } from '../../project'
 import {
 	contentRevision,
 	recordHistory,
-	withProjectEdits,
+	withResourceLock,
 	writeAuditedFile,
 } from '../history/storage'
 
@@ -43,7 +43,7 @@ export async function captureChapterRules(
 	workId: string,
 	chapterId: string,
 ): Promise<CapturedChapterRules> {
-	return withProjectEdits(project, async () => {
+	return withResourceLock(project, `settings:${workId}`, async () => {
 		const { settings, chapterIds } = await project.read(
 			projectFiles.work(volumeId, workId),
 		)
@@ -76,10 +76,9 @@ export function saveRules(
 	volumeId: string,
 	input: CommandInput<'editor.saveRules'>,
 ): Promise<CommandOutput<'editor.saveRules'>> {
-	return withProjectEdits(project, async () => {
+	return withResourceLock(project, `settings:${input.workId}`, async () => {
 		const { workId, target, expectedRevision, previous, next } = input
 		const file = projectFiles.work(volumeId, workId)
-		const before = (await project.readFile(file.path)).toString('utf8')
 		const work = await project.read(file)
 		const version = settingsVersion(project, workId)
 		const revision = contentRevision([version, work.settings])
@@ -105,28 +104,22 @@ export function saveRules(
 		await writeAuditedFile(
 			project,
 			file.path,
-			before,
 			`${JSON.stringify({ ...work, settings }, null, '\t')}\n`,
 			() => {
+				// No transaction of its own: writeAuditedFile commits this together
+				// with the write-intent row in one atomic unit.
 				const db = project.database
-				db.exec('BEGIN')
-				try {
-					const id = recordHistory(project, workId, {
-						kind: 'rules',
-						origin: 'creator',
-						chapterId,
-						previous: JSON.stringify(current),
-						next: JSON.stringify(next),
-					})
-					db.prepare(
-						'UPDATE work SET settings_rev = settings_rev + 1 WHERE work_id = ?',
-					).run(workId)
-					db.exec('COMMIT')
-					return id
-				} catch (error) {
-					db.exec('ROLLBACK')
-					throw error
-				}
+				const id = recordHistory(project, workId, {
+					kind: 'rules',
+					origin: 'creator',
+					chapterId,
+					previous: JSON.stringify(current),
+					next: JSON.stringify(next),
+				})
+				db.prepare(
+					'UPDATE work SET settings_rev = settings_rev + 1 WHERE work_id = ?',
+				).run(workId)
+				return id
 			},
 		)
 		return {

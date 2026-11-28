@@ -297,7 +297,7 @@ canonical JSON：对象键排序、undefined 丢弃——结构相等的输入�
 - 复用需要 `ctx.db` 且 `scope.workId`；不传 db 每次都真跑（连通性探针等场景）。
 - `parent_run_id` 留给需要表达派生关系的调用方（例如子 Agent）。
 
-旧的各类断点文件（`writing-resume.json`、review/staging/drawing checkpoint、`*.pending-review.json`、synthesis packetFormat 状态）已全部删除：各阶段不要自造断点。把一个 run 定义成正确的粒度（一章一块、一场、一实体），journal 就是续跑。
+旧的各类断点文件（章级续写 checkpoint、review/staging/drawing checkpoint、pending-review 侧车文件、synthesis packetFormat 状态）已全部删除：各阶段不要自造断点。把一个 run 定义成正确的粒度（一章一块、一场、一实体），journal 就是续跑。
 
 ### 7.3 错误分类
 

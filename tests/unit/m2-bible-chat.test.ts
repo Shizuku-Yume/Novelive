@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { projectFiles } from '@novelive/format/model'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { bibleRevision } from '../../packages/creator/src/bible/editing'
 import { ChatService } from '../../packages/creator/src/chat'
@@ -13,6 +14,7 @@ import { Project } from '../../packages/creator/src/project'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { model } from '../fixtures/cassettes/m2-chat/fixture'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 let directory: string
 let project: Project
@@ -27,7 +29,11 @@ afterEach(async () => {
 })
 
 test('production chat includes the current editor position in model instructions', async () => {
-	const config = createConfigStore(join(directory, 'profile'))
+	const config = createConfigStore(
+		join(directory, 'profile'),
+		createTestCipher(),
+		true,
+	)
 	await config.update({
 		models: { main: { ...model, maxOutputTokens: 128, inheritFast: false } },
 	})
@@ -99,7 +105,11 @@ test('chat opens an imported work before production and preserves existing sched
 	const unwired = new ChatService(options)
 	expect(() => unwired.create()).toThrow('FOREIGN KEY constraint failed')
 	await unwired.close()
-	const config = createConfigStore(join(directory, 'profile'))
+	const config = createConfigStore(
+		join(directory, 'profile'),
+		createTestCipher(),
+		true,
+	)
 	const chat = await projectChat(
 		project,
 		ref.workId,
@@ -192,7 +202,7 @@ test('project proposal preparation stamps current Bible revision without writing
 	expect(await readBible(project)).toEqual(before)
 })
 
-test('project proposal preparation rejects foreign work, unsupported domains and cancellation', async () => {
+test('project proposal preparation rejects foreign work and cancellation', async () => {
 	const signal = new AbortController().signal
 	const intent = {
 		kind: 'bible' as const,
@@ -204,12 +214,6 @@ test('project proposal preparation rejects foreign work, unsupported domains and
 		projectProposals(project, 'foreign').prepare(intent, signal),
 	).rejects.toMatchObject({ code: 'not_found' })
 	const actions = projectProposals(project, ref.workId)
-	await expect(
-		actions.prepare(
-			{ kind: 'requirements', text: 'New notes', reason: 'Test' },
-			signal,
-		),
-	).rejects.toMatchObject({ code: 'unsupported' })
 	const controller = new AbortController()
 	controller.abort()
 	await expect(
@@ -218,4 +222,211 @@ test('project proposal preparation rejects foreign work, unsupported domains and
 	expect(
 		project.database.prepare('SELECT COUNT(*) AS n FROM proposal').get(),
 	).toEqual({ n: 0 })
+})
+
+test('requirements proposal prepares with the current notes and applies them at the stamped revision', async () => {
+	const actions = projectProposals(project, ref.workId)
+	const signal = new AbortController().signal
+	const prepared = await actions.prepare(
+		{
+			kind: 'requirements',
+			text: 'Use present tense.',
+			reason: 'Tighter prose',
+		},
+		signal,
+	)
+	expect(prepared.prompt).toBe('Tighter prose')
+	expect(prepared.chapterIds).toEqual([ref.chapterId])
+	expect(prepared.payload).toMatchObject({
+		kind: 'requirements',
+		previous: '',
+		next: 'Use present tense.',
+	})
+	if (prepared.payload.kind !== 'requirements') throw new Error('wrong kind')
+	const proposal = {
+		workId: ref.workId,
+		id: 'prop-requirements',
+		sessionId: null,
+		prompt: prepared.prompt,
+		chapterIds: prepared.chapterIds,
+		payload: prepared.payload,
+		status: 'pending' as const,
+	}
+	expect(await actions.applyIfCurrent(proposal, signal)).toEqual({
+		status: 'applied',
+	})
+	const work = await project.read(projectFiles.work(ref.volumeId, ref.workId))
+	expect(work.settings.requirements).toBe('Use present tense.')
+	// The settings revision moved: replaying the same proposal is stale.
+	expect(await actions.applyIfCurrent(proposal, signal)).toEqual({
+		status: 'stale',
+	})
+	// The write is audited in the edit history.
+	const rows = project.database
+		.prepare(
+			"SELECT kind, origin FROM history WHERE work_id = ? AND kind = 'requirements'",
+		)
+		.all(ref.workId)
+	expect(rows).toEqual([{ kind: 'requirements', origin: 'agent' }])
+})
+
+test('rule proposal validates scope, prepares with chapter impact, and appends the rule once', async () => {
+	const actions = projectProposals(project, ref.workId)
+	const signal = new AbortController().signal
+	await expect(
+		actions.prepare(
+			{
+				kind: 'rule',
+				scope: 'chapter',
+				rule: 'No flashbacks.',
+				reason: 'Test',
+			},
+			signal,
+		),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+	await expect(
+		actions.prepare(
+			{
+				kind: 'rule',
+				scope: 'chapter',
+				chapterId: 'missing-chapter',
+				rule: 'No flashbacks.',
+				reason: 'Test',
+			},
+			signal,
+		),
+	).rejects.toMatchObject({ code: 'not_found' })
+	const prepared = await actions.prepare(
+		{
+			kind: 'rule',
+			scope: 'chapter',
+			chapterId: ref.chapterId,
+			rule: 'No flashbacks.',
+			reason: 'Keep the scene linear',
+		},
+		signal,
+	)
+	expect(prepared.chapterIds).toEqual([ref.chapterId])
+	expect(prepared.payload).toMatchObject({
+		kind: 'rule',
+		scope: 'chapter',
+		chapterId: ref.chapterId,
+		rule: 'No flashbacks.',
+	})
+	const proposal = {
+		workId: ref.workId,
+		id: 'prop-rule',
+		sessionId: null,
+		prompt: prepared.prompt,
+		chapterIds: prepared.chapterIds,
+		payload: prepared.payload,
+		status: 'pending' as const,
+	}
+	expect(await actions.applyIfCurrent(proposal, signal)).toEqual({
+		status: 'applied',
+	})
+	const work = await project.read(projectFiles.work(ref.volumeId, ref.workId))
+	expect(work.settings.chapterRules[ref.chapterId]).toEqual(['No flashbacks.'])
+	expect(await actions.applyIfCurrent(proposal, signal)).toEqual({
+		status: 'stale',
+	})
+})
+
+test('work-scoped rule proposal lands in work rules and duplicates are rejected at prepare', async () => {
+	const actions = projectProposals(project, ref.workId)
+	const signal = new AbortController().signal
+	const prepared = await actions.prepare(
+		{
+			kind: 'rule',
+			scope: 'work',
+			rule: 'Write in present tense.',
+			reason: 'Style',
+		},
+		signal,
+	)
+	expect(prepared.chapterIds).toEqual([ref.chapterId])
+	const proposal = {
+		workId: ref.workId,
+		id: 'prop-rule-work',
+		sessionId: null,
+		prompt: prepared.prompt,
+		chapterIds: prepared.chapterIds,
+		payload: prepared.payload,
+		status: 'pending' as const,
+	}
+	expect(await actions.applyIfCurrent(proposal, signal)).toEqual({
+		status: 'applied',
+	})
+	const work = await project.read(projectFiles.work(ref.volumeId, ref.workId))
+	expect(work.settings.rules).toEqual(['Write in present tense.'])
+	await expect(
+		actions.prepare(
+			{
+				kind: 'rule',
+				scope: 'work',
+				rule: 'Write in present tense.',
+				reason: 'Again',
+			},
+			signal,
+		),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+})
+
+test('resynthesizeVolume proposal prepares with the volume chapters and reports a job when applied', async () => {
+	const outcome = {
+		status: 'done' as const,
+		summary: '卷「第一卷」重新综合完成',
+	}
+	const actions = projectProposals(project, ref.workId, undefined, {
+		async resynthesizeVolume(volumeId) {
+			expect(volumeId).toBe(ref.volumeId)
+			return {
+				jobId: `resynthesizeVolume:${volumeId}`,
+				summary: '重新综合已开始',
+				watch: async () => outcome,
+			}
+		},
+		async watchChapterRedo() {
+			throw new Error('not used here')
+		},
+	})
+	const signal = new AbortController().signal
+	const prepared = await actions.prepare(
+		{
+			kind: 'resynthesizeVolume',
+			volumeId: ref.volumeId,
+			reason: 'Source changed',
+		},
+		signal,
+	)
+	expect(prepared.chapterIds).toEqual([ref.chapterId])
+	expect(prepared.payload).toMatchObject({
+		kind: 'resynthesizeVolume',
+		volumeId: ref.volumeId,
+	})
+	const proposal = {
+		workId: ref.workId,
+		id: 'prop-resynth',
+		sessionId: null,
+		prompt: prepared.prompt,
+		chapterIds: prepared.chapterIds,
+		payload: prepared.payload,
+		status: 'pending' as const,
+	}
+	const applied = await actions.applyIfCurrent(proposal, signal)
+	expect(applied.status).toBe('applied')
+	if (applied.status !== 'applied') throw new Error('not applied')
+	expect(applied.job?.jobId).toBe(`resynthesizeVolume:${ref.volumeId}`)
+	expect(await applied.job?.watch(signal)).toEqual(outcome)
+	// Foreign volumes cannot be prepared for this work.
+	await expect(
+		actions.prepare(
+			{
+				kind: 'resynthesizeVolume',
+				volumeId: 'foreign-volume',
+				reason: 'Test',
+			},
+			signal,
+		),
+	).rejects.toMatchObject({ code: 'not_found' })
 })

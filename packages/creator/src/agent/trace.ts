@@ -1,0 +1,477 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { AgentEventKind } from './kernel.js'
+
+/**
+ * Read-side of the run journal: projections of the `agent_run`/`agent_event`
+ * tables written by the kernel. Consumed by the `agentTrace.*` contract
+ * commands (trace viewer panel) and by the chat `read_trace` tool.
+ */
+/**
+ * Creator-facing usage projection: the kernel persists pi-ai `Usage` (with
+ * `cost` and optional reasoning/1h-cache fields); the viewer shows the five
+ * token counters, so the projection keeps exactly those. Keys are read by
+ * name — a missing or malformed counter degrades to 0, never drops the row.
+ */
+export type AgentTraceUsage = {
+	input: number
+	output: number
+	cacheRead: number
+	cacheWrite: number
+	totalTokens: number
+}
+
+export type AgentRunStatus =
+	| 'running'
+	| 'ok'
+	| 'partial'
+	| 'escalated'
+	| 'interrupted'
+
+export type AgentRunSummary = {
+	runId: string
+	parentRunId: string | null
+	stage: string
+	scopeKey: string
+	chapterId: string | null
+	sceneId: string | null
+	assetId: string | null
+	promptId: string
+	promptVersion: number
+	role: string
+	model: string
+	status: AgentRunStatus
+	reason: string | null
+	startedAt: number
+	endedAt: number | null
+	usage: AgentTraceUsage | null
+	unresolvedCount: number
+}
+
+export type AgentTraceEvent = {
+	seq: number
+	kind: AgentEventKind
+	at: number
+	payload: unknown
+}
+
+export type AgentRunStats = {
+	turns: number
+	toolCalls: number
+	verifyAttempts: number
+	verifyRejections: number
+	compactions: number
+	retries: number
+}
+
+type SqlRow = Record<string, unknown>
+
+function usageOf(json: unknown): AgentTraceUsage | null {
+	if (typeof json !== 'string' || json === '') return null
+	let value: unknown
+	try {
+		value = JSON.parse(json)
+	} catch {
+		return null
+	}
+	if (value === null || typeof value !== 'object' || Array.isArray(value))
+		return null
+	const counter = (key: string) => {
+		if (!(key in (value as object))) return 0
+		const field = (value as Record<string, unknown>)[key]
+		return typeof field === 'number' ? field : 0
+	}
+	return {
+		input: counter('input'),
+		output: counter('output'),
+		cacheRead: counter('cacheRead'),
+		cacheWrite: counter('cacheWrite'),
+		totalTokens: counter('totalTokens'),
+	}
+}
+
+function unresolvedCountOf(json: unknown): number {
+	if (typeof json !== 'string' || json === '') return 0
+	try {
+		const value: unknown = JSON.parse(json)
+		return Array.isArray(value) ? value.length : 0
+	} catch {
+		return 0
+	}
+}
+
+function textOrNull(value: unknown): string | null {
+	return typeof value === 'string' ? value : null
+}
+
+function numberOrNull(value: unknown): number | null {
+	return typeof value === 'number' ? value : null
+}
+
+function summarize(row: SqlRow): AgentRunSummary {
+	return {
+		runId: row.run_id as string,
+		parentRunId: textOrNull(row.parent_run_id),
+		stage: row.stage as string,
+		scopeKey: row.scope_key as string,
+		chapterId: textOrNull(row.chapter_id),
+		sceneId: textOrNull(row.scene_id),
+		assetId: textOrNull(row.asset_id),
+		promptId: row.prompt_id as string,
+		promptVersion: row.prompt_version as number,
+		role: row.role as string,
+		model: row.model as string,
+		status: row.status as AgentRunStatus,
+		reason: textOrNull(row.reason),
+		startedAt: row.started_at as number,
+		endedAt: numberOrNull(row.ended_at),
+		usage: usageOf(row.usage_json),
+		unresolvedCount: unresolvedCountOf(row.unresolved_json),
+	}
+}
+
+export const agentTracePageSize = 20
+
+export type AgentRunFilter = {
+	workId: string
+	chapterId?: string
+	stage?: string
+	/** Zero-based page index; pages are newest-first, `pageSize` rows each. */
+	page?: number
+	pageSize?: number
+}
+
+export type AgentRunPage = {
+	runs: AgentRunSummary[]
+	page: number
+	pageSize: number
+	total: number
+	hasMore: boolean
+}
+
+/**
+ * Newest-first paginated run list. Pagination uses OFFSET because pages are
+ * small and random-access: the viewer jumps back and forth between pages.
+ */
+export function listAgentRuns(
+	db: DatabaseSync,
+	filter: AgentRunFilter,
+): AgentRunPage {
+	const pageSize = Math.max(
+		1,
+		Math.min(filter.pageSize ?? agentTracePageSize, 100),
+	)
+	const page = Math.max(0, filter.page ?? 0)
+	const where = ['work_id = ?']
+	const args: (string | number)[] = [filter.workId]
+	if (filter.chapterId !== undefined) {
+		where.push('chapter_id = ?')
+		args.push(filter.chapterId)
+	}
+	if (filter.stage !== undefined) {
+		where.push('stage = ?')
+		args.push(filter.stage)
+	}
+	const clause = where.join(' AND ')
+	const countRow = db
+		.prepare(`SELECT COUNT(*) AS count FROM agent_run WHERE ${clause}`)
+		.get(...args)
+	const total =
+		countRow && typeof countRow.count === 'number' ? countRow.count : 0
+	const rows = db
+		.prepare(
+			`SELECT * FROM agent_run WHERE ${clause}
+			 ORDER BY started_at DESC, run_id
+			 LIMIT ? OFFSET ?`,
+		)
+		.all(...args, pageSize, page * pageSize) as SqlRow[]
+	return {
+		runs: rows.map(summarize),
+		page,
+		pageSize,
+		total,
+		hasMore: (page + 1) * pageSize < total,
+	}
+}
+
+/** Distinct stages present in the journal for one work, sorted. */
+export function listAgentRunStages(db: DatabaseSync, workId: string): string[] {
+	const rows = db
+		.prepare(
+			'SELECT DISTINCT stage FROM agent_run WHERE work_id = ? ORDER BY stage',
+		)
+		.all(workId) as { stage: string }[]
+	return rows.map((row) => row.stage)
+}
+
+function parsePayloadJson(json: string | null): unknown {
+	if (json === null) return {}
+	try {
+		return JSON.parse(json) as unknown
+	} catch {
+		return {}
+	}
+}
+
+function numberField(payload: object, key: string): number {
+	if (!(key in payload)) return 0
+	const value = (payload as Record<string, unknown>)[key]
+	return typeof value === 'number' ? value : 0
+}
+
+function stringField(payload: object, key: string): string {
+	if (!(key in payload)) return ''
+	const value = (payload as Record<string, unknown>)[key]
+	return typeof value === 'string' ? value : ''
+}
+
+/**
+ * Compact per-kind payload projections. `detail: 'full'` keeps the stored
+ * payload verbatim for the collapsed raw-data section of the viewer; summary
+ * payloads keep only creator-legible scalars.
+ */
+function summarizeEventPayload(kind: string, payload: unknown): unknown {
+	if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+		return {}
+	switch (kind) {
+		case 'request':
+			return {
+				turn: numberField(payload, 'turn'),
+				stopReason: stringField(payload, 'stopReason'),
+				input: numberField(payload, 'input'),
+				output: numberField(payload, 'output'),
+				cacheRead: numberField(payload, 'cacheRead'),
+				cacheWrite: numberField(payload, 'cacheWrite'),
+			}
+		case 'tool_call':
+			return {
+				tool: stringField(payload, 'tool'),
+				args: stringField(payload, 'args'),
+			}
+		case 'tool_result':
+			return {
+				tool: stringField(payload, 'tool'),
+				isError:
+					'isError' in payload &&
+					(payload as Record<string, unknown>).isError === true,
+				durationMs: numberField(payload, 'durationMs'),
+			}
+		case 'verify': {
+			const rawRejected =
+				'rejected' in payload
+					? (payload as Record<string, unknown>).rejected
+					: undefined
+			const rejected = Array.isArray(rawRejected)
+				? rawRejected
+						.filter(
+							(item): item is Record<string, unknown> =>
+								item !== null &&
+								typeof item === 'object' &&
+								!Array.isArray(item),
+						)
+						.map((item) => ({
+							pointer: typeof item.pointer === 'string' ? item.pointer : '',
+							reason: typeof item.reason === 'string' ? item.reason : '',
+						}))
+				: []
+			return { attempt: numberField(payload, 'attempt'), rejected }
+		}
+		case 'budget':
+			return {
+				remaining: numberField(payload, 'remaining'),
+				softAt: numberField(payload, 'softAt'),
+			}
+		case 'retry':
+			return {
+				attempt: numberField(payload, 'attempt'),
+				reason: stringField(payload, 'reason'),
+			}
+		case 'compact':
+			return { reason: stringField(payload, 'reason') }
+		case 'error':
+			return { message: stringField(payload, 'message') }
+		default:
+			return payload
+	}
+}
+
+export function listAgentEvents(
+	db: DatabaseSync,
+	runId: string,
+	options: { detail?: 'summary' | 'full' } = {},
+): AgentTraceEvent[] {
+	const rows = db
+		.prepare(
+			`SELECT seq, kind, payload_json, at FROM agent_event
+			 WHERE run_id = ? ORDER BY seq`,
+		)
+		.all(runId) as {
+		seq: number
+		// Only the kernel writes agent_event rows, so kinds are its AgentEventKind union.
+		kind: AgentEventKind
+		payload_json: string | null
+		at: number
+	}[]
+	const full = options.detail === 'full'
+	return rows.map((row) => ({
+		seq: row.seq,
+		kind: row.kind,
+		at: row.at,
+		payload: full
+			? parsePayloadJson(row.payload_json)
+			: summarizeEventPayload(row.kind, parsePayloadJson(row.payload_json)),
+	}))
+}
+
+/** Loop-shape statistics derived from the event stream of one run. */
+export function agentRunStats(db: DatabaseSync, runId: string): AgentRunStats {
+	const rows = db
+		.prepare(
+			'SELECT kind, payload_json FROM agent_event WHERE run_id = ? ORDER BY seq',
+		)
+		.all(runId) as { kind: string; payload_json: string | null }[]
+	const stats: AgentRunStats = {
+		turns: 0,
+		toolCalls: 0,
+		verifyAttempts: 0,
+		verifyRejections: 0,
+		compactions: 0,
+		retries: 0,
+	}
+	for (const row of rows) {
+		if (row.kind === 'request') stats.turns++
+		else if (row.kind === 'tool_call') stats.toolCalls++
+		else if (row.kind === 'compact') stats.compactions++
+		else if (row.kind === 'retry') stats.retries++
+		else if (row.kind === 'verify') {
+			stats.verifyAttempts++
+			const payload = parsePayloadJson(row.payload_json)
+			if (
+				payload !== null &&
+				typeof payload === 'object' &&
+				!Array.isArray(payload) &&
+				'rejected' in payload
+			) {
+				const rejected = (payload as Record<string, unknown>).rejected
+				if (Array.isArray(rejected)) stats.verifyRejections += rejected.length
+			}
+		}
+	}
+	return stats
+}
+
+function parseStoredJson(json: string | null): unknown {
+	if (json === null) return undefined
+	try {
+		return JSON.parse(json) as unknown
+	} catch {
+		return undefined
+	}
+}
+
+export type AgentRunDetail = {
+	summary: AgentRunSummary
+	stats: AgentRunStats
+	result: unknown
+	unresolved: unknown
+	events: AgentTraceEvent[]
+}
+
+/**
+ * One run with derived statistics and its event stream. Raw `result` and
+ * `unresolved` payloads are included only at `detail: 'full'` (the viewer's
+ * collapsed raw section); events follow the same flag.
+ */
+export function readAgentRun(
+	db: DatabaseSync,
+	workId: string,
+	runId: string,
+	options: { detail?: 'summary' | 'full' } = {},
+): AgentRunDetail | undefined {
+	const row = db
+		.prepare('SELECT * FROM agent_run WHERE run_id = ? AND work_id = ?')
+		.get(runId, workId) as SqlRow | undefined
+	if (!row) return undefined
+	const full = options.detail === 'full'
+	return {
+		summary: summarize(row),
+		stats: agentRunStats(db, runId),
+		result: full ? parseStoredJson(textOrNull(row.result_json)) : undefined,
+		unresolved: full
+			? parseStoredJson(textOrNull(row.unresolved_json))
+			: undefined,
+		events: listAgentEvents(db, runId, options),
+	}
+}
+
+/**
+ * Compact digest for the chat `read_trace` tool: recent runs of one chapter
+ * and stage with loop statistics but no payloads, so the controller's context
+ * stays small while still answering "what happened in the last run".
+ */
+export function agentRunDigest(
+	db: DatabaseSync,
+	filter: {
+		workId: string
+		chapterId?: string
+		stage?: string
+		limit?: number
+	},
+): (AgentRunSummary & { stats: AgentRunStats })[] {
+	const page = listAgentRuns(db, {
+		workId: filter.workId,
+		...(filter.chapterId !== undefined ? { chapterId: filter.chapterId } : {}),
+		...(filter.stage !== undefined ? { stage: filter.stage } : {}),
+		page: 0,
+		pageSize: Math.max(1, Math.min(filter.limit ?? 10, agentTracePageSize)),
+	})
+	return page.runs.map((summary) => ({
+		...summary,
+		stats: agentRunStats(db, summary.runId),
+	}))
+}
+
+/**
+ * Contract-shaped facades consumed by the command registry. The registry
+ * validates input and output against `agentTraceCommands`, so these functions
+ * only adapt the generic queries above to the two command shapes.
+ */
+export function listRunsCommand(
+	db: DatabaseSync,
+	input: {
+		workId: string
+		chapterId?: string
+		stage?: string
+		page?: number
+		pageSize?: number
+	},
+) {
+	const page = listAgentRuns(db, input)
+	return {
+		runs: page.runs,
+		stages: listAgentRunStages(db, input.workId),
+		page: page.page,
+		pageSize: page.pageSize,
+		total: page.total,
+		hasMore: page.hasMore,
+	}
+}
+
+export function readRunCommand(
+	db: DatabaseSync,
+	input: { workId: string; runId: string; detail?: 'summary' | 'full' },
+) {
+	const detail = readAgentRun(db, input.workId, input.runId, {
+		...(input.detail !== undefined ? { detail: input.detail } : {}),
+	})
+	if (!detail) return { found: false as const }
+	return {
+		found: true as const,
+		summary: detail.summary,
+		stats: detail.stats,
+		events: detail.events,
+		...(detail.result !== undefined ? { result: detail.result } : {}),
+		...(detail.unresolved !== undefined
+			? { unresolved: detail.unresolved }
+			: {}),
+	}
+}

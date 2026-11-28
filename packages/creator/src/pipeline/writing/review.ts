@@ -1,29 +1,129 @@
-import type { Message, Tool } from '@earendil-works/pi-ai'
-import { arr, compile, obj, oneOf, str } from '@earendil-works/pi-schema'
-import { paragraphIdPattern } from '@novelive/format/model'
-import { runStructured } from '../../agent/index.js'
+import type { DatabaseSync } from 'node:sqlite'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+import { arr, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { defaultWorkSettings, type WorkSettings } from '@novelive/format/model'
+import {
+	type CompiledScene,
+	type CompileOptions,
+	compileScript,
+	formatScene,
+} from '@novelive/format/script'
+import {
+	type AgentContext,
+	type AgentEvent,
+	type AgentSpec,
+	pool,
+	runAgent,
+	runStructured,
+} from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import {
 	buildTextModel,
 	createTextStream,
 	type TextConnection,
 } from '../../models/text'
-import { fitUnits, promptFits } from './budget'
-import {
-	userMessage,
-	type WritingTransport,
-	type writingModel,
-} from './request'
-import {
-	type SourceParagraph,
-	sceneBody,
-	scopedScene,
-	scopeScene,
-} from './scope'
+import { usagePhase } from '../../usage/index.js'
+import { matchQuote } from './quotes.js'
+import type { WriterPresetConfig } from './types.js'
 
-export type { SourceParagraph } from './scope'
+export type SourceParagraph = { id: string; text: string }
 
-const categories = [
+// ---------------------------------------------------------------------------
+// Public contract (spec §4.4) — consumed by production wiring (slice C).
+// ---------------------------------------------------------------------------
+
+export type ReviewSeverity = 'blocker' | 'major' | 'minor'
+export type ReviewCategory =
+	| 'omission'
+	| 'invention'
+	| 'dialogue'
+	| 'speaker'
+	| 'inner'
+	| 'sequence'
+	| 'bible'
+	| 'style'
+
+export interface ReviewIssue {
+	/** Stable id inside one review outcome: `rv01`, `rv02`, … */
+	id: string
+	category: ReviewCategory
+	severity: ReviewSeverity
+	sourceRef: { paragraphId: string; quote: string }
+	/** `#xxxx` ids (without the `#`) of the draft lines the issue targets. */
+	scriptRef: { lineIds: string[] }
+	problem: string
+	suggestedFix?: string
+	/** Compiled scene id the issue was reported against. */
+	sceneId?: string
+}
+
+export interface ReviewOutcome {
+	/**
+	 * The chapter scenes after revision: edits applied, recompiled with stable
+	 * line ids, ready for `formatScript`. When the revised chapter does not
+	 * compile as a whole the original scenes are returned instead — a revision
+	 * never makes the chapter worse — and the fact surfaces in
+	 * `needsAttention`.
+	 */
+	scenes: CompiledScene[]
+	/** Every verified issue ever accepted (including minors and fixed ones). */
+	issues: ReviewIssue[]
+	/** Blocker/major issues still open after the last verify round. */
+	remainingBlockers: ReviewIssue[]
+	revised: boolean
+	/**
+	 * True when the chapter needs human attention but must not fail the step:
+	 * blocker-severity findings survived every verify round, some scene's
+	 * review/revision ended without a usable result, or a revision made the
+	 * chapter uncompilable. Never thrown — the chapter proceeds to staging.
+	 */
+	needsAttention: boolean
+	/** Scenes whose review or revision was blocked by content moderation. */
+	policyBlocked: { sceneId?: string }[]
+}
+
+/** Minimal chapter input for the review loop; `WritingChapter` is structurally compatible. */
+export interface ReviewInput {
+	chapterId: string
+	language: string
+	paragraphs: readonly SourceParagraph[]
+	terms?: Readonly<Record<string, string>>
+	preview?: string
+	bible?: string
+	settings?: WorkSettings
+}
+
+export interface ReviewOptions {
+	/** Cancellation propagated into every reviewer/writer request. */
+	signal?: AbortSignal
+	/** Transport override (tests); defaults to `globalThis.fetch`. */
+	fetch?: typeof globalThis.fetch
+	writer: TextConnection
+	reviewer: TextConnection
+	script: Omit<CompileOptions, 'paragraphIds'>
+	/** Scene-level concurrency; pass `production.textConcurrency` (default 6). */
+	concurrency?: number
+	/** Project database + work id enable kernel journal reuse across interruptions. */
+	db?: DatabaseSync
+	workId?: string
+	events?: (event: AgentEvent) => void
+	/**
+	 * Writer preset: `temperature`/`topP` ride the revision run's requests,
+	 * `maxTokens` caps the revision output budget, and `replacements` rewrite
+	 * edit NVS text deterministically before compile (spec §4.3: all four
+	 * fields live; revision is writer work).
+	 */
+	preset?: WriterPresetConfig
+}
+
+/** Verify-fixes re-check rounds after each fix pass (spec §4.4: at most 2). */
+export const maxVerifyRounds = 2
+
+// ---------------------------------------------------------------------------
+// Output schemas
+// ---------------------------------------------------------------------------
+
+const reviewCategories = [
 	'omission',
 	'invention',
 	'dialogue',
@@ -32,115 +132,111 @@ const categories = [
 	'sequence',
 	'bible',
 ] as const
-const reviewIssue = obj({
-	category: oneOf(categories),
-	paragraphId: str(),
-	quote: str(),
-	issue: str({ minLength: 1 }),
-})
-const review = compile(obj({ issues: arr(reviewIssue) }))
-const overflow =
-	'Tool result exceeds the remaining context. Request a smaller range or submit now.'
-type Issue = (typeof categories)[number]
-export type FidelityIssue = {
-	category: Issue
-	paragraphId: string
-	quote: string
-	issue: string
-}
-export type ReviewContext = {
-	paragraphs: readonly SourceParagraph[]
-	terms?: Readonly<Record<string, string>>
-	preview?: string
-	bible?: string
-}
+const severities = ['blocker', 'major', 'minor'] as const
 
-const strings = (...names: string[]) => ({
-	type: 'object',
-	properties: Object.fromEntries(
-		names.map((name) => [name, { type: 'string' }]),
+const fidelityOutputSchema = obj({
+	issues: arr(
+		obj({
+			category: oneOf(reviewCategories),
+			severity: oneOf(severities),
+			sourceRef: obj({ paragraphId: str(), quote: str() }),
+			scriptRef: obj({ lineIds: arr(str()) }),
+			problem: str({ minLength: 1 }),
+			suggestedFix: opt(str()),
+		}),
 	),
-	required: names,
 })
-const tools: Tool[] = [
-	{
-		name: 'read_source_range',
-		description: 'Read the inclusive range of chapter paragraph IDs.',
-		parameters: strings('from', 'to'),
-	},
-	{
-		name: 'find_term',
-		description: 'Look up an original term.',
-		parameters: strings('term'),
-	},
-	{
-		name: 'read_chapter_preview',
-		description: 'Read the current chapter preview summary.',
-		parameters: strings(),
-	},
-	{
-		name: 'read_bible',
-		description: 'Read the relevant Bible context.',
-		parameters: strings(),
-	},
-]
+type FidelitySubmission = {
+	category: (typeof reviewCategories)[number]
+	severity: (typeof severities)[number]
+	sourceRef: { paragraphId: string; quote: string }
+	scriptRef: { lineIds: string[] }
+	problem: string
+	suggestedFix?: string
+}
+type FidelityOutput = { issues: FidelitySubmission[] }
 
-function citationTool(paragraphIds: string[], usePattern: boolean): Tool {
-	return {
-		name: 'submit_review',
-		description: 'Submit all source-grounded issues, or an empty issue list.',
-		parameters: {
-			type: 'object',
-			properties: {
-				issues: {
-					type: 'array',
-					items: {
-						...strings('category', 'paragraphId', 'quote', 'issue'),
-						properties: {
-							...strings('paragraphId', 'quote', 'issue').properties,
-							paragraphId: {
-								type: 'string',
-								...(usePattern
-									? { pattern: paragraphIdPattern }
-									: paragraphIds.length
-										? { enum: paragraphIds }
-										: {}),
-							},
-							category: { type: 'string', enum: categories },
-						},
-					},
-				},
-			},
-			required: ['issues'],
-		},
-	}
+const styleOutputSchema = obj({
+	issues: arr(
+		obj({
+			severity: oneOf(['major', 'minor'] as const),
+			scriptRef: obj({ lineIds: arr(str()) }),
+			problem: str({ minLength: 1 }),
+			suggestedFix: opt(str()),
+		}),
+	),
+})
+type StyleSubmission = {
+	severity: 'major' | 'minor'
+	scriptRef: { lineIds: string[] }
+	problem: string
+	suggestedFix?: string
+}
+type StyleOutput = { issues: StyleSubmission[] }
+
+const revisionOutputSchema = obj({
+	edits: arr(
+		obj({
+			op: oneOf(['replace', 'insertAfter', 'delete'] as const),
+			lineId: str({ minLength: 1 }),
+			nvs: opt(str()),
+			issueIds: arr(str()),
+		}),
+	),
+})
+export type RevisionEdit = {
+	op: 'replace' | 'insertAfter' | 'delete'
+	lineId: string
+	nvs?: string
+	issueIds: string[]
+}
+export type RevisionOutput = { edits: RevisionEdit[] }
+
+const verificationOutputSchema = obj({
+	results: arr(
+		obj({
+			issueId: str({ minLength: 1 }),
+			status: oneOf(['fixed', 'not_fixed', 'regressed'] as const),
+		}),
+	),
+})
+type VerdictValue = 'fixed' | 'not_fixed' | 'regressed'
+type VerificationOutput = {
+	results: { issueId: string; status: VerdictValue }[]
 }
 
-function reviewTools(chapter: ReviewContext, usePattern = false) {
-	const scoped = tools.map((tool) => {
-		if (
-			tool.name === 'read_bible' &&
-			(chapter.bible || Object.keys(chapter.terms ?? {}).length)
-		)
-			return {
-				...tool,
-				description:
-					'Read Bible context. Select a Markdown section, an entry ID, or an inclusive glossary range (section=glossary, from/to are term keys).',
-				parameters: {
-					...strings('section', 'entry', 'from', 'to'),
-					required: [],
-				},
-			}
-		return tool
-	})
-	return [
-		...scoped,
-		citationTool(
-			chapter.paragraphs.map(({ id }) => id),
-			usePattern,
-		),
-	]
+// ---------------------------------------------------------------------------
+// Shared formatting helpers
+// ---------------------------------------------------------------------------
+
+/** Render scene source paragraphs in the prompt-facing `[pNNNN] text` form. */
+function taggedSource(paragraphs: readonly SourceParagraph[]): string {
+	return paragraphs.map(({ id, text }) => `[${id}] ${text}`).join('\n\n')
 }
+
+function sceneParagraphs(
+	chapter: ReviewInput,
+	scene: CompiledScene['scene'],
+): SourceParagraph[] {
+	const from = chapter.paragraphs.findIndex(
+		({ id }) => id === scene.source.from,
+	)
+	const to = chapter.paragraphs.findIndex(({ id }) => id === scene.source.to)
+	if (from < 0 || to < from) return []
+	return chapter.paragraphs
+		.slice(from, to + 1)
+		.map(({ id, text }) => ({ id, text }))
+}
+
+function lineIdsOf(scene: CompiledScene['scene']): string[] {
+	return scene.lines.flatMap((line) =>
+		line.type !== 'action' && line.id ? [line.id] : [],
+	)
+}
+
+// ---------------------------------------------------------------------------
+// Bible/glossary selectors (read-only tool backends)
+// ---------------------------------------------------------------------------
 
 function bibleSection(bible: string, selector: string) {
 	const lines = bible.split('\n')
@@ -161,7 +257,10 @@ function bibleSection(bible: string, selector: string) {
 	return lines.slice(start, end < 0 ? undefined : end).join('\n')
 }
 
-function selectBible(chapter: ReviewContext, args: Record<string, unknown>) {
+function selectBible(
+	chapter: { bible?: string; terms?: Readonly<Record<string, string>> },
+	args: Record<string, unknown>,
+) {
 	const section = typeof args.section === 'string' ? args.section : undefined
 	const entry = typeof args.entry === 'string' ? args.entry : undefined
 	if (section?.toLowerCase() === 'glossary') {
@@ -190,325 +289,977 @@ function selectBible(chapter: ReviewContext, args: Record<string, unknown>) {
 		: selected
 }
 
-function fidelityPrompt(
-	chapter: ReviewContext,
-	script: string,
-	partial: boolean,
-) {
-	return [
-		'Review fidelity, not style: omissions, inventions, dialogue, speakers, inner speech, sequence, Bible contradictions.',
-		'Use submit_review even with no issues.',
-		'Source text (via read_source_range): cite a source paragraph ID and a verbatim quote.',
-		`Source paragraph IDs: ${chapter.paragraphs.map(({ id }) => id).join(', ')}`,
-		...(partial
-			? [
-					'Scene excerpt: report only supported findings; do not infer omissions at excerpt boundaries.',
-				]
-			: []),
-		'Draft script (comparison only): never cite draft line IDs or text.',
-		script,
-	].join('\n')
+// ---------------------------------------------------------------------------
+// Fidelity review (runAgent: out-of-range investigation tools)
+// ---------------------------------------------------------------------------
+
+type FidelityInput = {
+	language: string
+	sourceText: string
+	sceneText: string
+	paragraphIds: readonly string[]
+	lineIds: readonly string[]
 }
 
-export async function reviewFidelity(
-	model: ReturnType<typeof writingModel>,
-	chapter: ReviewContext,
-	script: string,
-	aligner: () => ReturnType<typeof writingModel>,
-) {
-	const { heading } = sceneBody(script)
-	const fits = (
-		paragraphs: readonly SourceParagraph[],
-		draft: string,
-		partial: boolean,
-		usePattern = false,
-	) => {
-		const id = 'call_'.padEnd(64, 'x')
-		const name = 'read_source_range'
-		const argumentsSize =
-			Buffer.byteLength(
-				JSON.stringify({
-					role: 'assistant',
-					content: [
-						{
-							type: 'toolCall',
-							id,
-							name,
-							arguments: { from: paragraphs[0]?.id, to: paragraphs.at(-1)?.id },
-						},
-					],
-				}),
-			) + 1
-		const limits = { ...model, inputLimit: model.inputLimit - argumentsSize }
-		return [JSON.stringify(paragraphs), overflow].every((reply) =>
-			promptFits(limits, {
-				tools: reviewTools({ ...chapter, paragraphs }, usePattern),
-				messages: [
-					userMessage(
-						fidelityPrompt({ ...chapter, paragraphs }, draft, partial),
-					),
-					toolResult(id, name, reply),
-				],
-			}),
-		)
-	}
-	if (fits(chapter.paragraphs, script, false))
-		return reviewWindow(model, chapter, script, false)
-
-	const issues = new Map<string, FidelityIssue>()
-	for (const { paragraphs, lines } of await scopeScene(
-		aligner,
-		script,
-		chapter.paragraphs,
-	)) {
-		const excerpt = (body: readonly string[]) =>
-			scopedScene(heading, paragraphs, body)
-		const whole = excerpt(lines)
-		const wholeFits = fits(paragraphs, whole, false)
-		if (
-			wholeFits ||
-			(lines.length <= 1 && fits(paragraphs, whole, false, true))
-		) {
-			for (const issue of await reviewWindow(
-				model,
-				{ ...chapter, paragraphs },
-				whole,
-				false,
-				!wholeFits,
-			))
-				issues.set(JSON.stringify(issue), issue)
-			continue
-		}
-		for (const body of fitUnits(
-			lines.length ? lines : [''],
-			(batch) =>
-				fits(paragraphs, excerpt(batch), true) ||
-				(batch.length === 1 && fits(paragraphs, excerpt(batch), true, true)),
-			'Fidelity scene line',
-		)) {
-			const draft = excerpt(body)
-			for (const issue of await reviewWindow(
-				model,
-				{ ...chapter, paragraphs },
-				draft,
-				true,
-				!fits(paragraphs, draft, true),
-			))
-				issues.set(JSON.stringify(issue), issue)
-		}
-	}
-	return [...issues.values()]
-}
-
-function toolResult(
-	id: string,
-	name: string,
-	text: string,
-	isError = false,
-): Message {
-	return {
-		role: 'toolResult',
-		toolCallId: id,
-		toolName: name,
-		isError,
-		content: [{ type: 'text', text }],
-		timestamp: 0,
-	}
-}
-
-async function reviewWindow(
-	model: ReturnType<typeof writingModel>,
-	chapter: ReviewContext,
-	script: string,
-	partial: boolean,
-	usePattern = false,
-) {
-	const activeTools = reviewTools(chapter, usePattern)
-	const messages: Message[] = [
-		userMessage(fidelityPrompt(chapter, script, partial)),
-	]
-	for (let turn = 0; turn < 8; turn++) {
-		const result = await model.request(
-			{ messages, tools: activeTools },
-			'Fidelity review',
-		)
-		messages.push(result)
-		let submitted: FidelityIssue[] | undefined
-		let rejected = false
-		for (const part of result.content) {
-			if (part.type !== 'toolCall') continue
-			const args = part.arguments
-			let value: unknown
-			let error: string | undefined
-			switch (part.name) {
-				case 'read_source_range': {
-					const from = chapter.paragraphs.findIndex(
-						({ id }) => id === args.from,
+function fidelityTools(
+	chapter: ReviewInput,
+	inScene: ReadonlySet<string>,
+): AgentTool<object, unknown>[] {
+	const text = (body: string, isError = false) => ({
+		content: [{ type: 'text' as const, text: body }],
+		details: undefined,
+		...(isError ? { isError: true } : {}),
+	})
+	const tools: AgentTool<object, unknown>[] = [
+		{
+			name: 'read_source',
+			label: 'read_source',
+			description:
+				'Read an inclusive range of source paragraphs OUTSIDE the scene under review (the scene paragraphs are already in your context). Use this only to check context beyond the scene.',
+			parameters: obj({ from: str(), to: str() }),
+			execute: async (_id, args) => {
+				const { from, to } = args as { from: string; to: string }
+				const ids = chapter.paragraphs.map(({ id }) => id)
+				const start = ids.indexOf(from)
+				const end = ids.indexOf(to)
+				if (start < 0 || end < start) {
+					const nearby = ids.slice(
+						Math.max(start - 1, 0),
+						Math.max(start + 2, 3),
 					)
-					const to = chapter.paragraphs.findIndex(({ id }) => id === args.to)
-					if (from < 0 || to < from) {
-						const nearby = chapter.paragraphs.slice(
-							Math.max(from - 1, 0),
-							Math.max(from + 2, 3),
-						)
-						error = `Invalid source range; nearby IDs: ${nearby.map(({ id }) => id).join(', ')}`
-					} else value = chapter.paragraphs.slice(from, to + 1)
-					break
+					return text(
+						`Invalid source range; paragraph ids of this chapter run ${ids[0]} to ${ids.at(-1)}; nearby: ${nearby.join(', ')}.`,
+						true,
+					)
 				}
-				case 'find_term':
-					value =
-						typeof args.term === 'string' &&
-						chapter.terms &&
-						Object.hasOwn(chapter.terms, args.term)
-							? chapter.terms[args.term]
-							: null
-					break
-				case 'read_chapter_preview':
-					value = chapter.preview ?? ''
-					break
-				case 'read_bible':
-					value = selectBible(chapter, args)
-					if (value === undefined)
-						error =
-							'Bible selector not found; use a section, entry, or glossary range.'
-					break
-				case 'submit_review': {
-					const checked = review.validate(args)
-					if (!checked.ok)
-						error = 'Submit issues with category, paragraphId, quote and issue.'
-					else {
-						const invalid = checked.value.issues.find(
-							({ paragraphId, quote }) =>
-								!quote.trim() ||
-								!chapter.paragraphs.some(
-									({ id, text }) => id === paragraphId && text.includes(quote),
-								),
-						)
-						if (invalid) {
-							const index = chapter.paragraphs.findIndex(
-								({ id }) => id === invalid.paragraphId,
-							)
-							const nearby = chapter.paragraphs.slice(
-								Math.max(index - 1, 0),
-								Math.max(index + 2, 3),
-							)
-							const sourceIds = nearby.map(({ id }) => id).join(', ')
-							error =
-								index < 0 && /^#?[0-9a-f]{4}$/i.test(invalid.paragraphId)
-									? `You cited draft line #${invalid.paragraphId.replace(/^#/, '')}; cite source paragraph IDs (${sourceIds}) with text quoted verbatim from the source. Use read_source_range to read those paragraphs.`
-									: `Quote not found in ${invalid.paragraphId}; use read_source_range for nearby IDs ${sourceIds}.`
-						} else {
-							submitted = checked.value.issues
-							value = 'Accepted'
-						}
-					}
-					rejected ||= error !== undefined
-					break
-				}
-				default:
-					error = 'Unknown review tool.'
-			}
-			const reply = toolResult(
-				part.id,
-				part.name,
-				error ?? JSON.stringify(value),
-				error !== undefined,
+				const rows = chapter.paragraphs.slice(start, end + 1)
+				if (rows.some(({ id }) => inScene.has(id)))
+					return text(
+						'The requested range overlaps the scene under review; those paragraphs are already in your context. Only request paragraphs outside the scene.',
+						true,
+					)
+				return text(
+					rows.map(({ id, text: body }) => `[${id}] ${body}`).join('\n\n'),
+				)
+			},
+		},
+		{
+			name: 'find_term',
+			label: 'find_term',
+			description:
+				'Look up the canonical written form of one original glossary term.',
+			parameters: obj({ term: str() }),
+			execute: async (_id, args) => {
+				const { term } = args as { term: string }
+				const value =
+					chapter.terms && Object.hasOwn(chapter.terms, term)
+						? chapter.terms[term]
+						: null
+				return text(
+					value === null
+						? `No glossary entry for ${term}.`
+						: JSON.stringify({ term, written: value }),
+					value === null,
+				)
+			},
+		},
+		{
+			name: 'read_preview',
+			label: 'read_preview',
+			description: 'Read the chapter preview summary.',
+			parameters: obj({}),
+			execute: async () => text(chapter.preview ?? '(no chapter preview)'),
+		},
+		{
+			name: 'read_bible',
+			label: 'read_bible',
+			description:
+				'Read bible context. Select a Markdown section, an entry id, or an inclusive glossary range (section=glossary, from/to are term keys).',
+			parameters: obj({
+				section: opt(str()),
+				entry: opt(str()),
+				from: opt(str()),
+				to: opt(str()),
+			}),
+			execute: async (_id, args) => {
+				const value = selectBible(chapter, args as Record<string, unknown>)
+				return text(
+					value === undefined
+						? 'Bible selector not found; use a section, entry, or glossary range.'
+						: typeof value === 'string'
+							? value || '(empty section)'
+							: JSON.stringify(value),
+					value === undefined,
+				)
+			},
+		},
+	]
+	// Tools without backing data only confuse the model: drop them per chapter.
+	return tools.filter((tool) => {
+		if (tool.name === 'find_term')
+			return Object.keys(chapter.terms ?? {}).length > 0
+		if (tool.name === 'read_preview') return chapter.preview !== undefined
+		if (tool.name === 'read_bible')
+			return (
+				chapter.bible !== undefined ||
+				Object.keys(chapter.terms ?? {}).length > 0
 			)
-			messages.push(
-				promptFits(model, {
-					messages: [...messages, reply],
-					tools: activeTools,
-				})
-					? reply
-					: toolResult(
-							part.id,
-							part.name,
-							part.name === 'read_bible'
-								? 'Bible result exceeds the remaining context. Use read_bible with a section, entry, or glossary range.'
-								: overflow,
-							true,
-						),
-			)
-		}
-		if (submitted && !rejected) return submitted
-		if (result.stopReason !== 'toolUse')
-			messages.push(
-				userMessage(
-					'Use the submit_review tool to finish; plain text is not a submission.',
-				),
-			)
-		if (turn === 5)
-			messages.push(
-				userMessage(
-					'Review budget is nearly exhausted. Submit the verified issues now.',
-				),
-			)
-	}
-	throw new Error(
-		'Fidelity review did not submit valid source citations within its request budget',
-	)
+		return true
+	})
 }
 
-const styleOutputSchema = obj({ issues: arr(str({ minLength: 1 })) })
-type StyleInput = { language: string; script: string }
+const fidelityPrompt = loadPrompt('writing.review-fidelity')
 
-const styleReviewPrompt = loadPrompt('writing.review-style')
+function fidelitySpec(
+	chapter: ReviewInput,
+	paragraphTexts: ReadonlyMap<string, string>,
+	inScene: ReadonlySet<string>,
+): Omit<AgentSpec<FidelityInput, FidelityOutput>, 'scope'> {
+	return {
+		prompt: fidelityPrompt.ref,
+		role: 'main',
+		finishTool: {
+			name: 'submit_review',
+			description:
+				'Submit every verified fidelity issue for this scene, or an empty issues array when the adaptation is faithful.',
+		},
+		system: (input) => [
+			{
+				title: 'role',
+				body: fidelityPrompt.render({ language: input.language }),
+			},
+		],
+		context: (input) => [
+			{
+				type: 'text',
+				text: [
+					`Scene source paragraphs (the full declared range of the scene):\n${input.sourceText}`,
+					`Draft scene script under review (line ids as #xxxx suffixes):\n${input.sceneText}`,
+				].join('\n\n'),
+			},
+		],
+		task: () =>
+			'Review the fidelity of the draft against its source and submit the verified issues through the submit_review tool.',
+		tools: fidelityTools(chapter, inScene),
+		output: fidelityOutputSchema,
+		verify: (output, input) => {
+			const lines = new Set(input.lineIds)
+			const accepted: FidelitySubmission[] = []
+			const rejected: { item: unknown; pointer: string; reason: string }[] = []
+			for (const [index, issue] of output.issues.entries()) {
+				const pointer = `/issues/${index}`
+				if (!input.paragraphIds.includes(issue.sourceRef.paragraphId)) {
+					rejected.push({
+						item: issue,
+						pointer,
+						reason: `sourceRef.paragraphId ${issue.sourceRef.paragraphId} is not one of the scene source paragraphs (${input.paragraphIds.join(', ')}); cite the paragraph the evidence comes from`,
+					})
+					continue
+				}
+				if (!issue.problem.trim()) {
+					rejected.push({
+						item: issue,
+						pointer,
+						reason: 'empty problem description',
+					})
+					continue
+				}
+				const badLines = issue.scriptRef.lineIds.filter((id) => !lines.has(id))
+				if (badLines.length) {
+					rejected.push({
+						item: issue,
+						pointer,
+						reason: `scriptRef.lineIds not in this scene: ${badLines.join(', ')}; cite only #xxxx ids printed at the end of draft lines (empty array for pure omissions)`,
+					})
+					continue
+				}
+				const text = paragraphTexts.get(issue.sourceRef.paragraphId) ?? ''
+				if (!matchQuote(issue.sourceRef.quote, text).ok) {
+					rejected.push({
+						item: issue,
+						pointer,
+						reason: `quote not found in ${issue.sourceRef.paragraphId} (checked after NFKC/whitespace/quote-mark normalization plus fuzzy matching); copy a verbatim span of the source paragraph`,
+					})
+					continue
+				}
+				accepted.push(issue)
+			}
+			return { accepted: { issues: accepted }, rejected }
+		},
+		budget: { turns: 8, softAt: 5 },
+		onExhausted: 'finalize',
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Style review (runStructured on the kernel since window 02, now line-anchored)
+// ---------------------------------------------------------------------------
+
+type StyleInput = {
+	language: string
+	sceneText: string
+	lineIds: readonly string[]
+}
+
+const stylePrompt = loadPrompt('writing.review-style')
+
+function styleSpec(): Omit<AgentSpec<StyleInput, StyleOutput>, 'scope'> {
+	return {
+		prompt: stylePrompt.ref,
+		role: 'main',
+		finishTool: {
+			name: 'submit_style_review',
+			description:
+				'Submit the style review findings for this scene; use an empty issues array when the prose reads cleanly.',
+		},
+		system: (input) => [
+			{
+				title: 'role',
+				body: stylePrompt.render({ language: input.language }),
+			},
+		],
+		context: (input) => [
+			{
+				type: 'text',
+				text: `Scene script under review (line ids as #xxxx suffixes):\n${input.sceneText}`,
+			},
+		],
+		task: () =>
+			'Review the prose style of the scene and submit the findings through the submit_style_review tool.',
+		tools: [],
+		output: styleOutputSchema,
+		verify: (output, input) => {
+			const lines = new Set(input.lineIds)
+			const accepted: StyleSubmission[] = []
+			const rejected: { item: unknown; pointer: string; reason: string }[] = []
+			for (const [index, issue] of output.issues.entries()) {
+				const bad = issue.scriptRef.lineIds.filter((id) => !lines.has(id))
+				if (bad.length) {
+					rejected.push({
+						item: issue,
+						pointer: `/issues/${index}`,
+						reason: `scriptRef.lineIds not in this scene: ${bad.join(', ')}; cite only #xxxx ids printed at the end of draft lines`,
+					})
+					continue
+				}
+				if (!issue.problem.trim()) {
+					rejected.push({
+						item: issue,
+						pointer: `/issues/${index}`,
+						reason: 'empty problem description',
+					})
+					continue
+				}
+				accepted.push(issue)
+			}
+			return { accepted: { issues: accepted }, rejected }
+		},
+		budget: { turns: 2, softAt: 1 },
+		onExhausted: 'finalize',
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Revision spec (writer): line-anchored edits, blocker/major only
+// ---------------------------------------------------------------------------
+
+type RevisionPresetInput = {
+	temperature?: number
+	topP?: number
+	maxTokens?: number
+	replacements: readonly { find: string; replace: string }[]
+}
+
+type RevisionInput = {
+	language: string
+	sceneText: string
+	sourceText: string
+	issues: readonly {
+		id: string
+		category: string
+		severity: string
+		lineIds: readonly string[]
+		problem: string
+		suggestedFix?: string
+	}[]
+	lineIds: readonly string[]
+	preset?: RevisionPresetInput
+}
+
+const revisePrompt = loadPrompt('writing.revise-scene')
+
+function revisionSpec(
+	outputTokens: number | undefined,
+): Omit<AgentSpec<RevisionInput, RevisionOutput>, 'scope'> {
+	return {
+		prompt: revisePrompt.ref,
+		role: 'writing',
+		finishTool: {
+			name: 'submit_revision',
+			description:
+				'Submit the line-anchored edits that fix the review findings, covering every finding.',
+		},
+		system: (input) => [
+			{
+				title: 'role',
+				body: revisePrompt.render({ language: input.language }),
+			},
+		],
+		context: (input) => [
+			{
+				type: 'text',
+				text: [
+					`Scene source paragraphs:\n${input.sourceText}`,
+					`Draft scene script to repair (line ids as #xxxx suffixes):\n${input.sceneText}`,
+					`Review findings to fix:\n${input.issues
+						.map(
+							(issue) =>
+								`- ${issue.id} [${issue.category}/${issue.severity}] lines ${issue.lineIds.map((id) => `#${id}`).join(' ') || '(omission)'}: ${issue.problem}` +
+								(issue.suggestedFix
+									? ` Suggested fix: ${issue.suggestedFix}`
+									: ''),
+						)
+						.join('\n')}`,
+				].join('\n\n'),
+			},
+		],
+		task: () =>
+			'Repair exactly what the findings demand and submit the line edits through the submit_revision tool.',
+		tools: [],
+		output: revisionOutputSchema,
+		verify: (output, input) => {
+			const lines = new Set(input.lineIds)
+			const issueIds = new Set(input.issues.map(({ id }) => id))
+			const accepted: RevisionEdit[] = []
+			const rejected: { item: unknown; pointer: string; reason: string }[] = []
+			for (const [index, edit] of output.edits.entries()) {
+				const pointer = `/edits/${index}`
+				if (!lines.has(edit.lineId)) {
+					rejected.push({
+						item: edit,
+						pointer,
+						reason: `lineId #${edit.lineId} is not a line of the draft scene; edits anchor on existing #xxxx ids only`,
+					})
+					continue
+				}
+				if (
+					(edit.op === 'replace' || edit.op === 'insertAfter') &&
+					!edit.nvs?.trim()
+				) {
+					rejected.push({
+						item: edit,
+						pointer,
+						reason: `${edit.op} edits must carry the replacement NVS text in nvs`,
+					})
+					continue
+				}
+				const unknownIssues = edit.issueIds.filter((id) => !issueIds.has(id))
+				if (!edit.issueIds.length || unknownIssues.length) {
+					rejected.push({
+						item: edit,
+						pointer,
+						reason: unknownIssues.length
+							? `unknown issue ids: ${unknownIssues.join(', ')}; reference only the ids of the findings above`
+							: 'every edit must reference at least one finding it resolves in issueIds',
+					})
+					continue
+				}
+				accepted.push(edit)
+			}
+			// Coverage gaps (a finding no accepted edit references) do not reject
+			// correct edits: they surface as unresolved in the verify round.
+			return { accepted: { edits: accepted }, rejected }
+		},
+		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },
+		onExhausted: 'finalize',
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Verify-fixes spec (reviewer): per-finding verdicts on the revised lines
+// ---------------------------------------------------------------------------
+
+type VerifyInput = {
+	language: string
+	findings: readonly {
+		id: string
+		category: string
+		severity: string
+		problem: string
+		suggestedFix?: string
+		quote: string
+		paragraphId: string
+	}[]
+	sceneText: string
+	sourceText: string
+}
+
+const verifyFixesPrompt = loadPrompt('writing.verify-fixes')
+
+function verificationSpec(): Omit<
+	AgentSpec<VerifyInput, VerificationOutput>,
+	'scope'
+> {
+	return {
+		prompt: verifyFixesPrompt.ref,
+		role: 'main',
+		finishTool: {
+			name: 'verify_fixes',
+			description:
+				'Submit the per-finding verdicts of this revision round: fixed, not_fixed or regressed.',
+		},
+		system: (input) => [
+			{
+				title: 'role',
+				body: verifyFixesPrompt.render({ language: input.language }),
+			},
+		],
+		context: (input) => [
+			{
+				type: 'text',
+				text: [
+					`Findings under verification:\n${input.findings
+						.map(
+							(finding) =>
+								`- ${finding.id} [${finding.category}/${finding.severity}]: ${finding.problem}` +
+								(finding.suggestedFix
+									? ` Suggested fix: ${finding.suggestedFix}`
+									: '') +
+								`\n  cited source (${finding.paragraphId}): “${finding.quote}”`,
+						)
+						.join('\n')}`,
+					`Revised draft scene after the edit round (line ids as #xxxx suffixes; lines without an id are new):\n${input.sceneText}`,
+					`Scene source paragraphs:\n${input.sourceText}`,
+				].join('\n\n'),
+			},
+		],
+		task: () =>
+			'Judge each finding against the revised lines and submit the verdicts through the verify_fixes tool.',
+		tools: [],
+		output: verificationOutputSchema,
+		verify: (output, input) => {
+			const ids = new Set(input.findings.map(({ id }) => id))
+			const seen = new Set<string>()
+			const accepted: VerificationOutput['results'] = []
+			const rejected: { item: unknown; pointer: string; reason: string }[] = []
+			for (const [index, result] of output.results.entries()) {
+				const pointer = `/results/${index}`
+				if (!ids.has(result.issueId)) {
+					rejected.push({
+						item: result,
+						pointer,
+						reason: `unknown issue id ${result.issueId}; judge only the findings listed above`,
+					})
+					continue
+				}
+				if (seen.has(result.issueId)) {
+					rejected.push({
+						item: result,
+						pointer,
+						reason: `duplicate verdict for ${result.issueId}`,
+					})
+					continue
+				}
+				seen.add(result.issueId)
+				accepted.push(result)
+			}
+			return { accepted: { results: accepted }, rejected }
+		},
+		budget: { turns: 2, softAt: 1 },
+		onExhausted: 'finalize',
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Edit application
+// ---------------------------------------------------------------------------
+
+const lineIdSuffix = / #([0-9a-f]{4})\s*$/
 
 /**
- * Style review of one scene script on the agent kernel: whole-scene structured
- * output, no windowing — modern context windows hold a scene, and per-line
- * excerpts made cross-line style problems invisible.
+ * Apply line-anchored edits to one scene's NVS text. Anchor positions are the
+ * `#xxxx` suffixes of text lines; replacement/inserted lines never carry an id
+ * (compile allocates fresh ones). The scene/source header is preserved
+ * verbatim, so source coverage and staging commands untouched by any edit keep
+ * their positions.
  */
-export async function reviewStyle(
+export function applyRevisionEdits(
+	sceneText: string,
+	edits: readonly RevisionEdit[],
+): string {
+	const raw = sceneText.trimEnd().split('\n')
+	const headerEnd = raw.findIndex((line) => /^\s*source\s/.test(line))
+	const header = raw.slice(0, headerEnd + 1)
+	const body = raw.slice(headerEnd + 1).filter((line) => line.trim().length > 0)
+	const byId = new Map(
+		body.flatMap((line, index) => {
+			const match = lineIdSuffix.exec(line)
+			return match ? ([[match[1], index]] as const) : []
+		}),
+	)
+	// Apply in descending anchor order so positions never shift under earlier
+	// edits of the same batch.
+	const ordered = [...edits]
+		.map((edit) => ({ edit, index: byId.get(edit.lineId) }))
+		.filter(
+			(entry): entry is { edit: RevisionEdit; index: number } =>
+				entry.index !== undefined,
+		)
+		.sort((a, b) => b.index - a.index)
+	for (const { edit, index } of ordered) {
+		switch (edit.op) {
+			case 'replace':
+				body.splice(index, 1, edit.nvs?.trimEnd() ?? '')
+				break
+			case 'insertAfter':
+				body.splice(index + 1, 0, edit.nvs?.trimEnd() ?? '')
+				break
+			case 'delete':
+				body.splice(index, 1)
+				break
+		}
+	}
+	return [...header, '', ...body].join('\n').trimEnd()
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration
+// ---------------------------------------------------------------------------
+
+function reviewContext(
 	connection: TextConnection,
-	script: string,
-	language: string,
-	transport: WritingTransport = {},
-) {
+	options: ReviewOptions,
+	preset?: WriterPresetConfig,
+): AgentContext {
 	const model = buildTextModel(connection)
-	const stream = createTextStream({ fetch: transport.fetch })
-	const result = await runStructured(
-		{
-			prompt: styleReviewPrompt.ref,
-			role: 'writing',
-			finishTool: {
-				name: 'submit_style_review',
-				description:
-					'Submit the style review findings for this scene; use an empty issues array when the prose reads cleanly.',
-			},
-			system: (input: StyleInput) => [
-				{
-					title: 'role',
-					body: styleReviewPrompt.render({ language: input.language }),
-				},
-			],
-			context: (input: StyleInput) => [
-				{ type: 'text', text: `Scene script under review:\n${input.script}` },
-			],
-			task: () =>
-				'Review the prose style of the scene and submit the findings through the submit_style_review tool.',
-			tools: [],
-			output: styleOutputSchema,
-			budget: { turns: 2, softAt: 1 },
-			onExhausted: 'finalize',
-			scope: { stage: 'review', key: 'review:style' },
-		},
-		{ language, script },
-		{
-			model,
-			stream: (current, context, streamOptions) =>
+	const stream = createTextStream({ fetch: options.fetch })
+	const { temperature, topP } = preset ?? {}
+	return {
+		model,
+		stream: (current, context, streamOptions) =>
+			usagePhase('review', () =>
 				stream(current, context, {
 					...streamOptions,
 					apiKey: connection.apiKey,
-					signal: transport.signal,
+					signal: options.signal,
+					...(temperature !== undefined ? { temperature } : {}),
+					...(topP !== undefined ? { samplingParams: { top_p: topP } } : {}),
 				} as Parameters<typeof stream>[2]),
-			apiKey: connection.apiKey,
-			signal: transport.signal,
-		},
+			),
+		apiKey: connection.apiKey,
+		db: options.db,
+		signal: options.signal,
+		events: options.events,
+	}
+}
+
+/** Deterministic writer-preset replacements, applied to revision edit text before compile (spec §4.3). */
+function applyReplacements(
+	text: string,
+	replacements: readonly { find: string; replace: string }[] | undefined,
+): string {
+	let out = text
+	for (const { find, replace } of replacements ?? [])
+		if (find) out = out.split(find).join(replace)
+	return out
+}
+
+type LaneResult =
+	| { kind: 'ok'; issues: ReviewIssue[] }
+	| { kind: 'failed' }
+	| { kind: 'policy_blocked' }
+
+function laneOutcome<O>(
+	result:
+		| { status: 'ok'; value: O }
+		| { status: 'partial'; value: O; unresolved?: unknown }
+		| { status: 'escalated' }
+		| { status: 'policy_blocked' },
+	map: (value: O) => ReviewIssue[],
+): LaneResult {
+	if (result.status === 'policy_blocked') return { kind: 'policy_blocked' }
+	if (result.status === 'escalated') return { kind: 'failed' }
+	const issues = map(result.value)
+	// A `partial` review lane that produced zero verified issues never actually
+	// assessed the scene: every submission was rejected or the budget ran out
+	// mid-investigation. Treating it as a clean "no issues" review would hide
+	// the gap — the scene is unassessed and the chapter must be flagged.
+	if (result.status === 'partial' && issues.length === 0)
+		return { kind: 'failed' }
+	return { kind: 'ok', issues }
+}
+
+async function reviewSceneLanes(
+	chapter: ReviewInput,
+	scene: CompiledScene['scene'],
+	settings: WorkSettings,
+	contexts: { reviewer: AgentContext; writer: AgentContext },
+	options: ReviewOptions,
+): Promise<{ fidelity?: LaneResult; style?: LaneResult }> {
+	const sceneText = formatScene(scene)
+	const paragraphs = sceneParagraphs(chapter, scene)
+	const inScene = new Set(paragraphs.map(({ id }) => id))
+	const paragraphTexts = new Map(paragraphs.map((p) => [p.id, p.text]))
+	const lines = lineIdsOf(scene)
+	const jobs: Promise<[lane: 'fidelity' | 'style', result: LaneResult]>[] = []
+	if (settings.fidelityReview) {
+		const spec = fidelitySpec(chapter, paragraphTexts, inScene)
+		const input: FidelityInput = {
+			language: chapter.language,
+			sourceText: taggedSource(paragraphs),
+			sceneText,
+			paragraphIds: paragraphs.map(({ id }) => id),
+			lineIds: lines,
+		}
+		jobs.push(
+			runAgent(
+				{
+					...spec,
+					scope: {
+						workId: options.workId,
+						stage: 'review',
+						chapterId: chapter.chapterId,
+						sceneId: scene.id,
+						key: `review:fidelity:${chapter.chapterId}:${scene.id ?? scene.source.from}`,
+					},
+				},
+				input,
+				contexts.reviewer,
+			).then((result) => [
+				'fidelity' as const,
+				laneOutcome(result, (value: FidelityOutput) =>
+					value.issues.map((issue) => ({
+						id: '',
+						category: issue.category as ReviewCategory,
+						severity: issue.severity,
+						sourceRef: issue.sourceRef,
+						scriptRef: { lineIds: issue.scriptRef.lineIds },
+						problem: issue.problem,
+						...(issue.suggestedFix ? { suggestedFix: issue.suggestedFix } : {}),
+						sceneId: scene.id,
+					})),
+				),
+			]),
+		)
+	}
+	if (settings.styleReview) {
+		const spec = styleSpec()
+		const input: StyleInput = {
+			language: chapter.language,
+			sceneText,
+			lineIds: lines,
+		}
+		jobs.push(
+			runAgent(
+				{
+					...spec,
+					scope: {
+						workId: options.workId,
+						stage: 'review',
+						chapterId: chapter.chapterId,
+						sceneId: scene.id,
+						key: `review:style:${chapter.chapterId}:${scene.id ?? scene.source.from}`,
+					},
+				},
+				input,
+				contexts.reviewer,
+			).then((result) => [
+				'style' as const,
+				laneOutcome(result, (value: StyleOutput) =>
+					value.issues.map((issue) => ({
+						id: '',
+						category: 'style' as const,
+						severity: issue.severity,
+						sourceRef: { paragraphId: scene.source.from, quote: '' },
+						scriptRef: { lineIds: issue.scriptRef.lineIds },
+						problem: issue.problem,
+						...(issue.suggestedFix ? { suggestedFix: issue.suggestedFix } : {}),
+						sceneId: scene.id,
+					})),
+				),
+			]),
+		)
+	}
+	const settled = await Promise.all(jobs)
+	const out: { fidelity?: LaneResult; style?: LaneResult } = {}
+	for (const [lane, result] of settled) out[lane] = result
+	return out
+}
+
+/**
+ * Review one chapter end to end (spec §4.4): per scene, fidelity and style
+ * lanes in parallel; scenes concurrent; revision by line-anchored edits
+ * covering blocker/major only; verify-fixes re-checks bounded by
+ * `maxVerifyRounds`; remaining blockers surface as `needsAttention` — this
+ * function never throws for review failure.
+ */
+export async function reviewChapter(
+	chapter: ReviewInput,
+	draft: { scenes: CompiledScene[] },
+	options: ReviewOptions,
+): Promise<ReviewOutcome> {
+	const settings = chapter.settings ?? defaultWorkSettings()
+	if (!settings.fidelityReview && !settings.styleReview)
+		return {
+			scenes: draft.scenes,
+			issues: [],
+			remainingBlockers: [],
+			revised: false,
+			needsAttention: false,
+			policyBlocked: [],
+		}
+
+	const contexts = {
+		reviewer: reviewContext(options.reviewer, options),
+		writer: reviewContext(options.writer, options, options.preset),
+	}
+	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
+
+	// --- round 0: initial review; scenes concurrent, lanes parallel ---------
+	const reviewed = await Promise.all(
+		draft.scenes.map((compiled) =>
+			lanes.run(() =>
+				reviewSceneLanes(chapter, compiled.scene, settings, contexts, options),
+			),
+		),
 	)
-	if (result.status === 'escalated')
-		throw new Error(`Style review escalated: ${result.reason}`)
-	if (result.status === 'policy_blocked')
-		throw new Error('Style review blocked by content policy')
-	return result.value.issues
+
+	// Chapter-wide stable issue ids, deduped on content fingerprint.
+	const allIssues: ReviewIssue[] = []
+	const seen = new Set<string>()
+	const stamp = (issue: ReviewIssue): ReviewIssue | undefined => {
+		const fingerprint = JSON.stringify([
+			issue.category,
+			issue.severity,
+			issue.sourceRef,
+			issue.scriptRef.lineIds,
+			issue.problem,
+		])
+		if (seen.has(fingerprint)) return undefined
+		seen.add(fingerprint)
+		const stamped = {
+			...issue,
+			id: `rv${String(allIssues.length + 1).padStart(2, '0')}`,
+		}
+		allIssues.push(stamped)
+		return stamped
+	}
+
+	let needsAttention = false
+	const policyBlocked: { sceneId?: string }[] = []
+	type SceneState = {
+		index: number
+		scene: CompiledScene['scene']
+		sceneText: string
+		open: ReviewIssue[]
+		failed: boolean
+		revised: boolean
+	}
+	const states: SceneState[] = draft.scenes.map((compiled, index) => {
+		const lanesOut = reviewed[index]
+		const sceneIssues: ReviewIssue[] = []
+		let failed = false
+		for (const lane of [lanesOut.fidelity, lanesOut.style]) {
+			if (!lane) continue
+			if (lane.kind === 'policy_blocked') {
+				policyBlocked.push({ sceneId: compiled.scene.id })
+				failed = true
+				continue
+			}
+			if (lane.kind === 'failed') {
+				failed = true
+				continue
+			}
+			for (const issue of lane.issues) {
+				const stamped = stamp(issue)
+				if (stamped) sceneIssues.push(stamped)
+			}
+		}
+		if (failed) needsAttention = true
+		return {
+			index,
+			scene: compiled.scene,
+			sceneText: formatScene(compiled.scene),
+			// minor findings are reported but never revised (spec §4.4).
+			open: sceneIssues.filter((issue) => issue.severity !== 'minor'),
+			failed,
+			revised: false,
+		}
+	})
+
+	// --- fix + verify loop per scene, verify rounds bounded -----------------
+	for (const state of states) {
+		if (!state.open.length) continue
+		for (let round = 1; round <= maxVerifyRounds; round++) {
+			const paragraphs = sceneParagraphs(chapter, state.scene)
+			const revisionInput: RevisionInput = {
+				language: chapter.language,
+				sceneText: state.sceneText,
+				sourceText: taggedSource(paragraphs),
+				issues: state.open.map((issue) => ({
+					id: issue.id,
+					category: issue.category,
+					severity: issue.severity,
+					lineIds: issue.scriptRef.lineIds,
+					problem: issue.problem,
+					...(issue.suggestedFix ? { suggestedFix: issue.suggestedFix } : {}),
+				})),
+				lineIds: lineIdsOf(state.scene),
+				...(options.preset
+					? {
+							preset: {
+								...(options.preset.temperature !== undefined
+									? { temperature: options.preset.temperature }
+									: {}),
+								...(options.preset.topP !== undefined
+									? { topP: options.preset.topP }
+									: {}),
+								...(options.preset.maxTokens !== undefined
+									? { maxTokens: options.preset.maxTokens }
+									: {}),
+								replacements: options.preset.replacements.map(
+									({ find, replace }) => ({ find, replace }),
+								),
+							},
+						}
+					: {}),
+			}
+			const revision = await runStructured(
+				{
+					...revisionSpec(options.preset?.maxTokens),
+					scope: {
+						workId: options.workId,
+						stage: 'review',
+						chapterId: chapter.chapterId,
+						sceneId: state.scene.id,
+						key: `review:fix:${chapter.chapterId}:${state.scene.id ?? state.scene.source.from}:r${round}`,
+					},
+				},
+				revisionInput,
+				contexts.writer,
+			)
+			if (revision.status === 'policy_blocked') {
+				policyBlocked.push({ sceneId: state.scene.id })
+				state.failed = true
+				break
+			}
+			if (revision.status === 'escalated' || !revision.value.edits.length) {
+				state.failed = true
+				break
+			}
+			// Writer-preset replacements rewrite the model's edit text
+			// deterministically before compile (spec §4.3), exactly as they do
+			// the drafted scene text in scene.write.
+			const patched = applyRevisionEdits(
+				state.sceneText,
+				revision.value.edits.map((edit) =>
+					edit.nvs === undefined
+						? edit
+						: {
+								...edit,
+								nvs: applyReplacements(edit.nvs, options.preset?.replacements),
+							},
+				),
+			)
+			// Compile-gate the patched scene on its own source range: broken NVS
+			// never replaces working text, and a revision that cannot parse ends
+			// the round loop for this scene.
+			const trial = compileScript(patched, {
+				...options.script,
+				paragraphIds: paragraphs.map(({ id }) => id),
+				sceneIds: state.scene.id ? [state.scene.id] : undefined,
+			})
+			if (!trial.ok || trial.scenes.length !== 1) {
+				state.failed = true
+				break
+			}
+			state.scene = trial.scenes[0].scene
+			state.sceneText = formatScene(state.scene)
+			state.revised = true
+
+			const verification = await runStructured(
+				{
+					...verificationSpec(),
+					scope: {
+						workId: options.workId,
+						stage: 'review',
+						chapterId: chapter.chapterId,
+						sceneId: state.scene.id,
+						key: `review:verify:${chapter.chapterId}:${state.scene.id ?? state.scene.source.from}:r${round}`,
+					},
+				},
+				{
+					language: chapter.language,
+					findings: state.open.map((issue) => ({
+						id: issue.id,
+						category: issue.category,
+						severity: issue.severity,
+						problem: issue.problem,
+						...(issue.suggestedFix ? { suggestedFix: issue.suggestedFix } : {}),
+						quote: issue.sourceRef.quote,
+						paragraphId: issue.sourceRef.paragraphId,
+					})),
+					sceneText: state.sceneText,
+					sourceText: taggedSource(paragraphs),
+				} satisfies VerifyInput,
+				contexts.reviewer,
+			)
+			if (verification.status === 'policy_blocked') {
+				policyBlocked.push({ sceneId: state.scene.id })
+				state.failed = true
+				break
+			}
+			if (verification.status === 'escalated') {
+				state.failed = true
+				break
+			}
+			const verdicts = new Map<string, VerdictValue>()
+			for (const entry of verification.value.results)
+				verdicts.set(entry.issueId, entry.status)
+			// A missing verdict counts as open: the reviewer saw the finding in
+			// its input and did not clear it.
+			state.open = state.open.filter(
+				(issue) => verdicts.get(issue.id) !== 'fixed',
+			)
+			if (!state.open.length) break
+		}
+		if (state.failed) needsAttention = true
+	}
+
+	// --- final chapter-wide compile with stable ids --------------------------
+	const anyRevised = states.some((state) => state.revised)
+	let finalScenes = draft.scenes
+	if (anyRevised) {
+		const text = states.map((state) => state.sceneText).join('\n\n')
+		const compiled = compileScript(text, {
+			...options.script,
+			paragraphIds: chapter.paragraphs.map(({ id }) => id),
+			previous: draft.scenes.map(({ scene }) => scene),
+			sceneIds: draft.scenes
+				.map(({ scene }) => scene.id)
+				.filter((id): id is string => id !== undefined),
+		})
+		if (compiled.ok) {
+			finalScenes = compiled.scenes
+		} else {
+			// The revision must never make the chapter worse: fall back to the
+			// original scenes wholesale and flag the chapter.
+			needsAttention = true
+		}
+	}
+
+	const remainingBlockers: ReviewIssue[] = []
+	for (const state of states)
+		for (const issue of state.open) remainingBlockers.push(issue)
+	if (remainingBlockers.some((issue) => issue.severity === 'blocker'))
+		needsAttention = true
+
+	return {
+		scenes: finalScenes,
+		issues: allIssues,
+		remainingBlockers,
+		revised: anyRevised && finalScenes !== draft.scenes,
+		needsAttention,
+		policyBlocked,
+	}
 }

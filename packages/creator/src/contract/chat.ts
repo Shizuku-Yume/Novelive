@@ -79,6 +79,14 @@ export const proposalPayloadSchema = union([
 		expectedRevision: revisionSchema,
 	}),
 	obj({
+		kind: lit('rule'),
+		expectedRevision: revisionSchema,
+		scope: oneOf(['work', 'chapter']),
+		chapterId: opt(entityId),
+		rule: str(),
+		rules: opt(arr(str())),
+	}),
+	obj({
 		kind: lit('resynthesizeVolume'),
 		volumeId: entityId,
 		expectedRevision: revisionSchema,
@@ -97,11 +105,9 @@ export const proposalSchema = obj({
 export type Proposal = Static<typeof proposalSchema>
 
 export const subtaskRoles = [
-	'organizer',
-	'writer',
-	'reviewer',
-	'artDirector',
-	'visualAuditor',
+	'investigator',
+	'continuity_checker',
+	'bible_auditor',
 ] as const
 
 const messagePart = union([

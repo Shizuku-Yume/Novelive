@@ -282,7 +282,7 @@ const configReasonCopy: Record<ConfigErrorReason, string> = {
 	unreadable: msg('无法读取配置文件。'),
 	invalid_json: msg('配置文件不是有效的 JSON。'),
 	invalid_fields: msg('配置字段无效。'),
-	decrypt_failed: msg('无法解密 API Key。'),
+	decrypt_failed: msg('无法解密保存的 API Key，请在设置中重新填写。'),
 }
 
 /** 设置页配置错误横幅的病因句；不认识的码退回通用句，绝不露枚举值。 */

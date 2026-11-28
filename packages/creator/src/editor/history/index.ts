@@ -21,11 +21,16 @@ import {
 	chapterHistoryHead,
 	contentRevision,
 	recordHistory,
-	withProjectEdits,
+	withResourceLock,
 	writeAuditedFile,
 } from './storage'
 
-export { listHistory, recordHistory, withProjectEdits } from './storage'
+export {
+	listHistory,
+	recordHistory,
+	withProjectEdits,
+	withResourceLock,
+} from './storage'
 
 type Snapshot = CommandOutput<'editor.editLine'>
 type LineEdit = CommandInput<'editor.editLine'>['edit']
@@ -51,39 +56,47 @@ export class ProjectEditor {
 	open(
 		input: CommandInput<'editor.open'>,
 	): Promise<CommandOutput<'editor.open'>> {
-		return withProjectEdits(this.project, async () => {
-			this.checkWork(input.workId)
-			const model = await this.loadChapter(input.chapterId)
-			const editorId = randomUUID()
-			this.editors.set(editorId, {
-				chapterId: input.chapterId,
-				revision: model.snapshot.revision,
-				undo: [],
-			})
-			return {
-				editorId,
-				chapter: model.snapshot,
-				registry: { formatVersion, entries: model.options.assets },
-				speakerNames: model.speakerNames,
-				settings: model.settings,
-				settingsRevision: settingsRevision(
-					this.project,
-					this.workId,
-					model.settings,
-				),
-			}
-		})
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => {
+				this.checkWork(input.workId)
+				const model = await this.loadChapter(input.chapterId)
+				const editorId = randomUUID()
+				this.editors.set(editorId, {
+					chapterId: input.chapterId,
+					revision: model.snapshot.revision,
+					undo: [],
+				})
+				return {
+					editorId,
+					chapter: model.snapshot,
+					registry: { formatVersion, entries: model.options.assets },
+					speakerNames: model.speakerNames,
+					settings: model.settings,
+					settingsRevision: settingsRevision(
+						this.project,
+						this.workId,
+						model.settings,
+					),
+				}
+			},
+		)
 	}
 
 	close(
 		input: CommandInput<'editor.close'>,
 	): Promise<CommandOutput<'editor.close'>> {
-		return withProjectEdits(this.project, async () => ({
-			closed:
-				input.workId === this.workId &&
-				this.editors.get(input.editorId)?.chapterId === input.chapterId &&
-				this.editors.delete(input.editorId),
-		}))
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => ({
+				closed:
+					input.workId === this.workId &&
+					this.editors.get(input.editorId)?.chapterId === input.chapterId &&
+					this.editors.delete(input.editorId),
+			}),
+		)
 	}
 
 	snapshot(
@@ -101,98 +114,102 @@ export class ProjectEditor {
 		settingsRevision: string
 		undoLines: string[]
 	}> {
-		return withProjectEdits(this.project, async () => {
-			this.checkWork(input.workId)
-			const model = await this.loadChapter(input.chapterId)
-			const editor = input.editorId
-				? this.editors.get(input.editorId)
-				: undefined
-			if (editor && editor.chapterId === input.chapterId)
-				// Syncing keeps undo valid across revision bumps that left scenes
-				// untouched (e.g. mark resolution); a stale step still fails
-				// `stale_revision` in `applyScriptLinePatch` rather than corrupting.
-				editor.revision = model.snapshot.revision
-			return {
-				chapter: model.snapshot,
-				settings: model.settings,
-				settingsRevision: settingsRevision(
-					this.project,
-					this.workId,
-					model.settings,
-				),
-				undoLines:
-					editor?.chapterId === input.chapterId
-						? editor.undo.map((step) => `${step.sceneId}:${step.lineId}`)
-						: [],
-			}
-		})
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => {
+				this.checkWork(input.workId)
+				const model = await this.loadChapter(input.chapterId)
+				const editor = input.editorId
+					? this.editors.get(input.editorId)
+					: undefined
+				if (editor && editor.chapterId === input.chapterId)
+					// Syncing keeps undo valid across revision bumps that left scenes
+					// untouched (e.g. mark resolution); a stale step still fails
+					// `stale_revision` in `applyScriptLinePatch` rather than corrupting.
+					editor.revision = model.snapshot.revision
+				return {
+					chapter: model.snapshot,
+					settings: model.settings,
+					settingsRevision: settingsRevision(
+						this.project,
+						this.workId,
+						model.settings,
+					),
+					undoLines:
+						editor?.chapterId === input.chapterId
+							? editor.undo.map((step) => `${step.sceneId}:${step.lineId}`)
+							: [],
+				}
+			},
+		)
 	}
 
 	resolveMark(input: CommandInput<'editor.resolveMark'>): Promise<Snapshot> {
-		return withProjectEdits(this.project, async () => {
-			const editor = this.openEditor(input)
-			const model = await this.loadChapter(input.chapterId)
-			this.checkRevision(model.snapshot, input.expectedRevision)
-			const { project, workId, volumeId } = this
-			const mark = model.snapshot.markSuggestions.find(
-				({ id }) => id === input.suggestionId,
-			)
-			if (!mark) throw { code: 'not_found', message: '找不到这个标记提议。' }
-			const { name, css, perChar } = mark
-			const db = project.database
-			const accept = input.decision === 'accept'
-			const record = () => {
-				db.exec('BEGIN')
-				try {
+		return withResourceLock(
+			this.project,
+			// The chapter snapshot is checked against expectedRevision and the
+			// work file gains a custom mark: both resources stay stable for the
+			// duration, ordered inside withResourceLock.
+			[`settings:${input.workId}`, `chapter:${input.chapterId}`],
+			async () => {
+				const editor = this.openEditor(input)
+				const model = await this.loadChapter(input.chapterId)
+				this.checkRevision(model.snapshot, input.expectedRevision)
+				const { project, workId, volumeId } = this
+				const mark = model.snapshot.markSuggestions.find(
+					({ id }) => id === input.suggestionId,
+				)
+				if (!mark) throw { code: 'not_found', message: '找不到这个标记提议。' }
+				const { name, css, perChar } = mark
+				const db = project.database
+				const accept = input.decision === 'accept'
+				// No transaction of its own: writeAuditedFile commits this together
+				// with the write-intent row in one atomic unit; the discard path runs
+				// alone and is itself a single-statement-critical sequence.
+				const record = () => {
 					if (accept) {
 						discardAcceptedMarks(project, workId, name)
 						db.prepare(
 							'UPDATE work SET settings_rev = settings_rev + 1 WHERE work_id = ?',
 						).run(workId)
 					} else discardMark(project, workId, mark.id)
-					const id = recordHistory(project, workId, {
+					return recordHistory(project, workId, {
 						kind: 'resolve-mark',
 						origin: 'creator',
 						chapterId: input.chapterId,
 						previous: JSON.stringify(mark),
 						next: accept ? JSON.stringify({ name, css, perChar }) : null,
 					})
-					db.exec('COMMIT')
-					return id
-				} catch (error) {
-					db.exec('ROLLBACK')
-					throw error
 				}
-			}
-			if (accept) {
-				if (Object.hasOwn(model.settings.customMarks, name))
-					throw {
-						code: 'stale_revision',
-						message: '这个标记已存在，请刷新后重试。',
+				if (accept) {
+					if (Object.hasOwn(model.settings.customMarks, name))
+						throw {
+							code: 'stale_revision',
+							message: '这个标记已存在，请刷新后重试。',
+						}
+					const file = projectFiles.work(volumeId, workId)
+					const work = await project.read(file)
+					const settings = {
+						...work.settings,
+						customMarks: {
+							...work.settings.customMarks,
+							[name]: { css, perChar },
+						},
 					}
-				const file = projectFiles.work(volumeId, workId)
-				const before = (await project.readFile(file.path)).toString('utf8')
-				const work = await project.read(file)
-				const settings = {
-					...work.settings,
-					customMarks: {
-						...work.settings.customMarks,
-						[name]: { css, perChar },
-					},
-				}
-				await writeAuditedFile(
-					project,
-					file.path,
-					before,
-					`${JSON.stringify({ ...work, settings }, null, '\t')}\n`,
-					record,
-				)
-			} else record()
-			const { snapshot } = await this.loadChapter(input.chapterId)
-			if (editor.revision === model.snapshot.revision)
-				editor.revision = snapshot.revision
-			return snapshot
-		})
+					await writeAuditedFile(
+						project,
+						file.path,
+						`${JSON.stringify({ ...work, settings }, null, '\t')}\n`,
+						record,
+					)
+				} else record()
+				const { snapshot } = await this.loadChapter(input.chapterId)
+				if (editor.revision === model.snapshot.revision)
+					editor.revision = snapshot.revision
+				return snapshot
+			},
+		)
 	}
 
 	/** Runs `run` under the edit lock only while the chapter still has `expectedRevision`. */
@@ -200,98 +217,114 @@ export class ProjectEditor {
 		input: { workId: string; chapterId: string; expectedRevision: string },
 		run: () => Promise<T>,
 	): Promise<T> {
-		return withProjectEdits(this.project, async () => {
-			this.checkWork(input.workId)
-			const model = await this.loadChapter(input.chapterId)
-			this.checkRevision(model.snapshot, input.expectedRevision)
-			return run()
-		})
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => {
+				this.checkWork(input.workId)
+				const model = await this.loadChapter(input.chapterId)
+				this.checkRevision(model.snapshot, input.expectedRevision)
+				return run()
+			},
+		)
 	}
 
 	/** The chapter snapshot with one scene compiled against the project's assets. */
 	compiledScene(input: CommandInput<'editor.open'>, sceneId: string) {
-		return withProjectEdits(this.project, async () => {
-			this.checkWork(input.workId)
-			const model = await this.loadChapter(input.chapterId)
-			const index = model.scripts.findIndex((s) => s.sceneId === sceneId)
-			if (index < 0) throw { code: 'not_found', message: '找不到场景。' }
-			const compiled = compileEditorScript(model.scripts, model.options)
-			return {
-				snapshot: model.snapshot,
-				scene: model.snapshot.scenes[index],
-				compiled: compiled[index].scene,
-			}
-		})
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => {
+				this.checkWork(input.workId)
+				const model = await this.loadChapter(input.chapterId)
+				const index = model.scripts.findIndex((s) => s.sceneId === sceneId)
+				if (index < 0) throw { code: 'not_found', message: '找不到场景。' }
+				const compiled = compileEditorScript(model.scripts, model.options)
+				return {
+					snapshot: model.snapshot,
+					scene: model.snapshot.scenes[index],
+					compiled: compiled[index].scene,
+				}
+			},
+		)
 	}
 
 	editLine(input: CommandInput<'editor.editLine'>): Promise<Snapshot> {
-		return withProjectEdits(this.project, async () => {
-			const editor = this.openEditor(input)
-			const model = await this.loadChapter(input.chapterId)
-			this.checkRevision(model.snapshot, input.expectedRevision)
-			const { edit, sceneId } = input
-			const { patch, nvs, previous, next } = editScriptLine(
-				model.scripts,
-				sceneId,
-				edit,
-				model.options,
-			)
-			if (previous === next) return model.snapshot
-			const snapshot = await this.writeLine(
-				model,
-				{
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => {
+				const editor = this.openEditor(input)
+				const model = await this.loadChapter(input.chapterId)
+				this.checkRevision(model.snapshot, input.expectedRevision)
+				const { edit, sceneId } = input
+				const { patch, nvs, previous, next } = editScriptLine(
+					model.scripts,
+					sceneId,
+					edit,
+					model.options,
+				)
+				if (previous === next) return model.snapshot
+				const snapshot = await this.writeLine(
+					model,
+					{
+						sceneId,
+						lineId: edit.lineId,
+						kind: edit.kind,
+						previous,
+						next,
+						patch,
+					},
+					nvs,
+					'creator',
+				)
+				if (editor.revision !== model.snapshot.revision) editor.undo = []
+				editor.undo.push({
 					sceneId,
 					lineId: edit.lineId,
 					kind: edit.kind,
-					previous,
-					next,
-					patch,
-				},
-				nvs,
-				'creator',
-			)
-			if (editor.revision !== model.snapshot.revision) editor.undo = []
-			editor.undo.push({
-				sceneId,
-				lineId: edit.lineId,
-				kind: edit.kind,
-				previous: next,
-				next: previous,
-				patch: {
-					offset: patch.offset,
-					before: patch.after,
-					after: patch.before,
-				},
-			})
-			editor.revision = snapshot.revision
-			return snapshot
-		})
+					previous: next,
+					next: previous,
+					patch: {
+						offset: patch.offset,
+						before: patch.after,
+						after: patch.before,
+					},
+				})
+				editor.revision = snapshot.revision
+				return snapshot
+			},
+		)
 	}
 
 	undo(input: CommandInput<'editor.undo'>): Promise<Snapshot> {
-		return withProjectEdits(this.project, async () => {
-			const editor = this.openEditor(input)
-			const model = await this.loadChapter(input.chapterId)
-			this.checkRevision(model.snapshot, input.expectedRevision)
-			const step = editor.undo.at(-1)
-			if (!step) return model.snapshot
-			this.checkRevision(model.snapshot, editor.revision)
-			const scene = model.scripts.find(
-				({ sceneId }) => sceneId === step.sceneId,
-			)
-			if (!scene) throw { code: 'not_found', message: '找不到场景。' }
-			const nvs = applyScriptLinePatch(scene.nvs, step.patch)
-			compileEditorScript(
-				model.scripts.map((item) =>
-					item === scene ? { ...scene, nvs } : item,
-				),
-				model.options,
-			)
-			const snapshot = await this.writeLine(model, step, nvs, 'undo')
-			editor.undo.pop()
-			editor.revision = snapshot.revision
-			return snapshot
-		})
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => {
+				const editor = this.openEditor(input)
+				const model = await this.loadChapter(input.chapterId)
+				this.checkRevision(model.snapshot, input.expectedRevision)
+				const step = editor.undo.at(-1)
+				if (!step) return model.snapshot
+				this.checkRevision(model.snapshot, editor.revision)
+				const scene = model.scripts.find(
+					({ sceneId }) => sceneId === step.sceneId,
+				)
+				if (!scene) throw { code: 'not_found', message: '找不到场景。' }
+				const nvs = applyScriptLinePatch(scene.nvs, step.patch)
+				compileEditorScript(
+					model.scripts.map((item) =>
+						item === scene ? { ...scene, nvs } : item,
+					),
+					model.options,
+				)
+				const snapshot = await this.writeLine(model, step, nvs, 'undo')
+				editor.undo.pop()
+				editor.revision = snapshot.revision
+				return snapshot
+			},
+		)
 	}
 
 	replaceScene(
@@ -299,76 +332,79 @@ export class ProjectEditor {
 		kind: string,
 		change: (nvs: string) => string,
 	): Promise<Snapshot> {
-		return withProjectEdits(this.project, async () => {
-			this.checkWork(input.workId)
-			const model = await this.loadChapter(input.chapterId)
-			this.checkRevision(model.snapshot, input.expectedRevision)
-			const scene = model.scripts.find(
-				({ sceneId }) => sceneId === input.sceneId,
-			)
-			if (!scene) throw { code: 'not_found', message: '找不到场景。' }
-			const nvs = change(scene.nvs)
-			compileEditorScript(
-				model.scripts.map((item) =>
-					item === scene ? { ...scene, nvs } : item,
-				),
-				model.options,
-			)
-			const { chapterId, sceneId } = input
-			await writeAuditedFile(
-				this.project,
-				projectFiles.scene(this.chapterRef(chapterId), sceneId),
-				scene.nvs,
-				nvs,
-				() =>
-					recordHistory(this.project, this.workId, {
-						origin: 'agent',
-						kind,
-						chapterId,
-						sceneId,
-						previous: scene.nvs,
-						next: nvs,
-					}),
-			)
-			const { snapshot } = await this.loadChapter(chapterId)
-			for (const editor of this.editors.values()) {
-				if (editor.chapterId !== chapterId) continue
-				if (editor.revision !== model.snapshot.revision) continue
-				editor.revision = snapshot.revision
-				if (!sceneId) continue
-				const oldLines = scene.nvs.split(/\r?\n/)
-				const newLines = nvs.split(/\r?\n/)
-				const unchangedIds = new Set(
-					oldLines
-						.filter((line) => newLines.includes(line))
-						.map((line) => line.match(/ #([0-9a-f]{4})\s*$/)?.[1])
-						.filter((id): id is string => Boolean(id)),
+		return withResourceLock(
+			this.project,
+			`chapter:${input.chapterId}`,
+			async () => {
+				this.checkWork(input.workId)
+				const model = await this.loadChapter(input.chapterId)
+				this.checkRevision(model.snapshot, input.expectedRevision)
+				const scene = model.scripts.find(
+					({ sceneId }) => sceneId === input.sceneId,
 				)
-				const rebased: UndoStep[] = []
-				let currentScene = nvs
-				let broken = false
-				for (const step of [...editor.undo].reverse()) {
-					if (step.sceneId !== sceneId) {
-						rebased.push(step)
-						continue
+				if (!scene) throw { code: 'not_found', message: '找不到场景。' }
+				const nvs = change(scene.nvs)
+				compileEditorScript(
+					model.scripts.map((item) =>
+						item === scene ? { ...scene, nvs } : item,
+					),
+					model.options,
+				)
+				const { chapterId, sceneId } = input
+				await writeAuditedFile(
+					this.project,
+					projectFiles.scene(this.chapterRef(chapterId), sceneId),
+					nvs,
+					() =>
+						recordHistory(this.project, this.workId, {
+							origin: 'agent',
+							kind,
+							chapterId,
+							sceneId,
+							previous: scene.nvs,
+							next: nvs,
+						}),
+				)
+				const { snapshot } = await this.loadChapter(chapterId)
+				for (const editor of this.editors.values()) {
+					if (editor.chapterId !== chapterId) continue
+					if (editor.revision !== model.snapshot.revision) continue
+					editor.revision = snapshot.revision
+					if (!sceneId) continue
+					const oldLines = scene.nvs.split(/\r?\n/)
+					const newLines = nvs.split(/\r?\n/)
+					const unchangedIds = new Set(
+						oldLines
+							.filter((line) => newLines.includes(line))
+							.map((line) => line.match(/ #([0-9a-f]{4})\s*$/)?.[1])
+							.filter((id): id is string => Boolean(id)),
+					)
+					const rebased: UndoStep[] = []
+					let currentScene = nvs
+					let broken = false
+					for (const step of [...editor.undo].reverse()) {
+						if (step.sceneId !== sceneId) {
+							rebased.push(step)
+							continue
+						}
+						if (broken || !unchangedIds.has(step.lineId)) continue
+						const shifted = this.rebaseUndoStep(currentScene, step)
+						if (!shifted) {
+							broken = true
+							continue
+						}
+						try {
+							currentScene = applyScriptLinePatch(currentScene, shifted.patch)
+							rebased.push(shifted)
+						} catch {
+							broken = true
+						}
 					}
-					if (broken || !unchangedIds.has(step.lineId)) continue
-					const shifted = this.rebaseUndoStep(currentScene, step)
-					if (!shifted) {
-						broken = true
-						continue
-					}
-					try {
-						currentScene = applyScriptLinePatch(currentScene, shifted.patch)
-						rebased.push(shifted)
-					} catch {
-						broken = true
-					}
+					editor.undo = rebased.reverse()
 				}
-				editor.undo = rebased.reverse()
-			}
-			return snapshot
-		})
+				return snapshot
+			},
+		)
 	}
 
 	private rebaseUndoStep(nvs: string, step: UndoStep): UndoStep | undefined {
@@ -438,10 +474,9 @@ export class ProjectEditor {
 		)
 		const { chapterId } = model.snapshot
 		const path = projectFiles.scene(this.chapterRef(chapterId), sceneId)
-		const before = model.scripts.find((scene) => scene.sceneId === sceneId)?.nvs
-		if (before === undefined)
+		if (!model.scripts.some((scene) => scene.sceneId === sceneId))
 			throw { code: 'not_found', message: '找不到场景。' }
-		const id = await writeAuditedFile(this.project, path, before, nvs, () =>
+		const id = await writeAuditedFile(this.project, path, nvs, () =>
 			recordHistory(this.project, this.workId, {
 				origin,
 				kind,

@@ -14,6 +14,7 @@ import {
 	productionModels,
 } from '../../../../packages/creator/src/project/production-worker'
 import type { ReplayOptions } from '../../../../packages/creator/src/replay'
+import { createTestCipher } from '../../test-cipher'
 import { picture } from '../m1b-art/fixture'
 import { configuration, original } from '../m1b-gate/fixture'
 
@@ -87,7 +88,7 @@ export async function revisionProject(folder: string, replay: ReplayOptions) {
 			"INSERT INTO asset (work_id, asset_key, kind, chapter_id, status) VALUES (?, ?, 'base', ?, 'stale')",
 		)
 		.run(workId, assetId, chapterId)
-	const config = createConfigStore(folder)
+	const config = createConfigStore(folder, createTestCipher(), true)
 	await config.update(configuration)
 	const work = await project.read(projectFiles.work(volumeId, workId))
 	const { rewriteScene, redraw, adoptImage } = chapterWorker(

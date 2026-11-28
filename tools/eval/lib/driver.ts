@@ -20,9 +20,11 @@
  * what gets imported — chapter detection in the import then sees exactly
  * the same headings the truncation measured.
  */
+import { randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createAesGcmCipher } from '../../../packages/creator/src/config'
 import type {
 	Command,
 	CommandInput,
@@ -275,6 +277,10 @@ export async function runSample(
 	const runtime: CreatorRuntime = createCreatorRuntime({
 		dataDir,
 		generation: 1,
+		// The eval harness runs in a plain Node process without an OS keychain:
+		// throwaway per-run data key for the throwaway data directory.
+		cipher: createAesGcmCipher(randomBytes(32)),
+		keychainAvailable: false,
 	})
 	const controller = new AbortController()
 	const watchdog = setTimeout(() => controller.abort(), timeoutMs)

@@ -33,6 +33,7 @@ import { approvalNotice } from '../../packages/ui/src/pages/bible/BiblePage'
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { kernelSse } from '../fixtures/kernel-sse'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 const workId = '00000000-0000-0000-0000-000000000001'
 
@@ -89,7 +90,7 @@ test.each(['appearance', 'costume'] as const)(
 					costumes: [{ id: 'uniform', description: 'Uniform' }],
 				},
 			]
-			const config = createConfigStore(profile)
+			const config = createConfigStore(profile, createTestCipher(), true)
 			await config.update(configuration)
 			const network = vi.fn(async () => {
 				throw new Error('Network forbidden')
@@ -273,7 +274,7 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 	)
 	try {
 		await fixture(async (project, profile) => {
-			const config = createConfigStore(profile)
+			const config = createConfigStore(profile, createTestCipher(), true)
 			await config.update(configuration)
 			const work = await project.read(projectFiles.work('v1', workId))
 			await project.write(
@@ -439,7 +440,7 @@ test('text provider usage preserves resolved slots even when every slot uses the
 	vi.stubEnv('NL_REPLAY', 'strict')
 	try {
 		await fixture(async (project, profile) => {
-			const store = createConfigStore(profile)
+			const store = createConfigStore(profile, createTestCipher(), true)
 			const connection = configuration.models.fast
 			await store.update({
 				models: {

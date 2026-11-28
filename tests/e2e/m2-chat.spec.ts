@@ -53,22 +53,23 @@ const keeper: Snapshot = {
 			{
 				type: 'tool',
 				id: 'tool-1',
-				name: 'read_bible',
-				input: '{"entry":"守塔人","field":"年龄"}',
+				name: 'read_bible_entry',
+				input: '{"kind":"character","entryId":"lin"}',
 				result: '{"年龄":"五十八岁","来源":"第一章"}',
 			},
 			{
 				type: 'tool',
 				id: 'tool-spawn',
 				name: 'spawn_agent',
-				input: '{"role":"reviewer","task":"核对第二章称呼"}',
+				input:
+					'{"delegations":[{"role":"continuity_checker","task":"核对第二章称呼"}]}',
 				result: '"称呼在第二章前后一致。"',
 			},
 			{
 				type: 'subtask',
 				id: 'sub-1',
 				label: '核对第二章称呼',
-				role: 'reviewer',
+				role: 'continuity_checker',
 				status: 'done',
 			},
 			{ type: 'text', text: '设定集写的是**五十八岁**，第二章误写成六十岁。' },
@@ -398,7 +399,7 @@ test('M2 chat panel pastes images, shows tools, stops, switches sessions and bra
 				sessionId: 'keeper',
 				headId: 'a1',
 			})
-			const toolCard = panel.getByRole('button', { name: /读取设定集/ })
+			const toolCard = panel.getByRole('button', { name: /读取设定条目/ })
 			await toolCard.click()
 			await expect(panel.getByText('条目').first()).toBeVisible()
 			await expect(panel.getByText('守塔人').first()).toBeVisible()
@@ -409,19 +410,22 @@ test('M2 chat panel pastes images, shows tools, stops, switches sessions and bra
 			await expect(detailsToggle).toHaveAttribute('aria-expanded', 'false')
 			await detailsToggle.click()
 			await expect(detailsToggle).toHaveAttribute('aria-expanded', 'true')
-			await expect(panel.getByText('"field": "年龄"')).toBeVisible()
+			await expect(panel.getByText('"kind": "character"')).toBeVisible()
 			await expect(panel.getByText('"来源": "第一章"')).toBeVisible()
 			// 工具卡绝不渲染原始工具名；spawn_agent 卡整体隐藏，由子任务卡代表
-			await expect(panel.getByText('read_bible', { exact: true })).toHaveCount(
-				0,
-			)
+			await expect(
+				panel.getByText('read_bible_entry', { exact: true }),
+			).toHaveCount(0)
 			await expect(panel.getByText('spawn_agent', { exact: true })).toHaveCount(
 				0,
 			)
 			await expect(panel.getByText('派出子任务')).toHaveCount(0)
 			await expect(panel.getByText('核对第二章称呼').first()).toBeVisible()
 			// 子任务角色渲染为本地化 chip，绝不出现英文枚举
-			await expect(panel.getByText('审稿').first()).toBeVisible()
+			await expect(panel.getByText('连贯性检查').first()).toBeVisible()
+			await expect(
+				panel.getByText('continuity_checker', { exact: true }),
+			).toHaveCount(0)
 			await expect(panel.getByText('reviewer', { exact: true })).toHaveCount(0)
 			for (const block of await panel.locator('pre').all()) {
 				await expect(block).toHaveCSS('font-family', /Noto Sans CJK SC/)

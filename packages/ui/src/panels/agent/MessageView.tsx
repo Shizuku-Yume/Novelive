@@ -16,6 +16,7 @@ import {
 	Maximize2,
 	RefreshCw,
 	RotateCcw,
+	ScrollText,
 	SlidersHorizontal,
 } from 'lucide-react'
 import { type ComponentProps, useEffect, useRef, useState } from 'react'
@@ -99,6 +100,7 @@ const proposalKinds: Record<Proposal['payload']['kind'], string> = {
 	bible: msg('修改设定集'),
 	glossary: msg('修改术语表'),
 	requirements: msg('修改改编要求'),
+	rule: msg('新增规则'),
 	rewriteScene: msg('重写场景'),
 	redrawImage: msg('重画图片'),
 	redoChapter: msg('重做章节'),
@@ -109,6 +111,7 @@ const proposalIcons = {
 	bible: BookOpen,
 	glossary: Languages,
 	requirements: SlidersHorizontal,
+	rule: ScrollText,
 	rewriteScene: FilePenLine,
 	redrawImage: ImageIcon,
 	redoChapter: RotateCcw,
@@ -122,6 +125,9 @@ const roleNames: Record<string, string> = {
 	reviewer: msg('审稿'),
 	artDirector: msg('美术指导'),
 	visualAuditor: msg('视觉审核'),
+	investigator: msg('调查员'),
+	continuity_checker: msg('连贯性检查'),
+	bible_auditor: msg('设定审计'),
 }
 
 function roleChip(role: string | undefined): string {
@@ -823,6 +829,16 @@ function ProposalCard({
 					) : null}
 				</div>
 			)}
+			{payload.kind === 'rule' && (
+				<div className={styles.diffLines}>
+					<span className={styles.diffAfter}>{payload.rule}</span>
+					<span className={styles.diffNote}>
+						{payload.scope === 'chapter'
+							? t('仅作用于本章')
+							: t('作用于整部作品')}
+					</span>
+				</div>
+			)}
 			{(payload.kind === 'bible' || payload.kind === 'glossary') &&
 			summary.lines.length ? (
 				<div className={styles.diffLines}>
@@ -962,6 +978,38 @@ function ProposalCard({
 	)
 }
 
+/* ---- 批量确认卡：一回合多项提议合成一张，逐条同意/拒绝 ---- */
+function BatchProposalCard({
+	parts,
+	actions,
+}: {
+	parts: Extract<Part, { type: 'proposal' }>[]
+	actions: ProposalActions
+}) {
+	const pending = parts.filter(
+		(part) => part.proposal.status === 'pending',
+	).length
+	return (
+		<section className={styles.batch} aria-label={t('批量确认卡')}>
+			<div className={styles.batchHead}>
+				<span className={styles.batchTitle}>
+					{pending
+						? t('{{count}} 项提议待确认', { count: pending })
+						: t('{{count}} 项提议', { count: parts.length })}
+				</span>
+			</div>
+			{parts.map((part) => (
+				<ProposalCard
+					key={part.proposal.id}
+					proposal={part.proposal}
+					savedRewrite={part.rewrite}
+					actions={actions}
+				/>
+			))}
+		</section>
+	)
+}
+
 /* ---- 流式占位气泡 ---- */
 export function StreamingPlaceholder() {
 	return (
@@ -1048,7 +1096,53 @@ export function MessageParts({
 	const lastNonEmptyTextIndex = parts.findLastIndex(
 		(part) => part.type === 'text' && part.text !== '',
 	)
-	const body = parts.map((part, index) => {
+	// 一回合提出的多张提议卡合并成一张批量确认卡：连续相邻的 proposal 部件
+	// 归为一组，两项以上用批量框渲染，单项维持原样。组内逐条同意/拒绝。
+	type ProposalPartItem = Extract<Part, { type: 'proposal' }>
+	type Grouped =
+		| { part: Part; index: number }
+		| { batch: ProposalPartItem[]; index: number }
+	const grouped: Grouped[] = []
+	for (const [index, part] of parts.entries()) {
+		if (part.type === 'proposal') {
+			const last = grouped.at(-1)
+			if (last && 'batch' in last) {
+				last.batch.push(part)
+				continue
+			}
+			if (last && 'part' in last && last.part.type === 'proposal') {
+				grouped.pop()
+				grouped.push({
+					batch: [last.part as ProposalPartItem, part],
+					index: last.index,
+				})
+				continue
+			}
+		}
+		grouped.push({ part, index })
+	}
+	const body = grouped.map((item) => {
+		if ('batch' in item) {
+			if (item.batch.length === 1) {
+				const part = item.batch[0]
+				return (
+					<ProposalCard
+						key={part.proposal.id}
+						proposal={part.proposal}
+						savedRewrite={part.rewrite}
+						actions={actions}
+					/>
+				)
+			}
+			return (
+				<BatchProposalCard
+					key={`batch-${item.index}`}
+					parts={item.batch}
+					actions={actions}
+				/>
+			)
+		}
+		const { part, index } = item
 		const key = `${part.type}-${index}`
 		switch (part.type) {
 			case 'text': {
@@ -1129,6 +1223,7 @@ export function MessageParts({
 					/>
 				)
 			case 'proposal':
+				// 单项提议不成批量组，按原样渲染单张确认卡。
 				return (
 					<ProposalCard
 						key={part.proposal.id}

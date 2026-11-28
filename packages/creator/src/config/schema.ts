@@ -226,6 +226,7 @@ export const configUpdateSchema = obj({
 })
 
 export { configErrorSchema }
+export const secretStorageSchema = obj({ protected: bool() })
 export const maskedConfigSchema = obj({
 	...configFields({ apiKeyMasked: oneOf(['', apiKeyMasked]) }),
 	providers: arr(
@@ -233,6 +234,9 @@ export const maskedConfigSchema = obj({
 	),
 	assignments: modelAssignmentsSchema,
 	production: productionSettings,
+	// 钥匙串状态：false 表示系统钥匙串不可用、API Key 仅被混淆保存；
+	// 设置页据此提示，不暴露内部后端枚举。
+	secretStorage: secretStorageSchema,
 })
 export type ProviderModel = Static<typeof providerModelSchema>
 export type ModelRef = Static<typeof modelRefSchema>

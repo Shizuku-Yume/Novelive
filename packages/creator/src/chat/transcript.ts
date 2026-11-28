@@ -1,7 +1,8 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import type { Proposal } from '../contract'
 import type { ChatAttachments } from './attachments'
-import { estimate, summaryMessage, toolResult } from './model'
+import { parseStoredSummary, type StoredSummary } from './compaction'
+import { toolResult } from './model'
 import { type ChatStore, lineage, type Part, type Turn } from './store'
 
 export function assistantParts(message: AssistantMessage): Part[] {
@@ -38,12 +39,32 @@ export async function userMessage(
 	return { role: 'user', content, timestamp }
 }
 
+export type ConversationGroup = {
+	id: string
+	role: 'user' | 'assistant'
+	messages: Message[]
+	pendingProposalIds: string[]
+}
+
+export type CompactedSummary = {
+	stored: StoredSummary
+	pendingProposalIds: string[]
+	/** Entry id of the compaction anchor: reconstruction starts after it. */
+	anchorId: string
+}
+
+export type Conversation = {
+	/** Latest compaction summary on this branch, if any. */
+	summary: CompactedSummary | undefined
+	groups: ConversationGroup[]
+}
+
 export async function conversation(
 	store: ChatStore,
 	attachments: ChatAttachments,
 	sessionId: string,
 	headId: string | null,
-) {
+): Promise<Conversation> {
 	const rows = store.entries(sessionId)
 	const path = lineage(rows, headId)
 	const anchors = new Map(path.map(({ id }, index) => [id, index]))
@@ -58,14 +79,6 @@ export async function conversation(
 				: best
 		}, undefined)
 	const start = summary ? (anchors.get(summary.parentId ?? '') ?? -1) + 1 : 0
-	const compressed = summary
-		? summaryContext(
-				store,
-				summary.data.summary,
-				summary.data.pendingProposalIds ?? [],
-				summary.at,
-			)
-		: { prefix: [], pendingProposalIds: [] }
 	const groups = await Promise.all(
 		path.slice(start).map(async (row) => {
 			const turn: { messages: Message[]; pendingProposalIds: string[] } =
@@ -85,28 +98,14 @@ export async function conversation(
 		}),
 	)
 	return {
-		...compressed,
+		summary: summary
+			? {
+					stored: parseStoredSummary(summary.data.summary),
+					pendingProposalIds: summary.data.pendingProposalIds ?? [],
+					anchorId: summary.parentId ?? '',
+				}
+			: undefined,
 		groups,
-	}
-}
-
-function summaryContext(
-	store: ChatStore,
-	summary: string,
-	ids: string[],
-	at: number,
-) {
-	const cards = ids.map((id) => store.proposal(id).proposal)
-	const updates = cards
-		.filter(({ status }) => status !== 'pending')
-		.map(
-			(card) => `Updated proposal (${card.prompt}): ${proposalOutcome(card)}`,
-		)
-	return {
-		prefix: [summaryMessage([summary, ...updates].join('\n'), at)],
-		pendingProposalIds: cards
-			.filter(({ status }) => status === 'pending')
-			.map(({ id }) => id),
 	}
 }
 
@@ -118,6 +117,26 @@ function proposalOutcome(proposal: Proposal) {
 	return proposal.payload.kind === 'rewriteScene'
 		? 'The creator approved generating a rewrite for review. No changes have been applied to the scene.'
 		: 'The creator approved the proposal and the requested action was initiated.'
+}
+
+/** Outcome lines for every resolved or pending proposal the summary still tracks. */
+export function proposalUpdates(store: ChatStore, ids: string[]): string[] {
+	const cards = ids.map((id) => store.proposal(id).proposal)
+	return cards
+		.filter(({ status }) => status !== 'pending')
+		.map(
+			(card) => `Updated proposal (${card.prompt}): ${proposalOutcome(card)}`,
+		)
+}
+
+export function livePendingProposals(
+	store: ChatStore,
+	ids: string[],
+): string[] {
+	return ids
+		.map((id) => store.proposal(id).proposal)
+		.filter(({ status }) => status === 'pending')
+		.map(({ id }) => id)
 }
 
 function resolvedTurn(store: ChatStore, turn: Turn, parts: Part[]) {
@@ -153,43 +172,22 @@ function resolvedTurn(store: ChatStore, turn: Turn, parts: Part[]) {
 	return { messages, pendingProposalIds }
 }
 
-export async function compact(
-	store: ChatStore,
-	sessionId: string,
-	{
-		prefix,
-		groups,
-		pendingProposalIds,
-	}: Awaited<ReturnType<typeof conversation>>,
-	budget: number,
-	next: Message | undefined,
-	summarize: (messages: Message[]) => Promise<string>,
-) {
-	const messages = [...prefix, ...groups.flatMap((group) => group.messages)]
-	if (
-		messages.reduce(
-			(total, message) => total + estimate(message),
-			next ? estimate(next) : 0,
-		) <= budget
-	)
-		return messages
+export type CompactionCut = {
+	/** Groups to compress: everything before the retained tail. */
+	older: ConversationGroup[]
+	/** Groups kept verbatim after compaction. */
+	retained: ConversationGroup[]
+}
 
-	// Keep the most recent complete exchange and never split an assistant/tool pair.
+/**
+ * Pick the compaction cut: the newest complete user exchange survives whole;
+ * an assistant/tool pair is never split (spec §4.8).
+ */
+export function compactionCut(
+	groups: ConversationGroup[],
+): CompactionCut | undefined {
 	const lastUser = groups.findLastIndex((group) => group.role === 'user')
 	const older = groups.slice(0, Math.max(lastUser, 0))
-	const anchor = older.at(-1)
-	if (!anchor) return messages
-	const summary = await summarize([
-		...prefix,
-		...older.flatMap((group) => group.messages),
-	])
-	const pendingCards = [
-		...pendingProposalIds,
-		...older.flatMap((group) => group.pendingProposalIds),
-	]
-	store.compact(sessionId, anchor.id, summary, pendingCards)
-	return [
-		...summaryContext(store, summary, pendingCards, Date.now()).prefix,
-		...groups.slice(lastUser).flatMap((group) => group.messages),
-	]
+	if (!older.length) return undefined
+	return { older, retained: groups.slice(lastUser) }
 }

@@ -240,8 +240,8 @@ export function createCreatorRuntime(
 	)
 	registry.register('editor.history', async (input) => {
 		const { project } = await editorWork(input.workId)
-		const { listHistory, withProjectEdits } = await import('./editor/history')
-		return withProjectEdits(project, async () => listHistory(project, input))
+		const { listHistory } = await import('./editor/history')
+		return listHistory(project, input)
 	})
 	registry.register('editor.saveRules', async (input) => {
 		const { project, volumeId } = await editorWork(input.workId)
@@ -681,14 +681,17 @@ export function createCreatorRuntime(
 			...[...chats.values()].map(async (opening) => {
 				const { chat, project } = await opening
 				await chat.close()
+				const { drainResourceLocks } = await import('./editor/history')
+				await drainResourceLocks(project)
 				project.close()
 			}),
 		])
 		await Promise.allSettled(
 			[...editorWorks.values()].map(async (session) => {
 				const { project } = await session
-				const { withProjectEdits } = await import('./editor/history')
-				await withProjectEdits(project, async () => project.close())
+				const { drainResourceLocks } = await import('./editor/history')
+				await drainResourceLocks(project)
+				project.close()
 			}),
 		)
 		editorWorks.clear()

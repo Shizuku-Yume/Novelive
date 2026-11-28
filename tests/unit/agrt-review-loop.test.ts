@@ -21,6 +21,7 @@ import {
 	reviewChapter,
 } from '../../packages/creator/src/pipeline/writing/review'
 import { openProjectDatabase } from '../../packages/creator/src/project/database'
+import { kernelSse } from '../fixtures/kernel-sse'
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -807,5 +808,53 @@ describe('reviewChapter', () => {
 			db.close()
 			await rm(dir, { recursive: true, force: true })
 		}
+	})
+
+	it('runs style review via runStructured with forced tool_choice on turn 0', async () => {
+		const bodies: Record<string, unknown>[] = []
+		const outcome = await reviewChapter(
+			{
+				...chapter,
+				settings: {
+					...defaultWorkSettings(),
+					fidelityReview: false,
+					styleReview: true,
+				},
+			},
+			standardDraft(),
+			{
+				writer: {
+					baseUrl: 'http://faux.invalid/v1',
+					apiKey: 'faux',
+					model: 'faux-model',
+					format: 'openai-completions',
+					compat: 'auto',
+					contextWindow: 131072,
+				},
+				reviewer: {
+					baseUrl: 'http://faux.invalid/v1',
+					apiKey: 'faux',
+					model: 'faux-model',
+					format: 'openai-completions',
+					compat: 'auto',
+					contextWindow: 131072,
+				},
+				script: { assets: [], speakers: ['narrator'] },
+				fetch: async (_input, init) => {
+					const body = JSON.parse(String(init?.body ?? '{}')) as Record<
+						string,
+						unknown
+					>
+					bodies.push(body)
+					return kernelSse('submit_style_review', { issues: [] })
+				},
+			},
+		)
+		expect(outcome.needsAttention).toBe(false)
+		expect(bodies).toHaveLength(1)
+		expect(bodies[0].tool_choice).toEqual({
+			type: 'function',
+			function: { name: 'submit_style_review' },
+		})
 	})
 })

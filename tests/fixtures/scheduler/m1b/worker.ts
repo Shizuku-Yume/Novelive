@@ -101,7 +101,7 @@ export class ScriptedWorker implements ProductionWorker {
 
 	private async step(
 		key: string,
-		context: { desensitized: boolean; signal: AbortSignal },
+		context: { desensitized?: boolean; signal: AbortSignal },
 	): Promise<ImageJobResult | undefined> {
 		this.calls.push(key)
 		if (context.desensitized) this.desensitized.push(key)

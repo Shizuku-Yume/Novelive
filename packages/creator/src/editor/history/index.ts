@@ -26,9 +26,9 @@ import {
 } from './storage'
 
 export {
+	drainResourceLocks,
 	listHistory,
 	recordHistory,
-	withProjectEdits,
 	withResourceLock,
 } from './storage'
 

@@ -26,7 +26,6 @@ export type StepContext = {
 	workId: string
 	chapterId: string
 	link: ChapterLink
-	desensitized: boolean
 	/**
 	 * Soft-failure channel: the step finished but left something for the
 	 * creator — a partial scene, review blockers that survived the fix-verify
@@ -949,12 +948,11 @@ export class ChapterScheduler {
 			)
 			task.phase = name
 			this.onChange?.()
-			const result = await this.attempt(task, name, (desensitized, signal) => {
+			const result = await this.attempt(task, name, (_desensitized, signal) => {
 				const context = {
 					workId: task.work_id,
 					chapterId: task.ref_id,
 					link,
-					desensitized,
 					resumingBudget: task.error_type === 'budget_paused',
 					recordStepIssue: (detail: string) => {
 						if (!this.current(task)) return

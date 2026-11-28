@@ -1,6 +1,6 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { arr, bool, obj, type Static, str } from '@earendil-works/pi-schema'
-import { defaultWorkSettings, type WorkSettings } from '@novelive/format/model'
+import { defaultWorkSettings } from '@novelive/format/model'
 import {
 	type CompileOptions,
 	compileScript,
@@ -9,13 +9,7 @@ import {
 import { type AgentSpec, type RunResult, runAgent } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import { type ProposedMark, validateProposedMark } from './marks.js'
-import {
-	adaptationExamples,
-	applyReplacements,
-	cleanNvsOutput,
-	formatDiagnostics,
-	nvsReference,
-} from './nvs.js'
+import { applyReplacements, cleanNvsOutput, formatDiagnostics } from './nvs.js'
 import { adaptationRuleFor, chapterPackText, densityRuleFor } from './plan.js'
 import type {
 	SceneWriteOutcome,
@@ -100,10 +94,11 @@ function formatSource(
 }
 
 const scenePrompt = loadPrompt('writing.scene-write')
+const nvsReferencePrompt = loadPrompt('writing.nvs-reference')
+const nvsExamplesPrompt = loadPrompt('writing.nvs-examples')
 
 function sceneSystem(
 	input: SceneInput,
-	settings: WorkSettings,
 	preset: WriteChapterInput['preset'],
 ): { title: string; body: string }[] {
 	const sections = [
@@ -118,13 +113,8 @@ function sceneSystem(
 		{
 			title: 'nvs-format',
 			body: [
-				nvsReference,
-				adaptationExamples[settings.adaptation],
-				// The other two densities follow as contrast, so the writer
-				// recognizes the target density by difference, not by rule text alone.
-				...(['faithful', 'balanced', 'condensed'] as const)
-					.filter((key) => key !== settings.adaptation)
-					.map((key) => adaptationExamples[key]),
+				nvsReferencePrompt.render({}).trim(),
+				nvsExamplesPrompt.render({}).trim(),
 			].join('\n\n'),
 		},
 	]
@@ -456,7 +446,7 @@ export async function writeScene(
 			description:
 				'Submit the finished scene: the complete NVS text plus optional new text-effect mark proposals. The NVS must compile — check it with check_nvs first; a non-compiling submission is rejected with the compiler diagnostics.',
 		},
-		system: (current) => sceneSystem(current, settings, input.preset),
+		system: (current) => sceneSystem(current, input.preset),
 		context: (current) => [
 			{ type: 'text', text: current.chapterPack },
 			{

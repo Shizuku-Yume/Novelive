@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
@@ -9,10 +9,18 @@ import {
 	projectFiles,
 } from '@novelive/format/model'
 import { afterEach, expect, test } from 'vitest'
+import {
+	applyBibleProposal,
+	bibleRevision,
+} from '../../packages/creator/src/bible/editing'
+import { ChatStore } from '../../packages/creator/src/chat/store'
+import { createAesGcmCipher } from '../../packages/creator/src/config'
 import { commands } from '../../packages/creator/src/contract'
 import {
+	drainResourceLocks,
 	listHistory,
 	ProjectEditor,
+	withResourceLock,
 } from '../../packages/creator/src/editor/history'
 import {
 	pendingMarks,
@@ -24,6 +32,8 @@ import {
 	saveRules,
 } from '../../packages/creator/src/editor/rules'
 import { Project } from '../../packages/creator/src/project'
+import { createCreatorRuntime } from '../../packages/creator/src/runtime'
+import { readBible } from '../../packages/creator/src/synthesis/patch'
 
 const workId = 'f947f6e9-b854-4b16-b322-6aad47eb5df8'
 const volumeId = 'v0001'
@@ -615,4 +625,187 @@ test('restores the exact project file when its audit record cannot be saved', as
 			expectedRevision: chapter.revision,
 		}),
 	).toEqual(chapter)
+})
+
+test('in-flight chapter edit does not block unrelated chapter edits, bible proposals, or history reads; drain waits for active locks', async () => {
+	using project = await fixture()
+	const otherChapterId = 'ch0002'
+	const otherRef = { volumeId, workId, chapterId: otherChapterId }
+	const otherSceneId = '22334455'
+	const otherOriginalLine = 'rin: 门开了。'
+	const otherEditedLine = 'rin: 门关上了。'
+	await project.write(projectFiles.chapter(otherRef), {
+		formatVersion,
+		chapterId: otherChapterId,
+		title: '门',
+		sceneIds: [otherSceneId],
+		paragraphIds: ['p0003'],
+		cg: [],
+	})
+	await project.writeFile(
+		projectFiles.chapterText(otherChapterId),
+		'门开了。\n',
+	)
+	await project.writeFile(
+		projectFiles.scene(otherRef, otherSceneId),
+		`scene 门\nsource p0003-p0003\n\n  ${otherOriginalLine} #b001  \n`,
+	)
+	const payload = {
+		kind: 'bible' as const,
+		volumeId,
+		expectedRevision: bibleRevision(await readBible(project)),
+		changes: [
+			{
+				kind: 'character' as const,
+				op: 'update' as const,
+				entry: {
+					id: 'rin',
+					name: '凛',
+					description: '穿着外套。',
+					aliases: [],
+					status: 'candidate' as const,
+				},
+			},
+		],
+	}
+	project.database
+		.prepare(
+			'INSERT INTO proposal(proposal_id, work_id, kind, prompt, payload, created_at) VALUES (?, ?, ?, ?, ?, 0)',
+		)
+		.run(
+			'bible-edit',
+			workId,
+			payload.kind,
+			'Edit bible',
+			JSON.stringify({ chapterIds: [], payload }),
+		)
+	const { proposal } = new ChatStore(project.database, workId).proposal(
+		'bible-edit',
+	)
+
+	const service = editor(project)
+	const ch1 = await service.open(target)
+	const ch2 = await service.open({ workId, chapterId: otherChapterId })
+
+	const entered = Promise.withResolvers<void>()
+	const release = Promise.withResolvers<void>()
+	let blockedFinished = false
+	const blocked = service
+		.whileCurrent(
+			{ workId, chapterId, expectedRevision: ch1.chapter.revision },
+			async () => {
+				entered.resolve()
+				await release.promise
+				blockedFinished = true
+				return 'held'
+			},
+		)
+		.finally(() => {
+			blockedFinished = true
+		})
+	await entered.promise
+
+	const ch2Result = await service.editLine({
+		workId,
+		chapterId: otherChapterId,
+		editorId: ch2.editorId,
+		sceneId: otherSceneId,
+		expectedRevision: ch2.chapter.revision,
+		edit: {
+			kind: 'text',
+			lineId: 'b001',
+			previous: otherOriginalLine,
+			next: otherEditedLine,
+		},
+	})
+	expect(ch2Result.scenes[0].nvs).toContain(otherEditedLine)
+	expect(blockedFinished).toBe(false)
+
+	await expect(applyBibleProposal(project, proposal)).resolves.toEqual({
+		status: 'applied',
+	})
+	expect(blockedFinished).toBe(false)
+	expect(listHistory(project, { workId }).entries).toHaveLength(1)
+
+	let sameChapterDone = false
+	const queuedCh1 = service
+		.editLine({
+			...target,
+			editorId: ch1.editorId,
+			sceneId,
+			expectedRevision: ch1.chapter.revision,
+			edit: {
+				kind: 'text',
+				lineId: 'a001',
+				previous: originalLine,
+				next: editedLine,
+			},
+		})
+		.then((snapshot) => {
+			sameChapterDone = true
+			return snapshot
+		})
+
+	let drained = false
+	const drain = drainResourceLocks(project).then(() => {
+		drained = true
+	})
+	for (let i = 0; i < 10; i++) await Promise.resolve()
+	expect(sameChapterDone).toBe(false)
+	expect(drained).toBe(false)
+
+	release.resolve()
+	await expect(blocked).resolves.toBe('held')
+	await drain
+	const ch1Result = await queuedCh1
+	expect(sameChapterDone).toBe(true)
+	expect(drained).toBe(true)
+	expect(ch1Result.scenes[0].nvs).toContain(editedLine)
+})
+
+test('runtime editor.history is non-blocking and shutdown drains in-flight resource locks before closing', async () => {
+	using project = await fixture()
+	const dataDir = join(directory, 'data')
+	await mkdir(join(dataDir, 'projects'), { recursive: true })
+	await writeFile(join(dataDir, 'projects', workId), project.root)
+	const runtime = createCreatorRuntime({
+		dataDir,
+		generation: 1,
+		cipher: createAesGcmCipher(Buffer.alloc(32, 7)),
+		keychainAvailable: false,
+	})
+	const controller = new AbortController()
+	await runtime.registry.run(
+		'editor.open',
+		{ workId, chapterId },
+		controller.signal,
+	)
+
+	const entered = Promise.withResolvers<void>()
+	const release = Promise.withResolvers<void>()
+	const inFlight = withResourceLock(
+		project,
+		`chapter:${chapterId}`,
+		async () => {
+			entered.resolve()
+			await release.promise
+		},
+	)
+	await entered.promise
+
+	await expect(
+		runtime.registry.run('editor.history', { workId }, controller.signal),
+	).resolves.toEqual({ entries: [] })
+
+	let shutdownDone = false
+	const shuttingDown = runtime.shutdown().then(() => {
+		shutdownDone = true
+	})
+	for (let i = 0; i < 10; i++) await Promise.resolve()
+	expect(shutdownDone).toBe(false)
+
+	release.resolve()
+	await inFlight
+	await shuttingDown
+	expect(shutdownDone).toBe(true)
 })

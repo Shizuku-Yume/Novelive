@@ -896,4 +896,39 @@ describe('moderation blocking (spec §4.9)', () => {
 			provider.unregister()
 		}
 	})
+
+	it('degrades to fallback plan and marks needsAttention when chapter.plan is policy_blocked', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-mod-plan' })
+		try {
+			let sawNvsAssetInSystem = false
+			provider.setResponses(
+				repeating((context) => {
+					const tool = constrainedTool(context)
+					if (tool === 'submit_plan') return moderationRefusal()
+					const text = JSON.stringify(context.messages)
+					if (
+						text.includes('## NVS script format') &&
+						text.includes('### Example — faithful adaptation')
+					)
+						sawNvsAssetInSystem = true
+					return answer('submit_scene', {
+						nvs: goodSceneNvs,
+						proposedMarks: [],
+					})
+				}),
+			)
+			const result = await writeChapterScript(
+				chapterInput(),
+				writeOptions('agrt-mod-plan'),
+			)
+			expect(result.plan.policyBlocked).toBe(true)
+			expect(result.plan.needsAttention).toBe(true)
+			expect(result.needsAttention).toBe(true)
+			expect(result.scenes).toHaveLength(1)
+			expect(result.script).toContain('你果然还是来了')
+			expect(sawNvsAssetInSystem).toBe(true)
+		} finally {
+			provider.unregister()
+		}
+	})
 })

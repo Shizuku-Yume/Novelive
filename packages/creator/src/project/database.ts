@@ -309,6 +309,7 @@ const migrations: readonly Migration[] = [
 export function openProjectDatabase(path: string, create: boolean) {
 	const db = new DatabaseSync(path)
 	try {
+		db.exec('PRAGMA busy_timeout = 5000')
 		const version = db.prepare('PRAGMA user_version').get()?.user_version
 		const unsupported = create
 			? version !== 0

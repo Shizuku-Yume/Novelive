@@ -331,7 +331,13 @@ export async function disambiguateClusters(
 	clusters: readonly EntityCluster[],
 	input: DisambiguationInput,
 	ctx: AgentContext,
-	options: { concurrency?: number } = {},
+	options: {
+		concurrency?: number
+		onUnitOutcome?: (
+			outcome: 'ok' | 'degraded' | 'error',
+			error?: unknown,
+		) => void
+	} = {},
 ): Promise<DisambiguationResult> {
 	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
 	const chapterPosition = new Map(
@@ -408,6 +414,7 @@ export async function disambiguateClusters(
 						throw error
 					current = current.cause
 				}
+				options.onUnitOutcome?.('error', error)
 				verdicts.push({
 					clusterId: cluster.id,
 					outcome: 'kept-on-failure',
@@ -417,6 +424,7 @@ export async function disambiguateClusters(
 				return
 			}
 			if (result.status === 'escalated' || result.status === 'policy_blocked') {
+				options.onUnitOutcome?.('degraded')
 				verdicts.push({
 					clusterId: cluster.id,
 					outcome: 'kept-on-failure',
@@ -432,6 +440,7 @@ export async function disambiguateClusters(
 				!verdict.groups ||
 				verdict.groups.length < 2
 			) {
+				options.onUnitOutcome?.('ok')
 				verdicts.push({
 					clusterId: cluster.id,
 					outcome: 'merged',
@@ -466,6 +475,7 @@ export async function disambiguateClusters(
 				parts.push(part)
 			}
 			if (parts.length < 2) {
+				options.onUnitOutcome?.('degraded')
 				verdicts.push({
 					clusterId: cluster.id,
 					outcome: 'kept-on-failure',
@@ -474,6 +484,7 @@ export async function disambiguateClusters(
 				resolved.set(cluster.id, [cluster])
 				return
 			}
+			options.onUnitOutcome?.('ok')
 			verdicts.push({
 				clusterId: cluster.id,
 				outcome: 'split',

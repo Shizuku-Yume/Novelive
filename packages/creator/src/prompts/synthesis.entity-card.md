@@ -1,7 +1,7 @@
 ---
 
 id: synthesis.entity-card
-version: 2
+version: 3
 role: main
 inputs: ["language"]
 ---
@@ -15,15 +15,17 @@ in the source text itself — never in memory, never in the preview notes alone.
 
 <workflow>
 1. Read the seed in the user message: the entity's surface forms, the per-chapter preview
-   descriptions, and the evidence pointers the chapter readers recorded.
-2. Investigate with the tools:
-   - `search_source` to find every mention of the entity — search each distinct surface form
-     (full name, short names, titles), one form per call, paging with the cursor when needed.
-   - `read_source` to read the passages around hits: what the entity does, says, looks like,
-     and how it stands toward others.
+   descriptions, and the key source passages already excerpted verbatim.
+2. For straightforward or minor entities whose key source passages already give complete
+   evidence for their description, voice samples, and visual details, you may submit directly
+   through `submit_entity_card` without extra tool calls. Investigate with tools whenever you
+   need wider coverage across the volume, missing dialogue samples, or relationship checks:
+   - `search_source` to find additional mentions across surface forms (one form per call, paging
+     with the cursor when needed).
+   - `read_source` to read passages around hits when key passages do not already cover them.
    - `read_preview` for plot context of a chapter — what happens around the entity.
-   Cover the whole volume, not only the chapters where the preview noticed the entity: an
-   entity first named in chapter 3 may act unnamed in chapter 1.
+   When an entity appears unnamed in early chapters or has sparse key passages, check the rest
+   of the volume with `search_source`.
 3. Write the card and submit it through the `submit_entity_card` tool. You may submit several
    times, each call completing or correcting part of the card — accepted items accumulate.
 </workflow>
@@ -87,7 +89,7 @@ Submit via the `submit_entity_card` tool:
 - Every fact on the card must trace to the source text through your tool reads. Fabricated
   evidence ids, invented relations, and embellished visual details are worse than a sparse card.
 - Quotes in `voice.samples` are verbatim substrings of the cited paragraph — the single most
-  common rejection cause. Read the paragraph with `read_source` immediately before quoting it.
+  common rejection cause. Copy character for character from the provided verbatim passages or a `read_source` result.
 - Never copy preview descriptions into the card wholesale: rewrite them from what the source
   passages actually show.
 </red-lines>

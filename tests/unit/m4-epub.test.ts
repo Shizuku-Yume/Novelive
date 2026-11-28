@@ -997,3 +997,17 @@ test.each(classificationCases)(
 		}
 	},
 )
+
+test('bad href in EPUB nav records an epub_nav_bad_href finding without failing extraction', async () => {
+	const bytes = await epub({
+		'OPS/nav.xhtml': xhtml(
+			'<nav epub:type="toc"><ol><li><a href="https://evil.example/ch1.xhtml">Bad</a></li><li><a href="chapter.xhtml#one">Good</a></li></ol></nav>',
+		),
+	})
+	const result = await extractEpub(bytes)
+	expect(result.findings).toContainEqual({
+		code: 'epub_nav_bad_href',
+		note: expect.stringContaining('https://evil.example/ch1.xhtml'),
+	})
+	expect(result.book.volumes[0].chapters.length).toBeGreaterThanOrEqual(1)
+})

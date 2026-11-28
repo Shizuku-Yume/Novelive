@@ -267,7 +267,7 @@ function document(path: string, root: Element): Document {
 }
 
 export interface EpubFinding {
-	code: 'epub_nav_parse_failed'
+	code: 'epub_nav_parse_failed' | 'epub_nav_bad_href'
 	note: string
 }
 
@@ -335,7 +335,11 @@ export async function extractEpub(
 					: 0
 				if (block === undefined) return
 				return { doc, block, title: title || target.path, volume }
-			} catch {
+			} catch (error) {
+				findings.push({
+					code: 'epub_nav_bad_href',
+					note: `EPUB 目录条目路径无效（${href}）：${error instanceof Error ? error.message : String(error)}`,
+				})
 				return
 			}
 		}

@@ -739,12 +739,17 @@ export function createProduction(
 					if (!started) queue.start(workId, work.chapterIds)
 					queue.confirmVisual(workId)
 				} else {
+					const screeningConcurrency = await config.resolveTextConcurrency()
 					const imported = await withUsage(project, workId, 'draw', () =>
 						screenImportedIllustrations(
 							project,
 							JSON.stringify(bible),
 							() => config.resolveRoleModel('illustration-screening'),
-							{ replay: projectReplay, signal: shutdown.signal },
+							{
+								replay: projectReplay,
+								signal: shutdown.signal,
+								concurrency: screeningConcurrency,
+							},
 							bible.characters
 								.filter(
 									({ major, firstSeenChapter }) =>

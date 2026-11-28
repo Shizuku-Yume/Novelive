@@ -141,6 +141,8 @@ export interface AgentContext {
 	) => AssistantMessageEventStream
 	apiKey?: string
 	db?: DatabaseSync
+	/** Set to false to skip journal reuse while still recording runs and events. */
+	reuse?: boolean
 	signal?: AbortSignal
 	events?: (event: AgentEvent) => void
 	/** Provider cache session id; defaults to `${workId}:${prompt.id}:${scope key minus chapter}`. */
@@ -417,7 +419,7 @@ async function execute<I extends InputLike, O>(
 		ctx.db !== undefined && workId !== undefined
 			? new AgentRunJournal(ctx.db)
 			: undefined
-	if (journal && workId !== undefined) {
+	if (journal && workId !== undefined && ctx.reuse !== false) {
 		const reused = journal.reuse<O>(workId, spec.scope.key, inputHash)
 		if (reused && reused !== 'interrupted') {
 			if (reused.status === 'ok')

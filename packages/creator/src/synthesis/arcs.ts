@@ -343,7 +343,7 @@ export type ArcsResult =
 			value: ArcsOutput
 			unresolved?: { pointer: string; reason: string }[]
 	  }
-	| { status: 'failed'; reason: string }
+	| { status: 'failed'; reason: string; error?: unknown }
 
 /**
  * Run the volume-level arcs/timeline/foreshadowing pass. Failures do not
@@ -353,7 +353,13 @@ export type ArcsResult =
 export async function summarizeVolumeArcs(
 	input: ArcsInput,
 	ctx: AgentContext,
-	options: { workId?: string } = {},
+	options: {
+		workId?: string
+		onUnitOutcome?: (
+			outcome: 'ok' | 'degraded' | 'error',
+			error?: unknown,
+		) => void
+	} = {},
 ): Promise<ArcsResult> {
 	let result: Awaited<ReturnType<typeof runStructured<ArcsInput, ArcsOutput>>>
 	try {
@@ -379,15 +385,22 @@ export async function summarizeVolumeArcs(
 				throw error
 			current = current.cause
 		}
+		options.onUnitOutcome?.('error', error)
 		return {
 			status: 'failed',
 			reason: error instanceof Error ? error.message : String(error),
+			error,
 		}
 	}
-	if (result.status === 'escalated')
+	if (result.status === 'escalated') {
+		options.onUnitOutcome?.('degraded')
 		return { status: 'failed', reason: `arcs pass escalated: ${result.reason}` }
-	if (result.status === 'policy_blocked')
+	}
+	if (result.status === 'policy_blocked') {
+		options.onUnitOutcome?.('degraded')
 		return { status: 'failed', reason: 'arcs pass blocked by content policy' }
+	}
+	options.onUnitOutcome?.('ok')
 	return {
 		status: result.status,
 		value: result.value,

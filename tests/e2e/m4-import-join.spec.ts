@@ -35,6 +35,7 @@ test('M4 wizard joins a second book to an existing series in real Electron', asy
 		env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
 	})
 	try {
+		const page = await app.firstWindow()
 		await app.evaluate(
 			({ dialog, BrowserWindow }, answers) => {
 				dialog.showOpenDialog = async () => ({
@@ -45,7 +46,6 @@ test('M4 wizard joins a second book to an existing series in real Electron', asy
 			},
 			[first, projects, second, root, projectDir],
 		)
-		const page = await app.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
 		).toHaveText('创作端已就绪')

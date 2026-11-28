@@ -45,7 +45,7 @@ export type ScreeningContext = ModelOptions & {
 	/** Project database and work id activate run-journal reuse per image. */
 	db?: DatabaseSync
 	workId?: string
-	/** Bounded parallelism across illustrations; default 4. */
+	/** Bounded parallelism across illustrations; pass production.textConcurrency (default 6). */
 	concurrency?: number
 }
 
@@ -205,7 +205,7 @@ export async function classifyIllustrations(
 		...(options.db !== undefined ? { db: options.db } : {}),
 		signal: options.signal,
 	}
-	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 4)))
+	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
 	const failures: { archivePath: string; message: string }[] = []
 	const candidates = await Promise.all(
 		images.map((image) =>

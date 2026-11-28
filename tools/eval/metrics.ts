@@ -561,7 +561,8 @@ async function listRecursive(dir: string): Promise<string[]> {
 /**
  * Copies the quality artifacts of one sample into
  * `<outDir>/<sampleId>/artifacts/`:
- * - `scripts/<chapterId>.nvs` — every scene of the chapter concatenated
+ * - `scripts/<chapterId>.nvs` — every scene of the chapter concatenated, or
+ *   `source/production/<chapterId>/draft.nvs` when staging has not written scene files yet
  * - `previews/<chapterId>.json` — chapter preview documents
  * - `bible/…` — every bible document of every scope (series, volume, work)
  *   plus the glossaries, mirroring the project's scoped layout
@@ -611,6 +612,17 @@ async function copyArtifacts(
 						'utf8',
 					),
 				)
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+			}
+		}
+		if (parts.length === 0) {
+			try {
+				const draft = await readFile(
+					join(projectDir, 'source', 'production', chapterId, 'draft.nvs'),
+					'utf8',
+				)
+				if (draft.trim().length > 0) parts.push(draft)
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
 			}

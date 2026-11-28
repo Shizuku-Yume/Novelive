@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { loadScript } from '../../tools/eval/lib/compare-orchestrate'
 import { type CollectSample, collectMetrics } from '../../tools/eval/metrics'
 import type { EvalReport } from '../../tools/eval/types'
 
@@ -708,6 +709,32 @@ describe('artifact copying', () => {
 		}
 
 		expect(artifacts.assetManifest).not.toBeNull()
+	})
+
+	test('falls back to source/production/<chapterId>/draft.nvs when scene files are absent', async () => {
+		createProjectDb()
+		const ref = `volumes/${volumeId}/works/${workId}/chapters/ch1`
+		await writeProjectFiles({
+			[`${ref}/chapter.json`]: JSON.stringify({
+				formatVersion: 1,
+				chapterId: 'ch1',
+				title: '第一章',
+				sceneIds: [],
+				paragraphIds: ['p0001'],
+				cg: [],
+			}),
+			'source/production/ch1/draft.nvs':
+				'scene 开场\nsource p0001\n\n: 草稿剧本。\n',
+		})
+
+		const { report } = await run({ samples: [sampleInput()] })
+		const scriptPath = report.samples.yesou.artifacts.scripts.ch1
+		expect(scriptPath).toBe('yesou/artifacts/scripts/ch1.nvs')
+		expect(report.samples.yesou.artifacts.scripts.ch2).toBeNull()
+		if (typeof scriptPath === 'string') {
+			const loaded = await loadScript({ dir: outDir, report }, 'yesou', 'ch1')
+			expect(loaded).toContain('草稿剧本')
+		}
 	})
 })
 

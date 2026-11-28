@@ -840,7 +840,7 @@ export function readTraceTool(
 				// re-ask with a longer prefix or the full id.
 				let detail = readAgentRun(db, workId, runId)
 				if (!detail) {
-					// Only the kernel writes agent_run rows, so the single selected
+					// Kernel and kernel-recorded runs write agent_run rows, so the single selected
 					// column is always a string (same row-typing convention as trace.ts).
 					const rows = db
 						.prepare(

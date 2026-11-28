@@ -202,6 +202,9 @@ export async function createChatFixture(
 		work,
 		events,
 		errors,
+		get database() {
+			return db
+		},
 		async reopen() {
 			await chat.close()
 			db.close()

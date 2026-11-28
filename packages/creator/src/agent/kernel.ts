@@ -147,6 +147,8 @@ export interface AgentContext {
 	events?: (event: AgentEvent) => void
 	/** Provider cache session id; defaults to `${workId}:${prompt.id}:${scope key minus chapter}`. */
 	sessionId?: string
+	/** Optional parent run id linking child runs (e.g. sub-agents) to the caller. */
+	parentRunId?: string
 }
 
 export class AgentRunError extends Error {
@@ -380,6 +382,148 @@ function policyLocation<I extends InputLike, O>(
 	}
 }
 
+export interface RecordedRunOptions {
+	prompt: PromptRef
+	role: RoleSlot
+	scope: RunScope
+	model: Pick<Model<Api>, 'id' | 'api'>
+	input: InputLike
+	db?: DatabaseSync
+	events?: (event: AgentEvent) => void
+	parentRunId?: string
+}
+
+export interface AgentRunRecorder {
+	readonly runId: string
+	emit(kind: AgentEventKind, payload: Record<string, unknown>): void
+	recordRequest(message: AssistantMessage, turn: number): void
+	recordToolCall(toolName: string, args: unknown): void
+	recordToolResult(
+		toolName: string,
+		isError: boolean,
+		durationMs?: number,
+	): void
+	recordBudget(remaining: number, softAt: number): void
+	recordCompact(reason: string): void
+	recordError(message: string): void
+	finalize(
+		status: 'ok' | 'partial' | 'escalated' | 'interrupted',
+		options?: {
+			resultJson?: string
+			unresolvedJson?: string
+			reason?: string
+		},
+	): void
+}
+
+const activeRunIds = new Set<string>()
+
+/** Read-only view of in-process runs currently active between `startAgentRun` and `finalize`. */
+export function liveAgentRunIds(): ReadonlySet<string> {
+	return activeRunIds
+}
+
+/**
+ * Create a run-journal recorder for loops driven outside `runAgent` (such as
+ * `chat.main`). Never reuses prior runs; writes the same `agent_run` and
+ * `agent_event` shapes consumed by `agent/trace.ts` and `read_trace`.
+ */
+export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
+	const inputHash = stableInputHash(
+		options.prompt,
+		options.model.id,
+		String(options.model.api),
+		options.input,
+	)
+	const workId = options.scope.workId
+	const journal =
+		options.db !== undefined && workId !== undefined
+			? new AgentRunJournal(options.db)
+			: undefined
+	const runId = randomUUID()
+	const events = options.events ?? (() => undefined)
+	let eventSeq = 0
+	const usage: Usage[] = []
+	let finalized = false
+
+	if (journal) {
+		activeRunIds.add(runId)
+		try {
+			journal.recordRunning({
+				runId,
+				parentRunId: options.parentRunId,
+				scope: options.scope,
+				prompt: options.prompt,
+				role: options.role,
+				model: options.model.id,
+				api: String(options.model.api),
+				inputHash,
+				startedAt: Date.now(),
+			})
+		} catch (error) {
+			activeRunIds.delete(runId)
+			throw error
+		}
+	}
+
+	const emit = (kind: AgentEventKind, payload: Record<string, unknown>) => {
+		events({ kind, at: Date.now(), ...payload })
+		journal?.recordEvent(runId, ++eventSeq, kind, payload)
+	}
+
+	return {
+		runId,
+		emit,
+		recordRequest(message, turn) {
+			usage.push(message.usage)
+			emit('request', {
+				turn,
+				stopReason: message.stopReason,
+				input: message.usage.input,
+				output: message.usage.output,
+				cacheRead: message.usage.cacheRead,
+				cacheWrite: message.usage.cacheWrite,
+			})
+		},
+		recordToolCall(toolName, args) {
+			emit('tool_call', {
+				tool: toolName,
+				args: summarizeArguments(args),
+			})
+		},
+		recordToolResult(toolName, isError, durationMs) {
+			emit('tool_result', {
+				tool: toolName,
+				isError,
+				...(durationMs !== undefined ? { durationMs } : {}),
+			})
+		},
+		recordBudget(remaining, softAt) {
+			emit('budget', { remaining, softAt })
+		},
+		recordCompact(reason) {
+			emit('compact', { reason })
+		},
+		recordError(message) {
+			emit('error', { message })
+		},
+		finalize(status, finalizeOptions) {
+			if (finalized) return
+			finalized = true
+			activeRunIds.delete(runId)
+			journal?.finalize(runId, {
+				status,
+				resultJson: finalizeOptions?.resultJson,
+				unresolvedJson: finalizeOptions?.unresolvedJson,
+				usageJson: JSON.stringify(
+					usage.reduce(sumUsage, { ...noUsage, cost: { ...noUsage.cost } }),
+				),
+				reason: finalizeOptions?.reason,
+				endedAt: Date.now(),
+			})
+		},
+	}
+}
 export function runAgent<I extends InputLike, O>(
 	spec: AgentSpec<I, O>,
 	input: I,
@@ -432,14 +576,18 @@ async function execute<I extends InputLike, O>(
 			}
 		}
 	}
-	const runId = randomUUID()
-	const events = ctx.events ?? (() => undefined)
-	let eventSeq = 0
-	const emit = (kind: AgentEventKind, payload: Record<string, unknown>) => {
-		events({ kind, at: Date.now(), ...payload })
-		journal?.recordEvent(runId, ++eventSeq, kind, payload)
-	}
-	const usage: Usage[] = []
+	const recorder = startAgentRun({
+		prompt: spec.prompt,
+		role: spec.role,
+		scope: spec.scope,
+		model: ctx.model,
+		input,
+		db: ctx.db,
+		events: ctx.events,
+		parentRunId: ctx.parentRunId,
+	})
+	const runId = recorder.runId
+	const emit = recorder.emit
 	const finishToolName = spec.finishTool.name
 	const validator: CoercingValidator<O> = compile(spec.output, {
 		coerce: true,
@@ -485,19 +633,6 @@ async function execute<I extends InputLike, O>(
 	let issues: Issue[] = []
 	let failure: Failure | null = null
 	const forced = () => providerTurns >= spec.budget.turns
-
-	if (journal) {
-		journal.recordRunning({
-			runId,
-			scope: spec.scope,
-			prompt: spec.prompt,
-			role: spec.role,
-			model: ctx.model.id,
-			api: String(ctx.model.api),
-			inputHash,
-			startedAt: Date.now(),
-		})
-	}
 
 	// Requests pass through this wrapper: it clamps maxTokens against the real
 	// context measurement and switches to the provider-native forced tool choice
@@ -638,15 +773,7 @@ async function execute<I extends InputLike, O>(
 		}
 		agent.finishTurn = ({ message, toolResults }) => {
 			if (message.role !== 'assistant') return undefined
-			usage.push(message.usage)
-			emit('request', {
-				turn: providerTurns + 1,
-				stopReason: message.stopReason,
-				input: message.usage.input,
-				output: message.usage.output,
-				cacheRead: message.usage.cacheRead,
-				cacheWrite: message.usage.cacheWrite,
-			})
+			recorder.recordRequest(message, providerTurns + 1)
 			if (message.stopReason === 'error' || message.stopReason === 'aborted') {
 				if (isModeration(message)) {
 					failure = { kind: 'policy', message }
@@ -736,16 +863,13 @@ async function execute<I extends InputLike, O>(
 		}
 		agent.subscribe((event) => {
 			if (event.type === 'tool_execution_start')
-				emit('tool_call', {
-					tool: event.toolName,
-					args: summarizeArguments(event.args),
-				})
+				recorder.recordToolCall(event.toolName, event.args)
 			if (event.type === 'tool_execution_end')
-				emit('tool_result', {
-					tool: event.toolName,
-					isError: event.isError,
-					durationMs: event.durationMs,
-				})
+				recorder.recordToolResult(
+					event.toolName,
+					event.isError,
+					event.durationMs,
+				)
 		})
 		return agent
 	}
@@ -755,18 +879,7 @@ async function execute<I extends InputLike, O>(
 		resultJson?: string,
 		unresolvedJson?: string,
 		reason?: string,
-	) => {
-		journal?.finalize(runId, {
-			status,
-			resultJson,
-			unresolvedJson,
-			usageJson: JSON.stringify(
-				usage.reduce(sumUsage, { ...noUsage, cost: { ...noUsage.cost } }),
-			),
-			reason,
-			endedAt: Date.now(),
-		})
-	}
+	) => recorder.finalize(status, { resultJson, unresolvedJson, reason })
 
 	const mergedOutput = (): O => {
 		if (values.length === 0) {

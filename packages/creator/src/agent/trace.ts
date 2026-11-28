@@ -306,7 +306,7 @@ export function listAgentEvents(
 		)
 		.all(runId) as {
 		seq: number
-		// Only the kernel writes agent_event rows, so kinds are its AgentEventKind union.
+		// Kernel and kernel-recorded runs (e.g. chat.main) write agent_event rows using AgentEventKind.
 		kind: AgentEventKind
 		payload_json: string | null
 		at: number
@@ -401,33 +401,6 @@ export function readAgentRun(
 			: undefined,
 		events: listAgentEvents(db, runId, options),
 	}
-}
-
-/**
- * Compact digest for the chat `read_trace` tool: recent runs of one chapter
- * and stage with loop statistics but no payloads, so the controller's context
- * stays small while still answering "what happened in the last run".
- */
-export function agentRunDigest(
-	db: DatabaseSync,
-	filter: {
-		workId: string
-		chapterId?: string
-		stage?: string
-		limit?: number
-	},
-): (AgentRunSummary & { stats: AgentRunStats })[] {
-	const page = listAgentRuns(db, {
-		workId: filter.workId,
-		...(filter.chapterId !== undefined ? { chapterId: filter.chapterId } : {}),
-		...(filter.stage !== undefined ? { stage: filter.stage } : {}),
-		page: 0,
-		pageSize: Math.max(1, Math.min(filter.limit ?? 10, agentTracePageSize)),
-	})
-	return page.runs.map((summary) => ({
-		...summary,
-		stats: agentRunStats(db, summary.runId),
-	}))
 }
 
 /**

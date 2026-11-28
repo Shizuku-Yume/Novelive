@@ -5,6 +5,7 @@ export type {
 	AgentContext,
 	AgentEvent,
 	AgentEventKind,
+	AgentRunRecorder,
 	AgentSpec,
 	FinishToolSpec,
 	InputLike,
@@ -12,6 +13,7 @@ export type {
 	OutputSubmission,
 	PolicyLocation,
 	PromptRef,
+	RecordedRunOptions,
 	RejectedItem,
 	RoleSlot,
 	RunResult,
@@ -22,8 +24,10 @@ export type {
 } from './kernel.js'
 export {
 	AgentRunError,
+	liveAgentRunIds,
 	runAgent,
 	runStructured,
+	startAgentRun,
 	stubOldToolResults,
 } from './kernel.js'
 export type { Pool } from './pool.js'

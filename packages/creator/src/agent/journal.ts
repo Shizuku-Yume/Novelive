@@ -184,4 +184,39 @@ export class AgentRunJournal {
 			.get(workId, scopeKey)
 		return running ? 'interrupted' : undefined
 	}
+
+	/**
+	 * Mark any left-over `running` rows for a work/stage/prompt as `interrupted`
+	 * on startup (for externally-driven loops whose scope keys advance per turn
+	 * and therefore are not superseded by a subsequent turn's `recordRunning`).
+	 */
+	interruptRunning(
+		workId: string,
+		stage: string,
+		promptId: string,
+		options?: {
+			excludeRunIds?: Iterable<string>
+			endedAt?: number
+		},
+	) {
+		const excluded = [...(options?.excludeRunIds ?? [])]
+		const endedAt = options?.endedAt ?? Date.now()
+		if (excluded.length === 0) {
+			this.db
+				.prepare(
+					`UPDATE agent_run SET status = 'interrupted', ended_at = ?
+					 WHERE work_id = ? AND stage = ? AND prompt_id = ? AND status = 'running'`,
+				)
+				.run(endedAt, workId, stage, promptId)
+			return
+		}
+		const placeholders = excluded.map(() => '?').join(', ')
+		this.db
+			.prepare(
+				`UPDATE agent_run SET status = 'interrupted', ended_at = ?
+				 WHERE work_id = ? AND stage = ? AND prompt_id = ? AND status = 'running'
+				 AND run_id NOT IN (${placeholders})`,
+			)
+			.run(endedAt, workId, stage, promptId, ...excluded)
+	}
 }

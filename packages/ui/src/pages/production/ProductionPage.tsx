@@ -4,6 +4,7 @@ import {
 	ChevronsUp,
 	CircleStop,
 	Ellipsis,
+	FileSearch,
 	History,
 	ImageOff,
 	Play,
@@ -29,6 +30,7 @@ import {
 } from '../../format/chapter'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
+import { TracePanel } from '../../panels/trace/TracePanel'
 import { workRoute } from '../../routes/production'
 import { queuePosition, useProductionQueue } from '../work/queue'
 import { chapterTitle, useWorkProduction } from '../work/WorkProduction'
@@ -90,12 +92,14 @@ function ChapterRow({
 	previous,
 	live,
 	onOpenRuns,
+	onOpenTrace,
 }: {
 	chapter: Chapter
 	index: number
 	previous?: Chapter
 	live: boolean
 	onOpenRuns(chapterId: string): void
+	onOpenTrace(chapterId: string): void
 }) {
 	const { snapshot, busy, run } = useWorkProduction()
 	const { chapterId, issue, priority, status } = chapter
@@ -178,6 +182,14 @@ function ChapterRow({
 					>
 						{t('运行记录')}
 					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						icon={FileSearch}
+						onClick={() => onOpenTrace(chapterId)}
+					>
+						{t('运行追踪')}
+					</Button>
 					{status !== 'published' && canPrioritize ? (
 						<Dropdown
 							label={t('更多')}
@@ -218,6 +230,7 @@ export function ProductionPage() {
 	const [staleOpen, setStaleOpen] = useState(false)
 	const [confirmStop, setConfirmStop] = useState(false)
 	const [runChapterId, setRunChapterId] = useState<string | null>(null)
+	const [traceChapterId, setTraceChapterId] = useState<string | null>(null)
 	const published = chapters.filter(
 		(chapter) => chapter.status === 'published',
 	).length
@@ -466,6 +479,7 @@ export function ProductionPage() {
 									previous={index > 0 ? chapters[index - 1] : undefined}
 									live={live}
 									onOpenRuns={setRunChapterId}
+									onOpenTrace={setTraceChapterId}
 								/>
 							))}
 						</ol>
@@ -503,6 +517,16 @@ export function ProductionPage() {
 				}
 				open={runChapterId !== null}
 				onClose={() => setRunChapterId(null)}
+			/>
+			<TracePanel
+				workId={workId}
+				chapters={chapters.map((chapter) => ({
+					chapterId: chapter.chapterId,
+					title: chapterTitle(snapshot, chapter.chapterId),
+				}))}
+				chapterId={traceChapterId ?? undefined}
+				open={traceChapterId !== null}
+				onClose={() => setTraceChapterId(null)}
 			/>
 			<ConfirmDialog
 				open={confirmStop}

@@ -1,97 +1,267 @@
 import assert from 'node:assert/strict'
+import { type ConfigCipher, createAesGcmCipher } from './config'
 import { type CreatorFrame, clientFrame, creatorCommandError } from './contract'
 import { createCreatorRuntime } from './runtime'
 
-const parent = process.parentPort
-const generation = Number(process.env.NL_CREATOR_GENERATION)
-const configuredDataDir = process.env.NL_CREATOR_DATA_DIR
-assert(configuredDataDir, 'Creator data directory is required')
+export type CreatorTransportPort = {
+	on(event: 'message', listener: (message: { data: unknown }) => void): void
+	once(event: 'close', listener: () => void): void
+	start(): void
+	postMessage(frame: unknown): void
+}
 
-const runtime = createCreatorRuntime({
-	dataDir: configuredDataDir,
-	generation,
-	onActive: (active) =>
-		parent.postMessage({ type: 'production.active', generation, active }),
-})
-const { registry } = runtime
+/**
+ * Electron parentPort-shaped channel to the host process. The two
+ * registrations are distinct explicit methods — never overlapping
+ * `once('message')` handlers: the port transfer carries a null payload plus
+ * the transferred command port, while the shutdown request is a plain data
+ * message, and hosts serving both over one channel (the dev bridge's worker
+ * adapter) cannot tell them apart without inspecting the payload.
+ */
+export type CreatorParentPort = {
+	/**
+	 * Registers the one-shot listener for the command-port transfer: the
+	 * host's `postMessage(null, [port])`, surfaced with the transferred
+	 * ports. Electron delivers any number of data messages first; only the
+	 * message carrying ports ends the wait.
+	 */
+	onPortTransfer(
+		listener: (message: {
+			data: unknown
+			ports: CreatorTransportPort[]
+		}) => void,
+	): void
+	/**
+	 * Registers the listener for the host's shutdown request
+	 * (`{type: 'shutdown', generation}`). Arrives after the port transfer,
+	 * never before it.
+	 */
+	onShutdownRequest(listener: (message: { data: unknown }) => void): void
+	postMessage(message: unknown): void
+}
 
-parent.once('message', ({ ports }) => {
-	const [port] = ports
-	runtime.attachEventSink((frame) => port.postMessage(frame))
-	const pending = new Map<number, AbortController>()
-	const requests = new Set<Promise<void>>()
-	let draining: Promise<void> | undefined
-
-	async function handle(data: unknown) {
-		if (!clientFrame.check(data)) {
-			console.error('Invalid creator command frame')
+/**
+ * Adapts an Electron `process.parentPort` to the creator seam: the port
+ * transfer is the one message that carries ports; every other message is a
+ * data message. Both registrations share one underlying message channel —
+ * the adapter demultiplexes by payload shape, which is exactly what the
+ * explicit seam methods spare every non-Electron host from reimplementing.
+ */
+export function electronParentPort(parent: {
+	on(
+		event: 'message',
+		listener: (message: {
+			data: unknown
+			ports: CreatorTransportPort[]
+		}) => void,
+	): void
+	postMessage(message: unknown): void
+}): CreatorParentPort {
+	let transferred = false
+	const waiting: ((message: {
+		data: unknown
+		ports: CreatorTransportPort[]
+	}) => void)[] = []
+	const shutdownListeners: ((message: { data: unknown }) => void)[] = []
+	parent.on('message', (message) => {
+		if (!transferred) {
+			if (!message.ports?.length) return
+			transferred = true
+			for (const listener of waiting.splice(0)) listener(message)
 			return
 		}
-		if (data.generation !== generation) return
-		const { requestId } = data
-		if (data.type === 'cancel') {
-			pending.get(requestId)?.abort()
-			pending.delete(requestId)
-			return
-		}
-		if (pending.has(requestId)) return
-		const controller = new AbortController()
-		pending.set(requestId, controller)
-		let response: CreatorFrame
-		try {
-			const result = await registry.run(
-				data.command,
-				data.payload,
-				controller.signal,
-			)
-			response = { type: 'result', generation, requestId, result }
-		} catch (error) {
-			const failure = creatorCommandError(error)
-			if (
-				data.command === 'production.get' &&
-				failure.code === 'internal' &&
-				error instanceof Error
-			)
-				console.error('production.get failed', {
-					name: error.name,
-					code: 'code' in error ? error.code : undefined,
-					stack: error.stack
-						?.split('\n')
-						.filter((line) => line.startsWith('    at ')),
-				})
-			response = {
-				type: 'error',
-				generation,
-				requestId,
-				error: failure,
+		for (const listener of shutdownListeners) listener(message)
+	})
+	return {
+		onPortTransfer(listener) {
+			waiting.push(listener)
+		},
+		onShutdownRequest(listener) {
+			shutdownListeners.push(listener)
+		},
+		postMessage: (message) => parent.postMessage(message),
+	}
+}
+
+export type StartCreatorOptions = {
+	/** Creator generation stamped on every published frame. */
+	generation: number
+	/** Creator data directory (config store, project bindings, cache). */
+	dataDir: string
+	/**
+	 * Cipher sealing config secrets, injected by the host. There is no
+	 * default key anywhere in this package: the desktop utility process
+	 * derives it from the `nl:secrets-init` handshake, non-Electron hosts
+	 * (dev bridge, evaluation harness) pass an explicit development or test
+	 * key.
+	 */
+	cipher: ConfigCipher
+	/**
+	 * Whether the OS keychain protects the data key. Surfaced to the UI as
+	 * `secretStorage.protected`; false means secrets are only obfuscated.
+	 */
+	keychainAvailable: boolean
+	/**
+	 * Electron parentPort-shaped channel to the host process. Defaults to
+	 * `process.parentPort` inside the utility process.
+	 */
+	parentPort?: CreatorParentPort
+	/** Exits the process after a drained shutdown; defaults to process.exit. */
+	exit?: (code: number) => void
+}
+
+/**
+ * Wires the in-process creator runtime to the host transport. Startup order
+ * is part of the contract: the parent first sends `nl:secrets-init` (the data
+ * key never travels through env, argv or a plaintext file), then transfers
+ * the command port. Nothing is served before the port arrives.
+ */
+export function startCreator(options: StartCreatorOptions) {
+	const parent = options.parentPort ?? electronParentPort(process.parentPort)
+	const { generation, dataDir, cipher, keychainAvailable } = options
+	const exit = options.exit ?? ((code: number) => process.exit(code))
+	assert(dataDir, 'Creator data directory is required')
+
+	const runtime = createCreatorRuntime({
+		dataDir,
+		generation,
+		cipher,
+		keychainAvailable,
+		onActive: (active) =>
+			parent.postMessage({ type: 'production.active', generation, active }),
+	})
+	const { registry } = runtime
+
+	parent.onPortTransfer(({ ports }) => {
+		const [port] = ports
+		runtime.attachEventSink((frame) => port.postMessage(frame))
+		const pending = new Map<number, AbortController>()
+		const requests = new Set<Promise<void>>()
+		let draining: Promise<void> | undefined
+
+		async function handle(data: unknown) {
+			if (!clientFrame.check(data)) {
+				console.error('Invalid creator command frame')
+				return
+			}
+			if (data.generation !== generation) return
+			const { requestId } = data
+			if (data.type === 'cancel') {
+				pending.get(requestId)?.abort()
+				pending.delete(requestId)
+				return
+			}
+			if (pending.has(requestId)) return
+			const controller = new AbortController()
+			pending.set(requestId, controller)
+			let response: CreatorFrame
+			try {
+				const result = await registry.run(
+					data.command,
+					data.payload,
+					controller.signal,
+				)
+				response = { type: 'result', generation, requestId, result }
+			} catch (error) {
+				const failure = creatorCommandError(error)
+				if (
+					data.command === 'production.get' &&
+					failure.code === 'internal' &&
+					error instanceof Error
+				)
+					console.error('production.get failed', {
+						name: error.name,
+						code: 'code' in error ? error.code : undefined,
+						stack: error.stack
+							?.split('\n')
+							.filter((line) => line.startsWith('    at ')),
+					})
+				response = {
+					type: 'error',
+					generation,
+					requestId,
+					error: failure,
+				}
+			}
+			if (!controller.signal.aborted) {
+				pending.delete(requestId)
+				port.postMessage(response)
 			}
 		}
-		if (!controller.signal.aborted) {
-			pending.delete(requestId)
-			port.postMessage(response)
-		}
-	}
 
-	port.on('message', ({ data }) => {
-		if (draining) return
-		const request = handle(data).finally(() => requests.delete(request))
-		requests.add(request)
+		port.on('message', ({ data }) => {
+			if (draining) return
+			const request = handle(data).finally(() => requests.delete(request))
+			requests.add(request)
+		})
+		function drain() {
+			draining ??= shutdown()
+			return draining
+		}
+		async function shutdown() {
+			runtime.attachEventSink(undefined)
+			for (const controller of pending.values()) controller.abort()
+			pending.clear()
+			await Promise.allSettled([...requests, runtime.shutdown()])
+		}
+		port.once('close', () => void drain())
+		parent.onShutdownRequest(({ data }) => {
+			const shutdown = data as { type?: unknown; generation?: unknown }
+			if (shutdown?.type !== 'shutdown' || shutdown.generation !== generation)
+				return
+			void drain().then(() => exit(0))
+		})
+		port.start()
+		parent.postMessage({ type: 'ready', generation })
 	})
-	function drain() {
-		draining ??= shutdown()
-		return draining
+}
+
+function secretsInitError(detail: string): Error {
+	return new Error(
+		`Invalid nl:secrets-init handshake from the main process: ${detail}`,
+	)
+}
+
+function validSecretsInit(data: unknown): {
+	key: Uint8Array
+	keychainAvailable: boolean
+} {
+	if (typeof data !== 'object' || data === null)
+		throw secretsInitError('message is not an object')
+	const { type, key, keychainAvailable } = data as {
+		type?: unknown
+		key?: unknown
+		keychainAvailable?: unknown
 	}
-	async function shutdown() {
-		runtime.attachEventSink(undefined)
-		for (const controller of pending.values()) controller.abort()
-		pending.clear()
-		await Promise.allSettled([...requests, runtime.shutdown()])
-	}
-	port.once('close', () => void drain())
+	if (type !== 'nl:secrets-init')
+		throw secretsInitError(`unexpected type ${JSON.stringify(type)}`)
+	// Structured-clone typing varies across transports (Buffer in the main
+	// process arrives as Uint8Array in the utility process; foreign-realm
+	// typed arrays fail `instanceof`), so validate structurally.
+	if (!ArrayBuffer.isView(key) || !('length' in key) || key.length !== 32)
+		throw secretsInitError('key must be a 32-byte Uint8Array')
+	if (typeof keychainAvailable !== 'boolean')
+		throw secretsInitError('keychainAvailable must be a boolean')
+	// Copy into a fresh, independent array: the data key lives only in this
+	// process's memory and must not alias a transport-owned buffer.
+	return { key: new Uint8Array(key as Uint8Array), keychainAvailable }
+}
+
+// Desktop utility-process boot. The config store must not start before the
+// main process hands over the data key — it is the first parentPort message,
+// ahead of the command port transfer.
+if (!process.env.NL_CREATOR_ENTRY_NO_BOOT) {
+	const parent = process.parentPort
+	const generation = Number(process.env.NL_CREATOR_GENERATION)
+	const configuredDataDir = process.env.NL_CREATOR_DATA_DIR
+	assert(configuredDataDir, 'Creator data directory is required')
 	parent.once('message', ({ data }) => {
-		if (data?.type !== 'shutdown' || data.generation !== generation) return
-		void drain().then(() => process.exit(0))
+		const { key, keychainAvailable } = validSecretsInit(data)
+		startCreator({
+			generation,
+			dataDir: configuredDataDir,
+			cipher: createAesGcmCipher(key),
+			keychainAvailable,
+		})
 	})
-	port.start()
-	parent.postMessage({ type: 'ready', generation })
-})
+}

@@ -44,7 +44,13 @@ export const rejectedReason = 'Keep the original narration tense.'
 type Overrides = Partial<
 	Pick<
 		ChatOptions,
-		'mainModel' | 'summaryModel' | 'replay' | 'emit' | 'onError'
+		| 'mainModel'
+		| 'summaryModel'
+		| 'replay'
+		| 'emit'
+		| 'onError'
+		| 'proposals'
+		| 'readTools'
 	>
 >
 export async function createChatFixture(
@@ -68,10 +74,7 @@ export async function createChatFixture(
 			cacheDir: join(directory, 'cache'),
 			mainModel: () => syntheticModel,
 			children: {
-				reviewer: {
-					model: () => syntheticModel,
-					instructions: 'Review continuity. Do not make changes.',
-				},
+				continuity_checker: () => syntheticModel,
 			},
 			proposals: {
 				async prepare(intent) {
@@ -107,6 +110,10 @@ export async function createChatFixture(
 				directory: import.meta.dirname,
 				mode: 'strict',
 				delayMs: 12,
+				// Proposal ids are random uuids baked into tool results and the
+				// pending-proposals work-state; normalize so strict replay keys
+				// stable across runs.
+				normalizeIds: true,
 				fetch: async () => {
 					throw new Error('Network forbidden')
 				},

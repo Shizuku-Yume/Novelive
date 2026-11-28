@@ -147,6 +147,7 @@
 	"正在检查…": "Checking…",
 	"正在获取模型列表…": "Fetching models…",
 	"正在读取设置…": "Loading settings…",
+	"此设备上的系统钥匙串不可用，保存的 API Key 仅作混淆处理。请勿将本设备上的配置文件分享给他人。": "The system keychain is unavailable on this device, so saved API keys are only obfuscated. Do not share configuration files from this device with others.",
 	"没有匹配的模型": "No matching models",
 	"测试": "Test",
 	"测试成功": "Test succeeded",

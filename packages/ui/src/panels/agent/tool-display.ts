@@ -48,17 +48,24 @@ export interface ToolDisplay {
 
 /** 已登记的全部后端工具名，单元测试用 */
 export const toolNames: readonly string[] = [
-	'read_chapter_preview',
-	'read_bible',
-	'read_glossary',
-	'read_scene',
-	'read_source_range',
+	'get_work_overview',
+	'search_source',
+	'read_source',
+	'read_script',
+	'search_bible',
+	'read_bible_entry',
 	'list_assets',
-	'read_chapter_manifest',
-	'read_task_result',
+	'view_asset',
+	'get_production_issues',
+	'read_rules',
+	'diff_versions',
+	'read_trace',
+	'draft_rules',
+	'recall_history',
 	'propose_bible_change',
 	'propose_glossary_change',
 	'propose_adaptation_notes',
+	'propose_rule',
 	'propose_rewrite_scene',
 	'propose_redraw_image',
 	'propose_redo_chapter',
@@ -164,16 +171,12 @@ function entryName(value: string | undefined, ctx: ToolDisplayContext): string {
 /** 子任务角色 → 本地化名称（与 MessageView 的角色-chip 用词一致） */
 function roleLabel(role: string | undefined): string {
 	switch (role) {
-		case 'organizer':
-			return t('整理')
-		case 'writer':
-			return t('写手')
-		case 'reviewer':
-			return t('审稿')
-		case 'artDirector':
-			return t('美术指导')
-		case 'visualAuditor':
-			return t('视觉审核')
+		case 'investigator':
+			return t('调查员')
+		case 'continuity_checker':
+			return t('连贯性检查')
+		case 'bible_auditor':
+			return t('设定审计')
 		default:
 			return t('子任务')
 	}
@@ -235,78 +238,131 @@ function countRow(
 
 /* ---- 读工具 ---- */
 
-const readChapterPreview: Descriptor = (input, _result, ctx) => {
-	const chapterId = pick(input, ['chapterId', 'chapter'])
-	const ordinal = chapterOrdinal(chapterId, ctx)
-	return {
-		title:
-			chapterId && ordinal !== undefined
-				? t('查看第 {{index}} 章剧本', { index: ordinal })
-				: t('查看章节预览'),
-		args: chapterRow(input, ctx),
-		results: countRow(_result, ['scenes', 'sceneCount'], t('场数')),
-	}
-}
+const getWorkOverview: Descriptor = (_input, _result, _ctx) => ({
+	title: t('查看作品概况'),
+	args: [],
+	results: [],
+})
 
-const readBible: Descriptor = (input, _result, ctx) => {
+const searchSource: Descriptor = (input, _result, ctx) => {
 	const args: ToolRow[] = []
-	const entry = entryName(pick(input, ['entry']), ctx)
-	if (entry) args.push({ label: t('条目'), value: entry })
-	const section = pick(input, ['section'])
-	if (section && section.toLowerCase() !== 'glossary')
-		args.push({ label: t('部分'), value: text(section) })
-	const chapterId = pick(input, ['chapterId'])
-	if (chapterId)
-		args.push({ label: t('截至'), value: chapterLabel(chapterId, ctx) })
-	return { title: t('读取设定集'), args: args.slice(0, 3), results: [] }
+	const query = pick(input, ['query'])
+	if (query) args.push({ label: t('查找'), value: text(query, 60) })
+	args.push(...chapterRow(input, ctx))
+	return { title: t('搜索原文'), args: args.slice(0, 3), results: [] }
 }
 
-const readGlossary: Descriptor = (input, result) => {
-	const term = pick(input, ['term'])
-	return {
-		title: t('读取术语表'),
-		args: row(t('术语'), term ? text(term) : undefined),
-		results: countRow(result, ['terms', 'termCount'], t('条数')),
-	}
-}
-
-const readScene: Descriptor = (input, _result, ctx) => {
-	const chapterId = pick(input, ['chapterId', 'chapter'])
-	const ordinal = chapterOrdinal(chapterId, ctx)
-	return {
-		title:
-			chapterId && ordinal !== undefined
-				? t('查看第 {{index}} 章的场景', { index: ordinal })
-				: t('查看场景'),
-		args: chapterRow(input, ctx),
-		results: [],
-	}
-}
-
-const readSourceRange: Descriptor = (input, _result, ctx) => {
+const readSource: Descriptor = (input, _result, ctx) => {
 	const args: ToolRow[] = [...chapterRow(input, ctx)]
-	const from = pick(input, ['fromParagraph', 'from'])
-	const to = pick(input, ['toParagraph', 'to'])
+	const from = pick(input, ['from', 'fromParagraph'])
+	const to = pick(input, ['to', 'toParagraph'])
 	const range = from && to ? formatParagraphRange(from, to) : ''
 	if (range) args.push({ label: t('范围'), value: range })
 	return { title: t('查看原文'), args: args.slice(0, 3), results: [] }
 }
 
-const listAssets: Descriptor = (_input, result) => ({
+const readScript: Descriptor = (input, _result, ctx) => {
+	const chapterId = pick(input, ['chapterId', 'chapter'])
+	const ordinal = chapterOrdinal(chapterId, ctx)
+	const sceneId = pick(input, ['sceneId'])
+	return {
+		title:
+			chapterId && ordinal !== undefined
+				? sceneId
+					? t('查看第 {{index}} 章的场景剧本', { index: ordinal })
+					: t('查看第 {{index}} 章剧本', { index: ordinal })
+				: t('查看剧本'),
+		args: chapterRow(input, ctx),
+		results: [],
+	}
+}
+
+const searchBible: Descriptor = (input) => {
+	const query = pick(input, ['query'])
+	return {
+		title: t('搜索设定集'),
+		args: row(t('查找'), query ? text(query, 60) : undefined),
+		results: [],
+	}
+}
+
+const readBibleEntry: Descriptor = (input, _result, ctx) => {
+	const entry = entryName(pick(input, ['entryId', 'entry']), ctx)
+	return {
+		title: t('读取设定条目'),
+		args: row(t('条目'), entry || undefined),
+		results: [],
+	}
+}
+
+function assetTypeLabel(type: string | undefined): string | undefined {
+	switch (type) {
+		case 'character':
+			return t('造型')
+		case 'location':
+			return t('场景')
+		case 'cg':
+			return t('插画')
+		case 'expression':
+			return t('表情')
+		case 'variant':
+			return t('变体')
+		default:
+			return undefined
+	}
+}
+
+const listAssets: Descriptor = (input, result) => ({
 	title: t('列出素材'),
-	args: [],
+	args: row(t('类型'), assetTypeLabel(pick(input, ['type']))),
 	results: countRow(result, ['assets', 'assetCount', 'count'], t('数量')),
 })
 
-const readChapterManifest: Descriptor = (input, result, ctx) => ({
-	title: t('查看章节清单'),
-	args: chapterRow(input, ctx),
-	results: countRow(result, ['images', 'imageCount', 'assets'], t('图片数')),
+const viewAsset: Descriptor = (input, _result, ctx) => {
+	const assetId = pick(input, ['assetId', 'asset'])
+	return {
+		title: t('查看图片'),
+		args: row(t('图片'), assetLabel(assetId, ctx) || undefined),
+		results: [],
+	}
+}
+
+const getProductionIssues: Descriptor = () => ({
+	title: t('查看生产问题'),
+	args: [],
+	results: [],
 })
 
-const readTaskResult: Descriptor = () => ({
-	title: t('查看任务结果'),
-	args: [],
+const readRules: Descriptor = (input, _result, ctx) => ({
+	title: t('读取规则'),
+	args: chapterRow(input, ctx),
+	results: [],
+})
+
+const diffVersions: Descriptor = (input, _result, ctx) => ({
+	title: t('查看修改记录'),
+	args: chapterRow(input, ctx),
+	results: [],
+})
+
+const readTrace: Descriptor = (input, _result, ctx) => ({
+	title: t('查看运行记录'),
+	args: chapterRow(input, ctx),
+	results: [],
+})
+
+const recallHistory: Descriptor = (input) => ({
+	title: t('回顾会话记录'),
+	args: row(
+		t('查找'),
+		pick(input, ['query']) ? text(pick(input, ['query']) ?? '', 60) : undefined,
+	),
+	results: [],
+})
+
+const draftRules: Descriptor = (input, _result, ctx) => ({
+	title: t('总结修改规律'),
+	args: chapterRow(input, ctx),
 	results: [],
 })
 
@@ -375,27 +431,54 @@ const proposeResynthesizeVolume: Descriptor = (input, _result, ctx) => {
 	}
 }
 
-const spawnAgent: Descriptor = (input) => ({
-	title: t('派出子任务'),
-	args: [
-		...row(t('角色'), roleLabel(pick(input, ['role']))),
-		...row(t('任务'), text(pick(input, ['task']) ?? '', 80) || undefined),
-	].slice(0, 3),
-	results: [],
-})
+const proposeRule: Descriptor = (input, _result, ctx) => {
+	const args: ToolRow[] = []
+	const rule = pick(input, ['rule', 'text'])
+	if (rule) args.push({ label: t('规则'), value: text(rule, 80) })
+	args.push(...chapterRow(input, ctx))
+	args.push(...reasonRow(input))
+	return { title: t('提议新增规则'), args: args.slice(0, 3), results: [] }
+}
+
+const spawnAgent: Descriptor = (input) => {
+	// Batched shape: one call can carry several parallel delegations; older
+	// sessions recorded a single role/task pair. Both read without raw JSON.
+	const first = Array.isArray(input.delegations)
+		? input.delegations.find(isPlainObject)
+		: undefined
+	const role =
+		typeof first?.role === 'string' ? first.role : pick(input, ['role'])
+	const task =
+		typeof first?.task === 'string' ? first.task : pick(input, ['task'])
+	return {
+		title: t('派出子任务'),
+		args: [
+			...row(t('角色'), roleLabel(role)),
+			...row(t('任务'), text(task ?? '', 80) || undefined),
+		].slice(0, 3),
+		results: [],
+	}
+}
 
 const registry: Record<string, Descriptor> = {
-	read_chapter_preview: readChapterPreview,
-	read_bible: readBible,
-	read_glossary: readGlossary,
-	read_scene: readScene,
-	read_source_range: readSourceRange,
+	get_work_overview: getWorkOverview,
+	search_source: searchSource,
+	read_source: readSource,
+	read_script: readScript,
+	search_bible: searchBible,
+	read_bible_entry: readBibleEntry,
 	list_assets: listAssets,
-	read_chapter_manifest: readChapterManifest,
-	read_task_result: readTaskResult,
+	view_asset: viewAsset,
+	get_production_issues: getProductionIssues,
+	read_rules: readRules,
+	diff_versions: diffVersions,
+	read_trace: readTrace,
+	recall_history: recallHistory,
+	draft_rules: draftRules,
 	propose_bible_change: proposeBibleChange,
 	propose_glossary_change: proposeGlossaryChange,
 	propose_adaptation_notes: proposeAdaptationNotes,
+	propose_rule: proposeRule,
 	propose_rewrite_scene: proposeRewriteScene,
 	propose_redraw_image: proposeRedrawImage,
 	propose_redo_chapter: proposeRedoChapter,

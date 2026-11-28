@@ -10,6 +10,7 @@ import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import { fakeRelay } from '../fixtures/m1b-offline-relay'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 const {
 	NL_M1B_DRY_RUN_CHECKPOINT: checkpoint,
@@ -51,7 +52,7 @@ test.skipIf(!checkpoint || !profile)(
 		}
 		const host = createProduction(
 			root,
-			createConfigStore(profile),
+			createConfigStore(profile, createTestCipher(), true),
 			{ fetch },
 			() => {},
 			() => {},
@@ -172,7 +173,7 @@ test.skipIf(!drawingCheckpoint || !profile)(
 		let repeatedDownloads = 0
 		const host = createProduction(
 			root,
-			createConfigStore(offlineProfile),
+			createConfigStore(offlineProfile, createTestCipher(), true),
 			{
 				onCheckpointHit: () => {
 					drawingHits++

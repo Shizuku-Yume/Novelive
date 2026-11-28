@@ -22,6 +22,7 @@ import {
 	type Fault,
 	fakeRelay,
 } from '../fixtures/m1b-offline-relay'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 const scenarios: { name: string; faults: Fault[] }[] = [
 	{ name: 'clean', faults: [] },
@@ -162,7 +163,7 @@ test.each(scenarios)(
 			},
 		)
 		const profile = join(root, 'profile')
-		const config = createConfigStore(profile)
+		const config = createConfigStore(profile, createTestCipher(), true)
 		let window = 0
 		const windowBudget = () => ({
 			tokens: 2_000_000,

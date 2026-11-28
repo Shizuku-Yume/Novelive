@@ -12,6 +12,7 @@ import {
 	productionModels,
 } from '../../../../packages/creator/src/project/production-worker'
 import { kernelRequest, kernelSseTurn, textSse } from '../../kernel-sse'
+import { createTestCipher } from '../../test-cipher'
 import { picture } from '../m1b-art/fixture'
 import { configuration } from '../m1b-gate/fixture'
 import {
@@ -113,6 +114,10 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 				name: 'submit_ledger',
 				args: { facts: [], injuries: [], openThreads: [] },
 			},
+		])
+	if (tools.includes('submit_title'))
+		return kernelSseTurn('Naming the session.', [
+			{ name: 'submit_title', args: { title: '纸船改写' } },
 		])
 
 	// The Agent conversation on the main slot: the first turn answers with
@@ -221,7 +226,7 @@ try {
 	//    therefore also uses gemini;
 	// 3. the image redraws run after the spec restores the full fixture
 	//    configuration, so painter/audit/image slots are the fixture defaults.
-	const config = createConfigStore(root)
+	const config = createConfigStore(root, createTestCipher(), true)
 	await config.update(configuration)
 
 	const target = { workId, chapterId }
@@ -299,7 +304,7 @@ try {
 		() => {},
 		chatRevisions,
 	)
-	const session = chat.create('M2 gate')
+	const session = chat.create()
 	const sessionId = session.session.sessionId
 	chat.send(
 		{

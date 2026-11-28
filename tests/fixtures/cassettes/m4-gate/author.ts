@@ -13,6 +13,7 @@ import {
 	kernelSse,
 	kernelSseTurn,
 } from '../../kernel-sse'
+import { createTestCipher } from '../../test-cipher'
 import { bible, picture } from '../m1b-art/fixture'
 import { writeScreeningEpub } from './books'
 import {
@@ -189,7 +190,7 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 
 const root = await mkdtemp(join(homedir(), '.m4-gate-author-'))
 try {
-	const config = createConfigStore(root)
+	const config = createConfigStore(root, createTestCipher(), true)
 	await config.update(configuration)
 	await rm(join(target, 'cassette.jsonl'), { force: true })
 	const record = createReplayFetch({

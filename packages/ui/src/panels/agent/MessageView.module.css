@@ -252,6 +252,30 @@
 	font-size: var(--text-13);
 }
 
+/* ---- 批量确认卡 ---- */
+.batch {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-2);
+	border-radius: var(--radius-lg);
+	border: 1px solid var(--color-border);
+	animation: fade-up var(--dur-base) var(--ease-out);
+}
+
+.batchHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: 0 var(--space-1);
+}
+
+.batchTitle {
+	font-size: var(--text-12);
+	font-weight: 600;
+	color: var(--color-text-secondary);
+}
+
 /* ---- 确认卡 ---- */
 .proposal {
 	display: flex;

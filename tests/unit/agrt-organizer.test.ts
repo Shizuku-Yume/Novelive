@@ -18,6 +18,7 @@ import {
 	ProjectTasks,
 } from '../../packages/creator/src/project/database'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 /**
  * Organizer abilities (slice E): session titles and rule drafting both run one
@@ -369,7 +370,11 @@ describe('session title generation through projectChat', () => {
 	}
 
 	async function openChatHarness(titleResponse: string) {
-		const config = createConfigStore(join(directory, 'profile'))
+		const config = createConfigStore(
+			join(directory, 'profile'),
+			createTestCipher(),
+			true,
+		)
 		await config.update({
 			models: {
 				fast: connection,
@@ -482,7 +487,7 @@ describe('session title generation through projectChat', () => {
 			const second = await projectChat(
 				project,
 				ref.workId,
-				createConfigStore(join(directory, 'profile')),
+				createConfigStore(join(directory, 'profile'), createTestCipher(), true),
 				directory,
 				{
 					mode: 'replay',

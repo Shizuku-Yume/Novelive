@@ -21,6 +21,7 @@ import {
 	textCatalogSchema,
 } from '../config/schema'
 import { usageCommands } from '../usage/contract'
+import { agentTraceCommands } from './agent-trace'
 import { chatCommands } from './chat'
 import { editorCommands } from './editor'
 import { importErrorCodes } from './errors'
@@ -52,6 +53,7 @@ export {
 	type UnreadableProjectReason,
 	unreadableProjectReasons,
 } from '../usage/contract'
+export * from './agent-trace'
 export * from './chat'
 export * from './editor'
 export * from './errors'
@@ -101,6 +103,7 @@ const imageCapability = union([
 ])
 
 export const commands = {
+	...agentTraceCommands,
 	...usageCommands,
 	...chatCommands,
 	...editorCommands,

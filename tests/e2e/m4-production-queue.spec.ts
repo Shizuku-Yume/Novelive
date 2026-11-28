@@ -50,10 +50,10 @@ test('M4 global production drawer shows paused rows, refetches and reorders a se
 		env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
 	})
 	try {
+		const page = await app.firstWindow()
 		await app.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].setContentSize(1280, 900),
 		)
-		const page = await app.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
 		).toHaveText('创作端已就绪')

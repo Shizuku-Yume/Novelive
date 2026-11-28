@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { formatVersion, projectFiles, type Style } from '@novelive/format/model'
@@ -414,8 +415,23 @@ export function createProduction(
 				productionModels(config, work.settings.writerPresetId)
 			const models = await settings()
 			const projectReplay = productionReplay(project)
-			const { art, worker, setModels, rewriteScene, redraw, adoptImage } =
-				chapterWorker(project, volumeId, work, models, projectReplay, budget)
+			const {
+				art,
+				worker,
+				setModels,
+				rewriteScene,
+				redraw,
+				adoptImage,
+				imageConcurrency,
+			} = chapterWorker(
+				project,
+				volumeId,
+				work,
+				models,
+				projectReplay,
+				budget,
+				await config.resolveTextConcurrency(),
+			)
 			const service = art(shutdown.signal)
 			const data = project.database
 			data
@@ -479,7 +495,91 @@ export function createProduction(
 					summary,
 					chapterTitles,
 					visual: result.phase === 'confirm-visual' ? visual : null,
+					...attentionFields(),
 				}
+			}
+			// Review-exhausted base assets surface with their persisted candidates
+			// (spec §4.6). The candidate files live in the project; display copies
+			// are content-addressed into the cache directory, written once each.
+			const attentionCopyMemo = new Map<string, string>()
+			// Registry types are stable for this purpose: an entry never changes
+			// type once registered.
+			const registryPath = 'assets/asset-registry.json'
+			function registryType(assetKey: string): string | undefined {
+				try {
+					const registry = JSON.parse(
+						readFileSync(join(project.root, registryPath)).toString('utf8'),
+					) as { entries: { id: string; type: string }[] }
+					return registry.entries.find(({ id }) => id === assetKey)?.type
+				} catch {
+					return undefined
+				}
+			}
+			function attentionFields(): Pick<ProductionSnapshot, 'attention'> {
+				const rows = project.database
+					.prepare(
+						`SELECT a.asset_key, a.kind, r.error_message AS issue,
+							json_extract(r.meta, '$.attentionCandidates') AS candidates
+						FROM asset a
+						LEFT JOIN task t ON t.work_id = a.work_id AND t.kind = 'image' AND t.ref_id = a.asset_key
+						LEFT JOIN run r ON r.run_id = t.run_id
+						WHERE a.work_id = ? AND a.status = 'needs_attention'
+						ORDER BY a.asset_key`,
+					)
+					.all(workId) as {
+					asset_key: string
+					kind: 'base' | 'variant' | 'cg'
+					issue: string | null
+					candidates: string | null
+				}[]
+				const attention = rows.flatMap((row) => {
+					const stored: { id: string; path: string }[] = row.candidates
+						? JSON.parse(row.candidates)
+						: []
+					const candidates = stored.flatMap((candidate) => {
+						try {
+							// Attention candidates are immutable once persisted, so the
+							// content-addressed copy is memoized per session: repeat
+							// emissions cost nothing after the first copy.
+							const memoKey = `${workId}:${candidate.path}`
+							let file = attentionCopyMemo.get(memoKey)
+							if (!file) {
+								const bytes = readFileSync(join(project.root, candidate.path))
+								file = `production/${createHash('sha256').update(bytes).digest('hex')}.webp`
+								const destination = join(cacheDir, file)
+								if (!existsSync(destination)) {
+									mkdirSync(dirname(destination), { recursive: true })
+									writeFileSync(destination, bytes)
+								}
+								attentionCopyMemo.set(memoKey, file)
+							}
+							return [{ id: candidate.id, cachePath: file }]
+						} catch {
+							return []
+						}
+					})
+					if (!candidates.length) return []
+					// The precise asset kind lives in the registry (`type`); the
+					// database only distinguishes base/variant/cg, and key shape is
+					// not a reliable proxy (character bases and locations share the
+					// two-segment shape).
+					const type = registryType(row.asset_key)
+					const kind: 'character' | 'location' | 'cg' =
+						type === 'character' || type === 'expression'
+							? 'character'
+							: type === 'cg'
+								? 'cg'
+								: 'location'
+					return [
+						{
+							assetId: row.asset_key,
+							kind,
+							issue: row.issue ?? '',
+							candidates,
+						},
+					]
+				})
+				return attention.length ? { attention } : {}
 			}
 			function emit() {
 				if (shutdown.signal.aborted) return
@@ -761,12 +861,21 @@ export function createProduction(
 						queue.redoChapter(workId, chapterId)
 						return snapshot()
 					}),
+				pickAssetCandidate: (assetId: string, candidateId: string) =>
+					runJob(async () => {
+						await refresh()
+						await queue.pickAssetCandidate(workId, assetId, candidateId)
+						return snapshot()
+					}),
 				rewriteScene,
 				redraw,
 				adoptImage,
+				imageConcurrency,
 				async asset(id: string) {
 					const asset = (await service.registry()).entries.find(
-						(entry) => entry.id === id && entry.status !== 'pending',
+						(entry) =>
+							entry.id === id &&
+							(entry.status === 'drawn' || entry.status === 'placeholder'),
 					)
 					return asset ? { cachePath: await cache(project, asset.path) } : null
 				},

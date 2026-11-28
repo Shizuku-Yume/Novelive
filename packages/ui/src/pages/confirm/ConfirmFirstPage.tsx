@@ -54,7 +54,12 @@ function sceneCard(
 		const asset = line.args.asset
 		if (typeof asset !== 'string') continue
 		const entry = entries.get(asset)
-		if (line.name === 'bg' && !art && entry && entry.status !== 'pending')
+		if (
+			line.name === 'bg' &&
+			!art &&
+			entry &&
+			(entry.status === 'drawn' || entry.status === 'placeholder')
+		)
 			art = window.novelive.resourceUrl(entry.path)
 		if (entry) kinds.set(entry.type, (kinds.get(entry.type) ?? 0) + 1)
 	}

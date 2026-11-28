@@ -181,9 +181,6 @@ test('regeneration reports unavailable matting without replacing the original im
 	const renderer = vi
 		.spyOn(artModels, 'imageRenderer')
 		.mockReturnValue(async () => ({ bytes: opaque }))
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockResolvedValue({ content: 'Ada' })
 	try {
 		const { project, revisions, workId, path } = await revisionProject(
 			directory,
@@ -200,6 +197,10 @@ test('regeneration reports unavailable matting without replacing the original im
 				workId,
 				assetId,
 				expectedRevision,
+				// Matches the fixture author's recorded slots fill so the strict
+				// cassette serves the painter call; the matting failure path under
+				// test is independent of the instruction.
+				instruction: '光线更柔和',
 				count: 1,
 			}),
 		).rejects.toMatchObject({
@@ -210,7 +211,6 @@ test('regeneration reports unavailable matting without replacing the original im
 		expect(await revisions.imageRevision(assetId)).toBe(expectedRevision)
 	} finally {
 		renderer.mockRestore()
-		model.mockRestore()
 	}
 })
 
@@ -453,6 +453,53 @@ test('reconciles compatible open-editor undo steps across a partial rewrite and 
 			expectedRevision: undoneOtherScene.revision,
 		})
 		expect(emptyUndo).toEqual(undoneOtherScene)
+	} finally {
+		run.project.close()
+	}
+})
+
+test('regenerateImage generates multiple candidates concurrently within image concurrency', async () => {
+	const run = await revisionProject(directory, {
+		directory: cassettes,
+		mode: 'strict',
+	})
+	try {
+		const png = await picture(64, 96, true)
+		let active = 0
+		let peak = 0
+		let started = 0
+		const release = Promise.withResolvers<void>()
+		const revisions = new CreativeRevisions(
+			run.project,
+			run.workId,
+			run.editor,
+			{
+				rewriteScene: async () => parseScript(rewritten).scenes[0],
+				redraw: async (_assetId, target) => {
+					active++
+					peak = Math.max(peak, active)
+					started++
+					if (started >= 2) release.resolve()
+					await release.promise
+					await run.project.writeFile(target.path, png)
+					active--
+					return { status: 'drawn' }
+				},
+				adoptImage: vi.fn().mockResolvedValue(run.path),
+				redo: vi.fn(),
+				imageConcurrency: 2,
+			},
+		)
+		const result = await revisions.regenerateImage({
+			workId: run.workId,
+			assetId,
+			expectedRevision: await revisions.imageRevision(assetId),
+			count: 4,
+		})
+		expect(result.status).toBe('candidates')
+		if (result.status !== 'candidates') throw new Error('Expected candidates')
+		expect(result.candidates).toHaveLength(4)
+		expect(peak).toBe(2)
 	} finally {
 		run.project.close()
 	}

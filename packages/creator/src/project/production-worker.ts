@@ -1,18 +1,31 @@
 import { createHash } from 'node:crypto'
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
 import {
 	formatVersion,
 	projectFiles,
 	type Style,
 	type Work,
 } from '@novelive/format/model'
-import { compileScript, formatScript } from '@novelive/format/script'
+import {
+	type CompiledScene,
+	compileScript,
+	formatScript,
+} from '@novelive/format/script'
+import {
+	type AgentContext,
+	type AgentEvent,
+	AgentRunError,
+} from '../agent/index.js'
 import type { createConfigStore } from '../config'
-import { withProjectEdits } from '../editor/history/storage'
+import { buildContextPack } from '../context/index.js'
+import { withResourceLock } from '../editor/history/storage'
 import { replaceMarkSuggestions } from '../editor/marks'
 import { type CapturedChapterRules, captureChapterRules } from '../editor/rules'
-import { TextModelError } from '../models/text'
+import {
+	buildTextModel,
+	createTextStream,
+	type TextConnection,
+	TextModelError,
+} from '../models/text'
 import {
 	type ArtBible,
 	type ArtJob,
@@ -23,17 +36,15 @@ import {
 import type { CgReferences } from '../pipeline/art/director'
 import { playbackAssetIds } from '../pipeline/art/plan'
 import {
+	type ReviewOutcome,
 	reviewChapter,
-	type WriterOptions,
-	type WritingChapter,
-	type WritingProgress,
-	writeChapter,
+	type WriteChapterInput,
+	type WriteChapterResult,
+	writeChapterScript,
+	writeOneScene,
 } from '../pipeline/writing'
-import {
-	createReplayFetch,
-	type ReplayOptions,
-	usesReplyCheckpoint,
-} from '../replay'
+import { readLedger, updateLedger } from '../pipeline/writing/ledger'
+import { createReplayFetch, type ReplayOptions } from '../replay'
 import {
 	ProductionTaskError,
 	type ProductionWorker,
@@ -41,19 +52,13 @@ import {
 } from '../scheduler/chapter'
 import { existing, readBible } from '../synthesis/patch'
 import { validateStyleReferences } from '../synthesis/style-references'
-import { usageMethods, withUsage } from '../usage'
-import {
-	type RunBudget,
-	SpendBudgetError,
-	settledChapterImageBudget,
-} from '../usage/spend'
+import { usageMethods, usagePhase, withUsage } from '../usage'
+import { type RunBudget, settledChapterImageBudget } from '../usage/spend'
 import type { Project } from './index'
 import { resolveBible } from './series/resolve'
 
 const draft = (id: string) => `source/production/${id}/draft.nvs`
 const drawing = (id: string) => `source/production/art/${id}.json`
-const stagingJournal = (workId: string, chapterId: string) =>
-	join('.novelive', 'staging', workId, chapterId)
 
 export async function productionModels(
 	config: ReturnType<typeof createConfigStore>,
@@ -71,6 +76,7 @@ export async function productionModels(
 		visual,
 		image,
 		preset,
+		textConcurrency,
 	] = await Promise.all([
 		config.resolveRoleModel('organizer'),
 		config.resolveRoleModel('director'),
@@ -83,6 +89,7 @@ export async function productionModels(
 		config.resolveRoleModel('reviewer-visual'),
 		config.resolveImageModel(),
 		config.resolveWriterPreset(presetId),
+		config.resolveTextConcurrency(),
 	])
 	return {
 		organizer,
@@ -96,6 +103,7 @@ export async function productionModels(
 		visual,
 		image,
 		preset,
+		textConcurrency,
 	}
 }
 
@@ -150,15 +158,18 @@ export function chapterWorker(
 	models: Awaited<ReturnType<typeof productionModels>>,
 	replay?: ReplayOptions,
 	runBudget?: RunBudget | (() => RunBudget | undefined),
+	textConcurrency?: number,
 ) {
 	const currentBudget = () =>
 		typeof runBudget === 'function' ? runBudget() : runBudget
 	const fetch = createReplayFetch(replay)
-	const legacyDrawingClaims = new Map<string, Map<string, number>>()
 	const art = (
 		signal?: AbortSignal,
 		imageGenerationReplay?: ReplayOptions,
 		drawingReplay = replay,
+		// Image-only desensitization (spec §4.9): text moderation rewrites the
+		// single blocked scene inside the write step and never re-runs the
+		// chapter writer with a desensitized flag.
 		desensitized = false,
 	) =>
 		usageMethods(
@@ -209,8 +220,10 @@ export function chapterWorker(
 				.prepare('SELECT 1 FROM work WHERE work_id = ?')
 				.get(work.workId),
 		)
-		const { settings, chapterIds } = await withProjectEdits(project, () =>
-			project.read(projectFiles.work(volumeId, work.workId)),
+		const { settings, chapterIds } = await withResourceLock(
+			project,
+			`settings:${work.workId}`,
+			() => project.read(projectFiles.work(volumeId, work.workId)),
 		)
 		const capturedRules =
 			hasWorkRow && chapterIds.includes(chapterId)
@@ -229,99 +242,151 @@ export function chapterWorker(
 		const preview = await existing(() =>
 			project.read(projectFiles.preview(chapterId)),
 		)
-		let continuity: WritingChapter['continuity'] = { kind: 'none' }
+		const paragraphs = current.paragraphIds.map((id, i) => ({
+			id,
+			text: body.split('\n\n')[i],
+		}))
+		// The continuity hand-off is the previous chapter's ledger, never a
+		// re-read of its published ending (spec §3): the ledger is written at
+		// chapter end and carries the exact end-of-chapter stage state plus the
+		// narrative delta. Chapters without a ledger file yet — the first, or
+		// works interrupted before this pipeline — continue without one.
 		const previousId = work.chapterIds[work.chapterIds.indexOf(chapterId) - 1]
-		if (previousId && ctx.link === 'previous') {
-			const previous = await project.read(projectFiles.chapter(ref(previousId)))
-			const last = previous.sceneIds.at(-1)
-			if (last)
-				continuity = {
-					kind: 'previous',
-					ending:
-						(await project.readFile(projectFiles.scene(ref(previousId), last)))
-							.toString()
-							.trimEnd()
-							.split('\n')
-							.at(-1) ?? '',
+		const previousLedger =
+			ctx.link === 'none' || !previousId
+				? undefined
+				: await readLedger(project, previousId)
+		const frozenSettings = capturedRules
+			? {
+					...settings,
+					rules: capturedRules.workRules,
+					chapterRules: {
+						...settings.chapterRules,
+						[chapterId]: capturedRules.chapterRules,
+					},
 				}
-		} else if (previousId && ctx.link === 'preview-summary') {
-			const earlier = await existing(() =>
-				project.read(projectFiles.preview(previousId)),
-			)
-			if (earlier)
-				continuity = { kind: 'preview-summary', summary: earlier.summary }
+			: settings
+		const ledgerInput = previousLedger
+			? {
+					stage: previousLedger.stage,
+					narrative: previousLedger.narrative,
+				}
+			: undefined
+		const contextPack = buildContextPack(project, {
+			volumeId,
+			workId: work.workId,
+			chapterId,
+			chapter: {
+				paragraphIds: current.paragraphIds,
+				paragraphs: paragraphs.map(({ text }) => text),
+			},
+			...(preview ? { preview } : {}),
+			bible: {
+				character: bible.character,
+				relation: bible.relation,
+				location: bible.location,
+				glossary: bible.glossary,
+			},
+			settings: frozenSettings,
+			...(previousLedger && ledgerInput
+				? {
+						ledger: {
+							chapterId: previousLedger.chapterId,
+							...ledgerInput,
+						},
+					}
+				: {}),
+		})
+		// Every writer-preset field is live configuration (audit E): style and
+		// constraints reach the system prompt, temperature/topP/maxTokens reach
+		// the model request, replacements rewrite the output before compile.
+		const preset: WriteChapterInput['preset'] = {
+			style: models.preset.style,
+			constraints: models.preset.constraints,
+			...(models.preset.temperature !== undefined
+				? { temperature: models.preset.temperature }
+				: {}),
+			...(models.preset.topP !== undefined ? { topP: models.preset.topP } : {}),
+			...(models.preset.maxTokens !== undefined
+				? { maxTokens: models.preset.maxTokens }
+				: {}),
+			replacements: [...(models.preset.replacements ?? [])],
 		}
-		const chapter: WritingChapter = {
+		const writeInput: WriteChapterInput = {
+			workId: work.workId,
 			chapterId,
 			language: work.language,
-			continuity,
-			paragraphs: current.paragraphIds.map((id, i) => ({
-				id,
-				text: body.split('\n\n')[i],
-			})),
-			settings: capturedRules
-				? {
-						...settings,
-						rules: capturedRules.workRules,
-						chapterRules: {
-							...settings.chapterRules,
-							[chapterId]: capturedRules.chapterRules,
-						},
-					}
-				: settings,
-			preview: preview?.summary,
-			preset: [models.preset.style, models.preset.constraints]
-				.filter(Boolean)
-				.join('\n'),
-			terms: Object.fromEntries(
-				bible.glossary.map(({ original, written }) => [original, written]),
-			),
-			bible: JSON.stringify(bible),
-			...(bible.character.length ||
-			bible.location.length ||
-			bible.glossary.length
-				? {
-						canonicalNames: {
-							characters: bible.character,
-							locations: bible.location,
-						},
-					}
-				: {}),
-			...(ctx.desensitized
-				? {
-						redLines: [
-							'Keep the adaptation non-graphic. Use implication instead of explicit detail.',
-						],
-					}
-				: {}),
+			paragraphs,
+			contextPack,
+			...(ledgerInput ? { ledger: ledgerInput } : {}),
+			settings: frozenSettings,
+			proposeMarks: true,
+			preset,
 		}
 		let i = 0
-		const options: WriterOptions = {
-			writer: models.writer,
-			reviewer: models.reviewer,
-			fetch,
-			signal,
-			script: {
-				assets: (await art(signal).registry()).entries,
-				speakers: bible.character.map(({ id }) => id),
-				customMarks: Object.keys(settings.customMarks),
-				makeId: (size) =>
-					createHash('sha256')
-						.update(`${chapterId}/${++i}`)
-						.digest('hex')
-						.slice(0, size),
-			},
+		const scriptOptions = {
+			assets: (await art(signal).registry()).entries,
+			speakers: bible.character.map(({ id }) => id),
+			customMarks: Object.keys(settings.customMarks),
+			makeId: (size: number) =>
+				createHash('sha256')
+					.update(`${chapterId}/${++i}`)
+					.digest('hex')
+					.slice(0, size),
 		}
-		return { chapter, options, current }
+		return {
+			writeInput,
+			scriptOptions,
+			current,
+			bible,
+			paragraphs,
+			settings: frozenSettings,
+			preview,
+			language: work.language,
+			characterIds: bible.character.map(({ id }) => id),
+			previousNarrative: previousLedger?.narrative,
+		}
 	}
+
+	/**
+	 * Kernel run context for one role connection (spec §2.1): buildTextModel,
+	 * createTextStream over the replay fetch, usage attributed to `phase`, and
+	 * the project database for the run journal. The journal is the resume
+	 * mechanism — the writing path keeps no checkpoint files of its own.
+	 */
+	function writingAgent(
+		connection: TextConnection,
+		phase: 'write' | 'review',
+		signal: AbortSignal | undefined,
+		events?: (event: AgentEvent) => void,
+	): AgentContext {
+		const model = buildTextModel(connection)
+		const stream = createTextStream({ fetch })
+		return {
+			model,
+			stream: (current, context, streamOptions) =>
+				usagePhase(phase, () =>
+					stream(current, context, {
+						...streamOptions,
+						apiKey: connection.apiKey,
+						signal,
+					} as Parameters<typeof stream>[2]),
+				),
+			apiKey: connection.apiKey,
+			db: project.database,
+			signal,
+			...(events ? { events } : {}),
+		}
+	}
+
 	function compiled(
 		script: string,
-		chapter: WritingChapter,
-		options: WriterOptions,
+		paragraphs: readonly { id: string }[],
+		scriptOptions: Omit<Parameters<typeof compileScript>[1], 'paragraphIds'>,
 	) {
 		const result = compileScript(script, {
-			...options.script,
-			paragraphIds: chapter.paragraphs.map(({ id }) => id),
+			...scriptOptions,
+			paragraphIds: paragraphs.map(({ id }) => id),
 		})
 		if (!result.ok)
 			throw new Error(
@@ -329,18 +394,69 @@ export function chapterWorker(
 			)
 		return result
 	}
+
+	/**
+	 * Chapter-end continuity ledger (spec §4.3): the stage state is derived
+	 * from the compiled script and the narrative increment is one small
+	 * structured kernel run. Degraded outcomes (policy block, escalation,
+	 * model error) never fail the chapter — the ledger simply is not written
+	 * and the next chapter continues without it; the caller flags the chapter
+	 * for attention through the returned boolean.
+	 */
+	async function closeLedger(
+		chapterId: string,
+		scenes: readonly CompiledScene[],
+		inputShared: Awaited<ReturnType<typeof input>>,
+		signal: AbortSignal,
+	): Promise<boolean> {
+		try {
+			const result = await updateLedger(
+				project,
+				work.workId,
+				chapterId,
+				scenes,
+				{
+					language: inputShared.language,
+					characterIds: inputShared.characterIds,
+					...(inputShared.previousNarrative
+						? { previous: inputShared.previousNarrative }
+						: {}),
+					script: formatScript(scenes.map(({ scene }) => scene)),
+					source: inputShared.paragraphs
+						.map(({ id, text }) => `${id}: ${text}`)
+						.join('\n'),
+				},
+				writingAgent(models.organizer, 'write', signal),
+			)
+			return result.status === 'ok'
+		} catch {
+			// A ledger failure must never poison an otherwise finished chapter:
+			// the ledger is a continuity aid, not a gate. The next chapter falls
+			// back to no prior ledger, which the writer tolerates by design.
+			return false
+		}
+	}
+
 	async function step<T>(run: () => Promise<T>) {
 		try {
 			return await run()
 		} catch (error) {
-			if (
-				error instanceof TextModelError &&
-				(error.code === 'network' || error.code === 'moderation')
-			)
+			// Kernel runs wrap the underlying model failure in an AgentRunError
+			// that carries the same provider classification on `code`; read it
+			// off either shape so a transport outage (network/429) or a
+			// moderation refusal classifies as a retryable step failure rather
+			// than an opaque final one. Anything else stays a final failure.
+			const code =
+				error instanceof TextModelError
+					? error.code
+					: error instanceof AgentRunError
+						? error.code
+						: undefined
+			if (code === 'network' || code === 'moderation')
 				throw new ProductionTaskError(
-					error.code === 'moderation' ? 'moderation' : 'transient',
-					error.message,
-					error.code,
+					code === 'moderation' ? 'moderation' : 'transient',
+					error instanceof Error ? error.message : String(error),
+					code,
 				)
 			throw error
 		}
@@ -348,102 +464,206 @@ export function chapterWorker(
 	const worker: ProductionWorker = {
 		write: (ctx) =>
 			step(async () => {
-				const { chapter, options } = await input(ctx, !ctx.resumingBudget)
-				const journal = `source/production/${ctx.workId}/${ctx.chapterId}/writing-resume.json`
-				const clear = () => rm(join(project.root, journal), { force: true })
-				const checkpoint = usesReplyCheckpoint(replay)
-				if (!checkpoint && !ctx.resumingBudget) await clear()
-				if (checkpoint)
-					await rm(
-						join(project.root, stagingJournal(ctx.workId, ctx.chapterId)),
-						{
-							recursive: true,
-							force: true,
-						},
-					)
-				const progress: WritingProgress =
-					checkpoint || ctx.resumingBudget
-						? ((await existing(async () =>
-								JSON.parse((await project.readFile(journal)).toString('utf8')),
-							)) ?? [])
-						: []
-				const saveProgress = (current: WritingProgress) =>
-					project.writeFile(journal, JSON.stringify(current))
-				const result = await writeChapter(
-					chapter,
-					{ ...options, proposeMarks: true },
-					progress,
-					checkpoint ? saveProgress : undefined,
-				).catch(async (error: unknown) => {
-					if (
-						error instanceof SpendBudgetError ||
-						(error instanceof Error &&
-							error.cause instanceof SpendBudgetError) ||
-						ctx.signal.aborted ||
-						((checkpoint || ctx.resumingBudget) &&
-							error instanceof TextModelError &&
-							error.code === 'network')
-					) {
-						await saveProgress(progress)
-					} else {
-						await clear()
+				const shared = await input(ctx, !ctx.resumingBudget)
+				// Plan once, then write scenes in order against the plan — the
+				// orchestration lives inside the pipeline; the worker supplies the
+				// context pack, the ledger and the writer connection, and consumes
+				// the compiled chapter. Journal reuse (per scene, keyed by input
+				// hash) replaces the former per-chapter resume checkpoint file.
+				const result: WriteChapterResult = await writeChapterScript(
+					shared.writeInput,
+					{
+						connection: models.writer,
+						script: shared.scriptOptions,
+						signal: ctx.signal,
+						fetch,
+						db: project.database,
+					},
+				)
+				// Content-policy blocks are rewritten per scene with the red lines
+				// (spec §4.9): only the blocked scene is rewritten, never the
+				// chapter, and the red-lined rewrite is itself a single scene.write
+				// run — journal reuse keeps every other scene untouched. A scene
+				// still blocked afterwards stays in the draft as its best-effort
+				// text and is flagged below.
+				const scenes = [...result.scenes]
+				let script = result.script
+				const stillBlocked: number[] = []
+				if (result.policyBlockedScenes.length) {
+					// The red line rides per rewrite, never chapter-wide: scene.write
+					// renders it as the mandatory constraint of this one run while the
+					// other scenes keep their journal-reused results untouched. The
+					// rewrite keys on the plan scene's original range, so a retry
+					// reuses it through the journal instead of writing again.
+					const redLines = [
+						'Keep the adaptation non-graphic. Use implication instead of explicit detail.',
+					]
+					for (const index of result.policyBlockedScenes) {
+						ctx.signal.throwIfAborted()
+						const blocked = scenes[index]
+						if (!blocked) continue
+						const planScene = result.plan.scenes[index]
+						if (!planScene) continue
+						const rewritten = await writeOneScene(
+							{
+								...shared.writeInput,
+								redLines,
+								scene: planScene,
+								rewrite: { currentNvs: blocked.nvs },
+							},
+							{
+								connection: models.writer,
+								script: shared.scriptOptions,
+								signal: ctx.signal,
+								fetch,
+								db: project.database,
+							},
+						)
+						if (rewritten.policyBlocked) {
+							stillBlocked.push(index)
+							continue
+						}
+						scenes[index] = {
+							...blocked,
+							nvs: rewritten.nvs,
+							needsAttention: rewritten.needsAttention,
+							proposedMarks: [
+								...blocked.proposedMarks,
+								...rewritten.proposedMarks,
+							],
+						}
 					}
-					throw error
+					script = scenes.map(({ nvs }) => nvs.trimEnd()).join('\n\n')
+				}
+				ctx.signal.throwIfAborted()
+				await withResourceLock(
+					project,
+					[`chapter:${ctx.chapterId}`, `settings:${work.workId}`],
+					async () => {
+						ctx.signal.throwIfAborted()
+						await project.writeFile(draft(ctx.chapterId), script)
+						await replaceMarkSuggestions(
+							project,
+							volumeId,
+							ctx,
+							// Mark proposals survive the moderation rewrite: scenes rewritten
+							// with red lines propose alongside the scenes that never blocked.
+							[
+								...new Map(
+									scenes
+										.flatMap(({ proposedMarks }) => proposedMarks)
+										.map((mark) => [mark.name, mark] as const),
+								).values(),
+							],
+						)
+					},
+				)
+				// A chapter that does not compile cannot advance to review or
+				// stage — both compile the same draft — so the step fails here with
+				// the diagnostics as the creator-facing detail. The run journal
+				// preserves every finished scene, so a retry only rewrites the
+				// broken ones instead of the chapter. Partial scenes that do
+				// compile advance normally and are flagged below.
+				const output = compileScript(script, {
+					...shared.scriptOptions,
+					paragraphIds: shared.paragraphs.map(({ id }) => id),
+					sceneIds: undefined,
 				})
-				await withProjectEdits(project, async () => {
-					ctx.signal.throwIfAborted()
-					await project.writeFile(
-						draft(ctx.chapterId),
-						formatScript(result.scenes.map(({ scene }) => scene)),
+				if (!output.ok)
+					throw new Error(
+						`Chapter script does not compile: ${output.diagnostics
+							.map(({ message }) => message)
+							.join('; ')}`,
 					)
-					await replaceMarkSuggestions(
-						project,
-						volumeId,
-						ctx,
-						result.markSuggestions,
+				// The ledger closes on what was actually written — even partial
+				// scenes carry continuity facts the next chapter needs.
+				const ledgerClean = await closeLedger(
+					ctx.chapterId,
+					output.scenes,
+					shared,
+					ctx.signal,
+				)
+				// Attention is judged on the post-rewrite scenes, not the
+				// pre-rewrite chapter aggregate: a scene whose moderation block was
+				// rewritten clean no longer needs attention (spec §4.9) — only a
+				// degraded plan, a still-blocked scene, or a scene that never
+				// converged does.
+				const needsAttention =
+					result.plan.needsAttention ||
+					stillBlocked.length > 0 ||
+					scenes.some((scene) => scene.needsAttention)
+				if (needsAttention || !ledgerClean)
+					ctx.recordStepIssue?.(
+						stillBlocked.length
+							? `${stillBlocked.length} 个场景被内容审核拦截，降敏重写仍被拦截，剧本可能需要人工处理。`
+							: '写作未完全通过校验，剧本可能需要人工处理。',
 					)
-				})
-				await clear()
 			}),
 		review: (ctx) =>
 			step(async () => {
-				const { chapter, options } = await input(ctx)
+				const shared = await input(ctx)
 				const script = (await project.readFile(draft(ctx.chapterId))).toString()
-				const checkpointDirectory = usesReplyCheckpoint(replay)
-					? join(project.root, '.novelive', 'review', ctx.workId, ctx.chapterId)
-					: undefined
-				const clear = async () => {
-					if (checkpointDirectory)
-						await rm(checkpointDirectory, { recursive: true, force: true })
-				}
-				const result = await reviewChapter(
-					chapter,
-					compiled(script, chapter, options),
+				// Fidelity and style review run per scene in parallel inside the
+				// pipeline; revision applies line-anchored edits, verification
+				// re-checks them at most twice, and surviving blockers flag the
+				// chapter instead of failing it (spec §4.4).
+				const outcome: ReviewOutcome = await reviewChapter(
 					{
-						...options,
-						checkpoint: checkpointDirectory
-							? { ...replay, checkpointDirectory }
-							: undefined,
+						chapterId: ctx.chapterId,
+						language: shared.language,
+						paragraphs: shared.paragraphs,
+						terms: Object.fromEntries(
+							shared.bible.glossary.map(({ original, written }) => [
+								original,
+								written,
+							]),
+						),
+						...(shared.preview?.summary
+							? { preview: shared.preview.summary }
+							: {}),
+						bible: JSON.stringify(shared.bible),
+						settings: shared.settings,
 					},
-				).catch(async (error: unknown) => {
-					if (
-						!ctx.signal.aborted &&
-						!(error instanceof TextModelError) &&
-						!(error instanceof SpendBudgetError)
-					)
-						await clear()
-					throw error
-				})
+					{
+						scenes: compiled(script, shared.paragraphs, shared.scriptOptions)
+							.scenes,
+					},
+					{
+						writer: models.writer,
+						reviewer: models.reviewer,
+						script: shared.scriptOptions,
+						concurrency: models.textConcurrency,
+						preset: shared.writeInput.preset,
+						signal: ctx.signal,
+						fetch,
+						db: project.database,
+						workId: work.workId,
+					},
+				)
 				ctx.signal.throwIfAborted()
 				await project.writeFile(
 					draft(ctx.chapterId),
-					formatScript(result.scenes.map(({ scene }) => scene)),
+					formatScript(outcome.scenes.map(({ scene }) => scene)),
 				)
-				await clear()
+				// Revision changes what the chapter established: close the ledger
+				// on the revised script so next chapter's continuity is accurate.
+				const ledgerClean = await closeLedger(
+					ctx.chapterId,
+					outcome.scenes,
+					shared,
+					ctx.signal,
+				)
+				if (outcome.needsAttention || !ledgerClean)
+					ctx.recordStepIssue?.(
+						outcome.remainingBlockers.length
+							? `审稿仍有 ${outcome.remainingBlockers.length} 条未解决的问题，剧本可能需要人工处理。`
+							: '审稿未完全通过，剧本可能需要人工处理。',
+					)
 			}),
+
 		stage: (ctx) =>
 			step(async () => {
-				const { current, chapter, options } = await input(ctx)
+				const { current, paragraphs, scriptOptions } = await input(ctx)
 				const bible = (await productionBible(project, volumeId, work.workId))
 					.art
 				const service = art(ctx.signal)
@@ -455,72 +675,54 @@ export function chapterWorker(
 					currentBudget(),
 				)
 				const registry = await service.registry()
-				const journal = stagingJournal(ctx.workId, ctx.chapterId)
-				const directory = join(project.root, journal)
-				const checkpoint = usesReplyCheckpoint(replay)
-				const clearJournal = async () => {
-					if (checkpoint) await rm(directory, { recursive: true, force: true })
-				}
-				const allowance = join(journal, 'allowance.json')
-				const saved = checkpoint
-					? await existing(async () => {
-							const value: unknown = JSON.parse(
-								(await project.readFile(allowance)).toString(),
-							)
-							if (
-								value === null ||
-								(typeof value === 'number' &&
-									Number.isSafeInteger(value) &&
-									value >= 0)
-							)
-								return value
-							throw new Error('Invalid staging checkpoint allowance')
-						})
-					: undefined
-				const stagingLimit = saved === undefined ? (limit ?? null) : saved
-				if (checkpoint && saved === undefined)
-					await project.writeFile(allowance, JSON.stringify(stagingLimit))
 				const previousBases = new Map<string, string>()
 				const reusedImages = new Set<string>()
-				if (limit !== undefined || stagingLimit !== null) {
-					const previousDraw = project.database.prepare(
-						"SELECT error_type FROM run WHERE work_id = ? AND kind = 'image' AND ref = ? ORDER BY rowid DESC LIMIT 1",
+				// Every registered asset's visible description lives in its drawing
+				// metadata; the director's reuse check reads them so a declared item
+				// that merely paraphrases an existing asset can be rejected with the
+				// registered id as the suggestion.
+				const assetDescriptions = new Map<string, string>()
+				for (const entry of registry.entries) {
+					const metadata = await existing(() => drawingMetadata(entry.id))
+					if (metadata?.job.description)
+						assetDescriptions.set(entry.id, metadata.job.description)
+					if (limit === undefined) continue
+					if (
+						entry.status === 'placeholder' &&
+						(await existing(() => project.readFile(entry.path)))
 					)
-					for (const entry of registry.entries) {
-						if (
-							(entry.status === 'placeholder' &&
-								(await existing(() => project.readFile(entry.path)))) ||
-							(entry.status === 'pending' &&
-								previousDraw.get(work.workId, entry.id)?.error_type ===
-									'budget_paused' &&
-								service.hasPendingReview(entry.id))
-						)
-							reusedImages.add(entry.id)
-						if (
-							entry.status === 'drawn' ||
-							!['expression', 'variant'].includes(entry.type)
-						)
-							continue
-						const prior = await existing(() => drawingMetadata(entry.id))
-						if (prior && 'baseAssetId' in prior.job)
-							previousBases.set(entry.id, prior.job.baseAssetId)
-					}
+						reusedImages.add(entry.id)
+					if (
+						entry.status === 'drawn' ||
+						!['expression', 'variant'].includes(entry.type)
+					)
+						continue
+					if (metadata && 'baseAssetId' in metadata.job)
+						previousBases.set(entry.id, metadata.job.baseAssetId)
 				}
-				const budget = (limit: number) => ({
-					limit,
-					previousBases,
-					reusedImages,
-					paragraphIds: chapter.paragraphs.map(({ id }) => id),
-					speakers: options.script.speakers,
-				})
 				const staged = await directChapterArt(script, bible, registry, {
 					main: models.artist,
-					replay: { ...replay, checkpointDirectory: directory },
-					customMarks: options.script.customMarks,
+					fetch,
+					customMarks: scriptOptions.customMarks,
 					signal: ctx.signal,
-					imageBudget: limit === undefined ? undefined : budget(limit),
-					stagingImageBudget:
-						stagingLimit === null ? null : budget(stagingLimit),
+					db: project.database,
+					workId: work.workId,
+					chapterId: ctx.chapterId,
+					assetDescriptions,
+					...(textConcurrency !== undefined
+						? { concurrency: textConcurrency }
+						: {}),
+					...(limit === undefined
+						? {}
+						: {
+								imageBudget: {
+									limit,
+									previousBases,
+									reusedImages,
+									paragraphIds: paragraphs.map(({ id }) => id),
+									speakers: scriptOptions.speakers,
+								},
+							}),
 				})
 				ctx.signal.throwIfAborted()
 				if (staged.trimmed.length) ctx.recordStageTrim?.(staged.trimmed)
@@ -532,9 +734,9 @@ export function chapterWorker(
 					staged.merges,
 					ref(ctx.chapterId),
 					async ({ jobs, registry: { entries } }) => {
-						const output = compiled(staged.script, chapter, {
-							...options,
-							script: { ...options.script, assets: entries },
+						const output = compiled(staged.script, paragraphs, {
+							...scriptOptions,
+							assets: entries,
 						})
 						const planned = new Map(jobs.map((job) => [job.assetId, job]))
 						const byId = new Map(entries.map((entry) => [entry.id, entry]))
@@ -587,7 +789,6 @@ export function chapterWorker(
 					cg: updated.cg,
 					sceneIds,
 				})
-				await clearJournal()
 				return [...dependencies.values()]
 			}),
 		async isDrawn(_workId, job) {
@@ -599,52 +800,30 @@ export function chapterWorker(
 				!!(await existing(() => project.readFile(item.path)))
 			)
 		},
-		hasPendingReview(assetId) {
-			return art().hasPendingReview(assetId)
-		},
 		draw(job, ctx) {
 			return step(async () => {
 				const metadata = await drawingMetadata(job.assetId)
-				return art(
-					ctx.signal,
-					undefined,
-					{
-						...replay,
-						checkpointDirectory: join(
-							project.root,
-							'.novelive',
-							'draw',
-							work.workId,
-						),
-						normalizeCheckpointIds: true,
-						checkpointFallbackClaim(source, fingerprint, count) {
-							const key = JSON.stringify([source, fingerprint])
-							const claims =
-								legacyDrawingClaims.get(key) ?? new Map<string, number>()
-							const position = claims.get(job.assetId) ?? claims.size
-							if (position >= count) return
-							claims.set(job.assetId, position)
-							legacyDrawingClaims.set(key, claims)
-							return position
-						},
-					},
-					ctx.desensitized,
-				).draw(
+				return art(ctx.signal, undefined, replay, ctx.desensitized).draw(
 					metadata.job,
 					(await productionBible(project, volumeId, work.workId)).art,
 					metadata.cg,
-					ctx.resumingBudget,
 					ctx.replacePlaceholder,
 					ctx.framingRecovery,
 				)
 			}).catch((error: unknown) => {
-				if (error instanceof TextModelError && error.code === 'reasoning_limit')
+				if (
+					(error instanceof AgentRunError || error instanceof TextModelError) &&
+					error.code === 'reasoning_limit'
+				)
 					throw new ProductionTaskError('reasoning_limit', error.message)
 				throw error
 			})
 		},
 		placeholder(job, issue, signal) {
 			return art(signal).savePlaceholder(job.assetId, issue)
+		},
+		async pickAssetCandidate(_workId, assetId, candidateId) {
+			await art().pickCandidate(assetId, candidateId)
 		},
 	}
 	// Portraits picked at visual approval are registered without a drawing job.
@@ -668,6 +847,7 @@ export function chapterWorker(
 	return {
 		worker: usageMethods(worker, project, work.workId, 'write'),
 		art,
+		imageConcurrency: () => models.image.concurrency,
 		rewriteScene: (
 			chapterId: string,
 			scene: { sourceIds: readonly string[]; nvs: string; instruction: string },
@@ -675,7 +855,7 @@ export function chapterWorker(
 		) =>
 			withUsage(project, work.workId, 'write', () =>
 				step(async () => {
-					const { chapter, options } = await input(
+					const shared = await input(
 						{
 							workId: work.workId,
 							chapterId,
@@ -686,20 +866,79 @@ export function chapterWorker(
 						false,
 						true,
 					)
-					const result = await writeChapter(
-						{
-							...chapter,
-							paragraphs: chapter.paragraphs.filter(({ id }) =>
-								scene.sourceIds.includes(id),
+					const sourceIds = scene.sourceIds
+					const positions = shared.writeInput.paragraphs.flatMap(
+						({ id }, index) => (sourceIds.includes(id) ? [index] : []),
+					)
+					if (!positions.length) throw new Error('所选原文不属于这个场景。')
+					const ordered = positions.map(
+						(index) => shared.writeInput.paragraphs[index].id,
+					)
+					// The editor rewrite runs the same scene.write kernel as the
+					// production write (spec §4.3): a synthetic single-scene plan over
+					// the scene's own source range, the full chapter paragraphs left
+					// intact so the read_source tool keeps its out-of-range context.
+					// Speaker validation comes from the compile: the cast the scene
+					// already uses is what the rewrite may use. NVS text lines are
+					// `speaker: text` or `speaker (inner): text`; anything else —
+					// scene/source headers, narration, @-commands — carries no cast.
+					const speakers = [
+						...new Set(
+							[...scene.nvs.matchAll(/^(\S+?)(?:\s+\(inner\))?:\s/gmu)].map(
+								(match) => match[1],
 							),
-							rewrite: { instruction: scene.instruction, current: scene.nvs },
+						),
+					].filter((id) => shared.scriptOptions.speakers.includes(id))
+					const outcome = await writeOneScene(
+						{
+							...shared.writeInput,
+							proposeMarks: false,
+							scene: {
+								index: 0,
+								title: chapterId,
+								from: ordered[0],
+								to: ordered.at(-1) ?? ordered[0],
+								cast: speakers,
+								beats: [
+									`Rewrite the existing scene following the creator instruction; keep everything the instruction does not touch.`,
+								],
+								targetLines: scene.nvs.split('\n').length,
+							},
+							rewrite: {
+								instruction: scene.instruction,
+								currentNvs: scene.nvs,
+							},
 						},
-						options,
+						{
+							connection: models.writer,
+							script: shared.scriptOptions,
+							signal,
+							fetch,
+							db: project.database,
+						},
 					)
 					signal.throwIfAborted()
-					if (result.scenes.length !== 1)
+					if (outcome.policyBlocked)
+						throw new ProductionTaskError(
+							'moderation',
+							'场景重写被内容审核拦截。',
+						)
+					// A rewrite that never converged is not a proposal: the diff
+					// the creator would confirm must compile, otherwise applying it
+					// breaks the published chapter (needsAttention marks partial,
+					// escalated and non-compiling outcomes alike).
+					if (outcome.needsAttention)
+						throw new Error(
+							`场景重写未通过校验${outcome.unresolved.length ? `：${outcome.unresolved[0].reason}` : '，请换个写法重试。'}`,
+						)
+					const output = compileScript(outcome.nvs, {
+						...shared.scriptOptions,
+						paragraphIds: ordered,
+						sceneIds: undefined,
+					})
+					if (!output.ok || output.scenes.length !== 1)
 						throw new Error('A scene rewrite must return exactly one scene')
-					return result.scenes[0].scene
+					return output.scenes[0].scene
 				}),
 			),
 		async redraw(

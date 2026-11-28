@@ -4,10 +4,15 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
+import { listRunsCommand, readRunCommand } from './agent/trace'
 import { getBible, openBibleProject } from './bible/editing'
 import { EventReplay } from './chat/events'
 import { registerChat } from './chat/register'
-import { type ConfigStore, createConfigStore } from './config'
+import {
+	type ConfigCipher,
+	type ConfigStore,
+	createConfigStore,
+} from './config'
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
 import { createRegistry, type Registry } from './registry'
 import { createReplayFetch, type ReplayOptions } from './replay'
@@ -27,6 +32,19 @@ export type CreatorRuntimeOptions = {
 	onEvent?: (frame: CreatorFrame) => void
 	/** Receives production busy/idle transitions. */
 	onActive?: (active: boolean) => void
+	/**
+	 * Cipher sealing config secrets. Required — there is no default key
+	 * anywhere in this package: the desktop utility process receives a random
+	 * data key from the main process, the dev bridge and tests inject their
+	 * own explicit keys.
+	 */
+	cipher: ConfigCipher
+	/**
+	 * Whether the OS keychain protects the data key. Surfaced through the
+	 * config snapshot as `secretStorage.protected`; false means secrets are
+	 * only obfuscated (Linux without a secret service).
+	 */
+	keychainAvailable: boolean
 }
 
 export type CreatorRuntime = {
@@ -59,7 +77,11 @@ export function createCreatorRuntime(
 	const registry = createRegistry()
 	const dataDir = options.dataDir
 	assert(dataDir, 'Creator data directory is required')
-	const config = createConfigStore(dataDir)
+	const config = createConfigStore(
+		dataDir,
+		options.cipher,
+		options.keychainAvailable,
+	)
 	const cacheDir = join(dataDir, 'cache')
 	let sendEvent: ((frame: CreatorFrame) => void) | undefined = options.onEvent
 	let production: ReturnType<typeof loadProduction> | undefined
@@ -115,6 +137,7 @@ export function createCreatorRuntime(
 			adoptImage: async (...args) =>
 				(await productionSession(workId)).adoptImage(...args),
 			redo: async (...args) => (await productionSession(workId)).redo(...args),
+			imageConcurrency: (await productionSession(workId)).imageConcurrency(),
 		})
 	}
 
@@ -303,9 +326,12 @@ export function createCreatorRuntime(
 				config,
 				{
 					...strictReplayOptions(),
-					...(directory
-						? { directory, normalizeIds: true, reuseRecorded: true }
-						: {}),
+					// Kernel-era write/review requests embed generated NVS line
+					// ids (random per compile), so production replay identities must
+					// normalize them no matter which env var supplies the cassette
+					// directory; the kernel cassettes are recorded normalized too.
+					normalizeIds: true,
+					...(directory ? { directory, reuseRecorded: true } : {}),
 					fallbackDirectory: process.env.NL_PRODUCTION_FALLBACK_DIR,
 				},
 				publish,
@@ -337,6 +363,14 @@ export function createCreatorRuntime(
 	registry.register('bible.get', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
 		return await getBible(project, input)
+	})
+	registry.register('agentTrace.runs', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		return listRunsCommand(project.database, input)
+	})
+	registry.register('agentTrace.run', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		return readRunCommand(project.database, input)
 	})
 	registerChat(registry, getChat)
 	registry.register('config.update', async (patch) => {
@@ -388,6 +422,14 @@ export function createCreatorRuntime(
 	)
 	registry.register('production.retryChapter', async ({ workId, chapterId }) =>
 		(await productionSession(workId)).retry(chapterId),
+	)
+	registry.register(
+		'production.pickAssetCandidate',
+		async ({ workId, assetId, candidateId }) =>
+			(await productionSession(workId)).pickAssetCandidate(
+				assetId,
+				candidateId,
+			),
 	)
 	registry.register('model.suggestContextWindow', async (model) => {
 		const { suggestContextWindow } = await import('./models/text')

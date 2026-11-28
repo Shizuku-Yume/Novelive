@@ -6,6 +6,7 @@ import {
 	isPreviewSegmentRequest,
 	kernelRequestText,
 	kernelSse,
+	kernelSseTurn,
 } from './kernel-sse'
 
 export const chapters = [
@@ -47,6 +48,17 @@ export type Admission = {
 	desensitized: boolean
 	visualBrief?: string
 	stagingRepair?: string
+	/**
+	 * Kernel-era finish tool the request declares (submit_plan/submit_scene/
+	 * submit_review/submit_style_review/submit_revision/verify_fixes/
+	 * submit_ledger/submit_quality/submit_preview/submit_digest), when any.
+	 * The finish tool is the verdict-bearing turn of a kernel run; read-only
+	 * investigation turns share the same tool list but are continuations once
+	 * the transcript already carries tool results.
+	 */
+	finishTool?: string
+	/** Tool-result messages the transcript already carries (the turn-count signal). */
+	toolResults: number
 }
 
 export type Fault =
@@ -138,6 +150,35 @@ function completion(
 	)
 }
 
+/** Flatten one request body into a single searchable text: every message content block. */
+function requestText(body: { messages?: { content?: unknown }[] }): string {
+	const flatten = (content: unknown): string => {
+		if (typeof content === 'string') return content
+		if (!Array.isArray(content)) return ''
+		return content
+			.map((part) => {
+				if (typeof part === 'string') return part
+				if (part && typeof part === 'object' && 'text' in part) {
+					const text: unknown = part.text
+					return typeof text === 'string' ? text : ''
+				}
+				return JSON.stringify(part)
+			})
+			.join('\n')
+	}
+	return (body.messages ?? [])
+		.map((message) => flatten(message.content))
+		.join('\n')
+}
+
+function usageOf(tokens: number) {
+	return {
+		prompt_tokens: tokens - 200,
+		completion_tokens: 200,
+		total_tokens: tokens,
+	}
+}
+
 export function fakeRelay(
 	faults: readonly Fault[],
 	privateStaging = false,
@@ -166,20 +207,23 @@ export function fakeRelay(
 	// pi-ai's two header-stage retries inside each stream plus the scheduler's
 	// two transient step retries on top — three whole streams of three requests
 	// each — so the chapter blocks and the eventual success is a
-	// consumer-visible explicit retry. Usage-free successes instead reject the
-	// replay checkpoint inside the same stream (no scheduler retry), so
-	// `missing-usage` holds through only pi-ai's retries: three hits exhaust
-	// the first step attempt and the consumer-visible pause follows. The
-	// drawing audit verifies the scheduler's in-band recovery: one stream of
-	// three transport attempts fails the draw step once, and the automatic
-	// second scheduler attempt then succeeds against a cleared fault.
-	// `image-failure` is a generation-level 503: the SDK retries it twice
-	// inside the same render call (three hits), after which the failure is
-	// consumer-visible exactly as before — the pipeline does not add another
-	// generation attempt on top of a do-not-regenerate network failure.
+	// consumer-visible explicit retry. Review and write denials in the kernel
+	// era work the same way, except the review step's automatic scheduler
+	// retry never re-sends: the kernel journal reuses the finished sibling
+	// lane results, but the denied lane's run itself failed before completing.
+	// Usage-free successes instead reject the replay checkpoint inside the
+	// same stream (no scheduler retry), so `missing-usage` holds through only
+	// pi-ai's retries: three hits exhaust the first step attempt and the
+	// consumer-visible pause follows. The drawing audit verifies the
+	// scheduler's in-band recovery: one stream of three transport attempts
+	// fails the draw step once, and the automatic second scheduler attempt
+	// then succeeds against a cleared fault. `image-failure` is a
+	// generation-level 503: the SDK retries it twice inside the same render
+	// call (three hits), after which the failure is consumer-visible exactly
+	// as before — the pipeline does not add another generation attempt on top
+	// of a do-not-regenerate network failure.
 	const outageHits = (fault: Fault) =>
 		fault === 'drawing-rate-limit' ||
-		fault === 'review-raised-cap-rate-limit' ||
 		fault === 'missing-usage' ||
 		fault === 'image-failure'
 			? 3
@@ -252,10 +296,19 @@ export function fakeRelay(
 			: undefined
 		const body = form ? Object.fromEntries(form) : await request.json()
 		const messages: string[] = (body.messages ?? []).map(
-			({ content }: { content: string | { text?: string }[] }) =>
+			({
+				content,
+				tool_calls: toolCalls,
+			}: {
+				content: string | { text?: string }[] | null
+				tool_calls?: { function?: { arguments?: string } }[]
+			}) =>
 				typeof content === 'string'
 					? content
-					: content.map((part) => part.text ?? '').join(''),
+					: (content ?? []).map((part) => part.text ?? '').join('') +
+						(toolCalls ?? [])
+							.map((call) => call.function?.arguments ?? '')
+							.join(''),
 		)
 		const prompt =
 			messages.find((line) =>
@@ -266,6 +319,14 @@ export function fakeRelay(
 		const tools: string[] = (body.tools ?? []).map(
 			({ function: spec }: { function: { name: string } }) => spec.name,
 		)
+		const toolResults = (body.messages ?? []).filter(
+			({ role }: { role?: string }) => role === 'tool',
+		).length
+		// Kernel-era operation detection (spec §4.3/§4.4): the writer plans and
+		// writes through finish tools, the review loop submits verdicts and
+		// edits through its own finish tools, and verify/revision/ledger map
+		// onto the step that drives them — revision and verification are part
+		// of the review step, the chapter-end ledger closes the write step.
 		const operation: Operation =
 			body.model === 'offline-window-fill'
 				? 'window-fill'
@@ -273,36 +334,57 @@ export function fakeRelay(
 					? 'image'
 					: tools.includes('submit_quality')
 						? 'quality'
-						: tools.includes('submit_review')
-							? 'review'
-							: isPreviewSegmentRequest(body) || isDigestRequest(body)
-								? 'preview'
-								: prompt.startsWith('Write a visual novel adaptation')
+						: tools.includes('submit_plan') || tools.includes('submit_scene')
+							? 'write'
+							: tools.includes('submit_review') ||
+									tools.includes('submit_style_review') ||
+									tools.includes('submit_revision') ||
+									tools.includes('verify_fixes')
+								? 'review'
+								: tools.includes('submit_ledger')
 									? 'write'
-									: prompt.startsWith('You are the art director')
-										? 'stage'
-										: prompt.startsWith('Write only visible content')
-											? 'painter'
-											: prompt.startsWith('Visually audit')
-												? 'visual'
-												: 'synthesis'
-		const source = prompt.split('Source paragraphs:').at(-1) ?? ''
-		const paragraphs = [...source.matchAll(/^p(\d{4}): (.+)$/gm)]
-		if (operation === 'write') {
+									: tools.includes('submit_image_slots')
+										? 'painter'
+										: tools.includes('submit_visual_audit')
+											? 'visual'
+											: tools.includes('submit_staging')
+												? 'stage'
+												: isPreviewSegmentRequest(body) || isDigestRequest(body)
+													? 'preview'
+													: 'synthesis'
+		// Flattened request text for chapter/scene attribution: the writer's
+		// chapter pack carries the `pNNNN: text` source lines; scene.write
+		// prints the assignment as `source range: pNNNN-pNNNN`; review lanes
+		// print the scene NVS under review, whose header carries the fixture
+		// scene title.
+		const text = requestText(body)
+		const paragraphs = [...text.matchAll(/^p(\d{4}): (.+)$/gm)]
+		const attributedWriteChapter = () => {
 			const chapter =
 				chapters.findIndex((lines) =>
-					lines.some((line) => paragraphs.some(([, , text]) => line === text)),
+					lines.some((line) => paragraphs.some(([, , part]) => line === part)),
 				) + 1
+			if (chapter) return chapter
+			// Scenes covering a single paragraph never print the other
+			// paragraph's text; the range anchors the chapter instead (every
+			// fixture chapter restarts numbering at p0001, so the text match
+			// above almost always wins first — this is the fallback for rewrites
+			// carrying only the scene's own range).
+			return 0
+		}
+		if (operation === 'write' && !tools.includes('submit_ledger')) {
+			const chapter = attributedWriteChapter()
 			assert.ok(chapter, 'Writing prompt did not cite a fixture chapter')
 			if (beforeWriting) await beforeWriting(chapter)
 			currentChapter = chapter
 		}
-		const scenes = [...prompt.matchAll(/^(\d+): scene 河灯-(\d+)-(\d+)$/gm)]
-		const repair = prompt.includes('\nRepair the ')
+		// Kernel-era staging is one runAgent per scene: the scene under staging
+		// closes the request as `Scene N of M — 河灯-<chapter>-<scene>:`.
+		const staged = /Scene \d+ of \d+ — 河灯-(\d+)-(\d+):/.exec(prompt)
 		const outputCap = body.max_completion_tokens ?? body.max_tokens
 		const imageAllowance =
 			operation === 'stage'
-				? /Hard limit for this whole chapter: (\d+) new provider images/.exec(
+				? /This chapter may use at most (\d+) new provider images/.exec(
 						prompt,
 					)?.[1]
 				: undefined
@@ -311,19 +393,22 @@ export function fakeRelay(
 			'review-rate-limit',
 			'review-raised-cap-rate-limit',
 		]
+		const isSceneWrite = tools.includes('submit_scene')
+		const isPlanWrite = tools.includes('submit_plan')
+		const isFidelityReview = tools.includes('submit_review')
+		const isStyleReview = tools.includes('submit_style_review')
 		const fault = faults.find(
 			(candidate) =>
 				pending.has(candidate) &&
 				((candidate === 'writing-503' &&
-					operation === 'write' &&
-					paragraphs.length === 1 &&
-					paragraphs[0]?.[1] === '0002') ||
+					isSceneWrite &&
+					text.includes('source range: p0002-p0002')) ||
 					(candidate === 'staging-503' &&
 						operation === 'stage' &&
-						scenes[0]?.[3] === '2') ||
+						staged?.[2] === '2') ||
 					(candidate === 'missing-usage' && operation === 'stage') ||
 					(candidate === 'truncated' && operation === 'stage') ||
-					(candidate === 'rate-limit' && operation === 'write') ||
+					(candidate === 'rate-limit' && isPlanWrite) ||
 					(candidate === 'drawing-rate-limit' &&
 						operation === 'visual' &&
 						currentChapter > 0) ||
@@ -332,7 +417,6 @@ export function fakeRelay(
 						currentChapter > 0) ||
 					(candidate === 'painter-reasoning' &&
 						operation === 'painter' &&
-						outputCap === 1024 &&
 						currentChapter === 1 &&
 						admissions.some(
 							({ chapter, operation }) =>
@@ -340,14 +424,13 @@ export function fakeRelay(
 						)) ||
 					(candidate === 'painter-reasoning-exhausted' &&
 						operation === 'painter' &&
-						outputCap === 2048 &&
 						previous?.fault === 'painter-reasoning') ||
 					(candidate === 'audit-reasoning' &&
 						operation === 'visual' &&
 						currentChapter === 1) ||
 					(candidate === 'review-rate-limit' &&
-						operation === 'review' &&
-						prompt.includes('scene 河灯-1-2') &&
+						isFidelityReview &&
+						text.includes('scene 河灯-1-2\nsource') &&
 						(!reviewFaultArmed.has(candidate) ||
 							!reviewDenials.some(
 								(denial) =>
@@ -355,8 +438,8 @@ export function fakeRelay(
 									admissions.some((row) => row.fault === denial),
 							))) ||
 					(candidate === 'review-raised-cap-rate-limit' &&
-						operation === 'review' &&
-						prompt.includes('scene 河灯-1-1') &&
+						isFidelityReview &&
+						text.includes('scene 河灯-1-1\nsource') &&
 						Number(outputCap) > 3000 &&
 						(!reviewFaultArmed.has(candidate) ||
 							!reviewDenials.some(
@@ -365,8 +448,8 @@ export function fakeRelay(
 									admissions.some((row) => row.fault === denial),
 							))) ||
 					(candidate === 'review-reasoning' &&
-						operation === 'review' &&
-						prompt.includes('scene 河灯-1-1') &&
+						isFidelityReview &&
+						text.includes('scene 河灯-1-1\nsource') &&
 						!admissions.some(
 							(row) =>
 								row.operation === 'review' &&
@@ -390,11 +473,10 @@ export function fakeRelay(
 						currentChapter > 0) ||
 					(candidate === 'concurrent-sunburst' &&
 						operation === 'stage' &&
-						scenes[0]?.[2] === '1') ||
-					(candidate === 'invalid-id' && operation === 'stage' && !repair) ||
-					(candidate === 'reversed-staging-range' &&
-						operation === 'stage' &&
-						!repair) ||
+						staged?.[1] === '1' &&
+						staged?.[2] === '1') ||
+					(candidate === 'invalid-id' && operation === 'stage') ||
+					(candidate === 'reversed-staging-range' && operation === 'stage') ||
 					(['malformed', 'over-budget'].includes(candidate) &&
 						operation === 'stage')),
 		)
@@ -417,7 +499,11 @@ export function fakeRelay(
 				].includes(fault)
 			)
 				consume(fault)
-			else pending.delete(fault)
+			else {
+				pending.delete(fault)
+				if (fault === 'painter-reasoning' && Number(outputCap) >= 4096)
+					pending.delete('painter-reasoning-exhausted')
+			}
 		}
 		const status =
 			fault === 'rate-limit' ||
@@ -455,13 +541,18 @@ export function fakeRelay(
 						? 3
 						: Number(image)
 		if (fault === 'image-overdelivery') assert.equal(Number(body.n), 1)
-		const attributedChapter = /(?:scene 河灯-|fixture-(?:bank|cg)-)(\d+)/.exec(
-			String(image ? body.prompt : prompt),
-		)?.[1]
+		const attributedChapter =
+			staged?.[1] ??
+			/(?:scene 河灯-|fixture-(?:bank|cg)-)(\d+)/.exec(
+				String(image ? body.prompt : prompt),
+			)?.[1]
 		const chapter = attributedChapter
 			? Number(attributedChapter)
 			: currentChapter
 		const index = admissions.length + 1
+		const finishTool = tools.find(
+			(tool) => tool.startsWith('submit_') || tool === 'verify_fixes',
+		)
 		const admission = {
 			operation,
 			chapter,
@@ -469,7 +560,13 @@ export function fakeRelay(
 			images,
 			fault,
 			outputCap,
-			stagingRepair: /^Repair the staging patch and manifest: (.+)$/m.exec(
+			finishTool,
+			toolResults,
+			// Kernel-era correction signal: the verify rejection feedback arrives
+			// inside the same run as a tool result naming the rejected pointers and
+			// reasons; capture the first reason so tests can assert the correction
+			// loop fired.
+			stagingRepair: /- \/(?:directives|newAssets|merges)\/\d+: (.+)/.exec(
 				prompt,
 			)?.[1],
 			desensitized: prompt.includes(
@@ -556,17 +653,95 @@ export function fakeRelay(
 				'stop',
 				'submit_quality',
 			)
-		if (operation === 'review') {
-			return fault === 'review-reasoning'
-				? completion(
-						'Considering the cited source.',
-						tokens,
-						'length',
-						undefined,
-						true,
-					)
-				: reply({ issues: [] }, 'stop', 'submit_review')
+
+		// ------------------------------------------------------------------
+		// Kernel-era writer/review scripting (spec §4.3/§4.4). The finish tool
+		// the request declares names the stage; the source range printed in the
+		// scene assignment selects the scene; the usage frame of every reply
+		// carries the admission row's tokens so the spend ledger settles.
+		// ------------------------------------------------------------------
+		const usage = usageOf(tokens ?? 2_000)
+
+		if (isPlanWrite) {
+			// chapter.plan: two scenes per chapter, one per paragraph, covering
+			// the chapter exactly once in order.
+			const planChapter = currentChapter
+			return kernelSse(
+				'submit_plan',
+				{
+					scenes: [1, 2].map((scene) => ({
+						title: `河灯-${planChapter}-${scene}`,
+						from: `p000${scene}`,
+						to: `p000${scene}`,
+						cast: [characterEntityId || 'ada'],
+						beats: [`adapt p000${scene}`],
+						targetLines: 2,
+					})),
+				},
+				usage,
+			)
 		}
+
+		if (isSceneWrite) {
+			const range = /source range: p(\d{4})-p(\d{4})/.exec(text)
+			assert.ok(range, 'Scene write request did not print a source range')
+			const scene = Number(range[1])
+			const lines = chapters[currentChapter - 1]
+			assert.ok(lines, 'Scene write request outside a fixture chapter')
+			const content = lines[scene - 1]
+			assert.ok(content, 'Scene write range outside the chapter paragraphs')
+			const nvs = `scene 河灯-${currentChapter}-${scene}\nsource p000${scene}\n\n: ${content}`
+			if (toolResults === 0)
+				return kernelSseTurn(
+					'Drafting the scene, then checking it compiles.',
+					[{ name: 'check_nvs', args: { nvs } }],
+					usage,
+				)
+			return kernelSseTurn(
+				'The draft compiles; submitting the scene.',
+				[{ name: 'submit_scene', args: { nvs, proposedMarks: [] } }],
+				usage,
+			)
+		}
+
+		if (tools.includes('submit_ledger'))
+			return kernelSse(
+				'submit_ledger',
+				{ facts: [], injuries: [], openThreads: [] },
+				usage,
+			)
+
+		if (isFidelityReview) {
+			if (fault === 'review-reasoning')
+				return completion(
+					'Considering the cited source.',
+					tokens,
+					'length',
+					undefined,
+					true,
+				)
+			if (toolResults === 0)
+				return kernelSseTurn(
+					'Checking the chapter context before judging fidelity.',
+					[{ name: 'read_preview', args: {} }],
+					usage,
+				)
+			return kernelSseTurn(
+				'The adaptation covers the source faithfully.',
+				[{ name: 'submit_review', args: { issues: [] } }],
+				usage,
+			)
+		}
+
+		if (isStyleReview)
+			return kernelSse('submit_style_review', { issues: [] }, usage)
+
+		if (tools.includes('submit_revision'))
+			return kernelSse('submit_revision', { edits: [] }, usage)
+
+		if (tools.includes('verify_fixes'))
+			return kernelSse('verify_fixes', { results: [] }, usage)
+
 		if (operation === 'visual')
 			return fault === 'audit-reasoning'
 				? completion(
@@ -576,7 +751,19 @@ export function fakeRelay(
 						undefined,
 						true,
 					)
-				: reply({ pass: true, failedChecks: [], feedback: '' })
+				: reply(
+						{
+							identity: 1,
+							anchors: 1,
+							description: 1,
+							style: 1,
+							artifacts: 1,
+							failedChecks: [],
+							feedback: '',
+						},
+						'stop',
+						'submit_visual_audit',
+					)
 		if (operation === 'painter')
 			return fault === 'painter-reasoning' ||
 				fault === 'painter-reasoning-exhausted'
@@ -587,17 +774,20 @@ export function fakeRelay(
 						undefined,
 						true,
 					)
-				: reply({
-						content: `A lantern on a quiet stone bridge at dusk. ${/fixture-(?:(?:bank|cg)-[\d-]+|framing-portrait)/.exec(prompt)?.[0] ?? ''}`,
-					})
+				: reply(
+						{
+							subject: `A lantern on a quiet stone bridge at dusk. ${/fixture-(?:(?:bank|cg)-[\d-]+|framing-portrait)/.exec(prompt)?.[0] ?? ''}`,
+							pose: 'standing',
+							camera: 'wide shot',
+							lighting: 'dusk light',
+							mood: 'quiet',
+						},
+						'stop',
+						'submit_image_slots',
+					)
 		if (operation === 'preview') {
 			// No fault targets preview or digest, so admissions always carry the
 			// flat text tokens here; the SSE usage must match the admission row.
-			const usage = {
-				prompt_tokens: (tokens ?? 2000) - 200,
-				completion_tokens: 200,
-				total_tokens: tokens ?? 2000,
-			}
 			if (isDigestRequest(body))
 				return kernelSse(
 					'submit_digest',
@@ -743,79 +933,108 @@ export function fakeRelay(
 				`Unexpected synthesis request; tools: ${tools.join(',') || '(none)'}`,
 			)
 		}
-		if (
-			operation === 'write' &&
-			pending.has('writing-503') &&
-			paragraphs.length > 1
-		)
-			return reply('scene', 'length')
-		if (operation === 'write')
-			return reply(
-				paragraphs
-					.map(
-						([, id, text]) =>
-							`scene 河灯-${currentChapter}-${Number(id)}\nsource p${id}\n\n: ${text}`,
-					)
-					.join('\n\n'),
-			)
-		if (fault === 'malformed' || fault === 'truncated')
+		if (fault === 'malformed' || fault === 'truncated') {
+			// Transport-level corruption: the tool arguments fail to decode (or the
+			// stream ends at the token limit), the kernel surfaces the error inside
+			// the same run and the next turn lands on the regular valid answer
+			// below — the simulated model corrects itself exactly where a real one
+			// would.
 			return reply('{', fault === 'truncated' ? 'length' : 'stop')
-		if (fault === 'reversed-staging-range')
-			return reply({ patch: 'PUT 4.=3:\n@bg room/day', items: [], merges: {} })
-		if (privateStaging) return reply({ patch: '', items: [], merges: {} })
-		const surplus =
-			fault === 'over-budget' ||
-			(repair && prompt.includes('new provider images; budget is'))
-		const cgCount = fault === 'concurrent-sunburst' ? 9 : surplus ? 13 : 0
+		}
+		assert.ok(staged, 'Stage prompt did not name a fixture scene')
+		const [, chapterNo, sceneNo] = staged
+		if (privateStaging)
+			return reply(
+				JSON.stringify({ directives: [], newAssets: [], merges: {} }),
+				'stop',
+				'submit_staging',
+			)
+		const cgCount =
+			fault === 'concurrent-sunburst' ? 9 : fault === 'over-budget' ? 17 : 0
 		const cgs = cgCount
 			? Array.from(
 					{ length: cgCount },
-					(_, i) => `cg-lantern-${scenes[0]?.[2]}-${scenes[0]?.[3]}-${i}`,
+					(_, i) => `cg-lantern-${chapterNo}-${sceneNo}-${i}`,
 				)
 			: []
-		assert.ok(
-			scenes.length,
-			'Stage prompt did not contain a numbered fixture scene',
-		)
-		const placements = scenes.map(([, line, chapter, scene]) => ({
-			line: Number(line) + 3,
-			bg: fault === 'invalid-id' ? 'room' : `bank-${chapter}-${scene}/day`,
-		}))
+		const bg =
+			fault === 'invalid-id' ? 'room' : `bank-${chapterNo}-${sceneNo}/day`
 		const framingPortrait =
-			faults.includes('drawing-framing-exhausted') && scenes[0]?.[2] === '2'
-		return reply({
-			patch: placements
-				.flatMap(({ line, bg }, i) => [
-					`PUT <${line}:`,
-					`@bg ${bg}`,
-					`@show ${characterEntityId}/${framingPortrait ? 'coat' : 'uniform'}/neutral center`,
-					...(i === 0 ? cgs.map((id) => `@cg ${id}`) : []),
-				])
-				.join('\n'),
-			items: [
-				...(framingPortrait
-					? [
+			faults.includes('drawing-framing-exhausted') && chapterNo === '2'
+		const sprite = `${characterEntityId}/${framingPortrait ? 'coat' : 'uniform'}/neutral`
+		const directives = [
+			// reversed-staging-range is the PUT/CUT era's bad-edit fault; its kernel
+			// analogue is an anchor that is not a line of the scene.
+			...(fault === 'reversed-staging-range'
+				? [{ afterLineId: 'ffff', op: 'bg', args: { asset: bg } }]
+				: []),
+			{ afterLineId: '', op: 'bg', args: { asset: bg } },
+			{
+				afterLineId: '',
+				op: 'show',
+				args: { asset: sprite, slot: 'center' },
+			},
+			...cgs.map((id) => ({ afterLineId: '', op: 'cg', args: { asset: id } })),
+		]
+		const newAssets = [
+			// The uniform sprite is registered for good after chapter 1; a careful
+			// director reads the registry summary in its own context and stops
+			// redeclaring it, exactly like the reuse rules demand.
+			...(framingPortrait
+				? prompt.includes(`"id":"${characterEntityId}/coat/neutral"`)
+					? []
+					: [
 							{
 								id: `${characterEntityId}/coat/neutral`,
 								kind: 'character',
 								description:
 									'Ada wearing her raincoat (fixture-framing-portrait).',
+								reason: '首次出现',
 							},
 						]
-					: []),
-				...placements.map(({ bg }) => ({
-					id: bg,
-					kind: 'location',
-					description: `Stone steps above a lantern-lit river (${bg.replace('bank-', 'fixture-bank-')}).`,
-				})),
-				...cgs.map((id) => ({
-					id,
-					kind: 'cg',
-					description: `A lantern reflected in water (${id.replace('cg-lantern-', 'fixture-cg-')}).`,
-				})),
-			],
-			merges: {},
-		})
+				: prompt.includes(`"id":"${characterEntityId}/uniform/neutral"`)
+					? []
+					: [
+							{
+								id: sprite,
+								kind: 'character',
+								description: 'Ada in her school uniform.',
+								reason: '首次出现',
+							},
+						]),
+			...(fault === 'invalid-id'
+				? []
+				: [
+						{
+							id: bg,
+							kind: 'location',
+							description: `Stone steps above a lantern-lit river (${bg.replace('bank-', 'fixture-bank-')}).`,
+							reason: '首次出现',
+						},
+					]),
+			...cgs.map((id) => ({
+				id,
+				kind: 'cg',
+				description: `A lantern reflected in water (${id.replace('cg-lantern-', 'fixture-cg-')}).`,
+				reason: '关键时刻',
+			})),
+		]
+		// Verify feedback arrives inside the run: a declaration another scene
+		// already landed (or that is simply registered) must not be resubmitted.
+		// The simulated model reads the rejection and drops exactly those items.
+		const rejectedDeclarations = new Set(
+			[...prompt.matchAll(/asset "([^"]+)" is already available/g)].map(
+				(match) => match[1],
+			),
+		)
+		const correctedAssets = rejectedDeclarations.size
+			? newAssets.filter((item) => !rejectedDeclarations.has(item.id))
+			: newAssets
+		return reply(
+			JSON.stringify({ directives, newAssets: correctedAssets, merges: {} }),
+			'stop',
+			'submit_staging',
+		)
 	}
 	return {
 		fetch,

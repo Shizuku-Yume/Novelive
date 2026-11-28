@@ -19,6 +19,7 @@ type Action =
 	| 'production.continue'
 	| 'production.stop'
 	| 'production.prioritizeChapter'
+	| 'production.pickAssetCandidate'
 	| 'production.retryChapter'
 
 /** `production.get` 调用句柄：页面只需要 promise 与取消能力。 */

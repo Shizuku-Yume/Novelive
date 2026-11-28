@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
 import { ArtProduction } from '../../packages/creator/src/pipeline/art'
-import { writeChapter } from '../../packages/creator/src/pipeline/writing'
+import { writeChapterScript } from '../../packages/creator/src/pipeline/writing'
 import { Project } from '../../packages/creator/src/project'
 import { loadPlayerChapter } from '../../packages/creator/src/project/player'
 import { productionBible } from '../../packages/creator/src/project/production-worker'
@@ -16,6 +16,7 @@ import { synthesizeVolume } from '../../packages/creator/src/synthesis'
 import { prepareSeries } from '../../packages/creator/src/synthesis/incremental'
 import {
 	concatenateStyles,
+	defaultWorkSettings,
 	overlayEntries,
 	projectFiles,
 } from '../../packages/format/src/model'
@@ -307,27 +308,81 @@ test('volume two art reuses a drawn series character and writer uses target lang
 		expect(await service.draw(job, art)).toEqual({ status: 'drawn' })
 	expect((await service.registry()).entries[0].status).toBe('drawn')
 	expect(imageFetch).not.toHaveBeenCalled()
+	// The kernel-era writer is a two-step agent flow (spec §4.3): chapter.plan
+	// then scene.write, both structured tool-calling runs. The responder keys
+	// on the finish tools declared per request; the second writer turn already
+	// carries the check_nvs tool result and submits the scene.
+	const nvs =
+		'scene Arrival\nsource p0001-p0001\n\nlin: Lin Xiao held the Star Key.'
 	const requests: string[] = []
+	const toolCalls = (
+		body: unknown,
+	): { tools: string[]; toolResults: number; text: string } => {
+		const typed = body as {
+			tools?: { function?: { name?: string } }[]
+			messages?: { role?: string; content?: unknown }[]
+		}
+		return {
+			tools: (typed.tools ?? [])
+				.map((tool) => tool.function?.name)
+				.filter((name): name is string => typeof name === 'string'),
+			toolResults: (typed.messages ?? []).filter(({ role }) => role === 'tool')
+				.length,
+			text: JSON.stringify(typed.messages),
+		}
+	}
 	const synthetic: typeof fetch = async (input, init) => {
-		requests.push(
-			JSON.stringify((await new Request(input, init).json()).messages),
-		)
-		return sse('scene Arrival\nsource p0001\nlin: Lin Xiao held the Star Key.')
+		const body = await new Request(input, init).json()
+		const { tools, toolResults } = toolCalls(body)
+		requests.push(JSON.stringify(body.messages))
+		if (tools.includes('submit_plan'))
+			return kernelSse('submit_plan', {
+				scenes: [
+					{
+						title: 'Arrival',
+						from: 'p0001',
+						to: 'p0001',
+						cast: ['lin'],
+						beats: ['Lin Xiao holds the Star Key'],
+						targetLines: 1,
+					},
+				],
+			})
+		if (tools.includes('submit_scene')) {
+			if (toolResults === 0) return kernelSse('check_nvs', { nvs })
+			return kernelSse('submit_scene', { nvs, proposedMarks: [] })
+		}
+		throw new Error(`Unexpected writer request tools: ${tools.join(',')}`)
 	}
 	const options = fixtureOptions(synthetic)
 	options.script.speakers = ['lin']
-	const result = await writeChapter(
+	const result = await writeChapterScript(
 		{
+			workId: second.workId,
 			chapterId: second.chapterIds[0],
 			language: 'en',
-			continuity: { kind: 'none' },
 			paragraphs: [{ id: 'p0001', text: book.chapters[0].paragraphs[0] }],
-			bible: JSON.stringify(bible),
-			terms: { 星钥: 'Star Key' },
-			canonicalNames: {
-				characters: bible.character,
-				locations: bible.location,
+			contextPack: {
+				chapterId: second.chapterIds[0],
+				characters: {
+					voice: bible.character.map((entry) => ({
+						characterId: entry.id,
+						name: entry.name,
+						...(entry.originalName && entry.originalName !== entry.name
+							? { originalName: entry.originalName }
+							: {}),
+						samples: [],
+					})),
+					visual: [],
+				},
+				relations: [],
+				terms: [{ original: '星钥', written: 'Star Key' }],
+				locations: [],
+				rules: { requirements: '', work: [], chapter: [] },
 			},
+			settings: defaultWorkSettings(),
+			proposeMarks: false,
+			preset: { style: '', constraints: '', replacements: [] },
 		},
 		options,
 	)
@@ -335,6 +390,7 @@ test('volume two art reuses a drawn series character and writer uses target lang
 	expect(requests.join('\n')).toContain('林晓 → Lin Xiao (ID: lin)')
 	expect(requests.join('\n')).toContain('星钥 → Star Key')
 	expect(result.scenes).toHaveLength(1)
+	expect(result.ok).toBe(true)
 })
 
 test('incremental preparation reports volume one before later work, passes digests and effective Bible, and resumes', async () => {

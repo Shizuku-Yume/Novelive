@@ -15,14 +15,19 @@ import {
 	sceneId,
 } from '@novelive/format/model'
 import type { Proposal, RewriteProposal } from '../contract'
-import { proposalSchema, subtaskRoles } from '../contract'
-import type { TextConnection } from '../models/text'
+import { proposalSchema } from '../contract'
 
 const reason = str()
 const schemas = {
 	bible: obj({ volumeId: entityId, changes: completeBiblePatchSchema, reason }),
 	glossary: obj({ volumeId: entityId, changes: glossaryPatchSchema, reason }),
 	requirements: obj({ text: str(), reason }),
+	rule: obj({
+		scope: oneOf(['work', 'chapter'] as const),
+		chapterId: opt(entityId),
+		rule: str(),
+		reason,
+	}),
 	rewriteScene: obj({
 		chapterId: entityId,
 		sceneId,
@@ -40,18 +45,44 @@ export type PreparedProposal = Pick<
 	Proposal,
 	'payload' | 'prompt' | 'chapterIds'
 >
+/** Terminal state of a workflow started by an approved proposal. */
+export type JobOutcome = {
+	status: 'done' | 'failed' | 'cancelled'
+	summary: string
+}
+
+/**
+ * A long-running workflow started by approving a proposal. The chat service
+ * awaits `watch` in the background and writes the outcome back into the session
+ * as a `<job-result job="…" status="…">` user message that wakes the controller.
+ */
+export type ProposalJob = {
+	jobId: string
+	/** One-line creator-facing description of what was started. */
+	summary: string
+	watch(signal: AbortSignal): Promise<JobOutcome>
+}
+
 export interface ProposalActions {
 	/** Read-only: validate the target, compute impact, and stamp the current revision. */
 	prepare(
 		intent: ProposalIntent,
 		signal: AbortSignal,
 	): Promise<PreparedProposal>
-	/** Check expectedRevision again at the domain write boundary; use proposal.id for idempotency. */
+	/**
+	 * Check expectedRevision again at the domain write boundary; use proposal.id for idempotency.
+	 * When the approval starts a long-running workflow (redoChapter, resynthesizeVolume),
+	 * the returned `job` is tracked: its outcome is written back into the session.
+	 */
 	applyIfCurrent(
 		proposal: Proposal,
 		signal: AbortSignal,
 	): Promise<
-		| { status: 'applied'; rewrite?: RewriteProposal }
+		| {
+				status: 'applied'
+				rewrite?: RewriteProposal
+				job?: ProposalJob
+		  }
 		| { status: 'stale' }
 		| { status: 'restricted'; reason: string }
 	>
@@ -61,10 +92,34 @@ const names: Record<Kind, string> = {
 	bible: 'propose_bible_change',
 	glossary: 'propose_glossary_change',
 	requirements: 'propose_adaptation_notes',
+	rule: 'propose_rule',
 	rewriteScene: 'propose_rewrite_scene',
 	redrawImage: 'propose_redraw_image',
 	redoChapter: 'propose_redo_chapter',
 	resynthesizeVolume: 'propose_resynthesize_volume',
+}
+
+/**
+ * When to use / not use each proposal kind, written for the controller. These
+ * descriptions are the only guidance the model gets about the proposal family,
+ * so each names its target, its effect once approved, and its alternatives.
+ */
+const descriptions: Record<Kind, string> = {
+	bible:
+		'Propose changes to bible entries (characters, locations, terms) of one volume for the creator to review. Use when the bible itself is wrong or incomplete. Never claim that proposing applies a change.',
+	glossary:
+		'Propose changes to the translation glossary of one volume for the creator to review. Use for name/term spelling decisions. Never claim that proposing applies a change.',
+	requirements:
+		'Propose rewriting the work-level adaptation requirements (free-text direction given to every writing pass) for the creator to review. Use for durable style or adaptation instructions that should apply to the whole work. Never claim that proposing applies a change.',
+	rule: 'Propose one standing rule (work-wide or for one chapter) for the creator to review. Rules constrain future writing, review and staging passes; use for durable preferences the creator stated or repeated corrections you observed. Prefer requirements when the instruction is about overall adaptation direction rather than a specific rule. Never claim that proposing applies a change.',
+	rewriteScene:
+		'Propose rewriting exactly one scene of one chapter with an instruction, for the creator to review. Use for localized text changes; the creator reviews the rewrite as a diff before it is applied. Never claim that proposing applies a change.',
+	redrawImage:
+		'Propose redrawing one image asset, optionally with an instruction, for the creator to review. Use when a drawn asset is wrong or the creator asks for a visual change. Never claim that proposing applies a change.',
+	redoChapter:
+		'Propose redoing one chapter end to end (writing, review, staging, drawing) for the creator to review. The chapter re-enters the production queue once approved. Use only when a scene-scoped rewrite cannot fix the problem. Never claim that proposing applies a change.',
+	resynthesizeVolume:
+		'Propose re-running preview and synthesis for one volume for the creator to review. Use when the source text or adaptation direction changed so much that the volume bible and previews must be rebuilt. Never claim that proposing applies a change.',
 }
 const proposalCheck = compile(proposalSchema)
 export function checkProposal(proposal: Proposal, kind: Kind) {
@@ -89,7 +144,7 @@ export function proposalTools(
 		return {
 			name,
 			label: name,
-			description: `Propose a ${kind} change for the creator to review. Never claim that proposing applies a change.`,
+			description: descriptions[kind],
 			parameters: schemas[kind],
 			constrainedSampling: { type: 'json_schema', strict: 'prefer' },
 			async execute(toolCallId, args) {
@@ -104,39 +159,4 @@ export function proposalTools(
 		}
 	}
 	return (Object.keys(schemas) as Kind[]).map(tool)
-}
-
-export type ChildRole = (typeof subtaskRoles)[number]
-export type ChildAgent = {
-	model(): TextConnection | Promise<TextConnection>
-	instructions: string
-}
-export type ChildAgents = Partial<Record<ChildRole, ChildAgent>>
-export function spawnTool(
-	children: ChildAgents,
-	run: (
-		id: string,
-		role: ChildRole,
-		task: string,
-		context?: string,
-	) => Promise<string>,
-) {
-	const roles = subtaskRoles.filter((role) => children[role])
-	if (!roles.length) return []
-	const parameters = obj({
-		role: oneOf(roles),
-		task: str(),
-		context: opt(str()),
-	})
-	const tool: AgentTool<typeof parameters> = {
-		name: 'spawn_agent',
-		label: '委派子任务',
-		description:
-			'Delegate a read-only task to a specialist with fresh context. Include all relevant context. DO NOT sleep, poll, or duplicate this subagent’s work.',
-		parameters,
-		async execute(id, { role, task, context }) {
-			return toolText(await run(id, role, task, context))
-		},
-	}
-	return [tool]
 }

@@ -504,6 +504,10 @@ function replayFetch(
 					mode: 'strict',
 					directory: options.fallbackDirectory,
 					reportMissing: false,
+					// Identity normalization must apply at the fallback too: the
+					// fallback cassette is recorded normalized, so an unnormalized
+					// lookup would miss every line-id-bearing kernel request.
+					normalizeIds: options.normalizeIds,
 				},
 				positions,
 			)

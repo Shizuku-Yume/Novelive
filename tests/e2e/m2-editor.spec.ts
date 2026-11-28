@@ -169,10 +169,10 @@ test('M2 editor preview locates source and current line, edits, undoes and previ
 			},
 		})
 		try {
+			const page = await app.firstWindow()
 			await app.evaluate(({ BrowserWindow }) =>
 				BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000),
 			)
-			const page = await app.firstWindow()
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
 			await page.evaluate(({ workId, chapterId }) => {
 				window.location.hash = `/work/${workId}/edit?chapterId=${chapterId}`

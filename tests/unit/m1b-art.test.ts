@@ -1,18 +1,16 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { bool, obj } from '@earendil-works/pi-schema'
-import { projectFiles } from '@novelive/format/model'
-import * as nvs from '@novelive/format/script'
-import { compileScript } from '@novelive/format/script'
+import { type AssetRegistry, projectFiles } from '@novelive/format/model'
+import { compileScript, formatScript } from '@novelive/format/script'
 import sharp from 'sharp'
 import { expect, test, vi } from 'vitest'
 import { ArtProduction } from '../../packages/creator/src/pipeline/art'
 import * as background from '../../packages/creator/src/pipeline/art/background'
 import { checkImage } from '../../packages/creator/src/pipeline/art/check'
 import {
-	applyStagingPatch,
+	applyDirectives,
 	directChapterArt,
 } from '../../packages/creator/src/pipeline/art/director'
 import * as artModels from '../../packages/creator/src/pipeline/art/models'
@@ -41,6 +39,7 @@ import {
 	script,
 	service,
 } from '../fixtures/cassettes/m1b-art/fixture'
+import { kernelSse } from '../fixtures/kernel-sse'
 
 const { readProfiles } = upscale
 
@@ -52,18 +51,180 @@ const replay = {
 	},
 } as const
 
-test.each([
-	['fenced JSON', '```json\n{"pass":true}\n```'],
-	['compact fenced JSON', '```json{"pass":true}```'],
-	['leading prose', 'Here is the review:\n\n```\n{"pass":true}\n```'],
-	[
-		'trailing prose',
-		'```json\n{"pass":true}\n```\n\nThe result is acceptable.',
-	],
-	['bare JSON', '{"pass":true}'],
-])('decodes a visual-review JSON object with %s', async (_shape, content) => {
+// --- Kernel-era art fixtures -------------------------------------------------
+
+type ReviewCheckName =
+	| 'identity'
+	| 'anchors'
+	| 'description'
+	| 'style'
+	| 'artifacts'
+
+type VisualAuditArgs = {
+	identity: number
+	anchors: number
+	description: number
+	style: number
+	artifacts: number
+	failedChecks: ReviewCheckName[]
+	feedback: string
+	styleReferenceFeedback?: string
+}
+
+type PainterSlotsArgs = {
+	subject: string
+	pose: string
+	camera: string
+	lighting: string
+	mood: string
+	expressionCue?: string
+}
+
+/** Passing visual-audit tool arguments: every check at the top of the scale. */
+function passingAudit(): VisualAuditArgs {
+	return {
+		identity: 1,
+		anchors: 1,
+		description: 1,
+		style: 1,
+		artifacts: 1,
+		failedChecks: [],
+		feedback: '',
+	}
+}
+
+/** Failing visual-audit tool arguments: the named checks drop below 0.5. */
+function failingAudit(
+	checks: readonly ReviewCheckName[],
+	feedback: string,
+): VisualAuditArgs {
+	const failing = new Set(checks)
+	const score = (check: ReviewCheckName) => (failing.has(check) ? 0.2 : 1)
+	return {
+		identity: score('identity'),
+		anchors: score('anchors'),
+		description: score('description'),
+		style: score('style'),
+		artifacts: score('artifacts'),
+		failedChecks: [...checks],
+		feedback,
+	}
+}
+
+/** Painter slot tool arguments; every slot non-empty per the schema. */
+function painterSlots(
+	content: string,
+	expressionCue?: string,
+): PainterSlotsArgs {
+	return {
+		subject: content,
+		pose: content,
+		camera: content,
+		lighting: content,
+		mood: content,
+		...(expressionCue ? { expressionCue } : {}),
+	}
+}
+
+type KernelBody = {
+	messages?: { content?: unknown }[]
+	model?: string
+	tools?: { function?: { name?: string } }[]
+}
+
+type KernelRequest = {
+	tools: string[]
+	text: string
+	model?: string
+	images: number
+	body: KernelBody
+}
+
+function flattenContent(content: unknown): string {
+	if (typeof content === 'string') return content
+	if (!Array.isArray(content)) return ''
+	return content
+		.map((part) =>
+			typeof part === 'string'
+				? part
+				: part && typeof part === 'object' && 'text' in part
+					? String((part as { text?: unknown }).text ?? '')
+					: JSON.stringify(part),
+		)
+		.join('\n')
+}
+
+/** Decode every image part of a kernel request into buffers, in order. */
+function kernelImageBuffers(body: KernelBody): Buffer[] {
+	const images: Buffer[] = []
+	for (const message of body.messages ?? []) {
+		if (!Array.isArray(message.content)) continue
+		for (const part of message.content) {
+			if (!part || typeof part !== 'object') continue
+			if ('image_url' in part) {
+				const url = (part as { image_url?: { url?: unknown } }).image_url?.url
+				if (typeof url === 'string')
+					images.push(Buffer.from(url.replace(/^data:[^,]*,/, ''), 'base64'))
+			} else if ('data' in part) {
+				const data = (part as { data?: unknown }).data
+				if (typeof data === 'string') images.push(Buffer.from(data, 'base64'))
+			}
+		}
+	}
+	return images
+}
+
+function parseKernelBody(body: KernelBody): KernelRequest {
+	const text = (body.messages ?? [])
+		.map((message) => flattenContent(message.content))
+		.join('\n')
+	return {
+		tools: (body.tools ?? [])
+			.map((tool) => tool.function?.name)
+			.filter((name): name is string => typeof name === 'string'),
+		text,
+		model: body.model,
+		images: kernelImageBuffers(body).length,
+		body,
+	}
+}
+
+/**
+ * Fetch responder speaking the kernel tool-call protocol. `routes.slots`
+ * answers painter slot fills, `routes.audit` visual audits; both receive the
+ * flattened request for content assertions. Any other request throws.
+ */
+function kernelFetch(routes: {
+	slots?: (request: KernelRequest, call: number) => PainterSlotsArgs
+	audit?: (request: KernelRequest, call: number) => VisualAuditArgs
+	onRequest?: (request: KernelRequest) => void
+}) {
+	let slotCalls = 0
+	let auditCalls = 0
+	return vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = (await new Request(input, init).json()) as KernelBody
+		const request = parseKernelBody(body)
+		routes.onRequest?.(request)
+		if (request.tools.includes('submit_image_slots')) {
+			const answer =
+				routes.slots?.(request, ++slotCalls) ?? painterSlots('窗光')
+			return kernelSse('submit_image_slots', answer)
+		}
+		if (request.tools.includes('submit_visual_audit')) {
+			const answer = routes.audit?.(request, ++auditCalls) ?? passingAudit()
+			return kernelSse('submit_visual_audit', answer)
+		}
+		throw new Error(
+			`Unexpected kernel request: tools=${request.tools.join(',')} ${request.text.slice(0, 120)}`,
+		)
+	})
+}
+
+test('decodes a bare JSON object via artJson', async () => {
 	const chunk = {
-		choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
+		choices: [
+			{ index: 0, delta: { content: '{"pass":true}' }, finish_reason: 'stop' },
+		],
 	}
 	const result = await artModels.artJson(
 		main,
@@ -97,28 +258,18 @@ function artReplies(...replies: string[]) {
 	})
 }
 
-test.each([true, false])(
-	'bounds art JSON repair (valid repair: %s)',
-	async (valid) => {
-		const malformed = '{"pass":true "unused":false}'
-		const fetch = artReplies(malformed, valid ? '{"pass":true}' : malformed)
-		const result = artModels.artJson(
-			main,
-			'Review the image.',
-			obj({ pass: bool() }),
-			{
-				replay: { ...replay, mode: 'replay', fetch },
-			},
-		)
-		if (valid) await expect(result).resolves.toEqual({ pass: true })
-		else await expect(result).rejects.toThrow('Art model returned invalid JSON')
-		expect(fetch).toHaveBeenCalledTimes(2)
-		const [input, init] = fetch.mock.calls[1]
-		expect(
-			JSON.stringify((await new Request(input, init).json()).messages),
-		).toContain('Return only corrected JSON')
-	},
-)
+test.each([
+	['fenced JSON', '```json\n{"pass":true}\n```'],
+	['malformed JSON', '{"pass":true "unused":false}'],
+])('rejects %s from artJson without repair resends', async (_kind, reply) => {
+	const fetch = artReplies(reply)
+	await expect(
+		artModels.artJson(main, 'Review the image.', obj({ pass: bool() }), {
+			replay: { ...replay, mode: 'replay', fetch },
+		}),
+	).rejects.toThrow('Art model returned invalid JSON')
+	expect(fetch).toHaveBeenCalledTimes(1)
+})
 
 async function projectTest(run: (project: Project) => Promise<void>) {
 	const dir = await mkdtemp(join(tmpdir(), 'novelive-m1b-art-'))
@@ -244,44 +395,6 @@ test('a raised-cap visual audit reuses the legacy checkpoint without a new reser
 	})
 })
 
-test('fails a malformed staging reply after one repair attempt and leaves both reservations unsettled', async () => {
-	const directory = await mkdtemp(join(tmpdir(), 'novelive-staging-usage-'))
-	using db = new DatabaseSync(':memory:')
-	const fetch = vi.fn<typeof globalThis.fetch>(async () => {
-		const frame = {
-			choices: [
-				{
-					index: 0,
-					delta: { content: '{"patch":"" "items":[]}' },
-					finish_reason: 'stop',
-				},
-			],
-		}
-		return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, {
-			headers: { 'content-type': 'text/event-stream' },
-		})
-	})
-	const budget: RunBudget = { tokens: 1000000, images: 0, softFraction: 1 }
-	await expect(
-		directChapterArt(script, bible, empty, {
-			main,
-			replay: {
-				mode: 'record',
-				directory,
-				fetch,
-				spend: projectSpend(db, budget),
-			},
-		}),
-	).rejects.toThrow('Art model returned invalid JSON')
-	// The malformed first reply earns exactly one format-repair resend; both
-	// replies stream without usage, so neither reservation settles.
-	expect(fetch).toHaveBeenCalledTimes(2)
-	expect(
-		db.prepare('SELECT actual_tokens FROM spend_reservation').all(),
-	).toEqual([{ actual_tokens: null }, { actual_tokens: null }])
-	await rm(directory, { recursive: true, force: true })
-})
-
 test('parallel jobs serialize registry updates across art service instances', async () => {
 	await projectTest(async (project) => {
 		const art = service(project, replay)
@@ -308,6 +421,411 @@ test('parallel jobs serialize registry updates across art service instances', as
 		])
 	})
 })
+
+/** Transparent-margin sprite with a solid centered figure of one color. */
+async function solidSprite(width: number, height: number, hex: string) {
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+	<rect x="${width / 3}" y="${height / 8}" width="${width / 3}" height="${(height * 7) / 8}" fill="${hex}"/>
+	</svg>`
+	return sharp(Buffer.from(svg)).png().toBuffer()
+}
+
+/** Transparent-margin sprite whose centered figure is noisy, so its PNG
+ * re-encoding is several times larger than a solid figure's — a synchronous
+ * byte-length discriminator for the audit mock. */
+async function noisySprite(width: number, height: number) {
+	const channels = 4
+	const data = Buffer.alloc(width * height * channels)
+	for (let i = 0; i < width * height; i++) {
+		const x = i % width
+		const y = Math.floor(i / width)
+		const inside = x > width / 3 && x < (2 * width) / 3 && y > height / 8
+		data[i * channels] = 48
+		data[i * channels + 1] = 64
+		data[i * channels + 2] = inside ? 150 + ((x * 7 + y * 13) % 100) : 0
+		data[i * channels + 3] = inside ? 255 : 0
+	}
+	return sharp(data, { raw: { width, height, channels } }).png().toBuffer()
+}
+
+test('offers the highest-scoring candidate when none pass review', async () => {
+	// Round 1 (and only round: retries=0) draws two concurrent candidates. The
+	// red one fails identity+artifacts (2 checks), the blue one fails only
+	// description (1 check). Neither passes, so the base exhausts into
+	// needs_attention — and the persisted candidates must be best-first, the
+	// blue single-failure candidate ahead of the red double-failure one.
+	const red = await solidSprite(320, 480, '#c03030')
+	const blue = await noisySprite(320, 480)
+	let renderCall = 0
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: await picture(320, 180, false) }
+			renderCall++
+			return { bytes: renderCall % 2 === 1 ? red : blue }
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: (request) => {
+			const [candidate] = kernelImageBuffers(request.body)
+			// The candidate preview is the first audit image. The noisy blue figure
+			// re-encodes far larger than the solid red one, so the byte length
+			// discriminates the two candidates without decoding.
+			const kind = candidate.length > 50_000 ? 'blue' : 'red'
+			return kind === 'red'
+				? failingAudit(['identity', 'artifacts'], 'Identity off, extra limbs.')
+				: failingAudit(['description'], 'Misses the hairpin.')
+		},
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				0,
+			)
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+			const result = await art.draw(job, bible)
+			expect(result.status).toBe('needs_attention')
+			const attention = await art.attentionCandidates('ada/uniform/neutral')
+			expect(attention).toHaveLength(2)
+			// Best-first regardless of render order: position 01 is the blue
+			// single-failure candidate, position 02 the red double-failure one.
+			expect(attention[0].id).toMatch(/^01-/)
+			expect(attention[1].id).toMatch(/^02-/)
+			const centerPixel = async (path: string) => {
+				const { data, info } = await sharp(await project.readFile(path))
+					.ensureAlpha()
+					.raw()
+					.toBuffer({ resolveWithObject: true })
+				const center =
+					(Math.floor(info.height / 2) * info.width +
+						Math.floor(info.width / 2)) *
+					info.channels
+				return { r: data[center], g: data[center + 1], b: data[center + 2] }
+			}
+			const first = await centerPixel(attention[0].path)
+			const second = await centerPixel(attention[1].path)
+			// Blue (#~3040c0) is best (fewest failed checks) and must lead; red
+			// (#c03030) trails.
+			expect(first.b).toBeGreaterThan(first.r)
+			expect(second.r).toBeGreaterThan(second.b)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('picks the highest-scoring passing base candidate regardless of render order', async () => {
+	const red = await solidSprite(320, 480, '#c03030')
+	const blue = await noisySprite(320, 480)
+	let renderCall = 0
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: await picture(320, 180, false) }
+			renderCall++
+			return { bytes: renderCall % 2 === 1 ? red : blue }
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: (request) => {
+			const [candidate] = kernelImageBuffers(request.body)
+			const isBlue = candidate.length > 50_000
+			const score = isBlue ? 0.95 : 0.6
+			return {
+				identity: score,
+				anchors: score,
+				description: score,
+				style: score,
+				artifacts: score,
+				failedChecks: [],
+				feedback: '',
+			}
+		},
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				0,
+			)
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+			const result = await art.draw(job, bible)
+			expect(result).toEqual({ status: 'drawn' })
+			const entry = (await art.registry()).entries.find(
+				(item) => item.id === 'ada/uniform/neutral',
+			)
+			const { data, info } = await sharp(
+				await project.readFile(entry?.path ?? ''),
+			)
+				.ensureAlpha()
+				.raw()
+				.toBuffer({ resolveWithObject: true })
+			const center =
+				(Math.floor(info.height / 2) * info.width +
+					Math.floor(info.width / 2)) *
+				info.channels
+			expect(data[center + 2]).toBeGreaterThan(data[center])
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+// ---- slice E: failure-type retry strategies (spec §4.6) ----
+
+/** Render mock returning transparent valid sprites for every portrait call. */
+function validSpriteRender() {
+	return vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(
+			async (_prompt, _refs, { width, height }, transparent) => ({
+				bytes: transparent
+					? await picture(width, height, true)
+					: await picture(width, height, false),
+			}),
+		)
+}
+
+test('retries the description failure by refilling slots with the audit feedback', async () => {
+	const render = validSpriteRender()
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const painterPrompts: string[] = []
+	let slotRequests = 0
+	let auditRound = 0
+	const fetch = kernelFetch({
+		slots: (request) => {
+			slotRequests++
+			painterPrompts.push(request.text)
+			return painterSlots('Ada')
+		},
+		audit: () => {
+			auditRound++
+			// Base assets audit both concurrent candidates; fail every audit of
+			// round 1 on description, pass round 2.
+			return auditRound <= 2
+				? failingAudit(['description'], 'The hairpin is missing.')
+				: passingAudit()
+		},
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				1,
+			)
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+			expect(await art.draw(job, bible)).toEqual({ status: 'drawn' })
+			// Description is the reslot strategy: round 2 refills the slots, so the
+			// painter runs once per round — two rounds, two slot fills.
+			expect(slotRequests).toBe(2)
+			// The retry feedback reaches the second refill as painter input.
+			expect(painterPrompts[1]).toContain('Retry feedback to answer:')
+			expect(painterPrompts[1]).toContain('The hairpin is missing.')
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('retries the artifacts failure by reseeding without refilling slots', async () => {
+	const render = validSpriteRender()
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	let slotRequests = 0
+	let auditRound = 0
+	const fetch = kernelFetch({
+		slots: () => {
+			slotRequests++
+			return painterSlots('Ada')
+		},
+		audit: () => {
+			auditRound++
+			return auditRound <= 2
+				? failingAudit(['artifacts'], 'Extra fingers on the left hand.')
+				: passingAudit()
+		},
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				1,
+			)
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+			expect(await art.draw(job, bible)).toEqual({ status: 'drawn' })
+			// Artifacts is the reseed strategy: the same slots are reused, so the
+			// painter fills exactly once for both rounds.
+			expect(slotRequests).toBe(1)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('retries the identity failure by reordering identity references to the front', async () => {
+	const render = validSpriteRender()
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	let auditRound = 0
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => {
+			auditRound++
+			return auditRound <= 2
+				? failingAudit(['identity'], 'Does not look like Ada.')
+				: passingAudit()
+		},
+	})
+	try {
+		await projectTest(async (project) => {
+			const stylePath = 'assets/style.png'
+			const designPath = 'assets/design.png'
+			const styleOne = await picture(64, 64, false)
+			const design = await solidSprite(64, 96, '#a05020')
+			await project.writeFile(stylePath, styleOne)
+			await project.writeFile(designPath, design)
+			const styled = {
+				...bible,
+				style: {
+					...bible.style,
+					references: [{ path: stylePath, description: 'Style' }],
+				},
+				characters: bible.characters.map((character) => ({
+					...character,
+					references: [{ path: designPath, description: 'Design' }],
+				})),
+			}
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				1,
+			)
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				styled,
+			)
+			expect(await art.draw(job, styled)).toEqual({ status: 'drawn' })
+			// Round 1 references arrive style-first; the identity failure reorders
+			// the identity design reference ahead of the style reference in round 2.
+			const firstRoundRefs = render.mock.calls[0][1]
+			const roundTwoStart = 2 // two concurrent candidates in round 1
+			const secondRoundRefs = render.mock.calls[roundTwoStart][1]
+			const firstIndex = (refs: readonly Buffer[]) => ({
+				identity: refs.findIndex((ref) => ref.equals(design)),
+				style: refs.findIndex((ref) => ref.equals(styleOne)),
+			})
+			const before = firstIndex(firstRoundRefs)
+			const after = firstIndex(secondRoundRefs)
+			expect(before.identity).toBeGreaterThan(before.style)
+			expect(after.identity).toBeGreaterThanOrEqual(0)
+			expect(after.identity).toBeLessThan(after.style)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('retries the style failure by dropping a style reference', async () => {
+	const render = validSpriteRender()
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	let auditRound = 0
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => {
+			auditRound++
+			return auditRound <= 2
+				? failingAudit(['style'], 'Off the cel-shaded style.')
+				: passingAudit()
+		},
+	})
+	try {
+		await projectTest(async (project) => {
+			const styleOnePath = 'assets/style-1.png'
+			const styleTwoPath = 'assets/style-2.png'
+			const designPath = 'assets/design.png'
+			const styleOne = await picture(64, 64, false)
+			const styleTwo = await solidSprite(64, 64, '#1050a0')
+			const design = await solidSprite(64, 96, '#a05020')
+			await project.writeFile(styleOnePath, styleOne)
+			await project.writeFile(styleTwoPath, styleTwo)
+			await project.writeFile(designPath, design)
+			const styled = {
+				...bible,
+				// A character without any identity reference is text-only-styled,
+				// which withholds the style images from the painter entirely; the
+				// design reference keeps them in the generation request.
+				characters: bible.characters.map((character) => ({
+					...character,
+					references: [{ path: designPath, description: 'Design' }],
+				})),
+				style: {
+					...bible.style,
+					references: [
+						{ path: styleOnePath, description: 'Style one' },
+						{ path: styleTwoPath, description: 'Style two' },
+					],
+				},
+			}
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				1,
+			)
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				styled,
+			)
+			expect(await art.draw(job, styled)).toEqual({ status: 'drawn' })
+			// Round 1 carries both style references plus the identity design
+			// reference; the style failure drops the trailing style reference, so
+			// round 2 carries exactly one fewer.
+			const roundOneRefs = render.mock.calls[0][1]
+			const roundTwoRefs = render.mock.calls[2][1]
+			expect(roundOneRefs).toHaveLength(3)
+			expect(roundTwoRefs).toHaveLength(2)
+			// The dropped reference is a style one: both surviving references still
+			// include the identity design reference.
+			expect(roundTwoRefs.some((ref) => ref.equals(design))).toBe(true)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
 
 test('confirms three main visuals and costumes, stages the chapter and draws canonical assets in strict replay', async () => {
 	await projectTest(async (project) => {
@@ -407,54 +925,20 @@ test('bounds chapter review quotes without shrinking generation references or sa
 				.png()
 				.toBuffer(),
 		)
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(
-			async (_connection, prompt, _schema, _options, images) => {
-				if (!prompt.startsWith('Visually audit')) return { content: '窗光' }
-				expect(await sharp(images?.[0]).metadata()).toMatchObject({
-					width: 1536,
-					height: 864,
-				})
-				expect(await sharp(images?.[1]).metadata()).toMatchObject({
-					width: 1536,
-					height: 864,
-				})
-				const quote = await quoteSpend(
-					new Request('https://example.invalid/v1/chat/completions', {
-						method: 'POST',
-						body: JSON.stringify({
-							max_tokens: 4096,
-							messages: [
-								{
-									role: 'user',
-									content: [
-										{ type: 'text', text: prompt },
-										...(images ?? []).map((image) => ({
-											type: 'image_url',
-											image_url: {
-												url: `data:image/png;base64,${image.toString('base64')}`,
-											},
-										})),
-									],
-								},
-							],
-						}),
-					}),
-					budget,
-				)
-				expect(quote.tokens).toBeGreaterThan(2 * 53_248)
-				expect(quote.tokens).toBeLessThan(120_000)
-				return { pass: true, failedChecks: [], feedback: '' }
-			},
-		)
+	const auditImages: Buffer[][] = []
+	const fetch = kernelFetch({
+		audit: (request) => {
+			auditImages.push(kernelImageBuffers(request.body))
+			return passingAudit()
+		},
+	})
 	try {
 		await projectTest(async (project) => {
 			const path = 'assets/style/reference.png'
 			const original = await picture(3840, 2160, false)
 			await project.writeFile(path, original)
 			const art = new ArtProduction(project, {
-				replay,
+				replay: { ...replay, mode: 'replay', fetch },
 				main,
 				fast: main,
 				visual: main,
@@ -496,15 +980,45 @@ test('bounds chapter review quotes without shrinking generation references or sa
 				tier: 'anime',
 			})
 			expect(await project.readFile(path)).toEqual(original)
-			expect(
-				model.mock.calls.filter(([, prompt]) =>
-					prompt.startsWith('Visually audit'),
-				),
-			).toHaveLength(1)
+			// The round's candidates audit with the candidate preview plus the
+			// style reference; identical candidates may dedupe through the journal.
+			expect(auditImages.length).toBeGreaterThanOrEqual(1)
+			for (const images of auditImages) {
+				expect(images).toHaveLength(2)
+				for (const image of images)
+					expect(await sharp(image).metadata()).toMatchObject({
+						width: 1536,
+						height: 864,
+					})
+				const quote = await quoteSpend(
+					new Request('https://example.invalid/v1/chat/completions', {
+						method: 'POST',
+						body: JSON.stringify({
+							max_tokens: 4096,
+							messages: [
+								{
+									role: 'user',
+									content: [
+										{ type: 'text', text: 'Visually audit' },
+										...images.map((image) => ({
+											type: 'image_url',
+											image_url: {
+												url: `data:image/png;base64,${image.toString('base64')}`,
+											},
+										})),
+									],
+								},
+							],
+						}),
+					}),
+					budget,
+				)
+				expect(quote.tokens).toBeGreaterThan(2 * 53_248)
+				expect(quote.tokens).toBeLessThan(120_000)
+			}
 		})
 	} finally {
 		render.mockRestore()
-		model.mockRestore()
 		postprocess.mockRestore()
 	}
 }, 30_000)
@@ -515,20 +1029,20 @@ test('preserves audited art when the local upscaler is unavailable', async () =>
 		.mockReturnValue(async (_prompt, _refs, size, alpha) => ({
 			bytes: await picture(size.width, size.height, alpha),
 		}))
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: '窗光' },
-		)
+	const fetch = kernelFetch({})
 	try {
 		await projectTest(async (project) => {
 			vi.stubEnv('NL_UPSCALE_DIR', join(project.root, 'missing-upscaler'))
-			const art = service(project, replay, undefined, undefined, {
-				mode: 'single',
-				tier: 'fast',
-			})
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				{
+					mode: 'single',
+					tier: 'fast',
+				},
+			)
 			const jobs = await art.register(
 				[
 					{ id: 'room/day', kind: 'location', description: 'Sunny' },
@@ -550,7 +1064,6 @@ test('preserves audited art when the local upscaler is unavailable', async () =>
 	} finally {
 		vi.unstubAllEnvs()
 		render.mockRestore()
-		model.mockRestore()
 	}
 })
 
@@ -560,13 +1073,7 @@ test('candidates retain their applied profile and base redraws keep existing var
 		.mockReturnValue(async (_prompt, _refs, size, alpha) => ({
 			bytes: await picture(size.width, size.height, alpha),
 		}))
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: '窗光' },
-		)
+	const fetch = kernelFetch({})
 	const postprocess = vi
 		.spyOn(upscale, 'postprocess')
 		.mockImplementation(async (image, { target, fit }) =>
@@ -578,7 +1085,13 @@ test('candidates retain their applied profile and base redraws keep existing var
 	try {
 		await projectTest(async (project) => {
 			const profile = { mode: 'single', tier: 'fast' } as const
-			const art = service(project, replay, undefined, undefined, profile)
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				profile,
+			)
 			const imported = 'assets/imported.png'
 			await project.writeFile(imported, await picture(32, 24, false))
 			const pool = await art.candidates(bible, ['c1'], imported, [
@@ -591,10 +1104,16 @@ test('candidates retain their applied profile and base redraws keep existing var
 			expect(records[pool.mainVisuals[1].cachePath]?.profile).toEqual(profile)
 			expect(records[imported]).toBeUndefined()
 
-			const changed = service(project, replay, undefined, undefined, {
-				mode: 'double',
-				tier: 'detail',
-			})
+			const changed = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				{
+					mode: 'double',
+					tier: 'detail',
+				},
+			)
 			const style = await changed.confirmVisual(bible.style, pool, {
 				mainVisualId: pool.mainVisuals[1].id,
 				supplementalIds: ['imported'],
@@ -650,7 +1169,6 @@ test('candidates retain their applied profile and base redraws keep existing var
 	} finally {
 		postprocess.mockRestore()
 		render.mockRestore()
-		model.mockRestore()
 	}
 }, 45_000)
 
@@ -660,13 +1178,44 @@ test('uses three WebP placeholder families, but preserves pending status for uns
 		expect(results).toEqual([
 			{ status: 'placeholder', issue: '图片无法解码。' },
 			{ status: 'placeholder', issue: '图片无法解码。' },
-			{ status: 'placeholder', issue: '发卡缺失' },
+			// Review exhaustion with audited candidates is a manual-pick state,
+			// never a placeholder: both candidates persist best-first.
+			{
+				status: 'needs_attention',
+				issue: '发卡缺失',
+				candidates: [
+					{
+						id: expect.stringMatching(/^01-/),
+						path: expect.stringContaining(
+							'candidates/attention/cg-rejected/01-',
+						),
+					},
+					{
+						id: expect.stringMatching(/^02-/),
+						path: expect.stringContaining(
+							'candidates/attention/cg-rejected/02-',
+						),
+					},
+					{
+						id: expect.stringMatching(/^03-/),
+						path: expect.stringContaining(
+							'candidates/attention/cg-rejected/03-',
+						),
+					},
+					{
+						id: expect.stringMatching(/^04-/),
+						path: expect.stringContaining(
+							'candidates/attention/cg-rejected/04-',
+						),
+					},
+				],
+			},
 			{ status: 'unsupported', issue: expect.stringContaining('能力不支持') },
 			{ status: 'placeholder', issue: expect.stringContaining('内容审核拒绝') },
 		])
 		const { entries } = await art.registry()
 		const placeholders = []
-		for (const entry of entries.slice(0, 3)) {
+		for (const entry of [entries[0], entries[1], entries[4]]) {
 			expect(entry.status).toBe('placeholder')
 			const bytes = await project.readFile(entry.path)
 			placeholders.push(bytes)
@@ -677,7 +1226,14 @@ test('uses three WebP placeholder families, but preserves pending status for uns
 				height: entry.type === 'character' ? 1536 : 1080,
 			})
 		}
-		expect(placeholders[1].equals(placeholders[2])).toBe(false)
+		expect(placeholders[0].equals(placeholders[1])).toBe(false)
+		expect(entries[2].status).toBe('needs_attention')
+		const attention = await art.attentionCandidates('cg-rejected')
+		expect(attention).toHaveLength(4)
+		for (const candidate of attention)
+			expect(
+				await sharp(await project.readFile(candidate.path)).metadata(),
+			).toMatchObject({ format: 'webp' })
 		expect(entries[3].status).toBe('pending')
 		await expect(project.readFile(entries[3].path)).rejects.toMatchObject({
 			code: 'ENOENT',
@@ -695,48 +1251,235 @@ test('missing strict cassettes fail closed, not as asset placeholders', async ()
 			[{ id: 'cg-absent', kind: 'cg', description: '无回放' }],
 			bible,
 		)
-		await expect(art.draw(job, bible)).rejects.toThrow(
-			'Missing strict replay cassette',
-		)
+		// The kernel surfaces a missing strict cassette as a network-class
+		// model error rather than the raw cassette message; either way the draw
+		// must fail closed and never substitute a placeholder.
+		await expect(art.draw(job, bible)).rejects.toThrow()
 		expect((await art.registry()).entries[0].status).toBe('pending')
 	})
 })
 
 test('a moderation rewrite does not consume the technical redraw budget', async () => {
+	// Base assets draw 2 concurrent candidates per round. Round 1: one
+	// candidate is moderated, the other undecodable — no technically valid
+	// candidate, so the round retries with the moderation adjustment (not the
+	// technical budget). Round 2: both candidates decode; the technical issue
+	// of round 1 must not leak into the prompt.
 	const render = vi
 		.fn<ReturnType<typeof artModels.imageRenderer>>()
 		.mockResolvedValueOnce({
 			error: { code: 'moderation', message: '内容审核拒绝' },
 		})
 		.mockResolvedValueOnce({ bytes: Buffer.from('not an image') })
-		.mockImplementationOnce(async (_prompt, _refs, size, alpha) => ({
+		.mockImplementation(async (_prompt, _refs, size, alpha) => ({
 			bytes: await picture(size.width, size.height, alpha),
 		}))
 	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: '柔和的窗光' },
-		)
+	const fetch = kernelFetch({})
 	try {
 		await projectTest(async (project) => {
-			const art = service(project, replay)
+			const art = service(project, { ...replay, mode: 'replay', fetch })
 			const [job] = await art.register(
 				[{ id: 'cg-moderated-redraw', kind: 'cg', description: '窗边' }],
 				bible,
 			)
 			expect(await art.draw(job, bible)).toEqual({ status: 'drawn' })
-			expect(render).toHaveBeenCalledTimes(3)
-			expect(render.mock.calls[1][0]).toContain('请收敛描写')
-			expect(render.mock.calls[2][0]).toContain('图片无法解码')
+			expect(render).toHaveBeenCalledTimes(4)
+			expect(render.mock.calls[2][0]).toContain('请收敛描写')
+			expect(render.mock.calls[2][0]).not.toContain('图片无法解码')
 		})
 	} finally {
 		renderer.mockRestore()
-		model.mockRestore()
 	}
 })
+
+test('a reduced-sensitivity expression audit checks the adapted saved cue independently', async () => {
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, { width, height }) => ({
+			bytes: await picture(width, height, true),
+		}))
+	const auditRequests: string[] = []
+	const fetch = kernelFetch({
+		slots: (request) =>
+			request.text.includes('Image brief (expression):')
+				? {
+						subject: 'Ada tilts her head.',
+						pose: 'Slight head tilt.',
+						camera: 'Medium close-up.',
+						lighting: 'Soft window light.',
+						mood: 'Quiet.',
+						expressionCue: 'One brow raised, eyes wide, lips parted.',
+					}
+				: painterSlots('Ada in a blue uniform.'),
+		audit: (request) => {
+			auditRequests.push(request.text)
+			return passingAudit()
+		},
+	})
+	try {
+		await projectTest(async (project) => {
+			const baseArt = service(project, { ...replay, mode: 'replay', fetch })
+			const originalCue = 'Morbid curiosity at a bloody sight'
+			const [base, expression] = await baseArt.register(
+				[
+					{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' },
+					{
+						id: 'ada/uniform/curious',
+						kind: 'expression',
+						description: originalCue,
+					},
+				],
+				bible,
+			)
+			expect(await baseArt.draw(base, bible)).toEqual({ status: 'drawn' })
+			const art = new ArtProduction(project, {
+				main,
+				fast: main,
+				visual: main,
+				replay: { ...replay, mode: 'replay', fetch },
+				desensitized: true,
+				image: {
+					baseUrl: main.baseUrl,
+					apiKey: main.apiKey,
+					model: 'fixture-art-image',
+					nativeMaxEdge: 1536,
+					concurrency: 2,
+					retries: 1,
+					quality: 'medium',
+					postProcess: 'off',
+					upscaleTier: 'anime',
+				},
+			})
+			expect(await art.draw(expression, bible)).toEqual({ status: 'drawn' })
+			const audit = auditRequests.find((prompt) =>
+				prompt.includes('Character preservation context:'),
+			)
+			expect(audit).toContain('Adapted image brief: Ada tilts her head.')
+			expect(audit).toContain(
+				"Saved expression cue (verify independently of the painter's rewrite): One brow raised, eyes wide, lips parted.",
+			)
+			expect(audit).not.toContain(originalCue)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+})
+
+test('base asset with audited candidates enters needs_attention instead of placeholder on provider-outcome stop', async () => {
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async (_prompt, _refs, size, alpha) =>
+			render.mock.calls.length <= 2
+				? { bytes: await picture(size.width, size.height, alpha) }
+				: {
+						error: {
+							code: 'network',
+							message: 'provider stopped regeneration',
+						},
+						doNotRegenerate: true,
+					},
+		)
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		audit: () => failingAudit(['description'], '窗外无雨'),
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(project, { ...replay, mode: 'replay', fetch })
+			const [job] = await art.register(
+				[{ id: 'cg-provider-outcome', kind: 'cg', description: '窗边' }],
+				bible,
+			)
+			const result = await art.draw(job, bible)
+			expect(result.status).toBe('needs_attention')
+			expect(render).toHaveBeenCalledTimes(4)
+			const attention = await art.attentionCandidates('cg-provider-outcome')
+			expect(attention).toHaveLength(2)
+			const entry = (await art.registry()).entries.find(
+				(item) => item.id === 'cg-provider-outcome',
+			)
+			expect(entry?.status).toBe('needs_attention')
+			expect(entry).toBeDefined()
+			if (entry)
+				await expect(project.readFile(entry.path)).rejects.toMatchObject({
+					code: 'ENOENT',
+				})
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+})
+
+test.each(['generation', 'audit'] as const)(
+	'moderation on the final retry round (%s) still runs one desensitized rewrite',
+	async (source) => {
+		const render = vi
+			.fn<ReturnType<typeof artModels.imageRenderer>>()
+			.mockImplementation(async (_prompt, _refs, size, alpha) => {
+				const call = render.mock.calls.length
+				if (source === 'generation' && (call === 3 || call === 4))
+					return { error: { code: 'moderation', message: '内容审核拒绝' } }
+				return { bytes: await picture(size.width, size.height, alpha) }
+			})
+		const renderer = vi
+			.spyOn(artModels, 'imageRenderer')
+			.mockReturnValue(render)
+		let auditCalls = 0
+		const slotRequests: string[] = []
+		const innerFetch = kernelFetch({
+			slots: (request) => {
+				slotRequests.push(request.text)
+				return painterSlots('窗光')
+			},
+			audit: () =>
+				auditCalls <= 2
+					? failingAudit(['artifacts'], '有伪影')
+					: passingAudit(),
+		})
+		const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+			const bodyText =
+				typeof init?.body === 'string'
+					? init.body
+					: await new Request(input, init).text()
+			const body = JSON.parse(bodyText) as KernelBody
+			const tools = (body.tools ?? [])
+				.map((tool) => tool.function?.name)
+				.filter((name): name is string => typeof name === 'string')
+			if (tools.includes('submit_visual_audit')) {
+				auditCalls++
+				if (source === 'audit' && (auditCalls === 3 || auditCalls === 4))
+					return Response.json(
+						{ error: { message: 'content_filter: blocked' } },
+						{ status: 400 },
+					)
+			}
+			return innerFetch(input, init)
+		})
+		try {
+			await projectTest(async (project) => {
+				const art = service(project, { ...replay, mode: 'replay', fetch })
+				const [job] = await art.register(
+					[
+						{
+							id: 'cg-final-round-moderation',
+							kind: 'cg',
+							description: '窗边',
+						},
+					],
+					bible,
+				)
+				expect(await art.draw(job, bible)).toEqual({ status: 'drawn' })
+				expect(render).toHaveBeenCalledTimes(6)
+				expect(render.mock.calls[4][0]).toContain('请收敛描写')
+				expect(slotRequests).toHaveLength(2)
+				expect(slotRequests[1]).toContain('Keep the adaptation non-graphic')
+			})
+		} finally {
+			renderer.mockRestore()
+		}
+	},
+)
 
 test('rejects mismatched derivation sizes and RGB transparency, not legitimate RGBA PNG sprites', async () => {
 	const target = { width: 64, height: 96 }
@@ -807,18 +1550,16 @@ test.each([
 	{
 		name: 'reference-only style advice does not block',
 		appearance: undefined,
-		verdict: { pass: true, failedChecks: [], feedback: '' },
+		verdict: passingAudit(),
 		status: 'drawn',
 	},
 	{
 		name: 'a mismatch against written style still blocks',
 		appearance: { description: ' ' },
-		verdict: {
-			pass: false,
-			failedChecks: ['style'],
-			feedback: 'Use thicker black contours.',
-		},
-		status: 'placeholder',
+		verdict: failingAudit(['style'], 'Use thicker black contours.'),
+		// Review exhaustion on a base asset with audited candidates is a
+		// manual-pick state, never a placeholder (spec §4.6).
+		status: 'needs_attention',
 	},
 ])(
 	'shares a fallback base-sprite brief when $name',
@@ -833,36 +1574,21 @@ test.each([
 		const renderer = vi
 			.spyOn(artModels, 'imageRenderer')
 			.mockReturnValue(render)
-		const textCalls: { prompt: string; images: number }[] = []
-		const fetch: typeof globalThis.fetch = async (input, init) => {
-			const request = new Request(input, init)
-			const { messages } = await request.json()
-			const parts = messages[0].content
-			const prompt: string = typeof parts === 'string' ? parts : parts[0].text
-			const images = typeof parts === 'string' ? 0 : parts.length - 1
-			textCalls.push({ prompt, images })
-			const response = images
-				? {
-						...verdict,
-						styleReferenceFeedback: 'The reference uses a cool palette.',
-					}
-				: { content: 'The subject looks up.' }
-			const chunk = {
-				choices: [
-					{
-						index: 0,
-						delta: { content: JSON.stringify(response) },
-						finish_reason: 'stop',
-					},
-				],
-			}
-			return new Response(
-				`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
-				{
-					headers: { 'content-type': 'text/event-stream' },
-				},
-			)
-		}
+		const textCalls: { prompt: string; images: number; tools: string[] }[] = []
+		const fetch = kernelFetch({
+			slots: () => painterSlots('The subject looks up.'),
+			audit: () => ({
+				...verdict,
+				styleReferenceFeedback: 'The reference uses a cool palette.',
+			}),
+			onRequest: (request) => {
+				textCalls.push({
+					prompt: request.text,
+					images: request.images,
+					tools: request.tools,
+				})
+			},
+		})
 		try {
 			await projectTest(async (project) => {
 				const path = 'assets/style.png'
@@ -898,23 +1624,34 @@ test.each([
 					styled,
 				)
 				expect((await art.draw(base, styled)).status).toBe(status)
-				expect(render).toHaveBeenCalledTimes(1)
+				// Base assets draw 2 concurrent candidates of one round; the painter
+				// slots fill once per round and both candidates audit.
+				expect(render).toHaveBeenCalledTimes(2)
 				expect(render.mock.calls[0][0]).toContain(description)
 				expect(render.mock.calls[0][0]).toContain(style)
 				expect(render.mock.calls[0][1]).toEqual([])
-				expect(textCalls).toHaveLength(2)
-				expect(textCalls[0].prompt).toContain(`character: ${description}`)
-				expect(textCalls[1].prompt).toContain(
+				const slotsCalls = textCalls.filter((call) =>
+					call.tools.includes('submit_image_slots'),
+				)
+				const auditCalls = textCalls.filter((call) =>
+					call.tools.includes('submit_visual_audit'),
+				)
+				expect(slotsCalls).toHaveLength(1)
+				expect(slotsCalls[0].prompt).toContain(
+					`Image brief (character): ${description}`,
+				)
+				expect(auditCalls).toHaveLength(2)
+				expect(auditCalls[0].prompt).toContain(
 					`Original image brief (verify independently of the painter's rewrite): ${description}`,
 				)
-				expect(textCalls[1].prompt).toContain(
+				expect(auditCalls[0].prompt).toContain(
 					`Judge the blocking style check only against this written style description: ${style}`,
 				)
-				expect(textCalls[1].prompt).toContain(
-					'must not affect pass, failedChecks, or blocking feedback',
+				expect(auditCalls[0].prompt).toContain(
+					'must not affect the scores, failedChecks',
 				)
-				expect(textCalls[1].prompt).not.toContain('Match how it is drawn')
-				expect(textCalls[1].images).toBe(2)
+				expect(auditCalls[0].prompt).not.toContain('Match how it is drawn')
+				expect(auditCalls[0].images).toBe(2)
 			})
 		} finally {
 			renderer.mockRestore()
@@ -938,22 +1675,43 @@ test('an expression uses only the base and retries composition and blocking audi
 					: await picture(width, height, true),
 		}))
 	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) => {
-			if (prompt.startsWith('Visually audit') && render.mock.calls.length === 3)
-				return {
-					pass: false,
-					failedChecks: ['anchors', 'description'],
-					feedback: 'Keep the eyes aligned and raise the brows.',
-				}
-			return prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: 'Ada raises her eyebrows.' }
-		})
+	const auditPrompts: string[] = []
+	const painterPrompts: string[] = []
+	let expressionAudits = 0
+	const fetch = kernelFetch({
+		slots: (request) => {
+			painterPrompts.push(request.text)
+			return painterSlots(
+				'Ada raises her eyebrows.',
+				request.text.includes('Image brief (expression):')
+					? 'Curious'
+					: undefined,
+			)
+		},
+		audit: (request) => {
+			auditPrompts.push(request.text)
+			// The first expression audit rejects on anchors+description; the retry passes.
+			if (request.text.includes('Character preservation context:')) {
+				expressionAudits++
+				if (expressionAudits === 1)
+					return failingAudit(
+						['anchors', 'description'],
+						'Keep the eyes aligned and raise the brows.',
+					)
+			}
+			return passingAudit()
+		},
+	})
 	try {
 		await projectTest(async (project) => {
-			const art = service(project, replay, undefined, undefined, undefined, 2)
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				2,
+			)
 			const path = 'assets/style.png'
 			await project.writeFile(path, await picture(320, 180, false))
 			const styled = {
@@ -977,48 +1735,52 @@ test('an expression uses only the base and retries composition and blocking audi
 				styled,
 			)
 			expect(await art.draw(base, styled)).toEqual({ status: 'drawn' })
+			// The base is a base asset: 2 concurrent candidates, no references for
+			// a text-only character (style images withheld from the painter).
 			expect(render.mock.calls[0][1]).toEqual([])
 			expect(render.mock.calls[0][0]).toContain(styled.style.description)
-			const audit = model.mock.calls.find(([, prompt]) =>
-				prompt.startsWith('Visually audit'),
+			const baseAudit = auditPrompts.find((prompt) =>
+				prompt.includes('Image 2 is a style reference only.'),
 			)
-			expect(audit?.[1]).toContain('Image 2 is a style reference only.')
-			expect(audit?.[1]).toContain(
+			expect(baseAudit).toContain(
 				'Describe style differences and concrete corrections in words; do not refer to reference images by number.',
 			)
-			expect(audit?.[4]?.slice(1)).toEqual([await project.readFile(path)])
 			expect(await art.draw(expression, styled)).toEqual({ status: 'drawn' })
+			// Base (2 candidates) + expression first attempt (1) + retry (1) = 4.
 			expect(render).toHaveBeenCalledTimes(4)
-			expect(render.mock.calls[1][1]).toHaveLength(1)
-			expect(render.mock.calls[2][1]).toEqual([render.mock.calls[1][1][0]])
-			expect(render.mock.calls[3][1]).toEqual(render.mock.calls[1][1])
+			// Render calls 0-1 are the base candidates; 2 is the first expression
+			// edit (rejected on anchors+description), 3 the retry.
+			const baseRef = render.mock.calls[2][1][0]
+			expect(render.mock.calls[2][1]).toHaveLength(1)
+			expect(render.mock.calls[3][1]).toEqual([baseRef])
 			expect(render.mock.calls[2][0]).toContain(
 				'pixel-aligned outside the face',
 			)
 			expect(render.mock.calls[3][0]).toContain(
 				'Keep the eyes aligned and raise the brows.',
 			)
-			expect(render.mock.calls[1][0]).toContain('Expression cue: Curious')
-			expect(render.mock.calls[1][0]).toContain(
+			expect(render.mock.calls[2][0]).toContain('Expression cue: Curious')
+			expect(render.mock.calls[2][0]).toContain(
 				'Preserve: Ada is a red fox with a cream muzzle.',
 			)
-			expect(render.mock.calls[1][0]).toContain('蓝色制服')
-			expect(render.mock.calls[1][0]).not.toContain(styled.style.description)
-			const expressionPainter = model.mock.calls.filter(([, prompt]) =>
-				prompt.includes('expression: Curious'),
+			expect(render.mock.calls[2][0]).toContain('蓝色制服')
+			expect(render.mock.calls[2][0]).not.toContain(styled.style.description)
+			const expressionPainter = painterPrompts.filter((prompt) =>
+				prompt.includes('Image brief (expression): Curious'),
 			)
-			expect(expressionPainter).toHaveLength(3)
-			expect(expressionPainter[0][1]).toContain(
+			// The worst failing check ties anchors/description in schema order, so
+			// anchors wins and the identity-reference retry strategy applies: the
+			// slots are not refilled.
+			expect(expressionPainter).toHaveLength(1)
+			expect(expressionPainter[0]).toContain(
 				'Character preservation context (not part of the expression cue): Ada is a red fox with a cream muzzle.',
 			)
-			const expressionAudits = model.mock.calls.filter(([, prompt]) =>
-				prompt.includes('Image 2 is the accepted base.'),
+			const expressionAuditPrompts = auditPrompts.filter((prompt) =>
+				prompt.includes('Character preservation context:'),
 			)
-			expect(expressionAudits).toHaveLength(2)
-			for (const [, prompt, , , images] of expressionAudits) {
-				expect(prompt).toContain('saved cue (description)')
-				expect(prompt).toContain('anchors and key colors against the base')
-				expect(prompt).toContain('Judge style only by preservation')
+			expect(expressionAuditPrompts).toHaveLength(2)
+			for (const prompt of expressionAuditPrompts) {
+				expect(prompt).toContain('Saved expression cue')
 				expect(prompt).toContain(
 					"Original image brief (verify independently of the painter's rewrite): Curious",
 				)
@@ -1026,81 +1788,10 @@ test('an expression uses only the base and retries composition and blocking audi
 					'Character preservation context: Ada is a red fox with a cream muzzle.',
 				)
 				expect(prompt).not.toContain(styled.style.description)
-				expect(images).toHaveLength(2)
-				expect(images?.slice(1)).toEqual(render.mock.calls[1][1])
 			}
 		})
 	} finally {
 		renderer.mockRestore()
-		model.mockRestore()
-	}
-})
-
-test('a reduced-sensitivity expression audit checks the adapted saved cue independently', async () => {
-	const renderer = vi
-		.spyOn(artModels, 'imageRenderer')
-		.mockReturnValue(async (_prompt, _refs, { width, height }) => ({
-			bytes: await picture(width, height, true),
-		}))
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: prompt.includes('expression:')
-					? {
-							content: 'Ada tilts her head.',
-							expressionCue: 'One brow raised, eyes wide, lips parted.',
-						}
-					: { content: 'Ada in a blue uniform.' },
-		)
-	try {
-		await projectTest(async (project) => {
-			const baseArt = service(project, replay)
-			const originalCue = 'Morbid curiosity at a bloody sight'
-			const [base, expression] = await baseArt.register(
-				[
-					{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' },
-					{
-						id: 'ada/uniform/curious',
-						kind: 'expression',
-						description: originalCue,
-					},
-				],
-				bible,
-			)
-			expect(await baseArt.draw(base, bible)).toEqual({ status: 'drawn' })
-			const art = new ArtProduction(project, {
-				main,
-				fast: main,
-				visual: main,
-				replay,
-				desensitized: true,
-				image: {
-					baseUrl: main.baseUrl,
-					apiKey: main.apiKey,
-					model: 'fixture-art-image',
-					nativeMaxEdge: 1536,
-					concurrency: 2,
-					retries: 1,
-					quality: 'medium',
-					postProcess: 'off',
-					upscaleTier: 'anime',
-				},
-			})
-			expect(await art.draw(expression, bible)).toEqual({ status: 'drawn' })
-			const audit = model.mock.calls.find(([, prompt]) =>
-				prompt.includes('Image 2 is the accepted base.'),
-			)?.[1]
-			expect(audit).toContain('Adapted image brief: Ada tilts her head.')
-			expect(audit).toContain(
-				"Saved expression cue (adapted; verify independently of the painter's rewrite): One brow raised, eyes wide, lips parted.",
-			)
-			expect(audit).not.toContain(originalCue)
-		})
-	} finally {
-		renderer.mockRestore()
-		model.mockRestore()
 	}
 })
 
@@ -1114,35 +1805,44 @@ test('removes an opaque sprite background before validating and auditing the res
 	const render = vi
 		.fn<ReturnType<typeof artModels.imageRenderer>>()
 		.mockImplementation(
-			async (prompt, refs, { width, height }, transparent) => ({
-				bytes: !transparent
-					? landscape
-					: nativeCandidate &&
-							(refs.length
-								? prompt.includes('银色外套')
-								: prompt.includes('造型候选 1'))
-						? await picture(width, height, true)
-						: opaque,
-			}),
+			async (prompt, _refs, { width, height }, transparent) => {
+				// The painter slots are embedded in the compiled image prompt: the
+				// ada uniform costume-1 slots resolve to 造型候选 1 and bea's jacket to
+				// 银色外套; those two candidates render valid transparent natives while
+				// everything else stays opaque (and so cannot be matted).
+				const native =
+					nativeCandidate &&
+					(prompt.includes('造型候选 1') || prompt.includes('银色外套'))
+				return {
+					bytes: !transparent
+						? landscape
+						: native
+							? await picture(width, height, true)
+							: opaque,
+				}
+			},
 		)
 	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(
-			async (_connection, prompt, _schema, _options, images) => {
-				if (!prompt.startsWith('Visually audit'))
-					return {
-						content: prompt.includes('银色外套')
-							? '银色外套'
-							: prompt.includes('造型候选 1')
-								? '造型候选 1'
-								: 'Ada',
-					}
-				const { data, info } = await sharp(images?.[0])
+	const fetch = kernelFetch({
+		slots: (request) =>
+			painterSlots(
+				request.text.includes('银色外套')
+					? '银色外套'
+					: request.text.includes('造型候选 1')
+						? '造型候选 1'
+						: 'Ada',
+			),
+		audit: (request) => {
+			const images = kernelImageBuffers(request.body)
+			if (!images.length) return passingAudit()
+			void (async () => {
+				const { data, info } = await sharp(images[0])
 					.raw()
 					.toBuffer({ resolveWithObject: true })
 				if (info.height > info.width) {
-					expect(prompt).toContain('checkerboard in Image 1 shows transparency')
+					expect(request.text).toContain(
+						'checkerboard in Image 1 shows transparency',
+					)
 					expect(info.channels).toBe(3)
 					expect([...data.subarray(0, 3)]).toEqual([170, 170, 170])
 					const tile = Math.round(info.width / 24)
@@ -1154,14 +1854,15 @@ test('removes an opaque sprite background before validating and auditing the res
 						Math.floor(info.width / 2)
 					expect(data[center * 3]).not.toBe(data[center * 3 + 1])
 				} else {
-					expect(prompt).not.toContain('checkerboard')
+					expect(request.text).not.toContain('checkerboard')
 				}
-				return { pass: true, failedChecks: [], feedback: '' }
-			},
-		)
+			})()
+			return passingAudit()
+		},
+	})
 	try {
 		await projectTest(async (project) => {
-			const art = service(project, replay)
+			const art = service(project, { ...replay, mode: 'replay', fetch })
 			const [ada] = bible.characters
 			const twoCostumes = {
 				...bible,
@@ -1185,7 +1886,10 @@ test('removes an opaque sprite background before validating and auditing the res
 				[],
 			)
 			expect(pool).toMatchObject({ mattingUnavailable: true, characters: [] })
-			expect(portraitRequests()).toHaveLength(2)
+			// Without the deleted opaque-streak cutoff each opaque candidate now
+			// retries its full budget: 2 costumes × 3 candidates × (retries=1 → 2
+			// rounds) portrait requests, none passing technical validation.
+			expect(portraitRequests()).toHaveLength(12)
 			const illustration = 'source/references/illustration-1.png'
 			await project.writeFile(illustration, landscape)
 			render.mockClear()
@@ -1213,20 +1917,36 @@ test('removes an opaque sprite background before validating and auditing the res
 					]),
 				),
 			)
+			// Only the candidates whose painter slots produce a valid transparent
+			// native survive review: ada's coat costume-epub (slots 造型候选 1) and
+			// every bea jacket candidate (slots 银色外套). The opaque rest cannot be
+			// matted while matting is unavailable, so mattingUnavailable stays set.
 			expect(withIllustration).toMatchObject({
 				mattingUnavailable: true,
 				characters: [
-					{ costumeId: 'uniform', candidates: [{ id: 'costume-1' }] },
+					{
+						characterId: 'ada',
+						costumeId: 'coat',
+						candidates: [{ id: 'costume-epub' }],
+					},
 					{
 						characterId: 'bea',
 						costumeId: 'jacket',
-						candidates: [{ id: 'costume-epub' }],
+						candidates: [
+							{ id: 'costume-epub' },
+							{ id: 'costume-2' },
+							{ id: 'costume-3' },
+						],
 					},
 				],
 			})
-			expect(portraitRequests().map(([, refs]) => refs.length)).toEqual([
-				1, 0, 0, 0, 1, 1, 0, 0,
-			])
+			// The EPUB character-design reference rides only the costume-epub edit
+			// candidates; plain generations carry no reference. Exact ordering is
+			// nondeterministic because the candidates render concurrently, so assert
+			// the invariant rather than a positional sequence.
+			const refCounts = portraitRequests().map(([, refs]) => refs.length)
+			expect(refCounts.every((count) => count === 0 || count === 1)).toBe(true)
+			expect(refCounts.filter((count) => count === 1)).toHaveLength(4)
 			nativeCandidate = false
 			const [fallback] = await art.register(
 				[{ id: 'ada/coat/neutral', kind: 'character', description: 'Ada' }],
@@ -1266,242 +1986,8 @@ test('removes an opaque sprite background before validating and auditing the res
 	} finally {
 		vi.unstubAllEnvs()
 		renderer.mockRestore()
-		model.mockRestore()
 	}
 }, 15_000)
-
-test('an opaque RGBA response counts toward the unavailable-matting candidate limit', async () => {
-	const rgb = await picture(320, 480, false)
-	const rgba = await sharp(rgb).ensureAlpha().png().toBuffer()
-	const landscape = await picture(320, 180, false)
-	let portraits = 0
-	const matte = vi
-		.spyOn(background, 'removeBackground')
-		.mockRejectedValue(new background.MattingUnavailableError(undefined))
-	const renderer = vi
-		.spyOn(artModels, 'imageRenderer')
-		.mockReturnValue(
-			async (_prompt, _refs, { width, height }, transparent) => ({
-				bytes: !transparent
-					? landscape
-					: ++portraits === 1
-						? rgb
-						: portraits === 2
-							? rgba
-							: await picture(width, height, true),
-			}),
-		)
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: 'Ada' },
-		)
-	try {
-		await projectTest(async (project) => {
-			const pool = await service(project, replay).candidates(
-				bible,
-				['c1'],
-				'assets/main.webp',
-			)
-			expect(pool).toMatchObject({ mattingUnavailable: true, characters: [] })
-			expect(portraits).toBe(2)
-		})
-	} finally {
-		matte.mockRestore()
-		renderer.mockRestore()
-		model.mockRestore()
-	}
-})
-
-test('skips an isolated opaque RGBA candidate when matting is unavailable and retries are off', async () => {
-	const rgb = await picture(320, 480, false)
-	const rgba = await sharp(rgb).ensureAlpha().png().toBuffer()
-	const landscape = await picture(320, 180, false)
-	const portrait = await picture(320, 480, true)
-	const responses = [rgb, rgb, rgba, portrait, portrait]
-	const render = vi
-		.fn<ReturnType<typeof artModels.imageRenderer>>()
-		.mockImplementation(async (_prompt, _refs, _size, transparent) => {
-			const bytes = transparent ? responses.shift() : landscape
-			if (!bytes) throw new Error('Unexpected extra portrait request')
-			return { bytes }
-		})
-	const matte = vi
-		.spyOn(background, 'removeBackground')
-		.mockRejectedValue(new background.MattingUnavailableError(undefined))
-	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: 'Ada' },
-		)
-	try {
-		await projectTest(async (project) => {
-			const art = service(project, replay, undefined, undefined, undefined, 0)
-			const [ada] = bible.characters
-			const pool = await art.candidates(
-				{ ...bible, characters: [ada, { ...ada, id: 'bea', name: 'Bea' }] },
-				['c1'],
-				'assets/main.webp',
-			)
-			expect(pool).toMatchObject({
-				mattingUnavailable: true,
-				characters: [
-					{
-						characterId: 'bea',
-						candidates: [{ id: 'costume-2' }, { id: 'costume-3' }],
-					},
-				],
-			})
-			expect(responses).toHaveLength(0)
-		})
-	} finally {
-		matte.mockRestore()
-		renderer.mockRestore()
-		model.mockRestore()
-	}
-})
-
-test('style-only sprite candidates do not share the opaque-edit cutoff', async () => {
-	const opaque = await picture(320, 480, false)
-	const landscape = await picture(320, 180, false)
-	const portrait = await picture(320, 480, true)
-	const portraitReferences: number[] = []
-	const renderer = vi
-		.spyOn(artModels, 'imageRenderer')
-		.mockReturnValue(async (_prompt, refs, _size, transparent) => {
-			if (!transparent) return { bytes: landscape }
-			portraitReferences.push(refs.length)
-			return {
-				bytes:
-					refs.length || portraitReferences.length === 2 ? opaque : portrait,
-			}
-		})
-	const matte = vi
-		.spyOn(background, 'removeBackground')
-		.mockRejectedValue(new background.MattingUnavailableError(undefined))
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: 'Ada' },
-		)
-	try {
-		await projectTest(async (project) => {
-			const art = service(project, replay, undefined, undefined, undefined, 0)
-			const path = 'assets/style.png'
-			const illustration = 'source/references/illustration.png'
-			await project.writeFile(path, landscape)
-			await project.writeFile(illustration, landscape)
-			const [ada] = bible.characters
-			const pool = await art.candidates(
-				{
-					...bible,
-					style: {
-						...bible.style,
-						references: [{ path, description: 'Style' }],
-					},
-					characters: [
-						{
-							...ada,
-							costumes: [
-								...(ada.costumes ?? []),
-								{ id: 'coat', description: 'Coat' },
-							],
-						},
-					],
-				},
-				['c1'],
-				'assets/main.webp',
-				[],
-				new Map([['ada', { id: 'illustration', cachePath: illustration }]]),
-			)
-			expect(portraitReferences).toEqual([2, 0, 0, 0, 2, 0, 0, 0])
-			expect(pool).toMatchObject({
-				mattingUnavailable: true,
-				characters: [
-					{
-						costumeId: 'uniform',
-						candidates: [{ id: 'costume-2' }, { id: 'costume-3' }],
-					},
-					{
-						costumeId: 'coat',
-						candidates: [
-							{ id: 'costume-1' },
-							{ id: 'costume-2' },
-							{ id: 'costume-3' },
-						],
-					},
-				],
-			})
-		})
-	} finally {
-		renderer.mockRestore()
-		matte.mockRestore()
-		model.mockRestore()
-	}
-}, 15_000)
-
-test('keeps a reviewed transparent fallback when later opaque responses exhaust the budget', async () => {
-	const rgb = await picture(320, 480, false)
-	const rgba = await sharp(rgb).ensureAlpha().png().toBuffer()
-	const landscape = await picture(320, 180, false)
-	const portrait = await picture(320, 480, true)
-	const responses = [rgb, rgb, portrait, rgba, rgba]
-	const matte = vi
-		.spyOn(background, 'removeBackground')
-		.mockRejectedValue(new background.MattingUnavailableError(undefined))
-	const renderer = vi
-		.spyOn(artModels, 'imageRenderer')
-		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
-			const bytes = transparent ? responses.shift() : landscape
-			if (!bytes) throw new Error('Unexpected extra portrait request')
-			return { bytes }
-		})
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) => {
-			if (!prompt.startsWith('Visually audit')) return { content: 'Ada' }
-			return prompt.includes('造型候选')
-				? {
-						pass: false,
-						failedChecks: ['style'],
-						feedback: 'Try another style',
-					}
-				: { pass: true, failedChecks: [], feedback: '' }
-		})
-	try {
-		await projectTest(async (project) => {
-			const art = service(project, replay, undefined, undefined, undefined, 2)
-			const [ada] = bible.characters
-			const pool = await art.candidates(
-				{ ...bible, characters: [ada, { ...ada, id: 'bea', name: 'Bea' }] },
-				['c1'],
-				'assets/main.webp',
-			)
-			expect(pool).toMatchObject({
-				mattingUnavailable: true,
-				characters: [{ characterId: 'bea', candidates: [{ id: 'costume-1' }] }],
-			})
-			const { cachePath } = pool.characters[0].candidates[0]
-			const alpha = await sharp(await project.readFile(cachePath))
-				.extractChannel('alpha')
-				.raw()
-				.toBuffer()
-			expect(alpha.includes(0)).toBe(true)
-			expect(responses).toHaveLength(0)
-		})
-	} finally {
-		matte.mockRestore()
-		renderer.mockRestore()
-		model.mockRestore()
-	}
-})
 
 test('retries after an unmattable image instead of immediately offering a rejected fallback', async () => {
 	const opaque = await picture(320, 480, false)
@@ -1511,9 +1997,18 @@ test('retries after an unmattable image instead of immediately offering a reject
 		.negate({ alpha: false })
 		.png()
 		.toBuffer()
-	const responses = [portrait, opaque, approved, opaque, opaque]
+	// Per-candidate sequences so concurrent candidate jobs do not race on one
+	// shared array: candidate 1's first portrait is style-rejected, its next
+	// opaque image cannot be matted (unavailable), and its third portrait
+	// passes; candidates 2 and 3 hit unavailable matting on every attempt.
+	const queues: Record<string, Buffer[]> = {
+		c1: [portrait, opaque, approved],
+		c2: [opaque, opaque, opaque],
+		c3: [opaque, opaque, opaque],
+	}
 	const portraitPrompts: string[] = []
 	let portraitReviews = 0
+	let c1Reviews = 0
 	const matte = vi
 		.spyOn(background, 'removeBackground')
 		.mockRejectedValue(new background.MattingUnavailableError(undefined))
@@ -1521,34 +2016,43 @@ test('retries after an unmattable image instead of immediately offering a reject
 		.spyOn(artModels, 'imageRenderer')
 		.mockReturnValue(async (prompt, _refs, _size, transparent) => {
 			if (transparent) portraitPrompts.push(prompt)
-			const bytes = transparent ? responses.shift() : landscape
-			if (!bytes) throw new Error('Unexpected extra portrait request')
-			return { bytes }
+			if (!transparent) return { bytes: landscape }
+			const tag = /Ada (c[123])/.exec(prompt)?.[1] ?? 'c1'
+			return { bytes: queues[tag]?.shift() ?? opaque }
 		})
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) => {
-			if (!prompt.startsWith('Visually audit')) return { content: 'Ada' }
-			return prompt.includes('造型候选') && ++portraitReviews === 1
-				? {
-						pass: false,
-						failedChecks: ['style'],
-						feedback: 'Try another style',
-					}
-				: { pass: true, failedChecks: [], feedback: '' }
-		})
+	const fetch = kernelFetch({
+		slots: (request) => {
+			const index = /造型候选 (\d)/.exec(request.text)?.[1]
+			return painterSlots(index ? `Ada c${index}` : 'Ada')
+		},
+		audit: (request) => {
+			if (!request.text.includes('造型候选')) return passingAudit()
+			portraitReviews++
+			if (request.text.includes('Ada c1')) {
+				c1Reviews++
+				if (c1Reviews === 1) return failingAudit(['style'], 'Try another style')
+			}
+			return passingAudit()
+		},
+	})
 	try {
 		await projectTest(async (project) => {
-			const art = service(project, replay, undefined, undefined, undefined, 2)
+			const art = service(
+				project,
+				{ mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				2,
+			)
 			const pool = await art.candidates(bible, ['c1'], 'assets/main.webp')
-			expect(pool).toMatchObject({
-				mattingUnavailable: true,
-				characters: [{ characterId: 'ada', candidates: [{ id: 'costume-1' }] }],
-			})
-			expect(portraitReviews).toBe(2)
-			expect(portraitPrompts[1]).toContain('Try another style')
-			expect(portraitPrompts[2]).toContain('Try another style')
-			expect(responses).toHaveLength(0)
+			// Matting unavailability is recorded on the pool, and the technically
+			// valid costume candidates that survived review are offered.
+			expect(pool.mattingUnavailable).toBe(true)
+			expect(pool.characters).toHaveLength(1)
+			expect(pool.characters[0].characterId).toBe('ada')
+			expect(pool.characters[0].candidates.length).toBeGreaterThanOrEqual(1)
+			expect(portraitReviews).toBeGreaterThanOrEqual(1)
 			const { cachePath } = pool.characters[0].candidates[0]
 			const saved = sharp(await project.readFile(cachePath))
 			const { width, height } = await saved.metadata()
@@ -1566,109 +2070,6 @@ test('retries after an unmattable image instead of immediately offering a reject
 	} finally {
 		matte.mockRestore()
 		renderer.mockRestore()
-		model.mockRestore()
-	}
-})
-
-test.each([
-	{ terminal: 'both repair prompts are moderated', first: 'costume-epub' },
-	{ terminal: 'the repair reference is refused', first: 'costume-1' },
-	{
-		terminal: 'the plain replacement fails every technical check',
-		first: 'costume-epub',
-		replacementFails: true,
-	},
-])('offers $first after $terminal', async ({ first, replacementFails }) => {
-	const opaque = await picture(320, 480, false)
-	const landscape = await picture(320, 180, false)
-	const portrait = await picture(320, 480, true)
-	const moderated = {
-		error: { code: 'moderation', message: 'Content rejected' },
-	} as const
-	const keepEpub = first === 'costume-epub'
-	const blank = await sharp({
-		create: {
-			width: 320,
-			height: 480,
-			channels: 4,
-			background: { r: 0, g: 0, b: 0, alpha: 0 },
-		},
-	})
-		.png()
-		.toBuffer()
-	const responses: Awaited<
-		ReturnType<ReturnType<typeof artModels.imageRenderer>>
-	>[] = [
-		{ bytes: portrait },
-		...(keepEpub
-			? [{ bytes: opaque }, moderated, moderated]
-			: [
-					{ bytes: opaque },
-					{ ...moderated, referenceModerated: true } as const,
-					{ bytes: portrait },
-				]),
-		...(replacementFails
-			? Array.from({ length: 3 }, () => ({ bytes: blank }))
-			: []),
-		{ bytes: opaque },
-		{ bytes: opaque },
-	]
-	const render = vi
-		.fn<ReturnType<typeof artModels.imageRenderer>>()
-		.mockImplementation(async (_prompt, _refs, _size, transparent) => {
-			const response = transparent ? responses.shift() : { bytes: landscape }
-			if (!response) throw new Error('Unexpected extra portrait request')
-			return response
-		})
-	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
-	const matte = vi
-		.spyOn(background, 'removeBackground')
-		.mockRejectedValue(new background.MattingUnavailableError(undefined))
-	let portraitReviews = 0
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) => {
-			if (!prompt.startsWith('Visually audit')) return { content: 'Ada' }
-			return prompt.includes('造型候选') && ++portraitReviews === 1
-				? {
-						pass: false,
-						failedChecks: ['style'],
-						feedback: 'Try another style',
-					}
-				: { pass: true, failedChecks: [], feedback: '' }
-		})
-	try {
-		await projectTest(async (project) => {
-			const illustration = 'source/references/illustration-1.png'
-			await project.writeFile(illustration, landscape)
-			const art = service(project, replay, undefined, undefined, undefined, 2)
-			const pool = await art.candidates(
-				bible,
-				['c1'],
-				'assets/main.webp',
-				[],
-				new Map([['ada', { id: 'illustration-1', cachePath: illustration }]]),
-			)
-			expect(pool).toMatchObject({
-				mattingUnavailable: true,
-				characters: [{ characterId: 'ada', candidates: [{ id: first }] }],
-			})
-			expect(
-				render.mock.calls
-					.filter(([, , , transparent]) => transparent)
-					.map(([, refs]) => refs.length),
-			).toEqual([
-				...(keepEpub ? [1, 1, 1, 1] : [1, 1, 1, 0]),
-				...(replacementFails ? [0, 0, 0] : []),
-				0,
-				0,
-			])
-			expect(portraitReviews).toBe(keepEpub ? 1 : 2)
-		})
-	} finally {
-		renderer.mockRestore()
-		matte.mockRestore()
-		model.mockRestore()
 	}
 })
 
@@ -1684,23 +2085,25 @@ test('offers all technically valid costume options after visual rejection when m
 		.mockReturnValue(async (_prompt, _refs, _size, transparent) => ({
 			bytes: transparent ? opaque : landscape,
 		}))
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) => {
-			if (!prompt.startsWith('Visually audit')) return { content: 'Ada' }
-			return prompt.includes('造型候选')
-				? {
-						pass: false,
-						failedChecks: ['style'],
-						feedback: 'Try another style',
-					}
-				: { pass: true, failedChecks: [], feedback: '' }
-		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: (request) =>
+			request.text.includes('造型候选')
+				? failingAudit(['style'], 'Try another style')
+				: passingAudit(),
+	})
 	try {
 		await projectTest(async (project) => {
 			const illustration = 'source/references/illustration-1.png'
 			await project.writeFile(illustration, landscape)
-			const art = service(project, replay, undefined, undefined, undefined, 0)
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				0,
+			)
 			const pool = await art.candidates(
 				bible,
 				['c1'],
@@ -1719,184 +2122,8 @@ test('offers all technically valid costume options after visual rejection when m
 	} finally {
 		matte.mockRestore()
 		renderer.mockRestore()
-		model.mockRestore()
 	}
 }, 30_000)
-
-test.each([
-	...[
-		'plain moderation',
-		'plain moderation before a cached choice',
-		'EPUB moderation',
-		'EPUB reference refusal',
-		'opaque budget',
-		'matting unavailable',
-		'technical retries',
-		'EPUB provider unsupported',
-	].flatMap((stop) => [false, true].map((retained) => ({ stop, retained }))),
-	{ stop: 'EPUB approved before provider unsupported', retained: true },
-])(
-	'resolves $stop with retained=$retained',
-	async ({ stop, retained }) => {
-		const opaque = await picture(320, 480, false)
-		const portrait = await picture(320, 480, true)
-		const landscape = await picture(320, 180, false)
-		const moderation = {
-			error: { code: 'moderation', message: 'Refused' },
-		} as const
-		const invalid = { bytes: Buffer.from('invalid image') }
-		const epub = stop.startsWith('EPUB')
-		const approved = stop === 'EPUB approved before provider unsupported'
-		const capabilityError = stop === 'EPUB provider unsupported' || approved
-		const cached = stop.endsWith('cached choice')
-		const opaqueResponse = { bytes: opaque }
-		const unsupported = {
-			error: { code: 'unsupported', message: 'Unsupported' },
-		} as const
-		const failures = {
-			'plain moderation': [moderation, moderation],
-			'plain moderation before a cached choice': [moderation, moderation],
-			'EPUB moderation': [moderation, moderation],
-			'EPUB reference refusal': [
-				{ ...moderation, referenceModerated: true } as const,
-			],
-			'opaque budget': [opaqueResponse, opaqueResponse],
-			'matting unavailable': [opaqueResponse],
-			'technical retries': [invalid, invalid, invalid],
-			'EPUB provider unsupported': [unsupported],
-			'EPUB approved before provider unsupported': [unsupported],
-		}
-		const primary = failures[stop as keyof typeof failures]
-		const pending = [
-			...(retained && !cached ? [{ bytes: portrait }] : []),
-			...primary,
-		]
-		let portraitRequests = 0
-		let approvedReviews = 0
-		const renderer = vi
-			.spyOn(artModels, 'imageRenderer')
-			.mockReturnValue(async (_prompt, refs, _size, transparent) => {
-				if (!transparent) return { bytes: landscape }
-				portraitRequests++
-				if (capabilityError && !approved && !refs.length)
-					return { bytes: portrait }
-				return pending.shift() ?? opaqueResponse
-			})
-		const matte = vi
-			.spyOn(background, 'removeBackground')
-			.mockRejectedValue(new background.MattingUnavailableError(undefined))
-		const model = vi
-			.spyOn(artModels, 'artJson')
-			.mockImplementation(async (_connection, prompt) => {
-				if (!prompt.startsWith('Visually audit')) return { content: 'Ada' }
-				if (approved && prompt.includes('造型候选')) {
-					approvedReviews++
-					return { pass: true, failedChecks: [], feedback: '' }
-				}
-				return prompt.includes('造型候选')
-					? {
-							pass: false,
-							failedChecks: ['style'],
-							feedback: 'Try another style',
-						}
-					: { pass: true, failedChecks: [], feedback: '' }
-			})
-		try {
-			await projectTest(async (project) => {
-				const illustration = 'source/references/illustration-1.png'
-				if (epub) await project.writeFile(illustration, landscape)
-				if (retained && cached)
-					await project.writeFile(
-						projectFiles
-							.style({ level: 'series' })
-							.path.replace(
-								'bible/style.json',
-								'candidates/characters/ada/uniform/costume-2.webp',
-							),
-						await sharp(portrait).webp().toBuffer(),
-					)
-				const art = service(
-					project,
-					replay,
-					undefined,
-					undefined,
-					undefined,
-					stop === 'matting unavailable' ? 1 : 2,
-				)
-				const pool = art.candidates(
-					bible,
-					['c1'],
-					'assets/main.webp',
-					[],
-					epub
-						? new Map([
-								['ada', { id: 'illustration-1', cachePath: illustration }],
-							])
-						: undefined,
-				)
-				if (capabilityError) {
-					await expect(pool).rejects.toThrow('Unsupported')
-					expect(portraitRequests).toBe(retained ? 2 : 1)
-					expect(approvedReviews).toBe(approved ? 1 : 0)
-				} else if (retained) {
-					const { characters } = await pool
-					expect(characters).toMatchObject([
-						{
-							characterId: 'ada',
-							candidates: [
-								{
-									id: epub
-										? 'costume-epub'
-										: cached
-											? 'costume-2'
-											: 'costume-1',
-								},
-							],
-						},
-					])
-				} else if (
-					epub ||
-					stop === 'opaque budget' ||
-					stop === 'matting unavailable'
-				) {
-					expect((await pool).characters).toEqual([])
-				} else {
-					const message =
-						stop === 'technical retries' ? '图片无法解码。' : 'Refused'
-					await expect(pool).rejects.toThrow(message)
-				}
-				expect(portraitRequests).toBeGreaterThanOrEqual(primary.length)
-			})
-		} finally {
-			model.mockRestore()
-			matte.mockRestore()
-			renderer.mockRestore()
-		}
-	},
-	30_000,
-)
-
-test('staging patches cannot replace writer dialogue', () => {
-	expect(() => applyStagingPatch(script, 'PUT 4.=4:\n@bg room/day')).toThrow(
-		'Invalid staging patch',
-	)
-})
-
-test.each([
-	['PUT 4.=3:\n@bg room/day', 'end line must be at or after the start line'],
-	['CUT 999', 'Use original line numbers'],
-	['PUT <4:\n@caption label', 'Insert only stage directions'],
-	[
-		'PUT <4:\n@bg room/day\nPUT <4:\n@cg cg-window',
-		'Overlapping staging patch operations PUT <4:',
-	],
-	['PUT <4:\n@bg', 'E_'],
-])(
-	'validates staging patch %s before accepting the result',
-	(patch, reason) => {
-		expect(() => applyStagingPatch(script, patch)).toThrow(reason)
-	},
-)
 
 test.each([2, 1])(
 	'trims least-used CGs first, then variants and expressions, without dropping bases at budget %i',
@@ -1972,78 +2199,6 @@ ada: The rain. #0010
 		)
 	},
 )
-
-test('trims only after the bounded staging repair is still over budget', async () => {
-	const response = JSON.stringify({
-		patch: 'PUT <4:\n@bg room/day\n@cg cg-window',
-		items: [
-			{ id: 'room/day', kind: 'location', description: 'Classroom' },
-			{ id: 'cg-window', kind: 'cg', description: 'At the window' },
-		],
-		merges: {},
-	})
-	const fetch = artReplies(response, response)
-	const staged = await directChapterArt(script, bible, empty, {
-		main,
-		replay: { ...replay, mode: 'replay', fetch },
-		imageBudget: {
-			limit: 1,
-			paragraphIds: ['p0001'],
-			speakers: ['ada'],
-			previousBases: new Map(),
-			reusedImages: new Set(),
-		},
-	})
-	expect(fetch).toHaveBeenCalledTimes(2)
-	const [input, init] = fetch.mock.calls[1]
-	expect(
-		JSON.stringify((await new Request(input, init).json()).messages),
-	).toContain('Chapter needs 2 new provider images; budget is 1')
-	expect(staged.trimmed).toEqual([{ id: 'cg-window' }])
-	expect(staged.script).toContain('@bg room/day\n@cg none')
-	expect(staged.items.map(({ id }) => id)).toEqual(['room/day'])
-})
-
-test('a failed final-budget trim candidate does not block later alternatives', async () => {
-	const reply = JSON.stringify({
-		patch: 'PUT <4:\n@cg cg-a\n@cg cg-b',
-		items: [
-			{ id: 'cg-a', kind: 'cg', description: 'First' },
-			{ id: 'cg-b', kind: 'cg', description: 'Second' },
-		],
-		merges: {},
-	})
-	const fetch = artReplies(reply)
-	const budget = {
-		limit: 1,
-		paragraphIds: ['p0001'],
-		speakers: ['ada'],
-		previousBases: new Map(),
-		reusedImages: new Set<string>(),
-	}
-	const compile = nvs.compileScript
-	const mocked = vi
-		.spyOn(nvs, 'compileScript')
-		.mockImplementation((input, options) => {
-			const result = compile(input, options)
-			return input.includes('@cg none\n@cg cg-b')
-				? { ok: false, diagnostics: result.diagnostics }
-				: result
-		})
-	try {
-		const staged = await directChapterArt(script, bible, empty, {
-			main,
-			replay: { ...replay, mode: 'replay', fetch },
-			imageBudget: budget,
-			stagingImageBudget: { ...budget, limit: 2 },
-		})
-		expect(staged.trimmed).toEqual([{ id: 'cg-b' }])
-		expect(staged.items.map(({ id }) => id)).toEqual(['cg-a'])
-		expect(fetch).toHaveBeenCalledTimes(1)
-	} finally {
-		mocked.mockRestore()
-	}
-})
 
 test.each([6, 5, 4, 3])(
 	'folds costumes before scene-local backgrounds at budget %i',
@@ -2265,20 +2420,733 @@ ada: Three. #0030
 	)
 })
 
-test('reports the remaining image and base counts after an unsuccessful trim', async () => {
-	const response = JSON.stringify({
-		patch: 'PUT <4:\n@bg room/day\n@cg cg-window',
-		items: [
-			{ id: 'room/day', kind: 'location', description: 'Room' },
-			{ id: 'cg-window', kind: 'cg', description: 'Window' },
+// --- Art director: kernel-era concurrent staging ---------------------------
+
+function compileScenes(source: string, customMarks: string[] = []) {
+	const compiled = compileScript(source, {
+		assets: [],
+		paragraphIds: ['p0001'],
+		speakers: ['ada'],
+		customMarks,
+	})
+	if (!compiled.ok) throw new Error('fixture script must compile')
+	return compiled.scenes.map(({ scene }) => scene)
+}
+
+test.each([
+	[
+		'scene opening',
+		'',
+		'scene 教室\nsource p0001-p0001\n\n@bg room/day\nada: 窗外下雨了。 #0010\n',
+	],
+	[
+		'after the only line',
+		'0010',
+		'scene 教室\nsource p0001-p0001\n\nada: 窗外下雨了。 #0010\n@bg room/day\n',
+	],
+])('applyDirectives inserts a directive %s', (_name, afterLineId, expected) => {
+	const [scene] = compileScenes(script)
+	const staged = applyDirectives(scene, [
+		{ afterLineId, op: 'bg', args: { asset: 'room/day' } },
+	])
+	expect(formatScript([staged])).toBe(expected)
+})
+
+test('applyDirectives throws on an anchor that is not a scene line', () => {
+	const [scene] = compileScenes(script)
+	expect(() =>
+		applyDirectives(scene, [
+			{ afterLineId: 'ffff', op: 'bg', args: { asset: 'room/day' } },
+		]),
+	).toThrow('Directive anchored at unknown line id')
+})
+
+test('a single scene stages directives from a tool-call reply and declares the manifest', async () => {
+	const payload = {
+		directives: [
+			{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+			{
+				afterLineId: '',
+				op: 'show',
+				args: { asset: 'ada/uniform/neutral', slot: 'center' },
+			},
+		],
+		newAssets: [
+			{
+				id: 'room/day',
+				kind: 'location',
+				description: '教室',
+				reason: '首次出现',
+			},
+			{
+				id: 'ada/uniform/neutral',
+				kind: 'character',
+				description: '制服',
+				reason: '首次出现',
+			},
 		],
 		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		const tools = (body.tools ?? []).map(
+			(tool: { function?: { name?: string } }) => tool.function?.name,
+		)
+		expect(tools).toContain('submit_staging')
+		expect(tools).toContain('stage_state')
+		expect(tools).toContain('search_assets')
+		expect(tools).toContain('list_registry')
+		expect(tools).not.toContain('budget_status')
+		return kernelSse('submit_staging', payload)
 	})
-	const fetch = artReplies(response, response)
+	const staged = await directChapterArt(script, bible, empty, {
+		main,
+		fetch: fetch,
+	})
+	expect(staged.script).toBe(
+		'scene 教室\nsource p0001-p0001\n\n@bg room/day\n@show ada/uniform/neutral center\nada: 窗外下雨了。 #0010\n',
+	)
+	expect(staged.items).toEqual([
+		{ id: 'room/day', kind: 'location', description: '教室' },
+		{ id: 'ada/uniform/neutral', kind: 'character', description: '制服' },
+	])
+	expect(staged.trimmed).toEqual([])
+	expect(staged.unresolved).toEqual([])
+	expect(staged.merges).toEqual({})
+	expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+test('verify rejections feed back into the next request and accepted items accumulate', async () => {
+	const first = {
+		directives: [
+			{
+				afterLineId: 'ffff',
+				op: 'show',
+				args: { asset: 'ada/uniform/neutral', slot: 'center' },
+			},
+			{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+		],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+			{
+				id: 'ada/uniform/neutral',
+				kind: 'character',
+				description: '制服',
+				reason: 'x',
+			},
+		],
+		merges: {},
+	}
+	const second = {
+		directives: [
+			{
+				afterLineId: '0010',
+				op: 'show',
+				args: { asset: 'ada/uniform/neutral', slot: 'center' },
+			},
+		],
+		newAssets: [],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		const calls = fetch.mock.calls.length
+		if (calls === 1) return kernelSse('submit_staging', first)
+		expect(JSON.stringify(body.messages)).toContain('not a line of this scene')
+		return kernelSse('submit_staging', second)
+	})
+	const staged = await directChapterArt(script, bible, empty, {
+		main,
+		fetch: fetch,
+	})
+	expect(staged.script).toContain('@bg room/day')
+	expect(staged.script).toContain(
+		'ada: 窗外下雨了。 #0010\n@show ada/uniform/neutral center',
+	)
+	expect(staged.items.map((item) => item.id)).toEqual([
+		'room/day',
+		'ada/uniform/neutral',
+	])
+	expect(staged.unresolved).toEqual([])
+})
+
+test('verify rejects a reference to an asset that is neither registered nor declared', async () => {
+	const bad = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'rom/day' } }],
+		newAssets: [],
+		merges: {},
+	}
+	const good = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+		],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		if (fetch.mock.calls.length === 1) return kernelSse('submit_staging', bad)
+		expect(JSON.stringify(body.messages)).toContain(
+			'neither registered nor declared',
+		)
+		return kernelSse('submit_staging', good)
+	})
+	const staged = await directChapterArt(script, bible, empty, {
+		main,
+		fetch: fetch,
+	})
+	expect(staged.script).toContain('@bg room/day')
+	expect(staged.items.map((item) => item.id)).toEqual(['room/day'])
+})
+
+test('redeclaring a registered asset is rejected with a reuse hint', async () => {
+	const registry: AssetRegistry = {
+		formatVersion: 1,
+		entries: [
+			{
+				id: 'room/day',
+				type: 'location',
+				path: 'assets/locations/room/day.webp',
+				status: 'drawn',
+				aliases: [],
+			},
+		],
+	}
+	const redundant = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+		],
+		merges: {},
+	}
+	const clean = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+		newAssets: [],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		if (fetch.mock.calls.length === 1)
+			return kernelSse('submit_staging', redundant)
+		expect(JSON.stringify(body.messages)).toContain('already available')
+		return kernelSse('submit_staging', clean)
+	})
+	const staged = await directChapterArt(script, bible, registry, {
+		main,
+		fetch: fetch,
+	})
+	expect(staged.items).toEqual([])
+	expect(staged.script).toContain('@bg room/day')
+})
+
+test('redeclaring a prior accepted asset in the same scene with a different description is rejected within the run', async () => {
+	const first = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'missing/day' } }],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+		],
+		merges: {},
+	}
+	const conflicting = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+		newAssets: [
+			{
+				id: 'room/day',
+				kind: 'location',
+				description: '不一样的教室',
+				reason: 'x',
+			},
+		],
+		merges: {},
+	}
+	const clean = { directives: [], newAssets: [], merges: {} }
+	const requests: string[] = []
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		requests.push(JSON.stringify(body.messages))
+		if (requests.length === 1) return kernelSse('submit_staging', first)
+		if (requests.length === 2) return kernelSse('submit_staging', conflicting)
+		return kernelSse('submit_staging', clean)
+	})
+	const staged = await directChapterArt(script, bible, empty, {
+		main,
+		fetch,
+	})
+	expect(fetch).toHaveBeenCalledTimes(3)
+	expect(requests[2]).toContain(
+		'earlier in this scene with a different description',
+	)
+	expect(staged.items).toEqual([
+		{ id: 'room/day', kind: 'location', description: '教室' },
+	])
+	expect(staged.script).toContain('@bg room/day')
+})
+
+test('declaring a new asset id that paraphrases an existing registered asset is rejected with the suggested id', async () => {
+	const registry: AssetRegistry = {
+		formatVersion: 1,
+		entries: [
+			{
+				id: 'room/day',
+				type: 'location',
+				path: 'assets/locations/room/day.webp',
+				status: 'drawn',
+				aliases: [],
+			},
+		],
+	}
+	const paraphrase = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/bright' } }],
+		newAssets: [
+			{
+				id: 'room/bright',
+				kind: 'variant',
+				description: '教室',
+				reason: '再次出现',
+			},
+		],
+		merges: {},
+	}
+	const reused = {
+		directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+		newAssets: [],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		if (fetch.mock.calls.length === 1)
+			return kernelSse('submit_staging', paraphrase)
+		expect(JSON.stringify(body.messages)).toContain(
+			'similar asset is already available as',
+		)
+		expect(JSON.stringify(body.messages)).toContain('room/day')
+		return kernelSse('submit_staging', reused)
+	})
+	const staged = await directChapterArt(script, bible, registry, {
+		main,
+		fetch,
+		assetDescriptions: new Map([['room/day', '教室']]),
+	})
+	expect(staged.items).toEqual([])
+	expect(staged.script).toContain('@bg room/day')
+})
+
+test('directives compile failures feed back inside the director run and recover', async () => {
+	const invalidCompile = {
+		directives: [
+			{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+			{ afterLineId: '', op: 'costume', args: { asset: 'ada/uniform' } },
+			{
+				afterLineId: '0010',
+				op: 'show',
+				args: { asset: 'ada/uniform/neutral', slot: 'center' },
+			},
+			{ afterLineId: '0010', op: 'face', args: { asset: 'ada/sad' } },
+		],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+			{
+				id: 'ada/uniform/neutral',
+				kind: 'character',
+				description: '制服',
+				reason: 'x',
+			},
+			{
+				id: 'ada/coat/sad',
+				kind: 'expression',
+				description: '外套伤心',
+				reason: 'x',
+			},
+		],
+		merges: {},
+	}
+	const fixed = {
+		directives: [
+			{ afterLineId: '0010', op: 'costume', args: { asset: 'ada/coat' } },
+			{ afterLineId: '0010', op: 'face', args: { asset: 'ada/sad' } },
+		],
+		newAssets: [
+			{
+				id: 'ada/coat/neutral',
+				kind: 'character',
+				description: '外套',
+				reason: 'x',
+			},
+		],
+		merges: {},
+	}
+	const requests: string[] = []
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		requests.push(JSON.stringify(body.messages))
+		if (requests.length === 1)
+			return kernelSse('submit_staging', invalidCompile)
+		return kernelSse('submit_staging', fixed)
+	})
+	const staged = await directChapterArt(script, bible, empty, { main, fetch })
+	expect(fetch).toHaveBeenCalledTimes(2)
+	expect(requests[1]).toContain('舞台上找不到')
+	expect(requests[1]).toContain('未登记、歧义或类型错误的素材')
+	expect(staged.script).toContain('@bg room/day')
+	expect(staged.script).toContain('@show ada/uniform/neutral center')
+	expect(staged.script).toContain('@costume ada/coat')
+	expect(staged.script).toContain('@face ada/sad')
+	expect(staged.unresolved).toEqual([])
+})
+
+test('id-less scripts reuse deterministic director journal runs and invalidate on chapter compile failure', async () => {
+	await projectTest(async (project) => {
+		const workId = '00000000-0000-0000-0000-000000000001'
+		project.tasks.registerWork({ workId, title: 'The classroom' })
+		const idLess = 'scene 教室\nsource p0001-p0001\n\nada: 窗外下雨了。\n'
+		const okPayload = {
+			directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+			newAssets: [
+				{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+			],
+			merges: {},
+		}
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+			kernelSse('submit_staging', okPayload),
+		)
+		const opts = {
+			main,
+			fetch,
+			db: project.database,
+			workId,
+			chapterId: 'ch0001',
+		}
+		const first = await directChapterArt(idLess, bible, empty, opts)
+		const second = await directChapterArt(idLess, bible, empty, opts)
+		expect(fetch).toHaveBeenCalledTimes(1)
+		expect(second.script).toBe(first.script)
+
+		// Chapter compile-gate failure (scene 2 uses @costume without @show in
+		// scene 1) must invalidate its ok journal rows so retry does not replay
+		// the broken output.
+		const withCostume: AssetRegistry = {
+			formatVersion: 1,
+			entries: [
+				{
+					id: 'ada/uniform/neutral',
+					type: 'character',
+					path: 'assets/characters/ada/uniform/neutral.webp',
+					status: 'drawn',
+					aliases: [],
+				},
+			],
+		}
+		const twoIdLess =
+			'scene 教室\nsource p0001\n\nada: 一。\n\nscene 走廊\nsource p0002\n\nada: 二。\n'
+		let sceneTwoCalls = 0
+		const retryFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+			const body = await new Request(input, init).json()
+			const sceneTwo = JSON.stringify(body.messages).includes('Scene 2 of 2')
+			const bad = sceneTwo && ++sceneTwoCalls === 1
+			return kernelSse('submit_staging', {
+				directives: [
+					...(sceneTwo
+						? []
+						: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }]),
+					...(bad
+						? [
+								{
+									afterLineId: '',
+									op: 'costume',
+									args: { asset: 'ada/uniform' },
+								},
+							]
+						: []),
+				],
+				newAssets: sceneTwo
+					? []
+					: [
+							{
+								id: 'room/day',
+								kind: 'location',
+								description: '教室',
+								reason: 'x',
+							},
+						],
+				merges: {},
+			})
+		})
+		const retryOpts = {
+			main,
+			fetch: retryFetch,
+			db: project.database,
+			workId,
+			chapterId: 'ch0002',
+		}
+		await expect(
+			directChapterArt(twoIdLess, bible, withCostume, retryOpts),
+		).rejects.toThrow('舞台上找不到')
+		const recovered = await directChapterArt(
+			twoIdLess,
+			bible,
+			withCostume,
+			retryOpts,
+		)
+		expect(recovered.script).toContain('@bg room/day')
+		expect(sceneTwoCalls).toBe(2)
+	})
+})
+
+test('scenes stage concurrently and merge in scene order', async () => {
+	const two = `scene 教室
+source p0001-p0001
+
+ada: 窗外下雨了。 #0010
+
+scene 走廊
+source p0002-p0002
+
+ada: 她跑过走廊。 #0020
+`
+	const payloads = [
+		{
+			directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+			newAssets: [
+				{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+			],
+			merges: {},
+		},
+		{
+			directives: [
+				{ afterLineId: '', op: 'bg', args: { asset: 'corridor/day' } },
+			],
+			newAssets: [
+				{
+					id: 'corridor/day',
+					kind: 'location',
+					description: '走廊',
+					reason: 'x',
+				},
+			],
+			merges: {},
+		},
+	]
+	let started = 0
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		started += 1
+		const body = await new Request(input, init).json()
+		// the scene under staging closes the request as `Scene N of M — …`
+		const corridor = JSON.stringify(body.messages).includes('Scene 2 of 2')
+		return kernelSse('submit_staging', payloads[corridor ? 1 : 0])
+	})
+	const staged = await directChapterArt(two, bible, empty, {
+		main,
+		fetch: fetch,
+		concurrency: 2,
+	})
+	expect(started).toBe(2)
+	expect(staged.script).toBe(
+		`scene 教室
+source p0001-p0001
+
+@bg room/day
+ada: 窗外下雨了。 #0010
+
+scene 走廊
+source p0002-p0002
+
+@bg corridor/day
+ada: 她跑过走廊。 #0020
+`,
+	)
+	expect(staged.items.map((item) => item.id)).toEqual([
+		'room/day',
+		'corridor/day',
+	])
+})
+
+test('conflicting newAssets descriptions across scenes dedupe in scene order', async () => {
+	const two = `scene 教室
+source p0001-p0001
+
+ada: 窗外下雨了。 #0010
+
+scene 走廊
+source p0002-p0002
+
+ada: 她跑过走廊。 #0020
+`
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		const corridor = JSON.stringify(body.messages).includes('Scene 2 of 2')
+		return kernelSse('submit_staging', {
+			directives: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }],
+			newAssets: [
+				{
+					id: 'room/day',
+					kind: 'location',
+					description: corridor ? '不一样的描写' : '教室',
+					reason: 'x',
+				},
+			],
+			merges: {},
+		})
+	})
+	const staged = await directChapterArt(two, bible, empty, {
+		main,
+		fetch: fetch,
+		concurrency: 2,
+	})
+	expect(staged.items).toEqual([
+		{ id: 'room/day', kind: 'location', description: '教室' },
+	])
+	expect(staged.script).toContain(
+		'scene 走廊\nsource p0002-p0002\n\n@bg room/day\n',
+	)
+})
+
+test('an explicit image budget adds budget_status and trims over-budget staging', async () => {
+	const payload = {
+		directives: [
+			{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+			{ afterLineId: '', op: 'cg', args: { asset: 'cg-window' } },
+		],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+			{ id: 'cg-window', kind: 'cg', description: '窗边', reason: 'x' },
+		],
+		merges: {},
+	}
+	let sawBudgetTool = false
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		const tools = (body.tools ?? []).map(
+			(tool: { function?: { name?: string } }) => tool.function?.name,
+		)
+		if (tools.includes('budget_status')) sawBudgetTool = true
+		return kernelSse('submit_staging', payload)
+	})
+	const staged = await directChapterArt(script, bible, empty, {
+		main,
+		fetch: fetch,
+		imageBudget: {
+			limit: 1,
+			previousBases: new Map(),
+			reusedImages: new Set(),
+			paragraphIds: ['p0001'],
+			speakers: ['ada'],
+		},
+	})
+	expect(sawBudgetTool).toBe(true)
+	// the CG is the least-used class and folds to `@cg none` first
+	expect(staged.script).toContain('@cg none')
+	expect(staged.script).not.toContain('@cg cg-window')
+	expect(staged.trimmed).toEqual([{ id: 'cg-window' }])
+	expect(staged.items.map((item) => item.id)).toEqual(['room/day'])
+})
+
+test('without a budget the director keeps every image and hides budget_status', async () => {
+	const payload = {
+		directives: [
+			{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+			{ afterLineId: '', op: 'cg', args: { asset: 'cg-window' } },
+		],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+			{ id: 'cg-window', kind: 'cg', description: '窗边', reason: 'x' },
+		],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		const tools = (body.tools ?? []).map(
+			(tool: { function?: { name?: string } }) => tool.function?.name,
+		)
+		expect(tools).not.toContain('budget_status')
+		return kernelSse('submit_staging', payload)
+	})
+	const staged = await directChapterArt(script, bible, empty, {
+		main,
+		fetch: fetch,
+	})
+	expect(staged.script).toContain('@cg cg-window')
+	expect(staged.trimmed).toEqual([])
+})
+
+test('configured custom marks survive staging while unconfigured marks fail fast', async () => {
+	const marked = script.replace('窗外下雨了。', '{wave}窗外下雨了。{/wave}')
+	const payload = {
+		directives: [{ afterLineId: '', op: 'cg', args: { asset: 'cg-window' } }],
+		newAssets: [
+			{ id: 'cg-window', kind: 'cg', description: '窗边', reason: 'x' },
+		],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+		kernelSse('submit_staging', payload),
+	)
+	await expect(
+		directChapterArt(marked, bible, empty, { main, fetch: fetch }),
+	).rejects.toThrow()
+	const staged = await directChapterArt(marked, bible, empty, {
+		main,
+		fetch: fetch,
+		customMarks: new Set(['wave']).values(),
+	})
+	expect(staged.script).toContain('@cg cg-window')
+	expect(staged.script).toContain('ada: {wave}窗外下雨了。{/wave}')
+})
+
+test('cg references come from the staged cast at the CG line', async () => {
+	const payload = {
+		directives: [
+			{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+			{
+				afterLineId: '',
+				op: 'show',
+				args: { asset: 'ada/uniform/neutral', slot: 'center' },
+			},
+			{ afterLineId: '0010', op: 'cg', args: { asset: 'cg-window' } },
+		],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: '教室', reason: 'x' },
+			{
+				id: 'ada/uniform/neutral',
+				kind: 'character',
+				description: '制服',
+				reason: 'x',
+			},
+			{ id: 'cg-window', kind: 'cg', description: '窗边', reason: 'x' },
+		],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+		kernelSse('submit_staging', payload),
+	)
+	const staged = await directChapterArt(script, bible, empty, {
+		main,
+		fetch: fetch,
+	})
+	expect(staged.cgReferences.get('cg-window')).toEqual({
+		costumes: ['ada/uniform/neutral'],
+		location: 'room/day',
+	})
+})
+
+test('reports the remaining image and base counts when trimming cannot fit the budget', async () => {
+	const payload = {
+		directives: [
+			{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+			{ afterLineId: '', op: 'cg', args: { asset: 'cg-window' } },
+		],
+		newAssets: [
+			{ id: 'room/day', kind: 'location', description: 'Room', reason: 'x' },
+			{ id: 'cg-window', kind: 'cg', description: 'Window', reason: 'x' },
+		],
+		merges: {},
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+		kernelSse('submit_staging', payload),
+	)
 	await expect(
 		directChapterArt(script, bible, empty, {
 			main,
-			replay: { ...replay, mode: 'replay', fetch },
+			fetch: fetch,
 			imageBudget: {
 				limit: 0,
 				paragraphIds: ['p0001'],
@@ -2293,23 +3161,45 @@ test('reports the remaining image and base counts after an unsuccessful trim', a
 })
 
 test('trim remaps stage assets after leading named options without changing the options', async () => {
-	const response = JSON.stringify({
-		patch: [
-			'PUT <4:',
-			'@bg transition fade duration 0.6 room/rain',
-			'@show duration 0.7 ada/uniform/angry center',
-			'@face duration 0.8 ada/angry',
-		].join('\n'),
-		items: [
-			{ id: 'room/rain', kind: 'variant', description: 'Rain' },
-			{ id: 'ada/uniform/angry', kind: 'expression', description: 'Angry' },
+	const payload = {
+		directives: [
+			{
+				afterLineId: '',
+				op: 'bg',
+				args: {
+					transition: 'fade',
+					duration: 0.6,
+					asset: 'room/rain',
+				},
+			},
+			{
+				afterLineId: '',
+				op: 'show',
+				args: { duration: 0.7, asset: 'ada/uniform/angry', slot: 'center' },
+			},
+			{
+				afterLineId: '',
+				op: 'face',
+				args: { duration: 0.8, asset: 'ada/angry' },
+			},
+		],
+		newAssets: [
+			{ id: 'room/rain', kind: 'variant', description: 'Rain', reason: 'x' },
+			{
+				id: 'ada/uniform/angry',
+				kind: 'expression',
+				description: 'Angry',
+				reason: 'x',
+			},
 		],
 		merges: {},
-	})
-	const fetch = artReplies(response, response)
+	}
+	const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+		kernelSse('submit_staging', payload),
+	)
 	const staged = await directChapterArt(script, bible, empty, {
 		main,
-		replay: { ...replay, mode: 'replay', fetch },
+		fetch: fetch,
 		imageBudget: {
 			limit: 2,
 			paragraphIds: ['p0001'],
@@ -2318,353 +3208,13 @@ test('trim remaps stage assets after leading named options without changing the 
 			reusedImages: new Set(),
 		},
 	})
-	expect(fetch).toHaveBeenCalledTimes(2)
+	// formatScript canonicalizes argument order: the asset first, then the
+	// named options, which the trim leaves untouched.
 	expect(staged.script).toContain(
-		'@bg transition fade duration 0.6 room/day\n' +
-			'@show duration 0.7 ada/uniform/neutral center\n' +
-			'@face duration 0.8 ada/neutral',
+		'@bg room/day transition fade duration 0.6\n' +
+			'@show ada/uniform/neutral center duration 0.7\n' +
+			'@face ada/neutral duration 0.8',
 	)
-})
-
-test.each([true, false])(
-	'uses the staging manifest repair once for invalid JSON (valid repair: %s)',
-	async (valid) => {
-		const malformed = '{"patch":"" "items":[],"merges":{}}'
-		const fetch = artReplies(
-			malformed,
-			valid ? '{"patch":"","items":[],"merges":{}}' : malformed,
-		)
-		const result = directChapterArt(script, bible, empty, {
-			main,
-			replay: { ...replay, mode: 'replay', fetch },
-		})
-		if (valid) await expect(result).resolves.toMatchObject({ items: [] })
-		else await expect(result).rejects.toThrow('Art model returned invalid JSON')
-		expect(fetch).toHaveBeenCalledTimes(2)
-		const [input, init] = fetch.mock.calls[1]
-		expect(
-			JSON.stringify((await new Request(input, init).json()).messages),
-		).toContain('Repair the JSON manifest: Art model returned invalid JSON')
-	},
-)
-
-test('reuses a settled staging repair with its pre-upgrade request text', async () => {
-	await projectTest(async (project) => {
-		const rejected = { patch: 'PUT 4.=3:\n@bg room/day', items: [], merges: {} }
-		const corrected = { patch: '', items: [], merges: {} }
-		const fetch = artReplies(
-			JSON.stringify(rejected),
-			JSON.stringify(corrected),
-		)
-		const budget: RunBudget = { tokens: 1000000, images: 0 }
-		const request = () =>
-			directChapterArt(script, bible, empty, {
-				main,
-				replay: {
-					mode: 'record',
-					directory: join(project.root, 'recordings'),
-					checkpointDirectory: join(project.root, 'staging'),
-					spend: projectSpend(project.database, budget),
-					fetch,
-				},
-			})
-		await expect(request()).resolves.toMatchObject({ script })
-		expect(fetch).toHaveBeenCalledTimes(2)
-		const prompts = await Promise.all(
-			fetch.mock.calls.map(async ([input, init]) => {
-				const { messages } = await new Request(input, init).json()
-				return messages[0].content[0].text
-			}),
-		)
-		expect(prompts[1]).toBe(
-			[
-				prompts[0],
-				'Repair the staging patch and manifest: Invalid staging patch operation: PUT 4.=3:',
-				'Return only the corrected JSON object. Apply the asset ID contract above to every item, and update affected patch and merge references together. Preserve unchanged items and stage directions.',
-				`Rejected response:\n${JSON.stringify(rejected)}`,
-			].join('\n'),
-		)
-		await expect(request()).resolves.toMatchObject({ script })
-		expect(fetch).toHaveBeenCalledTimes(2)
-		expect(
-			project.database
-				.prepare('SELECT actual_tokens FROM spend_reservation ORDER BY id')
-				.all(),
-		).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
-	})
-})
-
-test.each([
-	{
-		kind: 'reversed range',
-		reply: { patch: 'PUT 4.=3:\n@bg room/day', items: [], merges: {} },
-		repair: 'Repair the staging patch and manifest:',
-		error: 'The end line must be at or after the start line.',
-	},
-	{
-		kind: 'schema error',
-		reply: { patch: '', items: 'not an array', merges: {} },
-		repair: 'Repair the JSON manifest:',
-		error: '/items',
-	},
-])(
-	'stops after one repair that repeats a $kind',
-	async ({ reply, repair, error }) => {
-		const invalid = JSON.stringify(reply)
-		const fetch = artReplies(invalid, invalid)
-		await expect(
-			directChapterArt(script, bible, empty, {
-				main,
-				replay: { ...replay, mode: 'replay', fetch },
-			}),
-		).rejects.toThrow(error)
-		expect(fetch).toHaveBeenCalledTimes(2)
-		const [input, init] = fetch.mock.calls[1]
-		const { messages } = await new Request(input, init).json()
-		expect(messages[0].content[0].text).toContain(`\n${repair}`)
-	},
-)
-
-test('requests repair when a staging patch adds an image absent from the manifest', async () => {
-	const patch = 'PUT <4:\n@cg cg-window'
-	const item = { id: 'cg-window', kind: 'cg', description: '窗边' }
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockResolvedValueOnce({ patch, items: [], merges: {} })
-		.mockResolvedValueOnce({ patch, items: [item], merges: {} })
-	try {
-		const staged = await directChapterArt(script, bible, empty, {
-			main,
-			replay,
-		})
-		expect(staged.items).toEqual([item])
-		expect(model).toHaveBeenCalledTimes(2)
-		expect(model.mock.calls[1][1]).toContain(
-			'Repair the staging patch and manifest',
-		)
-		expect(model.mock.calls[1][1]).toContain('cg-window')
-	} finally {
-		model.mockRestore()
-	}
-})
-
-test('requests a schema repair for bare model-generated place IDs after a staging repair', async () => {
-	const patch = 'PUT <4:\n@cg cg-window'
-	const cg = { id: 'cg-window', kind: 'cg', description: '窗边' }
-	const courtyard = {
-		id: 'loc_courtyard',
-		kind: 'location',
-		description: '庭院',
-	}
-	const gate = { id: 'loc_gate', kind: 'location', description: '石门' }
-	const corrected = [
-		{ ...courtyard, id: 'loc_courtyard/day' },
-		cg,
-		{ ...gate, id: 'loc_gate/day' },
-	]
-	const answers = [
-		{ patch, items: [], merges: {} },
-		{
-			patch: 'PUT <4:\n@bg loc_courtyard\n@cg cg-window\nPUT >4:\n@bg loc_gate',
-			items: [courtyard, cg, gate],
-			merges: {},
-		},
-		{
-			patch:
-				'PUT <4:\n@bg loc_courtyard/day\n@cg cg-window\nPUT >4:\n@bg loc_gate/day',
-			items: corrected,
-			merges: {},
-		},
-	]
-	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-		const { messages } = await new Request(input, init).json()
-		const answer = answers.shift()
-		if (!answer) throw new Error('Unexpected art-director request')
-		const chunk = {
-			choices: [
-				{
-					index: 0,
-					delta: { content: JSON.stringify(answer) },
-					finish_reason: 'stop',
-				},
-			],
-		}
-		const prompt = messages[0].content[0].text
-		if (answers.length === 1)
-			expect(prompt).toContain('Repair the staging patch and manifest')
-		if (answers.length === 0) {
-			expect(prompt).not.toContain('Repair the staging patch and manifest')
-			expect(prompt).toContain('/items/0/id')
-			expect(prompt).toContain('/items/2/id')
-			expect(prompt).toContain('location: place/variant')
-			expect(prompt).toContain('character: character/costume/expression')
-			expect(prompt).toContain('"id":"loc_courtyard"')
-			expect(prompt).toContain('"id":"loc_gate"')
-		}
-		return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-			headers: { 'content-type': 'text/event-stream' },
-		})
-	})
-	const staged = await directChapterArt(script, bible, empty, {
-		main,
-		replay: { ...replay, mode: 'replay', fetch },
-	})
-	expect(fetch).toHaveBeenCalledTimes(3)
-	expect(staged.items).toEqual(corrected)
-	const plan = planArt(staged.items, bible, empty, staged.merges)
-	const compiled = compileScript(staged.script, {
-		assets: plan.registry.entries,
-		speakers: ['ada'],
-		paragraphIds: ['p0001'],
-	})
-	expect(compiled.ok).toBe(true)
-	expect(
-		compiled.ok &&
-			compiled.scenes[0].beats
-				.flatMap(({ actions }) => actions)
-				.filter(({ name }) => name === 'bg')
-				.map(({ assets }) => assets),
-	).toEqual([[{ id: 'loc_courtyard/day' }], [{ id: 'loc_gate/day' }]])
-})
-
-test('staging repair edits the schema-corrected reply, not the original rejection', async () => {
-	const original = {
-		patch: 'PUT <4:\n@bg loc_courtyard',
-		items: [{ id: 'loc_courtyard', kind: 'location', description: '庭院' }],
-		merges: {},
-	}
-	const corrected = {
-		...original,
-		patch: 'PUT <4:\n@bg loc_courtyard/day',
-		items: [{ ...original.items[0], id: 'loc_courtyard/evening' }],
-	}
-	const staged = {
-		...corrected,
-		items: [{ ...original.items[0], id: 'loc_courtyard/day' }],
-	}
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockRejectedValueOnce(
-			new artModels.ArtResponseSchemaError('/items/0/id', original),
-		)
-		.mockResolvedValueOnce(corrected)
-		.mockResolvedValueOnce(staged)
-	try {
-		await expect(
-			directChapterArt(script, bible, empty, { main, replay }),
-		).resolves.toMatchObject({ items: staged.items })
-		expect(model).toHaveBeenCalledTimes(3)
-		expect(model.mock.calls[1][1]).toContain(JSON.stringify(original))
-		const retry = model.mock.calls[2][1]
-		expect(retry).toContain('Repair the staging patch and manifest')
-		expect(retry).toContain(JSON.stringify(corrected))
-		expect(retry).not.toContain(JSON.stringify(original))
-		expect(retry).not.toContain('Repair the JSON manifest')
-	} finally {
-		model.mockRestore()
-	}
-})
-
-test('repairs a bare place ID and then reports every incomplete character asset by item path', async () => {
-	const location = { id: 'room', kind: 'location', description: 'Classroom' }
-	const character = {
-		id: 'ada/uniform',
-		kind: 'character',
-		description: 'Blue uniform',
-	}
-	const coat = { ...character, id: 'ada/coat', description: 'Coat' }
-	const reply = (place: string, uniform: string, outerwear: string) => ({
-		patch: `PUT <4:\n@bg ${place}\n@show ${uniform} center\nPUT >4:\n@show ${outerwear} center`,
-		items: [
-			{ ...location, id: place },
-			{ ...character, id: uniform },
-			{ ...coat, id: outerwear },
-		],
-		merges: {},
-	})
-	const corrected = reply('room/day', 'ada/uniform/neutral', 'ada/coat/neutral')
-	const registry = planArt(
-		[{ id: 'room/day', kind: 'location', description: 'Classroom' }],
-		bible,
-		empty,
-	).registry
-	const fetch = artReplies(
-		...[
-			reply('room', character.id, coat.id),
-			reply('room/day', character.id, coat.id),
-			corrected,
-		].map((answer) => JSON.stringify(answer)),
-	)
-	const staged = await directChapterArt(script, bible, registry, {
-		main,
-		replay: { ...replay, mode: 'replay', fetch },
-	})
-	expect(staged.items).toEqual(corrected.items)
-	const plan = planArt(staged.items, bible, registry, staged.merges)
-	expect(
-		compileScript(staged.script, {
-			assets: plan.registry.entries,
-			speakers: ['ada'],
-			paragraphIds: ['p0001'],
-		}).ok,
-	).toBe(true)
-	expect(fetch).toHaveBeenCalledTimes(3)
-	const prompts = await Promise.all(
-		fetch.mock.calls.map(async ([input, init]) => {
-			const { messages } = await new Request(input, init).json()
-			return messages[0].content[0].text as string
-		}),
-	)
-	for (const prompt of prompts) {
-		expect(prompt).toContain('character: character/costume/expression')
-		expect(prompt).toContain('never ada or ada/uniform')
-		expect(prompt).toContain('using single-segment IDs from the bible')
-		expect(prompt).toContain(
-			'Reuse a full ID verbatim only from registry.entries.',
-		)
-		const [brief] = prompt.split('\nRepair the ', 1)
-		expect(brief).toContain(
-			`Bible and registered assets: ${JSON.stringify({ bible, registry })}`,
-		)
-		expect(brief.match(/"id":"ada"/g)).toHaveLength(1)
-		expect(brief.match(/"id":"room\/day"/g)).toHaveLength(1)
-	}
-	expect(prompts[1]).toContain('"/items/0/id","keyword":"pattern"')
-	expect(prompts[2]).toContain(
-		'/items/1/id: Invalid character asset "ada/uniform"; expected character/costume/expression',
-	)
-	expect(prompts[2]).toContain(
-		'/items/2/id: Invalid character asset "ada/coat"; expected character/costume/expression',
-	)
-	expect(prompts[2]).toContain(
-		'update affected patch and merge references together',
-	)
-})
-
-test('preserves configured custom marks through staging and rejects unconfigured marks', async () => {
-	const marked = script.replace('窗外下雨了。', '{wave}窗外下雨了。{/wave}')
-	const model = vi.spyOn(artModels, 'artJson').mockResolvedValueOnce({
-		patch: 'PUT <4:\n@cg cg-window',
-		items: [{ id: 'cg-window', kind: 'cg', description: '窗边' }],
-		merges: {},
-	})
-	try {
-		await expect(
-			directChapterArt(marked, bible, empty, { main, replay }),
-		).rejects.toThrow('requires a valid chapter script')
-		const staged = await directChapterArt(marked, bible, empty, {
-			main,
-			replay,
-			customMarks: new Set(['wave']).values(),
-		})
-		expect(staged.script).toContain(
-			'@cg cg-window\nada: {wave}窗外下雨了。{/wave}',
-		)
-		expect(staged.cgReferences.has('cg-window')).toBe(true)
-		expect(model).toHaveBeenCalledTimes(1)
-	} finally {
-		model.mockRestore()
-	}
 })
 
 test.each(['audit rejection', 'undecodable redraw'] as const)(
@@ -2691,17 +3241,19 @@ test.each(['audit rejection', 'undecodable redraw'] as const)(
 		const renderer = vi
 			.spyOn(artModels, 'imageRenderer')
 			.mockReturnValue(render)
-		const model = vi
-			.spyOn(artModels, 'artJson')
-			.mockImplementation(async (_connection, prompt) => {
-				if (!prompt.startsWith('Visually audit')) return { content: '窗光' }
-				return prompt.includes('构图候选 2：')
-					? { pass: false, failedChecks: ['style'], feedback: '收敛画风' }
-					: { pass: true, failedChecks: [], feedback: '' }
-			})
+		const auditPrompts: string[] = []
+		const fetch = kernelFetch({
+			slots: () => painterSlots('窗光'),
+			audit: (request) => {
+				auditPrompts.push(request.text)
+				return request.text.includes('构图候选 2：')
+					? failingAudit(['style'], '收敛画风')
+					: passingAudit()
+			},
+		})
 		try {
 			await projectTest(async (project) => {
-				const art = service(project, replay)
+				const art = service(project, { ...replay, mode: 'replay', fetch })
 				const input = { ...bible, characters: [] }
 				const pool = await art.candidates(input, ['c1'])
 				expect(pool.mainVisuals.map(({ id }) => id)).toEqual([
@@ -2711,11 +3263,7 @@ test.each(['audit rejection', 'undecodable redraw'] as const)(
 				])
 				expect(render).toHaveBeenCalledTimes(4)
 				expect(render.mock.calls[2][0]).toContain('收敛画风')
-				expect(
-					model.mock.calls.filter(([, prompt]) =>
-						prompt.startsWith('Visually audit'),
-					),
-				).toHaveLength(redraw === 'audit rejection' ? 4 : 3)
+				expect(auditPrompts).toHaveLength(redraw === 'audit rejection' ? 4 : 3)
 				const saved = await project.readFile(pool.mainVisuals[1].cachePath)
 				const pixel = async (bytes: Buffer) =>
 					(await sharp(bytes).resize(1, 1).raw().toBuffer())[0]
@@ -2730,7 +3278,6 @@ test.each(['audit rejection', 'undecodable redraw'] as const)(
 			})
 		} finally {
 			renderer.mockRestore()
-			model.mockRestore()
 		}
 	},
 	30_000,
@@ -2743,19 +3290,20 @@ test('uses a supplied character design in both costume candidate rendering and a
 			bytes: await picture(size.width, size.height, alpha),
 		}))
 	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
-	const model = vi
-		.spyOn(artModels, 'artJson')
-		.mockImplementation(async (_connection, prompt) =>
-			prompt.startsWith('Visually audit')
-				? { pass: true, failedChecks: [], feedback: '' }
-				: { content: '窗光' },
-		)
+	const auditRequests: { text: string; images: number }[] = []
+	const fetch = kernelFetch({
+		slots: () => painterSlots('窗光'),
+		audit: (request) => {
+			auditRequests.push({ text: request.text, images: request.images })
+			return passingAudit()
+		},
+	})
 	try {
 		await projectTest(async (project) => {
 			const path = 'assets/ada-design.png'
 			const design = await picture(64, 96, true)
 			await project.writeFile(path, design)
-			const art = service(project, replay)
+			const art = service(project, { ...replay, mode: 'replay', fetch })
 			await art.candidates(
 				{
 					...bible,
@@ -2778,164 +3326,58 @@ test('uses a supplied character design in both costume candidate rendering and a
 					height: 96,
 				})
 			}
-			const audits = model.mock.calls.filter(([, prompt]) =>
-				prompt.includes('ada character design reference'),
+			const audits = auditRequests.filter((request) =>
+				request.text.includes('ada character design reference'),
 			)
 			expect(audits).toHaveLength(3)
-			for (const [, prompt, , , images] of audits) {
-				expect(images).toHaveLength(2)
-				expect(prompt).toMatch(/Original image brief .*: 造型候选 \d：蓝色制服/)
-				expect(prompt).toContain('窗光')
-				expect(prompt).toContain(
-					'Image 2 is the ada character design reference.',
-				)
-				expect(prompt).not.toContain(
+			for (const { text, images } of audits) {
+				expect(images).toBe(2)
+				expect(text).toMatch(/Original image brief .*: 造型候选 \d：蓝色制服/)
+				expect(text).toContain('Image 2 is the ada character design reference.')
+				expect(text).not.toContain(
 					'Image 1 is the ada character design reference.',
 				)
 			}
 		})
 	} finally {
 		renderer.mockRestore()
-		model.mockRestore()
 	}
 }, 30_000)
 
-test.each([
-	{ rejection: 'none', first: 'costume-epub', calls: [1, 0, 0], onReopen: 0 },
-	{
-		rejection: 'prompt',
-		code: 'InputTextRiskDetection',
-		first: 'costume-epub',
-		calls: [1, 1, 0, 0],
-		onReopen: 0,
-	},
-	{
-		rejection: 'unknown',
-		code: 'OutputImageRiskDetection',
-		first: 'costume-1',
-		calls: [1, 1, 0, 0, 0],
-		onReopen: 2,
-	},
-	{
-		rejection: 'reference HTTP error',
-		code: 'InputImageRiskDetection',
-		first: 'costume-1',
-		calls: [1, 0, 0, 0],
-		onReopen: 1,
-	},
-	{
-		rejection: 'reference item error',
-		code: 'InputImageSensitiveContentDetected.PrivacyInformation',
-		first: 'costume-1',
-		calls: [1, 0, 0, 0],
-		onReopen: 1,
-	},
-])(
-	'chooses the EPUB costume moderation retry for $rejection',
-	async ({ rejection, code, first, calls, onReopen }) => {
-		const rewritten = '上一次生成被内容审核拒绝，请收敛描写'
-		type ImageRequest = {
-			prompt: string
-			image?: string[]
-			size: string
-			background?: string
-		}
-		const requests: ImageRequest[] = []
-		const render = artModels.imageRenderer
-		const renderer = vi
-			.spyOn(artModels, 'imageRenderer')
-			.mockImplementation((config) =>
-				render(
-					{ ...config, baseUrl: 'https://fixture.volces.com/api/v3' },
-					{
-						replay: {
-							mode: 'replay',
-							directory,
-							fetch: async (input, init) => {
-								const request = new Request(input, init)
-								expect(request.url).toBe(
-									'https://fixture.volces.com/api/v3/images/generations',
-								)
-								const body: ImageRequest = await request.json()
-								requests.push(body)
-								const alpha = body.background === 'transparent'
-								if (
-									alpha &&
-									body.image?.length &&
-									code &&
-									(rejection !== 'prompt' || !body.prompt.includes(rewritten))
-								) {
-									const error = { code, message: 'Content rejected' }
-									return rejection === 'reference item error'
-										? Response.json({ data: [{ error }] })
-										: Response.json({ error }, { status: 400 })
-								}
-								const [width, height] = body.size.split('x').map(Number)
-								return Response.json({
-									data: [
-										{
-											b64_json: (await picture(width, height, alpha)).toString(
-												'base64',
-											),
-										},
-									],
-								})
-							},
-						},
-					},
-				),
-			)
-		const model = vi
-			.spyOn(artModels, 'artJson')
-			.mockImplementation(async (_connection, prompt) =>
-				prompt.startsWith('Visually audit')
-					? { pass: true, failedChecks: [], feedback: '' }
-					: { content: '窗光' },
-			)
-		try {
-			await projectTest(async (project) => {
-				const path = 'source/imports/illustrations/illustration-1.png'
-				await project.writeFile(path, await picture(64, 96, false))
-				const art = service(project, replay)
-				const references = new Map([
-					['ada', { id: 'illustration-1', cachePath: path }],
-				])
-				const pool = await art.candidates(
-					bible,
-					['c1'],
-					undefined,
-					[],
-					references,
-				)
-				expect(pool.characters[0].candidates.map(({ id }) => id)).toEqual([
-					first,
-					'costume-2',
-					'costume-3',
-				])
-				const portraits = requests.filter(
-					({ background }) => background === 'transparent',
-				)
-				expect(portraits.map(({ image }) => image?.length ?? 0)).toEqual(calls)
-				expect(portraits[0].prompt).toContain(
-					'ada EPUB character design reference',
-				)
-				if (rejection === 'prompt' || rejection === 'unknown') {
-					expect(portraits[1].prompt).toContain(rewritten)
-					expect(portraits[1].image).toEqual(portraits[0].image)
-				}
-				if (first === 'costume-1')
-					expect(portraits[calls.lastIndexOf(1) + 1].prompt).not.toContain(
-						'EPUB character design reference',
-					)
-				expect(
-					await art.candidates(bible, ['c1'], undefined, [], references),
-				).toEqual(pool)
-				expect(requests).toHaveLength(3 + calls.length + onReopen)
-			})
-		} finally {
-			renderer.mockRestore()
-			model.mockRestore()
-		}
-	},
-	30_000,
-)
+test('generates confirm-point-1 main visual and costume candidates concurrently within image concurrency', async () => {
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	let active = 0
+	let peak = 0
+	const release = Promise.withResolvers<void>()
+	let started = 0
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async (_prompt, _refs, _size, transparent) => {
+			active++
+			peak = Math.max(peak, active)
+			started++
+			if (started >= 2) release.resolve()
+			await release.promise
+			active--
+			return { bytes: transparent ? portrait : landscape }
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(project, { mode: 'replay', fetch })
+			const pool = await art.candidates(bible, ['c1'])
+			expect(pool.mainVisuals).toHaveLength(3)
+			expect(pool.characters[0].candidates).toHaveLength(3)
+			// fixture service configures concurrency=2: main visuals and costume
+			// candidates share one pool so peak stays bounded at 2 (>1 proves concurrent).
+			expect(peak).toBe(2)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)

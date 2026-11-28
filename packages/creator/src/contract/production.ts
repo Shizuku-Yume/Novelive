@@ -108,6 +108,16 @@ export const productionSnapshotSchema = obj({
 			),
 		}),
 	),
+	attention: opt(
+		arr(
+			obj({
+				assetId,
+				kind: oneOf(['character', 'location', 'cg']),
+				issue: str(),
+				candidates: arr(candidateSchema, { minItems: 1 }),
+			}),
+		),
+	),
 })
 
 const playerChaptersSchema = arr(
@@ -167,6 +177,10 @@ export const productionCommands = {
 	},
 	'production.prioritizeChapter': {
 		input: obj(chapter),
+		output: productionSnapshotSchema,
+	},
+	'production.pickAssetCandidate': {
+		input: obj({ ...work, assetId, candidateId: str({ minLength: 1 }) }),
 		output: productionSnapshotSchema,
 	},
 	'production.retryChapter': {

@@ -21,11 +21,12 @@ import { SourceIndex } from '../source-index'
 export interface VoiceCard {
 	characterId: string
 	name: string
+	/** Source-language spelling when it differs from the target-language name. */
+	originalName?: string
 	speech?: string
 	samples: { paragraphId: string; quote: string }[]
 	notes?: string
 }
-
 export interface VisualCard {
 	characterId: string
 	name: string
@@ -162,6 +163,9 @@ export function buildContextPack(
 			voice: cast.map((character) => ({
 				characterId: character.id,
 				name: character.name,
+				...(character.originalName && character.originalName !== character.name
+					? { originalName: character.originalName }
+					: {}),
 				...(character.speech ? { speech: character.speech } : {}),
 				samples: character.voice?.samples ?? [],
 				...(character.voice?.notes ? { notes: character.voice.notes } : {}),

@@ -1,4 +1,56 @@
+/**
+ * Deterministic painter prompt compiler (spec §4.6).
+ *
+ * The image-model prompt is compiled here, never written by a model. A painter
+ * LLM fills only the structured slots `{ subject, pose, camera, lighting,
+ * mood }` (plus `expressionCue` for expression variants) through the kernel
+ * `runStructured` spec built by {@link painterSlotSpec}; everything else —
+ * reference declarations, kind sentence, appearance and colour locks, framing,
+ * style description and the fixed finish sentence — is composed
+ * deterministically from the {@link Drawing}.
+ *
+ * Appearance and colour locks come from the character's bible entry
+ * (`appearance.description` / `anchorFeatures` / `keyColors`; characters
+ * without a structured visual card fall back to the bible `identity` text —
+ * the existing free-text character description field). They are copied
+ * verbatim — the painter model never paraphrases them.
+ *
+ * Interface for the paint loop and for failure-type retries (slice C):
+ *
+ * - {@link painterSlotSpec} builds the kernel `AgentSpec` whose
+ *   `runStructured` call produces {@link PainterSlots}. Spread it, add the
+ *   `scope`, and call `runStructured(spec, input, ctx)`; the input is built
+ *   with {@link painterSlotInput}.
+ * - {@link compileImagePrompt} renders the final image-model prompt from a
+ *   `Drawing` plus the slots. `adjustment` carries the failure-type-specific
+ *   retry delta decided by the caller:
+ *     - `reslot`     — description failures: the caller re-ran the slots spec
+ *                      with the reviewer feedback; `note` is appended so the
+ *                      image model sees what to fix.
+ *     - `reseed`     — artifacts failures: compile unchanged; the caller only
+ *                      re-rolls the generation (same prompt, new attempt).
+ *     - `style`      — style failures: the caller has already swapped or
+ *                      reweighted `drawing.references`; `note` is appended.
+ *     - `identity`   — identity/anchors failures: the caller has already
+ *                      strengthened or swapped identity references on the
+ *                      `Drawing`; `note` is appended.
+ *     - `moderation` — content-policy refusal: the fixed non-graphic hint is
+ *                      appended (the model never invents its own).
+ *     - `technical`  — technical-check failure: the checker's issue string is
+ *                      appended verbatim as `note`.
+ * - {@link compileSlots} flattens slots into the content prose the compiler
+ *   embeds; exported for the audit prompt, which needs the same text the
+ *   image model saw.
+ * - {@link expressionPreservation} is the expression-variant preservation
+ *   context shared by the image prompt, the painter brief and the audit.
+ *
+ * The audit prompt embeds the same compiled text the image model saw; pass
+ * `firstReference = 2` when the candidate image itself occupies Image 1.
+ */
+import { obj, opt, str } from '@earendil-works/pi-schema'
 import type { Character } from '@novelive/format/model'
+import type { AgentSpec } from '../../agent/index.js'
+import { loadPrompt } from '../../agent/prompts.js'
 import type { ArtJob } from './plan'
 
 export const finish =
@@ -27,22 +79,83 @@ export type Drawing = {
 	keep: readonly string[]
 }
 
+/**
+ * Structured slots the painter model fills — the only free composition the
+ * LLM contributes. Everything is visible-content prose in the work language;
+ * style, framing, medium and quality wording are owned by the compiler.
+ */
+export type PainterSlots = {
+	subject: string
+	pose: string
+	camera: string
+	lighting: string
+	mood: string
+	/** Expression variants only: brow/eye/mouth movements for the edit. */
+	expressionCue?: string
+}
+
+export type RetryAdjustment =
+	| { kind: 'reslot'; note: string }
+	| { kind: 'reseed' }
+	| { kind: 'style'; note: string }
+	| { kind: 'identity'; note: string }
+	| { kind: 'moderation' }
+	| { kind: 'technical'; note: string }
+
+export const moderationHint = '上一次生成被内容审核拒绝，请收敛描写'
+
 export function expressionPreservation(drawing: Drawing) {
 	return [drawing.characterDescriptionFallback, ...drawing.keep]
 		.filter(Boolean)
 		.join('；')
 }
 
-export function drawingPrompt(
+/**
+ * Flatten the structured slots into the content prose embedded in the image
+ * prompt. Statement order is fixed (subject → pose → camera → lighting →
+ * mood) so the prompt is deterministic for identical slots.
+ */
+export function compileSlots(slots: PainterSlots): string {
+	return [slots.subject, slots.pose, slots.camera, slots.lighting, slots.mood]
+		.map((part) => part.trim())
+		.filter(Boolean)
+		.join(' ')
+}
+
+function adjustmentNote(adjustment: RetryAdjustment | undefined): string {
+	if (!adjustment) return ''
+	switch (adjustment.kind) {
+		case 'moderation':
+			return moderationHint
+		case 'reseed':
+			return ''
+		default:
+			return adjustment.note
+	}
+}
+
+export function compileImagePrompt(
+	drawing: Drawing,
+	slots: PainterSlots,
+	adjustment?: RetryAdjustment,
+	firstReference = 1,
+): string {
+	const content = compileSlots(slots)
+	const feedback = adjustmentNote(adjustment)
+	return compose(drawing, content, feedback, firstReference, slots)
+}
+
+function compose(
 	drawing: Drawing,
 	content: string,
 	feedback: string,
-	firstReference = 1,
+	firstReference: number,
+	slots?: PainterSlots,
 ) {
 	const { kind, style, references, characters, keep } = drawing
 	if (kind === 'expression')
 		return [
-			`Edit only the brows, eyes and mouth of Image ${firstReference}. Expression cue: ${drawing.description}`,
+			`Edit only the brows, eyes and mouth of Image ${firstReference}. Expression cue: ${slots?.expressionCue?.trim() || drawing.description}`,
 			content,
 			feedback,
 			`Use the base as the exact canvas, including the transparent background. Keep the pose, hair, silhouette, position and scale pixel-aligned outside the face. Preserve the base colors, shading and linework; do not restyle it. Preserve: ${expressionPreservation(drawing)}.`,
@@ -68,20 +181,17 @@ export function drawingPrompt(
 			? []
 			: [`Image ${index + firstReference} is the ${label}.`],
 	)
-	const appearance = characters.flatMap(({ name, appearance }) =>
-		appearance
-			? [
-					`${name}: ${appearance.description} ${appearance.anchorFeatures?.join('；') ?? ''}`,
-				]
-			: [],
-	)
+	const appearance = characters.flatMap((character) => {
+		const locked = appearanceLock(character)
+		return locked ? [`${character.name}: ${locked}`] : []
+	})
 	const colors =
 		kind === 'character' || kind === 'cg'
-			? characters.flatMap(({ name, appearance }) => {
-					const color = appearance?.keyColors
-					return color
+			? characters.flatMap((character) => {
+					const locked = colorLock(character)
+					return locked
 						? [
-								`${name}: ${color.hair}, ${color.eyes}, ${color.clothing}. These colors come from the description, not from the style references; in a monochrome style, show them as tones.`,
+								`${character.name}: ${locked}. These colors come from the description, not from the style references; in a monochrome style, show them as tones.`,
 							]
 						: []
 				})
@@ -121,3 +231,155 @@ export function drawingPrompt(
 		.filter(Boolean)
 		.join('\n')
 }
+
+/**
+ * Appearance lock for one character, copied verbatim from the bible. The
+ * structured visual card (`appearance` with anchors) wins; characters without
+ * one fall back to the bible identity text — the existing free-text
+ * character description field. The painter never paraphrases either, and the
+ * costume itself is already part of the job brief, never duplicated here.
+ * Composition matches the long-standing image prompt shape: description,
+ * then the anchors joined as one breath.
+ */
+export function appearanceLock(character: Character): string {
+	const { appearance } = character
+	const anchors = (appearance?.anchorFeatures ?? [])
+		.map((feature) => feature.trim())
+		.filter(Boolean)
+		.join('；')
+	const base =
+		appearance?.description?.trim() || character.identity?.trim() || ''
+	return [base, anchors].filter(Boolean).join(' ')
+}
+
+/**
+ * Colour lock for one character from the bible `keyColors` — the only source
+ * of hair/eye/clothing colours in the image prompt.
+ */
+export function colorLock(character: Character): string {
+	const color = character.appearance?.keyColors
+	if (!color) return ''
+	return [color.hair, color.eyes, color.clothing].filter(Boolean).join(', ')
+}
+
+// ---------------------------------------------------------------------------
+// Painter slots spec (kernel runStructured)
+// ---------------------------------------------------------------------------
+
+export type PainterInput = {
+	/** Asset kind sentence context: character/location/cg/variant/expression/main-visual. */
+	kind: string
+	/** The compiled brief: job description + fallback, exactly what the asset needs to show. */
+	brief: string
+	/** Expression-variant preservation context, when the job is an expression edit. */
+	preservation?: string
+	/** Reviewer/technical feedback the slots must answer to, if this is a retry. */
+	feedback?: string
+	/** Non-graphic adaptation guidance when the work is desensitized. */
+	moderationGuidance?: string
+	/** Expression variants always fill `expressionCue`. */
+	expression: boolean
+}
+
+export const painterPrompt = loadPrompt('art.painter')
+
+/**
+ * Build the input object for {@link painterSlotSpec} from what the paint loop
+ * already knows. Pure data — it goes into the journal input hash.
+ */
+export function painterSlotInput(
+	drawing: Drawing,
+	brief: string,
+	options: {
+		feedback?: string
+		moderationGuidance?: string
+	} = {},
+): PainterInput {
+	return {
+		kind: drawing.kind,
+		brief,
+		...(drawing.kind === 'expression'
+			? { preservation: expressionPreservation(drawing) }
+			: {}),
+		...(options.feedback ? { feedback: options.feedback } : {}),
+		...(options.moderationGuidance
+			? { moderationGuidance: options.moderationGuidance }
+			: {}),
+		expression: drawing.kind === 'expression',
+	}
+}
+
+/**
+ * Kernel spec producing {@link PainterSlots} through native tool calling.
+ * Spread it and add `scope` before passing to `runStructured`:
+ *
+ * ```ts
+ * const result = await runStructured(
+ *   { ...painterSlotSpec(), scope: { workId, stage: 'draw', assetId, key: `painter:${assetId}:${attempt}` } },
+ *   painterSlotInput(drawing, brief, { feedback }),
+ *   ctx,
+ * )
+ * ```
+ *
+ * `expressionCue` stays optional in the schema (pi-schema cannot key
+ * optionality on input); the prompt asset instructs the model to always fill
+ * it for expression edits, and the compiler falls back to the saved
+ * expression description when it is absent.
+ */
+export function painterSlotSpec(): Omit<
+	AgentSpec<PainterInput, PainterSlots>,
+	'scope'
+> {
+	return {
+		prompt: painterPrompt.ref,
+		role: painterPrompt.role ?? 'main',
+		finishTool: {
+			name: 'submit_image_slots',
+			description:
+				'Submit the visible-content slots for this image. Nothing outside the slots reaches the image model.',
+		},
+		system: (input) => [
+			{ title: 'role', body: painterPrompt.render({ kind: input.kind }) },
+			...(input.moderationGuidance
+				? [{ title: 'red-lines', body: input.moderationGuidance }]
+				: []),
+		],
+		context: (input) => [
+			{
+				type: 'text',
+				text: [
+					`Image brief (${input.kind}): ${input.brief}`,
+					input.preservation
+						? `Character preservation context (not part of the expression cue): ${input.preservation}.`
+						: undefined,
+					input.feedback
+						? `Retry feedback to answer: ${input.feedback}`
+						: undefined,
+				]
+					.filter(Boolean)
+					.join('\n'),
+			},
+		],
+		task: (input) =>
+			input.expression
+				? 'Fill the image slots and the expression cue, then submit them through the submit_image_slots tool.'
+				: 'Fill the image slots and submit them through the submit_image_slots tool.',
+		tools: [],
+		output: painterSlotsSchema,
+		budget: { turns: 2, softAt: 1 },
+		onExhausted: 'escalate',
+	}
+}
+
+// Schema for the finish tool parameters. `expressionCue` stays optional at
+// the schema level because pi-schema objects cannot key optionality on input;
+// the compiler treats a missing cue on expression jobs as absent content and
+// the prompt asset instructs the model to always fill it for expressions.
+const painterSlotsSchema = obj({
+	subject: str({ minLength: 1 }),
+	pose: str({ minLength: 1 }),
+	camera: str({ minLength: 1 }),
+	lighting: str({ minLength: 1 }),
+	mood: str({ minLength: 1 }),
+	expressionCue: opt(str({ minLength: 1 })),
+})

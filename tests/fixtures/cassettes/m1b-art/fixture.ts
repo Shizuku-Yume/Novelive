@@ -7,7 +7,10 @@ import {
 } from '../../../../packages/creator/src/pipeline/art'
 import type { Profile } from '../../../../packages/creator/src/pipeline/postprocess'
 import type { Project } from '../../../../packages/creator/src/project'
-import type { ReplayOptions } from '../../../../packages/creator/src/replay'
+import {
+	createReplayFetch,
+	type ReplayOptions,
+} from '../../../../packages/creator/src/replay'
 
 export const directory = 'tests/fixtures/cassettes/m1b-art'
 const baseUrl = 'https://relay.invalid/v1'
@@ -57,17 +60,45 @@ export const empty: AssetRegistry = { formatVersion: 1, entries: [] }
 export const script =
 	'scene 教室\nsource p0001-p0001\n\nada: 窗外下雨了。 #0010\n'
 export const directorResult = {
-	patch:
-		'PUT <4:\n@bg room/rain\n@show ada/uniform/furious center\n@cg cg-window\nPUT >4:\n@show ada/coat/neutral center',
-	items: [
-		{ id: 'room/rain', kind: 'variant', description: '窗外下着雨' },
+	directives: [
+		{ afterLineId: '', op: 'bg', args: { asset: 'room/rain' } },
+		{
+			afterLineId: '',
+			op: 'show',
+			args: { asset: 'ada/uniform/furious', slot: 'center' },
+		},
+		{ afterLineId: '', op: 'cg', args: { asset: 'cg-window' } },
+		{
+			afterLineId: '0010',
+			op: 'show',
+			args: { asset: 'ada/coat/neutral', slot: 'center' },
+		},
+	],
+	newAssets: [
+		{
+			id: 'room/rain',
+			kind: 'variant',
+			description: '窗外下着雨',
+			reason: '雨天变体首次出现',
+		},
 		{
 			id: 'ada/uniform/furious',
 			kind: 'expression',
 			description: '眉毛压低的立绘',
+			reason: '愤怒情绪节拍',
 		},
-		{ id: 'cg-window', kind: 'cg', description: 'Ada 在教室窗前' },
-		{ id: 'ada/coat/neutral', kind: 'character', description: 'Ada 换上外套' },
+		{
+			id: 'cg-window',
+			kind: 'cg',
+			description: 'Ada 在教室窗前',
+			reason: '关键时刻',
+		},
+		{
+			id: 'ada/coat/neutral',
+			kind: 'character',
+			description: 'Ada 换上外套',
+			reason: '换装首次出现',
+		},
 	],
 	merges: { 'ada/uniform/furious': 'ada/uniform/angry' },
 }
@@ -144,7 +175,7 @@ export async function runArt(project: Project, replay: ReplayOptions) {
 		script,
 		confirmed,
 		await art.registry(),
-		{ main, replay },
+		{ main, fetch: createReplayFetch(replay) },
 	)
 	const chapter = {
 		volumeId: 'v1',

@@ -43,29 +43,24 @@ const ctx: ToolDisplayContext = {
 }
 
 const samples: Record<string, { input: unknown; result?: unknown }> = {
-	read_chapter_preview: {
-		input: { chapterId: 'ch0001' },
-		result: { scenes: ['a', 'b', 'c', 'd'] },
+	get_work_overview: { input: {} },
+	search_source: {
+		input: { query: '灯塔 守塔人', chapterId: 'ch0001' },
 	},
-	read_bible: {
-		input: { entry: '守塔人', section: '人物', chapterId: 'ch0002' },
-		result: '{"年龄":"五十八岁"}',
+	read_source: {
+		input: { chapterId: 'ch0001', from: 'p0003', to: 'p0007' },
 	},
-	read_glossary: { input: {}, result: { terms: ['灯塔', '潮汐'] } },
-	read_scene: { input: { chapterId: 'ch0001', sceneId: 'a1b2c3d4' } },
-	read_source_range: {
-		input: {
-			chapterId: 'ch0001',
-			fromParagraph: 'p0003',
-			toParagraph: 'p0007',
-		},
-	},
+	read_script: { input: { chapterId: 'ch0001', sceneId: 'a1b2c3d4' } },
+	search_bible: { input: { query: '守塔人' } },
+	read_bible_entry: { input: { kind: 'character', entryId: '守塔人' } },
 	list_assets: { input: {}, result: { assets: [{}, {}, {}] } },
-	read_chapter_manifest: {
-		input: { chapterId: 'ch0002' },
-		result: { images: [{}, {}] },
-	},
-	read_task_result: { input: { taskId: 'task-99' }, result: '完成了' },
+	view_asset: { input: { assetId: 'lin/postal/smile' } },
+	get_production_issues: { input: {} },
+	read_rules: { input: { chapterId: 'ch0001' } },
+	diff_versions: { input: { chapterId: 'ch0001' } },
+	read_trace: { input: { chapterId: 'ch0001', stage: 'writing' } },
+	draft_rules: { input: { chapterId: 'ch0001', instruction: '重点看对话' } },
+	recall_history: { input: { query: '灯塔场景' } },
 	propose_bible_change: {
 		input: {
 			volumeId: 'vol01',
@@ -84,6 +79,13 @@ const samples: Record<string, { input: unknown; result?: unknown }> = {
 	},
 	propose_adaptation_notes: {
 		input: { text: '海边不写晴天', reason: '突出阴天氛围' },
+	},
+	propose_rule: {
+		input: {
+			rule: '海边场景不写晴天',
+			chapterId: 'ch0001',
+			reason: '突出阴天氛围',
+		},
 	},
 	propose_rewrite_scene: {
 		input: {
@@ -118,13 +120,19 @@ const samples: Record<string, { input: unknown; result?: unknown }> = {
 
 describe('tool display registry', () => {
 	it('covers every tool name literally defined in the creator chat sources', () => {
-		const sources = [creatorChat('index.ts'), creatorChat('tools.ts')].join(
-			'\n',
-		)
+		const sources = [
+			creatorChat('index.ts'),
+			creatorChat('tools.ts'),
+			creatorChat('read-tools.ts'),
+			creatorChat('subagent.ts'),
+			creatorChat('organizer.ts'),
+		].join('\n')
 		const defined = new Set(
-			[...sources.matchAll(/'((?:read|propose|spawn|list)_[a-z_]+)'/g)].map(
-				(match) => match[1],
-			),
+			[
+				...sources.matchAll(
+					/'((?:get|search|read|propose|spawn|list|view|diff|recall|draft)_[a-z_]+)'/g,
+				),
+			].map((match) => match[1]),
 		)
 		expect([...defined].sort()).toEqual([...toolNames].sort())
 	})
@@ -160,7 +168,7 @@ describe('tool display registry', () => {
 
 	it('resolves chapter ordinals into titles like the prototype', () => {
 		const display = describeTool(
-			'read_chapter_preview',
+			'read_script',
 			JSON.stringify({ chapterId: 'ch0002' }),
 			undefined,
 			ctx,
@@ -171,7 +179,7 @@ describe('tool display registry', () => {
 
 	it('accepts the record form of chapterOrder', () => {
 		const display = describeTool(
-			'read_chapter_preview',
+			'read_script',
 			JSON.stringify({ chapterId: 'ch0002' }),
 			undefined,
 			{ ...ctx, chapterOrder: { ch0001: 1, ch0002: 2 } },
@@ -181,7 +189,7 @@ describe('tool display registry', () => {
 
 	it('formats source ranges as paragraph ordinals', () => {
 		const display = describeTool(
-			'read_source_range',
+			'read_source',
 			JSON.stringify({
 				chapterId: 'ch0001',
 				fromParagraph: 'p0003',
@@ -224,16 +232,13 @@ describe('tool display registry', () => {
 	it('falls back without leaking ids when lookups miss', () => {
 		const empty: ToolDisplayContext = { chapterTitles: {} }
 		for (const [name, input] of [
-			['read_chapter_preview', { chapterId: 'ch9999' }],
+			['read_script', { chapterId: 'ch9999' }],
 			['propose_redo_chapter', { chapterId: 'ch9999', reason: '重写' }],
 			[
 				'propose_resynthesize_volume',
 				{ volumeId: 'vol-xyz', reason: '重新综合' },
 			],
-			[
-				'read_source_range',
-				{ chapterId: 'ch9999', from: 'p0001', to: 'p0002' },
-			],
+			['read_source', { chapterId: 'ch9999', from: 'p0001', to: 'p0002' }],
 		] as const) {
 			const display = describeTool(
 				name,
@@ -251,12 +256,12 @@ describe('tool display registry', () => {
 
 	it('falls back to generic titles when chapter order is unavailable', () => {
 		const display = describeTool(
-			'read_chapter_preview',
+			'read_script',
 			JSON.stringify({ chapterId: 'ch0001' }),
 			undefined,
 			{ chapterTitles: ctx.chapterTitles },
 		)
-		expect(display.title).toBe('查看章节预览')
+		expect(display.title).toBe('查看剧本')
 	})
 
 	it('marks spawn_agent hidden and propose_* suppressing result text', () => {
@@ -316,8 +321,8 @@ describe('tool display registry', () => {
 	it('resolves bible entry ids to names and drops id-shaped entries', () => {
 		// entryNames 命中：id 解析为条目名
 		const byId = describeTool(
-			'read_bible',
-			JSON.stringify({ entry: 'char-lin' }),
+			'read_bible_entry',
+			JSON.stringify({ entryId: 'char-lin' }),
 			undefined,
 			ctx,
 		)
@@ -326,8 +331,8 @@ describe('tool display registry', () => {
 
 		// 自然名称（非 id 形状）原样显示
 		const byName = describeTool(
-			'read_bible',
-			JSON.stringify({ entry: '守塔人' }),
+			'read_bible_entry',
+			JSON.stringify({ entryId: '守塔人' }),
 			undefined,
 			ctx,
 		)
@@ -337,8 +342,8 @@ describe('tool display registry', () => {
 		// 带大写的连字符自然名不是 id：原样通过
 		for (const name of ['Anne-Marie', 'Jean-Luc']) {
 			const hyphenated = describeTool(
-				'read_bible',
-				JSON.stringify({ entry: name }),
+				'read_bible_entry',
+				JSON.stringify({ entryId: name }),
 				undefined,
 				ctx,
 			)
@@ -348,8 +353,8 @@ describe('tool display registry', () => {
 
 		// 查不到且明显是 id 形状：舍弃该行，绝不渲染原始 id
 		const unresolved = describeTool(
-			'read_bible',
-			JSON.stringify({ entry: 'char-unknown' }),
+			'read_bible_entry',
+			JSON.stringify({ entryId: 'char-unknown' }),
 			undefined,
 			ctx,
 		)
@@ -358,7 +363,7 @@ describe('tool display registry', () => {
 			expect(row.value).not.toContain('char-unknown')
 
 		const uuid = describeTool(
-			'read_bible',
+			'read_bible_entry',
 			JSON.stringify({ entry: '3f9c1f2e-0000-4000-8000-abcdefabcdef' }),
 			undefined,
 			ctx,

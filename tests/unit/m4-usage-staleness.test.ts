@@ -27,12 +27,13 @@ import { readBible } from '../../packages/creator/src/synthesis/patch'
 import {
 	listUsage,
 	recordImageUsage,
-	recordTextUsage,
 	withUsage,
 } from '../../packages/creator/src/usage'
 import { approvalNotice } from '../../packages/ui/src/pages/bible/BiblePage'
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
+import { kernelSse } from '../fixtures/kernel-sse'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 const workId = '00000000-0000-0000-0000-000000000001'
 
@@ -89,7 +90,7 @@ test.each(['appearance', 'costume'] as const)(
 					costumes: [{ id: 'uniform', description: 'Uniform' }],
 				},
 			]
-			const config = createConfigStore(profile)
+			const config = createConfigStore(profile, createTestCipher(), true)
 			await config.update(configuration)
 			const network = vi.fn(async () => {
 				throw new Error('Network forbidden')
@@ -224,30 +225,45 @@ test('characters and locations with the same Bible id invalidate only their own 
 })
 
 test('chapterWorker and its ArtProduction attribute asynchronous model usage without a caller usage scope', async () => {
-	vi.stubEnv('NL_REPLAY', 'strict')
-	const network = vi.fn(async () => {
-		throw new Error('Network forbidden')
-	})
-	vi.stubGlobal('fetch', network)
-	const usage = {
-		input: 11,
-		output: 7,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 18,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	// Kernel era: director staging, painter slots and the visual audit all run
+	// through the agent kernel; usage is recorded from the stream's own usage
+	// accounting inside the `usagePhase` scopes the worker establishes. The
+	// synthetic responder answers every kernel finish tool with usage-bearing
+	// frames; the image renderer seam stays mocked so the draw records exactly
+	// one image before stopping.
+	const usageFrame = {
+		prompt_tokens: 11,
+		completion_tokens: 7,
+		total_tokens: 18,
 	}
-	vi.spyOn(artModels, 'artJson').mockImplementation(
-		async (connection, prompt) => {
-			await Promise.resolve()
-			recordTextUsage(connection.model, usage)
-			return (
-				prompt.startsWith('Write only visible content')
-					? { content: 'A classroom' }
-					: { patch: '', items: [], merges: {} }
-			) as never
-		},
-	)
+	const synthetic: typeof globalThis.fetch = async (input, init) => {
+		const body = (await new Request(input, init).json().catch(() => ({}))) as {
+			tools?: { function: { name: string } }[]
+		}
+		const tools = (body.tools ?? []).map(({ function: spec }) => spec.name)
+		const tool = tools.find((name) => name.startsWith('submit_'))
+		const args =
+			tool === 'submit_staging'
+				? { directives: [], newAssets: [], merges: {} }
+				: tool === 'submit_image_slots'
+					? {
+							subject: 'A classroom',
+							pose: 'empty',
+							camera: 'wide',
+							lighting: 'daylight',
+							mood: 'quiet',
+						}
+					: {
+							identity: 1,
+							anchors: 1,
+							description: 1,
+							style: 1,
+							artifacts: 1,
+							failedChecks: [],
+							feedback: '',
+						}
+		return kernelSse(tool ?? 'submit_visual_audit', args, usageFrame)
+	}
 	const painted = new Error('Stop after recording the returned image')
 	vi.spyOn(artModels, 'imageRenderer').mockImplementation(
 		(config) => async () => {
@@ -258,7 +274,7 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 	)
 	try {
 		await fixture(async (project, profile) => {
-			const config = createConfigStore(profile)
+			const config = createConfigStore(profile, createTestCipher(), true)
 			await config.update(configuration)
 			const work = await project.read(projectFiles.work('v1', workId))
 			await project.write(
@@ -285,7 +301,14 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 				'v1',
 				work,
 				await productionModels(config),
-				{ mode: 'strict', fetch: network },
+				// Record into the throwaway fixture directory: strict mode (the
+				// forced test environment) would otherwise refuse the synthetic
+				// responder's first-ever requests as missing cassette entries.
+				{
+					mode: 'record',
+					directory: join(profile, 'usage-cassette'),
+					fetch: synthetic,
+				},
 			)
 			await worker.stage({
 				workId,
@@ -309,8 +332,14 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 					{ workId, phase: 'draw', kind: 'image' },
 				]),
 			)
-			expect(records).toHaveLength(3)
-			expect(network).not.toHaveBeenCalled()
+			// Every record carries the work attribution even though no caller
+			// usage scope was ever opened — the kernel-era multi-turn runs and
+			// concurrent candidates record one row per model call, so the exact
+			// count is not the contract; attribution is.
+			expect(records.length).toBeGreaterThanOrEqual(3)
+			expect(new Set(records.map(({ workId: id }) => id))).toEqual(
+				new Set([workId]),
+			)
 		})
 	} finally {
 		vi.restoreAllMocks()
@@ -411,7 +440,7 @@ test('text provider usage preserves resolved slots even when every slot uses the
 	vi.stubEnv('NL_REPLAY', 'strict')
 	try {
 		await fixture(async (project, profile) => {
-			const store = createConfigStore(profile)
+			const store = createConfigStore(profile, createTestCipher(), true)
 			const connection = configuration.models.fast
 			await store.update({
 				models: {

@@ -686,7 +686,7 @@ test('agent drawer captures matched-viewport parity evidence', async () => {
 					type: 'subtask',
 					id: 'sub-1',
 					label: '核对第二章称呼',
-					role: 'reviewer',
+					role: 'continuity_checker',
 					status: 'done',
 				},
 				{

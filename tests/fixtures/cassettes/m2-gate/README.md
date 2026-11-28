@@ -1,54 +1,66 @@
 # M2 gate replay
 
-PR #57 round 2 replaced the Agent proposal and continuation after authorizing
-minimal current-position instructions. The user prompt no longer supplies IDs.
-One recording run passed with two paid requests: proposal 1206 input / 566
-output, continuation 1805 input / 65 output (3642 total tokens). The unchanged
-writer response was reused, not purchased again. Both private ledgers record
-the actual usage. The three committed responses were re-audited as below.
+The committed cassette is synthetic. `author.ts` answers every text and image
+endpoint in-process — kernel tool-turns for the scene rewrites, the Agent chat,
+and session titling (`submit_title`), plus Sharp-generated PNGs for the redraws —
+and cannot call any provider. It covers the full Electron run of
+`tests/e2e/m2-gate.spec.ts` against the two-scene chapter the spec seeds:
 
-The approved cassette contains three real `gemini-3.8-flash` responses: the Agent
-`propose_rewrite_scene` call with a Chinese code block, the confirmed scene rewrite,
-and the Agent continuation. The provider reports `gemini-3.8-flash-n` in SSE
-metadata. Requests use the same desktop configuration and replay layer as the
-application; no preload replacement or injected Agent reply is involved.
+- the editor scene rewrite (writing slot on the fixture model), applied with
+  only the 慢慢 hunk;
+- the Agent conversation on the gemini main slot: the transcript code block
+  plus the `propose_rewrite_scene` proposal, session naming (`submit_title`),
+  the approved rewrite (a second, gemini `scene.write` that keeps the staging
+  line), and the closing continuation line;
+- one direct image redraw with an instruction and one two-candidate redraw
+  whose second candidate is adopted, both after the spec restores the fixture
+  configuration.
 
-From the repository root, without secrets or directory overrides:
+The kernel-era scene.write requests embed the two-scene chapter context, so
+neither the legacy real-provider rows nor the one-scene `m2-revisions`
+fallback can answer them; the synthetic rows here are what strict replay
+consumes. The two painter briefs are byte-identical requests across both
+fixtures, so those keys are shared with `m2-revisions` and the fallback may
+serve them first — the responses are interchangeable (the painter prose is
+never asserted, the audit always passes). UUIDs and generated NVS line IDs
+are normalized in replay identities (`normalizeIds`); prompts, models and
+tool schemas remain hashed. This cassette is not evidence of provider
+quality.
+
+Regenerate from the repository root:
+
+```sh
+NL_REPLAY=strict pnpm exec tsx tests/fixtures/cassettes/m2-gate/author.ts
+```
+
+The author replays the spec's model-driving steps against the same fixture
+project in-process, so the recorded request identities match what the
+Electron run sends. Do not hand-edit `cassette.jsonl`.
+
+Run the gate in real Electron without secrets or directory overrides:
 
 ```sh
 NL_REPLAY=strict xvfb-run -a pnpm test:e2e --grep 'M2 revise a work'
 ```
 
-The test defaults to this directory. The initial editor rewrite reuses the
-committed M2/07 fixture through the production fallback. UUIDs and generated NVS
-line IDs are normalized only in gate request identities; model, prompts and tool
-schemas remain hashed and recorded responses are unchanged. Earlier production
-fixtures retain their original identity algorithm.
+## Regenerating
 
-Privacy review decoded all three SSE bodies and checked the JSONL metadata:
-only `content-type` response headers, path-only request endpoints, no API keys,
-authorization headers, relay hostname/URL, or absolute home paths. The private
-recording and usage ledgers remain outside the repository.
-
-Authorized recording command (not needed for normal checks):
+Regenerate whenever the chat loop, tool schemas, context assembly or the image
+pipeline change the request bytes. The recorder is fully synthetic and offline:
 
 ```sh
-mkdir -p "$HOME/novelive-private/m2-gate"
-NL_REPLAY=record \
-NL_CHAT_CASSETTE_DIR="$HOME/novelive-private/m2-gate" \
-NL_USAGE_CSV="$HOME/novelive-private/usage.csv" \
-xvfb-run -a pnpm test:e2e --grep 'M2 revise a work'
+NL_REPLAY=strict xvfb-run -a pnpm exec tsx tests/fixtures/cassettes/m2-gate/record.mjs
 ```
 
-Recording requires provisioned `NL_IMAGE_BASE_URL` and `NL_IMAGE_API_KEY` in the
-exec environment. A root relay URL is normalized to `/v1`. Main and writing use
-OpenAI completions, `gemini-3.8-flash`, 12000-token context, maximum output 1024,
-compatibility `auto`; shared budgeting reduces the Agent request cap to 768.
-Recording resumes successful matching responses instead of purchasing them
-again; missing or failed responses still require provider calls. Live-model
-assertions allow the existing 90-second model timeout to complete.
+`record.mjs` spawns `relay.mjs` (a loopback mock relay on 127.0.0.1), launches
+the real Electron app with `NL_REPLAY=record` pointed at it, and replays the
+spec's exact user flow through the UI: editor rewrite, Agent proposal and
+confirmation, both image redraws and the candidate selection. Both scripts are
+committed here; the cassette must be regenerated as a whole because request
+identities chain on the responses before them. The mock relay answers the
+agent main loop, kernel finish-tool runs (`submit_title` and friends), the
+writer rewrite prompt, painter/audit JSON calls, and image edits with
+deterministic valid PNGs whose framing passes the pipeline's checks; it never
+contacts a provider and asserts the shape of every request it answers.
 
-Completed response usage: 3222 input + 1129 output = 4351 tokens. One earlier
-writer attempt was cancelled by the test timeout before it returned usage; its
-actual tokens are unknown, not zero. Both private usage ledgers include that
-attempt separately as an output reservation, not actual usage.
+Do not hand-edit `cassette.jsonl`; regenerate it instead.

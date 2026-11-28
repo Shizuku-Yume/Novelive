@@ -101,6 +101,15 @@ export function ModelSettingsPage() {
 					</div>
 				) : (
 					<>
+						{!config.secretStorage.protected && (
+							<div data-testid="secret-storage-warning">
+								<Banner kind="warning">
+									{t(
+										'此设备上的系统钥匙串不可用，保存的 API Key 仅作混淆处理。请勿将本设备上的配置文件分享给他人。',
+									)}
+								</Banner>
+							</div>
+						)}
 						<div className={styles.tabBar}>
 							<Tabs
 								id="model-settings"

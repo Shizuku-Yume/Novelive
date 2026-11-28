@@ -70,6 +70,10 @@ const table: Record<AnyCode, Entry> = {
 		countMessage: msg('无法生成 {{count}} 张图像，已先用占位图代替。'),
 		hint: msg('稍后重试出图即可替换。'),
 	},
+	image_needs_pick: {
+		message: msg('这张素材多次审核未通过，需要人工挑选候选。'),
+		hint: msg('在制作状态页挑选一张候选图后继续。'),
+	},
 	// 工程错误（projectErrorCodes）
 	invalid_document: {
 		message: msg('无法读取这个工程，内容不完整或已损坏。'),
@@ -278,7 +282,7 @@ const configReasonCopy: Record<ConfigErrorReason, string> = {
 	unreadable: msg('无法读取配置文件。'),
 	invalid_json: msg('配置文件不是有效的 JSON。'),
 	invalid_fields: msg('配置字段无效。'),
-	decrypt_failed: msg('无法解密 API Key。'),
+	decrypt_failed: msg('无法解密保存的 API Key，请在设置中重新填写。'),
 }
 
 /** 设置页配置错误横幅的病因句；不认识的码退回通用句，绝不露枚举值。 */

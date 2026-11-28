@@ -10,6 +10,7 @@ import {
 	MessageChannelMain,
 	powerSaveBlocker,
 	protocol,
+	safeStorage,
 	shell,
 	utilityProcess,
 } from 'electron'
@@ -22,6 +23,7 @@ import { collectPackageOpens } from './file-association'
 import { t } from './i18n'
 import { loadAppIcon, loadTrayIcon } from './icons'
 import { installNotifications } from './notifications'
+import { type DataKey, loadDataKey } from './secrets'
 import { installShareIpc } from './share'
 import { installLifecycle } from './tray'
 import { installUpdates } from './update'
@@ -30,6 +32,9 @@ import {
 	frameOptions,
 	installWindowControls,
 } from './window-frame'
+
+/** Resolved once after app ready, before the first creator fork. */
+let secrets: DataKey | undefined
 
 let creator: Electron.UtilityProcess | undefined
 let creatorDraining = false
@@ -182,6 +187,15 @@ function startCreator(window: BrowserWindow) {
 	})
 	worker.once('exit', down)
 
+	// The data key is handed to the creator only through this message — never
+	// via env, argv, or a plaintext file. Sent on every fork so respawns get
+	// it too; the creator does not touch its config before receiving it.
+	if (!secrets) throw new Error('creator forked before secrets were ready')
+	worker.postMessage({
+		type: 'nl:secrets-init',
+		key: secrets.key,
+		keychainAvailable: secrets.keychainAvailable,
+	})
 	worker.postMessage(null, [port1])
 	window.webContents.postMessage('novelive:port', current, [port2])
 }
@@ -229,6 +243,7 @@ function openLibrary() {
 
 app.whenReady().then(async () => {
 	if (!primaryInstance) return
+	secrets = await loadDataKey(app.getPath('userData'), safeStorage)
 	const store = await createDesktopProgressStore()
 	const writes = new PackageWrites()
 	const installed = await installShareIpc(

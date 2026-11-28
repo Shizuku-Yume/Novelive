@@ -9,8 +9,12 @@ import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
+	kernelRequest,
+	kernelRequestText,
 	kernelSse,
+	kernelSseTurn,
 } from '../../kernel-sse'
+import { createTestCipher } from '../../test-cipher'
 import { bible, picture } from '../m1b-art/fixture'
 import { writeScreeningEpub } from './books'
 import {
@@ -49,47 +53,128 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
 		})
 	}
+	// Legacy branches key on the single user message's opening line; kernel
+	// requests declare their finish tool instead. Flattening every block keeps
+	// the detection working when the last message is a tool result or a
+	// structured content array.
+	const flattened = kernelRequestText(body)
 	const last = body.messages.at(-1).content
-	const prompt: string = typeof last === 'string' ? last : last[0].text
+	const prompt: string =
+		typeof last === 'string'
+			? last
+			: Array.isArray(last) && typeof last[0]?.text === 'string'
+				? last[0].text
+				: flattened
 	if (prompt.startsWith('Classify this EPUB illustration'))
 		return completion(
 			classified++ === 0
 				? { label: 'character', characterId: 'ada', reason: screeningReason }
 				: { label: 'irrelevant', reason: screeningReason },
 		)
+	// Kernel-era writer/review flow (spec §4.3/§4.4): chapter.plan once,
+	// scene.write per scene (check_nvs probe, then submit_scene), fidelity and
+	// style review lanes, ledger.update at chapter close. Every fixture chapter
+	// is a single paragraph, so one scene covers it exactly once.
+	const kernel = kernelRequest(body)
+	if (kernel.tools.includes('submit_plan'))
+		return kernelSse('submit_plan', {
+			scenes: [
+				{
+					title: 'Scene',
+					from: 'p0001',
+					to: 'p0001',
+					cast: [],
+					beats: ['adapt the single paragraph'],
+					targetLines: 1,
+				},
+			],
+		})
+	if (kernel.tools.includes('submit_scene')) {
+		const nvs = 'scene 启程\nsource p0001-p0001\n\n: 一只纸船驶向灯火。'
+		if (kernel.toolResults === 0) {
+			const probe = kernelSseTurn('Drafting the scene, then checking it.', [
+				{ name: 'check_nvs', args: { nvs } },
+			])
+			// The scheduling-window gate measures a slow writer turn: the '山路'
+			// chapter's first scene.write answer carries a long SSE comment
+			// preamble before the tool call frames.
+			if (kernel.text.includes('旅人走过山路'))
+				return new Response(
+					`: synthetic scheduling window\n\n${await probe.text()}`,
+					{ headers: probe.headers },
+				)
+			return probe
+		}
+		return kernelSseTurn('The draft compiles; submitting the scene.', [
+			{ name: 'submit_scene', args: { nvs, proposedMarks: [] } },
+		])
+	}
+	if (kernel.tools.includes('submit_review')) {
+		if (kernel.toolResults === 0)
+			return kernelSseTurn('Checking the chapter context before judging.', [
+				{ name: 'read_preview', args: {} },
+			])
+		return kernelSseTurn('The adaptation covers the source faithfully.', [
+			{ name: 'submit_review', args: { issues: [] } },
+		])
+	}
+	if (kernel.tools.includes('submit_style_review'))
+		return kernelSse('submit_style_review', { issues: [] })
+	if (kernel.tools.includes('submit_ledger'))
+		return kernelSse('submit_ledger', {
+			facts: [],
+			injuries: [],
+			openThreads: [],
+		})
 	if (
 		body.tools?.some(
 			(tool: { function: { name: string } }) =>
-				tool.function.name === 'submit_review',
+				tool.function.name === 'submit_staging',
 		)
 	)
-		return completion({ issues: [] }, 'submit_review')
-	if (prompt.startsWith('Write a visual novel adaptation')) {
-		const response = completion(
-			'scene 启程\nsource p0001\n\n: 一只纸船驶向灯火。',
-		)
-		if (prompt.includes('p0001: 旅人走过山路。'))
-			return new Response(
-				': synthetic scheduling window\n\n'.repeat(80) +
-					(await response.text()),
-				{ headers: response.headers },
-			)
-		return response
-	}
-	if (prompt.startsWith('Review prose style only'))
-		return completion({ issues: [] })
-	if (prompt.startsWith('You are the art director'))
-		return completion({
-			patch: 'PUT <4:\n@bg gate-room/day',
-			items: [
-				{ id: 'gate-room/day', kind: 'location', description: '安静的河岸' },
+		return kernelSse('submit_staging', {
+			directives: [
+				{ afterLineId: '', op: 'bg', args: { asset: 'gate-room/day' } },
+			],
+			newAssets: [
+				{
+					id: 'gate-room/day',
+					kind: 'location',
+					description: '安静的河岸',
+					reason: '首次出现',
+				},
 			],
 			merges: {},
 		})
-	if (prompt.startsWith('Write only visible content'))
-		return completion({ content: '安静的河岸，远处一点灯火。' })
-	if (prompt.startsWith('Visually audit'))
-		return completion({ pass: true, failedChecks: [], feedback: '' })
+	// Kernel-era painter slots and visual audit answer through finish tools.
+	if (
+		body.tools?.some(
+			(tool: { function: { name: string } }) =>
+				tool.function.name === 'submit_image_slots',
+		)
+	)
+		return kernelSse('submit_image_slots', {
+			subject: '安静的河岸，远处一点灯火。',
+			pose: 'empty',
+			camera: 'wide',
+			lighting: 'dusk light',
+			mood: 'quiet',
+		})
+	if (
+		body.tools?.some(
+			(tool: { function: { name: string } }) =>
+				tool.function.name === 'submit_visual_audit',
+		)
+	)
+		return kernelSse('submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			failedChecks: [],
+			feedback: '',
+		})
 	if (isPreviewSegmentRequest(body))
 		return kernelSse('submit_preview', {
 			summary: '纸船启程。',
@@ -153,7 +238,7 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 
 const root = await mkdtemp(join(homedir(), '.m4-gate-author-'))
 try {
-	const config = createConfigStore(root)
+	const config = createConfigStore(root, createTestCipher(), true)
 	await config.update(configuration)
 	await rm(join(target, 'cassette.jsonl'), { force: true })
 	const record = createReplayFetch({

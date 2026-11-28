@@ -115,6 +115,9 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		})
 	let app = await launch()
 	try {
+		// The window appears only after the main process finishes async secrets
+		// setup, so wait for it before resizing (same ordering as m2-bible).
+		await app.firstWindow()
 		await app.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000),
 		)
@@ -361,6 +364,7 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		).toHaveLength(2)
 		await app.close()
 		app = await launch()
+		await app.firstWindow()
 		await app.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000),
 		)

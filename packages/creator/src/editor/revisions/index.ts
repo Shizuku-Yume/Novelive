@@ -5,6 +5,7 @@ import {
 	projectFiles,
 } from '@novelive/format/model'
 import { formatScene, type Scene } from '@novelive/format/script'
+import { pool } from '../../agent/index.js'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type { RewriteProposal, RewriteRequest } from '../../contract/editor'
 import type { Project } from '../../project'
@@ -13,7 +14,7 @@ import type { ProjectEditor } from '../history'
 import {
 	contentRevision,
 	recordHistory,
-	withProjectEdits,
+	withResourceLock,
 } from '../history/storage'
 
 /** The production session pieces that revisions reuse: writer, artist and scheduler. */
@@ -30,6 +31,8 @@ export interface RevisionWorker {
 	): Promise<ImageJobResult>
 	adoptImage(assetId: string, source: string): Promise<string>
 	redo(chapterId: string): Promise<unknown>
+	/** Configured image concurrency bounding multi-candidate regeneration. */
+	imageConcurrency?: number | (() => number)
 }
 
 type Snapshot = CommandOutput<'editor.applyRewrite'>
@@ -142,21 +145,41 @@ export class CreativeRevisions {
 	): Promise<CommandOutput<'editor.regenerateImage'>> {
 		await this.checkImage(input)
 		const ids = Array.from({ length: input.count }, () => randomUUID())
-		for (const id of ids) {
-			const result = await this.worker.redraw(
-				input.assetId,
-				{
-					path: candidatePath(input.assetId, id),
-					...(input.instruction ? { instruction: input.instruction } : {}),
-				},
-				signal,
-			)
-			if (result.status !== 'drawn')
-				throw {
-					code: result.status === 'unsupported' ? 'unsupported' : 'internal',
-					message: result.issue,
-				}
-		}
+		// Multiple candidates are independent generations: they run concurrently
+		// through one lane pool bounded by the configured image concurrency
+		// (spec §2.7), while candidate IDs and ordering stay deterministic.
+		const concurrency = this.worker.imageConcurrency
+		const lanes = pool(
+			Math.max(
+				1,
+				typeof concurrency === 'function' ? concurrency() : (concurrency ?? 8),
+			),
+		)
+		// Contract errors are plain `{ code, message }` objects, which the lane
+		// pool marshals into Errors; carry them out as values and rethrow the
+		// first failure unchanged so the contract shape survives.
+		const failures: { code: string; message: string }[] = []
+		await Promise.all(
+			ids.map((id) =>
+				lanes.run(async () => {
+					const result = await this.worker.redraw(
+						input.assetId,
+						{
+							path: candidatePath(input.assetId, id),
+							...(input.instruction ? { instruction: input.instruction } : {}),
+						},
+						signal,
+					)
+					if (result.status !== 'drawn')
+						failures.push({
+							code:
+								result.status === 'unsupported' ? 'unsupported' : 'internal',
+							message: result.issue,
+						})
+				}),
+			),
+		)
+		if (failures.length) throw failures[0]
 		if (ids.length === 1)
 			return {
 				status: 'applied',
@@ -172,39 +195,43 @@ export class CreativeRevisions {
 	}
 
 	selectImage(input: ImageTarget): Promise<{ revision: string }> {
-		return withProjectEdits(this.project, async () => {
-			const { assetId } = input
-			if (!candidateId.test(input.candidateId))
-				throw { code: 'not_found', message: '找不到候选图。' }
-			const source = candidatePath(assetId, input.candidateId)
-			if (!(await existing(() => this.project.readFile(source))))
-				throw { code: 'not_found', message: '找不到候选图。' }
-			const { entry, bytes } = await this.checkImage(input)
-			const archive = bytes
-				? `history/assets/${assetId}/${randomUUID()}.webp`
-				: null
-			if (archive && bytes) await this.project.writeFile(archive, bytes)
-			await this.worker.adoptImage(assetId, source)
-			try {
-				this.project.database
-					.prepare(
-						`UPDATE asset SET status = 'drawn', version = version + 1,
+		return withResourceLock(
+			this.project,
+			`asset:${input.assetId}`,
+			async () => {
+				const { assetId } = input
+				if (!candidateId.test(input.candidateId))
+					throw { code: 'not_found', message: '找不到候选图。' }
+				const source = candidatePath(assetId, input.candidateId)
+				if (!(await existing(() => this.project.readFile(source))))
+					throw { code: 'not_found', message: '找不到候选图。' }
+				const { entry, bytes } = await this.checkImage(input)
+				const archive = bytes
+					? `history/assets/${assetId}/${randomUUID()}.webp`
+					: null
+				if (archive && bytes) await this.project.writeFile(archive, bytes)
+				await this.worker.adoptImage(assetId, source)
+				try {
+					this.project.database
+						.prepare(
+							`UPDATE asset SET status = 'drawn', version = version + 1,
 						draw_count = draw_count + 1 WHERE work_id = ? AND asset_key = ?`,
-					)
-					.run(this.workId, assetId)
-				recordHistory(this.project, this.workId, {
-					origin: 'agent',
-					kind: 'image',
-					assetId,
-					previous: archive,
-					next: entry.path,
-				})
-			} catch (error) {
-				if (bytes) await this.project.writeFile(entry.path, bytes)
-				throw error
-			}
-			return { revision: (await this.imageState(assetId)).revision }
-		})
+						)
+						.run(this.workId, assetId)
+					recordHistory(this.project, this.workId, {
+						origin: 'agent',
+						kind: 'image',
+						assetId,
+						previous: archive,
+						next: entry.path,
+					})
+				} catch (error) {
+					if (bytes) await this.project.writeFile(entry.path, bytes)
+					throw error
+				}
+				return { revision: (await this.imageState(assetId)).revision }
+			},
+		)
 	}
 
 	async redoChapter(input: {

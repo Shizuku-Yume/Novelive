@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout } from 'node:timers/promises'
 import { Project } from '../../../../packages/creator/src/project'
+import {
+	kernelFinishTools,
+	kernelRequestText,
+	kernelSse,
+} from '../../kernel-sse'
 import {
 	directorResult,
 	directory,
@@ -12,7 +18,54 @@ import {
 	runFailures,
 } from './fixture'
 
-// Synthetic JSON and SSE generated in-process; never contacts a provider.
+/** Every audit check passes: all five scores at the top of the scale. */
+function passingAudit() {
+	return {
+		identity: 1,
+		anchors: 1,
+		description: 1,
+		style: 1,
+		artifacts: 1,
+		failedChecks: [],
+		feedback: '',
+	}
+}
+
+/** Anchors far below the 0.5 pass threshold; every other check passes. */
+function failingAudit(feedback: string) {
+	return {
+		identity: 1,
+		anchors: 0.2,
+		description: 1,
+		style: 1,
+		artifacts: 1,
+		failedChecks: ['anchors'],
+		feedback,
+	}
+}
+
+function slotsFor(prompt: string, expression: boolean) {
+	const moderated =
+		prompt.includes('Keep the adaptation non-graphic') ||
+		prompt.includes('收敛描写')
+	const lighting = moderated ? '柔和的窗光照进房间。' : '窗光从中央照进来。'
+	return {
+		subject: expression ? 'Ada 的面部特写' : '画面主体',
+		pose: expression ? 'none' : '自然的站姿',
+		camera: '适中取景',
+		lighting,
+		mood: '安静',
+		...(expression
+			? {
+					expressionCue: moderated
+						? '双眉微微压低，眼神收敛，嘴唇轻抿'
+						: '双眉压低、牙关紧咬',
+				}
+			: {}),
+	}
+}
+
+// Synthetic tool-call SSE and images generated in-process; never contacts a provider.
 const fetch: typeof globalThis.fetch = async (input, init) => {
 	const request = new Request(input, init)
 	const url = new URL(request.url)
@@ -85,25 +138,26 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 	}
 	assert.equal(url.pathname, '/v1/chat/completions')
 	const body = await request.json()
-	const content = body.messages[0].content
-	const prompt: string = typeof content === 'string' ? content : content[0].text
-	const result = prompt.startsWith('You are the art director')
-		? directorResult
-		: prompt.startsWith('Visually audit')
-			? body.model === 'fixture-art-visual-fail'
-				? { pass: false, failedChecks: ['anchors'], feedback: '发卡缺失' }
-				: { pass: true, failedChecks: [], feedback: '' }
-			: {
-					content: prompt.includes('收敛描写')
-						? '柔和的窗光照进房间。'
-						: '窗光从中央照进来。',
-				}
-	return new Response(
-		`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(result) }, finish_reason: null }] })}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`,
-		{
-			headers: { 'content-type': 'text/event-stream' },
-		},
-	)
+	// Kernel-era callers talk through native tool calling: the finish tool is
+	// declared in `tools` and the answer is a tool_calls delta — the director's
+	// staging, the painter's image slots and the visual audit alike.
+	const finishTools = kernelFinishTools(body)
+	const prompt: string = kernelRequestText(body)
+	if (finishTools.includes('submit_staging'))
+		return kernelSse('submit_staging', directorResult)
+	if (finishTools.includes('submit_image_slots'))
+		return kernelSse(
+			'submit_image_slots',
+			slotsFor(prompt, prompt.includes('Image brief (expression):')),
+		)
+	if (finishTools.includes('submit_visual_audit'))
+		return kernelSse(
+			'submit_visual_audit',
+			body.model === 'fixture-art-visual-fail'
+				? failingAudit('发卡缺失')
+				: passingAudit(),
+		)
+	throw new Error(`Unexpected chat request: ${prompt.slice(0, 200)}`)
 }
 
 const replay = {
@@ -127,6 +181,19 @@ try {
 		volumeIds: ['v1'],
 	})
 	await runFailures(failures, replay)
+	// Recording persists SSE responses lazily once their stream finishes; give
+	// the trailing writes a tick to land, then verify kernel coverage.
+	await setTimeout(500)
+	const rows = (await readFile(join(directory, 'cassette.jsonl'), 'utf8'))
+		.split('\n')
+		.filter(Boolean)
+		.map((line) => JSON.parse(line) as { path: string })
+	const chatRows = rows.filter((row) => row.path === '/v1/chat/completions')
+	assert.ok(
+		chatRows.length >= 20,
+		`cassette must record the kernel tool-call traffic, got only ${chatRows.length} chat rows`,
+	)
+	console.log(`cassette: ${rows.length} rows, ${chatRows.length} chat`)
 } finally {
 	await rm(path, { recursive: true, force: true })
 }

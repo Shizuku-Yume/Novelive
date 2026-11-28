@@ -9,6 +9,7 @@ import type {
 } from '../contract'
 import { subtaskRoles } from '../contract'
 import { markProposalKind } from '../editor/marks'
+import { parseStoredSummary, summaryText } from './compaction'
 
 export type Snapshot = CommandOutput<'chat.get'>
 export type Entry = Snapshot['entries'][number]
@@ -33,7 +34,7 @@ type EntryRow = Row &
 		  }
 		| {
 				kind: 'compaction'
-				data: { summary: string; pendingProposalIds?: string[] }
+				data: { summary: unknown; pendingProposalIds?: string[] }
 		  }
 	)
 export type ProposalSource = {
@@ -205,7 +206,7 @@ export class ChatStore {
 	compact(
 		id: string,
 		parentId: string,
-		summary: string,
+		summary: unknown,
 		pendingProposalIds: string[],
 	) {
 		this.insert(id, {
@@ -323,7 +324,11 @@ export class ChatStore {
 	project(row: EntryRow): Entry {
 		const entry = { id: row.id, parentId: row.parentId, at: timestamp(row.at) }
 		return row.kind === 'compaction'
-			? { ...entry, kind: row.kind, summary: row.data.summary }
+			? {
+					...entry,
+					kind: row.kind,
+					summary: summaryText(parseStoredSummary(row.data.summary)),
+				}
 			: {
 					...entry,
 					kind: row.kind,
@@ -377,7 +382,7 @@ function normalizeSubtask(part: Part, streaming: boolean): Part {
 		const { label, ...rest } = part as Omit<Subtask, 'role'>
 		const role = subtaskRoles.includes(label as SubtaskRole)
 			? (label as SubtaskRole)
-			: 'organizer'
+			: 'investigator'
 		subtask = { ...rest, role, label: role }
 	}
 	return !streaming && subtask.status === 'running'

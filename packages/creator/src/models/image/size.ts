@@ -17,6 +17,31 @@ export function imageProvider(baseUrl: string, model: string): ImageProvider {
 	return 'seedream-unknown'
 }
 
+/**
+ * Reference-image input limits per provider — the generation-side counterpart
+ * of pi-ai's chat-model `inputLimits.images`. pi-ai catalogs carry image input
+ * limits only for vision-input chat models; image-generation models are not
+ * catalogued with generation-side reference caps, so the adaptation layer
+ * (which already sniffs the provider for sizes) owns them next to the other
+ * per-provider wire facts (docs/visuals.md §3.2):
+ * - OpenAI `/edits` multipart: at most 16 reference images.
+ * - Seedream 5.5 / 5.0 pro / 5.0 flash: at most 10.
+ * - Seedream 5.0 lite / 4.5 / 4.0: at most 14.
+ * Unknown endpoints are treated as the OpenAI images protocol, matching
+ * `imageProvider`'s fallback.
+ */
+export function imageReferenceLimit(provider: ImageProvider): number {
+	switch (provider) {
+		case 'seedream-5.5':
+			return 10
+		case 'seedream-4.5':
+		case 'seedream-4.0':
+			return 14
+		default:
+			return 16
+	}
+}
+
 export function imageSize(
 	provider: ImageProvider,
 	edge: NativeMaxEdge,

@@ -1,4 +1,5 @@
 import {
+	arr,
 	bool,
 	lit,
 	obj,
@@ -56,6 +57,14 @@ export const imageJobResultSchema = union([
 		reason: opt(lit('matting_unavailable')),
 	}),
 	obj({ status: lit('unsupported'), issue: str({ minLength: 1 }) }),
+	obj({
+		status: lit('needs_attention'),
+		issue: str({ minLength: 1 }),
+		// Best-first persisted candidates for the manual pick, project-relative.
+		candidates: opt(
+			arr(obj({ id: str({ minLength: 1 }), path: str({ minLength: 1 }) })),
+		),
+	}),
 ])
 
 export type WorkPhase = Static<typeof workPhaseSchema>

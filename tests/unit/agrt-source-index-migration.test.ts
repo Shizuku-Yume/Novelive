@@ -64,6 +64,7 @@ test('opening a pre-index (v1) database backfills the FTS content once', async (
 	raw.exec('DROP TABLE source_paragraph')
 	raw.exec('DROP TABLE agent_run')
 	raw.exec('DROP TABLE agent_event')
+	raw.exec('DROP TABLE file_write_intent')
 	raw.exec('PRAGMA user_version = 1')
 	raw.close()
 

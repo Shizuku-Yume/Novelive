@@ -11,7 +11,6 @@ import {
 } from '../../packages/creator/src/contract'
 import { ImportFailureError } from '../../packages/creator/src/contract/errors'
 import { TextModelError } from '../../packages/creator/src/models/text'
-import { ContextLimitError } from '../../packages/creator/src/pipeline/writing/budget'
 import {
 	failureKind,
 	ProductionTaskError,
@@ -57,7 +56,10 @@ describe('creator transport schemas', () => {
 	})
 
 	test('preserves a context limit error through creator message serialization', () => {
-		const failure = new ContextLimitError('Scene repair')
+		const failure = new TextModelError(
+			'context_limit',
+			'Scene repair does not fit the model context',
+		)
 		const frame = structuredClone({
 			type: 'error',
 			generation: 1,
@@ -170,8 +172,9 @@ describe('structured error kinds', () => {
 			expect(failureKind(new TextModelError(code, `[${code}] detail`))).toBe(
 				kind,
 			)
-		// The chapter overflowing the model context is its own kind.
-		expect(failureKind(new ContextLimitError('Scene repair'))).toBe(
+		// The chapter overflowing the model context is its own kind, carried by
+		// the model error code itself since the writing-specific subclass is gone.
+		expect(failureKind(new TextModelError('context_limit', 'overflow'))).toBe(
 			'context_limit',
 		)
 	})

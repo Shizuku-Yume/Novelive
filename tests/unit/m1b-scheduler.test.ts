@@ -136,7 +136,10 @@ test('writes the next chapter while images draw, dedupes assets, draws bases fir
 	expect(worker.calls.indexOf('draw:yard/day')).toBeLessThan(
 		worker.calls.indexOf('draw:yard/night'),
 	)
-	expect(worker.maxDrawing).toBe(3)
+	// Base assets draw 2 concurrent candidates each and occupy two generation
+	// slots (spec §4.6); with concurrency 3 the most parallel draws is one base
+	// plus one single-slot variant — never three unweighted draws as before.
+	expect(worker.maxDrawing).toBe(2)
 	expect(snapshot().phase).toBe('done')
 })
 
@@ -216,7 +219,12 @@ test('a failed chapter pauses the work until it is retried and resumes from the 
 	const worker = new ScriptedWorker({ ch2: [cg('cg-x')] })
 	const target = open(worker)
 	target.start(workId, ['ch1', 'ch2', 'ch3'])
-	worker.script('write:ch1', new ProductionTaskError('moderation', 'refused'))
+	// write:ch1 fails once transiently and recovers inside the scheduler's
+	// transient retry allowance; ch2 burns every transient retry and blocks;
+	// ch3 fails final at review. Text moderation no longer re-runs the
+	// chapter desensitized (spec §4.9): the write step rewrites only the
+	// blocked scene internally, so no text step ever carries the flag.
+	worker.script('write:ch1', new ProductionTaskError('transient', 'reset'))
 	worker.script(
 		'write:ch2',
 		new ProductionTaskError('transient', 'reset'),
@@ -231,7 +239,7 @@ test('a failed chapter pauses the work until it is retried and resumes from the 
 	await throughConfirmations(target)
 	await vi.waitFor(() => expect(snapshot().blockedChapterId).toBe('ch3'))
 
-	expect(worker.desensitized).toEqual(['write:ch1', 'review:ch1', 'stage:ch1'])
+	expect(worker.desensitized).toEqual([])
 	expect(worker.count('write:ch2')).toBe(3)
 	expect(snapshot()).toMatchObject({
 		status: 'stopped',
@@ -588,17 +596,20 @@ test('a refused writing request surfaces the budget pause and continues the same
 	})
 })
 
-test('continuing a budget pause preserves the moderation retry', async () => {
-	const worker = new ScriptedWorker()
-	const write = vi
-		.spyOn(worker, 'write')
+test('continuing a budget pause preserves the image moderation retry', async () => {
+	// Only image tasks carry the desensitized retry (spec §4.9): a draw
+	// blocked by moderation retries once desensitized; a budget pause inside
+	// that retry must not lose the flag when the operator continues.
+	const worker = new ScriptedWorker({ ch1: [cg('cg-x')] })
+	const draw = vi
+		.spyOn(worker, 'draw')
 		.mockRejectedValueOnce(new ProductionTaskError('moderation', 'refused'))
 		.mockRejectedValueOnce(new SpendBudgetError('超出工程预算'))
 	const target = open(worker)
 	target.start(workId, ['ch1'])
 	target.confirmVisual(workId)
 	await target.idle()
-	expect(write.mock.calls.map(([ctx]) => ctx.desensitized)).toEqual([
+	expect(draw.mock.calls.map(([, ctx]) => ctx.desensitized)).toEqual([
 		false,
 		true,
 	])
@@ -606,7 +617,7 @@ test('continuing a budget pause preserves the moderation retry', async () => {
 
 	target.continue(workId)
 	await target.idle()
-	expect(write.mock.calls.map(([ctx]) => ctx.desensitized)).toEqual([
+	expect(draw.mock.calls.map(([, ctx]) => ctx.desensitized)).toEqual([
 		false,
 		true,
 		true,
@@ -673,4 +684,106 @@ test('crash recovery keeps confirmed work, skips saved images and leaves a repla
 			.runLog(workId)
 			.map((run) => run.runId),
 	).toEqual(runIds)
+})
+
+test('a review-exhausted base asset waits for a manual pick before its variants draw', async () => {
+	const worker = new ScriptedWorker({
+		ch1: [
+			{ assetId: 'ada/uniform', kind: 'character' },
+			{
+				assetId: 'ada/uniform/angry',
+				kind: 'expression',
+				baseAssetId: 'ada/uniform',
+			},
+			cg('cg-door'),
+		],
+	})
+	worker.script('draw:ada/uniform', {
+		status: 'needs_attention',
+		issue: '视觉审核未通过：anchors',
+		candidates: [
+			{ id: '01-aaaa', path: 'candidates/attention/ada/uniform/01-aaaa.webp' },
+			{ id: '02-bbbb', path: 'candidates/attention/ada/uniform/02-bbbb.webp' },
+		],
+	})
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await target.idle()
+
+	// The base asset settled into the manual-pick state: its variant never
+	// drew (so chapter 1 cannot publish), while the independent CG in the same
+	// chapter drew normally — the work is not paused for review exhaustion.
+	expect(worker.calls).toContain('draw:ada/uniform')
+	expect(worker.calls).not.toContain('draw:ada/uniform/angry')
+	expect(worker.calls).toContain('draw:cg-door')
+	expect(
+		row<{ status: string }>(
+			"SELECT status FROM asset WHERE asset_key = 'ada/uniform'",
+		).status,
+	).toBe('needs_attention')
+	expect(snapshot().chapters[0]).toMatchObject({
+		status: 'producing',
+		issue: {
+			kind: 'image_needs_pick',
+			detail: '视觉审核未通过：anchors',
+		},
+	})
+
+	// Picking a candidate requeues the asset; the scripted worker installs it
+	// as drawn, the requeued draw short-circuits, and the dependent variant
+	// draws without any manual restart.
+	const picked = await target.pickAssetCandidate(
+		workId,
+		'ada/uniform',
+		'01-aaaa',
+	)
+	expect(worker.calls).toContain('pick:ada/uniform:01-aaaa')
+	await target.idle()
+	expect(worker.calls).toContain('draw:ada/uniform/angry')
+	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
+	expect(picked.phase).toBeDefined()
+})
+
+test('picking a candidate for an asset that is not waiting rejects as stale', async () => {
+	const worker = new ScriptedWorker({ ch1: [cg('cg-door')] })
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	await throughConfirmations(target)
+	await target.idle()
+	await expect(
+		target.pickAssetCandidate(workId, 'cg-door', '01-aaaa'),
+	).rejects.toMatchObject({ code: 'stale_revision' })
+})
+
+test('a soft write-step issue survives publishing as the flagged chapter issue', async () => {
+	const worker = new ScriptedWorker()
+	const write = worker.write.bind(worker)
+	vi.spyOn(worker, 'write').mockImplementation(async (context) => {
+		const result = await write(context)
+		context.recordStepIssue?.('写作未完全通过校验，剧本可能需要人工处理。')
+		return result
+	})
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await target.idle()
+	expect(snapshot()).toMatchObject({
+		phase: 'confirm-first',
+		chapters: [
+			{
+				chapterId: 'ch1',
+				status: 'published',
+				issue: {
+					kind: 'unknown',
+					detail: expect.stringContaining('写作未完全通过校验'),
+				},
+			},
+		],
+	})
+	expect(
+		row<{ flagged: number }>(
+			"SELECT flagged FROM chapter WHERE chapter_id = 'ch1'",
+		).flagged,
+	).toBe(1)
 })

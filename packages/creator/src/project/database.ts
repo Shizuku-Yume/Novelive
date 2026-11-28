@@ -11,8 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 3
-
+export const projectDatabaseVersion = 4
 const sqlLiterals = (values: readonly string[]) =>
 	values.map((value) => `'${value}'`).join(',')
 const usageColumns = `
@@ -76,7 +75,7 @@ const schema = `
 		asset_key TEXT NOT NULL,
 		kind TEXT NOT NULL CHECK (kind IN ('base','variant','cg')),
 		base_key TEXT,
-		status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','drawing','drawn','stale','placeholder','failed')),
+		status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','drawing','drawn','stale','placeholder','failed','needs_attention')),
 		draw_count INTEGER NOT NULL DEFAULT 0,
 		version INTEGER NOT NULL DEFAULT 0,
 		chapter_id TEXT,
@@ -263,6 +262,28 @@ const migrations: readonly Migration[] = [
 				at INTEGER NOT NULL,
 				PRIMARY KEY (run_id, seq)
 			) STRICT`,
+		],
+	},
+	{
+		version: 4,
+		statements: [
+			// Rebuild `asset` so its status CHECK accepts 'needs_attention' (SQLite
+			// cannot alter a CHECK constraint in place).
+			`CREATE TABLE asset_v4 (
+				work_id TEXT NOT NULL REFERENCES work(work_id),
+				asset_key TEXT NOT NULL,
+				kind TEXT NOT NULL CHECK (kind IN ('base','variant','cg')),
+				base_key TEXT,
+				status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','drawing','drawn','stale','placeholder','failed','needs_attention')),
+				draw_count INTEGER NOT NULL DEFAULT 0,
+				version INTEGER NOT NULL DEFAULT 0,
+				chapter_id TEXT,
+				PRIMARY KEY (work_id, asset_key)
+			) STRICT`,
+			`INSERT INTO asset_v4 SELECT * FROM asset`,
+			`DROP TABLE asset`,
+			`ALTER TABLE asset_v4 RENAME TO asset`,
+			`CREATE INDEX asset_pending ON asset(work_id, status)`,
 		],
 	},
 ]

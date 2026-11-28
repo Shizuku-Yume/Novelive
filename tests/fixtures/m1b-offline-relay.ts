@@ -244,10 +244,19 @@ export function fakeRelay(
 			: undefined
 		const body = form ? Object.fromEntries(form) : await request.json()
 		const messages: string[] = (body.messages ?? []).map(
-			({ content }: { content: string | { text?: string }[] }) =>
+			({
+				content,
+				tool_calls: toolCalls,
+			}: {
+				content: string | { text?: string }[] | null
+				tool_calls?: { function?: { arguments?: string } }[]
+			}) =>
 				typeof content === 'string'
 					? content
-					: content.map((part) => part.text ?? '').join(''),
+					: (content ?? []).map((part) => part.text ?? '').join('') +
+						(toolCalls ?? [])
+							.map((call) => call.function?.arguments ?? '')
+							.join(''),
 		)
 		const prompt =
 			messages.find((line) =>
@@ -267,16 +276,16 @@ export function fakeRelay(
 						? 'quality'
 						: tools.includes('submit_review')
 							? 'review'
-							: isPreviewSegmentRequest(body) || isDigestRequest(body)
-								? 'preview'
-								: prompt.startsWith('Write a visual novel adaptation')
-									? 'write'
-									: prompt.startsWith('You are the art director')
+							: tools.includes('submit_image_slots')
+								? 'painter'
+								: tools.includes('submit_visual_audit')
+									? 'visual'
+									: tools.includes('submit_staging')
 										? 'stage'
-										: prompt.startsWith('Write only visible content')
-											? 'painter'
-											: prompt.startsWith('Visually audit')
-												? 'visual'
+										: isPreviewSegmentRequest(body) || isDigestRequest(body)
+											? 'preview'
+											: prompt.startsWith('Write a visual novel adaptation')
+												? 'write'
 												: 'synthesis'
 		const source = prompt.split('Source paragraphs:').at(-1) ?? ''
 		const paragraphs = [...source.matchAll(/^p(\d{4}): (.+)$/gm)]
@@ -289,12 +298,13 @@ export function fakeRelay(
 			if (beforeWriting) await beforeWriting(chapter)
 			currentChapter = chapter
 		}
-		const scenes = [...prompt.matchAll(/^(\d+): scene 河灯-(\d+)-(\d+)$/gm)]
-		const repair = prompt.includes('\nRepair the ')
+		// Kernel-era staging is one runAgent per scene: the scene under staging
+		// closes the request as `Scene N of M — 河灯-<chapter>-<scene>:`.
+		const staged = /Scene \d+ of \d+ — 河灯-(\d+)-(\d+):/.exec(prompt)
 		const outputCap = body.max_completion_tokens ?? body.max_tokens
 		const imageAllowance =
 			operation === 'stage'
-				? /Hard limit for this whole chapter: (\d+) new provider images/.exec(
+				? /This chapter may use at most (\d+) new provider images/.exec(
 						prompt,
 					)?.[1]
 				: undefined
@@ -312,7 +322,7 @@ export function fakeRelay(
 					paragraphs[0]?.[1] === '0002') ||
 					(candidate === 'staging-503' &&
 						operation === 'stage' &&
-						scenes[0]?.[3] === '2') ||
+						staged?.[2] === '2') ||
 					(candidate === 'missing-usage' && operation === 'stage') ||
 					(candidate === 'truncated' && operation === 'stage') ||
 					(candidate === 'rate-limit' && operation === 'write') ||
@@ -324,7 +334,6 @@ export function fakeRelay(
 						currentChapter > 0) ||
 					(candidate === 'painter-reasoning' &&
 						operation === 'painter' &&
-						outputCap === 1024 &&
 						currentChapter === 1 &&
 						admissions.some(
 							({ chapter, operation }) =>
@@ -332,7 +341,6 @@ export function fakeRelay(
 						)) ||
 					(candidate === 'painter-reasoning-exhausted' &&
 						operation === 'painter' &&
-						outputCap === 2048 &&
 						previous?.fault === 'painter-reasoning') ||
 					(candidate === 'audit-reasoning' &&
 						operation === 'visual' &&
@@ -382,11 +390,10 @@ export function fakeRelay(
 						currentChapter > 0) ||
 					(candidate === 'concurrent-sunburst' &&
 						operation === 'stage' &&
-						scenes[0]?.[2] === '1') ||
-					(candidate === 'invalid-id' && operation === 'stage' && !repair) ||
-					(candidate === 'reversed-staging-range' &&
-						operation === 'stage' &&
-						!repair) ||
+						staged?.[1] === '1' &&
+						staged?.[2] === '1') ||
+					(candidate === 'invalid-id' && operation === 'stage') ||
+					(candidate === 'reversed-staging-range' && operation === 'stage') ||
 					(['malformed', 'over-budget'].includes(candidate) &&
 						operation === 'stage')),
 		)
@@ -409,7 +416,11 @@ export function fakeRelay(
 				].includes(fault)
 			)
 				consume(fault)
-			else pending.delete(fault)
+			else {
+				pending.delete(fault)
+				if (fault === 'painter-reasoning' && Number(outputCap) >= 4096)
+					pending.delete('painter-reasoning-exhausted')
+			}
 		}
 		const status =
 			fault === 'rate-limit' ||
@@ -447,9 +458,11 @@ export function fakeRelay(
 						? 3
 						: Number(image)
 		if (fault === 'image-overdelivery') assert.equal(Number(body.n), 1)
-		const attributedChapter = /(?:scene 河灯-|fixture-(?:bank|cg)-)(\d+)/.exec(
-			String(image ? body.prompt : prompt),
-		)?.[1]
+		const attributedChapter =
+			staged?.[1] ??
+			/(?:scene 河灯-|fixture-(?:bank|cg)-)(\d+)/.exec(
+				String(image ? body.prompt : prompt),
+			)?.[1]
 		const chapter = attributedChapter
 			? Number(attributedChapter)
 			: currentChapter
@@ -461,7 +474,11 @@ export function fakeRelay(
 			images,
 			fault,
 			outputCap,
-			stagingRepair: /^Repair the staging patch and manifest: (.+)$/m.exec(
+			// Kernel-era correction signal: the verify rejection feedback arrives
+			// inside the same run as a tool result naming the rejected pointers and
+			// reasons; capture the first reason so tests can assert the correction
+			// loop fired.
+			stagingRepair: /- \/(?:directives|newAssets|merges)\/\d+: (.+)/.exec(
 				prompt,
 			)?.[1],
 			desensitized: prompt.includes(
@@ -568,7 +585,19 @@ export function fakeRelay(
 						undefined,
 						true,
 					)
-				: reply({ pass: true, failedChecks: [], feedback: '' })
+				: reply(
+						{
+							identity: 1,
+							anchors: 1,
+							description: 1,
+							style: 1,
+							artifacts: 1,
+							failedChecks: [],
+							feedback: '',
+						},
+						'stop',
+						'submit_visual_audit',
+					)
 		if (operation === 'painter')
 			return fault === 'painter-reasoning' ||
 				fault === 'painter-reasoning-exhausted'
@@ -579,9 +608,17 @@ export function fakeRelay(
 						undefined,
 						true,
 					)
-				: reply({
-						content: `A lantern on a quiet stone bridge at dusk. ${/fixture-(?:(?:bank|cg)-[\d-]+|framing-portrait)/.exec(prompt)?.[0] ?? ''}`,
-					})
+				: reply(
+						{
+							subject: `A lantern on a quiet stone bridge at dusk. ${/fixture-(?:(?:bank|cg)-[\d-]+|framing-portrait)/.exec(prompt)?.[0] ?? ''}`,
+							pose: 'standing',
+							camera: 'wide shot',
+							lighting: 'dusk light',
+							mood: 'quiet',
+						},
+						'stop',
+						'submit_image_slots',
+					)
 		if (operation === 'preview') {
 			// No fault targets preview or digest, so admissions always carry the
 			// flat text tokens here; the SSE usage must match the admission row.
@@ -656,64 +693,108 @@ export function fakeRelay(
 					)
 					.join('\n\n'),
 			)
-		if (fault === 'malformed' || fault === 'truncated')
+		if (fault === 'malformed' || fault === 'truncated') {
+			// Transport-level corruption: the tool arguments fail to decode (or the
+			// stream ends at the token limit), the kernel surfaces the error inside
+			// the same run and the next turn lands on the regular valid answer
+			// below — the simulated model corrects itself exactly where a real one
+			// would.
 			return reply('{', fault === 'truncated' ? 'length' : 'stop')
-		if (fault === 'reversed-staging-range')
-			return reply({ patch: 'PUT 4.=3:\n@bg room/day', items: [], merges: {} })
-		if (privateStaging) return reply({ patch: '', items: [], merges: {} })
-		const surplus =
-			fault === 'over-budget' ||
-			(repair && prompt.includes('new provider images; budget is'))
-		const cgCount = fault === 'concurrent-sunburst' ? 9 : surplus ? 13 : 0
+		}
+		assert.ok(staged, 'Stage prompt did not name a fixture scene')
+		const [, chapterNo, sceneNo] = staged
+		if (privateStaging)
+			return reply(
+				JSON.stringify({ directives: [], newAssets: [], merges: {} }),
+				'stop',
+				'submit_staging',
+			)
+		const cgCount =
+			fault === 'concurrent-sunburst' ? 9 : fault === 'over-budget' ? 17 : 0
 		const cgs = cgCount
 			? Array.from(
 					{ length: cgCount },
-					(_, i) => `cg-lantern-${scenes[0]?.[2]}-${scenes[0]?.[3]}-${i}`,
+					(_, i) => `cg-lantern-${chapterNo}-${sceneNo}-${i}`,
 				)
 			: []
-		assert.ok(
-			scenes.length,
-			'Stage prompt did not contain a numbered fixture scene',
-		)
-		const placements = scenes.map(([, line, chapter, scene]) => ({
-			line: Number(line) + 3,
-			bg: fault === 'invalid-id' ? 'room' : `bank-${chapter}-${scene}/day`,
-		}))
+		const bg =
+			fault === 'invalid-id' ? 'room' : `bank-${chapterNo}-${sceneNo}/day`
 		const framingPortrait =
-			faults.includes('drawing-framing-exhausted') && scenes[0]?.[2] === '2'
-		return reply({
-			patch: placements
-				.flatMap(({ line, bg }, i) => [
-					`PUT <${line}:`,
-					`@bg ${bg}`,
-					`@show ada/${framingPortrait ? 'coat' : 'uniform'}/neutral center`,
-					...(i === 0 ? cgs.map((id) => `@cg ${id}`) : []),
-				])
-				.join('\n'),
-			items: [
-				...(framingPortrait
-					? [
+			faults.includes('drawing-framing-exhausted') && chapterNo === '2'
+		const sprite = `ada/${framingPortrait ? 'coat' : 'uniform'}/neutral`
+		const directives = [
+			// reversed-staging-range is the PUT/CUT era's bad-edit fault; its kernel
+			// analogue is an anchor that is not a line of the scene.
+			...(fault === 'reversed-staging-range'
+				? [{ afterLineId: 'ffff', op: 'bg', args: { asset: bg } }]
+				: []),
+			{ afterLineId: '', op: 'bg', args: { asset: bg } },
+			{
+				afterLineId: '',
+				op: 'show',
+				args: { asset: sprite, slot: 'center' },
+			},
+			...cgs.map((id) => ({ afterLineId: '', op: 'cg', args: { asset: id } })),
+		]
+		const newAssets = [
+			// The uniform sprite is registered for good after chapter 1; a careful
+			// director reads the registry summary in its own context and stops
+			// redeclaring it, exactly like the reuse rules demand.
+			...(framingPortrait
+				? prompt.includes('"id":"ada/coat/neutral"')
+					? []
+					: [
 							{
 								id: 'ada/coat/neutral',
 								kind: 'character',
 								description:
 									'Ada wearing her raincoat (fixture-framing-portrait).',
+								reason: '首次出现',
 							},
 						]
-					: []),
-				...placements.map(({ bg }) => ({
-					id: bg,
-					kind: 'location',
-					description: `Stone steps above a lantern-lit river (${bg.replace('bank-', 'fixture-bank-')}).`,
-				})),
-				...cgs.map((id) => ({
-					id,
-					kind: 'cg',
-					description: `A lantern reflected in water (${id.replace('cg-lantern-', 'fixture-cg-')}).`,
-				})),
-			],
-			merges: {},
-		})
+				: prompt.includes('"id":"ada/uniform/neutral"')
+					? []
+					: [
+							{
+								id: sprite,
+								kind: 'character',
+								description: 'Ada in her school uniform.',
+								reason: '首次出现',
+							},
+						]),
+			...(fault === 'invalid-id'
+				? []
+				: [
+						{
+							id: bg,
+							kind: 'location',
+							description: `Stone steps above a lantern-lit river (${bg.replace('bank-', 'fixture-bank-')}).`,
+							reason: '首次出现',
+						},
+					]),
+			...cgs.map((id) => ({
+				id,
+				kind: 'cg',
+				description: `A lantern reflected in water (${id.replace('cg-lantern-', 'fixture-cg-')}).`,
+				reason: '关键时刻',
+			})),
+		]
+		// Verify feedback arrives inside the run: a declaration another scene
+		// already landed (or that is simply registered) must not be resubmitted.
+		// The simulated model reads the rejection and drops exactly those items.
+		const rejectedDeclarations = new Set(
+			[...prompt.matchAll(/asset "([^"]+)" is already available/g)].map(
+				(match) => match[1],
+			),
+		)
+		const correctedAssets = rejectedDeclarations.size
+			? newAssets.filter((item) => !rejectedDeclarations.has(item.id))
+			: newAssets
+		return reply(
+			JSON.stringify({ directives, newAssets: correctedAssets, merges: {} }),
+			'stop',
+			'submit_staging',
+		)
 	}
 	return {
 		fetch,

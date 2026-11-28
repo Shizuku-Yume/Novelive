@@ -103,32 +103,11 @@ export function imageRenderer(
 		refs: readonly Buffer[],
 		size: Dimensions,
 		transparent: boolean,
-		attempt?: {
-			job: string
-			settingsVersion: string
-			ordinal: number
-			legacy: boolean
-		},
 	) =>
 		imageRequest(
 			config,
 			options,
-			attempt && generationReplay?.checkpointDirectory
-				? {
-						...generationReplay,
-						checkpointDirectory: join(
-							generationReplay.checkpointDirectory,
-							'attempts',
-							attempt.job,
-							attempt.settingsVersion,
-							String(attempt.ordinal),
-						),
-						checkpointFallbackDirectory:
-							attempt.ordinal === 0 && attempt.legacy
-								? generationReplay.checkpointDirectory
-								: undefined,
-					}
-				: generationReplay,
+			generationReplay,
 			generationPositions,
 			downloadPositions,
 			generationReplay?.checkpointDirectory,

@@ -12,10 +12,7 @@ import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
 import { projectFiles, type Work } from '../../packages/format/src/model'
 import { connection } from '../fixtures/cassettes/m1a-synthesis/fixture'
 import { picture } from '../fixtures/cassettes/m1b-art/fixture'
-import {
-	completion,
-	configuration,
-} from '../fixtures/cassettes/m4-gate/fixture'
+import { configuration } from '../fixtures/cassettes/m4-gate/fixture'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -726,11 +723,27 @@ test('the sequel painter sends only the approved key visual, not a cached candid
 				],
 			})
 		}
-		const { model } = await request.json()
+		const body = await request.json()
+		const { model } = body
+		// Kernel-era painter slots and visual audit answer through tool calls.
 		if (model === configuration.models.main.model)
-			return completion({ content: 'A riverbank.' })
+			return kernelSse('submit_image_slots', {
+				subject: 'A riverbank.',
+				pose: 'empty',
+				camera: 'wide',
+				lighting: 'daylight',
+				mood: 'calm',
+			})
 		expect(model).toBe(configuration.models.visual.model)
-		return completion({ pass: true, failedChecks: [], feedback: '' })
+		return kernelSse('submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			failedChecks: [],
+			feedback: '',
+		})
 	}
 	const { art, worker } = chapterWorker(
 		project,

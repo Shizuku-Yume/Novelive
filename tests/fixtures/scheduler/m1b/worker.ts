@@ -71,6 +71,15 @@ export class ScriptedWorker implements ProductionWorker {
 		return this.saved.has(job.assetId)
 	}
 
+	async pickAssetCandidate(
+		_workId: string,
+		assetId: string,
+		candidateId: string,
+	) {
+		this.calls.push(`pick:${assetId}:${candidateId}`)
+		this.saved.add(assetId)
+	}
+
 	async draw(job: DrawJob, context: DrawContext) {
 		this.drawing++
 		this.maxDrawing = Math.max(this.maxDrawing, this.drawing)

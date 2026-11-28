@@ -9,7 +9,7 @@ import { createReplayFetch, type ReplayOptions } from '../../replay'
 import { imageDownloadUpstream } from './download'
 import { imageProvider, imageSize } from './size'
 
-export { imageProvider, imageSize } from './size'
+export { imageProvider, imageReferenceLimit, imageSize } from './size'
 export type ImageConfig = Omit<
 	MaskedConfig['models']['image'],
 	'apiKeyMasked'

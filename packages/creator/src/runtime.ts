@@ -115,6 +115,7 @@ export function createCreatorRuntime(
 			adoptImage: async (...args) =>
 				(await productionSession(workId)).adoptImage(...args),
 			redo: async (...args) => (await productionSession(workId)).redo(...args),
+			imageConcurrency: (await productionSession(workId)).imageConcurrency(),
 		})
 	}
 
@@ -388,6 +389,14 @@ export function createCreatorRuntime(
 	)
 	registry.register('production.retryChapter', async ({ workId, chapterId }) =>
 		(await productionSession(workId)).retry(chapterId),
+	)
+	registry.register(
+		'production.pickAssetCandidate',
+		async ({ workId, assetId, candidateId }) =>
+			(await productionSession(workId)).pickAssetCandidate(
+				assetId,
+				candidateId,
+			),
 	)
 	registry.register('model.suggestContextWindow', async (model) => {
 		const { suggestContextWindow } = await import('./models/text')

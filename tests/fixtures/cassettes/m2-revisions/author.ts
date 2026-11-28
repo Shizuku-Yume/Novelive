@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import {
+	kernelFinishTools,
+	kernelRequestText,
+	kernelSse,
+} from '../../kernel-sse'
 import { picture } from '../m1b-art/fixture'
 import {
 	directory,
@@ -42,8 +47,28 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 	}
 	assert.equal(url.pathname, '/v1/chat/completions')
 	const body = await request.json()
-	const content = body.messages[0].content
-	const prompt: string = typeof content === 'string' ? content : content[0].text
+	// Kernel-era painter slots and visual audit answer through native tool
+	// calling; the writer rewrite keeps plain-text streaming.
+	const finishTools = kernelFinishTools(body)
+	if (finishTools.includes('submit_image_slots'))
+		return kernelSse('submit_image_slots', {
+			subject: '柔和的暮光照着 Ada。',
+			pose: 'standing',
+			camera: 'portrait framing',
+			lighting: 'dusk light',
+			mood: 'quiet',
+		})
+	if (finishTools.includes('submit_visual_audit'))
+		return kernelSse('submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			failedChecks: [],
+			feedback: '',
+		})
+	const prompt: string = kernelRequestText(body)
 	if (prompt.includes('Rewrite this existing scene')) {
 		assert.match(
 			prompt,
@@ -54,8 +79,6 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 		assert.equal(prompt.includes(rule), ++rewrites === 2)
 		return sse(rewritten)
 	}
-	if (prompt.startsWith('Visually audit'))
-		return sse(JSON.stringify({ pass: true, failedChecks: [], feedback: '' }))
 	return sse(JSON.stringify({ content: '柔和的暮光照着 Ada。' }))
 }
 

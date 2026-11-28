@@ -413,7 +413,10 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 				location.hash = `/work/${id}/production`
 			}, workId)
 			await expect(page.getByRole('alert')).toContainText(
-				'Model request outcome unknown; not retried automatically (HTTP 503: provider did not return a usable response)',
+				'无法连接模型服务，请检查网络后重试。',
+			)
+			await expect(page.getByRole('alert')).toContainText(
+				'[network] Model connection interrupted or unavailable',
 			)
 		}
 		const getPage = async (app: Awaited<ReturnType<typeof launch>>) => {
@@ -461,14 +464,18 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 			if (imported.status !== 'ready') throw new Error('Fixture import failed')
 			workId = imported.workId
 			await expectProductionError(page, workId)
-			expect(calls).toEqual([`/v1/chat/completions: ${director}`])
+			expect(calls).toEqual(
+				Array.from({ length: 3 }, () => `/v1/chat/completions: ${director}`),
+			)
 		} finally {
 			await app.close()
 		}
 		const reopened = await launch()
 		try {
 			await expectProductionError(await getPage(reopened), workId)
-			expect(calls).toEqual([`/v1/chat/completions: ${director}`])
+			expect(calls).toEqual(
+				Array.from({ length: 6 }, () => `/v1/chat/completions: ${director}`),
+			)
 		} finally {
 			await reopened.close()
 		}

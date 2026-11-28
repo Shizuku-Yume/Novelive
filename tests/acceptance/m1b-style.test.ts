@@ -8,8 +8,8 @@ import sharp from 'sharp'
 import { expect, test } from 'vitest'
 import { imageRenderer } from '../../packages/creator/src/pipeline/art/models'
 import {
+	compileImagePrompt,
 	type Drawing,
-	drawingPrompt,
 } from '../../packages/creator/src/pipeline/art/prompt'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import type { Character } from '../../packages/format/src/model'
@@ -202,7 +202,13 @@ test.skipIf(
 					})),
 				}
 				const result = await render(
-					drawingPrompt(drawing, scene, ''),
+					compileImagePrompt(drawing, {
+						subject: scene,
+						pose: '',
+						camera: '',
+						lighting: '',
+						mood: '',
+					}),
 					refs,
 					{ width: 1536, height: 864 },
 					false,

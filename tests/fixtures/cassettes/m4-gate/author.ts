@@ -9,6 +9,7 @@ import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
+	kernelRequestText,
 	kernelSse,
 } from '../../kernel-sse'
 import { bible, picture } from '../m1b-art/fixture'
@@ -49,8 +50,18 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
 		})
 	}
+	// Legacy branches key on the single user message's opening line; kernel
+	// requests declare their finish tool instead. Flattening every block keeps
+	// the detection working when the last message is a tool result or a
+	// structured content array.
+	const flattened = kernelRequestText(body)
 	const last = body.messages.at(-1).content
-	const prompt: string = typeof last === 'string' ? last : last[0].text
+	const prompt: string =
+		typeof last === 'string'
+			? last
+			: Array.isArray(last) && typeof last[0]?.text === 'string'
+				? last[0].text
+				: flattened
 	if (prompt.startsWith('Classify this EPUB illustration'))
 		return completion(
 			classified++ === 0
@@ -78,18 +89,55 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 	}
 	if (prompt.startsWith('Review prose style only'))
 		return completion({ issues: [] })
-	if (prompt.startsWith('You are the art director'))
-		return completion({
-			patch: 'PUT <4:\n@bg gate-room/day',
-			items: [
-				{ id: 'gate-room/day', kind: 'location', description: '安静的河岸' },
+	if (
+		body.tools?.some(
+			(tool: { function: { name: string } }) =>
+				tool.function.name === 'submit_staging',
+		)
+	)
+		return kernelSse('submit_staging', {
+			directives: [
+				{ afterLineId: '', op: 'bg', args: { asset: 'gate-room/day' } },
+			],
+			newAssets: [
+				{
+					id: 'gate-room/day',
+					kind: 'location',
+					description: '安静的河岸',
+					reason: '首次出现',
+				},
 			],
 			merges: {},
 		})
-	if (prompt.startsWith('Write only visible content'))
-		return completion({ content: '安静的河岸，远处一点灯火。' })
-	if (prompt.startsWith('Visually audit'))
-		return completion({ pass: true, failedChecks: [], feedback: '' })
+	// Kernel-era painter slots and visual audit answer through finish tools.
+	if (
+		body.tools?.some(
+			(tool: { function: { name: string } }) =>
+				tool.function.name === 'submit_image_slots',
+		)
+	)
+		return kernelSse('submit_image_slots', {
+			subject: '安静的河岸，远处一点灯火。',
+			pose: 'empty',
+			camera: 'wide',
+			lighting: 'dusk light',
+			mood: 'quiet',
+		})
+	if (
+		body.tools?.some(
+			(tool: { function: { name: string } }) =>
+				tool.function.name === 'submit_visual_audit',
+		)
+	)
+		return kernelSse('submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			failedChecks: [],
+			feedback: '',
+		})
 	if (isPreviewSegmentRequest(body))
 		return kernelSse('submit_preview', {
 			summary: '纸船启程。',

@@ -101,7 +101,7 @@ export const assetRegistrySchema = obj(
 					id: assetId,
 					type: oneOf(['character', 'location', 'cg', 'expression', 'variant']),
 					path: str({ minLength: 1 }),
-					status: oneOf(['drawn', 'pending', 'placeholder']),
+					status: oneOf(['drawn', 'pending', 'placeholder', 'needs_attention']),
 					mattingUnavailableIssue: opt(str({ minLength: 1 })),
 					aliases: arr(str()),
 				},

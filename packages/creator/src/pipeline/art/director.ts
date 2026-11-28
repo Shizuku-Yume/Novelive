@@ -1,57 +1,51 @@
-import { arr, map, obj, oneOf, str } from '@earendil-works/pi-schema'
+import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+import {
+	arr,
+	map,
+	num,
+	obj,
+	oneOf,
+	opt,
+	str,
+	union,
+} from '@earendil-works/pi-schema'
 import { type AssetRegistry, assetId } from '@novelive/format/model'
 import {
+	assignScriptIds,
 	compileScript,
-	formatScene,
+	formatScript,
 	parseScript,
+	type Scene,
+	type ScriptLine,
+	type StageAction,
 } from '@novelive/format/script'
-import { buildTextModel, type TextConnection } from '../../models/text'
-import { ArtResponseFormatError, artJson, type ModelOptions } from './models'
+import { actionSpec } from '../../../../format/src/script/grammar'
+import {
+	type AgentContext,
+	type AgentSpec,
+	type InputLike,
+	loadPrompt,
+	pool,
+	runAgent,
+} from '../../agent/index.js'
+import {
+	buildTextModel,
+	createTextStream,
+	type TextConnection,
+} from '../../models/text'
+import { usagePhase } from '../../usage'
 import {
 	type ArtBible,
 	ChapterImageBudgetError,
 	type ManifestItem,
-	manifestIdShapes,
+	newPlaybackImages,
 	planArt,
 	playbackAssetIds,
 	validateManifestIds,
 } from './plan'
 import { type StageTrim, trimStagingToBudget } from './trim'
-
-const responseSchema = obj({
-	patch: str(),
-	items: arr(
-		obj({
-			id: assetId,
-			kind: oneOf(['character', 'location', 'cg', 'expression', 'variant']),
-			description: str({ minLength: 1 }),
-		}),
-	),
-	merges: map(assetId),
-})
-
-const manifestIdGuidance = Object.entries(manifestIdShapes)
-	.map(([kind, shape]) => `${kind}: ${shape}`)
-	.join('; ')
-
-function repairReply(phase: string, error: string, reply?: unknown) {
-	return [
-		`Repair the ${phase}: ${error}`,
-		'Return only the corrected JSON object. Apply the asset ID contract above to every item, and update affected patch and merge references together. Preserve unchanged items and stage directions.',
-		...(reply === undefined
-			? []
-			: [`Rejected response:\n${JSON.stringify(reply)}`]),
-	].join('\n')
-}
-
-class StagingPatchError extends Error {
-	constructor(
-		readonly repairMessage: string,
-		detail?: string,
-	) {
-		super(detail ? `${repairMessage} ${detail}` : repairMessage)
-	}
-}
 
 export type CgReferences = { costumes: readonly string[]; location?: string }
 type ScriptOptions = NonNullable<Parameters<typeof parseScript>[1]>
@@ -62,6 +56,52 @@ type ImageBudget = {
 	paragraphIds: readonly string[]
 	speakers: Iterable<string>
 }
+
+export type { ImageBudget as StagingImageBudget }
+
+const directiveOps = ['bg', 'show', 'hide', 'face', 'costume', 'cg'] as const
+type DirectiveOp = (typeof directiveOps)[number]
+
+export type StagingDirective = {
+	afterLineId: string
+	op: DirectiveOp
+	args: Record<string, number | string>
+}
+type StagingOutput = {
+	directives: StagingDirective[]
+	newAssets: {
+		id: string
+		kind: ManifestItem['kind']
+		base?: string
+		description: string
+		reason: string
+	}[]
+	merges: Record<string, string>
+}
+
+const stagingOutputSchema = obj({
+	directives: arr(
+		obj({
+			afterLineId: str(),
+			op: oneOf(directiveOps),
+			args: map(union([num(), str()])),
+		}),
+	),
+	newAssets: arr(
+		obj({
+			id: assetId,
+			kind: oneOf(['character', 'location', 'cg', 'expression', 'variant']),
+			base: opt(assetId),
+			description: str({ minLength: 1 }),
+			reason: str({ minLength: 1 }),
+		}),
+	),
+	merges: map(assetId),
+})
+
+const normalize = (value: string) =>
+	value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')
+const prefixOf = (id: string) => id.slice(0, id.lastIndexOf('/'))
 
 function sceneReferences(
 	script: string,
@@ -127,350 +167,1087 @@ function sceneReferences(
 	return references
 }
 
-function parseStagingPatch(patch: string, lines: string[]) {
-	const operations =
-		/^(?:PUT ([<>]?)([1-9]\d*)(?:\.=([1-9]\d*))?:|CUT ([1-9]\d*))$/gm
-	const commands = [...patch.matchAll(operations)]
-	if (!commands.length || patch.slice(0, commands[0].index).trim())
-		throw new StagingPatchError('Use PUT <N:, PUT >N:, PUT N.=M:, or CUT N.')
-	const changes = commands
-		.map(([header, side, start, end, cut], index) => {
-			const command = commands[index]
-			const after = patch
-				.slice(command.index + header.length, commands[index + 1]?.index)
-				.trim()
-			const line = Number(start ?? cut) - 1
-			const last = end ? Number(end) - 1 : line
-			const at = line + Number(side === '>')
-			const count = side ? 0 : last - line + 1
-			const inserted = after ? after.split('\n') : []
-			const editable = (value: string) =>
-				/^@(?!wait\b|caption\b)\w+/.test(value.trim())
-			const invalid = (reason: string): never => {
-				throw new StagingPatchError(
-					`Invalid staging patch operation: ${header}`,
-					reason,
-				)
-			}
-			if (line >= lines.length || last >= lines.length)
-				invalid(`Use original line numbers from 1 to ${lines.length}.`)
-			if (last < line)
-				invalid('The end line must be at or after the start line.')
-			if (side && end) invalid('An insertion takes only one line number.')
-			if (!side && !end && !cut)
-				invalid('A replacement requires an explicit start and end line.')
-			if (cut && after) invalid('CUT must not be followed by stage directions.')
-			if (!cut && !after) invalid('PUT must be followed by stage directions.')
-			if (inserted.some((value) => !editable(value)))
-				invalid('Insert only stage directions, one per line.')
-			if (lines.slice(at, at + count).some((value) => !editable(value)))
-				invalid('Replace or cut only existing stage directions.')
-			return { at, count, inserted, header }
-		})
-		.sort((a, b) => a.at - b.at)
-	let previousEnd = -1
-	for (const { at, count, header } of changes) {
-		if (at <= previousEnd)
-			throw new StagingPatchError(
-				'Overlapping staging patch operations',
-				header,
+/**
+ * Insert staging actions into one parsed scene, anchored by line id. An empty
+ * `afterLineId` anchors before the first line of the scene; otherwise the
+ * anchor must be a text/wait line id present in the scene. Directives keep
+ * submission order within each anchor. Throws on unknown anchors or missing
+ * required arguments — callers validating per item use {@link StagingVerifier}
+ * shaped feedback instead.
+ */
+export function applyDirectives(
+	scene: Scene,
+	directives: readonly StagingDirective[],
+): Scene {
+	const anchored = new Map<string, number>()
+	scene.lines.forEach((line, index) => {
+		if (line.type !== 'action' && line.id) anchored.set(line.id, index)
+	})
+	const inserts = new Map<number, StageAction[]>()
+	for (const directive of directives) {
+		const at =
+			directive.afterLineId === '' ? -1 : anchored.get(directive.afterLineId)
+		if (at === undefined)
+			throw new Error(
+				`Directive anchored at unknown line id: ${directive.afterLineId}`,
 			)
-		previousEnd = at + Math.max(0, count - 1)
+		const action: StageAction = {
+			type: 'action',
+			line: 0,
+			col: 0,
+			name: directive.op,
+			args: { ...directive.args },
+		}
+		const list = inserts.get(at) ?? []
+		list.push(action)
+		inserts.set(at, list)
 	}
-	return changes
+	const lines: ScriptLine[] = [...(inserts.get(-1) ?? [])]
+	scene.lines.forEach((line, index) => {
+		lines.push(line)
+		if (line.type !== 'action' && line.id)
+			lines.push(...(inserts.get(index) ?? []))
+	})
+	return { ...scene, lines }
 }
 
-export function applyStagingPatch(
-	script: string,
-	patch: string,
-	options?: ScriptOptions,
-) {
-	if (!patch.trim()) return script
-	const lines = script.trimEnd().split('\n')
-	const changes = parseStagingPatch(patch, lines)
-	for (const { at, count, inserted } of changes.reverse())
-		lines.splice(at, count, ...inserted)
-	const output = `${lines.join('\n')}\n`
-	const parsed = parseScript(output, options)
-	if (parsed.diagnostics.some((item) => item.code.startsWith('E_')))
-		throw new StagingPatchError(JSON.stringify(parsed.diagnostics))
-	return output
+function validateActionArgs(
+	op: DirectiveOp,
+	args: Record<string, number | string>,
+): string | undefined {
+	const spec = actionSpec(op)
+	const parameters = [...spec.required, ...(spec.optional ?? [])]
+	const known = new Set(parameters.map(({ name }) => name))
+	for (const key of Object.keys(args))
+		if (!known.has(key))
+			return `@${op} has no argument named ${JSON.stringify(key)}`
+	for (const parameter of spec.required)
+		if (args[parameter.name] === undefined)
+			return `@${op} requires argument ${parameter.name}`
+	for (const parameter of parameters) {
+		const value = args[parameter.name]
+		if (value === undefined) continue
+		if (parameter.read(String(value)) === undefined)
+			return `@${op} invalid ${parameter.name}: ${JSON.stringify(String(value))}`
+	}
+	return undefined
 }
 
+/**
+ * The canonical asset ids a directive references, with `face`/`costume` short
+ * forms expanded to the shapes the registry can resolve. Returns the raw asset
+ * plus, for short forms, the expanded full id that must exist.
+ */
+function directiveAssetRefs(directive: StagingDirective): string[] {
+	const asset = directive.args.asset
+	if (typeof asset !== 'string' || asset === 'none') return []
+	const parts = asset.split('/')
+	switch (directive.op) {
+		case 'bg':
+		case 'show':
+		case 'cg':
+			return [asset]
+		case 'costume':
+			// `ada/uniform` resolves through the costume base `ada/uniform/neutral`.
+			return parts.length === 2 ? [asset, `${asset}/neutral`] : [asset]
+		case 'face':
+			// `ada/angry` faces every costume of ada; some `ada/*/angry` must exist.
+			return [asset]
+		default:
+			return []
+	}
+}
+
+type RegistrySummaryEntry = {
+	id: string
+	type: string
+	status: string
+	description?: string
+	usage?: number
+	aliases: readonly string[]
+}
+
+function registrySummary(
+	registry: AssetRegistry,
+	descriptions: ReadonlyMap<string, string>,
+	usage: ReadonlyMap<string, number>,
+): RegistrySummaryEntry[] {
+	return registry.entries
+		.map((entry) => ({
+			id: entry.id,
+			type: entry.type,
+			status: entry.status,
+			...(descriptions.get(entry.id)
+				? { description: descriptions.get(entry.id) }
+				: {}),
+			aliases: entry.aliases,
+			...(usage.get(entry.id) ? { usage: usage.get(entry.id) } : {}),
+		}))
+		.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+}
+
+/**
+ * A registered or declared asset covering the same visual beat: same kind,
+ * same costume/place family, same normalized description. Expressions in
+ * particular must be merged instead of repainted.
+ */
+function findSimilarAsset(
+	id: string,
+	kind: ManifestItem['kind'],
+	description: string,
+	candidates: readonly { id: string; type: string; description?: string }[],
+): string | undefined {
+	const group = (value: string) =>
+		value === 'character' || value === 'expression'
+			? 'character'
+			: value === 'location' || value === 'variant'
+				? 'location'
+				: value
+	const family = (value: string) =>
+		kind === 'expression'
+			? prefixOf(value)
+			: kind === 'character' || kind === 'variant' || kind === 'location'
+				? (value.split('/')[0] ?? value)
+				: value
+	const wanted = normalize(description)
+	for (const candidate of candidates) {
+		if (candidate.id === id) continue
+		if (kind === 'character' && candidate.type !== 'character') continue
+		if (kind === 'location' && candidate.type !== 'location') continue
+		if (group(candidate.type) !== group(kind)) continue
+		if (family(candidate.id) !== family(id)) continue
+		if (
+			candidate.description !== undefined &&
+			normalize(candidate.description) === wanted
+		)
+			return candidate.id
+	}
+	return undefined
+}
+
+type SceneInput = {
+	language: string
+	sceneIndex: number
+	sceneCount: number
+	sceneTitle: string
+	scene: string
+	previousScene?: string
+	nextScene?: string
+	bible: InputLike
+	registry: InputLike
+	imageLimit?: number
+}
+
+type NewAssetItem = StagingOutput['newAssets'][number]
+
+function stageStateAt(scene: Scene, lineId: string) {
+	const lines = scene.lines
+	const targetIndex =
+		lineId === ''
+			? -1
+			: lines.findIndex((line) => line.type !== 'action' && line.id === lineId)
+	if (targetIndex === -1 && lineId !== '') return undefined
+	let background: string | undefined
+	const cast = new Map<string, string>()
+	for (const line of lines.slice(0, targetIndex + 1)) {
+		if (line.type !== 'action') continue
+		const asset = String(line.args.asset ?? '')
+		switch (line.name) {
+			case 'bg':
+				background = asset
+				break
+			case 'show':
+				cast.set(String(line.args.slot), asset)
+				break
+			case 'hide': {
+				const target = String(line.args.target)
+				if (!cast.delete(target))
+					for (const [slot, id] of cast)
+						if (id === target || id.split('/')[0] === target) cast.delete(slot)
+				break
+			}
+			case 'face':
+			case 'costume': {
+				const character = asset.split('/')[0]
+				for (const [slot, id] of cast)
+					if (id.split('/')[0] === character) {
+						const parts = id.split('/')
+						cast.set(
+							slot,
+							line.name === 'costume'
+								? `${asset}/neutral`
+								: asset.split('/').length === 3
+									? asset
+									: `${parts[0]}/${parts[1]}/${asset.split('/').at(-1)}`,
+						)
+					}
+				break
+			}
+		}
+	}
+	return {
+		...(background !== undefined ? { background } : {}),
+		cast: Object.fromEntries(cast),
+	}
+}
+
+function sceneSpec(
+	prompt: ReturnType<typeof loadPrompt>,
+	shared: {
+		registry: AssetRegistry
+		descriptions: ReadonlyMap<string, string>
+		chapterUsage: ReadonlyMap<string, number>
+		declared: ReadonlyMap<string, { kind: string; description: string }>
+		bible: ArtBible
+		imageBudget?: ImageBudget
+		mergesSoFar: () => Record<string, string>
+	},
+	scene: Scene,
+	sceneIndex: number,
+	scriptOptions: ScriptOptions,
+	prior: StagingOutput,
+): Omit<AgentSpec<SceneInput, StagingOutput>, 'scope' | 'tools'> {
+	const knownAsset = (id: string, pending?: readonly NewAssetItem[]) =>
+		shared.registry.entries.some((entry) => entry.id === id) ||
+		shared.declared.has(id) ||
+		prior.newAssets.some((item) => item.id === id) ||
+		(pending?.some((item) => item.id === id) ?? false)
+	const similarAsset = (
+		id: string,
+		kind: ManifestItem['kind'],
+		description: string,
+		pending?: readonly NewAssetItem[],
+	) =>
+		findSimilarAsset(id, kind, description, [
+			...shared.registry.entries.map((entry) => ({
+				id: entry.id,
+				type: entry.type,
+				description: shared.descriptions.get(entry.id),
+			})),
+			...[...shared.declared.entries()].map(([entryId, item]) => ({
+				id: entryId,
+				type: item.kind,
+				description: item.description,
+			})),
+			...prior.newAssets.map((item) => ({
+				id: item.id,
+				type: item.kind,
+				description: item.description,
+			})),
+			...(pending ?? []).map((item) => ({
+				id: item.id,
+				type: item.kind,
+				description: item.description,
+			})),
+		])
+	return {
+		prompt: prompt.ref,
+		role: 'main',
+		finishTool: {
+			name: 'submit_staging',
+			description:
+				'Submit stage directions and the asset manifest for this scene. Partial submissions accumulate; rejected items come back with reasons.',
+		},
+		system: (input) => [
+			{ title: 'role', body: prompt.render({ language: input.language }) },
+		],
+		context: (input) => [
+			{
+				type: 'text',
+				text: [
+					`Bible and registered assets:\n${JSON.stringify({ bible: input.bible, registry: input.registry })}`,
+					...(input.previousScene !== undefined
+						? [`Previous scene (read only):\n${input.previousScene}`]
+						: []),
+					...(input.nextScene !== undefined
+						? [`Next scene (read only):\n${input.nextScene}`]
+						: []),
+				].join('\n\n'),
+			},
+			{
+				type: 'text',
+				text: `Scene ${input.sceneIndex + 1} of ${input.sceneCount} — ${input.sceneTitle}:\n${input.scene}`,
+			},
+		],
+		task: (input) =>
+			`Stage this scene: inspect the registry with the tools, then submit every stage direction and the assets they use through submit_staging.${input.imageLimit !== undefined ? ` This chapter may use at most ${input.imageLimit} new provider images in total; the budget_status tool reports the current tally.` : ''}`,
+		output: stagingOutputSchema,
+		verify: (output) => {
+			const rejected: { item: unknown; pointer: string; reason: string }[] = []
+			const lineIds: string[] = []
+			for (const line of scene.lines)
+				if (line.type !== 'action' && line.id) lineIds.push(line.id)
+			const anchors = new Set(lineIds)
+			const directives: StagingDirective[] = []
+			const declaredAssets: StagingOutput['newAssets'] = []
+			for (const [index, item] of output.newAssets.entries()) {
+				const pointer = `/newAssets/${index}`
+				const problems: string[] = []
+				try {
+					validateManifestIds([
+						{ id: item.id, kind: item.kind, description: item.description },
+					])
+				} catch (error) {
+					problems.push(error instanceof Error ? error.message : String(error))
+				}
+				const siblings = [
+					...output.newAssets.slice(0, index),
+					...declaredAssets,
+				]
+				// Redeclaration of an asset that already exists — registered,
+				// accepted in an earlier submission of this run, or finished by
+				// another scene — is redundant or conflicting: reject within the run
+				// so the model can reuse the existing id or choose a distinct id.
+				// Within one batch the model may legitimately redeclare the same id
+				// as long as the descriptions agree (chapter merge deduplicates).
+				// Concurrent scenes that declare the same id without seeing each
+				// other are deterministically merged/deduplicated at chapter level.
+				const exact = (candidate: { description?: string }) =>
+					candidate.description !== undefined &&
+					normalize(candidate.description) === normalize(item.description)
+				const priorMatch = prior.newAssets.find(
+					(accepted) => accepted.id === item.id,
+				)
+				const sharedMatch = shared.declared.get(item.id)
+				const sameBatch = declaredAssets.some(
+					(sibling) => sibling.id === item.id && exact(sibling),
+				)
+				const duplicate =
+					!sameBatch &&
+					(shared.registry.entries.some((entry) => entry.id === item.id) ||
+						(priorMatch !== undefined && exact(priorMatch)) ||
+						(sharedMatch !== undefined && exact(sharedMatch)))
+				if (duplicate)
+					problems.push(
+						`asset ${JSON.stringify(item.id)} is already available; reference it directly instead of declaring it again — accepted items accumulate across submissions, so there is no need to resend them`,
+					)
+				const conflictingBatch = declaredAssets.some(
+					(sibling) => sibling.id === item.id && !exact(sibling),
+				)
+				if (conflictingBatch)
+					problems.push(
+						`asset ${JSON.stringify(item.id)} is declared twice with different descriptions in this submission; keep only one declaration`,
+					)
+				if (priorMatch !== undefined && !exact(priorMatch))
+					problems.push(
+						`asset ${JSON.stringify(item.id)} was already declared earlier in this scene with a different description (${JSON.stringify(priorMatch.description)}); reuse that id or choose a distinct id`,
+					)
+				if (sharedMatch !== undefined && !exact(sharedMatch))
+					problems.push(
+						`asset ${JSON.stringify(item.id)} is already declared in this chapter with a different description (${JSON.stringify(sharedMatch.description)}); reuse that id or choose a distinct id`,
+					)
+				const similar = similarAsset(
+					item.id,
+					item.kind,
+					item.description,
+					siblings,
+				)
+				if (similar)
+					problems.push(
+						`a similar asset is already available as ${JSON.stringify(similar)}; reuse it (or add a merges entry mapping your expression id onto it) instead of requesting a new image`,
+					)
+				if (item.base !== undefined) {
+					if (!knownAsset(item.base, output.newAssets))
+						problems.push(
+							`base ${JSON.stringify(item.base)} is neither registered nor declared in newAssets`,
+						)
+					else if (
+						(item.kind === 'expression' || item.kind === 'variant') &&
+						prefixOf(item.base) !== prefixOf(item.id)
+					)
+						problems.push(
+							`base ${JSON.stringify(item.base)} does not share the prefix of ${JSON.stringify(item.id)}`,
+						)
+				}
+				if (problems.length) {
+					rejected.push({ item, pointer, reason: problems.join('; ') })
+					continue
+				}
+				declaredAssets.push(item)
+			}
+			const merges: Record<string, string> = {}
+			for (const [from, to] of Object.entries(output.merges)) {
+				// A merge target is either an existing asset or a canonical bible
+				// expression (`ada/uniform/angry` where the bible character ada
+				// declares `angry`): planArt materializes those without a manifest
+				// item, so they are valid targets before they exist as assets.
+				const parts = to.split('/')
+				const bibleExpression =
+					parts.length === 3 &&
+					shared.bible.characters.some(
+						(character) =>
+							character.id === parts[0] &&
+							(character.expressions ?? []).some(
+								(expression) => expression.id === parts[2],
+							),
+					)
+				const existingMerge = shared.mergesSoFar()[from]
+				if (existingMerge !== undefined && existingMerge !== to) {
+					rejected.push({
+						item: { [from]: to },
+						pointer: `/merges/${from}`,
+						reason: `merge source ${JSON.stringify(from)} is already merged to ${JSON.stringify(existingMerge)}; reuse that target`,
+					})
+					continue
+				}
+				if (!knownAsset(to, declaredAssets) && !bibleExpression) {
+					rejected.push({
+						item: { [from]: to },
+						pointer: `/merges/${from}`,
+						reason: `merge target ${JSON.stringify(to)} is neither a registered asset, a declared asset, nor a bible expression`,
+					})
+					continue
+				}
+				merges[from] = to
+			}
+			const known = (id: string) => knownAsset(id, declaredAssets)
+			const syntacticallyValid: {
+				index: number
+				directive: StagingDirective
+			}[] = []
+			for (const [index, directive] of output.directives.entries()) {
+				const pointer = `/directives/${index}`
+				const problems: string[] = []
+				if (!anchors.has(directive.afterLineId) && directive.afterLineId !== '')
+					problems.push(
+						`afterLineId ${JSON.stringify(directive.afterLineId)} is not a line of this scene; anchor at one of [${lineIds.join(', ')}] or use "" for the scene opening`,
+					)
+				const invalid = validateActionArgs(directive.op, directive.args)
+				if (invalid) problems.push(invalid)
+				for (const ref of directiveAssetRefs(directive)) {
+					if (known(ref)) continue
+					const parts = ref.split('/')
+					if (
+						directive.op === 'face' &&
+						parts.length === 2 &&
+						// `ada/angry` expands per costume; some ada/*/angry must exist.
+						[
+							...shared.registry.entries.map((entry) => entry.id),
+							...shared.declared.keys(),
+							...prior.newAssets.map((item) => item.id),
+							...declaredAssets.map((item) => item.id),
+						].some(
+							(id) =>
+								id.split('/')[0] === parts[0] &&
+								id.split('/').at(-1) === parts[1],
+						)
+					)
+						continue
+					if (
+						directive.op === 'costume' &&
+						parts.length === 2 &&
+						[
+							...shared.registry.entries.map((entry) => entry.id),
+							...shared.declared.keys(),
+							...prior.newAssets.map((item) => item.id),
+							...declaredAssets.map((item) => item.id),
+						].some((id) => id.split('/').slice(0, 2).join('/') === ref)
+					)
+						continue
+					if (parts.length === 2 && directive.op === 'costume') continue
+					problems.push(
+						`asset ${JSON.stringify(ref)} is neither registered nor declared in newAssets`,
+					)
+				}
+				if (problems.length) {
+					rejected.push({
+						item: directive,
+						pointer,
+						reason: problems.join('; '),
+					})
+					continue
+				}
+				syntacticallyValid.push({ index, directive })
+			}
+			// Compile-check candidate directives in scene-line order so any E_ASSET
+			// (or E_STAGE in scene 0, where the initial cast is empty) feeds back
+			// inside the run rather than poisoning the journal at the chapter gate.
+			const candidateItems: ManifestItem[] = []
+			const seenIds = new Set<string>()
+			for (const candidate of [
+				...[...shared.declared.entries()].map(([id, item]) => ({
+					id,
+					kind: item.kind as ManifestItem['kind'],
+					description: item.description,
+				})),
+				...prior.newAssets.map((item) => ({
+					id: item.id,
+					kind: item.kind,
+					description: item.description,
+				})),
+				...declaredAssets.map((item) => ({
+					id: item.id,
+					kind: item.kind,
+					description: item.description,
+				})),
+			]) {
+				if (seenIds.has(candidate.id)) continue
+				seenIds.add(candidate.id)
+				candidateItems.push(candidate)
+			}
+			let verifyEntries: AssetRegistry['entries']
+			try {
+				verifyEntries = planArt(candidateItems, shared.bible, shared.registry, {
+					...shared.mergesSoFar(),
+					...merges,
+				}).registry.entries
+			} catch {
+				verifyEntries = [
+					...shared.registry.entries,
+					...candidateItems.map((item) => ({
+						id: item.id,
+						type: item.kind,
+						path: '',
+						status: 'pending' as const,
+						aliases: [],
+					})),
+				]
+			}
+			const lineOrder = new Map<string, number>([['', -1]])
+			scene.lines.forEach((line, i) => {
+				if (line.type !== 'action' && line.id) lineOrder.set(line.id, i)
+			})
+			const ordered = [...syntacticallyValid].sort(
+				(a, b) =>
+					(lineOrder.get(a.directive.afterLineId) ?? 0) -
+						(lineOrder.get(b.directive.afterLineId) ?? 0) || a.index - b.index,
+			)
+			const compiledAccepted: { index: number; directive: StagingDirective }[] =
+				[]
+			for (const candidate of ordered) {
+				const staged = applyDirectives(scene, [
+					...prior.directives,
+					...compiledAccepted.map((entry) => entry.directive),
+					candidate.directive,
+				])
+				const checked = compileScript(formatScript([staged]), {
+					...scriptOptions,
+					assets: verifyEntries,
+					speakers: [],
+					paragraphIds: [],
+				})
+				const failure = checked.diagnostics.find(
+					({ code }) =>
+						code === 'E_ASSET' || (sceneIndex === 0 && code === 'E_STAGE'),
+				)
+				if (failure) {
+					rejected.push({
+						item: candidate.directive,
+						pointer: `/directives/${candidate.index}`,
+						reason: `${failure.message}${failure.hint ? `（${failure.hint}）` : ''}`,
+					})
+					continue
+				}
+				compiledAccepted.push(candidate)
+			}
+			compiledAccepted.sort((a, b) => a.index - b.index)
+			for (const entry of compiledAccepted) directives.push(entry.directive)
+			return {
+				accepted: { directives, newAssets: declaredAssets, merges },
+				rejected,
+			}
+		},
+		budget: { turns: 8, softAt: 6 },
+		onExhausted: 'finalize',
+	}
+}
+
+function sceneTools(
+	scene: Scene,
+	shared: {
+		registry: AssetRegistry
+		descriptions: ReadonlyMap<string, string>
+		chapterUsage: ReadonlyMap<string, number>
+		declared: ReadonlyMap<string, { kind: string; description: string }>
+		imageBudget?: ImageBudget
+		bible: ArtBible
+		mergesSoFar(): Record<string, string>
+	},
+	accepted: StagingOutput,
+): AgentTool<object, unknown>[] {
+	const stagedSoFar = () => applyDirectives(scene, accepted.directives)
+	const tools: AgentTool<object, unknown>[] = [
+		{
+			name: 'list_registry',
+			label: 'list_registry',
+			description:
+				'List every registered asset with its type and draw status. Use before requesting any new asset. Does not include assets declared in this chapter — search_assets covers those.',
+			parameters: obj({}),
+			execute: async () => ({
+				content: [
+					{
+						type: 'text' as const,
+						text: JSON.stringify(
+							shared.registry.entries.map((entry) => ({
+								id: entry.id,
+								type: entry.type,
+								status: entry.status,
+							})),
+						),
+					},
+				],
+				details: undefined,
+			}),
+		},
+		{
+			name: 'search_assets',
+			label: 'search_assets',
+			description:
+				'Search registered and chapter-declared assets by keyword in id or description. Returns id, type, status, description and usage count. Use it to decide reuse before declaring a new asset.',
+			parameters: obj({ query: str() }),
+			execute: async (_toolCallId, params) => {
+				const query = normalize((params as { query: string }).query)
+				const terms = query.split(' ').filter(Boolean)
+				const matches = (id: string, description?: string) => {
+					const haystack = normalize(`${id} ${description ?? ''}`)
+					return terms.every((term) => haystack.includes(term))
+				}
+				const registered = shared.registry.entries.flatMap((entry) =>
+					matches(entry.id, shared.descriptions.get(entry.id))
+						? [
+								{
+									id: entry.id,
+									type: entry.type,
+									status: entry.status,
+									...(shared.descriptions.get(entry.id)
+										? { description: shared.descriptions.get(entry.id) }
+										: {}),
+									usage: shared.chapterUsage.get(entry.id) ?? 0,
+									source: 'registry',
+								},
+							]
+						: [],
+				)
+				const pending = [...shared.declared.entries()].flatMap(([id, item]) =>
+					matches(id, item.description)
+						? [
+								{
+									id,
+									type: item.kind,
+									status: 'declared',
+									description: item.description,
+									usage: shared.chapterUsage.get(id) ?? 0,
+									source: 'manifest',
+								},
+							]
+						: [],
+				)
+				const result = [...registered, ...pending]
+				return {
+					content: [
+						{
+							type: 'text' as const,
+							text: result.length
+								? JSON.stringify(result)
+								: `No assets match ${JSON.stringify(query)}. Registered asset ids: ${shared.registry.entries.map((entry) => entry.id).join(', ') || '(none)'}`,
+						},
+					],
+					details: undefined,
+				}
+			},
+		},
+		{
+			name: 'stage_state',
+			label: 'stage_state',
+			description:
+				'Show the background and on-stage cast in effect at a line of this scene, given the directives already submitted. Pass a line id from the scene, or "" for the scene opening.',
+			parameters: obj({ lineId: str() }),
+			execute: async (_toolCallId, params) => {
+				const lineId = (params as { lineId: string }).lineId
+				const staged = stagedSoFar()
+				const state = stageStateAt(staged, lineId)
+				if (!state)
+					return {
+						isError: true,
+						content: [
+							{
+								type: 'text' as const,
+								text: `Line id ${JSON.stringify(lineId)} is not part of this scene. Available: ${staged.lines.flatMap((line) => (line.type !== 'action' && line.id ? [line.id] : [])).join(', ')}, or "" for the scene opening.`,
+							},
+						],
+						details: undefined,
+					}
+				return {
+					content: [{ type: 'text' as const, text: JSON.stringify(state) }],
+					details: undefined,
+				}
+			},
+		},
+	]
+	if (shared.imageBudget) {
+		const budget = shared.imageBudget
+		tools.push({
+			name: 'budget_status',
+			label: 'budget_status',
+			description:
+				'Report how many new provider images the chapter currently plans against its hard image limit, given the assets declared in this scene so far. Use it before requesting a new CG, variant or expression.',
+			parameters: obj({}),
+			execute: async () => {
+				const items: ManifestItem[] = accepted.newAssets.map(
+					({ id, kind, description }) => ({ id, kind, description }),
+				)
+				const tally = (() => {
+					try {
+						const plan = planArt(
+							items,
+							shared.bible,
+							shared.registry,
+							shared.mergesSoFar(),
+						)
+						// Scene-level compiles can never satisfy chapter-wide source
+						// coverage, so references come straight from the staged action
+						// lines — no compiler involvement.
+						const references = new Set(
+							stagedSoFar().lines.flatMap((line) =>
+								line.type === 'action' &&
+								typeof line.args.asset === 'string' &&
+								line.args.asset !== 'none'
+									? [line.args.asset]
+									: [],
+							),
+						)
+						const fresh = newPlaybackImages(plan, references, budget)
+						return { planned: fresh.length, ids: fresh }
+					} catch {
+						return { planned: items.length, ids: items.map(({ id }) => id) }
+					}
+				})()
+				return {
+					content: [
+						{
+							type: 'text',
+							text: JSON.stringify({
+								limit: budget.limit,
+								plannedNewImages: tally.planned,
+								remaining: budget.limit - tally.planned,
+								...(tally.planned > budget.limit
+									? { overBudget: tally.ids }
+									: {}),
+							}),
+						},
+					],
+					details: undefined,
+				}
+			},
+		})
+	}
+	return tools
+}
+
+export type DirectedChapter = {
+	script: string
+	items: ManifestItem[]
+	merges: Record<string, string>
+	trimmed: StageTrim[]
+	cgReferences: Map<string, CgReferences>
+	/** Verify issues left unresolved when a scene run finalized partial. */
+	unresolved: { sceneIndex: number; pointer: string; reason: string }[]
+}
+
+/**
+ * Stage one chapter script: one agent run per scene, concurrently, then a
+ * deterministic chapter-level merge. The model only chooses anchors, stage
+ * directions and the asset manifest; applying them, validating the compile
+ * and folding synonym expressions is deterministic. `trimStagingToBudget`
+ * runs only when an explicit image budget is present.
+ */
 export async function directChapterArt(
 	script: string,
 	bible: ArtBible,
 	registry: AssetRegistry,
-	options: ModelOptions &
-		ScriptOptions & {
-			main: TextConnection
-			imageBudget?: ImageBudget
-			stagingImageBudget?: ImageBudget | null
-		},
-) {
+	options: ScriptOptions & {
+		main: TextConnection
+		fetch?: typeof globalThis.fetch
+		db?: DatabaseSync
+		signal?: AbortSignal
+		workId?: string
+		chapterId?: string
+		concurrency?: number
+		imageBudget?: ImageBudget
+		language?: string
+		// Descriptions of already-registered assets, harvested from their
+		// drawing metadata by the caller; without it the reuse tools can only
+		// match registered assets by id.
+		assetDescriptions?: ReadonlyMap<string, string>
+	},
+): Promise<DirectedChapter> {
 	const scriptOptions = { customMarks: [...(options.customMarks ?? [])] }
 	const parsed = parseScript(script, scriptOptions)
 	if (parsed.diagnostics.some((item) => item.code.startsWith('E_')))
 		throw new Error('The art director requires a valid chapter script')
-	const context = JSON.stringify({ bible, registry })
-	const currentBudget = options.imageBudget
-	const promptBudget =
-		options.stagingImageBudget === undefined
-			? currentBudget
-			: (options.stagingImageBudget ?? undefined)
-	const imageLimit = promptBudget
-		? `Hard limit for this whole chapter: ${promptBudget.limit} new provider images, including edits and any new bases needed by references. Reuse drawn assets whenever possible. Use one costume base per character, add expressions only for meaningful emotional beats, share backgrounds across scenes, and keep CGs rare. Every stage direction must still resolve to a registered or declared asset.`
-		: ''
-	const assetContract = [
-		`Asset ID contract — required items[].id shape by kind: ${manifestIdGuidance}.`,
-		'Each segment starts with a lowercase ASCII letter or digit; the rest may also include underscores and hyphens. Slashes separate segments. Bare character and place IDs are not asset IDs.',
-		'For kind "character" (a costume base) use all three segments, ending in neutral for a new default base (e.g. ada/uniform/neutral), never ada or ada/uniform. An expression uses the same character/costume prefix with its own expression ID.',
-		'For kind "location" (a place base) use both segments, ending in day for a new default base (e.g. room/day), never room. A variant uses the same place prefix with its own variant ID.',
-		'Build new asset IDs in the per-kind shape above using single-segment IDs from the bible. Reuse a full ID verbatim only from registry.entries. Keep patch and merge references consistent with the registered or declared asset IDs.',
-	].join('\n')
-	const scenes = parsed.scenes.map(formatScene)
-	const budget =
-		Math.floor((buildTextModel(options.main).contextWindow - 4096) / 4) -
-		context.length -
-		assetContract.length -
-		(promptBudget
-			? imageLimit.length -
-				String(promptBudget.limit).length +
-				String(Number.MAX_SAFE_INTEGER).length
-			: 0) -
-		1024
-	const batches = script.length <= budget ? [script] : scenes
-	let items: ManifestItem[] = []
-	let merges: Record<string, string> = {}
-	let staged = ''
-	const trimmed: StageTrim[] = []
-	let needsFinalBudget = false
-	const trim = (
-		candidate: Parameters<typeof trimStagingToBudget>[0],
-		budget: ImageBudget,
-		compile: Parameters<typeof trimStagingToBudget>[4],
-	) =>
-		trimStagingToBudget(
-			candidate,
-			bible,
-			registry,
-			budget,
-			compile,
-			(images, remainingBases) => {
-				throw new ChapterImageBudgetError(images, budget.limit, remainingBases)
-			},
-		)
-	for (const [i, batch] of batches.entries()) {
-		const compile = (
-			candidate: string,
-			{ entries }: AssetRegistry,
-			{ paragraphIds, speakers }: ImageBudget,
-		) => {
-			const lastScene =
-				parsed.scenes[batches.length === 1 ? parsed.scenes.length - 1 : i]
-			const last = paragraphIds.indexOf(lastScene.source.to)
-			return compileScript(candidate, {
-				...scriptOptions,
-				assets: entries,
-				speakers,
-				paragraphIds: paragraphIds.slice(0, last + 1),
-			})
+	if (!parsed.scenes.length) throw new Error('The chapter script has no scenes')
+	// Directives anchor at text-line ids; scenes parsed from a compiled draft
+	// already carry them, but assign here so a hand-written script is stably
+	// addressable too.
+	let generatedId = 0
+	const scenes = assignScriptIds(parsed.scenes, {
+		makeId: (bytes) =>
+			createHash('sha256')
+				.update(`director:${options.chapterId ?? 'chapter'}:${++generatedId}`)
+				.digest('hex')
+				.slice(0, bytes * 2),
+	}).scenes
+
+	const descriptions = new Map<string, string>(options.assetDescriptions)
+	const chapterUsage = new Map<string, number>()
+	const declared = new Map<string, { kind: string; description: string }>()
+	const chapterMerges: Record<string, string> = {}
+
+	const prompt = loadPrompt('art.director')
+	const model = buildTextModel(options.main)
+	const stream = createTextStream({ fetch: options.fetch })
+	const ctx: AgentContext = {
+		model,
+		stream: (current, context, streamOptions) =>
+			usagePhase('stage', () =>
+				stream(current, context, {
+					...streamOptions,
+					apiKey: options.main.apiKey,
+					signal: options.signal,
+				} as Parameters<typeof stream>[2]),
+			),
+		apiKey: options.main.apiKey,
+		...(options.db !== undefined ? { db: options.db } : {}),
+		...(options.signal !== undefined ? { signal: options.signal } : {}),
+	}
+
+	const sceneTexts = scenes.map((scene) => formatScript([scene]).trimEnd())
+	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
+	const language = options.language ?? 'the language of the script'
+
+	async function directScene(scene: Scene, sceneIndex: number) {
+		const accepted: StagingOutput = {
+			directives: [],
+			newAssets: [],
+			merges: {},
 		}
-		const numbered = batch
-			.trimEnd()
-			.split('\n')
-			.map((line, index) => `${index + 1}: ${line}`)
-			.join('\n')
-		const brief = [
-			'You are the art director. Add stage directions to the numbered NVS script without changing dialogue, scene headings or source ranges.',
-			'Reply with JSON {"patch":"...","items":[{"id":"asset-id","kind":"character|location|cg|expression|variant","description":"one visible description"}],"merges":{"synonymous-expression-id":"registered-expression-id"}}.',
-			'Patch operations on original 1-based lines: PUT <N:, PUT >N:, PUT N.=M: followed by stage directions on new lines; CUT N deletes a stage direction. Do not label existing/pending or invent base links.',
-			'Use @bg place/variant, @show character/costume/expression left|center|right, and @cg cg-name.',
-			'Reuse matching backgrounds, costume bases and expressions from the registry or accumulated manifest. Only request a new expression or background variant for a meaningful visual change, and reserve CGs for pivotal moments that ordinary staging cannot show. List only assets used by stage directions.',
-			assetContract,
-			...(imageLimit ? [imageLimit] : []),
-			`Bible and registered assets: ${context}`,
-			...(batches.length > 1
-				? [
-						`Previous scene (read only): ${scenes[i - 1] ?? ''}`,
-						`Next scene (read only): ${scenes[i + 1] ?? ''}`,
-						`Accumulated image manifest: ${JSON.stringify(items)}`,
-					]
-				: []),
-			numbered,
-		].join('\n')
-		let repair: string | undefined
-		let triedStagingRepair = false
-		let triedFormatRepair = false
-		for (;;) {
-			let responseBudget = currentBudget
-			let saveReply: (() => Promise<void>) | undefined
-			const result = await artJson(
-				options.main,
-				repair ? `${brief}\n${repair}` : brief,
-				responseSchema,
-				{
-					...options,
-					onUsableReply: (save) => {
-						saveReply = save
-					},
-					replay: {
-						...options.replay,
-						checkpointAllowance: { images: currentBudget?.limit },
-						onCheckpointHit: (allowance) => {
-							const context = promptBudget ?? currentBudget
-							responseBudget =
-								allowance === undefined
-									? promptBudget
-									: context && allowance.images !== undefined
-										? { ...context, limit: allowance.images }
-										: undefined
-						},
-					},
-				},
-				[],
-				'caller',
-			).catch(async (error: unknown) => {
-				if (!(error instanceof ArtResponseFormatError) || triedFormatRepair)
-					throw error
-				triedFormatRepair = true
-				repair = repairReply('JSON manifest', error.message, error.rejected)
-				await saveReply?.()
-			})
-			if (!result) continue
-			const deferTrim =
-				responseBudget !== undefined &&
-				promptBudget !== undefined &&
-				responseBudget.limit < promptBudget.limit
-			const imageBudget =
-				responseBudget && deferTrim
-					? { ...responseBudget, limit: Number.MAX_SAFE_INTEGER }
-					: responseBudget
-			needsFinalBudget ||=
-				deferTrim || imageBudget?.limit !== currentBudget?.limit
-			let candidate: Parameters<typeof trimStagingToBudget>[0] | undefined
-			try {
-				validateManifestIds(result.items)
-				const resultScript = applyStagingPatch(
-					batch,
-					result.patch,
-					scriptOptions,
-				)
-				const script = staged ? `${staged}\n${resultScript}` : resultScript
-				candidate = {
-					script,
-					items: [...items, ...result.items],
-					merges: { ...merges, ...result.merges },
+		const shared = {
+			registry,
+			descriptions,
+			chapterUsage,
+			declared,
+			bible,
+			...(options.imageBudget ? { imageBudget: options.imageBudget } : {}),
+			mergesSoFar: () => ({ ...chapterMerges, ...accepted.merges }),
+		}
+		const tools = sceneTools(scene, shared, accepted)
+		const base = sceneSpec(
+			prompt,
+			shared,
+			scene,
+			sceneIndex,
+			scriptOptions,
+			accepted,
+		)
+		// The verify hook mirrors accepted items into the per-scene accumulator
+		// the tools answer against, so the next stage_state / budget_status /
+		// verify sees exactly what earlier submissions landed. verify itself
+		// stays pure apart from this append-only run-local mirror.
+		const spec: AgentSpec<SceneInput, StagingOutput> = {
+			...base,
+			tools,
+			verify: (output, input) => {
+				const verdict = base.verify?.(output, input) ?? {
+					accepted: output,
+					rejected: [],
 				}
-				const plan = planArt(
-					candidate.items,
-					bible,
-					registry,
-					candidate.merges,
-					imageBudget && {
-						...imageBudget,
-						references: (registry) => {
-							const compiled = compile(script, registry, imageBudget)
-							if (!compiled.ok)
-								throw new Error(
-									compiled.diagnostics.map(({ message }) => message).join('; '),
-								)
-							return playbackAssetIds(compiled.scenes)
-						},
-					},
-				)
-				if (!imageBudget) {
-					const { diagnostics } = compileScript(candidate.script, {
-						...scriptOptions,
-						assets: plan.registry.entries,
-						speakers: [],
-						paragraphIds: [],
-					})
-					// The writer owns dialogue and source validation; only check image references here.
-					const missing = diagnostics.find(({ code }) => code === 'E_ASSET')
-					if (missing) throw new Error(missing.message)
-				}
-			} catch (error) {
-				if (!triedStagingRepair) {
-					triedStagingRepair = true
-					repair = repairReply(
-						'staging patch and manifest',
-						error instanceof StagingPatchError
-							? error.repairMessage
-							: error instanceof Error
-								? error.message
-								: String(error),
-						result,
-					)
-					await saveReply?.()
-					continue
-				}
-				if (
-					!(error instanceof ChapterImageBudgetError) ||
-					!imageBudget ||
-					!candidate
-				)
-					throw error
-				await saveReply?.()
-				saveReply = undefined
-				const untrimmed = candidate
-				const fitCandidate = (budget: ImageBudget) =>
-					trim(untrimmed, budget, (script, registry) => {
-						const compiled = compile(script, registry, budget)
-						return compiled.ok ? compiled.scenes : undefined
-					})
-				let fit: ReturnType<typeof fitCandidate>
-				try {
-					fit = fitCandidate(imageBudget)
-				} catch (error) {
-					if (
-						!(error instanceof ChapterImageBudgetError) ||
-						!currentBudget ||
-						currentBudget.limit <= imageBudget.limit
-					)
-						throw error
-					fit = fitCandidate(currentBudget)
-				}
-				if (!fit) throw error
-				candidate = fit
-				trimmed.push(...fit.trimmed)
-			}
-			await saveReply?.()
-			staged = candidate.script
-			items = candidate.items
-			merges = candidate.merges
-			break
+				// Mirror accepted items into the tool-visible accumulator so the
+				// next stage_state / budget_status answers against what the model
+				// has actually landed. verify is pure otherwise; this append-only
+				// mirror is the run's working state, not a side effect outside it.
+				accepted.directives.push(...verdict.accepted.directives)
+				accepted.newAssets.push(...verdict.accepted.newAssets)
+				Object.assign(accepted.merges, verdict.accepted.merges)
+				return verdict
+			},
+			scope: {
+				...(options.workId !== undefined ? { workId: options.workId } : {}),
+				stage: 'stage',
+				...(options.chapterId !== undefined
+					? { chapterId: options.chapterId }
+					: {}),
+				key: `direct:${options.chapterId ?? randomUUID()}:scene:${sceneIndex}`,
+			},
+		}
+		const input: SceneInput = {
+			language,
+			sceneIndex,
+			sceneCount: scenes.length,
+			sceneTitle: scene.title,
+			scene: sceneTexts[sceneIndex],
+			...(sceneIndex > 0 ? { previousScene: sceneTexts[sceneIndex - 1] } : {}),
+			...(sceneIndex < scenes.length - 1
+				? { nextScene: sceneTexts[sceneIndex + 1] }
+				: {}),
+			bible: bible as unknown as SceneInput['bible'],
+			registry: registrySummary(registry, descriptions, chapterUsage),
+			...(options.imageBudget ? { imageLimit: options.imageBudget.limit } : {}),
+		}
+		const result = await runAgent(spec, input, ctx)
+		if (result.status === 'policy_blocked')
+			throw new Error(
+				`Art director blocked by content policy in scene ${sceneIndex + 1}`,
+			)
+		if (result.status === 'escalated')
+			throw new Error(
+				`Art director escalated in scene ${sceneIndex + 1}: ${result.reason}`,
+			)
+		// Chapter-level visibility for the shared tools of concurrent scenes.
+		for (const item of result.value.newAssets)
+			if (!declared.has(item.id))
+				declared.set(item.id, {
+					kind: item.kind,
+					description: item.description,
+				})
+		for (const directive of result.value.directives)
+			for (const asset of directiveAssetRefs(directive))
+				chapterUsage.set(asset, (chapterUsage.get(asset) ?? 0) + 1)
+		return {
+			runId: result.runId,
+			output: result.value,
+			unresolved:
+				result.status === 'partial'
+					? result.unresolved.map(({ pointer, reason }) => ({
+							pointer,
+							reason,
+						}))
+					: [],
 		}
 	}
-	if (currentBudget && needsFinalBudget) {
-		const fit = trim(
-			{ script: staged, items, merges },
-			currentBudget,
-			(script, { entries }) => {
-				const compiled = compileScript(script, {
+
+	const runs = await Promise.all(
+		scenes.map((scene, index) => lanes.run(() => directScene(scene, index))),
+	)
+
+	const invalidateRuns = () => {
+		if (!options.db) return
+		const stmt = options.db.prepare(
+			"UPDATE agent_run SET status = 'interrupted', ended_at = ? WHERE run_id = ?",
+		)
+		const now = Date.now()
+		for (const run of runs) stmt.run(now, run.runId)
+	}
+	try {
+		// Chapter-level deterministic merge: scenes in order, directives in
+		// submission order within each scene, the manifest deduplicated by id.
+		const items: ManifestItem[] = []
+		const seen = new Map<string, ManifestItem>()
+		const unresolved: DirectedChapter['unresolved'] = []
+		const stagedScenes: Scene[] = []
+		for (const [index, scene] of scenes.entries()) {
+			const { output, unresolved: sceneUnresolved } = runs[index]
+			for (const issue of sceneUnresolved)
+				unresolved.push({ sceneIndex: index, ...issue })
+			for (const item of output.newAssets) {
+				const manifestItem: ManifestItem = {
+					id: item.id,
+					kind: item.kind,
+					description: item.description,
+				}
+				if (seen.has(item.id)) continue
+				seen.set(item.id, manifestItem)
+				items.push(manifestItem)
+			}
+			for (const [from, to] of Object.entries(output.merges)) {
+				if (chapterMerges[from] === undefined) chapterMerges[from] = to
+			}
+			// Exact-duplicate directives (the model resubmitted an already-accepted
+			// direction in a later batch) collapse; ordering is preserved otherwise.
+			const seenDirectives = new Set<string>()
+			const directives = output.directives.filter((directive) => {
+				const key = JSON.stringify(directive)
+				if (seenDirectives.has(key)) return false
+				seenDirectives.add(key)
+				return true
+			})
+			stagedScenes.push(applyDirectives(scene, directives))
+		}
+		validateManifestIds(items)
+
+		let staged = formatScript(stagedScenes)
+		let candidateItems = items
+		let candidateMerges = { ...chapterMerges }
+		const trimmed: StageTrim[] = []
+
+		if (options.imageBudget) {
+			const budget = options.imageBudget
+			const compile = (candidate: string, { entries }: AssetRegistry) => {
+				const compiled = compileScript(candidate, {
 					...scriptOptions,
 					assets: entries,
-					speakers: currentBudget.speakers,
-					paragraphIds: currentBudget.paragraphIds,
+					speakers: budget.speakers,
+					paragraphIds: budget.paragraphIds,
 				})
 				return compiled.ok ? compiled.scenes : undefined
-			},
-		)
-		if (!fit)
-			throw new Error(
-				'Staged chapter could not be trimmed to the current image budget',
+			}
+			const plan0 = planArt(candidateItems, bible, registry, candidateMerges)
+			const compiled0 = compileScript(staged, {
+				...scriptOptions,
+				assets: plan0.registry.entries,
+				speakers: budget.speakers,
+				paragraphIds: budget.paragraphIds,
+			})
+			if (!compiled0.ok)
+				throw new Error(
+					compiled0.diagnostics.map(({ message }) => message).join('; '),
+				)
+			const fresh = newPlaybackImages(
+				plan0,
+				playbackAssetIds(compiled0.scenes),
+				budget,
 			)
-		staged = fit.script
-		items = fit.items
-		merges = fit.merges
-		trimmed.push(...fit.trimmed)
-	}
-	const plan = planArt(items, bible, registry, merges)
-	return {
-		script: staged,
-		items,
-		merges,
-		trimmed,
-		cgReferences: sceneReferences(staged, plan.registry, scriptOptions),
+			if (fresh.length > budget.limit) {
+				const fit = trimStagingToBudget(
+					{ script: staged, items: candidateItems, merges: candidateMerges },
+					bible,
+					registry,
+					budget,
+					compile,
+					(images, remainingBases) => {
+						throw new ChapterImageBudgetError(
+							images,
+							budget.limit,
+							remainingBases,
+						)
+					},
+				)
+				if (!fit)
+					throw new ChapterImageBudgetError(
+						[...new Set(candidateItems.map(({ id }) => id))],
+						budget.limit,
+					)
+				staged = fit.script
+				candidateItems = fit.items
+				candidateMerges = fit.merges
+				trimmed.push(...fit.trimmed)
+			}
+		}
+
+		// Final compile gate: asset and staging references must resolve. Speaker
+		// and source validation belong to the writer, so only image-reference and
+		// stage diagnostics fail the staging.
+		const plan = planArt(candidateItems, bible, registry, candidateMerges)
+		const compiled = compileScript(staged, {
+			...scriptOptions,
+			assets: plan.registry.entries,
+			speakers: options.imageBudget?.speakers ?? [],
+			paragraphIds: options.imageBudget?.paragraphIds ?? [],
+		})
+		const missing = compiled.diagnostics.find(
+			({ code }) => code === 'E_ASSET' || code === 'E_STAGE',
+		)
+		if (missing) throw new Error(missing.message)
+
+		return {
+			script: staged,
+			items: candidateItems,
+			merges: candidateMerges,
+			trimmed,
+			cgReferences: sceneReferences(staged, plan.registry, scriptOptions),
+			unresolved,
+		}
+	} catch (error) {
+		invalidateRuns()
+		throw error
 	}
 }

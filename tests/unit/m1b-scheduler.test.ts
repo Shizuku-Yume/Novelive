@@ -136,7 +136,10 @@ test('writes the next chapter while images draw, dedupes assets, draws bases fir
 	expect(worker.calls.indexOf('draw:yard/day')).toBeLessThan(
 		worker.calls.indexOf('draw:yard/night'),
 	)
-	expect(worker.maxDrawing).toBe(3)
+	// Base assets draw 2 concurrent candidates each and occupy two generation
+	// slots (spec §4.6); with concurrency 3 the most parallel draws is one base
+	// plus one single-slot variant — never three unweighted draws as before.
+	expect(worker.maxDrawing).toBe(2)
 	expect(snapshot().phase).toBe('done')
 })
 
@@ -673,4 +676,74 @@ test('crash recovery keeps confirmed work, skips saved images and leaves a repla
 			.runLog(workId)
 			.map((run) => run.runId),
 	).toEqual(runIds)
+})
+
+test('a review-exhausted base asset waits for a manual pick before its variants draw', async () => {
+	const worker = new ScriptedWorker({
+		ch1: [
+			{ assetId: 'ada/uniform', kind: 'character' },
+			{
+				assetId: 'ada/uniform/angry',
+				kind: 'expression',
+				baseAssetId: 'ada/uniform',
+			},
+			cg('cg-door'),
+		],
+	})
+	worker.script('draw:ada/uniform', {
+		status: 'needs_attention',
+		issue: '视觉审核未通过：anchors',
+		candidates: [
+			{ id: '01-aaaa', path: 'candidates/attention/ada/uniform/01-aaaa.webp' },
+			{ id: '02-bbbb', path: 'candidates/attention/ada/uniform/02-bbbb.webp' },
+		],
+	})
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await target.idle()
+
+	// The base asset settled into the manual-pick state: its variant never
+	// drew (so chapter 1 cannot publish), while the independent CG in the same
+	// chapter drew normally — the work is not paused for review exhaustion.
+	expect(worker.calls).toContain('draw:ada/uniform')
+	expect(worker.calls).not.toContain('draw:ada/uniform/angry')
+	expect(worker.calls).toContain('draw:cg-door')
+	expect(
+		row<{ status: string }>(
+			"SELECT status FROM asset WHERE asset_key = 'ada/uniform'",
+		).status,
+	).toBe('needs_attention')
+	expect(snapshot().chapters[0]).toMatchObject({
+		status: 'producing',
+		issue: {
+			kind: 'image_needs_pick',
+			detail: '视觉审核未通过：anchors',
+		},
+	})
+
+	// Picking a candidate requeues the asset; the scripted worker installs it
+	// as drawn, the requeued draw short-circuits, and the dependent variant
+	// draws without any manual restart.
+	const picked = await target.pickAssetCandidate(
+		workId,
+		'ada/uniform',
+		'01-aaaa',
+	)
+	expect(worker.calls).toContain('pick:ada/uniform:01-aaaa')
+	await target.idle()
+	expect(worker.calls).toContain('draw:ada/uniform/angry')
+	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
+	expect(picked.phase).toBeDefined()
+})
+
+test('picking a candidate for an asset that is not waiting rejects as stale', async () => {
+	const worker = new ScriptedWorker({ ch1: [cg('cg-door')] })
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	await throughConfirmations(target)
+	await target.idle()
+	await expect(
+		target.pickAssetCandidate(workId, 'cg-door', '01-aaaa'),
+	).rejects.toMatchObject({ code: 'stale_revision' })
 })

@@ -4,6 +4,13 @@ import {
 	portraitsAt,
 } from '@novelive/format/script'
 
+/**
+ * 素材是否有可显示的图：pending（未出）与 needs_attention（重试用尽、
+ * 等待人工挑选，正式位置还没有图）都没有图可渲染。
+ */
+const hasImage = (status: string) =>
+	status === 'drawn' || status === 'placeholder'
+
 export function sceneAssets(
 	script: string,
 	options: CompileOptions,
@@ -116,7 +123,7 @@ export function lineExpression(
 		.filter(
 			(asset) =>
 				(asset.type === 'expression' || asset.type === 'character') &&
-				asset.status !== 'pending' &&
+				hasImage(asset.status) &&
 				asset.id.split('/').length === 3 &&
 				asset.id.split('/').slice(0, -1).join('/') === base,
 		)
@@ -201,7 +208,7 @@ function resolveAssetPath(
 	id: string,
 	assets: readonly { id: string; path: string; status: string }[],
 ): string | undefined {
-	const asset = assets.find((a) => a.id === id && a.status !== 'pending')
+	const asset = assets.find((a) => a.id === id && hasImage(a.status))
 	return asset?.path
 }
 

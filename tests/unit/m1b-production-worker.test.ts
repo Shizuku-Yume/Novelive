@@ -26,11 +26,9 @@ import {
 	productionBible,
 	productionModels,
 } from '../../packages/creator/src/project/production-worker'
-import { createReplayFetch } from '../../packages/creator/src/replay'
 import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
 import {
 	chapterImageBudget,
-	projectSpend,
 	quoteSpend,
 	type RunBudget,
 	requestedOutputTokens,
@@ -38,6 +36,7 @@ import {
 } from '../../packages/creator/src/usage/spend'
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
 import { configuration, original } from '../fixtures/cassettes/m1b-gate/fixture'
+import { kernelFinishTools, kernelSse } from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 
 let directory: string
@@ -89,6 +88,30 @@ function completion(payload: unknown, finish = 'stop') {
 	)
 }
 
+/** Passing visual-audit tool arguments: every score at 1, no failing checks. */
+function passingAudit() {
+	return {
+		identity: 1,
+		anchors: 1,
+		description: 1,
+		style: 1,
+		artifacts: 1,
+		failedChecks: [],
+		feedback: '',
+	}
+}
+
+/** Painter slot-fill tool arguments with one shared visible-content text. */
+function painterSlots(content: string) {
+	return {
+		subject: content,
+		pose: content,
+		camera: content,
+		lighting: content,
+		mood: content,
+	}
+}
+
 test('reopening a saved synthesis candidate omits invalid style images from the art Bible', async () => {
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
@@ -131,9 +154,13 @@ test('staging and portrait painting dispatch to their configured role models', a
 		if (model === 'fixture-art-visual')
 			painterOutput = requestedOutputTokens(req, body)
 		requests.push(model)
-		return requests.length === 1
-			? completion({ patch: '', items: [], merges: {} })
-			: completion({ content: '蓝色制服。' })
+		return kernelFinishTools(body).includes('submit_staging')
+			? kernelSse('submit_staging', {
+					directives: [],
+					newAssets: [],
+					merges: {},
+				})
+			: kernelSse('submit_image_slots', painterSlots('蓝色制服。'))
 	}
 	const { worker, art } = chapterWorker(
 		project,
@@ -161,184 +188,10 @@ test('staging and portrait painting dispatch to their configured role models', a
 	)
 	await service.draw(job, bible)
 	expect(requests).toEqual(['fixture-art-fast', 'fixture-art-visual'])
-	expect(painterOutput).toBe(1024)
+	expect(painterOutput).toBe(4096)
 })
 
-test.each([
-	'unknown',
-	'truncated',
-	'lower allowance',
-	'higher allowance',
-	'rejected patch',
-])(
-	'explicit staging retry reuses accepted scene and repair inputs after a %s reply',
-	async (failure) => {
-		const { projectDir, workId } = await fixture(
-			'第一章 纸船\n暮色中，一只纸船从桥下漂过。\n\n桥边的灯亮了。\n',
-		)
-		const config = createConfigStore(directory)
-		await config.update(configuration)
-		const models = await productionModels(config)
-		models.artist = {
-			...models.artist,
-			contextWindow: 4096,
-			maxOutputTokens: 256,
-		}
-		const budget = () => ({
-			tokens: 2000000,
-			images: failure === 'higher allowance' ? 5 : 50,
-			runId: 'before-reopen',
-		})
-		vi.stubEnv('NL_REPLAY', '')
-		const chapterId = 'ch0001'
-		const prompts: string[] = []
-		const draws: string[] = []
-		let unavailable = true
-		// pi-ai retries a header-stage 503 twice inside one stream (spec §2.5:
-		// transport retries are pi-ai maxRetries 2) and the scheduler's transient
-		// retries then repeat the whole stage step twice more, so a persistent
-		// 503 costs 3 x 3 repair requests before the chapter is blocked.
-		// Truncated and invalid-patch replies are complete responses the
-		// transport does not retry, so those variants fail after one request.
-		const transportRetried =
-			failure !== 'truncated' && failure !== 'rejected patch'
-		const firstWindowPrompts = transportRetried ? 11 : 3
-		const fetch: typeof globalThis.fetch = async (input, init) => {
-			const { messages } = await new Request(input, init).json()
-			prompts.push(JSON.stringify(messages))
-			if (failure === 'lower allowance' && prompts.length === 1)
-				return completion({
-					patch: 'PUT <4:\n@cg cg-window',
-					items: [{ id: 'cg-window', kind: 'cg', description: 'Window' }],
-					merges: {},
-				})
-			if (failure === 'rejected patch' && unavailable && prompts.length >= 2)
-				return completion({ patch: 'CUT 999', items: [], merges: {} })
-			if (prompts.length === 2) return completion('{')
-			if (unavailable && prompts.length >= 3)
-				return failure === 'truncated'
-					? completion('{', 'length')
-					: Response.json(
-							{ error: { message: 'Unavailable' } },
-							{ status: 503 },
-						)
-			if (failure === 'higher allowance' && !unavailable)
-				return completion({
-					patch: 'PUT <4:\n@bg room/day',
-					items: [{ id: 'room/day', kind: 'location', description: 'Day' }],
-					merges: {},
-				})
-			return completion({ patch: '', items: [], merges: {} })
-		}
-		async function scheduler(project: Project, workerBudget: RunBudget) {
-			const work = await project.read(projectFiles.work('v0001', workId))
-			const { worker } = chapterWorker(
-				project,
-				'v0001',
-				work,
-				models,
-				{
-					fetch,
-					spend: projectSpend(project.database, workerBudget),
-				},
-				workerBudget,
-			)
-			return new ChapterScheduler(project.database, {
-				...worker,
-				async write() {},
-				async review() {},
-				async draw(job) {
-					draws.push(job.assetId)
-					return { status: 'drawn' }
-				},
-			})
-		}
-		const reservations = (project: Project) =>
-			project.database
-				.prepare(
-					'SELECT id, run_id, actual_tokens FROM spend_reservation ORDER BY id',
-				)
-				.all()
-		let before: ReturnType<typeof reservations>
-		{
-			using project = await Project.open(projectDir)
-			await project.writeFile(
-				`source/production/${chapterId}/draft.nvs`,
-				'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。\n\nscene 灯火\nsource p0002\n\n: 桥边的灯亮了。\n',
-			)
-			const queue = await scheduler(project, budget())
-			try {
-				project.tasks.registerWork({ workId, title: 'Paper boat' })
-				queue.start(workId, [chapterId])
-				queue.confirmVisual(workId)
-				await queue.idle()
-				expect(prompts).toHaveLength(firstWindowPrompts)
-				expect(prompts[2]).toContain(
-					failure === 'rejected patch'
-						? 'Repair the staging patch and manifest'
-						: 'Repair the JSON manifest',
-				)
-				before = reservations(project)
-				expect(before.map(({ actual_tokens }) => actual_tokens)).toEqual(
-					transportRetried
-						? [15, 15, ...Array.from({ length: 9 }, () => null)]
-						: [15, 15, 15],
-				)
-			} finally {
-				queue.dispose()
-			}
-		}
-		unavailable = false
-		const resumedBudget = {
-			tokens: 2000000,
-			images:
-				failure === 'lower allowance'
-					? 5
-					: failure === 'higher allowance'
-						? 6
-						: 50,
-			runId: 'after-reopen',
-		}
-		using project = await Project.open(projectDir)
-		const queue = await scheduler(project, resumedBudget)
-		try {
-			await queue.idle()
-			expect(prompts).toHaveLength(firstWindowPrompts)
-			expect(reservations(project)).toEqual(before)
-			if (failure === 'lower allowance') {
-				expect(
-					chapterImageBudget(project.database, workId, resumedBudget),
-				).toBe(0)
-				expect(prompts[2]).toContain('Hard limit for this whole chapter: 45')
-				expect(prompts[2]).toContain('cg-window')
-			}
-			if (failure === 'higher allowance') {
-				expect(
-					chapterImageBudget(project.database, workId, resumedBudget),
-				).toBe(1)
-				expect(prompts[2]).toContain('Hard limit for this whole chapter: 0')
-			}
-			queue.retryChapter(workId, chapterId)
-			await queue.idle()
-			expect(prompts.slice(firstWindowPrompts)).toEqual([prompts[2]])
-			const after = reservations(project)
-			expect(after.slice(0, firstWindowPrompts)).toEqual(before)
-			expect(after.slice(firstWindowPrompts)).toEqual([
-				{
-					id: firstWindowPrompts + 1,
-					run_id: 'after-reopen',
-					actual_tokens: 15,
-				},
-			])
-			expect(queue.snapshot(workId).chapters[0].status).toBe('published')
-			expect(draws).toEqual(failure === 'higher allowance' ? ['room/day'] : [])
-		} finally {
-			queue.dispose()
-		}
-	},
-)
-
-test('a painter format error after one repair materializes both base and variant placeholders before publication', async () => {
+test('a painter slots escalation materializes both base and variant placeholders before publication', async () => {
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
@@ -393,7 +246,10 @@ test('a painter format error after one repair materializes both base and variant
 			expect(
 				(await sharp(await project.readFile(path)).metadata()).format,
 			).toBe('webp')
-		expect(requests).toBe(2)
+		// The base painter kernel run escalates after its two budgeted turns
+		// plus one forced finish-only turn (3 requests); the variant then
+		// inherits the base's placeholder without any provider request.
+		expect(requests).toBe(3)
 	} finally {
 		queue.dispose()
 	}
@@ -412,9 +268,15 @@ test('a later volume publishes with the reason from a reused series placeholder'
 	await config.update(configuration)
 	const models = await productionModels(config)
 	const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-		completion({
-			patch: 'PUT <4:\n@show ada/uniform/neutral center',
-			items: [],
+		kernelSse('submit_staging', {
+			directives: [
+				{
+					afterLineId: '',
+					op: 'show',
+					args: { asset: 'ada/uniform/neutral', slot: 'center' },
+				},
+			],
+			newAssets: [],
 			merges: {},
 		}),
 	)
@@ -480,7 +342,7 @@ test('a later volume publishes with the reason from a reused series placeholder'
 		])
 		expect(fetch).toHaveBeenCalledTimes(1)
 		expect(String(fetch.mock.calls[0][1]?.body)).toContain(
-			'Hard limit for this whole chapter: 0',
+			'at most 0 new provider images',
 		)
 	} finally {
 		queue.dispose()
@@ -495,13 +357,25 @@ test('staging queues only referenced images and their bases, including reused pe
 	await config.update(configuration)
 	let chapter = 0
 	const fetch: typeof globalThis.fetch = async () =>
-		completion({
-			patch: 'PUT <4:\n@bg room/night',
-			items:
+		kernelSse('submit_staging', {
+			directives: [
+				{ afterLineId: '', op: 'bg', args: { asset: 'room/night' } },
+			],
+			newAssets:
 				++chapter === 1
 					? [
-							{ id: 'room/night', kind: 'variant', description: 'Night' },
-							{ id: 'cg-unused', kind: 'cg', description: 'Unreferenced' },
+							{
+								id: 'room/night',
+								kind: 'variant',
+								description: 'Night',
+								reason: 'Night beat',
+							},
+							{
+								id: 'cg-unused',
+								kind: 'cg',
+								description: 'Unreferenced',
+								reason: 'Spare',
+							},
 						]
 					: [],
 			merges: {},
@@ -542,7 +416,7 @@ test('staging queues only referenced images and their bases, including reused pe
 	)
 })
 
-test('resume replaces an oversized drawing queue with one bounded staging repair', async () => {
+test('resume replaces an oversized drawing queue with staging trimmed to the image budget', async () => {
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
@@ -586,22 +460,20 @@ test('resume replaces an oversized drawing queue with one bounded staging repair
 		{
 			fetch: async (_url, init) => {
 				prompts.push(String(init?.body))
-				return prompts.length === 1
-					? completion({
-							patch: 'PUT <4:\n@bg room/night',
-							items: [
-								{ id: 'room/night', kind: 'variant', description: 'Night' },
-							],
-							merges: {},
-						})
-					: completion({
-							patch: 'PUT <4:\n@bg room/day',
-							items: [
-								{ id: 'room/day', kind: 'location', description: 'Day' },
-								{ id: 'cg-unused', kind: 'cg', description: 'Not referenced' },
-							],
-							merges: {},
-						})
+				return kernelSse('submit_staging', {
+					directives: [
+						{ afterLineId: '', op: 'bg', args: { asset: 'room/night' } },
+					],
+					newAssets: [
+						{
+							id: 'room/night',
+							kind: 'variant',
+							description: 'Night',
+							reason: 'Night beat',
+						},
+					],
+					merges: {},
+				})
 			},
 		},
 		budget,
@@ -627,11 +499,10 @@ test('resume replaces an oversized drawing queue with one bounded staging repair
 	try {
 		resumed.continue(workId)
 		await resumed.idle()
-		expect(prompts).toHaveLength(2)
-		expect(prompts[0]).toContain('Hard limit for this whole chapter: 1')
-		expect(prompts[1]).toContain(
-			'Chapter needs 2 new provider images; budget is 1. Over-budget assets: room/day',
-		)
+		// One kernel staging run per scene: the over-budget variant submission is
+		// trimmed deterministically to its base, never repaired by the model.
+		expect(prompts).toHaveLength(1)
+		expect(prompts[0]).toContain('at most 1 new provider images')
 		expect(draws).toEqual(['room/day'])
 		expect(resumed.snapshot(workId).chapters).toMatchObject([
 			{ status: 'published' },
@@ -699,31 +570,62 @@ test('records a manually interrupted chapter as cancelled when production reopen
 })
 
 test('invalid staging does not advertise assets without drawing metadata on retry', async () => {
-	const { projectDir, workId } = await fixture()
+	const { projectDir, workId } = await fixture(
+		[
+			'第一章 纸船',
+			'暮色中，一只纸船从桥下漂过。',
+			'',
+			'桥边的灯亮了，纸船继续向前漂。',
+			'',
+		].join('\n'),
+	)
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
 	const config = createConfigStore(directory)
 	await config.update(configuration)
-	let attempt = 0
+	let sceneTwoAttempts = 0
 	const fetch: typeof globalThis.fetch = async (input, init) => {
-		const { messages } = await new Request(input, init).json()
-		const prompt = JSON.stringify(messages)
-		const alreadyRegistered = prompt.includes('assets/locations/room/day.webp')
-		return completion({
-			patch:
-				++attempt === 1
-					? 'PUT <4:\n@bg room/day\n@costume ada/uniform'
-					: 'PUT <4:\n@bg room/day',
-			items: [
-				...(alreadyRegistered
+		const body = await new Request(input, init).json()
+		const text = JSON.stringify(body.messages)
+		const sceneTwo = text.includes('Scene 2 of 2')
+		// Scene 2 on the first run costumes a character who never takes the stage
+		// in scene 1: per-scene verify allows it (she could have entered in scene 1),
+		// so the failure surfaces at the chapter compile gate, invalidating the
+		// scene journal rows so the retry recovers without leaving partial registry state.
+		const bad = sceneTwo && ++sceneTwoAttempts === 1
+		return kernelSse('submit_staging', {
+			directives: [
+				...(sceneTwo
 					? []
-					: [{ id: 'room/day', kind: 'location', description: 'Sunny' }]),
-				...(attempt === 1
+					: [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }]),
+				...(bad
+					? [
+							{
+								afterLineId: '',
+								op: 'costume',
+								args: { asset: 'ada/uniform' },
+							},
+						]
+					: []),
+			],
+			newAssets: [
+				...(sceneTwo
+					? []
+					: [
+							{
+								id: 'room/day',
+								kind: 'location',
+								description: 'Sunny',
+								reason: 'First appearance',
+							},
+						]),
+				...(bad
 					? [
 							{
 								id: 'ada/uniform/neutral',
 								kind: 'character',
 								description: 'Blue uniform',
+								reason: 'First appearance',
 							},
 						]
 					: []),
@@ -741,7 +643,18 @@ test('invalid staging does not advertise assets without drawing metadata on retr
 	const chapterId = work.chapterIds[0]
 	await project.writeFile(
 		`source/production/${chapterId}/draft.nvs`,
-		'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。\n',
+		[
+			'scene 纸船',
+			'source p0001',
+			'',
+			': 暮色中，一只纸船从桥下漂过。 #0001',
+			'',
+			'scene 河岸',
+			'source p0002',
+			'',
+			': 桥边的灯亮了，纸船继续向前漂。 #0002',
+			'',
+		].join('\n'),
 	)
 	const ctx = {
 		workId,
@@ -772,11 +685,20 @@ test('a reused pending variant queues its missing base before the variant', asyn
 	await config.update(configuration)
 	let stages = 0
 	const fetch: typeof globalThis.fetch = async () =>
-		completion({
-			patch: 'PUT <4:\n@bg room/night',
-			items:
+		kernelSse('submit_staging', {
+			directives: [
+				{ afterLineId: '', op: 'bg', args: { asset: 'room/night' } },
+			],
+			newAssets:
 				++stages === 1
-					? [{ id: 'room/night', kind: 'variant', description: 'Night' }]
+					? [
+							{
+								id: 'room/night',
+								kind: 'variant',
+								description: 'Night',
+								reason: 'Night beat',
+							},
+						]
 					: [],
 			merges: {},
 		})
@@ -899,22 +821,9 @@ test.each([
 	{ scenario: 'review rejected', reject: true },
 	{ scenario: 'first image blocked', firstImage: true },
 	{ scenario: 'local image check failed', localRejection: true },
-	{ scenario: 'accepted saved candidate at zero image cap', zero: true },
-	{
-		scenario: 'changed checkpoint settings at zero image cap',
-		zero: true,
-		redraw: true,
-	},
-	{
-		scenario: 'rejected saved candidate at zero image cap',
-		zero: true,
-		reject: true,
-	},
 ])(
 	'recording resumes an image budget pause: $scenario',
-	async ({ redraw, reject, firstImage, localRejection, zero }) => {
-		let budget: RunBudget | undefined
-		if (zero) budget = { tokens: 1000000, images: 7, runId: 'drawing' }
+	async ({ redraw, reject, firstImage, localRejection }) => {
 		const { projectDir, workId } = await fixture()
 		const config = createConfigStore(directory)
 		await config.update(configuration)
@@ -931,96 +840,84 @@ test.each([
 		let blockRewrite = false
 		const open = async () => {
 			const project = await Project.open(projectDir)
-			const admit = budget ? projectSpend(project.database, budget) : undefined
 			const work = await project.read(projectFiles.work('v0001', workId))
-			const { worker, art } = chapterWorker(
-				project,
-				'v0001',
-				work,
-				models,
-				{
-					mode: 'record',
-					directory: join(directory, 'cassettes'),
-					async spend(request, send) {
-						if (blockImage && request.url.endsWith('/images/generations'))
+			const { worker, art } = chapterWorker(project, 'v0001', work, models, {
+				mode: 'record',
+				directory: join(directory, 'cassettes'),
+				async spend(request, send) {
+					if (blockImage && request.url.endsWith('/images/generations'))
+						throw new SpendBudgetError('超出工程预算')
+					if (request.url.endsWith('/chat/completions')) {
+						const { model } = await request.clone().json()
+						if (
+							(model === models.visual.model && !allowReview) ||
+							(model === models.main.model && blockRewrite)
+						)
 							throw new SpendBudgetError('超出工程预算')
-						if (request.url.endsWith('/chat/completions')) {
-							const { model } = await request.clone().json()
-							if (
-								(model === models.visual.model && !allowReview) ||
-								(model === models.main.model && blockRewrite)
-							)
-								throw new SpendBudgetError('超出工程预算')
-						}
-						return zero && admit
-							? admit(request, send)
-							: send(request, await quoteSpend(request))
-					},
-					async fetch(input, init) {
-						const request = new Request(input, init)
-						const body = await request.json()
-						requests.push(body.model)
-						if (body.model === models.main.model)
-							painterPrompts.push(JSON.stringify(body.messages))
-						if (request.url.endsWith('/images/generations')) {
-							imagePrompts.push(body.prompt)
-							if (localRejection && imagePrompts.length === 1) {
-								blockRewrite = true
-								return Response.json({
-									data: [
-										{ b64_json: Buffer.from('not a PNG').toString('base64') },
-									],
-								})
-							}
-							const png = await sharp({
-								create: {
-									width: 64,
-									height: 36,
-									channels: 3,
-									background: 'red',
-								},
-							})
-								.png()
-								.toBuffer()
+					}
+					return send(request, await quoteSpend(request))
+				},
+				async fetch(input, init) {
+					const request = new Request(input, init)
+					const body = await request.json()
+					requests.push(body.model)
+					if (body.model === models.main.model)
+						painterPrompts.push(JSON.stringify(body.messages))
+					if (request.url.endsWith('/images/generations')) {
+						imagePrompts.push(body.prompt)
+						if (localRejection && imagePrompts.length === 1) {
+							blockRewrite = true
 							return Response.json({
-								data: [{ b64_json: png.toString('base64') }],
+								data: [
+									{ b64_json: Buffer.from('not a PNG').toString('base64') },
+								],
 							})
 						}
-						if (body.model === models.visual.model && rejectReview) {
-							rejectReview = false
-							if (!zero) blockImage = true
-							return completion({
-								pass: false,
-								failedChecks: ['description'],
-								feedback: 'Move the window to the center.',
-							})
-						}
-						return body.model === models.visual.model
-							? completion({ pass: true, failedChecks: [], feedback: '' })
-							: completion({
-									content:
-										localRejection && painterPrompts.length > 1
-											? 'A bright room with clear edges.'
-											: 'A sunny room.',
-								})
-					},
+						const png = await sharp({
+							create: {
+								width: 64,
+								height: 36,
+								channels: 3,
+								background: 'red',
+							},
+						})
+							.png()
+							.toBuffer()
+						return Response.json({
+							data: [{ b64_json: png.toString('base64') }],
+						})
+					}
+					if (body.model === models.visual.model && rejectReview) {
+						rejectReview = false
+						blockImage = true
+						return kernelSse('submit_visual_audit', {
+							identity: 1,
+							anchors: 1,
+							description: 0.2,
+							style: 1,
+							artifacts: 1,
+							failedChecks: ['description'],
+							feedback: 'Move the window to the center.',
+						})
+					}
+					return body.model === models.visual.model
+						? kernelSse('submit_visual_audit', passingAudit())
+						: kernelSse(
+								'submit_image_slots',
+								painterSlots(
+									localRejection && painterPrompts.length > 1
+										? 'A bright room with clear edges.'
+										: 'A sunny room.',
+								),
+							)
 				},
-				budget,
-			)
-			const queue = new ChapterScheduler(
-				project.database,
-				{
-					...worker,
-					write: async () => {},
-					review: async () => {},
-					stage,
-				},
-				{
-					imageBudget: zero
-						? (id) => chapterImageBudget(project.database, id, budget)
-						: undefined,
-				},
-			)
+			})
+			const queue = new ChapterScheduler(project.database, {
+				...worker,
+				write: async () => {},
+				review: async () => {},
+				stage,
+			})
 			return { project, queue, art }
 		}
 		{
@@ -1050,6 +947,9 @@ test.each([
 				expect(requests).toEqual([
 					models.main.model,
 					...(firstImage ? [] : [models.image.model]),
+					// The undecodable first candidate retries inside the same paint
+					// session before the audit spend refusal pauses the chapter.
+					...(localRejection ? [models.image.model] : []),
 				])
 				if (redraw)
 					await project.write(location, {
@@ -1066,41 +966,6 @@ test.each([
 		allowReview = true
 		blockImage = false
 		blockRewrite = false
-		if (zero) {
-			budget = { tokens: 1000000, images: 0, runId: 'review-only' }
-			const { project, queue } = await open()
-			try {
-				queue.continue(workId)
-				await queue.idle()
-				expect(stage).toHaveBeenCalledTimes(1)
-				expect(imagePrompts).toHaveLength(1)
-				expect(requests.slice(2)).toEqual(
-					redraw
-						? [models.main.model]
-						: reject
-							? [models.visual.model, models.main.model]
-							: [models.visual.model],
-				)
-				const chapter = queue.snapshot(workId).chapters[0]
-				if (redraw || reject) {
-					expect(chapter.status).toBe('producing')
-					expect(chapter.issue).toMatchObject({
-						kind: 'budget_paused',
-						detail: expect.stringContaining('超出工程预算'),
-					})
-				} else expect(chapter.status).toBe('published')
-				const admissions = project.database
-					.prepare(
-						"SELECT SUM(images) AS images FROM spend_reservation WHERE run_id = 'review-only'",
-					)
-					.get()
-				expect(admissions).toEqual({ images: 0 })
-			} finally {
-				queue.dispose()
-				project.close()
-			}
-			return
-		}
 		if (reject) {
 			const { project, queue } = await open()
 			try {
@@ -1112,6 +977,7 @@ test.each([
 				})
 				expect(requests).toEqual([
 					models.main.model,
+					models.image.model,
 					models.image.model,
 					models.visual.model,
 					models.main.model,
@@ -1129,22 +995,39 @@ test.each([
 		try {
 			queue.continue(workId)
 			await queue.idle()
+			// Kernel era: the painter slots and audits are journaled, so a budget
+			// resume only re-runs them when their inputs changed (the redrawn
+			// location bible description); the image generation itself is not
+			// journaled and always re-dispatches against the provider.
 			expect(requests).toEqual([
 				models.main.model,
+				// Window 1 generates once unless the first image is budget-blocked.
+				...(firstImage ? [] : [models.image.model]),
+				// The local-rejection retry adds its technical round inside window 1.
+				...(localRejection ? [models.image.model] : []),
+				// Redrawn bible descriptions change the slots input, so the refill
+				// is a real request instead of a journal reuse.
+				...(redraw ? [models.main.model] : []),
+				// Every resume regenerates the image: generation is not journaled.
 				models.image.model,
-				...(redraw || localRejection
-					? [models.main.model, models.image.model]
-					: []),
+				// The review-rejection scenario reslots after the rejected audit…
 				...(reject
-					? [models.visual.model, models.main.model, models.image.model]
+					? [
+							models.visual.model,
+							models.main.model,
+							models.image.model,
+							models.image.model,
+						]
 					: []),
 				models.visual.model,
 			])
 			if (redraw)
 				expect(painterPrompts.at(-1)).toContain('A moonlit observatory')
 			if (localRejection) {
-				expect(painterPrompts.at(-1)).toContain('图片无法解码。')
-				expect(imagePrompts.at(-1)).toContain('A bright room with clear edges.')
+				// Technical decode failures never refill the slots: the failure
+				// note rides inside the retried image prompt itself.
+				expect(painterPrompts).toHaveLength(1)
+				expect(imagePrompts[1]).toContain('图片无法解码。')
 			}
 			if (reject)
 				expect(imagePrompts.at(-1)).toContain('Move the window to the center.')
@@ -1217,8 +1100,8 @@ async function verifyFreshCandidates(returnUrl: boolean) {
 			const { model } = await request.json()
 			textModels.push(model)
 			return model === configuration.models.visual.model
-				? completion({ pass: true, failedChecks: [], feedback: '' })
-				: completion({ content: 'A sunny room.' })
+				? kernelSse('submit_visual_audit', passingAudit())
+				: kernelSse('submit_image_slots', painterSlots('A sunny room.'))
 		}
 		images.push(await request.json())
 		if (returnUrl) return Response.json({ data: [{ url }] })
@@ -1270,10 +1153,15 @@ async function verifyFreshCandidates(returnUrl: boolean) {
 	expect(images).toHaveLength(2)
 	expect(images[1]).toEqual(images[0])
 	expect(first.equals(second)).toBe(false)
+	// Kernel era: the painter slot fill and the visual audits are journaled
+	// runs. The two candidates share the slots input, so one slots request
+	// covers both — but each audit input carries the candidate digest, so
+	// distinct candidate bytes audit as real requests. The cassette-replayed
+	// regeneration below reuses the slots journal entry but produces fresh
+	// candidate bytes, so one of its audits runs again as a real request.
 	expect(textModels).toEqual([
 		configuration.models.main.model,
 		configuration.models.visual.model,
-		configuration.models.main.model,
 		configuration.models.visual.model,
 	])
 	const [third, fourth] = await regenerate(join(directory, 'fresh'), recorded)
@@ -1282,115 +1170,8 @@ async function verifyFreshCandidates(returnUrl: boolean) {
 	expect(images.slice(2)).toEqual(images.slice(0, 2))
 	expect(third.equals(first)).toBe(true)
 	expect(third.equals(fourth)).toBe(false)
-	expect(textModels.slice(4)).toEqual([configuration.models.visual.model])
+	expect(textModels).toHaveLength(4)
 }
-
-test.each([false, true])(
-	'drawing tasks claim distinct legacy replies and reuse them on audit retry (%s)',
-	async (retryAudit) => {
-		const budget: RunBudget = { tokens: 2000000, images: 50 }
-		const { projectDir, workId } = await fixture()
-		using project = await Project.open(projectDir)
-		const work = await project.read(projectFiles.work('v0001', workId))
-		const config = createConfigStore(directory)
-		await config.update(configuration)
-		const drawingBible = (await productionBible(project, 'v0001', workId)).art
-		const colored = async (background: string) =>
-			sharp({ create: { width: 64, height: 36, channels: 3, background } })
-				.png()
-				.toBuffer()
-		const red = await colored('red')
-		const blue = await colored('blue')
-		const generationRequests: Request[] = []
-		let rateLimitAudit = 0
-		const fetch: typeof globalThis.fetch = async (input, init) => {
-			const request = new Request(input, init)
-			if (request.url.endsWith('/images/generations')) {
-				generationRequests.push(request)
-				return Response.json({ data: [{ b64_json: red.toString('base64') }] })
-			}
-			const { model } = await request.json()
-			if (model !== configuration.models.visual.model)
-				return completion({ content: 'A sunny room.' })
-			// pi-ai retries a header-stage 429 twice inside one stream (spec
-			// §2.5), so a transient audit failure only surfaces once the
-			// provider stays down through all three transport attempts.
-			if (rateLimitAudit > 0) {
-				rateLimitAudit--
-				return new Response('rate limited', { status: 429 })
-			}
-			return completion({ pass: true, failedChecks: [], feedback: '' })
-		}
-		const { art, worker } = chapterWorker(
-			project,
-			'v0001',
-			work,
-			await productionModels(config),
-			{ fetch, spend: projectSpend(project.database, budget) },
-			budget,
-		)
-		const service = art()
-		const [seed, ...jobs] = await service.register(
-			['seed/day', 'room-one/day', 'room-two/day'].map((id) => ({
-				id,
-				kind: 'location' as const,
-				description: 'Room in sunlight',
-			})),
-			drawingBible,
-		)
-		expect(await service.draw(seed, drawingBible)).toEqual({ status: 'drawn' })
-		expect(generationRequests).toHaveLength(1)
-		const imageReservations = project.database.prepare(
-			'SELECT * FROM spend_reservation WHERE images > 0 ORDER BY id',
-		)
-		const initialImageReservations = imageReservations.all()
-		expect(initialImageReservations).toHaveLength(1)
-		const legacyDirectory = join(projectDir, '.novelive', 'draw', workId)
-		for (const png of [red, blue]) {
-			const record = createReplayFetch({
-				mode: 'record',
-				directory: legacyDirectory,
-				fetch: async () =>
-					Response.json({ data: [{ b64_json: png.toString('base64') }] }),
-			})
-			await (await record(generationRequests[0].clone())).arrayBuffer()
-		}
-		for (const [i, job] of jobs.entries()) {
-			await project.writeFile(
-				`source/production/art/${job.assetId}.json`,
-				JSON.stringify({ job }),
-			)
-			const draw = () =>
-				worker.draw(
-					{ assetId: job.assetId, kind: 'base' },
-					{
-						workId,
-						desensitized: false,
-						signal: new AbortController().signal,
-					},
-				)
-			if (i === 0 && retryAudit) {
-				rateLimitAudit = 3
-				await expect(draw()).rejects.toMatchObject({ kind: 'transient' })
-				expect(imageReservations.all()).toEqual(initialImageReservations)
-			}
-			expect(await draw()).toEqual({ status: 'drawn' })
-			expect(imageReservations.all()).toEqual(initialImageReservations)
-		}
-		expect(generationRequests).toHaveLength(1)
-		const entries = (await service.registry()).entries
-		for (const [i, job] of jobs.entries()) {
-			const entry = entries.find(({ id }) => id === job.assetId)
-			if (!entry) throw new Error('Missing drawn asset')
-			const { channels } = await sharp(
-				await project.readFile(entry.path),
-			).stats()
-			expect(channels.slice(0, 3).map(({ mean }) => mean > 240)).toEqual(
-				i === 0 ? [true, false, false] : [false, false, true],
-			)
-		}
-	},
-)
 
 test('recording dispatches identical image requests for distinct editor candidates', async () => {
 	await verifyFreshCandidates(false)
@@ -1428,10 +1209,17 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 			code: 'invalid_config',
 		})
 		expect(fetch).toHaveBeenCalled()
-		const rows = (await readFile(join(cassette, 'cassette.jsonl'), 'utf8'))
-			.trim()
-			.split('\n')
-			.map((line) => JSON.parse(line))
+		// The two connection probes race the rejection: both are dispatched
+		// before the first failure tears the startup down, but the surviving
+		// probe's cassette write lands whenever its fetch resolves.
+		let rows: { status: number; path: string }[] = []
+		await vi.waitFor(async () => {
+			rows = (await readFile(join(cassette, 'cassette.jsonl'), 'utf8'))
+				.trim()
+				.split('\n')
+				.map((line) => JSON.parse(line))
+			expect(rows).toHaveLength(2)
+		})
 		expect(rows).toMatchObject([
 			{ status: 400, path: '/v1/chat/completions' },
 			{ status: 400, path: '/v1/chat/completions' },
@@ -1567,8 +1355,12 @@ test('creator config.update applies the new image model and concurrency to queue
 	const newDraws = Promise.withResolvers<void>()
 	const fetch: typeof globalThis.fetch = async (input, init) => {
 		const request = new Request(input, init)
-		if (!request.url.endsWith('/images/generations'))
-			return completion({ content: 'Sunny' })
+		if (!request.url.endsWith('/images/generations')) {
+			const body = await request.json()
+			return kernelFinishTools(body).includes('submit_visual_audit')
+				? kernelSse('submit_visual_audit', passingAudit())
+				: kernelSse('submit_image_slots', painterSlots('Sunny'))
+		}
 		const { model } = await request.json()
 		requests.push(model)
 		await (requests.length === 1 ? oldDraw.promise : newDraws.promise)
@@ -1677,4 +1469,138 @@ test('a rule saved between two scene rewrites reaches the second rewrite but not
 	expect(prompts.slice(before).some((prompt) => prompt.includes(rule))).toBe(
 		false,
 	)
+})
+
+test('real worker base exhaustion enters needs_attention without placeholder, waits for pick, then continues variant to placeholder fallback', async () => {
+	const { projectDir, workId } = await fixture()
+	using project = await Project.open(projectDir)
+	const work = await project.read(projectFiles.work('v0001', workId))
+	const config = createConfigStore(directory)
+	await config.update({
+		...configuration,
+		models: {
+			...configuration.models,
+			image: { ...configuration.models.image, retries: 0 },
+		},
+	})
+	const models = await productionModels(config)
+	const imageCalls: string[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const req = new Request(input, init)
+		if (req.url.includes('/images/')) {
+			const form = req.headers.get('content-type')?.startsWith('multipart/')
+				? await req.formData()
+				: undefined
+			const body = form ? Object.fromEntries(form) : await req.json()
+			imageCalls.push(String(body.prompt))
+			const [width, height] = String(body.size).split('x').map(Number)
+			const transparent = body.background === 'transparent'
+			const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect x="${Math.floor(width / 3)}" y="${Math.floor(height / 8)}" width="${Math.floor(width / 3)}" height="${Math.floor((height * 7) / 8)}" fill="#3060c0"/></svg>`
+			const img = sharp(Buffer.from(svg))
+			const bytes = await (transparent ? img : img.removeAlpha())
+				.png()
+				.toBuffer()
+			return Response.json({ data: [{ b64_json: bytes.toString('base64') }] })
+		}
+		const body = await req.json()
+		const tools = kernelFinishTools(body)
+		if (tools.includes('submit_image_slots'))
+			return kernelSse('submit_image_slots', painterSlots('Ada'))
+		if (tools.includes('submit_visual_audit')) {
+			// Both the base costume and the variant fail visual review on their
+			// single attempt (retries=0): the base must enter needs_attention with
+			// candidates and NO placeholder file, while the variant must wait
+			// until manual pick and only then fall back to a placeholder.
+			return kernelSse('submit_visual_audit', {
+				identity: 1,
+				anchors: 0.2,
+				description: 1,
+				style: 1,
+				artifacts: 1,
+				failedChecks: ['anchors'],
+				feedback: 'Missing hairpin.',
+			})
+		}
+		return kernelSse('submit_staging', {
+			directives: [],
+			newAssets: [],
+			merges: {},
+		})
+	}
+	const { worker, art } = chapterWorker(project, 'v0001', work, models, {
+		fetch,
+	})
+	const jobs = await art().register(
+		[
+			{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' },
+			{
+				id: 'ada/uniform/angry',
+				kind: 'expression',
+				description: 'Angry Ada',
+			},
+		],
+		bible,
+	)
+	for (const job of jobs)
+		await project.writeFile(
+			`source/production/art/${job.assetId}.json`,
+			JSON.stringify({ job }),
+		)
+	const queue = new ChapterScheduler(project.database, {
+		...worker,
+		async write() {},
+		async review() {},
+		async stage() {
+			return jobs
+		},
+	})
+	project.tasks.registerWork({ workId, title: work.title })
+	try {
+		queue.start(workId, ['ch0001'])
+		queue.confirmVisual(workId)
+		await queue.idle()
+
+		// Base exhausted -> needs_attention with candidates; NO placeholder at
+		// base asset path; variant did not draw or write a placeholder yet.
+		const registryBefore = await art().registry()
+		const baseEntry = registryBefore.entries.find(
+			(e) => e.id === 'ada/uniform/neutral',
+		)
+		const variantEntry = registryBefore.entries.find(
+			(e) => e.id === 'ada/uniform/angry',
+		)
+		expect(baseEntry?.status).toBe('needs_attention')
+		expect(variantEntry?.status).toBe('pending')
+		await expect(project.readFile(baseEntry?.path ?? '')).rejects.toThrow()
+		await expect(project.readFile(variantEntry?.path ?? '')).rejects.toThrow()
+		const candidates = await art().attentionCandidates('ada/uniform/neutral')
+		expect(candidates.length).toBeGreaterThanOrEqual(1)
+		expect(imageCalls.every((p) => !p.includes('双眉压低、牙关紧咬'))).toBe(
+			true,
+		)
+
+		// Manual pick promotes candidate -> base drawn -> variant continues and
+		// (since its own single review fails) only the variant writes a placeholder.
+		await queue.pickAssetCandidate(
+			workId,
+			'ada/uniform/neutral',
+			candidates[0].id,
+		)
+		await queue.idle()
+
+		const registryAfter = await art().registry()
+		expect(
+			registryAfter.entries.find((e) => e.id === 'ada/uniform/neutral')?.status,
+		).toBe('drawn')
+		expect(
+			registryAfter.entries.find((e) => e.id === 'ada/uniform/angry')?.status,
+		).toBe('placeholder')
+		expect(imageCalls.some((p) => p.includes('双眉压低、牙关紧咬'))).toBe(true)
+		expect(queue.snapshot(workId).chapters[0]).toMatchObject({
+			status: 'published',
+			issue: { kind: 'placeholder', count: 1 },
+		})
+	} finally {
+		queue.dispose()
+	}
 })

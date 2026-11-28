@@ -70,6 +70,10 @@ const table: Record<AnyCode, Entry> = {
 		countMessage: msg('无法生成 {{count}} 张图像，已先用占位图代替。'),
 		hint: msg('稍后重试出图即可替换。'),
 	},
+	image_needs_pick: {
+		message: msg('这张素材多次审核未通过，需要人工挑选候选。'),
+		hint: msg('在制作状态页挑选一张候选图后继续。'),
+	},
 	// 工程错误（projectErrorCodes）
 	invalid_document: {
 		message: msg('无法读取这个工程，内容不完整或已损坏。'),

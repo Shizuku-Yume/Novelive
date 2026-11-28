@@ -8,6 +8,7 @@ import {
 	type Work,
 } from '@novelive/format/model'
 import { compileScript, formatScript } from '@novelive/format/script'
+import { AgentRunError } from '../agent/kernel'
 import type { createConfigStore } from '../config'
 import { withProjectEdits } from '../editor/history/storage'
 import { replaceMarkSuggestions } from '../editor/marks'
@@ -52,8 +53,6 @@ import { resolveBible } from './series/resolve'
 
 const draft = (id: string) => `source/production/${id}/draft.nvs`
 const drawing = (id: string) => `source/production/art/${id}.json`
-const stagingJournal = (workId: string, chapterId: string) =>
-	join('.novelive', 'staging', workId, chapterId)
 
 export async function productionModels(
 	config: ReturnType<typeof createConfigStore>,
@@ -150,11 +149,11 @@ export function chapterWorker(
 	models: Awaited<ReturnType<typeof productionModels>>,
 	replay?: ReplayOptions,
 	runBudget?: RunBudget | (() => RunBudget | undefined),
+	textConcurrency?: number,
 ) {
 	const currentBudget = () =>
 		typeof runBudget === 'function' ? runBudget() : runBudget
 	const fetch = createReplayFetch(replay)
-	const legacyDrawingClaims = new Map<string, Map<string, number>>()
 	const art = (
 		signal?: AbortSignal,
 		imageGenerationReplay?: ReplayOptions,
@@ -333,14 +332,20 @@ export function chapterWorker(
 		try {
 			return await run()
 		} catch (error) {
-			if (
-				error instanceof TextModelError &&
-				(error.code === 'network' || error.code === 'moderation')
-			)
+			// Kernel-era model failures arrive as AgentRunError with the provider
+			// classification on `.code`; legacy TextModelError carries the same
+			// information directly. Both must classify for the scheduler's
+			// transient/moderation retry — an unconverted error is final and the
+			// chapter dies on the first rate limit.
+			const code =
+				error instanceof AgentRunError || error instanceof TextModelError
+					? error.code
+					: undefined
+			if (code === 'network' || code === 'moderation')
 				throw new ProductionTaskError(
-					error.code === 'moderation' ? 'moderation' : 'transient',
-					error.message,
-					error.code,
+					code === 'moderation' ? 'moderation' : 'transient',
+					(error as Error).message,
+					code,
 				)
 			throw error
 		}
@@ -353,14 +358,6 @@ export function chapterWorker(
 				const clear = () => rm(join(project.root, journal), { force: true })
 				const checkpoint = usesReplyCheckpoint(replay)
 				if (!checkpoint && !ctx.resumingBudget) await clear()
-				if (checkpoint)
-					await rm(
-						join(project.root, stagingJournal(ctx.workId, ctx.chapterId)),
-						{
-							recursive: true,
-							force: true,
-						},
-					)
 				const progress: WritingProgress =
 					checkpoint || ctx.resumingBudget
 						? ((await existing(async () =>
@@ -455,72 +452,54 @@ export function chapterWorker(
 					currentBudget(),
 				)
 				const registry = await service.registry()
-				const journal = stagingJournal(ctx.workId, ctx.chapterId)
-				const directory = join(project.root, journal)
-				const checkpoint = usesReplyCheckpoint(replay)
-				const clearJournal = async () => {
-					if (checkpoint) await rm(directory, { recursive: true, force: true })
-				}
-				const allowance = join(journal, 'allowance.json')
-				const saved = checkpoint
-					? await existing(async () => {
-							const value: unknown = JSON.parse(
-								(await project.readFile(allowance)).toString(),
-							)
-							if (
-								value === null ||
-								(typeof value === 'number' &&
-									Number.isSafeInteger(value) &&
-									value >= 0)
-							)
-								return value
-							throw new Error('Invalid staging checkpoint allowance')
-						})
-					: undefined
-				const stagingLimit = saved === undefined ? (limit ?? null) : saved
-				if (checkpoint && saved === undefined)
-					await project.writeFile(allowance, JSON.stringify(stagingLimit))
 				const previousBases = new Map<string, string>()
 				const reusedImages = new Set<string>()
-				if (limit !== undefined || stagingLimit !== null) {
-					const previousDraw = project.database.prepare(
-						"SELECT error_type FROM run WHERE work_id = ? AND kind = 'image' AND ref = ? ORDER BY rowid DESC LIMIT 1",
+				// Every registered asset's visible description lives in its drawing
+				// metadata; the director's reuse check reads them so a declared item
+				// that merely paraphrases an existing asset can be rejected with the
+				// registered id as the suggestion.
+				const assetDescriptions = new Map<string, string>()
+				for (const entry of registry.entries) {
+					const metadata = await existing(() => drawingMetadata(entry.id))
+					if (metadata?.job.description)
+						assetDescriptions.set(entry.id, metadata.job.description)
+					if (limit === undefined) continue
+					if (
+						entry.status === 'placeholder' &&
+						(await existing(() => project.readFile(entry.path)))
 					)
-					for (const entry of registry.entries) {
-						if (
-							(entry.status === 'placeholder' &&
-								(await existing(() => project.readFile(entry.path)))) ||
-							(entry.status === 'pending' &&
-								previousDraw.get(work.workId, entry.id)?.error_type ===
-									'budget_paused' &&
-								service.hasPendingReview(entry.id))
-						)
-							reusedImages.add(entry.id)
-						if (
-							entry.status === 'drawn' ||
-							!['expression', 'variant'].includes(entry.type)
-						)
-							continue
-						const prior = await existing(() => drawingMetadata(entry.id))
-						if (prior && 'baseAssetId' in prior.job)
-							previousBases.set(entry.id, prior.job.baseAssetId)
-					}
+						reusedImages.add(entry.id)
+					if (
+						entry.status === 'drawn' ||
+						!['expression', 'variant'].includes(entry.type)
+					)
+						continue
+					if (metadata && 'baseAssetId' in metadata.job)
+						previousBases.set(entry.id, metadata.job.baseAssetId)
 				}
-				const budget = (limit: number) => ({
-					limit,
-					previousBases,
-					reusedImages,
-					paragraphIds: chapter.paragraphs.map(({ id }) => id),
-					speakers: options.script.speakers,
-				})
 				const staged = await directChapterArt(script, bible, registry, {
 					main: models.artist,
-					replay: { ...replay, checkpointDirectory: directory },
+					fetch,
 					customMarks: options.script.customMarks,
 					signal: ctx.signal,
-					imageBudget: limit === undefined ? undefined : budget(limit),
-					stagingImageBudget:
-						stagingLimit === null ? null : budget(stagingLimit),
+					db: project.database,
+					workId: work.workId,
+					chapterId: ctx.chapterId,
+					assetDescriptions,
+					...(textConcurrency !== undefined
+						? { concurrency: textConcurrency }
+						: {}),
+					...(limit === undefined
+						? {}
+						: {
+								imageBudget: {
+									limit,
+									previousBases,
+									reusedImages,
+									paragraphIds: chapter.paragraphs.map(({ id }) => id),
+									speakers: options.script.speakers,
+								},
+							}),
 				})
 				ctx.signal.throwIfAborted()
 				if (staged.trimmed.length) ctx.recordStageTrim?.(staged.trimmed)
@@ -587,7 +566,6 @@ export function chapterWorker(
 					cg: updated.cg,
 					sceneIds,
 				})
-				await clearJournal()
 				return [...dependencies.values()]
 			}),
 		async isDrawn(_workId, job) {
@@ -599,52 +577,30 @@ export function chapterWorker(
 				!!(await existing(() => project.readFile(item.path)))
 			)
 		},
-		hasPendingReview(assetId) {
-			return art().hasPendingReview(assetId)
-		},
 		draw(job, ctx) {
 			return step(async () => {
 				const metadata = await drawingMetadata(job.assetId)
-				return art(
-					ctx.signal,
-					undefined,
-					{
-						...replay,
-						checkpointDirectory: join(
-							project.root,
-							'.novelive',
-							'draw',
-							work.workId,
-						),
-						normalizeCheckpointIds: true,
-						checkpointFallbackClaim(source, fingerprint, count) {
-							const key = JSON.stringify([source, fingerprint])
-							const claims =
-								legacyDrawingClaims.get(key) ?? new Map<string, number>()
-							const position = claims.get(job.assetId) ?? claims.size
-							if (position >= count) return
-							claims.set(job.assetId, position)
-							legacyDrawingClaims.set(key, claims)
-							return position
-						},
-					},
-					ctx.desensitized,
-				).draw(
+				return art(ctx.signal, undefined, replay, ctx.desensitized).draw(
 					metadata.job,
 					(await productionBible(project, volumeId, work.workId)).art,
 					metadata.cg,
-					ctx.resumingBudget,
 					ctx.replacePlaceholder,
 					ctx.framingRecovery,
 				)
 			}).catch((error: unknown) => {
-				if (error instanceof TextModelError && error.code === 'reasoning_limit')
+				if (
+					(error instanceof AgentRunError || error instanceof TextModelError) &&
+					error.code === 'reasoning_limit'
+				)
 					throw new ProductionTaskError('reasoning_limit', error.message)
 				throw error
 			})
 		},
 		placeholder(job, issue, signal) {
 			return art(signal).savePlaceholder(job.assetId, issue)
+		},
+		async pickAssetCandidate(_workId, assetId, candidateId) {
+			await art().pickCandidate(assetId, candidateId)
 		},
 	}
 	// Portraits picked at visual approval are registered without a drawing job.
@@ -668,6 +624,7 @@ export function chapterWorker(
 	return {
 		worker: usageMethods(worker, project, work.workId, 'write'),
 		art,
+		imageConcurrency: () => models.image.concurrency,
 		rewriteScene: (
 			chapterId: string,
 			scene: { sourceIds: readonly string[]; nvs: string; instruction: string },

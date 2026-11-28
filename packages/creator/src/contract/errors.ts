@@ -24,6 +24,8 @@ export const issueKinds = [
 	'matting_unavailable',
 	// Drawing fell back to placeholder art
 	'placeholder',
+	// Review-exhausted base asset waiting for a manual candidate pick
+	'image_needs_pick',
 ] as const
 export type IssueKind = (typeof issueKinds)[number]
 

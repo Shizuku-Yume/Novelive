@@ -588,11 +588,11 @@ describe('project database migrations', () => {
 		await rm(directory, { recursive: true, force: true })
 	})
 
-	it('creates fresh databases at version 3 with agent tables', async () => {
+	it('creates fresh databases at version 4 with agent tables', async () => {
 		const db = openProjectDatabase(join(directory, 'fresh.db'), true)
 		try {
 			const version = db.prepare('PRAGMA user_version').get()?.user_version
-			expect(version).toBe(3)
+			expect(version).toBe(4)
 			expect(
 				db
 					.prepare(
@@ -607,7 +607,8 @@ describe('project database migrations', () => {
 	})
 
 	it('migrates a version-1 database forward, preserving data', async () => {
-		// Build a v1 database by hand: baseline work table only.
+		// Build a v1 database by hand: the baseline tables a genuine v1 project
+		// had, including the asset table with its pre-v4 status CHECK.
 		const path = join(directory, 'old.db')
 		{
 			const db = new DatabaseSync(path)
@@ -615,6 +616,17 @@ describe('project database migrations', () => {
 				work_id TEXT PRIMARY KEY, title TEXT NOT NULL, queue_pos INTEGER NOT NULL,
 				status TEXT NOT NULL DEFAULT 'queued', pause_reason TEXT, awaiting_task TEXT,
 				settings_rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+			) STRICT`)
+			db.exec(`CREATE TABLE asset (
+				work_id TEXT NOT NULL REFERENCES work(work_id),
+				asset_key TEXT NOT NULL,
+				kind TEXT NOT NULL CHECK (kind IN ('base','variant','cg')),
+				base_key TEXT,
+				status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','drawing','drawn','stale','placeholder','failed')),
+				draw_count INTEGER NOT NULL DEFAULT 0,
+				version INTEGER NOT NULL DEFAULT 0,
+				chapter_id TEXT,
+				PRIMARY KEY (work_id, asset_key)
 			) STRICT`)
 			db.exec(
 				`INSERT INTO work (work_id, title, queue_pos, status, created_at) VALUES ('w9', '旧工程', 1, 'queued', 1)`,
@@ -624,7 +636,7 @@ describe('project database migrations', () => {
 		}
 		const db = openProjectDatabase(path, false)
 		try {
-			expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+			expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
 			expect(
 				db.prepare(`SELECT title FROM work WHERE work_id = 'w9'`).get(),
 			).toMatchObject({ title: '旧工程' })

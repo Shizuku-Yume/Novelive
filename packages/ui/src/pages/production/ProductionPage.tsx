@@ -32,6 +32,7 @@ import { msg, scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
 import { queuePosition, useProductionQueue } from '../work/queue'
 import { chapterTitle, useWorkProduction } from '../work/WorkProduction'
+import { AttentionAssets } from './AttentionAssets'
 import { ChapterRecords } from './ChapterRecords'
 import { ChapterState, stepName, stepProgress, steps } from './ChapterState'
 import styles from './Production.module.css'
@@ -351,6 +352,7 @@ export function ProductionPage() {
 						)}
 					</ProductionNotice>
 				)}
+				<AttentionAssets />
 				<section
 					className={`${styles.panel} ${styles.panelBody}`}
 					aria-label={t('制作状态')}

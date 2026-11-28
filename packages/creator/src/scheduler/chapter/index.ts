@@ -50,8 +50,12 @@ export interface ProductionWorker {
 	review(context: StepContext): Promise<void>
 	stage(context: StepContext): Promise<ImageQueueItem[]>
 	isDrawn(workId: string, job: DrawJob): Promise<boolean>
-	hasPendingReview?(assetId: string): boolean
 	draw(job: DrawJob, context: DrawContext): Promise<ImageJobResult>
+	pickAssetCandidate(
+		workId: string,
+		assetId: string,
+		candidateId: string,
+	): Promise<void>
 	placeholder(
 		job: DrawJob,
 		issue: string,
@@ -363,7 +367,8 @@ export class ChapterScheduler {
 				)
 				for (const task of this.all<{ task_id: string; ref_id: string }>(
 					`SELECT task_id, ref_id FROM task
-					WHERE work_id = ? AND kind = 'image' AND status = 'needs_attention'`,
+					WHERE work_id = ? AND kind = 'image' AND status = 'needs_attention'
+					AND COALESCE(error_type, '') <> 'needs_attention'`,
 					workId,
 				)) {
 					this.exec(
@@ -460,6 +465,47 @@ export class ChapterScheduler {
 			})
 			this.pump()
 		}
+		return this.snapshot(workId)
+	}
+
+	/**
+	 * Human pick of one persisted candidate for a review-exhausted base asset.
+	 * The worker validates and installs the candidate bytes (registry → drawn);
+	 * the image task is then requeued and short-circuits to `drawn`, which
+	 * releases the dependent variant/expression tasks on the next pump.
+	 */
+	async pickAssetCandidate(
+		workId: string,
+		assetId: string,
+		candidateId: string,
+	): Promise<ProductionSnapshot> {
+		const row = this.get<{ task_id: string }>(
+			`SELECT t.task_id FROM task t JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id
+			WHERE t.work_id = ? AND t.kind = 'image' AND t.ref_id = ?
+			AND t.status = 'needs_attention' AND t.error_type = 'needs_attention'
+			AND a.status = 'needs_attention'`,
+			workId,
+			assetId,
+		)
+		if (!row)
+			throw {
+				code: 'stale_revision',
+				message: '这张素材不在待挑选状态，请刷新后重试。',
+			}
+		await this.worker.pickAssetCandidate(workId, assetId, candidateId)
+		this.transaction(() => {
+			this.exec(
+				`UPDATE task SET status = 'queued', attempts = 0, error_type = NULL, run_id = NULL
+				WHERE task_id = ?`,
+				row.task_id,
+			)
+			this.exec(
+				"UPDATE asset SET status = 'pending' WHERE work_id = ? AND asset_key = ?",
+				workId,
+				assetId,
+			)
+		})
+		this.pump()
 		return this.snapshot(workId)
 	}
 
@@ -709,17 +755,31 @@ export class ChapterScheduler {
 
 	private dispatchImages() {
 		const workId = this.slot?.workId ?? null
+		// Base assets draw `baseWeight` candidates concurrently inside one task
+		// (spec §4.6), so a running base draw occupies that many generation slots
+		// while variants occupy one — the accounting below keeps the total number
+		// of concurrent generations within imageConcurrency. The weight is capped
+		// at the concurrency itself: a degenerate concurrency-1 configuration
+		// must not starve base tasks forever — they draw one candidate instead.
+		const baseWeight = Math.min(2, Math.max(1, this.imageConcurrency))
+		const weight = `(SELECT CASE WHEN a2.base_key IS NULL THEN ${baseWeight} ELSE 1 END FROM asset a2
+			WHERE a2.work_id = t.work_id AND a2.asset_key = t.ref_id)`
 		let slots =
 			this.imageConcurrency -
 			Number(
 				this.get<{ n: number }>(
-					"SELECT COUNT(*) AS n FROM task WHERE kind = 'image' AND status = 'running' AND (? IS NULL OR work_id = ?)",
+					`SELECT COALESCE(SUM(${weight}), 0) AS n FROM task t
+					WHERE t.kind = 'image' AND t.status = 'running' AND (? IS NULL OR t.work_id = ?)`,
 					workId,
 					workId,
 				)?.n,
 			)
-		const queued = this.all<TaskRow & { base_status: string | null }>(
-			`SELECT t.*, b.status AS base_status FROM task t
+		const queued = this.all<
+			TaskRow & { base_status: string | null; weight: number }
+		>(
+			`SELECT t.*, b.status AS base_status,
+				CASE WHEN a.base_key IS NULL THEN ${baseWeight} ELSE 1 END AS weight
+			FROM task t
 			JOIN work w ON w.work_id = t.work_id
 			JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id
 			LEFT JOIN asset b ON b.work_id = a.work_id AND b.asset_key = a.base_key
@@ -731,8 +791,8 @@ export class ChapterScheduler {
 			workId,
 		)
 		for (const task of queued) {
-			if (slots <= 0) break
-			slots--
+			if (slots < task.weight) break
+			slots -= task.weight
 			this.launch(task, () =>
 				this.runImage(task, task.base_status === 'placeholder'),
 			)
@@ -1023,6 +1083,12 @@ export class ChapterScheduler {
 				outcome.status === 'placeholder' ? outcome.reason : reason,
 				errorKind,
 			)
+			if (outcome.status === 'needs_attention' && outcome.candidates?.length)
+				this.exec(
+					`UPDATE run SET meta = json_set(meta, '$.attentionCandidates', json(?)) WHERE run_id = ?`,
+					JSON.stringify(outcome.candidates),
+					task.run_id,
+				)
 			this.inflight.delete(task.task_id)
 		})
 	}
@@ -1038,6 +1104,7 @@ export class ChapterScheduler {
 			| 'portrait_framing',
 		errorKind?: IssueKind,
 	) {
+		const terminal = outcome === 'unsupported' || outcome === 'needs_attention'
 		const assetStatus = outcome === 'unsupported' ? 'failed' : outcome
 		this.exec(
 			`UPDATE asset SET status = ?, draw_count = draw_count + ?
@@ -1050,19 +1117,19 @@ export class ChapterScheduler {
 		this.exec(
 			`UPDATE task SET status = ?, error_type = ?, ended_at = ?,
 			done_once = CASE WHEN ? = 'done' THEN 1 ELSE done_once END WHERE task_id = ?`,
-			outcome === 'unsupported' ? 'needs_attention' : 'done',
+			terminal ? 'needs_attention' : 'done',
 			outcome === 'drawn'
 				? null
 				: reason && reason !== 'matting_unavailable'
 					? reason
 					: outcome,
 			this.now(),
-			outcome === 'unsupported' ? 'needs_attention' : 'done',
+			terminal ? 'needs_attention' : 'done',
 			task.task_id,
 		)
 		this.endRun(
 			task,
-			outcome === 'unsupported' ? 'needs_attention' : 'done',
+			terminal ? 'needs_attention' : 'done',
 			outcome === 'drawn' ? undefined : (reason ?? outcome),
 			issue,
 		)
@@ -1070,11 +1137,13 @@ export class ChapterScheduler {
 			this.endRunKind(
 				task,
 				errorKind ??
-					(outcome === 'placeholder' && reason === 'matting_unavailable'
-						? 'matting_unavailable'
-						: outcome === 'placeholder'
-							? 'placeholder'
-							: 'unknown'),
+					(outcome === 'needs_attention'
+						? 'image_needs_pick'
+						: outcome === 'placeholder' && reason === 'matting_unavailable'
+							? 'matting_unavailable'
+							: outcome === 'placeholder'
+								? 'placeholder'
+								: 'unknown'),
 			)
 		const dependents = this.all<{ task_id: string }>(
 			"SELECT d.task_id FROM task_dep d JOIN task t ON t.task_id = d.task_id WHERE d.depends_on = ? AND t.kind = 'chapter'",
@@ -1401,7 +1470,8 @@ export class ChapterScheduler {
 		} else {
 			const failure = this.get<{ error_type: string }>(
 				`SELECT error_type FROM task WHERE work_id = ? AND kind = 'image'
-				AND status = 'needs_attention' ORDER BY (error_type = 'budget_paused') DESC LIMIT 1`,
+				AND status = 'needs_attention' AND COALESCE(error_type, '') <> 'needs_attention'
+				ORDER BY (error_type = 'budget_paused') DESC LIMIT 1`,
 				workId,
 			)
 			if (failure)
@@ -1436,11 +1506,6 @@ export class ChapterScheduler {
 		)
 		const byChapter = new Map<string, { ref_id: string; count: number }>()
 		for (const image of pending) {
-			if (
-				image.error_type === 'budget_paused' &&
-				this.worker.hasPendingReview?.(image.asset_key)
-			)
-				continue
 			const chapter = byChapter.get(image.task_id) ?? {
 				ref_id: image.ref_id,
 				count: 0,

@@ -1,8 +1,6 @@
-import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
 import {
 	type AssetRegistry,
 	type ChapterRef,
@@ -12,13 +10,23 @@ import {
 	type Style,
 } from '@novelive/format/model'
 import sharp from 'sharp'
-import { type ImageConfig, imageProvider, imageSize } from '../../models/image'
-import type { TextConnection } from '../../models/text'
+import { type AgentContext, pool, runStructured } from '../../agent/index.js'
+import {
+	type ImageConfig,
+	imageProvider,
+	imageReferenceLimit,
+	imageSize,
+} from '../../models/image'
+import {
+	buildTextModel,
+	createTextStream,
+	type TextConnection,
+} from '../../models/text'
 import type { Project } from '../../project'
 import { entryOwner, persistOwnedEntries } from '../../project/series/ownership'
-import { resolveRegistry, scopeLevels } from '../../project/series/resolve'
-import type { ReplayOptions } from '../../replay'
-import { SpendBudgetError } from '../../usage/spend'
+import { resolveRegistry } from '../../project/series/resolve'
+import { createReplayFetch, type ReplayOptions } from '../../replay'
+import { usagePhase } from '../../usage'
 import {
 	checkVariantProfile,
 	type Profile,
@@ -34,37 +42,34 @@ import {
 	spriteFrameIssue,
 } from './check'
 import type { CgReferences } from './director'
-import { artJson, imageRenderer, type ModelOptions } from './models'
+import { imageRenderer, type ModelOptions } from './models'
 import { type ArtBible, type ArtJob, type ManifestItem, planArt } from './plan'
-import { type Drawing, drawingPrompt, expressionPreservation } from './prompt'
+import {
+	compileImagePrompt,
+	compileSlots,
+	type Drawing,
+	expressionPreservation,
+	type PainterSlots,
+	painterSlotInput,
+	painterSlotSpec,
+	type RetryAdjustment,
+} from './prompt'
+import {
+	auditImage,
+	auditPassed,
+	compareAudits,
+	type VisualAudit,
+	VisualAuditPolicyBlocked,
+	worstFailure,
+} from './review'
 
 export { directChapterArt } from './director'
 export { type ArtBible, type ArtJob, type ManifestItem, planArt } from './plan'
 
 type RegistryEntry = AssetRegistry['entries'][number]
 type CostumeCandidateBudget = {
-	opaqueStreak: number
 	matting: { error?: MattingUnavailableError }
 }
-type ReviewCheckpoint = {
-	path: string
-	resume: boolean
-	framingRecovery?: string
-}
-type PaintContinuation =
-	| { prompt: string; png: string }
-	| {
-			feedback: string
-			rewritten?: string
-			expressionCue?: string
-			png?: string
-	  }
-type PendingPaint = PaintContinuation & {
-	settingsVersion: string
-	attempt: number
-	moderated: boolean
-}
-const opaqueCandidateLimit = 2
 type PaintStop =
 	| 'retries'
 	| 'moderation'
@@ -97,21 +102,6 @@ type Options = ModelOptions & {
 	lossless?: boolean
 	desensitized?: boolean
 }
-
-const auditSchema = obj({
-	pass: bool(),
-	failedChecks: arr(
-		oneOf(['identity', 'anchors', 'description', 'style', 'artifacts']),
-		{ uniqueItems: true },
-	),
-	feedback: str(),
-	styleReferenceFeedback: opt(str()),
-})
-const contentSchema = obj({ content: str({ minLength: 1 }) })
-const expressionContentSchema = obj({
-	content: str({ minLength: 1 }),
-	expressionCue: str({ minLength: 1 }),
-})
 
 function hasTextOnlyCharacterStyle(drawing: Drawing) {
 	return (
@@ -187,7 +177,6 @@ async function auditPreview(image: Buffer) {
 
 const isMissing = (error: unknown) =>
 	error instanceof Error && 'code' in error && error.code === 'ENOENT'
-const moderationHint = '上一次生成被内容审核拒绝，请收敛描写'
 const baseKeep = ['脸型', '发型', '瞳色', '服装', '姿势', '取景', '画风']
 const registryWrites = new Map<string, Promise<unknown>>()
 const isDrawnBase = ({ type, status }: RegistryEntry) =>
@@ -212,41 +201,6 @@ export class ArtProduction {
 
 	async registry(): Promise<AssetRegistry> {
 		return resolveRegistry(this.project, this.options.readScope ?? this.scope)
-	}
-
-	private reviewPath(entry: RegistryEntry) {
-		return this.scoped(
-			`source/production/art/${createHash('sha256').update(entry.path).digest('hex')}.pending-review.json`,
-		)
-	}
-
-	hasPendingReview(assetId: string) {
-		const read = <T>(path: string): T | undefined => {
-			try {
-				return JSON.parse(readFileSync(join(this.project.root, path), 'utf8'))
-			} catch (error) {
-				if (isMissing(error)) return
-				throw error
-			}
-		}
-		for (const scope of scopeLevels(
-			this.options.readScope ?? this.scope,
-		).reverse()) {
-			const registry = read<AssetRegistry>(
-				projectFiles.assetRegistry(scope).path,
-			)
-			const entry = registry?.entries.find(({ id }) => id === assetId)
-			if (!entry) continue
-			const pending = read<PendingPaint>(this.reviewPath(entry))
-			return (
-				!!pending &&
-				typeof pending.settingsVersion === 'string' &&
-				'prompt' in pending &&
-				typeof pending.prompt === 'string' &&
-				!!pending.png
-			)
-		}
-		return false
 	}
 
 	private async persistRegistry(registry: AssetRegistry) {
@@ -313,7 +267,6 @@ export class ArtProduction {
 		job: ArtJob,
 		bible: ArtBible,
 		cg?: CgReferences,
-		resumingBudget = false,
 		replacePlaceholder = false,
 		framingRecovery?: string,
 	): Promise<ImageJobResult> {
@@ -324,7 +277,6 @@ export class ArtProduction {
 			bible,
 			cg,
 			undefined,
-			resumingBudget,
 			replacePlaceholder,
 			framingRecovery,
 		).finally(() => this.pendingDraws.delete(job.assetId))
@@ -379,6 +331,92 @@ export class ArtProduction {
 		return this.drawRegistered(job, bible, cg, target)
 	}
 
+	/**
+	 * Persist every audited candidate of a review-exhausted base asset,
+	 * best-first, through the normal postprocess chain. The files live under
+	 * `candidates/attention/<assetId>/` until a human pick adopts one through
+	 * {@link pickCandidate}; nothing is written to the asset path itself.
+	 */
+	private async persistAttentionCandidates(
+		assetId: string,
+		candidates: readonly { png: Buffer; audit: VisualAudit }[],
+		output: Dimensions,
+	) {
+		const persisted: { id: string; path: string }[] = []
+		for (const [position, candidate] of candidates.entries()) {
+			// The rank prefix keeps the directory listing best-first even after
+			// the paint session that wrote the files is gone.
+			const id = `${String(position + 1).padStart(2, '0')}-${randomUUID()}`
+			const path = this.scoped(`candidates/attention/${assetId}/${id}.webp`)
+			const profile = await this.saveWebp(
+				path,
+				candidate.png,
+				output,
+				this.configuredProfile(),
+				true,
+			)
+			await this.writeRegistry(() => recordProfile(this.project, path, profile))
+			persisted.push({ id, path })
+		}
+		return persisted
+	}
+
+	/** Candidates persisted for a review-exhausted base asset, best-first. */
+	async attentionCandidates(assetId: string) {
+		const directory = join(
+			this.project.root,
+			this.scoped(`candidates/attention/${assetId}`),
+		)
+		try {
+			const files = await readdir(directory)
+			return files
+				.filter((file) => file.endsWith('.webp'))
+				.sort()
+				.map((file) => ({
+					id: file.replace(/\.webp$/, ''),
+					path: this.scoped(`candidates/attention/${assetId}/${file}`),
+				}))
+		} catch (error) {
+			if (isMissing(error)) return []
+			throw error
+		}
+	}
+
+	/**
+	 * Install a manually picked attention candidate as the asset. Bytes flow
+	 * through the base postprocess profile exactly like {@link adopt}; the
+	 * registry entry flips to `drawn` so dependent variants can draw.
+	 */
+	pickCandidate(assetId: string, candidateId: string) {
+		return this.writeRegistry(async () => {
+			const candidates = await this.attentionCandidates(assetId)
+			const picked = candidates.find(({ id }) => id === candidateId)
+			if (!picked)
+				throw new Error(`Unknown attention candidate: ${candidateId}`)
+			const registry = await this.registry()
+			const entry = registry.entries.find((item) => item.id === assetId)
+			if (!entry) throw new Error(`Unregistered asset: ${assetId}`)
+			if (entry.status !== 'needs_attention')
+				throw new Error(`Asset is not waiting for a pick: ${assetId}`)
+			const profiles = await readProfiles(this.project)
+			const profile = profiles[picked.path]?.profile ?? this.resizeProfile()
+			if (isDrawnBase(entry))
+				checkVariantProfile(
+					profiles[entry.path]?.profile ?? this.resizeProfile(),
+					profile,
+				)
+			await this.project.writeFile(
+				entry.path,
+				await this.project.readFile(picked.path),
+			)
+			await recordProfile(this.project, entry.path, profile)
+			entry.status = 'drawn'
+			delete entry.mattingUnavailableIssue
+			await this.persistRegistry(registry)
+			return entry.path
+		})
+	}
+
 	adopt(id: string, source: string) {
 		return this.writeRegistry(async () => {
 			const registry = await this.registry()
@@ -408,7 +446,6 @@ export class ArtProduction {
 		bible: ArtBible,
 		cg?: CgReferences,
 		redraw?: { path: string; instruction?: string },
-		resumingBudget = false,
 		replacePlaceholder = false,
 		framingRecovery?: string,
 	): Promise<ImageJobResult> {
@@ -548,6 +585,12 @@ export class ArtProduction {
 		const output = base
 			? await sharp(base).metadata()
 			: this.outputSize(portrait)
+		// Base assets (no baseAssetId) draw 2 concurrent candidates per round for
+		// the reviewer to score and the best to win (spec §4.6), capped at the
+		// configured concurrency so the scheduler's slot accounting matches the
+		// actual fan-out; variants and expressions always derive from their base
+		// and draw exactly one.
+		const baseAsset = !('baseAssetId' in job)
 		const result = await this.paint(
 			drawing,
 			target,
@@ -555,13 +598,11 @@ export class ArtProduction {
 			Boolean(base),
 			false,
 			undefined,
-			redraw
-				? undefined
-				: {
-						path: this.reviewPath(entry),
-						resume: resumingBudget,
-						framingRecovery,
-					},
+			redraw ? undefined : framingRecovery,
+			redraw || !baseAsset
+				? 1
+				: Math.min(2, Math.max(1, this.options.image.concurrency)),
+			entry.id,
 		).catch((error: unknown) => {
 			if (!(error instanceof MattingUnavailableError)) throw error
 			return { issue: error.message, reason: 'matting_unavailable' } as const
@@ -572,16 +613,44 @@ export class ArtProduction {
 					? { status: 'unsupported', issue: result.issue }
 					: this.savePlaceholder(entry.id, result.issue, result.reason)
 			}
+			// Any stop on a base asset with audited candidates is a manual-pick
+			// state, never a placeholder: every candidate persists best-first
+			// for the creator (spec §4.6). Variants, redraws, and candidateless
+			// failures keep their unsupported/placeholder fallbacks.
+			if (
+				!redraw &&
+				baseAsset &&
+				result.auditedCandidates?.length &&
+				(entry.type === 'character' ||
+					entry.type === 'location' ||
+					entry.type === 'cg')
+			) {
+				const candidates = await this.persistAttentionCandidates(
+					entry.id,
+					result.auditedCandidates,
+					output,
+				)
+				if (candidates.length) {
+					await this.writeRegistry(() =>
+						this.update(entry.id, 'needs_attention'),
+					)
+					return {
+						status: 'needs_attention',
+						issue: result.issue,
+						candidates,
+					}
+				}
+			}
 			const unsupported =
 				result.stop === 'unsupported' ||
 				result.stop === 'provider-unsupported' ||
 				(result.stop === 'retries' && result.issue === spriteFrameIssue)
-			return unsupported || redraw
-				? {
-						status: unsupported ? 'unsupported' : 'placeholder',
-						issue: result.issue,
-					}
-				: this.savePlaceholder(entry.id, result.issue)
+			if (unsupported || redraw)
+				return {
+					status: unsupported ? 'unsupported' : 'placeholder',
+					issue: result.issue,
+				}
+			return this.savePlaceholder(entry.id, result.issue)
 		}
 		const profileSource =
 			foundBase ?? (redraw && isDrawnBase(entry) ? entry : undefined)
@@ -617,13 +686,15 @@ export class ArtProduction {
 	}
 
 	private styleReferences(style: Style): Drawing['references'] {
-		return (style.references ?? [])
-			.slice(0, 3)
-			.map(({ path, description }) => ({
-				path,
-				role: 'style',
-				label: description,
-			}))
+		// No cap here: the product rule (1 main visual + at most 2 supplemental)
+		// is enforced when the visual confirmation is written, so the bible never
+		// holds more style references; the provider-side reference budget is
+		// applied where the references are consumed (imageReferenceLimit).
+		return (style.references ?? []).map(({ path, description }) => ({
+			path,
+			role: 'style',
+			label: description,
+		}))
 	}
 
 	private configuredProfile(): Profile {
@@ -679,7 +750,9 @@ export class ArtProduction {
 		derived = false,
 		optionalReference = false,
 		candidateBudget?: CostumeCandidateBudget,
-		checkpoint?: ReviewCheckpoint,
+		framingRecovery?: string,
+		candidateCount = 1,
+		scopeId?: string,
 	) {
 		this.render ??= imageRenderer(
 			this.options.image,
@@ -687,7 +760,10 @@ export class ArtProduction {
 			this.options.imageGenerationReplay,
 		)
 		const render = this.render
-		const references = drawing.references.slice(0, 16)
+		const referenceLimit = imageReferenceLimit(
+			imageProvider(this.options.image.baseUrl, this.options.image.model),
+		)
+		const references = drawing.references.slice(0, referenceLimit)
 		const auditRefs = await Promise.all(
 			references.map(async (ref, i) => {
 				const image = sharp(await this.project.readFile(ref.path))
@@ -702,340 +778,405 @@ export class ArtProduction {
 		const expression = drawing.kind === 'expression'
 		const forGeneration = generationReferenceFilter(auditDrawing)
 		const textOnlyStyle = hasTextOnlyCharacterStyle(auditDrawing)
-		const refs = auditRefs.filter((_, index) =>
-			forGeneration(references[index]),
-		)
+		// Reference bytes by path: retry strategies reorder or drop entries in
+		// the working copy, and each round's generation refs must follow the
+		// working order so the image model receives exactly what the compiled
+		// prompt declares.
+		const refBytes = new Map<string, Buffer>()
+		references.forEach((reference, index) => {
+			if (!refBytes.has(reference.path))
+				refBytes.set(reference.path, auditRefs[index])
+		})
 		const promptDrawing = {
 			...drawing,
 			references: references.filter(forGeneration),
 		}
+		const generationRefs = (drawingRefs: Drawing['references']) =>
+			drawingRefs.flatMap((reference) => {
+				const bytes = refBytes.get(reference.path)
+				return bytes ? [bytes] : []
+			})
 		const brief = [
 			drawing.description,
 			expression ? undefined : drawing.characterDescriptionFallback,
 		]
 			.filter(Boolean)
 			.join('；')
-		const painter = derived
+		// Journaling needs the work scope; candidates() (confirm point 1) runs
+		// before production starts and has none — those runs stay unjournaled.
+		const readScope = this.options.readScope ?? this.scope
+		const workId = readScope.level === 'work' ? readScope.workId : undefined
+		const unit = scopeId ?? drawing.kind
+		const painterConnection = derived
 			? this.options.fast
 			: transparent
 				? (this.options.portrait ?? this.options.main)
 				: this.options.main
+		const signal = this.options.signal
+		const painterCtx = this.agentContext(painterConnection)
+		const visualCtx = this.agentContext(this.options.visual, true)
 		let issue = '没有生成可用图片。'
-		let feedback = checkpoint?.framingRecovery
+		let feedback = framingRecovery
 			? 'Keep the entire head and both sides of the character inside the canvas, with clear transparent margins at the top and sides.'
 			: ''
 		let reviewed: Buffer | undefined
 		let neededUnavailableMatting = false
+		// Every technically valid candidate across all rounds, best-audit first;
+		// persisted when a base asset exhausts its retries into `needs_attention`.
+		const auditedCandidates: { png: Buffer; audit: VisualAudit }[] = []
 		const stopped = (stop: PaintStop, message = issue) => ({
 			issue: message,
 			reviewed,
 			stop,
+			auditedCandidates,
 			mainWouldOffer:
 				!neededUnavailableMatting &&
 				(stop === 'retries' || stop === 'moderation'),
 		})
 		let moderated = false
+		// The non-graphic constraint reaches the painter two ways: up front
+		// for a desensitized work, or on the retry after a policy block (spec
+		// §4.9) regardless of the work's desensitization.
+		const nonGraphic =
+			'Keep the adaptation non-graphic. Use implication instead of explicit detail.'
 		const moderationGuidance = this.options.desensitized
-			? 'Keep the adaptation non-graphic. Use implication instead of explicit detail.'
+			? nonGraphic
 			: undefined
-		const adaptExpression = expression && !!moderationGuidance
 		let attempt = 0
-		let legacyCheckpoint =
-			!this.options.desensitized && !checkpoint?.framingRecovery
-		let rewritten: string | undefined
-		let expressionCue: string | undefined
-		const settingsVersion = checkpoint
-			? createHash('sha256')
-					.update(
-						JSON.stringify([
-							auditDrawing,
-							target,
-							transparent,
-							derived,
-							auditRefs.map((reference) =>
-								createHash('sha256').update(reference).digest('hex'),
-							),
-							...(moderationGuidance ? [moderationGuidance] : []),
-							...(adaptExpression ? ['adapted expression cue'] : []),
-							...(checkpoint.framingRecovery
-								? [checkpoint.framingRecovery]
-								: []),
-						]),
-					)
-					.digest('hex')
-			: ''
-		const clearReview = async () => {
-			if (checkpoint)
-				await rm(join(this.project.root, checkpoint.path), { force: true })
-		}
-		const savePaint = async (next: PaintContinuation) => {
-			if (!checkpoint) return
-			const pending: PendingPaint = {
-				settingsVersion,
-				attempt,
-				moderated,
-				...next,
-			}
-			await this.project.writeFile(checkpoint.path, JSON.stringify(pending))
-		}
+		let slots: PainterSlots | undefined
+		let adjustment: RetryAdjustment | undefined = feedback
+			? { kind: 'technical', note: feedback }
+			: undefined
+		// Reference-mutation retry strategies apply to a per-round working copy;
+		// the original drawing stays untouched for the audit prompt.
+		let working = promptDrawing
+		let identityStrengthened = false
 		let boundedRefs: Promise<Buffer[]> | undefined
-		const audit = async (
+		const auditOne = async (
 			png: Buffer,
-			prompt: string,
-			preview: Awaited<ReturnType<typeof auditPreview>>,
-		) => {
-			try {
-				boundedRefs ??= Promise.all(
-					auditRefs.map(
-						async (reference) => (await boundAuditImage(reference)).png,
-					),
-				)
-				const judge = await artJson(
-					this.options.visual,
-					prompt,
-					auditSchema,
-					{ ...this.options, reasoningRetry: true },
-					[preview.png, ...(await boundedRefs)],
-				)
-				if (judge.pass && judge.failedChecks.length === 0) {
-					await clearReview()
-					return true
-				}
-				issue = feedback =
-					judge.feedback || `视觉审核未通过：${judge.failedChecks.join('、')}`
-				if (attempt <= this.options.image.retries)
-					await savePaint({ feedback, png: png.toString('base64') })
-				else await clearReview()
-				return false
-			} catch (error) {
-				if (error instanceof SpendBudgetError)
-					await savePaint({ prompt, png: png.toString('base64') })
-				throw error
-			}
-		}
-		if (checkpoint?.resume) {
-			const saved = await this.file(checkpoint.path)
-			if (saved) {
-				const pending: PendingPaint = JSON.parse(saved.toString())
-				if (pending.settingsVersion === settingsVersion) {
-					attempt = pending.attempt
-					moderated = pending.moderated
-					if ('feedback' in pending) {
-						issue = feedback = pending.feedback
-						rewritten = pending.rewritten
-						expressionCue = pending.expressionCue
-						reviewed = pending.png
-							? Buffer.from(pending.png, 'base64')
-							: undefined
-					} else {
-						reviewed = Buffer.from(pending.png, 'base64')
-						if (
-							await audit(
-								reviewed,
-								pending.prompt,
-								await auditPreview(reviewed),
-							)
-						)
-							return { png: reviewed }
-					}
-				} else {
-					legacyCheckpoint = false
-					await clearReview()
-				}
-			}
-		} else {
-			await clearReview()
+			round: number,
+			index: number,
+			roundSlots: PainterSlots,
+		): Promise<VisualAudit> => {
+			boundedRefs ??= Promise.all(
+				auditRefs.map(
+					async (reference) => (await boundAuditImage(reference)).png,
+				),
+			)
+			const preview = await auditPreview(png)
+			// The audit always compares against the stable original reference set
+			// (never the per-round retry mutations): the auditor judges identity
+			// and style against the same anchors every round.
+			const auditDrawingPrompt = compileImagePrompt(
+				textOnlyStyle ? promptDrawing : { ...promptDrawing, references },
+				roundSlots,
+				undefined,
+				2,
+			)
+			return auditImage(
+				visualCtx,
+				[{ png: preview.png }, ...(await boundedRefs).map((png) => ({ png }))],
+				{
+					kind: drawing.kind,
+					imagePrompt: auditDrawingPrompt,
+					brief:
+						moderationGuidance || moderated ? compileSlots(roundSlots) : brief,
+					...(roundSlots.expressionCue
+						? { expressionCue: roundSlots.expressionCue }
+						: {}),
+					...(expression
+						? { preservation: expressionPreservation(drawing) }
+						: {}),
+					...(textOnlyStyle ? { textOnlyStyle: drawing.style } : {}),
+					...(textOnlyStyle &&
+					promptDrawing.references.length < auditRefs.length
+						? {
+								styleAdvisory: [
+									...references.flatMap(({ role }, index) =>
+										role === 'style'
+											? [`Image ${index + 2} is a style reference only.`]
+											: [],
+									),
+									'The painter cannot see the style images. Put differences that are not specified in the written style description in the optional styleReferenceFeedback string. Treat these as advisory only: they must not affect the scores, failedChecks, or blocking feedback. Describe style differences and concrete corrections in words; do not refer to reference images by number.',
+								].join(' '),
+							}
+						: {}),
+					...(moderationGuidance || moderated
+						? { moderationGuidance: moderationGuidance ?? nonGraphic }
+						: {}),
+					...(preview.transparencyHint
+						? { transparencyHint: preview.transparencyHint }
+						: {}),
+				},
+				`audit:${unit}:${round}:${index}`,
+				workId,
+			)
 		}
 		while (attempt <= this.options.image.retries) {
-			let content = rewritten
-			if (content === undefined) {
-				await savePaint({ feedback, png: reviewed?.toString('base64') })
-				const prompt = [
-					'Write only visible content for the image; return JSON {"content":"..."}. Write positive factual prose, never negative prompts. Describe facial expression through brow, eye and mouth movements. For dark scenes use light, shadow and silhouettes. If moderation declined, omit graphic detail and use non-graphic visual atmosphere instead.',
-					`${drawing.kind}: ${brief}`,
-					expression
-						? `Character preservation context (not part of the expression cue): ${expressionPreservation(drawing)}.`
-						: undefined,
-					adaptExpression
-						? 'Also return "expressionCue": separately restate the saved expression requirement as non-graphic brow, eye and mouth movements. Preserve the requested emotion and intensity, independent of the painter content and retry feedback.'
-						: undefined,
-					feedback,
-					moderationGuidance,
-				]
-					.filter(Boolean)
-					.join('\n')
-				const rewrite = await artJson<{
-					content: string
-					expressionCue?: string
-				}>(
-					painter,
-					prompt,
-					adaptExpression ? expressionContentSchema : contentSchema,
+			if (!slots) {
+				const result = await runStructured(
 					{
-						...this.options,
-						maxTokens: 1024,
-						reasoningRetry: true,
+						...painterSlotSpec(),
+						role: derived ? 'fast' : 'main',
+						scope: {
+							stage: 'draw',
+							workId,
+							key: `painter:${unit}:${attempt}`,
+						},
 					},
+					painterSlotInput(drawing, brief, {
+						...(feedback ? { feedback } : {}),
+						...(moderationGuidance || moderated
+							? { moderationGuidance: moderationGuidance ?? nonGraphic }
+							: {}),
+					}),
+					painterCtx,
 				)
-				content = rewrite.content
-				expressionCue = rewrite.expressionCue
-				await savePaint({
-					feedback,
-					rewritten: content,
-					expressionCue,
-					png: reviewed?.toString('base64'),
-				})
-			}
-			const describe = (
-				firstReference: number,
-				issue = '',
-				input = promptDrawing,
-			) =>
-				drawingPrompt(
-					adaptExpression && expressionCue
-						? { ...input, description: expressionCue }
-						: input,
-					content,
-					issue,
-					firstReference,
-				)
-			const result = await render(
-				describe(1, feedback),
-				refs,
-				target,
-				transparent,
-				checkpoint && this.options.replay?.checkpointDirectory
-					? {
-							job: createHash('sha256').update(checkpoint.path).digest('hex'),
-							settingsVersion,
-							ordinal: attempt,
-							legacy: legacyCheckpoint,
-						}
-					: undefined,
-			)
-			rewritten = undefined
-			feedback = ''
-			if ('error' in result) {
-				this.options.signal?.throwIfAborted()
-				issue = result.error.message
-				if (result.doNotRegenerate) return stopped('provider-outcome')
-				if (result.error.code === 'unsupported')
-					return stopped('provider-unsupported')
-				if (result.error.code === 'moderation') {
-					if (optionalReference && (result.referenceModerated || moderated))
-						return stopped('reference')
-					if (moderated) return stopped('moderation')
+				if (result.status === 'escalated')
+					throw new Error(`Painter slots escalated: ${result.reason}`)
+				if (result.status === 'policy_blocked') {
+					// A moderated slot fill is the asset-level policy block (spec
+					// §4.9): the painter rewrites under the non-graphic constraint
+					// once; a second block ends the asset in the moderation stop.
+					if (moderated) return stopped('moderation', '画面内容被审核拒绝。')
 					moderated = true
-					feedback = moderationHint
+					adjustment = { kind: 'moderation' }
 					continue
 				}
-				attempt++
+				slots = result.value
+				// The feedback went into the refill input; keeping it around any
+				// longer would leak it into unrelated technical-retry notes.
+				feedback = ''
+			}
+			const roundSlots = slots
+			const prompt = compileImagePrompt(working, roundSlots, adjustment, 1)
+			adjustment = undefined
+			// Base assets draw `candidateCount` concurrent samples of the same
+			// compiled prompt; diversity comes from the image model's sampling.
+			const roundRefs = generationRefs(working.references)
+			const generations = await Promise.all(
+				Array.from({ length: candidateCount }, () =>
+					render(prompt, roundRefs, target, transparent),
+				),
+			)
+			type RoundCandidate = { png: Buffer; audit: VisualAudit }
+			const round: RoundCandidate[] = []
+			let roundIssue = ''
+			let roundStop: { stop: PaintStop; message?: string } | undefined
+			let generationFailed = 0
+			let generationModerated = false
+			let auditModerated = false
+			// Both candidates of a round audit concurrently: the audits are
+			// independent visual reviews and the round only continues once every
+			// technically valid candidate has its scores.
+			const audits: Promise<void>[] = []
+			for (const [index, result] of generations.entries()) {
+				if ('error' in result) {
+					signal?.throwIfAborted()
+					generationFailed++
+					roundIssue = result.error.message
+					if (result.doNotRegenerate) roundStop = { stop: 'provider-outcome' }
+					else if (result.error.code === 'unsupported')
+						roundStop = { stop: 'provider-unsupported' }
+					else if (result.error.code === 'moderation') {
+						if (optionalReference && (result.referenceModerated || moderated))
+							roundStop = { stop: 'reference' }
+						else if (moderated) roundStop = { stop: 'moderation' }
+						else generationModerated = true
+					}
+					continue
+				}
+				const checks = {
+					transparent,
+					base: derived ? roundRefs[0] : undefined,
+					variant: drawing.kind === 'variant',
+				}
+				let checked = await checkImage(result.bytes, target, checks)
+				if ('issue' in checked && checked.unsupported) {
+					let recovered: Buffer | undefined
+					try {
+						recovered = await removeBackground(result.bytes, signal)
+					} catch (error) {
+						signal?.throwIfAborted()
+						if (error instanceof MattingUnavailableError) {
+							if (!candidateBudget) throw error
+							neededUnavailableMatting = true
+							candidateBudget.matting.error = error
+						}
+					}
+					if (recovered) checked = await checkImage(recovered, target, checks)
+					else if (!('issue' in checked && !checked.unsupported)) {
+						// Matting unavailable or unrecoverable transparency failure:
+						// the candidate is not auditable; count it as a technical stop
+						// only when no other candidate this round fares better.
+						roundIssue = checked.issue
+						continue
+					}
+				}
+				if ('issue' in checked) {
+					if (checked.unsupported) {
+						roundStop = { stop: 'unsupported', message: checked.issue }
+						continue
+					}
+					roundIssue = checked.issue
+					feedback = checked.issue
+					continue
+				}
+				reviewed = checked.png
+				audits.push(
+					auditOne(checked.png, attempt, index, roundSlots).then(
+						(audit) => {
+							round.push({ png: checked.png, audit })
+						},
+						(error: unknown) => {
+							// A policy-blocked audit is the audit-level moderation event
+							// (spec §4.9): the candidate cannot be scored this round; the
+							// retry carries the non-graphic constraint to both painter and
+							// auditor, and a repeated block ends the asset as moderated.
+							if (error instanceof VisualAuditPolicyBlocked)
+								auditModerated = true
+							else throw error
+						},
+					),
+				)
+			}
+			await Promise.all(audits)
+			auditedCandidates.push(...round)
+			auditedCandidates.sort((a, b) => compareAudits(a.audit, b.audit))
+			if (roundStop && round.length === 0)
+				return stopped(roundStop.stop, roundStop.message ?? roundIssue)
+			if (generationModerated && round.length === 0) {
+				moderated = true
+				slots = undefined
+				adjustment = { kind: 'moderation' }
+				continue
+			}
+			if (auditModerated) {
+				if (moderated) return stopped('moderation', '画面内容被审核拒绝。')
+				moderated = true
+				slots = undefined
+				adjustment = { kind: 'moderation' }
 				continue
 			}
 			attempt++
-			const checks = {
-				transparent,
-				base: derived ? refs[0] : undefined,
-				variant: drawing.kind === 'variant',
+			const passing = round.filter(({ audit }) => auditPassed(audit))
+			if (passing.length) {
+				passing.sort((a, b) => compareAudits(a.audit, b.audit))
+				return { png: passing[0].png }
 			}
-			let nativeTransparency: boolean | undefined
-			let checked = await checkImage(result.bytes, target, {
-				...checks,
-				onTransparency: candidateBudget
-					? (transparentEnough) => {
-							nativeTransparency = transparentEnough
-						}
-					: undefined,
-			})
-			if (candidateBudget && nativeTransparency !== undefined) {
-				candidateBudget.opaqueStreak = nativeTransparency
-					? 0
-					: candidateBudget.opaqueStreak + 1
-				if (
-					candidateBudget.matting.error &&
-					candidateBudget.opaqueStreak >= opaqueCandidateLimit
-				) {
-					return stopped('matting', candidateBudget.matting.error.message)
-				}
-			}
-			if ('issue' in checked && checked.unsupported) {
-				let recovered: Buffer
-				try {
-					recovered = await removeBackground(result.bytes, this.options.signal)
-				} catch (error) {
-					this.options.signal?.throwIfAborted()
-					if (error instanceof MattingUnavailableError) {
-						if (candidateBudget) {
-							neededUnavailableMatting = true
-							candidateBudget.matting.error = error
-							if (
-								reviewed &&
-								attempt <= this.options.image.retries &&
-								candidateBudget.opaqueStreak < opaqueCandidateLimit
-							) {
-								feedback = issue
-								continue
-							}
-							return stopped('matting', error.message)
-						}
-						throw error
-					}
-					return stopped('unsupported', checked.issue)
-				}
-				checked = await checkImage(recovered, target, checks)
-			}
-			if ('issue' in checked) {
-				if (checked.unsupported) return stopped('unsupported', checked.issue)
-				if (
-					nativeTransparency === false &&
-					candidateBudget?.matting.error &&
-					attempt > this.options.image.retries
-				)
-					return stopped('matting', candidateBudget.matting.error.message)
-				issue = feedback = checked.issue
+			if (round.length === 0) {
+				issue = roundIssue || issue
+				if (generationFailed && !roundIssue) issue = '没有生成可用图片。'
+				if (attempt > this.options.image.retries) break
+				// Technical-check failures carry their issue verbatim into the next
+				// prompt compile; pure provider/generation failures retry unchanged.
+				adjustment = feedback
+					? { kind: 'technical', note: feedback }
+					: undefined
+				feedback = ''
 				continue
 			}
-			reviewed = checked.png
-			const preview = await auditPreview(checked.png)
-			const passed = await audit(
-				checked.png,
-				[
-					expression
-						? 'Visually audit the first image. Image 2 is the accepted base. Check the requested facial expression against the saved cue (description); verify identity, anchors and key colors against the base and preservation context. Reject unintended changes outside the face, including pose, silhouette, framing, transparency, colors, shading and linework. Judge style only by preservation of the accepted base, not by matching any other look. Check for artifacts independently.'
-						: 'Visually audit the first image. Compare identity against costume/base images, not unrelated style characters. Verify each anchor feature and key color, description and composition, style, and artifacts independently.',
-					preview.transparencyHint,
-					moderationGuidance,
-					'Return JSON {"pass":boolean,"failedChecks":[],"feedback":"..."}. Valid failedChecks: identity, anchors, description, style, artifacts.',
-					textOnlyStyle
-						? `Judge the blocking style check only against this written style description: ${drawing.style}`
-						: undefined,
-					textOnlyStyle && refs.length < auditRefs.length
-						? [
-								...references.flatMap(({ role }, index) =>
-									role === 'style'
-										? [`Image ${index + 2} is a style reference only.`]
-										: [],
-								),
-								'The painter cannot see the style images. Put differences that are not specified in the written style description in the optional styleReferenceFeedback string. Treat these as advisory only: they must not affect pass, failedChecks, or blocking feedback. Describe style differences and concrete corrections in words; do not refer to reference images by number.',
-							].join(' ')
-						: undefined,
-					moderationGuidance
-						? `Adapted image brief: ${content}`
-						: `Original image brief (verify independently of the painter's rewrite): ${brief}`,
-					adaptExpression
-						? `Saved expression cue (adapted; verify independently of the painter's rewrite): ${expressionCue}`
-						: undefined,
-					expression
-						? `Character preservation context: ${expressionPreservation(drawing)}.`
-						: describe(2, '', textOnlyStyle ? promptDrawing : auditDrawing),
-				]
-					.filter(Boolean)
-					.join('\n'),
-				preview,
-			)
-			if (passed) return checked
+			// Review rejections: the worst failing check across the round's best
+			// candidate picks the retry strategy (spec §4.6).
+			const best = round.sort((a, b) => compareAudits(a.audit, b.audit))[0]
+			const worst = worstFailure(best.audit)
+			issue = feedback =
+				best.audit.feedback ||
+				`视觉审核未通过：${best.audit.failedChecks.join('、')}`
+			if (attempt > this.options.image.retries) break
+			switch (worst) {
+				case 'artifacts':
+					adjustment = { kind: 'reseed' }
+					break
+				case 'description':
+					slots = undefined
+					adjustment = { kind: 'reslot', note: feedback }
+					break
+				case 'style': {
+					const styleCount = working.references.filter(
+						({ role }) => role === 'style',
+					).length
+					if (styleCount > 1) {
+						// Drop the trailing supplemental style reference: the leading
+						// main visual is the confirmed style target, the supplements are
+						// the adjustable noise.
+						const lastStyle = working.references
+							.map(({ role }) => role)
+							.lastIndexOf('style')
+						working = {
+							...working,
+							references: working.references.filter(
+								(_, index) => index !== lastStyle,
+							),
+						}
+					}
+					// Text-only-style characters get the auditor's advisory wording
+					// in place of the reference comparison the painter cannot see.
+					adjustment = {
+						kind: 'style',
+						note: best.audit.styleReferenceFeedback ?? feedback,
+					}
+					break
+				}
+				case 'identity':
+				case 'anchors': {
+					if (!identityStrengthened) {
+						identityStrengthened = true
+						const identity = working.references.filter(
+							({ role }) => role === 'identity' || role === 'base',
+						)
+						const rest = working.references.filter(
+							({ role }) => role !== 'identity' && role !== 'base',
+						)
+						working = {
+							...working,
+							references: [...identity, ...rest].slice(0, referenceLimit),
+						}
+					}
+					adjustment = { kind: 'identity', note: feedback }
+					break
+				}
+				default:
+					adjustment = { kind: 'reseed' }
+			}
+			// Reslot retries refill the slots with the audit feedback as input,
+			// so keep it alive until the refill consumes it; every other
+			// strategy already baked the note into the adjustment.
+			if (slots) feedback = ''
 		}
+		// Matting-unavailable dominates the stop reason only when nothing valid
+		// was ever produced: with audited candidates the review feedback is the
+		// actionable failure, not the missing matting.
+		if (
+			neededUnavailableMatting &&
+			candidateBudget?.matting.error &&
+			auditedCandidates.length === 0
+		)
+			return stopped('matting', candidateBudget.matting.error.message)
 		return stopped('retries')
+	}
+
+	private agentContext(connection: TextConnection, vision = false) {
+		const model = buildTextModel(connection, vision)
+		const stream = createTextStream({
+			fetch: this.options.replay
+				? createReplayFetch(this.options.replay)
+				: undefined,
+		})
+		return {
+			model,
+			stream: (current, context, streamOptions) =>
+				usagePhase('draw', () =>
+					stream(current, context, {
+						...streamOptions,
+						apiKey: connection.apiKey,
+						signal: this.options.signal,
+					} as Parameters<typeof stream>[2]),
+				),
+			apiKey: connection.apiKey,
+			db: this.project.database,
+			signal: this.options.signal,
+		} satisfies AgentContext
 	}
 
 	async candidates(
@@ -1070,41 +1211,57 @@ export class ArtProduction {
 			await this.writeRegistry(() => recordProfile(this.project, path, profile))
 		}
 		const style = bible.style.description
-		const mainVisuals: Candidate[] = []
+		// Confirm-point-1 candidates are independent images: main visuals, costume
+		// candidates and EPUB-illustration edits all generate concurrently through
+		// one lane pool bounded by the configured image concurrency (spec §2.7).
+		const lanes = pool(Math.max(1, this.options.image.concurrency))
+
+		// ---- job assembly (deterministic order; execution is concurrent) ----
+		type VisualJob = {
+			group: { kind: 'main'; index: number } | { kind: 'costume'; key: string }
+			id: string
+			path: string
+			fallbackPath: string
+			drawing: Drawing
+			portrait: boolean
+			optionalReference: boolean
+			budget?: CostumeCandidateBudget
+		}
+		const jobs: VisualJob[] = []
+		const mainPaths: { id: string; path: string }[] = []
 		for (const i of [1, 2, 3]) {
 			const id = `visual-${i}`
 			const path =
 				i === 1 && creatorMainVisual
 					? creatorMainVisual
 					: cachePath(`candidates/style/${id}.webp`)
-			if (path !== creatorMainVisual && !(await this.file(path))) {
-				const result = await this.paint(
-					{
-						kind: 'main-visual',
-						description: `构图候选 ${i}：${style}`,
-						style,
-						references: this.styleReferences(bible.style),
-						characters: [],
-						keep: [],
-					},
-					this.nativeSize(false),
-					false,
-				)
-				const png =
-					'png' in result
-						? result.png
-						: result.mainWouldOffer
-							? result.reviewed
-							: undefined
-				if (!png)
-					throw new Error(
-						'issue' in result ? result.issue : '没有生成可用图片。',
-					)
-				await persistCandidate(path, png, false)
-			}
-			mainVisuals.push({ id, cachePath: path })
+			mainPaths.push({ id, path })
+			if (path === creatorMainVisual) continue
+			jobs.push({
+				group: { kind: 'main', index: i - 1 },
+				id,
+				path,
+				fallbackPath: path.replace(/\.webp$/, '-fallback.webp'),
+				drawing: {
+					kind: 'main-visual',
+					description: `构图候选 ${i}：${style}`,
+					style,
+					references: this.styleReferences(bible.style),
+					characters: [],
+					keep: [],
+				},
+				portrait: false,
+				optionalReference: false,
+			})
 		}
-		const characters: VisualCandidates['characters'] = []
+		type CostumeGroup = {
+			key: string
+			characterId: string
+			costumeId: string
+			order: { id: string; path: string; fallbackPath: string }[]
+			budget: { edit: CostumeCandidateBudget; generate: CostumeCandidateBudget }
+		}
+		const costumeGroups: CostumeGroup[] = []
 		for (const character of bible.characters) {
 			if (
 				!character.major ||
@@ -1113,8 +1270,8 @@ export class ArtProduction {
 			)
 				continue
 			const budget = {
-				edit: { matting, opaqueStreak: 0 },
-				generate: { matting, opaqueStreak: 0 },
+				edit: { matting },
+				generate: { matting },
 			}
 			const illustration = illustrations?.get(character.id)
 			const illustrationKey = illustration
@@ -1123,61 +1280,18 @@ export class ArtProduction {
 						.digest('hex')
 				: undefined
 			for (const costume of character.costumes ?? []) {
-				const candidates: Candidate[] = []
-				let fallback: (Candidate & { png?: Buffer }) | undefined
-				let failure: Error | undefined
-				const collect = async (
-					id: string,
-					drawing: Drawing,
-					path: string,
-					optionalReference = false,
-				) => {
-					if (await this.file(path)) {
-						candidates.push({ id, cachePath: path })
-						return true
-					}
-					const fallbackPath = path.replace(/\.webp$/, '-fallback.webp')
-					if (await this.file(fallbackPath)) {
-						fallback ??= { id, cachePath: fallbackPath }
-						return false
-					}
-					const usesEdit = drawing.references.some(
-						generationReferenceFilter(drawing),
-					)
-					const mode = usesEdit ? budget.edit : budget.generate
-					if (mode.matting.error && mode.opaqueStreak >= opaqueCandidateLimit)
-						return false
-					const result = await this.paint(
-						drawing,
-						this.nativeSize(true),
-						true,
-						false,
-						optionalReference,
-						mode,
-					)
-					if ('issue' in result) {
-						if (result.stop === 'provider-unsupported')
-							throw new Error(result.issue)
-						if (
-							result.stop !== 'reference' &&
-							result.stop !== 'matting' &&
-							!(result.stop === 'moderation' && matting.error)
-						)
-							failure ??= new Error(result.issue)
-					}
-					const retained = 'png' in result ? result.png : result.reviewed
-					if (!retained) return false
-					if ('issue' in result && !result.mainWouldOffer) {
-						fallback ??= { id, cachePath: fallbackPath, png: retained }
-						return false
-					}
-					await persistCandidate(path, retained, true)
-					candidates.push({ id, cachePath: path })
-					return true
+				const key = `${character.id}/${costume.id}`
+				const group: CostumeGroup = {
+					key,
+					characterId: character.id,
+					costumeId: costume.id,
+					order: [],
+					budget,
 				}
 				const references = this.styleReferences(bible.style)
 				const designReference = characterDesignReference(character)
 				if (designReference) references.push(designReference)
+				const directory = `candidates/characters/${character.id}/${costume.id}`
 				for (const i of [1, 2, 3]) {
 					const drawing: Drawing = {
 						kind: 'character',
@@ -1191,14 +1305,22 @@ export class ArtProduction {
 						characters: [character],
 						keep: [],
 					}
-					const directory = `candidates/characters/${character.id}/${costume.id}`
 					if (i === 1 && illustration) {
+						const id = 'costume-epub'
 						const path = cachePath(
 							`${directory}/costume-epub-${illustrationKey}.webp`,
 						)
-						const saved = await collect(
-							'costume-epub',
-							{
+						group.order.push({
+							id,
+							path,
+							fallbackPath: path.replace(/\.webp$/, '-fallback.webp'),
+						})
+						jobs.push({
+							group: { kind: 'costume', key },
+							id,
+							path,
+							fallbackPath: path.replace(/\.webp$/, '-fallback.webp'),
+							drawing: {
 								...drawing,
 								references: [
 									...this.styleReferences(bible.style),
@@ -1209,28 +1331,152 @@ export class ArtProduction {
 									},
 								],
 							},
-							path,
-							true,
-						)
-						if (saved) continue
+							portrait: true,
+							optionalReference: true,
+							budget: budget.edit,
+						})
+						continue
 					}
 					const id = `costume-${i}`
 					const path = cachePath(`${directory}/${id}.webp`)
-					await collect(id, drawing, path)
-				}
-				if (!candidates.length && fallback) {
-					const { id, cachePath, png } = fallback
-					if (png) await persistCandidate(cachePath, png, true)
-					candidates.push({ id, cachePath })
-				}
-				if (!candidates.length && failure) throw failure
-				if (candidates.length)
-					characters.push({
-						characterId: character.id,
-						costumeId: costume.id,
-						candidates,
+					group.order.push({
+						id,
+						path,
+						fallbackPath: path.replace(/\.webp$/, '-fallback.webp'),
 					})
+					const usesEdit = drawing.references.some(
+						generationReferenceFilter(drawing),
+					)
+					jobs.push({
+						group: { kind: 'costume', key },
+						id,
+						path,
+						fallbackPath: path.replace(/\.webp$/, '-fallback.webp'),
+						drawing,
+						portrait: true,
+						optionalReference: false,
+						budget: usesEdit ? budget.edit : budget.generate,
+					})
+				}
+				costumeGroups.push(group)
 			}
+		}
+
+		// ---- concurrent execution ----
+		type JobOutcome = {
+			job: VisualJob
+			saved: boolean
+			fallback?: { png?: Buffer }
+			failure?: Error
+		}
+		const outcomes = await Promise.all(
+			jobs.map((job) =>
+				lanes.run(async (): Promise<JobOutcome> => {
+					if (await this.file(job.path)) return { job, saved: true }
+					if (await this.file(job.fallbackPath))
+						return { job, saved: false, fallback: {} }
+					const result = await this.paint(
+						job.drawing,
+						this.nativeSize(job.portrait),
+						job.portrait,
+						false,
+						job.optionalReference,
+						job.budget,
+						undefined,
+						1,
+						job.group.kind === 'costume'
+							? `${job.group.key}/${job.id}`
+							: job.id,
+					)
+					let failure: Error | undefined
+					if ('issue' in result) {
+						if (result.stop === 'provider-unsupported')
+							throw new Error(result.issue)
+						if (
+							result.stop !== 'reference' &&
+							result.stop !== 'matting' &&
+							!(result.stop === 'moderation' && matting.error)
+						)
+							failure = new Error(result.issue)
+					}
+					const retained = 'png' in result ? result.png : result.reviewed
+					if (!retained)
+						return { job, saved: false, ...(failure ? { failure } : {}) }
+					if ('issue' in result && !result.mainWouldOffer)
+						return {
+							job,
+							saved: false,
+							fallback: { png: retained },
+							...(failure ? { failure } : {}),
+						}
+					await persistCandidate(job.path, retained, job.portrait)
+					return { job, saved: true }
+				}),
+			),
+		)
+
+		// ---- deterministic assembly in declared order ----
+		const byKey = new Map<string, JobOutcome[]>()
+		for (const outcome of outcomes) {
+			const key =
+				outcome.job.group.kind === 'main'
+					? `main:${outcome.job.group.index}`
+					: outcome.job.group.key
+			const list = byKey.get(key) ?? []
+			list.push(outcome)
+			byKey.set(key, list)
+		}
+		const mainVisuals: Candidate[] = []
+		for (const [index, { id, path }] of mainPaths.entries()) {
+			const outcome = byKey.get(`main:${index}`)?.[0]
+			if (!outcome) {
+				// Either the creator's own main visual or an already-persisted file.
+				mainVisuals.push({ id, cachePath: path })
+				continue
+			}
+			if (!outcome.saved && !(await this.file(path))) {
+				throw outcome.failure ?? new Error('没有生成可用图片。')
+			}
+			mainVisuals.push({ id, cachePath: path })
+		}
+		const characters: VisualCandidates['characters'] = []
+		for (const group of costumeGroups) {
+			const list = byKey.get(group.key) ?? []
+			const candidates: Candidate[] = []
+			let fallback: (Candidate & { png?: Buffer }) | undefined
+			let failure: Error | undefined
+			for (const order of group.order) {
+				const outcome = list.find(({ job }) => job.id === order.id)
+				if (!outcome?.saved) {
+					if (await this.file(order.path)) {
+						candidates.push({ id: order.id, cachePath: order.path })
+						continue
+					}
+					if (outcome?.failure) failure ??= outcome.failure
+					if (outcome?.fallback)
+						fallback ??= {
+							id: order.id,
+							cachePath: order.fallbackPath,
+							...(outcome.fallback.png ? { png: outcome.fallback.png } : {}),
+						}
+					else if (await this.file(order.fallbackPath))
+						fallback ??= { id: order.id, cachePath: order.fallbackPath }
+					continue
+				}
+				candidates.push({ id: order.id, cachePath: order.path })
+			}
+			if (!candidates.length && fallback) {
+				const { id, cachePath, png } = fallback
+				if (png) await persistCandidate(cachePath, png, true)
+				candidates.push({ id, cachePath })
+			}
+			if (!candidates.length && failure) throw failure
+			if (candidates.length)
+				characters.push({
+					characterId: group.characterId,
+					costumeId: group.costumeId,
+					candidates,
+				})
 		}
 		return {
 			mainVisuals,

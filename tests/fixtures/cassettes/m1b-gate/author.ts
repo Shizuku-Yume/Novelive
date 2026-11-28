@@ -85,8 +85,9 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			: await picture(width, height, body.background === 'transparent')
 		return Response.json({ data: [{ b64_json: bytes.toString('base64') }] })
 	}
-	const last = body.messages.at(-1).content
-	const prompt: string = typeof last === 'string' ? last : last[0].text
+	// Kernel-era requests no longer place the prompt in the first/last message
+	// as a plain string; flatten every content block.
+	const prompt: string = kernelRequestText(body)
 	if (
 		body.tools?.some(
 			({ function: { name } }: { function: { name: string } }) =>
@@ -112,42 +113,85 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 					].join('\n'),
 		)
 	}
-	if (prompt.startsWith('You are the art director')) {
-		const second = prompt.includes('scene 灯火')
-		return completion(
-			JSON.stringify({
-				patch: second
-					? 'PUT <4:\n@bg room/night'
-					: 'PUT <4:\n@bg room/day\n@show ada/uniform/neutral center',
-				items: second
-					? [
-							{
-								id: 'room/night',
-								kind: 'variant',
-								description: '远处昏暗的旧桥',
-							},
-						]
-					: [
-							{
-								id: 'room/day',
-								kind: 'location',
-								description: '暮色中的安静桥边',
-							},
-						],
-				merges: {},
-			}),
+	// Kernel-era art director: submit_staging is declared as a finish tool and
+	// the answer is a tool_calls delta. The scene under staging closes the
+	// request, so its text (not the read-only neighbor scenes) decides which
+	// chapter is being directed.
+	if (
+		body.tools?.some(
+			({ function: { name } }: { function: { name: string } }) =>
+				name === 'submit_staging',
 		)
+	) {
+		const second = kernelRequestText(body).includes('Scene 1 of 1 — 灯火')
+		return kernelSse('submit_staging', {
+			directives: second
+				? [{ afterLineId: '', op: 'bg', args: { asset: 'room/night' } }]
+				: [
+						{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } },
+						{
+							afterLineId: '',
+							op: 'show',
+							args: { asset: 'ada/uniform/neutral', slot: 'center' },
+						},
+					],
+			newAssets: second
+				? [
+						{
+							id: 'room/night',
+							kind: 'variant',
+							description: '远处昏暗的旧桥',
+							reason: '夜晚首次出现',
+						},
+					]
+				: [
+						{
+							id: 'room/day',
+							kind: 'location',
+							description: '暮色中的安静桥边',
+							reason: '首次出现',
+						},
+						{
+							id: 'ada/uniform/neutral',
+							kind: 'character',
+							description: '暮色中的制服身影',
+							reason: '首次出现',
+						},
+					],
+			merges: {},
+		})
 	}
-	if (prompt.startsWith('Write only visible content'))
-		return completion(
-			JSON.stringify({
-				content: prompt.includes('远处昏暗的旧桥')
-					? '远处昏暗的旧桥'
-					: '窗外暮色，窗边一道微光。',
-			}),
+	// Kernel-era painter slots and visual audit: finish tools, scored audit.
+	if (
+		body.tools?.some(
+			({ function: { name } }: { function: { name: string } }) =>
+				name === 'submit_image_slots',
 		)
-	if (prompt.startsWith('Visually audit'))
-		return completion('{"pass":true,"failedChecks":[],"feedback":""}')
+	)
+		return kernelSse('submit_image_slots', {
+			subject: prompt.includes('远处昏暗的旧桥')
+				? '远处昏暗的旧桥'
+				: '窗外暮色，窗边一道微光。',
+			pose: 'empty',
+			camera: 'wide',
+			lighting: 'dusk light',
+			mood: 'quiet',
+		})
+	if (
+		body.tools?.some(
+			({ function: { name } }: { function: { name: string } }) =>
+				name === 'submit_visual_audit',
+		)
+	)
+		return kernelSse('submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			failedChecks: [],
+			feedback: '',
+		})
 	if (isPreviewSegmentRequest(body))
 		return kernelSse('submit_preview', {
 			summary: kernelRequestText(body).includes('桥边的灯亮了')

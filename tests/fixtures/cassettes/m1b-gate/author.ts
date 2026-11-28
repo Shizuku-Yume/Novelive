@@ -14,6 +14,7 @@ import {
 	kernelRequestText,
 	kernelSse,
 } from '../../kernel-sse'
+import { createTestCipher } from '../../test-cipher'
 import { bible, picture } from '../m1b-art/fixture'
 import {
 	artDirectory,
@@ -222,7 +223,7 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 const root = await mkdtemp(join(homedir(), '.m1b-gate-author-'))
 try {
 	await rm(join(gateDirectory, 'cassette.jsonl'), { force: true })
-	const config = createConfigStore(root)
+	const config = createConfigStore(root, createTestCipher(), true)
 	await config.update(configuration)
 	const sourcePath = join(root, 'paper-boat.txt')
 	await writeFile(sourcePath, original)

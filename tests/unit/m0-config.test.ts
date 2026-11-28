@@ -6,6 +6,8 @@ import {
 	apiKeyMasked,
 	createConfigStore,
 } from '../../packages/creator/src/config'
+import { sealLegacy } from '../../packages/creator/src/config/legacy-secrets'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 let userData: string
 let path: string
@@ -21,7 +23,7 @@ afterEach(async () => {
 
 describe('M0 configuration store', () => {
 	test('starts with five empty model names and keys and the documented defaults', async () => {
-		const store = createConfigStore(userData)
+		const store = createConfigStore(userData, createTestCipher(), true)
 		const initial = await store.get()
 		if ('configError' in initial) throw new Error(initial.configError.reason)
 		expect(Object.keys(initial.models)).toEqual([
@@ -53,7 +55,7 @@ describe('M0 configuration store', () => {
 	})
 
 	test('encrypts all five keys, masks reads and writes, and keeps sentinel or empty updates', async () => {
-		const store = createConfigStore(userData)
+		const store = createConfigStore(userData, createTestCipher(), true)
 		const fixtureKey = 'offline-fixture'
 		const updated = await store.update({
 			models: {
@@ -76,8 +78,8 @@ describe('M0 configuration store', () => {
 		)
 		expect(new Set(sealed).size).toBe(5)
 		for (const value of sealed)
-			expect(value).toMatch(/^v1:[a-f0-9]{24}:[a-f0-9]{32}:[a-f0-9]+$/)
-		const reopened = createConfigStore(userData)
+			expect(value).toMatch(/^v2:[a-f0-9]{24}:[a-f0-9]{32}:[a-f0-9]+$/)
+		const reopened = createConfigStore(userData, createTestCipher(), true)
 		expect(await reopened.get()).toEqual(updated)
 		await reopened.update({
 			models: {
@@ -103,7 +105,7 @@ describe('M0 configuration store', () => {
 	})
 
 	test('inherits only the fast connection group and restores independent values when disabled', async () => {
-		const store = createConfigStore(userData)
+		const store = createConfigStore(userData, createTestCipher(), true)
 		const fastConnection = {
 			format: 'anthropic-messages',
 			compat: 'anthropic-compat',
@@ -168,7 +170,7 @@ describe('M0 configuration store', () => {
 	})
 
 	test('merges concurrent partial settings updates and rejects an out-of-range context without changing disk', async () => {
-		const store = createConfigStore(userData)
+		const store = createConfigStore(userData, createTestCipher(), true)
 		await Promise.all([
 			store.update({
 				theme: 'dark',
@@ -188,7 +190,9 @@ describe('M0 configuration store', () => {
 		).rejects.toMatchObject({ code: 'invalid_config' })
 		expect(await readFile(path, 'utf8')).toBe(saved)
 		expect(await readdir(userData)).toEqual(['config.json'])
-		expect(await createConfigStore(userData).get()).toMatchObject({
+		expect(
+			await createConfigStore(userData, createTestCipher(), true).get(),
+		).toMatchObject({
 			theme: 'dark',
 			projectDir: userData,
 			models: {
@@ -205,7 +209,7 @@ describe('M0 configuration store', () => {
 	test.each(['invalid JSON', 'invalid fields', 'authentication failure'])(
 		'preserves a broken file (%s), rejects updates, and backs it up before restoring defaults',
 		async (kind) => {
-			const store = createConfigStore(userData)
+			const store = createConfigStore(userData, createTestCipher(), true)
 			const initial = await store.get()
 			await store.update({ models: { fast: { apiKey: 'offline-tamper' } } })
 			const config = JSON.parse(await readFile(path, 'utf8'))
@@ -250,7 +254,9 @@ describe('M0 configuration store', () => {
 			expect(await readFile(path, 'utf8')).toBe(broken)
 
 			expect(await store.reset()).toEqual(initial)
-			expect(await createConfigStore(userData).get()).toEqual(initial)
+			expect(
+				await createConfigStore(userData, createTestCipher(), true).get(),
+			).toEqual(initial)
 			const backup = (await readdir(userData)).find((name) =>
 				name.startsWith('config.json.bak-'),
 			)
@@ -259,8 +265,33 @@ describe('M0 configuration store', () => {
 			expect(await readFile(join(userData, backup), 'utf8')).toBe(broken)
 		},
 	)
+
+	test('reset backs up the byte-exact original when the migration rewrite fires first', async () => {
+		// Regression: reset() used to call readUnlocked() before copying the
+		// broken file, so a file carrying migratable legacy ciphertext plus a
+		// fatal field error was rewritten in place (legacy re-sealed) before
+		// the backup copy ran — the .bak was not the byte-for-byte file the
+		// creator actually had.
+		const store = createConfigStore(userData, createTestCipher(), true)
+		await store.update({ models: { fast: { apiKey: 'offline-key' } } })
+		const broken = JSON.parse(await readFile(path, 'utf8'))
+		broken.models.fast.apiKey = sealLegacy('offline-key')
+		// Fatal despite the migratable secret: the field error survives the
+		// migration rewrite, so the file is re-sealed in place AND still
+		// broken — the exact interleaving that used to corrupt the backup.
+		broken.theme = 'unknown'
+		const original = `${JSON.stringify(broken, null, 2)}\n`
+		await writeFile(path, original)
+
+		await store.reset()
+		const backup = (await readdir(userData)).find((name) =>
+			name.startsWith('config.json.bak-'),
+		)
+		if (!backup) throw new Error('Backup not created')
+		expect(await readFile(join(userData, backup), 'utf8')).toBe(original)
+	})
 	test('encrypts provider keys, resolves assigned models, prunes deleted models, and migrates legacy slots', async () => {
-		const store = createConfigStore(userData)
+		const store = createConfigStore(userData, createTestCipher(), true)
 		const secret = 'provider-secret-key'
 		const updated = await store.update({
 			providers: [

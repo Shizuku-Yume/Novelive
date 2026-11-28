@@ -39,6 +39,7 @@ import {
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
 import { configuration, original } from '../fixtures/cassettes/m1b-gate/fixture'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { createTestCipher, testCipherKey } from '../fixtures/test-cipher'
 
 let directory: string
 
@@ -113,7 +114,7 @@ test('staging and portrait painting dispatch to their configured role models', a
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update({
 		...configuration,
 		production: {
@@ -176,7 +177,7 @@ test.each([
 		const { projectDir, workId } = await fixture(
 			'第一章 纸船\n暮色中，一只纸船从桥下漂过。\n\n桥边的灯亮了。\n',
 		)
-		const config = createConfigStore(directory)
+		const config = createConfigStore(directory, createTestCipher(), true)
 		await config.update(configuration)
 		const models = await productionModels(config)
 		models.artist = {
@@ -342,7 +343,7 @@ test('a painter format error after one repair materializes both base and variant
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	let requests = 0
 	const fetch: typeof globalThis.fetch = async () => {
@@ -408,7 +409,7 @@ test('a later volume publishes with the reason from a reused series placeholder'
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	const models = await productionModels(config)
 	const fetch = vi.fn<typeof globalThis.fetch>(async () =>
@@ -491,7 +492,7 @@ test('staging queues only referenced images and their bases, including reused pe
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	let chapter = 0
 	const fetch: typeof globalThis.fetch = async () =>
@@ -546,7 +547,7 @@ test('resume replaces an oversized drawing queue with one bounded staging repair
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	const chapterId = work.chapterIds[0]
 	const draft = `source/production/${chapterId}/draft.nvs`
@@ -649,7 +650,7 @@ test('resume replaces an oversized drawing queue with one bounded staging repair
 
 test('records a manually interrupted chapter as cancelled when production reopens', async () => {
 	const { projectDir, workId } = await fixture()
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	{
 		using project = await Project.open(projectDir)
@@ -702,7 +703,7 @@ test('invalid staging does not advertise assets without drawing metadata on retr
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	let attempt = 0
 	const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -768,7 +769,7 @@ test('a reused pending variant queues its missing base before the variant', asyn
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	let stages = 0
 	const fetch: typeof globalThis.fetch = async () =>
@@ -828,7 +829,7 @@ test('a reused pending variant queues its missing base before the variant', asyn
 
 test('a settings save changes the next step of an active production session', async () => {
 	const { projectDir, workId } = await fixture()
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	{
 		using project = await Project.open(projectDir)
@@ -916,7 +917,7 @@ test.each([
 		let budget: RunBudget | undefined
 		if (zero) budget = { tokens: 1000000, images: 7, runId: 'drawing' }
 		const { projectDir, workId } = await fixture()
-		const config = createConfigStore(directory)
+		const config = createConfigStore(directory, createTestCipher(), true)
 		await config.update(configuration)
 		const models = await productionModels(config)
 		if (reject || localRejection) models.image = { ...models.image, retries: 1 }
@@ -1159,7 +1160,7 @@ test.each([
 async function verifyFreshCandidates(returnUrl: boolean) {
 	const budget: RunBudget = { tokens: 2000000, images: 50 }
 	const { projectDir, workId } = await fixture()
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	const assetId = 'room/day'
 	{
@@ -1292,7 +1293,7 @@ test.each([false, true])(
 		const { projectDir, workId } = await fixture()
 		using project = await Project.open(projectDir)
 		const work = await project.read(projectFiles.work('v0001', workId))
-		const config = createConfigStore(directory)
+		const config = createConfigStore(directory, createTestCipher(), true)
 		await config.update(configuration)
 		const drawingBible = (await productionBible(project, 'v0001', workId)).art
 		const colored = async (background: string) =>
@@ -1404,7 +1405,7 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 	const cassette = join(directory, 'general-cassette')
 	vi.stubEnv('NL_CASSETTE_DIR', cassette)
 	const { projectDir, workId } = await fixture()
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	const fetch = vi
 		.fn<typeof globalThis.fetch>()
@@ -1428,14 +1429,23 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 			code: 'invalid_config',
 		})
 		expect(fetch).toHaveBeenCalled()
-		const rows = (await readFile(join(cassette, 'cassette.jsonl'), 'utf8'))
-			.trim()
-			.split('\n')
-			.map((line) => JSON.parse(line))
-		expect(rows).toMatchObject([
-			{ status: 400, path: '/v1/chat/completions' },
-			{ status: 400, path: '/v1/chat/completions' },
-		])
+		// The rejection is observed the moment the first preparation failure
+		// propagates; the concurrently in-flight second request records its
+		// cassette row only once its own error branch finishes draining the
+		// response stream — a few IO ticks later. Poll the cassette itself:
+		// the rows are the artifact under test, and both error branches settle
+		// quickly because every request fails fast.
+		await expect
+			.poll(async () =>
+				(await readFile(join(cassette, 'cassette.jsonl'), 'utf8'))
+					.trim()
+					.split('\n')
+					.map((line) => JSON.parse(line)),
+			)
+			.toMatchObject([
+				{ status: 400, path: '/v1/chat/completions' },
+				{ status: 400, path: '/v1/chat/completions' },
+			])
 	} finally {
 		await production.close()
 	}
@@ -1445,7 +1455,7 @@ test('production refuses over-cap background preparation before the provider fet
 	const ledger = join(directory, 'usage.csv')
 	const budget: RunBudget = { tokens: 0, images: 50, usageCsv: ledger }
 	const { projectDir, workId } = await fixture()
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	const fetch = vi
 		.fn<typeof globalThis.fetch>()
@@ -1478,7 +1488,7 @@ test('production refuses over-cap background preparation before the provider fet
 
 test('creator config.update applies the new image model and concurrency to queued draws', async () => {
 	const { projectDir, workId } = await fixture()
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	{
 		using project = await Project.open(projectDir)
@@ -1534,6 +1544,7 @@ test('creator config.update applies the new image model and concurrency to queue
 		configurable: true,
 		value: {
 			once: parent.once.bind(parent),
+			on: parent.on.bind(parent),
 			postMessage: (frame: { type: string; active?: boolean }) =>
 				parent.emit('frame', frame),
 		},
@@ -1582,6 +1593,15 @@ test('creator config.update applies the new image model and concurrency to queue
 	try {
 		await import('../../packages/creator/src/entry')
 		const ready = once(parent, 'frame')
+		// The entry boot awaits the secrets handshake before the port transfer,
+		// mirroring the desktop main process startup order.
+		parent.emit('message', {
+			data: {
+				type: 'nl:secrets-init',
+				key: testCipherKey,
+				keychainAvailable: true,
+			},
+		})
 		parent.emit('message', { ports: [transport] })
 		connected = true
 		await ready
@@ -1625,7 +1645,7 @@ test('a rule saved between two scene rewrites reaches the second rewrite but not
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)
 	const work = await project.read(projectFiles.work('v0001', workId))
-	const config = createConfigStore(directory)
+	const config = createConfigStore(directory, createTestCipher(), true)
 	await config.update(configuration)
 	const models = await productionModels(config)
 	const chapterId = work.chapterIds[0]

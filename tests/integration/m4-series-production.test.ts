@@ -23,6 +23,7 @@ import {
 	kernelSse,
 } from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 const workers = new Map<string, ScriptedWorker>()
 const setModels = vi.fn()
@@ -155,7 +156,7 @@ const synthetic: typeof fetch = async (input, init) => {
 function production() {
 	const host = createProduction(
 		join(root, 'profile'),
-		createConfigStore(join(root, 'profile')),
+		createConfigStore(join(root, 'profile'), createTestCipher(), true),
 		{ mode: 'record', directory: join(root, 'cassettes'), fetch: synthetic },
 		(event) => events.push(event),
 		(value) => hostBusy.set(host, value),
@@ -651,7 +652,11 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 	void pending.then(ready, () => {})
 	const owner = await host.get(first)
 	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
-	const config = createConfigStore(join(root, 'profile'))
+	const config = createConfigStore(
+		join(root, 'profile'),
+		createTestCipher(),
+		true,
+	)
 	await config.update(configuration)
 	setModels.mockClear()
 	const refreshed = vi.fn()
@@ -699,7 +704,11 @@ test('the sequel painter sends only the approved key visual, not a cached candid
 	const { chapterWorker, productionModels } = await vi.importActual<
 		typeof import('../../packages/creator/src/project/production-worker')
 	>('../../packages/creator/src/project/production-worker')
-	const config = createConfigStore(join(root, 'profile'))
+	const config = createConfigStore(
+		join(root, 'profile'),
+		createTestCipher(),
+		true,
+	)
 	await config.update(configuration)
 	const references: Buffer[][] = []
 	const fetch: typeof globalThis.fetch = async (input, init) => {

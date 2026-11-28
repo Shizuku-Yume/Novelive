@@ -1,11 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { bool, obj } from '@earendil-works/pi-schema'
 import { type AssetRegistry, projectFiles } from '@novelive/format/model'
 import { compileScript, formatScript } from '@novelive/format/script'
 import sharp from 'sharp'
 import { expect, test, vi } from 'vitest'
+import {
+	buildTextModel,
+	createTextStream,
+} from '../../packages/creator/src/models/text'
 import { ArtProduction } from '../../packages/creator/src/pipeline/art'
 import * as background from '../../packages/creator/src/pipeline/art/background'
 import { checkImage } from '../../packages/creator/src/pipeline/art/check'
@@ -19,9 +22,11 @@ import {
 	planArt,
 	playbackAssetIds,
 } from '../../packages/creator/src/pipeline/art/plan'
+import { auditImage } from '../../packages/creator/src/pipeline/art/review'
 import { trimStagingToBudget } from '../../packages/creator/src/pipeline/art/trim'
 import * as upscale from '../../packages/creator/src/pipeline/postprocess'
 import { Project } from '../../packages/creator/src/project'
+import { createReplayFetch } from '../../packages/creator/src/replay'
 import {
 	projectSpend,
 	quoteSpend,
@@ -220,57 +225,6 @@ function kernelFetch(routes: {
 	})
 }
 
-test('decodes a bare JSON object via artJson', async () => {
-	const chunk = {
-		choices: [
-			{ index: 0, delta: { content: '{"pass":true}' }, finish_reason: 'stop' },
-		],
-	}
-	const result = await artModels.artJson(
-		main,
-		'Review the image.',
-		obj({ pass: bool() }),
-		{
-			replay: {
-				mode: 'replay',
-				directory,
-				fetch: async () =>
-					new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-						headers: { 'content-type': 'text/event-stream' },
-					}),
-			},
-		},
-	)
-	expect(result).toEqual({ pass: true })
-})
-
-function artReplies(...replies: string[]) {
-	return vi.fn<typeof globalThis.fetch>(async () => {
-		const content = replies.shift()
-		if (content === undefined) throw new Error('Unexpected art request')
-		const chunk = {
-			choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
-			usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-		}
-		return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-			headers: { 'content-type': 'text/event-stream' },
-		})
-	})
-}
-
-test.each([
-	['fenced JSON', '```json\n{"pass":true}\n```'],
-	['malformed JSON', '{"pass":true "unused":false}'],
-])('rejects %s from artJson without repair resends', async (_kind, reply) => {
-	const fetch = artReplies(reply)
-	await expect(
-		artModels.artJson(main, 'Review the image.', obj({ pass: bool() }), {
-			replay: { ...replay, mode: 'replay', fetch },
-		}),
-	).rejects.toThrow('Art model returned invalid JSON')
-	expect(fetch).toHaveBeenCalledTimes(1)
-})
-
 async function projectTest(run: (project: Project) => Promise<void>) {
 	const dir = await mkdtemp(join(tmpdir(), 'novelive-m1b-art-'))
 	try {
@@ -283,117 +237,6 @@ async function projectTest(run: (project: Project) => Promise<void>) {
 		await rm(dir, { recursive: true, force: true })
 	}
 }
-
-function reasoningReply() {
-	const chunk = {
-		choices: [
-			{
-				index: 0,
-				delta: { reasoning_content: 'Thinking about the brief' },
-				finish_reason: 'length',
-			},
-		],
-		usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-	}
-	return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-		headers: { 'content-type': 'text/event-stream' },
-	})
-}
-
-test('does not retry a live capped rewrite, but a later request can recover past its reasoning-only checkpoint', async () => {
-	await projectTest(async (project) => {
-		const fetch = artReplies('{"pass":true}').mockImplementationOnce(async () =>
-			reasoningReply(),
-		)
-		const budget: RunBudget = { tokens: 1000000, images: 0 }
-		const request = () =>
-			artModels.artJson(
-				{ ...main, maxOutputTokens: 1024 },
-				'Rewrite the image brief.',
-				obj({ pass: bool() }),
-				{
-					maxTokens: 1024,
-					reasoningRetry: true,
-					replay: {
-						mode: 'record',
-						directory: join(project.root, 'rewrite-recordings'),
-						checkpointDirectory: join(project.root, 'rewrite'),
-						fetch,
-						spend: projectSpend(project.database, budget),
-					},
-				},
-			)
-		await expect(request()).rejects.toMatchObject({ code: 'reasoning_limit' })
-		expect(fetch).toHaveBeenCalledTimes(1)
-		await expect(request()).resolves.toEqual({ pass: true })
-		expect(fetch).toHaveBeenCalledTimes(2)
-		await expect(request()).resolves.toEqual({ pass: true })
-		expect(fetch).toHaveBeenCalledTimes(2)
-		expect(
-			project.database
-				.prepare('SELECT actual_tokens FROM spend_reservation')
-				.all(),
-		).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
-	})
-})
-
-test('a raised-cap visual audit reuses the legacy checkpoint without a new reservation', async () => {
-	await projectTest(async (project) => {
-		const connection = {
-			...main,
-			model: 'devin-swe-2-1',
-			maxOutputTokens: 2048,
-		}
-		const prompt = 'Visually audit the first image.'
-		const schema = obj({ pass: bool() })
-		const images = [await picture(32, 32, false)]
-		const budget: RunBudget = { tokens: 1000000, images: 0 }
-		const replay = {
-			mode: 'record' as const,
-			directory: join(project.root, 'audit-recordings'),
-			checkpointDirectory: join(project.root, 'audit'),
-			spend: projectSpend(project.database, budget),
-		}
-		const seed = artReplies('{"pass":true}')
-		await artModels.artJson(
-			connection,
-			prompt,
-			schema,
-			{
-				maxTokens: 2048,
-				replay: { ...replay, fetch: seed },
-			},
-			images,
-		)
-		expect(seed).toHaveBeenCalledTimes(1)
-
-		const fetch = vi.fn<typeof globalThis.fetch>(async () => reasoningReply())
-		const request = () =>
-			artModels.artJson(
-				connection,
-				prompt,
-				schema,
-				{
-					// Reasoning models no longer shave the output cap by default, so
-					// the raised-cap retry path only exists below an explicit lower
-					// cap: attempt zero at 1024 misses the 2048 seed checkpoint,
-					// and the retry at the raised 2048 cap reuses it.
-					maxTokens: 1024,
-					reasoningRetry: true,
-					replay: { ...replay, fetch },
-				},
-				images,
-			)
-		await expect(request()).resolves.toEqual({ pass: true })
-		await expect(request()).resolves.toEqual({ pass: true })
-		expect(fetch).toHaveBeenCalledTimes(1)
-		expect(
-			project.database
-				.prepare('SELECT actual_tokens FROM spend_reservation')
-				.all(),
-		).toEqual([{ actual_tokens: 15 }, { actual_tokens: 15 }])
-	})
-})
 
 test('parallel jobs serialize registry updates across art service instances', async () => {
 	await projectTest(async (project) => {
@@ -1162,8 +1005,9 @@ test('candidates retain their applied profile and base redraws keep existing var
 			expect(postprocess).toHaveBeenCalledTimes(7)
 			for (const [, options] of postprocess.mock.calls)
 				expect(options).toMatchObject(profile)
-			await expect(changed.adopt(baseId, imported)).rejects.toThrow(
-				'差分后处理档位与基准不一致',
+			const adoptedImported = await changed.adopt(baseId, imported)
+			expect((await readProfiles(project))[adoptedImported]?.profile).toEqual(
+				profile,
 			)
 		})
 	} finally {
@@ -3381,3 +3225,160 @@ test('generates confirm-point-1 main visual and costume candidates concurrently 
 		renderer.mockRestore()
 	}
 }, 30_000)
+
+test('preserves audited candidates into needs_attention when painter or visual audit escalates on retry', async () => {
+	for (const culprit of ['painter', 'audit'] as const) {
+		const render = validSpriteRender()
+		const renderer = vi
+			.spyOn(artModels, 'imageRenderer')
+			.mockReturnValue(render)
+		let slotCalls = 0
+		let auditCalls = 0
+		const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+			const body = (await new Request(input, init).json()) as KernelBody
+			const request = parseKernelBody(body)
+			if (request.tools.includes('submit_image_slots')) {
+				slotCalls++
+				if (culprit === 'painter' && slotCalls > 1)
+					return kernelSse('submit_image_slots', { bad: 'schema' })
+				return kernelSse('submit_image_slots', painterSlots('Ada'))
+			}
+			if (request.tools.includes('submit_visual_audit')) {
+				auditCalls++
+				if (culprit === 'audit' && auditCalls > 2)
+					return kernelSse('submit_visual_audit', { bad: 'schema' })
+				return kernelSse(
+					'submit_visual_audit',
+					culprit === 'painter'
+						? failingAudit(['description'], 'Missing hairpin.')
+						: failingAudit(['artifacts'], 'Extra finger.'),
+				)
+			}
+			throw new Error(`Unexpected request: ${request.tools.join(',')}`)
+		})
+		try {
+			await projectTest(async (project) => {
+				const art = service(
+					project,
+					{ ...replay, mode: 'replay', fetch },
+					undefined,
+					undefined,
+					undefined,
+					1,
+				)
+				const [job] = await art.register(
+					[
+						{
+							id: 'ada/uniform/neutral',
+							kind: 'character',
+							description: 'Ada',
+						},
+					],
+					bible,
+				)
+				const result = await art.draw(job, bible)
+				expect(result.status).toBe('needs_attention')
+				expect(
+					await art.attentionCandidates('ada/uniform/neutral'),
+				).toHaveLength(2)
+			})
+		} finally {
+			renderer.mockRestore()
+		}
+	}
+}, 30_000)
+
+test('populates agent_run.asset_id on painter and visual review runs', async () => {
+	const render = validSpriteRender()
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const workId = '11111111-1111-4111-8111-111111111111'
+			const art = new ArtProduction(project, {
+				replay: { ...replay, mode: 'replay', fetch },
+				main,
+				fast: main,
+				visual: main,
+				scope: { level: 'work', volumeId: 'v1', workId },
+				image: {
+					baseUrl: 'https://relay.invalid/v1',
+					apiKey: 'offline-placeholder',
+					model: 'fixture-art-image',
+					nativeMaxEdge: 1536,
+					concurrency: 2,
+					retries: 0,
+					quality: 'medium',
+					postProcess: 'off',
+					upscaleTier: 'anime',
+				},
+			})
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+			expect(await art.draw(job, bible)).toEqual({ status: 'drawn' })
+			const rows = project.database
+				.prepare(
+					'SELECT prompt_id, asset_id FROM agent_run WHERE work_id = ? ORDER BY started_at',
+				)
+				.all(workId) as { prompt_id: string; asset_id: string | null }[]
+			expect(rows).toEqual([
+				{ prompt_id: 'art.painter', asset_id: 'ada/uniform/neutral' },
+				{ prompt_id: 'art.review-visual', asset_id: 'ada/uniform/neutral' },
+				{ prompt_id: 'art.review-visual', asset_id: 'ada/uniform/neutral' },
+			])
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('visual review candidateDigest distinguishes reference image changes in the journal', async () => {
+	const fetch = kernelFetch({
+		audit: () => passingAudit(),
+	})
+	await projectTest(async (project) => {
+		const candidate = await picture(64, 64, true)
+		const refA = await solidSprite(64, 64, '#aa2222')
+		const refB = await solidSprite(64, 64, '#2222aa')
+		const stream = createTextStream({
+			fetch: createReplayFetch({ mode: 'replay', fetch }),
+		})
+		const ctx = {
+			model: buildTextModel(main, true),
+			stream: (current, context, streamOptions) =>
+				stream(current, context, {
+					...streamOptions,
+					apiKey: main.apiKey,
+				} as Parameters<typeof stream>[2]),
+			apiKey: main.apiKey,
+			db: project.database,
+		} satisfies Parameters<typeof auditImage>[0]
+		const input = {
+			kind: 'character',
+			imagePrompt: 'Ada',
+			brief: 'Ada',
+		}
+		await auditImage(
+			ctx,
+			[{ png: candidate }, { png: refA }],
+			input,
+			'audit:digest-test',
+			'w1',
+			'ada/uniform/neutral',
+		)
+		await auditImage(
+			ctx,
+			[{ png: candidate }, { png: refB }],
+			input,
+			'audit:digest-test',
+			'w1',
+			'ada/uniform/neutral',
+		)
+		expect(fetch).toHaveBeenCalledTimes(2)
+	})
+})

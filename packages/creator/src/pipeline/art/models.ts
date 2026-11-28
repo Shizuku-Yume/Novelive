@@ -1,7 +1,3 @@
-import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
-import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
-import { compile, type Schema } from '@earendil-works/pi-schema'
 import OpenAI, { toFile } from 'openai'
 import type { CommandError } from '../../contract'
 import {
@@ -12,50 +8,16 @@ import {
 } from '../../models/image'
 import { imageDownloadUpstream } from '../../models/image/download'
 import {
-	buildTextModel,
-	createTextStream,
-	type TextConnection,
-	textResultError,
-} from '../../models/text'
-import {
 	createReplayFetch,
 	inheritSpendGuard,
-	isCheckpointReply,
 	isSpendGuardedFetch,
-	legacyImageDownload,
 	type ReplayOptions,
 } from '../../replay'
 import { recordImageUsage } from '../../usage'
-import { hasSettledImage, SpendBudgetError } from '../../usage/spend'
+import { SpendBudgetError } from '../../usage/spend'
 import type { Dimensions } from './check'
 
 export type ModelOptions = { signal?: AbortSignal; replay?: ReplayOptions }
-type JsonOptions = ModelOptions & {
-	maxTokens?: number
-	reasoningRetry?: boolean
-	onUsableReply?: (save: () => Promise<void>) => void
-}
-
-export class ArtResponseFormatError extends Error {
-	constructor(
-		message: string,
-		readonly rejected: unknown,
-	) {
-		super(message)
-	}
-}
-
-export class ArtResponseSchemaError extends ArtResponseFormatError {}
-
-export async function artJson<T>(
-	connection: TextConnection,
-	prompt: string,
-	schema: Schema<T>,
-	options: JsonOptions,
-	images: readonly Buffer[] = [],
-): Promise<T> {
-	return requestArtJson(connection, prompt, schema, options, images)
-}
 
 function checkedReplay(fetch: typeof globalThis.fetch) {
 	let failure: unknown
@@ -98,7 +60,6 @@ export function imageRenderer(
 			generationReplay,
 			generationPositions,
 			downloadPositions,
-			generationReplay?.checkpointDirectory,
 		)(prompt, refs, size, transparent)
 }
 
@@ -108,16 +69,7 @@ function imageRequest(
 	generationReplay: ReplayOptions | undefined,
 	generationPositions: Map<string, number>,
 	downloadPositions: Map<string, number>,
-	downloadCheckpointDirectory: string | undefined,
 ) {
-	let saveGeneration: (() => Promise<void>) | undefined
-	let saveDownload: (() => Promise<void>) | undefined
-	const checkpointDirectory = generationReplay?.checkpointDirectory
-	const responseId = checkpointDirectory
-		? randomBytes(32).toString('hex')
-		: undefined
-	let downloadResponseId = responseId
-	let legacySource: string | undefined
 	const provider = imageProvider(config.baseUrl, config.model)
 	const timeout = 90_000
 	const upstream = generationReplay?.fetch ?? globalThis.fetch
@@ -132,16 +84,6 @@ function imageRequest(
 		createReplayFetch(
 			{
 				...generationReplay,
-				checkpointResponse: (response) => response.ok,
-				checkpointResponseId: responseId,
-				onCheckpointHit: (allowance, id, source) => {
-					downloadResponseId = id
-					if (!id) legacySource = source
-					generationReplay?.onCheckpointHit?.(allowance, id, source)
-				},
-				onCheckpointReply: (save) => {
-					saveGeneration = save
-				},
 				fetch: inheritSpendGuard(upstream, (input, init) => {
 					if (!metered) return upstream(input, init)
 					const request = new Request(input, init)
@@ -268,14 +210,12 @@ function imageRequest(
 						)
 			const raw = await generation.asResponse()
 			generationSucceeded = raw.ok
-			const replayed = isCheckpointReply(raw)
 			const response = await generation
-			if (!replayed)
-				recordImageUsage(
-					config.model,
-					response.data?.filter((image) => image.b64_json || image.url)
-						.length ?? 0,
-				)
+			recordImageUsage(
+				config.model,
+				response.data?.filter((image) => image.b64_json || image.url).length ??
+					0,
+			)
 			const image = response.data?.[0] as
 				| {
 						b64_json?: string
@@ -293,39 +233,18 @@ function imageRequest(
 				)
 			}
 			if (image?.b64_json) {
-				await saveGeneration?.()
 				return { bytes: Buffer.from(image.b64_json, 'base64') }
 			}
 			if (image?.url) {
 				const url = new URL(image.url)
-				if (legacySource) {
-					const bytes = await legacyImageDownload(legacySource, url)
-					signal?.throwIfAborted()
-					if (bytes) return { bytes }
-				}
-				if (replayed && url.origin === 'https://relay.invalid') {
+				if (url.origin === 'https://relay.invalid') {
 					const relay = new URL(config.baseUrl)
 					url.protocol = relay.protocol
 					url.host = relay.host
 				}
-				const settled = hasSettledImage(raw)
-				if (settled) await saveGeneration?.()
 				const download = createReplayFetch(
 					{
 						...generationReplay,
-						checkpointFallbackDirectory: undefined,
-						checkpointDirectory:
-							downloadCheckpointDirectory && downloadResponseId
-								? join(
-										downloadCheckpointDirectory,
-										'downloads',
-										downloadResponseId,
-									)
-								: undefined,
-						checkpointResponse: (response) => response.ok,
-						onCheckpointReply: (save) => {
-							saveDownload = save
-						},
 						fetch: imageDownloadUpstream(
 							config.baseUrl,
 							generationReplay?.fetch,
@@ -348,10 +267,6 @@ function imageRequest(
 						})
 						if (response.ok) {
 							const bytes = Buffer.from(await response.arrayBuffer())
-							if (bytes.length) {
-								await saveDownload?.()
-								if (!settled) await saveGeneration?.()
-							}
 							return { bytes }
 						}
 						await response.body?.cancel()
@@ -400,144 +315,4 @@ function imageRequest(
 			}
 		}
 	}
-}
-
-async function requestArtJson<T>(
-	connection: TextConnection,
-	prompt: string,
-	schema: Schema<T>,
-	options: JsonOptions,
-	images: readonly Buffer[],
-): Promise<T> {
-	const model = buildTextModel(connection, images.length > 0)
-	let saveReply: (() => Promise<void>) | undefined
-	const request = (attempt: number) =>
-		checkedReplay(
-			createReplayFetch({
-				...options.replay,
-				...(attempt > 0 &&
-					options.replay?.checkpointDirectory && {
-						checkpointDirectory: join(
-							options.replay.checkpointDirectory,
-							`reasoning-retry-${attempt}`,
-						),
-						checkpointFallbackDirectory: options.replay.checkpointDirectory,
-						checkpointFallbackClaim: undefined,
-					}),
-				onCheckpointReply: (save) => {
-					saveReply = save
-				},
-			}),
-		)
-	const initialReplay = request(0)
-	let replay = initialReplay
-	const content = [
-		{ type: 'text' as const, text: prompt },
-		...images.map((png) => ({
-			type: 'image' as const,
-			mimeType: 'image/png',
-			data: png.toString('base64'),
-		})),
-	]
-	const response = await createTextStream({
-		fetch: inheritSpendGuard(replay.fetch, (input, init) =>
-			replay.fetch(input, init),
-		),
-		// Reply-checkpoint callers opt into transparent resends of usage-free
-		// successes: the spend ledger cannot settle them, so they are re-sent
-		// inside the stream instead of consumed. Without checkpoint machinery
-		// the reply is delivered and output validation decides.
-		...(options.replay?.checkpointDirectory && { resendUnsettled: true }),
-		...(options.reasoningRetry && {
-			async onReasoningRetry() {
-				await saveReply?.()
-				saveReply = undefined
-				replay = request(1)
-			},
-		}),
-	})(
-		model,
-		normalizeContext({
-			messages: [{ role: 'user', content, timestamp: 0 }],
-		}),
-		{
-			apiKey: connection.apiKey,
-			signal: options.signal,
-			// A reasoning-only reply is resent once at up to twice the initial
-			// cap (createTextStream). `outputLimit` is the ceiling for that raise:
-			// the operator's configured `maxOutputTokens` when set, uncapped when
-			// unset (the derived model ceiling is a default, not operator intent).
-			// The initial cap reserves exactly one doubling of headroom below the
-			// ceiling unless the caller pins `maxTokens` explicitly — without
-			// that headroom the first reasoning-only answer would end the step in
-			// reasoning_limit with no room for the transparent retry, and a cap
-			// already at the ceiling fails instead of multiplying spend past the
-			// configured bound.
-			...(options.reasoningRetry
-				? {
-						maxTokens:
-							options.maxTokens !== undefined
-								? Math.min(
-										options.maxTokens,
-										connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
-									)
-								: Math.max(
-										1,
-										Math.floor(
-											Math.min(
-												model.maxTokens,
-												connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
-											) / 2,
-										),
-									),
-						outputLimit: connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
-					}
-				: options.maxTokens === undefined
-					? {}
-					: {
-							maxTokens: Math.min(
-								options.maxTokens,
-								connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
-							),
-							outputLimit:
-								connection.maxOutputTokens ?? Number.MAX_SAFE_INTEGER,
-						}),
-		},
-	).result()
-	options.signal?.throwIfAborted()
-	if (replay.failure) throw replay.failure
-	if (response.stopReason !== 'stop') {
-		const error = textResultError(
-			response,
-			`Art model stopped: ${response.stopReason}`,
-		)
-		if (
-			options.reasoningRetry &&
-			error.code === 'reasoning_limit' &&
-			replay === initialReplay
-		)
-			await saveReply?.()
-		throw error
-	}
-	const text = response.content
-		.flatMap((part) => (part.type === 'text' ? [part.text] : []))
-		.join('')
-	if (text.trim() && saveReply) {
-		if (options.onUsableReply) options.onUsableReply(saveReply)
-		else await saveReply()
-	}
-	let value: unknown
-	try {
-		value = JSON.parse(text)
-	} catch (error) {
-		if (!(error instanceof SyntaxError)) throw error
-		throw new ArtResponseFormatError(
-			'Art model returned invalid JSON',
-			undefined,
-		)
-	}
-	const validated = compile(schema).validate(value)
-	if (!validated.ok)
-		throw new ArtResponseSchemaError(JSON.stringify(validated.errors), value)
-	return validated.value
 }

@@ -5,7 +5,6 @@ import sharp from 'sharp'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
 	backfill,
-	checkVariantProfile,
 	postprocess,
 	profileStatePath,
 	readProfiles,
@@ -116,17 +115,6 @@ describe('M3 本地放大', () => {
 		)
 		expect(double).toEqual(twice)
 	}, 120_000)
-
-	it('基准优先，拒绝档位/模式不一致', () => {
-		expect(variantProfile(options)).toEqual({ mode: 'single', tier: 'anime' })
-		expect(() =>
-			checkVariantProfile(options, { ...options, tier: 'fast' }),
-		).toThrow('不一致')
-		expect(() =>
-			checkVariantProfile(options, { ...options, mode: 'double' }),
-		).toThrow('不一致')
-		expect(() => checkVariantProfile(options, options)).not.toThrow()
-	})
 
 	it('顺序回填、失败不替换旧图，继续后续并持久化档位', async () => {
 		const files = new Map<string, Buffer>([

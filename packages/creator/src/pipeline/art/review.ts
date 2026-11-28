@@ -41,10 +41,11 @@ export type VisualAudit = {
 export type AuditInput = {
 	kind: string
 	/**
-	 * SHA-256 of the audited candidate bytes. The journal input hash covers
-	 * only this structured input — not the images in the context blocks — so
-	 * without the digest two different candidates of the same asset+round would
-	 * collide and the later one would silently reuse the first one's audit.
+	 * SHA-256 of the audited candidate bytes and its reference images. The
+	 * journal input hash covers only this structured input — not the images in
+	 * the context blocks — so without the digest two different candidates or
+	 * reference sets of the same asset+round would collide and the later one
+	 * would silently reuse the first one's audit.
 	 */
 	candidateDigest: string
 	/** The compiled image prompt the painter saw (audit numbering). */
@@ -141,6 +142,15 @@ export class VisualAuditPolicyBlocked extends Error {
 	}
 }
 
+/** Thrown when the audit itself escalates without returning a verdict. */
+export class VisualAuditEscalated extends Error {
+	constructor(reason?: string) {
+		super(
+			reason ? `Visual audit escalated: ${reason}` : 'Visual audit escalated',
+		)
+	}
+}
+
 /**
  * Audit one candidate. `images` is the audit stack in order: the candidate
  * preview first (Image 1), then the references the painter saw. Returns the
@@ -153,12 +163,19 @@ export async function auditImage(
 	input: Omit<AuditInput, 'candidateDigest'>,
 	scopeKey: string,
 	workId?: string,
+	assetId?: string,
 ): Promise<VisualAudit> {
 	const candidate = images[0]
 	if (!candidate) throw new Error('visual audit requires the candidate image')
+	const digest = createHash('sha256')
+	for (const image of images) {
+		digest.update(String(image.png.length))
+		digest.update(':')
+		digest.update(image.png)
+	}
 	const inputWithDigest: AuditInput = {
 		...input,
-		candidateDigest: createHash('sha256').update(candidate.png).digest('hex'),
+		candidateDigest: digest.digest('hex'),
 	}
 	const result = await runStructured(
 		{
@@ -215,6 +232,7 @@ export async function auditImage(
 			onExhausted: 'escalate',
 			scope: {
 				...(workId !== undefined ? { workId } : {}),
+				...(assetId !== undefined ? { assetId } : {}),
 				stage: 'draw',
 				key: scopeKey,
 			},
@@ -223,7 +241,7 @@ export async function auditImage(
 		ctx,
 	)
 	if (result.status === 'escalated')
-		throw new Error(`Visual audit escalated: ${result.reason}`)
+		throw new VisualAuditEscalated(result.reason)
 	if (result.status === 'policy_blocked') throw new VisualAuditPolicyBlocked()
 	return verdict(result.value)
 }

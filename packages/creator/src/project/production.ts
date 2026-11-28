@@ -554,8 +554,19 @@ export function createProduction(
 								attentionCopyMemo.set(memoKey, file)
 							}
 							return [{ id: candidate.id, cachePath: file }]
-						} catch {
-							return []
+						} catch (error) {
+							if (
+								error instanceof Error &&
+								'code' in error &&
+								error.code === 'ENOENT'
+							) {
+								console.warn(
+									`Attention candidate missing on disk (${candidate.path}):`,
+									error,
+								)
+								return []
+							}
+							throw error
 						}
 					})
 					if (!candidates.length) return []

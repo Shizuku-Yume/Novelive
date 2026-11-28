@@ -804,7 +804,14 @@ async function execute<I extends InputLike, O>(
 			const failedMessage = failed.message
 			// A failed turn has no side effects (read-only tools, finish never
 			// executed), so the whole turn is retried from scratch, at most twice.
+			// Skip errors already tagged by `createTextStream` (`[code] ...`),
+			// which have already exhausted pi-ai's header retries and
+			// `createTextStream`'s whole-turn resends.
+			const alreadyExhaustedTransport = /^\[[a-z_]+\] /.test(
+				failedMessage.errorMessage ?? '',
+			)
 			if (
+				!alreadyExhaustedTransport &&
 				isRetryableAssistantError(failedMessage) &&
 				finishAttempts === 0 &&
 				retries < 2 &&

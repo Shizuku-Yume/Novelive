@@ -255,9 +255,9 @@ test('a painter slots escalation materializes both base and variant placeholders
 				(await sharp(await project.readFile(path)).metadata()).format,
 			).toBe('webp')
 		// The base painter kernel run escalates after its two budgeted turns
-		// plus one forced finish-only turn (3 requests); the variant then
+		// plus two forced finish-only turns (4 requests); the variant then
 		// inherits the base's placeholder without any provider request.
-		expect(requests).toBe(3)
+		expect(requests).toBe(4)
 	} finally {
 		queue.dispose()
 	}

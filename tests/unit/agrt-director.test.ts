@@ -453,7 +453,6 @@ test('production worker stage step forwards degraded scene issues via recordStep
 		workId: imported.workId,
 		chapterId,
 		link: 'none',
-		desensitized: false,
 		signal: new AbortController().signal,
 		recordStepIssue: (detail) => stepIssues.push(detail),
 	})

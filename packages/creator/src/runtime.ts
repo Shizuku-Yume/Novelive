@@ -137,7 +137,8 @@ export function createCreatorRuntime(
 			adoptImage: async (...args) =>
 				(await productionSession(workId)).adoptImage(...args),
 			redo: async (...args) => (await productionSession(workId)).redo(...args),
-			imageConcurrency: (await productionSession(workId)).imageConcurrency(),
+			imageConcurrency: async () =>
+				(await productionSession(workId)).imageConcurrency(),
 		})
 	}
 

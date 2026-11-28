@@ -32,7 +32,7 @@ export interface RevisionWorker {
 	adoptImage(assetId: string, source: string): Promise<string>
 	redo(chapterId: string): Promise<unknown>
 	/** Configured image concurrency bounding multi-candidate regeneration. */
-	imageConcurrency?: number | (() => number)
+	imageConcurrency?: number | (() => number | Promise<number>)
 }
 
 type Snapshot = CommandOutput<'editor.applyRewrite'>
@@ -149,12 +149,11 @@ export class CreativeRevisions {
 		// through one lane pool bounded by the configured image concurrency
 		// (spec §2.7), while candidate IDs and ordering stay deterministic.
 		const concurrency = this.worker.imageConcurrency
-		const lanes = pool(
-			Math.max(
-				1,
-				typeof concurrency === 'function' ? concurrency() : (concurrency ?? 8),
-			),
-		)
+		const limit =
+			typeof concurrency === 'function'
+				? await concurrency()
+				: (concurrency ?? 8)
+		const lanes = pool(Math.max(1, limit))
 		// Contract errors are plain `{ code, message }` objects, which the lane
 		// pool marshals into Errors; carry them out as values and rethrow the
 		// first failure unchanged so the contract shape survives.

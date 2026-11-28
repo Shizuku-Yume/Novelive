@@ -1,0 +1,212 @@
+import { projectFiles, type WorkSettings } from '@novelive/format/model'
+import {
+	contentRevision,
+	recordHistory,
+	withProjectEdits,
+	writeAuditedFile,
+} from '../editor/history/storage'
+import type { Project } from '../project'
+
+/**
+ * Working-settings writes behind the chat proposal executors (requirements and
+ * standing rules). They share the audited-file + history-record pattern of
+ * `editor.saveRules` but carry no chapter-targeting UI contract: each write
+ * re-reads the work file inside the project edit lock, verifies the stamped
+ * revision, and bumps `settings_rev` so open editors notice.
+ */
+
+function settingsVersion(project: Project, workId: string) {
+	const work = project.database
+		.prepare('SELECT settings_rev FROM work WHERE work_id = ?')
+		.get(workId)
+	if (!work) throw { code: 'not_found', message: '工程中找不到这部作品。' }
+	return Number(work.settings_rev)
+}
+
+export function workingSettingsRevision(
+	project: Project,
+	workId: string,
+	settings: WorkSettings,
+) {
+	return contentRevision([settingsVersion(project, workId), settings])
+}
+
+async function locateWork(project: Project, workId: string) {
+	const series = await project.read(projectFiles.series)
+	for (const volumeId of series.volumeIds) {
+		const volume = await project.read(projectFiles.volume(volumeId))
+		if (volume.workIds.includes(workId)) return { volumeId }
+	}
+	throw { code: 'not_found', message: '工程中找不到这部作品。' }
+}
+
+type SettingsEdit = {
+	/** Human-readable history kind; `rules` for standing rules, `requirements` for adaptation notes. */
+	kind: string
+	chapterId?: string
+	/** Mutates a copy of the settings; must be pure. */
+	apply(settings: WorkSettings): void
+	/** JSON-serializable before/after snapshots for the history record. */
+	snapshot(
+		before: WorkSettings,
+		after: WorkSettings,
+	): {
+		previous: unknown
+		next: unknown
+	}
+}
+
+async function writeSettings(
+	project: Project,
+	workId: string,
+	expectedRevision: string,
+	edit: SettingsEdit,
+): Promise<{ revision: string }> {
+	const { volumeId } = await locateWork(project, workId)
+	return withProjectEdits(project, async () => {
+		const file = projectFiles.work(volumeId, workId)
+		const before = (await project.readFile(file.path)).toString('utf8')
+		const work = await project.read(file)
+		const version = settingsVersion(project, workId)
+		if (contentRevision([version, work.settings]) !== expectedRevision)
+			throw {
+				code: 'stale_revision',
+				message: '作品设置已改变，请刷新后重试。',
+			}
+		const settings = { ...work.settings }
+		edit.apply(settings)
+		const { previous, next } = edit.snapshot(work.settings, settings)
+		await writeAuditedFile(
+			project,
+			file.path,
+			before,
+			`${JSON.stringify({ ...work, settings }, null, '\t')}\n`,
+			() => {
+				const db = project.database
+				db.exec('BEGIN')
+				try {
+					const id = recordHistory(project, workId, {
+						kind: edit.kind,
+						origin: 'agent',
+						...(edit.chapterId !== undefined
+							? { chapterId: edit.chapterId }
+							: {}),
+						previous: JSON.stringify(previous),
+						next: JSON.stringify(next),
+					})
+					db.prepare(
+						'UPDATE work SET settings_rev = settings_rev + 1 WHERE work_id = ?',
+					).run(workId)
+					db.exec('COMMIT')
+					return id
+				} catch (error) {
+					db.exec('ROLLBACK')
+					throw error
+				}
+			},
+		)
+		return { revision: contentRevision([version + 1, settings]) }
+	})
+}
+
+/** Stamp the current revision of the adaptation-requirements field. */
+export async function requirementsRevision(project: Project, workId: string) {
+	const { volumeId } = await locateWork(project, workId)
+	const work = await project.read(projectFiles.work(volumeId, workId))
+	return {
+		revision: workingSettingsRevision(project, workId, work.settings),
+		current: work.settings.requirements,
+		chapterIds: work.chapterIds,
+	}
+}
+
+/** Atomically replace the adaptation requirements when the stamped revision still matches. */
+export async function writeRequirements(
+	project: Project,
+	workId: string,
+	expectedRevision: string,
+	next: string,
+) {
+	return writeSettings(project, workId, expectedRevision, {
+		kind: 'requirements',
+		apply: (settings) => {
+			settings.requirements = next
+		},
+		snapshot: (before, after) => ({
+			previous: before.requirements,
+			next: after.requirements,
+		}),
+	})
+}
+
+/** Stamp the current settings revision and snapshot the rule lists a rule proposal targets. */
+export async function rulesRevision(
+	project: Project,
+	workId: string,
+	chapterId?: string,
+) {
+	const { volumeId } = await locateWork(project, workId)
+	const work = await project.read(projectFiles.work(volumeId, workId))
+	if (chapterId !== undefined && !work.chapterIds.includes(chapterId))
+		throw { code: 'not_found', message: '作品中找不到这一章。' }
+	return {
+		revision: workingSettingsRevision(project, workId, work.settings),
+		workRules: [...work.settings.rules],
+		chapterRules: chapterId
+			? [...(work.settings.chapterRules[chapterId] ?? [])]
+			: [],
+		chapterIds: work.chapterIds,
+	}
+}
+
+/**
+ * Append standing rules, replacing same-scope duplicates of rules the proposal
+ * carries in `replaces` (rules the draft was distilled from). Throws stale when
+ * the revision moved.
+ */
+export async function appendRules(
+	project: Project,
+	workId: string,
+	expectedRevision: string,
+	input: {
+		scope: 'work' | 'chapter'
+		chapterId?: string
+		rules: readonly string[]
+		replaces: readonly string[]
+	},
+) {
+	const chapterId = input.scope === 'chapter' ? input.chapterId : undefined
+	if (input.scope === 'chapter' && chapterId === undefined)
+		throw { code: 'invalid_config', message: '章节级规则缺少章节。' }
+	return writeSettings(project, workId, expectedRevision, {
+		kind: 'rules',
+		...(chapterId !== undefined ? { chapterId } : {}),
+		snapshot: (before, after) =>
+			chapterId === undefined
+				? { previous: before.rules, next: after.rules }
+				: {
+						previous: before.chapterRules[chapterId] ?? [],
+						next: after.chapterRules[chapterId] ?? [],
+					},
+		apply: (settings) => {
+			const replace = new Set(input.replaces.map((rule) => rule.trim()))
+			const additions = input.rules.filter((rule) => !replace.has(rule.trim()))
+			const merge = (current: readonly string[]): string[] => {
+				const merged = current.filter((rule) => !replace.has(rule.trim()))
+				for (const rule of additions)
+					if (!merged.some((existing) => existing.trim() === rule.trim()))
+						merged.push(rule)
+				return merged
+			}
+			if (input.scope === 'work') {
+				settings.rules = merge(settings.rules)
+				return
+			}
+			if (chapterId === undefined) return
+			settings.chapterRules = {
+				...settings.chapterRules,
+				[chapterId]: merge(settings.chapterRules[chapterId] ?? []),
+			}
+		},
+	})
+}

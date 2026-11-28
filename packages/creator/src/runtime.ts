@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
+import { listRunsCommand, readRunCommand } from './agent/trace'
 import { getBible, openBibleProject } from './bible/editing'
 import { EventReplay } from './chat/events'
 import { registerChat } from './chat/register'
@@ -337,6 +338,14 @@ export function createCreatorRuntime(
 	registry.register('bible.get', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
 		return await getBible(project, input)
+	})
+	registry.register('agentTrace.runs', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		return listRunsCommand(project.database, input)
+	})
+	registry.register('agentTrace.run', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		return readRunCommand(project.database, input)
 	})
 	registerChat(registry, getChat)
 	registry.register('config.update', async (patch) => {

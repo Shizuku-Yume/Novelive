@@ -57,6 +57,8 @@ type MessageEvent = {
 	headId: string
 	message: Message
 	status: 'streaming' | 'done' | 'cancelled' | 'failed'
+	/** 组织者自动起标题后，末次事件携带新标题，面板据此刷新会话列表 */
+	title?: string
 }
 
 /** 从某个末端向上走到根，返回根在前的一条分支 */
@@ -238,6 +240,21 @@ export function useAgentChat(workId: string) {
 			if (payload.workId !== workId) return
 			if (payload.status === 'cancelled')
 				setStopped((ids) => new Set(ids).add(payload.message.id))
+			if (payload.title) {
+				const title = payload.title
+				setSessions((list) =>
+					list?.map((session) =>
+						session.sessionId === payload.sessionId
+							? { ...session, title }
+							: session,
+					),
+				)
+				setSnapshot((current) =>
+					current && current.session.sessionId === payload.sessionId
+						? { ...current, session: { ...current.session, title } }
+						: current,
+				)
+			}
 			if (payload.sessionId === active.current)
 				setSnapshot((current) =>
 					current ? mergeMessage(current, payload) : current,

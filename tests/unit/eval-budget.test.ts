@@ -1,0 +1,502 @@
+/**
+ * Unit and offline integration tests for eval RunBudget enforcement and
+ * `--stages` isolation. Drives the creator runtime and eval driver against an
+ * in-memory fake fetch transport (zero network, zero paid model calls).
+ */
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import sharp from 'sharp'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { createAesGcmCipher } from '../../packages/creator/src/config'
+import type { CommandOutput } from '../../packages/creator/src/contract'
+import { createCreatorRuntime } from '../../packages/creator/src/runtime'
+import { SpendBudgetError } from '../../packages/creator/src/usage/spend'
+import { runSample } from '../../tools/eval/lib/driver'
+import {
+	applyRunBudget,
+	EVAL_HARD_IMAGE_CAP,
+	EVAL_HARD_TOKEN_CAP,
+	readSampleSpend,
+	remainingRunBudget,
+	validateRunBudget,
+} from '../../tools/eval/lib/driver-budget'
+import { EVAL_SLOT_MODELS } from '../../tools/eval/lib/models'
+import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
+import { kernelFinishTools, kernelSse } from '../fixtures/kernel-sse'
+
+let root: string
+
+beforeEach(async () => {
+	vi.stubEnv('NL_REPLAY', '')
+	root = await mkdtemp(join(tmpdir(), 'novelive-eval-budget-'))
+})
+
+afterEach(async () => {
+	vi.unstubAllGlobals()
+	vi.unstubAllEnvs()
+	await rm(root, { recursive: true, force: true })
+})
+
+function anthropicToolSse(name: string, args: unknown) {
+	const json = JSON.stringify(args)
+	const chunks = [
+		`event: message_start\ndata: ${JSON.stringify({
+			type: 'message_start',
+			message: {
+				id: 'msg_fixture',
+				type: 'message',
+				role: 'assistant',
+				model: EVAL_SLOT_MODELS.fast,
+				content: [],
+				stop_reason: null,
+				usage: { input_tokens: 20, output_tokens: 0 },
+			},
+		})}\n\n`,
+		`event: content_block_start\ndata: ${JSON.stringify({
+			type: 'content_block_start',
+			index: 0,
+			content_block: {
+				type: 'tool_use',
+				id: 'toolu_fixture',
+				name,
+				input: {},
+			},
+		})}\n\n`,
+		`event: content_block_delta\ndata: ${JSON.stringify({
+			type: 'content_block_delta',
+			index: 0,
+			delta: { type: 'input_json_delta', partial_json: json },
+		})}\n\n`,
+		`event: content_block_stop\ndata: ${JSON.stringify({
+			type: 'content_block_stop',
+			index: 0,
+		})}\n\n`,
+		`event: message_delta\ndata: ${JSON.stringify({
+			type: 'message_delta',
+			delta: { stop_reason: 'tool_use', stop_sequence: null },
+			usage: { output_tokens: 10 },
+		})}\n\n`,
+		`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+	]
+	return new Response(chunks.join(''), {
+		headers: { 'content-type': 'text/event-stream' },
+	})
+}
+
+function responsesToolSse(name: string, args: unknown) {
+	const json = JSON.stringify(args)
+	const item = {
+		type: 'function_call',
+		id: 'fc_fixture',
+		call_id: 'call_fixture',
+		name,
+		arguments: json,
+		status: 'completed',
+	}
+	const chunks = [
+		`event: response.output_item.added\ndata: ${JSON.stringify({
+			type: 'response.output_item.added',
+			output_index: 0,
+			item: { ...item, arguments: '', status: 'in_progress' },
+		})}\n\n`,
+		`event: response.function_call_arguments.delta\ndata: ${JSON.stringify({
+			type: 'response.function_call_arguments.delta',
+			item_id: 'fc_fixture',
+			output_index: 0,
+			delta: json,
+		})}\n\n`,
+		`event: response.output_item.done\ndata: ${JSON.stringify({
+			type: 'response.output_item.done',
+			output_index: 0,
+			item,
+		})}\n\n`,
+		`event: response.completed\ndata: ${JSON.stringify({
+			type: 'response.completed',
+			response: {
+				id: 'resp_fixture',
+				status: 'completed',
+				output: [item],
+				usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+			},
+		})}\n\n`,
+	]
+	return new Response(chunks.join(''), {
+		headers: { 'content-type': 'text/event-stream' },
+	})
+}
+
+type FakeRequestLog = {
+	textTools: string[][]
+	imageRequests: number
+}
+
+async function createFakeTransport(): Promise<{
+	fetch: typeof globalThis.fetch
+	log: FakeRequestLog
+}> {
+	const log: FakeRequestLog = { textTools: [], imageRequests: 0 }
+	const pngBySize = new Map<string, string>()
+	const pngFor = async (size?: string) => {
+		const key = size ?? '1536x864'
+		const cached = pngBySize.get(key)
+		if (cached) return cached
+		const [width, height] = key.split('x').map(Number)
+		const png = await sharp({
+			create: {
+				width: width || 1536,
+				height: height || 864,
+				channels: 3,
+				background: '#334455',
+			},
+		})
+			.png()
+			.toBuffer()
+		const encoded = png.toString('base64')
+		pngBySize.set(key, encoded)
+		return encoded
+	}
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const url = new URL(request.url)
+		if (
+			url.pathname.endsWith('/images/generations') ||
+			url.pathname.endsWith('/images/edits')
+		) {
+			log.imageRequests++
+			const body = (await request.json().catch(() => ({}))) as {
+				size?: string
+			}
+			return Response.json({
+				data: [{ b64_json: await pngFor(body.size) }],
+				usage: { total_tokens: 7000 },
+			})
+		}
+		const body = (await request.json()) as {
+			tools?: Array<{ name?: string; function?: { name?: string } }>
+		}
+		const finishTools = kernelFinishTools(body)
+		const allTools = (body.tools ?? [])
+			.map((tool) => tool.name ?? tool.function?.name ?? '')
+			.filter(Boolean)
+		const tools = finishTools.length ? finishTools : allTools
+		log.textTools.push(tools)
+
+		let toolName = ''
+		let toolArgs: unknown = {}
+		if (tools.includes('submit_preview')) {
+			toolName = 'submit_preview'
+			toolArgs = {
+				summary: '一只纸船从桥下漂过。',
+				characters: [],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			}
+		} else if (tools.includes('submit_digest')) {
+			toolName = 'submit_digest'
+			toolArgs = { summary: '纸船顺流而下。' }
+		} else if (tools.includes('submit_volume_arcs')) {
+			toolName = 'submit_volume_arcs'
+			toolArgs = {
+				arcs: [
+					{
+						id: 'arc_1',
+						title: '开篇',
+						summary: '暮色纸船。',
+						firstChapterId: 'ch0001',
+						lastChapterId: 'ch0001',
+					},
+				],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			}
+		} else if (tools.includes('submit_plan')) {
+			toolName = 'submit_plan'
+			toolArgs = {
+				scenes: [
+					{
+						title: '纸船',
+						from: 'p0001',
+						to: 'p0001',
+						cast: [],
+						beats: ['纸船从桥下漂过'],
+						targetLines: 1,
+					},
+				],
+			}
+		} else if (tools.includes('submit_scene')) {
+			toolName = 'submit_scene'
+			toolArgs = {
+				nvs: 'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。',
+				proposedMarks: [],
+			}
+		} else if (tools.includes('submit_ledger')) {
+			toolName = 'submit_ledger'
+			toolArgs = {
+				knownFacts: [],
+				injuries: [],
+				openThreads: [],
+			}
+		} else if (tools.includes('submit_image_slots')) {
+			toolName = 'submit_image_slots'
+			toolArgs = {
+				subject: 'paper boat',
+				pose: 'floating',
+				camera: 'wide shot',
+				lighting: 'dusk',
+				mood: 'quiet',
+			}
+		} else if (tools.includes('submit_visual_audit')) {
+			toolName = 'submit_visual_audit'
+			toolArgs = {
+				identity: 1,
+				anchors: 1,
+				description: 1,
+				style: 1,
+				artifacts: 1,
+				failedChecks: [],
+				feedback: '',
+			}
+		} else {
+			throw new Error(`Unexpected fake transport tools: ${tools.join(', ')}`)
+		}
+
+		if (url.pathname.endsWith('/messages'))
+			return anthropicToolSse(toolName, toolArgs)
+		if (url.pathname.endsWith('/responses'))
+			return responsesToolSse(toolName, toolArgs)
+		return kernelSse(toolName, toolArgs)
+	}
+	return { fetch, log }
+}
+
+test('validateRunBudget and applyRunBudget build an explicit RunBudget without env vars', () => {
+	const budget = applyRunBudget(
+		{ tokenCap: 15_000_000, imageCap: 30 },
+		{ runId: 'eval' },
+	)
+	expect(budget).toEqual({
+		tokens: 15_000_000,
+		images: 30,
+		runId: 'eval',
+	})
+	expect(process.env.NL_RUN_TOKEN_CAP).toBeUndefined()
+	expect(process.env.NL_RUN_IMAGE_CAP).toBeUndefined()
+	expect(process.env.NL_RUN_ID).toBeUndefined()
+	expect(process.env.NL_RUN_STOP_FILE).toBeUndefined()
+
+	expect(() =>
+		validateRunBudget({ tokenCap: EVAL_HARD_TOKEN_CAP + 1, imageCap: 1 }),
+	).toThrow(/15000000/)
+	expect(() =>
+		validateRunBudget({ tokenCap: 1000, imageCap: EVAL_HARD_IMAGE_CAP + 1 }),
+	).toThrow(/30/)
+	expect(() =>
+		remainingRunBudget(
+			{ tokenCap: 1000, imageCap: 3 },
+			{ tokens: 600, images: 2 },
+			{ runId: 'eval' },
+		),
+	).not.toThrow()
+	expect(
+		remainingRunBudget(
+			{ tokenCap: 1000, imageCap: 3 },
+			{ tokens: 600, images: 2 },
+			{ runId: 'eval' },
+		),
+	).toEqual({
+		tokens: 400,
+		images: 1,
+		runId: 'eval',
+	})
+})
+
+test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first image and throws SpendBudgetError on second', async () => {
+	const { fetch, log } = await createFakeTransport()
+	vi.stubGlobal('fetch', fetch)
+
+	const dataDir = join(root, 'data')
+	const projectsDir = join(root, 'projects')
+	await mkdir(projectsDir, { recursive: true })
+	const sourcePath = join(root, 'book.txt')
+	await writeFile(sourcePath, '第1章 纸船\n\n暮色中，一只纸船从桥下漂过。\n')
+
+	const runBudget = applyRunBudget(
+		{ tokenCap: 1_000_000, imageCap: 1 },
+		{ runId: 'eval' },
+	)
+	const runtime = createCreatorRuntime({
+		dataDir,
+		generation: 1,
+		cipher: createAesGcmCipher(randomBytes(32)),
+		keychainAvailable: false,
+		runBudget,
+	})
+	try {
+		await runtime.config.update(configuration)
+		const controller = new AbortController()
+		const imported = (await runtime.registry.run(
+			'import.txt',
+			{
+				sourcePath,
+				folder: projectsDir,
+				title: '纸船',
+				references: [],
+			},
+			controller.signal,
+		)) as CommandOutput<'import.file'>
+		if (imported.status !== 'ready')
+			throw new Error(`Unexpected import status: ${imported.status}`)
+
+		await expect(
+			runtime.registry.run(
+				'production.get',
+				{ workId: imported.workId },
+				controller.signal,
+			),
+		).rejects.toThrow(SpendBudgetError)
+		expect(log.imageRequests).toBe(1)
+	} finally {
+		await runtime.shutdown()
+	}
+})
+
+test('runSample --stages preview,synthesis skips prepareVisual and makes zero image or art requests', async () => {
+	const { fetch, log } = await createFakeTransport()
+	vi.stubGlobal('fetch', fetch)
+
+	const sourceText = '第1章 纸船\n\n暮色中，一只纸船从桥下漂过。\n'
+	const sourcePath = join(root, 'sample-preview.txt')
+	await writeFile(sourcePath, sourceText)
+	const sha256 = createHash('sha256').update(sourceText).digest('hex')
+
+	const result = await runSample(
+		{
+			id: 'sample-preview',
+			path: sourcePath,
+			url: null,
+			sha256,
+			language: 'zh-CN',
+			targetLanguage: 'zh-CN',
+		},
+		{
+			chapters: 1,
+			stages: ['preview', 'synthesis'],
+			budget: { tokenCap: 1_000_000, imageCap: 1 },
+			relay: { baseUrl: 'https://relay.invalid', apiKey: 'test-key' },
+			tempRoot: root,
+		},
+	)
+	try {
+		expect(result.collect.stageOutcomes).toEqual([
+			{ stage: 'import', status: 'ok', error: null },
+			{ stage: 'preview', status: 'ok', error: null },
+			{ stage: 'synthesis', status: 'ok', error: null },
+		])
+		expect(log.imageRequests).toBe(0)
+		const invokedTools = log.textTools.flat()
+		expect(invokedTools).not.toContain('submit_image_slots')
+		expect(invokedTools).not.toContain('submit_visual_audit')
+		expect(invokedTools).not.toContain('submit_plan')
+		expect(invokedTools).not.toContain('submit_scene')
+		expect(readSampleSpend(result.projectDir, 'eval').images).toBe(0)
+	} finally {
+		await result.cleanup()
+	}
+})
+
+test('runSample --stages preview,synthesis,writing runs writing without triggering review or art', async () => {
+	const { fetch, log } = await createFakeTransport()
+	vi.stubGlobal('fetch', fetch)
+
+	const sourceText = '第1章 纸船\n\n暮色中，一只纸船从桥下漂过。\n'
+	const sourcePath = join(root, 'sample-writing.txt')
+	await writeFile(sourcePath, sourceText)
+	const sha256 = createHash('sha256').update(sourceText).digest('hex')
+
+	const result = await runSample(
+		{
+			id: 'sample-writing',
+			path: sourcePath,
+			url: null,
+			sha256,
+			language: 'zh-CN',
+			targetLanguage: 'zh-CN',
+		},
+		{
+			chapters: 1,
+			stages: ['preview', 'synthesis', 'writing'],
+			budget: { tokenCap: 1_000_000, imageCap: 1 },
+			relay: { baseUrl: 'https://relay.invalid', apiKey: 'test-key' },
+			pollIntervalMs: 25,
+			tempRoot: root,
+		},
+	)
+	try {
+		expect(result.collect.stageOutcomes).toEqual([
+			{ stage: 'import', status: 'ok', error: null },
+			{ stage: 'preview', status: 'ok', error: null },
+			{ stage: 'synthesis', status: 'ok', error: null },
+			{ stage: 'writing', status: 'ok', error: null },
+		])
+		expect(log.imageRequests).toBe(0)
+		const invokedTools = log.textTools.flat()
+		expect(invokedTools).toContain('submit_plan')
+		expect(invokedTools).toContain('submit_scene')
+		expect(invokedTools).not.toContain('submit_image_slots')
+		expect(invokedTools).not.toContain('submit_visual_audit')
+		expect(invokedTools).not.toContain('submit_review_issues')
+		expect(invokedTools).not.toContain('submit_art_plan')
+	} finally {
+		await result.cleanup()
+	}
+})
+
+test('runSample --stages preview,synthesis,art enforces --image-cap via SpendBudgetError', async () => {
+	const { fetch, log } = await createFakeTransport()
+	vi.stubGlobal('fetch', fetch)
+
+	const sourceText = '第1章 纸船\n\n暮色中，一只纸船从桥下漂过。\n'
+	const sourcePath = join(root, 'sample-art.txt')
+	await writeFile(sourcePath, sourceText)
+	const sha256 = createHash('sha256').update(sourceText).digest('hex')
+
+	// gpt-image-2.6-sunburst reserves 3 images per request and settles the
+	// actual returned count (1), so imageCap: 3 admits the 1st request and
+	// refuses the 2nd before transport.
+	const result = await runSample(
+		{
+			id: 'sample-art',
+			path: sourcePath,
+			url: null,
+			sha256,
+			language: 'zh-CN',
+			targetLanguage: 'zh-CN',
+		},
+		{
+			chapters: 1,
+			stages: ['preview', 'synthesis', 'art'],
+			budget: { tokenCap: 1_000_000, imageCap: 3 },
+			relay: { baseUrl: 'https://relay.invalid', apiKey: 'test-key' },
+			tempRoot: root,
+		},
+	)
+	try {
+		expect(result.collect.stageOutcomes).toEqual([
+			{ stage: 'import', status: 'ok', error: null },
+			{ stage: 'preview', status: 'ok', error: null },
+			{ stage: 'synthesis', status: 'ok', error: null },
+			{
+				stage: 'art',
+				status: 'failed',
+				error: expect.stringContaining('超出工程预算'),
+			},
+		])
+		expect(log.imageRequests).toBe(1)
+	} finally {
+		await result.cleanup()
+	}
+})

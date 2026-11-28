@@ -950,7 +950,7 @@ async function reviewSceneLanes(
 			lineIds: lines,
 		}
 		jobs.push(
-			runAgent(
+			runStructured(
 				{
 					...spec,
 					scope: {

@@ -10,7 +10,6 @@
 export { writeChapterScript, writeOneScene } from './chapter.js'
 export { readLedger, updateLedger } from './ledger.js'
 export type { ProposedMark } from './marks.js'
-export { adaptationExamples, nvsReference } from './nvs.js'
 export { chapterPlanOutputSchema, planChapter } from './plan.js'
 export type {
 	ReviewInput,

@@ -10,12 +10,12 @@ type Change = Omit<HistoryEntry, 'id' | 'at'>
  * chain of dependent operations, keyed `project.root:resource`. Editing
  * operations take the locks of exactly the resources they touch —
  * `chapter:<id>` for chapter/scene edits, `asset:<id>` for asset
- * replacement, `settings:<workId>` for work settings — so a long Agent
- * rewrite of one chapter no longer queues line edits of another behind it.
+ * replacement, `settings:<workId>` for work settings, `bible:<workId>` for
+ * bible proposal applications — so a long Agent rewrite of one chapter no
+ * longer queues edits of unrelated chapters, assets, or the bible behind it.
  *
- * The whole-project lock is `project`: acquiring it waits for every
- * resource chain to drain, and while held it blocks every new edit. Only
- * shutdown and whole-project reads use it.
+ * Shutdown uses `drainResourceLocks` to wait for in-flight resource locks to
+ * settle before closing the project database without imposing a global lock.
  *
  * Two operations on the same resource still serialize strictly, and the
  * stale-revision checks layered on top remain the final correctness gate
@@ -38,24 +38,11 @@ function enqueue(key: string) {
 	return prior.catch(() => {}).then(() => release)
 }
 
-function projectWideKeys(project: Project): string[] {
-	const prefix = `${project.root}:`
-	const keys: string[] = []
-	for (const key of queues.keys())
-		if (key.startsWith(prefix) && key !== lockKey(project, 'project'))
-			keys.push(key)
-	keys.sort()
-	return [lockKey(project, 'project'), ...keys]
-}
-
 /**
  * Runs `run` while holding the single-flight lock of one project resource,
  * or — with an array — of several resources at once. Multi-resource
  * acquisition is ordered by key, so concurrent operations locking overlapping
- * sets cannot deadlock. `'project'` is the whole-project lock: it acquires
- * first in the sorted order and chains behind every resource queue active at
- * call time, so it runs only after in-flight edits drain; new edits starting
- * afterwards queue behind it.
+ * sets cannot deadlock.
  */
 export function withResourceLock<T>(
 	project: Project,
@@ -65,9 +52,7 @@ export function withResourceLock<T>(
 	const names = Array.isArray(resources)
 		? [...new Set(resources as readonly string[])].sort()
 		: [resources as string]
-	const keys = names.includes('project')
-		? projectWideKeys(project)
-		: names.map((name) => lockKey(project, name))
+	const keys = names.map((name) => lockKey(project, name))
 	return (async function acquire(index: number): Promise<T> {
 		if (index >= keys.length) return run()
 		const release = await enqueue(keys[index])
@@ -79,9 +64,19 @@ export function withResourceLock<T>(
 	})(0)
 }
 
-/** Project-wide edit lock; see `withResourceLock`. */
-export function withProjectEdits<T>(project: Project, run: () => Promise<T>) {
-	return withResourceLock(project, 'project', run)
+/**
+ * Waits for every in-flight and queued per-resource lock on `project` to
+ * settle before closing the project database.
+ */
+export async function drainResourceLocks(project: Project): Promise<void> {
+	const prefix = `${project.root}:`
+	while (true) {
+		const active: Promise<unknown>[] = []
+		for (const [key, chain] of queues)
+			if (key.startsWith(prefix)) active.push(chain)
+		if (!active.length) return
+		await Promise.allSettled(active)
+	}
 }
 
 export function contentRevision(value: unknown) {

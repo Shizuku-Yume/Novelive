@@ -37,6 +37,7 @@ for (const format of ['epub', 'docx'] as const) {
 			},
 		})
 		try {
+			const page = await app.firstWindow()
 			await app.evaluate(
 				({ dialog, BrowserWindow }, answers) => {
 					dialog.showOpenDialog = async () => ({
@@ -47,7 +48,6 @@ for (const format of ['epub', 'docx'] as const) {
 				},
 				[source, projects],
 			)
-			const page = await app.firstWindow()
 			await expect(
 				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
 			).toHaveText('创作端已就绪')

@@ -379,7 +379,7 @@ test('M3 text typography: page clip boundary keeps every rendered line whole, in
 				// 标点收尾的两行页仍合法）。
 				if (p < pages) expect(inside.length).toBeLessThanOrEqual(3)
 				for (const line of inside)
-					if (line.bottom - line.top > lineHeight + 1) sawInflatedLine = true
+					if (line.bottom - line.top > lineHeight) sawInflatedLine = true
 				if (p < pages) {
 					await advance()
 					// 若首击只补全了本页揭示，再击一次翻页

@@ -113,10 +113,10 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 		env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 	})
 	try {
+		const page = await app.firstWindow()
 		await app.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].setContentSize(960, 540),
 		)
-		const page = await app.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
 		).toHaveText('创作端已就绪')

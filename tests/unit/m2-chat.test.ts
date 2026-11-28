@@ -1616,6 +1616,110 @@ test('marks crashed running chat.main runs interrupted on reopen and never reuse
 	})
 })
 
+test('second ChatService keeps in-flight live runs running while interrupting orphan rows', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-chat-live-'))
+	const db = openProjectDatabase(join(directory, 'project.db'), true)
+	new ProjectTasks(db).registerWork({ workId, title: 'Paper Boats' })
+	const { promise: inFlight, resolve: markInFlight } =
+		Promise.withResolvers<void>()
+	const { promise: fetchGate, resolve: releaseFetch } =
+		Promise.withResolvers<void>()
+	const doneEvents: { headId: string; status: string }[] = []
+	const first = new ChatService({
+		database: db,
+		workId,
+		cacheDir: join(directory, 'cache'),
+		mainModel: () => model,
+		replay: {
+			mode: 'replay',
+			fetch: async () => {
+				markInFlight()
+				await fetchGate
+				return new Response(
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: 'Completed.' }, finish_reason: null }] })}\n\n` +
+						`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n` +
+						'data: [DONE]\n\n',
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+		emit(event) {
+			if (event.payload.status !== 'streaming')
+				doneEvents.push({
+					headId: event.payload.headId,
+					status: event.payload.status,
+				})
+		},
+	})
+	let second: ChatService | undefined
+	try {
+		const { session } = first.create()
+		const { headId } = first.send(
+			{
+				workId,
+				sessionId: session.sessionId,
+				expectedHeadId: null,
+				parentId: null,
+				content: { text: 'Stay alive', attachmentIds: [] },
+			},
+			new AbortController().signal,
+		)
+		await inFlight
+		const liveBefore = db
+			.prepare(
+				`SELECT run_id, status FROM agent_run WHERE work_id = ? AND status = 'running'`,
+			)
+			.all(workId) as { run_id: string; status: string }[]
+		expect(liveBefore).toHaveLength(1)
+		const liveRunId = liveBefore[0].run_id
+
+		db.prepare(
+			`INSERT INTO agent_run
+			 (run_id, work_id, stage, scope_key, prompt_id, prompt_version, role, model, api, input_hash, status, started_at)
+			 VALUES ('orphan-run', ?, 'chat', 'chat-main:dead:1', 'chat.main', 1, 'main', ?, 'openai-completions', 'hash-orphan', 'running', 1)`,
+		).run(workId, model.model)
+
+		second = new ChatService({
+			database: db,
+			workId,
+			cacheDir: join(directory, 'cache'),
+			mainModel: () => model,
+			emit() {},
+		})
+
+		const orphan = db
+			.prepare(
+				`SELECT status, ended_at FROM agent_run WHERE run_id = 'orphan-run'`,
+			)
+			.get() as { status: string; ended_at: number | null }
+		expect(orphan.status).toBe('interrupted')
+		expect(orphan.ended_at).not.toBeNull()
+
+		const liveDuring = db
+			.prepare(`SELECT status, ended_at FROM agent_run WHERE run_id = ?`)
+			.get(liveRunId) as { status: string; ended_at: number | null }
+		expect(liveDuring.status).toBe('running')
+		expect(liveDuring.ended_at).toBeNull()
+
+		releaseFetch()
+		await vi.waitFor(() => {
+			expect(doneEvents).toContainEqual({ status: 'done', headId })
+		})
+
+		const liveAfter = db
+			.prepare(`SELECT status, ended_at FROM agent_run WHERE run_id = ?`)
+			.get(liveRunId) as { status: string; ended_at: number | null }
+		expect(liveAfter.status).toBe('ok')
+		expect(liveAfter.ended_at).not.toBeNull()
+	} finally {
+		releaseFetch()
+		await second?.close()
+		await first.close()
+		db.close()
+		await rm(directory, { recursive: true, force: true })
+	}
+})
+
 test('injectJobResult surfaces non-not_found database errors instead of treating them as session deletion', async () => {
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-chat-joberr-'))
 	const db = openProjectDatabase(join(directory, 'project.db'), true)

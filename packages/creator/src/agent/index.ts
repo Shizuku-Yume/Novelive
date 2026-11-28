@@ -24,6 +24,7 @@ export type {
 } from './kernel.js'
 export {
 	AgentRunError,
+	liveAgentRunIds,
 	runAgent,
 	runStructured,
 	startAgentRun,

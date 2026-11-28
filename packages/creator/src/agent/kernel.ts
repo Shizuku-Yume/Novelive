@@ -414,6 +414,13 @@ export interface AgentRunRecorder {
 	): void
 }
 
+const activeRunIds = new Set<string>()
+
+/** Read-only view of in-process runs currently active between `startAgentRun` and `finalize`. */
+export function liveAgentRunIds(): ReadonlySet<string> {
+	return activeRunIds
+}
+
 /**
  * Create a run-journal recorder for loops driven outside `runAgent` (such as
  * `chat.main`). Never reuses prior runs; writes the same `agent_run` and
@@ -438,17 +445,23 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 	let finalized = false
 
 	if (journal) {
-		journal.recordRunning({
-			runId,
-			parentRunId: options.parentRunId,
-			scope: options.scope,
-			prompt: options.prompt,
-			role: options.role,
-			model: options.model.id,
-			api: String(options.model.api),
-			inputHash,
-			startedAt: Date.now(),
-		})
+		activeRunIds.add(runId)
+		try {
+			journal.recordRunning({
+				runId,
+				parentRunId: options.parentRunId,
+				scope: options.scope,
+				prompt: options.prompt,
+				role: options.role,
+				model: options.model.id,
+				api: String(options.model.api),
+				inputHash,
+				startedAt: Date.now(),
+			})
+		} catch (error) {
+			activeRunIds.delete(runId)
+			throw error
+		}
 	}
 
 	const emit = (kind: AgentEventKind, payload: Record<string, unknown>) => {
@@ -495,6 +508,7 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 		finalize(status, finalizeOptions) {
 			if (finalized) return
 			finalized = true
+			activeRunIds.delete(runId)
 			journal?.finalize(runId, {
 				status,
 				resultJson: finalizeOptions?.resultJson,

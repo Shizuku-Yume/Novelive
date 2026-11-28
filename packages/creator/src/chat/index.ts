@@ -6,6 +6,7 @@ import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
 	AgentRunJournal,
 	type AgentRunRecorder,
+	liveAgentRunIds,
 	loadPrompt,
 	startAgentRun,
 	stubOldToolResults,
@@ -197,6 +198,7 @@ export class ChatService {
 			options.workId,
 			'chat',
 			mainPromptAsset.ref.id,
+			{ excludeRunIds: liveAgentRunIds() },
 		)
 	}
 

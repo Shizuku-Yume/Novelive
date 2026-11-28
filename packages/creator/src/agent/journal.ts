@@ -194,13 +194,29 @@ export class AgentRunJournal {
 		workId: string,
 		stage: string,
 		promptId: string,
-		endedAt = Date.now(),
+		options?: {
+			excludeRunIds?: Iterable<string>
+			endedAt?: number
+		},
 	) {
+		const excluded = [...(options?.excludeRunIds ?? [])]
+		const endedAt = options?.endedAt ?? Date.now()
+		if (excluded.length === 0) {
+			this.db
+				.prepare(
+					`UPDATE agent_run SET status = 'interrupted', ended_at = ?
+					 WHERE work_id = ? AND stage = ? AND prompt_id = ? AND status = 'running'`,
+				)
+				.run(endedAt, workId, stage, promptId)
+			return
+		}
+		const placeholders = excluded.map(() => '?').join(', ')
 		this.db
 			.prepare(
 				`UPDATE agent_run SET status = 'interrupted', ended_at = ?
-				 WHERE work_id = ? AND stage = ? AND prompt_id = ? AND status = 'running'`,
+				 WHERE work_id = ? AND stage = ? AND prompt_id = ? AND status = 'running'
+				 AND run_id NOT IN (${placeholders})`,
 			)
-			.run(endedAt, workId, stage, promptId)
+			.run(endedAt, workId, stage, promptId, ...excluded)
 	}
 }

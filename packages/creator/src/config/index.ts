@@ -1,13 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import {
-	createCipheriv,
-	createDecipheriv,
-	randomBytes,
-	randomUUID,
-} from 'node:crypto'
-import { constants } from 'node:fs'
-import {
-	copyFile,
 	mkdir,
+	readdir,
 	readFile,
 	rename,
 	rm,
@@ -16,6 +10,8 @@ import {
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { withTextSlot } from '../usage/text-slots'
+import type { ConfigCipher } from './cipher'
+import { isLegacySealed, openLegacy } from './legacy-secrets'
 import {
 	apiKeyMasked,
 	type Config,
@@ -34,6 +30,7 @@ import {
 	type TextSlot,
 } from './schema'
 
+export { type ConfigCipher, createAesGcmCipher } from './cipher'
 export {
 	apiKeyMasked,
 	type ConfigError,
@@ -50,13 +47,9 @@ export {
 	type ModelSlot,
 	maskedConfigSchema,
 	type ProviderModel,
+	secretStorageSchema,
 	type TextSlot,
 } from './schema'
-
-const encryptionKey = Buffer.from(
-	'df846708a87a482a44b97ed9fd8391e212d2995862fa4447fdbd9b9001ab99058',
-	'hex',
-)
 
 const configValidator = compile(privateConfigSchema)
 const updateValidator = compile(configUpdateSchema)
@@ -211,62 +204,91 @@ function defaultConfig(): Config {
 	}
 }
 
-function encrypt(apiKey: string): string {
-	if (!apiKey) return ''
-	const nonce = randomBytes(12)
-	const cipher = createCipheriv('aes-256-gcm', encryptionKey, nonce)
-	const ciphertext = Buffer.concat([
-		cipher.update(apiKey, 'utf8'),
-		cipher.final(),
-	])
-	return `v1:${nonce.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${ciphertext.toString('hex')}`
-}
-
-function decrypt(sealed: string): string {
-	if (!sealed) return ''
-	if (!/^v1:[a-f0-9]{24}:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/.test(sealed)) {
-		throw new Error('Invalid encrypted API key')
+function collectKeys(
+	config: Config,
+	each: (apiKey: string, set: (next: string) => void) => void,
+): Config {
+	let changed = false
+	const replace = <T extends { apiKey: string }>(model: T): T => {
+		const copy = { ...model }
+		each(model.apiKey, (sealed) => {
+			changed = true
+			copy.apiKey = sealed
+		})
+		return copy
 	}
-	const [, nonce, tag, ciphertext] = sealed.split(':')
-	const decipher = createDecipheriv(
-		'aes-256-gcm',
-		encryptionKey,
-		Buffer.from(nonce, 'hex'),
-	)
-	decipher.setAuthTag(Buffer.from(tag, 'hex'))
-	return Buffer.concat([
-		decipher.update(Buffer.from(ciphertext, 'hex')),
-		decipher.final(),
-	]).toString('utf8')
+	const next = {
+		...config,
+		...(config.providers ? { providers: config.providers.map(replace) } : {}),
+		models: {
+			fast: replace(config.models.fast),
+			main: replace(config.models.main),
+			writing: replace(config.models.writing),
+			visual: replace(config.models.visual),
+			image: replace(config.models.image),
+		},
+	}
+	return changed ? next : config
 }
 
 function mapKeys(config: Config, transform: (key: string) => string): Config {
-	const { fast, main, writing, visual, image } = config.models
-	return {
-		...config,
-		...(config.providers
-			? {
-					providers: config.providers.map((provider) => ({
-						...provider,
-						apiKey: transform(provider.apiKey),
-					})),
-				}
-			: {}),
-		models: {
-			fast: { ...fast, apiKey: transform(fast.apiKey) },
-			main: { ...main, apiKey: transform(main.apiKey) },
-			writing: { ...writing, apiKey: transform(writing.apiKey) },
-			visual: { ...visual, apiKey: transform(visual.apiKey) },
-			image: { ...image, apiKey: transform(image.apiKey) },
-		},
+	return collectKeys(config, (apiKey, set) => set(transform(apiKey)))
+}
+
+/**
+ * One-time migration: every legacy-format (`v1:`, hardcoded-key) ciphertext
+ * is decrypted with the retired key and re-sealed with the injected cipher.
+ * Empty values stay empty; already-`v2:` values are verified to open with the
+ * current key (throwing otherwise, so a wrong data key still surfaces as
+ * `decrypt_failed` even when legacy values are present). When `redact` is
+ * given, legacy ciphertext the retired key can no longer open (bit rot) is
+ * replaced with the redaction string instead of throwing — used for backup
+ * files, where wiping the irrecoverable secret beats deleting the creator's
+ * only recovery copy of everything else in the file.
+ */
+function migrateKeys(
+	config: Config,
+	cipher: ConfigCipher,
+	redact?: string,
+): Config {
+	return collectKeys(config, (apiKey, set) => {
+		if (!apiKey) return
+		if (isLegacySealed(apiKey)) {
+			try {
+				set(cipher.seal(openLegacy(apiKey)))
+			} catch (error) {
+				if (redact === undefined) throw error
+				set(redact)
+			}
+			return
+		}
+		cipher.open(apiKey)
+	})
+}
+
+/**
+ * True when any secret in the file content is still legacy-format ciphertext.
+ * Scans every string value rather than just known fields so corrupted or
+ * partially-written files are still classified correctly.
+ */
+function fileContainsLegacySecrets(content: string): boolean {
+	for (const match of content.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+		let value: string
+		try {
+			value = JSON.parse(`"${match[1]}"`)
+		} catch {
+			continue
+		}
+		if (typeof value === 'string' && isLegacySealed(value)) return true
 	}
+	return false
 }
 
 function maskModel<T extends { apiKey: string }>({ apiKey, ...rest }: T) {
 	return { ...rest, apiKeyMasked: apiKey ? apiKeyMasked : '' } as const
 }
 
-function mask(config: Config): MaskedConfig {
+function mask(config: Config, secretStorage: SecretStorageState): MaskedConfig {
 	const {
 		models: { fast, main, writing, visual, image },
 		providers,
@@ -285,6 +307,7 @@ function mask(config: Config): MaskedConfig {
 			visual: maskModel(visual),
 			image: maskModel(image),
 		},
+		secretStorage,
 	}
 }
 
@@ -359,7 +382,14 @@ function isFsError(error: unknown, code: string) {
  */
 export type ConfigStore = ReturnType<typeof createConfigStore>
 
-export function createConfigStore(userData: string) {
+export type SecretStorageState = { protected: boolean }
+
+export function createConfigStore(
+	userData: string,
+	cipher: ConfigCipher,
+	keychainAvailable: boolean,
+) {
+	const secretStorage: SecretStorageState = { protected: keychainAvailable }
 	const path = join(userData, 'config.json')
 	let writes: Promise<unknown> = Promise.resolve()
 
@@ -367,7 +397,12 @@ export function createConfigStore(userData: string) {
 		return { configError: { path, reason } }
 	}
 
-	async function read(): Promise<Config | ConfigError> {
+	/**
+	 * Loads and decrypts the config file without joining the write chain.
+	 * Never call this outside a `serialize` operation: the legacy-migration
+	 * rewrite inside must not interleave with a concurrent update.
+	 */
+	async function readUnlocked(): Promise<Config | ConfigError> {
 		let content: string
 		try {
 			content = await readFile(path, 'utf8')
@@ -387,10 +422,122 @@ export function createConfigStore(userData: string) {
 			(input.providers && !validProviders(input.providers))
 		)
 			return configError('invalid_fields')
+		// Only genuine decrypt failures — a wrong data key, tampered ciphertext,
+		// legacy values the retired key cannot open — may become `decrypt_failed`.
+		// IO errors in the migration write-back or backup rewrite below must
+		// propagate as-is: misreporting a full disk or a permission failure as
+		// `decrypt_failed` would tell the creator to re-enter API keys and, worse,
+		// let reset() treat the healthy config as broken and overwrite it.
+		let migrated: Config
+		let decrypted: Config
 		try {
-			return mapKeys(input, decrypt)
+			migrated = migrateKeys(input, cipher)
+			decrypted = mapKeys(migrated, (apiKey) =>
+				apiKey ? cipher.open(apiKey) : '',
+			)
 		} catch {
 			return configError('decrypt_failed')
+		}
+		// One-time migration: legacy ciphertext in the config is re-sealed
+		// and written back atomically; every backup file is rewritten too
+		// (undecryptable legacy secrets redacted — see migrateBackups), so
+		// no legacy `v1:` ciphertext survives anywhere in the data directory.
+		// A crashed migration is retried on the next read.
+		if (migrated !== input) await write(decrypted)
+		if (migrated !== input || (await backupsContainLegacySecrets()))
+			await migrateBackups()
+		return decrypted
+	}
+
+	function read(): Promise<Config | ConfigError> {
+		return serialize(readUnlocked)
+	}
+
+	async function backupEntries(): Promise<string[]> {
+		try {
+			return (await readdir(userData)).filter((entry) =>
+				entry.startsWith('config.json.bak-'),
+			)
+		} catch (error) {
+			if (isFsError(error, 'ENOENT')) return []
+			throw error
+		}
+	}
+
+	async function backupsContainLegacySecrets(): Promise<boolean> {
+		for (const entry of await backupEntries()) {
+			try {
+				if (
+					fileContainsLegacySecrets(
+						await readFile(join(userData, entry), 'utf8'),
+					)
+				)
+					return true
+			} catch (error) {
+				if (!isFsError(error, 'ENOENT')) throw error
+			}
+		}
+		return false
+	}
+
+	async function migrateBackups() {
+		for (const entry of await backupEntries()) {
+			const backupPath = join(userData, entry)
+			let content: string
+			try {
+				content = await readFile(backupPath, 'utf8')
+			} catch (error) {
+				if (isFsError(error, 'ENOENT')) continue
+				throw error
+			}
+			if (!fileContainsLegacySecrets(content)) continue
+			let backup: unknown
+			try {
+				backup = JSON.parse(content)
+			} catch {
+				backup = undefined
+			}
+			// Decision (spec §7 — after migration no legacy ciphertext remains):
+			// backups are never silently deleted. A backup is the creator's only
+			// recovery copy of a broken config, so undecryptable legacy ciphertext
+			// (bit rot — the retired key can no longer open it) is blanked in
+			// place and everything else in the file is kept; wiping a secret
+			// that is already cryptographically unrecoverable loses nothing.
+			// Files too corrupted to rewrite safely — unparseable JSON, failing
+			// the config schema, or holding `v2:` ciphertext a wrong data key
+			// cannot open — are neutralized instead: rewritten to a redaction
+			// placeholder rather than deleted, so no legacy ciphertext survives
+			// anywhere in the data directory while the incident still leaves a
+			// visible trace instead of silent data loss.
+			let migrated: string | undefined
+			if (configValidator.check(backup)) {
+				try {
+					// Reuse the config migration: legacy values are opened with the
+					// retired key and re-sealed; already-`v2:` values are verified
+					// against the current cipher and kept, so a backup written
+					// mid-migration (crash window) still migrates instead of being
+					// dropped. Legacy ciphertext the retired key cannot open is
+					// redacted rather than fatal.
+					migrated = `${JSON.stringify(migrateKeys(backup, cipher, ''), null, 2)}\n`
+				} catch {
+					migrated = undefined
+				}
+			}
+			migrated ??= `${JSON.stringify({
+				redacted:
+					'unrecoverable legacy config backup redacted during secret migration',
+			})}\n`
+			const temporary = `${backupPath}.tmp-${randomUUID()}`
+			try {
+				await writeFile(temporary, migrated, {
+					flag: 'wx',
+					mode: 0o600,
+					flush: true,
+				})
+				await rename(temporary, backupPath)
+			} finally {
+				await rm(temporary, { force: true })
+			}
 		}
 	}
 
@@ -415,7 +562,11 @@ export function createConfigStore(userData: string) {
 		const temporary = `${path}.tmp-${randomUUID()}`
 		await mkdir(userData, { recursive: true })
 		try {
-			const json = JSON.stringify(mapKeys(config, encrypt), null, 2)
+			const json = JSON.stringify(
+				mapKeys(config, (apiKey) => (apiKey ? cipher.seal(apiKey) : '')),
+				null,
+				2,
+			)
 			await writeFile(temporary, `${json}\n`, {
 				flag: 'wx',
 				mode: 0o600,
@@ -433,14 +584,21 @@ export function createConfigStore(userData: string) {
 		return result
 	}
 
-	async function backUpBrokenConfig() {
+	/**
+	 * Preserves the exact bytes of the broken config next to it before reset
+	 * overwrites the file. Written from the captured buffer rather than
+	 * copied off disk so the backup is the byte-for-byte original even when
+	 * the live file has already been rewritten by the legacy migration.
+	 */
+	async function backUpBrokenConfig(original: Buffer) {
 		for (let timestamp = Date.now(); ; timestamp++) {
+			const backupPath = `${path}.bak-${timestamp}`
 			try {
-				await copyFile(
-					path,
-					`${path}.bak-${timestamp}`,
-					constants.COPYFILE_EXCL,
-				)
+				await writeFile(backupPath, original, {
+					flag: 'wx',
+					mode: 0o600,
+					flush: true,
+				})
 				return
 			} catch (error) {
 				if (!isFsError(error, 'EEXIST')) throw error
@@ -449,13 +607,19 @@ export function createConfigStore(userData: string) {
 	}
 
 	return {
+		/**
+		 * Whether the OS keychain protects the data key (`protected: false`
+		 * means secrets are only obfuscated) — surfaced to the settings page so
+		 * it can warn creators on Linux systems without a secret service.
+		 */
+		secretStorage,
 		async get(): Promise<MaskedConfig | ConfigError> {
 			const config = await read()
-			return 'configError' in config ? config : mask(config)
+			return 'configError' in config ? config : mask(config, secretStorage)
 		},
 		update(patch: ConfigUpdate): Promise<MaskedConfig> {
 			return serialize(async () => {
-				const current = requireConfig(await read())
+				const current = requireConfig(await readUnlocked())
 				if (!updateValidator.check(patch)) {
 					throw { code: 'invalid_config', message: '配置更新字段无效' }
 				}
@@ -505,15 +669,41 @@ export function createConfigStore(userData: string) {
 					throw { code: 'invalid_config', message: '配置更新字段无效' }
 				}
 				await write(next)
-				return mask(next)
+				return mask(next, secretStorage)
 			})
 		},
 		reset(): Promise<MaskedConfig> {
 			return serialize(async () => {
-				if ('configError' in (await read())) await backUpBrokenConfig()
+				// Capture the original bytes before reading: readUnlocked can
+				// rewrite config.json (the legacy-migration write-back) and still
+				// surface a configError afterwards when the backup migration
+				// throws, and the backup must be the byte-for-byte file the
+				// creator actually had — it is their only recovery copy of the
+				// broken config.
+				let original: Buffer | undefined
+				try {
+					original = await readFile(path)
+				} catch (error) {
+					if (!isFsError(error, 'ENOENT')) throw error
+				}
+				let broken: boolean
+				try {
+					broken = 'configError' in (await readUnlocked())
+				} catch {
+					// readUnlocked only throws raw IO errors here — its own
+					// classification maps every config-content problem onto
+					// ConfigError. An IO failure (a crashed migration write, a full
+					// disk, a permissions problem) says nothing about the health of
+					// the config itself: reset is 'restore defaults' and must go
+					// ahead rather than fail the one recovery operation a creator
+					// has when migration IO is broken. The file is not a confirmed-
+					// broken config either, so it earns no .bak backup.
+					broken = false
+				}
+				if (broken && original !== undefined) await backUpBrokenConfig(original)
 				const config = defaultConfig()
 				await write(config)
-				return mask(config)
+				return mask(config, secretStorage)
 			})
 		},
 		async resolveTextModel(slot: TextSlot): Promise<ResolvedTextModel> {
@@ -589,7 +779,7 @@ export function createConfigStore(userData: string) {
 		},
 		migrateLegacyProviders(): Promise<MaskedConfig> {
 			return serialize(async () => {
-				const current = requireConfig(await read())
+				const current = requireConfig(await readUnlocked())
 				const providers: ModelProvider[] = structuredClone(
 					current.providers ?? [],
 				)
@@ -691,7 +881,7 @@ export function createConfigStore(userData: string) {
 					assignments: pruneAssignments(providers, assignments),
 				}
 				await write(next)
-				return mask(next)
+				return mask(next, secretStorage)
 			})
 		},
 	}

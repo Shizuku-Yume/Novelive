@@ -16,6 +16,7 @@ import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
 import { projectFiles } from '../../packages/format/src/model'
 import { ref, series, work } from '../fixtures/project-schema/seed'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 const workers = new Map<string, ScriptedWorker>()
 vi.mock('../../packages/creator/src/project/production-worker', () => ({
@@ -49,7 +50,7 @@ afterEach(async () => {
 function openProduction() {
 	const host = createProduction(
 		profile,
-		createConfigStore(profile),
+		createConfigStore(profile, createTestCipher(), true),
 		undefined,
 		(event) => events.push(event),
 		() => {},

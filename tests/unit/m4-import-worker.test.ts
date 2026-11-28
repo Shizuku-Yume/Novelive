@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
 import type { CreatorFrame } from '../../packages/creator/src/contract'
+import { testCipherKey } from '../fixtures/test-cipher'
 
 const registration = vi.hoisted(() => ({ attempted: [] as string[] }))
 
@@ -52,6 +53,7 @@ test('worker rolls back the project and first binding if registration of the sec
 		configurable: true,
 		value: {
 			once: parent.once.bind(parent),
+			on: parent.on.bind(parent),
 			postMessage: (frame: unknown) => parent.emit('frame', frame),
 		},
 	})
@@ -64,6 +66,15 @@ test('worker rolls back the project and first binding if registration of the sec
 		)
 		await import('../../packages/creator/src/entry')
 		const ready = once(parent, 'frame')
+		// The entry boot awaits the secrets handshake before the port transfer,
+		// mirroring the desktop main process startup order.
+		parent.emit('message', {
+			data: {
+				type: 'nl:secrets-init',
+				key: testCipherKey,
+				keychainAvailable: true,
+			},
+		})
 		parent.emit('message', { ports: [transport] })
 		expect(await ready).toEqual([{ type: 'ready', generation: 1 }])
 		const response = once(transport, 'frame')

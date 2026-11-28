@@ -13,6 +13,7 @@ import { Project } from '../../packages/creator/src/project'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { model } from '../fixtures/cassettes/m2-chat/fixture'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 let directory: string
 let project: Project
@@ -27,7 +28,11 @@ afterEach(async () => {
 })
 
 test('production chat includes the current editor position in model instructions', async () => {
-	const config = createConfigStore(join(directory, 'profile'))
+	const config = createConfigStore(
+		join(directory, 'profile'),
+		createTestCipher(),
+		true,
+	)
 	await config.update({
 		models: { main: { ...model, maxOutputTokens: 128, inheritFast: false } },
 	})
@@ -99,7 +104,11 @@ test('chat opens an imported work before production and preserves existing sched
 	const unwired = new ChatService(options)
 	expect(() => unwired.create()).toThrow('FOREIGN KEY constraint failed')
 	await unwired.close()
-	const config = createConfigStore(join(directory, 'profile'))
+	const config = createConfigStore(
+		join(directory, 'profile'),
+		createTestCipher(),
+		true,
+	)
 	const chat = await projectChat(
 		project,
 		ref.workId,

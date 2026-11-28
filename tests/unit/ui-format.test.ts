@@ -410,7 +410,9 @@ describe('backend reason enums', () => {
 			'配置文件不是有效的 JSON。',
 		)
 		expect(formatConfigErrorReason('invalid_fields')).toBe('配置字段无效。')
-		expect(formatConfigErrorReason('decrypt_failed')).toBe('无法解密 API Key。')
+		expect(formatConfigErrorReason('decrypt_failed')).toBe(
+			'无法解密保存的 API Key，请在设置中重新填写。',
+		)
 		for (const reason of [
 			'unreadable',
 			'invalid_json',

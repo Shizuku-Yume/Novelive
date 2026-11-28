@@ -7,7 +7,11 @@ import { projectFiles } from '@novelive/format/model'
 import { getBible, openBibleProject } from './bible/editing'
 import { EventReplay } from './chat/events'
 import { registerChat } from './chat/register'
-import { type ConfigStore, createConfigStore } from './config'
+import {
+	type ConfigCipher,
+	type ConfigStore,
+	createConfigStore,
+} from './config'
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
 import { createRegistry, type Registry } from './registry'
 import { createReplayFetch, type ReplayOptions } from './replay'
@@ -27,6 +31,19 @@ export type CreatorRuntimeOptions = {
 	onEvent?: (frame: CreatorFrame) => void
 	/** Receives production busy/idle transitions. */
 	onActive?: (active: boolean) => void
+	/**
+	 * Cipher sealing config secrets. Required — there is no default key
+	 * anywhere in this package: the desktop utility process receives a random
+	 * data key from the main process, the dev bridge and tests inject their
+	 * own explicit keys.
+	 */
+	cipher: ConfigCipher
+	/**
+	 * Whether the OS keychain protects the data key. Surfaced through the
+	 * config snapshot as `secretStorage.protected`; false means secrets are
+	 * only obfuscated (Linux without a secret service).
+	 */
+	keychainAvailable: boolean
 }
 
 export type CreatorRuntime = {
@@ -59,7 +76,11 @@ export function createCreatorRuntime(
 	const registry = createRegistry()
 	const dataDir = options.dataDir
 	assert(dataDir, 'Creator data directory is required')
-	const config = createConfigStore(dataDir)
+	const config = createConfigStore(
+		dataDir,
+		options.cipher,
+		options.keychainAvailable,
+	)
 	const cacheDir = join(dataDir, 'cache')
 	let sendEvent: ((frame: CreatorFrame) => void) | undefined = options.onEvent
 	let production: ReturnType<typeof loadProduction> | undefined

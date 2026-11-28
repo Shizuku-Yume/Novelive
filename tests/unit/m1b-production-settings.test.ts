@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 test('production settings extend a legacy config without changing its model slots', async () => {
 	const profile = await mkdtemp(join(tmpdir(), 'novelive-production-config-'))
 	try {
-		const legacy = createConfigStore(profile)
+		const legacy = createConfigStore(profile, createTestCipher(), true)
 		await legacy.update({
 			models: {
 				fast: { model: 'fixture-fast', apiKey: 'offline-fixture' },
@@ -19,7 +20,7 @@ test('production settings extend a legacy config without changing its model slot
 			JSON.parse(await readFile(join(profile, 'config.json'), 'utf8')),
 		).not.toHaveProperty('production')
 
-		const store = createConfigStore(profile)
+		const store = createConfigStore(profile, createTestCipher(), true)
 		expect(await store.resolveRoleModel('writer')).toMatchObject({
 			model: 'fixture-writer',
 		})
@@ -37,7 +38,7 @@ test('production settings extend a legacy config without changing its model slot
 			},
 		})
 		await store.update({ production: { roleModels: { organizer: 'writing' } } })
-		const reopened = createConfigStore(profile)
+		const reopened = createConfigStore(profile, createTestCipher(), true)
 		expect(await reopened.resolveRoleModel('writer')).toMatchObject({
 			model: 'fixture-main',
 			apiKey: 'offline-fixture',

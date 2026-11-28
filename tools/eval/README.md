@@ -187,8 +187,8 @@ Agent 指标（来自 `agent_run`/`agent_event` 表；**旧管线没有这两张
 
 ## 测试
 
-`tests/unit/eval-metrics.test.ts` 用合成 SQLite 与临时工程目录测指标计算，`tests/unit/eval-merge.test.ts` 用合成部分运行目录测 merge 的汇总、产物复制与兼容性拒绝。两者都不碰真实模型，`NL_REPLAY=strict` 下可跑：
+`tests/unit/eval-metrics.test.ts` 用合成 SQLite 与临时工程目录测指标计算，`tests/unit/eval-merge.test.ts` 用合成部分运行目录测 merge 的汇总、产物复制与兼容性拒绝，`tests/unit/eval-compare.test.ts` 测成对评审与 diff 逻辑，`tests/unit/eval-budget.test.ts` 用离线假传输测显式 `RunBudget` 上限与 `--stages` 阶段隔离。均不碰真实模型，`NL_REPLAY=strict` 下可跑：
 
 ```sh
-NL_REPLAY=strict pnpm exec vitest run tests/unit/eval-metrics.test.ts tests/unit/eval-merge.test.ts
+NL_REPLAY=strict pnpm exec vitest run tests/unit/eval-metrics.test.ts tests/unit/eval-merge.test.ts tests/unit/eval-compare.test.ts tests/unit/eval-budget.test.ts
 ```

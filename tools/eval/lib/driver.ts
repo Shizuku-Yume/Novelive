@@ -41,6 +41,7 @@ import {
 	createCreatorRuntime,
 } from '../../../packages/creator/src/runtime'
 import { synthesisFiles } from '../../../packages/creator/src/synthesis'
+import type { RunBudget as CreatorRunBudget } from '../../../packages/creator/src/usage/spend'
 import type { CollectSample } from '../metrics'
 import type {
 	EvalModelConfig,
@@ -50,7 +51,7 @@ import type {
 	StageOutcome,
 } from '../types'
 import { EVAL_STAGES } from '../types'
-import { applyRunBudget, type RunBudget } from './driver-budget'
+import { applyRunBudget, type EvalBudget } from './driver-budget'
 import { writeEvalModelConfig } from './driver-config'
 import type { RelayCredentials } from './driver-env'
 import { verifySampleFile } from './driver-samples'
@@ -60,8 +61,10 @@ export type DriverOptions = {
 	chapters: number
 	/** Requested stages in pipeline order (`--stages`). */
 	stages: readonly EvalStage[]
-	/** Validated run budget; applied to the harness process environment. */
-	budget: RunBudget
+	/** Validated run budget; passed explicitly to the creator runtime. */
+	budget: EvalBudget
+	/** Optional precomputed creator RunBudget (e.g. cross-sample remaining caps). */
+	runBudget?: CreatorRunBudget
 	/** Relay credentials loaded read-only from .env.local. */
 	relay: RelayCredentials
 	/** Import only the first N source chapters (`--source-chapters`). */
@@ -270,11 +273,8 @@ export async function runSample(
 		cleanup,
 	})
 
-	applyRunBudget(options.budget)
-	// The spend guard partitions reservations per run id; the eval run is one
-	// partition shared by every sample in this harness process, which is
-	// exactly the run-wide accounting the caps are meant to enforce.
-	process.env.NL_RUN_ID ||= 'eval'
+	const runBudget =
+		options.runBudget ?? applyRunBudget(options.budget, { runId: 'eval' })
 
 	const runtime: CreatorRuntime = createCreatorRuntime({
 		dataDir,
@@ -283,6 +283,8 @@ export async function runSample(
 		// throwaway per-run data key for the throwaway data directory.
 		cipher: createAesGcmCipher(randomBytes(32)),
 		keychainAvailable: false,
+		runBudget,
+		stages: options.stages,
 	})
 	const controller = new AbortController()
 	const watchdog = setTimeout(() => controller.abort(), timeoutMs)

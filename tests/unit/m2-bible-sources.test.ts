@@ -256,60 +256,6 @@ test('unversioned legacy conflicts stay stale without a trusted original base', 
 	expect((await readBible(project)).character[0].name).toBe('旅人')
 })
 
-test.each([false, true])(
-	'legacy versioned synthesis uses the saved whole-Bible revision without a provenance marker (newer edit: %s)',
-	async (newerEdit) => {
-		const { bibleBase: _, baseVersion: __, ...legacy } = await publish()
-		expect(legacy).not.toHaveProperty('baseVersion')
-		await project.write(file, legacy)
-		if (newerEdit) {
-			const character = await project.read(
-				projectFiles.character(scope, 'traveler'),
-			)
-			await project.write(projectFiles.character(scope, 'traveler'), {
-				...character,
-				entries: character.entries.map((entry) => ({
-					...entry,
-					name: 'Newer creator revision',
-				})),
-			})
-		}
-		const before = await readBible(project)
-		const view = await getBible(project, input)
-		expect(view.proposalIds).toHaveLength(2)
-		const service = chat()
-		try {
-			for (const id of view.proposalIds) {
-				const row = new ChatStore(project.database, ref.workId).proposal(id)
-				expect(view.proposalActions[id]).toMatchObject(
-					newerEdit
-						? {
-								canApprove: false,
-								status: 'stale',
-								reason: expect.stringContaining('已过期'),
-							}
-						: { canApprove: true },
-				)
-				if (newerEdit) expect(row.source?.bases).toBeUndefined()
-				else expect(row.source?.bases).toHaveLength(1)
-				expect(
-					await service.resolve(
-						{ ...input, proposalId: id, decision: { kind: 'approve' } },
-						new AbortController().signal,
-					),
-				).toMatchObject(
-					newerEdit
-						? { status: 'stale' }
-						: { status: 'resolved', proposal: { status: 'approved' } },
-				)
-			}
-			if (newerEdit) expect(await readBible(project)).toEqual(before)
-		} finally {
-			await service.close()
-		}
-	},
-)
-
 test('candidate deduplication survives rejection, unrelated collection edits and reopen', async () => {
 	const first = await getBible(project, input)
 	const store = new ChatStore(project.database, ref.workId)
@@ -384,7 +330,7 @@ test('a pending file candidate can be approved through the unified resolver', as
 	expect((await getBible(project, input)).proposalIds).not.toContain(term.id)
 })
 
-test('legacy synthesis cannot invent post-merge bases from an unversioned result and pre-merge checkpoint', async () => {
+test('legacy synthesis without per-entry provenance bridges proposals that can never be approved', async () => {
 	const {
 		bibleRevision: basis,
 		bibleBase: _,
@@ -392,16 +338,6 @@ test('legacy synthesis cannot invent post-merge bases from an unversioned result
 		...legacy
 	} = await publish()
 	await project.write(file, legacy)
-	await project.write(synthesisFiles(ref.volumeId).checkpoint, {
-		formatVersion,
-		fingerprint: 'legacy',
-		basis: basis ?? '',
-		packet: 0,
-		events: [],
-		whole: null,
-		ready: true,
-		applied: true,
-	})
 	await project.write(projectFiles.style(scope), {
 		formatVersion,
 		entries: [
@@ -444,53 +380,6 @@ test('legacy synthesis cannot invent post-merge bases from an unversioned result
 			if (
 				proposal.payload.kind === 'bible' &&
 				proposal.payload.changes.some(({ kind }) => kind === 'style')
-			)
-				continue
-			expect(
-				await service.resolve(
-					{ ...input, proposalId: id, decision: { kind: 'approve' } },
-					new AbortController().signal,
-				),
-			).toMatchObject({ status: 'stale' })
-		}
-	} finally {
-		await service.close()
-	}
-})
-
-test('an unfinished replacement checkpoint cannot rebase previously bridged target snapshots', async () => {
-	const { bibleBase: _, baseVersion: __, ...legacy } = await publish()
-	await project.write(file, legacy)
-	const first = await getBible(project, input)
-	for (const id of first.proposalIds)
-		expect(first.proposalActions[id]).toMatchObject({ canApprove: true })
-	const character = await project.read(
-		projectFiles.character(scope, 'traveler'),
-	)
-	await project.write(projectFiles.character(scope, 'traveler'), {
-		...character,
-		entries: character.entries.map((entry) => ({
-			...entry,
-			name: 'Newer name',
-		})),
-	})
-	await project.write(synthesisFiles(ref.volumeId).checkpoint, {
-		formatVersion,
-		fingerprint: 'replacement',
-		basis: bibleRevision(await readBible(project)),
-		packet: 0,
-		events: [],
-		whole: null,
-		ready: true,
-		applied: false,
-	})
-	await getBible(project, input)
-	const service = chat()
-	try {
-		for (const id of first.proposalIds) {
-			if (
-				new ChatStore(project.database, ref.workId).proposal(id).proposal
-					.payload.kind !== 'bible'
 			)
 				continue
 			expect(
@@ -677,69 +566,6 @@ test('quarantined synthesis never authorizes snapshots of the newer confirmed Bi
 	expect(await readBible(project)).toEqual(before)
 })
 
-test('legacy pending proposal backfill cannot snapshot a newer targeted confirmed entry', async () => {
-	const first = await getBible(project, input)
-	const store = new ChatStore(project.database, ref.workId)
-	const proposal = first.proposalIds
-		.map((id) => store.proposal(id).proposal)
-		.find(({ payload }) => payload.kind === 'bible')
-	if (!proposal) throw new Error('Missing pending character')
-	project.database
-		.prepare(
-			"UPDATE proposal SET payload = json_remove(payload, '$.source.bases', '$.source.baseRevision') WHERE proposal_id = ?",
-		)
-		.run(proposal.id)
-	const character = await project.read(
-		projectFiles.character(scope, 'traveler'),
-	)
-	await project.write(projectFiles.character(scope, 'traveler'), {
-		...character,
-		entries: character.entries.map((entry) =>
-			entry.status === 'confirmed'
-				? { ...entry, name: 'Newer confirmed creator edit' }
-				: entry,
-		),
-	})
-	const next = await getBible(project, input)
-	expect(store.proposal(proposal.id).source?.bases).toBeUndefined()
-	expect(next.proposalActions[proposal.id]).toMatchObject({
-		canApprove: false,
-		reason: expect.stringContaining('已过期'),
-	})
-	const before = await readBible(project)
-	const service = chat()
-	try {
-		expect(
-			await service.resolve(
-				{ ...input, proposalId: proposal.id, decision: { kind: 'approve' } },
-				new AbortController().signal,
-			),
-		).toMatchObject({ status: 'stale' })
-	} finally {
-		await service.close()
-	}
-	expect(await readBible(project)).toEqual(before)
-})
-
-test('backfill may enrich pending snapshots only while the saved whole-Bible revision matches', async () => {
-	const first = await getBible(project, input)
-	const store = new ChatStore(project.database, ref.workId)
-	for (const id of first.proposalIds)
-		project.database
-			.prepare(
-				"UPDATE proposal SET payload = json_remove(payload, '$.source.bases', '$.source.baseRevision') WHERE proposal_id = ?",
-			)
-			.run(id)
-	const next = await getBible(project, input)
-	for (const id of next.proposalIds) {
-		expect(next.proposalActions[id]).toMatchObject({ canApprove: true })
-		expect(store.proposal(id).source).toMatchObject({
-			baseRevision: first.revision,
-			bases: expect.any(Array),
-		})
-	}
-})
-
 test('real patch preflight blocks missing speakers without writing confirmed content', async () => {
 	const result = await publish()
 	const change = result.conflicts[0]
@@ -854,9 +680,7 @@ test.each([true, false])(
 						(kind === 'character' && id === removed.id) ||
 						(kind === 'relation' && id === relation.id),
 				),
-				baseRevision: revision,
 			},
-			revision,
 		)
 		const view = await getBible(project, input)
 		expect(view.proposalActions[proposal.id]).toMatchObject(

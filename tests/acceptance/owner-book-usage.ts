@@ -1,9 +1,4 @@
 import { setTimeout } from 'node:timers/promises'
-import { reserveTokenFields } from '../../packages/creator/src/usage/reservation'
-
-export const ownerBookSelectionCap = 700_000
-export const ownerBookSelectionBatchCap = 300_000
-
 export async function retryOwnerBookUnavailable(
 	model: string,
 	signal: AbortSignal,
@@ -19,28 +14,6 @@ export async function retryOwnerBookUnavailable(
 		signal.throwIfAborted()
 	}
 	return send(false)
-}
-
-export function reserveOwnerBookSelection(
-	used: number,
-	messages: unknown,
-	outputCap: number,
-	cap = ownerBookSelectionCap,
-) {
-	if (!Array.isArray(messages) || !messages.length)
-		throw new Error('Selection reservation requires plain text chat messages')
-	const fields = messages.flatMap((message): string[] => {
-		if (
-			!message ||
-			!['system', 'developer', 'user', 'assistant'].includes(message.role) ||
-			typeof message.content !== 'string' ||
-			Object.keys(message).length !== 2
-		)
-			throw new Error('Selection reservation requires plain text chat messages')
-		return [message.role, message.content]
-	})
-	const reservation = reserveTokenFields(fields, outputCap)
-	return used + reservation.reserved <= cap ? reservation : undefined
 }
 
 async function readResponseUsage(response: Response) {

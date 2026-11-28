@@ -691,7 +691,9 @@ function Review({
 									// biome-ignore lint/suspicious/noArrayIndexKey: findings are a fixed list from the import report
 									<div key={i} className={styles.finding}>
 										<strong>
-											{layout.chapters[chapterAt(finding.paragraph)]?.title}
+											{finding.paragraph === undefined
+												? t('全书')
+												: layout.chapters[chapterAt(finding.paragraph)]?.title}
 										</strong>
 										<span>{finding.note}</span>
 									</div>
@@ -911,10 +913,12 @@ function Review({
 											}
 											label={
 												<span className={styles.illustrationBody}>
-													<img
-														src={candidate.preview}
-														alt={t('插图 {{value}}', { value: index + 1 })}
-													/>
+													{candidate.preview !== undefined && (
+														<img
+															src={candidate.preview}
+															alt={t('插图 {{value}}', { value: index + 1 })}
+														/>
+													)}
 													<Tooltip text={coordinate}>{caption}</Tooltip>
 												</span>
 											}

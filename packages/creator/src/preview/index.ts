@@ -207,6 +207,16 @@ async function existing<T>(read: () => Promise<T>): Promise<T | undefined> {
 	}
 }
 
+async function settleAll<T>(promises: readonly Promise<T>[]): Promise<T[]> {
+	const results = await Promise.allSettled(promises)
+	const values: T[] = []
+	for (const result of results) {
+		if (result.status === 'rejected') throw result.reason
+		values.push(result.value)
+	}
+	return values
+}
+
 function normalized(value: string): string {
 	return value.trim().toLowerCase().replace(/\s+/g, ' ')
 }
@@ -227,12 +237,18 @@ type StoredEntity = {
 	name: string
 	description?: string
 	paragraphIds?: string[]
+	aliases?: string[]
 }
 
 function mergeEntityLists(entries: readonly StoredEntity[]): StoredEntity[] {
 	const byName = new Map<
 		string,
-		{ name: string; description?: string; paragraphIds: string[] }
+		{
+			name: string
+			description?: string
+			paragraphIds: string[]
+			aliases: string[]
+		}
 	>()
 	for (const entry of entries) {
 		const id = normalized(entry.name)
@@ -242,6 +258,7 @@ function mergeEntityLists(entries: readonly StoredEntity[]): StoredEntity[] {
 				name: entry.name,
 				...(entry.description ? { description: entry.description } : {}),
 				paragraphIds: [...(entry.paragraphIds ?? [])],
+				aliases: [...(entry.aliases ?? [])],
 			})
 			continue
 		}
@@ -250,12 +267,25 @@ function mergeEntityLists(entries: readonly StoredEntity[]): StoredEntity[] {
 		for (const evidence of entry.paragraphIds ?? [])
 			if (!target.paragraphIds.includes(evidence))
 				target.paragraphIds.push(evidence)
+		for (const alias of entry.aliases ?? [])
+			if (
+				!target.aliases.some((kept) => normalized(kept) === normalized(alias))
+			)
+				target.aliases.push(alias)
 	}
-	return [...byName.values()].map(({ name, description, paragraphIds }) => ({
-		name,
-		...(description ? { description } : {}),
-		...(paragraphIds.length ? { paragraphIds } : {}),
-	}))
+	return [...byName.values()].map(
+		({ name, description, paragraphIds, aliases }) => {
+			const kept = aliases.filter(
+				(alias) => normalized(alias) !== normalized(name),
+			)
+			return {
+				name,
+				...(description ? { description } : {}),
+				...(paragraphIds.length ? { paragraphIds } : {}),
+				...(kept.length ? { aliases: kept } : {}),
+			}
+		},
+	)
 }
 
 export async function previewBook(
@@ -309,6 +339,19 @@ export async function previewBook(
 	if (digestPayloadBudget < 1)
 		throw new Error('Insufficient digest context after prompt overhead')
 	const stream = createTextStream({ fetch: options.fetch })
+	const localAbort = new AbortController()
+	const signal = options.signal
+		? AbortSignal.any([options.signal, localAbort.signal])
+		: localAbort.signal
+	let hasFailure = false
+	let firstError: unknown
+	const abortSiblings = (error: unknown) => {
+		if (!hasFailure && !options.signal?.aborted) {
+			hasFailure = true
+			firstError = error
+		}
+		localAbort.abort()
+	}
 	const ctx = {
 		model,
 		stream: (current, context, streamOptions) =>
@@ -316,12 +359,12 @@ export async function previewBook(
 				stream(current, context, {
 					...streamOptions,
 					apiKey: options.connection.apiKey,
-					signal: options.signal,
+					signal,
 				} as Parameters<typeof stream>[2]),
 			),
 		apiKey: options.connection.apiKey,
 		db: project.database,
-		signal: options.signal,
+		signal,
 	} satisfies AgentContext
 	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
 	// Volumes are independent units: chapters fan out across the shared lane
@@ -334,80 +377,88 @@ export async function previewBook(
 		const volume: (ChapterPreview | undefined)[] = new Array(
 			volumeChapters.length,
 		)
-		await Promise.all(
+		let failed = false
+		await settleAll(
 			volumeChapters.map((chapter, position) =>
 				lanes.run(async () => {
-					options.signal?.throwIfAborted()
-					const file = projectFiles.preview(chapter.chapterId)
-					const inputFingerprint = fingerprint({
-						paragraphs: chapter.paragraphs,
-						language: options.language,
-						prompt: chapterPrompt.ref,
-						...(options.preserveSourceWording
-							? { preserveSourceWording: true }
-							: {}),
-					})
-					const stored = await existing(() => project.read(file))
-					if (
-						stored &&
-						'inputFingerprint' in stored &&
-						stored.inputFingerprint === inputFingerprint
-					) {
-						volume[position] = stored
-						return
-					}
-					const withIds: PreviewParagraph[] = chapter.paragraphs.map(
-						(text, index) => ({
-							id: `p${String(index + 1).padStart(4, '0')}`,
-							text,
-						}),
-					)
-					const parts: SegmentOutput[] = []
-					for (const segment of segmentChapter(withIds, budget)) {
-						options.signal?.throwIfAborted()
-						const result = await runStructured(
-							{
-								...segmentSpec,
-								scope: {
-									...(chapter.workId !== undefined
-										? { workId: chapter.workId }
-										: {}),
-									stage: 'preview',
-									chapterId: chapter.chapterId,
-									key: `preview:${chapter.chapterId}:segment:${segment.index}`,
-								},
-							},
-							{
-								language: options.language,
-								preserveSourceWording: options.preserveSourceWording ?? false,
-								chapterId: chapter.chapterId,
-								segment: {
-									index: segment.index,
-									count: segment.count,
-									overlap: segment.overlap.map(tagged),
-									paragraphs: segment.paragraphs,
-								},
-							},
-							ctx,
+					if (failed) return
+					signal.throwIfAborted()
+					try {
+						const file = projectFiles.preview(chapter.chapterId)
+						const inputFingerprint = fingerprint({
+							paragraphs: chapter.paragraphs,
+							language: options.language,
+							prompt: chapterPrompt.ref,
+							...(options.preserveSourceWording
+								? { preserveSourceWording: true }
+								: {}),
+						})
+						const stored = await existing(() => project.read(file))
+						if (
+							stored &&
+							'inputFingerprint' in stored &&
+							stored.inputFingerprint === inputFingerprint
+						) {
+							volume[position] = stored
+							return
+						}
+						const withIds: PreviewParagraph[] = chapter.paragraphs.map(
+							(text, index) => ({
+								id: `p${String(index + 1).padStart(4, '0')}`,
+								text,
+							}),
 						)
-						if (result.status === 'policy_blocked')
-							throw new Error(
-								`Preview blocked by content policy in chapter ${chapter.chapterId}`,
+						const parts: SegmentOutput[] = []
+						for (const segment of segmentChapter(withIds, budget)) {
+							signal.throwIfAborted()
+							const result = await runStructured(
+								{
+									...segmentSpec,
+									scope: {
+										...(chapter.workId !== undefined
+											? { workId: chapter.workId }
+											: {}),
+										stage: 'preview',
+										chapterId: chapter.chapterId,
+										key: `preview:${chapter.chapterId}:segment:${segment.index}`,
+									},
+								},
+								{
+									language: options.language,
+									preserveSourceWording: options.preserveSourceWording ?? false,
+									chapterId: chapter.chapterId,
+									segment: {
+										index: segment.index,
+										count: segment.count,
+										overlap: segment.overlap.map(tagged),
+										paragraphs: segment.paragraphs,
+									},
+								},
+								ctx,
 							)
-						if (result.status === 'escalated')
-							throw new Error(
-								`Preview segment ${segment.index + 1} of chapter ${chapter.chapterId} escalated: ${result.reason}`,
-							)
-						parts.push(result.value)
+							if (result.status === 'policy_blocked')
+								throw new Error(
+									`Preview blocked by content policy in chapter ${chapter.chapterId}`,
+								)
+							if (result.status === 'escalated')
+								throw new Error(
+									`Preview segment ${segment.index + 1} of chapter ${chapter.chapterId} escalated: ${result.reason}`,
+								)
+							parts.push(result.value)
+						}
+						const completed: ChapterPreview & { inputFingerprint: string } = {
+							formatVersion,
+							chapterId: chapter.chapterId,
+							...mergeSegments(parts),
+							inputFingerprint,
+						}
+						await project.write(file, completed)
+						volume[position] = completed
+					} catch (error) {
+						failed = true
+						abortSiblings(error)
+						throw error
 					}
-					const completed: ChapterPreview & { inputFingerprint: string } = {
-						formatVersion,
-						chapterId: chapter.chapterId,
-						...mergeSegments(parts),
-						inputFingerprint,
-					}
-					await project.write(file, completed)
-					volume[position] = completed
 				}),
 			),
 		)
@@ -448,34 +499,39 @@ export async function previewBook(
 				part: { index: number; count: number } | undefined,
 				key: string,
 			) => {
-				const result = await lanes.run(() =>
-					runStructured(
-						{
-							...digestSpec,
-							scope: {
-								...(firstWorkId !== undefined ? { workId: firstWorkId } : {}),
-								stage: 'preview',
-								key,
+				try {
+					const result = await lanes.run(() =>
+						runStructured(
+							{
+								...digestSpec,
+								scope: {
+									...(firstWorkId !== undefined ? { workId: firstWorkId } : {}),
+									stage: 'preview',
+									key,
+								},
 							},
-						},
-						{
-							language: options.language,
-							volumeId,
-							previews,
-							...(part !== undefined ? { part } : {}),
-						},
-						ctx,
-					),
-				)
-				if (result.status === 'escalated')
-					throw new Error(
-						`Digest for volume ${volumeId} escalated: ${result.reason}`,
+							{
+								language: options.language,
+								volumeId,
+								previews,
+								...(part !== undefined ? { part } : {}),
+							},
+							ctx,
+						),
 					)
-				if (result.status === 'policy_blocked')
-					throw new Error(
-						`Digest for volume ${volumeId} blocked by content policy`,
-					)
-				return result.value.summary
+					if (result.status === 'escalated')
+						throw new Error(
+							`Digest for volume ${volumeId} escalated: ${result.reason}`,
+						)
+					if (result.status === 'policy_blocked')
+						throw new Error(
+							`Digest for volume ${volumeId} blocked by content policy`,
+						)
+					return result.value.summary
+				} catch (error) {
+					abortSiblings(error)
+					throw error
+				}
 			}
 			if (chunks.length === 1)
 				return summarize(
@@ -489,7 +545,7 @@ export async function previewBook(
 				throw new Error(
 					`Digest for volume ${volumeId} did not converge after ${digestDepthCap} reduce passes: the model returns summaries too long to compress; rerun with a larger-context model`,
 				)
-			const partials = await Promise.all(
+			const partials = await settleAll(
 				chunks.map((chunk, index) =>
 					summarize(
 						chunk.join('\n'),
@@ -531,11 +587,13 @@ export async function previewBook(
 		}
 		return { previews: finished, digest }
 	}
-	const volumes = await Promise.all(
+	const volumes = await settleAll(
 		[...new Set(chapters.map((chapter) => chapter.volumeId))].map((volumeId) =>
 			previewVolume(volumeId),
 		),
-	)
+	).catch((error) => {
+		throw hasFailure && !options.signal?.aborted ? firstError : error
+	})
 	return {
 		previews: volumes.flatMap((volume) => volume.previews),
 		digests: volumes.map((volume) => volume.digest),

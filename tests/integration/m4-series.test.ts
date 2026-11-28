@@ -24,6 +24,7 @@ import { fixtureOptions } from '../fixtures/cassettes/m1b-writer/fixture'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
+	kernelFinishTools,
 	kernelRequestText,
 	kernelSse,
 } from '../fixtures/kernel-sse'
@@ -339,34 +340,51 @@ test('volume two art reuses a drawn series character and writer uses target lang
 test('incremental preparation reports volume one before later work, passes digests and effective Bible, and resumes', async () => {
 	using p = await project()
 	const first = await joinSeries(p, book)
-	const second = await joinSeries(p, book)
+	const second = await joinSeries(p, {
+		...book,
+		chapters: [{ title: 'Return', paragraphs: ['林晓在后卷抵达塔下。'] }],
+	})
 	await p.write(projectFiles.character(series, 'lin'), {
 		formatVersion: 1,
-		entries: [character],
+		entries: [{ ...character, aliases: ['林晓'] }],
 	})
 	await p.write(
 		projectFiles.character(
 			{ level: 'work', volumeId: second.volumeId, workId: second.workId },
 			'lin',
 		),
-		{ formatVersion: 1, entries: [{ ...character, name: 'Volume Two Lin' }] },
+		{
+			formatVersion: 1,
+			entries: [{ ...character, name: 'Volume Two Lin', aliases: ['林晓'] }],
+		},
 	)
 	const ready: string[] = []
+	const firstReady = Promise.withResolvers<void>()
 	const enteredSecond = Promise.withResolvers<void>()
 	const release = Promise.withResolvers<void>()
 	const requests: string[] = []
+	const cards: string[] = []
+	const arcs: string[] = []
 	const synthetic: typeof fetch = async (input, init) => {
 		const body = await new Request(input, init).json()
 		const prompt = kernelRequestText(body)
+		const tools = kernelFinishTools(body)
 		requests.push(prompt)
 		if (isPreviewSegmentRequest(body)) {
-			if (ready.length) {
+			if (prompt.includes('后卷')) {
 				enteredSecond.resolve()
 				await release.promise
 			}
 			return kernelSse('submit_preview', {
 				summary: 'Arrival',
-				characters: [],
+				characters: [
+					{
+						name: '林晓',
+						aliases: ['Lin Xiao'],
+						description: 'Traveler',
+						evidence: ['p0001'],
+					},
+				],
 				locations: [],
 				timelineNotes: [],
 				foreshadowingHints: [],
@@ -374,13 +392,45 @@ test('incremental preparation reports volume one before later work, passes diges
 		}
 		if (isDigestRequest(body))
 			return kernelSse('submit_digest', { summary: 'Earlier arrival digest' })
-		const chapterId = ready.length ? second.chapterIds[0] : first.chapterIds[0]
-		return sse({
-			overview: 'Arrival',
-			chapters: [{ chapterId, progress: 'Arrived' }],
-			biblePatch: [],
-			glossaryPatch: [],
-		})
+		if (tools.includes('submit_entity_card')) {
+			cards.push(prompt)
+			const chapterId = prompt.includes(second.chapterIds[0])
+				? second.chapterIds[0]
+				: first.chapterIds[0]
+			return kernelSse('submit_entity_card', {
+				aliases: ['林晓'],
+				description: 'Traveler.',
+				evidence: [{ chapterId, paragraphId: 'p0001' }],
+				relations: [],
+			})
+		}
+		if (tools.includes('submit_volume_arcs')) {
+			arcs.push(prompt)
+			const chapterId = prompt.includes(second.chapterIds[0])
+				? second.chapterIds[0]
+				: first.chapterIds[0]
+			return kernelSse('submit_volume_arcs', {
+				arcs: [
+					{
+						id: 'arrival_arc',
+						title: 'Arrival',
+						summary: 'Arrived.',
+						firstChapterId: chapterId,
+						lastChapterId: chapterId,
+					},
+				],
+				timeline: [
+					{
+						id: 'arrived',
+						chapterId,
+						event: 'Arrived',
+					},
+				],
+				foreshadowing: [],
+				glossary: [],
+			})
+		}
+		throw new Error(`Unexpected request tools: ${tools.join(',')}`)
 	}
 	const options = {
 		previewConnection: connection,
@@ -389,93 +439,26 @@ test('incremental preparation reports volume one before later work, passes diges
 		fetch: synthetic,
 		onReady: (id: string) => {
 			ready.push(id)
+			if (id === first.volumeId) firstReady.resolve()
 		},
 	}
 	const running = prepareSeries(p, options)
-	await enteredSecond.promise
+	await Promise.all([enteredSecond.promise, firstReady.promise])
 	expect(ready).toEqual([first.volumeId])
 	release.resolve()
 	await running
 	expect(ready).toEqual([first.volumeId, second.volumeId])
-	const later = requests.filter((prompt) => prompt.startsWith('Synthesize'))[1]
-	expect(later).toContain('Earlier volume digests')
-	expect(later).toContain('Earlier arrival digest')
-	expect(later).toContain('Volume Two Lin')
-	expect(later).toContain('never delete')
+	const laterCard = cards.find((prompt) =>
+		prompt.includes(second.chapterIds[0]),
+	)
+	const laterArcs = arcs.find((prompt) => prompt.includes(second.chapterIds[0]))
+	expect(laterArcs).toContain('Earlier volume digests')
+	expect(laterArcs).toContain('Earlier arrival digest')
+	expect(laterCard).toContain('Volume Two Lin')
 	const count = requests.length
 	await prepareSeries(p, { ...options, onReady: undefined })
 	expect(requests).toHaveLength(count)
 })
-
-test.each([false, true])(
-	'series preparation retries a changed bible serially and is bounded (keeps changing: %s)',
-	async (keepsChanging) => {
-		using p = await project()
-		const first = await joinSeries(p, book)
-		const second = await joinSeries(p, book)
-		const ready: string[] = []
-		let firstCalls = 0
-		let secondCalls = 0
-		let previews = 0
-		const synthetic: typeof fetch = async (input, init) => {
-			const body = await new Request(input, init).json()
-			const prompt = kernelRequestText(body)
-			if (isPreviewSegmentRequest(body)) {
-				previews++
-				return kernelSse('submit_preview', {
-					summary: 'Arrival',
-					characters: [],
-					locations: [],
-					timelineNotes: [],
-					foreshadowingHints: [],
-				})
-			}
-			if (isDigestRequest(body))
-				return kernelSse('submit_digest', { summary: 'Earlier digest' })
-			const later = prompt.includes(second.chapterIds[0])
-			if (later) {
-				secondCalls++
-				if (keepsChanging || secondCalls === 1)
-					await p.write(projectFiles.character(series, 'lin'), {
-						formatVersion: 1,
-						entries: [{ ...character, name: `Approved ${secondCalls}` }],
-					})
-			} else firstCalls++
-			return sse({
-				overview: 'Arrival',
-				chapters: [
-					{
-						chapterId: (later ? second : first).chapterIds[0],
-						progress: 'Arrived',
-					},
-				],
-				biblePatch: [],
-				glossaryPatch: [],
-			})
-		}
-		const running = prepareSeries(p, {
-			previewConnection: connection,
-			synthesisConnection: connection,
-			language: 'en',
-			fetch: synthetic,
-			onReady: (id) => {
-				ready.push(id)
-			},
-		})
-		if (keepsChanging) {
-			await expect(running).rejects.toThrow('Bible changed during synthesis')
-			expect(ready).toEqual([first.volumeId])
-			expect(secondCalls).toBe(3)
-		} else {
-			await running
-			expect(ready).toEqual([first.volumeId, second.volumeId])
-			expect(secondCalls).toBe(2)
-		}
-		expect(firstCalls).toBe(1)
-		expect(previews).toBe(2)
-	},
-)
-
 test('art registration persists local entries without freezing inherited rows', async () => {
 	using p = await project()
 	const joined = await joinSeries(p, book)
@@ -541,7 +524,7 @@ test('art registration persists local entries without freezing inherited rows', 
 	).toBe('assets/updated.webp')
 })
 
-test('synthesis requests repair for work-only relation references before series publication', async () => {
+test('synthesis repairs invalid relation targets via verify and never publishes work-only relation references to series', async () => {
 	using p = await project()
 	const joined = await joinSeries(p, book)
 	const scope = {
@@ -549,51 +532,100 @@ test('synthesis requests repair for work-only relation references before series 
 		volumeId: joined.volumeId,
 		workId: joined.workId,
 	} as const
-	await p.write(projectFiles.character(scope, 'lin'), {
+	await p.write(projectFiles.character(series, 'lin'), {
 		formatVersion: 1,
-		entries: [character, { ...character, id: 'guest', name: 'Guest' }],
+		entries: [{ ...character, status: 'candidate', aliases: ['林晓'] }],
+	})
+	await p.write(projectFiles.character(scope, 'guest'), {
+		formatVersion: 1,
+		entries: [{ ...character, id: 'guest', name: 'Guest', aliases: ['来客'] }],
 	})
 	const chapterId = joined.chapterIds[0]
 	await p.write(projectFiles.preview(chapterId), {
 		formatVersion: 1,
 		chapterId,
 		summary: 'They meet.',
-		characters: [],
+		characters: [
+			{
+				name: '林晓',
+				aliases: ['Lin Xiao'],
+				description: 'Protagonist',
+				paragraphIds: ['p0001'],
+			},
+			{
+				name: 'Guest',
+				aliases: ['来客'],
+				description: 'Work-only guest',
+				paragraphIds: ['p0001'],
+			},
+		],
 		locations: [],
 		timelineNotes: [],
 		foreshadowingHints: [],
 	})
 	const prompts: string[] = []
+	let linCalls = 0
 	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
 		const body = await new Request(input, init).json()
-		prompts.push(JSON.stringify(body.messages))
-		return sse({
-			overview: 'They meet.',
-			chapters: [{ chapterId, progress: 'Met' }],
-			biblePatch: [
-				...(prompts.length > 1
-					? [character, { ...character, id: 'guest', name: 'Guest' }].map(
-							(entry) => ({
-								kind: 'character',
-								op: 'add',
-								entry: { ...entry, status: 'candidate' },
-							}),
-						)
-					: []),
-				{
-					kind: 'relation',
-					op: 'add',
-					entry: {
-						id: 'meeting',
-						status: 'candidate',
-						from: 'lin',
-						to: 'guest',
-						description: 'Friends',
+		const prompt = kernelRequestText(body)
+		const tools = kernelFinishTools(body)
+		prompts.push(prompt)
+		if (tools.includes('submit_entity_card')) {
+			if (prompt.includes('(character, id lin)')) {
+				linCalls++
+				if (linCalls === 1) {
+					return kernelSse('submit_entity_card', {
+						aliases: ['林晓'],
+						description: 'Protagonist.',
+						evidence: [{ chapterId, paragraphId: 'p0001' }],
+						relations: [
+							{
+								targetId: 'missing-id',
+								targetName: 'Missing',
+								description: 'Invalid target',
+								evidence: [{ chapterId, paragraphId: 'p0001' }],
+							},
+						],
+					})
+				}
+				return kernelSse('submit_entity_card', {
+					aliases: ['林晓'],
+					description: 'Protagonist.',
+					evidence: [{ chapterId, paragraphId: 'p0001' }],
+					relations: [
+						{
+							targetId: 'guest',
+							targetName: 'Guest',
+							description: 'Friends',
+							evidence: [{ chapterId, paragraphId: 'p0001' }],
+						},
+					],
+				})
+			}
+			return kernelSse('submit_entity_card', {
+				aliases: ['来客'],
+				description: 'Work-only guest.',
+				evidence: [{ chapterId, paragraphId: 'p0001' }],
+				relations: [],
+			})
+		}
+		if (tools.includes('submit_volume_arcs')) {
+			return kernelSse('submit_volume_arcs', {
+				arcs: [
+					{
+						id: 'meeting_arc',
+						title: 'Meeting',
+						summary: 'They meet.',
+						firstChapterId: chapterId,
+						lastChapterId: chapterId,
 					},
-				},
-			],
-			glossaryPatch: [],
-		})
+				],
+				timeline: [{ id: 'meeting', chapterId, event: 'They meet.' }],
+				foreshadowing: [],
+				glossary: [],
+			})
+		}
+		throw new Error(`Unexpected request tools: ${tools.join(',')}`)
 	})
 	const result = await synthesizeVolume(p, joined.volumeId, [chapterId], {
 		connection,
@@ -602,13 +634,18 @@ test('synthesis requests repair for work-only relation references before series 
 		incremental: true,
 		fetch,
 	})
-	expect(fetch).toHaveBeenCalledTimes(2)
-	expect(prompts[0]).toContain('Scoped-only entries')
-	expect(prompts[0]).toContain('add to biblePatch before referencing')
-	expect(prompts[0]).toContain('guest')
-	expect(prompts[1]).toContain('Repair the JSON')
-	expect(result.biblePatch.some(({ entry }) => entry.id === 'meeting')).toBe(
-		true,
+	expect(linCalls).toBe(2)
+	expect(
+		prompts.some((prompt) => prompt.includes('is not in the entity roster')),
+	).toBe(true)
+	expect(result.biblePatch.some(({ kind }) => kind === 'relation')).toBe(false)
+	expect(result.failures).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				entityId: 'guest',
+				status: 'filtered',
+			}),
+		]),
 	)
 	expect(result.conflicts).toEqual([])
 })

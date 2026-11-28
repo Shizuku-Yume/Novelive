@@ -99,6 +99,8 @@ export const productionSnapshotSchema = obj({
 			importedIllustrations: opt(
 				obj({
 					fallback: bool(),
+					// Why screening failed or partially failed; shown in the banner.
+					error: opt(str()),
 					recommended: arr(entityId),
 					selected: arr(entityId),
 					candidates: arr(candidateSchema),

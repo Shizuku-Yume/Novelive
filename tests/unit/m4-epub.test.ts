@@ -8,11 +8,13 @@ import {
 	Uint8ArrayWriter,
 	ZipWriter,
 } from '@zip.js/zip.js'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import { AgentRunError } from '../../packages/creator/src/agent'
 import { extractedBookSchema } from '../../packages/creator/src/contract/import'
 import { extractEpub } from '../../packages/creator/src/import/epub'
 import {
 	classifyIllustrations,
+	decodeScreeningImages,
 	illustrationCandidates,
 } from '../../packages/creator/src/import/epub/illustrations'
 import {
@@ -21,7 +23,6 @@ import {
 	screenImportedIllustrations,
 } from '../../packages/creator/src/import/wizard'
 import type { TextConnection } from '../../packages/creator/src/models/text'
-import { artJson } from '../../packages/creator/src/pipeline/art/models'
 import { Project } from '../../packages/creator/src/project'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import {
@@ -41,13 +42,118 @@ import {
 	runProviderCases,
 } from '../fixtures/source/epub/provider'
 
-vi.mock('../../packages/creator/src/pipeline/art/models', async (original) => {
-	const module =
-		await original<
-			typeof import('../../packages/creator/src/pipeline/art/models')
-		>()
-	return { ...module, artJson: vi.fn(module.artJson) }
+type ScreeningVerdict = {
+	label: 'character' | 'scene' | 'irrelevant'
+	reason: string
+	characterId?: string
+}
+
+// The screening pipeline speaks openai-completions SSE with a finish-tool
+// call; fabricating it locally exercises the real kernel, journal, and wire
+// parsing without any network or cassette.
+function screeningSSE(verdict: ScreeningVerdict) {
+	const toolDelta = {
+		choices: [
+			{
+				index: 0,
+				delta: {
+					role: 'assistant',
+					tool_calls: [
+						{
+							index: 0,
+							id: 'call_1',
+							type: 'function',
+							function: {
+								name: 'submit_screening',
+								arguments: JSON.stringify(verdict),
+							},
+						},
+					],
+				},
+				finish_reason: null,
+			},
+		],
+	}
+	const finishDelta = {
+		choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+		usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+	}
+	return `data: ${JSON.stringify(toolDelta)}\n\ndata: ${JSON.stringify(finishDelta)}\n\ndata: [DONE]\n\n`
+}
+
+// A fetch that answers every vision request with the given verdict (or the
+// per-request verdict picker) while capturing request bodies for prompt
+// assertions. Paired with record-mode replay into a throwaway directory so
+// the replay layer is exercised exactly as in production.
+function screeningFetch(
+	pick: (body: string) => ScreeningVerdict,
+	captured: string[],
+): typeof globalThis.fetch {
+	return async (_input, init) => {
+		const body = typeof init?.body === 'string' ? init.body : ''
+		captured.push(body)
+		return new Response(screeningSSE(pick(body)), {
+			headers: { 'content-type': 'text/event-stream' },
+		})
+	}
+}
+
+// Concatenated user-message text parts of a captured chat-completions body:
+// where the chapter, nearby text, and archive-path context lines live.
+function requestUserText(capturedBody: string): string {
+	const request = JSON.parse(capturedBody)
+	return request.messages
+		.filter((message: { role: string }) => message.role === 'user')
+		.flatMap((message: { content: unknown }) =>
+			Array.isArray(message.content)
+				? message.content
+						.filter(
+							(part: { type?: string }) => part.type === 'text' || !part.type,
+						)
+						.map((part: { text?: string }) => part.text ?? '')
+				: [typeof message.content === 'string' ? message.content : ''],
+		)
+		.join('\n')
+}
+
+// System-prompt text of a captured body: where the bible and character roster
+// are pinned as the stable cache prefix.
+function requestSystemText(capturedBody: string): string {
+	const request = JSON.parse(capturedBody)
+	return request.messages
+		.filter(
+			(message: { role: string }) =>
+				message.role === 'system' || message.role === 'developer',
+		)
+		.map((message: { content: unknown }) =>
+			typeof message.content === 'string'
+				? message.content
+				: JSON.stringify(message.content),
+		)
+		.join('\n')
+}
+
+const screeningDirectories: string[] = []
+afterEach(async () => {
+	for (const directory of screeningDirectories.splice(0))
+		await rm(directory, { recursive: true, force: true })
 })
+
+async function screeningOptions(
+	pick: (body: string) => ScreeningVerdict,
+	captured: string[],
+) {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-screening-'))
+	screeningDirectories.push(directory)
+	return {
+		replay: {
+			mode: 'record' as const,
+			directory,
+			fetch: screeningFetch(pick, captured),
+		},
+		concurrency: 1,
+	}
+}
 
 const connection: TextConnection = {
 	baseUrl: 'https://epub.invalid/v1',
@@ -100,10 +206,6 @@ async function epub(overrides: Record<string, Entry> = {}) {
 	return zip.close()
 }
 
-beforeEach(() => {
-	vi.mocked(artJson).mockClear()
-})
-
 test.skipIf(!process.env.NL_EPUB_PROVIDER_MODE)(
 	'EPUB classification provider driver',
 	async () => {
@@ -123,12 +225,14 @@ test
 		const fetch = vi.fn(() => {
 			throw new Error('Network must not run')
 		})
-		const candidates = await classifyIllustrations(
-			classificationExtraction(sample),
+		const images = await decodeScreeningImages(classificationExtraction(sample))
+		const { candidates, failures } = await classifyIllustrations(
+			images,
 			sample.bible,
 			visualConnection,
 			{ replay: { mode: 'strict', directory: syntheticDirectory, fetch } },
 		)
+		expect(failures).toEqual([])
 		expect(candidates[0]).toMatchObject({
 			label: sample.label,
 			selected: false,
@@ -303,15 +407,24 @@ test('does not send invented chapter context for unplaced images', async () => {
 	const extraction = await extractEpub(
 		await epub({ 'OPS/chapter.xhtml': xhtml('<p>Opening text.</p>') }),
 	)
-	vi.mocked(artJson).mockResolvedValueOnce({
-		label: 'irrelevant',
-		reason: 'Decoration',
-	})
-	await classifyIllustrations(extraction, 'Bible', connection, {})
-	const prompt = vi.mocked(artJson).mock.lastCall?.[1]
-	expect(prompt).not.toContain('Opening text.')
-	expect(prompt).toContain('"chapter":null')
-	expect(prompt).toContain('"nearby":""')
+	const captured: string[] = []
+	const options = await screeningOptions(
+		() => ({ label: 'irrelevant', reason: 'Decoration' }),
+		captured,
+	)
+	const images = await decodeScreeningImages(extraction)
+	const { candidates, failures } = await classifyIllustrations(
+		images,
+		'Bible',
+		connection,
+		options,
+	)
+	expect(failures).toEqual([])
+	expect(candidates[0].label).toBe('irrelevant')
+	expect(captured).toHaveLength(1)
+	const userText = requestUserText(captured[0])
+	expect(userText).not.toContain('Opening text.')
+	expect(userText).toContain('not anchored inside a chapter')
 })
 
 test('does not promote subsection or non-chapter headings', async () => {
@@ -429,22 +542,29 @@ test.each([false, true])(
 			chapter: 0,
 			paragraph: 0,
 		})
-		for (const _ of extraction.book.illustrations)
-			vi.mocked(artJson).mockResolvedValueOnce({
-				label: 'scene',
-				reason: 'Match',
-			})
-		await classifyIllustrations(extraction, 'Bible', connection, {})
+		const captured: string[] = []
+		const options = await screeningOptions(
+			() => ({ label: 'scene', reason: 'Match' }),
+			captured,
+		)
+		const images = await decodeScreeningImages(extraction)
+		const { failures } = await classifyIllustrations(
+			images,
+			'Bible',
+			connection,
+			options,
+		)
+		expect(failures).toEqual([])
+		expect(captured).toHaveLength(cover ? 2 : 1)
+		const userTexts = captured.map(requestUserText)
 		if (cover) {
-			const coverPrompt = vi.mocked(artJson).mock.calls[0][1]
-			expect(coverPrompt).toContain('"chapter":null')
-			expect(coverPrompt).toContain('"nearby":""')
-			expect(coverPrompt).not.toContain('Chapter One')
-			expect(coverPrompt).not.toContain('First.')
+			expect(userTexts[0]).toContain('not anchored inside a chapter')
+			expect(userTexts[0]).not.toContain('Chapter One')
+			expect(userTexts[0]).not.toContain('First.')
 		}
-		const prompt = vi.mocked(artJson).mock.calls.at(-1)?.[1]
-		expect(prompt).toContain('"chapter":"Chapter One"')
-		expect(prompt).toContain('First.')
+		const text = userTexts.at(-1) as string
+		expect(text).toContain('Chapter: Chapter One')
+		expect(text).toContain('First.')
 	},
 )
 
@@ -653,50 +773,95 @@ test('all labels remain human-selected candidates and receive nearby text and bi
 		selected: false,
 	})
 	for (const label of ['character', 'scene', 'irrelevant'] as const) {
-		vi.mocked(artJson).mockResolvedValueOnce({
-			label,
-			reason: 'Synthetic suggestion',
-		})
-		const candidates = await classifyIllustrations(
-			extraction,
+		const captured: string[] = []
+		const options = await screeningOptions(
+			() => ({ label, reason: 'Synthetic suggestion' }),
+			captured,
+		)
+		const images = await decodeScreeningImages(extraction)
+		const { candidates, failures } = await classifyIllustrations(
+			images,
 			'A red character',
 			connection,
-			{ replay: { mode: 'strict' } },
+			options,
 		)
+		expect(failures).toEqual([])
 		expect(candidates[0]).toMatchObject({ label, selected: false })
-		expect(vi.mocked(artJson).mock.lastCall?.[1]).toContain('First & bright.')
-		expect(vi.mocked(artJson).mock.lastCall?.[1]).toContain('A red character')
+		expect(captured).toHaveLength(1)
+		expect(requestUserText(captured[0])).toContain('First & bright.')
+		expect(requestSystemText(captured[0])).toContain('A red character')
 	}
-	await expect(
-		classifyIllustrations(
-			{ ...extraction, book: { ...extraction.book, illustrations: [] } },
-			'',
-			connection,
-			{},
-		),
-	).resolves.toEqual([])
+	// An empty image list short-circuits before any request.
+	await expect(classifyIllustrations([], '', connection, {})).resolves.toEqual({
+		candidates: [],
+		failures: [],
+	})
 })
 
-test('strict visual replay fails closed for the missing EPUB classification cassette without network', async () => {
+test('strict visual replay fails closed per image for the missing EPUB classification cassette without network', async () => {
 	const extraction = await extractEpub(await epub())
 	const fetch = vi.fn(() => {
 		throw new Error('Network must not run')
 	})
-	await expect(
-		classifyIllustrations(extraction, 'Synthetic bible', connection, {
-			replay: { mode: 'strict', fetch },
-		}),
-	).rejects.toThrow('Missing strict replay cassette:')
+	const images = await decodeScreeningImages(extraction)
+	// Per-image failure isolation turns the missing cassette into a failure
+	// entry rather than a throw; the network stays untouched either way.
+	const { candidates, failures } = await classifyIllustrations(
+		images,
+		'Synthetic bible',
+		connection,
+		{ replay: { mode: 'strict', fetch } },
+	)
+	expect(candidates).toEqual([])
+	expect(failures).toHaveLength(1)
+	expect(failures[0].archivePath).toBe('OPS/images/picture.svg')
+	expect(failures[0].message.length).toBeGreaterThan(0)
 	expect(fetch).not.toHaveBeenCalled()
+	expect(illustrationCandidates(extraction)).toHaveLength(1)
 })
 
-test('classification errors propagate and never silently discard manual candidates', async () => {
+test('classification errors are collected per image and never silently discard manual candidates', async () => {
 	const extraction = await extractEpub(await epub())
-	vi.mocked(artJson).mockRejectedValueOnce(new Error('invalid classification'))
-	await expect(
-		classifyIllustrations(extraction, '', connection, {}),
-	).rejects.toThrow('invalid classification')
+	const images = await decodeScreeningImages(extraction)
+	const brokenFetch: typeof globalThis.fetch = async () => {
+		throw new Error('invalid classification')
+	}
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-screening-'))
+	const { candidates, failures } = await classifyIllustrations(
+		images,
+		'',
+		connection,
+		{ replay: { mode: 'record', directory, fetch: brokenFetch } },
+	)
+	expect(candidates).toEqual([])
+	expect(failures).toHaveLength(1)
+	expect(failures[0].archivePath).toBe('OPS/images/picture.svg')
+	expect(failures[0].message).toContain('invalid classification')
 	expect(illustrationCandidates(extraction)).toHaveLength(1)
+})
+
+test('classifyIllustrations rethrows AgentRunError cancelled when aborted instead of recording a per-image failure', async () => {
+	const extraction = await extractEpub(await epub())
+	const images = await decodeScreeningImages(extraction)
+	const controller = new AbortController()
+	const abortingFetch: typeof globalThis.fetch = async (_input, init) => {
+		controller.abort()
+		init?.signal?.throwIfAborted()
+		throw new DOMException('Aborted', 'AbortError')
+	}
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-screening-'))
+	try {
+		await expect(
+			classifyIllustrations(images, '', connection, {
+				signal: controller.signal,
+				replay: { mode: 'record', directory, fetch: abortingFetch },
+			}),
+		).rejects.toSatisfy(
+			(error) => error instanceof AgentRunError && error.kind === 'cancelled',
+		)
+	} finally {
+		await rm(directory, { recursive: true, force: true })
+	}
 })
 
 test.each([
@@ -707,24 +872,26 @@ test.each([
 	'accepts only known character IDs on character illustrations: $label $characterId',
 	async ({ label, characterId, expected }) => {
 		const extraction = await extractEpub(await epub())
-		vi.mocked(artJson).mockResolvedValueOnce({
-			label,
-			characterId,
-			reason: 'fixture',
-		})
-		const [candidate] = await classifyIllustrations(
-			extraction,
+		const captured: string[] = []
+		const options = await screeningOptions(
+			() => ({ label, characterId, reason: 'fixture' }),
+			captured,
+		)
+		const images = await decodeScreeningImages(extraction)
+		const { candidates, failures } = await classifyIllustrations(
+			images,
 			'Synthetic bible',
 			connection,
-			{},
+			options,
 			['ada'],
 		)
-		expect(candidate.characterId).toBe(expected)
+		expect(failures).toEqual([])
+		expect(candidates[0].characterId).toBe(expected)
 	},
 )
 
 test.each(classificationCases)(
-	'imported EPUB illustration screening replays $label and falls back when its cassette is missing',
+	'imported EPUB illustration screening replays $label through the run journal when its cassette is missing',
 	async (sample) => {
 		const folder = await mkdtemp(join(tmpdir(), 'novelive-epub-wizard-'))
 		try {
@@ -735,14 +902,23 @@ test.each(classificationCases)(
 			await writeFile(
 				sourcePath,
 				await epub({
+					// The image lives at the same archive path as the classification
+					// fixture so the screening request byte-matches the synthetic
+					// cassette: the archive path is part of the prompt context.
+					'OPS/book.opf':
+						'<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Synthetic Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="body" href="chapter.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="image" href="images/ARCHIVE.svg" media-type="image/svg+xml"/></manifest><spine toc="ncx"><itemref idref="body"/></spine></package>'.replaceAll(
+							'ARCHIVE',
+							sample.label,
+						),
 					'OPS/chapter.xhtml': xhtml(
-						`<p id="one">${sample.nearby}</p><img src="images/picture.svg"/>`,
+						`<p id="one">${sample.nearby}</p><img src="images/${sample.label}.svg"/>`,
 					),
 					'OPS/nav.xhtml': xhtml(
 						'<nav epub:type="toc"><ol><li><a href="chapter.xhtml#one">Chapter One</a></li></ol></nav>',
 					),
 					'OPS/toc.ncx': undefined,
-					'OPS/images/picture.svg': picture,
+					'OPS/images/picture.svg': undefined,
+					[`OPS/images/${sample.label}.svg`]: picture,
 				}),
 			)
 			const view = await importFileProject({
@@ -778,12 +954,21 @@ test.each(classificationCases)(
 					{ ...candidate, recommended: sample.label !== 'irrelevant' },
 				],
 			}
+			// The first pass runs against the strict cassette; the run journal
+			// records the verdict. The second pass has no cassette at all — the
+			// journal replays the finished run, so no request is ever made.
 			await expect(screen(syntheticDirectory)).resolves.toEqual(screened)
 			await expect(screen(folder)).resolves.toEqual(screened)
-			await expect(screen(folder, 'another-visual-model')).resolves.toEqual({
+			// A different model changes the journal input hash: the miss reaches
+			// the strict cassette layer, fails per image, and with nothing
+			// classified the screening reports an honest fallback.
+			const changed = await screen(folder, 'another-visual-model')
+			expect(changed).toMatchObject({
 				fallback: true,
 				candidates: [{ ...candidate, recommended: false }],
 			})
+			if (!changed) throw new Error('Expected a screening result')
+			expect(typeof changed.error).toBe('string')
 			{
 				using project = await Project.open(view.projectDir)
 				await expect(

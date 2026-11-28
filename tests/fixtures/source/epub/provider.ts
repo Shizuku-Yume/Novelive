@@ -3,7 +3,10 @@ import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { classifyIllustrations } from '../../../../packages/creator/src/import/epub/illustrations'
+import {
+	classifyIllustrations,
+	decodeScreeningImages,
+} from '../../../../packages/creator/src/import/epub/illustrations'
 import {
 	createReplayFetch,
 	type ReplayOptions,
@@ -110,12 +113,39 @@ export async function runProviderCases(
 		let calls = 0
 		const fetch: typeof globalThis.fetch = async (input, init) => {
 			if (mode === 'synthetic') {
-				const content = JSON.stringify({
+				// The kernel reads a finish-tool call, not plain text: the synthetic
+				// stream mirrors the openai-completions tool_calls shape exactly.
+				const args = JSON.stringify({
 					label: sample.label,
 					reason: 'Synthetic classification fixture; not a provider response.',
 				})
+				const toolDelta = {
+					id: 'epub-synthetic',
+					choices: [
+						{
+							index: 0,
+							delta: {
+								role: 'assistant',
+								tool_calls: [
+									{
+										index: 0,
+										id: 'call_1',
+										type: 'function',
+										function: { name: 'submit_screening', arguments: args },
+									},
+								],
+							},
+							finish_reason: null,
+						},
+					],
+				}
+				const finishDelta = {
+					id: 'epub-synthetic',
+					choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+					usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+				}
 				return new Response(
-					`data: ${JSON.stringify({ id: 'epub-synthetic', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'epub-synthetic', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })}\n\ndata: [DONE]\n\n`,
+					`data: ${JSON.stringify(toolDelta)}\n\ndata: ${JSON.stringify(finishDelta)}\n\ndata: [DONE]\n\n`,
 					{ headers: { 'content-type': 'text/event-stream' } },
 				)
 			}
@@ -163,8 +193,9 @@ export async function runProviderCases(
 				await writeFile(receiptPath, JSON.stringify(receipts, null, 2))
 			}
 		}
-		const candidates = await classifyIllustrations(
-			classificationExtraction(sample),
+		const images = await decodeScreeningImages(classificationExtraction(sample))
+		const { candidates, failures } = await classifyIllustrations(
+			images,
 			sample.bible,
 			{ ...visualConnection, baseUrl, apiKey },
 			{
@@ -184,6 +215,7 @@ export async function runProviderCases(
 						},
 			},
 		)
+		assert.deepEqual(failures, [])
 		assert.equal(candidates[0].label, sample.label)
 		assert.equal(candidates[0].selected, false)
 		console.log(`${mode} EPUB ${sample.label}: passed`)

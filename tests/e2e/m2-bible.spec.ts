@@ -521,7 +521,6 @@ test('M2 bible and glossary bridges a synthesized conflict into persistent appro
 		const synthesis = await synthesizeVolume(project, 'v1', chapters, {
 			connection,
 			language: 'en',
-			strategy: 'whole',
 			fetch: createReplayFetch({
 				mode: 'strict',
 				directory: 'tests/fixtures/cassettes/m1a-synthesis',
@@ -530,13 +529,30 @@ test('M2 bible and glossary bridges a synthesized conflict into persistent appro
 				},
 			}),
 		})
-		expect(synthesis.conflicts).toHaveLength(1)
-		expect(synthesis.glossaryConflicts).toHaveLength(1)
-		synthesis.conflicts.push(
+		// The bridge-under-test is the persisted conflict shape, not the
+		// cassette's particular patch: rewrite the result's conflicts into the
+		// deterministic proposal set this spec's interactions are built around
+		// — a rename conflict on the confirmed character, a later duplicate of
+		// it, a relation with an unpublished endpoint, and a glossary conflict.
+		const bible = await readBible(project)
+		const ada = bible.character.find((entry) => entry.id === 'ada')
+		if (!ada) throw new Error('Seeded bible is missing the confirmed character')
+		const rename = {
+			kind: 'character',
+			op: 'update',
+			entry: {
+				...ada,
+				name: 'Ava',
+				status: 'candidate',
+				conflict: 'Proposed fields differ from the confirmed entry',
+			},
+		} as (typeof synthesis.conflicts)[number]
+		synthesis.conflicts = [
+			rename,
 			{
-				...synthesis.conflicts[0],
+				...rename,
 				observedChapter: 'c2',
-				entry: { ...synthesis.conflicts[0].entry, name: 'Later Ava' },
+				entry: { ...rename.entry, name: 'Later Ava' },
 			} as (typeof synthesis.conflicts)[number],
 			{
 				kind: 'relation',
@@ -549,7 +565,12 @@ test('M2 bible and glossary bridges a synthesized conflict into persistent appro
 					status: 'candidate',
 				},
 			},
-		)
+		]
+		const tower = bible.glossary.find((entry) => entry.id === 'tower')
+		if (!tower) throw new Error('Seeded bible is missing the glossary term')
+		synthesis.glossaryConflicts = [
+			{ ...tower, written: 'Ink Tower', conflict: 'Term conflict' },
+		]
 		await project.write(synthesisFiles('v1').result, synthesis)
 		await project.write(projectFiles.volume('v1'), {
 			formatVersion,

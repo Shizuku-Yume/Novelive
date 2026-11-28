@@ -494,6 +494,160 @@ describe('agent kernel', () => {
 			provider.unregister()
 		}
 	})
+
+	it('delivers softAt budget reminders on tool-calling turns and preserves tools during 2 forced turns', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-soft-tool' })
+		try {
+			const seenContexts: {
+				toolsRemoved: boolean
+				toolChoice: unknown
+				reminders: string[]
+			}[] = []
+			const readNoteTool = {
+				name: 'read_note',
+				label: 'read_note',
+				description: 'Read a note',
+				parameters: obj({ id: str() }),
+				execute: async () => ({
+					content: [{ type: 'text' as const, text: 'note body' }],
+					details: undefined,
+				}),
+			}
+			const factory: FauxResponseFactory = (context, options) => {
+				const reminders = context.messages
+					.filter((m) => m.role === 'user')
+					.map((m) =>
+						typeof m.content === 'string'
+							? m.content
+							: m.content.map((p) => ('text' in p ? p.text : '')).join(''),
+					)
+					.filter((text) => text.includes('<system-reminder>'))
+				const toolsRemoved = context.messages.some(
+					(m) =>
+						m.role === 'system' &&
+						'toolsRemoved' in m &&
+						Array.isArray(m.toolsRemoved) &&
+						m.toolsRemoved.length > 0,
+				)
+				seenContexts.push({
+					toolsRemoved,
+					toolChoice: options?.toolChoice,
+					reminders,
+				})
+				// Turns 1..3 (budget=3, softAt=2): always call read_note.
+				// Turn 4 (first forced turn): submit an invalid finish to test that
+				// a second forced turn runs instead of ending after 1 forced turn.
+				// Turn 5 (second forced turn): submit valid output.
+				if (seenContexts.length <= 3)
+					return fauxAssistantMessage(
+						fauxToolCall('read_note', { id: `n${seenContexts.length}` }),
+						{ stopReason: 'toolUse' },
+					)
+				if (seenContexts.length === 4)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', {
+							summary: '章节摘要',
+							characters: [
+								{
+									name: '幽灵',
+									aliases: [],
+									description: 'd',
+									evidence: ['p9999'],
+								},
+							],
+						}),
+						{ stopReason: 'toolUse' },
+					)
+				return fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				})
+			}
+			provider.setResponses(Array.from({ length: 6 }, () => factory))
+			const events: { kind: string; remaining?: number }[] = []
+			const result = await runAgent(
+				makeSpec({
+					tools: [readNoteTool],
+					budget: { turns: 3, softAt: 2 },
+				}),
+				{ chapter: 'ch01' },
+				{
+					...ctxFor(provider),
+					events: (event) =>
+						events.push(event as { kind: string; remaining?: number }),
+				},
+			)
+			expect(result.status).toBe('ok')
+			expect(seenContexts).toHaveLength(5)
+			// Soft reminder fired after turn 2 (when remaining = 1) even though turn 2 called read_note.
+			expect(
+				seenContexts[2].reminders.some((r) => r.includes('剩余 1 轮')),
+			).toBe(true)
+			expect(events.some((e) => e.kind === 'budget' && e.remaining === 1)).toBe(
+				true,
+			)
+			// Forced turns 4 and 5 both received forced toolChoice AND never removed tools (no cache-busting shrink).
+			expect(seenContexts[3].toolChoice).not.toBeUndefined()
+			expect(seenContexts[4].toolChoice).not.toBeUndefined()
+			expect(seenContexts.every((c) => !c.toolsRemoved)).toBe(true)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('blocks non-finish tool calls without executing them during forced turns', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-forced-block' })
+		try {
+			let readNoteExecutions = 0
+			const seenMessages: string[] = []
+			const readNoteTool = {
+				name: 'read_note',
+				label: 'read_note',
+				description: 'Read a note',
+				parameters: obj({ id: str() }),
+				execute: async () => {
+					readNoteExecutions++
+					return {
+						content: [{ type: 'text' as const, text: 'note body' }],
+						details: undefined,
+					}
+				},
+			}
+			let turn = 0
+			const factory: FauxResponseFactory = (context) => {
+				turn++
+				seenMessages.push(JSON.stringify(context.messages))
+				// Turns 1..2 (normal) and turn 3 (1st forced turn) all try to call read_note.
+				// Turn 4 (2nd forced turn) finally submits valid output.
+				if (turn <= 3)
+					return fauxAssistantMessage(
+						fauxToolCall('read_note', { id: `n${turn}` }),
+						{ stopReason: 'toolUse' },
+					)
+				return fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				})
+			}
+			provider.setResponses(Array.from({ length: 5 }, () => factory))
+			const result = await runAgent(
+				makeSpec({
+					tools: [readNoteTool],
+					budget: { turns: 2, softAt: 1 },
+				}),
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(result.status).toBe('ok')
+			expect(turn).toBe(4)
+			// read_note ran only on the 2 normal turns; the 3rd (forced) call was blocked.
+			expect(readNoteExecutions).toBe(2)
+			expect(seenMessages[3]).toContain(
+				'已达轮次上限：仅允许调用 submit_preview',
+			)
+			expect(seenMessages[3]).toContain('不要再调用其他工具')
+		} finally {
+			provider.unregister()
+		}
+	})
 })
 
 describe('context window management', () => {

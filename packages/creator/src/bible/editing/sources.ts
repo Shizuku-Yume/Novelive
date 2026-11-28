@@ -102,10 +102,7 @@ export async function proposalActionability(
 			status: 'stale',
 			reason: '候选来源已被替换或移除，请查看新的综合候选；仍可拒绝此候选。',
 		}
-	if (
-		source &&
-		(!source.bases || source.baseRevision !== payload.expectedRevision)
-	)
+	if (source && !source.bases)
 		return {
 			canApprove: false,
 			status: 'stale',
@@ -149,6 +146,9 @@ export async function bridgeBibleSources(
 			payload.kind === 'bible'
 				? payload.changes.map(({ kind, entry }) => ({ kind, id: entry.id }))
 				: payload.changes.map(({ id }) => ({ kind: 'glossary', id }))
+		// The per-entry snapshot is the reconciliation currency: each target
+		// entry's revision as the proposal's author saw it. Entries absent
+		// from the baseline did not exist then (empty-slice revision).
 		const bases = baseline
 			? targets.map(
 					({ kind, id }) =>
@@ -169,24 +169,28 @@ export async function bridgeBibleSources(
 				chapterIds,
 				payload,
 			},
-			{
-				...source,
-				bases,
-				...(bases ? { baseRevision: payload.expectedRevision } : {}),
-			},
-			sourceRevision(bible),
+			{ ...source, bases },
 		)
 	}
 	const conflicts = new Set<string>()
 	if (result) {
 		const expectedRevision = result.bibleRevision ?? 'unversioned-synthesis'
+		// Per-entry provenance: the snapshot the synthesis recorded at
+		// publication (baseVersion 1) is the only trusted base — there is no
+		// whole-bible hash comparison anywhere. Each conflict targets specific
+		// entries; approval stays possible exactly while those entries still
+		// match their recorded per-entry revisions, so an unrelated edit
+		// elsewhere in the bible no longer revokes trust for untouched
+		// entries. Results written before per-entry provenance existed carry
+		// no trustworthy per-entry base (the whole-block hash was the only
+		// evidence, and it was all-or-nothing), so they bridge without bases
+		// and surface as stale — the creator re-proposes against the current
+		// bible instead of resurrecting an unverifiable snapshot.
 		const baseline = result.quarantined
 			? undefined
 			: result.baseVersion === 1
 				? result.bibleBase
-				: result.bibleRevision === sourceRevision(bible)
-					? currentBases
-					: undefined
+				: undefined
 		const source = { path: files.result.path, revision: sourceRevision(result) }
 		for (const change of result.conflicts) {
 			if (change.op === 'none') continue

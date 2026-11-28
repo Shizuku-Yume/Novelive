@@ -41,7 +41,6 @@ export type ProposalSource = {
 	revision: string
 	entry?: { kind: string; id: string }
 	bases?: { kind: string; id: string; revision: string }[]
-	baseRevision?: string
 }
 type ProposalData = Pick<Proposal, 'chapterIds' | 'payload'> & {
 	rewrite?: RewriteProposal
@@ -259,11 +258,7 @@ export class ChatStore {
 		})
 	}
 
-	recordStandaloneProposal(
-		proposal: Proposal,
-		source: ProposalSource,
-		currentRevision: string,
-	) {
+	recordStandaloneProposal(proposal: Proposal, source: ProposalSource) {
 		const { id, prompt, payload, chapterIds } = proposal
 		this.db
 			.prepare(`INSERT OR IGNORE INTO proposal (proposal_id, work_id, kind, prompt, payload, created_at)
@@ -276,20 +271,6 @@ export class ChatStore {
 				JSON.stringify({ chapterIds, payload, source }),
 				Date.now(),
 			)
-		const existing = this.proposal(id)
-		if (
-			existing.proposal.status === 'pending' &&
-			'expectedRevision' in existing.proposal.payload &&
-			existing.proposal.payload.expectedRevision === currentRevision &&
-			source.baseRevision === currentRevision &&
-			(!existing.source?.bases ||
-				existing.source.baseRevision !== currentRevision) &&
-			source.bases
-		)
-			this.db
-				.prepare(`UPDATE proposal SET payload = json_set(payload, '$.source', json(?))
-			WHERE proposal_id = ? AND work_id = ? AND status = 'pending'`)
-				.run(JSON.stringify(source), id, this.workId)
 		return this.proposal(id)
 	}
 

@@ -3,12 +3,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { scoreAgainstConsensus } from '../acceptance/bible-patch-score'
+import type { WholeBookRun } from '../acceptance/owner-book-reference'
 import {
 	extractConsensusReference,
 	scoreOwnerBookAgainstReference,
 	type TimelineReference,
 } from '../acceptance/owner-book-reference'
-import type { WholeBookRun } from '../acceptance/owner-book-targets'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../..')
 const fixtures = join(repo, 'tests/fixtures/m1a-owner-book')

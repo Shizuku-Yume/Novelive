@@ -5,8 +5,12 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { previewBook, segmentChapter } from '../../packages/creator/src/preview'
 import { mergeSegments } from '../../packages/creator/src/preview/merge'
 import { Project } from '../../packages/creator/src/project'
+import { prepareChapters } from '../../packages/creator/src/project-pipeline'
 import { createReplayFetch } from '../../packages/creator/src/replay'
-import { projectFiles } from '../../packages/format/src/model'
+import {
+	defaultWorkSettings,
+	projectFiles,
+} from '../../packages/format/src/model'
 import {
 	addedChapter,
 	chapters,
@@ -116,6 +120,9 @@ test('merging unifies entities across segments by aliases and folds evidence int
 	])
 	expect(merged.summary).toBe('first\n\nsecond')
 	expect(merged.characters).toHaveLength(1)
+	// Every non-canonical surface form survives the merge, deduped by
+	// normalized spelling, with the canonical name itself dropped.
+	expect(merged.characters[0].aliases).toEqual(['Miss Ada'])
 	expect(merged.characters[0].paragraphIds).toEqual(['p0001', 'p0003', 'p0004'])
 	expect(merged.timelineNotes).toEqual(['day one', 'day two'])
 	expect(merged.foreshadowingHints).toEqual(['the key'])
@@ -359,8 +366,15 @@ test('restart reuses completed chapter files and volume digests without model ca
 		if (++calls >= 3) throw new Error('interrupted')
 		return strict(input, init)
 	}
+	// Serial concurrency makes request order deterministic so c1 completes
+	// before the third call interrupts the run.
 	await expect(
-		previewBook(project, chapters, { connection, language: 'en', fetch }),
+		previewBook(project, chapters, {
+			connection,
+			language: 'en',
+			concurrency: 1,
+			fetch,
+		}),
 	).rejects.toThrow()
 	const first = await project.readFile(projectFiles.preview('c1').path)
 	project.close()
@@ -738,4 +752,103 @@ test('digest recursion terminates with a clear error when summaries never shrink
 		}),
 	).rejects.toThrow(/did not converge after 4 reduce passes/)
 	expect(network).not.toHaveBeenCalled()
+})
+
+test('prepareChapters persists preview usage rows under purpose preview', async () => {
+	using project = await Project.open(root)
+	const workId = '00000000-0000-0000-0000-000000000099'
+	project.tasks.registerWork({ workId, title: 'Paper sea' })
+	await project.write(projectFiles.volume('v1'), {
+		formatVersion: 1,
+		volumeId: 'v1',
+		title: 'v1',
+		workIds: [workId],
+	})
+	await project.write(projectFiles.work('v1', workId), {
+		formatVersion: 1,
+		workId,
+		title: 'Paper sea',
+		chapterIds: ['c1'],
+		version: 0,
+		minReaderVersion: 1,
+		appVersion: '0.1.0',
+		language: 'en',
+		settings: defaultWorkSettings(),
+	})
+	await project.writeFile(
+		projectFiles.chapterText('c1'),
+		'Ada opened the door.\n',
+	)
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = (await new Request(input, init).json()) as {
+			messages: { content: unknown }[]
+		}
+		const digest = JSON.stringify(body.messages).includes(
+			'reading notes for volume',
+		)
+		const args = digest
+			? { summary: 'Ada opened the door.' }
+			: {
+					summary: 'Ada opened the door.',
+					characters: [],
+					locations: [],
+					timelineNotes: [],
+					foreshadowingHints: [],
+				}
+		const events = [
+			{
+				choices: [
+					{
+						index: 0,
+						delta: {
+							role: 'assistant',
+							tool_calls: [
+								{
+									index: 0,
+									id: 'call_1',
+									type: 'function',
+									function: {
+										name: digest ? 'submit_digest' : 'submit_preview',
+										arguments: JSON.stringify(args),
+									},
+								},
+							],
+						},
+						finish_reason: null,
+					},
+				],
+			},
+			{
+				choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+				usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+			},
+		]
+		return new Response(
+			`${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')}data: [DONE]\n\n`,
+			{ headers: { 'content-type': 'text/event-stream' } },
+		)
+	}
+	await prepareChapters(project, 'v1', {
+		previewConnection: {
+			...connection,
+			model: 'fixture-preview-usage',
+		},
+		synthesisConnection: connection,
+		language: 'en',
+		fetch,
+	})
+	const rows = project.database
+		.prepare(
+			`SELECT purpose, usage_input, usage_output FROM usage WHERE work_id = ?`,
+		)
+		.all(workId) as {
+		purpose: string
+		usage_input: number
+		usage_output: number
+	}[]
+	expect(rows.length).toBe(2)
+	expect(rows.every((row) => row.purpose === 'preview')).toBe(true)
+	expect(
+		rows.every((row) => row.usage_input === 120 && row.usage_output === 30),
+	).toBe(true)
 })

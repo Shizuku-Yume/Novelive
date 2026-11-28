@@ -60,5 +60,6 @@ export function classificationExtraction(
 		images: new Map([
 			[archivePath, readFileSync(`${syntheticDirectory}/${sample.label}.png`)],
 		]),
+		findings: [],
 	}
 }

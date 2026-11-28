@@ -386,7 +386,13 @@ function VisualChoices({ visual }: { visual: Visual }) {
 					<ProductionNotice>
 						<span role="status">
 							{t('未能筛选 EPUB 插图，已显示全部插图，可手动选择。')}
+							{imported.error ? ` ${imported.error}` : ''}
 						</span>
+					</ProductionNotice>
+				)}
+				{!imported?.fallback && imported?.error && (
+					<ProductionNotice kind="warning">
+						<span role="status">{imported.error}</span>
 					</ProductionNotice>
 				)}
 				{!imported?.fallback &&

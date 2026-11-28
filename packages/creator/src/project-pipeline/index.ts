@@ -2,6 +2,7 @@ import {
 	type ChapterPreview,
 	formatVersion,
 	projectFiles,
+	type VolumeDigest,
 } from '@novelive/format/model'
 import type { TextConnection } from '../models/text'
 import {
@@ -15,35 +16,41 @@ import {
 	synthesizeVolume,
 	type VolumeSynthesis,
 } from '../synthesis'
+import { withUsage } from '../usage'
 
 export { importTxt, type TxtImportOptions } from '../import/txt'
 export { importTxtProject, reviseTxtProject } from '../import/wizard'
-
 export interface PrepareVolumeOptions
 	extends Omit<SynthesisOptions, 'connection'> {
 	previewConnection: TextConnection
 	synthesisConnection: TextConnection
-	/** Text-stage parallelism (preview chapters); defaults inside previewBook. */
-	concurrency?: number
+	/** Digests of preceding volumes, passed to synthesis as context. */
+	previousDigests?: readonly VolumeDigest[]
+	/** Stricter source-wording extraction, forwarded to the preview stage. */
+	preserveSourceWording?: boolean
 }
 
-export async function prepareVolume(
-	project: Project,
-	volumeId: string,
-	{
-		previewConnection,
-		synthesisConnection,
-		concurrency,
-		...options
-	}: PrepareVolumeOptions,
-): Promise<{
+/** Everything the synthesis of one volume needs, previews already stored. */
+export interface PreparedVolume {
+	chapterIds: string[]
 	previews: ChapterPreview[]
 	digests: PreviewDigest[]
-	synthesis: VolumeSynthesis
-}> {
+}
+
+/**
+ * First phase of volume preparation: read the volume's chapter texts and run
+ * the per-chapter previews plus volume digest. Independent per volume — the
+ * series preparer overlaps this phase of volume N+1 with the synthesis of
+ * volume N.
+ */
+export async function prepareChapters(
+	project: Project,
+	volumeId: string,
+	{ previewConnection, concurrency, ...options }: PrepareVolumeOptions,
+): Promise<PreparedVolume> {
 	const series = await project.read(projectFiles.series)
-	const volumeIndex = series.volumeIds.indexOf(volumeId)
-	if (volumeIndex === -1) throw new Error(`Unknown project volume: ${volumeId}`)
+	if (!series.volumeIds.includes(volumeId))
+		throw new Error(`Unknown project volume: ${volumeId}`)
 	const volume = await project.read(projectFiles.volume(volumeId))
 	const works = await Promise.all(
 		volume.workIds.map((workId) =>
@@ -51,21 +58,7 @@ export async function prepareVolume(
 		),
 	)
 	const chapterIds = works.flatMap((work) => work.chapterIds)
-	if (!chapterIds.length)
-		return {
-			previews: [],
-			digests: [],
-			synthesis: {
-				formatVersion,
-				volumeId,
-				overview: '',
-				chapters: [],
-				biblePatch: [],
-				glossaryPatch: [],
-				conflicts: [],
-				glossaryConflicts: [],
-			},
-		}
+	if (!chapterIds.length) return { chapterIds, previews: [], digests: [] }
 	const chapters: PreviewChapter[] = []
 	for (const chapterId of chapterIds) {
 		options.signal?.throwIfAborted()
@@ -80,23 +73,96 @@ export async function prepareVolume(
 			...(owner ? { workId: owner.workId } : {}),
 		})
 	}
-	const preview = await previewBook(project, chapters, {
-		connection: previewConnection,
-		language: options.language,
-		preserveSourceWording: options.preserveSourceWording,
-		fetch: options.fetch,
-		signal: options.signal,
-		concurrency,
-	})
-	const synthesis = await synthesizeVolume(project, volumeId, chapterIds, {
-		...options,
-		scope:
-			options.scope ??
-			(works.length === 1
-				? { level: 'work', volumeId, workId: works[0].workId }
-				: { level: 'volume', volumeId }),
-		connection: synthesisConnection,
-		incremental: options.incremental ?? volumeIndex > 0,
-	})
-	return { ...preview, synthesis }
+	const runPreview = () =>
+		previewBook(project, chapters, {
+			connection: previewConnection,
+			language: options.language,
+			preserveSourceWording: options.preserveSourceWording,
+			fetch: options.fetch,
+			signal: options.signal,
+			concurrency,
+		})
+	const workId = volume.workIds[0]
+	const preview = workId
+		? await withUsage(project, workId, 'preview', runPreview)
+		: await runPreview()
+	return { chapterIds, ...preview }
+}
+
+/**
+ * Second phase: synthesize a prepared volume. Runs in volume order in the
+ * series preparer so volume N+1's bible patch builds on volume N's
+ * publication.
+ */
+export async function synthesizePreparedVolume(
+	project: Project,
+	volumeId: string,
+	prepared: PreparedVolume,
+	{ synthesisConnection, ...options }: PrepareVolumeOptions,
+): Promise<{
+	previews: ChapterPreview[]
+	digests: PreviewDigest[]
+	synthesis: VolumeSynthesis
+}> {
+	if (!prepared.chapterIds.length)
+		return {
+			previews: [],
+			digests: [],
+			synthesis: {
+				formatVersion,
+				volumeId,
+				overview: '',
+				chapters: [],
+				biblePatch: [],
+				glossaryPatch: [],
+				conflicts: [],
+				glossaryConflicts: [],
+			},
+		}
+	const series = await project.read(projectFiles.series)
+	const volumeIndex = series.volumeIds.indexOf(volumeId)
+	if (volumeIndex === -1) throw new Error(`Unknown project volume: ${volumeId}`)
+	const volume = await project.read(projectFiles.volume(volumeId))
+	const works = await Promise.all(
+		volume.workIds.map((workId) =>
+			project.read(projectFiles.work(volumeId, workId)),
+		),
+	)
+	const synthesis = await synthesizeVolume(
+		project,
+		volumeId,
+		prepared.chapterIds,
+		{
+			...options,
+			scope:
+				options.scope ??
+				(works.length === 1
+					? { level: 'work', volumeId, workId: works[0].workId }
+					: { level: 'volume', volumeId }),
+			connection: synthesisConnection,
+			incremental: options.incremental ?? volumeIndex > 0,
+		},
+	)
+	return {
+		previews: prepared.previews,
+		digests: prepared.digests,
+		synthesis,
+	}
+}
+
+/**
+ * Single-volume convenience: preview then synthesize, strictly ordered.
+ * Multi-volume series use `prepareSeries`, which overlaps the phases.
+ */
+export async function prepareVolume(
+	project: Project,
+	volumeId: string,
+	options: PrepareVolumeOptions,
+): Promise<{
+	previews: ChapterPreview[]
+	digests: PreviewDigest[]
+	synthesis: VolumeSynthesis
+}> {
+	const prepared = await prepareChapters(project, volumeId, options)
+	return synthesizePreparedVolume(project, volumeId, prepared, options)
 }

@@ -19,6 +19,7 @@ import {
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
+	kernelFinishTools,
 	kernelRequestText,
 	kernelSse,
 } from '../fixtures/kernel-sse'
@@ -86,6 +87,7 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 let root: string
 let hosts: ReturnType<typeof createProduction>[]
 let requests: string[]
+let arcsPrompts: string[]
 let events: EventEnvelope[]
 let hostBusy: Map<ReturnType<typeof createProduction>, boolean>
 let laterEntered: ReturnType<typeof Promise.withResolvers<void>>
@@ -95,6 +97,7 @@ beforeEach(async () => {
 	root = await mkdtemp(join(tmpdir(), 'novelive-series-production-'))
 	hosts = []
 	requests = []
+	arcsPrompts = []
 	events = []
 	hostBusy = new Map()
 	laterEntered = Promise.withResolvers<void>()
@@ -115,15 +118,10 @@ afterEach(async () => {
 	await rm(root, { recursive: true, force: true })
 })
 
-function sse(content: unknown) {
-	return new Response(
-		`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(content) }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 } })}\n\ndata: [DONE]\n\n`,
-		{ headers: { 'content-type': 'text/event-stream' } },
-	)
-}
 const synthetic: typeof fetch = async (input, init) => {
 	const body = await new Request(input, init).json()
 	const prompt = kernelRequestText(body)
+	const tools = kernelFinishTools(body)
 	requests.push(prompt)
 	if (isPreviewSegmentRequest(body)) {
 		if (prompt.includes('后卷')) {
@@ -140,17 +138,29 @@ const synthetic: typeof fetch = async (input, init) => {
 	}
 	if (isDigestRequest(body))
 		return kernelSse('submit_digest', { summary: 'Earlier digest' })
-	const ids = prompt.includes('ch0005')
-		? ['ch0005']
-		: prompt.includes('ch0003')
-			? ['ch0003', 'ch0004']
-			: ['ch0001', 'ch0002']
-	return sse({
-		overview: 'Arrival',
-		chapters: ids.map((chapterId) => ({ chapterId, progress: 'Arrived' })),
-		biblePatch: [],
-		glossaryPatch: [],
-	})
+	if (tools.includes('submit_volume_arcs')) {
+		arcsPrompts.push(prompt)
+		const ids = prompt.includes('ch0005')
+			? ['ch0005']
+			: prompt.includes('ch0003')
+				? ['ch0003', 'ch0004']
+				: ['ch0001', 'ch0002']
+		return kernelSse('submit_volume_arcs', {
+			arcs: [
+				{
+					id: 'arrival_arc',
+					title: 'Arrival',
+					summary: 'Arrival',
+					firstChapterId: ids[0],
+					lastChapterId: ids[ids.length - 1],
+				},
+			],
+			timeline: [],
+			foreshadowing: [],
+			glossary: [],
+		})
+	}
+	throw new Error(`Unexpected request tools: ${tools.join(',')}`)
 }
 function production() {
 	const host = createProduction(
@@ -255,9 +265,8 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 		).toBe(true),
 	)
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([a])
-	expect(
-		requests.filter((prompt) => prompt.startsWith('Synthesize the ordered')),
-	).toHaveLength(2)
+	expect(arcsPrompts).toHaveLength(2)
+	expect(arcsPrompts[1]).toContain('Earlier digest')
 	expect(
 		events.some(
 			(event) =>
@@ -285,11 +294,7 @@ test('opening the first work prepares each volume in its own work language', asy
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
 	await host.get(book.workIds[0])
 	await laterEntered.promise
-	await vi.waitFor(() =>
-		expect(
-			requests.filter((prompt) => prompt.startsWith('Synthesize the ordered')),
-		).toHaveLength(2),
-	)
+	await vi.waitFor(() => expect(arcsPrompts).toHaveLength(2))
 	// Kernel-era previews carry the work language inside the system-prompt
 	// body of the submit_preview run ('write them in <language>'), not in a
 	// 'Preview fiction in …' user prefix.
@@ -301,13 +306,8 @@ test('opening the first work prepares each volume in its own work language', asy
 		previews.filter((prompt) => prompt.includes('write them in ja')),
 	).toHaveLength(2)
 	expect(
-		requests
-			.filter((prompt) => prompt.startsWith('Synthesize the ordered'))
-			.map((prompt) => prompt.split('.')[0]),
-	).toEqual([
-		'Synthesize the ordered chapter previews in zh-CN',
-		'Synthesize the ordered chapter previews in ja',
-	])
+		arcsPrompts.map((prompt) => /written in ([^.]+)/.exec(prompt)?.[1]),
+	).toEqual(['zh-CN', 'ja'])
 })
 
 test.each([true, false])(
@@ -448,11 +448,10 @@ test('cannot resume a later volume before a crash-paused predecessor has a diges
 	await (await host.get(b)).continue()
 	await third.continue()
 	await vi.waitFor(() => expect(workers.get(c)?.count('write:ch0005')).toBe(1))
-	expect(
-		requests.find(
-			(prompt) => prompt.startsWith('Synthesize') && prompt.includes('ch0005'),
-		),
-	).toContain('"volumeId":"v0002","summary":"Earlier digest"')
+	const thirdArcs = arcsPrompts.find((prompt) => prompt.includes('ch0005'))
+	expect(thirdArcs).toContain('Earlier volume digests')
+	expect(thirdArcs).toContain('First volume digest')
+	expect(thirdArcs).toContain('Earlier digest')
 })
 
 test('skipping visual confirmation selects all imported references in order', async () => {

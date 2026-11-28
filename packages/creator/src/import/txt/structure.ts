@@ -85,10 +85,15 @@ const matches = (pattern: RegExp, text: string) => {
 	pattern.lastIndex = 0
 	return pattern.test(text)
 }
-const watermark =
+// Annotation/watermark classification is a pure line rule shared by the PDF
+// and DOCX importers: they test lines directly instead of re-running the full
+// parse as a classifier probe.
+export const watermark =
 	/(?:https?:\/\/|www\.|请收藏|請收藏|(?:笔趣阁|筆趣閣|起点中文网|起點中文網)|^(?:[\w-]+\.)+(?:com|net|org|cn|io)(?:\/\S*)?$|^[=*_─━—\-~～·◆◇※\s]{3,}$)/i
-const annotation =
+export const annotation =
 	/^(?:[【[]?(?:注释|注釋|脚注|腳註|附注|附註|版权|版權|著作权|著作權|译者注|譯者註|作者注|注\s*[:：]|註\s*[:：])|[①②③④⑤⑥⑦⑧⑨⑩]|\[\d+\]\s)/
+export const noteLine = (line: string) =>
+	annotation.test(line) || watermark.test(line)
 
 function ordinal(title: string) {
 	const token =

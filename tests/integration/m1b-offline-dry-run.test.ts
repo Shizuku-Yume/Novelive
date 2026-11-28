@@ -290,17 +290,25 @@ test.each(scenarios)(
 				session = await host.get(workId)
 				expect(session.snapshot().phase).toBe('confirm-visual')
 			}
+			// Entity ids are minted deterministically by synthesis (`new-character-*`
+			// for a Chinese source), never dictated by the fixture: confirm exactly
+			// what the visual pool offers, the same way the UI and eval driver do.
+			const castId = visual?.characters[0]?.characterId ?? ''
 			await session.confirm({
 				workId,
 				mainVisualId: 'visual-1',
 				supplementalIds: [],
-				characters: [
-					{
-						characterId: 'ada',
-						costumeId: 'uniform',
-						candidateId: 'costume-1',
-					},
-				],
+				characters: (visual?.characters ?? []).flatMap((entry) =>
+					entry.candidates[0]
+						? [
+								{
+									characterId: entry.characterId,
+									costumeId: entry.costumeId,
+									candidateId: entry.candidates[0].id,
+								},
+							]
+						: [],
+				),
 			})
 			const reopen = async (newWindow = false) => {
 				await host.close()
@@ -469,7 +477,7 @@ test.each(scenarios)(
 					const portraitRuns = () =>
 						project.database
 							.prepare(
-								"SELECT status, error_type FROM run WHERE kind = 'image' AND ref = 'ada/coat/neutral' ORDER BY rowid",
+								`SELECT status, error_type FROM run WHERE kind = 'image' AND ref = '${castId}/coat/neutral' ORDER BY rowid`,
 							)
 							.all()
 					expect(portraitRuns()).toEqual([
@@ -668,7 +676,7 @@ test.each(scenarios)(
 					chapterIds.map(async (id, i) => ({
 						id,
 						producer: configuration.models.writing.model,
-						speakers: ['ada'],
+						speakers: [castId],
 						bible: '阿妲追着河中的纸船。',
 						maxLineChars: 50,
 						source: chapters[i].map((text, offset) => ({

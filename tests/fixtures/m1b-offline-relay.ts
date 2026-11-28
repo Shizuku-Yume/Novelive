@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { bible, picture } from './cassettes/m1b-art/fixture'
+import { picture } from './cassettes/m1b-art/fixture'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
+	kernelRequestText,
 	kernelSse,
 } from './kernel-sse'
 
@@ -154,6 +155,13 @@ export function fakeRelay(
 	let currentChapter = 0
 	let rejectedCandidates = 0
 	let clippedPortraits = 0
+	// The character's bible id is deterministic but not readable: synthesis
+	// mints `new-character-<slug>` for entities the previews discover in a
+	// Chinese source. The card request context carries it (`Entity: <name>
+	// (character, id <id>)`), and staging directives must use the exact id —
+	// asset ids are `<character>/<costume>/<expression>` and the painter
+	// resolves the costume description through the first segment.
+	let characterEntityId = ''
 	// Chapter-step transport faults (write/review/stage 429/503) must hold through
 	// pi-ai's two header-stage retries inside each stream plus the scheduler's
 	// two transient step retries on top — three whole streams of three requests
@@ -596,12 +604,35 @@ export function fakeRelay(
 					{ summary: 'The paper boat follows the river.' },
 					usage,
 				)
+			const segText = kernelRequestText(body)
+			const evidenceOf = (needle: string) =>
+				[...segText.matchAll(/\[p(\d{4})\] ([^\n[]+)/g)]
+					.filter((match) => match[2].includes(needle))
+					.map((match) => `p${match[1]}`)
 			return kernelSse(
 				'submit_preview',
 				{
 					summary: 'A paper boat drifts beneath a bridge.',
-					characters: [],
-					locations: [],
+					characters: segText.includes('阿妲')
+						? [
+								{
+									name: '阿妲',
+									aliases: [],
+									description: 'The girl chasing the paper boat.',
+									evidence: evidenceOf('阿妲').slice(0, 2),
+								},
+							]
+						: [],
+					locations: segText.includes('桥')
+						? [
+								{
+									name: '石桥',
+									aliases: [],
+									description: 'The stone bridge over the river.',
+									evidence: evidenceOf('桥').slice(0, 2),
+								},
+							]
+						: [],
 					timelineNotes: [],
 					foreshadowingHints: [],
 				},
@@ -610,36 +641,107 @@ export function fakeRelay(
 		}
 
 		if (operation === 'synthesis') {
-			assert.ok(
-				prompt.includes('Chapter previews:'),
-				'Unexpected synthesis request',
+			// Synthesis replies must settle with the same flat usage the
+			// admission row carries, or the spend ledger disagrees with the
+			// relay's own accounting.
+			const synthesisUsage = {
+				prompt_tokens: (tokens ?? 2000) - 200,
+				completion_tokens: 200,
+				total_tokens: tokens ?? 2000,
+			}
+			if (tools.includes('submit_entity_card')) {
+				const name = /^Entity: (.+) \(/m.exec(prompt)?.[1] ?? ''
+				assert.ok(name, 'entity card request carries the entity line')
+				const cardId = /^Entity: .+ \(character, id ([\w-]+)\)$/m.exec(
+					prompt,
+				)?.[1]
+				if (cardId) characterEntityId = cardId
+				const chapterIdsInPrompt = [
+					...new Set(
+						[...prompt.matchAll(/^(ch\d{4})/gm)].map((match) => match[1]),
+					),
+				]
+				return kernelSse(
+					'submit_entity_card',
+					{
+						aliases: [],
+						description: `${name} appears in this volume.`,
+						evidence: [
+							{
+								chapterId: chapterIdsInPrompt[0] ?? 'ch0001',
+								paragraphId: 'p0001',
+							},
+						],
+						relations: [],
+						// Characters dress for the art gate: the card carries the one
+						// attire the volume shows, so candidates generate for it.
+						...(prompt.includes('(character,')
+							? {
+									visual: {
+										anchors: [],
+										costumes: [
+											{ id: 'uniform', description: 'The everyday clothes.' },
+										],
+									},
+								}
+							: {}),
+					},
+					synthesisUsage,
+				)
+			}
+			if (tools.includes('submit_importance_verdicts')) {
+				const section = prompt.split('Borderline candidates:\n')[1] ?? ''
+				const candidates = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map(
+					(match) => match[1],
+				)
+				return kernelSse(
+					'submit_importance_verdicts',
+					{
+						verdicts: candidates.map((id) => ({
+							id,
+							keep: true,
+							reason: 'cast',
+						})),
+					},
+					synthesisUsage,
+				)
+			}
+			if (tools.includes('submit_volume_arcs')) {
+				const chapterIdsInPrompt = [
+					...new Set(
+						[...prompt.matchAll(/^(ch\d{4})/gm)].map((match) => match[1]),
+					),
+				]
+				const volumeChapters = chapterIds.filter((chapterId) =>
+					chapterIdsInPrompt.includes(chapterId),
+				)
+				const arcChapters = volumeChapters.length ? volumeChapters : ['ch0001']
+				return kernelSse(
+					'submit_volume_arcs',
+					{
+						arcs: [
+							{
+								id: 'paper-boat',
+								title: 'The paper boat',
+								summary: 'A small river journey lit by lanterns.',
+								firstChapterId: arcChapters[0],
+								lastChapterId: arcChapters[arcChapters.length - 1],
+							},
+						],
+						timeline: arcChapters.map((chapterId) => ({
+							id: `event_${chapterId}`,
+							chapterId,
+							event: 'The boat drifts farther.',
+						})),
+						foreshadowing: [],
+						glossary: [],
+					},
+					synthesisUsage,
+				)
+			}
+			throw new Error(
+				`Unexpected synthesis request; tools: ${tools.join(',') || '(none)'}`,
 			)
-			return reply({
-				overview: 'A small river journey lit by lanterns.',
-				chapters: chapterIds.map((chapterId) => ({
-					chapterId,
-					progress: 'The boat drifts farther.',
-				})),
-				biblePatch: [
-					{ op: 'add', kind: 'style', entry: bible.style },
-					{
-						op: 'add',
-						kind: 'character',
-						entry: {
-							...bible.characters[0],
-							name: '阿妲',
-							status: 'candidate',
-							firstSeenChapter: 'ch0001',
-						},
-					},
-					{
-						op: 'add',
-						kind: 'location',
-						entry: { ...bible.locations[0], status: 'candidate' },
-					},
-				],
-				glossaryPatch: [],
-			})
 		}
 		if (
 			operation === 'write' &&
@@ -686,7 +788,7 @@ export function fakeRelay(
 				.flatMap(({ line, bg }, i) => [
 					`PUT <${line}:`,
 					`@bg ${bg}`,
-					`@show ada/${framingPortrait ? 'coat' : 'uniform'}/neutral center`,
+					`@show ${characterEntityId}/${framingPortrait ? 'coat' : 'uniform'}/neutral center`,
 					...(i === 0 ? cgs.map((id) => `@cg ${id}`) : []),
 				])
 				.join('\n'),
@@ -694,7 +796,7 @@ export function fakeRelay(
 				...(framingPortrait
 					? [
 							{
-								id: 'ada/coat/neutral',
+								id: `${characterEntityId}/coat/neutral`,
 								kind: 'character',
 								description:
 									'Ada wearing her raincoat (fixture-framing-portrait).',

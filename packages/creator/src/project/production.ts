@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { formatVersion, projectFiles, type Style } from '@novelive/format/model'
 import type { createConfigStore } from '../config'
@@ -191,7 +191,12 @@ export function createProduction(
 	async function remember(workId: string, directory: string) {
 		const file = binding(workId)
 		await mkdir(dirname(file), { recursive: true })
-		await writeFile(file, directory)
+		const tmp = join(
+			dataDir,
+			`.binding-${workId}-${Math.random().toString(36).slice(2)}.tmp`,
+		)
+		await writeFile(tmp, directory)
+		await rename(tmp, file)
 	}
 
 	async function directory(workId: string) {
@@ -646,6 +651,7 @@ export function createProduction(
 						...(imported && {
 							importedIllustrations: {
 								fallback: imported.fallback,
+								...(imported.error ? { error: imported.error } : {}),
 								selected: wizard.selectedIllustrations,
 								recommended: imported.candidates
 									.filter(({ recommended }) => recommended)

@@ -20,9 +20,10 @@
  * what gets imported — chapter detection in the import then sees exactly
  * the same headings the truncation measured.
  */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { projectFiles } from '@novelive/format/model'
 import type {
 	Command,
 	CommandInput,
@@ -37,6 +38,7 @@ import {
 	type CreatorRuntime,
 	createCreatorRuntime,
 } from '../../../packages/creator/src/runtime'
+import { synthesisFiles } from '../../../packages/creator/src/synthesis'
 import type { CollectSample } from '../metrics'
 import type {
 	EvalModelConfig,
@@ -361,12 +363,44 @@ export async function runSample(
 		}
 
 		if (preparationError) {
+			const exists = (rel: string) =>
+				access(join(projectDir, rel)).then(
+					() => true,
+					() => false,
+				)
+			if (await exists(synthesisFiles('v0001').result.path)) {
+				for (const name of ['preview', 'synthesis'] as const)
+					if (options.stages.includes(name)) outcome(name, 'ok')
+				if (options.stages.includes('art')) {
+					failStage('art', preparationError)
+				} else if (targetStage) {
+					failStage(targetStage, preparationError)
+				} else {
+					const message =
+						preparationError instanceof Error
+							? preparationError.message
+							: String(preparationError)
+					log(
+						`${sample.id}: post-synthesis prepareVisual error (ignored for requested stages): ${message.slice(0, 200)}`,
+					)
+				}
+				return buildResult(models)
+			}
+			if (await exists(projectFiles.digest('v0001').path)) {
+				if (options.stages.includes('preview')) outcome('preview', 'ok')
+				if (options.stages.includes('synthesis')) {
+					failStage('synthesis', preparationError)
+				} else {
+					const first = EVAL_STAGES.find(
+						(stage) => stage !== 'preview' && options.stages.includes(stage),
+					)
+					if (first) failStage(first, preparationError)
+				}
+				return buildResult(models)
+			}
 			// prepareVolume runs preview then synthesis as one inseparable
-			// pipeline per volume — there is no way to tell which of the two
-			// actually failed from the outside, so every requested preparation
-			// stage records the same failure. When neither was requested the
-			// failure belongs to the first stage that was: the run cannot reach
-			// it because preparation never completed.
+			// pipeline per volume — when neither artifact exists yet, every
+			// requested preparation stage records the same failure.
 			const preparationStages = (['preview', 'synthesis'] as const).filter(
 				(name) => options.stages.includes(name),
 			)

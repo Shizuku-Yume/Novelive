@@ -1,5 +1,5 @@
 import { posix } from 'node:path'
-import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js'
+import { type FileEntry, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { ImportFailureError } from '../../contract/errors'
 import type { ExtractedBook, ImportExtraction } from '../../contract/import'
 import { all, children, type Element, text, xml } from './xml'
@@ -54,29 +54,38 @@ function resolve(base: string, href: string) {
 	}
 }
 
-async function archive(bytes: Uint8Array) {
-	if (bytes.length > 64 * 1024 * 1024)
-		throw new ImportFailureError(
-			'epub_limit_exceeded',
-			'EPUB input limit exceeded',
-		)
+// The archive is opened once and every entry is read lazily, one at a time,
+// so peak memory is the retained images plus a single decompressed entry
+// rather than the whole book. There is no whole-archive size cap; the
+// zip-bomb guards are the per-entry and cumulative uncompressed-size limits
+// enforced while streaming each entry out.
+interface Archive {
+	read(path: string): Promise<Uint8Array>
+	has(path: string): boolean
+	close(): Promise<void>
+}
+
+const ENTRY_EXPANSION_LIMIT = 16 * 1024 * 1024
+const TOTAL_EXPANSION_LIMIT = 128 * 1024 * 1024
+
+async function archive(bytes: Uint8Array): Promise<Archive> {
 	const reader = new ZipReader(new Uint8ArrayReader(bytes))
-	const files = new Map<string, Uint8Array>()
+	const entries = new Map<string, FileEntry>()
 	try {
-		const entries = await reader.getEntries()
-		if (entries.length > 4096)
+		const list = await reader.getEntries()
+		if (list.length > 4096)
 			throw new ImportFailureError(
 				'epub_limit_exceeded',
 				'EPUB entry limit exceeded',
 			)
 		let total = 0
-		for (const entry of entries) {
+		for (const entry of list) {
 			if (entry.directory) continue
 			const path = archivePath(entry.filename)
 			total += entry.uncompressedSize
 			if (
-				entry.uncompressedSize > 16 * 1024 * 1024 ||
-				total > 128 * 1024 * 1024
+				entry.uncompressedSize > ENTRY_EXPANSION_LIMIT ||
+				total > TOTAL_EXPANSION_LIMIT
 			)
 				throw new ImportFailureError(
 					'epub_limit_exceeded',
@@ -84,14 +93,59 @@ async function archive(bytes: Uint8Array) {
 				)
 			if (entry.encrypted)
 				throw new ImportFailureError('epub_encrypted', 'Encrypted EPUB entry')
-			if (files.has(path))
+			if (entries.has(path))
 				throw new ImportFailureError('invalid_epub', 'Duplicate EPUB entry')
-			files.set(path, await entry.getData(new Uint8ArrayWriter()))
+			entries.set(path, entry)
 		}
-	} finally {
-		await reader.close()
+	} catch (error) {
+		await reader.close().catch(() => undefined)
+		throw error
 	}
-	return files
+	return {
+		has: (path) => entries.has(path),
+		// Entries are streamed out of the archive one at a time; the writer
+		// re-checks the expansion cap as bytes arrive because a hostile or
+		// corrupt archive can lie about the directory uncompressed size.
+		async read(path) {
+			const entry = entries.get(path)
+			if (!entry)
+				throw new ImportFailureError(
+					'invalid_epub',
+					`Missing EPUB entry: ${path}`,
+				)
+			const chunks: Uint8Array[] = []
+			let received = 0
+			const writer = new WritableStream<Uint8Array>({
+				write(chunk) {
+					received += chunk.byteLength
+					if (received > ENTRY_EXPANSION_LIMIT)
+						throw new ImportFailureError(
+							'epub_limit_exceeded',
+							'EPUB expansion limit exceeded',
+						)
+					chunks.push(chunk)
+				},
+			})
+			try {
+				await entry.getData(writer)
+			} catch (error) {
+				if (error instanceof ImportFailureError) throw error
+				throw new ImportFailureError(
+					'invalid_epub',
+					`Unreadable EPUB entry: ${path}`,
+					{ cause: error },
+				)
+			}
+			const data = new Uint8Array(received)
+			let offset = 0
+			for (const chunk of chunks) {
+				data.set(chunk, offset)
+				offset += chunk.byteLength
+			}
+			return data
+		},
+		close: () => reader.close(),
+	}
 }
 
 function document(path: string, root: Element): Document {
@@ -212,277 +266,302 @@ function document(path: string, root: Element): Document {
 	return { path, blocks, anchors }
 }
 
+export interface EpubFinding {
+	code: 'epub_nav_parse_failed'
+	note: string
+}
+
 export interface EpubExtraction {
 	status: 'ready'
 	book: EpubBook
 	images: Map<string, Uint8Array>
+	/** Extraction problems that degraded the import without failing it. */
+	findings: EpubFinding[]
 }
 
 export async function extractEpub(
 	bytes: Uint8Array,
 ): Promise<EpubExtraction & ImportExtraction> {
+	const findings: EpubFinding[] = []
 	const files = await archive(bytes)
-	const read = (path: string) => {
-		const data = files.get(path)
-		if (!data)
-			throw new ImportFailureError(
-				'invalid_epub',
-				`Missing EPUB entry: ${path}`,
+	try {
+		const readXml = async (path: string) =>
+			xml(
+				new TextDecoder('utf-8', { fatal: true }).decode(
+					await files.read(path),
+				),
 			)
-		return xml(new TextDecoder('utf-8', { fatal: true }).decode(data))
-	}
-	const rootfile = all(read('META-INF/container.xml'), 'rootfile')[0]?.attrs[
-		'full-path'
-	]
-	if (!rootfile)
-		throw new ImportFailureError('invalid_epub', 'Missing EPUB rootfile')
-	const opfPath = archivePath(rootfile)
-	const opf = read(opfPath)
-	const manifest: (Record<string, string> & { path: string })[] = all(
-		opf,
-		'item',
-	).map((item) => ({
-		...item.attrs,
-		path: resolve(opfPath, item.attrs.href).path,
-	}))
-	const docs = all(opf, 'itemref')
-		.filter((ref) => ref.attrs.linear !== 'no')
-		.map((ref) => {
+		const rootfile = all(await readXml('META-INF/container.xml'), 'rootfile')[0]
+			?.attrs['full-path']
+		if (!rootfile)
+			throw new ImportFailureError('invalid_epub', 'Missing EPUB rootfile')
+		const opfPath = archivePath(rootfile)
+		const opf = await readXml(opfPath)
+		const manifest: (Record<string, string> & { path: string })[] = all(
+			opf,
+			'item',
+		).map((item) => ({
+			...item.attrs,
+			path: resolve(opfPath, item.attrs.href).path,
+		}))
+		const docs: Document[] = []
+		for (const ref of all(opf, 'itemref').filter(
+			(ref) => ref.attrs.linear !== 'no',
+		)) {
 			const item = manifest.find((item) => item.id === ref.attrs.idref)
 			if (!item)
 				throw new ImportFailureError('invalid_epub', 'Missing EPUB spine item')
-			return document(item.path, read(item.path))
-		})
-	if (
-		!docs.some((doc) => doc.blocks.some((block) => block.text && !block.note))
-	)
-		throw new ImportFailureError('epub_no_text', 'EPUB has no extractable text')
-	const locate = (
-		base: string,
-		href: string,
-		title: string,
-		volume?: string,
-	): Marker | undefined => {
-		try {
-			const target = resolve(base, href)
-			const doc = docs.findIndex((doc) => doc.path === target.path)
-			if (doc < 0) return
-			const block = target.fragment ? docs[doc].anchors.get(target.fragment) : 0
-			if (block === undefined) return
-			return { doc, block, title: title || target.path, volume }
-		} catch {
-			return
+			docs.push(document(item.path, await readXml(item.path)))
 		}
-	}
-	const navigation = (kind: 'nav' | 'ncx'): Marker[] => {
-		const item =
-			kind === 'nav'
-				? manifest.find((item) => item.properties?.split(/\s+/).includes('nav'))
-				: (manifest.find(
-						(item) => item.id === all(opf, 'spine')[0]?.attrs.toc,
-					) ??
-					manifest.find(
-						(item) => item['media-type'] === 'application/x-dtbncx+xml',
-					))
-		if (!item || !files.has(item.path)) return []
-		try {
-			const root = read(item.path)
-			const markers: Marker[] = []
-			const walk = (node: Element, volume?: string) => {
-				if (node.name === (kind === 'nav' ? 'li' : 'navPoint')) {
-					const label =
-						kind === 'nav'
-							? children(node).find((child) =>
-									['a', 'span'].includes(child.name),
-								)
-							: children(node).find((child) => child.name === 'navLabel')
-					const href =
-						kind === 'nav'
-							? label?.attrs.href
-							: children(node).find((child) => child.name === 'content')?.attrs
-									.src
-					const title = label ? text(label) : ''
-					const nested =
-						all(node, kind === 'nav' ? 'li' : 'navPoint').length > 0
-					if (href && !nested) {
-						const marker = locate(item.path, href, title, volume)
-						if (marker) markers.push(marker)
-					}
-					if (nested && title) volume = title
-				}
-				for (const child of children(node)) walk(child, volume)
-			}
-			if (kind === 'nav') {
-				const toc = all(root, 'nav').find((node) =>
-					(node.attrs['epub:type'] ?? '').split(/\s+/).includes('toc'),
-				)
-				if (toc) walk(toc)
-			} else for (const map of all(root, 'navMap')) walk(map)
-			return markers
-		} catch {
-			return []
-		}
-	}
-	let method: EpubBook['navigation'] = 'nav'
-	let markers = navigation('nav')
-	if (!markers.length) {
-		method = 'ncx'
-		markers = navigation('ncx')
-	}
-	if (!markers.length) {
-		method = 'heading'
-		const hasSignal = (block: Block) =>
-			block.heading && chapterKeyword.test(block.text)
-		const proseDocs = docs.filter((doc) =>
-			doc.blocks.some((block) => block.text && !block.note),
-		)
 		if (
-			docs.filter((doc) => doc.blocks.some(hasSignal)).length >=
-			Math.max(1, proseDocs.length / 2)
-		) {
-			markers = docs.flatMap((doc, index) => {
-				const headings = doc.blocks.flatMap((block, offset) =>
-					hasSignal(block)
-						? [{ doc: index, block: offset, title: block.text }]
-						: [],
-				)
-				if (headings.length) {
-					if (
-						doc === proseDocs[0] &&
-						doc.blocks
-							.slice(0, headings[0].block)
-							.some((block) => block.text && !block.note)
-					)
-						headings.unshift({ doc: index, block: 0, title: '前言' })
-					else headings[0].block = 0
-				}
-				return headings.length
-					? headings
-					: [
-							{
-								doc: index,
-								block: 0,
-								title:
-									doc.blocks.find((block) => block.heading)?.text ?? doc.path,
-							},
-						]
-			})
-		}
-	}
-	if (!markers.length) {
-		method = 'spine'
-		markers = docs.map((doc, index) => ({
-			doc: index,
-			block: 0,
-			title: doc.path,
-		}))
-	}
-	markers.sort((a, b) => a.doc - b.doc || a.block - b.block)
-	markers = markers.filter(
-		(marker, index) =>
-			!index ||
-			marker.doc !== markers[index - 1].doc ||
-			marker.block !== markers[index - 1].block,
-	)
-	if (markers[0].doc || markers[0].block)
-		markers.unshift({ doc: 0, block: 0, title: '前言' })
-	const book: EpubBook = {
-		format: 'epub',
-		navigation: method,
-		metadata: {},
-		volumes: [],
-		illustrations: [],
-	}
-	const title = all(opf, 'title')[0]
-	const language = all(opf, 'language')[0]
-	if (title && text(title)) book.metadata.title = text(title)
-	if (language && text(language)) book.metadata.language = text(language)
-	const images = new Map<string, Uint8Array>()
-	const leadingNotes: string[] = []
-	for (const [index, marker] of markers.entries()) {
-		const next = markers[index + 1]
-		const blocks = docs.flatMap((doc, docIndex) =>
-			doc.blocks.filter(
-				(_, block) =>
-					(docIndex > marker.doc ||
-						(docIndex === marker.doc && block >= marker.block)) &&
-					(!next ||
-						docIndex < next.doc ||
-						(docIndex === next.doc && block < next.block)),
-			),
+			!docs.some((doc) => doc.blocks.some((block) => block.text && !block.note))
 		)
-		const paragraphs = blocks
-			.filter((block) => block.text && !block.note)
-			.map((block) => block.text)
-		if (!paragraphs.length) {
-			const volume = Math.max(0, book.volumes.length - 1)
-			const chapter = Math.max(
-				0,
-				(book.volumes[volume]?.chapters.length ?? 1) - 1,
+			throw new ImportFailureError(
+				'epub_no_text',
+				'EPUB has no extractable text',
 			)
-			for (const block of blocks) {
-				if (!block.image) continue
-				const data = files.get(block.image)
-				if (!data)
-					throw new ImportFailureError(
-						'invalid_epub',
-						`Missing EPUB image: ${block.image}`,
-					)
-				images.set(block.image, data)
-				book.illustrations.push({ archivePath: block.image, volume, chapter })
+		const locate = (
+			base: string,
+			href: string,
+			title: string,
+			volume?: string,
+		): Marker | undefined => {
+			try {
+				const target = resolve(base, href)
+				const doc = docs.findIndex((doc) => doc.path === target.path)
+				if (doc < 0) return
+				const block = target.fragment
+					? docs[doc].anchors.get(target.fragment)
+					: 0
+				if (block === undefined) return
+				return { doc, block, title: title || target.path, volume }
+			} catch {
+				return
 			}
-			const notes = blocks
-				.filter((block) => block.note)
-				.map((block) => block.text)
-			const target = book.volumes[volume]?.chapters[chapter]
-			if (target) target.notes.push(...notes)
-			else leadingNotes.push(...notes)
-			continue
 		}
-		const volumeTitle = marker.volume ?? '正文'
-		if (book.volumes.at(-1)?.title !== volumeTitle)
-			book.volumes.push({ title: volumeTitle, chapters: [] })
-		const volume = book.volumes.length - 1
-		const chapter = book.volumes[volume].chapters.length
-		book.volumes[volume].chapters.push({
-			title: marker.title,
-			paragraphs,
-			notes: [
-				...leadingNotes.splice(0),
-				...blocks.filter((block) => block.note).map((block) => block.text),
-			],
-		})
-		let paragraph = -1
-		for (const block of blocks) {
-			if (block.text && !block.note) paragraph++
-			if (!block.image) continue
-			const data = files.get(block.image)
-			if (!data)
+		const navigation = async (kind: 'nav' | 'ncx'): Promise<Marker[]> => {
+			const item =
+				kind === 'nav'
+					? manifest.find((item) =>
+							item.properties?.split(/\s+/).includes('nav'),
+						)
+					: (manifest.find(
+							(item) => item.id === all(opf, 'spine')[0]?.attrs.toc,
+						) ??
+						manifest.find(
+							(item) => item['media-type'] === 'application/x-dtbncx+xml',
+						))
+			if (!item || !files.has(item.path)) return []
+			try {
+				const root = await readXml(item.path)
+				const markers: Marker[] = []
+				const walk = (node: Element, volume?: string) => {
+					if (node.name === (kind === 'nav' ? 'li' : 'navPoint')) {
+						const label =
+							kind === 'nav'
+								? children(node).find((child) =>
+										['a', 'span'].includes(child.name),
+									)
+								: children(node).find((child) => child.name === 'navLabel')
+						const href =
+							kind === 'nav'
+								? label?.attrs.href
+								: children(node).find((child) => child.name === 'content')
+										?.attrs.src
+						const title = label ? text(label) : ''
+						const nested =
+							all(node, kind === 'nav' ? 'li' : 'navPoint').length > 0
+						if (href && !nested) {
+							const marker = locate(item.path, href, title, volume)
+							if (marker) markers.push(marker)
+						}
+						if (nested && title) volume = title
+					}
+					for (const child of children(node)) walk(child, volume)
+				}
+				if (kind === 'nav') {
+					const toc = all(root, 'nav').find((node) =>
+						(node.attrs['epub:type'] ?? '').split(/\s+/).includes('toc'),
+					)
+					if (toc) walk(toc)
+				} else for (const map of all(root, 'navMap')) walk(map)
+				return markers
+			} catch (error) {
+				// A malformed navigation document used to degrade chaptering to
+				// spine heuristics with no trace. The fallback still happens, but
+				// the failure reaches the import wizard as a finding.
+				findings.push({
+					code: 'epub_nav_parse_failed',
+					note: `EPUB ${kind === 'nav' ? '导航' : 'NCX 目录'}解析失败（${error instanceof Error ? error.message : String(error)}），章节结构已按标题或书脊推断`,
+				})
+				return []
+			}
+		}
+		let method: EpubBook['navigation'] = 'nav'
+		let markers = await navigation('nav')
+		if (!markers.length) {
+			method = 'ncx'
+			markers = await navigation('ncx')
+		}
+		if (!markers.length) {
+			method = 'heading'
+			const hasSignal = (block: Block) =>
+				block.heading && chapterKeyword.test(block.text)
+			const proseDocs = docs.filter((doc) =>
+				doc.blocks.some((block) => block.text && !block.note),
+			)
+			if (
+				docs.filter((doc) => doc.blocks.some(hasSignal)).length >=
+				Math.max(1, proseDocs.length / 2)
+			) {
+				markers = docs.flatMap((doc, index) => {
+					const headings = doc.blocks.flatMap((block, offset) =>
+						hasSignal(block)
+							? [{ doc: index, block: offset, title: block.text }]
+							: [],
+					)
+					if (headings.length) {
+						if (
+							doc === proseDocs[0] &&
+							doc.blocks
+								.slice(0, headings[0].block)
+								.some((block) => block.text && !block.note)
+						)
+							headings.unshift({ doc: index, block: 0, title: '前言' })
+						else headings[0].block = 0
+					}
+					return headings.length
+						? headings
+						: [
+								{
+									doc: index,
+									block: 0,
+									title:
+										doc.blocks.find((block) => block.heading)?.text ?? doc.path,
+								},
+							]
+				})
+			}
+		}
+		if (!markers.length) {
+			method = 'spine'
+			markers = docs.map((doc, index) => ({
+				doc: index,
+				block: 0,
+				title: doc.path,
+			}))
+		}
+		markers.sort((a, b) => a.doc - b.doc || a.block - b.block)
+		markers = markers.filter(
+			(marker, index) =>
+				!index ||
+				marker.doc !== markers[index - 1].doc ||
+				marker.block !== markers[index - 1].block,
+		)
+		if (markers[0].doc || markers[0].block)
+			markers.unshift({ doc: 0, block: 0, title: '前言' })
+		const book: EpubBook = {
+			format: 'epub',
+			navigation: method,
+			metadata: {},
+			volumes: [],
+			illustrations: [],
+		}
+		const title = all(opf, 'title')[0]
+		const language = all(opf, 'language')[0]
+		if (title && text(title)) book.metadata.title = text(title)
+		if (language && text(language)) book.metadata.language = text(language)
+		const images = new Map<string, Uint8Array>()
+		// Image entries are the only bytes kept long-term: they feed the wizard
+		// thumbnails and the screening vision calls. Everything textual is
+		// parsed and released entry by entry.
+		const readImage = async (path: string) => {
+			if (images.has(path)) return
+			if (!files.has(path))
 				throw new ImportFailureError(
 					'invalid_epub',
-					`Missing EPUB image: ${block.image}`,
+					`Missing EPUB image: ${path}`,
 				)
-			images.set(block.image, data)
-			const location: Location = {
-				archivePath: block.image,
-				volume,
-				chapter,
-				paragraph: Math.max(0, paragraph),
-			}
-			book.illustrations.push(location)
+			images.set(path, await files.read(path))
 		}
-	}
-	for (const item of manifest) {
-		if (!item['media-type']?.startsWith('image/') || images.has(item.path))
-			continue
-		const data = files.get(item.path)
-		if (!data)
-			throw new ImportFailureError(
-				'invalid_epub',
-				`Missing EPUB image: ${item.path}`,
+		const leadingNotes: string[] = []
+		for (const [index, marker] of markers.entries()) {
+			const next = markers[index + 1]
+			const blocks = docs.flatMap((doc, docIndex) =>
+				doc.blocks.filter(
+					(_, block) =>
+						(docIndex > marker.doc ||
+							(docIndex === marker.doc && block >= marker.block)) &&
+						(!next ||
+							docIndex < next.doc ||
+							(docIndex === next.doc && block < next.block)),
+				),
 			)
-		images.set(item.path, data)
-		book.illustrations.push({ archivePath: item.path, volume: 0, chapter: 0 })
+			const paragraphs = blocks
+				.filter((block) => block.text && !block.note)
+				.map((block) => block.text)
+			if (!paragraphs.length) {
+				const volume = Math.max(0, book.volumes.length - 1)
+				const chapter = Math.max(
+					0,
+					(book.volumes[volume]?.chapters.length ?? 1) - 1,
+				)
+				for (const block of blocks) {
+					if (!block.image) continue
+					await readImage(block.image)
+					book.illustrations.push({
+						archivePath: block.image,
+						volume,
+						chapter,
+					})
+				}
+				const notes = blocks
+					.filter((block) => block.note)
+					.map((block) => block.text)
+				const target = book.volumes[volume]?.chapters[chapter]
+				if (target) target.notes.push(...notes)
+				else leadingNotes.push(...notes)
+				continue
+			}
+			const volumeTitle = marker.volume ?? '正文'
+			if (book.volumes.at(-1)?.title !== volumeTitle)
+				book.volumes.push({ title: volumeTitle, chapters: [] })
+			const volume = book.volumes.length - 1
+			const chapter = book.volumes[volume].chapters.length
+			book.volumes[volume].chapters.push({
+				title: marker.title,
+				paragraphs,
+				notes: [
+					...leadingNotes.splice(0),
+					...blocks.filter((block) => block.note).map((block) => block.text),
+				],
+			})
+			let paragraph = -1
+			for (const block of blocks) {
+				if (block.text && !block.note) paragraph++
+				if (!block.image) continue
+				await readImage(block.image)
+				const location: Location = {
+					archivePath: block.image,
+					volume,
+					chapter,
+					paragraph: Math.max(0, paragraph),
+				}
+				book.illustrations.push(location)
+			}
+		}
+		for (const item of manifest) {
+			if (!item['media-type']?.startsWith('image/') || images.has(item.path))
+				continue
+			await readImage(item.path)
+			book.illustrations.push({
+				archivePath: item.path,
+				volume: 0,
+				chapter: 0,
+			})
+		}
+		return { status: 'ready', book, images, findings }
+	} finally {
+		await files.close()
 	}
-	return { status: 'ready', book, images }
 }

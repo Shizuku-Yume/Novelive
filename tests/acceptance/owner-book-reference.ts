@@ -3,9 +3,17 @@ import {
 	type HeadingRule,
 	parseTxt,
 } from '../../packages/creator/src/import/txt'
-import type { BiblePatch, Character } from '../../packages/format/src/model'
+import type {
+	BiblePatch,
+	Character,
+	GlossaryPatch,
+} from '../../packages/format/src/model'
 import { scoreAgainstConsensus, scoreBiblePatches } from './bible-patch-score'
-import type { WholeBookRun } from './owner-book-targets'
+
+export type WholeBookRun = {
+	biblePatch: BiblePatch
+	glossaryPatch: GlossaryPatch
+}
 
 export type TimelineProvenancePointer = {
 	chapterIndex: number

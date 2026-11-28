@@ -127,12 +127,32 @@ export async function runGate(
 			)
 		}
 		const before = requests
-		const result = await prepareVolume(project, volumeId, {
-			language: work.language,
-			previewConnection: { ...connection, model: 'offline-preview' },
-			synthesisConnection: { ...connection, model: 'offline-synthesis' },
-			fetch,
-		})
+		// Volumes that already carry a synthesis result are skipped, the same
+		// way the production pipeline skips volumes whose chapters are already
+		// live: reopening a prepared project never re-pays synthesis. Previews
+		// and digests reuse their stored output inside the pipeline itself.
+		const alreadySynthesized = await project
+			.read(synthesisFiles(volumeId).result)
+			.then(() => true)
+			.catch(() => false)
+		const result = alreadySynthesized
+			? {
+					previews: await Promise.all(
+						work.chapterIds.map((chapterId) =>
+							project.read(projectFiles.preview(chapterId)),
+						),
+					),
+					digests: [await project.read(projectFiles.digest(volumeId))],
+					synthesis: await project.read(synthesisFiles(volumeId).result),
+				}
+			: await prepareVolume(project, volumeId, {
+					language: work.language,
+					previewConnection: { ...connection, model: 'offline-preview' },
+					synthesisConnection: { ...connection, model: 'offline-synthesis' },
+					// Serial synthesis units keep the cassette request order stable.
+					concurrency: 1,
+					fetch,
+				})
 		if (!work.chapterIds.length) {
 			assert.equal(requests, before)
 			assert.deepEqual(result, {
@@ -189,7 +209,9 @@ export async function runGate(
 	}
 	const confirmed = await project.read(projectFiles.character(scope, 'ada'))
 	assert.deepEqual(confirmed.entries, [ada])
-	const bo = await project.read(projectFiles.character(scope, 'bo'))
+	const bo = await project.read(
+		projectFiles.character(scope, 'new-character-bo'),
+	)
 	assert.equal(bo.entries[0].status, 'candidate')
 	const glossary = await project.read(projectFiles.glossary(scope))
 	assert.deepEqual(

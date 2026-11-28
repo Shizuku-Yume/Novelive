@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import {
@@ -19,11 +18,13 @@ import type {
 import type { TextConnection } from '../../models/text'
 import type { ModelOptions } from '../../pipeline/art/models'
 import { Project } from '../../project'
-import { existing } from '../../synthesis/patch'
 import { SpendBudgetError } from '../../usage/spend'
 import { extractDocx } from '../docx'
 import { extractEpub } from '../epub'
-import { classifyIllustrations } from '../epub/illustrations'
+import {
+	classifyIllustrations,
+	decodeScreeningImages,
+} from '../epub/illustrations'
 import { extractMarkdown } from '../markdown'
 import { extractPdf } from '../pdf'
 import {
@@ -62,7 +63,7 @@ export interface ImportWizardView {
 	paragraphs: number
 	layout: ImportLayout
 	suggested: ImportLayout
-	findings: { paragraph: number; note: string }[]
+	findings: { paragraph?: number; note: string }[]
 	references: string[]
 	illustrations: WizardIllustration[]
 	selectedIllustrations: string[]
@@ -77,6 +78,8 @@ type WizardReport = ImportReport & {
 	illustrations?: StoredIllustration[]
 	selectedIllustrations?: string[]
 	layout?: ImportLayout
+	/** Non-fatal extraction problems (bad nav, undecodable illustrations). */
+	importFindings?: { note: string }[]
 }
 
 const referenceTypes = new Set(['.png', '.jpg', '.jpeg', '.webp'])
@@ -257,12 +260,13 @@ export async function readImportWizard(
 		),
 		layout: report.layout ?? suggested,
 		suggested,
-		findings: findingParagraphs(report.structure).map(
-			({ paragraph, note }) => ({
+		findings: [
+			...findingParagraphs(report.structure).map(({ paragraph, note }) => ({
 				paragraph,
 				note,
-			}),
-		),
+			})),
+			...(report.importFindings ?? []),
+		],
 		references: report.references ?? [],
 		illustrations: (report.illustrations ?? []).map(
 			({ cachePath: _cachePath, ...candidate }) => candidate,
@@ -275,7 +279,7 @@ export async function screenImportedIllustrations(
 	project: Project,
 	bible: string,
 	connection: () => Promise<TextConnection>,
-	options: ModelOptions,
+	options: ModelOptions & { concurrency?: number },
 	characterIds: readonly string[] = [],
 ) {
 	const report = (await project.read(projectFiles.importReport)) as WizardReport
@@ -283,48 +287,19 @@ export async function screenImportedIllustrations(
 		report.format === 'epub' ? (report.illustrations ?? []) : []
 	if (!candidates.length) return undefined
 	const choices = candidates.map(({ id, cachePath }) => ({ id, cachePath }))
+	const fallback = (error?: string) => ({
+		fallback: true,
+		...(error ? { error } : {}),
+		candidates: choices.map((choice) => ({
+			...choice,
+			recommended: false,
+			characterId: undefined,
+		})),
+	})
 	try {
 		const bytes = await project.readFile(projectFiles.original('epub'))
 		const model = await connection()
-		const key = createHash('sha256')
-			.update(
-				JSON.stringify([
-					2,
-					choices,
-					bible,
-					characterIds,
-					model.model,
-					model.baseUrl,
-					model.format,
-					model.compat,
-					model.contextWindow,
-					model.maxOutputTokens,
-				]),
-			)
-			.update(bytes)
-			.digest('hex')
-		const path = `source/imports/screening/${key}.json`
-		const cached = await existing(() => project.readFile(path))
-		const output = (matches: readonly (string | null)[]) => ({
-			fallback: false,
-			candidates: choices.map((choice, index) => ({
-				...choice,
-				recommended: matches[index] !== '',
-				...(matches[index] && { characterId: matches[index] }),
-			})),
-		})
 		options.signal?.throwIfAborted()
-		if (cached) {
-			const hits: unknown = JSON.parse(cached.toString())
-			if (
-				Array.isArray(hits) &&
-				hits.length === choices.length &&
-				hits.every(
-					(hit) => hit === null || hit === '' || characterIds.includes(hit),
-				)
-			)
-				return output(hits)
-		}
 		const extraction = await extractEpub(bytes)
 		const ids = new Set(candidates.map(({ id }) => id))
 		const illustrations = extraction.book.illustrations.filter((_, index) =>
@@ -335,29 +310,56 @@ export async function screenImportedIllustrations(
 				'illustration_mismatch',
 				'EPUB illustration list does not match import',
 			)
-		const results = await classifyIllustrations(
-			{ ...extraction, book: { ...extraction.book, illustrations } },
+		const images = await decodeScreeningImages({
+			...extraction,
+			book: { ...extraction.book, illustrations },
+		})
+		// Every image is an independent structured run; the journal reuses
+		// finished verdicts across attempts and model/prompt changes invalidate
+		// naturally through the input hash. There is no bespoke cache file.
+		const { candidates: results, failures } = await classifyIllustrations(
+			images,
 			bible,
 			model,
-			options,
+			{
+				...options,
+				db: project.database,
+				workId: (await workIds(project))[0],
+			},
 			characterIds,
 		)
-		const matches = results.map(({ label, characterId }) =>
-			label === 'irrelevant' ? '' : (characterId ?? null),
+		options.signal?.throwIfAborted()
+		const detail = failures.length
+			? `插图筛选部分失败（${failures.length}/${images.length} 张）：${failures[0].archivePath}：${failures[0].message}`
+			: undefined
+		if (!results.length) return fallback(detail ?? '插图筛选没有可用结果')
+		const byPath = new Map(
+			results.map((result) => [result.location.archivePath, result]),
 		)
-		await project.writeFile(path, JSON.stringify(matches))
-		return output(matches)
+		return {
+			fallback: false,
+			...(detail ? { error: detail } : {}),
+			candidates: choices.map((choice, position) => {
+				// The import list and the filtered extraction list are parallel
+				// (both in extraction order, same survivors); the archive-path map
+				// then ties each verdict to its illustration regardless of the
+				// positions decode failures dropped.
+				const result = byPath.get(illustrations[position].archivePath)
+				const recommended =
+					result !== undefined && result.label !== 'irrelevant'
+				return {
+					...choice,
+					recommended,
+					...(recommended && result.characterId
+						? { characterId: result.characterId }
+						: {}),
+				}
+			}),
+		}
 	} catch (error) {
 		if (error instanceof SpendBudgetError) throw error
 		options.signal?.throwIfAborted()
-		return {
-			fallback: true,
-			candidates: choices.map((choice) => ({
-				...choice,
-				recommended: false,
-				characterId: undefined,
-			})),
-		}
+		return fallback(error instanceof Error ? error.message : String(error))
 	}
 }
 
@@ -438,6 +440,7 @@ async function importProject(
 			}
 	}
 	let book: ExtractedBook | undefined
+	const extractionFindings: { note: string }[] = []
 	if (format !== 'txt') {
 		let extraction: ImportExtraction
 		try {
@@ -456,6 +459,15 @@ async function importProject(
 		}
 		if (extraction.status === 'unsupported') return extraction
 		book = extraction.book
+		if (format === 'epub' && 'findings' in extraction)
+			// The extraction finding keeps a machine-readable code internally;
+			// the wizard contract is strict about keys, so only the localized
+			// note crosses into the report and the UI.
+			extractionFindings.push(
+				...(extraction.findings as { note: string }[]).map(({ note }) => ({
+					note,
+				})),
+			)
 	}
 	if (options.join) {
 		try {
@@ -551,15 +563,17 @@ async function importProject(
 		const report = (await opened.read(
 			projectFiles.importReport,
 		)) as WizardReport
-		const illustrations = book
+		const imported = book
 			? await importIllustrations(opened, bytes, book)
-			: []
+			: { illustrations: [], findings: [] }
+		const importFindings = [...extractionFindings, ...imported.findings]
 		const next: WizardReport = {
 			...report,
 			references,
 			externalReferences: references,
-			illustrations,
+			illustrations: imported.illustrations,
 			selectedIllustrations: [],
+			...(importFindings.length ? { importFindings } : {}),
 		}
 		await opened.write(projectFiles.importReport, next)
 		const result = await readImportWizard(opened)

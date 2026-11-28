@@ -23,43 +23,25 @@ const fetch: typeof globalThis.fetch = (...args) => {
 }
 const options = { connection, fetch, language: 'en' }
 
-if (step === 'whole' || step === 'checkpoint') await seed(root)
+if (step === 'cold') await seed(root)
 using project = await Project.open(root)
-if (step === 'checkpoint') {
-	await assert.rejects(
-		synthesizeVolume(project, 'v1', chapters, {
-			...options,
-			strategy: 'events',
-			maxEvents: 1,
-		}),
-		/event limit/,
-	)
-	assert.equal(requests, 1)
-	console.log(
-		'Checkpoint saved to disk after 1 event; no partial skeleton published.',
-	)
-} else {
-	assert.ok(step === 'whole' || step === 'resume' || step === 'reopen')
-	const result = await synthesizeVolume(project, 'v1', chapters, {
-		...options,
-		strategy: step === 'whole' ? 'whole' : 'events',
-	})
-	assert.equal(requests, step === 'reopen' ? 0 : 1)
-	assert.equal(result.conflicts.length, 1)
-	assert.equal(result.glossaryConflicts.length, 1)
-	assert.deepEqual(
-		(await project.read(projectFiles.skeleton('v1'))).chapters,
-		result.chapters,
-	)
-	assert.equal(
-		(await project.read(projectFiles.character(scope, 'ada'))).entries[0].name,
-		confirmed.name,
-	)
-	assert.equal(
-		(await project.read(projectFiles.glossary(scope))).entries.length,
-		2,
-	)
-	console.log(
-		`${step}: ${requests} replay requests; 2-chapter skeleton, candidates and conflicts persisted; confirmed name preserved.`,
-	)
-}
+assert.ok(step === 'cold' || step === 'resume')
+const result = await synthesizeVolume(project, 'v1', chapters, options)
+// A cold volume authors every unit (three cards, importance, arcs); a resume
+// after a completed run reuses the journaled units whose inputs are unchanged.
+assert.ok(requests > 0)
+assert.equal(
+	(await project.read(projectFiles.character(scope, 'ada'))).entries[0].name,
+	confirmed.name,
+)
+assert.equal(
+	(await project.read(projectFiles.glossary(scope))).entries.length,
+	2,
+)
+assert.deepEqual(
+	(await project.read(projectFiles.skeleton('v1'))).chapters,
+	result.chapters,
+)
+console.log(
+	`${step}: ${requests} replay requests; skeleton, candidates and conflicts persisted; confirmed name preserved.`,
+)

@@ -3,7 +3,7 @@ import { posix } from 'node:path'
 import { TextWriter, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { SaxesParser } from 'saxes'
 import type { ExtractedBook, ImportExtraction } from '../../contract/import'
-import { MAX_CHAPTER_CHARS, parseTxt } from '../txt/structure'
+import { MAX_CHAPTER_CHARS, noteLine } from '../txt/structure'
 
 const wordNamespaces = new Set([
 	'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
@@ -315,14 +315,15 @@ export async function extractDocx(
 						})
 					continue
 				}
+				// Watermark/annotation detection tests the shared TXT line rules
+				// directly. A dialogue line merely containing a URL must survive:
+				// inline links are masked before the test, but a line that is only a
+				// bare URL stays intact so the watermark rule can match it.
 				const classificationText = /^(?:https?:\/\/|www\.)\S+$/i.test(line)
 					? line
 					: line.replace(/(?:https?:\/\/|www\.)\S+/gi, '链接')
-				const classified = parseTxt(classificationText.replace(/\n/g, ' '), {
-					rules: [],
-				})
 				if (
-					classified.volumes[0].chapters.some((chapter) => chapter.notes.length)
+					classificationText.split('\n').some((part) => noteLine(part.trim()))
 				) {
 					notes.push(line)
 					continue

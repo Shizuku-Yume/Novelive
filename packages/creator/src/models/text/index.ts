@@ -257,13 +257,14 @@ export function parseModelJson(text: string): unknown {
 	return JSON.parse(text)
 }
 
-const descriptions: Partial<Record<Code, string>> = {
+const descriptions: Record<Code, string> = {
 	auth: 'Model authentication failed',
 	not_found: 'Model or endpoint not found',
 	network: 'Model connection interrupted or unavailable',
 	moderation: 'Model declined the request due to content moderation',
 	invalid_config: 'Model request configuration was rejected',
 	reasoning_limit: 'Model generated reasoning but no answer',
+	context_limit: 'Model context window exceeded',
 	cancelled: 'Model request cancelled',
 	internal: 'Model returned an unexpected response',
 }
@@ -707,7 +708,11 @@ export function createTextStream(
 					? 'Model stream idle timeout (watchdog)'
 					: empty
 						? 'Model returned an empty response'
-						: undefined,
+						: // Keep the provider's own error text after the code prefix:
+							// callers surface this message as the failure reason (import
+							// findings, screening reports), and the generic description
+							// alone would hide why the request actually failed.
+							`${descriptions[code]}: ${result.errorMessage ?? 'provider error'}`,
 				result,
 			)
 		}

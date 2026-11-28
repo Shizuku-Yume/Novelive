@@ -790,6 +790,9 @@ describe('M0 text model adapter', () => {
 			{ apiKey: 'offline-placeholder' },
 		).result()
 		expect(textResultError(result, 'Model error').code).toBe('context_limit')
+		expect(result.errorMessage).toMatch(
+			/^\[context_limit\] Model context window exceeded: /,
+		)
 		expect(fetch).toHaveBeenCalledOnce()
 	})
 

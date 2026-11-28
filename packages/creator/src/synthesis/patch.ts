@@ -19,7 +19,7 @@ import {
 import type { Project } from '../project'
 import { resolveBible } from '../project/series/resolve'
 
-type Bible = {
+export type Bible = {
 	character: Character[]
 	relation: Relation[]
 	location: Location[]
@@ -240,6 +240,20 @@ function unique<T>(values: T[]) {
 		if (!result.some((other) => isDeepStrictEqual(value, other)))
 			result.push(value)
 	return result
+}
+
+function mergeById<T extends { id: string }>(
+	existingItems: readonly T[],
+	incomingItems: readonly T[],
+	combine?: (prior: T, next: T) => T,
+): T[] {
+	const byId = new Map<string, T>()
+	for (const item of existingItems) byId.set(item.id, item)
+	for (const item of incomingItems) {
+		const prior = byId.get(item.id)
+		byId.set(item.id, prior && combine ? combine(prior, item) : item)
+	}
+	return [...byId.values()]
 }
 
 type Point = Omit<Change, 'chapterId'> & {
@@ -472,6 +486,54 @@ function merge<T extends Entry>(
 	Object.assign(after, incoming)
 	for (const field of ['firstSeenChapter', 'revealedChapter'] as const)
 		if (current?.[field] !== undefined) after[field] = current[field]
+	if (current) {
+		if (kind === 'character') {
+			const priorAliases = Array.isArray(before?.aliases) ? before.aliases : []
+			const nextAliases = Array.isArray(incoming.aliases)
+				? incoming.aliases
+				: []
+			if (priorAliases.length || nextAliases.length || 'aliases' in incoming)
+				after.aliases = unique([...priorAliases, ...nextAliases])
+			const priorCostumes = Array.isArray(before?.costumes)
+				? (before.costumes as NonNullable<Character['costumes']>)
+				: []
+			const nextCostumes = Array.isArray(incoming.costumes)
+				? (incoming.costumes as NonNullable<Character['costumes']>)
+				: []
+			if (priorCostumes.length || nextCostumes.length)
+				after.costumes = mergeById(
+					priorCostumes,
+					nextCostumes,
+					(prior, next) => ({
+						...prior,
+						...next,
+						...(prior.fromChapter !== undefined
+							? { fromChapter: prior.fromChapter }
+							: {}),
+					}),
+				)
+		}
+		if (kind === 'location') {
+			const priorVariants = Array.isArray(before?.variants)
+				? (before.variants as NonNullable<Location['variants']>)
+				: []
+			const nextVariants = Array.isArray(incoming.variants)
+				? (incoming.variants as NonNullable<Location['variants']>)
+				: []
+			if (priorVariants.length || nextVariants.length)
+				after.variants = mergeById(priorVariants, nextVariants)
+		}
+		if (kind === 'character' || kind === 'location') {
+			const priorEvidence = Array.isArray(before?.evidence)
+				? before.evidence
+				: []
+			const nextEvidence = Array.isArray(incoming.evidence)
+				? incoming.evidence
+				: []
+			if (priorEvidence.length || nextEvidence.length)
+				after.evidence = unique([...priorEvidence, ...nextEvidence])
+		}
+	}
 	const changes = unique([
 		...changesOf(current),
 		...proposedChanges.filter(({ field }) => field !== temporal),

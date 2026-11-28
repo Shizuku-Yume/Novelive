@@ -1136,6 +1136,7 @@ describe('M1b writer', () => {
 			{ tool: 'submit_style_review', arguments: { wrong: true } },
 			{ tool: 'submit_style_review', arguments: { still: 'wrong' } },
 			{ tool: 'submit_style_review', arguments: { again: 'wrong' } },
+			{ tool: 'submit_style_review', arguments: { final: 'still wrong' } },
 		)
 		await expect(
 			reviewStyle(options.reviewer, scene, 'en', options),

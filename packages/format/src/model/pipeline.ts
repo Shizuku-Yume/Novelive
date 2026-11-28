@@ -25,6 +25,10 @@ const names = obj(
 		name: str(),
 		description: opt(str()),
 		paragraphIds: opt(arr(paragraphId)),
+		// Optional incremental extension: alternate surface forms unified into
+		// this entity during preview merging. Older stored previews without the
+		// field remain valid; absent means "no aliases recorded".
+		aliases: opt(arr(str())),
 	},
 	open,
 )

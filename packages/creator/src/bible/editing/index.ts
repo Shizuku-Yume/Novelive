@@ -4,7 +4,8 @@ import { formatVersion, projectFiles, type Work } from '@novelive/format/model'
 import { ChatStore, type ProposalSource } from '../../chat/store'
 import type { CommandInput, CommandOutput, Proposal } from '../../contract'
 import { Project } from '../../project'
-import { existing, readBible } from '../../synthesis/patch'
+import { SourceIndex } from '../../source-index'
+import { readBible } from '../../synthesis/patch'
 import { propagateStaleness } from '../staleness'
 import { prepareBiblePatch } from './patch'
 import {
@@ -92,26 +93,15 @@ export async function getBible(
 		)
 		.run(input.workId, work.title, Date.now())
 	await bridgeBibleSources(project, input, bible, work.chapterIds)
-	const paragraphs = await Promise.all(
-		work.chapterIds.map(async (chapterId) => {
-			const body = await existing(() =>
-				project.readFile(projectFiles.chapterText(chapterId)),
-			)
-			const chapter = await project.read(
-				projectFiles.chapter({
-					volumeId: input.volumeId,
-					workId: input.workId,
-					chapterId,
-				}),
-			)
-			return {
-				chapterId,
-				ids: chapter.paragraphIds,
-				text: body?.toString('utf8').replace(/\n$/, '').split('\n\n') ?? [],
-			}
-		}),
+	const index = new SourceIndex(project.database)
+	const chapterOrder = new Map(
+		work.chapterIds.map((chapterId, position) => [chapterId, position]),
 	)
-	function locate<T extends Entry>(entry: T): T {
+	const rowPosition = project.database.prepare(
+		`SELECT rowid FROM source_paragraph
+		WHERE work_id = ? AND chapter_id = ? AND paragraph_id = ?`,
+	)
+	function namesOf(entry: Entry): string[] {
 		const record = entry as Entry & Record<string, unknown>
 		const names = ['name', 'originalName', 'original', 'written'].flatMap(
 			(field) =>
@@ -121,16 +111,59 @@ export async function getBible(
 		)
 		if ('aliases' in entry && Array.isArray(entry.aliases))
 			names.push(...entry.aliases)
-		return {
-			...entry,
-			occurrences: paragraphs.flatMap(({ chapterId, ids, text }) =>
-				text.flatMap((paragraph, index) =>
-					names.some((name) => paragraph.includes(name))
-						? [{ chapterId, paragraphId: ids[index], quote: paragraph }]
-						: [],
-				),
-			),
+		return [...new Set(names)]
+	}
+	function locate<T extends Entry>(entry: T): T {
+		const hits = new Map<
+			string,
+			{ chapterId: string; paragraphId: string; quote: string }
+		>()
+		for (const name of work.chapterIds.length ? namesOf(entry) : []) {
+			let cursor: string | undefined
+			do {
+				const page = index.search(input.workId, name, {
+					chapterIds: work.chapterIds,
+					limit: 100,
+					...(cursor ? { cursor } : {}),
+				})
+				for (const hit of page.hits) {
+					// The index folds latin case; occurrences keep the exact
+					// case-sensitive substring semantics of the scan they replace,
+					// so drop case-only false positives here (hits are few).
+					if (!hit.text.includes(name)) continue
+					hits.set(`${hit.chapterId}${hit.paragraphId}`, {
+						chapterId: hit.chapterId,
+						paragraphId: hit.paragraphId,
+						quote: hit.text,
+					})
+				}
+				cursor = page.cursor
+			} while (cursor)
 		}
+		// Search hits come back bm25-ranked; occurrences are a reading-order
+		// list, so re-establish document order — by chapter position in the
+		// work, then by row order inside the chapter (the index stores rows in
+		// document order, so a hit's rowid is its paragraph position).
+		const positions = new Map<string, number>()
+		for (const [key, hit] of hits) {
+			const row = rowPosition.get(
+				input.workId,
+				hit.chapterId,
+				hit.paragraphId,
+			) as { rowid: number } | undefined
+			if (row) positions.set(key, row.rowid)
+		}
+		const occurrences = [...hits.values()].sort((a, b) => {
+			const chapterPositions =
+				(chapterOrder.get(a.chapterId) ?? 0) -
+				(chapterOrder.get(b.chapterId) ?? 0)
+			if (chapterPositions) return chapterPositions
+			return (
+				(positions.get(`${a.chapterId}${a.paragraphId}`) ?? 0) -
+				(positions.get(`${b.chapterId}${b.paragraphId}`) ?? 0)
+			)
+		})
+		return { ...entry, occurrences }
 	}
 	const proposalIds = project.database
 		.prepare(

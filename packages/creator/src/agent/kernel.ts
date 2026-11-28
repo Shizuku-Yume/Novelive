@@ -532,6 +532,25 @@ async function execute<I extends InputLike, O>(
 				return pruned
 			},
 		})
+		agent.beforeToolCall = async ({ toolCall }) => {
+			if (forced() && toolCall.name !== finishToolName) {
+				return {
+					block: true,
+					reason: `已达轮次上限：仅允许调用 ${finishToolName} 提交当前已完成的结果，不能再调用 ${toolCall.name}。`,
+				}
+			}
+			if (
+				structured &&
+				providerTurns === 0 &&
+				toolCall.name !== finishToolName
+			) {
+				return {
+					block: true,
+					reason: `本轮仅允许调用 ${finishToolName} 提交结构化结果，不能调用 ${toolCall.name}。`,
+				}
+			}
+			return undefined
+		}
 		agent.afterToolCall = async ({ toolCall, result, isError }) => {
 			if (toolCall.name !== finishToolName || isError) return undefined
 			const parsed = validator.parse(
@@ -627,12 +646,13 @@ async function execute<I extends InputLike, O>(
 				}
 				return undefined
 			}
+			const wasForced = forced()
 			providerTurns++
 			if (finishSucceeded) return { action: 'end' }
-			if (forced()) {
+			if (wasForced) {
 				// The forced phase gets a bounded number of extra turns to land the
-				// final submission; it can never run away, since the loadout is
-				// finish-only and every request forces the finish tool.
+				// final submission; it can never run away, since every request
+				// forces the finish tool.
 				forcedTurns++
 				if (forcedTurns >= 2) return { action: 'end' }
 			}
@@ -640,8 +660,8 @@ async function execute<I extends InputLike, O>(
 				(part) => part.type === 'toolCall' && part.name === finishToolName,
 			)
 			if (message.stopReason === 'length' && !calledFinish) {
-				if (!forced() || forcedStrikes < 1) {
-					if (forced()) forcedStrikes++
+				if (!wasForced || forcedStrikes < 1) {
+					if (wasForced) forcedStrikes++
 					agent.steer(
 						reminderMessage(
 							`Your output was cut off at the token limit. Resubmit through ${finishToolName} ` +
@@ -652,9 +672,6 @@ async function execute<I extends InputLike, O>(
 				}
 				return { action: 'end' }
 			}
-			// A rejected finish produces error tool results the model must answer;
-			// that continuation is already scheduled by the loop itself.
-			if (toolResults.length > 0) return undefined
 			if (!calledFinish && !forced()) {
 				const remaining = spec.budget.turns - providerTurns
 				if (remaining > 0 && providerTurns >= spec.budget.softAt) {
@@ -664,8 +681,23 @@ async function execute<I extends InputLike, O>(
 						),
 					)
 					emit('budget', { remaining, softAt: spec.budget.softAt })
+					if (toolResults.length > 0) return undefined
 					return { action: 'continue' }
 				}
+			}
+			// A rejected finish (or a read-tool call before softAt) produces tool
+			// results the model must answer; that continuation is already scheduled
+			// by the loop itself.
+			if (toolResults.length > 0) {
+				if (!calledFinish && forced())
+					agent.steer(
+						reminderMessage(
+							`已达轮次上限：立即通过 ${finishToolName} 提交当前已完成的结果，不要再调用其他工具。`,
+						),
+					)
+				return undefined
+			}
+			if (!calledFinish && !forced()) {
 				textReminders++
 				// Plain-text turns never end the run on their own: the model must
 				// submit through the finish tool, and the forced phase after the
@@ -679,17 +711,15 @@ async function execute<I extends InputLike, O>(
 					)
 				return { action: 'continue' }
 			}
-			if (!calledFinish && forced()) return { action: 'continue' }
-			return undefined
-		}
-		agent.prepareNextTurn = () => {
-			if (!forced()) return undefined
-			return {
-				context: {
-					messages: agent.state.messages.slice(),
-					tools: [finishTool],
-				},
+			if (!calledFinish && forced()) {
+				agent.steer(
+					reminderMessage(
+						`已达轮次上限：立即通过 ${finishToolName} 提交当前已完成的结果。`,
+					),
+				)
+				return { action: 'continue' }
 			}
+			return undefined
 		}
 		agent.subscribe((event) => {
 			if (event.type === 'tool_execution_start')

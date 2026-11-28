@@ -2,7 +2,12 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
-import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
+import {
+	TextReader,
+	Uint8ArrayReader,
+	Uint8ArrayWriter,
+	ZipWriter,
+} from '@zip.js/zip.js'
 import sharp from 'sharp'
 import { afterEach, expect, test } from 'vitest'
 import { importCommands } from '../../packages/creator/src/contract/import'
@@ -99,6 +104,8 @@ test.each(['epub', 'docx'] as const)(
 		for (const candidate of result.illustrations) {
 			expect(candidate).toMatchObject({ volume: 0, chapter: 0 })
 			expect(candidate).not.toHaveProperty('cachePath')
+			if (candidate.preview === undefined)
+				throw new Error('Expected a preview below the preview cap')
 			const preview = await sharp(
 				Buffer.from(candidate.preview.split(',')[1], 'base64'),
 			).metadata()
@@ -157,7 +164,7 @@ test.each(['epub', 'docx'] as const)(
 )
 
 test.each(['epub', 'docx'] as const)(
-	'%s safely omits invalid images and caps candidates',
+	'%s surfaces invalid images as findings and imports every illustration',
 	async (format) => {
 		const root = await workspace()
 		const sourcePath = join(root, `source.${format}`)
@@ -175,22 +182,33 @@ test.each(['epub', 'docx'] as const)(
 			title: '无图片',
 			references: [],
 		})
+		// Undecodable images no longer vanish: each one is a wizard finding.
 		expect(invalid).toMatchObject({
 			status: 'ready',
 			illustrations: [],
 			selectedIllustrations: [],
 			references: [],
 		})
+		if (invalid.status !== 'ready') throw new Error('Expected ready')
+		expect(invalid.findings.length).toBeGreaterThanOrEqual(2)
+		expect(
+			invalid.findings.some((finding) => finding.note.includes('无法解码')),
+		).toBe(true)
+		// Every illustration imports; only the rendered previews are capped.
 		await writeFile(sourcePath, await illustratedBook(format, 42))
-		const capped = await importFileProject({
+		const full = await importFileProject({
 			sourcePath,
 			folder: root,
 			title: '图片上限',
 			references: [],
 		})
-		if (capped.status !== 'ready') throw new Error('Expected ready')
-		expect(capped.illustrations).toHaveLength(40)
-		expect(capped.references).toEqual([])
+		if (full.status !== 'ready') throw new Error('Expected ready')
+		expect(full.illustrations).toHaveLength(42)
+		expect(
+			full.illustrations.filter((candidate) => candidate.preview !== undefined),
+		).toHaveLength(40)
+		expect(full.illustrations[40].preview).toBeUndefined()
+		expect(full.references).toEqual([])
 	},
 )
 
@@ -354,4 +372,66 @@ test('only TXT returns encoding choices', async () => {
 	})
 	expect(result.status).toBe('encoding')
 	expect(await readdir(root)).toEqual(['ambiguous.txt'])
+})
+
+test('epub with a corrupt nav document and an undecodable image surfaces both as wizard findings', async () => {
+	const root = await workspace()
+	const sourcePath = join(root, 'broken.epub')
+	const zip = new ZipWriter(new Uint8ArrayWriter())
+	const entries: [string, string | Uint8Array][] = [
+		[
+			'META-INF/container.xml',
+			'<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+		],
+		[
+			'book.opf',
+			'<package><metadata/><manifest><item id="body" href="body.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/><item id="img" href="images/cover.png" media-type="image/png"/></manifest><spine><itemref idref="body"/></spine></package>',
+		],
+		[
+			'body.xhtml',
+			'<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>第一章 门</h1><p>她推开门。</p><img src="images/cover.png"/></body></html>',
+		],
+		// The nav document is unclosed XML: parsing it throws, and the chapter
+		// structure falls back to headings — but the failure must reach the
+		// wizard instead of degrading silently.
+		['nav.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body><nav>'],
+		// Bytes that sharp cannot decode behind a .png name.
+		['images/cover.png', new TextEncoder().encode('definitely not a png')],
+	]
+	for (const [name, data] of entries)
+		await zip.add(
+			name,
+			typeof data === 'string'
+				? new TextReader(data)
+				: new Uint8ArrayReader(data),
+		)
+	await writeFile(sourcePath, await zip.close())
+	const result = await importFileProject({
+		sourcePath,
+		folder: root,
+		title: '破损',
+		references: [],
+	})
+	if (result.status !== 'ready') throw new Error('Expected ready')
+	expect(compile(importCommands['import.file'].output).check(result)).toBe(true)
+	// Neither failure is fatal: the import completes, no illustration imports,
+	// and both problems arrive as findings without a paragraph anchor.
+	expect(result.illustrations).toEqual([])
+	const notes = result.findings.map((finding) => finding.note)
+	expect(
+		notes.some((note) => note.includes('导航') && note.includes('解析失败')),
+	).toBe(true)
+	expect(
+		notes.some(
+			(note) => note.includes('images/cover.png') && note.includes('无法解码'),
+		),
+	).toBe(true)
+	for (const finding of result.findings)
+		if (finding.note.includes('解析失败') || finding.note.includes('无法解码'))
+			expect(finding.paragraph).toBeUndefined()
+	// The findings persist in the import report and reappear when the wizard
+	// is read back from disk.
+	using project = await Project.open(result.projectDir)
+	const reread = await readImportWizard(project)
+	expect(reread.findings.map((finding) => finding.note)).toEqual(notes)
 })

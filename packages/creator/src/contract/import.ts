@@ -113,7 +113,8 @@ export const importWizardSchema = obj({
 	paragraphs: start,
 	layout: importLayoutSchema,
 	suggested: importLayoutSchema,
-	findings: arr(obj({ paragraph: start, note: str() })),
+	// Extraction-wide findings (bad nav, undecodable images) carry no paragraph.
+	findings: arr(obj({ paragraph: opt(start), note: str() })),
 	references: arr(text),
 	illustrations: arr(
 		obj({
@@ -121,9 +122,12 @@ export const importWizardSchema = obj({
 			volume: start,
 			chapter: start,
 			paragraph: opt(start),
-			preview: str({ pattern: '^data:image/png;base64,', maxLength: 350000 }),
+			// Every illustration is imported; only the first few render a
+			// thumbnail, so preview is absent beyond the preview cap.
+			preview: opt(
+				str({ pattern: '^data:image/png;base64,', maxLength: 350000 }),
+			),
 		}),
-		{ maxItems: 40 },
 	),
 	selectedIllustrations: arr(text, { maxItems: 3, uniqueItems: true }),
 })

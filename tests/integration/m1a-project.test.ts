@@ -18,7 +18,7 @@ test.each([
 		try {
 			const root = join(directory, 'project')
 			await importFixture(root, emptyVolume)
-			expect(await runGate(root, strictFetch(), emptyVolume)).toBe(7)
+			expect(await runGate(root, strictFetch(), emptyVolume)).toBe(11)
 			expect(await runGate(root, strictFetch(), emptyVolume)).toBe(0)
 		} finally {
 			await rm(directory, { recursive: true, force: true })

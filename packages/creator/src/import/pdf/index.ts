@@ -7,7 +7,7 @@ import {
 } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { ImportFailureError } from '../../contract/errors'
 import type { ImportExtraction } from '../../contract/import'
-import { headingRules, parseTxt } from '../txt/structure'
+import { annotation, headingRules, noteLine, parseTxt } from '../txt/structure'
 
 const require = createRequire(import.meta.url)
 const pdfRoot = dirname(require.resolve('pdfjs-dist/package.json'))
@@ -58,20 +58,12 @@ const heading = (text: string) =>
 
 function mergeLines(lines: Line[]) {
 	const paragraphs: string[] = []
-	const notes = lines.map((line) =>
-		parseTxt(line.text).volumes.some((volume) =>
-			volume.chapters.some((chapter) => chapter.notes.length > 0),
-		),
-	)
-	const noteBlocks = lines.map(
-		(line, i) =>
-			notes[i] &&
-			parseTxt(`${line.text}\nPDF continuation probe`).volumes.some((volume) =>
-				volume.chapters.some((chapter) =>
-					chapter.notes.includes('PDF continuation probe'),
-				),
-			),
-	)
+	// Note/watermark classification tests the shared TXT line rules directly
+	// instead of running the full parser per line as a classifier probe.
+	// An annotation line opens a note block (it continues across soft wraps);
+	// a watermark line is always standalone and never opens one.
+	const notes = lines.map((line) => noteLine(line.text))
+	const noteBlocks = lines.map((line) => annotation.test(line.text))
 	let noteParagraph = false
 	let noteHeight = 0
 	for (const [i, line] of lines.entries()) {

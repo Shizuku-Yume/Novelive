@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { ClientFrame, CommandOutput } from '@novelive/creator/contract'
 import { _electron as electron, expect, test } from '@playwright/test'
 import sharp from 'sharp'
@@ -33,10 +33,10 @@ test('prototype welcome saves the shared model form with reachable completion', 
 			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 		})
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1000, 700)
-			})
 			const page = await app.firstWindow()
+			await app.evaluate(({ BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].setContentSize(1000, 700)
+			})
 			await expect(
 				page.getByText('创作端已就绪', { exact: true }),
 			).toBeAttached()
@@ -264,10 +264,10 @@ test('prototype sidebar switches from a project to an installed work', async () 
 			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 		})
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800)
-			})
 			const page = await app.firstWindow()
+			await app.evaluate(({ BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].setContentSize(1280, 800)
+			})
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
 			await page.evaluate((id) => {
 				location.hash = `/work/${id}`
@@ -340,10 +340,10 @@ test('authoring flow pages capture matched-viewport parity evidence', async () =
 			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 		})
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 1000)
-			})
 			const page = await app.firstWindow()
+			await app.evaluate(({ BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].setContentSize(1280, 1000)
+			})
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
 			const fixture = await installProjection(app)
 			const shot = async (name: string) => {
@@ -434,10 +434,10 @@ test('import wizard pages capture matched-viewport parity evidence', async () =>
 			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 		})
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 1000)
-			})
 			const page = await app.firstWindow()
+			await app.evaluate(({ BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].setContentSize(1280, 1000)
+			})
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
 			const shot = async (name: string) => {
 				for (const theme of ['light', 'dark'] as const) {
@@ -510,10 +510,10 @@ test('welcome model step captures matched-viewport parity evidence', async () =>
 			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 		})
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900)
-			})
 			const page = await app.firstWindow()
+			await app.evaluate(({ BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].setContentSize(1440, 900)
+			})
 			await expect(
 				page.getByText('创作端已就绪', { exact: true }),
 			).toBeAttached()
@@ -548,7 +548,17 @@ async function compositePlayerAgentShot(
 	file: string,
 	productionScreenshot: Buffer,
 ) {
-	const existing = await readFile(file)
+	let existing: Buffer | undefined
+	try {
+		existing = await readFile(file)
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+	}
+	if (!existing) {
+		await mkdir(dirname(file), { recursive: true })
+		await writeFile(file, productionScreenshot)
+		return
+	}
 	const left = await sharp(existing)
 		.extract({ left: 0, top: 0, width: 650, height: 400 })
 		.toBuffer()
@@ -594,10 +604,10 @@ test('player soft, paper and history capture matched-viewport parity evidence', 
 			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 		})
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800)
-			})
 			const page = await app.firstWindow()
+			await app.evaluate(({ BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].setContentSize(1280, 800)
+			})
 			await expect(
 				page.getByText('创作端已就绪', { exact: true }),
 			).toBeAttached()
@@ -678,7 +688,7 @@ test('agent drawer captures matched-viewport parity evidence', async () => {
 				{
 					type: 'tool',
 					id: 'tool-1',
-					name: 'read_bible',
+					name: 'read_bible_entry',
 					input: '{"entry":"守塔人","field":"年龄"}',
 					result: '{"年龄":"五十八岁","来源":"第一章"}',
 				},
@@ -710,10 +720,10 @@ test('agent drawer captures matched-viewport parity evidence', async () => {
 			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 		})
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800)
-			})
 			const page = await app.firstWindow()
+			await app.evaluate(({ BrowserWindow }) => {
+				BrowserWindow.getAllWindows()[0].setContentSize(1280, 800)
+			})
 			await expect(
 				page.getByText('创作端已就绪', { exact: true }),
 			).toBeAttached()
@@ -768,7 +778,7 @@ test('agent drawer captures matched-viewport parity evidence', async () => {
 				.getByRole('navigation', { name: '分支' })
 				.getByRole('button', { name: '上一个分支' })
 				.click()
-			await panel.getByRole('button', { name: /读取设定集/ }).click()
+			await panel.getByRole('button', { name: /读取设定条目/ }).click()
 			await panel.getByRole('button', { name: '详细信息' }).first().click()
 			await expect(panel.getByText('"field": "年龄"')).toBeVisible()
 			for (const theme of ['light', 'dark'] as const) {

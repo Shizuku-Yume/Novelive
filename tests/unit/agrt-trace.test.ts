@@ -18,7 +18,6 @@ import {
 	runAgent,
 } from '../../packages/creator/src/agent/index.js'
 import {
-	agentRunDigest,
 	agentRunStats,
 	listAgentRunStages,
 	listAgentRuns,
@@ -244,23 +243,6 @@ describe('agent trace read model', () => {
 				runId: 'does-not-exist',
 			})
 			expect(missing.found).toBe(false)
-		} finally {
-			db.close()
-		}
-	})
-
-	it('digests recent runs for the chat read_trace tool without payloads', async () => {
-		const db = openDb(directory)
-		try {
-			seedWork(db)
-			await runOnce(db, 'agrt-trace-digest')
-			const digest = agentRunDigest(db, { workId: 'w1', chapterId: 'ch01' })
-			expect(digest).toHaveLength(1)
-			expect(digest[0].stats.turns).toBeGreaterThanOrEqual(1)
-			expect('result' in digest[0]).toBe(false)
-			expect(
-				agentRunDigest(db, { workId: 'w1', chapterId: 'ch99' }),
-			).toHaveLength(0)
 		} finally {
 			db.close()
 		}

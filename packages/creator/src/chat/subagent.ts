@@ -103,6 +103,7 @@ function subagentContext(
 		signal?: AbortSignal
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
+		parentRunId?: string
 	},
 ): AgentContext {
 	const model = buildTextModel(connection)
@@ -122,6 +123,9 @@ function subagentContext(
 		apiKey: connection.apiKey,
 		...(options.db !== undefined ? { db: options.db } : {}),
 		...(options.signal !== undefined ? { signal: options.signal } : {}),
+		...(options.parentRunId !== undefined
+			? { parentRunId: options.parentRunId }
+			: {}),
 	}
 }
 
@@ -189,6 +193,7 @@ export async function runSubagent(
 		signal?: AbortSignal
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
+		parentRunId?: string
 	},
 ): Promise<SubagentOutcome> {
 	// The journal scope key pins the brief, not the call site: hashing the

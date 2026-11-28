@@ -22,6 +22,7 @@ A scene is a header, a source line, a blank line, then body lines:
     @wait 1.5
 
 Rules:
+
 - `source` is an inclusive paragraph range `source pNNNN-pNNNN` (`source pNNNN` for one paragraph).
 - Narration has no speaker: the line starts with `: `. Dialogue and inner speech use a bible character id exactly as given.
 - End a text line with ` cont` to continue it without a click; otherwise the line advances on click.

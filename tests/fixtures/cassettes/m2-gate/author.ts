@@ -11,7 +11,12 @@ import {
 	chapterWorker,
 	productionModels,
 } from '../../../../packages/creator/src/project/production-worker'
-import { kernelRequest, kernelSseTurn, textSse } from '../../kernel-sse'
+import {
+	kernelRequest,
+	kernelSse,
+	kernelSseTurn,
+	textSse,
+} from '../../kernel-sse'
 import { createTestCipher } from '../../test-cipher'
 import { picture } from '../m1b-art/fixture'
 import { configuration } from '../m1b-gate/fixture'
@@ -143,7 +148,24 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 		])
 	}
 
-	// Legacy art freeform shapes: the painter brief and the visual audit.
+	if (tools.includes('submit_image_slots'))
+		return kernelSse('submit_image_slots', {
+			subject: '柔和的暮光照着 Ada。',
+			pose: 'standing',
+			camera: 'portrait framing',
+			lighting: 'dusk light',
+			mood: 'quiet',
+		})
+	if (tools.includes('submit_visual_audit'))
+		return kernelSse('submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			failedChecks: [],
+			feedback: '',
+		})
 	const content = body.messages?.at(-1)?.content
 	const prompt: string =
 		typeof content === 'string'
@@ -151,16 +173,6 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			: Array.isArray(content)
 				? (content[0]?.text ?? '')
 				: ''
-	if (prompt.startsWith('Visually audit'))
-		return textSse(
-			JSON.stringify({ pass: true, failedChecks: [], feedback: '' }),
-		)
-	if (prompt.startsWith('Write only visible content'))
-		return textSse(
-			JSON.stringify({
-				content: '暮光柔和地照着立在桥边的 Ada，蓝制服衣角被风轻轻吹起。',
-			}),
-		)
 	throw new Error(
 		`m2-gate author: unscripted request (tools: ${tools.join(', ') || 'none'}; prompt: ${prompt.slice(0, 80)})`,
 	)

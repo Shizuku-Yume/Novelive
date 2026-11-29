@@ -672,7 +672,20 @@ async function execute<I extends InputLike, O>(
 			const parsed = validator.parse(
 				(result.details as { args?: unknown } | undefined)?.args,
 			)
-			if (!parsed.ok) return undefined
+			if (!parsed.ok) {
+				const feedback = parsed.errors
+					.map(({ path, message }) => `- ${path || '(root)'}: ${message}`)
+					.join('\n')
+				return {
+					isError: true,
+					content: [
+						{
+							type: 'text',
+							text: `${finishToolName} rejected the submission. Correct the arguments and resubmit:\n${feedback}`,
+						},
+					],
+				}
+			}
 			finishAttempts++
 			let verdict: Verdict<O> | { rejected: Issue[] }
 			try {

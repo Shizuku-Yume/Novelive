@@ -11,7 +11,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux'
-import { arr, obj, str } from '@earendil-works/pi-schema'
+import { arr, obj, str, unsafe } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
 	type AgentContext,
@@ -162,6 +162,62 @@ describe('agent kernel', () => {
 			expect(result.status).toBe('ok')
 			if (result.status === 'ok') expect(result.value).toEqual(validArgs)
 			expect(provider.state.callCount).toBe(1)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('reports a finish parse failure to the model and accepts its retry', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-finish-parse' })
+		try {
+			// Pi's first parse wraps the scalar twice; the kernel's parse wraps it
+			// once more, violating the schema's limit of two levels of nesting.
+			const output = obj({
+				values: unsafe({
+					$id: 'urn:novelive:finish-values',
+					items: { $ref: 'urn:novelive:finish-values' },
+					not: {
+						type: 'array',
+						contains: { type: 'array', contains: { type: 'array' } },
+					},
+				}),
+			})
+			const corrected = { values: [] }
+			let feedback: unknown
+			const responses: FauxResponseFactory[] = [
+				() =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', { values: 'entry' }),
+						{ stopReason: 'toolUse' },
+					),
+				(context) => {
+					feedback = context.messages.find(
+						(message) => message.role === 'toolResult',
+					)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', corrected),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			]
+			provider.setResponses(responses)
+			const result = await runAgent(
+				{ ...makeSpec(), output, verify: undefined },
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(feedback).toMatchObject({
+				toolName: 'submit_preview',
+				isError: true,
+				content: [
+					{
+						type: 'text',
+						text: expect.stringMatching(/resubmit[\s\S]*\/values/i),
+					},
+				],
+			})
+			expect(result).toMatchObject({ status: 'ok', value: corrected })
+			expect(provider.state.callCount).toBe(2)
 		} finally {
 			provider.unregister()
 		}

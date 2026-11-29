@@ -437,10 +437,16 @@ export async function projectChat(
 				signal.throwIfAborted()
 				const row = project.database
 					.prepare(
-						"SELECT status, error_type FROM task WHERE work_id = ? AND kind = 'chapter' AND ref_id = ?",
+						`SELECT task.status, task.error_type, work.pause_reason
+						FROM task JOIN work USING (work_id)
+						WHERE work_id = ? AND task.kind = 'chapter' AND task.ref_id = ?`,
 					)
 					.get(workId, chapterId) as
-					| { status: string; error_type: string | null }
+					| {
+							status: string
+							error_type: string | null
+							pause_reason: string | null
+					  }
 					| undefined
 				if (!row)
 					return {
@@ -457,7 +463,10 @@ export async function projectChat(
 						status: 'failed' as const,
 						summary: `章节重做失败${row.error_type ? `（${row.error_type}）` : ''}，已标记为需要处理`,
 					}
-				if (row.status === 'cancelled' || row.status === 'interrupted')
+				if (
+					row.status === 'cancelled' ||
+					(row.status === 'interrupted' && row.pause_reason === 'stopped')
+				)
 					return { status: 'cancelled' as const, summary: '章节重做已取消' }
 				if (Date.now() - started > 1000 * 60 * 60 * 12)
 					return {

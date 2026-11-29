@@ -583,7 +583,7 @@ describe('orchestration failure evals', () => {
 					)
 					.get() as { status: string }
 				expect(row.status).toBe('interrupted')
-				expect(provider.state.callCount).toBe(1)
+				expect(provider.state.callCount).toBe(0)
 			} finally {
 				provider.unregister()
 			}
@@ -691,7 +691,9 @@ describe('orchestration failure evals', () => {
 
 			expect(text).toContain('[investigator] 核查芸娘首次出场')
 			expect(text).toContain('第一章确有芸娘出场。 [p0001]')
-			expect(text).toContain('[continuity_checker] 核对前后称呼 (incomplete)')
+			expect(text).toContain(
+				'[continuity_checker] 核对前后称呼\nDelegation failed:',
+			)
 			expect(text).toContain(
 				'[bible_auditor] 审计设定集条目\nDelegation failed:',
 			)

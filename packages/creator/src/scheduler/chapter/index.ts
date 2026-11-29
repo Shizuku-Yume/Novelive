@@ -958,7 +958,11 @@ export class ChapterScheduler {
 									},
 								)
 							: rawError
-					if (error instanceof ProductionTaskError && error.retriesUsed) {
+					if (
+						this.runPolicy?.maxRetries !== undefined &&
+						error instanceof ProductionTaskError &&
+						error.retriesUsed
+					) {
 						const alreadyDebited = execution.retriesUsed() - retriesBeforeCall
 						const unrecorded = Math.max(0, error.retriesUsed - alreadyDebited)
 						if (unrecorded > 0) {

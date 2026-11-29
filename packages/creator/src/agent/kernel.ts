@@ -98,6 +98,8 @@ export interface AgentSpec<I extends InputLike, O> {
 	tools: AgentTool<object, unknown>[]
 	output: Schema<O>
 	verify?(output: O, input: I): Verdict<O>
+	/** Atomic submissions are accepted as a whole; the default keeps passing items across retries. */
+	submissionMode?: 'atomic' | 'incremental'
 	budget: AgentBudget
 	onExhausted: 'finalize' | 'escalate'
 	/**
@@ -597,6 +599,7 @@ async function execute<I extends InputLike, O>(
 	let forcedStrikes = 0
 	let forcedTurns = 0
 	const values: O[] = []
+	const atomicSubmission = spec.submissionMode === 'atomic'
 	// Rejections of the most recent verify only: a clean later finish clears them.
 	let issues: Issue[] = []
 	let failure: Failure | null = null
@@ -669,6 +672,16 @@ async function execute<I extends InputLike, O>(
 		}
 		agent.afterToolCall = async ({ toolCall, result, isError }) => {
 			if (toolCall.name !== finishToolName || isError) return undefined
+			if (atomicSubmission && finishSucceeded)
+				return {
+					content: [
+						{
+							type: 'text',
+							text: `${finishToolName} already accepted an output.`,
+						},
+					],
+					terminate: true,
+				}
 			const parsed = validator.parse(
 				(result.details as { args?: unknown } | undefined)?.args,
 			)
@@ -709,7 +722,11 @@ async function execute<I extends InputLike, O>(
 					reason: item.reason,
 				})),
 			})
-			if ('accepted' in verdict) values.push(verdict.accepted)
+			if (
+				'accepted' in verdict &&
+				(!atomicSubmission || verdict.rejected.length === 0)
+			)
+				values.push(verdict.accepted)
 			if (verdict.rejected.length === 0) {
 				// A fully accepted submission resolves everything: earlier rejected
 				// items either were fixed in it or deliberately dropped by the model.
@@ -744,10 +761,10 @@ async function execute<I extends InputLike, O>(
 					{
 						type: 'text',
 						text:
-							('accepted' in verdict
-								? `${finishToolName} accepted the passing items only; these items were rejected. `
-								: `${finishToolName} rejected the entire submission. `) +
-							`Resubmit corrected versions of the rejected items:\n${feedback}`,
+							(atomicSubmission || !('accepted' in verdict)
+								? `${finishToolName} rejected the entire submission. Resubmit the complete corrected output, including unchanged items:\n`
+								: `${finishToolName} accepted the passing items only; these items were rejected. Resubmit corrected versions of the rejected items:\n`) +
+							feedback,
 					},
 				],
 			}
@@ -785,8 +802,10 @@ async function execute<I extends InputLike, O>(
 					if (wasForced) forcedStrikes++
 					agent.steer(
 						reminderMessage(
-							`Your output was cut off at the token limit. Resubmit through ${finishToolName} ` +
-								'in smaller parts (fewer or shorter items per call).',
+							'Your output was cut off at the token limit. ' +
+								(atomicSubmission
+									? `Please shorten the content and resubmit the complete output in one call to ${finishToolName}.`
+									: `Resubmit through ${finishToolName} in smaller parts (fewer or shorter items per call).`),
 						),
 					)
 					return { action: 'continue' }

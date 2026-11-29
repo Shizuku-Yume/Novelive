@@ -1,7 +1,7 @@
 ---
 
 id: writing.chapter-plan
-version: 1
+version: 2
 role: writing
 inputs: ["language"]
 ---

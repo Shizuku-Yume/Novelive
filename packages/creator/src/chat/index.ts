@@ -4,10 +4,13 @@ import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core'
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
+	AgentRunError,
 	AgentRunJournal,
 	type AgentRunRecorder,
+	classifyRunError,
 	liveAgentRunIds,
 	loadPrompt,
+	type RunPolicy,
 	startAgentRun,
 	stubOldToolResults,
 } from '../agent/index.js'
@@ -102,6 +105,10 @@ export interface ChatOptions {
 	 * absent here are excluded from `spawn_agent`.
 	 */
 	children?: SubagentModels
+	/** Optional reliability policy overrides for main chat runs. */
+	runPolicy?: Omit<RunPolicy, 'signal'>
+	/** Optional reliability policy overrides for specialist sub-agents. */
+	subagentPolicy?: Omit<RunPolicy, 'signal'>
 	replay?: ReplayOptions
 	emit(event: ChatEvent): void
 	onError?(error: unknown): void
@@ -1089,6 +1096,7 @@ export class ChatService {
 						this.emit(sessionId, run, 'streaming')
 					}
 				},
+				this.options.runPolicy,
 			)
 			if (forcedWrapUp)
 				recorder.finalize('escalated', { reason: 'turn budget exhausted' })
@@ -1105,13 +1113,17 @@ export class ChatService {
 			)
 				retitled = await this.retitle(sessionId, user, run.message, signal)
 		} catch (error) {
-			status = signal.aborted ? 'cancelled' : 'failed'
-			const reason = signal.aborted
+			const classified = classifyRunError(error, {
+				timedOut: () => false,
+				cancelled: () => signal.aborted,
+			})
+			status = classified.cancelled ? 'cancelled' : 'failed'
+			const reason = classified.cancelled
 				? 'cancelled'
-				: error instanceof Error
-					? error.message
-					: String(error)
-			if (!signal.aborted) {
+				: classified.timedOut
+					? 'timed_out'
+					: classified.message
+			if (!classified.cancelled) {
 				this.options.onError?.(error)
 				recorder?.recordError(reason)
 			}
@@ -1248,11 +1260,19 @@ export class ChatService {
 				fetch: this.models.transportFetch,
 				db: this.options.database,
 				...(parentRunId !== undefined ? { parentRunId } : {}),
+				...(this.options.subagentPolicy !== undefined
+					? { policy: this.options.subagentPolicy }
+					: {}),
 			})
-			part.status = 'done'
+			part.status = outcome.status
 			return outcome
 		} catch (error) {
-			part.status = signal.aborted ? 'cancelled' : 'failed'
+			part.status =
+				error instanceof AgentRunError && error.kind === 'timed_out'
+					? 'timed_out'
+					: signal.aborted
+						? 'cancelled'
+						: 'failed'
 			throw error
 		} finally {
 			this.emit(sessionId, run, 'streaming')

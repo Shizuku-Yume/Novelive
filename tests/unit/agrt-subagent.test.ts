@@ -268,7 +268,7 @@ test('sub-agent submits structured findings through the kernel finish tool', asy
 	}
 })
 
-test('runSubagent yields partial findings when the specialist never submits', async () => {
+test('runSubagent yields failed status when the specialist never submits', async () => {
 	const db = await openDb()
 	try {
 		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
@@ -285,7 +285,8 @@ test('runSubagent yields partial findings when the specialist never submits', as
 			fetch: scriptedFetch(script, calls),
 			db,
 		})
-		expect(outcome.status).toBe('partial')
+		expect(outcome.status).toBe('failed')
+		expect(outcome.reason).toBeTruthy()
 		expect(outcome.findings.claims).toHaveLength(0)
 		// The 15-turn budget bounded the run: far fewer than the scripted 24 replies.
 		expect(calls.length).toBeLessThanOrEqual(18)

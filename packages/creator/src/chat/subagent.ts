@@ -10,8 +10,11 @@ import {
 } from '@earendil-works/pi-schema'
 import {
 	type AgentContext,
+	AgentRunError,
 	type AgentSpec,
+	getRolePolicy,
 	loadPrompt,
+	type RunPolicy,
 	runAgent,
 } from '../agent/index.js'
 import {
@@ -80,9 +83,17 @@ export type SubagentDispatch = {
 	knownFacts?: string[]
 }
 
+export type SubagentStatus =
+	| 'done'
+	| 'partial'
+	| 'timed_out'
+	| 'policy_blocked'
+	| 'failed'
+
 export type SubagentOutcome = {
 	findings: Findings
-	status: 'done' | 'partial'
+	status: SubagentStatus
+	reason?: string
 }
 
 /**
@@ -104,10 +115,22 @@ function subagentContext(
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
 		parentRunId?: string
+		policy?: RunPolicy
 	},
 ): AgentContext {
 	const model = buildTextModel(connection)
-	const stream = createTextStream({ fetch: options.fetch })
+	const stream = createTextStream({
+		fetch: options.fetch,
+		...(options.policy?.idleMs !== undefined
+			? { idleMs: options.policy.idleMs }
+			: {}),
+		...(options.policy?.retryOwner !== undefined
+			? { retryOwner: options.policy.retryOwner }
+			: {}),
+		...(options.policy?.maxRetries !== undefined
+			? { turnRetries: options.policy.maxRetries }
+			: {}),
+	})
 	return {
 		model,
 		stream: (current, context, streamOptions) =>
@@ -115,7 +138,7 @@ function subagentContext(
 				stream(current, context, {
 					...streamOptions,
 					apiKey: connection.apiKey,
-					signal: options.signal,
+					signal: streamOptions?.signal ?? options.signal,
 					// The kernel widens `toolChoice` to `unknown` for its per-API forced
 					// finish choice; the transport narrows it back to its own union.
 				} as Parameters<typeof stream>[2]),
@@ -126,6 +149,7 @@ function subagentContext(
 		...(options.parentRunId !== undefined
 			? { parentRunId: options.parentRunId }
 			: {}),
+		...(options.policy !== undefined ? { policy: options.policy } : {}),
 	}
 }
 
@@ -194,6 +218,7 @@ export async function runSubagent(
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
 		parentRunId?: string
+		policy?: Omit<RunPolicy, 'signal'>
 	},
 ): Promise<SubagentOutcome> {
 	// The journal scope key pins the brief, not the call site: hashing the
@@ -223,20 +248,47 @@ export async function runSubagent(
 		scopeIds: dispatch.scopeIds ?? [],
 		knownFacts: dispatch.knownFacts ?? [],
 	}
-	const result = await runAgent(spec, input, {
-		...subagentContext(connection, options),
-		// Specialist briefs share no stable prefix across delegations; the journal
-		// scope key already pins reuse, and a per-brief cache session keeps long
-		// investigations out of one another's cache conversation.
-		sessionId: `${options.workId}:${subagentPromptIds[dispatch.role]}:${briefKey}`,
+	const policy = getRolePolicy(dispatch.role, {
+		...options.policy,
+		...(options.signal !== undefined ? { signal: options.signal } : {}),
 	})
-	switch (result.status) {
-		case 'ok':
-			return { findings: result.value, status: 'done' }
-		case 'partial':
-			return { findings: result.value, status: 'partial' }
-		default:
-			return { findings: emptyFindings(), status: 'partial' }
+	try {
+		const result = await runAgent(spec, input, {
+			...subagentContext(connection, { ...options, policy }),
+			// Specialist briefs share no stable prefix across delegations; the journal
+			// scope key already pins reuse, and a per-brief cache session keeps long
+			// investigations out of one another's cache conversation.
+			sessionId: `${options.workId}:${subagentPromptIds[dispatch.role]}:${briefKey}`,
+		})
+		switch (result.status) {
+			case 'ok':
+				return { findings: result.value, status: 'done' }
+			case 'partial':
+				return { findings: result.value, status: 'partial' }
+			case 'policy_blocked':
+				return {
+					findings: emptyFindings(),
+					status: 'policy_blocked',
+					reason:
+						result.at.detail ??
+						'Specialist investigation was blocked by content policy',
+				}
+			case 'escalated':
+				return {
+					findings: emptyFindings(),
+					status: 'failed',
+					reason: result.reason,
+				}
+		}
+	} catch (error) {
+		if (error instanceof AgentRunError && error.kind === 'timed_out') {
+			return {
+				findings: emptyFindings(),
+				status: 'timed_out',
+				reason: error.message,
+			}
+		}
+		throw error
 	}
 }
 
@@ -320,12 +372,24 @@ export function spawnTool(
 					}
 				}),
 			)
+			const statusSuffix: Record<SubagentStatus, string> = {
+				done: '',
+				partial: ' (incomplete)',
+				timed_out: ' (timed out)',
+				policy_blocked: ' (policy blocked)',
+				failed: ' (failed)',
+			}
 			const sections = results.map(({ dispatch, outcome, error }) => {
 				const heading = `[${dispatch.role}] ${dispatch.task.replace(/\s+/g, ' ').trim()}`
 				if (outcome === undefined)
 					return `${heading}\nDelegation failed: ${error ?? 'unknown error'}`
-				const suffix = outcome.status === 'partial' ? ' (incomplete)' : ''
-				return `${heading}${suffix}\n${renderFindings(outcome.findings)}`
+				const suffix = statusSuffix[outcome.status]
+				const body = renderFindings(outcome.findings)
+				const detail =
+					outcome.reason && outcome.status !== 'done'
+						? `\nReason: ${outcome.reason}`
+						: ''
+				return `${heading}${suffix}\n${body}${detail}`
 			})
 			return {
 				content: [{ type: 'text' as const, text: sections.join('\n\n') }],

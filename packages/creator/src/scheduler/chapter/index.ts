@@ -5,7 +5,12 @@ import type {
 	ImageQueueItem,
 	WorkPhase,
 } from '@novelive/format/model'
-import { AgentRunError } from '../../agent/index.js'
+import {
+	AgentRunError,
+	createRunExecution,
+	type RetryOwner,
+	type RunPolicy,
+} from '../../agent/index.js'
 import type { IssueKind } from '../../contract/errors'
 import { issueKinds } from '../../contract/errors'
 import type {
@@ -80,9 +85,17 @@ export class ProductionTaskError extends Error {
 		readonly kind: 'transient' | 'moderation' | 'final' | 'reasoning_limit',
 		message: string,
 		readonly code?: IssueKind,
+		options?: { retriesUsed?: number; retryOwner?: RetryOwner },
 	) {
 		super(message)
+		if (options?.retriesUsed !== undefined)
+			this.retriesUsed = options.retriesUsed
+		if (options?.retryOwner !== undefined) this.retryOwner = options.retryOwner
 	}
+	/** Retries already consumed by an inner layer (e.g. transport or kernel). */
+	readonly retriesUsed?: number
+	/** Layer that owned the consumed retries. */
+	readonly retryOwner?: RetryOwner
 }
 
 export type SchedulerOptions = {
@@ -90,6 +103,8 @@ export type SchedulerOptions = {
 	imageBudget?: (workId: string) => number | undefined
 	now?: () => number
 	onChange?: () => void
+	/** Shared stage-level reliability policy (deadline, retry cap, retry owner). */
+	runPolicy?: Pick<RunPolicy, 'deadlineMs' | 'maxRetries' | 'retryOwner'>
 	slot?: {
 		workId: string
 		granted(): boolean
@@ -300,6 +315,7 @@ export class ChapterScheduler {
 	private readonly onChange?: () => void
 	private readonly slot?: SchedulerOptions['slot']
 	private readonly imageBudget?: SchedulerOptions['imageBudget']
+	private readonly runPolicy?: SchedulerOptions['runPolicy']
 	private disposed = false
 
 	constructor(
@@ -312,6 +328,7 @@ export class ChapterScheduler {
 		this.onChange = options.onChange
 		this.slot = options.slot
 		this.imageBudget = options.imageBudget
+		this.runPolicy = options.runPolicy
 		recoverChapterWork(db, this.slot?.workId, this.now)
 	}
 
@@ -893,46 +910,90 @@ export class ChapterScheduler {
 	): Promise<{ ok: true; value: T } | { ok: false; error: Error } | null> {
 		const signal = this.inflight.get(task.task_id)?.controller.signal
 		if (!signal) return null
-		for (;;) {
-			const started = this.now()
-			try {
-				const value = await call(task.desensitized === 1, signal)
-				if (!this.current(task)) return null
-				this.step(task, purpose, started, 'completed')
-				return { ok: true, value }
-			} catch (cause) {
-				if (!this.current(task)) return null
-				const error = cause instanceof Error ? cause : new Error(String(cause))
-				const kind = budgetRefusal(error)
-					? 'budget_paused'
-					: error instanceof ProductionTaskError
-						? error.kind
-						: 'final'
-				this.step(task, purpose, started, 'failed', kind, error.message)
-				this.recordStepKind(task, purpose, failureKind(error))
-				if (kind === 'transient' && task.attempts < transientRetries) {
-					task.attempts++
-					this.exec(
-						'UPDATE task SET attempts = ? WHERE task_id = ?',
-						task.attempts,
-						task.task_id,
-					)
-					continue
+		const maxStageRetries = this.runPolicy?.maxRetries ?? transientRetries
+		const execution = createRunExecution(
+			{
+				signal,
+				...(this.runPolicy?.deadlineMs !== undefined
+					? { deadlineMs: this.runPolicy.deadlineMs }
+					: {}),
+				maxRetries: maxStageRetries,
+				retryOwner: this.runPolicy?.retryOwner ?? 'scheduler',
+			},
+			this.now,
+		)
+		try {
+			for (;;) {
+				const started = this.now()
+				try {
+					const value = await call(task.desensitized === 1, execution.signal)
+					if (!this.current(task)) return null
+					this.step(task, purpose, started, 'completed')
+					return { ok: true, value }
+				} catch (cause) {
+					if (!this.current(task)) return null
+					const rawError =
+						cause instanceof Error ? cause : new Error(String(cause))
+					const error =
+						execution.timedOut() && failureKind(rawError) !== 'timed_out'
+							? new ProductionTaskError(
+									'final',
+									`Stage ${purpose} timed out`,
+									'timed_out',
+									{
+										retriesUsed: execution.retriesUsed(),
+										retryOwner: execution.retryOwner,
+									},
+								)
+							: rawError
+					if (error instanceof ProductionTaskError && error.retriesUsed) {
+						execution.absorbRetries(
+							error.retriesUsed,
+							error.retryOwner ?? 'transport',
+							error.message,
+						)
+					}
+					const kind = budgetRefusal(error)
+						? 'budget_paused'
+						: error instanceof ProductionTaskError
+							? error.kind
+							: 'final'
+					this.step(task, purpose, started, 'failed', kind, error.message)
+					this.recordStepKind(task, purpose, failureKind(error))
+					if (
+						kind === 'transient' &&
+						task.attempts < maxStageRetries &&
+						execution.canRetry('scheduler', true) &&
+						execution.consumeRetry('scheduler', {
+							errorCode: failureKind(error),
+							reason: error.message,
+						}) !== null
+					) {
+						task.attempts++
+						this.exec(
+							'UPDATE task SET attempts = ? WHERE task_id = ?',
+							task.attempts,
+							task.task_id,
+						)
+						continue
+					}
+					if (
+						kind === 'moderation' &&
+						task.kind === 'image' &&
+						task.desensitized === 0
+					) {
+						task.desensitized = 1
+						this.exec(
+							'UPDATE task SET desensitized = 1 WHERE task_id = ?',
+							task.task_id,
+						)
+						continue
+					}
+					return { ok: false, error }
 				}
-				if (
-					kind === 'moderation' &&
-					task.kind === 'image' &&
-					task.desensitized === 0
-				) {
-					task.desensitized = 1
-					this.exec(
-						'UPDATE task SET desensitized = 1 WHERE task_id = ?',
-						task.task_id,
-					)
-					continue
-				}
-				return { ok: false, error }
 			}
+		} finally {
+			execution.dispose()
 		}
 	}
 

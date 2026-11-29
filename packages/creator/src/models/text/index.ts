@@ -2,6 +2,7 @@ import {
 	type Api,
 	type AssistantMessage,
 	type AssistantMessageEvent,
+	type Context,
 	createAssistantMessageEventStream,
 	type ImageContent,
 	type Model,
@@ -21,6 +22,14 @@ import {
 	retryDelayMs,
 } from '@earendil-works/pi-ai/utils/retry'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
+import {
+	type CapabilityCheck,
+	isDeadlineAbortReason,
+	type ModelCapability,
+	type RetryOwner,
+	type RunExecution,
+	type TextCapabilities,
+} from '../../agent/policy.js'
 import type { MaskedConfig } from '../../config/index.js'
 import { createReplayFetch } from '../../replay/index.js'
 import { recordTextUsage } from '../../usage'
@@ -44,6 +53,7 @@ export const textModelErrorCodes = [
 	'invalid_config',
 	'reasoning_limit',
 	'context_limit',
+	'timed_out',
 	'cancelled',
 	'internal',
 ] as const
@@ -140,10 +150,15 @@ export class TextModelError extends Error {
 		readonly code: Code,
 		message: string,
 		readonly usage?: Usage,
-		options?: ErrorOptions,
+		options?: ErrorOptions & { retriesUsed?: number; retryOwner?: RetryOwner },
 	) {
 		super(message, options)
+		if (options?.retriesUsed !== undefined)
+			this.retriesUsed = options.retriesUsed
+		if (options?.retryOwner !== undefined) this.retryOwner = options.retryOwner
 	}
+	readonly retriesUsed?: number
+	readonly retryOwner?: RetryOwner
 }
 
 export function buildTextModel(config: TextConnection): Model<Format> {
@@ -246,6 +261,7 @@ const descriptions: Record<Code, string> = {
 	invalid_config: 'Model request configuration was rejected',
 	reasoning_limit: 'Model generated reasoning but no answer',
 	context_limit: 'Model context window exceeded',
+	timed_out: 'Model request timed out',
 	cancelled: 'Model request cancelled',
 	internal: 'Model returned an unexpected response',
 }
@@ -338,6 +354,12 @@ export type StreamPolicy = {
 	 * (no events reached the caller). Default 2.
 	 */
 	turnRetries?: number
+	/** End-to-end deadline across retries for this stream call. */
+	deadlineMs?: number
+	/** Which layer owns retries for this stream; defaults to `'transport'`. */
+	retryOwner?: RetryOwner
+	/** Shared execution controller coordinating deadline, abort, and retry budget. */
+	execution?: RunExecution
 }
 
 export function supportsLongCacheRetention(model: Model<Api>): boolean {
@@ -374,8 +396,14 @@ export function supportsLongCacheRetention(model: Model<Api>): boolean {
 export type TextStreamOptions = SimpleStreamOptions & {
 	/** Additional output ceiling on top of the model and context clamp. */
 	outputLimit?: number
+	/** Shared execution controller overriding StreamPolicy.execution when provided. */
+	execution?: RunExecution
 }
 const spendRefusals = new WeakMap<AssistantMessage, SpendBudgetError>()
+const retryMetadata = new WeakMap<
+	AssistantMessage,
+	{ retriesUsed: number; retryOwner: RetryOwner }
+>()
 
 function sleep(ms: number, signal?: AbortSignal) {
 	const { promise, resolve } = Promise.withResolvers<boolean>()
@@ -410,6 +438,29 @@ export function createTextStream(
 		let usage: Usage | undefined
 		let reasoningRetried = false
 		let turnRetries = 0
+		const execution = options?.execution ?? policy.execution
+		const retryOwner: RetryOwner =
+			policy.retryOwner ?? execution?.retryOwner ?? 'transport'
+		const streamStarted = Date.now()
+		const effectiveSignal = options?.signal ?? execution?.signal
+		const remainingDeadlineMs = (): number | undefined => {
+			const execRemaining = execution?.remainingMs()
+			const localRemaining =
+				policy.deadlineMs !== undefined
+					? Math.max(0, policy.deadlineMs - (Date.now() - streamStarted))
+					: undefined
+			if (execRemaining !== undefined && localRemaining !== undefined)
+				return Math.min(execRemaining, localRemaining)
+			return execRemaining ?? localRemaining
+		}
+		const isDeadlineExceeded = () => {
+			if (execution?.timedOut()) return true
+			if (isDeadlineAbortReason(effectiveSignal?.reason)) return true
+			const rem = remainingDeadlineMs()
+			return rem !== undefined && rem <= 0
+		}
+		const isCallerCancelled = () =>
+			Boolean(effectiveSignal?.aborted && !isDeadlineExceeded())
 		const fail = (
 			code: Code,
 			detail?: string,
@@ -419,6 +470,10 @@ export function createTextStream(
 			const error = failed(model, code, detail, previous)
 			if (usage) error.usage = usage
 			if (spendRefusal) spendRefusals.set(error, spendRefusal)
+			retryMetadata.set(error, {
+				retriesUsed: execution ? execution.retriesUsed() : turnRetries,
+				retryOwner,
+			})
 			// The terminal error event both resolves stream.result() and ends iteration.
 			output.push({
 				type: 'error',
@@ -427,16 +482,22 @@ export function createTextStream(
 			})
 		}
 		async function attempt(): Promise<void> {
-			if (options?.signal?.aborted) return fail('cancelled')
-			const headerDeadline =
+			if (isDeadlineExceeded()) return fail('timed_out')
+			if (isCallerCancelled()) return fail('cancelled')
+			const remBeforeAttempt = remainingDeadlineMs()
+			const baseHeaderDeadline =
 				options?.timeoutMs ??
 				Math.min(
 					maxHeaderDeadlineMs,
 					Math.max(minHeaderDeadlineMs, headerMsPerOutputToken * maxTokens),
 				)
+			const headerDeadline =
+				remBeforeAttempt !== undefined
+					? Math.max(1, Math.min(baseHeaderDeadline, remBeforeAttempt))
+					: baseHeaderDeadline
 			const idle = new AbortController()
-			const signal = options?.signal
-				? AbortSignal.any([options.signal, idle.signal])
+			const signal = effectiveSignal
+				? AbortSignal.any([effectiveSignal, idle.signal])
 				: idle.signal
 			let timer: ReturnType<typeof setTimeout> | undefined
 			let status: number | undefined
@@ -446,7 +507,11 @@ export function createTextStream(
 			const started = Date.now()
 			const resetWatchdog = () => {
 				clearTimeout(timer)
-				timer = setTimeout(() => idle.abort(), policy.idleMs ?? watchdogMs)
+				const rem = remainingDeadlineMs()
+				const baseIdle = policy.idleMs ?? watchdogMs
+				const nextIdle =
+					rem !== undefined ? Math.max(1, Math.min(baseIdle, rem)) : baseIdle
+				timer = setTimeout(() => idle.abort(), nextIdle)
 			}
 			const buffered: AssistantMessageEvent[] = []
 			let live = false
@@ -455,6 +520,12 @@ export function createTextStream(
 				options?.cacheRetention === 'long' && !supportsLongCacheRetention(model)
 					? 'short'
 					: options?.cacheRetention
+			const headerMaxRetries =
+				retryOwner === 'transport'
+					? execution
+						? Math.min(2, execution.remainingRetries())
+						: 2
+					: 0
 			try {
 				// Header-stage transport retry (connection errors, 408/429/5xx
 				// rejections before the response starts) is delegated to pi-ai.
@@ -464,7 +535,7 @@ export function createTextStream(
 					maxTokens,
 					signal,
 					timeoutMs: headerDeadline,
-					maxRetries: 2,
+					maxRetries: headerMaxRetries,
 					fetch: async (input, init) => {
 						status = undefined
 						fields = ''
@@ -552,7 +623,8 @@ export function createTextStream(
 				result.stopReason === 'error' ||
 				result.stopReason === 'aborted' ||
 				result.stopReason === 'pending'
-			const cancelled = options?.signal?.aborted
+			if (isDeadlineExceeded()) return fail('timed_out', undefined, result)
+			const cancelled = isCallerCancelled()
 			if (cancelled) return fail('cancelled', undefined, result)
 			if (reasoningOnly) {
 				// The raise is only worthwhile when it actually admits more output
@@ -621,15 +693,46 @@ export function createTextStream(
 					status !== 429 &&
 					isRetryableAssistantError(result))
 			const transient = code === 'network' && interrupted
-			if (!live && transient && turnRetries < (policy.turnRetries ?? 2)) {
-				turnRetries++
-				if (
-					await sleep(
-						retryDelayMs({ baseDelayMs: 1000 }, turnRetries),
-						options?.signal,
+			const canTransportRetry =
+				!live &&
+				transient &&
+				retryOwner === 'transport' &&
+				(execution
+					? execution.canRetry('transport', true)
+					: turnRetries < (policy.turnRetries ?? 2))
+			if (canTransportRetry) {
+				const retryReason = watchdog
+					? 'stream idle timeout (watchdog)'
+					: empty
+						? 'empty model response'
+						: (result.errorMessage ?? 'provider error')
+				if (execution) {
+					const consumed = execution.consumeRetry('transport', {
+						errorCode: code,
+						reason: retryReason,
+					})
+					if (consumed === null) {
+						return fail(
+							isDeadlineExceeded() ? 'timed_out' : code,
+							retryReason,
+							result,
+						)
+					}
+					turnRetries = consumed
+				} else {
+					turnRetries++
+				}
+				const delay = retryDelayMs({ baseDelayMs: 1000 }, turnRetries)
+				const rem = remainingDeadlineMs()
+				if (rem !== undefined && rem <= delay)
+					return fail('timed_out', undefined, result)
+				if (await sleep(delay, effectiveSignal)) {
+					return fail(
+						isDeadlineExceeded() ? 'timed_out' : 'cancelled',
+						undefined,
+						result,
 					)
-				)
-					return fail('cancelled', undefined, result)
+				}
 				return attempt()
 			}
 			if (transient)
@@ -662,7 +765,14 @@ export function createTextStream(
 			// Preserve the original error so real bugs surface with their message
 			// instead of a bare generic failure.
 			const detail = error instanceof Error ? error.message : String(error)
-			fail(options?.signal?.aborted ? 'cancelled' : 'internal', detail)
+			fail(
+				isDeadlineExceeded()
+					? 'timed_out'
+					: isCallerCancelled()
+						? 'cancelled'
+						: 'internal',
+				detail,
+			)
 		})
 		return output
 	}
@@ -673,17 +783,226 @@ const descriptionsByPrefix = /^\[([a-z_]+)\] /
 export function textResultError(result: AssistantMessage, fallback: string) {
 	const message = result.errorMessage ?? fallback
 	const match = descriptionsByPrefix.exec(message)
+	const meta = retryMetadata.get(result)
 	return new TextModelError(
 		(match?.[1] as Code | undefined) ?? 'internal',
 		message,
 		result.usage,
-		{ cause: spendRefusals.get(result) },
+		{
+			cause: spendRefusals.get(result),
+			...(meta ? meta : {}),
+		},
 	)
+}
+
+function forcedProbeToolChoice(api: Api, name: string): unknown {
+	switch (api) {
+		case 'anthropic-messages':
+			return { type: 'tool', name }
+		case 'openai-completions':
+			return { type: 'function', function: { name } }
+		case 'openai-responses':
+			return { type: 'function', name }
+		case 'google-generative-ai':
+			return { mode: 'ANY', allowedFunctionNames: [name] }
+		default:
+			return undefined
+	}
+}
+
+async function probeForcedToolAndSchema(
+	config: TextConnection,
+	model: Model<Api>,
+	options: StreamPolicy & { signal?: AbortSignal },
+): Promise<{ forcedTool: CapabilityCheck; strictSchema: CapabilityCheck }> {
+	const toolName = 'probe_ok'
+	const probeTool = {
+		name: toolName,
+		description: 'Confirm connectivity and structured tool invocation.',
+		parameters: {
+			type: 'object',
+			properties: {
+				ok: { type: 'boolean' },
+			},
+			required: ['ok'],
+			additionalProperties: false,
+		},
+	}
+	try {
+		const stream = createTextStream({
+			...options,
+			retryOwner: 'none',
+			turnRetries: 0,
+		})(
+			model,
+			normalizeContext({
+				messages: [
+					{
+						role: 'user',
+						content: `Call the ${toolName} tool with {"ok": true}.`,
+						timestamp: Date.now(),
+					},
+				],
+				tools: [probeTool as unknown as NonNullable<Context['tools']>[number]],
+			}),
+			{
+				apiKey: config.apiKey,
+				signal: options.signal,
+				maxTokens: 64,
+				cacheRetention: 'none',
+				toolChoice: forcedProbeToolChoice(model.api, toolName),
+			} as TextStreamOptions,
+		)
+		const result = await stream.result()
+		if (result.stopReason === 'error' || result.stopReason === 'aborted') {
+			const detail =
+				result.errorMessage ?? `Probe stopped with ${result.stopReason}`
+			return {
+				forcedTool: { supported: false, detail },
+				strictSchema: { supported: false, detail },
+			}
+		}
+		const call = result.content.find(
+			(block): block is Extract<typeof block, { type: 'toolCall' }> =>
+				block.type === 'toolCall' && block.name === toolName,
+		)
+		if (!call) {
+			return {
+				forcedTool: {
+					supported: false,
+					detail: 'Model did not invoke the forced tool',
+				},
+				strictSchema: {
+					supported: false,
+					detail: 'No tool call returned for schema validation',
+				},
+			}
+		}
+		const args = call.arguments
+		const validSchema =
+			typeof args === 'object' &&
+			args !== null &&
+			!Array.isArray(args) &&
+			typeof (args as Record<string, unknown>).ok === 'boolean' &&
+			Object.keys(args).every((key) => key === 'ok')
+		return {
+			forcedTool: { supported: true },
+			strictSchema: validSchema
+				? { supported: true }
+				: {
+						supported: false,
+						detail: 'Tool arguments did not satisfy strict schema',
+					},
+		}
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error)
+		return {
+			forcedTool: { supported: false, detail },
+			strictSchema: { supported: false, detail },
+		}
+	}
+}
+
+async function probeCancellation(
+	config: TextConnection,
+	model: Model<Api>,
+	options: StreamPolicy,
+): Promise<CapabilityCheck> {
+	const controller = new AbortController()
+	controller.abort(new Error('capability cancel probe'))
+	try {
+		const stream = createTextStream({
+			...options,
+			retryOwner: 'none',
+			turnRetries: 0,
+		})(
+			model,
+			normalizeContext({
+				messages: [
+					{
+						role: 'user',
+						content: 'Reply with OK.',
+						timestamp: Date.now(),
+					},
+				],
+			}),
+			{
+				apiKey: config.apiKey,
+				signal: controller.signal,
+				maxTokens: 16,
+				cacheRetention: 'none',
+			},
+		)
+		const result = await stream.result()
+		return result.stopReason === 'aborted'
+			? { supported: true }
+			: {
+					supported: false,
+					detail: `Expected aborted stopReason, received ${result.stopReason}`,
+				}
+	} catch (error) {
+		if (error instanceof TextModelError && error.code === 'cancelled') {
+			return { supported: true }
+		}
+		return {
+			supported: false,
+			detail: error instanceof Error ? error.message : String(error),
+		}
+	}
+}
+
+export async function probeTextCapabilities(
+	config: TextConnection,
+	options: StreamPolicy & {
+		signal?: AbortSignal
+		capabilities?: readonly ModelCapability[]
+		image?: ImageContent
+	} = {},
+): Promise<Partial<TextCapabilities>> {
+	const requested = new Set<ModelCapability>(
+		options.capabilities ?? [
+			'forced_tool',
+			'strict_schema',
+			'cancel',
+			...(options.image || config.vision ? (['vision'] as const) : []),
+		],
+	)
+	const model = buildTextModel(config)
+	const results: Partial<TextCapabilities> = {}
+	if (requested.has('forced_tool') || requested.has('strict_schema')) {
+		const probed = await probeForcedToolAndSchema(config, model, options)
+		if (requested.has('forced_tool')) results.forced_tool = probed.forcedTool
+		if (requested.has('strict_schema'))
+			results.strict_schema = probed.strictSchema
+	}
+	if (requested.has('vision')) {
+		const probeImage = options.image ?? textConnectionImage
+		try {
+			await testTextConnection(
+				{ ...config, vision: true },
+				{ ...options, image: probeImage, probeCapabilities: false },
+			)
+			results.vision = { supported: true }
+		} catch (error) {
+			results.vision = {
+				supported: false,
+				detail: error instanceof Error ? error.message : String(error),
+			}
+		}
+	}
+	if (requested.has('cancel')) {
+		results.cancel = await probeCancellation(config, model, options)
+	}
+	return results
 }
 
 export async function testTextConnection(
 	config: TextConnection,
-	options: StreamPolicy & { signal?: AbortSignal; image?: ImageContent } = {},
+	options: StreamPolicy & {
+		signal?: AbortSignal
+		image?: ImageContent
+		probeCapabilities?: boolean | readonly ModelCapability[]
+	} = {},
 ) {
 	const model = buildTextModel(config)
 	const stream = createTextStream(options)(
@@ -718,5 +1037,27 @@ export async function testTextConnection(
 	if (result.stopReason === 'error' || result.stopReason === 'aborted') {
 		throw textResultError(result, 'Model connection test failed')
 	}
-	return { usage: result.usage }
+	if (!options.probeCapabilities) {
+		return { usage: result.usage }
+	}
+	const requested: readonly ModelCapability[] =
+		Array.isArray(options.probeCapabilities) &&
+		options.probeCapabilities.length > 0
+			? options.probeCapabilities
+			: [
+					'forced_tool',
+					'strict_schema',
+					'cancel',
+					...(options.image ? (['vision'] as const) : []),
+				]
+	const capabilities = await probeTextCapabilities(config, {
+		...options,
+		capabilities: requested.filter(
+			(cap) => !(cap === 'vision' && options.image !== undefined),
+		),
+	})
+	if (requested.includes('vision') && options.image !== undefined) {
+		capabilities.vision = { supported: true }
+	}
+	return { usage: result.usage, capabilities }
 }

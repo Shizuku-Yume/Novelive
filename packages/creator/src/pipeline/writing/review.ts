@@ -1078,7 +1078,6 @@ export async function reviewChapter(
 		return stamped
 	}
 
-	let needsAttention = false
 	const policyBlocked: { sceneId?: string }[] = []
 	type SceneState = {
 		index: number
@@ -1108,7 +1107,6 @@ export async function reviewChapter(
 				if (stamped) sceneIssues.push(stamped)
 			}
 		}
-		if (failed) needsAttention = true
 		return {
 			index,
 			scene: compiled.scene,
@@ -1127,9 +1125,10 @@ export async function reviewChapter(
 		speakers: [...speakers],
 		customMarks: customMarks ? [...customMarks] : undefined,
 	}
-	for (const state of states) {
-		if (!state.open.length) continue
+	let fixFailed = false
+	const fixScene = async (state: SceneState) => {
 		for (let round = 1; round <= maxVerifyRounds; round++) {
+			if (fixFailed) return
 			const paragraphs = sceneParagraphs(chapter, state.scene)
 			const revisionInput: RevisionInput = {
 				language: chapter.language,
@@ -1183,10 +1182,10 @@ export async function reviewChapter(
 				revisionInput,
 				contexts.writer,
 			)
+			if (fixFailed) return
 			if (revision.status === 'policy_blocked') {
-				policyBlocked.push({ sceneId: state.scene.id })
 				state.failed = true
-				break
+				return { sceneId: state.scene.id }
 			}
 			const patched =
 				revision.status === 'escalated' ? undefined : revision.value.patch
@@ -1231,9 +1230,8 @@ export async function reviewChapter(
 				contexts.reviewer,
 			)
 			if (verification.status === 'policy_blocked') {
-				policyBlocked.push({ sceneId: state.scene.id })
 				state.failed = true
-				break
+				return { sceneId: state.scene.id }
 			}
 			if (verification.status === 'escalated') {
 				state.failed = true
@@ -1249,8 +1247,26 @@ export async function reviewChapter(
 			)
 			if (!state.open.length) break
 		}
-		if (state.failed) needsAttention = true
 	}
+	const fixBlocked = await Promise.all(
+		states
+			.filter((state) => state.open.length)
+			.map((state) =>
+				lanes.run(async () => {
+					try {
+						return await fixScene(state)
+					} catch (error) {
+						fixFailed = true
+						throw error
+					}
+				}),
+			),
+	).catch(async (error: unknown) => {
+		await lanes.idle()
+		throw error
+	})
+	for (const blocked of fixBlocked) if (blocked) policyBlocked.push(blocked)
+	let needsAttention = states.some((state) => state.failed)
 
 	// --- final chapter-wide compile with stable ids --------------------------
 	const anyRevised = states.some((state) => state.revised)

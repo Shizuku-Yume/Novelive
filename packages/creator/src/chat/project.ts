@@ -40,7 +40,11 @@ export type ProposalWorkflows = {
 	 * enqueued by `CreativeRevisions.redoChapter` inside `applyIfCurrent`; this
 	 * watch only reports the outcome.
 	 */
-	watchChapterRedo(chapterId: string, signal: AbortSignal): Promise<JobOutcome>
+	watchChapterRedo(
+		chapterId: string,
+		signal: AbortSignal,
+		startedAt?: number,
+	): Promise<JobOutcome>
 }
 
 export function projectProposals(
@@ -329,6 +333,14 @@ export function projectProposals(
 				throw { code: 'unsupported', message: '未知的提议种类' }
 			return applyBibleProposal(project, proposal)
 		},
+		async recoverJob(proposal, startedAt, signal) {
+			if (proposal.payload.kind === 'redoChapter')
+				return workflows?.watchChapterRedo(
+					proposal.payload.chapterId,
+					signal,
+					startedAt,
+				)
+		},
 	}
 }
 
@@ -417,8 +429,7 @@ export async function projectChat(
 				},
 			}
 		},
-		async watchChapterRedo(chapterId, signal) {
-			const started = Date.now()
+		async watchChapterRedo(chapterId, signal, started = Date.now()) {
 			// Poll the shared project database: the chapter task row is the single
 			// source of truth for the redo outcome, and polling survives event
 			// ordering because the scheduler writes the terminal state atomically.

@@ -86,6 +86,11 @@ export interface ProposalActions {
 		| { status: 'stale' }
 		| { status: 'restricted'; reason: string }
 	>
+	recoverJob?(
+		proposal: Proposal,
+		startedAt: number,
+		signal: AbortSignal,
+	): Promise<JobOutcome | undefined>
 }
 
 const names: Record<Kind, string> = {

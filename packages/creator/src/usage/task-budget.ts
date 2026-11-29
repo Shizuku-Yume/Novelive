@@ -51,16 +51,29 @@ export type TaskBudgetSnapshot = {
 
 export class TaskBudgetError extends SpendBudgetError {}
 
+export type TaskBudgetCheckOptions = {
+	/**
+	 * Number of request slots to keep in reserve for the parent controller
+	 * (e.g. `1` for subagents so they cannot consume the controller's final reply slot).
+	 */
+	reserveRequests?: number
+}
+
 export type TaskBudget = {
 	/** Check whether the task still has headroom to start another call/sub-agent. */
-	canStart(): { ok: true } | { ok: false; reason: string }
+	canStart(
+		options?: TaskBudgetCheckOptions,
+	): { ok: true } | { ok: false; reason: string }
 	/** Current accounting snapshot (settled + active reservations). */
 	snapshot(): TaskBudgetSnapshot
 	/**
 	 * Wrap a `fetch` function so every outbound model call (parent controller
 	 * and every sub-agent) reserves against and settles into this shared budget.
 	 */
-	wrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.fetch
+	wrapFetch(
+		fetch: typeof globalThis.fetch,
+		options?: TaskBudgetCheckOptions,
+	): typeof globalThis.fetch
 }
 
 type Reservation = {
@@ -282,11 +295,14 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 		}
 	}
 
-	const checkExhausted = (): string | undefined => {
+	const checkExhausted = (reserveRequests = 0): string | undefined => {
 		if (exhaustedReason) return exhaustedReason
 		const used = totals()
-		if (used.requests >= maxRequests)
-			return `任务请求预算已耗尽（${used.requests}/${maxRequests} 次请求）`
+		const reserve = Math.max(0, Math.floor(reserveRequests))
+		if (used.requests + reserve >= maxRequests)
+			return reserve > 0
+				? `任务请求预算需为父任务回复保留 ${reserve} 次（已用 ${used.requests}/${maxRequests} 次请求）`
+				: `任务请求预算已耗尽（${used.requests}/${maxRequests} 次请求）`
 		if (used.tokens >= maxTokens)
 			return `任务 Token 预算已耗尽（${used.tokens}/${maxTokens} tokens）`
 		if (maxCostUsd !== undefined && used.costUsd >= maxCostUsd)
@@ -295,8 +311,8 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 	}
 
 	return {
-		canStart() {
-			const reason = checkExhausted()
+		canStart(options?: TaskBudgetCheckOptions) {
+			const reason = checkExhausted(options?.reserveRequests ?? 0)
 			return reason ? { ok: false, reason } : { ok: true }
 		},
 
@@ -317,7 +333,11 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 			}
 		},
 
-		wrapFetch(baseFetch: typeof globalThis.fetch): typeof globalThis.fetch {
+		wrapFetch(
+			baseFetch: typeof globalThis.fetch,
+			options?: TaskBudgetCheckOptions,
+		): typeof globalThis.fetch {
+			const reserve = Math.max(0, Math.floor(options?.reserveRequests ?? 0))
 			const wrapped: typeof globalThis.fetch = async (input, init) => {
 				const request = new Request(input, init)
 				const signal = init?.signal ?? request.signal
@@ -331,9 +351,12 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 				if (reservedCost === undefined) costPriced = false
 
 				const used = totals()
-				if (used.requests + 1 > maxRequests) {
-					const reason = `超出任务请求预算上限（${used.requests + 1} > ${maxRequests} 次请求）`
-					exhaustedReason = reason
+				if (used.requests + 1 + reserve > maxRequests) {
+					const reason =
+						reserve > 0
+							? `任务请求预算需为父任务回复保留 ${reserve} 次（${used.requests + 1 + reserve} > ${maxRequests} 次请求）`
+							: `超出任务请求预算上限（${used.requests + 1} > ${maxRequests} 次请求）`
+					if (reserve === 0) exhaustedReason = reason
 					throw new TaskBudgetError(reason)
 				}
 				if (used.tokens + quote.tokens > maxTokens) {

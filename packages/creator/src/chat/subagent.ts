@@ -396,7 +396,7 @@ export function spawnTool(
 						},
 					}
 				}
-				const preCheck = options.budget?.canStart()
+				const preCheck = options.budget?.canStart({ reserveRequests: 1 })
 				if (preCheck && !preCheck.ok) {
 					return {
 						dispatch,
@@ -431,7 +431,9 @@ export function spawnTool(
 									},
 								}
 							}
-							const budgetCheck = options.budget?.canStart()
+							const budgetCheck = options.budget?.canStart({
+								reserveRequests: 1,
+							})
 							if (budgetCheck && !budgetCheck.ok) {
 								return {
 									dispatch,

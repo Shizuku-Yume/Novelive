@@ -531,14 +531,21 @@ test('ChatService shares one TaskBudget across controller and all subagents, sto
 		await finished.promise
 		await chat.close()
 
-		// Hard task budget of 3 requests was never exceeded across parent + all subagents!
-		expect(totalNetworkCalls).toBeLessThanOrEqual(3)
+		// Hard task budget of 3 requests: 1 controller + 1 subagent + 1 controller
+		// final reply (the remaining subagents are skipped so the controller reply succeeds).
+		expect(totalNetworkCalls).toBe(3)
 		const snapshot = chat.get(sessionId)
 		const assistant = snapshot.entries.findLast(
 			(e) => e.kind === 'message' && e.role === 'assistant',
 		)
 		expect(assistant?.kind).toBe('message')
 		if (assistant?.kind === 'message') {
+			expect(assistant.status).toBeUndefined()
+			expect(
+				assistant.parts.some(
+					(p) => p.type === 'text' && p.text.includes('已汇总子任务结果'),
+				),
+			).toBe(true)
 			const spawnPart = assistant.parts.find(
 				(p) => p.type === 'tool' && p.name === 'spawn_agent',
 			)

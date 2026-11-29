@@ -746,11 +746,20 @@ export class ChatService {
 			const spawnRoles = subagentRoles.filter((role) => children[role])
 			const taskBudget = createTaskBudget(this.options.taskBudget)
 			const budgetedFetch = taskBudget.wrapFetch(this.models.transportFetch)
+			const subagentBudgetedFetch = taskBudget.wrapFetch(
+				this.models.transportFetch,
+				{ reserveRequests: 1 },
+			)
 			const runFetch = this.options.limiter
 				? this.options.limiter.wrapFetch(budgetedFetch, {
 						priority: 'interactive',
 					})
 				: budgetedFetch
+			const subagentFetch = this.options.limiter
+				? this.options.limiter.wrapFetch(subagentBudgetedFetch, {
+						priority: 'interactive',
+					})
+				: subagentBudgetedFetch
 			const subagentLimits = this.options.subagentLimits ?? {}
 			const subagentQueue = pool(
 				Math.max(
@@ -808,7 +817,7 @@ export class ChatService {
 							index,
 							recorder?.runId,
 							taskSignal,
-							runFetch,
+							subagentFetch,
 						),
 					{
 						limits: subagentLimits,

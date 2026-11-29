@@ -154,6 +154,34 @@ const oneScenePlan = {
 	],
 }
 
+const twoScenePlan = {
+	scenes: [
+		{
+			title: '雨檐下',
+			from: 'p0001',
+			to: 'p0002',
+			cast: ['lin'],
+			beats: ['握住星钥', '她抬头说话'],
+			targetLines: 4,
+		},
+		{
+			title: '倾伞',
+			from: 'p0003',
+			to: 'p0003',
+			cast: ['lin'],
+			beats: ['他倾伞'],
+			targetLines: 2,
+		},
+	],
+}
+
+const badSuffixPlan = {
+	scenes: [
+		twoScenePlan.scenes[0],
+		{ ...twoScenePlan.scenes[1], cast: ['ghost'] },
+	],
+}
+
 const goodSceneNvs = [
 	'scene 雨檐下',
 	'source p0001-p0003',
@@ -186,6 +214,111 @@ describe('chapter.plan', () => {
 			expect(plan.scenes[0].to).toBe('p0003')
 		} finally {
 			provider.unregister()
+		}
+	})
+
+	it('asks for a complete retry instead of sending the model into a suffix-only loop', async () => {
+		const api = 'agrt-plan-retry-feedback'
+		const provider = registerFauxProvider({ api })
+		let calls = 0
+		let retryTranscript = ''
+		try {
+			provider.setResponses(
+				repeating((context) => {
+					if (++calls === 1) return answer('submit_plan', badSuffixPlan)
+					retryTranscript = JSON.stringify(context.messages)
+					return answer(
+						'submit_plan',
+						retryTranscript.includes('Resubmit the complete corrected output')
+							? twoScenePlan
+							: { scenes: [twoScenePlan.scenes[1]] },
+					)
+				}),
+			)
+			const plan = await planChapter(chapterInput(), writeOptions(api))
+			expect(plan.needsAttention).toBe(false)
+			expect(calls).toBe(2)
+			expect(retryTranscript).toContain('/scenes/1: cast contains ids')
+			expect(plan.scenes).toEqual(
+				twoScenePlan.scenes.map((scene, index) => ({ ...scene, index })),
+			)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('uses only the corrected plan when the model resubmits every scene', async () => {
+		const api = 'agrt-plan-retry-full'
+		const provider = registerFauxProvider({ api })
+		const corrected = {
+			scenes: [
+				{ ...twoScenePlan.scenes[0], title: '修订后的星钥' },
+				twoScenePlan.scenes[1],
+			],
+		}
+		try {
+			provider.setResponses([
+				answer('submit_plan', badSuffixPlan),
+				answer('submit_plan', corrected),
+			])
+			const plan = await planChapter(chapterInput(), writeOptions(api))
+			expect(plan.needsAttention).toBe(false)
+			expect(plan.scenes).toEqual(
+				corrected.scenes.map((scene, index) => ({ ...scene, index })),
+			)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('does not merge multiple complete submissions from the same model turn', async () => {
+		const api = 'agrt-plan-parallel-finish'
+		const provider = registerFauxProvider({ api })
+		try {
+			provider.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall('submit_plan', twoScenePlan),
+						fauxToolCall('submit_plan', twoScenePlan),
+					],
+					{ stopReason: 'toolUse' },
+				),
+			])
+			const plan = await planChapter(chapterInput(), writeOptions(api))
+			expect(plan.needsAttention).toBe(false)
+			expect(plan.scenes).toEqual(
+				twoScenePlan.scenes.map((scene, index) => ({ ...scene, index })),
+			)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('rejects overlapping saved scenes even when chapter endpoints match', async () => {
+		const api = 'agrt-plan-overlapping-journal'
+		const dir = await mkdtemp(join(tmpdir(), 'agrt-plan-journal-'))
+		const db = openProjectDatabase(join(dir, 'project.db'), true)
+		const provider = registerFauxProvider({ api })
+		try {
+			db.prepare(
+				`INSERT INTO work (work_id, title, queue_pos, status, created_at)
+				 VALUES ('work-fixture', '测试作品', 1, 'active', 1)`,
+			).run()
+			provider.setResponses([answer('submit_plan', twoScenePlan)])
+			const options = { ...writeOptions(api), db }
+			await planChapter(chapterInput(), options)
+			db.prepare('UPDATE agent_run SET result_json = ?').run(
+				JSON.stringify({
+					scenes: [twoScenePlan.scenes[0], ...twoScenePlan.scenes],
+				}),
+			)
+			const plan = await planChapter(chapterInput(), options)
+			expect(plan.needsAttention).toBe(true)
+			expect(plan.scenes).toMatchObject([{ from: 'p0001', to: 'p0003' }])
+		} finally {
+			provider.unregister()
+			db.close()
+			await rm(dir, { recursive: true, force: true })
 		}
 	})
 
@@ -730,27 +863,6 @@ describe('writeChapterScript', () => {
 // Moderation (spec §4.9): a policy block marks only its scene; the caller
 // rewrites just that scene through writeOneScene with red lines.
 // ---------------------------------------------------------------------------
-
-const twoScenePlan = {
-	scenes: [
-		{
-			title: '雨檐下',
-			from: 'p0001',
-			to: 'p0002',
-			cast: ['lin'],
-			beats: ['握住星钥', '她抬头说话'],
-			targetLines: 4,
-		},
-		{
-			title: '倾伞',
-			from: 'p0003',
-			to: 'p0003',
-			cast: ['lin'],
-			beats: ['他倾伞'],
-			targetLines: 2,
-		},
-	],
-}
 
 const sceneOneNvs = [
 	'scene 雨檐下',

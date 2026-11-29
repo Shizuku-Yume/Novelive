@@ -15,6 +15,7 @@ import {
 	pool,
 	runAgent,
 	runStructured,
+	type Verdict,
 } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import {
@@ -23,6 +24,7 @@ import {
 	type TextConnection,
 } from '../../models/text'
 import { usagePhase } from '../../usage/index.js'
+import { applyReplacements, formatDiagnostics } from './nvs.js'
 import { matchQuote } from './quotes.js'
 import type { WriterPresetConfig } from './types.js'
 
@@ -191,6 +193,7 @@ export type RevisionEdit = {
 	issueIds: string[]
 }
 export type RevisionOutput = { edits: RevisionEdit[] }
+type VerifiedRevisionOutput = RevisionOutput & { patches?: string[] }
 
 const verificationOutputSchema = obj({
 	results: arr(
@@ -584,13 +587,17 @@ type RevisionInput = {
 	}[]
 	lineIds: readonly string[]
 	preset?: RevisionPresetInput
+	script: Omit<CompileOptions, 'makeId' | 'speakers' | 'customMarks'> & {
+		speakers: string[]
+		customMarks?: string[]
+	}
 }
 
 const revisePrompt = loadPrompt('writing.revise-scene')
 
 function revisionSpec(
 	outputTokens: number | undefined,
-): Omit<AgentSpec<RevisionInput, RevisionOutput>, 'scope'> {
+): Omit<AgentSpec<RevisionInput, VerifiedRevisionOutput>, 'scope'> {
 	return {
 		prompt: revisePrompt.ref,
 		role: 'writing',
@@ -627,52 +634,87 @@ function revisionSpec(
 			'Repair exactly what the findings demand and submit the line edits through the submit_revision tool.',
 		tools: [],
 		output: revisionOutputSchema,
-		verify: (output, input) => {
-			const lines = new Set(input.lineIds)
-			const issueIds = new Set(input.issues.map(({ id }) => id))
-			const accepted: RevisionEdit[] = []
-			const rejected: { item: unknown; pointer: string; reason: string }[] = []
-			for (const [index, edit] of output.edits.entries()) {
-				const pointer = `/edits/${index}`
-				if (!lines.has(edit.lineId)) {
-					rejected.push({
-						item: edit,
-						pointer,
-						reason: `lineId #${edit.lineId} is not a line of the draft scene; edits anchor on existing #xxxx ids only`,
-					})
-					continue
-				}
-				if (
-					(edit.op === 'replace' || edit.op === 'insertAfter') &&
-					!edit.nvs?.trim()
-				) {
-					rejected.push({
-						item: edit,
-						pointer,
-						reason: `${edit.op} edits must carry the replacement NVS text in nvs`,
-					})
-					continue
-				}
-				const unknownIssues = edit.issueIds.filter((id) => !issueIds.has(id))
-				if (!edit.issueIds.length || unknownIssues.length) {
-					rejected.push({
-						item: edit,
-						pointer,
-						reason: unknownIssues.length
-							? `unknown issue ids: ${unknownIssues.join(', ')}; reference only the ids of the findings above`
-							: 'every edit must reference at least one finding it resolves in issueIds',
-					})
-					continue
-				}
-				accepted.push(edit)
-			}
-			// Coverage gaps (a finding no accepted edit references) do not reject
-			// correct edits: they surface as unresolved in the verify round.
-			return { accepted: { edits: accepted }, rejected }
-		},
+		verify: verifyRevision,
 		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },
-		onExhausted: 'finalize',
+		onExhausted: 'escalate',
 	}
+}
+
+function verifyRevision(
+	output: RevisionOutput,
+	input: RevisionInput,
+): Verdict<VerifiedRevisionOutput> {
+	const lines = new Set(input.lineIds)
+	const issueIds = new Set(input.issues.map(({ id }) => id))
+	const anchors = new Set<string>()
+	const problems: string[] = []
+	const reject = (reason: string) => ({
+		accepted: { edits: [] },
+		rejected: [
+			{
+				item: output.edits,
+				pointer: '/edits',
+				reason: `No edits were accepted. Resubmit the full corrected batch:\n${reason}`,
+			},
+		],
+	})
+	for (const [
+		index,
+		{ lineId, op, nvs, issueIds: referenced },
+	] of output.edits.entries()) {
+		const pointer = `/edits/${index}`
+		if (!lines.has(lineId))
+			problems.push(
+				`${pointer}: lineId #${lineId} is not a line of the draft scene`,
+			)
+		if (anchors.has(lineId))
+			problems.push(
+				`${pointer}: conflicting edits for lineId #${lineId}; submit at most one edit per lineId`,
+			)
+		anchors.add(lineId)
+		if (op !== 'delete' && !nvs?.trim())
+			problems.push(
+				`${pointer}: ${op} edits must carry the new NVS text in nvs`,
+			)
+		const unknownIssues = referenced.filter((id) => !issueIds.has(id))
+		if (unknownIssues.length)
+			problems.push(
+				`${pointer}: unknown issue ids: ${unknownIssues.join(', ')}`,
+			)
+		if (!referenced.length)
+			problems.push(
+				`${pointer}: every edit must reference at least one finding in issueIds`,
+			)
+	}
+	if (problems.length) return reject(problems.join('\n'))
+	if (!output.edits.length) return reject('Submit at least one edit.')
+	const patched = applyRevisionEdits(
+		input.sceneText,
+		output.edits.map((edit) =>
+			edit.nvs === undefined
+				? edit
+				: {
+						...edit,
+						nvs: applyReplacements(edit.nvs, input.preset?.replacements ?? []),
+					},
+		),
+	)
+	// Preflight with local IDs; only the chosen patch uses the real allocator.
+	let nextId = 0
+	const trial = compileScript(patched, {
+		...input.script,
+		makeId: (bytes) => (nextId++).toString(16).padStart(bytes * 2, '0'),
+	})
+	if (!trial.ok) {
+		const errors = trial.diagnostics.filter(({ code }) => code.startsWith('E_'))
+		return reject(
+			`The patched scene does not compile:\n${formatDiagnostics(errors)}`,
+		)
+	}
+	if (trial.scenes.length !== 1)
+		return reject('The patched draft must contain exactly one scene.')
+	// Store each validated patch as one item so kernel merging cannot mix edits.
+	return { accepted: { edits: [], patches: [patched] }, rejected: [] }
 }
 
 // ---------------------------------------------------------------------------
@@ -851,17 +893,6 @@ function reviewContext(
 		signal: options.signal,
 		events: options.events,
 	}
-}
-
-/** Deterministic writer-preset replacements, applied to revision edit text before compile (spec §4.3). */
-function applyReplacements(
-	text: string,
-	replacements: readonly { find: string; replace: string }[] | undefined,
-): string {
-	let out = text
-	for (const { find, replace } of replacements ?? [])
-		if (find) out = out.split(find).join(replace)
-	return out
 }
 
 type LaneResult =
@@ -1086,6 +1117,12 @@ export async function reviewChapter(
 	})
 
 	// --- fix + verify loop per scene, verify rounds bounded -----------------
+	const { makeId, speakers, customMarks, ...scriptOptions } = options.script
+	const script = {
+		...scriptOptions,
+		speakers: [...speakers],
+		customMarks: customMarks ? [...customMarks] : undefined,
+	}
 	let fixFailed = false
 	const fixScene = async (state: SceneState) => {
 		for (let round = 1; round <= maxVerifyRounds; round++) {
@@ -1104,6 +1141,12 @@ export async function reviewChapter(
 					...(issue.suggestedFix ? { suggestedFix: issue.suggestedFix } : {}),
 				})),
 				lineIds: lineIdsOf(state.scene),
+				// Compile settings participate in the revision journal's input hash.
+				script: {
+					...script,
+					paragraphIds: paragraphs.map(({ id }) => id),
+					sceneIds: state.scene.id ? [state.scene.id] : undefined,
+				},
 				...(options.preset
 					? {
 							preset: {
@@ -1142,32 +1185,15 @@ export async function reviewChapter(
 				state.failed = true
 				return { sceneId: state.scene.id }
 			}
-			if (revision.status === 'escalated' || !revision.value.edits.length) {
+			const patched =
+				revision.status === 'escalated'
+					? undefined
+					: revision.value.patches?.[0]
+			if (!patched) {
 				state.failed = true
 				break
 			}
-			// Writer-preset replacements rewrite the model's edit text
-			// deterministically before compile (spec §4.3), exactly as they do
-			// the drafted scene text in scene.write.
-			const patched = applyRevisionEdits(
-				state.sceneText,
-				revision.value.edits.map((edit) =>
-					edit.nvs === undefined
-						? edit
-						: {
-								...edit,
-								nvs: applyReplacements(edit.nvs, options.preset?.replacements),
-							},
-				),
-			)
-			// Compile-gate the patched scene on its own source range: broken NVS
-			// never replaces working text, and a revision that cannot parse ends
-			// the round loop for this scene.
-			const trial = compileScript(patched, {
-				...options.script,
-				paragraphIds: paragraphs.map(({ id }) => id),
-				sceneIds: state.scene.id ? [state.scene.id] : undefined,
-			})
+			const trial = compileScript(patched, { ...revisionInput.script, makeId })
 			if (!trial.ok || trial.scenes.length !== 1) {
 				state.failed = true
 				break
@@ -1245,7 +1271,8 @@ export async function reviewChapter(
 	if (anyRevised) {
 		const text = states.map((state) => state.sceneText).join('\n\n')
 		const compiled = compileScript(text, {
-			...options.script,
+			...script,
+			makeId,
 			paragraphIds: chapter.paragraphs.map(({ id }) => id),
 			previous: draft.scenes.map(({ scene }) => scene),
 			sceneIds: draft.scenes

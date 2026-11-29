@@ -11,7 +11,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux'
-import { arr, obj, str } from '@earendil-works/pi-schema'
+import { arr, obj, str, unsafe } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
 	type AgentContext,
@@ -354,6 +354,62 @@ describe('agent kernel', () => {
 		}
 	})
 
+	it('reports a finish parse failure to the model and accepts its retry', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-finish-parse' })
+		try {
+			// Pi's first parse wraps the scalar twice; the kernel's parse wraps it
+			// once more, violating the schema's limit of two levels of nesting.
+			const output = obj({
+				values: unsafe({
+					$id: 'urn:novelive:finish-values',
+					items: { $ref: 'urn:novelive:finish-values' },
+					not: {
+						type: 'array',
+						contains: { type: 'array', contains: { type: 'array' } },
+					},
+				}),
+			})
+			const corrected = { values: [] }
+			let feedback: unknown
+			const responses: FauxResponseFactory[] = [
+				() =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', { values: 'entry' }),
+						{ stopReason: 'toolUse' },
+					),
+				(context) => {
+					feedback = context.messages.find(
+						(message) => message.role === 'toolResult',
+					)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', corrected),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			]
+			provider.setResponses(responses)
+			const result = await runAgent(
+				{ ...makeSpec(), output, verify: undefined },
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(feedback).toMatchObject({
+				toolName: 'submit_preview',
+				isError: true,
+				content: [
+					{
+						type: 'text',
+						text: expect.stringMatching(/resubmit[\s\S]*\/values/i),
+					},
+				],
+			})
+			expect(result).toMatchObject({ status: 'ok', value: corrected })
+			expect(provider.state.callCount).toBe(2)
+		} finally {
+			provider.unregister()
+		}
+	})
+
 	it('rejects invalid items per-item and accepts the rest on resubmission', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-per-item' })
 		try {
@@ -656,6 +712,66 @@ describe('agent kernel', () => {
 				expect(third.state.callCount).toBe(1)
 			} finally {
 				third.unregister()
+			}
+		} finally {
+			db.close()
+		}
+	})
+
+	it('reuses journal results without replaying tools over run-local state', async () => {
+		const db = openDb(directory)
+		let staged = 'opening'
+		const spec = makeSpec({
+			tools: [
+				{
+					name: 'stage_state',
+					label: 'stage_state',
+					description: 'Stage built from directives submitted so far.',
+					parameters: obj({}),
+					execute: async () => ({
+						content: [{ type: 'text' as const, text: staged }],
+						details: undefined,
+					}),
+				},
+			],
+		})
+		try {
+			seedWork(db)
+			const first = registerFauxProvider({ api: 'agrt-journal-local' })
+			try {
+				first.setResponses([
+					fauxAssistantMessage(fauxToolCall('stage_state', {}), {
+						stopReason: 'toolUse',
+					}),
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				])
+				const a = await runAgent(
+					spec,
+					{ chapter: 'ch01' },
+					ctxFor(first, { db }),
+				)
+				expect(a.status).toBe('ok')
+				expect(first.state.callCount).toBe(2)
+			} finally {
+				first.unregister()
+			}
+			// The run-local state the tool read has moved on; without
+			// verifyReadsOnReuse the finished run is still reused verbatim.
+			staged = 'after directives'
+			const second = registerFauxProvider({ api: 'agrt-journal-local' })
+			try {
+				second.setResponses([])
+				const b = await runAgent(
+					spec,
+					{ chapter: 'ch01' },
+					ctxFor(second, { db }),
+				)
+				expect(b.status).toBe('ok')
+				expect(second.state.callCount).toBe(0)
+			} finally {
+				second.unregister()
 			}
 		} finally {
 			db.close()

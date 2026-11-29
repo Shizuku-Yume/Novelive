@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { obj, str } from '@earendil-works/pi-schema'
 import { afterEach, expect, test } from 'vitest'
+import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {
 	renderFindings,
 	runSubagent,
@@ -666,6 +667,120 @@ test('an identical brief is reused from the journal without a second model call'
 		)
 		expect(reworded.status).toBe('done')
 		expect(calls).toHaveLength(2)
+	} finally {
+		db.close()
+	}
+})
+
+function mutableSourceTool(read: () => string): AgentTool {
+	const parameters = obj({ ids: str() })
+	const tool: AgentTool<typeof parameters> = {
+		name: 'read_source',
+		label: 'read_source',
+		description: 'Read source paragraphs.',
+		parameters,
+		async execute(_id, { ids }) {
+			return evidencePage('source', ['w1', 'ch0002', ids], read())
+		},
+	}
+	return tool
+}
+
+/** Script one investigation: read the source once, then submit findings. */
+function scriptInvestigation(
+	script: Parameters<typeof scriptedFetch>[0],
+): void {
+	const hasToolResult = (body: { messages?: WireMessage[] }) =>
+		(body.messages ?? []).some((message) => message.role === 'tool')
+	script.push(
+		{
+			kind: 'read',
+			match: (body) => isSubagentRequest(body) && !hasToolResult(body),
+			respond: () =>
+				toolCallChunks('call_read', 'read_source', { ids: 'p0102' }),
+		},
+		{
+			kind: 'finish',
+			match: (body) => isSubagentRequest(body) && hasToolResult(body),
+			respond: (body) => {
+				const page = flatten(
+					body.messages?.findLast(({ role }) => role === 'tool')?.content,
+				)
+				const evidenceId = /^Evidence: (ev:[^\n]+)/.exec(page)?.[1]
+				expect(evidenceId).toBeDefined()
+				return toolCallChunks('call_finish', 'submit_findings', {
+					...findingsArgs,
+					claims: [{ ...findingsArgs.claims[0], evidenceIds: [evidenceId] }],
+				})
+			},
+		},
+	)
+}
+
+test('an identical brief re-investigates once a source it read has changed', async () => {
+	const db = await openDb()
+	try {
+		let source = '第二章称「芸娘」。'
+		const tools = [mutableSourceTool(() => source)]
+		const script: Parameters<typeof scriptedFetch>[0] = []
+		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
+		const options = {
+			workId: 'w1',
+			language: 'zh-CN',
+			fetch: scriptedFetch(script, calls),
+			db,
+		}
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls.map(({ kind }) => kind)).toEqual(['read', 'finish'])
+
+		// Same brief over the same project state: served from the journal.
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls).toHaveLength(2)
+
+		// The author edits the chapter the specialist read: the same brief must
+		// investigate again instead of returning findings about the old text.
+		source = '第二章改称「阿芸」。'
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls.map(({ kind }) => kind)).toEqual([
+			'read',
+			'finish',
+			'read',
+			'finish',
+		])
+
+		// The fresh findings match the new state and are reusable again.
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls).toHaveLength(4)
+	} finally {
+		db.close()
+	}
+})
+
+test('a journaled run without recorded read digests is not reused', async () => {
+	const db = await openDb()
+	try {
+		const tools = [mutableSourceTool(() => '第二章称「芸娘」。')]
+		const script: Parameters<typeof scriptedFetch>[0] = []
+		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
+		const options = {
+			workId: 'w1',
+			language: 'zh-CN',
+			fetch: scriptedFetch(script, calls),
+			db,
+		}
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		// Runs journaled before reads were fingerprinted cannot prove what they
+		// saw: strip the fingerprint to simulate one.
+		db.exec(
+			`UPDATE agent_event SET payload_json = json_remove(payload_json, '$.read')
+			 WHERE kind = 'tool_result'`,
+		)
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls).toHaveLength(4)
 	} finally {
 		db.close()
 	}

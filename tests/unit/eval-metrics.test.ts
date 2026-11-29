@@ -8,8 +8,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { loadScript } from '../../tools/eval/lib/compare-orchestrate'
-import { type CollectSample, collectMetrics } from '../../tools/eval/metrics'
-import type { EvalReport } from '../../tools/eval/types'
+import {
+	type CollectSample,
+	collectMetrics,
+	mergeOrchestrationMetrics,
+} from '../../tools/eval/metrics'
+import type { EvalReport, SampleMetrics } from '../../tools/eval/types'
 
 let directory: string
 let projectDir: string
@@ -802,5 +806,117 @@ describe('report shape', () => {
 		})
 		expect(report.total.inputTokens).toBe(200)
 		expect(report.wallClockMs).toBe(120_000)
+	})
+})
+
+/* -------------------------------------------------------------- *
+ * Orchestration metrics (P2-8)
+ * -------------------------------------------------------------- */
+
+describe('orchestration metrics', () => {
+	test('reports null orchestration metrics on legacy databases without agent tables', async () => {
+		createProjectDb({ agentTables: false })
+		const { report } = await run({ samples: [sampleInput()] })
+		expect(report.samples.yesou.orchestration).toBeNull()
+		expect(report.orchestration).toBeNull()
+	})
+
+	test('computes run status rates, latency P50/P95, retries, duplicate scope runs, and cost per chapter', async () => {
+		const dbPath = createProjectDb({ agentTables: true })
+		insertUsage(dbPath, {
+			id: 'u-priced',
+			at: 1000,
+			purpose: 'write',
+			input: 1000,
+			output: 200,
+			costUsd: 0.4,
+			priced: true,
+		})
+		{
+			using db = new DatabaseSync(dbPath)
+			const insertRun = db.prepare(
+				`INSERT INTO agent_run (run_id, work_id, stage, scope_key, chapter_id, status, started_at, ended_at)
+				 VALUES (?, ?, 'writing', ?, 'ch1', ?, ?, ?)`,
+			)
+			insertRun.run('r1', workId, 'write:ch1:s1', 'interrupted', 1000, 1200)
+			insertRun.run('r2', workId, 'write:ch1:s1', 'ok', 2000, 2500)
+			insertRun.run('r3', workId, 'write:ch1:s2', 'partial', 3000, 4000)
+			insertRun.run('r4', workId, 'write:ch1:s3', 'escalated', 5000, 7000)
+			db.prepare(
+				`INSERT INTO agent_event (run_id, seq, kind, payload_json, at)
+				 VALUES ('r2', 1, 'retry', '{"attempt":1}', 2100),
+				        ('r3', 1, 'retry', '{"attempt":1}', 3100)`,
+			).run()
+		}
+
+		const { report } = await run({ samples: [sampleInput()] })
+		const orch = report.samples.yesou.orchestration
+		expect(orch).toEqual({
+			totalRuns: 4,
+			okRuns: 1,
+			partialRuns: 1,
+			escalatedRuns: 1,
+			interruptedRuns: 1,
+			okRate: 0.25,
+			partialRate: 0.25,
+			retryEvents: 2,
+			duplicateScopeRuns: 1,
+			// Durations sorted: [200, 500, 1000, 2000] -> P50=500, P95=2000
+			runLatencyP50Ms: 500,
+			runLatencyP95Ms: 2000,
+			runDurationsMs: [200, 500, 1000, 2000],
+			// costUsd 0.4 across 2 chapters (ch1, ch2) -> 0.2 per chapter
+			costPerChapterUsd: 0.2,
+		})
+		expect(report.orchestration).toEqual(orch)
+	})
+
+	test('pools raw run durations across samples for exact overall P50/P95', async () => {
+		createProjectDb({ agentTables: true })
+		const { report } = await run({ samples: [sampleInput()] })
+		const base = report.samples.yesou
+		const makeSample = (
+			sampleId: string,
+			durations: number[],
+			p50: number,
+			p95: number,
+		): SampleMetrics => ({
+			...base,
+			sampleId,
+			orchestration: {
+				totalRuns: durations.length,
+				okRuns: durations.length,
+				partialRuns: 0,
+				escalatedRuns: 0,
+				interruptedRuns: 0,
+				okRate: 1,
+				partialRate: 0,
+				retryEvents: 0,
+				duplicateScopeRuns: 0,
+				runLatencyP50Ms: p50,
+				runLatencyP95Ms: p95,
+				runDurationsMs: durations,
+				costPerChapterUsd: null,
+			},
+		})
+
+		// One large slow sample (10 runs @ 1000ms) + two tiny fast samples (1 run @ 100ms each)
+		// Median of sample P50s would wrongly be 100; pooled P50 across all 12 runs is 1000.
+		const mergedP50 = mergeOrchestrationMetrics([
+			makeSample('large', Array(10).fill(1000), 1000, 1000),
+			makeSample('tiny1', [100], 100, 100),
+			makeSample('tiny2', [100], 100, 100),
+		])
+		expect(mergedP50?.runLatencyP50Ms).toBe(1000)
+		expect(mergedP50?.runLatencyP95Ms).toBe(1000)
+
+		// 1 outlier (5000ms) among 40 total runs (39 @ 100ms):
+		// Max of sample P95s would wrongly be 5000; pooled P95 (38th of 40) is 100.
+		const mergedP95 = mergeOrchestrationMetrics([
+			makeSample('a', [...Array(19).fill(100), 5000], 100, 5000),
+			makeSample('b', Array(20).fill(100), 100, 100),
+		])
+		expect(mergedP95?.runLatencyP50Ms).toBe(100)
+		expect(mergedP95?.runLatencyP95Ms).toBe(100)
 	})
 })

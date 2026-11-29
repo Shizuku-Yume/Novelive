@@ -30,6 +30,8 @@ export type AgentRunStatus =
 export type AgentRunSummary = {
 	runId: string
 	parentRunId: string | null
+	workflowId: string
+	reusedFromRunId: string | null
 	stage: string
 	scopeKey: string
 	chapterId: string | null
@@ -111,6 +113,8 @@ function summarize(row: SqlRow): AgentRunSummary {
 	return {
 		runId: row.run_id as string,
 		parentRunId: textOrNull(row.parent_run_id),
+		workflowId: textOrNull(row.workflow_id) ?? (row.run_id as string),
+		reusedFromRunId: textOrNull(row.reused_from_run_id),
 		stage: row.stage as string,
 		scopeKey: row.scope_key as string,
 		chapterId: textOrNull(row.chapter_id),
@@ -135,6 +139,7 @@ export type AgentRunFilter = {
 	workId: string
 	chapterId?: string
 	stage?: string
+	workflowId?: string
 	/** Zero-based page index; pages are newest-first, `pageSize` rows each. */
 	page?: number
 	pageSize?: number
@@ -170,6 +175,10 @@ export function listAgentRuns(
 	if (filter.stage !== undefined) {
 		where.push('stage = ?')
 		args.push(filter.stage)
+	}
+	if (filter.workflowId !== undefined) {
+		where.push('(workflow_id = ? OR (workflow_id IS NULL AND run_id = ?))')
+		args.push(filter.workflowId, filter.workflowId)
 	}
 	const clause = where.join(' AND ')
 	const countRow = db
@@ -235,6 +244,7 @@ function summarizeEventPayload(kind: string, payload: unknown): unknown {
 	switch (kind) {
 		case 'request':
 			return {
+				modelCallId: stringField(payload, 'modelCallId') || undefined,
 				turn: numberField(payload, 'turn'),
 				stopReason: stringField(payload, 'stopReason'),
 				input: numberField(payload, 'input'),
@@ -244,11 +254,15 @@ function summarizeEventPayload(kind: string, payload: unknown): unknown {
 			}
 		case 'tool_call':
 			return {
+				modelCallId: stringField(payload, 'modelCallId') || undefined,
+				toolCallId: stringField(payload, 'toolCallId') || undefined,
 				tool: stringField(payload, 'tool'),
 				args: stringField(payload, 'args'),
 			}
 		case 'tool_result':
 			return {
+				modelCallId: stringField(payload, 'modelCallId') || undefined,
+				toolCallId: stringField(payload, 'toolCallId') || undefined,
 				tool: stringField(payload, 'tool'),
 				isError:
 					'isError' in payload &&
@@ -282,6 +296,7 @@ function summarizeEventPayload(kind: string, payload: unknown): unknown {
 			}
 		case 'retry':
 			return {
+				modelCallId: stringField(payload, 'modelCallId') || undefined,
 				attempt: numberField(payload, 'attempt'),
 				reason: stringField(payload, 'reason'),
 			}
@@ -342,7 +357,15 @@ export function agentRunStats(db: DatabaseSync, runId: string): AgentRunStats {
 		else if (row.kind === 'tool_call') stats.toolCalls++
 		else if (row.kind === 'compact') stats.compactions++
 		else if (row.kind === 'retry') stats.retries++
-		else if (row.kind === 'verify') {
+		else if (row.kind === 'model_attempt') {
+			const payload = parsePayloadJson(row.payload_json)
+			if (
+				payload !== null &&
+				typeof payload === 'object' &&
+				numberField(payload, 'attempt') > 1
+			)
+				stats.retries++
+		} else if (row.kind === 'verify') {
 			stats.verifyAttempts++
 			const payload = parsePayloadJson(row.payload_json)
 			if (
@@ -414,6 +437,7 @@ export function listRunsCommand(
 		workId: string
 		chapterId?: string
 		stage?: string
+		workflowId?: string
 		page?: number
 		pageSize?: number
 	},

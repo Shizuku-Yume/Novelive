@@ -9,6 +9,7 @@ import {
 	loadPrompt,
 	runStructured,
 } from '../agent/index.js'
+import type { AgentRunRecorder } from '../agent/kernel.js'
 import {
 	buildTextModel,
 	createTextStream,
@@ -71,6 +72,7 @@ export class ChatModels {
 		>,
 		prompt?: Message,
 		onEvent?: Parameters<Agent['subscribe']>[0],
+		recorder?: AgentRunRecorder,
 	) {
 		signal.throwIfAborted()
 		const model = buildTextModel(connection)
@@ -86,11 +88,14 @@ export class ChatModels {
 		})
 		const agent = new Agent({
 			...options,
-			streamFn: (current, context, streamOptions) =>
-				stream(current, context, {
-					...streamOptions,
-					cacheRetention: 'long',
-				}),
+			streamFn: (current, context, streamOptions) => {
+				const call = () =>
+					stream(current, context, {
+						...streamOptions,
+						cacheRetention: 'long',
+					})
+				return recorder ? recorder.traceModelCall(call) : call()
+			},
 			getApiKey: () => connection.apiKey,
 			initialState: {
 				...options.initialState,
@@ -132,6 +137,7 @@ export class ChatModels {
 		workId: string,
 		sessionId: string,
 		db?: KernelContext['db'],
+		parentRunId?: string,
 	): Promise<CompactionSummary | undefined> {
 		const prompt = loadPrompt('chat.compaction')
 		const transcript = transcriptLines(messages)
@@ -165,7 +171,7 @@ export class ChatModels {
 				},
 			},
 			{ transcript },
-			this.kernelContext(connection, signal, db),
+			{ ...this.kernelContext(connection, signal, db), parentRunId },
 		)
 		if (result.status === 'ok' || result.status === 'partial')
 			return result.value

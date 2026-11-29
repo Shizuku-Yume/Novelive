@@ -452,6 +452,14 @@ describe('session title generation through projectChat', () => {
 				JSON.stringify(request.toolChoice ?? '').includes('submit_title'),
 			)
 			expect(titleRequests).toHaveLength(1)
+			const runs = project.database
+				.prepare(
+					'SELECT prompt_id, workflow_id FROM agent_run WHERE work_id = ? ORDER BY prompt_id',
+				)
+				.all(ref.workId)
+			expect(runs).toHaveLength(2)
+			expect(runs[0].workflow_id).toEqual(expect.any(String))
+			expect(runs[1].workflow_id).toBe(runs[0].workflow_id)
 		} finally {
 			await chat.close()
 		}

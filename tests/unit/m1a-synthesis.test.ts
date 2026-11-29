@@ -3942,7 +3942,7 @@ test('rerun skips journal reuse while still recording agent_run and agent_event 
 				.get() as { count: number }
 		).count
 
-	// Run 1 & Run 2 settle the bible; Run 3 verifies normal journal reuse (0 new requests/rows).
+	// Run 1 & Run 2 settle the bible; Run 3 only records the reuse decisions.
 	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
 	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
 	const settledRequests = requestCount
@@ -3951,8 +3951,8 @@ test('rerun skips journal reuse while still recording agent_run and agent_event 
 
 	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
 	expect(requestCount).toBe(settledRequests)
-	expect(countRows('agent_run')).toBe(settledRuns)
-	expect(countRows('agent_event')).toBe(settledEvents)
+	expect(countRows('agent_run')).toBe(settledRuns + 4)
+	expect(countRows('agent_event')).toBe(settledEvents + 4)
 
 	// Rerun with identical inputs bypasses reuse (3 entity cards + 1 arcs) while still writing trace rows.
 	await synthesizeVolume(project, 'v1', chapters, {
@@ -3961,6 +3961,6 @@ test('rerun skips journal reuse while still recording agent_run and agent_event 
 		fetch,
 	})
 	expect(requestCount).toBe(settledRequests + 4)
-	expect(countRows('agent_run')).toBe(settledRuns + 4)
+	expect(countRows('agent_run')).toBe(settledRuns + 8)
 	expect(countRows('agent_event')).toBeGreaterThan(settledEvents)
 })

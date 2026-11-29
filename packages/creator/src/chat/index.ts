@@ -11,6 +11,7 @@ import {
 	startAgentRun,
 	stubOldToolResults,
 } from '../agent/index.js'
+import { withAgentWorkflow } from '../agent/trace-context.js'
 import type { CommandInput, CommandOutput, Proposal } from '../contract'
 import { buildTextModel, type TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
@@ -584,7 +585,10 @@ export class ChatService {
 			controller: new AbortController(),
 		}
 		this.active.set(sessionId, run)
-		run.task = this.generate(sessionId, run, historyHead, position, user)
+		run.task = withAgentWorkflow(
+			() => this.generate(sessionId, run, historyHead, position, user),
+			message.id,
+		)
 	}
 
 	/** recall_history: the originals stay in the database across compaction (spec §4.8). */
@@ -861,6 +865,7 @@ export class ChatService {
 					this.options.workId,
 					sessionId,
 					this.options.database,
+					recorder?.runId,
 				)
 				if (!summary) return
 				// Persist first: the stored compaction anchors reconstruction of
@@ -1042,12 +1047,17 @@ export class ChatService {
 						run.preview = assistantParts(event.message)
 						this.emit(sessionId, run, 'streaming')
 					} else if (event.type === 'tool_execution_start') {
-						recorder?.recordToolCall(event.toolName, event.args)
+						recorder?.recordToolCall(
+							event.toolName,
+							event.args,
+							event.toolCallId,
+						)
 					} else if (event.type === 'tool_execution_end') {
 						recorder?.recordToolResult(
 							event.toolName,
 							event.isError,
 							event.durationMs,
+							event.toolCallId,
 							typeof event.result?.details?.evidenceId === 'string'
 								? event.result.details.evidenceId
 								: undefined,
@@ -1092,6 +1102,7 @@ export class ChatService {
 						this.emit(sessionId, run, 'streaming')
 					}
 				},
+				recorder,
 			)
 			if (forcedWrapUp)
 				recorder.finalize('escalated', { reason: 'turn budget exhausted' })

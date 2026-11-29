@@ -430,6 +430,7 @@ function agentMetricsFromEvents(
 	let visualTotal = 0
 
 	for (const row of rows) {
+		if (row.kind === 'cache' || row.kind === 'model_attempt') continue
 		const runId = text(row.run_id)
 		if (runId !== null) runsSeen.add(runId)
 		let payload: Record<string, unknown> = {}

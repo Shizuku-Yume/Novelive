@@ -6,6 +6,7 @@ import type {
 	WorkPhase,
 } from '@novelive/format/model'
 import { AgentRunError } from '../../agent/index.js'
+import { withAgentWorkflow } from '../../agent/trace-context.js'
 import type { IssueKind } from '../../contract/errors'
 import { issueKinds } from '../../contract/errors'
 import type {
@@ -896,7 +897,10 @@ export class ChapterScheduler {
 		for (;;) {
 			const started = this.now()
 			try {
-				const value = await call(task.desensitized === 1, signal)
+				const value = await withAgentWorkflow(
+					() => call(task.desensitized === 1, signal),
+					task.run_id ?? undefined,
+				)
 				if (!this.current(task)) return null
 				this.step(task, purpose, started, 'completed')
 				return { ok: true, value }

@@ -21,6 +21,10 @@ import {
 	retryDelayMs,
 } from '@earendil-works/pi-ai/utils/retry'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
+import {
+	type ModelAttemptTrace,
+	modelAttemptTrace,
+} from '../../agent/trace-context.js'
 import type { MaskedConfig } from '../../config/index.js'
 import { createReplayFetch } from '../../replay/index.js'
 import { recordTextUsage } from '../../usage'
@@ -398,6 +402,8 @@ export function createTextStream(
 	const fetch = policy.fetch ?? createReplayFetch()
 	return (model, context, options) => {
 		const output = createAssistantMessageEventStream()
+		const trace = modelAttemptTrace.getStore()
+		let httpAttempts = 0
 		// streamSimple already clamps maxTokens into the context window with a
 		// usage-anchored estimate plus safety margin. `outputLimit` is the
 		// caller-side ceiling for the reasoning-retry raise: a reasoning-only
@@ -426,7 +432,9 @@ export function createTextStream(
 				error,
 			})
 		}
-		async function attempt(): Promise<void> {
+		async function attempt(
+			retryReason: ModelAttemptTrace['retryReason'] = null,
+		): Promise<void> {
 			if (options?.signal?.aborted) return fail('cancelled')
 			const headerDeadline =
 				options?.timeoutMs ??
@@ -450,6 +458,30 @@ export function createTextStream(
 			}
 			const buffered: AssistantMessageEvent[] = []
 			let live = false
+			let httpAttempt:
+				| {
+						number: number
+						started: number
+						transportFailedAt?: number
+						firstTokenMs: number | null
+				  }
+				| undefined
+			const finishAttempt = (outcome: string) => {
+				if (!trace || !httpAttempt) return
+				const { number, started, transportFailedAt, firstTokenMs } = httpAttempt
+				httpAttempt = undefined
+				trace({
+					attempt: number,
+					status: outcome,
+					retryReason,
+					httpStatus: status ?? null,
+					durationMs: Math.round(
+						(transportFailedAt ?? performance.now()) - started,
+					),
+					firstTokenMs,
+					streamed: live,
+				})
+			}
 			let result: AssistantMessage
 			const cacheRetention =
 				options?.cacheRetention === 'long' && !supportsLongCacheRetention(model)
@@ -466,14 +498,27 @@ export function createTextStream(
 					timeoutMs: headerDeadline,
 					maxRetries: 2,
 					fetch: async (input, init) => {
+						if (httpAttempt) {
+							finishAttempt(status === undefined ? 'network' : 'http_error')
+							retryReason = 'transport'
+						}
 						status = undefined
 						fields = ''
 						if (spendError) throw spendError
+						if (trace)
+							httpAttempt = {
+								number: ++httpAttempts,
+								started: performance.now(),
+								firstTokenMs: null,
+							}
 						const response = await fetch(input, init).catch((error) => {
+							if (httpAttempt) httpAttempt.transportFailedAt = performance.now()
 							if (error instanceof SpendBudgetError) spendError = error
 							throw error
 						})
 						status = response.status
+						if (httpAttempt && !response.ok)
+							httpAttempt.transportFailedAt = performance.now()
 						if (
 							!response.ok &&
 							response.headers.get('content-type')?.includes('json')
@@ -500,6 +545,14 @@ export function createTextStream(
 				for await (const event of stream) {
 					if (event.type === 'done' || event.type === 'error') continue
 					if (
+						httpAttempt?.firstTokenMs === null &&
+						((event.type === 'text_delta' && event.delta.trim()) ||
+							event.type === 'toolcall_delta')
+					)
+						httpAttempt.firstTokenMs = Math.round(
+							performance.now() - httpAttempt.started,
+						)
+					if (
 						!live &&
 						policy.streaming &&
 						((event.type === 'text_delta' && event.delta.trim()) ||
@@ -513,11 +566,16 @@ export function createTextStream(
 					else buffered.push(event)
 				}
 				result = await stream.result()
+			} catch (error) {
+				finishAttempt(options?.signal?.aborted ? 'cancelled' : 'internal')
+				throw error
 			} finally {
 				clearTimeout(timer)
 			}
-			if (spendError)
+			if (spendError) {
+				finishAttempt(spendError.code)
 				return fail(spendError.code, spendError.message, undefined, spendError)
+			}
 			// Failed transports report zero usage; recording those rows would
 			// write noise into the consumer-facing usage table, while a reply
 			// that actually carried billable usage must be attributed even when
@@ -553,8 +611,12 @@ export function createTextStream(
 				result.stopReason === 'aborted' ||
 				result.stopReason === 'pending'
 			const cancelled = options?.signal?.aborted
-			if (cancelled) return fail('cancelled', undefined, result)
+			if (cancelled) {
+				finishAttempt('cancelled')
+				return fail('cancelled', undefined, result)
+			}
 			if (reasoningOnly) {
+				finishAttempt('reasoning_limit')
 				// The raise is only worthwhile when it actually admits more output
 				// than the current cap. `streamSimple` clamps every request into
 				// the remaining context window, so compare what the clamp would
@@ -571,7 +633,7 @@ export function createTextStream(
 				if (!reasoningRetried && !live && canRaise) {
 					reasoningRetried = true
 					maxTokens = raised
-					return attempt()
+					return attempt('reasoning')
 				}
 				return fail('reasoning_limit', undefined, result)
 			}
@@ -583,6 +645,7 @@ export function createTextStream(
 					result.stopReason === 'toolUse' ||
 					result.stopReason === 'deferred')
 			) {
+				finishAttempt('completed')
 				const message = { ...result, usage }
 				for (const event of buffered) output.push(event)
 				// The terminal done event both resolves stream.result() and ends iteration.
@@ -621,6 +684,7 @@ export function createTextStream(
 					status !== 429 &&
 					isRetryableAssistantError(result))
 			const transient = code === 'network' && interrupted
+			finishAttempt(watchdog ? 'idle_timeout' : empty ? 'empty' : code)
 			if (!live && transient && turnRetries < (policy.turnRetries ?? 2)) {
 				turnRetries++
 				if (
@@ -630,7 +694,7 @@ export function createTextStream(
 					)
 				)
 					return fail('cancelled', undefined, result)
-				return attempt()
+				return attempt('stream')
 			}
 			if (transient)
 				console.warn('Model request failed after retries', {

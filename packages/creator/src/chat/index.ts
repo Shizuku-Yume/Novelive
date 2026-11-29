@@ -11,6 +11,7 @@ import {
 	startAgentRun,
 	stubOldToolResults,
 } from '../agent/index.js'
+import { withAgentWorkflow } from '../agent/trace-context.js'
 import type { CommandInput, CommandOutput, Proposal } from '../contract'
 import { buildTextModel, type TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
@@ -584,7 +585,10 @@ export class ChatService {
 			controller: new AbortController(),
 		}
 		this.active.set(sessionId, run)
-		run.task = this.generate(sessionId, run, historyHead, position, user)
+		run.task = withAgentWorkflow(
+			() => this.generate(sessionId, run, historyHead, position, user),
+			message.id,
+		)
 	}
 
 	/** recall_history: the originals stay in the database across compaction (spec §4.8). */

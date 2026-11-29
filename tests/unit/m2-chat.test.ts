@@ -581,6 +581,18 @@ test('parks a batch of proposals until every card is resolved, then resumes once
 	expect(resumed.status).toBe('done')
 	expect(fetches).toBe(before + 1)
 	expect(chat.work.writes).toBe(1)
+	const runs = chat.database
+		.prepare(
+			'SELECT workflow_id, scope_key FROM agent_run WHERE work_id = ? ORDER BY scope_key',
+		)
+		.all(workId)
+	expect(runs).toEqual([
+		{ workflow_id: event.message.id, scope_key: `chat-main:${sessionId}:1` },
+		{
+			workflow_id: event.message.id,
+			scope_key: `chat-main:${sessionId}:1:resume:1`,
+		},
+	])
 })
 
 test('writes a finished workflow job back into the session and wakes the controller', async () => {
@@ -1547,7 +1559,7 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 				})
 				const listResult = await traceTool.execute('trace-list', {
 					stage: 'chat',
-					workflowId: runs[0].run_id,
+					workflowId: headId,
 				})
 				const listText = contentText(listResult.content)
 				expect(listText).toContain(runs[0].run_id.slice(0, 8))

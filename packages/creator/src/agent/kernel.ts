@@ -925,24 +925,13 @@ async function execute<I extends InputLike, O>(
 	) {
 		let merged: unknown = values[0]
 		for (const value of values.slice(1)) merged = mergeOutput(merged, value)
-		const checked = validator.validate(merged)
-		if (!checked.ok) {
-			const reason = 'merged output did not match the output schema'
-			for (const error of checked.errors)
-				unresolved.push({ pointer: error.path, reason: error.message })
-			finalize('escalated', undefined, JSON.stringify(unresolved), reason)
-			return { status: 'escalated', reason, runId }
-		}
+		const value = merged as O
 		if (finishSucceeded && unresolved.length === 0) {
-			finalize('ok', JSON.stringify(checked.value))
-			return { status: 'ok', value: checked.value, runId }
+			finalize('ok', JSON.stringify(value))
+			return { status: 'ok', value, runId }
 		}
-		finalize(
-			'partial',
-			JSON.stringify(checked.value),
-			JSON.stringify(unresolved),
-		)
-		return { status: 'partial', value: checked.value, unresolved, runId }
+		finalize('partial', JSON.stringify(value), JSON.stringify(unresolved))
+		return { status: 'partial', value, unresolved, runId }
 	}
 	const reason =
 		finishAttempts > 0

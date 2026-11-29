@@ -300,8 +300,8 @@ describe('agent kernel', () => {
 		}
 	})
 
-	it('escalates when individually valid submissions merge into invalid output', async () => {
-		const provider = registerFauxProvider({ api: 'agrt-invalid-merge' })
+	it('allows accumulated results to exceed a per-submission array limit', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-merge-limit' })
 		try {
 			provider.setResponses(
 				['首次提交', '再次提交'].map((summary) =>
@@ -336,8 +336,11 @@ describe('agent kernel', () => {
 			)
 			expect(provider.state.callCount).toBe(2)
 			expect(result).toMatchObject({
-				status: 'escalated',
-				reason: expect.stringContaining('merged output'),
+				status: 'ok',
+				value: {
+					summary: '再次提交',
+					characters: [...validArgs.characters, ...validArgs.characters],
+				},
 			})
 		} finally {
 			provider.unregister()

@@ -716,6 +716,54 @@ describe('Kernel and transport integration with RunPolicy', () => {
 			execution.dispose()
 		}
 	})
+
+	test('transport refuses additional header fetch retries once shared RunExecution budget is exhausted mid-call', async () => {
+		const execution = createRunExecution({
+			retryOwner: 'scheduler',
+			maxRetries: 2,
+		})
+		try {
+			let calls = 0
+			const streamFn = createTextStream({
+				execution,
+				retryOwner: 'transport',
+				turnRetries: 0,
+				fetch: async () => {
+					calls += 1
+					// Simulate another concurrent/fallback step draining the remaining budget
+					// after the first retry is allowed.
+					if (calls === 2) {
+						execution.absorbRetries(1, 'transport', 'concurrent drain')
+					}
+					return new Response(
+						JSON.stringify({ error: { message: 'temporary 503' } }),
+						{
+							status: 503,
+							headers: {
+								'content-type': 'application/json',
+								'retry-after': '0',
+							},
+						},
+					)
+				},
+			})
+			const ctx = normalizeContext({
+				messages: [{ role: 'user', content: 'hello', timestamp: 1 }],
+			})
+			const result = await streamFn(fakeModel, ctx, {
+				apiKey: 'sk-test',
+				execution,
+			}).result()
+			expect(result.stopReason).toBe('error')
+			// 1 initial request + 1 allowed retry = 2 underlying fetches; the 2nd retry
+			// must be refused before hitting the network because budget reached 0.
+			expect(calls).toBe(2)
+			expect(execution.retriesUsed()).toBe(2)
+			expect(execution.remainingRetries()).toBe(0)
+		} finally {
+			execution.dispose()
+		}
+	})
 })
 
 describe('Subagent distinct outcomes and capability probing', () => {

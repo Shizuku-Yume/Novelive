@@ -576,8 +576,10 @@ export function createTextStream(
 					fetch: async (input, init) => {
 						headerFetchCount += 1
 						if (headerFetchCount > 1) {
+							if (!debitTransportRetry('header retry')) {
+								throw new Error('Retry budget exhausted')
+							}
 							headerRetries += 1
-							debitTransportRetry('header retry')
 						}
 						status = undefined
 						fields = ''

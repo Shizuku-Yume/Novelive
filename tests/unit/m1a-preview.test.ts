@@ -17,6 +17,7 @@ import {
 	connection,
 	editedChapter,
 } from '../fixtures/cassettes/m1a-preview/fixture'
+import { kernelRequestText, kernelSse } from '../fixtures/kernel-sse'
 
 let directory: string
 let root: string
@@ -269,6 +270,40 @@ test('a volume whose previews exceed the context window still yields a digest, a
 	expect(partials.length).toBeGreaterThan(0)
 	expect(partials.length).toBeLessThan(digestRequests.length)
 	expect(network).not.toHaveBeenCalled()
+})
+
+test('large-window previews split multibyte source without losing paragraphs', async () => {
+	using project = await Project.open(root)
+	const seen: string[] = []
+	const paragraphs = Array.from({ length: 12 }, () => '纸船'.repeat(3200))
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		const text = kernelRequestText(body)
+		const segment = /Chapter c1, segment \d+ of \d+:\n([\s\S]*)/.exec(text)
+		if (!segment) return kernelSse('submit_digest', { summary: 'Digest' })
+		seen.push(...Array.from(segment[1].matchAll(/\[(p\d+)\]/g), (m) => m[1]))
+		return kernelSse('submit_preview', {
+			summary: 'Reading notes',
+			characters: [],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	}
+	const result = await previewBook(
+		project,
+		[{ chapterId: 'c1', volumeId: 'v1', paragraphs }],
+		{
+			connection: { ...connection, contextWindow: 32768, maxOutputTokens: 512 },
+			language: 'zh-CN',
+			concurrency: 1,
+			fetch,
+		},
+	)
+	expect(seen).toEqual(
+		paragraphs.map((_, i) => `p${String(i + 1).padStart(4, '0')}`),
+	)
+	expect(result.previews).toHaveLength(1)
 })
 
 test('strict replay covers all chapters and per-volume facts on disk', async () => {

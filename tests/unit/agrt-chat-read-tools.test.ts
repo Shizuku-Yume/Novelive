@@ -1,12 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { normalizeContext } from '@earendil-works/pi-ai'
 import {
 	defaultWorkSettings,
 	formatVersion,
 	projectFiles,
 } from '@novelive/format/model'
 import { afterEach, expect, test } from 'vitest'
+import { fitAgentInput } from '../../packages/creator/src/agent/input-budget'
 import {
 	type ReadToolsOptions,
 	readTools,
@@ -290,6 +292,79 @@ test('search_bible and read_bible_entry read series-scope entries', async () => 
 	await expect(
 		run(tools, 'read_bible_entry', { kind: 'character', entryId: 'nobody' }),
 	).rejects.toThrow(/nobody.*not found/s)
+})
+
+test('Bible search cursors cover every matching entry visible under the agent quota', async () => {
+	const { project, tools } = await fixture()
+	const ids = Array.from(
+		{ length: 51 },
+		(_, index) => `term-${String(index).padStart(2, '0')}`,
+	)
+	await project.write(projectFiles.glossary({ level: 'series' }), {
+		formatVersion,
+		entries: ids.map((id) => ({
+			id,
+			original: '纸船旧名'.repeat(20),
+			written: '纸船别名'.repeat(20),
+			category: 'object',
+			status: 'confirmed' as const,
+			firstSeenChapter: 'ch0001',
+		})),
+	})
+	const visiblePage = async (
+		window: number,
+		limit: number,
+		cursor?: string,
+	) => {
+		const raw = await run(tools, 'search_bible', {
+			query: '纸船',
+			limit,
+			cursor,
+		})
+		const fitted = fitAgentInput(
+			normalizeContext({
+				messages: [
+					{
+						role: 'toolResult',
+						toolCallId: 'search',
+						toolName: 'search_bible',
+						isError: false,
+						content: [{ type: 'text', text: raw }],
+						timestamp: 0,
+					},
+				],
+			}),
+			window,
+			512,
+		)
+		const result = fitted?.context.messages[0]
+		return result?.role === 'toolResult' && result.content[0]?.type === 'text'
+			? result.content[0].text
+			: ''
+	}
+	const seen: string[] = []
+	let cursor: string | undefined
+	for (let i = 0; i < ids.length; i++) {
+		const visible = await visiblePage(4096, 50, cursor)
+		const matches = Array.from(
+			visible.matchAll(/glossary\/(term-\d+)/g),
+			(match) => match[1],
+		)
+		expect(matches.length).toBeGreaterThan(0)
+		seen.push(...matches)
+		cursor = /cursor "([0-9a-z]+)"/.exec(visible)?.[1]
+		if (!cursor) break
+	}
+	expect(seen).toEqual(ids)
+
+	const omitted = await visiblePage(2048, 50, '1')
+	expect(omitted).toContain(
+		'Retry separately with the same cursor and a lower limit',
+	)
+	expect(omitted).not.toMatch(/cursor "[0-9a-z]+"/)
+	const retried = await visiblePage(2048, 1, '1')
+	expect(retried).toContain('glossary/term-01')
+	expect(retried).toContain('cursor "2"')
 })
 
 test('list_assets pages through registered assets', async () => {

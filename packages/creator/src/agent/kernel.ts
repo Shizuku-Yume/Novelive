@@ -15,7 +15,11 @@ import type {
 	TranscriptContext,
 	Usage,
 } from '@earendil-works/pi-ai'
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
+import {
+	createAssistantMessageEventStream,
+	createInitialSystemMessage,
+	toToolDeclaration,
+} from '@earendil-works/pi-ai'
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
@@ -27,7 +31,7 @@ import {
 	textResultError,
 } from '../models/text/index.js'
 import { SpendBudgetError } from '../usage/spend.js'
-import { fitAgentInput } from './input-budget.js'
+import { fitAgentInput, remainingInputTokens } from './input-budget.js'
 import { AgentRunJournal, stableInputHash } from './journal.js'
 
 export type PromptRef = { id: string; version: number }
@@ -104,6 +108,8 @@ export interface AgentSpec<I extends InputLike, O> {
 	tools: AgentTool<object, unknown>[]
 	output: Schema<O>
 	verify?(output: O, input: I): Verdict<O>
+	/** Evidence-specific verifier for both new submissions and journal reuse. */
+	verifyReadEvidence?(output: O, evidenceIds: ReadonlySet<string>): Verdict<O>
 	budget: AgentBudget
 	onExhausted: 'finalize' | 'escalate'
 	/**
@@ -116,6 +122,49 @@ export interface AgentSpec<I extends InputLike, O> {
 	/** Prompt cache retention tier; defaults to `'short'`. Degrades to `'short'` if compat does not support long retention. */
 	cache?: 'short' | 'long'
 	scope: RunScope
+}
+
+function renderSystem(sections: SystemSection[]): string {
+	return sections
+		.map(({ title, body }) => `<${title}>\n${body}\n</${title}>`)
+		.join('\n\n')
+}
+
+function finishDeclaration<O>(spec: {
+	finishTool: FinishToolSpec
+	output: Schema<O>
+}) {
+	return {
+		...spec.finishTool,
+		parameters: spec.output as object,
+		constrainedSampling: { type: 'json_schema', strict: 'prefer' } as const,
+	}
+}
+
+export function initialAgentPayloadBudget<I extends InputLike, O>(
+	spec: Omit<AgentSpec<I, O>, 'scope'>,
+	scaffold: I,
+	model: Pick<Model<Api>, 'contextWindow' | 'maxTokens'>,
+): number {
+	const system = createInitialSystemMessage(
+		renderSystem(spec.system(scaffold)),
+		[...spec.tools, finishDeclaration(spec)].map(toToolDeclaration),
+	)
+	return remainingInputTokens(
+		[
+			...(system ? [system] : []),
+			{
+				role: 'user',
+				content: [
+					...spec.context(scaffold),
+					{ type: 'text', text: spec.task(scaffold) },
+				],
+				timestamp: 0,
+			},
+		],
+		model.contextWindow,
+		spec.budget.outputTokens ?? model.maxTokens,
+	)
 }
 
 export type StreamOptions = Omit<SimpleStreamOptions, 'toolChoice'> & {
@@ -519,6 +568,18 @@ export function runStructured<I extends InputLike, O>(
 	return execute(spec, input, ctx, true)
 }
 
+function cachedEvidenceIsValid<O>(
+	output: O,
+	verify: NonNullable<AgentSpec<InputLike, O>['verifyReadEvidence']>,
+	evidenceIds: ReadonlySet<string>,
+): boolean {
+	try {
+		return verify(output, evidenceIds).rejected.length === 0
+	} catch {
+		return false
+	}
+}
+
 type Failure =
 	| { kind: 'policy'; message: AssistantMessage }
 	| { kind: 'cancelled' }
@@ -544,7 +605,16 @@ async function execute<I extends InputLike, O>(
 			: undefined
 	if (journal && workId !== undefined && ctx.reuse !== false) {
 		const reused = journal.reuse<O>(workId, spec.scope.key, inputHash)
-		if (reused && reused !== 'interrupted') {
+		if (
+			reused &&
+			reused !== 'interrupted' &&
+			(!spec.verifyReadEvidence ||
+				cachedEvidenceIsValid(
+					reused.result,
+					spec.verifyReadEvidence,
+					journal.visibleEvidenceIds(reused.runId),
+				))
+		) {
 			if (reused.status === 'ok')
 				return { status: 'ok', value: reused.result, runId: reused.runId }
 			return {
@@ -574,11 +644,8 @@ async function execute<I extends InputLike, O>(
 		unresolvedRefs: 'reject',
 	})
 	const finishTool: AgentTool<object, unknown> = {
-		name: finishToolName,
+		...finishDeclaration(spec),
 		label: finishToolName,
-		description: spec.finishTool.description,
-		parameters: spec.output as object,
-		constrainedSampling: { type: 'json_schema', strict: 'prefer' },
 		execute: async (_toolCallId, params) => ({
 			content: [
 				{ type: 'text', text: `${finishToolName} output received; verifying.` },
@@ -587,12 +654,7 @@ async function execute<I extends InputLike, O>(
 		}),
 	}
 	const allTools: AgentTool<object, unknown>[] = [...spec.tools, finishTool]
-	const systemContent = spec
-		.system(input)
-		.map(
-			(section) => `<${section.title}>\n${section.body}\n</${section.title}>`,
-		)
-		.join('\n\n')
+	const systemContent = renderSystem(spec.system(input))
 	const initialUser: AgentMessage = {
 		role: 'user',
 		content: [...spec.context(input), { type: 'text', text: spec.task(input) }],
@@ -612,6 +674,8 @@ async function execute<I extends InputLike, O>(
 	let issues: Issue[] = []
 	let failure: Failure | null = null
 	const forced = () => providerTurns >= spec.budget.turns
+	const evidenceByCall = new Map<string, string>()
+	const visibleEvidence = new Set<string>()
 
 	// Requests pass through this wrapper: it clamps maxTokens against the real
 	// context measurement and switches to the provider-native forced tool choice
@@ -658,6 +722,22 @@ async function execute<I extends InputLike, O>(
 			return rejected
 		}
 		if (fitted.context !== context) emit('compact', { reason: 'input_quota' })
+		if (spec.verifyReadEvidence && evidenceByCall.size) {
+			for (const message of fitted.context.messages) {
+				if (message.role !== 'toolResult' || message.isError) continue
+				const evidenceId = evidenceByCall.get(message.toolCallId)
+				if (!evidenceId || visibleEvidence.has(evidenceId)) continue
+				if (
+					!message.content.some(
+						(part) =>
+							part.type === 'text' &&
+							part.text.startsWith(`Evidence: ${evidenceId}\n`),
+					)
+				)
+					continue
+				visibleEvidence.add(evidenceId)
+			}
+		}
 		const maxTokens = Math.min(
 			fitted.output,
 			clampMaxTokensToContext(model, fitted.context, requested),
@@ -713,9 +793,20 @@ async function execute<I extends InputLike, O>(
 			finishAttempts++
 			let verdict: Verdict<O> | { rejected: Issue[] }
 			try {
-				verdict = spec.verify
-					? spec.verify(parsed.value, input)
-					: { accepted: parsed.value, rejected: [] }
+				const checked = spec.verify?.(parsed.value, input) ?? {
+					accepted: parsed.value,
+					rejected: [],
+				}
+				const evidence = spec.verifyReadEvidence?.(
+					checked.accepted,
+					visibleEvidence,
+				)
+				verdict = evidence
+					? {
+							accepted: evidence.accepted,
+							rejected: [...checked.rejected, ...evidence.rejected],
+						}
+					: checked
 			} catch (error) {
 				verdict = {
 					rejected: [
@@ -732,6 +823,9 @@ async function execute<I extends InputLike, O>(
 					pointer: item.pointer,
 					reason: item.reason,
 				})),
+				...(spec.verifyReadEvidence
+					? { visibleEvidenceIds: [...visibleEvidence] }
+					: {}),
 			})
 			if ('accepted' in verdict) values.push(verdict.accepted)
 			if (verdict.rejected.length === 0) {
@@ -869,15 +963,24 @@ async function execute<I extends InputLike, O>(
 		agent.subscribe((event) => {
 			if (event.type === 'tool_execution_start')
 				recorder.recordToolCall(event.toolName, event.args)
-			if (event.type === 'tool_execution_end')
+			if (event.type === 'tool_execution_end') {
+				const evidenceId = event.result?.details?.evidenceId
+				if (
+					spec.verifyReadEvidence &&
+					!event.isError &&
+					typeof evidenceId === 'string' &&
+					/^ev:(?:source|script|bible)\/[^@\s]+@[a-f0-9]{24}:\d+-\d+$/.test(
+						evidenceId,
+					)
+				)
+					evidenceByCall.set(event.toolCallId, evidenceId)
 				recorder.recordToolResult(
 					event.toolName,
 					event.isError,
 					event.durationMs,
-					typeof event.result?.details?.evidenceId === 'string'
-						? event.result.details.evidenceId
-						: undefined,
+					typeof evidenceId === 'string' ? evidenceId : undefined,
 				)
+			}
 		})
 		return agent
 	}

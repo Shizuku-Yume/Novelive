@@ -76,6 +76,27 @@ function inputTokens(message: Message): number {
 	}
 }
 
+function inputAllowance(window: number, requestedOutput: number) {
+	const reply = Math.min(
+		requestedOutput,
+		4096,
+		Math.max(1, Math.floor(window / 8)),
+	)
+	const safety = Math.max(32, Math.ceil(window * 0.05))
+	return { limit: window - reply - safety, safety }
+}
+
+export function remainingInputTokens(
+	messages: readonly Message[],
+	window: number,
+	requestedOutput: number,
+): number {
+	return (
+		inputAllowance(window, requestedOutput).limit -
+		messages.reduce((sum, message) => sum + inputTokens(message), 0)
+	)
+}
+
 const omitted = '\n[context limited; some data was omitted]'
 const marker: TextContent = { type: 'text', text: omitted }
 const markerSize = blockSize(marker)
@@ -84,6 +105,7 @@ function fitContent(
 	content: Content,
 	maxBytes: number,
 	maxTokens: number,
+	pageRetry?: string,
 ): Content {
 	const sizes = content.map(blockSize)
 	const total = sizes.reduce(
@@ -94,6 +116,14 @@ function fitContent(
 		{ bytes: 0, tokens: 0 },
 	)
 	if (total.bytes <= maxBytes && total.tokens <= maxTokens) return content
+	if (pageRetry) {
+		const retry = { type: 'text', text: pageRetry } as const
+		const size = blockSize(retry)
+		if (size.bytes <= maxBytes && size.tokens <= maxTokens) return [retry]
+		return maxBytes >= markerSize.bytes && maxTokens >= markerSize.tokens
+			? [marker]
+			: [{ type: 'text', text: '' }]
+	}
 
 	let bytes = maxBytes - markerSize.bytes
 	let tokens = maxTokens - markerSize.tokens
@@ -118,6 +148,11 @@ function fitContent(
 	return fitted.length ? fitted : [{ type: 'text', text: '' }]
 }
 
+function biblePageRetry(toolName: string): string | undefined {
+	if (toolName === 'search_bible')
+		return '[Bible search page omitted. Retry separately with the same cursor and a lower limit.]'
+}
+
 /**
  * Keep system/tool declarations, the task, and tool-call/result pairs intact.
  * Measure the outgoing snapshot rather than provider usage from an older prefix.
@@ -129,13 +164,7 @@ export function fitAgentInput(
 	initialContextFallback: boolean | (() => Content) = false,
 ): { context: TranscriptContext; output: number } | null {
 	if (window <= 0) return { context, output: requestedOutput }
-	const reply = Math.min(
-		requestedOutput,
-		4096,
-		Math.max(1, Math.floor(window / 8)),
-	)
-	const safety = Math.max(32, Math.ceil(window * 0.05))
-	const limit = window - reply - safety
+	const { limit, safety } = inputAllowance(window, requestedOutput)
 	const toolBatchTokens = Math.max(0, Math.min(4096, Math.floor(limit * 0.35)))
 	const messages = [...context.messages]
 	let batchTokens = toolBatchTokens
@@ -152,6 +181,7 @@ export function fitAgentInput(
 			message.content,
 			Math.min(batchBytes, 8192),
 			Math.min(batchTokens, 2048),
+			biblePageRetry(message.toolName),
 		)
 		for (const block of content) {
 			const size = blockSize(block)
@@ -194,6 +224,7 @@ export function fitAgentInput(
 			message.content,
 			Number.POSITIVE_INFINITY,
 			Math.max(0, before - (used - limit)),
+			biblePageRetry(message.toolName),
 		)
 		messages[index] = { ...message, content }
 		used += contentTokens(content) - before

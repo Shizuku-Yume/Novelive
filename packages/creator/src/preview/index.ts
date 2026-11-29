@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { compile, obj, opt, str } from '@earendil-works/pi-schema'
 import {
 	type ChapterPreview,
@@ -16,6 +15,8 @@ import {
 	pool,
 	runStructured,
 } from '../agent/index.js'
+import { estimatedInputTokens } from '../agent/input-budget.js'
+import { initialAgentPayloadBudget } from '../agent/kernel.js'
 import { loadPrompt } from '../agent/prompts.js'
 import {
 	buildTextModel,
@@ -301,43 +302,6 @@ export async function previewBook(
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
-	// Real-token budgeting: reserve the model's own output allowance plus prompt
-	// overhead; what remains is the input room shared by overlap and new text.
-	// No character-per-token heuristics anywhere in the split path.
-	const outputReserve = Math.min(model.maxTokens, model.contextWindow >> 1)
-	const budget = model.contextWindow - outputReserve - 1024
-	if (budget < 1) throw new Error('Insufficient preview context')
-	// Digest input room comes from the model's output allowance and prompt
-	// overhead exactly like the segment budget above; the payload cap derives
-	// the stable prompt prefix (system + context wrapper + task) with real-token
-	// estimation so a chunk never pushes the assembled request beyond the
-	// window. No ctx/4-style divisors: the reserve is the model's maxTokens.
-	const digestOverhead =
-		estimateTextTokens(
-			digestSpec
-				.system({ language: options.language, volumeId: '', previews: '' })
-				.map(
-					(section) =>
-						`<${section.title}>\n${section.body}\n</${section.title}>`,
-				)
-				.join('\n\n'),
-		) +
-		estimateTextTokens(
-			// The part banner is the larger of the two context wrappers, so
-			// chunking never underestimates what a request really carries.
-			`Part 1 of 1 of the reading notes for volume , in reading order. Compress only this part; a later pass combines the partial summaries:\n`,
-		) +
-		estimateTextTokens(
-			digestSpec.task({
-				language: options.language,
-				volumeId: '',
-				previews: '',
-				part: { index: 0, count: 1 },
-			}),
-		)
-	const digestPayloadBudget = budget - digestOverhead
-	if (digestPayloadBudget < 1)
-		throw new Error('Insufficient digest context after prompt overhead')
 	const stream = createTextStream({ fetch: options.fetch })
 	const localAbort = new AbortController()
 	const signal = options.signal
@@ -409,7 +373,27 @@ export async function previewBook(
 							}),
 						)
 						const parts: SegmentOutput[] = []
-						for (const segment of segmentChapter(withIds, budget)) {
+						const budget = initialAgentPayloadBudget(
+							segmentSpec,
+							{
+								language: options.language,
+								preserveSourceWording: options.preserveSourceWording ?? false,
+								chapterId: chapter.chapterId,
+								segment: {
+									index: withIds.length - 1,
+									count: withIds.length,
+									overlap: [''],
+									paragraphs: [],
+								},
+							},
+							model,
+						)
+						if (budget < 1) throw new Error('Insufficient preview context')
+						for (const segment of segmentChapter(
+							withIds,
+							budget,
+							estimatedInputTokens,
+						)) {
 							signal.throwIfAborted()
 							const result = await runStructured(
 								{
@@ -493,7 +477,23 @@ export async function previewBook(
 			items: readonly string[],
 			depth: number,
 		): Promise<string> => {
-			const chunks = chunkDigestItems(items, digestPayloadBudget)
+			const digestPayloadBudget = initialAgentPayloadBudget(
+				digestSpec,
+				{
+					language: options.language,
+					volumeId,
+					previews: '',
+					part: { index: items.length - 1, count: items.length },
+				},
+				model,
+			)
+			if (digestPayloadBudget < 1)
+				throw new Error('Insufficient digest context after prompt overhead')
+			const chunks = chunkDigestItems(
+				items,
+				digestPayloadBudget,
+				estimatedInputTokens,
+			)
 			const summarize = async (
 				previews: string,
 				part: { index: number; count: number } | undefined,

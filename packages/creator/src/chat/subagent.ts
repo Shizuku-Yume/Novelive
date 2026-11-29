@@ -171,6 +171,30 @@ function subagentSpec(
 			`Goal:\n${goal}\n\nInvestigate with the available read-only tools and submit findings through submit_findings.`,
 		tools: tools.filter(({ name }) => specialistTools[role].has(name)),
 		output: findingsOutputSchema,
+		verifyReadEvidence: (findings, evidenceIds) => {
+			const accepted: Findings = { ...findings, claims: [] }
+			const rejected: {
+				item: Findings['claims'][number]
+				pointer: string
+				reason: string
+			}[] = []
+			for (const [index, claim] of findings.claims.entries()) {
+				if (
+					claim.evidenceIds.length &&
+					claim.evidenceIds.every((id) => evidenceIds.has(id))
+				) {
+					accepted.claims.push(claim)
+				} else {
+					rejected.push({
+						item: claim,
+						pointer: `/claims/${index}/evidenceIds`,
+						reason:
+							'Cite at least one evidence handle; every handle must come from a read result shown in this run. Put unsupported items in openQuestions.',
+					})
+				}
+			}
+			return { accepted, rejected }
+		},
 		budget: { turns: 15, softAt: 11 },
 		onExhausted: 'finalize',
 		cacheScope: 'key',

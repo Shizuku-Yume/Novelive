@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type { AssetRegistry } from '@novelive/format/model'
 import type { CommandInput, CommandOutput } from '../../contract'
+import type { Profile } from '../../pipeline/postprocess'
 import type { Project } from '../../project'
 
 type HistoryEntry = CommandOutput<'editor.history'>['entries'][number]
@@ -23,6 +25,17 @@ type Change = Omit<HistoryEntry, 'id' | 'at'>
  * for anything the lock granularity does not cover.
  */
 const queues = new Map<string, Promise<unknown>>()
+export const artRegistryResource = 'art-registry'
+
+type RedrawUpdate =
+	| { kind: 'registry'; assetId: string; imagePath: string }
+	| { kind: 'profile'; imagePath: string; profile: Profile }
+
+const redrawUpdatePrefix = 'redraw-update\n'
+
+export function encodeRedrawUpdate(update: RedrawUpdate) {
+	return redrawUpdatePrefix + JSON.stringify(update)
+}
 
 function lockKey(project: Project, resource: string) {
 	return `${project.root}:${resource}`
@@ -180,18 +193,21 @@ export async function writeAuditedFile(
 
 export async function writeAuditedFiles<T>(
 	project: Project,
-	files: Iterable<readonly [string, string]>,
+	files: Iterable<readonly [string, string | Uint8Array]>,
 	record: () => T,
+	ownerOnly = false,
 ) {
+	if (ownerOnly) await reconcileAuditedWrites(project, undefined, true)
 	const db = project.database
 	const intents = [...new Map(files)].map(([path, content]) => ({
 		id: randomUUID(),
 		path,
 		content,
+		ownerOnly: Number(ownerOnly),
 	}))
 	const current = latestIntent(db)
 	const insert = db.prepare(
-		'INSERT INTO file_write_intent (intent_id, path, content, created_at) VALUES (?, ?, ?, ?)',
+		'INSERT INTO file_write_intent (intent_id, path, content, created_at, owner_only) VALUES (?, ?, ?, ?, ?)',
 	)
 	for (;;) {
 		const attempt = auditedTransaction(db, () => {
@@ -201,7 +217,7 @@ export async function writeAuditedFiles<T>(
 			})
 			if (pending.length) return { status: 'pending' as const, pending }
 			for (const { id, path, content } of intents)
-				insert.run(id, path, content, Date.now())
+				insert.run(id, path, content, Date.now(), Number(ownerOnly))
 			return { status: 'committed' as const, result: record() }
 		})
 		if (attempt.status === 'committed') {
@@ -213,10 +229,16 @@ export async function writeAuditedFiles<T>(
 	}
 }
 
-type Intent = { id: string; path: string; content: string }
+type Intent = {
+	id: string
+	path: string
+	content: string | Uint8Array
+	ownerOnly: number
+}
 
 function latestIntent(db: DatabaseSync) {
-	return db.prepare(`SELECT intent_id AS id, path, content FROM file_write_intent
+	return db.prepare(`SELECT intent_id AS id, path, content, owner_only AS ownerOnly
+		FROM file_write_intent
 		WHERE path = ? ORDER BY rowid DESC LIMIT 1`)
 }
 
@@ -232,22 +254,64 @@ function auditedTransaction<T>(db: DatabaseSync, run: () => T): T {
 	}
 }
 
-async function materializeIntent(
+async function intentContent(
 	project: Project,
-	{ id, path, content }: Intent,
+	{ path, content, ownerOnly }: Intent,
 ) {
+	if (
+		!ownerOnly ||
+		typeof content !== 'string' ||
+		!content.startsWith(redrawUpdatePrefix)
+	)
+		return content
+	const update = JSON.parse(
+		content.slice(redrawUpdatePrefix.length),
+	) as RedrawUpdate
+	let document: unknown
+	try {
+		document = JSON.parse((await project.readFile(path)).toString())
+	} catch (error) {
+		if (
+			update.kind !== 'profile' ||
+			(error as NodeJS.ErrnoException).code !== 'ENOENT'
+		)
+			throw error
+		document = {}
+	}
+	if (update.kind === 'profile') {
+		return JSON.stringify({
+			...(document as Record<string, unknown>),
+			[update.imagePath]: { profile: update.profile },
+		})
+	}
+	const registry = document as AssetRegistry
+	const entry = registry.entries.find(
+		(entry) => entry.id === update.assetId && entry.path === update.imagePath,
+	)
+	if (entry) {
+		entry.status = 'drawn'
+		delete entry.mattingUnavailableIssue
+	}
+	return `${JSON.stringify(registry, null, '\t')}\n`
+}
+
+async function materializeIntent(project: Project, intent: Intent) {
+	const { id, path } = intent
 	const db = project.database
-	await project.writeFile(path, content, (install) =>
-		auditedTransaction(db, () => {
-			const current = db
-				.prepare(
-					'SELECT intent_id FROM file_write_intent WHERE path = ? ORDER BY rowid DESC LIMIT 1',
-				)
-				.get(path)
-			if (current?.intent_id !== id) return false
-			install()
-			return true
-		}),
+	await project.writeFile(
+		path,
+		await intentContent(project, intent),
+		(install) =>
+			auditedTransaction(db, () => {
+				const current = db
+					.prepare(
+						'SELECT intent_id FROM file_write_intent WHERE path = ? ORDER BY rowid DESC LIMIT 1',
+					)
+					.get(path)
+				if (current?.intent_id !== id) return false
+				install()
+				return true
+			}),
 	)
 	db.prepare(`DELETE FROM file_write_intent WHERE path = ? AND rowid <=
 		(SELECT rowid FROM file_write_intent WHERE intent_id = ?)`).run(path, id)
@@ -266,15 +330,23 @@ async function materializeIntent(
 export async function reconcileAuditedWrites(
 	project: Project,
 	matches: (path: string) => boolean = () => true,
+	ownerOnly = false,
 ) {
 	const rows = project.database
 		.prepare(
-			`SELECT intent_id AS id, path, content FROM file_write_intent
-			 WHERE rowid IN (SELECT MAX(rowid) FROM file_write_intent GROUP BY path)
+			`SELECT intent_id AS id, path, content, owner_only AS ownerOnly FROM file_write_intent
+			 WHERE owner_only = ?
+			   AND rowid IN (SELECT MAX(rowid) FROM file_write_intent GROUP BY path)
 			 ORDER BY rowid`,
 		)
-		.all() as Intent[]
+		.all(Number(ownerOnly)) as Intent[]
 	const selected = rows.filter(({ path }) => matches(path))
 	for (const row of selected) await materializeIntent(project, row)
 	return selected.length
+}
+
+export function recoverOwnerAuditedWrites(project: Project) {
+	return withResourceLock(project, artRegistryResource, () =>
+		reconcileAuditedWrites(project, undefined, true),
+	)
 }

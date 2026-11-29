@@ -1069,8 +1069,8 @@ export function chapterWorker(
 				target,
 			)
 		},
-		adoptImage: (assetId: string, source: string) =>
-			art().adopt(assetId, source),
+		adoptImage: (...args: Parameters<ArtProduction['adopt']>) =>
+			art().adopt(...args),
 		setModels(next: typeof models) {
 			models = next
 		},

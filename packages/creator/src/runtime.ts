@@ -286,16 +286,8 @@ export function createCreatorRuntime(
 		const project = await openBibleProject(dataDir, workId)
 		try {
 			const { projectChat } = await import('./chat/project')
-			const baseReplay: ReplayOptions | undefined = process.env
-				.NL_CHAT_CASSETTE_DIR
-				? {
-						directory: process.env.NL_CHAT_CASSETTE_DIR,
-						normalizeIds: true,
-						reuseRecorded: true,
-					}
-				: strictReplayOptions()
 			const chatReplay: ReplayOptions = {
-				...baseReplay,
+				...chatReplayOptions(),
 				spend: (request, send) => {
 					const active = runBudget
 					if (!active) return send(request, { tokens: 0, images: 0 })
@@ -319,7 +311,17 @@ export function createCreatorRuntime(
 					publish(envelope)
 				},
 				await revisionsFor(workId),
-				{ limiter },
+				{
+					limiter,
+					watchVolumeResynthesis: async (...args) =>
+						(await getProduction()).watchVolumeResynthesis(
+							project,
+							workId,
+							...args,
+						),
+				},
+				async (...args) =>
+					(await getProduction()).resynthesizeVolume(project, workId, ...args),
 			)
 			return { chat, project }
 		} catch (error) {
@@ -371,11 +373,19 @@ export function createCreatorRuntime(
 				() => runBudget,
 				options.stages,
 				limiter,
+				chatReplayOptions(),
 			),
 		)
 	}
 
 	const limiter: ProviderLimiter = options.limiter ?? createProviderLimiter()
+	function chatReplayOptions(): ReplayOptions | undefined {
+		const directory = process.env.NL_CHAT_CASSETTE_DIR
+		return directory
+			? { directory, normalizeIds: true, reuseRecorded: true }
+			: strictReplayOptions()
+	}
+
 	// Evaluation harnesses pass `options.runBudget` at construction; e2e tests
 	// install or update it via `debug.setRunBudget`. Production itself never
 	// sets a budget and reads no budget environment variables.

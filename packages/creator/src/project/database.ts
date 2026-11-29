@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 8
+export const projectDatabaseVersion = 9
 
 const checkpointTables = (stages: string) =>
 	[
@@ -48,6 +48,13 @@ const usageColumns = `
 		usage_cache_read INTEGER, usage_cache_write INTEGER, usage_reasoning INTEGER,
 		image_count INTEGER,
 		cost_usd REAL, cost_priced INTEGER NOT NULL DEFAULT 0 CHECK (cost_priced IN (0, 1))`
+const resynthesisJobs = `CREATE TABLE resynthesis_job (
+	proposal_id TEXT PRIMARY KEY REFERENCES proposal(proposal_id),
+	work_id TEXT NOT NULL REFERENCES work(work_id),
+	volume_id TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'done', 'failed'))
+) STRICT`
+
 const schema = `
 	CREATE TABLE work (
 		work_id TEXT PRIMARY KEY,
@@ -241,9 +248,11 @@ const schema = `
 	CREATE TABLE file_write_intent (
 		intent_id TEXT PRIMARY KEY,
 		path TEXT NOT NULL,
-		content TEXT NOT NULL,
-		created_at INTEGER NOT NULL
+		content ANY NOT NULL,
+		created_at INTEGER NOT NULL,
+		owner_only INTEGER NOT NULL DEFAULT 0
 	) STRICT;
+	${resynthesisJobs};
 	${productionCheckpointSchema.join(';\n')};
 `
 
@@ -355,6 +364,23 @@ const migrations: readonly Migration[] = [
 			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v7',
 			'DROP TABLE production_checkpoint_file_v7',
 			'DROP TABLE production_checkpoint_v7',
+		],
+	},
+	{
+		version: 9,
+		statements: [
+			'ALTER TABLE file_write_intent RENAME TO file_write_intent_v8',
+			`CREATE TABLE file_write_intent (
+				intent_id TEXT PRIMARY KEY,
+				path TEXT NOT NULL,
+				content ANY NOT NULL,
+				created_at INTEGER NOT NULL,
+				owner_only INTEGER NOT NULL DEFAULT 0
+			) STRICT`,
+			`INSERT INTO file_write_intent (rowid, intent_id, path, content, created_at)
+				SELECT rowid, intent_id, path, content, created_at FROM file_write_intent_v8`,
+			'DROP TABLE file_write_intent_v8',
+			resynthesisJobs,
 		],
 	},
 ]

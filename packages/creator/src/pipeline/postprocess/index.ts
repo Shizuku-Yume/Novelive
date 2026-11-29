@@ -135,7 +135,7 @@ interface AssetState {
 	profile?: Profile
 	error?: string
 }
-const profileStatePath = 'candidates/postprocess.json'
+export const profileStatePath = 'candidates/postprocess.json'
 export async function readProfiles(
 	project: Pick<Project, 'readFile'>,
 ): Promise<Record<string, AssetState>> {

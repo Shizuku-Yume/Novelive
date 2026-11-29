@@ -17,6 +17,12 @@ import {
 	runStructured,
 } from '../../agent/index.js'
 import {
+	artRegistryResource,
+	encodeRedrawUpdate,
+	withResourceLock,
+	writeAuditedFiles,
+} from '../../editor/history/storage'
+import {
 	type ImageConfig,
 	imageProvider,
 	imageReferenceLimit,
@@ -40,6 +46,7 @@ import { usagePhase } from '../../usage'
 import {
 	type Profile,
 	postprocess,
+	profileStatePath,
 	readProfiles,
 	recordProfile,
 } from '../postprocess'
@@ -190,7 +197,6 @@ async function auditPreview(image: Buffer) {
 const isMissing = (error: unknown) =>
 	error instanceof Error && 'code' in error && error.code === 'ENOENT'
 const baseKeep = ['脸型', '发型', '瞳色', '服装', '姿势', '取景', '画风']
-const registryWrites = new Map<string, Promise<unknown>>()
 const isDrawnBase = ({ type, status }: RegistryEntry) =>
 	status === 'drawn' && (type === 'character' || type === 'location')
 const styleAdvisoryPrompt = loadPrompt('art.review-style-advisory')
@@ -326,15 +332,7 @@ export class ArtProduction {
 	}
 
 	private writeRegistry<T>(operation: () => Promise<T>) {
-		const key = this.project.root
-		const previous = registryWrites.get(key)
-		const task = previous ? previous.then(operation, operation) : operation()
-		registryWrites.set(key, task)
-		const clear = () => {
-			if (registryWrites.get(key) === task) registryWrites.delete(key)
-		}
-		void task.then(clear, clear)
-		return task
+		return withResourceLock(this.project, artRegistryResource, operation)
 	}
 
 	async savePlaceholder(
@@ -475,7 +473,12 @@ export class ArtProduction {
 		})
 	}
 
-	adopt(id: string, source: string) {
+	adopt(
+		id: string,
+		source: string,
+		commit = (files: Map<string, string | Uint8Array>) =>
+			writeAuditedFiles(this.project, files, () => {}, true),
+	) {
 		return this.writeRegistry(async () => {
 			const registry = await this.registry()
 			const entry = registry.entries.find((item) => item.id === id)
@@ -484,14 +487,35 @@ export class ArtProduction {
 			const profile = isDrawnBase(entry)
 				? (profiles[entry.path]?.profile ?? this.resizeProfile())
 				: (profiles[source]?.profile ?? this.resizeProfile())
-			await this.project.writeFile(
-				entry.path,
-				await this.project.readFile(source),
-			)
-			await recordProfile(this.project, entry.path, profile)
-			entry.status = 'drawn'
-			delete entry.mattingUnavailableIssue
-			await this.persistRegistry(registry)
+			const files = new Map<string, string | Uint8Array>([
+				[entry.path, await this.project.readFile(source)],
+				[
+					profileStatePath,
+					encodeRedrawUpdate({
+						kind: 'profile',
+						imagePath: entry.path,
+						profile,
+					}),
+				],
+			])
+			if (entry.status !== 'drawn' || entry.mattingUnavailableIssue) {
+				const scope = await entryOwner(
+					this.project,
+					this.options.readScope ?? this.scope,
+					this.scope,
+					projectFiles.assetRegistry,
+					id,
+				)
+				files.set(
+					projectFiles.assetRegistry(scope).path,
+					encodeRedrawUpdate({
+						kind: 'registry',
+						assetId: id,
+						imagePath: entry.path,
+					}),
+				)
+			}
+			await commit(files)
 			return entry.path
 		})
 	}

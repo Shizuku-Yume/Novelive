@@ -29,7 +29,7 @@ import {
 	createTextStream,
 	type TextConnection,
 } from '../models/text'
-import type { Project } from '../project'
+import { encodeProjectDocument, type Project } from '../project'
 import { SourceIndex } from '../source-index'
 import { usagePhase } from '../usage'
 import { summarizeVolumeArcs } from './arcs'
@@ -56,6 +56,7 @@ import {
 	bibleEntryBases,
 	existing,
 	readBible,
+	readCommittedBible,
 	validatePatch,
 } from './patch'
 import { validateStylePatch } from './style-references'
@@ -150,6 +151,7 @@ export interface SynthesisOptions {
 	concurrency?: number
 	signal?: AbortSignal
 	fetch?: typeof globalThis.fetch
+	commitPublication?: () => void
 }
 
 const hash = (value: unknown) =>
@@ -504,7 +506,7 @@ export async function synthesizeVolume(
 	const digest = await existing(() =>
 		project.read(projectFiles.digest(volumeId)),
 	)
-	const bible = await readBible(project)
+	const bible = await readCommittedBible(project)
 	const contextBible = options.scope
 		? await readBible(project, options.scope)
 		: bible
@@ -1140,22 +1142,6 @@ export async function synthesizeVolume(
 		patch = filtered.patch
 		validationFailures.push(...filtered.failures)
 	}
-	const latest = await readBible(project)
-	let publicationBase:
-		| { kind: string; id: string; revision: string }[]
-		| undefined
-	const { conflicts, glossaryConflicts, consolidated } = await applyPatches(
-		project,
-		latest,
-		patch,
-		glossaryPatch,
-		chapterSet,
-		provenance,
-		(merged) => {
-			publicationBase = bibleEntryBases(merged)
-		},
-	)
-	const publishedBible = await readBible(project)
 	const failures: SynthesisFailure[] = [
 		...disambiguationVerdicts
 			.filter((verdict) => verdict.outcome === 'kept-on-failure')
@@ -1191,34 +1177,55 @@ export async function synthesizeVolume(
 			status: 'failed',
 			reason: arcs.reason,
 		})
-	const result: VolumeSynthesis = {
-		...skeleton,
-		biblePatch: patch.flatMap((item) => {
-			const merged = consolidated?.get(item)
-			return merged === null ? [] : [merged ?? item]
-		}),
+	let result!: VolumeSynthesis
+	await applyPatches(
+		project,
+		patch,
 		glossaryPatch,
-		conflicts,
-		glossaryConflicts,
-		...(arcs.status === 'ok' || arcs.status === 'partial'
-			? { arcs: arcs.value.arcs }
-			: {}),
-		...(failures.length ? { failures } : {}),
-		...(skipped > 0 ? { skipped } : {}),
-		bibleRevision: hash(publishedBible),
-		bibleBase: publicationBase,
-		baseVersion: 1,
-		inputFingerprint: synthesisInputFingerprint({
-			previews,
-			digestSummary: digest?.summary.trim() ?? '',
-			previousDigests: options.previousDigests,
-			language: options.language,
-			requirements: options.requirements,
-			model: options.connection.model,
-			incremental,
-		}),
-	}
-	await project.write(projectFiles.skeleton(volumeId), skeleton)
-	await project.write(files.result, result)
+		chapterSet,
+		provenance,
+		(
+			mergedBible,
+			{ conflicts, glossaryConflicts, consolidated },
+			output,
+			publishedBible,
+		) => {
+			options.signal?.throwIfAborted()
+			result = {
+				...skeleton,
+				biblePatch: patch.flatMap((item) => {
+					const merged = consolidated?.get(item)
+					return merged === null ? [] : [merged ?? item]
+				}),
+				glossaryPatch,
+				conflicts,
+				glossaryConflicts,
+				...(arcs.status === 'ok' || arcs.status === 'partial'
+					? { arcs: arcs.value.arcs }
+					: {}),
+				...(failures.length ? { failures } : {}),
+				...(skipped > 0 ? { skipped } : {}),
+				bibleRevision: hash(publishedBible),
+				bibleBase: bibleEntryBases(mergedBible),
+				baseVersion: 1,
+				inputFingerprint: synthesisInputFingerprint({
+					previews,
+					digestSummary: digest?.summary.trim() ?? '',
+					previousDigests: options.previousDigests,
+					language: options.language,
+					requirements: options.requirements,
+					model: options.connection.model,
+					incremental,
+				}),
+			}
+			const skeletonFile = projectFiles.skeleton(volumeId)
+			output.set(
+				skeletonFile.path,
+				encodeProjectDocument(skeletonFile, skeleton),
+			)
+			output.set(files.result.path, encodeProjectDocument(files.result, result))
+			return options.commitPublication
+		},
+	)
 	return result
 }

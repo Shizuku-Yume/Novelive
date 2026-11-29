@@ -603,7 +603,11 @@ test('parks a batch of proposals until every card is resolved, then resumes once
 	])
 })
 
-test('re-resolving an approved rewrite after interruption resumes the parked turn once', async () => {
+test.each([
+	'with a decision retry',
+	'without a decision retry',
+	'with a rejected sibling',
+])('resumes a committed rewrite after reopening %s', async (resume) => {
 	const rewrite = {
 		proposalId: 'rewrite-artifact',
 		workId,
@@ -614,6 +618,8 @@ test('re-resolving an approved rewrite after interruption resumes the parked tur
 	}
 	let fetches = 0
 	let applies = 0
+	const reasons =
+		resume === 'with a rejected sibling' ? ['Pacing', 'Tone'] : ['Pacing']
 	const committed = Promise.withResolvers<void>()
 	const interrupt = Promise.withResolvers<void>()
 	const chat = await openFixture({
@@ -624,22 +630,20 @@ test('re-resolving an approved rewrite after interruption resumes the parked tur
 					++fetches === 1
 						? {
 								role: 'assistant',
-								tool_calls: [
-									{
-										index: 0,
-										id: 'call_rewrite',
-										type: 'function',
-										function: {
-											name: 'propose_rewrite_scene',
-											arguments: JSON.stringify({
-												chapterId: rewrite.chapterId,
-												sceneId: rewrite.sceneId,
-												instruction: 'Tighten the dialogue',
-												reason: 'Pacing',
-											}),
-										},
+								tool_calls: reasons.map((reason, index) => ({
+									index,
+									id: `call_rewrite_${index}`,
+									type: 'function',
+									function: {
+										name: 'propose_rewrite_scene',
+										arguments: JSON.stringify({
+											chapterId: rewrite.chapterId,
+											sceneId: rewrite.sceneId,
+											instruction: 'Tighten the dialogue',
+											reason,
+										}),
 									},
-								],
+								})),
 							}
 						: { content: 'Rewrite approved.' }
 				const finish_reason = fetches === 1 ? 'tool_calls' : 'stop'
@@ -682,10 +686,30 @@ test('re-resolving an approved rewrite after interruption resumes the parked tur
 		session: { sessionId },
 	} = await chat.call('chat.create', { workId })
 	const head = await chat.send(sessionId, 'Suggest a rewrite')
-	const card = (await chat.done(head)).message.parts.find(
-		(part) => part.type === 'proposal',
+	const { parts } = (await chat.done(head)).message
+	const card = parts.find(
+		(part) => part.type === 'proposal' && part.proposal.prompt === 'Pacing',
 	)
-	if (!card) throw new Error('Expected a rewrite proposal')
+	if (card?.type !== 'proposal') throw new Error('Expected a rewrite proposal')
+	if (resume === 'with a rejected sibling') {
+		const sibling = parts.find(
+			(part) => part.type === 'proposal' && part.proposal.prompt === 'Tone',
+		)
+		if (sibling?.type !== 'proposal')
+			throw new Error('Expected a sibling proposal')
+		await expect(
+			chat.call('proposal.resolve', {
+				workId,
+				proposalId: sibling.proposal.id,
+				decision: { kind: 'reject' },
+			}),
+		).resolves.toMatchObject({ proposal: { status: 'rejected' } })
+	}
+	await chat.reopen()
+	expect(await chat.call('chat.get', { workId, sessionId })).toMatchObject({
+		headId: head,
+		status: 'idle',
+	})
 	const decision = {
 		workId,
 		proposalId: card.proposal.id,
@@ -708,17 +732,26 @@ test('re-resolving an approved rewrite after interruption resumes the parked tur
 		interrupt.resolve()
 		await applying
 	}
-	await chat.reopen()
 	const start = chat.events.length
-	await expect(chat.call('proposal.resolve', decision)).resolves.toMatchObject({
-		proposal: { status: 'approved' },
-		rewrite,
+	await chat.reopen()
+	if (resume === 'with a decision retry') {
+		await expect(
+			chat.call('proposal.resolve', decision),
+		).resolves.toMatchObject({
+			proposal: { status: 'approved' },
+			rewrite,
+		})
+		await expect(
+			chat.call('proposal.resolve', decision),
+		).resolves.toMatchObject({
+			proposal: { status: 'approved' },
+			rewrite,
+		})
+	}
+	expect((await chat.done(head, start)).message.parts).toContainEqual({
+		type: 'text',
+		text: 'Rewrite approved.',
 	})
-	await expect(chat.call('proposal.resolve', decision)).resolves.toMatchObject({
-		proposal: { status: 'approved' },
-		rewrite,
-	})
-	await chat.done(head, start)
 	expect(fetches).toBe(2)
 	await chat.reopen()
 	await chat.call('proposal.resolve', decision)

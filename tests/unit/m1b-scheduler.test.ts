@@ -8,6 +8,7 @@ import { productionQueueSchema } from '../../packages/creator/src/contract/queue
 import { testTextConnection } from '../../packages/creator/src/models/text'
 import { ArtProduction } from '../../packages/creator/src/pipeline/art'
 import { Project } from '../../packages/creator/src/project'
+import { recoverProductionCheckpoints } from '../../packages/creator/src/project/production-checkpoint'
 import {
 	ChapterScheduler,
 	ProductionTaskError,
@@ -811,6 +812,7 @@ test.each([false, true])(
 		).rejects.toThrow('crash after candidate installation')
 
 		project = await Project.open(root)
+		await recoverProductionCheckpoints(project)
 		const restarted = new ScriptedWorker(manifest)
 		restarted.pickAssetCandidate = install
 		vi.spyOn(restarted, 'isDrawn').mockImplementation(
@@ -843,6 +845,7 @@ test.each([false, true])(
 		second.dispose()
 		project.close()
 		project = await Project.open(root)
+		await recoverProductionCheckpoints(project)
 		const third = open(new ScriptedWorker(manifest))
 		await third.idle()
 		expect(settled()).toEqual(result)

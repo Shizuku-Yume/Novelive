@@ -1900,6 +1900,34 @@ test.each([
 		await queue.idle()
 		expect(reached).toBe(true)
 
+		if (killPoint === 'before first file') {
+			using observer = await Project.open(projectDir)
+			expect(
+				observer.database
+					.prepare('SELECT status FROM production_checkpoint')
+					.get()?.status,
+			).toBe('pending')
+			await expect(observer.readFile(draft)).rejects.toMatchObject({
+				code: 'ENOENT',
+			})
+		}
+		async function restartOwner() {
+			const owner = createProduction(
+				directory,
+				config,
+				undefined,
+				() => {},
+				() => {},
+			)
+			try {
+				await owner.remember(workId, projectDir)
+				if (killPoint === 'before first file') await owner.playerStatus(workId)
+				else await owner.getQueue()
+			} finally {
+				await owner.close()
+			}
+		}
+
 		const ledger = projectFiles.ledger(chapterId)
 		if (failure === 'recovery write') {
 			const recoveryWrite = Project.prototype.writeFile
@@ -1910,12 +1938,13 @@ test.each([
 					await recoveryWrite.call(this, path, bytes)
 				})
 			try {
-				project = await Project.open(projectDir)
+				await restartOwner()
 				expect(spy).toHaveBeenCalledWith(ledger.path, expect.any(Uint8Array))
 			} finally {
 				spy.mockRestore()
 			}
-		} else project = await Project.open(projectDir)
+		} else await restartOwner()
+		project = await Project.open(projectDir)
 		try {
 			const verify = () => {
 				expect(
@@ -1957,16 +1986,17 @@ test.each([
 			}
 			if (phase === 'write') expect(suggestions).toHaveLength(1)
 			project.close()
+			await restartOwner()
 			project = await Project.open(projectDir)
 			expect(verify()).toEqual(suggestions)
-			const next = new ScriptedWorker()
-			const restarted = new ChapterScheduler(project.database, next)
 			if (failure === 'recovery write')
 				expect(
 					project.database
 						.prepare("SELECT status FROM task WHERE kind = 'chapter'")
 						.get()?.status,
 				).toBe('interrupted')
+			const next = new ScriptedWorker()
+			const restarted = new ChapterScheduler(project.database, next)
 			restarted.continue(workId)
 			await restarted.idle()
 			expect(next.calls[0]).toBe(`${resumesAt}:${chapterId}`)

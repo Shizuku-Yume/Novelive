@@ -25,7 +25,6 @@ import {
 } from '../source-index'
 import { openProjectDatabase, ProjectTasks } from './database'
 import { ProjectError } from './error'
-import { recoverProductionCheckpoints } from './production-checkpoint'
 
 export { ProjectError } from './error'
 
@@ -148,7 +147,6 @@ export class Project {
 		// file half never landed before the last close — the database is the
 		// source of truth and the intent rows carry the full content.
 		await reconcileAuditedWrites(project)
-		await recoverProductionCheckpoints(project)
 		if (needsSourceIndexBackfill(project.database)) {
 			await backfillSourceIndex(project)
 			markSourceIndexBackfilled(project.database)

@@ -33,6 +33,7 @@ import {
 } from '../usage/spend'
 import { Project } from './index'
 import { loadPlayerChapter, loadPlayerStatus } from './player'
+import { recoverProductionCheckpoints } from './production-checkpoint'
 import {
 	chapterWorker,
 	productionBible,
@@ -104,7 +105,7 @@ export function createProduction(
 	const jobs = new Set<Promise<unknown>>()
 	const shutdown = new AbortController()
 	const chapterRecords = new Map<string, EventEnvelope[]>()
-	const recoveredProjects = new Set<string>()
+	const recoveredProjects = new Map<string, Promise<void>>()
 	const preparations = new Map<string, ReturnType<typeof startPreparation>>()
 	const visualChanges = new Map<
 		string,
@@ -231,19 +232,27 @@ export function createProduction(
 	}
 
 	function recoverProject(project: Project) {
-		if (recoveredProjects.has(project.root)) return
-		recoverChapterWork(project.database)
-		project.database
-			.prepare(
-				`UPDATE work AS pending SET status = 'paused', pause_reason = 'crashed'
+		const prior = recoveredProjects.get(project.root)
+		if (prior) return prior
+		const recovery = (async () => {
+			await recoverProductionCheckpoints(project)
+			recoverChapterWork(project.database)
+			project.database
+				.prepare(
+					`UPDATE work AS pending SET status = 'paused', pause_reason = 'crashed'
 				WHERE status = 'queued'
 				AND NOT EXISTS (SELECT 1 FROM chapter WHERE work_id = pending.work_id)
 				AND EXISTS (SELECT 1 FROM work AS interrupted
 					WHERE status = 'paused' AND pause_reason = 'crashed'
 					AND EXISTS (SELECT 1 FROM chapter WHERE work_id = interrupted.work_id))`,
-			)
-			.run()
-		recoveredProjects.add(project.root)
+				)
+				.run()
+		})().catch((error) => {
+			recoveredProjects.delete(project.root)
+			throw error
+		})
+		recoveredProjects.set(project.root, recovery)
+		return recovery
 	}
 
 	async function restore() {
@@ -255,7 +264,7 @@ export function createProduction(
 				.filter((file) => file.isFile())
 				.map(async ({ name: workId }) => {
 					using project = await Project.open(await directory(workId))
-					recoverProject(project)
+					await recoverProject(project)
 					const row = project.database
 						.prepare('SELECT title FROM work WHERE work_id = ?')
 						.get(workId) as { title: string } | undefined
@@ -407,7 +416,7 @@ export function createProduction(
 		const project = await Project.open(await directory(workId))
 		let scheduler: ChapterScheduler | undefined
 		try {
-			recoverProject(project)
+			await recoverProject(project)
 			const link = await identity(project, workId)
 			const { volumeId } = link
 			const work = await project.read(projectFiles.work(volumeId, workId))
@@ -985,6 +994,7 @@ export function createProduction(
 		},
 		async playerStatus(workId: string, selected?: string) {
 			const linked = await existing(() => readFile(binding(workId), 'utf8'))
+			if (linked) await ready()
 			return loadPlayerStatus(
 				linked ?? selected ?? fail('not_found', '请选择本地工程'),
 				workId,
@@ -992,6 +1002,7 @@ export function createProduction(
 		},
 		async player(workId: string, selected?: string, chapterId?: string) {
 			const linked = await existing(() => readFile(binding(workId), 'utf8'))
+			if (linked) await ready()
 			return {
 				...(await loadPlayerChapter(
 					linked ?? selected ?? fail('not_found', '请选择本地工程'),

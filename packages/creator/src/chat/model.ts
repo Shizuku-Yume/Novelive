@@ -193,7 +193,7 @@ export class ChatModels {
 			summaryTask +
 			JSON.stringify({ ...summaryTool, parameters: compactionSummarySchema }) +
 			' '.repeat(224)
-		const estimate = (transcript: string) =>
+		const outputLimit = (transcript: string, requested: number) =>
 			clampMaxTokensToContext(
 				model,
 				normalizeContext({
@@ -201,9 +201,11 @@ export class ChatModels {
 						{ role: 'system', content: framing + transcript, timestamp: 0 },
 					],
 				}),
-				requestedReply,
+				requested,
 			)
-		const reply = estimate('')
+		const roomAfterFraming = outputLimit('', 2 * requestedReply)
+		const reply = Math.floor(roomAfterFraming / 2)
+		if (reply === 0) return undefined
 		const raw = transcriptLines(messages)
 		let low = 0
 		let high = Math.min(
@@ -212,7 +214,8 @@ export class ChatModels {
 		)
 		while (low < high) {
 			const middle = Math.ceil((low + high) / 2)
-			if (estimate(trimTranscript(raw, middle)) >= reply) low = middle
+			if (outputLimit(trimTranscript(raw, middle), reply) === reply)
+				low = middle
 			else high = middle - 1
 		}
 		const transcript = trimTranscript(raw, low)

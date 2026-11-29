@@ -1132,7 +1132,12 @@ test('recalls compacted-away history through the recall_history tool', async () 
 	).toBe(true)
 })
 
-test('compacts the active first tool chain at a complete batch and restores it on reopen', async () => {
+test.each([8192, 5400])(
+	'compacts the active first tool chain at a complete batch and restores it on reopen with a %i-token summary window',
+	verifyFirstTurnCompaction,
+)
+
+async function verifyFirstTurnCompaction(summaryWindow: number) {
 	type RequestMessage = {
 		role: string
 		content?: string | { text?: string }[]
@@ -1151,7 +1156,7 @@ test('compacts the active first tool chain at a complete batch and restores it o
 		mainModel: () => ({ ...model, contextWindow: 9000, maxOutputTokens: 32 }),
 		summaryModel: () => ({
 			...model,
-			contextWindow: 8192,
+			contextWindow: summaryWindow,
 			maxOutputTokens: 1024,
 		}),
 		readTools: [
@@ -1245,7 +1250,11 @@ test('compacts the active first tool chain at a complete batch and restores it o
 				]
 				const usage =
 					!summarize && requests.length === 3
-						? { prompt_tokens: 8900, completion_tokens: 10, total_tokens: 8910 }
+						? {
+								prompt_tokens: 8900,
+								completion_tokens: 10,
+								total_tokens: 8910,
+							}
 						: undefined
 				return new Response(
 					`data: ${JSON.stringify({ choices, usage })}\n\ndata: [DONE]\n\n`,
@@ -1261,11 +1270,17 @@ test('compacts the active first tool chain at a complete batch and restores it o
 	expect((await chat.done(first)).status).toBe('done')
 	const payloadBytes = (messages: RequestMessage[]) =>
 		Buffer.byteLength(JSON.stringify(messages))
-	console.info(
-		`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
-	)
+	if (summaryWindow === 8192)
+		console.info(
+			`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
+		)
 	expect(summaries).toHaveLength(2)
-	expect(summaryOutputLimits).toEqual([1024, 1024])
+	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024, 1024])
+	else
+		for (const limit of summaryOutputLimits) {
+			expect(limit).toBeGreaterThanOrEqual(128)
+			expect(limit).toBeLessThan(Math.floor(summaryWindow / 8))
+		}
 	expect(summaries[0]).toContain('Find the first-turn evidence.')
 	expect(summaries[0]).toContain('transcript data was omitted')
 	expect(summaries[0]).toContain('reader evidence')
@@ -1306,7 +1321,7 @@ test('compacts the active first tool chain at a complete batch and restores it o
 	expect(requests[4].flatMap((message) => message.tool_call_id ?? [])).toEqual([
 		'latest',
 	])
-})
+}
 
 test('survives a failing summarizer and compacts on a later run', async () => {
 	const sse = (events: unknown[]) =>

@@ -9,6 +9,18 @@ import type { CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
 import { Project } from '../project'
 
+export type {
+	ModelPrice,
+	TaskBudget,
+	TaskBudgetLimits,
+	TaskBudgetSnapshot,
+} from './task-budget.js'
+export {
+	createTaskBudget,
+	defaultChatTaskBudget,
+	TaskBudgetError,
+} from './task-budget.js'
+
 type Phase = ProductionUsage['phase']
 const context = new AsyncLocalStorage<{
 	project: Project

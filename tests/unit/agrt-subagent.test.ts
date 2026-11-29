@@ -461,7 +461,7 @@ test('specialist revalidates every cached citation against the original run', as
 	expect(calls).toBe(4)
 })
 
-test('runSubagent yields partial findings when the specialist never submits', async () => {
+test('runSubagent yields partial status when the specialist never submits', async () => {
 	const db = await openDb()
 	try {
 		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
@@ -479,6 +479,7 @@ test('runSubagent yields partial findings when the specialist never submits', as
 			db,
 		})
 		expect(outcome.status).toBe('partial')
+		expect(outcome.reason).toBeTruthy()
 		expect(outcome.findings.claims).toHaveLength(0)
 		// The 15-turn budget bounded the run: far fewer than the scripted 24 replies.
 		expect(calls.length).toBeLessThanOrEqual(18)

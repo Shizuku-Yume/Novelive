@@ -5,8 +5,11 @@ import {
 } from '@earendil-works/pi-agent-core'
 import { cleanupSessionResources, type Message } from '@earendil-works/pi-ai'
 import {
+	createRunExecution,
+	getRolePolicy,
 	type AgentContext as KernelContext,
 	loadPrompt,
+	type RunPolicy,
 	runStructured,
 } from '../agent/index.js'
 import type { AgentRunRecorder } from '../agent/kernel.js'
@@ -14,6 +17,7 @@ import {
 	buildTextModel,
 	createTextStream,
 	type TextConnection,
+	TextModelError,
 	textResultError,
 } from '../models/text'
 import { createReplayFetch, type ReplayOptions } from '../replay'
@@ -73,54 +77,80 @@ export class ChatModels {
 		prompt?: Message,
 		onEvent?: Parameters<Agent['subscribe']>[0],
 		recorder?: AgentRunRecorder,
+		fetchOverride?: typeof globalThis.fetch,
+		policy?: Omit<RunPolicy, 'signal'>,
 	) {
-		signal.throwIfAborted()
-		const model = buildTextModel(connection)
-		const canSeeImages = model.input.includes('image')
-		const initialMessages = options.initialState?.messages?.map((message) =>
-			canSeeImages ? message : stripImagesForTextOnly(message),
-		)
-		const safePrompt =
-			prompt && !canSeeImages ? stripImagesForTextOnly(prompt) : prompt
-		const stream = createTextStream({
-			fetch: this.fetch,
-			streaming: true,
+		const execution = createRunExecution({
+			...getRolePolicy('chat.main'),
+			...policy,
+			signal,
 		})
-		const agent = new Agent({
-			...options,
-			streamFn: (current, context, streamOptions) => {
-				const call = () =>
-					stream(current, context, {
-						...streamOptions,
-						cacheRetention: 'long',
-					})
-				return recorder ? recorder.traceModelCall(call) : call()
-			},
-			getApiKey: () => connection.apiKey,
-			initialState: {
-				...options.initialState,
-				...(initialMessages !== undefined ? { messages: initialMessages } : {}),
-				model,
-			},
-		})
-		const abort = () => agent.abort()
-		signal.addEventListener('abort', abort, { once: true })
-		const unsubscribe = onEvent && agent.subscribe(onEvent)
 		try {
-			if (safePrompt) await agent.prompt(safePrompt)
-			else await agent.continue()
+			if (execution.timedOut() || execution.isExpired())
+				throw new TextModelError(
+					'timed_out',
+					'[timed_out] Model request timed out',
+				)
 			signal.throwIfAborted()
-			if (agent.state.errorMessage) {
-				const last = agent.state.messages.at(-1)
-				if (last?.role === 'assistant')
-					throw textResultError(last, agent.state.errorMessage)
-				throw new Error(agent.state.errorMessage)
+			const model = buildTextModel(connection)
+			const canSeeImages = model.input.includes('image')
+			const initialMessages = options.initialState?.messages?.map((message) =>
+				canSeeImages ? message : stripImagesForTextOnly(message),
+			)
+			const safePrompt =
+				prompt && !canSeeImages ? stripImagesForTextOnly(prompt) : prompt
+			const stream = createTextStream({
+				fetch: fetchOverride ?? this.fetch,
+				streaming: true,
+				execution,
+				...(policy?.idleMs !== undefined ? { idleMs: policy.idleMs } : {}),
+			})
+			const agent = new Agent({
+				...options,
+				streamFn: (current, context, streamOptions) => {
+					const call = () =>
+						stream(current, context, {
+							...streamOptions,
+							cacheRetention: 'long',
+							execution,
+						})
+					return recorder ? recorder.traceModelCall(call) : call()
+				},
+				getApiKey: () => connection.apiKey,
+				initialState: {
+					...options.initialState,
+					...(initialMessages !== undefined
+						? { messages: initialMessages }
+						: {}),
+					model,
+				},
+			})
+			const abort = () => agent.abort()
+			execution.signal.addEventListener('abort', abort, { once: true })
+			const unsubscribe = onEvent && agent.subscribe(onEvent)
+			try {
+				if (safePrompt) await agent.prompt(safePrompt)
+				else await agent.continue()
+				if (execution.timedOut() || execution.isExpired())
+					throw new TextModelError(
+						'timed_out',
+						'[timed_out] Model request timed out',
+					)
+				signal.throwIfAborted()
+				if (agent.state.errorMessage) {
+					const last = agent.state.messages.at(-1)
+					if (last?.role === 'assistant')
+						throw textResultError(last, agent.state.errorMessage)
+					throw new Error(agent.state.errorMessage)
+				}
+				return agent.state.messages
+			} finally {
+				unsubscribe?.()
+				execution.signal.removeEventListener('abort', abort)
+				cleanupSessionResources(options.sessionId)
 			}
-			return agent.state.messages
 		} finally {
-			unsubscribe?.()
-			signal.removeEventListener('abort', abort)
-			cleanupSessionResources(options.sessionId)
+			execution.dispose()
 		}
 	}
 
@@ -138,6 +168,7 @@ export class ChatModels {
 		sessionId: string,
 		db?: KernelContext['db'],
 		parentRunId?: string,
+		fetchOverride?: typeof globalThis.fetch,
 	): Promise<CompactionSummary | undefined> {
 		const prompt = loadPrompt('chat.compaction')
 		const transcript = transcriptLines(messages)
@@ -171,7 +202,10 @@ export class ChatModels {
 				},
 			},
 			{ transcript },
-			{ ...this.kernelContext(connection, signal, db), parentRunId },
+			{
+				...this.kernelContext(connection, signal, db, fetchOverride),
+				parentRunId,
+			},
 		)
 		if (result.status === 'ok' || result.status === 'partial')
 			return result.value
@@ -182,9 +216,10 @@ export class ChatModels {
 		connection: TextConnection,
 		signal: AbortSignal,
 		db?: KernelContext['db'],
+		fetchOverride?: typeof globalThis.fetch,
 	): KernelContext {
 		const model = buildTextModel(connection)
-		const stream = createTextStream({ fetch: this.fetch })
+		const stream = createTextStream({ fetch: fetchOverride ?? this.fetch })
 		return {
 			model,
 			stream: (current, context, streamOptions) =>

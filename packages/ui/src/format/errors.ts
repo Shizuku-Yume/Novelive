@@ -53,6 +53,7 @@ const table: Record<AnyCode, Entry> = {
 		hint: msg('请在模型设置中开启识图或更换支持识图的模型。'),
 	},
 	reasoning_limit: { message: msg('模型没能给出正文结果，请重试。') },
+	timed_out: { message: msg('模型响应超时，请稍后重试。') },
 	cancelled: { message: msg('操作已取消。') },
 	internal: { message: msg('模型返回了无法理解的回复，请重试。') },
 	unknown: { message: msg('无法完成操作，请重试。') },

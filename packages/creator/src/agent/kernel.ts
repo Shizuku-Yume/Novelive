@@ -38,6 +38,12 @@ import {
 	type ToolRead,
 	toolResultDigest,
 } from './journal.js'
+import {
+	createRunExecution,
+	isDeadlineAbortReason,
+	type RetryOwner,
+	type RunPolicy,
+} from './policy.js'
 import { agentWorkflowId, modelAttemptTrace } from './trace-context.js'
 
 export type PromptRef = { id: string; version: number }
@@ -136,6 +142,8 @@ export interface AgentSpec<I extends InputLike, O> {
 	cacheScope?: 'chapter' | 'key'
 	/** Prompt cache retention tier; defaults to `'short'`. Degrades to `'short'` if compat does not support long retention. */
 	cache?: 'short' | 'long'
+	/** Optional shared reliability policy overrides for this spec. */
+	policy?: Partial<RunPolicy>
 	scope: RunScope
 }
 
@@ -222,19 +230,32 @@ export interface AgentContext {
 	sessionId?: string
 	/** Optional parent run id linking child runs (e.g. sub-agents) to the caller. */
 	parentRunId?: string
+	/** Optional shared reliability policy (deadline, retry owner, capability hints, caps). */
+	policy?: RunPolicy
 }
 
 export class AgentRunError extends Error {
 	constructor(
-		readonly kind: 'cancelled' | 'model_error',
+		readonly kind: 'cancelled' | 'timed_out' | 'model_error',
 		message: string,
-		options?: ErrorOptions & { code?: string },
+		options?: ErrorOptions & {
+			code?: string
+			retriesUsed?: number
+			retryOwner?: RetryOwner
+		},
 	) {
 		super(message, options)
 		if (options?.code !== undefined) this.code = options.code
+		if (options?.retriesUsed !== undefined)
+			this.retriesUsed = options.retriesUsed
+		if (options?.retryOwner !== undefined) this.retryOwner = options.retryOwner
 	}
 	/** Provider-side classification when the failure carried one (e.g. invalid_config). */
 	readonly code?: string
+	/** Retries already consumed before this error surfaced. */
+	readonly retriesUsed?: number
+	/** Layer that owned retries for this failure. */
+	readonly retryOwner?: RetryOwner
 }
 
 const noUsage: Usage = {
@@ -692,6 +713,7 @@ function cachedEvidenceIsValid<O>(
 type Failure =
 	| { kind: 'policy'; message: AssistantMessage }
 	| { kind: 'cancelled' }
+	| { kind: 'timed_out'; message?: AssistantMessage }
 	| { kind: 'budget'; message: AssistantMessage }
 	| { kind: 'error'; message: AssistantMessage }
 
@@ -835,8 +857,20 @@ async function execute<I extends InputLike, O>(
 	}
 
 	// --- run state machine ---
+	const execution = createRunExecution({
+		...spec.policy,
+		...ctx.policy,
+		signal: ctx.policy?.signal ?? ctx.signal,
+	})
+	const effectiveTurnLimit =
+		execution.policy.maxTurns !== undefined
+			? Math.min(spec.budget.turns, execution.policy.maxTurns)
+			: spec.budget.turns
+	const supportsForcedTool =
+		execution.policy.capabilities?.forced_tool !== false
 	let providerTurns = 0
 	let retries = 0
+	let toolCalls = 0
 	let finishAttempts = 0
 	let finishSucceeded = false
 	let textReminders = 0
@@ -847,7 +881,7 @@ async function execute<I extends InputLike, O>(
 	// Rejections of the most recent verify only: a clean later finish clears them.
 	let issues: Issue[] = []
 	let failure: Failure | null = null
-	const forced = () => providerTurns >= spec.budget.turns
+	const forced = () => providerTurns >= effectiveTurnLimit
 	const evidenceByCall = new Map<string, string>()
 	const visibleEvidence = new Set<string>()
 
@@ -864,10 +898,14 @@ async function execute<I extends InputLike, O>(
 		options?: SimpleStreamOptions,
 	): AssistantMessageEventStream => {
 		const forceNow = forced() || (structured && providerTurns === 0)
-		const requested =
+		const baseRequested =
 			(forced()
 				? (spec.budget.forcedOutputTokens ?? spec.budget.outputTokens)
 				: spec.budget.outputTokens) ?? model.maxTokens
+		const requested =
+			execution.policy.maxOutputTokens !== undefined
+				? Math.min(baseRequested, execution.policy.maxOutputTokens)
+				: baseRequested
 		const fitted = fitAgentInput(
 			context,
 			model.contextWindow,
@@ -916,13 +954,24 @@ async function execute<I extends InputLike, O>(
 			fitted.output,
 			clampMaxTokensToContext(model, fitted.context, requested),
 		)
-		const choice = forceNow
-			? forcedToolChoice(model.api, finishToolName)
-			: undefined
+		const choice =
+			forceNow && supportsForcedTool
+				? forcedToolChoice(model.api, finishToolName)
+				: undefined
+		const rem = execution.remainingMs()
 		return recorder.traceModelCall(() =>
 			ctx.stream(model, fitted.context, {
 				apiKey: ctx.apiKey,
 				...options,
+				signal: options?.signal ?? execution.signal,
+				...(rem !== undefined
+					? {
+							timeoutMs:
+								options?.timeoutMs !== undefined
+									? Math.min(options.timeoutMs, Math.max(1, rem))
+									: Math.max(1, rem),
+						}
+					: {}),
 				cacheRetention: options?.cacheRetention ?? cacheRetention,
 				maxTokens,
 				outputLimit: fitted.output,
@@ -958,6 +1007,17 @@ async function execute<I extends InputLike, O>(
 					reason: `本轮仅允许调用 ${finishToolName} 提交结构化结果，不能调用 ${toolCall.name}。`,
 				}
 			}
+			if (
+				toolCall.name !== finishToolName &&
+				execution.policy.maxToolCalls !== undefined &&
+				toolCalls >= execution.policy.maxToolCalls
+			) {
+				return {
+					block: true,
+					reason: `已达工具调用上限（${execution.policy.maxToolCalls}）：请直接调用 ${finishToolName} 提交当前已完成的结果。`,
+				}
+			}
+			if (toolCall.name !== finishToolName) toolCalls++
 			return undefined
 		}
 		agent.afterToolCall = async ({ toolCall, result, isError }) => {
@@ -1079,7 +1139,13 @@ async function execute<I extends InputLike, O>(
 			if (message.stopReason === 'error' || message.stopReason === 'aborted') {
 				if (isModeration(message)) {
 					failure = { kind: 'policy', message }
-				} else if (ctx.signal?.aborted) {
+				} else if (
+					execution.timedOut() ||
+					isDeadlineAbortReason(execution.signal.reason) ||
+					/^\[timed_out\] /.test(message.errorMessage ?? '')
+				) {
+					failure = { kind: 'timed_out', message }
+				} else if (execution.cancelled()) {
 					failure = { kind: 'cancelled' }
 				} else if (isBudgetExhaustion(message)) {
 					failure = { kind: 'budget', message }
@@ -1200,24 +1266,60 @@ async function execute<I extends InputLike, O>(
 	) => recorder.finalize(status, { resultJson, unresolvedJson, reason })
 
 	let agent = createAgent()
+	const abortAgent = () => agent.abort()
+	execution.signal.addEventListener('abort', abortAgent, { once: true })
 	try {
 		for (;;) {
+			if (execution.timedOut() || execution.isExpired()) {
+				finalize('interrupted', undefined, undefined, 'timed_out')
+				throw new AgentRunError('timed_out', 'Run timed out', {
+					code: 'timed_out',
+				})
+			}
+			if (execution.cancelled()) {
+				finalize('interrupted', undefined, undefined, 'cancelled')
+				throw new AgentRunError('cancelled', 'Run cancelled by the caller', {
+					code: 'cancelled',
+				})
+			}
 			await agent.prompt([initialUser])
 			if (finishSucceeded) break
 			const failed = failure as Failure | null
 			failure = null
-			if (!failed) break
+			if (!failed) {
+				if (execution.timedOut() || execution.isExpired()) {
+					finalize('interrupted', undefined, undefined, 'timed_out')
+					throw new AgentRunError('timed_out', 'Run timed out', {
+						code: 'timed_out',
+					})
+				}
+				if (execution.cancelled()) {
+					finalize('interrupted', undefined, undefined, 'cancelled')
+					throw new AgentRunError('cancelled', 'Run cancelled by the caller', {
+						code: 'cancelled',
+					})
+				}
+				break
+			}
 			if (failed.kind === 'policy') {
-				finalize('interrupted')
+				finalize('interrupted', undefined, undefined, 'policy_blocked')
 				return {
 					status: 'policy_blocked',
 					at: policyLocation(spec),
 					runId,
 				}
 			}
+			if (failed.kind === 'timed_out') {
+				finalize('interrupted', undefined, undefined, 'timed_out')
+				throw new AgentRunError('timed_out', 'Run timed out', {
+					code: 'timed_out',
+				})
+			}
 			if (failed.kind === 'cancelled') {
 				finalize('interrupted', undefined, undefined, 'cancelled')
-				throw new AgentRunError('cancelled', 'Run cancelled by the caller')
+				throw new AgentRunError('cancelled', 'Run cancelled by the caller', {
+					code: 'cancelled',
+				})
 			}
 			if (failed.kind === 'budget') {
 				// An explicit RunBudget is a caller-imposed hard stop, not routine
@@ -1235,24 +1337,35 @@ async function execute<I extends InputLike, O>(
 			}
 			const failedMessage = failed.message
 			// A failed turn has no side effects (read-only tools, finish never
-			// executed), so the whole turn is retried from scratch, at most twice.
-			// Skip errors already tagged by `createTextStream` (`[code] ...`),
-			// which have already exhausted pi-ai's header retries and
-			// `createTextStream`'s whole-turn resends.
+			// executed), so the whole turn is retried from scratch, up to the
+			// shared policy retry cap. Skip errors already tagged by
+			// `createTextStream` (`[code] ...`), which have already exhausted
+			// pi-ai's header retries and `createTextStream`'s whole-turn resends.
 			const alreadyExhaustedTransport = /^\[[a-z_]+\] /.test(
 				failedMessage.errorMessage ?? '',
 			)
+			const kernelMayRetry =
+				execution.retryOwner === 'kernel' ||
+				(ctx.policy?.retryOwner === undefined &&
+					spec.policy?.retryOwner === undefined)
 			if (
 				!alreadyExhaustedTransport &&
+				kernelMayRetry &&
 				isRetryableAssistantError(failedMessage) &&
 				finishAttempts === 0 &&
-				retries < 2 &&
-				!ctx.signal?.aborted
+				retries < execution.maxRetries &&
+				!execution.cancelled() &&
+				!execution.timedOut() &&
+				!execution.isExpired()
 			) {
 				retries++
+				execution.recordAttempt('kernel', {
+					reason: failedMessage.errorMessage ?? '',
+				})
 				emit('retry', {
 					attempt: retries,
 					modelCallId: recorder.modelCallId,
+					owner: 'kernel',
 					reason: failedMessage.errorMessage ?? '',
 				})
 				agent = createAgent()
@@ -1263,9 +1376,15 @@ async function execute<I extends InputLike, O>(
 			throw new AgentRunError('model_error', classified.message, {
 				cause: classified,
 				code: classified.code,
+				retriesUsed: classified.retriesUsed ?? retries,
+				retryOwner:
+					classified.retryOwner ??
+					(retries > 0 ? 'kernel' : execution.retryOwner),
 			})
 		}
 	} finally {
+		execution.signal.removeEventListener('abort', abortAgent)
+		execution.dispose()
 		if (agent.state.isStreaming) agent.abort()
 	}
 

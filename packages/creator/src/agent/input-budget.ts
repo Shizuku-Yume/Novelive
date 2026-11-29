@@ -129,7 +129,7 @@ export function fitAgentInput(
 	context: TranscriptContext,
 	window: number,
 	requestedOutput: number,
-	requireFullInitialContext = false,
+	allowInitialContextTruncation = false,
 ): { context: TranscriptContext; output: number } | null {
 	if (window <= 0) return { context, output: requestedOutput }
 	const reply = Math.min(
@@ -169,7 +169,7 @@ export function fitAgentInput(
 	const initial = messages[firstUser]
 	if (
 		used > limit &&
-		!requireFullInitialContext &&
+		allowInitialContextTruncation &&
 		initial?.role === 'user' &&
 		Array.isArray(initial.content)
 	) {

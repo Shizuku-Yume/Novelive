@@ -161,6 +161,7 @@ describe('agent kernel', () => {
 					context: () => [
 						{ type: 'text', text: `p0001: ${'原文'.repeat(20_000)}` },
 					],
+					allowInitialContextTruncation: true,
 				}),
 				{ chapter: 'ch01' },
 				{
@@ -252,7 +253,6 @@ describe('agent kernel', () => {
 			'required initial context',
 			{
 				context: () => [{ type: 'text' as const, text: '证据'.repeat(2000) }],
-				requireFullInitialContext: true,
 			},
 		],
 	] as const)(

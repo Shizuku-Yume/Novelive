@@ -48,7 +48,6 @@ import {
 	checkProposal,
 	type JobOutcome,
 	type ProposalActions,
-	type ProposalJob,
 	proposalTools,
 } from './tools'
 import {
@@ -211,6 +210,7 @@ export class ChatService {
 		{ sessionId: string | null; task: Promise<Resolution> }
 	>()
 	private readonly jobs = new Map<Promise<void>, AbortController>()
+	private readonly readyJobs = new Set<string>()
 	private closing = false
 	private readonly reads: AgentTool[]
 
@@ -225,6 +225,7 @@ export class ChatService {
 			mainPromptAsset.ref.id,
 			{ excludeRunIds: liveAgentRunIds() },
 		)
+		this.restoreJobs()
 	}
 
 	list() {
@@ -268,6 +269,7 @@ export class ChatService {
 		this.requireIdle(sessionId)
 		const attachments = this.store.attachments(sessionId)
 		this.store.delete(sessionId)
+		this.readyJobs.delete(sessionId)
 		await Promise.allSettled(
 			attachments.map((attachment) => this.attachments.remove(attachment)),
 		)
@@ -336,12 +338,16 @@ export class ChatService {
 		return { headId: message.id }
 	}
 
-	private requireIdle(sessionId: string) {
-		if (
+	private busy(sessionId: string) {
+		return (
 			this.closing ||
 			this.active.has(sessionId) ||
 			[...this.resolving.values()].some((run) => run.sessionId === sessionId)
 		)
+	}
+
+	private requireIdle(sessionId: string) {
+		if (this.busy(sessionId))
 			throw chatError('stale_revision', '会话正在处理，请等待当前请求结束')
 	}
 
@@ -357,10 +363,12 @@ export class ChatService {
 	async close() {
 		this.closing = true
 		for (const run of this.active.values()) run.controller.abort()
+		await Promise.allSettled(
+			[...this.resolving.values()].map((run) => run.task),
+		)
 		for (const controller of this.jobs.values()) controller.abort()
 		await Promise.allSettled([
 			...[...this.active.values()].map((run) => run.task),
-			...[...this.resolving.values()].map((run) => run.task),
 			...this.jobs.keys(),
 		])
 	}
@@ -388,6 +396,7 @@ export class ChatService {
 			return await task
 		} finally {
 			this.resolving.delete(proposalId)
+			if (proposal.sessionId) this.injectJobResult(proposal.sessionId)
 		}
 	}
 
@@ -412,9 +421,14 @@ export class ChatService {
 				'approved',
 				undefined,
 				result.rewrite,
+				proposal.sessionId && result.job
+					? { jobId: result.job.jobId }
+					: undefined,
 			)
-			if (result.status === 'applied' && result.job)
-				this.trackJob(proposal, result.job)
+			const { sessionId } = resolved.proposal
+			const job = result.job
+			if (sessionId && job)
+				this.trackJob(sessionId, proposal.id, (signal) => job.watch(signal))
 		} else {
 			resolved = this.store.resolve(proposal, 'rejected', decision.reason)
 		}
@@ -426,21 +440,37 @@ export class ChatService {
 		}
 	}
 
-	/**
-	 * Follow a workflow started by an approved proposal. The watcher runs in the
-	 * background; when it settles, the outcome is written back into the session
-	 * as a `<job-result job="…" status="…">` user message and the controller
-	 * wakes to report it (spec §4.7 任务交接). Watchers end with the service:
-	 * closing the chat aborts them, and a result for a deleted session is dropped.
-	 */
-	private trackJob(proposal: Proposal, job: ProposalJob) {
-		const sessionId = proposal.sessionId
-		if (!sessionId) return
+	private restoreJobs() {
+		for (const job of this.store.jobs()) {
+			if (job.outcome) {
+				this.readyJobs.add(job.sessionId)
+				continue
+			}
+			const { proposal } = this.store.proposal(job.proposalId)
+			this.trackJob(
+				job.sessionId,
+				job.proposalId,
+				async (signal) =>
+					(await this.options.proposals?.recoverJob?.(
+						proposal,
+						job.startedAt,
+						signal,
+					)) ?? { status: 'cancelled', summary: '工作流因创作端重启而中断' },
+			)
+		}
+		for (const sessionId of this.readyJobs) this.injectJobResult(sessionId)
+	}
+
+	private trackJob(
+		sessionId: string,
+		proposalId: string,
+		watch: (signal: AbortSignal) => Promise<JobOutcome>,
+	) {
 		const controller = new AbortController()
 		const task = (async () => {
 			let outcome: JobOutcome
 			try {
-				outcome = await job.watch(controller.signal)
+				outcome = await watch(controller.signal)
 			} catch (error) {
 				if (controller.signal.aborted) return
 				outcome = {
@@ -448,99 +478,37 @@ export class ChatService {
 					summary: `工作流出错：${error instanceof Error ? error.message : String(error)}`,
 				}
 			}
-			if (controller.signal.aborted || this.closing) return
 			try {
-				await this.injectJobResult(
-					sessionId,
-					job.jobId,
-					outcome,
-					controller.signal,
-				)
+				if (this.store.finishJob(proposalId, outcome)) {
+					this.readyJobs.add(sessionId)
+					this.injectJobResult(sessionId)
+				}
 			} catch (error) {
-				if (!this.closing && !controller.signal.aborted)
-					this.options.onError?.(error)
+				this.options.onError?.(error)
 			}
 		})()
 		this.jobs.set(task, controller)
 		void task.finally(() => this.jobs.delete(task))
 	}
 
-	/**
-	 * Append a synthetic user message carrying the job outcome and launch the
-	 * controller on it. The injection must not be lost — the controller owes the
-	 * creator a report — so it retries while the session stays busy or a racing
-	 * send moves the head, and gives up only when the session or the service
-	 * goes away.
-	 */
-	private async injectJobResult(
-		sessionId: string,
-		jobId: string,
-		outcome: JobOutcome,
-		signal: AbortSignal,
-	) {
-		const text = `<job-result job="${jobId}" status="${outcome.status}">${outcome.summary}</job-result>`
-		for (;;) {
-			if (signal.aborted || this.closing) return
-			try {
-				this.store.session(sessionId)
-			} catch (error) {
-				if (
-					error &&
-					typeof error === 'object' &&
-					'code' in error &&
-					error.code === 'not_found'
-				)
-					return // Session deleted: drop the result.
-				throw error
+	private injectJobResult(sessionId: string) {
+		if (!this.readyJobs.has(sessionId) || this.busy(sessionId)) return
+		try {
+			const result = this.store.startJobResult(sessionId)
+			if (result === undefined) this.readyJobs.delete(sessionId)
+			if (result) {
+				const { message, parentId, parts, at } = result
+				this.launch(sessionId, message, [], parentId, undefined, { parts, at })
 			}
-			const running = this.active.get(sessionId)
-			if (running?.task) {
-				// Wait out the in-flight reply, then retry the injection.
-				await running.task.catch(() => {})
-				continue
-			}
-			const part: Part = { type: 'text', text }
-			const rows = this.store.entries(sessionId)
-			const head = rows.findLast((row) => row.kind === 'message')
-			const at = Date.now()
-			const userId = randomUUID()
-			const message: ChatMessage = {
-				id: randomUUID(),
-				parentId: userId,
-				at: new Date(at).toISOString(),
-				kind: 'message',
-				role: 'assistant',
-				parts: [],
-			}
-			try {
-				this.store.start(
-					sessionId,
-					{
-						id: userId,
-						parentId: head?.id ?? null,
-						at,
-						kind: 'message',
-						data: { role: 'user', parts: [part], position: undefined },
-					},
-					message,
-					head?.id ?? null,
-				)
-			} catch (error) {
-				// A racing creator send moved the head; loop around and retry.
-				if (
-					error &&
-					typeof error === 'object' &&
-					'code' in error &&
-					error.code === 'stale_revision'
-				)
-					continue
-				throw error
-			}
-			this.launch(sessionId, message, [], head?.id ?? null, undefined, {
-				parts: [part],
-				at,
-			})
-			return
+		} catch (error) {
+			if (
+				error &&
+				typeof error === 'object' &&
+				'code' in error &&
+				error.code === 'not_found'
+			)
+				this.readyJobs.delete(sessionId)
+			else this.options.onError?.(error)
 		}
 	}
 
@@ -1228,6 +1196,7 @@ export class ChatService {
 				)
 				if (card?.type === 'proposal') this.resume(sessionId, card.proposal.id)
 			}
+			this.injectJobResult(sessionId)
 		}
 	}
 

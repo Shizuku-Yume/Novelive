@@ -187,8 +187,9 @@ Agent 指标（来自 `agent_run`/`agent_event` 表；**旧管线没有这两张
 
 ## 测试
 
-`tests/unit/eval-metrics.test.ts` 用合成 SQLite 与临时工程目录测指标计算，`tests/unit/eval-merge.test.ts` 用合成部分运行目录测 merge 的汇总、产物复制与兼容性拒绝，`tests/unit/eval-compare.test.ts` 测成对评审与 diff 逻辑，`tests/unit/eval-budget.test.ts` 用离线假传输测显式 `RunBudget` 上限与 `--stages` 阶段隔离。均不碰真实模型，`NL_REPLAY=strict` 下可跑：
+`tests/unit/eval-metrics.test.ts` 用合成 SQLite 与临时工程目录测指标计算（含 `orchestration` 编排健康指标：成功/partial/escalated/interrupted 比例、P50/P95 延迟、重试次数、重复 scope 运行数与每章参考成本），`tests/unit/eval-merge.test.ts` 用合成部分运行目录测 merge 的汇总、产物复制与兼容性拒绝，`tests/unit/eval-compare.test.ts` 测成对评审与 diff 逻辑，`tests/unit/eval-budget.test.ts` 用离线假传输测显式 `RunBudget` 上限与 `--stages` 阶段隔离，`tests/unit/eval-orchestration-failures.test.ts` 覆盖 7 类编排层故障注入用例（资料更新与强制重试、verify 抛错补交与升级、同 scope 双发、重启提交边界、流中断/取消与重放缺口隔离、并行专家部分失败、轮次与显式预算耗尽）。均不碰真实模型，`NL_REPLAY=strict` 下可跑，并作为独立门禁接入 Linux CI：
 
 ```sh
+NL_REPLAY=strict pnpm test:orchestration
 NL_REPLAY=strict pnpm exec vitest run tests/unit/eval-metrics.test.ts tests/unit/eval-merge.test.ts tests/unit/eval-compare.test.ts tests/unit/eval-budget.test.ts
 ```

@@ -246,38 +246,6 @@ function mergeOutput(base: unknown, patch: unknown): unknown {
 	return patch
 }
 
-function emptyOutput(schema: object): unknown {
-	const shape = schema as {
-		type?: string
-		properties?: Record<string, object>
-		required?: readonly string[]
-	}
-	if (shape.type === 'object') {
-		const out: Record<string, unknown> = {}
-		const required = new Set(shape.required ?? [])
-		for (const [key, child] of Object.entries(shape.properties ?? {})) {
-			if (!required.has(key)) continue
-			const value = emptyOutput(child)
-			if (value !== undefined) out[key] = value
-		}
-		return out
-	}
-	if (shape.type === 'array') return []
-	if (shape.type === 'string') return ''
-	if (shape.type === 'number' || shape.type === 'integer') return 0
-	if (shape.type === 'boolean') return false
-	return undefined
-}
-
-function hasContent(value: unknown): boolean {
-	if (value === null || value === undefined) return false
-	if (Array.isArray(value)) return value.length > 0
-	if (typeof value === 'object')
-		return Object.values(value as Record<string, unknown>).some(hasContent)
-	if (typeof value === 'string') return value.length > 0
-	return true
-}
-
 /**
  * Replace older tool results with re-callable stubs once the estimated context
  * crosses the threshold; the newest `keep` tool results are never stubbed.
@@ -719,17 +687,15 @@ async function execute<I extends InputLike, O>(
 			)
 			if (!parsed.ok) return undefined
 			finishAttempts++
-			let verdict: Verdict<O>
+			let verdict: Verdict<O> | { rejected: Issue[] }
 			try {
 				verdict = spec.verify
 					? spec.verify(parsed.value, input)
 					: { accepted: parsed.value, rejected: [] }
 			} catch (error) {
 				verdict = {
-					accepted: parsed.value,
 					rejected: [
 						{
-							item: parsed.value,
 							pointer: '',
 							reason: `verify error: ${error instanceof Error ? error.message : String(error)}`,
 						},
@@ -743,13 +709,14 @@ async function execute<I extends InputLike, O>(
 					reason: item.reason,
 				})),
 			})
-			if (verdict.rejected.length === 0) {
+			const complete = verdict.rejected.length === 0
+			if ('accepted' in verdict && (!atomicSubmission || complete))
 				values.push(verdict.accepted)
+			if (complete) {
 				// A fully accepted submission resolves everything: earlier rejected
 				// items either were fixed in it or deliberately dropped by the model.
 				issues = []
 			} else {
-				if (!atomicSubmission) values.push(verdict.accepted)
 				for (const item of verdict.rejected) {
 					const key = `${item.pointer} ${item.reason}`
 					if (
@@ -758,7 +725,7 @@ async function execute<I extends InputLike, O>(
 						issues.push({ pointer: item.pointer, reason: item.reason })
 				}
 			}
-			if (verdict.rejected.length === 0) {
+			if (complete) {
 				finishSucceeded = true
 				return {
 					content: [
@@ -778,11 +745,12 @@ async function execute<I extends InputLike, O>(
 				content: [
 					{
 						type: 'text',
-						text:
-							(atomicSubmission
-								? `${finishToolName} rejected the entire submission. Resubmit the complete corrected output, including unchanged items:\n`
-								: `${finishToolName} accepted the passing items only; these items were rejected. Resubmit corrected versions of the rejected items:\n`) +
-							feedback,
+						text: atomicSubmission
+							? `${finishToolName} rejected the entire submission. Resubmit the complete corrected output, including unchanged items:\n${feedback}`
+							: ('accepted' in verdict
+									? `${finishToolName} accepted the passing items only; these items were rejected. `
+									: `${finishToolName} rejected the entire submission. `) +
+								`Resubmit corrected versions of the rejected items:\n${feedback}`,
 					},
 				],
 			}
@@ -897,18 +865,6 @@ async function execute<I extends InputLike, O>(
 		reason?: string,
 	) => recorder.finalize(status, { resultJson, unresolvedJson, reason })
 
-	const mergedOutput = (): O => {
-		if (values.length === 0) {
-			const empty = emptyOutput(spec.output as object)
-			const parsed = validator.parse(empty)
-			if (parsed.ok) return parsed.value
-			return empty as O
-		}
-		let merged: unknown = values[0]
-		for (const value of values.slice(1)) merged = mergeOutput(merged, value)
-		return merged as O
-	}
-
 	let agent = createAgent()
 	try {
 		for (;;) {
@@ -978,22 +934,20 @@ async function execute<I extends InputLike, O>(
 		if (agent.state.isStreaming) agent.abort()
 	}
 
-	const merged = mergedOutput()
 	const unresolved = [...issues]
-	if (finishSucceeded && unresolved.length === 0) {
-		finalize('ok', JSON.stringify(merged))
-		return { status: 'ok', value: merged, runId }
-	}
-	if (finishSucceeded) {
-		finalize('partial', JSON.stringify(merged), JSON.stringify(unresolved))
-		return { status: 'partial', value: merged, unresolved, runId }
-	}
-	// Output never completed: partial when anything usable exists and the run
-	// is meant to finalize.
-	const usable = values.length > 0 || hasContent(merged)
-	if (usable && spec.onExhausted === 'finalize') {
-		finalize('partial', JSON.stringify(merged), JSON.stringify(unresolved))
-		return { status: 'partial', value: merged, unresolved, runId }
+	if (
+		values.length > 0 &&
+		(finishSucceeded || spec.onExhausted === 'finalize')
+	) {
+		let merged: unknown = values[0]
+		for (const value of values.slice(1)) merged = mergeOutput(merged, value)
+		const value = merged as O
+		if (finishSucceeded && unresolved.length === 0) {
+			finalize('ok', JSON.stringify(value))
+			return { status: 'ok', value, runId }
+		}
+		finalize('partial', JSON.stringify(value), JSON.stringify(unresolved))
+		return { status: 'partial', value, unresolved, runId }
 	}
 	const reason =
 		finishAttempts > 0

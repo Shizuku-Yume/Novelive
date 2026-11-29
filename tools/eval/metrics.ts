@@ -30,6 +30,7 @@ import type {
 	EvalModelConfig,
 	EvalReport,
 	EvalStage,
+	OrchestrationMetrics,
 	QualityArtifacts,
 	ReportStage,
 	SampleMetrics,
@@ -122,6 +123,10 @@ type AgentRunRow = {
 	run_id: SqlValue
 	stage: SqlValue
 	chapter_id: SqlValue
+	scope_key: SqlValue
+	status: SqlValue
+	started_at: SqlValue
+	ended_at: SqlValue
 }
 
 function text(value: SqlValue): string | null {
@@ -800,7 +805,7 @@ function collectSample(
 	const agentRunRows = hasAgentTables
 		? (db
 				.prepare(
-					'SELECT run_id, stage, chapter_id FROM agent_run WHERE work_id = ?',
+					'SELECT run_id, stage, chapter_id, scope_key, status, started_at, ended_at FROM agent_run WHERE work_id = ?',
 				)
 				.all(sample.workId) as unknown as AgentRunRow[])
 		: []
@@ -909,18 +914,169 @@ function collectSample(
 				? 'failed'
 				: 'partial'
 
+	const composedSampleTotal = composeMetrics(sampleTotal, sampleAgent)
+	const orchestration = hasAgentTables
+		? collectOrchestrationMetrics(
+				db,
+				agentRunRows,
+				composedSampleTotal.costUsd,
+				sample.chapterIds.length,
+			)
+		: null
+
 	return {
 		sampleId: sample.sampleId,
 		title: sample.title,
 		status,
 		stageOutcomes: sample.stageOutcomes,
 		chapterIds: [...sample.chapterIds],
-		total: composeMetrics(sampleTotal, sampleAgent),
+		total: composedSampleTotal,
 		byStage,
 		byChapter,
 		assets: collectAssets(db, sample.workId),
+		orchestration,
 		artifacts,
 		runWallClockMs: sample.runWallClockMs,
+	}
+}
+
+function percentile(sorted: readonly number[], p: number): number | null {
+	if (sorted.length === 0) return null
+	const index = Math.min(
+		sorted.length - 1,
+		Math.max(0, Math.ceil(p * sorted.length) - 1),
+	)
+	return sorted[index]
+}
+
+function collectOrchestrationMetrics(
+	db: DatabaseSync,
+	rows: readonly AgentRunRow[],
+	costUsd: number | null,
+	chapterCount: number,
+): OrchestrationMetrics {
+	let okRuns = 0
+	let partialRuns = 0
+	let escalatedRuns = 0
+	let interruptedRuns = 0
+	const scopeCounts = new Map<string, number>()
+	const durations: number[] = []
+	const runIds: string[] = []
+
+	for (const row of rows) {
+		const runId = text(row.run_id)
+		if (runId !== null) runIds.push(runId)
+		const status = text(row.status)
+		if (status === 'ok') okRuns += 1
+		else if (status === 'partial') partialRuns += 1
+		else if (status === 'escalated') escalatedRuns += 1
+		else if (status === 'interrupted') interruptedRuns += 1
+
+		const scopeKey = text(row.scope_key)
+		if (scopeKey !== null)
+			scopeCounts.set(scopeKey, (scopeCounts.get(scopeKey) ?? 0) + 1)
+
+		if (row.started_at !== null && row.ended_at !== null) {
+			const delta = Number(row.ended_at) - Number(row.started_at)
+			if (Number.isFinite(delta) && delta >= 0) durations.push(delta)
+		}
+	}
+
+	let retryEvents = 0
+	if (runIds.length > 0) {
+		const marks = runIds.map(() => '?').join(',')
+		const retryRow = db
+			.prepare(
+				`SELECT COUNT(*) AS count FROM agent_event WHERE run_id IN (${marks}) AND kind = 'retry'`,
+			)
+			.get(...runIds) as { count: SqlValue } | undefined
+		retryEvents = retryRow ? num(retryRow.count) : 0
+	}
+
+	let duplicateScopeRuns = 0
+	for (const count of scopeCounts.values()) {
+		if (count > 1) duplicateScopeRuns += count - 1
+	}
+
+	durations.sort((a, b) => a - b)
+	const totalRuns = rows.length
+	return {
+		totalRuns,
+		okRuns,
+		partialRuns,
+		escalatedRuns,
+		interruptedRuns,
+		okRate: totalRuns > 0 ? okRuns / totalRuns : null,
+		partialRate: totalRuns > 0 ? partialRuns / totalRuns : null,
+		retryEvents,
+		duplicateScopeRuns,
+		runLatencyP50Ms: percentile(durations, 0.5),
+		runLatencyP95Ms: percentile(durations, 0.95),
+		costPerChapterUsd:
+			costUsd !== null && chapterCount > 0 ? costUsd / chapterCount : null,
+	}
+}
+
+/**
+ * Aggregates per-sample OrchestrationMetrics into a report-level summary.
+ * Shared between `collectMetrics` and `pnpm eval merge`.
+ */
+export function mergeOrchestrationMetrics(
+	samples: readonly SampleMetrics[],
+): OrchestrationMetrics | null {
+	const present = samples
+		.map((sample) => sample.orchestration)
+		.filter((item): item is OrchestrationMetrics => item != null)
+	if (present.length === 0) return null
+
+	let totalRuns = 0
+	let okRuns = 0
+	let partialRuns = 0
+	let escalatedRuns = 0
+	let interruptedRuns = 0
+	let retryEvents = 0
+	let duplicateScopeRuns = 0
+	const p50s: number[] = []
+	const p95s: number[] = []
+	let totalCostUsd = 0
+	let sawCost = false
+	let totalChapters = 0
+
+	for (const sample of samples) {
+		totalChapters += sample.chapterIds.length
+		if (sample.total.costUsd !== null) {
+			totalCostUsd += sample.total.costUsd
+			sawCost = true
+		}
+		const orch = sample.orchestration
+		if (!orch) continue
+		totalRuns += orch.totalRuns
+		okRuns += orch.okRuns
+		partialRuns += orch.partialRuns
+		escalatedRuns += orch.escalatedRuns
+		interruptedRuns += orch.interruptedRuns
+		retryEvents += orch.retryEvents
+		duplicateScopeRuns += orch.duplicateScopeRuns
+		if (orch.runLatencyP50Ms !== null) p50s.push(orch.runLatencyP50Ms)
+		if (orch.runLatencyP95Ms !== null) p95s.push(orch.runLatencyP95Ms)
+	}
+
+	p50s.sort((a, b) => a - b)
+	p95s.sort((a, b) => a - b)
+	return {
+		totalRuns,
+		okRuns,
+		partialRuns,
+		escalatedRuns,
+		interruptedRuns,
+		okRate: totalRuns > 0 ? okRuns / totalRuns : null,
+		partialRate: totalRuns > 0 ? partialRuns / totalRuns : null,
+		retryEvents,
+		duplicateScopeRuns,
+		runLatencyP50Ms: percentile(p50s, 0.5),
+		runLatencyP95Ms: p95s.length > 0 ? p95s[p95s.length - 1] : null,
+		costPerChapterUsd:
+			sawCost && totalChapters > 0 ? totalCostUsd / totalChapters : null,
 	}
 }
 
@@ -1017,6 +1173,7 @@ export async function collectMetrics(input: CollectInput): Promise<EvalReport> {
 		models: input.models,
 		samples,
 		total: totalMetrics,
+		orchestration: mergeOrchestrationMetrics(sampleList),
 		totalCostUsd: totalMetrics.costUsd,
 		wallClockMs: sampleList.reduce(
 			(sum, sample) => sum + sample.runWallClockMs,

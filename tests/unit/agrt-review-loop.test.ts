@@ -279,6 +279,7 @@ function startSceneReview(
 	concurrency: number,
 	latencyMs: number,
 	respond?: (tool: ToolName, index: number) => Promise<Response | undefined>,
+	journal?: Pick<ReviewOptions, 'db' | 'workId'>,
 ) {
 	const scenes = Array.from({ length: sceneCount }, (_, index) => ({
 		id: (index + 1).toString(16).padStart(8, '0'),
@@ -333,6 +334,7 @@ function startSceneReview(
 			reviewer: connection,
 			script,
 			concurrency,
+			...journal,
 			fetch: async (_input, init) => {
 				const { tools, text } = kernelRequest(JSON.parse(String(init?.body)))
 				const tool = tools[0]
@@ -418,34 +420,57 @@ async function measureSceneReview(
 // ---------------------------------------------------------------------------
 
 describe('reviewChapter', () => {
-	it('stops queued scene fixes and skips sibling verifications after a revision throws', async () => {
+	it('drains in-flight scene fixes before propagating a revision error', async () => {
+		using db = openProjectDatabase(':memory:', true)
+		const revisionRecord = db.prepare(`
+			SELECT status, json_extract(usage_json, '$.input') AS input,
+				json_extract(usage_json, '$.output') AS output,
+				(SELECT COUNT(*) FROM agent_event WHERE run_id = agent_run.run_id AND kind = 'request') AS requests
+			FROM agent_run WHERE scene_id = ? AND scope_key LIKE 'review:fix:%'`)
 		const siblingStarted = Promise.withResolvers<void>()
 		const releaseSibling = Promise.withResolvers<void>()
 		const calls: string[] = []
-		const { outcome } = startSceneReview(4, 2, 0, async (tool, index) => {
-			if (tool === 'submit_style_review') return
-			calls.push(`${tool}:${index}`)
-			if (tool === 'submit_revision' && index === 0) {
-				await siblingStarted.promise
-				return Response.json(
-					{ error: { message: 'fixture revision failed' } },
-					{ status: 400 },
-				)
-			}
-			if (tool === 'submit_revision' && index === 1) {
-				siblingStarted.resolve()
-				await releaseSibling.promise
-			}
-		})
+		const { outcome, scenes } = startSceneReview(
+			4,
+			2,
+			0,
+			async (tool, index) => {
+				if (tool === 'submit_style_review') return
+				calls.push(`${tool}:${index}`)
+				if (tool === 'submit_revision' && index === 0) {
+					await siblingStarted.promise
+					return Response.json(
+						{ error: { message: 'fixture revision failed' } },
+						{ status: 400 },
+					)
+				}
+				if (tool === 'submit_revision' && index === 1) {
+					siblingStarted.resolve()
+					await releaseSibling.promise
+				}
+			},
+			{ db, workId: 'review-fixture' },
+		)
+		const recordedAtFailure = outcome.catch((error: unknown) => ({
+			error,
+			sibling: revisionRecord.get(scenes[1].id),
+		}))
 		try {
-			await expect(outcome).rejects.toMatchObject({
-				kind: 'model_error',
-				message: expect.stringContaining('fixture revision failed'),
-			})
+			await expect
+				.poll(() => revisionRecord.get(scenes[0].id)?.status)
+				.toBe('interrupted')
 		} finally {
 			releaseSibling.resolve()
 		}
-		await delay(30)
+		const observed = await recordedAtFailure
+		await expect.poll(() => revisionRecord.get(scenes[1].id)?.status).toBe('ok')
+		expect(observed).toEqual({
+			error: expect.objectContaining({
+				kind: 'model_error',
+				message: expect.stringContaining('fixture revision failed'),
+			}),
+			sibling: { status: 'ok', input: 20, output: 7, requests: 1 },
+		})
 		expect(calls.sort()).toEqual(['submit_revision:0', 'submit_revision:1'])
 	})
 
@@ -795,8 +820,15 @@ describe('reviewChapter', () => {
 							if (++submissions === 1) return answer(tool, { edits: badEdits })
 							if (failure === 'empty correction' && submissions === 2)
 								return answer(tool, { edits: [] })
-							feedback = JSON.stringify(context.messages)
-							return answer(tool, { edits: [replace, keep] })
+							feedback = context.messages
+								.filter((message) => message.role === 'toolResult')
+								.flatMap((message) => message.content)
+								.map((part) => (part.type === 'text' ? part.text : ''))
+								.join('\n')
+							const edits = feedback.includes('including unchanged items')
+								? [replace, keep]
+								: [replace]
+							return answer(tool, { edits })
 						}
 						if (tool === 'verify_fixes')
 							return answer(tool, {
@@ -832,6 +864,55 @@ describe('reviewChapter', () => {
 				expect(text).toContain(`: y #${secondLine.id}`)
 				expect(text.match(/: 山边泛白/g)).toHaveLength(1)
 				expect(text).not.toContain('坏行')
+				expect(feedback).toContain('rejected the entire submission')
+				expect(feedback).not.toContain('accepted the passing items')
+			} finally {
+				provider.unregister()
+			}
+		},
+	)
+
+	it.each(['replace', 'insertAfter'] as const)(
+		'can replace a line and insert after it when %s is first',
+		async (firstOp) => {
+			const draft = draftOf([': 原行'])
+			const lineId = firstLineId(draft)
+			const provider = registerFauxProvider({
+				api: 'agrt-review-shared-anchor',
+			})
+			try {
+				const replace = {
+					op: 'replace',
+					lineId,
+					nvs: ': 修正原行',
+					issueIds: ['rv01'],
+				}
+				const insert = {
+					op: 'insertAfter',
+					lineId,
+					nvs: ': 补上遗漏',
+					issueIds: ['rv01'],
+				}
+				provider.setResponses(
+					repeating(
+						scripted({
+							submit_review: { issues: [fidelityIssue()] },
+							submit_revision: {
+								edits:
+									firstOp === 'replace' ? [replace, insert] : [insert, replace],
+							},
+							verify_fixes: { results: [{ issueId: 'rv01', status: 'fixed' }] },
+						}),
+					),
+				)
+				const outcome = await reviewChapter(
+					chapter,
+					draft,
+					options('agrt-review-shared-anchor'),
+				)
+				const text = formatScene(outcome.scenes[0].scene)
+				expect(text).toMatch(/: 修正原行 #[0-9a-f]{4}\n: 补上遗漏 #[0-9a-f]{4}/)
+				expect(outcome.remainingBlockers).toEqual([])
 			} finally {
 				provider.unregister()
 			}

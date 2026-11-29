@@ -302,6 +302,20 @@ export async function previewBook(
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
+	const segmentOutputTokens = Math.min(
+		model.maxTokens,
+		Math.max(1, Math.floor(model.contextWindow / 8)),
+	)
+	const chapterSegmentSpec = {
+		...segmentSpec,
+		budget: { ...segmentSpec.budget, outputTokens: segmentOutputTokens },
+	}
+	// A repair turn carries the previous tool arguments and verifier feedback
+	// alongside the unchanged source. Size that history separately from the reply.
+	const repairHeadroom =
+		Math.ceil(segmentOutputTokens * 1.5) +
+		Math.min(segmentOutputTokens, 2048) +
+		128
 	const stream = createTextStream({ fetch: options.fetch })
 	const localAbort = new AbortController()
 	const signal = options.signal
@@ -373,21 +387,22 @@ export async function previewBook(
 							}),
 						)
 						const parts: SegmentOutput[] = []
-						const budget = initialAgentPayloadBudget(
-							segmentSpec,
-							{
-								language: options.language,
-								preserveSourceWording: options.preserveSourceWording ?? false,
-								chapterId: chapter.chapterId,
-								segment: {
-									index: withIds.length - 1,
-									count: withIds.length,
-									overlap: [''],
-									paragraphs: [],
+						const budget =
+							initialAgentPayloadBudget(
+								chapterSegmentSpec,
+								{
+									language: options.language,
+									preserveSourceWording: options.preserveSourceWording ?? false,
+									chapterId: chapter.chapterId,
+									segment: {
+										index: withIds.length - 1,
+										count: withIds.length,
+										overlap: [''],
+										paragraphs: [],
+									},
 								},
-							},
-							model,
-						)
+								model,
+							) - repairHeadroom
 						if (budget < 1) throw new Error('Insufficient preview context')
 						for (const segment of segmentChapter(
 							withIds,
@@ -397,7 +412,7 @@ export async function previewBook(
 							signal.throwIfAborted()
 							const result = await runStructured(
 								{
-									...segmentSpec,
+									...chapterSegmentSpec,
 									scope: {
 										...(chapter.workId !== undefined
 											? { workId: chapter.workId }

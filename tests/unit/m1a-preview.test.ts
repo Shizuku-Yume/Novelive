@@ -306,6 +306,60 @@ test('large-window previews split multibyte source without losing paragraphs', a
 	expect(result.previews).toHaveLength(1)
 })
 
+test('a full preview segment leaves room to correct rejected citations', async () => {
+	using project = await Project.open(root)
+	const paragraphs = Array.from({ length: 16 }, () => '纸船'.repeat(413))
+	const repaired = new Set<string>()
+	const seen = new Set<string>()
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		const text = kernelRequestText(body)
+		const segment = /Chapter c1, segment \d+ of \d+:\n([^\n]+[\s\S]*)/.exec(
+			text,
+		)
+		if (!segment) return kernelSse('submit_digest', { summary: 'Digest' })
+		const id = /^\[(p\d+)\]/.exec(segment[1])?.[1]
+		if (!id) throw new Error('Missing paragraph ID')
+		const repairing = seen.has(id)
+		if (repairing) {
+			expect(JSON.stringify(body.messages)).toContain(
+				'evidence ids not in this segment',
+			)
+			repaired.add(id)
+		}
+		seen.add(id)
+		return kernelSse('submit_preview', {
+			summary: 'Reading notes',
+			characters: [
+				{
+					name: 'Ada',
+					aliases: [],
+					description: 'Ada boards the boat. '.repeat(65),
+					evidence: [repairing ? id : 'p9999'],
+				},
+			],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	}
+	const result = await previewBook(
+		project,
+		[{ chapterId: 'c1', volumeId: 'v1', paragraphs }],
+		{
+			connection: { ...connection, contextWindow: 8192, maxOutputTokens: 512 },
+			language: 'en',
+			concurrency: 1,
+			fetch,
+		},
+	)
+	expect(seen.size).toBeGreaterThan(1)
+	expect(repaired).toEqual(seen)
+	expect(result.previews[0].characters).toContainEqual(
+		expect.objectContaining({ name: 'Ada' }),
+	)
+})
+
 test('strict replay covers all chapters and per-volume facts on disk', async () => {
 	using project = await Project.open(root)
 	const strict = replay()

@@ -293,6 +293,8 @@ export type OrchestrationMetrics = {
 	runLatencyP50Ms: number | null
 	/** 95th-percentile (P95) run wall-clock duration in ms; null when no completed durations exist. */
 	runLatencyP95Ms: number | null
+	/** Sorted per-run wall-clock durations (ms) so multi-sample merges compute exact pooled percentiles. */
+	runDurationsMs?: number[]
 	/** Reference cost per produced chapter in USD; null when costUsd is null or chapter count is 0. */
 	costPerChapterUsd: number | null
 }

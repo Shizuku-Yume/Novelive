@@ -8,8 +8,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { loadScript } from '../../tools/eval/lib/compare-orchestrate'
-import { type CollectSample, collectMetrics } from '../../tools/eval/metrics'
-import type { EvalReport } from '../../tools/eval/types'
+import {
+	type CollectSample,
+	collectMetrics,
+	mergeOrchestrationMetrics,
+} from '../../tools/eval/metrics'
+import type { EvalReport, SampleMetrics } from '../../tools/eval/types'
 
 let directory: string
 let projectDir: string
@@ -860,9 +864,59 @@ describe('orchestration metrics', () => {
 			// Durations sorted: [200, 500, 1000, 2000] -> P50=500, P95=2000
 			runLatencyP50Ms: 500,
 			runLatencyP95Ms: 2000,
+			runDurationsMs: [200, 500, 1000, 2000],
 			// costUsd 0.4 across 2 chapters (ch1, ch2) -> 0.2 per chapter
 			costPerChapterUsd: 0.2,
 		})
 		expect(report.orchestration).toEqual(orch)
+	})
+
+	test('pools raw run durations across samples for exact overall P50/P95', async () => {
+		createProjectDb({ agentTables: true })
+		const { report } = await run({ samples: [sampleInput()] })
+		const base = report.samples.yesou
+		const makeSample = (
+			sampleId: string,
+			durations: number[],
+			p50: number,
+			p95: number,
+		): SampleMetrics => ({
+			...base,
+			sampleId,
+			orchestration: {
+				totalRuns: durations.length,
+				okRuns: durations.length,
+				partialRuns: 0,
+				escalatedRuns: 0,
+				interruptedRuns: 0,
+				okRate: 1,
+				partialRate: 0,
+				retryEvents: 0,
+				duplicateScopeRuns: 0,
+				runLatencyP50Ms: p50,
+				runLatencyP95Ms: p95,
+				runDurationsMs: durations,
+				costPerChapterUsd: null,
+			},
+		})
+
+		// One large slow sample (10 runs @ 1000ms) + two tiny fast samples (1 run @ 100ms each)
+		// Median of sample P50s would wrongly be 100; pooled P50 across all 12 runs is 1000.
+		const mergedP50 = mergeOrchestrationMetrics([
+			makeSample('large', Array(10).fill(1000), 1000, 1000),
+			makeSample('tiny1', [100], 100, 100),
+			makeSample('tiny2', [100], 100, 100),
+		])
+		expect(mergedP50?.runLatencyP50Ms).toBe(1000)
+		expect(mergedP50?.runLatencyP95Ms).toBe(1000)
+
+		// 1 outlier (5000ms) among 40 total runs (39 @ 100ms):
+		// Max of sample P95s would wrongly be 5000; pooled P95 (38th of 40) is 100.
+		const mergedP95 = mergeOrchestrationMetrics([
+			makeSample('a', [...Array(19).fill(100), 5000], 100, 5000),
+			makeSample('b', Array(20).fill(100), 100, 100),
+		])
+		expect(mergedP95?.runLatencyP50Ms).toBe(100)
+		expect(mergedP95?.runLatencyP95Ms).toBe(100)
 	})
 })

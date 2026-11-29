@@ -1012,6 +1012,7 @@ function collectOrchestrationMetrics(
 		duplicateScopeRuns,
 		runLatencyP50Ms: percentile(durations, 0.5),
 		runLatencyP95Ms: percentile(durations, 0.95),
+		runDurationsMs: durations,
 		costPerChapterUsd:
 			costUsd !== null && chapterCount > 0 ? costUsd / chapterCount : null,
 	}
@@ -1036,8 +1037,8 @@ export function mergeOrchestrationMetrics(
 	let interruptedRuns = 0
 	let retryEvents = 0
 	let duplicateScopeRuns = 0
-	const p50s: number[] = []
-	const p95s: number[] = []
+	const pooledDurations: number[] = []
+	let canPoolDurations = true
 	let totalCostUsd = 0
 	let sawCost = false
 	let totalChapters = 0
@@ -1057,12 +1058,24 @@ export function mergeOrchestrationMetrics(
 		interruptedRuns += orch.interruptedRuns
 		retryEvents += orch.retryEvents
 		duplicateScopeRuns += orch.duplicateScopeRuns
-		if (orch.runLatencyP50Ms !== null) p50s.push(orch.runLatencyP50Ms)
-		if (orch.runLatencyP95Ms !== null) p95s.push(orch.runLatencyP95Ms)
+		if (orch.runDurationsMs !== undefined) {
+			pooledDurations.push(...orch.runDurationsMs)
+		} else if (orch.runLatencyP50Ms !== null || orch.runLatencyP95Ms !== null) {
+			canPoolDurations = false
+		}
 	}
 
-	p50s.sort((a, b) => a - b)
-	p95s.sort((a, b) => a - b)
+	let runLatencyP50Ms: number | null = null
+	let runLatencyP95Ms: number | null = null
+	if (canPoolDurations) {
+		pooledDurations.sort((a, b) => a - b)
+		runLatencyP50Ms = percentile(pooledDurations, 0.5)
+		runLatencyP95Ms = percentile(pooledDurations, 0.95)
+	} else if (present.length === 1) {
+		runLatencyP50Ms = present[0].runLatencyP50Ms
+		runLatencyP95Ms = present[0].runLatencyP95Ms
+	}
+
 	return {
 		totalRuns,
 		okRuns,
@@ -1073,8 +1086,9 @@ export function mergeOrchestrationMetrics(
 		partialRate: totalRuns > 0 ? partialRuns / totalRuns : null,
 		retryEvents,
 		duplicateScopeRuns,
-		runLatencyP50Ms: percentile(p50s, 0.5),
-		runLatencyP95Ms: p95s.length > 0 ? p95s[p95s.length - 1] : null,
+		runLatencyP50Ms,
+		runLatencyP95Ms,
+		...(canPoolDurations ? { runDurationsMs: pooledDurations } : {}),
 		costPerChapterUsd:
 			sawCost && totalChapters > 0 ? totalCostUsd / totalChapters : null,
 	}

@@ -22,6 +22,11 @@ import type {
 import { TextModelError } from '../../models/text'
 import { spriteFrameIssue } from '../../pipeline/art/check'
 import type { StageTrim } from '../../pipeline/art/trim'
+import {
+	type ProductionAttempt,
+	productionCheckpointCommitted,
+	requeuePickedAsset,
+} from '../../project/production-checkpoint'
 import { SpendBudgetError } from '../../usage/spend'
 
 export const transientRetries = 2
@@ -43,6 +48,7 @@ export type StepContext = {
 	recordStepIssue?(detail: string): void
 	resumingBudget?: boolean
 	recordStageTrim?(trimmed: readonly StageTrim[]): void
+	attempt?: ProductionAttempt
 	signal: AbortSignal
 	/** Shared stage execution carrying end-to-end deadline, retry owner, and retry budget. */
 	execution?: RunExecution
@@ -72,6 +78,7 @@ export interface ProductionWorker {
 		workId: string,
 		assetId: string,
 		candidateId: string,
+		attempt?: ProductionAttempt,
 	): Promise<void>
 	placeholder(
 		job: DrawJob,
@@ -512,8 +519,8 @@ export class ChapterScheduler {
 		assetId: string,
 		candidateId: string,
 	): Promise<ProductionSnapshot> {
-		const row = this.get<{ task_id: string }>(
-			`SELECT t.task_id FROM task t JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id
+		const row = this.get<{ task_id: string; run_id: string | null }>(
+			`SELECT t.task_id, t.run_id FROM task t JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id
 			WHERE t.work_id = ? AND t.kind = 'image' AND t.ref_id = ?
 			AND t.status = 'needs_attention' AND t.error_type = 'needs_attention'
 			AND a.status = 'needs_attention'`,
@@ -525,19 +532,22 @@ export class ChapterScheduler {
 				code: 'stale_revision',
 				message: '这张素材不在待挑选状态，请刷新后重试。',
 			}
-		await this.worker.pickAssetCandidate(workId, assetId, candidateId)
-		this.transaction(() => {
-			this.exec(
-				`UPDATE task SET status = 'queued', attempts = 0, error_type = NULL, run_id = NULL
-				WHERE task_id = ?`,
-				row.task_id,
-			)
-			this.exec(
-				"UPDATE asset SET status = 'pending' WHERE work_id = ? AND asset_key = ?",
-				workId,
-				assetId,
-			)
-		})
+		await this.worker.pickAssetCandidate(
+			workId,
+			assetId,
+			candidateId,
+			row.run_id === null
+				? undefined
+				: {
+						taskId: row.task_id,
+						runId: row.run_id,
+						startedAt: this.now(),
+					},
+		)
+		if (
+			!productionCheckpointCommitted(this.db, row.task_id, row.run_id, 'pick')
+		)
+			this.transaction(() => requeuePickedAsset(this.db, row.task_id))
 		this.pump()
 		return this.snapshot(workId)
 	}
@@ -914,6 +924,7 @@ export class ChapterScheduler {
 			desensitized: boolean,
 			signal: AbortSignal,
 			execution: RunExecution,
+			startedAt: number,
 		) => Promise<T>,
 	): Promise<{ ok: true; value: T } | { ok: false; error: Error } | null> {
 		const signal = this.inflight.get(task.task_id)?.controller.signal
@@ -936,11 +947,18 @@ export class ChapterScheduler {
 				const retriesBeforeCall = execution.retriesUsed()
 				try {
 					const value = await withAgentWorkflow(
-						() => call(task.desensitized === 1, execution.signal, execution),
+						() =>
+							call(
+								task.desensitized === 1,
+								execution.signal,
+								execution,
+								started,
+							),
 						task.run_id ?? undefined,
 					)
 					if (!this.current(task)) return null
-					this.step(task, purpose, started, 'completed')
+					if (!this.checkpointCommitted(task, purpose))
+						this.step(task, purpose, started, 'completed')
 					return { ok: true, value }
 				} catch (cause) {
 					if (!this.current(task)) return null
@@ -1017,6 +1035,13 @@ export class ChapterScheduler {
 		}
 	}
 
+	private checkpointCommitted(task: TaskRow, stage: string) {
+		return (
+			(stage === 'write' || stage === 'review') &&
+			productionCheckpointCommitted(this.db, task.task_id, task.run_id, stage)
+		)
+	}
+
 	private async runChapter(task: TaskRow, link: ChapterLink) {
 		const start =
 			task.phase === 'queued' ? 0 : steps.indexOf(task.phase as ChapterStep)
@@ -1031,7 +1056,7 @@ export class ChapterScheduler {
 			const result = await this.attempt(
 				task,
 				name,
-				(_desensitized, signal, execution) => {
+				(_desensitized, signal, execution, startedAt) => {
 					const context: StepContext = {
 						workId: task.work_id,
 						chapterId: task.ref_id,
@@ -1043,6 +1068,14 @@ export class ChapterScheduler {
 						},
 						signal,
 						execution,
+						...(name !== 'stage' &&
+							task.run_id && {
+								attempt: {
+									taskId: task.task_id,
+									runId: task.run_id,
+									startedAt,
+								},
+							}),
 					}
 					return name === 'stage'
 						? this.worker.stage({
@@ -1063,6 +1096,11 @@ export class ChapterScheduler {
 			if (!result.ok) {
 				this.transaction(() => this.failChapter(task, result.error))
 				return
+			}
+			if (this.checkpointCommitted(task, name)) {
+				task.attempts = 0
+				task.error_type = null
+				continue
 			}
 			this.transaction(() => {
 				task.attempts = 0

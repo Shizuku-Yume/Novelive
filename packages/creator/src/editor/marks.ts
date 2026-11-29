@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
 import { projectFiles } from '@novelive/format/model'
 import type { ProposedMark } from '../pipeline/writing/marks'
 import type { Project } from '../project'
@@ -26,39 +27,62 @@ export async function replaceMarkSuggestions(
 	target: Target,
 	marks: readonly ProposedMark[],
 ) {
-	const { workId, chapterId } = target
-	const customMarks = marks.length
-		? (await project.read(projectFiles.work(volumeId, workId))).settings
-				.customMarks
-		: {}
-	const names = new Set(Object.keys(customMarks))
-	const db = project.database
-	const insert = db.prepare(
-		'INSERT INTO proposal (proposal_id, work_id, kind, prompt, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+	const prepared = await prepareMarkSuggestions(
+		project,
+		volumeId,
+		target,
+		marks,
 	)
+	const db = project.database
 	db.exec('BEGIN')
 	try {
-		db.prepare(
-			`DELETE FROM proposal WHERE work_id = ? AND kind = ? AND status = 'pending'
-			AND json_extract(payload, '$.chapterId') = ?`,
-		).run(workId, markProposalKind, chapterId)
-		for (const mark of marks) {
-			if (names.has(mark.name)) continue
-			insert.run(
-				randomUUID(),
-				workId,
-				markProposalKind,
-				mark.name,
-				JSON.stringify({ ...mark, chapterId } satisfies StoredMark),
-				Date.now(),
-			)
-			names.add(mark.name)
-		}
+		writeMarkSuggestions(db, target, prepared)
 		db.exec('COMMIT')
 	} catch (error) {
 		db.exec('ROLLBACK')
 		throw error
 	}
+}
+
+export async function prepareMarkSuggestions(
+	project: Project,
+	volumeId: string,
+	{ workId }: Target,
+	marks: readonly ProposedMark[],
+) {
+	const customMarks = marks.length
+		? (await project.read(projectFiles.work(volumeId, workId))).settings
+				.customMarks
+		: {}
+	const names = new Set(Object.keys(customMarks))
+	return marks.filter(({ name }) => {
+		if (names.has(name)) return false
+		names.add(name)
+		return true
+	})
+}
+
+export function writeMarkSuggestions(
+	db: DatabaseSync,
+	{ workId, chapterId }: Target,
+	marks: readonly ProposedMark[],
+) {
+	const insert = db.prepare(
+		'INSERT INTO proposal (proposal_id, work_id, kind, prompt, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+	)
+	db.prepare(
+		`DELETE FROM proposal WHERE work_id = ? AND kind = ? AND status = 'pending'
+			AND json_extract(payload, '$.chapterId') = ?`,
+	).run(workId, markProposalKind, chapterId)
+	for (const mark of marks)
+		insert.run(
+			randomUUID(),
+			workId,
+			markProposalKind,
+			mark.name,
+			JSON.stringify({ ...mark, chapterId } satisfies StoredMark),
+			Date.now(),
+		)
 }
 
 export function discardMark(project: Project, workId: string, id: string) {

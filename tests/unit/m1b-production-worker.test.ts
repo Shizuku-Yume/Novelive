@@ -1804,6 +1804,209 @@ test('a moderation-blocked scene is rewritten alone with red lines while the oth
 	expect(stepIssues).toEqual([])
 })
 
+test.each([
+	{
+		phase: 'write',
+		killPoint: 'before first file',
+		failure: false,
+		resumesAt: 'review',
+	},
+	{
+		phase: 'review',
+		killPoint: 'after draft write',
+		failure: false,
+		resumesAt: 'stage',
+	},
+	{
+		phase: 'review',
+		killPoint: 'after draft write',
+		failure: 'staged digest',
+		resumesAt: 'review',
+	},
+	{
+		phase: 'review',
+		killPoint: 'after draft write',
+		failure: 'installed digest',
+		resumesAt: 'review',
+	},
+	{
+		phase: 'review',
+		killPoint: 'after draft write',
+		failure: 'recovery write',
+		resumesAt: 'review',
+	},
+] as const)(
+	'recovers $phase at $killPoint (failure: $failure)',
+	async ({ phase, killPoint, failure, resumesAt }) => {
+		const { projectDir, workId } = await fixture()
+		let project = await Project.open(projectDir)
+		const work = await project.read(projectFiles.work('v0001', workId))
+		const chapterId = work.chapterIds[0]
+		const draft = `source/production/${chapterId}/draft.nvs`
+		const scene =
+			'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
+		const config = createConfigStore(directory, createTestCipher(), true)
+		await config.update(configuration)
+		const models = await productionModels(config)
+		const fetch = writerFlow({
+			scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs: scene }],
+			onSceneTurn: ({ toolResults }) =>
+				toolResults === 0
+					? undefined
+					: kernelSse('submit_scene', {
+							nvs: scene,
+							proposedMarks: [
+								{ name: 'glow', css: 'color: red;', perChar: false },
+							],
+						}),
+		})
+		project.tasks.registerWork({ workId, title: work.title })
+		if (phase === 'review') await project.writeFile(draft, scene)
+		const { worker } = chapterWorker(project, 'v0001', work, models, { fetch })
+		const queue = new ChapterScheduler(project.database, {
+			...worker,
+			...(phase === 'review' && { write: async () => {} }),
+		})
+		const writeFile = project.writeFile.bind(project)
+		let reached = false
+		vi.spyOn(project, 'writeFile').mockImplementation(async (path, bytes) => {
+			if (path !== draft) return writeFile(path, bytes)
+			if (killPoint === 'after draft write') await writeFile(path, bytes)
+			expect(
+				project.database
+					.prepare("SELECT phase FROM task WHERE kind = 'chapter'")
+					.get()?.phase,
+			).toBe(phase)
+			expect(
+				project.database
+					.prepare('SELECT status FROM production_checkpoint WHERE stage = ?')
+					.get(phase)?.status,
+			).toBe('pending')
+			if (failure === 'staged digest')
+				project.database
+					.prepare(
+						'UPDATE production_checkpoint_file SET content = ? WHERE path = ?',
+					)
+					.run(Buffer.from('corrupt staged draft'), draft)
+			if (failure === 'installed digest')
+				await writeFile(path, 'corrupt installed draft')
+			reached = true
+			queue.dispose()
+			project.close()
+			throw new Error('simulated process exit')
+		})
+		queue.start(workId, [chapterId])
+		queue.confirmVisual(workId)
+		await queue.idle()
+		expect(reached).toBe(true)
+
+		if (killPoint === 'before first file') {
+			using observer = await Project.open(projectDir)
+			expect(
+				observer.database
+					.prepare('SELECT status FROM production_checkpoint')
+					.get()?.status,
+			).toBe('pending')
+			await expect(observer.readFile(draft)).rejects.toMatchObject({
+				code: 'ENOENT',
+			})
+		}
+		async function restartOwner() {
+			const owner = createProduction(
+				directory,
+				config,
+				undefined,
+				() => {},
+				() => {},
+			)
+			try {
+				await owner.remember(workId, projectDir)
+				if (killPoint === 'before first file') await owner.playerStatus(workId)
+				else await owner.getQueue()
+			} finally {
+				await owner.close()
+			}
+		}
+
+		const ledger = projectFiles.ledger(chapterId)
+		if (failure === 'recovery write') {
+			const recoveryWrite = Project.prototype.writeFile
+			const spy = vi
+				.spyOn(Project.prototype, 'writeFile')
+				.mockImplementation(async function (this: Project, path, bytes) {
+					if (path === ledger.path) throw new Error('recovery write failed')
+					await recoveryWrite.call(this, path, bytes)
+				})
+			try {
+				await restartOwner()
+				expect(spy).toHaveBeenCalledWith(ledger.path, expect.any(Uint8Array))
+			} finally {
+				spy.mockRestore()
+			}
+		} else await restartOwner()
+		project = await Project.open(projectDir)
+		try {
+			const verify = () => {
+				expect(
+					project.database
+						.prepare("SELECT phase FROM task WHERE kind = 'chapter'")
+						.get()?.phase,
+				).toBe(resumesAt)
+				expect(
+					project.database
+						.prepare(
+							"SELECT count(*) AS n FROM run_step WHERE purpose = ? AND status = 'completed'",
+						)
+						.get(phase)?.n,
+				).toBe(failure ? 0 : 1)
+				return project.database
+					.prepare(
+						"SELECT proposal_id FROM proposal WHERE kind = 'custom-mark'",
+					)
+					.all()
+			}
+			const suggestions = verify()
+			if (failure) {
+				expect((await project.readFile(draft)).toString()).toBe(scene)
+				await expect(project.readFile(ledger.path)).rejects.toMatchObject({
+					code: 'ENOENT',
+				})
+				expect(
+					project.database
+						.prepare('SELECT count(*) AS n FROM production_checkpoint')
+						.get()?.n,
+				).toBe(0)
+			} else {
+				expect((await project.readFile(draft)).toString()).toContain(
+					'一只纸船从桥下漂过。',
+				)
+				expect(
+					await project.read(projectFiles.ledger(chapterId)),
+				).toMatchObject({ chapterId })
+			}
+			if (phase === 'write') expect(suggestions).toHaveLength(1)
+			project.close()
+			await restartOwner()
+			project = await Project.open(projectDir)
+			expect(verify()).toEqual(suggestions)
+			if (failure === 'recovery write')
+				expect(
+					project.database
+						.prepare("SELECT status FROM task WHERE kind = 'chapter'")
+						.get()?.status,
+				).toBe('interrupted')
+			const next = new ScriptedWorker()
+			const restarted = new ChapterScheduler(project.database, next)
+			restarted.continue(workId)
+			await restarted.idle()
+			expect(next.calls[0]).toBe(`${resumesAt}:${chapterId}`)
+			restarted.dispose()
+		} finally {
+			if (project.database.isOpen) project.close()
+		}
+	},
+)
+
 test('closeLedger swallows model errors as needs-attention but rethrows cancellation and SpendBudgetError', async () => {
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)

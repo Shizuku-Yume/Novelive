@@ -27,7 +27,12 @@ import {
 	createTextStream,
 	type TextConnection,
 } from '../../models/text'
-import type { Project } from '../../project'
+import { encodeProjectDocument, type Project } from '../../project'
+import {
+	artifactDigest,
+	commitProductionCheckpoint,
+	type ProductionAttempt,
+} from '../../project/production-checkpoint'
 import { entryOwner, persistOwnedEntries } from '../../project/series/ownership'
 import { resolveRegistry } from '../../project/series/resolve'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
@@ -212,9 +217,12 @@ export class ArtProduction {
 		return resolveRegistry(this.project, this.options.readScope ?? this.scope)
 	}
 
-	private async persistRegistry(registry: AssetRegistry) {
+	private async persistRegistry(
+		registry: AssetRegistry,
+		project: Pick<Project, 'read' | 'write'> = this.project,
+	) {
 		await persistOwnedEntries(
-			this.project,
+			project,
 			this.options.readScope ?? this.scope,
 			this.scope,
 			projectFiles.assetRegistry,
@@ -396,7 +404,11 @@ export class ArtProduction {
 	 * through the base postprocess profile exactly like {@link adopt}; the
 	 * registry entry flips to `drawn` so dependent variants can draw.
 	 */
-	pickCandidate(assetId: string, candidateId: string) {
+	pickCandidate(
+		assetId: string,
+		candidateId: string,
+		attempt?: ProductionAttempt,
+	) {
 		return this.writeRegistry(async () => {
 			const candidates = await this.attentionCandidates(assetId)
 			const picked = candidates.find(({ id }) => id === candidateId)
@@ -409,14 +421,41 @@ export class ArtProduction {
 				throw new Error(`Asset is not waiting for a pick: ${assetId}`)
 			const profiles = await readProfiles(this.project)
 			const profile = profiles[picked.path]?.profile ?? this.resizeProfile()
-			await this.project.writeFile(
-				entry.path,
-				await this.project.readFile(picked.path),
-			)
-			await recordProfile(this.project, entry.path, profile)
+			const content = await this.project.readFile(picked.path)
 			entry.status = 'drawn'
 			delete entry.mattingUnavailableIssue
-			await this.persistRegistry(registry)
+			if (attempt) {
+				const files = new Map<string, string | Uint8Array>([
+					[entry.path, content],
+				])
+				await recordProfile(
+					{
+						readFile: (path) => this.project.readFile(path),
+						writeFile: async (path, value) => {
+							files.set(path, value)
+						},
+					},
+					entry.path,
+					profile,
+				)
+				await this.persistRegistry(registry, {
+					read: (file) => this.project.read(file),
+					write: async (file, value) => {
+						files.set(file.path, encodeProjectDocument(file, value))
+					},
+				})
+				await commitProductionCheckpoint(
+					this.project,
+					attempt,
+					artifactDigest(content),
+					files,
+					{ stage: 'pick', candidateId, assetPath: entry.path },
+				)
+			} else {
+				await this.project.writeFile(entry.path, content)
+				await recordProfile(this.project, entry.path, profile)
+				await this.persistRegistry(registry)
+			}
 			return entry.path
 		})
 	}

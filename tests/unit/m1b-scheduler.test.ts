@@ -6,16 +6,22 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { productionSnapshotSchema } from '../../packages/creator/src/contract/production'
 import { productionQueueSchema } from '../../packages/creator/src/contract/queue'
 import { testTextConnection } from '../../packages/creator/src/models/text'
+import { ArtProduction } from '../../packages/creator/src/pipeline/art'
 import { Project } from '../../packages/creator/src/project'
+import { recoverProductionCheckpoints } from '../../packages/creator/src/project/production-checkpoint'
 import {
 	ChapterScheduler,
 	ProductionTaskError,
 } from '../../packages/creator/src/scheduler/chapter'
 import { readQueueWork } from '../../packages/creator/src/scheduler/work-queue'
 import { SpendBudgetError } from '../../packages/creator/src/usage/spend'
-import type { ImageQueueItem } from '../../packages/format/src/model'
+import {
+	formatVersion,
+	type ImageQueueItem,
+	projectFiles,
+} from '../../packages/format/src/model'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
-import { ref, series } from '../fixtures/project-schema/seed'
+import { ref, scope, series } from '../fixtures/project-schema/seed'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 
 const workId = ref.workId
@@ -744,6 +750,107 @@ test('a review-exhausted base asset waits for a manual pick before its variants 
 	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
 	expect(picked.phase).toBeDefined()
 })
+
+test.each([false, true])(
+	'reopens a manual pick interrupted after candidate installation (bad digest: %s)',
+	async (corrupt) => {
+		const id = 'ada/uniform/neutral'
+		const candidate = '01-test'
+		const path = `assets/characters/${id}.webp`
+		const createArt = () =>
+			new ArtProduction(project, {
+				main: configuration.models.main,
+				fast: configuration.models.fast,
+				image: { ...configuration.models.image, upscaleTier: 'anime' },
+			})
+		const manifest = { ch1: [{ assetId: id, kind: 'character' } as const] }
+		const worker = new ScriptedWorker(manifest)
+		worker.script(`draw:${id}`, {
+			status: 'needs_attention',
+			issue: 'review failed',
+		})
+		await project.write(projectFiles.assetRegistry(scope), {
+			formatVersion,
+			entries: [
+				{ id, path, type: 'character', status: 'needs_attention', aliases: [] },
+			],
+		})
+		await project.writeFile(
+			`candidates/attention/${id}/${candidate}.webp`,
+			'candidate content',
+		)
+		const first = open(worker)
+		first.start(workId, ['ch1'])
+		first.confirmVisual(workId)
+		await first.idle()
+		const install: typeof worker.pickAssetCandidate = async (
+			_work,
+			asset,
+			pick,
+			attempt,
+		) => {
+			await createArt().pickCandidate(asset, pick, attempt)
+		}
+		worker.pickAssetCandidate = install
+		const writeFile = project.writeFile.bind(project)
+		vi.spyOn(project, 'writeFile').mockImplementation(
+			async (relative, value) => {
+				await writeFile(relative, value)
+				if (relative === projectFiles.assetRegistry(scope).path) {
+					if (corrupt)
+						project.database.exec(
+							"UPDATE production_checkpoint SET input_revision = 'bad'",
+						)
+					first.dispose()
+					project.close()
+					throw new Error('crash after candidate installation')
+				}
+			},
+		)
+		await expect(
+			first.pickAssetCandidate(workId, id, candidate),
+		).rejects.toThrow('crash after candidate installation')
+
+		project = await Project.open(root)
+		await recoverProductionCheckpoints(project)
+		const restarted = new ScriptedWorker(manifest)
+		restarted.pickAssetCandidate = install
+		vi.spyOn(restarted, 'isDrawn').mockImplementation(
+			async () => (await createArt().registry()).entries[0]?.status === 'drawn',
+		)
+		const second = open(restarted)
+		second.continue(workId)
+		await second.idle()
+		if (corrupt) {
+			expect((await createArt().registry()).entries[0]?.status).toBe(
+				'needs_attention',
+			)
+			await expect(project.readFile(path)).rejects.toMatchObject({
+				code: 'ENOENT',
+			})
+			await second.pickAssetCandidate(workId, id, candidate)
+			await second.idle()
+		}
+		expect(snapshot().chapters[0]?.status).toBe('published')
+		expect(restarted.calls).not.toContain(`draw:${id}`)
+		const settled = () => ({
+			asset: row<{ version: number; draw_count: number }>(
+				'SELECT version, draw_count FROM asset WHERE asset_key = ?',
+				id,
+			),
+			history: row<{ count: number }>('SELECT count(*) AS count FROM history'),
+		})
+		const result = settled()
+		expect(result.asset).toMatchObject({ version: 0, draw_count: 1 })
+		second.dispose()
+		project.close()
+		project = await Project.open(root)
+		await recoverProductionCheckpoints(project)
+		const third = open(new ScriptedWorker(manifest))
+		await third.idle()
+		expect(settled()).toEqual(result)
+	},
+)
 
 test('picking a candidate for an asset that is not waiting rejects as stale', async () => {
 	const worker = new ScriptedWorker({ ch1: [cg('cg-door')] })

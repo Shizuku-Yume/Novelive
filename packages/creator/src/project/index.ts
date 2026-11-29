@@ -96,6 +96,15 @@ async function readDocument<T>(
 	return decode(file, input)
 }
 
+export function encodeProjectDocument<T>(
+	file: ProjectDocument<T>,
+	value: NoInfer<T>,
+) {
+	const json = JSON.stringify(value, null, '\t')
+	decode(file, JSON.parse(json))
+	return `${json}\n`
+}
+
 export class Project {
 	readonly tasks: ProjectTasks
 
@@ -150,13 +159,15 @@ export class Project {
 	}
 
 	async write<T>(file: ProjectDocument<T>, value: NoInfer<T>): Promise<void> {
-		const json = JSON.stringify(value, null, '\t')
-		decode(file, JSON.parse(json))
-		await this.writeFile(file.path, `${json}\n`)
+		await this.writeFile(file.path, encodeProjectDocument(file, value))
 	}
 
 	readFile(relative: string): Promise<Buffer> {
 		return readFile(projectPath(this.root, relative))
+	}
+
+	async removeFile(relative: string) {
+		await rm(projectPath(this.root, relative), { force: true })
 	}
 
 	async writeFile(relative: string, value: string | Uint8Array): Promise<void> {

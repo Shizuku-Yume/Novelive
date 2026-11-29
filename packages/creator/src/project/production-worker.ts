@@ -17,8 +17,8 @@ import {
 } from '../agent/index.js'
 import type { createConfigStore } from '../config'
 import { buildContextPack } from '../context/index.js'
-import { withResourceLock } from '../editor/history/storage'
-import { replaceMarkSuggestions } from '../editor/marks'
+import { contentRevision, withResourceLock } from '../editor/history/storage'
+import { prepareMarkSuggestions, replaceMarkSuggestions } from '../editor/marks'
 import { type CapturedChapterRules, captureChapterRules } from '../editor/rules'
 import {
 	buildTextModel,
@@ -43,7 +43,8 @@ import {
 	writeChapterScript,
 	writeOneScene,
 } from '../pipeline/writing'
-import { readLedger, updateLedger } from '../pipeline/writing/ledger'
+import { prepareLedger, readLedger } from '../pipeline/writing/ledger'
+import type { ProposedMark } from '../pipeline/writing/marks'
 import { createReplayFetch, type ReplayOptions } from '../replay'
 import {
 	ProductionTaskError,
@@ -58,11 +59,14 @@ import {
 	SpendBudgetError,
 	settledChapterImageBudget,
 } from '../usage/spend'
-import type { Project } from './index'
+import { encodeProjectDocument, type Project } from './index'
 import type { ProductionStage } from './production'
+import {
+	commitProductionCheckpoint,
+	productionDraftPath as draft,
+} from './production-checkpoint'
 import { resolveBible } from './series/resolve'
 
-const draft = (id: string) => `source/production/${id}/draft.nvs`
 const drawing = (id: string) => `source/production/art/${id}.json`
 
 export async function productionModels(
@@ -417,10 +421,9 @@ export function chapterWorker(
 		scenes: readonly CompiledScene[],
 		inputShared: Awaited<ReturnType<typeof input>>,
 		signal: AbortSignal,
-	): Promise<boolean> {
+	) {
 		try {
-			const result = await updateLedger(
-				project,
+			const result = await prepareLedger(
 				work.workId,
 				chapterId,
 				scenes,
@@ -437,7 +440,10 @@ export function chapterWorker(
 				},
 				writingAgent(models.organizer, 'write', signal),
 			)
-			return result.status === 'ok'
+			return {
+				clean: result.status === 'ok',
+				ledger: 'ledger' in result ? result.ledger : undefined,
+			}
 		} catch (error) {
 			let current: unknown = error
 			while (current instanceof Error) {
@@ -457,10 +463,56 @@ export function chapterWorker(
 				// A ledger failure must never poison an otherwise finished chapter:
 				// the ledger is a continuity aid, not a gate. The next chapter falls
 				// back to no prior ledger, which the writer tolerates by design.
-				return false
+				return { clean: false }
 			}
 			throw error
 		}
+	}
+
+	async function commitChapter(
+		ctx: StepContext,
+		inputRevision: string,
+		script: string,
+		ledger: Awaited<ReturnType<typeof closeLedger>>['ledger'],
+		marks?: readonly ProposedMark[],
+	) {
+		const files = new Map([[draft(ctx.chapterId), script]])
+		if (ledger) {
+			const file = projectFiles.ledger(ctx.chapterId)
+			files.set(file.path, encodeProjectDocument(file, ledger))
+		}
+		await withResourceLock(
+			project,
+			[`chapter:${ctx.chapterId}`, `settings:${work.workId}`],
+			async () => {
+				ctx.signal.throwIfAborted()
+				if (ctx.attempt) {
+					await commitProductionCheckpoint(
+						project,
+						ctx.attempt,
+						inputRevision,
+						files,
+						marks === undefined
+							? { stage: 'review' }
+							: {
+									stage: 'write',
+									marks: await prepareMarkSuggestions(
+										project,
+										volumeId,
+										ctx,
+										marks,
+									),
+								},
+						ctx.signal,
+					)
+				} else {
+					for (const [path, content] of files)
+						await project.writeFile(path, content)
+					if (marks !== undefined)
+						await replaceMarkSuggestions(project, volumeId, ctx, marks)
+				}
+			},
+		)
 	}
 
 	async function step<T>(run: () => Promise<T>) {
@@ -580,28 +632,6 @@ export function chapterWorker(
 					script = scenes.map(({ nvs }) => nvs.trimEnd()).join('\n\n')
 				}
 				ctx.signal.throwIfAborted()
-				await withResourceLock(
-					project,
-					[`chapter:${ctx.chapterId}`, `settings:${work.workId}`],
-					async () => {
-						ctx.signal.throwIfAborted()
-						await project.writeFile(draft(ctx.chapterId), script)
-						await replaceMarkSuggestions(
-							project,
-							volumeId,
-							ctx,
-							// Mark proposals survive the moderation rewrite: scenes rewritten
-							// with red lines propose alongside the scenes that never blocked.
-							[
-								...new Map(
-									scenes
-										.flatMap(({ proposedMarks }) => proposedMarks)
-										.map((mark) => [mark.name, mark] as const),
-								).values(),
-							],
-						)
-					},
-				)
 				// A chapter that does not compile cannot advance to review or
 				// stage — both compile the same draft — so the step fails here with
 				// the diagnostics as the creator-facing detail. The run journal
@@ -621,7 +651,7 @@ export function chapterWorker(
 					)
 				// The ledger closes on what was actually written — even partial
 				// scenes carry continuity facts the next chapter needs.
-				const ledgerClean = await closeLedger(
+				const { clean: ledgerClean, ledger } = await closeLedger(
 					ctx.chapterId,
 					output.scenes,
 					shared,
@@ -643,6 +673,19 @@ export function chapterWorker(
 							? `${stillBlocked.length} 个场景被内容审核拦截，降敏重写仍被拦截，剧本可能需要人工处理。`
 							: '写作未完全通过校验，剧本可能需要人工处理。',
 					)
+				await commitChapter(
+					ctx,
+					contentRevision(shared.writeInput),
+					script,
+					ledger,
+					[
+						...new Map(
+							scenes
+								.flatMap(({ proposedMarks }) => proposedMarks)
+								.map((mark) => [mark.name, mark] as const),
+						).values(),
+					],
+				)
 			}),
 		review: (ctx) =>
 			step(async () => {
@@ -686,13 +729,9 @@ export function chapterWorker(
 					},
 				)
 				ctx.signal.throwIfAborted()
-				await project.writeFile(
-					draft(ctx.chapterId),
-					formatScript(outcome.scenes.map(({ scene }) => scene)),
-				)
 				// Revision changes what the chapter established: close the ledger
 				// on the revised script so next chapter's continuity is accurate.
-				const ledgerClean = await closeLedger(
+				const { clean: ledgerClean, ledger } = await closeLedger(
 					ctx.chapterId,
 					outcome.scenes,
 					shared,
@@ -704,6 +743,12 @@ export function chapterWorker(
 							? `审稿仍有 ${outcome.remainingBlockers.length} 条未解决的问题，剧本可能需要人工处理。`
 							: '审稿未完全通过，剧本可能需要人工处理。',
 					)
+				await commitChapter(
+					ctx,
+					contentRevision([shared.writeInput, script]),
+					formatScript(outcome.scenes.map(({ scene }) => scene)),
+					ledger,
+				)
 			}),
 
 		stage: (ctx) =>
@@ -874,8 +919,8 @@ export function chapterWorker(
 		placeholder(job, issue, signal) {
 			return art(signal).savePlaceholder(job.assetId, issue)
 		},
-		async pickAssetCandidate(_workId, assetId, candidateId) {
-			await art().pickCandidate(assetId, candidateId)
+		async pickAssetCandidate(_workId, assetId, candidateId, attempt) {
+			await art().pickCandidate(assetId, candidateId, attempt)
 		},
 	}
 	// Portraits picked at visual approval are registered without a drawing job.

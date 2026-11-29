@@ -12,6 +12,7 @@ import {
 	type RunExecution,
 	type RunPolicy,
 } from '../../agent/index.js'
+import { withAgentWorkflow } from '../../agent/trace-context.js'
 import type { IssueKind } from '../../contract/errors'
 import { issueKinds } from '../../contract/errors'
 import type {
@@ -934,10 +935,9 @@ export class ChapterScheduler {
 				const started = this.now()
 				const retriesBeforeCall = execution.retriesUsed()
 				try {
-					const value = await call(
-						task.desensitized === 1,
-						execution.signal,
-						execution,
+					const value = await withAgentWorkflow(
+						() => call(task.desensitized === 1, execution.signal, execution),
+						task.run_id ?? undefined,
 					)
 					if (!this.current(task)) return null
 					this.step(task, purpose, started, 'completed')

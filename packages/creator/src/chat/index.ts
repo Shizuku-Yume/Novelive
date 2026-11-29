@@ -10,14 +10,17 @@ import {
 	classifyRunError,
 	liveAgentRunIds,
 	loadPrompt,
+	type ProviderLimiter,
+	pool,
 	type RunPolicy,
 	startAgentRun,
 	stubOldToolResults,
 } from '../agent/index.js'
+import { withAgentWorkflow } from '../agent/trace-context.js'
 import type { CommandInput, CommandOutput, Proposal } from '../contract'
 import { buildTextModel, type TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
-import { createReplayFetch } from '../replay'
+import { createTaskBudget, type TaskBudgetLimits } from '../usage'
 import { ChatAttachments } from './attachments'
 import { renderSummarySection } from './compaction'
 import { ChatModels } from './model'
@@ -33,8 +36,10 @@ import {
 	type Turn,
 } from './store'
 import {
+	defaultSubagentLimits,
 	runSubagent,
 	type SubagentDispatch,
+	type SubagentLimits,
 	type SubagentModels,
 	spawnTool,
 	subagentRoles,
@@ -57,7 +62,12 @@ import {
 } from './transcript'
 
 export { registerChat } from './register'
-export type { SubagentDispatch, SubagentModels, SubagentRole } from './subagent'
+export type {
+	SubagentDispatch,
+	SubagentLimits,
+	SubagentModels,
+	SubagentRole,
+} from './subagent'
 export type {
 	PreparedProposal,
 	ProposalActions,
@@ -97,7 +107,9 @@ export interface ChatOptions {
 	 * Unlike `readTools` entries these are not shared with sub-agents: drafting
 	 * spends the fast model and belongs to the main loop only.
 	 */
-	organizerTools?: AgentTool[]
+	organizerTools?:
+		| AgentTool[]
+		| ((context: { fetch: typeof globalThis.fetch }) => AgentTool[])
 	proposals?: ProposalActions
 	/**
 	 * Specialist sub-agent models resolved from the configured roles
@@ -105,6 +117,12 @@ export interface ChatOptions {
 	 * absent here are excluded from `spawn_agent`.
 	 */
 	children?: SubagentModels
+	/** Per-batch/per-run fan-out, concurrency, and timeout limits for sub-agents. */
+	subagentLimits?: SubagentLimits
+	/** Shared task-level resource budget across the controller and all sub-agents. */
+	taskBudget?: TaskBudgetLimits
+	/** Optional cross-entry provider concurrency limiter shared with production. */
+	limiter?: ProviderLimiter
 	/** Optional reliability policy overrides for main chat runs. */
 	runPolicy?: Omit<RunPolicy, 'signal'>
 	/** Optional reliability policy overrides for specialist sub-agents. */
@@ -591,7 +609,10 @@ export class ChatService {
 			controller: new AbortController(),
 		}
 		this.active.set(sessionId, run)
-		run.task = this.generate(sessionId, run, historyHead, position, user)
+		run.task = withAgentWorkflow(
+			() => this.generate(sessionId, run, historyHead, position, user),
+			message.id,
+		)
 	}
 
 	/** recall_history: the originals stay in the database across compaction (spec §4.8). */
@@ -735,12 +756,43 @@ export class ChatService {
 			})
 			const children = this.options.children ?? {}
 			const spawnRoles = subagentRoles.filter((role) => children[role])
+			const taskBudget = createTaskBudget(this.options.taskBudget)
+			const budgetedFetch = taskBudget.wrapFetch(this.models.transportFetch)
+			const subagentBudgetedFetch = taskBudget.wrapFetch(
+				this.models.transportFetch,
+				{ reserveRequests: 1 },
+			)
+			const runFetch = this.options.limiter
+				? this.options.limiter.wrapFetch(budgetedFetch, {
+						priority: 'interactive',
+					})
+				: budgetedFetch
+			const subagentFetch = this.options.limiter
+				? this.options.limiter.wrapFetch(subagentBudgetedFetch, {
+						priority: 'interactive',
+					})
+				: subagentBudgetedFetch
+			const subagentLimits = this.options.subagentLimits ?? {}
+			const subagentQueue = pool(
+				Math.max(
+					1,
+					Math.floor(
+						subagentLimits.maxConcurrency ??
+							defaultSubagentLimits.maxConcurrency,
+					),
+				),
+			)
+			const subagentRunCounter = { started: 0 }
 			// Proposals made in the current run, keyed by tool call; the batch is
 			// aggregated after the whole tool batch finishes (spec §4.7).
 			const batchProposals = new Map<string, Proposal>()
+			const organizerTools =
+				typeof this.options.organizerTools === 'function'
+					? this.options.organizerTools({ fetch: runFetch })
+					: (this.options.organizerTools ?? [])
 			const tools = [
 				...this.reads,
-				...(this.options.organizerTools ?? []),
+				...organizerTools,
 				this.recallTool(sessionId),
 				...(this.options.proposals
 					? proposalTools(async (toolCallId, intent) => {
@@ -770,15 +822,26 @@ export class ChatService {
 							return proposal
 						})
 					: []),
-				...spawnTool(spawnRoles, (toolCallId, dispatch, index) =>
-					this.delegate(
-						sessionId,
-						run,
-						toolCallId,
-						dispatch,
-						index,
-						recorder?.runId,
-					),
+				...spawnTool(
+					spawnRoles,
+					(toolCallId, dispatch, index, taskSignal) =>
+						this.delegate(
+							sessionId,
+							run,
+							toolCallId,
+							dispatch,
+							index,
+							recorder?.runId,
+							taskSignal,
+							subagentFetch,
+						),
+					{
+						limits: subagentLimits,
+						signal,
+						budget: taskBudget,
+						queue: subagentQueue,
+						runCounter: subagentRunCounter,
+					},
 				),
 			]
 
@@ -868,6 +931,8 @@ export class ChatService {
 					this.options.workId,
 					sessionId,
 					this.options.database,
+					recorder?.runId,
+					runFetch,
 				)
 				if (!summary) return
 				// Persist first: the stored compaction anchors reconstruction of
@@ -1049,12 +1114,20 @@ export class ChatService {
 						run.preview = assistantParts(event.message)
 						this.emit(sessionId, run, 'streaming')
 					} else if (event.type === 'tool_execution_start') {
-						recorder?.recordToolCall(event.toolName, event.args)
+						recorder?.recordToolCall(
+							event.toolName,
+							event.args,
+							event.toolCallId,
+						)
 					} else if (event.type === 'tool_execution_end') {
 						recorder?.recordToolResult(
 							event.toolName,
 							event.isError,
 							event.durationMs,
+							event.toolCallId,
+							typeof event.result?.details?.evidenceId === 'string'
+								? event.result.details.evidenceId
+								: undefined,
 						)
 					} else if (
 						event.type === 'message_end' &&
@@ -1096,6 +1169,8 @@ export class ChatService {
 						this.emit(sessionId, run, 'streaming')
 					}
 				},
+				recorder,
+				runFetch,
 				this.options.runPolicy,
 			)
 			if (forcedWrapUp)
@@ -1111,7 +1186,13 @@ export class ChatService {
 				historyHead === null &&
 				this.options.titleModel
 			)
-				retitled = await this.retitle(sessionId, user, run.message, signal)
+				retitled = await this.retitle(
+					sessionId,
+					user,
+					run.message,
+					signal,
+					runFetch,
+				)
 		} catch (error) {
 			const classified = classifyRunError(error, {
 				timedOut: () => false,
@@ -1184,6 +1265,7 @@ export class ChatService {
 		user: { parts: Part[]; at: number },
 		assistant: ChatMessage,
 		signal: AbortSignal,
+		fetchOverride?: typeof globalThis.fetch,
 	): Promise<string | undefined> {
 		try {
 			if (this.store.session(sessionId).title !== '新会话') return undefined
@@ -1197,6 +1279,13 @@ export class ChatService {
 				.join('\n')
 				.trim()
 			if (!this.options.titleModel) return undefined
+			const titleFetch =
+				fetchOverride ??
+				(this.options.limiter
+					? this.options.limiter.wrapFetch(this.models.transportFetch, {
+							priority: 'background',
+						})
+					: this.models.transportFetch)
 			const title = await generateSessionTitle(
 				await this.options.titleModel(),
 				{
@@ -1208,8 +1297,8 @@ export class ChatService {
 					sessionId,
 					signal,
 					db: this.options.database,
-					// Titles ride the same replay/cassette transport as the chat loop.
-					fetch: createReplayFetch(this.options.replay),
+					// Titles ride the shared chat budget, provider limiter, and replay transport.
+					fetch: titleFetch,
 				},
 			)
 			if (!title) return undefined
@@ -1239,10 +1328,12 @@ export class ChatService {
 		dispatch: SubagentDispatch,
 		index: number,
 		parentRunId?: string,
+		taskSignal?: AbortSignal,
+		fetchOverride?: typeof globalThis.fetch,
 	) {
 		const model = this.options.children?.[dispatch.role]
 		if (!model) throw new Error('子任务角色未配置')
-		const signal = run.controller.signal
+		const signal = taskSignal ?? run.controller.signal
 		const part: Extract<Part, { type: 'subtask' }> = {
 			type: 'subtask',
 			id: index === 0 ? id : `${id}:${index}`,
@@ -1257,7 +1348,7 @@ export class ChatService {
 				workId: this.options.workId,
 				language: this.options.language ?? 'zh-CN',
 				signal,
-				fetch: this.models.transportFetch,
+				fetch: fetchOverride ?? this.models.transportFetch,
 				db: this.options.database,
 				...(parentRunId !== undefined ? { parentRunId } : {}),
 				...(this.options.subagentPolicy !== undefined
@@ -1270,7 +1361,7 @@ export class ChatService {
 			part.status =
 				error instanceof AgentRunError && error.kind === 'timed_out'
 					? 'timed_out'
-					: signal.aborted
+					: run.controller.signal.aborted
 						? 'cancelled'
 						: 'failed'
 			throw error

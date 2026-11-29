@@ -600,14 +600,7 @@ export class ChatService {
 			const cards = message.parts.flatMap((part) =>
 				part.type === 'proposal' ? [part.proposal] : [],
 			)
-			if (
-				cards.some((card) =>
-					proposalId === undefined
-						? card.status !== 'approved'
-						: card.status === 'pending',
-				)
-			)
-				continue
+			if (cards.some((card) => card.status === 'pending')) continue
 			const user = rows.find(
 				(row) => row.kind === 'message' && row.id === last.parentId,
 			)

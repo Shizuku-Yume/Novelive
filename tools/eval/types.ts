@@ -266,6 +266,39 @@ export type StageOutcome = {
 	error: string | null
 }
 
+/** Orchestration-level quality metrics derived from agent_run / agent_event. */
+export type OrchestrationMetrics = {
+	/** Total agent runs recorded for this scope. */
+	totalRuns: number
+	/** Runs finalized with status='ok'. */
+	okRuns: number
+	/** Runs finalized with status='partial'. */
+	partialRuns: number
+	/** Runs finalized with status='escalated'. */
+	escalatedRuns: number
+	/** Runs finalized with status='interrupted'. */
+	interruptedRuns: number
+	/** Share of finalized runs that ended ok; null when totalRuns === 0. */
+	okRate: number | null
+	/** Share of finalized runs that ended partial; null when totalRuns === 0. */
+	partialRate: number | null
+	/** Count of kernel retry events recorded in agent_event. */
+	retryEvents: number
+	/**
+	 * Runs sharing a scope_key with an earlier run in the same work (re-runs
+	 * after interruption, material update, or forced retry).
+	 */
+	duplicateScopeRuns: number
+	/** Median (P50) run wall-clock duration in ms; null when no completed durations exist. */
+	runLatencyP50Ms: number | null
+	/** 95th-percentile (P95) run wall-clock duration in ms; null when no completed durations exist. */
+	runLatencyP95Ms: number | null
+	/** Sorted per-run wall-clock durations (ms) so multi-sample merges compute exact pooled percentiles. */
+	runDurationsMs?: number[]
+	/** Reference cost per produced chapter in USD; null when costUsd is null or chapter count is 0. */
+	costPerChapterUsd: number | null
+}
+
 /** Metrics for one evaluation sample (one imported book). */
 export type SampleMetrics = {
 	/** Sample id, matching samples.json. */
@@ -290,6 +323,8 @@ export type SampleMetrics = {
 	byChapter: ChapterMetrics[]
 	/** Asset tallies. */
 	assets: AssetMetrics
+	/** Orchestration-level run health, latency percentiles, and per-chapter cost; null for legacy DBs. */
+	orchestration?: OrchestrationMetrics | null
 	/** Copied quality artifacts. */
 	artifacts: QualityArtifacts
 	/** Wall clock of the whole sample run (import to last stage end), ms. */
@@ -344,6 +379,8 @@ export type EvalReport = {
 	samples: Record<string, SampleMetrics>
 	/** Aggregate across all samples. */
 	total: StageMetrics
+	/** Orchestration-level aggregate across all samples; null when no sample has agent tables. */
+	orchestration?: OrchestrationMetrics | null
 	/**
 	 * Total reference cost in USD across priced rows; null when nothing is
 	 * priced (the common case — see UsageMetrics.costUsd).

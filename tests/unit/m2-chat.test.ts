@@ -21,6 +21,8 @@ import {
 import { createRegistry } from '../../packages/creator/src/registry'
 import { SourceIndex } from '../../packages/creator/src/source-index'
 import {
+	bridgeEvidence,
+	bridgeRead,
 	createChatFixture,
 	image,
 	model,
@@ -402,7 +404,7 @@ test('returns a late rejection to the model even when its proposal was compacted
 })
 
 test('delegates a structured specialist investigation and returns only its findings', async () => {
-	const chat = await openFixture()
+	const chat = await openFixture({ readTools: [bridgeRead] })
 	const {
 		session: { sessionId },
 	} = await chat.call('chat.create', { workId })
@@ -430,7 +432,8 @@ test('delegates a structured specialist investigation and returns only its findi
 	if (tool?.type !== 'tool') throw new Error('No spawn_agent tool part')
 	expect(tool.result).toContain('[continuity_checker]')
 	expect(tool.result).toContain('(high)')
-	expect(tool.result).toContain('[p0102]')
+	expect(tool.result).toContain(`[${bridgeEvidence.details.evidenceId}]`)
+	expect(tool.result).not.toContain('The paper boat floated under the bridge.')
 	expect(tool.result).not.toContain('&lt;system-reminder')
 	expect(chat.work.writes).toBe(0)
 })
@@ -1080,7 +1083,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 	const {
 		session: { sessionId },
 	} = await chat.call('chat.create', { workId })
-	const long = `The ribbon is scarlet. ${'padding text. '.repeat(4100)}`
+	const long = `The ribbon is scarlet. ${'padding text. '.repeat(1400)}`
 	const first = await chat.send(sessionId, long)
 	await chat.done(first)
 	phase = 1
@@ -1220,7 +1223,7 @@ test('survives a failing summarizer and compacts on a later run', async () => {
 	} = await chat.call('chat.create', { workId })
 	const first = await chat.send(
 		sessionId,
-		`The ribbon is scarlet. ${'padding text. '.repeat(4100)}`,
+		`The ribbon is scarlet. ${'padding text. '.repeat(1400)}`,
 	)
 	await chat.done(first)
 	const second = await chat.send(

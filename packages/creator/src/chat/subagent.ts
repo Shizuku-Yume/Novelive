@@ -28,7 +28,7 @@ import { usagePhase } from '../usage/index.js'
  * has independent sides — and receives back only structured Findings; the
  * specialist's own conversation never enters the controller's transcript, so
  * no output escaping is needed. Each specialist runs on the agent kernel
- * (`runAgent`) with the session's read-only tools, a 15-turn budget with the
+ * (`runAgent`) with role-specific read-only tools, a 15-turn budget with the
  * same soft reminder and forced finish as every kernel run. The journal scope
  * key hashes the brief (role + task + scope ids + known facts), so a dispatch
  * the controller repeats verbatim — after a retry or a branched resend —
@@ -48,6 +48,14 @@ export const subagentRoles: readonly SubagentRole[] = [
 	'continuity_checker',
 	'bible_auditor',
 ]
+
+const sourceTools = ['get_work_overview', 'search_source', 'read_source']
+const bibleTools = ['search_bible', 'read_bible_entry']
+const specialistTools: Record<SubagentRole, ReadonlySet<string>> = {
+	investigator: new Set([...sourceTools, 'read_script', ...bibleTools]),
+	continuity_checker: new Set([...sourceTools, 'read_script']),
+	bible_auditor: new Set([...sourceTools, ...bibleTools]),
+}
 
 const subagentPromptIds: Record<SubagentRole, string> = {
 	investigator: 'chat.investigator',
@@ -144,34 +152,52 @@ function subagentSpec(
 		finishTool: {
 			name: 'submit_findings',
 			description:
-				'Submit structured findings: claims with their evidence ids, plus questions the investigation could not answer. Partial submissions are merged.',
+				'Submit structured findings: claims with the ev: evidence handles returned by your read tools, plus open questions. Partial submissions are merged.',
 		},
 		system: (input) => [
 			{ title: 'role', body: prompt.render({ language: input.language }) },
 		],
-		context: (input) => [
-			{
-				type: 'text',
-				text: [
-					`Goal:\n${input.goal}`,
-					...(input.scopeIds.length
-						? [
-								`In scope (start here; widen only when the goal requires it):\n${input.scopeIds.map((id) => `- ${id}`).join('\n')}`,
-							]
-						: []),
-					...(input.knownFacts.length
-						? [
-								`Facts the controller already established (do not re-verify unless they bear on the goal):\n${input.knownFacts.map((fact) => `- ${fact}`).join('\n')}`,
-							]
-						: []),
-				].join('\n\n'),
-			},
-		],
-		task: () =>
-			'Investigate the goal with the read-only tools and submit your findings through the submit_findings tool.',
-		tools,
+		context: (input) =>
+			[
+				input.scopeIds.length
+					? `Suggested starting points within this work (not permissions):\n${input.scopeIds.map((id) => `- ${id}`).join('\n')}`
+					: '',
+				input.knownFacts.length
+					? `Facts the controller already established (do not re-verify unless they bear on the goal):\n${input.knownFacts.map((fact) => `- ${fact}`).join('\n')}`
+					: '',
+			]
+				.filter(Boolean)
+				.map((text) => ({ type: 'text' as const, text })),
+		allowInitialContextTruncation: true,
+		task: ({ goal }) =>
+			`Goal:\n${goal}\n\nInvestigate with the available read-only tools and submit findings through submit_findings.`,
+		tools: tools.filter(({ name }) => specialistTools[role].has(name)),
 		verifyReadsOnReuse: true,
 		output: findingsOutputSchema,
+		verifyReadEvidence: (findings, evidenceIds) => {
+			const accepted: Findings = { ...findings, claims: [] }
+			const rejected: {
+				item: Findings['claims'][number]
+				pointer: string
+				reason: string
+			}[] = []
+			for (const [index, claim] of findings.claims.entries()) {
+				if (
+					claim.evidenceIds.length &&
+					claim.evidenceIds.every((id) => evidenceIds.has(id))
+				) {
+					accepted.claims.push(claim)
+				} else {
+					rejected.push({
+						item: claim,
+						pointer: `/claims/${index}/evidenceIds`,
+						reason:
+							'Cite at least one evidence handle; every handle must come from a read result shown in this run. Put unsupported items in openQuestions.',
+					})
+				}
+			}
+			return { accepted, rejected }
+		},
 		budget: { turns: 15, softAt: 11 },
 		onExhausted: 'finalize',
 		cacheScope: 'key',
@@ -207,6 +233,7 @@ export async function runSubagent(
 	const briefKey = createHash('sha256')
 		.update(
 			JSON.stringify({
+				prompt: loadPrompt(subagentPromptIds[dispatch.role]).body,
 				role: dispatch.role,
 				task: dispatch.task,
 				scopeIds: dispatch.scopeIds ?? [],

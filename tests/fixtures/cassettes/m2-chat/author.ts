@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { rm } from 'node:fs/promises'
 import type { Proposal } from '../../../../packages/creator/src/contract'
 import {
+	bridgeRead,
 	createChatFixture,
 	image,
 	prompts,
@@ -149,17 +150,6 @@ const summaryArgs = {
 	openQuestions: [],
 	lastActions: [],
 }
-const findingsArgs = {
-	claims: [
-		{
-			text: 'The bridge scene is consistent.',
-			evidenceIds: ['p0102'],
-			confidence: 'high',
-		},
-	],
-	openQuestions: [],
-}
-
 const counts = new Map<string, number>()
 
 function dispatch(body: { messages?: WireMessage[] }): {
@@ -178,11 +168,31 @@ function dispatch(body: { messages?: WireMessage[] }): {
 			kind: 'summarize',
 		}
 	// Specialist sub-agents are kernel runs with role prompts from their assets.
-	if (system.includes('You are the continuity checker'))
+	if (system.includes('You are the continuity checker')) {
+		const evidence = flatten(
+			messages.findLast((message) => message.role === 'tool')?.content,
+		)
+		if (!evidence)
+			return {
+				events: toolCallChunks('call_source', 'read_source', {}),
+				kind: 'child-read',
+			}
+		const handle = /^Evidence: (ev:[^\n]+)/.exec(evidence)?.[1]
+		assert.ok(handle, 'child read did not carry its evidence handle')
 		return {
-			events: toolCallChunks('call_findings', 'submit_findings', findingsArgs),
+			events: toolCallChunks('call_findings', 'submit_findings', {
+				claims: [
+					{
+						text: 'The bridge scene is consistent.',
+						evidenceIds: [handle],
+						confidence: 'high',
+					},
+				],
+				openQuestions: [],
+			}),
 			kind: 'child',
 		}
+	}
 	assert.ok(
 		system.includes('You are Novelive Agent'),
 		'unexpected system prompt',
@@ -502,7 +512,7 @@ async function scenarioLateRejection() {
 }
 
 async function scenarioDelegate() {
-	const chat = await fixture()
+	const chat = await fixture({ readTools: [bridgeRead] })
 	try {
 		const {
 			session: { sessionId },

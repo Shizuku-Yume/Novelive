@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { obj, str } from '@earendil-works/pi-schema'
 import { afterEach, expect, test } from 'vitest'
+import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {
 	renderFindings,
 	runSubagent,
@@ -85,11 +86,19 @@ function toolCallChunks(id: string, name: string, args: unknown) {
 	]
 }
 
+const evidenceHandle =
+	'ev:source/w1/ch0002/p0102/p0102@0123456789abcdef01234567:0-13'
+const unreadHandle =
+	'ev:source/w1/ch0002/p0103/p0103@0123456789abcdef01234567:0-13'
+const noClaims = {
+	claims: [],
+	openQuestions: ['What else should we investigate?'],
+}
 const findingsArgs = {
 	claims: [
 		{
 			text: '第二章称呼前后一致，均作「芸娘」。',
-			evidenceIds: ['p0102', 'p0107'],
+			evidenceIds: [evidenceHandle],
 			confidence: 'high',
 		},
 	],
@@ -101,6 +110,36 @@ type WireMessage = {
 	content?: unknown
 	tool_calls?: { function?: { name?: string; arguments?: string } }[]
 }
+
+test('continuity specialist does not receive or execute unrelated tools', async () => {
+	let executed = false
+	const unrelated: AgentTool = {
+		...readEchoTool(),
+		name: 'read_trace',
+		async execute() {
+			executed = true
+			return { content: [{ type: 'text', text: 'PRIVATE TRACE' }], details: {} }
+		},
+	}
+	let advertised: string[] = []
+	let requestCount = 0
+	await runSubagent(connection, [unrelated, readEchoTool()], dispatch, {
+		workId: 'w1',
+		language: 'zh-CN',
+		fetch: async (input, init) => {
+			const body = (await new Request(input, init).json()) as {
+				tools: { function: { name: string } }[]
+			}
+			if (requestCount++ === 0) {
+				advertised = body.tools.map((tool) => tool.function.name)
+				return sse(toolCallChunks('call_trace', 'read_trace', { ids: 'p0102' }))
+			}
+			return sse(toolCallChunks('call_finish', 'submit_findings', noClaims))
+		},
+	})
+	expect(advertised).toEqual(['read_source', 'submit_findings'])
+	expect(executed).toBe(false)
+})
 
 function flatten(content: unknown): string {
 	if (typeof content === 'string') return content
@@ -155,9 +194,12 @@ function readEchoTool(): AgentTool {
 		async execute(_id, { ids }) {
 			return {
 				content: [
-					{ type: 'text' as const, text: `paragraphs for ${ids}: 原文……` },
+					{
+						type: 'text' as const,
+						text: `Evidence: ${evidenceHandle}\n\nparagraphs for ${ids}: 原文……`,
+					},
 				],
-				details: undefined,
+				details: { evidenceId: evidenceHandle },
 			}
 		},
 	}
@@ -242,7 +284,7 @@ test('sub-agent submits structured findings through the kernel finish tool', asy
 		expect(outcome.findings.claims).toHaveLength(1)
 		expect(outcome.findings.claims[0]).toMatchObject({
 			confidence: 'high',
-			evidenceIds: ['p0102', 'p0107'],
+			evidenceIds: [evidenceHandle],
 		})
 		expect(calls.map((call) => call.kind)).toEqual(['read', 'finish'])
 		// The brief reaches the specialist as structured context: goal, scope, known facts.
@@ -263,9 +305,160 @@ test('sub-agent submits structured findings through the kernel finish tool', asy
 			prompt_id: 'chat.continuity-checker',
 			status: 'ok',
 		})
+		const resultEvent = db
+			.prepare(
+				"SELECT payload_json FROM agent_event WHERE kind = 'tool_result' ORDER BY seq LIMIT 1",
+			)
+			.get() as { payload_json: string }
+		expect(JSON.parse(resultEvent.payload_json)).toMatchObject({
+			evidenceId: evidenceHandle,
+		})
 	} finally {
 		db.close()
 	}
+})
+
+test('specialist keeps only claims whose every citation was read on this run', async () => {
+	const bareId = {
+		text: 'Bare paragraph ID',
+		evidenceIds: ['p0102'],
+		confidence: 'high',
+	}
+	const noCitation = {
+		text: 'No evidence',
+		evidenceIds: [],
+		confidence: 'medium',
+	}
+	const mixed = {
+		text: 'One valid and one unread citation',
+		evidenceIds: [evidenceHandle, unreadHandle],
+		confidence: 'low',
+	}
+	let turns = 0
+	const result = await runSubagent(
+		connection,
+		[readEchoTool()],
+		{
+			...dispatch,
+			knownFacts: [`A different context mentions ${unreadHandle}`],
+		},
+		{
+			workId: 'w1',
+			language: 'zh-CN',
+			fetch: async (input, init) => {
+				switch (turns++) {
+					case 0:
+						return sse(
+							toolCallChunks('call_read', 'read_source', { ids: 'p0102' }),
+						)
+					case 1:
+						return sse(
+							toolCallChunks('call_finish', 'submit_findings', {
+								claims: [...findingsArgs.claims, bareId, noCitation, mixed],
+								openQuestions: [],
+							}),
+						)
+					default: {
+						const body = (await new Request(input, init).json()) as {
+							messages: WireMessage[]
+						}
+						const feedback = flatten(
+							body.messages.findLast(({ role }) => role === 'tool')?.content,
+						)
+						expect(feedback).toContain('/claims/1')
+						expect(feedback).toContain('/claims/2')
+						expect(feedback).toContain('/claims/3')
+						return sse(
+							toolCallChunks('call_repair', 'submit_findings', {
+								claims: [],
+								openQuestions: [],
+							}),
+						)
+					}
+				}
+			},
+		},
+	)
+	expect(result).toEqual({ status: 'done', findings: findingsArgs })
+	expect(turns).toBe(3)
+})
+
+test('a read page omitted from the model context cannot support a claim', async () => {
+	const read = readEchoTool()
+	let calls = 0
+	const result = await runSubagent(
+		connection,
+		[
+			{
+				...read,
+				async execute(...args) {
+					const result = await read.execute(...args)
+					const page = result.content[0]
+					if (page.type === 'text') page.text += 'x'.repeat(10_000)
+					return result
+				},
+			},
+		],
+		dispatch,
+		{
+			workId: 'w1',
+			language: 'zh-CN',
+			fetch: async (input, init) => {
+				if (calls++ === 0)
+					return sse(
+						toolCallChunks('call_read', 'read_source', { ids: 'p0102' }),
+					)
+				const body = (await new Request(input, init).json()) as {
+					messages: WireMessage[]
+				}
+				const feedback = flatten(
+					body.messages.findLast(({ role }) => role === 'tool')?.content,
+				)
+				if (calls === 2) {
+					expect(feedback).not.toContain(evidenceHandle)
+					return sse(
+						toolCallChunks('call_finish', 'submit_findings', findingsArgs),
+					)
+				}
+				expect(feedback).toContain('/claims/0/evidenceIds')
+				return sse(toolCallChunks('call_repair', 'submit_findings', noClaims))
+			},
+		},
+	)
+	expect(result.findings).toEqual(noClaims)
+	expect(calls).toBe(3)
+})
+
+test('specialist revalidates every cached citation against the original run', async () => {
+	using db = await openDb()
+	let calls = 0
+	const options = {
+		workId: 'w1',
+		language: 'zh-CN',
+		db,
+		fetch: async () =>
+			calls++ % 2 === 0
+				? sse(toolCallChunks('call_read', 'read_source', { ids: 'p0102' }))
+				: sse(toolCallChunks('call_finish', 'submit_findings', findingsArgs)),
+	}
+	const tools = [readEchoTool()]
+	const first = await runSubagent(connection, tools, dispatch, options)
+	expect(first).toEqual({ findings: findingsArgs, status: 'done' })
+	expect(await runSubagent(connection, tools, dispatch, options)).toEqual(first)
+	expect(calls).toBe(2)
+	db.prepare(
+		'UPDATE agent_run SET result_json = ? WHERE result_json IS NOT NULL',
+	).run(
+		JSON.stringify({
+			...findingsArgs,
+			claims: [
+				...findingsArgs.claims,
+				{ ...findingsArgs.claims[0], evidenceIds: [unreadHandle] },
+			],
+		}),
+	)
+	expect(await runSubagent(connection, tools, dispatch, options)).toEqual(first)
+	expect(calls).toBe(4)
 })
 
 test('runSubagent yields partial findings when the specialist never submits', async () => {
@@ -444,7 +637,7 @@ test('an identical brief is reused from the journal without a second model call'
 				kind: 'finish',
 				match: (body: { messages?: WireMessage[] }) => isSubagentRequest(body),
 				respond: () =>
-					toolCallChunks('call_finish', 'submit_findings', findingsArgs),
+					toolCallChunks('call_finish', 'submit_findings', noClaims),
 			},
 		]
 		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
@@ -464,8 +657,7 @@ test('an identical brief is reused from the journal without a second model call'
 		script.push({
 			kind: 'finish',
 			match: (body: { messages?: WireMessage[] }) => isSubagentRequest(body),
-			respond: () =>
-				toolCallChunks('call_finish', 'submit_findings', findingsArgs),
+			respond: () => toolCallChunks('call_finish', 'submit_findings', noClaims),
 		})
 		const reworded = await runSubagent(
 			connection,
@@ -488,10 +680,7 @@ function mutableSourceTool(read: () => string): AgentTool {
 		description: 'Read source paragraphs.',
 		parameters,
 		async execute(_id, { ids }) {
-			return {
-				content: [{ type: 'text' as const, text: `${ids}: ${read()}` }],
-				details: undefined,
-			}
+			return evidencePage('source', ['w1', 'ch0002', ids], read())
 		},
 	}
 	return tool
@@ -513,8 +702,17 @@ function scriptInvestigation(
 		{
 			kind: 'finish',
 			match: (body) => isSubagentRequest(body) && hasToolResult(body),
-			respond: () =>
-				toolCallChunks('call_finish', 'submit_findings', findingsArgs),
+			respond: (body) => {
+				const page = flatten(
+					body.messages?.findLast(({ role }) => role === 'tool')?.content,
+				)
+				const evidenceId = /^Evidence: (ev:[^\n]+)/.exec(page)?.[1]
+				expect(evidenceId).toBeDefined()
+				return toolCallChunks('call_finish', 'submit_findings', {
+					...findingsArgs,
+					claims: [{ ...findingsArgs.claims[0], evidenceIds: [evidenceId] }],
+				})
+			},
 		},
 	)
 }

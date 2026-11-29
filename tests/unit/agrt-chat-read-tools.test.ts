@@ -1,12 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { normalizeContext } from '@earendil-works/pi-ai'
 import {
 	defaultWorkSettings,
 	formatVersion,
 	projectFiles,
 } from '@novelive/format/model'
 import { afterEach, expect, test } from 'vitest'
+import { fitAgentInput } from '../../packages/creator/src/agent/input-budget'
 import {
 	type ReadToolsOptions,
 	readTools,
@@ -174,6 +176,28 @@ test('read_source returns the paragraph range in order', async () => {
 	expect(text.indexOf('p0001')).toBeLessThan(text.indexOf('p0003'))
 })
 
+test('read_source returns a repeatable, revision-bound evidence page', async () => {
+	const { tools, project } = await fixture()
+	const args = { chapterId: 'ch0001', from: 'p0001', to: 'p0001' }
+	const oversized = '沈复'.repeat(5000)
+	const index = new SourceIndex(project.database)
+	index.updateChapter(workId, 'ch0001', [{ id: 'p0001', text: oversized }])
+	const first = await run(tools, 'read_source', args)
+	expect(Buffer.byteLength(first, 'utf8')).toBeLessThan(6000)
+	expect(first).toMatch(/ev:.*ch0001.*p0001/)
+	expect(await run(tools, 'read_source', args)).toBe(first)
+	const cursor = /cursor "([^"]+)"/.exec(first)?.[1]
+	expect(cursor).toBeDefined()
+	const next = await run(tools, 'read_source', { ...args, cursor })
+	expect(next).not.toBe(first)
+	index.updateChapter(workId, 'ch0001', [
+		{ id: 'p0001', text: `${oversized}更正` },
+	])
+	await expect(run(tools, 'read_source', { ...args, cursor })).rejects.toThrow(
+		/revision/,
+	)
+})
+
 test('read_source errors are actionable for unknown chapters and ranges', async () => {
 	const { tools } = await fixture()
 	await expect(
@@ -192,10 +216,37 @@ test('read_source errors are actionable for unknown chapters and ranges', async 
 	).rejects.toThrow(/not found|range/i)
 })
 
-test('read_script reports chapters without a script yet', async () => {
-	const { tools } = await fixture()
-	const text = await run(tools, 'read_script', { chapterId: 'ch0001' })
+test('read_script returns citable evidence when an existing chapter has no script', async () => {
+	const { project, tools } = await fixture()
+	const args = { chapterId: 'ch0001' }
+	const list = tools.get('read_script')
+	if (!list) throw new Error('read_script not registered')
+	const { content, details } = await list.execute('test-call', args)
+	const text = content
+		.flatMap((part) => (part.type === 'text' ? [part.text] : []))
+		.join('\n')
 	expect(text).toContain('no script yet')
+	const handle =
+		/^Evidence: (ev:script\/[^\n]+@[a-f0-9]{24}:0-[1-9]\d*)$/m.exec(text)?.[1]
+	expect(handle ?? '').toContain(`ev:script/${workId}/ch0001@`)
+	expect(details).toMatchObject({ evidenceId: handle })
+	await expect(
+		run(tools, 'read_script', { ...args, sceneId: 'not-written' }),
+	).rejects.toThrow(/scene/i)
+
+	const ref = { volumeId, workId, chapterId: args.chapterId }
+	const chapter = await project.read(projectFiles.chapter(ref))
+	await project.write(projectFiles.chapter(ref), {
+		...chapter,
+		sceneIds: ['a1b2c3d4'],
+	})
+	await project.writeFile(
+		projectFiles.scene(ref, 'a1b2c3d4'),
+		'scene 庭院\nsource p0001-p0004\n\n: 庭院深深。\n',
+	)
+	const written = await run(tools, 'read_script', args)
+	expect(written).toContain(`Evidence: ev:script/${workId}/ch0001@`)
+	expect(written).not.toContain(handle ?? '')
 })
 
 test('read_script lists scenes with source coverage once written', async () => {
@@ -217,6 +268,8 @@ test('read_script lists scenes with source coverage once written', async () => {
 		chapterId: 'ch0001',
 		sceneId: 'a1b2c3d4',
 	})
+	expect(scene).toContain(`ev:script/${workId}/ch0001/a1b2c3d4@`)
+	expect(scene).toContain('4: : 庭院深深。')
 	expect(scene).toContain('庭院深深')
 	await expect(
 		run(tools, 'read_script', { chapterId: 'ch0001', sceneId: 'ffffffff' }),
@@ -259,12 +312,86 @@ test('search_bible and read_bible_entry read series-scope entries', async () => 
 		kind: 'character',
 		entryId: 'shenfu',
 	})
+	expect(entry).toContain(`ev:bible/${workId}/series/character/shenfu@`)
 	expect(entry).toContain('aliases: 三白')
 	expect(entry).toContain('voice samples')
 	expect(entry).toContain('p0001')
 	await expect(
 		run(tools, 'read_bible_entry', { kind: 'character', entryId: 'nobody' }),
 	).rejects.toThrow(/nobody.*not found/s)
+})
+
+test('Bible search cursors cover every matching entry visible under the agent quota', async () => {
+	const { project, tools } = await fixture()
+	const ids = Array.from(
+		{ length: 51 },
+		(_, index) => `term-${String(index).padStart(2, '0')}`,
+	)
+	await project.write(projectFiles.glossary({ level: 'series' }), {
+		formatVersion,
+		entries: ids.map((id) => ({
+			id,
+			original: '纸船旧名'.repeat(20),
+			written: '纸船别名'.repeat(20),
+			category: 'object',
+			status: 'confirmed' as const,
+			firstSeenChapter: 'ch0001',
+		})),
+	})
+	const visiblePage = async (
+		window: number,
+		limit: number,
+		cursor?: string,
+	) => {
+		const raw = await run(tools, 'search_bible', {
+			query: '纸船',
+			limit,
+			cursor,
+		})
+		const fitted = fitAgentInput(
+			normalizeContext({
+				messages: [
+					{
+						role: 'toolResult',
+						toolCallId: 'search',
+						toolName: 'search_bible',
+						isError: false,
+						content: [{ type: 'text', text: raw }],
+						timestamp: 0,
+					},
+				],
+			}),
+			window,
+			512,
+		)
+		const result = fitted?.context.messages[0]
+		return result?.role === 'toolResult' && result.content[0]?.type === 'text'
+			? result.content[0].text
+			: ''
+	}
+	const seen: string[] = []
+	let cursor: string | undefined
+	for (let i = 0; i < ids.length; i++) {
+		const visible = await visiblePage(4096, 50, cursor)
+		const matches = Array.from(
+			visible.matchAll(/glossary\/(term-\d+)/g),
+			(match) => match[1],
+		)
+		expect(matches.length).toBeGreaterThan(0)
+		seen.push(...matches)
+		cursor = /cursor "([0-9a-z]+)"/.exec(visible)?.[1]
+		if (!cursor) break
+	}
+	expect(seen).toEqual(ids)
+
+	const omitted = await visiblePage(2048, 50, '1')
+	expect(omitted).toContain(
+		'Retry separately with the same cursor and a lower limit',
+	)
+	expect(omitted).not.toMatch(/cursor "[0-9a-z]+"/)
+	const retried = await visiblePage(2048, 1, '1')
+	expect(retried).toContain('glossary/term-01')
+	expect(retried).toContain('cursor "2"')
 })
 
 test('list_assets pages through registered assets', async () => {

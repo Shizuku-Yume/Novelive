@@ -38,8 +38,7 @@ export function segmentChapter(
 		throw new Error('Invalid preview token budget')
 	const measured = paragraphs.map((paragraph) => ({
 		paragraph: { id: paragraph.id, text: paragraph.text },
-		// +5 accounts the `[p0000] ` tag prefix each paragraph line carries.
-		tokens: countTokens(paragraph.text) + 5,
+		tokens: countTokens(`[${paragraph.id}] ${paragraph.text}`),
 	}))
 	// '\n\n' joins two paragraphs inside one block; the same junction joins
 	// the overlap block to the segment block, so every block boundary costs

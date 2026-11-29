@@ -8,10 +8,12 @@ import {
 } from '@novelive/format/model'
 import type { CompiledScene } from '../../../format/src/script/compile'
 import { compileEditorScript } from '../../../format/src/script/editing'
+import { estimatedInputTokens } from '../agent/input-budget'
 import { listAgentRunStages, listAgentRuns, readAgentRun } from '../agent/trace'
 import type { Project } from '../project'
 import type { SourceIndex, SourceParagraphRow } from '../source-index'
 import { existing } from '../synthesis/patch'
+import { evidencePage } from './evidence-page'
 import type { ReadBible } from './read-tools-bible'
 
 /* Chat read-only tools (spec §4.7). Design rules:
@@ -283,6 +285,7 @@ export function readSourceTool(
 		chapterId: str(),
 		from: str({ minLength: 1 }),
 		to: str({ minLength: 1 }),
+		cursor: opt(str()),
 	})
 	return {
 		name: 'read_source',
@@ -290,9 +293,9 @@ export function readSourceTool(
 		description:
 			'Read an inclusive paragraph range of the original novel text, in document order. ' +
 			'Use it after search_source gave you paragraph ids, or to read around a scene. ' +
-			'Ranges longer than 40 paragraphs are truncated — page with the cursor paragraph id.',
+			'Returns a revision-bound evidence handle and optional cursor; continue with the same range and cursor.',
 		parameters,
-		async execute(_id, { chapterId, from, to }) {
+		async execute(_id, { chapterId, from, to, cursor }) {
 			await requireChapter(options, chapterId)
 			let rows: SourceParagraphRow[]
 			try {
@@ -316,17 +319,12 @@ export function readSourceTool(
 					)
 				throw error
 			}
-			const cap = 40
-			const shown = rows.slice(0, cap)
-			const lines = shown.map((row) => `${row.paragraphId}: ${row.text}`)
-			if (rows.length > cap) {
-				const rest = rows.length - cap
-				const next = rows[cap].paragraphId
-				lines.push(
-					`[truncated: ${rest} more paragraphs — call again with from "${next}" to continue]`,
-				)
-			}
-			return toolText(lines.join('\n\n'))
+			return evidencePage(
+				'source',
+				[options.workId, chapterId, from, to],
+				rows.map((row) => `${row.paragraphId}: ${row.text}`).join('\n\n'),
+				cursor,
+			)
 		},
 	}
 }
@@ -339,24 +337,29 @@ export function readScriptTool(
 	const parameters = obj({
 		chapterId: str(),
 		sceneId: opt(str()),
+		cursor: opt(str()),
 	})
 	return {
 		name: 'read_script',
 		label: 'read_script',
 		description:
-			'Read the adapted scene script (NVS) of a chapter: scene list with source coverage, or the full numbered lines of one scene when sceneId is given. ' +
+			'Read the adapted scene script (NVS) of a chapter: scene list with source coverage, or the lines of one scene when sceneId is given. ' +
+			'Returns a revision-bound evidence handle and optional cursor; continue with the same arguments and cursor. ' +
 			'Use it to locate the scene covering a source paragraph, to quote exact lines, or before propose_rewrite_scene. ' +
 			'Do not use it for the original novel text (use read_source).',
 		parameters,
-		async execute(_id, { chapterId, sceneId }) {
+		async execute(_id, { chapterId, sceneId, cursor }) {
 			const { project } = options
 			const ref = await requireChapter(options, chapterId)
 			const chapter = await project.read(projectFiles.chapter(ref))
-			if (!chapter.sceneIds.length)
-				return toolText(
-					`Chapter ${chapterId} has no script yet — it has not been written or production has not reached it.`,
-				)
 			if (sceneId === undefined) {
+				if (!chapter.sceneIds.length)
+					return evidencePage(
+						'script',
+						[options.workId, chapterId],
+						`Chapter ${chapterId} has no script yet; no scenes are recorded.`,
+						cursor,
+					)
 				const scripts = await Promise.all(
 					chapter.sceneIds.map(async (id) => ({
 						sceneId: id,
@@ -388,17 +391,20 @@ export function readScriptTool(
 							.length ?? 0
 					return `- ${id} (scene ${index + 1})${title ? ` "${inline(title, 60)}"` : ''}: source ${source?.from ?? '?'}–${source?.to ?? '?'}, ${count} lines`
 				})
-				return toolText(
+				return evidencePage(
+					'script',
+					[options.workId, chapterId],
 					[
 						`Chapter ${chapterId} scripts (${chapter.sceneIds.length} scenes):`,
 						...lines,
 						...(compileError
 							? [
-									`[the chapter script does not compile cleanly: ${inline(compileError, 160)} — scene ranges above may be inaccurate; propose_rewrite_scene can repair it]`,
+									`[the chapter script does not compile cleanly: ${inline(compileError, 160)} — scene ranges above may be inaccurate]`,
 								]
 							: []),
-						'Call again with a sceneId to read the full scene lines.',
+						'Call again with a sceneId to read the scene lines.',
 					].join('\n'),
+					cursor,
 				)
 			}
 			if (!chapter.sceneIds.includes(sceneId))
@@ -406,14 +412,16 @@ export function readScriptTool(
 			const nvs = (
 				await project.readFile(projectFiles.scene(ref, sceneId))
 			).toString('utf8')
-			const cap = 200
-			const lines = nvs.replace(/\r\n?/g, '\n').split('\n')
-			const body = lines.slice(0, cap)
-			if (lines.length > cap)
-				body.push(
-					`[truncated: ${lines.length - cap} more lines — the scene is long; quote what you have or use propose_rewrite_scene with a targeted instruction]`,
-				)
-			return toolText(`scene ${sceneId} of ${chapterId}:\n${body.join('\n')}`)
+			return evidencePage(
+				'script',
+				[options.workId, chapterId, sceneId],
+				nvs
+					.replace(/\r\n?/g, '\n')
+					.split('\n')
+					.map((line, index) => `${index + 1}: ${line}`)
+					.join('\n'),
+				cursor,
+			)
 		},
 	}
 }
@@ -426,6 +434,8 @@ export function searchBibleTool(
 	const parameters = obj({
 		query: str({ minLength: 1 }),
 		kind: opt(str()),
+		limit: opt(int({ minimum: 1, maximum: maximumLimit })),
+		cursor: opt(str()),
 	})
 	return {
 		name: 'search_bible',
@@ -435,7 +445,7 @@ export function searchBibleTool(
 			'Use it to find entry ids before read_bible_entry, or to check what the adaptation knows about a name. ' +
 			'Do not use it for original-text facts (use search_source).',
 		parameters,
-		async execute(_id, { query, kind }) {
+		async execute(_id, { query, kind, limit, cursor }) {
 			const entries = await options.bible.entries(options)
 			const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
 			const hits = entries.filter((entry) => {
@@ -448,17 +458,31 @@ export function searchBibleTool(
 				return toolText(
 					`No bible entries match ${JSON.stringify(query)}${kind ? ` of kind ${kind}` : ''}. The synthesis may not know it yet — check the source text with search_source.`,
 				)
-			const items = hits.slice(0, defaultLimit)
-			const lines = items.map(
-				(entry) =>
-					`- ${entry.kind}/${entry.id} "${inline(entry.name, 40)}" [${entry.status}]: ${inline(entry.text, 100)}`,
-			)
-			if (hits.length > items.length)
-				lines.push(
-					`(${hits.length} total matches — showing first ${items.length}; narrow the query or pass kind to focus)`,
-				)
-			lines.push('Use read_bible_entry with the ids above for full detail.')
-			return toolText(lines.join('\n'))
+			const start = decodeCursor(cursor)
+			const { items } = page(hits, cursor, limit)
+			const render = (lines: string[]) => {
+				const end = start + lines.length
+				return [
+					...(end < hits.length
+						? [`more results — call again with cursor "${encodeCursor(end)}"`]
+						: []),
+					...lines,
+					'Use read_bible_entry with the ids above for full detail.',
+				].join('\n')
+			}
+			const fits = (text: string) =>
+				Buffer.byteLength(text, 'utf8') <= 4096 &&
+				estimatedInputTokens(text) <= 1024
+			const lines: string[] = []
+			for (const entry of items) {
+				const id = `- ${entry.kind}/${entry.id}`
+				const line = `${id} "${inline(entry.name, 40)}" [${entry.status}]: ${inline(entry.text, 100)}`
+				if (fits(render([...lines, line]))) lines.push(line)
+				else if (lines.length) break
+				else if (fits(render([id]))) lines.push(id)
+				else throw new Error('Bible entry ID exceeds the search page size.')
+			}
+			return toolText(render(lines))
 		},
 	}
 }
@@ -471,6 +495,7 @@ export function readBibleEntryTool(
 	const parameters = obj({
 		kind: str({ minLength: 1 }),
 		entryId: str({ minLength: 1 }),
+		cursor: opt(str()),
 	})
 	return {
 		name: 'read_bible_entry',
@@ -478,9 +503,10 @@ export function readBibleEntryTool(
 		description:
 			'Read one bible entry in full: description, aliases, voice samples, visual anchors, relations, evidence paragraph ids. ' +
 			'Use it after search_bible or when a tool result references an entry id. ' +
+			'Returns a revision-bound evidence handle and optional cursor; continue with the same kind, entry id and cursor. ' +
 			'kinds: character, location, relation, timeline, foreshadowing, style, glossary.',
 		parameters,
-		async execute(_id, { kind, entryId }) {
+		async execute(_id, { kind, entryId, cursor }) {
 			const entries = await options.bible.entries(options)
 			const entry = entries.find(
 				(item) => item.kind === kind && item.id === entryId,
@@ -491,7 +517,12 @@ export function readBibleEntryTool(
 					.map((item) => `${item.kind}/${item.id}`)
 				throw notFound(`bible entry`, `${kind}/${entryId}`, candidates)
 			}
-			return toolText(entry.full)
+			return evidencePage(
+				'bible',
+				[options.workId, 'series', kind, entryId],
+				entry.full,
+				cursor,
+			)
 		},
 	}
 }

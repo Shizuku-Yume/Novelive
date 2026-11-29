@@ -802,8 +802,10 @@ async function execute<I extends InputLike, O>(
 					if (wasForced) forcedStrikes++
 					agent.steer(
 						reminderMessage(
-							`Your output was cut off at the token limit. Resubmit through ${finishToolName} ` +
-								'in smaller parts (fewer or shorter items per call).',
+							'Your output was cut off at the token limit. ' +
+								(atomicSubmission
+									? `Please shorten the content and resubmit the complete output in one call to ${finishToolName}.`
+									: `Resubmit through ${finishToolName} in smaller parts (fewer or shorter items per call).`),
 						),
 					)
 					return { action: 'continue' }

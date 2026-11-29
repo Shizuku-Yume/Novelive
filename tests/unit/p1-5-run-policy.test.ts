@@ -378,6 +378,84 @@ describe('Kernel and transport integration with RunPolicy', () => {
 		}
 	})
 
+	test('transport debits header retries from shared RunExecution across requests', async () => {
+		const execution = createRunExecution({
+			retryOwner: 'transport',
+			maxRetries: 2,
+		})
+		try {
+			let requestCount = 0
+			const streamFn = createTextStream({
+				execution,
+				retryOwner: 'transport',
+				turnRetries: 0,
+				fetch: async () => {
+					requestCount += 1
+					// First request fails twice with 503 before headers, then succeeds.
+					if (requestCount <= 2) {
+						return new Response(
+							JSON.stringify({ error: { message: 'temporary overload' } }),
+							{
+								status: 503,
+								headers: {
+									'content-type': 'application/json',
+									'retry-after': '0',
+								},
+							},
+						)
+					}
+					if (requestCount === 3) {
+						return sseResponse([
+							{
+								id: 'cmpl-hdr-1',
+								object: 'chat.completion.chunk',
+								choices: [
+									{ index: 0, delta: { role: 'assistant', content: 'ok' } },
+								],
+							},
+							{
+								id: 'cmpl-hdr-1',
+								object: 'chat.completion.chunk',
+								choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+							},
+						])
+					}
+					// Second request also hits 503 — must NOT retry since budget (2) is exhausted.
+					return new Response(
+						JSON.stringify({ error: { message: 'still overloaded' } }),
+						{
+							status: 503,
+							headers: {
+								'content-type': 'application/json',
+								'retry-after': '0',
+							},
+						},
+					)
+				},
+			})
+			const ctx = normalizeContext({
+				messages: [{ role: 'user', content: 'turn 1', timestamp: Date.now() }],
+			})
+			const first = await streamFn(fakeModel, ctx, {
+				apiKey: 'sk-test',
+				execution,
+			}).result()
+			expect(first.stopReason).toBe('stop')
+			expect(execution.retriesUsed()).toBe(2)
+			expect(execution.remainingRetries()).toBe(0)
+
+			const second = await streamFn(fakeModel, ctx, {
+				apiKey: 'sk-test',
+				execution,
+			}).result()
+			expect(second.stopReason).toBe('error')
+			// 3 calls for request 1 (1 initial + 2 retries) + 1 call for request 2 (0 retries) = 4 total
+			expect(requestCount).toBe(4)
+		} finally {
+			execution.dispose()
+		}
+	})
+
 	test('ChatModels.run respects RunPolicy deadlineMs and throws timed_out', async () => {
 		const models = new ChatModels({
 			mode: 'replay',

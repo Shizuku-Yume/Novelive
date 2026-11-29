@@ -459,6 +459,7 @@ export function createTextStream(
 			const rem = remainingDeadlineMs()
 			return rem !== undefined && rem <= 0
 		}
+		let headerRetries = 0
 		const isCallerCancelled = () =>
 			Boolean(effectiveSignal?.aborted && !isDeadlineExceeded())
 		const fail = (
@@ -471,7 +472,9 @@ export function createTextStream(
 			if (usage) error.usage = usage
 			if (spendRefusal) spendRefusals.set(error, spendRefusal)
 			retryMetadata.set(error, {
-				retriesUsed: execution ? execution.retriesUsed() : turnRetries,
+				retriesUsed: execution
+					? execution.retriesUsed()
+					: turnRetries + headerRetries,
 				retryOwner,
 			})
 			// The terminal error event both resolves stream.result() and ends iteration.
@@ -526,6 +529,7 @@ export function createTextStream(
 						? Math.min(2, execution.remainingRetries())
 						: 2
 					: 0
+			let headerFetchCount = 0
 			try {
 				// Header-stage transport retry (connection errors, 408/429/5xx
 				// rejections before the response starts) is delegated to pi-ai.
@@ -537,6 +541,13 @@ export function createTextStream(
 					timeoutMs: headerDeadline,
 					maxRetries: headerMaxRetries,
 					fetch: async (input, init) => {
+						headerFetchCount += 1
+						if (headerFetchCount > 1) {
+							headerRetries += 1
+							execution?.consumeRetry('transport', {
+								reason: 'header retry',
+							})
+						}
 						status = undefined
 						fields = ''
 						if (spendError) throw spendError

@@ -32,8 +32,10 @@ import { usagePhase } from '../usage/index.js'
  * same soft reminder and forced finish as every kernel run. The journal scope
  * key hashes the brief (role + task + scope ids + known facts), so a dispatch
  * the controller repeats verbatim — after a retry or a branched resend —
- * reuses the earlier findings instead of spending the model again, while any
- * change to the brief re-investigates against current project state.
+ * reuses the earlier findings instead of spending the model again. Reuse also
+ * requires every read the specialist made to return the same result today (the
+ * kernel replays them), so editing a script, rule or bible entry it read
+ * re-investigates, as does any change to the brief.
  */
 
 export type SubagentRole =
@@ -199,7 +201,8 @@ export async function runSubagent(
 	// The journal scope key pins the brief, not the call site: hashing the
 	// canonical dispatch fields (same passKey pattern as draft_rules) means a
 	// byte-identical brief reuses the finished run whatever tool call or
-	// session dispatched it, and a reworded brief re-investigates.
+	// session dispatched it — as long as the sources it read are unchanged —
+	// and a reworded brief re-investigates.
 	const briefKey = createHash('sha256')
 		.update(
 			JSON.stringify({

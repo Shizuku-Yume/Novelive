@@ -283,6 +283,12 @@ export function recoverProductionCheckpoints(project: Project) {
 			.prepare(`SELECT task_id, run_id, stage, input_revision, manifest, outcome, started_at
 			FROM production_checkpoint WHERE status = 'pending' ORDER BY rowid`)
 			.all() as PendingRow[]
-		for (const row of pending) await materialize(project, row)
+		for (const row of pending) {
+			try {
+				await materialize(project, row)
+			} catch {
+				await materialize(project, row, true)
+			}
+		}
 	})
 }

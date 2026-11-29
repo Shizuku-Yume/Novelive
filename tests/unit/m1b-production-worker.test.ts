@@ -1808,30 +1808,36 @@ test.each([
 	{
 		phase: 'write',
 		killPoint: 'before first file',
-		corrupt: false,
+		failure: false,
 		resumesAt: 'review',
 	},
 	{
 		phase: 'review',
 		killPoint: 'after draft write',
-		corrupt: false,
+		failure: false,
 		resumesAt: 'stage',
 	},
 	{
 		phase: 'review',
 		killPoint: 'after draft write',
-		corrupt: 'staged',
+		failure: 'staged digest',
 		resumesAt: 'review',
 	},
 	{
 		phase: 'review',
 		killPoint: 'after draft write',
-		corrupt: 'installed',
+		failure: 'installed digest',
+		resumesAt: 'review',
+	},
+	{
+		phase: 'review',
+		killPoint: 'after draft write',
+		failure: 'recovery write',
 		resumesAt: 'review',
 	},
 ] as const)(
-	'recovers $phase at $killPoint (bad digest: $corrupt)',
-	async ({ phase, killPoint, corrupt, resumesAt }) => {
+	'recovers $phase at $killPoint (failure: $failure)',
+	async ({ phase, killPoint, failure, resumesAt }) => {
 		const { projectDir, workId } = await fixture()
 		let project = await Project.open(projectDir)
 		const work = await project.read(projectFiles.work('v0001', workId))
@@ -1876,13 +1882,13 @@ test.each([
 					.prepare('SELECT status FROM production_checkpoint WHERE stage = ?')
 					.get(phase)?.status,
 			).toBe('pending')
-			if (corrupt === 'staged')
+			if (failure === 'staged digest')
 				project.database
 					.prepare(
 						'UPDATE production_checkpoint_file SET content = ? WHERE path = ?',
 					)
 					.run(Buffer.from('corrupt staged draft'), draft)
-			if (corrupt === 'installed')
+			if (failure === 'installed digest')
 				await writeFile(path, 'corrupt installed draft')
 			reached = true
 			queue.dispose()
@@ -1894,7 +1900,22 @@ test.each([
 		await queue.idle()
 		expect(reached).toBe(true)
 
-		project = await Project.open(projectDir)
+		const ledger = projectFiles.ledger(chapterId)
+		if (failure === 'recovery write') {
+			const recoveryWrite = Project.prototype.writeFile
+			const spy = vi
+				.spyOn(Project.prototype, 'writeFile')
+				.mockImplementation(async function (this: Project, path, bytes) {
+					if (path === ledger.path) throw new Error('recovery write failed')
+					await recoveryWrite.call(this, path, bytes)
+				})
+			try {
+				project = await Project.open(projectDir)
+				expect(spy).toHaveBeenCalledWith(ledger.path, expect.any(Uint8Array))
+			} finally {
+				spy.mockRestore()
+			}
+		} else project = await Project.open(projectDir)
 		try {
 			const verify = () => {
 				expect(
@@ -1908,7 +1929,7 @@ test.each([
 							"SELECT count(*) AS n FROM run_step WHERE purpose = ? AND status = 'completed'",
 						)
 						.get(phase)?.n,
-				).toBe(corrupt ? 0 : 1)
+				).toBe(failure ? 0 : 1)
 				return project.database
 					.prepare(
 						"SELECT proposal_id FROM proposal WHERE kind = 'custom-mark'",
@@ -1916,8 +1937,11 @@ test.each([
 					.all()
 			}
 			const suggestions = verify()
-			if (corrupt) {
+			if (failure) {
 				expect((await project.readFile(draft)).toString()).toBe(scene)
+				await expect(project.readFile(ledger.path)).rejects.toMatchObject({
+					code: 'ENOENT',
+				})
 				expect(
 					project.database
 						.prepare('SELECT count(*) AS n FROM production_checkpoint')
@@ -1937,6 +1961,12 @@ test.each([
 			expect(verify()).toEqual(suggestions)
 			const next = new ScriptedWorker()
 			const restarted = new ChapterScheduler(project.database, next)
+			if (failure === 'recovery write')
+				expect(
+					project.database
+						.prepare("SELECT status FROM task WHERE kind = 'chapter'")
+						.get()?.status,
+				).toBe('interrupted')
 			restarted.continue(workId)
 			await restarted.idle()
 			expect(next.calls[0]).toBe(`${resumesAt}:${chapterId}`)

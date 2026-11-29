@@ -73,6 +73,7 @@ export async function createChatFixture(
 			workId,
 			cacheDir: join(directory, 'cache'),
 			mainModel: () => syntheticModel,
+			summaryModel: () => ({ ...syntheticModel, contextWindow: 8192 }),
 			children: {
 				continuity_checker: () => syntheticModel,
 			},

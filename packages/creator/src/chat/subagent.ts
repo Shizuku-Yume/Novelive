@@ -346,7 +346,7 @@ export async function runSubagent(
 			case 'escalated':
 				return {
 					findings: emptyFindings(),
-					status: 'failed',
+					status: 'partial',
 					reason: result.reason,
 				}
 		}
@@ -629,11 +629,11 @@ export function spawnTool(
 					case 'cancelled':
 						return `${heading} (cancelled)\nDelegation cancelled: ${outcome.reason ?? 'parent run cancelled'}`
 					case 'failed':
-						return `${heading} (failed)\nDelegation failed: ${outcome.reason ?? 'unknown error'}`
+						return `${heading}\nDelegation failed: ${outcome.reason ?? 'unknown error'}`
 					case 'policy_blocked':
 						return `${heading} (policy blocked)\n${renderFindings(outcome.findings)}\nReason: ${outcome.reason ?? 'Content policy'}`
 					default:
-						return `${heading}\nDelegation failed: ${error ?? 'unknown error'}`
+						return `${heading}\n${renderFindings(outcome.findings)}`
 				}
 			})
 			return {

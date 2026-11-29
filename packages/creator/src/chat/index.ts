@@ -1287,9 +1287,9 @@ export class ChatService {
 						this.emit(sessionId, run, 'streaming')
 					}
 				},
-				this.options.runPolicy,
 				recorder,
 				runFetch,
+				this.options.runPolicy,
 			)
 			if (forcedWrapUp)
 				recorder.finalize('escalated', { reason: 'turn budget exhausted' })

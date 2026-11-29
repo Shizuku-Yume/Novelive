@@ -55,17 +55,18 @@ describe('M0 text model adapter', () => {
 	})
 
 	it.each([
-		['length', false],
-		['stop', false],
-		['length', true],
+		['length', false, 16_000, undefined],
+		['stop', false, 16_000, undefined],
+		['length', true, 16_000, undefined],
+		['length', true, 12_000, 20_000],
 	] as const)(
-		'resends a reasoning-only %s once with a doubled budget (answer on retry: %s)',
-		async (finish, succeeds) => {
+		'resends reasoning-only %s within the model ceiling (answer: %s, model cap: %s, caller cap: %s)',
+		async (finish, succeeds, maxOutputTokens, outputLimit) => {
 			const model = buildTextModel({
 				...configured,
 				model: 'devin-swe-2-1',
 				contextWindow: 1_000_000,
-				maxOutputTokens: 16_000,
+				maxOutputTokens,
 			})
 			const budgets: number[] = []
 			const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -112,11 +113,11 @@ describe('M0 text model adapter', () => {
 				normalizeContext({
 					messages: [{ role: 'user', content: 'Reply OK', timestamp: 0 }],
 				}),
-				{ apiKey: 'offline-placeholder', maxTokens: 8_000 },
+				{ apiKey: 'offline-placeholder', maxTokens: 8_000, outputLimit },
 			)
 			for await (const event of stream) events.push(event.type)
 			const result = await stream.result()
-			expect(budgets).toEqual([8_000, 16_000])
+			expect(budgets).toEqual([8_000, maxOutputTokens])
 			expect(events).not.toContain('thinking_delta')
 			expect(result.usage).toMatchObject({
 				input: 18,

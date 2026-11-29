@@ -424,7 +424,7 @@ export function createProduction(
 				),
 			)
 			const settings = () =>
-				productionModels(config, work.settings.writerPresetId)
+				productionModels(config, work.settings.writerPresetId, stages)
 			const models = await settings()
 			const projectReplay = productionReplay(project)
 			const {

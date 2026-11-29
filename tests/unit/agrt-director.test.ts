@@ -252,7 +252,7 @@ test('policy_blocked twice degrades only that scene, records step issue, never t
 	).toBe('interrupted')
 })
 
-test('budget_status surfaces planArt errors instead of silently swallowing them', async () => {
+test('verify rejects a cross-costume expression merge back to the model', async () => {
 	using project = await createDirectorProject()
 	const registry: AssetRegistry = {
 		formatVersion: 1,
@@ -285,11 +285,9 @@ test('budget_status surfaces planArt errors instead of silently swallowing them'
 				)
 		}
 		turn++
-		if (turn === 1) {
+		if (turn === 1)
 			return kernelSse('submit_staging', {
-				directives: [
-					{ afterLineId: '', op: 'bg', args: { asset: 'missing/day' } },
-				],
+				directives: [],
 				newAssets: [
 					{
 						id: 'ada/uniform/happy',
@@ -298,12 +296,8 @@ test('budget_status surfaces planArt errors instead of silently swallowing them'
 						reason: 'test',
 					},
 				],
-				// Accepted by verify because ada/coat/angry is registered, but
-				// rejected by planArt because synonym crosses costumes.
 				merges: { 'ada/uniform/happy': 'ada/coat/angry' },
 			})
-		}
-		if (turn === 2) return kernelSse('budget_status', {})
 		return kernelSse('submit_staging', {
 			directives: [],
 			newAssets: [],
@@ -311,40 +305,22 @@ test('budget_status surfaces planArt errors instead of silently swallowing them'
 		})
 	})
 
-	await expect(
-		directChapterArt(singleScene, bible, registry, {
-			main,
-			fetch,
-			db: project.database,
-			workId: testWorkId,
-			chapterId: 'ch0001',
-			imageBudget: {
-				limit: 3,
-				previousBases: new Map(),
-				reusedImages: new Set(),
-				paragraphIds: ['p0001'],
-				speakers: ['ada'],
-			},
-		}),
-	).rejects.toThrow('Expression synonym crosses costumes')
+	const staged = await directChapterArt(singleScene, bible, registry, {
+		main,
+		fetch,
+		db: project.database,
+		workId: testWorkId,
+		chapterId: 'ch0001',
+	})
 
 	expect(
 		toolResults.some((text) =>
-			text.includes('Expression synonym crosses costumes'),
+			text.includes('is not an expression of the same costume'),
 		),
 	).toBe(true)
-	const events = project.database
-		.prepare("SELECT payload_json FROM agent_event WHERE kind = 'tool_result'")
-		.all() as { payload_json: string }[]
-	expect(
-		events.some((row) => {
-			const payload = JSON.parse(row.payload_json) as {
-				tool?: string
-				isError?: boolean
-			}
-			return payload.tool === 'budget_status' && payload.isError === true
-		}),
-	).toBe(true)
+	expect(staged.items).toContainEqual(
+		expect.objectContaining({ id: 'ada/uniform/happy', kind: 'expression' }),
+	)
 })
 
 test('cancellation propagates and preserves already-completed sibling journal rows', async () => {

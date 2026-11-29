@@ -83,7 +83,6 @@ export const sceneSchema = obj({
 	source: obj({ ...at, from: paragraphId, to: paragraphId }),
 	lines: arr(scriptLineSchema),
 })
-export const chapterScriptSchema = arr(sceneSchema)
 export type Scene = Static<typeof sceneSchema>
 export type ScriptLine = Static<typeof scriptLineSchema>
 export type StageAction = Static<typeof stageActionSchema>

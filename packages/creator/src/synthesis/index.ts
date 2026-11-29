@@ -814,10 +814,12 @@ export async function synthesizeVolume(
 			},
 		},
 	)
+	// Every card failed and at least one failure was a transport/model error:
+	// the service is not answering, so stop before spending the arcs call.
 	if (
 		keptSeeds.length > 0 &&
-		cards.entries.length === 0 &&
-		cardStats.errors.length === keptSeeds.length
+		cardStats.succeeded === 0 &&
+		cardStats.errors.length > 0
 	)
 		throw cardStats.errors[0]
 	// --- Step 5: plot arcs + volume-level timeline/foreshadowing ---
@@ -862,12 +864,12 @@ export async function synthesizeVolume(
 			onUnitOutcome: recordVolumeUnit,
 		},
 	)
-	if (
-		volumeStats.attempted > 0 &&
-		volumeStats.succeeded === 0 &&
-		volumeStats.errors.length === volumeStats.attempted
-	)
-		throw volumeStats.errors[0]
+	if (volumeStats.attempted > 0 && volumeStats.succeeded === 0) {
+		if (volumeStats.errors.length) throw volumeStats.errors[0]
+		throw new Error(
+			`Synthesis of volume ${volumeId} produced no usable unit: all ${volumeStats.attempted} units were policy-blocked or escalated`,
+		)
+	}
 
 	// --- Assembly: cards + arcs into one patch ---
 	// Only top-tier new characters (score >= importanceMajorThreshold, capped

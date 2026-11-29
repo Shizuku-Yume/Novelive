@@ -59,6 +59,7 @@ import {
 	settledChapterImageBudget,
 } from '../usage/spend'
 import type { Project } from './index'
+import type { ProductionStage } from './production'
 import { resolveBible } from './series/resolve'
 
 const draft = (id: string) => `source/production/${id}/draft.nvs`
@@ -67,7 +68,11 @@ const drawing = (id: string) => `source/production/art/${id}.json`
 export async function productionModels(
 	config: ReturnType<typeof createConfigStore>,
 	presetId?: string,
+	stages?: readonly ProductionStage[],
 ) {
+	// reviewer-visual is the one production role whose resolution validates a
+	// capability (vision); a run without the art stage never reviews images.
+	const art = !stages || stages.includes('art')
 	const [
 		organizer,
 		director,
@@ -90,7 +95,7 @@ export async function productionModels(
 		config.resolveRoleModel('painter-scene'),
 		config.resolveRoleModel('painter-portrait'),
 		config.resolveRoleModel('painter-variant'),
-		config.resolveRoleModel('reviewer-visual'),
+		art ? config.resolveRoleModel('reviewer-visual') : undefined,
 		config.resolveImageModel(),
 		config.resolveWriterPreset(presetId),
 		config.resolveTextConcurrency(),

@@ -147,7 +147,8 @@ test('admits the recorded-size vision payload and exposes a settled 2× overshoo
 			}),
 		})
 	const quote = await quoteSpend(request(true))
-	expect(quote.tokens - (await quoteSpend(request(false))).tokens).toBe(53248)
+	// Gemini 3 bills an image at 1120 tokens (default high media resolution).
+	expect(quote.tokens - (await quoteSpend(request(false))).tokens).toBe(1120)
 	expect(quote.tokens).toBeLessThan(120_000)
 	using database = new DatabaseSync(':memory:')
 	const spend = projectSpend(database, {
@@ -173,41 +174,49 @@ test('admits the recorded-size vision payload and exposes a settled 2× overshoo
 	).toEqual([{ tokens: quote.tokens, actual_tokens: settled }])
 })
 
+// OpenAI (/responses): 1025x12 is three 512px tiles → 85 + 170 × 3 = 595.
+// Anthropic (/messages): ceil(1025 × 12 / 750) = 17.
 test.each([
-	['responses', { type: 'input_image' }],
-	['messages', { type: 'image' }],
-] as const)('quotes inline vision parts on /%s', async (route, part) => {
-	const data = (
-		await sharp({
-			create: { width: 1025, height: 12, channels: 3, background: '#fff' },
-		})
-			.png()
-			.toBuffer()
-	).toString('base64')
-	const build = (withImage: boolean) => {
-		const image =
-			part.type === 'input_image'
-				? { ...part, image_url: `data:image/png;base64,${data}` }
-				: { ...part, source: { type: 'base64', media_type: 'image/png', data } }
-		const messages = [
-			{ role: 'user', content: withImage ? [image, image] : [] },
-		]
-		return new Request(`https://example.invalid/v1/${route}`, {
-			method: 'POST',
-			body: JSON.stringify(
-				route === 'responses'
-					? { input: messages, max_output_tokens: 32 }
-					: { messages, max_tokens: 32 },
-			),
-		})
-	}
-	expect(
-		(await quoteSpend(build(true))).tokens -
-			(await quoteSpend(build(false))).tokens,
-	).toBe(2 * 53248)
-})
+	['responses', { type: 'input_image' }, 595],
+	['messages', { type: 'image' }, 17],
+] as const)(
+	'quotes inline vision parts on /%s',
+	async (route, part, perImage) => {
+		const data = (
+			await sharp({
+				create: { width: 1025, height: 12, channels: 3, background: '#fff' },
+			})
+				.png()
+				.toBuffer()
+		).toString('base64')
+		const build = (withImage: boolean) => {
+			const image =
+				part.type === 'input_image'
+					? { ...part, image_url: `data:image/png;base64,${data}` }
+					: {
+							...part,
+							source: { type: 'base64', media_type: 'image/png', data },
+						}
+			const messages = [
+				{ role: 'user', content: withImage ? [image, image] : [] },
+			]
+			return new Request(`https://example.invalid/v1/${route}`, {
+				method: 'POST',
+				body: JSON.stringify(
+					route === 'responses'
+						? { input: messages, max_output_tokens: 32 }
+						: { messages, max_tokens: 32 },
+				),
+			})
+		}
+		expect(
+			(await quoteSpend(build(true))).tokens -
+				(await quoteSpend(build(false))).tokens,
+		).toBe(2 * perImage)
+	},
+)
 
-test('retains the byte quote for text including large fields and non-input metadata', async () => {
+test('reserves the tokenizer estimate for large CJK fields, not their byte length', async () => {
 	const text = '字'.repeat(16_385)
 	const body = {
 		model: 'fixture',
@@ -221,16 +230,9 @@ test('retains the byte quote for text including large fields and non-input metad
 			body: JSON.stringify(body),
 		}),
 	)
-	expect(quote).toEqual({
-		tokens:
-			1024 +
-			32 +
-			Buffer.byteLength(text) +
-			Buffer.byteLength(
-				'modelfixturemax_tokens32messagesroleusercontentmetadatacontenttypeimage_urlimage_urltext',
-			),
-		images: 0,
-	})
+	expect(quote.images).toBe(0)
+	expect(quote.tokens).toBeGreaterThan(text.length)
+	expect(quote.tokens).toBeLessThan(Buffer.byteLength(text) / 2)
 })
 
 test.each([

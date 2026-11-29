@@ -596,6 +596,19 @@ function sceneSpec(
 					})
 					continue
 				}
+				// planArt resolves an expression merge to its canonical expression,
+				// which must stay on the same character costume.
+				if (
+					from.split('/').length === 3 &&
+					(parts.length !== 3 || prefixOf(to) !== prefixOf(from))
+				) {
+					rejected.push({
+						item: { [from]: to },
+						pointer: `/merges/${from}`,
+						reason: `merge target ${JSON.stringify(to)} is not an expression of the same costume as ${JSON.stringify(from)}; map onto an expression under ${JSON.stringify(`${prefixOf(from)}/`)} or declare a new asset`,
+					})
+					continue
+				}
 				if (!knownAsset(to, declaredAssets) && !bibleExpression) {
 					rejected.push({
 						item: { [from]: to },
@@ -691,24 +704,12 @@ function sceneSpec(
 				seenIds.add(candidate.id)
 				candidateItems.push(candidate)
 			}
-			let verifyEntries: AssetRegistry['entries']
-			try {
-				verifyEntries = planArt(candidateItems, shared.bible, shared.registry, {
-					...shared.mergesSoFar(),
-					...merges,
-				}).registry.entries
-			} catch {
-				verifyEntries = [
-					...shared.registry.entries,
-					...candidateItems.map((item) => ({
-						id: item.id,
-						type: item.kind,
-						path: '',
-						status: 'pending' as const,
-						aliases: [],
-					})),
-				]
-			}
+			const verifyEntries = planArt(
+				candidateItems,
+				shared.bible,
+				shared.registry,
+				{ ...shared.mergesSoFar(), ...merges },
+			).registry.entries
 			const lineOrder = new Map<string, number>([['', -1]])
 			scene.lines.forEach((line, i) => {
 				if (line.type !== 'action' && line.id) lineOrder.set(line.id, i)

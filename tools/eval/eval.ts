@@ -16,14 +16,18 @@ const commands: Record<string, string> = {
 }
 
 const [subcommand, ...rest] = process.argv.slice(2)
+const usageText =
+	`Usage: pnpm eval <${Object.keys(commands).join('|')}> [args…]\n\n` +
+	'  run      drive the real-model eval pipeline over the sample books\n' +
+	'  compare  diff two eval run directories and write compare.json/md\n' +
+	'  merge    combine per-sample run directories into one report'
+if (subcommand === '--help' || subcommand === '-h') {
+	console.log(usageText)
+	process.exit(0)
+}
 const target = subcommand ? commands[subcommand] : undefined
 if (!target) {
-	console.error(
-		`Usage: pnpm eval <${Object.keys(commands).join('|')}> [args…]\n\n` +
-			'  run      drive the real-model eval pipeline over the sample books\n' +
-			'  compare  diff two eval run directories and write compare.json/md\n' +
-			'  merge    combine per-sample run directories into one report',
-	)
+	console.error(usageText)
 	process.exit(1)
 }
 

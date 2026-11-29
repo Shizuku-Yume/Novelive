@@ -22,15 +22,7 @@ import {
 	Sparkles,
 	Sun,
 } from 'lucide-react'
-import {
-	createContext,
-	type ReactNode,
-	useCallback,
-	useContext,
-	useEffect,
-	useRef,
-	useState,
-} from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
 	NavLink,
@@ -147,27 +139,6 @@ export interface ShellOutletContext extends SettingsHost {
 	setAgentPosition(position: CommandInput<'chat.send'>['position']): void
 	refreshLibrary(): void
 }
-
-interface ShellApi {
-	agentOpen: boolean
-	openAgent(): void
-	closeAgent(): void
-	agentPosition: CommandInput<'chat.send'>['position'] | undefined
-	setAgentPosition(position: CommandInput<'chat.send'>['position']): void
-}
-
-const ShellContext = createContext<ShellApi>({
-	agentOpen: false,
-	openAgent: () => {},
-	closeAgent: () => {},
-	agentPosition: undefined,
-	setAgentPosition: () => {},
-})
-
-export function useShell() {
-	return useContext(ShellContext)
-}
-
 export function AppShell() {
 	const [config, setConfig] = useState<SettingsHost['config']>()
 	const [ready, setReady] = useState(false)
@@ -374,13 +345,6 @@ export function AppShell() {
 		return () => window.removeEventListener('keydown', onKey)
 	}, [showAgent, agentFull, agentVisible, closeAgent])
 
-	const shell: ShellApi = {
-		agentOpen: agentVisible,
-		openAgent,
-		closeAgent,
-		agentPosition,
-		setAgentPosition,
-	}
 	const outletContext: ShellOutletContext = {
 		config,
 		updateConfig,
@@ -461,251 +425,242 @@ export function AppShell() {
 		: undefined
 
 	return (
-		<ShellContext.Provider value={shell}>
-			<div className={styles.shell}>
-				<aside className={styles.sidebar}>
-					<ScrollArea className={styles.sideScroll}>
-						<div className={styles.sideContent}>
-							<div className={styles.brand}>
-								<img
-									className="brand-mark-light"
-									src={markLight}
-									alt=""
-									width={24}
-									height={24}
-								/>
-								<img
-									className="brand-mark-dark"
-									src={markDark}
-									alt=""
-									width={24}
-									height={24}
-								/>
-								<span>NOVELIVE</span>
-							</div>
-							<nav aria-label={t('全局导航')} className={styles.navigation}>
-								{navigation.map(({ to, icon, name }) => (
-									<NavItem key={to} to={to} end={to === '/'} icon={icon}>
-										{t(name)}
-									</NavItem>
-								))}
-							</nav>
-							{packageSection && (
-								<>
-									<div
-										className={`label-caps label-caps-zh ${styles.sectionTitle}`}
-									>
-										{routePackage && !work ? t('当前作品') : t('最近打开')}
+		<div className={styles.shell}>
+			<aside className={styles.sidebar}>
+				<ScrollArea className={styles.sideScroll}>
+					<div className={styles.sideContent}>
+						<div className={styles.brand}>
+							<img
+								className="brand-mark-light"
+								src={markLight}
+								alt=""
+								width={24}
+								height={24}
+							/>
+							<img
+								className="brand-mark-dark"
+								src={markDark}
+								alt=""
+								width={24}
+								height={24}
+							/>
+							<span>NOVELIVE</span>
+						</div>
+						<nav aria-label={t('全局导航')} className={styles.navigation}>
+							{navigation.map(({ to, icon, name }) => (
+								<NavItem key={to} to={to} end={to === '/'} icon={icon}>
+									{t(name)}
+								</NavItem>
+							))}
+						</nav>
+						{packageSection && (
+							<>
+								<div
+									className={`label-caps label-caps-zh ${styles.sectionTitle}`}
+								>
+									{routePackage && !work ? t('当前作品') : t('最近打开')}
+								</div>
+								<div className={styles.currentWork}>
+									<div className={styles.workCover}>
+										<GradientCover seed={packageSection.workId} compact />
 									</div>
-									<div className={styles.currentWork}>
-										<div className={styles.workCover}>
-											<GradientCover seed={packageSection.workId} compact />
+									<div className={styles.workText}>
+										<div className={styles.workTitle}>
+											{packageSection.title}
 										</div>
-										<div className={styles.workText}>
-											<div className={styles.workTitle}>
-												{packageSection.title}
-											</div>
-											<div className={styles.workMeta}>
-												{t(
-													'v{{version}} · 已发布 {{published}} / {{chapters}} 章',
-													{
-														version: packageSection.version,
-														published: packageSection.published,
-														chapters: packageSection.chapters,
-													},
-												)}
-											</div>
-										</div>
-										{switcher}
-									</div>
-									<nav aria-label={t('作品导航')} className={styles.navigation}>
-										<NavItem to="/?tab=imported" end icon={BookOpen}>
-											{t('概览')}
-										</NavItem>
-										{packageSection.published > 0 && (
-											<NavItem
-												to={`/package/${packageSection.workId}/${packageSection.version}`}
-												icon={PlayCircle}
-											>
-												{t('游玩')}
-											</NavItem>
-										)}
-									</nav>
-								</>
-							)}
-							{workId && showWork && !isImportedPackage && (
-								<>
-									<div
-										className={`label-caps label-caps-zh ${styles.sectionTitle}`}
-									>
-										{routeWorkId ? t('当前作品') : t('最近打开')}
-									</div>
-									<div className={styles.currentWork}>
-										<div className={styles.workCover}>
-											<GradientCover seed={workId} compact />
-										</div>
-										<div className={styles.workText}>
-											<div className={styles.workTitle}>
-												{work?.title ?? formatWorkTitle(workTitles, workId)}
-											</div>
-											{work && (
-												<div className={styles.workMeta}>
-													{work.project
-														? t('{{series}} · 第 {{index}} 卷', {
-																series: work.project.seriesTitle,
-																index: work.project.volumeIndex,
-															})
-														: t('已发布 {{published}} / {{chapters}} 章', {
-																published: work.published,
-																chapters: work.chapters,
-															})}
-												</div>
+										<div className={styles.workMeta}>
+											{t(
+												'v{{version}} · 已发布 {{published}} / {{chapters}} 章',
+												{
+													version: packageSection.version,
+													published: packageSection.published,
+													chapters: packageSection.chapters,
+												},
 											)}
 										</div>
-										{switcher}
 									</div>
-									<nav aria-label={t('作品导航')} className={styles.navigation}>
-										{workNavigation.map(({ route, icon, name }) => (
-											<NavItem
-												key={route}
-												end
-												to={workRoute(route, workId)}
-												icon={icon}
-											>
-												{t(name)}
-											</NavItem>
-										))}
-									</nav>
-									{showAgent && (
-										<button
-											type="button"
-											className={`glass-panel ${styles.agent}`}
-											aria-pressed={agentVisible}
-											onClick={() => setAgentOpen((open) => !open)}
+									{switcher}
+								</div>
+								<nav aria-label={t('作品导航')} className={styles.navigation}>
+									<NavItem to="/?tab=imported" end icon={BookOpen}>
+										{t('概览')}
+									</NavItem>
+									{packageSection.published > 0 && (
+										<NavItem
+											to={`/package/${packageSection.workId}/${packageSection.version}`}
+											icon={PlayCircle}
 										>
-											<Sparkles
-												aria-hidden="true"
-												size={17}
-												strokeWidth={1.8}
-											/>
-											<span>Novelive Agent</span>
-											<kbd>Ctrl/⌘+J</kbd>
-										</button>
+											{t('游玩')}
+										</NavItem>
 									)}
+								</nav>
+							</>
+						)}
+						{workId && showWork && !isImportedPackage && (
+							<>
+								<div
+									className={`label-caps label-caps-zh ${styles.sectionTitle}`}
+								>
+									{routeWorkId ? t('当前作品') : t('最近打开')}
+								</div>
+								<div className={styles.currentWork}>
+									<div className={styles.workCover}>
+										<GradientCover seed={workId} compact />
+									</div>
+									<div className={styles.workText}>
+										<div className={styles.workTitle}>
+											{work?.title ?? formatWorkTitle(workTitles, workId)}
+										</div>
+										{work && (
+											<div className={styles.workMeta}>
+												{work.project
+													? t('{{series}} · 第 {{index}} 卷', {
+															series: work.project.seriesTitle,
+															index: work.project.volumeIndex,
+														})
+													: t('已发布 {{published}} / {{chapters}} 章', {
+															published: work.published,
+															chapters: work.chapters,
+														})}
+											</div>
+										)}
+									</div>
+									{switcher}
+								</div>
+								<nav aria-label={t('作品导航')} className={styles.navigation}>
+									{workNavigation.map(({ route, icon, name }) => (
+										<NavItem
+											key={route}
+											end
+											to={workRoute(route, workId)}
+											icon={icon}
+										>
+											{t(name)}
+										</NavItem>
+									))}
+								</nav>
+								{showAgent && (
+									<button
+										type="button"
+										className={`glass-panel ${styles.agent}`}
+										aria-pressed={agentVisible}
+										onClick={() => setAgentOpen((open) => !open)}
+									>
+										<Sparkles aria-hidden="true" size={17} strokeWidth={1.8} />
+										<span>Novelive Agent</span>
+										<kbd>Ctrl/⌘+J</kbd>
+									</button>
+								)}
+							</>
+						)}
+						{/* 还没有工程时预告作品分区的位置，免得不知道制作、编辑从哪里进 */}
+						{worksLoaded &&
+							works.length === 0 &&
+							!showWork &&
+							!packageSection && (
+								<>
+									<div
+										className={`label-caps label-caps-zh ${styles.sectionTitle}`}
+									>
+										{t('创作')}
+									</div>
+									<NavLink
+										to={productionRoutes.import}
+										className={`glass-panel ${styles.firstWork}`}
+										aria-label={t('开始第一部作品')}
+									>
+										<Plus aria-hidden="true" size={17} strokeWidth={1.8} />
+										<span>
+											<strong>{t('开始第一部作品')}</strong>
+											<small>
+												{t('建好工程后，这里会出现制作、编辑和设定集')}
+											</small>
+										</span>
+									</NavLink>
 								</>
 							)}
-							{/* 还没有工程时预告作品分区的位置，免得不知道制作、编辑从哪里进 */}
-							{worksLoaded &&
-								works.length === 0 &&
-								!showWork &&
-								!packageSection && (
-									<>
-										<div
-											className={`label-caps label-caps-zh ${styles.sectionTitle}`}
-										>
-											{t('创作')}
-										</div>
-										<NavLink
-											to={productionRoutes.import}
-											className={`glass-panel ${styles.firstWork}`}
-											aria-label={t('开始第一部作品')}
-										>
-											<Plus aria-hidden="true" size={17} strokeWidth={1.8} />
-											<span>
-												<strong>{t('开始第一部作品')}</strong>
-												<small>
-													{t('建好工程后，这里会出现制作、编辑和设定集')}
-												</small>
-											</span>
-										</NavLink>
-									</>
-								)}
-							<div className={styles.footer}>
-								<GlobalProductionQueue />
-								<fieldset className={styles.themes} aria-label={t('主题')}>
-									{themes.map(({ value, icon: Icon, name }) => (
-										<button
-											key={value}
-											type="button"
-											aria-label={t(name)}
-											title={t(name)}
-											aria-pressed={theme === value}
-											onClick={() => {
-												setTheme(value)
-												if (ready && config && !('configError' in config)) {
-													setPendingTheme(undefined)
-													void updateConfig({ theme: value }).catch(() =>
-														setHostError(t('无法保存主题')),
-													)
-												} else {
-													setPendingTheme(value)
-												}
-											}}
-										>
-											<Icon aria-hidden="true" size={16} strokeWidth={1.8} />
-										</button>
-									))}
-								</fieldset>
-							</div>
-							<p role="status" className={styles.announcer}>
-								{ready ? t('创作端已就绪') : t('创作端未就绪')}
-							</p>
+						<div className={styles.footer}>
+							<GlobalProductionQueue />
+							<fieldset className={styles.themes} aria-label={t('主题')}>
+								{themes.map(({ value, icon: Icon, name }) => (
+									<button
+										key={value}
+										type="button"
+										aria-label={t(name)}
+										title={t(name)}
+										aria-pressed={theme === value}
+										onClick={() => {
+											setTheme(value)
+											if (ready && config && !('configError' in config)) {
+												setPendingTheme(undefined)
+												void updateConfig({ theme: value }).catch(() =>
+													setHostError(t('无法保存主题')),
+												)
+											} else {
+												setPendingTheme(value)
+											}
+										}}
+									>
+										<Icon aria-hidden="true" size={16} strokeWidth={1.8} />
+									</button>
+								))}
+							</fieldset>
 						</div>
-					</ScrollArea>
-				</aside>
-				<main className={styles.main}>
-					{interruption && (
-						<div className={styles.interruption} role="alert">
-							<Banner
-								kind="error"
-								action={
-									<>
-										<Button
-											size="sm"
-											variant="ghost"
-											onClick={() => void runHostAction('openLogDir')}
-										>
-											{t('查看诊断信息')}
-										</Button>
-										<Button
-											size="sm"
-											variant="ghost"
-											onClick={() => void runHostAction('restartCreator')}
-										>
-											{t('重新启动')}
-										</Button>
-									</>
-								}
-							>
-								{interruption === 'breaker'
-									? t('创作端连续 3 次未能启动，自动重启已暂停。')
-									: interruption === 'failed'
-										? t('创作端启动失败。')
-										: t('创作端已断开，正在尝试重新连接。')}
-							</Banner>
-						</div>
-					)}
-					{hostError && <ErrorNotice message={hostError} />}
-					<ScrollArea viewportRef={mainScrollRef} className={styles.mainScroll}>
-						<Outlet key={i18n.language} context={outletContext} />
-					</ScrollArea>
-					{agentPresence.mounted && panelWorkId && (
-						<div
-							className={styles.agentOverlay}
-							data-state={agentPresence.state}
+						<p role="status" className={styles.announcer}>
+							{ready ? t('创作端已就绪') : t('创作端未就绪')}
+						</p>
+					</div>
+				</ScrollArea>
+			</aside>
+			<main className={styles.main}>
+				{interruption && (
+					<div className={styles.interruption} role="alert">
+						<Banner
+							kind="error"
+							action={
+								<>
+									<Button
+										size="sm"
+										variant="ghost"
+										onClick={() => void runHostAction('openLogDir')}
+									>
+										{t('查看诊断信息')}
+									</Button>
+									<Button
+										size="sm"
+										variant="ghost"
+										onClick={() => void runHostAction('restartCreator')}
+									>
+										{t('重新启动')}
+									</Button>
+								</>
+							}
 						>
-							<AgentPanel
-								key={panelWorkId}
-								workId={panelWorkId}
-								position={agentPosition}
-								full={agentFull}
-								onToggleFull={() => setAgentFull((value) => !value)}
-								onClose={closeAgent}
-							/>
-						</div>
-					)}
-				</main>
-			</div>
-		</ShellContext.Provider>
+							{interruption === 'breaker'
+								? t('创作端连续 3 次未能启动，自动重启已暂停。')
+								: interruption === 'failed'
+									? t('创作端启动失败。')
+									: t('创作端已断开，正在尝试重新连接。')}
+						</Banner>
+					</div>
+				)}
+				{hostError && <ErrorNotice message={hostError} />}
+				<ScrollArea viewportRef={mainScrollRef} className={styles.mainScroll}>
+					<Outlet key={i18n.language} context={outletContext} />
+				</ScrollArea>
+				{agentPresence.mounted && panelWorkId && (
+					<div className={styles.agentOverlay} data-state={agentPresence.state}>
+						<AgentPanel
+							key={panelWorkId}
+							workId={panelWorkId}
+							position={agentPosition}
+							full={agentFull}
+							onToggleFull={() => setAgentFull((value) => !value)}
+							onClose={closeAgent}
+						/>
+					</div>
+				)}
+			</main>
+		</div>
 	)
 }

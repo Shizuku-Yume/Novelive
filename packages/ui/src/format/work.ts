@@ -1,5 +1,4 @@
 import type { CommandOutput } from '@novelive/creator/contract'
-import { useEffect, useState } from 'react'
 import { scoped } from '../i18n'
 
 const t = scoped('format')
@@ -37,27 +36,4 @@ export function formatWorkTitle(
 	workId: string | undefined,
 ): string {
 	return (workId && titles.get(workId)) || t('已删除的作品')
-}
-
-/** React hook：书库作品 id → 展示标题的映射。 */
-export function useWorkTitles(): ReadonlyMap<string, string> {
-	const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map())
-	useEffect(() => {
-		let active = true
-		const load = () => {
-			window.novelive.call('library.list', {}).promise.then(
-				({ works }) => {
-					if (active) setTitles(workTitlesFromList(works))
-				},
-				() => {},
-			)
-		}
-		load()
-		const off = window.novelive.on('creator.ready', load)
-		return () => {
-			active = false
-			off()
-		}
-	}, [])
-	return titles
 }

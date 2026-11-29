@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises'
 import { posix } from 'node:path'
 import { TextWriter, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { SaxesParser } from 'saxes'
@@ -439,10 +438,4 @@ export async function extractDocx(
 	} finally {
 		await zip.close()
 	}
-}
-
-export async function importDocx(
-	sourcePath: string,
-): Promise<ImportExtraction> {
-	return extractDocx(await readFile(sourcePath))
 }

@@ -15,7 +15,6 @@ import { extractEpub } from '../../packages/creator/src/import/epub'
 import {
 	classifyIllustrations,
 	decodeScreeningImages,
-	illustrationCandidates,
 } from '../../packages/creator/src/import/epub/illustrations'
 import {
 	importFileProject,
@@ -769,10 +768,6 @@ test('an encrypted EPUB entry classifies as epub_encrypted', async () => {
 
 test('all labels remain human-selected candidates and receive nearby text and bible', async () => {
 	const extraction = await extractEpub(await epub())
-	expect(illustrationCandidates(extraction)[0]).toMatchObject({
-		label: 'unclassified',
-		selected: false,
-	})
 	for (const label of ['character', 'scene', 'irrelevant'] as const) {
 		const captured: string[] = []
 		const options = await screeningOptions(
@@ -818,7 +813,6 @@ test('strict visual replay fails closed per image for the missing EPUB classific
 	expect(failures[0].archivePath).toBe('OPS/images/picture.svg')
 	expect(failures[0].message.length).toBeGreaterThan(0)
 	expect(fetch).not.toHaveBeenCalled()
-	expect(illustrationCandidates(extraction)).toHaveLength(1)
 })
 
 test('classification errors are collected per image and never silently discard manual candidates', async () => {
@@ -838,7 +832,6 @@ test('classification errors are collected per image and never silently discard m
 	expect(failures).toHaveLength(1)
 	expect(failures[0].archivePath).toBe('OPS/images/picture.svg')
 	expect(failures[0].message).toContain('invalid classification')
-	expect(illustrationCandidates(extraction)).toHaveLength(1)
 })
 
 test('classifyIllustrations rethrows AgentRunError cancelled when aborted instead of recording a per-image failure', async () => {

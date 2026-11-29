@@ -110,15 +110,3 @@ export function formatSceneLabel(index: number | undefined): string {
 	if (index === undefined || !Number.isFinite(index) || index < 1) return ''
 	return t('第 {{index}} 场', { index })
 }
-
-/**
- * 在场景列表中按 id 解析 `第 N 场`。查不到时返回空串，
- * 由调用方舍弃这一段，绝不返回 8 位十六进制 id。
- */
-export function formatSceneLabelFor(
-	scenes: readonly { sceneId: string }[],
-	sceneId: string | undefined,
-): string {
-	const index = scenes.findIndex((scene) => scene.sceneId === sceneId)
-	return formatSceneLabel(index < 0 ? undefined : index + 1)
-}

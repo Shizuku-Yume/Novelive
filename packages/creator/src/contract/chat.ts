@@ -1,7 +1,6 @@
 import {
 	arr,
 	bool,
-	compile,
 	lit,
 	nullable,
 	obj,
@@ -145,7 +144,7 @@ const sessionEntry = union([
 	message,
 	obj({
 		...entry,
-		kind: oneOf(['compaction', 'branch_summary']),
+		kind: lit('compaction'),
 		summary: str(),
 	}),
 ])
@@ -157,17 +156,6 @@ const sessionSnapshot = obj({
 	entries: arr(sessionEntry),
 	status: oneOf(['idle', 'streaming']),
 })
-export const chatMessageEvent = compile(
-	obj({
-		type: lit('chat.message'),
-		payload: obj({
-			...sessionTarget,
-			headId: id,
-			message,
-			status: oneOf(['streaming', 'done', 'cancelled', 'failed']),
-		}),
-	}),
-)
 
 export const chatCommands = {
 	'chat.list': {

@@ -45,6 +45,9 @@ type CliArgs = {
 	seed: number
 }
 
+const usageText =
+	'Usage: pnpm eval compare <dirA> <dirB> [--out DIR] [--no-judge] [--seed N]'
+
 export function parseCompareArgs(argv: readonly string[]): CliArgs {
 	const positional: string[] = []
 	let outDir: string | undefined
@@ -68,10 +71,7 @@ export function parseCompareArgs(argv: readonly string[]): CliArgs {
 			positional.push(arg)
 		}
 	}
-	if (positional.length !== 2)
-		throw new Error(
-			'Usage: pnpm eval compare <dirA> <dirB> [--out DIR] [--no-judge] [--seed N]',
-		)
+	if (positional.length !== 2) throw new Error(usageText)
 	const [dirA, dirB] = positional
 	return {
 		dirA,
@@ -236,8 +236,13 @@ export async function runCompare(
 }
 
 async function main() {
+	const argv = process.argv.slice(2)
+	if (argv.includes('--help') || argv.includes('-h')) {
+		console.log(usageText)
+		return
+	}
 	try {
-		const args = parseCompareArgs(process.argv.slice(2))
+		const args = parseCompareArgs(argv)
 		const { report, jsonPath, markdownPath } = await runCompare(args)
 		console.log(`compare.json → ${jsonPath}`)
 		console.log(`compare.md → ${markdownPath}`)

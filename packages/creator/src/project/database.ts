@@ -134,7 +134,7 @@ const schema = `
 		session_id TEXT NOT NULL REFERENCES session(session_id),
 		entry_id TEXT NOT NULL,
 		parent_id TEXT,
-		kind TEXT NOT NULL CHECK (kind IN ('session_init','message','system','idle','compaction','branch_summary','custom','model_usage')),
+		kind TEXT NOT NULL CHECK (kind IN ('session_init','message','system','idle','compaction','custom','model_usage')),
 		at INTEGER NOT NULL,
 		content TEXT CHECK (json_valid(content)),
 		content_ref TEXT,

@@ -749,60 +749,6 @@ describe('Pagination', () => {
 	})
 })
 
-describe('SearchInput', () => {
-	it('输入有值时出现清除按钮，点击清空', async () => {
-		const { SearchInput } = await import(
-			'../../packages/ui/src/components/Extended'
-		)
-		let value = '灯塔'
-		const calls: string[] = []
-		function Harness() {
-			return createElement(SearchInput, {
-				value,
-				onChange: (next: string) => {
-					calls.push(next)
-					value = next
-					rerender()
-				},
-			})
-		}
-		const host = document.createElement('div')
-		document.body.appendChild(host)
-		const root: Root = createRoot(host)
-		async function rerender() {
-			await act(async () => {
-				root.render(createElement(Harness))
-			})
-		}
-		await rerender()
-		const clear = host.querySelector(
-			'button[aria-label="清除"]',
-		) as HTMLButtonElement
-		expect(clear).toBeTruthy()
-		await act(async () => {
-			clear.click()
-		})
-		expect(calls).toEqual([''])
-		expect(host.querySelector('button[aria-label="清除"]')).toBeNull()
-		await act(async () => {
-			root.unmount()
-		})
-		host.remove()
-	})
-
-	it('空值时不渲染清除按钮', async () => {
-		const { SearchInput } = await import(
-			'../../packages/ui/src/components/Extended'
-		)
-		const view = await mount(
-			createElement(SearchInput, { value: '', onChange: () => {} }),
-		)
-		expect(view.host.querySelector('button[aria-label="清除"]')).toBeNull()
-		expect(view.host.querySelector('input')).toBeTruthy()
-		await view.unmount()
-	})
-})
-
 describe('Extended 静态结构', () => {
 	it('Banner 默认 info 图标与 custom className', async () => {
 		const { Banner } = await import('../../packages/ui/src/components/Extended')

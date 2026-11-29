@@ -26,7 +26,6 @@ export {
 	Drawer,
 	Pagination,
 	RadioGroup,
-	SearchInput,
 	Skeleton,
 	Slider,
 	Stepper,
@@ -39,7 +38,6 @@ export {
 	Select,
 	Textarea,
 	TextInput,
-	TierPicker,
 	Toggle,
 } from './Form'
 export {

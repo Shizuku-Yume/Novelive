@@ -27,11 +27,6 @@ export type JoinBook = {
 
 const pendingJoins = new Map<string, Promise<unknown>>()
 
-export async function joinSeries(project: Project, book: JoinBook) {
-	const [volume] = await joinSeriesVolumes(project, [book])
-	return volume
-}
-
 export async function joinSeriesVolumes(
 	project: Project,
 	books: readonly JoinBook[],

@@ -40,12 +40,13 @@ type CliOptions = {
 	baseline: boolean
 }
 
+const usageText =
+	'Usage: pnpm eval run --label L --out DIR --samples a,b,c --chapters N ' +
+	'--stages preview,synthesis,writing,review,art [--source-chapters N] ' +
+	'--image-cap N --token-cap N [--baseline]'
+
 function usage(): never {
-	throw new Error(
-		'Usage: pnpm eval run --label L --out DIR --samples a,b,c --chapters N ' +
-			'--stages preview,synthesis,writing,review,art [--source-chapters N] ' +
-			'--image-cap N --token-cap N [--baseline]',
-	)
+	throw new Error(usageText)
 }
 
 function parseArgs(argv: readonly string[]): CliOptions {
@@ -127,6 +128,10 @@ function currentCommit(): string | null {
 }
 
 export async function main(argv: readonly string[]): Promise<void> {
+	if (argv.includes('--help') || argv.includes('-h')) {
+		console.log(usageText)
+		return
+	}
 	// Startup invariant: every slot model the run can possibly configure must
 	// be whitelisted before a single paid request is even possible. This
 	// throws — and the process exits non-zero — when the assignment drifts.

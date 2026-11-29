@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createDecipheriv } from 'node:crypto'
 
 /**
  * One-time migration support for the legacy config secret format. This is the
@@ -40,18 +40,4 @@ export function openLegacy(sealed: string): string {
 		decipher.update(Buffer.from(ciphertext, 'hex')),
 		decipher.final(),
 	]).toString('utf8')
-}
-
-/**
- * Produces a legacy-format sealed secret. Exists for migration tests so they
- * can write authentic old-format fixtures without reimplementing the format.
- */
-export function sealLegacy(plain: string): string {
-	const nonce = randomBytes(12)
-	const cipher = createCipheriv('aes-256-gcm', legacyKey, nonce)
-	const ciphertext = Buffer.concat([
-		cipher.update(plain, 'utf8'),
-		cipher.final(),
-	])
-	return `v1:${nonce.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${ciphertext.toString('hex')}`
 }

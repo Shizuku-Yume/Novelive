@@ -3,10 +3,10 @@ import { compile } from '@earendil-works/pi-schema'
 import { expect, test } from 'vitest'
 import { chapterSchema } from '../../packages/format/src/model'
 import {
-	chapterScriptSchema,
 	compileScript,
 	formatScript,
 	parseScript,
+	sceneSchema,
 } from '../../packages/format/src/script'
 import { context } from '../fixtures/script/context'
 
@@ -24,7 +24,8 @@ test('normalizes BOM, CRLF and one outer fence, parses structured tags and valid
 		.replace(/(?<!\r)\n/g, '\r\n')
 	const parsed = parseScript(wrapped, context)
 	expect(parsed.diagnostics).toEqual([])
-	expect(compile(chapterScriptSchema).check(parsed.scenes)).toBe(true)
+	for (const scene of parsed.scenes)
+		expect(compile(sceneSchema).check(scene)).toBe(true)
 	expect(parsed.scenes[0]).toMatchObject({
 		line: 2,
 		col: 1,

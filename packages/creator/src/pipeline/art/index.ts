@@ -101,7 +101,8 @@ type Options = ModelOptions & {
 	main: TextConnection
 	portrait?: TextConnection
 	fast: TextConnection
-	visual: TextConnection
+	/** Vision reviewer; absent for runs without the art stage, which never draw. */
+	visual?: TextConnection
 	scope?: ProjectScope
 	readScope?: ProjectScope
 	resolution?: '2K' | '4K'
@@ -814,6 +815,8 @@ export class ArtProduction {
 				: this.options.main
 		const signal = this.options.signal
 		const painterCtx = this.agentContext(painterConnection)
+		if (!this.options.visual)
+			throw new Error('drawing requested for a run without the art stage')
 		const visualCtx = this.agentContext(this.options.visual)
 		let issue = '没有生成可用图片。'
 		let feedback = framingRecovery

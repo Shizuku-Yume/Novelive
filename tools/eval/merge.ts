@@ -47,12 +47,13 @@ type CliOptions = {
 	parts: string[]
 }
 
+const usageText =
+	'Usage: pnpm eval merge --label L --out DIR <partDir>…\n' +
+	'  each partDir is the output directory of one `pnpm eval run` ' +
+	'(must contain report.json plus its artifact copies)'
+
 function usage(): never {
-	throw new Error(
-		'Usage: pnpm eval merge --label L --out DIR <partDir>…\n' +
-			'  each partDir is the output directory of one `pnpm eval run` ' +
-			'(must contain report.json plus its artifact copies)',
-	)
+	throw new Error(usageText)
 }
 
 function parseArgs(argv: readonly string[]): CliOptions {
@@ -352,6 +353,10 @@ export async function mergeReports(
 }
 
 export async function main(argv: readonly string[]): Promise<void> {
+	if (argv.includes('--help') || argv.includes('-h')) {
+		console.log(usageText)
+		return
+	}
 	const cli = parseArgs(argv)
 	const report = await mergeReports(cli.parts, cli.out, cli.label)
 	const count = Object.keys(report.samples).length

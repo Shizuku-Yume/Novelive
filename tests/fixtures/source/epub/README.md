@@ -2,7 +2,7 @@
 
 `tests/unit/m4-epub.test.ts` 使用已安装的 zip.js 在内存生成小型 EPUB，不含真书、私有数据或网络资源。正文、目录、NCX 与 2×2 SVG 均为合成内容；修改条目覆盖四级回退、同文件锚点、分卷、跨文件顺序、图片位置与错误输入。
 
-视觉分类复用 `artJson` → `createReplayFetch`。`synthetic/` 包含三个固定 PNG 和纯本地 SSE 生成的合成 cassette，普通单元测试 strict 回放三个成功标签并禁止网络。这些不是供应商响应，也不证明模型视觉质量；固定 PNG 避免机器字体差异改变请求哈希。
+视觉分类 `classifyIllustrations` 对每张插图各跑一次 agent 内核的结构化运行（`submit_screening` 工具调用），经 `createReplayFetch` 回放。`synthetic/` 包含三个固定 PNG 和纯本地 SSE 生成的合成 cassette，普通单元测试 strict 回放三个成功标签并禁止网络。这些不是供应商响应，也不证明模型视觉质量；固定 PNG 避免机器字体差异改变请求哈希。
 
 真实供应商录制仅在协调者授权下进行，使用视觉槽规定的 `gemini-3.8-flash`。私有 cassette、原始响应与明细保存在 `$HOME/.local/novelive-epub-provider/`，不提交。公开回执见 `receipt.md`。私有成功回放命令：
 

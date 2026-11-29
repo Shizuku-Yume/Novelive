@@ -877,6 +877,7 @@ test.each([
 		const config = createConfigStore(directory, createTestCipher(), true)
 		await config.update(configuration)
 		const models = await productionModels(config)
+		const visualModel = configuration.models.visual.model
 		if (reject || localRejection) models.image = { ...models.image, retries: 1 }
 		const assetId = 'room/day'
 		const requests: string[] = []
@@ -899,7 +900,7 @@ test.each([
 					if (request.url.endsWith('/chat/completions')) {
 						const { model } = await request.clone().json()
 						if (
-							(model === models.visual.model && !allowReview) ||
+							(model === visualModel && !allowReview) ||
 							(model === models.main.model && blockRewrite)
 						)
 							throw new SpendBudgetError('超出工程预算')
@@ -936,7 +937,7 @@ test.each([
 							data: [{ b64_json: png.toString('base64') }],
 						})
 					}
-					if (body.model === models.visual.model && rejectReview) {
+					if (body.model === visualModel && rejectReview) {
 						rejectReview = false
 						blockImage = true
 						return kernelSse('submit_visual_audit', {
@@ -949,7 +950,7 @@ test.each([
 							feedback: 'Move the window to the center.',
 						})
 					}
-					return body.model === models.visual.model
+					return body.model === visualModel
 						? kernelSse('submit_visual_audit', passingAudit())
 						: kernelSse(
 								'submit_image_slots',
@@ -1028,7 +1029,7 @@ test.each([
 					models.main.model,
 					models.image.model,
 					models.image.model,
-					models.visual.model,
+					visualModel,
 					models.main.model,
 				])
 				expect(painterPrompts.at(-1)).toContain(
@@ -1062,13 +1063,13 @@ test.each([
 				// The review-rejection scenario reslots after the rejected audit…
 				...(reject
 					? [
-							models.visual.model,
+							visualModel,
 							models.main.model,
 							models.image.model,
 							models.image.model,
 						]
 					: []),
-				models.visual.model,
+				visualModel,
 			])
 			if (redraw)
 				expect(painterPrompts.at(-1)).toContain('A moonlit observatory')
@@ -1259,22 +1260,30 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 		})
 		expect(fetch).toHaveBeenCalled()
 		// The rejection is observed the moment the first preparation failure
-		// propagates; the concurrently in-flight second request records its
-		// cassette row only once its own error branch finishes draining the
-		// response stream — a few IO ticks later. Poll the cassette itself:
-		// the rows are the artifact under test, and both error branches settle
-		// quickly because every request fails fast.
+		// propagates. How many preparation requests were already in flight by
+		// then depends on scheduling, and each one records its cassette row
+		// only after draining its own error response. Every dispatched request
+		// must end up recorded, so poll until rows and calls line up.
 		await expect
-			.poll(async () =>
-				(await readFile(join(cassette, 'cassette.jsonl'), 'utf8'))
-					.trim()
-					.split('\n')
-					.map((line) => JSON.parse(line)),
+			.poll(
+				async () => {
+					const rows = (
+						await readFile(join(cassette, 'cassette.jsonl'), 'utf8')
+					)
+						.trim()
+						.split('\n')
+						.map((line) => JSON.parse(line))
+					return {
+						complete: rows.length === fetch.mock.calls.length,
+						unexpected: rows.filter(
+							({ status, path }) =>
+								status !== 400 || path !== '/v1/chat/completions',
+						),
+					}
+				},
+				{ timeout: 10_000 },
 			)
-			.toMatchObject([
-				{ status: 400, path: '/v1/chat/completions' },
-				{ status: 400, path: '/v1/chat/completions' },
-			])
+			.toEqual({ complete: true, unexpected: [] })
 	} finally {
 		await production.close()
 	}

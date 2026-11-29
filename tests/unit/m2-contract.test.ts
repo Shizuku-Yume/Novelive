@@ -1,7 +1,6 @@
 import { compile } from '@earendil-works/pi-schema'
 import { expect, test } from 'vitest'
 import {
-	chatMessageEvent,
 	commands,
 	creatorCommandError,
 	proposalPayloadSchema,
@@ -93,7 +92,7 @@ test('the editor and Agent share the rewrite request; approval and applying sele
 	).toBe(false)
 })
 
-test('session sends are parented and versioned; streaming events carry the full assistant message', () => {
+test('session sends are parented and versioned', () => {
 	const send = compile(commands['chat.send'].input)
 	const sessionId = 'session-1'
 	const request = {
@@ -107,26 +106,5 @@ test('session sends are parented and versioned; streaming events carry the full 
 	expect(send.check({ ...request, expectedHeadId: undefined })).toBe(false)
 	expect(
 		send.check({ ...request, content: { text: '', attachmentIds: [] } }),
-	).toBe(false)
-	const message = {
-		id: 'assistant-1',
-		parentId: 'user-1',
-		at: '2026-11-23T00:00:00Z',
-		kind: 'message',
-		role: 'assistant',
-		parts: [{ type: 'text', text: '保留灯火。' }],
-	}
-	const payload = { workId, sessionId, headId: message.id, status: 'streaming' }
-	expect(
-		chatMessageEvent.check({
-			type: 'chat.message',
-			payload: { ...payload, message },
-		}),
-	).toBe(true)
-	expect(
-		chatMessageEvent.check({
-			type: 'chat.message',
-			payload: { ...payload, delta: '灯火。' },
-		}),
 	).toBe(false)
 })

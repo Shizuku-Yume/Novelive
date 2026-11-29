@@ -2,7 +2,6 @@ import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
 	type AssetRegistry,
-	concatenateStyles,
 	formatVersion,
 	overlayEntries,
 	type ProjectDocument,
@@ -94,20 +93,4 @@ export async function resolveRegistry(
 		),
 	)
 	return { formatVersion, entries: overlayEntries(...levels) }
-}
-
-export async function resolveSeries(project: Project, scope: ProjectScope) {
-	const styles = await Promise.all(
-		scopeLevels(scope).map(
-			async (level) =>
-				(
-					await optionalFile(() => project.readFile(projectFiles.styles(level)))
-				)?.toString('utf8') ?? '',
-		),
-	)
-	return {
-		bible: await resolveBible(project, scope),
-		registry: await resolveRegistry(project, scope),
-		styles: concatenateStyles(...styles),
-	}
 }

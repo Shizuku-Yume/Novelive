@@ -5,7 +5,6 @@ import {
 	includePackageEntry,
 	nextExportVersion,
 	packageEntry,
-	packageExtension,
 	packageFormatVersion,
 	packageMimetype,
 	packageReaderVersion,
@@ -70,7 +69,6 @@ describe('M5 package contract', () => {
 	})
 
 	it('defines a first stored MIME marker, stored WebP, and deflated text', () => {
-		expect(packageExtension).toBe('.novelive')
 		expect(packageMimetype).toEqual({
 			path: 'mimetype',
 			index: 0,

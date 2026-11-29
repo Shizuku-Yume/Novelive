@@ -17,7 +17,6 @@ import {
 	formatParagraphLabel,
 	formatParagraphRange,
 	formatSceneLabel,
-	formatSceneLabelFor,
 	formatVolumeLabel,
 	paragraphOrdinal,
 } from '../../packages/ui/src/format/chapter'
@@ -114,10 +113,6 @@ describe('volume and scene labels', () => {
 		expect(formatSceneLabel(3)).toBe('第 3 场')
 		expect(formatSceneLabel(undefined)).toBe('')
 		expect(formatSceneLabel(0)).toBe('')
-		expect(formatSceneLabelFor([{ sceneId: 'a3f29b0c' }], 'a3f29b0c')).toBe(
-			'第 1 场',
-		)
-		expect(formatSceneLabelFor([{ sceneId: 'a3f29b0c' }], 'ffffffff')).toBe('')
 	})
 })
 

@@ -28,7 +28,6 @@ import {
 } from '../../packages/creator/src/editor/marks'
 import {
 	captureChapterRules,
-	formatChapterRules,
 	saveRules,
 } from '../../packages/creator/src/editor/rules'
 import { Project } from '../../packages/creator/src/project'
@@ -537,9 +536,10 @@ test('saves versioned chapter and work rules without changing a running task’s
 		workId,
 		chapterId,
 	)
-	expect(formatChapterRules(queuedTask)).toBe(
-		'Chapter rules (take precedence over conflicting work rules): 灯是蓝色的\nRules: 灯是红色的',
-	)
+	expect(queuedTask).toMatchObject({
+		chapterRules: ['灯是蓝色的'],
+		workRules: ['灯是红色的'],
+	})
 	expect(runningTask).toMatchObject({
 		chapterRules: [],
 		workRules: ['灯是红色的'],

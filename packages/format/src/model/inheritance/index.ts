@@ -6,7 +6,3 @@ export function overlayEntries<T extends { id: string }>(
 		for (const entry of level) entries.set(entry.id, entry)
 	return [...entries.values()]
 }
-
-export function concatenateStyles(...levels: readonly string[]): string {
-	return levels.filter(Boolean).join('\n')
-}

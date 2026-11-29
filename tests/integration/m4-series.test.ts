@@ -9,13 +9,13 @@ import { Project } from '../../packages/creator/src/project'
 import { loadPlayerChapter } from '../../packages/creator/src/project/player'
 import { productionBible } from '../../packages/creator/src/project/production-worker'
 import {
-	joinSeries,
-	resolveSeries,
+	joinSeriesVolumes,
+	resolveBible,
+	resolveRegistry,
 } from '../../packages/creator/src/project/series'
 import { synthesizeVolume } from '../../packages/creator/src/synthesis'
 import { prepareSeries } from '../../packages/creator/src/synthesis/incremental'
 import {
-	concatenateStyles,
 	defaultWorkSettings,
 	overlayEntries,
 	projectFiles,
@@ -29,6 +29,14 @@ import {
 	kernelRequestText,
 	kernelSse,
 } from '../fixtures/kernel-sse'
+
+async function joinSeries(
+	p: Project,
+	book: Parameters<typeof joinSeriesVolumes>[1][number],
+) {
+	const [volume] = await joinSeriesVolumes(p, [book])
+	return volume
+}
 
 const roots: string[] = []
 const network = vi.fn(async () => {
@@ -82,7 +90,7 @@ function sse(content: unknown) {
 	)
 }
 
-test('whole-entry overlays and CSS follow series, volume, work order, including empty layers', async () => {
+test('whole-entry overlays follow series, volume, work order, including empty layers', async () => {
 	expect(
 		overlayEntries(
 			[{ id: 'a', nested: { x: 1 } }],
@@ -90,7 +98,6 @@ test('whole-entry overlays and CSS follow series, volume, work order, including 
 		),
 	).toEqual([{ id: 'a', nested: { y: 2 } }])
 	expect(overlayEntries()).toEqual([])
-	expect(concatenateStyles('', 'a', '', 'b')).toBe('a\nb')
 	using p = await project()
 	const joined = await joinSeries(p, book)
 	const scopes = [
@@ -102,7 +109,7 @@ test('whole-entry overlays and CSS follow series, volume, work order, including 
 			workId: joined.workId,
 		} as const,
 	]
-	expect((await resolveSeries(p, scopes[2])).bible.character).toEqual([])
+	expect((await resolveBible(p, scopes[2])).character).toEqual([])
 	for (const [i, scope] of scopes.entries()) {
 		await p.write(projectFiles.character(scope, 'lin'), {
 			formatVersion: 1,
@@ -128,23 +135,19 @@ test('whole-entry overlays and CSS follow series, volume, work order, including 
 				},
 			],
 		})
-		await p.writeFile(projectFiles.styles(scope), `.mark { color: color${i}; }`)
-		const resolved = await resolveSeries(p, scopes[2])
-		expect(resolved.bible.character[0].name).toBe(
-			i ? `Name ${i}` : character.name,
-		)
+		const resolved = await resolveBible(p, scopes[2])
+		expect(resolved.character[0].name).toBe(i ? `Name ${i}` : character.name)
 	}
-	const effective = await resolveSeries(p, scopes[2])
-	expect(effective.bible.character).toEqual([
+	const effective = await resolveBible(p, scopes[2])
+	expect(effective.character).toEqual([
 		{ id: 'lin', status: 'confirmed', name: 'Name 2', aliases: [] },
 	])
-	expect(effective.bible.glossary[0].written).toBe('Key 2')
-	expect(effective.registry.entries[0].path).toBe('assets/2.webp')
-	expect(effective.styles).toBe(
-		scopes.map((_, i) => `.mark { color: color${i}; }`).join('\n'),
+	expect(effective.glossary[0].written).toBe('Key 2')
+	expect((await resolveRegistry(p, scopes[2])).entries[0].path).toBe(
+		'assets/2.webp',
 	)
 	await p.writeFile(projectFiles.glossary(scopes[2]).path, '{broken')
-	await expect(resolveSeries(p, scopes[2])).rejects.toThrow('invalid JSON')
+	await expect(resolveBible(p, scopes[2])).rejects.toThrow('invalid JSON')
 })
 
 test('join appends collision-free sources without modifying shared entries or originals', async () => {

@@ -833,7 +833,7 @@ test('bounds chapter review quotes without shrinking generation references or sa
 						width: 1536,
 						height: 864,
 					})
-				const quote = await quoteSpend(
+				const request = (withImages: boolean) =>
 					new Request('https://example.invalid/v1/chat/completions', {
 						method: 'POST',
 						body: JSON.stringify({
@@ -843,7 +843,7 @@ test('bounds chapter review quotes without shrinking generation references or sa
 									role: 'user',
 									content: [
 										{ type: 'text', text: 'Visually audit' },
-										...images.map((image) => ({
+										...(withImages ? images : []).map((image) => ({
 											type: 'image_url',
 											image_url: {
 												url: `data:image/png;base64,${image.toString('base64')}`,
@@ -853,11 +853,13 @@ test('bounds chapter review quotes without shrinking generation references or sa
 								},
 							],
 						}),
-					}),
-					budget,
-				)
-				expect(quote.tokens).toBeGreaterThan(2 * 53_248)
-				expect(quote.tokens).toBeLessThan(120_000)
+					})
+				// Full-size 1536x864 audit images: OpenAI scales the short side to
+				// 768 → 1365x768 → 3x2 tiles → 85 + 170 × 6 = 1105 tokens each.
+				expect(
+					(await quoteSpend(request(true), budget)).tokens -
+						(await quoteSpend(request(false), budget)).tokens,
+				).toBe(2 * 1105)
 			}
 		})
 	} finally {

@@ -147,7 +147,16 @@ function imagePartData(part: Record<string, unknown>): string | undefined {
 	}
 }
 
-async function reserveImage(data: string) {
+type VisionApi = 'anthropic' | 'gemini' | 'openai'
+
+// Documented per-provider image input cost:
+// - OpenAI: fit 2048x2048, shortest side ≤768, then 85 + 170 per 512px tile
+//   (platform.openai.com/docs/guides/images-vision#calculating-costs).
+// - Anthropic: long edge ≤1568, then width*height/750
+//   (docs.anthropic.com/en/docs/build-with-claude/vision#evaluate-image-size).
+// - Gemini 3: 1120 tokens per image at the default (high) media resolution
+//   (ai.google.dev/gemini-api/docs/media-resolution).
+async function reserveImage(data: string, api: VisionApi) {
 	const { format, width, height, pages } = await sharp(
 		Buffer.from(data, 'base64'),
 	).metadata()
@@ -158,8 +167,15 @@ async function reserveImage(data: string) {
 		(pages ?? 1) !== 1
 	)
 		throw new Error()
-	const tiles = (edge: number) => Math.max(2, Math.ceil(edge / 512))
-	return 4096 + 8192 * tiles(width) * tiles(height)
+	if (api === 'gemini') return 1120
+	if (api === 'anthropic') {
+		const scale = Math.min(1, 1568 / Math.max(width, height))
+		return Math.ceil((width * scale * height * scale) / 750)
+	}
+	const fit = Math.min(1, 2048 / Math.max(width, height))
+	const short = Math.min(1, 768 / (Math.min(width, height) * fit))
+	const tiles = (edge: number) => Math.ceil((edge * fit * short) / 512)
+	return 85 + 170 * tiles(width) * tiles(height)
 }
 
 export async function quoteSpend(request: Request, budget?: RunBudget) {
@@ -203,14 +219,11 @@ export async function quoteSpend(request: Request, budget?: RunBudget) {
 		if (!valid(outputReserve)) throw new Error()
 		const fields: string[] = []
 		const images: string[] = []
-		let largeFieldBytes = 0
 		function collect(
 			value: unknown,
 			level: 'body' | 'messages' | 'parts' | 'field' = 'field',
 		) {
-			if (typeof value === 'string' && value.length > 16_384) {
-				largeFieldBytes += Buffer.byteLength(value)
-			} else if (Array.isArray(value)) {
+			if (Array.isArray(value)) {
 				for (const item of value) collect(item, level)
 			} else if (value && typeof value === 'object') {
 				if (level === 'parts' || (responses && level === 'messages')) {
@@ -238,12 +251,14 @@ export async function quoteSpend(request: Request, budget?: RunBudget) {
 			}
 		}
 		collect(body, 'body')
+		const api: VisionApi = path.endsWith('/messages')
+			? 'anthropic'
+			: typeof body.model === 'string' && body.model.startsWith('gemini-')
+				? 'gemini'
+				: 'openai'
 		let vision = 0
-		for (const data of images) vision += await reserveImage(data)
-		const tokens =
-			reserveTokenFields(fields, outputReserve).reserved +
-			largeFieldBytes +
-			vision
+		for (const data of images) vision += await reserveImage(data, api)
+		const tokens = reserveTokenFields(fields, outputReserve) + vision
 		if (!valid(tokens)) throw new Error()
 		return { tokens, images: 0 }
 	} catch (error) {

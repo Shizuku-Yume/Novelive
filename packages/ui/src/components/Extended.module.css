@@ -148,38 +148,6 @@
 	text-transform: none;
 }
 
-/* ---- SearchInput ---- */
-.search {
-	position: relative;
-	width: 100%;
-}
-
-.searchIcon {
-	position: absolute;
-	top: 50%;
-	left: var(--space-px-11);
-	transform: translateY(-50%);
-	color: var(--color-outline);
-	pointer-events: none;
-}
-
-.searchInput {
-	width: 100%;
-	padding: var(--space-px-9) 34px;
-	border: 1px solid var(--white-80);
-	border-radius: var(--radius-md);
-	background: var(--white-60);
-	color: var(--color-on-surface);
-	font-size: var(--text-13);
-}
-
-.searchClear {
-	position: absolute;
-	top: 50%;
-	right: var(--space-2);
-	transform: translateY(-50%);
-}
-
 /* ---- Skeleton ---- */
 .skeleton {
 	display: block;

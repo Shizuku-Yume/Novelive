@@ -1,4 +1,4 @@
-import { ChevronDown, CircleCheck } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import type {
 	CSSProperties,
 	InputHTMLAttributes,
@@ -236,50 +236,6 @@ export function CompactSelect<T extends string = string>({
 			</select>
 			<SelectChevron size={13} />
 		</span>
-	)
-}
-
-/** 三档选择卡（改编强度 / 演出密度） */
-export function TierPicker<T extends string = string>({
-	options,
-	value,
-	onChange,
-}: {
-	options: { value: T; label: string; desc: string }[]
-	value: T
-	onChange: (v: T) => void
-}) {
-	return (
-		<div
-			className={styles.tierGrid}
-			style={{ gridTemplateColumns: `repeat(${options.length}, 1fr)` }}
-		>
-			{options.map((option) => {
-				const active = option.value === value
-				return (
-					<button
-						key={option.value}
-						type="button"
-						aria-pressed={active}
-						onClick={() => onChange(option.value)}
-						className={`${styles.tier} ${active ? styles.tierActive : ''}`}
-					>
-						<span className={styles.tierHead}>
-							{active ? (
-								<CircleCheck
-									size={16}
-									strokeWidth={1.8}
-									aria-hidden="true"
-									className={styles.tierCheck}
-								/>
-							) : null}
-							<span className={styles.tierLabel}>{option.label}</span>
-						</span>
-						<span className={styles.tierDesc}>{option.desc}</span>
-					</button>
-				)
-			})}
-		</div>
 	)
 }
 

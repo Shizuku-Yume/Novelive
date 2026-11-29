@@ -446,13 +446,7 @@ export function AgentPanel({
 					{snapshot &&
 						path.map((entry) => {
 							if (entry.kind !== 'message')
-								return (
-									<SummaryDivider
-										key={entry.id}
-										kind={entry.kind}
-										summary={entry.summary}
-									/>
-								)
+								return <SummaryDivider key={entry.id} summary={entry.summary} />
 							const siblings = siblingsOf(snapshot.entries, entry)
 							const index = siblings.findIndex((other) => other.id === entry.id)
 							const text = entry.parts

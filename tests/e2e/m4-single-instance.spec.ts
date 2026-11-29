@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, expect, test } from '@playwright/test'
+import { privateDisplay } from './support/display'
 import { skipOnboarding } from './support/profile'
 
 const require = createRequire(
@@ -13,7 +14,14 @@ const require = createRequire(
 test('M4 same-profile second instance exits and focuses the hidden original; distinct profiles remain independent', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-single-instance-'))
 	const profile = join(root, 'primary')
-	const env = { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' }
+	// Focus assertions need a display no parallel test's window can take.
+	const x = await privateDisplay()
+	const env = {
+		...process.env,
+		DISPLAY: x.display,
+		ELECTRON_RENDERER_URL: '',
+		NL_REPLAY: 'strict',
+	}
 	const executablePath = require('electron') as string
 	skipOnboarding(profile)
 	const first = await electron.launch({
@@ -80,6 +88,7 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 		if (duplicate?.exitCode === null) duplicate.kill()
 		await independent?.close()
 		await first.close()
+		await x.close()
 		await rm(root, { recursive: true, force: true })
 	}
 })

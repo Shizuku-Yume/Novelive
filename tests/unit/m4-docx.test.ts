@@ -1,13 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { describe, expect, test } from 'vitest'
 import { importExtractionSchema } from '../../packages/creator/src/contract/import'
 import {
 	DocxImportError,
 	extractDocx,
-	importDocx,
 } from '../../packages/creator/src/import/docx'
 import {
 	brokenDocx,
@@ -463,30 +459,6 @@ describe('DOCX extraction', () => {
 		] as const) {
 			await expect(extractDocx(bytes)).rejects.toBeInstanceOf(DocxImportError)
 			await expect(extractDocx(bytes)).rejects.toMatchObject({ code })
-		}
-	})
-
-	test('imports a synthetic local DOCX through the file entry point', async () => {
-		const dir = await mkdtemp(join(tmpdir(), 'novelive-docx-'))
-		try {
-			const file = join(dir, 'book.docx')
-			await writeFile(
-				file,
-				await syntheticDocx({
-					'word/document.xml': documentXml(heading('第一章') + p('离线正文。')),
-				}),
-			)
-			expect(await importDocx(file)).toMatchObject({
-				status: 'ready',
-				book: {
-					format: 'docx',
-					volumes: [
-						{ chapters: [{ title: '第一章', paragraphs: ['离线正文。'] }] },
-					],
-				},
-			})
-		} finally {
-			await rm(dir, { recursive: true, force: true })
 		}
 	})
 })

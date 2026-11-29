@@ -16,7 +16,6 @@ import {
 import {
 	isLegacySealed,
 	openLegacy,
-	sealLegacy,
 } from '../../packages/creator/src/config/legacy-secrets'
 
 function testKey(seed: number): Uint8Array {
@@ -82,14 +81,30 @@ describe('AES-GCM config cipher', () => {
 
 describe('legacy secret migration', () => {
 	test('legacy helper round trips with the retired key', () => {
-		const sealed = sealLegacy('sk-old')
+		const sealed =
+			'v1:1ef8ce7aa8334f3f60b3aaa9:b83c837d124385726b4382639791d803:ac56013d15c4'
 		expect(isLegacySealed(sealed)).toBe(true)
 		expect(isLegacySealed(cipher().seal('sk-old'))).toBe(false)
 		expect(openLegacy(sealed)).toBe('sk-old')
 	})
 
+	// Legacy ciphertext fixtures sealed with the retired hardcoded key
+	// (AES-256-GCM, `v1:<nonce>:<tag>:<ciphertext>` format), recorded once
+	// before the sealing helper was removed from production code.
+	const legacyFixtures: Record<string, string> = {
+		'sk-legacy-secret':
+			'v1:47763f8bf74391db9fdbd14a:d591c222ebc69f3e2b654ae359fe6f96:1bb08886867f6f0e7b00b363ca3532e3',
+		'sk-legacy-backup':
+			'v1:e79e14ad3630a8499aa5eb15:39d03c032b7f17df797898b6f33b870b:8afb7dc97e93434cac4cfb275cfdef38',
+		'sk-legacy-neutralize':
+			'v1:b912c705371a0ce4fcb843f1:6dd89f33f90235c84e784e0b6267b034:e395577c228578af82138ba7d6b5aea4f6e2c1d3',
+		'sk-legacy-io':
+			'v1:7dd6be726f8749a9502345ad:48119a2588d4b07b0baa77be248648d9:7b755cdd175e92b45d95348e',
+	}
+
 	async function writeLegacyFile(apiKey: string) {
-		const sealed = sealLegacy(apiKey)
+		const sealed = legacyFixtures[apiKey]
+		if (!sealed) throw new Error(`No legacy fixture for ${apiKey}`)
 		const initial = await cipher().seal('')
 		void initial
 		// Build a full valid config object by starting from the defaults the
@@ -143,7 +158,8 @@ describe('legacy secret migration', () => {
 		parts[3] = parts[3].slice(0, -2) + (parts[3].endsWith('00') ? '01' : '00')
 		const undecryptable = parts.join(':')
 		corrupted.models.fast.apiKey = undecryptable
-		corrupted.models.main.apiKey = sealLegacy('sk-main-in-corrupted-backup')
+		corrupted.models.main.apiKey =
+			'v1:4c62a1c8d5e24db93bb3e357:05a52844425cfd8983c726036cf51da9:594f488640cd8452328e2850ac816845947c790045389fd891b189'
 		await writeFile(`${path}.bak-1001`, JSON.stringify(corrupted, null, 2))
 
 		const store = createConfigStore(userData, cipher(), true)
@@ -180,7 +196,8 @@ describe('legacy secret migration', () => {
 		// ciphertext — migration cannot rewrite it field by field, so it is
 		// replaced with a redaction placeholder rather than silently deleted:
 		// no legacy ciphertext survives, and the incident leaves a trace.
-		const legacy = sealLegacy('sk-trapped')
+		const legacy =
+			'v1:9ae50f5c69cd3aeb9c98e752:447721f104a38ef9e7f7beafa031f13d:379276fc05cb269d69c0'
 		const mangled = `{ "models": { "fast": { "apiKey": "${legacy}" `
 		await writeFile(`${path}.bak-5000`, mangled)
 
@@ -203,7 +220,8 @@ describe('legacy secret migration', () => {
 		const content = await readFile(path, 'utf8')
 		await writeFile(`${path}.bak-2000`, content)
 
-		const legacy = sealLegacy('sk-old')
+		const legacy =
+			'v1:1ef8ce7aa8334f3f60b3aaa9:b83c837d124385726b4382639791d803:ac56013d15c4'
 		const tampered = JSON.parse(content)
 		tampered.models.fast.apiKey = legacy
 		await writeFile(path, `${JSON.stringify(tampered, null, 2)}\n`)
@@ -223,7 +241,8 @@ describe('legacy secret migration', () => {
 		const store = createConfigStore(userData, cipher(), true)
 		await store.update({ models: { fast: { apiKey } } })
 		const content = JSON.parse(await readFile(path, 'utf8'))
-		content.models.fast.apiKey = sealLegacy('sk-backup-secret')
+		content.models.fast.apiKey =
+			'v1:69c0cc5c0474353ba7b41be7:f1dc26b3287c6160a0b54f9120bcad51:accf4946b91e20e9421bbba5caf612a3'
 		await writeFile(`${path}.bak-3000`, `${JSON.stringify(content, null, 2)}\n`)
 
 		const reopened = createConfigStore(userData, cipher(), true)
@@ -247,12 +266,14 @@ describe('legacy secret migration', () => {
 			},
 		})
 		const content = JSON.parse(await readFile(path, 'utf8'))
-		content.models.fast.apiKey = sealLegacy('sk-fast')
+		content.models.fast.apiKey =
+			'v1:a5caddc8f757bef4ca4dd0a5:65493c3f00fbc405458dd256ca35f773:f70d71994ba256'
 		// image stays v2 with the current key — mixed file
 		await writeFile(`${path}.bak-4000`, `${JSON.stringify(content, null, 2)}\n`)
 		// force the main config to contain legacy so migration triggers
 		const mainContent = JSON.parse(await readFile(path, 'utf8'))
-		mainContent.models.fast.apiKey = sealLegacy('sk-fast')
+		mainContent.models.fast.apiKey =
+			'v1:a5caddc8f757bef4ca4dd0a5:65493c3f00fbc405458dd256ca35f773:f70d71994ba256'
 		await writeFile(path, `${JSON.stringify(mainContent, null, 2)}\n`)
 
 		const reopened = createConfigStore(userData, cipher(), true)

@@ -12,10 +12,7 @@ import { ChatService, registerChat } from '../../packages/creator/src/chat'
 import { readTraceTool } from '../../packages/creator/src/chat/read-tools'
 import { createReadBible } from '../../packages/creator/src/chat/read-tools-bible'
 import { ChatStore } from '../../packages/creator/src/chat/store'
-import {
-	type CommandOutput,
-	chatMessageEvent,
-} from '../../packages/creator/src/contract'
+import type { CommandOutput } from '../../packages/creator/src/contract'
 import { Project } from '../../packages/creator/src/project'
 import {
 	openProjectDatabase,
@@ -206,11 +203,6 @@ test('streams an attached image reply, cancels a retry, and reopens both branche
 		stopped: true,
 	})
 	expect((await chat.done(fork)).status).toBe('cancelled')
-	expect(
-		chat.events.every((payload) =>
-			chatMessageEvent.check({ type: 'chat.message', payload }),
-		),
-	).toBe(true)
 	await chat.call('chat.rename', { ...session, title: '桥上的小纸船' })
 	await chat.reopen()
 	const snapshot = await chat.call('chat.get', { ...session, headId: original })

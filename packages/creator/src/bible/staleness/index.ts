@@ -80,8 +80,10 @@ export async function propagateStaleness(
 					: entry.type === 'cg'
 						? 'cg'
 						: 'location'
-			for (const workId of workIds)
-				families.set(`${workId}/${entry.id}`, family)
+			// Only ids under a stale prefix can match below; others need no family.
+			if (prefixes.some(({ prefix }) => entry.id.startsWith(prefix)))
+				for (const workId of workIds)
+					families.set(`${workId}/${entry.id}`, family)
 			if (
 				entry.status !== 'drawn' ||
 				entry.type === 'cg' ||

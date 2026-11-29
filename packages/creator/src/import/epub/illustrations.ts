@@ -280,14 +280,3 @@ export async function classifyIllustrations(
 		failures,
 	}
 }
-
-export function illustrationCandidates(
-	extraction: EpubExtraction,
-): IllustrationCandidate[] {
-	return extraction.book.illustrations.map((location) => ({
-		location,
-		label: 'unclassified',
-		reason: '',
-		selected: false,
-	}))
-}

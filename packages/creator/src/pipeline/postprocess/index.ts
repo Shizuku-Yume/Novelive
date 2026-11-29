@@ -42,10 +42,6 @@ export function resolveUpscale(runtime: Runtime = {}) {
 	}
 }
 
-export function variantProfile(base: Profile): Profile {
-	return { mode: base.mode, tier: base.tier }
-}
-
 export async function postprocess(
 	image: Buffer,
 	options: PostprocessOptions,
@@ -139,7 +135,7 @@ interface AssetState {
 	profile?: Profile
 	error?: string
 }
-export const profileStatePath = 'candidates/postprocess.json'
+const profileStatePath = 'candidates/postprocess.json'
 export async function readProfiles(
 	project: Pick<Project, 'readFile'>,
 ): Promise<Record<string, AssetState>> {
@@ -157,61 +153,6 @@ export async function recordProfile(
 	profile: Profile,
 ) {
 	const state = await readProfiles(project)
-	state[path] = { profile: variantProfile(profile) }
+	state[path] = { profile: { mode: profile.mode, tier: profile.tier } }
 	await project.writeFile(profileStatePath, Buffer.from(JSON.stringify(state)))
-}
-
-export interface BackfillAsset {
-	path: string
-	basePath?: string
-	options: PostprocessOptions
-}
-export async function backfill(
-	project: Pick<Project, 'readFile' | 'writeFile'>,
-	assets: BackfillAsset[],
-	runtime: Runtime & { lossless?: boolean } = {},
-) {
-	const state = await readProfiles(project)
-	const results: {
-		path: string
-		status: 'processed' | 'skipped' | 'failed'
-		error?: string
-	}[] = []
-	for (const asset of assets) {
-		runtime.signal?.throwIfAborted()
-		if (state[asset.path]?.profile) {
-			results.push({ path: asset.path, status: 'skipped' })
-			continue
-		}
-		try {
-			const base = asset.basePath ? state[asset.basePath]?.profile : undefined
-			if (asset.basePath && !base) throw new Error('基准图尚未记录后处理档位')
-			const options = {
-				...asset.options,
-				...(base ? variantProfile(base) : {}),
-			}
-			const png = await postprocess(
-				await project.readFile(asset.path),
-				options,
-				runtime,
-			)
-			const webp = await sharp(png)
-				.webp({ quality: 90, lossless: runtime.lossless })
-				.toBuffer()
-			runtime.signal?.throwIfAborted()
-			await project.writeFile(asset.path, webp)
-			state[asset.path] = { profile: variantProfile(options) }
-			results.push({ path: asset.path, status: 'processed' })
-		} catch (error) {
-			runtime.signal?.throwIfAborted()
-			const message = error instanceof Error ? error.message : String(error)
-			state[asset.path] = { error: message }
-			results.push({ path: asset.path, status: 'failed', error: message })
-		}
-		await project.writeFile(
-			profileStatePath,
-			Buffer.from(JSON.stringify(state)),
-		)
-	}
-	return results
 }

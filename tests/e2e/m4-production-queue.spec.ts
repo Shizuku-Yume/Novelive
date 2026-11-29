@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, expect, test } from '@playwright/test'
 import { Project } from '../../packages/creator/src/project'
-import { joinSeries } from '../../packages/creator/src/project/series'
+import { joinSeriesVolumes } from '../../packages/creator/src/project/series'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { skipOnboarding } from './support/profile'
 
@@ -27,11 +27,13 @@ test('M4 global production drawer shows paused rows, refetches and reorders a se
 			volumeIds: [],
 		})
 		for (const title of ['排队甲', '排队乙']) {
-			const result = await joinSeries(project, {
-				title,
-				language: 'zh-CN',
-				chapters: [{ title: '第一章', paragraphs: ['她推开了门。'] }],
-			})
+			const [result] = await joinSeriesVolumes(project, [
+				{
+					title,
+					language: 'zh-CN',
+					chapters: [{ title: '第一章', paragraphs: ['她推开了门。'] }],
+				},
+			])
 			project.tasks.registerWork({ workId: result.workId, title })
 			project.database
 				.prepare(

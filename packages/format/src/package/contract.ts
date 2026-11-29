@@ -1,7 +1,6 @@
 import { compile, int, obj, type Static } from '@earendil-works/pi-schema'
 import { entityId, formatVersion, sceneId, workId } from '../model/metadata'
 
-export const packageExtension = '.novelive'
 export const packageFormatVersion = formatVersion
 export const packageReaderVersion = 1
 export const packageMimetype = {

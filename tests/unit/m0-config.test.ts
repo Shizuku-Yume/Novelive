@@ -6,7 +6,7 @@ import {
 	apiKeyMasked,
 	createConfigStore,
 } from '../../packages/creator/src/config'
-import { sealLegacy } from '../../packages/creator/src/config/legacy-secrets'
+import { productionModels } from '../../packages/creator/src/project/production-worker'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 let userData: string
@@ -275,7 +275,9 @@ describe('M0 configuration store', () => {
 		const store = createConfigStore(userData, createTestCipher(), true)
 		await store.update({ models: { fast: { apiKey: 'offline-key' } } })
 		const broken = JSON.parse(await readFile(path, 'utf8'))
-		broken.models.fast.apiKey = sealLegacy('offline-key')
+		// Legacy ciphertext fixture sealed with the retired hardcoded key.
+		broken.models.fast.apiKey =
+			'v1:2c6e77ae1a862aa534814ddb:dd356db6caa2ce6f60815e718a438e30:c1e1f65c8cff74ae9fb747'
 		// Fatal despite the migratable secret: the field error survives the
 		// migration rewrite, so the file is re-sealed in place AND still
 		// broken — the exact interleaving that used to corrupt the backup.
@@ -481,6 +483,14 @@ describe('M0 configuration store', () => {
 				/illustration-screening.*TextRelay \/ deepseek-v4\.1-flash/,
 			),
 		})
+		// Production without the art stage never reviews images, so the
+		// non-vision reviewer-visual connection only blocks runs that draw.
+		expect(
+			(await productionModels(store, undefined, ['writing', 'review'])).visual,
+		).toBeUndefined()
+		await expect(
+			productionModels(store, undefined, ['writing', 'art']),
+		).rejects.toMatchObject({ code: 'vision_unsupported' })
 		// Non-vision roles on the same connection resolve cleanly.
 		expect((await store.resolveRoleModel('organizer')).vision).toBe(false)
 		// Assigning the vision-enabled model satisfies all three vision roles.

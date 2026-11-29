@@ -6,7 +6,6 @@ import {
 	CircleCheck,
 	Info,
 	type LucideIcon,
-	Search,
 	TriangleAlert,
 	X,
 } from 'lucide-react'
@@ -298,50 +297,6 @@ export function Slider({
 				{value}
 				{suffix}
 			</span>
-		</div>
-	)
-}
-
-/** 搜索输入框 */
-export function SearchInput({
-	value,
-	onChange,
-	placeholder,
-	disabled,
-	'aria-label': ariaLabel,
-	className,
-}: {
-	value: string
-	onChange: (value: string) => void
-	placeholder?: string
-	disabled?: boolean
-	'aria-label'?: string
-	className?: string
-}) {
-	return (
-		<div className={[styles.search, className].filter(Boolean).join(' ')}>
-			<span className={styles.searchIcon}>
-				<Search size={16} strokeWidth={1.8} aria-hidden="true" />
-			</span>
-			<input
-				className={`nl-input ${styles.searchInput}`}
-				value={value}
-				placeholder={placeholder}
-				disabled={disabled}
-				aria-label={ariaLabel}
-				onChange={(event) => onChange(event.target.value)}
-			/>
-			{value ? (
-				<span className={styles.searchClear}>
-					<IconButton
-						icon={X}
-						label={t('清除')}
-						size={22}
-						iconSize={14}
-						onClick={() => onChange('')}
-					/>
-				</span>
-			) : null}
 		</div>
 	)
 }

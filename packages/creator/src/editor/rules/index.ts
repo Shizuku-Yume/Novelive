@@ -58,19 +58,6 @@ export async function captureChapterRules(
 	})
 }
 
-export function formatChapterRules({
-	chapterRules,
-	workRules,
-}: {
-	chapterRules: readonly string[]
-	workRules: readonly string[]
-}) {
-	const work = `Rules: ${workRules.join('; ')}`
-	return chapterRules.length
-		? `Chapter rules (take precedence over conflicting work rules): ${chapterRules.join('; ')}\n${work}`
-		: work
-}
-
 export function saveRules(
 	project: Project,
 	volumeId: string,

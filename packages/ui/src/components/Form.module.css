@@ -227,51 +227,6 @@
 	}
 }
 
-/* ---- 三档选择卡 ---- */
-.tierGrid {
-	display: grid;
-	gap: var(--space-3);
-}
-
-.tier {
-	padding: var(--space-px-14) var(--space-4);
-	border: 1px solid var(--white-80);
-	border-radius: var(--radius-lg);
-	background: var(--white-50);
-	text-align: left;
-	transition: all var(--dur-base) var(--ease-out);
-	cursor: pointer;
-}
-
-.tierActive {
-	border: 1px solid var(--color-primary);
-	background: var(--accent-wash);
-}
-
-.tierHead {
-	display: flex;
-	align-items: center;
-	gap: var(--space-px-6);
-	margin-bottom: var(--space-px-6);
-}
-
-.tierCheck {
-	color: var(--color-primary);
-	flex-shrink: 0;
-}
-
-.tierLabel {
-	font-size: var(--text-14);
-	font-weight: 700;
-}
-
-.tierDesc {
-	display: block;
-	font-size: var(--text-12);
-	line-height: 1.5;
-	color: var(--color-on-surface-variant);
-}
-
 /* ---- 开关 ---- */
 .toggle {
 	position: relative;

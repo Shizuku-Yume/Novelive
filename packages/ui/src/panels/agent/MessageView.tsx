@@ -1023,13 +1023,7 @@ export function StreamingPlaceholder() {
 }
 
 /* ---- 摘要分隔条 ---- */
-export function SummaryDivider({
-	kind,
-	summary,
-}: {
-	kind: 'compaction' | 'branch_summary'
-	summary: string
-}) {
+export function SummaryDivider({ summary }: { summary: string }) {
 	const [open, setOpen] = useState(false)
 	return (
 		<div className={styles.summaryDivider}>
@@ -1042,9 +1036,7 @@ export function SummaryDivider({
 				<span className={styles.summaryRule} aria-hidden="true" />
 				<span className={styles.summaryLabel}>
 					<ArchiveRestore aria-hidden="true" size={12} strokeWidth={1.8} />
-					{kind === 'compaction'
-						? t('较早的内容已压缩成摘要')
-						: t('另一条分支的摘要')}
+					{t('较早的内容已压缩成摘要')}
 					<ChevronIcon open={open} size={13} />
 				</span>
 				<span className={styles.summaryRule} aria-hidden="true" />

@@ -3766,6 +3766,33 @@ test('all units fail → throws, nothing persisted', async () => {
 	}
 })
 
+test('policy-blocked cards mixed with transport-failed units → throws, nothing persisted', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		if (kernelFinishTools(body).includes('submit_entity_card'))
+			return new Response(
+				JSON.stringify({
+					error: { message: 'content moderation policy blocked' },
+				}),
+				{ status: 400 },
+			)
+		return new Response(
+			JSON.stringify({ error: { message: 'Service unavailable' } }),
+			{ status: 503 },
+		)
+	}
+
+	await expect(
+		synthesizeVolume(project, 'v1', chapters, { ...options, fetch }),
+	).rejects.toBeInstanceOf(AgentRunError)
+	await expect(project.read(files.result)).rejects.toMatchObject({
+		code: 'ENOENT',
+	})
+	expect((await readBible(project)).character).toEqual([confirmed])
+})
+
 test('rerun skips journal reuse while still recording agent_run and agent_event trace rows', async () => {
 	await seed(root)
 	using project = await Project.open(root)

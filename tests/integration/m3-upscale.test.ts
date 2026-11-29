@@ -4,13 +4,8 @@ import { join } from 'node:path'
 import sharp from 'sharp'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
-	backfill,
 	postprocess,
-	profileStatePath,
-	readProfiles,
-	recordProfile,
 	resolveUpscale,
-	variantProfile,
 } from '../../packages/creator/src/pipeline/postprocess'
 // @ts-expect-error 开发工具的 ESM 入口
 import { fetchUpscale } from '../../tools/upscale/fetch.mjs'
@@ -114,56 +109,6 @@ describe('M3 本地放大', () => {
 			{ binary },
 		)
 		expect(double).toEqual(twice)
-	}, 120_000)
-
-	it('顺序回填、失败不替换旧图，继续后续并持久化档位', async () => {
-		const files = new Map<string, Buffer>([
-			['base.webp', opaque],
-			['bad.webp', Buffer.from('old broken bytes')],
-			['variant.webp', portrait],
-		])
-		const project = {
-			readFile: async (path: string) => {
-				const bytes = files.get(path)
-				if (!bytes)
-					throw Object.assign(new Error('not found'), { code: 'ENOENT' })
-				return bytes
-			},
-			writeFile: async (path: string, bytes: Buffer) => {
-				files.set(path, bytes)
-			},
-		}
-		const assets = [
-			{ path: 'base.webp', options: { ...options, tier: 'fast' as const } },
-			{ path: 'bad.webp', options },
-			{ path: 'variant.webp', basePath: 'base.webp', options },
-		]
-		const old = files.get('bad.webp')
-		await recordProfile(project, 'recorded.webp', options)
-		expect((await readProfiles(project))['recorded.webp'].profile).toEqual(
-			variantProfile(options),
-		)
-		const results = await backfill(project, assets, { binary, lossless: true })
-		expect(results.map((result) => result.status)).toEqual([
-			'processed',
-			'failed',
-			'processed',
-		])
-		expect(files.get('bad.webp')).toEqual(old)
-		for (const path of ['base.webp', 'variant.webp'])
-			expect(await sharp(files.get(path)).metadata()).toMatchObject({
-				...target,
-				format: 'webp',
-			})
-		const state = await readProfiles(project)
-		expect(state['variant.webp'].profile).toEqual(state['base.webp'].profile)
-		expect(state['bad.webp'].error).toBeTruthy()
-		expect(files.has(profileStatePath)).toBe(true)
-		expect(await backfill(project, [], { binary })).toEqual([])
-		expect(
-			(await backfill(project, assets.slice(0, 1), { binary: '/missing' }))[0]
-				.status,
-		).toBe('skipped')
 	}, 120_000)
 
 	it.skipIf(process.platform === 'win32')(

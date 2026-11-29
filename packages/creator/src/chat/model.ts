@@ -5,6 +5,7 @@ import {
 } from '@earendil-works/pi-agent-core'
 import { cleanupSessionResources, type Message } from '@earendil-works/pi-ai'
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import {
 	type AgentContext as KernelContext,
 	loadPrompt,
@@ -195,11 +196,11 @@ export class ChatModels {
 		const estimate = (transcript: string) =>
 			clampMaxTokensToContext(
 				model,
-				{
+				normalizeContext({
 					messages: [
 						{ role: 'system', content: framing + transcript, timestamp: 0 },
 					],
-				},
+				}),
 				requestedReply,
 			)
 		const reply = estimate('')

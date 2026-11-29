@@ -1074,6 +1074,12 @@ test('recalls compacted-away history through the recall_history tool', async () 
 				if (last?.role === 'tool')
 					return sse(text('The ribbon was scarlet, as noted earlier.'))
 				if (phase >= 2) return sse(recallCall)
+				if (phase === 0)
+					return sse(
+						text(
+							`The ribbon is scarlet. ${'background. '.repeat(200)}It belonged to Mira.`,
+						),
+					)
 				return sse(text('Noted.'))
 			},
 		},
@@ -1082,7 +1088,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 		session: { sessionId },
 	} = await chat.call('chat.create', { workId })
 	const long = `The ribbon is scarlet. ${'padding text. '.repeat(4100)}`
-	const first = await chat.send(sessionId, `${long}It belonged to Mira.`)
+	const first = await chat.send(sessionId, long)
 	await chat.done(first)
 	phase = 1
 	const second = await chat.send(
@@ -1158,18 +1164,21 @@ test('compacts the active first tool chain at a complete batch and restores it o
 					properties: { query: { type: 'string' } },
 					required: ['query'],
 				},
-				execute: async (_id, { query }) => ({
-					content: [
-						{
-							type: 'text',
-							text:
-								query === 'latest'
-									? 'Latest evidence'
-									: 'reader evidence '.repeat(query === 'recent' ? 80 : 480),
-						},
-					],
-					details: {},
-				}),
+				execute: async (_id, args) => {
+					const { query } = args as { query: string }
+					return {
+						content: [
+							{
+								type: 'text',
+								text:
+									query === 'latest'
+										? 'Latest evidence'
+										: 'reader evidence '.repeat(query === 'recent' ? 80 : 480),
+							},
+						],
+						details: {},
+					}
+				},
 			},
 		],
 		replay: {

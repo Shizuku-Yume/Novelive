@@ -434,12 +434,12 @@ export function createTextStream(
 		let httpAttempts = 0
 		// streamSimple already clamps maxTokens into the context window with a
 		// usage-anchored estimate plus safety margin. `outputLimit` is the
-		// caller-side ceiling for the reasoning-retry raise: a reasoning-only
-		// reply may be resent once at up to twice the request cap, bounded by
-		// this ceiling. Callers derive it from the operator's configured output
-		// cap — a request already capped at the configured ceiling cannot be
-		// raised and fails reasoning_limit instead of multiplying spend.
-		const outputLimit = options?.outputLimit ?? model.maxTokens
+		// caller-side ceiling for the reasoning-retry raise, and may only
+		// lower the configured model ceiling.
+		const outputLimit = Math.min(
+			options?.outputLimit ?? model.maxTokens,
+			model.maxTokens,
+		)
 		let maxTokens = Math.min(outputLimit, options?.maxTokens ?? model.maxTokens)
 		let usage: Usage | undefined
 		let reasoningRetried = false
@@ -743,11 +743,6 @@ export function createTextStream(
 				// themselves, since pi-ai's floor for tiny windows inflates small
 				// values and would make a real raise look impossible.
 				const raised = Math.min(maxTokens * 2, outputLimit)
-				// The clamp shrinks both caps by the same context reservation, so
-				// the raw comparison decides whether a retry would actually send
-				// a larger request; `model.maxTokens` is the configured default
-				// ceiling, not a hard cap — `outputLimit` is the caller's
-				// deliberate override and may exceed it.
 				const canRaise = raised > maxTokens
 				if (!reasoningRetried && !live && canRaise) {
 					reasoningRetried = true

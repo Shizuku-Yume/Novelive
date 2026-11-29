@@ -273,6 +273,7 @@ export class ChatService {
 			mainPromptAsset.ref.id,
 			{ excludeRunIds: liveAgentRunIds() },
 		)
+		for (const { sessionId } of this.store.list()) this.resume(sessionId)
 		this.restoreJobs()
 	}
 
@@ -578,34 +579,48 @@ export class ChatService {
 		}
 	}
 
-	private resume(sessionId: string, proposalId: string) {
+	private resume(sessionId: string, proposalId?: string) {
 		if (this.closing || this.active.has(sessionId)) return
 		const rows = this.store.entries(sessionId)
-		const last = rows.find(
-			(row) =>
-				row.kind === 'message' &&
-				row.data.parts.some(
-					(part) => part.type === 'proposal' && part.proposal.id === proposalId,
-				),
-		)
-		if (
-			last?.kind !== 'message' ||
-			last.data.status !== undefined ||
-			last.data.turn?.at(-1)?.role !== 'toolResult' ||
-			rows.some((row) => row.kind === 'message' && row.parentId === last.id)
-		)
+		for (const last of rows.toReversed()) {
+			if (
+				last.kind !== 'message' ||
+				last.data.status !== undefined ||
+				last.data.turn?.at(-1)?.role !== 'toolResult' ||
+				!last.data.parts.some(
+					(part) =>
+						part.type === 'proposal' &&
+						(proposalId === undefined || part.proposal.id === proposalId),
+				) ||
+				rows.some((row) => row.kind === 'message' && row.parentId === last.id)
+			)
+				continue
+			const message = this.store.project(last)
+			if (message.kind !== 'message') continue
+			const cards = message.parts.flatMap((part) =>
+				part.type === 'proposal' ? [part.proposal] : [],
+			)
+			if (
+				cards.some((card) =>
+					proposalId === undefined
+						? card.status !== 'approved'
+						: card.status === 'pending',
+				)
+			)
+				continue
+			const user = rows.find(
+				(row) => row.kind === 'message' && row.id === last.parentId,
+			)
+			if (user?.kind !== 'message') continue
+			this.launch(
+				sessionId,
+				message,
+				last.data.turn,
+				last.id,
+				user.data.position,
+			)
 			return
-		const message = this.store.project(last)
-		if (message.kind !== 'message') return
-		const cards = message.parts.flatMap((part) =>
-			part.type === 'proposal' ? [part.proposal] : [],
-		)
-		if (cards.some((card) => card.status === 'pending')) return
-		const user = rows.find(
-			(row) => row.kind === 'message' && row.id === last.parentId,
-		)
-		if (user?.kind !== 'message') return
-		this.launch(sessionId, message, last.data.turn, last.id, user.data.position)
+		}
 	}
 
 	private display(run: Active): ChatMessage {
@@ -1307,9 +1322,9 @@ export class ChatService {
 						this.emit(sessionId, run, 'streaming')
 					}
 				},
-				this.options.runPolicy,
 				recorder,
 				runFetch,
+				this.options.runPolicy,
 			)
 			if (forcedWrapUp)
 				recorder.finalize('escalated', { reason: 'turn budget exhausted' })

@@ -9,11 +9,13 @@ import { pool } from '../../agent/index.js'
 import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type { RewriteProposal, RewriteRequest } from '../../contract/editor'
+import { profileStatePath } from '../../pipeline/postprocess'
 import type { Project } from '../../project'
 import { existing } from '../../synthesis/patch'
 import type { ProjectEditor } from '../history'
 import {
 	contentRevision,
+	reconcileAuditedWrites,
 	recordHistory,
 	withResourceLock,
 	writeAuditedFiles,
@@ -154,7 +156,9 @@ export class CreativeRevisions {
 		signal = new AbortController().signal,
 		commitApproval?: CommitApproval,
 	): Promise<CommandOutput<'editor.regenerateImage'>> {
-		await this.checkImage(input)
+		await withResourceLock(this.project, `asset:${input.assetId}`, () =>
+			this.checkImage(input),
+		)
 		const ids = Array.from({ length: input.count }, () => randomUUID())
 		// Multiple candidates are independent generations: they run concurrently
 		// through one lane pool bounded by the configured image concurrency
@@ -288,7 +292,11 @@ export class CreativeRevisions {
 	}
 
 	async imageRevision(assetId: string) {
-		return (await this.imageState(assetId)).revision
+		return withResourceLock(
+			this.project,
+			`asset:${assetId}`,
+			async () => (await this.imageState(assetId)).revision,
+		)
 	}
 
 	private async currentScene(request: RewriteRequest) {
@@ -310,10 +318,24 @@ export class CreativeRevisions {
 	}
 
 	private async imageState(assetId: string) {
+		await reconcileAuditedWrites(
+			this.project,
+			(path) => path === registryFile.path,
+			true,
+		)
 		const registry = await existing(() => this.project.read(registryFile))
 		const entry: AssetRegistry['entries'][number] | undefined =
 			registry?.entries.find(({ id }) => id === assetId)
 		if (!entry) throw { code: 'not_found', message: '找不到这张图。' }
+		const archivePrefix = `history/assets/${assetId}/`
+		await reconcileAuditedWrites(
+			this.project,
+			(path) =>
+				path === entry.path ||
+				path === profileStatePath ||
+				path.startsWith(archivePrefix),
+			true,
+		)
 		const bytes = await existing(() => this.project.readFile(entry.path))
 		const row = this.project.database
 			.prepare(

@@ -154,113 +154,160 @@ test('both entries rewrite one scene through the writer, apply only checked hunk
 	}
 })
 
-test('redraw approval and image history commit before installing the new image', async () => {
-	const { project, workId, ref, revisions, path } = await revisionProject(
-		directory,
-		{ directory: cassettes, mode: 'strict' },
-	)
-	using _opened = project
-	const registryFile = projectFiles.assetRegistry({ level: 'series' })
-	const registry = await project.read(registryFile)
-	await project.write(registryFile, {
-		...registry,
-		entries: registry.entries.map((entry) => ({
-			...entry,
-			mattingUnavailableIssue: 'previous draw failed',
-		})),
-	})
-	const proposals = projectProposals(project, workId, revisions)
-	const store = new ChatStore(project.database, workId)
-	const signal = new AbortController().signal
-	const prepared = await proposals.prepare(
-		{
-			kind: 'redrawImage',
-			assetId,
-			instruction: '光线更柔和',
-			reason: 'Redraw',
-		},
-		signal,
-	)
-	const id = 'redraw-interrupted'
-	store.recordStandaloneProposal(
-		{ ...prepared, id, workId, status: 'pending', sessionId: null },
-		{ path: projectFiles.work(ref.volumeId, workId).path, revision: '' },
-	)
-	const chat = new ChatService({
-		database: project.database,
-		workId,
-		cacheDir: directory,
-		mainModel() {
-			throw new Error('Network forbidden')
-		},
-		proposals,
-		emit() {},
-	})
-	const write = project.writeFile.bind(project)
-	const before = await project.readFile(path)
-	const install = vi
-		.spyOn(project, 'writeFile')
-		.mockImplementation(async (target, content, guard) => {
-			if (target === path) throw new Error('interrupted before image install')
-			await write(target, content, guard)
+test.each(['owner restart', 'next replacement'] as const)(
+	'redraw approval and image history commit before installing the new image: %s',
+	async (recovery) => {
+		const { project, workId, ref, revisions, path } = await revisionProject(
+			directory,
+			{ directory: cassettes, mode: 'strict' },
+		)
+		using _opened = project
+		const registryFile = projectFiles.assetRegistry({ level: 'series' })
+		const registry = await project.read(registryFile)
+		await project.write(registryFile, {
+			...registry,
+			entries: registry.entries.map((entry) => ({
+				...entry,
+				mattingUnavailableIssue: 'previous draw failed',
+			})),
 		})
-	const resolve = () =>
-		chat.resolve(
-			{ workId, proposalId: id, decision: { kind: 'approve' } },
+		const proposals = projectProposals(project, workId, revisions)
+		const store = new ChatStore(project.database, workId)
+		const signal = new AbortController().signal
+		const prepared = await proposals.prepare(
+			{
+				kind: 'redrawImage',
+				assetId,
+				instruction: '光线更柔和',
+				reason: 'Redraw',
+			},
 			signal,
 		)
-	try {
-		await expect(resolve()).rejects.toThrow('interrupted before image install')
-	} finally {
-		install.mockRestore()
-	}
-	expect(await project.readFile(path)).toEqual(before)
-	expect(store.proposal(id).proposal.status).toBe('approved')
-	expect((await listHistory(project, { workId })).entries).toHaveLength(1)
-	const staged = project.database
-		.prepare('SELECT path, content FROM file_write_intent WHERE owner_only = 1')
-		.all() as { path: string; content: string | Uint8Array }[]
-	expect(staged).toHaveLength(4)
-	expect(staged.map(({ path }) => path)).toContain(path)
-	expect(staged.map(({ path }) => path)).toContain(registryFile.path)
-	await expect(resolve()).resolves.toMatchObject({ status: 'resolved' })
-	expect((await listHistory(project, { workId })).entries).toHaveLength(1)
-	using extra = await Project.open(project.root)
-	expect(await extra.readFile(path)).toEqual(before)
-	const config = createConfigStore(directory, createTestCipher(), true)
-	for (let restart = 0; restart < 2; restart++) {
-		const owner = createProduction(
-			directory,
-			config,
-			undefined,
-			() => {},
-			() => {},
+		const id = 'redraw-interrupted'
+		store.recordStandaloneProposal(
+			{ ...prepared, id, workId, status: 'pending', sessionId: null },
+			{ path: projectFiles.work(ref.volumeId, workId).path, revision: '' },
 		)
+		const chat = new ChatService({
+			database: project.database,
+			workId,
+			cacheDir: directory,
+			mainModel() {
+				throw new Error('Network forbidden')
+			},
+			proposals,
+			emit() {},
+		})
+		const write = project.writeFile.bind(project)
+		const before = await project.readFile(path)
+		const install = vi
+			.spyOn(project, 'writeFile')
+			.mockImplementation(async (target, content, guard) => {
+				if (target === path) throw new Error('interrupted before image install')
+				await write(target, content, guard)
+			})
+		const resolve = () =>
+			chat.resolve(
+				{ workId, proposalId: id, decision: { kind: 'approve' } },
+				signal,
+			)
 		try {
-			await owner.remember(workId, project.root)
-			await owner.getQueue()
-			expect(await extra.readFile(path)).not.toEqual(before)
-			for (const file of staged)
-				expect(
-					typeof file.content === 'string'
-						? (await extra.readFile(file.path)).toString()
-						: new Uint8Array(await extra.readFile(file.path)),
-				).toEqual(file.content)
-			const [history] = (await listHistory(extra, { workId })).entries
-			expect(await extra.readFile(String(history.previous))).toEqual(before)
-			expect(
-				extra.database
-					.prepare(
-						'SELECT status, version, draw_count FROM asset WHERE work_id = ? AND asset_key = ?',
-					)
-					.get(workId, assetId),
-			).toEqual({ status: 'drawn', version: 1, draw_count: 1 })
-			expect((await listHistory(extra, { workId })).entries).toHaveLength(1)
+			await expect(resolve()).rejects.toThrow(
+				'interrupted before image install',
+			)
 		} finally {
-			await owner.close()
+			install.mockRestore()
 		}
-	}
-})
+		expect(await project.readFile(path)).toEqual(before)
+		expect(store.proposal(id).proposal.status).toBe('approved')
+		expect((await listHistory(project, { workId })).entries).toHaveLength(1)
+		const staged = project.database
+			.prepare(
+				'SELECT path, content FROM file_write_intent WHERE owner_only = 1',
+			)
+			.all() as { path: string; content: string | Uint8Array }[]
+		expect(staged).toHaveLength(4)
+		expect(staged.map(({ path }) => path)).toContain(path)
+		expect(staged.map(({ path }) => path)).toContain(registryFile.path)
+		await expect(resolve()).resolves.toMatchObject({ status: 'resolved' })
+		expect((await listHistory(project, { workId })).entries).toHaveLength(1)
+		using extra = await Project.open(project.root)
+		expect(await extra.readFile(path)).toEqual(before)
+		if (recovery === 'next replacement') {
+			const blocked = vi
+				.spyOn(project, 'writeFile')
+				.mockImplementation(async (target, content, guard) => {
+					if (target === path) throw new Error('redraw still cannot install')
+					await write(target, content, guard)
+				})
+			try {
+				await expect(revisions.imageRevision(assetId)).rejects.toThrow(
+					'redraw still cannot install',
+				)
+			} finally {
+				blocked.mockRestore()
+			}
+			const candidateId = '00000000-0000-0000-0000-000000000001'
+			const replacement = await picture(48, 64, true)
+			await project.writeFile(
+				`candidates/redraw/${assetId}/${candidateId}.webp`,
+				replacement,
+			)
+			await revisions.selectImage({
+				workId,
+				assetId,
+				expectedRevision: await revisions.imageRevision(assetId),
+				candidateId,
+			})
+			expect(await project.readFile(path)).toEqual(replacement)
+			const history = (await listHistory(project, { workId })).entries
+			expect(history).toHaveLength(2)
+			const approved = staged.find((intent) => intent.path === path)?.content
+			if (!(approved instanceof Uint8Array))
+				throw new Error('Expected staged image')
+			expect(
+				(await project.readFile(String(history[0].previous))).equals(approved),
+			).toBe(true)
+			expect(await project.readFile(String(history[1].previous))).toEqual(
+				before,
+			)
+			return
+		}
+		const config = createConfigStore(directory, createTestCipher(), true)
+		for (let restart = 0; restart < 2; restart++) {
+			const owner = createProduction(
+				directory,
+				config,
+				undefined,
+				() => {},
+				() => {},
+			)
+			try {
+				await owner.remember(workId, project.root)
+				await owner.getQueue()
+				expect(await extra.readFile(path)).not.toEqual(before)
+				for (const file of staged)
+					expect(
+						typeof file.content === 'string'
+							? (await extra.readFile(file.path)).toString()
+							: new Uint8Array(await extra.readFile(file.path)),
+					).toEqual(file.content)
+				const [history] = (await listHistory(extra, { workId })).entries
+				expect(await extra.readFile(String(history.previous))).toEqual(before)
+				expect(
+					extra.database
+						.prepare(
+							'SELECT status, version, draw_count FROM asset WHERE work_id = ? AND asset_key = ?',
+						)
+						.get(workId, assetId),
+				).toEqual({ status: 'drawn', version: 1, draw_count: 1 })
+				expect((await listHistory(extra, { workId })).entries).toHaveLength(1)
+			} finally {
+				await owner.close()
+			}
+		}
+	},
+)
 
 test('does not propose or redo a shared chapter without source text', async () => {
 	const { project, workId, ref, editor, revisions, redone } =

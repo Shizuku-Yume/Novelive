@@ -472,9 +472,7 @@ export function createTextStream(
 			if (usage) error.usage = usage
 			if (spendRefusal) spendRefusals.set(error, spendRefusal)
 			retryMetadata.set(error, {
-				retriesUsed: execution
-					? execution.retriesUsed()
-					: turnRetries + headerRetries,
+				retriesUsed: turnRetries + headerRetries,
 				retryOwner,
 			})
 			// The terminal error event both resolves stream.result() and ends iteration.

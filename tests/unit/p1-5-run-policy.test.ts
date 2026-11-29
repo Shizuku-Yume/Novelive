@@ -379,6 +379,43 @@ describe('Kernel and transport integration with RunPolicy', () => {
 		}
 	})
 
+	test('transport reports per-call retriesUsed rather than cumulative execution retries', async () => {
+		const execution = createRunExecution({
+			retryOwner: 'scheduler',
+			maxRetries: 2,
+		})
+		try {
+			// Simulate scheduler having already consumed 1 retry on an earlier attempt.
+			expect(execution.consumeRetry('scheduler', { reason: 'attempt 1' })).toBe(
+				1,
+			)
+			const streamFn = createTextStream({
+				execution,
+				retryOwner: 'none',
+				turnRetries: 0,
+				fetch: async () =>
+					new Response(JSON.stringify({ error: { message: 'upstream 503' } }), {
+						status: 503,
+						headers: { 'content-type': 'application/json' },
+					}),
+			})
+			const ctx = normalizeContext({
+				messages: [{ role: 'user', content: 'attempt 2', timestamp: 1 }],
+			})
+			const result = await streamFn(fakeModel, ctx, {
+				apiKey: 'sk-test',
+				execution,
+			}).result()
+			const err = textResultError(result, 'failed')
+			// This call performed 0 retries itself; it must not report the stage's cumulative 1.
+			expect(err.retriesUsed).toBe(0)
+			expect(execution.retriesUsed()).toBe(1)
+			expect(execution.remainingRetries()).toBe(1)
+		} finally {
+			execution.dispose()
+		}
+	})
+
 	test('transport debits header retries from shared RunExecution across requests', async () => {
 		const execution = createRunExecution({
 			retryOwner: 'transport',

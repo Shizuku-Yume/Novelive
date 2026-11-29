@@ -357,9 +357,11 @@ function renderCardContext(input: CardAgentInput, includeExcerpts: boolean) {
 		lines.push(
 			`Chapter readers described it as:\n${seed.descriptions.map((entry) => `- (${entry.chapterId}) ${entry.text}`).join('\n')}`,
 		)
-	if (includeExcerpts && input.seedExcerpts.length)
+	if (input.seedExcerpts.length)
 		lines.push(
-			`Key source passages (verbatim excerpts — cite their [chapterId paragraphId] and quote verbatim directly when they suffice):\n${input.seedExcerpts.map((entry) => `[${entry.chapterId} ${entry.paragraphId}] ${entry.text}`).join('\n')}`,
+			includeExcerpts
+				? `Key source passages (verbatim excerpts — cite their [chapterId paragraphId] and quote verbatim directly when they suffice):\n${input.seedExcerpts.map((entry) => `[${entry.chapterId} ${entry.paragraphId}] ${entry.text}`).join('\n')}`
+				: `Key source passage locations (use read_source for the text):\n${input.seedExcerpts.map((entry) => `[${entry.chapterId} ${entry.paragraphId}]`).join('\n')}`,
 		)
 	lines.push(
 		`Roster of entities you may reference in relations (use the exact id):`,

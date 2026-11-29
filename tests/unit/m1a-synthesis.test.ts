@@ -3063,7 +3063,7 @@ test('writes an entity card even when starter excerpts do not fit the window', a
 	await project.writeFile(
 		projectFiles.chapterText(chapterId),
 		paragraphIds
-			.map((id) => `Paper Tower ${id}: ${'filler passage '.repeat(100)}`)
+			.map((id) => `The landmark ${id}: ${'filler passage '.repeat(100)}`)
 			.join('\n\n'),
 	)
 	await sourceIndex.importChapter(project, workId, chapterId, paragraphIds)
@@ -3080,18 +3080,21 @@ test('writes an entity card even when starter excerpts do not fit the window', a
 				expect(request).toContain('Shore Road')
 				expect(request).toContain('Investigate the source text')
 				expect(request).not.toContain('filler passage')
+				const locator = /\[(c\d+) (p\d+)\]/.exec(request)
+				if (!locator) throw new Error('No source locator in fallback context')
+				const [, chapterId, paragraphId] = locator
 				return fauxAssistantMessage(
 					fauxToolCall('read_source', {
 						chapterId,
-						from: paragraphIds[0],
-						to: paragraphIds[0],
+						from: paragraphId,
+						to: paragraphId,
 					}),
 					{ stopReason: 'toolUse' },
 				)
 			},
 			(context) => {
 				expect(JSON.stringify(context.messages)).toContain(
-					'[p0001] Paper Tower p0001: filler passage',
+					'[p0001] The landmark p0001: filler passage',
 				)
 				return fauxAssistantMessage(
 					fauxToolCall('submit_entity_card', {

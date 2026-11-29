@@ -15,7 +15,10 @@ import {
 	pool,
 	runStructured,
 } from '../agent/index.js'
-import { estimatedInputTokens } from '../agent/input-budget.js'
+import {
+	estimatedInputTokens,
+	reservedReplyTokens,
+} from '../agent/input-budget.js'
 import { initialAgentPayloadBudget } from '../agent/kernel.js'
 import { loadPrompt } from '../agent/prompts.js'
 import {
@@ -302,20 +305,14 @@ export async function previewBook(
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
-	const segmentOutputTokens = Math.min(
+	const minimumSegmentReply = reservedReplyTokens(
+		model.contextWindow,
 		model.maxTokens,
-		Math.max(1, Math.floor(model.contextWindow / 8)),
 	)
-	const chapterSegmentSpec = {
-		...segmentSpec,
-		budget: { ...segmentSpec.budget, outputTokens: segmentOutputTokens },
-	}
-	// A repair turn carries the previous tool arguments and verifier feedback
-	// alongside the unchanged source. Size that history separately from the reply.
-	const repairHeadroom =
-		Math.ceil(segmentOutputTokens * 1.5) +
-		Math.min(segmentOutputTokens, 2048) +
-		128
+	// Reserve room for verifier feedback, message framing, and the previous
+	// tool arguments (with extra room for their serialized form).
+	const feedbackHeadroom = Math.min(minimumSegmentReply, 2048) + 128
+	const repairHeadroom = Math.ceil(minimumSegmentReply * 1.5) + feedbackHeadroom
 	const stream = createTextStream({ fetch: options.fetch })
 	const localAbort = new AbortController()
 	const signal = options.signal
@@ -389,7 +386,7 @@ export async function previewBook(
 						const parts: SegmentOutput[] = []
 						const budget =
 							initialAgentPayloadBudget(
-								chapterSegmentSpec,
+								segmentSpec,
 								{
 									language: options.language,
 									preserveSourceWording: options.preserveSourceWording ?? false,
@@ -410,9 +407,34 @@ export async function previewBook(
 							estimatedInputTokens,
 						)) {
 							signal.throwIfAborted()
+							const input: SegmentInput = {
+								language: options.language,
+								preserveSourceWording: options.preserveSourceWording ?? false,
+								chapterId: chapter.chapterId,
+								segment: {
+									index: segment.index,
+									count: segment.count,
+									overlap: segment.overlap.map(tagged),
+									paragraphs: segment.paragraphs,
+								},
+							}
+							const remaining = initialAgentPayloadBudget(
+								segmentSpec,
+								input,
+								model,
+							)
+							// A short segment can spend its unused source budget on more detailed notes.
+							const outputTokens = Math.min(
+								model.maxTokens,
+								Math.max(
+									minimumSegmentReply,
+									Math.floor((remaining - feedbackHeadroom) / 1.5),
+								),
+							)
 							const result = await runStructured(
 								{
-									...chapterSegmentSpec,
+									...segmentSpec,
+									budget: { ...segmentSpec.budget, outputTokens },
 									scope: {
 										...(chapter.workId !== undefined
 											? { workId: chapter.workId }
@@ -422,17 +444,7 @@ export async function previewBook(
 										key: `preview:${chapter.chapterId}:segment:${segment.index}`,
 									},
 								},
-								{
-									language: options.language,
-									preserveSourceWording: options.preserveSourceWording ?? false,
-									chapterId: chapter.chapterId,
-									segment: {
-										index: segment.index,
-										count: segment.count,
-										overlap: segment.overlap.map(tagged),
-										paragraphs: segment.paragraphs,
-									},
-								},
+								input,
 								ctx,
 							)
 							if (result.status === 'policy_blocked')

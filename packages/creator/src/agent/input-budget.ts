@@ -76,12 +76,12 @@ function inputTokens(message: Message): number {
 	}
 }
 
+export function reservedReplyTokens(window: number, requestedOutput: number) {
+	return Math.min(requestedOutput, 4096, Math.max(1, Math.floor(window / 8)))
+}
+
 function inputAllowance(window: number, requestedOutput: number) {
-	const reply = Math.min(
-		requestedOutput,
-		4096,
-		Math.max(1, Math.floor(window / 8)),
-	)
+	const reply = reservedReplyTokens(window, requestedOutput)
 	const safety = Math.max(32, Math.ceil(window * 0.05))
 	return { limit: window - reply - safety, safety }
 }

@@ -360,6 +360,50 @@ test('a full preview segment leaves room to correct rejected citations', async (
 	)
 })
 
+test('a short preview can use spare context for detailed notes', async () => {
+	using project = await Project.open(root)
+	const characters = ['Ada', 'Bo', 'Cam', 'Dee'].map((name) => ({
+		name,
+		aliases: [],
+		description: `${name} boards the boat. `.repeat(52),
+		evidence: ['p0001'],
+	}))
+	let outputLimit: number | undefined
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = await new Request(input, init).json()
+		if (!kernelRequestText(request).includes('Chapter c1, segment'))
+			return kernelSse('submit_digest', { summary: 'Digest' })
+		outputLimit = request.max_completion_tokens ?? request.max_tokens
+		return kernelSse('submit_preview', {
+			summary: 'Reading notes',
+			characters:
+				(outputLimit ?? 0) >= 1500 ? characters : characters.slice(0, 1),
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	}
+	const { previews } = await previewBook(
+		project,
+		[
+			{
+				chapterId: 'c1',
+				volumeId: 'v1',
+				paragraphs: ['Ada, Bo, Cam and Dee board a boat.'],
+			},
+		],
+		{
+			connection: { ...connection, contextWindow: 8192, maxOutputTokens: 1800 },
+			language: 'en',
+			fetch,
+		},
+	)
+	expect(outputLimit).toBeGreaterThanOrEqual(1500)
+	expect(previews[0].characters.map(({ name }) => name)).toEqual(
+		characters.map(({ name }) => name),
+	)
+})
+
 test('strict replay covers all chapters and per-volume facts on disk', async () => {
 	using project = await Project.open(root)
 	const strict = replay()

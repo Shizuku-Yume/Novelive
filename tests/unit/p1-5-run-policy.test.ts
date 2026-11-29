@@ -497,14 +497,17 @@ describe('Kernel and transport integration with RunPolicy', () => {
 	test('ChatModels.run respects RunPolicy deadlineMs and throws timed_out', async () => {
 		const models = new ChatModels({
 			mode: 'replay',
-			fetch: (_input, init) =>
+			fetch: (input, init) =>
 				new Promise<Response>((_resolve, reject) => {
-					init?.signal?.addEventListener(
+					const signal =
+						init?.signal ??
+						(input instanceof Request ? input.signal : undefined)
+					signal?.throwIfAborted()
+					signal?.addEventListener(
 						'abort',
 						() =>
 							reject(
-								init.signal?.reason ??
-									new DOMException('Aborted', 'AbortError'),
+								signal.reason ?? new DOMException('Aborted', 'AbortError'),
 							),
 						{ once: true },
 					)

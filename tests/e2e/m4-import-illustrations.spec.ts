@@ -123,6 +123,12 @@ for (const format of ['epub', 'docx'] as const) {
 			).toBe('89504e470d0a1a0a')
 			expect(await readFile(missing, 'utf8').catch(() => '')).toBe('')
 		} finally {
+			await app.evaluate(({ dialog }) => {
+				dialog.showMessageBox = async () => ({
+					response: 1,
+					checkboxChecked: false,
+				})
+			})
 			await app.close()
 			await rm(root, { recursive: true, force: true })
 		}

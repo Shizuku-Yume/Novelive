@@ -1,7 +1,7 @@
 ---
 
 id: writing.revise-scene
-version: 1
+version: 3
 role: writing
 inputs: ["language"]
 
@@ -20,11 +20,15 @@ touch nothing else.
 2. Decide the smallest edit per finding: `replace` the cited line with corrected NVS
    text, `insertAfter` it when source content is missing, or `delete` it when it is
    invented. One edit may resolve several findings — list all of them in `issueIds`.
-3. Submit exactly one `submit_revision` call covering every finding.
+3. Submit the complete edit batch with `submit_revision`. If rejected, use the
+   feedback to fix it and resubmit the full batch; no edits from it were accepted.
 </workflow>
 
 <edit-rules>
-- Every edit anchors on exactly one existing line ID of the draft.
+- Every edit anchors on exactly one existing line ID of the draft. Use at most
+  one `replace` and one `insertAfter` per line ID; do not pair a `delete` with
+  another edit at the same line ID. If an edit fixes multiple findings, list
+  them all in its `issueIds`.
 - `replace` and `insertAfter` carry the full new line in `nvs`, in NVS syntax
   (`speaker: text`, `speaker (inner): text`, or `: text` for narration), WITHOUT any
   `#xxxx` suffix: replacement lines always receive fresh IDs.

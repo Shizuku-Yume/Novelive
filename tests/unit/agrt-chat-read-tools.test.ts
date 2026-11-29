@@ -427,6 +427,25 @@ test('read_trace reports empty journal and lists runs once recorded', async () =
 	await expect(run(tools, 'read_trace', { runId: 'run-zzzz' })).rejects.toThrow(
 		/not found/,
 	)
+	const insertEvent = project.database.prepare(
+		`INSERT INTO agent_event (run_id, seq, kind, payload_json, at)
+		 VALUES ('run-aaaabbbb', ?, ?, ?, 1000)`,
+	)
+	for (let seq = 2; seq <= 61; seq++)
+		insertEvent.run(
+			seq,
+			'model_attempt',
+			JSON.stringify({ attempt: 1, status: 'completed' }),
+		)
+	insertEvent.run(62, 'tool_result', JSON.stringify({ tool: 'last_tool' }))
+	const first = await run(tools, 'read_trace', { runId: 'run-aaaabbbb' })
+	expect(first).toContain('model_attempt')
+	expect(first).not.toContain('last_tool')
+	const cursor = /cursor "([0-9a-z]+)"/.exec(first)?.[1]
+	expect(cursor).toBeDefined()
+	const next = await run(tools, 'read_trace', { runId: 'run-aaaabbbb', cursor })
+	expect(next).toContain('62. tool_result last_tool')
+	expect(next).not.toContain('more events')
 })
 
 test('get_production_issues reports clean state then flagged chapters', async () => {

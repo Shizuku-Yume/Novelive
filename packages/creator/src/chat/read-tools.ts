@@ -829,7 +829,7 @@ export function readTraceTool(
 		description:
 			'Read agent run records: which prompt version ran for a chapter/stage, its turns, tool calls, token usage, and outcome (ok/partial/escalated/interrupted). ' +
 			'Use it to explain what production actually did — why a scene turned out the way it did, what a failure cost, which tools were called. ' +
-			'Pass runId for event detail or workflowId to find related runs across stages. Not for content questions (use read_script/read_source).',
+			'Pass runId for event detail or workflowId to find related runs across stages. Use the returned cursor to continue either list. Not for content questions (use read_script/read_source).',
 		parameters,
 		async execute(_id, { chapterId, stage, workflowId, runId, cursor, limit }) {
 			const { project, workId } = options
@@ -877,8 +877,12 @@ export function readTraceTool(
 					lines.push(
 						`usage: in ${summary.usage.input}, out ${summary.usage.output}, cache read ${summary.usage.cacheRead}, cache write ${summary.usage.cacheWrite}`,
 					)
-				const cap = 60
-				for (const event of events.slice(0, cap)) {
+				const { items, cursor: next } = page(
+					events,
+					cursor,
+					limit ?? maximumLimit,
+				)
+				for (const event of items) {
 					const payload = event.payload as Record<string, unknown>
 					let detailText = ''
 					if (event.kind === 'request')
@@ -917,10 +921,7 @@ export function readTraceTool(
 						)
 					lines.push(`  ${event.seq}. ${event.kind} ${detailText}`.trimEnd())
 				}
-				if (events.length > cap)
-					lines.push(
-						`  [truncated: ${events.length - cap} more events — the summary above usually suffices]`,
-					)
+				if (next) lines.push(`  more events — call again with cursor "${next}"`)
 				return toolText(lines.join('\n'))
 			}
 			if (chapterId !== undefined) await requireChapter(options, chapterId)

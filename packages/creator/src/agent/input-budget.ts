@@ -105,12 +105,9 @@ function fitContent(
 			bytes -= size.bytes
 			tokens -= size.tokens
 		} else if (block.type === 'text' && bytes > 0 && tokens > 0) {
+			// A page's handle and cursor describe its entire body, not a prefix.
+			if (block.text.startsWith('Evidence: ev:')) break
 			const end = boundedTextEnd(block.text, 0, bytes, tokens)
-			if (
-				block.text.startsWith('Evidence: ev:') &&
-				end <= block.text.indexOf('\n')
-			)
-				break
 			if (end > 0) fitted.push({ type: 'text', text: block.text.slice(0, end) })
 			break
 		}

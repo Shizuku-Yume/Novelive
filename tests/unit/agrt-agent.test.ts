@@ -20,6 +20,7 @@ import {
 	runStructured,
 	stubOldToolResults,
 } from '../../packages/creator/src/agent/index.js'
+import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {
 	openProjectDatabase,
 	projectDatabaseVersion,
@@ -240,6 +241,60 @@ describe('agent kernel', () => {
 				makeSpec({ tools: [read] }),
 				{ chapter: 'ch01' },
 				ctxFor(provider),
+			)
+			expect(result.status).toBe('ok')
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('does not forward a cursor that skips clipped evidence', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-atomic-evidence' })
+		try {
+			const read = (id: string) =>
+				evidencePage('source', ['work', id], 'source text. '.repeat(600))
+			provider.setResponses([
+				fauxAssistantMessage(
+					['first', 'second'].map((id) =>
+						fauxToolCall('read_source', { id }, { id }),
+					),
+					{ stopReason: 'toolUse' },
+				),
+				(context) => {
+					const results = context.messages.filter(
+						(message) => message.role === 'toolResult',
+					)
+					expect(results.map(({ toolCallId }) => toolCallId)).toEqual([
+						'first',
+						'second',
+					])
+					expect(results[0].content).toEqual([
+						{ type: 'text', text: expect.stringContaining('[context limited') },
+					])
+					expect(JSON.stringify(results[0].content)).not.toContain('ev:')
+					expect(results[1].content).toEqual(read('second').content)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', validArgs),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			])
+			const ctx = ctxFor(provider)
+			const result = await runAgent(
+				makeSpec({
+					tools: [
+						{
+							name: 'read_source',
+							label: 'Read source',
+							description: 'Read a source page',
+							parameters: obj({ id: str() }),
+							execute: async (_id, params) =>
+								read((params as { id: string }).id),
+						},
+					],
+				}),
+				{ chapter: 'ch01' },
+				{ ...ctx, model: { ...ctx.model, contextWindow: 4096 } },
 			)
 			expect(result.status).toBe('ok')
 		} finally {

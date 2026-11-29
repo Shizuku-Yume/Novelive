@@ -271,6 +271,36 @@ describe('chapter.plan', () => {
 		}
 	})
 
+	it('asks for a shorter complete plan after output is truncated', async () => {
+		const api = 'agrt-plan-truncated'
+		const provider = registerFauxProvider({ api })
+		let retryTranscript = ''
+		try {
+			provider.setResponses([
+				fauxAssistantMessage('章节规划尚未写完', { stopReason: 'length' }),
+				...repeating((context) => {
+					retryTranscript = JSON.stringify(context.messages)
+					return answer(
+						'submit_plan',
+						retryTranscript.includes('in smaller parts')
+							? { scenes: [twoScenePlan.scenes[0]] }
+							: twoScenePlan,
+					)
+				}),
+			])
+			const plan = await planChapter(chapterInput(), writeOptions(api))
+			expect(plan.needsAttention).toBe(false)
+			expect(plan.scenes).toEqual(
+				twoScenePlan.scenes.map((scene, index) => ({ ...scene, index })),
+			)
+			expect(provider.state.callCount).toBe(2)
+			expect(retryTranscript).toContain('shorten the content')
+			expect(retryTranscript).toContain('complete output in one call')
+		} finally {
+			provider.unregister()
+		}
+	})
+
 	it('does not merge multiple complete submissions from the same model turn', async () => {
 		const api = 'agrt-plan-parallel-finish'
 		const provider = registerFauxProvider({ api })

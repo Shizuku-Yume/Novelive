@@ -389,7 +389,12 @@ describe('agent kernel', () => {
 			]
 			provider.setResponses(responses)
 			const result = await runAgent(
-				{ ...makeSpec(), output, verify: undefined },
+				{
+					...makeSpec(),
+					output,
+					verify: undefined,
+					verifyReadEvidence: undefined,
+				},
 				{ chapter: 'ch01' },
 				ctxFor(provider),
 			)

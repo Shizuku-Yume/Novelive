@@ -8,6 +8,7 @@ import {
 } from '@novelive/format/model'
 import type { CompiledScene } from '../../../format/src/script/compile'
 import { compileEditorScript } from '../../../format/src/script/editing'
+import { estimatedInputTokens } from '../agent/input-budget'
 import { listAgentRunStages, listAgentRuns, readAgentRun } from '../agent/trace'
 import type { Project } from '../project'
 import type { SourceIndex, SourceParagraphRow } from '../source-index'
@@ -351,11 +352,14 @@ export function readScriptTool(
 			const { project } = options
 			const ref = await requireChapter(options, chapterId)
 			const chapter = await project.read(projectFiles.chapter(ref))
-			if (!chapter.sceneIds.length && cursor === undefined)
-				return toolText(
-					`Chapter ${chapterId} has no script yet — it has not been written or production has not reached it.`,
-				)
 			if (sceneId === undefined) {
+				if (!chapter.sceneIds.length)
+					return evidencePage(
+						'script',
+						[options.workId, chapterId],
+						`Chapter ${chapterId} has no script yet; no scenes are recorded.`,
+						cursor,
+					)
 				const scripts = await Promise.all(
 					chapter.sceneIds.map(async (id) => ({
 						sceneId: id,
@@ -454,14 +458,31 @@ export function searchBibleTool(
 				return toolText(
 					`No bible entries match ${JSON.stringify(query)}${kind ? ` of kind ${kind}` : ''}. The synthesis may not know it yet — check the source text with search_source.`,
 				)
-			const { items, cursor: next } = page(hits, cursor, limit)
-			const lines = items.map(
-				(entry) =>
-					`- ${entry.kind}/${entry.id} "${inline(entry.name, 40)}" [${entry.status}]: ${inline(entry.text, 100)}`,
-			)
-			if (next) lines.unshift(`more results — call again with cursor "${next}"`)
-			lines.push('Use read_bible_entry with the ids above for full detail.')
-			return toolText(lines.join('\n'))
+			const start = decodeCursor(cursor)
+			const { items } = page(hits, cursor, limit)
+			const render = (lines: string[]) => {
+				const end = start + lines.length
+				return [
+					...(end < hits.length
+						? [`more results — call again with cursor "${encodeCursor(end)}"`]
+						: []),
+					...lines,
+					'Use read_bible_entry with the ids above for full detail.',
+				].join('\n')
+			}
+			const fits = (text: string) =>
+				Buffer.byteLength(text, 'utf8') <= 4096 &&
+				estimatedInputTokens(text) <= 1024
+			const lines: string[] = []
+			for (const entry of items) {
+				const id = `- ${entry.kind}/${entry.id}`
+				const line = `${id} "${inline(entry.name, 40)}" [${entry.status}]: ${inline(entry.text, 100)}`
+				if (fits(render([...lines, line]))) lines.push(line)
+				else if (lines.length) break
+				else if (fits(render([id]))) lines.push(id)
+				else throw new Error('Bible entry ID exceeds the search page size.')
+			}
+			return toolText(render(lines))
 		},
 	}
 }

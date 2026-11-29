@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { estimatedInputTokens } from '../../packages/creator/src/agent/input-budget'
 import { previewBook, segmentChapter } from '../../packages/creator/src/preview'
 import { mergeSegments } from '../../packages/creator/src/preview/merge'
 import { Project } from '../../packages/creator/src/project'
@@ -17,6 +18,7 @@ import {
 	connection,
 	editedChapter,
 } from '../fixtures/cassettes/m1a-preview/fixture'
+import { kernelRequestText, kernelSse } from '../fixtures/kernel-sse'
 
 let directory: string
 let root: string
@@ -269,6 +271,198 @@ test('a volume whose previews exceed the context window still yields a digest, a
 	expect(partials.length).toBeGreaterThan(0)
 	expect(partials.length).toBeLessThan(digestRequests.length)
 	expect(network).not.toHaveBeenCalled()
+})
+
+test('large-window previews split multibyte source without losing paragraphs', async () => {
+	using project = await Project.open(root)
+	const seen: string[] = []
+	const paragraphs = Array.from({ length: 12 }, () => '纸船'.repeat(3200))
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		const text = kernelRequestText(body)
+		const segment = /Chapter c1, segment \d+ of \d+:\n([\s\S]*)/.exec(text)
+		if (!segment) return kernelSse('submit_digest', { summary: 'Digest' })
+		seen.push(...Array.from(segment[1].matchAll(/\[(p\d+)\]/g), (m) => m[1]))
+		return kernelSse('submit_preview', {
+			summary: 'Reading notes',
+			characters: [],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	}
+	const result = await previewBook(
+		project,
+		[{ chapterId: 'c1', volumeId: 'v1', paragraphs }],
+		{
+			connection: { ...connection, contextWindow: 32768, maxOutputTokens: 512 },
+			language: 'zh-CN',
+			concurrency: 1,
+			fetch,
+		},
+	)
+	expect(seen).toEqual(
+		paragraphs.map((_, i) => `p${String(i + 1).padStart(4, '0')}`),
+	)
+	expect(result.previews).toHaveLength(1)
+})
+
+test('a full preview segment leaves room to correct rejected citations', async () => {
+	using project = await Project.open(root)
+	const paragraphs = Array.from({ length: 16 }, () => '纸船'.repeat(413))
+	const repaired = new Set<string>()
+	const seen = new Set<string>()
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		const text = kernelRequestText(body)
+		const segment = /Chapter c1, segment \d+ of \d+:\n([^\n]+[\s\S]*)/.exec(
+			text,
+		)
+		if (!segment) return kernelSse('submit_digest', { summary: 'Digest' })
+		const id = /^\[(p\d+)\]/.exec(segment[1])?.[1]
+		if (!id) throw new Error('Missing paragraph ID')
+		const repairing = seen.has(id)
+		if (repairing) {
+			expect(JSON.stringify(body.messages)).toContain(
+				'evidence ids not in this segment',
+			)
+			repaired.add(id)
+		}
+		seen.add(id)
+		return kernelSse('submit_preview', {
+			summary: 'Reading notes',
+			characters: [
+				{
+					name: 'Ada',
+					aliases: [],
+					description: 'Ada boards the boat. '.repeat(65),
+					evidence: [repairing ? id : 'p9999'],
+				},
+			],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	}
+	const result = await previewBook(
+		project,
+		[{ chapterId: 'c1', volumeId: 'v1', paragraphs }],
+		{
+			connection: { ...connection, contextWindow: 8192, maxOutputTokens: 512 },
+			language: 'en',
+			concurrency: 1,
+			fetch,
+		},
+	)
+	expect(seen.size).toBeGreaterThan(1)
+	expect(repaired).toEqual(seen)
+	expect(result.previews[0].characters).toContainEqual(
+		expect.objectContaining({ name: 'Ada' }),
+	)
+})
+
+test('a short preview can use spare context for detailed notes', async () => {
+	using project = await Project.open(root)
+	const characters = ['Ada', 'Bo', 'Cam', 'Dee'].map((name) => ({
+		name,
+		aliases: [],
+		description: `${name} boards the boat. `.repeat(52),
+		evidence: ['p0001'],
+	}))
+	let outputLimit: number | undefined
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = await new Request(input, init).json()
+		if (!kernelRequestText(request).includes('Chapter c1, segment'))
+			return kernelSse('submit_digest', { summary: 'Digest' })
+		outputLimit = request.max_completion_tokens ?? request.max_tokens
+		return kernelSse('submit_preview', {
+			summary: 'Reading notes',
+			characters:
+				(outputLimit ?? 0) >= 1500 ? characters : characters.slice(0, 1),
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	}
+	const { previews } = await previewBook(
+		project,
+		[
+			{
+				chapterId: 'c1',
+				volumeId: 'v1',
+				paragraphs: ['Ada, Bo, Cam and Dee board a boat.'],
+			},
+		],
+		{
+			connection: { ...connection, contextWindow: 8192, maxOutputTokens: 1800 },
+			language: 'en',
+			fetch,
+		},
+	)
+	expect(outputLimit).toBeGreaterThanOrEqual(1500)
+	expect(previews[0].characters.map(({ name }) => name)).toEqual(
+		characters.map(({ name }) => name),
+	)
+})
+
+test('a detailed preview still has enough reply space to resubmit its rejected notes', async () => {
+	using project = await Project.open(root)
+	const previewReplyLimits: number[] = []
+	let description = ''
+	let correctedTokens = 0
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = await new Request(input, init).json()
+		const text = kernelRequestText(request)
+		if (!text.includes('Chapter c1, segment'))
+			return kernelSse('submit_digest', { summary: 'Digest' })
+		const limit: number = request.max_completion_tokens ?? request.max_tokens
+		const repairing = previewReplyLimits.length > 0
+		previewReplyLimits.push(limit)
+		if (!repairing) description = 'coast '.repeat(Math.floor((limit - 150) / 2))
+		const notes = {
+			summary: 'Reading notes',
+			characters: [
+				{
+					name: 'Ada',
+					aliases: [],
+					description,
+					evidence: [repairing ? 'p0001' : 'p9999'],
+				},
+			],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		}
+		const completion = estimatedInputTokens(JSON.stringify(notes))
+		if (repairing) correctedTokens = completion
+		const prompt = estimatedInputTokens(text) + 512
+		return kernelSse('submit_preview', notes, {
+			prompt_tokens: prompt,
+			completion_tokens: completion,
+			total_tokens: prompt + completion,
+		})
+	}
+	await previewBook(
+		project,
+		[
+			{
+				chapterId: 'c1',
+				volumeId: 'v1',
+				paragraphs: ['Ada studies the coast.'],
+			},
+		],
+		{
+			connection: {
+				...connection,
+				contextWindow: 32768,
+				maxOutputTokens: 16384,
+			},
+			language: 'en',
+			fetch,
+		},
+	)
+	expect(previewReplyLimits).toHaveLength(2)
+	expect(previewReplyLimits[1]).toBeGreaterThanOrEqual(correctedTokens)
 })
 
 test('strict replay covers all chapters and per-volume facts on disk', async () => {

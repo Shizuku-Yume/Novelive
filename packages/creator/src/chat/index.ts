@@ -129,6 +129,48 @@ function headOf(rows: ReturnType<ChatStore['entries']>) {
 	return rows.findLast((row) => row.kind === 'message')?.id ?? null
 }
 
+function recallExcerpt(text: string, terms: RegExp[]): string | undefined {
+	const hits = terms.map((term) => term.exec(text))
+	if (hits.some((hit) => !hit)) return undefined
+	const limit = 1200
+	if (text.length <= limit) return text
+	const ranges = hits.flatMap((hit) =>
+		hit ? [{ start: hit.index, end: hit.index + hit[0].length }] : [],
+	)
+	const first = Math.min(...ranges.map(({ start }) => start))
+	const last = Math.max(...ranges.map(({ end }) => end))
+	if (last <= limit) return `${text.slice(0, limit)}…`
+	const around = (start: number, end: number, width: number) => {
+		const from = Math.min(
+			text.length - width,
+			Math.max(0, start - Math.max(0, Math.floor((width - (end - start)) / 2))),
+		)
+		const to = from + width
+		return { from, to }
+	}
+	const windows =
+		last - first <= limit
+			? [around(first, last, limit)]
+			: ranges
+					.slice(0, Math.floor(limit / 2))
+					.map(({ start, end }, _, selected) =>
+						around(start, end, Math.floor(limit / selected.length) - 1),
+					)
+					.sort((a, b) => a.from - b.from)
+	const merged: typeof windows = []
+	for (const window of windows) {
+		const previous = merged.at(-1)
+		if (previous && window.from <= previous.to)
+			previous.to = Math.max(previous.to, window.to)
+		else merged.push(window)
+	}
+	return [
+		merged[0].from > 0 ? '…' : '',
+		merged.map(({ from, to }) => text.slice(from, to)).join('…'),
+		merged.at(-1)?.to === text.length ? '' : '…',
+	].join('')
+}
+
 function reminder(text: string): AgentMessage {
 	return {
 		role: 'user',
@@ -622,7 +664,10 @@ export class ChatService {
 						isError: true,
 					}
 				const rows = store.entries(sessionId)
-				const needles = query.toLowerCase().split(/\s+/).filter(Boolean)
+				const terms = [...new Set(query.toLowerCase().split(/\s+/))].map(
+					(term) =>
+						new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu'),
+				)
 				const hits: string[] = []
 				for (const row of rows) {
 					if (row.kind !== 'message') continue
@@ -642,12 +687,10 @@ export class ChatService {
 						})
 						.join('\n')
 					if (!text.trim()) continue
-					const lower = text.toLowerCase()
-					if (needles.every((needle) => lower.includes(needle))) {
+					const excerpt = recallExcerpt(text, terms)
+					if (excerpt !== undefined) {
 						const when = new Date(row.at).toISOString()
-						hits.push(
-							`[${when}] ${row.data.role}: ${text.length > 1200 ? `${text.slice(0, 1200)}…` : text}`,
-						)
+						hits.push(`[${when}] ${row.data.role}: ${excerpt}`)
 					}
 				}
 				if (!hits.length)

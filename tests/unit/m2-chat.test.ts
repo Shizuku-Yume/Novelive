@@ -1008,7 +1008,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 								type: 'function',
 								function: {
 									name: 'recall_history',
-									arguments: JSON.stringify({ query: 'scarlet ribbon' }),
+									arguments: JSON.stringify({ query: 'scarlet Mira' }),
 								},
 							},
 						],
@@ -1082,7 +1082,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 		session: { sessionId },
 	} = await chat.call('chat.create', { workId })
 	const long = `The ribbon is scarlet. ${'padding text. '.repeat(4100)}`
-	const first = await chat.send(sessionId, long)
+	const first = await chat.send(sessionId, `${long}It belonged to Mira.`)
 	await chat.done(first)
 	phase = 1
 	const second = await chat.send(
@@ -1100,6 +1100,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 	)
 	if (recall?.type !== 'tool') throw new Error('No recall_history part')
 	expect(recall.result).toContain('The ribbon is scarlet')
+	expect(recall.result).toContain('It belonged to Mira.')
 	expect(event.message.parts).toContainEqual({
 		type: 'text',
 		text: 'The ribbon was scarlet, as noted earlier.',

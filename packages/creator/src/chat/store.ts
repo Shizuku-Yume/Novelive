@@ -34,7 +34,11 @@ type EntryRow = Row &
 		  }
 		| {
 				kind: 'compaction'
-				data: { summary: unknown; pendingProposalIds?: string[] }
+				data: {
+					summary: unknown
+					pendingProposalIds?: string[]
+					turnOffset?: number
+				}
 		  }
 	)
 export type ProposalSource = {
@@ -208,13 +212,14 @@ export class ChatStore {
 		parentId: string,
 		summary: unknown,
 		pendingProposalIds: string[],
+		turnOffset?: number,
 	) {
 		this.insert(id, {
 			id: randomUUID(),
 			parentId,
 			at: Date.now(),
 			kind: 'compaction',
-			data: { summary, pendingProposalIds },
+			data: { summary, pendingProposalIds, turnOffset },
 		})
 	}
 

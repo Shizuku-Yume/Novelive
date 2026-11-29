@@ -889,6 +889,7 @@ test('forces a tool-less wrap-up reply when the turn budget is exhausted', async
 	let softReminderAt: number | undefined
 	let wrapUpAt: number | undefined
 	const chat = await openFixture({
+		mainModel: () => ({ ...model, contextWindow: 32000, maxOutputTokens: 1 }),
 		replay: {
 			mode: 'replay',
 			fetch: async (input, init) => {
@@ -1122,6 +1123,163 @@ test('recalls compacted-away history through the recall_history tool', async () 
 				e.kind === 'compact' && JSON.parse(e.payload_json).reason === 'summary',
 		),
 	).toBe(true)
+})
+
+test('compacts the active first tool chain at a complete batch and restores it on reopen', async () => {
+	type RequestMessage = {
+		role: string
+		content?: string | { text?: string }[]
+		tool_calls?: { id: string }[]
+		tool_call_id?: string
+	}
+	const text = (message: RequestMessage) =>
+		typeof message.content === 'string'
+			? message.content
+			: (message.content ?? []).map((part) => part.text ?? '').join('')
+	const requests: RequestMessage[][] = []
+	const summaries: string[] = []
+	const toolCounts: number[] = []
+	const chat = await openFixture({
+		mainModel: () => ({ ...model, contextWindow: 6000, maxOutputTokens: 32 }),
+		summaryModel: () => ({
+			...model,
+			contextWindow: 2500,
+			maxOutputTokens: 256,
+		}),
+		readTools: [
+			{
+				name: 'test_read',
+				label: 'test_read',
+				description: 'Read test evidence.',
+				parameters: {
+					type: 'object',
+					properties: { query: { type: 'string' } },
+					required: ['query'],
+				},
+				execute: async () => ({
+					content: [{ type: 'text', text: 'reader evidence '.repeat(480) }],
+					details: {},
+				}),
+			},
+		],
+		replay: {
+			mode: 'replay',
+			fetch: async (input, init) => {
+				const {
+					messages,
+					tools,
+				}: {
+					messages: RequestMessage[]
+					tools?: unknown[]
+				} = await new Request(input, init).json()
+				const summarize = messages.some((message) =>
+					text(message).includes('You compress the earlier part'),
+				)
+				const call = (id: string, name: string, args: object, index = 0) => ({
+					index,
+					id,
+					type: 'function',
+					function: { name, arguments: JSON.stringify(args) },
+				})
+				let toolCalls: ReturnType<typeof call>[] = []
+				if (summarize) {
+					summaries.push(messages.map(text).join('\n'))
+					toolCalls = [
+						call('summary', 'submit_summary', {
+							goals: [`chain summary ${summaries.length}`],
+							decisions: [],
+							preferences: [],
+							proposals: [],
+							referencedIds: [],
+							openQuestions: [],
+							lastActions: [],
+						}),
+					]
+				} else {
+					requests.push(messages)
+					toolCounts.push(tools?.length ?? 0)
+					if (requests.length === 1)
+						toolCalls = [
+							call('old-a', 'test_read', {
+								query: `old a ${'detail '.repeat(1800)}`,
+							}),
+							call('old-b', 'test_read', { query: 'old b' }, 1),
+						]
+					if (requests.length === 2)
+						toolCalls = [call('recent', 'test_read', { query: 'recent' })]
+					if (requests.length === 3)
+						toolCalls = [call('latest', 'test_read', { query: 'latest' })]
+				}
+				const choices = [
+					{
+						index: 0,
+						delta: toolCalls.length
+							? { tool_calls: toolCalls }
+							: { content: 'Finished' },
+						finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
+					},
+				]
+				return new Response(
+					`data: ${JSON.stringify({ choices })}\n\ndata: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const first = await chat.send(sessionId, 'Find the first-turn evidence.')
+	expect((await chat.done(first)).status).toBe('done')
+	const payloadBytes = (messages: RequestMessage[]) =>
+		Buffer.byteLength(JSON.stringify(messages))
+	console.info(
+		`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
+	)
+	expect(summaries).toHaveLength(2)
+	expect(summaries.every((summary) => Buffer.byteLength(summary) < 7500)).toBe(
+		true,
+	)
+	expect(summaries[0]).toContain('Find the first-turn evidence.')
+	expect(summaries[0]).toContain('transcript data was omitted')
+	expect(summaries[0]).toContain('reader evidence')
+	expect(
+		requests[2].filter((message) => message.role === 'user').map(text),
+	).toContain('Find the first-turn evidence.')
+	expect(requests[2].map(text).join('\n')).toContain('chain summary 1')
+	expect(
+		requests[2].flatMap(
+			(message) => message.tool_calls?.map(({ id }) => id) ?? [],
+		),
+	).toEqual(['recent'])
+	expect(requests[2].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'recent',
+	])
+	expect(payloadBytes(requests[2])).toBeLessThan(payloadBytes(requests[1]))
+	expect(toolCounts[2]).toBe(toolCounts[1])
+	expect(toolCounts[2]).toBeGreaterThan(0)
+	expect(summaries[1]).toContain('chain summary 1')
+	expect(summaries[1]).not.toContain('old a')
+	expect(requests[3].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[3].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'latest',
+	])
+
+	await chat.reopen()
+	const snapshot = await chat.call('chat.get', { workId, sessionId })
+	expect(snapshot.entries).toContainEqual(
+		expect.objectContaining({ kind: 'compaction', parentId: first }),
+	)
+	const followup = await chat.send(
+		sessionId,
+		'Continue from the evidence.',
+		first,
+	)
+	expect((await chat.done(followup)).status).toBe('done')
+	expect(requests[4].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[4].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'latest',
+	])
 })
 
 test('survives a failing summarizer and compacts on a later run', async () => {

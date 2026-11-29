@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core'
 import { contentText, type Message } from '@earendil-works/pi-ai'
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
+import {
+	estimateContextTokens,
+	estimateMessageTokens,
+} from '@earendil-works/pi-ai/utils/estimate'
 import {
 	AgentRunJournal,
 	type AgentRunRecorder,
@@ -16,7 +19,7 @@ import { buildTextModel, type TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
 import { createReplayFetch } from '../replay'
 import { ChatAttachments } from './attachments'
-import { renderSummarySection } from './compaction'
+import { type CompactionSummary, renderSummarySection } from './compaction'
 import { ChatModels } from './model'
 import { generateSessionTitle } from './organizer'
 import {
@@ -45,7 +48,9 @@ import {
 } from './tools'
 import {
 	assistantParts,
+	type CompactionCut,
 	type Conversation,
+	type ConversationGroup,
 	compactionCut,
 	conversation,
 	livePendingProposals,
@@ -818,30 +823,94 @@ export class ChatService {
 				}
 			}
 
-			// Compaction happens at most once per run. `compaction` holds the
-			// result: the summary section body and the live-array index the
-			// retained tail starts at. Everything before it (bar the leading
-			// system message) is replaced by the pinned section on every request.
-			let compaction: { body: string; tailStart: number } | undefined
+			let compaction:
+				| {
+						cut: CompactionCut
+						summary: CompactionSummary
+						pendingCards: string[]
+						body: string
+						tailStart: number
+						userIndex: number
+				  }
+				| undefined
 			// A failed or empty compaction attempt must never wedge the run:
-			// `compacting` is cleared when the attempt ends without producing a
-			// compaction, so a later request can retry. Retry throttle: a
+			// a later request can retry after the context grows. A
 			// transient provider failure rarely heals within milliseconds, and the
 			// context only outgrows the stubbed baseline as new turns accumulate,
 			// so a retry is allowed once the estimate has grown by at least 1024
 			// tokens since the last failed attempt — the run neither storms the
 			// summarizer on the back-to-back requests of a tool loop nor gives up
 			// for the rest of the reply after one flaky-network blip.
-			let compacting: Promise<void> | undefined
 			let compactionRetryAbove = 0
 			let recordedStubs = 0
 
-			const runCompaction = async () => {
-				const cut = compactionCut(history.groups)
-				if (!cut || compaction) return
-				const priorSummary = history.summary
-					? renderSummarySection(history.summary.stored)
-					: ''
+			const initialTurnLength = run.turn.length
+			const planCompaction = (messages: AgentMessage[]) => {
+				const groups: ConversationGroup[] = [...history.groups]
+				if (prompt && run.message.parentId) {
+					groups.push({
+						id: run.message.parentId,
+						role: 'user',
+						messages: [prompt],
+						pendingProposalIds: [],
+					})
+				}
+				const newMessages = run.turn.slice(initialTurnLength)
+				if (newMessages.length) {
+					const stored = groups.at(-1)
+					const prior = stored?.id === run.message.id ? groups.pop() : undefined
+					groups.push({
+						id: run.message.id,
+						role: 'assistant',
+						messages: [...(prior?.messages ?? []), ...newMessages],
+						turnOffset: prior?.turnOffset,
+						pendingProposalIds: this.trackedProposalIds(history, run),
+					})
+				}
+				const cut = compactionCut(
+					groups,
+					compaction ? 0 : history.groups.length,
+				)
+				if (!cut) return undefined
+				const tailStart = cut.retainedMessage
+					? messages.indexOf(cut.retainedMessage)
+					: groupStarts[cut.retainedGroupIndex]
+				if (
+					tailStart === undefined ||
+					tailStart <= (compaction?.tailStart ?? 0)
+				)
+					return undefined
+				const precedingGroup = cut.retainedGroupIndex - 1
+				const userIndex =
+					cut.retainedMessage && groups[precedingGroup]?.role === 'user'
+						? (groupStarts[precedingGroup] ??
+							messages.findIndex(
+								(message, index) =>
+									index > baseMessages.length && message.role === 'user',
+							))
+						: -1
+				const older = cut.older.slice(compaction?.cut.retainedGroupIndex ?? 0)
+				const previousOffset = compaction?.cut.turnOffset
+				if (previousOffset !== undefined && older.length > 0) {
+					const first = older[0]
+					older[0] = {
+						...first,
+						messages: first.messages.slice(
+							previousOffset - (first.turnOffset ?? 0),
+						),
+					}
+				}
+				return { cut, older, tailStart, userIndex }
+			}
+
+			const runCompaction = async ({
+				cut,
+				older,
+				tailStart,
+				userIndex,
+			}: NonNullable<ReturnType<typeof planCompaction>>) => {
+				const previous = compaction?.summary ?? history.summary?.stored
+				const priorSummary = previous ? renderSummarySection(previous) : ''
 				const compressed: Message[] = [
 					...(priorSummary
 						? [
@@ -852,7 +921,7 @@ export class ChatService {
 								},
 							]
 						: []),
-					...cut.older.flatMap((group) => group.messages),
+					...older.flatMap((group) => group.messages),
 				]
 				const summary = await this.models.summarize(
 					(await this.options.summaryModel?.()) ?? connection,
@@ -867,13 +936,19 @@ export class ChatService {
 				// later sessions at the same entry boundary this run compresses at.
 				const pendingCards = [
 					...new Set([
-						...(history.summary?.pendingProposalIds ?? []),
-						...cut.older.flatMap((group) => group.pendingProposalIds),
+						...(compaction?.pendingCards ??
+							history.summary?.pendingProposalIds ??
+							[]),
+						...older.flatMap((group) => group.pendingProposalIds),
 					]),
 				]
-				const anchor = cut.older.at(-1)
-				if (!anchor) return
-				this.store.compact(sessionId, anchor.id, summary, pendingCards)
+				this.store.compact(
+					sessionId,
+					cut.anchorId,
+					summary,
+					pendingCards,
+					cut.turnOffset,
+				)
 				// The summary section carries the structured record plus the outcome
 				// of every tracked proposal decided so far, so a late decision is
 				// never lost across compaction (spec §4.8).
@@ -883,11 +958,7 @@ export class ChatService {
 				]
 					.filter(Boolean)
 					.join('\n\n')
-				// The retained tail always starts at an existing group: the cut
-				// only exists when a user group survives whole (see compactionCut).
-				const tailStart =
-					groupStarts[history.groups.length - cut.retained.length]
-				compaction = { body, tailStart }
+				compaction = { cut, summary, pendingCards, body, tailStart, userIndex }
 				recorder?.recordCompact('summary')
 			}
 
@@ -912,32 +983,44 @@ export class ChatService {
 				// failure is reported through the service's error channel and the
 				// request goes out with stubbing only — the run the creator is
 				// watching matters more than the context diet.
-				if (compaction === undefined) {
-					const estimate = estimateContextTokens(next as Message[]).tokens
-					if (estimate > threshold && estimate > compactionRetryAbove) {
-						compacting ??= runCompaction()
+				const withSummary = () => {
+					if (!compaction) return next
+					const { body, tailStart, userIndex } = compaction
+					const toolChanges = next
+						.slice(1, tailStart)
+						.filter(
+							(message) =>
+								message.role === 'system' &&
+								((message.toolsAdded?.length ?? 0) > 0 ||
+									(message.toolsRemoved?.length ?? 0) > 0),
+						)
+					return [
+						next[0],
+						...toolChanges,
+						summarySectionMessage(body, Date.now()),
+						...(userIndex < 0 ? [] : [next[userIndex]]),
+						...next.slice(tailStart),
+					]
+				}
+				const estimate = compaction
+					? (withSummary() as Message[]).reduce(
+							(total, message) => total + estimateMessageTokens(message),
+							0,
+						)
+					: estimateContextTokens(next as Message[]).tokens
+				if (estimate > threshold && estimate > compactionRetryAbove) {
+					const plan = planCompaction(messages)
+					if (plan) {
+						const previous = compaction
 						try {
-							await compacting
+							await runCompaction(plan)
 						} catch (error) {
 							if (!signal.aborted) this.options.onError?.(error)
 						}
-						if (compaction === undefined) {
-							compacting = undefined
-							compactionRetryAbove = estimate + 1024
-						}
+						compactionRetryAbove = compaction === previous ? estimate + 1024 : 0
 					}
 				}
-				if (compaction !== undefined) {
-					const { body, tailStart } = compaction
-					const [leading, ...rest] = next
-					next = leading
-						? [
-								leading,
-								summarySectionMessage(body, Date.now()),
-								...rest.slice(Math.max(tailStart - 1, 0)),
-							]
-						: next
-				}
+				next = withSummary()
 				// Dynamic work-state rides last on every request; it never enters
 				// the stored transcript, so the stable prefix is unaffected.
 				const remaining = Math.max(mainBudget.turns - requests, 0)

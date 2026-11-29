@@ -180,8 +180,9 @@ export async function writeAuditedFile(
 
 export async function writeAuditedFiles<T>(
 	project: Project,
-	files: Iterable<readonly [string, string]>,
+	files: Iterable<readonly [string, string | Uint8Array]>,
 	record: () => T,
+	ownerOnly = false,
 ) {
 	const db = project.database
 	const intents = [...new Map(files)].map(([path, content]) => ({
@@ -191,7 +192,7 @@ export async function writeAuditedFiles<T>(
 	}))
 	const current = latestIntent(db)
 	const insert = db.prepare(
-		'INSERT INTO file_write_intent (intent_id, path, content, created_at) VALUES (?, ?, ?, ?)',
+		'INSERT INTO file_write_intent (intent_id, path, content, created_at, owner_only) VALUES (?, ?, ?, ?, ?)',
 	)
 	for (;;) {
 		const attempt = auditedTransaction(db, () => {
@@ -201,7 +202,7 @@ export async function writeAuditedFiles<T>(
 			})
 			if (pending.length) return { status: 'pending' as const, pending }
 			for (const { id, path, content } of intents)
-				insert.run(id, path, content, Date.now())
+				insert.run(id, path, content, Date.now(), Number(ownerOnly))
 			return { status: 'committed' as const, result: record() }
 		})
 		if (attempt.status === 'committed') {
@@ -213,7 +214,7 @@ export async function writeAuditedFiles<T>(
 	}
 }
 
-type Intent = { id: string; path: string; content: string }
+type Intent = { id: string; path: string; content: string | Uint8Array }
 
 function latestIntent(db: DatabaseSync) {
 	return db.prepare(`SELECT intent_id AS id, path, content FROM file_write_intent
@@ -266,15 +267,21 @@ async function materializeIntent(
 export async function reconcileAuditedWrites(
 	project: Project,
 	matches: (path: string) => boolean = () => true,
+	ownerOnly = false,
 ) {
 	const rows = project.database
 		.prepare(
 			`SELECT intent_id AS id, path, content FROM file_write_intent
-			 WHERE rowid IN (SELECT MAX(rowid) FROM file_write_intent GROUP BY path)
+			 WHERE owner_only = ?
+			   AND rowid IN (SELECT MAX(rowid) FROM file_write_intent GROUP BY path)
 			 ORDER BY rowid`,
 		)
-		.all() as Intent[]
+		.all(Number(ownerOnly)) as Intent[]
 	const selected = rows.filter(({ path }) => matches(path))
 	for (const row of selected) await materializeIntent(project, row)
 	return selected.length
+}
+
+export function recoverOwnerAuditedWrites(project: Project) {
+	return reconcileAuditedWrites(project, undefined, true)
 }

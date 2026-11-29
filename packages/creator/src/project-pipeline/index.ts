@@ -104,7 +104,8 @@ export async function synthesizePreparedVolume(
 	digests: PreviewDigest[]
 	synthesis: VolumeSynthesis
 }> {
-	if (!prepared.chapterIds.length)
+	if (!prepared.chapterIds.length) {
+		options.commitPublication?.()
 		return {
 			previews: [],
 			digests: [],
@@ -119,6 +120,7 @@ export async function synthesizePreparedVolume(
 				glossaryConflicts: [],
 			},
 		}
+	}
 	const series = await project.read(projectFiles.series)
 	const volumeIndex = series.volumeIds.indexOf(volumeId)
 	if (volumeIndex === -1) throw new Error(`Unknown project volume: ${volumeId}`)

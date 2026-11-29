@@ -10,10 +10,14 @@ import {
 	projectChat,
 	projectProposals,
 } from '../../packages/creator/src/chat/project'
-import { ChatStore } from '../../packages/creator/src/chat/store'
+import {
+	approvePending,
+	ChatStore,
+} from '../../packages/creator/src/chat/store'
 import { createConfigStore } from '../../packages/creator/src/config'
 import { reconcileAuditedWrites } from '../../packages/creator/src/editor/history/storage'
 import { Project } from '../../packages/creator/src/project'
+import { createProduction } from '../../packages/creator/src/project/production'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { model } from '../fixtures/cassettes/m2-chat/fixture'
 import { ref, seed } from '../fixtures/project-schema/seed'
@@ -704,6 +708,94 @@ test('work-scoped rule proposal lands in work rules and duplicates are rejected 
 		),
 	).rejects.toMatchObject({ code: 'invalid_config' })
 })
+
+test.each(['done', 'failed'] as const)(
+	'owner restart picks up queued re-synthesis and records %s without rerunning terminal jobs',
+	async (terminal) => {
+		const { workId, volumeId } = ref
+		const id = 'durable-resynthesis'
+		const actions = projectProposals(project, workId)
+		const signal = new AbortController().signal
+		const prepared = await actions.prepare(
+			{ kind: 'resynthesizeVolume', volumeId, reason: 'Source changed' },
+			signal,
+		)
+		const file = projectFiles.work(volumeId, workId)
+		await project.write(file, { ...(await project.read(file)), chapterIds: [] })
+		const store = new ChatStore(project.database, workId)
+		const proposal = {
+			...prepared,
+			id,
+			workId,
+			sessionId: null,
+			status: 'pending' as const,
+		}
+		store.recordStandaloneProposal(proposal, { path: file.path, revision: '' })
+		const config = createConfigStore(directory, createTestCipher(), true)
+		if (terminal === 'done')
+			await config.update({
+				models: {
+					main: { ...model, maxOutputTokens: 128, inheritFast: false },
+				},
+			})
+		const openOwner = () =>
+			createProduction(
+				directory,
+				config,
+				undefined,
+				() => {},
+				() => {},
+			)
+		const owner = openOwner()
+		const select = project.database.prepare(
+			'SELECT status FROM resynthesis_job WHERE proposal_id = ?',
+		)
+		try {
+			await owner.remember(workId, project.root)
+			await expect(
+				owner.resynthesizeVolume(project, workId, volumeId, signal, id, () => {
+					throw new Error('approval transaction stopped')
+				}),
+			).rejects.toThrow('approval transaction stopped')
+			expect(select.get(id)).toBeUndefined()
+			expect(store.proposal(id).proposal.status).toBe('pending')
+		} finally {
+			await owner.close()
+		}
+		project.database.exec('BEGIN')
+		approvePending(project.database, proposal)
+		project.database
+			.prepare(
+				'INSERT INTO resynthesis_job (proposal_id, work_id, volume_id) VALUES (?, ?, ?)',
+			)
+			.run(id, workId, volumeId)
+		project.database.exec('COMMIT')
+		expect(select.get(id)).toEqual({ status: 'queued' })
+		const restarted = openOwner()
+		const unavailable =
+			terminal === 'failed'
+				? vi
+						.spyOn(config, 'resolveRoleModel')
+						.mockRejectedValueOnce(new Error('model unavailable'))
+				: undefined
+		try {
+			await restarted.getQueue()
+			await expect.poll(() => select.get(id)).toEqual({ status: terminal })
+		} finally {
+			unavailable?.mockRestore()
+			await restarted.close()
+		}
+		const next = openOwner()
+		const models = vi.spyOn(config, 'resolveRoleModel')
+		try {
+			await next.getQueue()
+		} finally {
+			await next.close()
+		}
+		expect(models).not.toHaveBeenCalled()
+		expect(store.proposal(id).proposal.status).toBe('approved')
+	},
+)
 
 test('resynthesizeVolume proposal prepares with the volume chapters and reports a job when applied', async () => {
 	const outcome = {

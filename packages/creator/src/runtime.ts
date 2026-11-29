@@ -283,13 +283,7 @@ export function createCreatorRuntime(
 				workId,
 				config,
 				cacheDir,
-				process.env.NL_CHAT_CASSETTE_DIR
-					? {
-							directory: process.env.NL_CHAT_CASSETTE_DIR,
-							normalizeIds: true,
-							reuseRecorded: true,
-						}
-					: strictReplayOptions(),
+				chatReplayOptions(),
 				(event) => {
 					const envelope: EventEnvelope = {
 						scope: 'work',
@@ -301,6 +295,8 @@ export function createCreatorRuntime(
 					publish(envelope)
 				},
 				await revisionsFor(workId),
+				async (...args) =>
+					(await getProduction()).resynthesizeVolume(project, workId, ...args),
 			)
 			return { chat, project }
 		} catch (error) {
@@ -351,8 +347,16 @@ export function createCreatorRuntime(
 				(active) => onActive(active),
 				() => runBudget,
 				options.stages,
+				chatReplayOptions(),
 			),
 		)
+	}
+
+	function chatReplayOptions(): ReplayOptions | undefined {
+		const directory = process.env.NL_CHAT_CASSETTE_DIR
+		return directory
+			? { directory, normalizeIds: true, reuseRecorded: true }
+			: strictReplayOptions()
 	}
 
 	// Evaluation harnesses pass `options.runBudget` at construction; e2e tests

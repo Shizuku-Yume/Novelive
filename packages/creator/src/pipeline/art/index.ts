@@ -16,6 +16,7 @@ import {
 	pool,
 	runStructured,
 } from '../../agent/index.js'
+import { writeAuditedFiles } from '../../editor/history/storage'
 import {
 	type ImageConfig,
 	imageProvider,
@@ -475,7 +476,12 @@ export class ArtProduction {
 		})
 	}
 
-	adopt(id: string, source: string) {
+	adopt(
+		id: string,
+		source: string,
+		commit = (files: Map<string, string | Uint8Array>) =>
+			writeAuditedFiles(this.project, files, () => {}, true),
+	) {
 		return this.writeRegistry(async () => {
 			const registry = await this.registry()
 			const entry = registry.entries.find((item) => item.id === id)
@@ -484,14 +490,23 @@ export class ArtProduction {
 			const profile = isDrawnBase(entry)
 				? (profiles[entry.path]?.profile ?? this.resizeProfile())
 				: (profiles[source]?.profile ?? this.resizeProfile())
-			await this.project.writeFile(
+			const files = new Map<string, string | Uint8Array>([
+				[entry.path, await this.project.readFile(source)],
+			])
+			await recordProfile(
+				{
+					readFile: (path) => this.project.readFile(path),
+					writeFile: async (path, value) => {
+						files.set(path, value)
+					},
+				},
 				entry.path,
-				await this.project.readFile(source),
+				profile,
 			)
-			await recordProfile(this.project, entry.path, profile)
 			entry.status = 'drawn'
 			delete entry.mattingUnavailableIssue
-			await this.persistRegistry(registry)
+			await this.stageRegistry(registry, files)
+			await commit(files)
 			return entry.path
 		})
 	}

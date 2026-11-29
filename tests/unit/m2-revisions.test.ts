@@ -4,11 +4,15 @@ import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { parseScript } from '@novelive/format/script'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ChatService } from '../../packages/creator/src/chat'
 import { projectProposals } from '../../packages/creator/src/chat/project'
+import { ChatStore } from '../../packages/creator/src/chat/store'
+import { createConfigStore } from '../../packages/creator/src/config'
 import { listHistory } from '../../packages/creator/src/editor/history/storage'
 import { CreativeRevisions } from '../../packages/creator/src/editor/revisions'
 import * as artModels from '../../packages/creator/src/pipeline/art/models'
 import { Project } from '../../packages/creator/src/project'
+import { createProduction } from '../../packages/creator/src/project/production'
 import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
 import { picture } from '../fixtures/cassettes/m1b-art/fixture'
 import {
@@ -24,6 +28,7 @@ import {
 } from '../fixtures/cassettes/m2-revisions/fixture'
 import { ref, series } from '../fixtures/project-schema/seed'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 let directory: string
 
@@ -146,6 +151,114 @@ test('both entries rewrite one scene through the writer, apply only checked hunk
 		expect(chapter.chapterId).toBe(chapterId)
 	} finally {
 		project.close()
+	}
+})
+
+test('redraw approval and image history commit before installing the new image', async () => {
+	const { project, workId, ref, revisions, path } = await revisionProject(
+		directory,
+		{ directory: cassettes, mode: 'strict' },
+	)
+	using _opened = project
+	const registryFile = projectFiles.assetRegistry({ level: 'series' })
+	const registry = await project.read(registryFile)
+	await project.write(registryFile, {
+		...registry,
+		entries: registry.entries.map((entry) => ({
+			...entry,
+			mattingUnavailableIssue: 'previous draw failed',
+		})),
+	})
+	const proposals = projectProposals(project, workId, revisions)
+	const store = new ChatStore(project.database, workId)
+	const signal = new AbortController().signal
+	const prepared = await proposals.prepare(
+		{
+			kind: 'redrawImage',
+			assetId,
+			instruction: '光线更柔和',
+			reason: 'Redraw',
+		},
+		signal,
+	)
+	const id = 'redraw-interrupted'
+	store.recordStandaloneProposal(
+		{ ...prepared, id, workId, status: 'pending', sessionId: null },
+		{ path: projectFiles.work(ref.volumeId, workId).path, revision: '' },
+	)
+	const chat = new ChatService({
+		database: project.database,
+		workId,
+		cacheDir: directory,
+		mainModel() {
+			throw new Error('Network forbidden')
+		},
+		proposals,
+		emit() {},
+	})
+	const write = project.writeFile.bind(project)
+	const before = await project.readFile(path)
+	const install = vi
+		.spyOn(project, 'writeFile')
+		.mockImplementation(async (target, content, guard) => {
+			if (target === path) throw new Error('interrupted before image install')
+			await write(target, content, guard)
+		})
+	const resolve = () =>
+		chat.resolve(
+			{ workId, proposalId: id, decision: { kind: 'approve' } },
+			signal,
+		)
+	try {
+		await expect(resolve()).rejects.toThrow('interrupted before image install')
+	} finally {
+		install.mockRestore()
+	}
+	expect(await project.readFile(path)).toEqual(before)
+	expect(store.proposal(id).proposal.status).toBe('approved')
+	expect((await listHistory(project, { workId })).entries).toHaveLength(1)
+	const staged = project.database
+		.prepare('SELECT path, content FROM file_write_intent WHERE owner_only = 1')
+		.all() as { path: string; content: string | Uint8Array }[]
+	expect(staged).toHaveLength(4)
+	expect(staged.map(({ path }) => path)).toContain(path)
+	expect(staged.map(({ path }) => path)).toContain(registryFile.path)
+	await expect(resolve()).resolves.toMatchObject({ status: 'resolved' })
+	expect((await listHistory(project, { workId })).entries).toHaveLength(1)
+	using extra = await Project.open(project.root)
+	expect(await extra.readFile(path)).toEqual(before)
+	const config = createConfigStore(directory, createTestCipher(), true)
+	for (let restart = 0; restart < 2; restart++) {
+		const owner = createProduction(
+			directory,
+			config,
+			undefined,
+			() => {},
+			() => {},
+		)
+		try {
+			await owner.remember(workId, project.root)
+			await owner.getQueue()
+			expect(await extra.readFile(path)).not.toEqual(before)
+			for (const file of staged)
+				expect(
+					typeof file.content === 'string'
+						? (await extra.readFile(file.path)).toString()
+						: new Uint8Array(await extra.readFile(file.path)),
+				).toEqual(file.content)
+			const [history] = (await listHistory(extra, { workId })).entries
+			expect(await extra.readFile(String(history.previous))).toEqual(before)
+			expect(
+				extra.database
+					.prepare(
+						'SELECT status, version, draw_count FROM asset WHERE work_id = ? AND asset_key = ?',
+					)
+					.get(workId, assetId),
+			).toEqual({ status: 'drawn', version: 1, draw_count: 1 })
+			expect((await listHistory(extra, { workId })).entries).toHaveLength(1)
+		} finally {
+			await owner.close()
+		}
 	}
 })
 

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
+import { addAbortListener } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { formatVersion, projectFiles, type Style } from '@novelive/format/model'
-import type { CommitApproval } from '../chat/tools'
+import type { CommitApproval, JobOutcome } from '../chat/tools'
 import type { createConfigStore } from '../config'
 import type {
 	CommandInput,
@@ -11,7 +12,13 @@ import type {
 	ProductionSnapshot,
 } from '../contract'
 import type { ProductionQueue } from '../contract/queue'
+import {
+	recoverOwnerAuditedWrites,
+	withResourceLock,
+	writeAuditedFiles,
+} from '../editor/history/storage'
 import { readImportWizard, screenImportedIllustrations } from '../import/wizard'
+import { prepareVolume } from '../project-pipeline'
 import { createReplayFetch, type ReplayOptions } from '../replay'
 import {
 	ChapterScheduler,
@@ -63,6 +70,7 @@ export function createProduction(
 	active: (busy: boolean) => void,
 	budget?: RunBudget | (() => RunBudget | undefined),
 	stages?: readonly ProductionStage[],
+	resynthesisReplay?: ReplayOptions,
 ) {
 	// A getter form lets test harnesses install or replace the budget after
 	// startup (the e2e harness sets it over IPC once the app is ready);
@@ -107,6 +115,7 @@ export function createProduction(
 	const shutdown = new AbortController()
 	const chapterRecords = new Map<string, EventEnvelope[]>()
 	const recoveredProjects = new Map<string, Promise<void>>()
+	const resyntheses = new Map<string, Promise<JobOutcome>>()
 	const preparations = new Map<string, ReturnType<typeof startPreparation>>()
 	const visualChanges = new Map<
 		string,
@@ -232,11 +241,118 @@ export function createProduction(
 		return { seriesId: series.seriesId, volumeId: volume.volumeId, workId }
 	}
 
+	type ResynthesisJob = { proposalId: string; workId: string; volumeId: string }
+
+	function startResynthesis(root: string, job: ResynthesisJob) {
+		const { proposalId, workId, volumeId } = job
+		const key = `${root}:${proposalId}`
+		const prior = resyntheses.get(key)
+		if (prior) return prior
+		const running = runJob(async (): Promise<JobOutcome> => {
+			using project = await Project.open(root)
+			return await withResourceLock(
+				project,
+				`resynthesis:${volumeId}`,
+				async () => {
+					const signal = shutdown.signal
+					const update = project.database.prepare(
+						"UPDATE resynthesis_job SET status = ? WHERE proposal_id = ? AND status = 'queued'",
+					)
+					try {
+						signal.throwIfAborted()
+						const [volume, work, organizer, director, concurrency] =
+							await Promise.all([
+								project.read(projectFiles.volume(volumeId)),
+								project.read(projectFiles.work(volumeId, workId)),
+								config.resolveRoleModel('organizer'),
+								config.resolveRoleModel('director'),
+								config.resolveTextConcurrency(),
+							])
+						signal.throwIfAborted()
+						const result = await withUsage(project, workId, 'synthesize', () =>
+							prepareVolume(project, volumeId, {
+								previewConnection: organizer,
+								synthesisConnection: director,
+								language: work.language,
+								requirements: work.settings.requirements || undefined,
+								fetch: createReplayFetch(resynthesisReplay),
+								signal,
+								concurrency,
+								commitPublication: () => {
+									update.run('done', proposalId)
+								},
+							}),
+						)
+						return {
+							status: 'done',
+							summary: `卷「${volume.title}」重新综合完成：${result.previews.length} 章预览、${result.synthesis.chapters.length} 章骨架、设定补丁 ${result.synthesis.biblePatch.length} 条、术语补丁 ${result.synthesis.glossaryPatch.length} 条`,
+						}
+					} catch (error) {
+						if (signal.aborted)
+							return { status: 'cancelled', summary: '重新综合已取消' }
+						update.run('failed', proposalId)
+						return {
+							status: 'failed',
+							summary: `重新综合失败：${error instanceof Error ? error.message : String(error)}`,
+						}
+					}
+				},
+			)
+		}).finally(() => resyntheses.delete(key))
+		void running.catch(() => {})
+		resyntheses.set(key, running)
+		return running
+	}
+
+	async function resynthesizeVolume(
+		project: Project,
+		workId: string,
+		volumeId: string,
+		signal: AbortSignal,
+		proposalId: string,
+		commitApproval?: CommitApproval,
+	) {
+		await ready()
+		checkOpen()
+		signal.throwIfAborted()
+		const volume = await project.read(projectFiles.volume(volumeId))
+		if (!volume.workIds.includes(workId))
+			throw { code: 'not_found', message: '工程中找不到这部作品或卷' }
+		signal.throwIfAborted()
+		if (!commitApproval)
+			throw { code: 'invalid_config', message: '重新综合需要已确认的提议' }
+		await writeAuditedFiles(project, [], () => {
+			const db = project.database
+			db.prepare(
+				'INSERT INTO resynthesis_job (proposal_id, work_id, volume_id) VALUES (?, ?, ?)',
+			).run(proposalId, workId, volumeId)
+			commitApproval(db)
+		})
+		const running = startResynthesis(project.root, {
+			proposalId,
+			workId,
+			volumeId,
+		})
+		return {
+			jobId: `resynthesizeVolume:${volumeId}`,
+			summary: `重新综合卷「${volume.title}」已开始（预览与综合重跑）`,
+			async watch(watchSignal: AbortSignal) {
+				watchSignal.throwIfAborted()
+				const aborted = Promise.withResolvers<never>()
+				using _listener = addAbortListener(watchSignal, () =>
+					aborted.reject(watchSignal.reason),
+				)
+				return await Promise.race([running, aborted.promise])
+			},
+		}
+	}
+
 	function recoverProject(project: Project) {
 		const prior = recoveredProjects.get(project.root)
 		if (prior) return prior
 		const recovery = (async () => {
 			await recoverProductionCheckpoints(project)
+			await recoverOwnerAuditedWrites(project)
 			recoverChapterWork(project.database)
 			project.database
 				.prepare(
@@ -248,6 +364,13 @@ export function createProduction(
 					AND EXISTS (SELECT 1 FROM chapter WHERE work_id = interrupted.work_id))`,
 				)
 				.run()
+			const queued = project.database
+				.prepare(
+					"SELECT proposal_id AS proposalId, work_id AS workId, volume_id AS volumeId FROM resynthesis_job WHERE status = 'queued' ORDER BY rowid",
+				)
+				.all() as ResynthesisJob[]
+			for (const job of queued)
+				if (!shutdown.signal.aborted) startResynthesis(project.root, job)
 		})().catch((error) => {
 			recoveredProjects.delete(project.root)
 			throw error
@@ -973,6 +1096,7 @@ export function createProduction(
 	return {
 		remember,
 		get,
+		resynthesizeVolume,
 		records(workId: string): readonly EventEnvelope[] {
 			return chapterRecords.get(workId) ?? []
 		},

@@ -1,17 +1,12 @@
 import { projectFiles } from '@novelive/format/model'
-import {
-	applyBibleProposal,
-	bibleRevision,
-	readCommittedBible,
-} from '../bible/editing'
+import { applyBibleProposal, bibleRevision } from '../bible/editing'
 import type { createConfigStore } from '../config'
 import type { CreativeRevisions } from '../editor/revisions'
 import type { Project } from '../project'
-import { prepareVolume } from '../project-pipeline'
-import { createReplayFetch, type ReplayOptions } from '../replay'
+import type { ReplayOptions } from '../replay'
 import { SourceIndex } from '../source-index'
-import { readBible, validatePatch } from '../synthesis/patch'
-import { usageMethods, withUsage } from '../usage'
+import { readCommittedBible, validatePatch } from '../synthesis/patch'
+import { usageMethods } from '../usage'
 import { type ChatEvent, ChatService, type ProposalActions } from './index'
 import { draftRulesTool } from './organizer'
 import { readTools } from './read-tools'
@@ -22,7 +17,7 @@ import {
 	rulesRevision,
 	writeRequirements,
 } from './settings'
-import type { JobOutcome, ProposalJob } from './tools'
+import type { CommitApproval, JobOutcome, ProposalJob } from './tools'
 
 const isStale = (error: unknown) =>
 	!!error &&
@@ -38,6 +33,8 @@ export type ProposalWorkflows = {
 	resynthesizeVolume(
 		volumeId: string,
 		signal: AbortSignal,
+		proposalId: string,
+		commitApproval?: CommitApproval,
 	): Promise<ProposalJob>
 	/**
 	 * Observe a queued chapter redo to its terminal state. The redo itself is
@@ -217,7 +214,7 @@ export function projectProposals(
 				const { volume, work } = await readFiles()
 				if (!volume.workIds.includes(workId))
 					throw { code: 'not_found', message: '工程中找不到这部作品或卷' }
-				const bible = await readBible(project)
+				const bible = await readCommittedBible(project)
 				return {
 					prompt: intent.reason,
 					chapterIds: work.chapterIds,
@@ -265,6 +262,7 @@ export function projectProposals(
 									: {}),
 							},
 							signal,
+							commitApproval,
 						)
 						return { status: 'applied' as const }
 					}
@@ -334,10 +332,15 @@ export function projectProposals(
 						code: 'invalid_config',
 						message: '重新综合的执行器未配置',
 					}
-				const bible = await readBible(project)
+				const bible = await readCommittedBible(project)
 				if (bibleRevision(bible) !== payload.expectedRevision)
 					return { status: 'stale' as const }
-				const job = await workflows.resynthesizeVolume(payload.volumeId, signal)
+				const job = await workflows.resynthesizeVolume(
+					payload.volumeId,
+					signal,
+					proposal.id,
+					commitApproval,
+				)
 				return {
 					status: 'applied' as const,
 					job,
@@ -358,6 +361,7 @@ export async function projectChat(
 	replay: ReplayOptions | undefined,
 	emit: (event: ChatEvent) => void,
 	revisions?: CreativeRevisions,
+	resynthesizeVolume?: ProposalWorkflows['resynthesizeVolume'],
 ) {
 	const series = await project.read(projectFiles.series)
 	let title: string | undefined
@@ -380,61 +384,12 @@ export async function projectChat(
 		)
 		.run(workId, title, Date.now())
 
-	/**
-	 * Volume re-synthesis behind `propose_resynthesize_volume`: runs the same
-	 * public prepare pipeline (preview + synthesis) the initial import uses, on
-	 * the organizer/director role connections. Completion is reported back into
-	 * the session as a `<job-result>` message by the chat service.
-	 */
 	const workflows: ProposalWorkflows = {
-		async resynthesizeVolume(volumeId, signal) {
-			const volume = await project.read(projectFiles.volume(volumeId))
-			if (!volume.workIds.includes(workId))
-				throw { code: 'not_found', message: '工程中找不到这部作品或卷' }
-			const work = await project.read(projectFiles.work(volumeId, workId))
-			const [organizer, director, concurrency] = await Promise.all([
-				config.resolveRoleModel('organizer'),
-				config.resolveRoleModel('director'),
-				config.resolveTextConcurrency(),
-			])
-			const fetch = createReplayFetch(replay)
-			const run = async () => {
-				const result = await withUsage(project, workId, 'synthesize', () =>
-					prepareVolume(project, volumeId, {
-						previewConnection: organizer,
-						synthesisConnection: director,
-						language: work.language,
-						requirements: work.settings.requirements || undefined,
-						fetch,
-						signal,
-						concurrency,
-					}),
-				)
-				return result
-			}
-			const running = run()
-			return {
-				jobId: `resynthesizeVolume:${volumeId}`,
-				summary: `重新综合卷「${volume.title}」已开始（预览与综合重跑）`,
-				async watch(watchSignal) {
-					watchSignal.throwIfAborted()
-					try {
-						const result = await running
-						return {
-							status: 'done' as const,
-							summary: `卷「${volume.title}」重新综合完成：${result.previews.length} 章预览、${result.synthesis.chapters.length} 章骨架、设定补丁 ${result.synthesis.biblePatch.length} 条、术语补丁 ${result.synthesis.glossaryPatch.length} 条`,
-						}
-					} catch (error) {
-						if (signal.aborted || watchSignal.aborted)
-							return { status: 'cancelled' as const, summary: '重新综合已取消' }
-						return {
-							status: 'failed' as const,
-							summary: `重新综合失败：${error instanceof Error ? error.message : String(error)}`,
-						}
-					}
-				},
-			}
-		},
+		resynthesizeVolume:
+			resynthesizeVolume ??
+			(async () => {
+				throw { code: 'invalid_config', message: '重新综合的执行器未配置' }
+			}),
 		async watchChapterRedo(chapterId, signal) {
 			const started = Date.now()
 			// Poll the shared project database: the chapter task row is the single

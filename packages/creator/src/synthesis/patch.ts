@@ -16,7 +16,12 @@ import {
 	type Style,
 	type TimelineEntry,
 } from '@novelive/format/model'
-import type { Project } from '../project'
+import {
+	reconcileAuditedWrites,
+	withResourceLock,
+	writeAuditedFiles,
+} from '../editor/history/storage'
+import { encodeProjectDocument, type Project } from '../project'
 import { resolveBible } from '../project/series/resolve'
 
 export type Bible = {
@@ -65,8 +70,19 @@ export async function readBible(
 	targetScope?: ProjectScope,
 ): Promise<Bible> {
 	if (targetScope) return resolveBible(project, targetScope)
-	const collection = async <T>(file: ProjectDocument<Collection<T>>) =>
-		(await existing(() => project.read(file)))?.entries ?? []
+	return readSeriesBible(project)
+}
+
+async function readSeriesBible(
+	project: Project,
+	staged?: ReadonlyMap<string, string>,
+): Promise<Bible> {
+	const collection = async <T>(file: ProjectDocument<Collection<T>>) => {
+		const content = staged?.get(file.path)
+		return content === undefined
+			? ((await existing(() => project.read(file)))?.entries ?? [])
+			: (JSON.parse(content) as Collection<T>).entries
+	}
 	async function directory<T>(
 		name: string,
 		file: (id: string) => ProjectDocument<Collection<T>>,
@@ -74,14 +90,24 @@ export async function readBible(
 		const names = await existing(() =>
 			readdir(join(project.root, 'bible', name), { withFileTypes: true }),
 		)
-		const ids = (names ?? [])
-			.flatMap((entry) =>
-				entry.isFile() && /^[a-z0-9][a-z0-9_-]*\.json$/.test(entry.name)
-					? [entry.name.slice(0, -5)]
+		const prefix = `bible/${name}/`
+		const ids = new Set(
+			[
+				...(names ?? [])
+					.filter((entry) => entry.isFile())
+					.map(({ name }) => name),
+				...[...(staged?.keys() ?? [])]
+					.filter((path) => path.startsWith(prefix))
+					.map((path) => path.slice(prefix.length)),
+			].flatMap((fileName) =>
+				/^[a-z0-9][a-z0-9_-]*\.json$/.test(fileName)
+					? [fileName.slice(0, -5)]
 					: [],
-			)
-			.sort()
-		return (await Promise.all(ids.map((id) => collection(file(id))))).flat()
+			),
+		)
+		return (
+			await Promise.all([...ids].sort().map((id) => collection(file(id))))
+		).flat()
 	}
 	const [
 		character,
@@ -531,25 +557,66 @@ function merge<T extends Entry>(
 	return { entry: after }
 }
 
-export async function applyPatches(
+export async function readCommittedBible(project: Project) {
+	await reconcileAuditedWrites(project, (path) => path.startsWith('bible/'))
+	return readBible(project)
+}
+
+type PatchResult = {
+	conflicts: BiblePatch
+	glossaryConflicts: GlossaryPatch
+	consolidated: Map<Patch, Patch | null>
+}
+
+export function applyPatches(
+	project: Project,
+	patch: BiblePatch,
+	glossary: GlossaryPatch,
+	chapters: ReadonlySet<string>,
+	seriesChapters = chapters,
+	stage?: (
+		bible: Bible,
+		result: PatchResult,
+		files: Map<string, string>,
+		persistedBible: Bible,
+	) => (() => void) | undefined,
+) {
+	return withResourceLock(project, 'bible', async () => {
+		const { published, files, ...result } = await applyCurrentPatches(
+			project,
+			await readCommittedBible(project),
+			patch,
+			glossary,
+			chapters,
+			seriesChapters,
+		)
+		const record = stage?.(
+			published,
+			result,
+			files,
+			await readSeriesBible(project, files),
+		)
+		if (files.size || record)
+			await writeAuditedFiles(project, files, record ?? (() => {}))
+		return result
+	})
+}
+
+async function applyCurrentPatches(
 	project: Project,
 	bible: Bible,
 	patch: BiblePatch,
 	glossary: GlossaryPatch,
 	chapters: ReadonlySet<string>,
 	seriesChapters = chapters,
-	onPublished?: (bible: Bible) => void,
-): Promise<{
-	conflicts: BiblePatch
-	glossaryConflicts: GlossaryPatch
-	consolidated: Map<Patch, Patch | null>
-}> {
+): Promise<PatchResult & { published: Bible; files: Map<string, string> }> {
 	const chapterOrder = new Map(
 		Array.from(seriesChapters, (id, index) => [id, index]),
 	)
 	const conflicts: BiblePatch = []
 	const glossaryConflicts: GlossaryPatch = []
 	const pending: (() => Promise<void>)[] = []
+	const files = new Map<string, string>()
 	const characterDeletions: (() => Promise<void>)[] = []
 	const removedCharacters = new Set<string>()
 	const accepted = new Set<Patch>()
@@ -562,7 +629,10 @@ export async function applyPatches(
 		entries: T[],
 	) => {
 		const original = await existing(() => project.read(file))
-		await project.write(file, { ...original, formatVersion, entries })
+		files.set(
+			file.path,
+			encodeProjectDocument(file, { ...original, formatVersion, entries }),
+		)
 	}
 	async function apply<E extends Entry>(
 		kind: Patch['kind'],
@@ -831,14 +901,13 @@ export async function applyPatches(
 				} as Patch)
 			} else allowed.push(item)
 		}
-		const result = await applyPatches(
+		const result = await applyCurrentPatches(
 			project,
 			bible,
 			allowed,
 			glossary,
 			chapters,
 			seriesChapters,
-			onPublished,
 		)
 		for (const item of excluded) result.consolidated.set(item, null)
 		return { ...result, conflicts: [...rejected, ...result.conflicts] }
@@ -859,6 +928,5 @@ export async function applyPatches(
 	for (const persist of characterDeletions) await persist()
 	if (changed) await write(projectFiles.glossary(scope), [...terms.values()])
 	published.glossary = [...terms.values()]
-	onPublished?.(published)
-	return { conflicts, glossaryConflicts, consolidated }
+	return { conflicts, glossaryConflicts, consolidated, published, files }
 }

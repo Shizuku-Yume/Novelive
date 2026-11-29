@@ -11,6 +11,10 @@ import {
 	type AgentContext,
 	AgentRunError,
 } from '../../packages/creator/src/agent/index.js'
+import { sourceRevision } from '../../packages/creator/src/bible/editing/sources'
+import { ChatService } from '../../packages/creator/src/chat'
+import { projectProposals } from '../../packages/creator/src/chat/project'
+import { ChatStore } from '../../packages/creator/src/chat/store'
 import {
 	buildTextModel,
 	createTextStream,
@@ -359,7 +363,6 @@ test('consolidated style references prioritize the latest repeat before applying
 	}))
 	const { conflicts, consolidated } = await applyPatches(
 		project,
-		await readBible(project),
 		patch,
 		[],
 		new Set(chapters),
@@ -385,7 +388,6 @@ test('an undated update follows the dated addition it depends on', async () => {
 	}
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[
 			{ kind: 'character', op: 'add', entry, observedChapter: 'c2' },
 			{
@@ -418,7 +420,6 @@ test('whole-volume dated updates apply after their new entry and keep their emis
 	const changes = [{ chapterId: 'c2', field: 'identity', value: 'Navigator' }]
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[
 			{
 				kind: 'character',
@@ -460,7 +461,6 @@ test('a candidate can be deleted and then re-added in emission order', async () 
 	})
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[
 			{ kind: 'character', op: 'delete', entry },
 			{ kind: 'character', op: 'add', entry: replacement },
@@ -478,7 +478,6 @@ test('a later addition does not displace a same-chapter update to an existing ch
 	const entry = { ...confirmed, aliases: [] }
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[
 			{
 				kind: 'character',
@@ -517,7 +516,6 @@ test('an update still waiting for an addition at the end goes to conflict review
 	const bible = await readBible(project)
 	const result = await applyPatches(
 		project,
-		bible,
 		[{ kind: 'character', op: 'update', entry }],
 		[],
 		new Set(chapters),
@@ -550,7 +548,6 @@ test('a deletion sends deferred updates to review instead of applying them to a 
 	const replacement = { ...entry, name: 'Replacement', firstSeenChapter: 'c2' }
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[
 			update,
 			{ kind: 'character', op: 'delete', entry },
@@ -569,6 +566,98 @@ test('a deletion sends deferred updates to review instead of applying them to a 
 		},
 	])
 	expect((await readBible(project)).character).toContainEqual(replacement)
+})
+
+test('publication preserves an approved timeline intent that did not reach disk', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	const file = projectFiles.timeline(scope)
+	const approved = {
+		id: 'approved-event',
+		chapterId: 'c1',
+		event: 'An approved event.',
+		status: 'confirmed',
+	} as const
+	const published = {
+		id: 'published-event',
+		chapterId: 'c1',
+		event: 'A new event.',
+		status: 'candidate',
+	} as const
+	const signal = new AbortController().signal
+	const id = 'timeline-approval'
+	project.tasks.registerWork({ workId, title: 'Paper Sea' })
+	const proposals = projectProposals(project, workId)
+	const prepared = await proposals.prepare(
+		{
+			kind: 'bible',
+			volumeId: 'v1',
+			reason: 'Confirm a timeline entry',
+			changes: [
+				{
+					kind: 'timeline',
+					op: 'add',
+					entry: { ...approved, status: 'candidate' },
+				},
+			],
+		},
+		signal,
+	)
+	const store = new ChatStore(project.database, workId)
+	const work = projectFiles.work('v1', workId)
+	store.recordStandaloneProposal(
+		{ ...prepared, id, workId, sessionId: null, status: 'pending' },
+		{
+			path: work.path,
+			revision: sourceRevision(
+				JSON.parse((await project.readFile(work.path)).toString()),
+			),
+			bases: [
+				{ kind: 'timeline', id: approved.id, revision: sourceRevision([]) },
+			],
+		},
+	)
+	const chat = new ChatService({
+		database: project.database,
+		workId,
+		cacheDir: directory,
+		proposals,
+		mainModel() {
+			throw new Error('Network forbidden')
+		},
+		emit() {},
+	})
+	const write = project.writeFile.bind(project)
+	const interrupted = vi
+		.spyOn(project, 'writeFile')
+		.mockImplementation(async (path, content, install) => {
+			if (path === file.path)
+				throw new Error('interrupted before timeline install')
+			await write(path, content, install)
+		})
+	try {
+		await expect(
+			chat.resolve(
+				{ workId, proposalId: id, decision: { kind: 'approve' } },
+				signal,
+			),
+		).rejects.toThrow('interrupted before timeline install')
+	} finally {
+		interrupted.mockRestore()
+		await chat.close()
+	}
+	expect(store.proposal(id).proposal.status).toBe('approved')
+	await applyPatches(
+		project,
+		[{ kind: 'timeline', op: 'add', entry: published }],
+		[],
+		new Set(chapters),
+	)
+	using reopened = await Project.open(root)
+	expect((await readBible(reopened)).timeline).toEqual([
+		approved,
+		expect.objectContaining(published),
+	])
 })
 
 test('a new timeline event cannot cite a chapter from an earlier volume', async () => {
@@ -637,13 +726,7 @@ test('character deletion becomes a conflict if a surviving relation references i
 		op: 'delete',
 		entry: { ...candidate, aliases: [] },
 	} satisfies BiblePatch[number]
-	const retained = await applyPatches(
-		project,
-		bible,
-		[patch],
-		[],
-		new Set(chapters),
-	)
+	const retained = await applyPatches(project, [patch], [], new Set(chapters))
 	expect(retained.conflicts).toMatchObject([
 		{
 			...patch,
@@ -656,7 +739,6 @@ test('character deletion becomes a conflict if a surviving relation references i
 	expect(await readBible(project)).toEqual(bible)
 	await applyPatches(
 		project,
-		bible,
 		[patch, { kind: 'relation', op: 'delete', entry: relation }],
 		[],
 		new Set(chapters),
@@ -666,7 +748,6 @@ test('character deletion becomes a conflict if a surviving relation references i
 	expect(updated.relation).toEqual([])
 	const added = await applyPatches(
 		project,
-		updated,
 		[
 			{ ...patch, op: 'add' },
 			patch,
@@ -685,12 +766,10 @@ test('character deletion becomes a conflict if a surviving relation references i
 test('a proposal cannot smuggle fixed facts onto confirmed characters as temporal changes', async () => {
 	await seed(root)
 	using project = await Project.open(root)
-	const bible = await readBible(project)
 	const fixed = { chapterId: 'c2', field: 'birthName', value: 'Ava' }
 	const temporal = { chapterId: 'c2', field: 'identity', value: 'Captain' }
 	const result = await applyPatches(
 		project,
-		bible,
 		[
 			{
 				kind: 'character',
@@ -726,7 +805,6 @@ test('a confirmed character keeps its knowledge and history when a proposal adds
 	})
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[
 			{
 				kind: 'character',
@@ -774,7 +852,6 @@ test.each(['explicit', 'observed'])(
 		} satisfies BiblePatch[number]
 		const result = await applyPatches(
 			project,
-			await readBible(project),
 			[
 				update,
 				{
@@ -933,7 +1010,6 @@ test.each([
 		})
 		const result = await applyPatches(
 			project,
-			await readBible(project),
 			patch,
 			[],
 			new Set(chapters),
@@ -983,13 +1059,7 @@ test.each(['character', 'location'] as const)(
 							],
 						},
 					}
-		const result = await applyPatches(
-			project,
-			await readBible(project),
-			[item],
-			[],
-			new Set(chapters),
-		)
+		const result = await applyPatches(project, [item], [], new Set(chapters))
 		expect(result.conflicts).toEqual([])
 		const entries = (await readBible(project))[kind]
 		const entry = entries.find(({ id }) => id === 'new')
@@ -1021,7 +1091,6 @@ test('an undated whole-volume proposal retains its base through a later return',
 	}
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[{ kind: 'character', op: 'add', entry }],
 		[],
 		new Set(['c1', 'c2', 'c3']),
@@ -1050,7 +1119,6 @@ test('an undated addition that repeats the first dated identity does not backdat
 	} satisfies BiblePatch[number]
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[item],
 		[],
 		new Set(['c1', 'c2', 'c3']),
@@ -1108,7 +1176,6 @@ test.each(['relation', 'character'] as const)(
 					} satisfies BiblePatch[number])
 		const result = await applyPatches(
 			project,
-			await readBible(project),
 			[missing, dependent],
 			[],
 			new Set(chapters),
@@ -1154,7 +1221,6 @@ test('a later dangling reference does not reject an earlier valid proposal for t
 	} satisfies BiblePatch[number]
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[valid, invalid],
 		[],
 		new Set(chapters),
@@ -1251,13 +1317,7 @@ test('seeded timeline merges preserve confirmed facts, chapter values and publis
 			const path = join(directory, `timeline-${trial}-${permutation}`)
 			await seed(path)
 			using project = await Project.open(path)
-			const { conflicts } = await applyPatches(
-				project,
-				await readBible(project),
-				patch,
-				[],
-				order,
-			)
+			const { conflicts } = await applyPatches(project, patch, [], order)
 			const [published] = (await project.read(file)).entries
 			expect(published).toMatchObject(base)
 			for (const rejected of [
@@ -1363,7 +1423,6 @@ test('consolidating multi-chapter relation observations preserves initial descri
 	]
 	const { consolidated } = await applyPatches(
 		project,
-		await readBible(project),
 		patch,
 		[],
 		new Set(chapters),
@@ -2599,7 +2658,6 @@ test('B3-merge: updating a candidate entry unions costumes by id, aliases, evide
 	})
 	const result = await applyPatches(
 		project,
-		await readBible(project),
 		[
 			{
 				kind: 'character',

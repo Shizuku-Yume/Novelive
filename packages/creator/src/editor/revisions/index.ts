@@ -31,7 +31,11 @@ export interface RevisionWorker {
 		target: { path: string; instruction?: string },
 		signal: AbortSignal,
 	): Promise<ImageJobResult>
-	adoptImage(assetId: string, source: string): Promise<string>
+	adoptImage(
+		assetId: string,
+		source: string,
+		commit: (files: Map<string, string | Uint8Array>) => Promise<void>,
+	): Promise<string>
 	redo(chapterId: string, commitApproval?: CommitApproval): Promise<unknown>
 	/** Configured image concurrency bounding multi-candidate regeneration. */
 	imageConcurrency?: number | (() => number | Promise<number>)
@@ -148,6 +152,7 @@ export class CreativeRevisions {
 	async regenerateImage(
 		input: CommandInput<'editor.regenerateImage'>,
 		signal = new AbortController().signal,
+		commitApproval?: CommitApproval,
 	): Promise<CommandOutput<'editor.regenerateImage'>> {
 		await this.checkImage(input)
 		const ids = Array.from({ length: input.count }, () => randomUUID())
@@ -188,7 +193,10 @@ export class CreativeRevisions {
 		if (ids.length === 1)
 			return {
 				status: 'applied',
-				...(await this.selectImage({ ...input, candidateId: ids[0] })),
+				...(await this.selectImage(
+					{ ...input, candidateId: ids[0] },
+					commitApproval,
+				)),
 			}
 		return {
 			status: 'candidates',
@@ -199,7 +207,10 @@ export class CreativeRevisions {
 		}
 	}
 
-	selectImage(input: ImageTarget): Promise<{ revision: string }> {
+	selectImage(
+		input: ImageTarget,
+		commitApproval?: CommitApproval,
+	): Promise<{ revision: string }> {
 		return withResourceLock(
 			this.project,
 			`asset:${input.assetId}`,
@@ -214,26 +225,29 @@ export class CreativeRevisions {
 				const archive = bytes
 					? `history/assets/${assetId}/${randomUUID()}.webp`
 					: null
-				if (archive && bytes) await this.project.writeFile(archive, bytes)
-				await this.worker.adoptImage(assetId, source)
-				try {
-					this.project.database
-						.prepare(
-							`UPDATE asset SET status = 'drawn', version = version + 1,
-						draw_count = draw_count + 1 WHERE work_id = ? AND asset_key = ?`,
-						)
-						.run(this.workId, assetId)
-					recordHistory(this.project, this.workId, {
-						origin: 'agent',
-						kind: 'image',
-						assetId,
-						previous: archive,
-						next: entry.path,
-					})
-				} catch (error) {
-					if (bytes) await this.project.writeFile(entry.path, bytes)
-					throw error
-				}
+				await this.worker.adoptImage(assetId, source, async (files) => {
+					if (archive && bytes) files.set(archive, bytes)
+					await writeAuditedFiles(
+						this.project,
+						files,
+						() => {
+							const db = this.project.database
+							db.prepare(
+								`UPDATE asset SET status = 'drawn', version = version + 1,
+							draw_count = draw_count + 1 WHERE work_id = ? AND asset_key = ?`,
+							).run(this.workId, assetId)
+							recordHistory(this.project, this.workId, {
+								origin: 'agent',
+								kind: 'image',
+								assetId,
+								previous: archive,
+								next: entry.path,
+							})
+							commitApproval?.(db)
+						},
+						true,
+					)
+				})
 				return { revision: (await this.imageState(assetId)).revision }
 			},
 		)

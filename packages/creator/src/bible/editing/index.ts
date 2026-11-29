@@ -5,13 +5,12 @@ import { ChatStore, type ProposalSource } from '../../chat/store'
 import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput, Proposal } from '../../contract'
 import {
-	reconcileAuditedWrites,
 	withResourceLock,
 	writeAuditedFiles,
 } from '../../editor/history/storage'
 import { Project } from '../../project'
 import { SourceIndex } from '../../source-index'
-import { readBible } from '../../synthesis/patch'
+import { type Bible, readCommittedBible } from '../../synthesis/patch'
 import { prepareStaleness } from '../staleness'
 import { prepareBiblePatch } from './patch'
 import {
@@ -21,7 +20,6 @@ import {
 	sourceRevision,
 } from './sources'
 
-type Bible = Awaited<ReturnType<typeof readBible>>
 type Kind = keyof Bible
 type Entry = Bible[Kind][number]
 type Payload = Extract<Proposal['payload'], { kind: 'bible' | 'glossary' }>
@@ -32,11 +30,6 @@ type ApplicationResult =
 
 export function bibleRevision(bible: Bible): string {
 	return sourceRevision(bible)
-}
-
-export async function readCommittedBible(project: Project) {
-	await reconcileAuditedWrites(project, (path) => path.startsWith('bible/'))
-	return readBible(project)
 }
 
 export async function openBibleProject(dataDir: string, workId: string) {

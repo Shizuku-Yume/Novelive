@@ -351,8 +351,16 @@ export class ChatService {
 	): Promise<Resolution> {
 		const { proposalId, decision } = input
 		const { proposal, rewrite } = this.store.proposal(proposalId)
-		if (proposal.status !== 'pending')
+		if (proposal.status !== 'pending') {
+			if (
+				proposal.status === 'approved' &&
+				proposal.sessionId &&
+				!signal.aborted &&
+				!this.resolving.has(proposalId)
+			)
+				this.resume(proposal.sessionId, proposal.id)
 			return { status: 'resolved', proposal, ...(rewrite ? { rewrite } : {}) }
+		}
 		if (this.closing || this.resolving.has(proposalId))
 			throw chatError('stale_revision', '提议正在处理')
 		signal.throwIfAborted()
@@ -542,6 +550,7 @@ export class ChatService {
 		)
 		if (
 			last?.kind !== 'message' ||
+			last.data.status !== undefined ||
 			last.data.turn?.at(-1)?.role !== 'toolResult' ||
 			rows.some((row) => row.kind === 'message' && row.parentId === last.id)
 		)

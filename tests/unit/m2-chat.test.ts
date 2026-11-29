@@ -557,6 +557,11 @@ test('parks a batch of proposals until every card is resolved, then resumes once
 		proposalId: cards[0].type === 'proposal' ? cards[0].proposal.id : '',
 		decision: { kind: 'approve' },
 	})
+	await chat.call('proposal.resolve', {
+		workId,
+		proposalId: cards[0].type === 'proposal' ? cards[0].proposal.id : '',
+		decision: { kind: 'approve' },
+	})
 	// resume() runs synchronously inside proposal.resolve, so once the event
 	// loop has turned, any incorrectly triggered resume would have started a
 	// model request. Yielding macrotasks, never wall-clock time.
@@ -581,6 +586,131 @@ test('parks a batch of proposals until every card is resolved, then resumes once
 	expect(resumed.status).toBe('done')
 	expect(fetches).toBe(before + 1)
 	expect(chat.work.writes).toBe(1)
+})
+
+test('re-resolving an approved rewrite after interruption resumes the parked turn once', async () => {
+	const rewrite = {
+		proposalId: 'rewrite-artifact',
+		workId,
+		chapterId: 'ch0001',
+		sceneId: '00000001',
+		expectedRevision: 'r1',
+		hunks: [{ id: 'h1', afterLineId: null, before: [], after: [] }],
+	}
+	let fetches = 0
+	let applies = 0
+	const committed = Promise.withResolvers<void>()
+	const interrupt = Promise.withResolvers<void>()
+	const chat = await openFixture({
+		replay: {
+			mode: 'replay',
+			fetch: async () => {
+				const delta =
+					++fetches === 1
+						? {
+								role: 'assistant',
+								tool_calls: [
+									{
+										index: 0,
+										id: 'call_rewrite',
+										type: 'function',
+										function: {
+											name: 'propose_rewrite_scene',
+											arguments: JSON.stringify({
+												chapterId: rewrite.chapterId,
+												sceneId: rewrite.sceneId,
+												instruction: 'Tighten the dialogue',
+												reason: 'Pacing',
+											}),
+										},
+									},
+								],
+							}
+						: { content: 'Rewrite approved.' }
+				const finish_reason = fetches === 1 ? 'tool_calls' : 'stop'
+				return new Response(
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason }] })}\n\ndata: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+		proposals: {
+			async prepare(intent) {
+				if (intent.kind !== 'rewriteScene')
+					throw new Error('Unexpected proposal')
+				return {
+					prompt: intent.reason,
+					chapterIds: [rewrite.chapterId],
+					payload: {
+						kind: 'rewriteScene',
+						request: {
+							workId,
+							chapterId: intent.chapterId,
+							sceneId: intent.sceneId,
+							instruction: intent.instruction,
+							expectedRevision: rewrite.expectedRevision,
+						},
+					},
+				}
+			},
+			async applyIfCurrent(_proposal, _signal, commitApproval) {
+				applies++
+				if (!commitApproval) throw new Error('No approval commit hook')
+				commitApproval(chat.database, rewrite)
+				committed.resolve()
+				await interrupt.promise
+				throw new Error('interrupted after approval commit')
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const head = await chat.send(sessionId, 'Suggest a rewrite')
+	const card = (await chat.done(head)).message.parts.find(
+		(part) => part.type === 'proposal',
+	)
+	if (!card) throw new Error('Expected a rewrite proposal')
+	const decision = {
+		workId,
+		proposalId: card.proposal.id,
+		decision: { kind: 'approve' },
+	} as const
+	const applying = expect(
+		chat.call('proposal.resolve', decision),
+	).rejects.toThrow('interrupted after approval commit')
+	try {
+		await Promise.race([committed.promise, applying])
+		await expect(
+			chat.call('proposal.resolve', decision),
+		).resolves.toMatchObject({
+			proposal: { status: 'approved' },
+		})
+		for (let i = 0; i < 10; i++)
+			await new Promise<void>((resolve) => setImmediate(resolve))
+		expect(fetches).toBe(1)
+	} finally {
+		interrupt.resolve()
+		await applying
+	}
+	await chat.reopen()
+	const start = chat.events.length
+	await expect(chat.call('proposal.resolve', decision)).resolves.toMatchObject({
+		proposal: { status: 'approved' },
+		rewrite,
+	})
+	await expect(chat.call('proposal.resolve', decision)).resolves.toMatchObject({
+		proposal: { status: 'approved' },
+		rewrite,
+	})
+	await chat.done(head, start)
+	expect(fetches).toBe(2)
+	await chat.reopen()
+	await chat.call('proposal.resolve', decision)
+	for (let i = 0; i < 10; i++)
+		await new Promise<void>((resolve) => setImmediate(resolve))
+	expect(fetches).toBe(2)
+	expect(applies).toBe(1)
 })
 
 test('writes a finished workflow job back into the session and wakes the controller', async () => {

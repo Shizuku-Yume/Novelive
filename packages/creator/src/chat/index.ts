@@ -831,6 +831,7 @@ export class ChatService {
 						body: string
 						tailStart: number
 						userIndex: number
+						measuredAfter: number
 				  }
 				| undefined
 			// A failed or empty compaction attempt must never wedge the run:
@@ -900,7 +901,13 @@ export class ChatService {
 						),
 					}
 				}
-				return { cut, older, tailStart, userIndex }
+				return {
+					cut,
+					older,
+					tailStart,
+					userIndex,
+					measuredAfter: messages.length,
+				}
 			}
 
 			const runCompaction = async ({
@@ -908,6 +915,7 @@ export class ChatService {
 				older,
 				tailStart,
 				userIndex,
+				measuredAfter,
 			}: NonNullable<ReturnType<typeof planCompaction>>) => {
 				const previous = compaction?.summary ?? history.summary?.stored
 				const priorSummary = previous ? renderSummarySection(previous) : ''
@@ -958,7 +966,15 @@ export class ChatService {
 				]
 					.filter(Boolean)
 					.join('\n\n')
-				compaction = { cut, summary, pendingCards, body, tailStart, userIndex }
+				compaction = {
+					cut,
+					summary,
+					pendingCards,
+					body,
+					tailStart,
+					userIndex,
+					measuredAfter,
+				}
 				recorder?.recordCompact('summary')
 			}
 
@@ -1003,10 +1019,18 @@ export class ChatService {
 					]
 				}
 				const estimate = compaction
-					? (withSummary() as Message[]).reduce(
-							(total, message) => total + estimateMessageTokens(message),
-							0,
-						)
+					? (() => {
+							// Usage from before the latest cut measured a different prefix.
+							const measured = estimateContextTokens(
+								next.slice(compaction.measuredAfter) as Message[],
+							)
+							return measured.usageTokens
+								? measured.tokens
+								: (withSummary() as Message[]).reduce(
+										(total, message) => total + estimateMessageTokens(message),
+										0,
+									)
+						})()
 					: estimateContextTokens(next as Message[]).tokens
 				if (estimate > threshold && estimate > compactionRetryAbove) {
 					const plan = planCompaction(messages)

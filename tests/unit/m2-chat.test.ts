@@ -1141,7 +1141,7 @@ test('compacts the active first tool chain at a complete batch and restores it o
 	const summaryOutputLimits: number[] = []
 	const toolCounts: number[] = []
 	const chat = await openFixture({
-		mainModel: () => ({ ...model, contextWindow: 6000, maxOutputTokens: 32 }),
+		mainModel: () => ({ ...model, contextWindow: 9000, maxOutputTokens: 32 }),
 		summaryModel: () => ({
 			...model,
 			contextWindow: 8192,
@@ -1157,8 +1157,16 @@ test('compacts the active first tool chain at a complete batch and restores it o
 					properties: { query: { type: 'string' } },
 					required: ['query'],
 				},
-				execute: async () => ({
-					content: [{ type: 'text', text: 'reader evidence '.repeat(480) }],
+				execute: async (_id, { query }) => ({
+					content: [
+						{
+							type: 'text',
+							text:
+								query === 'latest'
+									? 'Latest evidence'
+									: 'reader evidence '.repeat(query === 'recent' ? 80 : 480),
+						},
+					],
 					details: {},
 				}),
 			},
@@ -1207,7 +1215,7 @@ test('compacts the active first tool chain at a complete batch and restores it o
 					if (requests.length === 1)
 						toolCalls = [
 							call('old-a', 'test_read', {
-								query: `old a ${'detail '.repeat(1800)}`,
+								query: `old a ${'detail '.repeat(3700)}`,
 							}),
 							call('old-b', 'test_read', { query: 'old b' }, 1),
 						]
@@ -1225,8 +1233,12 @@ test('compacts the active first tool chain at a complete batch and restores it o
 						finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
 					},
 				]
+				const usage =
+					!summarize && requests.length === 3
+						? { prompt_tokens: 8900, completion_tokens: 10, total_tokens: 8910 }
+						: undefined
 				return new Response(
-					`data: ${JSON.stringify({ choices })}\n\ndata: [DONE]\n\n`,
+					`data: ${JSON.stringify({ choices, usage })}\n\ndata: [DONE]\n\n`,
 					{ headers: { 'content-type': 'text/event-stream' } },
 				)
 			},

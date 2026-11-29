@@ -1138,13 +1138,14 @@ test('compacts the active first tool chain at a complete batch and restores it o
 			: (message.content ?? []).map((part) => part.text ?? '').join('')
 	const requests: RequestMessage[][] = []
 	const summaries: string[] = []
+	const summaryOutputLimits: number[] = []
 	const toolCounts: number[] = []
 	const chat = await openFixture({
 		mainModel: () => ({ ...model, contextWindow: 6000, maxOutputTokens: 32 }),
 		summaryModel: () => ({
 			...model,
-			contextWindow: 2500,
-			maxOutputTokens: 256,
+			contextWindow: 8192,
+			maxOutputTokens: 1024,
 		}),
 		readTools: [
 			{
@@ -1168,9 +1169,13 @@ test('compacts the active first tool chain at a complete batch and restores it o
 				const {
 					messages,
 					tools,
+					max_tokens,
+					max_completion_tokens,
 				}: {
 					messages: RequestMessage[]
 					tools?: unknown[]
+					max_tokens?: number
+					max_completion_tokens?: number
 				} = await new Request(input, init).json()
 				const summarize = messages.some((message) =>
 					text(message).includes('You compress the earlier part'),
@@ -1184,6 +1189,7 @@ test('compacts the active first tool chain at a complete batch and restores it o
 				let toolCalls: ReturnType<typeof call>[] = []
 				if (summarize) {
 					summaries.push(messages.map(text).join('\n'))
+					summaryOutputLimits.push(max_tokens ?? max_completion_tokens ?? 0)
 					toolCalls = [
 						call('summary', 'submit_summary', {
 							goals: [`chain summary ${summaries.length}`],
@@ -1237,9 +1243,7 @@ test('compacts the active first tool chain at a complete batch and restores it o
 		`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
 	)
 	expect(summaries).toHaveLength(2)
-	expect(summaries.every((summary) => Buffer.byteLength(summary) < 7500)).toBe(
-		true,
-	)
+	expect(summaryOutputLimits).toEqual([1024, 1024])
 	expect(summaries[0]).toContain('Find the first-turn evidence.')
 	expect(summaries[0]).toContain('transcript data was omitted')
 	expect(summaries[0]).toContain('reader evidence')

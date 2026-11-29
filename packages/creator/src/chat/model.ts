@@ -4,6 +4,7 @@ import {
 	type AgentOptions,
 } from '@earendil-works/pi-agent-core'
 import { cleanupSessionResources, type Message } from '@earendil-works/pi-ai'
+import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
 import {
 	type AgentContext as KernelContext,
 	loadPrompt,
@@ -53,6 +54,18 @@ function edgeWithinBytes(text: string, bytes: number, suffix = false): string {
 	const next = text.charCodeAt(edge)
 	if (next >= 0xdc00 && next <= 0xdfff) edge += suffix ? 1 : -1
 	return suffix ? text.slice(edge) : text.slice(0, edge)
+}
+
+function trimTranscript(text: string, bytes: number): string {
+	if (Buffer.byteLength(text) <= bytes) return text
+	const available = bytes - Buffer.byteLength(omittedTranscript)
+	if (available <= 0) return ''
+	const head = Math.ceil(available / 2)
+	return (
+		edgeWithinBytes(text, head) +
+		omittedTranscript +
+		edgeWithinBytes(text, available - head, true)
+	)
 }
 
 function stripImagesForTextOnly<T extends AgentMessage | Message>(
@@ -165,31 +178,44 @@ export class ChatModels {
 		const prompt = loadPrompt('chat.compaction')
 		const system = prompt.render({})
 		const kernel = this.kernelContext(connection, signal, db)
-		const { contextWindow, maxTokens } = kernel.model
-		// Match the structured agent input guard's UTF-8 estimate and reserves.
-		const reply = Math.min(
+		const model = kernel.model
+		const { contextWindow, maxTokens } = model
+		const requestedReply = Math.min(
 			maxTokens,
 			4096,
 			Math.max(1, Math.floor(contextWindow / 8)),
 		)
 		const safety = Math.max(32, Math.ceil(contextWindow * 0.05))
-		const overhead =
-			Buffer.byteLength(system + transcriptLabel + summaryTask) +
-			Buffer.byteLength(
-				JSON.stringify({ ...summaryTool, parameters: compactionSummarySchema }),
-			) +
-			3 * 64
-		const bytes = 3 * (contextWindow - reply - safety) - overhead
-		let transcript = transcriptLines(messages)
-		if (Buffer.byteLength(transcript) > bytes) {
-			const available = bytes - Buffer.byteLength(omittedTranscript)
-			if (available <= 0) return undefined
-			const head = Math.ceil(available / 2)
-			transcript =
-				edgeWithinBytes(transcript, head) +
-				omittedTranscript +
-				edgeWithinBytes(transcript, available - head, true)
+		const framing =
+			system +
+			transcriptLabel +
+			summaryTask +
+			JSON.stringify({ ...summaryTool, parameters: compactionSummarySchema }) +
+			' '.repeat(224)
+		const estimate = (transcript: string) =>
+			clampMaxTokensToContext(
+				model,
+				{
+					messages: [
+						{ role: 'system', content: framing + transcript, timestamp: 0 },
+					],
+				},
+				requestedReply,
+			)
+		const reply = estimate('')
+		const raw = transcriptLines(messages)
+		let low = 0
+		let high = Math.min(
+			Buffer.byteLength(raw),
+			3 * (contextWindow - reply - safety) - Buffer.byteLength(framing),
+		)
+		while (low < high) {
+			const middle = Math.ceil((low + high) / 2)
+			if (estimate(trimTranscript(raw, middle)) >= reply) low = middle
+			else high = middle - 1
 		}
+		const transcript = trimTranscript(raw, low)
+		if (!transcript) return undefined
 		const result = await runStructured(
 			{
 				prompt: prompt.ref,

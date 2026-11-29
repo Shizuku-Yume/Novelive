@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import {
+	approvePending,
+	ChatStore,
+} from '../../packages/creator/src/chat/store'
 import { productionSnapshotSchema } from '../../packages/creator/src/contract/production'
 import { productionQueueSchema } from '../../packages/creator/src/contract/queue'
 import { testTextConnection } from '../../packages/creator/src/models/text'
@@ -70,6 +74,48 @@ async function throughConfirmations(target: ChapterScheduler) {
 	expect(snapshot().phase).toBe('confirm-first')
 	target.continue(workId)
 }
+
+test('redo approval commits with the queue update and cannot enqueue again', async () => {
+	const worker = new ScriptedWorker()
+	const queue = open(worker)
+	queue.start(workId, ['ch1'])
+	queue.confirmVisual(workId)
+	await queue.idle()
+	expect(snapshot().chapters[0]?.status).toBe('published')
+	const store = new ChatStore(project.database, workId)
+	const { proposal } = store.recordStandaloneProposal(
+		{
+			id: 'redo-approval',
+			workId,
+			sessionId: null,
+			prompt: 'Redo',
+			chapterIds: ['ch1'],
+			status: 'pending',
+			payload: {
+				kind: 'redoChapter',
+				chapterId: 'ch1',
+				expectedRevision: 'test',
+			},
+		},
+		{ path: 'test', revision: 'test' },
+	)
+	expect(() =>
+		queue.redoChapter(workId, 'ch1', () => {
+			throw new Error('approval write failed')
+		}),
+	).toThrow('approval write failed')
+	expect(snapshot().chapters[0]?.status).toBe('published')
+	expect(store.proposal(proposal.id).proposal.status).toBe('pending')
+	queue.redoChapter(workId, 'ch1', (db) => approvePending(db, proposal))
+	await queue.idle()
+	expect(store.proposal(proposal.id).proposal.status).toBe('approved')
+	expect(() =>
+		queue.redoChapter(workId, 'ch1', (db) => approvePending(db, proposal)),
+	).toThrow('提议已处理')
+	await queue.idle()
+	expect(worker.calls.filter((call) => call === 'write:ch1')).toHaveLength(2)
+	expect(snapshot().chapters[0]?.status).toBe('published')
+})
 
 test('two confirmation points gate chapter production', async () => {
 	const worker = new ScriptedWorker({

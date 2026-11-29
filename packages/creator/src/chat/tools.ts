@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import {
 	compile,
@@ -63,6 +64,11 @@ export type ProposalJob = {
 	watch(signal: AbortSignal): Promise<JobOutcome>
 }
 
+export type CommitApproval = (
+	db: DatabaseSync,
+	rewrite?: RewriteProposal,
+) => void
+
 export interface ProposalActions {
 	/** Read-only: validate the target, compute impact, and stamp the current revision. */
 	prepare(
@@ -77,6 +83,7 @@ export interface ProposalActions {
 	applyIfCurrent(
 		proposal: Proposal,
 		signal: AbortSignal,
+		commitApproval?: CommitApproval,
 	): Promise<
 		| {
 				status: 'applied'

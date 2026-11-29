@@ -2,12 +2,17 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formatVersion, projectFiles, type Work } from '@novelive/format/model'
 import { ChatStore, type ProposalSource } from '../../chat/store'
+import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput, Proposal } from '../../contract'
-import { withResourceLock } from '../../editor/history/storage'
+import {
+	reconcileAuditedWrites,
+	withResourceLock,
+	writeAuditedFiles,
+} from '../../editor/history/storage'
 import { Project } from '../../project'
 import { SourceIndex } from '../../source-index'
 import { readBible } from '../../synthesis/patch'
-import { propagateStaleness } from '../staleness'
+import { prepareStaleness } from '../staleness'
 import { prepareBiblePatch } from './patch'
 import {
 	bridgeBibleSources,
@@ -27,6 +32,11 @@ type ApplicationResult =
 
 export function bibleRevision(bible: Bible): string {
 	return sourceRevision(bible)
+}
+
+export async function readCommittedBible(project: Project) {
+	await reconcileAuditedWrites(project, (path) => path.startsWith('bible/'))
+	return readBible(project)
 }
 
 export async function openBibleProject(dataDir: string, workId: string) {
@@ -72,7 +82,7 @@ export async function getBible(
 		input.workId,
 		input.volumeId,
 	)
-	const bible = await readBible(project)
+	const bible = await readCommittedBible(project)
 	project.database
 		.prepare(
 			'INSERT OR IGNORE INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, ?)',
@@ -204,8 +214,9 @@ async function apply(
 	proposal: Proposal,
 	payload: Payload,
 	source?: ProposalSource,
+	commitApproval?: CommitApproval,
 ): Promise<ApplicationResult> {
-	const before = await readBible(project)
+	const before = await readCommittedBible(project)
 	const { chapters } = await workContext(
 		project,
 		proposal.workId,
@@ -233,27 +244,34 @@ async function apply(
 				)
 		} else writes.set(fileFor(kind, ''), after[kind])
 	}
-	for (const [path, entries] of writes)
-		await project.writeFile(
+	const updateStaleness = await prepareStaleness(project, before, after)
+	await writeAuditedFiles(
+		project,
+		[...writes].map(([path, entries]) => [
 			path,
 			`${JSON.stringify({ formatVersion, entries }, null, '\t')}\n`,
-		)
-	await propagateStaleness(project, before, after)
+		]),
+		() => {
+			updateStaleness()
+			commitApproval?.(project.database)
+		},
+	)
 	return { status: 'applied' }
 }
 
 export async function applyBibleProposal(
 	project: Project,
 	proposal: Proposal,
+	commitApproval?: CommitApproval,
 ): Promise<ApplicationResult> {
 	const payload = proposal.payload
 	if (payload.kind !== 'bible' && payload.kind !== 'glossary')
 		throw { code: 'unsupported', message: '不是设定或术语候选' }
-	return withResourceLock(project, `bible:${proposal.workId}`, async () => {
+	return withResourceLock(project, 'bible', async () => {
 		const { source } = new ChatStore(
 			project.database,
 			proposal.workId,
 		).proposal(proposal.id)
-		return apply(project, proposal, payload, source)
+		return apply(project, proposal, payload, source, commitApproval)
 	})
 }

@@ -6,6 +6,7 @@ import {
 	writeAuditedFile,
 } from '../editor/history/storage'
 import type { Project } from '../project'
+import type { CommitApproval } from './tools'
 
 /**
  * Working-settings writes behind the chat proposal executors (requirements and
@@ -61,6 +62,7 @@ async function writeSettings(
 	workId: string,
 	expectedRevision: string,
 	edit: SettingsEdit,
+	commitApproval?: CommitApproval,
 ): Promise<{ revision: string }> {
 	const { volumeId } = await locateWork(project, workId)
 	return withResourceLock(project, `settings:${workId}`, async () => {
@@ -95,6 +97,7 @@ async function writeSettings(
 				db.prepare(
 					'UPDATE work SET settings_rev = settings_rev + 1 WHERE work_id = ?',
 				).run(workId)
+				commitApproval?.(db)
 				return id
 			},
 		)
@@ -119,17 +122,24 @@ export async function writeRequirements(
 	workId: string,
 	expectedRevision: string,
 	next: string,
+	commitApproval?: CommitApproval,
 ) {
-	return writeSettings(project, workId, expectedRevision, {
-		kind: 'requirements',
-		apply: (settings) => {
-			settings.requirements = next
+	return writeSettings(
+		project,
+		workId,
+		expectedRevision,
+		{
+			kind: 'requirements',
+			apply: (settings) => {
+				settings.requirements = next
+			},
+			snapshot: (before, after) => ({
+				previous: before.requirements,
+				next: after.requirements,
+			}),
 		},
-		snapshot: (before, after) => ({
-			previous: before.requirements,
-			next: after.requirements,
-		}),
-	})
+		commitApproval,
+	)
 }
 
 /** Stamp the current settings revision and snapshot the rule lists a rule proposal targets. */
@@ -167,39 +177,48 @@ export async function appendRules(
 		rules: readonly string[]
 		replaces: readonly string[]
 	},
+	commitApproval?: CommitApproval,
 ) {
 	const chapterId = input.scope === 'chapter' ? input.chapterId : undefined
 	if (input.scope === 'chapter' && chapterId === undefined)
 		throw { code: 'invalid_config', message: '章节级规则缺少章节。' }
-	return writeSettings(project, workId, expectedRevision, {
-		kind: 'rules',
-		...(chapterId !== undefined ? { chapterId } : {}),
-		snapshot: (before, after) =>
-			chapterId === undefined
-				? { previous: before.rules, next: after.rules }
-				: {
-						previous: before.chapterRules[chapterId] ?? [],
-						next: after.chapterRules[chapterId] ?? [],
-					},
-		apply: (settings) => {
-			const replace = new Set(input.replaces.map((rule) => rule.trim()))
-			const additions = input.rules.filter((rule) => !replace.has(rule.trim()))
-			const merge = (current: readonly string[]): string[] => {
-				const merged = current.filter((rule) => !replace.has(rule.trim()))
-				for (const rule of additions)
-					if (!merged.some((existing) => existing.trim() === rule.trim()))
-						merged.push(rule)
-				return merged
-			}
-			if (input.scope === 'work') {
-				settings.rules = merge(settings.rules)
-				return
-			}
-			if (chapterId === undefined) return
-			settings.chapterRules = {
-				...settings.chapterRules,
-				[chapterId]: merge(settings.chapterRules[chapterId] ?? []),
-			}
+	return writeSettings(
+		project,
+		workId,
+		expectedRevision,
+		{
+			kind: 'rules',
+			...(chapterId !== undefined ? { chapterId } : {}),
+			snapshot: (before, after) =>
+				chapterId === undefined
+					? { previous: before.rules, next: after.rules }
+					: {
+							previous: before.chapterRules[chapterId] ?? [],
+							next: after.chapterRules[chapterId] ?? [],
+						},
+			apply: (settings) => {
+				const replace = new Set(input.replaces.map((rule) => rule.trim()))
+				const additions = input.rules.filter(
+					(rule) => !replace.has(rule.trim()),
+				)
+				const merge = (current: readonly string[]): string[] => {
+					const merged = current.filter((rule) => !replace.has(rule.trim()))
+					for (const rule of additions)
+						if (!merged.some((existing) => existing.trim() === rule.trim()))
+							merged.push(rule)
+					return merged
+				}
+				if (input.scope === 'work') {
+					settings.rules = merge(settings.rules)
+					return
+				}
+				if (chapterId === undefined) return
+				settings.chapterRules = {
+					...settings.chapterRules,
+					[chapterId]: merge(settings.chapterRules[chapterId] ?? []),
+				}
+			},
 		},
-	})
+		commitApproval,
+	)
 }

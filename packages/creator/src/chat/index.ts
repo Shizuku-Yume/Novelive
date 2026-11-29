@@ -29,6 +29,7 @@ import { type CompactionSummary, renderSummarySection } from './compaction'
 import { ChatModels } from './model'
 import { generateSessionTitle } from './organizer'
 import {
+	approvePending,
 	type ChatMessage,
 	ChatStore,
 	chatError,
@@ -272,6 +273,7 @@ export class ChatService {
 			mainPromptAsset.ref.id,
 			{ excludeRunIds: liveAgentRunIds() },
 		)
+		for (const { sessionId } of this.store.list()) this.resume(sessionId)
 		this.restoreJobs()
 	}
 
@@ -430,8 +432,16 @@ export class ChatService {
 	): Promise<Resolution> {
 		const { proposalId, decision } = input
 		const { proposal, rewrite } = this.store.proposal(proposalId)
-		if (proposal.status !== 'pending')
+		if (proposal.status !== 'pending') {
+			if (
+				proposal.status === 'approved' &&
+				proposal.sessionId &&
+				!signal.aborted &&
+				!this.resolving.has(proposalId)
+			)
+				this.resume(proposal.sessionId, proposal.id)
 			return { status: 'resolved', proposal, ...(rewrite ? { rewrite } : {}) }
+		}
 		if (this.closing || this.resolving.has(proposalId))
 			throw chatError('stale_revision', '提议正在处理')
 		signal.throwIfAborted()
@@ -460,8 +470,18 @@ export class ChatService {
 			const result = await this.options.proposals.applyIfCurrent(
 				proposal,
 				signal,
+				(db, rewrite) => approvePending(db, proposal, rewrite),
 			)
-			if (result.status === 'stale') return { status: 'stale', proposal }
+			if (result.status === 'stale') {
+				const current = this.store.proposal(proposal.id)
+				return current.proposal.status === 'pending'
+					? { status: 'stale', proposal }
+					: {
+							status: 'resolved',
+							proposal: current.proposal,
+							...(current.rewrite ? { rewrite: current.rewrite } : {}),
+						}
+			}
 			if (result.status === 'restricted') return { ...result, proposal }
 			resolved = this.store.resolve(
 				proposal,
@@ -559,33 +579,41 @@ export class ChatService {
 		}
 	}
 
-	private resume(sessionId: string, proposalId: string) {
+	private resume(sessionId: string, proposalId?: string) {
 		if (this.closing || this.active.has(sessionId)) return
 		const rows = this.store.entries(sessionId)
-		const last = rows.find(
-			(row) =>
-				row.kind === 'message' &&
-				row.data.parts.some(
-					(part) => part.type === 'proposal' && part.proposal.id === proposalId,
-				),
-		)
-		if (
-			last?.kind !== 'message' ||
-			last.data.turn?.at(-1)?.role !== 'toolResult' ||
-			rows.some((row) => row.kind === 'message' && row.parentId === last.id)
-		)
+		for (const last of rows.toReversed()) {
+			if (
+				last.kind !== 'message' ||
+				last.data.status !== undefined ||
+				last.data.turn?.at(-1)?.role !== 'toolResult' ||
+				!last.data.parts.some(
+					(part) =>
+						part.type === 'proposal' &&
+						(proposalId === undefined || part.proposal.id === proposalId),
+				) ||
+				rows.some((row) => row.kind === 'message' && row.parentId === last.id)
+			)
+				continue
+			const message = this.store.project(last)
+			if (message.kind !== 'message') continue
+			const cards = message.parts.flatMap((part) =>
+				part.type === 'proposal' ? [part.proposal] : [],
+			)
+			if (cards.some((card) => card.status === 'pending')) continue
+			const user = rows.find(
+				(row) => row.kind === 'message' && row.id === last.parentId,
+			)
+			if (user?.kind !== 'message') continue
+			this.launch(
+				sessionId,
+				message,
+				last.data.turn,
+				last.id,
+				user.data.position,
+			)
 			return
-		const message = this.store.project(last)
-		if (message.kind !== 'message') return
-		const cards = message.parts.flatMap((part) =>
-			part.type === 'proposal' ? [part.proposal] : [],
-		)
-		if (cards.some((card) => card.status === 'pending')) return
-		const user = rows.find(
-			(row) => row.kind === 'message' && row.id === last.parentId,
-		)
-		if (user?.kind !== 'message') return
-		this.launch(sessionId, message, last.data.turn, last.id, user.data.position)
+		}
 	}
 
 	private display(run: Active): ChatMessage {

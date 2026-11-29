@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { formatVersion, projectFiles, type Style } from '@novelive/format/model'
 import type { ProviderLimiter } from '../agent/index.js'
+import type { CommitApproval } from '../chat/tools'
 import type { createConfigStore } from '../config'
 import type {
 	CommandInput,
@@ -920,10 +921,10 @@ export function createProduction(
 						queue.retryChapter(workId, chapterId)
 						return snapshot()
 					}),
-				redo: (chapterId: string) =>
+				redo: (chapterId: string, commitApproval?: CommitApproval) =>
 					runJob(async () => {
 						await refresh()
-						queue.redoChapter(workId, chapterId)
+						queue.redoChapter(workId, chapterId, commitApproval)
 						return snapshot()
 					}),
 				pickAssetCandidate: (assetId: string, candidateId: string) =>

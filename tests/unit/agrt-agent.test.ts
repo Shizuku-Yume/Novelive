@@ -1376,6 +1376,8 @@ describe('project database migrations', () => {
 				status TEXT NOT NULL DEFAULT 'queued', pause_reason TEXT, awaiting_task TEXT,
 				settings_rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
 			) STRICT`)
+			db.exec('CREATE TABLE run (run_id TEXT PRIMARY KEY) STRICT')
+			db.exec('CREATE TABLE task (task_id TEXT PRIMARY KEY) STRICT')
 			db.exec(`CREATE TABLE asset (
 				work_id TEXT NOT NULL REFERENCES work(work_id),
 				asset_key TEXT NOT NULL,

@@ -11,13 +11,14 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 7
+export const projectDatabaseVersion = 8
 
-const productionCheckpointSchema = [
-	`CREATE TABLE production_checkpoint (
+const checkpointTables = (stages: string) =>
+	[
+		`CREATE TABLE production_checkpoint (
 		task_id TEXT NOT NULL REFERENCES task(task_id) ON DELETE CASCADE,
 		run_id TEXT NOT NULL REFERENCES run(run_id),
-		stage TEXT NOT NULL CHECK (stage IN ('write','review','pick')),
+		stage TEXT NOT NULL CHECK (stage IN (${stages})),
 		input_revision TEXT NOT NULL,
 		manifest TEXT NOT NULL CHECK (json_valid(manifest)),
 		outcome TEXT NOT NULL CHECK (json_valid(outcome)),
@@ -25,7 +26,7 @@ const productionCheckpointSchema = [
 		started_at INTEGER NOT NULL,
 		PRIMARY KEY (task_id, run_id, stage)
 	) STRICT`,
-	`CREATE TABLE production_checkpoint_file (
+		`CREATE TABLE production_checkpoint_file (
 		task_id TEXT NOT NULL,
 		run_id TEXT NOT NULL,
 		stage TEXT NOT NULL,
@@ -35,7 +36,10 @@ const productionCheckpointSchema = [
 		PRIMARY KEY (task_id, run_id, stage, path),
 		FOREIGN KEY (task_id, run_id, stage) REFERENCES production_checkpoint(task_id, run_id, stage) ON DELETE CASCADE
 	) STRICT`,
-] as const
+	] as const
+const productionCheckpointSchema = checkpointTables(
+	"'write','review','pick','stage'",
+)
 
 const sqlLiterals = (values: readonly string[]) =>
 	values.map((value) => `'${value}'`).join(',')
@@ -340,7 +344,19 @@ const migrations: readonly Migration[] = [
 			'CREATE INDEX agent_run_workflow ON agent_run(work_id, workflow_id)',
 		],
 	},
-	{ version: 7, statements: productionCheckpointSchema },
+	{ version: 7, statements: checkpointTables("'write','review','pick'") },
+	{
+		version: 8,
+		statements: [
+			'ALTER TABLE production_checkpoint RENAME TO production_checkpoint_v7',
+			'ALTER TABLE production_checkpoint_file RENAME TO production_checkpoint_file_v7',
+			...productionCheckpointSchema,
+			'INSERT INTO production_checkpoint SELECT * FROM production_checkpoint_v7',
+			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v7',
+			'DROP TABLE production_checkpoint_file_v7',
+			'DROP TABLE production_checkpoint_v7',
+		],
+	},
 ]
 
 export function openProjectDatabase(path: string, create: boolean) {

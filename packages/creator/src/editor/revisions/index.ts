@@ -6,6 +6,7 @@ import {
 } from '@novelive/format/model'
 import { formatScene, type Scene } from '@novelive/format/script'
 import { pool } from '../../agent/index.js'
+import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type { RewriteProposal, RewriteRequest } from '../../contract/editor'
 import type { Project } from '../../project'
@@ -15,6 +16,7 @@ import {
 	contentRevision,
 	recordHistory,
 	withResourceLock,
+	writeAuditedFiles,
 } from '../history/storage'
 
 /** The production session pieces that revisions reuse: writer, artist and scheduler. */
@@ -30,7 +32,7 @@ export interface RevisionWorker {
 		signal: AbortSignal,
 	): Promise<ImageJobResult>
 	adoptImage(assetId: string, source: string): Promise<string>
-	redo(chapterId: string): Promise<unknown>
+	redo(chapterId: string, commitApproval?: CommitApproval): Promise<unknown>
 	/** Configured image concurrency bounding multi-candidate regeneration. */
 	imageConcurrency?: number | (() => number | Promise<number>)
 }
@@ -60,6 +62,7 @@ export class CreativeRevisions {
 	async rewriteScene(
 		request: RewriteRequest,
 		signal = new AbortController().signal,
+		commitApproval?: CommitApproval,
 	): Promise<RewriteProposal> {
 		const before = await this.currentScene(request)
 		const sourceIds = request.sourceIds ?? before.scene.sourceIds
@@ -85,13 +88,16 @@ export class CreativeRevisions {
 			expectedRevision,
 			hunks,
 		}
-		await this.project.writeFile(
-			rewriteFile(proposal.proposalId),
-			JSON.stringify({
-				proposal,
-				nvs: before.scene.nvs,
-			} satisfies StoredRewrite),
-		)
+		const path = rewriteFile(proposal.proposalId)
+		const content = JSON.stringify({
+			proposal,
+			nvs: before.scene.nvs,
+		} satisfies StoredRewrite)
+		if (commitApproval)
+			await writeAuditedFiles(this.project, [[path, content]], () =>
+				commitApproval(this.project.database, proposal),
+			)
+		else await this.project.writeFile(path, content)
 		return proposal
 	}
 
@@ -233,14 +239,17 @@ export class CreativeRevisions {
 		)
 	}
 
-	async redoChapter(input: {
-		workId: string
-		chapterId: string
-		expectedRevision: string
-	}) {
+	async redoChapter(
+		input: {
+			workId: string
+			chapterId: string
+			expectedRevision: string
+		},
+		commitApproval?: CommitApproval,
+	) {
 		return this.editor.whileCurrent(input, async () => {
 			await this.requireRedoSource(input.chapterId)
-			return this.worker.redo(input.chapterId)
+			return this.worker.redo(input.chapterId, commitApproval)
 		})
 	}
 

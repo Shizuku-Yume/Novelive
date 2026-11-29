@@ -186,7 +186,7 @@ export function initialAgentPayloadBudget<I extends InputLike, O>(
 			},
 		],
 		model.contextWindow,
-		spec.budget.outputTokens ?? model.maxTokens,
+		Math.min(spec.budget.outputTokens ?? model.maxTokens, model.maxTokens),
 	)
 }
 
@@ -902,10 +902,11 @@ async function execute<I extends InputLike, O>(
 			(forced()
 				? (spec.budget.forcedOutputTokens ?? spec.budget.outputTokens)
 				: spec.budget.outputTokens) ?? model.maxTokens
-		const requested =
-			execution.policy.maxOutputTokens !== undefined
-				? Math.min(baseRequested, execution.policy.maxOutputTokens)
-				: baseRequested
+		const requested = Math.min(
+			baseRequested,
+			model.maxTokens,
+			execution.policy.maxOutputTokens ?? model.maxTokens,
+		)
 		const fitted = fitAgentInput(
 			context,
 			model.contextWindow,

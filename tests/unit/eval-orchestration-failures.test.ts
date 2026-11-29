@@ -618,8 +618,8 @@ describe('orchestration failure evals', () => {
 		})
 	})
 
-	describe('6. specialist failure in parallel fan-out', () => {
-		it('preserves successful findings and distinguishes exhaustion from sibling HTTP failure', async () => {
+	describe('6. partial specialist failure in parallel fan-out', () => {
+		it('preserves done and partial specialist outcomes when a sibling specialist fails with HTTP 500', async () => {
 			using db = openProjectDatabase(join(directory, 'project.db'), true)
 			seedWork(db)
 
@@ -667,7 +667,7 @@ describe('orchestration failure evals', () => {
 					})
 				}
 				if (system.includes('continuity checker')) {
-					// Never submits findings and exhausts the turn budget.
+					// Never submits findings — exhausts turns into partial/incomplete.
 					return textSse('仍在核对中，未调用提交工具。')
 				}
 				// bible_auditor fails with a transport error.
@@ -700,9 +700,7 @@ describe('orchestration failure evals', () => {
 
 			expect(text).toContain('[investigator] 核查芸娘首次出场')
 			expect(text).toContain(`第一章确有芸娘出场。 [${evidenceId}]`)
-			expect(text).toContain(
-				'[continuity_checker] 核对前后称呼 (failed)\nDelegation failed: turn budget exhausted',
-			)
+			expect(text).toContain('[continuity_checker] 核对前后称呼 (incomplete)')
 			expect(text).toContain(
 				'[bible_auditor] 审计设定集条目\nDelegation failed:',
 			)

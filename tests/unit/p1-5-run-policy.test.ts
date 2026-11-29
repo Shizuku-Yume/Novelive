@@ -497,14 +497,17 @@ describe('Kernel and transport integration with RunPolicy', () => {
 	test('ChatModels.run respects RunPolicy deadlineMs and throws timed_out', async () => {
 		const models = new ChatModels({
 			mode: 'replay',
-			fetch: (_input, init) =>
+			fetch: (input, init) =>
 				new Promise<Response>((_resolve, reject) => {
-					init?.signal?.addEventListener(
+					const signal =
+						init?.signal ??
+						(input instanceof Request ? input.signal : undefined)
+					signal?.throwIfAborted()
+					signal?.addEventListener(
 						'abort',
 						() =>
 							reject(
-								init.signal?.reason ??
-									new DOMException('Aborted', 'AbortError'),
+								signal.reason ?? new DOMException('Aborted', 'AbortError'),
 							),
 						{ once: true },
 					)
@@ -523,6 +526,8 @@ describe('Kernel and transport integration with RunPolicy', () => {
 				},
 				{ role: 'user', content: 'hello', timestamp: Date.now() },
 				() => {},
+				undefined,
+				undefined,
 				{ deadlineMs: 25, retryOwner: 'none', maxRetries: 0 },
 			),
 		).rejects.toSatisfy(
@@ -877,7 +882,11 @@ describe('Subagent distinct outcomes and capability probing', () => {
 		expect(text).toContain('[investigator] timeout task (timed out)')
 		expect(text).toContain('Delegation timed out: Exceeded 120s deadline')
 		expect(text).toContain('[investigator] blocked task (policy blocked)')
-		expect(text).toContain('[investigator] failed task (failed)')
+		expect(text).toContain('Reason: Moderation filter triggered')
+		expect(text).toContain('[investigator] failed task')
+		expect(text).toContain(
+			'Delegation failed: Budget exhausted with no accepted items',
+		)
 	})
 
 	test('testTextConnection and probeTextCapabilities report forced_tool, strict_schema, and cancel', async () => {

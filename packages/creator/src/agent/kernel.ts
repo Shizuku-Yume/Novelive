@@ -519,7 +519,14 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 				args: summarizeArguments(args),
 			})
 		},
-		recordToolResult(toolName, isError, durationMs, toolCallId, evidenceId, read) {
+		recordToolResult(
+			toolName,
+			isError,
+			durationMs,
+			toolCallId,
+			evidenceId,
+			read,
+		) {
 			emit('tool_result', {
 				tool: toolName,
 				toolCallId,

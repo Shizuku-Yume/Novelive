@@ -16,7 +16,6 @@ import {
 import type { CommandInput, CommandOutput, Proposal } from '../contract'
 import { buildTextModel, type TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
-import { createReplayFetch } from '../replay'
 import { createTaskBudget, type TaskBudgetLimits } from '../usage'
 import { ChatAttachments } from './attachments'
 import { renderSummarySection } from './compaction'
@@ -104,7 +103,9 @@ export interface ChatOptions {
 	 * Unlike `readTools` entries these are not shared with sub-agents: drafting
 	 * spends the fast model and belongs to the main loop only.
 	 */
-	organizerTools?: AgentTool[]
+	organizerTools?:
+		| AgentTool[]
+		| ((context: { fetch: typeof globalThis.fetch }) => AgentTool[])
 	proposals?: ProposalActions
 	/**
 	 * Specialist sub-agent models resolved from the configured roles
@@ -774,9 +775,13 @@ export class ChatService {
 			// Proposals made in the current run, keyed by tool call; the batch is
 			// aggregated after the whole tool batch finishes (spec §4.7).
 			const batchProposals = new Map<string, Proposal>()
+			const organizerTools =
+				typeof this.options.organizerTools === 'function'
+					? this.options.organizerTools({ fetch: runFetch })
+					: (this.options.organizerTools ?? [])
 			const tools = [
 				...this.reads,
-				...(this.options.organizerTools ?? []),
+				...organizerTools,
 				this.recallTool(sessionId),
 				...(this.options.proposals
 					? proposalTools(async (toolCallId, intent) => {
@@ -1159,7 +1164,13 @@ export class ChatService {
 				historyHead === null &&
 				this.options.titleModel
 			)
-				retitled = await this.retitle(sessionId, user, run.message, signal)
+				retitled = await this.retitle(
+					sessionId,
+					user,
+					run.message,
+					signal,
+					runFetch,
+				)
 		} catch (error) {
 			status = signal.aborted ? 'cancelled' : 'failed'
 			const reason = signal.aborted
@@ -1228,6 +1239,7 @@ export class ChatService {
 		user: { parts: Part[]; at: number },
 		assistant: ChatMessage,
 		signal: AbortSignal,
+		fetchOverride?: typeof globalThis.fetch,
 	): Promise<string | undefined> {
 		try {
 			if (this.store.session(sessionId).title !== '新会话') return undefined
@@ -1241,6 +1253,13 @@ export class ChatService {
 				.join('\n')
 				.trim()
 			if (!this.options.titleModel) return undefined
+			const titleFetch =
+				fetchOverride ??
+				(this.options.limiter
+					? this.options.limiter.wrapFetch(this.models.transportFetch, {
+							priority: 'background',
+						})
+					: this.models.transportFetch)
 			const title = await generateSessionTitle(
 				await this.options.titleModel(),
 				{
@@ -1252,8 +1271,8 @@ export class ChatService {
 					sessionId,
 					signal,
 					db: this.options.database,
-					// Titles ride the same replay/cassette transport as the chat loop.
-					fetch: createReplayFetch(this.options.replay),
+					// Titles ride the shared chat budget, provider limiter, and replay transport.
+					fetch: titleFetch,
 				},
 			)
 			if (!title) return undefined

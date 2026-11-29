@@ -392,7 +392,10 @@ export async function projectChat(
 				config.resolveRoleModel('director'),
 				config.resolveTextConcurrency(),
 			])
-			const fetch = createReplayFetch(replay)
+			const baseFetch = createReplayFetch(replay)
+			const fetch = options?.limiter
+				? options.limiter.wrapFetch(baseFetch, { priority: 'background' })
+				: baseFetch
 			const run = async () => {
 				const result = await withUsage(project, workId, 'synthesize', () =>
 					prepareVolume(project, volumeId, {
@@ -489,10 +492,11 @@ export async function projectChat(
 			summaryModel: () => config.resolveTextModel('fast'),
 			titleModel: () => config.resolveRoleModel('organizer'),
 			language,
-			organizerTools: [
+			organizerTools: ({ fetch }) => [
 				draftRulesTool({
 					workId,
 					db: project.database,
+					fetch,
 					model: () => config.resolveRoleModel('organizer'),
 					source: async ({ chapterId }) => {
 						const work = await project.read(

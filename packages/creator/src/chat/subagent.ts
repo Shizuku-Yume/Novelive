@@ -170,6 +170,7 @@ function subagentSpec(
 		task: () =>
 			'Investigate the goal with the read-only tools and submit your findings through the submit_findings tool.',
 		tools,
+		verifyReadsOnReuse: true,
 		output: findingsOutputSchema,
 		budget: { turns: 15, softAt: 11 },
 		onExhausted: 'finalize',

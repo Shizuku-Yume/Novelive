@@ -339,6 +339,66 @@ describe('agent kernel', () => {
 		}
 	})
 
+	it('reuses journal results without replaying tools over run-local state', async () => {
+		const db = openDb(directory)
+		let staged = 'opening'
+		const spec = makeSpec({
+			tools: [
+				{
+					name: 'stage_state',
+					label: 'stage_state',
+					description: 'Stage built from directives submitted so far.',
+					parameters: obj({}),
+					execute: async () => ({
+						content: [{ type: 'text' as const, text: staged }],
+						details: undefined,
+					}),
+				},
+			],
+		})
+		try {
+			seedWork(db)
+			const first = registerFauxProvider({ api: 'agrt-journal-local' })
+			try {
+				first.setResponses([
+					fauxAssistantMessage(fauxToolCall('stage_state', {}), {
+						stopReason: 'toolUse',
+					}),
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				])
+				const a = await runAgent(
+					spec,
+					{ chapter: 'ch01' },
+					ctxFor(first, { db }),
+				)
+				expect(a.status).toBe('ok')
+				expect(first.state.callCount).toBe(2)
+			} finally {
+				first.unregister()
+			}
+			// The run-local state the tool read has moved on; without
+			// verifyReadsOnReuse the finished run is still reused verbatim.
+			staged = 'after directives'
+			const second = registerFauxProvider({ api: 'agrt-journal-local' })
+			try {
+				second.setResponses([])
+				const b = await runAgent(
+					spec,
+					{ chapter: 'ch01' },
+					ctxFor(second, { db }),
+				)
+				expect(b.status).toBe('ok')
+				expect(second.state.callCount).toBe(0)
+			} finally {
+				second.unregister()
+			}
+		} finally {
+			db.close()
+		}
+	})
+
 	it('retries the whole turn after a stream interruption before any finish executed', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-interrupt' })
 		try {

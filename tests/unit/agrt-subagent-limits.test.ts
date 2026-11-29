@@ -351,12 +351,58 @@ test('shared ProviderLimiter enforces cross-entry concurrency, prioritizes chat 
 	await expect(cancelledReq).rejects.toThrow('cancelled before dispatch')
 
 	prod1Gate.resolve()
-	await Promise.all([prod1, prod2, chat1])
+	const [r1, r2, r3] = await Promise.all([
+		prod1.then((r) => r.text()),
+		prod2.then((r) => r.text()),
+		chat1.then((r) => r.text()),
+	])
+	expect([r1, r2, r3].every((body) => body.includes('"ok":true'))).toBe(true)
 
 	expect(maxInFlightA).toBe(1)
 	expect(networkCalls).toBe(3)
 	// Interactive chat jumped ahead of queued background production!
 	expect(order).toEqual(['prod-1', 'chat-1', 'prod-2'])
+
+	// Verify slow JSON/image response bodies keep holding the provider slot until body read finishes.
+	const bodyGate = Promise.withResolvers<void>()
+	let secondStarted = false
+	const slowBodyFetch = limiter.wrapFetch(
+		async (input) => {
+			const tag = new Request(input).headers.get('x-tag')
+			if (tag === 'img-1') {
+				const stream = new ReadableStream<Uint8Array>({
+					async start(controller) {
+						controller.enqueue(new TextEncoder().encode('{"data":['))
+						await bodyGate.promise
+						controller.enqueue(
+							new TextEncoder().encode('{"b64_json":"AAAA"}]}'),
+						)
+						controller.close()
+					},
+				})
+				return new Response(stream, {
+					headers: { 'content-type': 'application/json' },
+				})
+			}
+			secondStarted = true
+			return new Response(JSON.stringify({ data: [] }), {
+				headers: { 'content-type': 'application/json' },
+			})
+		},
+		{ priority: 'background' },
+	)
+	const img1 = await slowBodyFetch('https://provider-b.invalid/v1/images', {
+		headers: { 'x-tag': 'img-1' },
+	})
+	const img2Promise = slowBodyFetch('https://provider-b.invalid/v1/images', {
+		headers: { 'x-tag': 'img-2' },
+	})
+	await new Promise((r) => setTimeout(r, 15))
+	expect(secondStarted).toBe(false)
+	bodyGate.resolve()
+	await img1.json()
+	await (await img2Promise).json()
+	expect(secondStarted).toBe(true)
 })
 
 test('TaskBudget enforces resource-unit caps when pricing is unknown and tracks cost when known', async () => {

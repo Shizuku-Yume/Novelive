@@ -375,8 +375,7 @@ export function createProviderLimiter(
 				hold.catch(() => {})
 				try {
 					const response = await baseFetch(request, init)
-					const contentType = response.headers.get('content-type') ?? ''
-					if (response.body && contentType.includes('text/event-stream')) {
+					if (response.body) {
 						const reader = response.body.getReader()
 						const guarded = new ReadableStream<Uint8Array>({
 							async pull(controller) {

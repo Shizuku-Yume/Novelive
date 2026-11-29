@@ -1,4 +1,11 @@
 {
+	"复用已有结果": "Reuse an existing result",
+	"本次未启用复用": "Reuse is disabled for this run",
+	"未找到可复用结果": "No reusable result found",
+	"第 {{count}} 次尝试 · 首次输出 {{output}} 毫秒": "Attempt {{count}} · first output in {{output}} ms",
+	"第 {{count}} 次尝试完成": "Attempt {{count}} completed",
+	"模型尝试": "Model attempt",
+	"结果复用": "Result reuse",
 	"{{tool}} 完成": "{{tool}} finished",
 	"{{tool}} 返回错误": "{{tool}} returned an error",
 	"上一页": "Previous page",

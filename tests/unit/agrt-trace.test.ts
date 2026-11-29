@@ -17,6 +17,7 @@ import {
 	type AgentSpec,
 	runAgent,
 } from '../../packages/creator/src/agent/index.js'
+import { startAgentRun } from '../../packages/creator/src/agent/kernel.js'
 import {
 	agentRunStats,
 	listAgentRunStages,
@@ -26,7 +27,13 @@ import {
 	readRunCommand,
 } from '../../packages/creator/src/agent/trace.js'
 import { commands } from '../../packages/creator/src/contract/index.js'
+import {
+	buildTextModel,
+	createTextStream,
+} from '../../packages/creator/src/models/text/index.js'
 import { openProjectDatabase } from '../../packages/creator/src/project/database.js'
+import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter/index.js'
+import { kernelSseTurn } from '../fixtures/kernel-sse.js'
 
 const outputSchema = obj({
 	summary: str(),
@@ -120,6 +127,260 @@ describe('agent trace read model', () => {
 	})
 	afterEach(async () => {
 		await rm(directory, { recursive: true, force: true })
+	})
+
+	it('records a cache hit under its current parent without copying the cached result', async () => {
+		const db = openDb(directory)
+		const provider = registerFauxProvider({ api: 'agrt-trace-cache' })
+		try {
+			seedWork(db)
+			provider.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall('submit_preview', { summary: '摘要', evidence: [] }),
+					{ stopReason: 'toolUse' },
+				),
+			])
+			const spec = makeSpec()
+			const input = { chapter: 'ch01' }
+			const original = await runAgent(spec, input, ctxFor(provider, { db }))
+			const parent = startAgentRun({
+				prompt: { id: 'test.synthesis', version: 1 },
+				role: 'fast',
+				scope: { workId: 'w1', stage: 'synthesis', key: 'synthesis:ch01' },
+				model: provider.getModel(),
+				input,
+				db,
+			})
+			const reused = await runAgent(
+				spec,
+				input,
+				ctxFor(provider, { db, parentRunId: parent.runId }),
+			)
+			parent.finalize('ok')
+			expect(reused).toEqual(original)
+			expect(provider.state.callCount).toBe(1)
+			const hits = listAgentRuns(db, { workId: 'w1' }).runs.filter(
+				(run) => run.parentRunId === parent.runId,
+			)
+			expect(hits).toHaveLength(1)
+			const hit = readAgentRun(db, 'w1', hits[0].runId, { detail: 'full' })
+			expect(hit?.summary).toMatchObject({
+				workflowId: parent.runId,
+				reusedFromRunId: original.runId,
+				stage: 'preview',
+			})
+			expect(hit?.result).toBeUndefined()
+			expect(hit?.events).toMatchObject([
+				{
+					kind: 'cache',
+					payload: { decision: 'hit', reason: 'matching_result' },
+				},
+			])
+			expect(await runAgent(spec, input, ctxFor(provider, { db }))).toEqual(
+				original,
+			)
+			expect(provider.state.callCount).toBe(1)
+		} finally {
+			provider.unregister()
+			db.close()
+		}
+	})
+
+	it('records unresolved issues when reusing a partial result without copying the result', async () => {
+		const db = openDb(directory)
+		const provider = registerFauxProvider({ api: 'agrt-trace-partial-cache' })
+		try {
+			seedWork(db)
+			const issue = { pointer: '/evidence/0', reason: 'Evidence is missing' }
+			provider.setResponses(
+				Array.from({ length: 4 }, () =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', {
+							summary: '摘要',
+							evidence: ['p1'],
+						}),
+						{ stopReason: 'toolUse' },
+					),
+				),
+			)
+			const spec = makeSpec({
+				verify: (output) => ({
+					accepted: { ...output, evidence: [] },
+					rejected: [{ ...issue, item: output.evidence[0] }],
+				}),
+			})
+			const input = { chapter: 'ch01' }
+			const original = await runAgent(spec, input, ctxFor(provider, { db }))
+			expect(original).toMatchObject({ status: 'partial', unresolved: [issue] })
+			const requests = provider.state.callCount
+			expect(await runAgent(spec, input, ctxFor(provider, { db }))).toEqual(
+				original,
+			)
+			expect(provider.state.callCount).toBe(requests)
+			const hit = listAgentRuns(db, { workId: 'w1' }).runs.find(
+				(run) => run.reusedFromRunId === original.runId,
+			)
+			expect(hit).toMatchObject({ status: 'partial', unresolvedCount: 1 })
+			if (!hit) throw new Error('Missing cache hit')
+			expect(
+				readAgentRun(db, 'w1', hit.runId, { detail: 'full' }),
+			).toMatchObject({
+				result: undefined,
+				unresolved: [issue],
+			})
+		} finally {
+			provider.unregister()
+			db.close()
+		}
+	})
+
+	it('links a chapter workflow across a cached write and streamed review with an HTTP retry', async () => {
+		const db = openDb(directory)
+		const provider = registerFauxProvider({ api: 'agrt-trace-workflow' })
+		try {
+			seedWork(db)
+			const input = { chapter: 'ch01' }
+			const write = makeSpec({
+				scope: { workId: 'w1', stage: 'writing', key: 'writing:ch01' },
+			})
+			provider.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall('submit_preview', { summary: '摘要', evidence: [] }),
+					{ stopReason: 'toolUse' },
+				),
+			])
+			const original = await runAgent(write, input, ctxFor(provider, { db }))
+			const model = buildTextModel({
+				baseUrl: 'https://relay.invalid/v1',
+				apiKey: 'offline-placeholder',
+				format: 'openai-completions',
+				model: 'devin-swe-2-1',
+				contextWindow: 4096,
+				compat: 'auto',
+			})
+			let calls = 0
+			const stream = createTextStream({
+				streaming: true,
+				fetch: async () =>
+					++calls === 1
+						? new Response('', {
+								status: 429,
+								headers: { 'retry-after-ms': '1' },
+							})
+						: kernelSseTurn('not persisted as telemetry', [
+								{
+									name: 'submit_preview',
+									args: { summary: '摘要', evidence: [] },
+								},
+							]),
+			})
+			const review = makeSpec({
+				scope: { workId: 'w1', stage: 'review', key: 'review:ch01' },
+			})
+			const reviewContext: AgentContext = {
+				model,
+				stream: (current, context, options) =>
+					stream(current, context, {
+						...options,
+						apiKey: 'offline-placeholder',
+					} as Parameters<typeof stream>[2]),
+				db,
+			}
+			const queue = new ChapterScheduler(db, {
+				async write({ signal }) {
+					await runAgent(write, input, ctxFor(provider, { db, signal }))
+				},
+				async review({ signal }) {
+					await runAgent(review, input, { ...reviewContext, signal })
+				},
+				async stage() {
+					return []
+				},
+				async isDrawn() {
+					return false
+				},
+				async draw() {
+					throw new Error('Unexpected draw')
+				},
+				async pickAssetCandidate() {
+					throw new Error('Unexpected pick')
+				},
+				async placeholder() {
+					throw new Error('Unexpected placeholder')
+				},
+			})
+			let workflowId: string
+			try {
+				queue.start('w1', ['ch01'])
+				queue.confirmVisual('w1')
+				await queue.idle()
+				const [workflow] = queue.runLog('w1')
+				workflowId = workflow.runId
+				expect(workflow.steps.map((step) => step.status)).toEqual([
+					'completed',
+					'completed',
+					'completed',
+				])
+			} finally {
+				queue.dispose()
+			}
+			expect(provider.state.callCount).toBe(1)
+			expect(calls).toBe(2)
+			const workflowRuns = listRunsCommand(db, {
+				workId: 'w1',
+				workflowId,
+			}).runs
+			expect(workflowRuns).toHaveLength(2)
+			expect(workflowRuns).toContainEqual(
+				expect.objectContaining({
+					workflowId,
+					stage: 'writing',
+					reusedFromRunId: original.runId,
+				}),
+			)
+			const reviewRun = workflowRuns.find((run) => run.stage === 'review')
+			expect(reviewRun?.status).toBe('ok')
+			const detail = readAgentRun(db, 'w1', reviewRun?.runId ?? '')
+			const events = detail?.events ?? []
+			const attempts = events.filter((event) => event.kind === 'model_attempt')
+			expect(attempts).toHaveLength(2)
+			const call = events.find((event) => event.kind === 'request')
+				?.payload as {
+				modelCallId: string
+			}
+			expect(call.modelCallId).toEqual(expect.any(String))
+			expect(attempts.map((event) => event.payload)).toMatchObject([
+				{
+					modelCallId: call.modelCallId,
+					attempt: 1,
+					status: 'http_error',
+					httpStatus: 429,
+				},
+				{
+					modelCallId: call.modelCallId,
+					attempt: 2,
+					status: 'completed',
+					firstTokenMs: expect.any(Number),
+					retryReason: 'transport',
+					streamed: true,
+				},
+			])
+			expect(attempts[0].payload).not.toMatchObject({
+				modelAttemptId: (attempts[1].payload as { modelAttemptId: string })
+					.modelAttemptId,
+			})
+			expect(
+				events.find((event) => event.kind === 'tool_call')?.payload,
+			).toMatchObject({
+				modelCallId: call.modelCallId,
+				toolCallId: 'call_fixture_0',
+			})
+			expect(detail?.stats.retries).toBe(1)
+			expect(JSON.stringify(events)).not.toContain('not persisted as telemetry')
+		} finally {
+			provider.unregister()
+			db.close()
+		}
 	})
 
 	it('lists journal runs newest-first with usage, prompt version and outcome', async () => {

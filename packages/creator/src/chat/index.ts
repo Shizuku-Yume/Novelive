@@ -2,21 +2,30 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core'
 import { contentText, type Message } from '@earendil-works/pi-ai'
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
+	estimateContextTokens,
+	estimateMessageTokens,
+} from '@earendil-works/pi-ai/utils/estimate'
+import {
+	AgentRunError,
 	AgentRunJournal,
 	type AgentRunRecorder,
+	classifyRunError,
 	liveAgentRunIds,
 	loadPrompt,
+	type ProviderLimiter,
+	pool,
+	type RunPolicy,
 	startAgentRun,
 	stubOldToolResults,
 } from '../agent/index.js'
+import { withAgentWorkflow } from '../agent/trace-context.js'
 import type { CommandInput, CommandOutput, Proposal } from '../contract'
 import { buildTextModel, type TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
-import { createReplayFetch } from '../replay'
+import { createTaskBudget, type TaskBudgetLimits } from '../usage'
 import { ChatAttachments } from './attachments'
-import { renderSummarySection } from './compaction'
+import { type CompactionSummary, renderSummarySection } from './compaction'
 import { ChatModels } from './model'
 import { generateSessionTitle } from './organizer'
 import {
@@ -31,8 +40,10 @@ import {
 	type Turn,
 } from './store'
 import {
+	defaultSubagentLimits,
 	runSubagent,
 	type SubagentDispatch,
+	type SubagentLimits,
 	type SubagentModels,
 	spawnTool,
 	subagentRoles,
@@ -41,12 +52,13 @@ import {
 	checkProposal,
 	type JobOutcome,
 	type ProposalActions,
-	type ProposalJob,
 	proposalTools,
 } from './tools'
 import {
 	assistantParts,
+	type CompactionCut,
 	type Conversation,
+	type ConversationGroup,
 	compactionCut,
 	conversation,
 	livePendingProposals,
@@ -55,7 +67,12 @@ import {
 } from './transcript'
 
 export { registerChat } from './register'
-export type { SubagentDispatch, SubagentModels, SubagentRole } from './subagent'
+export type {
+	SubagentDispatch,
+	SubagentLimits,
+	SubagentModels,
+	SubagentRole,
+} from './subagent'
 export type {
 	PreparedProposal,
 	ProposalActions,
@@ -95,7 +112,9 @@ export interface ChatOptions {
 	 * Unlike `readTools` entries these are not shared with sub-agents: drafting
 	 * spends the fast model and belongs to the main loop only.
 	 */
-	organizerTools?: AgentTool[]
+	organizerTools?:
+		| AgentTool[]
+		| ((context: { fetch: typeof globalThis.fetch }) => AgentTool[])
 	proposals?: ProposalActions
 	/**
 	 * Specialist sub-agent models resolved from the configured roles
@@ -103,6 +122,16 @@ export interface ChatOptions {
 	 * absent here are excluded from `spawn_agent`.
 	 */
 	children?: SubagentModels
+	/** Per-batch/per-run fan-out, concurrency, and timeout limits for sub-agents. */
+	subagentLimits?: SubagentLimits
+	/** Shared task-level resource budget across the controller and all sub-agents. */
+	taskBudget?: TaskBudgetLimits
+	/** Optional cross-entry provider concurrency limiter shared with production. */
+	limiter?: ProviderLimiter
+	/** Optional reliability policy overrides for main chat runs. */
+	runPolicy?: Omit<RunPolicy, 'signal'>
+	/** Optional reliability policy overrides for specialist sub-agents. */
+	subagentPolicy?: Omit<RunPolicy, 'signal'>
 	replay?: ReplayOptions
 	emit(event: ChatEvent): void
 	onError?(error: unknown): void
@@ -123,6 +152,48 @@ const mainPromptAsset = loadPrompt('chat.main')
 
 function headOf(rows: ReturnType<ChatStore['entries']>) {
 	return rows.findLast((row) => row.kind === 'message')?.id ?? null
+}
+
+function recallExcerpt(text: string, terms: RegExp[]): string | undefined {
+	const hits = terms.map((term) => term.exec(text))
+	if (hits.some((hit) => !hit)) return undefined
+	const limit = 1200
+	if (text.length <= limit) return text
+	const ranges = hits.flatMap((hit) =>
+		hit ? [{ start: hit.index, end: hit.index + hit[0].length }] : [],
+	)
+	const first = Math.min(...ranges.map(({ start }) => start))
+	const last = Math.max(...ranges.map(({ end }) => end))
+	if (last <= limit) return `${text.slice(0, limit)}…`
+	const around = (start: number, end: number, width: number) => {
+		const from = Math.min(
+			text.length - width,
+			Math.max(0, start - Math.max(0, Math.floor((width - (end - start)) / 2))),
+		)
+		const to = from + width
+		return { from, to }
+	}
+	const windows =
+		last - first <= limit
+			? [around(first, last, limit)]
+			: ranges
+					.slice(0, Math.floor(limit / 2))
+					.map(({ start, end }, _, selected) =>
+						around(start, end, Math.floor(limit / selected.length) - 1),
+					)
+					.sort((a, b) => a.from - b.from)
+	const merged: typeof windows = []
+	for (const window of windows) {
+		const previous = merged.at(-1)
+		if (previous && window.from <= previous.to)
+			previous.to = Math.max(previous.to, window.to)
+		else merged.push(window)
+	}
+	return [
+		merged[0].from > 0 ? '…' : '',
+		merged.map(({ from, to }) => text.slice(from, to)).join('…'),
+		merged.at(-1)?.to === text.length ? '' : '…',
+	].join('')
 }
 
 function reminder(text: string): AgentMessage {
@@ -187,6 +258,7 @@ export class ChatService {
 		{ sessionId: string | null; task: Promise<Resolution> }
 	>()
 	private readonly jobs = new Map<Promise<void>, AbortController>()
+	private readonly readyJobs = new Set<string>()
 	private closing = false
 	private readonly reads: AgentTool[]
 
@@ -201,6 +273,7 @@ export class ChatService {
 			mainPromptAsset.ref.id,
 			{ excludeRunIds: liveAgentRunIds() },
 		)
+		this.restoreJobs()
 	}
 
 	list() {
@@ -244,6 +317,7 @@ export class ChatService {
 		this.requireIdle(sessionId)
 		const attachments = this.store.attachments(sessionId)
 		this.store.delete(sessionId)
+		this.readyJobs.delete(sessionId)
 		await Promise.allSettled(
 			attachments.map((attachment) => this.attachments.remove(attachment)),
 		)
@@ -312,12 +386,16 @@ export class ChatService {
 		return { headId: message.id }
 	}
 
-	private requireIdle(sessionId: string) {
-		if (
+	private busy(sessionId: string) {
+		return (
 			this.closing ||
 			this.active.has(sessionId) ||
 			[...this.resolving.values()].some((run) => run.sessionId === sessionId)
 		)
+	}
+
+	private requireIdle(sessionId: string) {
+		if (this.busy(sessionId))
 			throw chatError('stale_revision', '会话正在处理，请等待当前请求结束')
 	}
 
@@ -333,10 +411,12 @@ export class ChatService {
 	async close() {
 		this.closing = true
 		for (const run of this.active.values()) run.controller.abort()
+		await Promise.allSettled(
+			[...this.resolving.values()].map((run) => run.task),
+		)
 		for (const controller of this.jobs.values()) controller.abort()
 		await Promise.allSettled([
 			...[...this.active.values()].map((run) => run.task),
-			...[...this.resolving.values()].map((run) => run.task),
 			...this.jobs.keys(),
 		])
 	}
@@ -372,6 +452,7 @@ export class ChatService {
 			return await task
 		} finally {
 			this.resolving.delete(proposalId)
+			if (proposal.sessionId) this.injectJobResult(proposal.sessionId)
 		}
 	}
 
@@ -406,9 +487,14 @@ export class ChatService {
 				'approved',
 				undefined,
 				result.rewrite,
+				proposal.sessionId && result.job
+					? { jobId: result.job.jobId }
+					: undefined,
 			)
-			if (result.status === 'applied' && result.job)
-				this.trackJob(proposal, result.job)
+			const { sessionId } = resolved.proposal
+			const job = result.job
+			if (sessionId && job)
+				this.trackJob(sessionId, proposal.id, (signal) => job.watch(signal))
 		} else {
 			resolved = this.store.resolve(proposal, 'rejected', decision.reason)
 		}
@@ -420,21 +506,37 @@ export class ChatService {
 		}
 	}
 
-	/**
-	 * Follow a workflow started by an approved proposal. The watcher runs in the
-	 * background; when it settles, the outcome is written back into the session
-	 * as a `<job-result job="…" status="…">` user message and the controller
-	 * wakes to report it (spec §4.7 任务交接). Watchers end with the service:
-	 * closing the chat aborts them, and a result for a deleted session is dropped.
-	 */
-	private trackJob(proposal: Proposal, job: ProposalJob) {
-		const sessionId = proposal.sessionId
-		if (!sessionId) return
+	private restoreJobs() {
+		for (const job of this.store.jobs()) {
+			if (job.outcome) {
+				this.readyJobs.add(job.sessionId)
+				continue
+			}
+			const { proposal } = this.store.proposal(job.proposalId)
+			this.trackJob(
+				job.sessionId,
+				job.proposalId,
+				async (signal) =>
+					(await this.options.proposals?.recoverJob?.(
+						proposal,
+						job.startedAt,
+						signal,
+					)) ?? { status: 'cancelled', summary: '工作流因创作端重启而中断' },
+			)
+		}
+		for (const sessionId of this.readyJobs) this.injectJobResult(sessionId)
+	}
+
+	private trackJob(
+		sessionId: string,
+		proposalId: string,
+		watch: (signal: AbortSignal) => Promise<JobOutcome>,
+	) {
 		const controller = new AbortController()
 		const task = (async () => {
 			let outcome: JobOutcome
 			try {
-				outcome = await job.watch(controller.signal)
+				outcome = await watch(controller.signal)
 			} catch (error) {
 				if (controller.signal.aborted) return
 				outcome = {
@@ -442,99 +544,37 @@ export class ChatService {
 					summary: `工作流出错：${error instanceof Error ? error.message : String(error)}`,
 				}
 			}
-			if (controller.signal.aborted || this.closing) return
 			try {
-				await this.injectJobResult(
-					sessionId,
-					job.jobId,
-					outcome,
-					controller.signal,
-				)
+				if (this.store.finishJob(proposalId, outcome)) {
+					this.readyJobs.add(sessionId)
+					this.injectJobResult(sessionId)
+				}
 			} catch (error) {
-				if (!this.closing && !controller.signal.aborted)
-					this.options.onError?.(error)
+				this.options.onError?.(error)
 			}
 		})()
 		this.jobs.set(task, controller)
 		void task.finally(() => this.jobs.delete(task))
 	}
 
-	/**
-	 * Append a synthetic user message carrying the job outcome and launch the
-	 * controller on it. The injection must not be lost — the controller owes the
-	 * creator a report — so it retries while the session stays busy or a racing
-	 * send moves the head, and gives up only when the session or the service
-	 * goes away.
-	 */
-	private async injectJobResult(
-		sessionId: string,
-		jobId: string,
-		outcome: JobOutcome,
-		signal: AbortSignal,
-	) {
-		const text = `<job-result job="${jobId}" status="${outcome.status}">${outcome.summary}</job-result>`
-		for (;;) {
-			if (signal.aborted || this.closing) return
-			try {
-				this.store.session(sessionId)
-			} catch (error) {
-				if (
-					error &&
-					typeof error === 'object' &&
-					'code' in error &&
-					error.code === 'not_found'
-				)
-					return // Session deleted: drop the result.
-				throw error
+	private injectJobResult(sessionId: string) {
+		if (!this.readyJobs.has(sessionId) || this.busy(sessionId)) return
+		try {
+			const result = this.store.startJobResult(sessionId)
+			if (result === undefined) this.readyJobs.delete(sessionId)
+			if (result) {
+				const { message, parentId, parts, at } = result
+				this.launch(sessionId, message, [], parentId, undefined, { parts, at })
 			}
-			const running = this.active.get(sessionId)
-			if (running?.task) {
-				// Wait out the in-flight reply, then retry the injection.
-				await running.task.catch(() => {})
-				continue
-			}
-			const part: Part = { type: 'text', text }
-			const rows = this.store.entries(sessionId)
-			const head = rows.findLast((row) => row.kind === 'message')
-			const at = Date.now()
-			const userId = randomUUID()
-			const message: ChatMessage = {
-				id: randomUUID(),
-				parentId: userId,
-				at: new Date(at).toISOString(),
-				kind: 'message',
-				role: 'assistant',
-				parts: [],
-			}
-			try {
-				this.store.start(
-					sessionId,
-					{
-						id: userId,
-						parentId: head?.id ?? null,
-						at,
-						kind: 'message',
-						data: { role: 'user', parts: [part], position: undefined },
-					},
-					message,
-					head?.id ?? null,
-				)
-			} catch (error) {
-				// A racing creator send moved the head; loop around and retry.
-				if (
-					error &&
-					typeof error === 'object' &&
-					'code' in error &&
-					error.code === 'stale_revision'
-				)
-					continue
-				throw error
-			}
-			this.launch(sessionId, message, [], head?.id ?? null, undefined, {
-				parts: [part],
-				at,
-			})
-			return
+		} catch (error) {
+			if (
+				error &&
+				typeof error === 'object' &&
+				'code' in error &&
+				error.code === 'not_found'
+			)
+				this.readyJobs.delete(sessionId)
+			else this.options.onError?.(error)
 		}
 	}
 
@@ -604,7 +644,10 @@ export class ChatService {
 			controller: new AbortController(),
 		}
 		this.active.set(sessionId, run)
-		run.task = this.generate(sessionId, run, historyHead, position, user)
+		run.task = withAgentWorkflow(
+			() => this.generate(sessionId, run, historyHead, position, user),
+			message.id,
+		)
 	}
 
 	/** recall_history: the originals stay in the database across compaction (spec §4.8). */
@@ -637,7 +680,10 @@ export class ChatService {
 						isError: true,
 					}
 				const rows = store.entries(sessionId)
-				const needles = query.toLowerCase().split(/\s+/).filter(Boolean)
+				const terms = [...new Set(query.split(/\s+/))].map(
+					(term) =>
+						new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu'),
+				)
 				const hits: string[] = []
 				for (const row of rows) {
 					if (row.kind !== 'message') continue
@@ -657,12 +703,10 @@ export class ChatService {
 						})
 						.join('\n')
 					if (!text.trim()) continue
-					const lower = text.toLowerCase()
-					if (needles.every((needle) => lower.includes(needle))) {
+					const excerpt = recallExcerpt(text, terms)
+					if (excerpt !== undefined) {
 						const when = new Date(row.at).toISOString()
-						hits.push(
-							`[${when}] ${row.data.role}: ${text.length > 1200 ? `${text.slice(0, 1200)}…` : text}`,
-						)
+						hits.push(`[${when}] ${row.data.role}: ${excerpt}`)
 					}
 				}
 				if (!hits.length)
@@ -748,12 +792,43 @@ export class ChatService {
 			})
 			const children = this.options.children ?? {}
 			const spawnRoles = subagentRoles.filter((role) => children[role])
+			const taskBudget = createTaskBudget(this.options.taskBudget)
+			const budgetedFetch = taskBudget.wrapFetch(this.models.transportFetch)
+			const subagentBudgetedFetch = taskBudget.wrapFetch(
+				this.models.transportFetch,
+				{ reserveRequests: 1 },
+			)
+			const runFetch = this.options.limiter
+				? this.options.limiter.wrapFetch(budgetedFetch, {
+						priority: 'interactive',
+					})
+				: budgetedFetch
+			const subagentFetch = this.options.limiter
+				? this.options.limiter.wrapFetch(subagentBudgetedFetch, {
+						priority: 'interactive',
+					})
+				: subagentBudgetedFetch
+			const subagentLimits = this.options.subagentLimits ?? {}
+			const subagentQueue = pool(
+				Math.max(
+					1,
+					Math.floor(
+						subagentLimits.maxConcurrency ??
+							defaultSubagentLimits.maxConcurrency,
+					),
+				),
+			)
+			const subagentRunCounter = { started: 0 }
 			// Proposals made in the current run, keyed by tool call; the batch is
 			// aggregated after the whole tool batch finishes (spec §4.7).
 			const batchProposals = new Map<string, Proposal>()
+			const organizerTools =
+				typeof this.options.organizerTools === 'function'
+					? this.options.organizerTools({ fetch: runFetch })
+					: (this.options.organizerTools ?? [])
 			const tools = [
 				...this.reads,
-				...(this.options.organizerTools ?? []),
+				...organizerTools,
 				this.recallTool(sessionId),
 				...(this.options.proposals
 					? proposalTools(async (toolCallId, intent) => {
@@ -783,15 +858,26 @@ export class ChatService {
 							return proposal
 						})
 					: []),
-				...spawnTool(spawnRoles, (toolCallId, dispatch, index) =>
-					this.delegate(
-						sessionId,
-						run,
-						toolCallId,
-						dispatch,
-						index,
-						recorder?.runId,
-					),
+				...spawnTool(
+					spawnRoles,
+					(toolCallId, dispatch, index, taskSignal) =>
+						this.delegate(
+							sessionId,
+							run,
+							toolCallId,
+							dispatch,
+							index,
+							recorder?.runId,
+							taskSignal,
+							subagentFetch,
+						),
+					{
+						limits: subagentLimits,
+						signal,
+						budget: taskBudget,
+						queue: subagentQueue,
+						runCounter: subagentRunCounter,
+					},
 				),
 			]
 
@@ -838,30 +924,102 @@ export class ChatService {
 				}
 			}
 
-			// Compaction happens at most once per run. `compaction` holds the
-			// result: the summary section body and the live-array index the
-			// retained tail starts at. Everything before it (bar the leading
-			// system message) is replaced by the pinned section on every request.
-			let compaction: { body: string; tailStart: number } | undefined
+			let compaction:
+				| {
+						cut: CompactionCut
+						summary: CompactionSummary
+						pendingCards: string[]
+						body: string
+						tailStart: number
+						userIndex: number
+						measuredAfter: number
+				  }
+				| undefined
 			// A failed or empty compaction attempt must never wedge the run:
-			// `compacting` is cleared when the attempt ends without producing a
-			// compaction, so a later request can retry. Retry throttle: a
+			// a later request can retry after the context grows. A
 			// transient provider failure rarely heals within milliseconds, and the
 			// context only outgrows the stubbed baseline as new turns accumulate,
 			// so a retry is allowed once the estimate has grown by at least 1024
 			// tokens since the last failed attempt — the run neither storms the
 			// summarizer on the back-to-back requests of a tool loop nor gives up
 			// for the rest of the reply after one flaky-network blip.
-			let compacting: Promise<void> | undefined
 			let compactionRetryAbove = 0
 			let recordedStubs = 0
 
-			const runCompaction = async () => {
-				const cut = compactionCut(history.groups)
-				if (!cut || compaction) return
-				const priorSummary = history.summary
-					? renderSummarySection(history.summary.stored)
-					: ''
+			const initialTurnLength = run.turn.length
+			const planCompaction = (messages: AgentMessage[]) => {
+				const groups: ConversationGroup[] = [...history.groups]
+				if (prompt && run.message.parentId) {
+					groups.push({
+						id: run.message.parentId,
+						role: 'user',
+						messages: [prompt],
+						pendingProposalIds: [],
+					})
+				}
+				const newMessages = run.turn.slice(initialTurnLength)
+				if (newMessages.length) {
+					const stored = groups.at(-1)
+					const prior = stored?.id === run.message.id ? groups.pop() : undefined
+					groups.push({
+						id: run.message.id,
+						role: 'assistant',
+						messages: [...(prior?.messages ?? []), ...newMessages],
+						turnOffset: prior?.turnOffset,
+						pendingProposalIds: this.trackedProposalIds(history, run),
+					})
+				}
+				const cut = compactionCut(
+					groups,
+					compaction ? 0 : history.groups.length,
+				)
+				if (!cut) return undefined
+				const tailStart = cut.retainedMessage
+					? messages.indexOf(cut.retainedMessage)
+					: groupStarts[cut.retainedGroupIndex]
+				if (
+					tailStart === undefined ||
+					tailStart <= (compaction?.tailStart ?? 0)
+				)
+					return undefined
+				const precedingGroup = cut.retainedGroupIndex - 1
+				const userIndex =
+					cut.retainedMessage && groups[precedingGroup]?.role === 'user'
+						? (groupStarts[precedingGroup] ??
+							messages.findIndex(
+								(message, index) =>
+									index > baseMessages.length && message.role === 'user',
+							))
+						: -1
+				const older = cut.older.slice(compaction?.cut.retainedGroupIndex ?? 0)
+				const previousOffset = compaction?.cut.turnOffset
+				if (previousOffset !== undefined && older.length > 0) {
+					const first = older[0]
+					older[0] = {
+						...first,
+						messages: first.messages.slice(
+							previousOffset - (first.turnOffset ?? 0),
+						),
+					}
+				}
+				return {
+					cut,
+					older,
+					tailStart,
+					userIndex,
+					measuredAfter: messages.length,
+				}
+			}
+
+			const runCompaction = async ({
+				cut,
+				older,
+				tailStart,
+				userIndex,
+				measuredAfter,
+			}: NonNullable<ReturnType<typeof planCompaction>>) => {
+				const previous = compaction?.summary ?? history.summary?.stored
+				const priorSummary = previous ? renderSummarySection(previous) : ''
 				const compressed: Message[] = [
 					...(priorSummary
 						? [
@@ -872,7 +1030,7 @@ export class ChatService {
 								},
 							]
 						: []),
-					...cut.older.flatMap((group) => group.messages),
+					...older.flatMap((group) => group.messages),
 				]
 				const summary = await this.models.summarize(
 					(await this.options.summaryModel?.()) ?? connection,
@@ -881,19 +1039,27 @@ export class ChatService {
 					this.options.workId,
 					sessionId,
 					this.options.database,
+					recorder?.runId,
+					runFetch,
 				)
 				if (!summary) return
 				// Persist first: the stored compaction anchors reconstruction of
 				// later sessions at the same entry boundary this run compresses at.
 				const pendingCards = [
 					...new Set([
-						...(history.summary?.pendingProposalIds ?? []),
-						...cut.older.flatMap((group) => group.pendingProposalIds),
+						...(compaction?.pendingCards ??
+							history.summary?.pendingProposalIds ??
+							[]),
+						...older.flatMap((group) => group.pendingProposalIds),
 					]),
 				]
-				const anchor = cut.older.at(-1)
-				if (!anchor) return
-				this.store.compact(sessionId, anchor.id, summary, pendingCards)
+				this.store.compact(
+					sessionId,
+					cut.anchorId,
+					summary,
+					pendingCards,
+					cut.turnOffset,
+				)
 				// The summary section carries the structured record plus the outcome
 				// of every tracked proposal decided so far, so a late decision is
 				// never lost across compaction (spec §4.8).
@@ -903,11 +1069,15 @@ export class ChatService {
 				]
 					.filter(Boolean)
 					.join('\n\n')
-				// The retained tail always starts at an existing group: the cut
-				// only exists when a user group survives whole (see compactionCut).
-				const tailStart =
-					groupStarts[history.groups.length - cut.retained.length]
-				compaction = { body, tailStart }
+				compaction = {
+					cut,
+					summary,
+					pendingCards,
+					body,
+					tailStart,
+					userIndex,
+					measuredAfter,
+				}
 				recorder?.recordCompact('summary')
 			}
 
@@ -932,32 +1102,52 @@ export class ChatService {
 				// failure is reported through the service's error channel and the
 				// request goes out with stubbing only — the run the creator is
 				// watching matters more than the context diet.
-				if (compaction === undefined) {
-					const estimate = estimateContextTokens(next as Message[]).tokens
-					if (estimate > threshold && estimate > compactionRetryAbove) {
-						compacting ??= runCompaction()
+				const withSummary = () => {
+					if (!compaction) return next
+					const { body, tailStart, userIndex } = compaction
+					const toolChanges = next
+						.slice(1, tailStart)
+						.filter(
+							(message) =>
+								message.role === 'system' &&
+								((message.toolsAdded?.length ?? 0) > 0 ||
+									(message.toolsRemoved?.length ?? 0) > 0),
+						)
+					return [
+						next[0],
+						...toolChanges,
+						summarySectionMessage(body, Date.now()),
+						...(userIndex < 0 ? [] : [next[userIndex]]),
+						...next.slice(tailStart),
+					]
+				}
+				const estimate = compaction
+					? (() => {
+							// Usage from before the latest cut measured a different prefix.
+							const measured = estimateContextTokens(
+								next.slice(compaction.measuredAfter) as Message[],
+							)
+							return measured.usageTokens
+								? measured.tokens
+								: (withSummary() as Message[]).reduce(
+										(total, message) => total + estimateMessageTokens(message),
+										0,
+									)
+						})()
+					: estimateContextTokens(next as Message[]).tokens
+				if (estimate > threshold && estimate > compactionRetryAbove) {
+					const plan = planCompaction(messages)
+					if (plan) {
+						const previous = compaction
 						try {
-							await compacting
+							await runCompaction(plan)
 						} catch (error) {
 							if (!signal.aborted) this.options.onError?.(error)
 						}
-						if (compaction === undefined) {
-							compacting = undefined
-							compactionRetryAbove = estimate + 1024
-						}
+						compactionRetryAbove = compaction === previous ? estimate + 1024 : 0
 					}
 				}
-				if (compaction !== undefined) {
-					const { body, tailStart } = compaction
-					const [leading, ...rest] = next
-					next = leading
-						? [
-								leading,
-								summarySectionMessage(body, Date.now()),
-								...rest.slice(Math.max(tailStart - 1, 0)),
-							]
-						: next
-				}
+				next = withSummary()
 				// Dynamic work-state rides last on every request; it never enters
 				// the stored transcript, so the stable prefix is unaffected.
 				const remaining = Math.max(mainBudget.turns - requests, 0)
@@ -1062,12 +1252,20 @@ export class ChatService {
 						run.preview = assistantParts(event.message)
 						this.emit(sessionId, run, 'streaming')
 					} else if (event.type === 'tool_execution_start') {
-						recorder?.recordToolCall(event.toolName, event.args)
+						recorder?.recordToolCall(
+							event.toolName,
+							event.args,
+							event.toolCallId,
+						)
 					} else if (event.type === 'tool_execution_end') {
 						recorder?.recordToolResult(
 							event.toolName,
 							event.isError,
 							event.durationMs,
+							event.toolCallId,
+							typeof event.result?.details?.evidenceId === 'string'
+								? event.result.details.evidenceId
+								: undefined,
 						)
 					} else if (
 						event.type === 'message_end' &&
@@ -1109,6 +1307,9 @@ export class ChatService {
 						this.emit(sessionId, run, 'streaming')
 					}
 				},
+				this.options.runPolicy,
+				recorder,
+				runFetch,
 			)
 			if (forcedWrapUp)
 				recorder.finalize('escalated', { reason: 'turn budget exhausted' })
@@ -1123,15 +1324,25 @@ export class ChatService {
 				historyHead === null &&
 				this.options.titleModel
 			)
-				retitled = await this.retitle(sessionId, user, run.message, signal)
+				retitled = await this.retitle(
+					sessionId,
+					user,
+					run.message,
+					signal,
+					runFetch,
+				)
 		} catch (error) {
-			status = signal.aborted ? 'cancelled' : 'failed'
-			const reason = signal.aborted
+			const classified = classifyRunError(error, {
+				timedOut: () => false,
+				cancelled: () => signal.aborted,
+			})
+			status = classified.cancelled ? 'cancelled' : 'failed'
+			const reason = classified.cancelled
 				? 'cancelled'
-				: error instanceof Error
-					? error.message
-					: String(error)
-			if (!signal.aborted) {
+				: classified.timedOut
+					? 'timed_out'
+					: classified.message
+			if (!classified.cancelled) {
 				this.options.onError?.(error)
 				recorder?.recordError(reason)
 			}
@@ -1155,6 +1366,7 @@ export class ChatService {
 				)
 				if (card?.type === 'proposal') this.resume(sessionId, card.proposal.id)
 			}
+			this.injectJobResult(sessionId)
 		}
 	}
 
@@ -1192,6 +1404,7 @@ export class ChatService {
 		user: { parts: Part[]; at: number },
 		assistant: ChatMessage,
 		signal: AbortSignal,
+		fetchOverride?: typeof globalThis.fetch,
 	): Promise<string | undefined> {
 		try {
 			if (this.store.session(sessionId).title !== '新会话') return undefined
@@ -1205,6 +1418,13 @@ export class ChatService {
 				.join('\n')
 				.trim()
 			if (!this.options.titleModel) return undefined
+			const titleFetch =
+				fetchOverride ??
+				(this.options.limiter
+					? this.options.limiter.wrapFetch(this.models.transportFetch, {
+							priority: 'background',
+						})
+					: this.models.transportFetch)
 			const title = await generateSessionTitle(
 				await this.options.titleModel(),
 				{
@@ -1216,8 +1436,8 @@ export class ChatService {
 					sessionId,
 					signal,
 					db: this.options.database,
-					// Titles ride the same replay/cassette transport as the chat loop.
-					fetch: createReplayFetch(this.options.replay),
+					// Titles ride the shared chat budget, provider limiter, and replay transport.
+					fetch: titleFetch,
 				},
 			)
 			if (!title) return undefined
@@ -1247,10 +1467,12 @@ export class ChatService {
 		dispatch: SubagentDispatch,
 		index: number,
 		parentRunId?: string,
+		taskSignal?: AbortSignal,
+		fetchOverride?: typeof globalThis.fetch,
 	) {
 		const model = this.options.children?.[dispatch.role]
 		if (!model) throw new Error('子任务角色未配置')
-		const signal = run.controller.signal
+		const signal = taskSignal ?? run.controller.signal
 		const part: Extract<Part, { type: 'subtask' }> = {
 			type: 'subtask',
 			id: index === 0 ? id : `${id}:${index}`,
@@ -1265,14 +1487,22 @@ export class ChatService {
 				workId: this.options.workId,
 				language: this.options.language ?? 'zh-CN',
 				signal,
-				fetch: this.models.transportFetch,
+				fetch: fetchOverride ?? this.models.transportFetch,
 				db: this.options.database,
 				...(parentRunId !== undefined ? { parentRunId } : {}),
+				...(this.options.subagentPolicy !== undefined
+					? { policy: this.options.subagentPolicy }
+					: {}),
 			})
-			part.status = 'done'
+			part.status = outcome.status
 			return outcome
 		} catch (error) {
-			part.status = signal.aborted ? 'cancelled' : 'failed'
+			part.status =
+				error instanceof AgentRunError && error.kind === 'timed_out'
+					? 'timed_out'
+					: run.controller.signal.aborted
+						? 'cancelled'
+						: 'failed'
 			throw error
 		} finally {
 			this.emit(sessionId, run, 'streaming')

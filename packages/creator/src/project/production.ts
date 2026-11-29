@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { formatVersion, projectFiles, type Style } from '@novelive/format/model'
+import type { ProviderLimiter } from '../agent/index.js'
 import type { CommitApproval, JobOutcome } from '../chat/tools'
 import type { createConfigStore } from '../config'
 import type {
@@ -70,6 +71,7 @@ export function createProduction(
 	active: (busy: boolean) => void,
 	budget?: RunBudget | (() => RunBudget | undefined),
 	stages?: readonly ProductionStage[],
+	limiter?: ProviderLimiter,
 	resynthesisReplay?: ReplayOptions,
 ) {
 	// A getter form lets test harnesses install or replace the budget after
@@ -90,6 +92,13 @@ export function createProduction(
 					}
 				: {}),
 			...replay,
+			...(limiter
+				? {
+						fetch: limiter.wrapFetch(replay?.fetch ?? globalThis.fetch, {
+							priority: 'background',
+						}),
+					}
+				: {}),
 			reuseRecorded: mode !== 'record' && replay?.reuseRecorded,
 			spend: (request, send) => {
 				const active = currentBudget()
@@ -269,13 +278,20 @@ export function createProduction(
 								config.resolveTextConcurrency(),
 							])
 						signal.throwIfAborted()
+						const transport = createReplayFetch({
+							...resynthesisReplay,
+							spend: productionReplay(project).spend,
+						})
+						const fetch = limiter
+							? limiter.wrapFetch(transport, { priority: 'background' })
+							: transport
 						const result = await withUsage(project, workId, 'synthesize', () =>
 							prepareVolume(project, volumeId, {
 								previewConnection: organizer,
 								synthesisConnection: director,
 								language: work.language,
 								requirements: work.settings.requirements || undefined,
-								fetch: createReplayFetch(resynthesisReplay),
+								fetch,
 								signal,
 								concurrency,
 								commitPublication: () => {

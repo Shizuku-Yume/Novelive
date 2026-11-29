@@ -5,7 +5,10 @@ import {
 	registerFauxProvider,
 	streamSimple,
 } from '@earendil-works/pi-ai/compat'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import {
+	fauxAssistantMessage,
+	fauxToolCall,
+} from '@earendil-works/pi-ai/providers/faux'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
 	type AgentContext,
@@ -29,6 +32,7 @@ import {
 } from '../../packages/creator/src/synthesis'
 import { summarizeVolumeArcs } from '../../packages/creator/src/synthesis/arcs'
 import { disambiguateClusters } from '../../packages/creator/src/synthesis/disambiguate'
+import { buildEntityCards } from '../../packages/creator/src/synthesis/entity-card'
 import {
 	adjudicateImportance,
 	importanceMajorThreshold,
@@ -3108,6 +3112,108 @@ test('major: true is capped by maxMajorCharacters even when many characters qual
 	expect(majors.map((c) => c.name)).toContain('Lead1')
 })
 
+test('writes an entity card even when starter excerpts do not fit the window', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	const sourceIndex = new SourceIndex(project.database)
+	const chapterId = 'c1'
+	const paragraphIds = Array.from({ length: 6 }, (_, i) => `p000${i + 1}`)
+	await project.writeFile(
+		projectFiles.chapterText(chapterId),
+		paragraphIds
+			.map((id) => `The landmark ${id}: ${'filler passage '.repeat(100)}`)
+			.join('\n\n'),
+	)
+	await sourceIndex.importChapter(project, workId, chapterId, paragraphIds)
+	const provider = registerFauxProvider({ api: 'entity-card-small-window' })
+	try {
+		const evidence = paragraphIds.map((paragraphId) => ({
+			chapterId,
+			paragraphId,
+		}))
+		provider.setResponses([
+			(context) => {
+				const request = JSON.stringify(context.messages)
+				expect(request).toContain('Current description: A stone tower.')
+				expect(request).toContain('Shore Road')
+				expect(request).toContain('Investigate the source text')
+				expect(request).not.toContain('filler passage')
+				const locator = /\[(c\d+) (p\d+)\]/.exec(request)
+				if (!locator) throw new Error('No source locator in fallback context')
+				const [, chapterId, paragraphId] = locator
+				return fauxAssistantMessage(
+					fauxToolCall('read_source', {
+						chapterId,
+						from: paragraphId,
+						to: paragraphId,
+					}),
+					{ stopReason: 'toolUse' },
+				)
+			},
+			(context) => {
+				expect(JSON.stringify(context.messages)).toContain(
+					'[p0001] The landmark p0001: filler passage',
+				)
+				return fauxAssistantMessage(
+					fauxToolCall('submit_entity_card', {
+						aliases: [],
+						description: 'A stone tower by the shore.',
+						evidence: [evidence[0]],
+						relations: [],
+					}),
+					{ stopReason: 'toolUse' },
+				)
+			},
+		])
+		const result = await buildEntityCards(
+			{
+				language: 'en',
+				workId,
+				volumeId: 'v1',
+				chapterIds: [chapterId],
+				paragraphIds: [{ chapterId, paragraphIds }],
+				entities: [
+					{
+						id: 'tower',
+						kind: 'location',
+						name: 'Paper Tower',
+						aliases: [],
+						descriptions: [],
+						evidence,
+						chapters: [chapterId],
+					},
+				],
+				existingEntities: [
+					{
+						id: 'tower',
+						kind: 'location',
+						name: 'Paper Tower',
+						description: 'A stone tower.',
+					},
+				],
+				previews: [],
+				roster: [{ id: 'road', kind: 'location', name: 'Shore Road' }],
+			},
+			{ sourceIndex },
+			{
+				model: { ...provider.getModel(), contextWindow: 4800 },
+				stream: (model, context, streamOptions) =>
+					streamSimple(
+						model,
+						context,
+						streamOptions as Parameters<typeof streamSimple>[2],
+					),
+			},
+		)
+		expect(result.failures).toEqual([])
+		expect(result.entries).toMatchObject([
+			{ entityId: 'tower', partial: false },
+		])
+	} finally {
+		provider.unregister()
+	}
+})
+
 test('arcs, importance, and disambiguate degrade cleanly on transient provider errors while rethrowing cancel and SpendBudgetError', async () => {
 	const provider = registerFauxProvider({ api: 'synth-degrade' })
 	try {
@@ -3894,7 +4000,7 @@ test('rerun skips journal reuse while still recording agent_run and agent_event 
 				.get() as { count: number }
 		).count
 
-	// Run 1 & Run 2 settle the bible; Run 3 verifies normal journal reuse (0 new requests/rows).
+	// Run 1 & Run 2 settle the bible; Run 3 only records the reuse decisions.
 	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
 	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
 	const settledRequests = requestCount
@@ -3903,8 +4009,8 @@ test('rerun skips journal reuse while still recording agent_run and agent_event 
 
 	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
 	expect(requestCount).toBe(settledRequests)
-	expect(countRows('agent_run')).toBe(settledRuns)
-	expect(countRows('agent_event')).toBe(settledEvents)
+	expect(countRows('agent_run')).toBe(settledRuns + 4)
+	expect(countRows('agent_event')).toBe(settledEvents + 4)
 
 	// Rerun with identical inputs bypasses reuse (3 entity cards + 1 arcs) while still writing trace rows.
 	await synthesizeVolume(project, 'v1', chapters, {
@@ -3913,6 +4019,6 @@ test('rerun skips journal reuse while still recording agent_run and agent_event 
 		fetch,
 	})
 	expect(requestCount).toBe(settledRequests + 4)
-	expect(countRows('agent_run')).toBe(settledRuns + 4)
+	expect(countRows('agent_run')).toBe(settledRuns + 8)
 	expect(countRows('agent_event')).toBeGreaterThan(settledEvents)
 })

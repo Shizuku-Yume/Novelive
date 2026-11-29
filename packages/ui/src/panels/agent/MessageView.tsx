@@ -438,6 +438,9 @@ function ToolCard({
 const subtaskLabels = {
 	running: msg('进行中'),
 	done: msg('完成'),
+	partial: msg('部分完成'),
+	timed_out: msg('已超时'),
+	policy_blocked: msg('已拦截'),
 	failed: msg('失败'),
 	cancelled: msg('已取消'),
 }
@@ -474,7 +477,10 @@ function SubtaskFlatRow({
 	activity: Activity
 }) {
 	const running = part.status === 'running' && activity === 'streaming'
-	const failed = part.status === 'failed'
+	const failed =
+		part.status === 'failed' ||
+		part.status === 'timed_out' ||
+		part.status === 'policy_blocked'
 	const label = subtaskStatusLabel(part, activity)
 	return (
 		<div className={`glass-panel ${styles.glassCard}`}>
@@ -527,7 +533,10 @@ function SubtaskCard({
 }) {
 	const [open, setOpen] = useState(false)
 	const running = part.status === 'running' && activity === 'streaming'
-	const failed = part.status === 'failed'
+	const failed =
+		part.status === 'failed' ||
+		part.status === 'timed_out' ||
+		part.status === 'policy_blocked'
 	const nestedParts = readNestedParts(part)
 	const label = subtaskStatusLabel(part, activity)
 	return (

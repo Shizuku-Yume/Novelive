@@ -10,8 +10,13 @@ import {
 } from '@earendil-works/pi-schema'
 import {
 	type AgentContext,
+	AgentRunError,
 	type AgentSpec,
+	getRolePolicy,
 	loadPrompt,
+	type Pool,
+	pool,
+	type RunPolicy,
 	runAgent,
 } from '../agent/index.js'
 import {
@@ -19,7 +24,8 @@ import {
 	createTextStream,
 	type TextConnection,
 } from '../models/text/index.js'
-import { usagePhase } from '../usage/index.js'
+import { type TaskBudget, usagePhase } from '../usage/index.js'
+import { SpendBudgetError } from '../usage/spend.js'
 
 /**
  * Typed specialist sub-agents of the chat controller (spec §4.7): investigator,
@@ -28,12 +34,14 @@ import { usagePhase } from '../usage/index.js'
  * has independent sides — and receives back only structured Findings; the
  * specialist's own conversation never enters the controller's transcript, so
  * no output escaping is needed. Each specialist runs on the agent kernel
- * (`runAgent`) with the session's read-only tools, a 15-turn budget with the
+ * (`runAgent`) with role-specific read-only tools, a 15-turn budget with the
  * same soft reminder and forced finish as every kernel run. The journal scope
  * key hashes the brief (role + task + scope ids + known facts), so a dispatch
  * the controller repeats verbatim — after a retry or a branched resend —
- * reuses the earlier findings instead of spending the model again, while any
- * change to the brief re-investigates against current project state.
+ * reuses the earlier findings instead of spending the model again. Reuse also
+ * requires every read the specialist made to return the same result today (the
+ * kernel replays them), so editing a script, rule or bible entry it read
+ * re-investigates, as does any change to the brief.
  */
 
 export type SubagentRole =
@@ -46,6 +54,14 @@ export const subagentRoles: readonly SubagentRole[] = [
 	'continuity_checker',
 	'bible_auditor',
 ]
+
+const sourceTools = ['get_work_overview', 'search_source', 'read_source']
+const bibleTools = ['search_bible', 'read_bible_entry']
+const specialistTools: Record<SubagentRole, ReadonlySet<string>> = {
+	investigator: new Set([...sourceTools, 'read_script', ...bibleTools]),
+	continuity_checker: new Set([...sourceTools, 'read_script']),
+	bible_auditor: new Set([...sourceTools, ...bibleTools]),
+}
 
 const subagentPromptIds: Record<SubagentRole, string> = {
 	investigator: 'chat.investigator',
@@ -80,9 +96,49 @@ export type SubagentDispatch = {
 	knownFacts?: string[]
 }
 
+export type SubagentLimits = {
+	/** Max delegations accepted in a single `spawn_agent` call (default 4). */
+	maxPerBatch?: number
+	/** Max total delegations started across one parent chat run (default 8). */
+	maxPerRun?: number
+	/** Max concurrent sub-agents running at once for a parent run (default 3). */
+	maxConcurrency?: number
+	/** Per-subagent timeout in milliseconds (default 120_000). */
+	timeoutMs?: number
+}
+
+export const defaultSubagentLimits = {
+	maxPerBatch: 4,
+	maxPerRun: 8,
+	maxConcurrency: 3,
+	timeoutMs: 120_000,
+} as const
+
+export type SubagentStatus =
+	| 'done'
+	| 'partial'
+	| 'timed_out'
+	| 'policy_blocked'
+	| 'not_started'
+	| 'cancelled'
+	| 'failed'
+
 export type SubagentOutcome = {
 	findings: Findings
-	status: 'done' | 'partial'
+	status: SubagentStatus
+	reason?: string
+}
+
+export type SpawnToolOptions = {
+	limits?: SubagentLimits
+	/** Parent cancellation signal: queued delegations cancel without starting. */
+	signal?: AbortSignal
+	/** Shared task budget checked before starting each delegation. */
+	budget?: TaskBudget
+	/** Optional shared concurrency pool across calls within one parent run. */
+	queue?: Pool
+	/** Shared counter tracking total delegations started in the parent run. */
+	runCounter?: { started: number }
 }
 
 /**
@@ -104,10 +160,22 @@ function subagentContext(
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
 		parentRunId?: string
+		policy?: RunPolicy
 	},
 ): AgentContext {
 	const model = buildTextModel(connection)
-	const stream = createTextStream({ fetch: options.fetch })
+	const stream = createTextStream({
+		fetch: options.fetch,
+		...(options.policy?.idleMs !== undefined
+			? { idleMs: options.policy.idleMs }
+			: {}),
+		...(options.policy?.retryOwner !== undefined
+			? { retryOwner: options.policy.retryOwner }
+			: {}),
+		...(options.policy?.maxRetries !== undefined
+			? { turnRetries: options.policy.maxRetries }
+			: {}),
+	})
 	return {
 		model,
 		stream: (current, context, streamOptions) =>
@@ -115,7 +183,7 @@ function subagentContext(
 				stream(current, context, {
 					...streamOptions,
 					apiKey: connection.apiKey,
-					signal: options.signal,
+					signal: streamOptions?.signal ?? options.signal,
 					// The kernel widens `toolChoice` to `unknown` for its per-API forced
 					// finish choice; the transport narrows it back to its own union.
 				} as Parameters<typeof stream>[2]),
@@ -126,6 +194,7 @@ function subagentContext(
 		...(options.parentRunId !== undefined
 			? { parentRunId: options.parentRunId }
 			: {}),
+		...(options.policy !== undefined ? { policy: options.policy } : {}),
 	}
 }
 
@@ -142,32 +211,27 @@ function subagentSpec(
 		finishTool: {
 			name: 'submit_findings',
 			description:
-				'Submit structured findings: claims with their evidence ids, plus questions the investigation could not answer. Partial submissions are merged.',
+				'Submit structured findings: claims with the ev: evidence handles returned by your read tools, plus open questions. Partial submissions are merged.',
 		},
 		system: (input) => [
 			{ title: 'role', body: prompt.render({ language: input.language }) },
 		],
-		context: (input) => [
-			{
-				type: 'text',
-				text: [
-					`Goal:\n${input.goal}`,
-					...(input.scopeIds.length
-						? [
-								`In scope (start here; widen only when the goal requires it):\n${input.scopeIds.map((id) => `- ${id}`).join('\n')}`,
-							]
-						: []),
-					...(input.knownFacts.length
-						? [
-								`Facts the controller already established (do not re-verify unless they bear on the goal):\n${input.knownFacts.map((fact) => `- ${fact}`).join('\n')}`,
-							]
-						: []),
-				].join('\n\n'),
-			},
-		],
-		task: () =>
-			'Investigate the goal with the read-only tools and submit your findings through the submit_findings tool.',
-		tools,
+		context: (input) =>
+			[
+				input.scopeIds.length
+					? `Suggested starting points within this work (not permissions):\n${input.scopeIds.map((id) => `- ${id}`).join('\n')}`
+					: '',
+				input.knownFacts.length
+					? `Facts the controller already established (do not re-verify unless they bear on the goal):\n${input.knownFacts.map((fact) => `- ${fact}`).join('\n')}`
+					: '',
+			]
+				.filter(Boolean)
+				.map((text) => ({ type: 'text' as const, text })),
+		allowInitialContextTruncation: true,
+		task: ({ goal }) =>
+			`Goal:\n${goal}\n\nInvestigate with the available read-only tools and submit findings through submit_findings.`,
+		tools: tools.filter(({ name }) => specialistTools[role].has(name)),
+		verifyReadsOnReuse: true,
 		output: findingsOutputSchema,
 		budget: { turns: 15, softAt: 11 },
 		onExhausted: 'finalize',
@@ -194,15 +258,22 @@ export async function runSubagent(
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
 		parentRunId?: string
+		policy?: Omit<RunPolicy, 'signal'>
 	},
-): Promise<SubagentOutcome> {
+): Promise<
+	SubagentOutcome & {
+		status: Exclude<SubagentStatus, 'not_started' | 'cancelled'>
+	}
+> {
 	// The journal scope key pins the brief, not the call site: hashing the
 	// canonical dispatch fields (same passKey pattern as draft_rules) means a
 	// byte-identical brief reuses the finished run whatever tool call or
-	// session dispatched it, and a reworded brief re-investigates.
+	// session dispatched it — as long as the sources it read are unchanged —
+	// and a reworded brief re-investigates.
 	const briefKey = createHash('sha256')
 		.update(
 			JSON.stringify({
+				prompt: loadPrompt(subagentPromptIds[dispatch.role]).body,
 				role: dispatch.role,
 				task: dispatch.task,
 				scopeIds: dispatch.scopeIds ?? [],
@@ -223,20 +294,47 @@ export async function runSubagent(
 		scopeIds: dispatch.scopeIds ?? [],
 		knownFacts: dispatch.knownFacts ?? [],
 	}
-	const result = await runAgent(spec, input, {
-		...subagentContext(connection, options),
-		// Specialist briefs share no stable prefix across delegations; the journal
-		// scope key already pins reuse, and a per-brief cache session keeps long
-		// investigations out of one another's cache conversation.
-		sessionId: `${options.workId}:${subagentPromptIds[dispatch.role]}:${briefKey}`,
+	const policy = getRolePolicy(dispatch.role, {
+		...options.policy,
+		...(options.signal !== undefined ? { signal: options.signal } : {}),
 	})
-	switch (result.status) {
-		case 'ok':
-			return { findings: result.value, status: 'done' }
-		case 'partial':
-			return { findings: result.value, status: 'partial' }
-		default:
-			return { findings: emptyFindings(), status: 'partial' }
+	try {
+		const result = await runAgent(spec, input, {
+			...subagentContext(connection, { ...options, policy }),
+			// Specialist briefs share no stable prefix across delegations; the journal
+			// scope key already pins reuse, and a per-brief cache session keeps long
+			// investigations out of one another's cache conversation.
+			sessionId: `${options.workId}:${subagentPromptIds[dispatch.role]}:${briefKey}`,
+		})
+		switch (result.status) {
+			case 'ok':
+				return { findings: result.value, status: 'done' }
+			case 'partial':
+				return { findings: result.value, status: 'partial' }
+			case 'policy_blocked':
+				return {
+					findings: emptyFindings(),
+					status: 'policy_blocked',
+					reason:
+						result.at.detail ??
+						'Specialist investigation was blocked by content policy',
+				}
+			case 'escalated':
+				return {
+					findings: emptyFindings(),
+					status: 'failed',
+					reason: result.reason,
+				}
+		}
+	} catch (error) {
+		if (error instanceof AgentRunError && error.kind === 'timed_out') {
+			return {
+				findings: emptyFindings(),
+				status: 'timed_out',
+				reason: error.message,
+			}
+		}
+		throw error
 	}
 }
 
@@ -278,9 +376,31 @@ export function spawnTool(
 		toolCallId: string,
 		dispatch: SubagentDispatch,
 		index: number,
+		signal: AbortSignal,
 	) => Promise<SubagentOutcome>,
+	options: SpawnToolOptions = {},
 ): AgentTool[] {
 	if (!roles.length) return []
+	const limits = options.limits ?? {}
+	const maxPerBatch = Math.max(
+		1,
+		Math.floor(limits.maxPerBatch ?? defaultSubagentLimits.maxPerBatch),
+	)
+	const maxPerRun = Math.max(
+		1,
+		Math.floor(limits.maxPerRun ?? defaultSubagentLimits.maxPerRun),
+	)
+	const maxConcurrency = Math.max(
+		1,
+		Math.floor(limits.maxConcurrency ?? defaultSubagentLimits.maxConcurrency),
+	)
+	const timeoutMs = Math.max(
+		1,
+		Math.floor(limits.timeoutMs ?? defaultSubagentLimits.timeoutMs),
+	)
+	const queue = options.queue ?? pool(maxConcurrency)
+	const runCounter = options.runCounter ?? { started: 0 }
+
 	const parameters = obj({
 		delegations: arr(
 			obj({
@@ -289,7 +409,7 @@ export function spawnTool(
 				scopeIds: opt(arr(str({ minLength: 1 }))),
 				knownFacts: opt(arr(str())),
 			}),
-			{ minItems: 1 },
+			{ minItems: 1, maxItems: maxPerBatch },
 		),
 	})
 	const tool: AgentTool<typeof parameters> = {
@@ -297,6 +417,7 @@ export function spawnTool(
 		label: '委派子任务',
 		description:
 			'Delegate read-only investigations to specialist sub-agents with fresh context, in parallel. ' +
+			`At most ${maxPerBatch} delegations per call and ${maxPerRun} per turn. ` +
 			'Use for cross-chapter or otherwise broad questions: investigator locates facts/quotes/scenes, continuity_checker verifies consistency, bible_auditor audits bible entries against the source text. ' +
 			'Write each task as a complete brief: the specialist sees nothing of this conversation, only its task, scope ids, known facts and the read tools. ' +
 			'Returns structured findings (claims with evidence ids and confidence, plus open questions) — not a conversation. ' +
@@ -304,28 +425,192 @@ export function spawnTool(
 		parameters,
 		constrainedSampling: { type: 'json_schema', strict: 'prefer' },
 		async execute(toolCallId, { delegations }) {
-			const results = await Promise.all(
-				delegations.map(async (dispatch, index) => {
-					try {
-						return {
-							dispatch,
-							outcome: await delegate(toolCallId, dispatch, index),
-						}
-					} catch (error) {
-						return {
-							dispatch,
-							outcome: undefined,
-							error: error instanceof Error ? error.message : String(error),
-						}
+			type SlotResult = {
+				dispatch: SubagentDispatch
+				outcome?: SubagentOutcome
+				error?: string
+			}
+			const runOne = async (
+				dispatch: SubagentDispatch,
+				index: number,
+			): Promise<SlotResult> => {
+				if (index >= maxPerBatch) {
+					return {
+						dispatch,
+						outcome: {
+							findings: emptyFindings(),
+							status: 'not_started',
+							reason: `batch limit exceeded (max ${maxPerBatch} per spawn_agent call)`,
+						},
 					}
-				}),
+				}
+				if (options.signal?.aborted) {
+					return {
+						dispatch,
+						outcome: {
+							findings: emptyFindings(),
+							status: 'not_started',
+							reason: 'parent run cancelled',
+						},
+					}
+				}
+				const preCheck = options.budget?.canStart({ reserveRequests: 1 })
+				if (preCheck && !preCheck.ok) {
+					return {
+						dispatch,
+						outcome: {
+							findings: emptyFindings(),
+							status: 'not_started',
+							reason: preCheck.reason,
+						},
+					}
+				}
+				if (runCounter.started >= maxPerRun) {
+					return {
+						dispatch,
+						outcome: {
+							findings: emptyFindings(),
+							status: 'not_started',
+							reason: `parent run subagent limit exceeded (max ${maxPerRun} per run)`,
+						},
+					}
+				}
+				runCounter.started++
+				try {
+					return await queue.run(
+						async (): Promise<SlotResult> => {
+							if (options.signal?.aborted) {
+								return {
+									dispatch,
+									outcome: {
+										findings: emptyFindings(),
+										status: 'not_started',
+										reason: 'cancelled while queued',
+									},
+								}
+							}
+							const budgetCheck = options.budget?.canStart({
+								reserveRequests: 1,
+							})
+							if (budgetCheck && !budgetCheck.ok) {
+								return {
+									dispatch,
+									outcome: {
+										findings: emptyFindings(),
+										status: 'not_started',
+										reason: budgetCheck.reason,
+									},
+								}
+							}
+							const timeoutController = new AbortController()
+							let timedOut = false
+							const timer = setTimeout(() => {
+								timedOut = true
+								timeoutController.abort(
+									new Error(`exceeded ${timeoutMs}ms timeout`),
+								)
+							}, timeoutMs)
+							const taskSignal = options.signal
+								? AbortSignal.any([options.signal, timeoutController.signal])
+								: timeoutController.signal
+							const timeoutGuard = new Promise<never>((_, reject) => {
+								timeoutController.signal.addEventListener(
+									'abort',
+									() => reject(timeoutController.signal.reason),
+									{ once: true },
+								)
+							})
+							timeoutGuard.catch(() => {})
+							try {
+								const outcome = await Promise.race([
+									delegate(toolCallId, dispatch, index, taskSignal),
+									timeoutGuard,
+								])
+								return { dispatch, outcome }
+							} catch (error) {
+								if (timedOut) {
+									return {
+										dispatch,
+										outcome: {
+											findings: emptyFindings(),
+											status: 'timed_out',
+											reason: `exceeded ${timeoutMs}ms timeout`,
+										},
+									}
+								}
+								if (options.signal?.aborted) {
+									return {
+										dispatch,
+										outcome: {
+											findings: emptyFindings(),
+											status: 'cancelled',
+											reason: 'parent run cancelled',
+										},
+									}
+								}
+								if (error instanceof SpendBudgetError) {
+									return {
+										dispatch,
+										outcome: {
+											findings: emptyFindings(),
+											status: 'failed',
+											reason: error.message,
+										},
+									}
+								}
+								return {
+									dispatch,
+									outcome: undefined,
+									error: error instanceof Error ? error.message : String(error),
+								}
+							} finally {
+								clearTimeout(timer)
+							}
+						},
+						{ signal: options.signal },
+					)
+				} catch {
+					// Rejected by the queue before the task ever started (parent signal aborted).
+					return {
+						dispatch,
+						outcome: {
+							findings: emptyFindings(),
+							status: 'not_started',
+							reason: 'cancelled while queued',
+						},
+					}
+				}
+			}
+
+			const results = await Promise.all(
+				delegations.map((dispatch, index) => runOne(dispatch, index)),
 			)
 			const sections = results.map(({ dispatch, outcome, error }) => {
 				const heading = `[${dispatch.role}] ${dispatch.task.replace(/\s+/g, ' ').trim()}`
 				if (outcome === undefined)
 					return `${heading}\nDelegation failed: ${error ?? 'unknown error'}`
-				const suffix = outcome.status === 'partial' ? ' (incomplete)' : ''
-				return `${heading}${suffix}\n${renderFindings(outcome.findings)}`
+				switch (outcome.status) {
+					case 'done':
+						return `${heading}\n${renderFindings(outcome.findings)}`
+					case 'partial':
+						return `${heading} (incomplete)\n${renderFindings(outcome.findings)}`
+					case 'timed_out': {
+						const base = `${heading} (timed out)\nDelegation timed out: ${outcome.reason ?? 'time limit exceeded'}`
+						return outcome.findings.claims.length
+							? `${base}\n${renderFindings(outcome.findings)}`
+							: base
+					}
+					case 'not_started':
+						return `${heading} (not started)\nDelegation not started: ${outcome.reason ?? 'skipped'}`
+					case 'cancelled':
+						return `${heading} (cancelled)\nDelegation cancelled: ${outcome.reason ?? 'parent run cancelled'}`
+					case 'failed':
+						return `${heading} (failed)\nDelegation failed: ${outcome.reason ?? 'unknown error'}`
+					case 'policy_blocked':
+						return `${heading} (policy blocked)\n${renderFindings(outcome.findings)}\nReason: ${outcome.reason ?? 'Content policy'}`
+					default:
+						return `${heading}\nDelegation failed: ${error ?? 'unknown error'}`
+				}
 			})
 			return {
 				content: [{ type: 'text' as const, text: sections.join('\n\n') }],

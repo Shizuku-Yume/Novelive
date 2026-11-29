@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
+import { createProviderLimiter, type ProviderLimiter } from './agent/pool'
 import { listRunsCommand, readRunCommand } from './agent/trace'
 import { getBible, openBibleProject } from './bible/editing'
 import { EventReplay } from './chat/events'
@@ -18,7 +19,7 @@ import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import { createReplayFetch, type ReplayOptions } from './replay'
 import { listUsage } from './usage'
-import type { RunBudget } from './usage/spend'
+import { projectSpend, type RunBudget } from './usage/spend'
 
 export type CreatorRuntimeOptions = {
 	/** Creator data directory (config store, project bindings, cache). */
@@ -57,6 +58,13 @@ export type CreatorRuntimeOptions = {
 	 * preparation when `art` is omitted) do not trigger model calls.
 	 */
 	stages?: readonly ProductionStage[]
+	/**
+	 * Optional shared provider concurrency limiter across interactive chat
+	 * (including sub-agents) and background production. Defaults to a single
+	 * runtime-scoped limiter so both entry points share global and per-provider
+	 * concurrency caps.
+	 */
+	limiter?: ProviderLimiter
 }
 
 export type CreatorRuntime = {
@@ -278,12 +286,20 @@ export function createCreatorRuntime(
 		const project = await openBibleProject(dataDir, workId)
 		try {
 			const { projectChat } = await import('./chat/project')
+			const chatReplay: ReplayOptions = {
+				...chatReplayOptions(),
+				spend: (request, send) => {
+					const active = runBudget
+					if (!active) return send(request, { tokens: 0, images: 0 })
+					return projectSpend(project.database, active)(request, send)
+				},
+			}
 			const chat = await projectChat(
 				project,
 				workId,
 				config,
 				cacheDir,
-				chatReplayOptions(),
+				chatReplay,
 				(event) => {
 					const envelope: EventEnvelope = {
 						scope: 'work',
@@ -295,6 +311,7 @@ export function createCreatorRuntime(
 					publish(envelope)
 				},
 				await revisionsFor(workId),
+				{ limiter },
 				async (...args) =>
 					(await getProduction()).resynthesizeVolume(project, workId, ...args),
 			)
@@ -347,11 +364,13 @@ export function createCreatorRuntime(
 				(active) => onActive(active),
 				() => runBudget,
 				options.stages,
+				limiter,
 				chatReplayOptions(),
 			),
 		)
 	}
 
+	const limiter: ProviderLimiter = options.limiter ?? createProviderLimiter()
 	function chatReplayOptions(): ReplayOptions | undefined {
 		const directory = process.env.NL_CHAT_CASSETTE_DIR
 		return directory
@@ -536,7 +555,10 @@ export function createCreatorRuntime(
 	})
 	registry.register(
 		'model.testText',
-		async ({ slot, providerId, modelId, vision }, signal) => {
+		async (
+			{ slot, providerId, modelId, vision, probeCapabilities },
+			signal,
+		) => {
 			const { testTextConnection, textConnectionImage, TextModelError } =
 				await import('./models/text')
 			const resolved =
@@ -555,15 +577,21 @@ export function createCreatorRuntime(
 				: (vision ?? targetSlot === 'visual')
 			const replay = strictReplayOptions()
 			try {
-				await testTextConnection(
+				const result = await testTextConnection(
 					testVision ? { ...model, vision: true } : model,
 					{
 						signal,
 						image: testVision ? textConnectionImage : undefined,
+						probeCapabilities,
 						fetch: createReplayFetch(replay),
 					},
 				)
-				return { ok: true } as const
+				return {
+					ok: true,
+					...('capabilities' in result && result.capabilities
+						? { capabilities: result.capabilities }
+						: {}),
+				} as const
 			} catch (error) {
 				if (error instanceof TextModelError)
 					throw { code: error.code, message: error.message }

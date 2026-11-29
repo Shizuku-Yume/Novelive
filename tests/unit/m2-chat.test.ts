@@ -21,6 +21,8 @@ import {
 import { createRegistry } from '../../packages/creator/src/registry'
 import { SourceIndex } from '../../packages/creator/src/source-index'
 import {
+	bridgeEvidence,
+	bridgeRead,
 	createChatFixture,
 	image,
 	model,
@@ -402,7 +404,7 @@ test('returns a late rejection to the model even when its proposal was compacted
 })
 
 test('delegates a structured specialist investigation and returns only its findings', async () => {
-	const chat = await openFixture()
+	const chat = await openFixture({ readTools: [bridgeRead] })
 	const {
 		session: { sessionId },
 	} = await chat.call('chat.create', { workId })
@@ -430,7 +432,8 @@ test('delegates a structured specialist investigation and returns only its findi
 	if (tool?.type !== 'tool') throw new Error('No spawn_agent tool part')
 	expect(tool.result).toContain('[continuity_checker]')
 	expect(tool.result).toContain('(high)')
-	expect(tool.result).toContain('[p0102]')
+	expect(tool.result).toContain(`[${bridgeEvidence.details.evidenceId}]`)
+	expect(tool.result).not.toContain('The paper boat floated under the bridge.')
 	expect(tool.result).not.toContain('&lt;system-reminder')
 	expect(chat.work.writes).toBe(0)
 })
@@ -586,6 +589,18 @@ test('parks a batch of proposals until every card is resolved, then resumes once
 	expect(resumed.status).toBe('done')
 	expect(fetches).toBe(before + 1)
 	expect(chat.work.writes).toBe(1)
+	const runs = chat.database
+		.prepare(
+			'SELECT workflow_id, scope_key FROM agent_run WHERE work_id = ? ORDER BY scope_key',
+		)
+		.all(workId)
+	expect(runs).toEqual([
+		{ workflow_id: event.message.id, scope_key: `chat-main:${sessionId}:1` },
+		{
+			workflow_id: event.message.id,
+			scope_key: `chat-main:${sessionId}:1:resume:1`,
+		},
+	])
 })
 
 test('re-resolving an approved rewrite after interruption resumes the parked turn once', async () => {
@@ -1019,6 +1034,7 @@ test('forces a tool-less wrap-up reply when the turn budget is exhausted', async
 	let softReminderAt: number | undefined
 	let wrapUpAt: number | undefined
 	const chat = await openFixture({
+		mainModel: () => ({ ...model, contextWindow: 32000, maxOutputTokens: 1 }),
 		replay: {
 			mode: 'replay',
 			fetch: async (input, init) => {
@@ -1137,7 +1153,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 								type: 'function',
 								function: {
 									name: 'recall_history',
-									arguments: JSON.stringify({ query: 'scarlet ribbon' }),
+									arguments: JSON.stringify({ query: 'SCARLET Mira İSTANBUL' }),
 								},
 							},
 						],
@@ -1203,6 +1219,12 @@ test('recalls compacted-away history through the recall_history tool', async () 
 				if (last?.role === 'tool')
 					return sse(text('The ribbon was scarlet, as noted earlier.'))
 				if (phase >= 2) return sse(recallCall)
+				if (phase === 0)
+					return sse(
+						text(
+							`The ribbon is scarlet. ${'background. '.repeat(200)}It belonged to Mira. She bought it in İstanbul.`,
+						),
+					)
 				return sse(text('Noted.'))
 			},
 		},
@@ -1210,7 +1232,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 	const {
 		session: { sessionId },
 	} = await chat.call('chat.create', { workId })
-	const long = `The ribbon is scarlet. ${'padding text. '.repeat(4100)}`
+	const long = `The ribbon is scarlet. ${'padding text. '.repeat(1400)}`
 	const first = await chat.send(sessionId, long)
 	await chat.done(first)
 	phase = 1
@@ -1228,7 +1250,9 @@ test('recalls compacted-away history through the recall_history tool', async () 
 		(part) => part.type === 'tool' && part.name === 'recall_history',
 	)
 	if (recall?.type !== 'tool') throw new Error('No recall_history part')
+	expect(recall.result).toContain('She bought it in İstanbul.')
 	expect(recall.result).toContain('The ribbon is scarlet')
+	expect(recall.result).toContain('It belonged to Mira.')
 	expect(event.message.parts).toContainEqual({
 		type: 'text',
 		text: 'The ribbon was scarlet, as noted earlier.',
@@ -1253,6 +1277,197 @@ test('recalls compacted-away history through the recall_history tool', async () 
 		),
 	).toBe(true)
 })
+
+test.each([8192, 5400])(
+	'compacts the active first tool chain at a complete batch and restores it on reopen with a %i-token summary window',
+	verifyFirstTurnCompaction,
+)
+
+async function verifyFirstTurnCompaction(summaryWindow: number) {
+	type RequestMessage = {
+		role: string
+		content?: string | { text?: string }[]
+		tool_calls?: { id: string }[]
+		tool_call_id?: string
+	}
+	const text = (message: RequestMessage) =>
+		typeof message.content === 'string'
+			? message.content
+			: (message.content ?? []).map((part) => part.text ?? '').join('')
+	const requests: RequestMessage[][] = []
+	const summaries: string[] = []
+	const summaryOutputLimits: number[] = []
+	const toolCounts: number[] = []
+	const chat = await openFixture({
+		mainModel: () => ({ ...model, contextWindow: 9000, maxOutputTokens: 32 }),
+		summaryModel: () => ({
+			...model,
+			contextWindow: summaryWindow,
+			maxOutputTokens: 1024,
+		}),
+		readTools: [
+			{
+				name: 'test_read',
+				label: 'test_read',
+				description: 'Read test evidence.',
+				parameters: {
+					type: 'object',
+					properties: { query: { type: 'string' } },
+					required: ['query'],
+				},
+				execute: async (_id, args) => {
+					const { query } = args as { query: string }
+					return {
+						content: [
+							{
+								type: 'text',
+								text:
+									query === 'latest'
+										? 'Latest evidence'
+										: 'reader evidence '.repeat(query === 'recent' ? 80 : 480),
+							},
+						],
+						details: {},
+					}
+				},
+			},
+		],
+		replay: {
+			mode: 'replay',
+			fetch: async (input, init) => {
+				const {
+					messages,
+					tools,
+					max_tokens,
+					max_completion_tokens,
+				}: {
+					messages: RequestMessage[]
+					tools?: unknown[]
+					max_tokens?: number
+					max_completion_tokens?: number
+				} = await new Request(input, init).json()
+				const summarize = messages.some((message) =>
+					text(message).includes('You compress the earlier part'),
+				)
+				const call = (id: string, name: string, args: object, index = 0) => ({
+					index,
+					id,
+					type: 'function',
+					function: { name, arguments: JSON.stringify(args) },
+				})
+				let toolCalls: ReturnType<typeof call>[] = []
+				if (summarize) {
+					summaries.push(messages.map(text).join('\n'))
+					summaryOutputLimits.push(max_tokens ?? max_completion_tokens ?? 0)
+					toolCalls = [
+						call('summary', 'submit_summary', {
+							goals: [`chain summary ${summaries.length}`],
+							decisions: [],
+							preferences: [],
+							proposals: [],
+							referencedIds: [],
+							openQuestions: [],
+							lastActions: [],
+						}),
+					]
+				} else {
+					requests.push(messages)
+					toolCounts.push(tools?.length ?? 0)
+					if (requests.length === 1)
+						toolCalls = [
+							call('old-a', 'test_read', {
+								query: `old a ${'detail '.repeat(3700)}`,
+							}),
+							call('old-b', 'test_read', { query: 'old b' }, 1),
+						]
+					if (requests.length === 2)
+						toolCalls = [call('recent', 'test_read', { query: 'recent' })]
+					if (requests.length === 3)
+						toolCalls = [call('latest', 'test_read', { query: 'latest' })]
+				}
+				const choices = [
+					{
+						index: 0,
+						delta: toolCalls.length
+							? { tool_calls: toolCalls }
+							: { content: 'Finished' },
+						finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
+					},
+				]
+				const usage =
+					!summarize && requests.length === 3
+						? {
+								prompt_tokens: 8900,
+								completion_tokens: 10,
+								total_tokens: 8910,
+							}
+						: undefined
+				return new Response(
+					`data: ${JSON.stringify({ choices, usage })}\n\ndata: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const first = await chat.send(sessionId, 'Find the first-turn evidence.')
+	expect((await chat.done(first)).status).toBe('done')
+	const payloadBytes = (messages: RequestMessage[]) =>
+		Buffer.byteLength(JSON.stringify(messages))
+	if (summaryWindow === 8192)
+		console.info(
+			`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
+		)
+	expect(summaries).toHaveLength(2)
+	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024, 1024])
+	else
+		for (const limit of summaryOutputLimits) {
+			expect(limit).toBeGreaterThanOrEqual(128)
+			expect(limit).toBeLessThan(Math.floor(summaryWindow / 8))
+		}
+	expect(summaries[0]).toContain('Find the first-turn evidence.')
+	expect(summaries[0]).toContain('transcript data was omitted')
+	expect(summaries[0]).toContain('reader evidence')
+	expect(
+		requests[2].filter((message) => message.role === 'user').map(text),
+	).toContain('Find the first-turn evidence.')
+	expect(requests[2].map(text).join('\n')).toContain('chain summary 1')
+	expect(
+		requests[2].flatMap(
+			(message) => message.tool_calls?.map(({ id }) => id) ?? [],
+		),
+	).toEqual(['recent'])
+	expect(requests[2].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'recent',
+	])
+	expect(payloadBytes(requests[2])).toBeLessThan(payloadBytes(requests[1]))
+	expect(toolCounts[2]).toBe(toolCounts[1])
+	expect(toolCounts[2]).toBeGreaterThan(0)
+	expect(summaries[1]).toContain('chain summary 1')
+	expect(summaries[1]).not.toContain('old a')
+	expect(requests[3].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[3].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'latest',
+	])
+
+	await chat.reopen()
+	const snapshot = await chat.call('chat.get', { workId, sessionId })
+	expect(snapshot.entries).toContainEqual(
+		expect.objectContaining({ kind: 'compaction', parentId: first }),
+	)
+	const followup = await chat.send(
+		sessionId,
+		'Continue from the evidence.',
+		first,
+	)
+	expect((await chat.done(followup)).status).toBe('done')
+	expect(requests[4].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[4].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'latest',
+	])
+}
 
 test('survives a failing summarizer and compacts on a later run', async () => {
 	const sse = (events: unknown[]) =>
@@ -1350,7 +1565,7 @@ test('survives a failing summarizer and compacts on a later run', async () => {
 	} = await chat.call('chat.create', { workId })
 	const first = await chat.send(
 		sessionId,
-		`The ribbon is scarlet. ${'padding text. '.repeat(4100)}`,
+		`The ribbon is scarlet. ${'padding text. '.repeat(1400)}`,
 	)
 	await chat.done(first)
 	const second = await chat.send(
@@ -1613,7 +1828,7 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 					output: 30,
 					cacheRead: 84,
 				})
-				const events = project.database
+				const traceEvents = project.database
 					.prepare(
 						`SELECT seq, kind, payload_json FROM agent_event WHERE run_id = ? ORDER BY seq`,
 					)
@@ -1622,6 +1837,30 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 					kind: string
 					payload_json: string
 				}[]
+				const attempts = traceEvents
+					.filter((event) => event.kind === 'model_attempt')
+					.map((event) => JSON.parse(event.payload_json))
+				expect(attempts).toMatchObject([
+					{
+						status: 'completed',
+						streamed: true,
+						firstTokenMs: expect.any(Number),
+					},
+					{
+						status: 'completed',
+						streamed: true,
+						firstTokenMs: expect.any(Number),
+					},
+				])
+				const events = traceEvents.filter(
+					(event) => event.kind !== 'model_attempt',
+				)
+				expect(JSON.parse(events[0].payload_json).modelCallId).toBe(
+					attempts[0].modelCallId,
+				)
+				expect(JSON.parse(events[2].payload_json).toolCallId).toBe(
+					'call_inspect',
+				)
 				expect(events.map((event) => event.kind)).toEqual([
 					'request',
 					'tool_call',
@@ -1653,6 +1892,7 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 				})
 				const listResult = await traceTool.execute('trace-list', {
 					stage: 'chat',
+					workflowId: headId,
 				})
 				const listText = contentText(listResult.content)
 				expect(listText).toContain(runs[0].run_id.slice(0, 8))
@@ -1667,6 +1907,9 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 				expect(detailText).toContain('turns 2, tool calls 1')
 				expect(detailText).toContain('cache read 84')
 				expect(detailText).toContain('inspect_note')
+				expect(detailText).toContain(
+					'attempt 1: completed (HTTP 200), first token',
+				)
 			} finally {
 				await service.close()
 			}

@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { bibleRevision } from '../../packages/creator/src/bible/editing'
@@ -18,9 +19,11 @@ import { createConfigStore } from '../../packages/creator/src/config'
 import { reconcileAuditedWrites } from '../../packages/creator/src/editor/history/storage'
 import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
+import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { model } from '../fixtures/cassettes/m2-chat/fixture'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 let directory: string
@@ -158,6 +161,126 @@ test('chat opens an imported work before production and preserves existing sched
 		await chat.close()
 	}
 })
+
+test.each(['crashed', 'stopped'] as const)(
+	'a running chapter redo is reported correctly when production is %s',
+	async (reason) => {
+		const initial = new ChatService({
+			database: project.database,
+			workId: ref.workId,
+			cacheDir: directory,
+			mainModel: () => model,
+			emit() {},
+		})
+		const {
+			session: { sessionId },
+		} = initial.create()
+		await initial.close()
+
+		const worker = new ScriptedWorker()
+		const scheduler = new ChapterScheduler(project.database, worker)
+		scheduler.start(ref.workId, [ref.chapterId])
+		scheduler.confirmVisual(ref.workId)
+		await scheduler.idle()
+		worker.hold(`write:${ref.chapterId}`)
+		scheduler.redoChapter(ref.workId, ref.chapterId)
+		const task = project.database.prepare(
+			"SELECT task_id, status FROM task WHERE work_id = ? AND kind = 'chapter'",
+		)
+		const running = task.get(ref.workId)
+		expect(running).toMatchObject({ status: 'running' })
+		const now = Date.now()
+		project.database
+			.prepare(`INSERT INTO proposal
+				(proposal_id, work_id, session_id, kind, prompt, payload, status, created_at, resolved_at)
+				VALUES ('redo-at-shutdown', ?, ?, 'redoChapter', 'Redo chapter', ?, 'approved', ?, ?)`)
+			.run(
+				ref.workId,
+				sessionId,
+				JSON.stringify({
+					chapterIds: [ref.chapterId],
+					payload: {
+						kind: 'redoChapter',
+						chapterId: ref.chapterId,
+						expectedRevision: 'r1',
+					},
+					job: { jobId: `redoChapter:${ref.chapterId}` },
+				}),
+				now,
+				now,
+			)
+
+		if (reason === 'stopped') scheduler.stop(ref.workId)
+		scheduler.dispose()
+		await scheduler.idle()
+		const restarted = new ChapterScheduler(
+			project.database,
+			new ScriptedWorker(),
+		)
+		expect(task.get(ref.workId)).toEqual({ ...running, status: 'interrupted' })
+		expect(
+			project.database
+				.prepare('SELECT status, pause_reason FROM work WHERE work_id = ?')
+				.get(ref.workId),
+		).toEqual({ status: 'paused', pause_reason: reason })
+
+		const config = createConfigStore(
+			join(directory, 'profile'),
+			createTestCipher(),
+			true,
+		)
+		await config.update({
+			models: { main: { ...model, maxOutputTokens: 128, inheritFast: false } },
+		})
+		const chat = await projectChat(
+			project,
+			ref.workId,
+			config,
+			directory,
+			{
+				mode: 'replay',
+				fetch: async () =>
+					new Response(
+						'data: {"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+						{ headers: { 'content-type': 'text/event-stream' } },
+					),
+			},
+			() => {},
+		)
+		const results = () =>
+			chat
+				.get(sessionId)
+				.entries.flatMap((entry) =>
+					entry.kind === 'message' && entry.role === 'user'
+						? entry.parts.flatMap((part) =>
+								part.type === 'text' ? [part.text] : [],
+							)
+						: [],
+				)
+		try {
+			await setImmediate()
+			if (reason === 'crashed') {
+				expect(results()).toEqual([])
+				restarted.continue(ref.workId)
+				await restarted.idle()
+				expect(task.get(ref.workId)).toEqual({ ...running, status: 'done' })
+			}
+			const status = reason === 'crashed' ? 'done' : 'cancelled'
+			await vi.waitFor(
+				() => {
+					expect(results()).toEqual([
+						expect.stringContaining(`status="${status}"`),
+					])
+				},
+				{ timeout: 4500 },
+			)
+		} finally {
+			await chat.close()
+			restarted.dispose()
+		}
+	},
+	10000,
+)
 
 test('project proposal preparation stamps current Bible revision without writing, including empty patches', async () => {
 	const actions = projectProposals(project, ref.workId)

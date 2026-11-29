@@ -628,9 +628,13 @@ async function execute<I extends InputLike, O>(
 			reason: 'matching_result',
 			reusedFromRunId: hit.runId,
 		})
-		recorder.finalize(hit.status)
-		if (hit.status === 'ok')
+		if (hit.status === 'ok') {
+			recorder.finalize('ok')
 			return { status: 'ok', value: hit.result, runId: hit.runId }
+		}
+		recorder.finalize('partial', {
+			unresolvedJson: JSON.stringify(hit.unresolved),
+		})
 		return {
 			status: 'partial',
 			value: hit.result,

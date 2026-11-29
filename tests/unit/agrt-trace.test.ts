@@ -186,6 +186,54 @@ describe('agent trace read model', () => {
 		}
 	})
 
+	it('records unresolved issues when reusing a partial result without copying the result', async () => {
+		const db = openDb(directory)
+		const provider = registerFauxProvider({ api: 'agrt-trace-partial-cache' })
+		try {
+			seedWork(db)
+			const issue = { pointer: '/evidence/0', reason: 'Evidence is missing' }
+			provider.setResponses(
+				Array.from({ length: 4 }, () =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', {
+							summary: '摘要',
+							evidence: ['p1'],
+						}),
+						{ stopReason: 'toolUse' },
+					),
+				),
+			)
+			const spec = makeSpec({
+				verify: (output) => ({
+					accepted: { ...output, evidence: [] },
+					rejected: [{ ...issue, item: output.evidence[0] }],
+				}),
+			})
+			const input = { chapter: 'ch01' }
+			const original = await runAgent(spec, input, ctxFor(provider, { db }))
+			expect(original).toMatchObject({ status: 'partial', unresolved: [issue] })
+			const requests = provider.state.callCount
+			expect(await runAgent(spec, input, ctxFor(provider, { db }))).toEqual(
+				original,
+			)
+			expect(provider.state.callCount).toBe(requests)
+			const hit = listAgentRuns(db, { workId: 'w1' }).runs.find(
+				(run) => run.reusedFromRunId === original.runId,
+			)
+			expect(hit).toMatchObject({ status: 'partial', unresolvedCount: 1 })
+			if (!hit) throw new Error('Missing cache hit')
+			expect(
+				readAgentRun(db, 'w1', hit.runId, { detail: 'full' }),
+			).toMatchObject({
+				result: undefined,
+				unresolved: [issue],
+			})
+		} finally {
+			provider.unregister()
+			db.close()
+		}
+	})
+
 	it('links a chapter workflow across a cached write and streamed review with an HTTP retry', async () => {
 		const db = openDb(directory)
 		const provider = registerFauxProvider({ api: 'agrt-trace-workflow' })

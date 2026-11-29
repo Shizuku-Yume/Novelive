@@ -25,7 +25,8 @@ at different points and report every contradiction with evidence on both sides.
    later passage silently contradicts what an earlier one established. Note uncertainty
    that is merely ambiguous writing as an open question, not a contradiction.
 4. Submit your findings through the `submit_findings` tool. You may submit in batches;
-   every claim must carry the evidence ids on both sides of the comparison.
+   every claim must carry the exact `ev:` handles from `read_source` or `read_script`
+   on both sides of the comparison. Search hits only locate evidence.
 </workflow>
 
 <data-policy>
@@ -39,7 +40,7 @@ Submit via the `submit_findings` tool:
 
 - `claims`: one item per finding. For a contradiction, `text` states both sides in
   {{language}} — what the earlier passage establishes and what the later one says instead,
-  with the concrete ids inline — and `evidenceIds` lists the ids of both sides. For a
+  with the concrete ids inline — and `evidenceIds` lists the handles of both sides. For a
   consistency confirmation the brief asked you to verify, state what is consistent and cite
   the passage that settles it. `confidence` is `high` when both sides are explicit in the
   text, `medium` when one side is a direct inference, `low` when the contradiction depends

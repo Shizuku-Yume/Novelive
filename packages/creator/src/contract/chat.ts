@@ -120,7 +120,15 @@ const messagePart = union([
 		// The delegated task text trimmed to one line.
 		label: id,
 		role: oneOf(subtaskRoles),
-		status: oneOf(['running', 'done', 'failed', 'cancelled']),
+		status: oneOf([
+			'running',
+			'done',
+			'partial',
+			'timed_out',
+			'policy_blocked',
+			'failed',
+			'cancelled',
+		]),
 	}),
 	obj({
 		type: lit('proposal'),

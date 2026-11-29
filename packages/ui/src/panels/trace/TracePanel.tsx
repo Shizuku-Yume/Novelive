@@ -177,6 +177,23 @@ function eventText(event: TraceEvent): string {
 	const payload = event.payload
 	if (!isRecord(payload)) return ''
 	switch (event.kind) {
+		case 'cache':
+			return payload.decision === 'hit'
+				? t('复用已有结果')
+				: payload.reason === 'reuse_disabled'
+					? t('本次未启用复用')
+					: t('未找到可复用结果')
+		case 'model_attempt': {
+			const count = typeof payload.attempt === 'number' ? payload.attempt : 0
+			if (payload.status === 'cancelled') return t('已中断')
+			if (payload.status !== 'completed') return t('发生错误')
+			return typeof payload.firstTokenMs === 'number'
+				? t('第 {{count}} 次尝试 · 首次输出 {{output}} 毫秒', {
+						count,
+						output: formatTokens(payload.firstTokenMs),
+					})
+				: t('第 {{count}} 次尝试完成', { count })
+		}
 		case 'request': {
 			const input = typeof payload.input === 'number' ? payload.input : 0
 			const output = typeof payload.output === 'number' ? payload.output : 0
@@ -238,6 +255,8 @@ function eventText(event: TraceEvent): string {
 
 const eventKindLabel: Record<string, () => string> = {
 	request: () => t('请求'),
+	model_attempt: () => t('模型尝试'),
+	cache: () => t('结果复用'),
 	tool_call: () => t('工具'),
 	tool_result: () => t('工具'),
 	verify: () => t('校验'),
@@ -374,6 +393,9 @@ function RunDetail({
 					{JSON.stringify(
 						{
 							runId: summary.runId,
+							workflowId: summary.workflowId,
+							parentRunId: summary.parentRunId,
+							reusedFromRunId: summary.reusedFromRunId,
 							scopeKey: summary.scopeKey,
 							promptId: summary.promptId,
 							promptVersion: summary.promptVersion,

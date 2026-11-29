@@ -42,6 +42,11 @@ export type ProposalWorkflows = {
 		proposalId: string,
 		commitApproval?: CommitApproval,
 	): Promise<ProposalJob>
+	watchVolumeResynthesis?(
+		volumeId: string,
+		proposalId: string,
+		signal: AbortSignal,
+	): Promise<JobOutcome | undefined>
 	/**
 	 * Observe a queued chapter redo to its terminal state. The redo itself is
 	 * enqueued by `CreativeRevisions.redoChapter` inside `applyIfCurrent`; this
@@ -367,6 +372,19 @@ export function projectProposals(
 					signal,
 					startedAt,
 				)
+			if (proposal.payload.kind === 'resynthesizeVolume') {
+				const { volumeId } = proposal.payload
+				const queued = project.database
+					.prepare(`SELECT 1 FROM resynthesis_job
+						WHERE proposal_id = ? AND work_id = ? AND volume_id = ? AND status = 'queued'`)
+					.get(proposal.id, workId, volumeId)
+				if (queued)
+					return workflows?.watchVolumeResynthesis?.(
+						volumeId,
+						proposal.id,
+						signal,
+					)
+			}
 		},
 	}
 }
@@ -375,6 +393,7 @@ export type ProjectChatOptions = {
 	limiter?: ProviderLimiter
 	subagentLimits?: SubagentLimits
 	taskBudget?: TaskBudgetLimits
+	watchVolumeResynthesis?: ProposalWorkflows['watchVolumeResynthesis']
 }
 
 export async function projectChat(
@@ -410,6 +429,7 @@ export async function projectChat(
 		.run(workId, title, Date.now())
 
 	const workflows: ProposalWorkflows = {
+		watchVolumeResynthesis: options?.watchVolumeResynthesis,
 		resynthesizeVolume:
 			resynthesizeVolume ??
 			(async () => {

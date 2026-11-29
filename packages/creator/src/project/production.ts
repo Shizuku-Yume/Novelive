@@ -252,6 +252,46 @@ export function createProduction(
 
 	type ResynthesisJob = { proposalId: string; workId: string; volumeId: string }
 
+	async function watchResynthesis(
+		running: Promise<JobOutcome>,
+		signal: AbortSignal,
+	) {
+		signal.throwIfAborted()
+		const aborted = Promise.withResolvers<never>()
+		using _listener = addAbortListener(signal, () =>
+			aborted.reject(signal.reason),
+		)
+		return await Promise.race([running, aborted.promise])
+	}
+
+	async function watchVolumeResynthesis(
+		project: Project,
+		workId: string,
+		volumeId: string,
+		proposalId: string,
+		signal: AbortSignal,
+	): Promise<JobOutcome | undefined> {
+		await ready()
+		signal.throwIfAborted()
+		checkOpen()
+		const running = resyntheses.get(`${project.root}:${proposalId}`)
+		if (running) return watchResynthesis(running, signal)
+		const row = project.database
+			.prepare(`SELECT status FROM resynthesis_job
+				WHERE proposal_id = ? AND work_id = ? AND volume_id = ?`)
+			.get(proposalId, workId, volumeId)
+		// The owner may have reached a terminal state while startup was awaited.
+		if (row?.status === 'done')
+			return { status: 'done', summary: '卷重新综合完成' }
+		if (row?.status === 'failed')
+			return { status: 'failed', summary: '卷重新综合失败' }
+		if (row?.status === 'queued')
+			return watchResynthesis(
+				startResynthesis(project.root, { proposalId, workId, volumeId }),
+				signal,
+			)
+	}
+
 	function startResynthesis(root: string, job: ResynthesisJob) {
 		const { proposalId, workId, volumeId } = job
 		const key = `${root}:${proposalId}`
@@ -352,14 +392,8 @@ export function createProduction(
 		return {
 			jobId: `resynthesizeVolume:${volumeId}`,
 			summary: `重新综合卷「${volume.title}」已开始（预览与综合重跑）`,
-			async watch(watchSignal: AbortSignal) {
-				watchSignal.throwIfAborted()
-				const aborted = Promise.withResolvers<never>()
-				using _listener = addAbortListener(watchSignal, () =>
-					aborted.reject(watchSignal.reason),
-				)
-				return await Promise.race([running, aborted.promise])
-			},
+			watch: (watchSignal: AbortSignal) =>
+				watchResynthesis(running, watchSignal),
 		}
 	}
 
@@ -1113,6 +1147,7 @@ export function createProduction(
 		remember,
 		get,
 		resynthesizeVolume,
+		watchVolumeResynthesis,
 		records(workId: string): readonly EventEnvelope[] {
 			return chapterRecords.get(workId) ?? []
 		},

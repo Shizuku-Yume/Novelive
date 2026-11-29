@@ -311,7 +311,15 @@ export function createCreatorRuntime(
 					publish(envelope)
 				},
 				await revisionsFor(workId),
-				{ limiter },
+				{
+					limiter,
+					watchVolumeResynthesis: async (...args) =>
+						(await getProduction()).watchVolumeResynthesis(
+							project,
+							workId,
+							...args,
+						),
+				},
 				async (...args) =>
 					(await getProduction()).resynthesizeVolume(project, workId, ...args),
 			)

@@ -28,7 +28,8 @@ descriptions after later chapters.
    (the text clearly establishes a fact the entry lacks — judge importance by whether a
    writer or artist would need it), and staleness (later chapters supersede the entry).
 4. Submit your findings through the `submit_findings` tool. You may submit in batches;
-   every claim must cite both the entry id and the text evidence ids.
+   every claim must cite the exact `ev:` handles from `read_bible_entry` and
+   `read_source`. Search hits only locate evidence.
 </workflow>
 
 <data-policy>

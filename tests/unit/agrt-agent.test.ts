@@ -11,7 +11,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux'
-import { arr, obj, str } from '@earendil-works/pi-schema'
+import { arr, obj, str, unsafe } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
 	type AgentContext,
@@ -20,6 +20,7 @@ import {
 	runStructured,
 	stubOldToolResults,
 } from '../../packages/creator/src/agent/index.js'
+import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {
 	openProjectDatabase,
 	projectDatabaseVersion,
@@ -35,16 +36,16 @@ type Output = {
 	}[]
 }
 
+const characterSchema = obj({
+	name: str(),
+	aliases: arr(str()),
+	description: str(),
+	evidence: arr(str()),
+})
+
 const outputSchema = obj({
 	summary: str(),
-	characters: arr(
-		obj({
-			name: str(),
-			aliases: arr(str()),
-			description: str(),
-			evidence: arr(str()),
-		}),
-	),
+	characters: arr(characterSchema),
 })
 
 const validArgs: Output = {
@@ -146,6 +147,192 @@ describe('agent kernel', () => {
 		await rm(directory, { recursive: true, force: true })
 	})
 
+	it('limits oversized initial evidence without dropping the task', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-context-limit' })
+		try {
+			provider.setResponses([
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+			])
+			const ctx = ctxFor(provider)
+			const requests: string[] = []
+			const result = await runStructured(
+				makeSpec({
+					context: () => [
+						{ type: 'text', text: `p0001: ${'原文'.repeat(20_000)}` },
+					],
+					allowInitialContextTruncation: true,
+				}),
+				{ chapter: 'ch01' },
+				{
+					...ctx,
+					model: { ...ctx.model, contextWindow: 4096 },
+					stream(model, context, options) {
+						requests.push(JSON.stringify(context.messages))
+						return ctx.stream(model, context, options)
+					},
+				},
+			)
+			expect(result.status).toBe('ok')
+			expect(Buffer.byteLength(requests[0])).toBeLessThan(15_000)
+			expect(requests[0]).toContain('Extract the preview.')
+			expect(requests[0]).toContain('p0001:')
+			expect(requests[0]).toContain('[context limited')
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('bounds a batch of recent results without breaking tool call pairing', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-tool-result-limit' })
+		try {
+			const ids = ['first', 'second', 'third']
+			const read = {
+				name: 'read_note',
+				label: 'read_note',
+				description: 'Read a long note',
+				parameters: obj({ id: str() }),
+				execute: async () => ({
+					content: [{ type: 'text' as const, text: '证据'.repeat(20_000) }],
+					details: undefined,
+				}),
+			}
+			provider.setResponses([
+				fauxAssistantMessage(
+					ids.map((id) => fauxToolCall('read_note', { id }, { id })),
+					{ stopReason: 'toolUse' },
+				),
+				(context) => {
+					const results = context.messages.filter(
+						(message) => message.role === 'toolResult',
+					)
+					const sizes = results.map(({ content }) =>
+						content.reduce(
+							(bytes, block) =>
+								bytes +
+								(block.type === 'text' ? Buffer.byteLength(block.text) : 0),
+							0,
+						),
+					)
+					expect(results.map(({ toolCallId }) => toolCallId).sort()).toEqual(
+						[...ids].sort(),
+					)
+					expect(Math.max(...sizes)).toBeLessThanOrEqual(8192)
+					expect(
+						sizes.reduce((sum, size) => sum + size, 0),
+					).toBeLessThanOrEqual(16_384)
+					expect(
+						results.some(({ content }) =>
+							content.some(
+								(block) =>
+									block.type === 'text' &&
+									block.text.includes('[context limited'),
+							),
+						),
+					).toBe(true)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', validArgs),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			])
+			const result = await runAgent(
+				makeSpec({ tools: [read] }),
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(result.status).toBe('ok')
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('does not forward a cursor that skips clipped evidence', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-atomic-evidence' })
+		try {
+			const read = (id: string) =>
+				evidencePage('source', ['work', id], 'source text. '.repeat(600))
+			provider.setResponses([
+				fauxAssistantMessage(
+					['first', 'second'].map((id) =>
+						fauxToolCall('read_source', { id }, { id }),
+					),
+					{ stopReason: 'toolUse' },
+				),
+				(context) => {
+					const results = context.messages.filter(
+						(message) => message.role === 'toolResult',
+					)
+					expect(results.map(({ toolCallId }) => toolCallId)).toEqual([
+						'first',
+						'second',
+					])
+					expect(results[0].content).toEqual([
+						{ type: 'text', text: expect.stringContaining('[context limited') },
+					])
+					expect(JSON.stringify(results[0].content)).not.toContain('ev:')
+					expect(results[1].content).toEqual(read('second').content)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', validArgs),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			])
+			const ctx = ctxFor(provider)
+			const result = await runAgent(
+				makeSpec({
+					tools: [
+						{
+							name: 'read_source',
+							label: 'Read source',
+							description: 'Read a source page',
+							parameters: obj({ id: str() }),
+							execute: async (_id, params) =>
+								read((params as { id: string }).id),
+						},
+					],
+				}),
+				{ chapter: 'ch01' },
+				{ ...ctx, model: { ...ctx.model, contextWindow: 4096 } },
+			)
+			expect(result.status).toBe('ok')
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it.each([
+		['mandatory instructions', { task: () => '任务'.repeat(2000) }],
+		[
+			'required initial context',
+			{
+				context: () => [{ type: 'text' as const, text: '证据'.repeat(2000) }],
+			},
+		],
+	] as const)(
+		'does not call the provider when %s cannot fit',
+		async (_name, spec) => {
+			const provider = registerFauxProvider({ api: 'agrt-fixed-overflow' })
+			try {
+				const ctx = ctxFor(provider)
+				await expect(
+					runAgent(
+						makeSpec(spec),
+						{ chapter: 'ch01' },
+						{
+							...ctx,
+							model: { ...ctx.model, contextWindow: 1024 },
+						},
+					),
+				).rejects.toMatchObject({ code: 'context_limit' })
+				expect(provider.state.callCount).toBe(0)
+			} finally {
+				provider.unregister()
+			}
+		},
+	)
+
 	it('accepts a finish call that passes verification', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-accept' })
 		try {
@@ -162,6 +349,62 @@ describe('agent kernel', () => {
 			expect(result.status).toBe('ok')
 			if (result.status === 'ok') expect(result.value).toEqual(validArgs)
 			expect(provider.state.callCount).toBe(1)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('reports a finish parse failure to the model and accepts its retry', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-finish-parse' })
+		try {
+			// Pi's first parse wraps the scalar twice; the kernel's parse wraps it
+			// once more, violating the schema's limit of two levels of nesting.
+			const output = obj({
+				values: unsafe({
+					$id: 'urn:novelive:finish-values',
+					items: { $ref: 'urn:novelive:finish-values' },
+					not: {
+						type: 'array',
+						contains: { type: 'array', contains: { type: 'array' } },
+					},
+				}),
+			})
+			const corrected = { values: [] }
+			let feedback: unknown
+			const responses: FauxResponseFactory[] = [
+				() =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', { values: 'entry' }),
+						{ stopReason: 'toolUse' },
+					),
+				(context) => {
+					feedback = context.messages.find(
+						(message) => message.role === 'toolResult',
+					)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', corrected),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			]
+			provider.setResponses(responses)
+			const result = await runAgent(
+				{ ...makeSpec(), output, verify: undefined },
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(feedback).toMatchObject({
+				toolName: 'submit_preview',
+				isError: true,
+				content: [
+					{
+						type: 'text',
+						text: expect.stringMatching(/resubmit[\s\S]*\/values/i),
+					},
+				],
+			})
+			expect(result).toMatchObject({ status: 'ok', value: corrected })
+			expect(provider.state.callCount).toBe(2)
 		} finally {
 			provider.unregister()
 		}
@@ -206,6 +449,142 @@ describe('agent kernel', () => {
 				// The accepted part of the first attempt (张三) survives the merge.
 				expect(result.value.characters.map((c) => c.name)).toContain('张三')
 			}
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('discards the entire submission when the verifier throws and retries', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-verify-throw-retry' })
+		try {
+			const unverified = {
+				...validArgs,
+				summary: '未验证',
+				characters: [{ ...validArgs.characters[0], name: '未验证角色' }],
+			}
+			provider.setResponses(
+				[unverified, validArgs].map((args) =>
+					fauxAssistantMessage(fauxToolCall('submit_preview', args), {
+						stopReason: 'toolUse',
+					}),
+				),
+			)
+			const events: unknown[] = []
+			const result = await runAgent(
+				makeSpec({
+					verify: (output) => {
+						if (output.summary === unverified.summary)
+							throw new Error('verification unavailable')
+						return { accepted: output, rejected: [] }
+					},
+				}),
+				{ chapter: 'ch01' },
+				ctxFor(provider, {
+					events: (event) => {
+						if (event.kind === 'verify') events.push(event)
+					},
+				}),
+			)
+			expect(provider.state.callCount).toBe(2)
+			expect(events).toMatchObject([
+				{
+					rejected: [
+						{ pointer: '', reason: 'verify error: verification unavailable' },
+					],
+				},
+				{ rejected: [] },
+			])
+			expect(result).toMatchObject({ status: 'ok', value: validArgs })
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('does not journal a partial result if every verification throws', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-verify-throw-exhaust' })
+		const db = openDb(directory)
+		try {
+			seedWork(db)
+			provider.setResponses(
+				Array.from({ length: 3 }, () =>
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				),
+			)
+			const result = await runAgent(
+				makeSpec({
+					budget: { turns: 1, softAt: 1 },
+					verify: () => {
+						throw new Error('verification unavailable')
+					},
+				}),
+				{ chapter: 'ch01' },
+				ctxFor(provider, { db }),
+			)
+			expect(provider.state.callCount).toBe(3)
+			expect(
+				db
+					.prepare(
+						'SELECT status, result_json, unresolved_json FROM agent_run WHERE run_id = ?',
+					)
+					.get(result.runId),
+			).toMatchObject({
+				status: 'escalated',
+				result_json: null,
+				unresolved_json: JSON.stringify([
+					{ pointer: '', reason: 'verify error: verification unavailable' },
+				]),
+			})
+			expect(result.status).toBe('escalated')
+		} finally {
+			provider.unregister()
+			db.close()
+		}
+	})
+
+	it('allows accumulated results to exceed a per-submission array limit', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-merge-limit' })
+		try {
+			provider.setResponses(
+				['首次提交', '再次提交'].map((summary) =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', { ...validArgs, summary }),
+						{ stopReason: 'toolUse' },
+					),
+				),
+			)
+			const result = await runAgent(
+				makeSpec({
+					output: obj({
+						summary: str(),
+						characters: arr(characterSchema, { maxItems: 1 }),
+					}),
+					verify: (output) => ({
+						accepted: output,
+						rejected:
+							output.summary === '首次提交'
+								? [
+										{
+											item: output.summary,
+											pointer: '/summary',
+											reason: 'resubmit summary',
+										},
+									]
+								: [],
+					}),
+				}),
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(provider.state.callCount).toBe(2)
+			expect(result).toMatchObject({
+				status: 'ok',
+				value: {
+					summary: '再次提交',
+					characters: [...validArgs.characters, ...validArgs.characters],
+				},
+			})
 		} finally {
 			provider.unregister()
 		}
@@ -333,6 +712,66 @@ describe('agent kernel', () => {
 				expect(third.state.callCount).toBe(1)
 			} finally {
 				third.unregister()
+			}
+		} finally {
+			db.close()
+		}
+	})
+
+	it('reuses journal results without replaying tools over run-local state', async () => {
+		const db = openDb(directory)
+		let staged = 'opening'
+		const spec = makeSpec({
+			tools: [
+				{
+					name: 'stage_state',
+					label: 'stage_state',
+					description: 'Stage built from directives submitted so far.',
+					parameters: obj({}),
+					execute: async () => ({
+						content: [{ type: 'text' as const, text: staged }],
+						details: undefined,
+					}),
+				},
+			],
+		})
+		try {
+			seedWork(db)
+			const first = registerFauxProvider({ api: 'agrt-journal-local' })
+			try {
+				first.setResponses([
+					fauxAssistantMessage(fauxToolCall('stage_state', {}), {
+						stopReason: 'toolUse',
+					}),
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				])
+				const a = await runAgent(
+					spec,
+					{ chapter: 'ch01' },
+					ctxFor(first, { db }),
+				)
+				expect(a.status).toBe('ok')
+				expect(first.state.callCount).toBe(2)
+			} finally {
+				first.unregister()
+			}
+			// The run-local state the tool read has moved on; without
+			// verifyReadsOnReuse the finished run is still reused verbatim.
+			staged = 'after directives'
+			const second = registerFauxProvider({ api: 'agrt-journal-local' })
+			try {
+				second.setResponses([])
+				const b = await runAgent(
+					spec,
+					{ chapter: 'ch01' },
+					ctxFor(second, { db }),
+				)
+				expect(b.status).toBe('ok')
+				expect(second.state.callCount).toBe(0)
+			} finally {
+				second.unregister()
 			}
 		} finally {
 			db.close()

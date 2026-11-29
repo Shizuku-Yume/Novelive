@@ -1,6 +1,10 @@
 import { arr, int, obj, opt, type Static, str } from '@earendil-works/pi-schema'
 import { defaultWorkSettings, type WorkSettings } from '@novelive/format/model'
-import { type AgentSpec, runStructured } from '../../agent/index.js'
+import {
+	type AgentSpec,
+	type RejectedItem,
+	runStructured,
+} from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import type {
 	ChapterPlan,
@@ -14,8 +18,7 @@ import { writerAgentContext } from './writer-context.js'
  * `chapter.plan` (spec §4.3): one structured kernel run that splits the
  * chapter into ordered scenes. verify enforces the hard invariants — every
  * paragraph covered exactly once and in order, cast limited to known bible
- * character ids, plausible `targetLines` — item by item: broken scenes are
- * rejected back into the conversation, never silently repaired.
+ * character ids, plausible `targetLines` — before accepting the whole plan.
  */
 
 const planSceneSchema = obj({
@@ -74,19 +77,15 @@ export function densityRuleFor(settings: WorkSettings): string {
 	return densityRule[settings.stagingDensity]
 }
 
-function verifyPlan(
+function planIssues(
 	output: ChapterPlanOutput,
 	input: PlanInput,
-): {
-	accepted: ChapterPlanOutput
-	rejected: { item: unknown; pointer: string; reason: string }[]
-} {
+): RejectedItem[] {
 	const positions = new Map(
 		input.paragraphs.map(({ id }, index) => [id, index]),
 	)
 	const knownCast = new Set(input.characterIds)
-	const rejected: { item: unknown; pointer: string; reason: string }[] = []
-	const scenes: ChapterPlanOutput['scenes'] = []
+	const rejected: RejectedItem[] = []
 	let expected = 0
 	output.scenes.forEach((scene, index) => {
 		const from = positions.get(scene.from)
@@ -107,10 +106,11 @@ function verifyPlan(
 				reason:
 					from < expected
 						? `overlaps the previous scene: it must start at ${input.paragraphs[expected]?.id ?? 'the end of the chapter'}`
-						: `leaves a gap: the previous scene ended at ${input.paragraphs[expected - 1]?.id}, so this scene must start at ${input.paragraphs[expected]?.id}`,
+						: `leaves a gap: this scene must start at ${input.paragraphs[expected]?.id}`,
 			})
 			return
 		}
+		expected = to + 1
 		const unknownCast = scene.cast.filter((id) => !knownCast.has(id))
 		if (unknownCast.length) {
 			rejected.push({
@@ -128,20 +128,16 @@ function verifyPlan(
 				pointer,
 				reason: `targetLines ${scene.targetLines} is implausible for ${span} source paragraph(s); scale it to the adaptation density`,
 			})
-			return
 		}
-		scenes.push(scene)
-		expected = to + 1
 	})
-	const coveredAll = expected === input.paragraphs.length
-	if (!coveredAll && scenes.length === output.scenes.length && scenes.length) {
+	if (rejected.length === 0 && expected !== input.paragraphs.length) {
 		rejected.push({
 			item: output.scenes.at(-1),
-			pointer: `/scenes/${output.scenes.length - 1}`,
-			reason: `the plan stops at ${input.paragraphs[expected - 1]?.id}; the last scene must end at ${input.paragraphs.at(-1)?.id} so every paragraph is covered exactly once`,
+			pointer: '/scenes',
+			reason: `the last scene must end at ${input.paragraphs.at(-1)?.id} so every paragraph is covered exactly once`,
 		})
 	}
-	return { accepted: { scenes }, rejected }
+	return rejected
 }
 
 const planSpec: Omit<AgentSpec<PlanInput, ChapterPlanOutput>, 'scope'> = {
@@ -171,7 +167,11 @@ const planSpec: Omit<AgentSpec<PlanInput, ChapterPlanOutput>, 'scope'> = {
 		`Plan the scenes of chapter ${input.chapterId} and submit the plan through the submit_plan tool.`,
 	tools: [],
 	output: chapterPlanOutputSchema,
-	verify: verifyPlan,
+	verify: (output, input) => ({
+		accepted: output,
+		rejected: planIssues(output, input),
+	}),
+	submissionMode: 'atomic',
 	budget: { turns: 2, softAt: 1 },
 	onExhausted: 'escalate',
 }
@@ -320,7 +320,7 @@ export async function planChapter(
 	)
 	if (result.status === 'policy_blocked')
 		return { ...fallbackPlan(input), policyBlocked: true }
-	if (result.status === 'escalated')
+	if (result.status !== 'ok' || planIssues(result.value, planInput).length > 0)
 		return { ...fallbackPlan(input), policyBlocked: false }
 	const scenes: PlanScene[] = result.value.scenes.map((scene, index) => ({
 		index,
@@ -332,13 +332,9 @@ export async function planChapter(
 		beats: [...scene.beats],
 		targetLines: scene.targetLines,
 	}))
-	const complete =
-		scenes.length > 0 &&
-		scenes[0].from === input.paragraphs[0].id &&
-		scenes.at(-1)?.to === input.paragraphs.at(-1)?.id
 	return {
-		scenes: complete ? scenes : fallbackPlan(input).scenes,
-		needsAttention: result.status === 'partial' || !complete,
+		scenes,
+		needsAttention: false,
 		policyBlocked: false,
 	}
 }

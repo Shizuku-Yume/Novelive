@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { projectFiles } from '@novelive/format/model'
+import { formatVersion, projectFiles } from '@novelive/format/model'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { bibleRevision } from '../../packages/creator/src/bible/editing'
 import { sourceRevision } from '../../packages/creator/src/bible/editing/sources'
@@ -422,13 +422,34 @@ test.each(['requirements', 'rule', 'bible'] as const)(
 	},
 )
 
-test.each(['on restart', 'with a captured replay'] as const)(
+test.each([
+	'on restart',
+	'with a captured replay',
+	'before an older edit is installed',
+	'with a proposal prepared before the older approval',
+] as const)(
 	'does not replay an older Bible edit over a newer approval (%s)',
 	async (mode) => {
 		const root = join(directory, 'project')
 		using replayProject =
 			mode === 'with a captured replay' ? await Project.open(root) : undefined
 		const file = projectFiles.character({ level: 'series' }, 'ada')
+		const preparedBefore =
+			mode === 'with a proposal prepared before the older approval'
+		const beforeInstall =
+			mode === 'before an older edit is installed' || preparedBefore
+		if (beforeInstall)
+			await project.write(file, {
+				formatVersion,
+				entries: [
+					{
+						id: 'ada',
+						name: 'Ada originally',
+						aliases: [],
+						status: 'confirmed',
+					},
+				],
+			})
 		const workFile = projectFiles.work(ref.volumeId, ref.workId)
 		const signal = new AbortController().signal
 		const actions = projectProposals(project, ref.workId)
@@ -449,9 +470,14 @@ test.each(['on restart', 'with a captured replay'] as const)(
 				JSON.parse((await project.readFile(workFile.path)).toString()),
 			),
 		}
-		const approve = async (id: string, name: string, op: 'add' | 'update') => {
+		const prepare = async (
+			id: string,
+			name: string,
+			op: 'add' | 'update',
+			characterId = 'ada',
+		) => {
 			const entry = {
-				id: 'ada',
+				id: characterId,
 				name,
 				aliases: [],
 				status: 'candidate' as const,
@@ -479,36 +505,53 @@ test.each(['on restart', 'with a captured replay'] as const)(
 					bases: [
 						{
 							kind: 'character',
-							id: 'ada',
+							id: characterId,
 							revision: sourceRevision(
-								bible.character.filter((character) => character.id === 'ada'),
+								bible.character.filter(
+									(character) => character.id === characterId,
+								),
 							),
 						},
 					],
 				},
 			)
-			return chat.resolve(
+		}
+		const resolve = (id: string) =>
+			chat.resolve(
 				{ workId: ref.workId, proposalId: id, decision: { kind: 'approve' } },
 				signal,
 			)
-		}
 		const write = project.writeFile.bind(project)
 		const captured = Promise.withResolvers<void>()
 		const release = Promise.withResolvers<void>()
 		let recovery: Promise<number> | undefined
 		try {
+			if (preparedBefore) await prepare('newer', 'Bea', 'add', 'bea')
+			await prepare(
+				'older',
+				beforeInstall ? 'Ada revised' : 'Ada',
+				beforeInstall ? 'update' : 'add',
+			)
 			const spy = vi
 				.spyOn(project, 'writeFile')
 				.mockImplementation(async (...args) => {
+					if (beforeInstall && args[0] === file.path)
+						throw new Error('interrupted before installing intent')
 					await write(...args)
 					if (args[0] === file.path)
 						throw new Error('interrupted before clearing intent')
 				})
-			await expect(approve('older', 'Ada', 'add')).rejects.toThrow(
-				'interrupted before clearing intent',
+			await expect(resolve('older')).rejects.toThrow(
+				beforeInstall
+					? 'interrupted before installing intent'
+					: 'interrupted before clearing intent',
 			)
 			spy.mockRestore()
 			expect(store.proposal('older').proposal.status).toBe('approved')
+			if (beforeInstall)
+				expect((await project.read(file)).entries[0]?.name).toBe(
+					'Ada originally',
+				)
 			if (replayProject) {
 				const replayWrite = replayProject.writeFile.bind(replayProject)
 				vi.spyOn(replayProject, 'writeFile').mockImplementation(
@@ -528,9 +571,21 @@ test.each(['on restart', 'with a captured replay'] as const)(
 					}),
 				])
 			}
-			expect(await approve('newer', 'Ada revised', 'update')).toMatchObject({
+			if (!preparedBefore) {
+				if (beforeInstall) await prepare('newer', 'Bea', 'add', 'bea')
+				else await prepare('newer', 'Ada revised', 'update')
+			}
+			expect(await resolve('newer')).toMatchObject({
 				proposal: { status: 'approved' },
 			})
+			if (beforeInstall)
+				expect(
+					(
+						await project.read(
+							projectFiles.character({ level: 'series' }, 'bea'),
+						)
+					).entries[0]?.name,
+				).toBe('Bea')
 			expect((await project.read(file)).entries[0]?.name).toBe('Ada revised')
 		} finally {
 			release.resolve()

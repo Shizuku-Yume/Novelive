@@ -1,5 +1,9 @@
 import { projectFiles } from '@novelive/format/model'
-import { applyBibleProposal, bibleRevision } from '../bible/editing'
+import {
+	applyBibleProposal,
+	bibleRevision,
+	readCommittedBible,
+} from '../bible/editing'
 import type { createConfigStore } from '../config'
 import type { CreativeRevisions } from '../editor/revisions'
 import type { Project } from '../project'
@@ -59,7 +63,7 @@ export function projectProposals(
 		const volume = await project.read(projectFiles.volume(intent.volumeId))
 		if (!volume.workIds.includes(workId))
 			throw { code: 'not_found', message: '工程中找不到这部作品或卷' }
-		const bible = await readBible(project)
+		const bible = await readCommittedBible(project)
 		const chapters = new Set<string>()
 		const series = await project.read(projectFiles.series)
 		for (const volumeId of series.volumeIds) {

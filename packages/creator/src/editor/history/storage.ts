@@ -11,7 +11,7 @@ type Change = Omit<HistoryEntry, 'id' | 'at'>
  * chain of dependent operations, keyed `project.root:resource`. Editing
  * operations take the locks of exactly the resources they touch —
  * `chapter:<id>` for chapter/scene edits, `asset:<id>` for asset
- * replacement, `settings:<workId>` for work settings, `bible:<workId>` for
+ * replacement, `settings:<workId>` for work settings, `bible` for series-wide
  * bible proposal applications — so a long Agent rewrite of one chapter no
  * longer queues edits of unrelated chapters, assets, or the bible behind it.
  *
@@ -184,24 +184,40 @@ export async function writeAuditedFiles<T>(
 	record: () => T,
 ) {
 	const db = project.database
-	const intents = [...files].map(([path, content]) => ({
+	const intents = [...new Map(files)].map(([path, content]) => ({
 		id: randomUUID(),
 		path,
 		content,
 	}))
-	const result = auditedTransaction(db, () => {
-		const supersede = db.prepare('DELETE FROM file_write_intent WHERE path = ?')
-		const insert = db.prepare(
-			'INSERT INTO file_write_intent (intent_id, path, content, created_at) VALUES (?, ?, ?, ?)',
-		)
-		for (const { id, path, content } of intents) {
-			supersede.run(path)
-			insert.run(id, path, content, Date.now())
+	const current = latestIntent(db)
+	const insert = db.prepare(
+		'INSERT INTO file_write_intent (intent_id, path, content, created_at) VALUES (?, ?, ?, ?)',
+	)
+	for (;;) {
+		const attempt = auditedTransaction(db, () => {
+			const pending = intents.flatMap(({ path }) => {
+				const row = current.get(path) as Intent | undefined
+				return row ? [row] : []
+			})
+			if (pending.length) return { status: 'pending' as const, pending }
+			for (const { id, path, content } of intents)
+				insert.run(id, path, content, Date.now())
+			return { status: 'committed' as const, result: record() }
+		})
+		if (attempt.status === 'committed') {
+			for (const intent of intents) await materializeIntent(project, intent)
+			return attempt.result
 		}
-		return record()
-	})
-	for (const intent of intents) await materializeIntent(project, intent)
-	return result
+		for (const intent of attempt.pending)
+			await materializeIntent(project, intent)
+	}
+}
+
+type Intent = { id: string; path: string; content: string }
+
+function latestIntent(db: DatabaseSync) {
+	return db.prepare(`SELECT intent_id AS id, path, content FROM file_write_intent
+		WHERE path = ? ORDER BY rowid DESC LIMIT 1`)
 }
 
 function auditedTransaction<T>(db: DatabaseSync, run: () => T): T {
@@ -218,7 +234,7 @@ function auditedTransaction<T>(db: DatabaseSync, run: () => T): T {
 
 async function materializeIntent(
 	project: Project,
-	{ id, path, content }: { id: string; path: string; content: string },
+	{ id, path, content }: Intent,
 ) {
 	const db = project.database
 	await project.writeFile(path, content, (install) =>
@@ -247,14 +263,18 @@ async function materializeIntent(
  * intent per path may be installed; SQLite serializes the final check
  * and rename with new commits even across separate project connections.
  */
-export async function reconcileAuditedWrites(project: Project) {
+export async function reconcileAuditedWrites(
+	project: Project,
+	matches: (path: string) => boolean = () => true,
+) {
 	const rows = project.database
 		.prepare(
 			`SELECT intent_id AS id, path, content FROM file_write_intent
 			 WHERE rowid IN (SELECT MAX(rowid) FROM file_write_intent GROUP BY path)
 			 ORDER BY rowid`,
 		)
-		.all() as { id: string; path: string; content: string }[]
-	for (const row of rows) await materializeIntent(project, row)
-	return rows.length
+		.all() as Intent[]
+	const selected = rows.filter(({ path }) => matches(path))
+	for (const row of selected) await materializeIntent(project, row)
+	return selected.length
 }

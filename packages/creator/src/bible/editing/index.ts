@@ -5,6 +5,7 @@ import { ChatStore, type ProposalSource } from '../../chat/store'
 import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput, Proposal } from '../../contract'
 import {
+	reconcileAuditedWrites,
 	withResourceLock,
 	writeAuditedFiles,
 } from '../../editor/history/storage'
@@ -31,6 +32,11 @@ type ApplicationResult =
 
 export function bibleRevision(bible: Bible): string {
 	return sourceRevision(bible)
+}
+
+export async function readCommittedBible(project: Project) {
+	await reconcileAuditedWrites(project, (path) => path.startsWith('bible/'))
+	return readBible(project)
 }
 
 export async function openBibleProject(dataDir: string, workId: string) {
@@ -76,7 +82,7 @@ export async function getBible(
 		input.workId,
 		input.volumeId,
 	)
-	const bible = await readBible(project)
+	const bible = await readCommittedBible(project)
 	project.database
 		.prepare(
 			'INSERT OR IGNORE INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, ?)',
@@ -210,7 +216,7 @@ async function apply(
 	source?: ProposalSource,
 	commitApproval?: CommitApproval,
 ): Promise<ApplicationResult> {
-	const before = await readBible(project)
+	const before = await readCommittedBible(project)
 	const { chapters } = await workContext(
 		project,
 		proposal.workId,
@@ -261,7 +267,7 @@ export async function applyBibleProposal(
 	const payload = proposal.payload
 	if (payload.kind !== 'bible' && payload.kind !== 'glossary')
 		throw { code: 'unsupported', message: '不是设定或术语候选' }
-	return withResourceLock(project, `bible:${proposal.workId}`, async () => {
+	return withResourceLock(project, 'bible', async () => {
 		const { source } = new ChatStore(
 			project.database,
 			proposal.workId,

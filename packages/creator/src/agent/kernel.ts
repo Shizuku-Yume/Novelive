@@ -685,7 +685,20 @@ async function execute<I extends InputLike, O>(
 			const parsed = validator.parse(
 				(result.details as { args?: unknown } | undefined)?.args,
 			)
-			if (!parsed.ok) return undefined
+			if (!parsed.ok) {
+				const feedback = parsed.errors
+					.map(({ path, message }) => `- ${path || '(root)'}: ${message}`)
+					.join('\n')
+				return {
+					isError: true,
+					content: [
+						{
+							type: 'text',
+							text: `${finishToolName} rejected the submission. Correct the arguments and resubmit:\n${feedback}`,
+						},
+					],
+				}
+			}
 			finishAttempts++
 			let verdict: Verdict<O> | { rejected: Issue[] }
 			try {
@@ -709,10 +722,12 @@ async function execute<I extends InputLike, O>(
 					reason: item.reason,
 				})),
 			})
-			const complete = verdict.rejected.length === 0
-			if ('accepted' in verdict && (!atomicSubmission || complete))
+			if (
+				'accepted' in verdict &&
+				(!atomicSubmission || verdict.rejected.length === 0)
+			)
 				values.push(verdict.accepted)
-			if (complete) {
+			if (verdict.rejected.length === 0) {
 				// A fully accepted submission resolves everything: earlier rejected
 				// items either were fixed in it or deliberately dropped by the model.
 				issues = []
@@ -725,7 +740,7 @@ async function execute<I extends InputLike, O>(
 						issues.push({ pointer: item.pointer, reason: item.reason })
 				}
 			}
-			if (complete) {
+			if (verdict.rejected.length === 0) {
 				finishSucceeded = true
 				return {
 					content: [
@@ -745,12 +760,11 @@ async function execute<I extends InputLike, O>(
 				content: [
 					{
 						type: 'text',
-						text: atomicSubmission
-							? `${finishToolName} rejected the entire submission. Resubmit the complete corrected output, including unchanged items:\n${feedback}`
-							: ('accepted' in verdict
-									? `${finishToolName} accepted the passing items only; these items were rejected. `
-									: `${finishToolName} rejected the entire submission. `) +
-								`Resubmit corrected versions of the rejected items:\n${feedback}`,
+						text:
+							(atomicSubmission || !('accepted' in verdict)
+								? `${finishToolName} rejected the entire submission. Resubmit the complete corrected output, including unchanged items:\n`
+								: `${finishToolName} accepted the passing items only; these items were rejected. Resubmit corrected versions of the rejected items:\n`) +
+							feedback,
 					},
 				],
 			}

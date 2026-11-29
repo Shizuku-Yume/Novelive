@@ -95,6 +95,8 @@ export interface AgentSpec<I extends InputLike, O> {
 	finishTool: FinishToolSpec
 	system(input: I): SystemSection[]
 	context(input: I): (TextContent | ImageContent)[]
+	/** Render required context only when the normal context does not fit. */
+	fallbackContext?(input: I): (TextContent | ImageContent)[]
 	/** Opt in only for context blocks the agent may safely omit. */
 	allowInitialContextTruncation?: boolean
 	task(input: I): string
@@ -664,7 +666,8 @@ async function execute<I extends InputLike, O>(
 			context,
 			model.contextWindow,
 			requested,
-			spec.allowInitialContextTruncation,
+			spec.fallbackContext?.bind(spec, input) ??
+				spec.allowInitialContextTruncation,
 		)
 		if (!fitted) {
 			const rejected = createAssistantMessageEventStream()

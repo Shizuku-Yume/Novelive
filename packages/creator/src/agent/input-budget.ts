@@ -126,7 +126,7 @@ export function fitAgentInput(
 	context: TranscriptContext,
 	window: number,
 	requestedOutput: number,
-	allowInitialContextTruncation = false,
+	initialContextFallback: boolean | (() => Content) = false,
 ): { context: TranscriptContext; output: number } | null {
 	if (window <= 0) return { context, output: requestedOutput }
 	const reply = Math.min(
@@ -166,7 +166,7 @@ export function fitAgentInput(
 	const initial = messages[firstUser]
 	if (
 		used > limit &&
-		allowInitialContextTruncation &&
+		initialContextFallback &&
 		initial?.role === 'user' &&
 		Array.isArray(initial.content)
 	) {
@@ -174,11 +174,14 @@ export function fitAgentInput(
 		const evidence = initial.content.slice(0, -1)
 		if (task && evidence.length > 0) {
 			const before = contentTokens(evidence)
-			const fitted = fitContent(
-				evidence,
-				Number.POSITIVE_INFINITY,
-				Math.max(0, before - (used - limit)),
-			)
+			const fitted =
+				typeof initialContextFallback === 'function'
+					? initialContextFallback()
+					: fitContent(
+							evidence,
+							Number.POSITIVE_INFINITY,
+							Math.max(0, before - (used - limit)),
+						)
 			messages[firstUser] = { ...initial, content: [...fitted, task] }
 			used += contentTokens(fitted) - before
 		}

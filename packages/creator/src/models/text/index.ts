@@ -459,6 +459,46 @@ export function createTextStream(
 			const rem = remainingDeadlineMs()
 			return rem !== undefined && rem <= 0
 		}
+		const canDebitTransportRetry = () =>
+			execution
+				? execution.canRetry('transport', true) ||
+					(execution.retryOwner === 'scheduler' &&
+						execution.remainingRetries() > 0 &&
+						!execution.timedOut() &&
+						!execution.cancelled())
+				: true
+		const debitTransportRetry = (reason: string, errorCode?: string) => {
+			if (!execution) return true
+			if (execution.retryOwner === 'transport') {
+				return (
+					execution.consumeRetry('transport', {
+						...(errorCode ? { errorCode } : {}),
+						reason,
+					}) !== null
+				)
+			}
+			if (
+				execution.retryOwner === 'scheduler' &&
+				execution.remainingRetries() > 0 &&
+				!execution.timedOut() &&
+				!execution.cancelled()
+			) {
+				execution.absorbRetries(1, 'transport', reason)
+				return true
+			}
+			return false
+		}
+		const headerRetryAllowance = () => {
+			if (retryOwner !== 'transport') return 0
+			if (!execution) return 2
+			if (
+				execution.retryOwner !== 'transport' &&
+				execution.retryOwner !== 'scheduler'
+			) {
+				return 0
+			}
+			return Math.min(2, execution.remainingRetries())
+		}
 		let headerRetries = 0
 		const isCallerCancelled = () =>
 			Boolean(effectiveSignal?.aborted && !isDeadlineExceeded())
@@ -521,12 +561,7 @@ export function createTextStream(
 				options?.cacheRetention === 'long' && !supportsLongCacheRetention(model)
 					? 'short'
 					: options?.cacheRetention
-			const headerMaxRetries =
-				retryOwner === 'transport'
-					? execution
-						? Math.min(2, execution.remainingRetries())
-						: 2
-					: 0
+			const headerMaxRetries = headerRetryAllowance()
 			let headerFetchCount = 0
 			try {
 				// Header-stage transport retry (connection errors, 408/429/5xx
@@ -542,9 +577,7 @@ export function createTextStream(
 						headerFetchCount += 1
 						if (headerFetchCount > 1) {
 							headerRetries += 1
-							execution?.consumeRetry('transport', {
-								reason: 'header retry',
-							})
+							debitTransportRetry('header retry')
 						}
 						status = undefined
 						fields = ''
@@ -707,7 +740,7 @@ export function createTextStream(
 				transient &&
 				retryOwner === 'transport' &&
 				(execution
-					? execution.canRetry('transport', true)
+					? canDebitTransportRetry()
 					: turnRetries < (policy.turnRetries ?? 2))
 			if (canTransportRetry) {
 				const retryReason = watchdog
@@ -715,22 +748,14 @@ export function createTextStream(
 					: empty
 						? 'empty model response'
 						: (result.errorMessage ?? 'provider error')
-				if (execution) {
-					const consumed = execution.consumeRetry('transport', {
-						errorCode: code,
-						reason: retryReason,
-					})
-					if (consumed === null) {
-						return fail(
-							isDeadlineExceeded() ? 'timed_out' : code,
-							retryReason,
-							result,
-						)
-					}
-					turnRetries = consumed
-				} else {
-					turnRetries++
+				if (execution && !debitTransportRetry(retryReason, code)) {
+					return fail(
+						isDeadlineExceeded() ? 'timed_out' : code,
+						retryReason,
+						result,
+					)
 				}
+				turnRetries++
 				const delay = retryDelayMs({ baseDelayMs: 1000 }, turnRetries)
 				const rem = remainingDeadlineMs()
 				if (rem !== undefined && rem <= delay)

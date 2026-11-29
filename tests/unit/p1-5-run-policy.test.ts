@@ -646,6 +646,76 @@ describe('Kernel and transport integration with RunPolicy', () => {
 			execution.dispose()
 		}
 	})
+
+	test('writerAgentContext preserves transport 429 retry under scheduler-owned RunExecution while debiting stage budget', async () => {
+		const execution = createRunExecution({
+			retryOwner: 'scheduler',
+			maxRetries: 2,
+		})
+		try {
+			let calls = 0
+			const fetchMock: typeof globalThis.fetch = async () => {
+				calls += 1
+				if (calls === 1) {
+					return new Response(
+						JSON.stringify({ error: { message: 'rate limited' } }),
+						{
+							status: 429,
+							headers: {
+								'content-type': 'application/json',
+								'retry-after': '0',
+							},
+						},
+					)
+				}
+				return sseResponse([
+					{
+						id: 'cmpl-429-ok',
+						object: 'chat.completion.chunk',
+						choices: [
+							{ index: 0, delta: { role: 'assistant', content: 'ok' } },
+						],
+					},
+					{
+						id: 'cmpl-429-ok',
+						object: 'chat.completion.chunk',
+						choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+					},
+				])
+			}
+			const ctx = writerAgentContext(
+				{
+					workId: 'w1',
+					chapterId: 'c1',
+					language: 'zh-CN',
+					paragraphs: [],
+					contextPack: {} as never,
+					preset: { style: '', constraints: '', replacements: [] },
+				},
+				{
+					connection: fakeConnection,
+					script: {} as never,
+					fetch: fetchMock,
+					execution,
+				},
+			)
+			const msg = await ctx
+				.stream(
+					ctx.model,
+					normalizeContext({
+						messages: [{ role: 'user', content: 'scene', timestamp: 1 }],
+					}),
+					{},
+				)
+				.result()
+			expect(msg.stopReason).toBe('stop')
+			expect(calls).toBe(2)
+			expect(execution.retriesUsed()).toBe(1)
+			expect(execution.remainingRetries()).toBe(1)
+		} finally {
+			execution.dispose()
+		}
+	})
 })
 
 describe('Subagent distinct outcomes and capability probing', () => {

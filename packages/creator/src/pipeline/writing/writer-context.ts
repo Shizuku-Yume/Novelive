@@ -19,7 +19,7 @@ export function writerAgentContext(
 	const execution = options.execution
 	const stream = createTextStream({
 		fetch: options.fetch,
-		...(execution ? { execution, retryOwner: execution.retryOwner } : {}),
+		...(execution ? { execution, retryOwner: 'transport' as const } : {}),
 	})
 	const { temperature, topP } = input.preset
 	return {

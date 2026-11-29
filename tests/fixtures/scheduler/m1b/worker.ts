@@ -75,6 +75,7 @@ export class ScriptedWorker implements ProductionWorker {
 		_workId: string,
 		assetId: string,
 		candidateId: string,
+		_attempt?: Parameters<ProductionWorker['pickAssetCandidate']>[3],
 	) {
 		this.calls.push(`pick:${assetId}:${candidateId}`)
 		this.saved.add(assetId)

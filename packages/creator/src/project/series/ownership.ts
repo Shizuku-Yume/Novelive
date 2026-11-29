@@ -25,7 +25,7 @@ export async function entryOwner<T extends { id: string }>(
 }
 
 export async function persistOwnedEntries<T extends { id: string }>(
-	project: Project,
+	project: Pick<Project, 'read' | 'write'>,
 	readScope: ProjectScope,
 	fallback: ProjectScope,
 	file: (scope: ProjectScope) => ProjectDocument<Entries<T>>,

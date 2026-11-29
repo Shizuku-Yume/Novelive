@@ -15,6 +15,11 @@ import type {
 import { TextModelError } from '../../models/text'
 import { spriteFrameIssue } from '../../pipeline/art/check'
 import type { StageTrim } from '../../pipeline/art/trim'
+import {
+	type ProductionAttempt,
+	productionCheckpointCommitted,
+	requeuePickedAsset,
+} from '../../project/production-checkpoint'
 import { SpendBudgetError } from '../../usage/spend'
 
 export const transientRetries = 2
@@ -36,6 +41,7 @@ export type StepContext = {
 	recordStepIssue?(detail: string): void
 	resumingBudget?: boolean
 	recordStageTrim?(trimmed: readonly StageTrim[]): void
+	attempt?: ProductionAttempt
 	signal: AbortSignal
 }
 export type DrawJob = {
@@ -63,6 +69,7 @@ export interface ProductionWorker {
 		workId: string,
 		assetId: string,
 		candidateId: string,
+		attempt?: ProductionAttempt,
 	): Promise<void>
 	placeholder(
 		job: DrawJob,
@@ -491,8 +498,8 @@ export class ChapterScheduler {
 		assetId: string,
 		candidateId: string,
 	): Promise<ProductionSnapshot> {
-		const row = this.get<{ task_id: string }>(
-			`SELECT t.task_id FROM task t JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id
+		const row = this.get<{ task_id: string; run_id: string | null }>(
+			`SELECT t.task_id, t.run_id FROM task t JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id
 			WHERE t.work_id = ? AND t.kind = 'image' AND t.ref_id = ?
 			AND t.status = 'needs_attention' AND t.error_type = 'needs_attention'
 			AND a.status = 'needs_attention'`,
@@ -504,19 +511,22 @@ export class ChapterScheduler {
 				code: 'stale_revision',
 				message: '这张素材不在待挑选状态，请刷新后重试。',
 			}
-		await this.worker.pickAssetCandidate(workId, assetId, candidateId)
-		this.transaction(() => {
-			this.exec(
-				`UPDATE task SET status = 'queued', attempts = 0, error_type = NULL, run_id = NULL
-				WHERE task_id = ?`,
-				row.task_id,
-			)
-			this.exec(
-				"UPDATE asset SET status = 'pending' WHERE work_id = ? AND asset_key = ?",
-				workId,
-				assetId,
-			)
-		})
+		await this.worker.pickAssetCandidate(
+			workId,
+			assetId,
+			candidateId,
+			row.run_id === null
+				? undefined
+				: {
+						taskId: row.task_id,
+						runId: row.run_id,
+						startedAt: this.now(),
+					},
+		)
+		if (
+			!productionCheckpointCommitted(this.db, row.task_id, row.run_id, 'pick')
+		)
+			this.transaction(() => requeuePickedAsset(this.db, row.task_id))
 		this.pump()
 		return this.snapshot(workId)
 	}
@@ -889,16 +899,21 @@ export class ChapterScheduler {
 	private async attempt<T>(
 		task: TaskRow,
 		purpose: string,
-		call: (desensitized: boolean, signal: AbortSignal) => Promise<T>,
+		call: (
+			desensitized: boolean,
+			signal: AbortSignal,
+			startedAt: number,
+		) => Promise<T>,
 	): Promise<{ ok: true; value: T } | { ok: false; error: Error } | null> {
 		const signal = this.inflight.get(task.task_id)?.controller.signal
 		if (!signal) return null
 		for (;;) {
 			const started = this.now()
 			try {
-				const value = await call(task.desensitized === 1, signal)
+				const value = await call(task.desensitized === 1, signal, started)
 				if (!this.current(task)) return null
-				this.step(task, purpose, started, 'completed')
+				if (!this.checkpointCommitted(task, purpose))
+					this.step(task, purpose, started, 'completed')
 				return { ok: true, value }
 			} catch (cause) {
 				if (!this.current(task)) return null
@@ -936,6 +951,13 @@ export class ChapterScheduler {
 		}
 	}
 
+	private checkpointCommitted(task: TaskRow, stage: string) {
+		return (
+			(stage === 'write' || stage === 'review') &&
+			productionCheckpointCommitted(this.db, task.task_id, task.run_id, stage)
+		)
+	}
+
 	private async runChapter(task: TaskRow, link: ChapterLink) {
 		const start =
 			task.phase === 'queued' ? 0 : steps.indexOf(task.phase as ChapterStep)
@@ -947,36 +969,53 @@ export class ChapterScheduler {
 			)
 			task.phase = name
 			this.onChange?.()
-			const result = await this.attempt(task, name, (_desensitized, signal) => {
-				const context = {
-					workId: task.work_id,
-					chapterId: task.ref_id,
-					link,
-					resumingBudget: task.error_type === 'budget_paused',
-					recordStepIssue: (detail: string) => {
-						if (!this.current(task)) return
-						this.recordStepIssue(task, name, detail)
-					},
-					signal,
-				}
-				return name === 'stage'
-					? this.worker.stage({
-							...context,
-							recordStageTrim: (trimmed) => {
-								if (!this.current(task)) return
-								this.exec(
-									"UPDATE run SET meta = json_set(meta, '$.stageTrim', json(?)) WHERE run_id = ?",
-									JSON.stringify(trimmed),
-									task.run_id,
-								)
-							},
-						})
-					: this.worker[name](context).then(() => [])
-			})
+			const result = await this.attempt(
+				task,
+				name,
+				(_desensitized, signal, startedAt) => {
+					const context = {
+						workId: task.work_id,
+						chapterId: task.ref_id,
+						link,
+						resumingBudget: task.error_type === 'budget_paused',
+						recordStepIssue: (detail: string) => {
+							if (!this.current(task)) return
+							this.recordStepIssue(task, name, detail)
+						},
+						signal,
+						...(name !== 'stage' &&
+							task.run_id && {
+								attempt: {
+									taskId: task.task_id,
+									runId: task.run_id,
+									startedAt,
+								},
+							}),
+					}
+					return name === 'stage'
+						? this.worker.stage({
+								...context,
+								recordStageTrim: (trimmed) => {
+									if (!this.current(task)) return
+									this.exec(
+										"UPDATE run SET meta = json_set(meta, '$.stageTrim', json(?)) WHERE run_id = ?",
+										JSON.stringify(trimmed),
+										task.run_id,
+									)
+								},
+							})
+						: this.worker[name](context).then(() => [])
+				},
+			)
 			if (!result) return
 			if (!result.ok) {
 				this.transaction(() => this.failChapter(task, result.error))
 				return
+			}
+			if (this.checkpointCommitted(task, name)) {
+				task.attempts = 0
+				task.error_type = null
+				continue
 			}
 			this.transaction(() => {
 				task.attempts = 0

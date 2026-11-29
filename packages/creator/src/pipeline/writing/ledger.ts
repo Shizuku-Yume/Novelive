@@ -126,16 +126,14 @@ export type LedgerUpdate =
 	| { status: 'policy_blocked' | 'escalated'; runId: string; reason?: string }
 
 /**
- * Run the chapter-end ledger update and persist the merged ledger to
- * `source/ledger/<chapter>.json`. The narrative accumulates across chapters:
+ * Prepare the chapter-end ledger. The narrative accumulates across chapters:
  * the increment this run produces merges onto the previous chapter's ledger
  * (passed in by the caller, which already resolved the chain), so every
  * chapter's ledger file carries the full continuity state at its end. The
  * stage half always comes from the compiled script deterministically — even
  * when the narrative run degrades, the stage state is exact.
  */
-export async function updateLedger(
-	project: Project,
+export async function prepareLedger(
 	workId: string,
 	chapterId: string,
 	scenes: readonly CompiledScene[],
@@ -171,7 +169,6 @@ export async function updateLedger(
 		stage,
 		narrative,
 	}
-	await project.write(projectFiles.ledger(chapterId), ledger)
 	return {
 		status: result.status === 'ok' ? 'ok' : 'partial',
 		ledger,

@@ -11,7 +11,31 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 5
+export const projectDatabaseVersion = 6
+
+const productionCheckpointSchema = [
+	`CREATE TABLE production_checkpoint (
+		task_id TEXT NOT NULL REFERENCES task(task_id) ON DELETE CASCADE,
+		run_id TEXT NOT NULL REFERENCES run(run_id),
+		stage TEXT NOT NULL CHECK (stage IN ('write','review','pick')),
+		input_revision TEXT NOT NULL,
+		manifest TEXT NOT NULL CHECK (json_valid(manifest)),
+		outcome TEXT NOT NULL CHECK (json_valid(outcome)),
+		status TEXT NOT NULL CHECK (status IN ('pending','committed')),
+		started_at INTEGER NOT NULL,
+		PRIMARY KEY (task_id, run_id, stage)
+	) STRICT`,
+	`CREATE TABLE production_checkpoint_file (
+		task_id TEXT NOT NULL,
+		run_id TEXT NOT NULL,
+		stage TEXT NOT NULL,
+		path TEXT NOT NULL,
+		previous BLOB,
+		content BLOB NOT NULL,
+		PRIMARY KEY (task_id, run_id, stage, path),
+		FOREIGN KEY (task_id, run_id, stage) REFERENCES production_checkpoint(task_id, run_id, stage) ON DELETE CASCADE
+	) STRICT`,
+] as const
 
 const sqlLiterals = (values: readonly string[]) =>
 	values.map((value) => `'${value}'`).join(',')
@@ -213,6 +237,7 @@ const schema = `
 		content TEXT NOT NULL,
 		created_at INTEGER NOT NULL
 	) STRICT;
+	${productionCheckpointSchema.join(';\n')};
 `
 
 type Migration = { version: number; statements: readonly string[] }
@@ -304,6 +329,7 @@ const migrations: readonly Migration[] = [
 			`CREATE INDEX asset_pending ON asset(work_id, status)`,
 		],
 	},
+	{ version: 6, statements: productionCheckpointSchema },
 ]
 
 export function openProjectDatabase(path: string, create: boolean) {

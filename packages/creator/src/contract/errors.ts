@@ -15,6 +15,7 @@ export const issueKinds = [
 	'vision_unsupported',
 	'reasoning_limit',
 	'context_limit',
+	'timed_out',
 	'cancelled',
 	'internal',
 	// Unclassified model or pipeline failure (the default kind)

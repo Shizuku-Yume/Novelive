@@ -7,6 +7,7 @@ import {
 	ChatService,
 	registerChat,
 } from '../../../../packages/creator/src/chat'
+import { evidencePage } from '../../../../packages/creator/src/chat/evidence-page'
 import type {
 	Command,
 	CommandInput,
@@ -40,6 +41,22 @@ export const prompts = {
 	delegate: 'Ask the reviewer to check continuity using spawn_agent.',
 }
 export const rejectedReason = 'Keep the original narration tense.'
+export const bridgeEvidence = evidencePage(
+	'source',
+	[workId, 'ch0001', 'p0102', 'p0102'],
+	'p0102: The paper boat floated under the bridge.',
+)
+export const bridgeRead = {
+	name: 'read_source',
+	label: 'read_source',
+	description: 'Read the source paragraph.',
+	parameters: {
+		type: 'object',
+		properties: {},
+		additionalProperties: false,
+	},
+	execute: async () => bridgeEvidence,
+}
 
 type Overrides = Partial<
 	Pick<
@@ -73,6 +90,7 @@ export async function createChatFixture(
 			workId,
 			cacheDir: join(directory, 'cache'),
 			mainModel: () => syntheticModel,
+			summaryModel: () => ({ ...syntheticModel, contextWindow: 8192 }),
 			children: {
 				continuity_checker: () => syntheticModel,
 			},

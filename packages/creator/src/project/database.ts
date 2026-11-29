@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 5
+export const projectDatabaseVersion = 6
 
 const sqlLiterals = (values: readonly string[]) =>
 	values.map((value) => `'${value}'`).join(',')
@@ -178,6 +178,8 @@ const schema = `
 	CREATE TABLE agent_run (
 		run_id TEXT PRIMARY KEY,
 		parent_run_id TEXT,
+		workflow_id TEXT,
+		reused_from_run_id TEXT,
 		work_id TEXT NOT NULL,
 		stage TEXT NOT NULL,
 		scope_key TEXT NOT NULL,
@@ -199,6 +201,7 @@ const schema = `
 		ended_at INTEGER
 	) STRICT;
 	CREATE INDEX agent_run_scope ON agent_run(work_id, scope_key, input_hash, status);
+	CREATE INDEX agent_run_workflow ON agent_run(work_id, workflow_id);
 	CREATE TABLE agent_event (
 		run_id TEXT NOT NULL,
 		seq INTEGER NOT NULL,
@@ -302,6 +305,14 @@ const migrations: readonly Migration[] = [
 			`DROP TABLE asset`,
 			`ALTER TABLE asset_v5 RENAME TO asset`,
 			`CREATE INDEX asset_pending ON asset(work_id, status)`,
+		],
+	},
+	{
+		version: 6,
+		statements: [
+			'ALTER TABLE agent_run ADD COLUMN workflow_id TEXT',
+			'ALTER TABLE agent_run ADD COLUMN reused_from_run_id TEXT',
+			'CREATE INDEX agent_run_workflow ON agent_run(work_id, workflow_id)',
 		],
 	},
 ]

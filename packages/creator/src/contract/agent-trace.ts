@@ -39,6 +39,8 @@ const usage = obj({
 const runSummary = obj({
 	runId: id,
 	parentRunId: nullable(id),
+	workflowId: id,
+	reusedFromRunId: nullable(id),
 	stage: id,
 	scopeKey: id,
 	chapterId: nullable(id),
@@ -59,6 +61,8 @@ const event = obj({
 	seq: int({ minimum: 1 }),
 	kind: oneOf([
 		'request',
+		'model_attempt',
+		'cache',
 		'tool_call',
 		'tool_result',
 		'verify',
@@ -82,6 +86,7 @@ const detail = opt(oneOf(['summary', 'full']))
 const filter = {
 	chapterId: opt(id),
 	stage: opt(id),
+	workflowId: opt(id),
 }
 
 export const agentTraceCommands = {

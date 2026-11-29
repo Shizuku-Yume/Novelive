@@ -276,7 +276,6 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 
 	const reservations: Reservation[] = []
 	let costPriced = true
-	let exhaustedReason: string | undefined
 
 	const totals = () => {
 		let tokens = 0
@@ -296,7 +295,6 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 	}
 
 	const checkExhausted = (reserveRequests = 0): string | undefined => {
-		if (exhaustedReason) return exhaustedReason
 		const used = totals()
 		const reserve = Math.max(0, Math.floor(reserveRequests))
 		if (used.requests + reserve >= maxRequests)
@@ -356,17 +354,14 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 						reserve > 0
 							? `任务请求预算需为父任务回复保留 ${reserve} 次（${used.requests + 1 + reserve} > ${maxRequests} 次请求）`
 							: `超出任务请求预算上限（${used.requests + 1} > ${maxRequests} 次请求）`
-					if (reserve === 0) exhaustedReason = reason
 					throw new TaskBudgetError(reason)
 				}
 				if (used.tokens + quote.tokens > maxTokens) {
 					const reason = `超出任务 Token 预算上限（${used.tokens + quote.tokens} > ${maxTokens} tokens，含未核销预留）`
-					exhaustedReason = reason
 					throw new TaskBudgetError(reason)
 				}
 				if (used.images + quote.images > maxImages) {
 					const reason = `超出任务图片预算上限（${used.images + quote.images} > ${maxImages} 张图）`
-					exhaustedReason = reason
 					throw new TaskBudgetError(reason)
 				}
 				if (
@@ -375,7 +370,6 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 					used.costUsd + reservedCost > maxCostUsd
 				) {
 					const reason = `超出任务费用预算上限（$${(used.costUsd + reservedCost).toFixed(4)} > $${maxCostUsd.toFixed(4)}）`
-					exhaustedReason = reason
 					throw new TaskBudgetError(reason)
 				}
 

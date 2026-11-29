@@ -496,6 +496,43 @@ test('TaskBudget enforces resource-unit caps when pricing is unknown and tracks 
 	)
 	expect(errResp.status).toBe(400)
 	expect(failureBudget.snapshot().tokens).toBe(afterErrorTokens + 200)
+
+	// Case D: a single over-budget quote refusal does not permanently latch
+	// exhaustion once in-flight reservations settle.
+	const transientBudget = createTaskBudget({
+		maxRequests: 5,
+		maxTokens: 2000,
+	})
+	const inflightGate = Promise.withResolvers<void>()
+	const wrappedTransient = transientBudget.wrapFetch(async () => {
+		await inflightGate.promise
+		return sseResponse(textEvents('done', 100))
+	})
+	const inFlight = wrappedTransient(
+		'https://relay.invalid/v1/chat/completions',
+		smallInit,
+	)
+	// While inFlight holds its ~1138 token reservation, an oversized quote is rejected.
+	await expect(
+		wrappedTransient('https://relay.invalid/v1/chat/completions', {
+			...smallInit,
+			body: JSON.stringify({
+				model: 'unknown-custom-model',
+				messages: [{ role: 'user', content: 'hi' }],
+				max_tokens: 1500,
+			}),
+		}),
+	).rejects.toThrow(TaskBudgetError)
+	// Settle inFlight down to 100 actual tokens -> canStart() must recover and allow a fitting request!
+	inflightGate.resolve()
+	await (await inFlight).text()
+	expect(transientBudget.canStart()).toEqual({ ok: true })
+	const followUp = await wrappedTransient(
+		'https://relay.invalid/v1/chat/completions',
+		smallInit,
+	)
+	await followUp.text()
+	expect(transientBudget.snapshot().requests).toBe(2)
 })
 
 test('ChatService shares one TaskBudget across controller and all subagents, stopping excess fan-out', async () => {

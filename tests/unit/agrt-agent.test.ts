@@ -20,6 +20,7 @@ import {
 	runStructured,
 	stubOldToolResults,
 } from '../../packages/creator/src/agent/index.js'
+import { initialAgentPayloadBudget } from '../../packages/creator/src/agent/kernel.js'
 import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {
 	openProjectDatabase,
@@ -349,6 +350,42 @@ describe('agent kernel', () => {
 			expect(result.status).toBe('ok')
 			if (result.status === 'ok') expect(result.value).toEqual(validArgs)
 			expect(provider.state.callCount).toBe(1)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('fits input and caps provider output to the model limit when a preset requests more', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-model-output-limit' })
+		try {
+			provider.setResponses([
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+			])
+			const ctx = ctxFor(provider)
+			const model = { ...ctx.model, contextWindow: 16_384, maxTokens: 512 }
+			const input = { chapter: 'ch01' }
+			const budget = { turns: 4, softAt: 3, outputTokens: 4096 }
+			const spec = makeSpec({ budget })
+			let request: { maxTokens?: number; outputLimit?: number } | undefined
+			const result = await runAgent(spec, input, {
+				...ctx,
+				model,
+				stream: (model, context, options) => {
+					request = options
+					return ctx.stream(model, context, options)
+				},
+			})
+			expect(result.status).toBe('ok')
+			expect(request).toMatchObject({ maxTokens: 512, outputLimit: 512 })
+			expect(initialAgentPayloadBudget(spec, input, model)).toBe(
+				initialAgentPayloadBudget(
+					{ ...spec, budget: { ...budget, outputTokens: 512 } },
+					input,
+					model,
+				),
+			)
 		} finally {
 			provider.unregister()
 		}

@@ -10,10 +10,13 @@ import {
 } from '@earendil-works/pi-schema'
 import {
 	type AgentContext,
+	AgentRunError,
 	type AgentSpec,
+	getRolePolicy,
 	loadPrompt,
 	type Pool,
 	pool,
+	type RunPolicy,
 	runAgent,
 } from '../agent/index.js'
 import {
@@ -111,15 +114,18 @@ export const defaultSubagentLimits = {
 	timeoutMs: 120_000,
 } as const
 
+export type SubagentStatus =
+	| 'done'
+	| 'partial'
+	| 'timed_out'
+	| 'policy_blocked'
+	| 'not_started'
+	| 'cancelled'
+	| 'failed'
+
 export type SubagentOutcome = {
 	findings: Findings
-	status:
-		| 'done'
-		| 'partial'
-		| 'timed_out'
-		| 'not_started'
-		| 'cancelled'
-		| 'failed'
+	status: SubagentStatus
 	reason?: string
 }
 
@@ -154,10 +160,22 @@ function subagentContext(
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
 		parentRunId?: string
+		policy?: RunPolicy
 	},
 ): AgentContext {
 	const model = buildTextModel(connection)
-	const stream = createTextStream({ fetch: options.fetch })
+	const stream = createTextStream({
+		fetch: options.fetch,
+		...(options.policy?.idleMs !== undefined
+			? { idleMs: options.policy.idleMs }
+			: {}),
+		...(options.policy?.retryOwner !== undefined
+			? { retryOwner: options.policy.retryOwner }
+			: {}),
+		...(options.policy?.maxRetries !== undefined
+			? { turnRetries: options.policy.maxRetries }
+			: {}),
+	})
 	return {
 		model,
 		stream: (current, context, streamOptions) =>
@@ -165,7 +183,7 @@ function subagentContext(
 				stream(current, context, {
 					...streamOptions,
 					apiKey: connection.apiKey,
-					signal: options.signal,
+					signal: streamOptions?.signal ?? options.signal,
 					// The kernel widens `toolChoice` to `unknown` for its per-API forced
 					// finish choice; the transport narrows it back to its own union.
 				} as Parameters<typeof stream>[2]),
@@ -176,6 +194,7 @@ function subagentContext(
 		...(options.parentRunId !== undefined
 			? { parentRunId: options.parentRunId }
 			: {}),
+		...(options.policy !== undefined ? { policy: options.policy } : {}),
 	}
 }
 
@@ -263,8 +282,13 @@ export async function runSubagent(
 		fetch?: typeof globalThis.fetch
 		db?: AgentContext['db']
 		parentRunId?: string
+		policy?: Omit<RunPolicy, 'signal'>
 	},
-): Promise<SubagentOutcome> {
+): Promise<
+	SubagentOutcome & {
+		status: Exclude<SubagentStatus, 'not_started' | 'cancelled'>
+	}
+> {
 	// The journal scope key pins the brief, not the call site: hashing the
 	// canonical dispatch fields (same passKey pattern as draft_rules) means a
 	// byte-identical brief reuses the finished run whatever tool call or
@@ -294,20 +318,47 @@ export async function runSubagent(
 		scopeIds: dispatch.scopeIds ?? [],
 		knownFacts: dispatch.knownFacts ?? [],
 	}
-	const result = await runAgent(spec, input, {
-		...subagentContext(connection, options),
-		// Specialist briefs share no stable prefix across delegations; the journal
-		// scope key already pins reuse, and a per-brief cache session keeps long
-		// investigations out of one another's cache conversation.
-		sessionId: `${options.workId}:${subagentPromptIds[dispatch.role]}:${briefKey}`,
+	const policy = getRolePolicy(dispatch.role, {
+		...options.policy,
+		...(options.signal !== undefined ? { signal: options.signal } : {}),
 	})
-	switch (result.status) {
-		case 'ok':
-			return { findings: result.value, status: 'done' }
-		case 'partial':
-			return { findings: result.value, status: 'partial' }
-		default:
-			return { findings: emptyFindings(), status: 'partial' }
+	try {
+		const result = await runAgent(spec, input, {
+			...subagentContext(connection, { ...options, policy }),
+			// Specialist briefs share no stable prefix across delegations; the journal
+			// scope key already pins reuse, and a per-brief cache session keeps long
+			// investigations out of one another's cache conversation.
+			sessionId: `${options.workId}:${subagentPromptIds[dispatch.role]}:${briefKey}`,
+		})
+		switch (result.status) {
+			case 'ok':
+				return { findings: result.value, status: 'done' }
+			case 'partial':
+				return { findings: result.value, status: 'partial' }
+			case 'policy_blocked':
+				return {
+					findings: emptyFindings(),
+					status: 'policy_blocked',
+					reason:
+						result.at.detail ??
+						'Specialist investigation was blocked by content policy',
+				}
+			case 'escalated':
+				return {
+					findings: emptyFindings(),
+					status: 'partial',
+					reason: result.reason,
+				}
+		}
+	} catch (error) {
+		if (error instanceof AgentRunError && error.kind === 'timed_out') {
+			return {
+				findings: emptyFindings(),
+				status: 'timed_out',
+				reason: error.message,
+			}
+		}
+		throw error
 	}
 }
 
@@ -579,8 +630,10 @@ export function spawnTool(
 						return `${heading} (cancelled)\nDelegation cancelled: ${outcome.reason ?? 'parent run cancelled'}`
 					case 'failed':
 						return `${heading}\nDelegation failed: ${outcome.reason ?? 'unknown error'}`
+					case 'policy_blocked':
+						return `${heading} (policy blocked)\n${renderFindings(outcome.findings)}\nReason: ${outcome.reason ?? 'Content policy'}`
 					default:
-						return `${heading}\nDelegation failed: ${error ?? 'unknown error'}`
+						return `${heading}\n${renderFindings(outcome.findings)}`
 				}
 			})
 			return {

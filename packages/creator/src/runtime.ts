@@ -553,7 +553,10 @@ export function createCreatorRuntime(
 	})
 	registry.register(
 		'model.testText',
-		async ({ slot, providerId, modelId, vision }, signal) => {
+		async (
+			{ slot, providerId, modelId, vision, probeCapabilities },
+			signal,
+		) => {
 			const { testTextConnection, textConnectionImage, TextModelError } =
 				await import('./models/text')
 			const resolved =
@@ -572,15 +575,21 @@ export function createCreatorRuntime(
 				: (vision ?? targetSlot === 'visual')
 			const replay = strictReplayOptions()
 			try {
-				await testTextConnection(
+				const result = await testTextConnection(
 					testVision ? { ...model, vision: true } : model,
 					{
 						signal,
 						image: testVision ? textConnectionImage : undefined,
+						probeCapabilities,
 						fetch: createReplayFetch(replay),
 					},
 				)
-				return { ok: true } as const
+				return {
+					ok: true,
+					...('capabilities' in result && result.capabilities
+						? { capabilities: result.capabilities }
+						: {}),
+				} as const
 			} catch (error) {
 				if (error instanceof TextModelError)
 					throw { code: error.code, message: error.message }

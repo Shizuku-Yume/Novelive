@@ -177,8 +177,19 @@ export const commands = {
 			providerId: opt(str({ minLength: 1 })),
 			modelId: opt(str({ minLength: 1 })),
 			vision: opt(bool()),
+			probeCapabilities: opt(bool()),
 		}),
-		output: obj({ ok: lit(true) }),
+		output: obj({
+			ok: lit(true),
+			capabilities: opt(
+				obj({
+					forced_tool: opt(obj({ supported: bool(), detail: opt(str()) })),
+					strict_schema: opt(obj({ supported: bool(), detail: opt(str()) })),
+					vision: opt(obj({ supported: bool(), detail: opt(str()) })),
+					cancel: opt(obj({ supported: bool(), detail: opt(str()) })),
+				}),
+			),
+		}),
 	},
 	'model.testImage': {
 		input: obj({

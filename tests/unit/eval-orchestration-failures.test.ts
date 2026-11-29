@@ -583,7 +583,7 @@ describe('orchestration failure evals', () => {
 					)
 					.get() as { status: string }
 				expect(row.status).toBe('interrupted')
-				expect(provider.state.callCount).toBe(1)
+				expect(provider.state.callCount).toBe(0)
 			} finally {
 				provider.unregister()
 			}

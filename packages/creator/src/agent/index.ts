@@ -31,6 +31,27 @@ export {
 	stubOldToolResults,
 } from './kernel.js'
 export type {
+	AttemptRecord,
+	CapabilityCheck,
+	ModelCapability,
+	PolicyRole,
+	RetryOwner,
+	RunErrorClassification,
+	RunExecution,
+	RunFallbackPolicy,
+	RunPolicy,
+	TextCapabilities,
+} from './policy.js'
+export {
+	canUseProviderFallback,
+	classifyRunError,
+	createRunExecution,
+	getRolePolicy,
+	isDeadlineAbortReason,
+	missingRoleCapabilities,
+	rolePolicies,
+} from './policy.js'
+export type {
 	LimiterPriority,
 	LimiterRunOptions,
 	Pool,

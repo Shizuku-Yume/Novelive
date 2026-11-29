@@ -1261,7 +1261,10 @@ export async function reviewChapter(
 					}
 				}),
 			),
-	)
+	).catch(async (error: unknown) => {
+		await lanes.idle()
+		throw error
+	})
 	for (const blocked of fixBlocked) if (blocked) policyBlocked.push(blocked)
 	let needsAttention = states.some((state) => state.failed)
 

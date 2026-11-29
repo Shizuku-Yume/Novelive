@@ -279,6 +279,7 @@ function startSceneReview(
 	concurrency: number,
 	latencyMs: number,
 	respond?: (tool: ToolName, index: number) => Promise<Response | undefined>,
+	journal?: Pick<ReviewOptions, 'db' | 'workId'>,
 ) {
 	const scenes = Array.from({ length: sceneCount }, (_, index) => ({
 		id: (index + 1).toString(16).padStart(8, '0'),
@@ -333,6 +334,7 @@ function startSceneReview(
 			reviewer: connection,
 			script,
 			concurrency,
+			...journal,
 			fetch: async (_input, init) => {
 				const { tools, text } = kernelRequest(JSON.parse(String(init?.body)))
 				const tool = tools[0]
@@ -418,34 +420,57 @@ async function measureSceneReview(
 // ---------------------------------------------------------------------------
 
 describe('reviewChapter', () => {
-	it('stops queued scene fixes and skips sibling verifications after a revision throws', async () => {
+	it('drains in-flight scene fixes before propagating a revision error', async () => {
+		using db = openProjectDatabase(':memory:', true)
+		const revisionRecord = db.prepare(`
+			SELECT status, json_extract(usage_json, '$.input') AS input,
+				json_extract(usage_json, '$.output') AS output,
+				(SELECT COUNT(*) FROM agent_event WHERE run_id = agent_run.run_id AND kind = 'request') AS requests
+			FROM agent_run WHERE scene_id = ? AND scope_key LIKE 'review:fix:%'`)
 		const siblingStarted = Promise.withResolvers<void>()
 		const releaseSibling = Promise.withResolvers<void>()
 		const calls: string[] = []
-		const { outcome } = startSceneReview(4, 2, 0, async (tool, index) => {
-			if (tool === 'submit_style_review') return
-			calls.push(`${tool}:${index}`)
-			if (tool === 'submit_revision' && index === 0) {
-				await siblingStarted.promise
-				return Response.json(
-					{ error: { message: 'fixture revision failed' } },
-					{ status: 400 },
-				)
-			}
-			if (tool === 'submit_revision' && index === 1) {
-				siblingStarted.resolve()
-				await releaseSibling.promise
-			}
-		})
+		const { outcome, scenes } = startSceneReview(
+			4,
+			2,
+			0,
+			async (tool, index) => {
+				if (tool === 'submit_style_review') return
+				calls.push(`${tool}:${index}`)
+				if (tool === 'submit_revision' && index === 0) {
+					await siblingStarted.promise
+					return Response.json(
+						{ error: { message: 'fixture revision failed' } },
+						{ status: 400 },
+					)
+				}
+				if (tool === 'submit_revision' && index === 1) {
+					siblingStarted.resolve()
+					await releaseSibling.promise
+				}
+			},
+			{ db, workId: 'review-fixture' },
+		)
+		const recordedAtFailure = outcome.catch((error: unknown) => ({
+			error,
+			sibling: revisionRecord.get(scenes[1].id),
+		}))
 		try {
-			await expect(outcome).rejects.toMatchObject({
-				kind: 'model_error',
-				message: expect.stringContaining('fixture revision failed'),
-			})
+			await expect
+				.poll(() => revisionRecord.get(scenes[0].id)?.status)
+				.toBe('interrupted')
 		} finally {
 			releaseSibling.resolve()
 		}
-		await delay(30)
+		const observed = await recordedAtFailure
+		await expect.poll(() => revisionRecord.get(scenes[1].id)?.status).toBe('ok')
+		expect(observed).toEqual({
+			error: expect.objectContaining({
+				kind: 'model_error',
+				message: expect.stringContaining('fixture revision failed'),
+			}),
+			sibling: { status: 'ok', input: 20, output: 7, requests: 1 },
+		})
 		expect(calls.sort()).toEqual(['submit_revision:0', 'submit_revision:1'])
 	})
 

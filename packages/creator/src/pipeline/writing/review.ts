@@ -13,6 +13,7 @@ import {
 	type AgentEvent,
 	type AgentSpec,
 	pool,
+	type RejectedItem,
 	runAgent,
 	runStructured,
 } from '../../agent/index.js'
@@ -23,6 +24,7 @@ import {
 	type TextConnection,
 } from '../../models/text'
 import { usagePhase } from '../../usage/index.js'
+import { applyReplacements, formatDiagnostics } from './nvs.js'
 import { matchQuote } from './quotes.js'
 import type { WriterPresetConfig } from './types.js'
 
@@ -627,52 +629,85 @@ function revisionSpec(
 			'Repair exactly what the findings demand and submit the line edits through the submit_revision tool.',
 		tools: [],
 		output: revisionOutputSchema,
-		verify: (output, input) => {
-			const lines = new Set(input.lineIds)
-			const issueIds = new Set(input.issues.map(({ id }) => id))
-			const accepted: RevisionEdit[] = []
-			const rejected: { item: unknown; pointer: string; reason: string }[] = []
-			for (const [index, edit] of output.edits.entries()) {
-				const pointer = `/edits/${index}`
-				if (!lines.has(edit.lineId)) {
-					rejected.push({
-						item: edit,
-						pointer,
-						reason: `lineId #${edit.lineId} is not a line of the draft scene; edits anchor on existing #xxxx ids only`,
-					})
-					continue
-				}
-				if (
-					(edit.op === 'replace' || edit.op === 'insertAfter') &&
-					!edit.nvs?.trim()
-				) {
-					rejected.push({
-						item: edit,
-						pointer,
-						reason: `${edit.op} edits must carry the replacement NVS text in nvs`,
-					})
-					continue
-				}
-				const unknownIssues = edit.issueIds.filter((id) => !issueIds.has(id))
-				if (!edit.issueIds.length || unknownIssues.length) {
-					rejected.push({
-						item: edit,
-						pointer,
-						reason: unknownIssues.length
-							? `unknown issue ids: ${unknownIssues.join(', ')}; reference only the ids of the findings above`
-							: 'every edit must reference at least one finding it resolves in issueIds',
-					})
-					continue
-				}
-				accepted.push(edit)
-			}
-			// Coverage gaps (a finding no accepted edit references) do not reject
-			// correct edits: they surface as unresolved in the verify round.
-			return { accepted: { edits: accepted }, rejected }
-		},
 		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },
-		onExhausted: 'finalize',
+		onExhausted: 'escalate',
 	}
+}
+
+function verifyRevision(
+	output: RevisionOutput,
+	input: RevisionInput,
+	compileOptions: CompileOptions,
+): {
+	scene?: CompiledScene['scene']
+	rejected: RejectedItem[]
+} {
+	const lines = new Set(input.lineIds)
+	const issueIds = new Set(input.issues.map(({ id }) => id))
+	const anchors = new Set<string>()
+	const problems: string[] = []
+	const reject = (reason: string) => ({
+		rejected: [
+			{
+				item: output.edits,
+				pointer: '/edits',
+				reason: `No edits were accepted. Resubmit the full corrected batch:\n${reason}`,
+			},
+		],
+	})
+	for (const [
+		index,
+		{ lineId, op, nvs, issueIds: referenced },
+	] of output.edits.entries()) {
+		const pointer = `/edits/${index}`
+		if (!lines.has(lineId))
+			problems.push(
+				`${pointer}: lineId #${lineId} is not a line of the draft scene`,
+			)
+		if (anchors.has(lineId))
+			problems.push(
+				`${pointer}: conflicting edits for lineId #${lineId}; submit at most one edit per lineId`,
+			)
+		anchors.add(lineId)
+		if (op !== 'delete' && !nvs?.trim())
+			problems.push(
+				`${pointer}: ${op} edits must carry the new NVS text in nvs`,
+			)
+		const unknownIssues = referenced.filter((id) => !issueIds.has(id))
+		if (unknownIssues.length)
+			problems.push(
+				`${pointer}: unknown issue ids: ${unknownIssues.join(', ')}`,
+			)
+		if (!referenced.length)
+			problems.push(
+				`${pointer}: every edit must reference at least one finding in issueIds`,
+			)
+	}
+	// The kernel merges accepted values across submissions. Reject the entire
+	// batch so it only ever applies the exact set of edits that passed compile.
+	if (problems.length) return reject(problems.join('\n'))
+	if (!output.edits.length) return { rejected: [] }
+	const patched = applyRevisionEdits(
+		input.sceneText,
+		output.edits.map((edit) =>
+			edit.nvs === undefined
+				? edit
+				: {
+						...edit,
+						nvs: applyReplacements(edit.nvs, input.preset?.replacements ?? []),
+					},
+		),
+	)
+	const trial = compileScript(patched, compileOptions)
+	if (!trial.ok) {
+		const errors = trial.diagnostics.filter(({ code }) => code.startsWith('E_'))
+		return reject(
+			`The patched scene does not compile:\n${formatDiagnostics(errors)}`,
+		)
+	}
+	if (trial.scenes.length !== 1)
+		return reject('The patched draft must contain exactly one scene.')
+	return { scene: trial.scenes[0].scene, rejected: [] }
 }
 
 // ---------------------------------------------------------------------------
@@ -851,17 +886,6 @@ function reviewContext(
 		signal: options.signal,
 		events: options.events,
 	}
-}
-
-/** Deterministic writer-preset replacements, applied to revision edit text before compile (spec §4.3). */
-function applyReplacements(
-	text: string,
-	replacements: readonly { find: string; replace: string }[] | undefined,
-): string {
-	let out = text
-	for (const { find, replace } of replacements ?? [])
-		if (find) out = out.split(find).join(replace)
-	return out
 }
 
 type LaneResult =
@@ -1124,9 +1148,30 @@ export async function reviewChapter(
 						}
 					: {}),
 			}
+			const compileOptions: CompileOptions = {
+				...options.script,
+				paragraphIds: paragraphs.map(({ id }) => id),
+				sceneIds: state.scene.id ? [state.scene.id] : undefined,
+			}
+			let revisedScene: CompiledScene['scene'] | undefined
 			const revision = await runStructured(
 				{
 					...revisionSpec(options.preset?.maxTokens),
+					verify(output, input) {
+						// A provider may emit multiple tool calls in the same turn.
+						// Keep only the first complete batch, not a merge of batches.
+						if (revisedScene) return { accepted: { edits: [] }, rejected: [] }
+						const { scene, rejected } = verifyRevision(
+							output,
+							input,
+							compileOptions,
+						)
+						revisedScene = scene
+						return {
+							accepted: rejected.length ? { edits: [] } : output,
+							rejected,
+						}
+					},
 					scope: {
 						workId: options.workId,
 						stage: 'review',
@@ -1147,33 +1192,15 @@ export async function reviewChapter(
 				state.failed = true
 				break
 			}
-			// Writer-preset replacements rewrite the model's edit text
-			// deterministically before compile (spec §4.3), exactly as they do
-			// the drafted scene text in scene.write.
-			const patched = applyRevisionEdits(
-				state.sceneText,
-				revision.value.edits.map((edit) =>
-					edit.nvs === undefined
-						? edit
-						: {
-								...edit,
-								nvs: applyReplacements(edit.nvs, options.preset?.replacements),
-							},
-				),
-			)
-			// Compile-gate the patched scene on its own source range: broken NVS
-			// never replaces working text, and a revision that cannot parse ends
-			// the round loop for this scene.
-			const trial = compileScript(patched, {
-				...options.script,
-				paragraphIds: paragraphs.map(({ id }) => id),
-				sceneIds: state.scene.id ? [state.scene.id] : undefined,
-			})
-			if (!trial.ok || trial.scenes.length !== 1) {
+			// Journal reuse skips the verifier; recheck against current compile options.
+			const scene =
+				revisedScene ??
+				verifyRevision(revision.value, revisionInput, compileOptions).scene
+			if (!scene) {
 				state.failed = true
 				break
 			}
-			state.scene = trial.scenes[0].scene
+			state.scene = scene
 			state.sceneText = formatScene(state.scene)
 			state.revised = true
 

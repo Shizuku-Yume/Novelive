@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
 import {
+	type FauxResponseFactory,
 	type FauxResponseStep,
 	fauxAssistantMessage,
 	fauxToolCall,
@@ -143,7 +144,7 @@ function answer(tool: ToolName, args: Record<string, unknown>) {
  */
 function scripted(
 	handlers: Partial<Record<ToolName, (() => unknown) | unknown>>,
-): FauxResponseStep {
+): FauxResponseFactory {
 	return (context) => {
 		const tool = constrainedTool(context)
 		if (!tool) return fauxAssistantMessage('(no tool available)')
@@ -530,39 +531,172 @@ describe('reviewChapter', () => {
 		}
 	})
 
-	it('keeps the original scene when the revision does not compile', async () => {
+	it.each(['conflict', 'syntax error', 'preset-induced syntax error'] as const)(
+		'lets the writer correct a revision batch with a %s before verifying fixes',
+		async (failure) => {
+			const draft = standardDraft()
+			const anchor = firstLineId(draft)
+			const secondLine = draft.scenes[0].scene.lines[1]
+			if (secondLine.type === 'action' || !secondLine.id)
+				throw new Error('fixture scene needs a second text line')
+			const provider = registerFauxProvider({ api: 'agrt-review-repair' })
+			try {
+				const keep = {
+					op: 'insertAfter',
+					lineId: secondLine.id,
+					nvs: ': 山边泛白',
+					issueIds: ['rv01'],
+				}
+				const replace = {
+					op: 'replace',
+					lineId: anchor,
+					nvs: ': 正确的修订',
+					issueIds: ['rv01'],
+				}
+				const badEdits =
+					failure === 'conflict'
+						? [{ ...replace, op: 'delete' }, replace, keep]
+						: [
+								{
+									...replace,
+									nvs:
+										failure === 'syntax error' ? ': 坏行{unclosed' : ': 坏行',
+								},
+								keep,
+							]
+				let submissions = 0
+				let feedback = ''
+				provider.setResponses(
+					repeating((context) => {
+						const tool = constrainedTool(context)
+						if (tool === 'submit_review')
+							return answer(tool, { issues: [fidelityIssue()] })
+						if (tool === 'submit_revision') {
+							if (++submissions === 1) return answer(tool, { edits: badEdits })
+							feedback = JSON.stringify(context.messages)
+							return answer(tool, { edits: [replace, keep] })
+						}
+						if (tool === 'verify_fixes')
+							return answer(tool, {
+								results: [{ issueId: 'rv01', status: 'fixed' }],
+							})
+						return answer('submit_style_review', { issues: [] })
+					}),
+				)
+				const outcome = await reviewChapter(chapter, draft, {
+					...options('agrt-review-repair'),
+					...(failure === 'preset-induced syntax error'
+						? {
+								preset: {
+									style: '',
+									constraints: '',
+									replacements: [{ find: '坏行', replace: '坏行{unclosed' }],
+								},
+							}
+						: {}),
+				})
+				expect(submissions).toBe(2)
+				expect(feedback).toContain('/edits')
+				expect(feedback).toMatch(
+					failure === 'conflict' ? /conflict.*lineId/i : /E_TAG/,
+				)
+				expect(outcome.needsAttention).toBe(false)
+				expect(outcome.remainingBlockers).toEqual([])
+				expect(outcome.revised).toBe(true)
+				const text = formatScene(outcome.scenes[0].scene)
+				expect(text).toMatch(/: 正确的修订 #[0-9a-f]{4}/)
+				expect(text).toContain(`: y #${secondLine.id}`)
+				expect(text.match(/: 山边泛白/g)).toHaveLength(1)
+				expect(text).not.toContain('坏行')
+			} finally {
+				provider.unregister()
+			}
+		},
+	)
+
+	it('keeps the original scene when revision retries never compile', async () => {
 		const blocker = fidelityIssue()
 		const provider = registerFauxProvider({ api: 'agrt-review-broken' })
 		try {
-			const anchor = ''
+			const draft = standardDraft()
+			const anchor = firstLineId(draft)
+			let submissions = 0
+			let verifyCalls = 0
 			provider.setResponses(
 				repeating(
 					scripted({
 						submit_review: { issues: [blocker] },
-						submit_revision: () => ({
-							edits: [
-								{
-									op: 'replace',
-									lineId: anchor,
-									// Unclosed inline tag: the patched scene cannot compile.
-									nvs: ': 坏行{unclosed',
-									issueIds: ['rv01'],
-								},
-							],
-						}),
+						submit_revision: () => {
+							submissions++
+							return {
+								edits: [
+									{
+										op: 'replace',
+										lineId: anchor,
+										nvs: ': 坏行{unclosed',
+										issueIds: ['rv01'],
+									},
+								],
+							}
+						},
+						verify_fixes: () => {
+							verifyCalls++
+							return { results: [] }
+						},
 					}),
 				),
 			)
 			const outcome = await reviewChapter(
 				chapter,
-				draftOf(['narrator: x', ': y']),
+				draft,
 				options('agrt-review-broken'),
 			)
 			expect(outcome.needsAttention).toBe(true)
-			const text = formatScene(outcome.scenes[0].scene)
-			expect(text).toContain('narrator: x')
-			expect(text).not.toContain('坏行')
+			expect(submissions).toBeGreaterThan(1)
+			expect(verifyCalls).toBe(0)
+			expect(outcome.remainingBlockers).toHaveLength(1)
+			expect(outcome.scenes).toBe(draft.scenes)
 			expect(outcome.revised).toBe(false)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('applies only the first valid revision batch when the writer submits two in one turn', async () => {
+		const draft = standardDraft()
+		const lineId = firstLineId(draft)
+		const provider = registerFauxProvider({
+			api: 'agrt-review-multiple-batches',
+		})
+		try {
+			const respond = scripted({
+				submit_review: { issues: [fidelityIssue()] },
+				verify_fixes: { results: [{ issueId: 'rv01', status: 'fixed' }] },
+			})
+			provider.setResponses(
+				repeating((...args) => {
+					const [context] = args
+					if (constrainedTool(context) !== 'submit_revision')
+						return respond(...args)
+					return fauxAssistantMessage(
+						[': 第一批修订', ': 第二批修订'].map((nvs) =>
+							fauxToolCall('submit_revision', {
+								edits: [{ op: 'replace', lineId, nvs, issueIds: ['rv01'] }],
+							}),
+						),
+						{ stopReason: 'toolUse' },
+					)
+				}),
+			)
+			const outcome = await reviewChapter(
+				chapter,
+				draft,
+				options('agrt-review-multiple-batches'),
+			)
+			expect(outcome.needsAttention).toBe(false)
+			const text = formatScene(outcome.scenes[0].scene)
+			expect(text).toContain('第一批修订')
+			expect(text).not.toContain('第二批修订')
 		} finally {
 			provider.unregister()
 		}

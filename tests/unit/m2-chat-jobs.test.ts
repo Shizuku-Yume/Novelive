@@ -25,7 +25,7 @@ async function setup(workflows: Partial<ProposalActions> = {}) {
 					choices: [
 						{
 							index: 0,
-							delta: { content: 'Acknowledged.' },
+							delta: { role: 'assistant', content: 'Acknowledged.' },
 							finish_reason: 'stop',
 						},
 					],
@@ -106,7 +106,7 @@ const resynthesize = {
 } as const
 
 test('completion waits for a resolving approval in the same session', async () => {
-	const { approve, applying, release, results } = await setup()
+	const { chat, approve, applying, release, results } = await setup()
 	const approval = approve({
 		kind: 'requirements',
 		expectedRevision: 'r1',
@@ -122,7 +122,11 @@ test('completion waits for a resolving approval in the same session', async () =
 		release.resolve()
 		await approval
 	}
-	await vi.waitFor(async () => expect(await results()).toHaveLength(2))
+	const first = await chat.waitFor((event) => event.status === 'done')
+	await chat.waitFor(
+		(event) => event.status === 'done' && event.headId !== first.headId,
+	)
+	expect(await results()).toHaveLength(2)
 })
 
 test('reopens the watcher for an approved chapter redo that has not finished', async () => {

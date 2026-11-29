@@ -119,9 +119,9 @@ export class ChatModels {
 		>,
 		prompt?: Message,
 		onEvent?: Parameters<Agent['subscribe']>[0],
+		policy?: Omit<RunPolicy, 'signal'>,
 		recorder?: AgentRunRecorder,
 		fetchOverride?: typeof globalThis.fetch,
-		policy?: Omit<RunPolicy, 'signal'>,
 	) {
 		const execution = createRunExecution({
 			...getRolePolicy('chat.main'),

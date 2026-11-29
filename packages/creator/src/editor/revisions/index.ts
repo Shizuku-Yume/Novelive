@@ -9,14 +9,13 @@ import { pool } from '../../agent/index.js'
 import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type { RewriteProposal, RewriteRequest } from '../../contract/editor'
-import { profileStatePath } from '../../pipeline/postprocess'
 import type { Project } from '../../project'
 import { existing } from '../../synthesis/patch'
 import type { ProjectEditor } from '../history'
 import {
 	contentRevision,
-	reconcileAuditedWrites,
 	recordHistory,
+	recoverOwnerAuditedWrites,
 	withResourceLock,
 	writeAuditedFiles,
 } from '../history/storage'
@@ -311,6 +310,7 @@ export class CreativeRevisions {
 	) {
 		if (input.workId !== this.workId)
 			throw { code: 'not_found', message: '工程中找不到这部作品。' }
+		await recoverOwnerAuditedWrites(this.project)
 		const state = await this.imageState(input.assetId)
 		if (state.revision !== input.expectedRevision)
 			throw stale('图片已改变，请刷新后重试。')
@@ -318,24 +318,10 @@ export class CreativeRevisions {
 	}
 
 	private async imageState(assetId: string) {
-		await reconcileAuditedWrites(
-			this.project,
-			(path) => path === registryFile.path,
-			true,
-		)
 		const registry = await existing(() => this.project.read(registryFile))
 		const entry: AssetRegistry['entries'][number] | undefined =
 			registry?.entries.find(({ id }) => id === assetId)
 		if (!entry) throw { code: 'not_found', message: '找不到这张图。' }
-		const archivePrefix = `history/assets/${assetId}/`
-		await reconcileAuditedWrites(
-			this.project,
-			(path) =>
-				path === entry.path ||
-				path === profileStatePath ||
-				path.startsWith(archivePrefix),
-			true,
-		)
 		const bytes = await existing(() => this.project.readFile(entry.path))
 		const row = this.project.database
 			.prepare(

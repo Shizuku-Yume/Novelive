@@ -11,6 +11,10 @@ import { createConfigStore } from '../../packages/creator/src/config'
 import { listHistory } from '../../packages/creator/src/editor/history/storage'
 import { CreativeRevisions } from '../../packages/creator/src/editor/revisions'
 import * as artModels from '../../packages/creator/src/pipeline/art/models'
+import {
+	readProfiles,
+	recordProfile,
+} from '../../packages/creator/src/pipeline/postprocess'
 import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
 import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
@@ -154,7 +158,12 @@ test('both entries rewrite one scene through the writer, apply only checked hunk
 	}
 })
 
-test.each(['owner restart', 'next replacement'] as const)(
+test.each([
+	'owner restart',
+	'next replacement',
+	'new registry entries survive',
+	'registry does not precede image',
+] as const)(
 	'redraw approval and image history commit before installing the new image: %s',
 	async (recovery) => {
 		const { project, workId, ref, revisions, path } = await revisionProject(
@@ -164,12 +173,24 @@ test.each(['owner restart', 'next replacement'] as const)(
 		using _opened = project
 		const registryFile = projectFiles.assetRegistry({ level: 'series' })
 		const registry = await project.read(registryFile)
+		const other = {
+			id: 'room/day',
+			type: 'location',
+			path: 'assets/locations/room/day.webp',
+			status: 'pending',
+			aliases: [],
+		} as const
 		await project.write(registryFile, {
 			...registry,
-			entries: registry.entries.map((entry) => ({
-				...entry,
-				mattingUnavailableIssue: 'previous draw failed',
-			})),
+			entries: [
+				...registry.entries.map((entry) => ({
+					...entry,
+					mattingUnavailableIssue: 'previous draw failed',
+				})),
+				...(recovery === 'registry does not precede image'
+					? [{ ...other, aliases: [] }]
+					: []),
+			],
 		})
 		const proposals = projectProposals(project, workId, revisions)
 		const store = new ChatStore(project.database, workId)
@@ -233,7 +254,50 @@ test.each(['owner restart', 'next replacement'] as const)(
 		expect((await listHistory(project, { workId })).entries).toHaveLength(1)
 		using extra = await Project.open(project.root)
 		expect(await extra.readFile(path)).toEqual(before)
+		if (
+			recovery === 'new registry entries survive' ||
+			recovery === 'registry does not precede image'
+		) {
+			const current = await project.read(registryFile)
+			await project.write(registryFile, {
+				...current,
+				entries:
+					recovery === 'new registry entries survive'
+						? [...current.entries, { ...other, aliases: [] }]
+						: current.entries.map((entry) =>
+								entry.id === assetId
+									? { ...entry, status: 'placeholder' as const }
+									: entry,
+							),
+			})
+			await revisions.imageRevision(
+				recovery === 'new registry entries survive' ? assetId : other.id,
+			)
+			const disk = (await project.read(registryFile)).entries
+			if (recovery === 'new registry entries survive')
+				expect(disk.map(({ id }) => id)).toContain(other.id)
+			else {
+				expect(disk.find(({ id }) => id === assetId)?.status).toBe(
+					'placeholder',
+				)
+				expect(await project.readFile(path)).toEqual(before)
+			}
+			await recordProfile(project, other.path, { mode: 'off', tier: 'anime' })
+		}
 		if (recovery === 'next replacement') {
+			const candidateId = '00000000-0000-0000-0000-000000000001'
+			const replacement = await picture(48, 64, true)
+			await project.writeFile(
+				`candidates/redraw/${assetId}/${candidateId}.webp`,
+				replacement,
+			)
+			const select = async () =>
+				revisions.selectImage({
+					workId,
+					assetId,
+					expectedRevision: await revisions.imageRevision(assetId),
+					candidateId,
+				})
 			const blocked = vi
 				.spyOn(project, 'writeFile')
 				.mockImplementation(async (target, content, guard) => {
@@ -241,24 +305,12 @@ test.each(['owner restart', 'next replacement'] as const)(
 					await write(target, content, guard)
 				})
 			try {
-				await expect(revisions.imageRevision(assetId)).rejects.toThrow(
-					'redraw still cannot install',
-				)
+				await expect(select()).rejects.toThrow('redraw still cannot install')
 			} finally {
 				blocked.mockRestore()
 			}
-			const candidateId = '00000000-0000-0000-0000-000000000001'
-			const replacement = await picture(48, 64, true)
-			await project.writeFile(
-				`candidates/redraw/${assetId}/${candidateId}.webp`,
-				replacement,
-			)
-			await revisions.selectImage({
-				workId,
-				assetId,
-				expectedRevision: await revisions.imageRevision(assetId),
-				candidateId,
-			})
+			await expect(select()).rejects.toMatchObject({ code: 'stale_revision' })
+			await select()
 			expect(await project.readFile(path)).toEqual(replacement)
 			const history = (await listHistory(project, { workId })).entries
 			expect(history).toHaveLength(2)
@@ -287,11 +339,31 @@ test.each(['owner restart', 'next replacement'] as const)(
 				await owner.getQueue()
 				expect(await extra.readFile(path)).not.toEqual(before)
 				for (const file of staged)
-					expect(
-						typeof file.content === 'string'
-							? (await extra.readFile(file.path)).toString()
-							: new Uint8Array(await extra.readFile(file.path)),
-					).toEqual(file.content)
+					if (file.content instanceof Uint8Array)
+						expect(new Uint8Array(await extra.readFile(file.path))).toEqual(
+							file.content,
+						)
+				const installed = await extra.read(registryFile)
+				expect(
+					installed.entries.find(({ id }) => id === assetId),
+				).toMatchObject({
+					status: 'drawn',
+				})
+				expect(
+					installed.entries.find(({ id }) => id === assetId),
+				).not.toHaveProperty('mattingUnavailableIssue')
+				expect((await readProfiles(extra))[path]).toHaveProperty('profile')
+				if (recovery !== 'owner restart') {
+					expect(installed.entries).toContainEqual({ ...other, aliases: [] })
+					expect((await readProfiles(extra))[other.path]).toEqual({
+						profile: { mode: 'off', tier: 'anime' },
+					})
+				}
+				expect(
+					extra.database
+						.prepare('SELECT count(*) AS count FROM file_write_intent')
+						.get(),
+				).toEqual({ count: 0 })
 				const [history] = (await listHistory(extra, { workId })).entries
 				expect(await extra.readFile(String(history.previous))).toEqual(before)
 				expect(

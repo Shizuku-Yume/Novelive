@@ -582,8 +582,15 @@ describe('reviewChapter', () => {
 							if (++submissions === 1) return answer(tool, { edits: badEdits })
 							if (failure === 'empty correction' && submissions === 2)
 								return answer(tool, { edits: [] })
-							feedback = JSON.stringify(context.messages)
-							return answer(tool, { edits: [replace, keep] })
+							feedback = context.messages
+								.filter((message) => message.role === 'toolResult')
+								.flatMap((message) => message.content)
+								.map((part) => (part.type === 'text' ? part.text : ''))
+								.join('\n')
+							const edits = feedback.includes('including unchanged items')
+								? [replace, keep]
+								: [replace]
+							return answer(tool, { edits })
 						}
 						if (tool === 'verify_fixes')
 							return answer(tool, {
@@ -619,6 +626,55 @@ describe('reviewChapter', () => {
 				expect(text).toContain(`: y #${secondLine.id}`)
 				expect(text.match(/: 山边泛白/g)).toHaveLength(1)
 				expect(text).not.toContain('坏行')
+				expect(feedback).toContain('rejected the entire submission')
+				expect(feedback).not.toContain('accepted the passing items')
+			} finally {
+				provider.unregister()
+			}
+		},
+	)
+
+	it.each(['replace', 'insertAfter'] as const)(
+		'can replace a line and insert after it when %s is first',
+		async (firstOp) => {
+			const draft = draftOf([': 原行'])
+			const lineId = firstLineId(draft)
+			const provider = registerFauxProvider({
+				api: 'agrt-review-shared-anchor',
+			})
+			try {
+				const replace = {
+					op: 'replace',
+					lineId,
+					nvs: ': 修正原行',
+					issueIds: ['rv01'],
+				}
+				const insert = {
+					op: 'insertAfter',
+					lineId,
+					nvs: ': 补上遗漏',
+					issueIds: ['rv01'],
+				}
+				provider.setResponses(
+					repeating(
+						scripted({
+							submit_review: { issues: [fidelityIssue()] },
+							submit_revision: {
+								edits:
+									firstOp === 'replace' ? [replace, insert] : [insert, replace],
+							},
+							verify_fixes: { results: [{ issueId: 'rv01', status: 'fixed' }] },
+						}),
+					),
+				)
+				const outcome = await reviewChapter(
+					chapter,
+					draft,
+					options('agrt-review-shared-anchor'),
+				)
+				const text = formatScene(outcome.scenes[0].scene)
+				expect(text).toMatch(/: 修正原行 #[0-9a-f]{4}\n: 补上遗漏 #[0-9a-f]{4}/)
+				expect(outcome.remainingBlockers).toEqual([])
 			} finally {
 				provider.unregister()
 			}

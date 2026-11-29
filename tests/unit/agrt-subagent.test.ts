@@ -95,12 +95,44 @@ const findingsArgs = {
 	],
 	openQuestions: [],
 }
+const evidenceHandle =
+	'ev:source/w1/ch0002/p0102/p0102@0123456789abcdef01234567:0-13'
 
 type WireMessage = {
 	role: string
 	content?: unknown
 	tool_calls?: { function?: { name?: string; arguments?: string } }[]
 }
+
+test('continuity specialist does not receive or execute unrelated tools', async () => {
+	let executed = false
+	const unrelated: AgentTool = {
+		...readEchoTool(),
+		name: 'read_trace',
+		async execute() {
+			executed = true
+			return { content: [{ type: 'text', text: 'PRIVATE TRACE' }], details: {} }
+		},
+	}
+	let advertised: string[] = []
+	let requestCount = 0
+	await runSubagent(connection, [unrelated, readEchoTool()], dispatch, {
+		workId: 'w1',
+		language: 'zh-CN',
+		fetch: async (input, init) => {
+			const body = (await new Request(input, init).json()) as {
+				tools: { function: { name: string } }[]
+			}
+			if (requestCount++ === 0) {
+				advertised = body.tools.map((tool) => tool.function.name)
+				return sse(toolCallChunks('call_trace', 'read_trace', { ids: 'p0102' }))
+			}
+			return sse(toolCallChunks('call_finish', 'submit_findings', findingsArgs))
+		},
+	})
+	expect(advertised).toEqual(['read_source', 'submit_findings'])
+	expect(executed).toBe(false)
+})
 
 function flatten(content: unknown): string {
 	if (typeof content === 'string') return content
@@ -157,7 +189,7 @@ function readEchoTool(): AgentTool {
 				content: [
 					{ type: 'text' as const, text: `paragraphs for ${ids}: 原文……` },
 				],
-				details: undefined,
+				details: { evidenceId: evidenceHandle },
 			}
 		},
 	}
@@ -262,6 +294,14 @@ test('sub-agent submits structured findings through the kernel finish tool', asy
 		expect(row).toMatchObject({
 			prompt_id: 'chat.continuity-checker',
 			status: 'ok',
+		})
+		const resultEvent = db
+			.prepare(
+				"SELECT payload_json FROM agent_event WHERE kind = 'tool_result' ORDER BY seq LIMIT 1",
+			)
+			.get() as { payload_json: string }
+		expect(JSON.parse(resultEvent.payload_json)).toMatchObject({
+			evidenceId: evidenceHandle,
 		})
 	} finally {
 		db.close()

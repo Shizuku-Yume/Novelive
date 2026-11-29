@@ -146,6 +146,138 @@ describe('agent kernel', () => {
 		await rm(directory, { recursive: true, force: true })
 	})
 
+	it('limits oversized initial evidence without dropping the task', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-context-limit' })
+		try {
+			provider.setResponses([
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+			])
+			const ctx = ctxFor(provider)
+			const requests: string[] = []
+			const result = await runStructured(
+				makeSpec({
+					context: () => [
+						{ type: 'text', text: `p0001: ${'原文'.repeat(20_000)}` },
+					],
+				}),
+				{ chapter: 'ch01' },
+				{
+					...ctx,
+					model: { ...ctx.model, contextWindow: 4096 },
+					stream(model, context, options) {
+						requests.push(JSON.stringify(context.messages))
+						return ctx.stream(model, context, options)
+					},
+				},
+			)
+			expect(result.status).toBe('ok')
+			expect(Buffer.byteLength(requests[0])).toBeLessThan(15_000)
+			expect(requests[0]).toContain('Extract the preview.')
+			expect(requests[0]).toContain('p0001:')
+			expect(requests[0]).toContain('[context limited')
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('bounds a batch of recent results without breaking tool call pairing', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-tool-result-limit' })
+		try {
+			const ids = ['first', 'second', 'third']
+			const read = {
+				name: 'read_note',
+				label: 'read_note',
+				description: 'Read a long note',
+				parameters: obj({ id: str() }),
+				execute: async () => ({
+					content: [{ type: 'text' as const, text: '证据'.repeat(20_000) }],
+					details: undefined,
+				}),
+			}
+			provider.setResponses([
+				fauxAssistantMessage(
+					ids.map((id) => fauxToolCall('read_note', { id }, { id })),
+					{ stopReason: 'toolUse' },
+				),
+				(context) => {
+					const results = context.messages.filter(
+						(message) => message.role === 'toolResult',
+					)
+					const sizes = results.map(({ content }) =>
+						content.reduce(
+							(bytes, block) =>
+								bytes +
+								(block.type === 'text' ? Buffer.byteLength(block.text) : 0),
+							0,
+						),
+					)
+					expect(results.map(({ toolCallId }) => toolCallId).sort()).toEqual(
+						[...ids].sort(),
+					)
+					expect(Math.max(...sizes)).toBeLessThanOrEqual(8192)
+					expect(
+						sizes.reduce((sum, size) => sum + size, 0),
+					).toBeLessThanOrEqual(16_384)
+					expect(
+						results.some(({ content }) =>
+							content.some(
+								(block) =>
+									block.type === 'text' &&
+									block.text.includes('[context limited'),
+							),
+						),
+					).toBe(true)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', validArgs),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			])
+			const result = await runAgent(
+				makeSpec({ tools: [read] }),
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(result.status).toBe('ok')
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it.each([
+		['mandatory instructions', { task: () => '任务'.repeat(2000) }],
+		[
+			'required initial context',
+			{
+				context: () => [{ type: 'text' as const, text: '证据'.repeat(2000) }],
+				requireFullInitialContext: true,
+			},
+		],
+	] as const)(
+		'does not call the provider when %s cannot fit',
+		async (_name, spec) => {
+			const provider = registerFauxProvider({ api: 'agrt-fixed-overflow' })
+			try {
+				const ctx = ctxFor(provider)
+				await expect(
+					runAgent(
+						makeSpec(spec),
+						{ chapter: 'ch01' },
+						{
+							...ctx,
+							model: { ...ctx.model, contextWindow: 1024 },
+						},
+					),
+				).rejects.toMatchObject({ code: 'context_limit' })
+				expect(provider.state.callCount).toBe(0)
+			} finally {
+				provider.unregister()
+			}
+		},
+	)
+
 	it('accepts a finish call that passes verification', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-accept' })
 		try {

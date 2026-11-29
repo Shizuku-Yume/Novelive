@@ -1048,6 +1048,9 @@ export class ChatService {
 							event.toolName,
 							event.isError,
 							event.durationMs,
+							typeof event.result?.details?.evidenceId === 'string'
+								? event.result.details.evidenceId
+								: undefined,
 						)
 					} else if (
 						event.type === 'message_end' &&

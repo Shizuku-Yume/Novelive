@@ -904,6 +904,7 @@ test('forces a tool-less wrap-up reply when the turn budget is exhausted', async
 	let softReminderAt: number | undefined
 	let wrapUpAt: number | undefined
 	const chat = await openFixture({
+		mainModel: () => ({ ...model, contextWindow: 32000, maxOutputTokens: 1 }),
 		replay: {
 			mode: 'replay',
 			fetch: async (input, init) => {
@@ -1022,7 +1023,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 								type: 'function',
 								function: {
 									name: 'recall_history',
-									arguments: JSON.stringify({ query: 'scarlet ribbon' }),
+									arguments: JSON.stringify({ query: 'SCARLET Mira İSTANBUL' }),
 								},
 							},
 						],
@@ -1088,6 +1089,12 @@ test('recalls compacted-away history through the recall_history tool', async () 
 				if (last?.role === 'tool')
 					return sse(text('The ribbon was scarlet, as noted earlier.'))
 				if (phase >= 2) return sse(recallCall)
+				if (phase === 0)
+					return sse(
+						text(
+							`The ribbon is scarlet. ${'background. '.repeat(200)}It belonged to Mira. She bought it in İstanbul.`,
+						),
+					)
 				return sse(text('Noted.'))
 			},
 		},
@@ -1113,7 +1120,9 @@ test('recalls compacted-away history through the recall_history tool', async () 
 		(part) => part.type === 'tool' && part.name === 'recall_history',
 	)
 	if (recall?.type !== 'tool') throw new Error('No recall_history part')
+	expect(recall.result).toContain('She bought it in İstanbul.')
 	expect(recall.result).toContain('The ribbon is scarlet')
+	expect(recall.result).toContain('It belonged to Mira.')
 	expect(event.message.parts).toContainEqual({
 		type: 'text',
 		text: 'The ribbon was scarlet, as noted earlier.',
@@ -1138,6 +1147,197 @@ test('recalls compacted-away history through the recall_history tool', async () 
 		),
 	).toBe(true)
 })
+
+test.each([8192, 5400])(
+	'compacts the active first tool chain at a complete batch and restores it on reopen with a %i-token summary window',
+	verifyFirstTurnCompaction,
+)
+
+async function verifyFirstTurnCompaction(summaryWindow: number) {
+	type RequestMessage = {
+		role: string
+		content?: string | { text?: string }[]
+		tool_calls?: { id: string }[]
+		tool_call_id?: string
+	}
+	const text = (message: RequestMessage) =>
+		typeof message.content === 'string'
+			? message.content
+			: (message.content ?? []).map((part) => part.text ?? '').join('')
+	const requests: RequestMessage[][] = []
+	const summaries: string[] = []
+	const summaryOutputLimits: number[] = []
+	const toolCounts: number[] = []
+	const chat = await openFixture({
+		mainModel: () => ({ ...model, contextWindow: 9000, maxOutputTokens: 32 }),
+		summaryModel: () => ({
+			...model,
+			contextWindow: summaryWindow,
+			maxOutputTokens: 1024,
+		}),
+		readTools: [
+			{
+				name: 'test_read',
+				label: 'test_read',
+				description: 'Read test evidence.',
+				parameters: {
+					type: 'object',
+					properties: { query: { type: 'string' } },
+					required: ['query'],
+				},
+				execute: async (_id, args) => {
+					const { query } = args as { query: string }
+					return {
+						content: [
+							{
+								type: 'text',
+								text:
+									query === 'latest'
+										? 'Latest evidence'
+										: 'reader evidence '.repeat(query === 'recent' ? 80 : 480),
+							},
+						],
+						details: {},
+					}
+				},
+			},
+		],
+		replay: {
+			mode: 'replay',
+			fetch: async (input, init) => {
+				const {
+					messages,
+					tools,
+					max_tokens,
+					max_completion_tokens,
+				}: {
+					messages: RequestMessage[]
+					tools?: unknown[]
+					max_tokens?: number
+					max_completion_tokens?: number
+				} = await new Request(input, init).json()
+				const summarize = messages.some((message) =>
+					text(message).includes('You compress the earlier part'),
+				)
+				const call = (id: string, name: string, args: object, index = 0) => ({
+					index,
+					id,
+					type: 'function',
+					function: { name, arguments: JSON.stringify(args) },
+				})
+				let toolCalls: ReturnType<typeof call>[] = []
+				if (summarize) {
+					summaries.push(messages.map(text).join('\n'))
+					summaryOutputLimits.push(max_tokens ?? max_completion_tokens ?? 0)
+					toolCalls = [
+						call('summary', 'submit_summary', {
+							goals: [`chain summary ${summaries.length}`],
+							decisions: [],
+							preferences: [],
+							proposals: [],
+							referencedIds: [],
+							openQuestions: [],
+							lastActions: [],
+						}),
+					]
+				} else {
+					requests.push(messages)
+					toolCounts.push(tools?.length ?? 0)
+					if (requests.length === 1)
+						toolCalls = [
+							call('old-a', 'test_read', {
+								query: `old a ${'detail '.repeat(3700)}`,
+							}),
+							call('old-b', 'test_read', { query: 'old b' }, 1),
+						]
+					if (requests.length === 2)
+						toolCalls = [call('recent', 'test_read', { query: 'recent' })]
+					if (requests.length === 3)
+						toolCalls = [call('latest', 'test_read', { query: 'latest' })]
+				}
+				const choices = [
+					{
+						index: 0,
+						delta: toolCalls.length
+							? { tool_calls: toolCalls }
+							: { content: 'Finished' },
+						finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
+					},
+				]
+				const usage =
+					!summarize && requests.length === 3
+						? {
+								prompt_tokens: 8900,
+								completion_tokens: 10,
+								total_tokens: 8910,
+							}
+						: undefined
+				return new Response(
+					`data: ${JSON.stringify({ choices, usage })}\n\ndata: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const first = await chat.send(sessionId, 'Find the first-turn evidence.')
+	expect((await chat.done(first)).status).toBe('done')
+	const payloadBytes = (messages: RequestMessage[]) =>
+		Buffer.byteLength(JSON.stringify(messages))
+	if (summaryWindow === 8192)
+		console.info(
+			`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
+		)
+	expect(summaries).toHaveLength(2)
+	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024, 1024])
+	else
+		for (const limit of summaryOutputLimits) {
+			expect(limit).toBeGreaterThanOrEqual(128)
+			expect(limit).toBeLessThan(Math.floor(summaryWindow / 8))
+		}
+	expect(summaries[0]).toContain('Find the first-turn evidence.')
+	expect(summaries[0]).toContain('transcript data was omitted')
+	expect(summaries[0]).toContain('reader evidence')
+	expect(
+		requests[2].filter((message) => message.role === 'user').map(text),
+	).toContain('Find the first-turn evidence.')
+	expect(requests[2].map(text).join('\n')).toContain('chain summary 1')
+	expect(
+		requests[2].flatMap(
+			(message) => message.tool_calls?.map(({ id }) => id) ?? [],
+		),
+	).toEqual(['recent'])
+	expect(requests[2].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'recent',
+	])
+	expect(payloadBytes(requests[2])).toBeLessThan(payloadBytes(requests[1]))
+	expect(toolCounts[2]).toBe(toolCounts[1])
+	expect(toolCounts[2]).toBeGreaterThan(0)
+	expect(summaries[1]).toContain('chain summary 1')
+	expect(summaries[1]).not.toContain('old a')
+	expect(requests[3].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[3].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'latest',
+	])
+
+	await chat.reopen()
+	const snapshot = await chat.call('chat.get', { workId, sessionId })
+	expect(snapshot.entries).toContainEqual(
+		expect.objectContaining({ kind: 'compaction', parentId: first }),
+	)
+	const followup = await chat.send(
+		sessionId,
+		'Continue from the evidence.',
+		first,
+	)
+	expect((await chat.done(followup)).status).toBe('done')
+	expect(requests[4].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[4].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'latest',
+	])
+}
 
 test('survives a failing summarizer and compacts on a later run', async () => {
 	const sse = (events: unknown[]) =>

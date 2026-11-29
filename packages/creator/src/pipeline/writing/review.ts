@@ -1045,7 +1045,6 @@ export async function reviewChapter(
 		return stamped
 	}
 
-	let needsAttention = false
 	const policyBlocked: { sceneId?: string }[] = []
 	type SceneState = {
 		index: number
@@ -1075,7 +1074,6 @@ export async function reviewChapter(
 				if (stamped) sceneIssues.push(stamped)
 			}
 		}
-		if (failed) needsAttention = true
 		return {
 			index,
 			scene: compiled.scene,
@@ -1088,8 +1086,7 @@ export async function reviewChapter(
 	})
 
 	// --- fix + verify loop per scene, verify rounds bounded -----------------
-	for (const state of states) {
-		if (!state.open.length) continue
+	const fixScene = async (state: SceneState) => {
 		for (let round = 1; round <= maxVerifyRounds; round++) {
 			const paragraphs = sceneParagraphs(chapter, state.scene)
 			const revisionInput: RevisionInput = {
@@ -1139,9 +1136,8 @@ export async function reviewChapter(
 				contexts.writer,
 			)
 			if (revision.status === 'policy_blocked') {
-				policyBlocked.push({ sceneId: state.scene.id })
 				state.failed = true
-				break
+				return { sceneId: state.scene.id }
 			}
 			if (revision.status === 'escalated' || !revision.value.edits.length) {
 				state.failed = true
@@ -1205,9 +1201,8 @@ export async function reviewChapter(
 				contexts.reviewer,
 			)
 			if (verification.status === 'policy_blocked') {
-				policyBlocked.push({ sceneId: state.scene.id })
 				state.failed = true
-				break
+				return { sceneId: state.scene.id }
 			}
 			if (verification.status === 'escalated') {
 				state.failed = true
@@ -1223,8 +1218,14 @@ export async function reviewChapter(
 			)
 			if (!state.open.length) break
 		}
-		if (state.failed) needsAttention = true
 	}
+	const fixBlocked = await Promise.all(
+		states
+			.filter((state) => state.open.length)
+			.map((state) => lanes.run(() => fixScene(state))),
+	)
+	for (const blocked of fixBlocked) if (blocked) policyBlocked.push(blocked)
+	let needsAttention = states.some((state) => state.failed)
 
 	// --- final chapter-wide compile with stable ids --------------------------
 	const anyRevised = states.some((state) => state.revised)

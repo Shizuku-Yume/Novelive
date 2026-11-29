@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
 import {
 	type FauxResponseStep,
@@ -21,7 +23,7 @@ import {
 	reviewChapter,
 } from '../../packages/creator/src/pipeline/writing/review'
 import { openProjectDatabase } from '../../packages/creator/src/project/database'
-import { kernelSse } from '../fixtures/kernel-sse'
+import { kernelRequest, kernelSse } from '../fixtures/kernel-sse'
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -271,11 +273,177 @@ function standardDraft() {
 	return draftOf(['narrator: x', ': y'])
 }
 
+async function measureSceneReview(
+	sceneCount: number,
+	concurrency: number,
+	latencyMs: number,
+) {
+	const scenes = Array.from({ length: sceneCount }, (_, index) => ({
+		id: (index + 1).toString(16).padStart(8, '0'),
+		title: `Parallel fixture ${index}`,
+		paragraphId: `p${String(index + 1).padStart(4, '0')}`,
+		issueId: `rv${String(index + 1).padStart(2, '0')}`,
+	}))
+	const source = scenes.map(({ paragraphId }) => ({
+		id: paragraphId,
+		text: 'Keep this',
+	}))
+	const script = { assets: [], speakers: ['narrator'] }
+	const draft = compileScript(
+		scenes
+			.map(
+				({ title, paragraphId }) =>
+					`scene ${title}\nsource ${paragraphId}-${paragraphId}\n\nnarrator: Keep this #aabb\n: Delete this #ccdd`,
+			)
+			.join('\n\n'),
+		{
+			...script,
+			paragraphIds: source.map(({ id }) => id),
+			sceneIds: scenes.map(({ id }) => id),
+		},
+	)
+	if (!draft.ok) throw new Error('parallel scene fixtures do not compile')
+
+	const connection: TextConnection = {
+		baseUrl: 'http://faux.invalid/v1',
+		apiKey: 'faux',
+		model: 'faux-model',
+		format: 'openai-completions',
+		compat: 'auto',
+		contextWindow: 131072,
+	}
+	const active = { submit_style_review: 0, submit_revision: 0, verify_fixes: 0 }
+	const peaks = { ...active, total: 0 }
+	const start = performance.now()
+	const outcome = await reviewChapter(
+		{
+			...chapter,
+			paragraphs: source,
+			settings: {
+				...defaultWorkSettings(),
+				fidelityReview: false,
+				styleReview: true,
+			},
+		},
+		draft,
+		{
+			writer: connection,
+			reviewer: connection,
+			script,
+			concurrency,
+			fetch: async (_input, init) => {
+				const { tools, text } = kernelRequest(JSON.parse(String(init?.body)))
+				const tool = tools[0]
+				const index = Number(/scene Parallel fixture (\d+)/.exec(text)?.[1])
+				const scene = scenes[index]
+				if (
+					!scene ||
+					(tool !== 'submit_style_review' &&
+						tool !== 'submit_revision' &&
+						tool !== 'verify_fixes')
+				)
+					throw new Error('unexpected parallel-review request')
+				peaks[tool] = Math.max(peaks[tool], ++active[tool])
+				peaks.total = Math.max(
+					peaks.total,
+					active.submit_style_review +
+						active.submit_revision +
+						active.verify_fixes,
+				)
+				try {
+					await delay(latencyMs + (index % 2 === 0 ? 5 : 0))
+					if (tool === 'submit_style_review')
+						return kernelSse(tool, {
+							issues: [
+								{
+									severity: 'major',
+									scriptRef: { lineIds: ['ccdd'] },
+									problem: `Redundant line in ${scene.title}`,
+								},
+							],
+						})
+					if (tool === 'submit_revision')
+						return kernelSse(tool, {
+							edits: [
+								{ op: 'delete', lineId: 'ccdd', issueIds: [scene.issueId] },
+							],
+						})
+					return kernelSse(tool, {
+						results: [{ issueId: scene.issueId, status: 'fixed' }],
+					})
+				} finally {
+					active[tool]--
+				}
+			},
+		},
+	)
+	const elapsedMs = performance.now() - start
+	expect(outcome.scenes.map(({ scene }) => [scene.id, scene.title])).toEqual(
+		scenes.map(({ id, title }) => [id, title]),
+	)
+	expect(outcome.issues.map(({ id, sceneId }) => [id, sceneId])).toEqual(
+		scenes.map(({ id, issueId }) => [issueId, id]),
+	)
+	expect(outcome.scenes.map(({ scene }) => formatScene(scene))).toEqual(
+		draft.scenes.map(({ scene }) =>
+			formatScene({ ...scene, lines: scene.lines.slice(0, 1) }),
+		),
+	)
+	expect(outcome).toMatchObject({
+		needsAttention: false,
+		revised: true,
+		remainingBlockers: [],
+		policyBlocked: [],
+	})
+	return { outcome, elapsedMs, peaks }
+}
+
 // ---------------------------------------------------------------------------
 // reviewChapter orchestration
 // ---------------------------------------------------------------------------
 
 describe('reviewChapter', () => {
+	it('revises and verifies scenes concurrently within the review lane limit', async () => {
+		const { outcome: serial } = await measureSceneReview(4, 1, 20)
+		const { outcome, peaks } = await measureSceneReview(4, 2, 20)
+		expect(outcome).toEqual(serial)
+		expect(peaks).toEqual({
+			submit_style_review: 2,
+			submit_revision: 2,
+			verify_fixes: 2,
+			total: 2,
+		})
+	})
+
+	it.runIf(process.env.NL_REVIEW_BENCH === '1')(
+		'benchmarks review with simulated provider latency',
+		async () => {
+			for (const sceneCount of [4, 8, 16]) {
+				let expectedHash: string | undefined
+				for (const concurrency of [2, 4]) {
+					const samples: number[] = []
+					for (let sample = 0; sample < 3; sample++) {
+						const { outcome, elapsedMs } = await measureSceneReview(
+							sceneCount,
+							concurrency,
+							50,
+						)
+						const hash = createHash('sha256')
+							.update(JSON.stringify(outcome))
+							.digest('hex')
+						expectedHash ??= hash
+						expect(hash).toBe(expectedHash)
+						samples.push(elapsedMs)
+					}
+					const median = samples.sort((a, b) => a - b)[1]
+					console.log(
+						`review-bench scenes=${sceneCount} lanes=${concurrency} median_ms=${median.toFixed(1)} sha256=${expectedHash}`,
+					)
+				}
+			}
+		},
+	)
+
 	it('passes the draft through unchanged when no lane reports issues', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-review-clean' })
 		try {

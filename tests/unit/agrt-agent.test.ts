@@ -11,7 +11,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux'
-import { arr, obj, str } from '@earendil-works/pi-schema'
+import { arr, obj, str, unsafe } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
 	type AgentContext,
@@ -35,16 +35,16 @@ type Output = {
 	}[]
 }
 
+const characterSchema = obj({
+	name: str(),
+	aliases: arr(str()),
+	description: str(),
+	evidence: arr(str()),
+})
+
 const outputSchema = obj({
 	summary: str(),
-	characters: arr(
-		obj({
-			name: str(),
-			aliases: arr(str()),
-			description: str(),
-			evidence: arr(str()),
-		}),
-	),
+	characters: arr(characterSchema),
 })
 
 const validArgs: Output = {
@@ -167,6 +167,62 @@ describe('agent kernel', () => {
 		}
 	})
 
+	it('reports a finish parse failure to the model and accepts its retry', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-finish-parse' })
+		try {
+			// Pi's first parse wraps the scalar twice; the kernel's parse wraps it
+			// once more, violating the schema's limit of two levels of nesting.
+			const output = obj({
+				values: unsafe({
+					$id: 'urn:novelive:finish-values',
+					items: { $ref: 'urn:novelive:finish-values' },
+					not: {
+						type: 'array',
+						contains: { type: 'array', contains: { type: 'array' } },
+					},
+				}),
+			})
+			const corrected = { values: [] }
+			let feedback: unknown
+			const responses: FauxResponseFactory[] = [
+				() =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', { values: 'entry' }),
+						{ stopReason: 'toolUse' },
+					),
+				(context) => {
+					feedback = context.messages.find(
+						(message) => message.role === 'toolResult',
+					)
+					return fauxAssistantMessage(
+						fauxToolCall('submit_preview', corrected),
+						{ stopReason: 'toolUse' },
+					)
+				},
+			]
+			provider.setResponses(responses)
+			const result = await runAgent(
+				{ ...makeSpec(), output, verify: undefined },
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(feedback).toMatchObject({
+				toolName: 'submit_preview',
+				isError: true,
+				content: [
+					{
+						type: 'text',
+						text: expect.stringMatching(/resubmit[\s\S]*\/values/i),
+					},
+				],
+			})
+			expect(result).toMatchObject({ status: 'ok', value: corrected })
+			expect(provider.state.callCount).toBe(2)
+		} finally {
+			provider.unregister()
+		}
+	})
+
 	it('rejects invalid items per-item and accepts the rest on resubmission', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-per-item' })
 		try {
@@ -206,6 +262,142 @@ describe('agent kernel', () => {
 				// The accepted part of the first attempt (张三) survives the merge.
 				expect(result.value.characters.map((c) => c.name)).toContain('张三')
 			}
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('discards the entire submission when the verifier throws and retries', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-verify-throw-retry' })
+		try {
+			const unverified = {
+				...validArgs,
+				summary: '未验证',
+				characters: [{ ...validArgs.characters[0], name: '未验证角色' }],
+			}
+			provider.setResponses(
+				[unverified, validArgs].map((args) =>
+					fauxAssistantMessage(fauxToolCall('submit_preview', args), {
+						stopReason: 'toolUse',
+					}),
+				),
+			)
+			const events: unknown[] = []
+			const result = await runAgent(
+				makeSpec({
+					verify: (output) => {
+						if (output.summary === unverified.summary)
+							throw new Error('verification unavailable')
+						return { accepted: output, rejected: [] }
+					},
+				}),
+				{ chapter: 'ch01' },
+				ctxFor(provider, {
+					events: (event) => {
+						if (event.kind === 'verify') events.push(event)
+					},
+				}),
+			)
+			expect(provider.state.callCount).toBe(2)
+			expect(events).toMatchObject([
+				{
+					rejected: [
+						{ pointer: '', reason: 'verify error: verification unavailable' },
+					],
+				},
+				{ rejected: [] },
+			])
+			expect(result).toMatchObject({ status: 'ok', value: validArgs })
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('does not journal a partial result if every verification throws', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-verify-throw-exhaust' })
+		const db = openDb(directory)
+		try {
+			seedWork(db)
+			provider.setResponses(
+				Array.from({ length: 3 }, () =>
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				),
+			)
+			const result = await runAgent(
+				makeSpec({
+					budget: { turns: 1, softAt: 1 },
+					verify: () => {
+						throw new Error('verification unavailable')
+					},
+				}),
+				{ chapter: 'ch01' },
+				ctxFor(provider, { db }),
+			)
+			expect(provider.state.callCount).toBe(3)
+			expect(
+				db
+					.prepare(
+						'SELECT status, result_json, unresolved_json FROM agent_run WHERE run_id = ?',
+					)
+					.get(result.runId),
+			).toMatchObject({
+				status: 'escalated',
+				result_json: null,
+				unresolved_json: JSON.stringify([
+					{ pointer: '', reason: 'verify error: verification unavailable' },
+				]),
+			})
+			expect(result.status).toBe('escalated')
+		} finally {
+			provider.unregister()
+			db.close()
+		}
+	})
+
+	it('allows accumulated results to exceed a per-submission array limit', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-merge-limit' })
+		try {
+			provider.setResponses(
+				['首次提交', '再次提交'].map((summary) =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', { ...validArgs, summary }),
+						{ stopReason: 'toolUse' },
+					),
+				),
+			)
+			const result = await runAgent(
+				makeSpec({
+					output: obj({
+						summary: str(),
+						characters: arr(characterSchema, { maxItems: 1 }),
+					}),
+					verify: (output) => ({
+						accepted: output,
+						rejected:
+							output.summary === '首次提交'
+								? [
+										{
+											item: output.summary,
+											pointer: '/summary',
+											reason: 'resubmit summary',
+										},
+									]
+								: [],
+					}),
+				}),
+				{ chapter: 'ch01' },
+				ctxFor(provider),
+			)
+			expect(provider.state.callCount).toBe(2)
+			expect(result).toMatchObject({
+				status: 'ok',
+				value: {
+					summary: '再次提交',
+					characters: [...validArgs.characters, ...validArgs.characters],
+				},
+			})
 		} finally {
 			provider.unregister()
 		}

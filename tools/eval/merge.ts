@@ -37,7 +37,7 @@
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
-import { mergeTotalMetrics } from './metrics'
+import { mergeOrchestrationMetrics, mergeTotalMetrics } from './metrics'
 import type { EvalCaps, EvalReport, QualityArtifacts } from './types'
 import { REPORT_FORMAT_VERSION } from './types'
 
@@ -335,6 +335,7 @@ export async function mergeReports(
 		models: loaded[0].report.models,
 		samples,
 		total,
+		orchestration: mergeOrchestrationMetrics(sampleList),
 		totalCostUsd: total.costUsd,
 		wallClockMs: sampleList.reduce(
 			(sum, sample) => sum + sample.runWallClockMs,

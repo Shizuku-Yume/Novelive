@@ -34,6 +34,7 @@ import {
 	testTextConnection,
 	textResultError,
 } from '../../packages/creator/src/models/text/index.js'
+import { writerAgentContext } from '../../packages/creator/src/pipeline/writing/writer-context.js'
 import { ProductionTaskError } from '../../packages/creator/src/scheduler/chapter/index.js'
 
 const zeroUsage = {
@@ -507,6 +508,106 @@ describe('Kernel and transport integration with RunPolicy', () => {
 		expect(err.retriesUsed).toBe(2)
 		expect(err.retryOwner).toBe('transport')
 		expect(err.code).toBe('network')
+	})
+
+	test('writerAgentContext shares stage RunExecution retry budget across scenes', async () => {
+		const execution = createRunExecution({
+			retryOwner: 'transport',
+			maxRetries: 1,
+		})
+		try {
+			let calls = 0
+			const fetchMock: typeof globalThis.fetch = async () => {
+				calls += 1
+				// Scene 1 hits one 503 retry (consuming the full stage budget of 1), then succeeds.
+				if (calls === 1) {
+					return new Response(
+						JSON.stringify({ error: { message: 'scene 1 temporary 503' } }),
+						{
+							status: 503,
+							headers: {
+								'content-type': 'application/json',
+								'retry-after': '0',
+							},
+						},
+					)
+				}
+				if (calls === 2) {
+					return sseResponse([
+						{
+							id: 'cmpl-s1',
+							object: 'chat.completion.chunk',
+							choices: [
+								{ index: 0, delta: { role: 'assistant', content: 'scene 1' } },
+							],
+						},
+						{
+							id: 'cmpl-s1',
+							object: 'chat.completion.chunk',
+							choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+						},
+					])
+				}
+				// Scene 2 hits 503 — must NOT get fresh resends because stage budget is spent.
+				return new Response(
+					JSON.stringify({ error: { message: 'scene 2 503' } }),
+					{
+						status: 503,
+						headers: {
+							'content-type': 'application/json',
+							'retry-after': '0',
+						},
+					},
+				)
+			}
+			const baseInput = {
+				workId: 'w1',
+				chapterId: 'c1',
+				language: 'zh-CN',
+				paragraphs: [],
+				contextPack: {} as never,
+				preset: {
+					style: '',
+					constraints: '',
+					replacements: [],
+				},
+			}
+			const baseOptions = {
+				connection: fakeConnection,
+				script: {} as never,
+				fetch: fetchMock,
+				execution,
+			}
+			const scene1Ctx = writerAgentContext(baseInput, baseOptions)
+			const msg1 = await scene1Ctx
+				.stream(
+					scene1Ctx.model,
+					normalizeContext({
+						messages: [{ role: 'user', content: 'scene 1', timestamp: 1 }],
+					}),
+					{},
+				)
+				.result()
+			expect(msg1.stopReason).toBe('stop')
+			expect(execution.retriesUsed()).toBe(1)
+			expect(execution.remainingRetries()).toBe(0)
+
+			const scene2Ctx = writerAgentContext(baseInput, baseOptions)
+			const msg2 = await scene2Ctx
+				.stream(
+					scene2Ctx.model,
+					normalizeContext({
+						messages: [{ role: 'user', content: 'scene 2', timestamp: 2 }],
+					}),
+					{},
+				)
+				.result()
+			expect(msg2.stopReason).toBe('error')
+			// 2 calls for scene 1 (1 initial + 1 retry) + 1 call for scene 2 (0 retries) = 3 total
+			expect(calls).toBe(3)
+		} finally {
+			execution.dispose()
+		}
 	})
 })
 

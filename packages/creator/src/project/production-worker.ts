@@ -520,6 +520,7 @@ export function chapterWorker(
 						signal: ctx.signal,
 						fetch,
 						db: project.database,
+						...(ctx.execution ? { execution: ctx.execution } : {}),
 					},
 				)
 				// Content-policy blocks are rewritten per scene with the red lines
@@ -559,6 +560,7 @@ export function chapterWorker(
 								signal: ctx.signal,
 								fetch,
 								db: project.database,
+								...(ctx.execution ? { execution: ctx.execution } : {}),
 							},
 						)
 						if (rewritten.policyBlocked) {

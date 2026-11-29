@@ -9,7 +9,7 @@ import type {
 	CompileOptions,
 	Diagnostic,
 } from '@novelive/format/script'
-import type { AgentEvent } from '../../agent/index.js'
+import type { AgentEvent, RunExecution } from '../../agent/index.js'
 import type { ContextPack } from '../../context/index.js'
 import type { TextConnection } from '../../models/text'
 import type { ProposedMark } from './marks'
@@ -137,4 +137,6 @@ export interface WriteOptions {
 	/** Project database for the run journal; omit to bypass reuse. */
 	db?: DatabaseSync
 	events?: (event: AgentEvent) => void
+	/** Shared stage execution carrying end-to-end deadline, retry owner, and retry budget. */
+	execution?: RunExecution
 }

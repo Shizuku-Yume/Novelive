@@ -16,7 +16,11 @@ export function writerAgentContext(
 ): AgentContext {
 	const connection = options.connection
 	const model = buildTextModel(connection)
-	const stream = createTextStream({ fetch: options.fetch })
+	const execution = options.execution
+	const stream = createTextStream({
+		fetch: options.fetch,
+		...(execution ? { execution, retryOwner: execution.retryOwner } : {}),
+	})
 	const { temperature, topP } = input.preset
 	return {
 		model,
@@ -25,7 +29,8 @@ export function writerAgentContext(
 				stream(current, context, {
 					...streamOptions,
 					apiKey: connection.apiKey,
-					signal: options.signal,
+					signal: streamOptions?.signal ?? execution?.signal ?? options.signal,
+					...(execution ? { execution } : {}),
 					...(temperature !== undefined ? { temperature } : {}),
 					...(topP !== undefined ? { samplingParams: { top_p: topP } } : {}),
 				} as Parameters<typeof stream>[2]),
@@ -34,5 +39,16 @@ export function writerAgentContext(
 		...(options.db ? { db: options.db } : {}),
 		...(options.signal ? { signal: options.signal } : {}),
 		...(options.events ? { events: options.events } : {}),
+		...(execution
+			? {
+					policy: {
+						retryOwner: execution.retryOwner,
+						maxRetries: execution.remainingRetries(),
+						...(execution.remainingMs() !== undefined
+							? { deadlineMs: execution.remainingMs() }
+							: {}),
+					},
+				}
+			: {}),
 	}
 }

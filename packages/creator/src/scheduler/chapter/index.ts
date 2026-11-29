@@ -9,6 +9,7 @@ import {
 	AgentRunError,
 	createRunExecution,
 	type RetryOwner,
+	type RunExecution,
 	type RunPolicy,
 } from '../../agent/index.js'
 import type { IssueKind } from '../../contract/errors'
@@ -42,6 +43,8 @@ export type StepContext = {
 	resumingBudget?: boolean
 	recordStageTrim?(trimmed: readonly StageTrim[]): void
 	signal: AbortSignal
+	/** Shared stage execution carrying end-to-end deadline, retry owner, and retry budget. */
+	execution?: RunExecution
 }
 export type DrawJob = {
 	assetId: string
@@ -906,7 +909,11 @@ export class ChapterScheduler {
 	private async attempt<T>(
 		task: TaskRow,
 		purpose: string,
-		call: (desensitized: boolean, signal: AbortSignal) => Promise<T>,
+		call: (
+			desensitized: boolean,
+			signal: AbortSignal,
+			execution: RunExecution,
+		) => Promise<T>,
 	): Promise<{ ok: true; value: T } | { ok: false; error: Error } | null> {
 		const signal = this.inflight.get(task.task_id)?.controller.signal
 		if (!signal) return null
@@ -925,8 +932,13 @@ export class ChapterScheduler {
 		try {
 			for (;;) {
 				const started = this.now()
+				const retriesBeforeCall = execution.retriesUsed()
 				try {
-					const value = await call(task.desensitized === 1, execution.signal)
+					const value = await call(
+						task.desensitized === 1,
+						execution.signal,
+						execution,
+					)
 					if (!this.current(task)) return null
 					this.step(task, purpose, started, 'completed')
 					return { ok: true, value }
@@ -947,11 +959,15 @@ export class ChapterScheduler {
 								)
 							: rawError
 					if (error instanceof ProductionTaskError && error.retriesUsed) {
-						execution.absorbRetries(
-							error.retriesUsed,
-							error.retryOwner ?? 'transport',
-							error.message,
-						)
+						const alreadyDebited = execution.retriesUsed() - retriesBeforeCall
+						const unrecorded = Math.max(0, error.retriesUsed - alreadyDebited)
+						if (unrecorded > 0) {
+							execution.absorbRetries(
+								unrecorded,
+								error.retryOwner ?? 'transport',
+								error.message,
+							)
+						}
 					}
 					const kind = budgetRefusal(error)
 						? 'budget_paused'
@@ -1008,32 +1024,37 @@ export class ChapterScheduler {
 			)
 			task.phase = name
 			this.onChange?.()
-			const result = await this.attempt(task, name, (_desensitized, signal) => {
-				const context = {
-					workId: task.work_id,
-					chapterId: task.ref_id,
-					link,
-					resumingBudget: task.error_type === 'budget_paused',
-					recordStepIssue: (detail: string) => {
-						if (!this.current(task)) return
-						this.recordStepIssue(task, name, detail)
-					},
-					signal,
-				}
-				return name === 'stage'
-					? this.worker.stage({
-							...context,
-							recordStageTrim: (trimmed) => {
-								if (!this.current(task)) return
-								this.exec(
-									"UPDATE run SET meta = json_set(meta, '$.stageTrim', json(?)) WHERE run_id = ?",
-									JSON.stringify(trimmed),
-									task.run_id,
-								)
-							},
-						})
-					: this.worker[name](context).then(() => [])
-			})
+			const result = await this.attempt(
+				task,
+				name,
+				(_desensitized, signal, execution) => {
+					const context: StepContext = {
+						workId: task.work_id,
+						chapterId: task.ref_id,
+						link,
+						resumingBudget: task.error_type === 'budget_paused',
+						recordStepIssue: (detail: string) => {
+							if (!this.current(task)) return
+							this.recordStepIssue(task, name, detail)
+						},
+						signal,
+						execution,
+					}
+					return name === 'stage'
+						? this.worker.stage({
+								...context,
+								recordStageTrim: (trimmed) => {
+									if (!this.current(task)) return
+									this.exec(
+										"UPDATE run SET meta = json_set(meta, '$.stageTrim', json(?)) WHERE run_id = ?",
+										JSON.stringify(trimmed),
+										task.run_id,
+									)
+								},
+							})
+						: this.worker[name](context).then(() => [])
+				},
+			)
 			if (!result) return
 			if (!result.ok) {
 				this.transaction(() => this.failChapter(task, result.error))

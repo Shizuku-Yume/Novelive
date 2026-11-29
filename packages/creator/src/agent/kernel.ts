@@ -98,6 +98,8 @@ export interface AgentSpec<I extends InputLike, O> {
 	tools: AgentTool<object, unknown>[]
 	output: Schema<O>
 	verify?(output: O, input: I): Verdict<O>
+	/** Atomic submissions are accepted as a whole; the default keeps passing items across retries. */
+	submissionMode?: 'atomic' | 'incremental'
 	budget: AgentBudget
 	onExhausted: 'finalize' | 'escalate'
 	/**
@@ -629,6 +631,7 @@ async function execute<I extends InputLike, O>(
 	let forcedStrikes = 0
 	let forcedTurns = 0
 	const values: O[] = []
+	const atomicSubmission = spec.submissionMode === 'atomic'
 	// Rejections of the most recent verify only: a clean later finish clears them.
 	let issues: Issue[] = []
 	let failure: Failure | null = null
@@ -701,6 +704,16 @@ async function execute<I extends InputLike, O>(
 		}
 		agent.afterToolCall = async ({ toolCall, result, isError }) => {
 			if (toolCall.name !== finishToolName || isError) return undefined
+			if (atomicSubmission && finishSucceeded)
+				return {
+					content: [
+						{
+							type: 'text',
+							text: `${finishToolName} already accepted an output.`,
+						},
+					],
+					terminate: true,
+				}
 			const parsed = validator.parse(
 				(result.details as { args?: unknown } | undefined)?.args,
 			)
@@ -730,12 +743,13 @@ async function execute<I extends InputLike, O>(
 					reason: item.reason,
 				})),
 			})
-			values.push(verdict.accepted)
 			if (verdict.rejected.length === 0) {
+				values.push(verdict.accepted)
 				// A fully accepted submission resolves everything: earlier rejected
 				// items either were fixed in it or deliberately dropped by the model.
 				issues = []
 			} else {
+				if (!atomicSubmission) values.push(verdict.accepted)
 				for (const item of verdict.rejected) {
 					const key = `${item.pointer} ${item.reason}`
 					if (
@@ -765,8 +779,10 @@ async function execute<I extends InputLike, O>(
 					{
 						type: 'text',
 						text:
-							`${finishToolName} accepted the passing items only; these items were rejected. ` +
-							`Resubmit corrected versions of the rejected items:\n${feedback}`,
+							(atomicSubmission
+								? `${finishToolName} rejected the entire submission. Resubmit the complete corrected output, including unchanged items:\n`
+								: `${finishToolName} accepted the passing items only; these items were rejected. Resubmit corrected versions of the rejected items:\n`) +
+							feedback,
 					},
 				],
 			}

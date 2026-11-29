@@ -95,12 +95,44 @@ const findingsArgs = {
 	],
 	openQuestions: [],
 }
+const evidenceHandle =
+	'ev:source/w1/ch0002/p0102/p0102@0123456789abcdef01234567:0-13'
 
 type WireMessage = {
 	role: string
 	content?: unknown
 	tool_calls?: { function?: { name?: string; arguments?: string } }[]
 }
+
+test('continuity specialist does not receive or execute unrelated tools', async () => {
+	let executed = false
+	const unrelated: AgentTool = {
+		...readEchoTool(),
+		name: 'read_trace',
+		async execute() {
+			executed = true
+			return { content: [{ type: 'text', text: 'PRIVATE TRACE' }], details: {} }
+		},
+	}
+	let advertised: string[] = []
+	let requestCount = 0
+	await runSubagent(connection, [unrelated, readEchoTool()], dispatch, {
+		workId: 'w1',
+		language: 'zh-CN',
+		fetch: async (input, init) => {
+			const body = (await new Request(input, init).json()) as {
+				tools: { function: { name: string } }[]
+			}
+			if (requestCount++ === 0) {
+				advertised = body.tools.map((tool) => tool.function.name)
+				return sse(toolCallChunks('call_trace', 'read_trace', { ids: 'p0102' }))
+			}
+			return sse(toolCallChunks('call_finish', 'submit_findings', findingsArgs))
+		},
+	})
+	expect(advertised).toEqual(['read_source', 'submit_findings'])
+	expect(executed).toBe(false)
+})
 
 function flatten(content: unknown): string {
 	if (typeof content === 'string') return content
@@ -157,7 +189,7 @@ function readEchoTool(): AgentTool {
 				content: [
 					{ type: 'text' as const, text: `paragraphs for ${ids}: 原文……` },
 				],
-				details: undefined,
+				details: { evidenceId: evidenceHandle },
 			}
 		},
 	}
@@ -263,12 +295,20 @@ test('sub-agent submits structured findings through the kernel finish tool', asy
 			prompt_id: 'chat.continuity-checker',
 			status: 'ok',
 		})
+		const resultEvent = db
+			.prepare(
+				"SELECT payload_json FROM agent_event WHERE kind = 'tool_result' ORDER BY seq LIMIT 1",
+			)
+			.get() as { payload_json: string }
+		expect(JSON.parse(resultEvent.payload_json)).toMatchObject({
+			evidenceId: evidenceHandle,
+		})
 	} finally {
 		db.close()
 	}
 })
 
-test('runSubagent yields partial findings when the specialist never submits', async () => {
+test('runSubagent yields failed status when the specialist never submits', async () => {
 	const db = await openDb()
 	try {
 		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
@@ -285,7 +325,8 @@ test('runSubagent yields partial findings when the specialist never submits', as
 			fetch: scriptedFetch(script, calls),
 			db,
 		})
-		expect(outcome.status).toBe('partial')
+		expect(outcome.status).toBe('failed')
+		expect(outcome.reason).toBeTruthy()
 		expect(outcome.findings.claims).toHaveLength(0)
 		// The 15-turn budget bounded the run: far fewer than the scripted 24 replies.
 		expect(calls.length).toBeLessThanOrEqual(18)
@@ -475,6 +516,114 @@ test('an identical brief is reused from the journal without a second model call'
 		)
 		expect(reworded.status).toBe('done')
 		expect(calls).toHaveLength(2)
+	} finally {
+		db.close()
+	}
+})
+
+function mutableSourceTool(read: () => string): AgentTool {
+	const parameters = obj({ ids: str() })
+	const tool: AgentTool<typeof parameters> = {
+		name: 'read_source',
+		label: 'read_source',
+		description: 'Read source paragraphs.',
+		parameters,
+		async execute(_id, { ids }) {
+			return {
+				content: [{ type: 'text' as const, text: `${ids}: ${read()}` }],
+				details: undefined,
+			}
+		},
+	}
+	return tool
+}
+
+/** Script one investigation: read the source once, then submit findings. */
+function scriptInvestigation(
+	script: Parameters<typeof scriptedFetch>[0],
+): void {
+	const hasToolResult = (body: { messages?: WireMessage[] }) =>
+		(body.messages ?? []).some((message) => message.role === 'tool')
+	script.push(
+		{
+			kind: 'read',
+			match: (body) => isSubagentRequest(body) && !hasToolResult(body),
+			respond: () =>
+				toolCallChunks('call_read', 'read_source', { ids: 'p0102' }),
+		},
+		{
+			kind: 'finish',
+			match: (body) => isSubagentRequest(body) && hasToolResult(body),
+			respond: () =>
+				toolCallChunks('call_finish', 'submit_findings', findingsArgs),
+		},
+	)
+}
+
+test('an identical brief re-investigates once a source it read has changed', async () => {
+	const db = await openDb()
+	try {
+		let source = '第二章称「芸娘」。'
+		const tools = [mutableSourceTool(() => source)]
+		const script: Parameters<typeof scriptedFetch>[0] = []
+		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
+		const options = {
+			workId: 'w1',
+			language: 'zh-CN',
+			fetch: scriptedFetch(script, calls),
+			db,
+		}
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls.map(({ kind }) => kind)).toEqual(['read', 'finish'])
+
+		// Same brief over the same project state: served from the journal.
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls).toHaveLength(2)
+
+		// The author edits the chapter the specialist read: the same brief must
+		// investigate again instead of returning findings about the old text.
+		source = '第二章改称「阿芸」。'
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls.map(({ kind }) => kind)).toEqual([
+			'read',
+			'finish',
+			'read',
+			'finish',
+		])
+
+		// The fresh findings match the new state and are reusable again.
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls).toHaveLength(4)
+	} finally {
+		db.close()
+	}
+})
+
+test('a journaled run without recorded read digests is not reused', async () => {
+	const db = await openDb()
+	try {
+		const tools = [mutableSourceTool(() => '第二章称「芸娘」。')]
+		const script: Parameters<typeof scriptedFetch>[0] = []
+		const calls: { kind: string; body: { messages?: WireMessage[] } }[] = []
+		const options = {
+			workId: 'w1',
+			language: 'zh-CN',
+			fetch: scriptedFetch(script, calls),
+			db,
+		}
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		// Runs journaled before reads were fingerprinted cannot prove what they
+		// saw: strip the fingerprint to simulate one.
+		db.exec(
+			`UPDATE agent_event SET payload_json = json_remove(payload_json, '$.read')
+			 WHERE kind = 'tool_result'`,
+		)
+		scriptInvestigation(script)
+		await runSubagent(connection, tools, dispatch, options)
+		expect(calls).toHaveLength(4)
 	} finally {
 		db.close()
 	}

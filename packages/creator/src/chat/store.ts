@@ -10,6 +10,7 @@ import type {
 import { subtaskRoles } from '../contract'
 import { markProposalKind } from '../editor/marks'
 import { parseStoredSummary, summaryText } from './compaction'
+import type { JobOutcome } from './tools'
 
 export type Snapshot = CommandOutput<'chat.get'>
 export type Entry = Snapshot['entries'][number]
@@ -34,7 +35,11 @@ type EntryRow = Row &
 		  }
 		| {
 				kind: 'compaction'
-				data: { summary: unknown; pendingProposalIds?: string[] }
+				data: {
+					summary: unknown
+					pendingProposalIds?: string[]
+					turnOffset?: number
+				}
 		  }
 	)
 export type ProposalSource = {
@@ -46,6 +51,13 @@ export type ProposalSource = {
 type ProposalData = Pick<Proposal, 'chapterIds' | 'payload'> & {
 	rewrite?: RewriteProposal
 	source?: ProposalSource
+	job?: JobData | null
+}
+type JobData = { jobId: string; outcome?: JobOutcome }
+type JobRow = {
+	proposalId: string
+	sessionId: string
+	startedAt: number
 }
 type ProposalRow = Omit<Proposal, 'chapterIds' | 'payload' | 'feedback'> & {
 	data: string
@@ -188,15 +200,104 @@ export class ChatStore {
 				.get(id)
 			if ((head?.id ?? null) !== expectedHeadId)
 				throw chatError('stale_revision', '会话分支已更新，请刷新后重试')
-			this.insert(id, user)
-			this.insert(id, {
-				...assistant,
-				at: Date.parse(assistant.at),
-				data: { role: 'assistant', parts: [] },
-			})
+			this.insertTurn(id, user, assistant)
+		})
+	}
+
+	private insertTurn(
+		id: string,
+		user: Extract<EntryRow, { kind: 'message' }>,
+		assistant: ChatMessage,
+	) {
+		this.insert(id, user)
+		this.insert(id, {
+			...assistant,
+			at: Date.parse(assistant.at),
+			data: { role: 'assistant', parts: [] },
+		})
+		this.db
+			.prepare('UPDATE session SET updated_at = ? WHERE session_id = ?')
+			.run(Date.now(), id)
+	}
+
+	jobs() {
+		const rows = this.db
+			.prepare(`SELECT proposal_id AS proposalId, session_id AS sessionId,
+				resolved_at AS startedAt, json_extract(payload, '$.job') AS job
+				FROM proposal WHERE work_id = ? AND status = 'approved'
+				AND session_id IS NOT NULL AND json_type(payload, '$.job') = 'object'
+				ORDER BY resolved_at, rowid`)
+			.all(this.workId) as (JobRow & { job: string })[]
+		return rows.map(({ job, ...row }) => ({
+			...(JSON.parse(job) as JobData),
+			...row,
+		}))
+	}
+
+	finishJob(proposalId: string, outcome: JobOutcome) {
+		return (
 			this.db
-				.prepare('UPDATE session SET updated_at = ? WHERE session_id = ?')
-				.run(Date.now(), id)
+				.prepare(`UPDATE proposal SET payload = json_set(payload, '$.job.outcome', json(?))
+				WHERE work_id = ? AND proposal_id = ? AND session_id IS NOT NULL
+				AND status = 'approved' AND json_type(payload, '$.job') = 'object'
+				AND json_type(payload, '$.job.outcome') IS NULL`)
+				.run(JSON.stringify(outcome), this.workId, proposalId).changes > 0
+		)
+	}
+
+	startJobResult(sessionId: string) {
+		return this.transaction(() => {
+			this.session(sessionId)
+			const job = this.db
+				.prepare(`SELECT proposal_id AS id, json_extract(payload, '$.job') AS data
+					FROM proposal WHERE work_id = ? AND status = 'approved' AND session_id = ?
+					AND json_type(payload, '$.job.outcome') = 'object' ORDER BY resolved_at, rowid LIMIT 1`)
+				.get(this.workId, sessionId)
+			if (!job) return undefined
+			const head = this.db
+				.prepare(`SELECT entry_id AS id, json_extract(content, '$.role') AS role
+					FROM session_entry WHERE session_id = ? AND kind = 'message'
+					ORDER BY rowid DESC LIMIT 1`)
+				.get(sessionId) as { id: string; role: string } | undefined
+			if (head && head.role !== 'assistant') return null
+			const { jobId, outcome } = JSON.parse(String(job.data)) as {
+				jobId: string
+				outcome: JobOutcome
+			}
+			const parts: Part[] = [
+				{
+					type: 'text',
+					text: `<job-result job="${jobId}" status="${outcome.status}">${outcome.summary}</job-result>`,
+				},
+			]
+			const at = Date.now()
+			const parentId = head?.id ?? null
+			const userId = randomUUID()
+			const message: ChatMessage = {
+				id: randomUUID(),
+				parentId: userId,
+				at: timestamp(at),
+				kind: 'message',
+				role: 'assistant',
+				parts: [],
+			}
+			this.insertTurn(
+				sessionId,
+				{
+					id: userId,
+					parentId,
+					at,
+					kind: 'message',
+					data: { role: 'user', parts },
+				},
+				message,
+			)
+			this.db
+				.prepare(
+					"UPDATE proposal SET payload = json_set(payload, '$.job', NULL) WHERE proposal_id = ?",
+				)
+				.run(job.id)
+			return { message, parentId, parts, at }
 		})
 	}
 
@@ -222,13 +323,14 @@ export class ChatStore {
 		parentId: string,
 		summary: unknown,
 		pendingProposalIds: string[],
+		turnOffset?: number,
 	) {
 		this.insert(id, {
 			id: randomUUID(),
 			parentId,
 			at: Date.now(),
 			kind: 'compaction',
-			data: { summary, pendingProposalIds },
+			data: { summary, pendingProposalIds, turnOffset },
 		})
 	}
 
@@ -318,20 +420,26 @@ export class ChatStore {
 		status: 'approved' | 'rejected',
 		feedback?: string,
 		rewrite?: RewriteProposal,
+		job?: JobData,
 	) {
 		const { chapterIds, payload, id } = proposal
 		const { source } = this.proposal(id)
-		this.db
+		const { changes } = this.db
 			.prepare(`UPDATE proposal SET status = ?, feedback = ?, payload = ?, resolved_at = ?
 			WHERE proposal_id = ? AND work_id = ? AND status = 'pending'`)
 			.run(
 				status,
 				feedback ?? null,
-				JSON.stringify({ chapterIds, payload, rewrite, source }),
+				JSON.stringify({ chapterIds, payload, rewrite, source, job }),
 				Date.now(),
 				id,
 				this.workId,
 			)
+		if (job && changes === 0)
+			this.db
+				.prepare(`UPDATE proposal SET payload = json_insert(payload, '$.job', json(?))
+					WHERE proposal_id = ? AND work_id = ? AND status = 'approved' AND session_id IS NOT NULL`)
+				.run(JSON.stringify(job), id, this.workId)
 		return this.proposal(id)
 	}
 

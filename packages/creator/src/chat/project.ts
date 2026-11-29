@@ -1,4 +1,5 @@
 import { projectFiles } from '@novelive/format/model'
+import type { ProviderLimiter } from '../agent/index.js'
 import {
 	applyBibleProposal,
 	bibleRevision,
@@ -11,8 +12,13 @@ import { prepareVolume } from '../project-pipeline'
 import { createReplayFetch, type ReplayOptions } from '../replay'
 import { SourceIndex } from '../source-index'
 import { readBible, validatePatch } from '../synthesis/patch'
-import { usageMethods, withUsage } from '../usage'
-import { type ChatEvent, ChatService, type ProposalActions } from './index'
+import { type TaskBudgetLimits, usageMethods, withUsage } from '../usage'
+import {
+	type ChatEvent,
+	ChatService,
+	type ProposalActions,
+	type SubagentLimits,
+} from './index'
 import { draftRulesTool } from './organizer'
 import { readTools } from './read-tools'
 import { createReadBible } from './read-tools-bible'
@@ -44,7 +50,11 @@ export type ProposalWorkflows = {
 	 * enqueued by `CreativeRevisions.redoChapter` inside `applyIfCurrent`; this
 	 * watch only reports the outcome.
 	 */
-	watchChapterRedo(chapterId: string, signal: AbortSignal): Promise<JobOutcome>
+	watchChapterRedo(
+		chapterId: string,
+		signal: AbortSignal,
+		startedAt?: number,
+	): Promise<JobOutcome>
 }
 
 export function projectProposals(
@@ -347,7 +357,21 @@ export function projectProposals(
 				throw { code: 'unsupported', message: '未知的提议种类' }
 			return applyBibleProposal(project, proposal, commitApproval)
 		},
+		async recoverJob(proposal, startedAt, signal) {
+			if (proposal.payload.kind === 'redoChapter')
+				return workflows?.watchChapterRedo(
+					proposal.payload.chapterId,
+					signal,
+					startedAt,
+				)
+		},
 	}
+}
+
+export type ProjectChatOptions = {
+	limiter?: ProviderLimiter
+	subagentLimits?: SubagentLimits
+	taskBudget?: TaskBudgetLimits
 }
 
 export async function projectChat(
@@ -358,6 +382,7 @@ export async function projectChat(
 	replay: ReplayOptions | undefined,
 	emit: (event: ChatEvent) => void,
 	revisions?: CreativeRevisions,
+	options?: ProjectChatOptions,
 ) {
 	const series = await project.read(projectFiles.series)
 	let title: string | undefined
@@ -397,7 +422,10 @@ export async function projectChat(
 				config.resolveRoleModel('director'),
 				config.resolveTextConcurrency(),
 			])
-			const fetch = createReplayFetch(replay)
+			const baseFetch = createReplayFetch(replay)
+			const fetch = options?.limiter
+				? options.limiter.wrapFetch(baseFetch, { priority: 'background' })
+				: baseFetch
 			const run = async () => {
 				const result = await withUsage(project, workId, 'synthesize', () =>
 					prepareVolume(project, volumeId, {
@@ -435,8 +463,7 @@ export async function projectChat(
 				},
 			}
 		},
-		async watchChapterRedo(chapterId, signal) {
-			const started = Date.now()
+		async watchChapterRedo(chapterId, signal, started = Date.now()) {
 			// Poll the shared project database: the chapter task row is the single
 			// source of truth for the redo outcome, and polling survives event
 			// ordering because the scheduler writes the terminal state atomically.
@@ -444,10 +471,16 @@ export async function projectChat(
 				signal.throwIfAborted()
 				const row = project.database
 					.prepare(
-						"SELECT status, error_type FROM task WHERE work_id = ? AND kind = 'chapter' AND ref_id = ?",
+						`SELECT task.status, task.error_type, work.pause_reason
+						FROM task JOIN work USING (work_id)
+						WHERE work_id = ? AND task.kind = 'chapter' AND task.ref_id = ?`,
 					)
 					.get(workId, chapterId) as
-					| { status: string; error_type: string | null }
+					| {
+							status: string
+							error_type: string | null
+							pause_reason: string | null
+					  }
 					| undefined
 				if (!row)
 					return {
@@ -464,7 +497,10 @@ export async function projectChat(
 						status: 'failed' as const,
 						summary: `章节重做失败${row.error_type ? `（${row.error_type}）` : ''}，已标记为需要处理`,
 					}
-				if (row.status === 'cancelled' || row.status === 'interrupted')
+				if (
+					row.status === 'cancelled' ||
+					(row.status === 'interrupted' && row.pause_reason === 'stopped')
+				)
 					return { status: 'cancelled' as const, summary: '章节重做已取消' }
 				if (Date.now() - started > 1000 * 60 * 60 * 12)
 					return {
@@ -494,10 +530,11 @@ export async function projectChat(
 			summaryModel: () => config.resolveTextModel('fast'),
 			titleModel: () => config.resolveRoleModel('organizer'),
 			language,
-			organizerTools: [
+			organizerTools: ({ fetch }) => [
 				draftRulesTool({
 					workId,
 					db: project.database,
+					fetch,
 					model: () => config.resolveRoleModel('organizer'),
 					source: async ({ chapterId }) => {
 						const work = await project.read(
@@ -573,6 +610,11 @@ export async function projectChat(
 				continuity_checker: () => config.resolveRoleModel('reviewer-script'),
 				bible_auditor: () => config.resolveRoleModel('director'),
 			},
+			...(options?.limiter ? { limiter: options.limiter } : {}),
+			...(options?.subagentLimits
+				? { subagentLimits: options.subagentLimits }
+				: {}),
+			...(options?.taskBudget ? { taskBudget: options.taskBudget } : {}),
 			replay,
 			emit,
 		}),

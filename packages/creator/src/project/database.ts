@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 7
+export const projectDatabaseVersion = 8
 
 const checkpointTables = (stages: string) =>
 	[
@@ -206,6 +206,8 @@ const schema = `
 	CREATE TABLE agent_run (
 		run_id TEXT PRIMARY KEY,
 		parent_run_id TEXT,
+		workflow_id TEXT,
+		reused_from_run_id TEXT,
 		work_id TEXT NOT NULL,
 		stage TEXT NOT NULL,
 		scope_key TEXT NOT NULL,
@@ -227,6 +229,7 @@ const schema = `
 		ended_at INTEGER
 	) STRICT;
 	CREATE INDEX agent_run_scope ON agent_run(work_id, scope_key, input_hash, status);
+	CREATE INDEX agent_run_workflow ON agent_run(work_id, workflow_id);
 	CREATE TABLE agent_event (
 		run_id TEXT NOT NULL,
 		seq INTEGER NOT NULL,
@@ -333,17 +336,25 @@ const migrations: readonly Migration[] = [
 			`CREATE INDEX asset_pending ON asset(work_id, status)`,
 		],
 	},
-	{ version: 6, statements: checkpointTables("'write','review','pick'") },
 	{
-		version: 7,
+		version: 6,
 		statements: [
-			'ALTER TABLE production_checkpoint RENAME TO production_checkpoint_v6',
-			'ALTER TABLE production_checkpoint_file RENAME TO production_checkpoint_file_v6',
+			'ALTER TABLE agent_run ADD COLUMN workflow_id TEXT',
+			'ALTER TABLE agent_run ADD COLUMN reused_from_run_id TEXT',
+			'CREATE INDEX agent_run_workflow ON agent_run(work_id, workflow_id)',
+		],
+	},
+	{ version: 7, statements: checkpointTables("'write','review','pick'") },
+	{
+		version: 8,
+		statements: [
+			'ALTER TABLE production_checkpoint RENAME TO production_checkpoint_v7',
+			'ALTER TABLE production_checkpoint_file RENAME TO production_checkpoint_file_v7',
 			...productionCheckpointSchema,
-			'INSERT INTO production_checkpoint SELECT * FROM production_checkpoint_v6',
-			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v6',
-			'DROP TABLE production_checkpoint_file_v6',
-			'DROP TABLE production_checkpoint_v6',
+			'INSERT INTO production_checkpoint SELECT * FROM production_checkpoint_v7',
+			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v7',
+			'DROP TABLE production_checkpoint_file_v7',
+			'DROP TABLE production_checkpoint_v7',
 		],
 	},
 ]

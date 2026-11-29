@@ -174,6 +174,28 @@ test('read_source returns the paragraph range in order', async () => {
 	expect(text.indexOf('p0001')).toBeLessThan(text.indexOf('p0003'))
 })
 
+test('read_source returns a repeatable, revision-bound evidence page', async () => {
+	const { tools, project } = await fixture()
+	const args = { chapterId: 'ch0001', from: 'p0001', to: 'p0001' }
+	const oversized = '沈复'.repeat(5000)
+	const index = new SourceIndex(project.database)
+	index.updateChapter(workId, 'ch0001', [{ id: 'p0001', text: oversized }])
+	const first = await run(tools, 'read_source', args)
+	expect(Buffer.byteLength(first, 'utf8')).toBeLessThan(6000)
+	expect(first).toMatch(/ev:.*ch0001.*p0001/)
+	expect(await run(tools, 'read_source', args)).toBe(first)
+	const cursor = /cursor "([^"]+)"/.exec(first)?.[1]
+	expect(cursor).toBeDefined()
+	const next = await run(tools, 'read_source', { ...args, cursor })
+	expect(next).not.toBe(first)
+	index.updateChapter(workId, 'ch0001', [
+		{ id: 'p0001', text: `${oversized}更正` },
+	])
+	await expect(run(tools, 'read_source', { ...args, cursor })).rejects.toThrow(
+		/revision/,
+	)
+})
+
 test('read_source errors are actionable for unknown chapters and ranges', async () => {
 	const { tools } = await fixture()
 	await expect(
@@ -217,6 +239,8 @@ test('read_script lists scenes with source coverage once written', async () => {
 		chapterId: 'ch0001',
 		sceneId: 'a1b2c3d4',
 	})
+	expect(scene).toContain(`ev:script/${workId}/ch0001/a1b2c3d4@`)
+	expect(scene).toContain('4: : 庭院深深。')
 	expect(scene).toContain('庭院深深')
 	await expect(
 		run(tools, 'read_script', { chapterId: 'ch0001', sceneId: 'ffffffff' }),
@@ -259,6 +283,7 @@ test('search_bible and read_bible_entry read series-scope entries', async () => 
 		kind: 'character',
 		entryId: 'shenfu',
 	})
+	expect(entry).toContain(`ev:bible/${workId}/series/character/shenfu@`)
 	expect(entry).toContain('aliases: 三白')
 	expect(entry).toContain('voice samples')
 	expect(entry).toContain('p0001')
@@ -427,6 +452,25 @@ test('read_trace reports empty journal and lists runs once recorded', async () =
 	await expect(run(tools, 'read_trace', { runId: 'run-zzzz' })).rejects.toThrow(
 		/not found/,
 	)
+	const insertEvent = project.database.prepare(
+		`INSERT INTO agent_event (run_id, seq, kind, payload_json, at)
+		 VALUES ('run-aaaabbbb', ?, ?, ?, 1000)`,
+	)
+	for (let seq = 2; seq <= 61; seq++)
+		insertEvent.run(
+			seq,
+			'model_attempt',
+			JSON.stringify({ attempt: 1, status: 'completed' }),
+		)
+	insertEvent.run(62, 'tool_result', JSON.stringify({ tool: 'last_tool' }))
+	const first = await run(tools, 'read_trace', { runId: 'run-aaaabbbb' })
+	expect(first).toContain('model_attempt')
+	expect(first).not.toContain('last_tool')
+	const cursor = /cursor "([0-9a-z]+)"/.exec(first)?.[1]
+	expect(cursor).toBeDefined()
+	const next = await run(tools, 'read_trace', { runId: 'run-aaaabbbb', cursor })
+	expect(next).toContain('62. tool_result last_tool')
+	expect(next).not.toContain('more events')
 })
 
 test('get_production_issues reports clean state then flagged chapters', async () => {

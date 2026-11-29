@@ -44,13 +44,12 @@ export type ConversationGroup = {
 	role: 'user' | 'assistant'
 	messages: Message[]
 	pendingProposalIds: string[]
+	turnOffset?: number
 }
 
 export type CompactedSummary = {
 	stored: StoredSummary
 	pendingProposalIds: string[]
-	/** Entry id of the compaction anchor: reconstruction starts after it. */
-	anchorId: string
 }
 
 export type Conversation = {
@@ -78,7 +77,14 @@ export async function conversation(
 				? row
 				: best
 		}, undefined)
-	const start = summary ? (anchors.get(summary.parentId ?? '') ?? -1) + 1 : 0
+	const anchor = summary ? (anchors.get(summary.parentId ?? '') ?? -1) : -1
+	const offset = summary?.data.turnOffset
+	const start =
+		offset === undefined
+			? anchor + 1
+			: path[anchor - 1]?.data.role === 'user'
+				? anchor - 1
+				: anchor
 	const groups = await Promise.all(
 		path.slice(start).map(async (row) => {
 			const turn: { messages: Message[]; pendingProposalIds: string[] } =
@@ -90,10 +96,13 @@ export async function conversation(
 							pendingProposalIds: [],
 						}
 					: resolvedTurn(store, row.data.turn ?? [], row.data.parts)
+			const turnOffset = row.id === summary?.parentId ? offset : undefined
 			return {
 				id: row.id,
 				role: row.data.role,
 				...turn,
+				messages: turn.messages.slice(turnOffset),
+				turnOffset,
 			}
 		}),
 	)
@@ -102,7 +111,6 @@ export async function conversation(
 			? {
 					stored: parseStoredSummary(summary.data.summary),
 					pendingProposalIds: summary.data.pendingProposalIds ?? [],
-					anchorId: summary.parentId ?? '',
 				}
 			: undefined,
 		groups,
@@ -173,21 +181,69 @@ function resolvedTurn(store: ChatStore, turn: Turn, parts: Part[]) {
 }
 
 export type CompactionCut = {
-	/** Groups to compress: everything before the retained tail. */
 	older: ConversationGroup[]
-	/** Groups kept verbatim after compaction. */
-	retained: ConversationGroup[]
+	anchorId: string
+	turnOffset?: number
+	retainedGroupIndex: number
+	retainedMessage?: Message
 }
 
 /**
- * Pick the compaction cut: the newest complete user exchange survives whole;
- * an assistant/tool pair is never split (spec §4.8).
+ * Prefer keeping the latest stored exchange whole; on a single exchange, keep
+ * the latest complete assistant/tool batch and summarize older batches.
  */
 export function compactionCut(
 	groups: ConversationGroup[],
+	storedGroupCount = groups.length,
 ): CompactionCut | undefined {
-	const lastUser = groups.findLastIndex((group) => group.role === 'user')
-	const older = groups.slice(0, Math.max(lastUser, 0))
-	if (!older.length) return undefined
-	return { older, retained: groups.slice(lastUser) }
+	const lastUser = groups
+		.slice(0, storedGroupCount)
+		.findLastIndex((group) => group.role === 'user')
+	if (lastUser > 0) {
+		return {
+			older: groups.slice(0, lastUser),
+			anchorId: groups[lastUser - 1].id,
+			retainedGroupIndex: lastUser,
+		}
+	}
+
+	for (let index = groups.length - 1; index >= 0; index--) {
+		const group = groups[index]
+		if (group.role !== 'assistant') continue
+		let previousBatch = false
+		let retained = -1
+		for (let start = 0; start < group.messages.length; start++) {
+			const message = group.messages[start]
+			if (message.role !== 'assistant') continue
+			const calls = new Set(
+				message.content.flatMap((part) =>
+					part.type === 'toolCall' ? [part.id] : [],
+				),
+			)
+			if (calls.size === 0) continue
+			let end = start + 1
+			while (end < group.messages.length) {
+				const result = group.messages[end]
+				if (result.role !== 'toolResult' || !calls.delete(result.toolCallId))
+					break
+				end++
+			}
+			if (calls.size > 0 || group.messages[end]?.role === 'toolResult') continue
+			if (previousBatch) retained = start
+			previousBatch = true
+			start = end - 1
+		}
+		if (retained < 0) continue
+		return {
+			older: [
+				...groups.slice(0, index),
+				{ ...group, messages: group.messages.slice(0, retained) },
+			],
+			anchorId: group.id,
+			turnOffset: (group.turnOffset ?? 0) + retained,
+			retainedGroupIndex: index,
+			retainedMessage: group.messages[retained],
+		}
+	}
+	return undefined
 }

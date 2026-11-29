@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { formatVersion, projectFiles, type Style } from '@novelive/format/model'
+import type { ProviderLimiter } from '../agent/index.js'
 import type { CommitApproval } from '../chat/tools'
 import type { createConfigStore } from '../config'
 import type {
@@ -63,6 +64,7 @@ export function createProduction(
 	active: (busy: boolean) => void,
 	budget?: RunBudget | (() => RunBudget | undefined),
 	stages?: readonly ProductionStage[],
+	limiter?: ProviderLimiter,
 ) {
 	// A getter form lets test harnesses install or replace the budget after
 	// startup (the e2e harness sets it over IPC once the app is ready);
@@ -82,6 +84,13 @@ export function createProduction(
 					}
 				: {}),
 			...replay,
+			...(limiter
+				? {
+						fetch: limiter.wrapFetch(replay?.fetch ?? globalThis.fetch, {
+							priority: 'background',
+						}),
+					}
+				: {}),
 			reuseRecorded: mode !== 'record' && replay?.reuseRecorded,
 			spend: (request, send) => {
 				const active = currentBudget()

@@ -664,7 +664,7 @@ export class ChatService {
 						isError: true,
 					}
 				const rows = store.entries(sessionId)
-				const terms = [...new Set(query.toLowerCase().split(/\s+/))].map(
+				const terms = [...new Set(query.split(/\s+/))].map(
 					(term) =>
 						new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu'),
 				)

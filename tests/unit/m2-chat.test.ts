@@ -1008,7 +1008,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 								type: 'function',
 								function: {
 									name: 'recall_history',
-									arguments: JSON.stringify({ query: 'scarlet Mira' }),
+									arguments: JSON.stringify({ query: 'SCARLET Mira İSTANBUL' }),
 								},
 							},
 						],
@@ -1077,7 +1077,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 				if (phase === 0)
 					return sse(
 						text(
-							`The ribbon is scarlet. ${'background. '.repeat(200)}It belonged to Mira.`,
+							`The ribbon is scarlet. ${'background. '.repeat(200)}It belonged to Mira. She bought it in İstanbul.`,
 						),
 					)
 				return sse(text('Noted.'))
@@ -1105,6 +1105,7 @@ test('recalls compacted-away history through the recall_history tool', async () 
 		(part) => part.type === 'tool' && part.name === 'recall_history',
 	)
 	if (recall?.type !== 'tool') throw new Error('No recall_history part')
+	expect(recall.result).toContain('She bought it in İstanbul.')
 	expect(recall.result).toContain('The ribbon is scarlet')
 	expect(recall.result).toContain('It belonged to Mira.')
 	expect(event.message.parts).toContainEqual({

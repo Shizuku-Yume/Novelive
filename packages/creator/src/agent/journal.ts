@@ -37,6 +37,19 @@ export function stableInputHash(
 		.digest('hex')
 }
 
+/**
+ * One read-only tool call a run made: the tool, its validated arguments and a
+ * digest of the result it returned. Replaying the call against current project
+ * state tells whether the run's result still reflects what it read.
+ */
+export type ToolRead = { tool: string; args: InputLike; digest: string }
+
+export function toolResultDigest(content: unknown, isError: boolean): string {
+	return createHash('sha256')
+		.update(canonical({ isError, content: content as InputLike }))
+		.digest('hex')
+}
+
 // The agent_run/agent_event tables are created by project/database.ts
 // (migration version 3). This journal reads and writes them; it never creates them.
 type RunningRow = {
@@ -141,7 +154,8 @@ export class AgentRunJournal {
 	}
 
 	/**
-	 * A successful run with the same scope key and input hash is reused verbatim.
+	 * The latest successful run with the same scope key and input hash; the
+	 * caller reuses it once its `reads` are confirmed unchanged.
 	 * 'interrupted' means an unfinished run exists for this scope key: the caller
 	 * must re-run (and supersede) it. undefined means nothing to reuse.
 	 */
@@ -183,6 +197,34 @@ export class AgentRunJournal {
 			)
 			.get(workId, scopeKey)
 		return running ? 'interrupted' : undefined
+	}
+
+	/**
+	 * The tool reads a finished run made, in call order. undefined when the run
+	 * executed a tool (other than its finish tool) whose result was journaled
+	 * without a digest — runs recorded before reads were fingerprinted — so
+	 * what it read can no longer be checked.
+	 */
+	reads(runId: string, finishTool: string): ToolRead[] | undefined {
+		const rows = this.db
+			.prepare(
+				`SELECT payload_json FROM agent_event
+				 WHERE run_id = ? AND kind = 'tool_result' ORDER BY seq`,
+			)
+			.all(runId) as { payload_json: string | null }[]
+		const reads: ToolRead[] = []
+		for (const row of rows) {
+			const payload = JSON.parse(row.payload_json ?? '{}') as {
+				tool?: string
+				durationMs?: number
+				read?: ToolRead
+			}
+			if (payload.read) reads.push(payload.read)
+			// No durationMs: the call was blocked or rejected and never executed.
+			else if (payload.tool !== finishTool && payload.durationMs !== undefined)
+				return undefined
+		}
+		return reads
 	}
 
 	/**

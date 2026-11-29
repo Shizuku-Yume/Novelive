@@ -1,4 +1,5 @@
 import { projectFiles } from '@novelive/format/model'
+import type { ProviderLimiter } from '../agent/index.js'
 import { applyBibleProposal, bibleRevision } from '../bible/editing'
 import type { createConfigStore } from '../config'
 import type { CreativeRevisions } from '../editor/revisions'
@@ -7,8 +8,13 @@ import { prepareVolume } from '../project-pipeline'
 import { createReplayFetch, type ReplayOptions } from '../replay'
 import { SourceIndex } from '../source-index'
 import { readBible, validatePatch } from '../synthesis/patch'
-import { usageMethods, withUsage } from '../usage'
-import { type ChatEvent, ChatService, type ProposalActions } from './index'
+import { type TaskBudgetLimits, usageMethods, withUsage } from '../usage'
+import {
+	type ChatEvent,
+	ChatService,
+	type ProposalActions,
+	type SubagentLimits,
+} from './index'
 import { draftRulesTool } from './organizer'
 import { readTools } from './read-tools'
 import { createReadBible } from './read-tools-bible'
@@ -332,6 +338,12 @@ export function projectProposals(
 	}
 }
 
+export type ProjectChatOptions = {
+	limiter?: ProviderLimiter
+	subagentLimits?: SubagentLimits
+	taskBudget?: TaskBudgetLimits
+}
+
 export async function projectChat(
 	project: Project,
 	workId: string,
@@ -340,6 +352,7 @@ export async function projectChat(
 	replay: ReplayOptions | undefined,
 	emit: (event: ChatEvent) => void,
 	revisions?: CreativeRevisions,
+	options?: ProjectChatOptions,
 ) {
 	const series = await project.read(projectFiles.series)
 	let title: string | undefined
@@ -555,6 +568,11 @@ export async function projectChat(
 				continuity_checker: () => config.resolveRoleModel('reviewer-script'),
 				bible_auditor: () => config.resolveRoleModel('director'),
 			},
+			...(options?.limiter ? { limiter: options.limiter } : {}),
+			...(options?.subagentLimits
+				? { subagentLimits: options.subagentLimits }
+				: {}),
+			...(options?.taskBudget ? { taskBudget: options.taskBudget } : {}),
 			replay,
 			emit,
 		}),

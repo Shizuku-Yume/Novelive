@@ -71,6 +71,7 @@ export class ChatModels {
 		>,
 		prompt?: Message,
 		onEvent?: Parameters<Agent['subscribe']>[0],
+		fetchOverride?: typeof globalThis.fetch,
 	) {
 		signal.throwIfAborted()
 		const model = buildTextModel(connection)
@@ -81,7 +82,7 @@ export class ChatModels {
 		const safePrompt =
 			prompt && !canSeeImages ? stripImagesForTextOnly(prompt) : prompt
 		const stream = createTextStream({
-			fetch: this.fetch,
+			fetch: fetchOverride ?? this.fetch,
 			streaming: true,
 		})
 		const agent = new Agent({
@@ -132,6 +133,7 @@ export class ChatModels {
 		workId: string,
 		sessionId: string,
 		db?: KernelContext['db'],
+		fetchOverride?: typeof globalThis.fetch,
 	): Promise<CompactionSummary | undefined> {
 		const prompt = loadPrompt('chat.compaction')
 		const transcript = transcriptLines(messages)
@@ -165,7 +167,7 @@ export class ChatModels {
 				},
 			},
 			{ transcript },
-			this.kernelContext(connection, signal, db),
+			this.kernelContext(connection, signal, db, fetchOverride),
 		)
 		if (result.status === 'ok' || result.status === 'partial')
 			return result.value
@@ -176,9 +178,10 @@ export class ChatModels {
 		connection: TextConnection,
 		signal: AbortSignal,
 		db?: KernelContext['db'],
+		fetchOverride?: typeof globalThis.fetch,
 	): KernelContext {
 		const model = buildTextModel(connection)
-		const stream = createTextStream({ fetch: this.fetch })
+		const stream = createTextStream({ fetch: fetchOverride ?? this.fetch })
 		return {
 			model,
 			stream: (current, context, streamOptions) =>

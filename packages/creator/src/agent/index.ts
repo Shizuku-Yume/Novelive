@@ -30,8 +30,16 @@ export {
 	startAgentRun,
 	stubOldToolResults,
 } from './kernel.js'
-export type { Pool } from './pool.js'
-export { pool } from './pool.js'
+export type {
+	LimiterPriority,
+	LimiterRunOptions,
+	Pool,
+	PoolRunOptions,
+	ProviderLimiter,
+	ProviderLimiterOptions,
+	WrapFetchOptions,
+} from './pool.js'
+export { createProviderLimiter, pool } from './pool.js'
 export type { LoadedPrompt, PromptFrontmatter } from './prompts.js'
 export {
 	InvalidPromptError,

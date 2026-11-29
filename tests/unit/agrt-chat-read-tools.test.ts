@@ -216,10 +216,37 @@ test('read_source errors are actionable for unknown chapters and ranges', async 
 	).rejects.toThrow(/not found|range/i)
 })
 
-test('read_script reports chapters without a script yet', async () => {
-	const { tools } = await fixture()
-	const text = await run(tools, 'read_script', { chapterId: 'ch0001' })
+test('read_script returns citable evidence when an existing chapter has no script', async () => {
+	const { project, tools } = await fixture()
+	const args = { chapterId: 'ch0001' }
+	const list = tools.get('read_script')
+	if (!list) throw new Error('read_script not registered')
+	const { content, details } = await list.execute('test-call', args)
+	const text = content
+		.flatMap((part) => (part.type === 'text' ? [part.text] : []))
+		.join('\n')
 	expect(text).toContain('no script yet')
+	const handle =
+		/^Evidence: (ev:script\/[^\n]+@[a-f0-9]{24}:0-[1-9]\d*)$/m.exec(text)?.[1]
+	expect(handle ?? '').toContain(`ev:script/${workId}/ch0001@`)
+	expect(details).toMatchObject({ evidenceId: handle })
+	await expect(
+		run(tools, 'read_script', { ...args, sceneId: 'not-written' }),
+	).rejects.toThrow(/scene/i)
+
+	const ref = { volumeId, workId, chapterId: args.chapterId }
+	const chapter = await project.read(projectFiles.chapter(ref))
+	await project.write(projectFiles.chapter(ref), {
+		...chapter,
+		sceneIds: ['a1b2c3d4'],
+	})
+	await project.writeFile(
+		projectFiles.scene(ref, 'a1b2c3d4'),
+		'scene 庭院\nsource p0001-p0004\n\n: 庭院深深。\n',
+	)
+	const written = await run(tools, 'read_script', args)
+	expect(written).toContain(`Evidence: ev:script/${workId}/ch0001@`)
+	expect(written).not.toContain(handle ?? '')
 })
 
 test('read_script lists scenes with source coverage once written', async () => {

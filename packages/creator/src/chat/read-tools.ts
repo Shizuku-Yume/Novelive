@@ -352,11 +352,14 @@ export function readScriptTool(
 			const { project } = options
 			const ref = await requireChapter(options, chapterId)
 			const chapter = await project.read(projectFiles.chapter(ref))
-			if (!chapter.sceneIds.length && cursor === undefined)
-				return toolText(
-					`Chapter ${chapterId} has no script yet — it has not been written or production has not reached it.`,
-				)
 			if (sceneId === undefined) {
+				if (!chapter.sceneIds.length)
+					return evidencePage(
+						'script',
+						[options.workId, chapterId],
+						`Chapter ${chapterId} has no script yet; no scenes are recorded.`,
+						cursor,
+					)
 				const scripts = await Promise.all(
 					chapter.sceneIds.map(async (id) => ({
 						sceneId: id,

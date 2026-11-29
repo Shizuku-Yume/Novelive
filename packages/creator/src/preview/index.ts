@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { compile, obj, opt, str } from '@earendil-works/pi-schema'
 import {
 	type ChapterPreview,
@@ -16,6 +15,11 @@ import {
 	pool,
 	runStructured,
 } from '../agent/index.js'
+import {
+	estimatedInputTokens,
+	reservedReplyTokens,
+} from '../agent/input-budget.js'
+import { initialAgentPayloadBudget } from '../agent/kernel.js'
 import { loadPrompt } from '../agent/prompts.js'
 import {
 	buildTextModel,
@@ -301,43 +305,14 @@ export async function previewBook(
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
-	// Real-token budgeting: reserve the model's own output allowance plus prompt
-	// overhead; what remains is the input room shared by overlap and new text.
-	// No character-per-token heuristics anywhere in the split path.
-	const outputReserve = Math.min(model.maxTokens, model.contextWindow >> 1)
-	const budget = model.contextWindow - outputReserve - 1024
-	if (budget < 1) throw new Error('Insufficient preview context')
-	// Digest input room comes from the model's output allowance and prompt
-	// overhead exactly like the segment budget above; the payload cap derives
-	// the stable prompt prefix (system + context wrapper + task) with real-token
-	// estimation so a chunk never pushes the assembled request beyond the
-	// window. No ctx/4-style divisors: the reserve is the model's maxTokens.
-	const digestOverhead =
-		estimateTextTokens(
-			digestSpec
-				.system({ language: options.language, volumeId: '', previews: '' })
-				.map(
-					(section) =>
-						`<${section.title}>\n${section.body}\n</${section.title}>`,
-				)
-				.join('\n\n'),
-		) +
-		estimateTextTokens(
-			// The part banner is the larger of the two context wrappers, so
-			// chunking never underestimates what a request really carries.
-			`Part 1 of 1 of the reading notes for volume , in reading order. Compress only this part; a later pass combines the partial summaries:\n`,
-		) +
-		estimateTextTokens(
-			digestSpec.task({
-				language: options.language,
-				volumeId: '',
-				previews: '',
-				part: { index: 0, count: 1 },
-			}),
-		)
-	const digestPayloadBudget = budget - digestOverhead
-	if (digestPayloadBudget < 1)
-		throw new Error('Insufficient digest context after prompt overhead')
+	const minimumSegmentReply = reservedReplyTokens(
+		model.contextWindow,
+		model.maxTokens,
+	)
+	// Reserve room for verifier feedback, message framing, and the previous
+	// tool arguments (with extra room for their serialized form).
+	const feedbackHeadroom = Math.min(minimumSegmentReply, 2048) + 128
+	const repairHeadroom = Math.ceil(minimumSegmentReply * 1.5) + feedbackHeadroom
 	const stream = createTextStream({ fetch: options.fetch })
 	const localAbort = new AbortController()
 	const signal = options.signal
@@ -409,11 +384,61 @@ export async function previewBook(
 							}),
 						)
 						const parts: SegmentOutput[] = []
-						for (const segment of segmentChapter(withIds, budget)) {
+						const budget =
+							initialAgentPayloadBudget(
+								segmentSpec,
+								{
+									language: options.language,
+									preserveSourceWording: options.preserveSourceWording ?? false,
+									chapterId: chapter.chapterId,
+									segment: {
+										index: withIds.length - 1,
+										count: withIds.length,
+										overlap: [''],
+										paragraphs: [],
+									},
+								},
+								model,
+							) - repairHeadroom
+						if (budget < 1) throw new Error('Insufficient preview context')
+						for (const segment of segmentChapter(
+							withIds,
+							budget,
+							estimatedInputTokens,
+						)) {
 							signal.throwIfAborted()
+							const input: SegmentInput = {
+								language: options.language,
+								preserveSourceWording: options.preserveSourceWording ?? false,
+								chapterId: chapter.chapterId,
+								segment: {
+									index: segment.index,
+									count: segment.count,
+									overlap: segment.overlap.map(tagged),
+									paragraphs: segment.paragraphs,
+								},
+							}
+							const remaining = initialAgentPayloadBudget(
+								segmentSpec,
+								input,
+								model,
+							)
+							// A short segment can spend its unused source budget on more detailed notes.
+							// Fit both replies: the first as serialized history (1.5×),
+							// and the second as output (including the already reserved reply).
+							const outputTokens = Math.min(
+								model.maxTokens,
+								Math.max(
+									minimumSegmentReply,
+									Math.floor(
+										(remaining - feedbackHeadroom + minimumSegmentReply) / 2.5,
+									),
+								),
+							)
 							const result = await runStructured(
 								{
 									...segmentSpec,
+									budget: { ...segmentSpec.budget, outputTokens },
 									scope: {
 										...(chapter.workId !== undefined
 											? { workId: chapter.workId }
@@ -423,17 +448,7 @@ export async function previewBook(
 										key: `preview:${chapter.chapterId}:segment:${segment.index}`,
 									},
 								},
-								{
-									language: options.language,
-									preserveSourceWording: options.preserveSourceWording ?? false,
-									chapterId: chapter.chapterId,
-									segment: {
-										index: segment.index,
-										count: segment.count,
-										overlap: segment.overlap.map(tagged),
-										paragraphs: segment.paragraphs,
-									},
-								},
+								input,
 								ctx,
 							)
 							if (result.status === 'policy_blocked')
@@ -493,7 +508,23 @@ export async function previewBook(
 			items: readonly string[],
 			depth: number,
 		): Promise<string> => {
-			const chunks = chunkDigestItems(items, digestPayloadBudget)
+			const digestPayloadBudget = initialAgentPayloadBudget(
+				digestSpec,
+				{
+					language: options.language,
+					volumeId,
+					previews: '',
+					part: { index: items.length - 1, count: items.length },
+				},
+				model,
+			)
+			if (digestPayloadBudget < 1)
+				throw new Error('Insufficient digest context after prompt overhead')
+			const chunks = chunkDigestItems(
+				items,
+				digestPayloadBudget,
+				estimatedInputTokens,
+			)
 			const summarize = async (
 				previews: string,
 				part: { index: number; count: number } | undefined,

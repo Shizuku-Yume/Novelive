@@ -193,7 +193,7 @@ export type RevisionEdit = {
 	issueIds: string[]
 }
 export type RevisionOutput = { edits: RevisionEdit[] }
-type VerifiedRevisionOutput = RevisionOutput & { patches?: string[] }
+type VerifiedRevisionOutput = RevisionOutput & { patch?: string }
 
 const verificationOutputSchema = obj({
 	results: arr(
@@ -635,6 +635,7 @@ function revisionSpec(
 		tools: [],
 		output: revisionOutputSchema,
 		verify: verifyRevision,
+		submissionMode: 'atomic',
 		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },
 		onExhausted: 'escalate',
 	}
@@ -646,7 +647,7 @@ function verifyRevision(
 ): Verdict<VerifiedRevisionOutput> {
 	const lines = new Set(input.lineIds)
 	const issueIds = new Set(input.issues.map(({ id }) => id))
-	const anchors = new Set<string>()
+	const anchors = new Map<string, Set<RevisionEdit['op']>>()
 	const problems: string[] = []
 	const reject = (reason: string) => ({
 		accepted: { edits: [] },
@@ -654,7 +655,7 @@ function verifyRevision(
 			{
 				item: output.edits,
 				pointer: '/edits',
-				reason: `No edits were accepted. Resubmit the full corrected batch:\n${reason}`,
+				reason,
 			},
 		],
 	})
@@ -667,11 +668,13 @@ function verifyRevision(
 			problems.push(
 				`${pointer}: lineId #${lineId} is not a line of the draft scene`,
 			)
-		if (anchors.has(lineId))
+		const ops = anchors.get(lineId) ?? new Set<RevisionEdit['op']>()
+		if (ops.has(op) || ops.has('delete') || (op === 'delete' && ops.size > 0))
 			problems.push(
-				`${pointer}: conflicting edits for lineId #${lineId}; submit at most one edit per lineId`,
+				`${pointer}: conflicting edits for lineId #${lineId}; combine into one edit or pair one replace with one insertAfter`,
 			)
-		anchors.add(lineId)
+		ops.add(op)
+		anchors.set(lineId, ops)
 		if (op !== 'delete' && !nvs?.trim())
 			problems.push(
 				`${pointer}: ${op} edits must carry the new NVS text in nvs`,
@@ -713,8 +716,7 @@ function verifyRevision(
 	}
 	if (trial.scenes.length !== 1)
 		return reject('The patched draft must contain exactly one scene.')
-	// Store each validated patch as one item so kernel merging cannot mix edits.
-	return { accepted: { edits: [], patches: [patched] }, rejected: [] }
+	return { accepted: { edits: [], patch: patched }, rejected: [] }
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,9 +1188,7 @@ export async function reviewChapter(
 				return { sceneId: state.scene.id }
 			}
 			const patched =
-				revision.status === 'escalated'
-					? undefined
-					: revision.value.patches?.[0]
+				revision.status === 'escalated' ? undefined : revision.value.patch
 			if (!patched) {
 				state.failed = true
 				break
@@ -1261,7 +1261,10 @@ export async function reviewChapter(
 					}
 				}),
 			),
-	)
+	).catch(async (error: unknown) => {
+		await lanes.idle()
+		throw error
+	})
 	for (const blocked of fixBlocked) if (blocked) policyBlocked.push(blocked)
 	let needsAttention = states.some((state) => state.failed)
 

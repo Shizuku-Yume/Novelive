@@ -171,6 +171,19 @@ export class AgentRunJournal {
 			.run(runId, seq, kind, JSON.stringify(payload ?? {}), Date.now())
 	}
 
+	visibleEvidenceIds(runId: string): ReadonlySet<string> {
+		const rows = this.db
+			.prepare(
+				`SELECT DISTINCT evidence.value AS id
+			 FROM agent_event, json_each(payload_json, '$.visibleEvidenceIds') AS evidence
+			 WHERE run_id = ? AND kind = 'verify' AND evidence.type = 'text'`,
+			)
+			.all(runId)
+		return new Set(
+			rows.flatMap(({ id }) => (typeof id === 'string' ? [id] : [])),
+		)
+	}
+
 	/**
 	 * The latest successful run with the same scope key and input hash; the
 	 * caller reuses it once its `reads` are confirmed unchanged.

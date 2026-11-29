@@ -400,17 +400,7 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 					if (actualCost !== undefined) reservation.actualCostUsd = actualCost
 				}
 
-				let response: Response
-				try {
-					response = await baseFetch(request, init)
-				} catch (error) {
-					// Request failed before a response arrived: release token/image/cost
-					// reservation; if aborted before dispatch, drop the request slot too.
-					reservation.actualTokens = 0
-					reservation.actualImages = 0
-					reservation.actualCostUsd = 0
-					throw error
-				}
+				const response = await baseFetch(request, init)
 
 				const contentType = response.headers.get('content-type') ?? ''
 				if (
@@ -420,6 +410,19 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 					response.status !== 409 &&
 					!contentType.includes('text/event-stream')
 				) {
+					if (contentType.includes('json')) {
+						const body = asObject(
+							await response
+								.clone()
+								.json()
+								.catch(() => undefined),
+						)
+						const usage = parseUsage(body.usage)
+						if (usage) {
+							settleUsage(usage)
+							return response
+						}
+					}
 					reservation.actualTokens = 0
 					reservation.actualImages = 0
 					reservation.actualCostUsd = 0

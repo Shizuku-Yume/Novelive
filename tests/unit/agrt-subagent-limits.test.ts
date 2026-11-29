@@ -445,6 +445,57 @@ test('TaskBudget enforces resource-unit caps when pricing is unknown and tracks 
 	await expect(
 		wrappedPriced('https://relay.invalid/v1/chat/completions', expensiveInit),
 	).rejects.toThrow(TaskBudgetError)
+
+	// Case C: dispatched request that throws retains conservative reservation,
+	// and non-streaming 4xx reporting billable usage settles that usage.
+	const failureBudget = createTaskBudget({
+		maxRequests: 5,
+		maxTokens: 2500,
+	})
+	let attempt = 0
+	const wrappedFailure = failureBudget.wrapFetch(async () => {
+		attempt++
+		if (attempt === 1) throw new Error('socket hang up after dispatch')
+		return new Response(
+			JSON.stringify({
+				error: { message: 'content policy' },
+				usage: { prompt_tokens: 180, completion_tokens: 20, total_tokens: 200 },
+			}),
+			{ status: 400, headers: { 'content-type': 'application/json' } },
+		)
+	})
+	const smallInit = {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({
+			model: 'unknown-custom-model',
+			messages: [{ role: 'user', content: 'hi' }],
+			max_tokens: 100,
+		}),
+	}
+	await expect(
+		wrappedFailure('https://relay.invalid/v1/chat/completions', smallInit),
+	).rejects.toThrow('socket hang up')
+	const afterErrorTokens = failureBudget.snapshot().tokens
+	expect(afterErrorTokens).toBeGreaterThan(0)
+	// A retry that would exceed maxTokens is blocked instead of double-spending.
+	await expect(
+		wrappedFailure('https://relay.invalid/v1/chat/completions', {
+			...smallInit,
+			body: JSON.stringify({
+				model: 'unknown-custom-model',
+				messages: [{ role: 'user', content: 'hi' }],
+				max_tokens: 1500,
+			}),
+		}),
+	).rejects.toThrow(TaskBudgetError)
+	// Non-streaming 4xx with billable usage settles its reported usage.
+	const errResp = await wrappedFailure(
+		'https://relay.invalid/v1/chat/completions',
+		smallInit,
+	)
+	expect(errResp.status).toBe(400)
+	expect(failureBudget.snapshot().tokens).toBe(afterErrorTokens + 200)
 })
 
 test('ChatService shares one TaskBudget across controller and all subagents, stopping excess fan-out', async () => {

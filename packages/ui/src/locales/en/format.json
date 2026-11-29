@@ -59,6 +59,7 @@
 	"未命名卷": "Untitled volume",
 	"未命名章节": "Untitled chapter",
 	"模型拒绝了这段内容，无法继续生成。": "The model declined this content, so generation cannot continue.",
+	"模型响应超时，请稍后重试。": "The model request timed out. Please try again.",
 	"模型没能给出正文结果，请重试。": "The model did not produce a result. Please try again.",
 	"模型请求的配置无效，请在设置中检查模型参数。": "The model request configuration is invalid. Check the model parameters in Settings.",
 	"模型返回了无法理解的回复，请重试。": "The model returned an unreadable response. Please try again.",

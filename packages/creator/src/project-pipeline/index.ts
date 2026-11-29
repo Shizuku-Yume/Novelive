@@ -4,6 +4,7 @@ import {
 	projectFiles,
 	type VolumeDigest,
 } from '@novelive/format/model'
+import { withAgentWorkflow } from '../agent/trace-context.js'
 import type { TextConnection } from '../models/text'
 import {
 	type PreviewChapter,
@@ -163,12 +164,14 @@ export async function prepareVolume(
 	digests: PreviewDigest[]
 	synthesis: VolumeSynthesis
 }> {
-	const prepared = await prepareChapters(project, volumeId, options)
-	const volume = await project.read(projectFiles.volume(volumeId))
-	const workId = volume.workIds[0]
-	const runSynthesis = () =>
-		synthesizePreparedVolume(project, volumeId, prepared, options)
-	return workId
-		? withUsage(project, workId, 'synthesize', runSynthesis)
-		: runSynthesis()
+	return withAgentWorkflow(async () => {
+		const prepared = await prepareChapters(project, volumeId, options)
+		const volume = await project.read(projectFiles.volume(volumeId))
+		const workId = volume.workIds[0]
+		const runSynthesis = () =>
+			synthesizePreparedVolume(project, volumeId, prepared, options)
+		return workId
+			? withUsage(project, workId, 'synthesize', runSynthesis)
+			: runSynthesis()
+	})
 }

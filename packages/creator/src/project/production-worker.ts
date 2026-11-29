@@ -478,11 +478,27 @@ export function chapterWorker(
 					: error instanceof AgentRunError
 						? error.code
 						: undefined
+			const retriesUsed =
+				error instanceof TextModelError || error instanceof AgentRunError
+					? error.retriesUsed
+					: undefined
+			const retryOwner =
+				error instanceof TextModelError || error instanceof AgentRunError
+					? error.retryOwner
+					: undefined
+			if (code === 'timed_out')
+				throw new ProductionTaskError(
+					'final',
+					error instanceof Error ? error.message : String(error),
+					'timed_out',
+					{ retriesUsed, retryOwner },
+				)
 			if (code === 'network' || code === 'moderation')
 				throw new ProductionTaskError(
 					code === 'moderation' ? 'moderation' : 'transient',
 					error instanceof Error ? error.message : String(error),
 					code,
+					{ retriesUsed, retryOwner },
 				)
 			throw error
 		}
@@ -504,6 +520,7 @@ export function chapterWorker(
 						signal: ctx.signal,
 						fetch,
 						db: project.database,
+						...(ctx.execution ? { execution: ctx.execution } : {}),
 					},
 				)
 				// Content-policy blocks are rewritten per scene with the red lines
@@ -543,6 +560,7 @@ export function chapterWorker(
 								signal: ctx.signal,
 								fetch,
 								db: project.database,
+								...(ctx.execution ? { execution: ctx.execution } : {}),
 							},
 						)
 						if (rewritten.policyBlocked) {

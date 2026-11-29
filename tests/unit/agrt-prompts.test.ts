@@ -42,6 +42,19 @@ describe('prompt assets', () => {
 		)
 		expect(() => loadPrompt('no.such.prompt')).toThrow(UnknownPromptError)
 	})
+
+	it.each([
+		['chat.investigator', ['read_source', 'read_script', 'read_bible_entry']],
+		['chat.continuity-checker', ['read_source', 'read_script']],
+		['chat.bible-auditor', ['read_source', 'read_bible_entry']],
+	] as const)('renders the evidence contract for %s', (id, readTools) => {
+		const text = loadPrompt(id).render({ language: 'ja-JP' })
+		expect(text).toContain('ja-JP')
+		expect(text).not.toContain('{{language}}')
+		expect(text).toContain('`ev:`')
+		expect(text).toContain('Search hits only locate evidence.')
+		for (const tool of readTools) expect(text).toContain(`\`${tool}\``)
+	})
 })
 
 describe('pool', () => {

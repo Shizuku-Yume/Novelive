@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
 import {
+	type FauxResponseFactory,
 	type FauxResponseStep,
 	fauxAssistantMessage,
 	fauxToolCall,
@@ -21,7 +24,7 @@ import {
 	reviewChapter,
 } from '../../packages/creator/src/pipeline/writing/review'
 import { openProjectDatabase } from '../../packages/creator/src/project/database'
-import { kernelSse } from '../fixtures/kernel-sse'
+import { kernelRequest, kernelSse } from '../fixtures/kernel-sse'
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -143,7 +146,7 @@ function answer(tool: ToolName, args: Record<string, unknown>) {
  */
 function scripted(
 	handlers: Partial<Record<ToolName, (() => unknown) | unknown>>,
-): FauxResponseStep {
+): FauxResponseFactory {
 	return (context) => {
 		const tool = constrainedTool(context)
 		if (!tool) return fauxAssistantMessage('(no tool available)')
@@ -271,11 +274,222 @@ function standardDraft() {
 	return draftOf(['narrator: x', ': y'])
 }
 
+function startSceneReview(
+	sceneCount: number,
+	concurrency: number,
+	latencyMs: number,
+	respond?: (tool: ToolName, index: number) => Promise<Response | undefined>,
+) {
+	const scenes = Array.from({ length: sceneCount }, (_, index) => ({
+		id: (index + 1).toString(16).padStart(8, '0'),
+		title: `Parallel fixture ${index}`,
+		paragraphId: `p${String(index + 1).padStart(4, '0')}`,
+		issueId: `rv${String(index + 1).padStart(2, '0')}`,
+	}))
+	const source = scenes.map(({ paragraphId }) => ({
+		id: paragraphId,
+		text: 'Keep this',
+	}))
+	const script = { assets: [], speakers: ['narrator'] }
+	const draft = compileScript(
+		scenes
+			.map(
+				({ title, paragraphId }) =>
+					`scene ${title}\nsource ${paragraphId}-${paragraphId}\n\nnarrator: Keep this #aabb\n: Delete this #ccdd`,
+			)
+			.join('\n\n'),
+		{
+			...script,
+			paragraphIds: source.map(({ id }) => id),
+			sceneIds: scenes.map(({ id }) => id),
+		},
+	)
+	if (!draft.ok) throw new Error('parallel scene fixtures do not compile')
+
+	const connection: TextConnection = {
+		baseUrl: 'http://faux.invalid/v1',
+		apiKey: 'faux',
+		model: 'faux-model',
+		format: 'openai-completions',
+		compat: 'auto',
+		contextWindow: 131072,
+	}
+	const active = { submit_style_review: 0, submit_revision: 0, verify_fixes: 0 }
+	const peaks = { ...active, total: 0 }
+	const startedAt = performance.now()
+	const outcome = reviewChapter(
+		{
+			...chapter,
+			paragraphs: source,
+			settings: {
+				...defaultWorkSettings(),
+				fidelityReview: false,
+				styleReview: true,
+			},
+		},
+		draft,
+		{
+			writer: connection,
+			reviewer: connection,
+			script,
+			concurrency,
+			fetch: async (_input, init) => {
+				const { tools, text } = kernelRequest(JSON.parse(String(init?.body)))
+				const tool = tools[0]
+				const index = Number(/scene Parallel fixture (\d+)/.exec(text)?.[1])
+				const scene = scenes[index]
+				if (
+					!scene ||
+					(tool !== 'submit_style_review' &&
+						tool !== 'submit_revision' &&
+						tool !== 'verify_fixes')
+				)
+					throw new Error('unexpected parallel-review request')
+				const response = await respond?.(tool, index)
+				if (response) return response
+				peaks[tool] = Math.max(peaks[tool], ++active[tool])
+				peaks.total = Math.max(
+					peaks.total,
+					active.submit_style_review +
+						active.submit_revision +
+						active.verify_fixes,
+				)
+				try {
+					await delay(latencyMs + (index % 2 === 0 ? 5 : 0))
+					if (tool === 'submit_style_review')
+						return kernelSse(tool, {
+							issues: [
+								{
+									severity: 'major',
+									scriptRef: { lineIds: ['ccdd'] },
+									problem: `Redundant line in ${scene.title}`,
+								},
+							],
+						})
+					if (tool === 'submit_revision')
+						return kernelSse(tool, {
+							edits: [
+								{ op: 'delete', lineId: 'ccdd', issueIds: [scene.issueId] },
+							],
+						})
+					return kernelSse(tool, {
+						results: [{ issueId: scene.issueId, status: 'fixed' }],
+					})
+				} finally {
+					active[tool]--
+				}
+			},
+		},
+	)
+	return { outcome, peaks, scenes, draft, startedAt }
+}
+
+async function measureSceneReview(
+	sceneCount: number,
+	concurrency: number,
+	latencyMs: number,
+) {
+	const run = startSceneReview(sceneCount, concurrency, latencyMs)
+	const outcome = await run.outcome
+	const elapsedMs = performance.now() - run.startedAt
+	const { scenes, draft, peaks } = run
+	expect(outcome.scenes.map(({ scene }) => [scene.id, scene.title])).toEqual(
+		scenes.map(({ id, title }) => [id, title]),
+	)
+	expect(outcome.issues.map(({ id, sceneId }) => [id, sceneId])).toEqual(
+		scenes.map(({ id, issueId }) => [issueId, id]),
+	)
+	expect(outcome.scenes.map(({ scene }) => formatScene(scene))).toEqual(
+		draft.scenes.map(({ scene }) =>
+			formatScene({ ...scene, lines: scene.lines.slice(0, 1) }),
+		),
+	)
+	expect(outcome).toMatchObject({
+		needsAttention: false,
+		revised: true,
+		remainingBlockers: [],
+		policyBlocked: [],
+	})
+	return { outcome, elapsedMs, peaks }
+}
+
 // ---------------------------------------------------------------------------
 // reviewChapter orchestration
 // ---------------------------------------------------------------------------
 
 describe('reviewChapter', () => {
+	it('stops queued scene fixes and skips sibling verifications after a revision throws', async () => {
+		const siblingStarted = Promise.withResolvers<void>()
+		const releaseSibling = Promise.withResolvers<void>()
+		const calls: string[] = []
+		const { outcome } = startSceneReview(4, 2, 0, async (tool, index) => {
+			if (tool === 'submit_style_review') return
+			calls.push(`${tool}:${index}`)
+			if (tool === 'submit_revision' && index === 0) {
+				await siblingStarted.promise
+				return Response.json(
+					{ error: { message: 'fixture revision failed' } },
+					{ status: 400 },
+				)
+			}
+			if (tool === 'submit_revision' && index === 1) {
+				siblingStarted.resolve()
+				await releaseSibling.promise
+			}
+		})
+		try {
+			await expect(outcome).rejects.toMatchObject({
+				kind: 'model_error',
+				message: expect.stringContaining('fixture revision failed'),
+			})
+		} finally {
+			releaseSibling.resolve()
+		}
+		await delay(30)
+		expect(calls.sort()).toEqual(['submit_revision:0', 'submit_revision:1'])
+	})
+
+	it('revises and verifies scenes concurrently within the review lane limit', async () => {
+		const { outcome: serial } = await measureSceneReview(4, 1, 20)
+		const { outcome, peaks } = await measureSceneReview(4, 2, 20)
+		expect(outcome).toEqual(serial)
+		expect(peaks).toEqual({
+			submit_style_review: 2,
+			submit_revision: 2,
+			verify_fixes: 2,
+			total: 2,
+		})
+	})
+
+	it.runIf(process.env.NL_REVIEW_BENCH === '1')(
+		'benchmarks review with simulated provider latency',
+		async () => {
+			for (const sceneCount of [4, 8, 16]) {
+				let expectedHash: string | undefined
+				for (const concurrency of [2, 4]) {
+					const samples: number[] = []
+					for (let sample = 0; sample < 3; sample++) {
+						const { outcome, elapsedMs } = await measureSceneReview(
+							sceneCount,
+							concurrency,
+							50,
+						)
+						const hash = createHash('sha256')
+							.update(JSON.stringify(outcome))
+							.digest('hex')
+						expectedHash ??= hash
+						expect(hash).toBe(expectedHash)
+						samples.push(elapsedMs)
+					}
+					const median = samples.sort((a, b) => a - b)[1]
+					console.log(
+						`review-bench scenes=${sceneCount} lanes=${concurrency} median_ms=${median.toFixed(1)} sha256=${expectedHash}`,
+					)
+				}
+			}
+		},
+	)
+
 	it('passes the draft through unchanged when no lane reports issues', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-review-clean' })
 		try {
@@ -530,39 +744,183 @@ describe('reviewChapter', () => {
 		}
 	})
 
-	it('keeps the original scene when the revision does not compile', async () => {
+	it.each([
+		'conflict',
+		'syntax error',
+		'preset-induced syntax error',
+		'empty correction',
+	] as const)(
+		'asks the writer to retry before verifying fixes: %s',
+		async (failure) => {
+			const draft = standardDraft()
+			const anchor = firstLineId(draft)
+			const secondLine = draft.scenes[0].scene.lines[1]
+			if (secondLine.type === 'action' || !secondLine.id)
+				throw new Error('fixture scene needs a second text line')
+			const provider = registerFauxProvider({ api: 'agrt-review-repair' })
+			try {
+				const keep = {
+					op: 'insertAfter',
+					lineId: secondLine.id,
+					nvs: ': 山边泛白',
+					issueIds: ['rv01'],
+				}
+				const replace = {
+					op: 'replace',
+					lineId: anchor,
+					nvs: ': 正确的修订',
+					issueIds: ['rv01'],
+				}
+				const badEdits =
+					failure === 'conflict'
+						? [{ ...replace, op: 'delete' }, replace, keep]
+						: [
+								{
+									...replace,
+									nvs:
+										failure === 'preset-induced syntax error'
+											? ': 坏行'
+											: ': 坏行{unclosed',
+								},
+								keep,
+							]
+				let submissions = 0
+				let feedback = ''
+				provider.setResponses(
+					repeating((context) => {
+						const tool = constrainedTool(context)
+						if (tool === 'submit_review')
+							return answer(tool, { issues: [fidelityIssue()] })
+						if (tool === 'submit_revision') {
+							if (++submissions === 1) return answer(tool, { edits: badEdits })
+							if (failure === 'empty correction' && submissions === 2)
+								return answer(tool, { edits: [] })
+							feedback = JSON.stringify(context.messages)
+							return answer(tool, { edits: [replace, keep] })
+						}
+						if (tool === 'verify_fixes')
+							return answer(tool, {
+								results: [{ issueId: 'rv01', status: 'fixed' }],
+							})
+						return answer('submit_style_review', { issues: [] })
+					}),
+				)
+				const outcome = await reviewChapter(chapter, draft, {
+					...options('agrt-review-repair'),
+					...(failure === 'preset-induced syntax error'
+						? {
+								preset: {
+									style: '',
+									constraints: '',
+									replacements: [{ find: '坏行', replace: '坏行{unclosed' }],
+								},
+							}
+						: {}),
+				})
+				expect(submissions).toBe(failure === 'empty correction' ? 3 : 2)
+				if (failure === 'empty correction')
+					expect(feedback).toContain('Submit at least one edit')
+				expect(feedback).toContain('/edits')
+				expect(feedback).toMatch(
+					failure === 'conflict' ? /conflict.*lineId/i : /E_TAG/,
+				)
+				expect(outcome.needsAttention).toBe(false)
+				expect(outcome.remainingBlockers).toEqual([])
+				expect(outcome.revised).toBe(true)
+				const text = formatScene(outcome.scenes[0].scene)
+				expect(text).toMatch(/: 正确的修订 #[0-9a-f]{4}/)
+				expect(text).toContain(`: y #${secondLine.id}`)
+				expect(text.match(/: 山边泛白/g)).toHaveLength(1)
+				expect(text).not.toContain('坏行')
+			} finally {
+				provider.unregister()
+			}
+		},
+	)
+
+	it('keeps the original scene when revision retries never compile', async () => {
 		const blocker = fidelityIssue()
 		const provider = registerFauxProvider({ api: 'agrt-review-broken' })
 		try {
-			const anchor = ''
+			const draft = standardDraft()
+			const anchor = firstLineId(draft)
+			let submissions = 0
+			let verifyCalls = 0
 			provider.setResponses(
 				repeating(
 					scripted({
 						submit_review: { issues: [blocker] },
-						submit_revision: () => ({
-							edits: [
-								{
-									op: 'replace',
-									lineId: anchor,
-									// Unclosed inline tag: the patched scene cannot compile.
-									nvs: ': 坏行{unclosed',
-									issueIds: ['rv01'],
-								},
-							],
-						}),
+						submit_revision: () => {
+							submissions++
+							return {
+								edits: [
+									{
+										op: 'replace',
+										lineId: anchor,
+										nvs: ': 坏行{unclosed',
+										issueIds: ['rv01'],
+									},
+								],
+							}
+						},
+						verify_fixes: () => {
+							verifyCalls++
+							return { results: [] }
+						},
 					}),
 				),
 			)
 			const outcome = await reviewChapter(
 				chapter,
-				draftOf(['narrator: x', ': y']),
+				draft,
 				options('agrt-review-broken'),
 			)
 			expect(outcome.needsAttention).toBe(true)
-			const text = formatScene(outcome.scenes[0].scene)
-			expect(text).toContain('narrator: x')
-			expect(text).not.toContain('坏行')
+			expect(submissions).toBeGreaterThan(1)
+			expect(verifyCalls).toBe(0)
+			expect(outcome.remainingBlockers).toHaveLength(1)
+			expect(outcome.scenes).toBe(draft.scenes)
 			expect(outcome.revised).toBe(false)
+		} finally {
+			provider.unregister()
+		}
+	})
+
+	it('applies only the first valid revision batch when the writer submits two in one turn', async () => {
+		const draft = standardDraft()
+		const lineId = firstLineId(draft)
+		const provider = registerFauxProvider({
+			api: 'agrt-review-multiple-batches',
+		})
+		try {
+			const respond = scripted({
+				submit_review: { issues: [fidelityIssue()] },
+				verify_fixes: { results: [{ issueId: 'rv01', status: 'fixed' }] },
+			})
+			provider.setResponses(
+				repeating((...args) => {
+					const [context] = args
+					if (constrainedTool(context) !== 'submit_revision')
+						return respond(...args)
+					return fauxAssistantMessage(
+						[': 第一批修订', ': 第二批修订'].map((nvs) =>
+							fauxToolCall('submit_revision', {
+								edits: [{ op: 'replace', lineId, nvs, issueIds: ['rv01'] }],
+							}),
+						),
+						{ stopReason: 'toolUse' },
+					)
+				}),
+			)
+			const outcome = await reviewChapter(
+				chapter,
+				draft,
+				options('agrt-review-multiple-batches'),
+			)
+			expect(outcome.needsAttention).toBe(false)
+			const text = formatScene(outcome.scenes[0].scene)
+			expect(text).toContain('第一批修订')
+			expect(text).not.toContain('第二批修订')
 		} finally {
 			provider.unregister()
 		}
@@ -713,7 +1071,7 @@ describe('reviewChapter', () => {
 		}
 	})
 
-	it('reruns revision rather than reusing the journal when the writer preset changes', async () => {
+	it('reruns revision rather than reusing the journal when the preset or compile options change', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'agrt-review-preset-'))
 		const db = openProjectDatabase(join(dir, 'project.db'), true)
 		try {
@@ -724,10 +1082,11 @@ describe('reviewChapter', () => {
 			const blocker = fidelityIssue()
 			const draft = standardDraft()
 			const anchor = firstLineId(draft)
-			const runWithPreset = async (
+			const runWithOptions = async (
 				api: string,
 				preset: ReviewOptions['preset'],
 				replacementLine: string,
+				speakers = ['narrator', 'guide'],
 			) => {
 				let nextId = 0
 				const makeId = (size: number) =>
@@ -760,7 +1119,7 @@ describe('reviewChapter', () => {
 					const base = options(api)
 					const outcome = await reviewChapter(chapter, draft, {
 						...base,
-						script: { ...base.script, makeId },
+						script: { ...base.script, makeId, speakers },
 						db,
 						workId: 'work-review',
 						preset,
@@ -777,7 +1136,7 @@ describe('reviewChapter', () => {
 				temperature: 0.2,
 				replacements: [{ find: '山辺', replace: '山边' }],
 			}
-			const first = await runWithPreset(
+			const first = await runWithOptions(
 				'agrt-review-journal',
 				presetA,
 				': 补一行山辺描写',
@@ -786,24 +1145,40 @@ describe('reviewChapter', () => {
 			expect(formatScene(first.outcome.scenes[0].scene)).toContain('山边描写')
 
 			// Same preset: all four runs reuse the journal.
-			const second = await runWithPreset(
+			const second = await runWithOptions(
 				'agrt-review-journal',
 				presetA,
 				': 不应执行',
 			)
 			expect(second.calls).toBe(0)
+			expect(second.outcome.revised).toBe(true)
+			expect(formatScene(second.outcome.scenes[0].scene)).toContain('山边描写')
 
 			// Changed preset: review lanes reuse, revision reruns (and verify sees updated sceneText).
-			const third = await runWithPreset(
+			const presetB = {
+				...presetA,
+				replacements: [{ find: '山辺', replace: '山际' }],
+			}
+			const third = await runWithOptions(
 				'agrt-review-journal',
-				{
-					...presetA,
-					replacements: [{ find: '山辺', replace: '山际' }],
-				},
-				': 补一行山辺描写',
+				presetB,
+				'guide: 补一行山辺描写',
 			)
 			expect(third.calls).toBe(2)
-			expect(formatScene(third.outcome.scenes[0].scene)).toContain('山际描写')
+			expect(formatScene(third.outcome.scenes[0].scene)).toContain(
+				'guide: 补一行山际描写',
+			)
+
+			// Removing the guide speaker invalidates the cached edit, not the review lanes.
+			const fourth = await runWithOptions(
+				'agrt-review-journal',
+				presetB,
+				': 补一行山辺旁白',
+				['narrator'],
+			)
+			expect(fourth.calls).toBe(2)
+			expect(fourth.outcome.needsAttention).toBe(false)
+			expect(formatScene(fourth.outcome.scenes[0].scene)).toContain('山际旁白')
 		} finally {
 			db.close()
 			await rm(dir, { recursive: true, force: true })

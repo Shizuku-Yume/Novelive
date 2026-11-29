@@ -1086,8 +1086,10 @@ export async function reviewChapter(
 	})
 
 	// --- fix + verify loop per scene, verify rounds bounded -----------------
+	let fixFailed = false
 	const fixScene = async (state: SceneState) => {
 		for (let round = 1; round <= maxVerifyRounds; round++) {
+			if (fixFailed) return
 			const paragraphs = sceneParagraphs(chapter, state.scene)
 			const revisionInput: RevisionInput = {
 				language: chapter.language,
@@ -1135,6 +1137,7 @@ export async function reviewChapter(
 				revisionInput,
 				contexts.writer,
 			)
+			if (fixFailed) return
 			if (revision.status === 'policy_blocked') {
 				state.failed = true
 				return { sceneId: state.scene.id }
@@ -1222,7 +1225,16 @@ export async function reviewChapter(
 	const fixBlocked = await Promise.all(
 		states
 			.filter((state) => state.open.length)
-			.map((state) => lanes.run(() => fixScene(state))),
+			.map((state) =>
+				lanes.run(async () => {
+					try {
+						return await fixScene(state)
+					} catch (error) {
+						fixFailed = true
+						throw error
+					}
+				}),
+			),
 	)
 	for (const blocked of fixBlocked) if (blocked) policyBlocked.push(blocked)
 	let needsAttention = states.some((state) => state.failed)

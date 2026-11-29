@@ -273,10 +273,11 @@ function standardDraft() {
 	return draftOf(['narrator: x', ': y'])
 }
 
-async function measureSceneReview(
+function startSceneReview(
 	sceneCount: number,
 	concurrency: number,
 	latencyMs: number,
+	respond?: (tool: ToolName, index: number) => Promise<Response | undefined>,
 ) {
 	const scenes = Array.from({ length: sceneCount }, (_, index) => ({
 		id: (index + 1).toString(16).padStart(8, '0'),
@@ -314,8 +315,8 @@ async function measureSceneReview(
 	}
 	const active = { submit_style_review: 0, submit_revision: 0, verify_fixes: 0 }
 	const peaks = { ...active, total: 0 }
-	const start = performance.now()
-	const outcome = await reviewChapter(
+	const startedAt = performance.now()
+	const outcome = reviewChapter(
 		{
 			...chapter,
 			paragraphs: source,
@@ -343,6 +344,8 @@ async function measureSceneReview(
 						tool !== 'verify_fixes')
 				)
 					throw new Error('unexpected parallel-review request')
+				const response = await respond?.(tool, index)
+				if (response) return response
 				peaks[tool] = Math.max(peaks[tool], ++active[tool])
 				peaks.total = Math.max(
 					peaks.total,
@@ -377,7 +380,18 @@ async function measureSceneReview(
 			},
 		},
 	)
-	const elapsedMs = performance.now() - start
+	return { outcome, peaks, scenes, draft, startedAt }
+}
+
+async function measureSceneReview(
+	sceneCount: number,
+	concurrency: number,
+	latencyMs: number,
+) {
+	const run = startSceneReview(sceneCount, concurrency, latencyMs)
+	const outcome = await run.outcome
+	const elapsedMs = performance.now() - run.startedAt
+	const { scenes, draft, peaks } = run
 	expect(outcome.scenes.map(({ scene }) => [scene.id, scene.title])).toEqual(
 		scenes.map(({ id, title }) => [id, title]),
 	)
@@ -403,6 +417,37 @@ async function measureSceneReview(
 // ---------------------------------------------------------------------------
 
 describe('reviewChapter', () => {
+	it('stops queued scene fixes and skips sibling verifications after a revision throws', async () => {
+		const siblingStarted = Promise.withResolvers<void>()
+		const releaseSibling = Promise.withResolvers<void>()
+		const calls: string[] = []
+		const { outcome } = startSceneReview(4, 2, 0, async (tool, index) => {
+			if (tool === 'submit_style_review') return
+			calls.push(`${tool}:${index}`)
+			if (tool === 'submit_revision' && index === 0) {
+				await siblingStarted.promise
+				return Response.json(
+					{ error: { message: 'fixture revision failed' } },
+					{ status: 400 },
+				)
+			}
+			if (tool === 'submit_revision' && index === 1) {
+				siblingStarted.resolve()
+				await releaseSibling.promise
+			}
+		})
+		try {
+			await expect(outcome).rejects.toMatchObject({
+				kind: 'model_error',
+				message: expect.stringContaining('fixture revision failed'),
+			})
+		} finally {
+			releaseSibling.resolve()
+		}
+		await delay(30)
+		expect(calls.sort()).toEqual(['submit_revision:0', 'submit_revision:1'])
+	})
+
 	it('revises and verifies scenes concurrently within the review lane limit', async () => {
 		const { outcome: serial } = await measureSceneReview(4, 1, 20)
 		const { outcome, peaks } = await measureSceneReview(4, 2, 20)

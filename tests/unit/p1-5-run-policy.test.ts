@@ -875,7 +875,7 @@ describe('Subagent distinct outcomes and capability probing', () => {
 		const text = res?.content[0]?.type === 'text' ? res.content[0].text : ''
 		expect(text).toContain('[investigator] partial task (incomplete)')
 		expect(text).toContain('[investigator] timeout task (timed out)')
-		expect(text).toContain('Reason: Exceeded 120s deadline')
+		expect(text).toContain('Delegation timed out: Exceeded 120s deadline')
 		expect(text).toContain('[investigator] blocked task (policy blocked)')
 		expect(text).toContain('[investigator] failed task (failed)')
 	})

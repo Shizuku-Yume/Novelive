@@ -947,7 +947,13 @@ export class ChapterScheduler {
 				const retriesBeforeCall = execution.retriesUsed()
 				try {
 					const value = await withAgentWorkflow(
-						() => call(task.desensitized === 1, execution.signal, execution, started),
+						() =>
+							call(
+								task.desensitized === 1,
+								execution.signal,
+								execution,
+								started,
+							),
 						task.run_id ?? undefined,
 					)
 					if (!this.current(task)) return null

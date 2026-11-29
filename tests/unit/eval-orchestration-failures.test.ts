@@ -700,9 +700,7 @@ describe('orchestration failure evals', () => {
 
 			expect(text).toContain('[investigator] 核查芸娘首次出场')
 			expect(text).toContain(`第一章确有芸娘出场。 [${evidenceId}]`)
-			expect(text).toContain(
-				'[continuity_checker] 核对前后称呼\nDelegation failed:',
-			)
+			expect(text).toContain('[continuity_checker] 核对前后称呼 (incomplete)')
 			expect(text).toContain(
 				'[bible_auditor] 审计设定集条目\nDelegation failed:',
 			)

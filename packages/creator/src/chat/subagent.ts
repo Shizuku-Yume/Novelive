@@ -346,7 +346,7 @@ export async function runSubagent(
 			case 'escalated':
 				return {
 					findings: emptyFindings(),
-					status: 'failed',
+					status: 'partial',
 					reason: result.reason,
 				}
 		}

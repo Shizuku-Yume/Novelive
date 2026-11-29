@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { renameSync } from 'node:fs'
 import {
 	access,
 	mkdir,
@@ -170,13 +171,19 @@ export class Project {
 		await rm(projectPath(this.root, relative), { force: true })
 	}
 
-	async writeFile(relative: string, value: string | Uint8Array): Promise<void> {
+	async writeFile(
+		relative: string,
+		value: string | Uint8Array,
+		install?: (rename: () => void) => boolean,
+	): Promise<void> {
 		const path = projectPath(this.root, relative)
 		const temporary = join(dirname(path), `.${randomUUID()}.tmp`)
 		await mkdir(dirname(path), { recursive: true })
 		await writeFile(temporary, value, { flag: 'wx' })
 		try {
-			await rename(temporary, path)
+			if (!install) await rename(temporary, path)
+			else if (!install(() => renameSync(temporary, path)))
+				await rm(temporary, { force: true })
 		} catch (error) {
 			await rm(temporary, { force: true })
 			throw error

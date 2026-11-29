@@ -12,6 +12,7 @@ import {
 } from '../../packages/creator/src/chat/project'
 import { ChatStore } from '../../packages/creator/src/chat/store'
 import { createConfigStore } from '../../packages/creator/src/config'
+import { reconcileAuditedWrites } from '../../packages/creator/src/editor/history/storage'
 import { Project } from '../../packages/creator/src/project'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { model } from '../fixtures/cassettes/m2-chat/fixture'
@@ -362,11 +363,13 @@ test.each(['requirements', 'rule', 'bible'] as const)(
 		} as const
 		const chat = createChat()
 		const write = project.writeFile.bind(project)
-		vi.spyOn(project, 'writeFile').mockImplementation(async (path, content) => {
-			await write(path, content)
-			if (path === (kind === 'bible' ? character.path : file.path))
-				throw new Error('simulated process exit')
-		})
+		vi.spyOn(project, 'writeFile').mockImplementation(
+			async (path, content, install) => {
+				await write(path, content, install)
+				if (path === (kind === 'bible' ? character.path : file.path))
+					throw new Error('simulated process exit')
+			},
+		)
 		await expect(chat.resolve(decision, signal)).rejects.toThrow(
 			'simulated process exit',
 		)
@@ -416,6 +419,132 @@ test.each(['requirements', 'rule', 'bible'] as const)(
 				await restarted.close()
 			}
 		}
+	},
+)
+
+test.each(['on restart', 'with a captured replay'] as const)(
+	'does not replay an older Bible edit over a newer approval (%s)',
+	async (mode) => {
+		const root = join(directory, 'project')
+		using replayProject =
+			mode === 'with a captured replay' ? await Project.open(root) : undefined
+		const file = projectFiles.character({ level: 'series' }, 'ada')
+		const workFile = projectFiles.work(ref.volumeId, ref.workId)
+		const signal = new AbortController().signal
+		const actions = projectProposals(project, ref.workId)
+		const store = new ChatStore(project.database, ref.workId)
+		const chat = new ChatService({
+			database: project.database,
+			workId: ref.workId,
+			cacheDir: directory,
+			mainModel() {
+				throw new Error('Network forbidden')
+			},
+			proposals: actions,
+			emit() {},
+		})
+		const source = {
+			path: workFile.path,
+			revision: sourceRevision(
+				JSON.parse((await project.readFile(workFile.path)).toString()),
+			),
+		}
+		const approve = async (id: string, name: string, op: 'add' | 'update') => {
+			const entry = {
+				id: 'ada',
+				name,
+				aliases: [],
+				status: 'candidate' as const,
+			}
+			const prepared = await actions.prepare(
+				{
+					kind: 'bible',
+					volumeId: ref.volumeId,
+					reason: name,
+					changes: [{ kind: 'character', op, entry }],
+				},
+				signal,
+			)
+			const bible = await readBible(project)
+			store.recordStandaloneProposal(
+				{
+					...prepared,
+					id,
+					workId: ref.workId,
+					sessionId: null,
+					status: 'pending',
+				},
+				{
+					...source,
+					bases: [
+						{
+							kind: 'character',
+							id: 'ada',
+							revision: sourceRevision(
+								bible.character.filter((character) => character.id === 'ada'),
+							),
+						},
+					],
+				},
+			)
+			return chat.resolve(
+				{ workId: ref.workId, proposalId: id, decision: { kind: 'approve' } },
+				signal,
+			)
+		}
+		const write = project.writeFile.bind(project)
+		const captured = Promise.withResolvers<void>()
+		const release = Promise.withResolvers<void>()
+		let recovery: Promise<number> | undefined
+		try {
+			const spy = vi
+				.spyOn(project, 'writeFile')
+				.mockImplementation(async (...args) => {
+					await write(...args)
+					if (args[0] === file.path)
+						throw new Error('interrupted before clearing intent')
+				})
+			await expect(approve('older', 'Ada', 'add')).rejects.toThrow(
+				'interrupted before clearing intent',
+			)
+			spy.mockRestore()
+			expect(store.proposal('older').proposal.status).toBe('approved')
+			if (replayProject) {
+				const replayWrite = replayProject.writeFile.bind(replayProject)
+				vi.spyOn(replayProject, 'writeFile').mockImplementation(
+					async (...args) => {
+						if (args[0] === file.path) {
+							captured.resolve()
+							await release.promise
+						}
+						await replayWrite(...args)
+					},
+				)
+				recovery = reconcileAuditedWrites(replayProject)
+				await Promise.race([
+					captured.promise,
+					recovery.then(() => {
+						throw new Error('Replay did not select the old intent')
+					}),
+				])
+			}
+			expect(await approve('newer', 'Ada revised', 'update')).toMatchObject({
+				proposal: { status: 'approved' },
+			})
+			expect((await project.read(file)).entries[0]?.name).toBe('Ada revised')
+		} finally {
+			release.resolve()
+			await chat.close()
+			await recovery
+		}
+		expect((await project.read(file)).entries[0]?.name).toBe('Ada revised')
+		project.close()
+		project = await Project.open(root)
+		expect((await project.read(file)).entries[0]?.name).toBe('Ada revised')
+		expect(
+			new ChatStore(project.database, ref.workId).proposal('newer').proposal
+				.status,
+		).toBe('approved')
 	},
 )
 

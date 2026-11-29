@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type { Project } from '../../project'
 
@@ -188,25 +189,52 @@ export async function writeAuditedFiles<T>(
 		path,
 		content,
 	}))
-	db.exec('BEGIN')
-	let result: T
-	try {
+	const result = auditedTransaction(db, () => {
+		const supersede = db.prepare('DELETE FROM file_write_intent WHERE path = ?')
 		const insert = db.prepare(
 			'INSERT INTO file_write_intent (intent_id, path, content, created_at) VALUES (?, ?, ?, ?)',
 		)
-		for (const { id, path, content } of intents)
+		for (const { id, path, content } of intents) {
+			supersede.run(path)
 			insert.run(id, path, content, Date.now())
-		result = record()
+		}
+		return record()
+	})
+	for (const intent of intents) await materializeIntent(project, intent)
+	return result
+}
+
+function auditedTransaction<T>(db: DatabaseSync, run: () => T): T {
+	db.exec('BEGIN IMMEDIATE')
+	try {
+		const result = run()
 		db.exec('COMMIT')
+		return result
 	} catch (error) {
 		db.exec('ROLLBACK')
 		throw error
 	}
-	for (const { id, path, content } of intents) {
-		await project.writeFile(path, content)
-		db.prepare('DELETE FROM file_write_intent WHERE intent_id = ?').run(id)
-	}
-	return result
+}
+
+async function materializeIntent(
+	project: Project,
+	{ id, path, content }: { id: string; path: string; content: string },
+) {
+	const db = project.database
+	await project.writeFile(path, content, (install) =>
+		auditedTransaction(db, () => {
+			const current = db
+				.prepare(
+					'SELECT intent_id FROM file_write_intent WHERE path = ? ORDER BY rowid DESC LIMIT 1',
+				)
+				.get(path)
+			if (current?.intent_id !== id) return false
+			install()
+			return true
+		}),
+	)
+	db.prepare(`DELETE FROM file_write_intent WHERE path = ? AND rowid <=
+		(SELECT rowid FROM file_write_intent WHERE intent_id = ?)`).run(path, id)
 }
 
 /**
@@ -215,21 +243,18 @@ export async function writeAuditedFiles<T>(
  * file half never completed — a crash or a failed write between the two.
  * The database is the source of truth and the row carries the full content,
  * so materializing the file is always safe, even when the file write did
- * land before the crash: the content is identical. Intents apply newest
- * last per path; the rows are deleted as they materialize, so a failure
- * here leaves the remaining rows for the next open.
+ * land before the crash: the content is identical. Only the newest
+ * intent per path may be installed; SQLite serializes the final check
+ * and rename with new commits even across separate project connections.
  */
 export async function reconcileAuditedWrites(project: Project) {
 	const rows = project.database
 		.prepare(
-			'SELECT intent_id, path, content FROM file_write_intent ORDER BY created_at, rowid',
+			`SELECT intent_id AS id, path, content FROM file_write_intent
+			 WHERE rowid IN (SELECT MAX(rowid) FROM file_write_intent GROUP BY path)
+			 ORDER BY rowid`,
 		)
-		.all() as { intent_id: string; path: string; content: string }[]
-	for (const row of rows) {
-		await project.writeFile(row.path, row.content)
-		project.database
-			.prepare('DELETE FROM file_write_intent WHERE intent_id = ?')
-			.run(row.intent_id)
-	}
+		.all() as { id: string; path: string; content: string }[]
+	for (const row of rows) await materializeIntent(project, row)
 	return rows.length
 }

@@ -818,6 +818,7 @@ export function readTraceTool(
 	const parameters = obj({
 		chapterId: opt(str()),
 		stage: opt(str()),
+		workflowId: opt(str()),
 		runId: opt(str()),
 		cursor: opt(str()),
 		limit: opt(int({ minimum: 1, maximum: maximumLimit })),
@@ -828,9 +829,9 @@ export function readTraceTool(
 		description:
 			'Read agent run records: which prompt version ran for a chapter/stage, its turns, tool calls, token usage, and outcome (ok/partial/escalated/interrupted). ' +
 			'Use it to explain what production actually did — why a scene turned out the way it did, what a failure cost, which tools were called. ' +
-			'Pass runId for the event detail of one run. Not for content questions (use read_script/read_source).',
+			'Pass runId for event detail or workflowId to find related runs across stages. Not for content questions (use read_script/read_source).',
 		parameters,
-		async execute(_id, { chapterId, stage, runId, cursor, limit }) {
+		async execute(_id, { chapterId, stage, workflowId, runId, cursor, limit }) {
 			const { project, workId } = options
 			const db = project.database
 			if (runId !== undefined) {
@@ -868,6 +869,7 @@ export function readTraceTool(
 				const { summary, stats, events } = detail
 				const lines = [
 					`run ${summary.runId} (${summary.stage}${summary.chapterId ? ` ${summary.chapterId}` : ''}${summary.sceneId ? ` scene ${summary.sceneId}` : ''}${summary.assetId ? ` asset ${summary.assetId}` : ''})`,
+					`workflow ${summary.workflowId}${summary.parentRunId ? `, parent ${summary.parentRunId}` : ''}${summary.reusedFromRunId ? `, reused from ${summary.reusedFromRunId}` : ''}`,
 					`prompt ${summary.promptId}@${summary.promptVersion}, role ${summary.role}, model ${summary.model}, status ${summary.status}${summary.reason ? ` — ${inline(summary.reason, 120)}` : ''}`,
 					`turns ${stats.turns}, tool calls ${stats.toolCalls}, verify rejections ${stats.verifyRejections}${stats.retries ? `, retries ${stats.retries}` : ''}${stats.compactions ? `, compactions ${stats.compactions}` : ''}${summary.unresolvedCount ? `, unresolved items ${summary.unresolvedCount}` : ''}`,
 				]
@@ -881,6 +883,10 @@ export function readTraceTool(
 					let detailText = ''
 					if (event.kind === 'request')
 						detailText = `turn ${payload.turn ?? '?'} in ${payload.input ?? '?'}, out ${payload.output ?? '?'}, cache ${payload.cacheRead ?? 0}/${payload.cacheWrite ?? 0}${payload.stopReason ? ` (${String(payload.stopReason)})` : ''}`
+					else if (event.kind === 'model_attempt')
+						detailText = `attempt ${payload.attempt}: ${payload.status}${payload.httpStatus ? ` (HTTP ${payload.httpStatus})` : ''}${payload.firstTokenMs != null ? `, first token ${payload.firstTokenMs}ms` : ''}`
+					else if (event.kind === 'cache')
+						detailText = `${payload.decision}: ${payload.reason}`
 					else if (event.kind === 'tool_call')
 						detailText = `${String(payload.tool ?? '?')}(${inline(String(payload.args ?? ''), 80)})`
 					else if (event.kind === 'tool_result')
@@ -929,6 +935,7 @@ export function readTraceTool(
 				workId,
 				...(chapterId !== undefined ? { chapterId } : {}),
 				...(stage !== undefined ? { stage } : {}),
+				...(workflowId !== undefined ? { workflowId } : {}),
 				page: pageIndex,
 				pageSize,
 			})

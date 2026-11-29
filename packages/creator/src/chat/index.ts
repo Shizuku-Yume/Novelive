@@ -861,6 +861,7 @@ export class ChatService {
 					this.options.workId,
 					sessionId,
 					this.options.database,
+					recorder?.runId,
 				)
 				if (!summary) return
 				// Persist first: the stored compaction anchors reconstruction of
@@ -1042,12 +1043,17 @@ export class ChatService {
 						run.preview = assistantParts(event.message)
 						this.emit(sessionId, run, 'streaming')
 					} else if (event.type === 'tool_execution_start') {
-						recorder?.recordToolCall(event.toolName, event.args)
+						recorder?.recordToolCall(
+							event.toolName,
+							event.args,
+							event.toolCallId,
+						)
 					} else if (event.type === 'tool_execution_end') {
 						recorder?.recordToolResult(
 							event.toolName,
 							event.isError,
 							event.durationMs,
+							event.toolCallId,
 						)
 					} else if (
 						event.type === 'message_end' &&
@@ -1089,6 +1095,7 @@ export class ChatService {
 						this.emit(sessionId, run, 'streaming')
 					}
 				},
+				recorder,
 			)
 			if (forcedWrapUp)
 				recorder.finalize('escalated', { reason: 'turn budget exhausted' })

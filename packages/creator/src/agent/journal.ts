@@ -48,6 +48,8 @@ type RunningRow = {
 	api: string
 	inputHash: string
 	parentRunId?: string
+	workflowId: string
+	reusedFromRunId?: string
 	startedAt: number
 }
 
@@ -80,19 +82,22 @@ export class AgentRunJournal {
 		if (workId === undefined)
 			throw new Error('agent runs in the journal require scope.workId')
 		const insert = this.db.prepare(`INSERT INTO agent_run
-			(run_id, parent_run_id, work_id, stage, scope_key, chapter_id, scene_id, asset_id,
+			(run_id, parent_run_id, workflow_id, reused_from_run_id, work_id, stage, scope_key, chapter_id, scene_id, asset_id,
 			 prompt_id, prompt_version, role, model, api, input_hash, status, started_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`)
 		const supersede = this.db.prepare(
 			`UPDATE agent_run SET status = 'interrupted', ended_at = ?
 			 WHERE work_id = ? AND scope_key = ? AND status = 'running' AND run_id <> ?`,
 		)
 		this.db.exec('BEGIN')
 		try {
-			supersede.run(row.startedAt, workId, row.scope.key, row.runId)
+			if (row.reusedFromRunId === undefined)
+				supersede.run(row.startedAt, workId, row.scope.key, row.runId)
 			insert.run(
 				row.runId,
 				row.parentRunId ?? null,
+				row.workflowId,
+				row.reusedFromRunId ?? null,
 				workId,
 				row.scope.stage,
 				row.scope.key,
@@ -112,6 +117,19 @@ export class AgentRunJournal {
 			this.db.exec('ROLLBACK')
 			throw error
 		}
+	}
+
+	parentWorkflowId(workId: string, parentRunId: string): string | undefined {
+		const row = this.db
+			.prepare(
+				'SELECT workflow_id FROM agent_run WHERE work_id = ? AND run_id = ?',
+			)
+			.get(workId, parentRunId)
+		return row
+			? typeof row.workflow_id === 'string'
+				? row.workflow_id
+				: parentRunId
+			: undefined
 	}
 
 	finalize(runId: string, row: FinalRow) {
@@ -154,6 +172,7 @@ export class AgentRunJournal {
 			.prepare(
 				`SELECT run_id, status, result_json, unresolved_json FROM agent_run
 				 WHERE work_id = ? AND scope_key = ? AND input_hash = ? AND status IN ('ok','partial')
+				 AND reused_from_run_id IS NULL
 				 ORDER BY ended_at DESC LIMIT 1`,
 			)
 			.get(workId, scopeKey, inputHash) as

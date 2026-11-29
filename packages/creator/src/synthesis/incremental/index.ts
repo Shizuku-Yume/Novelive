@@ -1,4 +1,5 @@
 import { projectFiles, type VolumeDigest } from '@novelive/format/model'
+import { withAgentWorkflow } from '../../agent/trace-context.js'
 import type { Project } from '../../project'
 import { optionalFile } from '../../project/series/resolve'
 import {
@@ -30,6 +31,13 @@ export async function prepareSeries(
 			result: Awaited<ReturnType<typeof synthesizePreparedVolume>>,
 		) => void | Promise<void>
 	},
+) {
+	return withAgentWorkflow(() => prepareSeriesVolumes(project, options))
+}
+
+async function prepareSeriesVolumes(
+	project: Project,
+	options: Parameters<typeof prepareSeries>[1],
 ) {
 	const series = await project.read(projectFiles.series)
 	const volumes = await Promise.all(

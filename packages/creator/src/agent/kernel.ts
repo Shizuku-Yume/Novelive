@@ -27,6 +27,7 @@ import {
 } from '../models/text/index.js'
 import { SpendBudgetError } from '../usage/spend.js'
 import { AgentRunJournal, stableInputHash } from './journal.js'
+import { agentWorkflowId, modelAttemptTrace } from './trace-context.js'
 
 export type PromptRef = { id: string; version: number }
 export type RoleSlot = 'fast' | 'main' | 'writing' | 'visual'
@@ -118,6 +119,8 @@ export type StreamOptions = Omit<SimpleStreamOptions, 'toolChoice'> & {
 
 export type AgentEventKind =
 	| 'request'
+	| 'model_attempt'
+	| 'cache'
 	| 'tool_call'
 	| 'tool_result'
 	| 'verify'
@@ -391,17 +394,21 @@ export interface RecordedRunOptions {
 	db?: DatabaseSync
 	events?: (event: AgentEvent) => void
 	parentRunId?: string
+	reusedFromRunId?: string
 }
 
 export interface AgentRunRecorder {
 	readonly runId: string
+	readonly modelCallId: string | undefined
 	emit(kind: AgentEventKind, payload: Record<string, unknown>): void
+	traceModelCall<T>(action: () => T): T
 	recordRequest(message: AssistantMessage, turn: number): void
-	recordToolCall(toolName: string, args: unknown): void
+	recordToolCall(toolName: string, args: unknown, toolCallId: string): void
 	recordToolResult(
 		toolName: string,
 		isError: boolean,
-		durationMs?: number,
+		durationMs: number | undefined,
+		toolCallId: string,
 	): void
 	recordBudget(remaining: number, softAt: number): void
 	recordCompact(reason: string): void
@@ -441,8 +448,15 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 			? new AgentRunJournal(options.db)
 			: undefined
 	const runId = randomUUID()
+	const workflowId =
+		(journal && workId !== undefined && options.parentRunId !== undefined
+			? journal.parentWorkflowId(workId, options.parentRunId)
+			: undefined) ??
+		agentWorkflowId() ??
+		runId
 	const events = options.events ?? (() => undefined)
 	let eventSeq = 0
+	let modelCallId: string | undefined
 	const usage: Usage[] = []
 	let finalized = false
 
@@ -452,6 +466,8 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 			journal.recordRunning({
 				runId,
 				parentRunId: options.parentRunId,
+				workflowId,
+				reusedFromRunId: options.reusedFromRunId,
 				scope: options.scope,
 				prompt: options.prompt,
 				role: options.role,
@@ -473,11 +489,28 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 
 	return {
 		runId,
+		get modelCallId() {
+			return modelCallId
+		},
 		emit,
+		traceModelCall(action) {
+			const id = randomUUID()
+			modelCallId = id
+			return modelAttemptTrace.run(
+				(attempt) =>
+					emit('model_attempt', {
+						...attempt,
+						modelCallId: id,
+						modelAttemptId: `${id}:${attempt.attempt}`,
+					}),
+				action,
+			)
+		},
 		recordRequest(message, turn) {
 			usage.push(message.usage)
 			emit('request', {
 				turn,
+				modelCallId,
 				stopReason: message.stopReason,
 				input: message.usage.input,
 				output: message.usage.output,
@@ -485,15 +518,19 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 				cacheWrite: message.usage.cacheWrite,
 			})
 		},
-		recordToolCall(toolName, args) {
+		recordToolCall(toolName, args, toolCallId) {
 			emit('tool_call', {
 				tool: toolName,
+				toolCallId,
+				modelCallId,
 				args: summarizeArguments(args),
 			})
 		},
-		recordToolResult(toolName, isError, durationMs) {
+		recordToolResult(toolName, isError, durationMs, toolCallId) {
 			emit('tool_result', {
 				tool: toolName,
+				toolCallId,
+				modelCallId,
 				isError,
 				...(durationMs !== undefined ? { durationMs } : {}),
 			})
@@ -515,9 +552,15 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 				status,
 				resultJson: finalizeOptions?.resultJson,
 				unresolvedJson: finalizeOptions?.unresolvedJson,
-				usageJson: JSON.stringify(
-					usage.reduce(sumUsage, { ...noUsage, cost: { ...noUsage.cost } }),
-				),
+				usageJson:
+					options.reusedFromRunId === undefined
+						? JSON.stringify(
+								usage.reduce(sumUsage, {
+									...noUsage,
+									cost: { ...noUsage.cost },
+								}),
+							)
+						: undefined,
 				reason: finalizeOptions?.reason,
 				endedAt: Date.now(),
 			})
@@ -563,19 +606,11 @@ async function execute<I extends InputLike, O>(
 		ctx.db !== undefined && workId !== undefined
 			? new AgentRunJournal(ctx.db)
 			: undefined
-	if (journal && workId !== undefined && ctx.reuse !== false) {
-		const reused = journal.reuse<O>(workId, spec.scope.key, inputHash)
-		if (reused && reused !== 'interrupted') {
-			if (reused.status === 'ok')
-				return { status: 'ok', value: reused.result, runId: reused.runId }
-			return {
-				status: 'partial',
-				value: reused.result,
-				unresolved: reused.unresolved,
-				runId: reused.runId,
-			}
-		}
-	}
+	const reused =
+		journal && workId !== undefined && ctx.reuse !== false
+			? journal.reuse<O>(workId, spec.scope.key, inputHash)
+			: undefined
+	const hit = reused === 'interrupted' ? undefined : reused
 	const recorder = startAgentRun({
 		prompt: spec.prompt,
 		role: spec.role,
@@ -585,7 +620,34 @@ async function execute<I extends InputLike, O>(
 		db: ctx.db,
 		events: ctx.events,
 		parentRunId: ctx.parentRunId,
+		reusedFromRunId: hit?.runId,
 	})
+	if (hit) {
+		recorder.emit('cache', {
+			decision: 'hit',
+			reason: 'matching_result',
+			reusedFromRunId: hit.runId,
+		})
+		recorder.finalize(hit.status)
+		if (hit.status === 'ok')
+			return { status: 'ok', value: hit.result, runId: hit.runId }
+		return {
+			status: 'partial',
+			value: hit.result,
+			unresolved: hit.unresolved,
+			runId: hit.runId,
+		}
+	}
+	if (journal)
+		recorder.emit('cache', {
+			decision: 'miss',
+			reason:
+				ctx.reuse === false
+					? 'reuse_disabled'
+					: reused === 'interrupted'
+						? 'previous_run_interrupted'
+						: 'no_matching_result',
+		})
 	const runId = recorder.runId
 	const emit = recorder.emit
 	const finishToolName = spec.finishTool.name
@@ -655,13 +717,15 @@ async function execute<I extends InputLike, O>(
 		const choice = forceNow
 			? forcedToolChoice(model.api, finishToolName)
 			: undefined
-		return ctx.stream(model, context, {
-			apiKey: ctx.apiKey,
-			...options,
-			cacheRetention: options?.cacheRetention ?? cacheRetention,
-			maxTokens,
-			...(choice !== undefined ? { toolChoice: choice } : {}),
-		})
+		return recorder.traceModelCall(() =>
+			ctx.stream(model, context, {
+				apiKey: ctx.apiKey,
+				...options,
+				cacheRetention: options?.cacheRetention ?? cacheRetention,
+				maxTokens,
+				...(choice !== undefined ? { toolChoice: choice } : {}),
+			}),
+		)
 	}
 
 	function createAgent(): Agent {
@@ -863,12 +927,13 @@ async function execute<I extends InputLike, O>(
 		}
 		agent.subscribe((event) => {
 			if (event.type === 'tool_execution_start')
-				recorder.recordToolCall(event.toolName, event.args)
+				recorder.recordToolCall(event.toolName, event.args, event.toolCallId)
 			if (event.type === 'tool_execution_end')
 				recorder.recordToolResult(
 					event.toolName,
 					event.isError,
 					event.durationMs,
+					event.toolCallId,
 				)
 		})
 		return agent
@@ -910,7 +975,7 @@ async function execute<I extends InputLike, O>(
 				}
 			}
 			if (failed.kind === 'cancelled') {
-				finalize('interrupted')
+				finalize('interrupted', undefined, undefined, 'cancelled')
 				throw new AgentRunError('cancelled', 'Run cancelled by the caller')
 			}
 			if (failed.kind === 'budget') {
@@ -946,6 +1011,7 @@ async function execute<I extends InputLike, O>(
 				retries++
 				emit('retry', {
 					attempt: retries,
+					modelCallId: recorder.modelCallId,
 					reason: failedMessage.errorMessage ?? '',
 				})
 				agent = createAgent()

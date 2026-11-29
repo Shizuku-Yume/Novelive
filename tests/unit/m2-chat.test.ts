@@ -1483,7 +1483,7 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 					output: 30,
 					cacheRead: 84,
 				})
-				const events = project.database
+				const traceEvents = project.database
 					.prepare(
 						`SELECT seq, kind, payload_json FROM agent_event WHERE run_id = ? ORDER BY seq`,
 					)
@@ -1492,6 +1492,30 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 					kind: string
 					payload_json: string
 				}[]
+				const attempts = traceEvents
+					.filter((event) => event.kind === 'model_attempt')
+					.map((event) => JSON.parse(event.payload_json))
+				expect(attempts).toMatchObject([
+					{
+						status: 'completed',
+						streamed: true,
+						firstTokenMs: expect.any(Number),
+					},
+					{
+						status: 'completed',
+						streamed: true,
+						firstTokenMs: expect.any(Number),
+					},
+				])
+				const events = traceEvents.filter(
+					(event) => event.kind !== 'model_attempt',
+				)
+				expect(JSON.parse(events[0].payload_json).modelCallId).toBe(
+					attempts[0].modelCallId,
+				)
+				expect(JSON.parse(events[2].payload_json).toolCallId).toBe(
+					'call_inspect',
+				)
 				expect(events.map((event) => event.kind)).toEqual([
 					'request',
 					'tool_call',
@@ -1523,6 +1547,7 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 				})
 				const listResult = await traceTool.execute('trace-list', {
 					stage: 'chat',
+					workflowId: runs[0].run_id,
 				})
 				const listText = contentText(listResult.content)
 				expect(listText).toContain(runs[0].run_id.slice(0, 8))
@@ -1537,6 +1562,9 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 				expect(detailText).toContain('turns 2, tool calls 1')
 				expect(detailText).toContain('cache read 84')
 				expect(detailText).toContain('inspect_note')
+				expect(detailText).toContain(
+					'attempt 1: completed (HTTP 200), first token',
+				)
 			} finally {
 				await service.close()
 			}

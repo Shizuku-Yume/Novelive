@@ -623,6 +623,8 @@ describe('orchestration failure evals', () => {
 			using db = openProjectDatabase(join(directory, 'project.db'), true)
 			seedWork(db)
 
+			const evidenceId =
+				'ev:source/w1/ch0001/p0001/p0001@0123456789abcdef01234567:0-7'
 			const readTool: AgentTool = {
 				name: 'read_source',
 				label: 'read_source',
@@ -630,8 +632,13 @@ describe('orchestration failure evals', () => {
 				parameters: obj({ ids: str() }),
 				async execute() {
 					return {
-						content: [{ type: 'text' as const, text: 'p0001: 芸娘出场。' }],
-						details: undefined,
+						content: [
+							{
+								type: 'text' as const,
+								text: `Evidence: ${evidenceId}\n\n芸娘出场。`,
+							},
+						],
+						details: { evidenceId },
 					}
 				},
 			}
@@ -646,11 +653,13 @@ describe('orchestration failure evals', () => {
 						?.content ?? '',
 				)
 				if (system.includes('investigator')) {
+					if (!body.messages?.some(({ role }) => role === 'tool'))
+						return toolCallSse('call-read', 'read_source', { ids: 'p0001' })
 					return toolCallSse('call-inv', 'submit_findings', {
 						claims: [
 							{
 								text: '第一章确有芸娘出场。',
-								evidenceIds: ['p0001'],
+								evidenceIds: [evidenceId],
 								confidence: 'high',
 							},
 						],
@@ -690,7 +699,7 @@ describe('orchestration failure evals', () => {
 				.join('\n')
 
 			expect(text).toContain('[investigator] 核查芸娘首次出场')
-			expect(text).toContain('第一章确有芸娘出场。 [p0001]')
+			expect(text).toContain(`第一章确有芸娘出场。 [${evidenceId}]`)
 			expect(text).toContain(
 				'[continuity_checker] 核对前后称呼\nDelegation failed:',
 			)

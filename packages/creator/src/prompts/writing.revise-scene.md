@@ -1,7 +1,7 @@
 ---
 
 id: writing.revise-scene
-version: 2
+version: 3
 role: writing
 inputs: ["language"]
 
@@ -26,7 +26,9 @@ touch nothing else.
 
 <edit-rules>
 - Every edit anchors on exactly one existing line ID of the draft. Use at most
-  one edit per line ID; combine findings for the same line in its `issueIds`.
+  one `replace` and one `insertAfter` per line ID; do not pair a `delete` with
+  another edit at the same line ID. If an edit fixes multiple findings, list
+  them all in its `issueIds`.
 - `replace` and `insertAfter` carry the full new line in `nvs`, in NVS syntax
   (`speaker: text`, `speaker (inner): text`, or `: text` for narration), WITHOUT any
   `#xxxx` suffix: replacement lines always receive fresh IDs.

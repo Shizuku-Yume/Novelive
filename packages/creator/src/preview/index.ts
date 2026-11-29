@@ -424,11 +424,15 @@ export async function previewBook(
 								model,
 							)
 							// A short segment can spend its unused source budget on more detailed notes.
+							// Fit both replies: the first as serialized history (1.5×),
+							// and the second as output (including the already reserved reply).
 							const outputTokens = Math.min(
 								model.maxTokens,
 								Math.max(
 									minimumSegmentReply,
-									Math.floor((remaining - feedbackHeadroom) / 1.5),
+									Math.floor(
+										(remaining - feedbackHeadroom + minimumSegmentReply) / 2.5,
+									),
 								),
 							)
 							const result = await runStructured(

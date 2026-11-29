@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { estimatedInputTokens } from '../../packages/creator/src/agent/input-budget'
 import { previewBook, segmentChapter } from '../../packages/creator/src/preview'
 import { mergeSegments } from '../../packages/creator/src/preview/merge'
 import { Project } from '../../packages/creator/src/project'
@@ -402,6 +403,66 @@ test('a short preview can use spare context for detailed notes', async () => {
 	expect(previews[0].characters.map(({ name }) => name)).toEqual(
 		characters.map(({ name }) => name),
 	)
+})
+
+test('a detailed preview still has enough reply space to resubmit its rejected notes', async () => {
+	using project = await Project.open(root)
+	const previewReplyLimits: number[] = []
+	let description = ''
+	let correctedTokens = 0
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = await new Request(input, init).json()
+		const text = kernelRequestText(request)
+		if (!text.includes('Chapter c1, segment'))
+			return kernelSse('submit_digest', { summary: 'Digest' })
+		const limit: number = request.max_completion_tokens ?? request.max_tokens
+		const repairing = previewReplyLimits.length > 0
+		previewReplyLimits.push(limit)
+		if (!repairing) description = 'coast '.repeat(Math.floor((limit - 150) / 2))
+		const notes = {
+			summary: 'Reading notes',
+			characters: [
+				{
+					name: 'Ada',
+					aliases: [],
+					description,
+					evidence: [repairing ? 'p0001' : 'p9999'],
+				},
+			],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		}
+		const completion = estimatedInputTokens(JSON.stringify(notes))
+		if (repairing) correctedTokens = completion
+		const prompt = estimatedInputTokens(text) + 512
+		return kernelSse('submit_preview', notes, {
+			prompt_tokens: prompt,
+			completion_tokens: completion,
+			total_tokens: prompt + completion,
+		})
+	}
+	await previewBook(
+		project,
+		[
+			{
+				chapterId: 'c1',
+				volumeId: 'v1',
+				paragraphs: ['Ada studies the coast.'],
+			},
+		],
+		{
+			connection: {
+				...connection,
+				contextWindow: 32768,
+				maxOutputTokens: 16384,
+			},
+			language: 'en',
+			fetch,
+		},
+	)
+	expect(previewReplyLimits).toHaveLength(2)
+	expect(previewReplyLimits[1]).toBeGreaterThanOrEqual(correctedTokens)
 })
 
 test('strict replay covers all chapters and per-volume facts on disk', async () => {

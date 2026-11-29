@@ -174,25 +174,38 @@ export async function writeAuditedFile(
 	after: string,
 	record: () => string,
 ) {
+	return writeAuditedFiles(project, [[path, after]], record)
+}
+
+export async function writeAuditedFiles<T>(
+	project: Project,
+	files: Iterable<readonly [string, string]>,
+	record: () => T,
+) {
 	const db = project.database
-	const intentId = randomUUID()
+	const intents = [...files].map(([path, content]) => ({
+		id: randomUUID(),
+		path,
+		content,
+	}))
 	db.exec('BEGIN')
-	let result: string
+	let result: T
 	try {
-		db.prepare(
+		const insert = db.prepare(
 			'INSERT INTO file_write_intent (intent_id, path, content, created_at) VALUES (?, ?, ?, ?)',
-		).run(intentId, path, after, Date.now())
+		)
+		for (const { id, path, content } of intents)
+			insert.run(id, path, content, Date.now())
 		result = record()
 		db.exec('COMMIT')
 	} catch (error) {
 		db.exec('ROLLBACK')
 		throw error
 	}
-	await project.writeFile(path, after)
-	// A failed or interrupted write leaves the intent row behind on
-	// purpose: the committed database state is the truth and the next
-	// project open materializes the file from it.
-	db.prepare('DELETE FROM file_write_intent WHERE intent_id = ?').run(intentId)
+	for (const { id, path, content } of intents) {
+		await project.writeFile(path, content)
+		db.prepare('DELETE FROM file_write_intent WHERE intent_id = ?').run(id)
+	}
 	return result
 }
 

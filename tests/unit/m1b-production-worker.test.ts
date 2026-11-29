@@ -690,6 +690,170 @@ test('invalid staging does not advertise assets without drawing metadata on retr
 	})
 })
 
+test.each(['draw', 'empty', 'bad digest'])(
+	'recovers staging interrupted after installing the chapter and dependencies (%s)',
+	async (mode) => {
+		const { projectDir, workId } = await fixture()
+		let project = await Project.open(projectDir)
+		const work = await project.read(projectFiles.work('v0001', workId))
+		const chapterId = work.chapterIds[0]
+		const chapterFile = projectFiles.chapter({
+			volumeId: 'v0001',
+			workId,
+			chapterId,
+		})
+		const drawing = 'source/production/art/room/day.json'
+		const wantsDraw = mode !== 'empty'
+		const config = createConfigStore(directory, createTestCipher(), true)
+		await config.update(configuration)
+		await project.writeFile(
+			`source/production/${chapterId}/draft.nvs`,
+			'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。 #0001\n',
+		)
+		project.tasks.registerWork({ workId, title: work.title })
+		const { worker } = chapterWorker(
+			project,
+			'v0001',
+			work,
+			await productionModels(config),
+			{
+				fetch: async () =>
+					kernelSse('submit_staging', {
+						directives: wantsDraw
+							? [{ afterLineId: '', op: 'bg', args: { asset: 'room/day' } }]
+							: [],
+						newAssets: wantsDraw
+							? [
+									{
+										id: 'room/day',
+										kind: 'location',
+										description: 'Sunny',
+										reason: 'First appearance',
+									},
+								]
+							: [],
+						merges: {},
+					}),
+			},
+		)
+		const queue = new ChapterScheduler(project.database, {
+			...worker,
+			write: async () => {},
+			review: async () => {},
+		})
+		const write = project.writeFile.bind(project)
+		let reached = false
+		vi.spyOn(project, 'writeFile').mockImplementation(async (path, content) => {
+			await write(path, content)
+			if (
+				path !== chapterFile.path ||
+				!JSON.parse(Buffer.from(content).toString('utf8')).sceneIds.length
+			)
+				return
+			expect(
+				project.database
+					.prepare("SELECT phase FROM task WHERE kind = 'chapter'")
+					.get()?.phase,
+			).toBe('stage')
+			if (mode === 'bad digest')
+				project.database
+					.prepare(
+						'UPDATE production_checkpoint_file SET content = ? WHERE path = ?',
+					)
+					.run(Buffer.from('wrong bytes'), chapterFile.path)
+			reached = true
+			queue.dispose()
+			project.close()
+			throw new Error('simulated process exit')
+		})
+		queue.start(workId, [chapterId])
+		queue.confirmVisual(workId)
+		await queue.idle()
+		if (!reached)
+			throw new Error(
+				JSON.stringify(
+					project.database
+						.prepare(
+							"SELECT status, error_type, error_message FROM run WHERE kind = 'chapter'",
+						)
+						.all(),
+				),
+			)
+		const owner = createProduction(
+			directory,
+			config,
+			undefined,
+			() => {},
+			() => {},
+		)
+		try {
+			await owner.remember(workId, projectDir)
+			await owner.getQueue()
+		} finally {
+			await owner.close()
+		}
+		project = await Project.open(projectDir)
+		try {
+			const valid = mode !== 'bad digest'
+			expect(
+				project.database
+					.prepare("SELECT phase FROM task WHERE kind = 'chapter'")
+					.get()?.phase,
+			).toBe(valid ? 'await_draw' : 'stage')
+			expect(
+				project.database
+					.prepare(
+						"SELECT a.ref_id FROM task_dep d JOIN task a ON a.task_id = d.depends_on WHERE a.kind = 'image'",
+					)
+					.all(),
+			).toEqual(mode === 'draw' ? [{ ref_id: 'room/day' }] : [])
+			const { sceneIds } = await project.read(chapterFile)
+			expect(sceneIds).toHaveLength(valid ? 1 : 0)
+			if (valid)
+				expect(
+					(
+						await project.readFile(
+							projectFiles.scene(
+								{ volumeId: 'v0001', workId, chapterId },
+								sceneIds[0],
+							),
+						)
+					).toString(),
+				).toContain('一只纸船')
+			if (mode === 'draw')
+				expect(
+					JSON.parse((await project.readFile(drawing)).toString()),
+				).toMatchObject({ job: { assetId: 'room/day' } })
+			else
+				await expect(project.readFile(drawing)).rejects.toMatchObject({
+					code: 'ENOENT',
+				})
+			expect(
+				project.database
+					.prepare(
+						"SELECT count(*) AS n FROM run_step WHERE purpose = 'stage' AND status = 'completed'",
+					)
+					.get()?.n,
+			).toBe(valid ? 1 : 0)
+			const restarted = new ScriptedWorker()
+			const next = new ChapterScheduler(project.database, restarted)
+			next.continue(workId)
+			await next.idle()
+			expect(restarted.calls).toEqual(
+				mode === 'draw'
+					? ['draw:room/day']
+					: valid
+						? []
+						: [`stage:${chapterId}`],
+			)
+			expect(next.snapshot(workId).chapters[0]?.status).toBe('published')
+			next.dispose()
+		} finally {
+			project.close()
+		}
+	},
+)
+
 test('a reused pending variant queues its missing base before the variant', async () => {
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)

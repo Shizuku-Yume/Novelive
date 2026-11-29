@@ -811,8 +811,8 @@ export function chapterWorker(
 					staged.items,
 					bible,
 					staged.merges,
-					ref(ctx.chapterId),
-					async ({ jobs, registry: { entries } }) => {
+					undefined,
+					async ({ jobs, registry: { entries }, cg }, registryFiles) => {
 						const output = compiled(staged.script, paragraphs, {
 							...scriptOptions,
 							assets: entries,
@@ -837,9 +837,10 @@ export function chapterWorker(
 								dependencies.set(base.assetId, base)
 							}
 						}
+						const files = new Map<string, string | Uint8Array>()
 						for (const job of jobs) {
 							ctx.signal.throwIfAborted()
-							await project.writeFile(
+							files.set(
 								drawing(job.assetId),
 								JSON.stringify({
 									job,
@@ -851,23 +852,34 @@ export function chapterWorker(
 							if (!scene.id) throw new Error('Missing compiled scene ID')
 							sceneIds.push(scene.id)
 							ctx.signal.throwIfAborted()
-							await project.writeFile(
+							files.set(
 								projectFiles.scene(ref(ctx.chapterId), scene.id),
 								formatScript([scene]),
 							)
 						}
+						for (const [path, content] of registryFiles)
+							files.set(path, content)
 						ctx.signal.throwIfAborted()
+						const chapterFile = projectFiles.chapter(ref(ctx.chapterId))
+						files.set(
+							chapterFile.path,
+							encodeProjectDocument(chapterFile, { ...current, cg, sceneIds }),
+						)
+						if (ctx.attempt)
+							await commitProductionCheckpoint(
+								project,
+								ctx.attempt,
+								contentRevision([script, bible, registry]),
+								files,
+								{ stage: 'stage', dependencies: [...dependencies.values()] },
+								ctx.signal,
+							)
+						else {
+							for (const [path, content] of files)
+								await project.writeFile(path, content)
+						}
 					},
 				)
-				const updated = await project.read(
-					projectFiles.chapter(ref(ctx.chapterId)),
-				)
-				ctx.signal.throwIfAborted()
-				await project.write(projectFiles.chapter(ref(ctx.chapterId)), {
-					...current,
-					cg: updated.cg,
-					sceneIds,
-				})
 				return [...dependencies.values()]
 			}),
 		async isDrawn(_workId, job) {

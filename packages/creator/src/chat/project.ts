@@ -228,7 +228,7 @@ export function projectProposals(
 				throw { code: 'unsupported', message: '未知的提议种类' }
 			return prepareBibleOrGlossary(intent, signal)
 		},
-		async applyIfCurrent(proposal, signal) {
+		async applyIfCurrent(proposal, signal, commitApproval) {
 			signal.throwIfAborted()
 			if (proposal.workId !== workId)
 				throw { code: 'not_found', message: '提议不属于当前作品' }
@@ -243,7 +243,11 @@ export function projectProposals(
 					if (payload.kind === 'rewriteScene')
 						return {
 							status: 'applied' as const,
-							rewrite: await revisions.rewriteScene(payload.request, signal),
+							rewrite: await revisions.rewriteScene(
+								payload.request,
+								signal,
+								commitApproval,
+							),
 						}
 					if (payload.kind === 'redrawImage') {
 						await revisions.regenerateImage(
@@ -260,11 +264,14 @@ export function projectProposals(
 						)
 						return { status: 'applied' as const }
 					}
-					await revisions.redoChapter({
-						workId,
-						chapterId: payload.chapterId,
-						expectedRevision: payload.expectedRevision,
-					})
+					await revisions.redoChapter(
+						{
+							workId,
+							chapterId: payload.chapterId,
+							expectedRevision: payload.expectedRevision,
+						},
+						commitApproval,
+					)
 					if (!workflows) return { status: 'applied' as const }
 					return {
 						status: 'applied' as const,
@@ -287,6 +294,7 @@ export function projectProposals(
 						workId,
 						payload.expectedRevision,
 						payload.next,
+						commitApproval,
 					)
 					return { status: 'applied' as const }
 				} catch (error) {
@@ -296,14 +304,20 @@ export function projectProposals(
 			}
 			if (payload.kind === 'rule') {
 				try {
-					await appendRules(project, workId, payload.expectedRevision, {
-						scope: payload.scope,
-						...(payload.chapterId !== undefined
-							? { chapterId: payload.chapterId }
-							: {}),
-						rules: payload.rules ?? [payload.rule],
-						replaces: [],
-					})
+					await appendRules(
+						project,
+						workId,
+						payload.expectedRevision,
+						{
+							scope: payload.scope,
+							...(payload.chapterId !== undefined
+								? { chapterId: payload.chapterId }
+								: {}),
+							rules: payload.rules ?? [payload.rule],
+							replaces: [],
+						},
+						commitApproval,
+					)
 					return { status: 'applied' as const }
 				} catch (error) {
 					if (isStale(error)) return { status: 'stale' as const }
@@ -327,7 +341,7 @@ export function projectProposals(
 			}
 			if (payload.kind !== 'bible' && payload.kind !== 'glossary')
 				throw { code: 'unsupported', message: '未知的提议种类' }
-			return applyBibleProposal(project, proposal)
+			return applyBibleProposal(project, proposal, commitApproval)
 		},
 	}
 }

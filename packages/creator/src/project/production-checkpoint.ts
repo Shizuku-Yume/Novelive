@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type { ImageQueueItem } from '@novelive/format/model'
 import { withResourceLock } from '../editor/history/storage'
 import { writeMarkSuggestions } from '../editor/marks'
 import type { ProposedMark } from '../pipeline/writing/marks'
+import { finishChapterStage } from '../scheduler/chapter/staging'
 import type { Project } from './index'
 
 export type ProductionAttempt = {
@@ -13,6 +15,7 @@ export type ProductionAttempt = {
 type Outcome =
 	| { stage: 'write'; marks: readonly ProposedMark[] }
 	| { stage: 'review' }
+	| { stage: 'stage'; dependencies: readonly ImageQueueItem[] }
 	| { stage: 'pick'; candidateId: string; assetPath: string }
 
 type ManifestEntry = { path: string; digest: string; previous: string | null }
@@ -112,14 +115,26 @@ function finish(
 			{ workId: task.work_id, chapterId: task.ref_id },
 			outcome.marks,
 		)
-	db.prepare(
-		'UPDATE task SET phase = ?, attempts = 0, error_type = NULL WHERE task_id = ?',
-	).run(outcome.stage === 'write' ? 'review' : 'stage', row.task_id)
+	if (outcome.stage === 'stage')
+		finishChapterStage(
+			db,
+			{ ...task, task_id: row.task_id, run_id: row.run_id },
+			outcome.dependencies,
+			at,
+		)
+	else
+		db.prepare(
+			'UPDATE task SET phase = ?, attempts = 0, error_type = NULL WHERE task_id = ?',
+		).run(outcome.stage === 'write' ? 'review' : 'stage', row.task_id)
 	db.prepare(`INSERT INTO run_step (step_id, run_id, seq, operation_name, role, purpose, status, started_at, ended_at)
 		SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, 'chat', ?, ?, 'completed', ?, ? FROM run_step WHERE run_id = ?`).run(
 		randomUUID(),
 		row.run_id,
-		outcome.stage === 'write' ? 'writer' : 'reviewer',
+		outcome.stage === 'write'
+			? 'writer'
+			: outcome.stage === 'review'
+				? 'reviewer'
+				: 'art_director',
 		outcome.stage,
 		row.started_at,
 		at,

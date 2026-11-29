@@ -48,13 +48,26 @@ export async function propagateStaleness(
 	before: Bible,
 	after: Bible,
 ) {
+	;(await prepareStaleness(project, before, after))()
+}
+
+export async function prepareStaleness(
+	project: Project,
+	before: Bible,
+	after: Bible,
+) {
 	const prefixes = stalePrefixes(before, after)
-	if (!prefixes.length) return
+	if (!prefixes.length) return () => {}
 	const matches = (id: string, family: Family) =>
 		prefixes.some(
 			(target) => target.family === family && id.startsWith(target.prefix),
 		)
 	const families = new Map<string, Family>()
+	const registrations: {
+		workId: string
+		id: string
+		kind: 'base' | 'variant'
+	}[] = []
 	const series = await project.read(projectFiles.series)
 	const scopes: { scope: ProjectScope; workIds: string[] }[] = []
 	const allWorks: string[] = []
@@ -91,34 +104,38 @@ export async function propagateStaleness(
 			)
 				continue
 			for (const workId of workIds)
-				project.database
-					.prepare(`INSERT OR IGNORE INTO asset (work_id, asset_key, kind, status)
-					SELECT ?, ?, ?, 'drawn' WHERE EXISTS (SELECT 1 FROM work WHERE work_id = ?)`)
-					.run(
-						workId,
-						entry.id,
+				registrations.push({
+					workId,
+					id: entry.id,
+					kind:
 						entry.type === 'expression' || entry.type === 'variant'
 							? 'variant'
 							: 'base',
-						workId,
-					)
+				})
 		}
 	}
-	const assets = project.database
-		.prepare(
-			"SELECT work_id, asset_key FROM asset WHERE kind != 'cg' AND status IN ('drawn','stale')",
-		)
-		.all()
-	for (const asset of assets) {
-		const id = String(asset.asset_key)
-		const family =
-			families.get(`${asset.work_id}/${id}`) ??
-			(id.split('/').length === 3 ? 'character' : 'location')
-		if (matches(id, family))
+	return () => {
+		for (const { workId, id, kind } of registrations)
 			project.database
-				.prepare(
-					"UPDATE asset SET status = 'stale' WHERE work_id = ? AND asset_key = ?",
-				)
-				.run(asset.work_id, asset.asset_key)
+				.prepare(`INSERT OR IGNORE INTO asset (work_id, asset_key, kind, status)
+					SELECT ?, ?, ?, 'drawn' WHERE EXISTS (SELECT 1 FROM work WHERE work_id = ?)`)
+				.run(workId, id, kind, workId)
+		const assets = project.database
+			.prepare(
+				"SELECT work_id, asset_key FROM asset WHERE kind != 'cg' AND status IN ('drawn','stale')",
+			)
+			.all()
+		for (const asset of assets) {
+			const id = String(asset.asset_key)
+			const family =
+				families.get(`${asset.work_id}/${id}`) ??
+				(id.split('/').length === 3 ? 'character' : 'location')
+			if (matches(id, family))
+				project.database
+					.prepare(
+						"UPDATE asset SET status = 'stale' WHERE work_id = ? AND asset_key = ?",
+					)
+					.run(asset.work_id, asset.asset_key)
+		}
 	}
 }

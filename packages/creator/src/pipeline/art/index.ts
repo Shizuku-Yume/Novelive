@@ -235,7 +235,10 @@ export class ArtProduction {
 		bible: ArtBible,
 		merges?: Readonly<Record<string, string>>,
 		chapter?: ChapterRef,
-		beforeCommit?: (plan: ReturnType<typeof planArt>) => Promise<void>,
+		commit?: (
+			plan: ReturnType<typeof planArt>,
+			files: Map<string, string | Uint8Array>,
+		) => Promise<void>,
 	) {
 		return this.writeRegistry(async () => {
 			const previous = await this.registry()
@@ -243,7 +246,12 @@ export class ArtProduction {
 			const existing = new Set(previous.entries.map((entry) => entry.id))
 			for (const entry of plan.registry.entries)
 				if (!existing.has(entry.id)) entry.path = this.scoped(entry.path)
-			await beforeCommit?.(plan)
+			if (commit) {
+				const files = new Map<string, string | Uint8Array>()
+				await this.stageRegistry(plan.registry, files)
+				await commit(plan, files)
+				return plan.jobs
+			}
 			await this.persistRegistry(plan.registry)
 			if (chapter) {
 				const file = projectFiles.chapter(chapter)
@@ -251,6 +259,18 @@ export class ArtProduction {
 				await this.project.write(file, { ...metadata, cg: plan.cg })
 			}
 			return plan.jobs
+		})
+	}
+
+	private stageRegistry(
+		registry: AssetRegistry,
+		files: Map<string, string | Uint8Array>,
+	) {
+		return this.persistRegistry(registry, {
+			read: (file) => this.project.read(file),
+			write: async (file, value) => {
+				files.set(file.path, encodeProjectDocument(file, value))
+			},
 		})
 	}
 
@@ -438,12 +458,7 @@ export class ArtProduction {
 					entry.path,
 					profile,
 				)
-				await this.persistRegistry(registry, {
-					read: (file) => this.project.read(file),
-					write: async (file, value) => {
-						files.set(file.path, encodeProjectDocument(file, value))
-					},
-				})
+				await this.stageRegistry(registry, files)
 				await commitProductionCheckpoint(
 					this.project,
 					attempt,

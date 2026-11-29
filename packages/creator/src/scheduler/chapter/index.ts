@@ -21,6 +21,13 @@ import {
 	requeuePickedAsset,
 } from '../../project/production-checkpoint'
 import { SpendBudgetError } from '../../usage/spend'
+import {
+	addDependency,
+	ensureImageTask,
+	finishChapterStage,
+	flagFromImage,
+	insertTask,
+} from './staging'
 
 export const transientRetries = 2
 export const defaultImageConcurrency = 8
@@ -221,14 +228,6 @@ const shownStep = {
 	await_draw: 'draw',
 	done: 'draw',
 } as const
-const assetKind = {
-	character: 'base',
-	location: 'base',
-	expression: 'variant',
-	variant: 'variant',
-	cg: 'cg',
-} as const
-
 function transaction(db: DatabaseSync, body: () => void) {
 	if (db.isTransaction) return body()
 	db.exec('BEGIN IMMEDIATE')
@@ -342,11 +341,19 @@ export class ChapterScheduler {
 					index + 1,
 					first,
 				)
-				const taskId = this.insertTask(workId, 'chapter', chapterId, first)
-				if (previous) this.addDep(taskId, previous, true)
+				const taskId = insertTask(
+					this.db,
+					workId,
+					'chapter',
+					chapterId,
+					this.now(),
+					first,
+				)
+				if (previous) addDependency(this.db, taskId, previous, true)
 				previous = taskId
 			})
-			for (const item of visual) this.ensureImageTask(workId, item)
+			for (const item of visual)
+				ensureImageTask(this.db, workId, item, this.now())
 			this.setWork(workId, 'awaiting_confirm', 'confirm_visual')
 		})
 		this.pump()
@@ -531,7 +538,11 @@ export class ChapterScheduler {
 		return this.snapshot(workId)
 	}
 
-	redoChapter(workId: string, chapterId: string): ProductionSnapshot {
+	redoChapter(
+		workId: string,
+		chapterId: string,
+		commitApproval?: (db: DatabaseSync) => void,
+	): ProductionSnapshot {
 		const task = this.get<TaskRow>(
 			"SELECT * FROM task WHERE work_id = ? AND kind = 'chapter' AND ref_id = ?",
 			workId,
@@ -577,6 +588,7 @@ export class ChapterScheduler {
 				)
 			)
 				this.resumeWork(workId)
+			commitApproval?.(this.db)
 		})
 		this.pump()
 		return this.snapshot(workId)
@@ -698,6 +710,20 @@ export class ChapterScheduler {
 		}
 		this.acquireSlot()
 		const workId = this.slot?.workId ?? null
+		const readyToPublish = this.all<{ task_id: string }>(
+			`SELECT t.task_id FROM task t JOIN work w ON w.work_id = t.work_id
+			WHERE w.status = 'active' AND (? IS NULL OR w.work_id = ?)
+			AND t.kind = 'chapter' AND t.status = 'queued' AND t.phase = 'await_draw'
+			AND NOT EXISTS (SELECT 1 FROM task_dep d JOIN task i ON i.task_id = d.depends_on
+				WHERE d.task_id = t.task_id AND d.soft = 0 AND i.status <> 'done')
+			ORDER BY t.seq`,
+			workId,
+			workId,
+		)
+		for (const { task_id } of readyToPublish) {
+			this.transaction(() => this.maybePublish(task_id))
+			if (!this.get("SELECT 1 FROM work WHERE status = 'active'")) break
+		}
 		const active = this.get<{ work_id: string }>(
 			"SELECT work_id FROM work WHERE status = 'active' AND (? IS NULL OR work_id = ?)",
 			workId,
@@ -953,7 +979,7 @@ export class ChapterScheduler {
 
 	private checkpointCommitted(task: TaskRow, stage: string) {
 		return (
-			(stage === 'write' || stage === 'review') &&
+			(stage === 'write' || stage === 'review' || stage === 'stage') &&
 			productionCheckpointCommitted(this.db, task.task_id, task.run_id, stage)
 		)
 	}
@@ -983,14 +1009,13 @@ export class ChapterScheduler {
 							this.recordStepIssue(task, name, detail)
 						},
 						signal,
-						...(name !== 'stage' &&
-							task.run_id && {
-								attempt: {
-									taskId: task.task_id,
-									runId: task.run_id,
-									startedAt,
-								},
-							}),
+						...(task.run_id && {
+							attempt: {
+								taskId: task.task_id,
+								runId: task.run_id,
+								startedAt,
+							},
+						}),
 					}
 					return name === 'stage'
 						? this.worker.stage({
@@ -1015,16 +1040,21 @@ export class ChapterScheduler {
 			if (this.checkpointCommitted(task, name)) {
 				task.attempts = 0
 				task.error_type = null
+				if (name === 'stage') {
+					this.inflight.delete(task.task_id)
+					this.transaction(() => this.maybePublish(task.task_id))
+				}
 				continue
 			}
 			this.transaction(() => {
 				task.attempts = 0
 				task.error_type = null
-				this.exec(
-					'UPDATE task SET phase = ?, attempts = 0, error_type = NULL WHERE task_id = ?',
-					nextPhase[name],
-					task.task_id,
-				)
+				if (name !== 'stage')
+					this.exec(
+						'UPDATE task SET phase = ?, attempts = 0, error_type = NULL WHERE task_id = ?',
+						nextPhase[name],
+						task.task_id,
+					)
 				if (this.stepIssueReported(task, name)) {
 					this.exec(
 						'UPDATE chapter SET flagged = 1 WHERE work_id = ? AND chapter_id = ?',
@@ -1033,29 +1063,7 @@ export class ChapterScheduler {
 					)
 				}
 				if (name !== 'stage') return
-				for (const item of result.value) {
-					const imageTask = this.ensureImageTask(
-						task.work_id,
-						item,
-						task.ref_id,
-					)
-					this.addDep(task.task_id, imageTask, false)
-					const settled = this.get<{ status: string; asset: string }>(
-						`SELECT t.status, a.status AS asset FROM task t
-						JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id WHERE t.task_id = ?`,
-						imageTask,
-					)
-					if (settled?.asset === 'placeholder') {
-						this.flagFromImage(task.task_id, task.work_id, 'placeholder')
-					} else if (settled?.status === 'needs_attention') {
-						this.flagFromImage(task.task_id, task.work_id, 'unsupported')
-					}
-				}
-				this.exec(
-					"UPDATE task SET status = 'queued', run_id = NULL WHERE task_id = ?",
-					task.task_id,
-				)
-				this.endRun(task, 'done')
+				finishChapterStage(this.db, task, result.value, this.now())
 				this.inflight.delete(task.task_id)
 				this.maybePublish(task.task_id)
 			})
@@ -1215,7 +1223,7 @@ export class ChapterScheduler {
 			task.task_id,
 		)
 		for (const { task_id } of dependents) {
-			this.flagFromImage(task_id, task.work_id, outcome)
+			flagFromImage(this.db, task_id, task.work_id, outcome)
 			this.maybePublish(task_id)
 		}
 		if (outcome === 'unsupported') {
@@ -1230,21 +1238,6 @@ export class ChapterScheduler {
 					reason === 'budget_paused' ? reason : 'image_unsupported',
 				)
 		}
-	}
-
-	private flagFromImage(
-		chapterTaskId: string,
-		workId: string,
-		outcome: ImageJobResult['status'],
-	) {
-		if (outcome === 'drawn') return
-		this.exec(
-			`UPDATE chapter SET flagged = 1, placeholder = CASE WHEN ? = 'placeholder' THEN 1 ELSE placeholder END
-			WHERE work_id = ? AND chapter_id = (SELECT ref_id FROM task WHERE task_id = ?)`,
-			outcome,
-			workId,
-			chapterTaskId,
-		)
 	}
 
 	private failChapter(task: TaskRow, error: Error) {
@@ -1437,69 +1430,6 @@ export class ChapterScheduler {
 			errorType ?? null,
 			errorMessage ?? null,
 			task.run_id,
-		)
-	}
-
-	private ensureImageTask(
-		workId: string,
-		item: ImageQueueItem,
-		chapterId?: string,
-	) {
-		this.exec(
-			`INSERT INTO asset (work_id, asset_key, kind, base_key, chapter_id)
-			VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-			workId,
-			item.assetId,
-			assetKind[item.kind],
-			'baseAssetId' in item ? item.baseAssetId : null,
-			chapterId ?? null,
-		)
-		const existing = this.get<{ task_id: string }>(
-			"SELECT task_id FROM task WHERE work_id = ? AND kind = 'image' AND ref_id = ?",
-			workId,
-			item.assetId,
-		)
-		if (existing) return existing.task_id
-		const taskId = this.insertTask(workId, 'image', item.assetId)
-		const previous = this.get<{ error_type: string | null }>(
-			"SELECT error_type FROM run WHERE work_id = ? AND kind = 'image' AND ref = ? ORDER BY rowid DESC LIMIT 1",
-			workId,
-			item.assetId,
-		)
-		if (previous?.error_type === 'budget_paused')
-			this.exec(
-				"UPDATE task SET error_type = 'budget_paused' WHERE task_id = ?",
-				taskId,
-			)
-		return taskId
-	}
-
-	private insertTask(
-		workId: string,
-		kind: 'chapter' | 'image',
-		refId: string,
-		priority = 0,
-	) {
-		const taskId = randomUUID()
-		this.exec(
-			`INSERT INTO task (task_id, work_id, kind, ref_id, priority, created_at, seq)
-			SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM task`,
-			taskId,
-			workId,
-			kind,
-			refId,
-			priority,
-			this.now(),
-		)
-		return taskId
-	}
-
-	private addDep(taskId: string, dependsOn: string, soft: boolean) {
-		this.exec(
-			'INSERT INTO task_dep (task_id, depends_on, soft) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
-			taskId,
-			dependsOn,
-			soft ? 1 : 0,
 		)
 	}
 

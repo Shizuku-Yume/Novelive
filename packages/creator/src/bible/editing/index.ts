@@ -2,12 +2,16 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formatVersion, projectFiles, type Work } from '@novelive/format/model'
 import { ChatStore, type ProposalSource } from '../../chat/store'
+import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput, Proposal } from '../../contract'
-import { withResourceLock } from '../../editor/history/storage'
+import {
+	withResourceLock,
+	writeAuditedFiles,
+} from '../../editor/history/storage'
 import { Project } from '../../project'
 import { SourceIndex } from '../../source-index'
 import { readBible } from '../../synthesis/patch'
-import { propagateStaleness } from '../staleness'
+import { prepareStaleness } from '../staleness'
 import { prepareBiblePatch } from './patch'
 import {
 	bridgeBibleSources,
@@ -204,6 +208,7 @@ async function apply(
 	proposal: Proposal,
 	payload: Payload,
 	source?: ProposalSource,
+	commitApproval?: CommitApproval,
 ): Promise<ApplicationResult> {
 	const before = await readBible(project)
 	const { chapters } = await workContext(
@@ -233,18 +238,25 @@ async function apply(
 				)
 		} else writes.set(fileFor(kind, ''), after[kind])
 	}
-	for (const [path, entries] of writes)
-		await project.writeFile(
+	const updateStaleness = await prepareStaleness(project, before, after)
+	await writeAuditedFiles(
+		project,
+		[...writes].map(([path, entries]) => [
 			path,
 			`${JSON.stringify({ formatVersion, entries }, null, '\t')}\n`,
-		)
-	await propagateStaleness(project, before, after)
+		]),
+		() => {
+			updateStaleness()
+			commitApproval?.(project.database)
+		},
+	)
 	return { status: 'applied' }
 }
 
 export async function applyBibleProposal(
 	project: Project,
 	proposal: Proposal,
+	commitApproval?: CommitApproval,
 ): Promise<ApplicationResult> {
 	const payload = proposal.payload
 	if (payload.kind !== 'bible' && payload.kind !== 'glossary')
@@ -254,6 +266,6 @@ export async function applyBibleProposal(
 			project.database,
 			proposal.workId,
 		).proposal(proposal.id)
-		return apply(project, proposal, payload, source)
+		return apply(project, proposal, payload, source, commitApproval)
 	})
 }

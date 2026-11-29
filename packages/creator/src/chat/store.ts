@@ -65,6 +65,20 @@ export function chatError(
 	return Object.assign(new Error(message), { code })
 }
 
+export function approvePending(
+	db: DatabaseSync,
+	{ id, workId }: Proposal,
+	rewrite?: RewriteProposal,
+) {
+	const result = rewrite ? JSON.stringify(rewrite) : null
+	const { changes } = db
+		.prepare(`UPDATE proposal SET status = 'approved', resolved_at = ?,
+			payload = CASE WHEN ? IS NULL THEN payload ELSE json_set(payload, '$.rewrite', json(?)) END
+			WHERE proposal_id = ? AND work_id = ? AND status = 'pending'`)
+		.run(Date.now(), result, result, id, workId)
+	if (!changes) throw chatError('stale_revision', '提议已处理')
+}
+
 export class ChatStore {
 	constructor(
 		private readonly db: DatabaseSync,

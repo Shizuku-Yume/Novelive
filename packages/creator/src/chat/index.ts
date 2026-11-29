@@ -20,6 +20,7 @@ import { renderSummarySection } from './compaction'
 import { ChatModels } from './model'
 import { generateSessionTitle } from './organizer'
 import {
+	approvePending,
 	type ChatMessage,
 	ChatStore,
 	chatError,
@@ -379,8 +380,18 @@ export class ChatService {
 			const result = await this.options.proposals.applyIfCurrent(
 				proposal,
 				signal,
+				(db, rewrite) => approvePending(db, proposal, rewrite),
 			)
-			if (result.status === 'stale') return { status: 'stale', proposal }
+			if (result.status === 'stale') {
+				const current = this.store.proposal(proposal.id)
+				return current.proposal.status === 'pending'
+					? { status: 'stale', proposal }
+					: {
+							status: 'resolved',
+							proposal: current.proposal,
+							...(current.rewrite ? { rewrite: current.rewrite } : {}),
+						}
+			}
 			if (result.status === 'restricted') return { ...result, proposal }
 			resolved = this.store.resolve(
 				proposal,

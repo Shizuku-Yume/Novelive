@@ -2,13 +2,15 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { bibleRevision } from '../../packages/creator/src/bible/editing'
+import { sourceRevision } from '../../packages/creator/src/bible/editing/sources'
 import { ChatService } from '../../packages/creator/src/chat'
 import {
 	projectChat,
 	projectProposals,
 } from '../../packages/creator/src/chat/project'
+import { ChatStore } from '../../packages/creator/src/chat/store'
 import { createConfigStore } from '../../packages/creator/src/config'
 import { Project } from '../../packages/creator/src/project'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
@@ -269,6 +271,153 @@ test('requirements proposal prepares with the current notes and applies them at 
 		.all(ref.workId)
 	expect(rows).toEqual([{ kind: 'requirements', origin: 'agent' }])
 })
+
+test.each(['requirements', 'rule', 'bible'] as const)(
+	'recovers a %s approval interrupted after writing its first file',
+	async (kind) => {
+		const file = projectFiles.work(ref.volumeId, ref.workId)
+		const scope = { level: 'series' } as const
+		const character = projectFiles.character(scope, 'ada')
+		const location = projectFiles.location(scope, 'room')
+		const signal = new AbortController().signal
+		const createChat = () =>
+			new ChatService({
+				database: project.database,
+				workId: ref.workId,
+				cacheDir: directory,
+				mainModel() {
+					throw new Error('Network forbidden')
+				},
+				proposals: projectProposals(project, ref.workId),
+				emit() {},
+			})
+		const { prompt, payload, chapterIds } = await projectProposals(
+			project,
+			ref.workId,
+		).prepare(
+			kind === 'requirements'
+				? { kind, text: 'Use present tense.', reason: 'Tighter prose' }
+				: kind === 'rule'
+					? {
+							kind,
+							scope: 'work',
+							rule: 'No flashbacks.',
+							reason: 'Tighter prose',
+						}
+					: {
+							kind,
+							volumeId: ref.volumeId,
+							reason: 'Add settings',
+							changes: [
+								{
+									kind: 'character',
+									op: 'add',
+									entry: {
+										id: 'ada',
+										name: 'Ada',
+										aliases: [],
+										status: 'candidate',
+									},
+								},
+								{
+									kind: 'location',
+									op: 'add',
+									entry: {
+										id: 'room',
+										name: 'Room',
+										description: 'A room.',
+										status: 'candidate',
+									},
+								},
+							],
+						},
+			signal,
+		)
+		const id = 'approval-kill-point'
+		new ChatStore(project.database, ref.workId).recordStandaloneProposal(
+			{
+				id,
+				workId: ref.workId,
+				sessionId: null,
+				status: 'pending',
+				prompt,
+				payload,
+				chapterIds,
+			},
+			{
+				path: file.path,
+				revision: sourceRevision(
+					JSON.parse((await project.readFile(file.path)).toString()),
+				),
+				bases: [
+					{ kind: 'character', id: 'ada', revision: sourceRevision([]) },
+					{ kind: 'location', id: 'room', revision: sourceRevision([]) },
+				],
+			},
+		)
+		const decision = {
+			workId: ref.workId,
+			proposalId: id,
+			decision: { kind: 'approve' },
+		} as const
+		const chat = createChat()
+		const write = project.writeFile.bind(project)
+		vi.spyOn(project, 'writeFile').mockImplementation(async (path, content) => {
+			await write(path, content)
+			if (path === (kind === 'bible' ? character.path : file.path))
+				throw new Error('simulated process exit')
+		})
+		await expect(chat.resolve(decision, signal)).rejects.toThrow(
+			'simulated process exit',
+		)
+		if (kind === 'bible')
+			await expect(project.readFile(location.path)).rejects.toMatchObject({
+				code: 'ENOENT',
+			})
+		await chat.close()
+		for (let i = 0; i < 2; i++) {
+			project.close()
+			project = await Project.open(join(directory, 'project'))
+			const restarted = createChat()
+			try {
+				expect(await restarted.resolve(decision, signal)).toMatchObject({
+					status: 'resolved',
+					proposal: { status: 'approved' },
+				})
+				if (kind === 'bible') {
+					expect((await project.read(character)).entries).toMatchObject([
+						{ id: 'ada' },
+					])
+					expect((await project.read(location)).entries).toMatchObject([
+						{ id: 'room' },
+					])
+				} else {
+					const { settings } = await project.read(file)
+					if (kind === 'requirements')
+						expect(settings.requirements).toBe('Use present tense.')
+					else expect(settings.rules).toEqual(['No flashbacks.'])
+					expect(
+						project.database
+							.prepare('SELECT count(*) AS n FROM history WHERE kind = ?')
+							.get(kind === 'rule' ? 'rules' : kind)?.n,
+					).toBe(1)
+					expect(
+						project.database
+							.prepare('SELECT settings_rev FROM work WHERE work_id = ?')
+							.get(ref.workId)?.settings_rev,
+					).toBe(1)
+				}
+				expect(
+					project.database
+						.prepare('SELECT count(*) AS n FROM file_write_intent')
+						.get()?.n,
+				).toBe(0)
+			} finally {
+				await restarted.close()
+			}
+		}
+	},
+)
 
 test('rule proposal validates scope, prepares with chapter impact, and appends the rule once', async () => {
 	const actions = projectProposals(project, ref.workId)

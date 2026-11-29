@@ -531,8 +531,13 @@ describe('reviewChapter', () => {
 		}
 	})
 
-	it.each(['conflict', 'syntax error', 'preset-induced syntax error'] as const)(
-		'lets the writer correct a revision batch with a %s before verifying fixes',
+	it.each([
+		'conflict',
+		'syntax error',
+		'preset-induced syntax error',
+		'empty correction',
+	] as const)(
+		'asks the writer to retry before verifying fixes: %s',
 		async (failure) => {
 			const draft = standardDraft()
 			const anchor = firstLineId(draft)
@@ -560,7 +565,9 @@ describe('reviewChapter', () => {
 								{
 									...replace,
 									nvs:
-										failure === 'syntax error' ? ': 坏行{unclosed' : ': 坏行',
+										failure === 'preset-induced syntax error'
+											? ': 坏行'
+											: ': 坏行{unclosed',
 								},
 								keep,
 							]
@@ -573,6 +580,8 @@ describe('reviewChapter', () => {
 							return answer(tool, { issues: [fidelityIssue()] })
 						if (tool === 'submit_revision') {
 							if (++submissions === 1) return answer(tool, { edits: badEdits })
+							if (failure === 'empty correction' && submissions === 2)
+								return answer(tool, { edits: [] })
 							feedback = JSON.stringify(context.messages)
 							return answer(tool, { edits: [replace, keep] })
 						}
@@ -595,7 +604,9 @@ describe('reviewChapter', () => {
 							}
 						: {}),
 				})
-				expect(submissions).toBe(2)
+				expect(submissions).toBe(failure === 'empty correction' ? 3 : 2)
+				if (failure === 'empty correction')
+					expect(feedback).toContain('Submit at least one edit')
 				expect(feedback).toContain('/edits')
 				expect(feedback).toMatch(
 					failure === 'conflict' ? /conflict.*lineId/i : /E_TAG/,
@@ -847,7 +858,7 @@ describe('reviewChapter', () => {
 		}
 	})
 
-	it('reruns revision rather than reusing the journal when the writer preset changes', async () => {
+	it('reruns revision rather than reusing the journal when the preset or compile options change', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'agrt-review-preset-'))
 		const db = openProjectDatabase(join(dir, 'project.db'), true)
 		try {
@@ -858,10 +869,11 @@ describe('reviewChapter', () => {
 			const blocker = fidelityIssue()
 			const draft = standardDraft()
 			const anchor = firstLineId(draft)
-			const runWithPreset = async (
+			const runWithOptions = async (
 				api: string,
 				preset: ReviewOptions['preset'],
 				replacementLine: string,
+				speakers = ['narrator', 'guide'],
 			) => {
 				let nextId = 0
 				const makeId = (size: number) =>
@@ -894,7 +906,7 @@ describe('reviewChapter', () => {
 					const base = options(api)
 					const outcome = await reviewChapter(chapter, draft, {
 						...base,
-						script: { ...base.script, makeId },
+						script: { ...base.script, makeId, speakers },
 						db,
 						workId: 'work-review',
 						preset,
@@ -911,7 +923,7 @@ describe('reviewChapter', () => {
 				temperature: 0.2,
 				replacements: [{ find: '山辺', replace: '山边' }],
 			}
-			const first = await runWithPreset(
+			const first = await runWithOptions(
 				'agrt-review-journal',
 				presetA,
 				': 补一行山辺描写',
@@ -920,24 +932,40 @@ describe('reviewChapter', () => {
 			expect(formatScene(first.outcome.scenes[0].scene)).toContain('山边描写')
 
 			// Same preset: all four runs reuse the journal.
-			const second = await runWithPreset(
+			const second = await runWithOptions(
 				'agrt-review-journal',
 				presetA,
 				': 不应执行',
 			)
 			expect(second.calls).toBe(0)
+			expect(second.outcome.revised).toBe(true)
+			expect(formatScene(second.outcome.scenes[0].scene)).toContain('山边描写')
 
 			// Changed preset: review lanes reuse, revision reruns (and verify sees updated sceneText).
-			const third = await runWithPreset(
+			const presetB = {
+				...presetA,
+				replacements: [{ find: '山辺', replace: '山际' }],
+			}
+			const third = await runWithOptions(
 				'agrt-review-journal',
-				{
-					...presetA,
-					replacements: [{ find: '山辺', replace: '山际' }],
-				},
-				': 补一行山辺描写',
+				presetB,
+				'guide: 补一行山辺描写',
 			)
 			expect(third.calls).toBe(2)
-			expect(formatScene(third.outcome.scenes[0].scene)).toContain('山际描写')
+			expect(formatScene(third.outcome.scenes[0].scene)).toContain(
+				'guide: 补一行山际描写',
+			)
+
+			// Removing the guide speaker invalidates the cached edit, not the review lanes.
+			const fourth = await runWithOptions(
+				'agrt-review-journal',
+				presetB,
+				': 补一行山辺旁白',
+				['narrator'],
+			)
+			expect(fourth.calls).toBe(2)
+			expect(fourth.outcome.needsAttention).toBe(false)
+			expect(formatScene(fourth.outcome.scenes[0].scene)).toContain('山际旁白')
 		} finally {
 			db.close()
 			await rm(dir, { recursive: true, force: true })

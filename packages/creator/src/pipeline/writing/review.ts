@@ -13,9 +13,9 @@ import {
 	type AgentEvent,
 	type AgentSpec,
 	pool,
-	type RejectedItem,
 	runAgent,
 	runStructured,
+	type Verdict,
 } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import {
@@ -193,6 +193,7 @@ export type RevisionEdit = {
 	issueIds: string[]
 }
 export type RevisionOutput = { edits: RevisionEdit[] }
+type VerifiedRevisionOutput = RevisionOutput & { patches?: string[] }
 
 const verificationOutputSchema = obj({
 	results: arr(
@@ -586,13 +587,17 @@ type RevisionInput = {
 	}[]
 	lineIds: readonly string[]
 	preset?: RevisionPresetInput
+	script: Omit<CompileOptions, 'makeId' | 'speakers' | 'customMarks'> & {
+		speakers: string[]
+		customMarks?: string[]
+	}
 }
 
 const revisePrompt = loadPrompt('writing.revise-scene')
 
 function revisionSpec(
 	outputTokens: number | undefined,
-): Omit<AgentSpec<RevisionInput, RevisionOutput>, 'scope'> {
+): Omit<AgentSpec<RevisionInput, VerifiedRevisionOutput>, 'scope'> {
 	return {
 		prompt: revisePrompt.ref,
 		role: 'writing',
@@ -629,6 +634,7 @@ function revisionSpec(
 			'Repair exactly what the findings demand and submit the line edits through the submit_revision tool.',
 		tools: [],
 		output: revisionOutputSchema,
+		verify: verifyRevision,
 		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },
 		onExhausted: 'escalate',
 	}
@@ -637,16 +643,13 @@ function revisionSpec(
 function verifyRevision(
 	output: RevisionOutput,
 	input: RevisionInput,
-	compileOptions: CompileOptions,
-): {
-	scene?: CompiledScene['scene']
-	rejected: RejectedItem[]
-} {
+): Verdict<VerifiedRevisionOutput> {
 	const lines = new Set(input.lineIds)
 	const issueIds = new Set(input.issues.map(({ id }) => id))
 	const anchors = new Set<string>()
 	const problems: string[] = []
 	const reject = (reason: string) => ({
+		accepted: { edits: [] },
 		rejected: [
 			{
 				item: output.edits,
@@ -683,10 +686,8 @@ function verifyRevision(
 				`${pointer}: every edit must reference at least one finding in issueIds`,
 			)
 	}
-	// The kernel merges accepted values across submissions. Reject the entire
-	// batch so it only ever applies the exact set of edits that passed compile.
 	if (problems.length) return reject(problems.join('\n'))
-	if (!output.edits.length) return { rejected: [] }
+	if (!output.edits.length) return reject('Submit at least one edit.')
 	const patched = applyRevisionEdits(
 		input.sceneText,
 		output.edits.map((edit) =>
@@ -698,7 +699,12 @@ function verifyRevision(
 					},
 		),
 	)
-	const trial = compileScript(patched, compileOptions)
+	// Preflight with local IDs; only the chosen patch uses the real allocator.
+	let nextId = 0
+	const trial = compileScript(patched, {
+		...input.script,
+		makeId: (bytes) => (nextId++).toString(16).padStart(bytes * 2, '0'),
+	})
 	if (!trial.ok) {
 		const errors = trial.diagnostics.filter(({ code }) => code.startsWith('E_'))
 		return reject(
@@ -707,7 +713,8 @@ function verifyRevision(
 	}
 	if (trial.scenes.length !== 1)
 		return reject('The patched draft must contain exactly one scene.')
-	return { scene: trial.scenes[0].scene, rejected: [] }
+	// Store each validated patch as one item so kernel merging cannot mix edits.
+	return { accepted: { edits: [], patches: [patched] }, rejected: [] }
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,6 +1119,12 @@ export async function reviewChapter(
 	})
 
 	// --- fix + verify loop per scene, verify rounds bounded -----------------
+	const { makeId, speakers, customMarks, ...scriptOptions } = options.script
+	const script = {
+		...scriptOptions,
+		speakers: [...speakers],
+		customMarks: customMarks ? [...customMarks] : undefined,
+	}
 	for (const state of states) {
 		if (!state.open.length) continue
 		for (let round = 1; round <= maxVerifyRounds; round++) {
@@ -1129,6 +1142,12 @@ export async function reviewChapter(
 					...(issue.suggestedFix ? { suggestedFix: issue.suggestedFix } : {}),
 				})),
 				lineIds: lineIdsOf(state.scene),
+				// Compile settings participate in the revision journal's input hash.
+				script: {
+					...script,
+					paragraphIds: paragraphs.map(({ id }) => id),
+					sceneIds: state.scene.id ? [state.scene.id] : undefined,
+				},
 				...(options.preset
 					? {
 							preset: {
@@ -1148,30 +1167,9 @@ export async function reviewChapter(
 						}
 					: {}),
 			}
-			const compileOptions: CompileOptions = {
-				...options.script,
-				paragraphIds: paragraphs.map(({ id }) => id),
-				sceneIds: state.scene.id ? [state.scene.id] : undefined,
-			}
-			let revisedScene: CompiledScene['scene'] | undefined
 			const revision = await runStructured(
 				{
 					...revisionSpec(options.preset?.maxTokens),
-					verify(output, input) {
-						// A provider may emit multiple tool calls in the same turn.
-						// Keep only the first complete batch, not a merge of batches.
-						if (revisedScene) return { accepted: { edits: [] }, rejected: [] }
-						const { scene, rejected } = verifyRevision(
-							output,
-							input,
-							compileOptions,
-						)
-						revisedScene = scene
-						return {
-							accepted: rejected.length ? { edits: [] } : output,
-							rejected,
-						}
-					},
 					scope: {
 						workId: options.workId,
 						stage: 'review',
@@ -1188,19 +1186,20 @@ export async function reviewChapter(
 				state.failed = true
 				break
 			}
-			if (revision.status === 'escalated' || !revision.value.edits.length) {
+			const patched =
+				revision.status === 'escalated'
+					? undefined
+					: revision.value.patches?.[0]
+			if (!patched) {
 				state.failed = true
 				break
 			}
-			// Journal reuse skips the verifier; recheck against current compile options.
-			const scene =
-				revisedScene ??
-				verifyRevision(revision.value, revisionInput, compileOptions).scene
-			if (!scene) {
+			const trial = compileScript(patched, { ...revisionInput.script, makeId })
+			if (!trial.ok || trial.scenes.length !== 1) {
 				state.failed = true
 				break
 			}
-			state.scene = scene
+			state.scene = trial.scenes[0].scene
 			state.sceneText = formatScene(state.scene)
 			state.revised = true
 
@@ -1259,7 +1258,8 @@ export async function reviewChapter(
 	if (anyRevised) {
 		const text = states.map((state) => state.sceneText).join('\n\n')
 		const compiled = compileScript(text, {
-			...options.script,
+			...script,
+			makeId,
 			paragraphIds: chapter.paragraphs.map(({ id }) => id),
 			previous: draft.scenes.map(({ scene }) => scene),
 			sceneIds: draft.scenes

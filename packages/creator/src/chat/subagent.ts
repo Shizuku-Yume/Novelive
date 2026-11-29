@@ -28,12 +28,14 @@ import { usagePhase } from '../usage/index.js'
  * has independent sides — and receives back only structured Findings; the
  * specialist's own conversation never enters the controller's transcript, so
  * no output escaping is needed. Each specialist runs on the agent kernel
- * (`runAgent`) with the session's read-only tools, a 15-turn budget with the
+ * (`runAgent`) with role-specific read-only tools, a 15-turn budget with the
  * same soft reminder and forced finish as every kernel run. The journal scope
  * key hashes the brief (role + task + scope ids + known facts), so a dispatch
  * the controller repeats verbatim — after a retry or a branched resend —
- * reuses the earlier findings instead of spending the model again, while any
- * change to the brief re-investigates against current project state.
+ * reuses the earlier findings instead of spending the model again. Reuse also
+ * requires every read the specialist made to return the same result today (the
+ * kernel replays them), so editing a script, rule or bible entry it read
+ * re-investigates, as does any change to the brief.
  */
 
 export type SubagentRole =
@@ -46,6 +48,14 @@ export const subagentRoles: readonly SubagentRole[] = [
 	'continuity_checker',
 	'bible_auditor',
 ]
+
+const sourceTools = ['get_work_overview', 'search_source', 'read_source']
+const bibleTools = ['search_bible', 'read_bible_entry']
+const specialistTools: Record<SubagentRole, ReadonlySet<string>> = {
+	investigator: new Set([...sourceTools, 'read_script', ...bibleTools]),
+	continuity_checker: new Set([...sourceTools, 'read_script']),
+	bible_auditor: new Set([...sourceTools, ...bibleTools]),
+}
 
 const subagentPromptIds: Record<SubagentRole, string> = {
 	investigator: 'chat.investigator',
@@ -142,32 +152,27 @@ function subagentSpec(
 		finishTool: {
 			name: 'submit_findings',
 			description:
-				'Submit structured findings: claims with their evidence ids, plus questions the investigation could not answer. Partial submissions are merged.',
+				'Submit structured findings: claims with the ev: evidence handles returned by your read tools, plus open questions. Partial submissions are merged.',
 		},
 		system: (input) => [
 			{ title: 'role', body: prompt.render({ language: input.language }) },
 		],
-		context: (input) => [
-			{
-				type: 'text',
-				text: [
-					`Goal:\n${input.goal}`,
-					...(input.scopeIds.length
-						? [
-								`In scope (start here; widen only when the goal requires it):\n${input.scopeIds.map((id) => `- ${id}`).join('\n')}`,
-							]
-						: []),
-					...(input.knownFacts.length
-						? [
-								`Facts the controller already established (do not re-verify unless they bear on the goal):\n${input.knownFacts.map((fact) => `- ${fact}`).join('\n')}`,
-							]
-						: []),
-				].join('\n\n'),
-			},
-		],
-		task: () =>
-			'Investigate the goal with the read-only tools and submit your findings through the submit_findings tool.',
-		tools,
+		context: (input) =>
+			[
+				input.scopeIds.length
+					? `Suggested starting points within this work (not permissions):\n${input.scopeIds.map((id) => `- ${id}`).join('\n')}`
+					: '',
+				input.knownFacts.length
+					? `Facts the controller already established (do not re-verify unless they bear on the goal):\n${input.knownFacts.map((fact) => `- ${fact}`).join('\n')}`
+					: '',
+			]
+				.filter(Boolean)
+				.map((text) => ({ type: 'text' as const, text })),
+		allowInitialContextTruncation: true,
+		task: ({ goal }) =>
+			`Goal:\n${goal}\n\nInvestigate with the available read-only tools and submit findings through submit_findings.`,
+		tools: tools.filter(({ name }) => specialistTools[role].has(name)),
+		verifyReadsOnReuse: true,
 		output: findingsOutputSchema,
 		budget: { turns: 15, softAt: 11 },
 		onExhausted: 'finalize',
@@ -199,10 +204,12 @@ export async function runSubagent(
 	// The journal scope key pins the brief, not the call site: hashing the
 	// canonical dispatch fields (same passKey pattern as draft_rules) means a
 	// byte-identical brief reuses the finished run whatever tool call or
-	// session dispatched it, and a reworded brief re-investigates.
+	// session dispatched it — as long as the sources it read are unchanged —
+	// and a reworded brief re-investigates.
 	const briefKey = createHash('sha256')
 		.update(
 			JSON.stringify({
+				prompt: loadPrompt(subagentPromptIds[dispatch.role]).body,
 				role: dispatch.role,
 				task: dispatch.task,
 				scopeIds: dispatch.scopeIds ?? [],

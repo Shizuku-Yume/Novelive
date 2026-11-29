@@ -14,9 +14,9 @@ import { synthesisFiles, synthesisInputFingerprint } from '../index'
  * Series preparation (spec §4.2 step 6): synthesis proceeds in volume order —
  * volume N+1's patch is authored against a bible that already carries volume
  * N's entries — but the expensive part of preparation (per-chapter previews)
- * is independent per volume, so volume N+1's preview overlaps volume N's
- * synthesis. Chapter text is read lazily inside each volume task so peak
- * memory stays proportional to one volume, not the series.
+ * is independent per volume. Preview the current volume and at most one
+ * upcoming unskipped volume, so chapter reads and previews can overlap
+ * synthesis without loading the whole series.
  *
  * There is no bible-changed retry loop: every model unit of synthesis is
  * input-hashed in the run journal, so a volume re-run reuses every entity
@@ -63,125 +63,90 @@ async function prepareSeriesVolumes(
 		}),
 	)
 
-	// Preview pipeline: every volume's chapter reads + previews start
-	// immediately (bounded internally by the text concurrency pool); synthesis
-	// chains in volume order behind the previous volume's publication. Each
-	// volume's synthesis awaits only its own previews, so while volume N is
-	// synthesizing, volume N+1's chapters are already previewing.
 	const localAbort = new AbortController()
 	const signal = options.signal
 		? AbortSignal.any([options.signal, localAbort.signal])
 		: localAbort.signal
-	type Prepared = Awaited<ReturnType<typeof prepareChapters>>
-	const prepared: (Promise<Prepared> | undefined)[] = series.volumeIds.map(
-		(volumeId, index) => {
-			if (skips[index]) return undefined
-			const promise = prepareChapters(project, volumeId, {
-				...options,
-				signal,
-				language: languages[index],
-			})
-			// Avoid unhandled rejections when an earlier volume throws and the
-			// sequential synthesis chain never reaches later prepared promises.
-			promise.catch(() => {})
-			return promise
-		},
-	)
+	const startPreview = (index: number) => {
+		const preview = prepareChapters(project, series.volumeIds[index], {
+			...options,
+			signal,
+			language: languages[index],
+		})
+		// A lookahead can reject before its turn to be awaited.
+		void preview.catch(() => {})
+		return preview
+	}
 
+	let lookahead: ReturnType<typeof startPreview> | undefined
 	try {
 		const digestsByVolume = new Map<string, VolumeDigest>()
-		let chain: Promise<void> = Promise.resolve()
-		const completions: Promise<void>[] = []
 		for (const [index, volumeId] of series.volumeIds.entries()) {
-			if (skips[index]) {
-				// Skipped volumes still contribute their existing digest to the
-				// context of later volumes, in volume order.
-				chain = chain.then(async () => {
-					const digest = await optionalFile(() =>
-						project.read(projectFiles.digest(volumeId)),
-					)
-					if (digest) digestsByVolume.set(volumeId, digest)
-				})
-				continue
+			signal.throwIfAborted()
+			let digested: Awaited<ReturnType<typeof startPreview>> | undefined
+			if (!skips[index]) {
+				const current = lookahead ?? startPreview(index)
+				const nextIndex = skips.indexOf(false, index + 1)
+				lookahead = nextIndex === -1 ? undefined : startPreview(nextIndex)
+				digested = await current
 			}
-			const volume = volumes[index]
-			const synthesize = async (): Promise<void> => {
-				const ready = await prepared[index]
-				if (!ready) return
-				const digested = await ready
-				const digest = await optionalFile(() =>
-					project.read(projectFiles.digest(volumeId)),
-				)
-				if (digest) digestsByVolume.set(volumeId, digest)
-				if (!digested.chapterIds.length) return
-				const previousDigests = series.volumeIds
-					.slice(0, index)
-					.flatMap((id) => {
-						const found = digestsByVolume.get(id)
-						return found ? [found] : []
-					})
-				const workId = volume.workIds[0]
-				const existingResult = !options.rerun
-					? await optionalFile(() =>
-							project.read(synthesisFiles(volumeId).result),
-						)
-					: undefined
-				const expectedFingerprint = synthesisInputFingerprint({
-					previews: digested.previews,
-					digestSummary: digest?.summary.trim() ?? '',
-					previousDigests,
+			const digest = await optionalFile(() =>
+				project.read(projectFiles.digest(volumeId)),
+			)
+			if (digest) digestsByVolume.set(volumeId, digest)
+			if (!digested?.chapterIds.length) continue
+
+			const previousDigests = series.volumeIds.slice(0, index).flatMap((id) => {
+				const found = digestsByVolume.get(id)
+				return found ? [found] : []
+			})
+			const workId = volumes[index].workIds[0]
+			const existingResult = !options.rerun
+				? await optionalFile(() =>
+						project.read(synthesisFiles(volumeId).result),
+					)
+				: undefined
+			const expectedFingerprint = synthesisInputFingerprint({
+				previews: digested.previews,
+				digestSummary: digest?.summary.trim() ?? '',
+				previousDigests,
+				language: languages[index],
+				requirements: options.requirements,
+				model: options.synthesisConnection.model,
+				incremental: options.incremental ?? index > 0,
+			})
+			const canReuse =
+				existingResult !== undefined &&
+				!existingResult.failures?.length &&
+				existingResult.chapters.length === digested.chapterIds.length &&
+				existingResult.chapters.every(
+					(chapter, chapterIndex) =>
+						chapter.chapterId === digested.chapterIds[chapterIndex],
+				) &&
+				existingResult.inputFingerprint === expectedFingerprint
+			const run = () =>
+				synthesizePreparedVolume(project, volumeId, digested, {
+					...options,
+					signal,
 					language: languages[index],
-					requirements: options.requirements,
-					model: options.synthesisConnection.model,
+					previousDigests,
 					incremental: options.incremental ?? index > 0,
 				})
-				const canReuse =
-					existingResult !== undefined &&
-					!existingResult.failures?.length &&
-					existingResult.chapters.length === digested.chapterIds.length &&
-					existingResult.chapters.every(
-						(chapter, chapterIndex) =>
-							chapter.chapterId === digested.chapterIds[chapterIndex],
-					) &&
-					existingResult.inputFingerprint === expectedFingerprint
-				const run = () =>
-					synthesizePreparedVolume(project, volumeId, digested, {
-						...options,
-						signal,
-						language: languages[index],
-						previousDigests,
-						incremental: options.incremental ?? index > 0,
-					})
-				const result = canReuse
-					? {
-							previews: digested.previews,
-							digests: digested.digests,
-							synthesis: existingResult,
-						}
-					: workId
-						? await withUsage(project, workId, 'synthesize', run)
-						: await run()
-				await options.onReady?.(volumeId, result)
-			}
-			chain = chain.then(synthesize)
-			completions.push(chain)
+			const result = canReuse
+				? {
+						previews: digested.previews,
+						digests: digested.digests,
+						synthesis: existingResult,
+					}
+				: workId
+					? await withUsage(project, workId, 'synthesize', run)
+					: await run()
+			await options.onReady?.(volumeId, result)
 		}
-		await settleSeries(completions)
 	} catch (error) {
 		localAbort.abort()
 		throw error
 	} finally {
-		await Promise.allSettled(
-			prepared.filter(
-				(promise): promise is Promise<Prepared> => promise !== undefined,
-			),
-		)
-	}
-}
-
-async function settleSeries(completions: readonly Promise<void>[]) {
-	const results = await Promise.allSettled(completions)
-	for (const result of results) {
-		if (result.status === 'rejected') throw result.reason
+		await lookahead?.catch(() => {})
 	}
 }

@@ -795,6 +795,7 @@ export function chapterWorker(
 					fetch,
 					customMarks: scriptOptions.customMarks,
 					signal: ctx.signal,
+					...(ctx.execution ? { execution: ctx.execution } : {}),
 					db: project.database,
 					workId: work.workId,
 					chapterId: ctx.chapterId,

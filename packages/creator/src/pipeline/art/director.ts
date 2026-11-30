@@ -29,6 +29,7 @@ import {
 	type LoadedPrompt,
 	loadPrompt,
 	pool,
+	type RunExecution,
 	runAgent,
 } from '../../agent/index.js'
 import {
@@ -971,6 +972,8 @@ export async function directChapterArt(
 		fetch?: typeof globalThis.fetch
 		db?: DatabaseSync
 		signal?: AbortSignal
+		/** Stage execution shared with the scheduler: one retry owner and budget for every scene. */
+		execution?: RunExecution
 		workId?: string
 		chapterId?: string
 		concurrency?: number
@@ -1008,7 +1011,11 @@ export async function directChapterArt(
 	const prompt = loadPrompt('art.director')
 	const nonExplicitPrompt = loadPrompt('art.director-non-explicit')
 	const model = buildTextModel(options.main)
-	const stream = createTextStream({ fetch: options.fetch })
+	const execution = options.execution
+	const stream = createTextStream({
+		fetch: options.fetch,
+		...(execution ? { execution, retryOwner: 'transport' as const } : {}),
+	})
 	const ctx: AgentContext = {
 		model,
 		stream: (current, context, streamOptions) =>
@@ -1017,11 +1024,23 @@ export async function directChapterArt(
 					...streamOptions,
 					apiKey: options.main.apiKey,
 					signal: options.signal,
+					...(execution ? { execution } : {}),
 				} as Parameters<typeof stream>[2]),
 			),
 		apiKey: options.main.apiKey,
 		...(options.db !== undefined ? { db: options.db } : {}),
 		...(options.signal !== undefined ? { signal: options.signal } : {}),
+		...(execution
+			? {
+					policy: {
+						retryOwner: execution.retryOwner,
+						maxRetries: execution.remainingRetries(),
+						...(execution.remainingMs() !== undefined
+							? { deadlineMs: execution.remainingMs() }
+							: {}),
+					},
+				}
+			: {}),
 	}
 
 	const sceneTexts = scenes.map((scene) => formatScript([scene]).trimEnd())

@@ -26,7 +26,10 @@ import {
 	productionBible,
 	productionModels,
 } from '../../packages/creator/src/project/production-worker'
-import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
+import {
+	ChapterScheduler,
+	transientRetries,
+} from '../../packages/creator/src/scheduler/chapter'
 import {
 	chapterImageBudget,
 	quoteSpend,
@@ -2248,4 +2251,50 @@ test('closeLedger swallows model errors as needs-attention but rethrows cancella
 			return new Response('', { status: 500 })
 		}),
 	).rejects.toThrow(/cancelled|abort/i)
+})
+
+test('the default scheduler shares one retry budget with the art director transport', async () => {
+	const { projectDir, workId } = await fixture()
+	using project = await Project.open(projectDir)
+	const work = await project.read(projectFiles.work('v0001', workId))
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	let requests = 0
+	const fetch: typeof globalThis.fetch = async () => {
+		requests += 1
+		return Response.json(
+			{ error: { message: 'temporarily unavailable' } },
+			{ status: 503, headers: { 'retry-after': '0' } },
+		)
+	}
+	const { worker } = chapterWorker(
+		project,
+		'v0001',
+		work,
+		await productionModels(config),
+		{ fetch },
+	)
+	const chapterId = work.chapterIds[0]
+	await project.writeFile(
+		`source/production/${chapterId}/draft.nvs`,
+		'scene 纸船\nsource p0001\n\n: 暮色中，一只纸船从桥下漂过。\n',
+	)
+	const queue = new ChapterScheduler(project.database, {
+		...worker,
+		async write() {},
+		async review() {},
+	})
+	project.tasks.registerWork({ workId, title: work.title })
+	try {
+		queue.start(workId, [chapterId])
+		queue.confirmVisual(workId)
+		await queue.idle()
+		expect(queue.snapshot(workId).chapters[0]).toMatchObject({
+			step: 'stage',
+			issue: { kind: 'network' },
+		})
+		expect(requests).toBe(1 + transientRetries)
+	} finally {
+		queue.dispose()
+	}
 })

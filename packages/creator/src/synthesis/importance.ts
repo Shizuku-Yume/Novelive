@@ -171,6 +171,7 @@ function spec(): Omit<AgentSpec<AdjudicationInput, VerdictOutput>, 'scope'> {
 			'Judge every borderline candidate against the inclusion rule and submit all verdicts through the submit_importance_verdicts tool.',
 		tools: [],
 		output: verdictSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const expected = new Map(
 				input.candidates.map((candidate) => [candidate.id, candidate]),

@@ -232,6 +232,7 @@ function subagentSpec(
 		tools: tools.filter(({ name }) => specialistTools[role].has(name)),
 		verifyReadsOnReuse: true,
 		output: findingsOutputSchema,
+		verifierVersion: '1',
 		verifyReadEvidence: (findings, evidenceIds) => {
 			const accepted: Findings = { ...findings, claims: [] }
 			const rejected: {

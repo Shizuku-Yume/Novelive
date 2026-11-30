@@ -9,6 +9,7 @@ import type { CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
 import { Project } from '../project'
 
+export { estimateTokens } from './reservation.js'
 export type {
 	ModelPrice,
 	TaskBudget,
@@ -20,7 +21,6 @@ export {
 	defaultChatTaskBudget,
 	TaskBudgetError,
 } from './task-budget.js'
-export { estimateTokens } from './reservation.js'
 
 type Phase = ProductionUsage['phase']
 const context = new AsyncLocalStorage<{

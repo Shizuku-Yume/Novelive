@@ -130,6 +130,7 @@ const segmentSpec: Omit<AgentSpec<SegmentInput, SegmentOutput>, 'scope'> = {
 		'Read the text and submit the reading notes through the submit_preview tool.',
 	tools: [],
 	output: segmentOutputSchema,
+	verifierVersion: '1',
 	verify: (output, input) => {
 		const known = new Set(input.segment.paragraphs.map(({ id }) => id))
 		const rejected: { item: unknown; pointer: string; reason: string }[] = []

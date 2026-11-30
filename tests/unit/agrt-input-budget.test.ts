@@ -52,12 +52,14 @@ test('remainingInputTokens subtracts measured conversation tokens from the windo
 	const narrow = remainingInputTokens(messages, 8192, 4096)
 	expect(wide).toBeGreaterThan(narrow)
 	// The allowance difference is the window difference minus the
-	// reply-reserve difference: both quotas derive from the context window.
+	// reply-reserve and estimator-margin differences: every quota derives
+	// from the context window.
 	expect(wide - narrow).toBe(
 		128_000 -
 			8192 -
 			(Math.min(4096, Math.floor(128_000 / 8)) -
-				Math.min(4096, Math.floor(8192 / 8))),
+				Math.min(4096, Math.floor(8192 / 8))) -
+			(Math.ceil(128_000 / 16) - Math.ceil(8192 / 16)),
 	)
 })
 
@@ -227,4 +229,43 @@ test('boundedTextEnd never splits a surrogate pair', () => {
 test('boundedTextEnd returns 0 when even the first chunk exceeds the token budget', () => {
 	const end = boundedTextEnd('证据'.repeat(500), 0, Number.POSITIVE_INFINITY, 1)
 	expect(end).toBe(0)
+})
+
+test('fitAgentInput errors instead of letting input eat into the reply reserve', () => {
+	// A conversation whose measured input leaves less than the window-derived
+	// reply reserve (reserve plus the estimator margin) must fail as
+	// context_limit — never return a silently clamped near-zero output budget.
+	// 证据 repeats tokenize densely, so the probe sizes below bracket the
+	// boundary of window 4096 with a 512 reply reserve and its margin.
+	const probe = (chars: number) =>
+		fitAgentInput(
+			normalizeContext({
+				messages: [
+					{
+						role: 'user',
+						content: [{ type: 'text', text: '证据'.repeat(chars) }],
+						timestamp: 0,
+					},
+				],
+			}),
+			4096,
+			512,
+		)
+	// Small enough to fit: the reply output is never clamped below the
+	// window-derived reserve.
+	const fitting = probe(500)
+	expect(fitting).not.toBeNull()
+	expect(fitting?.output).toBeGreaterThanOrEqual(reservedReplyTokens(4096, 512))
+	// Large enough that the input plus the reply reserve overruns the window
+	// and nothing shrinkable exists: an explicit miss, not a squeezed output.
+	expect(probe(20_000)).toBeNull()
+	// The margin zone in between never yields an output smaller than the
+	// reserve: any non-null result keeps the full reply room.
+	for (const chars of [1000, 1500, 2000, 2500, 3000]) {
+		const fitted = probe(chars)
+		if (fitted !== null)
+			expect(fitted.output).toBeGreaterThanOrEqual(
+				reservedReplyTokens(4096, 512),
+			)
+	}
 })

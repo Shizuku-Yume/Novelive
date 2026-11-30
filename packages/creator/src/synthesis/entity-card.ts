@@ -388,11 +388,12 @@ function cardSpec(): Omit<
 		system: (input) => [
 			{ title: 'role', body: cardPrompt.render({ language: input.language }) },
 		],
-		context: (input) => renderCardContext(input, false),
+		context: (input) => renderCardContext(input, true),
 		task: (input) =>
 			`Investigate the source text for ${input.entity.name} with the tools, then submit the reference card through the submit_entity_card tool.`,
 		output: cardOutputSchema,
 		verify: (output, input) => verifyCard(output, input),
+		verifierVersion: '1',
 		budget: { turns: 8, softAt: 5 },
 		onExhausted: 'finalize',
 	}

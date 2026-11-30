@@ -110,6 +110,7 @@ function screeningSpec(
 			'Classify the illustration and submit the verdict through the submit_screening tool.',
 		tools: [],
 		output: classification,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			// An invented character id is dropped rather than rejected: the label
 			// verdict itself is still sound, and the human selects references.

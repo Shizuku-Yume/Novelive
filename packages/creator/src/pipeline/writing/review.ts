@@ -452,6 +452,7 @@ function fidelitySpec(
 			'Review the fidelity of the draft against its source and submit the verified issues through the submit_review tool.',
 		tools: fidelityTools(chapter, inScene),
 		output: fidelityOutputSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const lines = new Set(input.lineIds)
 			const accepted: FidelitySubmission[] = []
@@ -538,6 +539,7 @@ function styleSpec(): Omit<AgentSpec<StyleInput, StyleOutput>, 'scope'> {
 			'Review the prose style of the scene and submit the findings through the submit_style_review tool.',
 		tools: [],
 		output: styleOutputSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const lines = new Set(input.lineIds)
 			const accepted: StyleSubmission[] = []
@@ -641,6 +643,7 @@ function revisionSpec(
 			'Repair exactly what the findings demand and submit the line edits through the submit_revision tool.',
 		tools: [],
 		output: revisionOutputSchema,
+		verifierVersion: '1',
 		verify: verifyRevision,
 		submissionMode: 'atomic',
 		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },
@@ -788,6 +791,7 @@ function verificationSpec(): Omit<
 			'Judge each finding against the revised lines and submit the verdicts through the verify_fixes tool.',
 		tools: [],
 		output: verificationOutputSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const ids = new Set(input.findings.map(({ id }) => id))
 			const seen = new Set<string>()

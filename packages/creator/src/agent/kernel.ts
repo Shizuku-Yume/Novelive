@@ -23,6 +23,7 @@ import {
 	textResultError,
 } from '../models/text/index.js'
 import { SpendBudgetError } from '../usage/spend.js'
+import { FinishState, finishVerdict } from './finish-verdict.js'
 import { fitAgentInput, remainingInputTokens } from './input-budget.js'
 import {
 	AgentRunJournal,
@@ -30,9 +31,6 @@ import {
 	stableInputHash,
 	type ToolRead,
 } from './journal.js'
-import type { RunExecution, RunPolicy } from './policy.js'
-import { createRunExecution, isDeadlineAbortReason } from './policy.js'
-import { FinishState, finishVerdict } from './finish-verdict.js'
 import type {
 	AgentContext,
 	AgentSpec,
@@ -53,6 +51,8 @@ import {
 	reminderMessage,
 	renderSystem,
 } from './kernel-types.js'
+import type { RunExecution } from './policy.js'
+import { createRunExecution, isDeadlineAbortReason } from './policy.js'
 import { createAgentRunRecorder } from './run-recorder.js'
 import {
 	readsUnchanged,
@@ -62,6 +62,7 @@ import {
 
 // Entry re-exports: every public name kernel.ts owned before the split keeps
 // resolving here, so external importers of `agent/kernel.js` need no changes.
+export { stubOldToolResults } from './context-stub.js'
 export type {
 	AgentBudget,
 	AgentContext,
@@ -85,7 +86,6 @@ export type {
 export { AgentRunError } from './kernel-types.js'
 export type { AgentRunRecorder, RecordedRunOptions } from './run-recorder.js'
 export { liveAgentRunIds, startAgentRun } from './run-recorder.js'
-export { stubOldToolResults } from './context-stub.js'
 
 export function initialAgentPayloadBudget<I extends InputLike, O>(
 	spec: Omit<AgentSpec<I, O>, 'scope'>,
@@ -194,9 +194,11 @@ async function executeWithPolicy<I extends InputLike, O>(
 			? journal.reuse<O>(workId, spec.scope.key, inputHash)
 			: undefined
 	// A hit must still satisfy the CURRENT output contract: the freshly
-	// compiled schema parse plus both verifiers re-run over the stored value.
-	// A failing validation is a miss; an exception a verifier throws is not —
-	// it propagates out of the reuse check and the run surfaces the error.
+	// compiled schema parse plus verifyReadEvidence re-run over the stored
+	// value (verify does not re-run on hits — it is a per-submission pipeline,
+	// not a total output predicate). A failing validation is a miss; an
+	// exception a verifier throws is not — it propagates out of the reuse
+	// check and the run surfaces the error.
 	const hit =
 		journal &&
 		reused &&
@@ -720,4 +722,3 @@ async function executeWithPolicy<I extends InputLike, O>(
 	finalize('escalated', undefined, JSON.stringify(unresolved), reason)
 	return { status: 'escalated', reason, runId }
 }
-

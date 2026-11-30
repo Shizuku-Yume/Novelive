@@ -150,7 +150,14 @@ function inputAllowance(window: number, requestedOutput: number) {
 		throw new Error(
 			'fitAgentInput requires the positive context window of the target model.',
 		)
-	return window - reservedReplyTokens(window, requestedOutput)
+	// The window/16 term is estimator-error slack proportional to the window:
+	// inputTokens is an estimate, and where it undershoots the provider's real
+	// count the difference must not come out of the reply reserve.
+	return (
+		window -
+		reservedReplyTokens(window, requestedOutput) -
+		Math.ceil(window / 16)
+	)
 }
 
 export function remainingInputTokens(
@@ -240,12 +247,22 @@ export function fitAgentInput(
 		used += contentTokens(content) - before
 	}
 	if (used > limit) return null
+	// The reply room the window actually leaves after the measured
+	// conversation: when even the window-derived reserve does not fit, the
+	// model could not produce a meaningful finish submission, so the run
+	// fails as context_limit instead of silently clamping the output budget
+	// toward zero. The allowance already holds back the reserve plus a
+	// window-proportional estimator margin, so room is below the reserve
+	// only where measurement and shrink granularity diverge — this guard is
+	// what turns that residual squeeze into the explicit error.
+	const room = window - used
+	if (room < reservedReplyTokens(window, requestedOutput)) return null
 	return {
 		context: messages.every(
 			(message, index) => message === context.messages[index],
 		)
 			? context
 			: { ...context, messages },
-		output: Math.min(requestedOutput, window - used),
+		output: Math.min(requestedOutput, room),
 	}
 }

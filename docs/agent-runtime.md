@@ -290,7 +290,7 @@ contract = contractFingerprint(spec.output, spec.verifierVersion)
           = sha256(canonicalJSON({ schema: <finish 输出 schema 的 canonical JSON>, verifier: verifierVersion ?? null }))
 ```
 
-输出契约指纹进输入哈希：schema 或 verifier 语义变化都会让旧 run 的哈希不再命中。`verify`/`verifyReadEvidence` 函数无法序列化——spec 用显式 `verifierVersion` 字符串声明 verifier 语义版本，改 verifier 就升它（与 prompt.version 同一约定）。命中后内核仍然用**当前**编译的 schema parse 校验存储结果（shape 漂移=未命中），并对每个命中重跑 `verifyReadEvidence`（其判定是全量的：引用必须有 run 实际见过的证据支撑）。`verify` 不在命中路径上重跑——它是逐项提交管线而非全量输出谓词（verify 可以变换 accepted，例如 review 管线把已应用的 edits 替换为 patched 场景文本），对存储输出无法重放原始判定。校验失败=未命中；verifier 抛出的异常照常传播，复用检查失败即 run 失败。
+输出契约指纹进输入哈希：schema 或 verifier 语义变化都会让旧 run 的哈希不再命中。`verify`/`verifyReadEvidence` 函数无法序列化——spec 用显式 `verifierVersion` 字符串声明 verifier 语义版本，改 verifier 就升它（与 prompt.version 同一约定）：任何定义了 `verify` 或 `verifyReadEvidence` 的 spec 都必须声明 `verifierVersion`，verifier 语义每次变化都要递增它。命中后内核仍然用**当前**编译的 schema parse 校验存储结果（shape 漂移=未命中），并对每个命中重跑 `verifyReadEvidence`（其判定是全量的：引用必须有 run 实际见过的证据支撑）。`verify` 不在命中路径上重跑——它是逐项提交管线而非全量输出谓词（verify 可以变换 accepted，例如 review 管线把已应用的 edits 替换为 patched 场景文本），对存储输出无法重放原始判定。校验失败=未命中；verifier 抛出的异常照常传播，复用检查失败即 run 失败。
 
 canonical JSON：对象键排序、undefined 丢弃——结构相等的输入哈希相等。
 

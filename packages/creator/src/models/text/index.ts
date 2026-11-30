@@ -1,4 +1,5 @@
 export {
+	type RetryOwner,
 	TextModelError,
 	type TextModelErrorCode,
 	textResultError,

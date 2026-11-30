@@ -12,9 +12,9 @@ import type {
 	Usage,
 } from '@earendil-works/pi-ai'
 import type { Schema } from '@earendil-works/pi-schema'
-import { textResultError } from '../models/text/index.js'
+import { type RetryOwner, textResultError } from '../models/text/index.js'
 import { SpendBudgetError } from '../usage/spend.js'
-import type { RetryOwner, RunPolicy } from './policy.js'
+import type { RunPolicy } from './policy.js'
 
 export type PromptRef = { id: string; version: number }
 export type RoleSlot = 'fast' | 'main' | 'writing' | 'visual'

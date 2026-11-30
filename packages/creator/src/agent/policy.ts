@@ -1,13 +1,4 @@
-import type { TextModelErrorCode } from '../models/text/index.js'
-
-/**
- * Which orchestration layer owns automatic retries for a run:
- * - `transport`: `createTextStream` owns header + no-side-effect stream resends.
- * - `kernel`: `runAgent` owns whole-turn retries (for custom/raw streams).
- * - `scheduler`: `ChapterScheduler` owns persisted stage-boundary retries.
- * - `none`: no automatic retries (probes or caller-managed loops).
- */
-export type RetryOwner = 'transport' | 'kernel' | 'scheduler' | 'none'
+import type { RetryOwner, TextModelErrorCode } from '../models/text/index.js'
 
 /** Capabilities a model connection can be probed for and a role can require. */
 export type ModelCapability =

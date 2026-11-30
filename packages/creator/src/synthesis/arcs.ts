@@ -163,6 +163,7 @@ function spec(): Omit<AgentSpec<ArcsInput, ArcsOutput>, 'scope'> {
 			'Consolidate this volume into plot arcs, the volume-level timeline and the foreshadowing record, and submit them through the submit_volume_arcs tool.',
 		tools: [],
 		output: arcsOutputSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const chapterSet = new Set(
 				input.chapters.map(({ chapterId }) => chapterId),

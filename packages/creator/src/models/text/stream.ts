@@ -12,11 +12,7 @@ import {
 	isRetryableAssistantError,
 	retryDelayMs,
 } from '@earendil-works/pi-ai/utils/retry'
-import {
-	isDeadlineAbortReason,
-	type RetryOwner,
-	type RunExecution,
-} from '../../agent/policy.js'
+import { isDeadlineAbortReason, type RunExecution } from '../../agent/policy.js'
 import {
 	type ModelAttemptTrace,
 	modelAttemptTrace,
@@ -30,6 +26,7 @@ import {
 	descriptions,
 	errorFields,
 	failed,
+	type RetryOwner,
 	retryMetadata,
 	spendRefusals,
 	type TextModelErrorCode,

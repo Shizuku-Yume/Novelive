@@ -176,6 +176,7 @@ function verdictSpec(): Omit<AgentSpec<VerdictInput, Verdict>, 'scope'> {
 			'Judge whether these members are one entity or several, and submit the verdict through the submit_disambiguation tool.',
 		tools: [],
 		output: verdictSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const knownEvidence = new Set(
 				input.excerpts.map(

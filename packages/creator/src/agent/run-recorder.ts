@@ -10,7 +10,7 @@ import type {
 	RoleSlot,
 	RunScope,
 } from './kernel-types.js'
-import { noUsage, sumUsage, summarizeArguments } from './kernel-types.js'
+import { noUsage, summarizeArguments, sumUsage } from './kernel-types.js'
 import { agentWorkflowId, modelAttemptTrace } from './trace-context.js'
 
 export interface RecordedRunOptions {

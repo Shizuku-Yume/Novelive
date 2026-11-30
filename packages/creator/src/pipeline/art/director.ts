@@ -479,6 +479,7 @@ function sceneSpec(
 		task: (input) =>
 			`Stage this scene: inspect the registry with the tools, then submit every stage direction and the assets they use through submit_staging.${input.imageLimit !== undefined ? ` This chapter may use at most ${input.imageLimit} new provider images in total; the budget_status tool reports the current tally.` : ''}`,
 		output: stagingOutputSchema,
+		verifierVersion: '1',
 		verify: (output) => {
 			const rejected: { item: unknown; pointer: string; reason: string }[] = []
 			const lineIds: string[] = []

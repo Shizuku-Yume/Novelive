@@ -1,9 +1,21 @@
 import type { Api, AssistantMessage, Model, Usage } from '@earendil-works/pi-ai'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
-import type { RetryOwner } from '../../agent/policy.js'
 import type { SpendBudgetError } from '../../usage/spend'
 import { noUsage } from './usage.js'
+
+/**
+ * Which orchestration layer owns automatic retries for a run:
+ * - `transport`: `createTextStream` owns header + no-side-effect stream resends.
+ * - `kernel`: `runAgent` owns whole-turn retries (for custom/raw streams).
+ * - `scheduler`: `ChapterScheduler` owns persisted stage-boundary retries.
+ * - `none`: no automatic retries (probes or caller-managed loops).
+ *
+ * It lives beside the error types because retry attribution is part of the
+ * error contract (`TextModelError.retryOwner`); the policy layer above
+ * consumes it from here, keeping the import direction one-way.
+ */
+export type RetryOwner = 'transport' | 'kernel' | 'scheduler' | 'none'
 
 /**
  * Text-model error codes actually produced here: classified HTTP/stream

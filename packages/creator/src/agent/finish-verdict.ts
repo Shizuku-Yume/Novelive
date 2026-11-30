@@ -1,7 +1,7 @@
 import type {
+	AfterToolCallResult,
 	AgentToolCall,
 	AgentToolResult,
-	AfterToolCallResult,
 } from '@earendil-works/pi-agent-core'
 import type { CoercingValidator } from '@earendil-works/pi-schema'
 import type { AgentSpec, InputLike, Issue, Verdict } from './kernel-types.js'

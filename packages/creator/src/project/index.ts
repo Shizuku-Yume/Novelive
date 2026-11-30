@@ -2,17 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { renameSync } from 'node:fs'
 import {
 	access,
-	lstat,
 	mkdir,
 	readdir as readdirFs,
 	readFile,
-	readlink,
-	realpath,
 	rename,
 	rm,
 	writeFile,
 } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { compile } from '@earendil-works/pi-schema'
 import {
@@ -22,8 +19,8 @@ import {
 	type Series,
 	workSchema,
 } from '@novelive/format/model'
+import { assertRealpathContained, isProjectRelativePath } from '../containment'
 import { reconcileAuditedWrites } from '../editor/history/storage'
-import { isFsError } from '../fs-error'
 import {
 	backfillSourceIndex,
 	markSourceIndexBackfilled,
@@ -32,15 +29,8 @@ import {
 import { openProjectDatabase, ProjectTasks } from './database'
 import { ProjectError } from './error'
 
+export { isProjectRelativePath } from '../containment'
 export { ProjectError } from './error'
-
-export function isProjectRelativePath(relative: string) {
-	return relative
-		.split('/')
-		.every(
-			(part) => part && part !== '.' && part !== '..' && !/[\\:\0]/.test(part),
-		)
-}
 
 function projectPath(root: string, relative: string) {
 	if (!isProjectRelativePath(relative)) {
@@ -49,108 +39,27 @@ function projectPath(root: string, relative: string) {
 	return join(root, ...relative.split('/'))
 }
 
-function assertContained(root: string, resolved: string, relative: string) {
-	if (resolved !== root && !resolved.startsWith(`${root}${sep}`))
-		throw new Error(`Project path escapes the project directory: ${relative}`)
-}
-
-// Resolves symlinks of every existing component of `path` and verifies the
-// canonical result stays inside the canonical project root. Components that
-// do not exist yet cannot be symlinks, so walking stops at the deepest
-// existing ancestor and treats the remaining lexical tail as-is — except
-// when a tail component is itself a symlink: realpath reports ENOENT both
-// for a missing component and for a symlink whose target is missing or
-// unreachable, so each ENOENT component is lstat'd; a symlink resolves its
-// target lexically and the walk continues through the resolution, rejecting
-// whenever it leaves the root. Operations through a truly dangling link
-// fail at the filesystem anyway — this check exists so a link whose target
-// appears later can never redirect a write outside the project.
-async function assertProjectContainment(
-	root: string,
-	path: string,
-	relative: string,
-) {
-	const canonicalRoot = await realpath(root)
-	const segments: string[] = []
-	let existing = path
-	const redirects = new Set<string>()
-	for (;;) {
-		try {
-			const resolved = await realpath(existing)
-			assertContained(canonicalRoot, resolved, relative)
-			if (segments.length)
-				assertContained(canonicalRoot, join(resolved, ...segments), relative)
-			return
-		} catch (error) {
-			if (isFsError(error, 'ELOOP'))
-				// A symlink loop can never resolve to a real file, so no operation
-				// through it can succeed; rejecting it as a containment violation
-				// is both correct (the path is unusable) and safe (nothing inside
-				// the project can legitimately loop).
-				throw new Error(
-					`Project path escapes the project directory: ${relative}`,
-				)
-			if (!isFsError(error, 'ENOENT')) throw error
-			const link = await danglingSymlinkTarget(existing)
-			if (link !== undefined) {
-				// The component is a symlink realpath cannot resolve. Its parent
-				// chain physically exists (lstat just succeeded through it), so
-				// realpath of the parent cannot fail; resolving the target against
-				// the canonical parent matches kernel semantics exactly (a relative
-				// target climbs from the real directory, not the lexical spelling).
-				// The walk continues through the resolution. A resolution that
-				// revisits an earlier target is a symlink loop — realpath reports
-				// ELOOP only when the loop itself is reached, while a loop entered
-				// through a missing descendant surfaces as ENOENT, so the manual
-				// resolution must detect it or spin forever. Looping links are dead
-				// at the filesystem anyway, so rejecting loses nothing. A target
-				// outside the root is rejected; inside the root it is walked like
-				// any other path.
-				const parent = await realpath(dirname(existing))
-				const target = resolve(parent, link)
-				if (redirects.has(target))
-					throw new Error(
-						`Project path escapes the project directory: ${relative}`,
-					)
-				redirects.add(target)
-				assertContained(canonicalRoot, target, relative)
-				existing = target
-				continue
-			}
-			const parent = dirname(existing)
-			if (parent === existing) throw error
-			segments.unshift(existing.slice(parent.length + 1))
-			existing = parent
-		}
-	}
-}
-
-// The link target of `path` when it is a symlink realpath cannot resolve
-// (the target is missing or unreachable); undefined for anything else.
-// lstat does not follow the link, so a genuine symlink is distinguishable
-// from a missing component.
-async function danglingSymlinkTarget(path: string) {
-	try {
-		const stat = await lstat(path)
-		if (!stat.isSymbolicLink()) return undefined
-		return await readlink(path)
-	} catch (error) {
-		if (isFsError(error, 'ENOENT')) return undefined
-		throw error
-	}
-}
+const projectEscape = (relative: string) =>
+	new Error(`Project path escapes the project directory: ${relative}`)
 
 async function assertReadContained(root: string, relative: string) {
-	await assertProjectContainment(root, projectPath(root, relative), relative)
+	await assertRealpathContained(
+		root,
+		projectPath(root, relative),
+		relative,
+		projectEscape,
+	)
 }
 
 async function assertWriteContained(root: string, relative: string) {
 	// Writes create missing parent directories, so containment of the parent
 	// chain is what matters; the file itself never needs to exist.
-	await assertProjectContainment(
+	await assertRealpathContained(
 		root,
-		dirname(projectPath(root, relative)),
+		projectPath(root, relative),
 		relative,
+		projectEscape,
+		{ mode: 'write' },
 	)
 }
 

@@ -1,5 +1,10 @@
 import { inheritSpendGuard } from '../replay/index.js'
-import { isResponsesTerminal, quoteSpend, SpendBudgetError } from './spend.js'
+import {
+	isResponsesTerminal,
+	quoteSpend,
+	SpendBudgetError,
+	type SpendQuoteOptions,
+} from './spend.js'
 
 export type ModelPrice = {
 	/** USD per 1,000,000 input tokens. */
@@ -25,6 +30,12 @@ export type TaskBudgetLimits = {
 	maxCostUsd?: number
 	/** Optional per-model pricing table for USD cost tracking. */
 	pricing?: Readonly<Record<string, ModelPrice>>
+	/**
+	 * Explicit per-model billing declarations for reservation quoting (see
+	 * `SpendModelBilling` in `./spend.js`); undeclared models are billed by
+	 * the generic rules.
+	 */
+	modelBilling?: SpendQuoteOptions['modelBilling']
 }
 
 export const defaultChatTaskBudget = {
@@ -191,7 +202,10 @@ function observeStreamUsage(
 	})
 }
 
-async function quoteRequest(request: Request): Promise<{
+async function quoteRequest(
+	request: Request,
+	options?: SpendQuoteOptions,
+): Promise<{
 	tokens: number
 	images: number
 	model?: string
@@ -199,7 +213,7 @@ async function quoteRequest(request: Request): Promise<{
 	// No fallback estimation: `quoteSpend` (the `reserveTokenFields` tokenizer
 	// estimate) is the single token estimator. A request it cannot quote throws
 	// `SpendBudgetError` instead of being silently estimated.
-	const quoted = await quoteSpend(request)
+	const quoted = await quoteSpend(request, options)
 	let model: string | undefined
 	if ((request.headers.get('content-type') ?? '').includes('json')) {
 		// After a successful quote a JSON content-type body is known-valid JSON:
@@ -255,6 +269,9 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 	const maxImages = limits.maxImages ?? defaultChatTaskBudget.maxImages
 	const maxCostUsd = limits.maxCostUsd
 	const pricing = limits.pricing
+	const quoteOptions: SpendQuoteOptions | undefined = limits.modelBilling
+		? { modelBilling: limits.modelBilling }
+		: undefined
 
 	if (!isNonNegInt(maxRequests))
 		throw new TaskBudgetError(`请设置有效的 maxRequests（非负整数）`)
@@ -337,7 +354,7 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 				const signal = init?.signal ?? request.signal
 				signal?.throwIfAborted()
 
-				const quote = await quoteRequest(request)
+				const quote = await quoteRequest(request, quoteOptions)
 				signal?.throwIfAborted()
 
 				const price = quote.model ? pricing?.[quote.model] : undefined

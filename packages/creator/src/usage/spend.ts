@@ -16,12 +16,61 @@ export class SpendBudgetError extends Error {
 }
 
 /**
+ * Explicit per-model billing declarations. Every accounting parameter that
+ * depends on which model serves a request comes from this caller-supplied
+ * declaration — never from matching the model id string in this module
+ * (spec §2). Keys are exact model ids the caller knows it will use; a
+ * model without an entry is billed by the generic rules below.
+ */
+export type SpendModelBilling = {
+	/**
+	 * Reservation factor applied to the requested output tokens (default
+	 * 1). Models whose reported usage routinely overshoots the request —
+	 * agents that keep generating past `max_tokens` — need a factor large
+	 * enough that admissions conservatively cover the overshoot.
+	 */
+	outputOvershootFactor?: number
+	/**
+	 * Images reserved per requested generation count `n` (default 1).
+	 * Image models that return several output candidates per requested
+	 * image declare the multiplier here.
+	 */
+	imageOutputsPerRequest?: number
+	/**
+	 * Minimum tokens reserved per requested generation count `n` (default
+	 * 0). Image models with a flat per-request minimum bill declare it
+	 * here; the reservation is the larger of this floor and the per-image
+	 * reservation.
+	 */
+	imageMinTokensPerRequest?: number
+	/**
+	 * Flat tokens billed per image input part. When undeclared, image
+	 * inputs are billed by the size-based computation of the endpoint's
+	 * wire format (tile-based for OpenAI-style endpoints, area-based for
+	 * Anthropic-style endpoints).
+	 */
+	visionTokensPerImage?: number
+}
+
+/**
+ * The billing inputs of a quote: how much a request reserves before
+ * dispatch. `RunBudget` carries the same fields, so a budget can be
+ * passed wherever quote options are accepted.
+ */
+export type SpendQuoteOptions = {
+	/** Tokens reserved per image (default 7000). */
+	imageTokenReserve?: number
+	/** Per-model billing declarations; see `SpendModelBilling`. */
+	modelBilling?: Readonly<Record<string, SpendModelBilling>>
+}
+
+/**
  * Explicit per-run spending limits. Production runs without a budget
  * (`undefined`); evaluation harnesses and tests pass one explicitly.
  * Nothing in this module reads environment variables: the budget is the
  * single source of truth.
  */
-export type RunBudget = {
+export type RunBudget = SpendQuoteOptions & {
 	/** Hard cap on total tokens (input + output, cache traffic included). */
 	tokens: number
 	/** Hard cap on generated/edited images. */
@@ -32,13 +81,6 @@ export type RunBudget = {
 	 * admitted; in-flight requests still settle.
 	 */
 	softFraction?: number
-	/**
-	 * Per-model output overshoot reservation factor. Defaults to 5 for
-	 * `devin-swe-2-1` and 1 for everything else.
-	 */
-	outputOvershootFactors?: Readonly<Record<string, number>>
-	/** Tokens reserved per image (default 7000). */
-	imageTokenReserve?: number
 	/**
 	 * Run identifier scoping the reservation ledger. Reservations made
 	 * under the same run id are counted together.
@@ -76,21 +118,25 @@ function object(value: unknown): Record<string, unknown> {
 		: {}
 }
 
-function outputOvershootFactors(budget: RunBudget | undefined) {
-	const factors = budget?.outputOvershootFactors
-	if (!factors) return {}
-	if (Object.values(factors).some((factor) => !valid(factor) || factor < 1))
-		throw new SpendBudgetError(
-			'请将 outputOvershootFactors 设置为模型名到正整数的对象',
-		)
-	return factors
+function billingFor(
+	model: unknown,
+	options: SpendQuoteOptions | undefined,
+): SpendModelBilling {
+	if (typeof model !== 'string') return {}
+	const billing = options?.modelBilling?.[model]
+	if (!billing) return {}
+	for (const [field, value] of Object.entries(billing)) {
+		const minimum = field === 'imageMinTokensPerRequest' ? 0 : 1
+		if (!valid(value) || value < minimum)
+			throw new SpendBudgetError(
+				`请将 modelBilling.${field} 设置为不小于 ${minimum} 的整数`,
+			)
+	}
+	return billing
 }
 
-function outputFactor(model: unknown, budget?: RunBudget) {
-	const factors = outputOvershootFactors(budget)
-	if (typeof model === 'string' && Object.hasOwn(factors, model))
-		return factors[model] as number
-	return model === 'devin-swe-2-1' ? 5 : 1
+function outputFactor(model: unknown, options?: SpendQuoteOptions) {
+	return billingFor(model, options).outputOvershootFactor ?? 1
 }
 
 function softTokenLimit(tokenCap: number, fraction = 0.8) {
@@ -148,16 +194,17 @@ function imagePartData(part: Record<string, unknown>): string | undefined {
 	}
 }
 
-type VisionApi = 'anthropic' | 'gemini' | 'openai'
+type VisionApi = 'anthropic' | 'openai'
 
-// Documented per-provider image input cost:
+// Documented per-provider image input cost for the size-based wire formats:
 // - OpenAI: fit 2048x2048, shortest side ≤768, then 85 + 170 per 512px tile
 //   (platform.openai.com/docs/guides/images-vision#calculating-costs).
 // - Anthropic: long edge ≤1568, then width*height/750
 //   (docs.anthropic.com/en/docs/build-with-claude/vision#evaluate-image-size).
-// - Gemini 3: 1120 tokens per image at the default (high) media resolution
-//   (ai.google.dev/gemini-api/docs/media-resolution).
-async function reserveImage(data: string, api: VisionApi) {
+// Providers that bill a flat per-image rate instead (for example 1120
+// tokens per image at the default media resolution) declare it explicitly
+// through `SpendModelBilling.visionTokensPerImage`.
+async function reserveImage(data: string, api: VisionApi, flat?: number) {
 	const { format, width, height, pages } = await sharp(
 		Buffer.from(data, 'base64'),
 	).metadata()
@@ -168,7 +215,7 @@ async function reserveImage(data: string, api: VisionApi) {
 		(pages ?? 1) !== 1
 	)
 		throw new Error()
-	if (api === 'gemini') return 1120
+	if (flat !== undefined) return flat
 	if (api === 'anthropic') {
 		const scale = Math.min(1, 1568 / Math.max(width, height))
 		return Math.ceil((width * scale * height * scale) / 750)
@@ -179,7 +226,10 @@ async function reserveImage(data: string, api: VisionApi) {
 	return 85 + 170 * tiles(width) * tiles(height)
 }
 
-export async function quoteSpend(request: Request, budget?: RunBudget) {
+export async function quoteSpend(
+	request: Request,
+	options?: SpendQuoteOptions,
+) {
 	const path = new URL(request.url).pathname.replace(/\/$/, '')
 	try {
 		if (request.method !== 'POST') throw new Error()
@@ -194,12 +244,14 @@ export async function quoteSpend(request: Request, budget?: RunBudget) {
 			const count = typeof n === 'string' && /^\d+$/.test(n) ? Number(n) : n
 			if (!valid(count) || count < 1) throw new Error()
 			const perImage = cap(
-				budget?.imageTokenReserve ?? 7000,
+				options?.imageTokenReserve ?? 7000,
 				'imageTokenReserve',
 			)
-			const sunburst = model === 'gpt-image-2.6-sunburst'
-			const images = count * (sunburst ? 3 : 1)
-			const tokens = Math.max(images * perImage, sunburst ? count * 31_000 : 0)
+			const billing = billingFor(model, options)
+			const perRequest = billing.imageOutputsPerRequest ?? 1
+			const images = count * perRequest
+			const floor = count * (billing.imageMinTokensPerRequest ?? 0)
+			const tokens = Math.max(images * perImage, floor)
 			if (!perImage || !valid(tokens) || !valid(images)) throw new Error()
 			return { tokens, images }
 		}
@@ -216,7 +268,7 @@ export async function quoteSpend(request: Request, budget?: RunBudget) {
 			(!Array.isArray(input) && !(responses && typeof input === 'string'))
 		)
 			throw new Error()
-		const outputReserve = output * outputFactor(body.model, budget)
+		const outputReserve = output * outputFactor(body.model, options)
 		if (!valid(outputReserve)) throw new Error()
 		const fields: string[] = []
 		const images: string[] = []
@@ -252,13 +304,10 @@ export async function quoteSpend(request: Request, budget?: RunBudget) {
 			}
 		}
 		collect(body, 'body')
-		const api: VisionApi = path.endsWith('/messages')
-			? 'anthropic'
-			: typeof body.model === 'string' && body.model.startsWith('gemini-')
-				? 'gemini'
-				: 'openai'
+		const api: VisionApi = path.endsWith('/messages') ? 'anthropic' : 'openai'
+		const flat = billingFor(body.model, options).visionTokensPerImage
 		let vision = 0
-		for (const data of images) vision += await reserveImage(data, api)
+		for (const data of images) vision += await reserveImage(data, api, flat)
 		const tokens = reserveTokenFields(fields, outputReserve) + vision
 		if (!valid(tokens)) throw new Error()
 		return { tokens, images: 0 }
@@ -456,7 +505,7 @@ export async function noteReplayedImage(
 	const actual = response.ok
 		? returnedImageCount(await response.clone().json())
 		: undefined
-	const images = actual ?? (await quoteSpend(request)).images
+	const images = actual ?? (await quoteSpend(request, budget)).images
 	const windows = replayAdmissions(database, true)
 	windows?.set(runId, (windows.get(runId) ?? 0) + images)
 }

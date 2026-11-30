@@ -28,8 +28,30 @@ const caps = (
 ): RunBudget => ({
 	tokens,
 	images,
-	...(outputOvershootFactors ? { outputOvershootFactors } : {}),
+	...(outputOvershootFactors
+		? {
+				modelBilling: Object.fromEntries(
+					Object.entries(outputOvershootFactors).map(([model, factor]) => [
+						model,
+						{ outputOvershootFactor: factor },
+					]),
+				),
+			}
+		: {}),
 })
+
+// Explicit billing declarations matching the whitelisted models' documented
+// accounting; `usage/spend` itself never branches on model ids (spec §2), so
+// tests that exercise the special accounting declare it on the budget.
+const sunburstBilling = {
+	'gpt-image-2.6-sunburst': {
+		imageOutputsPerRequest: 3,
+		imageMinTokensPerRequest: 31_000,
+	},
+} as const
+const geminiVisionBilling = {
+	'gemini-3.8-flash': { visionTokensPerImage: 1120 },
+} as const
 
 afterEach(() => vi.unstubAllEnvs())
 
@@ -146,15 +168,19 @@ test('admits the recorded-size vision payload and exposes a settled 2× overshoo
 				],
 			}),
 		})
-	const quote = await quoteSpend(request(true))
-	// Gemini 3 bills an image at 1120 tokens (default high media resolution).
-	expect(quote.tokens - (await quoteSpend(request(false))).tokens).toBe(1120)
+	const options = { modelBilling: geminiVisionBilling }
+	const quote = await quoteSpend(request(true), options)
+	// The declared flat vision rate bills an image at 1120 tokens.
+	expect(
+		quote.tokens - (await quoteSpend(request(false), options)).tokens,
+	).toBe(1120)
 	expect(quote.tokens).toBeLessThan(120_000)
 	using database = new DatabaseSync(':memory:')
 	const spend = projectSpend(database, {
 		tokens: 2_000_000,
 		images: 50,
 		softFraction: 0.8,
+		modelBilling: geminiVisionBilling,
 	})
 	await spend(request(false, 100_000), async () =>
 		Response.json({ usage: { total_tokens: 161247 } }),
@@ -235,6 +261,182 @@ test('reserves the tokenizer estimate for large CJK fields, not their byte lengt
 	expect(quote.tokens).toBeLessThan(Buffer.byteLength(text) / 2)
 })
 
+test('a model with a special-cased name but no billing declaration is billed generically', async () => {
+	// spec §2: usage/spend never branches on model id strings — the names that
+	// were once hardcoded now receive no special treatment unless the caller
+	// declares the billing on the budget.
+	const text = (model: string) =>
+		new Request('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({ model, max_tokens: 128, messages: [] }),
+		})
+	// The tokenizer estimate includes the model id string itself, so a
+	// byte-different id shifts the total slightly; what must be identical is
+	// the reservation factor applied to the 128 requested output tokens.
+	const undeclaredTokens = (await quoteSpend(text('devin-swe-2-1'))).tokens
+	// Undeclared, the reservation carries exactly one unit of the 128
+	// requested output tokens; declaring the factor of 5 adds exactly four
+	// more — the difference is the special accounting, applied only through
+	// the explicit declaration.
+	const declaredTokens = (
+		await quoteSpend(text('devin-swe-2-1'), {
+			modelBilling: { 'devin-swe-2-1': { outputOvershootFactor: 5 } },
+		})
+	).tokens
+	expect(declaredTokens - undeclaredTokens).toBe(4 * 128)
+
+	const image = (model: string) =>
+		new Request('https://example.invalid/v1/images/generations', {
+			method: 'POST',
+			body: JSON.stringify({ model, n: 1 }),
+		})
+	const undeclared = await quoteSpend(image('gpt-image-2.6-sunburst'))
+	expect(undeclared).toEqual(await quoteSpend(image('any-other-model')))
+	expect(undeclared).toEqual({ tokens: 7000, images: 1 })
+	// Declaring the billing yields the special accounting: three outputs per
+	// requested image and the per-request token floor.
+	const declaredImage = await quoteSpend(image('gpt-image-2.6-sunburst'), {
+		modelBilling: {
+			'gpt-image-2.6-sunburst': {
+				imageOutputsPerRequest: 3,
+				imageMinTokensPerRequest: 31_000,
+			},
+		},
+	})
+	expect(declaredImage).toEqual({ tokens: 31_000, images: 3 })
+
+	const pixels = await sharp({
+		create: { width: 1025, height: 12, channels: 3, background: '#fff' },
+	})
+		.png()
+		.toBuffer()
+	const vision = (model: string) =>
+		new Request('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({
+				model,
+				max_tokens: 32,
+				messages: [
+					{
+						role: 'user',
+						content: [
+							{
+								type: 'image_url',
+								image_url: `data:image/png;base64,${pixels.toString('base64')}`,
+							},
+						],
+					},
+				],
+			}),
+		})
+	// Without the flat-rate declaration, vision billing follows the OpenAI
+	// wire format's size-based computation (85 + 170 × 3 tiles for 1025x12),
+	// even when the model id starts with the gemini prefix.
+	const visionQuote = (await quoteSpend(vision('gemini-3.8-flash'))).tokens
+	const visionless = (model: string) =>
+		new Request('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({
+				model,
+				max_tokens: 32,
+				messages: [{ role: 'user', content: [] }],
+			}),
+		})
+	expect(
+		visionQuote - (await quoteSpend(visionless('gemini-3.8-flash'))).tokens,
+	).toBe(85 + 170 * 3)
+})
+
+test('different explicit billing declarations yield different reservation amounts', async () => {
+	const text = () =>
+		new Request('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({
+				model: 'fixture-text',
+				max_tokens: 128,
+				messages: [],
+			}),
+		})
+	const plain = (await quoteSpend(text())).tokens
+	for (const factor of [1, 2, 5])
+		expect(
+			(
+				await quoteSpend(text(), {
+					modelBilling: { 'fixture-text': { outputOvershootFactor: factor } },
+				})
+			).tokens - plain,
+		).toBe((factor - 1) * 128)
+
+	const image = () =>
+		new Request('https://example.invalid/v1/images/generations', {
+			method: 'POST',
+			body: JSON.stringify({ model: 'fixture-image', n: 2 }),
+		})
+	expect(await quoteSpend(image())).toEqual({ tokens: 2 * 7000, images: 2 })
+	expect(
+		await quoteSpend(image(), {
+			modelBilling: { 'fixture-image': { imageOutputsPerRequest: 3 } },
+		}),
+	).toEqual({ tokens: 6 * 7000, images: 6 })
+	// The declared per-request token floor raises the reservation above the
+	// per-image estimate when the estimate would be lower.
+	expect(
+		await quoteSpend(image(), {
+			modelBilling: {
+				'fixture-image': {
+					imageOutputsPerRequest: 3,
+					imageMinTokensPerRequest: 31_000,
+				},
+			},
+		}),
+	).toEqual({ tokens: 2 * 31_000, images: 6 })
+	// A floor below the per-image estimate does not lower the reservation.
+	expect(
+		await quoteSpend(image(), {
+			modelBilling: {
+				'fixture-image': {
+					imageOutputsPerRequest: 3,
+					imageMinTokensPerRequest: 100,
+				},
+			},
+		}),
+	).toEqual({ tokens: 6 * 7000, images: 6 })
+
+	const pixels = await sharp({
+		create: { width: 1025, height: 12, channels: 3, background: '#fff' },
+	})
+		.png()
+		.toBuffer()
+	const vision = () =>
+		new Request('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({
+				model: 'fixture-vision',
+				max_tokens: 32,
+				messages: [
+					{
+						role: 'user',
+						content: [
+							{
+								type: 'image_url',
+								image_url: `data:image/png;base64,${pixels.toString('base64')}`,
+							},
+						],
+					},
+				],
+			}),
+		})
+	const bare = (await quoteSpend(vision())).tokens
+	for (const flat of [1, 1120])
+		expect(
+			(
+				await quoteSpend(vision(), {
+					modelBilling: { 'fixture-vision': { visionTokensPerImage: flat } },
+				})
+			).tokens - bare,
+		).toBe(flat - (85 + 170 * 3))
+})
+
 test.each([
 	'https://example.invalid/image.png',
 	'data:image/png;base64,broken',
@@ -268,7 +470,10 @@ test('overshoot factors change the reserved output but not dispatch or actual se
 			method: 'POST',
 			body: JSON.stringify(body),
 		})
-	const quoted = await quoteSpend(request(), caps(10_000, 0))
+	const quoted = await quoteSpend(
+		request(),
+		caps(10_000, 0, { 'devin-swe-2-1': 5 }),
+	)
 	const single = await quoteSpend(
 		request(),
 		caps(10_000, 0, { 'devin-swe-2-1': 1 }),
@@ -279,7 +484,7 @@ test('overshoot factors change the reserved output but not dispatch or actual se
 			.tokens - single.tokens,
 	).toBe(6 * 128)
 	using database = new DatabaseSync(':memory:')
-	const spend = projectSpend(database, caps(10_000, 0, { other: 2 }))
+	const spend = projectSpend(database, caps(10_000, 0, { 'devin-swe-2-1': 5 }))
 	const send = vi.fn(async (admitted: Request, quote: typeof quoted) => {
 		expect(await admitted.json()).toEqual(body)
 		expect(quote).toEqual(quoted)
@@ -290,7 +495,7 @@ test('overshoot factors change the reserved output but not dispatch or actual se
 	const tight = projectSpend(database, {
 		tokens: quoted.tokens - 1,
 		images: 0,
-		outputOvershootFactors: { other: 2 },
+		modelBilling: { 'devin-swe-2-1': { outputOvershootFactor: 5 } },
 	})
 	await expect(tight(request(), send)).rejects.toThrow('超出工程预算')
 	expect(send).not.toHaveBeenCalled()
@@ -308,7 +513,7 @@ test('overshoot factors change the reserved output but not dispatch or actual se
 		caps(10_000, 0, { 'devin-swe-2-1': 0 }),
 	)
 	await expect(invalid(request(), send)).rejects.toThrow(
-		'outputOvershootFactors',
+		'modelBilling.outputOvershootFactor',
 	)
 	expect(send).toHaveBeenCalledTimes(1)
 })
@@ -512,6 +717,7 @@ test('a settled one-image Sunburst response frees two slots but unresolved calls
 		images: 50,
 		runId: 'staging',
 		imageTokenReserve: 7000,
+		modelBilling: sunburstBilling,
 	}
 	using database = new DatabaseSync(':memory:')
 	database.exec(
@@ -541,7 +747,10 @@ test.each([true, false])(
 	'concurrent Sunburst admission waits for a live quote to settle (usable: %s)',
 	async (usable) => {
 		using database = new DatabaseSync(':memory:')
-		const spend = projectSpend(database, caps(200_000, 4))
+		const spend = projectSpend(database, {
+			...caps(200_000, 4),
+			modelBilling: sunburstBilling,
+		})
 		const request = () =>
 			new Request('https://example.invalid/v1/images/generations', {
 				method: 'POST',
@@ -584,7 +793,7 @@ test('concurrent dispatch stops before the next reservation would cross the soft
 		tokens: 2_000_000,
 		images: 50,
 		softFraction: 0.8,
-		outputOvershootFactors: {},
+		modelBilling: { 'devin-swe-2-1': { outputOvershootFactor: 5 } },
 	}
 	const request = () =>
 		new Request('https://example.invalid/v1/chat/completions', {
@@ -857,7 +1066,10 @@ test.each([false, true])(
 	async (timesOut) => {
 		vi.stubEnv('NL_REPLAY', '')
 		using database = new DatabaseSync(':memory:')
-		const admit = projectSpend(database, caps(200_000, 4))
+		const admit = projectSpend(database, {
+			...caps(200_000, 4),
+			modelBilling: sunburstBilling,
+		})
 		const request = () =>
 			new Request('https://example.invalid/v1/images/generations', {
 				method: 'POST',
@@ -1064,6 +1276,7 @@ test.each(['generations', 'edits'])(
 			tokens: 200_000,
 			images: 2,
 			imageTokenReserve: 7000,
+			modelBilling: sunburstBilling,
 		}
 		const request = () => {
 			const body = new FormData()

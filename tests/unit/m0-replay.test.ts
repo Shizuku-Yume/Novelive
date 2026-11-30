@@ -49,10 +49,28 @@ test('normalized replay rebinds UUID-bearing chapter IDs in authored responses',
 	expect(upstream).toHaveBeenCalledTimes(1)
 })
 
-test.each([{ n: 2 }, { model: 'gpt-image-2.6-sunburst', n: 1 }])(
+test.each([
+	{ request: { n: 2 }, billing: undefined },
+	{
+		request: { model: 'gpt-image-2.6-sunburst', n: 1 },
+		// Explicit declaration: this model returns three output candidates
+		// per requested image; usage/spend never branches on the id (spec §2).
+		billing: {
+			'gpt-image-2.6-sunburst': {
+				imageOutputsPerRequest: 3,
+				imageMinTokensPerRequest: 31_000,
+			},
+		} as const,
+	},
+])(
 	'strict replay reproduces settled image counts for %j and selects the budget-specific staging response',
-	async (imageRequest) => {
-		const budget: RunBudget = { tokens: 100000, images: 16, runId: 'staging' }
+	async ({ request: imageRequest, billing }) => {
+		const budget: RunBudget = {
+			tokens: 100000,
+			images: 16,
+			runId: 'staging',
+			...(billing ? { modelBilling: billing } : {}),
+		}
 		using live = new DatabaseSync(':memory:')
 		const replayDb = join(directory, 'project.db')
 		using offline = new DatabaseSync(replayDb)

@@ -171,6 +171,18 @@ test.each(scenarios)(
 			softFraction: 0.8,
 			runId: `offline-${window}`,
 			usageCsv: join(root, `usage-${window}.csv`),
+			// Explicit billing declarations for the whitelisted models this
+			// harness configures (spec §2: usage/spend never branches on model
+			// ids) — the image slot returns three output candidates per requested
+			// image with a flat per-request token floor, and the text model's
+			// reported usage overshoots the requested output tokens.
+			modelBilling: {
+				'gpt-image-2.6-sunburst': {
+					imageOutputsPerRequest: 3,
+					imageMinTokensPerRequest: 31_000,
+				},
+				'devin-swe-2-1': { outputOvershootFactor: 5 },
+			},
 		})
 		const createHost = () =>
 			createProduction(

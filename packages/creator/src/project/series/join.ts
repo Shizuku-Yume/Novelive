@@ -96,9 +96,10 @@ async function appendVolumes(
 			],
 		})
 	} catch (error) {
-		// Cleanup path: the join failure itself propagates via the rethrow
-		// below; this only removes the half-written staged volume files.
-		await Promise.allSettled(
+		// Cleanup path: the primary error propagates from the rethrow below;
+		// this only removes the half-written staged volume files, and each
+		// deletion failure is logged rather than silently dropped.
+		await Promise.all(
 			staged.flatMap(({ volumeId, chapterIds }) =>
 				[
 					`volumes/${volumeId}`,
@@ -107,7 +108,11 @@ async function appendVolumes(
 						projectFiles.chapterText(chapterId),
 						projectFiles.chapterNotes(chapterId),
 					]),
-				].map((path) => project.removeFile(path, { recursive: true })),
+				].map((path) =>
+					project.removeFile(path, { recursive: true }).catch((error) => {
+						console.error(`join cleanup: failed to remove ${path}`, error)
+					}),
+				),
 			),
 		)
 		throw error

@@ -25,11 +25,9 @@ export { failureKind } from './failure-kind'
 export { recoverChapterWork } from './recovery'
 export type {
 	ChapterLink,
-	ChapterStep,
 	DrawContext,
 	DrawJob,
 	ProductionWorker,
-	SchedulerOptions,
 	StepContext,
 } from './types'
 export {

@@ -818,12 +818,24 @@ describe('orchestration failure evals', () => {
 				tokens: 20_000,
 				images: 10,
 				softFraction: 1,
+				// Explicit declaration: the text model's reported usage overshoots
+				// the requested output tokens, so reservations carry a factor of 5.
+				modelBilling: { 'devin-swe-2-1': { outputOvershootFactor: 5 } },
 			})
 			const imageGuard = projectSpend(db, {
 				runId: 'eval-budget-image',
 				tokens: 200_000,
 				images: 3,
 				softFraction: 1,
+				// Explicit declaration: the image slot model returns three
+				// output candidates per requested image. usage/spend itself never
+				// branches on the model id (spec §2).
+				modelBilling: {
+					'gpt-image-2.6-sunburst': {
+						imageOutputsPerRequest: 3,
+						imageMinTokensPerRequest: 31_000,
+					},
+				},
 			})
 			let textCalls = 0
 			let imageCalls = 0
@@ -870,7 +882,7 @@ describe('orchestration failure evals', () => {
 			).rejects.toThrow(SpendBudgetError)
 			expect(textCalls).toBe(1)
 
-			// First sunburst image (3 image units) fits within images=3; second throws SpendBudgetError before send.
+			// First declared-3-outputs image (3 image units) fits within images=3; second throws SpendBudgetError before send.
 			await imageGuard(imageReq(), async () => {
 				imageCalls += 1
 				return new Response(JSON.stringify({ data: [{ b64_json: 'AA==' }] }), {

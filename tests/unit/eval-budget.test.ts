@@ -283,6 +283,16 @@ test('validateRunBudget and applyRunBudget build an explicit RunBudget', () => {
 		tokens: 15_000_000,
 		images: 30,
 		runId: 'eval',
+		// Explicit billing declarations for the whitelisted eval models —
+		// the spend module itself never branches on model ids (spec §2).
+		modelBilling: {
+			'gpt-image-2.6-sunburst': {
+				imageOutputsPerRequest: 3,
+				imageMinTokensPerRequest: 31_000,
+			},
+			'gemini-3.8-flash': { visionTokensPerImage: 1120 },
+			'devin-swe-2-1': { outputOvershootFactor: 5 },
+		},
 	})
 	expect({ ...process.env }).toEqual(envBefore)
 
@@ -309,6 +319,14 @@ test('validateRunBudget and applyRunBudget build an explicit RunBudget', () => {
 		tokens: 400,
 		images: 1,
 		runId: 'eval',
+		modelBilling: {
+			'gpt-image-2.6-sunburst': {
+				imageOutputsPerRequest: 3,
+				imageMinTokensPerRequest: 31_000,
+			},
+			'gemini-3.8-flash': { visionTokensPerImage: 1120 },
+			'devin-swe-2-1': { outputOvershootFactor: 5 },
+		},
 	})
 })
 
@@ -462,9 +480,10 @@ test('runSample --stages preview,synthesis,art enforces --image-cap via SpendBud
 	await writeFile(sourcePath, sourceText)
 	const sha256 = createHash('sha256').update(sourceText).digest('hex')
 
-	// gpt-image-2.6-sunburst reserves 3 images per request and settles the
-	// actual returned count (1), so imageCap: 3 admits the 1st request and
-	// refuses the 2nd before transport.
+	// The eval budget declares imageOutputsPerRequest: 3 for the image slot
+	// model, so one request reserves 3 images and settles the actual returned
+	// count (1); imageCap: 3 admits the 1st request and refuses the 2nd
+	// before transport.
 	const result = await runSample(
 		{
 			id: 'sample-art',

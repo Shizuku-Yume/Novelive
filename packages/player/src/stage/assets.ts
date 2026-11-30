@@ -60,7 +60,7 @@ export class AssetWindow {
 	constructor(
 		private resources: PlayerResources,
 		/** 舞台外预载（lookahead）失败的上报口，由宿主接到播放边界的 onError。 */
-		private onPreviewFailure?: (error: unknown) => void,
+		private onPreviewFailure: (error: unknown) => void,
 	) {}
 
 	async sync(stage: readonly string[], upcoming: readonly string[]) {
@@ -102,7 +102,7 @@ export class AssetWindow {
 			void load(id).catch((error) => {
 				// lookahead 素材不在当前舞台上，失败不能阻断播放；
 				// 经上报口走播放边界的 onError 呈现（stage/index.ts 接线），不吞掉。
-				this.onPreviewFailure?.(error)
+				this.onPreviewFailure(error)
 			})
 		for (const [id, entry] of this.entries)
 			if (!counts.has(id)) {
@@ -120,7 +120,11 @@ export class AssetWindow {
 
 	async destroy() {
 		this.disposed = true
-		await Promise.allSettled(this.pending.values())
+		// 拆解丢弃在途加载的完成值，但不许丢弃失败：当前舞台素材的加载失败
+		// 已沿 sync() 的 await Promise.all(current) 传播给播放方，这里只补报
+		// lookahead 等在途加载中未被任何路径消费过的拒绝。
+		for (const settled of await Promise.allSettled(this.pending.values()))
+			if (settled.status === 'rejected') this.onPreviewFailure(settled.reason)
 		const entries = [...this.entries.values()]
 		this.entries.clear()
 		await Promise.all(entries.map((entry) => release(entry.url)))

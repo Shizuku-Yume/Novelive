@@ -39,9 +39,9 @@ export function useProductionQueue(): Queue | undefined {
 				},
 				(error) => {
 					// 创作端断开是预期条件：断开事件已清空队列，
-					// 重连后 creator.ready 触发重新读取；其余错误直接传播。
-					if (commandError.check(error) && error.code === 'creator_down')
-						return
+					// 重连后 creator.ready 触发重新读取；其余错误沿浮空 promise 传播，
+					// 由 shell 的 unhandledrejection 边界转成创作者可见的提示。
+					if (commandError.check(error) && error.code === 'creator_down') return
 					throw error
 				},
 			)

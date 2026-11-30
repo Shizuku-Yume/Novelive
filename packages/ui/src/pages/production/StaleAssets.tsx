@@ -1,7 +1,4 @@
-import {
-	type CommandOutput,
-	commandError,
-} from '@novelive/creator/contract'
+import { type CommandOutput, commandError } from '@novelive/creator/contract'
 import { parseScript } from '@novelive/format/script'
 import { ImageOff, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -35,33 +32,40 @@ export interface StaleAssetEntry {
 
 export function useStaleAssets(workId: string) {
 	const [assets, setAssets] = useState<StaleAssetEntry[]>([])
+	const [error, setError] = useState<HumanizedError>()
+	const [reload, setReload] = useState(0)
 	useEffect(() => {
+		void reload
 		let active = true
 		const request = window.novelive.call('usage.list', {})
 		void request.promise.then(
 			(result) => {
 				if (!active) return
+				setError(undefined)
 				setAssets(
 					result.staleAssets
 						.filter((asset) => asset.workId === workId)
 						.map((asset) => ({ assetKey: asset.assetKey })),
 				)
 			},
-			() => {
-				if (active) setAssets([])
+			(cause: unknown) => {
+				// usage.list 失败必须可见：错误状态下不等于「没有过期图片」。
+				if (!active) return
+				setError(humanizeError(cause))
 			},
 		)
 		return () => {
 			active = false
 			request.cancel()
 		}
-	}, [workId])
+	}, [workId, reload])
 	const resolve = useCallback((assetKey: string) => {
 		setAssets((previous) =>
 			previous.filter((asset) => asset.assetKey !== assetKey),
 		)
 	}, [])
-	return { assets, resolve }
+	const retry = useCallback(() => setReload((value) => value + 1), [])
+	return { assets, error, resolve, retry }
 }
 
 type BibleOutput = CommandOutput<'bible.get'>
@@ -82,7 +86,8 @@ function useAssetLabelInfo(
 				if (active) setInfo(assetLabelInfoFromBible(bible))
 			},
 			(error) => {
-				// 卸载时取消请求是预期条件；其余错误直接传播。
+				// 卸载时取消请求是预期条件；其余错误沿浮空 promise 传播，
+				// 由 shell 的 unhandledrejection 边界转成创作者可见的提示。
 				if (commandError.check(error) && error.code === 'cancelled') return
 				throw error
 			},
@@ -397,12 +402,16 @@ export function StaleAssetsDrawer({
 	assets,
 	open,
 	onClose,
+	error,
+	onRetry,
 	onResolved,
 }: {
 	workId: string
 	assets: StaleAssetEntry[]
 	open: boolean
 	onClose(): void
+	error?: HumanizedError
+	onRetry(): void
 	onResolved(assetKey: string): void
 }) {
 	const { snapshot, project } = useWorkProduction()
@@ -423,7 +432,16 @@ export function StaleAssetsDrawer({
 					detail={unreadableDetail}
 				/>
 			)}
-			{!assets.length ? (
+			{error ? (
+				<ErrorNotice
+					error={{
+						...error,
+						message: t('无法读取素材状态，过期图片列表不可用。'),
+					}}
+					onRetry={onRetry}
+					retryLabel={t('重新读取')}
+				/>
+			) : !assets.length ? (
 				<EmptyState
 					icon={ImageOff}
 					title={t('暂无过期图片')}

@@ -9,6 +9,7 @@ import type {
 import { AlertTriangle, Check } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useToast } from '../../../components/Toast'
+import { formatErrorText, humanizeError } from '../../../format/errors'
 import { scoped } from '../../../i18n'
 import { type ReadableError, readableError } from '../SettingsPage'
 import { hasLegacyModels, toUpdateProvider, toUpdateProviders } from './presets'
@@ -128,7 +129,7 @@ export function useProviders({
 			if (!silent) toast(t('供应商配置已保存'), Check)
 			return true
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 			return false
 		} finally {
 			setSaving(false)
@@ -145,7 +146,7 @@ export function useProviders({
 			setAddOpen(false)
 			toast(t('已添加供应商「{{name}}」', { name: provider.name }), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setSaving(false)
 		}
@@ -160,7 +161,7 @@ export function useProviders({
 			setSelectedId(remaining[0]?.id ?? '')
 			toast(t('已删除供应商「{{name}}」', { name: provider.name }), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setSaving(false)
 		}
@@ -195,7 +196,7 @@ export function useProviders({
 			setModelModal({ open: false })
 			toast(exists ? t('模型已更新') : t('已添加模型'), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setSaving(false)
 		}
@@ -218,7 +219,7 @@ export function useProviders({
 			setFetchOpen(false)
 			toast(t('已添加 {{count}} 个模型', { count: models.length }), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setSaving(false)
 		}
@@ -241,7 +242,7 @@ export function useProviders({
 			setDeletingModel(undefined)
 			toast(t('已移除模型'), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setSaving(false)
 		}
@@ -367,7 +368,7 @@ export function useProviders({
 				)
 			}
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setEnriching(false)
 		}
@@ -380,7 +381,7 @@ export function useProviders({
 			if (migrated.providers[0]) setSelectedId(migrated.providers[0].id)
 			toast(t('已从现有配置导入供应商'), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setMigrating(false)
 		}

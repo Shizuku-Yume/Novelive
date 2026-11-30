@@ -223,12 +223,15 @@ export function useAgentChat(workId: string) {
 						),
 					),
 				)
+				// 导入的单作品没有工程与卷：没有 bible 可读，
+				// 素材键退回逐段人性化的 slug 展示（既有产品行为），刻意跳过 bible.get。
 				const volumeId = works.find((work) => work.workId === workId)?.project
 					?.volumeId
-				if (!volumeId) throw new Error('no volume')
+				if (!volumeId) return null
 				return call('bible.get', { workId, volumeId })
 			})
 			.then((bible) => {
+				if (!bible) return
 				setEntryNames(collectEntryNames(bible))
 				setAssetInfo(assetLabelInfoFromBible(bible))
 			})

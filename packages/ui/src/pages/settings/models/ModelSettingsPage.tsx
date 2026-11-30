@@ -15,7 +15,7 @@ import { formatConfigErrorReason } from '../../../format/errors'
 import { formatPath, useHomeDir } from '../../../format/path'
 import { scoped } from '../../../i18n'
 import type { SettingsHost } from '../../../shell/AppShell'
-import { readableError } from '../SettingsPage'
+import { type ReadableError, readableError } from '../SettingsPage'
 import styles from './ModelSettings.module.css'
 import { ProvidersTab } from './ProvidersTab'
 import { RolesTab } from './RolesTab'
@@ -33,7 +33,7 @@ export function ModelSettingsPage() {
 	const home = useHomeDir()
 	const [addSignal, setAddSignal] = useState(0)
 	const [resetting, setResetting] = useState(false)
-	const [error, setError] = useState('')
+	const [error, setError] = useState<ReadableError>()
 
 	function setTab(next: Tab) {
 		setSearchParams(next === 'providers' ? {} : { tab: next }, {
@@ -64,7 +64,7 @@ export function ModelSettingsPage() {
 			}
 		>
 			<div className={styles.page}>
-				{error && <ErrorNotice message={error} />}
+				{error && <ErrorNotice message={error.message} detail={error.detail} />}
 				{!config ? (
 					<LoadingState text={t('正在读取设置…')} />
 				) : 'configError' in config ? (
@@ -79,11 +79,11 @@ export function ModelSettingsPage() {
 									disabled={resetting}
 									onClick={() => {
 										setResetting(true)
-										setError('')
+										setError(undefined)
 										void resetConfig()
 											.then(
 												() => toast(t('配置已重置'), RotateCcw),
-												(failure) => setError(readableError(failure).message),
+												(failure) => setError(readableError(failure)),
 											)
 											.finally(() => setResetting(false))
 									}}

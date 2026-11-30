@@ -39,6 +39,7 @@ import { ErrorNotice } from '../components/Feedback'
 import { GradientCover } from '../components/GradientCover'
 import { usePresence } from '../components/Motion'
 import { ScrollArea } from '../components/ScrollArea'
+import type { HumanizedError } from '../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../format/work'
 import { msg, scoped } from '../i18n'
 import { AgentPanel } from '../panels/agent/AgentPanel'
@@ -48,6 +49,7 @@ import { type ThemeMode, useAppearance } from './appearance'
 import markLight from './brand/novelive-mark.svg'
 import markDark from './brand/novelive-mark-dark.svg'
 import { GlobalProductionQueue } from './GlobalProductionQueue'
+import { useUnhandledRejectionNotice } from './useUnhandledRejectionNotice'
 
 const t = scoped('shell')
 
@@ -150,6 +152,14 @@ export function AppShell() {
 		'down' | 'failed' | 'breaker'
 	>()
 	const [hostError, setHostError] = useState('')
+	// 最后一道错误边界：浮空 promise 漏出的未处理 rejection → 可见 ErrorNotice，
+	// humanize 后的文案与原始原因都展示；下一条 rejection 顶替上一条。
+	const [unhandledError, setUnhandledError] = useState<HumanizedError>()
+	const notifyUnhandled = useCallback(
+		(error: HumanizedError) => setUnhandledError(error),
+		[],
+	)
+	useUnhandledRejectionNotice(notifyUnhandled)
 	const { pathname } = useLocation()
 	const routeWorkId = useMatch('/work/:id/*')?.params.id
 	const navigate = useNavigate()
@@ -674,6 +684,13 @@ export function AppShell() {
 					</div>
 				)}
 				{hostError && <ErrorNotice message={hostError} />}
+				{unhandledError && (
+					<ErrorNotice
+						error={unhandledError}
+						onRetry={() => setUnhandledError(undefined)}
+						retryLabel={t('关闭')}
+					/>
+				)}
 				<ScrollArea viewportRef={mainScrollRef} className={styles.mainScroll}>
 					<Outlet key={i18n.language} context={outletContext} />
 				</ScrollArea>

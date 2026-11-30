@@ -2,6 +2,7 @@ import type { WorkSettings } from '@novelive/format/model'
 import type { Beat, CompiledScene, TextLine } from '@novelive/format/script'
 import { Application, Sprite, Texture } from 'pixi.js'
 import type { SentenceRef, StageSlot, StageSnapshot } from '../contract'
+import { playerPlaybackDefaults } from '../contract/playback'
 import { loadPlayerImage, type PlayerResources } from '../index'
 import {
 	captureSnapshot,
@@ -73,7 +74,10 @@ export async function mountMinimalPlayer(
 		displayedLine = line
 		displayedAuto = auto
 		displayedSkip = skip
-		textSpeed = setting('--player-text-delay', 30)
+		textSpeed = setting(
+			'--player-text-delay',
+			playerPlaybackDefaults.textMillisecondsPerCharacter,
+		)
 		displayedText = {
 			kind: line.kind,
 			speaker: line.speaker,
@@ -118,7 +122,13 @@ export async function mountMinimalPlayer(
 			continueImmediately: auto && line.kind !== 'caption',
 			skip,
 			get autoSpeedMultiplier() {
-				return 1 / setting('--player-auto-multiplier', 1)
+				return (
+					1 /
+					setting(
+						'--player-auto-multiplier',
+						playerPlaybackDefaults.autoPlaySpeedMultiplier,
+					)
+				)
 			},
 		})
 		const current = textRenderer
@@ -179,7 +189,14 @@ export async function mountMinimalPlayer(
 	}
 	let click = () => {}
 	const settingsChanged = () => {
-		if (displayedLine && textSpeed !== setting('--player-text-delay', 30))
+		if (
+			displayedLine &&
+			textSpeed !==
+				setting(
+					'--player-text-delay',
+					playerPlaybackDefaults.textMillisecondsPerCharacter,
+				)
+		)
 			showText(displayedLine, displayedAuto, displayedSkip)
 	}
 	const skip = () => {

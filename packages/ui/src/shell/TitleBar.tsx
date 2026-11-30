@@ -23,6 +23,8 @@ export function TitleBar() {
 	const player = Boolean(workPlayer || packagePlayer)
 	useEffect(() => {
 		if (!frame) return
+		// 窗口状态快照读取失败不做本地兜底：onState 订阅仍会在下次窗口变化时
+		// 纠正展示；错误沿浮空 promise 传播，由 shell 的 unhandledrejection 边界可见呈现。
 		void frame.state().then(setState)
 		return frame.onState(setState)
 	}, [frame])

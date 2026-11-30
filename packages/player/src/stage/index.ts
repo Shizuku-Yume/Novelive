@@ -4,7 +4,7 @@ import type {
 	CompiledAction,
 	CompiledScene,
 } from '@novelive/format/script'
-import { toPlaybackBeats } from '../contract/playback'
+import { playerPlaybackDefaults, toPlaybackBeats } from '../contract/playback'
 import type {
 	PlayerResources,
 	StageSnapshot,
@@ -46,7 +46,7 @@ export async function mountStage(
 	host: HTMLElement,
 	resources: PlayerResources,
 	restartText: SnapshotRenderer['restartText'] = () => {},
-	onPreviewFailure?: (error: unknown) => void,
+	onPreviewFailure: (error: unknown) => void,
 ) {
 	const renderer = new PixiStage()
 	const assets = new AssetWindow(resources, onPreviewFailure)
@@ -255,7 +255,10 @@ export async function mountMinimalPlayer(
 		displayedText = text
 		displayedAuto = auto
 		displayedSkip = skip
-		textSpeed = setting('--player-text-delay', 30)
+		textSpeed = setting(
+			'--player-text-delay',
+			playerPlaybackDefaults.textMillisecondsPerCharacter,
+		)
 		overlay.replaceChildren()
 		if (text) {
 			const box = document.createElement('div')
@@ -295,7 +298,13 @@ export async function mountMinimalPlayer(
 				continueImmediately: auto && text.kind !== 'caption',
 				skip,
 				get autoSpeedMultiplier() {
-					return 1 / setting('--player-auto-multiplier', 1)
+					return (
+						1 /
+						setting(
+							'--player-auto-multiplier',
+							playerPlaybackDefaults.autoPlaySpeedMultiplier,
+						)
+					)
 				},
 			})
 			const current = textRenderer
@@ -375,7 +384,14 @@ export async function mountMinimalPlayer(
 			void advance()
 	}
 	const settingsChanged = () => {
-		if (displayedText && textSpeed !== setting('--player-text-delay', 30))
+		if (
+			displayedText &&
+			textSpeed !==
+				setting(
+					'--player-text-delay',
+					playerPlaybackDefaults.textMillisecondsPerCharacter,
+				)
+		)
 			renderText(displayedText, displayedAuto, displayedSkip)
 	}
 	const skip = () => {

@@ -1,7 +1,6 @@
 {
 	"1536 · Codex 渠道": "1536 · Codex channel",
 	"2560 · OpenAI 官方 API": "2560 · OpenAI official API",
-	"3840 · 4K（OpenAI 实验 / Seedream 4.5）": "3840 · 4K (OpenAI experimental / Seedream 4.5)",
 	"3840 · 4K（实验性）": "3840 · 4K (experimental)",
 	"Anthropic 格式": "Anthropic",
 	"EPUB 插图筛选": "EPUB illustration filtering",
@@ -16,6 +15,7 @@
 	"、": ", ",
 	"「{{name}}」当前已分配给 {{roles}}，移除后对应角色将变为未分配。": "\"{{name}}\" is currently assigned to {{roles}}. Removing it will unassign those roles.",
 	"万": "K",
+	"上下文未知 · 请在编辑中填写": "Context unknown · fill in under edit",
 	"上下文长度": "Context length",
 	"中": "Medium",
 	"主控": "Controller",

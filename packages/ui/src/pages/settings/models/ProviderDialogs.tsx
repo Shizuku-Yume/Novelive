@@ -21,7 +21,7 @@ import { Modal } from '../../../components/Modal'
 import { ScrollArea } from '../../../components/ScrollArea'
 import { scoped } from '../../../i18n'
 import { ApiKeyInput, formatOptions } from '../ModelFields'
-import { readableError } from '../SettingsPage'
+import { type ReadableError, readableError } from '../SettingsPage'
 import styles from './ModelSettings.module.css'
 import { defaultImageMaxEdge, defaultImageQuality } from './presets'
 
@@ -57,7 +57,7 @@ export function AddProviderModal({
 		useState<ModelProvider['format']>('openai-completions')
 	const [baseUrl, setBaseUrl] = useState('')
 	const [apiKey, setApiKey] = useState('')
-	const [error, setError] = useState('')
+	const [error, setError] = useState<ReadableError>()
 
 	useEffect(() => {
 		if (!open) return
@@ -65,16 +65,16 @@ export function AddProviderModal({
 		setFormat('openai-completions')
 		setBaseUrl('')
 		setApiKey('')
-		setError('')
+		setError(undefined)
 	}, [open])
 
 	async function submit() {
 		const trimmedName = name.trim()
 		if (!trimmedName) {
-			setError(t('请填写供应商名称。'))
+			setError({ code: 'invalid_config', message: t('请填写供应商名称。') })
 			return
 		}
-		setError('')
+		setError(undefined)
 		try {
 			await onSubmit({
 				id: crypto.randomUUID(),
@@ -86,7 +86,7 @@ export function AddProviderModal({
 				models: [],
 			})
 		} catch (failure) {
-			setError(readableError(failure).message)
+			setError(readableError(failure))
 		}
 	}
 
@@ -146,7 +146,7 @@ export function AddProviderModal({
 						<ApiKeyInput value={apiKey} onChange={setApiKey} />
 					</div>
 				</fieldset>
-				{error && <ErrorNotice message={error} />}
+				{error && <ErrorNotice message={error.message} detail={error.detail} />}
 			</div>
 		</Modal>
 	)
@@ -183,7 +183,7 @@ export function EditModelModal({
 	const [quality, setQuality] = useState<ImageQuality>(defaultQuality)
 	const [nativeMaxEdge, setNativeMaxEdge] =
 		useState<ImageMaxEdge>(defaultNativeMaxEdge)
-	const [error, setError] = useState('')
+	const [error, setError] = useState<ReadableError>()
 	const suggestRevision = useRef(0)
 
 	useEffect(() => {
@@ -197,7 +197,7 @@ export function EditModelModal({
 		setMaxOutputTokens(editing?.maxOutputTokens?.toString() ?? '')
 		setQuality(editing?.quality ?? defaultQuality)
 		setNativeMaxEdge(editing?.nativeMaxEdge ?? defaultNativeMaxEdge)
-		setError('')
+		setError(undefined)
 	}, [open, editing, defaultQuality, defaultNativeMaxEdge])
 	async function suggestContext(modelName: string) {
 		const trimmed = modelName.trim()
@@ -218,10 +218,10 @@ export function EditModelModal({
 	async function submit() {
 		const trimmedName = name.trim()
 		if (!trimmedName) {
-			setError(t('请填写模型 ID。'))
+			setError({ code: 'invalid_config', message: t('请填写模型 ID。') })
 			return
 		}
-		setError('')
+		setError(undefined)
 		try {
 			const parsedContext = parseOptionalInt(contextWindow, 4096)
 			const suggested =
@@ -233,7 +233,10 @@ export function EditModelModal({
 						}).promise
 					: null
 			if (suggested === null && kind === 'text' && parsedContext === null) {
-				setError(t('无法确定该模型的上下文长度，请手动填写。'))
+				setError({
+					code: 'invalid_config',
+					message: t('无法确定该模型的上下文长度，请手动填写。'),
+				})
 				return
 			}
 			const resolvedContext =
@@ -259,7 +262,7 @@ export function EditModelModal({
 						}
 			await onSubmit(next)
 		} catch (failure) {
-			setError(readableError(failure).message)
+			setError(readableError(failure))
 		}
 	}
 
@@ -326,7 +329,7 @@ export function EditModelModal({
 								}}
 								onBlur={() => {
 									suggestContext(name).catch((failure: unknown) => {
-										setError(readableError(failure).message)
+										setError(readableError(failure))
 									})
 								}}
 							/>
@@ -415,7 +418,7 @@ export function EditModelModal({
 						</>
 					)}
 				</fieldset>
-				{error && <ErrorNotice message={error} />}
+				{error && <ErrorNotice message={error.message} detail={error.detail} />}
 			</div>
 		</Modal>
 	)
@@ -436,7 +439,7 @@ export function FetchModelsModal({
 }) {
 	const [loading, setLoading] = useState(false)
 	const [adding, setAdding] = useState(false)
-	const [error, setError] = useState('')
+	const [error, setError] = useState<ReadableError>()
 	const [remote, setRemote] = useState<{ id: string; label?: string }[]>([])
 	const [query, setQuery] = useState('')
 	const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -452,7 +455,7 @@ export function FetchModelsModal({
 		setQuery('')
 		setSelected(new Set())
 		setKinds({})
-		setError('')
+		setError(undefined)
 		setRemote([])
 		setLoading(true)
 		const call = window.novelive.call('model.fetchProviderModels', {
@@ -463,7 +466,7 @@ export function FetchModelsModal({
 				setRemote(result.models)
 			})
 			.catch((failure) => {
-				setError(readableError(failure).message)
+				setError(readableError(failure))
 			})
 			.finally(() => setLoading(false))
 		return () => call.cancel()
@@ -492,7 +495,7 @@ export function FetchModelsModal({
 		const chosen = remote.filter((item) => selected.has(item.id))
 		if (!chosen.length) return
 		setAdding(true)
-		setError('')
+		setError(undefined)
 		try {
 			const created: ProviderModel[] = await Promise.all(
 				chosen.map(async (item) => {
@@ -525,14 +528,18 @@ export function FetchModelsModal({
 			)
 			await onAdd(created)
 			if (unmatched.length) {
-				setError(
-					t('以下模型未匹配到上下文长度，添加后请在编辑中填写：{{models}}', {
-						models: unmatched.map((model) => model.name).join('、'),
-					}),
-				)
+				setError({
+					code: 'invalid_config',
+					message: t(
+						'以下模型未匹配到上下文长度，添加后请在编辑中填写：{{models}}',
+						{
+							models: unmatched.map((model) => model.name).join(t('、')),
+						},
+					),
+				})
 			}
 		} catch (failure) {
-			setError(readableError(failure).message)
+			setError(readableError(failure))
 		} finally {
 			setAdding(false)
 		}
@@ -572,7 +579,7 @@ export function FetchModelsModal({
 				{loading ? (
 					<LoadingState text={t('正在获取模型列表…')} />
 				) : error ? (
-					<ErrorNotice message={error} />
+					<ErrorNotice message={error.message} detail={error.detail} />
 				) : (
 					<>
 						<div className={styles.fetchSearch}>

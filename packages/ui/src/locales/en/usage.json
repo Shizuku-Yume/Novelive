@@ -31,8 +31,6 @@
 	"换个过滤条件试试。": "Try different filters.",
 	"文本 tokens": "Text tokens",
 	"文本按 tokens，图片按张数；参考金额只计入有单价的调用，仅供参考，不设预算或自动停机。": "Text is counted in tokens and images by count. The reference amount only includes priced calls and is for reference only; there are no budgets or automatic stops.",
-	"无法读取作品列表": "Unable to read the work list",
-	"无法读取用量记录": "Unable to read usage records",
 	"日期": "Date",
 	"暂无单价": "No price yet",
 	"暂无用量记录": "No usage records yet",

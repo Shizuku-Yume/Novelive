@@ -15,6 +15,7 @@ import { InfoTooltip } from '../../components/InfoTooltip'
 import { EmptyState, Page } from '../../components/Page'
 import { useToast } from '../../components/Toast'
 import { formatChapterLabel, formatVolumeLabel } from '../../format/chapter'
+import { type HumanizedError, humanizeError } from '../../format/errors'
 import { formatLanguage } from '../../format/language'
 import { msg, scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
@@ -99,7 +100,7 @@ type FirstChapter = {
 type FirstChapterState =
 	| { status: 'loading' }
 	| { status: 'ready'; chapter: FirstChapter }
-	| { status: 'failed' }
+	| { status: 'failed'; error: HumanizedError }
 
 function useFirstChapterScenes(workId: string, chapterId?: string) {
 	const [state, setState] = useState<FirstChapterState>({ status: 'loading' })
@@ -143,7 +144,8 @@ function useFirstChapterScenes(workId: string, chapterId?: string) {
 					},
 				})
 			},
-			() => setState({ status: 'failed' }),
+			(cause: unknown) =>
+				setState({ status: 'failed', error: humanizeError(cause) }),
 		)
 		return () => request.cancel()
 	}, [workId, chapterId, attempt])
@@ -260,7 +262,10 @@ export function ConfirmFirstPage() {
 							<LoadingState text={t('正在读取第一章…')} />
 						) : state.status === 'failed' ? (
 							<ErrorNotice
-								message={t('无法读取第一章，请重试。')}
+								error={{
+									...state.error,
+									message: t('无法读取第一章，请重试。'),
+								}}
 								onRetry={retry}
 							/>
 						) : scenes && scenes.length === 0 ? (

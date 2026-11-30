@@ -40,9 +40,14 @@ const saved = (): StageSnapshot => ({
 })
 
 it('publishes logical state and text only after assets are ready, without waiting for animation completion', async () => {
-	const stage = await mountStage({} as HTMLElement, {
-		resolveAsset: (id) => id,
-	})
+	const stage = await mountStage(
+		{} as HTMLElement,
+		{
+			resolveAsset: (id) => id,
+		},
+		() => {},
+		() => {},
+	)
 	const loading = Promise.withResolvers<void>()
 	const animation = Promise.withResolvers<void>()
 	vi.spyOn(AssetWindow.prototype, 'sync').mockReturnValueOnce(loading.promise)
@@ -66,6 +71,7 @@ it('restores empty snapshots, replays only state directions and restarts text at
 		{} as HTMLElement,
 		{ resolveAsset: (id) => id },
 		restart,
+		() => {},
 	)
 	const snapshot = saved()
 	await player.restore(snapshot)
@@ -99,6 +105,7 @@ it('propagates restore rendering errors without restarting text or mutating save
 		{} as HTMLElement,
 		{ resolveAsset: (id) => id },
 		restart,
+		() => {},
 	)
 	vi.spyOn(PixiStage.prototype, 'commit').mockImplementationOnce(() => {
 		throw new Error('renderer failed')

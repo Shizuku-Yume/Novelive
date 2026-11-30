@@ -1,12 +1,14 @@
-import type {
-	PlayerSettings,
-	SentenceRef,
+import {
+	type PlayerSettings,
+	playerPlaybackDefaults,
+	type SentenceRef,
 } from '../../../../../player/src/contract/playback'
 import type { PlaybackMode } from '../../../../../player/src/contract/progress'
 
 export const defaultPlayerSettings: PlayerSettings = {
-	textMillisecondsPerCharacter: 30,
-	autoPlaySpeedMultiplier: 1,
+	textMillisecondsPerCharacter:
+		playerPlaybackDefaults.textMillisecondsPerCharacter,
+	autoPlaySpeedMultiplier: playerPlaybackDefaults.autoPlaySpeedMultiplier,
 	fontSize: 30,
 	dialogueOpacity: 0.9,
 	dialogueStyle: 'soft',

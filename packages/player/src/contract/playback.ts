@@ -30,6 +30,12 @@ export interface PlayerSettings {
 	fullscreen: boolean
 }
 
+/** 播放器内部默认值（毫秒/字与自动播放倍率），宿主经 CSS 自定义属性覆盖。 */
+export const playerPlaybackDefaults = {
+	textMillisecondsPerCharacter: 30,
+	autoPlaySpeedMultiplier: 1,
+} as const
+
 type BeatCue =
 	| { kind: 'text'; position: SentenceRef; text: PlayerText }
 	| { kind: 'wait'; lineId: string }

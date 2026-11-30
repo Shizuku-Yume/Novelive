@@ -10,6 +10,11 @@ import { Details, ErrorNotice, LoadingState } from '../../components/Feedback'
 import { TextInput } from '../../components/Form'
 import { EmptyState } from '../../components/Page'
 import { useToast } from '../../components/Toast'
+import {
+	formatErrorText,
+	type HumanizedError,
+	humanizeError,
+} from '../../format/errors'
 import { msg, scoped } from '../../i18n'
 import local from './WorkPage.module.css'
 import { useWorkProduction } from './WorkProduction'
@@ -240,10 +245,16 @@ function RulesPanel({ workId, loaded }: { workId: string; loaded: Snapshot }) {
 				)
 				markSaved()
 			} catch (error) {
+				// 保存失败：规则文本已回滚到上一个已保存版本；
+				// toast 里同时给动作句与人话原因，原因不随 toast 消失而丢失上下文。
 				console.error('novelive: unable to save work rules', error)
 				setRules(previous)
 				saved.current = previous
-				toast(t('规则保存失败，请重试。'), CircleAlert)
+				const humanized = humanizeError(error)
+				toast(
+					`${t('规则保存失败，请重试。')} ${formatErrorText(humanized)}`,
+					CircleAlert,
+				)
 			} finally {
 				setSaving(false)
 			}
@@ -329,7 +340,7 @@ export function WorkSettingsDrawer({
 	const { workId, chapters } = snapshot
 	const chapterId = chapters[0]?.chapterId
 	const [loaded, setLoaded] = useState<Snapshot>()
-	const [error, setError] = useState('')
+	const [error, setError] = useState<HumanizedError>()
 	const [presetName, setPresetName] = useState<string>()
 	const [reload, setReload] = useState(0)
 
@@ -338,7 +349,7 @@ export function WorkSettingsDrawer({
 		if (!open || !chapterId) return
 		let active = true
 		setLoaded(undefined)
-		setError('')
+		setError(undefined)
 		const request = window.novelive.call('editor.snapshot', {
 			workId,
 			chapterId,
@@ -347,8 +358,12 @@ export function WorkSettingsDrawer({
 			(result) => {
 				if (active) setLoaded(result)
 			},
-			() => {
-				if (active) setError(t('无法读取作品设置，请重试。'))
+			(cause: unknown) => {
+				if (!active) return
+				setError({
+					...humanizeError(cause),
+					message: t('无法读取作品设置，请重试。'),
+				})
 			},
 		)
 		return () => {
@@ -361,15 +376,13 @@ export function WorkSettingsDrawer({
 		if (!open || !loaded) return
 		let active = true
 		const presetId = loaded.settings.writerPresetId
-		void window.novelive.call('config.get', {}).promise.then(
-			(config) => {
-				if (!active || 'configError' in config) return
-				const writer = config.production.writer
-				const id = presetId ?? writer.defaultPresetId
-				const name = writer.presets.find((preset) => preset.id === id)?.name
-				if (name) setPresetName(name)
-			},
-		)
+		void window.novelive.call('config.get', {}).promise.then((config) => {
+			if (!active || 'configError' in config) return
+			const writer = config.production.writer
+			const id = presetId ?? writer.defaultPresetId
+			const name = writer.presets.find((preset) => preset.id === id)?.name
+			if (name) setPresetName(name)
+		})
 		return () => {
 			active = false
 		}
@@ -381,7 +394,7 @@ export function WorkSettingsDrawer({
 				<EmptyState icon={ListPlus} text={t('暂无章节，无法读取作品设置。')} />
 			) : error ? (
 				<ErrorNotice
-					message={error}
+					error={error}
 					onRetry={() => setReload((n) => n + 1)}
 					retryLabel={t('重新读取')}
 				/>

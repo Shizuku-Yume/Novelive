@@ -15,18 +15,21 @@ describe('asset reference window', () => {
 					: Promise.resolve({ destroyed: true })) as never,
 		)
 		vi.spyOn(Assets, 'unload').mockResolvedValue(undefined)
-		const window = new AssetWindow({ resolveAsset: (id) => id })
+		const window = new AssetWindow({ resolveAsset: (id) => id }, () => {})
 		await window.sync(['current'], ['future'])
 		expect(window.get('current')).toBeDefined()
 		resolve({ destroyed: true })
 		await window.destroy()
 	})
 	it('handles an empty window and reports missing asset requests', async () => {
-		const window = new AssetWindow({
-			resolveAsset: () => {
-				throw new Error('missing')
+		const window = new AssetWindow(
+			{
+				resolveAsset: () => {
+					throw new Error('missing')
+				},
 			},
-		})
+			() => {},
+		)
 		await window.sync([], [])
 		expect(() => window.get('missing')).toThrow('素材未预载')
 		await expect(window.sync(['missing'], [])).rejects.toThrow('missing')
@@ -38,8 +41,8 @@ describe('asset reference window', () => {
 		vi.spyOn(Assets, 'load').mockResolvedValue(texture)
 		const unload = vi.spyOn(Assets, 'unload').mockResolvedValue(undefined)
 		const resources = { resolveAsset: () => 'shared.png' }
-		const first = new AssetWindow(resources)
-		const second = new AssetWindow(resources)
+		const first = new AssetWindow(resources, () => {})
+		const second = new AssetWindow(resources, () => {})
 		await first.sync(['hero'], ['hero', 'alias'])
 		await second.sync(['hero'], [])
 		await first.sync([], ['alias'])
@@ -56,7 +59,10 @@ describe('asset reference window', () => {
 			.mockRejectedValueOnce(new Error('decode failed'))
 		const unload = vi.spyOn(Assets, 'unload').mockResolvedValue(undefined)
 		const texture = { destroyed: false, destroy: vi.fn() }
-		const window = new AssetWindow({ resolveAsset: () => 'retry.png' })
+		const window = new AssetWindow(
+			{ resolveAsset: () => 'retry.png' },
+			() => {},
+		)
 		await expect(window.sync(['hero'], [])).rejects.toThrow('decode failed')
 		load.mockResolvedValueOnce(texture)
 		await window.sync(['hero'], [])

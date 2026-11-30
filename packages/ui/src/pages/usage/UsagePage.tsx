@@ -8,7 +8,11 @@ import { CompactSelect } from '../../components/Form'
 import { InfoTooltip } from '../../components/InfoTooltip'
 import { EmptyState, Page } from '../../components/Page'
 import { formatCost } from '../../format/cost'
-import { formatUnreadableProjectReason } from '../../format/errors'
+import {
+	formatUnreadableProjectReason,
+	type HumanizedError,
+	humanizeError,
+} from '../../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../../format/work'
 import { i18n, scoped } from '../../i18n'
 import { AggregateTable, Stat } from './Aggregates'
@@ -34,7 +38,7 @@ export function UsagePage() {
 	const [from, setFrom] = useState('')
 	const [to, setTo] = useState('')
 	const [data, setData] = useState<CommandOutput<'usage.list'>>()
-	const [error, setError] = useState('')
+	const [error, setError] = useState<HumanizedError>()
 	const [workId, setWorkId] = useState(all)
 	const [phase, setPhase] = useState(all)
 	const [model, setModel] = useState(all)
@@ -52,11 +56,11 @@ export function UsagePage() {
 				(value) => {
 					if (active) {
 						setData(value)
-						setError('')
+						setError(undefined)
 					}
 				},
-				() => {
-					if (active) setError(t('无法读取用量记录'))
+				(failure: unknown) => {
+					if (active) setError(humanizeError(failure))
 				},
 			)
 		}
@@ -65,8 +69,8 @@ export function UsagePage() {
 				({ works }) => {
 					if (active) setTitles(workTitlesFromList(works))
 				},
-				() => {
-					if (active) setError(t('无法读取作品列表'))
+				(failure: unknown) => {
+					if (active) setError(humanizeError(failure))
 				},
 			)
 		}
@@ -256,7 +260,7 @@ export function UsagePage() {
 			}
 		>
 			<div className={styles.content}>
-				{error && <ErrorNotice message={error} />}
+				{error && <ErrorNotice error={error} />}
 				{!data && !error && <LoadingState text={t('正在读取用量')} />}
 				{data && (
 					<>

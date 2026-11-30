@@ -23,7 +23,11 @@ import { CompactSelect } from '../../components/Form'
 import { Modal } from '../../components/Modal'
 import { Page } from '../../components/Page'
 import { useToast } from '../../components/Toast'
-import { formatConfigErrorReason } from '../../format/errors'
+import {
+	formatConfigErrorReason,
+	type HumanizedError,
+	humanizeError,
+} from '../../format/errors'
 import { formatPath, useHomeDir } from '../../format/path'
 import { localeNames, locales, msg, scoped } from '../../i18n'
 import type { SettingsHost } from '../../shell/AppShell'
@@ -176,28 +180,41 @@ function SettingRow({
 export function SettingsPage() {
 	const { config, updateConfig, resetConfig } = useOutletContext<SettingsHost>()
 	const toast = useToast()
-	const [error, setError] = useState('')
+	const [error, setError] = useState<ReadableError>()
 	const [resetting, setResetting] = useState(false)
 	const [about, setAbout] = useState<{ version: string; packaged: boolean }>()
+	const [aboutError, setAboutError] = useState<HumanizedError>()
 	const [checkingUpdates, setCheckingUpdates] = useState(false)
 	const [licensesOpen, setLicensesOpen] = useState(false)
 	const home = useHomeDir()
 	const aboutHost = window.novelive.host.about
 	useEffect(() => {
-		void aboutHost?.info().then(setAbout, () => setAbout(undefined))
+		if (!aboutHost) return
+		let active = true
+		aboutHost.info().then(
+			(info) => {
+				if (active) setAbout(info)
+			},
+			(failure) => {
+				if (active) setAboutError(humanizeError(failure))
+			},
+		)
+		return () => {
+			active = false
+		}
 	}, [aboutHost])
 	async function apply(action: () => Promise<unknown>) {
-		setError('')
+		setError(undefined)
 		try {
 			await action()
 		} catch (failure) {
-			setError(readableError(failure).message)
+			setError(readableError(failure))
 		}
 	}
 	return (
 		<Page title={t('设置')} width={760}>
 			<div className={styles.page}>
-				{error && <ErrorNotice message={error} />}
+				{error && <ErrorNotice message={error.message} detail={error.detail} />}
 				{!config ? (
 					<LoadingState text={t('正在读取设置…')} />
 				) : 'configError' in config ? (
@@ -364,6 +381,7 @@ export function SettingsPage() {
 								</small>
 							</div>
 						</div>
+						{aboutError && <ErrorNotice error={aboutError} />}
 						{aboutHost && (
 							<div className={styles.aboutLinks}>
 								<button

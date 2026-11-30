@@ -227,7 +227,12 @@ export function ProductionPage() {
 	const toast = useToast()
 	const { workId, phase, status, blockedChapterId, chapters } = snapshot
 	const queue = useProductionQueue()
-	const { assets: staleAssets, resolve: resolveStale } = useStaleAssets(workId)
+	const {
+		assets: staleAssets,
+		error: staleError,
+		resolve: resolveStale,
+		retry: retryStale,
+	} = useStaleAssets(workId)
 	const [staleOpen, setStaleOpen] = useState(false)
 	const [confirmStop, setConfirmStop] = useState(false)
 	const [runChapterId, setRunChapterId] = useState<string | null>(null)
@@ -501,6 +506,8 @@ export function ProductionPage() {
 				assets={staleAssets}
 				open={staleOpen}
 				onClose={() => setStaleOpen(false)}
+				error={staleError}
+				onRetry={retryStale}
 				onResolved={resolveStale}
 			/>
 			<ChapterRecords

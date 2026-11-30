@@ -1,4 +1,4 @@
-import { installedProgressKey } from '@novelive/creator/contract'
+import { commandError, installedProgressKey } from '@novelive/creator/contract'
 import type { WorkSettings } from '@novelive/format/model'
 import { type CompiledScene, compileScript } from '@novelive/format/script'
 import { mountMinimalPlayer } from '@novelive/player'
@@ -193,30 +193,37 @@ export function PlayerPage({
 	useEffect(() => {
 		let active = true
 		setWorkTitle(undefined)
+		// 作品标题只是菜单里的修饰：读取失败不阻断播放，但原因必须可见。
+		// 取消与创作端断开不算失败——断开已有醒目的 shell 中断横幅。
+		const titleFailure = (error: unknown) => {
+			if (!active) return
+			if (
+				commandError.check(error) &&
+				(error.code === 'cancelled' || error.code === 'creator_down')
+			)
+				return
+			toastError(
+				`${t('无法读取作品信息，请重试。')} ${formatErrorText(humanizeError(error))}`,
+			)
+		}
 		if (version && window.novelive.host.installed)
-			window.novelive.host.installed.list().then(
-				(works) => {
-					if (!active) return
-					setWorkTitle(
-						works.find(
-							(item) => item.workId === id && item.version === Number(version),
-						)?.title,
-					)
-				},
-				() => {},
-			)
+			window.novelive.host.installed.list().then((works) => {
+				if (!active) return
+				setWorkTitle(
+					works.find(
+						(item) => item.workId === id && item.version === Number(version),
+					)?.title,
+				)
+			}, titleFailure)
 		else if (id)
-			void window.novelive.call('library.list', {}).promise.then(
-				(result) => {
-					if (!active) return
-					setWorkTitle(result.works.find((item) => item.workId === id)?.title)
-				},
-				() => {},
-			)
+			void window.novelive.call('library.list', {}).promise.then((result) => {
+				if (!active) return
+				setWorkTitle(result.works.find((item) => item.workId === id)?.title)
+			}, titleFailure)
 		return () => {
 			active = false
 		}
-	}, [id, version])
+	}, [id, version, toastError])
 	const loadProject = useCallback(
 		async (
 			directory?: string,
@@ -429,9 +436,14 @@ export function PlayerPage({
 						.textFinished === 'true',
 			)
 		})
-		const stageFail = () =>
+		const stageFail = (cause: unknown) =>
 			setLoadError({
-				error: { message: t('无法加载舞台素材，请重试。') },
+				error: {
+					message: t('无法加载舞台素材，请重试。'),
+					...(cause !== undefined
+						? { detail: humanizeError(cause).detail }
+						: {}),
+				},
 				retry: () =>
 					void loadProject(
 						undefined,

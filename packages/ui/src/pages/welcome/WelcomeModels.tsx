@@ -72,7 +72,7 @@ export function WelcomeModels({
 	const [manualInput, setManualInput] = useState(false)
 	const [fetching, setFetching] = useState(false)
 	const [busy, setBusy] = useState(false)
-	const [error, setError] = useState('')
+	const [error, setError] = useState<{ message: string; detail?: string }>()
 	const [tested, setTested] = useState(false)
 	const operation = useRef<AbortController | undefined>(undefined)
 	useEffect(() => () => operation.current?.abort(), [])
@@ -170,7 +170,7 @@ export function WelcomeModels({
 	async function fetchRemote() {
 		if (fetching || busy || !baseUrl.trim()) return
 		setFetching(true)
-		setError('')
+		setError(undefined)
 		try {
 			const { patch } = await buildPatch()
 			await update(patch)
@@ -182,10 +182,10 @@ export function WelcomeModels({
 			setRemoteModels(ids)
 			setManualInput(false)
 			if (ids.length === 0) {
-				setError(t('接口未返回可用模型，请手动填写模型 ID。'))
+				setError({ message: t('接口未返回可用模型，请手动填写模型 ID。') })
 			}
 		} catch (failure) {
-			setError(readableError(failure).message)
+			setError(readableError(failure))
 		} finally {
 			setFetching(false)
 		}
@@ -196,7 +196,7 @@ export function WelcomeModels({
 		const active = new AbortController()
 		operation.current = active
 		setBusy(true)
-		setError('')
+		setError(undefined)
 		setTested(false)
 		try {
 			const { patch, firstTextModelId } = await buildPatch()
@@ -204,7 +204,7 @@ export function WelcomeModels({
 			active.signal.throwIfAborted()
 			if (test) {
 				if (!firstTextModelId) {
-					setError(t('请至少填写一个文本模型后再测试。'))
+					setError({ message: t('请至少填写一个文本模型后再测试。') })
 					return
 				}
 				const request = window.novelive.call('model.testText', {
@@ -219,7 +219,7 @@ export function WelcomeModels({
 				onDone()
 			}
 		} catch (cause) {
-			if (!active.signal.aborted) setError(readableError(cause).message)
+			if (!active.signal.aborted) setError(readableError(cause))
 		} finally {
 			operation.current = undefined
 			setBusy(false)
@@ -391,7 +391,7 @@ export function WelcomeModels({
 						</span>
 					)}
 				</div>
-				{error && <ErrorNotice message={error} />}
+				{error && <ErrorNotice message={error.message} detail={error.detail} />}
 			</fieldset>
 		</form>
 	)

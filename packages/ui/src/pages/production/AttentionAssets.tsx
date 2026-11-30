@@ -55,7 +55,8 @@ function useAttentionLabelInfo(
 				if (active) setInfo(assetLabelInfoFromBible(bible))
 			},
 			(error) => {
-				// 卸载时取消请求是预期条件；其余错误直接传播。
+				// 卸载时取消请求是预期条件；其余错误沿浮空 promise 传播，
+				// 由 shell 的 unhandledrejection 边界转成创作者可见的提示。
 				if (commandError.check(error) && error.code === 'cancelled') return
 				throw error
 			},

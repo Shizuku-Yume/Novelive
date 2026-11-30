@@ -35,6 +35,10 @@ import {
 } from '../../../components/Form'
 import { InfoTooltip } from '../../../components/InfoTooltip'
 import { useToast } from '../../../components/Toast'
+import {
+	formatErrorText,
+	humanizeError,
+} from '../../../format/errors'
 import { msg, scoped } from '../../../i18n'
 import {
 	ImageResults,
@@ -159,7 +163,7 @@ function ImageParamsCard({
 			})
 			toast(t('生图参数已保存'), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setSaving(false)
 		}
@@ -389,7 +393,7 @@ export function RolesTab({
 			})
 			toast(t('角色模型已更新'), Check)
 		} catch (failure) {
-			toast(readableError(failure).message, AlertTriangle)
+			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {
 			setBusy(false)
 		}
@@ -622,7 +626,7 @@ export function RolesTab({
 													() => toast(t('角色模型已更新'), Check),
 													(failure) =>
 														toast(
-															readableError(failure).message,
+															formatErrorText(humanizeError(failure)),
 															AlertTriangle,
 														),
 												)

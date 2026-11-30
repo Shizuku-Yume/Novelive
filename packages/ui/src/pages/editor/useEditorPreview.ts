@@ -3,6 +3,7 @@ import { compileScript } from '@novelive/format/script'
 import { mountMinimalPlayer } from '@novelive/player'
 import { type RefObject, useEffect } from 'react'
 import type { AssetLabelInfo } from '../../format/asset'
+import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { humanizeDiagnostics, rawDiagnosticsText } from './diagnostics'
 import { LocalizedError } from './page-error'
@@ -86,8 +87,14 @@ export function useEditorPreview({
 		const paths = new Map(
 			opening.registry.entries.map((entry) => [entry.id, entry.path]),
 		)
-		const fail = () => {
-			if (!abort.signal.aborted) setError({ text: t('无法加载舞台素材') })
+		const fail = (cause?: unknown) => {
+			if (abort.signal.aborted) return
+			const detail =
+				cause !== undefined ? humanizeError(cause).detail : undefined
+			setError({
+				text: t('无法加载舞台素材'),
+				...(detail ? { detail } : {}),
+			})
 		}
 		void mountMinimalPlayer(
 			stage,

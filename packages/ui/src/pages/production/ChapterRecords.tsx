@@ -14,7 +14,11 @@ import {
 	LoadingState,
 	Spinner,
 } from '../../components'
-import { formatErrorText, humanizeError } from '../../format/errors'
+import {
+	formatErrorText,
+	type HumanizedError,
+	humanizeError,
+} from '../../format/errors'
 import { i18n, scoped } from '../../i18n'
 import { stepName, steps } from './ChapterState'
 import styles from './Production.module.css'
@@ -119,6 +123,7 @@ function Records({ workId, chapterId }: { workId: string; chapterId: string }) {
 	const [state, setState] = useState<'loading' | 'ready' | 'gap' | 'failed'>(
 		'loading',
 	)
+	const [failure, setFailure] = useState<HumanizedError>()
 	useEffect(() => {
 		let active = true
 		function merge(events: EventEnvelope[]) {
@@ -146,8 +151,10 @@ function Records({ workId, chapterId }: { workId: string; chapterId: string }) {
 				merge(events)
 				setState(gap ? 'gap' : 'ready')
 			},
-			() => {
-				if (active) setState('failed')
+			(cause: unknown) => {
+				if (!active) return
+				setFailure(humanizeError(cause))
+				setState('failed')
 			},
 		)
 		return () => {
@@ -169,7 +176,10 @@ function Records({ workId, chapterId }: { workId: string; chapterId: string }) {
 		<>
 			{state === 'loading' && <LoadingState text={t('正在读取运行记录…')} />}
 			{state === 'failed' && (
-				<ErrorNotice message={t('无法读取历史记录，请关闭后重试。')} />
+				<ErrorNotice
+					message={t('无法读取历史记录，请关闭后重试。')}
+					detail={failure?.detail ?? failure?.message}
+				/>
 			)}
 			{state === 'gap' && !empty && (
 				<p className={styles.recordNotice} role="status">

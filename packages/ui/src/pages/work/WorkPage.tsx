@@ -216,19 +216,19 @@ function HeroCard() {
 		let active = true
 		const api = window.novelive.host.progress
 		if (!api) return
-		void api.load(workId).then(
-			(progress) => {
-				if (!active || !progress?.mainline) return
-				const index = chapters.findIndex(
-					(chapter) => chapter.chapterId === progress.mainline?.chapterId,
-				)
-				if (index === -1 || !chapters.length) return
-				setReading({
-					chapter: index + 1,
-					value: (index + 1) / chapters.length,
-				})
-			},
-		)
+		// 阅读进度读取失败不做本地兜底：进度条只是附加信息；
+		// 错误沿浮空 promise 传播，由 shell 的 unhandledrejection 边界可见呈现。
+		void api.load(workId).then((progress) => {
+			if (!active || !progress?.mainline) return
+			const index = chapters.findIndex(
+				(chapter) => chapter.chapterId === progress.mainline?.chapterId,
+			)
+			if (index === -1 || !chapters.length) return
+			setReading({
+				chapter: index + 1,
+				value: (index + 1) / chapters.length,
+			})
+		})
 		return () => {
 			active = false
 		}

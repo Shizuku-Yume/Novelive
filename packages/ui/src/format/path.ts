@@ -95,6 +95,9 @@ export function useHomeDir(): string | undefined {
 	const [home, setHome] = useState(cachedHome)
 	useEffect(() => {
 		let active = true
+		// 查询失败时不做本地兜底：家目录折叠只是展示增强，完整路径照常显示；
+		// 错误沿浮空 promise 传播，由 shell 的 unhandledrejection 边界转成
+		// 创作者可见的提示（多个挂载点的重复 rejection 在边界收敛为一条通知）。
 		void loadHome().then((value) => {
 			if (active) setHome(value)
 		})

@@ -1,6 +1,7 @@
 import type { AssetRegistry } from '@novelive/format/model'
 import { Application, Sprite, Texture } from 'pixi.js'
 
+export { playerPlaybackDefaults } from './contract/playback'
 export { mountMinimalPlayer } from './stage'
 export { effectiveMarkCss } from './text/custom-marks'
 

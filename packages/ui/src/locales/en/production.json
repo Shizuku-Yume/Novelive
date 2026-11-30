@@ -59,10 +59,12 @@
 	"插画": "Illustration",
 	"放大预览 {{label}}": "Enlarge preview of {{label}}",
 	"无法读取历史记录，请关闭后重试。": "Unable to read history. Close it and try again.",
+	"无法读取素材状态，过期图片列表不可用。": "Unable to read asset status; the stale-image list is unavailable.",
 	"暂无制作任务": "No production tasks",
 	"暂无章节": "No chapters",
 	"暂无过期图片": "No stale images",
 	"更多": "More",
+	"有 {{count}} 章的剧本无法读取，使用范围统计不完整。": "{{count}} chapter scripts could not be read; usage statistics are incomplete.",
 	"未在排队": "Not queued",
 	"正在制作": "Producing",
 	"正在读取运行记录…": "Loading run log…",
@@ -96,12 +98,12 @@
 	"选择主视觉": "Choose main visual",
 	"选择候选 {{value}}": "Pick candidate {{value}}",
 	"部分较早的运行记录已不可用。": "Some earlier run log entries are no longer available.",
+	"重新读取": "Reload",
 	"重画": "Redraw",
 	"重画后 {{chapters}} 章的 {{scenes}} 个场景会一起换新图": "After redrawing, {{chapters}} chapters pick up the new image — scenes affected: {{scenes}}",
 	"重画后第 {{chapter}} 章的 {{scenes}} 个场景会一起换新图": "After redrawing, chapter {{chapter}} picks up the new image — scenes affected: {{scenes}}",
 	"重画返回了候选结果。": "The redraw returned candidates.",
 	"重绘中…": "Redrawing…",
 	"重试": "Retry",
-	"（{{step}}）": "({{step}})",
-	"有 {{count}} 章的剧本无法读取，使用范围统计不完整。": "{{count}} chapter scripts could not be read; usage statistics are incomplete."
+	"（{{step}}）": "({{step}})"
 }

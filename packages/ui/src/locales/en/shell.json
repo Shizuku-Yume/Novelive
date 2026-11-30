@@ -15,6 +15,7 @@
 	"停止制作": "Stop production",
 	"全局制作状态：{{status}}": "Global production status: {{status}}",
 	"全局导航": "Global navigation",
+	"关闭": "Close",
 	"关闭窗口": "Close window",
 	"创作": "Create",
 	"创作端启动失败。": "Authoring service failed to start.",
@@ -39,6 +40,10 @@
 	"换一部作品": "Switch work",
 	"无法保存主题": "Unable to save theme",
 	"无法打开诊断信息": "Couldn't open diagnostics",
+	"无法读取书库，请重新启动创作端。": "Unable to load the library. Restart the creator.",
+	"无法读取创作端状态，请重新启动应用。": "Unable to read the creator state. Restart the app.",
+	"无法读取已导入的作品。": "Unable to load imported works.",
+	"无法读取设置，请重新启动创作端。": "Unable to load settings. Restart the creator.",
 	"无法重新启动创作端": "Unable to restart authoring service",
 	"暗色": "Dark",
 	"最大化窗口": "Maximize window",
@@ -59,9 +64,5 @@
 	"跟随系统": "Follow system",
 	"还原窗口": "Restore window",
 	"重新启动": "Restart",
-	"重新读取": "Reload",
-	"无法读取设置，请重新启动创作端。": "Unable to load settings. Restart the creator.",
-	"无法读取书库，请重新启动创作端。": "Unable to load the library. Restart the creator.",
-	"无法读取已导入的作品。": "Unable to load imported works.",
-	"无法读取创作端状态，请重新启动应用。": "Unable to read the creator state. Restart the app."
+	"重新读取": "Reload"
 }

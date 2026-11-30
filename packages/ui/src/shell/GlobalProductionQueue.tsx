@@ -120,7 +120,8 @@ export function GlobalProductionQueue() {
 				},
 				(error) => {
 					// 取消（包括被新一轮 load 顶替）与创作端断开是预期条件：
-					// 快照事件推送会在重连后补齐状态；其余错误直接传播。
+					// 快照事件推送会在重连后补齐状态；其余错误沿浮空 promise 传播，
+					// 由 shell 的 unhandledrejection 边界转成创作者可见的提示。
 					if (
 						commandError.check(error) &&
 						(error.code === 'cancelled' || error.code === 'creator_down')

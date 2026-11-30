@@ -8,7 +8,6 @@ import type {
 } from '@novelive/creator/contract'
 import { msg } from '../../../i18n'
 
-export const defaultContextWindow = 256_000
 export const defaultImageQuality: MaskedConfig['models']['image']['quality'] =
 	'high'
 export const defaultImageMaxEdge: MaskedConfig['models']['image']['nativeMaxEdge'] = 1536

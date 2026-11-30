@@ -34,6 +34,10 @@ import { GradientCover } from '../../components/GradientCover'
 import { EmptyState, Page, PageAction } from '../../components/Page'
 import { Tabs, tabPanel } from '../../components/Tabs'
 import { formatVolumeLabel } from '../../format/chapter'
+import {
+	type HumanizedError,
+	humanizeError,
+} from '../../format/errors'
 import { formatPath, useHomeDir } from '../../format/path'
 import { scoped } from '../../i18n'
 import { productionRoutes, workRoute } from '../../routes/production'
@@ -320,7 +324,7 @@ const emptyLibrary: CommandOutput<'library.list'> = {
 export function LibraryPage() {
 	const { refreshLibrary } = useOutletContext<{ refreshLibrary(): void }>()
 	const [loaded, setLibrary] = useState<CommandOutput<'library.list'>>()
-	const [error, setError] = useState(false)
+	const [error, setError] = useState<HumanizedError>()
 	const [revision, setRevision] = useState(0)
 	const [searchParams] = useSearchParams()
 	const [tab, setTab] = useState<Tab>(
@@ -353,21 +357,22 @@ export function LibraryPage() {
 				(value) => {
 					if (!active || pending !== request) return
 					setLibrary(value)
-					setError(false)
+					setError(undefined)
 				},
-				() => {
-					if (active && pending === request) setError(true)
+				(cause: unknown) => {
+					if (active && pending === request) setError(humanizeError(cause))
 				},
 			)
 		}
 		const failed = () =>
 			void window.novelive.host.appState().then(
 				(state) => {
-					if (active && state.creator === 'failed') setError(true)
+					if (active && state.creator === 'failed')
+						setError(humanizeError('creator_down'))
 				},
 				(error) => {
 					// 连主机状态都读不到时，按读取失败展示可见错误横幅。
-					if (active) setError(true)
+					if (active) setError(humanizeError(error))
 					console.error('novelive: unable to read host state', error)
 				},
 			)
@@ -376,11 +381,12 @@ export function LibraryPage() {
 		void window.novelive.host.appState().then(
 			(state) => {
 				if (state.creator === 'ready' && !pending) load()
-				else if (active && state.creator === 'failed') setError(true)
+				else if (active && state.creator === 'failed')
+						setError(humanizeError('creator_down'))
 			},
 			(error) => {
 				// 连主机状态都读不到时，按读取失败展示可见错误横幅。
-				if (active) setError(true)
+				if (active) setError(humanizeError(error))
 				console.error('novelive: unable to read host state', error)
 			},
 		)
@@ -399,8 +405,8 @@ export function LibraryPage() {
 			(works) => {
 				if (active) setPackages(works)
 			},
-			() => {
-				if (active) setError(true)
+			(cause: unknown) => {
+				if (active) setError(humanizeError(cause))
 			},
 		)
 		return () => {
@@ -419,7 +425,8 @@ export function LibraryPage() {
 				},
 				(error) => {
 					// 取消与创作端断开是预期条件：断开时书库主体已显示错误横幅，
-					// 队列状态随重连后的 creator.ready 重新读取；其余错误直接传播。
+					// 队列状态随重连后的 creator.ready 重新读取；其余错误沿浮空 promise 传播，
+					// 由 shell 的 unhandledrejection 边界转成创作者可见的提示。
 					if (
 						commandError.check(error) &&
 						(error.code === 'cancelled' || error.code === 'creator_down')
@@ -467,7 +474,8 @@ export function LibraryPage() {
 				key: installedProgressKey(pack.workId, pack.version),
 				total: pack.published,
 			})
-		// 阅读进度读取失败不做防御：Promise.all 直接拒绝，错误沿 promise 链传播。
+		// 阅读进度读取失败不做本地兜底：徽章只是附加信息；
+		// 错误沿浮空 promise 传播，由 shell 的 unhandledrejection 边界可见呈现。
 		void Promise.all(
 			keys.map(({ key, total }) =>
 				progressApi.load(key).then((progress) => ({ key, total, progress })),
@@ -528,7 +536,7 @@ export function LibraryPage() {
 		>
 			{error && !library ? (
 				<ErrorNotice
-					message={t('无法读取书库，请重试')}
+					error={{ ...error, message: t('无法读取书库，请重试') }}
 					onRetry={() => setRevision((n) => n + 1)}
 				/>
 			) : !library ? (
@@ -612,7 +620,7 @@ export function LibraryPage() {
 							{!loaded ? (
 								error ? (
 									<ErrorNotice
-										message={t('无法读取书库，请重试')}
+										error={{ ...error, message: t('无法读取书库，请重试') }}
 										onRetry={() => setRevision((n) => n + 1)}
 									/>
 								) : (

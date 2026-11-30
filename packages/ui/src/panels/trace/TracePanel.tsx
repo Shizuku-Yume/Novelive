@@ -1,4 +1,4 @@
-import type { CommandOutput } from '@novelive/creator/contract'
+import { type CommandOutput, commandError } from '@novelive/creator/contract'
 import {
 	AlertTriangle,
 	ArrowLeft,
@@ -21,6 +21,7 @@ import {
 	Spinner,
 } from '../../components'
 import { formatChapterLabelFor } from '../../format/chapter'
+import { type HumanizedError, humanizeError } from '../../format/errors'
 import { i18n, msg, scoped } from '../../i18n'
 import styles from './TracePanel.module.css'
 
@@ -287,6 +288,7 @@ function RunDetail({
 }) {
 	const [detail, setDetail] = useState<RunDetailOutput | undefined>()
 	const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
+	const [failure, setFailure] = useState<HumanizedError>()
 
 	useEffect(() => {
 		let active = true
@@ -305,8 +307,10 @@ function RunDetail({
 					setState('failed')
 				}
 			},
-			() => {
-				if (active) setState('failed')
+			(cause: unknown) => {
+				if (!active) return
+				setFailure(humanizeError(cause))
+				setState('failed')
 			},
 		)
 		return () => {
@@ -317,7 +321,12 @@ function RunDetail({
 
 	if (state === 'loading') return <LoadingState text={t('正在读取运行详情…')} />
 	if (state === 'failed' || !detail)
-		return <ErrorNotice message={t('无法读取这次运行的详情。')} />
+		return (
+			<ErrorNotice
+				message={t('无法读取这次运行的详情。')}
+				detail={failure?.detail ?? failure?.message}
+			/>
+		)
 
 	const { summary, stats, events } = detail
 	const usage = summary.usage
@@ -432,6 +441,7 @@ function RunList({
 	const [page, setPage] = useState(0)
 	const [data, setData] = useState<RunListOutput | undefined>()
 	const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
+	const [failure, setFailure] = useState<HumanizedError>()
 
 	useEffect(() => {
 		let active = true
@@ -448,8 +458,10 @@ function RunList({
 				setData(result)
 				setState('ready')
 			},
-			() => {
-				if (active) setState('failed')
+			(cause: unknown) => {
+				if (!active) return
+				setFailure(humanizeError(cause))
+				setState('failed')
 			},
 		)
 		return () => {
@@ -461,7 +473,12 @@ function RunList({
 	if (state === 'loading' && !data)
 		return <LoadingState text={t('正在读取运行记录…')} />
 	if (state === 'failed')
-		return <ErrorNotice message={t('无法读取运行记录，请关闭后重试。')} />
+		return (
+			<ErrorNotice
+				message={t('无法读取运行记录，请关闭后重试。')}
+				detail={failure?.detail ?? failure?.message}
+			/>
+		)
 	if (!data || data.runs.length === 0)
 		return (
 			<EmptyState
@@ -562,7 +579,17 @@ export function TracePanel({
 			(result) => {
 				if (active) setStages(result.stages)
 			},
-			() => {},
+			(cause: unknown) => {
+				// 阶段筛选的初始探测：列表主体自己会读取并展示失败，
+				// 这里只抑制重复错误——主错误从 RunList 的读取路径传播。
+				// 取消与创作端断开同属此列；其余错误让 unhandledrejection 边界可见呈现。
+				if (
+					commandError.check(cause) &&
+					(cause.code === 'cancelled' || cause.code === 'creator_down')
+				)
+					return
+				throw cause
+			},
 		)
 		return () => {
 			active = false

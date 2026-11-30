@@ -10,7 +10,11 @@ import { Button } from '../../../../components/Button'
 import { ConfirmDialog } from '../../../../components/Extended'
 import { ErrorNotice } from '../../../../components/Feedback'
 import { formatChapterLabel } from '../../../../format/chapter'
-import { formatErrorText, humanizeError } from '../../../../format/errors'
+import {
+	formatErrorText,
+	type HumanizedError,
+	humanizeError,
+} from '../../../../format/errors'
 import { scoped } from '../../../../i18n'
 import styles from './LegacySavePanel.module.css'
 
@@ -51,7 +55,7 @@ export function LegacySavePanel({
 		return saveTimeFormatter.format(date)
 	}
 	const [groups, setGroups] = useState<readonly LegacySaveGroup[]>([])
-	const [error, setError] = useState('')
+	const [error, setError] = useState<HumanizedError>()
 	const [target, setTarget] = useState<DeleteTarget | null>(null)
 	const [confirmAll, setConfirmAll] = useState(false)
 	const [busy, setBusy] = useState(false)
@@ -63,10 +67,13 @@ export function LegacySavePanel({
 				if (active) setGroups(groups)
 			},
 			(error: unknown) => {
-				if (active)
-					setError(
-						`${t('无法读取旧版本的存档，请重试。')} ${formatErrorText(humanizeError(error))}`,
-					)
+				if (active) {
+					const humanized = humanizeError(error)
+					setError({
+						...humanized,
+						message: `${t('无法读取旧版本的存档，请重试。')} ${formatErrorText(humanized)}`,
+					})
+				}
 			},
 		)
 		return () => {
@@ -96,7 +103,7 @@ export function LegacySavePanel({
 
 	async function remove(version: number, slot: SaveSlot) {
 		setBusy(true)
-		setError('')
+		setError(undefined)
 		try {
 			await actions.remove(workId, version, slot)
 			setGroups((groups) =>
@@ -114,9 +121,11 @@ export function LegacySavePanel({
 					.filter((group) => group.saves.length > 0),
 			)
 		} catch (error) {
-			setError(
-				`${t('无法删除旧版本存档，请重试。')} ${formatErrorText(humanizeError(error))}`,
-			)
+			const humanized = humanizeError(error)
+			setError({
+				...humanized,
+				message: `${t('无法删除旧版本存档，请重试。')} ${formatErrorText(humanized)}`,
+			})
 		} finally {
 			setBusy(false)
 			setTarget(null)
@@ -125,7 +134,7 @@ export function LegacySavePanel({
 
 	async function removeAll() {
 		setBusy(true)
-		setError('')
+		setError(undefined)
 		let failure: unknown
 		const remaining: LegacySaveGroup[] = []
 		for (const group of groups) {
@@ -145,10 +154,13 @@ export function LegacySavePanel({
 			if (left.length) remaining.push({ ...group, saves: left })
 		}
 		setGroups(remaining)
-		if (failure !== undefined)
-			setError(
-				`${t('无法删除旧版本存档，请重试。')} ${formatErrorText(humanizeError(failure))}`,
-			)
+		if (failure !== undefined) {
+			const humanized = humanizeError(failure)
+			setError({
+				...humanized,
+				message: `${t('无法删除旧版本存档，请重试。')} ${formatErrorText(humanized)}`,
+			})
+		}
 		setBusy(false)
 		setConfirmAll(false)
 	}
@@ -162,7 +174,7 @@ export function LegacySavePanel({
 					'这部作品已更新到新版本，这些存档无法在新版本中读取。删除它们不影响当前的阅读进度。',
 				)}
 			</p>
-			{error && <ErrorNotice message={error} />}
+			{error && <ErrorNotice error={error} />}
 			{groups.map(({ version, saves }) => (
 				<section
 					key={version}

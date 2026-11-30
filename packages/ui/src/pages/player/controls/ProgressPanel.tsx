@@ -18,7 +18,11 @@ import { slotKey } from '../../../../../player/src/progress'
 import { ErrorNotice } from '../../../components/Feedback'
 import { EmptyState } from '../../../components/Page'
 import { formatChapterLabel } from '../../../format/chapter'
-import { formatErrorText, humanizeError } from '../../../format/errors'
+import {
+	formatErrorText,
+	type HumanizedError,
+	humanizeError,
+} from '../../../format/errors'
 import { scoped } from '../../../i18n'
 import {
 	type LegacySaveActions,
@@ -76,7 +80,7 @@ export function ProgressPanel({
 		return saveTimeFormatter.format(date)
 	}
 	const [thumbnails, setThumbnails] = useState<Record<string, string>>({})
-	const [failure, setFailure] = useState('')
+	const [failure, setFailure] = useState<HumanizedError>()
 	const [page, setPage] = useState(0)
 	const occurrences = new Map<string, number>()
 	const historyEntries = history.entries.map((snapshot) => {
@@ -109,7 +113,7 @@ export function ProgressPanel({
 	useEffect(() => {
 		if (view === 'history') return
 		let cancelled = false
-		setFailure('')
+		setFailure(undefined)
 		void Promise.all(
 			progress.saves
 				.filter(
@@ -128,10 +132,13 @@ export function ProgressPanel({
 				if (!cancelled) setThumbnails(Object.fromEntries(images))
 			})
 			.catch((error: unknown) => {
-				if (!cancelled)
-					setFailure(
-						`${t('无法加载存档缩略图，请重试。')} ${formatErrorText(humanizeError(error))}`,
-					)
+				if (!cancelled) {
+					const humanized = humanizeError(error)
+					setFailure({
+						...humanized,
+						message: `${t('无法加载存档缩略图，请重试。')} ${formatErrorText(humanized)}`,
+					})
+				}
 			})
 		return () => {
 			cancelled = true
@@ -210,7 +217,7 @@ export function ProgressPanel({
 	const quickEntry = progress.saves.find((entry) => entry.slot.kind === 'quick')
 	return (
 		<>
-			{failure && <ErrorNotice message={failure} />}
+			{failure && <ErrorNotice error={failure} />}
 			{view === 'load' && legacySaves && (
 				<LegacySavePanel
 					key={workId}

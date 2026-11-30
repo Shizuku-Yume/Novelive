@@ -84,6 +84,7 @@ export function useEditorPage() {
 		id,
 		chapterIdParam,
 		setError,
+		toast,
 	})
 
 	// 没有章节参数时退回作品的第一章；深层链接的章节优先。

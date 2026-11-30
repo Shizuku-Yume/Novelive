@@ -1,6 +1,7 @@
 import {
 	type CommandInput,
 	type CommandOutput,
+	commandError,
 	type ProductionSnapshot,
 	productionSnapshotEvent,
 } from '@novelive/creator/contract'
@@ -166,7 +167,12 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 				setProject(
 					library.works.find((work) => work.workId === workId)?.project,
 				),
-			() => setProject(undefined),
+			(error: unknown) => {
+				// 卸载／换作品时的取消是预期条件；其余错误不做「没有卷信息」的
+				// 静默降级，沿浮空 promise 传播，由 shell 的 unhandledrejection 边界可见呈现。
+				if (commandError.check(error) && error.code === 'cancelled') return
+				throw error
+			},
 		)
 		return () => request.cancel()
 	}, [workId])

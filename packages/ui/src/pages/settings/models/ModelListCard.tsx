@@ -26,7 +26,6 @@ import styles from './ModelSettings.module.css'
 import {
 	assignedSlotsForModel,
 	coreSlotLabels,
-	defaultContextWindow,
 	formatTokenCount,
 	modelDisplayName,
 } from './presets'
@@ -64,7 +63,10 @@ export function ModelListCard({
 }) {
 	const { i18n } = useTranslation()
 	return (
-		<section className={`glass-panel ${styles.card}`} aria-label={t('模型列表')}>
+		<section
+			className={`glass-panel ${styles.card}`}
+			aria-label={t('模型列表')}
+		>
 			<div className={styles.cardHead}>
 				<div className={styles.cardHeadTitle}>
 					<h2>{t('模型列表')}</h2>
@@ -139,12 +141,13 @@ export function ModelListCard({
 							(!images || Object.values(images).every((item) => item.ok))
 						const slots = assignedSlotsForModel(config, provider.id, model.id)
 						const display = modelDisplayName(model)
-						const effectiveCtx = model.contextWindow ?? defaultContextWindow
 						const wanUnit =
 							i18n.language.startsWith('zh') || i18n.language.startsWith('ja')
 								? t('万')
 								: undefined
-						const ctxText = formatTokenCount(effectiveCtx, wanUnit)
+						const ctxText = model.contextWindow
+							? formatTokenCount(model.contextWindow, wanUnit)
+							: undefined
 						const outText = model.maxOutputTokens
 							? formatTokenCount(model.maxOutputTokens, wanUnit)
 							: ''
@@ -162,14 +165,16 @@ export function ModelListCard({
 										quality: qualityLabels[imageQuality],
 										edge: imageEdge,
 									})
-								: outText
-									? t('{{ctx}} 上下文 · {{out}} 输出', {
-											ctx: ctxText,
-											out: outText,
-										})
-									: t('{{ctx}} 上下文 · 默认输出', {
-											ctx: ctxText,
-										})
+								: ctxText
+									? outText
+										? t('{{ctx}} 上下文 · {{out}} 输出', {
+												ctx: ctxText,
+												out: outText,
+											})
+										: t('{{ctx}} 上下文 · 默认输出', {
+												ctx: ctxText,
+											})
+									: t('上下文未知 · 请在编辑中填写')
 
 						return (
 							<div key={model.id} className={styles.modelItem}>

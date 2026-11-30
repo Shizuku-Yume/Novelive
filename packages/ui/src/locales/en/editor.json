@@ -109,6 +109,7 @@
 	"无法打开编辑器": "Unable to open the editor",
 	"无法识别的指令：{{name}}": "Unrecognized directive: {{name}}",
 	"无法识别的文字标记：{{name}}": "Unrecognized text mark: {{name}}",
+	"无法读取章节清单，请重试。": "Unable to read the chapter list. Please try again.",
 	"显示名": "Display name",
 	"暂停": "Pause",
 	"更多": "More",

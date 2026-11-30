@@ -1,13 +1,6 @@
 import { realpath } from 'node:fs/promises'
-import {
-	basename,
-	dirname,
-	isAbsolute,
-	join,
-	relative,
-	resolve,
-	sep,
-} from 'node:path'
+import { dirname, join } from 'node:path'
+import { assertRealpathContained, isUnsafeArchivePath } from '../containment'
 import { isFsError } from '../fs-error'
 
 /**
@@ -25,65 +18,46 @@ export class ImportPathEscapeError extends Error {
 	}
 }
 
-function contained(root: string, target: string) {
-	const child = relative(root, target)
-	return (
-		child === '' ||
-		(child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child))
-	)
-}
-
 /**
- * Realpath-based containment check, mirroring the F3 project semantics:
- * existing paths are canonicalized directly; paths being written are checked
- * through the canonical realpath of their nearest existing ancestor (the
- * parent directory chain), so a symlinked component anywhere in the chain is
- * caught before a write follows it.
+ * Realpath-based containment check on the shared walk (F3/F3b): the
+ * candidate is verified with write semantics — every existing component of
+ * its parent chain, symlinks included (dangling ones resolved lexically),
+ * must stay inside the canonical root.
  *
  * `root` itself may carry symlinks and is canonicalized the same way. The
  * root must exist: a directory that does not exist yet cannot contain
- * anything. Returns the canonical absolute target inside the root.
+ * anything. Returns the canonical absolute target inside the root: the
+ * canonical nearest-existing ancestor plus the remaining lexical tail,
+ * which is where the filesystem will actually create the write.
  */
 export async function assertContainedPath(
 	root: string,
 	candidate: string,
 ): Promise<string> {
-	const canonicalRoot = await realpath(resolve(root))
+	await assertRealpathContained(
+		root,
+		candidate,
+		`Path escapes destination directory: ${candidate}`,
+		() => new ImportPathEscapeError(root, candidate),
+		{ mode: 'write' },
+	)
+	// Containment of the canonical parent chain is established; the returned
+	// path canonicalizes the nearest existing ancestor and keeps the
+	// not-yet-existing tail lexical.
 	const tail: string[] = []
-	let existing = resolve(candidate)
+	let existing = candidate
 	for (;;) {
 		try {
 			const canonicalAncestor = await realpath(existing)
-			if (!contained(canonicalRoot, canonicalAncestor))
-				throw new ImportPathEscapeError(canonicalRoot, candidate)
 			return join(canonicalAncestor, ...tail)
 		} catch (error) {
-			if (error instanceof ImportPathEscapeError) throw error
 			if (!isFsError(error, 'ENOENT', 'ENOTDIR')) throw error
 			const parent = dirname(existing)
 			if (parent === existing) throw error
-			tail.unshift(basename(existing))
+			tail.unshift(existing.slice(parent.length + 1))
 			existing = parent
 		}
 	}
-}
-
-/**
- * Lexical zip-slip test for one archive member name: empty or dot segments
- * (which include absolute paths, since a leading `/` yields an empty first
- * segment), `..` traversal, backslashes, NUL and control characters all
- * escape or confuse any destination the name is joined under. Shared by the
- * EPUB, DOCX and illustration passes so exactly one convention exists (F3b).
- */
-export function isUnsafeArchivePath(filename: string) {
-	// Directory entries conventionally end in `/`; strip it before the
-	// segment check so a plain `word/` is not a false positive.
-	const name = filename.replace(/\/$/, '')
-	return (
-		name.split('/').some((part) => !part || part === '.' || part === '..') ||
-		/[\\:\0]/.test(name) ||
-		[...name].some((char) => char.charCodeAt(0) < 32)
-	)
 }
 
 /**

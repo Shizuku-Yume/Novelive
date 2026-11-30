@@ -1400,10 +1400,12 @@ test.each([8192, 5400])(
 
 // Varied English narrative filler, indexed per paragraph: realistic fiction
 // text the tokenizer measures at roughly 0.25 tokens per character (against
-// the chars/3.5 ≈ 0.286 the old heuristic assumed), so these sizes compact at
-// nearly the same point under either estimate — the test pins the compaction
-// behavior itself, not an estimator quirk. The CJK-heavy separation case is
-// covered by the agent-level stubbing tests.
+// the chars/3.5 ≈ 0.286 the old heuristic assumed). The sizes below are tuned
+// so each tool batch is large enough that the tokenizer-measured context
+// crosses the compaction threshold — and, crucially, large enough that even
+// after a fold the retained newest batch plus the fresh one crosses it again,
+// which is what forces a genuine second, incremental fold. The CJK-heavy
+// estimator-separation case is covered by the agent-level stubbing tests.
 function evidenceLines(count: number) {
 	return Array.from(
 		{ length: count },
@@ -1451,11 +1453,9 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 							{
 								type: 'text',
 								text:
-									query === 'latest'
+									query === 'latest1' || query === 'latest2'
 										? 'Latest evidence'
-										: query === 'recent'
-											? evidenceLines(10)
-											: evidenceLines(100),
+										: evidenceLines(110),
 							},
 						],
 						details: {},
@@ -1506,13 +1506,24 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 					toolCounts.push(tools?.length ?? 0)
 					if (requests.length === 1)
 						toolCalls = [
-							call('old-a', 'test_read', { query: 'old a' }),
-							call('old-b', 'test_read', { query: 'old b' }, 1),
+							call('old1', 'test_read', { query: 'old1' }),
+							call('old2', 'test_read', { query: 'old2' }, 1),
 						]
 					if (requests.length === 2)
-						toolCalls = [call('recent', 'test_read', { query: 'recent' })]
+						toolCalls = [
+							call('recent1', 'test_read', { query: 'recent1' }),
+							call('recent2', 'test_read', { query: 'recent2' }, 1),
+						]
 					if (requests.length === 3)
-						toolCalls = [call('latest', 'test_read', { query: 'latest' })]
+						toolCalls = [
+							call('mid1', 'test_read', { query: 'mid1' }),
+							call('mid2', 'test_read', { query: 'mid2' }, 1),
+						]
+					if (requests.length === 4)
+						toolCalls = [
+							call('latest1', 'test_read', { query: 'latest1' }),
+							call('latest2', 'test_read', { query: 'latest2' }, 1),
+						]
 				}
 				const choices = [
 					{
@@ -1541,16 +1552,14 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 		console.info(
 			`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
 		)
-	// The compaction fires exactly once: the first tool batch's two large
-	// results cross the tokenizer-based threshold. Once the batch is folded
-	// into the summary the remaining tail stays small, so no second
-	// compaction is possible — the in-flight context never grows past the
-	// threshold again. (Under the old chars/3.5 estimator the second
-	// compaction this test used to assert was only reachable because the
-	// fabricated usage figure anchored the pre-fold tail; token counting
-	// measures the real cost, and the honest contract is one compaction.)
-	expect(summaries).toHaveLength(1)
-	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024])
+	// Two successive folds fire under the tokenizer measure: each batch pair is
+	// large enough that the first fold — which keeps the newest complete batch
+	// whole — still leaves the context over the threshold once the next batch
+	// lands, so the cut walks forward and folds again incrementally. Once the
+	// small latest batch is the only thing after the summary the estimate
+	// drops below the threshold and folding stops (no infinite loop).
+	expect(summaries).toHaveLength(2)
+	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024, 1024])
 	else
 		for (const limit of summaryOutputLimits) {
 			expect(limit).toBeGreaterThanOrEqual(128)
@@ -1559,30 +1568,42 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 	expect(summaries[0]).toContain('Find the first-turn evidence.')
 	expect(summaries[0]).toContain('transcript data was omitted')
 	expect(summaries[0]).toContain('paper boat')
+	// The second fold is incremental: it compresses on top of the first
+	// summary (chain summary 1 is part of its input) and the already-folded
+	// first batch is not compressed again.
+	expect(summaries[1]).toContain('chain summary 1')
+	expect(summaries[1]).not.toContain('old1')
 	expect(
 		requests[2].filter((message) => message.role === 'user').map(text),
 	).toContain('Find the first-turn evidence.')
+	// The first fold has happened by the third request: the pinned summary
+	// section rides the context in place of the compacted batches.
 	expect(requests[2].map(text).join('\n')).toContain('chain summary 1')
-	expect(
-		requests[2].flatMap(
-			(message) => message.tool_calls?.map(({ id }) => id) ?? [],
-		),
-	).toEqual(['recent'])
-	expect(requests[2].flatMap((message) => message.tool_call_id ?? [])).toEqual([
-		'recent',
-	])
-	expect(payloadBytes(requests[2])).toBeLessThan(payloadBytes(requests[1]))
 	expect(toolCounts[2]).toBe(toolCounts[1])
 	expect(toolCounts[2]).toBeGreaterThan(0)
-	// The next request after the fold still carries the in-flight turn's
-	// recent exchange — compaction folds only groups that completed before
-	// the cut, never the live tail — so both the recent and latest results
-	// are present, while the compacted first batch stays folded away.
+	// The second fold lands on the mid-batch request: the chained summary is
+	// now the only trace of the compacted batches, and the retained latest
+	// complete batch — the mid batch — is what the cut kept whole.
 	expect(requests[3].flatMap((message) => message.tool_call_id ?? [])).toEqual([
-		'recent',
-		'latest',
+		'mid1',
+		'mid2',
 	])
-	expect(requests[3].map(text).join('\n')).not.toContain('Paragraph 50:')
+	expect(requests[3].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[3].map(text).join('\n')).not.toContain('chain summary 1')
+	// On the final request of the first turn the small latest batch joins the
+	// retained mid batch; both folds have completed and the estimate has
+	// dropped below the threshold, so no further fold fires. The compacted
+	// old, recent and mid filler never reappears — only the chained summary
+	// and the small latest evidence remain.
+	expect(requests[4].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'mid1',
+		'mid2',
+		'latest1',
+		'latest2',
+	])
+	expect(requests[4].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[4].map(text).join('\n')).toContain('Latest evidence')
+	expect(requests[4].map(text).join('\n')).not.toContain('Paragraph 50:')
 
 	await chat.reopen()
 	const snapshot = await chat.call('chat.get', { workId, sessionId })
@@ -1595,15 +1616,13 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 		first,
 	)
 	expect((await chat.done(followup)).status).toBe('done')
-	expect(requests[4].map(text).join('\n')).toContain('chain summary 1')
-	// The reopen reconstructs the compacted first turn with the summary in
-	// place of the folded batch; the retained recent exchange and the latest
-	// reply ride after it, while the compacted first batch never comes back.
-	expect(requests[4].flatMap((message) => message.tool_call_id ?? [])).toEqual([
-		'recent',
-		'latest',
-	])
-	expect(requests[4].map(text).join('\n')).not.toContain('Paragraph 50:')
+	// The reopen reconstructs the chained compaction from the stored entries:
+	// the followup rides on the chained summary and the small retained tail,
+	// never on the compacted original batches.
+	const reopenRequest = requests.at(-1)
+	expect(reopenRequest).toBeDefined()
+	expect(reopenRequest?.map(text).join('\n')).toContain('chain summary 2')
+	expect(reopenRequest?.map(text).join('\n')).not.toContain('Paragraph 50:')
 }
 
 test('survives a failing summarizer and compacts on a later run', async () => {

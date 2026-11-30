@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import sharp from 'sharp'
+import { isFsError } from '../../fs-error.js'
 import type { Project } from '../../project'
 
 export interface Profile {
@@ -142,7 +143,7 @@ export async function readProfiles(
 	try {
 		return JSON.parse((await project.readFile(profileStatePath)).toString())
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+		if (isFsError(error, 'ENOENT')) return {}
 		throw error
 	}
 }

@@ -240,7 +240,10 @@ export async function checkImage(
 			return { issue: '主体未达到中央 4:3 安全区的 70% 阈值。' }
 		}
 		return { png }
-	} catch {
+	} catch (error) {
+		// sharp only ever rejects with Error instances; anything else is a bug
+		// in this module or its dependencies and must propagate.
+		if (!(error instanceof Error)) throw error
 		return { issue: '图片无法解码。' }
 	}
 }

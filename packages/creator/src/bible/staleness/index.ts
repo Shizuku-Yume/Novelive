@@ -11,7 +11,7 @@ function characterDescription(character: Bible['character'][number]) {
 		return character.description
 }
 
-export function stalePrefixes(before: Bible, after: Bible) {
+function stalePrefixes(before: Bible, after: Bible) {
 	const prefixes: { prefix: string; family: Family }[] = []
 	for (const character of before.character) {
 		const next = after.character.find(({ id }) => id === character.id)

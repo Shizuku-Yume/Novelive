@@ -28,6 +28,7 @@ import { SourceIndex } from '../../packages/creator/src/source-index'
 import {
 	filterValidPatchItems,
 	synthesisFiles,
+	synthesisInputFingerprint,
 	synthesizeVolume,
 } from '../../packages/creator/src/synthesis'
 import { summarizeVolumeArcs } from '../../packages/creator/src/synthesis/arcs'
@@ -2768,6 +2769,33 @@ test('prepareSeries invalidates cached synthesis.json when switching model endpo
 	expect(calledTools).toContain('submit_volume_arcs')
 	const secondResult = await project.read(synthesisFiles('v1').result)
 	expect(secondResult.arcs?.[0]?.title).toBe('Gate (second.invalid)')
+
+	// Anthropic endpoints ending in /v1 are normalized by buildTextModel; resume
+	// must compute the same fingerprint as synthesizeVolume and reuse cleanly.
+	const anthropicSynthesis = {
+		...synthesisFirst,
+		format: 'anthropic-messages' as const,
+		baseUrl: 'https://anthropic.invalid/v1',
+	}
+	await project.write(synthesisFiles('v1').result, {
+		...secondResult,
+		inputFingerprint: synthesisInputFingerprint({
+			previews: [await project.read(projectFiles.preview('c1'))],
+			digestSummary: (await project.read(projectFiles.digest('v1'))).summary,
+			previousDigests: [],
+			language: 'en',
+			model: buildTextModel(anthropicSynthesis),
+			incremental: false,
+		}),
+	})
+	calledTools.length = 0
+	await prepareSeries(project, {
+		previewConnection,
+		synthesisConnection: anthropicSynthesis,
+		language: 'en',
+		fetch,
+	})
+	expect(calledTools).toEqual([])
 })
 
 test('B3-merge: updating a candidate entry unions costumes by id, aliases, evidence, and location variants while confirmed entries stay untouched', async () => {

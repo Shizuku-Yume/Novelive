@@ -1,5 +1,6 @@
 import { projectFiles, type VolumeDigest } from '@novelive/format/model'
 import { withAgentWorkflow } from '../../agent/trace-context.js'
+import { buildTextModel } from '../../models/text'
 import type { Project } from '../../project'
 import { optionalFile } from '../../project/series/resolve'
 import {
@@ -106,19 +107,6 @@ async function prepareSeriesVolumes(
 						project.read(synthesisFiles(volumeId).result),
 					)
 				: undefined
-			const expectedFingerprint = synthesisInputFingerprint({
-				previews: digested.previews,
-				digestSummary: digest?.summary.trim() ?? '',
-				previousDigests,
-				language: languages[index],
-				requirements: options.requirements,
-				model: {
-					id: options.synthesisConnection.model,
-					api: options.synthesisConnection.format,
-					baseUrl: options.synthesisConnection.baseUrl,
-				},
-				incremental: options.incremental ?? index > 0,
-			})
 			const canReuse =
 				existingResult !== undefined &&
 				!existingResult.failures?.length &&
@@ -127,7 +115,16 @@ async function prepareSeriesVolumes(
 					(chapter, chapterIndex) =>
 						chapter.chapterId === digested.chapterIds[chapterIndex],
 				) &&
-				existingResult.inputFingerprint === expectedFingerprint
+				existingResult.inputFingerprint ===
+					synthesisInputFingerprint({
+						previews: digested.previews,
+						digestSummary: digest?.summary.trim() ?? '',
+						previousDigests,
+						language: languages[index],
+						requirements: options.requirements,
+						model: buildTextModel(options.synthesisConnection),
+						incremental: options.incremental ?? index > 0,
+					})
 			const run = () =>
 				synthesizePreparedVolume(project, volumeId, digested, {
 					...options,

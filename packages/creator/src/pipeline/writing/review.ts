@@ -99,7 +99,7 @@ export interface ReviewInput {
 export interface ReviewOptions {
 	/** Cancellation propagated into every reviewer/writer request. */
 	signal?: AbortSignal
-	/** Scheduler execution shared by the initial fidelity and style lanes. */
+	/** Scheduler execution shared across initial review, revision, and verification. */
 	execution?: RunExecution
 	/** Transport override (tests); defaults to `globalThis.fetch`. */
 	fetch?: typeof globalThis.fetch
@@ -877,8 +877,8 @@ function reviewContext(
 	connection: TextConnection,
 	options: ReviewOptions,
 	preset?: WriterPresetConfig,
-	execution?: RunExecution,
 ): AgentContext {
+	const { execution } = options
 	const model = buildTextModel(connection)
 	const stream = createTextStream({
 		fetch: options.fetch,
@@ -1084,12 +1084,7 @@ export async function reviewChapter(
 	if (options.execution) signals.push(options.execution.signal)
 	const signal = AbortSignal.any(signals)
 	signal.throwIfAborted()
-	const reviewer = reviewContext(
-		options.reviewer,
-		{ ...options, signal },
-		undefined,
-		options.execution,
-	)
+	const reviewer = reviewContext(options.reviewer, { ...options, signal })
 	const settled = await Promise.allSettled(
 		draft.scenes.map((compiled) =>
 			lanes.run(

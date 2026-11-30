@@ -280,7 +280,7 @@ function startSceneReview(
 	concurrency: number,
 	latencyMs: number,
 	respond?: (tool: ToolName, index: number) => Promise<Response | undefined>,
-	journal?: Pick<ReviewOptions, 'db' | 'workId'>,
+	reviewOptions?: Pick<ReviewOptions, 'db' | 'workId' | 'execution'>,
 ) {
 	const scenes = Array.from({ length: sceneCount }, (_, index) => ({
 		id: (index + 1).toString(16).padStart(8, '0'),
@@ -335,7 +335,7 @@ function startSceneReview(
 			reviewer: connection,
 			script,
 			concurrency,
-			...journal,
+			...reviewOptions,
 			fetch: async (_input, init) => {
 				const { tools, text } = kernelRequest(JSON.parse(String(init?.body)))
 				const tool = tools[0]
@@ -559,6 +559,48 @@ describe('reviewChapter', () => {
 			expect({ calls, retriesUsed: execution.retriesUsed() }).toEqual({
 				calls: ['First', 'First', 'Second'],
 				retriesUsed: 1,
+			})
+		} finally {
+			execution.dispose()
+		}
+	})
+
+	it('shares the scheduler retry budget across initial review, revision, and verification', async () => {
+		const execution = createRunExecution({
+			retryOwner: 'scheduler',
+			maxRetries: 2,
+		})
+		const calls: ToolName[] = []
+		try {
+			const { outcome } = startSceneReview(
+				1,
+				1,
+				0,
+				async (tool) => {
+					const firstAttempt = !calls.includes(tool)
+					calls.push(tool)
+					if (firstAttempt)
+						return Response.json(
+							{ error: { message: 'temporary failure' } },
+							{ status: 503, headers: { 'retry-after': '0' } },
+						)
+				},
+				{ execution },
+			)
+			const result = await outcome.catch((error: unknown) => error)
+			expect({ result, calls, retriesUsed: execution.retriesUsed() }).toEqual({
+				result: expect.objectContaining({
+					kind: 'model_error',
+					code: 'network',
+				}),
+				calls: [
+					'submit_style_review',
+					'submit_style_review',
+					'submit_revision',
+					'submit_revision',
+					'verify_fixes',
+				],
+				retriesUsed: 2,
 			})
 		} finally {
 			execution.dispose()

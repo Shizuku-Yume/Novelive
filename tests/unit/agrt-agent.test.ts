@@ -1545,6 +1545,59 @@ describe('context window management', () => {
 		)
 	})
 
+	it('triggers stubbing on the tokenizer estimate where the chars/3.5 estimate would pass', () => {
+		// CJK text costs roughly one token per character under the tokenizer
+		// but chars/3.5 would only charge it a fraction of that: this sequence
+		// measures ≈567 under the deleted chars/3.5 estimator (below the 850
+		// threshold of this 1000-token window, so the old code would not stub)
+		// and ≈2490 under the repository tokenizer (well above it).
+		const cjk = '章节内容描写各不相同。'.repeat(60)
+		const toolResult = (index: number) => ({
+			role: 'toolResult' as const,
+			toolCallId: `call-${index}`,
+			toolName: 'read_chapter',
+			content: [{ type: 'text' as const, text: cjk }],
+			isError: false,
+			timestamp: index,
+		})
+		const messages = [
+			{ role: 'user' as const, content: 'go', timestamp: 0 },
+			...[0, 1, 2].map((index) => toolResult(index)),
+		]
+		const stubbed = stubOldToolResults(
+			messages as never,
+			{ contextWindow: 1000 },
+			{ keep: 1, readOnlyTools: new Set(['read_chapter']) },
+		)
+		expect(stubbed).not.toBe(messages)
+		const texts = (stubbed as { content?: { text: string }[] }[]).map(
+			(message) => message.content?.[0]?.text ?? '',
+		)
+		expect(texts[1]).toContain('[cleared: read_chapter')
+		expect(texts[2]).toContain('[cleared: read_chapter')
+		// Newest result kept intact.
+		expect(texts[3]).toBe(cjk)
+	})
+
+	it('does not stub when the tokenizer estimate stays below the threshold', () => {
+		const cjk = '短段落。'.repeat(4)
+		const messages = [
+			{ role: 'user' as const, content: 'go', timestamp: 0 },
+			{
+				role: 'toolResult' as const,
+				toolCallId: 'call-0',
+				toolName: 'read_chapter',
+				content: [{ type: 'text' as const, text: cjk }],
+				isError: false,
+				timestamp: 1,
+			},
+		]
+		const result = stubOldToolResults(messages as never, {
+			contextWindow: 128000,
+		})
+		expect(result).toBe(messages)
+	})
+
 	it('uses recall instead of suggesting another call for a large non-read result', () => {
 		const messages = [
 			{

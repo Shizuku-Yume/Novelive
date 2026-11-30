@@ -35,6 +35,7 @@ export {
 	startAgentRun,
 	stubOldToolResults,
 } from './kernel.js'
+export { estimateMessagesTokens } from './message-tokens.js'
 export type {
 	AttemptRecord,
 	CapabilityCheck,
@@ -50,18 +51,8 @@ export {
 	createRunExecution,
 	getRolePolicy,
 	isDeadlineAbortReason,
-	missingRoleCapabilities,
-	rolePolicies,
 } from './policy.js'
-export type {
-	LimiterPriority,
-	LimiterRunOptions,
-	Pool,
-	PoolRunOptions,
-	ProviderLimiter,
-	ProviderLimiterOptions,
-	WrapFetchOptions,
-} from './pool.js'
+export type { Pool, ProviderLimiter } from './pool.js'
 export { createProviderLimiter, pool } from './pool.js'
 export type { LoadedPrompt, PromptFrontmatter } from './prompts.js'
 export {

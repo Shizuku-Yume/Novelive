@@ -16,7 +16,6 @@ import {
 	createRunExecution,
 	getRolePolicy,
 	isDeadlineAbortReason,
-	missingRoleCapabilities,
 	runAgent,
 } from '../../packages/creator/src/agent/index.js'
 import { ChatModels } from '../../packages/creator/src/chat/model.js'
@@ -175,22 +174,23 @@ describe('RunPolicy and RunExecution contract', () => {
 		expect(cancelledErr.cancelled).toBe(true)
 	})
 
-	test('role policy presets declare explicit required capabilities', () => {
+	test('role policy presets carry the shared transport retry contract and turn budgets', () => {
 		const writerPolicy = getRolePolicy('writer')
 		expect(writerPolicy.retryOwner).toBe('transport')
-		expect(writerPolicy.requiredCapabilities).toContain('forced_tool')
-		expect(writerPolicy.requiredCapabilities).toContain('strict_schema')
+		expect(writerPolicy.maxRetries).toBe(2)
+		expect(writerPolicy.maxTurns).toBeUndefined()
 
-		const visualPolicy = getRolePolicy('reviewer-visual')
-		expect(visualPolicy.requiredCapabilities).toContain('vision')
+		const investigatorPolicy = getRolePolicy('investigator')
+		expect(investigatorPolicy.maxTurns).toBe(15)
 
-		expect(
-			missingRoleCapabilities('writer', {
-				forced_tool: { supported: false, detail: 'relay ignores tool_choice' },
-				strict_schema: { supported: true },
-				cancel: { supported: true },
-			}),
-		).toEqual(['forced_tool'])
+		const chatPolicy = getRolePolicy('chat.main')
+		expect(chatPolicy.maxTurns).toBe(40)
+
+		// Caller overrides win over the preset without mutating it.
+		const overridden = getRolePolicy('writer', { maxTurns: 3 })
+		expect(overridden.maxTurns).toBe(3)
+		expect(overridden.retryOwner).toBe('transport')
+		expect(getRolePolicy('writer').maxTurns).toBeUndefined()
 	})
 })
 

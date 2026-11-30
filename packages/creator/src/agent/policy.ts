@@ -38,8 +38,6 @@ export interface RunPolicy {
 	maxToolCalls?: number
 	/** Optional output-token ceiling. */
 	maxOutputTokens?: number
-	/** Capabilities this role/call requires from the model connection. */
-	requiredCapabilities?: readonly ModelCapability[]
 	/** Known connection capability overrides (e.g. `{ forced_tool: false }` for relays). */
 	capabilities?: Partial<Record<ModelCapability, boolean>>
 }
@@ -297,120 +295,34 @@ export type PolicyRole =
 	| 'continuity_checker'
 	| 'bible_auditor'
 
-const structuredCaps: readonly ModelCapability[] = [
-	'forced_tool',
-	'strict_schema',
-	'cancel',
-]
-const visualStructuredCaps: readonly ModelCapability[] = [
-	'forced_tool',
-	'strict_schema',
-	'vision',
-	'cancel',
-]
-const chatMainCaps: readonly ModelCapability[] = ['cancel']
+const defaultPolicy: Omit<RunPolicy, 'signal'> = {
+	retryOwner: 'transport',
+	maxRetries: 2,
+}
 
 /**
- * Explicit policy and capability contract per role preset.
- * Structured production roles and chat sub-agents require forced tool calling
- * and strict schema; visual roles additionally require vision; `chat.main`
- * uses freeform streaming and does not require forced tool choice.
+ * Explicit policy contract per role preset. Structured production roles run
+ * with the default transport-retry policy; chat roles add turn budgets.
  */
-export const rolePolicies: Record<PolicyRole, Omit<RunPolicy, 'signal'>> = {
-	fast: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	main: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	writing: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	visual: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: visualStructuredCaps,
-	},
-	organizer: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	director: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	writer: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	'reviewer-script': {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	artist: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	'painter-portrait': {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	'painter-scene': {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	'painter-variant': {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: structuredCaps,
-	},
-	'reviewer-visual': {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: visualStructuredCaps,
-	},
-	'illustration-screening': {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		requiredCapabilities: visualStructuredCaps,
-	},
-	'chat.main': {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		maxTurns: 40,
-		requiredCapabilities: chatMainCaps,
-	},
-	investigator: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		maxTurns: 15,
-		requiredCapabilities: structuredCaps,
-	},
-	continuity_checker: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		maxTurns: 15,
-		requiredCapabilities: structuredCaps,
-	},
-	bible_auditor: {
-		retryOwner: 'transport',
-		maxRetries: 2,
-		maxTurns: 15,
-		requiredCapabilities: structuredCaps,
-	},
+const rolePolicies: Record<PolicyRole, Omit<RunPolicy, 'signal'>> = {
+	fast: defaultPolicy,
+	main: defaultPolicy,
+	writing: defaultPolicy,
+	visual: defaultPolicy,
+	organizer: defaultPolicy,
+	director: defaultPolicy,
+	writer: defaultPolicy,
+	'reviewer-script': defaultPolicy,
+	artist: defaultPolicy,
+	'painter-portrait': defaultPolicy,
+	'painter-scene': defaultPolicy,
+	'painter-variant': defaultPolicy,
+	'reviewer-visual': defaultPolicy,
+	'illustration-screening': defaultPolicy,
+	'chat.main': { ...defaultPolicy, maxTurns: 40 },
+	investigator: { ...defaultPolicy, maxTurns: 15 },
+	continuity_checker: { ...defaultPolicy, maxTurns: 15 },
+	bible_auditor: { ...defaultPolicy, maxTurns: 15 },
 }
 
 export function getRolePolicy(
@@ -419,26 +331,5 @@ export function getRolePolicy(
 ): RunPolicy {
 	const base = rolePolicies[role]
 	if (!overrides) return { ...base }
-	return {
-		...base,
-		...overrides,
-		requiredCapabilities:
-			overrides.requiredCapabilities ?? base.requiredCapabilities,
-	}
-}
-
-/**
- * Return any capabilities required by `role` that are explicitly reported as
- * unsupported (`false`) in `available`. Unknown (`undefined`) capabilities are
- * not treated as failures so legacy unprobed connections keep working.
- */
-export function missingRoleCapabilities(
-	role: PolicyRole,
-	available: Partial<Record<ModelCapability, boolean | CapabilityCheck>>,
-): ModelCapability[] {
-	const required = rolePolicies[role].requiredCapabilities ?? []
-	return required.filter((cap) => {
-		const entry = available[cap]
-		return entry === false || (typeof entry === 'object' && !entry.supported)
-	})
+	return { ...base, ...overrides }
 }

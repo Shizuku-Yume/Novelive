@@ -5,8 +5,8 @@ import type {
 	Model,
 	ToolResultMessage,
 } from '@earendil-works/pi-ai'
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { summarizeArguments } from './kernel-types.js'
+import { estimateMessagesTokens } from './message-tokens.js'
 
 /**
  * Shorten older tool results once the estimated context crosses the threshold.
@@ -28,8 +28,7 @@ export function stubOldToolResults(
 	} = {},
 ): AgentMessage[] {
 	const limit = Math.floor(model.contextWindow * threshold)
-	if (estimateContextTokens(messages as Message[]).tokens <= limit)
-		return messages
+	if (estimateMessagesTokens(messages as Message[]) <= limit) return messages
 	const resultIndexes: number[] = []
 	for (let index = 0; index < messages.length; index++) {
 		if (messages[index]?.role === 'toolResult') resultIndexes.push(index)

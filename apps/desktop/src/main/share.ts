@@ -137,7 +137,13 @@ export async function installShareIpc(
 		if (!allowed(event) || !shareRequest.check(input))
 			throw new Error('Invalid work package request')
 		const result = pending.then(() => share(input))
-		pending = result.catch(() => {})
+		// Serialize share operations one at a time. The failure of one
+		// operation is delivered to its own caller through `result` below —
+		// the chain only needs to stay alive for the next operation, so the
+		// rejection is observed (logged) here instead of breaking the queue.
+		pending = result.catch((error: unknown) => {
+			console.error('Novelive share operation failed', error)
+		})
 		return result
 	})
 	ipcMain.handle('novelive:installed-list', (event) => {

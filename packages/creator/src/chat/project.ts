@@ -3,6 +3,7 @@ import type { ProviderLimiter } from '../agent/index.js'
 import { applyBibleProposal, bibleRevision } from '../bible/editing'
 import type { createConfigStore } from '../config'
 import type { CreativeRevisions } from '../editor/revisions'
+import { isFsError } from '../fs-error'
 import type { Project } from '../project'
 import type { ReplayOptions } from '../replay'
 import { SourceIndex } from '../source-index'
@@ -216,12 +217,7 @@ export function projectProposals(
 							),
 						}
 					} catch (error) {
-						if (
-							error &&
-							typeof error === 'object' &&
-							'code' in error &&
-							error.code === 'ENOENT'
-						)
+						if (isFsError(error, 'ENOENT'))
 							throw { code: 'not_found', message: '工程中找不到这部作品或卷' }
 						throw error
 					}
@@ -528,12 +524,10 @@ export async function projectChat(
 						}[]
 						const decode = (raw: string | null): string | null => {
 							if (raw === null) return null
-							try {
-								const value: unknown = JSON.parse(raw)
-								return typeof value === 'string' ? value : raw
-							} catch {
-								return raw
-							}
+							// History rows store JSON.stringify payloads (editor/history/storage recordHistory);
+							// corrupt rows surface as a thrown SyntaxError rather than a silent fallback.
+							const value: unknown = JSON.parse(raw)
+							return typeof value === 'string' ? value : raw
 						}
 						return {
 							language: work.language,
@@ -582,6 +576,12 @@ export async function projectChat(
 			...(options?.taskBudget ? { taskBudget: options.taskBudget } : {}),
 			replay,
 			emit,
+			// Unexpected chat failures surface in the creator-process error log:
+			// these fire inside background turn execution, job watchers and
+			// context-transform hooks that have no caller left to propagate to.
+			onError: (error) => {
+				console.error('chat background failure', error)
+			},
 		}),
 		project,
 		workId,

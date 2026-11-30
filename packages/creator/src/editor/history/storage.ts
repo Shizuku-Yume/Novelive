@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AssetRegistry } from '@novelive/format/model'
 import type { CommandInput, CommandOutput } from '../../contract'
+import { isFsError } from '../../fs-error'
 import type { Profile } from '../../pipeline/postprocess'
 import type { Project } from '../../project'
 
@@ -43,13 +44,17 @@ function lockKey(project: Project, resource: string) {
 
 function enqueue(key: string) {
 	const prior = queues.get(key) ?? Promise.resolve()
+	// `reject` is never captured, so `held` cannot reject and every chain link
+	// is settlement-only; no link needs a rejection handler. A holder's own
+	// failure propagates to its caller through the withResourceLock promise,
+	// never through this queue.
 	const { promise: held, resolve: release } = Promise.withResolvers<void>()
-	const chain = prior.catch(() => {}).then(() => held)
+	const chain = prior.then(() => held)
 	queues.set(key, chain)
 	void chain.finally(() => {
 		if (queues.get(key) === chain) queues.delete(key)
 	})
-	return prior.catch(() => {}).then(() => release)
+	return prior.then(() => release)
 }
 
 /**
@@ -249,6 +254,8 @@ function auditedTransaction<T>(db: DatabaseSync, run: () => T): T {
 		db.exec('COMMIT')
 		return result
 	} catch (error) {
+		// Roll back the partial transaction; the error itself propagates
+		// unchanged to the caller below.
 		db.exec('ROLLBACK')
 		throw error
 	}
@@ -271,11 +278,7 @@ async function intentContent(
 	try {
 		document = JSON.parse((await project.readFile(path)).toString())
 	} catch (error) {
-		if (
-			update.kind !== 'profile' ||
-			(error as NodeJS.ErrnoException).code !== 'ENOENT'
-		)
-			throw error
+		if (update.kind !== 'profile' || !isFsError(error, 'ENOENT')) throw error
 		document = {}
 	}
 	if (update.kind === 'profile') {

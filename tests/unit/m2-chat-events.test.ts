@@ -10,7 +10,20 @@ function event(seq: number, text = 'text', scopeId = 'work'): EventEnvelope {
 		at: new Date(0).toISOString(),
 		event: {
 			type: 'chat.message',
-			payload: { message: { parts: [{ type: 'text', text }] } },
+			payload: {
+				workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
+				sessionId: 'session',
+				headId: 'head',
+				message: {
+					id: `m-${seq}`,
+					parentId: null,
+					at: new Date(0).toISOString(),
+					kind: 'message',
+					role: 'assistant',
+					parts: [{ type: 'text', text }],
+				},
+				status: 'streaming',
+			},
 		},
 	}
 }
@@ -22,10 +35,9 @@ function chapter(seq: number, scopeId = 'work'): EventEnvelope {
 			type: 'production.chapterRecord',
 			payload: {
 				workId: scopeId,
-				chapterId: 'ch1',
+				chapterId: 'ch0001',
 				step: 'write',
 				status: 'done',
-				message: '已完成',
 			},
 		},
 	}
@@ -116,9 +128,9 @@ test('chapter eviction history is bounded and older backfill conservatively reta
 
 test('app replay returns available queue events separately from work backfill', () => {
 	const replay = new EventReplay()
-	const queue = {
+	const queue: EventEnvelope = {
 		...event(2),
-		scope: 'app' as const,
+		scope: 'app',
 		scopeId: 'app',
 		event: {
 			type: 'production.queue',

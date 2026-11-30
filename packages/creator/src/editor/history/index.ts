@@ -10,6 +10,7 @@ import {
 	applyScriptLinePatch,
 	compileEditorScript,
 	editScriptLine,
+	ScriptEditError,
 	type ScriptLinePatch,
 } from '../../../../format/src/script/editing'
 import type { CommandInput, CommandOutput } from '../../contract'
@@ -396,7 +397,15 @@ export class ProjectEditor {
 						try {
 							currentScene = applyScriptLinePatch(currentScene, shifted.patch)
 							rebased.push(shifted)
-						} catch {
+						} catch (error) {
+							// A rebased patch that no longer applies means the rewrite
+							// overwrote the line: drop this and every older undo step of
+							// the scene. Any other failure is a bug and must propagate.
+							if (
+								!(error instanceof ScriptEditError) ||
+								error.code !== 'stale_revision'
+							)
+								throw error
 							broken = true
 						}
 					}

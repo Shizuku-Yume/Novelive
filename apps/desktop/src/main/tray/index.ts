@@ -32,7 +32,16 @@ async function linuxTrayAvailable() {
 			{ timeout: 1000 },
 		)
 		return stdout.includes('true')
-	} catch {
+	} catch (error) {
+		// Probing the desktop's status-notifier host: any failure (gdbus
+		// missing, D-Bus unreachable, host not registered) means no tray is
+		// available — that absence IS the answer, and the probe error itself
+		// carries no information beyond it. The caller degrades to minimizing
+		// instead of hiding to the tray.
+		console.error(
+			'Novelive tray probe failed; treating the tray as unavailable',
+			error,
+		)
 		return false
 	}
 }
@@ -96,7 +105,16 @@ export function installLifecycle(options: {
 		tray.setContextMenu(menu())
 		onLanguage(() => tray?.setContextMenu(menu()))
 		tray.on('click', show)
-	} catch {
+	} catch (error) {
+		// The tray is an optional desktop integration: environments without a
+		// system tray make the Tray constructor throw, and the app then runs
+		// without one (closing the window minimizes instead of hiding). There
+		// is no narrower condition to distinguish — any construction failure
+		// means no tray.
+		console.error(
+			'Novelive tray unavailable; continuing without a system tray',
+			error,
+		)
 		tray = undefined
 	}
 	app.on('before-quit', (event) => {

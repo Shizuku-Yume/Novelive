@@ -20,6 +20,7 @@ import { installProgressIpc } from '../progress-ipc'
 import { createDesktopProgressStore } from '../save-data'
 import { PackageWrites } from '../save-data/package-writes'
 import { collectPackageOpens } from './file-association'
+import { isFsError } from './fs-error'
 import { t } from './i18n'
 import { loadAppIcon, loadTrayIcon } from './icons'
 import { installNotifications } from './notifications'
@@ -356,8 +357,7 @@ app.whenReady().then(async () => {
 		try {
 			await lstat(destination)
 		} catch (error) {
-			if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-				return destination
+			if (isFsError(error, 'ENOENT')) return destination
 			throw error
 		}
 		const { response } = await dialog.showMessageBox({

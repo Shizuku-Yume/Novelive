@@ -123,6 +123,47 @@ describe('assertExtractionWriteContained', () => {
 	)
 
 	it.skipIf(process.platform === 'win32')(
+		'rejects a dangling symlink whose missing target lies outside the destination',
+		async () => {
+			const root = join(directory, 'root')
+			await mkdir(join(root, 'volumes'), { recursive: true })
+			// The link target does not exist yet: realpath reports ENOENT for it
+			// exactly as for a plain missing component, so a walk that stops at
+			// the deepest existing ancestor treats the symlink itself as a
+			// harmless lexical tail — and a write through it would land outside
+			// the root. The containment walk must resolve the dangling link
+			// lexically and reject the escape before any byte is written.
+			const missingOutside = join(directory, 'outside-not-created')
+			await symlink(missingOutside, join(root, 'volumes', 'vol-a'), 'dir')
+			await expect(
+				assertExtractionWriteContained(root, 'volumes/vol-a/volume.json'),
+			).rejects.toBeInstanceOf(PackageExtractionError)
+			expect(await readdir(directory)).not.toContain('outside-not-created')
+		},
+	)
+
+	it.skipIf(process.platform === 'win32')(
+		'accepts a dangling symlink whose missing target stays inside the destination',
+		async () => {
+			const root = join(directory, 'root')
+			await mkdir(join(root, 'volumes'), { recursive: true })
+			// Same shape, but the missing target is inside the root: containment
+			// is not violated, so the write path is accepted and the filesystem
+			// itself decides what happens when the write is attempted.
+			await symlink(
+				join(root, 'real', 'vol-a'),
+				join(root, 'volumes', 'vol-a'),
+				'dir',
+			)
+			const output = await assertExtractionWriteContained(
+				root,
+				'volumes/vol-a/volume.json',
+			)
+			expect(output).toBe(join(root, 'volumes', 'vol-a', 'volume.json'))
+		},
+	)
+
+	it.skipIf(process.platform === 'win32')(
 		'accepts a symlinked ancestor resolving inside the destination',
 		async () => {
 			const root = join(directory, 'root')

@@ -1,0 +1,62 @@
+import type { CommandOutput } from '@novelive/creator/contract'
+import type { AssetLabelInfo } from '../../format/asset'
+import type { Part } from './session'
+import type { ToolDisplayContext } from './tool-display'
+
+export type ProposalPart = Extract<Part, { type: 'proposal' }>
+export type Proposal = ProposalPart['proposal']
+export type Resolved = CommandOutput<'proposal.resolve'>
+export type Activity = 'streaming' | 'stopped' | 'idle'
+
+export interface ProposalActions {
+	chapterTitles: Record<string, string>
+	/**
+	 * 章节次序，用于序号兜底（可选）。两种形状都接受：
+	 * 按书籍次序排列的章节 id 数组，或 chapterId → 1 起序号。
+	 */
+	chapterOrder?: readonly string[] | Readonly<Record<string, number>>
+	/** volumeId → 卷标题（可选） */
+	volumeTitles?: Readonly<Record<string, string>>
+	/** 设定集条目 id → 展示名（可选） */
+	entryNames?: Readonly<Record<string, string>>
+	/** 素材标签查找表，见 format/asset.ts（可选） */
+	assetInfo?: AssetLabelInfo
+	resolve(
+		proposal: Proposal,
+		decision: { kind: 'approve' } | { kind: 'reject'; reason?: string },
+	): Promise<Resolved>
+}
+
+/** chapterId → 1 起序号的查找；缺次序信息时序号为空 */
+export function chapterOrdinalLookup(
+	order: ProposalActions['chapterOrder'],
+	chapterId: string,
+): number | undefined {
+	if (!order) return undefined
+	if (Array.isArray(order)) {
+		const index = (order as readonly string[]).indexOf(chapterId)
+		return index >= 0 ? index + 1 : undefined
+	}
+	const ordinal = (order as Readonly<Record<string, number>>)[chapterId]
+	return typeof ordinal === 'number' && ordinal >= 1 ? ordinal : undefined
+}
+
+export function chapterOrderArray(
+	order: ProposalActions['chapterOrder'],
+): readonly string[] | undefined {
+	if (!order) return undefined
+	if (Array.isArray(order)) return order as readonly string[]
+	return Object.entries(order as Readonly<Record<string, number>>)
+		.sort(([, a], [, b]) => a - b)
+		.map(([chapterId]) => chapterId)
+}
+
+export function toolContext(actions: ProposalActions): ToolDisplayContext {
+	return {
+		chapterTitles: actions.chapterTitles,
+		chapterOrder: chapterOrderArray(actions.chapterOrder),
+		volumeTitles: actions.volumeTitles,
+		entryNames: actions.entryNames,
+		assetInfo: actions.assetInfo,
+	}
+}

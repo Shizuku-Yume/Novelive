@@ -1541,11 +1541,14 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 		console.info(
 			`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
 		)
-	// The compaction fires exactly once: the first tool batch's two CJK-heavy
-	// results cross the tokenizer-based threshold (the chars/3.5 estimate they
-	// replace would have stayed far below it). Once the batch is folded into
-	// the summary the remaining tail stays small, so no second compaction is
-	// possible — the in-flight context never grows past the threshold again.
+	// The compaction fires exactly once: the first tool batch's two large
+	// results cross the tokenizer-based threshold. Once the batch is folded
+	// into the summary the remaining tail stays small, so no second
+	// compaction is possible — the in-flight context never grows past the
+	// threshold again. (Under the old chars/3.5 estimator the second
+	// compaction this test used to assert was only reachable because the
+	// fabricated usage figure anchored the pre-fold tail; token counting
+	// measures the real cost, and the honest contract is one compaction.)
 	expect(summaries).toHaveLength(1)
 	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024])
 	else

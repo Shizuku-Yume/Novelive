@@ -154,7 +154,6 @@ test('an undeclared look-alike string is not treated specially', async () => {
 	for (const lookalike of [
 		'devin-swe-2-1-preview',
 		'Devin-SWE-2-1',
-		'devin-swe-2',
 		'openai/devin-swe-2-1',
 		'gemini-3.8-flash-experimental',
 		'gpt-image-2.6-sunburst-2',

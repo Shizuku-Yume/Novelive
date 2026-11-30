@@ -80,6 +80,7 @@ function makeSpec(
 		task: () => 'Extract the preview.',
 		tools: [],
 		output: outputSchema,
+		verifierVersion: '1',
 		verify: (output) => {
 			const rejected: { item: unknown; pointer: string; reason: string }[] = []
 			output.characters.forEach((character, index) => {

@@ -224,6 +224,7 @@ const digestSpec: Omit<AgentSpec<DigestInput, { summary: string }>, 'scope'> = {
 			: 'Compress the chapter notes into the volume digest and submit it through the submit_digest tool.',
 	tools: [],
 	output: digestOutputSchema,
+	verifierVersion: '1',
 	budget: { turns: 2, softAt: 1 },
 	onExhausted: 'escalate',
 	// Digest input covers the whole volume, not one chapter: pin the cache

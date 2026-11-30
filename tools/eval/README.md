@@ -55,7 +55,7 @@ harness 侧的保证只有：shutdown 本身抛错时**不删任何目录**并�
 
 ## 模型配置
 
-**模型白名单（维护者硬性规定）**：只允许 `gpt-image-2.6-sunburst`、`devin-swe-2-1`、`deepseek-v4.1-flash`、`gemini-3.8-flash`。其他模型（claude、gpt-6、gemini-4 家族以及裸名 `devin-swe-2` 等）一律不得出现在代码、脚本、测试、评测与冒烟中。harness 启动时校验配置里的模型全部在白名单内，否则拒绝运行。
+**模型白名单（维护者硬性规定）**：只允许 `gpt-image-2.6-sunburst`、`devin-swe-2-1`、`deepseek-v4.1-flash`、`gemini-3.8-flash`。其他模型（claude、gpt-6、gemini-4 家族以及 `devin-swe-2-1` 以外的 devin 型号等）一律不得出现在代码、脚本、测试、评测与冒烟中。harness 启动时校验配置里的模型全部在白名单内，否则拒绝运行。
 
 基线与之后所有运行必须一致，经 `.env.local` 的 relay（anthropic-messages 用根地址，openai 格式加 `/v1`）：
 
@@ -89,7 +89,7 @@ harness 侧的保证只有：shutdown 本身抛错时**不删任何目录**并�
 <out>/<sampleId>/artifacts/asset-manifest.json
 ```
 
-report.json 内的产物路径全部相对于 `<out>`，整个目录可以整体移动。
+report.json 内的产物路径全部相对于 `<out>`，整个目录可以整体移动。剧本产物优先拼接该章的全部场景文件；staging 尚未写出场景文件时（例如管线在写作阶段失败或中断），metrics 改用原文侧的 `source/production/<chapterId>/draft.nvs` 替补，draft 也不存在或为空时该章的 `scripts[<chapterId>]` 记为 null。
 
 ## report.json schema
 

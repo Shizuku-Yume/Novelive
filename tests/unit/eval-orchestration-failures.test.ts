@@ -79,6 +79,7 @@ function makePreviewSpec(
 		task: () => 'Submit preview.',
 		tools: [],
 		output: previewSchema,
+		verifierVersion: '1',
 		budget: { turns: 4, softAt: 3 },
 		onExhausted: 'finalize',
 		scope: { workId: 'w1', stage: 'preview', key: 'preview:ch01' },

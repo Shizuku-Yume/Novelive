@@ -74,13 +74,13 @@ export function stableInputHash(
  */
 export function contractFingerprint(
 	output: unknown,
-	verifierVersion: string | undefined,
+	verifierVersion: string,
 ): string {
 	return createHash('sha256')
 		.update(
 			canonicalJson({
 				schema: output as InputLike,
-				verifier: verifierVersion ?? null,
+				verifier: verifierVersion,
 			}),
 		)
 		.digest('hex')

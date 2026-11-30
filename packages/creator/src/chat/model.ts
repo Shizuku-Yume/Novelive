@@ -272,6 +272,7 @@ export class ChatModels {
 				task: () => summaryTask,
 				tools: [],
 				output: compactionSummarySchema,
+				verifierVersion: '1',
 				budget: { turns: 2, softAt: 1, outputTokens: reply },
 				onExhausted: 'escalate',
 				cacheScope: 'key',

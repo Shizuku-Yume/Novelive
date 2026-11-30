@@ -228,6 +228,7 @@ export async function auditImage(
 				'Audit the first image against the references and the brief; submit the scores through the submit_visual_audit tool.',
 			tools: [],
 			output: auditOutputSchema,
+			verifierVersion: '1',
 			budget: { turns: 2, softAt: 1 },
 			onExhausted: 'escalate',
 			scope: {

@@ -208,6 +208,7 @@ function makeTestSpec(
 		task: (input) => input.topic,
 		tools: [],
 		output: obj({ summary: str({ minLength: 1 }) }),
+		verifierVersion: '1',
 		verify: (output) => ({ accepted: output, rejected: [] }),
 		budget: { turns: 3, softAt: 2 },
 		onExhausted: 'escalate',

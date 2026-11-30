@@ -70,6 +70,7 @@ function makeSpec(
 		task: () => 'Extract the preview.',
 		tools: [],
 		output: outputSchema,
+		verifierVersion: '1',
 		verify: (output) => {
 			const rejected: { item: unknown; pointer: string; reason: string }[] = []
 			output.characters.forEach((character, index) => {
@@ -355,30 +356,6 @@ describe('journal cache output contract', () => {
 				respondRepeatedly(second)
 				await runAgent(rejecting, { chapter: 'ch01' }, ctxFor(second, { db }))
 				expect(second.state.callCount).toBeGreaterThan(0)
-			} finally {
-				second.unregister()
-			}
-		} finally {
-			db.close()
-		}
-	})
-
-	it('does not reuse across differing verifierVersion presence', async () => {
-		const db = openDb()
-		try {
-			seedWork(db)
-			await seedRun(db, makeSpec({ verifierVersion: 'v1' }))
-			const second = registerFauxProvider({ api: 'agrt-contract' })
-			try {
-				respondOnce(second)
-				// Same everything except the version key disappears entirely.
-				const rerun = await runAgent(
-					makeSpec(),
-					{ chapter: 'ch01' },
-					ctxFor(second, { db }),
-				)
-				expect(second.state.callCount).toBe(1)
-				expect(rerun.status).toBe('ok')
 			} finally {
 				second.unregister()
 			}

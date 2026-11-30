@@ -186,7 +186,7 @@ system（<role> 角色指令 → 全书稳定规范与示例、写手预设等�
 - 输出上限：`spec.budget.outputTokens` ?? 模型 `maxTokens`，每次请求前经 `clampMaxTokensToContext` 收进上下文窗口（强制 finish 轮用 `forcedOutputTokens` ?? `outputTokens`——收尾不需要长输出，可以设小）。
 - **存根化**（`stubOldToolResults`）：`estimateMessagesTokens`（agent 的消息级估算：逐条消息展开文本段后用 `estimateTokens` 求和）超过 `model.contextWindow` 的 85% 时，缩短旧工具结果（保留最新 2 条）。只读白名单中的工具收到 `call again to re-read` 提示；非只读工具的短回执（256 字符以内）保留原文不存根，长结果保留一段摘录并提示不要为找回结果而重复调用——有副作用的工具结果不会变成“重新调用”提示（重跑有副作用的调用并不安全）。聊天会话提供 `recall_history` 查询原始记录，存根提示改为指向它，并在生成存根时发出 `compact` 事件。仍超阈值时的结构化压缩属于会话层职责，不在内核。
 - 输出被 `length` 截断且没调 finish 工具：内核注入 steering 要求**缩小提交**（"Resubmit through `<finish>` in smaller parts (fewer or shorter items per call)"）继续；强制收尾阶段连续两次截断就结束，按到顶处理。
-- **切块与 map-reduce**（调用方职责）：长输入不能依赖失败后二分。预览按段落边界切块（`segmentChapter`），卷 digest 做 map-reduce（`chunkDigestItems`）：预算由 `model.contextWindow - min(model.maxTokens, contextWindow / 2) - 1024 - 固定 prompt 开销` 推导，payload 按 pi-ai token 估算切块；每块产出 partial digest，partials 再压缩，仍超窗口时递归 reduce（最多 4 层）。每块/每层有自己的 `scope.key`（`preview-digest:<volume>:chunk:<depth>:<index>`、`...:reduce:<depth>`），所以 `run journal` 复用已完成块；digest 标 `cacheScope: 'key'`，不同卷/层不共享缓存会话。
+- **切块与 map-reduce**（调用方职责）：长输入不能依赖失败后二分。预览按段落边界切块（`segmentChapter`），卷 digest 做 map-reduce（`chunkDigestItems`）：预算由 `model.contextWindow - min(model.maxTokens, contextWindow / 2) - 1024 - 固定 prompt 开销` 推导，payload 用全仓统一的 tokenizer 实测切块——`preview/index.ts` 把 `usage/reservation.ts` 的 `estimateTokens`（经 `agent/input-budget.ts` 的逐段估算 `estimatedInputTokens`）作为 `countTokens` 传入 `segmentChapter`/`chunkDigestItems`，禁止字节数/字符数除以魔法数；每块产出 partial digest，partials 再压缩，仍超窗口时递归 reduce（最多 4 层）。每块/每层有自己的 `scope.key`（`preview-digest:<volume>:chunk:<depth>:<index>`、`...:reduce:<depth>`），所以 `run journal` 复用已完成块；digest 标 `cacheScope: 'key'`，不同卷/层不共享缓存会话。
 
 ## 5. 预算与结果语义
 
@@ -276,10 +276,10 @@ verify?: (output: O, input: I) => {
 inputHash = stableInputHash(prompt, model, input, contract)
            = sha256(canonicalJSON({ prompt: {id, version}, model: model.id, api: model.api, endpoint, input, contract }))
 contract = contractFingerprint(spec.output, spec.verifierVersion)
-          = sha256(canonicalJSON({ schema: <finish 输出 schema 的 canonical JSON>, verifier: verifierVersion ?? null }))
+          = sha256(canonicalJSON({ schema: <finish 输出 schema 的 canonical JSON>, verifier: verifierVersion }))
 ```
 
-输出契约指纹进输入哈希：schema 或 verifier 语义变化都会让旧 run 的哈希不再命中。`verify`/`verifyReadEvidence` 函数无法序列化——spec 用显式 `verifierVersion` 字符串声明 verifier 语义版本，改 verifier 就升它（与 prompt.version 同一约定）：任何定义了 `verify` 或 `verifyReadEvidence` 的 spec 都必须声明 `verifierVersion`，verifier 语义每次变化都要递增它。命中后内核仍然用**当前**编译的 schema parse 校验存储结果（shape 漂移=未命中），并对每个命中重跑 `verifyReadEvidence`（其判定是全量的：引用必须有 run 实际见过的证据支撑）。`verify` 不在命中路径上重跑——它是逐项提交管线而非全量输出谓词（verify 可以变换 accepted，例如 review 管线把已应用的 edits 替换为 patched 场景文本），对存储输出无法重放原始判定。校验失败=未命中；verifier 抛出的异常照常传播，复用检查失败即 run 失败。
+输出契约指纹进输入哈希：schema 或 verifier 语义变化都会让旧 run 的哈希不再命中。`verify`/`verifyReadEvidence` 函数无法序列化——`verifierVersion` 是 spec 的必填字符串，显式声明 verifier 语义版本，改 verifier 就升它（与 prompt.version 同一约定）：verifier 语义每次变化都要递增它。命中后内核仍然用**当前**编译的 schema parse 校验存储结果（shape 漂移=未命中），并对每个命中重跑 `verifyReadEvidence`（其判定是全量的：引用必须有 run 实际见过的证据支撑）。`verify` 不在命中路径上重跑——它是逐项提交管线而非全量输出谓词（verify 可以变换 accepted，例如 review 管线把已应用的 edits 替换为 patched 场景文本），对存储输出无法重放原始判定。校验失败=未命中；verifier 抛出的异常照常传播，复用检查失败即 run 失败。
 
 canonical JSON：对象键排序、undefined 丢弃——结构相等的输入哈希相等。
 

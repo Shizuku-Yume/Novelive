@@ -366,6 +366,7 @@ export function painterSlotSpec(): Omit<
 				: 'Fill the image slots and submit them through the submit_image_slots tool.',
 		tools: [],
 		output: painterSlotsSchema,
+		verifierVersion: '1',
 		budget: { turns: 2, softAt: 1 },
 		onExhausted: 'escalate',
 	}

@@ -103,7 +103,7 @@ export interface AgentSpec<I extends InputLike, O> {
 	 * Verifier functions cannot be serialized — this declared version is the
 	 * only verifier identity, just as `prompt.version` is the prompt's.
 	 */
-	verifierVersion?: string
+	verifierVersion: string
 	/** Atomic submissions are accepted as a whole; the default keeps passing items across retries. */
 	submissionMode?: 'atomic' | 'incremental'
 	budget: AgentBudget

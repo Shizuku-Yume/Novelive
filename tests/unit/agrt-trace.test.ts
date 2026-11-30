@@ -57,6 +57,7 @@ function makeSpec(
 		task: () => 'Extract the preview.',
 		tools: [],
 		output: outputSchema,
+		verifierVersion: '1',
 		budget: { turns: 2, softAt: 1 },
 		onExhausted: 'finalize',
 		scope: {

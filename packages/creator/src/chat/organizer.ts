@@ -63,6 +63,7 @@ const titleSpec: Omit<AgentSpec<TitleInput, { title: string }>, 'scope'> = {
 		'Name this session and submit the title through the submit_title tool.',
 	tools: [],
 	output: titleOutputSchema,
+	verifierVersion: '1',
 	budget: { turns: 2, softAt: 1, outputTokens: 128 },
 	onExhausted: 'escalate',
 }

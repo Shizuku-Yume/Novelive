@@ -170,7 +170,6 @@ export function createContextTransform(deps: ContextTransformDeps) {
 				body: string
 				tailStart: number
 				userIndex: number
-				measuredAfter: number
 		  }
 		| undefined
 	// A failed or empty compaction attempt must never wedge the run:
@@ -239,7 +238,6 @@ export function createContextTransform(deps: ContextTransformDeps) {
 			older,
 			tailStart,
 			userIndex,
-			measuredAfter: messages.length,
 		}
 	}
 
@@ -248,7 +246,6 @@ export function createContextTransform(deps: ContextTransformDeps) {
 		older,
 		tailStart,
 		userIndex,
-		measuredAfter,
 	}: NonNullable<ReturnType<typeof planCompaction>>) => {
 		const previous = compaction?.summary ?? history.summary?.stored
 		const priorSummary = previous ? renderSummarySection(previous) : ''
@@ -308,7 +305,6 @@ export function createContextTransform(deps: ContextTransformDeps) {
 			body,
 			tailStart,
 			userIndex,
-			measuredAfter,
 		}
 		recorder?.recordCompact('summary')
 	}
@@ -355,16 +351,17 @@ export function createContextTransform(deps: ContextTransformDeps) {
 				...next.slice(tailStart),
 			]
 		}
-		// Usage reported before the latest cut measured a different prefix, so
-		// it is not carried over: the compacted span's cost was measured when it
-		// compacted, and only the messages appended since decide when it is time
-		// to fold again — tokenizer-estimating that trailing span reproduces
-		// exactly what the stale usage figure would have carried.
-		const estimate = compaction
-			? estimateMessagesTokens(
-					next.slice(compaction.measuredAfter) as Message[],
-				)
-			: estimateMessagesTokens(next as Message[])
+		// The estimate mirrors the outgoing payload — the full context the
+		// provider would bill, exactly as the old usage figures measured it:
+		// leading system prompt and tool schemas, the pinned summary section,
+		// and the retained tail the cut keeps whole. Folding replaces the
+		// compacted span with the small summary, so a successful fold drops
+		// the estimate below the threshold; a tail that keeps growing walks
+		// the cut forward, folding again. When nothing further can be cut the
+		// plan is undefined and no summarizer is stormed.
+		const estimate = estimateMessagesTokens(
+			compaction ? (withSummary() as Message[]) : (next as Message[]),
+		)
 		if (estimate > threshold && estimate > compactionRetryAbove) {
 			const plan = planCompaction(messages)
 			if (plan) {

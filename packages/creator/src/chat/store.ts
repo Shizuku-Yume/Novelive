@@ -221,6 +221,19 @@ export class ChatStore {
 	}
 
 	jobs() {
+		// A missing job was never registered; JSON null marks a delivered result.
+		this.db
+			.prepare(`UPDATE proposal SET payload = json_insert(
+				proposal.payload, '$.job', json_object('jobId', proposal.kind || ':' || resynthesis_job.volume_id)
+			)
+			FROM resynthesis_job
+			WHERE proposal.work_id = ? AND proposal.kind = 'resynthesizeVolume'
+			AND proposal.status = 'approved' AND proposal.session_id IS NOT NULL
+			AND json_type(proposal.payload, '$.job') IS NULL
+			AND resynthesis_job.proposal_id = proposal.proposal_id
+			AND resynthesis_job.work_id = proposal.work_id
+			AND resynthesis_job.volume_id = json_extract(proposal.payload, '$.payload.volumeId')`)
+			.run(this.workId)
 		const rows = this.db
 			.prepare(`SELECT proposal_id AS proposalId, session_id AS sessionId,
 				resolved_at AS startedAt, json_extract(payload, '$.job') AS job

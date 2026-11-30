@@ -632,16 +632,26 @@ export function chapterWorker(
 				}
 				ctx.signal.throwIfAborted()
 				// A chapter that does not compile cannot advance to review or
-				// stage — both compile the same draft — so the step fails here with
-				// the diagnostics as the creator-facing detail. The run journal
+				// stage, so the step fails here with compiler diagnostics. The run journal
 				// preserves every finished scene, so a retry only rewrites the
 				// broken ones instead of the chapter. Partial scenes that do
 				// compile advance normally and are flagged below.
-				const output = compileScript(script, {
-					...shared.scriptOptions,
-					paragraphIds: shared.paragraphs.map(({ id }) => id),
-					sceneIds: undefined,
-				})
+				// A locally invalid scene can compile with the chapter's stage state.
+				// Recompile that best-effort draft to preserve its generated line IDs.
+				const canReuseCompile =
+					script === result.script &&
+					(!result.ok || !scenes.some(({ diagnostics }) => diagnostics))
+				const output = canReuseCompile
+					? {
+							ok: result.ok,
+							scenes: result.compiled,
+							diagnostics: result.compileDiagnostics ?? [],
+						}
+					: compileScript(script, {
+							...shared.scriptOptions,
+							paragraphIds: shared.paragraphs.map(({ id }) => id),
+							sceneIds: undefined,
+						})
 				if (!output.ok)
 					throw new Error(
 						`Chapter script does not compile: ${output.diagnostics

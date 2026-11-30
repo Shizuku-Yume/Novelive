@@ -13,11 +13,8 @@ import {
 } from './drawing'
 import { saveWebp } from './install'
 import { paint } from './paint'
+import { persistAttentionCandidates, savePlaceholder } from './placeholders'
 import type { ArtBible, ArtJob } from './plan'
-import {
-	persistAttentionCandidates,
-	savePlaceholder,
-} from './placeholders'
 import {
 	type ArtContext,
 	configuredProfile,
@@ -73,9 +70,7 @@ export async function drawRegistered(
 			? entries.find((item) => item.id === job.baseAssetId)
 			: undefined
 	const base =
-		foundBase?.status === 'drawn'
-			? await file(ctx, foundBase.path)
-			: undefined
+		foundBase?.status === 'drawn' ? await file(ctx, foundBase.path) : undefined
 	if ('baseAssetId' in job && (!base || !foundBase))
 		return redraw
 			? { status: 'placeholder', issue: '基准图未成功生成。' }
@@ -117,7 +112,7 @@ export async function drawRegistered(
 				)
 			: undefined,
 		style: bible.style.description,
-		references: expression ? [] : styleReferences(ctx, bible.style),
+		references: expression ? [] : styleReferences(bible.style),
 		characters: character ? [character] : [],
 		keep: portrait
 			? [
@@ -151,9 +146,7 @@ export async function drawRegistered(
 	for (const id of new Set(cg?.costumes ?? [])) {
 		const ref = entries.find(
 			(item) =>
-				item.id === id &&
-				item.type === 'character' &&
-				item.status === 'drawn',
+				item.id === id && item.type === 'character' && item.status === 'drawn',
 		)
 		const cast = bible.characters.find((item) => item.id === id.split('/')[0])
 		if (cast && !drawing.characters.includes(cast))
@@ -177,39 +170,45 @@ export async function drawRegistered(
 			path: place.path,
 			label: `${place.id} location base image`,
 		})
-	const output = base
-		? await sharp(base).metadata()
-		: outputSize(ctx, portrait)
+	const output = base ? await sharp(base).metadata() : outputSize(ctx, portrait)
 	// Base assets (no baseAssetId) draw 2 concurrent candidates per round for
 	// the reviewer to score and the best to win (spec §4.6), capped at the
 	// configured concurrency so the scheduler's slot accounting matches the
 	// actual fan-out; variants and expressions always derive from their base
 	// and draw exactly one.
 	const baseAsset = !('baseAssetId' in job)
-	const result = await paint(ctx,
-		drawing,
-		target,
-		portrait,
-		Boolean(base),
-		false,
-		undefined,
-		redraw ? undefined : framingRecovery,
-		redraw || !baseAsset
-			? 1
-			: Math.min(
-					2,
-					Math.max(
-						1,
-						candidateCount === undefined
-							? ctx.options.image.concurrency
-							: Math.min(candidateCount, ctx.options.image.concurrency),
+	type MattingStop = {
+		issue: string
+		reason: 'matting_unavailable'
+	}
+	let result: Awaited<ReturnType<typeof paint>> | MattingStop
+	try {
+		result = await paint(
+			ctx,
+			drawing,
+			target,
+			portrait,
+			Boolean(base),
+			false,
+			undefined,
+			redraw ? undefined : framingRecovery,
+			redraw || !baseAsset
+				? 1
+				: Math.min(
+						2,
+						Math.max(
+							1,
+							candidateCount === undefined
+								? ctx.options.image.concurrency
+								: Math.min(candidateCount, ctx.options.image.concurrency),
+						),
 					),
-				),
-		entry.id,
-	).catch((error: unknown) => {
+			entry.id,
+		)
+	} catch (error) {
 		if (!(error instanceof MattingUnavailableError)) throw error
-		return { issue: error.message, reason: 'matting_unavailable' } as const
-	})
+		result = { issue: error.message, reason: 'matting_unavailable' } as const
+	}
 	if ('issue' in result) {
 		if ('reason' in result) {
 			return redraw
@@ -228,15 +227,14 @@ export async function drawRegistered(
 				entry.type === 'location' ||
 				entry.type === 'cg')
 		) {
-			const candidates = await persistAttentionCandidates(ctx,
+			const candidates = await persistAttentionCandidates(
+				ctx,
 				entry.id,
 				result.auditedCandidates,
 				output,
 			)
 			if (candidates.length) {
-				await writeRegistry(ctx, () =>
-					update(ctx, entry.id, 'needs_attention'),
-				)
+				await writeRegistry(ctx, () => update(ctx, entry.id, 'needs_attention'))
 				return {
 					status: 'needs_attention',
 					issue: result.issue,
@@ -262,13 +260,7 @@ export async function drawRegistered(
 			resizeProfile(ctx))
 		: configuredProfile(ctx)
 	const path = redraw?.path ?? entry.path
-	const applied = await saveWebp(ctx,
-		path,
-		result.png,
-		output,
-		profile,
-		!profileSource,
-	)
+	const applied = await saveWebp(ctx, path, result.png, output, profile)
 	await writeRegistry(ctx, async () => {
 		await recordProfile(ctx.project, path, applied)
 		if (!redraw) await update(ctx, entry.id, 'drawn')

@@ -11,6 +11,7 @@ import {
 	artRegistryResource,
 	withResourceLock,
 } from '../../editor/history/storage'
+import { isFsError } from '../../fs-error'
 import { type ImageConfig, imageProvider, imageSize } from '../../models/image'
 import {
 	buildTextModel,
@@ -25,8 +26,7 @@ import { usagePhase } from '../../usage'
 import type { Profile } from '../postprocess'
 import type { MattingUnavailableError } from './background'
 import type { Dimensions } from './check'
-import type { ModelOptions } from './models'
-import { imageRenderer } from './models'
+import type { imageRenderer, ModelOptions } from './models'
 import type { Drawing } from './prompt'
 
 export const styleAdvisoryPrompt = loadPrompt('art.review-style-advisory')
@@ -71,8 +71,6 @@ export type Options = ModelOptions & {
 	desensitized?: boolean
 }
 
-export const isMissing = (error: unknown) =>
-	error instanceof Error && 'code' in error && error.code === 'ENOENT'
 export const isDrawnBase = ({ type, status }: RegistryEntry) =>
 	status === 'drawn' && (type === 'character' || type === 'location')
 
@@ -147,7 +145,7 @@ export async function file(ctx: ArtContext, path: string) {
 	try {
 		return await ctx.project.readFile(path)
 	} catch (error) {
-		if (!isMissing(error)) throw error
+		if (!isFsError(error, 'ENOENT')) throw error
 		return undefined
 	}
 }
@@ -192,10 +190,7 @@ export function outputSize(ctx: ArtContext, portrait: boolean): Dimensions {
 		: { width: 2560, height: 1440 }
 }
 
-export function styleReferences(
-	ctx: ArtContext,
-	style: Style,
-): Drawing['references'] {
+export function styleReferences(style: Style): Drawing['references'] {
 	// No cap here: the product rule (1 main visual + at most 2 supplemental)
 	// is enforced when the visual confirmation is written, so the bible never
 	// holds more style references; the provider-side reference budget is

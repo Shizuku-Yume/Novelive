@@ -11,7 +11,6 @@ import {
 import { saveWebp } from './install'
 import { paint } from './paint'
 import type { ArtBible } from './plan'
-import type { Drawing } from './prompt'
 import {
 	type ArtContext,
 	type Candidate,
@@ -25,6 +24,7 @@ import {
 	type VisualCandidates,
 	writeRegistry,
 } from './production'
+import type { Drawing } from './prompt'
 
 export async function candidates(
 	ctx: ArtContext,
@@ -57,12 +57,12 @@ export async function candidates(
 		png: Buffer,
 		portrait: boolean,
 	) => {
-		const profile = await saveWebp(painter,
+		const profile = await saveWebp(
+			painter,
 			path,
 			png,
 			outputSize(ctx, portrait),
 			configuredProfile(ctx),
-			true,
 		)
 		await writeRegistry(ctx, () => recordProfile(ctx.project, path, profile))
 	}
@@ -102,7 +102,7 @@ export async function candidates(
 				kind: 'main-visual',
 				description: `构图候选 ${i}：${style}`,
 				style,
-				references: styleReferences(ctx, bible.style),
+				references: styleReferences(bible.style),
 				characters: [],
 				keep: [],
 			},
@@ -144,7 +144,7 @@ export async function candidates(
 				order: [],
 				budget,
 			}
-			const references = styleReferences(ctx, bible.style)
+			const references = styleReferences(bible.style)
 			const designReference = characterDesignReference(character)
 			if (designReference) references.push(designReference)
 			const directory = `candidates/characters/${character.id}/${costume.id}`
@@ -179,7 +179,7 @@ export async function candidates(
 						drawing: {
 							...drawing,
 							references: [
-								...styleReferences(ctx, bible.style),
+								...styleReferences(bible.style),
 								{
 									role: 'identity',
 									path: illustration.cachePath,
@@ -229,7 +229,8 @@ export async function candidates(
 		if (await file(ctx, job.path)) return { job, saved: true }
 		if (await file(ctx, job.fallbackPath))
 			return { job, saved: false, fallback: {} }
-		const result = await paint(painter,
+		const result = await paint(
+			painter,
 			job.drawing,
 			nativeSize(ctx, job.portrait),
 			job.portrait,
@@ -242,8 +243,7 @@ export async function candidates(
 		)
 		let failure: Error | undefined
 		if ('issue' in result) {
-			if (result.stop === 'provider-unsupported')
-				throw new Error(result.issue)
+			if (result.stop === 'provider-unsupported') throw new Error(result.issue)
 			if (
 				result.stop !== 'reference' &&
 				result.stop !== 'matting' &&
@@ -252,8 +252,7 @@ export async function candidates(
 				failure = new Error(result.issue)
 		}
 		const retained = 'png' in result ? result.png : result.reviewed
-		if (!retained)
-			return { job, saved: false, ...(failure ? { failure } : {}) }
+		if (!retained) return { job, saved: false, ...(failure ? { failure } : {}) }
 		if ('issue' in result && !result.mainWouldOffer)
 			return {
 				job,

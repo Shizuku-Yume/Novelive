@@ -6,8 +6,8 @@ import {
 } from '../../editor/history/storage'
 import { entryOwner, persistOwnedEntries } from '../../project/series/ownership'
 import {
-	postprocess,
 	type Profile,
+	postprocess,
 	profileStatePath,
 	readProfiles,
 	recordProfile,
@@ -32,25 +32,18 @@ export async function saveWebp(
 	png: Buffer,
 	size: Dimensions,
 	profile: Profile,
-	allowFallback = false,
 ) {
 	const target = { width: size.width, height: size.height }
 	let image = sharp(png)
-	let applied = profile
+	const applied = profile
 	if (profile.mode !== 'off') {
-		try {
-			image = sharp(
-				await postprocess(
-					png,
-					{ ...profile, target, fit: 'cover' },
-					{ signal: ctx.options.signal },
-				),
-			)
-		} catch (error) {
-			ctx.options.signal?.throwIfAborted()
-			if (!allowFallback) throw error
-			applied = { ...profile, mode: 'off' }
-		}
+		image = sharp(
+			await postprocess(
+				png,
+				{ ...profile, target, fit: 'cover' },
+				{ signal: ctx.options.signal },
+			),
+		)
 	}
 	if (applied.mode === 'off')
 		image.resize({ ...target, fit: 'cover', kernel: 'lanczos3' })
@@ -172,7 +165,8 @@ export async function confirmVisual(
 					? 'assets/style/main-visual.webp'
 					: `assets/style/supplemental-${i}.webp`,
 			)
-		await saveWebp(ctx,
+		await saveWebp(
+			ctx,
 			path,
 			await ctx.project.readFile(source),
 			outputSize(ctx, false),
@@ -194,7 +188,8 @@ export async function confirmVisual(
 			const existing = resolved.entries.find((entry) => entry.id === id)
 			const destination =
 				existing?.path ?? scoped(ctx, `assets/characters/${id}.webp`)
-			await saveWebp(ctx,
+			await saveWebp(
+				ctx,
 				destination,
 				await ctx.project.readFile(path),
 				outputSize(ctx, true),

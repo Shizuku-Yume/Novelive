@@ -11,13 +11,13 @@ import { candidates } from './candidates'
 import type { CgReferences } from './director'
 import { drawRegistered } from './draw'
 import { adopt, confirmVisual } from './install'
-import type { ArtBible, ArtJob, ManifestItem } from './plan'
-import { planArt } from './plan'
 import {
 	attentionCandidates,
 	pickCandidate,
 	savePlaceholder,
 } from './placeholders'
+import type { ArtBible, ArtJob, ManifestItem } from './plan'
+import { planArt } from './plan'
 import {
 	type ArtContext,
 	type Candidate,

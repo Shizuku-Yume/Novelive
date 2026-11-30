@@ -2,19 +2,19 @@ import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ImageJobResult } from '@novelive/format/model'
+import { isFsError } from '../../fs-error'
 import {
 	artifactDigest,
 	commitProductionCheckpoint,
 	type ProductionAttempt,
 } from '../../project/production-checkpoint'
 import { readProfiles, recordProfile } from '../postprocess'
-import { placeholder } from './check'
 import type { Dimensions } from './check'
+import { placeholder } from './check'
 import { saveWebp } from './install'
 import {
 	type ArtContext,
 	configuredProfile,
-	isMissing,
 	persistRegistry,
 	registry,
 	resizeProfile,
@@ -60,12 +60,12 @@ export async function persistAttentionCandidates(
 		// the paint session that wrote the files is gone.
 		const id = `${String(position + 1).padStart(2, '0')}-${randomUUID()}`
 		const path = scoped(ctx, `candidates/attention/${assetId}/${id}.webp`)
-		const profile = await saveWebp(ctx,
+		const profile = await saveWebp(
+			ctx,
 			path,
 			candidate.png,
 			output,
 			configuredProfile(ctx),
-			true,
 		)
 		await writeRegistry(ctx, () => recordProfile(ctx.project, path, profile))
 		persisted.push({ id, path })
@@ -88,7 +88,7 @@ export async function attentionCandidates(ctx: ArtContext, assetId: string) {
 				path: scoped(ctx, `candidates/attention/${assetId}/${file}`),
 			}))
 	} catch (error) {
-		if (isMissing(error)) return []
+		if (isFsError(error, 'ENOENT')) return []
 		throw error
 	}
 }
@@ -102,8 +102,7 @@ export function pickCandidate(
 	return writeRegistry(ctx, async () => {
 		const candidates = await attentionCandidates(ctx, assetId)
 		const picked = candidates.find(({ id }) => id === candidateId)
-		if (!picked)
-			throw new Error(`Unknown attention candidate: ${candidateId}`)
+		if (!picked) throw new Error(`Unknown attention candidate: ${candidateId}`)
 		const resolved = await registry(ctx)
 		const entry = resolved.entries.find((item) => item.id === assetId)
 		if (!entry) throw new Error(`Unregistered asset: ${assetId}`)

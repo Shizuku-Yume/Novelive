@@ -3,11 +3,16 @@ import { runStructured } from '../../agent/index.js'
 import { imageProvider, imageReferenceLimit } from '../../models/image'
 import { MattingUnavailableError, removeBackground } from './background'
 import { checkImage, type Dimensions } from './check'
-import {
-	generationReferenceFilter,
-	hasTextOnlyCharacterStyle,
-} from './drawing'
+import { generationReferenceFilter, hasTextOnlyCharacterStyle } from './drawing'
 import { imageRenderer } from './models'
+import {
+	type ArtContext,
+	agentContext,
+	type CostumeCandidateBudget,
+	nonGraphicPrompt,
+	type PaintStop,
+	styleAdvisoryPrompt,
+} from './production'
 import {
 	compileImagePrompt,
 	compileSlots,
@@ -18,14 +23,6 @@ import {
 	painterSlotSpec,
 	type RetryAdjustment,
 } from './prompt'
-import {
-	type ArtContext,
-	type CostumeCandidateBudget,
-	agentContext,
-	nonGraphicPrompt,
-	type PaintStop,
-	styleAdvisoryPrompt,
-} from './production'
 import {
 	auditImage,
 	auditPassed,
@@ -169,9 +166,7 @@ export async function paint(
 	// for a desensitized work, or on the retry after a policy block (spec
 	// §4.9) regardless of the work's desensitization.
 	const nonGraphic = nonGraphicPrompt.render({}).trim()
-	const moderationGuidance = ctx.options.desensitized
-		? nonGraphic
-		: undefined
+	const moderationGuidance = ctx.options.desensitized ? nonGraphic : undefined
 	let attempt = 0
 	let slots: PainterSlots | undefined
 	let adjustment: RetryAdjustment | undefined = feedback
@@ -218,8 +213,7 @@ export async function paint(
 					? { preservation: expressionPreservation(drawing) }
 					: {}),
 				...(textOnlyStyle ? { textOnlyStyle: drawing.style } : {}),
-				...(textOnlyStyle &&
-				promptDrawing.references.length < auditRefs.length
+				...(textOnlyStyle && promptDrawing.references.length < auditRefs.length
 					? {
 							styleAdvisory: styleAdvisoryPrompt
 								.render({
@@ -299,6 +293,9 @@ export async function paint(
 		const renders = Array.from({ length: candidateCount }, () =>
 			render(prompt, roundRefs, target, transparent),
 		)
+		// A throwing renderer rejects Promise.all before its sibling candidates
+		// finish; flushing them first keeps the loser from surfacing as an
+		// unhandled rejection. The error itself always propagates unchanged.
 		const generations = await Promise.all(renders).catch(
 			async (error: unknown) => {
 				await Promise.allSettled(renders)
@@ -346,11 +343,10 @@ export async function paint(
 					recovered = await removeBackground(result.bytes, signal)
 				} catch (error) {
 					signal?.throwIfAborted()
-					if (error instanceof MattingUnavailableError) {
-						if (!candidateBudget) throw error
-						neededUnavailableMatting = true
-						candidateBudget.matting.error = error
-					}
+					if (!(error instanceof MattingUnavailableError)) throw error
+					if (!candidateBudget) throw error
+					neededUnavailableMatting = true
+					candidateBudget.matting.error = error
 				}
 				if (recovered) checked = await checkImage(recovered, target, checks)
 				else if (!('issue' in checked && !checked.unsupported)) {
@@ -381,8 +377,7 @@ export async function paint(
 						// (spec §4.9): the candidate cannot be scored this round; the
 						// retry carries the non-graphic constraint to both painter and
 						// auditor, and a repeated block ends the asset as moderated.
-						if (error instanceof VisualAuditPolicyBlocked)
-							auditModerated = true
+						if (error instanceof VisualAuditPolicyBlocked) auditModerated = true
 						else if (error instanceof VisualAuditEscalated)
 							auditEscalated ??= error.message
 						else auditErrors.push(error)
@@ -426,9 +421,7 @@ export async function paint(
 			if (attempt > ctx.options.image.retries) break
 			// Technical-check failures carry their issue verbatim into the next
 			// prompt compile; pure provider/generation failures retry unchanged.
-			adjustment = feedback
-				? { kind: 'technical', note: feedback }
-				: undefined
+			adjustment = feedback ? { kind: 'technical', note: feedback } : undefined
 			feedback = ''
 			continue
 		}

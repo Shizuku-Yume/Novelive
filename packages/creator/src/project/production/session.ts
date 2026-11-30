@@ -28,7 +28,8 @@ import {
 	productionModels,
 } from '../production-worker.js'
 import { cache, directory, identity } from './bindings'
-import { crashPaused, fail, type ProductionHost } from './host'
+import { crashPaused, fail } from './fail'
+import type { ProductionHost } from './host'
 import { startPreparation } from './preparation'
 import { recoverProject } from './recovery'
 import { admitVisual, approvedVisual, visualOwner } from './visual'

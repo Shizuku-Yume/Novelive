@@ -13,14 +13,9 @@ import {
 import type { Project } from '../index'
 import { loadPlayerChapter, loadPlayerStatus } from '../player'
 import { readBinding, remember } from './bindings'
-import {
-	checkOpen,
-	fail,
-	type ProductionHost,
-	type ProductionStage,
-	publishBusy,
-	runJob,
-} from './host'
+import { fail } from './fail'
+import type { ProductionHost, ProductionStage } from './host'
+import { checkOpen, publishBusy, runJob } from './lifecycle'
 import { ready } from './recovery'
 import { resynthesizeVolume, watchVolumeResynthesis } from './resynthesis'
 import { get } from './session'

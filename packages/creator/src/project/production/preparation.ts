@@ -4,7 +4,8 @@ import { prepareSeries } from '../../synthesis/incremental'
 import { existing } from '../../synthesis/patch'
 import { Project } from '../index'
 import { remember } from './bindings'
-import { crashPaused, fail, type ProductionHost } from './host'
+import { crashPaused, fail } from './fail'
+import type { ProductionHost } from './host'
 
 /**
  * Per-volume preview/synthesis preparation gate (created by startPreparation).

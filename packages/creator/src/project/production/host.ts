@@ -11,13 +11,6 @@ import type { Project } from '../index'
 import type { Preparation } from './preparation'
 import type { ProductionSession } from './session'
 
-export const fail = (
-	code: 'not_found' | 'invalid_config' | 'cancelled',
-	message: string,
-): never => {
-	throw { code, message }
-}
-
 export type ProductionStage =
 	| 'preview'
 	| 'synthesis'
@@ -38,6 +31,10 @@ export type ResynthesisJob = {
  * carries the service-wide dependencies (config, replay, limiter, budget) and
  * the few cross-domain operations the modules share; those are wired once
  * during assembly in index.ts.
+ *
+ * This module is type-only: every implementation lives in the leaf modules
+ * (fail.ts, lifecycle.ts) or the domain modules, so host.ts sits at the top
+ * of the production import graph without closing any value-level cycle.
  */
 export interface ProductionHost {
 	// Dependencies
@@ -86,33 +83,4 @@ export interface ProductionHost {
 	publishQueue(queue: ProductionQueue): void
 	get(workId: string): Promise<ProductionSession>
 	ready(): Promise<void>
-}
-
-export function publishBusy(host: ProductionHost) {
-	host.active(
-		!host.shutdown.signal.aborted &&
-			(host.loading > host.awaitingVisual || host.workQueue.busy),
-	)
-}
-
-export function checkOpen(host: ProductionHost) {
-	if (host.shutdown.signal.aborted) fail('cancelled', '创作服务正在关闭')
-}
-
-export function runJob<T>(
-	host: ProductionHost,
-	operation: () => Promise<T>,
-): Promise<T> {
-	checkOpen(host)
-	const job = operation().finally(() => host.jobs.delete(job))
-	host.jobs.add(job)
-	return job
-}
-
-export function crashPaused(project: Project, workId: string) {
-	return !!project.database
-		.prepare(
-			"SELECT 1 FROM work WHERE work_id = ? AND status = 'paused' AND pause_reason = 'crashed'",
-		)
-		.get(workId)
 }

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { runChapter } from './chapter-runner'
 import { dispatchImages } from './draw-dispatch'
+import { failureKind } from './failure-kind'
 import { nextChapter } from './graph'
 import type { SchedulerHost } from './host'
 import { runImage } from './image-runner'
 import { maybePublish } from './publish'
-import { transact } from './state'
+import { endRun, endRunKind, setWork, transact } from './state'
 import type { TaskRow } from './types'
 
 export function pump(host: SchedulerHost) {
@@ -144,8 +145,35 @@ export function launch(
 	const done = body()
 		.catch((error: unknown) => {
 			// Task failures normally settle inside the runners before escaping;
-			// anything reaching this boundary is logged here so it cannot die
-			// silently — the task row stays 'running' and surfaces after recovery.
+			// anything reaching this boundary is a runner bug or a non-Error
+			// throw. It must not die silently or leave the task 'running' until
+			// crash recovery: settle it through the same failed-task path the
+			// runners use so production surfaces show it, then keep logging.
+			const failure = error instanceof Error ? error : new Error(String(error))
+			transact(host, () => {
+				host.exec(
+					"UPDATE task SET status = 'needs_attention', error_type = 'final', ended_at = ? WHERE task_id = ?",
+					host.now(),
+					task.task_id,
+				)
+				endRun(host, task, 'needs_attention', 'final', failure.message)
+				endRunKind(host, task, failureKind(failure))
+				host.inflight.delete(task.task_id)
+				if (task.kind === 'chapter') {
+					host.exec(
+						'UPDATE chapter SET flagged = 1 WHERE work_id = ? AND chapter_id = ?',
+						task.work_id,
+						task.ref_id,
+					)
+				} else {
+					host.exec(
+						"UPDATE asset SET status = 'failed' WHERE work_id = ? AND asset_key = ? AND status = 'drawing'",
+						task.work_id,
+						task.ref_id,
+					)
+				}
+				setWork(host, task.work_id, 'paused', 'chapter_failed')
+			})
 			console.error('Scheduler task body escaped with an error', {
 				taskId: task.task_id,
 				kind: task.kind,

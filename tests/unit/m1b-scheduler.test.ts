@@ -1138,3 +1138,95 @@ test('hot-reloading imageConcurrency down from 4 to 1 keeps an in-flight base we
 	expect(worker.calls).toContain('draw:hero/happy')
 	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
 })
+
+test('a chapter task whose error escapes the runner ends failed with the reason instead of staying running', async () => {
+	const worker = new ScriptedWorker()
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	await throughConfirmations(target)
+	await target.idle()
+	// The escape must happen past the confirm-first gate: the first pass
+	// produces normally, then a redo re-runs the chapter. A worker bug —
+	// stage resolves with null instead of the manifest — crashes the
+	// settlement outside the attempt envelope, and the error reaches the
+	// pump boundary.
+	target.redoChapter(workId, 'ch1')
+	vi.spyOn(worker, 'stage').mockResolvedValueOnce(
+		null as unknown as ImageQueueItem[],
+	)
+	const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+	await target.idle()
+
+	expect(
+		row<{ status: string; error_type: string }>(
+			"SELECT status, error_type FROM task WHERE kind = 'chapter' AND ref_id = 'ch1'",
+		),
+	).toMatchObject({ status: 'needs_attention', error_type: 'final' })
+	expect(snapshot()).toMatchObject({
+		status: 'stopped',
+		blockedChapterId: 'ch1',
+	})
+	expect(snapshot().chapters[0]).toMatchObject({
+		issue: {
+			kind: 'unknown',
+			detail: expect.stringContaining('not iterable'),
+		},
+	})
+	expect(target.runLog(workId)).toContainEqual(
+		expect.objectContaining({ ref: 'ch1', status: 'needs_attention' }),
+	)
+	// The pump keeps its semantics: the failure pauses the work exactly as a
+	// runner-settled chapter failure does, and a retry re-runs the chapter.
+	expect(
+		row<{ pause_reason: string }>('SELECT pause_reason FROM work').pause_reason,
+	).toBe('chapter_failed')
+	expect(logged).toHaveBeenCalledWith(
+		'Scheduler task body escaped with an error',
+		expect.objectContaining({ taskId: expect.any(String), kind: 'chapter' }),
+	)
+	logged.mockRestore()
+
+	target.retryChapter(workId, 'ch1')
+	await target.idle()
+	expect(snapshot().chapters[0]?.status).toBe('published')
+})
+
+test('an image task whose error escapes the runner ends failed instead of staying running', async () => {
+	// cg-escape belongs to ch2 so the escape happens past the confirm-first
+	// gate: ch1 produces cleanly, and ch2 only stages after continue.
+	const worker = new ScriptedWorker({ ch2: [cg('cg-escape')] })
+	const target = open(worker)
+	// The draw fails inside the attempt envelope; the placeholder fallback
+	// then throws a non-Error, which runImage rethrows past its own
+	// handling into the pump boundary.
+	worker.script(
+		'draw:cg-escape',
+		new ProductionTaskError('final', 'draw broke'),
+	)
+	vi.spyOn(worker, 'placeholder').mockRejectedValueOnce('weird non-error throw')
+	vi.spyOn(console, 'error').mockImplementation(() => {})
+	target.start(workId, ['ch1', 'ch2'])
+	await throughConfirmations(target)
+	await target.idle()
+
+	expect(
+		row<{ status: string }>(
+			"SELECT status FROM task WHERE kind = 'image' AND ref_id = 'cg-escape'",
+		)?.status,
+	).toBe('needs_attention')
+	expect(
+		row<{ status: string }>(
+			"SELECT status FROM asset WHERE asset_key = 'cg-escape'",
+		)?.status,
+	).toBe('failed')
+	expect(target.runLog(workId)).toContainEqual(
+		expect.objectContaining({
+			ref: 'cg-escape',
+			status: 'needs_attention',
+			errorMessage: 'weird non-error throw',
+		}),
+	)
+	expect(
+		row<{ pause_reason: string }>('SELECT pause_reason FROM work').pause_reason,
+	).toBe('chapter_failed')
+})

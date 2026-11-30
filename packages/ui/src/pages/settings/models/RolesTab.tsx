@@ -37,11 +37,8 @@ import { InfoTooltip } from '../../../components/InfoTooltip'
 import { useToast } from '../../../components/Toast'
 import { formatErrorText, humanizeError } from '../../../format/errors'
 import { msg, scoped } from '../../../i18n'
-import {
-	ImageResults,
-	type ReadableError,
-	readableError,
-} from '../SettingsPage'
+import { type ReadableError, readableError } from '../readable-error'
+import { ImageResults } from '../SettingsPage'
 import styles from './ModelSettings.module.css'
 import {
 	coreSlotLabels,

@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useToast } from '../../../components/Toast'
 import { formatErrorText, humanizeError } from '../../../format/errors'
 import { scoped } from '../../../i18n'
-import { type ReadableError, readableError } from '../SettingsPage'
+import { type ReadableError, readableError } from '../readable-error'
 import { hasLegacyModels, toUpdateProvider, toUpdateProviders } from './presets'
 
 const t = scoped('settings')

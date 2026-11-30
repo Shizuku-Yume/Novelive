@@ -13,7 +13,7 @@ import { ErrorNotice } from '../../../components/Feedback'
 import { Field, TextInput } from '../../../components/Form'
 import { useToast } from '../../../components/Toast'
 import { scoped } from '../../../i18n'
-import { type ReadableError, readableError } from '../SettingsPage'
+import { type ReadableError, readableError } from '../readable-error'
 import styles from '../SettingsPage.module.css'
 import { WriterPresetEditor } from './WriterPresetEditor'
 

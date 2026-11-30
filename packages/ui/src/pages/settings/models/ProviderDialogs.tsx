@@ -21,7 +21,7 @@ import { Modal } from '../../../components/Modal'
 import { ScrollArea } from '../../../components/ScrollArea'
 import { scoped } from '../../../i18n'
 import { ApiKeyInput, formatOptions } from '../ModelFields'
-import { type ReadableError, readableError } from '../SettingsPage'
+import { type ReadableError, readableError } from '../readable-error'
 import styles from './ModelSettings.module.css'
 import {
 	defaultImageMaxEdge,

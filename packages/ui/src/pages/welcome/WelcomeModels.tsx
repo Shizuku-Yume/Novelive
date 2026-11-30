@@ -23,7 +23,7 @@ import {
 	resolveCatalogCapabilities,
 	toUpdateProviders,
 } from '../settings/models/presets'
-import { readableError } from '../settings/SettingsPage'
+import { readableError } from '../settings/readable-error'
 import styles from './WelcomePage.module.css'
 
 const t = scoped('welcome')

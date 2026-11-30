@@ -205,6 +205,7 @@ function imageModel(config: Config): Config['models']['image'] {
 			...(hit.model.nativeMaxEdge !== undefined
 				? { nativeMaxEdge: hit.model.nativeMaxEdge }
 				: {}),
+			...(hit.model.family !== undefined ? { family: hit.model.family } : {}),
 		}
 	}
 	return config.models.image
@@ -797,6 +798,9 @@ export function createConfigStore(
 						...(hit.model.nativeMaxEdge !== undefined
 							? { nativeMaxEdge: hit.model.nativeMaxEdge }
 							: {}),
+						...(hit.model.family !== undefined
+							? { family: hit.model.family }
+							: {}),
 					},
 				}
 			}
@@ -909,6 +913,7 @@ export function createConfigStore(
 							kind: 'image',
 							quality: img.quality,
 							nativeMaxEdge: img.nativeMaxEdge,
+							...(img.family !== undefined ? { family: img.family } : {}),
 						}
 						provider.models.push(entry)
 					}

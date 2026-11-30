@@ -152,6 +152,10 @@ export const providerModelSchema = obj({
 	),
 	quality: opt(imageFields.quality),
 	nativeMaxEdge: opt(imageFields.nativeMaxEdge),
+	// Image models may pin the wire-protocol family explicitly; text models
+	// never carry it. Same declaration semantics as the legacy image slot's
+	// family field (see imageFields).
+	family: imageFields.family,
 })
 
 function providerFields<K extends Record<string, Schema>>(key: K) {

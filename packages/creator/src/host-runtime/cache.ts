@@ -1,5 +1,6 @@
-import { readFile, realpath, stat } from 'node:fs/promises'
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
+import { extname, isAbsolute, resolve } from 'node:path'
+import { assertRealpathContained } from '../containment'
 import { isFsError } from '../fs-error'
 
 const mime = new Map([
@@ -9,15 +10,9 @@ const mime = new Map([
 	['.svg', 'image/svg+xml'],
 ])
 
-function within(root: string, target: string) {
-	const child = relative(root, target)
-	return (
-		child &&
-		child !== '..' &&
-		!child.startsWith(`..${sep}`) &&
-		!isAbsolute(child)
-	)
-}
+// The protocol boundary type for a containment violation: the caller never
+// sees this error — it is caught below and answered with a visible 403.
+class EscapesCacheRoot extends Error {}
 
 export async function cacheResponse(root: string, url: string) {
 	// Protocol boundary: a missing cache entry is a visible 404, a traversal
@@ -36,10 +31,21 @@ export async function cacheResponse(root: string, url: string) {
 		return new Response(null, { status: 403 })
 	let target: string
 	try {
-		const directory = await realpath(root)
-		target = await realpath(resolve(directory, name))
-		if (!within(directory, target)) return new Response(null, { status: 403 })
+		// Read semantics: the entry itself is walked, so symlinks — including
+		// dangling ones and loops — cannot escape the cache root even when the
+		// target file does not exist yet. A missing entry is a visible 404, a
+		// containment violation a visible 403.
+		target = resolve(root, name)
+		await assertRealpathContained(
+			root,
+			target,
+			name,
+			() => new EscapesCacheRoot(),
+			{ allowRootTarget: false },
+		)
 	} catch (error) {
+		if (error instanceof EscapesCacheRoot)
+			return new Response(null, { status: 403 })
 		if (isFsError(error, 'ENOENT', 'ENOTDIR'))
 			return new Response(null, { status: 404 })
 		throw error

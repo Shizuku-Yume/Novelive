@@ -13,7 +13,6 @@ import {
 	type ChatEvent,
 	ChatService,
 	type ProposalActions,
-	type SubagentLimits,
 } from './index'
 import { draftRulesTool } from './organizer'
 import { readTools } from './read-tools'
@@ -24,6 +23,7 @@ import {
 	rulesRevision,
 	writeRequirements,
 } from './settings'
+import type { SubagentLimits } from './subagent'
 import type { CommitApproval, JobOutcome, ProposalJob } from './tools'
 
 const isStale = (error: unknown) =>

@@ -1,10 +1,10 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import type { Api, Message, Model } from '@earendil-works/pi-ai'
 import {
-	estimateContextTokens,
-	estimateMessageTokens,
-} from '@earendil-works/pi-ai/utils/estimate'
-import { type AgentRunRecorder, stubOldToolResults } from '../agent/index.js'
+	type AgentRunRecorder,
+	estimateMessagesTokens,
+	stubOldToolResults,
+} from '../agent/index.js'
 import type { TextConnection } from '../models/text'
 import { type CompactionSummary, renderSummarySection } from './compaction'
 import type { Active } from './service-deps'
@@ -355,20 +355,16 @@ export function createContextTransform(deps: ContextTransformDeps) {
 				...next.slice(tailStart),
 			]
 		}
+		// Usage reported before the latest cut measured a different prefix, so
+		// it is not carried over: the compacted span's cost was measured when it
+		// compacted, and only the messages appended since decide when it is time
+		// to fold again — tokenizer-estimating that trailing span reproduces
+		// exactly what the stale usage figure would have carried.
 		const estimate = compaction
-			? (() => {
-					// Usage from before the latest cut measured a different prefix.
-					const measured = estimateContextTokens(
-						next.slice(compaction.measuredAfter) as Message[],
-					)
-					return measured.usageTokens
-						? measured.tokens
-						: (withSummary() as Message[]).reduce(
-								(total, message) => total + estimateMessageTokens(message),
-								0,
-							)
-				})()
-			: estimateContextTokens(next as Message[]).tokens
+			? estimateMessagesTokens(
+					next.slice(compaction.measuredAfter) as Message[],
+				)
+			: estimateMessagesTokens(next as Message[])
 		if (estimate > threshold && estimate > compactionRetryAbove) {
 			const plan = planCompaction(messages)
 			if (plan) {

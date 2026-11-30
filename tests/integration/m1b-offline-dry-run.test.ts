@@ -1210,5 +1210,9 @@ test.each(scenarios)(
 			await rm(root, { recursive: true, force: true })
 		}
 	},
-	60_000,
+	// The fault-heavy scenarios drive a complete four-chapter production
+	// through a dozen pause/continue cycles with real file IO, image decode
+	// and SQLite writes; the mixed scenario alone costs ~40s on an idle
+	// machine, and the full suite runs every integration file concurrently.
+	180_000,
 )

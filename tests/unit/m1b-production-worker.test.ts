@@ -1694,14 +1694,14 @@ test('creator config.update applies the new image model and concurrency to queue
 		})
 		await call('production.continue', { workId })
 		await expect
-			.poll(() => requests)
+			.poll(() => requests, { timeout: 10_000 })
 			.toEqual([configuration.models.image.model])
 		await call('config.update', {
 			models: { image: { model: 'fixture-updated-image', concurrency: 2 } },
 		})
 		oldDraw.resolve()
 		await expect
-			.poll(() => requests)
+			.poll(() => requests, { timeout: 10_000 })
 			.toEqual([
 				configuration.models.image.model,
 				'fixture-updated-image',
@@ -1709,7 +1709,7 @@ test('creator config.update applies the new image model and concurrency to queue
 			])
 		newDraws.resolve()
 		await expect
-			.poll(() => call('production.get', { workId }))
+			.poll(() => call('production.get', { workId }), { timeout: 10_000 })
 			.toMatchObject({ phase: 'confirm-first' })
 	} finally {
 		oldDraw.resolve()

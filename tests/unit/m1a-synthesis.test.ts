@@ -28,6 +28,7 @@ import { SourceIndex } from '../../packages/creator/src/source-index'
 import {
 	filterValidPatchItems,
 	synthesisFiles,
+	synthesisInputFingerprint,
 	synthesizeVolume,
 } from '../../packages/creator/src/synthesis'
 import { summarizeVolumeArcs } from '../../packages/creator/src/synthesis/arcs'
@@ -2618,6 +2619,183 @@ test('B2-inc: prepareSeries re-runs volumes whose synthesis.json recorded failur
 		fetch,
 	})
 	expect(calledTools.length).toBeGreaterThan(beforeCleanResume)
+})
+
+test('prepareSeries invalidates cached synthesis.json when switching model endpoint while rotating credentials reuses it', async () => {
+	const wid = '00000000-0000-0000-0000-000000000021'
+	using project = await Project.create(root, {
+		formatVersion,
+		seriesId: 'paper',
+		title: 'Paper Sea',
+		volumeIds: ['v1'],
+	})
+	await project.write(projectFiles.volume('v1'), {
+		formatVersion,
+		volumeId: 'v1',
+		title: 'v1',
+		workIds: [wid],
+	})
+	await project.write(projectFiles.work('v1', wid), {
+		formatVersion,
+		workId: wid,
+		title: 'v1',
+		chapterIds: ['c1'],
+		version: 0,
+		minReaderVersion: 1,
+		appVersion: '0.1.0',
+		language: 'en',
+		settings: defaultWorkSettings(),
+	})
+	await project.write(
+		projectFiles.chapter({ volumeId: 'v1', workId: wid, chapterId: 'c1' }),
+		{
+			formatVersion,
+			chapterId: 'c1',
+			title: 'c1',
+			sceneIds: [],
+			paragraphIds: ['p0001'],
+			cg: [],
+		},
+	)
+	await project.writeFile(
+		projectFiles.chapterText('c1'),
+		'Ada arrived at the gate.\n',
+	)
+	await new SourceIndex(project.database).importChapter(project, wid, 'c1', [
+		'p0001',
+	])
+	const calledTools: string[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const host = new URL(request.url).host
+		const body = await request.json()
+		const tools = kernelFinishTools(body)
+		calledTools.push(...tools)
+		if (tools.includes('submit_preview'))
+			return kernelSse('submit_preview', {
+				summary: 'Ada arrives.',
+				characters: [
+					{
+						name: 'Ada',
+						aliases: [],
+						description: 'Traveler',
+						evidence: ['p0001'],
+					},
+				],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			})
+		if (tools.includes('submit_digest'))
+			return kernelSse('submit_digest', { summary: 'Arrival' })
+		if (tools.includes('submit_entity_card'))
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: `Traveler from ${host}.`,
+				evidence: [{ chapterId: 'c1', paragraphId: 'p0001' }],
+				relations: [],
+			})
+		if (tools.includes('submit_importance_verdicts'))
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: [{ id: 'new-character-ada', keep: true, reason: 'lead' }],
+			})
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [
+					{
+						id: 'gate',
+						title: `Gate (${host})`,
+						summary: `Arrived via ${host}.`,
+						firstChapterId: 'c1',
+						lastChapterId: 'c1',
+					},
+				],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		throw new Error(`unexpected request: ${tools.join(',')}`)
+	}
+
+	const previewConnection = {
+		...connection,
+		baseUrl: 'https://preview.invalid/v1',
+		apiKey: 'preview-key-1',
+	}
+	const synthesisFirst = {
+		...connection,
+		baseUrl: 'https://first.invalid/v1',
+		apiKey: 'synth-key-1',
+	}
+
+	await prepareSeries(project, {
+		previewConnection,
+		synthesisConnection: synthesisFirst,
+		language: 'en',
+		fetch,
+	})
+	const firstResult = await project.read(synthesisFiles('v1').result)
+	expect(firstResult.arcs?.[0]?.title).toBe('Gate (first.invalid)')
+
+	// Equivalent endpoint URL (case, default port, trailing slash, query) and
+	// rotated API key must still reuse synthesis.json without model calls.
+	calledTools.length = 0
+	await prepareSeries(project, {
+		previewConnection: { ...previewConnection, apiKey: 'preview-key-2' },
+		synthesisConnection: {
+			...synthesisFirst,
+			baseUrl: 'https://FIRST.invalid:443/v1/?api_key=secret',
+			apiKey: 'synth-key-2',
+		},
+		language: 'en',
+		fetch,
+	})
+	expect(calledTools).toEqual([])
+
+	// Switching synthesis endpoint with the same model name must bypass cached
+	// synthesis.json and rerun synthesis against the new endpoint.
+	await prepareSeries(project, {
+		previewConnection,
+		synthesisConnection: {
+			...synthesisFirst,
+			baseUrl: 'https://second.invalid/v1',
+			apiKey: 'synth-key-2',
+		},
+		language: 'en',
+		fetch,
+	})
+	expect(calledTools).not.toContain('submit_preview')
+	expect(calledTools).not.toContain('submit_digest')
+	expect(calledTools).toContain('submit_volume_arcs')
+	const secondResult = await project.read(synthesisFiles('v1').result)
+	expect(secondResult.arcs?.[0]?.title).toBe('Gate (second.invalid)')
+
+	// Anthropic endpoints ending in /v1 are normalized by buildTextModel; resume
+	// must compute the same fingerprint as synthesizeVolume and reuse cleanly.
+	const anthropicSynthesis = {
+		...synthesisFirst,
+		format: 'anthropic-messages' as const,
+		baseUrl: 'https://anthropic.invalid/v1',
+	}
+	await project.write(synthesisFiles('v1').result, {
+		...secondResult,
+		inputFingerprint: synthesisInputFingerprint({
+			previews: [await project.read(projectFiles.preview('c1'))],
+			digestSummary: (await project.read(projectFiles.digest('v1'))).summary,
+			previousDigests: [],
+			language: 'en',
+			model: buildTextModel(anthropicSynthesis),
+			incremental: false,
+		}),
+	})
+	calledTools.length = 0
+	await prepareSeries(project, {
+		previewConnection,
+		synthesisConnection: anthropicSynthesis,
+		language: 'en',
+		fetch,
+	})
+	expect(calledTools).toEqual([])
 })
 
 test('B3-merge: updating a candidate entry unions costumes by id, aliases, evidence, and location variants while confirmed entries stay untouched', async () => {

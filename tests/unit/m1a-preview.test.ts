@@ -1046,3 +1046,75 @@ test('prepareChapters persists preview usage rows under purpose preview', async 
 		rows.every((row) => row.usage_input === 120 && row.usage_output === 30),
 	).toBe(true)
 })
+
+test('switching model endpoint invalidates chapter preview and volume digest files while rotating credentials reuses them', async () => {
+	using project = await Project.open(root)
+	const single = [chapters[0]]
+	const requests: { url: string; tool: string }[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.json()
+		const text = kernelRequestText(body)
+		const digest = text.includes('reading notes for volume')
+		const tool = digest ? 'submit_digest' : 'submit_preview'
+		const host = new URL(request.url).host
+		requests.push({ url: request.url, tool })
+		if (digest)
+			return kernelSse('submit_digest', { summary: `Digest from ${host}` })
+		return kernelSse('submit_preview', {
+			summary: 'Same preview summary',
+			characters: [],
+			locations: [],
+			timelineNotes: [],
+			foreshadowingHints: [],
+		})
+	}
+
+	const firstConnection = {
+		...connection,
+		baseUrl: 'https://first.invalid/v1',
+		apiKey: 'key-one',
+	}
+	const first = await previewBook(project, single, {
+		connection: firstConnection,
+		language: 'en',
+		fetch,
+	})
+	expect(first.digests[0].summary).toBe('Digest from first.invalid')
+	expect(requests.map((entry) => entry.tool)).toEqual([
+		'submit_preview',
+		'submit_digest',
+	])
+
+	// Rotating API key or normalizing URL (case, default port, trailing slash, query)
+	// must still reuse both cached files without model calls.
+	requests.length = 0
+	const sameEndpoint = await previewBook(project, single, {
+		connection: {
+			...firstConnection,
+			baseUrl: 'https://FIRST.invalid:443/v1/?api_key=secret',
+			apiKey: 'key-two',
+		},
+		language: 'en',
+		fetch,
+	})
+	expect(sameEndpoint.digests[0].summary).toBe('Digest from first.invalid')
+	expect(requests).toEqual([])
+
+	// Switching endpoint with the same model name must rerun both chapter preview
+	// and volume digest even when the preview payload is unchanged.
+	const second = await previewBook(project, single, {
+		connection: {
+			...firstConnection,
+			baseUrl: 'https://second.invalid/v1',
+			apiKey: 'key-two',
+		},
+		language: 'en',
+		fetch,
+	})
+	expect(second.digests[0].summary).toBe('Digest from second.invalid')
+	expect(requests.map((entry) => entry.tool)).toEqual([
+		'submit_preview',
+		'submit_digest',
+	])
+})

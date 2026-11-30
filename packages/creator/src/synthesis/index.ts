@@ -23,7 +23,11 @@ import {
 	type VolumeSkeleton,
 	version,
 } from '@novelive/format/model'
-import type { AgentContext } from '../agent/index.js'
+import {
+	type AgentContext,
+	type ModelIdentityInput,
+	modelIdentity,
+} from '../agent/index.js'
 import {
 	buildTextModel,
 	createTextStream,
@@ -163,7 +167,7 @@ export function synthesisInputFingerprint(input: {
 	previousDigests?: readonly { summary: string }[]
 	language: string
 	requirements?: string
-	model: string
+	model: ModelIdentityInput
 	incremental?: boolean
 }): string {
 	return hash({
@@ -174,7 +178,7 @@ export function synthesisInputFingerprint(input: {
 		),
 		language: input.language,
 		requirements: input.requirements ?? '',
-		model: input.model,
+		model: modelIdentity(input.model),
 		incremental: input.incremental ?? false,
 	})
 }
@@ -1214,7 +1218,7 @@ export async function synthesizeVolume(
 					previousDigests: options.previousDigests,
 					language: options.language,
 					requirements: options.requirements,
-					model: options.connection.model,
+					model,
 					incremental,
 				}),
 			}

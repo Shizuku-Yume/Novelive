@@ -12,6 +12,7 @@ import {
 import {
 	type AgentContext,
 	type AgentSpec,
+	modelIdentity,
 	pool,
 	runStructured,
 } from '../agent/index.js'
@@ -66,6 +67,13 @@ export type PreviewDigest = VolumeDigest & Omit<Details, 'summary'>
 
 function fingerprint(input: unknown): string {
 	return createHash('sha256').update(JSON.stringify(input)).digest('hex')
+}
+
+function withoutFingerprint(
+	preview: ChapterPreview & { inputFingerprint?: string },
+): ChapterPreview {
+	const { inputFingerprint: _, ...rest } = preview
+	return rest
 }
 
 function tagged(paragraph: PreviewParagraph): string {
@@ -305,6 +313,7 @@ export async function previewBook(
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
+	const identity = modelIdentity(model)
 	const minimumSegmentReply = reservedReplyTokens(
 		model.contextWindow,
 		model.maxTokens,
@@ -364,6 +373,7 @@ export async function previewBook(
 							paragraphs: chapter.paragraphs,
 							language: options.language,
 							prompt: chapterPrompt.ref,
+							model: identity,
 							...(options.preserveSourceWording
 								? { preserveSourceWording: true }
 								: {}),
@@ -488,6 +498,7 @@ export async function previewBook(
 			volume: finished,
 			language: options.language,
 			prompt: digestPrompt.ref,
+			model: identity,
 		})
 		const firstWorkId = volumeChapters.find(
 			(chapter) => chapter.workId !== undefined,
@@ -601,7 +612,7 @@ export async function previewBook(
 		)
 		if (!digest || digest.inputFingerprint !== inputFingerprint) {
 			const summary = await runDigest(
-				finished.map((preview) => JSON.stringify(preview)),
+				finished.map((preview) => JSON.stringify(withoutFingerprint(preview))),
 				0,
 			)
 			digest = {

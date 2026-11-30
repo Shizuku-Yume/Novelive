@@ -1,5 +1,9 @@
-export type { ReusedRun } from './journal.js'
-export { AgentRunJournal, stableInputHash } from './journal.js'
+export type {
+	ModelIdentity,
+	ModelIdentityInput,
+	ReusedRun,
+} from './journal.js'
+export { AgentRunJournal, modelIdentity, stableInputHash } from './journal.js'
 export type {
 	AgentBudget,
 	AgentContext,

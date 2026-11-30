@@ -1,7 +1,9 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { obj } from '@earendil-works/pi-schema'
+import { workContext } from './lookup'
 import type { ReadToolsOptions } from './options'
-import { inline, toolText, workContext } from './shared'
+import { inline } from './paging'
+import { toolText } from './respond'
 
 /* ---- get_work_overview ---- */
 

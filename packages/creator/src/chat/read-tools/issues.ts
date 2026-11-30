@@ -1,7 +1,8 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { obj } from '@earendil-works/pi-schema'
 import type { ReadToolsOptions } from './options'
-import { inline, toolText } from './shared'
+import { inline } from './paging'
+import { toolText } from './respond'
 
 /* ---- get_production_issues ---- */
 

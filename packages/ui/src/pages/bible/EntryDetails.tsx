@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import { type BibleChange, chapterText, nameOrSlug } from './bibleHelpers'
-import { ChangeList, OtherFields } from './sharedChips'
+import { ChangeList } from './ChangeList'
+import { OtherFields } from './OtherFields'
 import { labelFor } from './valueFormat'
 
 const t = scoped('bible')

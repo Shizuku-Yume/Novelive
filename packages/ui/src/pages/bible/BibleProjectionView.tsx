@@ -32,7 +32,7 @@ import {
 } from './bibleHelpers'
 import { Candidate } from './Candidate'
 import { CharacterAvatar, CharacterDetail } from './CharacterDetail'
-import { categories, icons } from './candidateHelpers'
+import { categories, icons } from './categories'
 import { ForeshadowingView } from './ForeshadowingView'
 import { GlossaryTable } from './GlossaryTable'
 import { LocationCard } from './LocationCard'

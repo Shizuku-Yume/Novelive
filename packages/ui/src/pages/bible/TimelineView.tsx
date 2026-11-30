@@ -8,7 +8,7 @@ import {
 	chapterText,
 	isWithinChapter,
 } from './bibleHelpers'
-import { AskAgentButton } from './sharedChips'
+import { AskAgentButton } from './EntryChips'
 
 const t = scoped('bible')
 

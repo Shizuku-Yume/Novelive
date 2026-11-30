@@ -3,8 +3,8 @@ import { arr, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
 import type { AgentSpec } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import { matchQuote } from './quotes.js'
+import { selectBible } from './review-bible-select.js'
 import type { ReviewInput } from './review-contract.js'
-import { selectBible } from './review-shared.js'
 
 /**
  * Fidelity review lane (runAgent): the reviewer investigates out-of-range

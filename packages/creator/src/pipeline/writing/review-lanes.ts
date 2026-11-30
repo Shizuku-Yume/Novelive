@@ -23,7 +23,11 @@ import {
 	type FidelityOutput,
 	fidelitySpec,
 } from './review-fidelity.js'
-import { lineIdsOf, sceneParagraphs, taggedSource } from './review-shared.js'
+import {
+	lineIdsOf,
+	sceneParagraphs,
+	taggedSource,
+} from './review-source-select.js'
 import { type StyleInput, type StyleOutput, styleSpec } from './review-style.js'
 import type { WriterPresetConfig } from './types.js'
 

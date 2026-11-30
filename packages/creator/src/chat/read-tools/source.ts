@@ -3,14 +3,10 @@ import { int, obj, opt, str } from '@earendil-works/pi-schema'
 import { projectFiles } from '@novelive/format/model'
 import type { SourceParagraphRow } from '../../source-index'
 import { evidencePage } from '../evidence-page'
+import { requireChapter } from './lookup'
 import type { ReadToolsOptions } from './options'
-import {
-	inline,
-	maximumLimit,
-	notFound,
-	requireChapter,
-	toolText,
-} from './shared'
+import { inline, maximumLimit } from './paging'
+import { notFound, toolText } from './respond'
 
 /* ---- search_source ---- */
 

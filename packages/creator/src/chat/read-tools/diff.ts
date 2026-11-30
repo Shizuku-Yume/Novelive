@@ -1,7 +1,9 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
+import { requireChapter } from './lookup'
 import type { ReadToolsOptions } from './options'
-import { inline, maximumLimit, page, requireChapter, toolText } from './shared'
+import { inline, maximumLimit, page } from './paging'
+import { toolText } from './respond'
 
 /* ---- diff_versions ---- */
 

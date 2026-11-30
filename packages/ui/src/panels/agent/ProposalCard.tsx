@@ -21,7 +21,7 @@ import { formatChapterLabel } from '../../format/chapter'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
 import styles from './MessageView.module.css'
-import { isPlainObject, readString } from './part-utils'
+import { isPlainObject, readString } from './part-values'
 import {
 	chapterOrdinalLookup,
 	type Proposal,

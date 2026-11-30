@@ -2,15 +2,10 @@ import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
 import { isFsError } from '../../fs-error'
+import { assetEntries } from './lookup'
 import type { ReadToolsOptions } from './options'
-import {
-	assetEntries,
-	maximumLimit,
-	notFound,
-	page,
-	toolImage,
-	toolText,
-} from './shared'
+import { maximumLimit, page } from './paging'
+import { notFound, toolImage, toolText } from './respond'
 
 /* ---- list_assets ---- */
 

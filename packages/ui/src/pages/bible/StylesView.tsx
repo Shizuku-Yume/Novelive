@@ -10,13 +10,9 @@ import {
 	hashIndex,
 	type PreviewTarget,
 } from './bibleHelpers'
-import {
-	AskAgentButton,
-	ClampedText,
-	LayerChip,
-	OtherFields,
-	StatusChip,
-} from './sharedChips'
+import { ClampedText } from './ChangeList'
+import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
+import { OtherFields } from './OtherFields'
 
 const t = scoped('bible')
 

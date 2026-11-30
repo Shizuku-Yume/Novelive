@@ -7,14 +7,9 @@ import {
 	type BibleRelation,
 	chapterText,
 } from './bibleHelpers'
-import {
-	AskAgentButton,
-	ChangeList,
-	ClampedText,
-	LayerChip,
-	OtherFields,
-	StatusChip,
-} from './sharedChips'
+import { ChangeList, ClampedText } from './ChangeList'
+import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
+import { OtherFields } from './OtherFields'
 
 const t = scoped('bible')
 

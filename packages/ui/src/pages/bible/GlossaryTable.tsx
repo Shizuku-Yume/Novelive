@@ -4,8 +4,8 @@ import { Card, Chip, EmptyState } from '../../components'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import type { BibleGlossary } from './bibleHelpers'
+import { AskAgentButton } from './EntryChips'
 import { OccurrenceExpandedRow, OccurrenceToggle } from './occurrences'
-import { AskAgentButton } from './sharedChips'
 
 const t = scoped('bible')
 

@@ -13,7 +13,11 @@ import type {
 } from './review-contract.js'
 import { reviewContext, reviewSceneLanes } from './review-lanes.js'
 import { type RevisionInput, revisionSpec } from './review-revision.js'
-import { lineIdsOf, sceneParagraphs, taggedSource } from './review-shared.js'
+import {
+	lineIdsOf,
+	sceneParagraphs,
+	taggedSource,
+} from './review-source-select.js'
 import {
 	type VerdictValue,
 	type VerifyInput,

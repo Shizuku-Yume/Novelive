@@ -5,9 +5,9 @@ import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import type { Bible } from './bibleHelpers'
 import candidateStyles from './Candidates.module.css'
-import { candidateTitle, collection, type Entry } from './candidateHelpers'
+import { candidateTitle, collection, type Entry } from './candidate-title'
+import { StatusChip } from './EntryChips'
 import { EntryDetails } from './EntryDetails'
-import { StatusChip } from './sharedChips'
 import { formatConflictValue, labelFor } from './valueFormat'
 
 const t = scoped('bible')

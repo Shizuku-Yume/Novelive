@@ -5,6 +5,7 @@ import {
 	listAgentRuns,
 	readAgentRun,
 } from '../../agent/trace'
+import { requireChapter } from './lookup'
 import type { ReadToolsOptions } from './options'
 import {
 	decodeCursor,
@@ -12,11 +13,9 @@ import {
 	encodeCursor,
 	inline,
 	maximumLimit,
-	notFound,
 	page,
-	requireChapter,
-	toolText,
-} from './shared'
+} from './paging'
+import { notFound, toolText } from './respond'
 
 /* ---- read_trace ---- */
 

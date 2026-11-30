@@ -14,6 +14,8 @@ import {
 	humanizeError,
 } from '../../format/errors'
 import { scoped } from '../../i18n'
+import { approvalNotice } from './approval-notice'
+import { bibleError } from './bible-error'
 import type {
 	Bible,
 	BibleCharacter,
@@ -27,11 +29,7 @@ import {
 	locationCandidateAssetIds,
 	parseChapterNumber,
 } from './bibleHelpers'
-import {
-	approvalNotice,
-	bibleError,
-	type CategoryKey,
-} from './candidateHelpers'
+import type { CategoryKey } from './categories'
 
 const t = scoped('bible')
 

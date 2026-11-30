@@ -7,7 +7,7 @@ import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { ChevronIcon } from './ChevronIcon'
 import styles from './MessageView.module.css'
-import { isPlainObject, summarize, tryParseJson } from './part-utils'
+import { isPlainObject, summarize, tryParseJson } from './part-values'
 import {
 	type Activity,
 	type ProposalActions,

@@ -45,4 +45,4 @@ function BibleProjection({
 	)
 }
 
-export { approvalNotice } from './candidateHelpers'
+export { approvalNotice } from './approval-notice'

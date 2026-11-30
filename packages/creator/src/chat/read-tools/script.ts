@@ -4,8 +4,10 @@ import { projectFiles } from '@novelive/format/model'
 import type { CompiledScene } from '../../../../format/src/script/compile'
 import { compileEditorScript } from '../../../../format/src/script/editing'
 import { evidencePage } from '../evidence-page'
+import { requireChapter } from './lookup'
 import type { ReadToolsOptions } from './options'
-import { inline, notFound, requireChapter } from './shared'
+import { inline } from './paging'
+import { notFound } from './respond'
 
 /* ---- read_script ---- */
 

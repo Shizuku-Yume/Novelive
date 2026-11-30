@@ -1,8 +1,9 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { obj, opt, str } from '@earendil-works/pi-schema'
 import { projectFiles } from '@novelive/format/model'
+import { requireChapter } from './lookup'
 import type { ReadToolsOptions } from './options'
-import { requireChapter, toolText } from './shared'
+import { toolText } from './respond'
 
 /* ---- read_rules ---- */
 

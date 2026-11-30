@@ -396,7 +396,7 @@ test('usage listing propagates project corruption instead of mislabeling it unre
 
 test('image rendering requests one image and meters all returned images', async () => {
 	await fixture(async (project) => {
-		const model = 'fixture-single-image'
+		const model = 'offline-single-image'
 		const first = Buffer.from('first image')
 		const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
 			const request = new Request(input, init)

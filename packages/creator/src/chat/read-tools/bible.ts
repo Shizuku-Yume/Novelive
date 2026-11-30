@@ -8,10 +8,9 @@ import {
 	encodeCursor,
 	inline,
 	maximumLimit,
-	notFound,
 	page,
-	toolText,
-} from './shared'
+} from './paging'
+import { notFound, toolText } from './respond'
 
 /* ---- search_bible ---- */
 

@@ -7,6 +7,7 @@ import { projectFiles } from '@novelive/format/model'
 import type { TextSlot } from '../config/schema'
 import type { CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
+import { isFsError } from '../fs-error'
 import { Project } from '../project'
 
 export type {
@@ -123,7 +124,7 @@ export async function listUsage(
 	try {
 		names = await readdir(join(dataDir, 'projects'))
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result
+		if (isFsError(error, 'ENOENT')) return result
 		throw error
 	}
 	const directories = new Set<string>()
@@ -138,10 +139,7 @@ export async function listUsage(
 		} catch (error) {
 			result.unreadableProjects.push({
 				projectId: name,
-				reason:
-					(error as NodeJS.ErrnoException).code === 'ENOENT'
-						? 'moved'
-						: 'unreadable',
+				reason: isFsError(error, 'ENOENT') ? 'moved' : 'unreadable',
 			})
 		}
 	}

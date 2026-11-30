@@ -581,6 +581,30 @@ test('TaskBudget enforces resource-unit caps when pricing is unknown and tracks 
 	expect(transientBudget.snapshot().requests).toBe(2)
 })
 
+test('TaskBudget rejects an unquotable request instead of silently estimating it', async () => {
+	// F13/spec §2: no fallback estimation — a request `quoteSpend` cannot
+	// account (here: missing max_tokens) raises rather than falling back to a
+	// body-size guess, and no reservation is recorded.
+	const budget = createTaskBudget({ maxRequests: 5, maxTokens: 5000 })
+	let fetchCalls = 0
+	const wrapped = budget.wrapFetch(async () => {
+		fetchCalls++
+		return sseResponse(textEvents('ok', 100))
+	})
+	await expect(
+		wrapped('https://relay.invalid/v1/chat/completions', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				model: 'unknown-custom-model',
+				messages: [{ role: 'user', content: 'hi' }],
+			}),
+		}),
+	).rejects.toThrow('无法核算此模型请求的预算')
+	expect(fetchCalls).toBe(0)
+	expect(budget.snapshot()).toMatchObject({ requests: 0, tokens: 0 })
+})
+
 test('ChatService shares one TaskBudget across controller and all subagents, stopping excess fan-out', async () => {
 	tempDir = await mkdtemp(join(tmpdir(), 'novelive-chat-budget-'))
 	const db = openProjectDatabase(join(tempDir, 'project.db'), true)

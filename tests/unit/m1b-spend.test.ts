@@ -698,6 +698,76 @@ test('each dispatch reserves again, failed attempts stay reserved, and terminal 
 	).toEqual([{ actual_tokens: 50 }, { actual_tokens: null }])
 })
 
+test('a corrupt SSE data line propagates as a stream error instead of being skipped', async () => {
+	vi.stubEnv('NL_REPLAY', '')
+	using database = new DatabaseSync(':memory:')
+	const send = vi.fn<typeof globalThis.fetch>(
+		async () =>
+			new Response('data: {not-json\n\ndata: [DONE]\n\n', {
+				headers: { 'content-type': 'text/event-stream' },
+			}),
+	)
+	const response = await createReplayFetch({
+		fetch: send,
+		spend: projectSpend(database, caps(2000, 0)),
+	})('https://example.invalid/v1/chat/completions', {
+		method: 'POST',
+		body: JSON.stringify({
+			max_tokens: 300,
+			messages: [{ role: 'user', content: 'hi' }],
+		}),
+	})
+	// The parse failure surfaces to the consumer reading the response body.
+	await expect(response.text()).rejects.toThrow()
+})
+
+test('a malformed JSON success body skips settlement but returns the response for the consumer to fail on', async () => {
+	// The guard's clone parse is observability, not consumption: the caller
+	// receives the corrupt response and its own parse of the original body
+	// raises the error. The reservation stays unsettled at its reserved count.
+	vi.stubEnv('NL_REPLAY', '')
+	using database = new DatabaseSync(':memory:')
+	const send = async () =>
+		new Response('not json at all', {
+			headers: { 'content-type': 'application/json' },
+		})
+	const response = await projectSpend(database, caps(2000, 0))(
+		new Request('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({
+				max_tokens: 300,
+				messages: [{ role: 'user', content: 'hi' }],
+			}),
+		}),
+		send,
+	)
+	expect(response.status).toBe(200)
+	// The consumer's own parse of the original body surfaces the corruption.
+	await expect(response.json()).rejects.toThrow()
+	expect(
+		database.prepare('SELECT actual_tokens FROM spend_reservation').get(),
+	).toEqual({ actual_tokens: null })
+})
+
+test('a plain-text definite rejection body still settles zero usage', async () => {
+	// Non-JSON rejection bodies are a known shape (error pages, empty bodies):
+	// they carry no reported usage, so the reservation settles to zero.
+	using database = new DatabaseSync(':memory:')
+	await projectSpend(database, caps(2_000_000, 50))(
+		new Request('https://example.invalid/v1/chat/completions', {
+			method: 'POST',
+			body: JSON.stringify({
+				max_tokens: 64,
+				messages: [{ role: 'user', content: 'hi' }],
+			}),
+		}),
+		async () => new Response('rejected', { status: 400 }),
+	)
+	expect(
+		database.prepare('SELECT actual_tokens FROM spend_reservation').get(),
+	).toEqual({ actual_tokens: 0 })
+})
+
 test.each([
 	{ fault: 'upstream error', tokens: undefined },
 	{ fault: 'cut after usage', tokens: 27 },

@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { type AssetRegistry, projectFiles } from '@novelive/format/model'
 import { compileScript, formatScript } from '@novelive/format/script'
 import sharp from 'sharp'
@@ -31,6 +32,7 @@ import {
 	projectSpend,
 	quoteSpend,
 	type RunBudget,
+	SpendBudgetError,
 } from '../../packages/creator/src/usage/spend'
 import {
 	bible,
@@ -445,6 +447,148 @@ function validSpriteRender() {
 			}),
 		)
 }
+
+test('waits for the other render before propagating a candidate budget refusal', async () => {
+	const releaseRender = Promise.withResolvers<void>()
+	const renderRefused = Promise.withResolvers<void>()
+	const budgetError = new SpendBudgetError('超出工程预算')
+	let otherRenderFinished = false
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementationOnce(async () => {
+			await releaseRender.promise
+			otherRenderFinished = true
+			return { bytes: Buffer.alloc(0) }
+		})
+		.mockImplementationOnce(async () => {
+			renderRefused.resolve()
+			throw budgetError
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	try {
+		await projectTest(async (project) => {
+			const art = service(project, {
+				mode: 'replay',
+				directory: join(project.root, 'cassettes'),
+				fetch: kernelFetch({}),
+			})
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+			const draw = art.draw(job, bible).catch((error: unknown) => ({
+				error,
+				otherRenderFinished,
+			}))
+			try {
+				await renderRefused.promise
+				await setImmediate()
+			} finally {
+				releaseRender.resolve()
+			}
+			expect(await draw).toEqual({
+				error: budgetError,
+				otherRenderFinished: true,
+			})
+			expect(render).toHaveBeenCalledTimes(2)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+})
+
+test('settles the other audit spend before propagating a candidate budget refusal', async () => {
+	const png = await picture(320, 480, true)
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async () => ({ bytes: png }))
+	try {
+		await projectTest(async (project) => {
+			const releaseAudit = Promise.withResolvers<void>()
+			const auditRefused = Promise.withResolvers<SpendBudgetError>()
+			const budget: RunBudget = { tokens: 0, images: 0, softFraction: 1 }
+			const admit = projectSpend(project.database, budget)
+			const fetch = kernelFetch({})
+			const drawingReplay = {
+				mode: 'replay',
+				directory: join(project.root, 'cassettes'),
+				fetch,
+				spend: async (request, send) => {
+					const body = (await request.clone().json()) as KernelBody
+					if (!parseKernelBody(body).tools.includes('submit_visual_audit'))
+						return send(request, { tokens: 0, images: 0 })
+					if (budget.tokens === 0)
+						budget.tokens = (await quoteSpend(request, budget)).tokens
+					try {
+						return await admit(request, async (admitted, quote) => {
+							await releaseAudit.promise
+							return send(admitted, quote)
+						})
+					} catch (error) {
+						if (error instanceof SpendBudgetError) auditRefused.resolve(error)
+						throw error
+					}
+				},
+			} satisfies Parameters<typeof service>[1]
+			const art = new ArtProduction(project, {
+				replay: drawingReplay,
+				main,
+				fast: main,
+				visual: main,
+				scope: {
+					level: 'work',
+					volumeId: 'v1',
+					workId: '11111111-1111-4111-8111-111111111111',
+				},
+				image: {
+					baseUrl: 'https://relay.invalid/v1',
+					apiKey: 'offline-placeholder',
+					model: 'fixture-art-image',
+					nativeMaxEdge: 1536,
+					concurrency: 2,
+					retries: 0,
+					quality: 'medium',
+					postProcess: 'off',
+					upscaleTier: 'anime',
+				},
+			})
+			const [job] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+			const auditUsage = () =>
+				project.database
+					.prepare('SELECT actual_tokens FROM spend_reservation')
+					.get()?.actual_tokens
+			const draw = art.draw(job, bible).catch((error: unknown) => ({
+				error,
+				actualTokens: auditUsage(),
+			}))
+			const error = await auditRefused.promise
+			try {
+				expect(auditUsage()).toBeNull()
+				await vi.waitFor(
+					() =>
+						expect(
+							project.database
+								.prepare(
+									"SELECT status FROM agent_run WHERE prompt_id = 'art.review-visual' AND status = 'interrupted'",
+								)
+								.get(),
+						).toEqual({ status: 'interrupted' }),
+					{ timeout: 5_000 },
+				)
+			} finally {
+				releaseAudit.resolve()
+				await vi.waitFor(() => expect(auditUsage()).toBe(27))
+			}
+			expect(await draw).toEqual({ error, actualTokens: 27 })
+			expect(fetch).toHaveBeenCalledTimes(2)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 15_000)
 
 test('retries the description failure by refilling slots with the audit feedback', async () => {
 	const render = validSpriteRender()

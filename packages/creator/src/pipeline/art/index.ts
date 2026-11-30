@@ -1046,10 +1046,14 @@ export class ArtProduction {
 			// Base assets draw `candidateCount` concurrent samples of the same
 			// compiled prompt; diversity comes from the image model's sampling.
 			const roundRefs = generationRefs(working.references)
-			const generations = await Promise.all(
-				Array.from({ length: candidateCount }, () =>
-					render(prompt, roundRefs, target, transparent),
-				),
+			const renders = Array.from({ length: candidateCount }, () =>
+				render(prompt, roundRefs, target, transparent),
+			)
+			const generations = await Promise.all(renders).catch(
+				async (error: unknown) => {
+					await Promise.allSettled(renders)
+					throw error
+				},
 			)
 			type RoundCandidate = { png: Buffer; audit: VisualAudit }
 			const round: RoundCandidate[] = []
@@ -1059,6 +1063,7 @@ export class ArtProduction {
 			let generationModerated = false
 			let auditModerated = false
 			let auditEscalated: string | undefined
+			const auditErrors: unknown[] = []
 			// Both candidates of a round audit concurrently: the audits are
 			// independent visual reviews and the round only continues once every
 			// technically valid candidate has its scores.
@@ -1130,12 +1135,13 @@ export class ArtProduction {
 								auditModerated = true
 							else if (error instanceof VisualAuditEscalated)
 								auditEscalated ??= error.message
-							else throw error
+							else auditErrors.push(error)
 						},
 					),
 				)
 			}
 			await Promise.all(audits)
+			if (auditErrors.length) throw auditErrors[0]
 			auditedCandidates.push(...round)
 			auditedCandidates.sort((a, b) => compareAudits(a.audit, b.audit))
 			if (roundStop && round.length === 0)

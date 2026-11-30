@@ -132,7 +132,7 @@
 
 | 接口 | 编辑 | 透明底 | 尺寸 | 返回 |
 | --- | --- | --- | --- | --- |
-| OpenAI（`gpt-image-2.5/2.6-{sunburst,flare}`） | `/edits` multipart，最多 16 张参考图 | `background:transparent` | 任意 `WxH` | 恒 `b64_json` |
+| OpenAI（`gpt-image-2.6-{sunburst,flare}`） | `/edits` multipart，最多 16 张参考图 | `background:transparent` | 任意 `WxH` | 恒 `b64_json` |
 | Seedream（火山方舟） | 无 `/edits`，图生图走 generations 的 `image` 字段；5.5 / 5.0 pro / 5.0 flash 最多 10 张参考图，5.0 lite / 4.5 / 4.0 最多 14 张 | 5.5 文生图和图生图都能出；5.0 pro / flash 只在输入恰好 1 张透明 PNG 时能出；5.0 lite / 4.5 / 4.0 不能 | `1K/1.5K/2K` 档或 `WxH`，按总像素限范围：5.5 / 5.0 pro / flash 为 1280×720–约 2153×2153（4624220），5.0 lite / 4.5 为 2560×1440–4096×4096，4.0 为 1280×720–4096×4096；宽高比 1:16–16:1 | 默认 `url`（24h），可要 `b64_json` |
 | Qwen（阿里百炼兼容模式） | 无 `/edits`，generations 传 `image` | 2.1 系按提示词自动出 alpha | `WxH`（512²–2048²） | 默认 `url`（24h），b64 仅 3.0 系 |
 | Gemini 兼容 | 无 `/edits` | 不支持 | `extra_body.aspect_ratio` | `b64_json` |
@@ -146,7 +146,7 @@
 - 没有 `/edits` 端点的接口，编辑请求降级为 generations + `image` 字段（Seedream、Qwen、部分中转走这条）。
 - 返回 `url` 的下载成字节归一（Seedream、Qwen、Together 默认 url，SiliconFlow 只有 url）。
 - 尺寸按各家规则吸附到合法值：尺寸一律以像素给出，两边取 16 的倍数。返回的尺寸可能和请求不同：宽高比差在 1% 以内就缩放到目标尺寸；超过 1% 就从中心裁成目标比例，再做安全区检查。主视觉生成后同样先裁成 16:9 再存。
-- **原生长边上限**：图片模型配置里选一个档位，请求尺寸的长边不超过它，超出目标分辨率的部分由本地后处理放大。档位：1536（Codex 渠道，默认）、2048、2560（OpenAI 官方 API）、2816（Seedream 5.x）、3840（4K：OpenAI 官方 API 实验性、Seedream 4.5 / 5.0 lite）。Codex 渠道上游原生生成的长边约 1536 像素，请求更大尺寸只会被上游放大，细节不增加；OpenAI 官方 API 的 `gpt-image-2.5/2.6` 支持任意 `WxH`（两边 16 的倍数，宽高比 1:3–3:1，最大 3840×2160，超过 2560×1440 为实验性）；Seedream 5.x 的 2K 档 16:9 为 2816×1584。适配层按档位定长边，短边按画面比例算并取 16 的倍数，再按接口的像素范围吸附：超过上限就等比缩小，低于下限就等比放大（Seedream 4.5 / 5.0 lite 最小 2560×1440，选低档位时也会按这个尺寸请求）。1536 档下 16:9 用 1536×864、立绘用 1024×1536；3840 档下 OpenAI 的 16:9 用 3840×2160。
+- **原生长边上限**：图片模型配置里选一个档位，请求尺寸的长边不超过它，超出目标分辨率的部分由本地后处理放大。档位：1536（Codex 渠道，默认）、2048、2560（OpenAI 官方 API）、2816（Seedream 5.x）、3840（4K：OpenAI 官方 API 实验性、Seedream 4.5 / 5.0 lite）。Codex 渠道上游原生生成的长边约 1536 像素，请求更大尺寸只会被上游放大，细节不增加；OpenAI 官方 API 的 `gpt-image-2.6` 支持任意 `WxH`（两边 16 的倍数，宽高比 1:3–3:1，最大 3840×2160，超过 2560×1440 为实验性）；Seedream 5.x 的 2K 档 16:9 为 2816×1584。适配层按档位定长边，短边按画面比例算并取 16 的倍数，再按接口的像素范围吸附：超过上限就等比缩小，低于下限就等比放大（Seedream 4.5 / 5.0 lite 最小 2560×1440，选低档位时也会按这个尺寸请求）。1536 档下 16:9 用 1536×864、立绘用 1024×1536；3840 档下 OpenAI 的 16:9 用 3840×2160。
 - **生图质量**：图片模型配置里的“生图质量”（高 / 中 / 低，默认高）按 `quality: high | medium | low` 发送；适配层认出接口没有这个字段时（如 Seedream、Qwen）不发，这时这项设置不起作用。
 - **Seedream 的固定参数**：恒传 `watermark:false`（默认会加“AI 生成”水印）和 `response_format:b64_json`；要透明底时同时传 `background:transparent` 和 `output_format:png`（`jpeg` 加透明底会报错，5.0 系默认输出 `jpeg`）；不传 `quality`。返回的 `data[].background` 是实际透明类型，和技术检查的 alpha 检查一起用。参数错误码 `InvalidParameter.UnsupportedParameter` 判为能力不支持；`SensitiveContentDetected`、`*RiskDetection` 一类判为审核拒绝；`RateLimitExceeded`、`ServerOverloaded` 判为临时错误。提示词官方建议中文不超过 300 字、英文不超过 600 词，超出不报错，但细节容易被忽略。
 - 能画全部素材的 Seedream 型号只有 5.5。立绘要透明底又要带画风参考：5.0 pro / flash 只接受 1 张透明 PNG 作参考时才出透明底，会被拒；5.0 lite / 4.5 / 4.0 不能出透明底。图片模型只有一个配置，所以这些型号画到第一张立绘就会按“接口不支持时报错”暂停。
@@ -156,7 +156,7 @@
 - Gemini 兼容接口可以填，但它不能编辑也不能直接出透明底；拒绝编辑或透明底参数时按“接口不支持时报错”处理，返回无 alpha 的立绘时先走透明底回退。
 - 错误分类先看响应体里的错误代码，不只看 HTTP 状态码：`service_unavailable`、`overloaded`、`rate_limit` 这类即使状态码是 4xx 也按临时错误处理。
 
-OpenAI 自家模型换代快（`gpt-image-1` 已于 2026-10-23 关闭，当前为 `gpt-image-2.5/2.6-{sunburst,flare}`），模型名只作配置项和示例，不写死默认。
+OpenAI 自家模型换代快（上一代模型已于 2026-10 关闭，当前为 `gpt-image-2.6-{sunburst,flare}`），模型名只作配置项和示例，不写死默认。
 
 ## 4. 技术检查与占位图
 

@@ -556,8 +556,15 @@ export async function runSample(
 
 		try {
 			await call('production.stop', { workId })
-		} catch {
-			// Stopping is best-effort; the measurement is already final.
+		} catch (error) {
+			// Cleanup path: stopping is best-effort and the measurement is
+			// already final — the run result is returned (or the main error
+			// propagates) through buildResult/the outer catch below.
+			log(
+				`${sample.id}: production.stop failed during teardown: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			)
 		}
 
 		if (failedStage) {

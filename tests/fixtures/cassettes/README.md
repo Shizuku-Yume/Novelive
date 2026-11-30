@@ -8,7 +8,7 @@ images. Use a nonempty placeholder API key.
 | Case                              | Settings configuration                                                                               |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `messages`                        | Fast: Anthropic Messages, `deepseek-v4.1-flash`, context window `1000000`                            |
-| `responses`                       | Main: OpenAI Responses, `devin-swe-2`, context window `256000`                                       |
+| `responses`                       | Main: OpenAI Responses, `devin-swe-2-1`, context window `256000`                                     |
 | `chat-vision`                     | Visual: OpenAI Chat Completions, `gemini-3.8-flash`, context window `1000000`                        |
 | `generate`, `transparent`, `edit` | Image: `gpt-image-2.6-sunburst`, high quality, 1536 native long edge                                 |
 | `auth`                            | Writing: OpenAI Chat Completions, `gemini-3.8-flash`, context window `1000000` (no image attachment) |

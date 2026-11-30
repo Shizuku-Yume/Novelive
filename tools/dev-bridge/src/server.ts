@@ -248,8 +248,11 @@ export async function startDevBridge(options: Options = {}) {
 			let input: unknown
 			try {
 				input = JSON.parse(json)
-			} catch {
-				return
+			} catch (error) {
+				// A malformed client frame is dropped at this socket boundary;
+				// anything that is not a JSON syntax error propagates.
+				if (error instanceof SyntaxError) return
+				throw error
 			}
 			if (!hostFrame(input)) return
 			if (input.op === 'openLogDir') log(logDir)

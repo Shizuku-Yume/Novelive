@@ -114,17 +114,13 @@ function parseArgs(argv: readonly string[]): CliOptions {
 }
 
 function currentCommit(): string | null {
-	try {
-		return (
-			execFileSync('git', ['rev-parse', 'HEAD'], {
-				cwd: new URL('../..', import.meta.url).pathname,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'ignore'],
-			}).trim() || null
-		)
-	} catch {
-		return null
-	}
+	return (
+		execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: new URL('../..', import.meta.url).pathname,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore'],
+		}).trim() || null
+	)
 }
 
 export async function main(argv: readonly string[]): Promise<void> {

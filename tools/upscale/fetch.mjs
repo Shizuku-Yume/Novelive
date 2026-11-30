@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
+import { isFsError } from '../../packages/creator/src/fs-error.ts'
 
 const root = fileURLToPath(new URL('../../bin/upscale/', import.meta.url))
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -41,7 +42,10 @@ export async function fetchUpscale(platform = process.platform) {
 		verify(await readFile(target), entry.binarySha256)
 		return target
 	} catch (error) {
-		if (error.code !== 'ENOENT' && error.message !== 'sha256 不匹配')
+		// A missing or checksum-mismatched cached binary is the expected
+		// cache-miss case that falls through to downloading; any other read
+		// error propagates.
+		if (!(isFsError(error, 'ENOENT') || error.message === 'sha256 不匹配'))
 			throw error
 	}
 	const response = await fetch(entry.url)

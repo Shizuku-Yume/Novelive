@@ -140,18 +140,7 @@ frontmatter 是 `---` 包围的 `key: value` 行，四个字段：
 
 ### 3.2 注册与加载
 
-资产以 `import … ?raw` 原始文本打包（`prompts/raw.d.ts` 声明了模块类型），vitest 与 electron-vite 都能加载；**每个提示词必须在 `packages/creator/src/prompts/index.ts` 注册**：
-
-```ts
-import previewChapter from './preview.chapter.md?raw'
-
-export const promptAssets: Record<string, string> = {
-  'preview.chapter': previewChapter,
-  // …
-}
-```
-
-所有已注册提示词在 `packages/creator/src/prompts/index.ts` 的 `promptAssets` 中导出，构建产物中的存在性由单测验证。加载：
+提示词正文就是 `packages/creator/src/prompts/<id>.md` 资产文件；`packages/creator/src/prompts/index.ts` 是**生成文件**——每次新增或修改提示词后跑 `node scripts/gen-prompts.mjs`，它把目录下全部 `.md` 按 id 内嵌为纯字符串导出到 `promptAssets`（vite、vitest 与纯 node/tsx 加载方式一致）。有单测断言生成文件与 `.md` 资产同步，忘了重新生成会在 CI 挂掉。加载：
 
 ```ts
 import { loadPrompt } from '../agent/index.js'
@@ -195,7 +184,7 @@ system（<role> 角色指令 → 全书稳定规范与示例、写手预设等�
 
 - 输入估算用 pi-ai `estimateContextTokens`：以上一条响应的真实 usage 为锚，只估算新增部分。禁止字节数/字符数除以魔法数。
 - 输出上限：`spec.budget.outputTokens` ?? 模型 `maxTokens`，每次请求前经 `clampMaxTokensToContext` 收进上下文窗口（强制 finish 轮用 `forcedOutputTokens` ?? `outputTokens`——收尾不需要长输出，可以设小）。
-- **存根化**（`stubOldToolResults`）：`estimateContextTokens` 超过 `model.contextWindow` 的 85% 时，缩短旧工具结果（保留最新 2 条）。只有只读白名单中的工具会收到 `call again to re-read` 提示；其他工具的简短回执保留原文，长结果保留片段并提示不要重跑。聊天提供 `recall_history` 查询原始记录，并在生成存根时发出 `compact` 事件。仍超阈值时的结构化压缩属于会话层职责，不在内核。
+- **存根化**（`stubOldToolResults`）：`estimateContextTokens` 超过 `model.contextWindow` 的 85% 时，缩短旧工具结果（保留最新 2 条）。只读白名单中的工具收到 `call again to re-read` 提示；非只读工具的短回执（256 字符以内）保留原文不存根，长结果保留一段摘录并提示不要为找回结果而重复调用——有副作用的工具结果不会变成“重新调用”提示（重跑有副作用的调用并不安全）。聊天会话提供 `recall_history` 查询原始记录，存根提示改为指向它，并在生成存根时发出 `compact` 事件。仍超阈值时的结构化压缩属于会话层职责，不在内核。
 - 输出被 `length` 截断且没调 finish 工具：内核注入 steering 要求**缩小提交**（"Resubmit through `<finish>` in smaller parts (fewer or shorter items per call)"）继续；强制收尾阶段连续两次截断就结束，按到顶处理。
 - **切块与 map-reduce**（调用方职责）：长输入不能依赖失败后二分。预览按段落边界切块（`segmentChapter`），卷 digest 做 map-reduce（`chunkDigestItems`）：预算由 `model.contextWindow - min(model.maxTokens, contextWindow / 2) - 1024 - 固定 prompt 开销` 推导，payload 按 pi-ai token 估算切块；每块产出 partial digest，partials 再压缩，仍超窗口时递归 reduce（最多 4 层）。每块/每层有自己的 `scope.key`（`preview-digest:<volume>:chunk:<depth>:<index>`、`...:reduce:<depth>`），所以 `run journal` 复用已完成块；digest 标 `cacheScope: 'key'`，不同卷/层不共享缓存会话。
 
@@ -278,8 +267,8 @@ verify?: (output: O, input: I) => {
 
 `agent_run`/`agent_event` 两表由 `project/database.ts` 迁移创建（迁移版本 3）：
 
-- `agent_run(run_id, parent_run_id, work_id, stage, scope_key, chapter_id, scene_id, asset_id, prompt_id, prompt_version, role, model, api, input_hash, status, result_json, unresolved_json, usage_json, reason, started_at, ended_at)`，`status ∈ running/ok/partial/escalated/interrupted`；
-- `agent_event(run_id, seq, kind, payload_json, at)`：`kind ∈ request/tool_call/tool_result/verify/budget/retry/compact/error`——每轮请求摘要（含 input/output/cacheRead/cacheWrite）、工具调用与结果摘要、verify 判定、预算提醒、重试、存根化。`ctx.events` 回调实时收到同样的事件（用于 UI 进度）。
+- `agent_run(run_id, parent_run_id, workflow_id, reused_from_run_id, work_id, stage, scope_key, chapter_id, scene_id, asset_id, prompt_id, prompt_version, role, model, api, input_hash, status, result_json, unresolved_json, usage_json, reason, started_at, ended_at)`，`status ∈ running/ok/partial/escalated/interrupted`；
+- `agent_event(run_id, seq, kind, payload_json, at)`：`kind ∈ request/model_attempt/cache/tool_call/tool_result/verify/budget/retry/compact/error`——每轮请求摘要（含 input/output/cacheRead/cacheWrite）、传输层逐次尝试（`model_attempt`）、journal 命中与否（`cache`）、工具调用与结果摘要、verify 判定、预算提醒、重试、存根化。`ctx.events` 回调实时收到同样的事件（用于 UI 进度）。
 
 ### 7.2 复用规则
 
@@ -295,6 +284,7 @@ canonical JSON：对象键排序、undefined 丢弃——结构相等的输入�
 - 输入任何变化（改了原文、换了模型、升了提示词版本）→ 哈希变化，自然失效重跑。
 - 同 key 存在 `running` 行（上次进程死在中途）→ 新 run 插入时在同一事务里把旧的标成 `interrupted`，**从头重跑**——工具只读 + finish 无副作用，重跑安全。
 - `policy_blocked`、用户取消、重试耗尽的模型错误都把 run 落成 `interrupted`：瞬时失败**绝不**作为终态留在 `run journal` 里毒化复用。`run journal` 仅对 `status IN ('ok','partial')` 复用，`escalated` 与 `interrupted` 均不复用。
+- 命中复用前后都会检查取消与端到端时限：命中期间被取消或超时的 run 不返回缓存结果，按 `cancelled`/`timed_out` 中断。
 - 复用需要 `ctx.db` 且 `scope.workId`；不传 db 每次都真跑（连通性探针等场景）。
 - `parent_run_id` 留给需要表达派生关系的调用方（例如子 Agent）。
 
@@ -304,20 +294,21 @@ canonical JSON：对象键排序、undefined 丢弃——结构相等的输入�
 
 | 类 | 内核行为 |
 |---|---|
-| Transport（网络、429、5xx、`Retry-After`） | pi-ai `maxRetries`（传输层默认 2）先扛；对未经 `createTextStream` 标记且 `isRetryableAssistantError` 判定为可重试、还没执行过任何 finish 提交的错误 → 整轮重发（重建 Agent、同一份 input），最多 2 次，落 `retry` 事件 |
+| Transport（网络、429、5xx、`Retry-After`） | pi-ai `maxRetries`（传输层默认 2）先扛；仍未成功的可重试错误由重试 owner 整轮重发——默认 owner 是传输层（`createTextStream` 内部重发，最多 2 次，受共享重试预算约束）；owner 指定为内核时，内核对未经 `createTextStream` 标记、还没执行过任何 finish 提交的错误整轮重发（重建 Agent、同一份 input），最多 `maxRetries` 次，落 `retry` 事件 |
 | 流中断/模型错误重试耗尽 | 抛 `AgentRunError`（kind `'model_error'`），`run journal` 落 `interrupted`；调用方可整体重跑这个单元，已完成的其他单元靠 `run journal` 复用 |
 | OutputInvalid（schema 校验失败）/ VerifyFailed | 循环内以工具错误反馈，计入轮次预算，不升级为 `escalated` |
 | 输出截断（`length` 且未调 finish 工具） | steering 要求缩小提交继续；强制阶段连续两次截断按到顶处理 |
 | PolicyBlocked（moderation） | 返回 `policy_blocked` + 位置，不重试，`run journal` 落 `interrupted` |
 | 轮次预算到顶 | `partial` 或 `escalated`，不抛异常 |
 | 用量预算超顶（`SpendBudgetError`，仅显式 RunBudget 下存在） | `run journal` 落 `interrupted`，原样重抛 `SpendBudgetError`（调用方的硬停止，不产出 partial/escalated） |
+| 端到端超时（policy `deadlineMs`） | 抛 `AgentRunError`（kind `'timed_out'`），不进任何重试，`run journal` 落 `interrupted`；journal 复用命中在返回前也会重新检查取消与时限 |
 | 用户取消（`ctx.signal`） | 抛 `AgentRunError`（kind `'cancelled'`），不进任何重试，`run journal` 落 `interrupted` |
 
-调用方对 `AgentRunError` 的态度：kind `cancelled` 就不重试（用户不想跑了）；kind `model_error` 可以整体重跑这个单元——`run journal` 保证重跑幂等（同输入复用、中断行被取代）。参考 `preview/index.ts` 的处理：`policy_blocked` 与 `escalated` 按阶段语义上抛为带位置的错误，`ok`/`partial` 直接用 `result.value`。
+调用方对 `AgentRunError` 的态度：kind `cancelled` 就不重试（用户不想跑了）；kind `timed_out` 说明端到端时限已到，重跑前要先解决超时原因；kind `model_error` 可以整体重跑这个单元——`run journal` 保证重跑幂等（同输入复用、中断行被取代）。错误实例还带 `retriesUsed` 与 `retryOwner`：重试次数有一份端到端共享预算（`RunExecution`，默认上限 2），传输层、内核与调度器各自记账，嵌套调用不叠加翻倍；未显式指定归属时传输层负责整轮重发，内核只在自身被指定为 owner 时才做整轮重发。参考 `preview/index.ts` 的处理：`policy_blocked` 与 `escalated` 按阶段语义上抛为带位置的错误，`ok`/`partial` 直接用 `result.value`。
 
 ## 8. 接入清单（新阶段 checklist）
 
-1. 写提示词 `packages/creator/src/prompts/<id>.md`：frontmatter 齐 `id/version/role/inputs`，在 `prompts/index.ts` 注册；
+1. 写提示词 `packages/creator/src/prompts/<id>.md`：frontmatter 齐 `id/version/role/inputs`，跑 `node scripts/gen-prompts.mjs` 重新生成 `prompts/index.ts`；
 2. 用 pi-schema 写输出 schema，`Static` 取类型，顶层形状顺应合并规则（数组拼接、对象递归合并）；
 3. 写只读工具（如需调查）：参数只收 ID、输出紧凑可翻页、报错可执行、可重入；
 4. 组 `AgentSpec`：`system`/`context`/`task` 只依赖 input，内容由稳到变；

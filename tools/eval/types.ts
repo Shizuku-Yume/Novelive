@@ -192,8 +192,49 @@ export type NullableAgentMetrics = {
 	visualAuditFirstPassRate: number | null
 }
 
+/**
+ * Raw numerator/denominator counts behind every nullable agent rate and
+ * mean of one bucket. Present on every bucket written since formatVersion
+ * 2; absent in formatVersion 1 reports. Cross-bucket aggregation sums the
+ * counts first and derives pooled rates from the merged counts — a rate's
+ * weight is its denominator, which is unknowable after finalization
+ * (spec finding F9).
+ */
+export type AgentRateCounts = {
+	/** Runs whose first finish submission was accepted. */
+	firstPassRuns: number
+	/** Runs with at least one first finish submission. */
+	finishRuns: number
+	/** Finish submissions accepted by verify. */
+	verifyAccepted: number
+	/** Finish submissions rejected by verify. */
+	verifyRejected: number
+	/** Repair turns across all runs of the bucket. */
+	repairTurns: number
+	/** Re-review rounds across all runs of the bucket. */
+	reviewRounds: number
+	/** Revision verdicts judged `fixed`. */
+	fixFixed: number
+	/** Revision verdicts in total (fixed / not_fixed / regressed). */
+	fixTotal: number
+	/** Visual audits passed on the first attempt. */
+	visualFirst: number
+	/** Visual audit attempts in total. */
+	visualTotal: number
+	/** Runs contributing events to this bucket (mean denominators). */
+	runs: number
+}
+
 /** All metrics for one aggregation bucket. */
-export type StageMetrics = UsageMetrics & NullableAgentMetrics
+export type StageMetrics = UsageMetrics &
+	NullableAgentMetrics & {
+		/**
+		 * Raw counts behind every rate/mean above; see AgentRateCounts.
+		 * Absent in formatVersion 1 reports — consumers must not reconstruct
+		 * pooled rates from finalized rates alone.
+		 */
+		agentRateCounts?: AgentRateCounts
+	}
 
 /* ------------------------------------------------------------------ *
  * Quality artifacts
@@ -335,7 +376,7 @@ export type SampleMetrics = {
  * report.json
  * ------------------------------------------------------------------ */
 
-export const REPORT_FORMAT_VERSION = 1 as const
+export const REPORT_FORMAT_VERSION = 2 as const
 
 /** Model configuration actually used for the run (one entry per role). */
 export type EvalModelConfig = {
@@ -353,6 +394,11 @@ export type EvalCaps = {
 }
 
 export type EvalReport = {
+	/**
+	 * Report schema version. 2: every StageMetrics bucket carries
+	 * `agentRateCounts`, the raw numerators/denominators behind the agent
+	 * rates; 1 (legacy): rates exist without counts and cannot be pooled.
+	 */
 	formatVersion: typeof REPORT_FORMAT_VERSION
 	/** `--label` value, e.g. `baseline`. */
 	label: string

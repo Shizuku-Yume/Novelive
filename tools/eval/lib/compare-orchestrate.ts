@@ -18,6 +18,7 @@ import type {
 	TimelineEntry,
 } from '@novelive/format/model'
 import { parseScript } from '@novelive/format/script'
+import { isFsError } from '../../../packages/creator/src/fs-error'
 import { parseTxt } from '../../../packages/creator/src/import/txt'
 import type {
 	ChapterPreview,
@@ -85,6 +86,12 @@ export type CompareOptions = {
 	home?: string
 }
 
+/** One chapter skipped during pairwise judging, with the reason. */
+export type SkippedChapter = {
+	sampleId: string
+	chapterId: string
+	reason: string
+}
 export type PairwiseReport = {
 	/** False when judging was skipped (--no-judge or self-compare). */
 	judged: boolean
@@ -95,6 +102,12 @@ export type PairwiseReport = {
 	seed: number
 	chapters: DualChapterJudgment[]
 	byDimension: DualDimensionAggregate[]
+	/**
+	 * Chapters present on both sides but not judged, each with the reason.
+	 * Win rates and aggregates cover only the chapters in `chapters` —
+	 * skipped chapters never enter a denominator.
+	 */
+	skippedChapters: SkippedChapter[]
 }
 
 export type SampleRecall = {
@@ -153,8 +166,9 @@ export async function loadSourceChapter(
 	let text: string
 	try {
 		text = await readFile(samplePath, 'utf8')
-	} catch {
-		return null
+	} catch (error) {
+		if (isFsError(error, 'ENOENT')) return null
+		throw error
 	}
 	const structure = parseTxt(text)
 	const chapters = structure.volumes.flatMap((volume) => volume.chapters)
@@ -194,6 +208,35 @@ export function sourceForScript(
 }
 
 /**
+ * Union of the source coverage of two screenplays: every paragraph either
+ * script references, in reading order, deduplicated. The pairwise judge
+ * must see a passage even when only one of the two adaptations covers it.
+ */
+export function unionSource(
+	scriptA: string,
+	scriptB: string,
+	paragraphs: Record<string, string>,
+): string {
+	const ordinals = new Set<number>()
+	for (const script of [scriptA, scriptB]) {
+		const { scenes } = parseScript(script)
+		for (const scene of scenes) {
+			const from = paragraphOrdinal(scene.source.from)
+			const to = paragraphOrdinal(scene.source.to)
+			if (from === null || to === null) continue
+			for (let i = from; i <= to; i++) ordinals.add(i)
+		}
+	}
+	const parts: string[] = []
+	for (const ordinal of [...ordinals].sort((a, b) => a - b)) {
+		const id = `p${String(ordinal).padStart(4, '0')}`
+		const text = paragraphs[id]
+		if (text !== undefined) parts.push(text)
+	}
+	return parts.join('\n\n')
+}
+
+/**
  * Loads the bible artifact copies of one run for one sample into the patch
  * shape. Reads every file listed in the bible manifest; merges all scopes
  * (series/volume/work). Returns null when no bible artifacts exist.
@@ -209,8 +252,9 @@ export async function loadBiblePatch(
 		manifest = JSON.parse(
 			await readFile(join(input.dir, artifacts.bibleManifest), 'utf8'),
 		)
-	} catch {
-		return null
+	} catch (error) {
+		if (isFsError(error, 'ENOENT')) return null
+		throw error
 	}
 	if (!Array.isArray(manifest)) return null
 	const collected = {
@@ -227,8 +271,9 @@ export async function loadBiblePatch(
 		let parsed: unknown
 		try {
 			parsed = JSON.parse(await readFile(join(input.dir, relative), 'utf8'))
-		} catch {
-			continue
+		} catch (error) {
+			if (isFsError(error, 'ENOENT')) continue
+			throw error
 		}
 		if (
 			parsed === null ||
@@ -268,7 +313,9 @@ export async function loadBiblePatch(
 }
 
 /**
- * Loads the preview artifact of one chapter. Returns null when absent.
+ * Loads the preview artifact of one chapter. Returns null when the run has
+ * no preview artifact for the chapter. A missing file is corrupt input and
+ * propagates as an error.
  */
 export async function loadPreview(
 	input: CompareInput,
@@ -278,16 +325,17 @@ export async function loadPreview(
 	const artifacts = input.report.samples[sampleId]?.artifacts
 	const relative = artifacts?.previews[chapterId]
 	if (!relative) return null
-	try {
-		return JSON.parse(
-			await readFile(join(input.dir, relative), 'utf8'),
-		) as ChapterPreview
-	} catch {
-		return null
-	}
+	return JSON.parse(
+		await readFile(join(input.dir, relative), 'utf8'),
+	) as ChapterPreview
 }
 
-/** Screenplay text of one chapter from the artifact copies, or null. */
+/**
+ * Screenplay text of one chapter from the artifact copies, or null when
+ * the chapter has no script artifact or the artifact file is absent.
+ * readFile errors other than ENOENT (permissions, invalid JSON in
+ * neighboring reads) propagate.
+ */
 export async function loadScript(
 	input: CompareInput,
 	sampleId: string,
@@ -298,8 +346,9 @@ export async function loadScript(
 	if (!relative) return null
 	try {
 		return await readFile(join(input.dir, relative), 'utf8')
-	} catch {
-		return null
+	} catch (error) {
+		if (isFsError(error, 'ENOENT')) return null
+		throw error
 	}
 }
 
@@ -368,6 +417,7 @@ export async function compareCore(
 
 	/* ---------------- pairwise screenplay judging ---------------- */
 	const chapters: DualChapterJudgment[] = []
+	const skippedChapters: SkippedChapter[] = []
 	let judged = true
 	let skipped: string | null = null
 	if (options.noJudge) {
@@ -392,13 +442,26 @@ export async function compareCore(
 					loadScript(inputA, sample.sampleId, chapter.chapterId),
 					loadScript(inputB, sample.sampleId, chapter.chapterId),
 				])
-				if (!scriptA || !scriptB) continue
+				if (!scriptA || !scriptB) {
+					skippedChapters.push({
+						sampleId: sample.sampleId,
+						chapterId: chapter.chapterId,
+						reason: !scriptA
+							? !scriptB
+								? 'neither run has a screenplay for this chapter'
+								: 'baseline run has no screenplay for this chapter'
+							: 'candidate run has no screenplay for this chapter',
+					})
+					continue
+				}
 				if (!judged) {
 					chapters.push(selfTieJudgment(sample.sampleId, chapter.chapterId))
 					continue
 				}
 				// Source text: derive from the original sample file using the
 				// chapter's ordinal position within the sample's chapter list.
+				// The judge receives the UNION of both scripts' source coverage,
+				// so a passage only one adaptation covers is still visible.
 				let source = ''
 				if (sampleDef) {
 					const sampleReport = inputA.report.samples[sample.sampleId]
@@ -409,7 +472,8 @@ export async function compareCore(
 							expandHome(sampleDef.path, home),
 							ordinal,
 						)
-						if (loaded) source = sourceForScript(scriptA, loaded.paragraphs)
+						if (loaded)
+							source = unionSource(scriptA, scriptB, loaded.paragraphs)
 					}
 				}
 				const judgment = await judgeChapterDual(
@@ -502,6 +566,7 @@ export async function compareCore(
 					: null,
 			seed: options.seed,
 			chapters,
+			skippedChapters,
 			byDimension: aggregateDualJudgments(chapters),
 		},
 		bibleRecall: { samples: recallSamples },

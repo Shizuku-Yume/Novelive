@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import ts from 'typescript'
+import { isFsError } from '../../packages/creator/src/fs-error'
 
 export const root = join(import.meta.dirname, '../..')
 export const localeDir = join(root, 'packages/ui/src/locales')
@@ -107,8 +108,11 @@ export function readLocale(locale: string, ns: string): Record<string, string> {
 		return JSON.parse(
 			readFileSync(join(localeDir, locale, `${ns}.json`), 'utf8'),
 		)
-	} catch {
-		return {}
+	} catch (error) {
+		// A namespace file that does not exist yet is the expected first-run
+		// case for a fresh locale; corrupt JSON or unreadable files propagate.
+		if (isFsError(error, 'ENOENT')) return {}
+		throw error
 	}
 }
 
@@ -219,7 +223,12 @@ Reply with one JSON object mapping every input string to its translation, and no
 			}),
 		},
 	)
-	const body = (await response.json().catch(() => ({}))) as {
+	const responseText = await response.text()
+	if (!response.ok)
+		throw new Error(
+			`${locale}/${ns}: HTTP ${response.status} ${responseText.slice(0, 500)}`,
+		)
+	const body = JSON.parse(responseText) as {
 		choices?: { message: { content: string } }[]
 		usage?: { total_tokens?: number }
 	}
@@ -230,7 +239,6 @@ Reply with one JSON object mapping every input string to its translation, and no
 			`${new Date().toISOString().slice(0, 10)},${model},1,${body.usage?.total_tokens ?? ''},0,M5 locales ${locale}/${ns}\n`,
 			{ flag: 'a' },
 		)
-	if (!response.ok) throw new Error(`${locale}/${ns}: HTTP ${response.status}`)
 	const text = body.choices?.[0]?.message.content ?? ''
 	const parsed = JSON.parse(
 		text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1),

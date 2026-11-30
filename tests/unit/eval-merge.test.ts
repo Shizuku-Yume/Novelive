@@ -272,13 +272,34 @@ describe('merged totals', () => {
 		expect(report.total.costUsd).toBeNull()
 	})
 
-	test('agent metrics merge as weighted per-sample means, severity sums', async () => {
+	test('agent rates pool numerator/denominator counts, severity sums', async () => {
+		// Part A: 8 first-pass out of 10 finish runs; part B: 2 out of 30.
+		// The pooled rate must be (8+2)/(10+30) = 0.25 — not the per-sample
+		// mean (0.8+0.4)/2 = 0.6, which would weight the 10-run sample the
+		// same as the 30-run one (spec finding F9).
+		const counts = (
+			firstPassRuns: number,
+			finishRuns: number,
+		): StageMetrics['agentRateCounts'] => ({
+			firstPassRuns,
+			finishRuns,
+			verifyAccepted: 0,
+			verifyRejected: 0,
+			repairTurns: 0,
+			reviewRounds: 0,
+			fixFixed: 0,
+			fixTotal: 0,
+			visualFirst: 0,
+			visualTotal: 0,
+			runs: finishRuns,
+		})
 		const partA = await writePart('a', {
 			sampleIds: ['yesou'],
 			sample: (sample) => ({
 				...sample,
 				total: stageMetrics({
 					firstPassRate: 0.8,
+					agentRateCounts: counts(8, 10),
 					reviewIssuesBySeverity: { blocker: 1, major: 2, minor: 3 },
 				}),
 			}),
@@ -289,6 +310,7 @@ describe('merged totals', () => {
 				...sample,
 				total: stageMetrics({
 					firstPassRate: 0.4,
+					agentRateCounts: counts(2, 30),
 					reviewIssuesBySeverity: { blocker: 0, major: 1, minor: 0 },
 				}),
 			}),
@@ -298,12 +320,35 @@ describe('merged totals', () => {
 			join(directory, 'merged'),
 			'x',
 		)
-		expect(report.total.firstPassRate).toBeCloseTo(0.6)
+		expect(report.total.firstPassRate).toBeCloseTo(0.25)
 		expect(report.total.reviewIssuesBySeverity).toEqual({
 			blocker: 1,
 			major: 3,
 			minor: 3,
 		})
+	})
+
+	test('merging rates without counts (formatVersion 1 buckets) fails loudly', async () => {
+		// formatVersion 1 reports carry finalized rates without the raw
+		// counts; pooling them would silently weight every sample equally,
+		// so the merge refuses instead of producing a wrong rate.
+		const partA = await writePart('a', {
+			sampleIds: ['yesou'],
+			sample: (sample) => ({
+				...sample,
+				total: stageMetrics({ firstPassRate: 0.8 }),
+			}),
+		})
+		const partB = await writePart('b', {
+			sampleIds: ['fusheng'],
+			sample: (sample) => ({
+				...sample,
+				total: stageMetrics({ firstPassRate: 0.4 }),
+			}),
+		})
+		await expect(
+			mergeReports([partA, partB], join(directory, 'merged'), 'x'),
+		).rejects.toThrow(/rate counts/)
 	})
 
 	test('timestamps span the parts, baseline requires all parts', async () => {
@@ -477,10 +522,11 @@ describe('artifact copying', () => {
 				},
 			}),
 		})
-		// The script file itself is never written.
+		// The script file itself is never written; the failure must surface
+		// the underlying read error rather than converting it into a silent skip.
 		await expect(
 			mergeReports([partA], join(directory, 'merged'), 'x'),
-		).rejects.toThrow(/missing/)
+		).rejects.toThrow(/unreadable/)
 	})
 })
 

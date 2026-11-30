@@ -86,7 +86,7 @@ function report(
 ): EvalReport {
 	const total = stageMetrics()
 	return {
-		formatVersion: 1,
+		formatVersion: 2,
 		label,
 		startedAt: '2026-11-27T00:00:00.000Z',
 		finishedAt: '2026-11-27T01:00:00.000Z',
@@ -1360,4 +1360,150 @@ test('reference recall threads the seeded existing characters into scoring', asy
 	// not a crash and no fabricated hit.
 	expect(recall?.a.shared).toBe(0)
 	expect(recall?.a.recall).toBeNull()
+})
+
+/* ------------------------------------------------------------------ *
+ * F8: union source coverage; F10: skipped chapters surfaced
+ * ------------------------------------------------------------------ */
+
+test('compareCore judge receives the union of both scripts coverage', async () => {
+	// Baseline covers only p0001-p0002; candidate covers p0001-p0003. The
+	// judge's source must contain 第三段 even though scriptA never
+	// references it — passages covered only by the candidate still count.
+	const scriptWide = `scene 別家
+source p0001-p0003
+
+: 文素臣辭別水夫人，出門遠遊。
+wen: 兒此去江西，不知何时方回。
+`
+	const dirA = await writeRun('baseline', { script: SCRIPT_A })
+	const dirB = await writeRun('candidate', { script: scriptWide })
+	const [inputA, inputB] = await Promise.all([
+		readCompareInput(dirA),
+		readCompareInput(dirB),
+	])
+	const sourceFile = join(workdir, 'sample-union.txt')
+	await writeFile(
+		sourceFile,
+		'第一回 開篇\n\n第一段。\n\n第二段。\n\n第三段。\n',
+	)
+	const seen: JudgePrompt[] = []
+	const echo: JudgeFn = async (prompt) => {
+		seen.push(prompt)
+		return submission({})
+	}
+	await compareCore(inputA, inputB, {
+		noJudge: false,
+		judges: {
+			primary: { model: 'fake-primary', judge: echo },
+			secondary: { model: 'fake-secondary', judge: echo },
+		},
+		seed: 1,
+		samples: [
+			{
+				id: 'yesou',
+				path: sourceFile,
+				url: null,
+				sha256: 'x'.repeat(64),
+				language: 'zh',
+				targetLanguage: 'zh-CN',
+			},
+		],
+	})
+	expect(seen.length).toBeGreaterThan(0)
+	for (const prompt of seen) {
+		expect(prompt.source).toContain('第一段')
+		expect(prompt.source).toContain('第二段')
+		// The decisive assertion: p0003 only appears in the candidate's
+		// coverage, yet the judge must see it.
+		expect(prompt.source).toContain('第三段')
+	}
+})
+
+test('compareCore lists chapters lacking a script with reasons, excluded from judging', async () => {
+	// ch0001 has scripts on both sides; ch0002 only on the baseline. The
+	// report must name ch0002 as skipped with the reason, the judge must
+	// never see it, and aggregates cover only the judged chapter.
+	const dirA = await writeRun('baseline', {
+		script: SCRIPT_A,
+		chapters: ['ch0001', 'ch0002'],
+	})
+	const dirB = join(workdir, 'candidate')
+	{
+		// Candidate run: ch0001 scripted, ch0002 present in metrics but the
+		// script artifact entry is null (never produced).
+		const artifactsDir = join(dirB, 'yesou', 'artifacts')
+		await mkdir(join(artifactsDir, 'scripts'), { recursive: true })
+		await writeFile(join(artifactsDir, 'scripts', 'ch0001.nvs'), SCRIPT_B)
+		const doc = report('candidate', {
+			samples: {
+				yesou: sample({
+					chapterIds: ['ch0001', 'ch0002'],
+					byChapter: ['ch0001', 'ch0002'].map((chapterId) => ({
+						chapterId,
+						stagesCompleted: ['writing'],
+						stagesFailed: [],
+						total: stageMetrics(),
+						byStage: {},
+					})),
+					artifacts: {
+						scripts: {
+							ch0001: join('yesou', 'artifacts', 'scripts', 'ch0001.nvs'),
+							ch0002: null,
+						},
+						bibleManifest: null,
+						assetManifest: null,
+						previews: {},
+					},
+				}) as never,
+			},
+		})
+		await mkdir(dirB, { recursive: true })
+		await writeFile(join(dirB, 'report.json'), JSON.stringify(doc))
+	}
+	const [inputA, inputB] = await Promise.all([
+		readCompareInput(dirA),
+		readCompareInput(dirB),
+	])
+	const judgedChapters = new Set<string>()
+	const echo: JudgeFn = async (prompt) => {
+		judgedChapters.add(prompt.chapterId)
+		return submission({ faithfulness: 'A' })
+	}
+	const result = await compareCore(inputA, inputB, {
+		noJudge: false,
+		judges: {
+			primary: { model: 'fake-primary', judge: echo },
+			secondary: { model: 'fake-secondary', judge: echo },
+		},
+		seed: 1,
+		samples: [],
+	})
+	// The skipped chapter is listed with its reason.
+	expect(result.pairwise.skippedChapters).toEqual([
+		{
+			sampleId: 'yesou',
+			chapterId: 'ch0002',
+			reason: 'candidate run has no screenplay for this chapter',
+		},
+	])
+	// The judge only ever saw ch0001.
+	expect(judgedChapters).toEqual(new Set(['ch0001']))
+	expect(result.pairwise.chapters.map((chapter) => chapter.chapterId)).toEqual([
+		'ch0001',
+	])
+	// Win-rate denominators count judged chapters only: ch0002 inflates
+	// neither decided nor undecided.
+	for (const dimension of result.pairwise.byDimension) {
+		expect(dimension.byJudge.primary.decided).toBe(1)
+		expect(dimension.byJudge.primary.undecided).toBe(0)
+	}
+	// The rendered report surfaces the skipped chapter and its reason.
+	const { renderCompareMarkdown } = await import(
+		'../../tools/eval/lib/compare-md'
+	)
+	const markdown = renderCompareMarkdown(result)
+	expect(markdown).toContain('跳过的章节')
+	expect(markdown).toContain('yesou/ch0002')
+	expect(markdown).toContain('candidate run has no screenplay')
 })

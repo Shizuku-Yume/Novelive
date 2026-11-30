@@ -889,7 +889,10 @@ test('digest recursion terminates with a clear error when summaries never shrink
 		}
 		const text = JSON.stringify(body.messages)
 		const digest = text.includes('reading notes for volume')
-		const filler = 'x'.repeat(3000)
+		// Non-compressible filler: a single repeated character merges into a
+		// handful of BPE tokens, so the summaries would shrink and the reduce
+		// recursion would converge — the opposite of what this test exercises.
+		const filler = '证据确凿事实上'.repeat(430).slice(0, 1500)
 		const result = digest
 			? { summary: `digest ${filler}` }
 			: {

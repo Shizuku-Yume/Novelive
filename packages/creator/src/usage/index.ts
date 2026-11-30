@@ -20,6 +20,7 @@ export {
 	defaultChatTaskBudget,
 	TaskBudgetError,
 } from './task-budget.js'
+export { estimateTokens } from './reservation.js'
 
 type Phase = ProductionUsage['phase']
 const context = new AsyncLocalStorage<{

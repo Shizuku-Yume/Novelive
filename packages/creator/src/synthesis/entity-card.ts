@@ -388,8 +388,7 @@ function cardSpec(): Omit<
 		system: (input) => [
 			{ title: 'role', body: cardPrompt.render({ language: input.language }) },
 		],
-		context: (input) => renderCardContext(input, true),
-		fallbackContext: (input) => renderCardContext(input, false),
+		context: (input) => renderCardContext(input, false),
 		task: (input) =>
 			`Investigate the source text for ${input.entity.name} with the tools, then submit the reference card through the submit_entity_card tool.`,
 		output: cardOutputSchema,

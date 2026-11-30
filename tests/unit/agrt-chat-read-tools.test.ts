@@ -384,12 +384,12 @@ test('Bible search cursors cover every matching entry visible under the agent qu
 	}
 	expect(seen).toEqual(ids)
 
-	const omitted = await visiblePage(2048, 50, '1')
+	const omitted = await visiblePage(768, 50, '1')
 	expect(omitted).toContain(
 		'Retry separately with the same cursor and a lower limit',
 	)
 	expect(omitted).not.toMatch(/cursor "[0-9a-z]+"/)
-	const retried = await visiblePage(2048, 1, '1')
+	const retried = await visiblePage(768, 1, '1')
 	expect(retried).toContain('glossary/term-01')
 	expect(retried).toContain('cursor "2"')
 })

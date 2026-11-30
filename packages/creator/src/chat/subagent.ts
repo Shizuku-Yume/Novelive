@@ -227,7 +227,6 @@ function subagentSpec(
 			]
 				.filter(Boolean)
 				.map((text) => ({ type: 'text' as const, text })),
-		allowInitialContextTruncation: true,
 		task: ({ goal }) =>
 			`Goal:\n${goal}\n\nInvestigate with the available read-only tools and submit findings through submit_findings.`,
 		tools: tools.filter(({ name }) => specialistTools[role].has(name)),

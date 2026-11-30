@@ -1000,6 +1000,73 @@ describe('agent kernel', () => {
 		}
 	})
 
+	it.each([1, 2])(
+		'starts a kernel retry with fresh turns, tools and evidence (turn limit %i)',
+		async (turns) => {
+			const provider = registerFauxProvider({ api: 'agrt-retry-state' })
+			try {
+				const discardedPage = evidencePage('source', ['work', 'first'], 'first')
+				const retryPage = evidencePage('source', ['work', 'second'], 'second')
+				const readSource = vi.fn(
+					async (_callId: string, params: { id: string }) =>
+						params.id === 'first' ? discardedPage : retryPage,
+				)
+				const verifyReadEvidence = vi.fn((output: Output) => ({
+					accepted: output,
+					rejected: [],
+				}))
+				const read = (id: string) =>
+					fauxAssistantMessage(fauxToolCall('read_source', { id }), {
+						stopReason: 'toolUse',
+					})
+				const retryToolChoices: unknown[] = []
+				provider.setResponses([
+					read('first'),
+					fauxAssistantMessage('', {
+						stopReason: 'error',
+						errorMessage: 'network error: stream was interrupted',
+					}),
+					(_context, options) => {
+						retryToolChoices.push(options?.toolChoice)
+						return read('second')
+					},
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				])
+				const result = await runAgent(
+					makeSpec({
+						budget: { turns, softAt: turns },
+						tools: [
+							{
+								name: 'read_source',
+								label: 'Read source',
+								description: 'Read a source page',
+								parameters: obj({ id: str() }),
+								execute: (callId, params) =>
+									readSource(callId, params as { id: string }),
+							},
+						],
+						verifyReadEvidence,
+					}),
+					{ chapter: 'ch01' },
+					ctxFor(provider, {
+						policy: { retryOwner: 'kernel', maxToolCalls: 1 },
+					}),
+				)
+				expect(result.status).toBe('ok')
+				expect(retryToolChoices).toEqual([undefined])
+				expect(readSource).toHaveBeenCalledTimes(2)
+				expect(verifyReadEvidence).toHaveBeenCalledExactlyOnceWith(
+					validArgs,
+					new Set([retryPage.details.evidenceId]),
+				)
+			} finally {
+				provider.unregister()
+			}
+		},
+	)
+
 	it('classifies moderation as policy_blocked without retrying', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-moderation' })
 		try {

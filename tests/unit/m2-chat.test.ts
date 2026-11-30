@@ -1311,6 +1311,87 @@ test('recalls compacted-away history through the recall_history tool', async () 
 	).toBe(true)
 })
 
+test('keeps a proposal receipt when older reads are replaced with re-read stubs', async () => {
+	type RequestMessage = { tool_call_id?: string; content?: string }
+	const requests: RequestMessage[][] = []
+	const chat = await openFixture({
+		mainModel: () => ({ ...model, contextWindow: 9000, maxOutputTokens: 32 }),
+		readTools: [
+			{
+				...bridgeRead,
+				execute: async (id) => ({
+					content: [
+						{
+							type: 'text',
+							text: id === 'old-read' ? 'reader evidence '.repeat(6000) : id,
+						},
+					],
+					details: undefined,
+				}),
+			},
+		],
+		replay: {
+			mode: 'replay',
+			fetch: async (input, init) => {
+				const { messages } = await new Request(input, init).json()
+				requests.push(messages)
+				const call = (id: string, name: string, args: object, index = 0) => ({
+					index,
+					id,
+					type: 'function',
+					function: { name, arguments: JSON.stringify(args) },
+				})
+				const toolCalls =
+					requests.length === 1
+						? [
+								call('proposal', 'propose_adaptation_notes', {
+									text: 'Use the past tense.',
+									reason: 'Keep narration consistent.',
+								}),
+							]
+						: requests.length === 2
+							? ['old-read', 'recent-read', 'latest-read'].map((id, index) =>
+									call(id, bridgeRead.name, {}, index),
+								)
+							: []
+				const choices = [
+					{
+						index: 0,
+						delta: toolCalls.length
+							? { tool_calls: toolCalls }
+							: { content: 'Finished' },
+						finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
+					},
+				]
+				return new Response(
+					`data: ${JSON.stringify({ choices })}\n\ndata: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const proposalHead = await chat.send(sessionId, 'Propose adaptation notes.')
+	const result = await chat.done(proposalHead)
+	expect(result.message.parts).toContainEqual(
+		expect.objectContaining({
+			type: 'proposal',
+			proposal: expect.objectContaining({ status: 'pending' }),
+		}),
+	)
+	await chat.done(
+		await chat.send(sessionId, 'Check the evidence.', proposalHead),
+	)
+	const resultText = (id: string) =>
+		requests[2]?.find((message) => message.tool_call_id === id)?.content
+	expect(resultText('old-read') ?? '').toContain('call again to re-read')
+	expect(resultText('proposal')).toBe(
+		'Still awaiting the creator’s decision. No change has been applied.',
+	)
+})
+
 test.each([8192, 5400])(
 	'compacts the active first tool chain at a complete batch and restores it on reopen with a %i-token summary window',
 	verifyFirstTurnCompaction,

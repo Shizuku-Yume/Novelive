@@ -834,10 +834,14 @@ export class ChatService {
 				typeof this.options.organizerTools === 'function'
 					? this.options.organizerTools({ fetch: runFetch })
 					: (this.options.organizerTools ?? [])
+			const recallTool = this.recallTool(sessionId)
+			const readOnlyTools = new Set(
+				[...this.reads, recallTool].map(({ name }) => name),
+			)
 			const tools = [
 				...this.reads,
 				...organizerTools,
-				this.recallTool(sessionId),
+				recallTool,
 				...(this.options.proposals
 					? proposalTools(async (toolCallId, intent) => {
 							const prepared = await this.options.proposals?.prepare(
@@ -1090,8 +1094,10 @@ export class ChatService {
 			}
 
 			const transformContext = async (messages: AgentMessage[]) => {
-				// First level: re-callable stubs for old tool results (spec §4.8).
-				let next = stubOldToolResults(messages, model)
+				let next = stubOldToolResults(messages, model, {
+					readOnlyTools,
+					recallTool: recallTool.name,
+				})
 				if (next !== messages) {
 					const stubbed = next.filter(
 						(msg) =>

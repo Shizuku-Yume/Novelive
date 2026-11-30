@@ -339,13 +339,23 @@ function mergeOutput(base: unknown, patch: unknown): unknown {
 }
 
 /**
- * Replace older tool results with re-callable stubs once the estimated context
- * crosses the threshold; the newest `keep` tool results are never stubbed.
+ * Shorten older tool results once the estimated context crosses the threshold.
+ * Only explicitly read-only tools may be suggested for another call.
  */
 export function stubOldToolResults(
 	messages: AgentMessage[],
 	model: Pick<Model<Api>, 'contextWindow'>,
-	{ keep = 2, threshold = 0.85 }: { keep?: number; threshold?: number } = {},
+	{
+		keep = 2,
+		threshold = 0.85,
+		readOnlyTools,
+		recallTool,
+	}: {
+		keep?: number
+		threshold?: number
+		readOnlyTools?: ReadonlySet<string>
+		recallTool?: string
+	} = {},
 ): AgentMessage[] {
 	const limit = Math.floor(model.contextWindow * threshold)
 	if (estimateContextTokens(messages as Message[]).tokens <= limit)
@@ -368,6 +378,24 @@ export function stubOldToolResults(
 			first.text.startsWith('[cleared:')
 		)
 			return message
+		const readOnly = readOnlyTools?.has(original.toolName)
+		const excerpt = original.content.find((part) => part.type === 'text')?.text
+		if (
+			!readOnly &&
+			original.content.length === 1 &&
+			excerpt !== undefined &&
+			excerpt.length <= 256
+		)
+			return message
+		const hint = readOnly
+			? 'call again to re-read'
+			: recallTool
+				? `use ${recallTool} to look up the earlier result; do not repeat this call to recover it`
+				: 'do not repeat this call to recover the result'
+		const preview =
+			!readOnly && excerpt
+				? `; result excerpt: ${excerpt.length > 128 ? `${excerpt.slice(0, 128)}…` : excerpt}`
+				: ''
 		changed = true
 		const details = original.details as Record<string, unknown> | undefined
 		const evidenceId =
@@ -378,7 +406,7 @@ export function stubOldToolResults(
 			content: [
 				{
 					type: 'text' as const,
-					text: `[cleared: ${original.toolName}${argsSummary !== '{}' ? ` ${argsSummary}` : ''}${evidenceId ? `; evidence: ${evidenceId}` : ''}; call again to re-read]`,
+					text: `[cleared: ${original.toolName}${argsSummary !== '{}' ? ` ${argsSummary}` : ''}${evidenceId ? `; evidence: ${evidenceId}` : ''}${preview}; ${hint}]`,
 				},
 			],
 			details: undefined,

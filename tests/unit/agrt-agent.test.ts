@@ -1301,9 +1301,13 @@ describe('context window management', () => {
 			...[0, 1, 2, 3, 4].map((index) => toolResult(index)),
 		]
 		// Tiny context window forces the transform to fire.
-		const stubbed = stubOldToolResults(messages as never, {
-			contextWindow: 500,
-		})
+		const stubbed = stubOldToolResults(
+			messages as never,
+			{
+				contextWindow: 500,
+			},
+			{ readOnlyTools: new Set(['read_chapter']) },
+		)
 		expect(stubbed).not.toBe(messages)
 		const texts = (stubbed as { content?: { text: string }[] }[]).map(
 			(message) => message.content?.[0]?.text ?? '',
@@ -1319,6 +1323,47 @@ describe('context window management', () => {
 		// Idempotent: a second pass changes nothing.
 		expect(stubOldToolResults(stubbed as never, { contextWindow: 500 })).toBe(
 			stubbed,
+		)
+	})
+
+	it('uses recall instead of suggesting another call for a large non-read result', () => {
+		const messages = [
+			{
+				role: 'toolResult' as const,
+				toolCallId: 'delegate-1',
+				toolName: 'spawn_agent',
+				content: [
+					{
+						type: 'text' as const,
+						text: `Investigation finished. ${'detail '.repeat(500)}`,
+					},
+				],
+				isError: false,
+				timestamp: 0,
+				details: undefined,
+			},
+		]
+		const [result] = stubOldToolResults(
+			messages,
+			{ contextWindow: 500 },
+			{
+				keep: 0,
+				recallTool: 'recall_history',
+			},
+		)
+		expect(result).toMatchObject({
+			toolCallId: 'delegate-1',
+			content: [
+				{
+					text: expect.stringMatching(
+						/result excerpt: Investigation finished\..*use recall_history/,
+					),
+				},
+			],
+		})
+		expect(JSON.stringify(result)).not.toContain('call again to re-read')
+		expect(JSON.stringify(result).length).toBeLessThan(
+			JSON.stringify(messages[0]).length,
 		)
 	})
 

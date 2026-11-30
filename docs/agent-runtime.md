@@ -9,7 +9,7 @@ Agent 运行内核（下文简称“内核”）是 pi-agent-core（`@earendil-w
 1. 按 `AgentSpec` 生成 finish 工具，走原生 tool calling（带 `constrainedSampling: { type: 'json_schema', strict: 'prefer' }`）；
 2. 逐项 verify：收下合格项、逐条退回不合格项，绝不因一条错整批拒收；
 3. 轮次预算：`finishTurn` 软提醒 + 到顶通过 `beforeToolCall` 拦截非 finish 工具、并用 provider 原生 `toolChoice` 强制调用 finish 工具（保持工具表不变以维持缓存前缀）；
-4. 上下文管理：`transformContext` 在每次请求前把旧工具结果替换成可重调的存根；
+4. 上下文管理：`transformContext` 在每次请求前按需缩短旧工具结果，只提示重新调用明确标为只读的工具；
 5. 落 `run journal`：`agent_run` / `agent_event` 两表，按 `scope_key + input_hash` 复用结果。
 
 入口两个（都从 `packages/creator/src/agent/index.ts` 导出）：
@@ -195,7 +195,7 @@ system（<role> 角色指令 → 全书稳定规范与示例、写手预设等�
 
 - 输入估算用 pi-ai `estimateContextTokens`：以上一条响应的真实 usage 为锚，只估算新增部分。禁止字节数/字符数除以魔法数。
 - 输出上限：`spec.budget.outputTokens` ?? 模型 `maxTokens`，每次请求前经 `clampMaxTokensToContext` 收进上下文窗口（强制 finish 轮用 `forcedOutputTokens` ?? `outputTokens`——收尾不需要长输出，可以设小）。
-- **存根化**（`stubOldToolResults`，内核的 `transformContext` 每次请求前跑）：`estimateContextTokens` 超过 `model.contextWindow` 的 85% 时，把最旧的工具结果（保留最新 2 条）替换为存根 `[cleared: <工具名> <参数摘要>; call again to re-read]`，并发出 `compact` 事件。存根化不丢能力：模型可以再调一次同一工具。仍超阈值时的结构化压缩属于会话层职责，不在内核。
+- **存根化**（`stubOldToolResults`）：`estimateContextTokens` 超过 `model.contextWindow` 的 85% 时，缩短旧工具结果（保留最新 2 条）。只有只读白名单中的工具会收到 `call again to re-read` 提示；其他工具的简短回执保留原文，长结果保留片段并提示不要重跑。聊天提供 `recall_history` 查询原始记录，并在生成存根时发出 `compact` 事件。仍超阈值时的结构化压缩属于会话层职责，不在内核。
 - 输出被 `length` 截断且没调 finish 工具：内核注入 steering 要求**缩小提交**（"Resubmit through `<finish>` in smaller parts (fewer or shorter items per call)"）继续；强制收尾阶段连续两次截断就结束，按到顶处理。
 - **切块与 map-reduce**（调用方职责）：长输入不能依赖失败后二分。预览按段落边界切块（`segmentChapter`），卷 digest 做 map-reduce（`chunkDigestItems`）：预算由 `model.contextWindow - min(model.maxTokens, contextWindow / 2) - 1024 - 固定 prompt 开销` 推导，payload 按 pi-ai token 估算切块；每块产出 partial digest，partials 再压缩，仍超窗口时递归 reduce（最多 4 层）。每块/每层有自己的 `scope.key`（`preview-digest:<volume>:chunk:<depth>:<index>`、`...:reduce:<depth>`），所以 `run journal` 复用已完成块；digest 标 `cacheScope: 'key'`，不同卷/层不共享缓存会话。
 

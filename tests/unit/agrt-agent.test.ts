@@ -23,11 +23,13 @@ import {
 import { estimatedInputTokens } from '../../packages/creator/src/agent/input-budget'
 import * as journal from '../../packages/creator/src/agent/journal.js'
 import { initialAgentPayloadBudget } from '../../packages/creator/src/agent/kernel.js'
+import { estimateMessagesTokens } from '../../packages/creator/src/agent/message-tokens'
 import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {
 	openProjectDatabase,
 	projectDatabaseVersion,
 } from '../../packages/creator/src/project/database.js'
+import * as usage from '../../packages/creator/src/usage/index.js'
 
 type Output = {
 	summary: string
@@ -1656,6 +1658,152 @@ describe('context window management', () => {
 			contextWindow: 128000,
 		})
 		expect(result).toBe(messages)
+	})
+})
+
+describe('message token estimation memoization', () => {
+	const cjkChapter = '章节内容描写各不相同，人物对话推动情节。'.repeat(100)
+	const longHistory = () => [
+		{ role: 'user' as const, content: '把这一章整理出来', timestamp: 0 },
+		...[0, 1, 2, 3].map((index) => ({
+			role: 'toolResult' as const,
+			toolCallId: `call-${index}`,
+			toolName: 'read_chapter',
+			content: [{ type: 'text' as const, text: cjkChapter }],
+			isError: false,
+			timestamp: index + 1,
+		})),
+		{
+			role: 'assistant' as const,
+			content: [
+				{ type: 'thinking' as const, thinking: '先梳理人物线索。'.repeat(80) },
+				{ type: 'text' as const, text: '继续读下一章。' },
+				{
+					type: 'toolCall' as const,
+					id: 'call-9',
+					name: 'read_chapter',
+					arguments: { chapter: 'ch09', page: 3 },
+				},
+			],
+			api: 'test',
+			provider: 'test',
+			model: 'test',
+			timestamp: 9,
+		},
+	]
+
+	// The spy counts every text a scan still encodes: a message answered by
+	// the memoized first scan never reaches the tokenizer.
+	it('repeat scans of the same history re-encode nothing', () => {
+		const spy = vi.spyOn(usage, 'estimateTokens')
+		try {
+			const messages = longHistory()
+			const first = estimateMessagesTokens(messages as never)
+			expect(spy.mock.calls.length).toBeGreaterThan(0)
+
+			// A later request scans the same immutable transcript objects —
+			// once in the stub check, once in the compaction trigger — and not
+			// one already-measured text is encoded again.
+			spy.mockClear()
+			expect(estimateMessagesTokens(messages as never)).toBe(first)
+			expect(estimateMessagesTokens(messages as never)).toBe(first)
+			expect(spy.mock.calls.length).toBe(0)
+		} finally {
+			spy.mockRestore()
+		}
+	})
+
+	it('only fresh messages are encoded when the scan list changes', () => {
+		const spy = vi.spyOn(usage, 'estimateTokens')
+		try {
+			const messages = longHistory()
+			estimateMessagesTokens(messages as never)
+			spy.mockClear()
+
+			// The compaction-trigger scan measures a transformed list: the same
+			// immutable tail objects plus one freshly written summary message.
+			// Only the fresh message's own segments are encoded.
+			const folded = [
+				messages[0],
+				{ role: 'system' as const, content: '摘要一节', timestamp: 99 },
+				...messages.slice(1),
+			]
+			estimateMessagesTokens(folded as never)
+			// The fresh summary message is the only object never scanned before,
+			// so the spy fires only for its segments: its own text plus the
+			// empty tool-list serialization, which an earlier scan in this
+			// suite may already have cached.
+			const encoded = spy.mock.calls.map((call) => call[0])
+			expect(encoded[0]).toBe('摘要一节')
+			for (const segment of encoded.slice(1)) expect(segment).toBe('[]')
+		} finally {
+			spy.mockRestore()
+		}
+	})
+
+	it('memoized estimates are byte-identical to measuring every text directly', () => {
+		const messages = longHistory()
+		const memoized = estimateMessagesTokens(messages as never)
+		// Direct measurement of the same segments the estimator flattens —
+		// fresh string identities throughout, so nothing can be answered from
+		// the first scan's memoization.
+		const direct = messages.reduce((total, message) => {
+			if (message.role === 'user' && typeof message.content === 'string')
+				return total + usage.estimateTokens(` ${message.content}`.slice(1))
+			if (message.role === 'toolResult') {
+				let sum = total
+				for (const block of message.content)
+					if (block.type === 'text')
+						sum += usage.estimateTokens(` ${block.text}`.slice(1))
+				return sum
+			}
+			if (message.role === 'assistant') {
+				let sum = total
+				for (const block of message.content) {
+					if (block.type === 'text')
+						sum += usage.estimateTokens(` ${block.text}`.slice(1))
+					else if (block.type === 'thinking')
+						sum += usage.estimateTokens(` ${block.thinking}`.slice(1))
+					else
+						sum +=
+							usage.estimateTokens(` ${block.name}`.slice(1)) +
+							usage.estimateTokens(
+								` ${JSON.stringify(block.arguments)}`.slice(1),
+							)
+				}
+				return sum
+			}
+			return total
+		}, 0)
+		expect(memoized).toBe(direct)
+		expect(direct).toBeGreaterThan(0)
+	})
+
+	it('stubbing decisions are unchanged by the memoized scan', () => {
+		const toolResult = (index: number) => ({
+			role: 'toolResult' as const,
+			toolCallId: `call-${index}`,
+			toolName: 'read_chapter',
+			content: [{ type: 'text' as const, text: cjkChapter }],
+			isError: false,
+			timestamp: index,
+		})
+		const messages = [
+			{ role: 'user' as const, content: 'go', timestamp: 0 },
+			...[0, 1, 2].map((index) => toolResult(index)),
+		]
+		const stubbed = stubOldToolResults(
+			messages as never,
+			{ contextWindow: 1000 },
+			{ keep: 1, readOnlyTools: new Set(['read_chapter']) },
+		)
+		expect(stubbed).not.toBe(messages)
+		const texts = (stubbed as { content?: { text: string }[] }[]).map(
+			(message) => message.content?.[0]?.text ?? '',
+		)
+		expect(texts[1]).toContain('[cleared: read_chapter')
+		expect(texts[2]).toContain('[cleared: read_chapter')
+		expect(texts[3]).toBe(cjkChapter)
 	})
 })
 

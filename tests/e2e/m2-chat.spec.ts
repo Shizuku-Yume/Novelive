@@ -277,7 +277,7 @@ async function installChatProjection(
 						const reply = current.entries.find(
 							(entry) => entry.id === streamingId,
 						)
-						if (!reply || reply.kind !== 'message')
+						if (reply?.kind !== 'message')
 							throw new Error('streaming message missing from session')
 						store[input.sessionId] = { ...current, status: 'idle' }
 						respond({ stopped: true })

@@ -2,8 +2,8 @@ import type { LucideIcon } from 'lucide-react'
 import { Card } from '../../components/Card'
 import { formatCost } from '../../format/cost'
 import { i18n, scoped } from '../../i18n'
-import type { UsageTotals } from './usage-data'
 import styles from './UsagePage.module.css'
+import type { UsageTotals } from './usage-data'
 
 const t = scoped('usage')
 

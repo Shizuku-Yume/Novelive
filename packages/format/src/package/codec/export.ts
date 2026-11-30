@@ -5,6 +5,7 @@ import { dirname, join, posix } from 'node:path'
 import { type PassThrough, Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { ZipFile } from 'yazl'
+import { isFsError } from '../../fs-error'
 import {
 	type ChapterRef,
 	type ProjectDocument,
@@ -25,7 +26,6 @@ import {
 	parseJson,
 	validateDocument,
 } from './documents'
-import { isFsError } from '../../fs-error'
 import { corrupt, PackageCodecError } from './error'
 import { PackagePaths } from './paths'
 

@@ -81,6 +81,14 @@ for (const missingAsset of [false, true]) {
 					'你好，世界。',
 				)
 				await expect(page.locator('aside')).toHaveCount(0)
+				if (missingAsset)
+					// 缺失素材按占位降级继续播放（产品契约），原因以 toast 非致命呈现；
+					// toast 会在几秒后自动消失，必须在加载完成时立刻断言。
+					await expect(
+						page.getByText('无法加载舞台素材，已用占位图继续。', {
+							exact: false,
+						}),
+					).toBeVisible()
 				async function at(x: number, y: number) {
 					const pixels = await sharp(await canvas.screenshot())
 						.raw()
@@ -157,11 +165,27 @@ for (const missingAsset of [false, true]) {
 				await expect.poll(() => at(0.5, 0.4)).toEqual([32, 48, 96])
 				await expect.poll(() => at(0.25, 0.4)).toEqual([224, 96, 48])
 				await advance()
-				if (missingAsset)
-					await expect(page.getByRole('alert')).toContainText(
-						'无法加载舞台素材，请重试。',
+				if (missingAsset) {
+					// 缺素材的句子照常播出并走到章末：占位降级不阻断播放。
+					await expect(text.locator('.nl-text-display')).toHaveText(
+						'不应出现。',
 					)
-				else {
+					await expect
+						.poll(
+							async () => {
+								if (
+									(await page.locator('.nl-player-overlay').textContent()) ===
+									'本章结束'
+								)
+									return true
+								// 推进可能被演出忙碌窗口吞掉（点击只补完动画），重试点击直到章末。
+								await canvas.click({ position: { x: 20, y: 20 } })
+								return false
+							},
+							{ timeout: 15_000 },
+						)
+						.toBe(true)
+				} else {
 					await expect(page.locator('.nl-player-overlay')).toHaveText(
 						'本章结束',
 					)

@@ -35,10 +35,7 @@ import {
 } from '../../../components/Form'
 import { InfoTooltip } from '../../../components/InfoTooltip'
 import { useToast } from '../../../components/Toast'
-import {
-	formatErrorText,
-	humanizeError,
-} from '../../../format/errors'
+import { formatErrorText, humanizeError } from '../../../format/errors'
 import { msg, scoped } from '../../../i18n'
 import {
 	ImageResults,

@@ -2,18 +2,18 @@ import { Maximize2 } from 'lucide-react'
 import { Streamdown } from 'streamdown'
 import { scoped } from '../../i18n'
 import styles from './MessageView.module.css'
-import { StreamingPlaceholder } from './placeholders'
 import { BatchProposalCard, ProposalCard } from './ProposalCard'
+import { StreamingPlaceholder } from './placeholders'
 import type { Activity, ProposalActions } from './proposal-types'
-import type { Attachment, Part } from './session'
 import { SubtaskCard, SubtaskFlatRow } from './SubtaskCard'
+import type { Attachment, Part } from './session'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCard } from './ToolCard'
 
 const t = scoped('agent')
 
-export type { Activity, ProposalActions } from './proposal-types'
 export { StreamingPlaceholder, SummaryDivider } from './placeholders'
+export type { Activity, ProposalActions } from './proposal-types'
 export { ScrollField } from './ScrollField'
 
 /* ---- 消息部件渲染 ---- */

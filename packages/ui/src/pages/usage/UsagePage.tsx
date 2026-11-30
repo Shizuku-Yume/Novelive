@@ -19,6 +19,7 @@ import { AggregateTable, Stat } from './Aggregates'
 import { formatPeriodDisplay } from './date-format'
 import { RangeInput } from './RangeInput'
 import { type BarTip, UsageChart } from './UsageChart'
+import styles from './UsagePage.module.css'
 import {
 	all,
 	dayOf,
@@ -29,7 +30,6 @@ import {
 	type UsageRecord,
 	type UsageTotals,
 } from './usage-data'
-import styles from './UsagePage.module.css'
 
 const t = scoped('usage')
 

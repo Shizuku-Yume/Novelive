@@ -259,7 +259,8 @@ test('M2 editor preview locates source and current line, edits, undoes and previ
 			).toBeDisabled()
 			await page.getByLabel('场景', { exact: true }).selectOption('1')
 			await page.getByRole('button', { name: '从当前句预览' }).click()
-			await expect(page.getByRole('alert')).toHaveText('无法加载舞台素材')
+			// 错误提示保留原因明细（Details 展开内容），断言用户可见的主信息
+			await expect(page.getByRole('alert')).toContainText('无法加载舞台素材')
 		} finally {
 			await app.close()
 		}
@@ -405,12 +406,18 @@ test.describe('contract-render', () => {
 				env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
 			})
 			try {
+				// about:blank / data: 文档是 opaque origin，Blink 连 localStorage
+				// 属性访问本身都会抛 SecurityError；改用一个真实的 file: 页面
+				// 承载 fixture，保证 bundle 在带源的文档里初始化。
+				const fixturePage = fileURLToPath(
+					new URL('./support/editor-fixture.html', import.meta.url),
+				)
 				const [page] = await Promise.all([
 					app.waitForEvent('window'),
-					app.evaluate(({ BrowserWindow }) => {
+					app.evaluate(({ BrowserWindow }, path) => {
 						const window = new BrowserWindow({ width: 1400, height: 1440 })
-						void window.loadURL('about:blank')
-					}),
+						void window.loadFile(path)
+					}, fixturePage),
 				])
 				await page.evaluate((mode) => {
 					Object.assign(window, { fixtureMode: mode })

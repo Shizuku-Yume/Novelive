@@ -55,6 +55,7 @@
 	"无法删除旧版本存档，请重试。": "Unable to delete saves from the old version. Please try again.",
 	"无法加载存档缩略图，请重试。": "Unable to load save thumbnails. Please try again.",
 	"无法加载舞台素材，请重试。": "Unable to load stage assets. Please try again.",
+	"无法加载舞台素材，已用占位图继续。": "Unable to load stage assets; continuing with placeholders.",
 	"无法打开本地工程": "Unable to open local project",
 	"无法更新章节制作进度，请重试。": "Unable to update chapter production progress. Please try again.",
 	"无法读取作品信息，请重试。": "Unable to read the work info. Please try again.",

@@ -1,8 +1,8 @@
 import {
 	type CommandInput,
 	type CommandOutput,
-	commandError,
 	type ConfigUpdate,
+	commandError,
 	type MaskedConfig,
 } from '@novelive/creator/contract'
 import {

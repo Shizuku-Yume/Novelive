@@ -5,7 +5,7 @@ import { Field, Select, TextInput } from '../../../components/Form'
 import { scoped } from '../../../i18n'
 import { ApiKeyInput, formatLabel, formatOptions } from '../ModelFields'
 import styles from './ModelSettings.module.css'
-import { providerDraft, type ProviderDraft } from './useProviders'
+import { type ProviderDraft, providerDraft } from './useProviders'
 
 const t = scoped('settings')
 

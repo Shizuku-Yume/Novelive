@@ -1,5 +1,5 @@
 import { CircleAlert } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PlayerSettings } from '../../../../../player/src/contract/playback'
 import type { SaveSlot } from '../../../../../player/src/contract/progress'
 import { useToast } from '../../../components/Toast'
@@ -39,7 +39,10 @@ export function usePlayerControlState({
 	const [revision, setRevision] = useState(0)
 	const [notice, setNotice] = useState('')
 	const toast = useToast()
-	const toastError = (message: string) => toast(message, CircleAlert)
+	const toastError = useCallback(
+		(message: string) => toast(message, CircleAlert),
+		[toast],
+	)
 	const [chapterThumbs, setChapterThumbs] = useState<Record<string, string>>({})
 	const panel = useRef<HTMLElement>(null)
 	useEffect(() => {
@@ -144,13 +147,12 @@ export function usePlayerControlState({
 					)
 			})
 			.catch((error: unknown) => {
-				if (!cancelled)
-					toastError(formatErrorText(humanizeError(error)))
+				if (!cancelled) toastError(formatErrorText(humanizeError(error)))
 			})
 		return () => {
 			cancelled = true
 		}
-	}, [screen, workId, progress.saves, chapters])
+	}, [screen, workId, progress.saves, chapters, toastError])
 	function update<K extends keyof PlayerSettings>(
 		key: K,
 		value: PlayerSettings[K],
@@ -209,7 +211,9 @@ export function usePlayerControlState({
 
 export interface PlayerControlState {
 	screen: ControlScreen
-	setScreen: (screen: ControlScreen | ((value: ControlScreen) => ControlScreen)) => void
+	setScreen: (
+		screen: ControlScreen | ((value: ControlScreen) => ControlScreen),
+	) => void
 	hidden: boolean
 	setHidden: (hidden: boolean) => void
 	confirmExit: boolean

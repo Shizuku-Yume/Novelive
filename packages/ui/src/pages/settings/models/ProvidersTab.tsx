@@ -1,7 +1,4 @@
-import type {
-	ConfigUpdate,
-	MaskedConfig,
-} from '@novelive/creator/contract'
+import type { ConfigUpdate, MaskedConfig } from '@novelive/creator/contract'
 import { KeyRound, Plus, Server, Sparkles } from 'lucide-react'
 import { Button } from '../../../components/Button'
 import { Banner, ConfirmDialog } from '../../../components/Extended'
@@ -9,13 +6,17 @@ import { scoped } from '../../../i18n'
 import { formatLabel } from '../ModelFields'
 import { ModelListCard } from './ModelListCard'
 import styles from './ModelSettings.module.css'
-import { assignedSlotsForModel, coreSlotLabels, modelDisplayName } from './presets'
 import { ProviderConnectionCard } from './ProviderConnectionCard'
 import {
 	AddProviderModal,
 	EditModelModal,
 	FetchModelsModal,
 } from './ProviderDialogs'
+import {
+	assignedSlotsForModel,
+	coreSlotLabels,
+	modelDisplayName,
+} from './presets'
 import { useProviders } from './useProviders'
 
 const t = scoped('settings')
@@ -167,7 +168,9 @@ export function ProvidersTab({
 								onEnrich={() => void handleEnrichModels()}
 								onFetch={() => void openFetchModal()}
 								onAddModel={() => setModelModal({ open: true })}
-								onEditModel={(model) => setModelModal({ open: true, editing: model })}
+								onEditModel={(model) =>
+									setModelModal({ open: true, editing: model })
+								}
 								onDeleteModel={setDeletingModel}
 								onTestModel={(model) => void handleTestModel(model)}
 							/>

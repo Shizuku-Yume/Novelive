@@ -21,18 +21,25 @@ describe('asset reference window', () => {
 		resolve({ destroyed: true })
 		await window.destroy()
 	})
-	it('handles an empty window and reports missing asset requests', async () => {
+	it('handles an empty window and degrades missing assets to placeholder with a single report', async () => {
+		const failure = new Error('missing')
+		const reported = vi.fn()
 		const window = new AssetWindow(
 			{
 				resolveAsset: () => {
-					throw new Error('missing')
+					throw failure
 				},
 			},
-			() => {},
+			reported,
 		)
 		await window.sync([], [])
 		expect(() => window.get('missing')).toThrow('素材未预载')
-		await expect(window.sync(['missing'], [])).rejects.toThrow('missing')
+		await window.sync(['missing'], [])
+		// 占位降级不阻断舞台：sync 正常完成，get 返回占位纹理，原因只上报一次。
+		expect(window.get('missing')).toBeDefined()
+		expect(reported).toHaveBeenCalledExactlyOnceWith(failure)
+		await window.sync(['missing'], [])
+		expect(reported).toHaveBeenCalledExactlyOnceWith(failure)
 		await window.destroy()
 	})
 	it('retains stage and lookahead references across aliases and player instances', async () => {
@@ -53,18 +60,20 @@ describe('asset reference window', () => {
 		expect(unload).toHaveBeenCalledExactlyOnceWith('shared.png')
 		expect(destroy).toHaveBeenCalledExactlyOnceWith(true)
 	})
-	it('retries load failures and disposes in-flight loads after teardown', async () => {
-		const load = vi
-			.spyOn(Assets, 'load')
-			.mockRejectedValueOnce(new Error('decode failed'))
+	it('degrades a failed load to placeholder, retries it on the next sync and disposes in-flight loads after teardown', async () => {
+		const failure = new Error('decode failed')
+		const load = vi.spyOn(Assets, 'load').mockRejectedValueOnce(failure)
 		const unload = vi.spyOn(Assets, 'unload').mockResolvedValue(undefined)
 		const texture = { destroyed: false, destroy: vi.fn() }
+		const reported = vi.fn()
 		const window = new AssetWindow(
 			{ resolveAsset: () => 'retry.png' },
-			() => {},
+			reported,
 		)
-		await expect(window.sync(['hero'], [])).rejects.toThrow('decode failed')
+		await window.sync(['hero'], [])
+		expect(reported).toHaveBeenCalledExactlyOnceWith(failure)
 		load.mockResolvedValueOnce(texture)
+		// 占位条目不缓存失败：下一次 sync 重新加载，成功后照常入缓存。
 		await window.sync(['hero'], [])
 		expect(window.get('hero')).toBe(texture)
 		await window.destroy()

@@ -474,6 +474,12 @@ export function PlayerPage({
 				chapterId: loaded.chapterId,
 				restore: loaded.restore,
 				start: loaded.start,
+				// 缺失素材已按占位降级、播放继续（产品契约）；原因用 toast 呈现，
+				// 不用全屏错误层——那会永久挡住仍在运行的舞台与菜单。
+				onAssetFailure: (cause) =>
+					toastError(
+						`${t('无法加载舞台素材，已用占位图继续。')} ${formatErrorText(humanizeError(cause))}`,
+					),
 				onSnapshot(snapshot) {
 					latest.current = snapshot
 					if (restoring) restoring = false
@@ -528,7 +534,6 @@ export function PlayerPage({
 	async function restore(
 		snapshot: StageSnapshot | null,
 		onValidated: () => PlaybackMode,
-		background = false,
 	) {
 		if (snapshot) {
 			// 读档／回退发生在播放中途：播放器仍在运行，全屏错误层会永久挡住
@@ -554,17 +559,13 @@ export function PlayerPage({
 	function restoreHistory(index: number) {
 		const snapshot = progress.current.history.entries[index]
 		if (snapshot)
-			void restore(
-				snapshot,
-				() => {
-					progress.current.jump(index)
-					return restoredChapterMode(
-						progress.current.data,
-						snapshot.position.chapterId,
-					)
-				},
-				true,
-			).catch((error: unknown) =>
+			void restore(snapshot, () => {
+				progress.current.jump(index)
+				return restoredChapterMode(
+					progress.current.data,
+					snapshot.position.chapterId,
+				)
+			}).catch((error: unknown) =>
 				toastError(formatErrorText(humanizeError(error))),
 			)
 	}

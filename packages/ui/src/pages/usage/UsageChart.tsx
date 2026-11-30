@@ -2,8 +2,8 @@ import { type ReactNode, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { scoped } from '../../i18n'
 import { formatAxisLabel, formatPeriodDisplay } from './date-format'
-import type { Granularity, UsageTotals } from './usage-data'
 import styles from './UsagePage.module.css'
+import type { Granularity, UsageTotals } from './usage-data'
 
 const t = scoped('usage')
 

@@ -34,10 +34,7 @@ import { GradientCover } from '../../components/GradientCover'
 import { EmptyState, Page, PageAction } from '../../components/Page'
 import { Tabs, tabPanel } from '../../components/Tabs'
 import { formatVolumeLabel } from '../../format/chapter'
-import {
-	type HumanizedError,
-	humanizeError,
-} from '../../format/errors'
+import { type HumanizedError, humanizeError } from '../../format/errors'
 import { formatPath, useHomeDir } from '../../format/path'
 import { scoped } from '../../i18n'
 import { productionRoutes, workRoute } from '../../routes/production'
@@ -382,7 +379,7 @@ export function LibraryPage() {
 			(state) => {
 				if (state.creator === 'ready' && !pending) load()
 				else if (active && state.creator === 'failed')
-						setError(humanizeError('creator_down'))
+					setError(humanizeError('creator_down'))
 			},
 			(error) => {
 				// 连主机状态都读不到时，按读取失败展示可见错误横幅。

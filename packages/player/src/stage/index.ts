@@ -46,10 +46,10 @@ export async function mountStage(
 	host: HTMLElement,
 	resources: PlayerResources,
 	restartText: SnapshotRenderer['restartText'] = () => {},
-	onPreviewFailure: (error: unknown) => void,
+	onAssetFailure: (error: unknown) => void,
 ) {
 	const renderer = new PixiStage()
-	const assets = new AssetWindow(resources, onPreviewFailure)
+	const assets = new AssetWindow(resources, onAssetFailure)
 	await renderer.mount(host)
 	let state = emptyStage()
 	let disposed = false
@@ -109,7 +109,7 @@ export async function mountMinimalPlayer(
 	signal: AbortSignal,
 	onError: (error: unknown) => void,
 	speakerNames: Readonly<Record<string, string>> = {},
-	onBeat?: (beat: Beat | undefined) => void,
+	onBeat: ((beat: Beat | undefined) => void) | undefined,
 	options: {
 		customMarks?: WorkSettings['customMarks']
 		chapterId?: string
@@ -119,7 +119,14 @@ export async function mountMinimalPlayer(
 		endText?: string
 		progress?: PlaybackProgress
 		initialActions?: readonly CompiledAction[]
-	} = {},
+		/**
+		 * 素材缺失或解码失败的非致命上报口：播放器已按产品契约把该素材降级为
+		 * 占位纹理并继续播放（docs/player.md「需要处理章节」），宿主必须把原因
+		 * 呈现在不阻断播放的可见渠道（toast / 预览错误态）。onError 仍用于
+		 * 中断播放的致命失败。
+		 */
+		onAssetFailure: (error: unknown) => void
+	},
 ) {
 	const element = document.createElement('div')
 	element.className = 'nl-player-stage'
@@ -136,7 +143,7 @@ export async function mountMinimalPlayer(
 		resources,
 		(text) => renderText(text),
 		(error) => {
-			if (!signal.aborted) onError(error)
+			if (!signal.aborted) options.onAssetFailure(error)
 		},
 	)
 	if (signal.aborted) {

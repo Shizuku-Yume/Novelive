@@ -75,7 +75,9 @@ test('prototype welcome saves the shared model form with reachable completion', 
 				page.getByRole('heading', { name: '创作分四步' }),
 			).toBeVisible()
 			await page.getByRole('button', { name: '继续', exact: true }).click()
-			await page.getByLabel('快速模型', { exact: true }).fill('offline-model')
+			await page
+				.getByLabel('快速模型', { exact: true })
+				.fill('gemini-3.8-flash')
 			await page
 				.getByLabel('接口地址', { exact: true })
 				.fill('https://shared.invalid')
@@ -107,7 +109,7 @@ test('prototype welcome saves the shared model form with reachable completion', 
 			).toEqual({
 				baseUrl: 'https://shared.invalid',
 				apiKeyMasked: '••••',
-				fastModel: 'offline-model',
+				fastModel: 'gemini-3.8-flash',
 				mainModel: 'independent-main',
 			})
 		} finally {

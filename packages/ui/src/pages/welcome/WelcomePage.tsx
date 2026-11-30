@@ -170,7 +170,7 @@ export function WelcomePage() {
 			active = false
 			off()
 		}
-	}, [])
+	}, [toast])
 	const update = useCallback(async (patch: ConfigUpdate) => {
 		const saved = await window.novelive.call('config.update', patch).promise
 		setConfig(saved)

@@ -3,7 +3,8 @@ import { msg, scoped } from '../../i18n'
 
 const t = scoped('usage')
 
-export type UsageRecord = CommandOutput<'usage.list'>['records'][number]['usage']
+export type UsageRecord =
+	CommandOutput<'usage.list'>['records'][number]['usage']
 
 export const all = ''
 

@@ -120,6 +120,8 @@ export function useEditorPreview({
 				customMarks: opening.settings.customMarks,
 				initialActions,
 				endText: t('本章结束'),
+				// 预览中素材缺失同样按占位降级继续播放；原因沿既有的预览错误态呈现。
+				onAssetFailure: fail,
 			},
 		).catch(fail)
 		return () => abort.abort()

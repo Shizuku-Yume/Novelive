@@ -52,15 +52,16 @@ async function release(url: string) {
 export class AssetWindow {
 	private entries = new Map<
 		string,
-		{ url: string; texture: Texture; references: number }
+		{ url: string; texture: Texture; references: number; failed?: boolean }
 	>()
 	private disposed = false
 	private pending = new Map<string, Promise<void>>()
 	private wanted = new Map<string, number>()
+	private reported = new Set<string>()
 	constructor(
 		private resources: PlayerResources,
-		/** 舞台外预载（lookahead）失败的上报口，由宿主接到播放边界的 onError。 */
-		private onPreviewFailure: (error: unknown) => void,
+		/** 素材缺失或解码失败的上报口（伴随占位降级）；由宿主接到播放边界的可见渠道。 */
+		private onAssetFailure: (error: unknown) => void,
 	) {}
 
 	async sync(stage: readonly string[], upcoming: readonly string[]) {
@@ -74,40 +75,53 @@ export class AssetWindow {
 			if (pending) return pending
 			const request = (async () => {
 				const entry = this.entries.get(id)
-				if (entry) {
+				if (entry && !entry.failed) {
 					entry.references = counts.get(id) ?? 0
 					return
 				}
 				try {
-					const url = await this.resources.resolveAsset(id)
-					const texture = await acquire(url)
+					let url: string | undefined
+					let texture: Texture | undefined
+					try {
+						url = await this.resources.resolveAsset(id)
+						texture = await acquire(url)
+					} catch (error) {
+						// 缺失或无法解码的素材按占位降级是产品功能（docs/player.md「需要处理章节」：
+						// 占位图也能游玩），播放不因单个素材中断；原因经上报口走播放边界的
+						// 可见渠道（PlayerPage 的 toast / 编辑器预览的错误态），不是静默吞掉。
+						// 同一素材只上报一次：占位条目每次 sync 都会重试（自愈），
+						// 重复上报会把 toast 刷成噪音。
+						if (!this.reported.has(id)) {
+							this.reported.add(id)
+							this.onAssetFailure(error)
+						}
+					}
 					if (this.disposed || !this.wanted.has(id)) {
-						await release(url)
+						if (url !== undefined && texture !== undefined) await release(url)
 						return
 					}
+					// 占位条目带 failed 标记：下一次 sync 重新加载，制作中途落盘的
+					// 素材能自愈；纹理加载成功则正常入缓存。
 					this.entries.set(id, {
-						url,
-						texture,
+						url: texture !== undefined ? (url as string) : '',
+						texture: texture ?? Texture.EMPTY,
 						references: this.wanted.get(id) ?? 0,
+						...(texture === undefined ? { failed: true } : {}),
 					})
 				} finally {
 					this.pending.delete(id)
 				}
 			})()
-			if (!this.entries.has(id)) this.pending.set(id, request)
+			if (!this.entries.has(id) || this.entries.get(id)?.failed)
+				this.pending.set(id, request)
 			return request
 		}
 		const current = stage.map(load)
-		for (const id of upcoming)
-			void load(id).catch((error) => {
-				// lookahead 素材不在当前舞台上，失败不能阻断播放；
-				// 经上报口走播放边界的 onError 呈现（stage/index.ts 接线），不吞掉。
-				this.onPreviewFailure(error)
-			})
+		for (const id of upcoming) void load(id)
 		for (const [id, entry] of this.entries)
 			if (!counts.has(id)) {
 				this.entries.delete(id)
-				await release(entry.url)
+				if (entry.url) await release(entry.url)
 			}
 		await Promise.all(current)
 	}
@@ -120,14 +134,14 @@ export class AssetWindow {
 
 	async destroy() {
 		this.disposed = true
-		// 拆解丢弃在途加载的完成值，但不许丢弃失败：当前舞台素材的加载失败
-		// 已沿 sync() 的 await Promise.all(current) 传播给播放方，这里只补报
-		// lookahead 等在途加载中未被任何路径消费过的拒绝。
-		for (const settled of await Promise.allSettled(this.pending.values()))
-			if (settled.status === 'rejected') this.onPreviewFailure(settled.reason)
+		// 在途加载的失败已在 load 内部消化成占位 + 上报，不存在未传播的拒绝；
+		// 这里只等它们落停，保证纹理释放发生在全部加载完成之后。
+		await Promise.allSettled(this.pending.values())
 		const entries = [...this.entries.values()]
 		this.entries.clear()
-		await Promise.all(entries.map((entry) => release(entry.url)))
+		await Promise.all(
+			entries.map((entry) => (entry.url ? release(entry.url) : undefined)),
+		)
 	}
 }
 

@@ -1,7 +1,7 @@
 import { i18n } from '../../i18n'
 import { formatPeriodDisplay, formatPlaceholder } from './date-format'
-import type { Granularity } from './usage-data'
 import styles from './UsagePage.module.css'
+import type { Granularity } from './usage-data'
 
 /** 日期/月范围输入：原生 input[type=date|month] 负责交互、校验与无障碍，
     lang 钉在 UI 语言上；未聚焦时原生编辑文本透明、用覆盖层展示本地化格式，

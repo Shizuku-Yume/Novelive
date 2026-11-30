@@ -148,6 +148,9 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 					{},
 					undefined,
 					{
+						onAssetFailure: (error) => {
+							throw error
+						},
 						chapterId: 'chapter',
 						initialActions: [
 							{
@@ -442,6 +445,9 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 					{},
 					undefined,
 					{
+						onAssetFailure: (error) => {
+							throw error
+						},
 						initialActions: [
 							{
 								type: 'action',
@@ -599,6 +605,9 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 					{},
 					runtime.controls.rendered,
 					{
+						onAssetFailure: (error) => {
+							throw error
+						},
 						chapterId: 'chapter',
 						onSnapshot(saved) {
 							runtime.latest = saved
@@ -769,6 +778,9 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 					{},
 					runtime.controls.rendered,
 					{
+						onAssetFailure: (error) => {
+							throw error
+						},
 						chapterId: 'chapter',
 						onSnapshot(saved) {
 							runtime.latest = saved

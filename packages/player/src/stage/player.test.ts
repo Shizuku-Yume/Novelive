@@ -106,7 +106,10 @@ it('preserves main custom-mark styling and viewport metrics when mounting stage 
 		vi.fn(),
 		{},
 		undefined,
-		{ customMarks },
+		{
+			onAssetFailure: vi.fn(),
+			customMarks,
+		},
 	)
 	expect(mountText).toHaveBeenLastCalledWith(
 		expect.anything(),
@@ -133,6 +136,9 @@ it('does not install a blank opening for empty preview history before the first 
 		resources,
 		abort.signal,
 		vi.fn(),
+		{},
+		undefined,
+		{ onAssetFailure: vi.fn() },
 	)
 	expect(commit).toHaveBeenCalledTimes(1)
 	commit.mockClear()
@@ -144,7 +150,10 @@ it('does not install a blank opening for empty preview history before the first 
 		vi.fn(),
 		{},
 		undefined,
-		{ initialActions: [] },
+		{
+			onAssetFailure: vi.fn(),
+			initialActions: [],
+		},
 	)
 	expect(commit).toHaveBeenCalledTimes(1)
 	expect(commit.mock.calls[0][3]).toBe(false)
@@ -166,7 +175,11 @@ it('starts at the requested sentence, reconstructs prior state, and delivers ori
 		vi.fn(),
 		{},
 		rendered,
-		{ start: position, onSnapshot: snapshots },
+		{
+			onAssetFailure: vi.fn(),
+			start: position,
+			onSnapshot: snapshots,
+		},
 	)
 	expect(rendered).toHaveBeenLastCalledWith(scenes[0].beats[1])
 	expect(player?.state.background?.assetId).toBe('room/dusk')
@@ -200,7 +213,11 @@ it('publishes the new canonical save and history while its move is still animati
 		vi.fn(),
 		{},
 		rendered,
-		{ chapterId: 'chapter', onSnapshot: snapshots },
+		{
+			onAssetFailure: vi.fn(),
+			chapterId: 'chapter',
+			onSnapshot: snapshots,
+		},
 	)
 	const animation = Promise.withResolvers<void>()
 	vi.spyOn(PixiStage.prototype, 'commit').mockReturnValueOnce(animation.promise)
@@ -248,7 +265,11 @@ it('captures the live unfinished performances on a save and replays only state d
 		vi.fn(),
 		{},
 		undefined,
-		{ chapterId: 'chapter', onSnapshot: snapshots },
+		{
+			onAssetFailure: vi.fn(),
+			chapterId: 'chapter',
+			onSnapshot: snapshots,
+		},
 	)
 	const first = snapshots.mock.calls[0][0] as StageSnapshot
 	expect(first.active).toEqual([
@@ -298,6 +319,7 @@ it('keeps the autoplay deadline when an animation settles halfway through its dw
 			vi.fn(),
 			{},
 			rendered,
+			{ onAssetFailure: vi.fn() },
 		)
 		const overlay = elements.mock.results.find(
 			({ value }) => value.className === 'nl-player-overlay',
@@ -392,7 +414,11 @@ it('stops skip-read at an animated unread auto sentence before it can bypass tex
 			vi.fn(),
 			{},
 			controls.rendered,
-			{ chapterId: 'chapter', onSnapshot: (saved) => progress.record(saved) },
+			{
+				onAssetFailure: vi.fn(),
+				chapterId: 'chapter',
+				onSnapshot: (saved) => progress.record(saved),
+			},
 		)
 		expect(controls.frame().read).toBe(true)
 		const animation = Promise.withResolvers<void>()
@@ -433,7 +459,10 @@ it('prefers restored position over start, replays saved state, and does not reru
 		vi.fn(),
 		{},
 		undefined,
-		{ chapterId: 'chapter' },
+		{
+			onAssetFailure: vi.fn(),
+			chapterId: 'chapter',
+		},
 	)
 	const saved = structuredClone(original?.snapshot) as StageSnapshot
 	saved.position = position
@@ -464,6 +493,7 @@ it('prefers restored position over start, replays saved state, and does not reru
 		{},
 		rendered,
 		{
+			onAssetFailure: vi.fn(),
 			chapterId: 'chapter',
 			restore: saved,
 			start: { ...position, sentenceId: '0003' },
@@ -494,7 +524,10 @@ it('reports empty playback, missing start positions and stage loading errors wit
 		vi.fn(),
 		{},
 		rendered,
-		{ onSnapshot: snapshots },
+		{
+			onAssetFailure: vi.fn(),
+			onSnapshot: snapshots,
+		},
 	)
 	expect(rendered).toHaveBeenCalledWith(undefined)
 	await expect(
@@ -506,7 +539,10 @@ it('reports empty playback, missing start positions and stage loading errors wit
 			vi.fn(),
 			{},
 			rendered,
-			{ start: { ...position, sentenceId: 'removed' } },
+			{
+				onAssetFailure: vi.fn(),
+				start: { ...position, sentenceId: 'removed' },
+			},
 		),
 	).rejects.toThrow('存档中的句子已不存在')
 	vi.spyOn(AssetWindow.prototype, 'sync').mockRejectedValueOnce(
@@ -521,7 +557,10 @@ it('reports empty playback, missing start positions and stage loading errors wit
 		error,
 		{},
 		undefined,
-		{ onSnapshot: snapshots },
+		{
+			onAssetFailure: vi.fn(),
+			onSnapshot: snapshots,
+		},
 	)
 	expect(error).toHaveBeenCalledWith(new Error('missing asset'))
 	expect(snapshots).not.toHaveBeenCalled()
@@ -540,7 +579,10 @@ it('restarts restored text using the destination sentence advancement mode', asy
 		vi.fn(),
 		{},
 		undefined,
-		{ chapterId: 'chapter' },
+		{
+			onAssetFailure: vi.fn(),
+			chapterId: 'chapter',
+		},
 	)
 	const first = player?.snapshot
 	if (!first || !player) throw new Error('Missing fixture snapshot')
@@ -581,6 +623,7 @@ it('holds scripted delay until text finishes and responds to text-setting and sk
 			vi.fn(),
 			{},
 			rendered,
+			{ onAssetFailure: vi.fn() },
 		)
 		await vi.advanceTimersByTimeAsync(2000)
 		expect(rendered).toHaveBeenCalledTimes(1)

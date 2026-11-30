@@ -3,8 +3,7 @@ import { arr, compile, obj, str } from '@earendil-works/pi-schema'
 /**
  * Structured compaction summary (spec §4.8): the compressed state of the earlier
  * conversation, pinned as a system-message section after compaction instead of a
- * user message. `text` is the legacy free-form shape of sessions compacted before
- * structured summaries existed; new compactions always produce the fields below.
+ * user message. Compactions always produce the fields below.
  */
 export const compactionSummarySchema = obj({
 	goals: arr(str()),
@@ -16,7 +15,6 @@ export const compactionSummarySchema = obj({
 	lastActions: arr(str()),
 })
 export type CompactionSummary = {
-	text?: undefined
 	goals: string[]
 	decisions: string[]
 	preferences: string[]
@@ -25,23 +23,19 @@ export type CompactionSummary = {
 	openQuestions: string[]
 	lastActions: string[]
 }
-export type LegacySummary = { text: string }
-export type StoredSummary = CompactionSummary | LegacySummary
+export type StoredSummary = CompactionSummary
 
 const check = compile(compactionSummarySchema)
 
-/** Parse a persisted compaction payload; legacy rows stored a bare summary string. */
+/** Parse a persisted compaction payload; corrupt rows throw instead of degrading silently. */
 export function parseStoredSummary(input: unknown): StoredSummary {
-	if (typeof input === 'string') return { text: input }
-	if (input && typeof input === 'object' && 'text' in input)
-		return { text: String(input.text) }
-	if (check.check(input)) return input as CompactionSummary
-	return { text: '' }
+	if (!check.check(input))
+		throw new Error('Stored compaction summary does not match the schema')
+	return input as CompactionSummary
 }
 
 /** Render the structured summary as the pinned system section body. */
 export function renderSummarySection(summary: StoredSummary): string {
-	if (summary.text !== undefined) return summary.text
 	const fields: [string, string[]][] = [
 		['goals', summary.goals],
 		['decisions', summary.decisions],
@@ -63,7 +57,6 @@ export function renderSummarySection(summary: StoredSummary): string {
 
 /** Flatten the summary to plain text for display in the chat history projection. */
 export function summaryText(summary: StoredSummary): string {
-	if (summary.text !== undefined) return summary.text
 	return [
 		...summary.goals,
 		...summary.decisions,

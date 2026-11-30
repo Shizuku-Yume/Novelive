@@ -46,20 +46,14 @@ export function readScriptTool(
 						),
 					})),
 				)
-				let scenes: CompiledScene[] = []
-				let compileError: string | undefined
-				try {
-					scenes = compileEditorScript(scripts, {
-						assets: [],
-						speakers: [],
-						customMarks: [],
-						paragraphIds: chapter.paragraphIds,
-					})
-				} catch (error) {
-					// A broken chapter script still lists its scenes from the raw files;
-					// the compile failure itself is actionable information for the creator.
-					compileError = error instanceof Error ? error.message : String(error)
-				}
+				// A compile failure surfaces as the tool error itself: it is the actionable
+				// information for the creator, and scene metadata must not be half-derived.
+				const scenes: CompiledScene[] = compileEditorScript(scripts, {
+					assets: [],
+					speakers: [],
+					customMarks: [],
+					paragraphIds: chapter.paragraphIds,
+				})
 				const lines = scripts.map(({ sceneId: id }, index) => {
 					const compiled = scenes[index]
 					const title = compiled?.scene.title
@@ -75,11 +69,6 @@ export function readScriptTool(
 					[
 						`Chapter ${chapterId} scripts (${chapter.sceneIds.length} scenes):`,
 						...lines,
-						...(compileError
-							? [
-									`[the chapter script does not compile cleanly: ${inline(compileError, 160)} — scene ranges above may be inaccurate]`,
-								]
-							: []),
 						'Call again with a sceneId to read the scene lines.',
 					].join('\n'),
 					cursor,

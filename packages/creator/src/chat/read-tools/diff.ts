@@ -65,13 +65,11 @@ export function diffVersionsTool(
 					.join(' ')
 				const parse = (raw: string | null): string => {
 					if (raw === null) return '∅'
-					try {
-						const value = JSON.parse(raw) as unknown
-						if (typeof value === 'string') return inline(value, 100)
-						return inline(JSON.stringify(value), 100)
-					} catch {
-						return inline(raw, 100)
-					}
+					// History rows store JSON.stringify payloads (editor/history/storage recordHistory);
+					// corrupt rows surface as a thrown SyntaxError rather than a silent fallback.
+					const value = JSON.parse(raw) as unknown
+					if (typeof value === 'string') return inline(value, 100)
+					return inline(JSON.stringify(value), 100)
 				}
 				return `- [${when}] ${row.kind} by ${row.origin}${where ? ` @ ${where}` : ''}: ${parse(row.previous)} → ${parse(row.next)}`
 			})

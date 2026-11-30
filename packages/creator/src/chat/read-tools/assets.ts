@@ -1,6 +1,7 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
+import { isFsError } from '../../fs-error'
 import type { ReadToolsOptions } from './options'
 import {
 	assetEntries,
@@ -90,7 +91,7 @@ export function viewAssetTool(
 			try {
 				bytes = await options.project.readFile(entry.path)
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+				if (isFsError(error, 'ENOENT'))
 					return toolText(
 						`${meta}\n[image file missing on disk — the asset is registered but its file is gone; propose_redraw_image can regenerate it]`,
 					)

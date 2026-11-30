@@ -544,7 +544,6 @@ export function spawnTool(
 									{ once: true },
 								)
 							})
-							timeoutGuard.catch(() => {})
 							try {
 								const outcome = await Promise.race([
 									delegate(toolCallId, dispatch, index, taskSignal),
@@ -593,16 +592,21 @@ export function spawnTool(
 						},
 						{ signal: options.signal },
 					)
-				} catch {
-					// Rejected by the queue before the task ever started (parent signal aborted).
-					return {
-						dispatch,
-						outcome: {
-							findings: emptyFindings(),
-							status: 'not_started',
-							reason: 'cancelled while queued',
-						},
+				} catch (error) {
+					// The pool rejects a queued task only when the parent signal aborts
+					// before the task starts (agent/pool.ts); a started task never reaches
+					// here — its failures settle inside the queue callback above.
+					if (options.signal?.aborted) {
+						return {
+							dispatch,
+							outcome: {
+								findings: emptyFindings(),
+								status: 'not_started',
+								reason: 'cancelled while queued',
+							},
+						}
 					}
+					throw error
 				}
 			}
 

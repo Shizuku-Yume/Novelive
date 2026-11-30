@@ -123,6 +123,7 @@ describe('tool display registry', () => {
 	it('covers every tool name literally defined in the creator chat sources', () => {
 		const sources = [
 			creatorChat('index.ts'),
+			creatorChat('recovery.ts'),
 			creatorChat('tools.ts'),
 			creatorChat('read-tools/index.ts'),
 			creatorChat('read-tools/overview.ts'),

@@ -42,6 +42,7 @@ import {
 	createRunExecution,
 	isDeadlineAbortReason,
 	type RetryOwner,
+	type RunExecution,
 	type RunPolicy,
 } from './policy.js'
 import { agentWorkflowId, modelAttemptTrace } from './trace-context.js'
@@ -757,6 +758,31 @@ async function execute<I extends InputLike, O>(
 	ctx: AgentContext,
 	structured: boolean,
 ): Promise<RunResult<O>> {
+	const execution = createRunExecution({
+		...spec.policy,
+		...ctx.policy,
+		signal: ctx.policy?.signal ?? ctx.signal,
+	})
+	try {
+		return await executeWithPolicy(spec, input, ctx, structured, execution)
+	} finally {
+		execution.dispose()
+	}
+}
+
+async function executeWithPolicy<I extends InputLike, O>(
+	spec: AgentSpec<I, O>,
+	input: I,
+	ctx: AgentContext,
+	structured: boolean,
+	execution: RunExecution,
+): Promise<RunResult<O>> {
+	const interruptionReason = () =>
+		execution.timedOut() || execution.isExpired()
+			? 'timed_out'
+			: execution.cancelled()
+				? 'cancelled'
+				: undefined
 	const inputHash = stableInputHash(spec.prompt, ctx.model, input)
 	const workId = spec.scope.workId
 	const journal =
@@ -764,7 +790,10 @@ async function execute<I extends InputLike, O>(
 			? new AgentRunJournal(ctx.db)
 			: undefined
 	const reused =
-		journal && workId !== undefined && ctx.reuse !== false
+		journal &&
+		workId !== undefined &&
+		ctx.reuse !== false &&
+		!interruptionReason()
 			? journal.reuse<O>(workId, spec.scope.key, inputHash)
 			: undefined
 	const hit =
@@ -777,12 +806,14 @@ async function execute<I extends InputLike, O>(
 				spec.verifyReadEvidence,
 				journal.visibleEvidenceIds(reused.runId),
 			)) &&
+		!interruptionReason() &&
 		(!spec.verifyReadsOnReuse ||
 			(await readsUnchanged(
 				journal.reads(reused.runId, spec.finishTool.name),
 				spec.tools,
-				ctx.signal,
-			)))
+				execution.signal,
+			))) &&
+		!interruptionReason()
 			? reused
 			: undefined
 	const recorder = createAgentRunRecorder(
@@ -798,12 +829,26 @@ async function execute<I extends InputLike, O>(
 		},
 		inputHash,
 	)
+	function interrupt(kind: 'timed_out' | 'cancelled'): never {
+		recorder.finalize('interrupted', { reason: kind })
+		throw new AgentRunError(
+			kind,
+			kind === 'timed_out' ? 'Run timed out' : 'Run cancelled by the caller',
+			{ code: kind },
+		)
+	}
+	const throwIfInterrupted = () => {
+		const reason = interruptionReason()
+		if (reason) interrupt(reason)
+	}
+	throwIfInterrupted()
 	if (hit) {
 		recorder.emit('cache', {
 			decision: 'hit',
 			reason: 'matching_result',
 			reusedFromRunId: hit.runId,
 		})
+		throwIfInterrupted()
 		if (hit.status === 'ok') {
 			recorder.finalize('ok')
 			return { status: 'ok', value: hit.result, runId: hit.runId }
@@ -888,11 +933,6 @@ async function execute<I extends InputLike, O>(
 	}
 
 	// --- run state machine ---
-	const execution = createRunExecution({
-		...spec.policy,
-		...ctx.policy,
-		signal: ctx.policy?.signal ?? ctx.signal,
-	})
 	const effectiveTurnLimit =
 		execution.policy.maxTurns !== undefined
 			? Math.min(spec.budget.turns, execution.policy.maxTurns)
@@ -1302,35 +1342,13 @@ async function execute<I extends InputLike, O>(
 	execution.signal.addEventListener('abort', abortAgent, { once: true })
 	try {
 		for (;;) {
-			if (execution.timedOut() || execution.isExpired()) {
-				finalize('interrupted', undefined, undefined, 'timed_out')
-				throw new AgentRunError('timed_out', 'Run timed out', {
-					code: 'timed_out',
-				})
-			}
-			if (execution.cancelled()) {
-				finalize('interrupted', undefined, undefined, 'cancelled')
-				throw new AgentRunError('cancelled', 'Run cancelled by the caller', {
-					code: 'cancelled',
-				})
-			}
+			throwIfInterrupted()
 			await agent.prompt([initialUser])
 			if (finishSucceeded) break
 			const failed = failure as Failure | null
 			failure = null
 			if (!failed) {
-				if (execution.timedOut() || execution.isExpired()) {
-					finalize('interrupted', undefined, undefined, 'timed_out')
-					throw new AgentRunError('timed_out', 'Run timed out', {
-						code: 'timed_out',
-					})
-				}
-				if (execution.cancelled()) {
-					finalize('interrupted', undefined, undefined, 'cancelled')
-					throw new AgentRunError('cancelled', 'Run cancelled by the caller', {
-						code: 'cancelled',
-					})
-				}
+				throwIfInterrupted()
 				break
 			}
 			if (failed.kind === 'policy') {
@@ -1341,18 +1359,8 @@ async function execute<I extends InputLike, O>(
 					runId,
 				}
 			}
-			if (failed.kind === 'timed_out') {
-				finalize('interrupted', undefined, undefined, 'timed_out')
-				throw new AgentRunError('timed_out', 'Run timed out', {
-					code: 'timed_out',
-				})
-			}
-			if (failed.kind === 'cancelled') {
-				finalize('interrupted', undefined, undefined, 'cancelled')
-				throw new AgentRunError('cancelled', 'Run cancelled by the caller', {
-					code: 'cancelled',
-				})
-			}
+			if (failed.kind === 'timed_out' || failed.kind === 'cancelled')
+				interrupt(failed.kind)
 			if (failed.kind === 'budget') {
 				// An explicit RunBudget is a caller-imposed hard stop, not routine
 				// exhaustion: the run cannot produce more output without spending
@@ -1416,7 +1424,6 @@ async function execute<I extends InputLike, O>(
 		}
 	} finally {
 		execution.signal.removeEventListener('abort', abortAgent)
-		execution.dispose()
 		if (agent.state.isStreaming) agent.abort()
 	}
 

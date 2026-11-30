@@ -761,6 +761,110 @@ describe('agent kernel', () => {
 		}
 	})
 
+	it.each([
+		['cancelled', { signal: AbortSignal.abort() }],
+		['timed_out', { policy: { deadlineMs: 0 } }],
+	] as const)('rejects a journal hit when already %s', async (kind, stop) => {
+		const db = openDb(directory)
+		const provider = registerFauxProvider({ api: 'agrt-journal-stop' })
+		try {
+			seedWork(db)
+			const verifyReadEvidence = vi.fn((output: Output) => ({
+				accepted: output,
+				rejected: [],
+			}))
+			const spec = makeSpec({ verifyReadEvidence })
+			const input = { chapter: 'ch01' }
+			const ctx = ctxFor(provider, { db })
+			provider.setResponses([
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+			])
+
+			const first = await runAgent(spec, input, ctx)
+			expect(first.status).toBe('ok')
+			verifyReadEvidence.mockClear()
+			expect(await runAgent(spec, input, ctx)).toMatchObject({
+				status: 'ok',
+				runId: first.runId,
+			})
+			expect(verifyReadEvidence).toHaveBeenCalledOnce()
+			verifyReadEvidence.mockClear()
+
+			await expect(
+				runAgent(spec, input, { ...ctx, ...stop }),
+			).rejects.toMatchObject({
+				kind,
+				code: kind,
+			})
+			expect(verifyReadEvidence).not.toHaveBeenCalled()
+			expect(provider.state.callCount).toBe(1)
+			expect(
+				db
+					.prepare('SELECT status, reason FROM agent_run WHERE reason = ?')
+					.get(kind),
+			).toMatchObject({ status: 'interrupted', reason: kind })
+		} finally {
+			provider.unregister()
+			db.close()
+		}
+	})
+
+	it('rejects a journal hit when the deadline expires during read verification', async () => {
+		const db = openDb(directory)
+		const provider = registerFauxProvider({ api: 'agrt-journal-read-deadline' })
+		try {
+			seedWork(db)
+			const execute = vi.fn(
+				async (callId: string, _args: unknown, _signal?: AbortSignal) => {
+					if (callId.startsWith('reuse-check-')) {
+						await vi.advanceTimersByTimeAsync(50)
+					}
+					return {
+						content: [{ type: 'text' as const, text: 'unchanged' }],
+						details: undefined,
+					}
+				},
+			)
+			const spec = makeSpec({
+				verifyReadsOnReuse: true,
+				tools: [
+					{
+						name: 'read_state',
+						label: 'read_state',
+						description: 'Read current state.',
+						parameters: obj({}),
+						execute,
+					},
+				],
+			})
+			const input = { chapter: 'ch01' }
+			const ctx = ctxFor(provider, { db })
+			provider.setResponses([
+				fauxAssistantMessage(fauxToolCall('read_state', {}), {
+					stopReason: 'toolUse',
+				}),
+				fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+					stopReason: 'toolUse',
+				}),
+			])
+			expect(await runAgent(spec, input, ctx)).toMatchObject({ status: 'ok' })
+
+			vi.useFakeTimers()
+			await expect(
+				runAgent(spec, input, { ...ctx, policy: { deadlineMs: 50 } }),
+			).rejects.toMatchObject({ kind: 'timed_out', code: 'timed_out' })
+			expect(execute).toHaveBeenCalledTimes(2)
+			expect(execute.mock.calls[1]?.[2]?.aborted).toBe(true)
+			expect(provider.state.callCount).toBe(2)
+		} finally {
+			vi.useRealTimers()
+			provider.unregister()
+			db.close()
+		}
+	})
+
 	it('reruns journal results when the same model switches endpoint routes', async () => {
 		const db = openDb(directory)
 		const provider = registerFauxProvider({ api: 'agrt-journal-endpoint' })

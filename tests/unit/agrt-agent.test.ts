@@ -20,8 +20,8 @@ import {
 	runStructured,
 	stubOldToolResults,
 } from '../../packages/creator/src/agent/index.js'
-import * as journal from '../../packages/creator/src/agent/journal.js'
 import { estimatedInputTokens } from '../../packages/creator/src/agent/input-budget'
+import * as journal from '../../packages/creator/src/agent/journal.js'
 import { initialAgentPayloadBudget } from '../../packages/creator/src/agent/kernel.js'
 import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {

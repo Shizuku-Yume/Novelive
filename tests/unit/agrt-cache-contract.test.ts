@@ -353,11 +353,7 @@ describe('journal cache output contract', () => {
 			const second = registerFauxProvider({ api: 'agrt-contract' })
 			try {
 				respondRepeatedly(second)
-				await runAgent(
-					rejecting,
-					{ chapter: 'ch01' },
-					ctxFor(second, { db }),
-				)
+				await runAgent(rejecting, { chapter: 'ch01' }, ctxFor(second, { db }))
 				expect(second.state.callCount).toBeGreaterThan(0)
 			} finally {
 				second.unregister()
@@ -440,7 +436,8 @@ describe('journal cache output contract', () => {
 							label: 'Read source',
 							description: 'Read a source page',
 							parameters: obj({ id: str() }),
-							execute: (callId, params) => execute(callId, params as { id: string }),
+							execute: (callId, params) =>
+								execute(callId, params as { id: string }),
 						},
 					],
 				})

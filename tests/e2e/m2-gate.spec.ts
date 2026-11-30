@@ -102,9 +102,7 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 	// first because the recorded gate consumed them ahead of the m2-gate
 	// rows for keys both fixtures carry (the painter briefs and redraws);
 	// gate-only rows keep their recorded order after them.
-	const cassetteDirectory = recording
-		? chatDirectory
-		: join(root, 'cassette')
+	const cassetteDirectory = recording ? chatDirectory : join(root, 'cassette')
 	if (!recording) {
 		await mkdir(cassetteDirectory, { recursive: true })
 		const rows = await Promise.all(

@@ -536,7 +536,9 @@ try {
 	// never re-recorded, so everything beyond the seeds is a row this flow
 	// recorded itself.
 	const seeded = new Set(seedRows)
-	const recorded = (await readFile(join(cassetteDirectory, 'cassette.jsonl'), 'utf8'))
+	const recorded = (
+		await readFile(join(cassetteDirectory, 'cassette.jsonl'), 'utf8')
+	)
 		.trim()
 		.split('\n')
 		.filter((line) => !seeded.has(line))

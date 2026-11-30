@@ -20,6 +20,7 @@ import {
 	runStructured,
 	stubOldToolResults,
 } from '../../packages/creator/src/agent/index.js'
+import { estimatedInputTokens } from '../../packages/creator/src/agent/input-budget'
 import * as journal from '../../packages/creator/src/agent/journal.js'
 import { initialAgentPayloadBudget } from '../../packages/creator/src/agent/kernel.js'
 import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
@@ -149,7 +150,7 @@ describe('agent kernel', () => {
 		await rm(directory, { recursive: true, force: true })
 	})
 
-	it('limits oversized initial evidence without dropping the task', async () => {
+	it('does not call the provider when initial evidence cannot fit', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-context-limit' })
 		try {
 			provider.setResponses([
@@ -159,28 +160,26 @@ describe('agent kernel', () => {
 			])
 			const ctx = ctxFor(provider)
 			const requests: string[] = []
-			const result = await runStructured(
-				makeSpec({
-					context: () => [
-						{ type: 'text', text: `p0001: ${'原文'.repeat(20_000)}` },
-					],
-					allowInitialContextTruncation: true,
-				}),
-				{ chapter: 'ch01' },
-				{
-					...ctx,
-					model: { ...ctx.model, contextWindow: 4096 },
-					stream(model, context, options) {
-						requests.push(JSON.stringify(context.messages))
-						return ctx.stream(model, context, options)
+			await expect(
+				runStructured(
+					makeSpec({
+						context: () => [
+							{ type: 'text', text: `p0001: ${'原文'.repeat(20_000)}` },
+						],
+					}),
+					{ chapter: 'ch01' },
+					{
+						...ctx,
+						model: { ...ctx.model, contextWindow: 4096 },
+						stream(model, context, options) {
+							requests.push(JSON.stringify(context.messages))
+							return ctx.stream(model, context, options)
+						},
 					},
-				},
-			)
-			expect(result.status).toBe('ok')
-			expect(Buffer.byteLength(requests[0])).toBeLessThan(15_000)
-			expect(requests[0]).toContain('Extract the preview.')
-			expect(requests[0]).toContain('p0001:')
-			expect(requests[0]).toContain('[context limited')
+				),
+			).rejects.toMatchObject({ code: 'context_limit' })
+			expect(requests).toEqual([])
+			expect(provider.state.callCount).toBe(0)
 		} finally {
 			provider.unregister()
 		}
@@ -211,19 +210,19 @@ describe('agent kernel', () => {
 					)
 					const sizes = results.map(({ content }) =>
 						content.reduce(
-							(bytes, block) =>
-								bytes +
-								(block.type === 'text' ? Buffer.byteLength(block.text) : 0),
+							(tokens, block) =>
+								tokens +
+								(block.type === 'text' ? estimatedInputTokens(block.text) : 0),
 							0,
 						),
 					)
 					expect(results.map(({ toolCallId }) => toolCallId).sort()).toEqual(
 						[...ids].sort(),
 					)
-					expect(Math.max(...sizes)).toBeLessThanOrEqual(8192)
-					expect(
-						sizes.reduce((sum, size) => sum + size, 0),
-					).toBeLessThanOrEqual(16_384)
+					// The window-derived allowance is the only quota: with a 4096
+					// window each 证据-note measures tens of thousands of tokens, so
+					// every result shrinks into the allowance and the omission is marked.
+					expect(Math.max(...sizes)).toBeLessThanOrEqual(4096)
 					expect(
 						results.some(({ content }) =>
 							content.some(
@@ -239,10 +238,11 @@ describe('agent kernel', () => {
 					)
 				},
 			])
+			const ctx = ctxFor(provider)
 			const result = await runAgent(
 				makeSpec({ tools: [read] }),
 				{ chapter: 'ch01' },
-				ctxFor(provider),
+				{ ...ctx, model: { ...ctx.model, contextWindow: 4096 } },
 			)
 			expect(result.status).toBe('ok')
 		} finally {
@@ -257,7 +257,7 @@ describe('agent kernel', () => {
 				evidencePage('source', ['work', id], 'source text. '.repeat(600))
 			provider.setResponses([
 				fauxAssistantMessage(
-					['first', 'second'].map((id) =>
+					['first', 'second', 'third', 'fourth'].map((id) =>
 						fauxToolCall('read_source', { id }, { id }),
 					),
 					{ stopReason: 'toolUse' },
@@ -269,12 +269,14 @@ describe('agent kernel', () => {
 					expect(results.map(({ toolCallId }) => toolCallId)).toEqual([
 						'first',
 						'second',
+						'third',
+						'fourth',
 					])
 					expect(results[0].content).toEqual([
 						{ type: 'text', text: expect.stringContaining('[context limited') },
 					])
 					expect(JSON.stringify(results[0].content)).not.toContain('ev:')
-					expect(results[1].content).toEqual(read('second').content)
+					expect(results.at(-1)?.content).toEqual(read('fourth').content)
 					return fauxAssistantMessage(
 						fauxToolCall('submit_preview', validArgs),
 						{ stopReason: 'toolUse' },
@@ -1623,6 +1625,51 @@ describe('length truncation recovery', () => {
 			)
 			expect(result.status).toBe('ok')
 			expect(provider.state.callCount).toBe(2)
+		} finally {
+			provider.unregister()
+		}
+	})
+})
+
+describe('wire output cap determinism', () => {
+	it('yields identical max_tokens for requests differing only in a volatile UUID', async () => {
+		const volumeIds = [
+			'joined-10713dca-c00d-4d90-a408-94fb02531583',
+			'joined-ffffffff-0000-4d90-a408-000000000000',
+			'joined-00000000-ffff-4d90-a408-ffffffffffff',
+		]
+		// Token counts of these equal-length identifiers legitimately differ
+		// under BPE; the wire output cap must not.
+		const provider = registerFauxProvider({ api: 'agrt-determinism' })
+		try {
+			const caps: (number | undefined)[] = []
+			for (const volumeId of volumeIds) {
+				provider.setResponses([
+					(_context, options) => {
+						caps.push(options?.maxTokens)
+						return fauxAssistantMessage(
+							fauxToolCall('submit_preview', validArgs),
+							{ stopReason: 'toolUse' },
+						)
+					},
+				])
+				const result = await runStructured(
+					makeSpec({
+						context: () => [
+							{
+								type: 'text',
+								text: `Chapter ${volumeId}-ch1, segment 1 of 1:\n[p0001] 正文。`,
+							},
+						],
+					}),
+					{ chapter: 'ch01' },
+					ctxFor(provider),
+				)
+				expect(result.status).toBe('ok')
+			}
+			expect(caps).toHaveLength(volumeIds.length)
+			expect(new Set(caps).size).toBe(1)
+			expect(caps[0]).toBeGreaterThan(0)
 		} finally {
 			provider.unregister()
 		}

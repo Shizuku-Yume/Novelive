@@ -159,6 +159,7 @@ export function imageModel(config: Config): Config['models']['image'] {
 			...(hit.model.nativeMaxEdge !== undefined
 				? { nativeMaxEdge: hit.model.nativeMaxEdge }
 				: {}),
+			...(hit.model.family !== undefined ? { family: hit.model.family } : {}),
 		}
 	}
 	return config.models.image

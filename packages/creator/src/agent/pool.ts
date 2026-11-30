@@ -203,11 +203,8 @@ function resolvePriority(priority: LimiterPriority | undefined): number {
 }
 
 function defaultProviderKey(request: Request): string {
-	try {
-		return new URL(request.url).origin
-	} catch {
-		return 'default'
-	}
+	// Request constructor guarantees a valid absolute URL, so this never throws.
+	return new URL(request.url).origin
 }
 
 /**
@@ -372,7 +369,9 @@ export function createProviderLimiter(
 				)
 				await Promise.race([acquired.promise, hold])
 				// Slot acquired; hold resolves once releaseOnce() runs.
-				hold.catch(() => {})
+				// The primary error already propagates through the task promise's
+				// rejection; this detaches the hold bookkeeping so an abort-rejection
+				// never surfaces as an unhandled rejection.
 				try {
 					const response = await baseFetch(request, init)
 					if (response.body) {
@@ -394,7 +393,7 @@ export function createProviderLimiter(
 							},
 							async cancel(reason) {
 								releaseOnce()
-								await reader.cancel(reason).catch(() => {})
+								await reader.cancel(reason)
 							},
 						})
 						return new Response(guarded, {

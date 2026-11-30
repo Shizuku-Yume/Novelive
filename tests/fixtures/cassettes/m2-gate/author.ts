@@ -35,7 +35,7 @@ const directory = import.meta.dirname
 // proposal/resolution/continuation, and the image redraws — all against the
 // two-scene chapter the spec seeds. The kernel-era scene.write requests embed
 // that two-scene context, so neither the legacy real-provider rows nor the
-// one-scene m2-revisions fallback can answer them. This author scripts every
+// one-scene m2-revisions cassette can answer them. This author scripts every
 // response in-process (synthetic, deterministic, no provider), then replays
 // the spec's model-driving steps against the same fixture project so the
 // recorded request identities match what the Electron run sends.

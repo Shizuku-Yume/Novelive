@@ -63,6 +63,18 @@ try {
 		recursive: true,
 		force: true,
 	})
+	// One cassette directory per run: the recording reuses the committed
+	// m2-revisions rows for the byte-identical painter and redraw requests by
+	// seeding them into the recording directory; the seeds are stripped back
+	// out once recording finishes so the committed cassette only carries the
+	// rows this flow records itself.
+	const seedRows = (await readFile(join(directory, 'cassette.jsonl'), 'utf8'))
+		.trim()
+		.split('\n')
+	await writeFile(
+		join(cassetteDirectory, 'cassette.jsonl'),
+		`${seedRows.join('\n')}\n`,
+	)
 
 	const fixture = await revisionProject(root, {
 		mode: 'strict',
@@ -112,7 +124,6 @@ try {
 				NL_REPLAY: 'record',
 				NL_CHAT_CASSETTE_DIR: cassetteDirectory,
 				NL_PRODUCTION_CASSETTE_DIR: cassetteDirectory,
-				NL_PRODUCTION_FALLBACK_DIR: directory,
 				NL_REPLAY_MISSING_LOG: missingLog,
 				NL_IMAGE_BASE_URL: relayUrl,
 				NL_IMAGE_API_KEY: 'synthetic-recording',
@@ -136,7 +147,7 @@ try {
 			models: {
 				...configuration.models,
 				// Every slot points at the mock relay: in record mode any request
-				// the production fallback cannot serve is forwarded to its slot's
+				// the seeded cassette rows cannot serve is forwarded to its slot's
 				// configured endpoint, so nothing may stay on the dead replay
 				// placeholder origin. Request identities scrub the origin, so the
 				// strict replay keys are unaffected.
@@ -344,7 +355,7 @@ try {
 					apiKey: 'synthetic-recording',
 				},
 				// The painter and visual-audit slots must stay on the mock relay
-				// for the same reason as the main phase: fallback misses forward.
+				// for the same reason as the main phase: cassette misses forward.
 				fast: {
 					...configuration.models.fast,
 					baseUrl: relayUrl,
@@ -520,6 +531,20 @@ try {
 	assert.ok(
 		imageCalls.length >= 2,
 		`expected at least 2 image calls, got ${imageCalls.length}`,
+	)
+	// Strip the seeded m2-revisions rows: rows the recording reused were
+	// never re-recorded, so everything beyond the seeds is a row this flow
+	// recorded itself.
+	const seeded = new Set(seedRows)
+	const recorded = (
+		await readFile(join(cassetteDirectory, 'cassette.jsonl'), 'utf8')
+	)
+		.trim()
+		.split('\n')
+		.filter((line) => !seeded.has(line))
+	await writeFile(
+		join(cassetteDirectory, 'cassette.jsonl'),
+		`${recorded.join('\n')}\n`,
 	)
 	console.log('M2 gate cassette recording complete.')
 } finally {

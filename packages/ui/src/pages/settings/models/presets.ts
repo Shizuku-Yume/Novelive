@@ -122,3 +122,33 @@ export function countConfiguredSlots(config: MaskedConfig): number {
 	}
 	return count
 }
+
+export interface CatalogCapabilities {
+	contextWindow: number | null
+	vision: boolean
+}
+
+/**
+ * Resolves text-model capabilities from the pi-ai builtin catalog through the
+ * creator runtime (explicit capability declaration, spec §2 — no model-name
+ * guessing). `null` means the catalog cannot determine the capability; the
+ * caller decides how to surface that (never a fabricated default).
+ */
+export async function resolveCatalogCapabilities(
+	model: string,
+	format: ModelProvider['format'],
+): Promise<CatalogCapabilities> {
+	const suggested = await window.novelive.call(
+		'model.suggestCatalogCapabilities',
+		{
+			model: model.trim(),
+			format,
+			compat: 'auto',
+		},
+	).promise
+	if (suggested === null) return { contextWindow: null, vision: false }
+	return {
+		contextWindow: suggested.contextWindow,
+		vision: suggested.vision === true,
+	}
+}

@@ -21,6 +21,10 @@ const revisionOutputSchema = obj({
 			issueIds: arr(str()),
 		}),
 	),
+	// The verifier replaces a fully applied edit set with the patched scene
+	// text; the accepted output — and therefore the journaled result — carries
+	// it, so the schema must admit it.
+	patch: opt(str()),
 })
 export type RevisionEdit = {
 	op: 'replace' | 'insertAfter' | 'delete'
@@ -99,6 +103,7 @@ export function revisionSpec(
 			'Repair exactly what the findings demand and submit the line edits through the submit_revision tool.',
 		tools: [],
 		output: revisionOutputSchema,
+		verifierVersion: '1',
 		verify: verifyRevision,
 		submissionMode: 'atomic',
 		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },

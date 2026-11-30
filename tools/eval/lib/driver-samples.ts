@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { isFsError } from '../../../packages/creator/src/fs-error'
 import type { SampleDefinition } from '../types'
 
 const SAMPLES_FILE = new URL('../samples.json', import.meta.url)
@@ -85,9 +86,8 @@ export async function verifySampleFile(
 	try {
 		bytes = await readFile(path)
 	} catch (error) {
-		throw new Error(
-			`Sample ${sample.id}: cannot read ${path} (${(error as NodeJS.ErrnoException).code})`,
-		)
+		const detail = isFsError(error) ? String(error.code) : String(error)
+		throw new Error(`Sample ${sample.id}: cannot read ${path} (${detail})`)
 	}
 	const digest = createHash('sha256').update(bytes).digest('hex')
 	if (digest !== sample.sha256)

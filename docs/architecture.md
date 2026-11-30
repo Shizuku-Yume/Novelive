@@ -10,7 +10,7 @@
   - **传输层**（`packages/creator/src/models/text`）：所有文本请求经 `createTextStream` 收口。模型能力取 pi-ai 内置 catalog——上下文窗口、输出上限、推理支持、`thinkingLevelMap` 与完整 `compat`（strict 模式、prompt cache key、思考格式、`maxTokens` 字段名）按配置的 wire format 继承，自定义与中转端点不因 provider 不匹配丢失能力；推理能力只来自 catalog，不做硬编码名单。供应商模型的 `vision` 标志从配置层贯通到解析后的连接，`visual` / `reviewer-visual` / `illustration-screening` 角色在配置解析时校验 `vision`，不支持图片的连接在配置层直接报错，请求时不强行伪造模态；对话若带图而连接不支持，则走“此连接看不到图”文本路径。
   - **缓存默认开启**：`cacheRetention` 默认 `'short'`（pi-ai 默认），全书稳定块所在 run（`writing.scene-write`、`writing.chapter-plan`、`synthesis.entity-card`、`import.screening`、`chat.main`）传 `'long'`（连接 `compat` 不支持长缓存保留时由 `createTextStream` 自动降级为 `'short'`）；每个 run 传稳定 `sessionId`（`workId:promptId:scopeKey`），anthropic 走 `cache_control` 断点与 message threads，openai 系走 `prompt_cache_key`。唯一例外是连通性探针（32 token，无可复用前缀）。
   - **Token 与输出长度**：输入估算用 pi-ai `estimateContextTokens`（以上一条响应的真实 usage 为锚，只估新增部分），溢出判定用 `isContextOverflow`；输出上限取 catalog/连接 `maxOutputTokens`，由 pi-ai `clampMaxTokensToContext` 收入上下文窗口。不再用字节数、字符数或窗口魔法除数充当 token 估算。
-  - **重试**：header 阶段的传输重试交给 pi-ai（`maxRetries` 默认 2，尊重 `Retry-After`）；流中断、空闲看门狗（90 秒无事件）与空响应在本轮无副作用（未向调用方流出任何事件）时整轮重发，默认最多 2 次。推理模型只输出思考未输出答案时，在输出上限内加倍 `maxTokens` 重试一次。瞬时失败不写进 `run journal` 作为终态。审核拦截按 `moderation` 错误码上抛给调用方处理，不与普通重试混用。
+  - **重试**：重试次数有一份端到端共享预算（`RunExecution`，默认上限 2），传输层、内核与调度器各自记账、嵌套不叠加，归属由 retry owner 决定（默认传输层；制作任务的阶段重试归调度器）。header 阶段的传输重试交给 pi-ai（`maxRetries` 默认 2，尊重 `Retry-After`）；流中断、空闲看门狗（90 秒无事件）与空响应在本轮无副作用（未向调用方流出任何事件）时整轮重发，默认最多 2 次。推理模型只输出思考未输出答案时，在输出上限内加倍 `maxTokens` 重试一次。瞬时失败不写进 `run journal` 作为终态。审核拦截按 `moderation` 错误码上抛给调用方处理，不与普通重试混用。
   - **图片传输**：图片 SDK 用 `maxRetries: 2` 与 90 秒超时（带显式 `RunBudget` 计量时外层 SDK 超时放宽至 600 秒以覆盖准入排队，单次底层请求仍受 90 秒超时约束）；图片下载按错误类别重试（连接失败、超时、429、5xx 最多 3 次，其余状态为终态），与是否计量无关。
   - **并发**：文本并发上限由设置「高级」里的 `production.textConcurrency` 配置（默认 6），图片并发沿用图片模型连接的 `concurrency` 配置。
 - **工程数据**：每个创作工程是一个独立文件夹，新建作品时由创作者选择位置（默认在 `文档/Novelive` 下），里面保存解包后的作品及创作专用数据（原文、任务记录、候选图、对话记录、用量记录）。作品内容是普通文件；任务状态、用量记录和对话记录存在工程里的一个 SQLite 数据库文件中，用 `node:sqlite` 在创作端 utility process 里读写（在 Electron 45.4.1 的 utility process 中 WAL 正常）。
@@ -52,7 +52,7 @@
 | 运行时 | Electron 稳定版（当前 45.x，内置 Node 24）；全部 ESM；TypeScript 严格模式；开发机 Node 24 |
 | 构建与打包 | electron-vite 构建主进程、预加载、界面和创作端入口（创作端入口 = main build 的第二个 rollup input，electron-vite 6 没有 `utility` 配置段）；electron-builder 打安装包，放大程序作为附带资源放进去 |
 | 包管理 | pnpm |
-| 界面 | React 19；React Router（hash 路由）；Zustand 管全局状态，其余用组件状态 |
+| 界面 | React 19；React Router（hash 路由）；组件状态加 `useSyncExternalStore` 订阅事件流，不引全局状态库 |
 | 样式 | CSS Modules 加 `tokens.css`；Stylelint 检查硬编码颜色（`tokens.css` 与播放器舞台除外） |
 | 国际化 | i18next + react-i18next，简体中文为源语言，文案按页面分命名空间；开发期只写简体中文，M5 发布前用模型翻译成繁体中文、英文、日文，再人工抽查 |
 | 字体 | fontsource 本地打包，离线可用 |
@@ -73,8 +73,8 @@
 
 - 主进程建好 MessagePort 通道后，把两端分别交给界面和创作端，之后消息直连，不经主进程转发。fork 创作端时主进程注入单调递增的 generation，命令和事件帧都带上，重连后界面丢弃 generation 不匹配的帧。
 - 预加载脚本用 `contextBridge` 只暴露一个有类型的 `window.novelive`，界面拿不到 Node 能力。
-- 消息分两类：命令（请求和响应）和事件（创作端主动推送），都用 pi-schema 定义，开发模式下在边界上校验。事件用统一 envelope `{seq, scope, scopeId, at, event}`，seq 在 scope 内单调；scope 词表最小集 `app`/`work`（M0 先用 `app`）。创作端为每个 scope 保留最近约 500 条内存 ring buffer，`events.list` 命令让界面断线后补漏，响应为 `{events[], latestSeq, gap, snapshot?}`；ring 溢出时返回 `gap` 加最新快照（`app` scope 快照含 `{ready, generation}`）。
-- 创作端给对话面板推送时，载荷是投影后的整条 assistant 消息快照加 headId，每 30–50ms 合一批；界面不自攒 delta，断线重放就是重放最近的快照帧。
+- 消息分两类：命令（请求和响应）和事件（创作端主动推送），都用 pi-schema 定义，开发模式下在边界上校验。事件用统一 envelope `{seq, scope, scopeId, at, event}`，seq 在 scope 内单调；scope 词表最小集 `app`/`work`（M0 先用 `app`）。创作端在内存里按条数（256 条）与字节数（1MB）上限保留最近的事件供回放，`events.list` 命令让界面断线后补漏，响应为 `{events[], latestSeq, gap, snapshot?}`；缓冲溢出时返回 `gap` 加最新快照（`app` scope 快照含 `{ready, generation}`）。
+- 创作端给对话面板推送时，载荷是投影后的整条 assistant 消息快照加 headId（每次流式更新推一帧）；界面不自攒 delta，断线重放就是重放最近的快照帧。
 - 主进程注册 `novelive://` 协议，读取应用缓存目录（M0 起）、工程文件夹（M1a 起）和作品包（M5 起）里的资源。
 - 创作端基础设施失败（进程退出、端口握手失败）连续 3 次后不再自动拉起，转崩溃横幅加手动重启；业务命令的错误不计入。制作长跑期间宿主按“有活跃 run”启停 `powerSaveBlocker` 防系统休眠，退出时清理。系统通知的标题和正文在主进程侧校验类型与长度并剥掉 HTML——通知文本来自模型输出；标题=事件，正文=作品名+章/阶段，正文长度上限 1000 字符。
 - 浏览器开发模式下由一个开发脚本把同一套命令和事件通过 WebSocket 暴露给界面，不进正式包。

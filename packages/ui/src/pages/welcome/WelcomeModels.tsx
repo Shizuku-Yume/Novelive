@@ -20,6 +20,7 @@ import {
 } from '../settings/ModelFields'
 import {
 	findAssignedModel,
+	resolveCatalogCapabilities,
 	toUpdateProviders,
 } from '../settings/models/presets'
 import { readableError } from '../settings/SettingsPage'
@@ -106,11 +107,8 @@ export function WelcomeModels({
 			if (kind === 'image') {
 				nextModels.push({ id, name: modelName, kind: 'image' })
 			} else {
-				const contextWindow = await window.novelive.call(
-					'model.suggestContextWindow',
-					{ model: modelName, format, compat: 'auto' },
-				).promise
-				if (contextWindow === null) {
+				const catalog = await resolveCatalogCapabilities(modelName, format)
+				if (catalog.contextWindow === null) {
 					throw {
 						code: 'invalid_config',
 						localized: true,
@@ -126,8 +124,8 @@ export function WelcomeModels({
 					id,
 					name: modelName,
 					kind: 'text',
-					...(vision ? { vision: true } : {}),
-					contextWindow,
+					...(vision || catalog.vision ? { vision: true } : {}),
+					contextWindow: catalog.contextWindow,
 				})
 			}
 			return id

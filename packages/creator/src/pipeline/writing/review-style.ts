@@ -59,6 +59,7 @@ export function styleSpec(): Omit<AgentSpec<StyleInput, StyleOutput>, 'scope'> {
 			'Review the prose style of the scene and submit the findings through the submit_style_review tool.',
 		tools: [],
 		output: styleOutputSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const lines = new Set(input.lineIds)
 			const accepted: StyleSubmission[] = []

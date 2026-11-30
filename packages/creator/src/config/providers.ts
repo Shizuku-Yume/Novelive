@@ -113,6 +113,7 @@ export async function migrateLegacyProviders(deps: {
 				kind: 'image',
 				quality: img.quality,
 				nativeMaxEdge: img.nativeMaxEdge,
+				...(img.family !== undefined ? { family: img.family } : {}),
 			}
 			provider.models.push(entry)
 		}

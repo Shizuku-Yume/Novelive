@@ -1,6 +1,9 @@
 import { readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+// Node 24 strips types at import time, so the plain packaging scripts share
+// the repository's single fs-error helper with the TypeScript sources.
+import { isFsError } from '../../packages/creator/src/fs-error.ts'
 
 const here = import.meta.dirname
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -11,7 +14,9 @@ async function manifestAt(directory) {
 		const file = await realpath(join(directory, 'package.json'))
 		return [dirname(file), JSON.parse(await read(file))]
 	} catch (error) {
-		if (error.code !== 'ENOENT') throw error
+		// A missing package.json means no manifest at this level; corrupt or
+		// unreadable manifests propagate.
+		if (!isFsError(error, 'ENOENT')) throw error
 	}
 }
 

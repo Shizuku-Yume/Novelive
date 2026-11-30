@@ -378,7 +378,6 @@ export function createCreatorRuntime(
 					// directory; the kernel cassettes are recorded normalized too.
 					normalizeIds: true,
 					...(directory ? { directory, reuseRecorded: true } : {}),
-					fallbackDirectory: process.env.NL_PRODUCTION_FALLBACK_DIR,
 				},
 				publish,
 				(active) => onActive(active),

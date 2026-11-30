@@ -82,16 +82,14 @@ export function parseCompareArgs(argv: readonly string[]): CliArgs {
 	}
 }
 
-/** Loads tools/eval/samples.json tolerantly (bare array or envelope). */
+/**
+ * Loads tools/eval/samples.json (bare array or envelope shape). The file
+ * ships with the repo; a missing or unreadable file is a hard error.
+ */
 export async function loadSampleDefinitions(
 	path: string,
 ): Promise<SampleDefinition[]> {
-	let parsed: unknown
-	try {
-		parsed = JSON.parse(await readFile(path, 'utf8'))
-	} catch {
-		return []
-	}
+	const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
 	if (Array.isArray(parsed)) return parsed as SampleDefinition[]
 	if (
 		parsed !== null &&
@@ -118,12 +116,7 @@ export async function loadReferenceBibles(
 		repoRoot,
 		'tests/fixtures/m1a-owner-book/whole-runs.json',
 	)
-	let parsed: unknown
-	try {
-		parsed = JSON.parse(await readFile(fixture, 'utf8'))
-	} catch {
-		return {}
-	}
+	const parsed: unknown = JSON.parse(await readFile(fixture, 'utf8'))
 	if (
 		parsed === null ||
 		typeof parsed !== 'object' ||

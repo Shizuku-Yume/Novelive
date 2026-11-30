@@ -54,6 +54,10 @@ const imageFields = {
 	retries: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 	quality: oneOf(['high', 'medium', 'low']),
 	nativeMaxEdge: oneOf([1536, 2048, 2560, 2816, 3840]),
+	// Wire-protocol family the image endpoint speaks — an explicit operator or
+	// preset declaration, never inferred from the hostname or model name. It
+	// selects the size/reference capability table in models/image/size.ts.
+	family: opt(oneOf(['openai', 'seedream'])),
 	postProcess: oneOf(['off', 'single', 'double']),
 	upscaleTier: oneOf(['anime', 'fast', 'detail']),
 }
@@ -148,6 +152,10 @@ export const providerModelSchema = obj({
 	),
 	quality: opt(imageFields.quality),
 	nativeMaxEdge: opt(imageFields.nativeMaxEdge),
+	// Image models may pin the wire-protocol family explicitly; text models
+	// never carry it. Same declaration semantics as the legacy image slot's
+	// family field (see imageFields).
+	family: imageFields.family,
 })
 
 function providerFields<K extends Record<string, Schema>>(key: K) {

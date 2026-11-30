@@ -3291,7 +3291,7 @@ test('major: true is capped by maxMajorCharacters even when many characters qual
 	expect(majors.map((c) => c.name)).toContain('Lead1')
 })
 
-test('writes an entity card even when starter excerpts do not fit the window', async () => {
+test('starter excerpts that do not fit the window surface a context_limit failure instead of silent degradation', async () => {
 	await seed(root)
 	using project = await Project.open(root)
 	const sourceIndex = new SourceIndex(project.database)
@@ -3310,29 +3310,15 @@ test('writes an entity card even when starter excerpts do not fit the window', a
 			chapterId,
 			paragraphId,
 		}))
+		// The verbatim excerpts are the single primary context: they do not fit
+		// this window, so the kernel fails the run as context_limit before any
+		// model call rather than silently degrading to a locator-only brief. If
+		// a request still fires, it must carry the full primary context — never
+		// a degraded variant.
 		provider.setResponses([
 			(context) => {
 				const request = JSON.stringify(context.messages)
-				expect(request).toContain('Current description: A stone tower.')
-				expect(request).toContain('Shore Road')
-				expect(request).toContain('Investigate the source text')
-				expect(request).not.toContain('filler passage')
-				const locator = /\[(c\d+) (p\d+)\]/.exec(request)
-				if (!locator) throw new Error('No source locator in fallback context')
-				const [, chapterId, paragraphId] = locator
-				return fauxAssistantMessage(
-					fauxToolCall('read_source', {
-						chapterId,
-						from: paragraphId,
-						to: paragraphId,
-					}),
-					{ stopReason: 'toolUse' },
-				)
-			},
-			(context) => {
-				expect(JSON.stringify(context.messages)).toContain(
-					'[p0001] The landmark p0001: filler passage',
-				)
+				expect(request).toContain('filler passage')
 				return fauxAssistantMessage(
 					fauxToolCall('submit_entity_card', {
 						aliases: [],
@@ -3384,10 +3370,11 @@ test('writes an entity card even when starter excerpts do not fit the window', a
 					),
 			},
 		)
-		expect(result.failures).toEqual([])
-		expect(result.entries).toMatchObject([
-			{ entityId: 'tower', partial: false },
+		expect(result.failures).toMatchObject([
+			{ entityId: 'tower', status: 'error' },
 		])
+		expect(result.failures[0]?.reason).toContain('context_limit')
+		expect(result.entries).toEqual([])
 	} finally {
 		provider.unregister()
 	}

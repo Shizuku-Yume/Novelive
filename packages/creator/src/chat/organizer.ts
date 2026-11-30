@@ -133,6 +133,7 @@ const rulesSpec: Omit<
 		'Distill the creator edits into standing rule drafts and submit them through the submit_rule_drafts tool.',
 	tools: [],
 	output: rulesOutputSchema,
+	verifierVersion: '1',
 	verify: (output, input) => {
 		const chapters = new Set(input.chapterIds)
 		const existing = new Set(

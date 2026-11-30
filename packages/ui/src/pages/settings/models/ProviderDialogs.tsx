@@ -23,7 +23,11 @@ import { scoped } from '../../../i18n'
 import { ApiKeyInput, formatOptions } from '../ModelFields'
 import { type ReadableError, readableError } from '../SettingsPage'
 import styles from './ModelSettings.module.css'
-import { defaultImageMaxEdge, defaultImageQuality } from './presets'
+import {
+	defaultImageMaxEdge,
+	defaultImageQuality,
+	resolveCatalogCapabilities,
+} from './presets'
 
 const t = scoped('settings')
 
@@ -154,6 +158,7 @@ export function AddProviderModal({
 
 type ImageQuality = MaskedConfig['models']['image']['quality']
 type ImageMaxEdge = MaskedConfig['models']['image']['nativeMaxEdge']
+type ImageFamily = NonNullable<MaskedConfig['models']['image']['family']>
 
 export function EditModelModal({
 	open,
@@ -183,6 +188,7 @@ export function EditModelModal({
 	const [quality, setQuality] = useState<ImageQuality>(defaultQuality)
 	const [nativeMaxEdge, setNativeMaxEdge] =
 		useState<ImageMaxEdge>(defaultNativeMaxEdge)
+	const [family, setFamily] = useState<ImageFamily>('openai')
 	const [error, setError] = useState<ReadableError>()
 	const suggestRevision = useRef(0)
 
@@ -197,21 +203,35 @@ export function EditModelModal({
 		setMaxOutputTokens(editing?.maxOutputTokens?.toString() ?? '')
 		setQuality(editing?.quality ?? defaultQuality)
 		setNativeMaxEdge(editing?.nativeMaxEdge ?? defaultNativeMaxEdge)
+		setFamily(
+			editing?.kind === 'image' ? (editing.family ?? 'openai') : 'openai',
+		)
 		setError(undefined)
 	}, [open, editing, defaultQuality, defaultNativeMaxEdge])
-	async function suggestContext(modelName: string) {
+	async function suggestCapabilities(modelName: string) {
 		const trimmed = modelName.trim()
 		if (!trimmed || kind !== 'text') return
 		const current = ++suggestRevision.current
-		const value = await window.novelive.call('model.suggestContextWindow', {
-			model: trimmed,
-			format: provider.format,
-			compat: 'auto',
-		}).promise
+		const value = await window.novelive.call(
+			'model.suggestCatalogCapabilities',
+			{
+				model: trimmed,
+				format: provider.format,
+				compat: 'auto',
+			},
+		).promise
 		if (value !== null && current === suggestRevision.current) {
-			setContextWindow((existing) =>
-				existing.trim() ? existing : String(value),
-			)
+			if (value.contextWindow !== null) {
+				setContextWindow((existing) =>
+					existing.trim() ? existing : String(value.contextWindow),
+				)
+			}
+			// Vision is an explicit catalog capability: prefill the checkbox
+			// only for models the catalog declares vision-capable (spec §2 —
+			// no model-name guessing).
+			if (!editing && value.vision === true) {
+				setVision(true)
+			}
 		}
 	}
 
@@ -224,15 +244,16 @@ export function EditModelModal({
 		setError(undefined)
 		try {
 			const parsedContext = parseOptionalInt(contextWindow, 4096)
-			const suggested =
-				kind === 'text' && parsedContext === null
-					? await window.novelive.call('model.suggestContextWindow', {
-							model: trimmedName,
-							format: provider.format,
-							compat: 'auto',
-						}).promise
+			const catalog =
+				kind === 'text'
+					? await resolveCatalogCapabilities(trimmedName, provider.format)
 					: null
-			if (suggested === null && kind === 'text' && parsedContext === null) {
+			if (
+				kind === 'text' &&
+				parsedContext === null &&
+				catalog !== null &&
+				catalog.contextWindow === null
+			) {
 				setError({
 					code: 'invalid_config',
 					message: t('无法确定该模型的上下文长度，请手动填写。'),
@@ -240,7 +261,9 @@ export function EditModelModal({
 				return
 			}
 			const resolvedContext =
-				kind === 'text' ? (parsedContext ?? suggested) : null
+				kind === 'text'
+					? (parsedContext ?? catalog?.contextWindow ?? null)
+					: null
 			const next: ProviderModel =
 				kind === 'image'
 					? {
@@ -250,13 +273,14 @@ export function EditModelModal({
 							kind: 'image',
 							quality,
 							nativeMaxEdge,
+							family,
 						}
 					: {
 							id: editing?.id ?? crypto.randomUUID(),
 							name: trimmedName,
 							...(label.trim() ? { label: label.trim() } : {}),
 							kind: 'text',
-							...(vision ? { vision: true } : {}),
+							...(vision || catalog?.vision === true ? { vision: true } : {}),
 							contextWindow: resolvedContext,
 							maxOutputTokens: parseOptionalInt(maxOutputTokens, 1),
 						}
@@ -321,14 +345,14 @@ export function EditModelModal({
 								placeholder={
 									kind === 'image'
 										? 'gpt-image-2.6-sunburst'
-										: 'deepseek-v4.1-flash / gemini-3.8-flash'
+										: 'devin-swe-2-1 / deepseek-v4.1-flash'
 								}
 								onChange={(value) => {
 									suggestRevision.current++
 									setName(value)
 								}}
 								onBlur={() => {
-									suggestContext(name).catch((failure: unknown) => {
+									suggestCapabilities(name).catch((failure: unknown) => {
 										setError(readableError(failure))
 									})
 								}}
@@ -413,6 +437,28 @@ export function EditModelModal({
 									onChange={(value) =>
 										setNativeMaxEdge(Number(value) as ImageMaxEdge)
 									}
+								/>
+							</div>
+							<div className={styles.tooltipField}>
+								<span
+									className={`label-caps label-caps-zh ${styles.tooltipFieldLabel}`}
+								>
+									{t('接口协议')}
+									<InfoTooltip
+										label={t('接口协议说明')}
+										text={t(
+											'接口使用 OpenAI 图片协议还是 seedream 协议，按供应商文档选择。',
+										)}
+									/>
+								</span>
+								<Select
+									aria-label={t('接口协议')}
+									value={family}
+									options={[
+										{ value: 'openai', label: 'OpenAI images' },
+										{ value: 'seedream', label: 'seedream' },
+									]}
+									onChange={(value) => setFamily(value as ImageFamily)}
 								/>
 							</div>
 						</>
@@ -510,16 +556,19 @@ export function FetchModelsModal({
 							nativeMaxEdge: defaultImageMaxEdge,
 						}
 					}
-					const contextWindow = await window.novelive.call(
-						'model.suggestContextWindow',
-						{ model: item.id, format: provider.format, compat: 'auto' },
-					).promise
+					const catalog = await resolveCatalogCapabilities(
+						item.id,
+						provider.format,
+					)
 					return {
 						id: crypto.randomUUID(),
 						name: item.id,
 						...(item.label ? { label: item.label } : {}),
 						kind: 'text' as const,
-						...(contextWindow !== null ? { contextWindow } : {}),
+						...(catalog.vision ? { vision: true } : {}),
+						...(catalog.contextWindow !== null
+							? { contextWindow: catalog.contextWindow }
+							: {}),
 					}
 				}),
 			)

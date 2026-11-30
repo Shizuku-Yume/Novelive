@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { type ChapterRef, projectFiles } from '@novelive/format/model'
+import { isFsError } from '../fs-error'
 import { Project } from './index'
 import { chapterStates, isChapterPublished } from './publication'
 import { resolveBible, resolveRegistry } from './series/resolve'
@@ -161,7 +162,7 @@ export async function loadPlayerChapter(
 			try {
 				bytes = await project.readFile(entry.path)
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') return missing()
+				if (isFsError(error, 'ENOENT')) return missing()
 				throw error
 			}
 			const hash = createHash('sha256').update(bytes).digest('hex')

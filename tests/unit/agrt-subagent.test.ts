@@ -394,7 +394,13 @@ test('a read page omitted from the model context cannot support a claim', async 
 				async execute(...args) {
 					const result = await read.execute(...args)
 					const page = result.content[0]
-					if (page.type === 'text') page.text += 'x'.repeat(10_000)
+					if (page.type === 'text')
+						// Varied CJK filler: BPE cannot compress it the way a repeated
+						// ASCII run is, so its measured cost stays proportional to its
+						// length and the page exceeds the window-derived allowance.
+						page.text += Array.from({ length: 10_000 }, (_, i) =>
+							String.fromCharCode(0x4e00 + ((i * 131) % 2000)),
+						).join('')
 					return result
 				},
 			},

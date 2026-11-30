@@ -7,9 +7,15 @@ import type { MaskedConfig } from '../../config'
 import type { CommandError } from '../../contract'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
 import { imageDownloadUpstream } from './download'
-import { imageProvider, imageSize } from './size'
+import { imageSize, resolveImageCapabilities } from './size'
 
-export { imageProvider, imageReferenceLimit, imageSize } from './size'
+export type { ImageCapabilities, ImageFamily } from './size'
+export {
+	imageCapabilities,
+	imageReferenceLimit,
+	imageSize,
+	resolveImageCapabilities,
+} from './size'
 export type ImageConfig = Omit<
 	MaskedConfig['models']['image'],
 	'apiKeyMasked'
@@ -142,8 +148,8 @@ export async function testImage(
 	for (const capability of ['generate', 'transparent', 'edit'] as const) {
 		try {
 			options.signal?.throwIfAborted()
-			const provider = imageProvider(config.baseUrl, config.model)
-			const seedream = provider !== 'openai'
+			const caps = resolveImageCapabilities(config.family)
+			const seedream = caps.family === 'seedream'
 			const client = new OpenAI({
 				baseURL: config.baseUrl,
 				apiKey: config.apiKey,
@@ -151,7 +157,7 @@ export async function testImage(
 				maxRetries: 2,
 				timeout: 90000,
 			})
-			const { width, height } = imageSize(provider, config.nativeMaxEdge)
+			const { width, height } = imageSize(caps, config.nativeMaxEdge)
 			const common = {
 				model: config.model,
 				prompt: imagePrompts[capability],

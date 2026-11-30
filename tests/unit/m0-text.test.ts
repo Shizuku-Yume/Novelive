@@ -12,6 +12,7 @@ import { obj } from '@earendil-works/pi-schema'
 import { describe, expect, it, vi } from 'vitest'
 import {
 	buildTextModel,
+	catalogCapabilities,
 	createTextStream,
 	suggestContextWindow,
 	testTextConnection,
@@ -240,6 +241,17 @@ describe('M0 text model adapter', () => {
 		).toBe(8192)
 		expect(
 			suggestContextWindow({ ...options, model: 'fixture-private' }),
+		).toBeNull()
+		// Catalog capabilities are the explicit declaration surface behind
+		// model.suggestCatalogCapabilities: whitelisted vision models report
+		// vision, non-catalog models report null so callers fall back to
+		// user-declared config instead of name guessing.
+		expect(catalogCapabilities(options)).toEqual({
+			contextWindow: suggestContextWindow(options),
+			vision: true,
+		})
+		expect(
+			catalogCapabilities({ ...options, model: 'fixture-private' }),
 		).toBeNull()
 		expect(() =>
 			buildTextModel({ ...options, model: 'fixture-private' }),
@@ -672,14 +684,21 @@ describe('M0 text model adapter', () => {
 				{ headers: { 'content-type': 'text/event-stream' } },
 			)
 		})
-		const supported = buildTextModel({
+		const base = buildTextModel({
 			...configured,
 			model: 'devin-swe-2-1',
 			contextWindow: 32_768,
 		})
+		// Long-retention support is an explicit capability declaration on the
+		// model compat — the only source after endpoint/model-name sniffing was
+		// removed — so both cases pin it directly.
+		const supported = {
+			...base,
+			compat: { ...base.compat, supportsLongCacheRetention: true },
+		}
 		const unsupported = {
-			...supported,
-			compat: { ...supported.compat, supportsLongCacheRetention: false },
+			...base,
+			compat: { ...base.compat, supportsLongCacheRetention: false },
 		}
 		for (const model of [supported, unsupported]) {
 			await createTextStream({ fetch, turnRetries: 0 })(

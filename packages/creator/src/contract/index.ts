@@ -157,6 +157,15 @@ export const commands = {
 		input: textCatalogSchema,
 		output: nullable(int({ minimum: 4096 })),
 	},
+	'model.suggestCatalogCapabilities': {
+		input: textCatalogSchema,
+		output: nullable(
+			obj({
+				contextWindow: nullable(int({ minimum: 4096 })),
+				vision: nullable(lit(true)),
+			}),
+		),
+	},
 	'model.fetchProviderModels': {
 		input: obj({ providerId: str({ minLength: 1 }) }),
 		output: obj({

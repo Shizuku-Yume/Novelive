@@ -137,7 +137,7 @@ async function launch(
 
 test.describe('M4 longform and queue', () => {
 	test('EPUB screening survives reopening and saves a manually overridden illustration', async () => {
-		test.setTimeout(65_000)
+		test.setTimeout(120_000)
 		const root = await mkdtemp(join(homedir(), '.m4-epub-screening-'))
 		try {
 			const folder = join(root, 'projects')
@@ -151,9 +151,14 @@ test.describe('M4 longform and queue', () => {
 				await importBook(app, page, source, folder)
 				await page.getByRole('button', { name: '跳过核对' }).click()
 				await page.getByRole('button', { name: '开始制作' }).click()
+				// Preparation is gated on the epub-screening cassette, whose four
+				// full-image rows stream at the harness-artificial NL_REPLAY_DELAY_MS
+				// per KiB (10+ seconds of mandatory latency inside preparation alone),
+				// so the visual-gate link can legitimately take most of a minute to
+				// appear on a loaded machine.
 				await page
 					.getByRole('link', { name: '选择主视觉' })
-					.click({ timeout: 30_000 })
+					.click({ timeout: 60_000 })
 				await expect(
 					page.getByRole('radio', { name: 'EPUB 参考方案' }),
 				).toBeVisible()

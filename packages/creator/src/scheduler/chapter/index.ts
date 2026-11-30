@@ -214,7 +214,7 @@ type TaskRow = {
 	run_id: string | null
 	framingRecovery?: string
 }
-type Inflight = { runId: string; controller: AbortController }
+type Inflight = { runId: string; controller: AbortController; weight?: number }
 const budgetRefusal = (error: Error) =>
 	error instanceof SpendBudgetError || error.cause instanceof SpendBudgetError
 
@@ -343,7 +343,9 @@ export class ChapterScheduler {
 	}
 
 	setImageConcurrency(limit: number) {
+		const previous = this.imageConcurrency
 		this.imageConcurrency = limit
+		if (limit > previous) this.pump()
 	}
 
 	start(
@@ -830,18 +832,24 @@ export class ChapterScheduler {
 		// of concurrent generations within imageConcurrency. The weight is capped
 		// at the concurrency itself: a degenerate concurrency-1 configuration
 		// must not starve base tasks forever — they draw one candidate instead.
+		// In-flight tasks keep the weight recorded when they started so a
+		// hot-reload of imageConcurrency does not retroactively re-weight them.
 		const baseWeight = Math.min(2, Math.max(1, this.imageConcurrency))
-		const weight = `(SELECT CASE WHEN a2.base_key IS NULL THEN ${baseWeight} ELSE 1 END FROM asset a2
-			WHERE a2.work_id = t.work_id AND a2.asset_key = t.ref_id)`
+		const running = this.all<{ task_id: string; weight: number }>(
+			`SELECT t.task_id,
+				CASE WHEN a.base_key IS NULL THEN ${baseWeight} ELSE 1 END AS weight
+			FROM task t
+			JOIN asset a ON a.work_id = t.work_id AND a.asset_key = t.ref_id
+			WHERE t.kind = 'image' AND t.status = 'running' AND (? IS NULL OR t.work_id = ?)`,
+			workId,
+			workId,
+		)
 		let slots =
 			this.imageConcurrency -
-			Number(
-				this.get<{ n: number }>(
-					`SELECT COALESCE(SUM(${weight}), 0) AS n FROM task t
-					WHERE t.kind = 'image' AND t.status = 'running' AND (? IS NULL OR t.work_id = ?)`,
-					workId,
-					workId,
-				)?.n,
+			running.reduce(
+				(sum, row) =>
+					sum + (this.inflight.get(row.task_id)?.weight ?? row.weight),
+				0,
 			)
 		const queued = this.all<
 			TaskRow & { base_status: string | null; weight: number }
@@ -862,13 +870,15 @@ export class ChapterScheduler {
 		for (const task of queued) {
 			if (slots < task.weight) break
 			slots -= task.weight
-			this.launch(task, () =>
-				this.runImage(task, task.base_status === 'placeholder'),
+			this.launch(
+				task,
+				() => this.runImage(task, task.base_status === 'placeholder'),
+				task.weight,
 			)
 		}
 	}
 
-	private launch(task: TaskRow, body: () => Promise<void>) {
+	private launch(task: TaskRow, body: () => Promise<void>, weight?: number) {
 		const runId = randomUUID()
 		const controller = new AbortController()
 		const kind = task.kind
@@ -924,7 +934,7 @@ export class ChapterScheduler {
 			}
 		})
 		task.run_id = runId
-		this.inflight.set(task.task_id, { runId, controller })
+		this.inflight.set(task.task_id, { runId, controller, weight })
 		const done = body()
 			.catch(() => undefined)
 			.finally(() => {

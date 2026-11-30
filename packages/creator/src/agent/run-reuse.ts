@@ -55,7 +55,7 @@ export function cachedEvidenceIsValid<O>(
 export function wrapReadTools(
 	tools: readonly AgentTool<object, unknown>[],
 	verifyReadsOnReuse: boolean | undefined,
-	reads: Map<string, ToolRead>,
+	reads: () => Map<string, ToolRead>,
 ): AgentTool<object, unknown>[] {
 	if (!verifyReadsOnReuse) return [...tools]
 	return tools.map(
@@ -63,7 +63,7 @@ export function wrapReadTools(
 			...tool,
 			execute: async (toolCallId, params, signal, onUpdate) => {
 				const read = (digest: string) =>
-					reads.set(toolCallId, {
+					reads().set(toolCallId, {
 						tool: tool.name,
 						args: params as InputLike,
 						digest,

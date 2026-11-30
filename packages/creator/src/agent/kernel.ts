@@ -270,10 +270,27 @@ async function executeWithPolicy<I extends InputLike, O>(
 			details: { args: params },
 		}),
 	}
+	const createAttemptState = () => ({
+		providerTurns: 0,
+		toolCalls: 0,
+		textReminders: 0,
+		forcedStrikes: 0,
+		forcedTurns: 0,
+		reads: new Map<string, ToolRead>(),
+		evidenceByCall: new Map<string, string>(),
+		visibleEvidence: new Set<string>(),
+		finish: new FinishState<O>(),
+	})
+	let attempt = createAttemptState()
 	// Opted-in reads are fingerprinted into their tool_result events so a later
-	// reuse can confirm the project state this run saw has not changed.
-	const reads = new Map<string, ToolRead>()
-	const readTools = wrapReadTools(spec.tools, spec.verifyReadsOnReuse, reads)
+	// reuse can confirm the project state this run saw has not changed. The
+	// reads map is resolved per call: a full kernel retry swaps the attempt
+	// state, and executions after it must fingerprint into the fresh map.
+	const readTools = wrapReadTools(
+		spec.tools,
+		spec.verifyReadsOnReuse,
+		() => attempt.reads,
+	)
 	const allTools: AgentTool<object, unknown>[] = [...readTools, finishTool]
 	const systemContent = renderSystem(spec.system(input))
 	const initialUser: AgentMessage = {
@@ -289,18 +306,11 @@ async function executeWithPolicy<I extends InputLike, O>(
 			: spec.budget.turns
 	const supportsForcedTool =
 		execution.policy.capabilities?.forced_tool !== false
-	let providerTurns = 0
+	let completedRunTurns = 0
 	let retries = 0
-	let toolCalls = 0
-	let textReminders = 0
-	let forcedStrikes = 0
-	let forcedTurns = 0
-	const finish = new FinishState<O>()
 	const atomicSubmission = spec.submissionMode === 'atomic'
 	let failure: Failure | null = null
-	const forced = () => providerTurns >= effectiveTurnLimit
-	const evidenceByCall = new Map<string, string>()
-	const visibleEvidence = new Set<string>()
+	const forced = () => attempt.providerTurns >= effectiveTurnLimit
 
 	// Requests pass through this wrapper: it clamps maxTokens against the real
 	// context measurement and switches to the provider-native forced tool choice
@@ -314,7 +324,7 @@ async function executeWithPolicy<I extends InputLike, O>(
 		context: TranscriptContext,
 		options?: SimpleStreamOptions,
 	): AssistantMessageEventStream => {
-		const forceNow = forced() || (structured && providerTurns === 0)
+		const forceNow = forced() || (structured && attempt.providerTurns === 0)
 		const baseRequested =
 			(forced()
 				? (spec.budget.forcedOutputTokens ?? spec.budget.outputTokens)
@@ -346,11 +356,11 @@ async function executeWithPolicy<I extends InputLike, O>(
 			return rejected
 		}
 		if (fitted.context !== context) emit('compact', { reason: 'input_quota' })
-		if (spec.verifyReadEvidence && evidenceByCall.size) {
+		if (spec.verifyReadEvidence && attempt.evidenceByCall.size) {
 			for (const message of fitted.context.messages) {
 				if (message.role !== 'toolResult' || message.isError) continue
-				const evidenceId = evidenceByCall.get(message.toolCallId)
-				if (!evidenceId || visibleEvidence.has(evidenceId)) continue
+				const evidenceId = attempt.evidenceByCall.get(message.toolCallId)
+				if (!evidenceId || attempt.visibleEvidence.has(evidenceId)) continue
 				if (
 					!message.content.some(
 						(part) =>
@@ -359,7 +369,7 @@ async function executeWithPolicy<I extends InputLike, O>(
 					)
 				)
 					continue
-				visibleEvidence.add(evidenceId)
+				attempt.visibleEvidence.add(evidenceId)
 			}
 		}
 		const maxTokens = Math.min(
@@ -411,7 +421,7 @@ async function executeWithPolicy<I extends InputLike, O>(
 			}
 			if (
 				structured &&
-				providerTurns === 0 &&
+				attempt.providerTurns === 0 &&
 				toolCall.name !== finishToolName
 			) {
 				return {
@@ -422,14 +432,14 @@ async function executeWithPolicy<I extends InputLike, O>(
 			if (
 				toolCall.name !== finishToolName &&
 				execution.policy.maxToolCalls !== undefined &&
-				toolCalls >= execution.policy.maxToolCalls
+				attempt.toolCalls >= execution.policy.maxToolCalls
 			) {
 				return {
 					block: true,
 					reason: `已达工具调用上限（${execution.policy.maxToolCalls}）：请直接调用 ${finishToolName} 提交当前已完成的结果。`,
 				}
 			}
-			if (toolCall.name !== finishToolName) toolCalls++
+			if (toolCall.name !== finishToolName) attempt.toolCalls++
 			return undefined
 		}
 		agent.afterToolCall = async ({ toolCall, result, isError }) =>
@@ -438,8 +448,8 @@ async function executeWithPolicy<I extends InputLike, O>(
 					spec,
 					input,
 					validator,
-					state: finish,
-					visibleEvidence,
+					state: attempt.finish,
+					visibleEvidence: attempt.visibleEvidence,
 					emit,
 				},
 				toolCall,
@@ -448,7 +458,7 @@ async function executeWithPolicy<I extends InputLike, O>(
 			)
 		agent.finishTurn = ({ message, toolResults }) => {
 			if (message.role !== 'assistant') return undefined
-			recorder.recordRequest(message, providerTurns + 1)
+			recorder.recordRequest(message, completedRunTurns + 1)
 			if (message.stopReason === 'error' || message.stopReason === 'aborted') {
 				if (isModeration(message)) {
 					failure = { kind: 'policy', message }
@@ -468,21 +478,22 @@ async function executeWithPolicy<I extends InputLike, O>(
 				return undefined
 			}
 			const wasForced = forced()
-			providerTurns++
-			if (finish.finishSucceeded) return { action: 'end' }
+			attempt.providerTurns++
+			completedRunTurns++
+			if (attempt.finish.finishSucceeded) return { action: 'end' }
 			if (wasForced) {
 				// The forced phase gets a bounded number of extra turns to land the
 				// final submission; it can never run away, since every request
 				// forces the finish tool.
-				forcedTurns++
-				if (forcedTurns >= 2) return { action: 'end' }
+				attempt.forcedTurns++
+				if (attempt.forcedTurns >= 2) return { action: 'end' }
 			}
 			const calledFinish = message.content.some(
 				(part) => part.type === 'toolCall' && part.name === finishToolName,
 			)
 			if (message.stopReason === 'length' && !calledFinish) {
-				if (!wasForced || forcedStrikes < 1) {
-					if (wasForced) forcedStrikes++
+				if (!wasForced || attempt.forcedStrikes < 1) {
+					if (wasForced) attempt.forcedStrikes++
 					agent.steer(
 						reminderMessage(
 							'Your output was cut off at the token limit. ' +
@@ -496,8 +507,8 @@ async function executeWithPolicy<I extends InputLike, O>(
 				return { action: 'end' }
 			}
 			if (!calledFinish && !forced()) {
-				const remaining = spec.budget.turns - providerTurns
-				if (remaining > 0 && providerTurns >= spec.budget.softAt) {
+				const remaining = spec.budget.turns - attempt.providerTurns
+				if (remaining > 0 && attempt.providerTurns >= spec.budget.softAt) {
 					agent.steer(
 						reminderMessage(
 							`剩余 ${remaining} 轮，开始收尾：尽快通过 ${finishToolName} 提交已完成的结果。`,
@@ -521,11 +532,11 @@ async function executeWithPolicy<I extends InputLike, O>(
 				return undefined
 			}
 			if (!calledFinish && !forced()) {
-				textReminders++
+				attempt.textReminders++
 				// Plain-text turns never end the run on their own: the model must
 				// submit through the finish tool, and the forced phase after the
 				// budget is what guarantees termination.
-				if (textReminders <= 2)
+				if (attempt.textReminders <= 2)
 					agent.steer(
 						reminderMessage(
 							`Submit your result by calling the ${finishToolName} tool. ` +
@@ -557,14 +568,14 @@ async function executeWithPolicy<I extends InputLike, O>(
 						evidenceId,
 					)
 				)
-					evidenceByCall.set(event.toolCallId, evidenceId)
+					attempt.evidenceByCall.set(event.toolCallId, evidenceId)
 				recorder.recordToolResult(
 					event.toolName,
 					event.isError,
 					event.durationMs,
 					event.toolCallId,
 					typeof evidenceId === 'string' ? evidenceId : undefined,
-					reads.get(event.toolCallId),
+					attempt.reads.get(event.toolCallId),
 				)
 			}
 		})
@@ -585,7 +596,7 @@ async function executeWithPolicy<I extends InputLike, O>(
 		for (;;) {
 			throwIfInterrupted()
 			await agent.prompt([initialUser])
-			if (finish.finishSucceeded) break
+			if (attempt.finish.finishSucceeded) break
 			const failed = failure as Failure | null
 			failure = null
 			if (!failed) {
@@ -633,7 +644,7 @@ async function executeWithPolicy<I extends InputLike, O>(
 				!alreadyExhaustedTransport &&
 				kernelMayRetry &&
 				isRetryableAssistantError(failedMessage) &&
-				finish.finishAttempts === 0 &&
+				attempt.finish.finishAttempts === 0 &&
 				retries < execution.maxRetries &&
 				!execution.cancelled() &&
 				!execution.timedOut() &&
@@ -649,6 +660,7 @@ async function executeWithPolicy<I extends InputLike, O>(
 					owner: 'kernel',
 					reason: failedMessage.errorMessage ?? '',
 				})
+				attempt = createAttemptState()
 				agent = createAgent()
 				continue
 			}
@@ -668,16 +680,16 @@ async function executeWithPolicy<I extends InputLike, O>(
 		if (agent.state.isStreaming) agent.abort()
 	}
 
-	const unresolved: Issue[] = [...finish.issues]
+	const unresolved: Issue[] = [...attempt.finish.issues]
 	if (
-		finish.values.length > 0 &&
-		(finish.finishSucceeded || spec.onExhausted === 'finalize')
+		attempt.finish.values.length > 0 &&
+		(attempt.finish.finishSucceeded || spec.onExhausted === 'finalize')
 	) {
-		let merged: unknown = finish.values[0]
-		for (const value of finish.values.slice(1))
+		let merged: unknown = attempt.finish.values[0]
+		for (const value of attempt.finish.values.slice(1))
 			merged = mergeOutput(merged, value)
 		const value = merged as O
-		if (finish.finishSucceeded && unresolved.length === 0) {
+		if (attempt.finish.finishSucceeded && unresolved.length === 0) {
 			finalize('ok', JSON.stringify(value))
 			return { status: 'ok', value, runId }
 		}
@@ -685,8 +697,8 @@ async function executeWithPolicy<I extends InputLike, O>(
 		return { status: 'partial', value, unresolved, runId }
 	}
 	const reason =
-		finish.finishAttempts > 0
-			? `output never passed verification after ${finish.finishAttempts} submissions`
+		attempt.finish.finishAttempts > 0
+			? `output never passed verification after ${attempt.finish.finishAttempts} submissions`
 			: `turn budget exhausted before any ${finishToolName} submission`
 	finalize('escalated', undefined, JSON.stringify(unresolved), reason)
 	return { status: 'escalated', reason, runId }

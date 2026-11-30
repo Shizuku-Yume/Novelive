@@ -15,6 +15,7 @@ import { defaultWorkSettings } from '@novelive/format/model'
 import type { CompiledScene } from '@novelive/format/script'
 import { compileScript, formatScene } from '@novelive/format/script'
 import { describe, expect, it } from 'vitest'
+import { createRunExecution } from '../../packages/creator/src/agent'
 import type { TextConnection } from '../../packages/creator/src/models/text'
 import {
 	applyRevisionEdits,
@@ -420,6 +421,150 @@ async function measureSceneReview(
 // ---------------------------------------------------------------------------
 
 describe('reviewChapter', () => {
+	it('cancels and drains first-pass sibling lanes before surfacing a fatal error', async () => {
+		using db = openProjectDatabase(':memory:', true)
+		const [compiled] = standardDraft().scenes
+		const scenes = ['Failing', 'Concurrent', 'Queued'].map((title) => ({
+			...compiled,
+			scene: { ...compiled.scene, id: title, title },
+		}))
+		const parent = new AbortController()
+		const sameScene = Promise.withResolvers<AbortSignal>()
+		const otherScene = Promise.withResolvers<AbortSignal>()
+		const releaseSiblings = Promise.withResolvers<void>()
+		const calls: string[] = []
+		const status = (lane: string, scene: string) =>
+			db
+				.prepare('SELECT status FROM agent_run WHERE scope_key = ?')
+				.get(`review:${lane}:${chapter.chapterId}:${scene}`)?.status
+		const outcome = reviewChapter(
+			chapter,
+			{ scenes },
+			{
+				...options('openai-completions'),
+				db,
+				workId: 'review-fixture',
+				signal: parent.signal,
+				concurrency: 2,
+				fetch: async (input, init) => {
+					const request = new Request(input, init)
+					const { text, tools } = kernelRequest(await request.json())
+					const scene = /scene (Failing|Concurrent|Queued)/.exec(text)?.[1]
+					const tool = tools.includes('submit_review')
+						? 'submit_review'
+						: tools[0]
+					calls.push(`${tool}:${scene}`)
+					if (scene === 'Failing' && tool === 'submit_style_review') {
+						await Promise.all([sameScene.promise, otherScene.promise])
+						await expect.poll(() => status('fidelity', 'Concurrent')).toBe('ok')
+						return Response.json(
+							{ error: { message: 'invalid API key' } },
+							{ status: 401 },
+						)
+					}
+					const sibling =
+						scene === 'Failing'
+							? sameScene
+							: scene === 'Concurrent' && tool === 'submit_style_review'
+								? otherScene
+								: undefined
+					if (sibling) {
+						sibling.resolve(request.signal)
+						await releaseSiblings.promise
+						request.signal.throwIfAborted()
+					}
+					return kernelSse(tool, { issues: [] })
+				},
+			},
+		).catch((error: unknown) => ({
+			error,
+			siblingsAtFailure: [
+				status('fidelity', 'Failing'),
+				status('style', 'Concurrent'),
+			],
+		}))
+
+		let aborted: boolean[]
+		try {
+			await expect.poll(() => status('style', 'Failing')).toBe('interrupted')
+			aborted = (
+				await Promise.all([sameScene.promise, otherScene.promise])
+			).map((signal) => signal.aborted)
+		} finally {
+			releaseSiblings.resolve()
+		}
+
+		const failed = await outcome
+		await expect.poll(() => status('style', 'Concurrent')).not.toBe('running')
+		await expect.poll(() => status('fidelity', 'Failing')).not.toBe('running')
+		expect({ aborted, failed, calls: calls.sort() }).toEqual({
+			aborted: [true, true],
+			failed: {
+				error: expect.objectContaining({ kind: 'model_error', code: 'auth' }),
+				siblingsAtFailure: ['interrupted', 'interrupted'],
+			},
+			calls: [
+				'submit_review:Concurrent',
+				'submit_review:Failing',
+				'submit_style_review:Concurrent',
+				'submit_style_review:Failing',
+			],
+		})
+		expect(parent.signal.aborted).toBe(false)
+		expect(status('fidelity', 'Concurrent')).toBe('ok')
+	})
+
+	it('shares the scheduler retry budget across first-pass scenes', async () => {
+		const execution = createRunExecution({
+			retryOwner: 'scheduler',
+			maxRetries: 1,
+		})
+		const [compiled] = standardDraft().scenes
+		const scenes = ['First', 'Second'].map((title) => ({
+			...compiled,
+			scene: { ...compiled.scene, id: title, title },
+		}))
+		const calls: string[] = []
+		const reviewOptions = {
+			...options('openai-completions'),
+			concurrency: 1,
+			execution,
+			fetch: (async (_input, init) => {
+				const { text } = kernelRequest(JSON.parse(String(init?.body)))
+				const scene = /scene (First|Second)/.exec(text)?.[1] ?? 'unknown'
+				calls.push(scene)
+				if (scene === 'First' && calls.length === 2)
+					return kernelSse('submit_style_review', { issues: [] })
+				return Response.json(
+					{ error: { message: 'temporary failure' } },
+					{ status: 503, headers: { 'retry-after': '0' } },
+				)
+			}) satisfies typeof globalThis.fetch,
+		}
+		try {
+			await expect(
+				reviewChapter(
+					{
+						...chapter,
+						settings: {
+							...defaultWorkSettings(),
+							fidelityReview: false,
+							styleReview: true,
+						},
+					},
+					{ scenes },
+					reviewOptions,
+				),
+			).rejects.toMatchObject({ kind: 'model_error', code: 'network' })
+			expect({ calls, retriesUsed: execution.retriesUsed() }).toEqual({
+				calls: ['First', 'First', 'Second'],
+				retriesUsed: 1,
+			})
+		} finally {
+			execution.dispose()
+		}
+	})
+
 	it('drains in-flight scene fixes before propagating a revision error', async () => {
 		using db = openProjectDatabase(':memory:', true)
 		const revisionRecord = db.prepare(`

@@ -376,7 +376,7 @@ export function createContextTransform(deps: ContextTransformDeps) {
 				try {
 					await runCompaction(plan)
 				} catch (error) {
-					if (!signal.aborted) state.options.onError?.(error)
+					if (!signal.aborted) state.options.onError(error)
 				}
 				compactionRetryAbove = compaction === previous ? estimate + 1024 : 0
 			}

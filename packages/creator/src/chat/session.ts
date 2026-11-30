@@ -68,8 +68,15 @@ export async function deleteSession(
 	const attachments = state.store.attachments(sessionId)
 	state.store.delete(sessionId)
 	state.readyJobs.delete(sessionId)
-	await Promise.allSettled(
-		attachments.map((attachment) => state.attachments.remove(attachment)),
+	// The session rows are already gone; the attachment files are orphaned
+	// cleanup. Each removal failure is surfaced through the error channel
+	// instead of failing the deletion — the session itself no longer exists.
+	await Promise.all(
+		attachments.map((attachment) =>
+			state.attachments.remove(attachment).catch((error: unknown) => {
+				state.options.onError(error)
+			}),
+		),
 	)
 	return { deleted: true }
 }
@@ -87,7 +94,13 @@ export async function attachToSession(
 		state.store.attach(input.sessionId, attachment)
 		return attachment
 	} catch (error) {
-		await state.attachments.remove(attachment)
+		// The store write failed, so the attachment file is orphaned; remove it
+		// best-effort. The main error propagates through the rethrow below.
+		try {
+			await state.attachments.remove(attachment)
+		} catch (cleanupError) {
+			state.options.onError(cleanupError)
+		}
 		throw error
 	}
 }

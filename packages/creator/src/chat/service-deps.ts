@@ -68,7 +68,13 @@ export interface ChatOptions {
 	subagentPolicy?: Omit<RunPolicy, 'signal'>
 	replay?: ReplayOptions
 	emit(event: ChatEvent): void
-	onError?(error: unknown): void
+	/**
+	 * Boundary error channel for failures that surface inside background turn
+	 * execution, job watchers and context-transform hooks — positions with no
+	 * caller left to propagate to (§1 form 2). Required so a failure can never
+	 * vanish silently: production wires it to the creator-process error log.
+	 */
+	onError(error: unknown): void
 }
 export type Active = {
 	controller: AbortController

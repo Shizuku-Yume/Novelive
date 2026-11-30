@@ -365,7 +365,7 @@ async function generate(
 				? 'timed_out'
 				: classified.message
 		if (!classified.cancelled) {
-			state.options.onError?.(error)
+			state.options.onError(error)
 			recorder?.recordError(reason)
 		}
 		recorder?.finalize('interrupted', { reason })
@@ -465,7 +465,7 @@ async function retitle(
 		state.store.rename(sessionId, title)
 		return title
 	} catch (error) {
-		if (!signal.aborted) state.options.onError?.(error)
+		if (!signal.aborted) state.options.onError(error)
 		return undefined
 	}
 }

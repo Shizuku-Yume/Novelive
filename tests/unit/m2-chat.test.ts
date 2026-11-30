@@ -987,6 +987,7 @@ test('hydrates a legacy subtask part without role so chat.get output passes vali
 				throw new Error('Network forbidden')
 			},
 			emit() {},
+			onError() {},
 		})
 		const registry = createRegistry()
 		registerChat(registry, () => service)
@@ -1897,6 +1898,7 @@ test('records agent_run and agent_event rows for a tool-using chat turn and read
 							headId: event.payload.headId,
 						})
 				},
+				onError() {},
 			})
 			try {
 				const { session } = service.create()
@@ -2129,6 +2131,7 @@ test('second ChatService keeps in-flight live runs running while interrupting or
 					status: event.payload.status,
 				})
 		},
+		onError() {},
 	})
 	let second: ChatService | undefined
 	try {
@@ -2164,6 +2167,7 @@ test('second ChatService keeps in-flight live runs running while interrupting or
 			cacheDir: join(directory, 'cache'),
 			mainModel: () => model,
 			emit() {},
+			onError() {},
 		})
 
 		const orphan = db

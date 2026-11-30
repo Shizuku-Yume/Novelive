@@ -82,6 +82,7 @@ function chat() {
 			throw new Error('Network forbidden')
 		},
 		emit() {},
+		onError() {},
 		proposals: projectProposals(project, ref.workId),
 	})
 }

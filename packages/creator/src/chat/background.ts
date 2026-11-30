@@ -32,7 +32,7 @@ export function trackJob(
 				injectJobResult(state, launch, sessionId)
 			}
 		} catch (error) {
-			state.options.onError?.(error)
+			state.options.onError(error)
 		}
 	})()
 	state.jobs.set(task, controller)
@@ -86,6 +86,6 @@ export function injectJobResult(
 			error.code === 'not_found'
 		)
 			state.readyJobs.delete(sessionId)
-		else state.options.onError?.(error)
+		else state.options.onError(error)
 	}
 }

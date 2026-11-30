@@ -1,13 +1,13 @@
 import type { BiblePatch, GlossaryPatch } from '@novelive/format/model'
 import { normalizeLabel } from './cluster'
 import type { Bible } from './patch/read'
-import { validatePatch } from './patch/validate'
+import { PatchValidationError, validatePatch } from './patch/validate'
 
 /**
  * Per-item validation filtering (partial synthesis): when the combined patch
  * fails validatePatch, strip the offending items indicated by the error and
  * revalidate, for a bounded number of rounds. Items rejected here never enter
- * the bible. This replaces the legacy all-or-nothing throw: one bad item must
+ * the bible. This replaces the removed all-or-nothing throw: one bad item must
  * not block publication of everything else.
  */
 
@@ -135,7 +135,8 @@ export function filterValidPatchItems(
 			)
 			return { patch: current, failures }
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error)
+			if (!(error instanceof PatchValidationError)) throw error
+			const message = error.message
 			const reference =
 				/^Unknown (?:character|relation|location|timeline|foreshadowing|style) reference: (.+)$/.exec(
 					message,
@@ -215,11 +216,12 @@ export function filterValidPatchItems(
 		)
 		return { patch: current, failures }
 	} catch (error) {
+		if (!(error instanceof PatchValidationError)) throw error
 		failures.push({
 			entityId: volumeId,
 			kind: 'volume-patch',
 			status: 'failed',
-			reason: error instanceof Error ? error.message : String(error),
+			reason: error.message,
 		})
 		return { patch: [], failures }
 	}

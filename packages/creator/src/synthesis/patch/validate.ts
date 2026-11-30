@@ -16,6 +16,8 @@ import type { Bible } from './read'
  * partial-synthesis filter downstream parses exactly these messages.
  */
 
+export class PatchValidationError extends Error {}
+
 export function validatePatch(
 	bible: Bible,
 	patch: BiblePatch,
@@ -34,18 +36,20 @@ export function validatePatch(
 		if (item.op === 'add') ids[item.kind].add(item.entry.id)
 	const requireChapter = (id?: string, keep = false) => {
 		if (id !== undefined && !(keep ? seriesChapters : chapters).has(id))
-			throw new Error(`Unknown chapter reference: ${id}`)
+			throw new PatchValidationError(`Unknown chapter reference: ${id}`)
 	}
 	const requireCharacter = (id: string) => {
 		if (!ids.character.has(id))
-			throw new Error(`Unknown character reference: ${id}`)
+			throw new PatchValidationError(`Unknown character reference: ${id}`)
 	}
 	for (const item of patch) {
 		const { kind, op, entry } = item
 		if (!ids[kind].has(entry.id))
-			throw new Error(`Unknown ${kind} reference: ${entry.id}`)
+			throw new PatchValidationError(`Unknown ${kind} reference: ${entry.id}`)
 		if (op === 'delete' && incremental)
-			throw new Error('Incremental synthesis cannot delete entries')
+			throw new PatchValidationError(
+				'Incremental synthesis cannot delete entries',
+			)
 		const current =
 			op === 'add' ? undefined : bible[kind].find(({ id }) => id === entry.id)
 		requireChapter(

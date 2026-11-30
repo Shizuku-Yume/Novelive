@@ -13,13 +13,13 @@ import { usagePhase } from '../usage'
 import { summarizeVolumeArcs } from './arcs'
 import { clusterEntities, clusterSeed, previewEntities } from './cluster'
 import { disambiguateClusters } from './disambiguate'
-import { countDialogueLines, createSourceEvidence } from './evidence'
 import { buildEntityCards, type RosterEntry } from './entity-card'
+import { countDialogueLines, createSourceEvidence } from './evidence'
 import {
 	chapterProgress,
 	hash,
-	seriesChapterIds,
 	type SynthesisOptions,
+	seriesChapterIds,
 	synthesisFiles,
 	synthesisInputFingerprint,
 	type VolumeSynthesis,
@@ -37,6 +37,7 @@ import {
 	applyPatches,
 	bibleEntryBases,
 	existing,
+	PatchValidationError,
 	readBible,
 	readCommittedBible,
 	validatePatch,
@@ -471,7 +472,7 @@ export async function synthesizeVolume(
 		// Relations referencing a dropped new entity are dropped with it, and
 		// duplicate or reciprocal ties across cards collapse deterministically;
 		// address references to dropped characters are pruned, mirroring the
-		// legacy selectAdditions cleanup.
+		// the removed selectAdditions cleanup.
 		if (item.kind === 'relation') {
 			if (
 				!survivingCharacterIds.has(item.entry.from) ||
@@ -649,7 +650,8 @@ export async function synthesizeVolume(
 			provenance,
 			incremental,
 		)
-	} catch {
+	} catch (error) {
+		if (!(error instanceof PatchValidationError)) throw error
 		const filtered = filterValidPatchItems(
 			volumeId,
 			bible,
@@ -669,7 +671,7 @@ export async function synthesizeVolume(
 				entityId: verdict.clusterId,
 				kind: 'disambiguation',
 				status: 'kept-on-failure',
-				reason: verdict.reason ?? 'disambiguation failed',
+				reason: verdict.reason,
 			})),
 		...(unavailableImportanceCount > 0
 			? [

@@ -1,5 +1,4 @@
 export { applyPatches } from './apply'
-export type { Entry, Patch } from './merge'
 export {
 	type Bible,
 	bibleEntryBases,
@@ -7,4 +6,4 @@ export {
 	readBible,
 	readCommittedBible,
 } from './read'
-export { validatePatch } from './validate'
+export { PatchValidationError, validatePatch } from './validate'

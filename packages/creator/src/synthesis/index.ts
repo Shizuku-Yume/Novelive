@@ -4,7 +4,6 @@
  * patch-filter seam from here; everything else stays internal to the module.
  */
 export {
-	chapterProgress,
 	type SynthesisOptions,
 	synthesisFiles,
 	synthesisInputFingerprint,

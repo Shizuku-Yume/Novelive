@@ -40,7 +40,6 @@ import {
 type Collection<T> = { formatVersion: typeof formatVersion; entries: T[] }
 const scope = { level: 'series' } as const
 const deletion = 'Proposed deletion of a confirmed entry'
-const difference = 'Proposed fields differ from the confirmed entry'
 
 type PatchResult = {
 	conflicts: BiblePatch

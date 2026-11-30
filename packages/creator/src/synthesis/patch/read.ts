@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import {
 	type Character,
 	type ForeshadowingEntry,
-	formatVersion,
+	type formatVersion,
 	type GlossaryPatch,
 	type Location,
 	type ProjectDocument,
@@ -15,6 +15,7 @@ import {
 	type TimelineEntry,
 } from '@novelive/format/model'
 import { reconcileAuditedWrites } from '../../editor/history/storage'
+import { isFsError } from '../../fs-error'
 import type { Project } from '../../project'
 import { resolveBible } from '../../project/series/resolve'
 
@@ -55,12 +56,10 @@ export async function existing<T>(
 	try {
 		return await read()
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return undefined
+		if (isFsError(error, 'ENOENT')) return undefined
 		throw error
 	}
 }
-
 
 export async function readBible(
 	project: Project,
@@ -69,7 +68,6 @@ export async function readBible(
 	if (targetScope) return resolveBible(project, targetScope)
 	return readSeriesBible(project)
 }
-
 
 export async function readSeriesBible(
 	project: Project,
@@ -134,7 +132,6 @@ export async function readSeriesBible(
 		glossary,
 	}
 }
-
 
 export async function readCommittedBible(project: Project) {
 	await reconcileAuditedWrites(project, (path) => path.startsWith('bible/'))

@@ -1,4 +1,4 @@
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import {
 	defaultImageConcurrency,
 	type Inflight,
@@ -21,6 +21,10 @@ export class SchedulerHost {
 	readonly imageBudget?: SchedulerOptions['imageBudget']
 	readonly runPolicy?: SchedulerOptions['runPolicy']
 	disposed = false
+	// Prepared statements are cached per SQL text on the host — the owner of
+	// shared mutable state — never in module scope. Cached statements die with
+	// the database handle they were prepared on.
+	private readonly statements = new Map<string, StatementSync>()
 
 	constructor(
 		readonly db: DatabaseSync,
@@ -35,16 +39,25 @@ export class SchedulerHost {
 		this.runPolicy = options.runPolicy
 	}
 
+	private statement(sql: string) {
+		let statement = this.statements.get(sql)
+		if (!statement) {
+			statement = this.db.prepare(sql)
+			this.statements.set(sql, statement)
+		}
+		return statement
+	}
+
 	exec(sql: string, ...params: SQLInputValue[]) {
-		return this.db.prepare(sql).run(...params)
+		return this.statement(sql).run(...params)
 	}
 
 	get<T = unknown>(sql: string, ...params: SQLInputValue[]) {
-		return this.db.prepare(sql).get(...params) as T | undefined
+		return this.statement(sql).get(...params) as T | undefined
 	}
 
 	all<T>(sql: string, ...params: SQLInputValue[]) {
-		return this.db.prepare(sql).all(...params) as T[]
+		return this.statement(sql).all(...params) as T[]
 	}
 }
 

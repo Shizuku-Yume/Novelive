@@ -1079,10 +1079,10 @@ export async function reviewChapter(
 
 	// --- round 0: initial review; scenes concurrent, lanes parallel ---------
 	const batchAbort = new AbortController()
-	const signals = [batchAbort.signal]
-	if (options.signal) signals.push(options.signal)
-	if (options.execution) signals.push(options.execution.signal)
-	const signal = AbortSignal.any(signals)
+	const parentSignals: AbortSignal[] = []
+	if (options.signal) parentSignals.push(options.signal)
+	if (options.execution) parentSignals.push(options.execution.signal)
+	const signal = AbortSignal.any([batchAbort.signal, ...parentSignals])
 	signal.throwIfAborted()
 	const reviewer = reviewContext(options.reviewer, { ...options, signal })
 	const settled = await Promise.allSettled(
@@ -1113,11 +1113,6 @@ export async function reviewChapter(
 		if (result.status === 'rejected') throw result.reason
 		return result.value
 	})
-	const contexts = {
-		reviewer: reviewContext(options.reviewer, options),
-		writer: reviewContext(options.writer, options, options.preset),
-	}
-
 	// Chapter-wide stable issue ids, deduped on content fingerprint.
 	const allIssues: ReviewIssue[] = []
 	const seen = new Set<string>()
@@ -1180,16 +1175,22 @@ export async function reviewChapter(
 	})
 
 	// --- fix + verify loop per scene, verify rounds bounded -----------------
+	const fixAbort = new AbortController()
+	const fixSignal = AbortSignal.any([fixAbort.signal, ...parentSignals])
+	const fixOptions = { ...options, signal: fixSignal }
+	const contexts = {
+		reviewer: reviewContext(options.reviewer, fixOptions),
+		writer: reviewContext(options.writer, fixOptions, options.preset),
+	}
 	const { makeId, speakers, customMarks, ...scriptOptions } = options.script
 	const script = {
 		...scriptOptions,
 		speakers: [...speakers],
 		customMarks: customMarks ? [...customMarks] : undefined,
 	}
-	let fixFailed = false
 	const fixScene = async (state: SceneState) => {
 		for (let round = 1; round <= maxVerifyRounds; round++) {
-			if (fixFailed) return
+			fixSignal.throwIfAborted()
 			const paragraphs = sceneParagraphs(chapter, state.scene)
 			const revisionInput: RevisionInput = {
 				language: chapter.language,
@@ -1243,7 +1244,7 @@ export async function reviewChapter(
 				revisionInput,
 				contexts.writer,
 			)
-			if (fixFailed) return
+			fixSignal.throwIfAborted()
 			if (revision.status === 'policy_blocked') {
 				state.failed = true
 				return { sceneId: state.scene.id }
@@ -1290,6 +1291,7 @@ export async function reviewChapter(
 				} satisfies VerifyInput,
 				contexts.reviewer,
 			)
+			fixSignal.throwIfAborted()
 			if (verification.status === 'policy_blocked') {
 				state.failed = true
 				return { sceneId: state.scene.id }
@@ -1309,24 +1311,29 @@ export async function reviewChapter(
 			if (!state.open.length) break
 		}
 	}
-	const fixBlocked = await Promise.all(
+	const fixed = await Promise.allSettled(
 		states
 			.filter((state) => state.open.length)
 			.map((state) =>
-				lanes.run(async () => {
-					try {
-						return await fixScene(state)
-					} catch (error) {
-						fixFailed = true
-						throw error
-					}
-				}),
+				lanes.run(
+					async () => {
+						try {
+							return await fixScene(state)
+						} catch (error) {
+							fixAbort.abort(error)
+							throw error
+						}
+					},
+					{ signal: fixSignal },
+				),
 			),
-	).catch(async (error: unknown) => {
-		await lanes.idle()
-		throw error
-	})
-	for (const blocked of fixBlocked) if (blocked) policyBlocked.push(blocked)
+	)
+	fixAbort.signal.throwIfAborted()
+	fixSignal.throwIfAborted()
+	for (const result of fixed) {
+		if (result.status === 'rejected') throw result.reason
+		if (result.value) policyBlocked.push(result.value)
+	}
 	let needsAttention = states.some((state) => state.failed)
 
 	// --- final chapter-wide compile with stable ids --------------------------

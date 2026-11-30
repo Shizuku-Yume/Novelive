@@ -6,12 +6,15 @@ import { basePlaceholderIssue, type ChapterLink, type TaskRow } from './types'
 export function nextChapter(host: SchedulerHost, workId: string) {
 	// Until the first chapter is published, nothing past it runs: the creator may stop at confirm point 2.
 	const candidates = host.all<TaskRow & { prioritized: number }>(
-		`SELECT t.*, c.prioritized FROM task t
+		`WITH first AS MATERIALIZED (
+			SELECT m.ord, EXISTS (SELECT 1 FROM chapter f WHERE f.work_id = ?1 AND f.ord = m.ord
+				AND f.user_state = 'published') AS published
+			FROM (SELECT MIN(ord) AS ord FROM chapter WHERE work_id = ?1) m
+		)
+		SELECT t.*, c.prioritized FROM first, task t
 		JOIN chapter c ON c.work_id = t.work_id AND c.chapter_id = t.ref_id
-		WHERE t.work_id = ? AND t.kind = 'chapter' AND t.status = 'queued' AND t.phase <> 'await_draw'
-		AND (c.ord = (SELECT MIN(ord) FROM chapter WHERE work_id = t.work_id)
-			OR EXISTS (SELECT 1 FROM chapter f WHERE f.work_id = t.work_id AND f.user_state = 'published'
-				AND f.ord = (SELECT MIN(ord) FROM chapter WHERE work_id = t.work_id)))
+		WHERE t.work_id = ?1 AND t.kind = 'chapter' AND t.status = 'queued' AND t.phase <> 'await_draw'
+		AND (c.ord = first.ord OR first.published)
 		ORDER BY t.priority DESC, c.ord`,
 		workId,
 	)

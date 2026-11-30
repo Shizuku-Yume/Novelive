@@ -11,6 +11,7 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createAesGcmCipher } from '../../packages/creator/src/config'
 import type { CommandOutput } from '../../packages/creator/src/contract'
+import * as upscale from '../../packages/creator/src/pipeline/postprocess'
 import { createCreatorRuntime } from '../../packages/creator/src/runtime'
 import { SpendBudgetError } from '../../packages/creator/src/usage/spend'
 import { runSample } from '../../tools/eval/lib/driver'
@@ -475,6 +476,20 @@ test('runSample --stages preview,synthesis,art enforces --image-cap via SpendBud
 	const { fetch, log } = await createFakeTransport()
 	vi.stubGlobal('fetch', fetch)
 
+	// Saving the admitted first image postprocesses it through the external
+	// upscayl binary, which is gitignored and absent from a clean checkout.
+	// The upscaler is orthogonal to what this test asserts (the SpendBudgetError
+	// on the second image request and the transport count), so resize
+	// in-process instead, exactly as the m1b-art tests do.
+	const postprocess = vi
+		.spyOn(upscale, 'postprocess')
+		.mockImplementation(async (image, { target, fit }) =>
+			sharp(image)
+				.resize({ ...target, fit })
+				.png()
+				.toBuffer(),
+		)
+
 	const sourceText = '第1章 纸船\n\n暮色中，一只纸船从桥下漂过。\n'
 	const sourcePath = join(root, 'sample-art.txt')
 	await writeFile(sourcePath, sourceText)
@@ -514,6 +529,7 @@ test('runSample --stages preview,synthesis,art enforces --image-cap via SpendBud
 		])
 		expect(log.imageRequests).toBe(1)
 	} finally {
+		postprocess.mockRestore()
 		await result.cleanup()
 	}
 })

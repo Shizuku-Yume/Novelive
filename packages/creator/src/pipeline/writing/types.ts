@@ -38,11 +38,18 @@ export interface PlanScene {
 
 export interface ChapterPlan {
 	scenes: PlanScene[]
-	/** True when the planning run degraded (partial/escalated/policy_blocked) and the plan is a best-effort fallback. */
+	/**
+	 * True when no verified model plan exists (partial/escalated/policy_blocked)
+	 * and the writer planned per scene directly from the source paragraphs —
+	 * never fabricated by the pipeline; the chapter is flagged 需要处理.
+	 */
 	needsAttention: boolean
-	/** True when content moderation blocked the planning run. */
-	policyBlocked?: boolean
 }
+
+/** Why `chapter.plan` produced no verified model output. */
+export type PlanFailure =
+	| { kind: 'policy_blocked' }
+	| { kind: 'escalated'; reason: string }
 
 /** Writer preset: every field is live configuration consumed by scene.write. */
 export interface WriterPresetConfig {
@@ -123,7 +130,7 @@ export interface WriteChapterResult {
 	needsAttention: boolean
 	/** Indexes of scenes blocked by content policy. */
 	policyBlockedScenes: number[]
-	plan: ChapterPlan
+	plan: ChapterPlan & { failure?: PlanFailure }
 	compileDiagnostics?: Diagnostic[]
 }
 

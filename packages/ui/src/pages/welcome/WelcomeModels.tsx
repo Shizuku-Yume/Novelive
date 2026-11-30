@@ -23,7 +23,7 @@ import {
 	resolveCatalogCapabilities,
 	toUpdateProviders,
 } from '../settings/models/presets'
-import { readableError } from '../settings/readable-error'
+import { testError } from '../settings/test-error'
 import styles from './WelcomePage.module.css'
 
 const t = scoped('welcome')
@@ -183,7 +183,7 @@ export function WelcomeModels({
 				setError({ message: t('接口未返回可用模型，请手动填写模型 ID。') })
 			}
 		} catch (failure) {
-			setError(readableError(failure))
+			setError(testError(failure))
 		} finally {
 			setFetching(false)
 		}
@@ -217,7 +217,7 @@ export function WelcomeModels({
 				onDone()
 			}
 		} catch (cause) {
-			if (!active.signal.aborted) setError(readableError(cause))
+			if (!active.signal.aborted) setError(testError(cause))
 		} finally {
 			operation.current = undefined
 			setBusy(false)

@@ -34,8 +34,8 @@ import type { SettingsHost } from '../../shell/AppShell'
 import { themes } from './ModelFields'
 import { countConfiguredSlots, hasLegacyModels } from './models/presets'
 import { ProductionSettings } from './production/ProductionSettings'
-import { type ReadableError, readableError } from './readable-error'
 import styles from './SettingsPage.module.css'
+import { type TestError, testError } from './test-error'
 
 const t = scoped('settings')
 
@@ -75,7 +75,7 @@ export function ImageResults({ results }: { results: ImageTests }) {
 		<section className={styles.results} aria-label={t('图片测试结果')}>
 			{capabilities.map(([capability, title]) => {
 				const result = results[capability]
-				const error = result.ok ? undefined : readableError(result.error)
+				const error = result.ok ? undefined : testError(result.error)
 				return (
 					<div key={capability} className={styles.result}>
 						<span
@@ -134,7 +134,7 @@ function SettingRow({
 export function SettingsPage() {
 	const { config, updateConfig, resetConfig } = useOutletContext<SettingsHost>()
 	const toast = useToast()
-	const [error, setError] = useState<ReadableError>()
+	const [error, setError] = useState<TestError>()
 	const [resetting, setResetting] = useState(false)
 	const [about, setAbout] = useState<{ version: string; packaged: boolean }>()
 	const [aboutError, setAboutError] = useState<HumanizedError>()
@@ -162,7 +162,7 @@ export function SettingsPage() {
 		try {
 			await action()
 		} catch (failure) {
-			setError(readableError(failure))
+			setError(testError(failure))
 		}
 	}
 	return (

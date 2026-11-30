@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useToast } from '../../../components/Toast'
 import { formatErrorText, humanizeError } from '../../../format/errors'
 import { scoped } from '../../../i18n'
-import { type ReadableError, readableError } from '../readable-error'
+import { type TestError, testError } from '../test-error'
 import { hasLegacyModels, toUpdateProvider, toUpdateProviders } from './presets'
 
 const t = scoped('settings')
@@ -20,7 +20,7 @@ export type ImageTests = CommandOutput<'model.testImage'>
 export type ModelTestState = {
 	phase: 'testing' | 'done'
 	result?: CommandOutput<'model.testText'> | ImageTests
-	error?: ReadableError
+	error?: TestError
 }
 
 export type ProviderDraft = ReturnType<typeof providerDraft>
@@ -282,7 +282,7 @@ export function useProviders({
 				...prev,
 				[key]: {
 					phase: 'done',
-					error: readableError(
+					error: testError(
 						controller.signal.aborted ? { code: 'cancelled' } : failure,
 					),
 				},

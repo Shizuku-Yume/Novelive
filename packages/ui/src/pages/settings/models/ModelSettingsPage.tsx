@@ -15,7 +15,7 @@ import { formatConfigErrorReason } from '../../../format/errors'
 import { formatPath, useHomeDir } from '../../../format/path'
 import { scoped } from '../../../i18n'
 import type { SettingsHost } from '../../../shell/AppShell'
-import { type ReadableError, readableError } from '../readable-error'
+import { type TestError, testError } from '../test-error'
 import styles from './ModelSettings.module.css'
 import { ProvidersTab } from './ProvidersTab'
 import { RolesTab } from './RolesTab'
@@ -33,7 +33,7 @@ export function ModelSettingsPage() {
 	const home = useHomeDir()
 	const [addSignal, setAddSignal] = useState(0)
 	const [resetting, setResetting] = useState(false)
-	const [error, setError] = useState<ReadableError>()
+	const [error, setError] = useState<TestError>()
 
 	function setTab(next: Tab) {
 		setSearchParams(next === 'providers' ? {} : { tab: next }, {
@@ -83,7 +83,7 @@ export function ModelSettingsPage() {
 										void resetConfig()
 											.then(
 												() => toast(t('配置已重置'), RotateCcw),
-												(failure) => setError(readableError(failure)),
+												(failure) => setError(testError(failure)),
 											)
 											.finally(() => setResetting(false))
 									}}

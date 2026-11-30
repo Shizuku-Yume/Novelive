@@ -37,8 +37,8 @@ import { InfoTooltip } from '../../../components/InfoTooltip'
 import { useToast } from '../../../components/Toast'
 import { formatErrorText, humanizeError } from '../../../format/errors'
 import { msg, scoped } from '../../../i18n'
-import { type ReadableError, readableError } from '../readable-error'
 import { ImageResults } from '../SettingsPage'
+import { type TestError, testError } from '../test-error'
 import styles from './ModelSettings.module.css'
 import {
 	coreSlotLabels,
@@ -53,7 +53,7 @@ type ImageTests = CommandOutput<'model.testImage'>
 type RoleTestState = {
 	phase: 'testing' | 'done'
 	result?: CommandOutput<'model.testText'> | ImageTests
-	error?: ReadableError
+	error?: TestError
 }
 
 const coreSlots: ReadonlyArray<{
@@ -415,7 +415,7 @@ export function RolesTab({
 				...prev,
 				[slot]: {
 					phase: 'done',
-					error: readableError(
+					error: testError(
 						controller.signal.aborted ? { code: 'cancelled' } : failure,
 					),
 				},

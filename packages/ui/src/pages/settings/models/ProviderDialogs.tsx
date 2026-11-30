@@ -21,7 +21,7 @@ import { Modal } from '../../../components/Modal'
 import { ScrollArea } from '../../../components/ScrollArea'
 import { scoped } from '../../../i18n'
 import { ApiKeyInput, formatOptions } from '../ModelFields'
-import { type ReadableError, readableError } from '../readable-error'
+import { type TestError, testError } from '../test-error'
 import styles from './ModelSettings.module.css'
 import {
 	defaultImageMaxEdge,
@@ -61,7 +61,7 @@ export function AddProviderModal({
 		useState<ModelProvider['format']>('openai-completions')
 	const [baseUrl, setBaseUrl] = useState('')
 	const [apiKey, setApiKey] = useState('')
-	const [error, setError] = useState<ReadableError>()
+	const [error, setError] = useState<TestError>()
 
 	useEffect(() => {
 		if (!open) return
@@ -90,7 +90,7 @@ export function AddProviderModal({
 				models: [],
 			})
 		} catch (failure) {
-			setError(readableError(failure))
+			setError(testError(failure))
 		}
 	}
 
@@ -189,7 +189,7 @@ export function EditModelModal({
 	const [nativeMaxEdge, setNativeMaxEdge] =
 		useState<ImageMaxEdge>(defaultNativeMaxEdge)
 	const [family, setFamily] = useState<ImageFamily>('openai')
-	const [error, setError] = useState<ReadableError>()
+	const [error, setError] = useState<TestError>()
 	const suggestRevision = useRef(0)
 
 	useEffect(() => {
@@ -286,7 +286,7 @@ export function EditModelModal({
 						}
 			await onSubmit(next)
 		} catch (failure) {
-			setError(readableError(failure))
+			setError(testError(failure))
 		}
 	}
 
@@ -353,7 +353,7 @@ export function EditModelModal({
 								}}
 								onBlur={() => {
 									suggestCapabilities(name).catch((failure: unknown) => {
-										setError(readableError(failure))
+										setError(testError(failure))
 									})
 								}}
 							/>
@@ -485,7 +485,7 @@ export function FetchModelsModal({
 }) {
 	const [loading, setLoading] = useState(false)
 	const [adding, setAdding] = useState(false)
-	const [error, setError] = useState<ReadableError>()
+	const [error, setError] = useState<TestError>()
 	const [remote, setRemote] = useState<{ id: string; label?: string }[]>([])
 	const [query, setQuery] = useState('')
 	const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -512,7 +512,7 @@ export function FetchModelsModal({
 				setRemote(result.models)
 			})
 			.catch((failure) => {
-				setError(readableError(failure))
+				setError(testError(failure))
 			})
 			.finally(() => setLoading(false))
 		return () => call.cancel()
@@ -588,7 +588,7 @@ export function FetchModelsModal({
 				})
 			}
 		} catch (failure) {
-			setError(readableError(failure))
+			setError(testError(failure))
 		} finally {
 			setAdding(false)
 		}

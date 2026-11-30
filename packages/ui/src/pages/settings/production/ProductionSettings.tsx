@@ -13,8 +13,8 @@ import { ErrorNotice } from '../../../components/Feedback'
 import { Field, TextInput } from '../../../components/Form'
 import { useToast } from '../../../components/Toast'
 import { scoped } from '../../../i18n'
-import { type ReadableError, readableError } from '../readable-error'
 import styles from '../SettingsPage.module.css'
+import { type TestError, testError } from '../test-error'
 import { WriterPresetEditor } from './WriterPresetEditor'
 
 const t = scoped('settings')
@@ -30,7 +30,7 @@ export function ProductionSettings({
 	const [open, setOpen] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const [notice, setNotice] = useState<'saved' | 'failed'>()
-	const [failureError, setFailureError] = useState<ReadableError>()
+	const [failureError, setFailureError] = useState<TestError>()
 	const [editing, setEditing] = useState<WriterPreset>()
 	const [deleting, setDeleting] = useState<WriterPreset>()
 	const [textConcurrency, setTextConcurrency] = useState(
@@ -46,7 +46,7 @@ export function ProductionSettings({
 			return true
 		} catch (failure) {
 			setNotice('failed')
-			setFailureError(readableError(failure))
+			setFailureError(testError(failure))
 			return false
 		} finally {
 			setBusy(false)

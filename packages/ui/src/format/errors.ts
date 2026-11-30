@@ -224,6 +224,21 @@ function render(entry: Entry, detail?: string, count?: number): HumanizedError {
 }
 
 /**
+ * 错误对象里已本地化的 message：显式带 `localized` 标记（表单校验）
+ * 或本身就是中文（后端按场景写好的文案）。它比任何码映射都具体，
+ * 可以直接作为正文展示；英文原文等技术细节不属于这里，只能进 detail。
+ */
+export function localizedMessage(input: unknown): string | undefined {
+	if (!input || typeof input !== 'object') return undefined
+	const record = input as { message?: unknown }
+	if (typeof record.message !== 'string' || record.message.trim() === '')
+		return undefined
+	return 'localized' in record || /[㐀-鿿]/.test(record.message)
+		? record.message.trim()
+		: undefined
+}
+
+/**
  * 统一入口：接受 issue kind、错误码字符串、`{ kind, detail }`、
  * `{ code, message }`（命令错误／作品包错误／导入失败）或 Error。
  * `{ code }` 形状按命令错误解读（`internal`/`not_found` 用非模型口吻）；

@@ -1725,6 +1725,53 @@ test('creator config.update applies the new image model and concurrency to queue
 	}
 })
 
+test('scene rewrites pair chapter paragraphs with their ids without dropping empty segments', async () => {
+	const { projectDir, workId } = await fixture(
+		'第一章 纸船\n第一段。\n第二段。\n第三段。\n',
+	)
+	using project = await Project.open(projectDir)
+	const volumeId = 'v0001'
+	const work = await project.read(projectFiles.work(volumeId, workId))
+	const chapterId = work.chapterIds[0]
+	const chapterFile = projectFiles.chapter({ volumeId, workId, chapterId })
+	const chapter = await project.read(chapterFile)
+	const sourceFile = projectFiles.chapterText(chapterId)
+	await project.writeFile(
+		sourceFile,
+		'第一段。\n同段第二行。\n\n\n\n第三段。  \n',
+	)
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const models = await productionModels(config)
+	const nvs = 'scene 纸船\nsource p0001-p0003\n\n: 纸船漂过。'
+	const fetch = vi.fn(
+		writerFlow({
+			scenes: [{ title: '纸船', from: 'p0001', to: 'p0003', nvs }],
+			onRequest: ({ text, toolResults }) => {
+				if (toolResults === 0) {
+					expect(text).toContain(
+						'Source paragraphs of this scene:\np0001: 第一段。\n同段第二行。\np0002: \np0003: 第三段。',
+					)
+					expect(text).not.toContain('p0003: 第三段。  ')
+				}
+			},
+		}),
+	)
+	const worker = chapterWorker(project, volumeId, work, models, { fetch })
+	const signal = new AbortController().signal
+	const scene = { sourceIds: chapter.paragraphIds, nvs, instruction: '润色' }
+	await worker.rewriteScene(chapterId, scene, signal)
+	expect(fetch).toHaveBeenCalled()
+
+	await project.write(chapterFile, { ...chapter, paragraphIds: [] })
+	await project.writeFile(sourceFile, '')
+	fetch.mockClear()
+	await expect(worker.rewriteScene(chapterId, scene, signal)).rejects.toThrow(
+		'所选原文不属于这个场景。',
+	)
+	expect(fetch).not.toHaveBeenCalled()
+})
+
 test('a rule saved between two scene rewrites reaches the second rewrite but not a running write’s later steps', async () => {
 	const { projectDir, workId } = await fixture()
 	using project = await Project.open(projectDir)

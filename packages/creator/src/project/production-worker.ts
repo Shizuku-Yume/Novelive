@@ -247,16 +247,19 @@ export function chapterWorker(
 					: await rulesFor(chapterId, hasWorkRow, fresh)
 				: undefined
 		const current = await project.read(projectFiles.chapter(ref(chapterId)))
-		const body = (await project.readFile(projectFiles.chapterText(chapterId)))
+		const paragraphTexts = (
+			await project.readFile(projectFiles.chapterText(chapterId))
+		)
 			.toString('utf8')
 			.trimEnd()
+			.split('\n\n')
 		const { bible } = await productionBible(project, volumeId, work.workId)
 		const preview = await existing(() =>
 			project.read(projectFiles.preview(chapterId)),
 		)
 		const paragraphs = current.paragraphIds.map((id, i) => ({
 			id,
-			text: body.split('\n\n')[i],
+			text: paragraphTexts[i],
 		}))
 		// The continuity hand-off is the previous chapter's ledger, never a
 		// re-read of its published ending (spec §3): the ledger is written at

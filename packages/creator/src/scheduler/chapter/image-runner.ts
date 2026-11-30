@@ -1,0 +1,194 @@
+import type { ImageJobResult } from '@novelive/format/model'
+import type { IssueKind } from '../../contract/errors'
+import { spriteFrameIssue } from '../../pipeline/art/check'
+import { attempt } from './attempt'
+import { budgetRefusal, failureKind } from './failure-kind'
+import type { SchedulerHost } from './host'
+import { maybePublish } from './publish'
+import { current, endRun, endRunKind, setWork, transact, work } from './state'
+import { flagFromImage } from './staging'
+import {
+	basePlaceholderIssue,
+	type DrawJob,
+	ProductionTaskError,
+	type TaskRow,
+} from './types'
+
+/** Draw executor: run one image task and settle its outcome into the task graph. */
+export async function runImage(
+	host: SchedulerHost,
+	task: TaskRow,
+	basePlaceholder: boolean,
+	candidateCount: number,
+) {
+	const asset = host.get<{ kind: DrawJob['kind']; base_key: string | null }>(
+		'SELECT kind, base_key FROM asset WHERE work_id = ? AND asset_key = ?',
+		task.work_id,
+		task.ref_id,
+	)
+	if (!asset) return
+	const job: DrawJob = {
+		assetId: task.ref_id,
+		kind: asset.kind,
+		...(asset.base_key ? { baseAssetId: asset.base_key } : {}),
+	}
+	const result = await attempt(
+		host,
+		task,
+		'draw',
+		async (desensitized, signal) =>
+			basePlaceholder
+				? host.worker.placeholder(job, basePlaceholderIssue, signal)
+				: (await host.worker.isDrawn(task.work_id, job))
+					? ({ status: 'drawn' } as const)
+					: host.worker.draw(job, {
+							workId: task.work_id,
+							desensitized,
+							resumingBudget: task.error_type === 'budget_paused',
+							replacePlaceholder:
+								task.error_type === 'placeholder' ||
+								task.error_type === 'portrait_framing',
+							framingRecovery: task.framingRecovery,
+							candidateCount,
+							signal,
+						}),
+	)
+	if (!result) return
+	let outcome: ImageJobResult
+	let reason:
+		| 'budget_paused'
+		| 'reasoning_limit'
+		| 'portrait_framing'
+		| undefined
+	// The creator-facing kind of the failure, when there is one.
+	let errorKind: IssueKind | undefined
+	if (result.ok) {
+		outcome = result.value
+		if (
+			outcome.status === 'unsupported' &&
+			outcome.issue === spriteFrameIssue
+		) {
+			reason = 'portrait_framing'
+			errorKind = 'portrait_framing'
+		}
+	} else if (budgetRefusal(result.error)) {
+		outcome = { status: 'unsupported', issue: result.error.message }
+		reason = 'budget_paused'
+		errorKind = 'budget_paused'
+	} else if (
+		result.error instanceof ProductionTaskError &&
+		result.error.kind === 'reasoning_limit'
+	) {
+		outcome = { status: 'unsupported', issue: result.error.message }
+		reason = 'reasoning_limit'
+		errorKind = 'reasoning_limit'
+	} else {
+		errorKind = failureKind(result.error)
+		const signal = host.inflight.get(task.task_id)?.controller.signal
+		if (!signal) return
+		try {
+			outcome = await host.worker.placeholder(job, result.error.message, signal)
+		} catch (error) {
+			outcome = {
+				status: 'unsupported',
+				issue: error instanceof Error ? error.message : String(error),
+			}
+		}
+		if (!current(host, task)) return
+	}
+	transact(host, () => {
+		settleImage(
+			host,
+			task,
+			outcome.status,
+			'issue' in outcome ? outcome.issue : undefined,
+			outcome.status === 'placeholder' ? outcome.reason : reason,
+			errorKind,
+		)
+		if (outcome.status === 'needs_attention' && outcome.candidates?.length)
+			host.exec(
+				`UPDATE run SET meta = json_set(meta, '$.attentionCandidates', json(?)) WHERE run_id = ?`,
+				JSON.stringify(outcome.candidates),
+				task.run_id,
+			)
+		host.inflight.delete(task.task_id)
+	})
+}
+
+function settleImage(
+	host: SchedulerHost,
+	task: TaskRow,
+	outcome: ImageJobResult['status'],
+	issue?: string,
+	reason?:
+		| 'matting_unavailable'
+		| 'budget_paused'
+		| 'reasoning_limit'
+		| 'portrait_framing',
+	errorKind?: IssueKind,
+) {
+	const terminal = outcome === 'unsupported' || outcome === 'needs_attention'
+	const assetStatus = outcome === 'unsupported' ? 'failed' : outcome
+	host.exec(
+		`UPDATE asset SET status = ?, draw_count = draw_count + ?
+		WHERE work_id = ? AND asset_key = ?`,
+		assetStatus,
+		outcome === 'drawn' ? 1 : 0,
+		task.work_id,
+		task.ref_id,
+	)
+	host.exec(
+		`UPDATE task SET status = ?, error_type = ?, ended_at = ?,
+		done_once = CASE WHEN ? = 'done' THEN 1 ELSE done_once END WHERE task_id = ?`,
+		terminal ? 'needs_attention' : 'done',
+		outcome === 'drawn'
+			? null
+			: reason && reason !== 'matting_unavailable'
+				? reason
+				: outcome,
+		host.now(),
+		terminal ? 'needs_attention' : 'done',
+		task.task_id,
+	)
+	endRun(
+		host,
+		task,
+		terminal ? 'needs_attention' : 'done',
+		outcome === 'drawn' ? undefined : (reason ?? outcome),
+		issue,
+	)
+	if (outcome !== 'drawn')
+		endRunKind(
+			host,
+			task,
+			errorKind ??
+				(outcome === 'needs_attention'
+					? 'image_needs_pick'
+					: outcome === 'placeholder' && reason === 'matting_unavailable'
+						? 'matting_unavailable'
+						: outcome === 'placeholder'
+							? 'placeholder'
+							: 'unknown'),
+		)
+	const dependents = host.all<{ task_id: string }>(
+		"SELECT d.task_id FROM task_dep d JOIN task t ON t.task_id = d.task_id WHERE d.depends_on = ? AND t.kind = 'chapter'",
+		task.task_id,
+	)
+	for (const { task_id } of dependents) {
+		flagFromImage(host.db, task_id, task.work_id, outcome)
+		maybePublish(host, task_id)
+	}
+	if (outcome === 'unsupported') {
+		const workRow = work(host, task.work_id)
+		if (
+			['active', 'queued'].includes(workRow.status) ||
+			(reason === 'budget_paused' && workRow.reason === 'image_unsupported')
+		)
+			setWork(
+				host,
+				task.work_id,
+				'paused',
+				reason === 'budget_paused' ? reason : 'image_unsupported',
+			)
+	}
+}

@@ -57,7 +57,11 @@ export class AssetWindow {
 	private disposed = false
 	private pending = new Map<string, Promise<void>>()
 	private wanted = new Map<string, number>()
-	constructor(private resources: PlayerResources) {}
+	constructor(
+		private resources: PlayerResources,
+		/** 舞台外预载（lookahead）失败的上报口，由宿主接到播放边界的 onError。 */
+		private onPreviewFailure?: (error: unknown) => void,
+	) {}
 
 	async sync(stage: readonly string[], upcoming: readonly string[]) {
 		if (this.disposed) return
@@ -91,11 +95,15 @@ export class AssetWindow {
 				}
 			})()
 			if (!this.entries.has(id)) this.pending.set(id, request)
-			void request.catch(() => {})
 			return request
 		}
 		const current = stage.map(load)
-		for (const id of upcoming) void load(id)
+		for (const id of upcoming)
+			void load(id).catch((error) => {
+				// lookahead 素材不在当前舞台上，失败不能阻断播放；
+				// 经上报口走播放边界的 onError 呈现（stage/index.ts 接线），不吞掉。
+				this.onPreviewFailure?.(error)
+			})
 		for (const [id, entry] of this.entries)
 			if (!counts.has(id)) {
 				this.entries.delete(id)

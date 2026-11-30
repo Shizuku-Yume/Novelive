@@ -46,9 +46,10 @@ export async function mountStage(
 	host: HTMLElement,
 	resources: PlayerResources,
 	restartText: SnapshotRenderer['restartText'] = () => {},
+	onPreviewFailure?: (error: unknown) => void,
 ) {
 	const renderer = new PixiStage()
-	const assets = new AssetWindow(resources)
+	const assets = new AssetWindow(resources, onPreviewFailure)
 	await renderer.mount(host)
 	let state = emptyStage()
 	let disposed = false
@@ -130,8 +131,13 @@ export async function mountMinimalPlayer(
 		overflow: 'hidden',
 	})
 	element.append(viewport)
-	const stage = await mountStage(viewport, resources, (text) =>
-		renderText(text),
+	const stage = await mountStage(
+		viewport,
+		resources,
+		(text) => renderText(text),
+		(error) => {
+			if (!signal.aborted) onError(error)
+		},
 	)
 	if (signal.aborted) {
 		element.remove()

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { PlaybackMode } from '../../../../../player/src/contract/progress'
+import { formatErrorText, humanizeError } from '../../../format/errors'
 import { scoped } from '../../../i18n'
 import type { ControlChapter } from './PlayerControls'
 
@@ -82,8 +83,11 @@ export function useChapterWait({
 									?.read ?? false,
 						})),
 					)
-			} catch {
-				if (!cancelled) onError(t('无法更新章节制作进度，请重试。'))
+			} catch (error) {
+				if (!cancelled)
+					onError(
+						`${t('无法更新章节制作进度，请重试。')} ${formatErrorText(humanizeError(error))}`,
+					)
 			} finally {
 				busy = false
 			}

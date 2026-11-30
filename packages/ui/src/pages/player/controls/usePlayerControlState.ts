@@ -143,7 +143,10 @@ export function usePlayerControlState({
 						Object.fromEntries(images.filter((entry) => entry !== null)),
 					)
 			})
-			.catch(() => {})
+			.catch((error: unknown) => {
+				if (!cancelled)
+					toastError(formatErrorText(humanizeError(error)))
+			})
 		return () => {
 			cancelled = true
 		}
@@ -158,8 +161,10 @@ export function usePlayerControlState({
 		try {
 			if (document.fullscreenElement) await document.exitFullscreen()
 			else await document.documentElement.requestFullscreen()
-		} catch {
-			toastError(t('无法切换全屏，请重试。'))
+		} catch (error) {
+			toastError(
+				`${t('无法切换全屏，请重试。')} ${formatErrorText(humanizeError(error))}`,
+			)
 		}
 	}
 	function stopPlayback() {

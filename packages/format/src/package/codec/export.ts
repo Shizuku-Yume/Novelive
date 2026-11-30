@@ -25,6 +25,7 @@ import {
 	parseJson,
 	validateDocument,
 } from './documents'
+import { isFsError } from '../../fs-error'
 import { corrupt, PackageCodecError } from './error'
 import { PackagePaths } from './paths'
 
@@ -85,8 +86,7 @@ async function* optionalEntries(
 	try {
 		stat = await lstat(join(root, relative))
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return
+		if (isFsError(error, 'ENOENT')) return
 		throw error
 	}
 	if (stat.isDirectory()) {
@@ -244,7 +244,14 @@ export async function exportPackage(
 		} catch (error) {
 			stop.abort(error)
 			output.destroy()
-			await written.catch(() => {})
+			// 主错误沿 throw error 传播。written 是与主错误同源的输出管道结果：
+			// 输出流已销毁，它必然拒绝，但仍需 await 掉以免成为未处理的拒绝；
+			// 若它拒绝的原因不是已传播的主错误，说明输出管道有独立故障，一并抛出。
+			try {
+				await written
+			} catch (writtenError) {
+				if (writtenError !== error) throw writtenError
+			}
 			throw error
 		}
 		await rename(temporary, options.destination)

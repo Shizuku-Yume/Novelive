@@ -18,6 +18,7 @@ import { slotKey } from '../../../../../player/src/progress'
 import { ErrorNotice } from '../../../components/Feedback'
 import { EmptyState } from '../../../components/Page'
 import { formatChapterLabel } from '../../../format/chapter'
+import { formatErrorText, humanizeError } from '../../../format/errors'
 import { scoped } from '../../../i18n'
 import {
 	type LegacySaveActions,
@@ -126,8 +127,11 @@ export function ProgressPanel({
 			.then((images) => {
 				if (!cancelled) setThumbnails(Object.fromEntries(images))
 			})
-			.catch(() => {
-				if (!cancelled) setFailure(t('无法加载存档缩略图，请重试。'))
+			.catch((error: unknown) => {
+				if (!cancelled)
+					setFailure(
+						`${t('无法加载存档缩略图，请重试。')} ${formatErrorText(humanizeError(error))}`,
+					)
 			})
 		return () => {
 			cancelled = true

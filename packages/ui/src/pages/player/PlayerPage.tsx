@@ -478,7 +478,9 @@ export function PlayerPage({
 					if (progressId)
 						void progressApi
 							?.save(progressId, progress.current.data)
-							.catch(() => toastError(t('无法保存阅读进度，请重试。')))
+							.catch((error: unknown) =>
+								toastError(formatErrorText(humanizeError(error))),
+							)
 				},
 			},
 		).catch(stageFail)
@@ -550,7 +552,9 @@ export function PlayerPage({
 					)
 				},
 				true,
-			).catch(() => toastError(t('无法读取历史记录，请重试。')))
+			).catch((error: unknown) =>
+				toastError(formatErrorText(humanizeError(error))),
+			)
 	}
 	const nextChapter = loaded
 		? chapters[

@@ -10,6 +10,7 @@ import { Button } from '../../../../components/Button'
 import { ConfirmDialog } from '../../../../components/Extended'
 import { ErrorNotice } from '../../../../components/Feedback'
 import { formatChapterLabel } from '../../../../format/chapter'
+import { formatErrorText, humanizeError } from '../../../../format/errors'
 import { scoped } from '../../../../i18n'
 import styles from './LegacySavePanel.module.css'
 
@@ -61,8 +62,11 @@ export function LegacySavePanel({
 			(groups) => {
 				if (active) setGroups(groups)
 			},
-			() => {
-				if (active) setError(t('无法读取旧版本的存档，请重试。'))
+			(error: unknown) => {
+				if (active)
+					setError(
+						`${t('无法读取旧版本的存档，请重试。')} ${formatErrorText(humanizeError(error))}`,
+					)
 			},
 		)
 		return () => {
@@ -109,8 +113,10 @@ export function LegacySavePanel({
 					)
 					.filter((group) => group.saves.length > 0),
 			)
-		} catch {
-			setError(t('无法删除旧版本存档，请重试。'))
+		} catch (error) {
+			setError(
+				`${t('无法删除旧版本存档，请重试。')} ${formatErrorText(humanizeError(error))}`,
+			)
 		} finally {
 			setBusy(false)
 			setTarget(null)
@@ -120,26 +126,29 @@ export function LegacySavePanel({
 	async function removeAll() {
 		setBusy(true)
 		setError('')
-		let failed = false
+		let failure: unknown
 		const remaining: LegacySaveGroup[] = []
 		for (const group of groups) {
 			const left: SaveEntry[] = []
 			for (const entry of group.saves) {
-				if (failed) {
+				if (failure !== undefined) {
 					left.push(entry)
 					continue
 				}
 				try {
 					await actions.remove(workId, group.version, entry.slot)
-				} catch {
-					failed = true
+				} catch (error) {
+					failure = error
 					left.push(entry)
 				}
 			}
 			if (left.length) remaining.push({ ...group, saves: left })
 		}
 		setGroups(remaining)
-		if (failed) setError(t('无法删除旧版本存档，请重试。'))
+		if (failure !== undefined)
+			setError(
+				`${t('无法删除旧版本存档，请重试。')} ${formatErrorText(humanizeError(failure))}`,
+			)
 		setBusy(false)
 		setConfirmAll(false)
 	}

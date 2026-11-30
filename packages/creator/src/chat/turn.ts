@@ -8,6 +8,7 @@ import {
 } from '../agent/index.js'
 import { withAgentWorkflow } from '../agent/trace-context.js'
 import type { Proposal } from '../contract'
+import { catalogBilling } from '../models/catalog/billing'
 import { buildTextModel } from '../models/text'
 import { createTaskBudget } from '../usage'
 import { injectJobResult } from './background'
@@ -140,10 +141,18 @@ async function generate(
 		const children = state.options.children ?? {}
 		const spawnRoles = subagentRoles.filter((role) => children[role])
 		const taskBudget = createTaskBudget(state.options.taskBudget)
-		const budgetedFetch = taskBudget.wrapFetch(state.models.transportFetch)
+		// Billing declarations come from the catalog as explicit data (never a
+		// model-id branch in usage/spend); the whole table travels with the
+		// wrapper and each request is quoted by the exact model id in its body,
+		// so the controller and every sub-agent resolve their own model's
+		// declaration, and a model without an entry reserves by the generic rules.
+		const billing = { modelBilling: catalogBilling }
+		const budgetedFetch = taskBudget.wrapFetch(state.models.transportFetch, {
+			billing,
+		})
 		const subagentBudgetedFetch = taskBudget.wrapFetch(
 			state.models.transportFetch,
-			{ reserveRequests: 1 },
+			{ reserveRequests: 1, billing },
 		)
 		const runFetch = state.options.limiter
 			? state.options.limiter.wrapFetch(budgetedFetch, {

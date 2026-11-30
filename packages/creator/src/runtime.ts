@@ -17,6 +17,7 @@ import {
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
 import { validatedEvent } from './contract/events'
 import { isFsError } from './fs-error'
+import { catalogBilling } from './models/catalog/billing'
 import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
@@ -606,7 +607,13 @@ export function createCreatorRuntime(
 			}
 		})
 		registry.register('debug.setRunBudget', async (input) => {
-			runBudget = input.budget ?? undefined
+			// The IPC payload carries no billing declarations, so the budget
+			// resolves them from the catalog entries — the same declarations
+			// eval passes explicitly (spec §2: never a model-id branch in
+			// usage/spend itself).
+			runBudget = input.budget
+				? { ...input.budget, modelBilling: catalogBilling }
+				: undefined
 			return { ok: true }
 		})
 	}

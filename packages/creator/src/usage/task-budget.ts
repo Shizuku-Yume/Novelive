@@ -32,8 +32,9 @@ export type TaskBudgetLimits = {
 	pricing?: Readonly<Record<string, ModelPrice>>
 	/**
 	 * Explicit per-model billing declarations for reservation quoting (see
-	 * `SpendModelBilling` in `./spend.js`); undeclared models are billed by
-	 * the generic rules.
+	 * `SpendModelBilling` in `./spend.js`); the per-`wrapFetch` billing of the
+	 * selected model merges over these entries per model id, and undeclared
+	 * models are billed by the generic rules.
 	 */
 	modelBilling?: SpendQuoteOptions['modelBilling']
 }
@@ -68,6 +69,13 @@ export type TaskBudgetCheckOptions = {
 	 * (e.g. `1` for subagents so they cannot consume the controller's final reply slot).
 	 */
 	reserveRequests?: number
+	/**
+	 * Billing inputs of the selected model for requests through this wrapper
+	 * — production resolves the model's catalog declaration and passes it
+	 * here. Entries of `billing` merge over `modelBilling` from
+	 * `TaskBudgetLimits` (most specific wins).
+	 */
+	billing?: SpendQuoteOptions
 }
 
 export type TaskBudget = {
@@ -201,6 +209,27 @@ function observeStreamUsage(
 		headers: response.headers,
 	})
 }
+/**
+ * Combines the task-level billing table with the billing inputs of one
+ * wrapper's selected model: the per-wrapper declaration is more specific and
+ * wins per model id; `imageTokenReserve` likewise prefers the wrapper value.
+ */
+function mergeQuoteOptions(
+	limitBilling: SpendQuoteOptions['modelBilling'],
+	wrapper: SpendQuoteOptions | undefined,
+): SpendQuoteOptions | undefined {
+	if (!limitBilling && !wrapper) return undefined
+	const modelBilling =
+		limitBilling || wrapper?.modelBilling
+			? { ...limitBilling, ...wrapper?.modelBilling }
+			: undefined
+	return {
+		...(modelBilling ? { modelBilling } : {}),
+		...(wrapper?.imageTokenReserve !== undefined
+			? { imageTokenReserve: wrapper.imageTokenReserve }
+			: {}),
+	}
+}
 
 async function quoteRequest(
 	request: Request,
@@ -269,9 +298,7 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 	const maxImages = limits.maxImages ?? defaultChatTaskBudget.maxImages
 	const maxCostUsd = limits.maxCostUsd
 	const pricing = limits.pricing
-	const quoteOptions: SpendQuoteOptions | undefined = limits.modelBilling
-		? { modelBilling: limits.modelBilling }
-		: undefined
+	const limitBilling = limits.modelBilling
 
 	if (!isNonNegInt(maxRequests))
 		throw new TaskBudgetError(`请设置有效的 maxRequests（非负整数）`)
@@ -349,6 +376,7 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 			options?: TaskBudgetCheckOptions,
 		): typeof globalThis.fetch {
 			const reserve = Math.max(0, Math.floor(options?.reserveRequests ?? 0))
+			const quoteOptions = mergeQuoteOptions(limitBilling, options?.billing)
 			const wrapped: typeof globalThis.fetch = async (input, init) => {
 				const request = new Request(input, init)
 				const signal = init?.signal ?? request.signal

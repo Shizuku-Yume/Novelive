@@ -125,8 +125,16 @@ function billingFor(
 	if (typeof model !== 'string') return {}
 	const billing = options?.modelBilling?.[model]
 	if (!billing) return {}
+	const fields: Record<keyof SpendModelBilling, number> = {
+		outputOvershootFactor: 1,
+		imageOutputsPerRequest: 1,
+		imageMinTokensPerRequest: 0,
+		visionTokensPerImage: 1,
+	}
 	for (const [field, value] of Object.entries(billing)) {
-		const minimum = field === 'imageMinTokensPerRequest' ? 0 : 1
+		if (!Object.hasOwn(fields, field))
+			throw new SpendBudgetError(`未知的 modelBilling 字段 ${field}`)
+		const minimum = fields[field as keyof SpendModelBilling]
 		if (!valid(value) || value < minimum)
 			throw new SpendBudgetError(
 				`请将 modelBilling.${field} 设置为不小于 ${minimum} 的整数`,

@@ -10,6 +10,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { catalogBilling } from '../../../packages/creator/src/models/catalog/billing'
 import type { RunBudget as CreatorRunBudget } from '../../../packages/creator/src/usage/spend'
 
 /** Hard limits from spec §5 — no eval run may exceed these. */
@@ -48,31 +49,15 @@ export function validateRunBudget(budget: EvalBudget): EvalBudget {
 		)
 	return { tokenCap, imageCap }
 }
-
 /**
  * Validates the CLI caps against spec §5 hard limits and constructs an
- * explicit `RunBudget` for `createCreatorRuntime`.
+ * explicit `RunBudget` for `createCreatorRuntime`. The billing declarations
+ * are the catalog entries of the whitelisted eval models
+ * (`tools/eval/lib/models.ts`) — the same explicit data production resolves;
+ * `usage/spend` itself never branches on model ids. Every eval model with
+ * special accounting carries a catalog entry, so the catalog table is the
+ * eval table.
  */
-/**
- * Billing declarations for the whitelisted eval models
- * (`tools/eval/lib/models.ts`). The eval harness is the caller and declares
- * these explicitly; `usage/spend` itself never branches on model ids:
- * - the image slot returns three output candidates per requested image and
- *   bills a flat per-request minimum of 31_000 tokens;
- * - the visual slot bills image inputs at a flat 1120 tokens per image
- *   (default media resolution);
- * - the main/writing model's reported usage routinely overshoots the
- *   requested output tokens, so output reservations carry a factor of 5.
- */
-const EVAL_MODEL_BILLING = {
-	'gpt-image-2.6-sunburst': {
-		imageOutputsPerRequest: 3,
-		imageMinTokensPerRequest: 31_000,
-	},
-	'gemini-3.8-flash': { visionTokensPerImage: 1120 },
-	'devin-swe-2-1': { outputOvershootFactor: 5 },
-} as const
-
 export function applyRunBudget(
 	budget: EvalBudget,
 	options: EvalRunBudgetOptions = {},
@@ -82,7 +67,7 @@ export function applyRunBudget(
 		tokens: valid.tokenCap,
 		images: valid.imageCap,
 		runId: options.runId ?? 'eval',
-		modelBilling: EVAL_MODEL_BILLING,
+		modelBilling: catalogBilling,
 		...(options.softFraction !== undefined
 			? { softFraction: options.softFraction }
 			: {}),

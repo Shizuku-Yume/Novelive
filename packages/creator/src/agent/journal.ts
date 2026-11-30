@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { InputLike, PromptRef, RunScope } from './kernel.js'
+import type { InputLike, PromptRef, RunScope } from './kernel-types.js'
 
 /**
  * Canonical JSON: object keys sorted, undefined dropped. Stable across

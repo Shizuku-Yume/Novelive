@@ -29,7 +29,6 @@ import {
 	type ImageBudget,
 	type SceneInput,
 	type ScriptOptions,
-	type StagingDirective,
 	type StagingOutput,
 	sceneReferences,
 } from './director-model'
@@ -46,8 +45,7 @@ import {
 } from './plan'
 import { type StageTrim, trimStagingToBudget } from './trim'
 
-export type { ImageBudget as StagingImageBudget }
-export { applyDirectives, type CgReferences, type StagingDirective }
+export { applyDirectives, type CgReferences }
 
 export type DegradedScene = {
 	sceneIndex: number
@@ -216,10 +214,7 @@ export async function directChapterArt(
 				...base,
 				tools,
 				verify: (output, input) => {
-					const verdict = base.verify?.(output, input) ?? {
-						accepted: output,
-						rejected: [],
-					}
+					const verdict = base.verify(output, input)
 					// Mirror accepted items into the tool-visible accumulator so the
 					// next stage_state / budget_status answers against what the model
 					// has actually landed. verify is pure otherwise; this append-only
@@ -297,6 +292,10 @@ export async function directChapterArt(
 					try {
 						return await directScene(scene, index)
 					} catch (error) {
+						// Failure-path teardown: a fatal scene error must cancel the
+						// sibling lanes' in-flight work. The main error propagates
+						// unchanged through the rethrow below (and through the
+						// rejected promise into the allSettled rethrow).
 						batchAbort.abort(error)
 						throw error
 					}

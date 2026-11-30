@@ -142,8 +142,9 @@ export function sceneReferences(
  * `afterLineId` anchors before the first line of the scene; otherwise the
  * anchor must be a text/wait line id present in the scene. Directives keep
  * submission order within each anchor. Throws on unknown anchors or missing
- * required arguments — callers validating per item use {@link StagingVerifier}
- * shaped feedback instead.
+ * required arguments — the agent run never hits this because its verify
+ * hook rejects invalid directives as per-item feedback before they are
+ * applied.
  */
 export function applyDirectives(
 	scene: Scene,

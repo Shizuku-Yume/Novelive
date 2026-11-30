@@ -67,7 +67,9 @@ export function sceneSpec(
 	sceneIndex: number,
 	scriptOptions: ScriptOptions,
 	prior: StagingOutput,
-): Omit<AgentSpec<SceneInput, StagingOutput>, 'scope' | 'tools'> {
+): Omit<AgentSpec<SceneInput, StagingOutput>, 'scope' | 'tools' | 'verify'> & {
+	verify: NonNullable<AgentSpec<SceneInput, StagingOutput>['verify']>
+} {
 	const knownAsset = (id: string, pending?: readonly NewAssetItem[]) =>
 		shared.registry.entries.some((entry) => entry.id === id) ||
 		shared.declared.has(id) ||

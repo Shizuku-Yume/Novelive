@@ -1,0 +1,65 @@
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, extname, join } from 'node:path'
+import { projectFiles } from '@novelive/format/model'
+import { existing } from '../../synthesis/patch'
+import type { Project } from '../index'
+import { fail, type ProductionHost } from './host'
+
+/**
+ * Work-id ↔ project-directory binding persistence, work identity resolution
+ * and the content-addressed cache copies the player and the attention panel
+ * read.
+ */
+export async function remember(
+	host: ProductionHost,
+	workId: string,
+	directory: string,
+) {
+	const file = join(host.bindingsDir, workId)
+	await mkdir(dirname(file), { recursive: true })
+	const tmp = join(
+		host.dataDir,
+		`.binding-${workId}-${Math.random().toString(36).slice(2)}.tmp`,
+	)
+	await writeFile(tmp, directory)
+	await rename(tmp, file)
+}
+
+export async function directory(host: ProductionHost, workId: string) {
+	return (
+		(await existing(() => readFile(join(host.bindingsDir, workId), 'utf8'))) ??
+		fail('not_found', '工程中找不到这部作品')
+	)
+}
+
+export async function identity(
+	project: Project,
+	workId: string,
+): Promise<{ seriesId: string; volumeId: string; workId: string }> {
+	const series = await project.read(projectFiles.series)
+	const volumes = await Promise.all(
+		series.volumeIds.map((id) => project.read(projectFiles.volume(id))),
+	)
+	const volume =
+		volumes.find(({ workIds }) => workIds.includes(workId)) ??
+		fail('not_found', '工程中找不到这部作品')
+	return { seriesId: series.seriesId, volumeId: volume.volumeId, workId }
+}
+
+export async function readBinding(host: ProductionHost, workId: string) {
+	return await existing(() => readFile(join(host.bindingsDir, workId), 'utf8'))
+}
+
+export async function cache(
+	host: ProductionHost,
+	project: Project,
+	path: string,
+) {
+	const bytes = await project.readFile(path)
+	const file = `production/${createHash('sha256').update(bytes).digest('hex')}${extname(path)}`
+	const destination = join(host.cacheDir, file)
+	await mkdir(dirname(destination), { recursive: true })
+	await writeFile(destination, bytes)
+	return file
+}

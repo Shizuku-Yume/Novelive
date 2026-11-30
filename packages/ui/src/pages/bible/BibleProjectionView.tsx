@@ -5,6 +5,7 @@ import {
 	Image as ImageIcon,
 	RefreshCw,
 } from 'lucide-react'
+import { useState } from 'react'
 import {
 	Button,
 	Chip,
@@ -88,8 +89,16 @@ export function BibleProjectionView({
 		previewRegen,
 		previewVersion,
 		previewUrl,
-		setBrokenPreviewUrls,
 	} = projection
+
+	// 灯箱图片加载失败：有缓存路径却加载不出是真实错误，上屏展示而非静默当成「还没画」。
+	// url 变化（重绘出新版本）时在渲染期间复位失败标记，重新尝试加载。
+	const [previewLoadFailed, setPreviewLoadFailed] = useState(false)
+	const [previousPreviewUrl, setPreviousPreviewUrl] = useState(previewUrl)
+	if (previewUrl !== previousPreviewUrl) {
+		setPreviousPreviewUrl(previewUrl)
+		setPreviewLoadFailed(false)
+	}
 
 	const label = t(categories.find(([key]) => key === category)?.[1] ?? '')
 	const occurrencesOf = (entry: BibleEntry) => (
@@ -416,19 +425,20 @@ export function BibleProjectionView({
 									: undefined
 							}
 						>
-							{previewUrl ? (
+							{previewUrl && !previewLoadFailed ? (
 								<img
-									key={previewVersion}
+									key={`${previewVersion}/${previewUrl}`}
 									className={styles.lightboxImg}
 									src={previewUrl}
 									alt={preview.title}
-									onError={() =>
-										setBrokenPreviewUrls((previous) => ({
-											...previous,
-											[previewUrl]: true,
-										}))
-									}
+									onError={() => setPreviewLoadFailed(true)}
 								/>
+							) : previewLoadFailed ? (
+								<div className={styles.lightboxPlaceholder}>
+									<ImageIcon aria-hidden="true" size={40} strokeWidth={1.8} />
+									<p className={styles.lightboxCaption}>{preview.title}</p>
+									<Chip>{t('图片加载失败')}</Chip>
+								</div>
 							) : preview.kind !== 'styleRef' ? (
 								<div className={styles.lightboxPlaceholder}>
 									<ImageIcon aria-hidden="true" size={40} strokeWidth={1.8} />

@@ -81,11 +81,6 @@ export interface BibleProjectionData {
 	previewRegen: boolean
 	previewVersion: number
 	previewUrl: string | undefined
-	setBrokenPreviewUrls: (
-		updater: (
-			previous: Readonly<Record<string, true>>,
-		) => Readonly<Record<string, true>>,
-	) => void
 }
 
 /**
@@ -171,7 +166,10 @@ export function useBibleProjection({
 			.promise.then((result) => {
 				if (active) setWorks(result.works)
 			})
-			.catch(() => {})
+			.catch((failure: unknown) => {
+				// 书库读取是卷切换与章节上限的数据源；失败必须上屏而不是静默降级
+				if (active) setError(bibleError(failure))
+			})
 		return () => {
 			active = false
 		}
@@ -192,7 +190,10 @@ export function useBibleProjection({
 				setChapterOrder(order)
 				setPlayerChapterCount(status.chapters.length)
 			})
-			.catch(() => {})
+			.catch((failure: unknown) => {
+				// 章节顺序表是「显示至第 N 章」筛选的数据源；失败必须上屏而不是静默降级
+				if (active) setError(bibleError(failure))
+			})
 		return () => {
 			active = false
 		}
@@ -329,19 +330,25 @@ export function useBibleProjection({
 			missing.map((assetId) =>
 				window.novelive
 					.call('production.resolveAsset', { workId, assetId })
+					// null 是契约内「还没画」的合法结果，只有 rejected 才是错误
 					.promise.then(
 						(asset) => [assetId, asset?.cachePath ?? null] as const,
-						() => [assetId, null] as const,
 					),
 			),
-		).then((results) => {
-			if (!active) return
-			setResolvedAssets((previous) => {
-				const next = { ...previous }
-				for (const [assetId, cachePath] of results) next[assetId] = cachePath
-				return next
-			})
-		})
+		).then(
+			(results) => {
+				if (!active) return
+				setResolvedAssets((previous) => {
+					const next = { ...previous }
+					for (const [assetId, cachePath] of results) next[assetId] = cachePath
+					return next
+				})
+			},
+			(failure: unknown) => {
+				// 素材解引失败必须上屏：静默吞掉会让创作者面对永不出现的图片而无从得知原因
+				if (active) setError(bibleError(failure))
+			},
+		)
 		return () => {
 			active = false
 		}
@@ -365,27 +372,7 @@ export function useBibleProjection({
 	}, [setAgentPosition, selectedCharacterId])
 
 	const openAgentPanel = useCallback(() => {
-		if (outlet?.openAgent) {
-			outlet.openAgent()
-			return
-		}
-		// 退路：找到侧边栏带 Ctrl/⌘+J 快捷键提示的 Agent 按钮（aria-pressed 反映开关态）
-		const agentButton = [
-			...document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'),
-		].find((button) => button.querySelector('kbd'))
-		if (agentButton) {
-			if (agentButton.getAttribute('aria-pressed') !== 'true')
-				agentButton.click()
-			return
-		}
-		// 最后手段：派发 Ctrl+J，由 AppShell 的全局快捷键切换面板
-		window.dispatchEvent(
-			new KeyboardEvent('keydown', {
-				key: 'j',
-				ctrlKey: true,
-				bubbles: true,
-			}),
-		)
+		outlet?.openAgent?.()
 	}, [outlet])
 
 	const handleAskAgent = useCallback(
@@ -520,19 +507,12 @@ export function useBibleProjection({
 		preview && preview.kind !== 'styleRef'
 			? (assetVersions[preview.assetId] ?? 0)
 			: 0
-	const [brokenPreviewUrls, setBrokenPreviewUrls] = useState<
-		Readonly<Record<string, true>>
-	>({})
-	const rawPreviewUrl = (() => {
+	const previewUrl = (() => {
 		if (!preview) return undefined
 		if (preview.kind === 'styleRef') return assetResourceUrl(preview.path)
 		const cachePath = resolvedAssets[preview.assetId]
 		return assetResourceUrl(cachePath, previewVersion)
 	})()
-	const previewUrl =
-		rawPreviewUrl && !brokenPreviewUrls[rawPreviewUrl]
-			? rawPreviewUrl
-			: undefined
 
 	return {
 		bible,
@@ -567,6 +547,5 @@ export function useBibleProjection({
 		previewRegen,
 		previewVersion,
 		previewUrl,
-		setBrokenPreviewUrls,
 	}
 }

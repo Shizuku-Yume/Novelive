@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
+import * as scriptFormat from '@novelive/format/script'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
@@ -1928,6 +1929,70 @@ test('real worker base exhaustion enters needs_attention without placeholder, wa
 	}
 })
 
+test.each([
+	{ draft: 'a normal draft', bestEffort: false, compileCount: 1 },
+	{
+		draft: 'a draft with a locally invalid scene',
+		bestEffort: true,
+		compileCount: 2,
+	},
+])(
+	'writing $draft compiles the chapter $compileCount time(s)',
+	async ({ bestEffort, compileCount }) => {
+		const { projectDir, workId } = await fixture(
+			'第一章 纸船\n暮色中，一只纸船从桥下漂过。\n桥边的灯亮了，纸船继续向前漂。\n',
+		)
+		using project = await Project.open(projectDir)
+		const work = await project.read(projectFiles.work('v0001', workId))
+		const config = createConfigStore(directory, createTestCipher(), true)
+		await config.update(configuration)
+		const models = await productionModels(config)
+		const chapterId = work.chapterIds[0]
+		const fetch = writerFlow({
+			scenes: [
+				{
+					title: '纸船',
+					from: 'p0001',
+					to: 'p0001',
+					nvs: `scene 纸船\nsource p0001-p0001\n\n${bestEffort ? '@show ada/uniform/neutral center\n' : ''}: 暮色中，一只纸船从桥下漂过。`,
+				},
+				{
+					title: '灯火',
+					from: 'p0002',
+					to: 'p0002',
+					nvs: `scene 灯火\nsource p0002-p0002\n\n${bestEffort ? '@move center right\n' : ''}: 桥边的灯亮了，纸船继续向前漂。`,
+				},
+			],
+		})
+		project.tasks.registerWork({ workId, title: work.title })
+		const { worker, art } = chapterWorker(project, 'v0001', work, models, {
+			fetch,
+		})
+		if (bestEffort)
+			await art().register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: 'Ada' }],
+				bible,
+			)
+		const compile = vi.spyOn(scriptFormat, 'compileScript')
+		try {
+			await worker.write({
+				workId,
+				chapterId,
+				link: 'none',
+				signal: new AbortController().signal,
+			})
+			const script = (
+				await project.readFile(`source/production/${chapterId}/draft.nvs`)
+			).toString()
+			expect(compile.mock.calls.filter(([nvs]) => nvs === script)).toHaveLength(
+				compileCount,
+			)
+		} finally {
+			compile.mockRestore()
+		}
+	},
+)
+
 test('a moderation-blocked scene is rewritten alone with red lines while the other scene stays untouched', async () => {
 	// Chapter one carries two paragraphs so the plan can split it into two
 	// scenes; the second scene's initial write is refused by moderation.
@@ -1951,11 +2016,15 @@ test('a moderation-blocked scene is rewritten alone with red lines while the oth
 		'scene 灯火\nsource p0002-p0002\n\n: 桥边的灯亮了，纸船继续向前漂。'
 	const rewrittenNvs =
 		'scene 灯火\nsource p0002-p0002\n\n: 桥边的灯亮起来，纸船在光影里前行。'
+	let ledgerPrompt: string | undefined
 	const flow = writerFlow({
 		scenes: [
 			{ title: '纸船', from: 'p0001', to: 'p0001', nvs: sceneOneNvs },
 			{ title: '灯火', from: 'p0002', to: 'p0002', nvs: sceneTwoNvs },
 		],
+		onRequest: ({ tools, text }) => {
+			if (tools.includes('submit_ledger')) ledgerPrompt = text
+		},
 		onSceneTurn: ({ scene, toolResults, text }) => {
 			if (scene.from !== 'p0002') return undefined
 			if (text.includes('This is a rewrite of an existing scene')) {
@@ -2022,6 +2091,7 @@ test('a moderation-blocked scene is rewritten alone with red lines while the oth
 	).toString()
 	// The rewritten scene replaces the blocked one…
 	expect(script).toContain('桥边的灯亮起来，纸船在光影里前行')
+	expect(ledgerPrompt).toContain('桥边的灯亮起来，纸船在光影里前行')
 	// …while the never-blocked scene survives untouched: the flow only ever
 	// answered one scene-one write, and the draft carries it verbatim.
 	expect(script).toContain('暮色中，一只纸船从桥下漂过。')

@@ -13,6 +13,7 @@ import {
 	type AgentEvent,
 	type AgentSpec,
 	pool,
+	type RunExecution,
 	runAgent,
 	runStructured,
 	type Verdict,
@@ -98,6 +99,8 @@ export interface ReviewInput {
 export interface ReviewOptions {
 	/** Cancellation propagated into every reviewer/writer request. */
 	signal?: AbortSignal
+	/** Scheduler execution shared by the initial fidelity and style lanes. */
+	execution?: RunExecution
 	/** Transport override (tests); defaults to `globalThis.fetch`. */
 	fetch?: typeof globalThis.fetch
 	writer: TextConnection
@@ -874,9 +877,14 @@ function reviewContext(
 	connection: TextConnection,
 	options: ReviewOptions,
 	preset?: WriterPresetConfig,
+	execution?: RunExecution,
 ): AgentContext {
 	const model = buildTextModel(connection)
-	const stream = createTextStream({ fetch: options.fetch })
+	const stream = createTextStream({
+		fetch: options.fetch,
+		...(execution ? { execution, retryOwner: 'transport' as const } : {}),
+	})
+	const deadlineMs = execution?.remainingMs()
 	const { temperature, topP } = preset ?? {}
 	return {
 		model,
@@ -885,7 +893,7 @@ function reviewContext(
 				stream(current, context, {
 					...streamOptions,
 					apiKey: connection.apiKey,
-					signal: options.signal,
+					signal: streamOptions?.signal ?? options.signal,
 					...(temperature !== undefined ? { temperature } : {}),
 					...(topP !== undefined ? { samplingParams: { top_p: topP } } : {}),
 				} as Parameters<typeof stream>[2]),
@@ -894,6 +902,15 @@ function reviewContext(
 		db: options.db,
 		signal: options.signal,
 		events: options.events,
+		...(execution
+			? {
+					policy: {
+						retryOwner: execution.retryOwner,
+						maxRetries: execution.remainingRetries(),
+						...(deadlineMs !== undefined ? { deadlineMs } : {}),
+					},
+				}
+			: {}),
 	}
 }
 
@@ -926,15 +943,18 @@ async function reviewSceneLanes(
 	chapter: ReviewInput,
 	scene: CompiledScene['scene'],
 	settings: WorkSettings,
-	contexts: { reviewer: AgentContext; writer: AgentContext },
+	reviewer: AgentContext,
 	options: ReviewOptions,
+	batchAbort: AbortController,
 ): Promise<{ fidelity?: LaneResult; style?: LaneResult }> {
 	const sceneText = formatScene(scene)
 	const paragraphs = sceneParagraphs(chapter, scene)
 	const inScene = new Set(paragraphs.map(({ id }) => id))
 	const paragraphTexts = new Map(paragraphs.map((p) => [p.id, p.text]))
 	const lines = lineIdsOf(scene)
-	const jobs: Promise<[lane: 'fidelity' | 'style', result: LaneResult]>[] = []
+	const jobs: (() => Promise<
+		[lane: 'fidelity' | 'style', result: LaneResult]
+	>)[] = []
 	if (settings.fidelityReview) {
 		const spec = fidelitySpec(chapter, paragraphTexts, inScene)
 		const input: FidelityInput = {
@@ -944,7 +964,7 @@ async function reviewSceneLanes(
 			paragraphIds: paragraphs.map(({ id }) => id),
 			lineIds: lines,
 		}
-		jobs.push(
+		jobs.push(() =>
 			runAgent(
 				{
 					...spec,
@@ -957,7 +977,7 @@ async function reviewSceneLanes(
 					},
 				},
 				input,
-				contexts.reviewer,
+				reviewer,
 			).then((result) => [
 				'fidelity' as const,
 				laneOutcome(result, (value: FidelityOutput) =>
@@ -982,7 +1002,7 @@ async function reviewSceneLanes(
 			sceneText,
 			lineIds: lines,
 		}
-		jobs.push(
+		jobs.push(() =>
 			runStructured(
 				{
 					...spec,
@@ -995,7 +1015,7 @@ async function reviewSceneLanes(
 					},
 				},
 				input,
-				contexts.reviewer,
+				reviewer,
 			).then((result) => [
 				'style' as const,
 				laneOutcome(result, (value: StyleOutput) =>
@@ -1013,9 +1033,22 @@ async function reviewSceneLanes(
 			]),
 		)
 	}
-	const settled = await Promise.all(jobs)
+	const settled = await Promise.allSettled(
+		jobs.map(async (job) => {
+			try {
+				return await job()
+			} catch (error) {
+				batchAbort.abort(error)
+				throw error
+			}
+		}),
+	)
 	const out: { fidelity?: LaneResult; style?: LaneResult } = {}
-	for (const [lane, result] of settled) out[lane] = result
+	for (const result of settled) {
+		if (result.status === 'rejected') throw result.reason
+		const [lane, outcome] = result.value
+		out[lane] = outcome
+	}
 	return out
 }
 
@@ -1024,7 +1057,7 @@ async function reviewSceneLanes(
  * lanes in parallel; scenes concurrent; revision by line-anchored edits
  * covering blocker/major only; verify-fixes re-checks bounded by
  * `maxVerifyRounds`; remaining blockers surface as `needsAttention` — this
- * function never throws for review failure.
+ * function throws only for errors such as transport failure or cancellation.
  */
 export async function reviewChapter(
 	chapter: ReviewInput,
@@ -1042,20 +1075,53 @@ export async function reviewChapter(
 			policyBlocked: [],
 		}
 
+	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
+
+	// --- round 0: initial review; scenes concurrent, lanes parallel ---------
+	const batchAbort = new AbortController()
+	const signals = [batchAbort.signal]
+	if (options.signal) signals.push(options.signal)
+	if (options.execution) signals.push(options.execution.signal)
+	const signal = AbortSignal.any(signals)
+	signal.throwIfAborted()
+	const reviewer = reviewContext(
+		options.reviewer,
+		{ ...options, signal },
+		undefined,
+		options.execution,
+	)
+	const settled = await Promise.allSettled(
+		draft.scenes.map((compiled) =>
+			lanes.run(
+				async () => {
+					try {
+						return await reviewSceneLanes(
+							chapter,
+							compiled.scene,
+							settings,
+							reviewer,
+							options,
+							batchAbort,
+						)
+					} catch (error) {
+						batchAbort.abort(error)
+						throw error
+					}
+				},
+				{ signal },
+			),
+		),
+	)
+	batchAbort.signal.throwIfAborted()
+	signal.throwIfAborted()
+	const reviewed = settled.map((result) => {
+		if (result.status === 'rejected') throw result.reason
+		return result.value
+	})
 	const contexts = {
 		reviewer: reviewContext(options.reviewer, options),
 		writer: reviewContext(options.writer, options, options.preset),
 	}
-	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
-
-	// --- round 0: initial review; scenes concurrent, lanes parallel ---------
-	const reviewed = await Promise.all(
-		draft.scenes.map((compiled) =>
-			lanes.run(() =>
-				reviewSceneLanes(chapter, compiled.scene, settings, contexts, options),
-			),
-		),
-	)
 
 	// Chapter-wide stable issue ids, deduped on content fingerprint.
 	const allIssues: ReviewIssue[] = []

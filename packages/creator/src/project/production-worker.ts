@@ -722,6 +722,7 @@ export function chapterWorker(
 						concurrency: models.textConcurrency,
 						preset: shared.writeInput.preset,
 						signal: ctx.signal,
+						...(ctx.execution ? { execution: ctx.execution } : {}),
 						fetch,
 						db: project.database,
 						workId: work.workId,

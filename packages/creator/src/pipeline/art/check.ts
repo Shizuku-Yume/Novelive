@@ -172,80 +172,86 @@ export async function checkImage(
 		onTransparency?: (hasTransparency: boolean) => void
 	},
 ): Promise<{ png: Buffer } | { issue: string; unsupported?: true }> {
+	// Decode probe only: bytes that sharp cannot parse as an image are the
+	// one expected failure, reported per image as undecodable (the caller's
+	// retry/placeholder/manual-pick path). Everything after the probe — the
+	// resize pipeline, raster analysis, base-image decoding — runs outside
+	// the try: a sharp-internal or allocation failure there is a defect or
+	// resource exhaustion, never image content, and propagates instead of
+	// masquerading as an undecodable image.
+	let width: number, height: number, hasAlpha: boolean | undefined
 	try {
-		const { width, height, hasAlpha } = await sharp(input).metadata()
-		if (options.transparent && !hasAlpha) {
-			options.onTransparency?.(false)
-			return {
-				issue: '透明底能力不支持（图片没有 alpha 通道）；请换图片模型。',
-				unsupported: true,
-			}
-		}
-		if (options.base && (width !== target.width || height !== target.height))
-			return { issue: '差分图尺寸与基准图不一致。' }
-		const fit =
-			Math.abs(width / height / (target.width / target.height) - 1) <= 0.01
-				? 'fill'
-				: 'cover'
-		let png = await sharp(input)
-			.resize({ ...target, fit, kernel: 'lanczos3' })
-			.png()
-			.toBuffer()
-		if (options.transparent) {
-			const transparentEnough = await hasTransparency(png)
-			options.onTransparency?.(transparentEnough)
-			if (!transparentEnough) return { issue: '全透明像素不足。' }
-			const raster = await pixels(png)
-			if (checkerboard(raster)) return { issue: '立绘绘制了棋盘格背景。' }
-			let frame = bounds(raster)
-			const base = options.base ? await pixels(options.base) : undefined
-			if (
-				base &&
-				!options.variant &&
-				frame.top === 0 &&
-				base.width === raster.width &&
-				base.height === raster.height &&
-				restoreExpressionCrown(raster, base)
-			) {
-				png = await sharp(raster.data, {
-					raw: { width: raster.width, height: raster.height, channels: 4 },
-				})
-					.png()
-					.toBuffer()
-				if (!(await hasTransparency(png))) return { issue: '全透明像素不足。' }
-				frame = bounds(raster)
-			}
-			if (
-				frame.right < 0 ||
-				frame.top === 0 ||
-				frame.left === 0 ||
-				frame.right === target.width - 1
-			)
-				return { issue: spriteFrameIssue }
-			if (base) {
-				const original = bounds(base)
-				if (
-					(['left', 'right', 'top', 'bottom'] as const).some(
-						(key) =>
-							Math.abs(frame[key] - original[key]) >
-							(key === 'left' || key === 'right'
-								? target.width
-								: target.height) *
-								0.02,
-					)
-				)
-					return { issue: derivedFrameIssue }
-			}
-		} else if (!options.variant && !(await safeArea(png))) {
-			return { issue: '主体未达到中央 4:3 安全区的 70% 阈值。' }
-		}
-		return { png }
+		;({ width, height, hasAlpha } = await sharp(input).metadata())
 	} catch (error) {
-		// sharp only ever rejects with Error instances; anything else is a bug
-		// in this module or its dependencies and must propagate.
+		// The probe's only expected failure is unparseable bytes; sharp rejects
+		// those with an Error. Anything not an Error is not a decode result.
 		if (!(error instanceof Error)) throw error
 		return { issue: '图片无法解码。' }
 	}
+	if (options.transparent && !hasAlpha) {
+		options.onTransparency?.(false)
+		return {
+			issue: '透明底能力不支持（图片没有 alpha 通道）；请换图片模型。',
+			unsupported: true,
+		}
+	}
+	if (options.base && (width !== target.width || height !== target.height))
+		return { issue: '差分图尺寸与基准图不一致。' }
+	const fit =
+		Math.abs(width / height / (target.width / target.height) - 1) <= 0.01
+			? 'fill'
+			: 'cover'
+	let png = await sharp(input)
+		.resize({ ...target, fit, kernel: 'lanczos3' })
+		.png()
+		.toBuffer()
+	if (options.transparent) {
+		const transparentEnough = await hasTransparency(png)
+		options.onTransparency?.(transparentEnough)
+		if (!transparentEnough) return { issue: '全透明像素不足。' }
+		const raster = await pixels(png)
+		if (checkerboard(raster)) return { issue: '立绘绘制了棋盘格背景。' }
+		let frame = bounds(raster)
+		const base = options.base ? await pixels(options.base) : undefined
+		if (
+			base &&
+			!options.variant &&
+			frame.top === 0 &&
+			base.width === raster.width &&
+			base.height === raster.height &&
+			restoreExpressionCrown(raster, base)
+		) {
+			png = await sharp(raster.data, {
+				raw: { width: raster.width, height: raster.height, channels: 4 },
+			})
+				.png()
+				.toBuffer()
+			if (!(await hasTransparency(png))) return { issue: '全透明像素不足。' }
+			frame = bounds(raster)
+		}
+		if (
+			frame.right < 0 ||
+			frame.top === 0 ||
+			frame.left === 0 ||
+			frame.right === target.width - 1
+		)
+			return { issue: spriteFrameIssue }
+		if (base) {
+			const original = bounds(base)
+			if (
+				(['left', 'right', 'top', 'bottom'] as const).some(
+					(key) =>
+						Math.abs(frame[key] - original[key]) >
+						(key === 'left' || key === 'right' ? target.width : target.height) *
+							0.02,
+				)
+			)
+				return { issue: derivedFrameIssue }
+		}
+	} else if (!options.variant && !(await safeArea(png))) {
+		return { issue: '主体未达到中央 4:3 安全区的 70% 阈值。' }
+	}
+	return { png }
 }
 
 export function placeholder(kind: 'character' | 'location' | 'cg') {

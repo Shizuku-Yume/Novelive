@@ -15,9 +15,9 @@ import { reviewContext, reviewSceneLanes } from './review-lanes.js'
 import { type RevisionInput, revisionSpec } from './review-revision.js'
 import { lineIdsOf, sceneParagraphs, taggedSource } from './review-shared.js'
 import {
-	verificationSpec,
 	type VerdictValue,
 	type VerifyInput,
+	verificationSpec,
 } from './review-verify-fixes.js'
 
 /**

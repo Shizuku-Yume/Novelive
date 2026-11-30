@@ -24,7 +24,12 @@ import {
 } from '../models/text/index.js'
 import { SpendBudgetError } from '../usage/spend.js'
 import { fitAgentInput, remainingInputTokens } from './input-budget.js'
-import { AgentRunJournal, stableInputHash, type ToolRead } from './journal.js'
+import {
+	AgentRunJournal,
+	contractFingerprint,
+	stableInputHash,
+	type ToolRead,
+} from './journal.js'
 import type { RunExecution, RunPolicy } from './policy.js'
 import { createRunExecution, isDeadlineAbortReason } from './policy.js'
 import { FinishState, finishVerdict } from './finish-verdict.js'
@@ -50,8 +55,8 @@ import {
 } from './kernel-types.js'
 import { createAgentRunRecorder } from './run-recorder.js'
 import {
-	cachedEvidenceIsValid,
 	readsUnchanged,
+	reusedResultStillValid,
 	wrapReadTools,
 } from './run-reuse.js'
 
@@ -162,12 +167,25 @@ async function executeWithPolicy<I extends InputLike, O>(
 			: execution.cancelled()
 				? 'cancelled'
 				: undefined
-	const inputHash = stableInputHash(spec.prompt, ctx.model, input)
+	// The input hash pins the output contract alongside prompt/model/input:
+	// a schema or verifier change invalidates every journaled result of this
+	// unit before reuse is even considered.
+	const inputHash = stableInputHash(
+		spec.prompt,
+		ctx.model,
+		input,
+		contractFingerprint(spec.output, spec.verifierVersion),
+	)
 	const workId = spec.scope.workId
 	const journal =
 		ctx.db !== undefined && workId !== undefined
 			? new AgentRunJournal(ctx.db)
 			: undefined
+	const validator: CoercingValidator<O> = compile(spec.output, {
+		coerce: true,
+		formats,
+		unresolvedRefs: 'reject',
+	})
 	const reused =
 		journal &&
 		workId !== undefined &&
@@ -175,16 +193,20 @@ async function executeWithPolicy<I extends InputLike, O>(
 		!interruptionReason()
 			? journal.reuse<O>(workId, spec.scope.key, inputHash)
 			: undefined
+	// A hit must still satisfy the CURRENT output contract: the freshly
+	// compiled schema parse plus both verifiers re-run over the stored value.
+	// A failing validation is a miss; an exception a verifier throws is not —
+	// it propagates out of the reuse check and the run surfaces the error.
 	const hit =
 		journal &&
 		reused &&
 		reused !== 'interrupted' &&
-		(!spec.verifyReadEvidence ||
-			cachedEvidenceIsValid(
-				reused.result,
-				spec.verifyReadEvidence,
-				journal.visibleEvidenceIds(reused.runId),
-			)) &&
+		reusedResultStillValid(
+			reused.result,
+			spec,
+			validator,
+			journal.visibleEvidenceIds(reused.runId),
+		) &&
 		!interruptionReason() &&
 		(!spec.verifyReadsOnReuse ||
 			(await readsUnchanged(
@@ -255,11 +277,6 @@ async function executeWithPolicy<I extends InputLike, O>(
 	const runId = recorder.runId
 	const emit = recorder.emit
 	const finishToolName = spec.finishTool.name
-	const validator: CoercingValidator<O> = compile(spec.output, {
-		coerce: true,
-		formats,
-		unresolvedRefs: 'reject',
-	})
 	const finishTool: AgentTool<object, unknown> = {
 		...finishDeclaration(spec),
 		label: finishToolName,

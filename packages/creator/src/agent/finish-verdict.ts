@@ -74,6 +74,12 @@ export async function finishVerdict<I extends InputLike, O>(
 	}
 	state.finishAttempts++
 	let verdict: Verdict<O> | { rejected: Issue[] }
+	// Product contract (docs/agent-runtime.md §6 step 5): a throwing verify
+	// must not crash the run — the whole submission is rejected with the
+	// verify error in the reason, which the model sees as an error tool
+	// result. This is a kernel-boundary conversion to a visible result, not
+	// error swallowing: the failure surfaces to the model and into the
+	// 'verify' event payload below.
 	try {
 		const checked = spec.verify?.(parsed.value, input) ?? {
 			accepted: parsed.value,

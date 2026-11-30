@@ -95,6 +95,15 @@ export interface AgentSpec<I extends InputLike, O> {
 	verify?(output: O, input: I): Verdict<O>
 	/** Evidence-specific verifier for both new submissions and journal reuse. */
 	verifyReadEvidence?(output: O, evidenceIds: ReadonlySet<string>): Verdict<O>
+	/**
+	 * Explicit identity of the output contract's verifier semantics: bump it
+	 * whenever `verify`/`verifyReadEvidence` change what they accept while the
+	 * schema and prompt stay fixed. It is hashed into the journal input hash,
+	 * so results recorded under a different verifier can never be reused.
+	 * Verifier functions cannot be serialized — this declared version is the
+	 * only verifier identity, just as `prompt.version` is the prompt's.
+	 */
+	verifierVersion?: string
 	/** Atomic submissions are accepted as a whole; the default keeps passing items across retries. */
 	submissionMode?: 'atomic' | 'incremental'
 	budget: AgentBudget

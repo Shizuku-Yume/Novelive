@@ -188,6 +188,10 @@ const revisionOutputSchema = obj({
 			issueIds: arr(str()),
 		}),
 	),
+	// The verifier replaces a fully applied edit set with the patched scene
+	// text; the accepted output — and therefore the journaled result — carries
+	// it, so the schema must admit it.
+	patch: opt(str()),
 })
 export type RevisionEdit = {
 	op: 'replace' | 'insertAfter' | 'delete'

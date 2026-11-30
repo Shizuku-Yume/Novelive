@@ -1,13 +1,11 @@
 import { arr, bool, obj, type Static, str } from '@earendil-works/pi-schema'
 import {
 	type AgentContext,
-	AgentRunError,
 	type AgentSpec,
 	loadPrompt,
-	pool,
 	runStructured,
 } from '../agent/index.js'
-import { SpendBudgetError } from '../usage/spend'
+import { isFatalRunError, runSynthesisBatch } from './batch.js'
 
 /**
  * Synthesis step 3 (spec §4.2): importance adjudication.
@@ -84,17 +82,6 @@ export function maxMajorCharacters(volumeChapters: number): number {
 	return Math.max(3, Math.min(8, Math.ceil(Math.max(1, volumeChapters) * 0.6)))
 }
 
-function isFatalRunError(error: unknown, signal?: AbortSignal): boolean {
-	if (signal?.aborted) return true
-	if (error instanceof AgentRunError && error.kind === 'cancelled') return true
-	let current: unknown = error
-	while (current instanceof Error) {
-		if (current.name === 'AbortError' || current instanceof SpendBudgetError)
-			return true
-		current = current.cause
-	}
-	return false
-}
 export type ImportanceDecision = {
 	id: string
 	keep: boolean
@@ -249,7 +236,6 @@ export async function adjudicateImportance(
 ): Promise<Map<string, { keep: boolean; reason?: string }>> {
 	const verdicts = new Map<string, { keep: boolean; reason?: string }>()
 	if (!borderline.length) return verdicts
-	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
 	const shards: ImportanceCandidate[][] = []
 	for (
 		let offset = 0;
@@ -257,59 +243,60 @@ export async function adjudicateImportance(
 		offset += adjudicationShardSize
 	)
 		shards.push(borderline.slice(offset, offset + adjudicationShardSize))
-	await Promise.all(
-		shards.map((shard, index) =>
-			lanes.run(async () => {
-				const answered = new Set<string>()
-				try {
-					const result = await runStructured(
-						{
-							...spec(),
-							scope: {
-								...(input.workId !== undefined ? { workId: input.workId } : {}),
-								stage: 'synthesis',
-								key: `synthesis-importance:${input.volumeId}:${index}`,
-							},
+	await runSynthesisBatch(
+		shards,
+		options.concurrency,
+		ctx.signal,
+		async (shard, index) => {
+			const answered = new Set<string>()
+			try {
+				const result = await runStructured(
+					{
+						...spec(),
+						scope: {
+							...(input.workId !== undefined ? { workId: input.workId } : {}),
+							stage: 'synthesis',
+							key: `synthesis-importance:${input.volumeId}:${index}`,
 						},
-						{
-							language: input.language,
-							volumeId: input.volumeId,
-							requirements: input.requirements ?? '',
-							progress,
-							candidates: shard.map((candidate) => ({
-								id: candidate.id,
-								kind: candidate.kind,
-								name: candidate.name,
-								signals: candidate.signals,
-								facts: candidate.facts,
-							})),
-						},
-						ctx,
-					)
-					if (result.status === 'ok' || result.status === 'partial') {
-						options.onUnitOutcome?.('ok')
-						for (const verdict of result.value.verdicts) {
-							answered.add(verdict.id)
-							verdicts.set(verdict.id, {
-								keep: verdict.keep,
-								reason: verdict.reason,
-							})
-						}
-					} else {
-						options.onUnitOutcome?.('degraded')
-					}
-				} catch (error) {
-					if (isFatalRunError(error, ctx.signal)) throw error
-					options.onUnitOutcome?.('error', error)
-				}
-				for (const candidate of shard)
-					if (!answered.has(candidate.id))
-						verdicts.set(candidate.id, {
-							keep: true,
-							reason: 'adjudication unavailable; kept by default',
+					},
+					{
+						language: input.language,
+						volumeId: input.volumeId,
+						requirements: input.requirements ?? '',
+						progress,
+						candidates: shard.map((candidate) => ({
+							id: candidate.id,
+							kind: candidate.kind,
+							name: candidate.name,
+							signals: candidate.signals,
+							facts: candidate.facts,
+						})),
+					},
+					ctx,
+				)
+				if (result.status === 'ok' || result.status === 'partial') {
+					options.onUnitOutcome?.('ok')
+					for (const verdict of result.value.verdicts) {
+						answered.add(verdict.id)
+						verdicts.set(verdict.id, {
+							keep: verdict.keep,
+							reason: verdict.reason,
 						})
-			}),
-		),
+					}
+				} else {
+					options.onUnitOutcome?.('degraded')
+				}
+			} catch (error) {
+				if (isFatalRunError(error, ctx.signal)) throw error
+				options.onUnitOutcome?.('error', error)
+			}
+			for (const candidate of shard)
+				if (!answered.has(candidate.id))
+					verdicts.set(candidate.id, {
+						keep: true,
+						reason: 'adjudication unavailable; kept by default',
+					})
+		},
 	)
 	return verdicts
 }

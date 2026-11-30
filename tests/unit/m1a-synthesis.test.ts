@@ -3371,6 +3371,135 @@ test('arcs, importance, and disambiguate degrade cleanly on transient provider e
 	}
 })
 
+test.each(['disambiguation', 'importance', 'entity cards'] as const)(
+	'%s stops queued units on budget refusal and waits for in-flight units',
+	async (stage) => {
+		await seed(root)
+		using project = await Project.open(root)
+		const sourceIndex = new SourceIndex(project.database)
+		await sourceIndex.importChapter(project, workId, 'c1', [
+			'p0001',
+			'p0002',
+			'p0003',
+		])
+		const secondStarted = Promise.withResolvers<void>()
+		const firstRefused = Promise.withResolvers<void>()
+		const releaseSecond = Promise.withResolvers<void>()
+		const budgetError = new SpendBudgetError('token cap reached')
+		let requests = 0
+		const stream = createTextStream({
+			retryOwner: 'none',
+			fetch: async () => {
+				if (++requests === 1) {
+					await secondStarted.promise
+					throw budgetError
+				}
+				if (requests === 2) {
+					secondStarted.resolve()
+					await releaseSecond.promise
+				}
+				throw new SpendBudgetError('another budget refusal')
+			},
+		})
+		const ctx: AgentContext = {
+			model: buildTextModel(connection),
+			stream: (model, context, streamOptions) =>
+				stream(model, context, {
+					...streamOptions,
+					apiKey: connection.apiKey,
+				} as Parameters<typeof stream>[2]),
+			apiKey: connection.apiKey,
+			events: (event) => {
+				if (event.kind === 'model_attempt' && event.status === budgetError.code)
+					firstRefused.resolve()
+			},
+		}
+		const input = { language: 'en', volumeId: 'v1' }
+		const batchOptions = { concurrency: 2 }
+		const entities = ['Ada', 'Bo', 'Lin'].map((name) => ({
+			id: name.toLowerCase(),
+			name,
+			kind: 'character' as const,
+			aliases: [],
+			descriptions: [],
+			evidence: [{ chapterId: 'c1', paragraphId: 'p0001' }],
+			chapters: ['c1'],
+		}))
+		const run = () => {
+			switch (stage) {
+				case 'disambiguation':
+					return disambiguateClusters(
+						entities.map((entity) => ({
+							...entity,
+							labels: [entity.name],
+							ambiguous: true,
+							members: ['c1', 'c2'].map((chapterId, index) => ({
+								index,
+								chapterId,
+								name: entity.name,
+								aliases: [],
+								paragraphIds: ['p0001'],
+							})),
+						})),
+						{ ...input, chapterOrder: chapters, excerpts: () => [] },
+						ctx,
+						batchOptions,
+					)
+				case 'importance':
+					return adjudicateImportance(
+						Array.from({ length: 41 }, (_, index) => ({
+							id: `character-${index}`,
+							kind: 'character' as const,
+							name: `Character ${index}`,
+							signals: { chapters: 1, paragraphs: 1, dialogueLines: 0 },
+							facts: [],
+						})),
+						[],
+						input,
+						ctx,
+						batchOptions,
+					)
+				case 'entity cards':
+					return buildEntityCards(
+						{
+							...input,
+							workId,
+							chapterIds: ['c1'],
+							paragraphIds: [{ chapterId: 'c1', paragraphIds: ['p0001'] }],
+							entities,
+							previews: [],
+							roster: [],
+						},
+						{ sourceIndex },
+						ctx,
+						batchOptions,
+					)
+			}
+		}
+		let settled = false
+		const outcome = run().then(
+			() => {
+				settled = true
+				return undefined
+			},
+			(error: unknown) => {
+				settled = true
+				return error
+			},
+		)
+		try {
+			await Promise.race([firstRefused.promise, outcome])
+			await new Promise<void>((resolve) => setImmediate(resolve))
+			expect({ requests, settled }).toEqual({ requests: 2, settled: false })
+		} finally {
+			releaseSecond.resolve()
+			await outcome
+		}
+		expect(await outcome).toBe(budgetError)
+		expect(requests).toBe(2)
+	},
+)
+
 test('synthesizeVolume still publishes completed entity cards when arcs throws a transient error', async () => {
 	await seed(root)
 	using project = await Project.open(root)

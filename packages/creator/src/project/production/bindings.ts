@@ -5,7 +5,7 @@ import { projectFiles } from '@novelive/format/model'
 import { existing } from '../../synthesis/patch'
 import type { Project } from '../index'
 import { fail } from './fail'
-import type { ProductionHost } from './host'
+import type { ProductionHost } from './types'
 
 /**
  * Work-id ↔ project-directory binding persistence, work identity resolution

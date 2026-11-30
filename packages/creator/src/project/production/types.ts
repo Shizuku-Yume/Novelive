@@ -1,0 +1,150 @@
+import type { ImageJobResult } from '@novelive/format/model'
+import type { Scene } from '@novelive/format/script'
+import type { ConfigStore } from '../../config'
+import type { ProviderLimiter } from '../../agent/index.js'
+import type { CommitApproval, JobOutcome } from '../../chat/tools'
+import type { CommandInput, EventEnvelope } from '../../contract'
+import type { ProductionSnapshot } from '../../contract/production'
+import type { ProductionQueue } from '../../contract/queue'
+import type { ReplayOptions } from '../../replay'
+import type { ChapterScheduler } from '../../scheduler/chapter'
+import type { WorkQueue } from '../../scheduler/work-queue'
+import type { RunBudget } from '../../usage/spend'
+import type { Project } from '../index'
+
+/**
+ * Shared production types leaf. Every module inside production/ — and the
+ * production-worker modules — may import these types without closing an
+ * import cycle, because this file pulls only from modules that never import
+ * back into production/. Anything the service host, the preparation gates
+ * or a session expose as part of their contract is declared here, not
+ * inferred from an implementation function.
+ */
+
+export type ProductionStage =
+	| 'preview'
+	| 'synthesis'
+	| 'writing'
+	| 'review'
+	| 'art'
+
+export type ResynthesisJob = {
+	proposalId: string
+	workId: string
+	volumeId: string
+}
+
+/**
+ * Per-volume preview/synthesis preparation gate (created by startPreparation).
+ */
+export interface Preparation {
+	readonly controller: AbortController
+	readonly running: Promise<void>
+	has(volumeId: string): Promise<boolean>
+	volume(volumeId: string): Promise<void>
+}
+
+/**
+ * Per-work session surface: the project handle, the chapter scheduler and
+ * the command operations the runtime and the editor revisions ride on.
+ * Declared explicitly (rather than inferred from `open`) so the host owner
+ * type can name it without importing the session implementation module.
+ */
+export interface ProductionSession {
+	readonly workId: string
+	readonly project: Project
+	readonly queue: ChapterScheduler
+	readonly snapshot: () => ProductionSnapshot
+	readonly records: readonly EventEnvelope[]
+	confirm(
+		input: CommandInput<'production.confirmVisual'>,
+	): Promise<ProductionSnapshot>
+	continue(): Promise<ProductionSnapshot>
+	retry(chapterId: string): Promise<ProductionSnapshot>
+	redo(
+		chapterId: string,
+		commitApproval?: CommitApproval,
+	): Promise<ProductionSnapshot>
+	pickAssetCandidate(
+		assetId: string,
+		candidateId: string,
+	): Promise<ProductionSnapshot>
+	rewriteScene(
+		chapterId: string,
+		scene: { sourceIds: readonly string[]; nvs: string; instruction: string },
+		signal: AbortSignal,
+	): Promise<Scene>
+	redraw(
+		assetId: string,
+		target: { path: string; instruction?: string },
+		signal: AbortSignal,
+	): Promise<ImageJobResult>
+	adoptImage(
+		assetId: string,
+		source: string,
+		commit: (files: Map<string, string | Uint8Array>) => Promise<void>,
+	): Promise<string>
+	imageConcurrency(): number
+	asset(id: string): Promise<{ cachePath: string } | null>
+}
+
+/**
+ * Owner object for the production service: every piece of mutable state shared
+ * across the service lives here, created once per createProduction call and
+ * passed explicitly to the domain modules — no module-level globals. It also
+ * carries the service-wide dependencies (config, replay, limiter, budget) and
+ * the few cross-domain operations the modules share; those are wired once
+ * during assembly in index.ts.
+ *
+ * This type is part of the leaf: because it lives here instead of in a host
+ * module, every domain module can take the host as a parameter without
+ * importing back into the module that wires the assembly.
+ */
+export interface ProductionHost {
+	// Dependencies
+	readonly dataDir: string
+	readonly cacheDir: string
+	readonly bindingsDir: string
+	readonly config: ConfigStore
+	readonly replay: ReplayOptions | undefined
+	readonly resynthesisReplay: ReplayOptions | undefined
+	readonly limiter: ProviderLimiter | undefined
+	readonly budget: RunBudget | (() => RunBudget | undefined) | undefined
+	readonly stages: readonly ProductionStage[] | undefined
+	readonly publish: (event: EventEnvelope) => void
+	readonly active: (busy: boolean) => void
+
+	// Mutable state
+	readonly sessions: Map<string, Promise<ProductionSession>>
+	readonly settingsRefreshers: Set<() => Promise<void>>
+	readonly schedulers: Set<ChapterScheduler>
+	readonly jobs: Set<Promise<unknown>>
+	readonly shutdown: AbortController
+	readonly chapterRecords: Map<string, EventEnvelope[]>
+	readonly recoveredProjects: Map<string, Promise<void>>
+	readonly resyntheses: Map<string, Promise<JobOutcome>>
+	readonly preparations: Map<string, Preparation>
+	readonly visualChanges: Map<
+		string,
+		ReturnType<typeof Promise.withResolvers<void>>
+	>
+	loading: number
+	awaitingVisual: number
+	seq: number
+	restored: Promise<void> | undefined
+	lastQueue: string | undefined
+	// Constructed after the host object itself (it needs publishQueue), then
+	// never reassigned.
+	workQueue: WorkQueue
+
+	// Cross-domain operations (wired during assembly in index.ts)
+	currentBudget(): RunBudget | undefined
+	productionReplay(project: Project): ReplayOptions
+	visualChanged(root: string): void
+	publishBusy(): void
+	checkOpen(): void
+	runJob<T>(operation: () => Promise<T>): Promise<T>
+	publishQueue(queue: ProductionQueue): void
+	get(workId: string): Promise<ProductionSession>
+	ready(): Promise<void>
+}

@@ -6,7 +6,7 @@ import { existing } from '../../synthesis/patch'
 import { Project } from '../index'
 import { recoverProductionCheckpoints } from '../production-checkpoint'
 import { directory, identity } from './bindings'
-import type { ProductionHost, ResynthesisJob } from './host'
+import type { ProductionHost, ResynthesisJob } from './types'
 import { startResynthesis } from './resynthesis'
 
 /**
@@ -53,32 +53,81 @@ export function recoverProject(
 	return recovery
 }
 
+type RestoreOutcome =
+	| { status: 'restored'; entry: NonNullable<ReturnType<typeof readQueueWork>> }
+	| { status: 'skipped' }
+	| {
+			status: 'unavailable'
+			workId: string
+			projectDir: string | undefined
+			title: string
+			error: unknown
+	  }
+
+async function restoreOne(
+	host: ProductionHost,
+	workId: string,
+): Promise<RestoreOutcome> {
+	// Shape 2 at the startup-recovery boundary: a project that cannot be
+	// opened or recovered becomes a visible 'unavailable' queue entry carrying
+	// the failure reason instead of vanishing from the production queue. The
+	// enrichment context (projectDir, title) is captured as far as the attempt
+	// gets — reopening the project afterwards is not an option, because the
+	// open itself may be what failed.
+	let projectDir: string | undefined
+	let title = workId
+	try {
+		projectDir = await directory(host, workId)
+		using project = await Project.open(projectDir)
+		const titleRow = project.database
+			.prepare('SELECT title FROM work WHERE work_id = ?')
+			.get(workId) as { title: string } | undefined
+		if (titleRow) title = titleRow.title
+		await recoverProject(host, project)
+		if (!titleRow) return { status: 'skipped' }
+		const entry = readQueueWork(project.database, {
+			link: await identity(project, workId),
+			projectDir: project.root,
+			title: titleRow.title,
+		})
+		return entry ? { status: 'restored', entry } : { status: 'skipped' }
+	} catch (error) {
+		console.error(`Production recovery failed for work ${workId}:`, error)
+		return { status: 'unavailable', workId, projectDir, title, error }
+	}
+}
+
 export async function restore(host: ProductionHost) {
 	const bindings =
 		(await existing(() =>
 			readdir(host.bindingsDir, { withFileTypes: true }),
 		)) ?? []
-	const entries = await Promise.allSettled(
+	const entries = await Promise.all(
 		bindings
 			.filter((file) => file.isFile())
-			.map(async ({ name: workId }) => {
-				using project = await Project.open(await directory(host, workId))
-				await recoverProject(host, project)
-				const row = project.database
-					.prepare('SELECT title FROM work WHERE work_id = ?')
-					.get(workId) as { title: string } | undefined
-				if (!row) return null
-				return readQueueWork(project.database, {
-					link: await identity(project, workId),
-					projectDir: project.root,
-					title: row.title,
-				})
-			}),
+			.map(({ name: workId }) => restoreOne(host, workId)),
 	)
 	for (const entry of entries) {
-		// Unavailable projects still report their open error when selected directly.
-		if (entry.status === 'fulfilled' && entry.value)
-			host.workQueue.restore(entry.value)
+		if (entry.status === 'restored') host.workQueue.restore(entry.entry)
+		if (entry.status !== 'unavailable') continue
+		host.workQueue.restore({
+			// The series/volume link cannot be resolved without opening the
+			// project; the workId is the only identity the entry can honestly
+			// carry.
+			link: {
+				seriesId: entry.workId,
+				volumeId: entry.workId,
+				workId: entry.workId,
+			},
+			projectDir: entry.projectDir ?? entry.workId,
+			title: entry.title,
+			status: 'unavailable',
+			reason: 'unreadable',
+			detail:
+				entry.error instanceof Error
+					? entry.error.message
+					: String(entry.error),
+		})
 	}
 }
 

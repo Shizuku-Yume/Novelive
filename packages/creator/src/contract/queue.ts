@@ -45,6 +45,15 @@ export const productionQueueSchema = obj({
 				]),
 			}),
 			obj({ ...queueWork, status: lit('done') }),
+			// A bound project that could not be opened or recovered at startup:
+			// the failure reason is the raw error message, surfaced as the
+			// details disclosure alongside the localized unavailable label.
+			obj({
+				...queueWork,
+				status: lit('unavailable'),
+				reason: lit('unreadable'),
+				detail: text,
+			}),
 		]),
 	),
 })

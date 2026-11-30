@@ -70,13 +70,13 @@ const original = [
 	'',
 ].join('\n')
 
-async function fixture(source = original) {
-	const sourcePath = join(directory, 'paper-boat.txt')
+async function fixture(source = original, title = 'Paper boat') {
+	const sourcePath = join(directory, `${title}.txt`)
 	await writeFile(sourcePath, source)
 	const imported = await importTxtProject({
 		sourcePath,
 		folder: directory,
-		title: 'Paper boat',
+		title,
 		encoding: 'utf-8',
 		references: [],
 	})
@@ -2944,5 +2944,83 @@ test('preserves valid draft ledger when review makes no script changes and ledge
 		expect(await project.read(ledgerFile)).toEqual(draftLedger)
 	} finally {
 		if (project.database.isOpen) project.close()
+	}
+})
+
+test('an unrecoverable project surfaces as an unavailable queue entry with its reason while other works restore', async () => {
+	const healthy = await fixture()
+	const broken = await fixture(original, 'Broken boat')
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	for (const { projectDir, workId } of [healthy, broken]) {
+		using project = await Project.open(projectDir)
+		project.tasks.registerWork({ workId, title: 'Paper boat' })
+		const worker = new ScriptedWorker()
+		const queue = new ChapterScheduler(project.database, worker)
+		try {
+			queue.start(workId, ['ch0001'])
+			queue.confirmVisual(workId)
+			await queue.idle()
+		} finally {
+			queue.dispose()
+		}
+	}
+	const production = createProduction(
+		directory,
+		config,
+		{
+			fetch: async () => {
+				throw new Error('Startup recovery must not call providers')
+			},
+		},
+		() => {},
+		() => {},
+	)
+	try {
+		await production.remember(healthy.workId, healthy.projectDir)
+		await production.remember(broken.workId, broken.projectDir)
+		// Break the second project after binding it: the series document no
+		// longer parses, so Project.open rejects during startup recovery.
+		await writeFile(
+			join(broken.projectDir, projectFiles.series.path),
+			'{ not json',
+		)
+		const errors: unknown[][] = []
+		const consoleError = vi
+			.spyOn(console, 'error')
+			.mockImplementation((...args: unknown[]) => {
+				errors.push(args)
+			})
+		let queue
+		try {
+			queue = await production.getQueue()
+		} finally {
+			consoleError.mockRestore()
+		}
+		const unavailable = queue.inactive.find(
+			(entry) => entry.status === 'unavailable',
+		)
+		expect(unavailable).toMatchObject({
+			link: { workId: broken.workId },
+			reason: 'unreadable',
+		})
+		expect(
+			unavailable && 'detail' in unavailable ? unavailable.detail : '',
+		).toBeTruthy()
+		expect(
+			errors.some(
+				(args) => typeof args[0] === 'string' && args[0].includes(broken.workId),
+			),
+		).toBe(true)
+		// The healthy work restores normally alongside the failure.
+		expect(
+			queue.inactive.some(
+				(entry) =>
+					entry.link.workId === healthy.workId &&
+					entry.status !== 'unavailable',
+			),
+		).toBe(true)
+	} finally {
+		await production.close()
 	}
 })

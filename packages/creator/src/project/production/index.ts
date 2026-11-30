@@ -14,13 +14,13 @@ import type { Project } from '../index'
 import { loadPlayerChapter, loadPlayerStatus } from '../player'
 import { readBinding, remember } from './bindings'
 import { fail } from './fail'
-import type { ProductionHost, ProductionStage } from './host'
+import type { ProductionHost, ProductionStage } from './types'
 import { checkOpen, publishBusy, runJob } from './lifecycle'
 import { ready } from './recovery'
 import { resynthesizeVolume, watchVolumeResynthesis } from './resynthesis'
 import { get } from './session'
 
-export type { ProductionStage } from './host'
+export type { ProductionStage } from './types'
 
 /**
  * Production service assembly: builds the host owner object (all shared
@@ -211,8 +211,9 @@ export function createProduction(
 			for (const scheduler of host.schedulers) scheduler.dispose()
 			for (const preparation of host.preparations.values())
 				preparation.controller.abort()
+			const sessions = [...host.sessions.entries()]
 			const [results] = await Promise.all([
-				Promise.allSettled(host.sessions.values()),
+				Promise.allSettled(sessions.map(([, session]) => session)),
 				Promise.allSettled([
 					...host.jobs,
 					...[...host.preparations.values()].map(

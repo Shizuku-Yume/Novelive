@@ -10,6 +10,7 @@ import { Link } from 'react-router-dom'
 import {
 	Button,
 	coverGradient,
+	Details,
 	EmptyState,
 	IconButton,
 	SectionLabel,
@@ -22,8 +23,9 @@ const t = scoped('production')
 
 type WorkRow = { link: { workId: string }; title: string }
 type InactiveRow = WorkRow & {
-	status: 'awaiting_confirm' | 'paused' | 'done'
+	status: 'awaiting_confirm' | 'paused' | 'done' | 'unavailable'
 	reason?: string
+	detail?: string
 }
 type Props = {
 	queue: { active: WorkRow | null; queued: WorkRow[]; inactive: InactiveRow[] }
@@ -35,6 +37,7 @@ type Props = {
 
 function pausedLabel(work: InactiveRow) {
 	if (work.status === 'done') return t('已完成')
+	if (work.status === 'unavailable') return t('工程不可用')
 	if (work.status === 'awaiting_confirm')
 		return work.reason === 'confirm_visual'
 			? t('确认角色设定和主视觉')
@@ -214,6 +217,7 @@ export function ProductionQueuePanel({
 								work.status === 'paused' &&
 								work.reason !== 'chapter_failed' &&
 								work !== promoted
+							const unavailable = work.status === 'unavailable'
 							return (
 								<li
 									className={`glass-panel ${styles.row}`}
@@ -221,13 +225,22 @@ export function ProductionQueuePanel({
 								>
 									<Cover workId={work.link.workId} />
 									<span className={styles.rowText}>
-										<Link
-											className={styles.rowLink}
-											to={workRoute('production', work.link.workId)}
-										>
+										{unavailable ? (
 											<span className={styles.title}>{work.title}</span>
-										</Link>
+										) : (
+											<Link
+												className={styles.rowLink}
+												to={workRoute('production', work.link.workId)}
+											>
+												<span className={styles.title}>{work.title}</span>
+											</Link>
+										)}
 										<span className={styles.status}>{pausedLabel(work)}</span>
+										{unavailable && work.detail ? (
+											<Details>
+												<p>{work.detail}</p>
+											</Details>
+										) : null}
 									</span>
 									{resumableRow && (
 										<Button

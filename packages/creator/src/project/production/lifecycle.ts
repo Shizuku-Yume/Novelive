@@ -1,5 +1,5 @@
 import { fail } from './fail'
-import type { ProductionHost } from './host'
+import type { ProductionHost } from './types'
 
 /**
  * Service-lifecycle leaf operations over the host: busy propagation, the

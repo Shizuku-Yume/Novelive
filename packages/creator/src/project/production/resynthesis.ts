@@ -9,7 +9,7 @@ import { prepareVolume } from '../../project-pipeline'
 import { createReplayFetch } from '../../replay'
 import { withUsage } from '../../usage'
 import { Project } from '../index'
-import type { ProductionHost, ResynthesisJob } from './host'
+import type { ProductionHost, ResynthesisJob } from './types'
 
 /**
  * Volume resynthesis jobs: queued in the project database, executed in the

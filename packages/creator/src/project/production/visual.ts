@@ -2,7 +2,7 @@ import { projectFiles, type Style } from '@novelive/format/model'
 import { existing } from '../../synthesis/patch'
 import type { Project } from '../index'
 import { remember } from './bindings'
-import type { ProductionHost } from './host'
+import type { ProductionHost } from './types'
 
 /**
  * Series visual admission: the first work of a series produces the visual

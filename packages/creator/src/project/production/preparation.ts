@@ -5,17 +5,7 @@ import { existing } from '../../synthesis/patch'
 import { Project } from '../index'
 import { remember } from './bindings'
 import { crashPaused, fail } from './fail'
-import type { ProductionHost } from './host'
-
-/**
- * Per-volume preview/synthesis preparation gate (created by startPreparation).
- */
-export interface Preparation {
-	readonly controller: AbortController
-	readonly running: Promise<void>
-	has(volumeId: string): Promise<boolean>
-	volume(volumeId: string): Promise<void>
-}
+import type { Preparation, ProductionHost } from './types'
 
 export type PreparationModels = {
 	organizer: Parameters<typeof prepareSeries>[1]['previewConnection']

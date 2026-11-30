@@ -29,19 +29,20 @@ import {
 } from '../production-worker.js'
 import { cache, directory, identity } from './bindings'
 import { crashPaused, fail } from './fail'
-import type { ProductionHost } from './host'
+import type { ProductionHost, ProductionSession } from './types'
 import { startPreparation } from './preparation'
 import { recoverProject } from './recovery'
 import { admitVisual, approvedVisual, visualOwner } from './visual'
-
-export type ProductionSession = Awaited<ReturnType<typeof open>>
 
 /**
  * Session assembly: open a project, wire the chapter scheduler to the work
  * queue, run the visual confirmation flow and expose the per-work command
  * surface (confirm/continue/retry/redo/pick/rewrite/redraw/adopt/asset).
  */
-export async function open(host: ProductionHost, workId: string) {
+export async function open(
+	host: ProductionHost,
+	workId: string,
+): Promise<ProductionSession> {
 	const project = await Project.open(await directory(host, workId))
 	let scheduler: ChapterScheduler | undefined
 	try {

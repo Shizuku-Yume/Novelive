@@ -3,7 +3,7 @@ import type { createConfigStore } from '../../config'
 import { existing, readBible } from '../../synthesis/patch'
 import { validateStyleReferences } from '../../synthesis/style-references'
 import type { Project } from '../index'
-import type { ProductionStage } from '../production'
+import type { ProductionStage } from '../production/types'
 import { resolveBible } from '../series/resolve'
 
 /**

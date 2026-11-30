@@ -52,7 +52,7 @@
 | 运行时 | Electron 稳定版（当前 45.x，内置 Node 24）；全部 ESM；TypeScript 严格模式；开发机 Node 24 |
 | 构建与打包 | electron-vite 构建主进程、预加载、界面和创作端入口（创作端入口 = main build 的第二个 rollup input，electron-vite 6 没有 `utility` 配置段）；electron-builder 打安装包，放大程序作为附带资源放进去 |
 | 包管理 | pnpm |
-| 界面 | React 19；React Router（hash 路由）；组件状态加 `useSyncExternalStore` 订阅事件流，不引全局状态库 |
+| 界面 | React 19；React Router（hash 路由）；组件用 `useState` 加 `useEffect` 持有状态，在 effect 里用预加载暴露的 `window.novelive.on` 订阅创作端事件、返回退订函数（如 `AppShell` 与 `useProductionQueue`），不引全局状态库 |
 | 样式 | CSS Modules 加 `tokens.css`；Stylelint 检查硬编码颜色（`tokens.css` 与播放器舞台除外） |
 | 国际化 | i18next + react-i18next，简体中文为源语言，文案按页面分命名空间；开发期只写简体中文，M5 发布前用模型翻译成繁体中文、英文、日文，再人工抽查 |
 | 字体 | fontsource 本地打包，离线可用 |
@@ -73,7 +73,7 @@
 
 - 主进程建好 MessagePort 通道后，把两端分别交给界面和创作端，之后消息直连，不经主进程转发。fork 创作端时主进程注入单调递增的 generation，命令和事件帧都带上，重连后界面丢弃 generation 不匹配的帧。
 - 预加载脚本用 `contextBridge` 只暴露一个有类型的 `window.novelive`，界面拿不到 Node 能力。
-- 消息分两类：命令（请求和响应）和事件（创作端主动推送），都用 pi-schema 定义，开发模式下在边界上校验。事件用统一 envelope `{seq, scope, scopeId, at, event}`，seq 在 scope 内单调；scope 词表最小集 `app`/`work`（M0 先用 `app`）。创作端在内存里按条数（256 条）与字节数（1MB）上限保留最近的事件供回放，`events.list` 命令让界面断线后补漏，响应为 `{events[], latestSeq, gap, snapshot?}`；缓冲溢出时返回 `gap` 加最新快照（`app` scope 快照含 `{ready, generation}`）。
+- 消息分两类：命令（请求和响应）和事件（创作端主动推送），都用 pi-schema 定义，开发模式下在边界上校验。事件用统一 envelope `{seq, scope, scopeId, at, event}`，seq 由创作端运行时统一分配、单调递增；scope 词表最小集 `app`/`work`（M0 先用 `app`）。创作端在内存里按条数（256 条）与字节数（1MB）上限保留最近的事件供回放，`events.list` 命令让界面断线后补漏，响应为 `{events[], gap, snapshot?}`；缓冲溢出时返回 `gap` 加最新快照（`app` scope 快照含 `{ready, generation}`）。
 - 创作端给对话面板推送时，载荷是投影后的整条 assistant 消息快照加 headId（每次流式更新推一帧）；界面不自攒 delta，断线重放就是重放最近的快照帧。
 - 主进程注册 `novelive://` 协议，读取应用缓存目录（M0 起）、工程文件夹（M1a 起）和作品包（M5 起）里的资源。
 - 创作端基础设施失败（进程退出、端口握手失败）连续 3 次后不再自动拉起，转崩溃横幅加手动重启；业务命令的错误不计入。制作长跑期间宿主按“有活跃 run”启停 `powerSaveBlocker` 防系统休眠，退出时清理。系统通知的标题和正文在主进程侧校验类型与长度并剥掉 HTML——通知文本来自模型输出；标题=事件，正文=作品名+章/阶段，正文长度上限 1000 字符。

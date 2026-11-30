@@ -4,8 +4,8 @@ import {
 	runAgent,
 } from '../../agent/index.js'
 import type { SourceIndex } from '../../source-index/index.js'
-import type { EntitySeed } from '../cluster.js'
 import { isFatalRunError, runSynthesisBatch } from '../batch.js'
+import type { EntitySeed } from '../cluster.js'
 import {
 	type EntityCardToolInput,
 	entityCardTools,

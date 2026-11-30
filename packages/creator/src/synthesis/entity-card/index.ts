@@ -30,6 +30,7 @@
  */
 
 export type { PreviewSnapshot } from '../entity-card-tools.js'
+export { buildEntityCards, type EntityCardDeps } from './build.js'
 export { cardPatch } from './card-patch.js'
 export type { EntityCardSubmission } from './card-schema.js'
 export {
@@ -37,7 +38,6 @@ export {
 	normalizeVerbatim,
 	quoteMatchesParagraph,
 } from './quote-match.js'
-export { type EntityCardDeps, buildEntityCards } from './build.js'
 export type {
 	ChapterParagraphIds,
 	EntityCardEntry,

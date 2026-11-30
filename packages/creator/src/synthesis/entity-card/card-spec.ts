@@ -6,7 +6,10 @@ import { verifyCard } from './verify.js'
 
 const cardPrompt = loadPrompt('synthesis.entity-card')
 
-export function renderCardContext(input: CardAgentInput, includeExcerpts: boolean) {
+export function renderCardContext(
+	input: CardAgentInput,
+	includeExcerpts: boolean,
+) {
 	const seed = input.entity
 	const lines = [
 		`Entity: ${seed.name} (${seed.kind}, id ${seed.id})`,

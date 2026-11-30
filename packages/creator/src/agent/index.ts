@@ -35,6 +35,7 @@ export {
 	startAgentRun,
 	stubOldToolResults,
 } from './kernel.js'
+export { estimateMessagesTokens } from './message-tokens.js'
 export type {
 	AttemptRecord,
 	CapabilityCheck,

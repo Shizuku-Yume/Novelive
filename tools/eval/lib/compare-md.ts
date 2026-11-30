@@ -171,6 +171,25 @@ function sampleSection(sample: SampleDiff): string[] {
 	return lines
 }
 
+/** Renders the skipped-chapter list of the pairwise report, if any. */
+function pushSkipped(
+	lines: string[],
+	skipped: CompareReport['pairwise']['skippedChapters'],
+) {
+	if (skipped.length === 0) return
+	lines.push(
+		'### 跳过的章节',
+		'',
+		'以下章节两侧均存在但未参与评审（胜率不包含这些章节）：',
+		'',
+		row(['章节', '原因']),
+		row(['---', '---']),
+	)
+	for (const entry of skipped)
+		lines.push(row([`${entry.sampleId}/${entry.chapterId}`, entry.reason]))
+	lines.push('')
+}
+
 function pairwiseSection(report: CompareReport): string[] {
 	const lines = ['## 剧本成对评审', '']
 	const pairwise = report.pairwise
@@ -181,6 +200,7 @@ function pairwiseSection(report: CompareReport): string[] {
 				`（${pairwise.chapters.length} 个章节按构造记为平局，未调用评审模型。）`,
 				'',
 			)
+		pushSkipped(lines, pairwise.skippedChapters)
 		return lines
 	}
 	lines.push(
@@ -189,6 +209,7 @@ function pairwiseSection(report: CompareReport): string[] {
 	)
 	if (pairwise.chapters.length === 0) {
 		lines.push('两侧没有共同的可评章节。', '')
+		pushSkipped(lines, pairwise.skippedChapters)
 		return lines
 	}
 	lines.push(
@@ -281,6 +302,7 @@ function pairwiseSection(report: CompareReport): string[] {
 				)
 		}
 	}
+	pushSkipped(lines, pairwise.skippedChapters)
 	lines.push('')
 	return lines
 }

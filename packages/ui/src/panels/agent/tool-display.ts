@@ -55,8 +55,11 @@ function parseJson(value: unknown): unknown {
 	if (!text) return undefined
 	try {
 		return JSON.parse(text)
-	} catch {
-		return undefined
+	} catch (error) {
+		// JSON.parse 的失败只有 SyntaxError 一种；这里只做精选行的尽力提取，
+		// 原始文本在工具卡的「详细信息」里完整可见，非 JSON 不会被静默丢弃。
+		if (error instanceof SyntaxError) return undefined
+		throw error
 	}
 }
 

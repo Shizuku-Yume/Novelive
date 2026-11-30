@@ -8,6 +8,7 @@ import {
 	type AssetLabelInfo,
 	assetLabelInfoFromBible,
 } from '../../format/asset'
+import { type HumanizedError, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 
 const t = scoped('agent')
@@ -155,11 +156,18 @@ export function useAgentChat(workId: string) {
 	const [entryNames, setEntryNames] = useState<Record<string, string>>({})
 	const [volumeTitles, setVolumeTitles] = useState<Record<string, string>>({})
 	const [assetInfo, setAssetInfo] = useState<AssetLabelInfo>({})
-	const [error, setError] = useState('')
+	const [error, setError] = useState<HumanizedError | undefined>()
 	const [stopped, setStopped] = useState<ReadonlySet<string>>(new Set())
 	const active = useRef<string | null>(null)
 
-	const fail = useCallback((message: string) => () => setError(message), [])
+	/** UI 事件边界（形态 2）：错误转成创作者可见的一句话，原始细节进折叠的「详细信息」 */
+	const fail = useCallback(
+		(message: string) => (cause: unknown) => {
+			const humanized = humanizeError(cause)
+			setError({ ...humanized, message })
+		},
+		[],
+	)
 	const open = useCallback(
 		async (sessionId: string, headId?: string) => {
 			active.current = sessionId
@@ -189,10 +197,10 @@ export function useAgentChat(workId: string) {
 	useEffect(() => {
 		active.current = null
 		setSnapshot(null)
-		setError('')
+		setError(undefined)
 		void load().catch(fail(t('无法读取会话')))
-		void call('production.get', { workId }).then(
-			(production) => {
+		void call('production.get', { workId })
+			.then((production) => {
 				setChapterTitles(production.chapterTitles ?? {})
 				setChapterOrder(
 					Object.fromEntries(
@@ -202,12 +210,8 @@ export function useAgentChat(workId: string) {
 						]),
 					),
 				)
-			},
-			() => {
-				setChapterTitles({})
-				setChapterOrder({})
-			},
-		)
+			})
+			.catch(fail(t('无法读取会话')))
 		void call('library.list', {})
 			.then(({ works }) => {
 				setVolumeTitles(
@@ -224,16 +228,11 @@ export function useAgentChat(workId: string) {
 				if (!volumeId) throw new Error('no volume')
 				return call('bible.get', { workId, volumeId })
 			})
-			.then(
-				(bible) => {
-					setEntryNames(collectEntryNames(bible))
-					setAssetInfo(assetLabelInfoFromBible(bible))
-				},
-				() => {
-					setEntryNames({})
-					setAssetInfo({})
-				},
-			)
+			.then((bible) => {
+				setEntryNames(collectEntryNames(bible))
+				setAssetInfo(assetLabelInfoFromBible(bible))
+			})
+			.catch(fail(t('无法读取会话')))
 		const offEvent = window.novelive.on('event', (envelope: EventEnvelope) => {
 			if (envelope.event.type !== 'chat.message') return
 			const payload = envelope.event.payload as MessageEvent
@@ -355,8 +354,13 @@ export function useAgentChat(workId: string) {
 			let next: Snapshot
 			try {
 				next = await call('chat.get', { workId, sessionId, headId })
-			} catch {
-				setError(t('消息已发出，但无法刷新会话，请重试'))
+			} catch (cause) {
+				// 消息已发出（chat.send 成功），只有刷新失败：显示错误并保留原因，不重抛
+				const humanized = humanizeError(cause)
+				setError({
+					...humanized,
+					message: t('消息已发出，但无法刷新会话，请重试'),
+				})
 				return
 			}
 			if (active.current === sessionId)

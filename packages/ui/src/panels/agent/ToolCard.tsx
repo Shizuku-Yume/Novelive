@@ -7,7 +7,7 @@ import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { ChevronIcon } from './ChevronIcon'
 import styles from './MessageView.module.css'
-import { isPlainObject, parseJson, pretty, summarize } from './part-utils'
+import { isPlainObject, summarize, tryParseJson } from './part-utils'
 import {
 	type Activity,
 	type ProposalActions,
@@ -30,6 +30,26 @@ function readChecks(result: Record<string, unknown> | undefined): ToolCheck[] {
 	}))
 }
 
+/** input/result 原始文本的详细视图：是 JSON 则排版缩进，非 JSON（流式截断或历史脏数据）原样可见，不静默 */
+function RawDetail({ value }: { value: string | undefined }) {
+	const text = value ?? ''
+	const parsed = tryParseJson(text)
+	return (
+		<pre className={styles.code}>
+			{parsed.ok && parsed.value !== undefined
+				? JSON.stringify(parsed.value, null, 2)
+				: text}
+		</pre>
+	)
+}
+
+function imageSource(ref: string): string {
+	if (ref.startsWith('data:') || ref.startsWith('blob:')) return ref
+	if (/^https?:\/\//.test(ref)) return ref
+	// preload 的 resourceUrl 是纯字符串拼接，不会抛错
+	return window.novelive.resourceUrl(ref)
+}
+
 function readImageRef(result: Record<string, unknown> | undefined): string {
 	if (!result) return ''
 	for (const key of ['cachePath', 'imagePath', 'imageUrl']) {
@@ -40,16 +60,6 @@ function readImageRef(result: Record<string, unknown> | undefined): string {
 	if (typeof thumb === 'string' && thumb)
 		return thumb.startsWith('data:') || thumb.startsWith('blob:') ? thumb : ''
 	return ''
-}
-
-function imageSource(ref: string): string {
-	if (ref.startsWith('data:') || ref.startsWith('blob:')) return ref
-	if (/^https?:\/\//.test(ref)) return ref
-	try {
-		return window.novelive.resourceUrl(ref)
-	} catch {
-		return ''
-	}
 }
 
 export function ToolCard({
@@ -66,10 +76,12 @@ export function ToolCard({
 }) {
 	const [open, setOpen] = useState(false)
 	const done = part.result !== undefined
-	const input = parseJson(part.input)
-	const result = parseJson(part.result)
-	const display = describeTool(part.name, input, result, toolContext(actions))
+	const parsedInput = tryParseJson(part.input)
+	const input = parsedInput.ok ? parsedInput.value : parsedInput.raw
+	const parsedResult = tryParseJson(part.result)
+	const result = parsedResult.ok ? parsedResult.value : parsedResult.raw
 	const resultObject = isPlainObject(result) ? result : undefined
+	const display = describeTool(part.name, input, result, toolContext(actions))
 	const errorValue = resultObject?.error
 	const failed = errorValue !== undefined
 	const running = !done && activity === 'streaming'
@@ -200,11 +212,16 @@ export function ToolCard({
 					)}
 					{resultText && <p className={styles.resultText}>{resultText}</p>}
 					<Details>
-						<pre className={styles.code}>
-							{done
-								? `${t('参数')}\n${pretty(part.input)}\n${t('结果')}\n${pretty(part.result ?? '')}`
-								: pretty(part.input)}
-						</pre>
+						{done ? (
+							<>
+								<pre className={styles.code}>{t('参数')}</pre>
+								<RawDetail value={part.input} />
+								<pre className={styles.code}>{t('结果')}</pre>
+								<RawDetail value={part.result} />
+							</>
+						) : (
+							<RawDetail value={part.input} />
+						)}
 					</Details>
 				</div>
 			</Collapse>

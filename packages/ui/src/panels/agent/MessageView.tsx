@@ -6,7 +6,7 @@ import { StreamingPlaceholder } from './placeholders'
 import { BatchProposalCard, ProposalCard } from './ProposalCard'
 import type { Activity, ProposalActions } from './proposal-types'
 import type { Attachment, Part } from './session'
-import { readNestedParts, SubtaskCard, SubtaskFlatRow } from './SubtaskCard'
+import { SubtaskCard, SubtaskFlatRow } from './SubtaskCard'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCard } from './ToolCard'
 
@@ -170,31 +170,12 @@ export function MessageParts({
 						)}
 					/>
 				)
-			case 'subtask': {
-				if (nested)
-					return (
-						<SubtaskFlatRow key={part.id} part={part} activity={activity} />
-					)
-				const nestedParts = readNestedParts(part)
-				return (
-					<SubtaskCard
-						key={part.id}
-						part={part}
-						activity={activity}
-						detail={
-							nestedParts.length ? (
-								<MessageParts
-									parts={nestedParts}
-									activity={activity}
-									actions={actions}
-									onPreview={onPreview}
-									nested
-								/>
-							) : undefined
-						}
-					/>
+			case 'subtask':
+				return nested ? (
+					<SubtaskFlatRow key={part.id} part={part} activity={activity} />
+				) : (
+					<SubtaskCard key={part.id} part={part} activity={activity} />
 				)
-			}
 			case 'proposal':
 				// 单项提议不成批量组，按原样渲染单张确认卡。
 				return (

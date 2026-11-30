@@ -19,6 +19,7 @@ import { ErrorNotice } from '../../components/Feedback'
 import { Modal } from '../../components/Modal'
 import { ScrollArea } from '../../components/ScrollArea'
 import { formatChapterLabel } from '../../format/chapter'
+import { humanizeError } from '../../format/errors'
 import { i18n, scoped } from '../../i18n'
 import styles from './AgentPanel.module.css'
 import { Composer } from './Composer'
@@ -43,6 +44,14 @@ import {
 const t = scoped('agent')
 
 type Chat = ReturnType<typeof useAgentChat>
+/** UI 事件边界（形态 2）：promise rejection 转成创作者可见的错误，原因进折叠的「详细信息」 */
+function guardChat(chat: Chat, action: Promise<unknown>, message: string) {
+	void action.catch((cause: unknown) => {
+		const humanized = humanizeError(cause)
+		chat.setError({ ...humanized, message })
+	})
+}
+
 function sessionRecency(updatedAt: string): string {
 	const time = new Date(updatedAt).getTime()
 	if (!Number.isFinite(time)) return ''
@@ -113,7 +122,7 @@ function SessionMenu({
 	const [renaming, setRenaming] = useState<string>()
 	const current = chat.snapshot?.session.sessionId
 	const guard = (action: Promise<unknown>, message: string) =>
-		void action.catch(() => chat.setError(message))
+		guardChat(chat, action, message)
 	return (
 		<>
 			<button
@@ -368,9 +377,11 @@ export function AgentPanel({
 						onCancel={() => setRenamingCurrent(false)}
 						onSend={(next) => {
 							setRenamingCurrent(false)
-							void chat
-								.rename(snapshot.session.sessionId, next)
-								.catch(() => chat.setError(t('无法重命名会话，请重试')))
+							guardChat(
+								chat,
+								chat.rename(snapshot.session.sessionId, next),
+								t('无法重命名会话，请重试'),
+							)
 						}}
 					/>
 				) : (
@@ -481,8 +492,10 @@ export function AgentPanel({
 											onCancel={() => setEditing(undefined)}
 											onSend={(next) => {
 												setEditing(undefined)
-												void send(next, images, entry.parentId).catch(() =>
-													chat.setError(t('无法重新发送，请重试')),
+												guardChat(
+													chat,
+													send(next, images, entry.parentId),
+													t('无法重新发送，请重试'),
 												)
 											}}
 										/>
@@ -572,7 +585,7 @@ export function AgentPanel({
 				</div>
 			</ScrollArea>
 			{chat.error && (
-				<ErrorNotice className={styles.errorNotice} message={chat.error} />
+				<ErrorNotice className={styles.errorNotice} error={chat.error} />
 			)}
 			<Composer
 				streaming={streaming ?? false}
@@ -584,9 +597,7 @@ export function AgentPanel({
 				onDetachContext={() => setDetached(true)}
 				onAttach={chat.attach}
 				onSend={(text, ids) => send(text, ids, snapshot?.headId ?? null)}
-				onStop={() =>
-					void chat.stop().catch(() => chat.setError(t('无法停止，请重试')))
-				}
+				onStop={() => guardChat(chat, chat.stop(), t('无法停止，请重试'))}
 				onPreview={(src, name) => setPreview({ src, name })}
 			/>
 			<ConfirmDialog
@@ -603,9 +614,11 @@ export function AgentPanel({
 				danger
 				onConfirm={() => {
 					if (deleting)
-						void chat
-							.remove(deleting.sessionId)
-							.catch(() => chat.setError(t('无法删除会话，请重试')))
+						guardChat(
+							chat,
+							chat.remove(deleting.sessionId),
+							t('无法删除会话，请重试'),
+						)
 					setDeleting(undefined)
 				}}
 				onCancel={() => setDeleting(undefined)}

@@ -4,6 +4,7 @@ import { Chip } from '../../components/Card'
 import { Tooltip } from '../../components/Extended'
 import { ErrorNotice } from '../../components/Feedback'
 import { OverlayScrollbar } from '../../components/ScrollArea'
+import { type HumanizedError, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import styles from './AgentPanel.module.css'
 import type { Attachment } from './session'
@@ -43,7 +44,7 @@ export function Composer({
 	const [text, setText] = useState('')
 	const [pending, setPending] = useState<Pending[]>([])
 	const [busy, setBusy] = useState(false)
-	const [error, setError] = useState('')
+	const [error, setError] = useState<HumanizedError | undefined>()
 	const input = useRef<HTMLTextAreaElement>(null)
 	const picker = useRef<HTMLInputElement>(null)
 	const kept = useRef(pending)
@@ -82,7 +83,7 @@ export function Composer({
 	const attach = async (files: File[]) => {
 		const images = files.filter((file) => imageTypes.includes(file.type))
 		if (!images.length) return
-		setError('')
+		setError(undefined)
 		try {
 			for (const file of images) {
 				const attachment = await onAttach(file)
@@ -91,8 +92,9 @@ export function Composer({
 					{ attachment, url: URL.createObjectURL(file) },
 				])
 			}
-		} catch {
-			setError(t('无法添加图片，请重试'))
+		} catch (cause) {
+			const humanized = humanizeError(cause)
+			setError({ ...humanized, message: t('无法添加图片，请重试') })
 		}
 	}
 	const remove = (id: string) =>
@@ -105,7 +107,7 @@ export function Composer({
 		const trimmed = text.trim()
 		if (busy || streaming || (!trimmed && !pending.length)) return
 		setBusy(true)
-		setError('')
+		setError(undefined)
 		try {
 			await onSend(
 				trimmed,
@@ -115,8 +117,9 @@ export function Composer({
 			setPending([])
 			setText('')
 			onExpandedChange(false)
-		} catch {
-			setError(t('无法发出，请重试'))
+		} catch (cause) {
+			const humanized = humanizeError(cause)
+			setError({ ...humanized, message: t('无法发出，请重试') })
 		} finally {
 			setBusy(false)
 		}
@@ -307,7 +310,7 @@ export function Composer({
 					{sendOrStop}
 				</div>
 			)}
-			{error && <ErrorNotice className={styles.errorNotice} message={error} />}
+			{error && <ErrorNotice className={styles.errorNotice} error={error} />}
 		</div>
 	)
 }

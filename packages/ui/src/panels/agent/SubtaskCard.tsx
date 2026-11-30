@@ -1,18 +1,17 @@
 import { CircleAlert, CircleCheck, CircleDashed, GitBranch } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { useState } from 'react'
 import { Spinner } from '../../components/Button'
 import { Chip } from '../../components/Card'
 import { Collapse } from '../../components/Collapse'
 import { msg, scoped } from '../../i18n'
 import { ChevronIcon } from './ChevronIcon'
 import styles from './MessageView.module.css'
-import { isPlainObject } from './part-utils'
 import type { Activity } from './proposal-types'
 import type { Part } from './session'
 
 const t = scoped('agent')
 
-/* ---- 子任务卡：可展开，嵌套显示子正文（只嵌一层） ---- */
+/* ---- 子任务卡：可展开看状态明细（契约不含嵌套部件） ---- */
 const subtaskLabels = {
 	running: msg('进行中'),
 	done: msg('完成'),
@@ -39,25 +38,12 @@ function roleChip(role: string | undefined): string {
 	return (role && roleNames[role] ? t(roleNames[role]) : '') || t('子任务')
 }
 
-/* 子任务标题：后端通常给任务文本；若为空或恰好是角色枚举，退回本地化角色名 */
+/* 子任务标题：后端给任务文本；若为空或恰好是角色枚举，显示本地化角色名，绝不渲染原始枚举 */
 function subtaskTitle(part: { label: string; role?: string }): string {
 	const label = part.label.trim()
 	if (!label || (part.role ? label === part.role : label in roleNames))
 		return roleChip(part.role)
 	return part.label
-}
-
-export type SubtaskPart = Extract<Part, { type: 'subtask' }>
-const partTypes = ['text', 'reasoning', 'image', 'tool', 'subtask', 'proposal']
-export function readNestedParts(part: SubtaskPart): Part[] {
-	if (!('parts' in part) || !Array.isArray(part.parts)) return []
-	// 后端契约暂未包含子任务嵌套部件，这里做前向兼容的轻量形状校验
-	return part.parts.filter(
-		(item): item is Part =>
-			isPlainObject(item) &&
-			typeof item.type === 'string' &&
-			partTypes.includes(item.type),
-	)
 }
 
 function subtaskStatusLabel(
@@ -125,12 +111,9 @@ export function SubtaskFlatRow({
 export function SubtaskCard({
 	part,
 	activity,
-	detail,
 }: {
 	part: Extract<Part, { type: 'subtask' }>
 	activity: Activity
-	/** 已渲染的嵌套部件（由调用方用 MessageParts 渲染）；为空时显示状态行 */
-	detail?: ReactNode
 }) {
 	const [open, setOpen] = useState(false)
 	const running = part.status === 'running' && activity === 'streaming'
@@ -170,31 +153,27 @@ export function SubtaskCard({
 			</button>
 			<Collapse open={open}>
 				<div className={styles.subtaskBody}>
-					{detail ? (
-						detail
-					) : (
-						<div className={styles.subtaskDetail}>
-							{part.status === 'done' ? (
-								<CircleCheck
-									aria-hidden="true"
-									size={13}
-									strokeWidth={1.8}
-									className={styles.checkIcon}
-								/>
-							) : part.status === 'failed' ? (
-								<CircleAlert
-									aria-hidden="true"
-									size={13}
-									strokeWidth={1.8}
-									className={styles.checkIcon}
-									data-pass="false"
-								/>
-							) : (
-								<CircleDashed aria-hidden="true" size={13} strokeWidth={1.8} />
-							)}
-							<span>{label}</span>
-						</div>
-					)}
+					<div className={styles.subtaskDetail}>
+						{part.status === 'done' ? (
+							<CircleCheck
+								aria-hidden="true"
+								size={13}
+								strokeWidth={1.8}
+								className={styles.checkIcon}
+							/>
+						) : part.status === 'failed' ? (
+							<CircleAlert
+								aria-hidden="true"
+								size={13}
+								strokeWidth={1.8}
+								className={styles.checkIcon}
+								data-pass="false"
+							/>
+						) : (
+							<CircleDashed aria-hidden="true" size={13} strokeWidth={1.8} />
+						)}
+						<span>{label}</span>
+					</div>
 				</div>
 			</Collapse>
 		</div>

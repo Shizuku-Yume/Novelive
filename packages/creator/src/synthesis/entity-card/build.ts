@@ -265,6 +265,9 @@ export async function buildEntityCards(
 					ctx,
 				)
 			} catch (error) {
+				// Fatal conditions (cancellation, budget refusal) propagate out of
+				// the batch; every other run failure becomes a typed per-entity
+				// failure in the synthesis result (partial synthesis, spec §4.2).
 				if (isFatalRunError(error, ctx.signal)) throw error
 				options.onUnitOutcome?.('error', error)
 				failures.push({

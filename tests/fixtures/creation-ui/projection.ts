@@ -2,6 +2,7 @@ import type {
 	ClientFrame,
 	CommandInput,
 	EventEnvelope,
+	IssueKind,
 	ProductionSnapshot,
 } from '@novelive/creator/contract'
 import type { ElectronApplication } from '@playwright/test'
@@ -99,8 +100,8 @@ const finished: ProductionSnapshot = {
 const record = (
 	seq: number,
 	chapterId: string,
-	status: string,
-	errorKind?: string,
+	status: 'running' | 'done' | 'failed' | 'cancelled',
+	errorKind?: IssueKind,
 	detail?: string,
 ): EventEnvelope => ({
 	seq,

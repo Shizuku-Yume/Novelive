@@ -109,7 +109,13 @@ export const subtaskRoles = [
 	'bible_auditor',
 ] as const
 
-const messagePart = union([
+const entry = {
+	id,
+	parentId: headId,
+	at: str(),
+}
+
+export const messagePartSchema = union([
 	obj({ type: lit('text'), text: str() }),
 	obj({ type: lit('reasoning'), text: str() }),
 	obj({ type: lit('image'), attachment }),
@@ -136,20 +142,16 @@ const messagePart = union([
 		rewrite: opt(rewriteProposalSchema),
 	}),
 ])
-const entry = {
-	id,
-	parentId: headId,
-	at: str(),
-}
-const message = obj({
+export const chatMessageSchema = obj({
 	...entry,
 	kind: lit('message'),
 	role: oneOf(['user', 'assistant']),
-	parts: arr(messagePart),
+	parts: arr(messagePartSchema),
 	status: opt(oneOf(['cancelled', 'failed'])),
 })
+
 const sessionEntry = union([
-	message,
+	chatMessageSchema,
 	obj({
 		...entry,
 		kind: lit('compaction'),

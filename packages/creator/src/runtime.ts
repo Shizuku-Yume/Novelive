@@ -15,6 +15,8 @@ import {
 	createConfigStore,
 } from './config'
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
+import { validatedEvent } from './contract/events'
+import { isFsError } from './fs-error'
 import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import { createReplayFetch, type ReplayOptions } from './replay'
@@ -117,7 +119,7 @@ export function createCreatorRuntime(
 		try {
 			directory = await readFile(join(dataDir, 'projects', workId), 'utf8')
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+			if (!isFsError(error, 'ENOENT')) throw error
 			throw { code: 'not_found', message: '工程中找不到这部作品' }
 		}
 		const project = await Project.open(directory)
@@ -229,8 +231,7 @@ export function createCreatorRuntime(
 					try {
 						bytes = await project.readFile(entry.path)
 					} catch (error) {
-						if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-							return unavailable()
+						if (isFsError(error, 'ENOENT')) return unavailable()
 						throw error
 					}
 					const path = `editor/${createHash('sha256').update(bytes).digest('hex')}${extname(entry.path)}`
@@ -276,7 +277,12 @@ export function createCreatorRuntime(
 	let eventSeq = 0
 	let closing = false
 
+	// Sender-side event validation: every envelope the runtime publishes must
+	// carry a schema-valid payload for its kind. An invalid event is a creator
+	// bug and throws here at the publish boundary, visible to the command or
+	// task that produced it, instead of reaching clients unchecked.
 	function publish(envelope: EventEnvelope) {
+		validatedEvent(envelope.event)
 		envelope.seq = ++eventSeq
 		events.append(envelope)
 		sendEvent?.({ type: 'event', generation, envelope })
@@ -336,7 +342,12 @@ export function createCreatorRuntime(
 		if (!opening) {
 			opening = openChat(workId)
 			chats.set(workId, opening)
-			opening.catch(() => chats.delete(workId))
+			opening.catch((error) => {
+				// Eviction must survive rejection; the open error itself propagates
+				// to every `getChat` caller awaiting the same promise.
+				console.error('Chat session failed to open', error)
+				chats.delete(workId)
+			})
 		}
 		return (await opening).chat
 	}
@@ -527,8 +538,11 @@ export function createCreatorRuntime(
 			let payload: unknown
 			try {
 				payload = await response.json()
-			} catch {
-				throw { code: 'network', message: '模型列表响应不是有效的 JSON' }
+			} catch (error) {
+				if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
+				if (error instanceof SyntaxError)
+					throw { code: 'network', message: '模型列表响应不是有效的 JSON' }
+				throw error
 			}
 			const rawList = Array.isArray(payload)
 				? payload

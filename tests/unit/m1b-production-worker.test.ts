@@ -1031,6 +1031,80 @@ test('a settings save changes the next step of an active production session', as
 	}
 })
 
+test('a settings save updates director scene concurrency in an open production session', async () => {
+	const paragraphs = [
+		'暮色中，一只纸船从桥下漂过。',
+		'桥边的灯亮了，纸船继续向前漂。',
+	]
+	const { projectDir, workId } = await fixture(
+		['第一章 纸船', ...paragraphs, ''].join('\n\n'),
+	)
+	const chapterId = 'ch0001'
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update({ ...configuration, production: { textConcurrency: 1 } })
+	{
+		using project = await Project.open(projectDir)
+		await project.writeFile(
+			`source/production/${chapterId}/draft.nvs`,
+			paragraphs
+				.map(
+					(text, index) =>
+						`scene 第${index + 1}幕\nsource p000${index + 1}\n\n: ${text}\n`,
+				)
+				.join('\n'),
+		)
+		project.tasks.registerWork({ workId, title: 'Paper boat' })
+		const scripted = new ScriptedWorker()
+		scripted.hold(`write:${chapterId}`)
+		const queue = new ChapterScheduler(project.database, scripted)
+		try {
+			queue.start(workId, [chapterId])
+			queue.confirmVisual(workId)
+			queue.stop(workId)
+			await queue.idle()
+		} finally {
+			queue.dispose()
+		}
+	}
+	let inFlight = 0
+	let peak = 0
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = await new Request(input, init).json()
+		expect(kernelFinishTools(body)).toContain('submit_staging')
+		peak = Math.max(peak, ++inFlight)
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		inFlight--
+		return kernelSse('submit_staging', {
+			directives: [],
+			newAssets: [],
+			merges: {},
+		})
+	})
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+		undefined,
+		['art'],
+	)
+	try {
+		await production.remember(workId, projectDir)
+		const session = await production.get(workId)
+		await config.update({ production: { textConcurrency: 2 } })
+		await production.refreshSettings()
+		session.queue.continue(workId)
+		await expect
+			.poll(() => session.snapshot().chapters)
+			.toMatchObject([{ status: 'published' }])
+		expect(fetch).toHaveBeenCalledTimes(2)
+		expect(peak).toBe(2)
+	} finally {
+		await production.close()
+	}
+})
+
 test.each([
 	{ scenario: 'unchanged setting' },
 	{ scenario: 'changed setting', redraw: true },

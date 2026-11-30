@@ -618,15 +618,7 @@ export function createProduction(
 				redraw,
 				adoptImage,
 				imageConcurrency,
-			} = chapterWorker(
-				project,
-				volumeId,
-				work,
-				models,
-				projectReplay,
-				budget,
-				await config.resolveTextConcurrency(),
-			)
+			} = chapterWorker(project, volumeId, work, models, projectReplay, budget)
 			const service = art(shutdown.signal)
 			const data = project.database
 			data

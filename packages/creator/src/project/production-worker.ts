@@ -171,7 +171,6 @@ export function chapterWorker(
 	models: Awaited<ReturnType<typeof productionModels>>,
 	replay?: ReplayOptions,
 	runBudget?: RunBudget | (() => RunBudget | undefined),
-	textConcurrency?: number,
 ) {
 	const currentBudget = () =>
 		typeof runBudget === 'function' ? runBudget() : runBudget
@@ -799,12 +798,10 @@ export function chapterWorker(
 					db: project.database,
 					workId: work.workId,
 					chapterId: ctx.chapterId,
+					concurrency: models.textConcurrency,
 					assetDescriptions,
 					...(ctx.recordStepIssue
 						? { recordStepIssue: ctx.recordStepIssue }
-						: {}),
-					...(textConcurrency !== undefined
-						? { concurrency: textConcurrency }
 						: {}),
 					...(limit === undefined
 						? {}

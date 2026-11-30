@@ -1,8 +1,9 @@
-import type {
-	CommandInput,
-	CommandOutput,
-	ConfigUpdate,
-	MaskedConfig,
+import {
+	type CommandInput,
+	type CommandOutput,
+	commandError,
+	type ConfigUpdate,
+	type MaskedConfig,
 } from '@novelive/creator/contract'
 import {
 	BarChart3,
@@ -93,11 +94,14 @@ function parsePackageRef(ref: string | undefined) {
 }
 
 function readRecentWork() {
-	try {
-		return localStorage.getItem(recentWorkKey) ?? undefined
-	} catch {
-		return undefined
-	}
+	// 键不存在时 getItem 返回 null（数据而非错误）；
+	// 访问本身抛错不在预期之内，不做防御。
+	return localStorage.getItem(recentWorkKey) ?? undefined
+}
+
+/** 记忆最近打开的作品；写入抛错不在预期之内，不做防御。 */
+function writeRecentWork(ref: string) {
+	localStorage.setItem(recentWorkKey, ref)
 }
 
 function NavItem({
@@ -205,7 +209,11 @@ export function AppShell() {
 				(saved) => {
 					if (active && current === revision) setConfig(saved)
 				},
-				() => {},
+				(error) => {
+					console.error('novelive: unable to load config', error)
+					if (active && current === revision)
+						setHostError(t('无法读取设置，请重新启动创作端。'))
+				},
 			)
 		}
 		const unsubscribeReady = window.novelive.on('creator.ready', onReady)
@@ -218,7 +226,10 @@ export function AppShell() {
 					if (active && current === revision && state.creator === 'failed')
 						setInterruption(state.breakerOpen ? 'breaker' : 'failed')
 				},
-				() => {},
+				(error) => {
+					setHostError(t('无法读取创作端状态，请重新启动应用。'))
+					console.error('novelive: unable to read host state', error)
+				},
 			)
 		})
 		void window.novelive.host.appState().then(
@@ -228,7 +239,12 @@ export function AppShell() {
 				else if (state.creator === 'failed')
 					setInterruption(state.breakerOpen ? 'breaker' : 'failed')
 			},
-			() => {},
+			(error) => {
+				// 主进程同步快照的 IPC 读取失败：无法判断创作端状态，
+				// 按断开处理并记录，界面已显示「创作端未就绪」。
+				console.error('novelive: unable to read host state', error)
+				if (active) setInterruption('down')
+			},
 		)
 		return () => {
 			active = false
@@ -241,7 +257,8 @@ export function AppShell() {
 		setHostError('')
 		try {
 			await window.novelive.host[action]()
-		} catch {
+		} catch (error) {
+			console.error(`novelive: host action ${action} failed`, error)
 			setHostError(
 				action === 'openLogDir'
 					? t('无法打开诊断信息')
@@ -253,9 +270,7 @@ export function AppShell() {
 	useEffect(() => {
 		if (!routeWorkId) return
 		setRecentWorkId(routeWorkId)
-		try {
-			localStorage.setItem(recentWorkKey, routeWorkId)
-		} catch {}
+		writeRecentWork(routeWorkId)
 	}, [routeWorkId])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh titles after navigation
 	useEffect(() => {
@@ -266,7 +281,17 @@ export function AppShell() {
 				setWorks(value.works as LibraryWork[])
 				setWorksLoaded(true)
 			},
-			() => {},
+			(error) => {
+				// 取消与创作端断开都不算失败：断开已有醒目的中断横幅；
+				// 其余错误让书库留在未加载状态并提示创作者。
+				if (
+					commandError.check(error) &&
+					(error.code === 'cancelled' || error.code === 'creator_down')
+				)
+					return
+				console.error('novelive: unable to list library', error)
+				setHostError(t('无法读取书库，请重新启动创作端。'))
+			},
 		)
 		return () => request.cancel()
 	}, [ready, pathname, libraryRevision])
@@ -278,7 +303,11 @@ export function AppShell() {
 			(list) => {
 				if (active) setPackages(list)
 			},
-			() => {},
+			(error) => {
+				if (!active) return
+				console.error('novelive: unable to list installed packages', error)
+				setHostError(t('无法读取已导入的作品。'))
+			},
 		)
 		return () => {
 			active = false
@@ -313,9 +342,10 @@ export function AppShell() {
 		if (!pendingTheme || !ready || !config || 'configError' in config) return
 		const value = pendingTheme
 		setPendingTheme(undefined)
-		void updateConfig({ theme: value }).catch(() =>
-			setHostError(t('无法保存主题')),
-		)
+		void updateConfig({ theme: value }).catch((error) => {
+			console.error('novelive: unable to save theme', error)
+			setHostError(t('无法保存主题'))
+		})
 	}, [pendingTheme, ready, config, updateConfig])
 
 	useEffect(() => {
@@ -359,9 +389,7 @@ export function AppShell() {
 
 	const rememberRecent = (ref: string) => {
 		setRecentWorkId(ref)
-		try {
-			localStorage.setItem(recentWorkKey, ref)
-		} catch {}
+		writeRecentWork(ref)
 	}
 	// 切换菜单按「工程 / 作品包」分组：分组标题是禁用的菜单项，
 	// 靠 menuitem 样式内的 disabled 态渲染成分组标签（不干预 Dropdown 组件）。
@@ -593,9 +621,10 @@ export function AppShell() {
 											setTheme(value)
 											if (ready && config && !('configError' in config)) {
 												setPendingTheme(undefined)
-												void updateConfig({ theme: value }).catch(() =>
-													setHostError(t('无法保存主题')),
-												)
+												void updateConfig({ theme: value }).catch((error) => {
+													console.error('novelive: unable to save theme', error)
+													setHostError(t('无法保存主题'))
+												})
 											} else {
 												setPendingTheme(value)
 											}

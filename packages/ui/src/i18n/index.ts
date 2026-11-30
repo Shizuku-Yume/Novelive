@@ -17,12 +17,12 @@ const isLocale = (value: unknown): value is Locale =>
 	locales.includes(value as Locale)
 
 function stored(): Locale {
-	try {
-		const value = localStorage.getItem(storageKey)
-		return isLocale(value) ? value : 'zh-CN'
-	} catch {
-		return 'zh-CN'
-	}
+	// 渲染进程之外（测试、SSR）没有 localStorage，按默认语言处理；
+	// 浏览器里键不存在时 getItem 返回 null（数据而非错误）。
+	// 访问本身抛错不在预期之内，不做防御。
+	if (typeof localStorage === 'undefined') return 'zh-CN'
+	const value = localStorage.getItem(storageKey)
+	return isLocale(value) ? value : 'zh-CN'
 }
 
 export const i18n = i18next.createInstance()
@@ -46,9 +46,8 @@ if (typeof document !== 'undefined')
 
 export function setLocale(value: unknown) {
 	const locale = isLocale(value) ? value : 'zh-CN'
-	try {
+	if (typeof localStorage !== 'undefined')
 		localStorage.setItem(storageKey, locale)
-	} catch {}
 	document.documentElement.lang = locale
 	window.dispatchEvent(new CustomEvent('novelive:language', { detail: locale }))
 	if (i18n.language !== locale) void i18n.changeLanguage(locale)

@@ -1,6 +1,7 @@
-import type {
-	CommandOutput,
-	ProductionSnapshot,
+import {
+	type CommandOutput,
+	commandError,
+	type ProductionSnapshot,
 } from '@novelive/creator/contract'
 import { Check, Expand, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -53,7 +54,11 @@ function useAttentionLabelInfo(
 			(bible: CommandOutput<'bible.get'>) => {
 				if (active) setInfo(assetLabelInfoFromBible(bible))
 			},
-			() => {},
+			(error) => {
+				// 卸载时取消请求是预期条件；其余错误直接传播。
+				if (commandError.check(error) && error.code === 'cancelled') return
+				throw error
+			},
 		)
 		return () => {
 			active = false

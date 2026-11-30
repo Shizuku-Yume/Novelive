@@ -23,7 +23,7 @@ export function TitleBar() {
 	const player = Boolean(workPlayer || packagePlayer)
 	useEffect(() => {
 		if (!frame) return
-		void frame.state().then(setState, () => {})
+		void frame.state().then(setState)
 		return frame.onState(setState)
 	}, [frame])
 	// 顶栏占位时根节点带 data-titlebar，浮层与侧边栏据此让出顶栏高度

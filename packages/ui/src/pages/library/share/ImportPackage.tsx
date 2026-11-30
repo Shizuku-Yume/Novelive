@@ -92,9 +92,12 @@ export function ImportPackage({
 		try {
 			const packagePath = await pickPackage()
 			if (packagePath) await inspectPath(packagePath)
-		} catch {
+		} catch (failure) {
 			setOpen(true)
-			setError({ message: t('无法检查作品包，请重新选择。') })
+			setError({
+				...humanizeError(failure),
+				message: t('无法检查作品包，请重新选择。'),
+			})
 		}
 	}
 
@@ -141,6 +144,10 @@ export function ImportPackage({
 			try {
 				const path = await installed?.takeOpenFile()
 				if (path) await inspectPath(path)
+			} catch (failure) {
+				// 双击作品包触发的导入和手动导入走同一个弹窗错误展示。
+				setOpen(true)
+				setError(humanizeError(failure))
 			} finally {
 				busyRef.current = false
 			}

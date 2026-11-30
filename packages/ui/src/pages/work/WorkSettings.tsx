@@ -239,7 +239,8 @@ function RulesPanel({ workId, loaded }: { workId: string; loaded: Snapshot }) {
 						: current,
 				)
 				markSaved()
-			} catch {
+			} catch (error) {
+				console.error('novelive: unable to save work rules', error)
 				setRules(previous)
 				saved.current = previous
 				toast(t('规则保存失败，请重试。'), CircleAlert)
@@ -368,7 +369,6 @@ export function WorkSettingsDrawer({
 				const name = writer.presets.find((preset) => preset.id === id)?.name
 				if (name) setPresetName(name)
 			},
-			() => {},
 		)
 		return () => {
 			active = false

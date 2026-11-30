@@ -20,9 +20,6 @@ import {
 } from '../settings/ModelFields'
 import {
 	findAssignedModel,
-	isLikelyImageModel,
-	isLikelyVisionModel,
-	resolveTextContextWindow,
 	toUpdateProviders,
 } from '../settings/models/presets'
 import { readableError } from '../settings/SettingsPage'
@@ -35,16 +32,6 @@ const textSlots: readonly [TextSlot, string][] = [
 	['writing', msg('写作模型')],
 	['visual', msg('视觉模型')],
 ]
-
-function inferProviderName(baseUrl: string, fallback: string) {
-	try {
-		const host = new URL(baseUrl.trim()).hostname
-		if (host) return host
-	} catch {
-		// Fall back to default label when URL is empty or invalid.
-	}
-	return fallback
-}
 
 function initialSlotModel(config: MaskedConfig, slot: ModelSlot): string {
 	return (
@@ -95,8 +82,7 @@ export function WelcomeModels({
 		firstTextModelId?: string
 	}> {
 		const trimmedUrl = baseUrl.trim()
-		const finalName =
-			providerName.trim() || inferProviderName(trimmedUrl, t('默认供应商'))
+		const finalName = providerName.trim() || t('默认供应商')
 		const prevModels = existing?.models ?? []
 		const nextModels: ProviderModel[] = [...prevModels]
 		const assignments: ModelAssignments = { ...config.assignments }
@@ -120,12 +106,27 @@ export function WelcomeModels({
 			if (kind === 'image') {
 				nextModels.push({ id, name: modelName, kind: 'image' })
 			} else {
-				const contextWindow = await resolveTextContextWindow(modelName, format)
+				const contextWindow = await window.novelive.call(
+					'model.suggestContextWindow',
+					{ model: modelName, format, compat: 'auto' },
+				).promise
+				if (contextWindow === null) {
+					throw {
+						code: 'invalid_config',
+						localized: true,
+						message: t(
+							'无法确定模型 {{model}} 的上下文长度，请改在模型配置中手动添加。',
+							{
+								model: modelName,
+							},
+						),
+					}
+				}
 				nextModels.push({
 					id,
 					name: modelName,
 					kind: 'text',
-					...(vision || isLikelyVisionModel(modelName) ? { vision: true } : {}),
+					...(vision ? { vision: true } : {}),
 					contextWindow,
 				})
 			}
@@ -226,21 +227,11 @@ export function WelcomeModels({
 	}
 
 	const useSelect = remoteModels.length > 0 && !manualInput
-	const remoteTextOptions = (current: string) => {
-		const list = remoteModels.filter((id) => !isLikelyImageModel(id))
-		const all = current && !list.includes(current) ? [current, ...list] : list
-		return [
-			{ value: '', label: t('暂不配置') },
-			...all.map((id) => ({ value: id, label: id })),
-		]
-	}
-	const remoteImageOptions = (current: string) => {
-		const imgFirst = [
-			...remoteModels.filter((id) => isLikelyImageModel(id)),
-			...remoteModels.filter((id) => !isLikelyImageModel(id)),
-		]
+	const remoteOptions = (current: string) => {
 		const all =
-			current && !imgFirst.includes(current) ? [current, ...imgFirst] : imgFirst
+			current && !remoteModels.includes(current)
+				? [current, ...remoteModels]
+				: remoteModels
 		return [
 			{ value: '', label: t('暂不配置') },
 			...all.map((id) => ({ value: id, label: id })),
@@ -339,7 +330,7 @@ export function WelcomeModels({
 									<Select
 										aria-label={t(title)}
 										value={names[slot]}
-										options={remoteTextOptions(names[slot])}
+										options={remoteOptions(names[slot])}
 										onChange={(value) => {
 											setNames((previous) => ({ ...previous, [slot]: value }))
 											setTested(false)
@@ -364,7 +355,7 @@ export function WelcomeModels({
 									<Select
 										aria-label={t('图片模型')}
 										value={names.image}
-										options={remoteImageOptions(names.image)}
+										options={remoteOptions(names.image)}
 										onChange={(value) =>
 											setNames((previous) => ({ ...previous, image: value }))
 										}

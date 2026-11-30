@@ -62,32 +62,31 @@ export function formatPath(
 let cachedHome: string | undefined
 let pendingHome: Promise<string | undefined> | undefined
 
-async function queryHome(): Promise<{ ok: boolean; home?: string }> {
-	try {
-		const state = await window.novelive.host.appState()
-		return {
-			ok: true,
-			home:
-				typeof state.homeDir === 'string' && state.homeDir
-					? state.homeDir
-					: undefined,
-		}
-	} catch {
-		return { ok: false }
-	}
+/**
+ * 读主机快照中的家目录：主进程同步返回，失败就是 IPC 层面的错误，
+ * 不缓存，让之后的挂载重试时重新发起。
+ */
+async function queryHome(): Promise<string | undefined> {
+	const state = await window.novelive.host.appState()
+	return typeof state.homeDir === 'string' && state.homeDir
+		? state.homeDir
+		: undefined
 }
 
 function loadHome(): Promise<string | undefined> {
-	pendingHome ??= queryHome().then(({ ok, home }) => {
-		if (ok) {
-			// 查询成功即缓存（包括没有家目录的 web 场景）；
-			// 查询失败时清空待定 promise，之后挂载的组件会重试。
+	pendingHome ??= queryHome().then(
+		(home) => {
+			// 查询成功即缓存（包括没有家目录的 web 场景）。
 			cachedHome = home
-		} else {
+			return cachedHome
+		},
+		(error: unknown) => {
+			// 失败不缓存：清空待定 promise，之后挂载的组件重新查询；
+			// 错误继续传播给调用方。
 			pendingHome = undefined
-		}
-		return cachedHome
-	})
+			throw error
+		},
+	)
 	return pendingHome
 }
 

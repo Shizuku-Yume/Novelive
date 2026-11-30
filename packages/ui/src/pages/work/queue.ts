@@ -1,5 +1,6 @@
 import {
 	type CommandOutput,
+	commandError,
 	productionQueueEvent,
 } from '@novelive/creator/contract'
 import { useEffect, useState } from 'react'
@@ -36,7 +37,13 @@ export function useProductionQueue(): Queue | undefined {
 				(next) => {
 					if (active && current === revision) setQueue(next)
 				},
-				() => {},
+				(error) => {
+					// 创作端断开是预期条件：断开事件已清空队列，
+					// 重连后 creator.ready 触发重新读取；其余错误直接传播。
+					if (commandError.check(error) && error.code === 'creator_down')
+						return
+					throw error
+				},
 			)
 		}
 		const offEvent = window.novelive.on('event', (event) => {

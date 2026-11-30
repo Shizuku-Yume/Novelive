@@ -118,7 +118,16 @@ export function GlobalProductionQueue() {
 				(next) => {
 					if (active && current === revision) setActiveSnapshot(next)
 				},
-				() => {},
+				(error) => {
+					// 取消（包括被新一轮 load 顶替）与创作端断开是预期条件：
+					// 快照事件推送会在重连后补齐状态；其余错误直接传播。
+					if (
+						commandError.check(error) &&
+						(error.code === 'cancelled' || error.code === 'creator_down')
+					)
+						return
+					throw error
+				},
 			)
 		}
 		const offEvent = window.novelive.on('event', (event) => {

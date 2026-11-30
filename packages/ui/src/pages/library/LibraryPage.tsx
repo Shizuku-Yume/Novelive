@@ -1,5 +1,6 @@
 import {
 	type CommandOutput,
+	commandError,
 	installedProgressKey,
 	productionQueueEvent,
 } from '@novelive/creator/contract'
@@ -364,7 +365,11 @@ export function LibraryPage() {
 				(state) => {
 					if (active && state.creator === 'failed') setError(true)
 				},
-				() => {},
+				(error) => {
+					// 连主机状态都读不到时，按读取失败展示可见错误横幅。
+					if (active) setError(true)
+					console.error('novelive: unable to read host state', error)
+				},
 			)
 		const off = window.novelive.on('creator.ready', load)
 		const offDown = window.novelive.on('creator.down', failed)
@@ -373,7 +378,11 @@ export function LibraryPage() {
 				if (state.creator === 'ready' && !pending) load()
 				else if (active && state.creator === 'failed') setError(true)
 			},
-			() => {},
+			(error) => {
+				// 连主机状态都读不到时，按读取失败展示可见错误横幅。
+				if (active) setError(true)
+				console.error('novelive: unable to read host state', error)
+			},
 		)
 		return () => {
 			active = false
@@ -408,7 +417,16 @@ export function LibraryPage() {
 				(next) => {
 					if (active && current === revisionNow) setQueue(next)
 				},
-				() => {},
+				(error) => {
+					// 取消与创作端断开是预期条件：断开时书库主体已显示错误横幅，
+					// 队列状态随重连后的 creator.ready 重新读取；其余错误直接传播。
+					if (
+						commandError.check(error) &&
+						(error.code === 'cancelled' || error.code === 'creator_down')
+					)
+						return
+					throw error
+				},
 			)
 		}
 		const offEvent = window.novelive.on('event', (envelope) => {
@@ -449,17 +467,16 @@ export function LibraryPage() {
 				key: installedProgressKey(pack.workId, pack.version),
 				total: pack.published,
 			})
-		void Promise.allSettled(
+		// 阅读进度读取失败不做防御：Promise.all 直接拒绝，错误沿 promise 链传播。
+		void Promise.all(
 			keys.map(({ key, total }) =>
 				progressApi.load(key).then((progress) => ({ key, total, progress })),
 			),
 		).then((results) => {
 			if (!active) return
 			const next: Record<string, ReadingProgress> = {}
-			for (const result of results) {
-				if (result.status !== 'fulfilled' || !result.value.progress) continue
-				const { key, total, progress } = result.value
-				if (!total) continue
+			for (const { key, total, progress } of results) {
+				if (!progress || !total) continue
 				const chapters = new Set(
 					progress.read.map((sentence) => sentence.chapterId),
 				)

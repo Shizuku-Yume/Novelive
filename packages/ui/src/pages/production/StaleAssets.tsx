@@ -1,4 +1,7 @@
-import type { CommandOutput } from '@novelive/creator/contract'
+import {
+	type CommandOutput,
+	commandError,
+} from '@novelive/creator/contract'
 import { parseScript } from '@novelive/format/script'
 import { ImageOff, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -78,7 +81,11 @@ function useAssetLabelInfo(
 			(bible: BibleOutput) => {
 				if (active) setInfo(assetLabelInfoFromBible(bible))
 			},
-			() => {},
+			(error) => {
+				// 卸载时取消请求是预期条件；其余错误直接传播。
+				if (commandError.check(error) && error.code === 'cancelled') return
+				throw error
+			},
 		)
 		return () => {
 			active = false
@@ -103,9 +110,15 @@ function useStaleAssetUsage(
 	workId: string,
 	assets: StaleAssetEntry[],
 	open: boolean,
-): Map<string, AssetUsage> {
+): {
+	usage: Map<string, AssetUsage>
+	unreadableChapters: number
+	unreadableDetail?: string
+} {
 	const { snapshot: workSnapshot } = useWorkProduction()
 	const [usage, setUsage] = useState<Map<string, AssetUsage>>(new Map())
+	const [unreadableChapters, setUnreadableChapters] = useState(0)
+	const [unreadableDetail, setUnreadableDetail] = useState<string>()
 	const signature = workSnapshot.chapters
 		.filter((chapter) => chapter.status === 'published')
 		.map((chapter) => chapter.chapterId)
@@ -113,6 +126,8 @@ function useStaleAssetUsage(
 	useEffect(() => {
 		if (!open || !assets.length) {
 			setUsage(new Map())
+			setUnreadableChapters(0)
+			setUnreadableDetail(undefined)
 			return
 		}
 		let active = true
@@ -122,6 +137,8 @@ function useStaleAssetUsage(
 				string,
 				{ scenes: number; chapters: number; firstChapterId?: string }
 			>()
+			let unreadable = 0
+			let detail: string | undefined
 			for (const chapterId of signature ? signature.split(',') : []) {
 				let script: string
 				try {
@@ -129,7 +146,11 @@ function useStaleAssetUsage(
 						'production.playerChapter',
 						{ workId, chapterId },
 					).promise)
-				} catch {
+				} catch (error) {
+					// 单章读取失败不阻断其余章的统计，但失败必须让创作者看到：
+					// 数量与原因都展示在抽屉的错误提示里。
+					unreadable += 1
+					detail ??= humanizeError(error).detail ?? humanizeError(error).message
 					continue
 				}
 				if (!active) return
@@ -173,13 +194,15 @@ function useStaleAssetUsage(
 				})
 			}
 			setUsage(next)
+			setUnreadableChapters(unreadable)
+			setUnreadableDetail(detail)
 		}
 		void scan()
 		return () => {
 			active = false
 		}
 	}, [workId, open, assets, signature])
-	return usage
+	return { usage, unreadableChapters, unreadableDetail }
 }
 
 function StaleAssetCard({
@@ -224,7 +247,10 @@ function StaleAssetCard({
 				if (asset) setPreview(window.novelive.resourceUrl(asset.cachePath))
 				else setThumbFailed(true)
 			},
-			() => {
+			(error) => {
+				// 取消不算失败；其余错误按缩略图不可用处理，
+				// 界面上显示为裂图占位（data-failed）。
+				if (commandError.check(error) && error.code === 'cancelled') return
 				if (active) setThumbFailed(true)
 			},
 		)
@@ -382,9 +408,21 @@ export function StaleAssetsDrawer({
 	const { snapshot, project } = useWorkProduction()
 	const volumeId = project?.volumeId ?? snapshot.exportTarget?.volumeId
 	const labelInfo = useAssetLabelInfo(workId, volumeId, open)
-	const usage = useStaleAssetUsage(workId, assets, open)
+	const { usage, unreadableChapters, unreadableDetail } = useStaleAssetUsage(
+		workId,
+		assets,
+		open,
+	)
 	return (
 		<Drawer open={open} title={t('过期图片')} onClose={onClose} width={420}>
+			{unreadableChapters > 0 && (
+				<ErrorNotice
+					message={t('有 {{count}} 章的剧本无法读取，使用范围统计不完整。', {
+						count: unreadableChapters,
+					})}
+					detail={unreadableDetail}
+				/>
+			)}
 			{!assets.length ? (
 				<EmptyState
 					icon={ImageOff}

@@ -228,7 +228,6 @@ function HeroCard() {
 					value: (index + 1) / chapters.length,
 				})
 			},
-			() => {},
 		)
 		return () => {
 			active = false

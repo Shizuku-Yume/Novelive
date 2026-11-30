@@ -102,5 +102,6 @@
 	"重画返回了候选结果。": "The redraw returned candidates.",
 	"重绘中…": "Redrawing…",
 	"重试": "Retry",
-	"（{{step}}）": "({{step}})"
+	"（{{step}}）": "({{step}})",
+	"有 {{count}} 章的剧本无法读取，使用范围统计不完整。": "{{count}} chapter scripts could not be read; usage statistics are incomplete."
 }

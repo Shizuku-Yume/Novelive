@@ -2,6 +2,7 @@ import type { CommandOutput, ConfigUpdate } from '@novelive/creator/contract'
 import {
 	BookOpen,
 	BookOpenText,
+	CircleAlert,
 	Clapperboard,
 	Info,
 	LibraryBig,
@@ -148,14 +149,22 @@ export function WelcomePage() {
 				(saved) => {
 					if (active) setConfig(saved)
 				},
-				() => {},
+				(error) => {
+					// 读不到配置时保持未加载状态并以 toast 告知创作者，
+					// 不再无声地永远转圈。
+					toast(t('无法读取设置，请重新启动创作端。'), CircleAlert)
+					console.error('novelive: unable to load config in welcome', error)
+				},
 			)
 		const off = window.novelive.on('creator.ready', load)
 		void window.novelive.host.appState().then(
 			(state) => {
 				if (state.creator === 'ready') load()
 			},
-			() => {},
+			(error) => {
+				toast(t('无法读取设置，请重新启动创作端。'), CircleAlert)
+				console.error('novelive: unable to read host state', error)
+			},
 		)
 		return () => {
 			active = false
@@ -169,7 +178,12 @@ export function WelcomePage() {
 	}, [])
 	// 走完或跳过都算看过引导，之后启动直接进书库
 	const leave = (to: string) => {
-		void window.novelive.host.onboarding?.done().catch(() => {})
+		// 持久化失败不阻断本次导航，但必须让创作者看到：
+		// 下次启动可能会重播引导。
+		void window.novelive.host.onboarding?.done().catch((error) => {
+			toast(t('无法记录引导已完成，下次启动可能会再次显示引导。'), CircleAlert)
+			console.error('novelive: unable to persist onboarding marker', error)
+		})
 		navigate(to)
 	}
 	const enterLibrary = () => {
@@ -215,7 +229,13 @@ export function WelcomePage() {
 								onChange={(locale) => {
 									setLocale(locale)
 									if (config && 'language' in config)
-										void update({ language: locale }).catch(() => {})
+										void update({ language: locale }).catch((error) => {
+											toast(t('无法保存界面语言设置。'), CircleAlert)
+											console.error(
+												'novelive: unable to persist language setting',
+												error,
+											)
+										})
 								}}
 							/>
 						</fieldset>

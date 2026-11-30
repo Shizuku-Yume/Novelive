@@ -1,6 +1,9 @@
 import sharp from 'sharp'
 import { runStructured } from '../../agent/index.js'
-import { imageReferenceLimit, resolveImageCapabilities } from '../../models/image'
+import {
+	imageReferenceLimit,
+	resolveImageCapabilities,
+} from '../../models/image'
 import { MattingUnavailableError, removeBackground } from './background'
 import { checkImage, type Dimensions } from './check'
 import { generationReferenceFilter, hasTextOnlyCharacterStyle } from './drawing'

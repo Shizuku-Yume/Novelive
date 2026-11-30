@@ -5,6 +5,7 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
 import type { EventEnvelope } from '../../packages/creator/src/contract'
+import type { ProductionQueue } from '../../packages/creator/src/contract/queue'
 import { importFileProject } from '../../packages/creator/src/import/wizard'
 import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
@@ -22,6 +23,13 @@ import {
 } from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 import { createTestCipher } from '../fixtures/test-cipher'
+
+/** Work identities of inactive queue entries; unavailable bindings carry none. */
+function inactiveWorkIds(queue: ProductionQueue) {
+	return queue.inactive.flatMap((item) =>
+		item.status === 'unavailable' ? [] : [item.link.workId],
+	)
+}
 
 const workers = new Map<string, ScriptedWorker>()
 const setModels = vi.fn()
@@ -216,9 +224,7 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 	const initial = await first
 	expect(await duplicate).toBe(initial)
 	expect(laterReady).toBe(false)
-	expect(
-		(await host.getQueue()).inactive.map((item) => item.link.workId),
-	).toEqual([a])
+	expect(inactiveWorkIds(await host.getQueue())).toEqual([a])
 	await initial.confirm({
 		workId: a,
 		mainVisualId: 'one',
@@ -252,7 +258,10 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 	await vi.waitFor(async () =>
 		expect(
 			(await host.getQueue()).inactive.some(
-				(item) => item.link.workId === a && item.status === 'done',
+				(item) =>
+					item.status !== 'unavailable' &&
+					item.link.workId === a &&
+					item.status === 'done',
 			),
 		).toBe(true),
 	)
@@ -516,9 +525,7 @@ test('a sequel cannot open a visual gate before the first volume and inherits th
 	expect(laterReady).toBe(false)
 	expect(first.snapshot().phase).toBe('confirm-visual')
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([book.workIds[0]])
-	expect(
-		(await host.getQueue()).inactive.map((item) => item.link.workId),
-	).toEqual([book.workIds[0]])
+	expect(inactiveWorkIds(await host.getQueue())).toEqual([book.workIds[0]])
 	await first.confirm({
 		workId: book.workIds[0],
 		mainVisualId: 'one',

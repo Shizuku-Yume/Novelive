@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises'
 import { recoverOwnerAuditedWrites } from '../../editor/history/storage'
 import { recoverChapterWork } from '../../scheduler/chapter'
-import { readQueueWork } from '../../scheduler/work-queue'
+import { type QueueEntry, readQueueWork } from '../../scheduler/work-queue'
 import { existing } from '../../synthesis/patch'
 import { Project } from '../index'
 import { recoverProductionCheckpoints } from '../production-checkpoint'
@@ -54,19 +54,30 @@ export function recoverProject(
 }
 
 type RestoreOutcome =
-	| { status: 'restored'; entry: NonNullable<ReturnType<typeof readQueueWork>> }
+	| { status: 'restored'; entry: QueueEntry }
 	| { status: 'skipped' }
 	| {
 			status: 'unavailable'
-			workId: string
+			bindingKey: string
 			projectDir: string | undefined
 			title: string
 			error: unknown
 	  }
 
+/**
+ * Non-empty failure detail: error message, else error name, else the
+ * stringified error — an Error with both empty carries no text at all,
+ * so the last resort is a fixed label rather than an empty disclosure.
+ */
+export function failureDetail(error: unknown): string {
+	if (error instanceof Error)
+		return error.message || error.name || String(error) || '未知错误'
+	return String(error) || '未知错误'
+}
+
 async function restoreOne(
 	host: ProductionHost,
-	workId: string,
+	bindingKey: string,
 ): Promise<RestoreOutcome> {
 	// Shape 2 at the startup-recovery boundary: a project that cannot be
 	// opened or recovered becomes a visible 'unavailable' queue entry carrying
@@ -75,25 +86,28 @@ async function restoreOne(
 	// gets — reopening the project afterwards is not an option, because the
 	// open itself may be what failed.
 	let projectDir: string | undefined
-	let title = workId
+	let title = bindingKey
 	try {
-		projectDir = await directory(host, workId)
+		projectDir = await directory(host, bindingKey)
 		using project = await Project.open(projectDir)
 		const titleRow = project.database
 			.prepare('SELECT title FROM work WHERE work_id = ?')
-			.get(workId) as { title: string } | undefined
+			.get(bindingKey) as { title: string } | undefined
 		if (titleRow) title = titleRow.title
 		await recoverProject(host, project)
 		if (!titleRow) return { status: 'skipped' }
 		const entry = readQueueWork(project.database, {
-			link: await identity(project, workId),
+			link: await identity(project, bindingKey),
 			projectDir: project.root,
 			title: titleRow.title,
 		})
 		return entry ? { status: 'restored', entry } : { status: 'skipped' }
 	} catch (error) {
-		console.error(`Production recovery failed for work ${workId}:`, error)
-		return { status: 'unavailable', workId, projectDir, title, error }
+		console.error(
+			`Production recovery failed for binding ${bindingKey}:`,
+			error,
+		)
+		return { status: 'unavailable', bindingKey, projectDir, title, error }
 	}
 }
 
@@ -105,28 +119,23 @@ export async function restore(host: ProductionHost) {
 	const entries = await Promise.all(
 		bindings
 			.filter((file) => file.isFile())
-			.map(({ name: workId }) => restoreOne(host, workId)),
+			.map(({ name: bindingKey }) => restoreOne(host, bindingKey)),
 	)
 	for (const entry of entries) {
 		if (entry.status === 'restored') host.workQueue.restore(entry.entry)
 		if (entry.status !== 'unavailable') continue
 		host.workQueue.restore({
-			// The series/volume link cannot be resolved without opening the
-			// project; the workId is the only identity the entry can honestly
-			// carry.
-			link: {
-				seriesId: entry.workId,
-				volumeId: entry.workId,
-				workId: entry.workId,
-			},
-			projectDir: entry.projectDir ?? entry.workId,
+			// The series/volume/work link cannot be resolved without opening the
+			// project; the only honest identity is the binding file name under
+			// projects/, which is not constrained to the work-id shape.
+			bindingKey: entry.bindingKey,
+			...(entry.projectDir !== undefined
+				? { projectDir: entry.projectDir }
+				: {}),
 			title: entry.title,
 			status: 'unavailable',
 			reason: 'unreadable',
-			detail:
-				entry.error instanceof Error
-					? entry.error.message
-					: String(entry.error),
+			detail: failureDetail(entry.error),
 		})
 	}
 }

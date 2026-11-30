@@ -22,11 +22,26 @@ import styles from './ProductionQueuePanel.module.css'
 const t = scoped('production')
 
 type WorkRow = { link: { workId: string }; title: string }
-type InactiveRow = WorkRow & {
-	status: 'awaiting_confirm' | 'paused' | 'done' | 'unavailable'
-	reason?: string
-	detail?: string
-}
+type InactiveRow =
+	| (WorkRow & {
+			status: 'awaiting_confirm'
+			reason?: string
+	  })
+	| (WorkRow & {
+			status: 'paused'
+			reason?: string
+	  })
+	| (WorkRow & {
+			status: 'done'
+			reason?: string
+	  })
+	| {
+			bindingKey: string
+			title: string
+			status: 'unavailable'
+			reason?: string
+			detail?: string
+	  }
 type Props = {
 	queue: { active: WorkRow | null; queued: WorkRow[]; inactive: InactiveRow[] }
 	busy: boolean
@@ -82,13 +97,15 @@ export function ProductionQueuePanel({
 	onStop,
 }: Props) {
 	const awaitingConfirm = queue.inactive.filter(
-		(work) => work.status === 'awaiting_confirm',
+		(work): work is Extract<InactiveRow, { status: 'awaiting_confirm' }> =>
+			work.status === 'awaiting_confirm',
 	)
 	const inactive = queue.inactive.filter(
 		(work) => work.status !== 'awaiting_confirm',
 	)
 	const resumable = inactive.filter(
-		(work) => work.status === 'paused' && work.reason !== 'chapter_failed',
+		(work): work is Extract<InactiveRow, { status: 'paused' }> =>
+			work.status === 'paused' && work.reason !== 'chapter_failed',
 	)
 	const promoted =
 		!queue.active && resumable.length > 0 ? resumable[0] : undefined
@@ -221,9 +238,19 @@ export function ProductionQueuePanel({
 							return (
 								<li
 									className={`glass-panel ${styles.row}`}
-									key={work.link.workId}
+									key={
+										work.status === 'unavailable'
+											? `unavailable:${work.bindingKey}`
+											: work.link.workId
+									}
 								>
-									<Cover workId={work.link.workId} />
+									<Cover
+										workId={
+											work.status === 'unavailable'
+												? work.bindingKey
+												: work.link.workId
+										}
+									/>
 									<span className={styles.rowText}>
 										{unavailable ? (
 											<span className={styles.title}>{work.title}</span>

@@ -6,6 +6,7 @@ import {
 	num,
 	obj,
 	oneOf,
+	opt,
 	type Static,
 	str,
 	union,
@@ -46,10 +47,15 @@ export const productionQueueSchema = obj({
 			}),
 			obj({ ...queueWork, status: lit('done') }),
 			// A bound project that could not be opened or recovered at startup:
-			// the failure reason is the raw error message, surfaced as the
-			// details disclosure alongside the localized unavailable label.
+			// no series/volume/work identity can be honestly resolved without
+			// opening the project, so instead of a link the entry carries the
+			// binding file name (the file under projects/ that pointed at the
+			// project). The failure reason is the raw error message, surfaced as
+			// the details disclosure alongside the localized unavailable label.
 			obj({
-				...queueWork,
+				bindingKey: text,
+				projectDir: opt(text),
+				title: text,
 				status: lit('unavailable'),
 				reason: lit('unreadable'),
 				detail: text,

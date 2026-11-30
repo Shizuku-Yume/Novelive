@@ -242,7 +242,10 @@ export function GlobalProductionQueue() {
 	const pendingStopTitle = pendingStop
 		? (queue?.active?.link.workId === pendingStop && queue.active.title) ||
 			queue?.queued.find((work) => work.link.workId === pendingStop)?.title ||
-			queue?.inactive.find((work) => work.link.workId === pendingStop)?.title
+			queue?.inactive.find(
+				(work) =>
+					work.status !== 'unavailable' && work.link.workId === pendingStop,
+			)?.title
 		: undefined
 	return (
 		<>

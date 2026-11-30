@@ -113,6 +113,7 @@ function queueState(
 	if (queue.queued.some((work) => work.link.workId === workId))
 		return { kind: 'producing' }
 	for (const work of queue.inactive) {
+		if (work.status === 'unavailable') continue
 		if (work.link.workId !== workId) continue
 		if (work.status === 'awaiting_confirm')
 			return {

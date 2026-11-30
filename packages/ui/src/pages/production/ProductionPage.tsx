@@ -259,7 +259,7 @@ export function ProductionPage() {
 				: undefined
 	const running = status === 'producing'
 	const inactive = queue?.inactive.find(
-		(work) => work.link.workId === workId && work.status === 'paused',
+		(work) => work.status === 'paused' && work.link.workId === workId,
 	)
 	const crashed = inactive?.status === 'paused' && inactive.reason === 'crashed'
 	const position = queuePosition(queue, workId)

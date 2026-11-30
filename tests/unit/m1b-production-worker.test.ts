@@ -1,16 +1,18 @@
 import { EventEmitter, once } from 'node:events'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { compile } from '@earendil-works/pi-schema'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import * as scriptFormat from '@novelive/format/script'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
-import type {
-	Command,
-	CommandInput,
-	CreatorFrame,
+import {
+	type Command,
+	type CommandInput,
+	type CreatorFrame,
+	commands,
 } from '../../packages/creator/src/contract'
 import { productionChapterRecordEvent } from '../../packages/creator/src/contract/production'
 import type { ProductionQueue } from '../../packages/creator/src/contract/queue'
@@ -23,6 +25,7 @@ import {
 import { importTxtProject } from '../../packages/creator/src/import/wizard'
 import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
+import { failureDetail } from '../../packages/creator/src/project/production/recovery'
 import {
 	chapterWorker,
 	productionBible,
@@ -3002,7 +3005,7 @@ test('an unrecoverable project surfaces as an unavailable queue entry with its r
 			(entry) => entry.status === 'unavailable',
 		)
 		expect(unavailable).toMatchObject({
-			link: { workId: broken.workId },
+			bindingKey: broken.workId,
 			reason: 'unreadable',
 		})
 		expect(
@@ -3018,11 +3021,96 @@ test('an unrecoverable project surfaces as an unavailable queue entry with its r
 		expect(
 			queue.inactive.some(
 				(entry) =>
-					entry.link.workId === healthy.workId &&
-					entry.status !== 'unavailable',
+					entry.status !== 'unavailable' &&
+					entry.link.workId === healthy.workId,
 			),
 		).toBe(true)
 	} finally {
 		await production.close()
 	}
+})
+
+test('a non-UUID binding whose project is missing surfaces as a schema-valid unavailable queue entry', async () => {
+	const healthy = await fixture()
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	{
+		using project = await Project.open(healthy.projectDir)
+		project.tasks.registerWork({ workId: healthy.workId, title: 'Paper boat' })
+		const worker = new ScriptedWorker()
+		const queue = new ChapterScheduler(project.database, worker)
+		try {
+			queue.start(healthy.workId, ['ch0001'])
+			queue.confirmVisual(healthy.workId)
+			await queue.idle()
+		} finally {
+			queue.dispose()
+		}
+	}
+	const production = createProduction(
+		directory,
+		config,
+		{
+			fetch: async () => {
+				throw new Error('Startup recovery must not call providers')
+			},
+		},
+		() => {},
+		() => {},
+	)
+	try {
+		await production.remember(healthy.workId, healthy.projectDir)
+		// The binding file name is not a work id: bindings written by older
+		// versions or by hand can carry any file name, and this one points at a
+		// project directory that no longer exists.
+		await mkdir(join(directory, 'projects'), { recursive: true })
+		await writeFile(
+			join(directory, 'projects', 'missing'),
+			join(directory, 'does-not-exist'),
+		)
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+		let queue: ProductionQueue
+		try {
+			queue = await production.getQueue()
+		} finally {
+			consoleError.mockRestore()
+		}
+		// The command output must pass the same output validation the command
+		// registry applies before returning a result to callers.
+		const output = compile(commands['production.getQueue'].output)
+		expect(output.validate(queue).ok).toBe(true)
+		const unavailable = queue.inactive.find(
+			(entry) => entry.status === 'unavailable',
+		)
+		expect(unavailable).toMatchObject({
+			bindingKey: 'missing',
+			projectDir: join(directory, 'does-not-exist'),
+			reason: 'unreadable',
+		})
+		expect(
+			unavailable && 'detail' in unavailable ? unavailable.detail : '',
+		).toBeTruthy()
+		// The healthy work restores normally alongside the failure.
+		expect(
+			queue.inactive.some(
+				(entry) =>
+					entry.status !== 'unavailable' &&
+					entry.link.workId === healthy.workId,
+			),
+		).toBe(true)
+	} finally {
+		await production.close()
+	}
+})
+
+test('an error without a message still yields a non-empty failure detail', () => {
+	expect(failureDetail(new Error())).toBe('Error')
+	expect(failureDetail(new TypeError())).toBe('TypeError')
+	expect(failureDetail(new Error('readable cause'))).toBe('readable cause')
+	expect(failureDetail('plain failure')).toBe('plain failure')
+	const nameless = new Error()
+	nameless.name = ''
+	expect(String(nameless)).toBe('')
+	expect(failureDetail(nameless)).toBe('未知错误')
+	expect(failureDetail('')).toBe('未知错误')
 })

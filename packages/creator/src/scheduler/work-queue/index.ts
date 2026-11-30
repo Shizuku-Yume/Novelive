@@ -1,11 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ProductionQueue } from '../../contract/queue'
 
-type QueueEntry =
+export type QueueEntry =
 	| NonNullable<ProductionQueue['active']>
 	| ProductionQueue['queued'][number]
 	| ProductionQueue['inactive'][number]
-export type QueueWork = Pick<QueueEntry, 'link' | 'title' | 'projectDir'>
+export type QueueWork = Pick<
+	Exclude<QueueEntry, { status: 'unavailable' }>,
+	'link' | 'title' | 'projectDir'
+>
 export type QueueMove = -1 | 1
 
 type Participant = {
@@ -47,7 +50,12 @@ export class WorkQueue {
 	constructor(private readonly onChange: (queue: ProductionQueue) => void) {}
 
 	restore(entry: QueueEntry) {
-		this.restored.set(entry.link.workId, entry)
+		this.restored.set(
+			entry.status === 'unavailable'
+				? `unavailable:${entry.bindingKey}`
+				: entry.link.workId,
+			entry,
+		)
 	}
 
 	attach(workId: string, participant: Participant) {
@@ -108,7 +116,11 @@ export class WorkQueue {
 		const queued = this.syncOrder()
 		const snapshot: ProductionQueue = { active: null, queued, inactive: [] }
 		for (const entry of this.restored.values()) {
-			if (!this.participants.has(entry.link.workId)) add(entry)
+			if (
+				entry.status === 'unavailable' ||
+				!this.participants.has(entry.link.workId)
+			)
+				add(entry)
 		}
 		for (const item of this.participants.values()) add(item.read())
 		return snapshot

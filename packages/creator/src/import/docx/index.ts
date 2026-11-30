@@ -2,6 +2,7 @@ import { posix } from 'node:path'
 import { TextWriter, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { SaxesParser } from 'saxes'
 import type { ExtractedBook, ImportExtraction } from '../../contract/import'
+import { assertSafeZipEntries } from '../paths'
 import { MAX_CHAPTER_CHARS, noteLine } from '../txt/structure'
 
 const wordNamespaces = new Set([
@@ -170,6 +171,11 @@ export async function extractDocx(
 	const zip = new ZipReader(new Uint8ArrayReader(source))
 	try {
 		const entries = await zip.getEntries()
+		// Zip-slip and symlink rejection before any entry is consumed (F3b).
+		assertSafeZipEntries(
+			entries,
+			(message) => new DocxImportError('invalid_docx', message),
+		)
 		const read = async (path: string) => {
 			const normalized = posix.normalize(path).toLowerCase()
 			const entry = entries.find(
@@ -190,8 +196,10 @@ export async function extractDocx(
 				`${posix.basename(mainPart)}.rels`,
 			),
 		)
-		const relatedPart = (kind: string, fallback: string) =>
-			(partRels && relationshipTarget(partRels, kind, mainPart)) || fallback
+		// OOXML relationships name every part explicitly; when a document
+		// omits them, the spec-conformant standard part locations apply.
+		const relatedPart = (kind: string, standardPart: string) =>
+			(partRels && relationshipTarget(partRels, kind, mainPart)) || standardPart
 		const document = await read(mainPart)
 		if (document === undefined)
 			throw new DocxImportError(

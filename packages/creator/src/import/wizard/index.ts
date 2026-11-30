@@ -15,6 +15,7 @@ import type {
 	ImportExtraction,
 	ImportJoinTarget,
 } from '../../contract/import'
+import { isFsError } from '../../fs-error'
 import type { TextConnection } from '../../models/text'
 import type { ModelOptions } from '../../pipeline/art/models'
 import { Project } from '../../project'
@@ -26,6 +27,7 @@ import {
 	decodeScreeningImages,
 } from '../epub/illustrations'
 import { extractMarkdown } from '../markdown'
+import { assertContainedPath } from '../paths'
 import { extractPdf } from '../pdf'
 import {
 	detectTxtEncoding,
@@ -479,6 +481,12 @@ async function importProject(
 		}
 	}
 	const root = join(options.folder, folderName(options.title))
+	// F3b containment: the destination folder is user input, but any symlinked
+	// component in its chain — or a pre-planted symlink at the target — must
+	// not let the project land outside the canonical destination. The root
+	// does not exist yet, so the check canonicalizes the nearest existing
+	// ancestor (F3 for-write parent semantics).
+	await assertContainedPath(options.folder, root)
 	let project: Project
 	try {
 		project = await Project.create(root, {
@@ -488,7 +496,7 @@ async function importProject(
 			volumeIds: [],
 		})
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+		if (isFsError(error, 'EEXIST'))
 			return importFailure(
 				format,
 				invalid('project_folder_exists', `该位置已有同名文件夹：${root}`),

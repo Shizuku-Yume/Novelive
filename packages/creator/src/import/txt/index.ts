@@ -21,6 +21,7 @@ export {
 	decodeTxt,
 	detectTxtEncoding,
 	encodings,
+	isDecodeError,
 	type TxtEncoding,
 	TxtEncodingError,
 } from './encoding'

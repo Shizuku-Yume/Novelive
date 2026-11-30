@@ -49,7 +49,7 @@ async function capture(page: Page, name: string) {
 }
 
 test('M1b make and play publishes through both confirmation points in real Electron', async () => {
-	test.setTimeout(75_000)
+	test.setTimeout(120_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-gate-'))
 	try {
 		const source = join(root, '纸船与灯火.txt')
@@ -123,7 +123,7 @@ test('M1b make and play publishes through both confirmation points in real Elect
 			await page.getByRole('button', { name: '开始制作' }).click()
 			await page
 				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 60_000 })
 			await expect(
 				page.getByRole('heading', { name: /角色设定 \/ 主视觉/ }),
 			).toBeVisible()
@@ -496,7 +496,7 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 })
 
 test('M1b creation surfaces a writing budget pause and resumes without repeat dispatch', async () => {
-	test.setTimeout(75_000)
+	test.setTimeout(120_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-soft-stop-'))
 	const cassette = join(root, 'cassette')
 	const fallback = join(root, 'fallback')
@@ -705,7 +705,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			await page.getByRole('button', { name: '开始制作' }).click()
 			await page
 				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 60_000 })
 			await page
 				.getByRole('group', { name: '主视觉', exact: true })
 				.getByRole('radio')

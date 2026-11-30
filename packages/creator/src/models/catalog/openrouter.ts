@@ -1,7 +1,11 @@
 import {
-	getBuiltinModels,
-	getBuiltinProviders,
-} from '@earendil-works/pi-ai/providers/all'
+	clampMaxOutput,
+	MIN_CONTEXT_WINDOW,
+	type ModelCapabilities,
+	stripVariant,
+	stripVendor,
+	toPositiveInt,
+} from './match'
 
 export interface OpenRouterModelEntry {
 	id: string
@@ -18,49 +22,12 @@ export interface OpenRouterModelEntry {
 	} | null
 }
 
-export interface EnrichedModelResult {
-	id: string
-	matched: boolean
-	matchedId?: string
-	contextWindow?: number
-	maxOutputTokens?: number
-	vision?: boolean
-}
-
 const DEFAULT_OPENROUTER_URL = 'https://openrouter.ai/api/v1/models'
 const CACHE_TTL_MS = 15 * 60 * 1000
-const MIN_CONTEXT_WINDOW = 4096
 
 let cachedCatalog:
 	| { url: string; fetchedAt: number; entries: OpenRouterModelEntry[] }
 	| undefined
-
-function stripVendor(id: string): string {
-	const slash = id.indexOf('/')
-	return slash >= 0 ? id.slice(slash + 1) : id
-}
-
-function stripVariant(id: string): string {
-	const colon = id.indexOf(':')
-	return colon >= 0 ? id.slice(0, colon) : id
-}
-
-function normalizeModelKey(id: string): string {
-	return id
-		.trim()
-		.toLowerCase()
-		.replace(/^~/, '')
-		.replace(/[._\s]+/g, '-')
-		.replace(/-+/g, '-')
-		.replace(/^-|-$/g, '')
-}
-
-function stripReleaseSuffix(normalized: string): string {
-	return normalized
-		.replace(/-(?:20\d{6}|20\d{2}-\d{2}-\d{2}|\d{4})$/, '')
-		.replace(/-(?:preview|latest|exp|experimental|instruct|chat|beta)$/, '')
-		.replace(/-(?:20\d{6}|20\d{2}-\d{2}-\d{2}|\d{4})$/, '')
-}
 
 function isPreferredVariant(id: string, queryHasColon: boolean): boolean {
 	if (id.startsWith('~')) return false
@@ -90,6 +57,12 @@ function pickBest(
 	})[0]
 }
 
+/**
+ * Exact structural match only: the full id or `canonical_slug`, then the
+ * vendor-stripped id, with `:variant` suffixes ignored unless the query
+ * carries one. No key normalization, no release-suffix stripping — a query
+ * that differs from the catalog id by punctuation or a date does not match.
+ */
 export function matchOpenRouterEntry(
 	queryName: string,
 	entries: OpenRouterModelEntry[],
@@ -99,8 +72,6 @@ export function matchOpenRouterEntry(
 	const queryHasColon = raw.includes(':')
 	const queryNoVariant = queryHasColon ? raw : stripVariant(raw)
 	const queryBare = stripVendor(queryNoVariant)
-	const queryNorm = normalizeModelKey(queryBare)
-	const queryBase = stripReleaseSuffix(queryNorm)
 
 	const pool = entries.filter((entry) => Boolean(entry.id?.trim()))
 	const preferredPool = pool.filter((entry) =>
@@ -109,7 +80,7 @@ export function matchOpenRouterEntry(
 	const searchPools = preferredPool.length > 0 ? [preferredPool, pool] : [pool]
 
 	for (const list of searchPools) {
-		// 1. Exact full ID or canonical_slug match
+		// 1. Exact full id or canonical_slug match.
 		const exactFull = list.filter((entry) => {
 			const id = entry.id.trim().toLowerCase()
 			const slug = entry.canonical_slug?.trim().toLowerCase()
@@ -117,7 +88,7 @@ export function matchOpenRouterEntry(
 		})
 		if (exactFull.length > 0) return pickBest(exactFull, queryHasColon)
 
-		// 2. Exact bare ID match (vendor-stripped)
+		// 2. Exact vendor-stripped id match.
 		const exactBare = list.filter((entry) => {
 			const idBare = stripVendor(
 				queryHasColon
@@ -131,76 +102,24 @@ export function matchOpenRouterEntry(
 							: stripVariant(entry.canonical_slug.trim().toLowerCase()),
 					)
 				: ''
-			return idBare === queryBare || (slugBare && slugBare === queryBare)
+			return idBare === queryBare || (slugBare !== '' && slugBare === queryBare)
 		})
 		if (exactBare.length > 0) return pickBest(exactBare, queryHasColon)
-
-		// 3. Normalized match (e.g. claude-sonnet-5-5 <-> anthropic/claude-sonnet-5.5)
-		const exactNorm = list.filter((entry) => {
-			const idNorm = normalizeModelKey(
-				stripVendor(queryHasColon ? entry.id : stripVariant(entry.id)),
-			)
-			const slugNorm = entry.canonical_slug
-				? normalizeModelKey(
-						stripVendor(
-							queryHasColon
-								? entry.canonical_slug
-								: stripVariant(entry.canonical_slug),
-						),
-					)
-				: ''
-			return idNorm === queryNorm || (slugNorm && slugNorm === queryNorm)
-		})
-		if (exactNorm.length > 0) return pickBest(exactNorm, queryHasColon)
-
-		// 4. Release/date suffix stripped match (e.g. deepseek-v4.1-flash <-> deepseek/deepseek-v4.1-flash-1017)
-		if (queryBase.length >= 4) {
-			const baseMatches = list.filter((entry) => {
-				const idBase = stripReleaseSuffix(
-					normalizeModelKey(
-						stripVendor(queryHasColon ? entry.id : stripVariant(entry.id)),
-					),
-				)
-				const slugBase = entry.canonical_slug
-					? stripReleaseSuffix(
-							normalizeModelKey(
-								stripVendor(
-									queryHasColon
-										? entry.canonical_slug
-										: stripVariant(entry.canonical_slug),
-								),
-							),
-						)
-					: ''
-				return idBase === queryBase || (slugBase && slugBase === queryBase)
-			})
-			if (baseMatches.length > 0) return pickBest(baseMatches, queryHasColon)
-		}
 	}
 
 	return undefined
 }
 
-function toPositiveInt(value: unknown, min: number): number | undefined {
-	if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
-	const rounded = Math.floor(value)
-	return rounded >= min ? rounded : undefined
-}
-
-function extractOpenRouterCapabilities(entry: OpenRouterModelEntry): {
-	matchedId: string
-	contextWindow?: number
-	maxOutputTokens?: number
-	vision?: boolean
-} {
+export function extractOpenRouterCapabilities(
+	entry: OpenRouterModelEntry,
+): ModelCapabilities {
 	const contextWindow =
 		toPositiveInt(entry.context_length, MIN_CONTEXT_WINDOW) ??
 		toPositiveInt(entry.top_provider?.context_length, MIN_CONTEXT_WINDOW)
-	const rawMaxOut = toPositiveInt(entry.top_provider?.max_completion_tokens, 1)
-	const maxOutputTokens =
-		rawMaxOut !== undefined && contextWindow !== undefined
-			? Math.min(rawMaxOut, contextWindow)
-			: rawMaxOut
+	const maxOutputTokens = clampMaxOutput(
+		toPositiveInt(entry.top_provider?.max_completion_tokens, 1),
+		contextWindow,
+	)
 	const inputModalities = entry.architecture?.input_modalities
 	const vision = Array.isArray(inputModalities)
 		? inputModalities.includes('image')
@@ -213,45 +132,19 @@ function extractOpenRouterCapabilities(entry: OpenRouterModelEntry): {
 	}
 }
 
-function matchBuiltinCatalog(queryName: string):
-	| {
-			matchedId: string
-			contextWindow?: number
-			maxOutputTokens?: number
-			vision?: boolean
-	  }
-	| undefined {
-	const raw = queryName.trim().toLowerCase()
-	if (!raw) return undefined
-	const queryBare = stripVendor(raw)
-	const queryNorm = normalizeModelKey(queryBare)
-	const allModels = getBuiltinProviders().flatMap((provider) =>
-		getBuiltinModels(provider),
-	)
-	const hit =
-		allModels.find((model) => model.id.toLowerCase() === raw) ??
-		allModels.find(
-			(model) => stripVendor(model.id.toLowerCase()) === queryBare,
-		) ??
-		allModels.find(
-			(model) => normalizeModelKey(stripVendor(model.id)) === queryNorm,
-		)
-	if (!hit) return undefined
-	const contextWindow = toPositiveInt(hit.contextWindow, MIN_CONTEXT_WINDOW)
-	const rawMaxOut = toPositiveInt(hit.maxTokens, 1)
-	const maxOutputTokens =
-		rawMaxOut !== undefined && contextWindow !== undefined
-			? Math.min(rawMaxOut, contextWindow)
-			: rawMaxOut
-	const vision = Array.isArray(hit.input)
-		? hit.input.includes('image')
-		: undefined
-	return {
-		matchedId: hit.id,
-		...(contextWindow !== undefined ? { contextWindow } : {}),
-		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-		...(vision !== undefined ? { vision } : {}),
+function shapeError(message: string): never {
+	throw { code: 'network', message }
+}
+
+function validateEntry(item: unknown): OpenRouterModelEntry {
+	if (!item || typeof item !== 'object' || Array.isArray(item)) {
+		shapeError('OpenRouter 模型数据格式不正确')
 	}
+	const entry = item as Record<string, unknown>
+	if (typeof entry.id !== 'string' || !entry.id.trim()) {
+		shapeError('OpenRouter 模型数据格式不正确')
+	}
+	return item as OpenRouterModelEntry
 }
 
 export async function fetchOpenRouterCatalog(options?: {
@@ -260,10 +153,7 @@ export async function fetchOpenRouterCatalog(options?: {
 	url?: string
 	bypassCache?: boolean
 }): Promise<OpenRouterModelEntry[]> {
-	const url =
-		options?.url ??
-		process.env.NL_OPENROUTER_MODELS_URL?.trim() ??
-		DEFAULT_OPENROUTER_URL
+	const url = options?.url ?? DEFAULT_OPENROUTER_URL
 	const now = Date.now()
 	if (
 		!options?.bypassCache &&
@@ -301,14 +191,8 @@ export async function fetchOpenRouterCatalog(options?: {
 				? payload.data
 				: Array.isArray(payload)
 					? payload
-					: []
-		const list = rawList.filter(
-			(item): item is OpenRouterModelEntry =>
-				Boolean(item) &&
-				typeof item === 'object' &&
-				'id' in item &&
-				typeof item.id === 'string',
-		)
+					: shapeError('OpenRouter 模型数据格式不正确')
+		const list = rawList.map(validateEntry)
 		if (!options?.fetch) {
 			cachedCatalog = { url, fetchedAt: now, entries: list }
 		}
@@ -336,37 +220,4 @@ export async function fetchOpenRouterCatalog(options?: {
 		clearTimeout(timeout)
 		options?.signal?.removeEventListener('abort', onExternalAbort)
 	}
-}
-
-export async function enrichModelsWithOpenRouter(
-	models: { id: string; name: string }[],
-	options?: {
-		signal?: AbortSignal
-		fetch?: typeof fetch
-		url?: string
-		bypassCache?: boolean
-	},
-): Promise<{ source: 'openrouter'; results: EnrichedModelResult[] }> {
-	const entries = await fetchOpenRouterCatalog(options)
-	const results: EnrichedModelResult[] = models.map((model) => {
-		const openRouterHit = matchOpenRouterEntry(model.name, entries)
-		if (openRouterHit) {
-			const caps = extractOpenRouterCapabilities(openRouterHit)
-			return {
-				id: model.id,
-				matched: true,
-				...caps,
-			}
-		}
-		const builtinHit = matchBuiltinCatalog(model.name)
-		if (builtinHit) {
-			return {
-				id: model.id,
-				matched: true,
-				...builtinHit,
-			}
-		}
-		return { id: model.id, matched: false }
-	})
-	return { source: 'openrouter', results }
 }

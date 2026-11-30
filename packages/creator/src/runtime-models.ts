@@ -100,12 +100,17 @@ export function registerModelCommands(
 			return { models }
 		},
 	)
-	registry.register('model.enrichModels', async ({ models }, signal) => {
-		const { enrichModelsWithOpenRouter } = await import(
-			'./models/catalog/openrouter'
-		)
-		return enrichModelsWithOpenRouter(models, { signal })
-	})
+	registry.register(
+		'model.enrichModels',
+		async ({ providerId, models }, signal) => {
+			const { enrichModels } = await import('./models/catalog/enrich')
+			const provider = await config.resolveProvider(providerId)
+			return enrichModels(models, {
+				providerBaseUrl: provider.baseUrl,
+				signal,
+			})
+		},
+	)
 	registry.register(
 		'model.testText',
 		async (

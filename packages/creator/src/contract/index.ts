@@ -174,21 +174,30 @@ export const commands = {
 	},
 	'model.enrichModels': {
 		input: obj({
+			providerId: str({ minLength: 1 }),
 			models: arr(
 				obj({ id: str({ minLength: 1 }), name: str({ minLength: 1 }) }),
 			),
 		}),
 		output: obj({
-			source: oneOf(['openrouter']),
 			results: arr(
 				obj({
 					id: str(),
 					matched: bool(),
 					matchedId: opt(str()),
+					sources: opt(arr(oneOf(['models.dev', 'openrouter', 'builtin']))),
 					contextWindow: opt(int({ minimum: 4096 })),
 					maxOutputTokens: opt(int({ minimum: 1 })),
 					vision: opt(bool()),
 				}),
+			),
+			failedSources: opt(
+				arr(
+					obj({
+						source: oneOf(['models.dev', 'openrouter']),
+						message: str(),
+					}),
+				),
 			),
 		}),
 	},

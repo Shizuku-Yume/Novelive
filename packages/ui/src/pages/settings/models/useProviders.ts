@@ -308,6 +308,7 @@ export function useProviders({
 		setEnriching(true)
 		try {
 			const response = await window.novelive.call('model.enrichModels', {
+				providerId: activeProvider.id,
 				models: targets.map((item) => ({ id: item.id, name: item.name })),
 			}).promise
 			const byId = new Map(response.results.map((item) => [item.id, item]))
@@ -331,8 +332,20 @@ export function useProviders({
 						: {}),
 				}
 			})
+			const toastFailedSources = () => {
+				for (const failed of response.failedSources ?? []) {
+					toast(
+						t('{{source}} 补全失败：{{message}}', {
+							source: failed.source,
+							message: failed.message,
+						}),
+						AlertTriangle,
+					)
+				}
+			}
 			if (matchedCount === 0) {
-				toast(t('未在 OpenRouter 匹配到可补全的模型信息'), AlertTriangle)
+				toast(t('未在模型目录中匹配到可补全的模型信息'), AlertTriangle)
+				toastFailedSources()
 				return
 			}
 			const base =
@@ -353,7 +366,7 @@ export function useProviders({
 			})
 			if (matchedCount === targets.length) {
 				toast(
-					t('已从 OpenRouter 补全 {{count}} 个模型信息', {
+					t('已补全 {{count}} 个模型信息', {
 						count: matchedCount,
 					}),
 					Check,
@@ -367,6 +380,7 @@ export function useProviders({
 					Check,
 				)
 			}
+			toastFailedSources()
 		} catch (failure) {
 			toast(formatErrorText(humanizeError(failure)), AlertTriangle)
 		} finally {

@@ -12,6 +12,7 @@ import {
 import {
 	type AgentContext,
 	type AgentSpec,
+	modelIdentity,
 	pool,
 	runStructured,
 } from '../agent/index.js'
@@ -305,6 +306,7 @@ export async function previewBook(
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
+	const identity = modelIdentity(model)
 	const minimumSegmentReply = reservedReplyTokens(
 		model.contextWindow,
 		model.maxTokens,
@@ -364,6 +366,7 @@ export async function previewBook(
 							paragraphs: chapter.paragraphs,
 							language: options.language,
 							prompt: chapterPrompt.ref,
+							model: identity,
 							...(options.preserveSourceWording
 								? { preserveSourceWording: true }
 								: {}),
@@ -488,6 +491,7 @@ export async function previewBook(
 			volume: finished,
 			language: options.language,
 			prompt: digestPrompt.ref,
+			model: identity,
 		})
 		const firstWorkId = volumeChapters.find(
 			(chapter) => chapter.workId !== undefined,

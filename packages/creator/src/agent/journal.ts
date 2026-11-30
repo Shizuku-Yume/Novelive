@@ -20,21 +20,42 @@ function canonical(value: InputLike | undefined): string {
 	return `{${entries.join(',')}}`
 }
 
-export function stableInputHash(
-	prompt: PromptRef,
-	model: Pick<Model<Api>, 'id' | 'api' | 'baseUrl'>,
-	input: InputLike,
-): string {
+export type ModelIdentityInput = Pick<Model<Api>, 'id' | 'api' | 'baseUrl'>
+
+export interface ModelIdentity {
+	model: string
+	api: string
+	endpoint: string | null
+}
+
+/**
+ * Credential-free model identity shared by run-journal hashing and
+ * volume-preparation file fingerprints: model id, wire API, and normalized
+ * endpoint origin + path (no userinfo, query, fragment, or trailing slash).
+ */
+export function modelIdentity(model: ModelIdentityInput): ModelIdentity {
 	const url = URL.parse(model.baseUrl)
 	const endpoint =
-		url && url.origin !== 'null' ? url.origin + url.pathname : null
+		url && url.origin !== 'null'
+			? url.origin + (url.pathname.replace(/\/+$/, '') || '/')
+			: null
+	return {
+		model: model.id,
+		api: String(model.api),
+		endpoint,
+	}
+}
+
+export function stableInputHash(
+	prompt: PromptRef,
+	model: ModelIdentityInput,
+	input: InputLike,
+): string {
 	return createHash('sha256')
 		.update(
 			canonical({
 				prompt: { id: prompt.id, version: prompt.version },
-				model: model.id,
-				api: String(model.api),
-				endpoint,
+				...modelIdentity(model),
 				input,
 			}),
 		)

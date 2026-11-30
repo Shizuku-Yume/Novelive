@@ -112,7 +112,11 @@ async function prepareSeriesVolumes(
 				previousDigests,
 				language: languages[index],
 				requirements: options.requirements,
-				model: options.synthesisConnection.model,
+				model: {
+					id: options.synthesisConnection.model,
+					api: options.synthesisConnection.format,
+					baseUrl: options.synthesisConnection.baseUrl,
+				},
 				incremental: options.incremental ?? index > 0,
 			})
 			const canReuse =

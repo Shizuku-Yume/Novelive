@@ -8,6 +8,7 @@ import type {
 	EventEnvelope,
 	ProductionSnapshot,
 } from '../../contract'
+import { isFsError } from '../../fs-error'
 import {
 	readImportWizard,
 	screenImportedIllustrations,
@@ -154,14 +155,20 @@ export async function open(host: ProductionHost, workId: string) {
 		// type once registered.
 		const registryPath = 'assets/asset-registry.json'
 		function registryType(assetKey: string): string | undefined {
+			let raw: string
 			try {
-				const registry = JSON.parse(
-					readFileSync(join(project.root, registryPath)).toString('utf8'),
-				) as { entries: { id: string; type: string }[] }
-				return registry.entries.find(({ id }) => id === assetKey)?.type
-			} catch {
-				return undefined
+				raw = readFileSync(join(project.root, registryPath)).toString('utf8')
+			} catch (error) {
+				// A work that never ran its art stage has no registry yet — the only
+				// absence is the missing file. Anything else (read failure, invalid
+				// JSON) propagates: the attention snapshot must not paper over it.
+				if (isFsError(error, 'ENOENT')) return undefined
+				throw error
 			}
+			const registry = JSON.parse(raw) as {
+				entries: { id: string; type: string }[]
+			}
+			return registry.entries.find(({ id }) => id === assetKey)?.type
 		}
 		function attentionFields(): Pick<ProductionSnapshot, 'attention'> {
 			const rows = project.database
@@ -203,11 +210,10 @@ export async function open(host: ProductionHost, workId: string) {
 						}
 						return [{ id: candidate.id, cachePath: file }]
 					} catch (error) {
-						if (
-							error instanceof Error &&
-							'code' in error &&
-							error.code === 'ENOENT'
-						) {
+						// Narrow condition: the candidate file was manually deleted or
+						// never materialized — the row drops out of the picker with a
+						// visible warning; every other failure propagates.
+						if (isFsError(error, 'ENOENT')) {
 							console.warn(
 								`Attention candidate missing on disk (${candidate.path}):`,
 								error,
@@ -567,6 +573,9 @@ export async function open(host: ProductionHost, workId: string) {
 			},
 		}
 	} catch (error) {
+		// Cleanup path: the session-open failure itself propagates via the
+		// rethrow below; this only tears down the half-assembled session so a
+		// retry does not inherit a live scheduler or a closed project.
 		if (scheduler) {
 			scheduler.dispose()
 			await scheduler.idle()
@@ -588,6 +597,8 @@ export async function get(host: ProductionHost, workId: string) {
 	host.publishBusy()
 	const result = open(host, workId)
 		.catch((error) => {
+			// Cleanup path: the open failure itself propagates via the rethrow
+			// below; this only evicts the rejected session so a retry re-opens.
 			host.sessions.delete(workId)
 			throw error
 		})

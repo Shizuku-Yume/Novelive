@@ -126,7 +126,14 @@ export function startResynthesis(
 			)
 		})
 		.finally(() => host.resyntheses.delete(key))
-	void running.catch(() => {})
+	// The job outcome (including failures converted to a `failed` result above)
+	// is consumed through the promise returned to watchResynthesis callers and
+	// through host.jobs during service close; a rejection escaping the job
+	// wrapper itself (database teardown, abort race) is logged here so it
+	// cannot die as an unhandled rejection.
+	running.catch((error: unknown) => {
+		console.error(`Resynthesis job ${key} escaped with an error`, error)
+	})
 	host.resyntheses.set(key, running)
 	return running
 }

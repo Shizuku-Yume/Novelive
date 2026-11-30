@@ -43,6 +43,9 @@ export function recoverProject(
 			if (!host.shutdown.signal.aborted)
 				startResynthesis(host, project.root, job)
 	})().catch((error) => {
+		// Cleanup path: the recovery failure itself propagates via the rethrow
+		// below to every caller awaiting this promise; this only evicts the
+		// rejected recovery so a retry runs the recovery steps again.
 		host.recoveredProjects.delete(project.root)
 		throw error
 	})

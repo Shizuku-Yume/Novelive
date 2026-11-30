@@ -8,6 +8,7 @@ import {
 import { loadPrompt } from '../../agent/prompts.js'
 import type {
 	ChapterPlan,
+	PlanFailure,
 	PlanScene,
 	WriteChapterInput,
 	WriteOptions,
@@ -253,36 +254,20 @@ export function chapterPackText(
 	].join('\n\n')
 }
 
-function fallbackPlan(input: WriteChapterInput): ChapterPlan {
-	return {
-		scenes: [
-			{
-				index: 0,
-				title: input.chapterId,
-				from: input.paragraphs[0].id,
-				to: input.paragraphs.at(-1)?.id ?? input.paragraphs[0].id,
-				cast: input.contextPack.characters.voice.map(
-					({ characterId }) => characterId,
-				),
-				beats: ['adapt the whole chapter'],
-				targetLines: Math.max(8, input.paragraphs.length * 2),
-			},
-		],
-		needsAttention: true,
-	}
-}
-
 /**
- * Run `chapter.plan`. An escalated or policy-blocked run never throws: the
- * whole chapter degrades to a single-scene fallback plan flagged for
- * attention, because some adaptation is always more useful than no chapter.
- * `policyBlocked` is reported through the result so the caller can rewrite
- * with red lines instead of accepting the fallback.
+ * Run `chapter.plan` (spec §4.3). Every outcome is visible in the result:
+ * a verified model plan (`failure` absent), or the reason no verified plan
+ * exists — `policy_blocked` for the moderation rewrite path, `escalated`
+ * with the kernel reason (a reused journal result that fails the current
+ * verification degrades the same way). Degraded never means fabricated:
+ * when there is no model plan `scenes` is empty, and the caller plans per
+ * scene directly from the source paragraphs, flagging the chapter 需要处理.
+ * `needsAttention` is true exactly when `failure` is present.
  */
 export async function planChapter(
 	input: WriteChapterInput,
 	options: WriteOptions,
-): Promise<ChapterPlan & { policyBlocked: boolean }> {
+): Promise<ChapterPlan & { failure?: PlanFailure }> {
 	if (!input.paragraphs.length)
 		throw new Error('Writing requires at least one source paragraph')
 	const settings = input.settings ?? defaultWorkSettings()
@@ -318,10 +303,25 @@ export async function planChapter(
 		planInput,
 		ctx,
 	)
+	const degraded = (
+		failure: PlanFailure,
+	): ChapterPlan & { failure: PlanFailure } => ({
+		scenes: [],
+		needsAttention: true,
+		failure,
+	})
 	if (result.status === 'policy_blocked')
-		return { ...fallbackPlan(input), policyBlocked: true }
+		return degraded({ kind: 'policy_blocked' })
+	// `onExhausted: 'escalate'` rules out partial here; the re-check covers
+	// journal results written before the current verify existed.
 	if (result.status !== 'ok' || planIssues(result.value, planInput).length > 0)
-		return { ...fallbackPlan(input), policyBlocked: false }
+		return degraded({
+			kind: 'escalated',
+			reason:
+				result.status === 'escalated'
+					? result.reason
+					: 'reused plan fails current verification',
+		})
 	const scenes: PlanScene[] = result.value.scenes.map((scene, index) => ({
 		index,
 		title: scene.title,
@@ -332,9 +332,5 @@ export async function planChapter(
 		beats: [...scene.beats],
 		targetLines: scene.targetLines,
 	}))
-	return {
-		scenes,
-		needsAttention: false,
-		policyBlocked: false,
-	}
+	return { scenes, needsAttention: false }
 }

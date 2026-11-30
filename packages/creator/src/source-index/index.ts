@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { type ProjectDocument, projectFiles } from '@novelive/format/model'
+import { isFsError } from '../fs-error'
 import type { Project } from '../project'
 
 /**
@@ -72,7 +73,12 @@ export function readChapterParagraphs(
 	paragraphIds: readonly string[],
 ): SourceIndexParagraph[] {
 	const texts = body.replace(/\n$/, '').split('\n\n')
-	return paragraphIds.map((id, index) => ({ id, text: texts[index] ?? '' }))
+	if (body === '' && paragraphIds.length === 0) return []
+	if (texts.length !== paragraphIds.length)
+		throw new Error(
+			`Chapter text has ${texts.length} paragraphs but the chapter document lists ${paragraphIds.length}`,
+		)
+	return paragraphIds.map((id, index) => ({ id, text: texts[index] }))
 }
 
 export class SourceIndex {
@@ -322,8 +328,7 @@ async function readOptional(
 	try {
 		return (await project.readFile(path)).toString('utf8')
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return undefined
+		if (isFsError(error, 'ENOENT')) return undefined
 		throw error
 	}
 }
@@ -335,8 +340,7 @@ async function readOptionalDocument<T>(
 	try {
 		return await project.read(file)
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return undefined
+		if (isFsError(error, 'ENOENT')) return undefined
 		throw error
 	}
 }

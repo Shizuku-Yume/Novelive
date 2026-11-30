@@ -218,6 +218,7 @@ test.each([
 			},
 			proposals,
 			emit() {},
+			onError() {},
 		})
 		const write = project.writeFile.bind(project)
 		const before = await project.readFile(path)

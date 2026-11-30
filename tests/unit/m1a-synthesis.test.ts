@@ -631,6 +631,7 @@ test('publication preserves an approved timeline intent that did not reach disk'
 			throw new Error('Network forbidden')
 		},
 		emit() {},
+		onError() {},
 	})
 	const write = project.writeFile.bind(project)
 	const interrupted = vi
@@ -3383,6 +3384,93 @@ test('writes an entity card even when starter excerpts do not fit the window', a
 					),
 			},
 		)
+		expect(result.failures).toEqual([])
+		expect(result.entries).toMatchObject([
+			{ entityId: 'tower', partial: false },
+		])
+	} finally {
+		provider.unregister()
+	}
+})
+
+test('read_source surfaces the source-index error verbatim and the run can recover', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	const sourceIndex = new SourceIndex(project.database)
+	const chapterId = 'c1'
+	const paragraphIds = ['p0001', 'p0002']
+	await project.writeFile(
+		projectFiles.chapterText(chapterId),
+		paragraphIds.map((id) => `Text of ${id}.`).join('\n\n'),
+	)
+	await sourceIndex.importChapter(project, workId, chapterId, paragraphIds)
+	const provider = registerFauxProvider({ api: 'entity-card-bad-read' })
+	try {
+		let toolResultText = ''
+		provider.setResponses([
+			() =>
+				fauxAssistantMessage(
+					fauxToolCall('read_source', {
+						chapterId,
+						from: 'p9998',
+						to: 'p9999',
+					}),
+					{ stopReason: 'toolUse' },
+				),
+			(context) => {
+				toolResultText = JSON.stringify(
+					context.messages.filter((message) => message.role === 'toolResult'),
+				)
+				return fauxAssistantMessage(
+					fauxToolCall('submit_entity_card', {
+						aliases: [],
+						description: 'A stone tower by the shore.',
+						evidence: [{ chapterId, paragraphId: 'p0001' }],
+						relations: [],
+					}),
+					{ stopReason: 'toolUse' },
+				)
+			},
+		])
+		const result = await buildEntityCards(
+			{
+				language: 'en',
+				workId,
+				volumeId: 'v1',
+				chapterIds: [chapterId],
+				paragraphIds: [{ chapterId, paragraphIds }],
+				entities: [
+					{
+						id: 'tower',
+						kind: 'location',
+						name: 'Paper Tower',
+						aliases: [],
+						descriptions: [],
+						evidence: [{ chapterId, paragraphId: 'p0001' }],
+						chapters: [chapterId],
+					},
+				],
+				previews: [],
+				roster: [],
+			},
+			{ sourceIndex },
+			{
+				model: provider.getModel(),
+				stream: (model, context, streamOptions) =>
+					streamSimple(
+						model,
+						context,
+						streamOptions as Parameters<typeof streamSimple>[2],
+					),
+			},
+		)
+		// The source-index error propagates to the model verbatim instead of
+		// being rewritten with caller-side guidance, and the run recovers by
+		// submitting the card on the next turn.
+		expect(toolResultText).toContain(
+			'Paragraph range p9998-p9999 not found in c1',
+		)
+		expect(toolResultText).not.toContain('pNNNN')
 		expect(result.failures).toEqual([])
 		expect(result.entries).toMatchObject([
 			{ entityId: 'tower', partial: false },

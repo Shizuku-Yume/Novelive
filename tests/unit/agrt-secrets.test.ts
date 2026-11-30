@@ -343,6 +343,40 @@ describe('legacy secret migration', () => {
 		expect(await reopened.resolveTextModel('fast')).toMatchObject({ apiKey })
 		expect(await readFile(path, 'utf8')).toContain('v2:')
 	})
+
+	test('an unreadable config file is not treated as missing and never overwritten', async () => {
+		// Regression guard for the §1 rule that read failures are not
+		// "missing": only ENOENT yields the fresh-install defaults. An
+		// existing-but-unreadable config must surface `unreadable` and the
+		// file must stay byte-for-byte intact — silently entering the
+		// defaults path would let a later update overwrite a healthy config.
+		if (process.getuid?.() === 0) return
+		const store = createConfigStore(userData, cipher(), true)
+		await store.update({ models: { fast: { apiKey: 'sk-precious' } } })
+		const original = await readFile(path, 'utf8')
+		await chmod(path, 0o000)
+		try {
+			expect(await store.get()).toEqual({
+				configError: { path, reason: 'unreadable' },
+			})
+			// Reset refuses to treat a healthy-but-unreadable file as broken:
+			// the raw EACCES propagates instead of silently restoring defaults
+			// over the creator's real config.
+			await expect(store.reset()).rejects.toMatchObject({ code: 'EACCES' })
+		} finally {
+			await chmod(path, 0o600)
+		}
+		expect(await readFile(path, 'utf8')).toBe(original)
+		expect(
+			(await readdir(userData)).filter((n) => n.includes('.bak-')),
+		).toEqual([])
+		// Readable again: the config is intact and decrypts normally.
+		expect(
+			await createConfigStore(userData, cipher(), true).resolveTextModel(
+				'fast',
+			),
+		).toMatchObject({ apiKey: 'sk-precious' })
+	})
 })
 
 describe('config snapshot secret storage state', () => {

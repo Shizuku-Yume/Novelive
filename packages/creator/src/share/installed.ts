@@ -19,6 +19,7 @@ import {
 	loadPlayerStatus,
 } from '../project/player'
 import { optionalFile } from '../project/series/resolve'
+import { extractPackageContained } from './extract'
 import { initializeExtractedProject } from './project'
 
 type InstalledWork = {
@@ -167,7 +168,7 @@ export class InstalledPackages {
 				(entry) => entry.relation === 'new' || entry.relation === 'update',
 			)
 			if (!selected.length) return []
-			await archive.extractTo(root)
+			await extractPackageContained(archive, root)
 			initializeExtractedProject(root)
 			const migrations: Migration[] = []
 			added = []

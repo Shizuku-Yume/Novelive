@@ -593,3 +593,36 @@ test('get_production_issues reports clean state then flagged chapters', async ()
 	expect(flagged).toContain('ch0001')
 	expect(flagged).toContain('needs_attention')
 })
+
+test('read_script propagates the compile error of a broken chapter script', async () => {
+	const { project, tools } = await fixture()
+	const ref = { volumeId, workId, chapterId: 'ch0001' }
+	const chapter = await project.read(projectFiles.chapter(ref))
+	await project.write(projectFiles.chapter(ref), {
+		...chapter,
+		sceneIds: ['a1b2c3d4'],
+	})
+	// A scene whose source range does not exist in the chapter fails to compile;
+	// the error is the actionable answer, not a half-derived scene list.
+	await project.writeFile(
+		projectFiles.scene(ref, 'a1b2c3d4'),
+		['scene 庭院', 'source p9999-p9999', '', ': 庭院深深。', ''].join('\n'),
+	)
+	await expect(
+		run(tools, 'read_script', { chapterId: 'ch0001' }),
+	).rejects.toThrow()
+})
+
+test('diff_versions relies on the schema: corrupt JSON history rows cannot exist', async () => {
+	// The history table CHECKs json_valid(previous/next) (project/database.ts),
+	// so the render path never faces unparseable payloads; inserting one fails.
+	const { project } = await fixture()
+	expect(() =>
+		project.database
+			.prepare(
+				`INSERT INTO history (history_id, work_id, at, origin, kind, chapter_id, scene_id, line_id, asset_id, previous, next)
+				 VALUES ('corrupt', ?, 1, 'creator', 'text', 'ch0001', NULL, NULL, NULL, '{not json', 'null')`,
+			)
+			.run(workId),
+	).toThrow()
+})

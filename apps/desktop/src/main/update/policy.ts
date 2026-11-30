@@ -28,18 +28,18 @@ export function updatePolicy(
 }
 
 function updateUrl(input: string, base?: string) {
-	try {
-		const url = new URL(input, base)
-		if (url.username || url.password) return
-		if (
-			url.protocol === 'https:' ||
-			(url.protocol === 'http:' &&
-				['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-		)
-			return url
-	} catch {
-		return
-	}
+	// Inputs are the packaged repository configuration and the update feed's
+	// own metadata — never free-form user text. A malformed value is a broken
+	// build or a broken feed, so `new URL` throwing propagates instead of
+	// silently disabling updates.
+	const url = new URL(input, base)
+	if (url.username || url.password) return
+	if (
+		url.protocol === 'https:' ||
+		(url.protocol === 'http:' &&
+			['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
+	)
+		return url
 }
 
 export type UpdatePolicy = NonNullable<ReturnType<typeof updatePolicy>>

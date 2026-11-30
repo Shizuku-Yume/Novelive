@@ -127,13 +127,29 @@ export async function open(host: ProductionHost, workId: string) {
 		const records: EventEnvelope[] = []
 		const seen = new Set<string>()
 
-		function envelope(type: string, payload: unknown): EventEnvelope {
+		// Only the interactive-writing steps become chapter records; the
+		// guard narrows the persisted free-form purpose string into the
+		// contract's step union.
+		function recordableStep(
+			purpose: string,
+		): 'write' | 'review' | 'stage' | undefined {
+			return purpose === 'write' || purpose === 'review' || purpose === 'stage'
+				? purpose
+				: undefined
+		}
+
+		function envelope<
+			K extends 'production.chapterRecord' | 'production.snapshot',
+		>(
+			type: K,
+			payload: Extract<EventEnvelope['event'], { type: K }>['payload'],
+		): EventEnvelope {
 			return {
 				scope: 'work',
 				scopeId: workId,
 				seq: ++host.seq,
 				at: new Date().toISOString(),
-				event: { type, payload },
+				event: { type, payload } as EventEnvelope['event'],
 			}
 		}
 		function snapshot(): ProductionSnapshot {
@@ -254,7 +270,8 @@ export async function open(host: ProductionHost, workId: string) {
 			for (const run of queue.runLog(workId)) {
 				if (run.kind !== 'chapter') continue
 				run.steps.forEach((step, index) => {
-					if (!['write', 'review', 'stage'].includes(step.purpose)) return
+					const purpose = recordableStep(step.purpose)
+					if (!purpose) return
 					const key = `${run.runId}/${index}`
 					if (seen.has(key)) return
 					seen.add(key)
@@ -267,7 +284,7 @@ export async function open(host: ProductionHost, workId: string) {
 					const event = envelope('production.chapterRecord', {
 						workId,
 						chapterId: run.ref,
-						step: step.purpose,
+						step: purpose,
 						status,
 						...(step.errorKind ? { errorKind: step.errorKind } : {}),
 						...(step.errorMessage ? { detail: step.errorMessage } : {}),

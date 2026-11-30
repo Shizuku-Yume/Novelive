@@ -39,6 +39,8 @@ export async function replaceMarkSuggestions(
 		writeMarkSuggestions(db, target, prepared)
 		db.exec('COMMIT')
 	} catch (error) {
+		// Roll back the partial transaction; the error itself propagates
+		// unchanged to the caller below.
 		db.exec('ROLLBACK')
 		throw error
 	}

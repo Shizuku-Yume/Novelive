@@ -195,20 +195,23 @@ export const productionSnapshotEventSchema = obj({
 })
 
 export const productionSnapshotEvent = compile(productionSnapshotEventSchema)
-export const productionQueueEvent = compile(
-	obj({ type: lit('production.queue'), payload: productionQueueSchema }),
-)
-export const productionChapterRecordEvent = compile(
-	obj({
-		type: lit('production.chapterRecord'),
-		payload: obj({
-			...chapter,
-			step: chapterStepSchema,
-			status: oneOf(['running', 'done', 'failed', 'cancelled']),
-			errorKind: opt(oneOf(issueKinds)),
-			detail: opt(str()),
-		}),
+export const productionQueueEventSchema = obj({
+	type: lit('production.queue'),
+	payload: productionQueueSchema,
+})
+export const productionQueueEvent = compile(productionQueueEventSchema)
+export const productionChapterRecordEventSchema = obj({
+	type: lit('production.chapterRecord'),
+	payload: obj({
+		...chapter,
+		step: chapterStepSchema,
+		status: oneOf(['running', 'done', 'failed', 'cancelled']),
+		errorKind: opt(oneOf(issueKinds)),
+		detail: opt(str()),
 	}),
+})
+export const productionChapterRecordEvent = compile(
+	productionChapterRecordEventSchema,
 )
 
 export type ProductionSnapshot = Static<typeof productionSnapshotSchema>

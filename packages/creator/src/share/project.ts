@@ -13,6 +13,7 @@ import { Project } from '../project'
 import { openProjectDatabase } from '../project/database'
 import { chapterStates, isChapterPublished } from '../project/publication'
 import { optionalFile, scopeLevels } from '../project/series/resolve'
+import { extractPackageContained } from './extract'
 
 export async function previewExport({
 	projectRoot,
@@ -88,7 +89,7 @@ export async function importProject(
 ) {
 	const projectRoot = join(parent, `${archive.series.seriesId}-${randomUUID()}`)
 	const registered: string[] = []
-	await archive.extractTo(projectRoot)
+	await extractPackageContained(archive, projectRoot)
 	try {
 		initializeExtractedProject(projectRoot)
 		using project = await Project.open(projectRoot)

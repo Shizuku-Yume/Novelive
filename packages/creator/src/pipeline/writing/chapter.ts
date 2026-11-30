@@ -50,15 +50,32 @@ function compileSceneAlone(
  * Write a whole chapter: plan, then scenes in order. The result always
  * carries a full chapter script — degraded scenes included — plus the
  * per-scene outcomes and the compiled scenes the review loop consumes.
+ *
+ * When `chapter.plan` produces no verified model output (`planned.failure`
+ * carries the reason), scenes are planned directly from the source
+ * paragraphs — one scene per paragraph, the writer's own beats — never from
+ * a fabricated whole-chapter plan; the chapter is flagged 需要处理 through
+ * `plan.needsAttention`, and `plan.failure` reports why.
  */
 export async function writeChapterScript(
 	input: WriteChapterInput,
 	options: WriteOptions,
 ): Promise<WriteChapterResult> {
 	const planned = await planChapter(input, options)
-	const plan: WriteChapterResult['plan'] = planned.policyBlocked
-		? { ...planned, needsAttention: true, policyBlocked: true }
-		: planned
+	const scenes = planned.scenes.length
+		? planned.scenes
+		: input.paragraphs.map(({ id }, index) => ({
+				index,
+				title: `${input.chapterId} ${id}`,
+				from: id,
+				to: id,
+				cast: input.contextPack.characters.voice.map(
+					({ characterId }) => characterId,
+				),
+				beats: [`adapt ${id}`],
+				targetLines: 8,
+			}))
+	const plan: WriteChapterResult['plan'] = { ...planned, scenes }
 	const outcomes: SceneWriteOutcome[] = []
 	let previousEnding: string | undefined
 	for (const scene of plan.scenes) {
@@ -112,7 +129,7 @@ function assembleChapter(
 	)
 	const needsAttention =
 		plan.needsAttention ||
-		Boolean(plan.policyBlocked) ||
+		plan.failure?.kind === 'policy_blocked' ||
 		outcomes.some((outcome) => outcome.needsAttention)
 	const policyBlockedScenes = outcomes
 		.filter((outcome) => outcome.policyBlocked)

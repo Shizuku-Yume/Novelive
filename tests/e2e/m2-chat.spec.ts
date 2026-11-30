@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
+	ChatMessageEvent,
 	ClientFrame,
 	CommandOutput,
 	EventEnvelope,
@@ -127,7 +128,7 @@ async function installChatProjection(
 			}
 			let seq = 0
 			let streamingId = ''
-			const emit = (payload: unknown) =>
+			const emit = (payload: ChatMessageEvent['payload']) =>
 				port1.postMessage({
 					type: 'event',
 					generation,
@@ -276,6 +277,8 @@ async function installChatProjection(
 						const reply = current.entries.find(
 							(entry) => entry.id === streamingId,
 						)
+						if (reply?.kind !== 'message')
+							throw new Error('streaming message missing from session')
 						store[input.sessionId] = { ...current, status: 'idle' }
 						respond({ stopped: true })
 						emit({

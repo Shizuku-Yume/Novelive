@@ -83,13 +83,13 @@ describe('M0 configuration store', () => {
 		expect(await reopened.get()).toEqual(updated)
 		await reopened.update({
 			models: {
-				fast: { apiKey: apiKeyMasked, model: 'offline-text' },
+				fast: { apiKey: apiKeyMasked, model: 'offline-fast' },
 				image: { apiKey: '', quality: 'medium' },
 			},
 		})
 		expect(await reopened.resolveTextModel('fast')).toMatchObject({
 			apiKey: fixtureKey,
-			model: 'offline-text',
+			model: 'offline-fast',
 		})
 		expect(await reopened.resolveImageModel()).toMatchObject({
 			apiKey: fixtureKey,

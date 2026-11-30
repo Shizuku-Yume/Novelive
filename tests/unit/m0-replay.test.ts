@@ -487,15 +487,18 @@ test('replays image generation with an explicit default count without changing o
 	const record = createReplayFetch({ mode: 'record', directory, fetch })
 	const strict = createReplayFetch({ mode: 'strict', directory, fetch })
 	await (
-		await record(url, { method: 'POST', body: '{"model":"fixture"}' })
+		await record(url, { method: 'POST', body: '{"model":"offline-model"}' })
 	).text()
 	expect(
 		await (
-			await strict(url, { method: 'POST', body: '{"model":"fixture","n":1}' })
+			await strict(url, {
+				method: 'POST',
+				body: '{"model":"offline-model","n":1}',
+			})
 		).text(),
 	).toBe('image')
 	await expect(
-		strict(url, { method: 'POST', body: '{"model":"fixture","n":2}' }),
+		strict(url, { method: 'POST', body: '{"model":"offline-model","n":2}' }),
 	).rejects.toThrow('Missing strict replay cassette')
 	expect(fetch).toHaveBeenCalledTimes(1)
 })
@@ -510,7 +513,7 @@ test('matches image-edit multipart requests across boundaries and externally sto
 	)
 	function imageForm() {
 		const form = new FormData()
-		form.append('model', 'fixture')
+		form.append('model', 'offline-model')
 		form.append(
 			'image',
 			new Blob(['example'], { type: 'image/png' }),

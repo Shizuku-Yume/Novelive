@@ -9,7 +9,7 @@ import {
 
 export const connection: TextConnection = {
 	format: 'openai-completions',
-	model: 'fixture-synthesis',
+	model: 'offline-synthesis',
 	contextWindow: 16384,
 	baseUrl: 'https://relay.invalid/v1',
 	compat: 'auto',

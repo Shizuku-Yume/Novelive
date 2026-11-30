@@ -70,7 +70,7 @@ test('a stop file refuses new admissions without interrupting settlement', async
 			new Request('https://relay.invalid/v1/chat/completions', {
 				method: 'POST',
 				body: JSON.stringify({
-					model: 'fixture',
+					model: 'offline-model',
 					messages: [],
 					max_tokens: 100,
 				}),
@@ -245,7 +245,7 @@ test.each([
 test('reserves the tokenizer estimate for large CJK fields, not their byte length', async () => {
 	const text = '字'.repeat(16_385)
 	const body = {
-		model: 'fixture',
+		model: 'offline-model',
 		max_tokens: 32,
 		messages: [{ role: 'user', content: text }],
 		metadata: { content: [{ type: 'image_url', image_url: 'text' }] },
@@ -352,7 +352,7 @@ test('different explicit billing declarations yield different reservation amount
 		new Request('https://example.invalid/v1/chat/completions', {
 			method: 'POST',
 			body: JSON.stringify({
-				model: 'fixture-text',
+				model: 'offline-text',
 				max_tokens: 128,
 				messages: [],
 			}),
@@ -362,7 +362,7 @@ test('different explicit billing declarations yield different reservation amount
 		expect(
 			(
 				await quoteSpend(text(), {
-					modelBilling: { 'fixture-text': { outputOvershootFactor: factor } },
+					modelBilling: { 'offline-text': { outputOvershootFactor: factor } },
 				})
 			).tokens - plain,
 		).toBe((factor - 1) * 128)
@@ -370,12 +370,12 @@ test('different explicit billing declarations yield different reservation amount
 	const image = () =>
 		new Request('https://example.invalid/v1/images/generations', {
 			method: 'POST',
-			body: JSON.stringify({ model: 'fixture-image', n: 2 }),
+			body: JSON.stringify({ model: 'offline-image', n: 2 }),
 		})
 	expect(await quoteSpend(image())).toEqual({ tokens: 2 * 7000, images: 2 })
 	expect(
 		await quoteSpend(image(), {
-			modelBilling: { 'fixture-image': { imageOutputsPerRequest: 3 } },
+			modelBilling: { 'offline-image': { imageOutputsPerRequest: 3 } },
 		}),
 	).toEqual({ tokens: 6 * 7000, images: 6 })
 	// The declared per-request token floor raises the reservation above the
@@ -383,7 +383,7 @@ test('different explicit billing declarations yield different reservation amount
 	expect(
 		await quoteSpend(image(), {
 			modelBilling: {
-				'fixture-image': {
+				'offline-image': {
 					imageOutputsPerRequest: 3,
 					imageMinTokensPerRequest: 31_000,
 				},
@@ -394,7 +394,7 @@ test('different explicit billing declarations yield different reservation amount
 	expect(
 		await quoteSpend(image(), {
 			modelBilling: {
-				'fixture-image': {
+				'offline-image': {
 					imageOutputsPerRequest: 3,
 					imageMinTokensPerRequest: 100,
 				},
@@ -411,7 +411,7 @@ test('different explicit billing declarations yield different reservation amount
 		new Request('https://example.invalid/v1/chat/completions', {
 			method: 'POST',
 			body: JSON.stringify({
-				model: 'fixture-vision',
+				model: 'offline-vision',
 				max_tokens: 32,
 				messages: [
 					{
@@ -431,7 +431,7 @@ test('different explicit billing declarations yield different reservation amount
 		expect(
 			(
 				await quoteSpend(vision(), {
-					modelBilling: { 'fixture-vision': { visionTokensPerImage: flat } },
+					modelBilling: { 'offline-vision': { visionTokensPerImage: flat } },
 				})
 			).tokens - bare,
 		).toBe(flat - (85 + 170 * 3))
@@ -846,7 +846,7 @@ test('Responses recording logs the full SQLite reservation before dispatch', asy
 				.get()
 			expect(row?.tokens).toBeGreaterThan(512)
 			expect(await readFile(usage, 'utf8')).toContain(
-				`,fixture-responses,1,${row?.tokens},${row?.images},cassette recording (reserved tokens and images)\n`,
+				`,offline-responses,1,${row?.tokens},${row?.images},cassette recording (reserved tokens and images)\n`,
 			)
 			return Response.json({ usage: { input_tokens: 11, output_tokens: 19 } })
 		})
@@ -862,7 +862,7 @@ test('Responses recording logs the full SQLite reservation before dispatch', asy
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
-					model: 'fixture-responses',
+					model: 'offline-responses',
 					max_output_tokens: 512,
 					input: 'Hello',
 				}),

@@ -46,7 +46,7 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 			`entity card request lacks the entity line: ${text.slice(0, 400)}`,
 		)
 		const [, name, , id] = entityLine
-		if (body.model === 'fixture-synthesis-invalid' && name === 'Ada') {
+		if (body.model === 'offline-synthesis-invalid' && name === 'Ada') {
 			// A card whose relation targets a roster entry of the wrong kind:
 			// roster verification passes (the id exists), but validatePatch
 			// rejects the relation because its endpoint is not a character, so
@@ -81,7 +81,7 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 	}
 
 	if (tools.includes('submit_volume_arcs')) {
-		if (body.model === 'fixture-synthesis-invalid') {
+		if (body.model === 'offline-synthesis-invalid') {
 			// A timeline entry citing a chapter that does not exist in this
 			// volume: per-item verification rejects exactly that entry and the
 			// kernel feeds the rejection back. Like a real model, the corrected
@@ -106,7 +106,7 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 				],
 			})
 		}
-		if (body.model === 'fixture-synthesis-cross-volume') {
+		if (body.model === 'offline-synthesis-cross-volume') {
 			return kernelSse('submit_volume_arcs', {
 				...arcsSubmission,
 				foreshadowing: [
@@ -161,10 +161,10 @@ try {
 	const cassette = import.meta.dirname
 	await rm(join(cassette, 'cassette.jsonl'), { force: true })
 	for (const [scenario, model, crossVolume] of [
-		['base', 'fixture-synthesis', false],
-		['invalid', 'fixture-synthesis-invalid', false],
-		['cross-volume', 'fixture-synthesis-cross-volume', true],
-		['existing-candidate', 'fixture-synthesis', false],
+		['base', 'offline-synthesis', false],
+		['invalid', 'offline-synthesis-invalid', false],
+		['cross-volume', 'offline-synthesis-cross-volume', true],
+		['existing-candidate', 'offline-synthesis', false],
 	] as const) {
 		const root = join(directory, scenario)
 		await seed(root, crossVolume)

@@ -11,9 +11,9 @@ test('production settings extend a legacy config without changing its model slot
 		const legacy = createConfigStore(profile, createTestCipher(), true)
 		await legacy.update({
 			models: {
-				fast: { model: 'fixture-fast', apiKey: 'offline-fixture' },
-				writing: { model: 'fixture-writer' },
-				main: { model: 'fixture-main' },
+				fast: { model: 'offline-fast', apiKey: 'offline-fixture' },
+				writing: { model: 'offline-writer' },
+				main: { model: 'offline-main' },
 			},
 		})
 		expect(
@@ -22,7 +22,7 @@ test('production settings extend a legacy config without changing its model slot
 
 		const store = createConfigStore(profile, createTestCipher(), true)
 		expect(await store.resolveRoleModel('writer')).toMatchObject({
-			model: 'fixture-writer',
+			model: 'offline-writer',
 		})
 		const baseline = await store.resolveWriterPreset()
 		const custom = {
@@ -40,11 +40,11 @@ test('production settings extend a legacy config without changing its model slot
 		await store.update({ production: { roleModels: { organizer: 'writing' } } })
 		const reopened = createConfigStore(profile, createTestCipher(), true)
 		expect(await reopened.resolveRoleModel('writer')).toMatchObject({
-			model: 'fixture-main',
+			model: 'offline-main',
 			apiKey: 'offline-fixture',
 		})
 		expect(await reopened.resolveRoleModel('organizer')).toMatchObject({
-			model: 'fixture-writer',
+			model: 'offline-writer',
 		})
 		expect(await reopened.resolveWriterPreset('default')).toEqual(baseline)
 		expect(await reopened.resolveWriterPreset('missing')).toEqual(custom)

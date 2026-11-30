@@ -23,7 +23,7 @@ const text = {
 	format: 'openai-completions',
 	compat: 'auto',
 } as const
-export const main = { ...text, model: 'fixture-art-main' }
+export const main = { ...text, model: 'offline-art-main' }
 export const bible: ArtBible = {
 	style: { id: 'style', status: 'candidate', description: '柔和赛璐璐插画' },
 	characters: [
@@ -113,8 +113,8 @@ export const projectSeed = {
 export function service(
 	project: Project,
 	replay: ReplayOptions,
-	imageModel = 'fixture-art-image',
-	visualModel = 'fixture-art-visual',
+	imageModel = 'offline-art-image',
+	visualModel = 'offline-art-visual',
 	profile: Profile = {
 		mode: 'off',
 		tier: 'anime',
@@ -124,7 +124,7 @@ export function service(
 	return new ArtProduction(project, {
 		replay,
 		main,
-		fast: { ...text, model: 'fixture-art-fast' },
+		fast: { ...text, model: 'offline-art-fast' },
 		visual: { ...text, model: visualModel, vision: true },
 		image: {
 			baseUrl,
@@ -205,7 +205,7 @@ export async function runArt(project: Project, replay: ReplayOptions) {
 }
 
 export async function runFailures(project: Project, replay: ReplayOptions) {
-	const art = service(project, replay, 'fixture-art-bad-image')
+	const art = service(project, replay, 'offline-art-bad-image')
 	const jobs = await art.register(
 		[
 			{
@@ -227,13 +227,13 @@ export async function runFailures(project: Project, replay: ReplayOptions) {
 				? service(
 						project,
 						replay,
-						'fixture-art-image',
-						'fixture-art-visual-fail',
+						'offline-art-image',
+						'offline-art-visual-fail',
 					)
 				: job.assetId === 'cg-unsupported'
-					? service(project, replay, 'fixture-art-unsupported')
+					? service(project, replay, 'offline-art-unsupported')
 					: job.assetId === 'cg-moderated'
-						? service(project, replay, 'fixture-art-moderation')
+						? service(project, replay, 'offline-art-moderation')
 						: art
 		results.push(await renderer.draw(job, bible))
 	}

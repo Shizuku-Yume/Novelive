@@ -119,7 +119,7 @@ test('a production task budget resolves the catalog declaration: 5× reserved ou
 	const undeclaredInit = {
 		...init,
 		body: JSON.stringify({
-			model: 'undeclared-fixture-model',
+			model: 'undeclared-offline-model',
 			messages: [{ role: 'user', content: 'hi' }],
 			max_tokens: 100,
 		}),
@@ -141,7 +141,7 @@ test('a production task budget resolves the catalog declaration: 5× reserved ou
 	// billing where both carry exactly one unit of output reservation.
 	const genericDeclared = await quoteSpend(textRequest('devin-swe-2-1', 100))
 	const genericUndeclared = await quoteSpend(
-		textRequest('undeclared-fixture-model', 100),
+		textRequest('undeclared-offline-model', 100),
 	)
 	const inputDelta = genericDeclared.tokens - genericUndeclared.tokens
 	expect(declaredSharedReserved - undeclaredSharedReserved - inputDelta).toBe(
@@ -236,27 +236,27 @@ test('gemini-3.8-flash catalog declaration reproduces the baseline flat vision r
 test('billingFor throws on an unknown billing key instead of silently falling back', async () => {
 	const misspelled = {
 		modelBilling: {
-			'fixture-model': { outputOvershootfactor: 5 } as never,
+			'offline-model': { outputOvershootfactor: 5 } as never,
 		},
 	}
 	await expect(
-		quoteSpend(textRequest('fixture-model', 128), misspelled),
+		quoteSpend(textRequest('offline-model', 128), misspelled),
 	).rejects.toThrow('未知的 modelBilling 字段 outputOvershootfactor')
 	// Every declared key still validates its value range.
 	await expect(
-		quoteSpend(textRequest('fixture-model', 128), {
-			modelBilling: { 'fixture-model': { outputOvershootFactor: 0 } },
+		quoteSpend(textRequest('offline-model', 128), {
+			modelBilling: { 'offline-model': { outputOvershootFactor: 0 } },
 		}),
 	).rejects.toThrow('modelBilling.outputOvershootFactor')
 	await expect(
-		quoteSpend(imageRequest('fixture-image', 1), {
-			modelBilling: { 'fixture-image': { imageOutputsPerRequest: 0 } },
+		quoteSpend(imageRequest('offline-image', 1), {
+			modelBilling: { 'offline-image': { imageOutputsPerRequest: 0 } },
 		}),
 	).rejects.toThrow('modelBilling.imageOutputsPerRequest')
 	// A correct declaration is accepted unchanged.
 	await expect(
-		quoteSpend(textRequest('fixture-model', 128), {
-			modelBilling: { 'fixture-model': { outputOvershootFactor: 5 } },
+		quoteSpend(textRequest('offline-model', 128), {
+			modelBilling: { 'offline-model': { outputOvershootFactor: 5 } },
 		}),
 	).resolves.toBeDefined()
 })

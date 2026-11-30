@@ -3,7 +3,7 @@ import type { PreviewChapter } from '../../../../packages/creator/src/preview'
 
 export const connection: TextConnection = {
 	format: 'openai-completions',
-	model: 'fixture-preview',
+	model: 'offline-preview',
 	contextWindow: 4096,
 	baseUrl: 'https://relay.invalid/v1',
 	compat: 'auto',

@@ -26,19 +26,19 @@ const text = {
 } as const
 export const configuration = {
 	models: {
-		fast: { ...text, model: 'fixture-art-fast' },
-		main: { ...text, model: 'fixture-art-main', inheritFast: false },
+		fast: { ...text, model: 'offline-art-fast' },
+		main: { ...text, model: 'offline-art-main', inheritFast: false },
 		writing: {
 			...text,
 			model: 'devin-swe-2-1',
 			maxOutputTokens: 3000,
 			inheritFast: false,
 		},
-		visual: { ...text, model: 'fixture-art-visual', inheritFast: false },
+		visual: { ...text, model: 'offline-art-visual', inheritFast: false },
 		image: {
 			baseUrl: text.baseUrl,
 			apiKey: text.apiKey,
-			model: 'fixture-art-image',
+			model: 'offline-art-image',
 			nativeMaxEdge: 1536,
 			concurrency: 1,
 			retries: 0,

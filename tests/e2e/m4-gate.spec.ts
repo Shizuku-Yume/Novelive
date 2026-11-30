@@ -818,7 +818,7 @@ test.describe('M4 longform and queue', () => {
 			).toContainText('devin-swe-2-1')
 			await expect(
 				page.getByRole('region', { name: '按模型汇总' }),
-			).toContainText('fixture-art-image')
+			).toContainText('offline-art-image')
 			await capture(page, 'w3-actual-usage')
 			{
 				using project = await Project.open(projectA)

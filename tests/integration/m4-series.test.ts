@@ -263,7 +263,7 @@ test('volume two art reuses a drawn series character and writer uses target lang
 		image: {
 			baseUrl: 'https://relay.invalid/v1',
 			apiKey: 'offline',
-			model: 'fixture-image',
+			model: 'offline-image',
 			concurrency: 1,
 			retries: 0,
 			quality: 'low' as const,
@@ -547,7 +547,7 @@ test('art registration persists local entries without freezing inherited rows', 
 		image: {
 			baseUrl: 'https://relay.invalid/v1',
 			apiKey: 'offline',
-			model: 'fixture-image',
+			model: 'offline-image',
 			concurrency: 1,
 			retries: 0,
 			quality: 'low',
@@ -763,7 +763,7 @@ test('production updates the effective asset and style owners without hiding art
 		image: {
 			baseUrl: 'https://relay.invalid/v1',
 			apiKey: 'offline',
-			model: 'fixture-image',
+			model: 'offline-image',
 			concurrency: 1,
 			retries: 0,
 			quality: 'low',
@@ -862,7 +862,7 @@ test('visual candidate caches follow style ownership and remain shared for serie
 			image: {
 				baseUrl: 'https://relay.invalid/v1',
 				apiKey: 'offline',
-				model: 'fixture-image',
+				model: 'offline-image',
 				concurrency: 1,
 				retries: 0,
 				quality: 'low',

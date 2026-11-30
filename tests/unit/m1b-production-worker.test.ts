@@ -175,7 +175,7 @@ test('staging and portrait painting dispatch to their configured role models', a
 			return Response.json({ data: [{ b64_json: 'dGVzdA==' }] })
 		const body = await req.json()
 		const { model } = body
-		if (model === 'fixture-art-visual')
+		if (model === 'offline-art-visual')
 			painterOutput = requestedOutputTokens(req, body)
 		requests.push(model)
 		return kernelFinishTools(body).includes('submit_staging')
@@ -210,7 +210,7 @@ test('staging and portrait painting dispatch to their configured role models', a
 		bible,
 	)
 	await service.draw(job, bible)
-	expect(requests).toEqual(['fixture-art-fast', 'fixture-art-visual'])
+	expect(requests).toEqual(['offline-art-fast', 'offline-art-visual'])
 	expect(painterOutput).toBe(4096)
 })
 
@@ -1029,7 +1029,7 @@ test('a settings save changes the next step of an active production session', as
 		expect(requests[0]).toBe(configuration.models.writing.model)
 		// The reviewer-script slot was re-resolved to the visual model after the
 		// settings save; the first review-lane request the flow stops on is it.
-		expect(requests.at(-1)).toBe('fixture-art-visual')
+		expect(requests.at(-1)).toBe('offline-art-visual')
 	} finally {
 		releaseWriter.resolve()
 		await production.close()
@@ -1704,15 +1704,15 @@ test('creator config.update applies the new image model and concurrency to queue
 			.poll(() => requests, { timeout: 10_000 })
 			.toEqual([configuration.models.image.model])
 		await call('config.update', {
-			models: { image: { model: 'fixture-updated-image', concurrency: 2 } },
+			models: { image: { model: 'offline-updated-image', concurrency: 2 } },
 		})
 		oldDraw.resolve()
 		await expect
 			.poll(() => requests, { timeout: 10_000 })
 			.toEqual([
 				configuration.models.image.model,
-				'fixture-updated-image',
-				'fixture-updated-image',
+				'offline-updated-image',
+				'offline-updated-image',
 			])
 		newDraws.resolve()
 		await expect

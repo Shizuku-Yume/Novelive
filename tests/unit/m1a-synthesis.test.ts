@@ -217,7 +217,7 @@ test('invented citations never publish while the valid items of the same run sti
 	using project = await Project.open(root)
 	const result = await synthesizeVolume(project, 'v1', chapters, {
 		...options,
-		connection: { ...connection, model: 'fixture-synthesis-invalid' },
+		connection: { ...connection, model: 'offline-synthesis-invalid' },
 		fetch: strict(),
 	})
 	// The scripted card authors a relation to a roster entry of the wrong
@@ -297,7 +297,7 @@ test('incremental synthesis resolves foreshadowing planted in an earlier volume'
 	using project = await Project.open(root)
 	await synthesizeVolume(project, 'v1', chapters, {
 		...options,
-		connection: { ...connection, model: 'fixture-synthesis-cross-volume' },
+		connection: { ...connection, model: 'offline-synthesis-cross-volume' },
 		incremental: true,
 		fetch: strict(),
 	})
@@ -1473,7 +1473,7 @@ test('incremental volumes never delete or overwrite entries published by earlier
 	const before = await readBible(project)
 	const result = await synthesizeVolume(project, 'v1', chapters, {
 		...options,
-		connection: { ...connection, model: 'fixture-synthesis-cross-volume' },
+		connection: { ...connection, model: 'offline-synthesis-cross-volume' },
 		incremental: true,
 		fetch: strict(),
 	})

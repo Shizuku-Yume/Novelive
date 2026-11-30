@@ -543,7 +543,7 @@ test('settles the other audit spend before propagating a candidate budget refusa
 				image: {
 					baseUrl: 'https://relay.invalid/v1',
 					apiKey: 'offline-placeholder',
-					model: 'fixture-art-image',
+					model: 'offline-art-image',
 					nativeMaxEdge: 1536,
 					concurrency: 2,
 					retries: 0,
@@ -932,7 +932,7 @@ test('bounds chapter review quotes without shrinking generation references or sa
 				image: {
 					baseUrl: main.baseUrl,
 					apiKey: main.apiKey,
-					model: 'fixture-art-image',
+					model: 'offline-art-image',
 					nativeMaxEdge: 2048,
 					concurrency: 1,
 					retries: 0,
@@ -1323,7 +1323,7 @@ test('a reduced-sensitivity expression audit checks the adapted saved cue indepe
 				image: {
 					baseUrl: main.baseUrl,
 					apiKey: main.apiKey,
-					model: 'fixture-art-image',
+					model: 'offline-art-image',
 					nativeMaxEdge: 1536,
 					concurrency: 2,
 					retries: 1,
@@ -3524,7 +3524,7 @@ test('populates agent_run.asset_id on painter and visual review runs', async () 
 				image: {
 					baseUrl: 'https://relay.invalid/v1',
 					apiKey: 'offline-placeholder',
-					model: 'fixture-art-image',
+					model: 'offline-art-image',
 					nativeMaxEdge: 1536,
 					concurrency: 2,
 					retries: 0,

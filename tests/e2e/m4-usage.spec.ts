@@ -133,7 +133,7 @@ test('M4 usage and stale assets', async () => {
 			// 逐次调用列表已改为按日/按模型汇总（ui-polish 决定）：
 			// 模型 id 只出现在汇总表的行标签里，不再主导每一行
 			const byModelTable = page.getByRole('region', { name: '按模型汇总' })
-			await expect(byModelTable).toContainText('fixture-art-image')
+			await expect(byModelTable).toContainText('offline-art-image')
 			await expect(byModelTable).toContainText('devin-swe-2-1')
 			const byDayTable = page.getByRole('region', { name: '按日汇总' })
 			await expect(byDayTable).toContainText('缓存命中')
@@ -328,7 +328,7 @@ test('M4 usage and stale assets', async () => {
 			await page.reload()
 			await expect(
 				page.getByRole('region', { name: '按模型汇总' }),
-			).toContainText('fixture-art-image')
+			).toContainText('offline-art-image')
 			expect((await listUsage(profile)).records).toEqual(usage.records)
 			await writeFile(
 				join(profile, 'projects', 'broken'),
@@ -376,7 +376,7 @@ test('M4 usage and stale assets', async () => {
 			).toBeVisible()
 			await expect(
 				page.getByRole('region', { name: '按模型汇总' }),
-			).toContainText('fixture-art-image')
+			).toContainText('offline-art-image')
 		} finally {
 			await app.close()
 		}

@@ -766,7 +766,7 @@ test.each(scenarios)(
 						).toString('utf8'),
 					})),
 				),
-				{ ...configuration.models.main, model: 'fixture-quality' },
+				{ ...configuration.models.main, model: 'offline-quality' },
 				createReplayFetch({
 					fetch: relay.fetch,
 					spend: projectSpend(project.database, windowBudget()),

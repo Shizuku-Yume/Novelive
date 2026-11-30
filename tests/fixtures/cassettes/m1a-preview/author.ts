@@ -72,8 +72,8 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 	// call of each run; the kernel feeds the validation error back and the
 	// second call is correct. 'invalid' never fixes them (escalation).
 	const broken =
-		model === 'fixture-preview-invalid' ||
-		(model === 'fixture-preview-repair' && priorFinishCalls === 0)
+		model === 'offline-preview-invalid' ||
+		(model === 'offline-preview-repair' && priorFinishCalls === 0)
 	const argumentsText = broken
 		? JSON.stringify({ wrong: 'shape' })
 		: JSON.stringify(result)
@@ -110,9 +110,9 @@ try {
 		force: true,
 	})
 	for (const model of [
-		'fixture-preview',
-		'fixture-preview-repair',
-		'fixture-preview-invalid',
+		'offline-preview',
+		'offline-preview-repair',
+		'offline-preview-invalid',
 	]) {
 		using project = await Project.create(join(directory, model), {
 			formatVersion: 1,
@@ -130,14 +130,14 @@ try {
 			})
 			await previewBook(
 				project,
-				model === 'fixture-preview' ? chapters : [chapters[1]],
+				model === 'offline-preview' ? chapters : [chapters[1]],
 				{
 					connection: { ...connection, model },
 					language: 'en',
 					fetch: replayFetch,
 				},
 			)
-			if (model === 'fixture-preview') {
+			if (model === 'offline-preview') {
 				await previewBook(project, [chapters[0], editedChapter, chapters[2]], {
 					connection,
 					language: 'en',
@@ -150,7 +150,7 @@ try {
 				})
 			}
 		} catch (error) {
-			if (model !== 'fixture-preview-invalid') throw error
+			if (model !== 'offline-preview-invalid') throw error
 		}
 	}
 } finally {

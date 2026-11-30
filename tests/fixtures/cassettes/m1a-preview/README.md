@@ -11,8 +11,8 @@ SSE responder only; it cannot access the network. Preview runs on the agent
 kernel: structured output arrives as `submit_preview` / `submit_digest` tool
 calls, so the cassette exercises the kernel path end to end — constrained
 finish tools, schema-validation feedback on malformed finish arguments
-(`fixture-preview-repair`), and escalation when a run never submits valid
-output (`fixture-preview-invalid`). No credentials or paid model calls are
+(`offline-preview-repair`), and escalation when a run never submits valid
+output (`offline-preview-invalid`). No credentials or paid model calls are
 needed.
 
 Regenerate from the repository root with:

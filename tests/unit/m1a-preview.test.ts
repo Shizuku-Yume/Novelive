@@ -220,7 +220,7 @@ test('a volume whose previews exceed the context window still yields a digest, a
 	const result = await previewBook(project, bigVolume, {
 		connection: {
 			...connection,
-			model: 'fixture-digest-chunks',
+			model: 'offline-digest-chunks',
 			contextWindow,
 			maxOutputTokens: 512,
 		},
@@ -801,7 +801,7 @@ test('schema violations in finish arguments surface as kernel feedback, then the
 		return strict(request)
 	}
 	const result = await previewBook(project, [chapters[1]], {
-		connection: { ...connection, model: 'fixture-preview-repair' },
+		connection: { ...connection, model: 'offline-preview-repair' },
 		language: 'en',
 		fetch,
 	})
@@ -825,7 +825,7 @@ test('a run that never submits valid output escalates without persisting a previ
 	const fetch = vi.fn(replay())
 	await expect(
 		previewBook(project, [chapters[1]], {
-			connection: { ...connection, model: 'fixture-preview-invalid' },
+			connection: { ...connection, model: 'offline-preview-invalid' },
 			language: 'en',
 			fetch,
 		}),
@@ -945,7 +945,7 @@ test('digest recursion terminates with a clear error when summaries never shrink
 		previewBook(project, manyChapters, {
 			connection: {
 				...connection,
-				model: 'fixture-digest-diverges',
+				model: 'offline-digest-diverges',
 				contextWindow: 4096,
 				maxOutputTokens: 512,
 			},
@@ -1033,7 +1033,7 @@ test('prepareChapters persists preview usage rows under purpose preview', async 
 	await prepareChapters(project, 'v1', {
 		previewConnection: {
 			...connection,
-			model: 'fixture-preview-usage',
+			model: 'offline-preview-usage',
 		},
 		synthesisConnection: connection,
 		language: 'en',

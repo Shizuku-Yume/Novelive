@@ -79,7 +79,7 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 		const [width, height] = body.size.split('x').map(Number)
 		const transparent = body.background === 'transparent'
 		if (transparent) assert.equal(body.output_format, 'png')
-		if (body.model === 'fixture-art-unsupported')
+		if (body.model === 'offline-art-unsupported')
 			return Response.json(
 				{
 					error: {
@@ -89,12 +89,12 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 				},
 				{ status: 400 },
 			)
-		if (body.model === 'fixture-art-moderation')
+		if (body.model === 'offline-art-moderation')
 			return Response.json(
 				{ error: { code: 'moderation_blocked', message: 'moderation' } },
 				{ status: 400 },
 			)
-		if (body.model === 'fixture-art-bad-image')
+		if (body.model === 'offline-art-bad-image')
 			return Response.json({ data: [{ b64_json: 'bm90IGFuIGltYWdl' }] })
 		if (body.prompt.includes('Edit only the brows, eyes and mouth')) {
 			assert.ok(form)
@@ -153,7 +153,7 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 	if (finishTools.includes('submit_visual_audit'))
 		return kernelSse(
 			'submit_visual_audit',
-			body.model === 'fixture-art-visual-fail'
+			body.model === 'offline-art-visual-fail'
 				? failingAudit('发卡缺失')
 				: passingAudit(),
 		)

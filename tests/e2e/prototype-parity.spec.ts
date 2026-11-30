@@ -53,7 +53,7 @@ test('prototype welcome saves the shared model form with reachable completion', 
 							models: [
 								{
 									id: 'existing-main',
-									name: 'independent-main',
+									name: 'offline-independent',
 									kind: 'text',
 									contextWindow: 128000,
 								},
@@ -110,7 +110,7 @@ test('prototype welcome saves the shared model form with reachable completion', 
 				baseUrl: 'https://shared.invalid',
 				apiKeyMasked: '••••',
 				fastModel: 'gemini-3.8-flash',
-				mainModel: 'independent-main',
+				mainModel: 'offline-independent',
 			})
 		} finally {
 			await app.close()

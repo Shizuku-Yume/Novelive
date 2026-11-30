@@ -240,7 +240,7 @@ describe('M0 text model adapter', () => {
 			buildTextModel({ ...options, contextWindow: 8192 }).contextWindow,
 		).toBe(8192)
 		expect(
-			suggestContextWindow({ ...options, model: 'fixture-private' }),
+			suggestContextWindow({ ...options, model: 'offline-private' }),
 		).toBeNull()
 		// Catalog capabilities are the explicit declaration surface behind
 		// model.suggestCatalogCapabilities: whitelisted vision models report
@@ -251,10 +251,10 @@ describe('M0 text model adapter', () => {
 			vision: true,
 		})
 		expect(
-			catalogCapabilities({ ...options, model: 'fixture-private' }),
+			catalogCapabilities({ ...options, model: 'offline-private' }),
 		).toBeNull()
 		expect(() =>
-			buildTextModel({ ...options, model: 'fixture-private' }),
+			buildTextModel({ ...options, model: 'offline-private' }),
 		).toThrow(/context window/)
 		expect(() =>
 			buildTextModel({ ...options, baseUrl: 'file:///tmp/key' }),
@@ -272,7 +272,7 @@ describe('M0 text model adapter', () => {
 		const fetch = vi.fn(format())
 		await expect(
 			testTextConnection(
-				{ ...visionConfigured, model: `fixture-${fixture}` },
+				{ ...visionConfigured, model: `offline-${fixture}` },
 				{ fetch, image: chat.image },
 			),
 		).rejects.toMatchObject({ code })
@@ -336,7 +336,7 @@ describe('M0 text model adapter', () => {
 		const fetch = vi.fn(format())
 		await expect(
 			testTextConnection(
-				{ ...visionConfigured, model: `fixture-${fixture}` },
+				{ ...visionConfigured, model: `offline-${fixture}` },
 				{ fetch, image: chat.image },
 			),
 		).resolves.toMatchObject({ usage: { totalTokens } })
@@ -389,7 +389,7 @@ describe('M0 text model adapter', () => {
 				})
 				const model = buildTextModel({
 					...configured,
-					model: 'fixture-header-deadline',
+					model: 'offline-header-deadline',
 					contextWindow: 65_536,
 					maxOutputTokens: 32_000,
 				})

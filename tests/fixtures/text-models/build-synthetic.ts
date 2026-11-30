@@ -96,15 +96,15 @@ const singleFixtures = [
 		sequence: [{ body, status: 200 }],
 	})),
 	{
-		profile: { ...chat, model: 'fixture-auth' },
+		profile: { ...chat, model: 'offline-auth' },
 		sequence: [{ body: { error: { code: 'invalid_api_key' } }, status: 401 }],
 	},
 	{
-		profile: { ...chat, model: 'fixture-missing' },
+		profile: { ...chat, model: 'offline-missing' },
 		sequence: [{ body: { error: { code: 'model_not_found' } }, status: 404 }],
 	},
 	{
-		profile: { ...chat, model: 'fixture-moderation' },
+		profile: { ...chat, model: 'offline-moderation' },
 		sequence: [{ body: completions('', 'content_filter'), status: 200 }],
 	},
 ]
@@ -116,14 +116,14 @@ const singleFixtures = [
 // regenerating is convergent — no hand-editing.
 const sequenceFixtures = [
 	{
-		profile: { ...chat, model: 'fixture-temporary' },
+		profile: { ...chat, model: 'offline-temporary' },
 		sequence: [
 			{ body: { error: { code: 'service_unavailable' } }, status: 400 },
 			{ body: completions('OK'), status: 200 },
 		],
 	},
 	{
-		profile: { ...chat, model: 'fixture-header-retry' },
+		profile: { ...chat, model: 'offline-header-retry' },
 		sequence: [
 			{ body: { error: { code: 'overloaded' } }, status: 500 },
 			{ body: { error: { code: 'rate_limit' } }, status: 429 },
@@ -131,7 +131,7 @@ const sequenceFixtures = [
 		],
 	},
 	{
-		profile: { ...chat, model: 'fixture-empty' },
+		profile: { ...chat, model: 'offline-empty' },
 		sequence: [
 			{ body: completions(''), status: 200 },
 			{ body: completions('OK'), status: 200 },
@@ -167,8 +167,17 @@ for (const { profile, sequence } of [...singleFixtures, ...sequenceFixtures]) {
 		fetch: upstream,
 	})
 	try {
+		// The production probe (runtime-models.ts) sets vision on the connection
+		// whenever the test carries an image, and the image only reaches the wire
+		// under that flag; mirror it or the recorded key can never match the
+		// vision probe strict replay serves.
+		const connection = smokeConnection(
+			profile,
+			'https://relay.invalid',
+			'mock-key',
+		)
 		await testTextConnection(
-			smokeConnection(profile, 'https://relay.invalid', 'mock-key'),
+			profile.image ? { ...connection, vision: true } : connection,
 			{
 				image: profile.image,
 				fetch,

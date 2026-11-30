@@ -24,13 +24,6 @@ export type CapabilityCheck = {
 
 export type TextCapabilities = Partial<Record<ModelCapability, CapabilityCheck>>
 
-export type RunFallbackPolicy = {
-	/** Fallback is only allowed when the operator explicitly opted in. */
-	userOptedIn: boolean
-	/** Returns true once the run has caused observable side effects. */
-	hasSideEffects?: () => boolean
-}
-
 /**
  * Shared reliability contract across chat, agent kernel, text transport, and
  * production scheduling. Each layer keeps its own completion semantics (chat
@@ -58,8 +51,6 @@ export interface RunPolicy {
 	requiredCapabilities?: readonly ModelCapability[]
 	/** Known connection capability overrides (e.g. `{ forced_tool: false }` for relays). */
 	capabilities?: Partial<Record<ModelCapability, boolean>>
-	/** Optional provider fallback guard. */
-	fallback?: RunFallbackPolicy
 }
 
 export type AttemptRecord = {
@@ -116,7 +107,6 @@ export interface RunExecution {
 	 * before surfacing to a scheduler) so outer layers cannot multiply them.
 	 */
 	absorbRetries(count: number, owner: RetryOwner, reason?: string): void
-	canUseFallback(errorCode?: string): boolean
 	dispose(): void
 }
 
@@ -239,7 +229,6 @@ export function createRunExecution(
 			retries += n
 			recordAttempt(owner, { reason: reason ?? `absorbed ${n} retries` })
 		},
-		canUseFallback: (errorCode) => canUseProviderFallback(policy, errorCode),
 		dispose() {
 			if (timer !== undefined) {
 				clearTimeout(timer)
@@ -247,30 +236,6 @@ export function createRunExecution(
 			}
 		},
 	}
-}
-
-/**
- * Provider fallback is only permitted when:
- * 1. The user explicitly opted into fallback;
- * 2. No side effects have occurred yet;
- * 3. The failure is not a content-moderation / policy block, cancellation, or
- *    authentication error (fallback must never circumvent moderation policy).
- */
-export function canUseProviderFallback(
-	policy: RunPolicy | undefined,
-	errorCode?: string,
-): boolean {
-	if (!policy?.fallback?.userOptedIn) return false
-	if (policy.fallback.hasSideEffects?.()) return false
-	if (
-		errorCode === 'moderation' ||
-		errorCode === 'policy_blocked' ||
-		errorCode === 'cancelled' ||
-		errorCode === 'auth'
-	) {
-		return false
-	}
-	return true
 }
 
 function readErrorCode(error: unknown): string | undefined {

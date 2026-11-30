@@ -42,12 +42,10 @@ export type {
 	RetryOwner,
 	RunErrorClassification,
 	RunExecution,
-	RunFallbackPolicy,
 	RunPolicy,
 	TextCapabilities,
 } from './policy.js'
 export {
-	canUseProviderFallback,
 	classifyRunError,
 	createRunExecution,
 	getRolePolicy,

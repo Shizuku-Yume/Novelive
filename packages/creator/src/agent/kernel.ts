@@ -478,7 +478,7 @@ export interface RecordedRunOptions {
 	prompt: PromptRef
 	role: RoleSlot
 	scope: RunScope
-	model: Pick<Model<Api>, 'id' | 'api'>
+	model: Pick<Model<Api>, 'id' | 'api' | 'baseUrl'>
 	input: InputLike
 	db?: DatabaseSync
 	events?: (event: AgentEvent) => void
@@ -529,8 +529,7 @@ export function liveAgentRunIds(): ReadonlySet<string> {
 export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 	const inputHash = stableInputHash(
 		options.prompt,
-		options.model.id,
-		String(options.model.api),
+		options.model,
 		options.input,
 	)
 	return createAgentRunRecorder(options, inputHash)
@@ -758,12 +757,7 @@ async function execute<I extends InputLike, O>(
 	ctx: AgentContext,
 	structured: boolean,
 ): Promise<RunResult<O>> {
-	const inputHash = stableInputHash(
-		spec.prompt,
-		ctx.model.id,
-		String(ctx.model.api),
-		input,
-	)
+	const inputHash = stableInputHash(spec.prompt, ctx.model, input)
 	const workId = spec.scope.workId
 	const journal =
 		ctx.db !== undefined && workId !== undefined

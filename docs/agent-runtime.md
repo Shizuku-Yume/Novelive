@@ -284,12 +284,13 @@ verify?: (output: O, input: I) => {
 ### 7.2 复用规则
 
 ```
-inputHash = stableInputHash(prompt, model, api, input)
-           = sha256(canonicalJSON({ prompt: {id, version}, model, api, input }))
+inputHash = stableInputHash(prompt, model, input)
+           = sha256(canonicalJSON({ prompt: {id, version}, model: model.id, api: model.api, endpoint, input }))
 ```
 
 canonical JSON：对象键排序、undefined 丢弃——结构相等的输入哈希相等。
 
+- `endpoint` 为实际模型 URL 的规范化 origin + path，不含用户信息、查询参数或片段；只写入哈希，不另存 URL。缺少端点身份的旧记录不会命中。供应商 prompt cache 的会话 ID 不受影响。
 - run 开始前先查：同 `work_id` + `scope.key` + `input_hash` 且 `status IN ('ok','partial')` 的 run 存在 → **直接复用结果，一次模型调用都不发**（partial 连同 unresolved 一起返回）。这就是断点续跑。
 - 输入任何变化（改了原文、换了模型、升了提示词版本）→ 哈希变化，自然失效重跑。
 - 同 key 存在 `running` 行（上次进程死在中途）→ 新 run 插入时在同一事务里把旧的标成 `interrupted`，**从头重跑**——工具只读 + finish 无副作用，重跑安全。

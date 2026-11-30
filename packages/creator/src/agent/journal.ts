@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type { Api, Model } from '@earendil-works/pi-ai'
 import type { InputLike, PromptRef, RunScope } from './kernel.js'
 
 /**
@@ -21,16 +22,19 @@ function canonical(value: InputLike | undefined): string {
 
 export function stableInputHash(
 	prompt: PromptRef,
-	model: string,
-	api: string,
+	model: Pick<Model<Api>, 'id' | 'api' | 'baseUrl'>,
 	input: InputLike,
 ): string {
+	const url = URL.parse(model.baseUrl)
+	const endpoint =
+		url && url.origin !== 'null' ? url.origin + url.pathname : null
 	return createHash('sha256')
 		.update(
 			canonical({
 				prompt: { id: prompt.id, version: prompt.version },
-				model,
-				api,
+				model: model.id,
+				api: String(model.api),
+				endpoint,
 				input,
 			}),
 		)

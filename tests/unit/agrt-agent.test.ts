@@ -761,6 +761,52 @@ describe('agent kernel', () => {
 		}
 	})
 
+	it('reruns journal results when the same model switches endpoint routes', async () => {
+		const db = openDb(directory)
+		const provider = registerFauxProvider({ api: 'agrt-journal-endpoint' })
+		try {
+			seedWork(db)
+			const ctx = ctxFor(provider, { db })
+			const spec = makeSpec()
+			const input = { chapter: 'ch01' }
+			const runAt = (baseUrl: string) =>
+				runStructured(spec, input, {
+					...ctx,
+					model: { ...ctx.model, baseUrl },
+				})
+			const first = 'https://first.invalid/v1'
+			const second = 'https://second.invalid/v1'
+			const third = 'https://second.invalid/other/v1'
+			const responses = [first, second, third].map((summary) =>
+				fauxAssistantMessage(
+					fauxToolCall('submit_preview', { ...validArgs, summary }),
+					{ stopReason: 'toolUse' },
+				),
+			)
+			provider.setResponses(responses)
+
+			expect(await runAt(first)).toMatchObject({
+				status: 'ok',
+				value: { summary: first },
+			})
+			expect(await runAt(second)).toMatchObject({
+				status: 'ok',
+				value: { summary: second },
+			})
+			expect(await runAt(third)).toMatchObject({
+				status: 'ok',
+				value: { summary: third },
+			})
+			expect(
+				await runAt('https://SECOND.invalid:443/other/v1?api_key=example'),
+			).toMatchObject({ status: 'ok', value: { summary: third } })
+			expect(provider.state.callCount).toBe(3)
+		} finally {
+			provider.unregister()
+			db.close()
+		}
+	})
+
 	it('reuses journal results without replaying tools over run-local state', async () => {
 		const db = openDb(directory)
 		let staged = 'opening'

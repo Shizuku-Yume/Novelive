@@ -68,13 +68,20 @@ export type DisambiguationResult = {
 	/** Final clusters in deterministic order, splits applied. */
 	clusters: EntityCluster[]
 	/** One entry per adjudicated cluster, for trace and tests. */
-	verdicts: {
-		clusterId: string
-		outcome: 'merged' | 'split' | 'kept-on-failure'
-		reason?: string
-		/** Paragraph citations the verdict rested on, when it succeeded. */
-		evidence?: { chapterId: string; paragraphId: string }[]
-	}[]
+	verdicts: (
+		| {
+				clusterId: string
+				outcome: 'merged' | 'split'
+				reason?: string
+				/** Paragraph citations the verdict rested on, when it succeeded. */
+				evidence?: { chapterId: string; paragraphId: string }[]
+		  }
+		| {
+				clusterId: string
+				outcome: 'kept-on-failure'
+				reason: string
+		  }
+	)[]
 }
 
 const citation = obj(

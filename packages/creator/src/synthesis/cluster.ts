@@ -12,7 +12,7 @@ import type { ChapterPreview } from '@novelive/format/model'
  * clusters, no model calls.
  *
  * Normalization is NFKC + case folding + stripping everything that is not a
- * letter or number — the matching rule the legacy canonicalize/consolidate
+ * letter or number — the matching rule the removed canonicalize/consolidate
  * stages used — so cross-chapter references written with differing
  * punctuation, width, or spacing unify.
  */
@@ -302,8 +302,8 @@ export function clusterEntities(
 	}
 
 	const order = new Map((options.chapterOrder ?? []).map((id, i) => [id, i]))
-	const chapterRank = (chapterId: string, fallback: number) =>
-		order.get(chapterId) ?? observations.length + fallback
+	const chapterRank = (chapterId: string, tiebreak: number) =>
+		order.get(chapterId) ?? observations.length + tiebreak
 
 	const clusters: EntityCluster[] = []
 	for (const indices of trees.values()) {

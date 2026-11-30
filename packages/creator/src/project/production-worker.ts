@@ -930,6 +930,7 @@ export function chapterWorker(
 					metadata.cg,
 					ctx.replacePlaceholder,
 					ctx.framingRecovery,
+					ctx.candidateCount,
 				)
 			}).catch((error: unknown) => {
 				if (

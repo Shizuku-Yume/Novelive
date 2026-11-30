@@ -940,3 +940,110 @@ test('a soft write-step issue survives publishing as the flagged chapter issue',
 		).flagged,
 	).toBe(1)
 })
+
+test('hot-reloading imageConcurrency from 1 to 2 keeps an in-flight base weight at 1 and dispatches a queued variant', async () => {
+	const worker = new ScriptedWorker({
+		ch1: [
+			{ assetId: 'hero/base', kind: 'character' },
+			cg('cg-first'),
+			{ assetId: 'hero/happy', kind: 'expression', baseAssetId: 'hero/base' },
+		],
+	})
+	worker.saved.add('hero/base')
+	const drawCounts = new Map<string, number | undefined>()
+	const originalDraw = worker.draw.bind(worker)
+	vi.spyOn(worker, 'draw').mockImplementation((job, context) => {
+		drawCounts.set(job.assetId, context.candidateCount)
+		return originalDraw(job, context)
+	})
+	const isDrawnGate = Promise.withResolvers<void>()
+	const originalIsDrawn = worker.isDrawn.bind(worker)
+	vi.spyOn(worker, 'isDrawn').mockImplementation(async (id, job) => {
+		if (job.assetId === 'cg-first') await isDrawnGate.promise
+		return originalIsDrawn(id, job)
+	})
+	worker.hold('draw:cg-first')
+	worker.hold('draw:hero/happy')
+	const target = open(worker, 1)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await expect
+		.poll(
+			() =>
+				row<{ status: string }>(
+					"SELECT status FROM task WHERE ref_id = 'cg-first'",
+				)?.status,
+		)
+		.toBe('running')
+	expect(worker.calls).not.toContain('draw:hero/happy')
+
+	// Raise concurrency before cg-first reaches worker.draw: cg-first must
+	// still receive candidateCount=1 matching its reserved slot weight while
+	// hero/happy launches into the second slot.
+	target.setImageConcurrency(2)
+	await expect.poll(() => worker.calls).toContain('draw:hero/happy')
+	isDrawnGate.resolve()
+	await expect.poll(() => worker.calls).toContain('draw:cg-first')
+	expect(worker.maxDrawing).toBe(2)
+	expect(drawCounts.get('cg-first')).toBe(1)
+	expect(drawCounts.get('hero/happy')).toBe(1)
+
+	worker.release('draw:cg-first')
+	worker.release('draw:hero/happy')
+	await target.idle()
+	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
+})
+
+test('hot-reloading imageConcurrency from 1 to 3 keeps an in-flight base weight at 1 and dispatches a queued base', async () => {
+	const worker = new ScriptedWorker({
+		ch1: [cg('cg-first'), cg('cg-second')],
+	})
+	worker.hold('draw:cg-first')
+	worker.hold('draw:cg-second')
+	const target = open(worker, 1)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await expect.poll(() => worker.calls).toContain('draw:cg-first')
+	expect(worker.calls).not.toContain('draw:cg-second')
+
+	target.setImageConcurrency(3)
+	await expect.poll(() => worker.calls).toContain('draw:cg-second')
+	expect(worker.maxDrawing).toBe(2)
+
+	worker.release('draw:cg-first')
+	worker.release('draw:cg-second')
+	await target.idle()
+	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
+})
+
+test('hot-reloading imageConcurrency down from 4 to 1 keeps an in-flight base weight at 2', async () => {
+	const worker = new ScriptedWorker({
+		ch1: [
+			{ assetId: 'hero/base', kind: 'character' },
+			cg('cg-first'),
+			cg('cg-second'),
+			{ assetId: 'hero/happy', kind: 'expression', baseAssetId: 'hero/base' },
+		],
+	})
+	worker.saved.add('hero/base')
+	worker.hold('draw:cg-first')
+	worker.hold('draw:cg-second')
+	const target = open(worker, 4)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await expect.poll(() => worker.calls).toContain('draw:cg-first')
+	await expect.poll(() => worker.calls).toContain('draw:cg-second')
+	expect(worker.calls).not.toContain('draw:hero/happy')
+
+	target.setImageConcurrency(1)
+	worker.release('draw:cg-second')
+	await expect.poll(() => worker.drawing).toBe(1)
+	// cg-first started at concurrency 4 with weight 2, so slots = 1 - 2 = -1:
+	// hero/happy (weight 1) must wait until cg-first finishes.
+	expect(worker.calls).not.toContain('draw:hero/happy')
+
+	worker.release('draw:cg-first')
+	await target.idle()
+	expect(worker.calls).toContain('draw:hero/happy')
+	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
+})

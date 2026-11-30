@@ -29,9 +29,9 @@ import {
 } from '../production-worker.js'
 import { cache, directory, identity } from './bindings'
 import { crashPaused, fail } from './fail'
-import type { ProductionHost, ProductionSession } from './types'
 import { startPreparation } from './preparation'
 import { recoverProject } from './recovery'
+import type { ProductionHost, ProductionSession } from './types'
 import { admitVisual, approvedVisual, visualOwner } from './visual'
 
 /**

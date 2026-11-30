@@ -6,8 +6,8 @@ import { existing } from '../../synthesis/patch'
 import { Project } from '../index'
 import { recoverProductionCheckpoints } from '../production-checkpoint'
 import { directory, identity } from './bindings'
-import type { ProductionHost, ResynthesisJob } from './types'
 import { startResynthesis } from './resynthesis'
+import type { ProductionHost, ResynthesisJob } from './types'
 
 /**
  * Startup recovery: production checkpoints, audited writes, interrupted

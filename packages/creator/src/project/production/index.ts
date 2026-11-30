@@ -14,11 +14,11 @@ import type { Project } from '../index'
 import { loadPlayerChapter, loadPlayerStatus } from '../player'
 import { readBinding, remember } from './bindings'
 import { fail } from './fail'
-import type { ProductionHost, ProductionStage } from './types'
 import { checkOpen, publishBusy, runJob } from './lifecycle'
 import { ready } from './recovery'
 import { resynthesizeVolume, watchVolumeResynthesis } from './resynthesis'
 import { get } from './session'
+import type { ProductionHost, ProductionStage } from './types'
 
 export type { ProductionStage } from './types'
 

@@ -13,6 +13,7 @@ import type {
 	CreatorFrame,
 } from '../../packages/creator/src/contract'
 import { productionChapterRecordEvent } from '../../packages/creator/src/contract/production'
+import type { ProductionQueue } from '../../packages/creator/src/contract/queue'
 import { ProjectEditor } from '../../packages/creator/src/editor/history'
 import { CreativeRevisions } from '../../packages/creator/src/editor/revisions'
 import {
@@ -2991,7 +2992,7 @@ test('an unrecoverable project surfaces as an unavailable queue entry with its r
 			.mockImplementation((...args: unknown[]) => {
 				errors.push(args)
 			})
-		let queue
+		let queue: ProductionQueue
 		try {
 			queue = await production.getQueue()
 		} finally {
@@ -3009,7 +3010,8 @@ test('an unrecoverable project surfaces as an unavailable queue entry with its r
 		).toBeTruthy()
 		expect(
 			errors.some(
-				(args) => typeof args[0] === 'string' && args[0].includes(broken.workId),
+				(args) =>
+					typeof args[0] === 'string' && args[0].includes(broken.workId),
 			),
 		).toBe(true)
 		// The healthy work restores normally alongside the failure.

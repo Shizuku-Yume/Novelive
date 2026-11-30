@@ -698,14 +698,20 @@ test('each dispatch reserves again, failed attempts stay reserved, and terminal 
 	).toEqual([{ actual_tokens: 50 }, { actual_tokens: null }])
 })
 
-test('a corrupt SSE data line propagates as a stream error instead of being skipped', async () => {
+test('a corrupt SSE data line is skipped: the stream continues and no usage is recorded for it', async () => {
+	// Usage observation is a side-channel over the response bytes; a non-JSON
+	// data line carries no usage sample and must not kill the stream the
+	// consumer is reading.
 	vi.stubEnv('NL_REPLAY', '')
 	using database = new DatabaseSync(':memory:')
 	const send = vi.fn<typeof globalThis.fetch>(
 		async () =>
-			new Response('data: {not-json\n\ndata: [DONE]\n\n', {
-				headers: { 'content-type': 'text/event-stream' },
-			}),
+			new Response(
+				'data: {not-json\n\ndata: {"usage":{"total_tokens":42}}\n\ndata: [DONE]\n\n',
+				{
+					headers: { 'content-type': 'text/event-stream' },
+				},
+			),
 	)
 	const response = await createReplayFetch({
 		fetch: send,
@@ -717,8 +723,12 @@ test('a corrupt SSE data line propagates as a stream error instead of being skip
 			messages: [{ role: 'user', content: 'hi' }],
 		}),
 	})
-	// The parse failure surfaces to the consumer reading the response body.
-	await expect(response.text()).rejects.toThrow()
+	// The consumer reads the body untouched; the corrupt line records nothing,
+	// the valid usage line still settles the reservation.
+	await expect(response.text()).resolves.toContain('{not-json')
+	expect(
+		database.prepare('SELECT actual_tokens FROM spend_reservation').get(),
+	).toEqual({ actual_tokens: 42 })
 })
 
 test('a malformed JSON success body skips settlement but returns the response for the consumer to fail on', async () => {

@@ -137,6 +137,20 @@ export async function listUsage(
 			result.records.push(...history.records)
 			result.staleAssets.push(...history.staleAssets)
 		} catch (error) {
+			// Real-boundary conversion with narrowing: filesystem failures
+			// become typed, UI-visible `unreadableProjects` entries — 'moved'
+			// when the binding's directory no longer resolves (ENOENT),
+			// 'unreadable' for any other filesystem error. Non-filesystem
+			// failures (corrupt documents, unsupported databases, programming
+			// errors) propagate. Domain errors like ProjectError also carry a
+			// string `code`, so the fs narrowing keys on the `syscall`/`errno`
+			// shape only the operating system produces.
+			if (
+				!(error instanceof Error) ||
+				!('syscall' in error) ||
+				!('errno' in error)
+			)
+				throw error
 			result.unreadableProjects.push({
 				projectId: name,
 				reason: isFsError(error, 'ENOENT') ? 'moved' : 'unreadable',

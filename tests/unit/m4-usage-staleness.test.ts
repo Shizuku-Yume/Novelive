@@ -381,6 +381,19 @@ test('usage keeps readable history and distinguishes broken bindings from empty 
 	})
 })
 
+test('usage listing propagates project corruption instead of mislabeling it unreadable', async () => {
+	await fixture(async (project, profile) => {
+		// The binding resolves and the directory exists, but the project itself
+		// is corrupt: series.json holds invalid JSON. That is not a filesystem
+		// failure — mislabeling it 'unreadable' would hide real corruption.
+		await writeFile(join(project.root, 'series.json'), '{')
+		await writeFile(join(profile, 'projects', 'corrupt'), project.root)
+		await expect(listUsage(profile)).rejects.toMatchObject({
+			code: 'invalid_document',
+		})
+	})
+})
+
 test('image rendering requests one image and meters all returned images', async () => {
 	await fixture(async (project) => {
 		const model = 'fixture-single-image'

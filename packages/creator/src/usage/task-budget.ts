@@ -126,10 +126,18 @@ function observeStreamUsage(
 		if (!line.startsWith('data:')) return
 		const data = line.slice(5).trim()
 		if (data === '[DONE]') return
-		// Usage-bearing SSE APIs emit JSON data lines only; a line that fails
-		// to parse means a corrupt stream, and the parse error propagates to
-		// the consumer reading the response body.
-		const row = asObject(JSON.parse(data))
+		// Usage observation is a side-channel: the bytes pass through to the
+		// consumer untouched. A non-JSON data line (proxy-injected text,
+		// keep-alive payloads) carries no usage sample, so the line is skipped.
+		// Only JSON syntax errors narrow to a skip — anything else (programming
+		// errors in the extraction below) propagates.
+		let row: Record<string, unknown>
+		try {
+			row = asObject(JSON.parse(data))
+		} catch (error) {
+			if (error instanceof SyntaxError) return
+			throw error
+		}
 		const direct = parseUsage(row.usage)
 		if (direct) onUsage(direct)
 		if (isResponsesTerminal(row.type)) {

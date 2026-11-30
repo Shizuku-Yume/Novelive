@@ -672,14 +672,21 @@ describe('M0 text model adapter', () => {
 				{ headers: { 'content-type': 'text/event-stream' } },
 			)
 		})
-		const supported = buildTextModel({
+		const base = buildTextModel({
 			...configured,
 			model: 'devin-swe-2-1',
 			contextWindow: 32_768,
 		})
+		// Long-retention support is an explicit capability declaration on the
+		// model compat — the only source after endpoint/model-name sniffing was
+		// removed — so both cases pin it directly.
+		const supported = {
+			...base,
+			compat: { ...base.compat, supportsLongCacheRetention: true },
+		}
 		const unsupported = {
-			...supported,
-			compat: { ...supported.compat, supportsLongCacheRetention: false },
+			...base,
+			compat: { ...base.compat, supportsLongCacheRetention: false },
 		}
 		for (const model of [supported, unsupported]) {
 			await createTextStream({ fetch, turnRetries: 0 })(

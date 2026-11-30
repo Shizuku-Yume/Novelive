@@ -300,7 +300,14 @@ export function createTextStream(
 							fields = await response
 								.clone()
 								.json()
-								.then(errorFields, () => '')
+								.then(errorFields, (error: unknown) => {
+									// A non-JSON error body is an expected branch — the provider
+									// answered with an empty or non-JSON payload — and yields no
+									// classifier fields; anything besides the JSON SyntaxError
+									// is a real bug and propagates.
+									if (!(error instanceof SyntaxError)) throw error
+									return ''
+								})
 						}
 						return response
 					},

@@ -70,7 +70,10 @@ export function buildTextModel(config: TextConnection): Model<Format> {
 	let url: URL
 	try {
 		url = new URL(config.baseUrl)
-	} catch {
+	} catch (error) {
+		// `new URL` throws only TypeError for an unparsable input; anything else
+		// is a real bug and propagates.
+		if (!(error instanceof TypeError)) throw error
 		throw new TextModelError(
 			'invalid_config',
 			'Enter a valid model endpoint URL',
@@ -158,30 +161,25 @@ export function buildTextModel(config: TextConnection): Model<Format> {
 	return model
 }
 
+/**
+ * Whether a model connection supports long (extended-retention) prompt cache
+ * writes. This is an explicit capability declaration, never a guess: the
+ * single source is the catalog/preset `compat.supportsLongCacheRetention`
+ * flag carried on the model (set from the catalog entry or an explicit compat
+ * preset in `buildTextModel`). When the declaration is absent, the fallback is
+ * purely a function of the wire API protocol — a protocol-level fact about
+ * whether the format even carries a cache-retention key — and never of the
+ * endpoint hostname, provider name, or model id. `openai-completions` has no
+ * protocol-level long-retention guarantee, so an undeclared connection
+ * conservatively reports no support; operators opt in by pinning a compat
+ * preset whose catalog entry declares the capability.
+ */
 export function supportsLongCacheRetention(model: Model<Api>): boolean {
 	const compat = model.compat as
 		| { supportsLongCacheRetention?: boolean }
 		| undefined
 	if (compat?.supportsLongCacheRetention !== undefined)
 		return compat.supportsLongCacheRetention
-	if (model.api === 'openai-completions') {
-		const { provider, baseUrl } = model
-		if (
-			provider === 'together' ||
-			baseUrl.includes('api.together.ai') ||
-			baseUrl.includes('api.together.xyz') ||
-			provider === 'cloudflare-workers-ai' ||
-			baseUrl.includes('api.cloudflare.com') ||
-			provider === 'cloudflare-ai-gateway' ||
-			baseUrl.includes('gateway.ai.cloudflare.com') ||
-			provider === 'nvidia' ||
-			baseUrl.includes('integrate.api.nvidia.com') ||
-			provider === 'ant-ling' ||
-			baseUrl.includes('api.ant-ling.com')
-		)
-			return false
-		return true
-	}
 	return (
 		model.api === 'anthropic-messages' ||
 		model.api === 'openai-responses' ||

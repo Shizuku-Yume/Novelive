@@ -24,9 +24,9 @@ import {
 } from '../../editor/history/storage'
 import {
 	type ImageConfig,
-	imageProvider,
 	imageReferenceLimit,
 	imageSize,
+	resolveImageCapabilities,
 } from '../../models/image'
 import {
 	buildTextModel,
@@ -764,8 +764,8 @@ export class ArtProduction {
 	}
 
 	private nativeSize(portrait: boolean) {
-		const { model, baseUrl, nativeMaxEdge } = this.options.image
-		return imageSize(imageProvider(baseUrl, model), nativeMaxEdge, portrait)
+		const { family, nativeMaxEdge } = this.options.image
+		return imageSize(resolveImageCapabilities(family), nativeMaxEdge, portrait)
 	}
 
 	private outputSize(portrait: boolean): Dimensions {
@@ -851,7 +851,7 @@ export class ArtProduction {
 		)
 		const render = this.render
 		const referenceLimit = imageReferenceLimit(
-			imageProvider(this.options.image.baseUrl, this.options.image.model),
+			resolveImageCapabilities(this.options.image.family),
 		)
 		const references = drawing.references.slice(0, referenceLimit)
 		const auditRefs = await Promise.all(

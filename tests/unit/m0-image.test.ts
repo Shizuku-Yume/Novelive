@@ -10,9 +10,10 @@ import { cacheResponse } from '../../packages/creator/src/host-runtime/cache'
 import {
 	hasTransparency,
 	type ImageConfig,
+	imageCapabilities,
 	imageError,
-	imageProvider,
 	imageSize,
+	resolveImageCapabilities,
 	testImage,
 } from '../../packages/creator/src/models/image'
 import { imageDownloadUpstream } from '../../packages/creator/src/models/image/download'
@@ -240,6 +241,7 @@ async function probe(scenario: string, seedream = false, signal?: AbortSignal) {
 		{
 			...base,
 			baseUrl: seedream ? 'https://ark.cn-beijing.volces.com/v1' : base.baseUrl,
+			family: seedream ? 'seedream' : 'openai',
 			model:
 				scenario === 'endpoint'
 					? 'ep-synthetic-endpoint'
@@ -252,63 +254,61 @@ async function probe(scenario: string, seedream = false, signal?: AbortSignal) {
 }
 
 describe('native sizes', () => {
-	for (const provider of [
-		'openai',
-		'seedream-5.5',
-		'seedream-4.5',
-		'seedream-unknown',
-	] as const) {
+	for (const family of ['openai', 'seedream'] as const) {
 		for (const tier of [1536, 2048, 2560, 2816, 3840] as const) {
 			for (const portrait of [false, true])
-				it(`${provider} ${tier} portrait=${portrait}`, () => {
-					const { width, height } = imageSize(provider, tier, portrait)
+				it(`${family} ${tier} portrait=${portrait}`, () => {
+					const caps = imageCapabilities(family)
+					const { width, height } = imageSize(caps, tier, portrait)
 					expect(width % 16).toBe(0)
 					expect(height % 16).toBe(0)
 					const pixels = width * height
-					expect(pixels).toBeLessThanOrEqual(
-						provider === 'openai'
-							? 8294400
-							: provider === 'seedream-5.5' || provider === 'seedream-unknown'
-								? 4624220
-								: 16777216,
-					)
-					expect(pixels).toBeGreaterThanOrEqual(
-						provider === 'seedream-4.5' || provider === 'seedream-unknown'
-							? 3686400
-							: provider === 'seedream-5.5'
-								? 921600
-								: 0,
-					)
+					expect(pixels).toBeLessThanOrEqual(caps.maxPixels)
+					expect(pixels).toBeGreaterThanOrEqual(caps.minPixels)
 					expect(width / height).toBeCloseTo(portrait ? 2 / 3 : 16 / 9, 1)
-					if (provider !== 'seedream-4.5' && provider !== 'seedream-unknown')
+					// The long edge stays within the tier unless the family pixel
+					// floor forces a lift above it (seedream's high minimum at small
+					// tiers); when a lift occurs the pixels assertions above govern.
+					if (family === 'openai')
 						expect(Math.max(width, height)).toBeLessThanOrEqual(tier)
 				})
 		}
 	}
-	it('known tier examples and provider detection', () => {
-		expect(imageSize('openai', 1536)).toEqual({ width: 1536, height: 864 })
-		expect(imageSize('openai', 1536, true)).toEqual({
+	it('resolves capabilities from the explicitly declared family', () => {
+		expect(imageCapabilities('openai')).toMatchObject({
+			family: 'openai',
+			referenceLimit: 16,
+			minPixels: 0,
+		})
+		expect(imageCapabilities('seedream')).toMatchObject({
+			family: 'seedream',
+			referenceLimit: 10,
+			minPixels: 3686400,
+			maxPixels: 4624220,
+		})
+	})
+	it('uses the declared default family when the connection pins none', () => {
+		expect(resolveImageCapabilities(undefined).family).toBe('openai')
+		expect(resolveImageCapabilities('seedream').family).toBe('seedream')
+	})
+	it('known tier examples', () => {
+		expect(imageSize(imageCapabilities('openai'), 1536)).toEqual({
+			width: 1536,
+			height: 864,
+		})
+		expect(imageSize(imageCapabilities('openai'), 1536, true)).toEqual({
 			width: 1024,
 			height: 1536,
 		})
-		expect(imageSize('openai', 3840)).toEqual({ width: 3840, height: 2160 })
-		expect(imageSize('seedream-4.5', 1536)).toEqual({
+		expect(imageSize(imageCapabilities('openai'), 3840)).toEqual({
+			width: 3840,
+			height: 2160,
+		})
+		// Seedream's high pixel floor lifts the 1536 tier up to the minimum.
+		expect(imageSize(imageCapabilities('seedream'), 1536)).toEqual({
 			width: 2560,
 			height: 1440,
 		})
-		expect(
-			imageProvider('https://ark.cn-beijing.volces.com/api/v3', 'endpoint-id'),
-		).toBe('seedream-unknown')
-		expect(
-			imageProvider(
-				'https://ark.cn-beijing.volces.com/api/v3',
-				'doubao-seedream-4-5',
-			),
-		).toBe('seedream-4.5')
-		expect(imageProvider(base.baseUrl, 'seedream-5.5')).toBe('openai')
-		expect(
-			imageProvider('https://volces.com.example.org/v1', 'seedream-5.5'),
-		).toBe('openai')
 	})
 })
 

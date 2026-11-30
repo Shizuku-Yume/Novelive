@@ -8,7 +8,10 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 import { describe, expect, it } from 'vitest'
 import { runStructured } from '../../packages/creator/src/agent/index.js'
-import { imageReferenceLimit } from '../../packages/creator/src/models/image'
+import {
+	imageCapabilities,
+	imageReferenceLimit,
+} from '../../packages/creator/src/models/image'
 import {
 	appearanceLock,
 	colorLock,
@@ -238,12 +241,9 @@ describe('painterSlotSpec', () => {
 })
 
 describe('imageReferenceLimit', () => {
-	it('derives per-provider reference caps instead of magic numbers', () => {
-		expect(imageReferenceLimit('openai')).toBe(16)
-		expect(imageReferenceLimit('seedream-5.5')).toBe(10)
-		expect(imageReferenceLimit('seedream-4.5')).toBe(14)
-		expect(imageReferenceLimit('seedream-4.0')).toBe(14)
-		expect(imageReferenceLimit('seedream-unknown')).toBe(16)
+	it('derives per-family reference caps instead of magic numbers', () => {
+		expect(imageReferenceLimit(imageCapabilities('openai'))).toBe(16)
+		expect(imageReferenceLimit(imageCapabilities('seedream'))).toBe(10)
 	})
 })
 

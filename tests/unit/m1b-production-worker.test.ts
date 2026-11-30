@@ -2489,3 +2489,457 @@ test('the default scheduler shares one retry budget with the art director transp
 		queue.dispose()
 	}
 })
+
+test('invalidates stale draft ledger when review rewrites script and ledger update degrades', async () => {
+	const { projectDir, workId } = await fixture()
+	using project = await Project.open(projectDir)
+	const work = await project.read(projectFiles.work('v0001', workId))
+	const [chapter1, chapter2] = work.chapterIds
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const models = await productionModels(config)
+	const draftScene = [
+		'scene 纸船',
+		'source p0001-p0001',
+		'',
+		'@show lin/casual/neutral center',
+		': 暮色中，一只纸船从桥下漂过。',
+	].join('\n')
+	const chapter2Scene =
+		'scene 灯火\nsource p0001-p0001\n\n: 桥边的灯亮了，纸船继续向前漂。'
+	const staleFact = '林在初稿末尾仍留在桥上。'
+	await project.write(projectFiles.character({ level: 'series' }, 'lin'), {
+		formatVersion,
+		entries: [
+			{
+				id: 'lin',
+				name: '林',
+				aliases: [],
+				status: 'confirmed',
+				identity: '主角',
+			},
+		],
+	})
+	await project.write(projectFiles.assetRegistry({ level: 'series' }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'lin/casual/neutral',
+				type: 'character',
+				path: 'assets/characters/lin/casual/neutral.png',
+				status: 'drawn',
+				aliases: [],
+			},
+		],
+	})
+
+	let ledgerCalls = 0
+	let reviewLedgerDegraded = false
+	const chapter2Prompts: string[] = []
+	const ch1Flow = writerFlow({
+		scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs: draftScene }],
+	})
+	const ch2Flow = writerFlow({
+		scenes: [{ title: '灯火', from: 'p0001', to: 'p0001', nvs: chapter2Scene }],
+	})
+	let activeChapter = chapter1
+
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.arrayBuffer()
+		const text = new TextDecoder().decode(body)
+		const parsed = JSON.parse(text) as {
+			messages?: { content?: string }[]
+			tools?: { function?: { name?: string } }[]
+		}
+		const tools = (parsed.tools ?? []).map((tool) => tool.function?.name ?? '')
+		if (activeChapter === chapter2) {
+			if (tools.includes('submit_plan') || tools.includes('submit_scene'))
+				chapter2Prompts.push(text)
+			return ch2Flow(
+				new Request(request.url, {
+					method: request.method,
+					headers: request.headers,
+					body,
+				}),
+			)
+		}
+		if (tools.includes('submit_ledger')) {
+			ledgerCalls += 1
+			if (ledgerCalls === 1)
+				return kernelSse('submit_ledger', {
+					facts: [{ characterId: 'lin', chapterId: chapter1, fact: staleFact }],
+					injuries: [],
+					openThreads: [],
+				})
+			reviewLedgerDegraded = true
+			return Response.json(
+				{ error: { message: 'ledger model unavailable' } },
+				{ status: 400 },
+			)
+		}
+		if (tools.includes('submit_review')) {
+			const lineId = text.match(/纸船从桥下漂过。 #([0-9a-f]{4})\b/)?.[1]
+			return kernelSse('submit_review', {
+				issues: lineId
+					? [
+							{
+								category: 'sequence',
+								severity: 'major',
+								sourceRef: {
+									paragraphId: 'p0001',
+									quote: '暮色中，一只纸船从桥下漂过。',
+								},
+								scriptRef: { lineIds: [lineId] },
+								problem: '林在此处应已离场，需补充退场指令。',
+							},
+						]
+					: [],
+			})
+		}
+		if (tools.includes('submit_style_review'))
+			return kernelSse('submit_style_review', { issues: [] })
+		if (tools.includes('submit_revision')) {
+			const lineId = text.match(/纸船从桥下漂过。 #([0-9a-f]{4})\b/)?.[1]
+			const issueId = text.match(/\b(rv\d+)\b/)?.[1] ?? 'rv01'
+			return kernelSse('submit_revision', {
+				edits: lineId
+					? [
+							{
+								op: 'insertAfter',
+								lineId,
+								nvs: '@hide lin\n: 林转身离去，桥上只剩空荡的石栏。',
+								issueIds: [issueId],
+							},
+						]
+					: [],
+			})
+		}
+		if (tools.includes('verify_fixes')) {
+			const issueId = text.match(/\b(rv\d+)\b/)?.[1] ?? 'rv01'
+			return kernelSse('verify_fixes', {
+				results: [{ issueId, status: 'fixed' }],
+			})
+		}
+		return ch1Flow(
+			new Request(request.url, {
+				method: request.method,
+				headers: request.headers,
+				body,
+			}),
+		)
+	}
+
+	project.tasks.registerWork({ workId, title: work.title })
+	const { worker } = chapterWorker(project, 'v0001', work, models, { fetch })
+	const queue = new ChapterScheduler(project.database, {
+		...worker,
+		async stage() {
+			return []
+		},
+	})
+	try {
+		queue.start(workId, [chapter1])
+		queue.confirmVisual(workId)
+		await queue.idle()
+		expect(queue.snapshot(workId).chapters[0]).toMatchObject({
+			status: 'published',
+		})
+	} finally {
+		queue.dispose()
+	}
+
+	const revisedDraft = (
+		await project.readFile(`source/production/${chapter1}/draft.nvs`)
+	).toString()
+	expect(revisedDraft).toContain('@hide lin')
+	expect(reviewLedgerDegraded).toBe(true)
+	await expect(
+		project.readFile(projectFiles.ledger(chapter1).path),
+	).rejects.toMatchObject({ code: 'ENOENT' })
+
+	// Chapter 2 must not receive the stale draft ledger from chapter 1.
+	activeChapter = chapter2
+	await worker.write({
+		workId,
+		chapterId: chapter2,
+		link: 'previous',
+		signal: new AbortController().signal,
+	})
+	expect(chapter2Prompts.length).toBeGreaterThan(0)
+	expect(chapter2Prompts.every((p) => !p.includes(staleFact))).toBe(true)
+	expect(chapter2Prompts.every((p) => !p.includes('previousLedger'))).toBe(true)
+})
+
+test.each([
+	{ killPoint: 'after draft write', failure: false, resumesAt: 'stage' },
+	{
+		killPoint: 'after draft write',
+		failure: 'staged digest',
+		resumesAt: 'review',
+	},
+	{
+		killPoint: 'after ledger delete',
+		failure: 'staged digest',
+		resumesAt: 'review',
+	},
+] as const)(
+	'recovers ledger invalidation during review at $killPoint (failure: $failure)',
+	async ({ killPoint, failure, resumesAt }) => {
+		const { projectDir, workId } = await fixture()
+		let project = await Project.open(projectDir)
+		const work = await project.read(projectFiles.work('v0001', workId))
+		const chapterId = work.chapterIds[0]
+		const draft = `source/production/${chapterId}/draft.nvs`
+		const ledgerFile = projectFiles.ledger(chapterId)
+		const scene =
+			'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。'
+		const draftLedger = {
+			formatVersion: 1 as const,
+			chapterId,
+			stage: {
+				present: [
+					{ character: 'lin', costume: 'casual', expression: 'neutral' },
+				],
+			},
+			narrative: {
+				facts: [],
+				injuries: [],
+				openThreads: ['draft-thread'],
+			},
+		}
+		const config = createConfigStore(directory, createTestCipher(), true)
+		await config.update(configuration)
+		const models = await productionModels(config)
+		const baseFlow = writerFlow({
+			scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs: scene }],
+		})
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const request = new Request(input, init)
+			const body = await request.arrayBuffer()
+			const text = new TextDecoder().decode(body)
+			const parsed = JSON.parse(text) as {
+				tools?: { function?: { name?: string } }[]
+			}
+			const tools = (parsed.tools ?? []).map(
+				(tool) => tool.function?.name ?? '',
+			)
+			if (tools.includes('submit_ledger'))
+				return Response.json(
+					{ error: { message: 'ledger degraded' } },
+					{ status: 400 },
+				)
+			if (tools.includes('submit_review')) {
+				const lineId = text.match(/纸船从桥下漂过。 #([0-9a-f]{4})\b/)?.[1]
+				return kernelSse('submit_review', {
+					issues: lineId
+						? [
+								{
+									category: 'sequence',
+									severity: 'major',
+									sourceRef: {
+										paragraphId: 'p0001',
+										quote: '暮色中，一只纸船从桥下漂过。',
+									},
+									scriptRef: { lineIds: [lineId] },
+									problem: '补充退场。',
+								},
+							]
+						: [],
+				})
+			}
+			if (tools.includes('submit_style_review'))
+				return kernelSse('submit_style_review', { issues: [] })
+			if (tools.includes('submit_revision')) {
+				const lineId = text.match(/纸船从桥下漂过。 #([0-9a-f]{4})\b/)?.[1]
+				const issueId = text.match(/\b(rv\d+)\b/)?.[1] ?? 'rv01'
+				return kernelSse('submit_revision', {
+					edits: lineId
+						? [
+								{
+									op: 'insertAfter',
+									lineId,
+									nvs: ': 桥上空无一人。',
+									issueIds: [issueId],
+								},
+							]
+						: [],
+				})
+			}
+			if (tools.includes('verify_fixes')) {
+				const issueId = text.match(/\b(rv\d+)\b/)?.[1] ?? 'rv01'
+				return kernelSse('verify_fixes', {
+					results: [{ issueId, status: 'fixed' }],
+				})
+			}
+			return baseFlow(
+				new Request(request.url, {
+					method: request.method,
+					headers: request.headers,
+					body,
+				}),
+			)
+		}
+		project.tasks.registerWork({ workId, title: work.title })
+		await project.writeFile(draft, scene)
+		await project.write(ledgerFile, draftLedger)
+
+		const { worker } = chapterWorker(project, 'v0001', work, models, { fetch })
+		const queue = new ChapterScheduler(project.database, {
+			...worker,
+			write: async () => {},
+		})
+		const writeFile = project.writeFile.bind(project)
+		const removeFile = project.removeFile.bind(project)
+		let reached = false
+		if (killPoint === 'after draft write') {
+			vi.spyOn(project, 'writeFile').mockImplementation(async (path, bytes) => {
+				if (path !== draft) return writeFile(path, bytes)
+				await writeFile(path, bytes)
+				if (failure === 'staged digest')
+					project.database
+						.prepare(
+							'UPDATE production_checkpoint_file SET content = ? WHERE path = ?',
+						)
+						.run(Buffer.from('corrupt staged draft'), draft)
+				reached = true
+				queue.dispose()
+				project.close()
+				throw new Error('simulated process exit')
+			})
+		} else {
+			vi.spyOn(project, 'removeFile').mockImplementation(async (path) => {
+				if (path !== ledgerFile.path) return removeFile(path)
+				await removeFile(path)
+				if (failure === 'staged digest')
+					project.database
+						.prepare(
+							'UPDATE production_checkpoint_file SET content = ? WHERE path = ?',
+						)
+						.run(Buffer.from('corrupt staged draft'), draft)
+				reached = true
+				queue.dispose()
+				project.close()
+				throw new Error('simulated process exit')
+			})
+		}
+		queue.start(workId, [chapterId])
+		queue.confirmVisual(workId)
+		await queue.idle()
+		expect(reached).toBe(true)
+
+		const owner = createProduction(
+			directory,
+			config,
+			undefined,
+			() => {},
+			() => {},
+		)
+		try {
+			await owner.remember(workId, projectDir)
+			await owner.getQueue()
+		} finally {
+			await owner.close()
+		}
+
+		project = await Project.open(projectDir)
+		try {
+			expect(
+				project.database
+					.prepare("SELECT phase FROM task WHERE kind = 'chapter'")
+					.get()?.phase,
+			).toBe(resumesAt)
+			if (failure) {
+				expect(await project.read(ledgerFile)).toEqual(draftLedger)
+			} else {
+				await expect(project.readFile(ledgerFile.path)).rejects.toMatchObject({
+					code: 'ENOENT',
+				})
+			}
+		} finally {
+			if (project.database.isOpen) project.close()
+		}
+	},
+)
+
+test('preserves valid draft ledger when review makes no script changes and ledger update degrades', async () => {
+	const { projectDir, workId } = await fixture()
+	const project = await Project.open(projectDir)
+	try {
+		const work = await project.read(projectFiles.work('v0001', workId))
+		const chapterId = work.chapterIds[0]
+		const draft = `source/production/${chapterId}/draft.nvs`
+		const ledgerFile = projectFiles.ledger(chapterId)
+		// Match formatScript() output (with trailing newline) so an unchanged review
+		// produces the exact same script text.
+		const scene =
+			'scene 纸船\nsource p0001-p0001\n\n: 暮色中，一只纸船从桥下漂过。\n'
+		const draftLedger = {
+			formatVersion: 1 as const,
+			chapterId,
+			stage: {
+				present: [
+					{ character: 'lin', costume: 'casual', expression: 'neutral' },
+				],
+			},
+			narrative: {
+				facts: [
+					{
+						characterId: 'lin',
+						chapterId,
+						fact: '林在初稿末尾仍留在桥上。',
+					},
+				],
+				injuries: [],
+				openThreads: [],
+			},
+		}
+		const config = createConfigStore(directory, createTestCipher(), true)
+		await config.update(configuration)
+		const models = await productionModels(config)
+		const baseFlow = writerFlow({
+			scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs: scene }],
+		})
+		let ledgerDegraded = false
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const request = new Request(input, init)
+			const body = await request.arrayBuffer()
+			const parsed = JSON.parse(new TextDecoder().decode(body)) as {
+				tools?: { function?: { name?: string } }[]
+			}
+			if (
+				(parsed.tools ?? []).some(
+					(tool) => tool.function?.name === 'submit_ledger',
+				)
+			) {
+				ledgerDegraded = true
+				return Response.json(
+					{ error: { message: 'ledger degraded' } },
+					{ status: 400 },
+				)
+			}
+			return baseFlow(
+				new Request(request.url, {
+					method: request.method,
+					headers: request.headers,
+					body,
+				}),
+			)
+		}
+		project.tasks.registerWork({ workId, title: work.title })
+		await project.writeFile(draft, scene)
+		await project.write(ledgerFile, draftLedger)
+
+		const { worker } = chapterWorker(project, 'v0001', work, models, { fetch })
+		await worker.review({
+			workId,
+			chapterId,
+			link: 'none',
+			signal: new AbortController().signal,
+		})
+		expect(ledgerDegraded).toBe(true)
+		expect(await project.read(ledgerFile)).toEqual(draftLedger)
+	} finally {
+		if (project.database.isOpen) project.close()
+	}
+})

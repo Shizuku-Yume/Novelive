@@ -18,7 +18,11 @@ type Outcome =
 	| { stage: 'stage'; dependencies: readonly ImageQueueItem[] }
 	| { stage: 'pick'; candidateId: string; assetPath: string }
 
-type ManifestEntry = { path: string; digest: string; previous: string | null }
+type ManifestEntry = {
+	path: string
+	digest: string | null
+	previous: string | null
+}
 type PendingRow = {
 	task_id: string
 	run_id: string
@@ -30,7 +34,7 @@ type PendingRow = {
 }
 type FileRow = {
 	path: string
-	content: Uint8Array
+	content: Uint8Array | null
 	previous: Uint8Array | null
 }
 const lock = 'production-checkpoint'
@@ -181,7 +185,7 @@ async function materialize(project: Project, row: PendingRow, discard = false) {
 		current.every(
 			({ file, digest, previous, installed }) =>
 				file &&
-				artifactDigest(file.content) === digest &&
+				digestOf(file.content) === digest &&
 				digestOf(file.previous) === previous &&
 				(installed === previous || installed === digest),
 		)
@@ -195,8 +199,7 @@ async function materialize(project: Project, row: PendingRow, discard = false) {
 				entry.installed === entry.previous ||
 				(!reviewDraft &&
 					entry.installed !== entry.digest &&
-					(!entry.file ||
-						entry.installed !== artifactDigest(entry.file.content)))
+					(!entry.file || entry.installed !== digestOf(entry.file.content)))
 			)
 				continue
 			if (entry.previous === null) await project.removeFile(entry.path)
@@ -214,8 +217,9 @@ async function materialize(project: Project, row: PendingRow, discard = false) {
 		return false
 	}
 	for (const entry of current) {
-		if (entry.file && entry.installed !== entry.digest)
-			await project.writeFile(entry.path, entry.file.content)
+		if (!entry.file || entry.installed === entry.digest) continue
+		if (entry.file.content === null) await project.removeFile(entry.path)
+		else await project.writeFile(entry.path, entry.file.content)
 	}
 	transaction(db, () => {
 		finish(db, row, outcome, Date.now())
@@ -232,7 +236,7 @@ export function commitProductionCheckpoint(
 	project: Project,
 	attempt: ProductionAttempt,
 	inputRevision: string,
-	files: ReadonlyMap<string, string | Uint8Array>,
+	files: ReadonlyMap<string, string | Uint8Array | null>,
 	outcome: Outcome,
 	signal?: AbortSignal,
 ) {
@@ -241,7 +245,12 @@ export function commitProductionCheckpoint(
 		const entries = await Promise.all(
 			[...files].map(async ([path, value]) => ({
 				path,
-				content: typeof value === 'string' ? Buffer.from(value) : value,
+				content:
+					value === null
+						? null
+						: typeof value === 'string'
+							? Buffer.from(value)
+							: value,
 				previous: await readOptional(project, path),
 			})),
 		)
@@ -255,7 +264,7 @@ export function commitProductionCheckpoint(
 			manifest: JSON.stringify(
 				entries.map(({ path, content, previous }) => ({
 					path,
-					digest: artifactDigest(content),
+					digest: digestOf(content),
 					previous: digestOf(previous),
 				})),
 			),

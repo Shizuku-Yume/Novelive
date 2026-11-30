@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 9
+export const projectDatabaseVersion = 10
 
 const checkpointTables = (stages: string) =>
 	[
@@ -32,7 +32,7 @@ const checkpointTables = (stages: string) =>
 		stage TEXT NOT NULL,
 		path TEXT NOT NULL,
 		previous BLOB,
-		content BLOB NOT NULL,
+		content BLOB,
 		PRIMARY KEY (task_id, run_id, stage, path),
 		FOREIGN KEY (task_id, run_id, stage) REFERENCES production_checkpoint(task_id, run_id, stage) ON DELETE CASCADE
 	) STRICT`,
@@ -381,6 +381,15 @@ const migrations: readonly Migration[] = [
 				SELECT rowid, intent_id, path, content, created_at FROM file_write_intent_v8`,
 			'DROP TABLE file_write_intent_v8',
 			resynthesisJobs,
+		],
+	},
+	{
+		version: 10,
+		statements: [
+			'ALTER TABLE production_checkpoint_file RENAME TO production_checkpoint_file_v9',
+			productionCheckpointSchema[1],
+			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v9',
+			'DROP TABLE production_checkpoint_file_v9',
 		],
 	},
 ]

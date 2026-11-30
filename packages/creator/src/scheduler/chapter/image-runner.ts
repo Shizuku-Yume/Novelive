@@ -89,12 +89,18 @@ export async function runImage(
 		try {
 			outcome = await host.worker.placeholder(job, result.error.message, signal)
 		} catch (error) {
-			outcome = {
-				status: 'unsupported',
-				issue: error instanceof Error ? error.message : String(error),
+			// Draw-failure boundary: a placeholder that itself fails must still
+			// surface as a typed outcome — the asset pauses the work as unsupported
+			// with the placeholder failure as the visible issue.
+			if (error instanceof Error) {
+				outcome = { status: 'unsupported', issue: error.message }
+			} else {
+				throw error
 			}
 		}
 		if (!current(host, task)) return
+		if (outcome.status === 'placeholder' && outcome.issue === spriteFrameIssue)
+			errorKind = 'portrait_framing'
 	}
 	transact(host, () => {
 		settleImage(

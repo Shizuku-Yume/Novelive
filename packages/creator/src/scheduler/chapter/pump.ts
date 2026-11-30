@@ -142,7 +142,16 @@ export function launch(
 	task.run_id = runId
 	host.inflight.set(task.task_id, { runId, controller, weight })
 	const done = body()
-		.catch(() => undefined)
+		.catch((error: unknown) => {
+			// Task failures normally settle inside the runners before escaping;
+			// anything reaching this boundary is logged here so it cannot die
+			// silently — the task row stays 'running' and surfaces after recovery.
+			console.error('Scheduler task body escaped with an error', {
+				taskId: task.task_id,
+				kind: task.kind,
+				error,
+			})
+		})
 		.finally(() => {
 			host.running.delete(done)
 			if (host.inflight.get(task.task_id)?.runId === runId) {

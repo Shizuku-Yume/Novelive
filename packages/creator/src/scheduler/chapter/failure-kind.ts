@@ -37,26 +37,3 @@ export function issueKindOf(value: unknown): IssueKind | undefined {
 		? (value as IssueKind)
 		: undefined
 }
-
-/**
- * Pre-structured runs only have the scheduler error type and the formatted
- * `[code] …` message; classify those once at the boundary. Runs written
- * after this change carry `meta.errorKind` and never reach this fallback.
- */
-export function legacyFailureKind(failure: {
-	error_type: string | null
-	error_message: string | null
-}): IssueKind {
-	const type = failure.error_type
-	if (
-		type === 'budget_paused' ||
-		type === 'portrait_framing' ||
-		type === 'matting_unavailable' ||
-		type === 'reasoning_limit' ||
-		type === 'moderation' ||
-		type === 'placeholder'
-	)
-		return type
-	const match = /^\[([a-z_]+)\] /.exec(failure.error_message ?? '')?.[1]
-	return issueKindOf(match) ?? 'unknown'
-}

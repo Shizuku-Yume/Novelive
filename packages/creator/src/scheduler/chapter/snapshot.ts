@@ -4,7 +4,7 @@ import type {
 	ProductionChapter,
 	ProductionSnapshot,
 } from '../../contract/production'
-import { issueKindOf, legacyFailureKind } from './failure-kind'
+import { issueKindOf } from './failure-kind'
 import type { SchedulerHost } from './host'
 import { work } from './state'
 import { type PauseReason, type RunLogEntry, shownStep } from './types'
@@ -161,7 +161,7 @@ function chapterIssue(
 	)
 	if (failure?.error_message) {
 		return {
-			kind: issueKindOf(failure.meta_kind) ?? legacyFailureKind(failure),
+			kind: issueKindOf(failure.meta_kind) ?? 'unknown',
 			detail: failure.error_message,
 		}
 	}

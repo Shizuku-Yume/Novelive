@@ -68,7 +68,13 @@ export function transaction(db: DatabaseSync, body: () => void) {
 		body()
 		db.exec('COMMIT')
 	} catch (error) {
-		db.exec('ROLLBACK')
+		// Main error propagates via the rethrow below; this cleanup only rolls
+		// back the open transaction. A failing rollback must not mask it.
+		try {
+			db.exec('ROLLBACK')
+		} catch (rollbackError) {
+			console.error('Transaction rollback failed', rollbackError)
+		}
 		throw error
 	}
 }

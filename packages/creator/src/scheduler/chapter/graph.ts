@@ -1,4 +1,3 @@
-import { spriteFrameIssue } from '../../pipeline/art/check'
 import type { SchedulerHost } from './host'
 import { requeueWork, setWork, transact } from './state'
 import { basePlaceholderIssue, type ChapterLink, type TaskRow } from './types'
@@ -49,16 +48,17 @@ export function requeueRecoverablePlaceholders(
 		recovery: string
 	}>(
 		`WITH RECURSIVE placeholders AS (
-			SELECT i.task_id, i.ref_id, a.base_key, r.error_message
+			SELECT i.task_id, i.ref_id, a.base_key, r.error_message,
+				json_extract(r.meta, '$.errorKind') AS error_kind
 			FROM task i JOIN run r ON r.run_id = i.run_id
 			JOIN asset a ON a.work_id = i.work_id AND a.asset_key = i.ref_id
 			WHERE i.work_id = ? AND i.kind = 'image' AND i.status = 'done'
 				AND i.error_type = 'placeholder' AND r.error_type = 'placeholder' AND a.status = 'placeholder'
 		), repair(task_id, ref_id, recovery) AS (
 			SELECT i.task_id, i.ref_id,
-				CASE WHEN i.error_message = ? THEN 'portrait_framing' ELSE 'placeholder' END
+				CASE WHEN i.error_kind = 'portrait_framing' THEN 'portrait_framing' ELSE 'placeholder' END
 			FROM placeholders i
-			WHERE (i.error_message LIKE '[reasoning_limit] %' OR i.error_message = ?)
+			WHERE i.error_kind IN ('portrait_framing', 'reasoning_limit')
 				AND EXISTS (SELECT 1 FROM task_dep d JOIN task c ON c.task_id = d.task_id
 					WHERE d.depends_on = i.task_id AND d.soft = 0 AND c.kind = 'chapter')
 			UNION
@@ -67,8 +67,6 @@ export function requeueRecoverablePlaceholders(
 		)
 		SELECT task_id, ref_id, recovery FROM repair`,
 		workId,
-		spriteFrameIssue,
-		spriteFrameIssue,
 		basePlaceholderIssue,
 	)
 	if (images.length === 0) return false

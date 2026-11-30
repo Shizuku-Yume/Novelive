@@ -71,6 +71,7 @@ export type DrawContext = {
 	resumingBudget?: boolean
 	replacePlaceholder?: boolean
 	framingRecovery?: string
+	candidateCount?: number
 	signal: AbortSignal
 }
 const basePlaceholderIssue = '基准图没画成，差分改用占位图'
@@ -872,7 +873,8 @@ export class ChapterScheduler {
 			slots -= task.weight
 			this.launch(
 				task,
-				() => this.runImage(task, task.base_status === 'placeholder'),
+				() =>
+					this.runImage(task, task.base_status === 'placeholder', task.weight),
 				task.weight,
 			)
 		}
@@ -1165,7 +1167,11 @@ export class ChapterScheduler {
 		}
 	}
 
-	private async runImage(task: TaskRow, basePlaceholder: boolean) {
+	private async runImage(
+		task: TaskRow,
+		basePlaceholder: boolean,
+		candidateCount: number,
+	) {
 		const asset = this.get<{ kind: DrawJob['kind']; base_key: string | null }>(
 			'SELECT kind, base_key FROM asset WHERE work_id = ? AND asset_key = ?',
 			task.work_id,
@@ -1193,6 +1199,7 @@ export class ChapterScheduler {
 									task.error_type === 'placeholder' ||
 									task.error_type === 'portrait_framing',
 								framingRecovery: task.framingRecovery,
+								candidateCount,
 								signal,
 							}),
 		)

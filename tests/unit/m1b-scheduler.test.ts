@@ -950,17 +950,43 @@ test('hot-reloading imageConcurrency from 1 to 2 keeps an in-flight base weight 
 		],
 	})
 	worker.saved.add('hero/base')
+	const drawCounts = new Map<string, number | undefined>()
+	const originalDraw = worker.draw.bind(worker)
+	vi.spyOn(worker, 'draw').mockImplementation((job, context) => {
+		drawCounts.set(job.assetId, context.candidateCount)
+		return originalDraw(job, context)
+	})
+	const isDrawnGate = Promise.withResolvers<void>()
+	const originalIsDrawn = worker.isDrawn.bind(worker)
+	vi.spyOn(worker, 'isDrawn').mockImplementation(async (id, job) => {
+		if (job.assetId === 'cg-first') await isDrawnGate.promise
+		return originalIsDrawn(id, job)
+	})
 	worker.hold('draw:cg-first')
 	worker.hold('draw:hero/happy')
 	const target = open(worker, 1)
 	target.start(workId, ['ch1'])
 	target.confirmVisual(workId)
-	await expect.poll(() => worker.calls).toContain('draw:cg-first')
+	await expect
+		.poll(
+			() =>
+				row<{ status: string }>(
+					"SELECT status FROM task WHERE ref_id = 'cg-first'",
+				)?.status,
+		)
+		.toBe('running')
 	expect(worker.calls).not.toContain('draw:hero/happy')
 
+	// Raise concurrency before cg-first reaches worker.draw: cg-first must
+	// still receive candidateCount=1 matching its reserved slot weight while
+	// hero/happy launches into the second slot.
 	target.setImageConcurrency(2)
 	await expect.poll(() => worker.calls).toContain('draw:hero/happy')
+	isDrawnGate.resolve()
+	await expect.poll(() => worker.calls).toContain('draw:cg-first')
 	expect(worker.maxDrawing).toBe(2)
+	expect(drawCounts.get('cg-first')).toBe(1)
+	expect(drawCounts.get('hero/happy')).toBe(1)
 
 	worker.release('draw:cg-first')
 	worker.release('draw:hero/happy')

@@ -312,6 +312,7 @@ export class ArtProduction {
 		cg?: CgReferences,
 		replacePlaceholder = false,
 		framingRecovery?: string,
+		candidateCount?: number,
 	): Promise<ImageJobResult> {
 		const pending = this.pendingDraws.get(job.assetId)
 		if (pending) return pending
@@ -322,6 +323,7 @@ export class ArtProduction {
 			undefined,
 			replacePlaceholder,
 			framingRecovery,
+			candidateCount,
 		).finally(() => this.pendingDraws.delete(job.assetId))
 		this.pendingDraws.set(job.assetId, task)
 		return task
@@ -527,6 +529,7 @@ export class ArtProduction {
 		redraw?: { path: string; instruction?: string },
 		replacePlaceholder = false,
 		framingRecovery?: string,
+		candidateCount?: number,
 	): Promise<ImageJobResult> {
 		const signal = this.options.signal
 		signal?.throwIfAborted()
@@ -680,7 +683,15 @@ export class ArtProduction {
 			redraw ? undefined : framingRecovery,
 			redraw || !baseAsset
 				? 1
-				: Math.min(2, Math.max(1, this.options.image.concurrency)),
+				: Math.min(
+						2,
+						Math.max(
+							1,
+							candidateCount === undefined
+								? this.options.image.concurrency
+								: Math.min(candidateCount, this.options.image.concurrency),
+						),
+					),
 			entry.id,
 		).catch((error: unknown) => {
 			if (!(error instanceof MattingUnavailableError)) throw error

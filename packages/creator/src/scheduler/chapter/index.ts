@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import type {
 	ImageJobResult,
 	ImageQueueItem,
@@ -327,6 +327,7 @@ export class ChapterScheduler {
 	private readonly slot?: SchedulerOptions['slot']
 	private readonly imageBudget?: SchedulerOptions['imageBudget']
 	private readonly runPolicy?: SchedulerOptions['runPolicy']
+	private readonly statements = new Map<string, StatementSync>()
 	private disposed = false
 
 	constructor(
@@ -795,12 +796,15 @@ export class ChapterScheduler {
 	private nextChapter(workId: string) {
 		// Until the first chapter is published, nothing past it runs: the creator may stop at confirm point 2.
 		const candidates = this.all<TaskRow & { prioritized: number }>(
-			`SELECT t.*, c.prioritized FROM task t
+			`WITH first AS MATERIALIZED (
+				SELECT m.ord, EXISTS (SELECT 1 FROM chapter f WHERE f.work_id = ?1 AND f.ord = m.ord
+					AND f.user_state = 'published') AS published
+				FROM (SELECT MIN(ord) AS ord FROM chapter WHERE work_id = ?1) m
+			)
+			SELECT t.*, c.prioritized FROM first, task t
 			JOIN chapter c ON c.work_id = t.work_id AND c.chapter_id = t.ref_id
-			WHERE t.work_id = ? AND t.kind = 'chapter' AND t.status = 'queued' AND t.phase <> 'await_draw'
-			AND (c.ord = (SELECT MIN(ord) FROM chapter WHERE work_id = t.work_id)
-				OR EXISTS (SELECT 1 FROM chapter f WHERE f.work_id = t.work_id AND f.user_state = 'published'
-					AND f.ord = (SELECT MIN(ord) FROM chapter WHERE work_id = t.work_id)))
+			WHERE t.work_id = ?1 AND t.kind = 'chapter' AND t.status = 'queued' AND t.phase <> 'await_draw'
+			AND (c.ord = first.ord OR first.published)
 			ORDER BY t.priority DESC, c.ord`,
 			workId,
 		)
@@ -1819,15 +1823,24 @@ export class ChapterScheduler {
 		transaction(this.db, body)
 	}
 
+	private statement(sql: string) {
+		let statement = this.statements.get(sql)
+		if (!statement) {
+			statement = this.db.prepare(sql)
+			this.statements.set(sql, statement)
+		}
+		return statement
+	}
+
 	private exec(sql: string, ...params: SQLInputValue[]) {
-		return this.db.prepare(sql).run(...params)
+		return this.statement(sql).run(...params)
 	}
 
 	private get<T = unknown>(sql: string, ...params: SQLInputValue[]) {
-		return this.db.prepare(sql).get(...params) as T | undefined
+		return this.statement(sql).get(...params) as T | undefined
 	}
 
 	private all<T>(sql: string, ...params: SQLInputValue[]) {
-		return this.db.prepare(sql).all(...params) as T[]
+		return this.statement(sql).all(...params) as T[]
 	}
 }

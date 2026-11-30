@@ -1012,6 +1012,11 @@ export async function directChapterArt(
 	const nonExplicitPrompt = loadPrompt('art.director-non-explicit')
 	const model = buildTextModel(options.main)
 	const execution = options.execution
+	const batchAbort = new AbortController()
+	const parentSignal = options.signal ?? execution?.signal
+	const signal = parentSignal
+		? AbortSignal.any([parentSignal, batchAbort.signal])
+		: batchAbort.signal
 	const stream = createTextStream({
 		fetch: options.fetch,
 		...(execution ? { execution, retryOwner: 'transport' as const } : {}),
@@ -1023,13 +1028,13 @@ export async function directChapterArt(
 				stream(current, context, {
 					...streamOptions,
 					apiKey: options.main.apiKey,
-					signal: options.signal,
+					signal,
 					...(execution ? { execution } : {}),
 				} as Parameters<typeof stream>[2]),
 			),
 		apiKey: options.main.apiKey,
 		...(options.db !== undefined ? { db: options.db } : {}),
-		...(options.signal !== undefined ? { signal: options.signal } : {}),
+		signal,
 		...(execution
 			? {
 					policy: {
@@ -1128,7 +1133,7 @@ export async function directChapterArt(
 
 		let result = await runAttempt(false)
 		if (result.status === 'policy_blocked') {
-			options.signal?.throwIfAborted()
+			signal.throwIfAborted()
 			result = await runAttempt(true)
 		}
 		if (result.status === 'policy_blocked' || result.status === 'escalated') {
@@ -1171,11 +1176,28 @@ export async function directChapterArt(
 		}
 	}
 
-	options.signal?.throwIfAborted()
-	const runs = await Promise.all(
-		scenes.map((scene, index) => lanes.run(() => directScene(scene, index))),
+	signal.throwIfAborted()
+	const settled = await Promise.allSettled(
+		scenes.map((scene, index) =>
+			lanes.run(
+				async () => {
+					try {
+						return await directScene(scene, index)
+					} catch (error) {
+						batchAbort.abort(error)
+						throw error
+					}
+				},
+				{ signal },
+			),
+		),
 	)
-	options.signal?.throwIfAborted()
+	batchAbort.signal.throwIfAborted()
+	signal.throwIfAborted()
+	const runs = settled.map((result) => {
+		if (result.status === 'rejected') throw result.reason
+		return result.value
+	})
 
 	// Chapter compile-gate failures invalidate only the offending scene runs
 	// (never healthy siblings, and never budget/cancellation errors) so a retry

@@ -5,11 +5,13 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { Button, IconButton } from '../../components/Button'
 import { Chip, SectionLabel } from '../../components/Card'
 import { Banner, Drawer, RadioGroup } from '../../components/Extended'
+import { ErrorNotice } from '../../components/Feedback'
 import { Field, Textarea } from '../../components/Form'
 import { Modal } from '../../components/Modal'
 import { EmptyState } from '../../components/Page'
 import { useToast } from '../../components/Toast'
 import { formatAssetLabel } from '../../format/asset'
+import { humanizeError } from '../../format/errors'
 import { i18n, msg, scoped } from '../../i18n'
 import {
 	type AssetLabelInfo,
@@ -54,8 +56,11 @@ function parseJson(value: unknown): unknown {
 	if (typeof value !== 'string') return value
 	try {
 		return JSON.parse(value)
-	} catch {
-		return value
+	} catch (error) {
+		// JSON.parse 只会因输入不是 JSON 抛 SyntaxError：说明这条历史值
+		// 本来就是普通文本，原样返回；其他异常照常传播。
+		if (error instanceof SyntaxError) return value
+		throw error
 	}
 }
 
@@ -202,6 +207,10 @@ export function EditorPanels({
 }: EditorPanelsProps) {
 	const toast = useToast()
 	const [history, setHistory] = useState<HistoryEntry[]>([])
+	const [historyError, setHistoryError] = useState<{
+		text: string
+		detail?: string
+	} | null>(null)
 	const [scope, setScope] = useState<'chapter' | 'work'>('chapter')
 	const [ruleText, setRuleText] = useState('')
 
@@ -209,13 +218,18 @@ export function EditorPanels({
 		if (!historyOpen) return
 		let active = true
 		setHistory([])
+		setHistoryError(null)
 		void revision
 		void window.novelive
 			.call('editor.history', { workId, chapterId })
 			.promise.then((result) => {
 				if (active) setHistory(result.entries)
 			})
-			.catch(() => {})
+			.catch((cause: unknown) => {
+				if (!active) return
+				const humanized = humanizeError(cause)
+				setHistoryError({ text: humanized.message, detail: humanized.detail })
+			})
 		return () => {
 			active = false
 		}
@@ -315,43 +329,53 @@ export function EditorPanels({
 				width={380}
 			>
 				<section aria-label={t('修改历史')} className="editor-history-list">
-					{history.length ? (
-						history.map((entry) => {
-							const target = historyTarget(entry, assetInfo)
-							const previous = historyValue(entry, 'previous', context)
-							const next = historyValue(entry, 'next', context)
-							return (
-								<div key={entry.id} className="glass-panel editor-history-card">
-									<div className="editor-history-desc">
-										{t(originLabel[entry.origin] ?? msg('其他'))}
-										{' · '}
-										{t(kindLabel[entry.kind] ?? msg('修改'))}
+					{historyError && (
+						<ErrorNotice
+							message={historyError.text}
+							detail={historyError.detail}
+						/>
+					)}
+					{!historyError && history.length
+						? history.map((entry) => {
+								const target = historyTarget(entry, assetInfo)
+								const previous = historyValue(entry, 'previous', context)
+								const next = historyValue(entry, 'next', context)
+								return (
+									<div
+										key={entry.id}
+										className="glass-panel editor-history-card"
+									>
+										<div className="editor-history-desc">
+											{t(originLabel[entry.origin] ?? msg('其他'))}
+											{' · '}
+											{t(kindLabel[entry.kind] ?? msg('修改'))}
+										</div>
+										<div className="editor-history-meta">
+											{formatHistoryTime(entry.at)}
+											{target ? ` · ${target}` : ''}
+										</div>
+										{previous !== null && (
+											<del className="editor-history-old">{previous}</del>
+										)}
+										{next !== null && (
+											<ins className="editor-history-new">{next}</ins>
+										)}
+										{undoTargetId === entry.id && onUndo ? (
+											<Button
+												size="sm"
+												variant="ghost"
+												icon={Undo2}
+												disabled={disabled}
+												onClick={onUndo}
+											>
+												{t('撤销这一步')}
+											</Button>
+										) : null}
 									</div>
-									<div className="editor-history-meta">
-										{formatHistoryTime(entry.at)}
-										{target ? ` · ${target}` : ''}
-									</div>
-									{previous !== null && (
-										<del className="editor-history-old">{previous}</del>
-									)}
-									{next !== null && (
-										<ins className="editor-history-new">{next}</ins>
-									)}
-									{undoTargetId === entry.id && onUndo ? (
-										<Button
-											size="sm"
-											variant="ghost"
-											icon={Undo2}
-											disabled={disabled}
-											onClick={onUndo}
-										>
-											{t('撤销这一步')}
-										</Button>
-									) : null}
-								</div>
-							)
-						})
-					) : (
+								)
+							})
+						: null}
+					{!historyError && !history.length && (
 						<EmptyState
 							icon={History}
 							title={t('还没有修改')}

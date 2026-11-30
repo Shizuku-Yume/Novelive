@@ -42,7 +42,6 @@ export function useEditorDeepLink({
 	deepLinkRef.current = { sceneIndex, line, dirty, draft, scene }
 	const chooseSceneRef = useRef(chooseScene)
 	chooseSceneRef.current = chooseScene
-	// biome-ignore lint/correctness/useExhaustiveDependencies: state setters 是稳定引用，依赖保持与原内联效果一致
 	useEffect(() => {
 		if (!opening || !chapter) return
 		const current = deepLinkRef.current
@@ -82,5 +81,5 @@ export function useEditorDeepLink({
 				}
 			}
 		}
-	}, [sceneIdParam, lineIdParam, opening, chapter])
+	}, [sceneIdParam, lineIdParam, opening, chapter, setLine, setPosition])
 }

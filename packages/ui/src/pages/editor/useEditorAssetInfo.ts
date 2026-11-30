@@ -3,18 +3,21 @@ import {
 	type AssetLabelInfo,
 	assetLabelInfoFromBible,
 } from '../../format/asset'
+import { toPageError } from './page-error'
 import type { EditorOpening } from './types'
 
 export function useEditorAssetInfo({
 	id,
 	workVolumeId,
 	opening,
+	setError,
 }: {
 	id: string
 	workVolumeId: string | undefined
 	opening: EditorOpening | undefined
+	setError(error: { text: string; detail?: string } | null): void
 }) {
-	// --- 设定集素材名（拿不到时静默退回speakerNames，编辑器不阻塞） ---
+	// --- 设定集素材名：speakerNames 始终可用，设定集名称在其之上叠加 ---
 	const [bibleNames, setBibleNames] = useState<AssetLabelInfo | null>(null)
 	const bibleKeyRef = useRef('')
 	useEffect(() => {
@@ -32,10 +35,10 @@ export function useEditorAssetInfo({
 		})
 		pending.promise.then(
 			(bible) => setBibleNames(assetLabelInfoFromBible(bible)),
-			() => {},
+			(cause) => setError(toPageError(cause)),
 		)
 		return () => pending.cancel()
-	}, [id, workVolumeId])
+	}, [id, workVolumeId, setError])
 	const assetInfo = useMemo<AssetLabelInfo>(
 		() => ({
 			...(bibleNames ?? {}),

@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { scoped } from '../../i18n'
-import type { EditorOpening, EditorPageOutlet } from './types'
 import type { SentenceLine } from './sentence-lines'
+import type { EditorOpening, EditorPageOutlet } from './types'
 
 const t = scoped('editor')
 

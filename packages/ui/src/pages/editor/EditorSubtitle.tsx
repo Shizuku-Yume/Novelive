@@ -1,7 +1,7 @@
 import type { CommandOutput } from '@novelive/creator/contract'
 import { ChevronRight, Info } from 'lucide-react'
-import { CompactSelect } from '../../components/Form'
 import { Tooltip } from '../../components/Extended'
+import { CompactSelect } from '../../components/Form'
 import { formatChapterLabel, formatSceneLabel } from '../../format/chapter'
 import { scoped } from '../../i18n'
 

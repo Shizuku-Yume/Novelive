@@ -144,6 +144,7 @@ export function useEditorPage() {
 		id,
 		workVolumeId,
 		opening,
+		setError,
 	})
 
 	useEditorAgentSync({
@@ -216,7 +217,6 @@ export function useEditorPage() {
 		setDraft,
 		setUndoLines,
 		setProposal,
-		setRefresh,
 		setPreview,
 	})
 

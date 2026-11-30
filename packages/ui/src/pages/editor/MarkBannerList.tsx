@@ -1,7 +1,6 @@
 import type { CommandOutput } from '@novelive/creator/contract'
 import { MarkProposalBanner } from './MarkProposalBanner'
 
-
 type Opening = CommandOutput<'editor.open'>
 type Chapter = Opening['chapter']
 type EditTarget = {

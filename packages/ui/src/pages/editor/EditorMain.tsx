@@ -7,14 +7,14 @@ import { type AssetLabelInfo, speakerDisplayName } from './display'
 import { EditorStage } from './EditorStage'
 import { LocalizedError } from './page-error'
 import { SceneImages } from './SceneImages'
+import { ScriptPanel } from './ScriptPanel'
+import { SourcePanel } from './SourcePanel'
 import {
 	buildParagraphFirstLine,
-	sceneAssets,
 	type StageSnapshot,
+	sceneAssets,
 } from './scene-assets'
-import { ScriptPanel } from './ScriptPanel'
 import type { SentenceLine } from './sentence-lines'
-import { SourcePanel } from './SourcePanel'
 
 const t = scoped('editor')
 

@@ -39,7 +39,6 @@ export function useEditorPreview({
 	assetInfoRef,
 	setError,
 }: EditorPreviewParams) {
-	// biome-ignore lint/correctness/useExhaustiveDependencies: refs 与 setError 是稳定引用，依赖保持与原内联效果一致
 	useEffect(() => {
 		const stage = stageRef.current
 		if (!preview || paused || !opening || !stage || !scene) return
@@ -117,5 +116,17 @@ export function useEditorPreview({
 			},
 		).catch(fail)
 		return () => abort.abort()
-	}, [preview, paused, opening, scene, sceneIndex, draft])
+	}, [
+		preview,
+		paused,
+		opening,
+		scene,
+		sceneIndex,
+		draft,
+		stageRef,
+		previewStartLineRef,
+		liveBeatLineRef,
+		assetInfoRef,
+		setError,
+	])
 }

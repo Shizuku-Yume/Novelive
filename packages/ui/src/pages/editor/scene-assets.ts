@@ -195,7 +195,7 @@ export function buildParagraphFirstLine(
 		}
 		pendingSources = []
 	}
-	// Fallback: any scene.sourceIds not yet mapped point to the first sentence line.
+	// 还没映射到具体句子的原文段落定位到本场第一句：跳转至少落到场景开头。
 	if (sceneSourceIds && firstSentenceLine) {
 		for (const id of sceneSourceIds) {
 			if (!(id in map)) map[id] = firstSentenceLine
@@ -315,7 +315,7 @@ export function stageSnapshotAtLine(
 			if (index === sceneIndex) break
 		}
 	} else {
-		// Fallback: scan directives in the target scene up to lineNumber.
+		// 剧本还在编辑、编译不过时改为直接扫描指令行，舞台照常反映已写下的指令。
 		const lines = target.nvs.split(/\r\n?|\n/)
 		for (let i = 0; i < Math.min(lineNumber, lines.length); i++) {
 			const raw = lines[i].trim()

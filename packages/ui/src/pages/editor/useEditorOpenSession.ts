@@ -60,6 +60,8 @@ export function useEditorOpenSession({
 		undoEditsRef.current = []
 		setRedoStack([])
 		setEditedLineIds(new Set())
+		// 清理路径：会话随章节切换/卸载结束，close 失败不代表编辑数据有误
+		// （主错误已经在打开/编辑路径上传播），只需留下日志。
 		const close = (value: EditorOpening) =>
 			window.novelive
 				.call('editor.close', {
@@ -67,7 +69,9 @@ export function useEditorOpenSession({
 					chapterId,
 					editorId: value.editorId,
 				})
-				.promise.catch(() => {})
+				.promise.catch((error: unknown) => {
+					console.error('novelive: unable to close editor session', error)
+				})
 		void window.novelive
 			.call('editor.open', { workId: id, chapterId })
 			.promise.then((value) => {

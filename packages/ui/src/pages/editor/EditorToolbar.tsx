@@ -1,6 +1,6 @@
 import {
-	BookOpen,
 	BookmarkPlus,
+	BookOpen,
 	History,
 	MoreHorizontal,
 	Play,

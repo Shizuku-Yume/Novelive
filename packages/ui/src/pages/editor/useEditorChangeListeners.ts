@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { scoped } from '../../i18n'
-import type { EditorPageError } from './page-error'
-import type { EditorChapter, EditorOpening } from './types'
+import { type EditorPageError, toPageError } from './page-error'
+import type { EditorOpening } from './types'
 
 const t = scoped('editor')
 
@@ -18,7 +18,6 @@ export function useEditorChangeListeners({
 	setDraft,
 	setUndoLines,
 	setProposal,
-	setRefresh,
 	setPreview,
 }: {
 	id: string
@@ -37,10 +36,8 @@ export function useEditorChangeListeners({
 	setDraft(value: string): void
 	setUndoLines(value: string[]): void
 	setProposal(value: undefined): void
-	setRefresh(update: (value: number) => number): void
 	setPreview(update: (value: number) => number): void
 }) {
-	// biome-ignore lint/correctness/useExhaustiveDependencies: state setters 是稳定引用，依赖保持与原内联效果一致
 	useEffect(() => {
 		if (!chapterId) return
 		const changed = (event: Event) => {
@@ -74,7 +71,7 @@ export function useEditorChangeListeners({
 							setUndoLines(fresh.undoLines)
 							setProposal(undefined)
 						})
-						.catch(() => setRefresh((value) => value + 1))
+						.catch((cause) => setError(toPageError(cause)))
 			}
 		}
 		const assetChanged = (event: Event) => {
@@ -104,7 +101,7 @@ export function useEditorChangeListeners({
 					)
 					setPreview((value) => (value ? value + 1 : value))
 				})
-				.catch(() => {})
+				.catch((cause) => setError(toPageError(cause)))
 		}
 		window.addEventListener('novelive:chapter-changed', changed)
 		window.addEventListener('novelive:asset-changed', assetChanged)
@@ -112,5 +109,18 @@ export function useEditorChangeListeners({
 			window.removeEventListener('novelive:chapter-changed', changed)
 			window.removeEventListener('novelive:asset-changed', assetChanged)
 		}
-	}, [id, chapterId, dirty, opening, sceneIndex])
+	}, [
+		id,
+		chapterId,
+		dirty,
+		opening,
+		sceneIndex,
+		setPendingRefresh,
+		setError,
+		setOpening,
+		setDraft,
+		setUndoLines,
+		setProposal,
+		setPreview,
+	])
 }

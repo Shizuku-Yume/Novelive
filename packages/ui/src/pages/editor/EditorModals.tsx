@@ -1,7 +1,7 @@
 import type { CommandOutput, RewriteProposal } from '@novelive/creator/contract'
 import type { RefObject } from 'react'
-import { scoped } from '../../i18n'
 import { formatParagraphLabel } from '../../format/chapter'
+import { scoped } from '../../i18n'
 import type { AssetLabelInfo } from './display'
 import { EditorPanels } from './EditorPanels'
 import { RewriteModal, SourceRewriteModal } from './RewriteModal'

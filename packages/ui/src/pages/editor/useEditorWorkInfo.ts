@@ -44,14 +44,14 @@ export function useEditorWorkInfo({
 				)
 				setWorkVolumeId(item?.project?.volumeId)
 			},
-			() => {
+			(cause) => {
 				setWorkEyebrow(undefined)
 				setWorkVolumeId(undefined)
+				setError(toPageError(cause))
 			},
 		)
 		return () => pending.cancel()
-	}, [id])
-	// biome-ignore lint/correctness/useExhaustiveDependencies: setError 是稳定的 state setter，依赖保持与原内联效果一致
+	}, [id, setError])
 	useEffect(() => {
 		const pending = window.novelive.call('production.playerStatus', {
 			workId: id,
@@ -74,7 +74,7 @@ export function useEditorWorkInfo({
 			},
 		)
 		return () => pending.cancel()
-	}, [id, chapterIdParam])
+	}, [id, chapterIdParam, setError])
 
 	return { workEyebrow, workVolumeId, workChapters }
 }

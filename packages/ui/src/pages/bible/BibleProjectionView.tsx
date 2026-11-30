@@ -1,0 +1,468 @@
+import {
+	ChevronRight,
+	CircleCheck,
+	CircleHelp,
+	Image as ImageIcon,
+	RefreshCw,
+} from 'lucide-react'
+import {
+	Button,
+	Chip,
+	CompactSelect,
+	Drawer,
+	EmptyState,
+	ErrorNotice,
+	IconButton,
+	LoadingState,
+	Modal,
+	Page,
+	ScrollArea,
+	Slider,
+	Spinner,
+	Tooltip,
+} from '../../components'
+import { scoped } from '../../i18n'
+import styles from './BiblePage.module.css'
+import {
+	type Bible,
+	type BibleEntry,
+	chapterText,
+	nameOrSlug,
+} from './bibleHelpers'
+import { Candidate } from './Candidate'
+import { CharacterAvatar, CharacterDetail } from './CharacterDetail'
+import { categories, icons } from './candidateHelpers'
+import { ForeshadowingView } from './ForeshadowingView'
+import { GlossaryTable } from './GlossaryTable'
+import { LocationCard } from './LocationCard'
+import { Occurrences } from './occurrences'
+import { RelationCard } from './RelationCard'
+import { StylesView } from './StylesView'
+import { TimelineView } from './TimelineView'
+import type { BibleProjectionData } from './useBibleProjection'
+
+const t = scoped('bible')
+
+/** 设定集页的纯渲染：全部状态与副作用由 useBibleProjection 提供。 */
+export function BibleProjectionView({
+	projection,
+	volumeId,
+	changeVolume,
+	refresh,
+}: {
+	projection: BibleProjectionData
+	volumeId: string
+	changeVolume(volume: string): void
+	refresh(): void
+}) {
+	const {
+		bible,
+		proposals,
+		category,
+		setCategory,
+		error,
+		busy,
+		candidatesOpen,
+		setCandidatesOpen,
+		focused,
+		setFocused,
+		preview,
+		setPreview,
+		chapterOrder,
+		chapterCutoff,
+		setChapterCutoff,
+		manualCutoff,
+		totalChapters,
+		volumeOptions,
+		eyebrow,
+		entries,
+		selected,
+		selectedCharacter,
+		resolvedAssets,
+		assetVersions,
+		regenKeys,
+		handleAskAgent,
+		handleRegen,
+		resolve,
+		countFor,
+		previewRegen,
+		previewVersion,
+		previewUrl,
+		setBrokenPreviewUrls,
+	} = projection
+
+	const label = t(categories.find(([key]) => key === category)?.[1] ?? '')
+	const occurrencesOf = (entry: BibleEntry) => (
+		<Occurrences entry={entry} chapterOrder={chapterOrder} />
+	)
+
+	return (
+		<Page
+			title={t('设定集')}
+			width={1200}
+			eyebrow={eyebrow}
+			actions={
+				<div className={styles.headerControls}>
+					<CompactSelect
+						aria-label={t('切换卷')}
+						value={volumeId}
+						onChange={changeVolume}
+						options={volumeOptions}
+						disabled={busy}
+					/>
+					<IconButton
+						icon={RefreshCw}
+						label={t('刷新')}
+						disabled={busy}
+						onClick={refresh}
+					/>
+					<div className={styles.cutoffControl}>
+						<Tooltip
+							text={t(
+								'只显示截至所选章节的设定；模型写第 N 章时也只会拿到这些设定',
+							)}
+						>
+							<button
+								type="button"
+								className={styles.cutoffHelp}
+								aria-label={t('章节筛选说明')}
+							>
+								<CircleHelp aria-hidden="true" size={16} strokeWidth={1.8} />
+							</button>
+						</Tooltip>
+						<span className={styles.cutoffLabel}>
+							{t('显示至第 {{chapter}} 章', { chapter: chapterCutoff })}
+						</span>
+						<Slider
+							aria-label={t('截至章节')}
+							value={chapterCutoff}
+							onChange={(value) => {
+								manualCutoff.current = true
+								setChapterCutoff(value)
+							}}
+							min={1}
+							max={totalChapters}
+						/>
+					</div>
+				</div>
+			}
+		>
+			<div className={styles.root}>
+				{error && <ErrorNotice error={error} />}
+				{!bible && !error && <LoadingState text={t('正在读取设定集…')} />}
+				{bible && (
+					<ScrollArea className={styles.scroll}>
+						<div className={styles.layout}>
+							<nav className={styles.nav} aria-label={t('设定分类')}>
+								{categories.map(([key, name]) => {
+									const Icon = icons[key]
+									return (
+										<button
+											type="button"
+											key={key}
+											className={styles.navItem}
+											aria-label={t(name)}
+											aria-pressed={category === key}
+											onClick={() => {
+												setCategory(key)
+												setFocused('')
+											}}
+										>
+											<Icon aria-hidden="true" size={17} strokeWidth={1.8} />
+											<span className={styles.navText}>{t(name)}</span>
+											<span className={styles.navCount}>{countFor(key)}</span>
+										</button>
+									)
+								})}
+							</nav>
+							<section
+								className={styles.content}
+								aria-label={t('设定集 · {{label}}', { label })}
+							>
+								<div className={styles.contentHead}>
+									<Chip
+										aria-expanded={candidatesOpen}
+										onClick={() => setCandidatesOpen(!candidatesOpen)}
+									>
+										{proposals.length
+											? t('候选与冲突 · {{length}} 项待处理', {
+													length: proposals.length,
+												})
+											: t('候选与冲突 · 暂无待处理')}
+										<ChevronRight
+											aria-hidden="true"
+											size={13}
+											strokeWidth={1.8}
+											className={styles.candidateChevron}
+										/>
+									</Chip>
+								</div>
+								<section
+									className={styles.entries}
+									aria-label={t('已登记内容')}
+								>
+									{entries.length === 0 &&
+										category !== 'timeline' &&
+										category !== 'foreshadowing' &&
+										category !== 'styles' &&
+										category !== 'glossary' && (
+											<EmptyState
+												card
+												icon={icons[category]}
+												text={t('暂无条目')}
+											/>
+										)}
+									{category === 'characters' && entries.length > 0 ? (
+										<div className={styles.characters}>
+											<div className={styles.characterList}>
+												{(entries as Bible['characters']).map((entry) => (
+													<button
+														type="button"
+														key={entry.id}
+														className={styles.characterItem}
+														aria-current={selected === entry || undefined}
+														onClick={() => setFocused(entry.id)}
+													>
+														<CharacterAvatar character={entry} size={32} />
+														<span className={styles.characterItemText}>
+															<span className={styles.characterName}>
+																{entry.name}
+															</span>
+															{entry.firstSeenChapter !== undefined && (
+																<span className={styles.characterSub}>
+																	{t('首次出场')}{' '}
+																	{chapterText(
+																		entry.firstSeenChapter,
+																		chapterOrder,
+																	)}
+																</span>
+															)}
+														</span>
+													</button>
+												))}
+											</div>
+											<div className={styles.cards}>
+												{selectedCharacter && (
+													<CharacterDetail
+														key={selectedCharacter.id}
+														character={selectedCharacter}
+														characters={bible.characters}
+														focused={focused === selectedCharacter.id}
+														occurrences={occurrencesOf(selectedCharacter)}
+														chapterCutoff={chapterCutoff}
+														chapterOrder={chapterOrder}
+														resolvedAssets={resolvedAssets}
+														assetVersions={assetVersions}
+														regenKeys={regenKeys}
+														onPreview={setPreview}
+														onRegen={(assetId, label) =>
+															void handleRegen(assetId, label)
+														}
+														onAskAgent={handleAskAgent}
+													/>
+												)}
+											</div>
+										</div>
+									) : null}
+									{category === 'relations' &&
+										(entries as Bible['relations']).map((entry) => (
+											<RelationCard
+												key={entry.id}
+												relation={entry}
+												characters={bible.characters}
+												focused={focused === entry.id}
+												chapterCutoff={chapterCutoff}
+												chapterOrder={chapterOrder}
+												occurrences={occurrencesOf(entry)}
+												onAskAgent={handleAskAgent}
+											/>
+										))}
+									{category === 'locations' &&
+										(entries as Bible['locations']).map((entry) => (
+											<LocationCard
+												key={entry.id}
+												location={entry}
+												focused={focused === entry.id}
+												chapterCutoff={chapterCutoff}
+												chapterOrder={chapterOrder}
+												resolvedAssets={resolvedAssets}
+												assetVersions={assetVersions}
+												regenKeys={regenKeys}
+												occurrences={occurrencesOf(entry)}
+												onPreview={setPreview}
+												onRegen={(assetId, label) =>
+													void handleRegen(assetId, label)
+												}
+												onAskAgent={handleAskAgent}
+											/>
+										))}
+									{category === 'timeline' && (
+										<TimelineView
+											entries={bible.timeline}
+											focused={focused}
+											chapterCutoff={chapterCutoff}
+											chapterOrder={chapterOrder}
+											renderOccurrences={occurrencesOf}
+											onAskAgent={handleAskAgent}
+										/>
+									)}
+									{category === 'foreshadowing' && (
+										<ForeshadowingView
+											entries={bible.foreshadowing}
+											focused={focused}
+											chapterCutoff={chapterCutoff}
+											chapterOrder={chapterOrder}
+											renderOccurrences={occurrencesOf}
+											onAskAgent={handleAskAgent}
+										/>
+									)}
+									{category === 'styles' && (
+										<StylesView
+											entries={bible.styles}
+											focused={focused}
+											chapterOrder={chapterOrder}
+											renderOccurrences={occurrencesOf}
+											onPreview={setPreview}
+											onAskAgent={handleAskAgent}
+										/>
+									)}
+									{category === 'glossary' && (
+										<GlossaryTable
+											entries={bible.glossary}
+											focused={focused}
+											chapterOrder={chapterOrder}
+											onAskAgent={handleAskAgent}
+										/>
+									)}
+								</section>
+							</section>
+						</div>
+					</ScrollArea>
+				)}
+			</div>
+
+			<Drawer
+				open={candidatesOpen}
+				title={t('候选与冲突')}
+				onClose={() => setCandidatesOpen(false)}
+				width={460}
+			>
+				<div className={styles.drawerBody}>
+					{!proposals.length && (
+						<p className={styles.drawerEmpty}>
+							<CircleCheck aria-hidden="true" size={14} strokeWidth={1.8} />
+							{t('暂无待确认候选')}
+						</p>
+					)}
+					{bible &&
+						proposals.map((proposal) => (
+							<Candidate
+								key={proposal.id}
+								proposal={proposal}
+								proposals={proposals}
+								bible={bible}
+								chapterOrder={chapterOrder}
+								busy={busy}
+								resolve={(id, reason) => void resolve(id, reason)}
+							/>
+						))}
+				</div>
+			</Drawer>
+
+			<Modal
+				open={preview !== null}
+				title={preview?.title ?? ''}
+				onClose={() => setPreview(null)}
+				width={520}
+				footer={
+					<div className={styles.lightboxFooterRow}>
+						<Button variant="ghost" onClick={() => setPreview(null)}>
+							{t('关闭')}
+						</Button>
+						{preview && preview.kind !== 'styleRef' && previewUrl ? (
+							<Button
+								variant="primary"
+								icon={RefreshCw}
+								loading={previewRegen}
+								onClick={() => {
+									if (
+										preview?.kind === 'expression' ||
+										preview?.kind === 'location'
+									)
+										void handleRegen(preview.assetId, preview.title)
+								}}
+							>
+								{t('重新生成')}
+							</Button>
+						) : null}
+					</div>
+				}
+			>
+				{preview ? (
+					<div className={styles.lightboxBody}>
+						<div
+							className={[
+								styles.lightboxStage,
+								preview.kind !== 'expression' && styles.lightboxStageWide,
+								!previewUrl &&
+									preview.kind !== 'styleRef' &&
+									styles.lightboxStageEmpty,
+							]
+								.filter(Boolean)
+								.join(' ')}
+							style={
+								preview.kind === 'styleRef'
+									? { background: `var(--cover-${preview.gradientIndex})` }
+									: undefined
+							}
+						>
+							{previewUrl ? (
+								<img
+									key={previewVersion}
+									className={styles.lightboxImg}
+									src={previewUrl}
+									alt={preview.title}
+									onError={() =>
+										setBrokenPreviewUrls((previous) => ({
+											...previous,
+											[previewUrl]: true,
+										}))
+									}
+								/>
+							) : preview.kind !== 'styleRef' ? (
+								<div className={styles.lightboxPlaceholder}>
+									<ImageIcon aria-hidden="true" size={40} strokeWidth={1.8} />
+									<p className={styles.lightboxCaption}>{preview.title}</p>
+									<Chip>{t('还没画')}</Chip>
+								</div>
+							) : null}
+							{previewRegen ? (
+								<div className={styles.shimmerOverlay}>
+									<span className={styles.shimmerContent}>
+										<Spinner size={14} />
+										<span className={`ink-shimmer ${styles.shimmerText}`}>
+											{t('正在生成…')}
+										</span>
+									</span>
+								</div>
+							) : null}
+						</div>
+						{preview.kind !== 'styleRef' && preview.description ? (
+							<p className={styles.muted}>{preview.description}</p>
+						) : null}
+						{preview.kind !== 'styleRef' && preview.subtitle ? (
+							<p className={styles.muted}>{preview.subtitle}</p>
+						) : null}
+						{preview.kind === 'location' && preview.variants?.length ? (
+							<div className={styles.lightboxChips}>
+								{preview.variants.map((variant) => (
+									<Chip key={variant.id}>{nameOrSlug(variant)}</Chip>
+								))}
+							</div>
+						) : null}
+					</div>
+				) : null}
+			</Modal>
+		</Page>
+	)
+}

@@ -1383,7 +1383,10 @@ wen: 兒此去江西，不知何时方回。
 		readCompareInput(dirB),
 	])
 	const sourceFile = join(workdir, 'sample-union.txt')
-	await writeFile(sourceFile, '第一回 開篇\n\n第一段。\n\n第二段。\n\n第三段。\n')
+	await writeFile(
+		sourceFile,
+		'第一回 開篇\n\n第一段。\n\n第二段。\n\n第三段。\n',
+	)
 	const seen: JudgePrompt[] = []
 	const echo: JudgeFn = async (prompt) => {
 		seen.push(prompt)
@@ -1486,9 +1489,9 @@ test('compareCore lists chapters lacking a script with reasons, excluded from ju
 	])
 	// The judge only ever saw ch0001.
 	expect(judgedChapters).toEqual(new Set(['ch0001']))
-	expect(result.pairwise.chapters.map((chapter) => chapter.chapterId)).toEqual(
-		['ch0001'],
-	)
+	expect(result.pairwise.chapters.map((chapter) => chapter.chapterId)).toEqual([
+		'ch0001',
+	])
 	// Win-rate denominators count judged chapters only: ch0002 inflates
 	// neither decided nor undecided.
 	for (const dimension of result.pairwise.byDimension) {

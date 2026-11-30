@@ -8,7 +8,6 @@
 
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isFsError } from '../../../packages/creator/src/fs-error'
 import type {
 	Character,
 	ForeshadowingEntry,
@@ -19,6 +18,7 @@ import type {
 	TimelineEntry,
 } from '@novelive/format/model'
 import { parseScript } from '@novelive/format/script'
+import { isFsError } from '../../../packages/creator/src/fs-error'
 import { parseTxt } from '../../../packages/creator/src/import/txt'
 import type {
 	ChapterPreview,

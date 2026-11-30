@@ -621,6 +621,29 @@ describe('agent event metrics', () => {
 		expect(art?.visualAuditFirstPassRate).toBeCloseTo(0.5)
 	})
 
+	test('reviewRoundsMean is null without review_round events, number with them', async () => {
+		const dbPath = createProjectDb({ agentTables: true })
+		insertAgentRun(dbPath, { id: 'ar1', stage: 'review', chapterId: 'ch1' })
+		insertAgentEvent(dbPath, {
+			runId: 'ar1',
+			seq: 1,
+			kind: 'finish',
+			payload: { ok: true, first: true },
+		})
+		// A review run with no review_round events: reviewRoundsMean is null
+		// (no re-review rounds occurred), not zero.
+		const first = await run({ samples: [sampleInput()] })
+		expect(
+			first.report.samples.yesou.byStage.review?.reviewRoundsMean,
+		).toBeNull()
+
+		insertAgentEvent(dbPath, { runId: 'ar1', seq: 2, kind: 'review_round' })
+		const second = await run({ samples: [sampleInput()] })
+		expect(
+			second.report.samples.yesou.byStage.review?.reviewRoundsMean,
+		).toBeCloseTo(1)
+	})
+
 	test('unknown event kinds are ignored', async () => {
 		const dbPath = createProjectDb({ agentTables: true })
 		insertAgentRun(dbPath, { id: 'ar1', stage: 'writing', chapterId: 'ch1' })

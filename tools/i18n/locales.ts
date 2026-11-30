@@ -223,18 +223,14 @@ Reply with one JSON object mapping every input string to its translation, and no
 			}),
 		},
 	)
-	let body: {
+	const responseText = await response.text()
+	if (!response.ok)
+		throw new Error(
+			`${locale}/${ns}: HTTP ${response.status} ${responseText.slice(0, 500)}`,
+		)
+	const body = JSON.parse(responseText) as {
 		choices?: { message: { content: string } }[]
 		usage?: { total_tokens?: number }
-	}
-	try {
-		body = (await response.json()) as typeof body
-	} catch (error) {
-		// A non-JSON error body from the relay is expected on HTTP failures;
-		// the HTTP status check below reports it. Parse errors on a 2xx
-		// response propagate through the same throw.
-		if (!(error instanceof SyntaxError) || response.ok) throw error
-		body = {}
 	}
 	const usage = process.env.NL_USAGE_CSV
 	if (usage)
@@ -243,7 +239,6 @@ Reply with one JSON object mapping every input string to its translation, and no
 			`${new Date().toISOString().slice(0, 10)},${model},1,${body.usage?.total_tokens ?? ''},0,M5 locales ${locale}/${ns}\n`,
 			{ flag: 'a' },
 		)
-	if (!response.ok) throw new Error(`${locale}/${ns}: HTTP ${response.status}`)
 	const text = body.choices?.[0]?.message.content ?? ''
 	const parsed = JSON.parse(
 		text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1),

@@ -106,9 +106,7 @@ if (
 		if (!isFsError(error, 'ENOENT')) throw error
 		entries = []
 	}
-	const roots = entries
-		.filter((name) => name.startsWith(`${platform}-`))
-		.sort()
+	const roots = entries.filter((name) => name.startsWith(`${platform}-`)).sort()
 	if (roots.length === 0) {
 		console.error(`No packaged output under ${dist} for ${platform}`)
 		process.exit(1)

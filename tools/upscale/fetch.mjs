@@ -45,9 +45,7 @@ export async function fetchUpscale(platform = process.platform) {
 		// A missing or checksum-mismatched cached binary is the expected
 		// cache-miss case that falls through to downloading; any other read
 		// error propagates.
-		if (
-			!(isFsError(error, 'ENOENT') || error.message === 'sha256 不匹配')
-		)
+		if (!(isFsError(error, 'ENOENT') || error.message === 'sha256 不匹配'))
 			throw error
 	}
 	const response = await fetch(entry.url)

@@ -6,9 +6,9 @@
  */
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { isFsError } from '../../../packages/creator/src/fs-error'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { isFsError } from '../../../packages/creator/src/fs-error'
 import type { SampleDefinition } from '../types'
 
 const SAMPLES_FILE = new URL('../samples.json', import.meta.url)

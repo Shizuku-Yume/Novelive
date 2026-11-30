@@ -142,15 +142,15 @@ runWallClockMs: number
 
 Agent 指标（来自 `agent_run`/`agent_event` 表；**旧管线没有这两张表，全部为 null**，null 表示"该管线产不出此指标"，不是 0）：
 
-| 字段                       | 定义                                                     | 来源事件                      |
-| -------------------------- | -------------------------------------------------------- | ----------------------------- |
-| `firstPassRate`            | 首次提交即被接受的 finish / 全部 finish 提交             | `finish {ok, first}`          |
-| `verifyRejectionRate`      | verify 退回项 / 全部 verify 判定项                       | `verify {accepted, rejected}` |
-| `repairTurnsMean`          | 每 run 平均修复轮数（schema 无效或 verify 退回的重提交） | `repair`                      |
-| `reviewIssuesBySeverity`   | 审稿问题数 `{blocker, major, minor}`                     | `review_issue {severity}`     |
-| `revisionFixRate`          | 复核判 `fixed` / 进入复核的返修项                        | `verify_fix {verdict}`        |
-| `reviewRoundsMean`         | 每 run 平均复核轮数                                      | `review_round`                |
-| `visualAuditFirstPassRate` | 视觉审核首轮通过 / 全部首轮审核                          | `visual_audit {firstPass}`    |
+| 字段                       | 定义                                                                                  | 来源事件                      |
+| -------------------------- | ------------------------------------------------------------------------------------- | ----------------------------- |
+| `firstPassRate`            | 首次提交即被接受的 finish / 全部 finish 提交                                          | `finish {ok, first}`          |
+| `verifyRejectionRate`      | verify 退回项 / 全部 verify 判定项                                                    | `verify {accepted, rejected}` |
+| `repairTurnsMean`          | 每 run 平均修复轮数（schema 无效或 verify 退回的重提交）                              | `repair`                      |
+| `reviewIssuesBySeverity`   | 审稿问题数 `{blocker, major, minor}`                                                  | `review_issue {severity}`     |
+| `revisionFixRate`          | 复核判 `fixed` / 进入复核的返修项                                                     | `verify_fix {verdict}`        |
+| `reviewRoundsMean`         | 每 run 平均复核轮数；无任何 `review_round` 事件时为 null（表示未发生复核，而非 0 轮） | `review_round`                |
+| `visualAuditFirstPassRate` | 视觉审核首轮通过 / 全部首轮审核                                                       | `visual_audit {firstPass}`    |
 
 未知的 event kind 被忽略，schema 向前兼容。
 

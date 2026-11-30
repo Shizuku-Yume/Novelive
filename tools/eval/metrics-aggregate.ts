@@ -242,7 +242,9 @@ export function finalizeMetrics(
 		revisionFixRate:
 			counts.fixTotal > 0 ? counts.fixFixed / counts.fixTotal : null,
 		reviewRoundsMean:
-			counts.runs > 0 ? counts.reviewRounds / counts.runs : null,
+			counts.runs > 0 && counts.reviewRounds > 0
+				? counts.reviewRounds / counts.runs
+				: null,
 		visualAuditFirstPassRate:
 			counts.visualTotal > 0 ? counts.visualFirst / counts.visualTotal : null,
 		agentRateCounts: { ...counts },

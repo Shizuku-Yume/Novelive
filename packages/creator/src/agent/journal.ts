@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import type { InputLike, PromptRef, RunScope } from './kernel-types.js'
 
@@ -108,7 +108,18 @@ export type ReusedRun<O> = {
 }
 
 export class AgentRunJournal {
+	private readonly statements = new Map<string, StatementSync>()
+
 	constructor(private readonly db: DatabaseSync) {}
+
+	private statement(sql: string) {
+		let statement = this.statements.get(sql)
+		if (!statement) {
+			statement = this.db.prepare(sql)
+			this.statements.set(sql, statement)
+		}
+		return statement
+	}
 
 	/**
 	 * Insert the new running row. Any older `running` rows for the same scope
@@ -119,11 +130,11 @@ export class AgentRunJournal {
 		const workId = row.scope.workId
 		if (workId === undefined)
 			throw new Error('agent runs in the journal require scope.workId')
-		const insert = this.db.prepare(`INSERT INTO agent_run
+		const insert = this.statement(`INSERT INTO agent_run
 			(run_id, parent_run_id, workflow_id, reused_from_run_id, work_id, stage, scope_key, chapter_id, scene_id, asset_id,
 			 prompt_id, prompt_version, role, model, api, input_hash, status, started_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`)
-		const supersede = this.db.prepare(
+		const supersede = this.statement(
 			`UPDATE agent_run SET status = 'interrupted', ended_at = ?
 			 WHERE work_id = ? AND scope_key = ? AND status = 'running' AND run_id <> ?`,
 		)
@@ -158,11 +169,9 @@ export class AgentRunJournal {
 	}
 
 	parentWorkflowId(workId: string, parentRunId: string): string | undefined {
-		const row = this.db
-			.prepare(
-				'SELECT workflow_id FROM agent_run WHERE work_id = ? AND run_id = ?',
-			)
-			.get(workId, parentRunId)
+		const row = this.statement(
+			'SELECT workflow_id FROM agent_run WHERE work_id = ? AND run_id = ?',
+		).get(workId, parentRunId)
 		return row
 			? typeof row.workflow_id === 'string'
 				? row.workflow_id
@@ -171,39 +180,33 @@ export class AgentRunJournal {
 	}
 
 	finalize(runId: string, row: FinalRow) {
-		this.db
-			.prepare(
-				`UPDATE agent_run SET status = ?, result_json = ?, unresolved_json = ?,
+		this.statement(
+			`UPDATE agent_run SET status = ?, result_json = ?, unresolved_json = ?,
 				 usage_json = ?, reason = ?, ended_at = ? WHERE run_id = ?`,
-			)
-			.run(
-				row.status,
-				row.resultJson ?? null,
-				row.unresolvedJson ?? null,
-				row.usageJson ?? null,
-				row.reason ?? null,
-				row.endedAt,
-				runId,
-			)
+		).run(
+			row.status,
+			row.resultJson ?? null,
+			row.unresolvedJson ?? null,
+			row.usageJson ?? null,
+			row.reason ?? null,
+			row.endedAt,
+			runId,
+		)
 	}
 
 	recordEvent(runId: string, seq: number, kind: string, payload: unknown) {
-		this.db
-			.prepare(
-				`INSERT OR REPLACE INTO agent_event (run_id, seq, kind, payload_json, at)
+		this.statement(
+			`INSERT OR REPLACE INTO agent_event (run_id, seq, kind, payload_json, at)
 				 VALUES (?, ?, ?, ?, ?)`,
-			)
-			.run(runId, seq, kind, JSON.stringify(payload ?? {}), Date.now())
+		).run(runId, seq, kind, JSON.stringify(payload ?? {}), Date.now())
 	}
 
 	visibleEvidenceIds(runId: string): ReadonlySet<string> {
-		const rows = this.db
-			.prepare(
-				`SELECT DISTINCT evidence.value AS id
+		const rows = this.statement(
+			`SELECT DISTINCT evidence.value AS id
 			 FROM agent_event, json_each(payload_json, '$.visibleEvidenceIds') AS evidence
 			 WHERE run_id = ? AND kind = 'verify' AND evidence.type = 'text'`,
-			)
-			.all(runId)
+		).all(runId)
 		return new Set(
 			rows.flatMap(({ id }) => (typeof id === 'string' ? [id] : [])),
 		)
@@ -220,14 +223,12 @@ export class AgentRunJournal {
 		scopeKey: string,
 		inputHash: string,
 	): ReusedRun<O> | 'interrupted' | undefined {
-		const completed = this.db
-			.prepare(
-				`SELECT run_id, status, result_json, unresolved_json FROM agent_run
+		const completed = this.statement(
+			`SELECT run_id, status, result_json, unresolved_json FROM agent_run
 				 WHERE work_id = ? AND scope_key = ? AND input_hash = ? AND status IN ('ok','partial')
 				 AND reused_from_run_id IS NULL
 				 ORDER BY ended_at DESC LIMIT 1`,
-			)
-			.get(workId, scopeKey, inputHash) as
+		).get(workId, scopeKey, inputHash) as
 			| {
 					run_id: string
 					status: 'ok' | 'partial'
@@ -248,11 +249,9 @@ export class AgentRunJournal {
 					: [],
 			}
 		}
-		const running = this.db
-			.prepare(
-				`SELECT 1 FROM agent_run WHERE work_id = ? AND scope_key = ? AND status = 'running' LIMIT 1`,
-			)
-			.get(workId, scopeKey)
+		const running = this.statement(
+			`SELECT 1 FROM agent_run WHERE work_id = ? AND scope_key = ? AND status = 'running' LIMIT 1`,
+		).get(workId, scopeKey)
 		return running ? 'interrupted' : undefined
 	}
 
@@ -263,12 +262,10 @@ export class AgentRunJournal {
 	 * what it read can no longer be checked.
 	 */
 	reads(runId: string, finishTool: string): ToolRead[] | undefined {
-		const rows = this.db
-			.prepare(
-				`SELECT payload_json FROM agent_event
+		const rows = this.statement(
+			`SELECT payload_json FROM agent_event
 				 WHERE run_id = ? AND kind = 'tool_result' ORDER BY seq`,
-			)
-			.all(runId) as { payload_json: string | null }[]
+		).all(runId) as { payload_json: string | null }[]
 		const reads: ToolRead[] = []
 		for (const row of rows) {
 			const payload = JSON.parse(row.payload_json ?? '{}') as {
@@ -301,12 +298,10 @@ export class AgentRunJournal {
 		const excluded = [...(options?.excludeRunIds ?? [])]
 		const endedAt = options?.endedAt ?? Date.now()
 		if (excluded.length === 0) {
-			this.db
-				.prepare(
-					`UPDATE agent_run SET status = 'interrupted', ended_at = ?
+			this.statement(
+				`UPDATE agent_run SET status = 'interrupted', ended_at = ?
 					 WHERE work_id = ? AND stage = ? AND prompt_id = ? AND status = 'running'`,
-				)
-				.run(endedAt, workId, stage, promptId)
+			).run(endedAt, workId, stage, promptId)
 			return
 		}
 		const placeholders = excluded.map(() => '?').join(', ')

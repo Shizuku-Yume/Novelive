@@ -24,10 +24,9 @@ import type { CollectInput } from './metrics-input'
 import type { EvalReport, SampleMetrics } from './types'
 import { REPORT_FORMAT_VERSION } from './types'
 
-export type { CollectInput, CollectSample } from './metrics-input'
 export { mergeTotalMetrics } from './metrics-aggregate'
 export { mergeOrchestrationMetrics } from './metrics-collect'
-
+export type { CollectInput, CollectSample } from './metrics-input'
 
 /* ------------------------------------------------------------------ *
  * Entry point
@@ -72,9 +71,10 @@ export async function collectMetrics(input: CollectInput): Promise<EvalReport> {
 	}
 
 	// Aggregate across samples. Token/request/image counters sum; nullable
-	// agent metrics merge as per-sample means; the wall clock sums per-sample
-	// run times (samples run sequentially in one eval invocation). The
-	// cross-bucket merge itself is shared with `pnpm eval merge`.
+	// agent rates pool the per-sample numerator/denominator counts before
+	// deriving the rate; the wall clock sums per-sample run times (samples
+	// run sequentially in one eval invocation). The cross-bucket merge
+	// itself is shared with `pnpm eval merge`.
 	const sampleList = Object.values(samples)
 	const totalMetrics = mergeTotalMetrics(
 		sampleList.map((sample) => sample.total),

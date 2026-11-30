@@ -6,9 +6,8 @@
  */
 import type { DatabaseSync } from 'node:sqlite'
 import {
-	type AgentNullables,
-	nullAgentMetrics,
-	num,
+	type AgentCounts,
+	emptyAgentCounts,
 	type SqlValue,
 	text,
 } from './metrics-aggregate'
@@ -27,7 +26,11 @@ export function tableExists(db: DatabaseSync, name: string): boolean {
 }
 
 /**
- * Derives agent-loop metrics from agent_event rows of the given runs.
+ * Extracts the raw counts behind the nullable agent metrics from
+ * agent_event rows of the given runs. Returns counts rather than ratios so
+ * cross-bucket aggregation can sum numerators and denominators before
+ * deriving pooled rates — finalized per-bucket rates cannot be weighted
+ * correctly after the fact (spec finding F9).
  *
  * Event kinds consumed (written by the agent kernel, spec §2.6):
  * - `finish`        payload `{ ok: boolean, first: boolean }` — one per finish
@@ -41,14 +44,21 @@ export function tableExists(db: DatabaseSync, name: string): boolean {
  * - `verify_fix`    payload `{ verdict: 'fixed'|'not_fixed'|'regressed' }`
  * - `visual_audit`  payload `{ firstPass: boolean }`
  *
- * Unknown kinds are ignored, keeping this forward-compatible.
+ * Unknown kinds are skipped, keeping this forward-compatible; an unreadable
+ * payload row is a corrupted database and propagates as an error rather
+ * than silently vanishing from the counts.
  */
-export function agentMetricsFromEvents(
+export function agentCountsFromEvents(
 	db: DatabaseSync,
 	runIds: readonly string[],
-): AgentNullables {
-	const result = nullAgentMetrics()
-	if (runIds.length === 0) return result
+): {
+	counts: AgentCounts
+	severities: { blocker: number; major: number; minor: number } | null
+} {
+	const counts = emptyAgentCounts()
+	const severities = { blocker: 0, major: 0, minor: 0 }
+	let sawSeverity = false
+	if (runIds.length === 0) return { counts, severities: null }
 	const marks = runIds.map(() => '?').join(',')
 	const rows = db
 		.prepare(
@@ -60,41 +70,38 @@ export function agentMetricsFromEvents(
 		payload_json: SqlValue
 	}[]
 
-	// firstPassRate is per run: numerator = runs whose first:true finish had
-	// ok:true, denominator = runs having any first:true finish event.
 	const runsFirstPass = new Set<string>()
 	const runsWithFirstFinish = new Set<string>()
-	let verifyAccepted = 0
-	let verifyRejected = 0
-	let repairTurns = 0
 	const runsSeen = new Set<string>()
-	const severities = { blocker: 0, major: 0, minor: 0 }
-	let sawSeverity = false
-	let fixFixed = 0
-	let fixTotal = 0
-	let reviewRounds = 0
-	let visualFirst = 0
-	let visualTotal = 0
 
 	for (const row of rows) {
-		if (row.kind === 'cache' || row.kind === 'model_attempt') continue
+		const kind = text(row.kind)
+		if (kind === 'cache' || kind === 'model_attempt') continue
 		const runId = text(row.run_id)
 		if (runId !== null) runsSeen.add(runId)
 		let payload: Record<string, unknown> = {}
 		if (row.payload_json !== null) {
+			let parsed: unknown
 			try {
-				const parsed: unknown = JSON.parse(String(row.payload_json))
-				if (
-					parsed !== null &&
-					typeof parsed === 'object' &&
-					!Array.isArray(parsed)
+				parsed = JSON.parse(String(row.payload_json))
+			} catch (error) {
+				// A corrupt payload row means the database itself is broken;
+				// surface the SyntaxError with context instead of dropping the
+				// row from the counts.
+				if (!(error instanceof SyntaxError)) throw error
+				throw new Error(
+					`agent_event payload of run ${runId ?? '?'} is not valid JSON: ` +
+						error.message,
 				)
-					payload = { ...(parsed as Record<string, unknown>) }
-			} catch {
-				continue
 			}
+			if (
+				parsed !== null &&
+				typeof parsed === 'object' &&
+				!Array.isArray(parsed)
+			)
+				payload = { ...(parsed as Record<string, unknown>) }
 		}
-		switch (text(row.kind)) {
+		switch (kind) {
 			case 'finish': {
 				if (payload.first === true) {
 					if (runId !== null) {
@@ -105,13 +112,13 @@ export function agentMetricsFromEvents(
 				break
 			}
 			case 'verify':
-				verifyAccepted +=
+				counts.verifyAccepted +=
 					typeof payload.accepted === 'number' ? payload.accepted : 0
-				verifyRejected +=
+				counts.verifyRejected +=
 					typeof payload.rejected === 'number' ? payload.rejected : 0
 				break
 			case 'repair':
-				repairTurns += 1
+				counts.repairTurns += 1
 				break
 			case 'review_issue':
 				if (
@@ -124,32 +131,23 @@ export function agentMetricsFromEvents(
 				}
 				break
 			case 'review_round':
-				reviewRounds += 1
+				counts.reviewRounds += 1
 				break
 			case 'verify_fix':
-				fixTotal += 1
-				if (payload.verdict === 'fixed') fixFixed += 1
+				counts.fixTotal += 1
+				if (payload.verdict === 'fixed') counts.fixFixed += 1
 				break
 			case 'visual_audit':
-				visualTotal += 1
-				if (payload.firstPass === true) visualFirst += 1
+				counts.visualTotal += 1
+				if (payload.firstPass === true) counts.visualFirst += 1
 				break
 		}
 	}
 
-	if (runsWithFirstFinish.size > 0)
-		result.firstPassRate = runsFirstPass.size / runsWithFirstFinish.size
-	if (verifyAccepted + verifyRejected > 0)
-		result.verifyRejectionRate =
-			verifyRejected / (verifyAccepted + verifyRejected)
-	if (runsSeen.size > 0) result.repairTurnsMean = repairTurns / runsSeen.size
-	if (sawSeverity) result.reviewIssuesBySeverity = severities
-	if (fixTotal > 0) result.revisionFixRate = fixFixed / fixTotal
-	if (runsSeen.size > 0 && reviewRounds > 0)
-		result.reviewRoundsMean = reviewRounds / runsSeen.size
-	if (visualTotal > 0)
-		result.visualAuditFirstPassRate = visualFirst / visualTotal
-	return result
+	counts.firstPassRuns = runsFirstPass.size
+	counts.finishRuns = runsWithFirstFinish.size
+	counts.runs = runsSeen.size
+	return { counts, severities: sawSeverity ? severities : null }
 }
 
 export function agentStageToReport(stage: string | null): ReportStage | null {

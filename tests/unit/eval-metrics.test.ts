@@ -654,6 +654,130 @@ describe('agent event metrics', () => {
 		const { report } = await run({ samples: [sampleInput()] })
 		expect(report.samples.yesou.byStage.review?.firstPassRate).toBe(1)
 	})
+
+	test('sample total pools event counts across stages, not per-stage rates', async () => {
+		// Writing: 1 first-pass out of 1 finish run (rate 1.0); review: 0 out
+		// of 9 (rate 0). The sample total must pool counts — (1+0)/(1+9) = 0.1
+		// — not average the two per-stage rates (1.0+0)/2 = 0.5, which would
+		// weight the single writing run the same as the nine review runs
+		// (spec finding F9).
+		const dbPath = createProjectDb({ agentTables: true })
+		insertAgentRun(dbPath, { id: 'ar1', stage: 'writing', chapterId: 'ch1' })
+		insertAgentEvent(dbPath, {
+			runId: 'ar1',
+			seq: 1,
+			kind: 'finish',
+			payload: { ok: true, first: true },
+		})
+		for (let i = 0; i < 9; i++) {
+			const runId = `ar-r${i}`
+			insertAgentRun(dbPath, { id: runId, stage: 'review', chapterId: 'ch1' })
+			insertAgentEvent(dbPath, {
+				runId,
+				seq: 1,
+				kind: 'finish',
+				payload: { ok: false, first: true },
+			})
+		}
+		const { report } = await run({ samples: [sampleInput()] })
+		const sample = report.samples.yesou
+		expect(sample.byStage.writing?.firstPassRate).toBe(1)
+		expect(sample.byStage.review?.firstPassRate).toBe(0)
+		expect(sample.total.firstPassRate).toBeCloseTo(0.1)
+		expect(report.total.firstPassRate).toBeCloseTo(0.1)
+	})
+
+	test('chapter total pools event counts across stages within the chapter', async () => {
+		// Same shape as the sample-level case but asserted on the chapter
+		// breakdown: verify rejection counts pool across writing (1 rejected
+		// out of 2) and review (3 rejected out of 30) — pooled 4/32 = 0.125,
+		// not the mean of 0.5 and 0.1.
+		const dbPath = createProjectDb({ agentTables: true })
+		insertAgentRun(dbPath, { id: 'ar1', stage: 'writing', chapterId: 'ch1' })
+		insertAgentEvent(dbPath, {
+			runId: 'ar1',
+			seq: 1,
+			kind: 'verify',
+			payload: { accepted: 1, rejected: 1 },
+		})
+		insertAgentRun(dbPath, { id: 'ar2', stage: 'review', chapterId: 'ch1' })
+		insertAgentEvent(dbPath, {
+			runId: 'ar2',
+			seq: 1,
+			kind: 'verify',
+			payload: { accepted: 27, rejected: 3 },
+		})
+		const { report } = await run({ samples: [sampleInput()] })
+		const chapter = report.samples.yesou.byChapter.find(
+			(entry) => entry.chapterId === 'ch1',
+		)
+		expect(chapter?.byStage.writing?.verifyRejectionRate).toBeCloseTo(0.5)
+		expect(chapter?.byStage.review?.verifyRejectionRate).toBeCloseTo(0.1)
+		expect(chapter?.total.verifyRejectionRate).toBeCloseTo(0.125)
+	})
+
+	test('repair and review-round means pool turn counts over pooled runs', async () => {
+		// Writing: 2 repair turns over 1 run (mean 2); review: 1 repair turn
+		// over 3 runs (mean 1/3). Sample-level mean must be 3 turns / 4 runs
+		// = 0.75, not the mean of means (2 + 1/3) / 2 ≈ 1.17.
+		// Runs without any event do not contribute to the mean denominator
+		// (unchanged pre-existing semantics), so every review run gets a
+		// finish event.
+		const dbPath = createProjectDb({ agentTables: true })
+		insertAgentRun(dbPath, { id: 'ar1', stage: 'writing', chapterId: 'ch1' })
+		insertAgentEvent(dbPath, { runId: 'ar1', seq: 1, kind: 'repair' })
+		insertAgentEvent(dbPath, { runId: 'ar1', seq: 2, kind: 'repair' })
+		for (let i = 0; i < 3; i++) {
+			const runId = `ar-r${i}`
+			insertAgentRun(dbPath, { id: runId, stage: 'review', chapterId: 'ch1' })
+			insertAgentEvent(dbPath, {
+				runId,
+				seq: 1,
+				kind: 'finish',
+				payload: { ok: true, first: true },
+			})
+		}
+		insertAgentEvent(dbPath, { runId: 'ar-r0', seq: 2, kind: 'repair' })
+		const { report } = await run({ samples: [sampleInput()] })
+		const sample = report.samples.yesou
+		expect(sample.byStage.writing?.repairTurnsMean).toBeCloseTo(2)
+		expect(sample.byStage.review?.repairTurnsMean).toBeCloseTo(1 / 3)
+		expect(sample.total.repairTurnsMean).toBeCloseTo(0.75)
+	})
+
+	test('buckets carry their raw rate counts for downstream merging', async () => {
+		const dbPath = createProjectDb({ agentTables: true })
+		insertAgentRun(dbPath, { id: 'ar1', stage: 'writing', chapterId: 'ch1' })
+		insertAgentEvent(dbPath, {
+			runId: 'ar1',
+			seq: 1,
+			kind: 'finish',
+			payload: { ok: true, first: true },
+		})
+		const { report } = await run({ samples: [sampleInput()] })
+		const writing = report.samples.yesou.byStage.writing
+		expect(writing?.agentRateCounts).toMatchObject({
+			firstPassRuns: 1,
+			finishRuns: 1,
+			runs: 1,
+		})
+	})
+
+	test('corrupt agent_event payload propagates instead of vanishing', async () => {
+		// A payload row that is not valid JSON means the database is corrupt;
+		// dropping the row would silently skew every rate derived from it.
+		const dbPath = createProjectDb({ agentTables: true })
+		insertAgentRun(dbPath, { id: 'ar1', stage: 'writing', chapterId: 'ch1' })
+		{
+			using db = new DatabaseSync(dbPath)
+			db.prepare(
+				'INSERT INTO agent_event (run_id, seq, kind, payload_json, at) VALUES (?, ?, ?, ?, 0)',
+			).run('ar1', 1, 'finish', '{not json')
+		}
+		await expect(run({ samples: [sampleInput()] })).rejects.toThrow(
+			/not valid JSON/,
+		)
+	})
 })
 
 /* -------------------------------------------------------------- *
@@ -779,7 +903,7 @@ describe('report shape', () => {
 		const { reportPath } = await run({ samples: [sampleInput()] })
 		const raw: unknown = JSON.parse(await readFile(reportPath, 'utf8'))
 		expect(raw).toMatchObject({
-			formatVersion: 1,
+			formatVersion: 2,
 			label: 'test',
 			chaptersPerSample: 2,
 			caps: { tokenCap: 15_000_000, imageCap: 30 },

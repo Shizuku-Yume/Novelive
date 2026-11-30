@@ -15,14 +15,21 @@
  */
 import type { DatabaseSync } from 'node:sqlite'
 import {
+	agentCountsFromEvents,
+	agentStageToReport,
+	tableExists,
+} from './metrics-agent-events'
+import {
+	type AgentCounts,
 	type AgentRunRow,
 	type AssetRow,
 	addUsageRow,
 	composeMetrics,
+	emptyAgentCounts,
 	emptyUsage,
-	mergeAgentMetrics,
+	mergeAgentCounts,
+	mergeSeverityTallies,
 	mergeUsage,
-	nullAgentMetrics,
 	num,
 	type RunRow,
 	type SqlValue,
@@ -30,11 +37,6 @@ import {
 	type UsageAcc,
 	type UsageRow,
 } from './metrics-aggregate'
-import {
-	agentMetricsFromEvents,
-	agentStageToReport,
-	tableExists,
-} from './metrics-agent-events'
 import type { CollectSample } from './metrics-input'
 import type {
 	AssetMetrics,
@@ -62,16 +64,18 @@ function chapterForUsage(
 	}[],
 ): string | null {
 	// Prefer the run whose kind matches the usage type: image usage inside
-	// an image run, text usage inside a chapter run. Fall back to any
-	// chapter-scoped run containing the timestamp.
-	let fallback: string | null = null
+	// an image run, text usage inside a chapter run. When overlapping
+	// intervals contain the timestamp but none matches the usage type,
+	// attribute to the first containing chapter-scoped run — deterministic
+	// attribution, not a heuristic guess.
+	let anyMatch: string | null = null
 	for (const run of runs) {
 		if (run.ref === null || at < run.start || at > run.end) continue
 		if (isImage && run.kind === 'image') return run.ref
 		if (!isImage && run.kind === 'chapter') return run.ref
-		if (fallback === null) fallback = run.ref
+		if (anyMatch === null) anyMatch = run.ref
 	}
-	return fallback
+	return anyMatch
 }
 
 export function collectSample(
@@ -173,9 +177,15 @@ export function collectSample(
 			runIdsByKey.set(key, list)
 		}
 	}
-	const agentFor = (stage: ReportStage | null, chapterId: string | null) => {
-		if (!hasAgentTables) return nullAgentMetrics()
-		return agentMetricsFromEvents(
+	const agentFor = (
+		stage: ReportStage | null,
+		chapterId: string | null,
+	): {
+		counts: AgentCounts
+		severities: { blocker: number; major: number; minor: number } | null
+	} => {
+		if (!hasAgentTables) return { counts: emptyAgentCounts(), severities: null }
+		return agentCountsFromEvents(
 			db,
 			runIdsByKey.get(keyOf(stage, chapterId)) ?? [],
 		)
@@ -193,8 +203,12 @@ export function collectSample(
 		const perChapter =
 			chapterBuckets.get(chapterId) ?? new Map<ReportStage, UsageAcc>()
 		const totalUsage = emptyUsage()
-		let totalAgent = nullAgentMetrics()
-		let stageCount = 0
+		const totalCounts = emptyAgentCounts()
+		let totalSeverities: {
+			blocker: number
+			major: number
+			minor: number
+		} | null = null
 		const byStage: Partial<Record<ReportStage, StageMetrics>> = {}
 		const chapterStages = new Set<ReportStage>(perChapter.keys())
 		for (const row of agentRunRows) {
@@ -205,27 +219,28 @@ export function collectSample(
 		for (const stage of chapterStages) {
 			const usage = perChapter.get(stage) ?? emptyUsage()
 			const agent = agentFor(stage, chapterId)
-			byStage[stage] = composeMetrics(usage, agent)
+			byStage[stage] = composeMetrics(usage, agent.severities, agent.counts)
 			mergeUsage(totalUsage, usage)
-			totalAgent = mergeAgentMetrics(totalAgent, agent, {
-				target: stageCount,
-				source: 1,
-			})
-			stageCount += 1
+			mergeAgentCounts(totalCounts, agent.counts)
+			totalSeverities = mergeSeverityTallies(totalSeverities, agent.severities)
 		}
 		byChapter.push({
 			chapterId,
 			stagesCompleted: okStages,
 			stagesFailed: failedStages,
-			total: composeMetrics(totalUsage, totalAgent),
+			total: composeMetrics(totalUsage, totalSeverities, totalCounts),
 			byStage,
 		})
 	}
 
 	// Sample-level per-stage aggregates.
 	const sampleTotal = emptyUsage()
-	let sampleAgent = nullAgentMetrics()
-	let sampleStageCount = 0
+	const sampleCounts = emptyAgentCounts()
+	let sampleSeverities: {
+		blocker: number
+		major: number
+		minor: number
+	} | null = null
 	const byStage: Partial<Record<ReportStage, StageMetrics>> = {}
 	const sampleStages = new Set<ReportStage>(sampleBuckets.keys())
 	for (const row of agentRunRows) {
@@ -235,13 +250,10 @@ export function collectSample(
 	for (const stage of sampleStages) {
 		const usage = sampleBuckets.get(stage) ?? emptyUsage()
 		const agent = agentFor(stage, null)
-		byStage[stage] = composeMetrics(usage, agent)
+		byStage[stage] = composeMetrics(usage, agent.severities, agent.counts)
 		mergeUsage(sampleTotal, usage)
-		sampleAgent = mergeAgentMetrics(sampleAgent, agent, {
-			target: sampleStageCount,
-			source: 1,
-		})
-		sampleStageCount += 1
+		mergeAgentCounts(sampleCounts, agent.counts)
+		sampleSeverities = mergeSeverityTallies(sampleSeverities, agent.severities)
 	}
 
 	const failures = sample.stageOutcomes.filter(
@@ -254,7 +266,11 @@ export function collectSample(
 				? 'failed'
 				: 'partial'
 
-	const composedSampleTotal = composeMetrics(sampleTotal, sampleAgent)
+	const composedSampleTotal = composeMetrics(
+		sampleTotal,
+		sampleSeverities,
+		sampleCounts,
+	)
 	const orchestration = hasAgentTables
 		? collectOrchestrationMetrics(
 				db,

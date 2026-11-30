@@ -4,7 +4,7 @@
  * `collectMetrics` (per-run totals) and `pnpm eval merge` (cross-part
  * totals). Everything here is deterministic and offline.
  */
-import type { StageMetrics } from './types'
+import type { AgentRateCounts, StageMetrics } from './types'
 
 /* ------------------------------------------------------------------ *
  * SQLite row shapes (raw; STRICT tables yield number | bigint | null)
@@ -61,31 +61,56 @@ export function num(value: SqlValue): number {
  * Metric aggregation
  * ------------------------------------------------------------------ */
 
-/** Nullable agent-loop metrics; every field null in the legacy pipeline. */
-export type AgentNullables = {
-	firstPassRate: number | null
-	verifyRejectionRate: number | null
-	repairTurnsMean: number | null
-	reviewIssuesBySeverity: {
-		blocker: number
-		major: number
-		minor: number
-	} | null
-	revisionFixRate: number | null
-	reviewRoundsMean: number | null
-	visualAuditFirstPassRate: number | null
+/**
+ * Numerator/denominator counts behind every nullable agent ratio and mean.
+ * Cross-bucket aggregation sums these counts first and derives the ratio
+ * from the merged counts — averaging already-finalized per-bucket rates
+ * would weight every bucket equally regardless of how many runs, verdicts
+ * or audits it represents (spec finding F9).
+ */
+export type AgentCounts = AgentRateCounts
+
+export function emptyAgentCounts(): AgentCounts {
+	return {
+		firstPassRuns: 0,
+		finishRuns: 0,
+		verifyAccepted: 0,
+		verifyRejected: 0,
+		repairTurns: 0,
+		reviewRounds: 0,
+		fixFixed: 0,
+		fixTotal: 0,
+		visualFirst: 0,
+		visualTotal: 0,
+		runs: 0,
+	}
 }
 
-export function nullAgentMetrics(): AgentNullables {
-	return {
-		firstPassRate: null,
-		verifyRejectionRate: null,
-		repairTurnsMean: null,
-		reviewIssuesBySeverity: null,
-		revisionFixRate: null,
-		reviewRoundsMean: null,
-		visualAuditFirstPassRate: null,
-	}
+export function mergeAgentCounts(target: AgentCounts, source: AgentCounts) {
+	target.firstPassRuns += source.firstPassRuns
+	target.finishRuns += source.finishRuns
+	target.verifyAccepted += source.verifyAccepted
+	target.verifyRejected += source.verifyRejected
+	target.repairTurns += source.repairTurns
+	target.reviewRounds += source.reviewRounds
+	target.fixFixed += source.fixFixed
+	target.fixTotal += source.fixTotal
+	target.visualFirst += source.visualFirst
+	target.visualTotal += source.visualTotal
+	target.runs += source.runs
+}
+
+/**
+ * Extracts the raw counts behind one finalized bucket, or null when the
+ * bucket carries none. Buckets written before formatVersion 2 have no
+ * counts; the weight of one finalized rate is unknowable after the fact,
+ * so pools that include such buckets cannot merge rates exactly — the
+ * caller decides how to report that.
+ */
+export function agentCountsOf(metrics: StageMetrics): AgentCounts | null {
+	const counts = metrics.agentRateCounts
+	if (counts === undefined) return null
+	return { ...counts }
 }
 
 /** Accumulator for usage counters; finalized into UsageMetrics fields. */
@@ -161,8 +186,12 @@ export function mergeUsage(target: UsageAcc, source: UsageAcc) {
 		target.lastAt = source.lastAt
 }
 
+/**
+ * Counter-only fields of one finalized bucket. Ratios are deliberately
+ * absent: they are derived in `finalizeMetrics` after every merge, never
+ * inside an intermediate merge step.
+ */
 export function usageFields(usage: UsageAcc) {
-	const cacheBase = usage.cacheReadTokens + usage.inputTokens
 	return {
 		inputTokens: usage.inputTokens,
 		outputTokens: usage.outputTokens,
@@ -176,28 +205,90 @@ export function usageFields(usage: UsageAcc) {
 				? usage.lastAt - usage.firstAt
 				: 0,
 		costUsd: usage.pricedRows > 0 ? usage.costUsd : null,
-		cacheHitRate: cacheBase > 0 ? usage.cacheReadTokens / cacheBase : null,
 	}
 }
 
-export function composeMetrics(usage: UsageAcc, agent: AgentNullables): StageMetrics {
-	return { ...usageFields(usage), ...agent }
+/**
+ * Finalizes merged usage counters, severity counts and agent rate counts
+ * into one StageMetrics bucket. Every ratio is computed here, exactly once,
+ * from the merged numerator/denominator counts — intermediate merge steps
+ * carry counts only, so no ratio is ever averaged across buckets.
+ *
+ * - cacheHitRate = cacheRead / (cacheRead + input); null without input tokens
+ * - firstPassRate = firstPassRuns / finishRuns; null when no run finished
+ * - verifyRejectionRate = verifyRejected / (verifyAccepted + verifyRejected)
+ * - repairTurnsMean / reviewRoundsMean: per-run means over contributing runs
+ * - revisionFixRate = fixFixed / fixTotal
+ * - visualAuditFirstPassRate = visualFirst / visualTotal
+ * - reviewIssuesBySeverity stays null only when no bucket contributed counts
+ *   at all (legacy pipeline); merged severity tallies are exact counts.
+ */
+export function finalizeMetrics(
+	usage: UsageAcc,
+	severities: { blocker: number; major: number; minor: number } | null,
+	counts: AgentCounts,
+): StageMetrics {
+	const cacheBase = usage.cacheReadTokens + usage.inputTokens
+	const verifyTotal = counts.verifyAccepted + counts.verifyRejected
+	return {
+		...usageFields(usage),
+		cacheHitRate: cacheBase > 0 ? usage.cacheReadTokens / cacheBase : null,
+		firstPassRate:
+			counts.finishRuns > 0 ? counts.firstPassRuns / counts.finishRuns : null,
+		verifyRejectionRate:
+			verifyTotal > 0 ? counts.verifyRejected / verifyTotal : null,
+		repairTurnsMean: counts.runs > 0 ? counts.repairTurns / counts.runs : null,
+		reviewIssuesBySeverity: severities,
+		revisionFixRate:
+			counts.fixTotal > 0 ? counts.fixFixed / counts.fixTotal : null,
+		reviewRoundsMean:
+			counts.runs > 0 ? counts.reviewRounds / counts.runs : null,
+		visualAuditFirstPassRate:
+			counts.visualTotal > 0 ? counts.visualFirst / counts.visualTotal : null,
+		agentRateCounts: { ...counts },
+	}
+}
+
+/**
+ * Severity tallies of one bucket, merged by summation. null only when no
+ * contributing bucket ever recorded severities (legacy pipeline); a
+ * participating bucket with zero issues contributes real zeros.
+ */
+export function mergeSeverityTallies(
+	target: { blocker: number; major: number; minor: number } | null,
+	source: { blocker: number; major: number; minor: number } | null,
+): { blocker: number; major: number; minor: number } | null {
+	if (target === null) return source === null ? null : { ...source }
+	if (source === null) return target
+	target.blocker += source.blocker
+	target.major += source.major
+	target.minor += source.minor
+	return target
 }
 
 /**
  * Merges already-finalized per-bucket metrics into one cross-bucket total:
- * token/request/image counters sum; nullable agent metrics merge as
- * per-bucket weighted means (null contributes nothing — null means the
- * pipeline cannot produce the metric, never zero); wallClockMs is the sum
- * of the contributing bucket spans, matching how a single run's report
- * totals per-sample wall clocks. Used both for the cross-sample total of
- * one run (collectMetrics) and for the cross-part total of `pnpm eval
- * merge`, so the two aggregations can never drift apart.
+ * token/request/image counters sum; agent metrics merge by summing the
+ * numerator/denominator counts behind every rate first and deriving the
+ * pooled rate from the merged counts — a bucket's contribution to a pooled
+ * rate is proportional to the number of runs, verdicts or audits it
+ * actually represents (spec finding F9). wallClockMs is the sum of the
+ * contributing bucket spans, matching how a single run's report totals
+ * per-sample wall clocks. Used both for the cross-sample total of one run
+ * (collectMetrics) and for the cross-part total of `pnpm eval merge`, so
+ * the two aggregations can never drift apart.
+ *
+ * Rates of buckets written before formatVersion 2 carry no counts and
+ * cannot be pooled exactly; merging them would silently weight every
+ * bucket equally, so this is a hard error — re-run the affected eval.
  */
 export function mergeTotalMetrics(
 	buckets: readonly StageMetrics[],
 ): StageMetrics {
 	const usage = emptyUsage()
+	const counts = emptyAgentCounts()
+	let severities: { blocker: number; major: number; minor: number } | null =
+		null
 	for (const bucket of buckets) {
 		const acc = emptyUsage()
 		acc.inputTokens = bucket.inputTokens
@@ -210,77 +301,47 @@ export function mergeTotalMetrics(
 		acc.costUsd = bucket.costUsd ?? 0
 		acc.pricedRows = bucket.costUsd === null ? 0 : 1
 		mergeUsage(usage, acc)
+
+		const bucketCounts = agentCountsOf(bucket)
+		const contributesAgentMetrics =
+			bucket.firstPassRate !== null ||
+			bucket.verifyRejectionRate !== null ||
+			bucket.repairTurnsMean !== null ||
+			bucket.reviewIssuesBySeverity !== null ||
+			bucket.revisionFixRate !== null ||
+			bucket.reviewRoundsMean !== null ||
+			bucket.visualAuditFirstPassRate !== null
+		if (bucketCounts === null) {
+			if (contributesAgentMetrics)
+				throw new Error(
+					'cannot merge per-bucket agent metrics without rate counts — ' +
+						'the bucket was written before formatVersion 2; re-run the eval ' +
+						'instead of averaging finalized rates',
+				)
+		} else {
+			mergeAgentCounts(counts, bucketCounts)
+		}
+		severities = mergeSeverityTallies(severities, bucket.reviewIssuesBySeverity)
 	}
-	let agent = nullAgentMetrics()
-	for (const [index, bucket] of buckets.entries()) {
-		agent = mergeAgentMetrics(
-			agent,
-			{
-				firstPassRate: bucket.firstPassRate,
-				verifyRejectionRate: bucket.verifyRejectionRate,
-				repairTurnsMean: bucket.repairTurnsMean,
-				reviewIssuesBySeverity: bucket.reviewIssuesBySeverity,
-				revisionFixRate: bucket.revisionFixRate,
-				reviewRoundsMean: bucket.reviewRoundsMean,
-				visualAuditFirstPassRate: bucket.visualAuditFirstPassRate,
-			},
-			{ target: index, source: 1 },
-		)
-	}
-	return {
-		...usageFields(usage),
-		...agent,
-		wallClockMs: buckets.reduce((sum, bucket) => sum + bucket.wallClockMs, 0),
-	}
+	const merged = finalizeMetrics(usage, severities, counts)
+	merged.wallClockMs = buckets.reduce(
+		(sum, bucket) => sum + bucket.wallClockMs,
+		0,
+	)
+	return merged
 }
 
 /**
- * Merges nullable agent metrics. Rates combine as weighted means (weights =
- * number of contributing buckets); severity counts sum. A null on both sides
- * stays null — null means "pipeline cannot produce this", never zero.
+ * Composes one per-stage bucket from raw collection state: usage counters,
+ * severity tallies and agent rate counts as extracted from agent_event
+ * rows. Ratios are derived inside finalizeMetrics from the counts, so a
+ * per-stage bucket carries the same exact counts a cross-bucket merge
+ * later sums.
  */
-export function mergeAgentMetrics(
-	target: AgentNullables,
-	source: AgentNullables,
-	weights: { target: number; source: number },
-): AgentNullables {
-	const mergeRate = (a: number | null, b: number | null) => {
-		if (a === null) return b
-		if (b === null) return a
-		const total = weights.target + weights.source
-		if (total === 0) return a
-		return (a * weights.target + b * weights.source) / total
-	}
-	return {
-		firstPassRate: mergeRate(target.firstPassRate, source.firstPassRate),
-		verifyRejectionRate: mergeRate(
-			target.verifyRejectionRate,
-			source.verifyRejectionRate,
-		),
-		repairTurnsMean: mergeRate(target.repairTurnsMean, source.repairTurnsMean),
-		reviewIssuesBySeverity:
-			target.reviewIssuesBySeverity === null &&
-			source.reviewIssuesBySeverity === null
-				? null
-				: {
-						blocker:
-							(target.reviewIssuesBySeverity?.blocker ?? 0) +
-							(source.reviewIssuesBySeverity?.blocker ?? 0),
-						major:
-							(target.reviewIssuesBySeverity?.major ?? 0) +
-							(source.reviewIssuesBySeverity?.major ?? 0),
-						minor:
-							(target.reviewIssuesBySeverity?.minor ?? 0) +
-							(source.reviewIssuesBySeverity?.minor ?? 0),
-					},
-		revisionFixRate: mergeRate(target.revisionFixRate, source.revisionFixRate),
-		reviewRoundsMean: mergeRate(
-			target.reviewRoundsMean,
-			source.reviewRoundsMean,
-		),
-		visualAuditFirstPassRate: mergeRate(
-			target.visualAuditFirstPassRate,
-			source.visualAuditFirstPassRate,
-		),
-	}
+export function composeMetrics(
+	usage: UsageAcc,
+	severities: { blocker: number; major: number; minor: number } | null,
+	counts: AgentCounts,
+): StageMetrics {
+	return finalizeMetrics(usage, severities, counts)
 }

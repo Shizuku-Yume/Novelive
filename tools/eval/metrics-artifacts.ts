@@ -9,6 +9,7 @@ import type { Dirent } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
+import { isFsError } from '../../packages/creator/src/fs-error'
 import type { QualityArtifacts } from './types'
 
 /* ------------------------------------------------------------------ *
@@ -24,7 +25,7 @@ async function copyIfExists(
 		await copyFile(source, target)
 		return target
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+		if (isFsError(error, 'ENOENT')) return null
 		throw error
 	}
 }
@@ -36,7 +37,7 @@ async function listRecursive(dir: string): Promise<string[]> {
 		try {
 			entries = await readdir(current, { withFileTypes: true })
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+			if (isFsError(error, 'ENOENT')) return
 			throw error
 		}
 		for (const entry of entries) {
@@ -77,11 +78,20 @@ export async function copyArtifacts(
 	for (const chapterId of chapterIds) {
 		const ref = { volumeId, workId, chapterId }
 		let sceneIds: string[] = []
+		let raw: string
 		try {
-			const raw = await readFile(
+			raw = await readFile(
 				join(projectDir, projectFiles.chapter(ref).path),
 				'utf8',
 			)
+		} catch (error) {
+			// A missing chapter document means staging never wrote scenes for
+			// the chapter; the draft fallback below handles that case. Any
+			// other read failure propagates.
+			if (!isFsError(error, 'ENOENT')) throw error
+			raw = ''
+		}
+		if (raw !== '') {
 			const chapter: unknown = JSON.parse(raw)
 			if (
 				chapter !== null &&
@@ -91,8 +101,6 @@ export async function copyArtifacts(
 				chapter.sceneIds.every((scene) => typeof scene === 'string')
 			)
 				sceneIds = chapter.sceneIds as string[]
-		} catch {
-			sceneIds = []
 		}
 		const parts: string[] = []
 		for (const sceneId of sceneIds) {
@@ -104,7 +112,7 @@ export async function copyArtifacts(
 					),
 				)
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+				if (!isFsError(error, 'ENOENT')) throw error
 			}
 		}
 		if (parts.length === 0) {
@@ -115,7 +123,7 @@ export async function copyArtifacts(
 				)
 				if (draft.trim().length > 0) parts.push(draft)
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+				if (!isFsError(error, 'ENOENT')) throw error
 			}
 		}
 		if (parts.length === 0) {

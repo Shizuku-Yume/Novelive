@@ -42,7 +42,7 @@ pnpm eval merge --label baseline --out runs/baseline parts/yesou parts/fusheng p
 合并语义：
 
 - 各部分的 report.json 必须一致：`formatVersion`、`chaptersPerSample`、`stagesRequested`、模型清单、`source.commit` 有任何不同即拒绝（否则合成报告没有意义）；样本 id 不得重复。
-- `samples` 取各部分并集；`total` / `totalCostUsd` / `wallClockMs` 用与单次运行相同的聚合（`mergeTotalMetrics`）从合并后的样本重算：计数器求和、可空 agent 比率按桶加权平均、墙钟为各样本 run 墙钟之和。
+- `samples` 取各部分并集；`total` / `totalCostUsd` / `wallClockMs` 用与单次运行相同的聚合（`mergeTotalMetrics`）从合并后的样本重算：计数器求和、可空 agent 比率先合并各桶的分子/分母计数再算比率（formatVersion 2 起每桶携带 `agentRateCounts`；v1 报告没有计数，合并会直接报错而不是按桶平均出错误的比率）、墙钟为各样本 run 墙钟之和。
 - **caps 为各部分之和**：每个部分运行各自在上限下执行，合并报告代表的工作总量消耗的预算是各部分预算之和。这只是记账约定——合并报告上的 caps 从未作为单一预算被执行过。任一部分 uncapped（null）则合并后该项为 null。
 - `startedAt` 取各部分最早值，`finishedAt` 取最晚值；`source.baseline` 仅当所有部分都是基线时为 true；`label` 取命令行给定值。
 - 各部分 report 引用的产物文件（剧本、previews、bible 副本与 manifest、asset registry 副本与 manifest，包括 manifest 里列出的每个文件）按原相对路径复制进合并目录。样本 id 不重复因此不会碰撞；同路径同字节视为共享，同路径不同字节直接报错。写完后校验合并 report 引用的每个产物路径在合并目录里真实存在。
@@ -94,7 +94,7 @@ report.json 内的产物路径全部相对于 `<out>`，整个目录可以整体
 ## report.json schema
 
 ```
-formatVersion: 1
+formatVersion: 2
 label, startedAt, finishedAt: string
 source: { commit: string | null, baseline: boolean }
 chaptersPerSample: number
@@ -153,6 +153,8 @@ Agent 指标（来自 `agent_run`/`agent_event` 表；**旧管线没有这两张
 | `visualAuditFirstPassRate` | 视觉审核首轮通过 / 全部首轮审核                          | `visual_audit {firstPass}`    |
 
 未知的 event kind 被忽略，schema 向前兼容。
+
+**跨桶聚合（formatVersion 2）**：每个桶同时携带 `agentRateCounts`——上表所有比率/均值的原始分子分母计数（`firstPassRuns`/`finishRuns`、`verifyAccepted`/`verifyRejected`、`repairTurns`/`runs` 等）。阶段→章节→样本→跨样本的每一层汇总都**先求和这些计数，再从合并后的计数算比率**；一个桶在汇总比率中的权重就是它实际代表的 run 数、判定数或审核数，而不再是桶数。v1 报告没有计数字段，其比率无法精确汇总：`merge` 遇到带比率的 v1 桶会直接报错，不会按桶平均出错误的比率。
 
 资源指标（`AssetMetrics`，来自 `asset`/`task` 表）：
 

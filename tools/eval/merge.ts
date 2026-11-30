@@ -18,7 +18,9 @@
  * - `total`, `totalCostUsd` and `wallClockMs` are recomputed from the
  *   merged samples through the same aggregation `collectMetrics` uses for
  *   a single run (mergeTotalMetrics) — counters sum, nullable agent rates
- *   merge as weighted means, wall clocks sum per-sample run times;
+ *   pool their numerator/denominator counts before deriving rates (a
+ *   bucket's weight in a pooled rate is its actual denominator, never the
+ *   bucket count), wall clocks sum per-sample run times;
  * - caps sum across parts: the merged report represents the union of the
  *   work, and each part was run under its own budget, so the budgets that
  *   were actually in force add up. This is a documented accounting
@@ -37,6 +39,7 @@
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
+import { isFsError } from '../../packages/creator/src/fs-error'
 import { mergeOrchestrationMetrics, mergeTotalMetrics } from './metrics'
 import type { EvalCaps, EvalReport, QualityArtifacts } from './types'
 import { REPORT_FORMAT_VERSION } from './types'
@@ -89,16 +92,18 @@ async function readPart(dir: string): Promise<EvalReport> {
 	let raw: string
 	try {
 		raw = await readFile(join(dir, 'report.json'), 'utf8')
-	} catch {
+	} catch (error) {
+		// Only a missing report means "not an eval run directory"; every
+		// other read failure (permissions, I/O) propagates.
+		if (!isFsError(error, 'ENOENT')) throw error
 		return fail(`${dir}: missing report.json — not an eval run directory`)
 	}
 	let report: unknown
 	try {
 		report = JSON.parse(raw)
 	} catch (error) {
-		return fail(
-			`${dir}/report.json: invalid JSON — ${error instanceof Error ? error.message : String(error)}`,
-		)
+		if (!(error instanceof SyntaxError)) throw error
+		return fail(`${dir}/report.json: invalid JSON — ${error.message}`)
 	}
 	if (report === null || typeof report !== 'object' || Array.isArray(report))
 		return fail(`${dir}/report.json: not a report object`)
@@ -210,9 +215,10 @@ async function copyArtifacts(
 		let content: Buffer
 		try {
 			content = await readFile(source)
-		} catch {
-			fail(
-				`${partDir}: artifact referenced by report.json is missing: ${relative}`,
+		} catch (error) {
+			throw new Error(
+				`${partDir}: artifact referenced by report.json is unreadable: ` +
+					`${relative} — ${error instanceof Error ? error.message : String(error)}`,
 			)
 		}
 		const existing = copied.get(relative)
@@ -238,8 +244,12 @@ async function copyArtifacts(
 			let listed: unknown
 			try {
 				listed = JSON.parse(content.toString('utf8'))
-			} catch {
-				fail(`${partDir}: manifest ${relative} is not valid JSON`)
+			} catch (error) {
+				if (!(error instanceof SyntaxError)) throw error
+				throw new Error(
+					`${partDir}: manifest ${relative} is not valid JSON — ` +
+						error.message,
+				)
 			}
 			if (
 				!Array.isArray(listed) ||
@@ -261,10 +271,10 @@ async function verifyArtifacts(report: EvalReport, outDir: string) {
 		for (const relative of artifactPaths(sample.artifacts)) {
 			try {
 				await readFile(join(outDir, relative))
-			} catch {
-				fail(
-					`merged report references ${relative}, but the file is missing ` +
-						`in ${outDir}`,
+			} catch (error) {
+				throw new Error(
+					`merged report references ${relative}, but the file is unreadable ` +
+						`in ${outDir} — ${error instanceof Error ? error.message : String(error)}`,
 				)
 			}
 		}

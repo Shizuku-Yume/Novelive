@@ -1,11 +1,4 @@
-import {
-	mkdir,
-	mkdtemp,
-	realpath,
-	rm,
-	symlink,
-	writeFile,
-} from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
@@ -159,8 +152,11 @@ test('DOCX archive with clean entry names still extracts', async () => {
 test('assertContainedPath accepts a child inside the canonical root', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-contain-'))
 	roots.push(root)
-	const target = await assertContainedPath(root, join(root, 'project'))
-	expect(target).toBe(join(await realpath(root), 'project'))
+	// The child does not exist yet: a not-yet-existing target inside the
+	// root is not a violation and the check accepts it.
+	await expect(
+		assertContainedPath(root, join(root, 'project')),
+	).resolves.toBeUndefined()
 })
 
 test('assertContainedPath rejects a candidate escaping through .. segments', async () => {
@@ -183,6 +179,45 @@ test('assertContainedPath rejects a write whose parent chain carries an escaping
 	).rejects.toBeInstanceOf(ImportPathEscapeError)
 })
 
+test('assertContainedPath rejects a symlink planted exactly at the target pointing outside', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'novelive-contain-'))
+	roots.push(root)
+	const outside = await mkdtemp(join(tmpdir(), 'novelive-outside-'))
+	roots.push(outside)
+	// The candidate itself is the symlink: the walk must examine the final
+	// component, not just its parent chain — the import target is a
+	// directory an attacker can pre-plant.
+	await symlink(outside, join(root, 'project'))
+	await expect(
+		assertContainedPath(root, join(root, 'project')),
+	).rejects.toBeInstanceOf(ImportPathEscapeError)
+})
+
+test('assertContainedPath rejects a dangling symlink planted exactly at the target pointing outside', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'novelive-contain-'))
+	roots.push(root)
+	// The link target does not exist: realpath reports ENOENT for it exactly
+	// as for a plain missing component, so a walk that skips the final
+	// component — or one that treats the dangling link as a missing lexical
+	// tail — accepts the path and the project lands outside the root.
+	await symlink(join(root, '..', 'outside-not-created'), join(root, 'project'))
+	await expect(
+		assertContainedPath(root, join(root, 'project')),
+	).rejects.toBeInstanceOf(ImportPathEscapeError)
+})
+
+test('assertContainedPath accepts a symlink planted exactly at the target pointing inside the root', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'novelive-contain-'))
+	roots.push(root)
+	const inside = join(root, 'real')
+	await mkdir(inside)
+	// A symlink at the target resolving inside the root is not an escape.
+	await symlink(inside, join(root, 'project'))
+	await expect(
+		assertContainedPath(root, join(root, 'project')),
+	).resolves.toBeUndefined()
+})
+
 test('assertContainedPath follows a symlinked root itself consistently', async () => {
 	const base = await mkdtemp(join(tmpdir(), 'novelive-contain-'))
 	roots.push(base)
@@ -191,9 +226,9 @@ test('assertContainedPath follows a symlinked root itself consistently', async (
 	const link = join(base, 'link')
 	await symlink(real, link)
 	// The root itself is a symlink; content inside its canonical target is fine.
-	await expect(assertContainedPath(link, join(link, 'project'))).resolves.toBe(
-		join(await realpath(real), 'project'),
-	)
+	await expect(
+		assertContainedPath(link, join(link, 'project')),
+	).resolves.toBeUndefined()
 	// …but a candidate outside the canonical root is still rejected.
 	await expect(
 		assertContainedPath(link, join(base, 'escape')),

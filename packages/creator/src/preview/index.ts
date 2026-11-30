@@ -69,6 +69,13 @@ function fingerprint(input: unknown): string {
 	return createHash('sha256').update(JSON.stringify(input)).digest('hex')
 }
 
+function withoutFingerprint(
+	preview: ChapterPreview & { inputFingerprint?: string },
+): ChapterPreview {
+	const { inputFingerprint: _, ...rest } = preview
+	return rest
+}
+
 function tagged(paragraph: PreviewParagraph): string {
 	return `[${paragraph.id}] ${paragraph.text}`
 }
@@ -605,7 +612,7 @@ export async function previewBook(
 		)
 		if (!digest || digest.inputFingerprint !== inputFingerprint) {
 			const summary = await runDigest(
-				finished.map((preview) => JSON.stringify(preview)),
+				finished.map((preview) => JSON.stringify(withoutFingerprint(preview))),
 				0,
 			)
 			digest = {

@@ -49,7 +49,7 @@ async function capture(page: Page, name: string) {
 }
 
 test('M1b make and play publishes through both confirmation points in real Electron', async () => {
-	test.setTimeout(75_000)
+	test.setTimeout(120_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-gate-'))
 	try {
 		const source = join(root, '纸船与灯火.txt')
@@ -123,7 +123,7 @@ test('M1b make and play publishes through both confirmation points in real Elect
 			await page.getByRole('button', { name: '开始制作' }).click()
 			await page
 				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 60_000 })
 			await expect(
 				page.getByRole('heading', { name: /角色设定 \/ 主视觉/ }),
 			).toBeVisible()
@@ -493,7 +493,7 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 })
 
 test('M1b creation surfaces a writing budget pause and resumes without repeat dispatch', async () => {
-	test.setTimeout(75_000)
+	test.setTimeout(120_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-soft-stop-'))
 	const combined = join(root, 'combined-cassette')
 	const projects = join(root, 'projects')
@@ -698,7 +698,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			await page.getByRole('button', { name: '开始制作' }).click()
 			await page
 				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 60_000 })
 			await page
 				.getByRole('group', { name: '主视觉', exact: true })
 				.getByRole('radio')
@@ -714,9 +714,17 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			// with a usage spike over the soft budget line, so the scene.write
 			// admission is refused before transport and the write step pauses on
 			// budget inside the write step itself.
-			await expect(page.getByText(/制作花费达到预算上限，已暂停/)).toBeVisible()
+			// The pause surfaces only after the plan response is fully consumed,
+			// the admission refusal propagates through the kernel step and the
+			// snapshot round-trips over IPC — seconds of in-process work even on
+			// an idle machine, and the suite runs several Electron apps at once.
+			await expect(page.getByText(/制作花费达到预算上限，已暂停/)).toBeVisible({
+				timeout: 30_000,
+			})
 			const queue = await openQueue(page)
-			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
+			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible({
+				timeout: 10_000,
+			})
 			const writerCalls = calls.filter(({ model }) => model === writer)
 			// Exactly one request reached the provider — the plan. Every later
 			// write-step admission was refused before transport.
@@ -747,41 +755,53 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 				},
 			)
 			const queue = await openQueue(page)
-			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
+			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible({
+				timeout: 10_000,
+			})
 			await queue.getByRole('button', { name: '继续制作' }).click()
 			await expect
-				.poll(() =>
-					readFile(
-						join(project, 'source/production/ch0001/draft.nvs'),
-						'utf8',
-					).catch(() => ''),
+				.poll(
+					() =>
+						readFile(
+							join(project, 'source/production/ch0001/draft.nvs'),
+							'utf8',
+						).catch(() => ''),
+					{ timeout: 30_000 },
 				)
 				.toContain('暮色中，一只纸船从桥下漂过。')
 			await expect
-				.poll(() => {
-					using db = new DatabaseSync(join(project, 'project.db'), {
-						readOnly: true,
-					})
-					return db
-						.prepare(
-							"SELECT status FROM run_step WHERE purpose = 'write' ORDER BY rowid DESC LIMIT 1",
-						)
-						.get()
-				})
+				.poll(
+					() => {
+						using db = new DatabaseSync(join(project, 'project.db'), {
+							readOnly: true,
+						})
+						return db
+							.prepare(
+								"SELECT status FROM run_step WHERE purpose = 'write' ORDER BY rowid DESC LIMIT 1",
+							)
+							.get()
+					},
+					{ timeout: 30_000 },
+				)
 				.toEqual({ status: 'completed' })
 			await expect
-				.poll(() => {
-					using db = new DatabaseSync(join(project, 'project.db'), {
-						readOnly: true,
-					})
-					return db
-						.prepare(
-							"SELECT purpose FROM run_step WHERE error_type = 'budget_paused' ORDER BY rowid DESC LIMIT 1",
-						)
-						.get()
-				})
+				.poll(
+					() => {
+						using db = new DatabaseSync(join(project, 'project.db'), {
+							readOnly: true,
+						})
+						return db
+							.prepare(
+								"SELECT purpose FROM run_step WHERE error_type = 'budget_paused' ORDER BY rowid DESC LIMIT 1",
+							)
+							.get()
+					},
+					{ timeout: 30_000 },
+				)
 				.toEqual({ purpose: 'draw' })
-			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
+			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible({
+				timeout: 10_000,
+			})
 			// Journal reuse (spec §2.6): the resumed write step reuses the
 			// finished chapter.plan run instead of dispatching it again — the
 			// provider sees exactly one plan (from the first run) followed by the

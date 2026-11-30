@@ -8,7 +8,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
 import type { ExtractedBook } from '../../contract/import'
-import { headingRules } from '../txt'
+import { headingRules, isDecodeError } from '../txt'
 
 export type MarkdownBook = Exclude<ExtractedBook, { format: 'epub' }> & {
 	format: 'markdown'
@@ -61,7 +61,11 @@ function scalar(raw: string, rest: string[]) {
 	if (double) {
 		try {
 			return JSON.parse(`"${double[1]}"`) as string
-		} catch {
+		} catch (error) {
+			// YAML double-quoted escapes are a superset of JSON's; a scalar that
+			// is not valid JSON keeps its raw text. The expected parse failure
+			// is a SyntaxError; anything else rethrows.
+			if (!(error instanceof SyntaxError)) throw error
 			return double[1]
 		}
 	}
@@ -180,8 +184,15 @@ export function extractMarkdown(bytes: Uint8Array): {
 	let source: string
 	try {
 		source = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-	} catch {
-		throw new MarkdownImportError('markdown_encoding', 'Markdown must be UTF-8')
+	} catch (error) {
+		// Only the strict UTF-8 decode failure means "not UTF-8 markdown";
+		// anything else is a defect and propagates.
+		if (isDecodeError(error))
+			throw new MarkdownImportError(
+				'markdown_encoding',
+				'Markdown must be UTF-8',
+			)
+		throw error
 	}
 	const { body, metadata } = frontMatter(source.replace(/\r\n?/g, '\n'))
 	const tree = fromMarkdown(body, {

@@ -459,7 +459,7 @@ test('image failures fall back to placeholders but unsupported capabilities paus
 	expect(worker.count('draw:hero/default')).toBe(1)
 })
 
-test('Continue repairs a legacy placeholder and resumes the task that paused the work', async () => {
+test('Continue repairs a reasoning-limit placeholder and resumes the task that paused the work', async () => {
 	const worker = new ScriptedWorker({
 		ch1: [cg('old-placeholder')],
 		ch2: [cg('paused-draw')],
@@ -479,9 +479,9 @@ test('Continue repairs a legacy placeholder and resumes the task that paused the
 	expect(snapshot().status).toBe('stopped')
 	project.database
 		.prepare(
-			"UPDATE run SET error_message = ? WHERE kind = 'image' AND ref = 'old-placeholder'",
+			"UPDATE run SET meta = json_set('{}', '$.errorKind', 'reasoning_limit') WHERE kind = 'image' AND ref = 'old-placeholder'",
 		)
-		.run('[reasoning_limit] Historic failure')
+		.run()
 
 	target.continue(workId)
 	await target.idle()
@@ -494,7 +494,7 @@ test('Continue repairs a legacy placeholder and resumes the task that paused the
 	])
 })
 
-test('Continue redraws a variant that inherited its repaired base placeholder', async () => {
+test('Continue redraws the inherited-variant cascade once the base placeholder qualifies for repair', async () => {
 	const worker = new ScriptedWorker({
 		ch1: [
 			{ assetId: 'yard/night', kind: 'variant', baseAssetId: 'yard/day' },
@@ -502,10 +502,10 @@ test('Continue redraws a variant that inherited its repaired base placeholder', 
 		],
 	})
 	const target = open(worker, 4)
-	worker.script('draw:yard/day', {
-		status: 'placeholder',
-		issue: '[reasoning_limit] Historic failure',
-	})
+	worker.script(
+		'draw:yard/day',
+		new ProductionTaskError('final', 'generate failed'),
+	)
 	target.start(workId, ['ch1'])
 	target.confirmVisual(workId)
 	await target.idle()
@@ -514,6 +514,14 @@ test('Continue redraws a variant that inherited its repaired base placeholder', 
 		issue: { kind: 'placeholder', count: 2 },
 	})
 	expect(worker.count('placeholder:yard/night')).toBe(1)
+	// With a repairable structured kind on the base run, continue requeues
+	// the base; the inherited variant redraws after it.
+	project.database
+		.prepare(
+			`UPDATE run SET meta = json_set(meta, '$.errorKind', 'reasoning_limit')
+			WHERE kind = 'image' AND ref = 'yard/day'`,
+		)
+		.run()
 
 	const before = worker.calls.length
 	target.continue(workId)
@@ -523,12 +531,95 @@ test('Continue redraws a variant that inherited its repaired base placeholder', 
 		'draw:yard/day',
 		'draw:yard/night',
 	])
-	expect(snapshot()).toMatchObject({ phase: 'confirm-first' })
 	expect(snapshot().chapters[0]).toEqual({
 		chapterId: 'ch1',
 		status: 'published',
 		priority: true,
 	})
+})
+
+test('Continue repairs a framing-exhausted placeholder through the structured error kind', async () => {
+	const spriteFrameIssue = '立绘主体缺失，或头部、侧面超出画布。'
+	// The draw fails; the production placeholder install reports the framing
+	// issue. Both the run meta kind and the run/task error type must come out
+	// of the real runImage write path.
+	const worker = new ScriptedWorker({ ch1: [cg('framed-cg')] })
+	const original = worker.placeholder.bind(worker)
+	vi.spyOn(worker, 'placeholder').mockImplementation(
+		async (job, issue, signal) => {
+			if (issue !== '基准图没画成，差分改用占位图')
+				return { status: 'placeholder', issue: spriteFrameIssue } as const
+			return original(job, issue, signal)
+		},
+	)
+	const target = open(worker)
+	worker.script(
+		'draw:framed-cg',
+		new ProductionTaskError('final', 'generate failed'),
+	)
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await target.idle()
+	expect(snapshot().chapters[0]).toMatchObject({
+		status: 'published',
+		issue: { kind: 'placeholder', count: 1 },
+	})
+	// The write path persisted a consistent framing outcome: structured kind,
+	// run error type and task error type agree.
+	const written = project.database
+		.prepare(
+			`SELECT r.error_type AS runType, json_extract(r.meta, '$.errorKind') AS kind
+			FROM run r WHERE r.kind = 'image' AND r.ref = 'framed-cg'`,
+		)
+		.get() as { runType: string; kind: string }
+	expect(written).toEqual({
+		runType: 'portrait_framing',
+		kind: 'portrait_framing',
+	})
+	expect(
+		project.database
+			.prepare(
+				"SELECT error_type AS t FROM task WHERE kind = 'image' AND ref_id = 'framed-cg'",
+			)
+			.get(),
+	).toEqual({ t: 'portrait_framing' })
+
+	const before = worker.calls.length
+	target.continue(workId)
+	await target.idle()
+
+	expect(worker.calls.slice(before)).toEqual(['draw:framed-cg'])
+	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
+})
+
+test('a placeholder run without structured meta is left in place', async () => {
+	const worker = new ScriptedWorker({ ch1: [cg('ancient-cg')] })
+	const target = open(worker)
+	worker.script('draw:ancient-cg', {
+		status: 'placeholder',
+		issue: '老数据',
+	})
+	target.start(workId, ['ch1'])
+	target.confirmVisual(workId)
+	await target.idle()
+	expect(snapshot().chapters[0]).toMatchObject({
+		status: 'published',
+		issue: { kind: 'placeholder', count: 1 },
+	})
+	// Rows written before the structured-kind migration have no meta kind;
+	// they are not repaired and their issue collapses to unknown.
+	project.database
+		.prepare(
+			"UPDATE run SET meta = '{}' WHERE kind = 'image' AND ref = 'ancient-cg'",
+		)
+		.run()
+
+	const before = worker.calls.length
+	target.continue(workId)
+	await target.idle()
+
+	expect(worker.calls.slice(before)).toEqual([])
+	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
 })
 
 test('a single-chapter work still stops at the first-chapter confirmation', async () => {

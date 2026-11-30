@@ -1,5 +1,4 @@
-import { readdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import {
 	type AssetRegistry,
 	formatVersion,
@@ -8,14 +7,14 @@ import {
 	type ProjectScope,
 	projectFiles,
 } from '@novelive/format/model'
+import { isFsError } from '../../fs-error'
 import type { Project } from '../index'
 
 export async function optionalFile<T>(read: () => Promise<T>) {
 	try {
 		return await read()
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return undefined
+		if (isFsError(error, 'ENOENT')) return undefined
 		throw error
 	}
 }
@@ -37,7 +36,7 @@ async function scopedBible(project: Project, scope: ProjectScope) {
 		file: (id: string) => ProjectDocument<{ entries: T[] }>,
 	) {
 		const path = dirname(file('entry').path)
-		const names = await optionalFile(() => readdir(join(project.root, path)))
+		const names = await optionalFile(() => project.listDirectory(path))
 		return (
 			await Promise.all(
 				(names ?? [])

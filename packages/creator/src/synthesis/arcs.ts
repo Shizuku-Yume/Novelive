@@ -2,12 +2,11 @@ import { arr, obj, opt, type Static, str } from '@earendil-works/pi-schema'
 import { entityId } from '@novelive/format/model'
 import {
 	type AgentContext,
-	AgentRunError,
 	type AgentSpec,
 	loadPrompt,
 	runStructured,
 } from '../agent/index.js'
-import { SpendBudgetError } from '../usage/spend'
+import { isFatalRunError } from './batch.js'
 
 /**
  * Synthesis step 5 (spec §4.2): plot-arc summaries plus the volume-level
@@ -377,15 +376,10 @@ export async function summarizeVolumeArcs(
 			ctx,
 		)
 	} catch (error) {
-		if (ctx.signal?.aborted) throw error
-		if (error instanceof AgentRunError && error.kind === 'cancelled')
-			throw error
-		let current: unknown = error
-		while (current instanceof Error) {
-			if (current.name === 'AbortError' || current instanceof SpendBudgetError)
-				throw error
-			current = current.cause
-		}
+		// Cancellation, caller abort and budget refusal propagate; every other
+		// unit failure degrades to the typed `failed` arcs result the volume
+		// synthesis records in its visible failures list (partial synthesis).
+		if (isFatalRunError(error, ctx.signal)) throw error
 		options.onUnitOutcome?.('error', error)
 		return {
 			status: 'failed',

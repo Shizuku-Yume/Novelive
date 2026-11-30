@@ -18,10 +18,10 @@
 
 样书：[Project Gutenberg #28885 EPUB3](https://gutenberg.pglaf.org/cache/epub/28885/pg28885-images-3.epub)，Lewis Carroll《Alice's Adventures in Wonderland》，Arthur Rackham 插图。SHA-256：`8fc0e5991b8d9b94d70c06026d804e80852e766554ca162bd4fbba2dc093b605`。正文和插图保留在仓库外；`extractEpub` 提取 43 个插图位置，本次只选 183 × 450 的 `p0015-image.png`。
 
-通过制作角色 `illustration-screening` 解析视觉槽 `gemini-3.5-flash-lite`，执行实际 `classifyIllustrations`；HTTP 200，返回有效 `character` 标签。单请求、无重试、仅允许聊天补全；发送前预留 600,000 tokens，上限内按供应方用量结算。
+通过制作角色 `illustration-screening` 解析当时配置的视觉槽模型，执行实际 `classifyIllustrations`；HTTP 200，返回有效 `character` 标签。单请求、无重试、仅允许聊天补全；发送前预留 600,000 tokens，上限内按供应方用量结算。
 
-| 模型                    | 调用 | 输入 tokens | 输出 tokens | 实测总计 | 输入图片 | 生成图片 |
-| ----------------------- | ---: | ----------: | ----------: | -------: | -------: | -------: |
-| `gemini-3.5-flash-lite` |    1 |        1473 |          36 |     1509 |        1 |        0 |
+| 模型       | 调用 | 输入 tokens | 输出 tokens | 实测总计 | 输入图片 | 生成图片 |
+| ---------- | ---: | ----------: | ----------: | -------: | -------: | -------: |
+| 视觉槽模型 |    1 |        1473 |          36 |     1509 |        1 |        0 |
 
 按接手要求，查阅 `origin/handoff/next-steps` 及远程分支；交接指向的私有台账未挂载，未找到已提交的台账。以上为本次替代回执，未写入共享 CSV；待挂载可据此对账。不提交原始请求、响应、样书或凭据。

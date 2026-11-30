@@ -22,6 +22,7 @@ import {
 } from '../agent/input-budget.js'
 import { initialAgentPayloadBudget } from '../agent/kernel.js'
 import { loadPrompt } from '../agent/prompts.js'
+import { isFsError } from '../fs-error'
 import {
 	buildTextModel,
 	createTextStream,
@@ -234,8 +235,7 @@ async function existing<T>(read: () => Promise<T>): Promise<T | undefined> {
 	try {
 		return await read()
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return undefined
+		if (isFsError(error, 'ENOENT')) return undefined
 		throw error
 	}
 }
@@ -654,13 +654,18 @@ export async function previewBook(
 		}
 		return { previews: finished, digest }
 	}
-	const volumes = await settleAll(
-		[...new Set(chapters.map((chapter) => chapter.volumeId))].map((volumeId) =>
-			previewVolume(volumeId),
-		),
-	).catch((error) => {
+	let volumes: { previews: ChapterPreview[]; digest: PreviewDigest }[]
+	try {
+		volumes = await settleAll(
+			[...new Set(chapters.map((chapter) => chapter.volumeId))].map(
+				(volumeId) => previewVolume(volumeId),
+			),
+		)
+	} catch (error) {
+		// When several volumes fail in flight at once, the first failure the
+		// user caused is more useful than whichever rejection landed first.
 		throw hasFailure && !options.signal?.aborted ? firstError : error
-	})
+	}
 	return {
 		previews: volumes.flatMap((volume) => volume.previews),
 		digests: volumes.map((volume) => volume.digest),

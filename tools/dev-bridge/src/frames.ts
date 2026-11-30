@@ -6,12 +6,16 @@ import {
 } from '@novelive/creator/contract'
 
 export function decodeClientFrame(json: string): ClientFrame | undefined {
+	let input: unknown
 	try {
-		const input: unknown = JSON.parse(json)
-		return clientFrame.check(input) ? input : undefined
-	} catch {
-		return undefined
+		input = JSON.parse(json)
+	} catch (error) {
+		// Malformed JSON from the websocket peer is expected input noise and
+		// decodes to no frame; anything else propagates.
+		if (error instanceof SyntaxError) return undefined
+		throw error
 	}
+	return clientFrame.check(input) ? input : undefined
 }
 
 export function encodeCreatorFrame(frame: CreatorFrame): string {

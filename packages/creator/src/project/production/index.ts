@@ -1,0 +1,235 @@
+import { join } from 'node:path'
+import type { ProviderLimiter } from '../../agent/index.js'
+import type { createConfigStore } from '../../config'
+import type { EventEnvelope } from '../../contract'
+import type { ReplayOptions } from '../../replay'
+import type { QueueMove } from '../../scheduler/work-queue'
+import { WorkQueue } from '../../scheduler/work-queue'
+import {
+	noteReplayedImage,
+	projectSpend,
+	type RunBudget,
+} from '../../usage/spend'
+import type { Project } from '../index'
+import { loadPlayerChapter, loadPlayerStatus } from '../player'
+import { readBinding, remember } from './bindings'
+import { fail } from './fail'
+import type { ProductionHost, ProductionStage } from './host'
+import { checkOpen, publishBusy, runJob } from './lifecycle'
+import { ready } from './recovery'
+import { resynthesizeVolume, watchVolumeResynthesis } from './resynthesis'
+import { get } from './session'
+
+export type { ProductionStage } from './host'
+
+/**
+ * Production service assembly: builds the host owner object (all shared
+ * mutable state plus service-wide dependencies), wires the cross-domain
+ * operations and returns the public command surface. Domain logic lives in
+ * the sibling modules — bindings, visual, resynthesis, recovery, preparation,
+ * session — each a function of the host.
+ */
+export function createProduction(
+	dataDir: string,
+	config: ReturnType<typeof createConfigStore>,
+	replay: ReplayOptions | undefined,
+	publish: (event: EventEnvelope) => void,
+	active: (busy: boolean) => void,
+	budget?: RunBudget | (() => RunBudget | undefined),
+	stages?: readonly ProductionStage[],
+	limiter?: ProviderLimiter,
+	resynthesisReplay?: ReplayOptions,
+) {
+	// A getter form lets test harnesses install or replace the budget after
+	// startup (the e2e harness sets it over IPC once the app is ready);
+	// production callers themselves always pass a plain object or nothing.
+	const host: ProductionHost = {
+		dataDir,
+		cacheDir: join(dataDir, 'cache'),
+		bindingsDir: join(dataDir, 'projects'),
+		config,
+		replay,
+		resynthesisReplay,
+		limiter,
+		budget,
+		stages,
+		publish,
+		active,
+		sessions: new Map(),
+		settingsRefreshers: new Set(),
+		schedulers: new Set(),
+		jobs: new Set(),
+		shutdown: new AbortController(),
+		chapterRecords: new Map(),
+		recoveredProjects: new Map(),
+		resyntheses: new Map(),
+		preparations: new Map(),
+		visualChanges: new Map(),
+		loading: 0,
+		awaitingVisual: 0,
+		seq: 0,
+		restored: undefined,
+		lastQueue: undefined,
+		workQueue: undefined as unknown as WorkQueue,
+		currentBudget: () => (typeof budget === 'function' ? budget() : budget),
+		productionReplay(project: Project): ReplayOptions {
+			const mode = replay?.mode ?? process.env.NL_REPLAY
+			return {
+				...(mode === 'record' && !replay?.directory
+					? {
+							directory:
+								process.env.NL_CASSETTE_DIR ||
+								join(project.root, '.novelive', 'production-cassettes'),
+						}
+					: {}),
+				...replay,
+				...(limiter
+					? {
+							fetch: limiter.wrapFetch(replay?.fetch ?? globalThis.fetch, {
+								priority: 'background',
+							}),
+						}
+					: {}),
+				reuseRecorded: replay?.reuseRecorded,
+				spend: (request, send) => {
+					const activeBudget = host.currentBudget()
+					if (!activeBudget) return send(request, { tokens: 0, images: 0 })
+					return projectSpend(project.database, activeBudget)(request, send)
+				},
+				onReplay:
+					mode === 'strict' && host.currentBudget()
+						? (request, response) =>
+								noteReplayedImage(
+									project.database,
+									request,
+									response,
+									host.currentBudget(),
+								)
+						: undefined,
+			}
+		},
+		visualChanged(root: string) {
+			const change = host.visualChanges.get(root)
+			host.visualChanges.delete(root)
+			change?.resolve()
+		},
+		publishBusy() {
+			publishBusy(host)
+		},
+		checkOpen() {
+			checkOpen(host)
+		},
+		runJob<T>(operation: () => Promise<T>): Promise<T> {
+			return runJob(host, operation)
+		},
+		publishQueue(queue) {
+			host.publishBusy()
+			const key = JSON.stringify(queue)
+			if (key === host.lastQueue) return
+			host.lastQueue = key
+			publish({
+				scope: 'app',
+				scopeId: 'app',
+				seq: ++host.seq,
+				at: new Date().toISOString(),
+				event: { type: 'production.queue', payload: queue },
+			})
+		},
+		get(workId: string) {
+			return get(host, workId)
+		},
+		ready() {
+			return ready(host)
+		},
+	}
+	host.workQueue = new WorkQueue((queue) => host.publishQueue(queue))
+
+	return {
+		remember: (workId: string, directory: string) =>
+			remember(host, workId, directory),
+		get: (workId: string) => get(host, workId),
+		resynthesizeVolume: (
+			...args: [
+				Project,
+				string,
+				string,
+				AbortSignal,
+				string,
+				Parameters<typeof resynthesizeVolume>[6],
+			]
+		) => resynthesizeVolume(host, ...args),
+		watchVolumeResynthesis: (
+			...args: [Project, string, string, string, AbortSignal]
+		) => watchVolumeResynthesis(host, ...args),
+		records(workId: string): readonly EventEnvelope[] {
+			return host.chapterRecords.get(workId) ?? []
+		},
+		hasRecords(workId: string) {
+			return host.chapterRecords.has(workId)
+		},
+		async getQueue() {
+			await host.ready()
+			return host.workQueue.snapshot()
+		},
+		async moveQueueWork(workId: string, direction: QueueMove) {
+			await host.ready()
+			return host.workQueue.move(workId, direction)
+		},
+		async refreshSettings() {
+			host.checkOpen()
+			await Promise.all(
+				[...host.settingsRefreshers].map((refresh) => host.runJob(refresh)),
+			)
+		},
+		async playerStatus(workId: string, selected?: string) {
+			const linked = await readBinding(host, workId)
+			if (linked) await host.ready()
+			return loadPlayerStatus(
+				linked ?? selected ?? fail('not_found', '请选择本地工程'),
+				workId,
+			)
+		},
+		async player(workId: string, selected?: string, chapterId?: string) {
+			const linked = await readBinding(host, workId)
+			if (linked) await host.ready()
+			return {
+				...(await loadPlayerChapter(
+					linked ?? selected ?? fail('not_found', '请选择本地工程'),
+					workId,
+					host.cacheDir,
+					chapterId,
+				)),
+				linked: !!linked,
+			}
+		},
+		async close() {
+			host.shutdown.abort()
+			host.publishBusy()
+			for (const root of host.visualChanges.keys()) host.visualChanged(root)
+			host.chapterRecords.clear()
+			host.workQueue.close()
+			for (const scheduler of host.schedulers) scheduler.dispose()
+			for (const preparation of host.preparations.values())
+				preparation.controller.abort()
+			const [results] = await Promise.all([
+				Promise.allSettled(host.sessions.values()),
+				Promise.allSettled([
+					...host.jobs,
+					...[...host.preparations.values()].map(
+						(preparation) => preparation.running,
+					),
+				]),
+			])
+			await Promise.all(
+				results.map(async (result) => {
+					if (result.status !== 'fulfilled') return
+					const { queue, project, workId } = result.value
+					await queue.idle()
+					host.workQueue.detach(workId)
+					project.close()
+				}),
+			)
+			host.publishBusy()
+		},
+	}
+}

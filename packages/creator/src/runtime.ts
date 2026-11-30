@@ -15,9 +15,12 @@ import {
 	createConfigStore,
 } from './config'
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
+import { validatedEvent } from './contract/events'
+import { isFsError } from './fs-error'
 import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
-import { createReplayFetch, type ReplayOptions } from './replay'
+import type { ReplayOptions } from './replay'
+import { registerModelCommands } from './runtime-models'
 import { listUsage } from './usage'
 import { projectSpend, type RunBudget } from './usage/spend'
 
@@ -117,7 +120,7 @@ export function createCreatorRuntime(
 		try {
 			directory = await readFile(join(dataDir, 'projects', workId), 'utf8')
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+			if (!isFsError(error, 'ENOENT')) throw error
 			throw { code: 'not_found', message: '工程中找不到这部作品' }
 		}
 		const project = await Project.open(directory)
@@ -229,8 +232,7 @@ export function createCreatorRuntime(
 					try {
 						bytes = await project.readFile(entry.path)
 					} catch (error) {
-						if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-							return unavailable()
+						if (isFsError(error, 'ENOENT')) return unavailable()
 						throw error
 					}
 					const path = `editor/${createHash('sha256').update(bytes).digest('hex')}${extname(entry.path)}`
@@ -276,7 +278,12 @@ export function createCreatorRuntime(
 	let eventSeq = 0
 	let closing = false
 
+	// Sender-side event validation: every envelope the runtime publishes must
+	// carry a schema-valid payload for its kind. An invalid event is a creator
+	// bug and throws here at the publish boundary, visible to the command or
+	// task that produced it, instead of reaching clients unchecked.
 	function publish(envelope: EventEnvelope) {
+		validatedEvent(envelope.event)
 		envelope.seq = ++eventSeq
 		events.append(envelope)
 		sendEvent?.({ type: 'event', generation, envelope })
@@ -336,7 +343,12 @@ export function createCreatorRuntime(
 		if (!opening) {
 			opening = openChat(workId)
 			chats.set(workId, opening)
-			opening.catch(() => chats.delete(workId))
+			opening.catch((error) => {
+				// Eviction must survive rejection; the open error itself propagates
+				// to every `getChat` caller awaiting the same promise.
+				console.error('Chat session failed to open', error)
+				chats.delete(workId)
+			})
 		}
 		return (await opening).chat
 	}
@@ -475,155 +487,10 @@ export function createCreatorRuntime(
 				candidateId,
 			),
 	)
-	registry.register('model.suggestContextWindow', async (model) => {
-		const { suggestContextWindow } = await import('./models/text')
-		return suggestContextWindow(model)
-	})
+	registerModelCommands(registry, { config, cacheDir, strictReplayOptions })
 	registry.register('config.migrateLegacyProviders', () =>
 		config.migrateLegacyProviders(),
 	)
-	registry.register(
-		'model.fetchProviderModels',
-		async ({ providerId }, signal) => {
-			const provider = await config.resolveProvider(providerId)
-			const base = provider.baseUrl.trim().replace(/\/+$/, '')
-			if (!base) {
-				throw { code: 'invalid_config', message: '请先填写接口地址。' }
-			}
-			const isAnthropic = provider.format === 'anthropic-messages'
-			const url = isAnthropic
-				? `${base.endsWith('/v1') ? base : `${base}/v1`}/models`
-				: `${base}/models`
-			const headers: Record<string, string> = { Accept: 'application/json' }
-			if (provider.apiKey) {
-				if (isAnthropic) {
-					headers['x-api-key'] = provider.apiKey
-					headers['anthropic-version'] = '2023-06-01'
-				} else {
-					headers.Authorization = `Bearer ${provider.apiKey}`
-				}
-			}
-			let response: Response
-			try {
-				response = await fetch(url, { headers, signal })
-			} catch (error) {
-				if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
-				throw {
-					code: 'network',
-					message:
-						error instanceof Error ? error.message : '无法连接到供应商接口',
-				}
-			}
-			if (response.status === 401 || response.status === 403) {
-				throw { code: 'auth', message: `HTTP ${response.status}` }
-			}
-			if (response.status === 404) {
-				throw { code: 'not_found', message: `HTTP 404 (${url})` }
-			}
-			if (!response.ok) {
-				throw { code: 'network', message: `HTTP ${response.status}` }
-			}
-			let payload: unknown
-			try {
-				payload = await response.json()
-			} catch {
-				throw { code: 'network', message: '模型列表响应不是有效的 JSON' }
-			}
-			const rawList = Array.isArray(payload)
-				? payload
-				: payload &&
-						typeof payload === 'object' &&
-						'data' in payload &&
-						Array.isArray((payload as { data: unknown }).data)
-					? (payload as { data: unknown[] }).data
-					: []
-			const seen = new Set<string>()
-			const models: { id: string; label?: string }[] = []
-			for (const item of rawList) {
-				if (!item || typeof item !== 'object' || !('id' in item)) continue
-				const id = typeof item.id === 'string' ? item.id.trim() : ''
-				if (!id || seen.has(id)) continue
-				seen.add(id)
-				const display =
-					'display_name' in item && typeof item.display_name === 'string'
-						? item.display_name.trim()
-						: ''
-				models.push(display && display !== id ? { id, label: display } : { id })
-			}
-			models.sort((a, b) => a.id.localeCompare(b.id))
-			return { models }
-		},
-	)
-	registry.register('model.enrichModels', async ({ models }, signal) => {
-		const { enrichModelsWithOpenRouter } = await import(
-			'./models/catalog/openrouter'
-		)
-		return enrichModelsWithOpenRouter(models, { signal })
-	})
-	registry.register(
-		'model.testText',
-		async (
-			{ slot, providerId, modelId, vision, probeCapabilities },
-			signal,
-		) => {
-			const { testTextConnection, textConnectionImage, TextModelError } =
-				await import('./models/text')
-			const resolved =
-				providerId && modelId
-					? await config.resolveProviderModel(providerId, modelId)
-					: undefined
-			if (resolved && resolved.kind !== 'text') {
-				throw { code: 'invalid_config', message: '所选模型不是文本模型' }
-			}
-			const targetSlot = slot ?? 'fast'
-			const model = resolved
-				? resolved.connection
-				: await config.resolveTextModel(targetSlot)
-			const testVision = resolved
-				? (vision ?? resolved.vision)
-				: (vision ?? targetSlot === 'visual')
-			const replay = strictReplayOptions()
-			try {
-				const result = await testTextConnection(
-					testVision ? { ...model, vision: true } : model,
-					{
-						signal,
-						image: testVision ? textConnectionImage : undefined,
-						probeCapabilities,
-						fetch: createReplayFetch(replay),
-					},
-				)
-				return {
-					ok: true,
-					...('capabilities' in result && result.capabilities
-						? { capabilities: result.capabilities }
-						: {}),
-				} as const
-			} catch (error) {
-				if (error instanceof TextModelError)
-					throw { code: error.code, message: error.message }
-				throw error
-			}
-		},
-	)
-	registry.register('model.testImage', async (payload, signal) => {
-		const { testImage } = await import('./models/image')
-		const resolved =
-			payload.providerId && payload.modelId
-				? await config.resolveProviderModel(payload.providerId, payload.modelId)
-				: undefined
-		if (resolved && resolved.kind !== 'image') {
-			throw { code: 'invalid_config', message: '所选模型不是图片模型' }
-		}
-		const model = resolved
-			? resolved.connection
-			: await config.resolveImageModel()
-		return testImage(model, {
-			cacheDir,
-			signal,
-			replay: strictReplayOptions(),
-		})
-	})
 
 	async function importSource(
 		payload: CommandInput<'import.file'>,
@@ -646,9 +513,27 @@ export function createCreatorRuntime(
 				register,
 			)
 		} catch (error) {
-			await Promise.allSettled(
+			const settled = await Promise.allSettled(
 				staged.map((id) => rm(join(dataDir, 'projects', id), { force: true })),
 			)
+			// The import error propagates either way; a rollback failure on top of
+			// it escalates into an AggregateError so neither failure is lost
+			// (same shape as the save-data migration rollback).
+			const rollbackErrors = settled.flatMap((result, index) =>
+				result.status === 'rejected'
+					? [
+							new Error(
+								`Import rollback failed for staged project ${staged[index]}`,
+								{ cause: result.reason },
+							),
+						]
+					: [],
+			)
+			if (rollbackErrors.length)
+				throw new AggregateError(
+					[error, ...rollbackErrors],
+					'Import rollback failed',
+				)
 			throw error
 		}
 	}

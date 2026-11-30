@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
 	defaultWorkSettings,
@@ -32,10 +33,15 @@ export async function joinSeriesVolumes(
 	books: readonly JoinBook[],
 	beforePublish?: (workIds: string[]) => Promise<void>,
 ) {
-	const previous = pendingJoins.get(project.root) ?? Promise.resolve()
-	const running = previous
-		.catch(() => {})
-		.then(() => appendVolumes(project, books, beforePublish))
+	const previous = pendingJoins.get(project.root)
+	// Serialize joins per project. The rejection handler only sequences the
+	// queue: the prior join's error still propagates to its own caller through
+	// the promise it awaits, while the next join must start regardless of how
+	// the previous one settled.
+	const running = (previous ?? Promise.resolve()).then(
+		() => appendVolumes(project, books, beforePublish),
+		() => appendVolumes(project, books, beforePublish),
+	)
 	pendingJoins.set(project.root, running)
 	try {
 		return await running
@@ -90,6 +96,8 @@ async function appendVolumes(
 			],
 		})
 	} catch (error) {
+		// Cleanup path: the join failure itself propagates via the rethrow
+		// below; this only removes the half-written staged volume files.
 		await Promise.allSettled(
 			staged.flatMap(({ volumeId, chapterIds }) =>
 				[
@@ -99,9 +107,7 @@ async function appendVolumes(
 						projectFiles.chapterText(chapterId),
 						projectFiles.chapterNotes(chapterId),
 					]),
-				].map((path) =>
-					rm(join(project.root, path), { force: true, recursive: true }),
-				),
+				].map((path) => project.removeFile(path, { recursive: true })),
 			),
 		)
 		throw error
@@ -112,6 +118,24 @@ async function appendVolumes(
 		workId,
 		chapterIds,
 	}))
+}
+
+// Joined chapter ids are freshly minted per join, so a pre-existing file at
+// any of these paths means the project already holds colliding content and
+// the join must fail rather than overwrite it — the exclusive check runs at
+// install time, inside the containment-checked write path, so the staged
+// temporary file is discarded instead of replacing existing content.
+async function writeExclusive(
+	project: Project,
+	relative: string,
+	value: string | Uint8Array,
+) {
+	await project.writeFile(relative, value, (rename) => {
+		if (existsSync(join(project.root, relative)))
+			throw new Error(`Project file already exists: ${relative}`)
+		rename()
+		return true
+	})
 }
 
 async function writeVolume(
@@ -126,15 +150,15 @@ async function writeVolume(
 	await mkdir(join(project.root, 'source', 'chapters'), { recursive: true })
 	for (const [index, chapter] of book.chapters.entries()) {
 		const chapterId = chapterIds[index]
-		await writeFile(
-			join(project.root, projectFiles.chapterText(chapterId)),
+		await writeExclusive(
+			project,
+			projectFiles.chapterText(chapterId),
 			`${chapter.paragraphs.join('\n\n')}\n`,
-			{ flag: 'wx' },
 		)
-		await writeFile(
-			join(project.root, projectFiles.chapterNotes(chapterId)),
+		await writeExclusive(
+			project,
+			projectFiles.chapterNotes(chapterId),
 			(chapter.notes ?? []).join('\n'),
-			{ flag: 'wx' },
 		)
 		await project.write(projectFiles.chapter({ volumeId, workId, chapterId }), {
 			formatVersion,
@@ -156,10 +180,10 @@ async function writeVolume(
 		)
 	}
 	if (book.original)
-		await writeFile(
-			join(project.root, sourceDir, `original.${book.original.extension}`),
+		await writeExclusive(
+			project,
+			`${sourceDir}/original.${book.original.extension}`,
 			book.original.bytes,
-			{ flag: 'wx' },
 		)
 	await project.write(projectFiles.work(volumeId, workId), {
 		formatVersion,

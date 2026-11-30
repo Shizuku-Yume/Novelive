@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isFsError } from '../../packages/creator/src/fs-error.ts'
 
 const aliases = { windows: 'win32', macos: 'darwin' }
 const platforms = ['linux', 'win32', 'darwin']
@@ -67,7 +68,15 @@ export async function verifyPackage(pkgDir, platform) {
 	for (const dir of dirs)
 		for (const name of licenseFiles) {
 			const file = join(dir, 'licenses', name)
-			const info = await stat(file).catch(() => null)
+			let info
+			try {
+				info = await stat(file)
+			} catch (error) {
+				// A missing license file is reported as the packaging error
+				// below; other filesystem errors propagate.
+				if (!isFsError(error, 'ENOENT')) throw error
+				info = null
+			}
 			if (!info?.isFile() || info.size === 0)
 				throw new Error(`Missing packaged license: ${file}`)
 		}
@@ -88,9 +97,16 @@ if (
 	const dist = fileURLToPath(
 		new URL('../../apps/desktop/dist/', import.meta.url),
 	)
-	const roots = (await readdir(dist).catch(() => []))
-		.filter((name) => name.startsWith(`${platform}-`))
-		.sort()
+	let entries
+	try {
+		entries = await readdir(dist)
+	} catch (error) {
+		// No dist directory means nothing was packaged; the empty list
+		// reports that below. Other filesystem errors propagate.
+		if (!isFsError(error, 'ENOENT')) throw error
+		entries = []
+	}
+	const roots = entries.filter((name) => name.startsWith(`${platform}-`)).sort()
 	if (roots.length === 0) {
 		console.error(`No packaged output under ${dist} for ${platform}`)
 		process.exit(1)

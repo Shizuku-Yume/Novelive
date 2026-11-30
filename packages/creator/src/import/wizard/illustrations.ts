@@ -1,7 +1,10 @@
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js'
 import sharp from 'sharp'
+import { ImportFailureError } from '../../contract/errors'
 import type { ExtractedBook } from '../../contract/import'
 import type { Project } from '../../project'
+import { DocxImportError } from '../docx'
+import { assertSafeZipEntries } from '../paths'
 
 export interface WizardIllustration {
 	id: string
@@ -37,6 +40,14 @@ export async function importIllustrations(
 	const zip = new ZipReader(new Uint8ArrayReader(bytes))
 	try {
 		const entries = await zip.getEntries()
+		// The archive is opened a second time here, independently of the
+		// extraction pass; apply the same zip-slip and symlink rejection (F3b)
+		// before any entry is consumed.
+		assertSafeZipEntries(entries, (message) =>
+			book.format === 'docx'
+				? new DocxImportError('invalid_docx', message)
+				: new ImportFailureError('invalid_epub', message),
+		)
 		const illustrations: StoredIllustration[] = []
 		const findings: IllustrationImportFinding[] = []
 		for (const [index, location] of book.illustrations.entries()) {
@@ -80,11 +91,13 @@ export async function importIllustrations(
 						})
 						.png()
 						.toBuffer()
-			} catch {
-				// A corrupt or undecodable image used to vanish silently; it now
-				// reaches the wizard as a finding instead of pretending the book
-				// simply has fewer illustrations.
-				fail('无法解码，未导入')
+			} catch (error) {
+				// A corrupt or undecodable image does not vanish: it reaches the
+				// wizard as a visible finding with the decoder's reason (documented
+				// import behavior), instead of pretending the book has fewer illustrations.
+				fail(
+					`无法解码，未导入（${error instanceof Error ? error.message : String(error)}）`,
+				)
 				continue
 			}
 			if (image.length > 16 * 1024 * 1024) {

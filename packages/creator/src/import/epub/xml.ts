@@ -34,7 +34,15 @@ export function xml(source: string): Element {
 	parser.on('closetag', () => stack.pop())
 	parser.on('text', (text) => stack.at(-1)?.children.push(text))
 	parser.on('cdata', (text) => stack.at(-1)?.children.push(text))
-	parser.write(source).close()
+	try {
+		parser.write(source).close()
+	} catch (cause) {
+		throw new ImportFailureError(
+			'invalid_epub',
+			`EPUB contains invalid XML: ${cause instanceof Error ? cause.message : String(cause)}`,
+			{ cause },
+		)
+	}
 	return root
 }
 

@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { chmod, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { isFsError } from './fs-error'
+
 /**
  * Subset of Electron's `safeStorage` surface used here, so the store can be
  * unit-tested without a running Electron instance. Electron 45 ships the
@@ -81,11 +83,14 @@ export async function keychainAvailable(
  * key is returned anyway and the old blob stays on disk — it still
  * decrypts, so the rewrite is simply retried on the next launch.
  *
- * If the file is missing, corrupt, or cannot be decrypted (e.g. the OS
- * keychain was reset or the app signature changed), a fresh key is generated
- * and the file overwritten. The previously encrypted config values then fail
- * to open in the creator process, surfacing the intended `decrypt_failed`
- * UX instead of crashing or silently losing configuration.
+ * If the file is missing (`ENOENT`), corrupt, or cannot be decrypted (e.g.
+ * the OS keychain was reset or the app signature changed), a fresh key is
+ * generated and the file overwritten. The previously encrypted config values
+ * then fail to open in the creator process, surfacing the intended
+ * `decrypt_failed` UX instead of crashing or silently losing configuration.
+ * Every other read error (`EACCES`, I/O errors, ...) propagates: treating a
+ * file that exists but cannot be read as missing would overwrite the blob
+ * with a fresh key and permanently orphan every `v2:` ciphertext.
  */
 export async function loadDataKey(
 	userData: string,
@@ -93,16 +98,23 @@ export async function loadDataKey(
 ): Promise<DataKey> {
 	const path = join(userData, 'secrets.key')
 	const available = await keychainAvailable(storage)
-	const sealed = await readFile(path).catch(() => null)
+	const sealed = await readFile(path).catch((error: unknown) => {
+		if (isFsError(error, 'ENOENT')) return null
+		throw error
+	})
 	if (sealed && sealed.length > 0) {
 		let decrypted: { shouldReEncrypt: boolean; result: string } | undefined
 		try {
 			decrypted = await storage.decryptStringAsync(sealed)
-		} catch {
+		} catch (error) {
 			// Keychain reset or corrupt file: fall through and regenerate below.
 			// The decryption failure is the ONLY signal that justifies a fresh
 			// key — regenerating when the old blob still decrypts would orphan
 			// every `v2:` ciphertext it protects.
+			console.error(
+				'Novelive data key no longer decrypts; generating a fresh key',
+				error,
+			)
 		}
 		if (decrypted) {
 			const decoded = Buffer.from(decrypted.result, 'base64')
@@ -111,11 +123,16 @@ export async function loadDataKey(
 					try {
 						const wrapped = await storage.encryptStringAsync(decrypted.result)
 						await writeAtomic(path, wrapped)
-					} catch {
-						// Re-wrapping is best-effort: the blob on disk still decrypts
-						// (decryptStringAsync succeeded), so the rewrite is retried on
-						// the next launch. Falling through to key regeneration here
-						// would orphan every existing `v2:` ciphertext.
+					} catch (error) {
+						// Re-wrapping is best-effort cleanup: the usable data key is
+						// returned below on the main path, the blob on disk still
+						// decrypts, and the rewrite is simply retried on the next
+						// launch. Falling through to key regeneration here would
+						// orphan every existing `v2:` ciphertext.
+						console.error(
+							'Novelive data key re-wrap failed; retrying on next launch',
+							error,
+						)
 					}
 				}
 				return { key: decoded, keychainAvailable: available }

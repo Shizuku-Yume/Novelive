@@ -14,7 +14,7 @@ NL_REPLAY=strict pnpm exec tsx tests/fixtures/cassettes/m4-gate/author.ts --epub
 ```
 
 UUID normalization includes response rebinding for joined chapter IDs. All
-chapter-two writing uses the normal `devin-swe-2` model, with no failure/recovery
+chapter-two writing uses the normal `devin-swe-2-1` model, with no failure/recovery
 model switch. The Electron gate consumes only committed strict replay entries.
 The responder also authors the writer's prose-style review introduced on main.
 Joined volumes reuse the approved series visual, without another visual gate.

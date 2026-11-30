@@ -10,6 +10,7 @@ import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type { RewriteProposal, RewriteRequest } from '../../contract/editor'
 import type { Project } from '../../project'
+import { defaultImageConcurrency } from '../../scheduler/chapter'
 import { existing } from '../../synthesis/patch'
 import type { ProjectEditor } from '../history'
 import {
@@ -166,7 +167,7 @@ export class CreativeRevisions {
 		const limit =
 			typeof concurrency === 'function'
 				? await concurrency()
-				: (concurrency ?? 8)
+				: (concurrency ?? defaultImageConcurrency)
 		const lanes = pool(Math.max(1, limit))
 		// Contract errors are plain `{ code, message }` objects, which the lane
 		// pool marshals into Errors; carry them out as values and rethrow the

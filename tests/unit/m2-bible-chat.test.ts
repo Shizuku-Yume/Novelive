@@ -112,6 +112,7 @@ test('chat opens an imported work before production and preserves existing sched
 			throw new Error('Network forbidden')
 		},
 		emit() {},
+		onError() {},
 	}
 	const unwired = new ChatService(options)
 	expect(() => unwired.create()).toThrow('FOREIGN KEY constraint failed')
@@ -172,6 +173,7 @@ test.each(['crashed', 'stopped'] as const)(
 			cacheDir: directory,
 			mainModel: () => model,
 			emit() {},
+			onError() {},
 		})
 		const {
 			session: { sessionId },
@@ -419,6 +421,7 @@ test.each(['requirements', 'rule', 'bible'] as const)(
 				},
 				proposals: projectProposals(project, ref.workId),
 				emit() {},
+				onError() {},
 			})
 		const { prompt, payload, chapterIds } = await projectProposals(
 			project,
@@ -591,6 +594,7 @@ test.each([
 			},
 			proposals: actions,
 			emit() {},
+			onError() {},
 		})
 		const source = {
 			path: workFile.path,

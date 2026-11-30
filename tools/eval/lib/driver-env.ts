@@ -7,6 +7,7 @@
  * repository, never stdout.
  */
 import { readFile } from 'node:fs/promises'
+import { isFsError } from '../../../packages/creator/src/fs-error'
 
 export type RelayCredentials = {
 	/** Root relay origin without any path suffix, e.g. `https://relay.example`. */
@@ -52,8 +53,9 @@ export async function loadRelayCredentials(
 	try {
 		content = await readFile(envFile, 'utf8')
 	} catch (error) {
+		const detail = isFsError(error) ? String(error.code) : String(error)
 		throw new Error(
-			`Relay credentials are required for eval runs: cannot read ${envFile} (${(error as NodeJS.ErrnoException).code}). ` +
+			`Relay credentials are required for eval runs: cannot read ${envFile} (${detail}). ` +
 				'Eval is the only sanctioned way to call paid models; without the file there is nothing to drive.',
 		)
 	}

@@ -123,8 +123,18 @@ describe('tool display registry', () => {
 	it('covers every tool name literally defined in the creator chat sources', () => {
 		const sources = [
 			creatorChat('index.ts'),
+			creatorChat('recovery.ts'),
 			creatorChat('tools.ts'),
-			creatorChat('read-tools.ts'),
+			creatorChat('read-tools/index.ts'),
+			creatorChat('read-tools/overview.ts'),
+			creatorChat('read-tools/source.ts'),
+			creatorChat('read-tools/script.ts'),
+			creatorChat('read-tools/bible.ts'),
+			creatorChat('read-tools/assets.ts'),
+			creatorChat('read-tools/issues.ts'),
+			creatorChat('read-tools/rules.ts'),
+			creatorChat('read-tools/diff.ts'),
+			creatorChat('read-tools/trace.ts'),
 			creatorChat('subagent.ts'),
 			creatorChat('organizer.ts'),
 		].join('\n')

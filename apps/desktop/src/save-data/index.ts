@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import {
 	access,
 	mkdir,
@@ -25,6 +26,7 @@ import {
 } from '../../../../packages/player/src/contract'
 import { slotKey } from '../../../../packages/player/src/progress'
 import { migrateProgress } from '../../../../packages/player/src/progress/migrations'
+import { isFsError } from '../main/fs-error'
 
 type ProgressFile = WorkProgress & { legacySaves?: readonly LegacySaveGroup[] }
 type StoredMigration = Omit<
@@ -66,7 +68,13 @@ export class FileProgressStore implements ProgressStore {
 
 	private enqueue<T>(run: () => Promise<T>): Promise<T> {
 		const result = this.pending.then(run)
-		this.pending = result.catch(() => {})
+		// Serialize all store operations one at a time. A failed operation
+		// reports to its own caller through `result`; the chain must stay
+		// alive for the next operation, so the rejection is observed (logged)
+		// here instead of breaking the queue.
+		this.pending = result.catch((error: unknown) => {
+			console.error('Novelive save-data operation failed', error)
+		})
 		return result
 	}
 
@@ -94,7 +102,7 @@ export class FileProgressStore implements ProgressStore {
 			) as ProgressFile
 			return { progress, legacySaves }
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+			if (isFsError(error, 'ENOENT')) return null
 			throw error
 		}
 	}
@@ -134,7 +142,7 @@ export class FileProgressStore implements ProgressStore {
 			try {
 				backups = JSON.parse(await readFile(this.migrationJournal, 'utf8'))
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+				if (isFsError(error, 'ENOENT')) return
 				throw error
 			}
 			for (const { workId } of backups) this.journaledWorks.add(workId)
@@ -202,10 +210,13 @@ export class FileProgressStore implements ProgressStore {
 			const temporary = `${journal}.tmp`
 			try {
 				await access(journal)
-				throw new Error('A previous package migration requires recovery')
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+				if (!isFsError(error, 'ENOENT')) throw error
 			}
+			// A leftover journal means a previous migration never finished
+			// recovery; writing a new one over it would lose its backups.
+			if (existsSync(journal))
+				throw new Error('A previous package migration requires recovery')
 			await writeFile(temporary, JSON.stringify(backups), 'utf8')
 			await rename(temporary, journal)
 			for (const { workId } of backups) this.journaledWorks.add(workId)
@@ -269,10 +280,25 @@ export class FileProgressStore implements ProgressStore {
 		for (const group of legacySaves)
 			for (const save of group.saves) referenced.add(save.thumbnailRef)
 		const directory = this.directory(workId)
-		const files = await readdir(directory).catch(() => [])
+		// Orphan collection is best-effort cleanup trailing the committed
+		// write above: the save itself has already succeeded when this runs,
+		// so a failure here leaves stray files behind rather than rejecting a
+		// committed save — every step is logged instead of propagated.
+		const files = await readdir(directory).catch((error: unknown) => {
+			console.error(
+				'Novelive thumbnail cleanup could not list the save directory',
+				error,
+			)
+			return []
+		})
 		for (const file of files) {
 			if (file.endsWith('.webp') && !referenced.has(file))
-				await unlink(join(directory, file)).catch(() => {})
+				await unlink(join(directory, file)).catch((error: unknown) => {
+					console.error(
+						'Novelive thumbnail cleanup could not remove an orphan',
+						error,
+					)
+				})
 		}
 	}
 
@@ -295,7 +321,7 @@ export class FileProgressStore implements ProgressStore {
 			try {
 				await access(thumbnailPath)
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+				if (!isFsError(error, 'ENOENT')) throw error
 				const temporary = join(this.directory(workId), `${randomUUID()}.tmp`)
 				await writeFile(temporary, image, { flag: 'wx' })
 				await rename(temporary, thumbnailPath)

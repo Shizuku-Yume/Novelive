@@ -25,9 +25,15 @@ import { agentTraceCommands } from './agent-trace'
 import { chatCommands } from './chat'
 import { editorCommands } from './editor'
 import { importErrorCodes } from './errors'
+import { chatMessageEventSchema } from './events'
 import { importCommands } from './import'
 import type { DesktopProgressApi } from './player-progress'
-import { productionCommands } from './production'
+import {
+	productionChapterRecordEventSchema,
+	productionCommands,
+	productionQueueEventSchema,
+	productionSnapshotEventSchema,
+} from './production'
 import { projectErrorCodes } from './project'
 import type { DesktopShareApi } from './share'
 
@@ -57,6 +63,7 @@ export * from './agent-trace'
 export * from './chat'
 export * from './editor'
 export * from './errors'
+export * from './events'
 export * from './import'
 export { installedProgressKey } from './player-progress'
 export * from './production'
@@ -74,7 +81,12 @@ const envelope = obj({
 	scope,
 	scopeId: str(),
 	at: str(),
-	event: obj({ type: str(), payload: anyValue() }),
+	event: union([
+		chatMessageEventSchema,
+		productionSnapshotEventSchema,
+		productionQueueEventSchema,
+		productionChapterRecordEventSchema,
+	]),
 })
 const error = obj({
 	// 命令错误的机器码：通用命令码之外，导入／工程错误码也能原样穿过

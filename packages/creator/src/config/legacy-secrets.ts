@@ -1,4 +1,5 @@
 import { createDecipheriv } from 'node:crypto'
+import { decryptErrorCode, isDecryptError } from './cipher'
 
 /**
  * One-time migration support for the legacy config secret format. This is the
@@ -28,16 +29,29 @@ export function isLegacySealed(sealed: string): boolean {
  * verify.
  */
 export function openLegacy(sealed: string): string {
-	if (!legacyPattern.test(sealed)) throw new Error('Not a legacy secret')
-	const [, nonce, tag, ciphertext] = sealed.split(':')
-	const decipher = createDecipheriv(
-		'aes-256-gcm',
-		legacyKey,
-		Buffer.from(nonce, 'hex'),
-	)
-	decipher.setAuthTag(Buffer.from(tag, 'hex'))
-	return Buffer.concat([
-		decipher.update(Buffer.from(ciphertext, 'hex')),
-		decipher.final(),
-	]).toString('utf8')
+	const fail = (message: string): never => {
+		throw Object.assign(new Error(message), { code: decryptErrorCode })
+	}
+	try {
+		if (!legacyPattern.test(sealed)) fail('Not a legacy secret')
+		const [, nonce, tag, ciphertext] = sealed.split(':')
+		const decipher = createDecipheriv(
+			'aes-256-gcm',
+			legacyKey,
+			Buffer.from(nonce, 'hex'),
+		)
+		decipher.setAuthTag(Buffer.from(tag, 'hex'))
+		return Buffer.concat([
+			decipher.update(Buffer.from(ciphertext, 'hex')),
+			decipher.final(),
+		]).toString('utf8')
+	} catch (error) {
+		if (isDecryptError(error)) throw error
+		// Same stamping contract as the v2 cipher: every failure of the open
+		// primitive itself is a decrypt failure by construction.
+		throw Object.assign(new Error('Legacy secret does not verify'), {
+			code: decryptErrorCode,
+			cause: error,
+		})
+	}
 }

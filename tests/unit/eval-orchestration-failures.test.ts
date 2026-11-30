@@ -599,7 +599,18 @@ describe('orchestration failure evals', () => {
 				event: {
 					type: 'chat.message',
 					payload: {
-						message: { parts: [{ type: 'text', text: `chunk-${seq}` }] },
+						workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
+						sessionId: 'session',
+						headId: 'head',
+						message: {
+							id: `m-${seq}`,
+							parentId: null,
+							at: new Date(seq * 1000).toISOString(),
+							kind: 'message',
+							role: 'assistant',
+							parts: [{ type: 'text', text: `chunk-${seq}` }],
+						},
+						status: 'streaming',
 					},
 				},
 			})

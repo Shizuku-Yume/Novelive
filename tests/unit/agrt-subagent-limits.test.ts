@@ -648,6 +648,7 @@ test('ChatService shares one TaskBudget across controller and all subagents, sto
 			emit: (event) => {
 				if (event.payload.status !== 'streaming') finished.resolve()
 			},
+			onError() {},
 		})
 
 		const created = chat.create('测试会话')

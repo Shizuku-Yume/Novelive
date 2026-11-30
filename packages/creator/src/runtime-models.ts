@@ -1,0 +1,169 @@
+import type { ConfigStore } from './config'
+import type { Registry } from './registry'
+import { createReplayFetch, type ReplayOptions } from './replay'
+
+/**
+ * Model probing and listing commands of the creator runtime: provider model
+ * discovery, catalog enrichment, and connection tests. Extracted from
+ * `runtime.ts`; the runtime passes its registry, config store, cache
+ * directory and replay resolution down — no state lives here.
+ */
+export function registerModelCommands(
+	registry: Registry,
+	deps: {
+		config: ConfigStore
+		cacheDir: string
+		strictReplayOptions(): ReplayOptions | undefined
+	},
+) {
+	const { config, cacheDir, strictReplayOptions } = deps
+	registry.register('model.suggestContextWindow', async (model) => {
+		const { suggestContextWindow } = await import('./models/text')
+		return suggestContextWindow(model)
+	})
+	registry.register(
+		'model.fetchProviderModels',
+		async ({ providerId }, signal) => {
+			const provider = await config.resolveProvider(providerId)
+			const base = provider.baseUrl.trim().replace(/\/+$/, '')
+			if (!base) {
+				throw { code: 'invalid_config', message: '请先填写接口地址。' }
+			}
+			const isAnthropic = provider.format === 'anthropic-messages'
+			const url = isAnthropic
+				? `${base.endsWith('/v1') ? base : `${base}/v1`}/models`
+				: `${base}/models`
+			const headers: Record<string, string> = { Accept: 'application/json' }
+			if (provider.apiKey) {
+				if (isAnthropic) {
+					headers['x-api-key'] = provider.apiKey
+					headers['anthropic-version'] = '2023-06-01'
+				} else {
+					headers.Authorization = `Bearer ${provider.apiKey}`
+				}
+			}
+			let response: Response
+			try {
+				response = await fetch(url, { headers, signal })
+			} catch (error) {
+				if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
+				throw {
+					code: 'network',
+					message:
+						error instanceof Error ? error.message : '无法连接到供应商接口',
+				}
+			}
+			if (response.status === 401 || response.status === 403) {
+				throw { code: 'auth', message: `HTTP ${response.status}` }
+			}
+			if (response.status === 404) {
+				throw { code: 'not_found', message: `HTTP 404 (${url})` }
+			}
+			if (!response.ok) {
+				throw { code: 'network', message: `HTTP ${response.status}` }
+			}
+			let payload: unknown
+			try {
+				payload = await response.json()
+			} catch (error) {
+				if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
+				if (error instanceof SyntaxError)
+					throw { code: 'network', message: '模型列表响应不是有效的 JSON' }
+				throw error
+			}
+			const rawList = Array.isArray(payload)
+				? payload
+				: payload &&
+						typeof payload === 'object' &&
+						'data' in payload &&
+						Array.isArray((payload as { data: unknown }).data)
+					? (payload as { data: unknown[] }).data
+					: []
+			const seen = new Set<string>()
+			const models: { id: string; label?: string }[] = []
+			for (const item of rawList) {
+				if (!item || typeof item !== 'object' || !('id' in item)) continue
+				const id = typeof item.id === 'string' ? item.id.trim() : ''
+				if (!id || seen.has(id)) continue
+				seen.add(id)
+				const display =
+					'display_name' in item && typeof item.display_name === 'string'
+						? item.display_name.trim()
+						: ''
+				models.push(display && display !== id ? { id, label: display } : { id })
+			}
+			models.sort((a, b) => a.id.localeCompare(b.id))
+			return { models }
+		},
+	)
+	registry.register('model.enrichModels', async ({ models }, signal) => {
+		const { enrichModelsWithOpenRouter } = await import(
+			'./models/catalog/openrouter'
+		)
+		return enrichModelsWithOpenRouter(models, { signal })
+	})
+	registry.register(
+		'model.testText',
+		async (
+			{ slot, providerId, modelId, vision, probeCapabilities },
+			signal,
+		) => {
+			const { testTextConnection, textConnectionImage, TextModelError } =
+				await import('./models/text')
+			const resolved =
+				providerId && modelId
+					? await config.resolveProviderModel(providerId, modelId)
+					: undefined
+			if (resolved && resolved.kind !== 'text') {
+				throw { code: 'invalid_config', message: '所选模型不是文本模型' }
+			}
+			const targetSlot = slot ?? 'fast'
+			const model = resolved
+				? resolved.connection
+				: await config.resolveTextModel(targetSlot)
+			const testVision = resolved
+				? (vision ?? resolved.vision)
+				: (vision ?? targetSlot === 'visual')
+			const replay = strictReplayOptions()
+			try {
+				const result = await testTextConnection(
+					testVision ? { ...model, vision: true } : model,
+					{
+						signal,
+						image: testVision ? textConnectionImage : undefined,
+						probeCapabilities,
+						fetch: createReplayFetch(replay),
+					},
+				)
+				return {
+					ok: true,
+					...('capabilities' in result && result.capabilities
+						? { capabilities: result.capabilities }
+						: {}),
+				} as const
+			} catch (error) {
+				if (error instanceof TextModelError)
+					throw { code: error.code, message: error.message }
+				throw error
+			}
+		},
+	)
+	registry.register('model.testImage', async (payload, signal) => {
+		const { testImage } = await import('./models/image')
+		const resolved =
+			payload.providerId && payload.modelId
+				? await config.resolveProviderModel(payload.providerId, payload.modelId)
+				: undefined
+		if (resolved && resolved.kind !== 'image') {
+			throw { code: 'invalid_config', message: '所选模型不是图片模型' }
+		}
+		const model = resolved
+			? resolved.connection
+			: await config.resolveImageModel()
+		return testImage(model, {
+			cacheDir,
+			signal,
+			replay: strictReplayOptions(),
+		})
+	})
+}

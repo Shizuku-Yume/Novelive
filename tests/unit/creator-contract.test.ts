@@ -43,7 +43,10 @@ describe('creator transport schemas', () => {
 				scope: 'app',
 				scopeId: 'app',
 				at: '2026-11-22T00:00:00Z',
-				event: { type: 'example', payload: {} },
+				event: {
+					type: 'production.queue',
+					payload: { active: null, queued: [], inactive: [] },
+				},
 			},
 		}
 		expect(creatorFrame.check(frame)).toBe(true)
@@ -51,6 +54,16 @@ describe('creator transport schemas', () => {
 			creatorFrame.check({
 				...frame,
 				envelope: { ...frame.envelope, scope: 'global' },
+			}),
+		).toBe(false)
+		// 未知事件种类不再穿过信封（F7：payload 按种类校验）。
+		expect(
+			creatorFrame.check({
+				...frame,
+				envelope: {
+					...frame.envelope,
+					event: { type: 'example', payload: {} },
+				},
 			}),
 		).toBe(false)
 	})

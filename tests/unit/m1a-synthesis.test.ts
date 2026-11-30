@@ -631,6 +631,7 @@ test('publication preserves an approved timeline intent that did not reach disk'
 			throw new Error('Network forbidden')
 		},
 		emit() {},
+		onError() {},
 	})
 	const write = project.writeFile.bind(project)
 	const interrupted = vi

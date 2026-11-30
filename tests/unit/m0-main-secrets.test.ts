@@ -199,6 +199,39 @@ describe('main process data key', () => {
 		expect(third.key).toEqual(second.key)
 	})
 
+	test('generates a fresh key when the key file is missing (ENOENT)', async () => {
+		const storage = fakeStorage()
+		// No secrets.key exists in a fresh userData directory: generation is
+		// the expected first-launch path, not an error.
+		const key = await loadDataKey(userData, storage)
+		expect(key.key.length).toBe(32)
+		const reload = await loadDataKey(userData, storage)
+		expect(reload.key).toEqual(key.key)
+	})
+
+	test('propagates an unreadable key file (EACCES) without overwriting it', async () => {
+		const storage = fakeStorage()
+		const first = await loadDataKey(userData, storage)
+		const path = join(userData, 'secrets.key')
+		const before = await readFile(path)
+		await chmod(path, 0o000)
+		try {
+			// The read error must surface instead of being mistaken for a
+			// missing key: regenerating here would orphan every v2 ciphertext.
+			await expect(loadDataKey(userData, storage)).rejects.toMatchObject({
+				code: 'EACCES',
+			})
+			await chmod(path, 0o600)
+			// The original wrapped blob is untouched on disk.
+			expect(await readFile(path)).toEqual(before)
+			// And once readable again the original key still loads.
+			const reloaded = await loadDataKey(userData, storage)
+			expect(reloaded.key).toEqual(first.key)
+		} finally {
+			await chmod(path, 0o600).catch(() => {})
+		}
+	})
+
 	test('regenerates when the file is corrupt or empty', async () => {
 		const storage = fakeStorage()
 		const first = await loadDataKey(userData, storage)

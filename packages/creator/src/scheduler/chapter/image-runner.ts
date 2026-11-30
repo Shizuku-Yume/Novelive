@@ -5,8 +5,8 @@ import { attempt } from './attempt'
 import { budgetRefusal, failureKind } from './failure-kind'
 import type { SchedulerHost } from './host'
 import { maybePublish } from './publish'
-import { current, endRun, endRunKind, setWork, transact, work } from './state'
 import { flagFromImage } from './staging'
+import { current, endRun, endRunKind, setWork, transact, work } from './state'
 import {
 	basePlaceholderIssue,
 	type DrawJob,
@@ -99,8 +99,17 @@ export async function runImage(
 			}
 		}
 		if (!current(host, task)) return
-		if (outcome.status === 'placeholder' && outcome.issue === spriteFrameIssue)
+		if (
+			outcome.status === 'placeholder' &&
+			outcome.issue === spriteFrameIssue
+		) {
+			// A framing-exhausted placeholder is a framing recovery in progress:
+			// the persisted reason and the structured kind must agree so both the
+			// requeue classification (meta.errorKind) and the draw re-entry
+			// (task/run error_type) treat it as the same outcome.
 			errorKind = 'portrait_framing'
+			reason = 'portrait_framing'
+		}
 	}
 	transact(host, () => {
 		settleImage(
@@ -108,7 +117,7 @@ export async function runImage(
 			task,
 			outcome.status,
 			'issue' in outcome ? outcome.issue : undefined,
-			outcome.status === 'placeholder' ? outcome.reason : reason,
+			outcome.status === 'placeholder' ? (reason ?? outcome.reason) : reason,
 			errorKind,
 		)
 		if (outcome.status === 'needs_attention' && outcome.candidates?.length)

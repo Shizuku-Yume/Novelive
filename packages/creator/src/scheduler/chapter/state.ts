@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IssueKind } from '../../contract/errors'
-import { transaction } from './host'
 import type { SchedulerHost } from './host'
+import { transaction } from './host'
 import { type PauseReason, roles, type TaskRow } from './types'
 
 export function transact(host: SchedulerHost, body: () => void) {

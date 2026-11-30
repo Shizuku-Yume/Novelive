@@ -65,3 +65,61 @@ test('writes to not-yet-existing nested directories inside the project', async (
 		(await project.readFile('deeply/nested/dir/file.txt')).toString('utf8'),
 	).toBe('created')
 })
+
+test('rejects reads through a dangling symlink that points outside the project', async () => {
+	using project = await Project.open(root)
+	// The link target does not exist: realpath reports ENOENT for the link
+	// itself, so containment must inspect the link rather than treat it as a
+	// missing component.
+	await symlink(
+		join(outside, 'missing-target'),
+		join(root, 'source', 'dangling'),
+	)
+	await expect(project.readFile('source/dangling/secret.txt')).rejects.toThrow(
+		/escapes the project directory/,
+	)
+})
+
+test('rejects writes through a dangling symlink that points outside the project', async () => {
+	using project = await Project.open(root)
+	await symlink(
+		join(outside, 'missing-target'),
+		join(root, 'source', 'dangling'),
+	)
+	await expect(
+		project.writeFile('source/dangling/injected.txt', 'injected'),
+	).rejects.toThrow(/escapes the project directory/)
+})
+
+test('rejects a relative dangling symlink escaping through parent segments', async () => {
+	using project = await Project.open(root)
+	// Relative targets resolve against the link's parent directory; this one
+	// climbs out of the project root.
+	await symlink('../../../outside/missing', join(root, 'source', 'climbing'))
+	await expect(
+		project.writeFile('source/climbing/injected.txt', 'injected'),
+	).rejects.toThrow(/escapes the project directory/)
+})
+
+test('rejects symlink loops entered through a missing descendant', async () => {
+	using project = await Project.open(root)
+	// loop-a ↔ loop-b: realpath of a missing path through them reports ENOENT
+	// rather than ELOOP, so containment must detect the cycle itself.
+	await symlink('loop-b', join(root, 'source', 'loop-a'))
+	await symlink('loop-a', join(root, 'source', 'loop-b'))
+	await expect(
+		project.readFile('source/loop-a/missing/file.txt'),
+	).rejects.toThrow(/escapes the project directory/)
+})
+
+test('an inside-project dangling symlink does not trip containment', async () => {
+	using project = await Project.open(root)
+	// A dangling link whose target is inside the project is walked like any
+	// other path. The write itself cannot land (the target does not exist, so
+	// the filesystem reports ENOENT/ENOTDIR); the assertion is that the
+	// failure is the filesystem's, not a containment rejection.
+	await symlink('../inside-missing', join(root, 'source', 'inner-dangling'))
+	await expect(
+		project.writeFile('source/inner-dangling/file.txt', 'inside'),
+	).rejects.toThrow(/ENOENT|ENOTDIR/)
+})

@@ -539,10 +539,20 @@ test('Continue redraws the inherited-variant cascade once the base placeholder q
 })
 
 test('Continue repairs a framing-exhausted placeholder through the structured error kind', async () => {
+	const spriteFrameIssue = '立绘主体缺失，或头部、侧面超出画布。'
+	// The draw fails; the production placeholder install reports the framing
+	// issue. Both the run meta kind and the run/task error type must come out
+	// of the real runImage write path.
 	const worker = new ScriptedWorker({ ch1: [cg('framed-cg')] })
+	const original = worker.placeholder.bind(worker)
+	vi.spyOn(worker, 'placeholder').mockImplementation(
+		async (job, issue, signal) => {
+			if (issue !== '基准图没画成，差分改用占位图')
+				return { status: 'placeholder', issue: spriteFrameIssue } as const
+			return original(job, issue, signal)
+		},
+	)
 	const target = open(worker)
-	// Framing-exhausted draws reach the placeholder path with the framing
-	// issue; the scheduler marks the run meta with the structured kind.
 	worker.script(
 		'draw:framed-cg',
 		new ProductionTaskError('final', 'generate failed'),
@@ -554,22 +564,31 @@ test('Continue repairs a framing-exhausted placeholder through the structured er
 		status: 'published',
 		issue: { kind: 'placeholder', count: 1 },
 	})
-	// The production placeholder is saved with the framing issue; simulate
-	// that installation and persist the structured kind the scheduler wrote.
-	project.database
+	// The write path persisted a consistent framing outcome: structured kind,
+	// run error type and task error type agree.
+	const written = project.database
 		.prepare(
-			`UPDATE run SET error_message = ?,
-			meta = json_set(meta, '$.errorKind', 'portrait_framing')
-			WHERE kind = 'image' AND ref = 'framed-cg'`,
+			`SELECT r.error_type AS runType, json_extract(r.meta, '$.errorKind') AS kind
+			FROM run r WHERE r.kind = 'image' AND r.ref = 'framed-cg'`,
 		)
-		.run('立绘主体缺失，或头部、侧面超出画布。')
+		.get() as { runType: string; kind: string }
+	expect(written).toEqual({
+		runType: 'portrait_framing',
+		kind: 'portrait_framing',
+	})
+	expect(
+		project.database
+			.prepare(
+				"SELECT error_type AS t FROM task WHERE kind = 'image' AND ref_id = 'framed-cg'",
+			)
+			.get(),
+	).toEqual({ t: 'portrait_framing' })
 
 	const before = worker.calls.length
 	target.continue(workId)
 	await target.idle()
 
 	expect(worker.calls.slice(before)).toEqual(['draw:framed-cg'])
-	expect(worker.count('placeholder:framed-cg')).toBe(1)
 	expect(snapshot().chapters[0]).toMatchObject({ status: 'published' })
 })
 

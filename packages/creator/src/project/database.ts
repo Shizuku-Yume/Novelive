@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 10
+export const projectDatabaseVersion = 11
 
 const checkpointTables = (stages: string) =>
 	[
@@ -256,6 +256,11 @@ const schema = `
 	${productionCheckpointSchema.join(';\n')};
 `
 
+// The exact framing-exhausted issue sentence the art review writes as the
+// placeholder outcome; duplicated here because the migration must remain
+// correct even if the pipeline copy changes — old rows carry this verbatim.
+const spriteFrameIssueSql = '立绘主体缺失，或头部、侧面超出画布。'
+
 type Migration = { version: number; statements: readonly string[] }
 // Additive schema migrations applied in order to existing project databases.
 // Version 1 is the baseline; fresh databases are created with the full
@@ -390,6 +395,51 @@ const migrations: readonly Migration[] = [
 			productionCheckpointSchema[1],
 			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v9',
 			'DROP TABLE production_checkpoint_file_v9',
+		],
+	},
+	{
+		// Backfill the structured `meta.errorKind` on runs written before the
+		// scheduler recorded it (pre-release databases). Those rows only carry
+		// the scheduler error type and the formatted message; the migration
+		// applies the same classification the runtime read-path once applied,
+		// once at open, so the runtime reads structured meta only. Precedence
+		// follows the old repair sniffing, which keyed on the message alone:
+		// the sprite-frame framing sentence outranks everything because a
+		// framing-exhausted placeholder run was persisted with error_type
+		// 'placeholder' and the plain issue sentence; the `[reasoning_limit] `
+		// prefix outranks only the generic 'placeholder' error type (a
+		// reasoning-limit message never reaches non-placeholder rows, whose
+		// error type is already the authoritative classification); everything
+		// else falls through the error type, then any remaining `[code] `
+		// message prefix.
+		version: 11,
+		statements: [
+			`UPDATE run SET meta = json_set(COALESCE(meta, '{}'), '$.errorKind',
+				CASE
+					WHEN error_message = '${spriteFrameIssueSql}' THEN 'portrait_framing'
+					WHEN error_type IN ('budget_paused','portrait_framing','matting_unavailable','reasoning_limit','moderation')
+						THEN error_type
+					WHEN error_message LIKE '[reasoning_limit] %' THEN 'reasoning_limit'
+					WHEN error_type = 'placeholder' THEN 'placeholder'
+					WHEN substr(error_message, 1, 1) = '[' THEN
+						CASE substr(error_message, 2, instr(substr(error_message, 2), ']') - 1)
+							WHEN 'network' THEN 'network'
+							WHEN 'auth' THEN 'auth'
+							WHEN 'not_found' THEN 'not_found'
+							WHEN 'moderation' THEN 'moderation'
+							WHEN 'invalid_config' THEN 'invalid_config'
+							WHEN 'vision_unsupported' THEN 'vision_unsupported'
+							WHEN 'reasoning_limit' THEN 'reasoning_limit'
+							WHEN 'context_limit' THEN 'context_limit'
+							WHEN 'timed_out' THEN 'timed_out'
+							WHEN 'cancelled' THEN 'cancelled'
+							WHEN 'internal' THEN 'internal'
+							ELSE 'unknown'
+						END
+					ELSE 'unknown'
+				END)
+			WHERE error_type IS NOT NULL
+				AND COALESCE(json_extract(meta, '$.errorKind'), '') = ''`,
 		],
 	},
 ]

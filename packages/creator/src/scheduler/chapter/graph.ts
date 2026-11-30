@@ -53,7 +53,9 @@ export function requeueRecoverablePlaceholders(
 			FROM task i JOIN run r ON r.run_id = i.run_id
 			JOIN asset a ON a.work_id = i.work_id AND a.asset_key = i.ref_id
 			WHERE i.work_id = ? AND i.kind = 'image' AND i.status = 'done'
-				AND i.error_type = 'placeholder' AND r.error_type = 'placeholder' AND a.status = 'placeholder'
+				AND i.error_type IN ('placeholder', 'portrait_framing')
+				AND r.error_type IN ('placeholder', 'portrait_framing')
+				AND a.status = 'placeholder'
 		), repair(task_id, ref_id, recovery) AS (
 			SELECT i.task_id, i.ref_id,
 				CASE WHEN i.error_kind = 'portrait_framing' THEN 'portrait_framing' ELSE 'placeholder' END

@@ -73,8 +73,11 @@ export function connectDevBridge({
 		let frame: unknown
 		try {
 			frame = JSON.parse(data)
-		} catch {
-			return
+		} catch (error) {
+			// A malformed server frame is dropped at this socket boundary;
+			// anything that is not a JSON syntax error propagates.
+			if (error instanceof SyntaxError) return
+			throw error
 		}
 		if (creatorFrame.check(frame)) {
 			if (frame.generation !== state.generation || state.creator !== 'ready')

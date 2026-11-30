@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import ts from 'typescript'
+import { isFsError } from '../../packages/creator/src/fs-error'
 
 export const root = join(import.meta.dirname, '../..')
 export const localeDir = join(root, 'packages/ui/src/locales')
@@ -107,8 +108,11 @@ export function readLocale(locale: string, ns: string): Record<string, string> {
 		return JSON.parse(
 			readFileSync(join(localeDir, locale, `${ns}.json`), 'utf8'),
 		)
-	} catch {
-		return {}
+	} catch (error) {
+		// A namespace file that does not exist yet is the expected first-run
+		// case for a fresh locale; corrupt JSON or unreadable files propagate.
+		if (isFsError(error, 'ENOENT')) return {}
+		throw error
 	}
 }
 
@@ -219,9 +223,18 @@ Reply with one JSON object mapping every input string to its translation, and no
 			}),
 		},
 	)
-	const body = (await response.json().catch(() => ({}))) as {
+	let body: {
 		choices?: { message: { content: string } }[]
 		usage?: { total_tokens?: number }
+	}
+	try {
+		body = (await response.json()) as typeof body
+	} catch (error) {
+		// A non-JSON error body from the relay is expected on HTTP failures;
+		// the HTTP status check below reports it. Parse errors on a 2xx
+		// response propagate through the same throw.
+		if (!(error instanceof SyntaxError) || response.ok) throw error
+		body = {}
 	}
 	const usage = process.env.NL_USAGE_CSV
 	if (usage)

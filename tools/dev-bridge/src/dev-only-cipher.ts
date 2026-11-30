@@ -5,6 +5,7 @@ import {
 	type ConfigCipher,
 	createAesGcmCipher,
 } from '../../../packages/creator/src/config'
+import { isFsError } from '../../../packages/creator/src/fs-error'
 
 /**
  * DEVELOPMENT ONLY — never ship this in any packaged build.
@@ -24,7 +25,16 @@ export async function createDevOnlyCipher(dataDir: string): Promise<{
 	keyPath: string
 }> {
 	const keyPath = join(dataDir, 'dev-only-secrets.key')
-	const existing = await readFile(keyPath).catch(() => null)
+	let existing: Buffer | null
+	try {
+		existing = await readFile(keyPath)
+	} catch (error) {
+		// A missing key file is the expected first-run case and falls
+		// through to generating a fresh key; every other read error
+		// (permissions, corruption at the fs level) propagates.
+		if (!isFsError(error, 'ENOENT')) throw error
+		existing = null
+	}
 	if (existing && existing.length === 32) {
 		return { cipher: createAesGcmCipher(existing), keyPath }
 	}

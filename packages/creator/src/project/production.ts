@@ -99,7 +99,7 @@ export function createProduction(
 						}),
 					}
 				: {}),
-			reuseRecorded: mode !== 'record' && replay?.reuseRecorded,
+			reuseRecorded: replay?.reuseRecorded,
 			spend: (request, send) => {
 				const active = currentBudget()
 				if (!active) return send(request, { tokens: 0, images: 0 })

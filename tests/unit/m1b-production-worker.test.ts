@@ -1,5 +1,5 @@
 import { EventEmitter, once } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
@@ -1401,14 +1401,17 @@ async function verifyFreshCandidates(returnUrl: boolean) {
 		return Response.json({ data: [{ b64_json: png.toString('base64') }] })
 	}
 	const recorded = join(directory, 'cassettes')
-	const regenerate = async (target: string, fallbackDirectory?: string) => {
+	const regenerate = async (target: string, seedDirectory?: string) => {
+		if (seedDirectory)
+			// Reuse-with-recording in one directory: the seeded rows answer
+			// repeated identities in order while fresh generations append.
+			await cp(seedDirectory, target, { recursive: true })
 		const production = createProduction(
 			directory,
 			config,
 			{
 				mode: 'record',
 				directory: target,
-				fallbackDirectory,
 				reuseRecorded: true,
 				fetch,
 			},

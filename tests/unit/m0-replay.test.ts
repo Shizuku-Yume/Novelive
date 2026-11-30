@@ -253,7 +253,11 @@ test('gate recording reserves private usage and strict misses retain only the re
 			'content-type': 'application/json',
 			authorization: 'Bearer private-key',
 		},
-		body: JSON.stringify({ model: 'gate-model', max_tokens: 512 }),
+		body: JSON.stringify({
+			model: 'gate-model',
+			max_tokens: 512,
+			messages: [{ role: 'user', content: 'hello' }],
+		}),
 	}
 	await (
 		await createReplayFetch({
@@ -264,7 +268,7 @@ test('gate recording reserves private usage and strict misses retain only the re
 		})(`${origin}${path}`, request)
 	).text()
 	expect(await readFile(usage, 'utf8')).toMatch(
-		/,gate-model,1,512,0,cassette recording/,
+		/,gate-model,1,[1-9]\d*,0,cassette recording \(reserved tokens and images\)/,
 	)
 	expect(await readdir(directory)).not.toContain('missing.txt')
 	await expect(
@@ -325,7 +329,7 @@ test('gate request identities normalize generated IDs without changing recorded 
 	expect(upstream).toHaveBeenCalledTimes(1)
 })
 
-test('fallback misses are silent when the primary cassette answers and final misses log once', async () => {
+test('strict replay misses log once and never reach upstream', async () => {
 	const missingLog = join(directory, 'missing.txt')
 	vi.stubEnv('NL_REPLAY_MISSING_LOG', missingLog)
 	await (
@@ -338,7 +342,6 @@ test('fallback misses are silent when the primary cassette answers and final mis
 	const replay = createReplayFetch({
 		mode: 'strict',
 		directory,
-		fallbackDirectory: join(directory, 'empty'),
 	})
 	expect(await (await replay(origin)).text()).toBe('primary')
 	expect(await readdir(directory)).not.toContain('missing.txt')
@@ -347,33 +350,25 @@ test('fallback misses are silent when the primary cassette answers and final mis
 	)
 	const diagnostics = (await readFile(missingLog, 'utf8')).trim().split('\n')
 	expect(diagnostics).toHaveLength(1)
-	expect(diagnostics[0]).not.toContain('/empty')
 })
 
-test('gate fallback reuses existing cassettes before recording and a missing fallback stays offline in strict mode', async () => {
+test('gate recording reuses existing cassette rows before recording and strict misses stay offline', async () => {
 	const upstream = vi.fn(async () => new Response('existing'))
 	const record = createReplayFetch({
 		mode: 'record',
 		directory,
+		reuseRecorded: true,
 		fetch: upstream,
 	})
-	await (await record(origin)).text()
-	const privateDirectory = join(directory, 'private')
-	const reuse = createReplayFetch({
-		mode: 'record',
-		directory: privateDirectory,
-		fallbackDirectory: directory,
-		fetch: upstream,
-	})
-	expect(await (await reuse(origin)).text()).toBe('existing')
+	expect(await (await record(origin)).text()).toBe('existing')
 	expect(upstream).toHaveBeenCalledTimes(1)
 	const strict = createReplayFetch({
 		mode: 'strict',
-		directory: privateDirectory,
-		fallbackDirectory: directory,
+		directory,
 		fetch: upstream,
 	})
-	await expect(strict(`${origin}/missing`)).rejects.toThrow(privateDirectory)
+	expect(await (await strict(origin)).text()).toBe('existing')
+	await expect(strict(`${origin}/missing`)).rejects.toThrow(directory)
 	expect(upstream).toHaveBeenCalledTimes(1)
 })
 let directory: string

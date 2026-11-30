@@ -1086,7 +1086,7 @@ export function chapterWorker(
 				(await confirmedPortrait(assetId, bible))
 			const imageGenerationReplay =
 				(replay?.mode ?? process.env.NL_REPLAY) === 'record'
-					? { ...replay, fallbackDirectory: undefined, reuseRecorded: false }
+					? { ...replay, reuseRecorded: false }
 					: undefined
 			return art(signal, imageGenerationReplay).redraw(
 				metadata.job,

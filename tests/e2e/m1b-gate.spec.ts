@@ -297,7 +297,6 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 				ELECTRON_RENDERER_URL: '',
 				NL_REPLAY: 'record',
 				NL_PRODUCTION_CASSETTE_DIR: join(root, 'cassette'),
-				NL_PRODUCTION_FALLBACK_DIR: '',
 				NL_IMAGE_BASE_URL: baseUrl,
 				NL_IMAGE_API_KEY: 'offline-placeholder',
 				NL_E2E: '1',
@@ -362,7 +361,7 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 
 test('M1b creation surfaces an unresolved synthesis and does not redispatch after reopening', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-synthesis-'))
-	const fallback = join(root, 'fallback')
+	const combined = join(root, 'combined-cassette')
 	const projects = join(root, 'projects')
 	const source = join(root, '纸船与灯火.txt')
 	const director = 'loopback-unresolved-synthesis'
@@ -378,11 +377,11 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 	})
 	try {
 		await Promise.all([
-			mkdir(fallback),
+			mkdir(combined),
 			mkdir(projects),
 			writeFile(source, original),
 		])
-		await combineCassettes(fallback)
+		await combineCassettes(combined)
 		await new Promise<void>((resolve, reject) => {
 			provider.once('error', reject)
 			provider.listen(0, '127.0.0.1', resolve)
@@ -399,10 +398,8 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 				env: {
 					...process.env,
 					ELECTRON_RENDERER_URL: '',
-					NL_REPLAY: 'record',
-					NL_CASSETTE_DIR: join(root, 'cassette'),
-					NL_PRODUCTION_CASSETTE_DIR: '',
-					NL_PRODUCTION_FALLBACK_DIR: fallback,
+					NL_REPLAY: 'replay',
+					NL_PRODUCTION_CASSETTE_DIR: combined,
 					NL_IMAGE_BASE_URL: baseUrl,
 					NL_IMAGE_API_KEY: 'offline-placeholder',
 					NL_E2E: '1',
@@ -498,8 +495,7 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 test('M1b creation surfaces a writing budget pause and resumes without repeat dispatch', async () => {
 	test.setTimeout(75_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-soft-stop-'))
-	const cassette = join(root, 'cassette')
-	const fallback = join(root, 'fallback')
+	const combined = join(root, 'combined-cassette')
 	const projects = join(root, 'projects')
 	const source = join(root, '纸船与灯火.txt')
 	const project = join(projects, '纸船与灯火')
@@ -611,11 +607,10 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 	try {
 		await Promise.all([
 			mkdir(projects),
-			mkdir(cassette),
-			mkdir(fallback),
+			mkdir(combined),
 			writeFile(source, original),
 		])
-		await combineCassettes(fallback)
+		await combineCassettes(combined)
 		await new Promise<void>((resolve, reject) => {
 			provider.once('error', reject)
 			provider.listen(0, '127.0.0.1', resolve)
@@ -632,10 +627,8 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 				env: {
 					...process.env,
 					ELECTRON_RENDERER_URL: '',
-					NL_REPLAY: 'record',
-					NL_CASSETTE_DIR: cassette,
-					NL_PRODUCTION_CASSETTE_DIR: '',
-					NL_PRODUCTION_FALLBACK_DIR: fallback,
+					NL_REPLAY: 'replay',
+					NL_PRODUCTION_CASSETTE_DIR: combined,
 					NL_IMAGE_BASE_URL: baseUrl,
 					NL_IMAGE_API_KEY: 'offline-placeholder',
 					NL_E2E: '1',
@@ -679,7 +672,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 						models,
 						// The reviewer lanes must reach the scripted provider too, but
 						// synthesis and digest share the main slot and are served from
-						// the fallback cassette by hash — remap only the reviewer role
+						// the combined cassette by hash — remap only the reviewer role
 						// onto the writing slot so the loopback answers both stages.
 						production: { roleModels: { 'reviewer-script': 'writing' } },
 					}).promise,
@@ -793,7 +786,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			// finished chapter.plan run instead of dispatching it again — the
 			// provider sees exactly one plan (from the first run) followed by the
 			// scene.write probe and submit turns the pause had refused. The
-			// ledger close and the review lanes are answered from the fallback
+			// ledger close and the review lanes are answered from the combined
 			// cassette because their inputs match the recorded gate chapter.
 			const writerCalls = calls.filter(
 				({ tools }) =>

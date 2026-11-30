@@ -18,10 +18,11 @@ and cannot call any provider. It covers the full Electron run of
 
 The kernel-era scene.write requests embed the two-scene chapter context, so
 neither the legacy real-provider rows nor the one-scene `m2-revisions`
-fallback can answer them; the synthetic rows here are what strict replay
+cassette can answer them; the synthetic rows here are what strict replay
 consumes. The two painter briefs are byte-identical requests across both
-fixtures, so those keys are shared with `m2-revisions` and the fallback may
-serve them first — the responses are interchangeable (the painter prose is
+fixtures, so those keys are shared with `m2-revisions`; the spec merges the
+m2-revisions rows ahead of these rows into one cassette directory at test
+time, and the shared responses are interchangeable (the painter prose is
 never asserted, the audit always passes). UUIDs and generated NVS line IDs
 are normalized in replay identities (`normalizeIds`); prompts, models and
 tool schemas remain hashed. This cassette is not evidence of provider

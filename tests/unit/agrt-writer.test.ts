@@ -208,7 +208,7 @@ describe('chapter.plan', () => {
 				writeOptions('agrt-plan-ok'),
 			)
 			expect(plan.needsAttention).toBe(false)
-			expect(plan.policyBlocked).toBe(false)
+			expect(plan.failure).toBeUndefined()
 			expect(plan.scenes).toHaveLength(1)
 			expect(plan.scenes[0].from).toBe('p0001')
 			expect(plan.scenes[0].to).toBe('p0003')
@@ -344,7 +344,8 @@ describe('chapter.plan', () => {
 			)
 			const plan = await planChapter(chapterInput(), options)
 			expect(plan.needsAttention).toBe(true)
-			expect(plan.scenes).toMatchObject([{ from: 'p0001', to: 'p0003' }])
+			expect(plan.scenes).toHaveLength(0)
+			expect(plan.failure?.kind).toBe('escalated')
 		} finally {
 			provider.unregister()
 			db.close()
@@ -352,13 +353,13 @@ describe('chapter.plan', () => {
 		}
 	})
 
-	it('rejects a plan that leaves paragraphs uncovered and falls back', async () => {
+	it('rejects a plan that leaves paragraphs uncovered and degrades with a visible failure', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-plan-gap' })
 		try {
 			// First submission stops at p0002 (leaves p0003 uncovered); the kernel
 			// rejects it back into the conversation, and the model resubmits the
 			// same broken plan — a structured run is capped at 2 turns, so the
-			// escalation produces the fallback plan flagged for attention.
+			// escalation surfaces as a visible failure instead of a fabricated plan.
 			provider.setResponses(
 				repeating(() =>
 					answer('submit_plan', {
@@ -380,10 +381,9 @@ describe('chapter.plan', () => {
 				writeOptions('agrt-plan-gap'),
 			)
 			expect(plan.needsAttention).toBe(true)
-			expect(plan.scenes).toHaveLength(1)
-			// The fallback covers the whole chapter.
-			expect(plan.scenes[0].from).toBe('p0001')
-			expect(plan.scenes[0].to).toBe('p0003')
+			expect(plan.scenes).toHaveLength(0)
+			// No fabricated whole-chapter plan — the failure reason is visible.
+			expect(plan.failure?.kind).toBe('escalated')
 		} finally {
 			provider.unregister()
 		}
@@ -1039,7 +1039,7 @@ describe('moderation blocking (spec §4.9)', () => {
 		}
 	})
 
-	it('degrades to fallback plan and marks needsAttention when chapter.plan is policy_blocked', async () => {
+	it('marks the failure visible and writes per source paragraph when chapter.plan is policy_blocked', async () => {
 		const provider = registerFauxProvider({ api: 'agrt-mod-plan' })
 		try {
 			let sawNvsAssetInSystem = false
@@ -1063,10 +1063,11 @@ describe('moderation blocking (spec §4.9)', () => {
 				chapterInput(),
 				writeOptions('agrt-mod-plan'),
 			)
-			expect(result.plan.policyBlocked).toBe(true)
+			expect(result.plan.failure?.kind).toBe('policy_blocked')
 			expect(result.plan.needsAttention).toBe(true)
 			expect(result.needsAttention).toBe(true)
-			expect(result.scenes).toHaveLength(1)
+			// No fabricated whole-chapter plan: one scene per source paragraph.
+			expect(result.scenes).toHaveLength(3)
 			expect(result.script).toContain('你果然还是来了')
 			expect(sawNvsAssetInSystem).toBe(true)
 		} finally {

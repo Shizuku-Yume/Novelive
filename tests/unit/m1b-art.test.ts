@@ -1012,7 +1012,7 @@ test('bounds chapter review quotes without shrinking generation references or sa
 	}
 }, 30_000)
 
-test('preserves audited art when the local upscaler is unavailable', async () => {
+test('surfaces the upscaler failure instead of silently drawing unprocessed', async () => {
 	const render = vi
 		.spyOn(artModels, 'imageRenderer')
 		.mockReturnValue(async (_prompt, _refs, size, alpha) => ({
@@ -1032,23 +1032,14 @@ test('preserves audited art when the local upscaler is unavailable', async () =>
 					tier: 'fast',
 				},
 			)
-			const jobs = await art.register(
-				[
-					{ id: 'room/day', kind: 'location', description: 'Sunny' },
-					{ id: 'room/rain', kind: 'variant', description: 'Rainy' },
-				],
+			const [job] = await art.register(
+				[{ id: 'room/day', kind: 'location', description: 'Sunny' }],
 				bible,
 			)
-			for (const job of jobs)
-				expect(await art.draw(job, bible)).toEqual({ status: 'drawn' })
-			const profiles = await readProfiles(project)
-			for (const entry of (await art.registry()).entries) {
-				expect(entry.status).toBe('drawn')
-				expect(profiles[entry.path]?.profile).toEqual({
-					mode: 'off',
-					tier: 'fast',
-				})
-			}
+			// The configured postprocess cannot run without the upscaler binary:
+			// the failure propagates to the caller instead of degrading the image
+			// to a silently un-upscaled resize.
+			await expect(art.draw(job, bible)).rejects.toThrow()
 		})
 	} finally {
 		vi.unstubAllEnvs()

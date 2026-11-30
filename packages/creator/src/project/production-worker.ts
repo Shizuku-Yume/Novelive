@@ -680,7 +680,7 @@ export function chapterWorker(
 				// converged does.
 				const needsAttention =
 					result.plan.needsAttention ||
-					Boolean(result.plan.policyBlocked) ||
+					result.plan.failure?.kind === 'policy_blocked' ||
 					stillBlocked.length > 0 ||
 					scenes.some((scene) => scene.needsAttention)
 				if (needsAttention || !ledgerClean)

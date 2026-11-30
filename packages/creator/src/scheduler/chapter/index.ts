@@ -23,11 +23,6 @@ import type {
 
 export { failureKind } from './failure-kind'
 export { recoverChapterWork } from './recovery'
-export {
-	defaultImageConcurrency,
-	ProductionTaskError,
-	transientRetries,
-} from './types'
 export type {
 	ChapterLink,
 	ChapterStep,
@@ -36,6 +31,11 @@ export type {
 	ProductionWorker,
 	SchedulerOptions,
 	StepContext,
+} from './types'
+export {
+	defaultImageConcurrency,
+	ProductionTaskError,
+	transientRetries,
 } from './types'
 
 export class ChapterScheduler {

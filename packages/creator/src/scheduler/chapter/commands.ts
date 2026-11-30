@@ -13,9 +13,9 @@ import {
 import type { SchedulerHost } from './host'
 import { pump } from './pump'
 import { interrupt } from './recovery'
-import { pauseReason, requeueWork, setWork, transact, work } from './state'
 import { snapshot } from './snapshot'
 import { addDependency, ensureImageTask, insertTask } from './staging'
+import { pauseReason, requeueWork, setWork, transact, work } from './state'
 import type { TaskRow } from './types'
 
 /**

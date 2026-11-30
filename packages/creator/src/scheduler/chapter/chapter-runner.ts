@@ -2,6 +2,7 @@ import { attempt, checkpointCommitted } from './attempt'
 import { budgetRefusal, failureKind } from './failure-kind'
 import type { SchedulerHost } from './host'
 import { maybePublish } from './publish'
+import { finishChapterStage } from './staging'
 import {
 	current,
 	endRun,
@@ -11,7 +12,6 @@ import {
 	stepIssueReported,
 	transact,
 } from './state'
-import { finishChapterStage } from './staging'
 import {
 	type ChapterLink,
 	type ChapterStep,

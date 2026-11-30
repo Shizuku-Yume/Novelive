@@ -372,19 +372,12 @@ export function projectProposals(
 					signal,
 					startedAt,
 				)
-			if (proposal.payload.kind === 'resynthesizeVolume') {
-				const { volumeId } = proposal.payload
-				const queued = project.database
-					.prepare(`SELECT 1 FROM resynthesis_job
-						WHERE proposal_id = ? AND work_id = ? AND volume_id = ? AND status = 'queued'`)
-					.get(proposal.id, workId, volumeId)
-				if (queued)
-					return workflows?.watchVolumeResynthesis?.(
-						volumeId,
-						proposal.id,
-						signal,
-					)
-			}
+			if (proposal.payload.kind === 'resynthesizeVolume')
+				return workflows?.watchVolumeResynthesis?.(
+					proposal.payload.volumeId,
+					proposal.id,
+					signal,
+				)
 		},
 	}
 }

@@ -922,13 +922,16 @@ test.each(['done', 'failed'] as const)(
 )
 
 test.each([
-	['queued', 'done'],
-	['queued', 'failed'],
-	['missing', 'cancelled'],
-	['done', 'cancelled'],
+	['queued', 'done', 'registered'],
+	['queued', 'failed', 'registered'],
+	['missing', 'cancelled', 'registered'],
+	['done', 'done', 'registered'],
+	['failed', 'failed', 'registered'],
+	['queued', 'done', 'unregistered'],
+	['done', 'done', 'unregistered'],
 ] as const)(
-	'reports a %s re-synthesis chat job as %s after restart',
-	async (initial, expected) => {
+	'recovers re-synthesis chat job after restart: %s → %s (%s)',
+	async (initial, expected, registration) => {
 		const { workId, volumeId } = ref
 		const id = 'resynthesis-chat-at-shutdown'
 		const jobId = `resynthesizeVolume:${volumeId}`
@@ -951,7 +954,11 @@ test.each([
 				workId,
 				sessionId,
 				proposed.prompt,
-				JSON.stringify({ ...proposed, job: { jobId } }),
+				JSON.stringify(
+					registration === 'unregistered'
+						? proposed
+						: { ...proposed, job: { jobId } },
+				),
 				now,
 				now,
 			)
@@ -962,12 +969,14 @@ test.each([
 				.run(id, workId, volumeId, initial)
 		await mkdir(join(directory, 'projects'))
 		await writeFile(join(directory, 'projects', workId), project.root)
-		const runtime = createCreatorRuntime({
-			dataDir: directory,
-			generation: 1,
-			cipher: createTestCipher(),
-			keychainAvailable: true,
-		})
+		const openRuntime = () =>
+			createCreatorRuntime({
+				dataDir: directory,
+				generation: 1,
+				cipher: createTestCipher(),
+				keychainAvailable: true,
+			})
+		const runtime = openRuntime()
 		const release = Promise.withResolvers<void>()
 		const resolveModel = runtime.config.resolveRoleModel.bind(runtime.config)
 		const models = vi
@@ -994,15 +1003,12 @@ test.each([
 					main: { ...model, maxOutputTokens: 128, inheritFast: false },
 				},
 			})
-			if (expected === 'failed') {
+			if (initial === 'queued') {
 				await runtime.registry.run('production.getQueue', {}, signal)
 				await vi.waitFor(() => expect(models).toHaveBeenCalledWith('organizer'))
 			}
 			await runtime.registry.run('chat.get', { workId, sessionId }, signal)
-			if (initial === 'queued') {
-				await vi.waitFor(() => expect(models).toHaveBeenCalledWith('organizer'))
-				expect(results()).toEqual([])
-			}
+			if (initial === 'queued') expect(results()).toEqual([])
 			release.resolve()
 			await expect
 				.poll(results)
@@ -1021,6 +1027,16 @@ test.each([
 			release.resolve()
 			models.mockRestore()
 			await runtime.shutdown()
+		}
+		if (registration === 'unregistered') {
+			const restarted = openRuntime()
+			try {
+				await restarted.registry.run('chat.get', { workId, sessionId }, signal)
+			} finally {
+				await restarted.shutdown()
+			}
+			expect(results()).toHaveLength(1)
+			expect(store.jobs()).toEqual([])
 		}
 	},
 )

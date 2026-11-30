@@ -33,13 +33,14 @@ export async function joinSeriesVolumes(
 	beforePublish?: (workIds: string[]) => Promise<void>,
 ) {
 	const previous = pendingJoins.get(project.root)
-	// Serialize joins per project: a prior failure must not block the next join.
-	// The failure itself still propagates to the caller awaiting that join; the
-	// chain only waits for settlement.
-	const running = (async () => {
-		if (previous) await previous.catch((error: unknown) => void error)
-		return appendVolumes(project, books, beforePublish)
-	})()
+	// Serialize joins per project. The rejection handler only sequences the
+	// queue: the prior join's error still propagates to its own caller through
+	// the promise it awaits, while the next join must start regardless of how
+	// the previous one settled.
+	const running = (previous ?? Promise.resolve()).then(
+		() => appendVolumes(project, books, beforePublish),
+		() => appendVolumes(project, books, beforePublish),
+	)
 	pendingJoins.set(project.root, running)
 	try {
 		return await running
@@ -94,6 +95,8 @@ async function appendVolumes(
 			],
 		})
 	} catch (error) {
+		// Cleanup path: the join failure itself propagates via the rethrow
+		// below; this only removes the half-written staged volume files.
 		await Promise.allSettled(
 			staged.flatMap(({ volumeId, chapterIds }) =>
 				[

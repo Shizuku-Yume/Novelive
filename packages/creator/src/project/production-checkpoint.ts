@@ -65,6 +65,8 @@ function transaction(db: DatabaseSync, operation: () => void) {
 		operation()
 		db.exec('COMMIT')
 	} catch (error) {
+		// Cleanup path: the operation failure itself propagates via the rethrow
+		// below; this only rolls back the partial transaction.
 		db.exec('ROLLBACK')
 		throw error
 	}

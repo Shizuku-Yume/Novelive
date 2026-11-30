@@ -180,10 +180,14 @@ export class Project {
 				await project.write(projectFiles.series, series)
 				return project
 			} catch (error) {
+				// Cleanup path: the write failure itself propagates via the rethrow
+				// below (and through the outer catch) — this only closes the database.
 				project.close()
 				throw error
 			}
 		} catch (error) {
+			// Cleanup path: the creation failure itself propagates via the rethrow
+			// below; this only removes the half-created project directory.
 			await rm(root, { recursive: true, force: true })
 			throw error
 		}
@@ -239,6 +243,8 @@ export class Project {
 			else if (!install(() => renameSync(temporary, path)))
 				await rm(temporary, { force: true })
 		} catch (error) {
+			// Cleanup path: the install/rename failure itself propagates via the
+			// rethrow below; this only removes the leftover temporary file.
 			await rm(temporary, { force: true })
 			throw error
 		}

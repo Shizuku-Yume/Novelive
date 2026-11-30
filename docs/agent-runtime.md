@@ -182,9 +182,9 @@ system（<role> 角色指令 → 全书稳定规范与示例、写手预设等�
 
 ### 4.3 token 与上下文管理
 
-- 输入估算用 pi-ai `estimateContextTokens`：以上一条响应的真实 usage 为锚，只估算新增部分。禁止字节数/字符数除以魔法数。
+- 输入估算全仓统一用 `usage/reservation.ts` 的 `estimateTokens`（js-tiktoken，o200k/cl100k 取大 +15% 余量）：内核输入预算是逐段 tokenizer 实测（`agent/input-budget.ts`），禁止字节数/字符数除以魔法数。
 - 输出上限：`spec.budget.outputTokens` ?? 模型 `maxTokens`，每次请求前经 `clampMaxTokensToContext` 收进上下文窗口（强制 finish 轮用 `forcedOutputTokens` ?? `outputTokens`——收尾不需要长输出，可以设小）。
-- **存根化**（`stubOldToolResults`）：`estimateContextTokens` 超过 `model.contextWindow` 的 85% 时，缩短旧工具结果（保留最新 2 条）。只读白名单中的工具收到 `call again to re-read` 提示；非只读工具的短回执（256 字符以内）保留原文不存根，长结果保留一段摘录并提示不要为找回结果而重复调用——有副作用的工具结果不会变成“重新调用”提示（重跑有副作用的调用并不安全）。聊天会话提供 `recall_history` 查询原始记录，存根提示改为指向它，并在生成存根时发出 `compact` 事件。仍超阈值时的结构化压缩属于会话层职责，不在内核。
+- **存根化**（`stubOldToolResults`）：`estimateMessagesTokens`（agent 的消息级估算：逐条消息展开文本段后用 `estimateTokens` 求和）超过 `model.contextWindow` 的 85% 时，缩短旧工具结果（保留最新 2 条）。只读白名单中的工具收到 `call again to re-read` 提示；非只读工具的短回执（256 字符以内）保留原文不存根，长结果保留一段摘录并提示不要为找回结果而重复调用——有副作用的工具结果不会变成“重新调用”提示（重跑有副作用的调用并不安全）。聊天会话提供 `recall_history` 查询原始记录，存根提示改为指向它，并在生成存根时发出 `compact` 事件。仍超阈值时的结构化压缩属于会话层职责，不在内核。
 - 输出被 `length` 截断且没调 finish 工具：内核注入 steering 要求**缩小提交**（"Resubmit through `<finish>` in smaller parts (fewer or shorter items per call)"）继续；强制收尾阶段连续两次截断就结束，按到顶处理。
 - **切块与 map-reduce**（调用方职责）：长输入不能依赖失败后二分。预览按段落边界切块（`segmentChapter`），卷 digest 做 map-reduce（`chunkDigestItems`）：预算由 `model.contextWindow - min(model.maxTokens, contextWindow / 2) - 1024 - 固定 prompt 开销` 推导，payload 按 pi-ai token 估算切块；每块产出 partial digest，partials 再压缩，仍超窗口时递归 reduce（最多 4 层）。每块/每层有自己的 `scope.key`（`preview-digest:<volume>:chunk:<depth>:<index>`、`...:reduce:<depth>`），所以 `run journal` 复用已完成块；digest 标 `cacheScope: 'key'`，不同卷/层不共享缓存会话。
 

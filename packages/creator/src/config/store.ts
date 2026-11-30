@@ -9,7 +9,8 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
-import type { ConfigCipher } from './cipher'
+import { isFsError } from '../fs-error'
+import { type ConfigCipher, isDecryptError } from './cipher'
 import { migrateLegacyProviders as migrateLegacyProvidersBody } from './providers'
 import {
 	defaultConfig,
@@ -46,10 +47,6 @@ import {
 const configValidator = compile(privateConfigSchema)
 const updateValidator = compile(configUpdateSchema)
 
-function isFsError(error: unknown, code: string) {
-	return error instanceof Error && 'code' in error && error.code === code
-}
-
 /**
  * The config store handle returned by `createConfigStore`: read/update/reset
  * the user config plus per-slot and per-role model resolution. Named here at
@@ -80,14 +77,20 @@ export function createConfigStore(
 		try {
 			content = await readFile(path, 'utf8')
 		} catch (error) {
+			// A missing file is a fresh install — fall through to the defaults.
+			// Every other read failure is a user-visible config problem, not a
+			// missing file: the settings page surfaces `unreadable` instead of
+			// silently re-entering defaults over a healthy config.
 			if (isFsError(error, 'ENOENT')) return defaultConfig()
 			return configError('unreadable')
 		}
 		let input: unknown
 		try {
 			input = JSON.parse(content)
-		} catch {
-			return configError('invalid_json')
+		} catch (error) {
+			// Narrowed to the one failure JSON.parse can produce here.
+			if (error instanceof SyntaxError) return configError('invalid_json')
+			throw error
 		}
 		if (
 			!configValidator.check(input) ||
@@ -96,7 +99,8 @@ export function createConfigStore(
 		)
 			return configError('invalid_fields')
 		// Only genuine decrypt failures — a wrong data key, tampered ciphertext,
-		// legacy values the retired key cannot open — may become `decrypt_failed`.
+		// legacy values the retired key cannot open — may become `decrypt_failed`;
+		// the cipher stamps them with a domain code so nothing else is swallowed.
 		// IO errors in the migration write-back or backup rewrite below must
 		// propagate as-is: misreporting a full disk or a permission failure as
 		// `decrypt_failed` would tell the creator to re-enter API keys and, worse,
@@ -108,8 +112,9 @@ export function createConfigStore(
 			decrypted = mapKeys(migrated, (apiKey) =>
 				apiKey ? cipher.open(apiKey) : '',
 			)
-		} catch {
-			return configError('decrypt_failed')
+		} catch (error) {
+			if (isDecryptError(error)) return configError('decrypt_failed')
+			throw error
 		}
 		// One-time migration: legacy ciphertext in the config is re-sealed
 		// and written back atomically; every backup file is rewritten too
@@ -167,7 +172,11 @@ export function createConfigStore(
 			let backup: unknown
 			try {
 				backup = JSON.parse(content)
-			} catch {
+			} catch (error) {
+				// Narrowed to the one failure JSON.parse can produce: an
+				// unparseable backup is not a valid config object, so it falls
+				// through to the neutralization placeholder below.
+				if (!(error instanceof SyntaxError)) throw error
 				backup = undefined
 			}
 			// Decision (spec §7 — after migration no legacy ciphertext remains):
@@ -192,7 +201,10 @@ export function createConfigStore(
 					// dropped. Legacy ciphertext the retired key cannot open is
 					// redacted rather than fatal.
 					migrated = `${JSON.stringify(migrateKeys(backup, cipher, ''), null, 2)}\n`
-				} catch {
+				} catch (error) {
+					// A `v2:` secret the data key cannot open neutralizes the backup
+					// (documented below) — anything unexpected propagates.
+					if (!isDecryptError(error)) throw error
 					migrated = undefined
 				}
 			}
@@ -253,7 +265,14 @@ export function createConfigStore(
 
 	function serialize<T>(operation: () => Promise<T>): Promise<T> {
 		const result = writes.then(operation)
-		writes = result.catch(() => {})
+		// Keep the chain alive past a failed operation: the failure itself is
+		// delivered to the operation's own caller through `result`; the chain
+		// link only needs a settled value so a later operation can still run.
+		writes = result.catch((error: unknown) => {
+			// The error itself reaches the operation's caller through `result`;
+			// this chain-keeping branch only logs so the rejection is never silent.
+			console.error('config store operation failed', error)
+		})
 		return result
 	}
 
@@ -359,18 +378,26 @@ export function createConfigStore(
 				} catch (error) {
 					if (!isFsError(error, 'ENOENT')) throw error
 				}
+				// Reset is the creator's last recovery operation, so it must run even
+				// when the migration IO is broken — but only errors the disk can
+				// actually produce may be overridden. Anything else (a bug in the
+				// migration code) propagates rather than letting reset overwrite a
+				// possibly-healthy config.
 				let broken: boolean
 				try {
 					broken = 'configError' in (await readUnlocked())
-				} catch {
-					// readUnlocked only throws raw IO errors here — its own
-					// classification maps every config-content problem onto
-					// ConfigError. An IO failure (a crashed migration write, a full
-					// disk, a permissions problem) says nothing about the health of
-					// the config itself: reset is 'restore defaults' and must go
-					// ahead rather than fail the one recovery operation a creator
-					// has when migration IO is broken. The file is not a confirmed-
-					// broken config either, so it earns no .bak backup.
+				} catch (error) {
+					if (!isFsError(error)) throw error
+					// A raw IO failure (a crashed migration write, a full disk, a
+					// permissions problem) says nothing about the health of the
+					// config itself: reset is 'restore defaults' and goes ahead
+					// rather than fail the one recovery operation a creator has when
+					// migration IO is broken. The file is not a confirmed-broken
+					// config either, so it earns no .bak backup.
+					console.error(
+						'config reset: read failed with an IO error, restoring defaults anyway',
+						error,
+					)
 					broken = false
 				}
 				if (broken && original !== undefined) await backUpBrokenConfig(original)

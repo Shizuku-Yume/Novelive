@@ -10,32 +10,6 @@ import type {
 import type { SecretStorageState } from './views'
 import { mask } from './views'
 
-export const compatProviderNames: Record<string, string> = {
-	openai: 'OpenAI',
-	deepseek: 'DeepSeek',
-	qwen: '通义千问',
-	zhipu: '智谱',
-	openrouter: 'OpenRouter',
-	'anthropic-compat': 'Anthropic',
-}
-
-export function guessProviderName(
-	compat: string,
-	baseUrl: string,
-	fallback: string,
-) {
-	if (compat !== 'auto' && compatProviderNames[compat]) {
-		return compatProviderNames[compat]
-	}
-	try {
-		const host = new URL(baseUrl).hostname
-		if (host) return host
-	} catch {
-		// ignore invalid URL
-	}
-	return fallback
-}
-
 /**
  * Body of the config store's `migrateLegacyProviders` method, extracted from
  * the store closure: every closure value it used (`requireConfig`,
@@ -56,7 +30,9 @@ export async function migrateLegacyProviders(deps: {
 		compat: ModelProvider['compat']
 		baseUrl: string
 		apiKey: string
-		fallbackName: string
+		providerName: string
+		// Explicit input at the call site — no URL or compat-mode guessing
+		// (spec F18).
 		matchUrlKeyOnly?: boolean
 	}) => {
 		const baseUrl = spec.baseUrl.trim()
@@ -71,7 +47,7 @@ export async function migrateLegacyProviders(deps: {
 		if (existing) return existing
 		const created: ModelProvider = {
 			id: randomUUID(),
-			name: guessProviderName(spec.compat, baseUrl, spec.fallbackName),
+			name: spec.providerName,
 			format: spec.format,
 			compat: spec.compat,
 			baseUrl,
@@ -94,7 +70,7 @@ export async function migrateLegacyProviders(deps: {
 			compat: resolved.compat,
 			baseUrl: resolved.baseUrl,
 			apiKey: resolved.apiKey,
-			fallbackName: '默认供应商',
+			providerName: '默认供应商',
 		})
 		let entry = provider.models.find(
 			(item) => item.kind === 'text' && item.name === modelName,
@@ -123,7 +99,7 @@ export async function migrateLegacyProviders(deps: {
 			compat: 'auto',
 			baseUrl: img.baseUrl,
 			apiKey: img.apiKey,
-			fallbackName: '图片供应商',
+			providerName: '图片供应商',
 			matchUrlKeyOnly: true,
 		})
 		const modelName = img.model.trim()

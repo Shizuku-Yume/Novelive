@@ -1,4 +1,4 @@
-import type { ConfigCipher } from './cipher'
+import { type ConfigCipher, isDecryptError } from './cipher'
 import { isLegacySealed, openLegacy } from './legacy-secrets'
 import type { Config } from './schema'
 
@@ -58,7 +58,10 @@ export function migrateKeys(
 			try {
 				set(cipher.seal(openLegacy(apiKey)))
 			} catch (error) {
-				if (redact === undefined) throw error
+				// Only decrypt failure of the legacy value (bit rot — the retired
+				// key can no longer open it) may be redacted; anything unexpected
+				// propagates.
+				if (!isDecryptError(error) || redact === undefined) throw error
 				set(redact)
 			}
 			return
@@ -74,10 +77,15 @@ export function migrateKeys(
  */
 export function fileContainsLegacySecrets(content: string): boolean {
 	for (const match of content.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
-		let value: string
+		let value: unknown
 		try {
 			value = JSON.parse(`"${match[1]}"`)
-		} catch {
+		} catch (error) {
+			// The scan runs over corrupted files on purpose: regex-valid escape
+			// pairs JSON rejects (e.g. `\z` inside a damaged string) are not
+			// legacy ciphertext, so that one string is skipped — the scan
+			// continues over every other value in the file.
+			if (!(error instanceof SyntaxError)) throw error
 			continue
 		}
 		if (typeof value === 'string' && isLegacySealed(value)) return true

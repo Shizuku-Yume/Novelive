@@ -370,26 +370,45 @@ async function generate(
 		}
 		recorder?.finalize('interrupted', { reason })
 	} finally {
-		recorder?.finalize('interrupted', {
-			reason: status === 'cancelled' ? 'cancelled' : 'interrupted',
-		})
+		// Teardown path (§1 form 3): the run outcome — success, failure, or
+		// cancellation — is already decided and surfaced through `onError` and
+		// the terminal emit, so a failure inside one cleanup step must not
+		// replace it as an unobserved rejection on `run.task` (which
+		// closeService awaits via allSettled). Each step is independent: one
+		// failure is routed to the required error channel and the rest still
+		// run, so the run is always unregistered and its terminal state
+		// emitted.
+		const teardown = (step: () => void) => {
+			try {
+				step()
+			} catch (error) {
+				state.options.onError(error)
+			}
+		}
+		teardown(() =>
+			recorder?.finalize('interrupted', {
+				reason: status === 'cancelled' ? 'cancelled' : 'interrupted',
+			}),
+		)
 		if (run.preview.length) run.message.parts.push(...run.preview)
 		run.preview = []
 		if (status === 'cancelled' || status === 'failed')
 			run.message.status = status
 		else delete run.message.status
-		state.store.save(sessionId, run.message, run.turn)
+		teardown(() => state.store.save(sessionId, run.message, run.turn))
 		state.active.delete(sessionId)
-		emit(state, sessionId, run, status, retitled)
+		teardown(() => emit(state, sessionId, run, status, retitled))
 		// A creator can resolve the card while the provider's last tool turn settles.
 		if (parked && status === 'done') {
 			const card = run.message.parts.findLast(
 				(part) => part.type === 'proposal',
 			)
 			if (card?.type === 'proposal')
-				resumePendingTurn(state, launch, sessionId, card.proposal.id)
+				teardown(() =>
+					resumePendingTurn(state, launch, sessionId, card.proposal.id),
+				)
 		}
-		injectJobResult(state, launch, sessionId)
+		teardown(() => injectJobResult(state, launch, sessionId))
 	}
 }
 

@@ -2347,3 +2347,80 @@ test('injectJobResult surfaces non-not_found database errors instead of treating
 		await rm(directory, { recursive: true, force: true })
 	}
 })
+
+test('teardown failures in a completed turn route to onError instead of becoming unobserved rejections', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-chat-teardown-'))
+	const db = openProjectDatabase(join(directory, 'project.db'), true)
+	new ProjectTasks(db).registerWork({ workId, title: 'Paper Boats' })
+	const errors: unknown[] = []
+	const sse = (chunks: unknown[]) =>
+		new Response(
+			`${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('')}data: [DONE]\n\n`,
+			{ headers: { 'content-type': 'text/event-stream' } },
+		)
+	const service = new ChatService({
+		database: db,
+		workId,
+		cacheDir: join(directory, 'cache'),
+		mainModel: () => model,
+		replay: {
+			mode: 'replay',
+			fetch: async () =>
+				sse([
+					{
+						choices: [
+							{
+								index: 0,
+								delta: { role: 'assistant', content: 'A reply.' },
+								finish_reason: null,
+							},
+						],
+					},
+					{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+				]),
+		},
+		emit(event) {
+			// A failing terminal subscriber is exactly the teardown failure mode:
+			// it must not replace the run outcome as an unobserved rejection.
+			if (event.payload.status !== 'streaming')
+				throw Object.assign(new Error('subscriber exploded'), {
+					code: 'SUBSCRIBER_IOERR',
+				})
+		},
+		onError(error) {
+			errors.push(error)
+		},
+	})
+	try {
+		const { session } = service.create()
+		service.send(
+			{
+				workId,
+				sessionId: session.sessionId,
+				expectedHeadId: null,
+				parentId: null,
+				content: { text: 'Say something.', attachmentIds: [] },
+			},
+			new AbortController().signal,
+		)
+		await vi.waitFor(() => {
+			expect(errors).toHaveLength(1)
+		})
+		expect(errors[0]).toMatchObject({ code: 'SUBSCRIBER_IOERR' })
+		// The run is unregistered and shutdown drains without hanging or
+		// throwing: nothing became an unobserved rejection on the run task.
+		await service.close()
+		// The terminal state was persisted before the subscriber failure.
+		const snapshot = service.get(session.sessionId)
+		const assistant = snapshot.entries.findLast((e) => e.kind === 'message')
+		expect(assistant).toMatchObject({ kind: 'message', role: 'assistant' })
+		if (assistant?.kind !== 'message') throw new Error('missing assistant')
+		expect(assistant.status).toBeUndefined()
+		expect(
+			assistant.parts.some((p) => p.type === 'text' && p.text === 'A reply.'),
+		).toBe(true)
+	} finally {
+		db.close()
+		await rm(directory, { recursive: true, force: true })
+	}
+})

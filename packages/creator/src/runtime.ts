@@ -661,9 +661,27 @@ export function createCreatorRuntime(
 				register,
 			)
 		} catch (error) {
-			await Promise.allSettled(
+			const settled = await Promise.allSettled(
 				staged.map((id) => rm(join(dataDir, 'projects', id), { force: true })),
 			)
+			// The import error propagates either way; a rollback failure on top of
+			// it escalates into an AggregateError so neither failure is lost
+			// (same shape as the save-data migration rollback).
+			const rollbackErrors = settled.flatMap((result, index) =>
+				result.status === 'rejected'
+					? [
+							new Error(
+								`Import rollback failed for staged project ${staged[index]}`,
+								{ cause: result.reason },
+							),
+						]
+					: [],
+			)
+			if (rollbackErrors.length)
+				throw new AggregateError(
+					[error, ...rollbackErrors],
+					'Import rollback failed',
+				)
 			throw error
 		}
 	}

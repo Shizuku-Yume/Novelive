@@ -46,7 +46,6 @@ describe('collectPackageOpens', () => {
 				'--remote-debugging-port=19231',
 				'/tmp/ignored.txt',
 				'file:///tmp/my%20work/%E6%B5%8B%E8%AF%95.novelive',
-				'file://not-a-valid-host/bad.novelive',
 			],
 			'/tmp',
 		)
@@ -54,6 +53,15 @@ describe('collectPackageOpens', () => {
 		expect(opens.take()).toBe('/tmp/my work/测试.novelive')
 		expect(opens.take()).toBeNull()
 		expect(notify).toHaveBeenCalledTimes(2)
+	})
+
+	it('propagates file:// URIs that cannot be expressed as a local path', () => {
+		const opens = collectPackageOpens(vi.fn())
+		// A non-local host is not a package path: the rejection is a visible
+		// launch-time error, not a silently ignored argument.
+		expect(() =>
+			opens.collect(['file://not-a-valid-host/bad.novelive'], '/tmp'),
+		).toThrow()
 	})
 
 	it('handles macOS open-file events and prevents default', () => {

@@ -3,13 +3,12 @@ import { fileURLToPath } from 'node:url'
 import { app } from 'electron'
 
 function parsePackageArg(arg: string, cwd: string) {
-	if (/^file:\/\//i.test(arg)) {
-		try {
-			return fileURLToPath(arg)
-		} catch {
-			return null
-		}
-	}
+	// `file:` arguments come from the OS or another app's association launch.
+	// `fileURLToPath` throws on URIs it cannot express as a local path
+	// (non-file hosts, embedded null bytes); those are not package paths, so
+	// propagating the throw is the correct rejection — it surfaces as a
+	// launch-time error instead of silently opening nothing.
+	if (/^file:\/\//i.test(arg)) return fileURLToPath(arg)
 	return resolve(cwd, arg)
 }
 

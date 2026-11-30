@@ -13,6 +13,7 @@ import { ErrorNotice } from '../../../components/Feedback'
 import { Field, TextInput } from '../../../components/Form'
 import { useToast } from '../../../components/Toast'
 import { scoped } from '../../../i18n'
+import { readableError } from '../SettingsPage'
 import styles from '../SettingsPage.module.css'
 import { WriterPresetEditor } from './WriterPresetEditor'
 
@@ -29,6 +30,7 @@ export function ProductionSettings({
 	const [open, setOpen] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const [notice, setNotice] = useState<'saved' | 'failed'>()
+	const [failureMessage, setFailureMessage] = useState('')
 	const [editing, setEditing] = useState<WriterPreset>()
 	const [deleting, setDeleting] = useState<WriterPreset>()
 	const [textConcurrency, setTextConcurrency] = useState(
@@ -42,8 +44,9 @@ export function ProductionSettings({
 			await update({ production })
 			setNotice('saved')
 			return true
-		} catch {
+		} catch (failure) {
 			setNotice('failed')
+			setFailureMessage(readableError(failure).message)
 			return false
 		} finally {
 			setBusy(false)
@@ -230,7 +233,11 @@ export function ProductionSettings({
 						</p>
 					)}
 					{notice === 'failed' && (
-						<ErrorNotice message={t('无法保存高级设置，请检查输入后重试。')} />
+						<ErrorNotice
+							message={
+								failureMessage || t('无法保存高级设置，请检查输入后重试。')
+							}
+						/>
 					)}
 				</div>
 			</Collapse>

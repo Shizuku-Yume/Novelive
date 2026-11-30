@@ -65,7 +65,9 @@ export function UsagePage() {
 				({ works }) => {
 					if (active) setTitles(workTitlesFromList(works))
 				},
-				() => {},
+				() => {
+					if (active) setError(t('无法读取作品列表'))
+				},
 			)
 		}
 		const off = window.novelive.on('creator.ready', () => {

@@ -605,6 +605,17 @@ span.subRoleSelect {
 	padding: var(--space-1);
 }
 
+.fetchRowWrap {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.fetchRowWrap .fetchRow {
+	flex: 1;
+	min-width: 0;
+}
+
 .fetchRow {
 	display: flex;
 	align-items: center;

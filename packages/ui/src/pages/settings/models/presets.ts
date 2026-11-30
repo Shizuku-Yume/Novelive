@@ -50,18 +50,6 @@ export function toUpdateProviders(
 	)
 }
 
-export function isLikelyImageModel(modelId: string): boolean {
-	return /(?:^|[-_/.])(gpt-image|dall-e|imagen|flux|seedream|midjourney|ideogram|sdxl|stable-diffusion|recraft|kolors|cogview|wanx)|-image(?:$|[-_.])/i.test(
-		modelId,
-	)
-}
-
-export function isLikelyVisionModel(modelId: string): boolean {
-	return /(?:gpt-4o|gpt-4\.1|gpt-5|o1|o3|o4|claude-3|claude-(?:sonnet|opus|haiku)-|gemini-|qwen.*vl|glm-4v|glm-4\.5v|pixtral|llava|vision)/i.test(
-		modelId,
-	)
-}
-
 export function formatTokenCount(
 	tokens: number | null | undefined,
 	wanUnit?: string,
@@ -134,21 +122,4 @@ export function countConfiguredSlots(config: MaskedConfig): number {
 		}
 	}
 	return count
-}
-
-export async function resolveTextContextWindow(
-	model: string,
-	format: ModelProvider['format'],
-): Promise<number> {
-	try {
-		const suggested = await window.novelive.call('model.suggestContextWindow', {
-			model: model.trim(),
-			format,
-			compat: 'auto',
-		}).promise
-		if (suggested !== null) return suggested
-	} catch {
-		// Fall back to safe default when catalog lookup fails.
-	}
-	return defaultContextWindow
 }

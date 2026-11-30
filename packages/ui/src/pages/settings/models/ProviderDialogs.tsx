@@ -23,13 +23,7 @@ import { scoped } from '../../../i18n'
 import { ApiKeyInput, formatOptions } from '../ModelFields'
 import { readableError } from '../SettingsPage'
 import styles from './ModelSettings.module.css'
-import {
-	defaultImageMaxEdge,
-	defaultImageQuality,
-	isLikelyImageModel,
-	isLikelyVisionModel,
-	resolveTextContextWindow,
-} from './presets'
+import { defaultImageMaxEdge, defaultImageQuality } from './presets'
 
 const t = scoped('settings')
 
@@ -205,26 +199,20 @@ export function EditModelModal({
 		setNativeMaxEdge(editing?.nativeMaxEdge ?? defaultNativeMaxEdge)
 		setError('')
 	}, [open, editing, defaultQuality, defaultNativeMaxEdge])
-	function suggestContext(modelName: string) {
+	async function suggestContext(modelName: string) {
 		const trimmed = modelName.trim()
 		if (!trimmed || kind !== 'text') return
 		const current = ++suggestRevision.current
-		void window.novelive
-			.call('model.suggestContextWindow', {
-				model: trimmed,
-				format: provider.format,
-				compat: 'auto',
-			})
-			.promise.then(
-				(value) => {
-					if (value !== null && current === suggestRevision.current) {
-						setContextWindow((existing) =>
-							existing.trim() ? existing : String(value),
-						)
-					}
-				},
-				() => {},
+		const value = await window.novelive.call('model.suggestContextWindow', {
+			model: trimmed,
+			format: provider.format,
+			compat: 'auto',
+		}).promise
+		if (value !== null && current === suggestRevision.current) {
+			setContextWindow((existing) =>
+				existing.trim() ? existing : String(value),
 			)
+		}
 	}
 
 	async function submit() {
@@ -236,11 +224,20 @@ export function EditModelModal({
 		setError('')
 		try {
 			const parsedContext = parseOptionalInt(contextWindow, 4096)
-			const resolvedContext =
-				kind === 'text'
-					? (parsedContext ??
-						(await resolveTextContextWindow(trimmedName, provider.format)))
+			const suggested =
+				kind === 'text' && parsedContext === null
+					? await window.novelive.call('model.suggestContextWindow', {
+							model: trimmedName,
+							format: provider.format,
+							compat: 'auto',
+						}).promise
 					: null
+			if (suggested === null && kind === 'text' && parsedContext === null) {
+				setError(t('无法确定该模型的上下文长度，请手动填写。'))
+				return
+			}
+			const resolvedContext =
+				kind === 'text' ? (parsedContext ?? suggested) : null
 			const next: ProviderModel =
 				kind === 'image'
 					? {
@@ -319,21 +316,18 @@ export function EditModelModal({
 							<TextInput
 								value={name}
 								placeholder={
-									kind === 'image' ? 'gpt-image-1' : 'gpt-4o / claude-sonnet-4'
+									kind === 'image'
+										? 'gpt-image-2.6-sunburst'
+										: 'deepseek-v4.1-flash / gemini-3.8-flash'
 								}
 								onChange={(value) => {
 									suggestRevision.current++
 									setName(value)
 								}}
 								onBlur={() => {
-									suggestContext(name)
-									if (
-										!editing &&
-										kind === 'text' &&
-										isLikelyVisionModel(name)
-									) {
-										setVision(true)
-									}
+									suggestContext(name).catch((failure: unknown) => {
+										setError(readableError(failure).message)
+									})
 								}}
 							/>
 						</Field>
@@ -353,7 +347,7 @@ export function EditModelModal({
 								<TextInput
 									inputMode="numeric"
 									value={contextWindow}
-									placeholder={t('自动（默认 256000）')}
+									placeholder={t('留空时按接口或目录自动识别')}
 									onChange={(value) => {
 										suggestRevision.current++
 										setContextWindow(value)
@@ -407,10 +401,10 @@ export function EditModelModal({
 										{ value: '1536', label: t('1536 · Codex 渠道') },
 										{ value: '2048', label: '2048' },
 										{ value: '2560', label: t('2560 · OpenAI 官方 API') },
-										{ value: '2816', label: '2816 · Seedream 5.x' },
+										{ value: '2816', label: '2816' },
 										{
 											value: '3840',
-											label: t('3840 · 4K（OpenAI 实验 / Seedream 4.5）'),
+											label: t('3840 · 4K（实验性）'),
 										},
 									]}
 									onChange={(value) =>
@@ -446,6 +440,7 @@ export function FetchModelsModal({
 	const [remote, setRemote] = useState<{ id: string; label?: string }[]>([])
 	const [query, setQuery] = useState('')
 	const [selected, setSelected] = useState<Set<string>>(new Set())
+	const [kinds, setKinds] = useState<Record<string, 'text' | 'image'>>({})
 
 	const existingNames = useMemo(
 		() => new Set(provider.models.map((item) => item.name)),
@@ -456,6 +451,7 @@ export function FetchModelsModal({
 		if (!open) return
 		setQuery('')
 		setSelected(new Set())
+		setKinds({})
 		setError('')
 		setRemote([])
 		setLoading(true)
@@ -496,35 +492,47 @@ export function FetchModelsModal({
 		const chosen = remote.filter((item) => selected.has(item.id))
 		if (!chosen.length) return
 		setAdding(true)
+		setError('')
 		try {
 			const created: ProviderModel[] = await Promise.all(
 				chosen.map(async (item) => {
-					const kind = isLikelyImageModel(item.id) ? 'image' : 'text'
+					const kind = kinds[item.id] ?? 'text'
 					if (kind === 'image') {
 						return {
 							id: crypto.randomUUID(),
 							name: item.id,
 							...(item.label ? { label: item.label } : {}),
-							kind: 'image',
+							kind: 'image' as const,
 							quality: defaultImageQuality,
 							nativeMaxEdge: defaultImageMaxEdge,
 						}
 					}
-					const contextWindow = await resolveTextContextWindow(
-						item.id,
-						provider.format,
-					)
+					const contextWindow = await window.novelive.call(
+						'model.suggestContextWindow',
+						{ model: item.id, format: provider.format, compat: 'auto' },
+					).promise
 					return {
 						id: crypto.randomUUID(),
 						name: item.id,
 						...(item.label ? { label: item.label } : {}),
-						kind: 'text',
-						...(isLikelyVisionModel(item.id) ? { vision: true } : {}),
-						contextWindow,
+						kind: 'text' as const,
+						...(contextWindow !== null ? { contextWindow } : {}),
 					}
 				}),
 			)
+			const unmatched = created.filter(
+				(model) => model.kind === 'text' && model.contextWindow === undefined,
+			)
 			await onAdd(created)
+			if (unmatched.length) {
+				setError(
+					t('以下模型未匹配到上下文长度，添加后请在编辑中填写：{{models}}', {
+						models: unmatched.map((model) => model.name).join('、'),
+					}),
+				)
+			}
+		} catch (failure) {
+			setError(readableError(failure).message)
 		} finally {
 			setAdding(false)
 		}
@@ -586,47 +594,62 @@ export function FetchModelsModal({
 									filtered.map((item) => {
 										const added = existingNames.has(item.id)
 										const checked = added || selected.has(item.id)
-										const imageKind = isLikelyImageModel(item.id)
+										const kind = kinds[item.id] ?? 'text'
 										return (
-											<button
-												key={item.id}
-												type="button"
-												disabled={added}
-												aria-pressed={checked}
-												className={`hover-row ${styles.fetchRow}`}
-												data-disabled={added || undefined}
-												onClick={() => toggle(item.id)}
-											>
-												{checked ? (
-													<CheckSquare
-														size={16}
-														strokeWidth={1.8}
-														aria-hidden="true"
-													/>
-												) : (
-													<Square
-														size={16}
-														strokeWidth={1.8}
-														aria-hidden="true"
-													/>
-												)}
-												<div className={styles.fetchRowInfo}>
-													<span className={styles.fetchRowId}>{item.id}</span>
-													{item.label && (
-														<span className={styles.fetchRowLabel}>
-															{item.label}
-														</span>
+											<div key={item.id} className={styles.fetchRowWrap}>
+												<button
+													type="button"
+													disabled={added}
+													aria-pressed={checked}
+													className={`hover-row ${styles.fetchRow}`}
+													data-disabled={added || undefined}
+													onClick={() => toggle(item.id)}
+												>
+													{checked ? (
+														<CheckSquare
+															size={16}
+															strokeWidth={1.8}
+															aria-hidden="true"
+														/>
+													) : (
+														<Square
+															size={16}
+															strokeWidth={1.8}
+															aria-hidden="true"
+														/>
 													)}
-												</div>
+													<div className={styles.fetchRowInfo}>
+														<span className={styles.fetchRowId}>{item.id}</span>
+														{item.label && (
+															<span className={styles.fetchRowLabel}>
+																{item.label}
+															</span>
+														)}
+													</div>
+												</button>
 												<span className={styles.fetchRowMeta}>
-													{imageKind ? t('图片') : t('文本')}
+													<Select
+														aria-label={t('模型类型')}
+														value={kind}
+														disabled={added}
+														options={[
+															{ value: 'text', label: t('文本') },
+															{ value: 'image', label: t('图片') },
+														]}
+														onChange={(value) =>
+															setKinds((prev) => ({
+																...prev,
+																[item.id]: value as 'text' | 'image',
+															}))
+														}
+													/>
 												</span>
 												{added && (
 													<span className={styles.fetchRowAdded}>
 														{t('已添加')}
 													</span>
 												)}
-											</button>
+											</div>
 										)
 									})
 								)}

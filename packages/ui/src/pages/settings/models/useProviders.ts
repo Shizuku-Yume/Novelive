@@ -11,11 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useToast } from '../../../components/Toast'
 import { scoped } from '../../../i18n'
 import { type ReadableError, readableError } from '../SettingsPage'
-import {
-	hasLegacyModels,
-	toUpdateProvider,
-	toUpdateProviders,
-} from './presets'
+import { hasLegacyModels, toUpdateProvider, toUpdateProviders } from './presets'
 
 const t = scoped('settings')
 
@@ -148,6 +144,8 @@ export function useProviders({
 			setSelectedId(provider.id)
 			setAddOpen(false)
 			toast(t('已添加供应商「{{name}}」', { name: provider.name }), Check)
+		} catch (failure) {
+			toast(readableError(failure).message, AlertTriangle)
 		} finally {
 			setSaving(false)
 		}
@@ -196,6 +194,8 @@ export function useProviders({
 			})
 			setModelModal({ open: false })
 			toast(exists ? t('模型已更新') : t('已添加模型'), Check)
+		} catch (failure) {
+			toast(readableError(failure).message, AlertTriangle)
 		} finally {
 			setSaving(false)
 		}

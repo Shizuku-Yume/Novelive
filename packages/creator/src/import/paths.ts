@@ -1,7 +1,4 @@
-import { realpath } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
 import { assertRealpathContained, isUnsafeArchivePath } from '../containment'
-import { isFsError } from '../fs-error'
 
 /**
  * A path resolved outside its intended destination directory — either
@@ -19,45 +16,29 @@ export class ImportPathEscapeError extends Error {
 }
 
 /**
- * Realpath-based containment check on the shared walk (F3/F3b): the
- * candidate is verified with write semantics — every existing component of
- * its parent chain, symlinks included (dangling ones resolved lexically),
- * must stay inside the canonical root.
+ * Realpath-based containment check on the shared walk (F3/F3b): every
+ * existing component of the candidate — the candidate itself included,
+ * symlinks included (dangling ones resolved lexically) — must stay inside
+ * the canonical root. The candidate itself is examined because the import
+ * target is a directory an attacker can pre-plant as a symlink; read
+ * semantics walk it, while a not-yet-existing target is not a violation —
+ * the walk verifies the nearest existing ancestor and the lexical tail
+ * beneath it, and the caller's own filesystem operation surfaces the rest.
  *
  * `root` itself may carry symlinks and is canonicalized the same way. The
  * root must exist: a directory that does not exist yet cannot contain
- * anything. Returns the canonical absolute target inside the root: the
- * canonical nearest-existing ancestor plus the remaining lexical tail,
- * which is where the filesystem will actually create the write.
+ * anything.
  */
 export async function assertContainedPath(
 	root: string,
 	candidate: string,
-): Promise<string> {
+): Promise<void> {
 	await assertRealpathContained(
 		root,
 		candidate,
 		`Path escapes destination directory: ${candidate}`,
 		() => new ImportPathEscapeError(root, candidate),
-		{ mode: 'write' },
 	)
-	// Containment of the canonical parent chain is established; the returned
-	// path canonicalizes the nearest existing ancestor and keeps the
-	// not-yet-existing tail lexical.
-	const tail: string[] = []
-	let existing = candidate
-	for (;;) {
-		try {
-			const canonicalAncestor = await realpath(existing)
-			return join(canonicalAncestor, ...tail)
-		} catch (error) {
-			if (!isFsError(error, 'ENOENT', 'ENOTDIR')) throw error
-			const parent = dirname(existing)
-			if (parent === existing) throw error
-			tail.unshift(existing.slice(parent.length + 1))
-			existing = parent
-		}
-	}
 }
 
 /**

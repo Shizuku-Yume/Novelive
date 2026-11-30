@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import sharp from 'sharp'
+import { isFsError } from '../fs-error'
 import { reserveTokenFields } from './reservation'
 
 export class SpendBudgetError extends Error {
@@ -285,11 +286,17 @@ function observeUsage(response: Response, settle: (tokens: number) => void) {
 		if (!text.startsWith('data:')) return
 		const data = text.slice(5).trim()
 		if (data === '[DONE]') return
+		// Usage observation is a side-channel: the bytes pass through to the
+		// consumer untouched. A non-JSON data line (proxy-injected text,
+		// keep-alive payloads) carries no usage sample, so the line is skipped.
+		// Only JSON syntax errors narrow to a skip — anything else (programming
+		// errors in the extraction below) propagates.
 		let row: Record<string, unknown>
 		try {
 			row = object(JSON.parse(data))
-		} catch {
-			return
+		} catch (error) {
+			if (error instanceof SyntaxError) return
+			throw error
 		}
 		const usage = totalUsage(row.usage)
 		if (usage !== undefined) settle(usage)
@@ -398,8 +405,7 @@ function hasBillableUsage(csv: string) {
 				return Number(tokens) > 0 || Number(images) > 0
 			})
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return false
+		if (isFsError(error, 'ENOENT')) return false
 		throw error
 	}
 }
@@ -444,13 +450,11 @@ export async function noteReplayedImage(
 		!/\/images\/(generations|edits)\/?$/.test(new URL(request.url).pathname)
 	)
 		return
+	// An ok replayed image response must carry valid JSON; a parse failure
+	// means a corrupt cassette or response, and the error propagates to the
+	// replay dispatch instead of falling back to the reserved image count.
 	const actual = response.ok
-		? returnedImageCount(
-				await response
-					.clone()
-					.json()
-					.catch(() => undefined),
-			)
+		? returnedImageCount(await response.clone().json())
 		: undefined
 	const images = actual ?? (await quoteSpend(request)).images
 	const windows = replayAdmissions(database, true)
@@ -677,43 +681,51 @@ export function projectSpend(database: DatabaseSync, budget: RunBudget) {
 			definiteRejection(response.status) &&
 			!type.includes('text/event-stream')
 		) {
-			const completedBody = await response
-				.clone()
-				.text()
-				.catch(() => undefined)
-			if (completedBody !== undefined) {
-				let body: Record<string, unknown> = {}
-				try {
-					body = object(JSON.parse(completedBody))
-				} catch {
-					// A complete rejection can have an empty or plain-text body.
-				}
-				const actual =
-					body.usage == null || object(body.usage).total_tokens === 0
-						? 0
-						: totalUsage(body.usage)
-				if (images) settle(actual ?? null, returnedImageCount(body) ?? 0)
-				else if (actual !== undefined) settleText(actual)
+			// The rejection body must be readable to know whether usage was
+			// billed; a read failure propagates instead of leaving the
+			// reservation unsettled.
+			const completedBody = await response.clone().text()
+			let body: Record<string, unknown> = {}
+			try {
+				body = object(JSON.parse(completedBody))
+			} catch (error) {
+				// A complete rejection can have an empty or plain-text body;
+				// only that known shape means "no reported usage".
+				if (!(error instanceof SyntaxError)) throw error
 			}
+			const actual =
+				body.usage == null || object(body.usage).total_tokens === 0
+					? 0
+					: totalUsage(body.usage)
+			if (images) settle(actual ?? null, returnedImageCount(body) ?? 0)
+			else if (actual !== undefined) settleText(actual)
 		} else if (images && !response.ok) return response
 		else if (!images && type.includes('text/event-stream'))
 			response = observeUsage(response, settleText)
 		else if (type.includes('json')) {
-			const body = object(
-				await response
-					.clone()
-					.json()
-					.catch(() => undefined),
-			)
-			if (images) {
-				if (Array.isArray(body.data)) {
-					const tokens = totalUsage(body.usage)
-					const count = returnedImageCount(body)
-					settle(tokens ?? null, count ?? null)
+			let body: Record<string, unknown> | undefined
+			try {
+				body = object(await response.clone().json())
+			} catch (error) {
+				// The clone parse is observability, not consumption: on a corrupt
+				// success body the caller's own parse of the original response
+				// raises the error, so settlement is skipped (the reservation
+				// stays at its reserved count) instead of the guard pre-empting
+				// the consumer's error with a misclassified fetch failure.
+				// Non-parse read failures propagate.
+				if (!(error instanceof SyntaxError)) throw error
+			}
+			if (body !== undefined) {
+				if (images) {
+					if (Array.isArray(body.data)) {
+						const tokens = totalUsage(body.usage)
+						const count = returnedImageCount(body)
+						settle(tokens ?? null, count ?? null)
+					}
+				} else {
+					const actual = totalUsage(body.usage)
+					if (actual !== undefined) settleText(actual)
 				}
-			} else {
-				const actual = totalUsage(body.usage)
-				if (actual !== undefined) settleText(actual)
 			}
 		}
 		return response

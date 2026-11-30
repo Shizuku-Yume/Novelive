@@ -159,6 +159,7 @@ export function AddProviderModal({
 
 type ImageQuality = MaskedConfig['models']['image']['quality']
 type ImageMaxEdge = MaskedConfig['models']['image']['nativeMaxEdge']
+type ImageFamily = NonNullable<MaskedConfig['models']['image']['family']>
 
 export function EditModelModal({
 	open,
@@ -188,6 +189,7 @@ export function EditModelModal({
 	const [quality, setQuality] = useState<ImageQuality>(defaultQuality)
 	const [nativeMaxEdge, setNativeMaxEdge] =
 		useState<ImageMaxEdge>(defaultNativeMaxEdge)
+	const [family, setFamily] = useState<ImageFamily>('openai')
 	const [error, setError] = useState('')
 	const suggestRevision = useRef(0)
 
@@ -202,6 +204,9 @@ export function EditModelModal({
 		setMaxOutputTokens(editing?.maxOutputTokens?.toString() ?? '')
 		setQuality(editing?.quality ?? defaultQuality)
 		setNativeMaxEdge(editing?.nativeMaxEdge ?? defaultNativeMaxEdge)
+		setFamily(
+			editing?.kind === 'image' ? (editing.family ?? 'openai') : 'openai',
+		)
 		setError('')
 	}, [open, editing, defaultQuality, defaultNativeMaxEdge])
 	function suggestCapabilities(modelName: string) {
@@ -260,6 +265,7 @@ export function EditModelModal({
 							kind: 'image',
 							quality,
 							nativeMaxEdge,
+							family,
 						}
 					: {
 							id: editing?.id ?? crypto.randomUUID(),
@@ -419,6 +425,28 @@ export function EditModelModal({
 									onChange={(value) =>
 										setNativeMaxEdge(Number(value) as ImageMaxEdge)
 									}
+								/>
+							</div>
+							<div className={styles.tooltipField}>
+								<span
+									className={`label-caps label-caps-zh ${styles.tooltipFieldLabel}`}
+								>
+									{t('接口协议')}
+									<InfoTooltip
+										label={t('接口协议说明')}
+										text={t(
+											'火山方舟 Seedream 选 seedream；其余按 OpenAI 图片协议',
+										)}
+									/>
+								</span>
+								<Select
+									aria-label={t('接口协议')}
+									value={family}
+									options={[
+										{ value: 'openai', label: 'OpenAI images' },
+										{ value: 'seedream', label: t('Seedream（火山方舟）') },
+									]}
+									onChange={(value) => setFamily(value as ImageFamily)}
 								/>
 							</div>
 						</>

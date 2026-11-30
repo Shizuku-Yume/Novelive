@@ -196,6 +196,7 @@ export function fidelitySpec(
 			'Review the fidelity of the draft against its source and submit the verified issues through the submit_review tool.',
 		tools: fidelityTools(chapter, inScene),
 		output: fidelityOutputSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const lines = new Set(input.lineIds)
 			const accepted: FidelitySubmission[] = []

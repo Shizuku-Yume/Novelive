@@ -126,11 +126,17 @@ function observeStreamUsage(
 		if (!line.startsWith('data:')) return
 		const data = line.slice(5).trim()
 		if (data === '[DONE]') return
+		// Usage observation is a side-channel: the bytes pass through to the
+		// consumer untouched. A non-JSON data line (proxy-injected text,
+		// keep-alive payloads) carries no usage sample, so the line is skipped.
+		// Only JSON syntax errors narrow to a skip — anything else (programming
+		// errors in the extraction below) propagates.
 		let row: Record<string, unknown>
 		try {
 			row = asObject(JSON.parse(data))
-		} catch {
-			return
+		} catch (error) {
+			if (error instanceof SyntaxError) return
+			throw error
 		}
 		const direct = parseUsage(row.usage)
 		if (direct) onUsage(direct)
@@ -190,29 +196,19 @@ async function quoteRequest(request: Request): Promise<{
 	images: number
 	model?: string
 }> {
+	// No fallback estimation: `quoteSpend` (the `reserveTokenFields` tokenizer
+	// estimate) is the single token estimator. A request it cannot quote throws
+	// `SpendBudgetError` instead of being silently estimated.
+	const quoted = await quoteSpend(request)
 	let model: string | undefined
-	let rawLength = 0
-	const contentType = request.headers.get('content-type') ?? ''
-	if (contentType.includes('json')) {
-		try {
-			const text = await request.clone().text()
-			rawLength = text.length
-			const body = asObject(JSON.parse(text))
-			if (typeof body.model === 'string' && body.model) model = body.model
-		} catch {
-			// Fall through to quoteSpend / minimal estimate.
-		}
+	if ((request.headers.get('content-type') ?? '').includes('json')) {
+		// After a successful quote a JSON content-type body is known-valid JSON:
+		// `quoteSpend` itself parsed it while quoting. A parse failure here means
+		// a corrupt request body and propagates.
+		const body = asObject(JSON.parse(await request.clone().text()))
+		if (typeof body.model === 'string' && body.model) model = body.model
 	}
-	try {
-		const quoted = await quoteSpend(request)
-		return { tokens: quoted.tokens, images: quoted.images, model }
-	} catch {
-		// Synthetic test requests or non-standard endpoints may omit max_tokens:
-		// fall back to a conservative body-size token estimate so resource units
-		// are still tracked and enforced.
-		const fallbackTokens = Math.max(1, Math.ceil(rawLength / 4))
-		return { tokens: fallbackTokens, images: 0, model }
-	}
+	return { tokens: quoted.tokens, images: quoted.images, model }
 }
 
 function estimateCostUsd(
@@ -397,6 +393,7 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 				const response = await baseFetch(request, init)
 
 				const contentType = response.headers.get('content-type') ?? ''
+
 				if (
 					response.status >= 400 &&
 					response.status < 500 &&
@@ -405,12 +402,15 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 					!contentType.includes('text/event-stream')
 				) {
 					if (contentType.includes('json')) {
-						const body = asObject(
-							await response
-								.clone()
-								.json()
-								.catch(() => undefined),
-						)
+						let body: Record<string, unknown> = {}
+						try {
+							body = asObject(await response.clone().json())
+						} catch (error) {
+							// A definite rejection can carry an empty or non-JSON error
+							// page; only that known shape means "no reported usage".
+							// Stream/read failures propagate.
+							if (!(error instanceof SyntaxError)) throw error
+						}
 						const usage = parseUsage(body.usage)
 						if (usage) {
 							settleUsage(usage)
@@ -428,17 +428,26 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 				}
 
 				if (contentType.includes('json')) {
-					const body = asObject(
-						await response
-							.clone()
-							.json()
-							.catch(() => undefined),
-					)
+					const parseBody = async () => {
+						try {
+							return asObject(await response.clone().json())
+						} catch (error) {
+							// The clone parse is observability, not consumption: on a
+							// corrupt success body the caller's own parse of the original
+							// response raises the error, so settlement is skipped (the
+							// reservation stays at its reserved count) instead of the
+							// guard pre-empting the consumer's error with a misclassified
+							// fetch failure. Non-parse read failures propagate.
+							if (!(error instanceof SyntaxError)) throw error
+							return undefined
+						}
+					}
+					const body = await parseBody()
 					if (quote.images > 0) {
 						const count = returnedImageCount(body)
 						if (count !== undefined) {
 							reservation.actualImages = count
-							const usage = parseUsage(body.usage)
+							const usage = parseUsage(body?.usage)
 							if (usage) reservation.actualTokens = usage.total
 							const actualCost = estimateCostUsd(
 								price,
@@ -451,7 +460,7 @@ export function createTaskBudget(limits: TaskBudgetLimits = {}): TaskBudget {
 								reservation.actualCostUsd = actualCost
 						}
 					} else {
-						const usage = parseUsage(body.usage)
+						const usage = parseUsage(body?.usage)
 						if (usage) settleUsage(usage)
 					}
 				}

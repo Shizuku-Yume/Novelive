@@ -12,7 +12,11 @@ import {
 	withResourceLock,
 } from '../../editor/history/storage'
 import { isFsError } from '../../fs-error'
-import { type ImageConfig, imageProvider, imageSize } from '../../models/image'
+import {
+	type ImageConfig,
+	imageSize,
+	resolveImageCapabilities,
+} from '../../models/image'
 import {
 	buildTextModel,
 	createTextStream,
@@ -179,8 +183,8 @@ export function writeRegistry<T>(ctx: ArtContext, operation: () => Promise<T>) {
 }
 
 export function nativeSize(ctx: ArtContext, portrait: boolean) {
-	const { model, baseUrl, nativeMaxEdge } = ctx.options.image
-	return imageSize(imageProvider(baseUrl, model), nativeMaxEdge, portrait)
+	const { family, nativeMaxEdge } = ctx.options.image
+	return imageSize(resolveImageCapabilities(family), nativeMaxEdge, portrait)
 }
 
 export function outputSize(ctx: ArtContext, portrait: boolean): Dimensions {

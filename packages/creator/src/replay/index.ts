@@ -4,11 +4,11 @@ import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { arr, compile, int, obj, opt, str } from '@earendil-works/pi-schema'
 import type { Dispatcher } from 'undici'
+import { isFsError } from '../fs-error'
 import {
 	isResponsesTerminal,
 	type projectSpend,
 	quoteSpend,
-	requestedOutputTokens,
 } from '../usage/spend'
 
 export type ReplayMode = 'record' | 'replay' | 'strict'
@@ -28,7 +28,6 @@ export interface ReplayOptions {
 	delayMs?: number
 	normalizeIds?: boolean
 	rebindIds?: boolean
-	fallbackDirectory?: string
 	reuseRecorded?: boolean
 	reportMissing?: boolean
 	ignoreRecordedFailures?: boolean
@@ -87,10 +86,6 @@ function sortJson(value: unknown): unknown {
 		)
 	}
 	return value
-}
-
-function missing(error: unknown) {
-	return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
 function encodedOrigin(origin: string) {
@@ -179,12 +174,15 @@ async function requestIdentity(
 					(value as Record<string, unknown>).prompt_cache_key =
 						'[prompt-cache-key]'
 				canonical = JSON.stringify(sortJson(value))
-			} catch {
+			} catch (error) {
+				// A non-JSON text body is hashed as text.
+				if (!(error instanceof SyntaxError)) throw error
 				canonical = text
 			}
 			canonical = scrub(canonical)
-		} catch {
-			// Non-text request bodies are hashed as bytes.
+		} catch (error) {
+			// A body that is not valid UTF-8 is hashed as bytes.
+			if (!(error instanceof TypeError)) throw error
 		}
 	}
 	if (normalizeIds && typeof canonical === 'string') {
@@ -226,7 +224,7 @@ function modeFromEnvironment() {
 
 async function readCassetteRows(index: string) {
 	const text = await readFile(index, 'utf8').catch((error) => {
-		if (!missing(error)) throw error
+		if (!isFsError(error, 'ENOENT')) throw error
 		return ''
 	})
 	return text
@@ -270,8 +268,9 @@ function terminalSse(bytes: Buffer) {
 			if (payload) {
 				try {
 					if (isResponsesTerminal(JSON.parse(payload)?.type)) return true
-				} catch {
-					// Only a complete SSE event can terminate a recording.
+				} catch (error) {
+					// A non-JSON payload cannot terminate a recording.
+					if (!(error instanceof SyntaxError)) throw error
 				}
 			}
 			event = ''
@@ -324,7 +323,9 @@ function corruptImage(bytes: Uint8Array): Uint8Array {
 	let envelope: unknown
 	try {
 		envelope = JSON.parse(Buffer.from(bytes).toString('utf8'))
-	} catch {
+	} catch (error) {
+		// A non-JSON body is replaced with opaque invalid image bytes.
+		if (!(error instanceof SyntaxError)) throw error
 		return invalid
 	}
 	if (
@@ -391,21 +392,6 @@ function replayFetch(
 		'tests/fixtures/cassettes'
 	const index = join(directory, 'cassette.jsonl')
 	const bodies = join(directory, 'cassette-files')
-	const fallback = options.fallbackDirectory
-		? createReplayFetch(
-				{
-					mode: 'strict',
-					directory: options.fallbackDirectory,
-					reportMissing: false,
-					// Identity normalization must apply at the fallback too: the
-					// fallback cassette is recorded normalized, so an unnormalized
-					// lookup would miss every line-id-bearing kernel request.
-					normalizeIds: options.normalizeIds,
-				},
-				positions,
-			)
-		: undefined
-	let pending: Promise<unknown> = Promise.resolve()
 	async function store(
 		identity: Awaited<ReturnType<typeof requestIdentity>>,
 		response: Response,
@@ -426,8 +412,9 @@ function replayFetch(
 				bytes = Buffer.from(
 					scrub(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
 				)
-			} catch {
-				// Keep opaque bytes unchanged.
+			} catch (error) {
+				// Bytes that are not valid UTF-8 are stored unchanged.
+				if (!(error instanceof TypeError)) throw error
 			}
 		}
 		await mkdir(directory, { recursive: true })
@@ -438,14 +425,8 @@ function replayFetch(
 			try {
 				await writeFile(join(bodies, sha), bytes, { flag: 'wx' })
 			} catch (error) {
-				if (
-					!(
-						error instanceof Error &&
-						'code' in error &&
-						error.code === 'EEXIST'
-					)
-				)
-					throw error
+				// A body file already written for the same checksum is reused.
+				if (!isFsError(error, 'EEXIST')) throw error
 			}
 			body = { sha }
 		} else {
@@ -460,11 +441,7 @@ function replayFetch(
 			case: options.case ?? '',
 			tags: options.tags ?? [],
 		}
-		const write = pending.then(() =>
-			appendFile(index, `${JSON.stringify(row)}\n`),
-		)
-		pending = write.catch(() => {})
-		await write
+		await appendFile(index, `${JSON.stringify(row)}\n`)
 	}
 
 	const dispatch: typeof fetch = async (input, init) => {
@@ -512,17 +489,6 @@ function replayFetch(
 			await options.onReplay?.(request, response)
 			return response
 		}
-		if (fallback) {
-			try {
-				return await fallback(request.clone())
-			} catch (error) {
-				if (
-					!(error instanceof Error) ||
-					!error.message.startsWith('Missing strict replay cassette:')
-				)
-					throw error
-			}
-		}
 		if (mode === 'record') {
 			if (options.reuseRecorded) {
 				const rows = (await readCassetteRows(index)).filter(
@@ -539,8 +505,7 @@ function replayFetch(
 				quote?: Awaited<ReturnType<typeof quoteSpend>>,
 			) => {
 				if (options.usageCsv && admitted.method === 'POST') {
-					const reservation =
-						quote ?? (await quoteSpend(admitted).catch(() => undefined))
+					const reservation = quote ?? (await quoteSpend(admitted))
 					const body = admitted.headers
 						.get('content-type')
 						?.includes('application/json')
@@ -548,7 +513,7 @@ function replayFetch(
 						: {}
 					await appendFile(
 						options.usageCsv,
-						`${new Date().toISOString().slice(0, 10)},${String(body.model ?? 'image').replaceAll(',', '')},1,${reservation?.tokens ?? requestedOutputTokens(admitted, body) ?? 0},${reservation?.images ?? 0},cassette recording (${reservation ? 'reserved tokens and images' : 'reserved output tokens'})\n`,
+						`${new Date().toISOString().slice(0, 10)},${String(body.model ?? 'image').replaceAll(',', '')},1,${reservation.tokens},${reservation.images},cassette recording (reserved tokens and images)\n`,
 					)
 				}
 				return spend

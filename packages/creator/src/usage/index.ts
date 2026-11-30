@@ -7,8 +7,10 @@ import { projectFiles } from '@novelive/format/model'
 import type { TextSlot } from '../config/schema'
 import type { CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
+import { isFsError } from '../fs-error'
 import { Project } from '../project'
 
+export { estimateTokens } from './reservation.js'
 export type {
 	ModelPrice,
 	TaskBudget,
@@ -123,7 +125,7 @@ export async function listUsage(
 	try {
 		names = await readdir(join(dataDir, 'projects'))
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result
+		if (isFsError(error, 'ENOENT')) return result
 		throw error
 	}
 	const directories = new Set<string>()
@@ -136,12 +138,23 @@ export async function listUsage(
 			result.records.push(...history.records)
 			result.staleAssets.push(...history.staleAssets)
 		} catch (error) {
+			// Real-boundary conversion with narrowing: filesystem failures
+			// become typed, UI-visible `unreadableProjects` entries — 'moved'
+			// when the binding's directory no longer resolves (ENOENT),
+			// 'unreadable' for any other filesystem error. Non-filesystem
+			// failures (corrupt documents, unsupported databases, programming
+			// errors) propagate. Domain errors like ProjectError also carry a
+			// string `code`, so the fs narrowing keys on the `syscall`/`errno`
+			// shape only the operating system produces.
+			if (
+				!(error instanceof Error) ||
+				!('syscall' in error) ||
+				!('errno' in error)
+			)
+				throw error
 			result.unreadableProjects.push({
 				projectId: name,
-				reason:
-					(error as NodeJS.ErrnoException).code === 'ENOENT'
-						? 'moved'
-						: 'unreadable',
+				reason: isFsError(error, 'ENOENT') ? 'moved' : 'unreadable',
 			})
 		}
 	}

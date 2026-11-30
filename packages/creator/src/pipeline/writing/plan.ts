@@ -168,6 +168,7 @@ const planSpec: Omit<AgentSpec<PlanInput, ChapterPlanOutput>, 'scope'> = {
 		`Plan the scenes of chapter ${input.chapterId} and submit the plan through the submit_plan tool.`,
 	tools: [],
 	output: chapterPlanOutputSchema,
+	verifierVersion: '1',
 	verify: (output, input) => ({
 		accepted: output,
 		rejected: planIssues(output, input),

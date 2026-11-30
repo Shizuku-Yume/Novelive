@@ -4,7 +4,7 @@ import {
 	type ImageCapability,
 	type ImageConfig,
 	imageError,
-	imageProvider,
+	resolveImageCapabilities,
 } from '../../models/image'
 import { imageDownloadUpstream } from '../../models/image/download'
 import {
@@ -70,7 +70,7 @@ function imageRequest(
 	generationPositions: Map<string, number>,
 	downloadPositions: Map<string, number>,
 ) {
-	const provider = imageProvider(config.baseUrl, config.model)
+	const seedream = resolveImageCapabilities(config.family).family === 'seedream'
 	const timeout = 90_000
 	const upstream = generationReplay?.fetch ?? globalThis.fetch
 	// One render invocation's metered dispatch accounting: the SDK retries
@@ -144,7 +144,6 @@ function imageRequest(
 		const output = transparent
 			? ({ background: 'transparent', output_format: 'png' } as const)
 			: {}
-		const seedream = provider !== 'openai'
 		const requestOptions = {
 			signal,
 			...(metered

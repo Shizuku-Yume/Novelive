@@ -1,22 +1,22 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { InputLike, PromptRef, RunScope } from './kernel.js'
+import type { InputLike, PromptRef, RunScope } from './kernel-types.js'
 
 /**
  * Canonical JSON: object keys sorted, undefined dropped. Stable across
  * structurally-equal inputs so equal logical units share one input hash.
  */
-function canonical(value: InputLike | undefined): string {
+export function canonicalJson(value: InputLike | undefined): string {
 	if (value === undefined) return 'null'
 	if (value === null || typeof value !== 'object') return JSON.stringify(value)
 	if (Array.isArray(value))
-		return `[${value.map((item) => canonical(item)).join(',')}]`
+		return `[${value.map((item) => canonicalJson(item)).join(',')}]`
 	const record = value as { readonly [key: string]: InputLike | undefined }
 	const entries = Object.keys(record)
 		.sort()
 		.filter((key) => record[key] !== undefined)
-		.map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`)
+		.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
 	return `{${entries.join(',')}}`
 }
 
@@ -50,13 +50,37 @@ export function stableInputHash(
 	prompt: PromptRef,
 	model: ModelIdentityInput,
 	input: InputLike,
+	contract?: string,
 ): string {
 	return createHash('sha256')
 		.update(
-			canonical({
+			canonicalJson({
 				prompt: { id: prompt.id, version: prompt.version },
 				...modelIdentity(model),
 				input,
+				...(contract !== undefined ? { contract } : {}),
+			}),
+		)
+		.digest('hex')
+}
+
+/**
+ * Output-contract fingerprint for journal reuse: the finish output schema's
+ * canonical hash plus the verifier identity the spec declares. Any change to
+ * the accepted output shape or to verifier semantics yields a different input
+ * hash, so results recorded under the old contract can never be reused.
+ * Verifier functions cannot be serialized; `AgentSpec.verifierVersion` is the
+ * explicit identity a spec bumps when verifier semantics change.
+ */
+export function contractFingerprint(
+	output: unknown,
+	verifierVersion: string | undefined,
+): string {
+	return createHash('sha256')
+		.update(
+			canonicalJson({
+				schema: output as InputLike,
+				verifier: verifierVersion ?? null,
 			}),
 		)
 		.digest('hex')
@@ -71,7 +95,7 @@ export type ToolRead = { tool: string; args: InputLike; digest: string }
 
 export function toolResultDigest(content: unknown, isError: boolean): string {
 	return createHash('sha256')
-		.update(canonical({ isError, content: content as InputLike }))
+		.update(canonicalJson({ isError, content: content as InputLike }))
 		.digest('hex')
 }
 

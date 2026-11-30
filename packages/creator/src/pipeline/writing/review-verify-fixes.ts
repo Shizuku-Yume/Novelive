@@ -80,6 +80,7 @@ export function verificationSpec(): Omit<
 			'Judge each finding against the revised lines and submit the verdicts through the verify_fixes tool.',
 		tools: [],
 		output: verificationOutputSchema,
+		verifierVersion: '1',
 		verify: (output, input) => {
 			const ids = new Set(input.findings.map(({ id }) => id))
 			const seen = new Set<string>()

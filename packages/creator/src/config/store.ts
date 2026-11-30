@@ -458,6 +458,9 @@ export function createConfigStore(
 						...(hit.model.nativeMaxEdge !== undefined
 							? { nativeMaxEdge: hit.model.nativeMaxEdge }
 							: {}),
+						...(hit.model.family !== undefined
+							? { family: hit.model.family }
+							: {}),
 					},
 				}
 			}

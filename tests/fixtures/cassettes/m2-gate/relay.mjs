@@ -329,7 +329,7 @@ function dispatchWriter(body) {
 		// The chat-driven rewrite sees the scene with 慢慢 already applied and
 		// must follow the proposal instruction: first line becomes the 缓缓
 		// variant and a closing line is appended. The editor rewrite earlier in
-		// the flow is served from the m2-revisions fallback cassette instead.
+		// the flow is replayed from the seeded m2-revisions cassette rows instead.
 		const scene = everything.includes('慢慢漂过')
 			? [
 					'scene 纸船',

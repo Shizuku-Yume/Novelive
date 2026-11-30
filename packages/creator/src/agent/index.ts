@@ -1,3 +1,4 @@
+export type { RetryOwner } from '../models/text/index.js'
 export type {
 	ModelIdentity,
 	ModelIdentityInput,
@@ -39,15 +40,12 @@ export type {
 	CapabilityCheck,
 	ModelCapability,
 	PolicyRole,
-	RetryOwner,
 	RunErrorClassification,
 	RunExecution,
-	RunFallbackPolicy,
 	RunPolicy,
 	TextCapabilities,
 } from './policy.js'
 export {
-	canUseProviderFallback,
 	classifyRunError,
 	createRunExecution,
 	getRolePolicy,

@@ -104,7 +104,6 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 		NL_CASSETTE_DIR: undefined,
 		NL_UPDATE_URL: undefined,
 		NL_PRODUCTION_CASSETTE_DIR: undefined,
-		NL_PRODUCTION_FALLBACK_DIR: undefined,
 	}
 	const authorEnv: NodeJS.ProcessEnv = {
 		...baseEnv,

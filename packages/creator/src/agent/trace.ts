@@ -69,12 +69,9 @@ type SqlRow = Record<string, unknown>
 
 function usageOf(json: unknown): AgentTraceUsage | null {
 	if (typeof json !== 'string' || json === '') return null
-	let value: unknown
-	try {
-		value = JSON.parse(json)
-	} catch {
-		return null
-	}
+	// Corrupt journal JSON is a data-integrity error and must propagate rather
+	// than be silently treated as missing usage.
+	const value: unknown = JSON.parse(json)
 	if (value === null || typeof value !== 'object' || Array.isArray(value))
 		return null
 	const counter = (key: string) => {
@@ -93,12 +90,9 @@ function usageOf(json: unknown): AgentTraceUsage | null {
 
 function unresolvedCountOf(json: unknown): number {
 	if (typeof json !== 'string' || json === '') return 0
-	try {
-		const value: unknown = JSON.parse(json)
-		return Array.isArray(value) ? value.length : 0
-	} catch {
-		return 0
-	}
+	// Corrupt journal JSON is a data-integrity error and must propagate.
+	const value: unknown = JSON.parse(json)
+	return Array.isArray(value) ? value.length : 0
 }
 
 function textOrNull(value: unknown): string | null {
@@ -214,11 +208,8 @@ export function listAgentRunStages(db: DatabaseSync, workId: string): string[] {
 
 function parsePayloadJson(json: string | null): unknown {
 	if (json === null) return {}
-	try {
-		return JSON.parse(json) as unknown
-	} catch {
-		return {}
-	}
+	// Corrupt journal JSON is a data-integrity error and must propagate.
+	return JSON.parse(json) as unknown
 }
 
 function numberField(payload: object, key: string): number {
@@ -384,11 +375,8 @@ export function agentRunStats(db: DatabaseSync, runId: string): AgentRunStats {
 
 function parseStoredJson(json: string | null): unknown {
 	if (json === null) return undefined
-	try {
-		return JSON.parse(json) as unknown
-	} catch {
-		return undefined
-	}
+	// Corrupt journal JSON is a data-integrity error and must propagate.
+	return JSON.parse(json) as unknown
 }
 
 export type AgentRunDetail = {

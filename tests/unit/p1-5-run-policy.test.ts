@@ -12,7 +12,6 @@ import { describe, expect, test } from 'vitest'
 import {
 	AgentRunError,
 	type AgentSpec,
-	canUseProviderFallback,
 	classifyRunError,
 	createRunExecution,
 	getRolePolicy,
@@ -156,7 +155,7 @@ describe('RunPolicy and RunExecution contract', () => {
 		}
 	})
 
-	test('guards provider fallback on user opt-in, side effects, and error classification', () => {
+	test('classifies run errors by code, timeout, and cancellation', () => {
 		const networkErr = classifyRunError(
 			new TextModelError('network', 'upstream 503'),
 		)
@@ -168,39 +167,12 @@ describe('RunPolicy and RunExecution contract', () => {
 			new TextModelError('cancelled', 'aborted'),
 		)
 
-		expect(
-			canUseProviderFallback(
-				{ fallback: { userOptedIn: false } },
-				networkErr.code,
-			),
-		).toBe(false)
-		expect(
-			canUseProviderFallback(
-				{ fallback: { userOptedIn: true, hasSideEffects: () => true } },
-				networkErr.code,
-			),
-		).toBe(false)
-		expect(
-			canUseProviderFallback(
-				{ fallback: { userOptedIn: true, hasSideEffects: () => false } },
-				networkErr.code,
-			),
-		).toBe(true)
-		expect(
-			canUseProviderFallback(
-				{ fallback: { userOptedIn: true } },
-				moderationErr.code,
-			),
-		).toBe(false)
-		expect(
-			canUseProviderFallback({ fallback: { userOptedIn: true } }, authErr.code),
-		).toBe(false)
-		expect(
-			canUseProviderFallback(
-				{ fallback: { userOptedIn: true } },
-				cancelledErr.code,
-			),
-		).toBe(false)
+		expect(networkErr.code).toBe('network')
+		expect(networkErr.retryable).toBe(true)
+		expect(moderationErr.policyBlocked).toBe(true)
+		expect(authErr.code).toBe('auth')
+		expect(authErr.retryable).toBe(false)
+		expect(cancelledErr.cancelled).toBe(true)
 	})
 
 	test('role policy presets declare explicit required capabilities', () => {

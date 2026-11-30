@@ -70,6 +70,26 @@ function fingerprint(input: unknown): string {
 	return createHash('sha256').update(JSON.stringify(input)).digest('hex')
 }
 
+/**
+ * Measurement surrogate for token-budget arithmetic. Chapter ids of joined
+ * volumes embed a random UUID (`joined-<uuid>-ch<N>`), and the BPE token
+ * count of equal-length random hex strings legitimately varies per run
+ * (±10 tokens). Budget arithmetic that consumes the measurement — segment
+ * sizing and the reply spend derived from the remaining allowance — must be
+ * a function of the stable logical input, or two runs of the same book
+ * produce different wire requests. Substituting a fixed filler of identical
+ * length keeps the measurement honest about the text that varies in length
+ * (the actual paragraphs) while removing the noise the opaque identifier
+ * contributes. The kernel's own fit guard still measures the real text, so
+ * this substitution never hides a genuine overflow.
+ */
+function measurementChapterId(chapterId: string): string {
+	return chapterId.replace(
+		/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+		(match) => '0'.repeat(match.length),
+	)
+}
+
 function withoutFingerprint(
 	preview: ChapterPreview & { inputFingerprint?: string },
 ): ChapterPreview {
@@ -131,6 +151,7 @@ const segmentSpec: Omit<AgentSpec<SegmentInput, SegmentOutput>, 'scope'> = {
 		'Read the text and submit the reading notes through the submit_preview tool.',
 	tools: [],
 	output: segmentOutputSchema,
+	verifierVersion: '1',
 	verify: (output, input) => {
 		const known = new Set(input.segment.paragraphs.map(({ id }) => id))
 		const rejected: { item: unknown; pointer: string; reason: string }[] = []
@@ -394,13 +415,14 @@ export async function previewBook(
 							}),
 						)
 						const parts: SegmentOutput[] = []
+						const measuredId = measurementChapterId(chapter.chapterId)
 						const budget =
 							initialAgentPayloadBudget(
 								segmentSpec,
 								{
 									language: options.language,
 									preserveSourceWording: options.preserveSourceWording ?? false,
-									chapterId: chapter.chapterId,
+									chapterId: measuredId,
 									segment: {
 										index: withIds.length - 1,
 										count: withIds.length,
@@ -430,7 +452,10 @@ export async function previewBook(
 							}
 							const remaining = initialAgentPayloadBudget(
 								segmentSpec,
-								input,
+								{
+									...input,
+									chapterId: measuredId,
+								},
 								model,
 							)
 							// A short segment can spend its unused source budget on more detailed notes.
@@ -523,7 +548,7 @@ export async function previewBook(
 				digestSpec,
 				{
 					language: options.language,
-					volumeId,
+					volumeId: measurementChapterId(volumeId),
 					previews: '',
 					part: { index: items.length - 1, count: items.length },
 				},

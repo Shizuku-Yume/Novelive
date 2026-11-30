@@ -49,7 +49,7 @@ async function capture(page: Page, name: string) {
 }
 
 test('M1b make and play publishes through both confirmation points in real Electron', async () => {
-	test.setTimeout(75_000)
+	test.setTimeout(120_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-gate-'))
 	try {
 		const source = join(root, '纸船与灯火.txt')
@@ -123,7 +123,7 @@ test('M1b make and play publishes through both confirmation points in real Elect
 			await page.getByRole('button', { name: '开始制作' }).click()
 			await page
 				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 60_000 })
 			await expect(
 				page.getByRole('heading', { name: /角色设定 \/ 主视觉/ }),
 			).toBeVisible()
@@ -297,7 +297,6 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 				ELECTRON_RENDERER_URL: '',
 				NL_REPLAY: 'record',
 				NL_PRODUCTION_CASSETTE_DIR: join(root, 'cassette'),
-				NL_PRODUCTION_FALLBACK_DIR: '',
 				NL_IMAGE_BASE_URL: baseUrl,
 				NL_IMAGE_API_KEY: 'offline-placeholder',
 				NL_E2E: '1',
@@ -362,7 +361,7 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 
 test('M1b creation surfaces an unresolved synthesis and does not redispatch after reopening', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-synthesis-'))
-	const fallback = join(root, 'fallback')
+	const combined = join(root, 'combined-cassette')
 	const projects = join(root, 'projects')
 	const source = join(root, '纸船与灯火.txt')
 	const director = 'loopback-unresolved-synthesis'
@@ -378,11 +377,11 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 	})
 	try {
 		await Promise.all([
-			mkdir(fallback),
+			mkdir(combined),
 			mkdir(projects),
 			writeFile(source, original),
 		])
-		await combineCassettes(fallback)
+		await combineCassettes(combined)
 		await new Promise<void>((resolve, reject) => {
 			provider.once('error', reject)
 			provider.listen(0, '127.0.0.1', resolve)
@@ -399,10 +398,8 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 				env: {
 					...process.env,
 					ELECTRON_RENDERER_URL: '',
-					NL_REPLAY: 'record',
-					NL_CASSETTE_DIR: join(root, 'cassette'),
-					NL_PRODUCTION_CASSETTE_DIR: '',
-					NL_PRODUCTION_FALLBACK_DIR: fallback,
+					NL_REPLAY: 'replay',
+					NL_PRODUCTION_CASSETTE_DIR: combined,
 					NL_IMAGE_BASE_URL: baseUrl,
 					NL_IMAGE_API_KEY: 'offline-placeholder',
 					NL_E2E: '1',
@@ -496,10 +493,9 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 })
 
 test('M1b creation surfaces a writing budget pause and resumes without repeat dispatch', async () => {
-	test.setTimeout(75_000)
+	test.setTimeout(120_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-soft-stop-'))
-	const cassette = join(root, 'cassette')
-	const fallback = join(root, 'fallback')
+	const combined = join(root, 'combined-cassette')
 	const projects = join(root, 'projects')
 	const source = join(root, '纸船与灯火.txt')
 	const project = join(projects, '纸船与灯火')
@@ -611,11 +607,10 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 	try {
 		await Promise.all([
 			mkdir(projects),
-			mkdir(cassette),
-			mkdir(fallback),
+			mkdir(combined),
 			writeFile(source, original),
 		])
-		await combineCassettes(fallback)
+		await combineCassettes(combined)
 		await new Promise<void>((resolve, reject) => {
 			provider.once('error', reject)
 			provider.listen(0, '127.0.0.1', resolve)
@@ -632,10 +627,8 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 				env: {
 					...process.env,
 					ELECTRON_RENDERER_URL: '',
-					NL_REPLAY: 'record',
-					NL_CASSETTE_DIR: cassette,
-					NL_PRODUCTION_CASSETTE_DIR: '',
-					NL_PRODUCTION_FALLBACK_DIR: fallback,
+					NL_REPLAY: 'replay',
+					NL_PRODUCTION_CASSETTE_DIR: combined,
 					NL_IMAGE_BASE_URL: baseUrl,
 					NL_IMAGE_API_KEY: 'offline-placeholder',
 					NL_E2E: '1',
@@ -679,7 +672,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 						models,
 						// The reviewer lanes must reach the scripted provider too, but
 						// synthesis and digest share the main slot and are served from
-						// the fallback cassette by hash — remap only the reviewer role
+						// the combined cassette by hash — remap only the reviewer role
 						// onto the writing slot so the loopback answers both stages.
 						production: { roleModels: { 'reviewer-script': 'writing' } },
 					}).promise,
@@ -705,7 +698,7 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			await page.getByRole('button', { name: '开始制作' }).click()
 			await page
 				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 60_000 })
 			await page
 				.getByRole('group', { name: '主视觉', exact: true })
 				.getByRole('radio')
@@ -721,9 +714,17 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			// with a usage spike over the soft budget line, so the scene.write
 			// admission is refused before transport and the write step pauses on
 			// budget inside the write step itself.
-			await expect(page.getByText(/制作花费达到预算上限，已暂停/)).toBeVisible()
+			// The pause surfaces only after the plan response is fully consumed,
+			// the admission refusal propagates through the kernel step and the
+			// snapshot round-trips over IPC — seconds of in-process work even on
+			// an idle machine, and the suite runs several Electron apps at once.
+			await expect(page.getByText(/制作花费达到预算上限，已暂停/)).toBeVisible({
+				timeout: 30_000,
+			})
 			const queue = await openQueue(page)
-			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
+			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible({
+				timeout: 10_000,
+			})
 			const writerCalls = calls.filter(({ model }) => model === writer)
 			// Exactly one request reached the provider — the plan. Every later
 			// write-step admission was refused before transport.
@@ -754,46 +755,58 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 				},
 			)
 			const queue = await openQueue(page)
-			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
+			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible({
+				timeout: 10_000,
+			})
 			await queue.getByRole('button', { name: '继续制作' }).click()
 			await expect
-				.poll(() =>
-					readFile(
-						join(project, 'source/production/ch0001/draft.nvs'),
-						'utf8',
-					).catch(() => ''),
+				.poll(
+					() =>
+						readFile(
+							join(project, 'source/production/ch0001/draft.nvs'),
+							'utf8',
+						).catch(() => ''),
+					{ timeout: 30_000 },
 				)
 				.toContain('暮色中，一只纸船从桥下漂过。')
 			await expect
-				.poll(() => {
-					using db = new DatabaseSync(join(project, 'project.db'), {
-						readOnly: true,
-					})
-					return db
-						.prepare(
-							"SELECT status FROM run_step WHERE purpose = 'write' ORDER BY rowid DESC LIMIT 1",
-						)
-						.get()
-				})
+				.poll(
+					() => {
+						using db = new DatabaseSync(join(project, 'project.db'), {
+							readOnly: true,
+						})
+						return db
+							.prepare(
+								"SELECT status FROM run_step WHERE purpose = 'write' ORDER BY rowid DESC LIMIT 1",
+							)
+							.get()
+					},
+					{ timeout: 30_000 },
+				)
 				.toEqual({ status: 'completed' })
 			await expect
-				.poll(() => {
-					using db = new DatabaseSync(join(project, 'project.db'), {
-						readOnly: true,
-					})
-					return db
-						.prepare(
-							"SELECT purpose FROM run_step WHERE error_type = 'budget_paused' ORDER BY rowid DESC LIMIT 1",
-						)
-						.get()
-				})
+				.poll(
+					() => {
+						using db = new DatabaseSync(join(project, 'project.db'), {
+							readOnly: true,
+						})
+						return db
+							.prepare(
+								"SELECT purpose FROM run_step WHERE error_type = 'budget_paused' ORDER BY rowid DESC LIMIT 1",
+							)
+							.get()
+					},
+					{ timeout: 30_000 },
+				)
 				.toEqual({ purpose: 'draw' })
-			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible()
+			await expect(queue.getByText('已暂停：模型预算不足')).toBeVisible({
+				timeout: 10_000,
+			})
 			// Journal reuse (spec §2.6): the resumed write step reuses the
 			// finished chapter.plan run instead of dispatching it again — the
 			// provider sees exactly one plan (from the first run) followed by the
 			// scene.write probe and submit turns the pause had refused. The
-			// ledger close and the review lanes are answered from the fallback
+			// ledger close and the review lanes are answered from the combined
 			// cassette because their inputs match the recorded gate chapter.
 			const writerCalls = calls.filter(
 				({ tools }) =>

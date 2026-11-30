@@ -154,7 +154,11 @@ for (const scenario of [
 			const common = {
 				model,
 				prompt: prompts[capability],
-				size: scenario === 'endpoint' && seedream ? '2560x1440' : '1536x864',
+				// Seedream connections share one intersected pixel range whose floor
+				// lifts the 1536 nativeMaxEdge tier to 2560x1440; Openai-family
+				// connections have no floor and stay at 1536x864. This mirrors
+				// imageSize() in packages/creator/src/models/image/size.ts.
+				size: seedream ? '2560x1440' : '1536x864',
 			}
 			try {
 				const response = seedream

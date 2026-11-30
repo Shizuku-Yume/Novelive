@@ -505,6 +505,7 @@ export async function writeScene(
 			readSourceTool(input),
 		],
 		output: sceneWriteOutputSchema,
+		verifierVersion: '1',
 		verify: (output, current) =>
 			verifyScene(output, current, compileOptions, input.preset.replacements),
 		budget: {

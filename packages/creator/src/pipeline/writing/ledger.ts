@@ -85,6 +85,7 @@ const ledgerSpec: Omit<AgentSpec<LedgerInput, LedgerIncrement>, 'scope'> = {
 		`Produce the continuity delta for chapter ${input.chapterId} and submit it through the submit_ledger tool.`,
 	tools: [],
 	output: incrementSchema,
+	verifierVersion: '1',
 	verify: (output, input) => {
 		const known = new Set(input.characterIds)
 		const rejected: { item: unknown; pointer: string; reason: string }[] = []

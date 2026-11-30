@@ -1,6 +1,9 @@
 import sharp from 'sharp'
 import { runStructured } from '../../agent/index.js'
-import { imageProvider, imageReferenceLimit } from '../../models/image'
+import {
+	imageReferenceLimit,
+	resolveImageCapabilities,
+} from '../../models/image'
 import { MattingUnavailableError, removeBackground } from './background'
 import { checkImage, type Dimensions } from './check'
 import { generationReferenceFilter, hasTextOnlyCharacterStyle } from './drawing'
@@ -87,7 +90,7 @@ export async function paint(
 	)
 	const render = ctx.render
 	const referenceLimit = imageReferenceLimit(
-		imageProvider(ctx.options.image.baseUrl, ctx.options.image.model),
+		resolveImageCapabilities(ctx.options.image.family),
 	)
 	const references = drawing.references.slice(0, referenceLimit)
 	const auditRefs = await Promise.all(

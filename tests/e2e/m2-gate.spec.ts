@@ -98,6 +98,25 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 	project.close()
 	const profile = join(root, 'profile')
 	const missingLog = join(root, 'missing-replay.txt')
+	// One explicit cassette directory per run: the m2-revisions rows come
+	// first because the recorded gate consumed them ahead of the m2-gate
+	// rows for keys both fixtures carry (the painter briefs and redraws);
+	// gate-only rows keep their recorded order after them.
+	const cassetteDirectory = recording
+		? chatDirectory
+		: join(root, 'cassette')
+	if (!recording) {
+		await mkdir(cassetteDirectory, { recursive: true })
+		const rows = await Promise.all(
+			[directory, chatDirectory].map(async (source) =>
+				(await readFile(join(source, 'cassette.jsonl'), 'utf8')).trim(),
+			),
+		)
+		await writeFile(
+			join(cassetteDirectory, 'cassette.jsonl'),
+			`${rows.join('\n')}\n`,
+		)
+	}
 	skipOnboarding(profile)
 	const launch = () =>
 		electron.launch({
@@ -107,9 +126,8 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 				...process.env,
 				ELECTRON_RENDERER_URL: '',
 				NL_REPLAY: recording ? 'record' : 'strict',
-				NL_CHAT_CASSETTE_DIR: chatDirectory,
-				NL_PRODUCTION_CASSETTE_DIR: chatDirectory,
-				NL_PRODUCTION_FALLBACK_DIR: directory,
+				NL_CHAT_CASSETTE_DIR: cassetteDirectory,
+				NL_PRODUCTION_CASSETTE_DIR: cassetteDirectory,
 				NL_REPLAY_MISSING_LOG: missingLog,
 			},
 		})

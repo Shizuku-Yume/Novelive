@@ -32,10 +32,14 @@ export async function joinSeriesVolumes(
 	books: readonly JoinBook[],
 	beforePublish?: (workIds: string[]) => Promise<void>,
 ) {
-	const previous = pendingJoins.get(project.root) ?? Promise.resolve()
-	const running = previous
-		.catch(() => {})
-		.then(() => appendVolumes(project, books, beforePublish))
+	const previous = pendingJoins.get(project.root)
+	// Serialize joins per project: a prior failure must not block the next join.
+	// The failure itself still propagates to the caller awaiting that join; the
+	// chain only waits for settlement.
+	const running = (async () => {
+		if (previous) await previous.catch((error: unknown) => void error)
+		return appendVolumes(project, books, beforePublish)
+	})()
 	pendingJoins.set(project.root, running)
 	try {
 		return await running

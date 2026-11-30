@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ImageQueueItem } from '@novelive/format/model'
+import { isFsError } from '../fs-error'
 import { withResourceLock } from '../editor/history/storage'
 import { writeMarkSuggestions } from '../editor/marks'
 import type { ProposedMark } from '../pipeline/writing/marks'
@@ -53,7 +54,7 @@ async function readOptional(project: Project, path: string) {
 	try {
 		return await project.readFile(path)
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+		if (isFsError(error, 'ENOENT')) return null
 		throw error
 	}
 }
@@ -294,6 +295,8 @@ export function commitProductionCheckpoint(
 		try {
 			applied = await materialize(project, row)
 		} catch (error) {
+			// Cleanup path: the commit failure itself propagates via the rethrow
+			// below; this only restores the checkpointed files to their prior bytes.
 			if (db.isOpen) await materialize(project, row, true)
 			throw error
 		}
@@ -310,7 +313,15 @@ export function recoverProductionCheckpoints(project: Project) {
 		for (const row of pending) {
 			try {
 				await materialize(project, row)
-			} catch {
+			} catch (error) {
+				// Recovery discards a pending checkpoint that fails to commit; the
+				// failure is made visible here instead of being retried silently.
+				console.error('Production checkpoint recovery failed; discarding', {
+					taskId: row.task_id,
+					runId: row.run_id,
+					stage: row.stage,
+					error,
+				})
 				await materialize(project, row, true)
 			}
 		}

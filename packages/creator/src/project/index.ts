@@ -4,11 +4,12 @@ import {
 	access,
 	mkdir,
 	readFile,
+	realpath,
 	rename,
 	rm,
 	writeFile,
 } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { compile } from '@earendil-works/pi-schema'
 import {
@@ -18,6 +19,7 @@ import {
 	type Series,
 	workSchema,
 } from '@novelive/format/model'
+import { isFsError } from '../fs-error'
 import { reconcileAuditedWrites } from '../editor/history/storage'
 import {
 	backfillSourceIndex,
@@ -42,6 +44,54 @@ function projectPath(root: string, relative: string) {
 		throw new Error(`Invalid relative project path: ${relative}`)
 	}
 	return join(root, ...relative.split('/'))
+}
+
+function assertContained(root: string, resolved: string, relative: string) {
+	if (resolved !== root && !resolved.startsWith(`${root}${sep}`))
+		throw new Error(`Project path escapes the project directory: ${relative}`)
+}
+
+// Resolves symlinks of every existing component of `path` and verifies the
+// canonical result stays inside the canonical project root. Components that
+// do not exist yet cannot be symlinks, so walking stops at the deepest
+// existing ancestor and treats the remaining lexical tail as-is.
+async function assertProjectContainment(
+	root: string,
+	path: string,
+	relative: string,
+) {
+	const canonicalRoot = await realpath(root)
+	const segments: string[] = []
+	let existing = path
+	for (;;) {
+		try {
+			const resolved = await realpath(existing)
+			assertContained(canonicalRoot, resolved, relative)
+			if (segments.length)
+				assertContained(canonicalRoot, join(resolved, ...segments), relative)
+			return
+		} catch (error) {
+			if (!isFsError(error, 'ENOENT')) throw error
+			const parent = dirname(existing)
+			if (parent === existing) throw error
+			segments.unshift(existing.slice(parent.length + 1))
+			existing = parent
+		}
+	}
+}
+
+async function assertReadContained(root: string, relative: string) {
+	await assertProjectContainment(root, projectPath(root, relative), relative)
+}
+
+async function assertWriteContained(root: string, relative: string) {
+	// Writes create missing parent directories, so containment of the parent
+	// chain is what matters; the file itself never needs to exist.
+	await assertProjectContainment(
+		root,
+		dirname(projectPath(root, relative)),
+		relative,
+	)
 }
 
 function decode<T>(file: ProjectDocument<T>, input: unknown): T {
@@ -85,6 +135,7 @@ async function readDocument<T>(
 	root: string,
 	file: ProjectDocument<T>,
 ): Promise<T> {
+	await assertReadContained(root, file.path)
 	const contents = await readFile(projectPath(root, file.path), 'utf8')
 	let input: unknown
 	try {
@@ -163,11 +214,13 @@ export class Project {
 		await this.writeFile(file.path, encodeProjectDocument(file, value))
 	}
 
-	readFile(relative: string): Promise<Buffer> {
+	async readFile(relative: string): Promise<Buffer> {
+		await assertReadContained(this.root, relative)
 		return readFile(projectPath(this.root, relative))
 	}
 
 	async removeFile(relative: string) {
+		await assertWriteContained(this.root, relative)
 		await rm(projectPath(this.root, relative), { force: true })
 	}
 
@@ -176,6 +229,7 @@ export class Project {
 		value: string | Uint8Array,
 		install?: (rename: () => void) => boolean,
 	): Promise<void> {
+		await assertWriteContained(this.root, relative)
 		const path = projectPath(this.root, relative)
 		const temporary = join(dirname(path), `.${randomUUID()}.tmp`)
 		await mkdir(dirname(path), { recursive: true })

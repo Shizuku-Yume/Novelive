@@ -429,6 +429,8 @@ export function openProjectDatabase(path: string, create: boolean) {
 					db.exec(`PRAGMA user_version = ${migration.version}`)
 					db.exec('COMMIT')
 				} catch (error) {
+					// Cleanup path: the migration failure itself propagates via the
+					// rethrow below; this only rolls back the partial transaction.
 					db.exec('ROLLBACK')
 					throw error
 				}
@@ -436,6 +438,8 @@ export function openProjectDatabase(path: string, create: boolean) {
 		}
 		return db
 	} catch (error) {
+		// Cleanup path: the open/migration failure itself propagates via the
+		// rethrow below; this only releases the half-opened database handle.
 		db.close()
 		throw error
 	}

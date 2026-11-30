@@ -8,14 +8,14 @@ import {
 	type ProjectScope,
 	projectFiles,
 } from '@novelive/format/model'
+import { isFsError } from '../../fs-error'
 import type { Project } from '../index'
 
 export async function optionalFile<T>(read: () => Promise<T>) {
 	try {
 		return await read()
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-			return undefined
+		if (isFsError(error, 'ENOENT')) return undefined
 		throw error
 	}
 }

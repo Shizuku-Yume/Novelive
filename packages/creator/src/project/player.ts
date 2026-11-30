@@ -1,11 +1,14 @@
-import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { type ChapterRef, projectFiles } from '@novelive/format/model'
 import { isFsError } from '../fs-error'
 import { Project } from './index'
 import { chapterStates, isChapterPublished } from './publication'
 import { resolveBible, resolveRegistry } from './series/resolve'
+
+const chapterPhaseStatement =
+	"SELECT phase FROM task WHERE work_id = ? AND ref_id = ? AND kind IN ('chapter', 'redo_chapter') ORDER BY seq DESC LIMIT 1"
 
 async function playerChapters(
 	project: Project,
@@ -21,9 +24,7 @@ async function playerChapters(
 			)
 			const state = states.get(chapterId)
 			const task = project.database
-				.prepare(
-					"SELECT phase FROM task WHERE work_id = ? AND ref_id = ? AND kind IN ('chapter', 'redo_chapter') ORDER BY seq DESC LIMIT 1",
-				)
+				.prepare(chapterPhaseStatement)
 				.get(workId, chapterId)
 			const phases: Record<string, string> = {
 				write: '写作',
@@ -50,6 +51,76 @@ async function playerChapters(
 			}
 		}),
 	)
+}
+
+type AssetFileIdentity = {
+	dev: string
+	ino: string
+	ctimeNs: string
+	sizeBytes: number
+	hash: string
+}
+
+// Creator-process memo of the asset copies already written into each
+// player cache, keyed by cache directory plus the asset's absolute path so
+// it is bounded to one entry per asset per cache. Re-reading, re-hashing
+// and re-copying every asset on every load is wasted work when nothing
+// changed; a memo hit costs two stats instead. The identity fields are the
+// file's device, inode, ctime and size: ctime changes on every content
+// write — in-place or atomic replace, any size — and the nanosecond clock
+// never repeats within one inode's lifetime, so unchanged bytes always hit
+// and changed bytes always miss. Losing the memo on creator restart only
+// means the first load after launch copies once more.
+const assetMemo = new Map<string, AssetFileIdentity>()
+
+// Copies one registry asset into the cache under its content hash and
+// returns the cache-relative path. The copy is written to a temporary
+// sibling and renamed into place atomically, so an interrupted write
+// leaves nothing at the content address and a crash can never produce a
+// truncated file a later load would trust. A memo hit therefore only has
+// to stat the cache copy and compare its size: the only bytes ever placed
+// under that name are the complete content, so a full-size file at the
+// content address is that content — and a cache directory cleared or
+// truncated outside the loader fails the stat instead.
+async function cacheAsset(
+	project: Project,
+	cacheDir: string,
+	relative: string,
+	extension: string,
+) {
+	const stats = await project.statFile(relative)
+	const identity = {
+		dev: String(stats.dev),
+		ino: String(stats.ino),
+		ctimeNs: String(stats.ctimeNs),
+		sizeBytes: Number(stats.size),
+	}
+	const key = `${cacheDir}\0${join(project.root, ...relative.split('/'))}`
+	const memoized = assetMemo.get(key)
+	if (
+		memoized &&
+		memoized.dev === identity.dev &&
+		memoized.ino === identity.ino &&
+		memoized.ctimeNs === identity.ctimeNs &&
+		memoized.sizeBytes === identity.sizeBytes
+	) {
+		const path = `player/${memoized.hash}${extension}`
+		const cached = await stat(join(cacheDir, path)).catch((error: unknown) => {
+			if (isFsError(error, 'ENOENT')) return undefined
+			throw error
+		})
+		if (cached && Number(cached.size) === memoized.sizeBytes) return path
+	}
+	const bytes = await project.readFile(relative)
+	const hash = createHash('sha256').update(bytes).digest('hex')
+	const path = `player/${hash}${extension}`
+	const destination = join(cacheDir, path)
+	await mkdir(dirname(destination), { recursive: true })
+	const temporary = join(dirname(destination), `.${randomUUID()}.tmp`)
+	await writeFile(temporary, bytes, { flag: 'wx' })
+	await rename(temporary, destination)
+	assetMemo.set(key, { ...identity, hash })
+	return path
 }
 
 async function playerWork(project: Project, workId: string) {
@@ -158,19 +229,18 @@ export async function loadPlayerChapter(
 				path: `player/unavailable/${createHash('sha256').update(`${project.root}/${entry.id}`).digest('hex')}${extname(entry.path)}`,
 			})
 			if (entry.status === 'pending') return missing()
-			let bytes: Buffer
 			try {
-				bytes = await project.readFile(entry.path)
+				const path = await cacheAsset(
+					project,
+					cacheDir,
+					entry.path,
+					extname(entry.path),
+				)
+				return { ...entry, path }
 			} catch (error) {
 				if (isFsError(error, 'ENOENT')) return missing()
 				throw error
 			}
-			const hash = createHash('sha256').update(bytes).digest('hex')
-			const path = `player/${hash}${extname(entry.path)}`
-			const destination = join(cacheDir, path)
-			await mkdir(dirname(destination), { recursive: true })
-			await writeFile(destination, bytes)
-			return { ...entry, path }
 		}),
 	)
 	return {

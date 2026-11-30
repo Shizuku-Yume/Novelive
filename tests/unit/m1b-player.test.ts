@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -649,4 +649,57 @@ test('loads a local chapter with merged registry, resolves cache bytes and rejec
 	await expect(
 		loadPlayerChapter(root, playerRef.workId, cache),
 	).rejects.toMatchObject({ code: 'not_found' })
+})
+
+test('asset edits change the cache path and cached bytes on the next load', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-player-memo-'))
+	directories.push(directory)
+	const root = join(directory, 'project')
+	const cache = join(directory, 'cache')
+	await seedPlayerProject(
+		root,
+		Buffer.from('background'),
+		Buffer.from('portrait'),
+	)
+	const roomPath = (result: Awaited<ReturnType<typeof loadPlayerChapter>>) =>
+		result.registry.entries.find((entry) => entry.id === 'room/dusk')?.path ??
+		''
+	const first = await loadPlayerChapter(root, playerWorkId, cache)
+	// A second load of unchanged bytes must keep the same content address.
+	const second = await loadPlayerChapter(root, playerWorkId, cache)
+	expect(roomPath(second)).toBe(roomPath(first))
+	// An atomic replace (the editor write path) with same-length bytes.
+	{
+		using project = await Project.open(root)
+		await project.writeFile('assets/room.png', Buffer.from('BACKGROUND'))
+	}
+	const third = await loadPlayerChapter(root, playerWorkId, cache)
+	expect(roomPath(third)).not.toBe(roomPath(first))
+	expect(await readFile(join(cache, roomPath(third)), 'utf8')).toBe(
+		'BACKGROUND',
+	)
+	// A same-size overwrite in place keeps the inode; ctime must still
+	// invalidate the memo.
+	const handle = await open(join(root, 'assets/room.png'), 'r+')
+	await handle.write(Buffer.from('bacKground'), 0)
+	await handle.close()
+	const fourth = await loadPlayerChapter(root, playerWorkId, cache)
+	expect(roomPath(fourth)).not.toBe(roomPath(third))
+	expect(await readFile(join(cache, roomPath(fourth)), 'utf8')).toBe(
+		'bacKground',
+	)
+	// Deleting the cache copy must not leave the memo serving a dangling
+	// path: the next load rewrites the bytes.
+	await rm(join(cache, roomPath(fourth)))
+	const fifth = await loadPlayerChapter(root, playerWorkId, cache)
+	expect(await readFile(join(cache, roomPath(fifth)), 'utf8')).toBe(
+		'bacKground',
+	)
+	// Truncating the cache copy outside the loader must not be trusted
+	// either: the size no longer matches the copied content.
+	await writeFile(join(cache, roomPath(fifth)), Buffer.from('bac'))
+	const sixth = await loadPlayerChapter(root, playerWorkId, cache)
+	expect(await readFile(join(cache, roomPath(sixth)), 'utf8')).toBe(
+		'bacKground',
+	)
 })

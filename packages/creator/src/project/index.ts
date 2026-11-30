@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { renameSync } from 'node:fs'
+import { type BigIntStats, renameSync } from 'node:fs'
 import {
 	access,
 	mkdir,
@@ -7,6 +7,7 @@ import {
 	readFile,
 	rename,
 	rm,
+	stat,
 	writeFile,
 } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -203,6 +204,11 @@ export class Project {
 			force: true,
 			recursive: options?.recursive ?? false,
 		})
+	}
+
+	async statFile(relative: string): Promise<BigIntStats> {
+		await assertReadContained(this.root, relative)
+		return stat(projectPath(this.root, relative), { bigint: true })
 	}
 
 	async writeFile(

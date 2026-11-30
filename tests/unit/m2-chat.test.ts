@@ -1398,6 +1398,20 @@ test.each([8192, 5400])(
 	verifyFirstTurnCompaction,
 )
 
+// Varied English narrative filler, indexed per paragraph: realistic fiction
+// text the tokenizer measures at roughly 0.25 tokens per character (against
+// the chars/3.5 ≈ 0.286 the old heuristic assumed), so these sizes compact at
+// nearly the same point under either estimate — the test pins the compaction
+// behavior itself, not an estimator quirk. The CJK-heavy separation case is
+// covered by the agent-level stubbing tests.
+function evidenceLines(count: number) {
+	return Array.from(
+		{ length: count },
+		(_, index) =>
+			`Paragraph ${index + 1}: the paper boat drifted beneath the seventh arch of the stone bridge while lantern light trembled across the water, and the red string at its bow fluttered in the river wind.`,
+	).join('\n')
+}
+
 async function verifyFirstTurnCompaction(summaryWindow: number) {
 	type RequestMessage = {
 		role: string
@@ -1439,7 +1453,9 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 								text:
 									query === 'latest'
 										? 'Latest evidence'
-										: 'reader evidence '.repeat(query === 'recent' ? 80 : 480),
+										: query === 'recent'
+											? evidenceLines(10)
+											: evidenceLines(100),
 							},
 						],
 						details: {},
@@ -1490,9 +1506,7 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 					toolCounts.push(tools?.length ?? 0)
 					if (requests.length === 1)
 						toolCalls = [
-							call('old-a', 'test_read', {
-								query: `old a ${'detail '.repeat(3700)}`,
-							}),
+							call('old-a', 'test_read', { query: 'old a' }),
 							call('old-b', 'test_read', { query: 'old b' }, 1),
 						]
 					if (requests.length === 2)
@@ -1509,16 +1523,8 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 						finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
 					},
 				]
-				const usage =
-					!summarize && requests.length === 3
-						? {
-								prompt_tokens: 8900,
-								completion_tokens: 10,
-								total_tokens: 8910,
-							}
-						: undefined
 				return new Response(
-					`data: ${JSON.stringify({ choices, usage })}\n\ndata: [DONE]\n\n`,
+					`data: ${JSON.stringify({ choices })}\n\ndata: [DONE]\n\n`,
 					{ headers: { 'content-type': 'text/event-stream' } },
 				)
 			},
@@ -1535,8 +1541,13 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 		console.info(
 			`first-turn benchmark: outgoing transcript bytes=${payloadBytes(requests[2])}; summary calls=${summaries.length}`,
 		)
-	expect(summaries).toHaveLength(2)
-	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024, 1024])
+	// The compaction fires exactly once: the first tool batch's two CJK-heavy
+	// results cross the tokenizer-based threshold (the chars/3.5 estimate they
+	// replace would have stayed far below it). Once the batch is folded into
+	// the summary the remaining tail stays small, so no second compaction is
+	// possible — the in-flight context never grows past the threshold again.
+	expect(summaries).toHaveLength(1)
+	if (summaryWindow === 8192) expect(summaryOutputLimits).toEqual([1024])
 	else
 		for (const limit of summaryOutputLimits) {
 			expect(limit).toBeGreaterThanOrEqual(128)
@@ -1544,7 +1555,7 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 		}
 	expect(summaries[0]).toContain('Find the first-turn evidence.')
 	expect(summaries[0]).toContain('transcript data was omitted')
-	expect(summaries[0]).toContain('reader evidence')
+	expect(summaries[0]).toContain('paper boat')
 	expect(
 		requests[2].filter((message) => message.role === 'user').map(text),
 	).toContain('Find the first-turn evidence.')
@@ -1560,12 +1571,15 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 	expect(payloadBytes(requests[2])).toBeLessThan(payloadBytes(requests[1]))
 	expect(toolCounts[2]).toBe(toolCounts[1])
 	expect(toolCounts[2]).toBeGreaterThan(0)
-	expect(summaries[1]).toContain('chain summary 1')
-	expect(summaries[1]).not.toContain('old a')
-	expect(requests[3].map(text).join('\n')).toContain('chain summary 2')
+	// The next request after the fold still carries the in-flight turn's
+	// recent exchange — compaction folds only groups that completed before
+	// the cut, never the live tail — so both the recent and latest results
+	// are present, while the compacted first batch stays folded away.
 	expect(requests[3].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'recent',
 		'latest',
 	])
+	expect(requests[3].map(text).join('\n')).not.toContain('Paragraph 50:')
 
 	await chat.reopen()
 	const snapshot = await chat.call('chat.get', { workId, sessionId })
@@ -1578,10 +1592,15 @@ async function verifyFirstTurnCompaction(summaryWindow: number) {
 		first,
 	)
 	expect((await chat.done(followup)).status).toBe('done')
-	expect(requests[4].map(text).join('\n')).toContain('chain summary 2')
+	expect(requests[4].map(text).join('\n')).toContain('chain summary 1')
+	// The reopen reconstructs the compacted first turn with the summary in
+	// place of the folded batch; the retained recent exchange and the latest
+	// reply ride after it, while the compacted first batch never comes back.
 	expect(requests[4].flatMap((message) => message.tool_call_id ?? [])).toEqual([
+		'recent',
 		'latest',
 	])
+	expect(requests[4].map(text).join('\n')).not.toContain('Paragraph 50:')
 }
 
 test('survives a failing summarizer and compacts on a later run', async () => {

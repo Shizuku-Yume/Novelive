@@ -9,11 +9,7 @@ import type { ReplayOptions } from '../replay'
 import { SourceIndex } from '../source-index'
 import { readCommittedBible, validatePatch } from '../synthesis/patch'
 import { type TaskBudgetLimits, usageMethods } from '../usage'
-import {
-	type ChatEvent,
-	ChatService,
-	type ProposalActions,
-} from './index'
+import { type ChatEvent, ChatService, type ProposalActions } from './index'
 import { draftRulesTool } from './organizer'
 import { readTools } from './read-tools'
 import { createReadBible } from './read-tools-bible'

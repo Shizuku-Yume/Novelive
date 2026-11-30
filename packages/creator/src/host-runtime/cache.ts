@@ -31,17 +31,21 @@ export async function cacheResponse(root: string, url: string) {
 		return new Response(null, { status: 403 })
 	let target: string
 	try {
+		target = resolve(root, name)
 		// Read semantics: the entry itself is walked, so symlinks — including
 		// dangling ones and loops — cannot escape the cache root even when the
 		// target file does not exist yet. A missing entry is a visible 404, a
-		// containment violation a visible 403.
-		target = resolve(root, name)
+		// containment violation a visible 403. The default root-target
+		// tolerance is safe here: the lexical check above rejects empty and
+		// `.` segments, so `name` always carries at least one segment below
+		// the root and the canonical target can never be the root itself —
+		// the tolerance only decides whether a *missing* entry's deepest
+		// existing ancestor may be the root, which is exactly the 404 case.
 		await assertRealpathContained(
 			root,
 			target,
 			name,
 			() => new EscapesCacheRoot(),
-			{ allowRootTarget: false },
 		)
 	} catch (error) {
 		if (error instanceof EscapesCacheRoot)

@@ -18,7 +18,7 @@ import {
 	mergeLedgerNarrative,
 } from '../../context/index.js'
 import type { Project } from '../../project/index.js'
-import { existing } from '../../synthesis/patch.js'
+import { existing } from '../../synthesis/patch/index.js'
 
 /**
  * Chapter-end continuity ledger update (spec §4.3): the stage state is derived

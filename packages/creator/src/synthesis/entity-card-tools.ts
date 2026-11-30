@@ -102,18 +102,11 @@ export function entityCardTools(
 			if (params.chapterIds)
 				for (const chapterId of params.chapterIds)
 					requireVolumeChapter(chapterId)
-			let page: SourceSearchPage
-			try {
-				page = index.search(input.workId, params.query, {
-					...(params.chapterIds ? { chapterIds: params.chapterIds } : {}),
-					limit: searchLimitCap,
-					...(params.cursor ? { cursor: params.cursor } : {}),
-				})
-			} catch (error) {
-				throw new Error(
-					`search_source failed for query "${params.query}": ${error instanceof Error ? error.message : String(error)}`,
-				)
-			}
+			const page: SourceSearchPage = index.search(input.workId, params.query, {
+				...(params.chapterIds ? { chapterIds: params.chapterIds } : {}),
+				limit: searchLimitCap,
+				...(params.cursor ? { cursor: params.cursor } : {}),
+			})
 			if (!page.hits.length)
 				return toolText(
 					`No paragraphs contain every term of "${params.query}". Check the spelling against the entity's known surface forms, or try fewer/shorter terms.`,
@@ -134,19 +127,12 @@ export function entityCardTools(
 		parameters: readParameters,
 		execute: async (_id, params: Static<typeof readParameters>) => {
 			requireVolumeChapter(params.chapterId)
-			let rows: SourceParagraphRow[]
-			try {
-				rows = index.read(
-					input.workId,
-					params.chapterId,
-					params.from,
-					params.to,
-				)
-			} catch (error) {
-				throw new Error(
-					`${error instanceof Error ? error.message : String(error)} — cite paragraph ids in the pNNNN form as they appear in search hits and previews.`,
-				)
-			}
+			const rows: SourceParagraphRow[] = index.read(
+				input.workId,
+				params.chapterId,
+				params.from,
+				params.to,
+			)
 			if (rows.length > maximumParagraphsPerRead)
 				throw new Error(
 					`Range ${params.from}–${params.to} spans ${rows.length} paragraphs; read at most ${maximumParagraphsPerRead} at a time (split it into consecutive ranges).`,

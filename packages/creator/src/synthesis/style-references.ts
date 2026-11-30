@@ -2,6 +2,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import type { BiblePatch, Style } from '@novelive/format/model'
 import sharp from 'sharp'
+import { isFsError } from '../fs-error'
 import { isProjectRelativePath, type Project } from '../project'
 
 async function invalidImageReason(root: string, path: string) {
@@ -13,17 +14,16 @@ async function invalidImageReason(root: string, path: string) {
 			return 'not a project-relative path'
 		if (!(await stat(resolved)).isFile()) return 'not a project file'
 	} catch (error) {
-		if (error instanceof Error && 'code' in error) {
-			if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-				return 'not an existing project file'
-			return 'not a readable project file'
-		}
+		if (isFsError(error, 'ENOENT', 'ENOTDIR'))
+			return 'not an existing project file'
 		throw error
 	}
 	try {
 		await sharp(resolved).metadata()
-	} catch {
-		return 'not a readable image'
+	} catch (error) {
+		// sharp rejects on any undecodable/unsupported file; the reference drops
+		// with a visible warning in validateStyleReferences below.
+		return `not a readable image: ${error instanceof Error ? error.message : String(error)}`
 	}
 }
 

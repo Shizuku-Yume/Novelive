@@ -68,28 +68,33 @@ async function prepareSeriesVolumes(
 	const signal = options.signal
 		? AbortSignal.any([options.signal, localAbort.signal])
 		: localAbort.signal
-	const startPreview = (index: number) => {
-		const preview = prepareChapters(project, series.volumeIds[index], {
+	// The lookahead promise never rejects: the outcome settles into a thunk
+	// that rethrows when invoked at the volume's own turn, so a rejection
+	// surfacing before its turn can never become an unhandledRejection and
+	// the error always propagates at the volume that caused it.
+	const startPreview = (index: number) =>
+		prepareChapters(project, series.volumeIds[index], {
 			...options,
 			signal,
 			language: languages[index],
-		})
-		// A lookahead can reject before its turn to be awaited.
-		void preview.catch(() => {})
-		return preview
-	}
+		}).then(
+			(result) => () => result,
+			(error: unknown) => () => {
+				throw error
+			},
+		)
 
 	let lookahead: ReturnType<typeof startPreview> | undefined
 	try {
 		const digestsByVolume = new Map<string, VolumeDigest>()
 		for (const [index, volumeId] of series.volumeIds.entries()) {
 			signal.throwIfAborted()
-			let digested: Awaited<ReturnType<typeof startPreview>> | undefined
+			let digested: Awaited<ReturnType<typeof prepareChapters>> | undefined
 			if (!skips[index]) {
 				const current = lookahead ?? startPreview(index)
 				const nextIndex = skips.indexOf(false, index + 1)
 				lookahead = nextIndex === -1 ? undefined : startPreview(nextIndex)
-				digested = await current
+				digested = (await current)()
 			}
 			const digest = await optionalFile(() =>
 				project.read(projectFiles.digest(volumeId)),
@@ -144,10 +149,12 @@ async function prepareSeriesVolumes(
 					: await run()
 			await options.onReady?.(volumeId, result)
 		}
-	} catch (error) {
-		localAbort.abort()
-		throw error
 	} finally {
-		await lookahead?.catch(() => {})
+		// Any primary error propagates out of the try body itself; aborting the
+		// linked signal stops the orphaned lookahead, and the settled lookahead
+		// promise cannot reject, so awaiting it here only waits for the
+		// in-flight preview to finish without swallowing anything.
+		localAbort.abort()
+		await lookahead
 	}
 }

@@ -1,7 +1,8 @@
 import { defaultWorkSettings, projectFiles } from '@novelive/format/model'
 import { type ImportErrorCode, ImportFailureError } from '../../contract/errors'
 import type { ExtractedBook, ImportJoined } from '../../contract/import'
-import { Project } from '../../project'
+import { isFsError } from '../../fs-error'
+import { Project, ProjectError } from '../../project'
 import { joinSeriesVolumes } from '../../project/series'
 import { decodeTxt, parseTxt, TxtEncodingError } from '../txt'
 import type { ImportWizardView, importTxtProject } from './index'
@@ -17,8 +18,16 @@ async function openTarget(projectDir: string, seriesId?: string) {
 	let project: Project
 	try {
 		project = await Project.open(projectDir)
-	} catch {
-		throw invalid('invalid_join_target', '请选择有效的 Novelive 工程文件夹')
+	} catch (error) {
+		// A folder that is missing or does not hold a readable Novelive
+		// project document is exactly the invalid-join-target case; database
+		// or filesystem defects beyond that are real errors and propagate.
+		if (
+			isFsError(error, 'ENOENT', 'ENOTDIR', 'EACCES') ||
+			error instanceof ProjectError
+		)
+			throw invalid('invalid_join_target', '请选择有效的 Novelive 工程文件夹')
+		throw error
 	}
 	try {
 		const series = await project.read(projectFiles.series)
@@ -33,10 +42,14 @@ async function openTarget(projectDir: string, seriesId?: string) {
 	} catch (error) {
 		project.close()
 		if (error instanceof ImportFailureError) throw error
-		throw invalid(
-			'join_series_invalid',
-			'工程的系列数据无效，请选择有效的 Novelive 工程',
-		)
+		// Only unreadable or invalid project documents mean the series data
+		// is invalid; unexpected defects propagate.
+		if (isFsError(error, 'ENOENT', 'ENOTDIR') || error instanceof ProjectError)
+			throw invalid(
+				'join_series_invalid',
+				'工程的系列数据无效，请选择有效的 Novelive 工程',
+			)
+		throw error
 	}
 }
 

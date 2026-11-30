@@ -147,13 +147,17 @@ test('importChapter reads stored chapter text and indexes by paragraph ids', asy
 		'p0003',
 	])
 	expect(index.search(workId, '明察秋毫').hits[0].paragraphId).toBe('p0002')
-	expect(
-		readChapterParagraphs('a\n\nb\n', ['p0001', 'p0002', 'p0003']),
-	).toEqual([
+	expect(readChapterParagraphs('a\n\nb\n', ['p0001', 'p0002'])).toEqual([
 		{ id: 'p0001', text: 'a' },
 		{ id: 'p0002', text: 'b' },
-		{ id: 'p0003', text: '' },
 	])
+	// A chapter document whose paragraph count disagrees with the stored text
+	// is corrupt project data: the index must surface it, not index empty
+	// filler paragraphs.
+	expect(() =>
+		readChapterParagraphs('a\n\nb\n', ['p0001', 'p0002', 'p0003']),
+	).toThrow(/2 paragraphs but the chapter document lists 3/)
+	expect(readChapterParagraphs('', [])).toEqual([])
 })
 
 test('read returns the inclusive paragraph range in document order', async () => {

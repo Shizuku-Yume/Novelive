@@ -2,6 +2,7 @@ import { posix } from 'node:path'
 import { type FileEntry, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { ImportFailureError } from '../../contract/errors'
 import type { ExtractedBook, ImportExtraction } from '../../contract/import'
+import { isUnsafeArchivePath } from '../paths'
 import { all, children, type Element, text, xml } from './xml'
 
 export type EpubBook = Extract<ExtractedBook, { format: 'epub' }>
@@ -28,12 +29,7 @@ const chapterKeyword =
 	/^(?:第.{1,12}[章节回卷]|chapter\b|序|楔子|尾[聲声]|番外|后[記记])/i
 
 function archivePath(path: string) {
-	if (
-		!path ||
-		path.split('/').some((part) => !part || part === '.' || part === '..') ||
-		/[:\\]/.test(path) ||
-		Array.from(path).some((char) => char.charCodeAt(0) < 32)
-	)
+	if (!path || isUnsafeArchivePath(path))
 		throw new ImportFailureError('invalid_epub', 'Unsafe EPUB archive path')
 	return path
 }
@@ -81,6 +77,8 @@ async function archive(bytes: Uint8Array): Promise<Archive> {
 		let total = 0
 		for (const entry of list) {
 			if (entry.directory) continue
+			if (entry.symlink)
+				throw new ImportFailureError('invalid_epub', 'Symlink EPUB entry')
 			const path = archivePath(entry.filename)
 			total += entry.uncompressedSize
 			if (
@@ -98,8 +96,24 @@ async function archive(bytes: Uint8Array): Promise<Archive> {
 			entries.set(path, entry)
 		}
 	} catch (error) {
-		await reader.close().catch(() => undefined)
-		throw error
+		// Cleanup on the failure path: the entry error itself propagates via
+		// the rethrow below; closing the reader is best-effort and its own
+		// failure is recorded, never silent.
+		try {
+			await reader.close()
+		} catch (closeError) {
+			console.warn('EPUB reader close failed during error cleanup', closeError)
+		}
+		// zip.js rejects hostile entry names (absolute paths, `..` traversal)
+		// at the central-directory level with its own untyped error; every
+		// failure of archive enumeration or validation surfaces as the typed
+		// domain error instead.
+		if (error instanceof ImportFailureError) throw error
+		throw new ImportFailureError(
+			'invalid_epub',
+			`Invalid EPUB archive: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error },
+		)
 	}
 	return {
 		has: (path) => entries.has(path),
@@ -336,9 +350,13 @@ export async function extractEpub(
 				if (block === undefined) return
 				return { doc, block, title: title || target.path, volume }
 			} catch (error) {
+				// Only the reference validation failure is an expected navigation
+				// defect; it degrades to a wizard finding (visible result). Any
+				// other error is a real defect and propagates.
+				if (!(error instanceof ImportFailureError)) throw error
 				findings.push({
 					code: 'epub_nav_bad_href',
-					note: `EPUB 目录条目路径无效（${href}）：${error instanceof Error ? error.message : String(error)}`,
+					note: `EPUB 目录条目路径无效（${href}）：${error.message}`,
 				})
 				return
 			}
@@ -391,12 +409,15 @@ export async function extractEpub(
 				} else for (const map of all(root, 'navMap')) walk(map)
 				return markers
 			} catch (error) {
-				// A malformed navigation document used to degrade chaptering to
-				// spine heuristics with no trace. The fallback still happens, but
-				// the failure reaches the import wizard as a finding.
+				// A malformed navigation document degrades chaptering to the
+				// heading/spine inference chain — a documented product behavior —
+				// and the failure reaches the import wizard as a visible finding.
+				// Only the typed extraction failures are expected input defects;
+				// defects in the navigation walker itself propagate.
+				if (!(error instanceof ImportFailureError)) throw error
 				findings.push({
 					code: 'epub_nav_parse_failed',
-					note: `EPUB ${kind === 'nav' ? '导航' : 'NCX 目录'}解析失败（${error instanceof Error ? error.message : String(error)}），章节结构已按标题或书脊推断`,
+					note: `EPUB ${kind === 'nav' ? '导航' : 'NCX 目录'}解析失败（${error.message}），章节结构已按标题或书脊推断`,
 				})
 				return []
 			}

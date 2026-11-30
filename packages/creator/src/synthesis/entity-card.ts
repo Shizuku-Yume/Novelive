@@ -8,15 +8,13 @@ import {
 } from '@novelive/format/model'
 import {
 	type AgentContext,
-	AgentRunError,
 	type AgentSpec,
 	loadPrompt,
-	pool,
 	type RunResult,
 	runAgent,
 } from '../agent/index.js'
 import type { SourceIndex } from '../source-index/index.js'
-import { SpendBudgetError } from '../usage/spend'
+import { isFatalRunError, runSynthesisBatch } from './batch.js'
 import { type EntityKind, type EntitySeed, entitySlug } from './cluster.js'
 import {
 	type EntityCardToolInput,
@@ -1044,7 +1042,6 @@ export async function buildEntityCards(
 		) => void
 	} = {},
 ): Promise<EntityCardResult> {
-	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
 	const toolInput: EntityCardToolInput = {
 		workId: input.workId,
 		chapterIds: input.chapterIds,
@@ -1087,116 +1084,106 @@ export async function buildEntityCards(
 		}
 	})
 
-	await Promise.all(
-		input.entities.map((seed, position) =>
-			lanes.run(async () => {
-				ctx.signal?.throwIfAborted()
-				const existing = existingByKey.get(`${seed.kind}:${seed.id}`)
-				const seedExcerpts = selectKeyPassages(seed, chapterParagraphs)
-				const agentInput: CardAgentInput = {
-					language: input.language,
-					volumeId: input.volumeId,
-					entity: {
-						id: seed.id,
-						kind: seed.kind,
-						name: seed.name,
-						aliases: seed.aliases,
-						descriptions: seed.descriptions,
-						evidence: seed.evidence,
-						chapters: seed.chapters,
-					},
-					...(existing
-						? {
-								existing: {
-									name: existing.name,
-									aliases: existing.aliases ?? [],
-									...(existing.description
-										? { description: existing.description }
-										: {}),
-								},
-							}
-						: {}),
-					roster: scopeCardRoster(seed, input.roster),
-					chapterIds: [...input.chapterIds],
-					seedExcerpts,
-					chapterParagraphs,
-				}
-				let result: RunResult<EntityCardSubmission>
-				try {
-					result = await runAgent(
-						{
-							...cardSpec(),
-							tools,
-							scope: {
-								workId: input.workId,
-								stage: 'synthesis',
-								key: `synthesis-entity-card:${input.volumeId}:${seed.id}`,
+	await runSynthesisBatch(
+		input.entities,
+		options.concurrency,
+		ctx.signal,
+		async (seed, position) => {
+			ctx.signal?.throwIfAborted()
+			const existing = existingByKey.get(`${seed.kind}:${seed.id}`)
+			const seedExcerpts = selectKeyPassages(seed, chapterParagraphs)
+			const agentInput: CardAgentInput = {
+				language: input.language,
+				volumeId: input.volumeId,
+				entity: {
+					id: seed.id,
+					kind: seed.kind,
+					name: seed.name,
+					aliases: seed.aliases,
+					descriptions: seed.descriptions,
+					evidence: seed.evidence,
+					chapters: seed.chapters,
+				},
+				...(existing
+					? {
+							existing: {
+								name: existing.name,
+								aliases: existing.aliases ?? [],
+								...(existing.description
+									? { description: existing.description }
+									: {}),
 							},
+						}
+					: {}),
+				roster: scopeCardRoster(seed, input.roster),
+				chapterIds: [...input.chapterIds],
+				seedExcerpts,
+				chapterParagraphs,
+			}
+			let result: RunResult<EntityCardSubmission>
+			try {
+				result = await runAgent(
+					{
+						...cardSpec(),
+						tools,
+						scope: {
+							workId: input.workId,
+							stage: 'synthesis',
+							key: `synthesis-entity-card:${input.volumeId}:${seed.id}`,
 						},
-						agentInput,
-						ctx,
-					)
-				} catch (error) {
-					if (ctx.signal?.aborted) throw error
-					if (error instanceof AgentRunError && error.kind === 'cancelled')
-						throw error
-					let current: unknown = error
-					while (current instanceof Error) {
-						if (
-							current.name === 'AbortError' ||
-							current instanceof SpendBudgetError
-						)
-							throw error
-						current = current.cause
-					}
-					options.onUnitOutcome?.('error', error)
-					failures.push({
-						entityId: seed.id,
-						kind: seed.kind,
-						status: 'error',
-						reason: error instanceof Error ? error.message : String(error),
-					})
-					return
-				}
-				if (result.status === 'policy_blocked') {
-					options.onUnitOutcome?.('degraded')
-					failures.push({
-						entityId: seed.id,
-						kind: seed.kind,
-						status: 'policy_blocked',
-						reason: `content policy blocked the card run (stage ${result.at.stage})`,
-						runId: result.runId,
-					})
-					return
-				}
-				if (result.status === 'escalated') {
-					options.onUnitOutcome?.('degraded')
-					failures.push({
-						entityId: seed.id,
-						kind: seed.kind,
-						status: 'escalated',
-						reason: result.reason,
-						runId: result.runId,
-					})
-					return
-				}
-				options.onUnitOutcome?.('ok')
-				entries[position] = {
+					},
+					agentInput,
+					ctx,
+				)
+			} catch (error) {
+				if (isFatalRunError(error, ctx.signal)) throw error
+				options.onUnitOutcome?.('error', error)
+				failures.push({
 					entityId: seed.id,
 					kind: seed.kind,
-					patch: cardPatch(seed, result.value, existing),
+					status: 'error',
+					reason: error instanceof Error ? error.message : String(error),
+				})
+				return
+			}
+			if (result.status === 'policy_blocked') {
+				options.onUnitOutcome?.('degraded')
+				failures.push({
+					entityId: seed.id,
+					kind: seed.kind,
+					status: 'policy_blocked',
+					reason: `content policy blocked the card run (stage ${result.at.stage})`,
 					runId: result.runId,
-					partial: result.status === 'partial',
-					unresolved:
-						result.status === 'partial'
-							? result.unresolved.map((issue) => ({
-									pointer: issue.pointer,
-									reason: issue.reason,
-								}))
-							: [],
-				}
-			}),
-		),
+				})
+				return
+			}
+			if (result.status === 'escalated') {
+				options.onUnitOutcome?.('degraded')
+				failures.push({
+					entityId: seed.id,
+					kind: seed.kind,
+					status: 'escalated',
+					reason: result.reason,
+					runId: result.runId,
+				})
+				return
+			}
+			options.onUnitOutcome?.('ok')
+			entries[position] = {
+				entityId: seed.id,
+				kind: seed.kind,
+				patch: cardPatch(seed, result.value, existing),
+				runId: result.runId,
+				partial: result.status === 'partial',
+				unresolved:
+					result.status === 'partial'
+						? result.unresolved.map((issue) => ({
+								pointer: issue.pointer,
+								reason: issue.reason,
+							}))
+						: [],
+			}
+		},
 	)
 
 	return {

@@ -9,13 +9,11 @@ import {
 } from '@earendil-works/pi-schema'
 import {
 	type AgentContext,
-	AgentRunError,
 	type AgentSpec,
 	loadPrompt,
-	pool,
 	runStructured,
 } from '../agent/index.js'
-import { SpendBudgetError } from '../usage/spend'
+import { isFatalRunError, runSynthesisBatch } from './batch.js'
 import {
 	type ClusterMember,
 	type EntityCluster,
@@ -339,15 +337,17 @@ export async function disambiguateClusters(
 		) => void
 	} = {},
 ): Promise<DisambiguationResult> {
-	const lanes = pool(Math.max(1, Math.floor(options.concurrency ?? 6)))
 	const chapterPosition = new Map(
 		input.chapterOrder.map((chapterId, index) => [chapterId, index + 1]),
 	)
 	const verdicts: DisambiguationResult['verdicts'] = []
 	const resolved = new Map<string, EntityCluster[]>()
 
-	await Promise.all(
-		clusters.map(async (cluster) => {
+	await runSynthesisBatch(
+		clusters,
+		options.concurrency,
+		ctx.signal,
+		async (cluster) => {
 			if (!cluster.ambiguous) {
 				resolved.set(cluster.id, [cluster])
 				return
@@ -379,41 +379,28 @@ export async function disambiguateClusters(
 				ReturnType<typeof runStructured<VerdictInput, Verdict>>
 			>
 			try {
-				result = await lanes.run(() =>
-					runStructured(
-						{
-							...verdictSpec(),
-							scope: {
-								...(input.workId !== undefined ? { workId: input.workId } : {}),
-								stage: 'synthesis',
-								key: `synthesis-disambiguate:${input.volumeId}:${cluster.id}`,
-							},
+				result = await runStructured(
+					{
+						...verdictSpec(),
+						scope: {
+							...(input.workId !== undefined ? { workId: input.workId } : {}),
+							stage: 'synthesis',
+							key: `synthesis-disambiguate:${input.volumeId}:${cluster.id}`,
 						},
-						{
-							language: input.language,
-							volumeId: input.volumeId,
-							clusterId: cluster.id,
-							kind: cluster.kind,
-							ambiguityReason: cluster.ambiguityReason ?? '',
-							members,
-							excerpts,
-						},
-						ctx,
-					),
+					},
+					{
+						language: input.language,
+						volumeId: input.volumeId,
+						clusterId: cluster.id,
+						kind: cluster.kind,
+						ambiguityReason: cluster.ambiguityReason ?? '',
+						members,
+						excerpts,
+					},
+					ctx,
 				)
 			} catch (error) {
-				if (ctx.signal?.aborted) throw error
-				if (error instanceof AgentRunError && error.kind === 'cancelled')
-					throw error
-				let current: unknown = error
-				while (current instanceof Error) {
-					if (
-						current.name === 'AbortError' ||
-						current instanceof SpendBudgetError
-					)
-						throw error
-					current = current.cause
-				}
+				if (isFatalRunError(error, ctx.signal)) throw error
 				options.onUnitOutcome?.('error', error)
 				verdicts.push({
 					clusterId: cluster.id,
@@ -492,7 +479,7 @@ export async function disambiguateClusters(
 				evidence: verdict.evidence,
 			})
 			resolved.set(cluster.id, parts)
-		}),
+		},
 	)
 
 	const final: EntityCluster[] = []

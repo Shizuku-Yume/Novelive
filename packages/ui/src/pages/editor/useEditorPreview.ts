@@ -1,7 +1,8 @@
 import type { CommandOutput } from '@novelive/creator/contract'
 import { compileScript } from '@novelive/format/script'
-import { mountMinimalPlayer } from '@novelive/player'
-import { type RefObject, useEffect } from 'react'
+import { mountPlayerStage } from '@novelive/player'
+import { type RefObject, useEffect, useRef } from 'react'
+import type { PlayerStage } from '../../../../player/src/stage'
 import type { AssetLabelInfo } from '../../format/asset'
 import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
@@ -40,6 +41,21 @@ export function useEditorPreview({
 	assetInfoRef,
 	setError,
 }: EditorPreviewParams) {
+	// 预览舞台（WebGL＋纹理缓存）对每个宿主元素只创建一次；
+	// 草稿重编译触发的新一轮预览在同一舞台上重启播放。
+	const playerStage = useRef<{
+		host: HTMLElement
+		stage: Promise<PlayerStage>
+	}>(undefined)
+	const assetPaths = useRef(new Map<string, string>())
+	useEffect(
+		() => () => {
+			const stale = playerStage.current
+			playerStage.current = undefined
+			if (stale) void stale.stage.then((stage) => stage.destroy())
+		},
+		[],
+	)
 	useEffect(() => {
 		const stage = stageRef.current
 		if (!preview || paused || !opening || !stage || !scene) return
@@ -96,35 +112,54 @@ export function useEditorPreview({
 				...(detail ? { detail } : {}),
 			})
 		}
-		void mountMinimalPlayer(
-			stage,
-			[{ ...current, beats }, ...result.scenes.slice(sceneIndex + 1)],
-			{
-				resolveAsset: (asset) => {
-					const path = paths.get(asset)
-					if (!path) throw new LocalizedError(t('找不到素材'))
-					return window.novelive.resourceUrl(path)
+		if (playerStage.current?.host !== stage)
+			playerStage.current = {
+				host: stage,
+				stage: mountPlayerStage(stage, {
+					resolveAsset: (asset) => {
+						const path = assetPaths.current.get(asset)
+						if (!path) throw new LocalizedError(t('找不到素材'))
+						return window.novelive.resourceUrl(path)
+					},
+				}),
+			}
+		assetPaths.current = paths
+		const entry = playerStage.current
+		let playback: { stop(): void } | undefined
+		void (async () => {
+			let player: PlayerStage | undefined
+			try {
+				player = await entry.stage
+			} catch (error) {
+				// 挂载失败（如 WebGL 不可用）清空引用，让重试重新创建。
+				if (playerStage.current === entry) playerStage.current = undefined
+				throw error
+			}
+			if (abort.signal.aborted) return
+			const started = await player.play({
+				scenes: [{ ...current, beats }, ...result.scenes.slice(sceneIndex + 1)],
+				onError: fail,
+				speakerNames: opening.speakerNames,
+				onBeat(beat) {
+					if (beat?.line && beat.line.line > offset) {
+						const localLine = beat.line.line - offset
+						if (localLine >= 1 && localLine <= draft.split(/\r\n?|\n/).length)
+							liveBeatLineRef.current = localLine
+					}
 				},
-			},
-			abort.signal,
-			fail,
-			opening.speakerNames,
-			(beat) => {
-				if (beat?.line && beat.line.line > offset) {
-					const localLine = beat.line.line - offset
-					if (localLine >= 1 && localLine <= draft.split(/\r\n?|\n/).length)
-						liveBeatLineRef.current = localLine
-				}
-			},
-			{
 				customMarks: opening.settings.customMarks,
 				initialActions,
 				endText: t('本章结束'),
 				// 预览中素材缺失同样按占位降级继续播放；原因沿既有的预览错误态呈现。
 				onAssetFailure: fail,
-			},
-		).catch(fail)
-		return () => abort.abort()
+			})
+			if (abort.signal.aborted) started.stop()
+			else playback = started
+		})().catch(fail)
+		return () => {
+			abort.abort()
+			playback?.stop()
+		}
 	}, [
 		preview,
 		paused,

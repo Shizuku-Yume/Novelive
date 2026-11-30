@@ -424,6 +424,14 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			.locator('body')
 			.getAttribute('data-preview-image-src')
 		expect(previewBefore).toMatch(/^novelive:\/\/cache\//)
+		// Exercise the Agent-approval `novelive:asset-changed` contract end to end:
+		// the open editor must re-resolve the asset, restart the preview and keep
+		// the session (undo stays enabled, no reopen). The decode count spans the
+		// redraw below: the replaced asset has new content, a new content hash and
+		// therefore a new cache URL the restarted preview must load and decode.
+		const decodesBefore = await page.evaluate(() =>
+			Number(document.body.dataset.previewImageDecodes),
+		)
 		const imageBefore = await page.evaluate(
 			(workId) =>
 				window.novelive.call('editor.imageRevision', {
@@ -510,12 +518,6 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		await expect(page.locator('body')).toHaveAttribute(
 			'data-preview-image-src',
 			replacedPreview as string,
-		)
-		// Exercise the Agent-approval `novelive:asset-changed` contract end to end:
-		// the open editor must re-resolve the asset, remount the preview (another
-		// image decode) and keep the session (undo stays enabled, no reopen).
-		const decodesBefore = await page.evaluate(() =>
-			Number(document.body.dataset.previewImageDecodes),
 		)
 		await page.evaluate((id) => {
 			window.dispatchEvent(

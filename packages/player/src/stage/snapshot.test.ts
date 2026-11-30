@@ -20,6 +20,7 @@ vi.mock('./renderer', () => ({
 vi.mock('./assets', () => ({
 	AssetWindow: class {
 		async sync() {}
+		invalidate() {}
 		async destroy() {}
 	},
 	lookahead: () => [],

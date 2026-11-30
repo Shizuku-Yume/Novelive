@@ -10,12 +10,14 @@ import type { StageSnapshot } from '../contract'
 import { PlaybackProgress } from '../progress'
 import { mountText } from '../text'
 import { AssetWindow } from './assets'
-import { mountMinimalPlayer } from './index'
+import { mountPlayerStage, type PlaybackParams } from './index'
 import { PixiStage } from './renderer'
 
 vi.mock('./renderer', () => ({
 	PixiStage: class {
+		app = { canvas: { isConnected: true, remove() {}, style: {} } }
 		async mount() {}
+		reset() {}
 		complete() {}
 		async commit() {}
 		destroy() {}
@@ -24,6 +26,7 @@ vi.mock('./renderer', () => ({
 vi.mock('./assets', () => ({
 	AssetWindow: class {
 		async sync() {}
+		invalidate() {}
 		async destroy() {}
 	},
 	lookahead: () => [],
@@ -95,19 +98,30 @@ const position = {
 }
 const resources = { resolveAsset: (id: string) => id }
 
+async function mount(
+	host: HTMLElement,
+	scenes: ReturnType<typeof fixture>,
+	signal: AbortSignal,
+	params: Partial<PlaybackParams> = {},
+) {
+	const stage = await mountPlayerStage(host, resources)
+	signal.addEventListener('abort', () => void stage.destroy(), { once: true })
+	return stage.play({
+		scenes,
+		onError: vi.fn(),
+		onAssetFailure: vi.fn(),
+		...params,
+	})
+}
+
 it('preserves main custom-mark styling and viewport metrics when mounting stage text', async () => {
 	const abort = new AbortController()
 	const customMarks = { accent: { css: 'font-size: 42px', perChar: true } }
-	await mountMinimalPlayer(
+	await mount(
 		new Element() as unknown as HTMLElement,
 		fixture(),
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		undefined,
 		{
-			onAssetFailure: vi.fn(),
 			customMarks,
 		},
 	)
@@ -130,28 +144,19 @@ it('does not install a blank opening for empty preview history before the first 
 	scenes[0].beats[0].actions[0].args = { transition: 'fade', duration: 0.5 }
 	const commit = vi.spyOn(PixiStage.prototype, 'commit')
 	const abort = new AbortController()
-	const ordinary = await mountMinimalPlayer(
+	const ordinary = await mount(
 		new Element() as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
 		{},
-		undefined,
-		{ onAssetFailure: vi.fn() },
 	)
 	expect(commit).toHaveBeenCalledTimes(1)
 	commit.mockClear()
-	const preview = await mountMinimalPlayer(
+	const preview = await mount(
 		new Element() as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		undefined,
 		{
-			onAssetFailure: vi.fn(),
 			initialActions: [],
 		},
 	)
@@ -167,16 +172,12 @@ it('starts at the requested sentence, reconstructs prior state, and delivers ori
 	const scenes = fixture()
 	const rendered = vi.fn()
 	const snapshots = vi.fn()
-	const player = await mountMinimalPlayer(
+	const player = await mount(
 		host as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		rendered,
 		{
-			onAssetFailure: vi.fn(),
+			onBeat: rendered,
 			start: position,
 			onSnapshot: snapshots,
 		},
@@ -205,16 +206,12 @@ it('publishes the new canonical save and history while its move is still animati
 	const scenes = fixture()
 	const snapshots = vi.fn()
 	const rendered = vi.fn()
-	const player = await mountMinimalPlayer(
+	const player = await mount(
 		host as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		rendered,
 		{
-			onAssetFailure: vi.fn(),
+			onBeat: rendered,
 			chapterId: 'chapter',
 			onSnapshot: snapshots,
 		},
@@ -257,16 +254,11 @@ it('captures the live unfinished performances on a save and replays only state d
 	const abort = new AbortController()
 	const scenes = fixture()
 	const snapshots = vi.fn()
-	const player = await mountMinimalPlayer(
+	const player = await mount(
 		host as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		undefined,
 		{
-			onAssetFailure: vi.fn(),
 			chapterId: 'chapter',
 			onSnapshot: snapshots,
 		},
@@ -311,16 +303,9 @@ it('keeps the autoplay deadline when an animation settles halfway through its dw
 		const host = new Element()
 		const scenes = fixture()
 		const rendered = vi.fn()
-		await mountMinimalPlayer(
-			host as unknown as HTMLElement,
-			scenes,
-			resources,
-			abort.signal,
-			vi.fn(),
-			{},
-			rendered,
-			{ onAssetFailure: vi.fn() },
-		)
+		await mount(host as unknown as HTMLElement, scenes, abort.signal, {
+			onBeat: rendered,
+		})
 		const overlay = elements.mock.results.find(
 			({ value }) => value.className === 'nl-player-overlay',
 		)?.value
@@ -406,20 +391,11 @@ it('stops skip-read at an animated unread auto sentence before it can bypass tex
 			click: () => false,
 			dispose: vi.fn(),
 		}))
-		await mountMinimalPlayer(
-			host,
-			scenes,
-			resources,
-			abort.signal,
-			vi.fn(),
-			{},
-			controls.rendered,
-			{
-				onAssetFailure: vi.fn(),
-				chapterId: 'chapter',
-				onSnapshot: (saved) => progress.record(saved),
-			},
-		)
+		await mount(host, scenes, abort.signal, {
+			onBeat: controls.rendered,
+			chapterId: 'chapter',
+			onSnapshot: (saved) => progress.record(saved),
+		})
 		expect(controls.frame().read).toBe(true)
 		const animation = Promise.withResolvers<void>()
 		vi.spyOn(PixiStage.prototype, 'commit').mockReturnValueOnce(
@@ -451,16 +427,11 @@ it('stops skip-read at an animated unread auto sentence before it can bypass tex
 it('prefers restored position over start, replays saved state, and does not rerun the sentence move', async () => {
 	const scenes = fixture()
 	const abort = new AbortController()
-	const original = await mountMinimalPlayer(
+	const original = await mount(
 		new Element() as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		undefined,
 		{
-			onAssetFailure: vi.fn(),
 			chapterId: 'chapter',
 		},
 	)
@@ -484,16 +455,12 @@ it('prefers restored position over start, replays saved state, and does not reru
 	]
 	const rendered = vi.fn()
 	const snapshots = vi.fn()
-	const player = await mountMinimalPlayer(
+	const player = await mount(
 		new Element() as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		rendered,
 		{
-			onAssetFailure: vi.fn(),
+			onBeat: rendered,
 			chapterId: 'chapter',
 			restore: saved,
 			start: { ...position, sentenceId: '0003' },
@@ -516,49 +483,27 @@ it('reports empty playback, missing start positions and stage loading errors wit
 	const abort = new AbortController()
 	const rendered = vi.fn()
 	const snapshots = vi.fn()
-	await mountMinimalPlayer(
-		new Element() as unknown as HTMLElement,
-		[],
-		resources,
-		abort.signal,
-		vi.fn(),
-		{},
-		rendered,
-		{
-			onAssetFailure: vi.fn(),
-			onSnapshot: snapshots,
-		},
-	)
+	await mount(new Element() as unknown as HTMLElement, [], abort.signal, {
+		onBeat: rendered,
+		onSnapshot: snapshots,
+	})
 	expect(rendered).toHaveBeenCalledWith(undefined)
 	await expect(
-		mountMinimalPlayer(
-			new Element() as unknown as HTMLElement,
-			fixture(),
-			resources,
-			abort.signal,
-			vi.fn(),
-			{},
-			rendered,
-			{
-				onAssetFailure: vi.fn(),
-				start: { ...position, sentenceId: 'removed' },
-			},
-		),
+		mount(new Element() as unknown as HTMLElement, fixture(), abort.signal, {
+			onBeat: rendered,
+			start: { ...position, sentenceId: 'removed' },
+		}),
 	).rejects.toThrow('存档中的句子已不存在')
 	vi.spyOn(AssetWindow.prototype, 'sync').mockRejectedValueOnce(
 		new Error('missing asset'),
 	)
 	const error = vi.fn()
-	await mountMinimalPlayer(
+	await mount(
 		new Element() as unknown as HTMLElement,
 		fixture(),
-		resources,
 		abort.signal,
-		error,
-		{},
-		undefined,
 		{
-			onAssetFailure: vi.fn(),
+			onError: error,
 			onSnapshot: snapshots,
 		},
 	)
@@ -571,16 +516,11 @@ it('restarts restored text using the destination sentence advancement mode', asy
 	const scenes = fixture()
 	scenes[0].beats[1].advance = { kind: 'auto' }
 	const abort = new AbortController()
-	const player = await mountMinimalPlayer(
+	const player = await mount(
 		new Element() as unknown as HTMLElement,
 		scenes,
-		resources,
 		abort.signal,
-		vi.fn(),
-		{},
-		undefined,
 		{
-			onAssetFailure: vi.fn(),
 			chapterId: 'chapter',
 		},
 	)
@@ -615,16 +555,9 @@ it('holds scripted delay until text finishes and responds to text-setting and sk
 		const host = new Element()
 		const abort = new AbortController()
 		const rendered = vi.fn()
-		await mountMinimalPlayer(
-			host as unknown as HTMLElement,
-			scenes,
-			resources,
-			abort.signal,
-			vi.fn(),
-			{},
-			rendered,
-			{ onAssetFailure: vi.fn() },
-		)
+		await mount(host as unknown as HTMLElement, scenes, abort.signal, {
+			onBeat: rendered,
+		})
 		await vi.advanceTimersByTimeAsync(2000)
 		expect(rendered).toHaveBeenCalledTimes(1)
 		host.dispatchEvent(new Event('novelive:player-skip'))
@@ -649,4 +582,56 @@ it('holds scripted delay until text finishes and responds to text-setting and sk
 	} finally {
 		vi.useRealTimers()
 	}
+})
+
+it('starts a second playback on the same stage with no sprites or text left from the first', async () => {
+	const host = new Element() as unknown as HTMLElement
+	const abort = new AbortController()
+	const stage = await mountPlayerStage(host, resources)
+	abort.signal.addEventListener('abort', () => void stage.destroy(), {
+		once: true,
+	})
+	const first = await stage.play({
+		scenes: fixture(),
+		onError: vi.fn(),
+		onAssetFailure: vi.fn(),
+		chapterId: 'chapter',
+	})
+	expect(first.state.background?.assetId).toBe('room/dusk')
+	expect(first.state.sprites.center?.assetId).toBe('traveler/coat/calm')
+	const firstTextMounts = vi.mocked(mountText).mock.calls.length
+	expect(firstTextMounts).toBeGreaterThan(0)
+	const reset = vi.spyOn(PixiStage.prototype, 'reset')
+	const invalidate = vi.spyOn(AssetWindow.prototype, 'invalidate')
+	const commits = vi.spyOn(PixiStage.prototype, 'commit')
+	// 第二轮播放必须先复位舞台（无残留立绘／背景／台词），再从空状态重建。
+	const empty = compileScript('scene 夜\nsource p0001\n: Only text #0001', {
+		...context,
+		paragraphIds: ['p0001'],
+		sceneIds: ['aaaabbbb'],
+	})
+	if (!empty.ok) throw new Error(JSON.stringify(empty.diagnostics))
+	const second = await stage.play({
+		scenes: empty.scenes,
+		onError: vi.fn(),
+		onAssetFailure: vi.fn(),
+		chapterId: 'chapter',
+	})
+	expect(reset).toHaveBeenCalledOnce()
+	expect(invalidate).toHaveBeenCalledOnce()
+	expect(second.state.background).toBeNull()
+	expect(second.state.sprites).toEqual({})
+	// 新播放的首帧提交不含任何动作动画：与全新挂载的首拍一致。
+	const firstCommit = commits.mock.calls.at(-1)
+	expect(firstCommit?.[2]).toEqual(
+		empty.scenes[0].beats[0].actions.length
+			? empty.scenes[0].beats[0].actions
+			: [],
+	)
+	// 第一轮播放在第二轮开始后不再产生新的文本挂载之外的快照。
+	expect(second.snapshot?.stage.text?.content).toEqual(
+		expect.arrayContaining([expect.objectContaining({ text: 'Only text' })]),
+	)
+	first.stop()
+	abort.abort()
 })

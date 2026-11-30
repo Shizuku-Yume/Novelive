@@ -52,7 +52,13 @@ async function release(url: string) {
 export class AssetWindow {
 	private entries = new Map<
 		string,
-		{ url: string; texture: Texture; references: number; failed?: boolean }
+		{
+			url: string
+			texture: Texture
+			references: number
+			failed?: boolean
+			revalidate?: boolean
+		}
 	>()
 	private disposed = false
 	private pending = new Map<string, Promise<void>>()
@@ -75,7 +81,7 @@ export class AssetWindow {
 			if (pending) return pending
 			const request = (async () => {
 				const entry = this.entries.get(id)
-				if (entry && !entry.failed) {
+				if (entry && !entry.failed && !entry.revalidate) {
 					entry.references = counts.get(id) ?? 0
 					return
 				}
@@ -84,6 +90,12 @@ export class AssetWindow {
 					let texture: Texture | undefined
 					try {
 						url = await this.resources.resolveAsset(id)
+						if (entry && !entry.failed && entry.url === url) {
+							// 再校验：资源地址未变，沿用既有纹理。
+							entry.revalidate = undefined
+							entry.references = counts.get(id) ?? 0
+							return
+						}
 						texture = await acquire(url)
 					} catch (error) {
 						// 缺失或无法解码的素材按占位降级是产品功能（docs/player.md「需要处理章节」：
@@ -100,6 +112,7 @@ export class AssetWindow {
 						if (url !== undefined && texture !== undefined) await release(url)
 						return
 					}
+					if (entry?.url && entry.url !== url) await release(entry.url)
 					// 占位条目带 failed 标记：下一次 sync 重新加载，制作中途落盘的
 					// 素材能自愈；纹理加载成功则正常入缓存。
 					this.entries.set(id, {
@@ -124,6 +137,16 @@ export class AssetWindow {
 				if (entry.url) await release(entry.url)
 			}
 		await Promise.all(current)
+	}
+
+	/**
+	 * 新一轮播放开始前调用：已缓存的素材在下一次 sync 重新解析资源地址，
+	 * 地址未变则沿用纹理，变了（内容哈希变化）则释放旧纹理重新加载。
+	 * 上报去重一并重置，行为与全新挂载一致。
+	 */
+	invalidate() {
+		for (const entry of this.entries.values()) entry.revalidate = true
+		this.reported.clear()
 	}
 
 	get(id: string) {

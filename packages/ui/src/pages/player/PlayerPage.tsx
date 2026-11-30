@@ -1,7 +1,7 @@
 import { commandError, installedProgressKey } from '@novelive/creator/contract'
 import type { WorkSettings } from '@novelive/format/model'
 import { type CompiledScene, compileScript } from '@novelive/format/script'
-import { mountMinimalPlayer } from '@novelive/player'
+import { mountPlayerStage } from '@novelive/player'
 import { ChevronDown, CircleAlert, FolderOpen } from 'lucide-react'
 import {
 	type RefObject,
@@ -22,6 +22,7 @@ import type {
 	SaveSlot,
 } from '../../../../player/src/contract/progress'
 import { PlaybackProgress, slotKey } from '../../../../player/src/progress'
+import type { PlayerStage } from '../../../../player/src/stage'
 import { playerEditorRoute } from '../../routes/player'
 import type { PlayerControlsController } from './controls/controller'
 import type { LegacySaveActions } from './controls/legacy-saves/LegacySavePanel'
@@ -108,6 +109,11 @@ export function PlayerPage({
 	const compiledChapters = useRef(new Map<string, CompiledScene[]>())
 	const chapterOrder = useRef<string[]>([])
 	const sentenceOrder = useRef(new Map<string, number>())
+	const assetPaths = useRef(new Map<string, string>())
+	const playerStage = useRef<{
+		key: string
+		stage: Promise<PlayerStage>
+	}>(undefined)
 	const compare = useCallback(
 		(a: SentenceRef, b: SentenceRef) =>
 			chapterOrder.current.indexOf(a.chapterId) -
@@ -161,7 +167,14 @@ export function PlayerPage({
 		compiledChapters.current.clear()
 		chapterOrder.current = []
 		sentenceOrder.current.clear()
+		assetPaths.current.clear()
 		setLoaded(undefined)
+		return () => {
+			// progressId 切换或离开播放器页面时销毁渲染舞台（WebGL 与纹理缓存）。
+			const stale = playerStage.current
+			playerStage.current = undefined
+			if (stale) void stale.stage.then((stage) => stage.destroy())
+		}
 	}, [progressId, compare])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 进入播放器（progressId 变化）时重新播放进场黑幕
 	useEffect(() => {
@@ -454,21 +467,41 @@ export function PlayerPage({
 					),
 			})
 		let restoring = !!loaded.restore
-		void mountMinimalPlayer(
-			host.current,
-			loaded.scenes,
-			{
-				resolveAsset: (asset) => {
-					const path = loaded.paths.get(asset)
-					if (!path) throw new Error(t('找不到素材'))
-					return window.novelive.resourceUrl(path)
-				},
-			},
-			controller.signal,
-			stageFail,
-			loaded.speakerNames,
-			controls.rendered,
-			{
+		assetPaths.current = loaded.paths
+		const surface = host.current
+		const key = progressId ?? ''
+		// 渲染舞台（DOM＋WebGL＋纹理缓存）每个 progressId 只创建一次；
+		// 之后的读档、换章与重看都在同一舞台上重启播放循环。销毁由
+		// progressId effect 的 cleanup 统一负责（切换或离开页面时）。
+		if (playerStage.current?.key !== key)
+			playerStage.current = {
+				key,
+				stage: mountPlayerStage(surface, {
+					resolveAsset: (asset) => {
+						const path = assetPaths.current.get(asset)
+						if (!path) throw new Error(t('找不到素材'))
+						return window.novelive.resourceUrl(path)
+					},
+				}),
+			}
+		const entry = playerStage.current
+		if (!entry || entry.key !== key) return
+		let playback: { stop(): void } | undefined
+		void (async () => {
+			let stage: PlayerStage
+			try {
+				stage = await entry.stage
+			} catch (error) {
+				// 挂载失败（如 WebGL 不可用）清空引用，让重试重新创建。
+				if (playerStage.current === entry) playerStage.current = undefined
+				throw error
+			}
+			if (controller.signal.aborted) return
+			const started = await stage.play({
+				scenes: loaded.scenes,
+				onError: stageFail,
+				speakerNames: loaded.speakerNames,
+				onBeat: controls.rendered,
 				customMarks: loaded.customMarks,
 				endText: t('本章结束'),
 				chapterId: loaded.chapterId,
@@ -500,11 +533,14 @@ export function PlayerPage({
 								toastError(formatErrorText(humanizeError(error))),
 							)
 				},
-			},
-		).catch(stageFail)
+			})
+			if (controller.signal.aborted) started.stop()
+			else playback = started
+		})().catch(stageFail)
 		return () => {
 			unsubscribe()
 			controller.abort()
+			playback?.stop()
 		}
 	}, [
 		loaded,

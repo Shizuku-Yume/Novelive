@@ -79,6 +79,39 @@ describe('asset reference window', () => {
 		await window.destroy()
 		expect(unload).toHaveBeenCalledOnce()
 	})
+	it('revalidates cached resource URLs after invalidate and reloads only changed ones', async () => {
+		const load = vi.spyOn(Assets, 'load').mockImplementation(
+			(request: unknown) =>
+				Promise.resolve({
+					destroyed: false,
+					destroy: vi.fn(),
+					src: (request as { src: string }).src,
+				}) as never,
+		)
+		vi.spyOn(Assets, 'unload').mockResolvedValue(undefined)
+		// 内容哈希变化的素材资源地址随之变化（player/<hash><ext>），
+		// 编辑器落盘后的下一轮播放必须加载新纹理；未变化的沿用缓存。
+		let heroUrl = 'hero-v1.png'
+		const window = new AssetWindow(
+			{ resolveAsset: (id) => (id === 'hero' ? heroUrl : `${id}.png`) },
+			() => {},
+		)
+		await window.sync(['hero', 'room'], [])
+		const before = window.get('hero')
+		load.mockClear()
+		window.invalidate()
+		await window.sync(['hero', 'room'], [])
+		expect(load).not.toHaveBeenCalled()
+		expect(window.get('hero')).toBe(before)
+		heroUrl = 'hero-v2.png'
+		window.invalidate()
+		await window.sync(['hero', 'room'], [])
+		expect(load).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ src: 'hero-v2.png' }),
+		)
+		expect(window.get('hero')).not.toBe(before)
+		await window.destroy()
+	})
 	it('counts sentences rather than stage-only beats and clamps the 20–32 sentence budget', () => {
 		const beats: PlaybackBeat[] = Array.from({ length: 40 }, (_, i) => ({
 			sceneId: 'scene',

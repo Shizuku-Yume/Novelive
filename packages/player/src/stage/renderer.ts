@@ -94,6 +94,30 @@ export class PixiStage {
 		update(0)
 	}
 
+	/**
+	 * 回到与刚挂载时一致的空舞台：结束所有补间（走正常收尾，悬挂的提交
+	 *  Promise 得以兑现），再清掉画面、粒子、滤镜、遮罩与相机变换。
+	 *  状态重置为 undefined，下一次 commit 与全新挂载的首帧行为一致。
+	 */
+	reset() {
+		this.complete()
+		const pictures = new Container()
+		this.world.addChildAt(pictures, 0)
+		this.pictures.destroy({ children: true })
+		this.pictures = pictures
+		this.weather.removeParticles()
+		this.particles = []
+		for (const filter of this.world.filters ?? []) filter.destroy()
+		this.world.filters = []
+		this.canvasFilter = 'none'
+		this.app.canvas.style.filter = 'none'
+		this.masks.clear()
+		this.world.scale.set(1)
+		this.world.position.set(0, 0)
+		this.world.rotation = 0
+		this.state = undefined
+	}
+
 	complete() {
 		for (const tween of this.tweens) {
 			tween.update(1)

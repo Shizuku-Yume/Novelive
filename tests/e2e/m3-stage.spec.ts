@@ -35,20 +35,12 @@ type StageHarness = {
 		typeof import('../../packages/ui/src/pages/player/controls/minimal-controller').minimalControlsController
 	>
 	latest: StageSnapshot
-	player: NonNullable<
-		Awaited<
-			ReturnType<
-				typeof import('../../packages/player/src/stage').mountMinimalPlayer
-			>
-		>
-	>
+	player: import('../../packages/player/src/stage').PlayerPlayback
 	saved: StageSnapshot
 	abort: AbortController
 	autoplayBusyAtRender: boolean
 	preview: import('../../packages/player/src/stage').PixiStage
-	mounting: ReturnType<
-		typeof import('../../packages/player/src/stage').mountMinimalPlayer
-	>
+	mounting: Promise<import('../../packages/player/src/stage').PlayerPlayback>
 }
 
 test('M3 save stage renders WebP thumbnails and restores state, replay actions and text', async () => {
@@ -131,23 +123,24 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 				host.style.setProperty('--player-text-delay', '0ms')
 				document.body.replaceChildren(host)
 				runtime.abort = new AbortController()
-				const player = await runtime.StageTest.mountMinimalPlayer(
-					host,
-					scenes,
-					{
+				const player = await (async () => {
+					const stage = await runtime.StageTest.mountPlayerStage(host, {
 						resolveAsset: (id) => {
 							if (id === 'room/undrawn')
 								throw new Error('Undrawn earlier background')
 							return `data:image/png;base64,${id === 'room/dusk' ? background : portrait}`
 						},
-					},
-					runtime.abort.signal,
-					(error) => {
-						throw error
-					},
-					{},
-					undefined,
-					{
+					})
+					runtime.abort.signal.addEventListener(
+						'abort',
+						() => void stage.destroy(),
+						{ once: true },
+					)
+					return stage.play({
+						scenes: scenes,
+						onError: (error) => {
+							throw error
+						},
 						onAssetFailure: (error) => {
 							throw error
 						},
@@ -170,8 +163,8 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 								col: 1,
 							},
 						],
-					},
-				)
+					})
+				})()
 				if (!player?.snapshot) throw new Error('Missing stage snapshot')
 				runtime.player = player
 				runtime.saved = player.snapshot
@@ -428,23 +421,24 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 					}
 					return animation
 				}
-				runtime.mounting = runtime.StageTest.mountMinimalPlayer(
-					host,
-					[scene],
-					{
+				runtime.mounting = (async () => {
+					const stage = await runtime.StageTest.mountPlayerStage(host, {
 						resolveAsset: (id) => {
 							if (id === 'room/undrawn')
 								throw new Error('Undrawn earlier background')
 							return `data:image/png;base64,${id === 'room/dusk' ? background : portrait}`
 						},
-					},
-					runtime.abort.signal,
-					(error) => {
-						throw error
-					},
-					{},
-					undefined,
-					{
+					})
+					runtime.abort.signal.addEventListener(
+						'abort',
+						() => void stage.destroy(),
+						{ once: true },
+					)
+					return stage.play({
+						scenes: [scene],
+						onError: (error) => {
+							throw error
+						},
 						onAssetFailure: (error) => {
 							throw error
 						},
@@ -466,8 +460,8 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 								col: 1,
 							},
 						],
-					},
-				)
+					})
+				})()
 			},
 			{ scenes: compiled.scenes, background, portrait },
 		)
@@ -591,20 +585,22 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 					}
 					return animation
 				}
-				const player = await runtime.StageTest.mountMinimalPlayer(
-					host,
-					[scene],
-					{
+				const player = await (async () => {
+					const stage = await runtime.StageTest.mountPlayerStage(host, {
 						resolveAsset: (id) =>
 							`data:image/png;base64,${id === 'room/dusk' ? background : portrait}`,
-					},
-					runtime.abort.signal,
-					(error) => {
-						throw error
-					},
-					{},
-					runtime.controls.rendered,
-					{
+					})
+					runtime.abort.signal.addEventListener(
+						'abort',
+						() => void stage.destroy(),
+						{ once: true },
+					)
+					return stage.play({
+						scenes: [scene],
+						onError: (error) => {
+							throw error
+						},
+						onBeat: runtime.controls.rendered,
 						onAssetFailure: (error) => {
 							throw error
 						},
@@ -613,8 +609,8 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 							runtime.latest = saved
 							progress.record(saved)
 						},
-					},
-				)
+					})
+				})()
 				if (!player) throw new Error('Missing animated player')
 				runtime.player = player
 				runtime.controls.advance(true)
@@ -764,20 +760,22 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 					}
 					return animation
 				}
-				const player = await runtime.StageTest.mountMinimalPlayer(
-					host,
-					[scene],
-					{
+				const player = await (async () => {
+					const stage = await runtime.StageTest.mountPlayerStage(host, {
 						resolveAsset: (id) =>
 							`data:image/png;base64,${id === 'room/dusk' ? background : portrait}`,
-					},
-					runtime.abort.signal,
-					(error) => {
-						throw error
-					},
-					{},
-					runtime.controls.rendered,
-					{
+					})
+					runtime.abort.signal.addEventListener(
+						'abort',
+						() => void stage.destroy(),
+						{ once: true },
+					)
+					return stage.play({
+						scenes: [scene],
+						onError: (error) => {
+							throw error
+						},
+						onBeat: runtime.controls.rendered,
 						onAssetFailure: (error) => {
 							throw error
 						},
@@ -791,8 +789,8 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 										.querySelector('.nl-player-stage')
 										?.getAttribute('aria-busy') === 'true'
 						},
-					},
-				)
+					})
+				})()
 				if (!player) throw new Error('Missing autoplay player')
 				runtime.player = player
 			},

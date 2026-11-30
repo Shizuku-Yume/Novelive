@@ -42,6 +42,9 @@ const moderationResponse = () =>
 		{ status: 400 },
 	)
 
+const unauthorizedResponse = () =>
+	Response.json({ error: { message: 'invalid API key' } }, { status: 401 })
+
 let tempDir: string
 
 beforeEach(async () => {
@@ -358,6 +361,95 @@ test('cancellation propagates and preserves already-completed sibling journal ro
 	expect(
 		rows.find((row) => row.scope_key === 'direct:ch0001:scene:1')?.status,
 	).toBe('interrupted')
+})
+
+test('a fatal scene error discards queued scenes without making requests', async () => {
+	const parent = new AbortController()
+	const fetch = vi
+		.fn<typeof globalThis.fetch>()
+		.mockResolvedValueOnce(unauthorizedResponse())
+		.mockImplementation(async () =>
+			kernelSse(
+				'submit_staging',
+				scenePayload('corridor/day', 'location', '走廊'),
+			),
+		)
+
+	await expect(
+		directChapterArt(twoSceneScript, bible, empty, {
+			main,
+			fetch,
+			concurrency: 1,
+			signal: parent.signal,
+		}),
+	).rejects.toMatchObject({ kind: 'model_error', code: 'auth' })
+	await new Promise<void>((resolve) => setImmediate(resolve))
+	expect(fetch).toHaveBeenCalledTimes(1)
+	expect(parent.signal.aborted).toBe(false)
+})
+
+test('a fatal scene error aborts and drains in-flight siblings without invalidating successful runs', async () => {
+	using project = await createDirectorProject()
+	const script = `${twoSceneScript}
+scene 操场
+source p0003-p0003
+
+ada: 雨停了。 #0030
+`
+	const siblingStarted = Promise.withResolvers<AbortSignal>()
+	const releaseSibling = Promise.withResolvers<void>()
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const request = new Request(input, init)
+		const text = kernelRequestText(await request.json())
+		if (text.includes('Scene 2 of 3')) {
+			await siblingStarted.promise
+			return unauthorizedResponse()
+		}
+		if (text.includes('Scene 3 of 3')) {
+			siblingStarted.resolve(request.signal)
+			await releaseSibling.promise
+			request.signal.throwIfAborted()
+			return kernelSse(
+				'submit_staging',
+				scenePayload('yard/day', 'location', '操场'),
+			)
+		}
+		return kernelSse(
+			'submit_staging',
+			scenePayload('room/day', 'location', '教室'),
+		)
+	})
+	const sceneRun = (index: number) =>
+		journalRows(project).find(
+			(row) => row.scope_key === `direct:ch0001:scene:${index}`,
+		)
+	const outcome = directChapterArt(script, bible, empty, {
+		main,
+		fetch,
+		db: project.database,
+		workId: testWorkId,
+		chapterId: 'ch0001',
+		concurrency: 2,
+	}).catch((error: unknown) => ({
+		error,
+		siblingAtFailure: sceneRun(2)?.status,
+	}))
+
+	let siblingAborted: boolean
+	try {
+		await expect.poll(() => sceneRun(1)?.status).toBe('interrupted')
+		siblingAborted = (await siblingStarted.promise).aborted
+	} finally {
+		releaseSibling.resolve()
+	}
+
+	const failed = await outcome
+	expect(siblingAborted).toBe(true)
+	expect(failed).toEqual({
+		error: expect.objectContaining({ kind: 'model_error', code: 'auth' }),
+		siblingAtFailure: 'interrupted',
+	})
+	expect(sceneRun(0)?.status).toBe('ok')
 })
 
 test('production worker stage step forwards degraded scene issues via recordStepIssue', async () => {

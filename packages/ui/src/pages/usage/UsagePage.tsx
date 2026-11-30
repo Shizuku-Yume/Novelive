@@ -1,22 +1,6 @@
 import type { CommandOutput } from '@novelive/creator/contract'
-import {
-	ArrowUpRight,
-	BarChart3,
-	FileText,
-	Image,
-	type LucideIcon,
-	Wallet,
-} from 'lucide-react'
-import {
-	type ReactNode,
-	useEffect,
-	useId,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from 'react'
-import { createPortal } from 'react-dom'
+import { ArrowUpRight, BarChart3, FileText, Image, Wallet } from 'lucide-react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { Card, SectionLabel } from '../../components/Card'
 import { Banner } from '../../components/Extended'
 import { Details, ErrorNotice, LoadingState } from '../../components/Feedback'
@@ -26,312 +10,24 @@ import { EmptyState, Page } from '../../components/Page'
 import { formatCost } from '../../format/cost'
 import { formatUnreadableProjectReason } from '../../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../../format/work'
-import { i18n, msg, scoped } from '../../i18n'
+import { i18n, scoped } from '../../i18n'
+import { AggregateTable, Stat } from './Aggregates'
+import { formatPeriodDisplay } from './date-format'
+import { RangeInput } from './RangeInput'
+import { type BarTip, UsageChart } from './UsageChart'
+import {
+	all,
+	dayOf,
+	type Granularity,
+	phaseLabel,
+	phaseName,
+	totals,
+	type UsageRecord,
+	type UsageTotals,
+} from './usage-data'
 import styles from './UsagePage.module.css'
 
 const t = scoped('usage')
-
-type UsageRecord = CommandOutput<'usage.list'>['records'][number]['usage']
-
-const all = ''
-
-const dayOf = (at: number) => new Date(at).toLocaleDateString('sv')
-
-type Granularity = 'day' | 'month'
-
-const phaseName: Record<string, string> = {
-	import: msg('导入'),
-	preview: msg('全书预览'),
-	synthesize: msg('综合'),
-	chat: msg('对话'),
-	write: msg('写'),
-	review: msg('审稿'),
-	stage: msg('演出'),
-	draw: msg('出图'),
-}
-const phaseLabel = (phase: string) =>
-	phaseName[phase] ? t(phaseName[phase]) : phase
-
-interface UsageTotals {
-	calls: number
-	input: number
-	output: number
-	cacheRead: number
-	cacheWrite: number
-	images: number
-	cost: number | null
-	unpriced: number
-}
-
-function totals(records: UsageRecord[]): UsageTotals {
-	let input = 0
-	let output = 0
-	let cacheRead = 0
-	let cacheWrite = 0
-	let images = 0
-	let cost = 0
-	let priced = 0
-	for (const record of records) {
-		if (record.kind === 'image') images += record.imageCount
-		else {
-			input += record.inputTokens
-			output += record.outputTokens
-			cacheRead += record.cacheReadTokens
-			cacheWrite += record.cacheWriteTokens
-		}
-		if (record.costUsd !== null) {
-			cost += record.costUsd
-			priced++
-		}
-	}
-	return {
-		calls: records.length,
-		input,
-		output,
-		cacheRead,
-		cacheWrite,
-		images,
-		cost: priced ? cost : null,
-		unpriced: records.length - priced,
-	}
-}
-
-function Stat({
-	icon: Icon,
-	label,
-	value,
-	hint,
-}: {
-	icon: LucideIcon
-	label: string
-	value: string
-	hint?: string
-}) {
-	return (
-		<Card className={styles.stat}>
-			<span className={styles.statLabel}>
-				<Icon size={15} strokeWidth={1.8} aria-hidden="true" />
-				<span className="label-caps label-caps-zh">{label}</span>
-			</span>
-			<div className={styles.statValue}>{value}</div>
-			{hint && <div className={styles.statHint}>{hint}</div>}
-		</Card>
-	)
-}
-
-/** 汇总表的数字列：零值用安静的 —，表头/单元格文案一致（窄屏折叠时靠 data-label 回放） */
-function AggregateTable({
-	leadHeader,
-	quietLead,
-	rows,
-}: {
-	leadHeader: string
-	/** 模型列等次级信息：不加粗、安静呈现（L11） */
-	quietLead?: boolean
-	rows: { key: string; label: string; dateTime?: string; totals: UsageTotals }[]
-}) {
-	const headers = [
-		t('调用次数'),
-		t('输入'),
-		t('输出'),
-		t('缓存命中'),
-		t('缓存写入'),
-		t('图片'),
-		t('参考金额'),
-	]
-	const numeric = (row: UsageTotals) => [
-		row.calls,
-		row.input,
-		row.output,
-		row.cacheRead,
-		row.cacheWrite,
-		row.images,
-	]
-	return (
-		<table className={styles.table}>
-			<thead>
-				<tr>
-					<th>{leadHeader}</th>
-					{headers.map((header) => (
-						<th key={header}>{header}</th>
-					))}
-				</tr>
-			</thead>
-			<tbody>
-				{rows.map((row) => (
-					<tr key={row.key} className="hover-row">
-						<td className={quietLead ? styles.quietLead : undefined}>
-							{row.dateTime ? (
-								<time dateTime={row.dateTime}>{row.label}</time>
-							) : (
-								row.label
-							)}
-						</td>
-						{numeric(row.totals).map((value, index) => (
-							<td key={headers[index]} data-label={headers[index]}>
-								{value ? (
-									value.toLocaleString(i18n.language)
-								) : (
-									<span className={styles.none}>—</span>
-								)}
-							</td>
-						))}
-						<td data-label={t('参考金额')}>
-							{row.totals.cost === null ? (
-								<span className={styles.none}>{t('没有单价')}</span>
-							) : (
-								formatCost(row.totals.cost)
-							)}
-						</td>
-					</tr>
-				))}
-			</tbody>
-		</table>
-	)
-}
-
-/** 本地化日期显示：zh-CN/ja 取 Intl 短格式（如 2026/3/4），month 粒度只有年、月两段。 */
-function formatPeriodDisplay(value: string, granularity: Granularity): string {
-	const [year, month, day] = value.split('-').map(Number)
-	if (!year || !month) return value
-	return new Intl.DateTimeFormat(i18n.language, {
-		year: 'numeric',
-		month: granularity === 'month' ? 'long' : 'numeric',
-		...(granularity === 'day' ? { day: 'numeric' } : {}),
-		timeZone: 'UTC',
-	}).format(new Date(Date.UTC(year, month - 1, day || 1)))
-}
-
-/** 柱状图轴标签：day 粒度用本地化月/日短格式（zh 3/4、en 3/4 顺序随 locale），
-    month 粒度用本地化年月。 */
-function formatAxisLabel(period: string, granularity: Granularity): string {
-	if (granularity === 'month') return formatPeriodDisplay(period, granularity)
-	const [year, month, day] = period.split('-').map(Number)
-	return new Intl.DateTimeFormat(i18n.language, {
-		month: 'numeric',
-		day: 'numeric',
-		timeZone: 'UTC',
-	}).format(new Date(Date.UTC(year, month - 1, day || 1)))
-}
-
-/** 空输入时按 UI 语言推导的格式占位（如 yyyy/mm/dd、mm/dd/yyyy）：
-    取 Intl 部件顺序，绝不写死英文 mm/dd/yyyy。 */
-function formatPlaceholder(granularity: Granularity): string {
-	const parts = new Intl.DateTimeFormat(i18n.language, {
-		year: 'numeric',
-		month: 'numeric',
-		day: 'numeric',
-	}).formatToParts(new Date(Date.UTC(2026, 2, 4)))
-	const letter: Record<string, string> = {
-		year: 'yyyy',
-		month: 'mm',
-		day: 'dd',
-	}
-	return parts
-		.filter(
-			(part) =>
-				part.type === 'literal' ||
-				(granularity === 'day' ? part.type in letter : part.type !== 'day'),
-		)
-		.map((part) =>
-			part.type === 'literal' ? part.value : (letter[part.type] ?? ''),
-		)
-		.join('')
-}
-
-/** 日期/月范围输入：原生 input[type=date|month] 负责交互、校验与无障碍，
-    lang 钉在 UI 语言上；未聚焦时原生编辑文本透明、用覆盖层展示本地化格式，
-    规避 Linux Chromium/Electron 无视 lang、按系统区域显示 mm/dd/yyyy 的问题。 */
-function RangeInput({
-	granularity,
-	ariaLabel,
-	value,
-	min,
-	max,
-	onChange,
-}: {
-	granularity: Granularity
-	ariaLabel: string
-	value: string
-	min?: string
-	max?: string
-	onChange: (value: string) => void
-}) {
-	return (
-		<span className={styles.dateField}>
-			<input
-				type={granularity === 'month' ? 'month' : 'date'}
-				lang={i18n.language}
-				className={`nl-input ${styles.rangeInput}`}
-				aria-label={ariaLabel}
-				value={value}
-				min={min}
-				max={max}
-				onChange={(event) => onChange(event.target.value)}
-			/>
-			<span className={styles.dateOverlay} aria-hidden="true">
-				{value ? (
-					formatPeriodDisplay(value, granularity)
-				) : (
-					<span className={styles.datePlaceholder}>
-						{formatPlaceholder(granularity)}
-					</span>
-				)}
-			</span>
-		</span>
-	)
-}
-
-interface BarTip {
-	/** 悬停/聚焦柱条的 key，用于 aria-describedby 与激活高亮 */
-	day: string
-	/** 锚点柱条元素：定位随滚动/缩放重算 */
-	anchor: HTMLElement
-	/** 点击柱条可把提示卡钉住（aria-pressed），再点或 Escape 收起 */
-	pinned: boolean
-	content: ReactNode
-}
-
-/** 图表玻璃提示卡：createPortal 挂到 body。
-    外层定位壳只做 fixed 定位与水平 clamp（translate(-50%, -100%) 向上抬起），
-    内层气泡负责 fade-up 入场动画 —— 二者严格分离（DESIGN.md）。 */
-function BarTooltip({ tip, id }: { tip: BarTip; id: string }) {
-	const shellRef = useRef<HTMLSpanElement>(null)
-
-	useLayoutEffect(() => {
-		const shell = shellRef.current
-		if (!shell) return
-		const place = () => {
-			const rect = tip.anchor.getBoundingClientRect()
-			const half = shell.offsetWidth / 2
-			const center = rect.left + rect.width / 2
-			const minX = 12 + half
-			const maxX = window.innerWidth - 12 - half
-			shell.style.left = `${
-				minX > maxX
-					? window.innerWidth / 2
-					: Math.max(minX, Math.min(maxX, center))
-			}px`
-			shell.style.top = `${rect.top - 8}px`
-		}
-		place()
-		window.addEventListener('resize', place)
-		window.addEventListener('scroll', place, true)
-		return () => {
-			window.removeEventListener('resize', place)
-			window.removeEventListener('scroll', place, true)
-		}
-	}, [tip])
-
-	return createPortal(
-		<span ref={shellRef} className={styles.tipShell}>
-			<span className={styles.tipCard} role="tooltip" id={id}>
-				{tip.content}
-			</span>
-		</span>,
-		document.body,
-	)
-}
 
 export function UsagePage() {
 	const [granularity, setGranularity] = useState<Granularity>('day')
@@ -445,8 +141,6 @@ export function UsagePage() {
 	const perModel = [...byModel]
 		.map(([name, rows]) => ({ key: name, label: name, totals: totals(rows) }))
 		.sort((a, b) => b.totals.calls - a.totals.calls)
-	const labelEvery = Math.ceil(perPeriod.length / 16)
-	const maxDay = Math.max(1, ...perPeriod.map(({ calls }) => calls))
 	const works = [...byWork].sort(([a], [b]) => a.localeCompare(b))
 	const phaseOrder = Object.keys(phaseName)
 	const phases = [...new Set(shown.map((r) => r.phase))].sort(
@@ -704,75 +398,15 @@ export function UsagePage() {
 											? t('各月调用量')
 											: t('各天调用量')}
 									</SectionLabel>
-									<div className={styles.chart}>
-										{perPeriod.map((dayRow, index) => {
-											const active = tip?.day === dayRow.period
-											const pinned = active && tip.pinned
-											return (
-												<button
-													key={dayRow.period}
-													type="button"
-													className={
-														active
-															? `${styles.bar} ${styles.barActive}`
-															: styles.bar
-													}
-													aria-pressed={pinned}
-													aria-label={t(
-														'{{day}}：{{calls}} 次 · 输入 {{input}} / 输出 {{output}} · {{images}} 张图片',
-														{
-															day: formatPeriodDisplay(
-																dayRow.period,
-																granularity,
-															),
-															calls: dayRow.calls,
-															input: dayRow.input,
-															output: dayRow.output,
-															images: dayRow.images,
-														},
-													)}
-													aria-describedby={active ? tooltipId : undefined}
-													onMouseEnter={(event) =>
-														showTip(dayRow.period, dayRow, event.currentTarget)
-													}
-													onMouseLeave={() => hideTip(dayRow.period)}
-													onFocus={(event) =>
-														showTip(dayRow.period, dayRow, event.currentTarget)
-													}
-													onBlur={() => hideTip(dayRow.period)}
-													onClick={(event) =>
-														togglePin(
-															dayRow.period,
-															dayRow,
-															event.currentTarget,
-														)
-													}
-												>
-													<span className={styles.barTrack}>
-														<span
-															className={
-																active
-																	? `${styles.barFill} ${styles.barFillActive}`
-																	: styles.barFill
-															}
-															style={{
-																height: `${Math.max(4, (dayRow.calls / maxDay) * 100)}%`,
-															}}
-														/>
-													</span>
-													{index % labelEvery === 0 ? (
-														<time
-															className={styles.barTime}
-															dateTime={dayRow.period}
-														>
-															{formatAxisLabel(dayRow.period, granularity)}
-														</time>
-													) : null}
-												</button>
-											)
-										})}
-									</div>
-									{tip ? <BarTooltip tip={tip} id={tooltipId} /> : null}
+									<UsageChart
+										granularity={granularity}
+										perPeriod={perPeriod}
+										tip={tip}
+										onShowTip={showTip}
+										onHideTip={hideTip}
+										onTogglePin={togglePin}
+										tooltipId={tooltipId}
+									/>
 								</Card>
 								<Card
 									className={styles.panel}

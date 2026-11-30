@@ -149,6 +149,21 @@ export function suggestContextWindow(
 	return context !== undefined && context > 0 ? context : null
 }
 
+export function catalogCapabilities(
+	config: Pick<Settings, 'model' | 'format' | 'compat'>,
+): { contextWindow: number | null; vision: true | null } | null {
+	const entry = catalogModel(config)
+	if (!entry) return null
+	return {
+		contextWindow:
+			entry.contextWindow !== undefined && entry.contextWindow > 0
+				? entry.contextWindow
+				: null,
+		vision:
+			Array.isArray(entry.input) && entry.input.includes('image') ? true : null,
+	}
+}
+
 export class TextModelError extends Error {
 	constructor(
 		readonly code: Code,

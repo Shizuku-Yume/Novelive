@@ -21,8 +21,7 @@ import {
 import {
 	findAssignedModel,
 	isLikelyImageModel,
-	isLikelyVisionModel,
-	resolveTextContextWindow,
+	resolveCatalogCapabilities,
 	toUpdateProviders,
 } from '../settings/models/presets'
 import { readableError } from '../settings/SettingsPage'
@@ -120,13 +119,13 @@ export function WelcomeModels({
 			if (kind === 'image') {
 				nextModels.push({ id, name: modelName, kind: 'image' })
 			} else {
-				const contextWindow = await resolveTextContextWindow(modelName, format)
+				const catalog = await resolveCatalogCapabilities(modelName, format)
 				nextModels.push({
 					id,
 					name: modelName,
 					kind: 'text',
-					...(vision || isLikelyVisionModel(modelName) ? { vision: true } : {}),
-					contextWindow,
+					...(vision || catalog.vision ? { vision: true } : {}),
+					contextWindow: catalog.contextWindow,
 				})
 			}
 			return id

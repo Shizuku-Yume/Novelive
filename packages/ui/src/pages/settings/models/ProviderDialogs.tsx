@@ -27,8 +27,7 @@ import {
 	defaultImageMaxEdge,
 	defaultImageQuality,
 	isLikelyImageModel,
-	isLikelyVisionModel,
-	resolveTextContextWindow,
+	resolveCatalogCapabilities,
 } from './presets'
 
 const t = scoped('settings')
@@ -205,12 +204,12 @@ export function EditModelModal({
 		setNativeMaxEdge(editing?.nativeMaxEdge ?? defaultNativeMaxEdge)
 		setError('')
 	}, [open, editing, defaultQuality, defaultNativeMaxEdge])
-	function suggestContext(modelName: string) {
+	function suggestCapabilities(modelName: string) {
 		const trimmed = modelName.trim()
 		if (!trimmed || kind !== 'text') return
 		const current = ++suggestRevision.current
 		void window.novelive
-			.call('model.suggestContextWindow', {
+			.call('model.suggestCatalogCapabilities', {
 				model: trimmed,
 				format: provider.format,
 				compat: 'auto',
@@ -218,9 +217,17 @@ export function EditModelModal({
 			.promise.then(
 				(value) => {
 					if (value !== null && current === suggestRevision.current) {
-						setContextWindow((existing) =>
-							existing.trim() ? existing : String(value),
-						)
+						if (value.contextWindow !== null) {
+							setContextWindow((existing) =>
+								existing.trim() ? existing : String(value.contextWindow),
+							)
+						}
+						// Vision is an explicit catalog capability: prefill the checkbox
+						// only for models the catalog declares vision-capable (spec §2 —
+						// no model-name guessing).
+						if (!editing && value.vision === true) {
+							setVision(true)
+						}
 					}
 				},
 				() => {},
@@ -236,10 +243,13 @@ export function EditModelModal({
 		setError('')
 		try {
 			const parsedContext = parseOptionalInt(contextWindow, 4096)
+			const catalog =
+				kind === 'text'
+					? await resolveCatalogCapabilities(trimmedName, provider.format)
+					: null
 			const resolvedContext =
 				kind === 'text'
-					? (parsedContext ??
-						(await resolveTextContextWindow(trimmedName, provider.format)))
+					? (parsedContext ?? catalog?.contextWindow ?? null)
 					: null
 			const next: ProviderModel =
 				kind === 'image'
@@ -256,7 +266,7 @@ export function EditModelModal({
 							name: trimmedName,
 							...(label.trim() ? { label: label.trim() } : {}),
 							kind: 'text',
-							...(vision ? { vision: true } : {}),
+							...(vision || catalog?.vision === true ? { vision: true } : {}),
 							contextWindow: resolvedContext,
 							maxOutputTokens: parseOptionalInt(maxOutputTokens, 1),
 						}
@@ -319,22 +329,15 @@ export function EditModelModal({
 							<TextInput
 								value={name}
 								placeholder={
-									kind === 'image' ? 'gpt-image-1' : 'gpt-4o / claude-sonnet-4'
+									kind === 'image'
+										? 'gpt-image-2.6-sunburst'
+										: 'devin-swe-2-1 / deepseek-v4.1-flash'
 								}
 								onChange={(value) => {
 									suggestRevision.current++
 									setName(value)
 								}}
-								onBlur={() => {
-									suggestContext(name)
-									if (
-										!editing &&
-										kind === 'text' &&
-										isLikelyVisionModel(name)
-									) {
-										setVision(true)
-									}
-								}}
+								onBlur={() => suggestCapabilities(name)}
 							/>
 						</Field>
 					</div>
@@ -510,7 +513,7 @@ export function FetchModelsModal({
 							nativeMaxEdge: defaultImageMaxEdge,
 						}
 					}
-					const contextWindow = await resolveTextContextWindow(
+					const catalog = await resolveCatalogCapabilities(
 						item.id,
 						provider.format,
 					)
@@ -519,8 +522,8 @@ export function FetchModelsModal({
 						name: item.id,
 						...(item.label ? { label: item.label } : {}),
 						kind: 'text',
-						...(isLikelyVisionModel(item.id) ? { vision: true } : {}),
-						contextWindow,
+						...(catalog.vision ? { vision: true } : {}),
+						contextWindow: catalog.contextWindow,
 					}
 				}),
 			)

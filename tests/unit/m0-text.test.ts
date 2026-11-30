@@ -12,6 +12,7 @@ import { obj } from '@earendil-works/pi-schema'
 import { describe, expect, it, vi } from 'vitest'
 import {
 	buildTextModel,
+	catalogCapabilities,
 	createTextStream,
 	suggestContextWindow,
 	testTextConnection,
@@ -240,6 +241,17 @@ describe('M0 text model adapter', () => {
 		).toBe(8192)
 		expect(
 			suggestContextWindow({ ...options, model: 'fixture-private' }),
+		).toBeNull()
+		// Catalog capabilities are the explicit declaration surface behind
+		// model.suggestCatalogCapabilities: whitelisted vision models report
+		// vision, non-catalog models report null so callers fall back to
+		// user-declared config instead of name guessing.
+		expect(catalogCapabilities(options)).toEqual({
+			contextWindow: suggestContextWindow(options),
+			vision: true,
+		})
+		expect(
+			catalogCapabilities({ ...options, model: 'fixture-private' }),
 		).toBeNull()
 		expect(() =>
 			buildTextModel({ ...options, model: 'fixture-private' }),

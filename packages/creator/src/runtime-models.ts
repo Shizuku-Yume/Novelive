@@ -21,6 +21,10 @@ export function registerModelCommands(
 		const { suggestContextWindow } = await import('./models/text')
 		return suggestContextWindow(model)
 	})
+	registry.register('model.suggestCatalogCapabilities', async (model) => {
+		const { catalogCapabilities } = await import('./models/text')
+		return catalogCapabilities(model)
+	})
 	registry.register(
 		'model.fetchProviderModels',
 		async ({ providerId }, signal) => {

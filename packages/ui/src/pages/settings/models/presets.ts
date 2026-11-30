@@ -56,12 +56,6 @@ export function isLikelyImageModel(modelId: string): boolean {
 	)
 }
 
-export function isLikelyVisionModel(modelId: string): boolean {
-	return /(?:gpt-4o|gpt-4\.1|gpt-5|o1|o3|o4|claude-3|claude-(?:sonnet|opus|haiku)-|gemini-|qwen.*vl|glm-4v|glm-4\.5v|pixtral|llava|vision)/i.test(
-		modelId,
-	)
-}
-
 export function formatTokenCount(
 	tokens: number | null | undefined,
 	wanUnit?: string,
@@ -136,19 +130,38 @@ export function countConfiguredSlots(config: MaskedConfig): number {
 	return count
 }
 
-export async function resolveTextContextWindow(
+export interface CatalogCapabilities {
+	contextWindow: number
+	vision: boolean
+}
+
+/**
+ * Resolves text-model capabilities from the pi-ai builtin catalog through the
+ * creator runtime. Unknown models and catalog lookup failures yield the safe
+ * defaults: no vision input and the conservative context window (explicit
+ * capability declaration, spec §2 — no model-name guessing).
+ */
+export async function resolveCatalogCapabilities(
 	model: string,
 	format: ModelProvider['format'],
-): Promise<number> {
+): Promise<CatalogCapabilities> {
 	try {
-		const suggested = await window.novelive.call('model.suggestContextWindow', {
-			model: model.trim(),
-			format,
-			compat: 'auto',
-		}).promise
-		if (suggested !== null) return suggested
+		const suggested = await window.novelive.call(
+			'model.suggestCatalogCapabilities',
+			{
+				model: model.trim(),
+				format,
+				compat: 'auto',
+			},
+		).promise
+		if (suggested !== null) {
+			return {
+				contextWindow: suggested.contextWindow ?? defaultContextWindow,
+				vision: suggested.vision === true,
+			}
+		}
 	} catch {
-		// Fall back to safe default when catalog lookup fails.
+		// Fall back to safe defaults when the catalog lookup itself fails.
 	}
-	return defaultContextWindow
+	return { contextWindow: defaultContextWindow, vision: false }
 }

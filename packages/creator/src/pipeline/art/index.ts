@@ -1313,12 +1313,20 @@ export class ArtProduction {
 		const cachePath = (path: string) =>
 			projectFiles.style(styleScope).path.replace('bible/style.json', path)
 		const matting: CostumeCandidateBudget['matting'] = {}
+		// A missing main visual or a thrown job fails the whole batch. Its signal
+		// stops queued candidates from starting and aborts the ones drawing, so
+		// nothing writes into the candidate cache after the batch rejects.
+		const batch = new AbortController()
+		const signal = this.options.signal
+			? AbortSignal.any([this.options.signal, batch.signal])
+			: batch.signal
+		const painter = new ArtProduction(this.project, { ...this.options, signal })
 		const persistCandidate = async (
 			path: string,
 			png: Buffer,
 			portrait: boolean,
 		) => {
-			const profile = await this.saveWebp(
+			const profile = await painter.saveWebp(
 				path,
 				png,
 				this.outputSize(portrait),
@@ -1486,51 +1494,72 @@ export class ArtProduction {
 			fallback?: { png?: Buffer }
 			failure?: Error
 		}
-		const outcomes = await Promise.all(
+		const draw = async (job: VisualJob): Promise<JobOutcome> => {
+			if (await this.file(job.path)) return { job, saved: true }
+			if (await this.file(job.fallbackPath))
+				return { job, saved: false, fallback: {} }
+			const result = await painter.paint(
+				job.drawing,
+				this.nativeSize(job.portrait),
+				job.portrait,
+				false,
+				job.optionalReference,
+				job.budget,
+				undefined,
+				1,
+				job.group.kind === 'costume' ? `${job.group.key}/${job.id}` : job.id,
+			)
+			let failure: Error | undefined
+			if ('issue' in result) {
+				if (result.stop === 'provider-unsupported')
+					throw new Error(result.issue)
+				if (
+					result.stop !== 'reference' &&
+					result.stop !== 'matting' &&
+					!(result.stop === 'moderation' && matting.error)
+				)
+					failure = new Error(result.issue)
+			}
+			const retained = 'png' in result ? result.png : result.reviewed
+			if (!retained)
+				return { job, saved: false, ...(failure ? { failure } : {}) }
+			if ('issue' in result && !result.mainWouldOffer)
+				return {
+					job,
+					saved: false,
+					fallback: { png: retained },
+					...(failure ? { failure } : {}),
+				}
+			await persistCandidate(job.path, retained, job.portrait)
+			return { job, saved: true }
+		}
+		const settled = await Promise.allSettled(
 			jobs.map((job) =>
-				lanes.run(async (): Promise<JobOutcome> => {
-					if (await this.file(job.path)) return { job, saved: true }
-					if (await this.file(job.fallbackPath))
-						return { job, saved: false, fallback: {} }
-					const result = await this.paint(
-						job.drawing,
-						this.nativeSize(job.portrait),
-						job.portrait,
-						false,
-						job.optionalReference,
-						job.budget,
-						undefined,
-						1,
-						job.group.kind === 'costume'
-							? `${job.group.key}/${job.id}`
-							: job.id,
-					)
-					let failure: Error | undefined
-					if ('issue' in result) {
-						if (result.stop === 'provider-unsupported')
-							throw new Error(result.issue)
-						if (
-							result.stop !== 'reference' &&
-							result.stop !== 'matting' &&
-							!(result.stop === 'moderation' && matting.error)
-						)
-							failure = new Error(result.issue)
-					}
-					const retained = 'png' in result ? result.png : result.reviewed
-					if (!retained)
-						return { job, saved: false, ...(failure ? { failure } : {}) }
-					if ('issue' in result && !result.mainWouldOffer)
-						return {
-							job,
-							saved: false,
-							fallback: { png: retained },
-							...(failure ? { failure } : {}),
+				lanes.run(
+					async () => {
+						try {
+							const outcome = await draw(job)
+							if (
+								job.group.kind === 'main' &&
+								!outcome.saved &&
+								!(await this.file(job.path))
+							)
+								throw outcome.failure ?? new Error('没有生成可用图片。')
+							return outcome
+						} catch (error) {
+							batch.abort(error)
+							throw error
 						}
-					await persistCandidate(job.path, retained, job.portrait)
-					return { job, saved: true }
-				}),
+					},
+					{ signal },
+				),
 			),
 		)
+		signal.throwIfAborted()
+		const outcomes = settled.map((result) => {
+			if (result.status === 'rejected') throw result.reason
+			return result.value
+		})
 
 		// ---- deterministic assembly in declared order ----
 		const byKey = new Map<string, JobOutcome[]>()
@@ -1543,19 +1572,11 @@ export class ArtProduction {
 			list.push(outcome)
 			byKey.set(key, list)
 		}
-		const mainVisuals: Candidate[] = []
-		for (const [index, { id, path }] of mainPaths.entries()) {
-			const outcome = byKey.get(`main:${index}`)?.[0]
-			if (!outcome) {
-				// Either the creator's own main visual or an already-persisted file.
-				mainVisuals.push({ id, cachePath: path })
-				continue
-			}
-			if (!outcome.saved && !(await this.file(path))) {
-				throw outcome.failure ?? new Error('没有生成可用图片。')
-			}
-			mainVisuals.push({ id, cachePath: path })
-		}
+		// Every main visual job saved its image, otherwise the batch threw above.
+		const mainVisuals: Candidate[] = mainPaths.map(({ id, path }) => ({
+			id,
+			cachePath: path,
+		}))
 		const characters: VisualCandidates['characters'] = []
 		for (const group of costumeGroups) {
 			const list = byKey.get(group.key) ?? []

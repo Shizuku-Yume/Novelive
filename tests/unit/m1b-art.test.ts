@@ -3372,6 +3372,86 @@ test('generates confirm-point-1 main visual and costume candidates concurrently 
 	}
 }, 30_000)
 
+test('stops starting confirm-point-1 candidates once a main visual fails the batch', async () => {
+	const portrait = await picture(320, 480, true)
+	for (const failure of ['unsupported', 'undecodable'] as const) {
+		let portraits = 0
+		const render = vi
+			.fn<ReturnType<typeof artModels.imageRenderer>>()
+			.mockImplementation(async (_prompt, _refs, _size, transparent) => {
+				if (transparent) {
+					portraits++
+					return { bytes: portrait }
+				}
+				return failure === 'unsupported'
+					? { error: { code: 'unsupported', message: '文生图能力不支持' } }
+					: { bytes: Buffer.from('not an image') }
+			})
+		const renderer = vi
+			.spyOn(artModels, 'imageRenderer')
+			.mockReturnValue(render)
+		const started: string[] = []
+		const fetch = kernelFetch({
+			slots: (request) => {
+				const label = /(构图|造型)候选 \d/.exec(request.text)?.[0]
+				if (label) started.push(label)
+				return painterSlots('Ada')
+			},
+			audit: () => passingAudit(),
+		})
+		try {
+			await projectTest(async (project) => {
+				const art = service(project, { mode: 'replay', fetch })
+				await expect(art.candidates(bible, ['c1'])).rejects.toThrow(
+					failure === 'unsupported' ? '能力不支持' : '图片无法解码',
+				)
+				await new Promise((resolve) => setTimeout(resolve, 200))
+				// Concurrency 2 starts two main visuals; the first failure dooms
+				// the batch, so the third main visual and every costume never draw.
+				expect(started.toSorted(), failure).toEqual([
+					'构图候选 1',
+					'构图候选 2',
+				])
+				expect(portraits, failure).toBe(0)
+			})
+		} finally {
+			renderer.mockRestore()
+		}
+	}
+}, 30_000)
+
+test('a failed confirm-point-1 batch leaves no candidate written after it rejects', async () => {
+	let landscapes = 0
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async (_prompt, _refs, _size, transparent) => {
+			if (transparent || landscapes++ === 0)
+				return { error: { code: 'unsupported', message: '文生图能力不支持' } }
+			await new Promise((resolve) => setTimeout(resolve, 100))
+			return { bytes: await picture(320, 180, false) }
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(project, { mode: 'replay', fetch })
+			await expect(art.candidates(bible, ['c1'])).rejects.toThrow('能力不支持')
+			// The second main visual was still drawing when the first failed; it
+			// is aborted rather than left to save into the candidate cache later.
+			await new Promise((resolve) => setTimeout(resolve, 3000))
+			const second = projectFiles
+				.style({ level: 'series' })
+				.path.replace('bible/style.json', 'candidates/style/visual-2.webp')
+			await expect(project.readFile(second)).rejects.toThrow()
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
 test('preserves audited candidates into needs_attention when painter or visual audit escalates on retry', async () => {
 	for (const culprit of ['painter', 'audit'] as const) {
 		const render = validSpriteRender()

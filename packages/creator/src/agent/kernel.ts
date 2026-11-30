@@ -505,6 +505,13 @@ export function startAgentRun(options: RecordedRunOptions): AgentRunRecorder {
 		String(options.model.api),
 		options.input,
 	)
+	return createAgentRunRecorder(options, inputHash)
+}
+
+function createAgentRunRecorder(
+	options: Omit<RecordedRunOptions, 'input'>,
+	inputHash: string,
+): AgentRunRecorder {
 	const workId = options.scope.workId
 	const journal =
 		options.db !== undefined && workId !== undefined
@@ -756,17 +763,19 @@ async function execute<I extends InputLike, O>(
 			)))
 			? reused
 			: undefined
-	const recorder = startAgentRun({
-		prompt: spec.prompt,
-		role: spec.role,
-		scope: spec.scope,
-		model: ctx.model,
-		input,
-		db: ctx.db,
-		events: ctx.events,
-		parentRunId: ctx.parentRunId,
-		reusedFromRunId: hit?.runId,
-	})
+	const recorder = createAgentRunRecorder(
+		{
+			prompt: spec.prompt,
+			role: spec.role,
+			scope: spec.scope,
+			model: ctx.model,
+			db: ctx.db,
+			events: ctx.events,
+			parentRunId: ctx.parentRunId,
+			reusedFromRunId: hit?.runId,
+		},
+		inputHash,
+	)
 	if (hit) {
 		recorder.emit('cache', {
 			decision: 'hit',

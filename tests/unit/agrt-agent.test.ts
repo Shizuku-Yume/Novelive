@@ -12,7 +12,7 @@ import {
 	fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux'
 import { arr, obj, str, unsafe } from '@earendil-works/pi-schema'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	type AgentContext,
 	type AgentSpec,
@@ -20,6 +20,7 @@ import {
 	runStructured,
 	stubOldToolResults,
 } from '../../packages/creator/src/agent/index.js'
+import * as journal from '../../packages/creator/src/agent/journal.js'
 import { initialAgentPayloadBudget } from '../../packages/creator/src/agent/kernel.js'
 import { evidencePage } from '../../packages/creator/src/chat/evidence-page'
 import {
@@ -897,6 +898,34 @@ describe('agent kernel', () => {
 			provider.unregister()
 		}
 	})
+
+	it.each([false, true])(
+		'hashes structured input once (journal=%s)',
+		async (useJournal) => {
+			const db = useJournal ? openDb(directory) : undefined
+			const provider = registerFauxProvider({ api: 'agrt-structured-hash' })
+			const hash = vi.spyOn(journal, 'stableInputHash')
+			try {
+				if (db) seedWork(db)
+				provider.setResponses([
+					fauxAssistantMessage(fauxToolCall('submit_preview', validArgs), {
+						stopReason: 'toolUse',
+					}),
+				])
+				const result = await runStructured(
+					makeSpec(),
+					{ chapter: 'ch01' },
+					ctxFor(provider, { db }),
+				)
+				expect(result.status).toBe('ok')
+				expect(hash).toHaveBeenCalledTimes(1)
+			} finally {
+				hash.mockRestore()
+				provider.unregister()
+				db?.close()
+			}
+		},
+	)
 
 	it('interrupted journal runs are superseded and re-run from scratch', async () => {
 		const db = openDb(directory)

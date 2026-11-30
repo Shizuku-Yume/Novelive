@@ -391,10 +391,16 @@ async function executeWithPolicy<I extends InputLike, O>(
 				attempt.visibleEvidence.add(evidenceId)
 			}
 		}
-		const maxTokens = Math.min(
-			fitted.output,
-			clampMaxTokensToContext(model, fitted.context, requested),
-		)
+		// The wire output cap must be a function of stable request content:
+		// fitted.output derives from the tokenizer-measured input, and token
+		// counts of equal-length volatile text (random UUIDs in joined-volume
+		// chapter ids, work ids) legitimately differ per run — writing it into
+		// the body would make an otherwise identical request hash differently
+		// every run. The window clamp here uses pi-ai's length-proportional
+		// estimate, which is stable for fixed-length content. The BPE-measured
+		// remainder stays an internal guard: fitAgentInput already fails the
+		// run as context_limit when the measured squeeze leaves no reply room.
+		const output = clampMaxTokensToContext(model, fitted.context, requested)
 		const choice =
 			forceNow && supportsForcedTool
 				? forcedToolChoice(model.api, finishToolName)
@@ -414,8 +420,14 @@ async function executeWithPolicy<I extends InputLike, O>(
 						}
 					: {}),
 				cacheRetention: options?.cacheRetention ?? cacheRetention,
-				maxTokens,
-				outputLimit: fitted.output,
+				maxTokens: output,
+				// The reasoning-retry ceiling is the caller's own output budget:
+				// a raise may grow the wire cap up to what the run originally
+				// requested, never beyond. It must not be the context-remainder
+				// clamp — that would collapse the ceiling onto the first attempt's
+				// cap and make every raise impossible. The remainder is enforced
+				// per attempt inside the stream clamp anyway.
+				outputLimit: requested,
 				...(choice !== undefined ? { toolChoice: choice } : {}),
 			}),
 		)

@@ -1631,6 +1631,51 @@ describe('length truncation recovery', () => {
 	})
 })
 
+describe('wire output cap determinism', () => {
+	it('yields identical max_tokens for requests differing only in a volatile UUID', async () => {
+		const volumeIds = [
+			'joined-10713dca-c00d-4d90-a408-94fb02531583',
+			'joined-ffffffff-0000-4d90-a408-000000000000',
+			'joined-00000000-ffff-4d90-a408-ffffffffffff',
+		]
+		// Token counts of these equal-length identifiers legitimately differ
+		// under BPE; the wire output cap must not.
+		const provider = registerFauxProvider({ api: 'agrt-determinism' })
+		try {
+			const caps: (number | undefined)[] = []
+			for (const volumeId of volumeIds) {
+				provider.setResponses([
+					(_context, options) => {
+						caps.push(options?.maxTokens)
+						return fauxAssistantMessage(
+							fauxToolCall('submit_preview', validArgs),
+							{ stopReason: 'toolUse' },
+						)
+					},
+				])
+				const result = await runStructured(
+					makeSpec({
+						context: () => [
+							{
+								type: 'text',
+								text: `Chapter ${volumeId}-ch1, segment 1 of 1:\n[p0001] 正文。`,
+							},
+						],
+					}),
+					{ chapter: 'ch01' },
+					ctxFor(provider),
+				)
+				expect(result.status).toBe('ok')
+			}
+			expect(caps).toHaveLength(volumeIds.length)
+			expect(new Set(caps).size).toBe(1)
+			expect(caps[0]).toBeGreaterThan(0)
+		} finally {
+			provider.unregister()
+		}
+	})
+})
+
 describe('project database migrations', () => {
 	let directory: string
 	beforeEach(async () => {

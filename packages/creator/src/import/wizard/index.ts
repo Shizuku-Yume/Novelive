@@ -484,8 +484,8 @@ async function importProject(
 	// F3b containment: the destination folder is user input, but any symlinked
 	// component in its chain — or a pre-planted symlink at the target — must
 	// not let the project land outside the canonical destination. The root
-	// does not exist yet, so the check canonicalizes the nearest existing
-	// ancestor (F3 for-write parent semantics).
+	// does not exist yet, so the walk examines the target itself, verifies
+	// the nearest existing ancestor and treats the missing tail lexically.
 	await assertContainedPath(options.folder, root)
 	let project: Project
 	try {

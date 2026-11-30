@@ -1,5 +1,3 @@
-import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
-
 export type PreviewParagraph = { id: string; text: string }
 
 export type PreviewSegment = {
@@ -32,7 +30,7 @@ export type PreviewSegment = {
 export function segmentChapter(
 	paragraphs: readonly PreviewParagraph[],
 	budget: number,
-	countTokens: (text: string) => number = estimateTextTokens,
+	countTokens: (text: string) => number,
 ): PreviewSegment[] {
 	if (!Number.isSafeInteger(budget) || budget < 1)
 		throw new Error('Invalid preview token budget')

@@ -1,5 +1,3 @@
-import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
-
 /**
  * Split digest input items at item boundaries so every chunk stays within
  * `budget` estimated tokens of payload text (joining newline overhead
@@ -11,7 +9,7 @@ import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
 export function chunkDigestItems(
 	items: readonly string[],
 	budget: number,
-	countTokens: (text: string) => number = estimateTextTokens,
+	countTokens: (text: string) => number,
 ): string[][] {
 	if (!Number.isSafeInteger(budget) || budget < 1)
 		throw new Error('Invalid digest token budget')

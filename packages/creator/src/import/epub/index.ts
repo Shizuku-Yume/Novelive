@@ -1,8 +1,8 @@
 import { posix } from 'node:path'
 import { type FileEntry, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
+import { isUnsafeArchivePath } from '../../containment'
 import { ImportFailureError } from '../../contract/errors'
 import type { ExtractedBook, ImportExtraction } from '../../contract/import'
-import { isUnsafeArchivePath } from '../paths'
 import { all, children, type Element, text, xml } from './xml'
 
 export type EpubBook = Extract<ExtractedBook, { format: 'epub' }>

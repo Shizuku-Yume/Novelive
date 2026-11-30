@@ -29,21 +29,5 @@
  * accept or mark them for attention.
  */
 
-export type { PreviewSnapshot } from '../entity-card-tools.js'
-export { buildEntityCards, type EntityCardDeps } from './build.js'
-export { cardPatch } from './card-patch.js'
-export type { EntityCardSubmission } from './card-schema.js'
-export {
-	cappedEditDistance,
-	normalizeVerbatim,
-	quoteMatchesParagraph,
-} from './quote-match.js'
-export type {
-	ChapterParagraphIds,
-	EntityCardEntry,
-	EntityCardFailure,
-	EntityCardInput,
-	EntityCardResult,
-	ExistingEntity,
-	RosterEntry,
-} from './types.js'
+export { buildEntityCards } from './build.js'
+export type { RosterEntry } from './types.js'

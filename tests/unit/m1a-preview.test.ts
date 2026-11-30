@@ -54,7 +54,7 @@ test('segments split at paragraph boundaries with token budgets and carry paragr
 		{ id: 'p0003', text: 'gamma '.repeat(40) },
 		{ id: 'p0004', text: 'delta' },
 	]
-	const segments = segmentChapter(paragraphs, 180)
+	const segments = segmentChapter(paragraphs, 120, estimatedInputTokens)
 	expect(segments.length).toBeGreaterThan(1)
 	for (const segment of segments) {
 		// Every segment carries whole paragraphs only: no mid-paragraph cuts.
@@ -70,14 +70,15 @@ test('segments split at paragraph boundaries with token budgets and carry paragr
 	)
 	// Coverage: every paragraph appears in exactly one segment.
 	expect(segments.flatMap((segment) => segment.paragraphs)).toEqual(paragraphs)
-	expect(segmentChapter([], 100)).toEqual([])
-	expect(() => segmentChapter(paragraphs, 0)).toThrow(
+	expect(segmentChapter([], 100, estimatedInputTokens)).toEqual([])
+	expect(() => segmentChapter(paragraphs, 0, estimatedInputTokens)).toThrow(
 		'Invalid preview token budget',
 	)
 	// A single oversized paragraph is not split mid-text.
 	const oversized = segmentChapter(
 		[{ id: 'p0001', text: 'x'.repeat(4000) }],
 		100,
+		estimatedInputTokens,
 	)
 	expect(oversized).toHaveLength(1)
 	expect(oversized[0].paragraphs[0].text).toHaveLength(4000)
@@ -836,16 +837,17 @@ test('a run that never submits valid output escalates without persisting a previ
 })
 
 test('overlap counts against the segment token budget', () => {
-	// Two ~34-token paragraphs per unit: with a 120-token budget the split
-	// must leave room for the carried overlap instead of budgeting only the
-	// segment's own paragraphs. The invariant: overlap plus own paragraphs
-	// (joining overhead included) never exceeds the budget.
+	// Each tagged paragraph measures 65 tokens under the repository
+	// tokenizer: with a 200-token budget the split must leave room for the
+	// carried overlap instead of budgeting only the segment's own paragraphs.
+	// The invariant: overlap plus own paragraphs (joining overhead included)
+	// never exceeds the budget.
 	const paragraphs = Array.from({ length: 8 }, (_, index) => ({
 		id: `p${String(index + 1).padStart(4, '0')}`,
 		text: `${'ab'.repeat(50)} ${index}`,
 	}))
-	const budget = 120
-	const segments = segmentChapter(paragraphs, budget)
+	const budget = 200
+	const segments = segmentChapter(paragraphs, budget, estimatedInputTokens)
 	expect(segments.length).toBeGreaterThan(1)
 	// Coverage: every paragraph is report-on content of exactly one segment.
 	expect(segments.flatMap((segment) => segment.paragraphs)).toEqual(paragraphs)
@@ -858,11 +860,14 @@ test('overlap counts against the segment token budget', () => {
 				(paragraph) => `[${paragraph.id}] ${paragraph.text}`,
 			),
 		].join('\n\n')
-		// chars/3.5 is the estimator the splitter uses; the wire payload must
-		// fit the budget it was sized against.
+		// The splitter budgets with the repository tokenizer; the wire
+		// payload must fit the budget it was sized against. The whole-string
+		// measurement can differ from the splitter's per-paragraph sums by a
+		// few tokens because the estimator encodes 128-character slices whose
+		// alignment shifts across paragraph junctions.
 		expect(
-			Math.ceil(joined.length / 3.5),
-			`segment ${index} payload ${Math.ceil(joined.length / 3.5)} vs budget ${budget}`,
+			estimatedInputTokens(joined),
+			`segment ${index} payload ${estimatedInputTokens(joined)} vs budget ${budget}`,
 		).toBeLessThanOrEqual(budget + 8)
 		if (index > 0) {
 			// Overlap remains the trailing paragraphs of the previous segment.
@@ -873,7 +878,7 @@ test('overlap counts against the segment token budget', () => {
 	}
 	// A budget too small for any overlap drops the carry entirely rather
 	// than exceeding the window.
-	const tight = segmentChapter(paragraphs, 45)
+	const tight = segmentChapter(paragraphs, 100, estimatedInputTokens)
 	for (const segment of tight.slice(1)) expect(segment.overlap).toEqual([])
 })
 

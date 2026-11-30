@@ -470,6 +470,29 @@ export function openProjectDatabase(path: string, create: boolean) {
 			typeof version === 'number' &&
 			version < projectDatabaseVersion
 		) {
+			// The v11 backfill rewrites run rows through `meta`, `error_type`
+			// and `error_message` — columns the migration chain never adds,
+			// because the v1 schema was born with them. Databases whose `run`
+			// table carries a reduced column set (surviving pre-release
+			// databases and minimal legacy layouts) cannot even accept a
+			// runtime run insert, which always writes `meta`; the columns are
+			// installed here before the chain runs. Schema inspection, not
+			// error recovery, decides which are missing. Rows from before the
+			// columns existed carry NULLs, so the v11 backfill — keyed on
+			// `error_type IS NOT NULL` — leaves them untouched, and databases
+			// that already carry the columns skip the ALTERs entirely.
+			const runColumns = new Set(
+				db
+					.prepare("SELECT name FROM pragma_table_info('run')")
+					.all()
+					.map((row) => String(Object.values(row)[0])),
+			)
+			if (!runColumns.has('error_type'))
+				db.exec('ALTER TABLE run ADD COLUMN error_type TEXT')
+			if (!runColumns.has('error_message'))
+				db.exec('ALTER TABLE run ADD COLUMN error_message TEXT')
+			if (!runColumns.has('meta'))
+				db.exec('ALTER TABLE run ADD COLUMN meta TEXT CHECK (json_valid(meta))')
 			for (const migration of migrations) {
 				if (typeof version !== 'number' || migration.version <= version)
 					continue

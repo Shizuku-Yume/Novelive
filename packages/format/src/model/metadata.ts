@@ -103,6 +103,13 @@ export const assetRegistrySchema = obj(
 					path: str({ minLength: 1 }),
 					status: oneOf(['drawn', 'pending', 'placeholder', 'needs_attention']),
 					mattingUnavailableIssue: opt(str({ minLength: 1 })),
+					// Character ids (`ada` or `ada/uniform`) and the location id a CG
+					// depicts, recorded at registration so staleness propagation can
+					// invalidate it; absent on entries registered before the record
+					// existed, which never go stale.
+					depicts: opt(
+						obj({ characters: arr(str()), location: opt(str()) }, open),
+					),
 					aliases: arr(str()),
 				},
 				open,

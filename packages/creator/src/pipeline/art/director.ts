@@ -468,12 +468,33 @@ export async function directChapterArt(
 		throw new Error(missing.message)
 	}
 
+	const references = sceneReferences(staged, plan.registry, scriptOptions)
+	for (const item of candidateItems) {
+		if (item.kind !== 'cg') continue
+		// CG entries record what they depict: the costume pins (`ada/uniform`)
+		// of the cast on stage when the CG plays and the entity id of its
+		// location. Staleness propagation invalidates the CG when any of these
+		// falls under a stale bible prefix; the character-level prefix matches
+		// through id nesting, a costume-level prefix only its own pin.
+		const reference = references.get(item.id)
+		if (!reference) continue
+		const characters = [
+			...new Set(
+				reference.costumes.map((costume) =>
+					costume.split('/').slice(0, 2).join('/'),
+				),
+			),
+		]
+		const location = reference.location?.split('/')[0]
+		if (!characters.length && !location) continue
+		item.depicts = { characters, ...(location ? { location } : {}) }
+	}
 	return {
 		script: staged,
 		items: candidateItems,
 		merges: candidateMerges,
 		trimmed,
-		cgReferences: sceneReferences(staged, plan.registry, scriptOptions),
+		cgReferences: references,
 		unresolved,
 		degradedScenes,
 		needsAttention: degradedScenes.length > 0 || unresolved.length > 0,

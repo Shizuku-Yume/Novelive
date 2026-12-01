@@ -12,7 +12,15 @@ import type { CompiledScene } from '@novelive/format/script'
 
 type Entry = AssetRegistry['entries'][number]
 type Kind = Entry['type']
-export type ManifestItem = { id: string; kind: Kind; description: string }
+export type ManifestItem = {
+	id: string
+	kind: Kind
+	description: string
+	// What a CG depicts, recorded onto its registry entry so staleness
+	// propagation can invalidate it; absent on items without a recorded
+	// staging context.
+	depicts?: { characters: readonly string[]; location?: string }
+}
 export type ArtJob = ImageQueueItem & { description: string }
 type PlanBudget = {
 	limit: number
@@ -132,6 +140,7 @@ export function planArt(
 		const entry = entries.get(id)
 		if (entry && entry.type !== kind)
 			throw new Error(`Conflicting type for ${id}`)
+		const depicts = kind === 'cg' ? declared.get(id)?.depicts : undefined
 		if (!entry)
 			entries.set(id, {
 				id,
@@ -139,6 +148,9 @@ export function planArt(
 				path: assetPath(id, kind),
 				status: 'pending',
 				aliases: [],
+				...(depicts
+					? { depicts: { ...depicts, characters: [...depicts.characters] } }
+					: {}),
 			})
 		if (jobs.has(id)) return
 		if (kind === 'expression' || kind === 'variant') {

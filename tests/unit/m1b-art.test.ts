@@ -846,6 +846,10 @@ test('confirms three main visuals and costumes, stages the chapter and draws can
 		])
 		expect(results).toEqual(jobs.map(() => ({ status: 'drawn' })))
 		const { entries } = await art.registry()
+		expect(entries.find((entry) => entry.id === 'cg-window')?.depicts).toEqual({
+			characters: ['ada/uniform'],
+			location: 'room',
+		})
 		const profiles = await readProfiles(project)
 		for (const entry of entries.filter(({ id }) => id.startsWith('room/')))
 			expect(profiles[entry.path]?.profile).toEqual({

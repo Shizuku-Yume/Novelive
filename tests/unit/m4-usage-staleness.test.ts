@@ -163,6 +163,153 @@ test.each(['appearance', 'costume'] as const)(
 	},
 )
 
+test('a CG depicting a character goes stale with her appearance while an unrelated CG stays drawn', async () => {
+	await fixture(async (project, profile) => {
+		const before = await readBible(project)
+		before.character = [
+			{
+				id: 'ada',
+				name: 'Ada',
+				aliases: [],
+				status: 'confirmed',
+				appearance: { description: 'Black hair' },
+				costumes: [{ id: 'uniform', description: 'Uniform' }],
+			},
+		]
+		const entry = (
+			id: string,
+			type: 'character' | 'cg',
+			depicts?: { characters: string[] },
+		) => ({
+			id,
+			type,
+			path: `assets/${type === 'cg' ? 'cg' : 'characters'}/${id}.webp`,
+			status: 'drawn' as const,
+			aliases: [],
+			...(depicts ? { depicts } : {}),
+		})
+		await project.write(projectFiles.assetRegistry({ level: 'series' }), {
+			formatVersion,
+			entries: [
+				entry('ada/uniform/neutral', 'character'),
+				// The director recorded this CG's cast when it was registered.
+				entry('cg-window', 'cg', { characters: ['ada/uniform'] }),
+				// Registered before depiction records existed: no dependencies, so
+				// it can never go stale.
+				entry('cg-legacy', 'cg'),
+				// Depicts nobody from the bible edit below.
+				entry('cg-garden', 'cg', { characters: ['bea/coat'] }),
+			],
+		})
+		for (const [id, kind] of [
+			['ada/uniform/neutral', 'base'],
+			['cg-legacy', 'cg'],
+			['cg-garden', 'cg'],
+		] as const)
+			project.database
+				.prepare(
+					"INSERT INTO asset(work_id, asset_key, kind, status) VALUES (?, ?, ?, 'drawn')",
+				)
+				.run(workId, id, kind)
+		const after = structuredClone(before)
+		after.character[0].appearance = { description: 'Silver hair' }
+		await propagateStaleness(project, before, after)
+		expect((await listUsage(profile)).staleAssets).toEqual([
+			{ workId, assetKey: 'ada/uniform/neutral' },
+			{ workId, assetKey: 'cg-window' },
+		])
+		project.database.exec("UPDATE asset SET status = 'drawn'")
+		before.location = [
+			{
+				id: 'room',
+				name: 'Room',
+				status: 'confirmed',
+				description: 'Old room',
+			},
+		]
+		project.database
+			.prepare(
+				"INSERT INTO asset(work_id, asset_key, kind, status) VALUES (?, 'cg-room', 'cg', 'drawn')",
+			)
+			.run(workId)
+		const registry = await project.read(
+			projectFiles.assetRegistry({ level: 'series' }),
+		)
+		registry.entries.push({
+			id: 'cg-room',
+			type: 'cg',
+			path: 'assets/cg/cg-room.webp',
+			status: 'drawn',
+			aliases: [],
+			depicts: { characters: [], location: 'room' },
+		})
+		await project.write(
+			projectFiles.assetRegistry({ level: 'series' }),
+			registry,
+		)
+		const relocated = structuredClone(before)
+		relocated.location[0].description = 'New room'
+		await propagateStaleness(project, before, relocated)
+		expect((await listUsage(profile)).staleAssets).toEqual([
+			{ workId, assetKey: 'cg-room' },
+		])
+	})
+})
+
+test('a costume edit stales only the CGs pinned to that costume', async () => {
+	await fixture(async (project, profile) => {
+		const before = await readBible(project)
+		before.character = [
+			{
+				id: 'ada',
+				name: 'Ada',
+				aliases: [],
+				status: 'confirmed',
+				appearance: { description: 'Black hair' },
+				costumes: [
+					{ id: 'uniform', description: 'Uniform' },
+					{ id: 'coat', description: 'Coat' },
+				],
+			},
+		]
+		await project.write(projectFiles.assetRegistry({ level: 'series' }), {
+			formatVersion,
+			entries: [
+				{
+					id: 'cg-uniform',
+					type: 'cg',
+					path: 'assets/cg/cg-uniform.webp',
+					status: 'drawn',
+					aliases: [],
+					depicts: { characters: ['ada/uniform'] },
+				},
+				{
+					id: 'cg-coat',
+					type: 'cg',
+					path: 'assets/cg/cg-coat.webp',
+					status: 'drawn',
+					aliases: [],
+					depicts: { characters: ['ada/coat'] },
+				},
+			],
+		})
+		for (const id of ['cg-uniform', 'cg-coat'])
+			project.database
+				.prepare(
+					"INSERT INTO asset(work_id, asset_key, kind, status) VALUES (?, ?, 'cg', 'drawn')",
+				)
+				.run(workId, id)
+		const after = structuredClone(before)
+		const costume = after.character[0].costumes?.[0]
+		if (!costume) throw new Error('Missing fixture costume')
+		costume.description = 'New uniform'
+		await propagateStaleness(project, before, after)
+		expect((await listUsage(profile)).staleAssets).toEqual([
+			{ workId, assetKey: 'cg-uniform' },
+		])
+	})
+})
+
 test('characters and locations with the same Bible id invalidate only their own asset family', async () => {
 	await fixture(async (project, profile) => {
 		const before = await readBible(project)

@@ -62,26 +62,54 @@ export async function prepareStaleness(
 		prefixes.some(
 			(target) => target.family === family && id.startsWith(target.prefix),
 		)
+	// A recorded dependency is stale when either id nests inside the other:
+	// the character-level prefix `ada/` covers every pin of ada, the pin
+	// `ada/uniform` covers its own costume-level prefix, and an unpinned
+	// character dependency yields to any of the character's costume prefixes.
+	const under = (id: string, family: Family) =>
+		prefixes.some(
+			(target) =>
+				target.family === family &&
+				(`${id}/`.startsWith(target.prefix) ||
+					target.prefix.startsWith(`${id}/`)),
+		)
+	const depictsStale = (depicts: {
+		characters: readonly string[]
+		location?: string
+	}) =>
+		depicts.characters.some((id) => under(id, 'character')) ||
+		(depicts.location !== undefined && under(depicts.location, 'location'))
 	const families = new Map<string, Family>()
+	const cgDepicts = new Map<
+		string,
+		{ characters: readonly string[]; location?: string }
+	>()
 	const registrations: {
 		workId: string
 		id: string
-		kind: 'base' | 'variant'
+		kind: 'base' | 'variant' | 'cg'
 	}[] = []
+	// Scopes iterate in registry-resolution order — series first, then volume,
+	// then work — so a narrower-scope entry's depiction record overrides a
+	// wider-scope entry of the same id, as resolution would.
 	const series = await project.read(projectFiles.series)
-	const scopes: { scope: ProjectScope; workIds: string[] }[] = []
+	const volumes: { volumeId: string; workIds: string[] }[] = []
 	const allWorks: string[] = []
 	for (const volumeId of series.volumeIds) {
 		const { workIds } = await project.read(projectFiles.volume(volumeId))
 		allWorks.push(...workIds)
-		scopes.push({ scope: { level: 'volume', volumeId }, workIds })
-		for (const workId of workIds)
-			scopes.push({
-				scope: { level: 'work', volumeId, workId },
-				workIds: [workId],
-			})
+		volumes.push({ volumeId, workIds })
 	}
-	scopes.push({ scope: { level: 'series' }, workIds: allWorks })
+	const scopes: { scope: ProjectScope; workIds: string[] }[] = [
+		{ scope: { level: 'series' }, workIds: allWorks },
+		...volumes.flatMap(({ volumeId, workIds }) => [
+			{ scope: { level: 'volume' as const, volumeId }, workIds },
+			...workIds.map((workId) => ({
+				scope: { level: 'work' as const, volumeId, workId },
+				workIds: [workId],
+			})),
+		]),
+	]
 	for (const { scope, workIds } of scopes) {
 		const registry = await existing(() =>
 			project.read(projectFiles.assetRegistry(scope)),
@@ -97,12 +125,20 @@ export async function prepareStaleness(
 			if (prefixes.some(({ prefix }) => entry.id.startsWith(prefix)))
 				for (const workId of workIds)
 					families.set(`${workId}/${entry.id}`, family)
-			if (
-				entry.status !== 'drawn' ||
-				entry.type === 'cg' ||
-				!matches(entry.id, family)
-			)
+			if (entry.type === 'cg' && entry.depicts)
+				for (const workId of workIds)
+					cgDepicts.set(`${workId}/${entry.id}`, entry.depicts)
+			if (entry.status !== 'drawn') continue
+			if (entry.type === 'cg') {
+				// CGs carry no character/location prefix; they go stale only
+				// through their recorded dependencies. Entries registered before
+				// the record existed have none and never go stale.
+				if (!entry.depicts || !depictsStale(entry.depicts)) continue
+				for (const workId of workIds)
+					registrations.push({ workId, id: entry.id, kind: 'cg' })
 				continue
+			}
+			if (!matches(entry.id, family)) continue
 			for (const workId of workIds)
 				registrations.push({
 					workId,
@@ -122,15 +158,24 @@ export async function prepareStaleness(
 				.run(workId, id, kind, workId)
 		const assets = project.database
 			.prepare(
-				"SELECT work_id, asset_key FROM asset WHERE kind != 'cg' AND status IN ('drawn','stale')",
+				"SELECT work_id, asset_key, kind FROM asset WHERE status IN ('drawn','stale')",
 			)
 			.all()
 		for (const asset of assets) {
 			const id = String(asset.asset_key)
-			const family =
-				families.get(`${asset.work_id}/${id}`) ??
-				(id.split('/').length === 3 ? 'character' : 'location')
-			if (matches(id, family))
+			const stale =
+				asset.kind === 'cg'
+					? depictsStale(
+							cgDepicts.get(`${asset.work_id}/${id}`) ?? {
+								characters: [],
+							},
+						)
+					: matches(
+							id,
+							families.get(`${asset.work_id}/${id}`) ??
+								(id.split('/').length === 3 ? 'character' : 'location'),
+						)
+			if (stale)
 				project.database
 					.prepare(
 						"UPDATE asset SET status = 'stale' WHERE work_id = ? AND asset_key = ?",

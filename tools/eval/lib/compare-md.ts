@@ -8,7 +8,9 @@ import {
 	type ChapterDiff,
 	formatMetricDelta,
 	formatMetricValue,
+	isOrchestrationRateMetric,
 	type MetricDiff,
+	type OrchestrationDiff,
 	type SampleDiff,
 	type StageDiffRow,
 } from './compare-diff'
@@ -37,6 +39,52 @@ function metricTable(diff: MetricDiff[]): string[] {
 				formatMetricValue(metric.metric, metric.a),
 				formatMetricValue(metric.metric, metric.b),
 				formatMetricDelta(metric.metric, metric),
+			]),
+		)
+	}
+	return lines
+}
+
+/** Formats one orchestration metric value: rates as %, latencies in s, cost in $. */
+function formatOrchestrationValue(
+	metric: OrchestrationDiff['metric'],
+	value: number | null,
+): string {
+	if (value === null) return '—'
+	if (isOrchestrationRateMetric(metric)) return `${(value * 100).toFixed(1)}%`
+	if (metric === 'runLatencyP50Ms' || metric === 'runLatencyP95Ms')
+		return `${(value / 1000).toFixed(1)}s`
+	if (metric === 'costPerChapterUsd') return `$${value.toFixed(2)}`
+	return String(Math.round(value))
+}
+
+/** Formats one orchestration delta: rates in pp, latencies in s, cost in $. */
+function formatOrchestrationDelta(
+	metric: OrchestrationDiff['metric'],
+	delta: number | null,
+): string {
+	if (delta === null) return '—'
+	const sign = delta > 0 ? '+' : ''
+	if (isOrchestrationRateMetric(metric))
+		return `${sign}${(delta * 100).toFixed(1)}pp`
+	if (metric === 'runLatencyP50Ms' || metric === 'runLatencyP95Ms')
+		return `${sign}${(delta / 1000).toFixed(1)}s`
+	if (metric === 'costPerChapterUsd') return `${sign}$${delta.toFixed(2)}`
+	return `${sign}${Math.round(delta)}`
+}
+
+function orchestrationTable(diff: OrchestrationDiff[]): string[] {
+	const lines = [
+		row(['指标', '基线', '候选', '差值']),
+		row(['---', '---', '---', '---']),
+	]
+	for (const metric of diff) {
+		lines.push(
+			row([
+				metric.metric,
+				formatOrchestrationValue(metric.metric, metric.a),
+				formatOrchestrationValue(metric.metric, metric.b),
+				formatOrchestrationDelta(metric.metric, metric.delta),
 			]),
 		)
 	}
@@ -119,6 +167,8 @@ function sampleSection(sample: SampleDiff): string[] {
 		return lines
 	}
 	lines.push(`状态：基线 ${sample.statusA} / 候选 ${sample.statusB}`, '')
+	if (sample.errorA) lines.push(`基线驱动崩溃：${sample.errorA}`, '')
+	if (sample.errorB) lines.push(`候选驱动崩溃：${sample.errorB}`, '')
 	if (sample.runWallClockMs) {
 		const wall = sample.runWallClockMs
 		lines.push(
@@ -163,6 +213,14 @@ function sampleSection(sample: SampleDiff): string[] {
 			)
 		}
 		lines.push('')
+	}
+	if (sample.orchestration) {
+		lines.push(
+			'### 编排健康',
+			'',
+			...orchestrationTable(sample.orchestration),
+			'',
+		)
 	}
 	if (sample.byStage.length > 0) {
 		lines.push('### 按阶段', '', ...stageTable(sample.byStage), '')
@@ -222,10 +280,11 @@ function pairwiseSection(report: CompareReport): string[] {
 			'平局',
 			'基线胜',
 			'候选胜率',
+			'参评章节',
 			'平均分差(候选-基线)',
 			'位置偏倚章节',
 		]),
-		row(['---', '---', '---', '---', '---', '---', '---', '---']),
+		row(['---', '---', '---', '---', '---', '---', '---', '---', '---']),
 	)
 	for (const dimension of pairwise.byDimension) {
 		for (const role of ['primary', 'secondary'] as const) {
@@ -239,7 +298,9 @@ function pairwiseSection(report: CompareReport): string[] {
 					String(aggregate.baselineWins),
 					aggregate.candidateWinRate === null
 						? '—'
-						: `${(aggregate.candidateWinRate * 100).toFixed(1)}%`,
+						: `${(aggregate.candidateWinRate * 100).toFixed(1)}%` +
+							(aggregate.insufficientEvidence ? '（样本不足）' : ''),
+					String(aggregate.judgedChapters),
 					aggregate.scoreDeltaMean === null
 						? '—'
 						: `${aggregate.scoreDeltaMean > 0 ? '+' : ''}${aggregate.scoreDeltaMean.toFixed(2)}`,
@@ -259,6 +320,7 @@ function pairwiseSection(report: CompareReport): string[] {
 				dimension.agreementRate === null
 					? '—'
 					: `${(dimension.agreementRate * 100).toFixed(1)}%`,
+				'—',
 				'—',
 				dimension.uncomparable > 0 ? `${dimension.uncomparable} 章不可比` : '—',
 			]),
@@ -365,6 +427,14 @@ export function renderCompareMarkdown(report: CompareReport): string {
 	lines.push('')
 	if (report.total) {
 		lines.push('## 总计', '', ...metricTable(report.total), '')
+	}
+	if (report.orchestration) {
+		lines.push(
+			'## 编排健康（跨样本汇总）',
+			'',
+			...orchestrationTable(report.orchestration),
+			'',
+		)
 	}
 	for (const sample of report.metrics) lines.push(...sampleSection(sample))
 	lines.push(...pairwiseSection(report))

@@ -191,6 +191,7 @@ export async function main(argv: readonly string[]): Promise<void> {
 			commit: currentCommit(),
 			baseline: cli.baseline,
 			samples: results.map((result) => result.collect),
+			crashed: failures,
 		})
 	} finally {
 		for (const result of results) await result.cleanup()
@@ -206,9 +207,18 @@ export async function main(argv: readonly string[]): Promise<void> {
 		`eval run "${cli.label}" done: ${ok} ok, ${partial} partial, ` +
 			`${failures.length} crashed — report at ${cli.out}/report.json`,
 	)
+	// The report is written before any non-zero exit: a crashed sample must
+	// never be invisible, but it must also never look like a successful run.
 	if (!results.length) {
 		throw new Error(
 			`every sample failed before producing anything: ${failures
+				.map((failure) => `${failure.sampleId}: ${failure.error}`)
+				.join('; ')}`,
+		)
+	}
+	if (failures.length) {
+		throw new Error(
+			`${failures.length} sample(s) crashed: ${failures
 				.map((failure) => `${failure.sampleId}: ${failure.error}`)
 				.join('; ')}`,
 		)

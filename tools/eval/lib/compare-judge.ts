@@ -252,6 +252,14 @@ export function analyzeDimension(
 	}
 }
 
+/**
+ * Minimum judged-chapter count before a win rate counts as evidence. With
+ * fewer chapters even an honest 50% rate is noise (one chapter pair = two
+ * swapped trials at best), so reports mark the rate insufficient instead
+ * of presenting it as support for an acceptance decision.
+ */
+export const MIN_JUDGED_CHAPTERS = 6
+
 export type DimensionAggregate = {
 	dimension: JudgeDimension
 	/** Chapters with at least one valid trial. */
@@ -263,6 +271,18 @@ export type DimensionAggregate = {
 	/** candidateWins / decided — spec §5 acceptance uses ≥ 50%. */
 	candidateWinRate: number | null
 	baselineWinRate: number | null
+	/**
+	 * Chapters the win rate is computed over — the chapters with at least
+	 * one valid trial. Reported next to the rate so a 100% "win" over a
+	 * single chapter is visibly thin.
+	 */
+	judgedChapters: number
+	/**
+	 * True when `judgedChapters` is below MIN_JUDGED_CHAPTERS: the win
+	 * rate is reported for information but must not be read as evidence
+	 * for or against acceptance.
+	 */
+	insufficientEvidence: boolean
 	/** Mean of per-chapter score deltas. */
 	scoreDeltaMean: number | null
 	/** Chapters flagged for position bias. */
@@ -301,6 +321,8 @@ export function aggregateJudgments(
 			ties,
 			candidateWinRate: outcomes ? candidateWins / outcomes : null,
 			baselineWinRate: outcomes ? baselineWins / outcomes : null,
+			judgedChapters: decided,
+			insufficientEvidence: decided < MIN_JUDGED_CHAPTERS,
 			scoreDeltaMean: deltas.length
 				? deltas.reduce((sum, v) => sum + v, 0) / deltas.length
 				: null,

@@ -56,6 +56,12 @@ export type CollectInput = {
 	baseline: boolean
 	/** One entry per imported sample. */
 	samples: CollectSample[]
+	/**
+	 * Samples whose driver crashed before producing a project. Each becomes
+	 * a `status: 'crashed'` report entry with zeroed metrics so the report
+	 * never silently omits a sample that was supposed to run.
+	 */
+	crashed?: readonly { sampleId: string; error: string }[]
 	/** ISO timestamp for report finalization; defaults to now. */
 	finishedAt?: string
 }

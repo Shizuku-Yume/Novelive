@@ -344,14 +344,22 @@ export type OrchestrationMetrics = {
 export type SampleMetrics = {
 	/** Sample id, matching samples.json. */
 	sampleId: string
-	/** Work title as imported. */
+	/** Work title as imported; the sample id when the driver crashed before import. */
 	title: string
 	/**
 	 * Overall status: `ok` when every requested stage finished; `partial`
 	 * when some stage failed but artifacts exist; `failed` when the run
-	 * could not produce anything (import or preview failure).
+	 * could not produce anything (import or preview failure); `crashed`
+	 * when the driver itself threw before the sample produced a project
+	 * (no metrics exist — every bucket is zeroed).
 	 */
-	status: 'ok' | 'partial' | 'failed'
+	status: 'ok' | 'partial' | 'failed' | 'crashed'
+	/**
+	 * Driver crash message when status is `crashed`; null otherwise. The
+	 * report must carry the reason — a crashed sample that only shows in
+	 * stderr is invisible to merge and compare.
+	 */
+	error: string | null
 	/** Per-stage outcomes in pipeline order. */
 	stageOutcomes: StageOutcome[]
 	/** Chapter ids that entered production, in order. */

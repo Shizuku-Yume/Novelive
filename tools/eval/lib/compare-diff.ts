@@ -8,6 +8,7 @@
 
 import type {
 	ChapterMetrics,
+	OrchestrationMetrics,
 	ReportStage,
 	SampleMetrics,
 	StageMetrics,
@@ -140,6 +141,52 @@ export function diffAssets(
 	}))
 }
 
+/** Orchestration metric keys compared in compare.json/compare.md. */
+export const ORCHESTRATION_METRIC_KEYS = [
+	'totalRuns',
+	'okRuns',
+	'partialRuns',
+	'escalatedRuns',
+	'interruptedRuns',
+	'okRate',
+	'partialRate',
+	'retryEvents',
+	'duplicateScopeRuns',
+	'runLatencyP50Ms',
+	'runLatencyP95Ms',
+	'costPerChapterUsd',
+] as const satisfies readonly (keyof OrchestrationMetrics)[]
+
+export type OrchestrationMetricKey = (typeof ORCHESTRATION_METRIC_KEYS)[number]
+
+export type OrchestrationDiff = ValueDiff & { metric: OrchestrationMetricKey }
+
+/** Rate metrics among the orchestration keys (0–1 ratios, pp deltas). */
+const ORCHESTRATION_RATE_KEYS: Record<string, true> = {
+	okRate: true,
+	partialRate: true,
+}
+
+export function isOrchestrationRateMetric(key: OrchestrationMetricKey) {
+	return key in ORCHESTRATION_RATE_KEYS
+}
+
+/**
+ * Per-key diffs of one orchestration bucket pair. Either side may be null
+ * or undefined (legacy databases, crashed samples): every diff then carries
+ * null values, never a crash. `runDurationsMs` is raw material for pooled
+ * percentiles, not a display metric — excluded here.
+ */
+export function diffOrchestration(
+	a: OrchestrationMetrics | null | undefined,
+	b: OrchestrationMetrics | null | undefined,
+): OrchestrationDiff[] {
+	return ORCHESTRATION_METRIC_KEYS.map((metric) => ({
+		metric,
+		...diffValue(a?.[metric] ?? null, b?.[metric] ?? null),
+	}))
+}
+
 export type StageDiffRow = {
 	stage: ReportStage
 	/** Both sides recorded the stage: per-metric diffs. */
@@ -213,10 +260,15 @@ export type SampleDiff = {
 	presence: 'both' | 'a-only' | 'b-only'
 	statusA: SampleMetrics['status'] | null
 	statusB: SampleMetrics['status'] | null
+	/** Driver crash messages per side; null when the side did not crash. */
+	errorA: string | null
+	errorB: string | null
 	total: MetricDiff[] | null
 	byStage: StageDiffRow[]
 	byChapter: ChapterDiff[]
 	assets: AssetDiff[] | null
+	/** Per-sample orchestration-health diffs; null when not both present. */
+	orchestration: OrchestrationDiff[] | null
 	runWallClockMs: ValueDiff | null
 }
 
@@ -233,10 +285,18 @@ export function diffSamples(
 			presence: left && right ? 'both' : left ? 'a-only' : 'b-only',
 			statusA: left?.status ?? null,
 			statusB: right?.status ?? null,
+			errorA: left?.error ?? null,
+			errorB: right?.error ?? null,
 			total: left && right ? diffStageMetrics(left.total, right.total) : null,
 			byStage: diffStageBuckets(left?.byStage ?? {}, right?.byStage ?? {}),
 			byChapter: diffChapters(left?.byChapter ?? [], right?.byChapter ?? []),
 			assets: left && right ? diffAssets(left.assets, right.assets) : null,
+			orchestration:
+				left &&
+				right &&
+				(left.orchestration != null || right.orchestration != null)
+					? diffOrchestration(left.orchestration, right.orchestration)
+					: null,
 			runWallClockMs:
 				left && right
 					? diffValue(left.runWallClockMs, right.runWallClockMs)

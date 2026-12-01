@@ -255,7 +255,6 @@ export function collectSample(
 		mergeAgentCounts(sampleCounts, agent.counts)
 		sampleSeverities = mergeSeverityTallies(sampleSeverities, agent.severities)
 	}
-
 	const failures = sample.stageOutcomes.filter(
 		(outcome) => outcome.status === 'failed',
 	).length
@@ -284,6 +283,7 @@ export function collectSample(
 		sampleId: sample.sampleId,
 		title: sample.title,
 		status,
+		error: null,
 		stageOutcomes: sample.stageOutcomes,
 		chapterIds: [...sample.chapterIds],
 		total: composedSampleTotal,

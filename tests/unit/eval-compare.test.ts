@@ -17,6 +17,7 @@ import {
 	scoreBibleRecall,
 } from '../../tools/eval/lib/compare-bible'
 import {
+	diffOrchestration,
 	diffSamples,
 	diffStageMetrics,
 	diffValue,
@@ -51,7 +52,11 @@ import {
 	EVAL_MODEL_WHITELIST,
 	requireWhitelistedModels,
 } from '../../tools/eval/lib/models'
-import type { EvalReport, StageMetrics } from '../../tools/eval/types'
+import type {
+	EvalReport,
+	OrchestrationMetrics,
+	StageMetrics,
+} from '../../tools/eval/types'
 
 /* ------------------------------------------------------------------ *
  * Synthetic report builders
@@ -108,6 +113,7 @@ function sample(overrides: Record<string, unknown> = {}) {
 		sampleId: 'yesou',
 		title: '野叟曝言',
 		status: 'ok' as const,
+		error: null,
 		stageOutcomes: [],
 		chapterIds: ['ch0001'],
 		total: stageMetrics(),
@@ -555,6 +561,143 @@ test('aggregateJudgments computes win rates, deltas and bias chapter lists', () 
 	expect(empty.positionBias).toBe(false)
 })
 
+test('aggregateJudgments reports the judged-chapter count and marks thin evidence insufficient', () => {
+	const chapter = (chapterId: string) => ({
+		sampleId: 'yesou',
+		chapterId,
+		trials: [],
+		undecided: false,
+		byDimension: {
+			faithfulness: {
+				baselineWins: 0,
+				candidateWins: 2,
+				ties: 0,
+				positionBias: false,
+				scoreDeltaMean: 2,
+				baselineMean: null,
+				candidateMean: null,
+			},
+			readability: {
+				baselineWins: 0,
+				candidateWins: 2,
+				ties: 0,
+				positionBias: false,
+				scoreDeltaMean: 2,
+				baselineMean: null,
+				candidateMean: null,
+			},
+			staging: {
+				baselineWins: 0,
+				candidateWins: 2,
+				ties: 0,
+				positionBias: false,
+				scoreDeltaMean: 2,
+				baselineMean: null,
+				candidateMean: null,
+			},
+		},
+	})
+	// A single judged chapter yields a 100% win rate — visibly thin evidence.
+	const thin = aggregateJudgments([chapter('ch0001')])
+	const faithfulness = thin.find((row) => row.dimension === 'faithfulness')
+	expect(faithfulness?.candidateWinRate).toBe(1)
+	expect(faithfulness?.judgedChapters).toBe(1)
+	expect(faithfulness?.insufficientEvidence).toBe(true)
+	// Six chapters (the documented minimum) are sufficient evidence.
+	const enough = aggregateJudgments(
+		Array.from({ length: 6 }, (_, i) => chapter(`ch000${i + 1}`)),
+	)
+	const enoughFaithfulness = enough.find(
+		(row) => row.dimension === 'faithfulness',
+	)
+	expect(enoughFaithfulness?.judgedChapters).toBe(6)
+	expect(enoughFaithfulness?.insufficientEvidence).toBe(false)
+})
+
+test('diffOrchestration diffs retries, interrupted runs, duplicate scopes and latency', () => {
+	const orch = (
+		overrides: Partial<OrchestrationMetrics> = {},
+	): OrchestrationMetrics => ({
+		totalRuns: 10,
+		okRuns: 8,
+		partialRuns: 1,
+		escalatedRuns: 0,
+		interruptedRuns: 1,
+		okRate: 0.8,
+		partialRate: 0.1,
+		retryEvents: 3,
+		duplicateScopeRuns: 1,
+		runLatencyP50Ms: 1000,
+		runLatencyP95Ms: 2000,
+		runDurationsMs: [1000, 2000],
+		costPerChapterUsd: null,
+		...overrides,
+	})
+	const diff = diffOrchestration(
+		orch(),
+		orch({ retryEvents: 7, interruptedRuns: 3 }),
+	)
+	const retries = diff.find((row) => row.metric === 'retryEvents')
+	expect(retries).toMatchObject({ a: 3, b: 7, delta: 4 })
+	const interrupted = diff.find((row) => row.metric === 'interruptedRuns')
+	expect(interrupted).toMatchObject({ a: 1, b: 3, delta: 2 })
+	const p50 = diff.find((row) => row.metric === 'runLatencyP50Ms')
+	expect(p50).toMatchObject({ a: 1000, b: 1000, delta: 0 })
+	const dup = diff.find((row) => row.metric === 'duplicateScopeRuns')
+	expect(dup).toMatchObject({ a: 1, b: 1, delta: 0 })
+	// Missing on one side: null-safe, never a crash (legacy / crashed runs).
+	const oneSided = diffOrchestration(orch(), null)
+	for (const row of oneSided) {
+		expect(row.b).toBeNull()
+		expect(row.delta).toBeNull()
+	}
+	const bothMissing = diffOrchestration(null, undefined)
+	for (const row of bothMissing) {
+		expect(row.a).toBeNull()
+		expect(row.b).toBeNull()
+	}
+})
+
+test('diffSamples carries per-sample orchestration diffs when either side records them', () => {
+	const orchestration = {
+		totalRuns: 4,
+		okRuns: 4,
+		partialRuns: 0,
+		escalatedRuns: 0,
+		interruptedRuns: 0,
+		okRate: 1,
+		partialRate: 0,
+		retryEvents: 0,
+		duplicateScopeRuns: 0,
+		runLatencyP50Ms: 500,
+		runLatencyP95Ms: 900,
+		runDurationsMs: [500, 900],
+		costPerChapterUsd: null,
+	}
+	const a = {
+		yesou: sample({ sampleId: 'yesou', orchestration }) as never,
+	}
+	const b = {
+		yesou: sample({
+			sampleId: 'yesou',
+			orchestration: { ...orchestration, retryEvents: 5 },
+		}) as never,
+	}
+	const diff = diffSamples(a, b)
+	const yesou = diff.find((row) => row.sampleId === 'yesou')
+	expect(yesou?.orchestration).not.toBeNull()
+	const retries = yesou?.orchestration?.find(
+		(row) => row.metric === 'retryEvents',
+	)
+	expect(retries).toMatchObject({ a: 0, b: 5, delta: 5 })
+	// Neither side records orchestration: the diff is null, not an all-null table.
+	const neither = diffSamples(
+		{ yesou: sample({ sampleId: 'yesou' }) as never },
+		{ yesou: sample({ sampleId: 'yesou' }) as never },
+	)
+	expect(neither[0].orchestration).toBeNull()
+})
+
 /* ------------------------------------------------------------------ *
  * bible recall
  * ------------------------------------------------------------------ */
@@ -711,6 +854,8 @@ async function writeRun(
 		chapters?: string[]
 		bible?: { characters?: unknown[]; timeline?: unknown[] } | null
 		inputTokens?: number
+		/** Per-sample and pooled orchestration metrics (absent by default). */
+		orchestration?: OrchestrationMetrics
 	} = {},
 ): Promise<string> {
 	const dir = join(workdir, label)
@@ -777,8 +922,12 @@ async function writeRun(
 					previews: {},
 				},
 				total: stageMetrics({ inputTokens: options.inputTokens ?? 1000 }),
+				...(options.orchestration
+					? { orchestration: options.orchestration }
+					: {}),
 			}) as never,
 		},
+		orchestration: options.orchestration ?? null,
 		total: stageMetrics({ inputTokens: options.inputTokens ?? 1000 }),
 	})
 	await mkdir(dir, { recursive: true })
@@ -886,6 +1035,88 @@ test('compareCore runs the injected judge twice per shared chapter with source t
 	expect(result.formatVersion).toBe(1)
 	expect(result.a.label).toBe('baseline')
 	expect(result.b.label).toBe('candidate')
+})
+
+test('compareCore diffs orchestration health per sample and pooled, and marks thin judging insufficient', async () => {
+	const orch = (
+		overrides: Partial<OrchestrationMetrics> = {},
+	): OrchestrationMetrics => ({
+		totalRuns: 10,
+		okRuns: 9,
+		partialRuns: 1,
+		escalatedRuns: 0,
+		interruptedRuns: 0,
+		okRate: 0.9,
+		partialRate: 0.1,
+		retryEvents: 2,
+		duplicateScopeRuns: 0,
+		runLatencyP50Ms: 800,
+		runLatencyP95Ms: 1500,
+		runDurationsMs: [800, 1500],
+		costPerChapterUsd: null,
+		...overrides,
+	})
+	const dirA = await writeRun('baseline', {
+		script: SCRIPT_A,
+		orchestration: orch(),
+	})
+	const dirB = await writeRun('candidate', {
+		script: SCRIPT_B,
+		orchestration: orch({ retryEvents: 9, interruptedRuns: 2, okRuns: 7 }),
+	})
+	const [inputA, inputB] = await Promise.all([
+		readCompareInput(dirA),
+		readCompareInput(dirB),
+	])
+	const tie: JudgeFn = async () => submission({})
+	const result = await compareCore(inputA, inputB, {
+		noJudge: false,
+		judges: {
+			primary: { model: 'fake-primary', judge: tie },
+			secondary: { model: 'fake-secondary', judge: tie },
+		},
+		seed: 1,
+		samples: [],
+	})
+	// Pooled orchestration diff lands in compare.json.
+	expect(result.orchestration).not.toBeNull()
+	const retries = result.orchestration?.find(
+		(row) => row.metric === 'retryEvents',
+	)
+	expect(retries).toMatchObject({ a: 2, b: 9, delta: 7 })
+	const interrupted = result.orchestration?.find(
+		(row) => row.metric === 'interruptedRuns',
+	)
+	expect(interrupted).toMatchObject({ a: 0, b: 2, delta: 2 })
+	// Per-sample orchestration diff too.
+	const yesou = result.metrics.find((row) => row.sampleId === 'yesou')
+	expect(yesou?.orchestration).not.toBeNull()
+	const sampleRetries = yesou?.orchestration?.find(
+		(row) => row.metric === 'retryEvents',
+	)
+	expect(sampleRetries).toMatchObject({ a: 2, b: 9, delta: 7 })
+	// One shared judged chapter: the aggregate carries the count next to
+	// the win rate and marks the evidence insufficient.
+	const faithfulness = result.pairwise.byDimension.find(
+		(row) => row.dimension === 'faithfulness',
+	)
+	expect(faithfulness?.byJudge.primary.judgedChapters).toBe(1)
+	expect(faithfulness?.byJudge.primary.insufficientEvidence).toBe(true)
+})
+
+test('compareCore reports null pooled orchestration when neither run records it', async () => {
+	const dirA = await writeRun('baseline', { script: SCRIPT_A })
+	const dirB = await writeRun('candidate', { script: SCRIPT_B })
+	const [inputA, inputB] = await Promise.all([
+		readCompareInput(dirA),
+		readCompareInput(dirB),
+	])
+	const result = await compareCore(inputA, inputB, {
+		noJudge: true,
+		seed: 1,
+		samples: [],
+	})
+	expect(result.orchestration).toBeNull()
 })
 
 test('compareCore --no-judge skips judging entirely', async () => {

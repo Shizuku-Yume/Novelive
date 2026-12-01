@@ -246,6 +246,7 @@ function sampleInput(overrides: Partial<CollectSample> = {}): CollectSample {
 
 async function run(input: {
 	samples: CollectSample[]
+	crashed?: readonly { sampleId: string; error: string }[]
 	label?: string
 }): Promise<{ report: EvalReport; reportPath: string }> {
 	const report = await collectMetrics({
@@ -265,6 +266,7 @@ async function run(input: {
 		commit: '4785e07',
 		baseline: true,
 		samples: input.samples,
+		crashed: input.crashed,
 		finishedAt: new Date('2026-11-27T11:00:00Z').toISOString(),
 	})
 	return { report, reportPath: join(outDir, 'report.json') }
@@ -953,6 +955,43 @@ describe('report shape', () => {
 		})
 		expect(report.total.inputTokens).toBe(200)
 		expect(report.wallClockMs).toBe(120_000)
+	})
+})
+
+/* -------------------------------------------------------------- *
+ * Crashed samples
+ * -------------------------------------------------------------- */
+
+describe('crashed samples', () => {
+	test('a crashed sample appears in the report with its error and zeroed metrics', async () => {
+		createProjectDb()
+		const { report } = await run({
+			samples: [sampleInput()],
+			crashed: [{ sampleId: 'botchan', error: 'watchdog timeout' }],
+		})
+		const crashed = report.samples.botchan
+		expect(crashed.status).toBe('crashed')
+		expect(crashed.error).toBe('watchdog timeout')
+		expect(crashed.chapterIds).toEqual([])
+		expect(crashed.byChapter).toEqual([])
+		expect(crashed.total.inputTokens).toBe(0)
+		expect(crashed.orchestration).toBeNull()
+		expect(crashed.runWallClockMs).toBe(0)
+		// The surviving sample is unaffected.
+		expect(report.samples.yesou.status).toBe('ok')
+		expect(report.samples.yesou.error).toBeNull()
+	})
+
+	test('the report on disk carries the crashed sample — a crash is never invisible', async () => {
+		createProjectDb()
+		const { reportPath } = await run({
+			samples: [sampleInput()],
+			crashed: [{ sampleId: 'fusheng', error: 'relay connection reset' }],
+		})
+		const raw = JSON.parse(await readFile(reportPath, 'utf8')) as EvalReport
+		expect(raw.samples.fusheng?.status).toBe('crashed')
+		expect(raw.samples.fusheng?.error).toBe('relay connection reset')
+		expect(Object.keys(raw.samples).sort()).toEqual(['fusheng', 'yesou'])
 	})
 })
 

@@ -59,6 +59,7 @@ function sampleMetrics(
 		sampleId,
 		title: sampleId,
 		status: 'ok',
+		error: null,
 		stageOutcomes: [],
 		chapterIds: ['ch0001'],
 		total: stageMetrics(),
@@ -426,6 +427,31 @@ describe('merged totals', () => {
 		)
 		expect(merged.caps.tokenCap).toBeNull()
 		expect(merged.caps.imageCap).toBe(25)
+	})
+})
+
+describe('crashed sample carry-through', () => {
+	test('a crashed sample of one part survives the merge with its error', async () => {
+		const partA = await writePart('a', {
+			sampleIds: ['yesou'],
+			sample: (sample) => ({
+				...sample,
+				status: 'crashed',
+				error: 'watchdog timeout',
+				chapterIds: [],
+				byChapter: [],
+			}),
+		})
+		const partB = await writePart('b', { sampleIds: ['fusheng'] })
+		const out = join(directory, 'merged-crash')
+		const report = await mergeReports([partA, partB], out, 'baseline')
+		expect(report.samples.yesou.status).toBe('crashed')
+		expect(report.samples.yesou.error).toBe('watchdog timeout')
+		expect(report.samples.fusheng.status).toBe('ok')
+		// And the on-disk merged report carries it too — compare reads files.
+		const onDisk = await readReport(out)
+		expect(onDisk.samples.yesou.status).toBe('crashed')
+		expect(onDisk.samples.yesou.error).toBe('watchdog timeout')
 	})
 })
 

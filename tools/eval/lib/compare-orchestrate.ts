@@ -33,9 +33,11 @@ import {
 	scoreBibleRecall,
 } from './compare-bible'
 import {
+	diffOrchestration,
 	diffSamples,
 	diffStageMetrics,
 	type MetricDiff,
+	type OrchestrationDiff,
 	type SampleDiff,
 } from './compare-diff'
 import {
@@ -136,6 +138,12 @@ export type CompareReport = {
 	metrics: SampleDiff[]
 	/** Whole-run total diff. */
 	total: MetricDiff[] | null
+	/**
+	 * Pooled orchestration-health diff across all samples of each run
+	 * (retries, interrupted runs, duplicate scopes, latency percentiles,
+	 * per-chapter cost); null when neither run recorded orchestration.
+	 */
+	orchestration: OrchestrationDiff[] | null
 	pairwise: PairwiseReport
 	bibleRecall: { samples: Record<string, SampleRecall> }
 }
@@ -554,6 +562,13 @@ export async function compareCore(
 		finishedAt: new Date().toISOString(),
 		metrics,
 		total,
+		orchestration:
+			inputA.report.orchestration == null && inputB.report.orchestration == null
+				? null
+				: diffOrchestration(
+						inputA.report.orchestration,
+						inputB.report.orchestration,
+					),
 		pairwise: {
 			judged,
 			skipped,

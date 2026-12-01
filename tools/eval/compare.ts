@@ -246,7 +246,11 @@ async function main() {
 					console.log(
 						`${dimension.dimension} [${role}]: candidate win rate ` +
 							`${aggregate.candidateWinRate === null ? '—' : `${(aggregate.candidateWinRate * 100).toFixed(1)}%`} ` +
-							`(${aggregate.candidateWins}/${aggregate.ties}/${aggregate.baselineWins})` +
+							`(${aggregate.candidateWins}/${aggregate.ties}/${aggregate.baselineWins}) ` +
+							`over ${aggregate.judgedChapters} judged chapter(s)` +
+							(aggregate.insufficientEvidence
+								? ' — insufficient evidence (below minimum)'
+								: '') +
 							(aggregate.positionBiasChapters.length
 								? ` ⚠ position bias: ${aggregate.positionBiasChapters.join(', ')}`
 								: ''),

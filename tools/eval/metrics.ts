@@ -17,7 +17,12 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { mergeTotalMetrics } from './metrics-aggregate'
+import {
+	composeMetrics,
+	emptyAgentCounts,
+	emptyUsage,
+	mergeTotalMetrics,
+} from './metrics-aggregate'
 import { copyArtifacts } from './metrics-artifacts'
 import { collectSample, mergeOrchestrationMetrics } from './metrics-collect'
 import type { CollectInput } from './metrics-input'
@@ -67,6 +72,40 @@ export async function collectMetrics(input: CollectInput): Promise<EvalReport> {
 				readOnly: true,
 			})
 			samples[sample.sampleId] = collectSample(db, sample, artifacts)
+		}
+	}
+
+	// A crashed sample is part of the report with zeroed metrics — never
+	// silently omitted, or a run with one crashing sample would look
+	// complete to merge and compare.
+	for (const crash of input.crashed ?? []) {
+		samples[crash.sampleId] = {
+			sampleId: crash.sampleId,
+			title: crash.sampleId,
+			status: 'crashed',
+			error: crash.error,
+			stageOutcomes: [],
+			chapterIds: [],
+			total: composeMetrics(emptyUsage(), null, emptyAgentCounts()),
+			byStage: {},
+			byChapter: [],
+			assets: {
+				total: 0,
+				placeholder: 0,
+				placeholderRate: null,
+				failed: 0,
+				stale: 0,
+				needsAttention: 0,
+				assetsNeedingAttention: 0,
+			},
+			orchestration: null,
+			artifacts: {
+				scripts: {},
+				bibleManifest: null,
+				assetManifest: null,
+				previews: {},
+			},
+			runWallClockMs: 0,
 		}
 	}
 

@@ -1,5 +1,6 @@
 import { addAbortListener } from 'node:events'
 import { projectFiles } from '@novelive/format/model'
+import { bibleRevision } from '../../bible/editing'
 import type { CommitApproval, JobOutcome } from '../../chat/tools'
 import {
 	withResourceLock,
@@ -7,6 +8,7 @@ import {
 } from '../../editor/history/storage'
 import { prepareVolume } from '../../project-pipeline'
 import { createReplayFetch } from '../../replay'
+import { readCommittedBible } from '../../synthesis/patch'
 import { withUsage } from '../../usage'
 import { Project } from '../index'
 import type { ProductionHost, ResynthesisJob } from './types'
@@ -145,6 +147,7 @@ export async function resynthesizeVolume(
 	volumeId: string,
 	signal: AbortSignal,
 	proposalId: string,
+	expectedRevision: string,
 	commitApproval?: CommitApproval,
 ) {
 	await host.ready()
@@ -156,21 +159,36 @@ export async function resynthesizeVolume(
 	signal.throwIfAborted()
 	if (!commitApproval)
 		throw { code: 'invalid_config', message: '重新综合需要已确认的提议' }
-	await writeAuditedFiles(project, [], () => {
-		const db = project.database
-		db.prepare(
-			'INSERT INTO resynthesis_job (proposal_id, work_id, volume_id) VALUES (?, ?, ?)',
-		).run(proposalId, workId, volumeId)
-		commitApproval(db)
+	// The revision check and the job insert share the `bible` resource lock
+	// with applyBibleProposal and sit inside one audited transaction, so a
+	// concurrent bible approval can never slip in between the two: the
+	// proposal either approves against the revision it was prepared for or
+	// comes back stale with no job row at all.
+	const inserted = await withResourceLock(project, 'bible', async () => {
+		const bible = await readCommittedBible(project)
+		if (bibleRevision(bible) !== expectedRevision) return false
+		await writeAuditedFiles(project, [], () => {
+			const db = project.database
+			db.prepare(
+				'INSERT INTO resynthesis_job (proposal_id, work_id, volume_id) VALUES (?, ?, ?)',
+			).run(proposalId, workId, volumeId)
+			commitApproval(db)
+		})
+		return true
 	})
+	if (!inserted) return { status: 'stale' as const }
 	const running = startResynthesis(host, project.root, {
 		proposalId,
 		workId,
 		volumeId,
 	})
 	return {
-		jobId: `resynthesizeVolume:${volumeId}`,
-		summary: `重新综合卷「${volume.title}」已开始（预览与综合重跑）`,
-		watch: (watchSignal: AbortSignal) => watchResynthesis(running, watchSignal),
+		status: 'applied' as const,
+		job: {
+			jobId: `resynthesizeVolume:${volumeId}`,
+			summary: `重新综合卷「${volume.title}」已开始（预览与综合重跑）`,
+			watch: (watchSignal: AbortSignal) =>
+				watchResynthesis(running, watchSignal),
+		},
 	}
 }

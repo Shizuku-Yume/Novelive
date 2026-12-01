@@ -91,6 +91,15 @@ export function approvePending(
 	if (!changes) throw chatError('stale_revision', '提议已处理')
 }
 
+/**
+ * Process-global set of assistant entry ids whose generation is in flight in
+ * this process — the chat analogue of `liveAgentRunIds`. A placeholder row
+ * matches the crash shape (no parts, no turn, no status) for the whole window
+ * between its insertion and the first save, so a second service sharing the
+ * database must not mistake a live turn for a crashed one.
+ */
+const liveEntryIds = new Set<string>()
+
 export class ChatStore {
 	constructor(
 		private readonly db: DatabaseSync,
@@ -210,6 +219,7 @@ export class ChatStore {
 		assistant: ChatMessage,
 	) {
 		this.insert(id, user)
+		liveEntryIds.add(assistant.id)
 		this.insert(id, {
 			...assistant,
 			at: Date.parse(assistant.at),
@@ -218,6 +228,37 @@ export class ChatStore {
 		this.db
 			.prepare('UPDATE session SET updated_at = ? WHERE session_id = ?')
 			.run(Date.now(), id)
+	}
+
+	/**
+	 * Finalize assistant placeholders left over from a process crash: the row
+	 * was inserted before generation started, and the terminal write in
+	 * turn.ts never ran, so it carries no parts and no status and would read
+	 * as a completed blank reply. `interrupted` is the same terminal shape
+	 * turn.ts gives a run that died before producing any content. Entries
+	 * whose generation is live in this process are skipped: a second service
+	 * sharing the database must not mistake them for crash leftovers.
+	 */
+	interruptUnfinished() {
+		const unfinished = this.db
+			.prepare(`SELECT session_id AS sessionId, entry_id AS entryId, content
+			FROM session_entry WHERE kind = 'message'
+			AND json_extract(content, '$.role') = 'assistant'
+			AND json_extract(content, '$.status') IS NULL
+			AND json_array_length(json_extract(content, '$.parts')) = 0
+			AND json_extract(content, '$.turn') IS NULL`)
+			.all() as { sessionId: string; entryId: string; content: string }[]
+		const update = this.db.prepare(
+			'UPDATE session_entry SET content = ? WHERE session_id = ? AND entry_id = ?',
+		)
+		this.transaction(() => {
+			for (const row of unfinished) {
+				if (liveEntryIds.has(row.entryId)) continue
+				const data = JSON.parse(row.content) as Record<string, unknown>
+				data.status = 'interrupted'
+				update.run(JSON.stringify(data), row.sessionId, row.entryId)
+			}
+		})
 	}
 
 	jobs() {
@@ -315,6 +356,7 @@ export class ChatStore {
 	}
 
 	save(id: string, message: ChatMessage, turn: Turn) {
+		liveEntryIds.delete(message.id)
 		this.db
 			.prepare(
 				`UPDATE session_entry SET content = ? WHERE session_id = ? AND entry_id = ?`,

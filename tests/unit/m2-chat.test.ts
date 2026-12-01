@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -2235,6 +2236,181 @@ test('second ChatService keeps in-flight live runs running while interrupting or
 			.get(liveRunId) as { status: string; ended_at: number | null }
 		expect(liveAfter.status).toBe('ok')
 		expect(liveAfter.ended_at).not.toBeNull()
+	} finally {
+		releaseFetch()
+		await second?.close()
+		await first.close()
+		db.close()
+		await rm(directory, { recursive: true, force: true })
+	}
+})
+
+test('finalizes a crashed assistant placeholder as interrupted on restore without resuming it', async () => {
+	let requests = 0
+	const chat = await openFixture({
+		replay: {
+			mode: 'replay',
+			fetch: async () => {
+				requests++
+				return new Response(
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: 'Fresh reply.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const userId = randomUUID()
+	const assistantId = randomUUID()
+	const at = Date.now()
+	// The crash shape: session.ts persists the user message and an empty
+	// assistant row before generation; without the terminal write in turn.ts
+	// the row keeps no parts, no turn, and no status.
+	chat.database
+		.prepare(
+			`INSERT INTO session_entry (session_id, entry_id, parent_id, kind, at, content)
+			 VALUES (?, ?, NULL, 'message', ?, ?)`,
+		)
+		.run(
+			sessionId,
+			userId,
+			at,
+			JSON.stringify({ role: 'user', parts: [{ type: 'text', text: 'Hi' }] }),
+		)
+	chat.database
+		.prepare(
+			`INSERT INTO session_entry (session_id, entry_id, parent_id, kind, at, content)
+			 VALUES (?, ?, ?, 'message', ?, ?)`,
+		)
+		.run(
+			sessionId,
+			assistantId,
+			userId,
+			at + 1,
+			'{"role":"assistant","parts":[]}',
+		)
+
+	await chat.reopen()
+	expect(requests).toBe(0)
+	const snapshot = await chat.call('chat.get', { workId, sessionId })
+	const restored = snapshot.entries.find((entry) => entry.id === assistantId)
+	expect(restored).toMatchObject({
+		kind: 'message',
+		role: 'assistant',
+		status: 'interrupted',
+		parts: [],
+	})
+	expect(snapshot.status).toBe('idle')
+
+	// The interrupted placeholder is never resumed; a follow-up turn starts
+	// fresh and the model sees no phantom blank reply for it.
+	const headId = await chat.send(sessionId, 'Hello again')
+	expect((await chat.done(headId)).status).toBe('done')
+	expect(requests).toBe(1)
+	const entries = (await chat.call('chat.get', { workId, sessionId })).entries
+	expect(
+		entries.filter(
+			(entry) => entry.kind === 'message' && entry.role === 'user',
+		),
+	).toHaveLength(2)
+})
+
+test('a second service does not interrupt a placeholder whose generation is live', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-chat-live-entry-'))
+	const db = openProjectDatabase(join(directory, 'project.db'), true)
+	new ProjectTasks(db).registerWork({ workId, title: 'Paper Boats' })
+	const { promise: inFlight, resolve: markInFlight } =
+		Promise.withResolvers<void>()
+	const { promise: fetchGate, resolve: releaseFetch } =
+		Promise.withResolvers<void>()
+	const first = new ChatService({
+		database: db,
+		workId,
+		cacheDir: join(directory, 'cache'),
+		mainModel: () => model,
+		replay: {
+			mode: 'replay',
+			fetch: async () => {
+				markInFlight()
+				await fetchGate
+				return new Response(
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: 'Completed.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+					{ headers: { 'content-type': 'text/event-stream' } },
+				)
+			},
+		},
+		emit() {},
+		onError() {},
+	})
+	let second: ChatService | undefined
+	try {
+		const { session } = first.create()
+		const { headId } = first.send(
+			{
+				workId,
+				sessionId: session.sessionId,
+				expectedHeadId: null,
+				parentId: null,
+				content: { text: 'Stay alive', attachmentIds: [] },
+			},
+			new AbortController().signal,
+		)
+		await inFlight
+		const row = () =>
+			db
+				.prepare(
+					`SELECT content FROM session_entry WHERE session_id = ? AND entry_id = ?`,
+				)
+				.get(session.sessionId, headId) as { content: string }
+		expect(JSON.parse(row().content).status).toBeUndefined()
+
+		// Restoring a second service over the same database must not stamp the
+		// live placeholder: its generation is in flight in this process.
+		second = new ChatService({
+			database: db,
+			workId,
+			cacheDir: join(directory, 'cache'),
+			mainModel: () => model,
+			emit() {},
+			onError() {},
+		})
+		expect(JSON.parse(row().content).status).toBeUndefined()
+		const restored = second.get(session.sessionId).entries.at(-1)
+		expect(restored).toMatchObject({
+			role: 'assistant',
+			parts: [],
+		})
+		expect(
+			restored && 'status' in restored ? restored.status : undefined,
+		).toBeUndefined()
+
+		releaseFetch()
+		await vi.waitFor(() => {
+			expect(JSON.parse(row().content).status).toBeUndefined()
+			expect(JSON.parse(row().content).parts).toEqual([
+				{ type: 'text', text: 'Completed.' },
+			])
+		})
+		// Once the live turn finished, a third restore finalizes nothing: the
+		// row carries its terminal content already.
+		const third = new ChatService({
+			database: db,
+			workId,
+			cacheDir: join(directory, 'cache'),
+			mainModel: () => model,
+			emit() {},
+			onError() {},
+		})
+		try {
+			expect(third.get(session.sessionId).entries.at(-1)).toMatchObject({
+				role: 'assistant',
+				parts: [{ type: 'text', text: 'Completed.' }],
+			})
+		} finally {
+			await third.close()
+		}
 	} finally {
 		releaseFetch()
 		await second?.close()

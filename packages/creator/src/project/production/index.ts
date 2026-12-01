@@ -155,7 +155,8 @@ export function createProduction(
 				string,
 				AbortSignal,
 				string,
-				Parameters<typeof resynthesizeVolume>[6],
+				string,
+				Parameters<typeof resynthesizeVolume>[7],
 			]
 		) => resynthesizeVolume(host, ...args),
 		watchVolumeResynthesis: (

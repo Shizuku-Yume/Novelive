@@ -41,6 +41,7 @@ export class ChatService {
 				position,
 				user,
 			)
+		this.state.store.interruptUnfinished()
 		for (const { sessionId } of this.state.store.list())
 			resumePendingTurn(this.state, this.launch, sessionId)
 		restoreJobs(this.state, this.launch)

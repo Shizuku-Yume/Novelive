@@ -26,6 +26,7 @@ import { Composer } from './Composer'
 import {
 	type Activity,
 	MessageParts,
+	MessageStatusLine,
 	type ProposalActions,
 	ScrollField,
 	StreamingPlaceholder,
@@ -515,6 +516,9 @@ export function AgentPanel({
 													})
 												}
 											/>
+											{entry.role === 'assistant' && entry.status && (
+												<MessageStatusLine status={entry.status} />
+											)}
 										</div>
 									)}
 									<div className={styles.messageTools}>

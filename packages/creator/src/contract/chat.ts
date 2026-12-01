@@ -147,7 +147,7 @@ export const chatMessageSchema = obj({
 	kind: lit('message'),
 	role: oneOf(['user', 'assistant']),
 	parts: arr(messagePartSchema),
-	status: opt(oneOf(['cancelled', 'failed'])),
+	status: opt(oneOf(['cancelled', 'failed', 'interrupted'])),
 })
 
 const sessionEntry = union([

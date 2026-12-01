@@ -848,6 +848,8 @@ test.each(['done', 'failed'] as const)(
 			{ kind: 'resynthesizeVolume', volumeId, reason: 'Source changed' },
 			signal,
 		)
+		if (prepared.payload.kind !== 'resynthesizeVolume')
+			throw new Error('wrong kind')
 		const file = projectFiles.work(volumeId, workId)
 		await project.write(file, { ...(await project.read(file)), chapterIds: [] })
 		const store = new ChatStore(project.database, workId)
@@ -881,9 +883,17 @@ test.each(['done', 'failed'] as const)(
 		try {
 			await owner.remember(workId, project.root)
 			await expect(
-				owner.resynthesizeVolume(project, workId, volumeId, signal, id, () => {
-					throw new Error('approval transaction stopped')
-				}),
+				owner.resynthesizeVolume(
+					project,
+					workId,
+					volumeId,
+					signal,
+					id,
+					prepared.payload.expectedRevision,
+					() => {
+						throw new Error('approval transaction stopped')
+					},
+				),
 			).rejects.toThrow('approval transaction stopped')
 			expect(select.get(id)).toBeUndefined()
 			expect(store.proposal(id).proposal.status).toBe('pending')
@@ -1054,9 +1064,12 @@ test('resynthesizeVolume proposal prepares with the volume chapters and reports 
 		async resynthesizeVolume(volumeId) {
 			expect(volumeId).toBe(ref.volumeId)
 			return {
-				jobId: `resynthesizeVolume:${volumeId}`,
-				summary: '重新综合已开始',
-				watch: async () => outcome,
+				status: 'applied' as const,
+				job: {
+					jobId: `resynthesizeVolume:${volumeId}`,
+					summary: '重新综合已开始',
+					watch: async () => outcome,
+				},
 			}
 		},
 		async watchChapterRedo() {
@@ -1102,4 +1115,104 @@ test('resynthesizeVolume proposal prepares with the volume chapters and reports 
 			signal,
 		),
 	).rejects.toMatchObject({ code: 'not_found' })
+})
+
+test('resynthesizeVolume approval comes back stale without inserting a job when the bible changed', async () => {
+	const { workId, volumeId } = ref
+	const signal = new AbortController().signal
+	const config = createConfigStore(directory, createTestCipher(), true)
+	const owner = createProduction(
+		directory,
+		config,
+		undefined,
+		() => {},
+		() => {},
+	)
+	const actions = projectProposals(project, workId, undefined, {
+		resynthesizeVolume: (...args) =>
+			owner.resynthesizeVolume(project, workId, ...args),
+		async watchChapterRedo() {
+			throw new Error('not used here')
+		},
+	})
+	try {
+		await owner.remember(workId, project.root)
+		const prepared = await actions.prepare(
+			{ kind: 'resynthesizeVolume', volumeId, reason: 'Source changed' },
+			signal,
+		)
+		if (prepared.payload.kind !== 'resynthesizeVolume')
+			throw new Error('wrong kind')
+		const proposal = {
+			...prepared,
+			id: 'stale-resynthesis',
+			workId,
+			sessionId: null,
+			status: 'pending' as const,
+		}
+		const store = new ChatStore(project.database, workId)
+		store.recordStandaloneProposal(proposal, {
+			path: projectFiles.work(volumeId, workId).path,
+			revision: '',
+		})
+		// A concurrent bible approval lands between preparation and this
+		// approval: the stamped revision no longer matches the committed bible.
+		const bible = await actions.prepare(
+			{
+				kind: 'glossary',
+				volumeId,
+				reason: 'Terminology moved on',
+				changes: [
+					{
+						id: 'ark',
+						original: 'ark',
+						written: 'Ark',
+						category: 'object',
+						status: 'candidate' as const,
+					},
+				],
+			},
+			signal,
+		)
+		const glossaryProposal = {
+			...bible,
+			id: 'concurrent-glossary',
+			workId,
+			sessionId: null,
+			status: 'pending' as const,
+		}
+		store.recordStandaloneProposal(glossaryProposal, {
+			path: projectFiles.glossary({ level: 'series' }).path,
+			revision: sourceRevision(
+				JSON.parse(
+					(
+						await project.readFile(
+							projectFiles.glossary({ level: 'series' }).path,
+						)
+					).toString(),
+				),
+			),
+			bases: [{ kind: 'glossary', id: 'ark', revision: sourceRevision([]) }],
+		})
+		const applied = await actions.applyIfCurrent(glossaryProposal, signal)
+		expect(applied.status).toBe('applied')
+		expect(
+			bibleRevision(await readBible(project)) !==
+				prepared.payload.expectedRevision,
+		).toBe(true)
+
+		let committed = false
+		const stale = await actions.applyIfCurrent(proposal, signal, () => {
+			committed = true
+		})
+		expect(stale).toEqual({ status: 'stale' })
+		expect(committed).toBe(false)
+		expect(
+			project.database
+				.prepare('SELECT status FROM resynthesis_job WHERE proposal_id = ?')
+				.get(proposal.id),
+		).toBeUndefined()
+	} finally {
+		await owner.close()
+	}
 })

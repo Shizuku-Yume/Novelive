@@ -1,4 +1,4 @@
-import { Maximize2 } from 'lucide-react'
+import { Ban, CircleAlert, Maximize2 } from 'lucide-react'
 import { Streamdown } from 'streamdown'
 import { scoped } from '../../i18n'
 import styles from './MessageView.module.css'
@@ -6,7 +6,7 @@ import { BatchProposalCard, ProposalCard } from './ProposalCard'
 import { StreamingPlaceholder } from './placeholders'
 import type { Activity, ProposalActions } from './proposal-types'
 import { SubtaskCard, SubtaskFlatRow } from './SubtaskCard'
-import type { Attachment, Part } from './session'
+import type { Attachment, Message, Part } from './session'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCard } from './ToolCard'
 
@@ -191,4 +191,35 @@ export function MessageParts({
 	})
 	if (nested) return body
 	return <div className={styles.parts}>{body}</div>
+}
+
+/**
+ * 助手消息的终态行：取消、失败或中断（含创作端崩溃后恢复出来的占位消息）。
+ * 与确认卡的 resolution 行同一套样式：小字、可选图标、role="status"。
+ */
+export function MessageStatusLine({
+	status,
+}: {
+	status: NonNullable<Message['status']>
+}) {
+	const label =
+		status === 'cancelled'
+			? t('已取消')
+			: status === 'interrupted'
+				? t('回复已中断')
+				: t('失败')
+	return (
+		<p
+			className={styles.resolution}
+			data-tone={status === 'cancelled' ? undefined : 'error'}
+			role="status"
+		>
+			{status === 'cancelled' ? (
+				<Ban aria-hidden="true" size={14} strokeWidth={1.8} />
+			) : (
+				<CircleAlert aria-hidden="true" size={14} strokeWidth={1.8} />
+			)}
+			{label}
+		</p>
+	)
 }

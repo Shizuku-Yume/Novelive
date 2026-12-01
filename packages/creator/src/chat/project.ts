@@ -37,8 +37,9 @@ export type ProposalWorkflows = {
 		volumeId: string,
 		signal: AbortSignal,
 		proposalId: string,
+		expectedRevision: string,
 		commitApproval?: CommitApproval,
-	): Promise<ProposalJob>
+	): Promise<{ status: 'stale' } | { status: 'applied'; job: ProposalJob }>
 	watchVolumeResynthesis?(
 		volumeId: string,
 		proposalId: string,
@@ -339,18 +340,17 @@ export function projectProposals(
 						code: 'invalid_config',
 						message: '重新综合的执行器未配置',
 					}
-				const bible = await readCommittedBible(project)
-				if (bibleRevision(bible) !== payload.expectedRevision)
-					return { status: 'stale' as const }
-				const job = await workflows.resynthesizeVolume(
+				const outcome = await workflows.resynthesizeVolume(
 					payload.volumeId,
 					signal,
 					proposal.id,
+					payload.expectedRevision,
 					commitApproval,
 				)
+				if (outcome.status === 'stale') return { status: 'stale' as const }
 				return {
 					status: 'applied' as const,
-					job,
+					job: outcome.job,
 				}
 			}
 			if (payload.kind !== 'bible' && payload.kind !== 'glossary')

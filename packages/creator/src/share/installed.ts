@@ -243,8 +243,15 @@ export class InstalledPackages {
 					rm(stagedIndex, { force: true }),
 				])
 		}
+		// The update is committed: cleaning up the replaced version must not
+		// report the import as failed. Where the system offers no trash (tmpfs,
+		// some network or removable drives) the old package stays in place
+		// instead of being deleted for good.
 		for (const id of replaced) {
-			await trash(join(this.archiveDir, `${id}.novelive`))
+			const archive = join(this.archiveDir, `${id}.novelive`)
+			await trash(archive).catch((error: unknown) =>
+				console.warn(`Could not move ${archive} to the trash`, error),
+			)
 			await rm(join(this.directory, id), { recursive: true, force: true })
 		}
 		return added.map(({ workId, version }) => ({ workId, version }))

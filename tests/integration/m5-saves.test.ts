@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import {
 	mkdir,
 	mkdtemp,
+	readdir,
 	readFile,
 	rename,
 	rm,
@@ -277,6 +278,41 @@ test.each([false, true])(
 		}
 	},
 )
+
+test('keeps a committed update when the old package cannot be trashed', async () => {
+	const { userData } = await createStore()
+	const documents = join(userData, 'Documents')
+	const projectRoot = join(userData, 'project')
+	const release1 = join(userData, 'first.novelive')
+	const release2 = join(userData, 'second.novelive')
+	const scope = { level: 'series' } as const
+	const image = await capture('#123456')
+	await seedPlayerProject(projectRoot, image, image)
+	await exportProject({ projectRoot, destination: release1, scope })
+	await exportProject({ projectRoot, destination: release2, scope })
+	const library = await InstalledPackages.open(userData, documents)
+	const publish = async (_: unknown, run: () => Promise<void>) => run()
+	await library.install(release1, [], publish, async () => {})
+	const archives = join(documents, 'Novelive', '导入的作品')
+	const [oldArchive] = await readdir(archives)
+	const unsupported = new Error(
+		'Trashing on system internal mounts is not supported',
+	)
+	await expect(
+		library.install(
+			release2,
+			[{ workId: playerWorkId, installedVersion: 2, incomingVersion: 3 }],
+			publish,
+			async () => {
+				throw unsupported
+			},
+		),
+	).resolves.toEqual([{ workId: playerWorkId, version: 3 }])
+	const reopened = await InstalledPackages.open(userData, documents)
+	expect(reopened.list()).toMatchObject([{ workId: playerWorkId, version: 3 }])
+	expect(await readdir(archives)).toContain(oldArchive)
+	expect(await readdir(join(userData, 'installed-works'))).toHaveLength(2)
+})
 
 test('restores the new release sprite in time for its next expression change', async () => {
 	const { store } = await createStore()

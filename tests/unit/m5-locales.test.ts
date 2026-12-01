@@ -7,6 +7,7 @@ import {
 	readLocale,
 	sourceLocale,
 	targetLocales,
+	translationModel,
 } from '../../tools/i18n/locales'
 
 const { messages, scopes, stray } = collect()
@@ -65,5 +66,21 @@ describe('M5 locales', () => {
 		} finally {
 			await i18n.changeLanguage(sourceLocale)
 		}
+	})
+
+	it('rejects a translation model outside the whitelist before any paid call', () => {
+		// The default is whitelisted.
+		expect(translationModel({})).toBe('devin-swe-2-1')
+		// Whitelisted env override passes through.
+		expect(
+			translationModel({ NL_TRANSLATE_MODEL: 'deepseek-v4.1-flash' }),
+		).toBe('deepseek-v4.1-flash')
+		// Anything else throws before a request is ever sent.
+		expect(() =>
+			translationModel({ NL_TRANSLATE_MODEL: 'claude-opus' }),
+		).toThrow(/not on the eval whitelist/)
+		expect(() => translationModel({ NL_TRANSLATE_MODEL: 'gpt-6' })).toThrow(
+			/not on the eval whitelist/,
+		)
 	})
 })

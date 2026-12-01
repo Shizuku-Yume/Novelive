@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import ts from 'typescript'
 import { isFsError } from '../../packages/creator/src/fs-error'
+import { requireWhitelistedModels } from '../eval/lib/models'
 
 export const root = join(import.meta.dirname, '../..')
 export const localeDir = join(root, 'packages/ui/src/locales')
@@ -183,6 +184,18 @@ const guides: Record<(typeof targetLocales)[number], string> = {
 	ja: 'Japanese (ja). Use natural Japanese software UI wording: concise noun labels for buttons and headings, です/ます for full sentences, and 全角 punctuation where Japanese uses it.',
 }
 
+/**
+ * The model translation calls are made with: `NL_TRANSLATE_MODEL` or the
+ * default. Validated against the eval whitelist before anything is sent —
+ * a typo in the env var must never turn into paid calls to an unvetted
+ * model. Exported for tests.
+ */
+export function translationModel(env: { NL_TRANSLATE_MODEL?: string }): string {
+	const model = env.NL_TRANSLATE_MODEL ?? 'devin-swe-2-1'
+	requireWhitelistedModels([model], 'NL_TRANSLATE_MODEL')
+	return model
+}
+
 async function translateBatch(
 	locale: (typeof targetLocales)[number],
 	ns: string,
@@ -190,7 +203,7 @@ async function translateBatch(
 ) {
 	const base = process.env.NL_IMAGE_BASE_URL
 	const key = process.env.NL_IMAGE_API_KEY
-	const model = process.env.NL_TRANSLATE_MODEL ?? 'devin-swe-2-1'
+	const model = translationModel(process.env)
 	if (process.env.NL_REPLAY === 'strict')
 		throw new Error('Translation makes paid calls; unset NL_REPLAY=strict')
 	if (!base || !key)

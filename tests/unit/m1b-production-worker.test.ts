@@ -3,7 +3,11 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
-import { formatVersion, projectFiles } from '@novelive/format/model'
+import {
+	type ContinuityLedger,
+	formatVersion,
+	projectFiles,
+} from '@novelive/format/model'
 import * as scriptFormat from '@novelive/format/script'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -2949,6 +2953,415 @@ test('preserves valid draft ledger when review makes no script changes and ledge
 	} finally {
 		if (project.database.isOpen) project.close()
 	}
+})
+
+test('rebuilds the previous chapter ledger from an edited published script before writing the next chapter', async () => {
+	const { projectDir, workId } = await fixture()
+	using project = await Project.open(projectDir)
+	const work = await project.read(projectFiles.work('v0001', workId))
+	const [chapter1, chapter2] = work.chapterIds
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const models = await productionModels(config)
+	await project.write(projectFiles.character({ level: 'series' }, 'lin'), {
+		formatVersion,
+		entries: [
+			{
+				id: 'lin',
+				name: '林',
+				aliases: [],
+				status: 'confirmed',
+				identity: '主角',
+			},
+		],
+	})
+	await project.write(projectFiles.assetRegistry({ level: 'series' }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'lin/casual/neutral',
+				type: 'character',
+				path: 'assets/characters/lin/casual/neutral.png',
+				status: 'drawn',
+				aliases: [],
+			},
+			{
+				id: 'bridge/dusk',
+				type: 'location',
+				path: 'assets/locations/bridge/dusk.png',
+				status: 'drawn',
+				aliases: [],
+			},
+		],
+	})
+
+	const chapter1Scene = [
+		'scene 纸船',
+		'source p0001-p0001',
+		'',
+		'@show lin/casual/neutral center',
+		': 暮色中，一只纸船从桥下漂过。',
+	].join('\n')
+	const chapter2Scene =
+		'scene 灯火\nsource p0001-p0001\n\n: 桥边的灯亮了，纸船继续向前漂。'
+	const preEditFact = '纸船在暮色中继续漂流。'
+	const postEditFact = '纸船沉入了河底。'
+	const ch1Flow = writerFlow({
+		scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs: chapter1Scene }],
+		ledger: {
+			facts: [{ characterId: 'lin', chapterId: chapter1, fact: preEditFact }],
+			injuries: [],
+			openThreads: [],
+		},
+	})
+	const ch2Flow = writerFlow({
+		scenes: [{ title: '灯火', from: 'p0001', to: 'p0001', nvs: chapter2Scene }],
+	})
+	const ledgerPrompts: string[] = []
+	const chapter2Prompts: string[] = []
+	let activeChapter = chapter1
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.arrayBuffer()
+		const text = new TextDecoder().decode(body)
+		const parsed = JSON.parse(text) as {
+			tools?: { function?: { name?: string } }[]
+		}
+		const tools = (parsed.tools ?? []).map((tool) => tool.function?.name ?? '')
+		// The art director's staging runs are chapter-level: they arrive in
+		// either phase, so answer them before the chapter-specific flows. The
+		// directive inserts a real action line into the published script, so
+		// the staged scene files differ from the pre-staging draft — the
+		// ledger digest must still match for an unedited chapter.
+		if (tools.includes('submit_staging')) {
+			const lineId = text.match(/漂过。 #([0-9a-f]{4})/)?.[1]
+			return kernelSse('submit_staging', {
+				directives: lineId
+					? [
+							{
+								afterLineId: '',
+								op: 'bg',
+								args: { asset: 'bridge/dusk' },
+							},
+							{
+								afterLineId: lineId,
+								op: 'face',
+								args: { asset: 'lin/casual/neutral' },
+							},
+						]
+					: [],
+				newAssets: [],
+				merges: {},
+			})
+		}
+		const forward = (flow: typeof ch1Flow) =>
+			flow(
+				new Request(request.url, {
+					method: request.method,
+					headers: request.headers,
+					body,
+				}),
+			)
+		if (activeChapter === chapter2) {
+			if (tools.includes('submit_ledger')) {
+				// The rebuild runs over chapter 1's script; chapter 2's own close
+				// at the end of its write step is not a rebuild.
+				if (text.includes(`Chapter ${chapter1} adaptation script`))
+					ledgerPrompts.push(text)
+				return kernelSse('submit_ledger', {
+					facts: [
+						{ characterId: 'lin', chapterId: chapter1, fact: postEditFact },
+					],
+					injuries: [],
+					openThreads: [],
+				})
+			}
+			if (tools.includes('submit_plan') || tools.includes('submit_scene'))
+				chapter2Prompts.push(text)
+			return forward(ch2Flow)
+		}
+		return forward(ch1Flow)
+	}
+
+	project.tasks.registerWork({ workId, title: work.title })
+	const { worker } = chapterWorker(project, 'v0001', work, models, { fetch })
+	const queue = new ChapterScheduler(project.database, worker)
+	try {
+		queue.start(workId, [chapter1])
+		queue.confirmVisual(workId)
+		await queue.idle()
+		expect(queue.snapshot(workId).chapters[0]).toMatchObject({
+			status: 'published',
+		})
+	} finally {
+		queue.dispose()
+	}
+
+	// Publication wrote the ledger through the stage step; the digest pins
+	// the published script — staging directives and all.
+	const publishedLedger = await project.read(projectFiles.ledger(chapter1))
+	expect(publishedLedger.scriptDigest).toMatch(/^[0-9a-f]{64}$/)
+	expect(publishedLedger.narrative.facts[0]?.fact).toBe(preEditFact)
+	const sceneTexts = await Promise.all(
+		(
+			await project.read(
+				projectFiles.chapter({
+					volumeId: 'v0001',
+					workId,
+					chapterId: chapter1,
+				}),
+			)
+		).sceneIds.map((sceneId) =>
+			project
+				.readFile(
+					projectFiles.scene(
+						{ volumeId: 'v0001', workId, chapterId: chapter1 },
+						sceneId,
+					),
+				)
+				.then((content) => content.toString('utf8')),
+		),
+	)
+	// Non-empty staging landed in the published scene file: the digest this
+	// test exercises is not the pre-staging script.
+	expect(sceneTexts[0]).toContain('@bg bridge/dusk')
+	expect(sceneTexts[0]).toContain('@face lin/casual/neutral')
+
+	// An unedited chapter must not rebuild: the next input assembly makes
+	// zero ledger model calls.
+	activeChapter = chapter2
+	await worker.write({
+		workId,
+		chapterId: chapter2,
+		link: 'previous',
+		signal: new AbortController().signal,
+	})
+	expect(ledgerPrompts).toEqual([])
+	expect(chapter2Prompts.some((prompt) => prompt.includes(preEditFact))).toBe(
+		true,
+	)
+
+	// The edit ends differently: the paper boat sinks instead of drifting on.
+	// The editor writes the scene file and its history, never the ledger.
+	chapter2Prompts.length = 0
+	const editor = new ProjectEditor(project, 'v0001', workId)
+	const opened = await editor.open({ workId, chapterId: chapter1 })
+	const scene = opened.chapter.scenes[0]
+	const line = scene.nvs
+		.split('\n')
+		.find((raw) => raw.includes('纸船从桥下漂过'))
+	const lineId = line?.match(/#([0-9a-f]{4})\s*$/)?.[1]
+	expect(lineId).toBeTruthy()
+	if (!line || !lineId) throw new Error('edited line missing')
+	await editor.editLine({
+		workId,
+		chapterId: chapter1,
+		editorId: opened.editorId,
+		sceneId: scene.sceneId,
+		expectedRevision: opened.chapter.revision,
+		edit: {
+			kind: 'text',
+			lineId,
+			previous: line.trim(),
+			next: line.trim().replace('纸船从桥下漂过。', '纸船沉入了河底。'),
+		},
+	})
+	expect((await project.read(projectFiles.ledger(chapter1))).scriptDigest).toBe(
+		publishedLedger.scriptDigest,
+	)
+
+	// Chapter 2 reads the hand-off: the digest no longer matches, so the
+	// ledger is rebuilt from the edited script and the writer sees the new
+	// ending — never the pre-edit fact.
+	await worker.write({
+		workId,
+		chapterId: chapter2,
+		link: 'previous',
+		signal: new AbortController().signal,
+	})
+	expect(ledgerPrompts.length).toBe(1)
+	expect(ledgerPrompts[0]).toContain('纸船沉入了河底。')
+	const rebuilt = await project.read(projectFiles.ledger(chapter1))
+	expect(rebuilt.scriptDigest).not.toBe(publishedLedger.scriptDigest)
+	expect(rebuilt.narrative.facts[0]?.fact).toBe(postEditFact)
+	expect(chapter2Prompts.length).toBeGreaterThan(0)
+	expect(chapter2Prompts.some((prompt) => prompt.includes(postEditFact))).toBe(
+		true,
+	)
+	expect(chapter2Prompts.every((prompt) => !prompt.includes(preEditFact))).toBe(
+		true,
+	)
+
+	// The rebuilt ledger now matches the script: an unedited chapter must not
+	// rebuild again.
+	chapter2Prompts.length = 0
+	ledgerPrompts.length = 0
+	await worker.write({
+		workId,
+		chapterId: chapter2,
+		link: 'previous',
+		signal: new AbortController().signal,
+	})
+	expect(ledgerPrompts).toEqual([])
+})
+
+test('a degraded ledger rebuild fails the chapter task with the reason instead of writing without continuity', async () => {
+	const { projectDir, workId } = await fixture()
+	using project = await Project.open(projectDir)
+	const work = await project.read(projectFiles.work('v0001', workId))
+	const [chapter1, chapter2] = work.chapterIds
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const models = await productionModels(config)
+	await project.write(projectFiles.character({ level: 'series' }, 'lin'), {
+		formatVersion,
+		entries: [
+			{
+				id: 'lin',
+				name: '林',
+				aliases: [],
+				status: 'confirmed',
+				identity: '主角',
+			},
+		],
+	})
+	await project.write(projectFiles.assetRegistry({ level: 'series' }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'lin/casual/neutral',
+				type: 'character',
+				path: 'assets/characters/lin/casual/neutral.png',
+				status: 'drawn',
+				aliases: [],
+			},
+		],
+	})
+
+	const chapter1Scene = [
+		'scene 纸船',
+		'source p0001-p0001',
+		'',
+		'@show lin/casual/neutral center',
+		': 暮色中，一只纸船从桥下漂过。',
+	].join('\n')
+	const preEditFact = '纸船在暮色中继续漂流。'
+	const ch1Flow = writerFlow({
+		scenes: [{ title: '纸船', from: 'p0001', to: 'p0001', nvs: chapter1Scene }],
+		ledger: {
+			facts: [{ characterId: 'lin', chapterId: chapter1, fact: preEditFact }],
+			injuries: [],
+			openThreads: [],
+		},
+	})
+	const ch2Flow = writerFlow({
+		scenes: [
+			{
+				title: '灯火',
+				from: 'p0001',
+				to: 'p0001',
+				nvs: 'scene 灯火\nsource p0001-p0001\n\n: 桥边的灯亮了。',
+			},
+		],
+	})
+	let activeChapter = chapter1
+	let rebuildAttempts = 0
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.arrayBuffer()
+		const text = new TextDecoder().decode(body)
+		const parsed = JSON.parse(text) as {
+			tools?: { function?: { name?: string } }[]
+		}
+		const tools = (parsed.tools ?? []).map((tool) => tool.function?.name ?? '')
+		if (tools.includes('submit_staging'))
+			return kernelSse('submit_staging', {
+				directives: [],
+				newAssets: [],
+				merges: {},
+			})
+		const forward = (flow: typeof ch1Flow) =>
+			flow(
+				new Request(request.url, {
+					method: request.method,
+					headers: request.headers,
+					body,
+				}),
+			)
+		if (activeChapter === chapter2) {
+			if (tools.includes('submit_ledger')) {
+				rebuildAttempts += 1
+				return Response.json(
+					{ error: { message: 'ledger rebuild unavailable' } },
+					{ status: 400 },
+				)
+			}
+			return forward(ch2Flow)
+		}
+		return forward(ch1Flow)
+	}
+
+	project.tasks.registerWork({ workId, title: work.title })
+	const { worker } = chapterWorker(project, 'v0001', work, models, { fetch })
+	const queue = new ChapterScheduler(project.database, worker)
+	let publishedLedger: ContinuityLedger | undefined
+	try {
+		queue.start(workId, [chapter1, chapter2])
+		queue.confirmVisual(workId)
+		await queue.idle()
+		expect(queue.snapshot(workId).chapters[0]).toMatchObject({
+			status: 'published',
+		})
+		// The work pauses for first-chapter confirmation before chapter 2
+		// starts; the edit lands in that window below.
+		expect(queue.snapshot(workId).status).toBe('confirm')
+
+		publishedLedger = await project.read(projectFiles.ledger(chapter1))
+
+		const editor = new ProjectEditor(project, 'v0001', workId)
+		const opened = await editor.open({ workId, chapterId: chapter1 })
+		const scene = opened.chapter.scenes[0]
+		const line = scene.nvs
+			.split('\n')
+			.find((raw) => raw.includes('纸船从桥下漂过'))
+		const lineId = line?.match(/#([0-9a-f]{4})\s*$/)?.[1]
+		if (!line || !lineId) throw new Error('edited line missing')
+		await editor.editLine({
+			workId,
+			chapterId: chapter1,
+			editorId: opened.editorId,
+			sceneId: scene.sceneId,
+			expectedRevision: opened.chapter.revision,
+			edit: {
+				kind: 'text',
+				lineId,
+				previous: line.trim(),
+				next: line.trim().replace('纸船从桥下漂过。', '纸船沉入了河底。'),
+			},
+		})
+
+		activeChapter = chapter2
+		queue.continue(workId)
+		await queue.idle()
+		const chapter2Row = queue
+			.snapshot(workId)
+			.chapters.find((chapter) => chapter.chapterId === chapter2)
+		// The task failed through the shared failure path: the reason the
+		// rebuild degraded is the detail the creator sees, not a silent skip.
+		expect(chapter2Row?.status).not.toBe('published')
+		expect(chapter2Row?.issue?.detail).toContain('ledger rebuild unavailable')
+	} finally {
+		queue.dispose()
+	}
+	expect(rebuildAttempts).toBeGreaterThan(0)
+	// The stale ledger file is untouched and no draft of chapter 2 exists:
+	// nothing was written from missing continuity.
+	expect(await project.read(projectFiles.ledger(chapter1))).toEqual(
+		publishedLedger,
+	)
+	await expect(
+		project.readFile(`source/production/${chapter2}/draft.nvs`),
+	).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 test('an unrecoverable project surfaces as an unavailable queue entry with its reason while other works restore', async () => {

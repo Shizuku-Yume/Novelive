@@ -3,6 +3,10 @@ import { formatScript } from '@novelive/format/script'
 import { contentRevision } from '../../editor/history/storage'
 import { type ArtJob, directChapterArt } from '../../pipeline/art'
 import { playbackAssetIds } from '../../pipeline/art/plan'
+import {
+	assemblePublishedScript,
+	publishedScriptDigest,
+} from '../../pipeline/writing/ledger'
 import type { StepContext } from '../../scheduler/chapter'
 import { existing } from '../../synthesis/patch'
 import { settledChapterImageBudget } from '../../usage/spend'
@@ -137,15 +141,36 @@ export function stageStep(state: WorkerState, ctx: StepContext) {
 						}),
 					)
 				}
+				const sceneTexts: string[] = []
 				for (const { scene } of output.scenes) {
 					if (!scene.id) throw new Error('Missing compiled scene ID')
 					sceneIds.push(scene.id)
 					ctx.signal.throwIfAborted()
+					const text = formatScript([scene])
+					sceneTexts.push(text)
 					files.set(
 						projectFiles.scene(state.ref(ctx.chapterId), scene.id),
-						formatScript([scene]),
+						text,
 					)
 				}
+				// The ledger was closed on the pre-staging script, so only here —
+				// with the published scene files — can it be pinned to what they
+				// carry. Editor edits later rewrite scene files without touching
+				// the ledger, and the digest mismatch is what tells the next
+				// chapter's input assembly to rebuild the hand-off. A ledger the
+				// close never wrote stays absent: there is nothing to pin.
+				const ledgerFile = projectFiles.ledger(ctx.chapterId)
+				const closedLedger = await existing(() => project.read(ledgerFile))
+				if (closedLedger)
+					files.set(
+						ledgerFile.path,
+						encodeProjectDocument(ledgerFile, {
+							...closedLedger,
+							scriptDigest: publishedScriptDigest(
+								assemblePublishedScript(sceneTexts),
+							),
+						}),
+					)
 				for (const [path, content] of registryFiles) files.set(path, content)
 				ctx.signal.throwIfAborted()
 				const chapterFile = projectFiles.chapter(state.ref(ctx.chapterId))

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { projectFiles } from '@novelive/format/model'
+import { type ContinuityLedger, projectFiles } from '@novelive/format/model'
+import { compileScript } from '@novelive/format/script'
 import type { AgentContext, AgentEvent } from '../../agent/index.js'
 import { buildContextPack } from '../../context/index.js'
 import { withResourceLock } from '../../editor/history/storage'
@@ -13,10 +14,14 @@ import {
 	type TextConnection,
 } from '../../models/text'
 import type { WriteChapterInput } from '../../pipeline/writing'
-import { readLedger } from '../../pipeline/writing/ledger'
+import {
+	assemblePublishedScript,
+	readLedger,
+} from '../../pipeline/writing/ledger'
 import type { StepContext } from '../../scheduler/chapter'
 import { existing } from '../../synthesis/patch'
 import { usagePhase } from '../../usage'
+import { ledgerHandoff } from './ledger'
 import { productionBible } from './models'
 import type { WorkerState } from './state'
 
@@ -87,20 +92,101 @@ export async function input(
 	const preview = await existing(() =>
 		project.read(projectFiles.preview(chapterId)),
 	)
-	const paragraphs = current.paragraphIds.map((id, i) => ({
+	const paragraphs = current.paragraphIds.map((id, index) => ({
 		id,
-		text: paragraphTexts[i],
+		text: paragraphTexts[index],
 	}))
+	let sequence = 0
+	const scriptOptions = {
+		assets: (await state.art(signal).registry()).entries,
+		speakers: bible.character.map(({ id }) => id),
+		customMarks: Object.keys(settings.customMarks),
+		makeId: (size: number) =>
+			createHash('sha256')
+				.update(`${chapterId}/${++sequence}`)
+				.digest('hex')
+				.slice(0, size),
+	}
 	// The continuity hand-off is the previous chapter's ledger, never a
 	// re-read of its published ending (spec §3): the ledger is written at
 	// chapter end and carries the exact end-of-chapter stage state plus the
 	// narrative delta. Chapters without a ledger file yet — the first, or
-	// works interrupted before this pipeline — continue without one.
+	// works interrupted before this pipeline — continue without one. The
+	// ledger carries a digest of the script it was derived from: an edit of
+	// the published chapter (editor line edits and scene rewrites write only
+	// the scene files) leaves the file behind, so the hand-off is rebuilt
+	// from the current script through the same prepareLedger path instead of
+	// writing this chapter from stale continuity.
 	const previousId = work.chapterIds[work.chapterIds.indexOf(chapterId) - 1]
-	const previousLedger =
-		ctx.link === 'none' || !previousId
-			? undefined
-			: await readLedger(project, previousId)
+	let previousLedger: ContinuityLedger | undefined
+	if (ctx.link !== 'none' && previousId) {
+		const ref = state.ref(previousId)
+		const previousChapter = await project.read(projectFiles.chapter(ref))
+		// A chapter that never staged has no scene files — and no meaningful
+		// hand-off either: its ledger, when one exists, predates the scene
+		// files and can only be a draft artifact of an interrupted run.
+		if (!previousChapter.sceneIds.length) {
+			previousLedger = undefined
+		} else {
+			const sceneTexts = await Promise.all(
+				previousChapter.sceneIds.map(async (sceneId) =>
+					(await project.readFile(projectFiles.scene(ref, sceneId))).toString(
+						'utf8',
+					),
+				),
+			)
+			const published = assemblePublishedScript(sceneTexts)
+			const compiled = compileScript(published, {
+				...scriptOptions,
+				sceneIds: previousChapter.sceneIds,
+				paragraphIds: previousChapter.paragraphIds,
+			})
+			if (!compiled.ok)
+				throw new Error(
+					`Previous chapter script does not compile: ${compiled.diagnostics
+						.map(({ message }) => message)
+						.join('; ')}`,
+				)
+			// The rebuild derives from the previous chapter, so its source lines
+			// are the previous chapter's own paragraphs — never this chapter's.
+			const previousParagraphTexts = (
+				await project.readFile(projectFiles.chapterText(previousId))
+			)
+				.toString('utf8')
+				.trimEnd()
+				.split('\n\n')
+			// The narrative chain input is what closeLedger passes when the
+			// ledger is first written: the narrative of the ledger before it —
+			// the previous-previous chapter's, read straight without rebuilding.
+			// The stale ledger's own narrative already carries the pre-edit
+			// increment and must never seed the rebuild. A missing or stale
+			// grandparent ledger ends the chain exactly the way a degraded
+			// write close does by design.
+			const grandparentId =
+				work.chapterIds[work.chapterIds.indexOf(chapterId) - 2]
+			const grandparentLedger = grandparentId
+				? await readLedger(project, grandparentId)
+				: undefined
+			previousLedger = await ledgerHandoff(
+				state,
+				previousId,
+				compiled.scenes,
+				published,
+				{
+					language: work.language,
+					characterIds: bible.character.map(({ id }) => id),
+					paragraphs: previousChapter.paragraphIds.map((id, index) => ({
+						id,
+						text: previousParagraphTexts[index],
+					})),
+					...(grandparentLedger
+						? { previousNarrative: grandparentLedger.narrative }
+						: {}),
+				},
+				ctx.signal,
+			)
+		}
+	}
 	const frozenSettings = capturedRules
 		? {
 				...settings,
@@ -167,17 +253,6 @@ export async function input(
 		settings: frozenSettings,
 		proposeMarks: true,
 		preset,
-	}
-	let i = 0
-	const scriptOptions = {
-		assets: (await state.art(signal).registry()).entries,
-		speakers: bible.character.map(({ id }) => id),
-		customMarks: Object.keys(settings.customMarks),
-		makeId: (size: number) =>
-			createHash('sha256')
-				.update(`${chapterId}/${++i}`)
-				.digest('hex')
-				.slice(0, size),
 	}
 	return {
 		writeInput,

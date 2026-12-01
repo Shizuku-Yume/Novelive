@@ -172,6 +172,10 @@ export const continuityLedgerSchema = obj(
 		chapterId: entityId,
 		stage: stageStateSchema,
 		narrative: ledgerNarrativeSchema,
+		// sha256 of the published chapter script (its scene files), written
+		// by the stage step; production compares it against the current scene
+		// files before trusting the hand-off. Absent or different → rebuilt.
+		scriptDigest: opt(str()),
 	},
 	open,
 )

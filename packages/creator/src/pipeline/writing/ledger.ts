@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { arr, obj, str } from '@earendil-works/pi-schema'
 import {
 	type ContinuityLedger,
@@ -19,6 +20,22 @@ import {
 } from '../../context/index.js'
 import type { Project } from '../../project/index.js'
 import { existing } from '../../synthesis/patch/index.js'
+
+/**
+ * The published chapter script as production input assembly reads it: the
+ * scene file contents in `chapter.sceneIds` order, newline-joined. Both
+ * sides of the ledger digest — the stage step that commits the scene files
+ * and the input assembly that verifies them — assemble through this one
+ * rule so the comparison agrees by construction.
+ */
+export function assemblePublishedScript(sceneTexts: readonly string[]): string {
+	return sceneTexts.join('\n')
+}
+
+/** sha256 of the published chapter script a ledger is derived from. */
+export function publishedScriptDigest(publishedScript: string): string {
+	return createHash('sha256').update(publishedScript).digest('hex')
+}
 
 /**
  * Chapter-end continuity ledger update (spec §4.3): the stage state is derived

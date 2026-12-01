@@ -30,8 +30,20 @@ async function findManifest(directory, name) {
 	}
 }
 
+// Everything shipped: the runtime `dependencies` electron-builder copies, plus
+// the workspace packages bundled into out/ (desktop devDependencies) with
+// their whole production graph.
 async function productionPackages() {
-	const queue = [await manifestAt(join(root, 'apps/desktop'))]
+	const [desktopDir, desktop] = await manifestAt(join(root, 'apps/desktop'))
+	const bundled = Object.keys(desktop.devDependencies ?? {}).filter((name) =>
+		name.startsWith('@novelive/'),
+	)
+	const queue = [
+		[desktopDir, desktop],
+		...(await Promise.all(
+			bundled.map((name) => findManifest(desktopDir, name)),
+		)),
+	]
 	const visited = new Set()
 	const packages = []
 	for (const [directory, pkg] of queue) {

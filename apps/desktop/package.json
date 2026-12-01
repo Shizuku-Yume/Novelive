@@ -17,12 +17,14 @@
 		"postinstall": "node ../../tools/patch-sharp.mjs"
 	},
 	"dependencies": {
-		"@novelive/creator": "workspace:*",
-		"@novelive/ui": "workspace:*",
 		"electron-updater": "6.8.11",
+		"onnxruntime-node": "1.24.3",
+		"pdfjs-dist": "6.4.299",
 		"sharp": "0.35.5"
 	},
 	"devDependencies": {
+		"@novelive/creator": "workspace:*",
+		"@novelive/ui": "workspace:*",
 		"@vitejs/plugin-react": "5.1.1",
 		"electron": "45.4.1",
 		"electron-builder": "26.18.0",

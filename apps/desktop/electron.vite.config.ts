@@ -5,21 +5,21 @@ import { defineConfig } from 'electron-vite'
 const renderer = resolve(import.meta.dirname, '../../packages/ui')
 
 export default defineConfig({
+	// `dependencies` are the packages loaded from node_modules at runtime and
+	// the only ones electron-builder ships; everything else, the workspace
+	// packages included, is bundled into out/.
 	main: {
 		build: {
-			externalizeDeps: { exclude: ['@novelive/creator'] },
 			rollupOptions: {
 				input: {
 					index: 'src/main/index.ts',
 					creator: '../../packages/creator/src/entry.ts',
 				},
-				external: ['onnxruntime-node', 'sharp'],
 			},
 		},
 	},
 	preload: {
 		build: {
-			externalizeDeps: { exclude: ['@novelive/creator'] },
 			rollupOptions: { output: { format: 'cjs', entryFileNames: 'index.cjs' } },
 		},
 	},

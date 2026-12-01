@@ -9,6 +9,10 @@ fileAssociations:
 files:
   - out/**
   - "!out/licenses/**"
+  # pdf.mjs and its worker load from legacy/build; the rest of pdfjs-dist is
+  # the browser build, viewer, and typings.
+  - "!**/node_modules/pdfjs-dist/{build,web,image_decoders,types}/**"
+  - "!**/node_modules/pdfjs-dist/**/*.map"
 asar: true
 asarUnpack:
   - "**/*.node"
@@ -50,6 +54,9 @@ linux:
       to: upscale
       filter:
         - linux/upscayl-bin
+  files:
+    - "!**/node_modules/onnxruntime-node/bin/napi-v6/{darwin,win32}/**"
+    - "!**/node_modules/onnxruntime-node/bin/napi-v6/linux/arm64/**"
 win:
   icon: assets/icons/icon.ico
   target: nsis
@@ -59,6 +66,9 @@ win:
       to: upscale
       filter:
         - win32/upscayl-bin.exe
+  files:
+    - "!**/node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**"
+    - "!**/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
 nsis:
   installerIcon: assets/icons/icon.ico
   uninstallerIcon: assets/icons/icon.ico
@@ -73,5 +83,8 @@ mac:
       to: upscale
       filter:
         - darwin/upscayl-bin
+  files:
+    - "!**/node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**"
+    - "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/**"
 dmg:
   sign: false

@@ -17,7 +17,8 @@
   </p>
 
   <p>
-    <a href="#下载与安装">下载与安装</a> ·
+    <a href="#能做什么">能做什么</a> ·
+    <a href="#如何开始">如何开始</a> ·
     <a href="#核心特性">核心特性</a> ·
     <a href="#创作工作流">创作工作流</a> ·
     <a href="#技术栈">技术栈</a> ·
@@ -25,27 +26,30 @@
   </p>
 </div>
 
-读到喜欢的小说时，难免会去想那些人物站在光影里说话的样子。Novelive 想做的事很直接：把原著交进来，让 Novelive Agent 从梳理全书设定集开始，慢慢把它做成一部有立绘、背景、CG、运镜与舞台演出的视觉小说。
+读到喜欢的小说，常会想象书里的人物站在眼前说话的样子。Novelive 是一款桌面应用，想把这份想象做成点开就能玩的视觉小说：导入原著后，由 Novelive Agent 负责改编与美术制作，你只需在关键处把关。
 
-整个过程里，你只需要守住两处拍板：主视觉与主要角色定妆时确认一次气质，第一章做好后亲自点开试玩一遍。基调定下来，其余章节就在后台按卷陆续生成；哪句台词想亲手改改、哪个表情不够贴切，或者某一帧画面想推倒重来，随时进编辑器调台词、换立绘、重写单段或重绘那一张。
+## 能做什么
 
-要是你只想好好看故事，打开别人分享的 `.novelive` 作品包就行，不配任何 API Key、断着网也能直接开玩。
+有两种使用方式：
 
-内置简体中文、繁體中文、English 与日本語界面，提供浅色与深色两套主题。
+- **创作**：导入一部小说，由 Novelive Agent 改编成带立绘、背景、CG 与舞台演出的视觉小说。全程只需确认两次，完成后还能在编辑器里精修。
+- **游玩**：打开别人分享的 `.novelive` 作品包，无需配置 API Key，离线也能玩。
 
-## 下载与安装
+界面支持简体中文、繁體中文、English 与日本語，提供浅色与深色两套主题。
 
-当前版本：`0.1.0`。前往 [GitHub Releases](https://github.com/Shizuku-Yume/Novelive/releases) 下载对应系统的安装包：
+## 如何开始
 
-| 平台 | 安装包文件 | 说明 |
-| --- | --- | --- |
-| Windows（x64） | `Novelive-<version>-win-x64.exe` | NSIS 安装包 |
-| macOS（Apple Silicon） | `Novelive-<version>-mac-arm64.dmg` / `.zip` | 适用于 Apple Silicon 机型 |
-| Linux（x64） | `Novelive-<version>-linux-x86_64.AppImage` | AppImage 独立可执行文件 |
+前往 [GitHub Releases](https://github.com/Shizuku-Yume/Novelive/releases) 下载对应系统的安装包，目前提供 Windows（x64）、macOS（Apple Silicon）与 Linux（x64）版本。首次打开时，引导页会让你选择创作还是游玩。
 
-### 自动更新
+**只想看故事**：双击 `.novelive` 文件，或在应用内导入作品包，即可开始游玩。
 
-打包版应用启动后会检查 `Shizuku-Yume/Novelive` 的最新 GitHub Release。Windows（NSIS）与 Linux（AppImage）支持在应用内下载更新并在确认后重启安装；macOS（DMG）会提示打开下载链接手动更新。
+**改编自己的小说**：
+
+1. 在「设置 → 模型配置」中添加模型供应商并填写 API Key，再为各模型角色指派模型。
+2. 新建工程，导入原著（TXT、EPUB、Markdown、DOCX 或可提取文字的 PDF）。
+3. Agent 梳理完全书后会停在确认点 1，选定主视觉与主要角色造型。
+4. 第一章制作完成后停在确认点 2，试玩满意后点击「继续制作」。
+5. 其余章节在后台按卷制作。期间随时可以进编辑器精修，完成后导出为 `.novelive` 分享给别人。
 
 ## 核心特性
 

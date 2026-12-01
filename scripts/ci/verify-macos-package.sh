@@ -570,6 +570,18 @@ record_step 4 "app-licenses" "passed" "Verified LICENSE.txt, THIRD_PARTY_NOTICES
 THROWAWAY_HOME="$TEMP_ROOT/home"
 mkdir -p "$THROWAWAY_HOME/Documents"
 
+# The app wraps its data key with Electron safeStorage, which stores the
+# wrapping key in the login keychain of $HOME. The throwaway HOME has none, and
+# macOS then blocks the main process on a keychain prompt nobody can answer, so
+# the window never opens. Give that HOME an unlocked default keychain.
+THROWAWAY_KEYCHAIN="$THROWAWAY_HOME/Library/Keychains/login.keychain-db"
+mkdir -p "$(dirname "$THROWAWAY_KEYCHAIN")"
+security create-keychain -p novelive-ci "$THROWAWAY_KEYCHAIN"
+security set-keychain-settings "$THROWAWAY_KEYCHAIN"
+security unlock-keychain -p novelive-ci "$THROWAWAY_KEYCHAIN"
+HOME="$THROWAWAY_HOME" security list-keychains -d user -s "$THROWAWAY_KEYCHAIN"
+HOME="$THROWAWAY_HOME" security default-keychain -d user -s "$THROWAWAY_KEYCHAIN"
+
 export NL_REPLAY="strict"
 export NL_M5_EXECUTABLE="$APP_BINARY"
 export NL_M5_UPDATE_METADATA="$LATEST_MAC_YML"

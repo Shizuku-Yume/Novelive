@@ -148,6 +148,7 @@ pnpm --filter @novelive/desktop run package:macos
 
 ## 相关文档
 
+- [更新日志](./CHANGELOG.md)
 - [产品概述](./docs/product.md)
 - [界面与流程](./docs/ux.md)
 - [创作流水线](./docs/creation-pipeline.md)

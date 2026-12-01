@@ -212,10 +212,11 @@ const adjudicationShardSize = 20
 
 /**
  * Adjudicate the borderline candidates concurrently (one run per shard of at
- * most `adjudicationShardSize` candidates). Candidates whose verdict never
- * passes verification — or whose shard fails outright — default to keep: a
- * wrongly kept borderline entry is a bible candidate the creator can reject,
- * a wrongly dropped one is silent data loss.
+ * most `adjudicationShardSize` candidates). The result separates answered
+ * verdicts from unresolved candidates: candidates whose verdict never passed
+ * verification — or whose shard failed outright — land in `unresolved` with
+ * the failure reason, never in a fabricated keep/drop verdict. The caller
+ * excludes them from the patch and surfaces them in the volume failures.
  */
 export async function adjudicateImportance(
 	borderline: readonly ImportanceCandidate[],
@@ -234,9 +235,13 @@ export async function adjudicateImportance(
 			error?: unknown,
 		) => void
 	} = {},
-): Promise<Map<string, { keep: boolean; reason?: string }>> {
+): Promise<{
+	verdicts: Map<string, { keep: boolean; reason?: string }>
+	unresolved: { id: string; reason: string }[]
+}> {
 	const verdicts = new Map<string, { keep: boolean; reason?: string }>()
-	if (!borderline.length) return verdicts
+	const unresolved: { id: string; reason: string }[] = []
+	if (!borderline.length) return { verdicts, unresolved }
 	const shards: ImportanceCandidate[][] = []
 	for (
 		let offset = 0;
@@ -250,6 +255,7 @@ export async function adjudicateImportance(
 		ctx.signal,
 		async (shard, index) => {
 			const answered = new Set<string>()
+			let shardFailure: string | undefined
 			try {
 				const result = await runStructured(
 					{
@@ -284,20 +290,28 @@ export async function adjudicateImportance(
 							reason: verdict.reason,
 						})
 					}
+					if (result.status === 'partial')
+						shardFailure =
+							'adjudication ended partial; no verified verdict was submitted'
 				} else {
 					options.onUnitOutcome?.('degraded')
+					shardFailure =
+						result.status === 'escalated'
+							? `adjudication escalated: ${result.reason}`
+							: 'adjudication blocked by content policy'
 				}
 			} catch (error) {
 				if (isFatalRunError(error, ctx.signal)) throw error
 				options.onUnitOutcome?.('error', error)
+				shardFailure = error instanceof Error ? error.message : String(error)
 			}
 			for (const candidate of shard)
 				if (!answered.has(candidate.id))
-					verdicts.set(candidate.id, {
-						keep: true,
-						reason: 'adjudication unavailable; kept by default',
+					unresolved.push({
+						id: candidate.id,
+						reason: shardFailure ?? 'adjudication returned no verdict',
 					})
 		},
 	)
-	return verdicts
+	return { verdicts, unresolved }
 }

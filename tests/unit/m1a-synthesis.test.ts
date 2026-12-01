@@ -3507,9 +3507,10 @@ test('arcs, importance, and disambiguate degrade cleanly on transient provider e
 			reason: expect.stringContaining('watchdog'),
 		})
 
-		// 2. adjudicateImportance defaults failed shard candidates to keep: true.
+		// 2. adjudicateImportance reports failed shard candidates as unresolved
+		// with the error as their reason; it never fabricates a verdict.
 		provider.setResponses([watchdogError(), watchdogError(), watchdogError()])
-		const verdicts = await adjudicateImportance(
+		const adjudication = await adjudicateImportance(
 			[
 				{
 					id: 'new-character-bo',
@@ -3523,7 +3524,13 @@ test('arcs, importance, and disambiguate degrade cleanly on transient provider e
 			{ language: 'en', volumeId: 'v1' },
 			ctx,
 		)
-		expect(verdicts.get('new-character-bo')).toMatchObject({ keep: true })
+		expect(adjudication.verdicts.size).toBe(0)
+		expect(adjudication.unresolved).toEqual([
+			{
+				id: 'new-character-bo',
+				reason: expect.stringContaining('watchdog'),
+			},
+		])
 
 		// 3. disambiguateClusters keeps ambiguous cluster intact on transient error.
 		provider.setResponses([watchdogError(), watchdogError(), watchdogError()])
@@ -4030,13 +4037,30 @@ test('synthesizeVolume surfaces degraded disambiguation and importance adjudicat
 	await project.write(projectFiles.preview('c2'), {
 		formatVersion,
 		chapterId: 'c2',
-		summary: 'Bo waits.',
+		summary: 'Bo and Gil wait.',
 		characters: [
 			// Bo appears in 1 of 2 chapters with 1 paragraph -> borderline (0.321), triggers adjudicateImportance.
 			{
 				name: 'Bo',
 				aliases: [],
 				description: 'Borderline character',
+				paragraphIds: ['p0001'],
+			},
+			// Gil is borderline too, but the failed shard never answers for him:
+			// he must be excluded from the patch, not kept by default.
+			{
+				name: 'Gil',
+				aliases: [],
+				description: 'Unanswered borderline character',
+				paragraphIds: ['p0001'],
+			},
+			// Doctor reappears in c2: the merged Lin+Doctor cluster reaches two
+			// chapters (score 0.642) and is kept deterministically — it never enters
+			// adjudication, so the policy-blocked shard cannot hold it back.
+			{
+				name: 'Doctor',
+				aliases: ['Doctor Lin'],
+				description: 'Second appearance',
 				paragraphIds: ['p0001'],
 			},
 		],
@@ -4056,11 +4080,13 @@ test('synthesizeVolume surfaces degraded disambiguation and importance adjudicat
 		const body = await new Request(input, init).json()
 		const tools = kernelFinishTools(body)
 		const text = kernelRequestText(body)
-		if (
-			tools.includes('submit_disambiguation') ||
-			tools.includes('submit_importance_verdicts')
-		)
-			return moderationError()
+		if (tools.includes('submit_importance_verdicts')) {
+			// The shard never answers Gil: only Bo gets a verdict.
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: [{ id: 'new-character-bo', keep: true, reason: 'x' }],
+			})
+		}
+		if (tools.includes('submit_disambiguation')) return moderationError()
 		if (tools.includes('submit_entity_card')) {
 			const name = /^Entity: (.+) \(/m.exec(text)?.[1] ?? ''
 			return kernelSse('submit_entity_card', {
@@ -4092,16 +4118,134 @@ test('synthesizeVolume surfaces degraded disambiguation and importance adjudicat
 				status: 'kept-on-failure',
 			}),
 			expect.objectContaining({
-				entityId: 'v1',
-				kind: 'volume-importance',
-				status: 'failed',
-				reason: expect.stringContaining('adjudication unavailable'),
+				entityId: 'new-character-gil',
+				kind: 'importance',
+				status: 'unresolved',
+				reason: expect.stringContaining('no verdict'),
 			}),
 		]),
 	)
+	// Bo was adjudicated keep and publishes; Gil is neither kept in the patch
+	// nor silently dropped — he surfaces only in the failures above.
 	expect(result.biblePatch.map(({ entry }) => entry.id)).toEqual(
 		expect.arrayContaining(['new-character-doctor', 'new-character-bo']),
 	)
+	expect(result.biblePatch.map(({ entry }) => entry.id)).not.toContain(
+		'new-character-gil',
+	)
+	expect(await project.read(files.result)).toEqual(result)
+})
+
+test('synthesizeVolume carries candidates of a failed importance shard as unresolved instead of keeping or dropping them', async () => {
+	using project = await Project.create(root, {
+		formatVersion,
+		seriesId: 'paper',
+		title: 'Paper Sea',
+		volumeIds: ['v1'],
+	})
+	await project.write(projectFiles.volume('v1'), {
+		formatVersion,
+		volumeId: 'v1',
+		title: 'v1',
+		workIds: [workId],
+	})
+	await project.write(projectFiles.work('v1', workId), {
+		formatVersion,
+		workId,
+		title: 'v1',
+		chapterIds: ['c1', 'c2'],
+		version: 0,
+		minReaderVersion: 1,
+		appVersion: '0.1.0',
+		language: 'en',
+		settings: defaultWorkSettings(),
+	})
+	for (const chapterId of ['c1', 'c2']) {
+		await project.write(
+			projectFiles.chapter({ volumeId: 'v1', workId, chapterId }),
+			{
+				formatVersion,
+				chapterId,
+				title: chapterId,
+				sceneIds: [],
+				paragraphIds: ['p0001'],
+				cg: [],
+			},
+		)
+		await project.writeFile(
+			projectFiles.chapterText(chapterId),
+			'Ada waited at the pier.\n',
+		)
+		await new SourceIndex(project.database).importChapter(
+			project,
+			workId,
+			chapterId,
+			['p0001'],
+		)
+	}
+	await project.write(projectFiles.preview('c1'), {
+		formatVersion,
+		chapterId: 'c1',
+		summary: 'Ada appears.',
+		characters: [
+			// Ada appears in 1 of 2 chapters with 1 paragraph -> borderline
+			// (0.321); the failing shard never judges her.
+			{
+				name: 'Ada',
+				aliases: [],
+				description: 'Borderline character',
+				paragraphIds: ['p0001'],
+			},
+		],
+		locations: [],
+		timelineNotes: [],
+		foreshadowingHints: [],
+	})
+	await project.write(projectFiles.preview('c2'), {
+		formatVersion,
+		chapterId: 'c2',
+		summary: 'The pier is empty.',
+		characters: [],
+		locations: [],
+		timelineNotes: [],
+		foreshadowingHints: [],
+	})
+
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		const tools = kernelFinishTools(body)
+		if (tools.includes('submit_importance_verdicts'))
+			return new Response(
+				JSON.stringify({ error: { message: 'watchdog timeout' } }),
+				{ status: 503 },
+			)
+		if (tools.includes('submit_entity_card'))
+			throw new Error('unresolved candidates must never reach card authoring')
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		throw new Error(`unexpected request: ${tools.join(',')}`)
+	}
+
+	const result = await synthesizeVolume(project, 'v1', ['c1', 'c2'], {
+		...options,
+		fetch,
+	})
+	// Ada is neither kept in the patch nor silently dropped: the failed shard
+	// leaves her unresolved, with the shard error as the reason.
+	expect(result.failures).toEqual([
+		expect.objectContaining({
+			entityId: 'new-character-ada',
+			kind: 'importance',
+			status: 'unresolved',
+			reason: expect.stringContaining('watchdog'),
+		}),
+	])
+	expect(result.biblePatch).toEqual([])
 	expect(await project.read(files.result)).toEqual(result)
 })
 

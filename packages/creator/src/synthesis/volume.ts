@@ -264,7 +264,7 @@ export async function synthesizeVolume(
 			borderline.push(candidate)
 		}
 	}
-	const adjudicated = await adjudicateImportance(
+	const importance = await adjudicateImportance(
 		borderline,
 		progress,
 		{
@@ -276,13 +276,13 @@ export async function synthesizeVolume(
 		ctx,
 		{ concurrency, onUnitOutcome: recordVolumeUnit },
 	)
-	for (const [id, verdict] of adjudicated) decisions.set(id, verdict)
-	const unavailableImportanceCount = [...adjudicated.values()].filter(
-		(verdict) => verdict.reason?.includes('adjudication unavailable'),
-	).length
+	for (const [id, verdict] of importance.verdicts) decisions.set(id, verdict)
+	// Unanswered candidates are not a decision: they are excluded from card
+	// authoring and the applied patch, and carried with their failure reason
+	// in the volume result failures like every other degraded unit.
 	const keptSeeds = seeds.filter((seed) => {
 		const isExisting = existingEntityKeys.has(`${seed.kind}:${seed.id}`)
-		return isExisting || (decisions.get(seed.id)?.keep ?? true)
+		return isExisting || decisions.get(seed.id)?.keep === true
 	})
 	const skipped = seeds.length - keptSeeds.length
 
@@ -673,16 +673,12 @@ export async function synthesizeVolume(
 				status: 'kept-on-failure',
 				reason: verdict.reason,
 			})),
-		...(unavailableImportanceCount > 0
-			? [
-					{
-						entityId: volumeId,
-						kind: 'volume-importance',
-						status: 'failed',
-						reason: `adjudication unavailable; kept ${unavailableImportanceCount} borderline candidate(s) by default`,
-					},
-				]
-			: []),
+		...importance.unresolved.map((entry) => ({
+			entityId: entry.id,
+			kind: 'importance',
+			status: 'unresolved',
+			reason: entry.reason,
+		})),
 		...cards.failures.map((failure) => ({
 			entityId: failure.entityId,
 			kind: failure.kind,

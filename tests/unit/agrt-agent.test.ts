@@ -886,11 +886,13 @@ describe('agent kernel', () => {
 			const first = 'https://first.invalid/v1'
 			const second = 'https://second.invalid/v1'
 			const third = 'https://second.invalid/other/v1'
-			const responses = [first, second, third].map((summary) =>
-				fauxAssistantMessage(
-					fauxToolCall('submit_preview', { ...validArgs, summary }),
-					{ stopReason: 'toolUse' },
-				),
+			const routed = 'https://second.invalid/other/v1?route=fast'
+			const responses = [first, second, third, routed, 'versioned'].map(
+				(summary) =>
+					fauxAssistantMessage(
+						fauxToolCall('submit_preview', { ...validArgs, summary }),
+						{ stopReason: 'toolUse' },
+					),
 			)
 			provider.setResponses(responses)
 
@@ -906,14 +908,75 @@ describe('agent kernel', () => {
 				status: 'ok',
 				value: { summary: third },
 			})
+			// Credential params never change the identity: same endpoint reuses.
 			expect(
 				await runAt('https://SECOND.invalid:443/other/v1?api_key=example'),
 			).toMatchObject({ status: 'ok', value: { summary: third } })
 			expect(provider.state.callCount).toBe(3)
+			// Same origin+path but a routing query: a different endpoint,
+			// so the run executes again instead of reusing the third result.
+			expect(await runAt(routed)).toMatchObject({
+				status: 'ok',
+				value: { summary: routed },
+			})
+			expect(provider.state.callCount).toBe(4)
+			// Canonicalization: reordered params, added credentials, and
+			// fragment/userinfo noise still hit the same identity — no new call.
+			expect(
+				await runAt('https://second.invalid/other/v1?route=fast&key=rotated'),
+			).toMatchObject({ status: 'ok', value: { summary: routed } })
+			expect(provider.state.callCount).toBe(4)
+			// A version query on top of the routing query is yet another endpoint.
+			expect(
+				await runAt(
+					'https://second.invalid/other/v1?route=fast&version=2026-01',
+				),
+			).toMatchObject({ status: 'ok', value: { summary: 'versioned' } })
+			expect(provider.state.callCount).toBe(5)
 		} finally {
 			provider.unregister()
 			db.close()
 		}
+	})
+
+	it('modelIdentity distinguishes query routes but ignores credentials and noise', () => {
+		const model = { id: 'm', api: 'openai-completions' as never, baseUrl: '' }
+		const identity = (baseUrl: string) =>
+			journal.modelIdentity({ ...model, baseUrl })
+		// Same origin+path, different query: different endpoints.
+		expect(identity('https://relay.invalid/v1').endpoint).not.toBe(
+			identity('https://relay.invalid/v1?route=fast').endpoint,
+		)
+		expect(identity('https://relay.invalid/v1?route=fast').endpoint).not.toBe(
+			identity('https://relay.invalid/v1?route=slow').endpoint,
+		)
+		// Param order and credentials never change the identity.
+		expect(identity('https://relay.invalid/v1?a=1&b=2').endpoint).toBe(
+			identity('https://relay.invalid/v1?b=2&a=1').endpoint,
+		)
+		expect(identity('https://relay.invalid/v1?api_key=secret').endpoint).toBe(
+			identity('https://relay.invalid/v1').endpoint,
+		)
+		expect(
+			identity('https://relay.invalid/v1?route=fast&access_token=t&key=k')
+				.endpoint,
+		).toBe(identity('https://relay.invalid/v1?route=fast').endpoint)
+		// Userinfo and fragment are noise, not identity.
+		expect(identity('https://user:pw@relay.invalid/v1#frag').endpoint).toBe(
+			identity('https://relay.invalid/v1').endpoint,
+		)
+		// The input hash follows the identity: query change → different hash,
+		// credential-only change → same hash.
+		const prompt = { id: 'p', version: 1 }
+		const input = { chapter: 'ch01' }
+		const hashAt = (baseUrl: string) =>
+			journal.stableInputHash(prompt, { ...model, baseUrl }, input)
+		expect(hashAt('https://relay.invalid/v1')).not.toBe(
+			hashAt('https://relay.invalid/v1?route=fast'),
+		)
+		expect(hashAt('https://relay.invalid/v1?token=abc')).toBe(
+			hashAt('https://relay.invalid/v1'),
+		)
 	})
 
 	it('reuses journal results without replaying tools over run-local state', async () => {

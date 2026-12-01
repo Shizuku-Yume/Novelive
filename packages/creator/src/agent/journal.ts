@@ -28,16 +28,60 @@ export interface ModelIdentity {
 	endpoint: string | null
 }
 
+/** Query parameter names that carry credentials, never endpoint identity. */
+const CREDENTIAL_QUERY_PARAMS: Record<string, true> = {
+	key: true,
+	api_key: true,
+	apikey: true,
+	token: true,
+	access_token: true,
+}
+
+/**
+ * Canonical query string for endpoint identity: parameters sorted by name
+ * (then value, so duplicate names order stably), credential parameters
+ * dropped. Returns '' when nothing identifying remains.
+ */
+function canonicalQuery(url: URL): string {
+	const params = [...url.searchParams]
+		.filter(([name]) => !CREDENTIAL_QUERY_PARAMS[name.toLowerCase()])
+		.sort(([nameA, valueA], [nameB, valueB]) =>
+			nameA === nameB
+				? valueA < valueB
+					? -1
+					: valueA > valueB
+						? 1
+						: 0
+				: nameA < nameB
+					? -1
+					: 1,
+		)
+	if (params.length === 0) return ''
+	const query = new URLSearchParams()
+	for (const [name, value] of params) query.append(name, value)
+	return `?${query.toString()}`
+}
+
 /**
  * Credential-free model identity shared by run-journal hashing and
  * volume-preparation file fingerprints: model id, wire API, and normalized
- * endpoint origin + path (no userinfo, query, fragment, or trailing slash).
+ * endpoint origin + path + canonical query. Userinfo and fragment are
+ * excluded (never part of an endpoint's routing identity); the query is
+ * kept because relay deployments route or version through it
+ * (`?route=fast`, `?version=2026-01`) and two configurations that differ
+ * only there are different endpoints whose outputs must never be reused
+ * across each other. The query is canonicalized by sorting parameters so
+ * semantically identical URLs share one identity. Parameters carrying
+ * credentials — matching CREDENTIAL_QUERY_PARAMS exactly — are dropped so
+ * rotating an in-URL key never invalidates the journal.
  */
 export function modelIdentity(model: ModelIdentityInput): ModelIdentity {
 	const url = URL.parse(model.baseUrl)
 	const endpoint =
 		url && url.origin !== 'null'
-			? url.origin + (url.pathname.replace(/\/+$/, '') || '/')
+			? url.origin +
+				(url.pathname.replace(/\/+$/, '') || '/') +
+				canonicalQuery(url)
 			: null
 	return {
 		model: model.id,

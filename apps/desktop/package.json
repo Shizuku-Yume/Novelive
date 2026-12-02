@@ -2,7 +2,17 @@
 	"name": "@novelive/desktop",
 	"version": "0.1.0",
 	"description": "Novelive desktop",
+	"license": "AGPL-3.0-only",
 	"author": "Novelive",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Shizuku-Yume/Novelive.git",
+		"directory": "apps/desktop"
+	},
+	"homepage": "https://github.com/Shizuku-Yume/Novelive",
+	"bugs": {
+		"url": "https://github.com/Shizuku-Yume/Novelive/issues"
+	},
 	"updateRepository": "Shizuku-Yume/Novelive",
 	"desktopName": "novelive.desktop",
 	"private": true,

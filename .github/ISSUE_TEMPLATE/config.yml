@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability
+    url: https://github.com/Shizuku-Yume/Novelive/security/advisories/new
+    about: Report security vulnerabilities privately instead of opening a public issue.
+  - name: Documentation
+    url: https://github.com/Shizuku-Yume/Novelive/tree/main/docs
+    about: Architecture, creation pipeline, player, and .novelive work format docs.

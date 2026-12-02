@@ -5,8 +5,8 @@
 ## 用法
 
 ```sh
-# 只读加载 relay 凭据（不写入任何文件）
-set -a; source /home/shizuku/Project/Novelive/.env.local; set +a
+# 只读加载 relay 凭据（不写入任何文件，路径可用 NL_EVAL_ENV_FILE 覆盖）
+set -a; source .env.local; set +a
 
 # 跑一次评测
 pnpm eval run --label baseline --out <输出目录> \

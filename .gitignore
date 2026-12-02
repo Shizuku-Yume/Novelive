@@ -17,8 +17,13 @@ blob-report/
 
 # Local secrets & environment
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.p12
+*.pem
+*.key
+*.keystore
+*.jks
 
 # Local workflow & agent tooling
 .workflow/

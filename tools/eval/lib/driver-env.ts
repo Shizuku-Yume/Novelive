@@ -7,6 +7,8 @@
  * repository, never stdout.
  */
 import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { isFsError } from '../../../packages/creator/src/fs-error'
 
 export type RelayCredentials = {
@@ -15,7 +17,9 @@ export type RelayCredentials = {
 	apiKey: string
 }
 
-const ENV_FILE = '/home/shizuku/Project/Novelive/.env.local'
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+const ENV_FILE =
+	process.env.NL_EVAL_ENV_FILE ?? resolve(REPO_ROOT, '.env.local')
 
 function parseEnvLine(line: string): [string, string] | null {
 	const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line)

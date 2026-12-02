@@ -1,7 +1,11 @@
 <div align="center">
   <img src="./apps/desktop/assets/icons/linux/256x256.png" width="96" height="96" alt="Novelive" />
   <h1>Novelive</h1>
-  <p>让喜欢的小说在舞台上活过来，带着立绘、场景、运镜与演出点开即玩。</p>
+  <p>Turn novels into playable visual novels with character sprites, backgrounds, CGs, and stage direction, or open shared <code>.novelive</code> stories offline.</p>
+
+  <p>
+    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+  </p>
 
   <p>
     <a href="https://github.com/Shizuku-Yume/Novelive/releases">
@@ -17,117 +21,126 @@
   </p>
 
   <p>
-    <a href="#能做什么">能做什么</a> ·
-    <a href="#如何开始">如何开始</a> ·
-    <a href="#核心特性">核心特性</a> ·
-    <a href="#创作工作流">创作工作流</a> ·
-    <a href="#技术栈">技术栈</a> ·
-    <a href="#本地开发与打包">本地开发与打包</a>
+    <a href="#what-it-does">What It Does</a> ·
+    <a href="#getting-started">Getting Started</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#creation-workflow">Creation Workflow</a> ·
+    <a href="#tech-stack">Tech Stack</a> ·
+    <a href="#local-development-and-packaging">Local Development and Packaging</a>
   </p>
 </div>
 
-读到喜欢的小说，常会想象书里的人物站在眼前说话的样子。Novelive 是一款桌面应用，想把这份想象做成点开就能玩的视觉小说：导入原著后，由 Novelive Agent 负责改编与美术制作，你只需在关键处把关。
+When reading a favorite novel, it's easy to picture the characters standing right there, speaking their lines. Novelive is a desktop app built to turn that feeling into a playable visual novel. Import a book and **Novelive Agent** handles the script adaptation and artwork while you step in at two quick checkpoints, or open a shared `.novelive` package and start reading right away.
 
-## 能做什么
+## What It Does
 
-有两种使用方式：
+- **Create**: Import a novel and let Novelive Agent build out character sprites, backgrounds, CGs, scripts, and stage direction, pausing twice for your sign-off. You can refine any scene afterward in the built-in editor.
+- **Play**: Open shared `.novelive` story packages offline with no setup or API keys required.
 
-- **创作**：导入一部小说，由 Novelive Agent 改编成带立绘、背景、CG 与舞台演出的视觉小说。全程只需确认两次，完成后还能在编辑器里精修。
-- **游玩**：打开别人分享的 `.novelive` 作品包，无需配置 API Key，离线也能玩。
+The interface supports English, Simplified Chinese, Traditional Chinese, and Japanese, with Light, Dark, and System themes.
 
-界面支持简体中文、繁體中文、English 与日本語，提供浅色与深色两套主题。
+## Getting Started
 
-## 如何开始
+Download the installer for your platform from [GitHub Releases](https://github.com/Shizuku-Yume/Novelive/releases) (Windows x64, macOS Apple Silicon, or Linux x64). On first launch, the welcome screen lets you choose between **Create** and **Play**.
 
-前往 [GitHub Releases](https://github.com/Shizuku-Yume/Novelive/releases) 下载对应系统的安装包，目前提供 Windows（x64）、macOS（Apple Silicon）与 Linux（x64）版本。首次打开时，引导页会让你选择创作还是游玩。
+### Play a Story
 
-**只想看故事**：双击 `.novelive` 文件，或在应用内导入作品包，即可开始游玩。
+Double-click a `.novelive` file or import it inside the app. Novelive keeps an isolated local copy, so moving or deleting the original file won't interrupt playback.
 
-**改编自己的小说**：
+### Adapt Your Own Novel
 
-1. 在「设置 → 模型配置」中添加模型供应商并填写 API Key，再为各模型角色指派模型。
-2. 新建工程，导入原著（TXT、EPUB、Markdown、DOCX 或可提取文字的 PDF）。
-3. Agent 梳理完全书后会停在确认点 1，选定主视觉与主要角色造型。
-4. 第一章制作完成后停在确认点 2，试玩满意后点击「继续制作」。
-5. 其余章节在后台按卷制作。期间随时可以进编辑器精修，完成后导出为 `.novelive` 分享给别人。
+1. Open **Settings → Models**, add your model providers, and assign models to roles.
+2. Create a project and import your manuscript, reviewing the book info and chapter splits if needed.
+3. The agent reads through the book to build a story bible and glossary per volume, then pauses at **Checkpoint 1** for you to confirm key visuals and main character designs.
+4. Once Chapter 1 is ready, it pauses at **Checkpoint 2** so you can playtest it before clicking **Continue production**.
+5. Remaining chapters finish in the background. Edit any scene whenever you like, then export your work as a `.novelive` package.
 
-## 核心特性
+## Features
 
-### 离线游玩 `.novelive` 作品包
+### Offline `.novelive` Player
 
-- **开箱即玩**：播放器不依赖任何模型配置，支持系统文件关联双击打开或应用内导入，导入后会在本地保留独立副本，删掉原文件也不会影响游玩。
-- **PixiJS 8 演出舞台**：渲染背景、角色立绘、CG、前景、镜头运镜、粒子、遮罩与滤镜效果。
-- **丰富的文本表达**：支持对白、内心独白、旁白、字幕四种文本样式，以及作品自定义文本标记、注音（ruby）、句中停顿与文字变速。
-- **阅读与存档体验**：支持自动播放、跳过已读、历史记录回溯与跳回、隐藏界面、字号与语速调节、快存与普通存档、跨章回滚和章节目录重看。更新新版作品包时按 ID 自动迁移存档，并将旧版作品包移入回收站。
+- **Ready out of the box**: Requires no API keys or configuration. Double-click a file or import it in-app with an isolated local copy.
+- **Expressive visual stage**: Renders layered backgrounds, transparent character sprites, CGs, foregrounds, camera movement, particles, and visual filters.
+- **Rich text presentation**: Distinguishes dialogue, inner monologue, narration, and captions, with custom text styles, ruby annotations, pauses, and adjustable pacing.
+- **Comfortable reading and saves**: Includes autoplay, skip-read, backlog jump-back, hide UI, font size and speed controls, quick save, save slots, cross-chapter rollback, chapter replay, and automatic save migration when updating a package.
 
-### Novelive Agent 小说改编
+### Novelive Agent Adaptation
 
-- **多种原著格式与长篇层级**：支持导入 TXT、EPUB、Markdown、DOCX 以及可提取文字的 PDF；工程采用「系列 → 卷 → 作品 → 章节」层级，续作可以直接加入已有系列，沿用角色和世界观设定。
-- **全书理解与两处人工确认**：先逐章预览全书并按卷综合生成设定集与术语表，在**确认点 1（主视觉与主要角色造型）**和**确认点 2（第一章可玩成品试玩）**暂停等待确认；确认定调后，剩余章节按卷在后台连续制作。
-- **美术资产组织与本地高清处理**：素材按「角色 → 造型 → 表情（透明底立绘）」「地点 → 变体」与 CG 归档；应用内置基于 `upscayl-bin`（ncnn-vulkan，不依赖 CUDA）的本地放大降噪工具（默认 2K、可选 4K，提供动漫、快速、保留细节三档模型），以及基于 ONNX Runtime（U²-NetP）的本地抠图能力。
-- **剧本编辑器与对话式精修**：可以直接编辑台词、旁白、表情与文本标记，保存章节或作品级创作规则，对照原文并双向跳转，支持撤销与持久修改历史；也可以通过 Agent 对话面板或编辑器发起单场景重写（支持差异勾选）、单图重绘、修改设定集与多分支对话。
-- **队列调度与分享导出**：支持多作品排队、章节优先、立即停止与崩溃恢复，支持系统托盘后台运行与制作期间防休眠。完成的作品可按单部、整卷或整个系列导出为 `.novelive`（默认不含原文，可选附带），也可以把已导出的 `.novelive` 重新导入为工程继续编辑。
+- **Broad format support and series hierarchy**: Imports TXT, EPUB, Markdown, DOCX, and text-based PDF files. Projects follow a Series → Volume → Work → Chapter structure so sequels can share characters and worldbuilding.
+- **Full-book understanding with two stops**: Previews every chapter and builds a per-volume story bible and glossary, pausing only for main character designs and key visuals, then again for a playable Chapter 1 preview before finishing the rest in the background.
+- **Organized visual assets**: Keeps character outfits, expressions, locations, and CGs structured, with built-in local HD upscaling and background removal so character sprites sit cleanly on stage.
+- **Script editor and conversational refinement**: Edit lines, narration, expressions, and text styling directly, save writing rules, jump between the script and source text, or ask the Agent to rewrite a scene or redraw an illustration.
+- **Background production and flexible export**: Supports work queues, system tray background operation, sleep prevention, and crash recovery. Export by work, volume, or entire series as `.novelive` (source text is excluded by default, with an option to include it), and re-import exported packages anytime for editing.
 
-### 多供应商模型与用量统计
+### Models & Usage
 
-- **灵活接入供应商**：可在设置页添加多个模型供应商，支持 OpenAI 兼容、OpenAI Responses 与 Anthropic Messages 三种接口格式。
-- **目录匹配与连通性测试**：支持从供应商自动拉取模型列表、一键匹配 OpenRouter 目录补全上下文长度与识图能力，以及单模型测试。
-- **角色化分配模型**：支持为 5 个核心角色（快速、主模型、写作、视觉、图片）和 10 个细分生产角色分别指派模型。
-- **本地加密与消费透明**：API Key 仅在本机配置文件中加密保存，界面上掩码展示；用量面板按作品、制作阶段和模型统计 token 消耗与参考金额。
+- **Multiple AI providers**: Connect OpenAI-compatible, OpenAI Responses, and Anthropic providers, fetch and test models, and match model metadata automatically.
+- **Role-based assignment**: Assign different models to core creative roles or specific production steps as needed.
+- **Local key security and cost tracking**: API keys are stored encrypted locally and masked in the interface. The Usage view tracks token consumption and estimated cost per work, stage, and model.
 
-## 创作工作流
+## Creation Workflow
 
 ```mermaid
 flowchart LR
-  A["导入小说原文<br/>TXT / EPUB / MD / DOCX / PDF"] --> B["逐章预览全书<br/>按卷生成设定集与术语表"]
-  B --> C["确认点 1<br/>主视觉与主要角色造型"]
-  C --> D["制作第一章<br/>生成剧本与分镜素材"]
-  D --> E["确认点 2<br/>试玩第一章成品"]
-  E --> F["后台按卷连续制作<br/>其余章节"]
-  F --> G["编辑器精修<br/>场景重写 / 单图重绘"]
-  G --> H["导出 .novelive<br/>单部 / 整卷 / 整个系列"]
+  A["Import Book<br/>TXT / EPUB / MD / DOCX / PDF"] --> B["Full-Book Preview<br/>Per-Volume Bible & Glossary"]
+  B --> C["Checkpoint 1<br/>Key Visuals & Main Characters"]
+  C --> D["Produce Chapter 1<br/>Script & Visual Assets"]
+  D --> E["Checkpoint 2<br/>Playtest Chapter 1"]
+  E --> F["Background Production<br/>Remaining Chapters"]
+  F --> G["Editor Refinement<br/>Scene Rewrites & Redraws"]
+  G --> H["Export .novelive<br/>Work / Volume / Series"]
 ```
 
-## 技术栈
+## Tech Stack
 
-| 领域 | 使用技术 |
+| Area | Stack |
 | --- | --- |
-| 桌面宿主与构建 | Electron 45、electron-vite 6、Vite 7、electron-builder 26、electron-updater |
-| 前端界面 | React 19、TypeScript 5.9、React Router 6、CSS Modules、lucide-react、i18next / react-i18next、Fontsource（离线内置字体） |
-| 演出舞台与编辑器 | PixiJS 8（含 `pixi-filters`）、CodeMirror 6、assistant-ui、Streamdown |
-| Agent 与模型底座 | `@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`、OpenAI SDK、`js-tiktoken` |
-| 视觉与本地推理 | sharp（libvips）、`upscayl-bin`（ncnn-vulkan，内置 Real-ESRGAN Anime / AnimeVideoV3 / 4x-NMKD-YandereNeo 权重）、ONNX Runtime（`onnxruntime-node` + U²-NetP） |
-| 存储、解析与打包 | `node:sqlite`（Node 24 内置）、`yauzl` / `yazl`（流式 `.novelive` 作品包）、`pdfjs-dist` / `parse5` / `saxes` / `mdast` / `@zip.js/zip.js` |
-| 工程化与测试 | pnpm 12 Workspaces、Biome、Stylelint、Vitest、Playwright |
+| Desktop & Build | Electron 45, electron-vite 6, Vite 7, electron-builder 26, electron-updater |
+| Frontend UI | React 19, TypeScript 5.9, React Router 6, CSS Modules, lucide-react, i18next / react-i18next, Fontsource (bundled offline fonts) |
+| Stage & Editor | PixiJS 8 (`pixi-filters`), CodeMirror 6, `@assistant-ui/react`, Streamdown |
+| Agent & Model Runtime | `@earendil-works/pi-ai`, `@earendil-works/pi-agent-core`, `@earendil-works/pi-schema`, OpenAI SDK, `js-tiktoken` |
+| Vision & Local Inference | `sharp` (libvips), `upscayl-ncnn` (`ncnn-vulkan` with Real-ESRGAN Anime / AnimeVideoV3 / 4x-NMKD-YandereNeo), ONNX Runtime (`onnxruntime-node` + U²-NetP) |
+| Storage, Parsing & Packaging | `node:sqlite` (Node 24 built-in), `yauzl` / `yazl` (streaming `.novelive` packages), `pdfjs-dist` / `parse5` / `saxes` / `mdast-util-from-markdown` / `@zip.js/zip.js` |
+| Tooling & Testing | pnpm 12 Workspaces, Biome, Stylelint, Vitest, Playwright |
 
-## 本地开发与打包
+## Local Development and Packaging
 
-### 环境准备
+### Prerequisites
 
 - Node.js `24.22.3`
 - pnpm `12.21.0`
-- Linux 环境额外需要 `patchelf`（≥ `0.19`）与 `binutils`，供 `postinstall` 阶段的 `sharp` 修补脚本（`tools/patch-sharp.mjs`）使用。
+- On Linux, `patchelf` (≥ `0.19`) and `binutils` are required for `tools/patch-sharp.mjs` during `postinstall`.
 
-### 常用命令
+### Commands
 
 ```bash
-# 安装依赖
+# Install dependencies
 pnpm install --frozen-lockfile
 
-# 启动 Electron 开发模式
+# Start Electron dev mode
 pnpm dev
 
-# 构建桌面应用
+# Start browser dev mode via WebSocket bridge
+pnpm dev:web
+
+# Build the desktop app
 pnpm build
 
-# 运行类型检查、代码检查（Biome / Stylelint）与 Vitest 测试
+# Run typecheck, Biome / Stylelint, and the Vitest suite
 pnpm check
 
-# 使用离线回放模式运行检查
+# Run checks in offline replay mode
 NL_REPLAY=strict pnpm check
+
+# Build and run Playwright E2E tests
+pnpm test:e2e
+
+# Fetch local upscayl-ncnn binaries for dev if testing upscaling
+# (packaging scripts fetch them automatically)
+node tools/upscale/fetch.mjs
 ```
 
-在对应操作系统的本机环境打包原生安装包：
+Build native installers on the target OS:
 
 ```bash
 pnpm --filter @novelive/desktop run package:linux
@@ -135,29 +148,32 @@ pnpm --filter @novelive/desktop run package:windows
 pnpm --filter @novelive/desktop run package:macos
 ```
 
-### 仓库结构
+### Repository Structure
 
-| 路径 | 职责 |
+| Path | Responsibility |
 | --- | --- |
-| `apps/desktop` | Electron 桌面端主进程、IPC、托盘通知与打包配置 |
-| `packages/ui` | 共享前端界面、播放器交互与多语言文案 |
-| `packages/creator` | Novelive Agent 创作流水线、模型调度与本地视觉管线 |
-| `packages/player` | 基于 PixiJS 8 的视觉小说舞台播放器 |
-| `packages/format` | `.novelive` 作品格式、流式编解码与工程数据规范 |
-| `tools/` | 开发桥接、图标生成、模型权重拉取、打包与质量检查脚本 |
+| `apps/desktop` | Electron main process, preload, tray notifications, auto-update, and packaging config |
+| `packages/ui` | Shared React UI, player controls, and multi-language localization |
+| `packages/creator` | Novelive Agent creation pipeline, model routing, scheduling, and local vision pipeline |
+| `packages/player` | PixiJS 8 visual novel stage renderer |
+| `packages/format` | `.novelive` package format, `.nvs` script parser, and streaming codec |
+| `tools/` | Dev bridge, icon/license/upscale scripts, packaging, and evaluation tools |
 
-## 相关文档
+## Documentation
 
-- [更新日志](./CHANGELOG.md)
-- [产品概述](./docs/product.md)
-- [界面与流程](./docs/ux.md)
-- [创作流水线](./docs/creation-pipeline.md)
-- [视觉管线](./docs/visuals.md)
-- [作品格式与工程](./docs/work-format.md)
-- [设定集与术语表](./docs/bible.md)
-- [播放器](./docs/player.md)
-- [系统架构](./docs/architecture.md)
+The changelog and architecture/design documents below are currently written in Chinese:
 
-## 开源协议
+- [Changelog](./CHANGELOG.md) (Chinese)
+- [Product Overview](./docs/product.md) (Chinese)
+- [UX & Flows](./docs/ux.md) (Chinese)
+- [Creation Pipeline](./docs/creation-pipeline.md) (Chinese)
+- [Visual Pipeline](./docs/visuals.md) (Chinese)
+- [Work Format & Projects](./docs/work-format.md) (Chinese)
+- [Story Bible & Glossary](./docs/bible.md) (Chinese)
+- [Player](./docs/player.md) (Chinese)
+- [Architecture](./docs/architecture.md) (Chinese)
+- [Agent Runtime](./docs/agent-runtime.md) (Chinese)
 
-本项目基于 [GNU Affero General Public License v3.0 (GNU AGPL-3.0)](./LICENSE) 开源。
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 (GNU AGPL-3.0)](./LICENSE).

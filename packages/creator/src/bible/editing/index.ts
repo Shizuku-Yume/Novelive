@@ -45,16 +45,22 @@ async function workContext(
 	const series = await project.read(projectFiles.series)
 	const chapters = new Set<string>()
 	let selected: Work | undefined
+	// 作品的归属卷：扫描全部卷得出，与请求里的卷参数无关——
+	// 设定集页用它做缺省卷，而不是硬编码第一卷。
+	let homeVolumeId: string | undefined
 	for (const id of series.volumeIds) {
 		const volume = await project.read(projectFiles.volume(id))
 		for (const candidateId of volume.workIds) {
 			const work = await project.read(projectFiles.work(id, candidateId))
 			for (const chapterId of work.chapterIds) chapters.add(chapterId)
-			if ((!volumeId || id === volumeId) && candidateId === workId)
-				selected = work
+			if (candidateId === workId) {
+				homeVolumeId ??= id
+				if (!volumeId || id === volumeId) selected = work
+			}
 		}
 	}
-	if (selected) return { work: selected, chapters }
+	if (selected && homeVolumeId)
+		return { work: selected, chapters, homeVolumeId }
 	throw { code: 'not_found', message: '工程中找不到这部作品或卷' }
 }
 
@@ -70,7 +76,7 @@ export async function getBible(
 	project: Project,
 	input: CommandInput<'bible.get'>,
 ): Promise<CommandOutput<'bible.get'>> {
-	const { work, chapters } = await workContext(
+	const { work, chapters, homeVolumeId } = await workContext(
 		project,
 		input.workId,
 		input.volumeId,
@@ -199,6 +205,7 @@ export async function getBible(
 		glossary: bible.glossary.map(locate),
 		proposalIds,
 		proposalActions,
+		defaultVolumeId: homeVolumeId,
 	}
 }
 

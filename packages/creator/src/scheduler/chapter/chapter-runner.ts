@@ -83,10 +83,15 @@ export async function runChapter(
 			task.error_type = null
 			if (name === 'stage') {
 				host.inflight.delete(task.task_id)
-				transact(host, () => maybePublish(host, task.task_id))
+				let published: { workId: string; chapterId: string } | undefined
+				transact(host, () => {
+					published = maybePublish(host, task.task_id)
+				})
+				if (published) host.onPublish?.(published.workId, published.chapterId)
 			}
 			continue
 		}
+		let published: { workId: string; chapterId: string } | undefined
 		transact(host, () => {
 			task.attempts = 0
 			task.error_type = null
@@ -106,8 +111,9 @@ export async function runChapter(
 			if (name !== 'stage') return
 			finishChapterStage(host.db, task, result.value, host.now())
 			host.inflight.delete(task.task_id)
-			maybePublish(host, task.task_id)
+			published = maybePublish(host, task.task_id)
 		})
+		if (published) host.onPublish?.(published.workId, published.chapterId)
 	}
 }
 

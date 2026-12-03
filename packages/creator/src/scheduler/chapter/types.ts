@@ -90,6 +90,13 @@ export type SchedulerOptions = {
 	imageBudget?: (workId: string) => number | undefined
 	now?: () => number
 	onChange?: () => void
+	/**
+	 * Fired after a chapter task commits its publish transition (scene files
+	 * already written by the stage step): the runtime turns this into the
+	 * `chapter.changed` invalidation event so an open editor stops trusting
+	 * its pre-publish snapshot.
+	 */
+	onPublish?: (workId: string, chapterId: string) => void
 	/** Shared stage-level reliability policy (deadline, retry cap, retry owner). */
 	runPolicy?: Pick<RunPolicy, 'deadlineMs' | 'maxRetries' | 'retryOwner'>
 	slot?: {

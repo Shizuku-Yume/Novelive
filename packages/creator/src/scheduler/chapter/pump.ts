@@ -28,7 +28,11 @@ export function pump(host: SchedulerHost) {
 		workId,
 	)
 	for (const { task_id } of readyToPublish) {
-		transact(host, () => maybePublish(host, task_id))
+		let published: { workId: string; chapterId: string } | undefined
+		transact(host, () => {
+			published = maybePublish(host, task_id)
+		})
+		if (published) host.onPublish?.(published.workId, published.chapterId)
 		if (!host.get("SELECT 1 FROM work WHERE status = 'active'")) break
 	}
 	const active = host.get<{ work_id: string }>(

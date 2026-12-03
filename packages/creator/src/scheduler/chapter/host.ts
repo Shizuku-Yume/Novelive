@@ -17,6 +17,7 @@ export class SchedulerHost {
 	imageConcurrency: number
 	readonly now: () => number
 	readonly onChange?: () => void
+	readonly onPublish?: SchedulerOptions['onPublish']
 	readonly slot?: SchedulerOptions['slot']
 	readonly imageBudget?: SchedulerOptions['imageBudget']
 	readonly runPolicy?: SchedulerOptions['runPolicy']
@@ -34,6 +35,7 @@ export class SchedulerHost {
 		this.imageConcurrency = options.imageConcurrency ?? defaultImageConcurrency
 		this.now = options.now ?? Date.now
 		this.onChange = options.onChange
+		this.onPublish = options.onPublish
 		this.slot = options.slot
 		this.imageBudget = options.imageBudget
 		this.runPolicy = options.runPolicy

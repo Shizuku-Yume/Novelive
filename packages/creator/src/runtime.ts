@@ -7,6 +7,8 @@ import { projectFiles } from '@novelive/format/model'
 import { createProviderLimiter, type ProviderLimiter } from './agent/index'
 import { listRunsCommand, readRunCommand } from './agent/trace'
 import { getBible, openBibleProject } from './bible/editing'
+import { patchBibleEntry } from './bible/editing/patch-entry'
+import { keepStaleAsset } from './bible/staleness'
 import { EventReplay } from './chat/events'
 import { registerChat } from './chat/register'
 import {
@@ -16,13 +18,17 @@ import {
 } from './config'
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
 import { validatedEvent } from './contract/events'
+import {
+	publishBibleChanged,
+	publishChapterChanged,
+} from './events/work-events'
 import { isFsError } from './fs-error'
 import { catalogBilling } from './models/catalog/billing'
 import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
 import { registerModelCommands } from './runtime-models'
-import { listUsage } from './usage'
+import { assetUsage, listUsage } from './usage'
 import { projectSpend, type RunBudget } from './usage/spend'
 
 export type CreatorRuntimeOptions = {
@@ -140,7 +146,18 @@ export function createCreatorRuntime(
 				return {
 					project,
 					volumeId,
-					editor: new ProjectEditor(project, volumeId, workId),
+					editor: new ProjectEditor(
+						project,
+						volumeId,
+						workId,
+						(chapterId, revision, reason) =>
+							publishChapterChanged(publish, {
+								workId,
+								chapterId,
+								revision,
+								reason,
+							}),
+					),
 				}
 			}
 			throw { code: 'not_found', message: '工程中找不到这部作品' }
@@ -153,17 +170,42 @@ export function createCreatorRuntime(
 	async function revisionsFor(workId: string) {
 		const session = await editorWork(workId)
 		const { CreativeRevisions } = await import('./editor/revisions')
-		return new CreativeRevisions(session.project, workId, session.editor, {
-			rewriteScene: async (...args) =>
-				(await productionSession(workId)).rewriteScene(...args),
-			redraw: async (...args) =>
-				(await productionSession(workId)).redraw(...args),
-			adoptImage: async (...args) =>
-				(await productionSession(workId)).adoptImage(...args),
-			redo: async (...args) => (await productionSession(workId)).redo(...args),
-			imageConcurrency: async () =>
-				(await productionSession(workId)).imageConcurrency(),
-		})
+		return new CreativeRevisions(
+			session.project,
+			workId,
+			session.editor,
+			{
+				rewriteScene: async (...args) =>
+					(await productionSession(workId)).rewriteScene(...args),
+				redraw: async (...args) =>
+					(await productionSession(workId)).redraw(...args),
+				adoptImage: async (...args) =>
+					(await productionSession(workId)).adoptImage(...args),
+				redo: async (...args) =>
+					(await productionSession(workId)).redo(...args),
+				imageConcurrency: async () =>
+					(await productionSession(workId)).imageConcurrency(),
+			},
+			{
+				progress: (update) =>
+					publish({
+						scope: 'work',
+						scopeId: workId,
+						seq: 0,
+						at: new Date().toISOString(),
+						event: {
+							type: 'action.progress',
+							payload: { workId, ...update },
+						},
+					}),
+				assetReplaced: () =>
+					publishBibleChanged(publish, {
+						workId,
+						volumeId: session.volumeId,
+						reason: 'asset',
+					}),
+			},
+		)
 	}
 
 	registry.register('editor.resolveMark', async (input) => {
@@ -206,6 +248,38 @@ export function createCreatorRuntime(
 		}
 	})
 
+	registry.register('editor.pendingResults', async (input) => {
+		const { results } = await (await revisionsFor(input.workId)).pendingResults(
+			input,
+		)
+		// Candidate cache paths inside the project tree are not resource URLs:
+		// copy each into the content-addressed cache exactly like a fresh
+		// regeneration does, so the picker can display re-attached candidates.
+		const { project } = await editorWork(input.workId)
+		return {
+			results: await Promise.all(
+				results.map(async (result) => {
+					if (result.kind !== 'candidates') return result
+					return {
+						...result,
+						candidates: await Promise.all(
+							result.candidates.map(async (candidate) => {
+								const bytes = await project.readFile(candidate.cachePath)
+								const cachePath = `editor/${createHash('sha256').update(bytes).digest('hex')}${extname(candidate.cachePath)}`
+								const destination = join(cacheDir, cachePath)
+								await mkdir(dirname(destination), { recursive: true })
+								await writeFile(destination, bytes)
+								return { ...candidate, cachePath }
+							}),
+						),
+					}
+				}),
+			),
+		}
+	})
+	registry.register('editor.discardPending', async (input) =>
+		(await revisionsFor(input.workId)).discardPending(input),
+	)
 	function editorWork(workId: string) {
 		let session = editorWorks.get(workId)
 		if (!session) {
@@ -255,6 +329,9 @@ export function createCreatorRuntime(
 	registry.register('editor.editLine', async (input) =>
 		(await editorWork(input.workId)).editor.editLine(input),
 	)
+	registry.register('editor.editLines', async (input) =>
+		(await editorWork(input.workId)).editor.editLines(input),
+	)
 	registry.register('editor.undo', async (input) =>
 		(await editorWork(input.workId)).editor.undo(input),
 	)
@@ -265,6 +342,27 @@ export function createCreatorRuntime(
 		const { project } = await editorWork(input.workId)
 		const { listHistory } = await import('./editor/history')
 		return listHistory(project, input)
+	})
+	registry.register('editor.resolveHistoryAsset', async (input) => {
+		const { project } = await editorWork(input.workId)
+		// 读取面收口在两类 webp：历史归档（history/assets/…，before 缩略图）
+		// 与注册表在册的生产素材（assets/…，after 缩略图——换图条目的新图
+		// 记录的就是注册表路径）。`..`/反斜杠在词法层被拒，
+		// project.readFile 另有 realpath 围堵，符号链接逃逸无路。
+		if (!/^(?:history\/)?assets\/[a-z0-9][a-z0-9/_-]*\.webp$/.test(input.path))
+			return null
+		let bytes: Buffer
+		try {
+			bytes = await project.readFile(input.path)
+		} catch (error) {
+			if (isFsError(error, 'ENOENT')) return null
+			throw error
+		}
+		const cachePath = `editor/history/${createHash('sha256').update(bytes).digest('hex')}.webp`
+		const destination = join(cacheDir, cachePath)
+		await mkdir(dirname(destination), { recursive: true })
+		await writeFile(destination, bytes)
+		return { cachePath }
 	})
 	registry.register('editor.saveRules', async (input) => {
 		const { project, volumeId } = await editorWork(input.workId)
@@ -321,6 +419,16 @@ export function createCreatorRuntime(
 				await revisionsFor(workId),
 				{
 					limiter,
+					emitJob: (event) => {
+						const envelope: EventEnvelope = {
+							scope: 'work',
+							scopeId: workId,
+							seq: 0,
+							at: new Date().toISOString(),
+							event,
+						}
+						publish(envelope)
+					},
 					watchVolumeResynthesis: async (...args) =>
 						(await getProduction()).watchVolumeResynthesis(
 							project,
@@ -330,6 +438,16 @@ export function createCreatorRuntime(
 				},
 				async (...args) =>
 					(await getProduction()).resynthesizeVolume(project, workId, ...args),
+				{
+					chapter: (chapterId, reason) =>
+						publishChapterChanged(publish, { workId, chapterId, reason }),
+					bible: (reason, volumeId) =>
+						publishBibleChanged(publish, {
+							workId,
+							reason,
+							...(volumeId !== undefined ? { volumeId } : {}),
+						}),
+				},
 			)
 			return { chat, project }
 		} catch (error) {
@@ -386,6 +504,22 @@ export function createCreatorRuntime(
 				options.stages,
 				limiter,
 				chatReplayOptions(),
+				{
+					chapterChanged: (chapterWorkId, chapterId, reason) =>
+						// The production chapter commit does not carry the new content
+						// revision; consumers reload instead of trusting a stale hash.
+						publishChapterChanged(publish, {
+							workId: chapterWorkId,
+							chapterId,
+							reason,
+						}),
+					bibleChanged: (bibleWorkId, volumeId, reason) =>
+						publishBibleChanged(publish, {
+							workId: bibleWorkId,
+							reason,
+							...(volumeId !== undefined ? { volumeId } : {}),
+						}),
+				},
 			),
 		)
 	}
@@ -417,9 +551,45 @@ export function createCreatorRuntime(
 		(await import('./project/library')).listLibrary(dataDir),
 	)
 	registry.register('usage.list', () => listUsage(dataDir))
+	registry.register('usage.assetRefs', async (input) => {
+		const { project } = await editorWork(input.workId)
+		return assetUsage(project, input)
+	})
 	registry.register('bible.get', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
-		return await getBible(project, input)
+		const result = await getBible(project, input)
+		// 准备状态适配器（BI-1）：目前取自生产服务的存活准备对象与已开
+		// 会话快照；task 01 的持久化准备状态机落地后只需改这一段接线。
+		const productionService = production ? await production : undefined
+		const preparation = productionService
+			? await productionService.peekPreparation(input.workId)
+			: undefined
+		return {
+			...result,
+			// 运行中带上 detail（准备进度）；失败/停止也如实上报——
+			// 否则准备失败后设定集页只剩光秃秃的「暂无条目」，创作者
+			// 无从得知是去制作页重试还是继续等。
+			...(preparation !== undefined ? { preparation } : {}),
+		}
+	})
+	registry.register('bible.patch', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		const result = await patchBibleEntry(project, input)
+		publishBibleChanged(publish, {
+			workId: input.workId,
+			volumeId: input.volumeId,
+			reason: 'patch',
+		})
+		return result
+	})
+	registry.register('production.keepStaleAsset', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		const result = await keepStaleAsset(project, input)
+		publishBibleChanged(publish, {
+			workId: input.workId,
+			reason: 'keep',
+		})
+		return result
 	})
 	registry.register('agentTrace.runs', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)

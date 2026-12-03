@@ -109,6 +109,12 @@ export function startResynthesis(
 								commitPublication: () => {
 									update.run('done', proposalId)
 								},
+								notifyPublication: (publishedVolume) =>
+									host.notify?.bibleChanged(
+										workId,
+										publishedVolume,
+										'synthesis',
+									),
 							}),
 						)
 						return {

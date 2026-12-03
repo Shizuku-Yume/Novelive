@@ -57,4 +57,10 @@ export function maybePublish(host: SchedulerHost, chapterTaskId: string) {
 	) {
 		setWork(host, task.work_id, 'done', null)
 	}
+	// The publish transition is committed: scene files are final and every
+	// open surface still showing the pre-publish chapter must reload. The
+	// caller fires `host.onPublish` only after its transaction commits — a
+	// notification sent from inside the transaction body would broadcast a
+	// false invalidation if the commit failed.
+	return { workId: task.work_id, chapterId: task.ref_id }
 }

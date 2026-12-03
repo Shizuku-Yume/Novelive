@@ -102,6 +102,13 @@ export interface SynthesisOptions {
 	signal?: AbortSignal
 	fetch?: typeof globalThis.fetch
 	commitPublication?: () => void
+	/**
+	 * Fired once per committed synthesis publication (same audited commit as
+	 * `commitPublication`): the volume's bible patch is now visible and every
+	 * open surface holding bible state should reload. The production runtime
+	 * wires this to the `bible.changed` event with reason `synthesis`.
+	 */
+	notifyPublication?: (volumeId: string) => void
 }
 
 export const hash = (value: unknown) =>

@@ -1,6 +1,7 @@
 import {
 	arr,
 	bool,
+	int,
 	lit,
 	nullable,
 	obj,
@@ -148,7 +149,39 @@ export const chatMessageSchema = obj({
 	role: oneOf(['user', 'assistant']),
 	parts: arr(messagePartSchema),
 	status: opt(oneOf(['cancelled', 'failed', 'interrupted'])),
+	// Classified failure of the turn (auth/network/moderation/context-limit…):
+	// written when the terminal status is `failed`, rendered humanized in the
+	// panel with the raw text inside the details disclosure. `message` keeps
+	// the backend's localized one-liner; `detail` is the raw provider text.
+	error: opt(obj({ code: id, message: str(), detail: opt(str()) })),
 })
+
+/**
+ * State of one background workflow job started by an approved proposal
+ * (redoChapter / resynthesizeVolume). Mirrors the store projection:
+ * `pending` while the workflow runs, then its terminal outcome. `stopped`
+ * means the creator aborted the watcher or deleted the session — the honest
+ * state after a stop, since production-side cancellation cannot be confirmed
+ * from the chat service.
+ */
+export const chatJobSchema = obj({
+	proposalId: id,
+	sessionId: id,
+	jobId: id,
+	startedAt: str(),
+	status: oneOf(['pending', 'done', 'failed', 'cancelled', 'stopped']),
+	summary: opt(str()),
+})
+export type ChatJob = Static<typeof chatJobSchema>
+
+export const chatJobEventSchema = obj({
+	type: lit('chat.job'),
+	payload: obj({
+		...workTarget,
+		job: chatJobSchema,
+	}),
+})
+export type ChatJobEvent = Static<typeof chatJobEventSchema>
 
 const sessionEntry = union([
 	chatMessageSchema,
@@ -158,7 +191,14 @@ const sessionEntry = union([
 		summary: str(),
 	}),
 ])
-const session = obj({ ...sessionTarget, title: id, updatedAt: str() })
+// pendingJobs：该会话仍在进行中的工作流任务数（chat.list 专用投影）——
+// 删除非当前会话时面板也能如实警示，否则横向信息无从得知（AG-4）。
+const session = obj({
+	...sessionTarget,
+	title: id,
+	updatedAt: str(),
+	pendingJobs: opt(int({ minimum: 0 })),
+})
 const sessionSnapshot = obj({
 	session,
 	headId,
@@ -210,6 +250,14 @@ export const chatCommands = {
 	},
 	'chat.stop': {
 		input: obj({ ...sessionTarget, headId: id }),
+		output: obj({ stopped: bool() }),
+	},
+	'chat.jobs': {
+		input: obj(sessionTarget),
+		output: obj({ jobs: arr(chatJobSchema) }),
+	},
+	'chat.abortJob': {
+		input: obj({ ...sessionTarget, proposalId: id }),
 		output: obj({ stopped: bool() }),
 	},
 	'proposal.get': {

@@ -23,6 +23,12 @@ export function startPreparation(
 	language: string,
 	models: PreparationModels,
 	resumingVolume?: string,
+	/**
+	 * Fired when one volume's synthesis publication committed during
+	 * preparation — the invalidation channel that lets open bible pages drop
+	 * their preparing state per volume instead of waiting for the end.
+	 */
+	onVolumeReady?: (volumeId: string) => void,
 ): Preparation {
 	const controller = new AbortController()
 	const initialized = Promise.withResolvers<void>()
@@ -34,6 +40,10 @@ export function startPreparation(
 		ReturnType<typeof Promise.withResolvers<void>>
 	>()
 	const blocked = new Map<string, string>()
+	// Volume id → its works, captured while scanning the series: synthesis
+	// publications are series-wide state, but invalidation is work-scoped, so
+	// the notify hook fans out one event per work of the published volume.
+	const volumeWorks = new Map<string, string[]>()
 	host.loading++
 	host.publishBusy()
 	let failure: unknown
@@ -43,6 +53,7 @@ export function startPreparation(
 		let missingDigest: string | undefined
 		for (const volumeId of series.volumeIds) {
 			const volume = await project.read(projectFiles.volume(volumeId))
+			volumeWorks.set(volumeId, [...volume.workIds])
 			for (const workId of volume.workIds) {
 				const work = await project.read(projectFiles.work(volumeId, workId))
 				if (
@@ -77,6 +88,10 @@ export function startPreparation(
 			fetch: createReplayFetch(host.productionReplay(project)),
 			signal: controller.signal,
 			concurrency: await host.config.resolveTextConcurrency(),
+			notifyPublication: (publishedVolume) => {
+				for (const workId of volumeWorks.get(publishedVolume) ?? [])
+					host.notify?.bibleChanged(workId, publishedVolume, 'synthesis')
+			},
 			skipVolume: async (volumeId) => {
 				if (!volumes.has(volumeId)) return true
 				const volume = await project.read(projectFiles.volume(volumeId))
@@ -90,6 +105,7 @@ export function startPreparation(
 			},
 			onReady: async (volumeId) => {
 				volumes.get(volumeId)?.resolve()
+				onVolumeReady?.(volumeId)
 				const volume = await project.read(projectFiles.volume(volumeId))
 				for (const id of volume.workIds) {
 					await remember(host, id, root)

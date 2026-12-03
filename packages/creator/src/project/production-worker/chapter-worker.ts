@@ -1,4 +1,5 @@
 import type { Work } from '@novelive/format/model'
+import type { AgentEvent } from '../../agent/index.js'
 import { ArtProduction } from '../../pipeline/art'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
 import type { ProductionWorker } from '../../scheduler/chapter'
@@ -91,7 +92,8 @@ export function chapterWorker(
 				instruction: string
 			},
 			signal: AbortSignal,
-		) => rewriteScene(state, chapterId, scene, signal),
+			events?: (event: AgentEvent) => void,
+		) => rewriteScene(state, chapterId, scene, signal, events),
 		redraw: (
 			assetId: string,
 			target: { path: string; instruction?: string },

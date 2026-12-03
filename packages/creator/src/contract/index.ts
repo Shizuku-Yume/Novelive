@@ -25,7 +25,13 @@ import { agentTraceCommands } from './agent-trace'
 import { chatCommands } from './chat'
 import { editorCommands } from './editor'
 import { importErrorCodes } from './errors'
-import { chatMessageEventSchema } from './events'
+import {
+	actionProgressEventSchema,
+	bibleChangedEventSchema,
+	chapterChangedEventSchema,
+	chatJobEventSchema,
+	chatMessageEventSchema,
+} from './events'
 import { importCommands } from './import'
 import type { DesktopProgressApi } from './player-progress'
 import {
@@ -90,9 +96,13 @@ const envelope = obj({
 	at: str(),
 	event: union([
 		chatMessageEventSchema,
+		chatJobEventSchema,
 		productionSnapshotEventSchema,
 		productionQueueEventSchema,
 		productionChapterRecordEventSchema,
+		chapterChangedEventSchema,
+		actionProgressEventSchema,
+		bibleChangedEventSchema,
 	]),
 })
 const error = obj({
@@ -111,6 +121,7 @@ const error = obj({
 		'stale_revision',
 		'unpublished',
 		'cancelled',
+		'validation',
 		'creator_down',
 		'internal',
 		...importErrorCodes,
@@ -387,6 +398,8 @@ export interface Novelive {
 			done(): Promise<void>
 		}
 		appState(): Promise<HostState>
+		/** Reveals a project file in the OS file manager (desktop only). */
+		revealPath?(target: { root: string; path: string }): Promise<void>
 		openLogDir(): Promise<void>
 		restartCreator(): Promise<void>
 	}

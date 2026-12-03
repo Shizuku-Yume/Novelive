@@ -110,6 +110,12 @@ export async function open(
 					work.language,
 					currentModels,
 					resuming ? volumeId : undefined,
+					(volumeReady) =>
+						// Preparation streams bible entries per volume: every committed
+						// synthesis batch already fired `synthesis`; finishing the volume
+						// (or the whole preparation) invalidates again so surfaces drop
+						// their preparing banner and reload the final state.
+						host.notify?.bibleChanged(workId, volumeReady, 'preparation'),
 				)
 				host.preparations.set(project.root, preparation)
 			}
@@ -320,6 +326,8 @@ export async function open(
 			imageConcurrency: models.image.concurrency,
 			imageBudget: (id) => chapterImageBudget(data, id, host.currentBudget()),
 			onChange: emit,
+			onPublish: (publishedWorkId, chapterId) =>
+				host.notify?.chapterChanged(publishedWorkId, chapterId, 'republish'),
 			slot: {
 				workId,
 				granted: () => host.workQueue.granted(workId),
@@ -505,6 +513,7 @@ export async function open(
 				.then(
 					() => {
 						preparationState = undefined
+						host.notify?.bibleChanged(workId, undefined, 'preparation')
 					},
 					(error: unknown) => {
 						preparationState = {

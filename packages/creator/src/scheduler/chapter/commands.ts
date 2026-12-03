@@ -189,26 +189,40 @@ export function retryChapter(
 		workId,
 		chapterId,
 	)
-	if (task) {
-		transact(host, () => {
-			host.exec(
-				`UPDATE task SET status = 'queued', attempts = 0, desensitized = 0, error_type = NULL,
+	if (!task) {
+		// TR-4 诚实约束：只有真正失败的章节（needs_attention）能重跑。
+		// 静默成功会让界面翻过来说「已重新排队」而实际上什么都没有发生——
+		// 章节已经做完、正在制作或从未入队时，必须如实报错。
+		const existing = host.get<TaskRow>(
+			"SELECT * FROM task WHERE work_id = ? AND kind = 'chapter' AND ref_id = ?",
+			workId,
+			chapterId,
+		)
+		if (!existing)
+			throw { code: 'not_found', message: '制作队列中找不到这一章' }
+		throw {
+			code: 'invalid_config',
+			message: '这一章不在可重跑状态，请刷新后再试',
+		}
+	}
+	transact(host, () => {
+		host.exec(
+			`UPDATE task SET status = 'queued', attempts = 0, desensitized = 0, error_type = NULL,
 				priority = (SELECT MAX(priority) + 1 FROM task WHERE work_id = ? AND kind = 'chapter')
 				WHERE task_id = ?`,
-				workId,
-				task.task_id,
-			)
-			host.exec(
-				'UPDATE chapter SET flagged = 0 WHERE work_id = ? AND chapter_id = ?',
-				workId,
-				chapterId,
-			)
-			if (pauseReason(host, workId) === 'chapter_failed') {
-				resumeWork(host, workId)
-			}
-		})
-		pump(host)
-	}
+			workId,
+			task.task_id,
+		)
+		host.exec(
+			'UPDATE chapter SET flagged = 0 WHERE work_id = ? AND chapter_id = ?',
+			workId,
+			chapterId,
+		)
+		if (pauseReason(host, workId) === 'chapter_failed') {
+			resumeWork(host, workId)
+		}
+	})
+	pump(host)
 	return snapshot(host, workId)
 }
 

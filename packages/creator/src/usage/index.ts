@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Usage } from '@earendil-works/pi-ai'
 import { projectFiles } from '@novelive/format/model'
+import { parseScript } from '@novelive/format/script'
 import type { TextSlot } from '../config/schema'
 import type { CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
@@ -212,4 +213,63 @@ async function projectUsage(directory: string) {
 		}
 	}
 	return result
+}
+
+/**
+ * Reference scan of one asset key across the work's published chapters:
+ * every scene whose compiled script mentions the asset in a stage direction
+ * counts once per chapter it appears in. Powers the cascade warning of the
+ * shared regenerate flow — a redrawn base image is re-rendered everywhere
+ * it is referenced, so the creator deserves the blast radius up front.
+ */
+export async function assetUsage(
+	project: Project,
+	input: { workId: string; assetId: string },
+): Promise<CommandOutput<'usage.assetRefs'>> {
+	const series = await project.read(projectFiles.series)
+	let scanVolume: string | undefined
+	for (const candidate of series.volumeIds) {
+		const volume = await project.read(projectFiles.volume(candidate))
+		if (volume.workIds.includes(input.workId)) {
+			scanVolume = candidate
+			break
+		}
+	}
+	if (scanVolume === undefined)
+		throw { code: 'not_found', message: '工程中找不到这部作品' }
+	const volumeId = scanVolume
+	const work = await project.read(projectFiles.work(volumeId, input.workId))
+	let sceneCount = 0
+	let chapterCount = 0
+	let firstChapterIndex: number | undefined
+	for (const [index, chapterId] of work.chapterIds.entries()) {
+		const ref = { volumeId, workId: input.workId, chapterId }
+		const chapter = await project
+			.read(projectFiles.chapter(ref))
+			.catch(() => undefined)
+		if (!chapter) continue
+		let scenes = 0
+		for (const sceneId of chapter.sceneIds) {
+			const source = await project
+				.readFile(projectFiles.scene(ref, sceneId))
+				.then((buffer) => buffer.toString())
+				.catch(() => undefined)
+			if (source === undefined) continue
+			const hit = parseScript(source).scenes.some((scene) =>
+				scene.lines.some(
+					(line) => line.type === 'action' && line.args.asset === input.assetId,
+				),
+			)
+			if (hit) scenes += 1
+		}
+		if (!scenes) continue
+		sceneCount += scenes
+		chapterCount += 1
+		if (firstChapterIndex === undefined) firstChapterIndex = index + 1
+	}
+	return {
+		sceneCount,
+		chapterCount,
+		...(firstChapterIndex !== undefined ? { firstChapterIndex } : {}),
+	}
 }

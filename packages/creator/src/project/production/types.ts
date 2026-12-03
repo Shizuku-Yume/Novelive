@@ -1,6 +1,6 @@
 import type { ImageJobResult } from '@novelive/format/model'
 import type { Scene } from '@novelive/format/script'
-import type { ProviderLimiter } from '../../agent/index.js'
+import type { AgentEvent, ProviderLimiter } from '../../agent/index.js'
 import type { CommitApproval, JobOutcome } from '../../chat/tools'
 import type { ConfigStore } from '../../config'
 import type { CommandInput, EventEnvelope } from '../../contract'
@@ -11,6 +11,26 @@ import type { ChapterScheduler } from '../../scheduler/chapter'
 import type { WorkQueue } from '../../scheduler/work-queue'
 import type { RunBudget } from '../../usage/spend'
 import type { Project } from '../index'
+
+/**
+ * Work-scoped invalidation notifications (polish2612 contract §A): the
+ * runtime wires these to the chapter.changed/bible.changed publish helpers
+ * so production commit points (chapter republish, synthesis batch commit,
+ * preparation end) invalidate open editor/bible surfaces without production
+ * importing the event envelope shapes itself.
+ */
+export interface ProductionNotify {
+	chapterChanged(
+		workId: string,
+		chapterId: string,
+		reason: 'redo' | 'republish',
+	): void
+	bibleChanged(
+		workId: string,
+		volumeId: string | undefined,
+		reason: 'synthesis' | 'preparation',
+	): void
+}
 
 /**
  * Shared production types leaf. Every module inside production/ — and the
@@ -73,6 +93,7 @@ export interface ProductionSession {
 		chapterId: string,
 		scene: { sourceIds: readonly string[]; nvs: string; instruction: string },
 		signal: AbortSignal,
+		events?: (event: AgentEvent) => void,
 	): Promise<Scene>
 	redraw(
 		assetId: string,
@@ -112,6 +133,7 @@ export interface ProductionHost {
 	readonly budget: RunBudget | (() => RunBudget | undefined) | undefined
 	readonly stages: readonly ProductionStage[] | undefined
 	readonly publish: (event: EventEnvelope) => void
+	readonly notify?: ProductionNotify
 	readonly active: (busy: boolean) => void
 
 	// Mutable state

@@ -1,4 +1,4 @@
-import { arr, obj, oneOf, str } from '@earendil-works/pi-schema'
+import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
 import { productionUsageSchema } from '../contract/queue'
 
 // 用量统计里读不了的工程只报机器原因：UI 按枚举本地化，
@@ -15,6 +15,17 @@ export const usageCommands = {
 			unreadableProjects: arr(
 				obj({ projectId: str(), reason: oneOf(unreadableProjectReasons) }),
 			),
+		}),
+	},
+	// Asset reference scan of published chapters: how many scenes of how
+	// many chapters use one asset key. Powers the cascade warning of the
+	// shared regenerate flow (base images referenced in many places).
+	'usage.assetRefs': {
+		input: obj({ workId: str(), assetId: str() }),
+		output: obj({
+			sceneCount: int({ minimum: 0 }),
+			chapterCount: int({ minimum: 0 }),
+			firstChapterIndex: opt(int({ minimum: 1 })),
 		}),
 	},
 }

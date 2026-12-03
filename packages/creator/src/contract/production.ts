@@ -198,6 +198,17 @@ export const productionCommands = {
 		input: obj(chapter),
 		output: productionSnapshotSchema,
 	},
+	// 保留一张过期图片：创作者确认它继续可用，状态回到已画。
+	// scope 'cascade' 时连带同一角色的表情差分/地点变体一起保留；
+	// 返回所有被保留的素材 ID。
+	'production.keepStaleAsset': {
+		input: obj({
+			...work,
+			assetId,
+			scope: oneOf(['asset', 'cascade']),
+		}),
+		output: obj({ assetIds: arr(str(), { minItems: 1 }) }),
+	},
 }
 
 export const productionSnapshotEventSchema = obj({

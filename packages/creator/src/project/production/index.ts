@@ -39,6 +39,7 @@ export function createProduction(
 	stages?: readonly ProductionStage[],
 	limiter?: ProviderLimiter,
 	resynthesisReplay?: ReplayOptions,
+	notify?: ProductionHost['notify'],
 ) {
 	// A getter form lets test harnesses install or replace the budget after
 	// startup (the e2e harness sets it over IPC once the app is ready);
@@ -54,6 +55,7 @@ export function createProduction(
 		budget,
 		stages,
 		publish,
+		notify,
 		active,
 		sessions: new Map(),
 		settingsRefreshers: new Set(),
@@ -149,6 +151,34 @@ export function createProduction(
 			remember(host, workId, directory),
 		forget: (workId: string) => forget(host, workId),
 		get: (workId: string) => get(host, workId),
+		// Read-only preparation probe for surfaces outside production (the
+		// bible page): reports whether a preparation is in flight for the
+		// work's project — without opening a session, which would start
+		// preparation as a side effect. A live session's snapshot state
+		// refines the result when the session is already open.
+		async peekPreparation(
+			workId: string,
+		): Promise<{ running: boolean; detail?: string } | undefined> {
+			const root = await readBinding(host, workId)
+			if (!root) return undefined
+			if (host.preparations.has(root)) return { running: true }
+			const session = host.sessions.get(workId)
+			if (!session) return undefined
+			// The sessions map stores open-promises; `race` against an
+			// already-resolved sentinel so only a settled session contributes
+			// (microtask ordering: a settled session's continuation is queued
+			// first and wins the race).
+			const settled = await Promise.race([
+				session.then(
+					(value) => value.snapshot().preparation,
+					() => undefined,
+				),
+				Promise.resolve('opening' as const),
+			])
+			if (!settled || settled === 'opening') return undefined
+			if (settled.status === 'running') return { running: true }
+			return { running: false, detail: settled.error.message }
+		},
 		resynthesizeVolume: (
 			...args: [
 				Project,

@@ -1,5 +1,7 @@
 import {
+	bool,
 	compile,
+	int,
 	lit,
 	obj,
 	oneOf,
@@ -9,7 +11,10 @@ import {
 	str,
 } from '@earendil-works/pi-schema'
 import { entityId } from '@novelive/format/model'
-import { chatMessageSchema } from './chat'
+import { chatJobEventSchema, chatMessageSchema } from './chat'
+
+export { chatJobEventSchema } from './chat'
+
 import {
 	productionChapterRecordEvent,
 	productionChapterRecordEventSchema,
@@ -37,17 +42,94 @@ export const chatMessageEventSchema = obj({
 		message: chatMessageSchema,
 		status: oneOf(['streaming', 'done', 'cancelled', 'failed']),
 		title: opt(id),
+		// The parent user row when the turn started with a fresh message:
+		// regular sends travel over optimistic echo + a full snapshot refetch,
+		// but workflow-job results are injected purely in the background — an
+		// open panel never learns the user row any other way, and the assistant
+		// message's parentId would dangle, keeping the report invisible.
+		user: opt(chatMessageSchema),
 	}),
 })
 export type ChatMessageEvent = Static<typeof chatMessageEventSchema>
 export const chatMessageEvent = compile(chatMessageEventSchema)
+/**
+ * Work-scoped invalidation events: every write path that mutates chapter or
+ * bible state publishes one of these so open surfaces (editor, bible page)
+ * reload instead of going stale. `reason` names the write path for
+ * diagnostics; consumers only need the kind.
+ */
+export const chapterChangedEventSchema = obj({
+	type: lit('chapter.changed'),
+	payload: obj({
+		workId: entityId,
+		chapterId: entityId,
+		revision: opt(str()),
+		reason: oneOf([
+			'edit',
+			'undo',
+			'rewrite',
+			'redo',
+			'republish',
+			'proposal',
+			'history',
+		]),
+	}),
+})
+export type ChapterChangedEvent = Static<typeof chapterChangedEventSchema>
+export const chapterChangedEvent = compile(chapterChangedEventSchema)
+
+export const bibleChangedEventSchema = obj({
+	type: lit('bible.changed'),
+	payload: obj({
+		workId: entityId,
+		volumeId: opt(entityId),
+		reason: oneOf([
+			'proposal',
+			'synthesis',
+			'patch',
+			'asset',
+			'keep',
+			'preparation',
+		]),
+	}),
+})
+export type BibleChangedEvent = Static<typeof bibleChangedEventSchema>
+export const bibleChangedEvent = compile(bibleChangedEventSchema)
+export const chatJobEvent = compile(chatJobEventSchema)
+
+/**
+ * Live progress of one interactive long action (scene rewrite, image
+ * regeneration): turns/tokens stream from the writer run journal's request
+ * events while the action is in flight. `actionId` ties one command call to
+ * its progress frames; `startedAt` lets the UI render honest elapsed time.
+ * `done` marks the action's terminal frame (success, failure or cancel):
+ * surfaces use it to re-fetch persisted results the moment they exist.
+ */
+export const actionProgressEventSchema = obj({
+	type: lit('action.progress'),
+	payload: obj({
+		workId: entityId,
+		actionId: str({ minLength: 1 }),
+		kind: oneOf(['rewrite', 'regenerate']),
+		turns: int({ minimum: 0 }),
+		tokens: int({ minimum: 0 }),
+		startedAt: str({ minLength: 1 }),
+		done: opt(bool()),
+	}),
+})
+export type ActionProgressEvent = Static<typeof actionProgressEventSchema>
+export const actionProgressEvent = compile(actionProgressEventSchema)
 
 const productionSnapshotEventCompiled = compile(productionSnapshotEventSchema)
 
 export const eventSchemas = {
 	'chat.message': chatMessageEventSchema,
+	'chat.job': chatJobEventSchema,
 	'production.snapshot': productionSnapshotEventSchema,
+	'chapter.changed': chapterChangedEventSchema,
+	'bible.changed': bibleChangedEventSchema,
 	'production.queue': productionQueueEventSchema,
+	'action.progress': actionProgressEventSchema,
 	'production.chapterRecord': productionChapterRecordEventSchema,
 } as const satisfies Record<string, Schema>
 
@@ -55,7 +137,11 @@ export type EventKind = keyof typeof eventSchemas
 
 const validators = {
 	'chat.message': chatMessageEvent,
+	'chat.job': chatJobEvent,
 	'production.snapshot': productionSnapshotEventCompiled,
+	'chapter.changed': chapterChangedEvent,
+	'action.progress': actionProgressEvent,
+	'bible.changed': bibleChangedEvent,
 	'production.queue': productionQueueEvent,
 	'production.chapterRecord': productionChapterRecordEvent,
 } as const

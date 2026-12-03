@@ -745,5 +745,8 @@ export async function synthesizeVolume(
 			return options.commitPublication
 		},
 	)
+	// 失效通知必须在审计写批次落盘之后发出：在事务回调里发布会让界面
+	// 读到提交前的旧文件。此处补丁文件已物化，open 的设定页重读即见新条目。
+	options.notifyPublication?.(volumeId)
 	return result
 }

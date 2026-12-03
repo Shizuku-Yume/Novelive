@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 11
+export const projectDatabaseVersion = 12
 
 const checkpointTables = (stages: string) =>
 	[
@@ -203,6 +203,16 @@ const schema = `
 		next TEXT CHECK (json_valid(next))
 	) STRICT;
 	CREATE INDEX history_work_date ON history(work_id, at);
+	CREATE TABLE pending_action (
+		pending_id TEXT PRIMARY KEY,
+		work_id TEXT NOT NULL REFERENCES work(work_id),
+		kind TEXT NOT NULL CHECK (kind IN ('rewrite','candidates')),
+		chapter_id TEXT, scene_id TEXT, asset_id TEXT,
+		instruction TEXT,
+		payload TEXT NOT NULL CHECK (json_valid(payload)),
+		created_at INTEGER NOT NULL
+	) STRICT;
+	CREATE INDEX pending_action_work ON pending_action(work_id, kind);
 	CREATE VIRTUAL TABLE source_paragraph USING fts5(
 		text,
 		work_id UNINDEXED,
@@ -440,6 +450,25 @@ const migrations: readonly Migration[] = [
 				END)
 			WHERE error_type IS NOT NULL
 				AND COALESCE(json_extract(meta, '$.errorKind'), '') = ''`,
+		],
+	},
+	{
+		// Pending results of interactive long actions (rewrite proposals and
+		// image candidate sets the creator has not applied or discarded yet).
+		// The backing files live in the project tree; this table tracks what
+		// is still unhandled so surfaces can re-attach after navigation.
+		version: 12,
+		statements: [
+			`CREATE TABLE pending_action (
+				pending_id TEXT PRIMARY KEY,
+				work_id TEXT NOT NULL REFERENCES work(work_id),
+				kind TEXT NOT NULL CHECK (kind IN ('rewrite','candidates')),
+				chapter_id TEXT, scene_id TEXT, asset_id TEXT,
+				instruction TEXT,
+				payload TEXT NOT NULL CHECK (json_valid(payload)),
+				created_at INTEGER NOT NULL
+			) STRICT`,
+			'CREATE INDEX pending_action_work ON pending_action(work_id, kind)',
 		],
 	},
 ]

@@ -111,6 +111,7 @@ export async function runImage(
 			reason = 'portrait_framing'
 		}
 	}
+	const published: { workId: string; chapterId: string }[] = []
 	transact(host, () => {
 		settleImage(
 			host,
@@ -119,6 +120,7 @@ export async function runImage(
 			'issue' in outcome ? outcome.issue : undefined,
 			outcome.status === 'placeholder' ? (reason ?? outcome.reason) : reason,
 			errorKind,
+			published,
 		)
 		if (outcome.status === 'needs_attention' && outcome.candidates?.length)
 			host.exec(
@@ -128,6 +130,10 @@ export async function runImage(
 			)
 		host.inflight.delete(task.task_id)
 	})
+	// chapter.changed only after the commit: firing inside the transaction
+	// body would broadcast a false invalidation if the commit failed.
+	for (const target of published)
+		host.onPublish?.(target.workId, target.chapterId)
 }
 
 function settleImage(
@@ -141,6 +147,7 @@ function settleImage(
 		| 'reasoning_limit'
 		| 'portrait_framing',
 	errorKind?: IssueKind,
+	published: { workId: string; chapterId: string }[] = [],
 ) {
 	const terminal = outcome === 'unsupported' || outcome === 'needs_attention'
 	const assetStatus = outcome === 'unsupported' ? 'failed' : outcome
@@ -191,7 +198,8 @@ function settleImage(
 	)
 	for (const { task_id } of dependents) {
 		flagFromImage(host.db, task_id, task.work_id, outcome)
-		maybePublish(host, task_id)
+		const target = maybePublish(host, task_id)
+		if (target) published.push(target)
 	}
 	if (outcome === 'unsupported') {
 		const workRow = work(host, task.work_id)

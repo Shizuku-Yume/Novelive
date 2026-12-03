@@ -1,4 +1,5 @@
 import { compileScript } from '@novelive/format/script'
+import type { AgentEvent } from '../../agent/index.js'
 import { writeOneScene } from '../../pipeline/writing'
 import { ProductionTaskError } from '../../scheduler/chapter'
 import { existing } from '../../synthesis/patch'
@@ -19,6 +20,7 @@ export function rewriteScene(
 	chapterId: string,
 	scene: { sourceIds: readonly string[]; nvs: string; instruction: string },
 	signal: AbortSignal,
+	events?: (event: AgentEvent) => void,
 ) {
 	const { project, work, models, fetch } = state
 	return withUsage(project, work.workId, 'write', () =>
@@ -83,6 +85,7 @@ export function rewriteScene(
 					signal,
 					fetch,
 					db: project.database,
+					...(events ? { events } : {}),
 				},
 			)
 			signal.throwIfAborted()

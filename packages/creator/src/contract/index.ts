@@ -14,6 +14,7 @@ import {
 	str,
 	union,
 } from '@earendil-works/pi-schema'
+import { workSettingsSchema } from '@novelive/format/model'
 import {
 	configErrorSchema,
 	configUpdateSchema,
@@ -25,7 +26,11 @@ import { agentTraceCommands } from './agent-trace'
 import { chatCommands } from './chat'
 import { editorCommands } from './editor'
 import { importErrorCodes } from './errors'
-import { chatMessageEventSchema } from './events'
+import {
+	chatMessageEventSchema,
+	importProgressEventSchema,
+	libraryChangedEventSchema,
+} from './events'
 import { importCommands } from './import'
 import type { DesktopProgressApi } from './player-progress'
 import {
@@ -44,6 +49,7 @@ export {
 	validateReplacementRegex,
 } from '../config/replacements'
 export {
+	type ConfigError,
 	type ConfigErrorReason,
 	type ConfigUpdate,
 	configErrorReasons,
@@ -93,6 +99,8 @@ const envelope = obj({
 		productionSnapshotEventSchema,
 		productionQueueEventSchema,
 		productionChapterRecordEventSchema,
+		importProgressEventSchema,
+		libraryChangedEventSchema,
 	]),
 })
 const error = obj({
@@ -149,9 +157,58 @@ export const commands = {
 							volumeIndex: int({ minimum: 1 }),
 						}),
 					),
+					reviewPending: bool(),
+					imported: bool(),
+					lastActivityAt: num(),
 				}),
 			),
-			unreadableCount: int(),
+			// 读不了的绑定逐条列出（LIB-1/NAV-2）：workId、最后已知的目录、
+			// 机器原因；UI 按 reason 本地化并给出 重新定位／移除。
+			unreadable: arr(
+				obj({
+					workId: str(),
+					// 绑定时刻记住的作品名：行标题用它而不是裸 UUID；老绑定没有。
+					title: opt(str()),
+					directory: nullable(str()),
+					reason: oneOf([
+						'missing-directory',
+						'not-a-project',
+						'work-not-found',
+						'unreadable',
+					]),
+					message: str(),
+				}),
+			),
+		}),
+	},
+	'library.remove': {
+		input: obj({ workId: str({ minLength: 1 }), trash: opt(bool()) }),
+		// 忘掉绑定；trash 时工程文件夹已挪进系统回收站。回收站失败不吞：
+		// 绑定已忘掉（移除本身成功），trashError 带上原因让 UI 说清。
+		output: obj({
+			removed: lit(true),
+			trashed: bool(),
+			trashError: opt(str()),
+		}),
+	},
+	'library.relocate': {
+		input: obj({
+			workId: str({ minLength: 1 }),
+			directory: str({ minLength: 1 }),
+		}),
+		output: obj({ workId: str(), directory: str() }),
+	},
+	'work.saveSettings': {
+		// PRD-7：整份作品设置的乐观修订写回；revision 即 editor.snapshot
+		// 返回的 settingsRevision，陈旧时抛 stale_revision。
+		input: obj({
+			workId: str({ minLength: 1 }),
+			revision: str({ minLength: 1 }),
+			settings: workSettingsSchema,
+		}),
+		output: obj({
+			revision: str({ minLength: 1 }),
+			settings: workSettingsSchema,
 		}),
 	},
 	'config.get': {
@@ -345,6 +402,12 @@ export interface Novelive {
 		handler: (payload: NoveliveEvents[K]) => void,
 	): () => void
 	resourceUrl(path: string): string
+	/**
+	 * 把拖放事件的 File 对象解回文件系统路径（Electron webUtils；
+	 * IMP-5 拖放导入的唯一正确途径——`File.path` 早已从 Electron 移除）。
+	 * 浏览器开发宿主没有这条通道，返回空串，调用方按「拖入的不是本地文件」处理。
+	 */
+	filePathForFile?(file: File): string
 	pickFolder(): Promise<string | null>
 	pickFiles(kind: 'source' | 'txt' | 'image' | 'package'): Promise<string[]>
 	pickPackageDestination?(): Promise<string | null>
@@ -366,6 +429,11 @@ export interface Novelive {
 				version: number,
 				chapterId?: string,
 			): Promise<CommandOutput<'production.playerChapter'>>
+			/** 卸载已导入的作品：安装目录删除、归档包挪进回收站；存档与已读保留。 */
+			remove(
+				workId: string,
+				version: number,
+			): Promise<{ uninstalled: true; archived: boolean }>
 			takeOpenFile(): Promise<string | null>
 		}
 		about?: {

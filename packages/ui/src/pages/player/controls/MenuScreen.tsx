@@ -5,6 +5,7 @@ import {
 	EyeOff,
 	FastForward,
 	FolderOpen,
+	FolderSearch,
 	History,
 	LibraryBig,
 	LogOut,
@@ -26,6 +27,8 @@ export function MenuScreen({
 	editorButton,
 	onWorkPage,
 	onLibrary,
+	onRelocate,
+	relocating,
 }: {
 	state: PlayerControlState
 	canSave: boolean
@@ -33,6 +36,8 @@ export function MenuScreen({
 	editorButton: React.ReactNode
 	onWorkPage?: () => void
 	onLibrary?: () => void
+	onRelocate?: () => void
+	relocating?: boolean
 }) {
 	const icon = renderIcon
 	const switchRow = (
@@ -78,6 +83,12 @@ export function MenuScreen({
 				{t('设置')}
 			</button>
 			{editorButton}
+			{onRelocate && (
+				<button type="button" disabled={relocating} onClick={onRelocate}>
+					{icon(FolderSearch, 17)}
+					{relocating ? t('正在记住位置…') : t('记住这个工程位置')}
+				</button>
+			)}
 			<hr className="nl-menu-divider" />
 			{onWorkPage && (
 				<button type="button" onClick={() => state.setConfirmExit(true)}>
@@ -85,7 +96,7 @@ export function MenuScreen({
 					{t('返回作品页')}
 				</button>
 			)}
-			<hr className="nl-menu-divider" />
+			{(onWorkPage || onLibrary) && <hr className="nl-menu-divider" />}
 			<div className="nl-menu-secondary">
 				<button
 					type="button"
@@ -127,13 +138,10 @@ export function MenuScreen({
 				</button>
 			</div>
 			{onLibrary && (
-				<>
-					<hr className="nl-menu-divider" />
-					<button type="button" onClick={onLibrary}>
-						{icon(LibraryBig, 17)}
-						{t('返回书库')}
-					</button>
-				</>
+				<button type="button" onClick={onLibrary}>
+					{icon(LibraryBig, 17)}
+					{t('返回书库')}
+				</button>
 			)}
 		</>
 	)

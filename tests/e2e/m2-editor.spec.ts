@@ -345,7 +345,7 @@ test.describe('contract-render', () => {
 				else if (command === 'editor.rewriteScene') result={workId,chapterId:'ch1',sceneId:input.sceneId,expectedRevision:input.expectedRevision,proposalId:'rewrite1',hunks:[{id:'h1',afterLineId:null,before:[': 第一句。 #0001'],after:[': 重写第一句。 #0001']},{id:'h2',afterLineId:'0001',before:[': 第二句。 #0002'],after:[': 重写第二句。 #0002']}]};
 				else if (command === 'editor.applyRewrite') { chapter=structuredClone(chapter); for(const h of input.hunkIds) chapter.scenes[0].nvs=chapter.scenes[0].nvs.replace(h==='h1'?'第一句。':'第二句。',h==='h1'?'重写第一句。':'重写第二句。'); chapter.revision='r'+(++revision); result=chapter; }
 				else if (command === 'editor.snapshot') result={chapter,settings:defaultWorkSettings(),settingsRevision:'s1',undoLines:history.map(()=>'aaaabbbb:0001')};
-				else if (command === 'library.list') result={works:[{workId,title:'固定作品',published:1,chapters:1}],unreadableCount:0};
+				else if (command === 'library.list') result={works:[{workId,title:'固定作品',published:1,chapters:1,reviewPending:false,imported:false,lastActivityAt:0}],unreadable:[]};
 				else if (command === 'production.playerStatus') result={chapters:window.fixtureMode==='nochapters'?[]:[{chapterId:'ch1',title:'固定编辑章',published:true,progress:'已发布'}]};
 				else throw Error('unhandled fixture command '+command);
 				if (!compile(commands[command].output).check(result)) throw Error('fixture output schema: '+command);

@@ -182,6 +182,7 @@
 	"请不要手改句末的标记；保存时会自动分配。": "Do not edit the end-of-line marker by hand; it is assigned automatically on save.",
 	"请先保存或放弃当前修改": "Save or discard the current changes first",
 	"跳转到句子": "Jump to sentence",
+	"返回作品页": "Back to work page",
 	"还没有修改": "No edits yet",
 	"这一句的句末标记与另一句重复": "This line's end-of-line marker duplicates another line's",
 	"这一句的句末标记无效": "This line's end-of-line marker is invalid",

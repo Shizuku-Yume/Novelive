@@ -174,12 +174,18 @@ export function ProgressBar({
 	active,
 	label,
 }: {
-	value: number
+	/** 已完成的真实比例；undefined = 进度未知的不定态（不显示虚构百分比）。 */
+	value?: number
 	height?: number
 	active?: boolean
 	label?: string
 }) {
-	const percent = Math.round(Math.max(0, Math.min(1, value)) * 100)
+	// 不定态（value 缺省）没有真实比例可言：省略 aria-valuenow——
+	// ARIA progressbar 语义里这就是 indeterminate，绝不谎报一个百分比。
+	const percent =
+		value === undefined
+			? undefined
+			: Math.round(Math.max(0, Math.min(1, value)) * 100)
 	return (
 		<div
 			className={styles.track}
@@ -192,7 +198,7 @@ export function ProgressBar({
 		>
 			<div
 				className={active ? `progress-sheen ${styles.fill}` : styles.fill}
-				style={{ width: `${percent}%` }}
+				style={{ width: percent === undefined ? '100%' : `${percent}%` }}
 			/>
 		</div>
 	)

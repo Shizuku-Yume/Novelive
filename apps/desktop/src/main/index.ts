@@ -135,6 +135,9 @@ function startCreator(window: BrowserWindow) {
 				...process.env,
 				NL_CREATOR_GENERATION: String(current),
 				NL_CREATOR_DATA_DIR: app.getPath('userData'),
+				// IMP-2：创作端用它给首次运行的 projectDir 播种默认值
+				// （docs/ux.md：默认在 文档/Novelive 下）。
+				NL_DOCUMENTS_DIR: app.getPath('documents'),
 				NL_MATTING_DIR: app.isPackaged
 					? join(process.resourcesPath, 'matting')
 					: join(app.getAppPath(), '../../bin/matting'),
@@ -176,6 +179,36 @@ function startCreator(window: BrowserWindow) {
 			typeof message.active === 'boolean'
 		) {
 			keepAwake(message.active)
+			return
+		}
+		// 创作端没有系统回收站入口（shell 只在主进程）：library.remove 的
+		// trash 步骤经这里执行，结果按 requestId 回传。
+		if (
+			ready &&
+			message.type === 'trashItems' &&
+			typeof message.requestId === 'number' &&
+			Array.isArray(message.paths)
+		) {
+			const { requestId, paths } = message as {
+				requestId: number
+				paths: unknown[]
+			}
+			void (async () => {
+				let error: string | undefined
+				try {
+					for (const path of paths)
+						if (typeof path === 'string') await shell.trashItem(path)
+				} catch (failure) {
+					error = failure instanceof Error ? failure.message : String(failure)
+				}
+				if (worker === creator)
+					worker.postMessage({
+						type: 'trashItemsResult',
+						generation: current,
+						requestId,
+						...(error ? { error } : {}),
+					})
+			})()
 			return
 		}
 		if (ready || message.type !== 'ready') return

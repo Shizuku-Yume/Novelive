@@ -168,8 +168,12 @@ async function installChatProjection(
 								{
 									workId: fixture.workId,
 									project: { volumeId: 'vol01', volumeTitle: '第一卷' },
+									reviewPending: false,
+									imported: false,
+									lastActivityAt: 0,
 								},
 							],
+							unreadable: [],
 						})
 						break
 					case 'bible.get':

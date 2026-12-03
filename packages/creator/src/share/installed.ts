@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import { createReadStream, createWriteStream } from 'node:fs'
 import {
 	copyFile,
 	mkdir,
 	readFile,
 	rename,
 	rm,
+	stat,
 	writeFile,
 } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { packageUpdate } from '@novelive/format/package'
 import { openPackage, PackageCodecError } from '@novelive/format/package/codec'
 import { compileScript } from '@novelive/format/script'
@@ -114,6 +117,42 @@ export class InstalledPackages {
 			linked: false,
 		}
 	}
+	/**
+	 * 卸载已导入的作品：删除 extracted 安装目录，把归档的 .novelive 挪进
+	 * 系统回收站（docs/work-format.md：存档与已读记录保留——它们不在安装
+	 * 目录里，而在应用存档数据中）。回收站不可用时归档原地保留，
+	 * `archived: false` 让 UI 说清。
+	 */
+	async uninstall(
+		workId: string,
+		version: number,
+		trash: (path: string) => Promise<void>,
+	) {
+		const work = this.works.find(
+			(work) => work.workId === workId && work.version === version,
+		)
+		if (!work) throw new Error('未找到此版本的作品')
+		// 一次导入的多部作品（系列包）共享同一个安装目录与归档：
+		// 最后一部卸载时才清理磁盘，提前删目录会让其余作品无法游玩。
+		const next = this.works.filter((entry) => entry !== work)
+		const shared = next.some(
+			(entry) => entry.installation === work.installation,
+		)
+		await writeFile(this.index, JSON.stringify(next))
+		this.works = next
+		if (shared) return { uninstalled: true as const, archived: false }
+		const root = join(this.directory, work.installation)
+		const archive = join(this.archiveDir, `${work.installation}.novelive`)
+		await rm(root, { recursive: true, force: true })
+		let archived = true
+		await trash(archive).catch((error: unknown) => {
+			// 与 install 的清理同一约定：系统没有回收站时归档原地保留，
+			// 绝不为了卸载干净而永久删除。
+			archived = false
+			console.warn(`Could not move ${archive} to the trash`, error)
+		})
+		return { uninstalled: true as const, archived }
+	}
 
 	async install(
 		packagePath: string,
@@ -123,6 +162,13 @@ export class InstalledPackages {
 			publish: () => Promise<void>,
 		) => Promise<void>,
 		trash: (path: string) => Promise<void>,
+		options?: {
+			/** 解压进度（SHR-2）：真实条目计数；取消经 signal 中止并回滚半成品。 */
+			onProgress?: (done: number, total: number) => void
+			/** 作品包本体复制的字节进度（复制是大包导入最长的一段）。 */
+			onCopy?: (done: number, total: number) => void
+			signal?: AbortSignal
+		},
 	) {
 		const installation = randomUUID()
 		const archivePath = join(this.archiveDir, `${installation}.novelive`)
@@ -134,7 +180,32 @@ export class InstalledPackages {
 		await mkdir(this.archiveDir, { recursive: true })
 		await mkdir(this.directory, { recursive: true })
 		try {
-			await copyFile(packagePath, archivePath)
+			if (options?.signal || options?.onCopy) {
+				// copyFile 没有进度也不能取消：大包（数百 MB 素材）必须真实报告
+				// 字节进度并响应取消（SHR-2）。
+				if (options.signal?.aborted)
+					throw new PackageCodecError('cancelled', '已取消')
+				const { size } = await stat(packagePath)
+				options?.onCopy?.(0, size)
+				let done = 0
+				const input = createReadStream(packagePath)
+				input.on('data', (chunk: string | Buffer) => {
+					done +=
+						typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
+					options?.onCopy?.(done, size)
+				})
+				try {
+					if (options.signal)
+						await pipeline(input, createWriteStream(archivePath), {
+							signal: options.signal,
+						})
+					else await pipeline(input, createWriteStream(archivePath))
+				} catch (cause) {
+					if (options.signal?.aborted)
+						throw new PackageCodecError('cancelled', '已取消', { cause })
+					throw cause
+				}
+			} else await copyFile(packagePath, archivePath)
 			using archive = await openPackage(archivePath)
 			const inspection = this.inspect(archive)
 			const updates = inspection.flatMap((entry) =>
@@ -168,7 +239,10 @@ export class InstalledPackages {
 				(entry) => entry.relation === 'new' || entry.relation === 'update',
 			)
 			if (!selected.length) return []
-			await extractPackageContained(archive, root)
+			await extractPackageContained(archive, root, {
+				onProgress: options?.onProgress,
+				signal: options?.signal,
+			})
 			initializeExtractedProject(root)
 			const migrations: Migration[] = []
 			added = []

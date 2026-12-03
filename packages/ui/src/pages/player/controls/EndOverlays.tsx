@@ -84,7 +84,7 @@ export function EndOverlays({
 							</p>
 						) : (
 							<div className="nl-end-progress">
-								<ProgressBar value={waitProgress ?? 0.55} height={6} active />
+								<ProgressBar value={waitProgress} height={6} active />
 								<p className="nl-end-note">
 									{progressText(waiting.progress)} · {t('做完会自动载入开头')}
 								</p>

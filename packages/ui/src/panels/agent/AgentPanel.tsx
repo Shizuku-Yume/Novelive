@@ -21,6 +21,7 @@ import { ScrollArea } from '../../components/ScrollArea'
 import { formatChapterLabel } from '../../format/chapter'
 import { humanizeError } from '../../format/errors'
 import { i18n, scoped } from '../../i18n'
+import type { LibraryStore } from '../../shell/library-store'
 import styles from './AgentPanel.module.css'
 import { Composer } from './Composer'
 import {
@@ -285,16 +286,19 @@ export function AgentPanel({
 	workId,
 	full,
 	position,
+	library,
 	onToggleFull,
 	onClose,
 }: {
 	workId: string
 	full: boolean
 	position?: Position
+	/** 共享书库（CON-1）：面板不在 outlet 树里，由 AppShell 直接传入。 */
+	library?: LibraryStore
 	onToggleFull(): void
 	onClose(): void
 }) {
-	const chat = useAgentChat(workId)
+	const chat = useAgentChat(workId, library)
 	const { snapshot } = chat
 	const [menu, setMenu] = useState(false)
 	const [renamingCurrent, setRenamingCurrent] = useState(false)

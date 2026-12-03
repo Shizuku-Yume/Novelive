@@ -11,6 +11,7 @@ import {
 } from '@novelive/format/package/codec'
 import { Project } from '../project'
 import { openProjectDatabase } from '../project/database'
+import { formatBinding } from '../project/library'
 import { chapterStates, isChapterPublished } from '../project/publication'
 import { optionalFile, scopeLevels } from '../project/series/resolve'
 import { extractPackageContained } from './extract'
@@ -86,10 +87,15 @@ export async function importProject(
 	archive: WorkPackage,
 	parent: string,
 	dataDir: string,
+	options?: {
+		/** 解压进度（SHR-2）：真实条目计数，取消经 signal 中止并清理半成品。 */
+		onProgress?: (done: number, total: number) => void
+		signal?: AbortSignal
+	},
 ) {
 	const projectRoot = join(parent, `${archive.series.seriesId}-${randomUUID()}`)
 	const registered: string[] = []
-	await extractPackageContained(archive, projectRoot)
+	await extractPackageContained(archive, projectRoot, options)
 	try {
 		initializeExtractedProject(projectRoot)
 		using project = await Project.open(projectRoot)
@@ -102,7 +108,8 @@ export async function importProject(
 			ReturnType<typeof projectFiles.assetRegistry>
 		>()
 		for (const { volumeId, work } of archive.works) {
-			const workId = ids.get(work.workId)!
+			const workId = ids.get(work.workId)
+			if (!workId) throw new Error('包内作品 id 映射缺失')
 			const old = projectFiles
 				.work(volumeId, work.workId)
 				.path.replace(/work\.json$/, '')
@@ -168,14 +175,31 @@ export async function importProject(
 			const volume = await project.read(file)
 			await project.write(file, {
 				...volume,
-				workIds: volume.workIds.map((id) => ids.get(id)!),
+				workIds: volume.workIds.map((id) => {
+					const mapped = ids.get(id)
+					if (!mapped) throw new Error('卷内作品 id 映射缺失')
+					return mapped
+				}),
 			})
 		}
 		const bindings = join(dataDir, 'projects')
 		await mkdir(bindings, { recursive: true })
-		for (const id of ids.values()) {
+		for (const { work } of archive.works) {
+			const id = ids.get(work.workId)
+			if (!id) throw new Error('包内作品 id 映射缺失')
 			const file = join(bindings, id)
-			await writeFile(file, projectRoot, { flag: 'wx' })
+			// 与 relocate/remember 同一约定：临时文件 + rename 原子写，
+			// 第二行带作品名——工程文件夹被用户挪走（导入为工程的副本
+			// 是最常被搬动的），书库 unreadable 行显示作品名而不是裸 UUID；
+			// 崩溃也不会留下半截绑定读成错误目录。
+			const tmp = join(
+				dataDir,
+				`.binding-${id}-${Math.random().toString(36).slice(2)}.tmp`,
+			)
+			await writeFile(tmp, formatBinding(projectRoot, work.title), {
+				flag: 'wx',
+			})
+			await rename(tmp, file)
 			registered.push(file)
 		}
 		return { projectRoot, workIds: [...ids.values()] }

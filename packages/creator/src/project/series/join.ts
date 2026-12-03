@@ -32,6 +32,7 @@ export async function joinSeriesVolumes(
 	project: Project,
 	books: readonly JoinBook[],
 	beforePublish?: (workIds: string[]) => Promise<void>,
+	signal?: AbortSignal,
 ) {
 	const previous = pendingJoins.get(project.root)
 	// Serialize joins per project. The rejection handler only sequences the
@@ -39,8 +40,8 @@ export async function joinSeriesVolumes(
 	// the promise it awaits, while the next join must start regardless of how
 	// the previous one settled.
 	const running = (previous ?? Promise.resolve()).then(
-		() => appendVolumes(project, books, beforePublish),
-		() => appendVolumes(project, books, beforePublish),
+		() => appendVolumes(project, books, beforePublish, signal),
+		() => appendVolumes(project, books, beforePublish, signal),
 	)
 	pendingJoins.set(project.root, running)
 	try {
@@ -51,7 +52,15 @@ export async function joinSeriesVolumes(
 	}
 }
 
-function planVolume(book: JoinBook) {
+/** 一次加入的卷规划：新鲜铸造的卷/作品/章节 id 与原文内容配对。 */
+export type PlannedVolume = {
+	book: JoinBook
+	volumeId: string
+	workId: string
+	chapterIds: string[]
+}
+
+function planVolume(book: JoinBook): PlannedVolume {
 	if (
 		!book.title.trim() ||
 		!book.language.trim() ||
@@ -78,16 +87,28 @@ async function appendVolumes(
 	project: Project,
 	books: readonly JoinBook[],
 	beforePublish?: (workIds: string[]) => Promise<void>,
+	signal?: AbortSignal,
 ) {
 	const volumes = books.map(planVolume)
+	// 取消（IMP-3/IPC-11）：信号贯穿整条写入链。每个卷/章写边界都检查一次，
+	// 命中取消时走同一个 catch 回滚——已落盘的卷目录、章节文本与原文副本
+	// 全部清掉，series.json 从未改写，beforePublish 的绑定要么还没发生、
+	// 要么由调用方（runtime 导入回滚）撤掉。取消像这次加入没发生过。
+	const checkAborted = () => {
+		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+	}
+	checkAborted()
 	const series = await project.read(projectFiles.series)
 	const staged = []
 	try {
 		for (const volume of volumes) {
+			checkAborted()
 			staged.push(volume)
-			await writeVolume(project, volume)
+			await writeVolume(project, volume, checkAborted)
 		}
+		checkAborted()
 		await beforePublish?.(volumes.map(({ workId }) => workId))
+		checkAborted()
 		await project.write(projectFiles.series, {
 			...series,
 			volumeIds: [
@@ -145,7 +166,8 @@ async function writeExclusive(
 
 async function writeVolume(
 	project: Project,
-	{ book, volumeId, workId, chapterIds }: ReturnType<typeof planVolume>,
+	{ book, volumeId, workId, chapterIds }: PlannedVolume,
+	checkAborted?: () => void,
 ) {
 	const sourceDir = `source/imports/${volumeId}`
 	await mkdir(join(project.root, 'volumes'), { recursive: true })
@@ -154,6 +176,9 @@ async function writeVolume(
 	await mkdir(join(project.root, sourceDir))
 	await mkdir(join(project.root, 'source', 'chapters'), { recursive: true })
 	for (const [index, chapter] of book.chapters.entries()) {
+		// 章写边界：取消命中时本章尚未落盘多少算多少——staged 回滚按
+		// 章节清单整体清扫，半截章节文件同样被抹掉。
+		checkAborted?.()
 		const chapterId = chapterIds[index]
 		await writeExclusive(
 			project,
@@ -184,6 +209,7 @@ async function writeVolume(
 			})),
 		)
 	}
+	checkAborted?.()
 	if (book.original)
 		await writeExclusive(
 			project,

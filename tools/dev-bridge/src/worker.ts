@@ -27,6 +27,15 @@ const { startCreator } = await tsImport(
 
 const { cipher } = await createDevOnlyCipher(dataDir)
 
+function isTrashResult(data: unknown) {
+	return (
+		typeof data === 'object' &&
+		data !== null &&
+		'type' in data &&
+		data.type === 'trashItemsResult'
+	)
+}
+
 startCreator({
 	generation: Number(process.env.NL_CREATOR_GENERATION),
 	dataDir,
@@ -77,7 +86,20 @@ startCreator({
 			)
 		},
 		onShutdownRequest: (listener: (message: { data: unknown }) => void) => {
-			parent.on('message', (data: unknown) => listener({ data }))
+			parent.on('message', (data: unknown) => {
+				// trashItemsResult 与 shutdown 共用同一条扁平消息流，按信封
+				// 类型分流（与桌面端 electronParentPort 的同一约定）：回收站
+				// 结果走 onTrashResult，其余进 shutdown 监听。
+				if (isTrashResult(data)) return
+				listener({ data })
+			})
+		},
+		// 回收站结果由 dev 宿主即时作答（没有系统回收站，报错结果）——
+		// 这条监听必须真的把消息交给 runtime，否则请求永远挂到 30 秒超时。
+		onTrashResult: (listener: (data: unknown) => void) => {
+			parent.on('message', (data: unknown) => {
+				if (isTrashResult(data)) listener(data)
+			})
 		},
 		postMessage: (message: unknown) => parent.postMessage(message),
 	},

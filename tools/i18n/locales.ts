@@ -139,25 +139,39 @@ export function extract() {
 	}
 	const id = (locale: string, ns: string) =>
 		`${locale.replace('-', '')}_${ns.replace(/\W/g, '_')}`
-	const lines = locales.flatMap((locale) =>
-		Object.keys(messages).map(
-			(ns) => `import ${id(locale, ns)} from './${locale}/${ns}.json'`,
-		),
-	)
+	// 生成的 index.ts 必须直接过 biome：import 按来源路径排序
+	// （organizeImports），数组与字符串字面量走仓库的格式规则——
+	// 否则每次 extract 都把 lint 打破。
+	const lines = locales
+		.flatMap((locale) =>
+			Object.keys(messages).map(
+				(ns) => `import ${id(locale, ns)} from './${locale}/${ns}.json'`,
+			),
+		)
+		.sort((a, b) => {
+			const path = (line: string) => line.replace(/^import .* from '/, '')
+			return path(a) < path(b) ? -1 : path(a) > path(b) ? 1 : 0
+		})
+	const list = (values: readonly string[]) =>
+		values.length
+			? `[\n${values.map((value) => `\t'${value}',`).join('\n')}\n]`
+			: '[]'
 	writeFileSync(
 		join(localeDir, 'index.ts'),
 		`${lines.join('\n')}
 
-export const locales = ${JSON.stringify(locales)} as const
+export const locales = ['${locales.join("', '")}'] as const
 export type Locale = (typeof locales)[number]
-export const namespaces = ${JSON.stringify(Object.keys(messages))} as const
+export const namespaces = ${list(Object.keys(messages))} as const
 
 export const resources = {
 ${locales
 	.map(
 		(locale) =>
-			`\t'${locale}': {\n${Object.keys(messages)
-				.map((ns) => `\t\t'${ns}': ${id(locale, ns)},`)
+			`\t${/^[\w$]+$/.test(locale) ? locale : `'${locale}'`}: {\n${Object.keys(
+				messages,
+			)
+				.map((ns) => `\t\t${ns}: ${id(locale, ns)},`)
 				.join('\n')}\n\t},`,
 	)
 	.join('\n')}

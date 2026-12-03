@@ -92,6 +92,15 @@ const table: Record<AnyCode, Entry> = {
 		message: msg('无法打开，这个工程的数据需要更新版本的 Novelive。'),
 		hint: msg('请升级 Novelive 后再试。'),
 	},
+	// 重新定位校验失败（library.relocate）
+	'not-a-project': {
+		message: msg('所选文件夹不是有效的工程。'),
+		hint: msg('请选择包含 .novelive 工程文件的文件夹。'),
+	},
+	'work-not-found': {
+		message: msg('所选工程里没有这部作品。'),
+		hint: msg('作品可能已并入其他卷，或属于另一个工程。'),
+	},
 	// 导入错误（importErrorCodes）
 	invalid_epub: { message: msg('无法读取这份 EPUB。') },
 	epub_encrypted: {
@@ -141,6 +150,10 @@ const table: Record<AnyCode, Entry> = {
 	unknown_encoding: { message: msg('无法识别原文的编码。') },
 	invalid_illustration_selection: {
 		message: msg('无法按所选插图导入，请重新选择。'),
+	},
+	import_reviewed: {
+		message: msg('这部作品的导入核对已经完成，不能重新核对。'),
+		hint: msg('重新划分会重写全部章节正文；如需调整请在编辑器中修改。'),
 	},
 	relayout_volume_added: {
 		message: msg('无法按当前的分卷加入已有系列。'),

@@ -56,6 +56,9 @@ export const projectErrorCodes = [
 	'unsupported_format',
 	'unsupported_reader',
 	'unsupported_database',
+	// library.relocate 校验失败：所选文件夹不是工程，或工程里没有这部作品
+	'not-a-project',
+	'work-not-found',
 ] as const
 export type ProjectErrorCode = (typeof projectErrorCodes)[number]
 

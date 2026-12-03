@@ -37,6 +37,12 @@ export type PackageExportOptions = {
 	scope: ProjectScope
 	includeSource?: boolean
 	isPublished?: (ref: ChapterRef, hasScenes: boolean) => boolean
+	/**
+	 * 进度回调（SHR-1）：枚举开始前收到总条目数，之后每写入一个 zip
+	 * 条目收到一次真实计数。取消经 signal 中止在途读写并清理半成品。
+	 */
+	onProgress?: (done: number, total: number) => void
+	signal?: AbortSignal
 }
 
 type ExportEntry = { path: string; data?: Buffer }
@@ -191,6 +197,11 @@ export async function exportPackage(
 	const stop = new AbortController()
 	zip.on('error', (error) => output.destroy(error))
 	let stage: string | undefined
+	// 创作者取消（SHR-1）：外部 signal 中止与写盘失败走同一个 stop 通道，
+	// 但取消是创作者的选择，必须以 cancelled 上报而不是 write_failed。
+	const cancel = () => stop.abort(new PackageCodecError('cancelled', '已取消'))
+	if (options.signal?.aborted) cancel()
+	else options.signal?.addEventListener('abort', cancel, { once: true })
 	try {
 		stage = await mkdtemp(
 			join(dirname(options.destination), '.novelive-export-'),
@@ -203,7 +214,20 @@ export async function exportPackage(
 			compress: false,
 		})
 		try {
-			for await (const { path, data } of selectedEntries(options, works)) {
+			// 条目先枚举成表再写入：总数是真实条目数（进度条的分母），
+			// 枚举本身只读工程清单与 JSON（体积小），大头是后面逐条拷贝素材。
+			// mimetype 固定占第一条，计入总数与进度。
+			const entries: ExportEntry[] = []
+			for await (const entry of selectedEntries(options, works)) {
+				stop.signal.throwIfAborted()
+				entries.push(entry)
+			}
+			const total = entries.length + 1
+			let done = 0
+			options.onProgress?.(done, total)
+			done += 1 // mimetype 已在 zip 队列中
+			options.onProgress?.(done, total)
+			for (const { path, data } of entries) {
 				stop.signal.throwIfAborted()
 				const { compression } = paths.add(path)
 				const compress = compression === 'deflate'
@@ -235,6 +259,7 @@ export async function exportPackage(
 						stream.on('error', (error) => output.destroy(error))
 						open(null, stream)
 						resolve()
+						options.onProgress?.(++done, total)
 					},
 				)
 				await promise
@@ -258,6 +283,10 @@ export async function exportPackage(
 		return works
 	} catch (cause) {
 		if (cause instanceof PackageCodecError) throw cause
+		// 取消是创作者的选择（SHR-1）：中止信号已触发时，无论底层流以
+		// 哪种中止错误拒绝，都按 cancelled 上报而不是 write_failed。
+		if (options.signal?.aborted)
+			throw new PackageCodecError('cancelled', '已取消', { cause })
 		throw new PackageCodecError(
 			'write_failed',
 			'Could not export work package',
@@ -266,6 +295,7 @@ export async function exportPackage(
 			},
 		)
 	} finally {
+		options.signal?.removeEventListener('abort', cancel)
 		if (stage) await rm(stage, { recursive: true, force: true })
 	}
 }

@@ -1,8 +1,10 @@
 import type { Novelive } from '@novelive/creator/contract'
-import { StrictMode } from 'react'
+import { CircleAlert } from 'lucide-react'
+import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
-import { ToastProvider } from './components/Toast'
+import { HashRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { ToastProvider, useToast } from './components/Toast'
+import { scoped } from './i18n'
 import { BiblePage } from './pages/bible/BiblePage'
 import { ConfirmFirstPage } from './pages/confirm/ConfirmFirstPage'
 import { ConfirmVisualPage } from './pages/confirm/ConfirmVisualPage'
@@ -39,7 +41,24 @@ declare global {
 	}
 }
 
+const t = scoped('shell')
+
 const root = document.getElementById('root')
+
+/**
+ * 未知路由（NAV-4）：深链接笔误或过期 hash 不再无声跳回书库，
+ * 先 toast 说明「页面不存在」，再重定向。
+ */
+function UnknownRouteRedirect() {
+	const navigate = useNavigate()
+	const toast = useToast()
+	useEffect(() => {
+		toast(t('页面不存在，已返回书库'), CircleAlert)
+		navigate('/', { replace: true })
+	}, [navigate, toast])
+	return null
+}
+
 if (root)
 	createRoot(root).render(
 		<StrictMode>
@@ -87,7 +106,7 @@ if (root)
 											element={<ConfirmFirstPage />}
 										/>
 									</Route>
-									<Route path="*" element={<Navigate to="/" replace />} />
+									<Route path="*" element={<UnknownRouteRedirect />} />
 								</Route>
 							</Routes>
 						</div>

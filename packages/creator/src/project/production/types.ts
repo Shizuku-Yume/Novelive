@@ -116,6 +116,20 @@ export interface ProductionHost {
 
 	// Mutable state
 	readonly sessions: Map<string, Promise<ProductionSession>>
+	/**
+	 * Per-workId ledger of in-flight player loads (CON-2): release() must
+	 * settle these before returning so no reader keeps touching a released
+	 * project folder. Shape lives in player-loads.ts (structural here to
+	 * keep this leaf free of implementation imports).
+	 */
+	readonly playerLoads: Map<
+		string,
+		{
+			readonly loads: Set<Promise<unknown>>
+			blocked: boolean
+			invalidated: boolean
+		}
+	>
 	readonly settingsRefreshers: Set<() => Promise<void>>
 	readonly schedulers: Set<ChapterScheduler>
 	readonly jobs: Set<Promise<unknown>>

@@ -24,26 +24,49 @@ import {
 export async function extractPackageContained(
 	archive: WorkPackage,
 	destination: string,
+	options?: {
+		/** 真实解压进度（SHR-2）：每写完一个条目按总数回调一次。 */
+		onProgress?: (done: number, total: number) => void
+		signal?: AbortSignal
+	},
 ): Promise<void> {
 	let created = false
+	// 条目清单是一次性内存索引（zip 中央目录），总数真实且免费。
+	const entries = [...archive.entries()].filter(
+		(path) => path !== packageMimetype.path,
+	)
+	let done = 0
 	try {
 		await mkdir(destination, { mode: 0o700 })
 		created = true
-		for (const entryPath of archive.entries()) {
-			if (entryPath === packageMimetype.path) continue
+		options?.onProgress?.(0, entries.length)
+		for (const entryPath of entries) {
+			if (options?.signal?.aborted)
+				throw new PackageCodecError('cancelled', '已取消')
 			const output = await assertExtractionWriteContained(
 				destination,
 				entryPath,
 			)
 			await mkdir(dirname(output), { recursive: true })
 			await assertExtractionWriteContained(destination, entryPath)
-			await pipeline(
-				await archive.openEntry(entryPath),
-				createWriteStream(output, { flags: 'wx' }),
-			)
+			// pipeline 的 signal 选项直接取消在途流：取消后以 AbortError 拒绝，
+			// 由下面的 signal 检查归一成 cancelled（SHR-2 诚实取消：在途写流
+			// 中止、半成品目录由 catch 整体移除）。
+			const source = await archive.openEntry(entryPath)
+			const target = createWriteStream(output, { flags: 'wx' })
+			if (options?.signal)
+				await pipeline(source, target, { signal: options.signal })
+			else await pipeline(source, target)
+			if (options?.signal?.aborted)
+				throw new PackageCodecError('cancelled', '已取消')
+			options?.onProgress?.(++done, entries.length)
 		}
 	} catch (cause) {
 		if (created) await rm(destination, { recursive: true, force: true })
+		// 在途写流被 signal 中止时 pipeline 以 AbortError 拒绝：取消是
+		// 创作者的选择，归一为 cancelled 而不是写入失败。
+		if (options?.signal?.aborted)
+			throw new PackageCodecError('cancelled', '已取消', { cause })
 		if (
 			cause instanceof PackageCodecError ||
 			cause instanceof PackageExtractionError

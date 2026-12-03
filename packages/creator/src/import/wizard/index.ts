@@ -1,4 +1,11 @@
-import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises'
+import {
+	copyFile,
+	mkdir,
+	readFile,
+	rename,
+	rm,
+	writeFile,
+} from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import {
 	formatVersion,
@@ -30,8 +37,10 @@ import { extractMarkdown } from '../markdown'
 import { assertContainedPath } from '../paths'
 import { extractPdf } from '../pdf'
 import {
+	decodeTxt,
 	detectTxtEncoding,
 	importTxt,
+	parseTxt,
 	type TxtEncoding,
 	TxtEncodingError,
 	type TxtStructure,
@@ -44,6 +53,68 @@ import {
 	type WizardIllustration,
 } from './illustrations'
 import { joinImportedVolumes, type RegisterImported } from './join'
+
+/** 导入向导的持久状态（可恢复向导 / 未核对标记共用） */
+type WizardState = {
+	/** 核对是否完成：import.file 落盘为 false，核对路径的 import.revise 置 true。 */
+	reviewed: boolean
+}
+
+function wizardStatePath(root: string) {
+	return join(root, '.novelive', 'import-wizard.json')
+}
+
+async function readWizardState(root: string): Promise<WizardState | undefined> {
+	try {
+		const parsed: unknown = JSON.parse(
+			await readFile(wizardStatePath(root), 'utf8'),
+		)
+		if (
+			typeof parsed === 'object' &&
+			parsed !== null &&
+			'reviewed' in parsed &&
+			typeof parsed.reviewed === 'boolean'
+		)
+			return { reviewed: parsed.reviewed }
+		return undefined
+	} catch (error) {
+		if (isFsError(error, 'ENOENT')) return undefined
+		if (error instanceof SyntaxError) return undefined
+		throw error
+	}
+}
+
+async function writeWizardState(root: string, state: WizardState) {
+	await mkdir(join(root, '.novelive'), { recursive: true })
+	await writeFile(
+		wizardStatePath(root),
+		`${JSON.stringify(state, null, 2)}\n`,
+		'utf8',
+	)
+}
+
+/**
+ * 「导入尚未核对」判定（IMP-1）：作品由导入向导创建、核对从未完成，
+ * 且制作从未开始（没有章节任务行）。书库列表用它给作品挂 reviewPending，
+ * 制作开始后该标记自然消失，不再需要专门的清理步骤。
+ */
+export async function isImportReviewPending(
+	project: Project,
+	workId: string,
+): Promise<boolean> {
+	const state = await readWizardState(project.root)
+	if (!state || state.reviewed) return false
+	try {
+		await project.read(projectFiles.importReport)
+	} catch (error) {
+		if (isFsError(error, 'ENOENT')) return false
+		throw error
+	}
+	const started = project.database
+		.prepare('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1')
+		.get(workId)
+	return !started
+}
 
 export interface ImportLayout {
 	title: string
@@ -365,6 +436,148 @@ export async function screenImportedIllustrations(
 	}
 }
 
+/**
+ * 恢复导入向导（IMP-1）：工程已创建但核对尚未完成（或从未开始核对）时，
+ * 从导入报告完整重建向导视图。制作已开始的工程不能再回到向导——布局已经
+ * 被制作消费，重新划分会让章节文本与生成结果脱节。
+ */
+export async function resumeImportWizard(projectDir: string) {
+	let project: Project
+	try {
+		project = await Project.open(projectDir)
+	} catch (error) {
+		if (isFsError(error, 'ENOENT'))
+			return importFailure(
+				'txt',
+				invalid('invalid_join_target', '工程文件夹不存在'),
+			)
+		throw error
+	}
+	try {
+		using opened = project
+		let report: WizardReport
+		try {
+			report = (await opened.read(projectFiles.importReport)) as WizardReport
+		} catch (error) {
+			if (isFsError(error, 'ENOENT'))
+				return importFailure(
+					'txt',
+					invalid('invalid_join_target', '这个文件夹不是导入向导创建的工程'),
+				)
+			throw error
+		}
+		const ids = await workIds(opened)
+		const started = opened.database
+			.prepare('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1')
+			.get(ids[0])
+		if (started)
+			return importFailure(
+				report.format ?? 'txt',
+				invalid('relayout_volume_added', '制作已经开始，不能再回到导入核对'),
+			)
+		// 核对已完成的工程拒绝回到向导（IMP-1 只面向未完成的核对）：
+		// 重新划分会整体重写每章正文，还可能覆盖创作者首轮核对时手工
+		// 合并的划分。陈旧标签页/书签里的 ?resume= 由界面解释这句话并
+		// 指路到作品页，而不是默默付一次重写。
+		const state = await readWizardState(opened.root)
+		if (state?.reviewed)
+			return importFailure(
+				report.format ?? 'txt',
+				invalid('import_reviewed', '这部作品的导入核对已经完成'),
+			)
+		return await readImportWizard(opened)
+	} catch (error) {
+		if (error instanceof ImportFailureError) return importFailure('txt', error)
+		throw error
+	}
+}
+
+/**
+ * 加入已有系列前的只读结构预览（IMP-7）：把原文按提取/标题规则拆成
+ * 卷与章节，让创作者在确认前看到将要新增的划分。不落盘、不注册。
+ */
+export async function previewJoinStructure(options: {
+	sourcePath: string
+	encoding?: TxtEncoding
+	signal?: AbortSignal
+}) {
+	const extension = extname(options.sourcePath).toLowerCase()
+	const format =
+		extension === '.md' || extension === '.markdown'
+			? 'markdown'
+			: extension.slice(1)
+	if (!['txt', 'epub', 'markdown', 'docx', 'pdf'].includes(format))
+		return importFailure(
+			extension.slice(1) || 'txt',
+			invalid('unsupported_source_format', '不支持的原文格式'),
+		)
+	options.signal?.throwIfAborted()
+	const bytes = await readFile(options.sourcePath)
+	options.signal?.throwIfAborted()
+	let book: ExtractedBook | undefined
+	let decodedText: string | undefined
+	if (format === 'txt') {
+		// 与 import.file 同一套编码门：多候选时先让创作者选编码再预览，
+		// 否则预览的章节标题可能全是乱码。
+		if (!options.encoding) {
+			const candidates = detectTxtEncoding(bytes)
+			if (!candidates.length)
+				return importFailure(
+					'txt',
+					invalid('unknown_encoding', '无法识别原文编码'),
+				)
+			if (candidates.length > 1)
+				return {
+					status: 'encoding' as const,
+					candidates: candidates.map(({ encoding, preview }) => ({
+						encoding,
+						preview,
+					})),
+				}
+		}
+		try {
+			decodedText = decodeTxt(bytes, options.encoding).text
+		} catch (error) {
+			if (error instanceof TxtEncodingError)
+				return importFailure(format, invalid(error.code, error.message))
+			throw error
+		}
+	} else {
+		let extraction: ImportExtraction
+		try {
+			extraction = await {
+				epub: extractEpub,
+				markdown: extractMarkdown,
+				docx: extractDocx,
+				pdf: extractPdf,
+			}[format as 'epub' | 'markdown' | 'docx' | 'pdf'](bytes)
+		} catch (error) {
+			return importFailure(format, error)
+		}
+		if (extraction.status === 'unsupported') return extraction
+		book = extraction.book
+	}
+	options.signal?.throwIfAborted()
+	const volumes =
+		book?.volumes ??
+		parseTxt(decodedText ?? '').volumes.map((volume) => ({
+			title: volume.title,
+			chapters: volume.chapters.map((chapter) => ({
+				title: chapter.title,
+				paragraphs: chapter.paragraphs.map((paragraph) => paragraph.text),
+				notes: chapter.notes,
+			})),
+		}))
+	return {
+		status: 'preview' as const,
+		format: format as ImportWizardView['format'],
+		volumes: volumes.map((volume) => ({
+			title: volume.title,
+			chapters: volume.chapters.map((chapter) => chapter.title),
+		})),
+	}
+}
+
 function folderName(title: string) {
 	return (
 		title
@@ -382,6 +595,10 @@ export async function importTxtProject(
 		encoding?: TxtEncoding
 		references: string[]
 		join?: ImportJoinTarget
+		/** 取消信号：中断后工程目录整体回滚（IMP-3/IPC-11） */
+		signal?: AbortSignal
+		/** 阶段进度回调（IMP-3）：真实阶段名，经 import.progress 事件到达界面 */
+		progress?: (stage: 'read' | 'parse' | 'build' | 'copy') => void
 	},
 	register?: RegisterImported,
 ) {
@@ -424,7 +641,14 @@ async function importProject(
 			format,
 			invalid('reference_limit', '最多选择 3 张参考图'),
 		)
+	// 取消贯穿四个真实阶段（IMP-3）：读文件 / 解析提取 / 写入工程 / 复制素材。
+	// 提取器本身还不支持中断，但每个阶段边界都会检查信号；取消或失败都会
+	// 走到末尾的整体回滚——不留下半个工程文件夹，也不留下作品绑定。
+	const { signal, progress } = options
+	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+	progress?.('read')
 	const bytes = await readFile(options.sourcePath)
+	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 	if (format === 'txt' && !options.encoding) {
 		const candidates = detectTxtEncoding(bytes)
 		if (!candidates.length)
@@ -441,6 +665,7 @@ async function importProject(
 				})),
 			}
 	}
+	progress?.('parse')
 	let book: ExtractedBook | undefined
 	const extractionFindings: { note: string }[] = []
 	if (format !== 'txt') {
@@ -471,15 +696,29 @@ async function importProject(
 				})),
 			)
 	}
+	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 	if (options.join) {
 		try {
-			return await joinImportedVolumes(options, bytes, format, book, register)
+			// 加入系列同样推进四个阶段（IMP-3）：写入新卷是大型加入里最慢的
+			// 一段，build/copy 必须在 join 前后如实发布，进度条不能冻在 2/4。
+			progress?.('build')
+			const result = await joinImportedVolumes(
+				options,
+				bytes,
+				format,
+				book,
+				register,
+			)
+			if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+			progress?.('copy')
+			return result
 		} catch (error) {
 			if (error instanceof ImportFailureError)
 				return importFailure(format, error)
 			throw error
 		}
 	}
+	progress?.('build')
 	const root = join(options.folder, folderName(options.title))
 	// F3b containment: the destination folder is user input, but any symlinked
 	// component in its chain — or a pre-planted symlink at the target — must
@@ -487,6 +726,7 @@ async function importProject(
 	// does not exist yet, so the walk examines the target itself, verifies
 	// the nearest existing ancestor and treats the missing tail lexically.
 	await assertContainedPath(options.folder, root)
+
 	let project: Project
 	try {
 		project = await Project.create(root, {
@@ -505,6 +745,11 @@ async function importProject(
 	}
 	try {
 		using opened = project
+		// 向导可恢复（IMP-1/IPC-11）：工程一旦落盘就标记「尚未核对」，
+		// 核对路径的 import.revise 完成时置回 true；中途退出/崩溃都能从
+		// readImportWizard 完整还原继续核对。
+		await writeWizardState(root, { reviewed: false })
+		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 		if (book) {
 			let chapterIndex = 0
 			const structure: TxtStructure = {
@@ -561,6 +806,8 @@ async function importProject(
 				throw error
 			}
 		}
+		progress?.('copy')
+		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 		const references: string[] = []
 		await mkdir(join(opened.root, 'source/references'), { recursive: true })
 		for (const [i, path] of options.references.entries()) {
@@ -588,7 +835,10 @@ async function importProject(
 		await register?.(result.workIds, result.projectDir)
 		return result
 	} catch (error) {
+		// 取消（AbortError）与失败共享同一条回滚路径：撤销半个工程，
+		// 然后把中断转成类型化 cancelled 抛给命令层（IMP-3）。
 		await rm(root, { recursive: true, force: true })
+		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 		if (error instanceof ImportFailureError) return importFailure(format, error)
 		throw error
 	}
@@ -599,6 +849,7 @@ export async function reviseTxtProject(
 	layout: ImportLayout,
 	selectedIllustrations?: string[],
 	release?: (workIds: string[]) => Promise<void>,
+	signal?: AbortSignal,
 ) {
 	try {
 		return await reviseProject(
@@ -606,6 +857,7 @@ export async function reviseTxtProject(
 			layout,
 			selectedIllustrations,
 			release,
+			signal,
 		)
 	} catch (error) {
 		if (error instanceof ImportFailureError) return importFailure('txt', error)
@@ -618,8 +870,12 @@ async function reviseProject(
 	layout: ImportLayout,
 	selectedIllustrations?: string[],
 	release?: (workIds: string[]) => Promise<void>,
+	signal?: AbortSignal,
 ) {
+	// 取消一律转成类型化 cancelled：命令层与界面按 code 识别，不认 DOMException。
+	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 	using project = await Project.open(projectDir)
+
 	const report = (await project.read(projectFiles.importReport)) as WizardReport
 	const selected = selectedIllustrations ?? report.selectedIllustrations ?? []
 	const externalReferences =
@@ -643,10 +899,18 @@ async function reviseProject(
 	)
 		throw invalid('relayout_volume_added', '系列已添加新卷，不能重新划分原文')
 	const references = [...externalReferences]
+	// 取消贯穿核对重写（IMP-3/IPC-11）：每个阶段边界都检查信号。搬开
+	// volumes/source/chapters 之前的取消什么都不用恢复；之后的取消走
+	// 同一条搬回路径——工程保持重写前的状态，reviewed 不落盘。
+	const checkAborted = () => {
+		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+	}
+	checkAborted()
 	for (const candidate of selectedCandidates) {
 		const path = `source/references/${candidate.id}.png`
 		await project.writeFile(path, await project.readFile(candidate.cachePath))
 		references.push(path)
+		checkAborted()
 	}
 	const settings = {
 		...(await firstSettings(project)),
@@ -657,22 +921,40 @@ async function reviseProject(
 		join(project.root, path),
 		join(project.root, `${path}.previous`),
 	])
-	for (const [path, previous] of staged) {
-		await rm(previous, { recursive: true, force: true })
-		await rename(path, previous)
-	}
+	checkAborted()
+	// CON-2 顺序：卷合并丢弃的作品必须在 volumes/source/chapters 搬动
+	// 之前就完成释放（blocked + invalidated + 在途加载 settle）。否则
+	// 重写窗口里读到一半的播放器加载撞上被搬走的文件，裸 ENOENT 穿过
+	// trackPlayerLoad 的 typed-cancelled 折算——作废先于文件交换时，
+	// 在途加载的结局只剩两种：落地早于作废的完整释放前数据，或
+	// typed cancelled，绝不泄漏文件系统竞态。释放先于重写是安全的：
+	// 被作废的加载由 UI 的 latest-wins 生成计数丢掉，可以重试。
+	await release?.(ids.slice(volumes.length))
+	let swapped = false
 	try {
+		for (const [path, previous] of staged) {
+			await rm(previous, { recursive: true, force: true })
+			await rename(path, previous)
+		}
+		swapped = true
+		checkAborted()
 		await writeTxtLayout(project, volumes, {
 			title,
 			language: layout.language,
 			workIds: ids,
 			settings,
+			signal,
 		})
+		checkAborted()
 	} catch (error) {
-		for (const [path, previous] of staged) {
-			await rm(path, { recursive: true, force: true })
-			await rename(previous, path)
-		}
+		// 取消与失败共享同一条搬回路径：只要 volumes/source/chapters 被
+		// 搬开过就原样搬回——取消落进这个窗口时，工程内容与核对状态都
+		// 跟重写前一致，「取消像什么都没发生」对 revise 同样成立。
+		if (swapped)
+			for (const [path, previous] of staged) {
+				await rm(path, { recursive: true, force: true })
+				await rename(previous, path)
+			}
 		throw error
 	}
 	for (const [, previous] of staged)
@@ -708,7 +990,9 @@ async function reviseProject(
 		volumeIds: volumes.map((volume) => volume.volumeId),
 	})
 	// writeTxtLayout reuses work ids by volume index, so merging volumes drops
-	// the trailing works along with their files.
-	await release?.(ids.slice(volumes.length))
+	// the trailing works along with their files — 它们已在文件交换之前
+	// 释放完毕（见上方的 CON-2 顺序说明）。
+	// 核对完成：wizard 状态落盘，书库不再显示「导入尚未核对」。
+	await writeWizardState(project.root, { reviewed: true })
 	return readImportWizard(project)
 }

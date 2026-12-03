@@ -23,6 +23,8 @@ export interface SaveEntry {
 	savedAt: string
 	snapshot: StageSnapshot
 	thumbnailRef: string
+	/** 创作者给存档起的名字；未命名时界面退回「存档 N」。 */
+	label?: string
 }
 
 export interface WorkProgress {

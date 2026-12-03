@@ -64,6 +64,8 @@ export const importErrorCodes = [
 	'unknown_encoding',
 	'invalid_illustration_selection',
 	'relayout_volume_added',
+	// 核对已完成的工程拒绝回到向导（IMP-1：resume 只面向未完成的核对）
+	'import_reviewed',
 	'project_folder_exists',
 	// Joining an existing series
 	'invalid_join_target',

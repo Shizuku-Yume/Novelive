@@ -1183,3 +1183,84 @@ span.nl-chapter-thumb[data-dim] {
 	color: var(--color-outline);
 	font-size: var(--text-12);
 }
+
+/* ---------- 存档槽位操作（PLY-3：重命名 / 删除） ---------- */
+.nl-save-slot {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+}
+
+.nl-controls-screen .nl-controls-panel .nl-save-grid .nl-save-slot > button {
+	flex: 1;
+}
+
+.nl-save-actions {
+	position: absolute;
+	top: var(--space-2);
+	right: var(--space-2);
+	display: flex;
+	gap: var(--space-1);
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.nl-save-slot[hidden] {
+	display: none;
+}
+
+.nl-quicksave-strip {
+	position: relative;
+}
+
+.nl-quicksave-strip .nl-save-actions {
+	top: var(--space-3);
+	right: var(--space-3);
+}
+
+.nl-save-slot:hover .nl-save-actions,
+.nl-save-slot:focus-within .nl-save-actions,
+.nl-quicksave-strip:hover .nl-save-actions,
+.nl-quicksave-strip:focus-within .nl-save-actions {
+	opacity: 1;
+}
+
+.nl-save-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: var(--glass-border);
+	border-radius: var(--radius-md);
+	background: var(--white-90);
+	color: var(--color-on-surface);
+	cursor: pointer;
+}
+
+.nl-save-action:hover {
+	background: var(--white-100, var(--white-90));
+	box-shadow: var(--shadow-pop);
+}
+
+.nl-save-edit {
+	position: absolute;
+	inset: auto var(--space-2) var(--space-2);
+	z-index: 2;
+}
+
+.nl-save-edit-input {
+	width: 100%;
+	padding: var(--space-1) var(--space-2);
+	border: none;
+	border-radius: var(--radius-sm);
+	background: var(--white-90);
+	color: var(--color-on-surface);
+	font-size: var(--text-12);
+}
+
+.nl-save-edit-input:focus {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}

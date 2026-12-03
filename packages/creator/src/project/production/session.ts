@@ -9,6 +9,7 @@ import {
 	type EventEnvelope,
 	type ProductionSnapshot,
 } from '../../contract'
+import { withResourceLock } from '../../editor/history/storage'
 import { isFsError } from '../../fs-error'
 import {
 	readImportWizard,
@@ -63,14 +64,28 @@ export async function open(
 				]),
 			),
 		)
-		const settings = () =>
-			productionModels(host.config, work.settings.writerPresetId, host.stages)
+		// 写手预设随作品设置走（PRD-7）：每次解析模型都重读 work.json，
+		// 创作者在作品设置里换预设后，还没开始的任务用新预设。读取与
+		// 写回（editor.saveSettings、Agent 提案）共用同一把 settings:
+		// 资源锁，与 input.ts 的步骤输入组装同一粒度——刷新观测到的
+		// 文档永远不会与一次进行中的写回交错。
+		const settings = async () =>
+			productionModels(
+				host.config,
+				(
+					await withResourceLock(project, `settings:${workId}`, () =>
+						project.read(projectFiles.work(volumeId, workId)),
+					)
+				).settings.writerPresetId,
+				host.stages,
+			)
 		const models = await settings()
 		const projectReplay = host.productionReplay(project)
 		const {
 			art,
 			worker,
 			setModels,
+			setWork,
 			rewriteScene,
 			redraw,
 			adoptImage,
@@ -344,6 +359,14 @@ export async function open(
 			const next = await settings()
 			host.checkOpen()
 			setModels(next)
+			// 同步换上新读出的 work：作品设置（输出分辨率等）对还没开始的
+			// 任务生效，进行中的任务不受影响（PRD-7）。与 settings() 一样
+			// 在 settings: 资源锁下读，与写回同一粒度。
+			setWork(
+				await withResourceLock(project, `settings:${workId}`, () =>
+					project.read(projectFiles.work(volumeId, workId)),
+				),
+			)
 			queue.setImageConcurrency(next.image.concurrency)
 		}
 		async function confirmSeriesVisual(
@@ -390,7 +413,13 @@ export async function open(
 			if (inherited) {
 				if (!started) queue.start(workId, work.chapterIds)
 				queue.confirmVisual(workId)
-			} else if (references.length && !work.settings.confirmWithReferences) {
+			} else if (
+				references.length &&
+				// 开关以即将确认时的作品设置为准（PRD-7）：上面 refresh 之后重读，
+				// 创作者在准备期间改的开关在这里生效。
+				!(await project.read(projectFiles.work(volumeId, workId))).settings
+					.confirmWithReferences
+			) {
 				await confirmSeriesVisual(
 					bible.style,
 					{

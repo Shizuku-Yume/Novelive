@@ -1,9 +1,11 @@
 import { CircleAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useOutletContext } from 'react-router-dom'
 import type { ToastFn } from '../../components/Toast'
 import { formatVolumeLabel } from '../../format/chapter'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
+import type { LibraryStore } from '../../shell/library-store'
 import type { EditorPageError } from './page-error'
 import { toPageError } from './page-error'
 
@@ -31,32 +33,36 @@ export function useEditorWorkInfo({
 	const [workVolumeId, setWorkVolumeId] = useState<string>()
 	const [workChapters, setWorkChapters] = useState<WorkChapterEntry[]>()
 
+	// 卷信息来自共享书库（CON-1）：不再单独拉 library.list；
+	// 共享 store 的 error 态与原先一次性拉取失败的语义一致（阻塞性错误层）。
+	const outlet = useOutletContext<{ library?: LibraryStore } | undefined>()
+	const library = outlet?.library
+	const item = useMemo(
+		() => library?.works.find((entry) => entry.workId === id),
+		[library?.works, id],
+	)
 	useEffect(() => {
-		const pending = window.novelive.call('library.list', {})
-		pending.promise.then(
-			(library) => {
-				const item = library.works.find((entry) => entry.workId === id)
-				setWorkEyebrow(
-					item &&
-						(item.project
-							? t('{{series}} · {{volume}}', {
-									series: item.project.seriesTitle,
-									volume: formatVolumeLabel({
-										index: item.project.volumeIndex,
-									}),
-								})
-							: item.title),
-				)
-				setWorkVolumeId(item?.project?.volumeId)
-			},
-			(cause) => {
-				setWorkEyebrow(undefined)
-				setWorkVolumeId(undefined)
-				setError(toPageError(cause))
-			},
+		if (!library) return
+		if (library.status === 'error') {
+			setWorkEyebrow(undefined)
+			setWorkVolumeId(undefined)
+			setError(toPageError({ code: 'internal', message: library.error ?? '' }))
+			return
+		}
+		if (library.status !== 'ready') return
+		setWorkEyebrow(
+			item &&
+				(item.project
+					? t('{{series}} · {{volume}}', {
+							series: item.project.seriesTitle,
+							volume: formatVolumeLabel({
+								index: item.project.volumeIndex,
+							}),
+						})
+					: item.title),
 		)
-		return () => pending.cancel()
-	}, [id, setError])
+		setWorkVolumeId(item?.project?.volumeId)
+	}, [library, library?.status, item, setError])
 	useEffect(() => {
 		const pending = window.novelive.call('production.playerStatus', {
 			workId: id,

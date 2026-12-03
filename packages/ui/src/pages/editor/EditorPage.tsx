@@ -1,7 +1,12 @@
-import { BookOpen, FileText } from 'lucide-react'
-import { ErrorNotice, LoadingState } from '../../components/Feedback'
+import { ArrowLeft, BookOpen, FileText } from 'lucide-react'
+import {
+	ButtonLink,
+	ErrorNotice,
+	LoadingState,
+} from '../../components/Feedback'
 import { EmptyState, Page } from '../../components/Page'
 import { scoped } from '../../i18n'
+import { workRoute } from '../../routes/production'
 import { EditorMain } from './EditorMain'
 import { EditorModals } from './EditorModals'
 import { EditorSubtitle } from './EditorSubtitle'
@@ -95,7 +100,19 @@ export function EditorPage() {
 					(workChapters !== undefined &&
 					workChapters.length === 0 &&
 					chapterIdParam === null ? (
-						<EmptyState icon={BookOpen} text={t('这部作品还没有章节')} />
+						<EmptyState
+							icon={BookOpen}
+							text={t('这部作品还没有章节')}
+							actions={
+								<ButtonLink
+									variant="primary"
+									icon={ArrowLeft}
+									to={workRoute('work', id)}
+								>
+									{t('返回作品页')}
+								</ButtonLink>
+							}
+						/>
 					) : (
 						<LoadingState text={t('正在打开编辑器')} />
 					))}

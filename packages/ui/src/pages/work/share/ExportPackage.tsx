@@ -1,10 +1,12 @@
 import type {
 	DesktopShareApi,
+	ShareProgress,
 	ShareRequest,
 	ShareResponse,
 } from '@novelive/creator/contract'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '../../../components/Button'
+import { ProgressBar } from '../../../components/Card'
 import { Banner, Checkbox, RadioGroup } from '../../../components/Extended'
 import { ErrorNotice } from '../../../components/Feedback'
 import { ShareDialog } from '../../../components/ShareDialog'
@@ -61,6 +63,18 @@ export function ExportPackage({
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<HumanizedError>()
 	const [versions, setVersions] = useState<number[]>()
+	// SHR-1：导出是长操作（整卷 / 系列可达数 GB）——真实条目进度 + 可取消。
+	const [progress, setProgress] = useState<ShareProgress>()
+	// 取消点击的反馈：预取消（导出还排在队列里，宿主回报 found:false）
+	// 同样确定落地，UI 如实显示取消已生效而不是一切照常。
+	const [cancelPending, setCancelPending] = useState(false)
+	const operationId = useRef<string | undefined>(undefined)
+	useEffect(() => {
+		if (!api.onProgress) return
+		return api.onProgress((next) => {
+			if (next.operationId === operationId.current) setProgress(next)
+		})
+	}, [api])
 	const scope: Scope =
 		level === 'series'
 			? { level }
@@ -93,14 +107,22 @@ export function ExportPackage({
 			} else {
 				const destination = await pickDestination()
 				if (!destination) return
+				operationId.current = crypto.randomUUID()
+				setProgress(undefined)
+				setCancelPending(false)
 				const response = await api.call({
 					operation: 'export',
 					...selection,
 					destination,
+					operationId: operationId.current,
 				})
 				if (response.ok)
 					setVersions(response.result.works.map((work) => work.version))
-				else setError(humanizeError(response.error))
+				else if (response.error.code !== 'cancelled')
+					setError(humanizeError(response.error))
+				operationId.current = undefined
+				setProgress(undefined)
+				setCancelPending(false)
 			}
 		} catch (failure) {
 			const error = humanizeError(failure)
@@ -136,7 +158,8 @@ export function ExportPackage({
 					busy={busy}
 					onClose={onClose ?? (() => setOpen(false))}
 					actions={
-						!versions && (
+						!versions &&
+						!(busy && warnings) && (
 							<Button
 								variant="primary"
 								loading={busy}
@@ -219,9 +242,46 @@ export function ExportPackage({
 								) : null)}
 						</>
 					)}
-					{busy && (
-						<p role="status">{warnings ? t('正在导出…') : t('正在检查…')}</p>
-					)}
+					{busy &&
+						(warnings ? (
+							<div role="status">
+								<p>
+									{cancelPending
+										? t('已取消。')
+										: progress?.entriesTotal
+											? t('正在导出… {{done}} / {{total}} 个文件', {
+													done: progress.entriesDone,
+													total: progress.entriesTotal,
+												})
+											: t('正在导出…')}
+								</p>
+								<ProgressBar
+									value={
+										cancelPending || !progress?.entriesTotal
+											? undefined
+											: progress.entriesDone / progress.entriesTotal
+									}
+									active
+									label={t('导出进度')}
+								/>
+								<Button
+									variant="ghost"
+									disabled={cancelPending}
+									onClick={() => {
+										const id = operationId.current
+										if (!id) return
+										// 与导入同一约定：在途操作立即中止、还排在队列里的
+										// 记成预取消——两种结局都不会再执行，点击不是无效果的。
+										setCancelPending(true)
+										void api.call({ operation: 'cancel', operationId: id })
+									}}
+								>
+									{cancelPending ? t('已取消。') : t('取消导出')}
+								</Button>
+							</div>
+						) : (
+							<p role="status">{t('正在检查…')}</p>
+						))}
 					{error && <ErrorNotice error={error} />}
 				</ShareDialog>
 			)}

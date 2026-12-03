@@ -25,6 +25,9 @@ export interface PlayerControlsProps extends ProgressControlsProps {
 	chapters: ControlChapter[]
 	onChapter(chapterId: string): void
 	onLibrary?: () => void
+	/** PLY-1：手动挑对目录后提供「记住这个位置」（library.relocate）。 */
+	onRelocate?: () => void
+	relocating?: boolean
 	onEditor(position: SentenceRef): void
 	editorLinked: boolean
 	waiting?: ControlChapter

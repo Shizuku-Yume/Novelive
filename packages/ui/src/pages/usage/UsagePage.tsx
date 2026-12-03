@@ -1,6 +1,7 @@
 import type { CommandOutput } from '@novelive/creator/contract'
 import { ArrowUpRight, BarChart3, FileText, Image, Wallet } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
+import { useOutletContext } from 'react-router-dom'
 import { Card, SectionLabel } from '../../components/Card'
 import { Banner } from '../../components/Extended'
 import { Details, ErrorNotice, LoadingState } from '../../components/Feedback'
@@ -15,6 +16,7 @@ import {
 } from '../../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../../format/work'
 import { i18n, scoped } from '../../i18n'
+import type { LibraryStore } from '../../shell/library-store'
 import { AggregateTable, Stat } from './Aggregates'
 import { formatPeriodDisplay } from './date-format'
 import { RangeInput } from './RangeInput'
@@ -45,6 +47,8 @@ export function UsagePage() {
 	const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map())
 	const [tip, setTip] = useState<BarTip | null>(null)
 	const tooltipId = useId()
+	const outlet = useOutletContext<{ library?: LibraryStore } | undefined>()
+	const library = outlet?.library
 	useEffect(() => {
 		let active = true
 		let cancelCurrent: (() => void) | undefined
@@ -64,28 +68,22 @@ export function UsagePage() {
 				},
 			)
 		}
-		function loadTitles() {
-			window.novelive.call('library.list', {}).promise.then(
-				({ works }) => {
-					if (active) setTitles(workTitlesFromList(works))
-				},
-				(failure: unknown) => {
-					if (active) setError(humanizeError(failure))
-				},
-			)
-		}
 		const off = window.novelive.on('creator.ready', () => {
 			load()
-			loadTitles()
 		})
 		load()
-		loadTitles()
 		return () => {
 			active = false
 			off()
 			cancelCurrent?.()
 		}
 	}, [])
+	// 作品标题来自共享书库（CON-1）：不再单独拉 library.list；
+	// 书库事件驱动刷新让标题在制作/导入后自动保持新鲜。
+	useEffect(() => {
+		if (library?.status !== 'ready') return
+		setTitles(workTitlesFromList(library.works))
+	}, [library, library?.works, library?.status])
 	const records = useMemo(
 		() => data?.records.map(({ usage }) => usage) ?? [],
 		[data],

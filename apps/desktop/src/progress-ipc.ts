@@ -80,6 +80,20 @@ export async function installProgressIpc(
 			if (!entry) throw new Error('存档为空')
 			return `data:image/webp;base64,${(await store.thumbnail(workId, entry)).toString('base64')}`
 		}
+		if (input.operation === 'deleteSlot') {
+			await write(async () => {
+				await store.deleteSlot(workId, input.slot)
+				progress.delete(workId)
+			})
+			return
+		}
+		if (input.operation === 'renameSlot') {
+			await write(async () => {
+				await store.renameSlot(workId, input.slot, input.label)
+				progress.delete(workId)
+			})
+			return
+		}
 		const [width, height] = player.getContentSize()
 		if (
 			input.rect.x + input.rect.width > width ||

@@ -3,7 +3,9 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	History,
+	Pencil,
 	Save,
+	Trash2,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -15,6 +17,7 @@ import type {
 } from '../../../../../player/src/contract'
 import { manualSaveSlots } from '../../../../../player/src/contract'
 import { slotKey } from '../../../../../player/src/progress'
+import { ConfirmDialog } from '../../../components/Extended'
 import { ErrorNotice } from '../../../components/Feedback'
 import { EmptyState } from '../../../components/Page'
 import { formatChapterLabel } from '../../../format/chapter'
@@ -40,6 +43,10 @@ export interface ProgressControlsProps {
 	legacySaves?: LegacySaveActions
 	onSave(slot: SaveSlot): Promise<void>
 	onLoad(slot: SaveSlot): Promise<void>
+	/** PLY-3：删除存档（含快速存档）。 */
+	onDelete?(slot: SaveSlot): Promise<void>
+	/** PLY-3：重命名存档；空字符串清除昵称。 */
+	onRename?(slot: SaveSlot, label: string): Promise<void>
 	onHistory(index: number): void
 	onHistoryStep(direction: 'back' | 'forward'): void
 }
@@ -56,6 +63,8 @@ export function ProgressPanel({
 	history,
 	chapters = [],
 	legacySaves,
+	onDelete,
+	onRename,
 	onSlot,
 	onHistory,
 	onHistoryStep,
@@ -82,6 +91,11 @@ export function ProgressPanel({
 	const [thumbnails, setThumbnails] = useState<Record<string, string>>({})
 	const [failure, setFailure] = useState<HumanizedError>()
 	const [page, setPage] = useState(0)
+	// PLY-3：存档删除与重命名。删除要确认（不可撤销）；重命名就地编辑。
+	const [deleteTarget, setDeleteTarget] = useState<SaveSlot | null>(null)
+	const [deleting, setDeleting] = useState(false)
+	const [editing, setEditing] = useState<string | null>(null)
+	const [editLabel, setEditLabel] = useState('')
 	const occurrences = new Map<string, number>()
 	const historyEntries = history.entries.map((snapshot) => {
 		const position = JSON.stringify(snapshot.position)
@@ -213,6 +227,91 @@ export function ProgressPanel({
 			.join('')
 		return line ? `${chapter} · ${line}` : chapter
 	}
+	// PLY-3：删除与重命名的实际动作，错误按统一人话呈现。
+	async function confirmDelete() {
+		if (!deleteTarget || !onDelete) return
+		setDeleting(true)
+		setFailure(undefined)
+		try {
+			await onDelete(deleteTarget)
+			setDeleteTarget(null)
+		} catch (error) {
+			const humanized = humanizeError(error)
+			setFailure({
+				...humanized,
+				message: `${t('无法删除存档，请重试。')} ${formatErrorText(humanized)}`,
+			})
+		} finally {
+			setDeleting(false)
+		}
+	}
+	async function submitRename(slot: SaveSlot) {
+		if (!onRename) return
+		setFailure(undefined)
+		try {
+			await onRename(slot, editLabel)
+			setEditing(null)
+		} catch (error) {
+			const humanized = humanizeError(error)
+			setFailure({
+				...humanized,
+				message: `${t('无法重命名存档，请重试。')} ${formatErrorText(humanized)}`,
+			})
+		}
+	}
+	function slotActions(slot: SaveSlot, entry: SaveEntry) {
+		if (!onDelete && !onRename) return null
+		const name = slotKey(slot)
+		if (editing === name)
+			return (
+				<span className="nl-save-edit">
+					<input
+						className="nl-save-edit-input"
+						value={editLabel}
+						maxLength={60}
+						aria-label={t('存档名称')}
+						ref={(input) => input?.focus()}
+						onChange={(event) => setEditLabel(event.target.value)}
+						onKeyDown={(event) => {
+							if (event.key === 'Enter') void submitRename(slot)
+							if (event.key === 'Escape') setEditing(null)
+						}}
+						onBlur={() => void submitRename(slot)}
+					/>
+				</span>
+			)
+		return (
+			<span className="nl-save-actions">
+				{onRename && (
+					<button
+						type="button"
+						className="nl-save-action"
+						aria-label={t('重命名存档')}
+						onClick={(event) => {
+							event.stopPropagation()
+							setEditing(name)
+							setEditLabel(entry.label ?? '')
+						}}
+					>
+						<Pencil size={13} strokeWidth={1.8} aria-hidden="true" />
+					</button>
+				)}
+				{onDelete && (
+					<button
+						type="button"
+						className="nl-save-action"
+						aria-label={t('删除存档')}
+						onClick={(event) => {
+							event.stopPropagation()
+							setDeleteTarget(slot)
+						}}
+					>
+						<Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
+					</button>
+				)}
+			</span>
+		)
+	}
 	const quickSlot: SaveSlot = { kind: 'quick' }
 	const quickEntry = progress.saves.find((entry) => entry.slot.kind === 'quick')
 	return (
@@ -266,6 +365,7 @@ export function ProgressPanel({
 							<span className="nl-save-meta">—</span>
 						)}
 					</button>
+					{quickEntry && slotActions(quickSlot, quickEntry)}
 				</div>
 			)}
 			<div className="nl-save-grid">
@@ -276,44 +376,49 @@ export function ProgressPanel({
 						(entry) => slotKey(entry.slot) === name,
 					)
 					return (
-						<button
-							type="button"
+						<div
 							key={name}
+							className="nl-save-slot"
 							hidden={Math.floor(index / slotsPerPage) !== page}
-							aria-label={
-								view === 'save'
-									? t('存入存档 {{index}}', { index: index + 1 })
-									: t('读取存档 {{index}}', { index: index + 1 })
-							}
-							disabled={view === 'load' && !entry}
-							onClick={() => onSlot(slot)}
 						>
-							{thumbnails[name] ? (
-								<img
-									src={thumbnails[name]}
-									width={480}
-									height={270}
-									alt={t('存档 {{index}} 缩略图', { index: index + 1 })}
-								/>
-							) : (
-								<span className="nl-save-empty">
-									<Save size={22} strokeWidth={1.8} aria-hidden="true" />
+							<button
+								type="button"
+								aria-label={
+									view === 'save'
+										? t('存入存档 {{index}}', { index: index + 1 })
+										: t('读取存档 {{index}}', { index: index + 1 })
+								}
+								disabled={view === 'load' && !entry}
+								onClick={() => onSlot(slot)}
+							>
+								{thumbnails[name] ? (
+									<img
+										src={thumbnails[name]}
+										width={480}
+										height={270}
+										alt={t('存档 {{index}} 缩略图', { index: index + 1 })}
+									/>
+								) : (
+									<span className="nl-save-empty">
+										<Save size={22} strokeWidth={1.8} aria-hidden="true" />
+									</span>
+								)}
+								<span className="nl-save-title">
+									{entry ? slotMeta(entry) : t('空存档位')}
 								</span>
-							)}
-							<span className="nl-save-title">
-								{entry ? slotMeta(entry) : t('空存档位')}
-							</span>
-							<span className="nl-save-excerpt">
-								{t('存档 {{index}}', { index: index + 1 })}
-							</span>
-							{entry ? (
-								<time dateTime={entry.savedAt}>
-									{formatSaveTime(entry.savedAt)}
-								</time>
-							) : (
-								<span className="nl-save-meta">—</span>
-							)}
-						</button>
+								<span className="nl-save-excerpt">
+									{entry?.label ?? t('存档 {{index}}', { index: index + 1 })}
+								</span>
+								{entry ? (
+									<time dateTime={entry.savedAt}>
+										{formatSaveTime(entry.savedAt)}
+									</time>
+								) : (
+									<span className="nl-save-meta">—</span>
+								)}
+							</button>
+							{entry && slotActions(slot, entry)}
+						</div>
 					)
 				})}
 			</div>
@@ -349,6 +454,17 @@ export function ProgressPanel({
 					<ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
 				</button>
 			</nav>
+			<ConfirmDialog
+				open={deleteTarget !== null}
+				title={t('删除这个存档？')}
+				message={t('删除后无法恢复。')}
+				confirmLabel={t('删除')}
+				cancelLabel={t('取消')}
+				danger
+				busy={deleting}
+				onConfirm={() => void confirmDelete()}
+				onCancel={() => setDeleteTarget(null)}
+			/>
 		</>
 	)
 }

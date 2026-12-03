@@ -264,3 +264,44 @@
 	font-size: var(--text-12);
 	font-weight: 500;
 }
+
+.configFailure {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-6) 0;
+}
+
+.configFailure p {
+	margin: 0;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+}
+
+.configFailureActions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.configPath {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.modelWarning {
+	margin-top: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border-radius: var(--radius-md);
+	background: var(--white-70);
+	box-shadow: var(--shadow-glass);
+}
+
+.modelWarning p {
+	margin: 0 0 var(--space-3);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+}

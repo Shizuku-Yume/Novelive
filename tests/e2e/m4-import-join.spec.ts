@@ -85,6 +85,14 @@ test('M4 wizard joins a second book to an existing series in real Electron', asy
 			page.getByRole('main').getByText('已有系列', { exact: true }),
 		).toBeVisible()
 		await expect(page.getByRole('combobox', { name: '系列' })).toHaveCount(0)
+		// IMP-7：加入前必须先预览新卷的划分并确认。
+		await expect(
+			page.getByRole('button', { name: '下一步', exact: true }),
+		).toBeDisabled()
+		await page.getByRole('button', { name: '预览新卷的划分' }).click()
+		await expect(page.getByText('第二卷 远行')).toBeVisible()
+		await expect(page.getByText('第三卷 归来')).toBeVisible()
+		await page.getByRole('checkbox', { name: '按这个划分加入系列' }).check()
 		await expect(
 			page.getByRole('button', { name: '下一步', exact: true }),
 		).toBeEnabled()
@@ -106,6 +114,12 @@ test('M4 wizard joins a second book to an existing series in real Electron', asy
 			page
 				.getByRole('region', { name: '新增卷' })
 				.getByText('1 章', { exact: true }),
+		).toHaveCount(2)
+		// IMP-7：每一卷的作品都有独立入口。
+		await expect(
+			page
+				.getByRole('region', { name: '新增卷' })
+				.getByRole('link', { name: '打开' }),
 		).toHaveCount(2)
 		await page.screenshot({
 			path: 'test-results/evidence/m4-longform/a3-joined-volumes.png',

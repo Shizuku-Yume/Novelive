@@ -175,9 +175,12 @@ export async function installProjection(app: ElectronApplication) {
 										volumeTitle: '灯塔卷',
 										volumeIndex: 1,
 									},
+									reviewPending: false,
+									imported: false,
+									lastActivityAt: Date.now(),
 								},
 							],
-							unreadableCount: 0,
+							unreadable: [],
 						})
 						break
 					case 'production.getQueue':

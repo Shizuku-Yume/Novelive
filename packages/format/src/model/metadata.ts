@@ -61,7 +61,13 @@ export const workSettingsSchema = obj(
 		confirmWithReferences: bool(),
 		customMarks: customMarksSchema,
 		outputResolution: oneOf(['2K', '4K']),
-		accent: opt(str()),
+		// 作品主色：文档契约是「任意十六进制颜色」（docs/ux.md），且被当作
+		// 原生 CSS 颜色消费（设置抽屉的色板、播放器皮肤）。持久层按
+		// #RGB/#RRGGBB/#RRGGBBAA 校验，挡住 "red"、"url(javascript:…)"
+		// 这类静默破坏换肤的脏值——Agent 通道与直调模块都过这份 schema。
+		accent: opt(
+			str({ pattern: '^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$' }),
+		),
 	},
 	open,
 )

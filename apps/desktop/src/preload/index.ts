@@ -3,13 +3,20 @@ import {
 	type CommandError,
 	checkShareResponse,
 	creatorFrame,
+	type EventEnvelope,
 	type HostState,
 	type Novelive,
 	type NoveliveEvents,
+	type ShareProgress,
 	type ShareRequest,
 	type WindowState,
 } from '@novelive/creator/contract'
-import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron'
+import {
+	contextBridge,
+	type IpcRendererEvent,
+	ipcRenderer,
+	webUtils,
+} from 'electron'
 
 let generation = 0
 let nextRequest = 0
@@ -86,6 +93,14 @@ ipcRenderer.on(
 	},
 )
 
+// 宿主代发的书库成员事件（导入为工程注册、卸载已安装包不经过创作端
+// 命令管道）：形状与创作端 event 帧的 envelope 一致，经同一 'event'
+// 通道分发——共享书库 store 的 library.changed 防抖重读因此覆盖
+// 宿主侧的绑定变化。envelope 来自主进程自有代码，非外部输入。
+ipcRenderer.on('novelive:host-event', (_event, envelope: EventEnvelope) => {
+	emit('event', envelope)
+})
+
 const api: Novelive = {
 	call(command, payload) {
 		const requestId = ++nextRequest
@@ -130,6 +145,15 @@ const api: Novelive = {
 	},
 	resourceUrl: (path) =>
 		`novelive://cache/${path.split('/').map(encodeURIComponent).join('/')}`,
+	// 拖放文件的系统路径：webUtils 是 Electron 唯一支持的方式；
+	// 解不出来（非本地文件）返回空串，调用方忽略。
+	filePathForFile: (file) => {
+		try {
+			return webUtils.getPathForFile(file)
+		} catch {
+			return ''
+		}
+	},
 	pickFolder: () => ipcRenderer.invoke('novelive:pick-folder'),
 	pickFiles: (kind) => ipcRenderer.invoke('novelive:pick-files', kind),
 	pickPackageDestination: () =>
@@ -147,6 +171,14 @@ const api: Novelive = {
 					throw new Error('无效的作品包响应')
 				return response
 			},
+			onProgress(handler) {
+				const listener = (_event: IpcRendererEvent, progress: ShareProgress) =>
+					handler(progress)
+				ipcRenderer.on('novelive:share-progress', listener)
+				return () => {
+					ipcRenderer.off('novelive:share-progress', listener)
+				}
+			},
 		},
 		installed: {
 			list: () => ipcRenderer.invoke('novelive:installed-list'),
@@ -157,6 +189,8 @@ const api: Novelive = {
 					version,
 					chapterId,
 				),
+			remove: (workId, version) =>
+				ipcRenderer.invoke('novelive:installed-remove', workId, version),
 			takeOpenFile: () => ipcRenderer.invoke('novelive:take-open-package'),
 		},
 		about: {
@@ -179,6 +213,19 @@ const api: Novelive = {
 				}),
 			load: (workId) =>
 				ipcRenderer.invoke('novelive:progress', { operation: 'load', workId }),
+			deleteSlot: (workId, slot) =>
+				ipcRenderer.invoke('novelive:progress', {
+					operation: 'deleteSlot',
+					workId,
+					slot,
+				}),
+			renameSlot: (workId, slot, label) =>
+				ipcRenderer.invoke('novelive:progress', {
+					operation: 'renameSlot',
+					workId,
+					slot,
+					label,
+				}),
 			save: (workId, progress) =>
 				ipcRenderer.invoke('novelive:progress', {
 					operation: 'save',

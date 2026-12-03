@@ -58,8 +58,8 @@ describe('M5 locales', () => {
 			}
 			await i18n.changeLanguage('en')
 			expect(
-				scoped('library')('有 {{unreadableCount}} 部作品无法读取', {
-					unreadableCount: 2,
+				scoped('library')('有 {{count}} 部作品无法读取', {
+					count: 2,
 				}),
 			).toContain('2')
 			expect(shell('未登记的文案')).toBe('未登记的文案')

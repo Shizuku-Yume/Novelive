@@ -15,6 +15,7 @@ import { loadPlayerChapter, loadPlayerStatus } from '../player'
 import { forget, readBinding, remember } from './bindings'
 import { fail } from './fail'
 import { checkOpen, publishBusy, runJob } from './lifecycle'
+import { settlePlayerLoads, trackPlayerLoad } from './player-loads'
 import { ready } from './recovery'
 import { resynthesizeVolume, watchVolumeResynthesis } from './resynthesis'
 import { get } from './session'
@@ -56,6 +57,7 @@ export function createProduction(
 		publish,
 		active,
 		sessions: new Map(),
+		playerLoads: new Map(),
 		settingsRefreshers: new Set(),
 		schedulers: new Set(),
 		jobs: new Set(),
@@ -145,8 +147,8 @@ export function createProduction(
 	host.workQueue = new WorkQueue((queue) => host.publishQueue(queue))
 
 	return {
-		remember: (workId: string, directory: string) =>
-			remember(host, workId, directory),
+		remember: (workId: string, directory: string, title?: string) =>
+			remember(host, workId, directory, title),
 		forget: (workId: string) => forget(host, workId),
 		get: (workId: string) => get(host, workId),
 		resynthesizeVolume: (
@@ -177,6 +179,37 @@ export function createProduction(
 			await host.ready()
 			return host.workQueue.move(workId, direction)
 		},
+		/**
+		 * Evicts a work's production session (scheduler aborted, project handle
+		 * closed). library.remove / library.relocate use it so a removed, trashed
+		 * or re-pointed project is never held open; the binding itself is the
+		 * caller's business (remove forgets it, relocate rewrites it first).
+		 *
+		 * CON-2：在途的播放器加载（player/playerStatus 还没落地）也必须了结，
+		 * 不能放回工程文件夹——`library.remove(trash)` 会把目录挪进回收站、
+		 * 卷合并会在加载半途中重写卷文件，慢一拍的素材拷贝会对着被改写/
+		 * 被挪走的工程继续跑。释放动作等待这些加载 settle：在它们开始之前
+		 * 抓到的读者照常完成（材料都是释放前读的），落到释放之后才开始的
+		 * 加载则以 typed cancelled 拒绝（UI 的 latest-wins 生成计数早已把它
+		 * 丢掉），绝不出现无声写到一半的状态。
+		 */
+		async release(workId: string) {
+			const session = host.sessions.get(workId)
+			host.sessions.delete(workId)
+			if (session) {
+				const [settled] = await Promise.allSettled([session])
+				if (settled.status === 'fulfilled') {
+					settled.value.queue.dispose()
+					host.workQueue.detach(workId)
+					settled.value.project.close()
+				}
+			}
+			host.chapterRecords.delete(workId)
+			// CON-2：在途播放器加载也得在释放返回之前了结（语义见
+			// player-loads.ts）——否则回收站挪目录/卷合并重写文件时，
+			// 慢一拍的素材拷贝还在对着这个工程读写。
+			await settlePlayerLoads(host, workId)
+		},
 		async refreshSettings() {
 			host.checkOpen()
 			await Promise.all(
@@ -184,25 +217,35 @@ export function createProduction(
 			)
 		},
 		async playerStatus(workId: string, selected?: string) {
-			const linked = await readBinding(host, workId)
-			if (linked) await host.ready()
-			return loadPlayerStatus(
-				linked ?? selected ?? fail('not_found', '请选择本地工程'),
-				workId,
-			)
-		},
-		async player(workId: string, selected?: string, chapterId?: string) {
-			const linked = await readBinding(host, workId)
-			if (linked) await host.ready()
-			return {
-				...(await loadPlayerChapter(
+			return trackPlayerLoad(host, workId, async () => {
+				const linked = await readBinding(host, workId)
+				if (linked) await host.ready()
+				return loadPlayerStatus(
 					linked ?? selected ?? fail('not_found', '请选择本地工程'),
 					workId,
-					host.cacheDir,
-					chapterId,
-				)),
-				linked: !!linked,
-			}
+				)
+			})
+		},
+		async player(
+			workId: string,
+			selected?: string,
+			chapterId?: string,
+			signal?: AbortSignal,
+		) {
+			return trackPlayerLoad(host, workId, async () => {
+				const linked = await readBinding(host, workId)
+				if (linked) await host.ready()
+				return {
+					...(await loadPlayerChapter(
+						linked ?? selected ?? fail('not_found', '请选择本地工程'),
+						workId,
+						host.cacheDir,
+						chapterId,
+						signal,
+					)),
+					linked: !!linked,
+				}
+			})
 		},
 		async close() {
 			host.shutdown.abort()

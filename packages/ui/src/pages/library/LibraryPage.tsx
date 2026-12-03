@@ -11,13 +11,17 @@ import {
 	CircleCheck,
 	Clapperboard,
 	Compass,
+	Ellipsis,
+	FolderSearch,
 	LibraryBig,
 	NotebookPen,
 	PackageOpen,
+	PackageX,
 	Palette,
 	Play,
 	PlayCircle,
 	Plus,
+	Trash2,
 	Upload,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -30,15 +34,24 @@ import {
 import { Banner, Details, ErrorNotice, LoadingState } from '../../components'
 import { Button } from '../../components/Button'
 import { Chip, ProgressBar } from '../../components/Card'
+import { Dropdown } from '../../components/Dropdown'
+import { ConfirmDialog } from '../../components/Extended'
+import { TextInput } from '../../components/Form'
 import { GradientCover } from '../../components/GradientCover'
 import { EmptyState, Page, PageAction } from '../../components/Page'
 import { Tabs, tabPanel } from '../../components/Tabs'
+import { useToast } from '../../components/Toast'
 import { formatVolumeLabel } from '../../format/chapter'
-import { type HumanizedError, humanizeError } from '../../format/errors'
+import { humanizeError } from '../../format/errors'
 import { formatPath, useHomeDir } from '../../format/path'
 import { scoped } from '../../i18n'
 import { productionRoutes, workRoute } from '../../routes/production'
-import type { LibraryWork } from '../../shell/AppShell'
+import type { ShellOutletContext } from '../../shell/AppShell'
+import type {
+	LibraryStore,
+	LibraryUnreadable,
+	LibraryWork,
+} from '../../shell/library-store'
 import styles from './LibraryPage.module.css'
 import { ImportPackage } from './share/ImportPackage'
 
@@ -46,6 +59,7 @@ const t = scoped('library')
 
 type Tab = 'projects' | 'imported'
 type Queue = CommandOutput<'production.getQueue'>
+type UnreadableEntry = LibraryUnreadable[number]
 
 interface Group {
 	key: string
@@ -205,6 +219,7 @@ function WorkCard({
 	reading,
 	badge,
 	imported,
+	actions,
 }: {
 	id: string
 	title: string
@@ -215,6 +230,8 @@ function WorkCard({
 	reading?: ReadingProgress
 	badge?: ReactNode
 	imported?: boolean
+	/** 卡片右上角 ⋯ 菜单（移除／卸载）。 */
+	actions?: ReactNode
 }) {
 	const line = statusLine({
 		state: state ?? null,
@@ -294,42 +311,72 @@ function WorkCard({
 			</span>
 		</>
 	)
-	return to ? (
-		<Link
-			className={`glass-panel nl-card-interactive ${styles.card}`}
-			to={to}
-			aria-labelledby={`work-title-${id}`}
-			aria-describedby={`work-progress-${id}`}
-		>
-			{body}
-		</Link>
-	) : (
-		<div
-			className={`glass-panel ${styles.card}`}
-			data-disabled="true"
-			title={imported ? t('这部作品还没有可游玩的章节') : undefined}
-		>
-			{body}
+	// 卡片主体是整卡链接；⋯ 菜单不是链接内容，绝对定位盖在卡片角落，
+	// 与链接平级（嵌套交互元素既不可用也不合法）。
+	const cardClass = `glass-panel nl-card-interactive ${styles.card}`
+	if (!to)
+		return (
+			<div
+				className={`glass-panel ${styles.card}`}
+				data-disabled="true"
+				title={imported ? t('这部作品还没有可游玩的章节') : undefined}
+			>
+				{body}
+			</div>
+		)
+	return (
+		<div className={styles.cardWrap}>
+			<Link
+				className={cardClass}
+				to={to}
+				aria-labelledby={`work-title-${id}`}
+				aria-describedby={`work-progress-${id}`}
+			>
+				{body}
+			</Link>
+			{actions ? <span className={styles.cardMenu}>{actions}</span> : null}
 		</div>
 	)
 }
 
-const emptyLibrary: CommandOutput<'library.list'> = {
-	works: [],
-	unreadableCount: 0,
+/** 卡片 ⋯ 菜单（移除／卸载）。 */
+function CardMenu({
+	label,
+	items,
+}: {
+	label: string
+	items: React.ComponentProps<typeof Dropdown>['items']
+}) {
+	return (
+		<Dropdown
+			label={label}
+			className={styles.cardMenuButton}
+			trigger={<Ellipsis aria-hidden="true" size={15} strokeWidth={1.8} />}
+			items={items}
+		/>
+	)
 }
 
+type RemoveTarget =
+	| { kind: 'work'; workId: string; title: string }
+	| {
+			kind: 'package'
+			workId: string
+			version: number
+			title: string
+	  }
+	| { kind: 'unreadable'; entry: UnreadableEntry }
+
 export function LibraryPage() {
-	const { refreshLibrary } = useOutletContext<{ refreshLibrary(): void }>()
-	const [loaded, setLibrary] = useState<CommandOutput<'library.list'>>()
-	const [error, setError] = useState<HumanizedError>()
-	const [revision, setRevision] = useState(0)
+	const { library, refreshLibrary } = useOutletContext<ShellOutletContext>()
 	const [searchParams] = useSearchParams()
 	const [tab, setTab] = useState<Tab>(
 		searchParams.get('tab') === 'imported' ? 'imported' : 'projects',
 	)
+	const [query, setQuery] = useState('')
 	const navigate = useNavigate()
 	const home = useHomeDir()
+	const toast = useToast()
 	const share = window.novelive.host.share
 	const installed = window.novelive.host.installed
 	const progressApi = window.novelive.host.progress
@@ -339,64 +386,11 @@ export function LibraryPage() {
 	const [queue, setQueue] = useState<Queue>()
 	const [reading, setReading] = useState<Record<string, ReadingProgress>>({})
 	const importInspect = useRef<(() => void) | null>(null)
+	const [removal, setRemoval] = useState<RemoveTarget>()
+	const [removeTrash, setRemoveTrash] = useState(false)
+	const [removeBusy, setRemoveBusy] = useState(false)
 
 	useEffect(() => {
-		void revision
-		let active = true
-		let pending:
-			| ReturnType<typeof window.novelive.call<'library.list'>>
-			| undefined
-		function load() {
-			if (!active) return
-			pending?.cancel()
-			const request = window.novelive.call('library.list', {})
-			pending = request
-			void request.promise.then(
-				(value) => {
-					if (!active || pending !== request) return
-					setLibrary(value)
-					setError(undefined)
-				},
-				(cause: unknown) => {
-					if (active && pending === request) setError(humanizeError(cause))
-				},
-			)
-		}
-		const failed = () =>
-			void window.novelive.host.appState().then(
-				(state) => {
-					if (active && state.creator === 'failed')
-						setError(humanizeError('creator_down'))
-				},
-				(error) => {
-					// 连主机状态都读不到时，按读取失败展示可见错误横幅。
-					if (active) setError(humanizeError(error))
-					console.error('novelive: unable to read host state', error)
-				},
-			)
-		const off = window.novelive.on('creator.ready', load)
-		const offDown = window.novelive.on('creator.down', failed)
-		void window.novelive.host.appState().then(
-			(state) => {
-				if (state.creator === 'ready' && !pending) load()
-				else if (active && state.creator === 'failed')
-					setError(humanizeError('creator_down'))
-			},
-			(error) => {
-				// 连主机状态都读不到时，按读取失败展示可见错误横幅。
-				if (active) setError(humanizeError(error))
-				console.error('novelive: unable to read host state', error)
-			},
-		)
-		return () => {
-			active = false
-			off()
-			offDown()
-			pending?.cancel()
-		}
-	}, [revision])
-	useEffect(() => {
-		void revision
 		if (!installed) return
 		let active = true
 		void installed.list().then(
@@ -404,15 +398,16 @@ export function LibraryPage() {
 				if (active) setPackages(works)
 			},
 			(cause: unknown) => {
-				if (active) setError(humanizeError(cause))
+				// 安装列表读不到时导入栏留空；错误沿浮空 promise 进 shell 的
+				// unhandledrejection 边界，不在书库再画一条重复的错误横幅。
+				console.error('novelive: unable to list installed packages', cause)
 			},
 		)
 		return () => {
 			active = false
 		}
-	}, [revision, installed])
+	}, [installed])
 	useEffect(() => {
-		void revision
 		let active = true
 		let revisionNow = 0
 		const load = () => {
@@ -457,15 +452,18 @@ export function LibraryPage() {
 			offReady()
 			offDown()
 		}
-	}, [revision])
+	}, [])
 
-	const library = loaded ?? (packages.length > 0 ? emptyLibrary : undefined)
+	const store: LibraryStore = library
+	const libraryReady = store.status === 'ready'
+	const waitingFirstLoad =
+		store.status === 'loading' && store.works.length === 0
 
 	useEffect(() => {
-		if (!progressApi || !library) return
+		if (!progressApi || !libraryReady) return
 		let active = true
 		const keys: { key: string; total: number }[] = []
-		for (const work of library.works)
+		for (const work of store.works)
 			keys.push({ key: work.workId, total: work.published })
 		for (const pack of packages)
 			keys.push({
@@ -495,13 +493,133 @@ export function LibraryPage() {
 		return () => {
 			active = false
 		}
-	}, [progressApi, library, packages])
+	}, [progressApi, libraryReady, store.works, packages])
+
+	const needle = query.trim().toLowerCase()
+	const matches = (title: string, series?: string) =>
+		!needle ||
+		title.toLowerCase().includes(needle) ||
+		(series ?? '').toLowerCase().includes(needle)
+	const visibleWorks = needle
+		? store.works.filter((work) =>
+				matches(work.title, work.project?.seriesTitle),
+			)
+		: store.works
+	const visiblePackages = needle
+		? packages.filter((pack) => matches(pack.title))
+		: packages
 
 	const empty =
-		library !== undefined &&
-		library.works.length === 0 &&
-		library.unreadableCount === 0 &&
+		libraryReady &&
+		store.works.length === 0 &&
+		store.unreadable.length === 0 &&
 		packages.length === 0
+
+	async function relocateUnreadable(entry: UnreadableEntry) {
+		const directory = await window.novelive.pickFolder()
+		if (!directory) return
+		try {
+			await window.novelive.call('library.relocate', {
+				workId: entry.workId,
+				directory,
+			}).promise
+			toast(t('已重新定位，作品回到书库'))
+			void refreshLibrary()
+		} catch (failure) {
+			const error = humanizeError(failure)
+			toast(
+				`${error.message}${error.hint ? ` ${error.hint}` : ''}`,
+				CircleAlert,
+			)
+		}
+	}
+
+	async function confirmRemoval() {
+		if (!removal) return
+		setRemoveBusy(true)
+		try {
+			if (removal.kind === 'package') {
+				if (!installed) return
+				const outcome = await installed.remove(removal.workId, removal.version)
+				// 卸载结果必须照实说：系统没有回收站（或回收站失败）时归档的
+				// .novelive 原地保留在 文档/Novelive/导入的作品——不告诉创作者，
+				// 他们会以为文件已经没了。共享安装（系列包多部作品）在最后一部
+				// 卸载前本来就什么都不清理，archived 一样是 false。
+				if (outcome.archived) toast(t('已卸载，存档与已读记录保留'))
+				else
+					toast(
+						t(
+							'已卸载，存档与已读记录保留；作品包文件仍在「文档/Novelive/导入的作品」里（这部设备没有可用的回收站）',
+						),
+						CircleAlert,
+					)
+				setPackages((current) =>
+					current.filter(
+						(pack) =>
+							!(
+								pack.workId === removal.workId &&
+								pack.version === removal.version
+							),
+					),
+				)
+			} else {
+				const workId =
+					removal.kind === 'unreadable' ? removal.entry.workId : removal.workId
+				const result = await window.novelive.call('library.remove', {
+					workId,
+					trash: removal.kind === 'work' ? removeTrash : false,
+				}).promise
+				if (result.trashError)
+					toast(
+						t('已从书库移除；工程文件夹没能移入回收站，仍留在原位置'),
+						CircleAlert,
+					)
+				else if (result.trashed)
+					toast(t('已从书库移除，工程文件夹已移入回收站'))
+				else toast(t('已从书库移除，工程文件保留在原位置'))
+				void refreshLibrary()
+			}
+			setRemoval(undefined)
+			// 回收站勾选按次生效：成功移除后复位，下一部作品的移除对话框
+			// 不能带着上一部留下的破坏性默认勾选打开。
+			setRemoveTrash(false)
+		} catch (failure) {
+			const error = humanizeError(failure)
+			toast(
+				`${error.message}${error.hint ? ` ${error.hint}` : ''}`,
+				CircleAlert,
+			)
+		} finally {
+			setRemoveBusy(false)
+		}
+	}
+
+	const removalCopy = (() => {
+		if (!removal) return { title: '', message: '' as ReactNode, confirm: '' }
+		if (removal.kind === 'package')
+			return {
+				title: t('卸载《{{title}}》？', { title: removal.title }),
+				message: t(
+					'作品包会从这部设备上删除：安装内容移除，作品包文件移入回收站（这部设备没有回收站时留在原地，卸载结果会如实说明）。存档和已读记录都会保留，之后重新导入同一作品可以接着玩。',
+				),
+				confirm: t('卸载'),
+			}
+		if (removal.kind === 'unreadable')
+			return {
+				title: t('从书库移除这部作品？'),
+				message: t(
+					'书库会忘掉这部作品。反正工程文件夹现在已经读不到，移除不影响磁盘上的任何文件；之后把文件夹放回去可以重新定位找回。',
+				),
+				confirm: t('移除'),
+			}
+		return {
+			title: t('从书库移除《{{title}}》？', { title: removal.title }),
+			message: t(
+				'书库会忘掉这部作品，默认工程文件原样保留在磁盘上，之后可以重新导入或重新定位找回。',
+			),
+			confirm: t('移除'),
+		}
+	})()
 
 	return (
 		<Page
@@ -515,10 +633,14 @@ export function LibraryPage() {
 								(await window.novelive.pickFiles('package'))[0]
 							}
 							pickProjectFolder={() => window.novelive.pickFolder()}
-							onImported={() => {
-								setRevision((n) => n + 1)
-								refreshLibrary()
-								setTab('imported')
+							onImported={(kind) => {
+								void refreshLibrary()
+								// SHR-2：导入为工程的副本落在 我的工程，包导入落在
+								// 导入的作品——弹窗关上后创作者必须正好看着新东西
+								// 出现的那个标签页。
+								setTab(kind === 'asProject' ? 'projects' : 'imported')
+								if (installed)
+									void installed.list().then((works) => setPackages(works))
 							}}
 							inspectRef={importInspect}
 							hideTrigger={empty}
@@ -532,16 +654,17 @@ export function LibraryPage() {
 				</div>
 			}
 		>
-			{error && !library ? (
+			{store.status === 'error' && store.works.length === 0 ? (
 				<ErrorNotice
-					error={{ ...error, message: t('无法读取书库，请重试') }}
-					onRetry={() => setRevision((n) => n + 1)}
+					error={{
+						message: t('无法读取书库，请重试'),
+						detail: store.error ?? undefined,
+					}}
+					onRetry={() => void refreshLibrary()}
 				/>
-			) : !library ? (
+			) : waitingFirstLoad ? (
 				<LoadingState text={t('正在读取书库')} />
-			) : library.works.length === 0 &&
-				library.unreadableCount === 0 &&
-				packages.length === 0 ? (
+			) : empty ? (
 				<EmptyState
 					card
 					icon={LibraryBig}
@@ -580,13 +703,23 @@ export function LibraryPage() {
 								{ key: 'imported', label: t('导入的作品'), icon: PlayCircle },
 							]}
 						/>
+						{(store.works.length > 1 || packages.length > 1) && (
+							<TextInput
+								type="search"
+								className={styles.search}
+								value={query}
+								onChange={setQuery}
+								placeholder={t('搜索作品或系列')}
+								aria-label={t('搜索作品或系列')}
+							/>
+						)}
 					</div>
 					{tab === 'projects' ? (
 						<section
 							{...tabPanel('library', 'projects')}
 							className={styles.projects}
 						>
-							{library.unreadableCount > 0 && (
+							{store.unreadable.length > 0 && (
 								<div className={styles.alert}>
 									<Banner
 										kind="warning"
@@ -594,40 +727,76 @@ export function LibraryPage() {
 											<Button
 												variant="ghost"
 												size="sm"
-												onClick={() => setRevision((n) => n + 1)}
+												onClick={() => void refreshLibrary()}
 											>
 												{t('重新读取')}
 											</Button>
 										}
 									>
 										<span role="alert">
-											{t('有 {{unreadableCount}} 部作品无法读取', {
-												unreadableCount: library.unreadableCount,
+											{t('有 {{count}} 部作品无法读取', {
+												count: store.unreadable.length,
 											})}
 										</span>
 									</Banner>
+									<ul className={styles.unreadableList}>
+										{store.unreadable.map((entry) => (
+											<li key={entry.workId} className={styles.unreadableRow}>
+												<span className={styles.unreadableInfo}>
+													<strong className={styles.unreadableTitle}>
+														{entry.title ?? entry.workId}
+													</strong>
+													<span className={styles.unreadableMeta}>
+														{unreadableReasonText(entry.reason)}
+														{entry.directory
+															? ` · ${formatPath(entry.directory, home)}`
+															: ''}
+													</span>
+												</span>
+												<span className={styles.unreadableActions}>
+													<Button
+														variant="ghost"
+														size="sm"
+														icon={FolderSearch}
+														onClick={() => void relocateUnreadable(entry)}
+													>
+														{t('重新定位…')}
+													</Button>
+													<Button
+														variant="ghost"
+														size="sm"
+														icon={Trash2}
+														onClick={() =>
+															setRemoval({ kind: 'unreadable', entry })
+														}
+													>
+														{t('移除')}
+													</Button>
+												</span>
+											</li>
+										))}
+									</ul>
 									<Details>
 										<p className={styles.alertDetail}>
 											{t(
-												'这些作品的工程文件夹可能已被移动、重命名或删除，也可能文件已损坏。把文件夹放回原位置后重新读取即可找回。',
+												'这些作品的工程文件夹可能已被移动、重命名或删除，也可能文件已损坏。把文件夹放回原位置后重新读取即可找回，也可以用「重新定位」直接指到新的位置。',
 											)}
 										</p>
 									</Details>
 								</div>
 							)}
-							{!loaded ? (
-								error ? (
-									<ErrorNotice
-										error={{ ...error, message: t('无法读取书库，请重试') }}
-										onRetry={() => setRevision((n) => n + 1)}
-									/>
-								) : (
-									<LoadingState text={t('正在读取书库')} />
-								)
-							) : library.works.length === 0 ? (
+							{!libraryReady ? (
+								<LoadingState text={t('正在读取书库')} />
+							) : visibleWorks.length === 0 && store.works.length === 0 ? (
 								<EmptyState icon={NotebookPen} text={t('还没有作品')} card />
+							) : visibleWorks.length === 0 ? (
+								<EmptyState
+									icon={NotebookPen}
+									text={t('没有符合搜索的作品')}
+									card
+								/>
 							) : (
-								groupWorks(library.works as LibraryWork[]).map((group) => (
+								groupWorks(visibleWorks).map((group) => (
 									<div key={group.key} className={styles.group}>
 										{group.title && (
 											<h2
@@ -650,31 +819,77 @@ export function LibraryPage() {
 													<h3 className={styles.volumeTitle}>{volume.title}</h3>
 												)}
 												<ul className={styles.grid}>
-													{volume.works.map(
-														({ workId, title, published, chapters }) => {
-															const state = queueState(queue, workId)
-															return (
-																<li key={workId}>
-																	<WorkCard
-																		id={workId}
-																		title={title}
-																		to={workRoute('work', workId)}
-																		published={published}
-																		chapters={chapters}
-																		state={state}
-																		reading={reading[workId]}
-																		badge={
-																			state?.kind === 'confirm-visual' ? (
+													{volume.works.map((work) => {
+														const { workId, title, published, chapters } = work
+														const state = queueState(queue, workId)
+														return (
+															<li key={workId}>
+																<WorkCard
+																	id={workId}
+																	title={title}
+																	to={workRoute('work', workId)}
+																	published={published}
+																	chapters={chapters}
+																	state={state}
+																	reading={reading[workId]}
+																	badge={
+																		<>
+																			{work.reviewPending && (
+																				<Chip active>{t('导入尚未核对')}</Chip>
+																			)}
+																			{state?.kind === 'confirm-visual' ? (
 																				<Chip active>{t('确认点 1')}</Chip>
 																			) : state?.kind === 'confirm-first' ? (
 																				<Chip active>{t('确认点 2')}</Chip>
-																			) : undefined
-																		}
-																	/>
-																</li>
-															)
-														},
-													)}
+																			) : undefined}
+																		</>
+																	}
+																	actions={
+																		<CardMenu
+																			label={t('更多操作')}
+																			items={[
+																				...(work.reviewPending
+																					? [
+																							{
+																								label: t('回到导入核对'),
+																								icon: NotebookPen,
+																								onSelect: () =>
+																									navigate(
+																										`${productionRoutes.import}?resume=${encodeURIComponent(work.project?.directory ?? '')}`,
+																									),
+																							},
+																						]
+																					: []),
+																				{
+																					label: t('重新定位…'),
+																					icon: FolderSearch,
+																					onSelect: () =>
+																						void relocateUnreadable({
+																							workId,
+																							directory:
+																								work.project?.directory ?? null,
+																							reason: 'missing-directory',
+																							message: '',
+																						}),
+																				},
+																				{
+																					label: t('从书库移除…'),
+																					icon: Trash2,
+																					danger: true,
+																					onSelect: () =>
+																						setRemoval({
+																							kind: 'work',
+																							workId,
+																							title,
+																						}),
+																				},
+																			]}
+																		/>
+																	}
+																/>
+															</li>
+														)
+													})}
 												</ul>
 											</div>
 										))}
@@ -687,17 +902,33 @@ export function LibraryPage() {
 							{...tabPanel('library', 'imported')}
 							className={styles.projects}
 						>
-							{packages.length === 0 ? (
+							{visiblePackages.length === 0 && packages.length === 0 ? (
 								<EmptyState
 									icon={PlayCircle}
 									text={t('还没有导入的作品')}
 									card
+									actions={
+										share ? (
+											<Button
+												icon={Upload}
+												onClick={() => importInspect.current?.()}
+											>
+												{t('导入作品包')}
+											</Button>
+										) : undefined
+									}
+								/>
+							) : visiblePackages.length === 0 ? (
+								<EmptyState
+									icon={PlayCircle}
+									text={t('没有符合搜索的作品')}
+									card
 								/>
 							) : (
 								<ul className={styles.grid}>
-									{packages.map(
+									{visiblePackages.map(
 										({ workId, title, version, published, chapters }) => (
-											<li key={workId}>
+											<li key={`${workId}/${version}`}>
 												<WorkCard
 													id={workId}
 													title={title}
@@ -713,6 +944,25 @@ export function LibraryPage() {
 													}
 													badge={<Chip>v{version}</Chip>}
 													imported
+													actions={
+														<CardMenu
+															label={t('更多操作')}
+															items={[
+																{
+																	label: t('卸载…'),
+																	icon: PackageX,
+																	danger: true,
+																	onSelect: () =>
+																		setRemoval({
+																			kind: 'package',
+																			workId,
+																			version,
+																			title,
+																		}),
+																},
+															]}
+														/>
+													}
 												/>
 											</li>
 										),
@@ -723,6 +973,52 @@ export function LibraryPage() {
 					)}
 				</>
 			)}
+			<ConfirmDialog
+				open={removal !== undefined}
+				title={removalCopy.title}
+				message={
+					removal?.kind === 'work' ? (
+						<>
+							{removalCopy.message}
+							<label className={styles.trashChoice}>
+								<input
+									type="checkbox"
+									checked={removeTrash}
+									onChange={(event) => setRemoveTrash(event.target.checked)}
+								/>
+								{t('同时把工程文件夹移入回收站')}
+							</label>
+						</>
+					) : (
+						removalCopy.message
+					)
+				}
+				confirmLabel={removalCopy.confirm}
+				cancelLabel={t('取消')}
+				danger
+				busy={removeBusy}
+				onConfirm={() => void confirmRemoval()}
+				onCancel={() => {
+					if (!removeBusy) {
+						setRemoval(undefined)
+						setRemoveTrash(false)
+					}
+				}}
+			/>
 		</Page>
 	)
+}
+
+/** 书库逐条列出的 unreadable reason 的本地化文案（静态 key，提取器可见）。 */
+function unreadableReasonText(reason: UnreadableEntry['reason']) {
+	switch (reason) {
+		case 'missing-directory':
+			return t('工程文件夹不存在（可能被移动、重命名或删除）')
+		case 'not-a-project':
+			return t('文件夹内容不是有效的工程')
+		case 'work-not-found':
+			return t('工程中找不到这部作品（可能已并入其他卷）')
+		case 'unreadable':
+			return t('工程文件损坏或无法读取')
+	}
 }

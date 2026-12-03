@@ -180,24 +180,24 @@ test('library counts the same published chapters as the player with and without 
 	async function expectPublication(expected: boolean[]) {
 		const player = await loadPlayerStatus(root, playerWorkId)
 		expect(player.chapters.map(({ published }) => published)).toEqual(expected)
-		expect(await listLibrary(directory)).toEqual({
-			works: [
-				{
-					workId: playerWorkId,
-					title: '黄昏',
-					published: expected.filter(Boolean).length,
-					chapters: 3,
-					project: {
-						directory: root,
-						seriesId: 'minimal',
-						seriesTitle: '合成播放器工程',
-						volumeId: 'v1',
-						volumeTitle: '卷一',
-						volumeIndex: 1,
-					},
-				},
-			],
-			unreadableCount: 0,
+		const library = await listLibrary(directory)
+		expect(library.unreadable).toEqual([])
+		expect(library.works).toHaveLength(1)
+		expect(library.works[0]).toMatchObject({
+			workId: playerWorkId,
+			title: '黄昏',
+			published: expected.filter(Boolean).length,
+			chapters: 3,
+			reviewPending: false,
+			imported: false,
+			project: {
+				directory: root,
+				seriesId: 'minimal',
+				seriesTitle: '合成播放器工程',
+				volumeId: 'v1',
+				volumeTitle: '卷一',
+				volumeIndex: 1,
+			},
 		})
 	}
 	await expectPublication([true, true, false])
@@ -296,9 +296,33 @@ test('player chapter selection defaults to first and only admits published produ
 			)
 			.run()
 	}
+	// ch1 退回 waiting 而 ch2 已发布：无章节参数的装载落在第一章
+	// 已发布章（ch2）——章节顺序即制作顺序，ch1 还没做完不能挡住
+	// 整部作品的可玩性（PLY-2 修正后的既定行为）。
+	expect(
+		(await loadPlayerChapter(root, playerWorkId, cache)).chapter.chapterId,
+	).toBe('ch2')
+	// 两章都未发布时才以 unpublished 诚实拒绝。
+	{
+		using project = await Project.open(root)
+		project.database
+			.prepare(
+				"UPDATE chapter SET user_state = 'waiting' WHERE chapter_id = 'ch2'",
+			)
+			.run()
+	}
 	await expect(
 		loadPlayerChapter(root, playerWorkId, cache),
 	).rejects.toMatchObject({ code: 'unpublished' })
+	// 恢复 ch2 的发布状态，下面的状态断言与最终加载依赖它。
+	{
+		using project = await Project.open(root)
+		project.database
+			.prepare(
+				"UPDATE chapter SET user_state = 'published' WHERE chapter_id = 'ch2'",
+			)
+			.run()
+	}
 	{
 		using project = await Project.open(root)
 		await project.writeFile(

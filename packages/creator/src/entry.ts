@@ -37,6 +37,12 @@ export type CreatorParentPort = {
 	 * never before it.
 	 */
 	onShutdownRequest(listener: (message: { data: unknown }) => void): void
+	/**
+	 * Registers the listener for the host's trash replies
+	 * (`{type: 'trashItemsResult', requestId, error?}`), answering the
+	 * runtime's `trashItems` relay. Arrives after the port transfer.
+	 */
+	onTrashResult(listener: (data: unknown) => void): void
 	postMessage(message: unknown): void
 }
 
@@ -63,6 +69,7 @@ export function electronParentPort(parent: {
 		ports: CreatorTransportPort[]
 	}) => void)[] = []
 	const shutdownListeners: ((message: { data: unknown }) => void)[] = []
+	const trashListeners: ((data: unknown) => void)[] = []
 	parent.on('message', (message) => {
 		if (!transferred) {
 			if (!message.ports?.length) return
@@ -71,6 +78,7 @@ export function electronParentPort(parent: {
 			return
 		}
 		for (const listener of shutdownListeners) listener(message)
+		for (const listener of trashListeners) listener(message.data)
 	})
 	return {
 		onPortTransfer(listener) {
@@ -78,6 +86,9 @@ export function electronParentPort(parent: {
 		},
 		onShutdownRequest(listener) {
 			shutdownListeners.push(listener)
+		},
+		onTrashResult(listener) {
+			trashListeners.push(listener)
 		},
 		postMessage: (message) => parent.postMessage(message),
 	}
@@ -122,6 +133,14 @@ export function startCreator(options: StartCreatorOptions) {
 	const exit = options.exit ?? ((code: number) => process.exit(code))
 	assert(dataDir, 'Creator data directory is required')
 
+	// 主进程的 trashItems 结果消息按 requestId 回到这里；先声明再被
+	// runtime 的 trashItems 回调引用（回调在命令执行时才运行，不存在
+	// 未初始化竞态）。
+	let trashRequestSeq = 0
+	const trashRequests = new Map<
+		number,
+		{ resolve(): void; reject(message: string): void }
+	>()
 	const runtime = createCreatorRuntime({
 		dataDir,
 		generation,
@@ -129,8 +148,52 @@ export function startCreator(options: StartCreatorOptions) {
 		keychainAvailable,
 		onActive: (active) =>
 			parent.postMessage({ type: 'production.active', generation, active }),
+		trashItems: (paths) => {
+			// 回收站只有主进程能进（Electron shell.trashItem）：创作端把请求
+			// 转发给宿主，按 requestId 等一对一的结果消息。
+			const { promise, resolve, reject } = Promise.withResolvers<void>()
+			const requestId = ++trashRequestSeq
+			const timer = setTimeout(() => {
+				trashRequests.delete(requestId)
+				reject(new Error('宿主进程没有回应回收站请求'))
+			}, 30_000)
+			trashRequests.set(requestId, {
+				resolve: () => {
+					clearTimeout(timer)
+					resolve()
+				},
+				reject: (message) => {
+					clearTimeout(timer)
+					reject(new Error(message))
+				},
+			})
+			parent.postMessage({
+				type: 'trashItems',
+				generation,
+				requestId,
+				paths,
+			})
+			return promise
+		},
 	})
 	const { registry } = runtime
+	parent.onTrashResult((data) => {
+		const reply = data as {
+			type?: unknown
+			requestId?: unknown
+			error?: unknown
+		}
+		if (
+			reply?.type !== 'trashItemsResult' ||
+			typeof reply.requestId !== 'number'
+		)
+			return
+		const pending = trashRequests.get(reply.requestId)
+		if (!pending) return
+		trashRequests.delete(reply.requestId)
+		if (typeof reply.error === 'string') pending.reject(reply.error)
+		else pending.resolve()
+	})
 
 	parent.onPortTransfer(({ ports }) => {
 		const [port] = ports

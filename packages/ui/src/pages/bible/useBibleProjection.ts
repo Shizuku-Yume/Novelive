@@ -14,6 +14,7 @@ import {
 	humanizeError,
 } from '../../format/errors'
 import { scoped } from '../../i18n'
+import type { LibraryStore } from '../../shell/library-store'
 import { approvalNotice } from './approval-notice'
 import { bibleError } from './bible-error'
 import type {
@@ -36,6 +37,7 @@ const t = scoped('bible')
 interface AgentOutlet {
 	setAgentPosition?(position: CommandInput<'chat.send'>['position']): void
 	openAgent?(): void
+	library?: LibraryStore
 }
 
 /** useBibleProjection 返回的视图模型：视图组件只依赖这个命名契约。 */
@@ -155,23 +157,19 @@ export function useBibleProjection({
 		}
 	}, [workId, volumeId])
 
-	// 卷切换：书库作品里同系列的各卷
+	// 卷切换：书库作品里同系列的各卷，来自共享书库（CON-1），不再单独拉取；
+	// 共享 store 的事件订阅让卷切换在制作推进时自动保持新鲜。
 	useEffect(() => {
-		if (!workId) return
-		let active = true
-		window.novelive
-			.call('library.list', {})
-			.promise.then((result) => {
-				if (active) setWorks(result.works)
-			})
-			.catch((failure: unknown) => {
-				// 书库读取是卷切换与章节上限的数据源；失败必须上屏而不是静默降级
-				if (active) setError(bibleError(failure))
-			})
-		return () => {
-			active = false
-		}
-	}, [workId])
+		if (!workId || !outlet?.library) return
+		if (outlet.library.status === 'ready') setWorks(outlet.library.works)
+		else if (outlet.library.status === 'error')
+			setError(
+				bibleError({
+					code: 'internal',
+					message: outlet.library.error ?? '',
+				}),
+			)
+	}, [workId, outlet?.library, outlet?.library?.status, outlet?.library?.works])
 
 	// 章节顺序表：播放器章节顺序 → 序号映射
 	useEffect(() => {

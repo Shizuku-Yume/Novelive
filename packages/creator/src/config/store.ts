@@ -126,7 +126,16 @@ export function createConfigStore(
 			// Every other read failure is a user-visible config problem, not a
 			// missing file: the settings page surfaces `unreadable` instead of
 			// silently re-entering defaults over a healthy config.
-			if (isFsError(error, 'ENOENT')) return defaultConfig()
+			if (isFsError(error, 'ENOENT')) {
+				// IMP-2：首次运行把工程文件夹默认种到 <文档>/Novelive，
+				// 与 docs/ux.md 一致；桌面主进程经 NL_DOCUMENTS_DIR 传入，
+				// 非桌面宿主（测试、eval）没有该变量就保持空字符串，由
+				// 导入向导在界面上指出真正的 blocker。
+				const seeded = defaultConfig()
+				const documents = process.env.NL_DOCUMENTS_DIR
+				if (documents) seeded.projectDir = join(documents, 'Novelive')
+				return seeded
+			}
 			return configError('unreadable')
 		}
 		let input: unknown

@@ -1,3 +1,4 @@
+import { productionSnapshotEvent } from '@novelive/creator/contract'
 import { useEffect } from 'react'
 import type { PlaybackMode } from '../../../../../player/src/contract/progress'
 import { formatErrorText, humanizeError } from '../../../format/errors'
@@ -6,6 +7,22 @@ import type { ControlChapter } from './PlayerControls'
 
 const t = scoped('player')
 
+type PlayerChapterList = {
+	chapters: readonly {
+		chapterId: string
+		title: string
+		published: boolean
+		progress: string
+	}[]
+}
+
+/**
+ * 章末等待下一章发布（IPC-13）：事件驱动，不再轮询。
+ * - 初始一次性 `production.playerStatus` 取当前发布状态；
+ * - 之后订阅创作端 `production.snapshot` 作品事件，快照里的章节
+ *   `status === 'published'` 就是发布的唯一事实来源（与制作页一致）；
+ * - 下一章发布时自动载入开头。无间隔、无后台空转，窗口隐藏也没有请求。
+ */
 export function useChapterWait({
 	workId,
 	current,
@@ -58,45 +75,60 @@ export function useChapterWait({
 		if (!waiting) return
 		const work = workId
 		let cancelled = false
-		let busy = false
-		async function refresh() {
-			if (busy) return
-			busy = true
-			try {
-				const result = await window.novelive.call('production.playerStatus', {
-					workId: work,
-					...(directory ? { directory } : {}),
-				}).promise
-				if (cancelled) return
-				const ready = result.chapters.find(
-					(chapter) => chapter.chapterId === nextChapterId,
+		let loading = false
+		function applyChapters(result: PlayerChapterList) {
+			if (cancelled) return
+			const ready = result.chapters.find(
+				(chapter) => chapter.chapterId === nextChapterId,
+			)
+			if (ready?.published) {
+				if (loading) return
+				loading = true
+				cancelled = true
+				void loadChapter(undefined, ready.chapterId, mode, true)
+			} else
+				setChapters((previous) =>
+					result.chapters.map((chapter) => ({
+						...chapter,
+						read:
+							previous.find((item) => item.chapterId === chapter.chapterId)
+								?.read ?? false,
+					})),
 				)
-				if (ready?.published) {
-					cancelled = true
-					await loadChapter(undefined, ready.chapterId, mode, true)
-				} else
-					setChapters((previous) =>
-						result.chapters.map((chapter) => ({
-							...chapter,
-							read:
-								previous.find((item) => item.chapterId === chapter.chapterId)
-									?.read ?? false,
-						})),
-					)
-			} catch (error) {
+		}
+		// 初始一次性拉取：覆盖事件订阅建立之前已经发布的边界。
+		window.novelive
+			.call('production.playerStatus', {
+				workId: work,
+				...(directory ? { directory } : {}),
+			})
+			.promise.then(applyChapters, (error: unknown) => {
 				if (!cancelled)
 					onError(
 						`${t('无法更新章节制作进度，请重试。')} ${formatErrorText(humanizeError(error))}`,
 					)
-			} finally {
-				busy = false
-			}
-		}
-		void refresh()
-		const timer = setInterval(() => void refresh(), 2000)
+			})
+		// 之后纯事件驱动：制作快照是发布状态的唯一事实来源（spec 规则 5）。
+		const off = window.novelive.on('event', ({ scope, scopeId, event }) => {
+			if (scope !== 'work' || scopeId !== work) return
+			if (!productionSnapshotEvent.check(event)) return
+			applyChapters({
+				chapters: event.payload.chapters.map((chapter) => ({
+					chapterId: chapter.chapterId,
+					title: event.payload.chapterTitles?.[chapter.chapterId] ?? '',
+					published: chapter.status === 'published',
+					progress:
+						chapter.status === 'producing'
+							? t('制作中')
+							: chapter.status === 'published'
+								? t('已发布')
+								: t('等待'),
+				})),
+			})
+		})
 		return () => {
 			cancelled = true
-			clearInterval(timer)
+			off()
 		}
 	}, [
 		ended,

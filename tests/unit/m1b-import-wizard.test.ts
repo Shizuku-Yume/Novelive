@@ -34,7 +34,11 @@ async function tree(root: string, dir = ''): Promise<Record<string, string>> {
 	for (const entry of await readdir(join(root, dir), { withFileTypes: true })) {
 		const path = dir ? `${dir}/${entry.name}` : entry.name
 		if (entry.isDirectory()) Object.assign(files, await tree(root, path))
-		else if (!/^project\.db|import-report\.json$/.test(entry.name))
+		// import-wizard.json 的 reviewed 翻转是核对完成的合法产物（IMP-1），
+		// 不属于章节/卷重写的对比范围。
+		else if (
+			!/^project\.db|import-report\.json|import-wizard\.json$/.test(entry.name)
+		)
 			files[path] = await readFile(join(root, path), 'utf8')
 	}
 	return files

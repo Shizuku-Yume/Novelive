@@ -1,7 +1,6 @@
 import {
 	type CommandInput,
 	type CommandOutput,
-	commandError,
 	type ProductionSnapshot,
 	productionSnapshotEvent,
 } from '@novelive/creator/contract'
@@ -14,6 +13,7 @@ import { Page } from '../../components/Page'
 import { formatChapterLabel } from '../../format/chapter'
 import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
+import type { LibraryStore } from '../../shell/library-store'
 
 const t = scoped('work')
 
@@ -36,6 +36,8 @@ type WorkProductionContext = {
 	busy: boolean
 	/** `library.list` 中这部作品的系列／卷；已安装作品包没有。 */
 	project?: CommandOutput<'library.list'>['works'][number]['project']
+	/** 导入向导未完成核对且制作未开始（IMP-1）；书库与作品页都给回到核对的路。 */
+	reviewPending?: boolean
 	run<K extends Action>(command: K, input: CommandInput<K>): Promise<boolean>
 }
 
@@ -103,6 +105,7 @@ export function WorkProduction() {
 function Projection({ workId, retry }: { workId: string; retry(): void }) {
 	const [snapshot, setSnapshot] = useState<ProductionSnapshot>()
 	const [project, setProject] = useState<WorkProductionContext['project']>()
+	const [reviewPending, setReviewPending] = useState(false)
 	const [failure, setFailure] = useState<unknown>()
 	const [offline, setOffline] = useState<string>()
 	const [busy, setBusy] = useState(false)
@@ -188,22 +191,15 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 		}
 	}, [workId])
 
+	// 系列／卷归属来自共享书库（CON-1）：不再单独拉 library.list，
+	// 卷合并等变更经事件订阅自动反映到页头。
+	const outlet = useOutletContext<{ library?: LibraryStore } | undefined>()
 	useEffect(() => {
-		const request = window.novelive.call('library.list', {})
-		request.promise.then(
-			(library) =>
-				setProject(
-					library.works.find((work) => work.workId === workId)?.project,
-				),
-			(error: unknown) => {
-				// 卸载／换作品时的取消是预期条件；其余错误不做「没有卷信息」的
-				// 静默降级，沿浮空 promise 传播，由 shell 的 unhandledrejection 边界可见呈现。
-				if (commandError.check(error) && error.code === 'cancelled') return
-				throw error
-			},
-		)
-		return () => request.cancel()
-	}, [workId])
+		if (outlet?.library?.status !== 'ready') return
+		const row = outlet?.library?.works.find((work) => work.workId === workId)
+		setProject(row?.project)
+		setReviewPending(row?.reviewPending ?? false)
+	}, [workId, outlet?.library, outlet?.library?.works, outlet?.library?.status])
 
 	async function run<K extends Action>(command: K, input: CommandInput<K>) {
 		if (action.current) return false
@@ -251,7 +247,13 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 			{snapshot ? (
 				<Outlet
 					context={
-						{ snapshot, busy, run, project } satisfies WorkProductionContext
+						{
+							snapshot,
+							busy,
+							run,
+							project,
+							reviewPending,
+						} satisfies WorkProductionContext
 					}
 				/>
 			) : (

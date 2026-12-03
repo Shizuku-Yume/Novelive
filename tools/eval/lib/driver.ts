@@ -8,7 +8,7 @@
  * with the remaining samples.
  *
  * Pipeline driving (spec §5):
- *   truncate source (optional) → import.txt → production.get polling
+ *   truncate source (optional) → import.file → production.get polling
  *   → confirm point 1 (first candidate of every visual group)
  *   → produce N chapters → production.continue at the first-chapter
  *   confirmation → wait until the requested stages complete for every
@@ -325,7 +325,7 @@ export async function runSample(
 		type ImportResult = CommandOutput<'import.file'>
 		let wizard: Extract<ImportResult, { status: 'ready' }>
 		try {
-			const imported = await call('import.txt', {
+			const imported = await call('import.file', {
 				sourcePath: importPath,
 				folder: projectsRoot,
 				title: sample.id,

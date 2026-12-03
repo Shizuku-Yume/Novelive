@@ -21,6 +21,7 @@ import {
 	ConfirmDialog,
 	Dropdown,
 	EmptyState,
+	ModelPreflightNotice,
 	Page,
 	ProgressBar,
 	useToast,
@@ -505,6 +506,7 @@ export function ProductionPage() {
 			}
 		>
 			<div className={styles.flow}>
+				<ModelPreflightNotice />
 				<PreparationPanel />
 				{/* 暂停提示条只解释原因，不放动作：恢复制作的入口在头部主操作
 				    （stopped/crashed）或失败章节的行内重试（chapter_failed），

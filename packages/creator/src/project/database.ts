@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 13
+export const projectDatabaseVersion = 14
 
 const checkpointTables = (stages: string) =>
 	[
@@ -153,7 +153,7 @@ const schema = `
 		at INTEGER NOT NULL,
 		slot TEXT NOT NULL CHECK (slot IN ('fast','main','writing','visual','image')),
 		role TEXT, purpose TEXT,
-		provider_name TEXT, model TEXT NOT NULL,
+		provider_name TEXT, connection TEXT, model TEXT NOT NULL,
 		${usageColumns}
 	) STRICT;
 	CREATE INDEX usage_work_date ON usage(work_id, at);
@@ -453,11 +453,22 @@ const migrations: readonly Migration[] = [
 		],
 	},
 	{
+		// Version-12 marker: the `usage.connection` column itself is installed
+		// by the schema inspection in openProjectDatabase before the chain
+		// runs (same drift-guard pattern as the v11 run columns), because a
+		// database whose usage table already carries the column — created
+		// fresh at v12, then rolled back in version only — must not re-add
+		// it. Rows written before the column existed carry NULL and render
+		// as bare model ids — they are honestly unattributed.
+		version: 12,
+		statements: [],
+	},
+	{
 		// Per-work persisted preparation state machine (D1). The store also
 		// creates this table defensively for pre-release databases whose chain
 		// was already partially applied, but fresh and normal migrated databases
 		// receive it here.
-		version: 12,
+		version: 13,
 		statements: [
 			`CREATE TABLE preparation_state (
 				work_id TEXT PRIMARY KEY,
@@ -476,7 +487,7 @@ const migrations: readonly Migration[] = [
 		// far it got, and per-stage spend windows survive restarts (PREP-6,
 		// COST-1). Rows written before the column existed carry NULL and fall
 		// back to empty stages — the state machine itself never depended on it.
-		version: 13,
+		version: 14,
 		statements: [
 			`ALTER TABLE preparation_state ADD COLUMN stages TEXT
 				CHECK (stages IS NULL OR json_valid(stages))`,
@@ -533,6 +544,23 @@ export function openProjectDatabase(path: string, create: boolean) {
 				db.exec('ALTER TABLE run ADD COLUMN error_message TEXT')
 			if (!runColumns.has('meta'))
 				db.exec('ALTER TABLE run ADD COLUMN meta TEXT CHECK (json_valid(meta))')
+			// The v12 usage connection column rides the same inspection: real
+			// v1–v11 databases never carry it, while a fresh v12 database that
+			// was rolled back in version only already does.
+			const usageColumnsPresent = new Set(
+				db
+					.prepare("SELECT name FROM pragma_table_info('usage')")
+					.all()
+					.map((row) => String(Object.values(row)[0])),
+			)
+			// Minimal synthetic layouts (tests) may lack the table entirely;
+			// nothing in the runtime depends on it there, so only a present
+			// usage table gains the column.
+			if (
+				usageColumnsPresent.size > 0 &&
+				!usageColumnsPresent.has('connection')
+			)
+				db.exec('ALTER TABLE usage ADD COLUMN connection TEXT')
 			for (const migration of migrations) {
 				if (typeof version !== 'number' || migration.version <= version)
 					continue
@@ -543,11 +571,11 @@ export function openProjectDatabase(path: string, create: boolean) {
 						// database can already carry: the store's defensive
 						// ensureSchema creates the table (and later the stages
 						// column) ahead of the chain while the database still sits
-						// at user_version 11/12, and SQLite knows neither CREATE
+						// at user_version 12/13, and SQLite knows neither CREATE
 						// TABLE nor ADD COLUMN IF NOT EXISTS for a STRICT table —
 						// schema inspection, not error recovery, skips them.
 						if (
-							migration.version === 12 &&
+							migration.version === 13 &&
 							statement.startsWith('CREATE TABLE preparation_state')
 						) {
 							const exists = db
@@ -558,7 +586,7 @@ export function openProjectDatabase(path: string, create: boolean) {
 							if (exists) continue
 						}
 						if (
-							migration.version === 13 &&
+							migration.version === 14 &&
 							statement.startsWith('ALTER TABLE preparation_state ADD COLUMN')
 						) {
 							const columns = db

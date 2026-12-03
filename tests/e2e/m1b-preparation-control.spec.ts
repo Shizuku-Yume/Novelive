@@ -20,9 +20,9 @@ import {
 	heldRequests,
 	installReplayGate,
 	openReplayGate,
+	replayedRequests,
 	replayGateEnv,
 	replayGateInstalledIn,
-	replayedRequests,
 	requestCount,
 	restoreReplayGate,
 } from './support/replay-gate'
@@ -100,7 +100,7 @@ test('M1b preparation: panel counts real stages, stop gates every model call, co
 			// not start on its own (D2) — the page's 开始制作 is the explicit start.
 			const imported = await page.evaluate(
 				({ folder, sourcePath }) =>
-					window.novelive.call('import.txt', {
+					window.novelive.call('import.file', {
 						folder,
 						sourcePath,
 						title: '纸船与灯火',

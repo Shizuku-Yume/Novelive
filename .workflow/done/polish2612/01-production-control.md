@@ -189,10 +189,12 @@ state machine, explicit start, stop semantics during preparation and stage progr
 ### Checks (all run in this worktree)
 
 - `pnpm typecheck` — exit 0.
-- `pnpm lint` — clean on every file this task touched; the only remaining errors are the
-  pre-existing ones in `packages/creator/src/share/project.ts` (noNonNullAssertion ×2),
-  `packages/ui/src/pages/player/controls/controls.css`, `packages/ui/src/styles/base.css`
-  (`git diff` confirms untouched by this task; owned by task 02/05 windows).
+- `pnpm lint` — exit 0 after the integration merge (0 errors, warnings pre-existing). Cross-file
+  hooks this landing fixed minimally because they still failed the gate after the merge:
+  `share/project.ts` non-null assertions replaced with explicit missing-id errors (task 02 file);
+  `controls.css` `!important` annotations dropped (biome's own fix direction — cascade order in
+  the file already carries the intent; player visual verification is task 02/03's e2e surface);
+  `base.css` was already fixed by task 04/05 on the integration branch.
 - `pnpm vitest run tests/unit/m1b-production-worker.test.ts tests/unit/m1b-production-contract.test.ts
   tests/unit/m4-production-queue.test.ts tests/unit/eval-budget.test.ts tests/unit/m5-locales.test.ts
   tests/unit/ui-format.test.ts $(rg -l "production\.(get|stop|continue|getQueue|redoChapter)" tests/unit)`

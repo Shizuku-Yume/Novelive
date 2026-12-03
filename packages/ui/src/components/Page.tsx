@@ -3,25 +3,35 @@ import type { ReactNode } from 'react'
 import { ButtonLink } from './Feedback'
 import styles from './Page.module.css'
 
+/** 内容宽度档（DESIGN.md 内容宽度）：表单/设置 760、列表 960、多栏工作台 1200，
+   工作台 `full` 占满；数值取自 tokens.css 的 --page-width-*。 */
+export type PageWidth = 'form' | 'list' | 'workbench' | 'full'
+
+const widthValue: Record<Exclude<PageWidth, 'full'>, string> = {
+	form: 'calc(var(--page-width-form) + 96px)',
+	list: 'calc(var(--page-width-list) + 96px)',
+	workbench: 'calc(var(--page-width-workbench) + 96px)',
+}
+
 export function Page({
 	title,
 	eyebrow,
 	subtitle,
 	actions,
-	width = 960,
+	width = 'list',
 	children,
 }: {
 	title: ReactNode
 	eyebrow?: ReactNode
 	subtitle?: ReactNode
 	actions?: ReactNode
-	width?: number | 'full'
+	width?: PageWidth
 	children?: ReactNode
 }) {
 	return (
 		<section
 			className={styles.page}
-			style={{ maxWidth: width === 'full' ? 'none' : width + 96 }}
+			style={{ maxWidth: width === 'full' ? 'none' : widthValue[width] }}
 		>
 			<header className={styles.header}>
 				<div className={styles.heading}>

@@ -83,7 +83,11 @@ describe('M0 configuration store', () => {
 		expect(await reopened.get()).toEqual(updated)
 		await reopened.update({
 			models: {
-				fast: { apiKey: apiKeyMasked, model: 'offline-fast' },
+				fast: {
+					apiKey: apiKeyMasked,
+					model: 'offline-fast',
+					contextWindow: 8192,
+				},
 				image: { apiKey: '', quality: 'medium' },
 			},
 		})
@@ -409,7 +413,7 @@ describe('M0 configuration store', () => {
 		expect((await store.resolveImageModel()).apiKey).toBe('legacy-key')
 	})
 
-	test('rejects non-vision connections at config resolution for visual roles, naming role and connection', async () => {
+	test('rejects non-vision connections at config resolution for visual roles with structured role/slot problems', async () => {
 		const store = createConfigStore(userData, createTestCipher(), true)
 		await store.update({
 			providers: [
@@ -440,6 +444,8 @@ describe('M0 configuration store', () => {
 			],
 			assignments: {
 				fast: { providerId: 'p1', modelId: 'm-plain' },
+				main: { providerId: 'p1', modelId: 'm-plain' },
+				writing: { providerId: 'p1', modelId: 'm-plain' },
 				visual: { providerId: 'p1', modelId: 'm-plain' },
 			},
 			production: {
@@ -461,27 +467,35 @@ describe('M0 configuration store', () => {
 				},
 			},
 		})
+		// CFG-5: vision 拒绝是结构化机器串——码 + problem + role + slot，
+		// 不再携带任何本地化句子；UI 按角色名与问题类型拼文案。
 		await expect(store.resolveTextModel('visual')).rejects.toMatchObject({
 			code: 'vision_unsupported',
-			message: expect.stringMatching(
-				/visual.*TextRelay \/ deepseek-v4\.1-flash/,
-			),
+			problem: 'vision_required',
+			role: 'visual',
+			slot: 'visual',
+			message:
+				'vision_unsupported:problem=vision_required:role=visual:slot=visual',
 		})
 		await expect(
 			store.resolveRoleModel('reviewer-visual'),
 		).rejects.toMatchObject({
 			code: 'vision_unsupported',
-			message: expect.stringMatching(
-				/reviewer-visual.*TextRelay \/ deepseek-v4\.1-flash/,
-			),
+			problem: 'vision_required',
+			role: 'reviewer-visual',
+			slot: 'fast',
+			message:
+				'vision_unsupported:problem=vision_required:role=reviewer-visual:slot=fast',
 		})
 		await expect(
 			store.resolveRoleModel('illustration-screening'),
 		).rejects.toMatchObject({
 			code: 'vision_unsupported',
-			message: expect.stringMatching(
-				/illustration-screening.*TextRelay \/ deepseek-v4\.1-flash/,
-			),
+			problem: 'vision_required',
+			role: 'illustration-screening',
+			slot: 'visual',
+			message:
+				'vision_unsupported:problem=vision_required:role=illustration-screening:slot=visual',
 		})
 		// Production without the art stage never reviews images, so the
 		// non-vision reviewer-visual connection only blocks runs that draw.

@@ -16,6 +16,7 @@ import { RadioGroup, Tooltip } from '../../components/Extended'
 import { ErrorNotice } from '../../components/Feedback'
 import { Field, TextInput } from '../../components/Form'
 import { InfoTooltip } from '../../components/InfoTooltip'
+import { ModelPreflightNotice } from '../../components/ModelPreflightNotice'
 import { Page } from '../../components/Page'
 import { useToast } from '../../components/Toast'
 import { type HumanizedError, humanizeError } from '../../format/errors'
@@ -197,7 +198,7 @@ export function ImportPage() {
 			<Page
 				eyebrow={t('从原文开始')}
 				title={t('已加入系列')}
-				width={760}
+				width="form"
 				actions={
 					<Button
 						variant="primary"
@@ -264,9 +265,10 @@ export function ImportPage() {
 		</Button>
 	)
 	return (
-		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width={760}>
+		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
 			<div className={styles.flow}>
 				<WizardStepper current={0} />
+				<ModelPreflightNotice />
 				{error && <ErrorNotice error={error} />}
 				<Card className={styles.cardBody}>
 					<div className={styles.drops}>

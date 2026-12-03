@@ -244,6 +244,13 @@
 	box-shadow: var(--shadow-glass);
 }
 
+/* 键盘焦点：视觉隐藏的 radio/checkbox 铺满 label，焦点环画在卡片图片上 */
+.thumbLabel input:focus-visible ~ img {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+	box-shadow: var(--shadow-focus);
+}
+
 .thumbLabel > .caption {
 	display: flex;
 	align-items: center;

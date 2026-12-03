@@ -115,14 +115,27 @@ samp {
 	font-family: var(--font-mono);
 }
 
-/* ---- 无障碍焦点环 ---- */
+/* ---- 无障碍焦点环（宽度/偏移/颜色统一取 tokens） ---- */
 button:focus-visible,
 a:focus-visible,
-input[type="range"]:focus-visible,
 [tabindex]:focus-visible,
 .focusable:focus-visible {
-	outline: 2px solid var(--accent-border-35);
-	outline-offset: 2px;
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+input[type="range"]:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+	border-radius: var(--radius-full);
+}
+
+/* 视觉隐藏的 checkbox/radio（`.nl-check-input` 铺满 label）：焦点环画在紧邻的
+   自绘框上，键盘/读屏可见；候选卡这类图片代理在各自的模块 CSS 里处理 */
+input[type="checkbox"]:focus-visible + .nl-check-box,
+input[type="radio"]:focus-visible + .nl-check-box {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
 }
 
 input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):focus,
@@ -132,11 +145,6 @@ textarea:focus,
 	outline: none;
 	background: var(--white-90) !important;
 	box-shadow: var(--shadow-focus) !important;
-}
-
-.nl-check-input:focus-visible + .nl-check-box {
-	outline: 2px solid var(--accent-border-35);
-	outline-offset: 2px;
 }
 
 .nl-input {
@@ -329,6 +337,21 @@ button.glass-panel:active:not(:disabled) {
 }
 .hover-row:hover {
 	background: var(--white-50);
+}
+
+/* 行本身可聚焦时（链接、按钮、tabindex），行底也要提亮 */
+.hover-row:focus-visible,
+.hover-row:focus-within {
+	background: var(--white-50);
+}
+
+/* 键盘/触屏可达性：行内操作只藏在悬停后面会让触屏没有入口、键盘操作顺序里
+   突然跳出一排看不见的按钮。用精细指针（鼠标）时才允许隐藏；键盘用户仍走
+   :focus-within 显示，触屏与无悬停设备上操作常显。 */
+@media (hover: none), (pointer: coarse) {
+	.hover-row .row-actions {
+		opacity: 1;
+	}
 }
 
 @keyframes spin {

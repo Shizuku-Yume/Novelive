@@ -8,6 +8,7 @@ import {
 	chapterText,
 	isWithinChapter,
 } from './bibleHelpers'
+import { EditableText } from './EditableText'
 import { AskAgentButton } from './EntryChips'
 
 const t = scoped('bible')
@@ -19,6 +20,7 @@ export function ForeshadowingView({
 	chapterOrder,
 	renderOccurrences,
 	onAskAgent,
+	onPatch,
 }: {
 	entries: readonly BibleForeshadowing[]
 	focused?: string
@@ -26,6 +28,10 @@ export function ForeshadowingView({
 	chapterOrder?: ReadonlyMap<string, number>
 	renderOccurrences?: (entry: BibleForeshadowing) => ReactNode
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
 }) {
 	const shown = entries.filter((entry) =>
 		isWithinChapter(entry.plantedChapter, chapterCutoff, chapterOrder),
@@ -72,7 +78,14 @@ export function ForeshadowingView({
 											: styles.foreshadowIcon
 									}
 								/>
-								<span className={styles.listRowMain}>{entry.description}</span>
+								<span className={styles.listRowMain}>
+									<EditableText
+										text={entry.description}
+										entryId={entry.id}
+										field="description"
+										onSave={onPatch}
+									/>
+								</span>
 								<span className={styles.listRowMeta}>
 									{t('埋于 {{chapter}}', {
 										chapter: chapterText(entry.plantedChapter, chapterOrder),

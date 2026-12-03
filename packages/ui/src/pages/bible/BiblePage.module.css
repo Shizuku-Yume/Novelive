@@ -1353,3 +1353,15 @@
 		animation: none;
 	}
 }
+
+.editableText {
+	display: inline-flex;
+	align-items: flex-start;
+	gap: 6px;
+	width: 100%;
+}
+
+.editableText textarea {
+	flex: 1;
+	min-width: 0;
+}

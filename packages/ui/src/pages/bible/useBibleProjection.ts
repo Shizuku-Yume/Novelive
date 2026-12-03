@@ -1,18 +1,17 @@
-import type {
-	CommandInput,
-	CommandOutput,
-	Proposal,
+import {
+	type CommandInput,
+	type CommandOutput,
+	commandError,
+	type Proposal,
 } from '@novelive/creator/contract'
-import { Check, Image as ImageIcon } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Check } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
 import { useToast } from '../../components'
+import type { DropdownItem } from '../../components/Dropdown'
+import { useRegenerate } from '../../components/regenerate/useRegenerate'
 import { formatVolumeLabel } from '../../format/chapter'
-import {
-	formatErrorText,
-	type HumanizedError,
-	humanizeError,
-} from '../../format/errors'
+import type { HumanizedError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { approvalNotice } from './approval-notice'
 import { bibleError } from './bible-error'
@@ -40,6 +39,7 @@ interface AgentOutlet {
 
 /** useBibleProjection 返回的视图模型：视图组件只依赖这个命名契约。 */
 export interface BibleProjectionData {
+	workId: string | undefined
 	bible: Bible | undefined
 	proposals: Proposal[]
 	category: CategoryKey
@@ -73,12 +73,20 @@ export interface BibleProjectionData {
 	assetVersions: Record<string, number>
 	regenKeys: Record<string, boolean>
 	handleAskAgent: (entryId: string) => void
-	handleRegen: (assetId: string, label: string) => Promise<void>
+	regenMenuItems: (assetId: string, label: string) => DropdownItem[]
+	regenModals: ReactNode
+	regenActive: boolean
 	resolve: (proposalId: string, reason?: string) => Promise<void>
 	countFor: (key: CategoryKey) => number
 	previewRegen: boolean
 	previewVersion: number
 	previewUrl: string | undefined
+	resetCutoff: () => void
+	patchEntry: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
+	openInFolder: (entryId: string) => void
 }
 
 /**
@@ -115,16 +123,46 @@ export function useBibleProjection({
 	const [playerChapterCount, setPlayerChapterCount] = useState(0)
 	const [chapterCutoff, setChapterCutoff] = useState(1)
 	const manualCutoff = useRef(false)
+	// 准备状态：production.snapshot 迁移侦测的上一帧值
+	const preparationRunning = useRef<boolean | undefined>(undefined)
 	// 素材解引与重绘
 	const [resolvedAssets, setResolvedAssets] = useState<ResolvedAssetMap>({})
 	const [assetVersions, setAssetVersions] = useState<Record<string, number>>({})
-	const [regenKeys, setRegenKeys] = useState<Record<string, boolean>>({})
+	// 共享重绘流程（BI-6/ED-9）：取消、进度、未挑选候选的待处理保留全部
+	// 由 useRegenerate 提供；modal 节点经返回值交给视图渲染一次。
+	const regenFlow = useRegenerate({
+		workId: workId ?? '',
+		onApplied: async (assetId) => {
+			if (!workId) return
+			const asset = await window.novelive.call('production.resolveAsset', {
+				workId,
+				assetId,
+			}).promise
+			setResolvedAssets((previous) => ({
+				...previous,
+				[assetId]: asset?.cachePath ?? null,
+			}))
+			setAssetVersions((previous) => ({
+				...previous,
+				[assetId]: (previous[assetId] ?? 0) + 1,
+			}))
+		},
+	})
 
 	useEffect(() => {
 		if (!workId) return
 		let active = true
+		let loading = false
+		let dirty = false
 		setError(undefined)
+		// 重新读取可重入：准备中综合会连续提交条目文件，bible.changed /
+		// production.snapshot 事件密集时合并成一次进行中的读取加一次收尾。
 		async function load() {
+			if (loading) {
+				dirty = true
+				return
+			}
+			loading = true
 			try {
 				const next = await window.novelive.call('bible.get', {
 					workId: workId as string,
@@ -142,16 +180,43 @@ export function useBibleProjection({
 				if (active) {
 					setBible(next)
 					setProposals(candidates)
+					setError(undefined)
 				}
 			} catch (failure) {
 				if (active) setError(bibleError(failure))
+			} finally {
+				loading = false
+				if (dirty && active) {
+					dirty = false
+					void load()
+				}
 			}
 		}
 		void load()
 		const off = window.novelive.on('creator.ready', () => void load())
+		// 实时失效（BI-1/BI-2）：设定写入（候选处置、综合补丁、直接编辑、
+		// 保留过期图片）与准备状态迁移都会触发重新读取，不再需要手动刷新。
+		const offEvent = window.novelive.on('event', (envelope) => {
+			if (envelope.scope !== 'work' || envelope.scopeId !== workId) return
+			const event = envelope.event
+			if (event.type === 'bible.changed') {
+				void load()
+				return
+			}
+			if (event.type === 'production.snapshot') {
+				// 只看准备状态迁移：running 出现/消失时条目与准备横幅都会变。
+				const preparation = event.payload.preparation
+				const running = preparation?.status === 'running'
+				if (preparationRunning.current !== running) {
+					preparationRunning.current = running
+					void load()
+				}
+			}
+		})
 		return () => {
 			active = false
 			off()
+			offEvent()
 		}
 	}, [workId, volumeId])
 
@@ -381,52 +446,14 @@ export function useBibleProjection({
 		[outlet, openAgentPanel],
 	)
 
-	const handleRegen = useCallback(
-		async (assetId: string, label: string) => {
-			if (!workId || regenKeys[assetId]) return
-			setRegenKeys((previous) => ({ ...previous, [assetId]: true }))
-			try {
-				const { revision } = await window.novelive.call(
-					'editor.imageRevision',
-					{ workId, assetId },
-				).promise
-				const result = await window.novelive.call('editor.regenerateImage', {
-					workId,
-					assetId,
-					expectedRevision: revision,
-					count: 1,
-				}).promise
-				if (result.status === 'applied') {
-					const asset = await window.novelive.call('production.resolveAsset', {
-						workId,
-						assetId,
-					}).promise
-					setResolvedAssets((previous) => ({
-						...previous,
-						[assetId]: asset?.cachePath ?? null,
-					}))
-					setAssetVersions((previous) => ({
-						...previous,
-						[assetId]: (previous[assetId] ?? 0) + 1,
-					}))
-					toast(t('已重新生成「{{label}}」', { label }), ImageIcon)
-				} else {
-					toast(
-						t('「{{label}}」已生成候选，请在编辑器里挑选', { label }),
-						ImageIcon,
-					)
-				}
-			} catch (failure) {
-				toast(formatErrorText(humanizeError(failure)), ImageIcon)
-			} finally {
-				setRegenKeys((previous) => {
-					const next = { ...previous }
-					delete next[assetId]
-					return next
-				})
-			}
-		},
-		[workId, regenKeys, toast],
+	// 设定集重绘统一走共享流程（BI-6/ED-9）：卡片/灯箱的重绘入口是同一个
+	// Dropdown 菜单（出一张直接替换 / 多出几张再挑 / 带要求重绘），基准图
+	// 连带范围提示由菜单项按真实引用统计计算；取消与进度弹窗由
+	// regenFlow.modals 提供，未挑选的候选留在待处理库。
+	const regenMenuItems = useCallback(
+		(assetId: string, label: string) =>
+			regenFlow.menuItems({ assetId, label }, !workId),
+		[workId, regenFlow],
 	)
 
 	async function resolve(proposalId: string, reason?: string) {
@@ -434,6 +461,39 @@ export function useBibleProjection({
 		setBusy(true)
 		setError(undefined)
 		try {
+			// 处置前重验（BI-3）：actionability 在载入时计算，综合落批或
+			// 另一个处置都会让它过期；点击时先刷新一次，过期原因直接上屏，
+			// 而不是等后端在处置中途失败。
+			if (reason === undefined) {
+				const fresh = await window.novelive.call('bible.get', {
+					workId,
+					volumeId,
+				}).promise
+				const action = fresh.proposalActions[proposalId]
+				if (action && !action.canApprove) {
+					setBible(fresh)
+					// 重验带回来的不只是 actionability：候选清单本身可能也变了
+					// （综合落批加了新候选、另一个窗口处置了别的卡），一起刷新，
+					// 否则抽屉里还挂着已不存在的卡或缺了新卡。
+					setProposals(
+						await Promise.all(
+							fresh.proposalIds.map(
+								(id) =>
+									window.novelive.call('proposal.get', {
+										workId,
+										proposalId: id,
+									}).promise,
+							),
+						),
+					)
+					toast(
+						action.reason ??
+							t('这条候选已过期或暂不能应用，因此无法接受；仍可拒绝。'),
+						Check,
+					)
+					return
+				}
+			}
 			const result = await window.novelive.call('proposal.resolve', {
 				workId,
 				proposalId,
@@ -496,10 +556,15 @@ export function useBibleProjection({
 		return bible[key].length
 	}
 
-	// 灯箱数据派生
+	// 灯箱数据派生：重绘中标记来自共享流程的运行目标（regenKeys 兼容
+	// 卡片/灯箱的逐资产 spinner 接口，全部由同一个 running 派生）。
+	const runningAssetId = regenFlow.running?.target.assetId
+	const derivedRegenKeys: Record<string, boolean> = runningAssetId
+		? { [runningAssetId]: true }
+		: {}
 	const previewRegen =
 		preview && preview.kind !== 'styleRef'
-			? Boolean(regenKeys[preview.assetId])
+			? Boolean(derivedRegenKeys[preview.assetId])
 			: false
 	const previewVersion =
 		preview && preview.kind !== 'styleRef'
@@ -512,13 +577,70 @@ export function useBibleProjection({
 		return assetResourceUrl(cachePath, previewVersion)
 	})()
 
+	// 截止章重置（BI-7）：手动调过之后提供回到「跟随总章数」的出口
+	function resetCutoff() {
+		manualCutoff.current = false
+		setChapterCutoff(totalChapters)
+	}
+
+	// 内联编辑（BI-5）：经 bible.patch 审计写入，乐观版本冲突上屏。
+	// stale_revision 时编辑框保持打开、草稿保留（EditableText 只有成功
+	// 才关框），并给出明确的过期提示——否则创作者面对一个泛化错误，
+	// 不知道自己的草稿还在、重试前需要先刷新。
+	async function patchEntry(
+		entryId: string,
+		changes: Record<string, string>,
+	): Promise<boolean> {
+		if (!workId || !bible) return false
+		try {
+			await window.novelive.call('bible.patch', {
+				workId,
+				volumeId,
+				category,
+				entryId,
+				expectedRevision: bible.revision,
+				changes,
+			}).promise
+			toast(t('已保存修改。'), Check)
+			return true
+		} catch (failure) {
+			if (commandError.check(failure) && failure.code === 'stale_revision')
+				toast(
+					t('设定集已在别处更新，你的修改还在编辑框里；刷新后重新应用。'),
+					Check,
+				)
+			setError(bibleError(failure))
+			return false
+		}
+	}
+
+	// 在文件夹中打开（BI-5）：揭示条目对应的设定集 JSON
+	// （角色/地点按条目一文件；其余类别揭示所属合集文件）。
+	function openInFolder(entryId: string) {
+		const projectRoot = currentWork?.project?.directory
+		if (!projectRoot) return
+		const file =
+			category === 'characters'
+				? `bible/characters/${entryId}.json`
+				: category === 'locations'
+					? `bible/locations/${entryId}.json`
+					: category === 'glossary'
+						? 'bible/glossary.json'
+						: `bible/${category}.json`
+		void window.novelive.host.revealPath?.({ root: projectRoot, path: file })
+	}
+
 	return {
+		workId,
 		bible,
 		proposals,
 		category,
 		setCategory,
 		error,
 		busy,
+		resetCutoff,
+		patchEntry,
+		openInFolder,
 		candidatesOpen,
 		setCandidatesOpen,
 		focused,
@@ -537,9 +659,11 @@ export function useBibleProjection({
 		selectedCharacter,
 		resolvedAssets,
 		assetVersions,
-		regenKeys,
+		regenKeys: derivedRegenKeys,
 		handleAskAgent,
-		handleRegen,
+		regenMenuItems,
+		regenModals: regenFlow.modals,
+		regenActive: regenFlow.active,
 		resolve,
 		countFor,
 		previewRegen,

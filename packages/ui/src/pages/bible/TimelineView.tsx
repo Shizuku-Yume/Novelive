@@ -8,6 +8,7 @@ import {
 	chapterText,
 	isWithinChapter,
 } from './bibleHelpers'
+import { EditableText } from './EditableText'
 import { AskAgentButton } from './EntryChips'
 
 const t = scoped('bible')
@@ -19,6 +20,7 @@ export function TimelineView({
 	chapterOrder,
 	renderOccurrences,
 	onAskAgent,
+	onPatch,
 }: {
 	entries: readonly BibleTimeline[]
 	focused?: string
@@ -26,6 +28,10 @@ export function TimelineView({
 	chapterOrder?: ReadonlyMap<string, number>
 	renderOccurrences?: (entry: BibleTimeline) => ReactNode
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
 }) {
 	const shown = entries.filter((entry) =>
 		isWithinChapter(entry.chapterId, chapterCutoff, chapterOrder),
@@ -57,14 +63,34 @@ export function TimelineView({
 								strokeWidth={1.8}
 								className={styles.foreshadowIcon}
 							/>
-							{entry.storyTime && (
-								<span
-									className={`label-caps label-caps-zh ${styles.timelineTime}`}
-								>
-									{entry.storyTime}
-								</span>
-							)}
-							<span className={styles.listRowMain}>{entry.event}</span>
+							{entry.storyTime &&
+								(onPatch ? (
+									<EditableText
+										text={entry.storyTime}
+										entryId={entry.id}
+										field="storyTime"
+										multiline={false}
+										onSave={onPatch}
+									/>
+								) : (
+									<span
+										className={`label-caps label-caps-zh ${styles.timelineTime}`}
+									>
+										{entry.storyTime}
+									</span>
+								))}
+							<span className={styles.listRowMain}>
+								{onPatch ? (
+									<EditableText
+										text={entry.event}
+										entryId={entry.id}
+										field="event"
+										onSave={onPatch}
+									/>
+								) : (
+									entry.event
+								)}
+							</span>
 							<Chip>{chapterText(entry.chapterId, chapterOrder)}</Chip>
 							{entry.status !== 'confirmed' && <Chip active>{t('候选')}</Chip>}
 							{onAskAgent && (

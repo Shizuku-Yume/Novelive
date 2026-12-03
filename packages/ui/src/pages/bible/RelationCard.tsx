@@ -8,6 +8,7 @@ import {
 	chapterText,
 } from './bibleHelpers'
 import { ChangeList, ClampedText } from './ChangeList'
+import { EditableText } from './EditableText'
 import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
 import { OtherFields } from './OtherFields'
 
@@ -29,6 +30,7 @@ export function RelationCard({
 	chapterOrder,
 	occurrences,
 	onAskAgent,
+	onPatch,
 }: {
 	relation: BibleRelation
 	characters: readonly BibleCharacter[]
@@ -37,6 +39,10 @@ export function RelationCard({
 	chapterOrder?: ReadonlyMap<string, number>
 	occurrences?: ReactNode
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
 }) {
 	const fromName =
 		characters.find((item) => item.id === relation.from)?.name ??
@@ -77,7 +83,19 @@ export function RelationCard({
 				<p className={styles.conflictBox}>{relation.conflict}</p>
 			)}
 
-			<ClampedText className={styles.detailText} text={relation.description} />
+			{onPatch ? (
+				<EditableText
+					text={relation.description}
+					entryId={relation.id}
+					field="description"
+					onSave={onPatch}
+				/>
+			) : (
+				<ClampedText
+					className={styles.detailText}
+					text={relation.description}
+				/>
+			)}
 
 			<ChangeList
 				changes={relation.changes}

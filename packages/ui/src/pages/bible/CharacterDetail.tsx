@@ -1,6 +1,21 @@
-import { ArrowRight, Lock, PenLine, RefreshCw, User, UserX } from 'lucide-react'
+import {
+	ArrowRight,
+	FolderOpen,
+	Lock,
+	PenLine,
+	RefreshCw,
+	User,
+	UserX,
+} from 'lucide-react'
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
-import { Chip, SectionLabel, Spinner, Tooltip } from '../../components'
+import {
+	Chip,
+	IconButton,
+	SectionLabel,
+	Spinner,
+	Tooltip,
+} from '../../components'
+import { Dropdown, type DropdownItem } from '../../components/Dropdown'
 import { scoped } from '../../i18n'
 import {
 	AskAgentButton,
@@ -22,6 +37,7 @@ import {
 	type ResolvedAssetMap,
 } from './bibleHelpers'
 import ownStyles from './CharacterDetail.module.css'
+import { EditableText } from './EditableText'
 
 const t = scoped('bible')
 
@@ -74,7 +90,7 @@ type AssetProps = {
 	assetVersions?: Readonly<Record<string, number>>
 	regenKeys?: Readonly<Record<string, boolean>>
 	onPreview?: (target: PreviewTarget) => void
-	onRegen?: (assetId: string, label: string) => void
+	regenMenuItems?: (assetId: string, label: string) => DropdownItem[]
 }
 
 function ExpressionCard({
@@ -87,7 +103,7 @@ function ExpressionCard({
 	assetVersions,
 	regenKeys,
 	onPreview,
-	onRegen,
+	regenMenuItems,
 }: {
 	character: BibleCharacter
 	costumeId: string
@@ -175,18 +191,22 @@ function ExpressionCard({
 					</div>
 				) : (
 					drawn &&
-					onRegen && (
-						<button
-							type="button"
-							className={`${styles.mediaActions} ${styles.exprRegenBtn}`}
-							aria-label={t('重新生成')}
-							onClick={(event) => {
-								event.stopPropagation()
-								onRegen(assetId, title)
-							}}
+					regenMenuItems && (
+						// biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 仅阻止冒泡到外层预览触发层，本身非交互控件
+						<span
+							onClick={(event) => event.stopPropagation()}
+							onMouseDown={(event) => event.stopPropagation()}
+							onKeyDown={(event) => event.stopPropagation()}
 						>
-							<RefreshCw size={11} strokeWidth={1.8} aria-hidden="true" />
-						</button>
+							<Dropdown
+								label={t('重新生成')}
+								className={`${styles.mediaActions} ${styles.exprRegenBtn}`}
+								trigger={
+									<RefreshCw size={11} strokeWidth={1.8} aria-hidden="true" />
+								}
+								items={regenMenuItems(assetId, title)}
+							/>
+						</span>
 					)
 				)}
 			</div>
@@ -203,7 +223,7 @@ function OutfitExpressions({
 	assetVersions,
 	regenKeys,
 	onPreview,
-	onRegen,
+	regenMenuItems,
 }: {
 	character: BibleCharacter
 	chapterCutoff?: number
@@ -223,7 +243,7 @@ function OutfitExpressions({
 		assetVersions,
 		regenKeys,
 		onPreview,
-		onRegen,
+		regenMenuItems,
 	}
 
 	if (costumes.length === 0) {
@@ -311,8 +331,10 @@ export function CharacterDetail({
 	assetVersions,
 	regenKeys,
 	onPreview,
-	onRegen,
+	regenMenuItems,
 	onAskAgent,
+	onPatch,
+	onOpenFolder,
 }: {
 	character: BibleCharacter
 	characters: readonly BibleCharacter[]
@@ -324,8 +346,13 @@ export function CharacterDetail({
 	assetVersions?: Readonly<Record<string, number>>
 	regenKeys?: Readonly<Record<string, boolean>>
 	onPreview?: (target: PreviewTarget) => void
-	onRegen?: (assetId: string, label: string) => void
+	regenMenuItems?: (assetId: string, label: string) => DropdownItem[]
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
+	onOpenFolder?: (entryId: string) => void
 }) {
 	const beforeFirst =
 		Boolean(character.firstSeenChapter) &&
@@ -352,23 +379,44 @@ export function CharacterDetail({
 				</ul>
 			),
 		})
-	if (character.identity)
+	if (character.identity || onPatch)
 		profileRows.push({
 			key: 'identity',
 			label: t('身份'),
-			content: character.identity,
+			content: (
+				<EditableText
+					text={character.identity}
+					entryId={character.id}
+					field="identity"
+					onSave={onPatch}
+				/>
+			),
 		})
-	if (character.personality)
+	if (character.personality || onPatch)
 		profileRows.push({
 			key: 'personality',
 			label: t('性格'),
-			content: character.personality,
+			content: (
+				<EditableText
+					text={character.personality}
+					entryId={character.id}
+					field="personality"
+					onSave={onPatch}
+				/>
+			),
 		})
-	if (character.speech)
+	if (character.speech || onPatch)
 		profileRows.push({
 			key: 'speech',
 			label: t('说话方式'),
-			content: character.speech,
+			content: (
+				<EditableText
+					text={character.speech}
+					entryId={character.id}
+					field="speech"
+					onSave={onPatch}
+				/>
+			),
 		})
 
 	const knows = (character.knows ?? []).filter((item) =>
@@ -417,6 +465,13 @@ export function CharacterDetail({
 					)}
 				</div>
 				<span className={styles.cardActions}>
+					{onOpenFolder && (
+						<IconButton
+							icon={FolderOpen}
+							label={t('在文件夹中打开')}
+							onClick={() => onOpenFolder(character.id)}
+						/>
+					)}
 					<AskAgentButton onAskAgent={onAskAgent} entryId={character.id} />
 				</span>
 			</header>
@@ -439,10 +494,19 @@ export function CharacterDetail({
 			{character.appearance && (
 				<section className={styles.detailSection}>
 					<SectionLabel>{t('外貌')}</SectionLabel>
-					<ClampedText
-						className={styles.detailText}
-						text={character.appearance.description}
-					/>
+					{onPatch ? (
+						<EditableText
+							text={character.appearance.description}
+							entryId={character.id}
+							field="appearance.description"
+							onSave={onPatch}
+						/>
+					) : (
+						<ClampedText
+							className={styles.detailText}
+							text={character.appearance.description}
+						/>
+					)}
 					{character.appearance.anchorFeatures &&
 						character.appearance.anchorFeatures.length > 0 && (
 							<div className={styles.subGroup}>
@@ -517,7 +581,7 @@ export function CharacterDetail({
 					assetVersions={assetVersions}
 					regenKeys={regenKeys}
 					onPreview={onPreview}
-					onRegen={onRegen}
+					regenMenuItems={regenMenuItems}
 				/>
 			)}
 

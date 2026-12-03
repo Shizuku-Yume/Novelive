@@ -11,6 +11,7 @@ import {
 	type PreviewTarget,
 } from './bibleHelpers'
 import { ClampedText } from './ChangeList'
+import { EditableText } from './EditableText'
 import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
 import { OtherFields } from './OtherFields'
 
@@ -46,6 +47,7 @@ export function StylesView({
 	renderOccurrences,
 	onPreview,
 	onAskAgent,
+	onPatch,
 }: {
 	entries: readonly BibleStyle[]
 	focused?: string
@@ -53,6 +55,10 @@ export function StylesView({
 	renderOccurrences?: (entry: BibleStyle) => ReactNode
 	onPreview?: (target: PreviewTarget) => void
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
 }) {
 	if (!entries.length)
 		return (
@@ -90,10 +96,19 @@ export function StylesView({
 							<div className={`label-caps label-caps-zh ${styles.styleLabel}`}>
 								{t('画风 / 主视觉参考')}
 							</div>
-							<ClampedText
-								className={styles.styleBody}
-								text={style.description}
-							/>
+							{onPatch ? (
+								<EditableText
+									text={style.description}
+									entryId={style.id}
+									field="description"
+									onSave={onPatch}
+								/>
+							) : (
+								<ClampedText
+									className={styles.styleBody}
+									text={style.description}
+								/>
+							)}
 						</div>
 						{style.narration && (
 							<div className={styles.styleBlock}>
@@ -102,10 +117,19 @@ export function StylesView({
 								>
 									{t('旁白语气')}
 								</div>
-								<ClampedText
-									className={styles.styleBody}
-									text={style.narration}
-								/>
+								{onPatch ? (
+									<EditableText
+										text={style.narration}
+										entryId={style.id}
+										field="narration"
+										onSave={onPatch}
+									/>
+								) : (
+									<ClampedText
+										className={styles.styleBody}
+										text={style.narration}
+									/>
+								)}
 							</div>
 						)}
 						{style.references && style.references.length > 0 && (

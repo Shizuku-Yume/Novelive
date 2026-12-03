@@ -2,12 +2,15 @@ import {
 	ChevronRight,
 	CircleCheck,
 	CircleHelp,
+	Hammer,
 	Image as ImageIcon,
 	RefreshCw,
 } from 'lucide-react'
 import { useState } from 'react'
 import {
+	Banner,
 	Button,
+	ButtonLink,
 	Chip,
 	CompactSelect,
 	Drawer,
@@ -22,6 +25,7 @@ import {
 	Spinner,
 	Tooltip,
 } from '../../components'
+import { Dropdown } from '../../components/Dropdown'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import {
@@ -83,12 +87,16 @@ export function BibleProjectionView({
 		assetVersions,
 		regenKeys,
 		handleAskAgent,
-		handleRegen,
+		regenMenuItems,
+		regenModals,
 		resolve,
 		countFor,
 		previewRegen,
 		previewVersion,
 		previewUrl,
+		resetCutoff,
+		patchEntry,
+		openInFolder,
 	} = projection
 
 	// 灯箱图片加载失败：有缓存路径却加载不出是真实错误，上屏展示而非静默当成「还没画」。
@@ -152,12 +160,42 @@ export function BibleProjectionView({
 							min={1}
 							max={totalChapters}
 						/>
+						{manualCutoff.current && (
+							<Button variant="ghost" size="sm" onClick={resetCutoff}>
+								{t('重置')}
+							</Button>
+						)}
 					</div>
 				</div>
 			}
 		>
 			<div className={styles.root}>
 				{error && <ErrorNotice error={error} />}
+				{bible?.preparation?.running && (
+					<Banner kind="info">{t('正在整理设定，条目会陆续出现')}</Banner>
+				)}
+				{bible?.preparation &&
+					!bible.preparation.running &&
+					bible.preparation.detail && (
+						<Banner
+							kind="warning"
+							action={
+								projection.workId ? (
+									<ButtonLink
+										size="sm"
+										icon={Hammer}
+										to={`/work/${projection.workId}/production`}
+									>
+										{t('前往制作状态页')}
+									</ButtonLink>
+								) : undefined
+							}
+						>
+							{t('设定整理没有完成：{{detail}}', {
+								detail: bible.preparation.detail,
+							})}
+						</Banner>
+					)}
 				{!bible && !error && <LoadingState text={t('正在读取设定集…')} />}
 				{bible && (
 					<ScrollArea className={styles.scroll}>
@@ -264,10 +302,10 @@ export function BibleProjectionView({
 														assetVersions={assetVersions}
 														regenKeys={regenKeys}
 														onPreview={setPreview}
-														onRegen={(assetId, label) =>
-															void handleRegen(assetId, label)
-														}
+														regenMenuItems={regenMenuItems}
 														onAskAgent={handleAskAgent}
+														onPatch={patchEntry}
+														onOpenFolder={openInFolder}
 													/>
 												)}
 											</div>
@@ -284,6 +322,7 @@ export function BibleProjectionView({
 												chapterOrder={chapterOrder}
 												occurrences={occurrencesOf(entry)}
 												onAskAgent={handleAskAgent}
+												onPatch={patchEntry}
 											/>
 										))}
 									{category === 'locations' &&
@@ -299,10 +338,9 @@ export function BibleProjectionView({
 												regenKeys={regenKeys}
 												occurrences={occurrencesOf(entry)}
 												onPreview={setPreview}
-												onRegen={(assetId, label) =>
-													void handleRegen(assetId, label)
-												}
+												regenMenuItems={regenMenuItems}
 												onAskAgent={handleAskAgent}
+												onPatch={patchEntry}
 											/>
 										))}
 									{category === 'timeline' && (
@@ -313,6 +351,7 @@ export function BibleProjectionView({
 											chapterOrder={chapterOrder}
 											renderOccurrences={occurrencesOf}
 											onAskAgent={handleAskAgent}
+											onPatch={patchEntry}
 										/>
 									)}
 									{category === 'foreshadowing' && (
@@ -323,6 +362,7 @@ export function BibleProjectionView({
 											chapterOrder={chapterOrder}
 											renderOccurrences={occurrencesOf}
 											onAskAgent={handleAskAgent}
+											onPatch={patchEntry}
 										/>
 									)}
 									{category === 'styles' && (
@@ -333,6 +373,7 @@ export function BibleProjectionView({
 											renderOccurrences={occurrencesOf}
 											onPreview={setPreview}
 											onAskAgent={handleAskAgent}
+											onPatch={patchEntry}
 										/>
 									)}
 									{category === 'glossary' && (
@@ -341,6 +382,7 @@ export function BibleProjectionView({
 											focused={focused}
 											chapterOrder={chapterOrder}
 											onAskAgent={handleAskAgent}
+											onPatch={patchEntry}
 										/>
 									)}
 								</section>
@@ -388,21 +430,21 @@ export function BibleProjectionView({
 						<Button variant="ghost" onClick={() => setPreview(null)}>
 							{t('关闭')}
 						</Button>
-						{preview && preview.kind !== 'styleRef' && previewUrl ? (
-							<Button
-								variant="primary"
-								icon={RefreshCw}
-								loading={previewRegen}
-								onClick={() => {
-									if (
-										preview?.kind === 'expression' ||
-										preview?.kind === 'location'
-									)
-										void handleRegen(preview.assetId, preview.title)
-								}}
-							>
-								{t('重新生成')}
-							</Button>
+						{preview &&
+						preview.kind !== 'styleRef' &&
+						previewUrl &&
+						(preview.kind === 'expression' || preview.kind === 'location') ? (
+							<Dropdown
+								label={t('重新生成')}
+								className={styles.lightboxRegenBtn}
+								trigger={
+									<>
+										<RefreshCw size={14} strokeWidth={1.8} aria-hidden="true" />
+										{previewRegen ? t('正在生成…') : t('重新生成')}
+									</>
+								}
+								items={regenMenuItems(preview.assetId, preview.title)}
+							/>
 						) : null}
 					</div>
 				}
@@ -473,6 +515,7 @@ export function BibleProjectionView({
 					</div>
 				) : null}
 			</Modal>
+			{regenModals}
 		</Page>
 	)
 }

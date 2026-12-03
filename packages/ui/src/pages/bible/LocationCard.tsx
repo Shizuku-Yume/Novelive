@@ -1,6 +1,7 @@
 import { Maximize2, Mountain, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Button, Chip, Spinner, Tooltip } from '../../components'
+import { Dropdown, type DropdownItem } from '../../components/Dropdown'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import {
@@ -14,6 +15,7 @@ import {
 	type ResolvedAssetMap,
 } from './bibleHelpers'
 import { ChangeList, ClampedText } from './ChangeList'
+import { EditableText } from './EditableText'
 import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
 import { OtherFields } from './OtherFields'
 
@@ -39,8 +41,9 @@ export function LocationCard({
 	regenKeys,
 	occurrences,
 	onPreview,
-	onRegen,
+	regenMenuItems,
 	onAskAgent,
+	onPatch,
 }: {
 	location: BibleLocation
 	focused?: boolean
@@ -51,8 +54,12 @@ export function LocationCard({
 	regenKeys?: Readonly<Record<string, boolean>>
 	occurrences?: ReactNode
 	onPreview?: (target: PreviewTarget) => void
-	onRegen?: (assetId: string, label: string) => void
+	regenMenuItems?: (assetId: string, label: string) => DropdownItem[]
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
 }) {
 	const candidates = locationCandidateAssetIds(location)
 	const drawnId = candidates.find((id) => resolvedAssets?.[id])
@@ -164,15 +171,18 @@ export function LocationCard({
 						<Button size="sm" icon={Maximize2} onClick={openPreview}>
 							{t('预览')}
 						</Button>
-						{drawn && onRegen && (
-							<Button
-								size="sm"
-								icon={RefreshCw}
-								loading={isRegen}
-								onClick={() => onRegen(primaryAssetId, location.name)}
-							>
-								{t('重新生成')}
-							</Button>
+						{drawn && regenMenuItems && (
+							<Dropdown
+								label={t('重新生成')}
+								className={styles.locationRegenBtn}
+								trigger={
+									<>
+										<RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
+										{isRegen ? t('正在生成…') : t('重新生成')}
+									</>
+								}
+								items={regenMenuItems(primaryAssetId, location.name)}
+							/>
 						)}
 					</div>
 				</div>
@@ -188,7 +198,19 @@ export function LocationCard({
 				)}
 			</div>
 
-			<ClampedText className={styles.detailText} text={location.description} />
+			{onPatch ? (
+				<EditableText
+					text={location.description}
+					entryId={location.id}
+					field="description"
+					onSave={onPatch}
+				/>
+			) : (
+				<ClampedText
+					className={styles.detailText}
+					text={location.description}
+				/>
+			)}
 
 			{variants.length > 0 && (
 				<div className={styles.variantChips}>

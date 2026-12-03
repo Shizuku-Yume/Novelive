@@ -4,6 +4,7 @@ import { Card, Chip, EmptyState } from '../../components'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import type { BibleGlossary } from './bibleHelpers'
+import { EditableText } from './EditableText'
 import { AskAgentButton } from './EntryChips'
 import { OccurrenceExpandedRow, OccurrenceToggle } from './occurrences'
 
@@ -19,12 +20,17 @@ function GlossaryEntryRows({
 	chapterOrder,
 	colSpan,
 	onAskAgent,
+	onPatch,
 }: {
 	entry: BibleGlossary
 	focused?: boolean
 	chapterOrder?: ReadonlyMap<string, number>
 	colSpan: number
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
 }) {
 	const [open, setOpen] = useState(false)
 	const contentId = useId()
@@ -40,11 +46,35 @@ function GlossaryEntryRows({
 					{entry.written}
 					{entry.status !== 'confirmed' && <Chip active>{t('候选')}</Chip>}
 				</th>
-				<td>{entry.pronunciation || '—'}</td>
+				<td>
+					{onPatch ? (
+						<EditableText
+							text={entry.pronunciation}
+							entryId={entry.id}
+							field="pronunciation"
+							multiline={false}
+							onSave={onPatch}
+						/>
+					) : (
+						entry.pronunciation || '—'
+					)}
+				</td>
 				<td>
 					<Chip>{entry.category}</Chip>
 				</td>
-				<td>{entry.note || '—'}</td>
+				<td>
+					{onPatch ? (
+						<EditableText
+							text={entry.note}
+							entryId={entry.id}
+							field="note"
+							multiline={false}
+							onSave={onPatch}
+						/>
+					) : (
+						entry.note || '—'
+					)}
+				</td>
 				<td>
 					<div className={styles.glossarySourceCell}>
 						<OccurrenceToggle
@@ -77,11 +107,16 @@ export function GlossaryTable({
 	focused,
 	chapterOrder,
 	onAskAgent,
+	onPatch,
 }: {
 	entries: readonly BibleGlossary[]
 	focused?: string
 	chapterOrder?: ReadonlyMap<string, number>
 	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<boolean>
 }) {
 	if (!entries.length)
 		return (
@@ -119,6 +154,7 @@ export function GlossaryTable({
 							chapterOrder={chapterOrder}
 							colSpan={colCount}
 							onAskAgent={onAskAgent}
+							onPatch={onPatch}
 						/>
 					))}
 				</table>

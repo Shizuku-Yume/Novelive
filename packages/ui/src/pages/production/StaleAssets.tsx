@@ -1,16 +1,19 @@
 import { type CommandOutput, commandError } from '@novelive/creator/contract'
 import { parseScript } from '@novelive/format/script'
-import { ImageOff, RotateCcw } from 'lucide-react'
+import { BookmarkCheck, ImageOff, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
 	Button,
-	ButtonLink,
+	ConfirmDialog,
 	Drawer,
 	EmptyState,
 	ErrorNotice,
+	RadioGroup,
 	Spinner,
 	useToast,
 } from '../../components'
+import { Dropdown } from '../../components/Dropdown'
+import { useRegenerate } from '../../components/regenerate/useRegenerate'
 import {
 	type AssetLabelInfo,
 	assetLabelInfoFromBible,
@@ -18,7 +21,6 @@ import {
 } from '../../format/asset'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
-import { workRoute } from '../../routes/production'
 import { useWorkProduction } from '../work/WorkProduction'
 import styles from './Production.module.css'
 
@@ -227,11 +229,8 @@ function StaleAssetCard({
 	const toast = useToast()
 	const [preview, setPreview] = useState<string | null>(null)
 	const [thumbFailed, setThumbFailed] = useState(false)
-	const [state, setState] = useState<'idle' | 'redrawing' | 'done' | 'failed'>(
-		'idle',
-	)
+	const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle')
 	const [error, setError] = useState<HumanizedError | undefined>()
-	const [candidates, setCandidates] = useState(false)
 	const cancelled = useRef(false)
 	useEffect(() => {
 		cancelled.current = false
@@ -267,43 +266,50 @@ function StaleAssetCard({
 
 	const label = formatAssetLabel(assetKey, labelInfo)
 
-	async function redraw() {
-		setState('redrawing')
-		setError(undefined)
-		setCandidates(false)
-		try {
-			const { revision } = await window.novelive.call('editor.imageRevision', {
-				workId,
-				assetId: assetKey,
-			}).promise
-			const result = await window.novelive.call('editor.regenerateImage', {
-				workId,
-				assetId: assetKey,
-				expectedRevision: revision,
-				count: 1,
-			}).promise
-			if (cancelled.current) return
-			if (result.status === 'applied') {
-				setState('done')
-				setPreview(null)
-				onResolved(assetKey)
-				toast(t('「{{asset}}」重画完成', { asset: label }), RotateCcw)
-			} else {
-				setState('failed')
-				setCandidates(true)
-			}
-		} catch (failure) {
-			if (cancelled.current) return
+	// 重画统一走共享流程（ED-9）：取消与进度弹窗由 flow.modals 提供；
+	// 候选不挑选会留在编辑器的待处理库，不再出现走不通的候选死分支。
+	const flow = useRegenerate({
+		workId,
+		onApplied: async () => {
+			setState('done')
+			setPreview(null)
+			onResolved(assetKey)
+			toast(t('「{{asset}}」重画完成', { asset: label }), RotateCcw)
+		},
+		onError: (failure) => {
 			setState('failed')
 			setError(humanizeError(failure))
+		},
+	})
+
+	// 保留（BI-4）：创作者确认这张图在上游更新后仍然可用，
+	// 状态回到已画；连带范围在确认对话框里选。
+	const [keepOpen, setKeepOpen] = useState(false)
+	const [keepScope, setKeepScope] = useState<'asset' | 'cascade'>('asset')
+	const [keeping, setKeeping] = useState(false)
+	async function keep() {
+		setKeeping(true)
+		try {
+			await window.novelive.call('production.keepStaleAsset', {
+				workId,
+				assetId: assetKey,
+				scope: keepScope,
+			}).promise
+			if (cancelled.current) return
+			setKeepOpen(false)
+			setState('done')
+			onResolved(assetKey)
+			toast(t('已保留「{{asset}}」', { asset: label }), BookmarkCheck)
+		} catch (failure) {
+			if (cancelled.current) return
+			setKeepOpen(false)
+			setState('failed')
+			setError(humanizeError(failure))
+		} finally {
+			if (!cancelled.current) setKeeping(false)
 		}
 	}
 
-	const editorChapterId =
-		usage?.firstChapterId ??
-		snapshot.chapters.find((chapter) => chapter.status === 'published')
-			?.chapterId ??
-		snapshot.chapters[0]?.chapterId
 	const cascadeChapter =
 		usage && usage.chapterCount === 1 && usage.firstChapterId
 			? snapshot.chapters.findIndex(
@@ -344,7 +350,7 @@ function StaleAssetCard({
 							{t('用于 {{scenes}} 个场景', { scenes: usage.sceneCount })}
 						</div>
 					) : null}
-					{state === 'redrawing' ? (
+					{flow.running ? (
 						<div className={styles.staleProgress}>
 							<Spinner size={13} />
 							<span>{t('重绘中…')}</span>
@@ -352,23 +358,7 @@ function StaleAssetCard({
 					) : null}
 				</div>
 			</div>
-			{candidates ? (
-				<p className={styles.staleCandidates}>
-					{t('重画返回了候选结果。')}
-					{editorChapterId ? (
-						<>
-							{' '}
-							<ButtonLink
-								variant="ghost"
-								size="sm"
-								to={`${workRoute('editor', workId)}?chapterId=${encodeURIComponent(editorChapterId)}`}
-							>
-								{t('到编辑器中挑选')}
-							</ButtonLink>
-						</>
-					) : null}
-				</p>
-			) : error ? (
+			{error ? (
 				<ErrorNotice className={styles.staleNotice} error={error} />
 			) : null}
 			<div className={styles.staleActions}>
@@ -378,13 +368,28 @@ function StaleAssetCard({
 					</span>
 				) : (
 					<>
+						<Dropdown
+							label={t('重画')}
+							className={styles.staleRedrawBtn}
+							trigger={
+								<>
+									<RotateCcw size={13} strokeWidth={1.8} aria-hidden="true" />
+									{flow.running ? t('重绘中…') : t('重画')}
+								</>
+							}
+							items={flow.menuItems({
+								assetId: assetKey,
+								label,
+								...(cascade ? { cascade } : {}),
+							})}
+						/>
 						<Button
+							variant="ghost"
 							size="sm"
-							icon={RotateCcw}
-							loading={state === 'redrawing'}
-							onClick={() => void redraw()}
+							icon={BookmarkCheck}
+							onClick={() => setKeepOpen(true)}
 						>
-							{state === 'redrawing' ? t('重绘中…') : t('重画')}
+							{t('保留')}
 						</Button>
 						{cascade ? (
 							<span className={styles.staleCascade}>{cascade}</span>
@@ -392,6 +397,35 @@ function StaleAssetCard({
 					</>
 				)}
 			</div>
+			<ConfirmDialog
+				open={keepOpen}
+				title={t('保留这张图片？')}
+				message={
+					<div>
+						<p>
+							{t(
+								'保留后它不再标为过期，会继续用在新章节里；之后仍可以随时重画。',
+							)}
+						</p>
+						<RadioGroup
+							value={keepScope}
+							onChange={setKeepScope}
+							options={[
+								{ value: 'asset', label: t('只保留这张图') },
+								{
+									value: 'cascade',
+									label: t('连带保留它的差分/表情与只描绘它们的 CG'),
+								},
+							]}
+						/>
+					</div>
+				}
+				confirmLabel={t('保留')}
+				busy={keeping}
+				onConfirm={() => void keep()}
+				onCancel={() => setKeepOpen(false)}
+			/>
+			{flow.modals}
 		</div>
 	)
 }

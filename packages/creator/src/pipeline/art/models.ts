@@ -1,3 +1,8 @@
+import { calculateCost } from '@earendil-works/pi-ai'
+import {
+	getBuiltinImageModels,
+	getBuiltinProviders,
+} from '@earendil-works/pi-ai/providers/all'
 import OpenAI, { toFile } from 'openai'
 import type { CommandError } from '../../contract'
 import {
@@ -39,6 +44,45 @@ function checkedReplay(fetch: typeof globalThis.fetch) {
 			}
 		}),
 	}
+}
+
+/**
+ * Cost of one image batch in USD, or null when the row is honestly
+ * unpriced. The pi-ai catalog prices the image endpoints it knows per
+ * token (openrouter gemini-image class), so a response that reports token
+ * usage can be priced at those rates — applied to the input/output totals
+ * the endpoint reports, the same totals-only resolution the provider's
+ * billing summary publishes. Flat per-image endpoints (seedream class)
+ * report no token usage and carry no catalog rate card, so their rows
+ * stay unpriced rather than guessing.
+ */
+export function imageBatchCost(
+	model: string,
+	usage: { input_tokens?: number; output_tokens?: number } | undefined,
+): number | null {
+	if (!usage?.input_tokens && !usage?.output_tokens) return null
+	for (const provider of getBuiltinProviders()) {
+		const entry = getBuiltinImageModels(provider).find(
+			(candidate) => candidate.id === model,
+		)
+		if (!entry) continue
+		const { cost } = entry
+		if (!cost.input && !cost.output && !cost.cacheRead && !cost.cacheWrite)
+			return null
+		// The endpoint reports no cache breakdown, so every input token is
+		// priced at the full input rate — the same totals-only resolution the
+		// provider's billing summary publishes. calculateCost applies any
+		// tiered rates the catalog entry may carry.
+		return calculateCost(entry, {
+			input: usage.input_tokens ?? 0,
+			output: usage.output_tokens ?? 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0),
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		}).total
+	}
+	return null
 }
 
 export function imageRenderer(
@@ -210,10 +254,20 @@ function imageRequest(
 			const raw = await generation.asResponse()
 			generationSucceeded = raw.ok
 			const response = await generation
+			// Image rows carry the connection identity the config layer attached
+			// to the resolved image config. Cost is priced when the endpoint
+			// reports token usage and the pi-ai catalog carries a matching
+			// per-token rate card (openrouter gemini-image class); endpoints
+			// that bill flat per image report neither, and their rows stay
+			// honestly unpriced instead of guessing.
 			recordImageUsage(
 				config.model,
 				response.data?.filter((image) => image.b64_json || image.url).length ??
 					0,
+				{
+					costUsd: imageBatchCost(config.model, response.usage),
+					source: config,
+				},
 			)
 			const image = response.data?.[0] as
 				| {

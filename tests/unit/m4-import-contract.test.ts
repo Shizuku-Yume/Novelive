@@ -140,7 +140,7 @@ describe('longform payloads', () => {
 
 	test('keeps the TXT encoding choice contract unchanged', () => {
 		expect(
-			compile(importCommands['import.txt'].output).check({
+			compile(importCommands['import.file'].output).check({
 				status: 'encoding',
 				candidates: [
 					{ encoding: 'gb18030', preview: '正文' },

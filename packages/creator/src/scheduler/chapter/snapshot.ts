@@ -1,6 +1,7 @@
 import type { WorkPhase } from '@novelive/format/model'
 import type { IssueKind } from '../../contract/errors'
 import type {
+	PreparationSpend,
 	ProductionChapter,
 	ProductionSnapshot,
 } from '../../contract/production'
@@ -8,6 +9,31 @@ import { issueKindOf } from './failure-kind'
 import type { SchedulerHost } from './host'
 import { work } from './state'
 import { type PauseReason, type RunLogEntry, shownStep } from './types'
+
+/** Every usage row of the work summed without time windows (COST-1). */
+function wholeWorkSpend(host: SchedulerHost, workId: string): PreparationSpend {
+	const row = host.get<{
+		input: number
+		output: number
+		images: number
+		cost: number | null
+		priced: number
+	}>(
+		`SELECT COALESCE(SUM(usage_input),0) AS input,
+			COALESCE(SUM(usage_output),0) AS output,
+			COALESCE(SUM(image_count),0) AS images,
+			SUM(CASE WHEN cost_priced = 1 THEN cost_usd ELSE 0 END) AS cost,
+			COUNT(CASE WHEN cost_priced = 1 THEN 1 END) AS priced
+		FROM usage WHERE work_id = ?`,
+		workId,
+	)
+	return {
+		inputTokens: row?.input ?? 0,
+		outputTokens: row?.output ?? 0,
+		images: row?.images ?? 0,
+		referenceCostUsd: row?.priced ? (row.cost ?? 0) : null,
+	}
+}
 
 export function snapshot(
 	host: SchedulerHost,
@@ -40,7 +66,27 @@ export function snapshot(
 			...(issue ? { issue } : {}),
 		}
 		if (row.user_state === 'producing') {
-			return { ...base, status: 'producing', step: shownStep[row.phase] }
+			const step = shownStep[row.phase]
+			// Real draw progress: count the chapter's hard image dependencies
+			// settled against the total the stage step queued (PROD-2/IPC-04).
+			if (step === 'draw') {
+				const counts = host.get<{ done: number; total: number }>(
+					`SELECT COALESCE(SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END), 0) AS done,
+						COUNT(*) AS total
+					FROM task_dep d JOIN task t ON t.task_id = d.depends_on
+					WHERE d.task_id = ? AND d.soft = 0 AND t.kind = 'image'`,
+					row.task_id,
+				)
+				if (counts && counts.total > 0)
+					return {
+						...base,
+						status: 'producing',
+						step,
+						imagesDone: counts.done,
+						imagesTotal: counts.total,
+					}
+			}
+			return { ...base, status: 'producing', step }
 		}
 		return { ...base, status: row.user_state }
 	})
@@ -52,6 +98,10 @@ export function snapshot(
 		chapters,
 		...(blockedChapterId ? { blockedChapterId } : {}),
 		visual: null,
+		// COST-1: the whole work's cumulative usage, never windowed. The
+		// session-level snapshot re-derives the identical sum through
+		// workSpend(); both read the same table, so no drift is possible.
+		spend: wholeWorkSpend(host, workId),
 	}
 }
 

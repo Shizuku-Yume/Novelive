@@ -15,23 +15,134 @@ type Participant = {
 	read(): QueueEntry | null
 	busy(): boolean
 	wake(): void
+	/**
+	 * Persisted queue position of the work (`work.queue_pos`), when the
+	 * participant can reach its project database; orders works nobody moved
+	 * this process the way the creator arranged them before a restart.
+	 */
+	position?(): number | undefined
+	/** Persist the position after a creator move (QUE-2). */
+	move?(position: number): void
 }
 
-export function readQueueWork(db: DatabaseSync, work: QueueWork) {
+/**
+ * Live preparation detail the session feeds the queue entry with; the
+ * counters come from the in-memory progress reporter, the status from the
+ * persisted state machine — the queue never re-derives either.
+ */
+export type QueuePreparation = {
+	status: 'running' | 'stopped' | 'failed' | 'blocked'
+	/** The running stage as structured counters; the UI formats it in the
+	 * active locale — never a pre-built server string. */
+	activeStage?: {
+		id: 'preview' | 'synthesis' | 'screening' | 'candidates'
+		done: number
+		total: number
+	}
+	done: number
+	total: number
+}
+
+/**
+ * Persisted preparation truth for the queue: the live session feeds counters
+ * through `preparation`, but at startup recovery no session exists — the
+ * state machine row in project.db is the only thing a restart can honestly
+ * show, so the queue reads it as the fallback. Works with no preparation
+ * row at all never started and stay invisible.
+ */
+function persistedPreparation(
+	db: DatabaseSync,
+	workId: string,
+): QueuePreparation | undefined {
+	const row = db
+		.prepare(`SELECT status FROM preparation_state WHERE work_id = ?`)
+		.get(workId) as { status: string } | undefined
+	if (!row) return undefined
+	if (
+		row.status !== 'running' &&
+		row.status !== 'stopped' &&
+		row.status !== 'failed' &&
+		row.status !== 'blocked'
+	)
+		return undefined
+	// A restart never resumes preparation by itself (D1/D2): what was
+	// running when the app died is reported as stopped/crashed by the
+	// recovery migration, but anything still marked running here is not
+	// burning anything yet — report it stopped rather than lie.
+	return {
+		status: row.status === 'running' ? 'stopped' : row.status,
+		done: 0,
+		total: 0,
+	}
+}
+
+export function readQueueWork(
+	db: DatabaseSync,
+	work: QueueWork,
+	preparation?: QueuePreparation,
+) {
 	const state = db
 		.prepare(
-			`SELECT status, pause_reason AS reason FROM work w WHERE work_id = ?
+			`SELECT status, pause_reason AS reason,
+				EXISTS (SELECT 1 FROM chapter WHERE work_id = w.work_id) AS has_chapters
+			FROM work w WHERE work_id = ?
 			AND ((status = 'paused' AND pause_reason = 'crashed')
-				OR EXISTS (SELECT 1 FROM chapter WHERE work_id = w.work_id))`,
+				OR EXISTS (SELECT 1 FROM chapter WHERE work_id = w.work_id)
+				OR EXISTS (SELECT 1 FROM preparation_state WHERE work_id = w.work_id)
+				OR ? = 1)`,
 		)
-		.get(work.link.workId) as
-		| Pick<Extract<QueueEntry, { reason: string }>, 'status' | 'reason'>
+		.get(work.link.workId, preparation ? 1 : 0) as
+		| (Pick<Extract<QueueEntry, { reason: string }>, 'status' | 'reason'> & {
+				has_chapters: number
+		  })
 		| (Pick<Exclude<QueueEntry, { reason: string }>, 'status'> & {
 				reason: null
+				has_chapters: number
 		  })
 		| undefined
 	if (!state) return null
 	const { status, reason } = state
+	// A work whose chapter rows do not exist yet is in preparation: previews,
+	// synthesis, screening and visual candidates burn model calls before the
+	// production slot exists, and the queue must show exactly that. The one
+	// exception is the crash pause: a crashed work must stay visible with
+	// its honest reason even when it never got far enough to write a
+	// preparation row — vanishing would hide exactly the work the creator
+	// has to continue.
+	if (!state.has_chapters) {
+		const detail = preparation ?? persistedPreparation(db, work.link.workId)
+		// A crash pause is the honest work truth until chapter rows exist:
+		// preparation detail only overlays it while preparation is genuinely
+		// in flight. A failed/stopped/blocked preparation behind a crashed
+		// work is transient detail — the creator must still continue the
+		// crash, so the row keeps the crash reason instead of flipping to
+		// 准备失败/准备被挡住 and hiding what there is to act on.
+		if (status === 'paused' && reason === 'crashed') {
+			if (detail?.status === 'running')
+				return {
+					...work,
+					status: 'preparing',
+					preparation: {
+						status: detail.status,
+						...(detail.activeStage ? { activeStage: detail.activeStage } : {}),
+						done: detail.done,
+						total: detail.total,
+					},
+				} as QueueEntry
+			return { ...work, status, reason } as QueueEntry
+		}
+		if (!detail) return null
+		return {
+			...work,
+			status: 'preparing',
+			preparation: {
+				status: detail.status,
+				...(detail.activeStage ? { activeStage: detail.activeStage } : {}),
+				done: detail.done,
+				total: detail.total,
+			},
+		} as QueueEntry
+	}
 	return {
 		...work,
 		status,
@@ -108,6 +219,13 @@ export class WorkQueue {
 		if (from < 0 || to < 0 || to >= this.order.length) return this.snapshot()
 		const [item] = this.order.splice(from, 1)
 		this.order.splice(to, 0, item)
+		// Positions persist into each work's own project database through the
+		// participant (QUE-2); cross-project ties interleave by attach order,
+		// within one project — the case that matters, a series' volumes — the
+		// arrangement survives restarts exactly.
+		this.order.forEach((id, position) => {
+			this.participants.get(id)?.move?.(position)
+		})
 		this.changed()
 		return this.snapshot()
 	}
@@ -149,7 +267,18 @@ export class WorkQueue {
 			ordered.push(entry)
 			queued.delete(id)
 		}
-		ordered.push(...queued.values())
+		// Works nobody moved this process keep their persisted arrangement:
+		// without this, a restart silently reverts the creator's ordering.
+		const position = (id: string) => this.participants.get(id)?.position?.()
+		const leftover = [...queued.values()].sort((a, b) => {
+			const pa = position(a.link.workId)
+			const pb = position(b.link.workId)
+			if (pa === undefined && pb === undefined) return 0
+			if (pa === undefined) return 1
+			if (pb === undefined) return -1
+			return pa - pb
+		})
+		ordered.push(...leftover)
 		this.order = ordered.map(({ link }) => link.workId)
 		return ordered
 	}

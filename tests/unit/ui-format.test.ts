@@ -431,6 +431,63 @@ describe('humanizeError', () => {
 		expect(unlisted.detail).toBe('作品设置已改变。')
 	})
 
+	it('renders structured invalid_config machine strings naming the role', () => {
+		// CFG-5：后端抛出机器串 invalid_config:problem=<problem>:role=<role>:slot=<slot>
+		// （key=value 定段编码），文案指明角色与具体问题，不再出现英文句子或泛泛的
+		// 「配置无效」。
+		const missing = humanizeError({
+			code: 'invalid_config',
+			message: 'invalid_config:problem=missing_model:role=writer:slot=writing',
+		})
+		expect(missing.message).toBe(
+			'「写手」角色的模型配置不完整：没有填写模型名称。',
+		)
+		expect(missing.hint).toBe('请到「设置 → 模型角色」中修复后重试。')
+		// 机器串被完全消费，不落入 detail 的英文技术细节。
+		expect(missing.detail).toBeUndefined()
+	})
+
+	it('renders structured invalid_config from production issue kind/detail shape', () => {
+		// 制作章节 issue 是 {kind, detail} 形状，机器串在 detail 里——
+		// 正是审计里「折叠的英文细节」那条表面，现在直接给出指明角色的正文。
+		const issue = humanizeError({
+			kind: 'invalid_config',
+			detail:
+				'invalid_config:problem=missing_url:role=illustration-screening:slot=visual',
+		})
+		expect(issue.message).toBe(
+			'「EPUB 插图筛选」角色的模型配置不完整：接口地址无效。',
+		)
+		expect(issue.detail).toBeUndefined()
+	})
+
+	it('renders structured vision_unsupported machine strings naming the role', () => {
+		const vision = humanizeError({
+			code: 'vision_unsupported',
+			message:
+				'vision_unsupported:problem=vision_required:role=reviewer-visual:slot=visual',
+		})
+		expect(vision.message).toBe(
+			'「视觉审核」角色的模型配置不完整：所选模型不支持图片输入。',
+		)
+	})
+
+	it('falls back to generic copy for unstructured invalid_config messages', () => {
+		// 非机器串（旧后端、手写 detail）仍走通用码映射，原文进 detail。
+		const generic = humanizeError({
+			code: 'invalid_config',
+			message: 'Enter a model, API key, and HTTP(S) endpoint',
+		})
+		expect(generic.message).toBe('模型请求的配置无效，请在设置中检查模型参数。')
+		expect(generic.detail).toBe('Enter a model, API key, and HTTP(S) endpoint')
+		// 角色缺失的机器串给出通用配置句加问题，不硬拼角色位置。
+		const roleless = humanizeError({
+			code: 'invalid_config',
+			message: 'invalid_config:problem=missing_context:role=-:slot=-',
+		})
+		expect(roleless.message).toBe('模型配置不完整：缺少上下文长度。')
+	})
+
 	it('extracts localized messages with localizedMessage', () => {
 		expect(localizedMessage({ code: 'x', message: '图片测试已取消。' })).toBe(
 			'图片测试已取消。',

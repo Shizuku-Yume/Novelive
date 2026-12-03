@@ -322,7 +322,7 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 							image: { ...configuration.models.image, baseUrl },
 						}
 						await window.novelive.call('config.update', { models }).promise
-						return window.novelive.call('import.txt', {
+						return window.novelive.call('import.file', {
 							folder: projects,
 							sourcePath: source,
 							title: '纸船与灯火',
@@ -335,18 +335,33 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 				.then(async (imported) => {
 					if (imported.status !== 'ready')
 						throw new Error('Fixture import failed')
-					const result = await page.evaluate(async (workId) => {
-						try {
-							await window.novelive.call('production.get', { workId }).promise
-							return null
-						} catch (error) {
-							return error
-						}
-					}, imported.workId)
-					expect(result).toMatchObject({
-						code: 'invalid_config',
-						message: expect.stringContaining('超出工程预算'),
-					})
+					// D2 explicit start: production.start resolves once preparation
+					// is launched; the zero budget refuses the very first model call,
+					// and the preparation failure state carries the refusal — the
+					// strongest form of "refused before transport" is that the
+					// provider never sees a single request (asserted below).
+					await page.evaluate(
+						(workId) =>
+							window.novelive
+								.call('production.start', { workId })
+								.promise.catch(() => undefined),
+						imported.workId,
+					)
+					await expect
+						.poll(
+							async () => {
+								const snapshot = await page.evaluate(
+									(workId) =>
+										window.novelive.call('production.get', { workId }).promise,
+									imported.workId,
+								)
+								return snapshot.preparation?.status === 'failed'
+									? (snapshot.preparation.error?.message ?? '')
+									: ''
+							},
+							{ timeout: 20_000 },
+						)
+						.toContain('超出工程预算')
 				})
 			expect(providerCalls).toBe(0)
 		} finally {
@@ -405,10 +420,30 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 					NL_E2E: '1',
 				},
 			})
-		const expectProductionError = async (page: Page, workId: string) => {
+		// D2 explicit start: import no longer launches preparation on its own,
+		// the test drives production exactly the way a creator would. The command
+		// rejection is expected (the provider 503s); the alert is the assertion.
+		const driveProduction = (
+			page: Page,
+			workId: string,
+			command: 'production.start' | 'production.continue',
+		) =>
+			page.evaluate(
+				({ id, command }) =>
+					window.novelive
+						.call(command, { workId: id })
+						.promise.catch(() => undefined),
+				{ id: workId, command },
+			)
+		const expectProductionError = async (
+			page: Page,
+			workId: string,
+			command: 'production.start' | 'production.continue' = 'production.start',
+		) => {
 			await page.evaluate((id) => {
 				location.hash = `/work/${id}/production`
 			}, workId)
+			await driveProduction(page, workId, command)
 			// Kernel-era transport (spec §2.5): pi-ai retries the 503 within its
 			// maxRetries budget, the failure still surfaces as the network class,
 			// and production does not redispatch the step on its own.
@@ -448,7 +483,7 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 							image: { ...models.image, baseUrl },
 						},
 					}).promise
-					return window.novelive.call('import.txt', {
+					return window.novelive.call('import.file', {
 						folder: projects,
 						sourcePath: source,
 						title: '纸船与灯火',
@@ -472,9 +507,15 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 		}
 		const reopened = await launch()
 		try {
-			await expectProductionError(await getPage(reopened), workId)
+			// D2 explicit start: reopening never resumes on its own; the creator
+			// continues the crashed preparation, which re-attempts the synthesis.
+			await expectProductionError(
+				await getPage(reopened),
+				workId,
+				'production.continue',
+			)
 			// Kernel-era journal semantics (spec §2.6): an interrupted run is
-			// re-attempted rather than checkpointed, so reopening retries the
+			// re-attempted rather than checkpointed, so continuing retries the
 			// synthesis — with the provider still down every attempt fails and
 			// the unresolved error surfaces again instead of silently clearing.
 			// Nothing may succeed or dispatch beyond the retried synthesis.

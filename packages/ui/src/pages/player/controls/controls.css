@@ -236,7 +236,7 @@
 	opacity: 0;
 }
 .nl-player .nl-player-stage > div:first-child {
-	clip-path: none !important;
+	clip-path: none;
 }
 
 .nl-player .nl-text-viewport {
@@ -355,7 +355,7 @@
 
 .nl-player-surface[data-dialogue-style="paper"] .nl-text-viewport {
 	width: 100%;
-	height: auto !important;
+	height: auto;
 }
 
 .nl-player-surface[data-dialogue-style="paper"] .nl-text-layout {
@@ -445,11 +445,18 @@
 	color: var(--color-on-surface-variant);
 }
 
-.nl-qbtn:hover,
+.nl-qbtn:hover {
+	background: color-mix(in srgb, white 12%, transparent);
+	color: color-mix(in srgb, white 98%, transparent);
+}
+
+/* 播放层在暗色画面上，焦点环用亮纸白（tokens 的 35% 墨色在暗底上不可见） */
 .nl-qbtn:focus-visible {
 	background: color-mix(in srgb, white 12%, transparent);
 	color: color-mix(in srgb, white 98%, transparent);
-	outline: none;
+	outline: var(--focus-ring-width) solid
+		color-mix(in srgb, white 70%, transparent);
+	outline-offset: var(--focus-ring-offset);
 }
 
 .nl-qbtn[aria-pressed="true"] {
@@ -536,7 +543,7 @@
 }
 
 .nl-menu-title {
-	margin: 0 0 var(--space-2) !important;
+	margin: 0 0 var(--space-2);
 	padding: 0 var(--space-3);
 	color: var(--color-outline);
 	font-size: var(--text-12);
@@ -683,11 +690,11 @@
 }
 
 .nl-chapter-row {
-	justify-content: space-between !important;
-	min-height: 60px !important;
-	padding: var(--space-3) var(--space-4) !important;
-	border-bottom: 1px solid var(--divider) !important;
-	border-radius: 0 !important;
+	justify-content: space-between;
+	min-height: 60px;
+	padding: var(--space-3) var(--space-4);
+	border-bottom: 1px solid var(--divider);
+	border-radius: 0;
 }
 
 .nl-chapter-title {
@@ -813,10 +820,10 @@ span.nl-chapter-thumb[data-dim] {
 }
 
 .nl-history-navigation button {
-	width: auto !important;
-	min-height: 36px !important;
-	border: var(--glass-border) !important;
-	border-radius: var(--radius-lg) !important;
+	width: auto;
+	min-height: 36px;
+	border: var(--glass-border);
+	border-radius: var(--radius-lg);
 }
 
 @keyframes nl-screen-in {
@@ -839,14 +846,14 @@ span.nl-chapter-thumb[data-dim] {
 }
 
 .nl-controls-screen .nl-controls-panel .nl-chapter-list .nl-chapter-row {
-	justify-content: flex-start !important;
+	justify-content: flex-start;
 }
 
 .nl-controls-screen
 	.nl-controls-panel
 	.nl-chapter-list
 	.nl-chapter-row:last-child {
-	border-bottom: none !important;
+	border-bottom: none;
 }
 
 .nl-chapter-text {
@@ -1070,7 +1077,7 @@ span.nl-chapter-thumb[data-dim] {
 }
 
 .nl-save-grid button[hidden] {
-	display: none !important;
+	display: none;
 }
 
 .nl-controls-screen .nl-controls-panel[data-screen="settings"] {

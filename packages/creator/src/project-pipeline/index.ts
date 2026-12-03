@@ -29,6 +29,11 @@ export interface PrepareVolumeOptions
 	previousDigests?: readonly VolumeDigest[]
 	/** Stricter source-wording extraction, forwarded to the preview stage. */
 	preserveSourceWording?: boolean
+	/** Live preview progress counters (production snapshot). */
+	previewProgress?: {
+		onChapterStart?: (chapterId: string) => void
+		onChapterDone?: (chapterId: string) => void
+	}
 }
 
 /** Everything the synthesis of one volume needs, previews already stored. */
@@ -47,7 +52,12 @@ export interface PreparedVolume {
 export async function prepareChapters(
 	project: Project,
 	volumeId: string,
-	{ previewConnection, concurrency, ...options }: PrepareVolumeOptions,
+	{
+		previewConnection,
+		concurrency,
+		previewProgress,
+		...options
+	}: PrepareVolumeOptions,
 ): Promise<PreparedVolume> {
 	const series = await project.read(projectFiles.series)
 	if (!series.volumeIds.includes(volumeId))
@@ -82,6 +92,12 @@ export async function prepareChapters(
 			fetch: options.fetch,
 			signal: options.signal,
 			concurrency,
+			...(previewProgress?.onChapterStart
+				? { onChapterStart: previewProgress.onChapterStart }
+				: {}),
+			...(previewProgress?.onChapterDone
+				? { onChapterDone: previewProgress.onChapterDone }
+				: {}),
 		})
 	const workId = volume.workIds[0]
 	const preview = workId

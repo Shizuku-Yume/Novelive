@@ -7,6 +7,7 @@ import { Project } from '../index'
 import { recoverProductionCheckpoints } from '../production-checkpoint'
 import { directory, identity } from './bindings'
 import { startResynthesis } from './resynthesis'
+import { crashInterruptedPreparations } from './state'
 import type { ProductionHost, ResynthesisJob } from './types'
 
 /**
@@ -24,6 +25,7 @@ export function recoverProject(
 		await recoverProductionCheckpoints(project)
 		await recoverOwnerAuditedWrites(project)
 		recoverChapterWork(project.database)
+		crashInterruptedPreparations(project)
 		project.database
 			.prepare(
 				`UPDATE work AS pending SET status = 'paused', pause_reason = 'crashed'

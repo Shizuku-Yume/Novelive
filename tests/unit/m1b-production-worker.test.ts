@@ -1509,9 +1509,14 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 	try {
 		await production.remember(workId, projectDir)
 		const session = await production.get(workId)
+		await session.start()
 		await expect
 			.poll(() => session.snapshot().preparation, { timeout: 10_000 })
-			.toMatchObject({ status: 'failed', error: { code: 'invalid_config' } })
+			.toMatchObject({
+				status: 'failed',
+				failedStage: 'preview',
+				error: { code: 'invalid_config' },
+			})
 		expect(fetch).toHaveBeenCalled()
 		// The failure is observed the moment the first preparation failure
 		// propagates. How many preparation requests were already in flight by
@@ -1568,10 +1573,12 @@ test('production refuses over-cap background preparation before the provider fet
 	try {
 		await production.remember(workId, projectDir)
 		const session = await production.get(workId)
+		await session.start()
 		await expect
 			.poll(() => session.snapshot().preparation, { timeout: 10_000 })
 			.toMatchObject({
 				status: 'failed',
+				failedStage: 'preview',
 				error: {
 					code: 'invalid_config',
 					message: expect.stringContaining('超出工程预算'),
@@ -3533,4 +3540,289 @@ test('an error without a message still yields a non-empty failure detail', () =>
 	expect(String(nameless)).toBe('')
 	expect(failureDetail(nameless)).toBe('未知错误')
 	expect(failureDetail('')).toBe('未知错误')
+})
+
+test('production.get does not start preparation, and stop aborts it as a persisted user stop', async () => {
+	const { projectDir, workId } = await fixture(
+		['第一章 纸船', '暮色中，一只纸船从桥下漂过。', ''].join('\n'),
+	)
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const previewStarted = Promise.withResolvers<void>()
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.json()
+		if (isPreviewSegmentRequest(body)) {
+			previewStarted.resolve()
+			const aborted = Promise.withResolvers<never>()
+			if (request.signal.aborted)
+				aborted.reject(new DOMException('Aborted', 'AbortError'))
+			else
+				request.signal.addEventListener(
+					'abort',
+					() => aborted.reject(new DOMException('Aborted', 'AbortError')),
+					{ once: true },
+				)
+			return aborted.promise
+		}
+		throw new Error('Only the first preview request should be in flight')
+	})
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+	)
+	try {
+		await production.remember(workId, projectDir)
+		const session = await production.get(workId)
+		expect(session.snapshot().preparation).toBeUndefined()
+		expect(fetch).not.toHaveBeenCalled()
+		await session.start()
+		await expect.poll(() => fetch.mock.calls.length).toBe(1)
+		await previewStarted.promise
+		const stopped = await session.stop()
+		expect(stopped).toMatchObject({
+			workId,
+			mode: 'immediate',
+			preparationStopped: true,
+		})
+		expect(session.snapshot().preparation).toMatchObject({
+			status: 'stopped',
+			stopReason: 'user',
+		})
+		expect(
+			session.project.database
+				.prepare(
+					'SELECT status, stop_reason AS stopReason FROM preparation_state WHERE work_id = ?',
+				)
+				.get(workId),
+		).toMatchObject({ status: 'stopped', stopReason: 'user' })
+	} finally {
+		await production.close()
+	}
+})
+
+test('restart after a crash mid-preparation recovers stopped crashed and waits for continue', async () => {
+	const { projectDir, workId } = await fixture(
+		['第一章 纸船', '暮色中，一只纸船从桥下漂过。', ''].join('\n'),
+	)
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const previewStarted = Promise.withResolvers<void>()
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.json()
+		if (isPreviewSegmentRequest(body)) {
+			previewStarted.resolve()
+			const aborted = Promise.withResolvers<never>()
+			if (request.signal.aborted)
+				aborted.reject(new DOMException('Aborted', 'AbortError'))
+			else
+				request.signal.addEventListener(
+					'abort',
+					() => aborted.reject(new DOMException('Aborted', 'AbortError')),
+					{ once: true },
+				)
+			return aborted.promise
+		}
+		throw new Error('Crash recovery must not start new provider calls')
+	})
+	const crashed = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+	)
+	await crashed.remember(workId, projectDir)
+	const crashedSession = await crashed.get(workId)
+	await crashedSession.start()
+	await expect.poll(() => fetch.mock.calls.length).toBe(1)
+	await previewStarted.promise
+	expect(
+		crashedSession.project.database
+			.prepare('SELECT status FROM preparation_state WHERE work_id = ?')
+			.get(workId),
+	).toMatchObject({ status: 'running' })
+	// Deliberately do not close `crashed`: the process disappearing mid-call is
+	// the crash being simulated, so its running row survives untouched.
+	const restarted = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+	)
+	try {
+		await restarted.remember(workId, projectDir)
+		const session = await restarted.get(workId)
+		expect(session.snapshot().preparation).toMatchObject({
+			status: 'stopped',
+			stopReason: 'crashed',
+		})
+		expect(
+			session.project.database
+				.prepare(
+					'SELECT status, stop_reason AS stopReason FROM preparation_state WHERE work_id = ?',
+				)
+				.get(workId),
+		).toMatchObject({ status: 'stopped', stopReason: 'crashed' })
+		await restarted.getQueue()
+		expect(fetch).toHaveBeenCalledTimes(1)
+		await session.continue()
+		await expect.poll(() => fetch.mock.calls.length).toBe(2)
+	} finally {
+		await restarted.close()
+	}
+})
+
+test('a volume blocked by its crashed predecessor carries the owner work id', async () => {
+	const { projectDir, workId } = await fixture()
+	const secondWorkId = '7a49d711-b6f5-442f-8234-58b43df92da0'
+	{
+		using project = await Project.open(projectDir)
+		const series = await project.read(projectFiles.series)
+		const firstVolume = await project.read(projectFiles.volume('v0001'))
+		const firstWork = await project.read(projectFiles.work('v0001', workId))
+		await project.write(projectFiles.series, {
+			...series,
+			volumeIds: [...series.volumeIds, 'v0002'],
+		})
+		await project.write(projectFiles.volume('v0002'), {
+			...firstVolume,
+			volumeId: 'v0002',
+			title: 'Second volume',
+			workIds: [secondWorkId],
+		})
+		await project.write(projectFiles.work('v0002', secondWorkId), {
+			...firstWork,
+			workId: secondWorkId,
+			title: 'Second volume work',
+		})
+		for (const chapterId of firstWork.chapterIds)
+			await project.write(
+				projectFiles.chapter({
+					volumeId: 'v0002',
+					workId: secondWorkId,
+					chapterId,
+				}),
+				await project.read(
+					projectFiles.chapter({ volumeId: 'v0001', workId, chapterId }),
+				),
+			)
+		project.tasks.registerWork({ workId, title: firstWork.title })
+		project.database
+			.prepare(
+				"UPDATE work SET status = 'paused', pause_reason = 'crashed' WHERE work_id = ?",
+			)
+			.run(workId)
+	}
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+		throw new Error('A blocked preparation must not call providers')
+	})
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+	)
+	try {
+		await production.remember(secondWorkId, projectDir)
+		const session = await production.get(secondWorkId)
+		await session.start()
+		await expect
+			.poll(() => session.snapshot().preparation, { timeout: 10_000 })
+			.toMatchObject({
+				status: 'blocked',
+				blocked: {
+					kind: 'earlier-volume',
+					workId,
+					volumeId: 'v0001',
+				},
+			})
+		expect(fetch).not.toHaveBeenCalled()
+		expect(
+			session.project.database
+				.prepare(
+					'SELECT status, blocked_kind AS kind, blocked_work_id AS owner, blocked_volume_id AS volume FROM preparation_state WHERE work_id = ?',
+				)
+				.get(secondWorkId),
+		).toMatchObject({
+			status: 'blocked',
+			kind: 'earlier-volume',
+			owner: workId,
+			volume: 'v0001',
+		})
+	} finally {
+		await production.close()
+	}
+})
+
+test('graceful close during preparation does not persist a misleading failure', async () => {
+	const { projectDir, workId } = await fixture(
+		['第一章 纸船', '暮色中，一只纸船从桥下漂过。', ''].join('\n'),
+	)
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+	const previewStarted = Promise.withResolvers<void>()
+	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const request = new Request(input, init)
+		const body = await request.json()
+		if (isPreviewSegmentRequest(body)) {
+			previewStarted.resolve()
+			const aborted = Promise.withResolvers<never>()
+			if (request.signal.aborted)
+				aborted.reject(new DOMException('Aborted', 'AbortError'))
+			else
+				request.signal.addEventListener(
+					'abort',
+					() => aborted.reject(new DOMException('Aborted', 'AbortError')),
+					{ once: true },
+				)
+			return aborted.promise
+		}
+		throw new Error('Only preparation preview should be in flight')
+	})
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+	)
+	await production.remember(workId, projectDir)
+	const session = await production.get(workId)
+	await session.start()
+	await previewStarted.promise
+	await production.close()
+	{
+		using project = await Project.open(projectDir)
+		expect(
+			project.database
+				.prepare('SELECT status FROM preparation_state WHERE work_id = ?')
+				.get(workId),
+		).toMatchObject({ status: 'running' })
+	}
+	const restarted = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+	)
+	try {
+		await restarted.remember(workId, projectDir)
+		const recovered = await restarted.get(workId)
+		expect(recovered.snapshot().preparation).toMatchObject({
+			status: 'stopped',
+			stopReason: 'crashed',
+		})
+	} finally {
+		await restarted.close()
+	}
 })

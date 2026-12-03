@@ -6,6 +6,7 @@ import {
 	lit,
 	map,
 	nullable,
+	num,
 	obj,
 	oneOf,
 	opt,
@@ -47,7 +48,14 @@ const chapterFields = {
 }
 export const productionChapterSchema = union([
 	obj({ ...chapterFields, status: lit('waiting') }),
-	obj({ ...chapterFields, status: lit('producing'), step: chapterStepSchema }),
+	obj({
+		...chapterFields,
+		status: lit('producing'),
+		step: chapterStepSchema,
+		// Real per-image counts while drawing; absent for single-run steps.
+		imagesDone: opt(int({ minimum: 0 })),
+		imagesTotal: opt(int({ minimum: 0 })),
+	}),
 	obj({ ...chapterFields, status: lit('published') }),
 ])
 export type ProductionChapter = Static<typeof productionChapterSchema>
@@ -69,6 +77,66 @@ const visualChoices = {
 	),
 	supplementalIds: arr(entityId, { maxItems: 2, uniqueItems: true }),
 }
+
+/**
+ * Real cumulative spend of one preparation stage, read out of the `usage`
+ * table keyed by the stage's usage phase; `referenceCostUsd` is null when no
+ * row was priced.
+ */
+export const preparationSpendSchema = obj({
+	inputTokens: int({ minimum: 0 }),
+	outputTokens: int({ minimum: 0 }),
+	images: int({ minimum: 0 }),
+	referenceCostUsd: nullable(num({ minimum: 0 })),
+})
+export type PreparationSpend = Static<typeof preparationSpendSchema>
+
+/**
+ * One ordered preparation stage. `done`/`total` count real units: chapters
+ * for preview, synthesis runs for synthesis, illustrations for screening,
+ * image jobs for candidates. `currentLabel` names the unit in flight.
+ */
+export const preparationStageSchema = obj({
+	id: oneOf(['preview', 'synthesis', 'screening', 'candidates']),
+	status: oneOf(['pending', 'running', 'done', 'failed', 'skipped']),
+	done: int({ minimum: 0 }),
+	total: int({ minimum: 0 }),
+	currentLabel: opt(str()),
+	failures: int({ minimum: 0 }),
+	startedAt: opt(int({ minimum: 0 })),
+	endedAt: opt(int({ minimum: 0 })),
+	spend: preparationSpendSchema,
+})
+export type PreparationStage = Static<typeof preparationStageSchema>
+
+// Persisted per-work preparation state machine (project.db
+// `preparation_state`); idle is implicit in the field's absence.
+export const preparationSnapshotSchema = obj({
+	status: oneOf(['running', 'stopped', 'failed', 'blocked', 'done']),
+	stages: arr(preparationStageSchema),
+	stopReason: opt(oneOf(['user', 'crashed'])),
+	failedStage: opt(oneOf(['preview', 'synthesis', 'screening', 'candidates'])),
+	error: opt(obj({ code: str(), message: str() })),
+	blocked: opt(
+		obj({
+			kind: oneOf(['earlier-volume', 'visual-owner']),
+			workId: entityId,
+			volumeId: opt(entityId),
+			label: opt(str()),
+		}),
+	),
+	updatedAt: int({ minimum: 0 }),
+})
+export type PreparationSnapshot = Static<typeof preparationSnapshotSchema>
+
+/**
+ * Work-level cumulative spend (COST-1): every usage row of the work —
+ * preparation AND chapter write/review/stage/draw — summed without time
+ * windows. Preparation keeps its per-stage split in the stage rows; this
+ * total is the one honest 已花费 number for the whole work.
+ */
+export const workSpendSchema = preparationSpendSchema
+export type WorkSpend = Static<typeof workSpendSchema>
 
 export const productionSnapshotSchema = obj({
 	...work,
@@ -93,9 +161,15 @@ export const productionSnapshotSchema = obj({
 					characterName: opt(str()),
 					costumeName: opt(str()),
 					candidates: arr(candidateSchema, { minItems: 1 }),
+					// Costume candidates that failed to generate (missing choices);
+					// zero/absent when every candidate succeeded (PREP-9).
+					failed: opt(int({ minimum: 0 })),
 				}),
 			),
 			supplemental: arr(candidateSchema),
+			// Main-visual candidates that failed to generate; surfaced so the
+			// creator knows they are seeing fewer than the promised three.
+			failedMainVisuals: opt(int({ minimum: 0 })),
 			importedIllustrations: opt(
 				obj({
 					fallback: bool(),
@@ -118,17 +192,13 @@ export const productionSnapshotSchema = obj({
 			}),
 		),
 	),
-	// Background volume preparation (previews, synthesis, visual candidates);
-	// absent once it finished or when the work needs none.
-	preparation: opt(
-		union([
-			obj({ status: lit('running') }),
-			obj({
-				status: lit('failed'),
-				error: obj({ code: str(), message: str() }),
-			}),
-		]),
-	),
+	// Work-level cumulative spend across every usage row (preparation and
+	// chapter production alike), re-summed on every emission — never
+	// windowed, so it survives restarts and never under-reports.
+	spend: preparationSpendSchema,
+	// Background volume preparation (previews, synthesis, screening, visual
+	// candidates); absent when idle (never started) or long past done.
+	preparation: opt(preparationSnapshotSchema),
 })
 
 const playerChaptersSchema = arr(
@@ -176,6 +246,7 @@ export const productionCommands = {
 		input: obj({ ...work, ...visualChoices }),
 		output: productionSnapshotSchema,
 	},
+	'production.start': { input: obj(work), output: productionSnapshotSchema },
 	'production.continue': { input: obj(work), output: productionSnapshotSchema },
 	'production.stop': {
 		input: obj(work),
@@ -184,7 +255,30 @@ export const productionCommands = {
 			mode: lit('immediate'),
 			cancelledQueued: int({ minimum: 0 }),
 			abortedRunning: int({ minimum: 0 }),
+			preparationStopped: bool(),
 		}),
+	},
+	'production.redoChapter': {
+		input: obj(chapter),
+		output: productionSnapshotSchema,
+	},
+	'production.unprioritizeChapter': {
+		input: obj(chapter),
+		output: productionSnapshotSchema,
+	},
+	// Regenerate visual candidates at confirm point 1. `candidateId` redraws
+	// one disliked/failed candidate in place; omitting it redraws the whole
+	// costume (`characterId`+`costumeId`) or — both absent — the main visuals.
+	// Journal reuse keeps still-valid candidates untouched (GATE-2, PREP-9).
+	'production.regenerateCandidates': {
+		input: obj({
+			...work,
+			characterId: opt(entityId),
+			costumeId: opt(entityId),
+			candidateId: opt(entityId),
+			mainVisual: opt(bool()),
+		}),
+		output: productionSnapshotSchema,
 	},
 	'production.prioritizeChapter': {
 		input: obj(chapter),

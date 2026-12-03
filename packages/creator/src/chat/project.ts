@@ -390,6 +390,13 @@ export type ProjectChatOptions = {
 	 * 与创作者在抽屉里保存的生效时机一致；还没开始的任务按新设置执行。
 	 */
 	settingsChanged?(): void
+	/**
+	 * Forwarded to the chat service: fires when the count of busy runs
+	 * (active turns + watched workflow jobs) changes. The creator host uses
+	 * it for power-save accounting — chat/agent runs must keep the machine
+	 * awake exactly like production does.
+	 */
+	onActiveRunsChange?(activeRuns: number): void
 }
 
 export async function projectChat(
@@ -588,6 +595,9 @@ export async function projectChat(
 				: {}),
 			...(options?.taskBudget ? { taskBudget: options.taskBudget } : {}),
 			replay,
+			...(options?.onActiveRunsChange
+				? { onActiveRunsChange: options.onActiveRunsChange }
+				: {}),
 			emit,
 			// Unexpected chat failures surface in the creator-process error log:
 			// these fire inside background turn execution, job watchers and

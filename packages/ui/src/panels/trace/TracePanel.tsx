@@ -33,13 +33,16 @@ type RunDetailOutput = Extract<CommandOutput<'agentTrace.run'>, { found: true }>
 type TraceEvent = RunDetailOutput['events'][number]
 
 /** Agent 运行阶段的本地化展示名；journal 里的阶段集合是开放的，查不到时退回原文。 */
+// Keys are the exact stage tokens the journal records
+// (pipeline/writing, import/epub/illustrations, preview, synthesis);
+// a missing entry leaks the raw internal token into the UI (TRACE-2/TR-1).
 const stageName: Record<string, string> = {
 	preview: msg('全书预览'),
 	synthesis: msg('综合'),
+	'import-screening': msg('插图筛选'),
 	chat: msg('对话'),
-	writing: msg('写'),
+	write: msg('写'),
 	review: msg('审稿'),
-	art: msg('演出'),
 	stage: msg('演出'),
 	draw: msg('出图'),
 }

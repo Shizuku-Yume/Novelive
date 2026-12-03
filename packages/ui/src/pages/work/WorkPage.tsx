@@ -31,14 +31,11 @@ import { formatChapterNumeral, formatVolumeLabel } from '../../format/chapter'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
 import { productionRoutes, workRoute } from '../../routes/production'
+import { PreparationPanel } from '../production/PreparationPanel'
 import { queuePosition, useProductionQueue } from './queue'
 import { ExportPackage } from './share/ExportPackage'
 import local from './WorkPage.module.css'
-import {
-	chapterTitle,
-	PreparationNotice,
-	useWorkProduction,
-} from './WorkProduction'
+import { chapterTitle, useWorkProduction } from './WorkProduction'
 import { WorkSettingsDrawer } from './WorkSettings'
 
 const t = scoped('work')
@@ -128,8 +125,16 @@ function PhaseCard({ position }: { position?: number }) {
 					</p>
 					<p className={local.phaseText}>
 						{snapshot.preparation?.status === 'running'
-							? t('正在准备制作')
-							: t('尚未开始制作')}
+							? t('制作中 · 准备中')
+							: snapshot.preparation?.status === 'stopped'
+								? t('准备已停止，需要继续')
+								: snapshot.preparation?.status === 'failed'
+									? t('准备未完成，需要继续')
+									: snapshot.preparation?.status === 'blocked'
+										? t('准备被卡住，需要处理')
+										: snapshot.preparation?.status === 'done'
+											? t('准备已完成')
+											: t('尚未开始制作')}
 					</p>
 					{chapters.length > 0 && (
 						<div className={local.phaseProgress}>
@@ -448,7 +453,7 @@ export function WorkPage() {
 						{t('导入尚未核对：章节划分还是导入时的默认结果。')}
 					</Banner>
 				)}
-				<PreparationNotice />
+				<PreparationPanel compact />
 				<PhaseCard position={queuePosition(queue, workId)} />
 				<div className={local.sectionLabel} id="work-chapters">
 					<SectionLabel>

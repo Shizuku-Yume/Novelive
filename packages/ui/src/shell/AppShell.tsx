@@ -47,8 +47,10 @@ import styles from './AppShell.module.css'
 import { type ThemeMode, useAppearance } from './appearance'
 import markLight from './brand/novelive-mark.svg'
 import markDark from './brand/novelive-mark-dark.svg'
+import { CreatorSlowNotice } from './CreatorSlowNotice'
 import { GlobalProductionQueue } from './GlobalProductionQueue'
 import { type LibraryStore, useLibraryStore } from './library-store'
+import { useShellNavigation } from './useShellNavigation'
 import { useUnhandledRejectionNotice } from './useUnhandledRejectionNotice'
 import {
 	packageMemoryStale,
@@ -176,6 +178,7 @@ export function AppShell() {
 		[],
 	)
 	useUnhandledRejectionNotice(notifyUnhandled)
+	useShellNavigation()
 	const { pathname } = useLocation()
 	const routeWorkId = useMatch('/work/:id/*')?.params.id
 	const navigate = useNavigate()
@@ -743,11 +746,11 @@ export function AppShell() {
 					</div>
 				)}
 				{hostError && <ErrorNotice message={hostError} />}
+				<CreatorSlowNotice />
 				{unhandledError && (
 					<ErrorNotice
 						error={unhandledError}
-						onRetry={() => setUnhandledError(undefined)}
-						retryLabel={t('关闭')}
+						onDismiss={() => setUnhandledError(undefined)}
 					/>
 				)}
 				<ScrollArea viewportRef={mainScrollRef} className={styles.mainScroll}>

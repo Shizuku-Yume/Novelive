@@ -1,0 +1,8 @@
+.slow {
+	display: flex;
+	margin: var(--space-3) var(--space-3) 0;
+}
+
+.slow > * {
+	flex: 1;
+}

@@ -37,6 +37,7 @@
 	"并入上一卷": "Merge into previous volume",
 	"并入上一章": "Merge into previous chapter",
 	"开始制作": "Start production",
+	"开始制作失败，请到制作面板手动开始。{{detail}}": "Could not start production — open the production panel and start it manually. {{detail}}",
 	"往上收一章": "Pull one chapter up",
 	"往下挪一章": "Push one chapter down",
 	"恢复建议划分": "Restore suggested split",

@@ -355,7 +355,7 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 		await runtime.config.update(configuration)
 		const controller = new AbortController()
 		const imported = (await runtime.registry.run(
-			'import.txt',
+			'import.file',
 			{
 				sourcePath,
 				folder: projectsDir,
@@ -367,6 +367,20 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 		if (imported.status !== 'ready')
 			throw new Error(`Unexpected import status: ${imported.status}`)
 
+		// Preparation starts on explicit action only (D2): production.get
+		// alone never burns a model call.
+		const beforeStart = (await runtime.registry.run(
+			'production.get',
+			{ workId: imported.workId },
+			controller.signal,
+		)) as CommandOutput<'production.get'>
+		expect(beforeStart.preparation?.status ?? 'idle').not.toBe('running')
+		expect(log.imageRequests).toBe(0)
+		await runtime.registry.run(
+			'production.start',
+			{ workId: imported.workId },
+			controller.signal,
+		)
 		await expect
 			.poll(
 				async () =>

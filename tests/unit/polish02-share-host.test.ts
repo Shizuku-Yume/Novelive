@@ -54,6 +54,7 @@ async function setup() {
 		store,
 		writes,
 		() => null,
+		() => false,
 	)
 	const handle = state.handle.mock.calls.find(
 		([channel]) => channel === 'novelive:share',

@@ -2110,6 +2110,87 @@ test('offers all technically valid costume options after visual rejection when m
 	}
 }, 30_000)
 
+test('failed costume and main-visual jobs surface as nonzero failed counts (PREP-9)', async () => {
+	// costume-1 and costume-2 already exist as persisted candidates (the
+	// journal/file reuse path): only costume-3 actually runs, and its single
+	// round fails the audit — retries are 0 in this service setup. The audit
+	// discriminates the candidate by its bytes: the costume job renders a
+	// large solid-red portrait, everything else a small landscape, so there
+	// is no dependence on prompt text or render order.
+	const portrait = await sharp({
+		create: {
+			width: 320,
+			height: 480,
+			channels: 3,
+			background: { r: 200, g: 30, b: 30 },
+		},
+	})
+		.png()
+		.toBuffer()
+	const landscape = await picture(320, 180, false)
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => ({
+			bytes: transparent ? portrait : landscape,
+		}))
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: (request) => {
+			const [candidate] = kernelImageBuffers(request.body)
+			return candidate.length > 50_000
+				? failingAudit(['style'], 'Try another style')
+				: passingAudit()
+		},
+	})
+	const events: [string, boolean][] = []
+	try {
+		await projectTest(async (project) => {
+			const scope = projectFiles
+				.style({ level: 'series' })
+				.path.replace('bible/style.json', '')
+			for (const id of ['costume-1', 'costume-2'])
+				await project.writeFile(
+					`${scope}candidates/characters/ada/uniform/${id}.webp`,
+					await picture(320, 480, true),
+				)
+			const art = service(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				undefined,
+				undefined,
+				undefined,
+				0,
+			)
+			const pool = await art.candidates(
+				bible,
+				['c1'],
+				'assets/main.webp',
+				[],
+				undefined,
+				{
+					begin: () => {},
+					jobDone: (id, failed) => events.push([id, failed]),
+				},
+			)
+			// The failed job is counted both on its costume group and through the
+			// jobDone progress feed — the confirm page reads exactly these numbers.
+			expect(pool.characters).toHaveLength(1)
+			expect(pool.characters[0].failed).toBe(1)
+			expect(pool.characters[0].candidates.map(({ id }) => id)).toEqual([
+				'costume-1',
+				'costume-2',
+			])
+			expect(events.filter(([, failed]) => failed).map(([id]) => id)).toEqual([
+				'costume-3',
+			])
+			// Every main visual passed: the count stays absent.
+			expect(pool.failedMainVisuals).toBeUndefined()
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
 test.each([2, 1])(
 	'trims least-used CGs first, then variants and expressions, without dropping bases at budget %i',
 	(limit) => {

@@ -436,6 +436,16 @@ function compileSelector(selector: string): (el: MiniElement) => boolean {
 class MiniElement extends MiniNode {
 	tagName: string
 	attributes = new Map<string, string>()
+
+	getAttributeNames(): string[] {
+		return [...this.attributes.keys()]
+	}
+
+	getAttributeNode(name: string) {
+		return this.attributes.has(name)
+			? { name, value: this.attributes.get(name) ?? '' }
+			: null
+	}
 	style: CSSStyleDeclaration = createStyle()
 	classList: MiniClassList
 	dataset: Record<string, string> = new Proxy({} as Record<string, string>, {

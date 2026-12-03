@@ -460,3 +460,80 @@ export function readRunCommand(
 			: {}),
 	}
 }
+
+/**
+ * 持久化章节运行记录：从 run journal 重建一章各步骤（写／审稿／演出）的
+ * 运行历史。制作页的运行记录抽屉原来只读创作端内存里的事件缓冲，创作端
+ * 重启后全部丢失；journal 表存在 project.db 里，重启后照常可读。
+ *
+ * 形状对齐 `production.chapterRecord` 事件载荷，便于调用方合并两路来源；
+ * `seq` 取 run 的 `started_at`（journal 的毫秒时间轴，**不保证唯一**——同一
+ * 毫秒的两次运行靠 `run_id` 定序但 `seq` 相同，消费方去重时应该按 `(seq, step)`
+ * 或自行加 tiebreak），`at` 是 ISO 时间（结束时间，未结束的 run 取开始时间）。
+ *
+ * 语义边界（消费方必须知道的三件事）：
+ * - step 只有 write／review／stage。出图（draw）按资产而非章节运行，journal 里
+ *   没有 chapter_id，画在批次里的归属只有调度器知道——这里不重建 draw 记录，
+ *   调用方仍由实时事件流补。
+ * - 每次运行（含同一 scope key 的多次重试）各出一条记录，与实时事件流一致；
+ *   不是按 scope key 去重的「每步一条」。
+ * - 重建的记录永远没有 `errorKind`：journal 只存自由文本 `reason`（进 detail），
+ *   类型化的 issue kind 恢复不出来——抽屉渲染时必须容忍 errorKind 缺失。
+ *
+ * 缓存复用行（`reused_from_run_id IS NOT NULL`）不是真实执行：内核为复用链
+ * 记账时会补一行零用量、立即可终态的行，其中的 reused 'partial' 会被误读成
+ * 幻影失败，因此与 journal 自身的复用查询一样过滤掉。代价是全部由缓存喂饱的
+ * 重跑不产生新记录——与实时事件行为一致（调度器也不为复用补发记录）。
+ */
+export type ChapterStepRecord = {
+	step: 'write' | 'review' | 'stage'
+	status: 'running' | 'done' | 'failed' | 'cancelled'
+	detail?: string
+	seq: number
+	at: string
+}
+
+const recordSteps = new Set(['write', 'review', 'stage'])
+
+/**
+ * Journal 结局 → 记录状态：`running` 原样保留（创作者重启前刚好跑着的 run
+ * 会被下一次同 scope 的 run 顶成 interrupted）；`interrupted` 是取消或进程中断，
+ * 归 `cancelled`；`ok` 完成；`partial`／`escalated` 是失败结局，`reason` 进 detail。
+ */
+function recordStatusOf(run: AgentRunSummary): ChapterStepRecord['status'] {
+	if (run.status === 'running') return 'running'
+	if (run.status === 'interrupted') return 'cancelled'
+	if (run.status === 'ok') return 'done'
+	return 'failed'
+}
+
+export function listChapterStepRecords(
+	db: DatabaseSync,
+	input: { workId: string; chapterId: string },
+): ChapterStepRecord[] {
+	const rows = db
+		.prepare(
+			`SELECT * FROM agent_run
+			 WHERE work_id = ? AND chapter_id = ? AND reused_from_run_id IS NULL
+			 ORDER BY started_at, run_id`,
+		)
+		.all(input.workId, input.chapterId) as SqlRow[]
+	// 同一 scope key 的多次尝试是同一步的重跑，各自都是独立的一次运行记录；
+	// 只过滤不属于章节四步的阶段（preview/synthesis 等卷级 run 不带 chapter_id，
+	// 但防御性地按 stage 白名单过滤，journal 里混进 chat 等行时不会误报）。
+	return rows.flatMap((row) => {
+		const run = summarize(row)
+		if (!recordSteps.has(run.stage)) return []
+		const status = recordStatusOf(run)
+		const at = new Date(run.endedAt ?? run.startedAt).toISOString()
+		return [
+			{
+				step: run.stage as ChapterStepRecord['step'],
+				status,
+				...(status === 'failed' && run.reason ? { detail: run.reason } : {}),
+				seq: run.startedAt,
+				at,
+			},
+		]
+	})
+}

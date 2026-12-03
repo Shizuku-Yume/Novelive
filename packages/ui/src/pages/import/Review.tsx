@@ -92,7 +92,7 @@ export function Review({
 			: []),
 	]
 	return (
-		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width={760}>
+		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
 			<div className={styles.flow}>
 				<WizardStepper current={step} />
 				{error && <ErrorNotice error={error} />}

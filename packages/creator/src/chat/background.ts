@@ -1,5 +1,5 @@
 import type { ChatServiceState, LaunchTurn } from './service-state'
-import { busy } from './service-state'
+import { busy, publishActiveRuns } from './service-state'
 import type { JobOutcome } from './tools'
 
 /**
@@ -36,7 +36,11 @@ export function trackJob(
 		}
 	})()
 	state.jobs.set(task, controller)
-	void task.finally(() => state.jobs.delete(task))
+	publishActiveRuns(state)
+	void task.finally(() => {
+		state.jobs.delete(task)
+		publishActiveRuns(state)
+	})
 }
 
 /** Re-arm watchers for workflow jobs that outlived a creator restart. */

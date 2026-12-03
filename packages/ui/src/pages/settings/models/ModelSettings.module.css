@@ -660,3 +660,28 @@ span.subRoleSelect {
 		width: auto;
 	}
 }
+
+/* ---- 生效绑定与问题提示（CFG-2/CFG-3） ---- */
+
+.subRoleMeta {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-2);
+	min-width: 0;
+}
+
+.subRoleBinding {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-weight: 400;
+}
+
+.roleSub[data-tone="warning"] {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-4);
+	color: var(--color-on-error-container);
+}

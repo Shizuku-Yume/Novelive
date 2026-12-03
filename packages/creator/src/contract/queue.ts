@@ -45,6 +45,27 @@ export const productionQueueSchema = obj({
 					'crashed',
 				]),
 			}),
+			// A work whose preparation (previews/synthesis/screening/candidates)
+			// is burning model calls or waits for the creator; it holds no
+			// production slot yet, hence inactive — but it must be visible.
+			obj({
+				...queueWork,
+				status: lit('preparing'),
+				preparation: obj({
+					status: oneOf(['running', 'stopped', 'failed', 'blocked']),
+					// The running stage as structured data — never a pre-built
+					// string: the UI formats it in the active locale.
+					activeStage: opt(
+						obj({
+							id: oneOf(['preview', 'synthesis', 'screening', 'candidates']),
+							done: count,
+							total: count,
+						}),
+					),
+					done: count,
+					total: count,
+				}),
+			}),
 			obj({ ...queueWork, status: lit('done') }),
 			// A bound project that could not be opened or recovered at startup:
 			// no series/volume/work identity can be honestly resolved without
@@ -76,6 +97,10 @@ const usageFields = {
 	model: text,
 	// null is unpriced; zero is a known price.
 	costUsd: nullable(num({ minimum: 0 })),
+	// 供应商显示名（模型来自供应商绑定时）与连接的人话标签
+	// （「供应商 / 模型」或旧槽位的 host）；旧行没有这两列，字段缺省。
+	provider: opt(str()),
+	connection: opt(str()),
 }
 
 export const productionUsageSchema = union([

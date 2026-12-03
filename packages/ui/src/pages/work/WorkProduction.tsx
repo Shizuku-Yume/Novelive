@@ -4,25 +4,28 @@ import {
 	type ProductionSnapshot,
 	productionSnapshotEvent,
 } from '@novelive/creator/contract'
-import { Hourglass } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Outlet, useOutletContext, useParams } from 'react-router-dom'
-import { Banner } from '../../components/Extended'
 import { ErrorNotice, LoadingState } from '../../components/Feedback'
 import { Page } from '../../components/Page'
 import { formatChapterLabel } from '../../format/chapter'
 import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import type { LibraryStore } from '../../shell/library-store'
+import { pendingBegin, pendingEnd } from '../production/actions'
 
 const t = scoped('work')
 
-type Action =
+export type ProductionAction =
+	| 'production.start'
 	| 'production.confirmVisual'
 	| 'production.continue'
 	| 'production.stop'
 	| 'production.prioritizeChapter'
+	| 'production.unprioritizeChapter'
+	| 'production.redoChapter'
 	| 'production.pickAssetCandidate'
+	| 'production.regenerateCandidates'
 	| 'production.retryChapter'
 
 /** `production.get` 调用句柄：页面只需要 promise 与取消能力。 */
@@ -33,12 +36,23 @@ type ProductionGetHandle = {
 
 type WorkProductionContext = {
 	snapshot: ProductionSnapshot
-	busy: boolean
+	/** 某个操作命令进行中时置位（逐操作，不再全局互斥）。 */
+	pending: (action: ProductionAction) => boolean
 	/** `library.list` 中这部作品的系列／卷；已安装作品包没有。 */
 	project?: CommandOutput<'library.list'>['works'][number]['project']
+	/**
+	 * 执行一个操作命令：成功返回命令输出（快照或停止计数等），失败返回
+	 * false 并把错误交给 `actionError`（toast/行内提示），绝不替换整页。
+	 */
+	run<K extends ProductionAction>(
+		command: K,
+		input: CommandInput<K>,
+	): Promise<CommandOutput<K> | false>
+	/** 最近一次操作失败（命令 + 错误），由各页面就近渲染。 */
+	actionError?: { command: ProductionAction; error: unknown }
+	clearActionError(): void
 	/** 导入向导未完成核对且制作未开始（IMP-1）；书库与作品页都给回到核对的路。 */
 	reviewPending?: boolean
-	run<K extends Action>(command: K, input: CommandInput<K>): Promise<boolean>
 }
 
 export function useWorkProduction() {
@@ -63,32 +77,6 @@ function humanize(failure: unknown) {
 	return error
 }
 
-/** 后台卷准备（预读章节、整理设定集、生成主视觉候选）的进行中／失败提示。 */
-export function PreparationNotice() {
-	const { snapshot, run, busy } = useWorkProduction()
-	const { preparation, workId } = snapshot
-	if (!preparation) return null
-	if (preparation.status === 'running')
-		return (
-			<Banner icon={Hourglass}>
-				<p>
-					{t(
-						'正在准备制作：预读章节、整理设定集并生成主视觉候选。需要几分钟，完成后会自动进入下一步。',
-					)}
-				</p>
-			</Banner>
-		)
-	return (
-		<ErrorNotice
-			error={humanizeError(preparation.error)}
-			onRetry={
-				busy ? undefined : () => void run('production.continue', { workId })
-			}
-			retryLabel={t('重新准备')}
-		/>
-	)
-}
-
 export function WorkProduction() {
 	const { id } = useParams()
 	const [attempt, setAttempt] = useState(0)
@@ -108,9 +96,14 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 	const [reviewPending, setReviewPending] = useState(false)
 	const [failure, setFailure] = useState<unknown>()
 	const [offline, setOffline] = useState<string>()
-	const [busy, setBusy] = useState(false)
+	// 逐操作进行中集合：同一操作重入才忽略，互不阻塞（IPC-08）。
+	const [pendingSet, setPendingSet] = useState<ReadonlySet<ProductionAction>>(
+		new Set(),
+	)
+	const [actionError, setActionError] =
+		useState<WorkProductionContext['actionError']>()
+	const pendingRef = useRef<ReadonlySet<ProductionAction>>(new Set())
 	const eventVersion = useRef(0)
-	const action = useRef(false)
 
 	useEffect(() => {
 		let active = true
@@ -201,35 +194,44 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 		setReviewPending(row?.reviewPending ?? false)
 	}, [workId, outlet?.library, outlet?.library?.works, outlet?.library?.status])
 
-	async function run<K extends Action>(command: K, input: CommandInput<K>) {
-		if (action.current) return false
-		action.current = true
-		setBusy(true)
-		setFailure(undefined)
-		setOffline(undefined)
+	async function run<K extends ProductionAction>(
+		command: K,
+		input: CommandInput<K>,
+	) {
+		// 同一个操作已在进行时忽略重入；不同操作并行不互相禁用（IPC-08）。
+		const begun = pendingBegin(pendingRef.current, command)
+		if (!begun.started) return false
+		pendingRef.current = begun.set
+		setPendingSet(begun.set)
+		setActionError(undefined)
 		const before = eventVersion.current
 		try {
-			const result = await window.novelive.call<Action>(command, input).promise
-			const next =
-				'phase' in result
-					? result
+			const result: unknown = await window.novelive.call<K>(command, input)
+				.promise
+			const next: ProductionSnapshot | undefined =
+				typeof result === 'object' && result !== null && 'phase' in result
+					? (result as ProductionSnapshot)
 					: before === eventVersion.current
 						? await window.novelive.call('production.get', { workId }).promise
 						: undefined
 			if (next && eventVersion.current === before) setSnapshot(next)
-			return true
+			return result as CommandOutput<K>
 		} catch (error) {
-			setFailure(error)
+			// 操作失败只记录为操作级错误：页面渲染层就近 toast/行内呈现，
+			// 绝不顶替整个页面快照（IPC-17）。
+			setActionError({ command, error })
 			return false
 		} finally {
-			action.current = false
-			setBusy(false)
+			const ended = pendingEnd(pendingRef.current, command)
+			pendingRef.current = ended
+			setPendingSet(ended)
 		}
 	}
 
+	// 只有读取快照本身失败才顶替页面；操作失败一律不下沉到这里。
 	const error = offline
 		? { message: offline }
-		: failure !== undefined
+		: failure !== undefined && snapshot === undefined
 			? humanize(failure)
 			: undefined
 
@@ -249,9 +251,11 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 					context={
 						{
 							snapshot,
-							busy,
-							run,
 							project,
+							run,
+							actionError,
+							clearActionError: () => setActionError(undefined),
+							pending: (action: ProductionAction) => pendingSet.has(action),
 							reviewPending,
 						} satisfies WorkProductionContext
 					}

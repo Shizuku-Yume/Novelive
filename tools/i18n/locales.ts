@@ -139,30 +139,27 @@ export function extract() {
 	}
 	const id = (locale: string, ns: string) =>
 		`${locale.replace('-', '')}_${ns.replace(/\W/g, '_')}`
-	// 生成的 index.ts 必须直接过 biome：import 按来源路径排序
-	// （organizeImports），数组与字符串字面量走仓库的格式规则——
-	// 否则每次 extract 都把 lint 打破。
+	// Import lines are emitted in path-sorted order: biome's organizeImports
+	// sorts by source path, and a generator whose output fails the lint it
+	// feeds forces a manual fixup after every extract.
 	const lines = locales
 		.flatMap((locale) =>
 			Object.keys(messages).map(
 				(ns) => `import ${id(locale, ns)} from './${locale}/${ns}.json'`,
 			),
 		)
-		.sort((a, b) => {
-			const path = (line: string) => line.replace(/^import .* from '/, '')
-			return path(a) < path(b) ? -1 : path(a) > path(b) ? 1 : 0
-		})
-	const list = (values: readonly string[]) =>
-		values.length
-			? `[\n${values.map((value) => `\t'${value}',`).join('\n')}\n]`
-			: '[]'
+		.sort((a, b) => a.localeCompare(b))
 	writeFileSync(
 		join(localeDir, 'index.ts'),
 		`${lines.join('\n')}
 
 export const locales = ['${locales.join("', '")}'] as const
 export type Locale = (typeof locales)[number]
-export const namespaces = ${list(Object.keys(messages))} as const
+export const namespaces = [
+${Object.keys(messages)
+	.map((ns) => `\t'${ns}',`)
+	.join('\n')}
+] as const
 
 export const resources = {
 ${locales

@@ -1,5 +1,6 @@
 import {
 	compile,
+	int,
 	lit,
 	obj,
 	oneOf,
@@ -43,6 +44,19 @@ export type ChatMessageEvent = Static<typeof chatMessageEventSchema>
 export const chatMessageEvent = compile(chatMessageEventSchema)
 
 const productionSnapshotEventCompiled = compile(productionSnapshotEventSchema)
+// App-scoped liveness signal for the usage panel (USG-2 / IPC-05): emitted
+// whenever a usage row is recorded, coalesced by the runtime within a few
+// seconds; `at` is the epoch-ms of the newest recorded row. Consumers refetch
+// `usage.list` / `usage.workSpend` on arrival — the event carries no rows.
+export const usageRecordedEventSchema = obj({
+	type: lit('usage.recorded'),
+	payload: obj({
+		workId: entityId,
+		at: int({ minimum: 0 }),
+	}),
+})
+export type UsageRecordedEvent = Static<typeof usageRecordedEventSchema>
+export const usageRecordedEvent = compile(usageRecordedEventSchema)
 
 // IMP-3：导入长操作的阶段进度。scopeId 是新建工程的项目目录或加入系列的
 // 目标工程目录（事件打出去时还没有 workId 之外的稳定标识，目录就是当时
@@ -74,6 +88,7 @@ export const eventSchemas = {
 	'production.chapterRecord': productionChapterRecordEventSchema,
 	'import.progress': importProgressEventSchema,
 	'library.changed': libraryChangedEventSchema,
+	'usage.recorded': usageRecordedEventSchema,
 } as const satisfies Record<string, Schema>
 
 export type EventKind = keyof typeof eventSchemas
@@ -85,6 +100,7 @@ const validators = {
 	'production.chapterRecord': productionChapterRecordEvent,
 	'import.progress': importProgressEvent,
 	'library.changed': libraryChangedEvent,
+	'usage.recorded': usageRecordedEvent,
 } as const
 
 /**

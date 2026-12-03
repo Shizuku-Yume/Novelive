@@ -332,6 +332,10 @@ export async function previewBook(
 		signal?: AbortSignal
 		fetch?: typeof globalThis.fetch
 		concurrency?: number
+		/** Live preparation progress: one call per settled chapter (reused or
+		 * freshly previewed) and per chapter start, for the snapshot counters. */
+		onChapterStart?: (chapterId: string) => void
+		onChapterDone?: (chapterId: string) => void
 	},
 ): Promise<{ previews: ChapterPreview[]; digests: PreviewDigest[] }> {
 	const model = buildTextModel(options.connection)
@@ -407,8 +411,10 @@ export async function previewBook(
 							stored.inputFingerprint === inputFingerprint
 						) {
 							volume[position] = stored
+							options.onChapterDone?.(chapter.chapterId)
 							return
 						}
+						options.onChapterStart?.(chapter.chapterId)
 						const withIds: PreviewParagraph[] = chapter.paragraphs.map(
 							(text, index) => ({
 								id: `p${String(index + 1).padStart(4, '0')}`,
@@ -505,6 +511,7 @@ export async function previewBook(
 						}
 						await project.write(file, completed)
 						volume[position] = completed
+						options.onChapterDone?.(chapter.chapterId)
 					} catch (error) {
 						failed = true
 						abortSiblings(error)

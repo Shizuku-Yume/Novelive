@@ -8,7 +8,7 @@
  * with the remaining samples.
  *
  * Pipeline driving (spec §5):
- *   truncate source (optional) → import.txt → production.get polling
+ *   truncate source (optional) → import.file → production.get polling
  *   → confirm point 1 (first candidate of every visual group)
  *   → produce N chapters → production.continue at the first-chapter
  *   confirmation → wait until the requested stages complete for every
@@ -325,7 +325,7 @@ export async function runSample(
 		type ImportResult = CommandOutput<'import.file'>
 		let wizard: Extract<ImportResult, { status: 'ready' }>
 		try {
-			const imported = await call('import.txt', {
+			const imported = await call('import.file', {
 				sourcePath: importPath,
 				folder: projectsRoot,
 				title: sample.id,
@@ -354,6 +354,10 @@ export async function runSample(
 
 		const targetStage = targetChapterStage(options.stages)
 
+		// Preparation starts only on an explicit creator action (D2): the
+		// driver is that actor — opening the work page never starts it.
+		await call('production.start', { workId })
+
 		// Poll until preparation leaves the preview phase or reports a failure.
 		let snapshot: ProductionSnapshot | undefined
 		let preparationError: unknown
@@ -367,7 +371,9 @@ export async function runSample(
 				break
 			}
 			if (snapshot.preparation?.status === 'failed') {
-				preparationError = new Error(snapshot.preparation.error.message)
+				preparationError = new Error(
+					snapshot.preparation.error?.message ?? '准备失败',
+				)
 				break
 			}
 			if (snapshot.phase !== 'preview') break

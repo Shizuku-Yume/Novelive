@@ -87,6 +87,12 @@ function snapshotEvent(status: 'waiting' | 'producing' | 'published') {
 				status: 'producing',
 				chapters: [{ chapterId: nextChapterId, priority: false, status }],
 				visual: null,
+				spend: {
+					inputTokens: 0,
+					outputTokens: 0,
+					images: 0,
+					referenceCostUsd: null,
+				},
 			},
 		},
 	}

@@ -57,8 +57,14 @@ export type VisualCandidates = {
 		characterId: string
 		costumeId: string
 		candidates: Candidate[]
+		/** Costume-candidate jobs of this group that failed to generate
+		 * (PREP-9); absent when nothing failed. */
+		failed?: number
 	}[]
 	supplemental: Candidate[]
+	/** Main-visual jobs that failed to generate; absent when all three
+	 * candidates exist. */
+	failedMainVisuals?: number
 }
 export type Options = ModelOptions & {
 	image: ImageConfig

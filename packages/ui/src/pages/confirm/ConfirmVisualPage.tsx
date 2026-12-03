@@ -6,6 +6,7 @@ import {
 	Ellipsis,
 	Expand,
 	Palette,
+	RotateCcw,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -19,6 +20,7 @@ import { useToast } from '../../components/Toast'
 import { formatVolumeLabel } from '../../format/chapter'
 import { scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
+import { PreparationPanel } from '../production/PreparationPanel'
 import { ProductionNotice } from '../production/ProductionNotice'
 import { useWorkProduction } from '../work/WorkProduction'
 import local from './Confirm.module.css'
@@ -35,6 +37,10 @@ interface PreviewTarget {
 	subtitle: string
 	source: string
 	selected: boolean
+	/** Costume scope when the previewed candidate belongs to a costume
+	 * group — candidate ids repeat across costumes, so 重出这张 must carry
+	 * the group identity or the backend cannot know which one to redraw. */
+	scope?: { characterId: string; costumeId: string }
 	onPick(): void
 }
 
@@ -105,6 +111,27 @@ export function ConfirmVisualPage() {
 	const navigate = useNavigate()
 	const visual = snapshot.phase === 'confirm-visual' ? snapshot.visual : null
 	if (visual) return <VisualChoices visual={visual} />
+	// 候选还在生成（或准备失败/停止在候选之前）时，这个确认点迟早会到来：
+	// 渲染准备进度而不是一条死路空态（GATE-1 / CNF-2）。
+	if (snapshot.preparation && snapshot.preparation.status !== 'done')
+		return (
+			<Page title={t('角色设定 / 主视觉')}>
+				<div className={local.flow}>
+					<PreparationPanel />
+					{snapshot.preparation.status === 'running' ? (
+						<EmptyState
+							icon={Palette}
+							text={t('主视觉候选还在生成，完成后这里会列出候选。')}
+						/>
+					) : (
+						<EmptyState
+							icon={Palette}
+							text={t('准备完成后，主视觉候选会列在这里。')}
+						/>
+					)}
+				</div>
+			</Page>
+		)
 	return (
 		<Page title={t('角色设定 / 主视觉')}>
 			<EmptyState
@@ -168,7 +195,11 @@ const keyOf = ({
 }) => `${characterId}/${costumeId}`
 
 function VisualChoices({ visual }: { visual: Visual }) {
-	const { snapshot, run, busy, project } = useWorkProduction()
+	const { snapshot, run, pending, project, clearActionError } =
+		useWorkProduction()
+	const busy =
+		pending('production.confirmVisual') ||
+		pending('production.regenerateCandidates')
 	const navigate = useNavigate()
 	const toast = useToast()
 	const imported = visual.importedIllustrations
@@ -181,6 +212,7 @@ function VisualChoices({ visual }: { visual: Visual }) {
 	const [showAll, setShowAll] = useState(false)
 	const [selectedCharacter, setSelectedCharacter] = useState('')
 	const [preview, setPreview] = useState<PreviewTarget | null>(null)
+	const [regenerating, setRegenerating] = useState<string | null>(null)
 	const visibleImported = importedCandidates.filter(
 		({ id }) =>
 			showAll ||
@@ -211,12 +243,33 @@ function VisualChoices({ visual }: { visual: Visual }) {
 	)
 	const characters = visual.characters.flatMap(
 		({ characterId, costumeId, candidates }) => {
-			const candidateId = characterIds[`${characterId}/${costumeId}`]
-			return candidates.some(({ id }) => id === candidateId)
-				? [{ characterId, costumeId, candidateId }]
-				: []
+			const key = `${characterId}/${costumeId}`
+			const picked = characterIds[key]
+			if (candidates.some(({ id }) => id === picked))
+				return [{ characterId, costumeId, candidateId: picked }]
+			// 只有一张候选时没有可比较的对象，直接视为选定（CNF-3）。
+			if (candidates.length === 1)
+				return [
+					{ characterId, costumeId, candidateId: candidates[0]?.id ?? '' },
+				]
+			return []
 		},
 	)
+	// 有效选择 = 手动选择优先；只有一张候选时该候选即为选择（与 characters 一致）。
+	const effectivePick = (
+		key: string,
+		candidates: readonly { id: string }[],
+	) => {
+		const [characterId, costumeId] = key.split('/')
+		const entry = characters.find(
+			(pick) =>
+				pick.characterId === characterId && pick.costumeId === costumeId,
+		)
+		return (
+			entry?.candidateId ??
+			(candidates.length === 1 ? candidates[0]?.id : undefined)
+		)
+	}
 	const workId = snapshot.workId
 	const groups = groupByCharacter(visual.characters)
 	const names = displayNames(groups)
@@ -270,6 +323,7 @@ function VisualChoices({ visual }: { visual: Visual }) {
 			}),
 			source: modalSourceOf(candidate.id),
 			selected: characterIds[key] === candidate.id,
+			scope: { characterId: entry.characterId, costumeId: entry.costumeId },
 			onPick: () =>
 				setCharacterIds((choices) => ({ ...choices, [key]: candidate.id })),
 		})
@@ -296,6 +350,32 @@ function VisualChoices({ visual }: { visual: Visual }) {
 				)
 			},
 		})
+
+	const failedMain = visual.failedMainVisuals ?? 0
+	const failedCostumes = visual.characters.filter(
+		(entry) => (entry.failed ?? 0) > 0,
+	)
+
+	async function regenerate(target: {
+		characterId?: string
+		costumeId?: string
+		candidateId?: string
+		mainVisual?: boolean
+	}) {
+		const key =
+			target.candidateId ??
+			(target.characterId && target.costumeId
+				? `${target.characterId}/${target.costumeId}`
+				: 'main')
+		setRegenerating(key)
+		clearActionError()
+		const ok = await run('production.regenerateCandidates', {
+			workId,
+			...target,
+		})
+		setRegenerating(null)
+		if (ok) toast(t('候选已重出'), RotateCcw)
+	}
 
 	return (
 		<Page
@@ -387,6 +467,35 @@ function VisualChoices({ visual }: { visual: Visual }) {
 						<span role="status">
 							{t('未能筛选 EPUB 插图，已显示全部插图，可手动选择。')}
 							{imported.error ? ` ${imported.error}` : ''}
+						</span>
+					</ProductionNotice>
+				)}
+				{failedMain > 0 && (
+					<ProductionNotice
+						kind="warning"
+						action={
+							<Button
+								variant="secondary"
+								size="sm"
+								icon={RotateCcw}
+								disabled={busy || regenerating !== null}
+								onClick={() => void regenerate({ mainVisual: true })}
+							>
+								{t('重出主视觉候选')}
+							</Button>
+						}
+					>
+						<span role="status">
+							{t('{{count}} 张主视觉候选生成失败', { count: failedMain })}
+						</span>
+					</ProductionNotice>
+				)}
+				{failedCostumes.length > 0 && (
+					<ProductionNotice kind="warning">
+						<span role="status">
+							{t('{{count}} 套造型的候选生成不完整，可在下方逐套重出。', {
+								count: failedCostumes.length,
+							})}
 						</span>
 					</ProductionNotice>
 				)}
@@ -490,7 +599,35 @@ function VisualChoices({ visual }: { visual: Visual }) {
 											<legend className={local.outfitHeader}>
 												<SectionLabel>
 													{names.costumes.get(key) ?? ''}
+													{(entry.failed ?? 0) > 0 && (
+														<span className={local.outfitFailed}>
+															{t('{{count}} 张失败', {
+																count: entry.failed ?? 0,
+															})}
+														</span>
+													)}
 												</SectionLabel>
+												<button
+													type="button"
+													className={local.outfitRegen}
+													disabled={busy || regenerating !== null}
+													aria-busy={regenerating === key}
+													onClick={() =>
+														void regenerate({
+															characterId: entry.characterId,
+															costumeId: entry.costumeId,
+														})
+													}
+												>
+													<RotateCcw
+														aria-hidden="true"
+														size={13}
+														strokeWidth={1.8}
+													/>
+													{(entry.failed ?? 0) > 0
+														? t('重出失败的候选')
+														: t('重出这套候选')}
+												</button>
 											</legend>
 											<Card className={`${local.cardBody} ${local.grid}`}>
 												{entry.candidates.map((candidate, index) => (
@@ -504,7 +641,10 @@ function VisualChoices({ visual }: { visual: Visual }) {
 																? t('EPUB 参考方案')
 																: undefined
 														}
-														checked={characterIds[key] === candidate.id}
+														checked={
+															effectivePick(key, entry.candidates) ===
+															candidate.id
+														}
 														onChange={() =>
 															setCharacterIds((choices) => ({
 																...choices,
@@ -573,6 +713,23 @@ function VisualChoices({ visual }: { visual: Visual }) {
 							<Button variant="ghost" onClick={() => setPreview(null)}>
 								{t('关闭')}
 							</Button>
+							{!isImported(preview.candidate.id) && (
+								<Button
+									variant="secondary"
+									icon={RotateCcw}
+									disabled={busy || regenerating !== null}
+									onClick={() => {
+										const target = preview.candidate
+										const scope = preview.scope
+										setPreview(null)
+										// 造型候选 id 在每套造型之间重复：scope 必须在场，
+										// 否则后端无法知道重出哪一套里的这张。
+										void regenerate({ candidateId: target.id, ...scope })
+									}}
+								>
+									{t('重出这张')}
+								</Button>
+							)}
 							<Button
 								variant="primary"
 								icon={Check}

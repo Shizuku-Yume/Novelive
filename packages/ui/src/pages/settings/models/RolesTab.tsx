@@ -4,6 +4,7 @@ import {
 	type MaskedConfig,
 	type ModelRef,
 	type ModelSlot,
+	type PreflightRole,
 	roleModelDefaults,
 	type TextSlot,
 } from '@novelive/creator/contract'
@@ -27,6 +28,7 @@ import { Collapse } from '../../../components/Collapse'
 import { Banner } from '../../../components/Extended'
 import { Details } from '../../../components/Feedback'
 import { CompactSelect } from '../../../components/Form'
+import { usePreflight } from '../../../components/ModelPreflightNotice'
 import { useToast } from '../../../components/Toast'
 import { formatErrorText, humanizeError } from '../../../format/errors'
 import { msg, scoped } from '../../../i18n'
@@ -67,6 +69,15 @@ const coreSlots: ReadonlyArray<{
 	{ slot: 'image', label: coreSlotLabels.image, icon: Image, kind: 'image' },
 ]
 
+/** 预检问题 → 本地化短语（settings 命名空间；与 components 里的横幅措辞同源）。 */
+const problemCopy: Record<string, string> = {
+	missing_model: msg('未分配模型'),
+	missing_key: msg('未填写 API Key'),
+	missing_url: msg('接口地址无效'),
+	missing_context: msg('上下文长度未知'),
+	vision_required: msg('需要支持识图的模型'),
+}
+
 const productionRoles = [
 	['organizer', msg('整理')],
 	['director', msg('主控')],
@@ -103,6 +114,33 @@ export function RolesTab({
 	const toast = useToast()
 	const [busy, setBusy] = useState(false)
 	const [subRolesOpen, setSubRolesOpen] = useState(false)
+	// 预检表是「各角色实际用什么」的唯一权威来源（CFG-2）：
+	// 分配变化后重取，细分角色行直接渲染它的 source/provider/model/problems。
+	const { preflight, refresh: refreshPreflight } = usePreflight()
+	const preflightByRole = useMemo(() => {
+		const map = new Map<string, PreflightRole>()
+		for (const row of preflight?.roles ?? []) {
+			if (!map.has(row.role)) map.set(row.role, row)
+		}
+		return map
+	}, [preflight])
+	// 槽位级问题 = 落到该槽的所有生产角色的问题并集（视觉问题只属视觉槽）。
+	const slotProblems = useMemo(() => {
+		const map = new Map<ModelSlot, Set<string>>()
+		for (const row of preflight?.roles ?? []) {
+			if (!(row.role in roleModelDefaults)) continue
+			const entry = map.get(row.slot) ?? new Set<string>()
+			for (const { problem } of row.problems) entry.add(problem)
+			if (entry.size) map.set(row.slot, entry)
+		}
+		const imageRow = preflight?.roles.find((row) => row.role === 'image')
+		if (imageRow?.problems.length) {
+			const entry = map.get('image') ?? new Set<string>()
+			for (const { problem } of imageRow.problems) entry.add(problem)
+			map.set('image', entry)
+		}
+		return map
+	}, [preflight])
 	const [tests, setTests] = useState<Partial<Record<ModelSlot, RoleTestState>>>(
 		{},
 	)
@@ -176,6 +214,7 @@ export function RolesTab({
 		setBusy(true)
 		try {
 			await update({ assignments: { [slot]: decodeRef(encoded) } })
+			refreshPreflight()
 			setTests((prev) => {
 				const next = { ...prev }
 				delete next[slot]
@@ -227,6 +266,28 @@ export function RolesTab({
 		return config.models[slot].model.trim()
 	}
 
+	// 生产角色里带问题的行：未分配、缺 Key、缺上下文、不识图……
+	// 迁移留下的空槽、供应商删除后的回落都在这里现形（CFG-2/CFG-3）。
+	// 图片模型虽然不属于生产角色，坏了同样让制作走到半路才失败，
+	// 与 ModelPreflightNotice 的汇总口径一致地并入顶部横幅计数（CFG-3）。
+	const brokenRows = (preflight?.roles ?? []).filter(
+		(row) =>
+			(row.role in roleModelDefaults || row.role === 'image') &&
+			row.problems.length > 0,
+	)
+	// 横幅要写出每个角色卡在哪一步：问题短语去重后接在角色名后面。
+	const brokenSummary = brokenRows
+		.map((row) => {
+			const entry = productionRoles.find(([role]) => role === row.role)
+			const name =
+				row.role === 'image' ? t('图片模型') : entry ? t(entry[1]) : row.role
+			const detail = [...new Set(row.problems.map(({ problem }) => problem))]
+				.map((problem) => t(problemCopy[problem] ?? problem))
+				.join(t('、'))
+			return detail ? t('{{role}}（{{detail}}）', { role: name, detail }) : name
+		})
+		.join(t('、'))
+
 	return (
 		<div className={styles.panel}>
 			{!hasAnyModel && (
@@ -240,6 +301,19 @@ export function RolesTab({
 				>
 					{t('先在「供应商」中添加供应商和模型，即可在这里为各角色直接选择。')}
 				</Banner>
+			)}
+			{brokenRows.length > 0 && (
+				<div data-testid="broken-roles-warning">
+					<Banner kind="warning">
+						{t(
+							'{{count}} 个模型角色无法运行：{{roles}}。展开下方「细分生产角色」可查看每个角色的生效绑定。',
+							{
+								count: brokenRows.length,
+								roles: brokenSummary,
+							},
+						)}
+					</Banner>
+				</div>
 			)}
 
 			<section aria-labelledby="core-model-roles">
@@ -289,6 +363,18 @@ export function RolesTab({
 													? t('旧配置 · {{model}}', { model: legacyModel })
 													: t('未分配')}
 										</span>
+										{(slotProblems.get(slot)?.size ?? 0) > 0 && (
+											<span className={styles.roleSub} data-tone="warning">
+												<AlertTriangle
+													size={12}
+													strokeWidth={1.8}
+													aria-hidden="true"
+												/>{' '}
+												{[...(slotProblems.get(slot) ?? [])]
+													.map((problem) => t(problemCopy[problem] ?? problem))
+													.join(t('、'))}
+											</span>
+										)}
 									</div>
 									<div className={styles.roleControls}>
 										<CompactSelect
@@ -385,9 +471,53 @@ export function RolesTab({
 						{productionRoles.map(([role, name]) => {
 							const currentSlot =
 								config.production.roleModels[role] ?? roleModelDefaults[role]
+							const effective = preflightByRole.get(role)
 							return (
 								<div className={styles.subRoleRow} key={role}>
-									<strong>{t(name)}</strong>
+									<div className={styles.subRoleMeta}>
+										<strong>{t(name)}</strong>
+										{effective && (
+											<small className={styles.subRoleBinding}>
+												{effective.source === 'provider' &&
+												effective.provider &&
+												effective.model
+													? t('{{provider}} · {{model}}', {
+															provider: effective.provider.name,
+															model:
+																effective.model.label?.trim() ||
+																effective.model.id,
+														})
+													: effective.source === 'legacy' && effective.model
+														? t('旧配置 · {{model}}', {
+																model:
+																	effective.model.label?.trim() ||
+																	effective.model.id,
+															})
+														: t('未分配')}
+												{effective.problems.length > 0 && (
+													<>
+														{' · '}
+														<AlertTriangle
+															size={12}
+															strokeWidth={1.8}
+															aria-hidden="true"
+														/>{' '}
+														{[
+															...new Set(
+																effective.problems.map(
+																	({ problem }) => problem,
+																),
+															),
+														]
+															.map((problem) =>
+																t(problemCopy[problem] ?? problem),
+															)
+															.join(t('、'))}
+													</>
+												)}
+											</small>
+										)}
+									</div>
 									<CompactSelect
 										aria-label={t('{{name}}模型', { name: t(name) })}
 										className={styles.subRoleSelect}
@@ -411,7 +541,10 @@ export function RolesTab({
 												production: { roleModels: { [role]: slot } },
 											})
 												.then(
-													() => toast(t('角色模型已更新'), Check),
+													() => {
+														refreshPreflight()
+														toast(t('角色模型已更新'), Check)
+													},
 													(failure) =>
 														toast(
 															formatErrorText(humanizeError(failure)),

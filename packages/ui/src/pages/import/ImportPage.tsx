@@ -5,6 +5,7 @@ import {
 	FolderOpen,
 	Image,
 	ImagePlus,
+	TriangleAlert,
 	Upload,
 	X,
 } from 'lucide-react'
@@ -21,7 +22,9 @@ import { Checkbox, RadioGroup, Tooltip } from '../../components/Extended'
 import { ErrorNotice } from '../../components/Feedback'
 import { Field, TextInput } from '../../components/Form'
 import { InfoTooltip } from '../../components/InfoTooltip'
+import { ModelPreflightNotice } from '../../components/ModelPreflightNotice'
 import { Page } from '../../components/Page'
+import { useToast } from '../../components/Toast'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
@@ -93,6 +96,7 @@ export function ImportPage() {
 	const { config, library } = useOutletContext<ShellOutletContext>()
 	const navigate = useNavigate()
 	const [searchParams] = useSearchParams()
+	const toast = useToast()
 	const [source, setSource] = useState('')
 	const [title, setTitle] = useState('')
 	const [folder, setFolder] = useState<string>()
@@ -415,12 +419,26 @@ export function ImportPage() {
 					return
 				}
 			}
+			// 制作不再随打开页面自动开始（D2）：向导的「开始制作」是显式起点。
+			// 失败不挡导航（作品页的制作面板给出同一个开始入口），但绝不静默：
+			// toast 告诉创作者开始没成功，需要到制作面板手动开始。
+			const started = window.novelive.call('production.start', {
+				workId: wizard.workId,
+			})
+			started.promise.catch((failure: unknown) => {
+				toast(
+					t('开始制作失败，请到制作面板手动开始。{{detail}}', {
+						detail: humanizeError(failure).message,
+					}),
+					TriangleAlert,
+				)
+			})
 			navigate(workRoute('work', wizard.workId))
 		})
 
 	if (resuming === 'loading')
 		return (
-			<Page eyebrow={t('从原文开始')} title={t('新建工程')} width={760}>
+			<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
 				<Card className={styles.cardBody}>
 					<span className={styles.progressLine}>{t('正在恢复导入向导…')}</span>
 				</Card>
@@ -434,7 +452,7 @@ export function ImportPage() {
 			(entry) => entry.project?.directory === resumeDir,
 		)
 		return (
-			<Page eyebrow={t('从原文开始')} title={t('新建工程')} width={760}>
+			<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
 				<Card className={styles.cardBody}>
 					<ErrorNotice error={humanizeError('import_reviewed')} />
 					<div className={styles.footerActions}>
@@ -457,7 +475,7 @@ export function ImportPage() {
 			<Page
 				eyebrow={t('从原文开始')}
 				title={t('已加入系列')}
-				width={760}
+				width="form"
 				actions={
 					<Button
 						variant="primary"
@@ -552,9 +570,10 @@ export function ImportPage() {
 		</Button>
 	)
 	return (
-		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width={760}>
+		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
 			<div className={styles.flow}>
 				<WizardStepper current={0} />
+				<ModelPreflightNotice />
 				{error && <ErrorNotice error={error} />}
 				<Card className={styles.cardBody}>
 					<div className={styles.drops}>

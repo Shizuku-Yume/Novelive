@@ -10,7 +10,9 @@ import {
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { isFsError } from '../fs-error'
+import { usageRoles } from '../usage/text-slots'
 import { type ConfigCipher, isDecryptError } from './cipher'
+import { computePreflight } from './preflight-compute'
 import { migrateLegacyProviders as migrateLegacyProvidersBody } from './providers'
 import {
 	defaultConfig,
@@ -464,13 +466,25 @@ export function createConfigStore(
 		},
 		async resolveTextModel(slot: TextSlot) {
 			const config = requireConfig(await read())
-			return requireVisionForRole(slot, config, slot, textModel(config, slot))
+			// 连接完整性（缺模型/密钥/地址/上下文）不在解析期抛出：解析可能
+			// 早于实际使用，一个从不被调用的角色不该阻塞流程（空卷重新综合
+			// 就不构建任何模型）。结构化 invalid_config 在使用点
+			// （buildTextModel）抛出，角色身份随连接对象携带（usageRoles）。
+			// 解析期仍校验的是识图能力——它是按角色声明的解析约束。
+			const resolved = requireVisionForRole(slot, slot, textModel(config, slot))
+			// 裸槽解析是聊天管线的连接（chat/project.ts 的 main/fast）与
+			// 设置页的连接测试；角色名与预检表的 chat-* 行一致，
+			// 错误文案才能指到创作者在预检横幅里看到的同一个名字。
+			usageRoles.set(resolved, { role: `chat-${slot}`, slot })
+			return resolved
 		},
 		async resolveRoleModel(role: ProductionRole) {
 			const config = requireConfig(await read())
 			const slot =
 				config.production?.roleModels[role] ?? roleModelDefaults[role]
-			return requireVisionForRole(role, config, slot, textModel(config, slot))
+			const resolved = requireVisionForRole(role, slot, textModel(config, slot))
+			usageRoles.set(resolved, { role, slot })
+			return resolved
 		},
 		async resolveWriterPreset(presetId?: string) {
 			const { writer } =
@@ -484,6 +498,16 @@ export function createConfigStore(
 		async resolveTextConcurrency(): Promise<number> {
 			const { production } = requireConfig(await read())
 			return production?.textConcurrency ?? 6
+		},
+		/**
+		 * CFG-1/CFG-2 preflight table over the live config: every production
+		 * role, chat connection and the image model resolved through the real
+		 * resolution paths, with structured per-role problems. Pure data — the
+		 * UI renders the banner/deep links. Throws the same invalid_config
+		 * command error as other resolution methods when the file is broken.
+		 */
+		async preflight() {
+			return computePreflight(requireConfig(await read()))
 		},
 		async resolveImageModel(): Promise<Config['models']['image']> {
 			return imageModel(requireConfig(await read()))

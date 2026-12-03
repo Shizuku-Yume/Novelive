@@ -1,9 +1,8 @@
-import {
-	type CommandInput,
-	type CommandOutput,
-	type ConfigUpdate,
-	commandError,
-	type MaskedConfig,
+import type {
+	CommandInput,
+	CommandOutput,
+	ConfigUpdate,
+	MaskedConfig,
 } from '@novelive/creator/contract'
 import {
 	BarChart3,
@@ -51,8 +50,16 @@ import markLight from './brand/novelive-mark.svg'
 import markDark from './brand/novelive-mark-dark.svg'
 import { CreatorSlowNotice } from './CreatorSlowNotice'
 import { GlobalProductionQueue } from './GlobalProductionQueue'
+import { type LibraryStore, useLibraryStore } from './library-store'
 import { useShellNavigation } from './useShellNavigation'
 import { useUnhandledRejectionNotice } from './useUnhandledRejectionNotice'
+import {
+	packageMemoryStale,
+	parsePackageMemoryRef,
+	projectMemoryStale,
+	type WorkNavRoute,
+	workNavDisabledReason,
+} from './work-nav'
 
 const t = scoped('shell')
 
@@ -66,37 +73,23 @@ const themes: { value: ThemeMode; icon: LucideIcon; name: string }[] = [
 	{ value: 'dark', icon: Moon, name: msg('暗色') },
 	{ value: 'system', icon: Contrast, name: msg('跟随系统') },
 ]
-const workNavigation = [
+const workNavigation: {
+	route: WorkNavRoute
+	icon: LucideIcon
+	name: string
+}[] = [
 	{ route: 'work', icon: BookOpen, name: msg('概览') },
 	{ route: 'play', icon: PlayCircle, name: msg('游玩') },
 	{ route: 'production', icon: Clapperboard, name: msg('制作') },
 	{ route: 'editor', icon: NotebookPen, name: msg('编辑') },
 	{ route: 'bible', icon: BookOpenText, name: msg('设定集') },
-] as const
+]
 
 const recentWorkKey = 'novelive.recentWork'
-
-/** `project` is filled by newer creators; older ones only list works. */
-export type LibraryWork = CommandOutput<'library.list'>['works'][number] & {
-	project?: {
-		directory: string
-		seriesId: string
-		seriesTitle: string
-		volumeId: string
-		volumeTitle: string
-		volumeIndex: number
-	}
-}
 
 type InstalledWork = Awaited<
 	ReturnType<NonNullable<typeof window.novelive.host.installed>['list']>
 >[number]
-
-/** Recent imported packages are stored as `package:<workId>:<version>`. */
-function parsePackageRef(ref: string | undefined) {
-	const match = ref?.match(/^package:([^:]+):(.+)$/)
-	return match ? { workId: match[1], version: match[2] } : undefined
-}
 
 function readRecentWork() {
 	// 键不存在时 getItem 返回 null（数据而非错误）；
@@ -113,13 +106,33 @@ function NavItem({
 	to,
 	end,
 	icon: Icon,
+	disabledReason,
 	children,
 }: {
 	to: string
 	end?: boolean
 	icon: LucideIcon
+	/** 给原因即禁用：不渲染链接，tooltip 说清为什么点不了（NAV-1）。 */
+	disabledReason?: string
 	children: ReactNode
 }) {
+	if (disabledReason)
+		return (
+			<span
+				className={styles.navDisabled}
+				title={disabledReason}
+				aria-disabled="true"
+			>
+				<span
+					className={`nl-nav-item ${styles.navBody}`}
+					data-active="false"
+					data-disabled="true"
+				>
+					<Icon aria-hidden="true" size={18} strokeWidth={1.8} />
+					<span>{children}</span>
+				</span>
+			</span>
+		)
 	return (
 		<NavLink to={to} end={end} className={styles.navLink}>
 			{({ isActive }) => (
@@ -146,6 +159,9 @@ export interface ShellOutletContext extends SettingsHost {
 	openAgent(): void
 	closeAgent(): void
 	setAgentPosition(position: CommandInput<'chat.send'>['position']): void
+	/** 共享书库（CON-1）：全应用唯一一份 library.list 数据，事件驱动保持实时。 */
+	library: LibraryStore
+	/** 兼容别名：改动书库后让共享 store 立即重读。 */
 	refreshLibrary(): void
 }
 export function AppShell() {
@@ -167,21 +183,62 @@ export function AppShell() {
 	const { pathname } = useLocation()
 	const routeWorkId = useMatch('/work/:id/*')?.params.id
 	const navigate = useNavigate()
-	const [works, setWorks] = useState<LibraryWork[]>([])
-	const [worksLoaded, setWorksLoaded] = useState(false)
-	const [libraryRevision, setLibraryRevision] = useState(0)
+	const library = useLibraryStore()
+	const works = library.works
+	// 只有成功加载过书库（ready）才算「知道作品还在不在」：首次拉取失败
+	// 是瞬时故障（works 为空但不能据此判断作品没了），NAV-3 的清理与
+	// 导航禁用都必须等 ready，绝不拿 error 态的空数组当事实。
+	const worksLoaded = library.status === 'ready'
 	const [recentWorkId, setRecentWorkId] = useState(readRecentWork)
 	const installed = window.novelive.host.installed
 	const [packages, setPackages] = useState<InstalledWork[]>([])
-	const packageRef = routeWorkId ? undefined : parsePackageRef(recentWorkId)
+	const [packagesLoaded, setPackagesLoaded] = useState(false)
+	const packageRef =
+		routeWorkId || !recentWorkId
+			? undefined
+			: parsePackageMemoryRef(recentWorkId)
+	// 记忆里的版本号必须精确匹配：同 workId 的包卸载后以别的版本重装，
+	// 旧记忆绝不能深链到旧版本字符串——精确匹配失败即视为 stale，
+	// 由下面的清理效果抹掉。
 	const recentPackage = packageRef
-		? packages.find((item) => item.workId === packageRef.workId)
+		? packages.find(
+				(item) =>
+					item.workId === packageRef.workId &&
+					item.version === Number(packageRef.version),
+			)
 		: undefined
 	const routePackage = routeWorkId
 		? packages.find((item) => String(item.workId) === String(routeWorkId))
 		: undefined
 	const workId = routeWorkId ?? (packageRef ? undefined : recentWorkId)
 	const work = works.find((item) => item.workId === workId)
+	// NAV-3：书库已加载（ready）但最近打开的作品已不在书库里（移除、
+	// 卷合并被丢弃），清掉 stale 记忆，侧边栏不再为不存在的作品渲染导航。
+	// 判断本身（ready 门控、精确匹配）是 work-nav.ts 里的领域逻辑。
+	const workIsPackageRef = Boolean(packageRef)
+	useEffect(() => {
+		if (
+			recentWorkId &&
+			!workIsPackageRef &&
+			projectMemoryStale(recentWorkId, works, worksLoaded)
+		) {
+			localStorage.removeItem(recentWorkKey)
+			setRecentWorkId(undefined)
+		}
+	}, [worksLoaded, recentWorkId, workIsPackageRef, works])
+	// 作品包记忆同样要清理：包卸载后 ref 永远匹配不上，留着只会在
+	// 同 workId 重装时复活一条指向旧版本的死链。包列表成功加载过才判断，
+	// 加载失败/未到不当作证据（与 ready 门控同一原则）。
+	useEffect(() => {
+		// 在效果内部重新解析：packageRef 是每次渲染现算的对象
+		// （身份每轮都变），原始字符串 recentWorkId 才是稳定的触发键。
+		if (!recentWorkId) return
+		const ref = parsePackageMemoryRef(recentWorkId)
+		if (ref && packageMemoryStale(ref, packages, packagesLoaded)) {
+			localStorage.removeItem(recentWorkKey)
+			setRecentWorkId(undefined)
+		}
+	}, [recentWorkId, packages, packagesLoaded])
 	// 侧边栏与切换菜单的作品名统一经过格式化：查不到绝不回退到 UUID
 	const workTitles = workTitlesFromList(works)
 	const showWork = Boolean(routeWorkId || work)
@@ -286,36 +343,17 @@ export function AppShell() {
 		setRecentWorkId(routeWorkId)
 		writeRecentWork(routeWorkId)
 	}, [routeWorkId])
-	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh titles after navigation
-	useEffect(() => {
-		if (!ready) return
-		const request = window.novelive.call('library.list', {})
-		request.promise.then(
-			(value) => {
-				setWorks(value.works as LibraryWork[])
-				setWorksLoaded(true)
-			},
-			(error) => {
-				// 取消与创作端断开都不算失败：断开已有醒目的中断横幅；
-				// 其余错误让书库留在未加载状态并提示创作者。
-				if (
-					commandError.check(error) &&
-					(error.code === 'cancelled' || error.code === 'creator_down')
-				)
-					return
-				console.error('novelive: unable to list library', error)
-				setHostError(t('无法读取书库，请重新启动创作端。'))
-			},
-		)
-		return () => request.cancel()
-	}, [ready, pathname, libraryRevision])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh after navigation
 	useEffect(() => {
 		if (!installed) return
 		let active = true
 		void installed.list().then(
 			(list) => {
-				if (active) setPackages(list)
+				if (!active) return
+				setPackages(list)
+				// 只有成功读到的列表才算「包还在不在」的事实来源，
+				// 卸载后 stale 记忆的清理门控在它上面（同 ready 原则）。
+				setPackagesLoaded(true)
 			},
 			(error) => {
 				if (!active) return
@@ -326,7 +364,7 @@ export function AppShell() {
 		return () => {
 			active = false
 		}
-	}, [installed, pathname, libraryRevision])
+	}, [installed, pathname])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 换作品时清空 Agent 的位置；同作品内的页面切换保留
 	useEffect(() => {
 		setAgentPosition(undefined)
@@ -351,6 +389,20 @@ export function AppShell() {
 	const openAgent = useCallback(() => {
 		if (showAgent) setAgentOpen(true)
 	}, [showAgent])
+	// 全局拖放守卫（IMP-5）：浏览器/Electron 默认把窗口内松开的文件当导航
+	// 处理——整个会话被替换掉，向导状态全丢。除了显式声明拖放目标的组件
+	// （它们自己已经 preventDefault），窗口任何位置的 dragover/drop 都拦下。
+	useEffect(() => {
+		const prevent = (event: DragEvent) => {
+			event.preventDefault()
+		}
+		window.addEventListener('dragover', prevent)
+		window.addEventListener('drop', prevent)
+		return () => {
+			window.removeEventListener('dragover', prevent)
+			window.removeEventListener('drop', prevent)
+		}
+	}, [])
 	// 主题点击立即生效；创作端就绪或配置可用后补写持久化
 	useEffect(() => {
 		if (!pendingTheme || !ready || !config || 'configError' in config) return
@@ -398,7 +450,8 @@ export function AppShell() {
 		openAgent,
 		closeAgent,
 		setAgentPosition,
-		refreshLibrary: () => setLibraryRevision((n) => n + 1),
+		library,
+		refreshLibrary: () => void library.refresh(),
 	}
 
 	const rememberRecent = (ref: string) => {
@@ -576,6 +629,12 @@ export function AppShell() {
 											end
 											to={workRoute(route, workId)}
 											icon={icon}
+											disabledReason={workNavDisabledReason(
+												route,
+												work,
+												worksLoaded,
+												t,
+											)}
 										>
 											{t(name)}
 										</NavItem>
@@ -718,6 +777,7 @@ export function AppShell() {
 								!config.models.main.model.trim()
 							}
 							full={agentFull}
+							library={library}
 							onToggleFull={() => setAgentFull((value) => !value)}
 							onClose={closeAgent}
 						/>

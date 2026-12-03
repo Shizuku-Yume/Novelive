@@ -448,8 +448,8 @@ test.describe('contract-render', () => {
 					]};
 				}
 				else if (command === 'editor.resolveHistoryAsset') result={cachePath:'editor/history/abc123.webp'};
-				else if (command === 'library.list') result={works:[{workId,title:'固定作品',published:1,chapters:1}],unreadableCount:0};
-				else if (command === 'production.get') result={workId,phase:'producing',status:'producing',visual:null,chapters:[{chapterId:'ch1',status:window.fixtureMode==='producing'?'producing':'published',priority:false,...(window.fixtureMode==='producing'?{step:'write'}:{})}]};
+				else if (command === 'library.list') result={works:[{workId,title:'固定作品',published:1,chapters:1,reviewPending:false,imported:false,lastActivityAt:0}],unreadable:[]};
+				else if (command === 'production.get') result={workId,phase:'producing',status:'producing',visual:null,spend:{inputTokens:0,outputTokens:0,images:0,referenceCostUsd:null},chapters:[{chapterId:'ch1',status:window.fixtureMode==='producing'?'producing':'published',priority:false,...(window.fixtureMode==='producing'?{step:'write'}:{})}]};
 				else if (command === 'production.playerStatus') result={chapters:window.fixtureMode==='nochapters'?[]:[{chapterId:'ch1',title:'固定编辑章',published:true,progress:'已发布'}]};
 				else throw Error('unhandled fixture command '+command);
 				if (!compile(commands[command].output).check(result)) throw Error('fixture output schema: '+command);

@@ -5,7 +5,8 @@ export class PackageCodecError extends Error {
 			| 'unsupported_format'
 			| 'unsupported_reader'
 			| 'invalid_selection'
-			| 'write_failed',
+			| 'write_failed'
+			| 'cancelled',
 		message: string,
 		options?: ErrorOptions,
 	) {

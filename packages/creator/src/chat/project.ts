@@ -80,6 +80,7 @@ export function projectProposals(
 			volumeId?: string,
 		): void
 	},
+	settingsChanged?: () => void,
 ): ProposalActions {
 	async function prepareBibleOrGlossary(
 		intent: Extract<
@@ -331,6 +332,9 @@ export function projectProposals(
 						payload.next,
 						commitApproval,
 					)
+					// 设置落盘成功才通知：在跑的制作会话换上新设置，
+					// 还没开始的任务按新设置执行（PRD-7）。
+					settingsChanged?.()
 					return { status: 'applied' as const }
 				} catch (error) {
 					if (isStale(error)) return { status: 'stale' as const }
@@ -353,6 +357,7 @@ export function projectProposals(
 						},
 						commitApproval,
 					)
+					settingsChanged?.()
 					return { status: 'applied' as const }
 				} catch (error) {
 					if (isStale(error)) return { status: 'stale' as const }
@@ -412,6 +417,12 @@ export type ProjectChatOptions = {
 	subagentLimits?: SubagentLimits
 	taskBudget?: TaskBudgetLimits
 	watchVolumeResynthesis?: ProposalWorkflows['watchVolumeResynthesis']
+	/**
+	 * 作品设置经 Agent 提案落盘后调用（PRD-7）：runtime 挂
+	 * `production.refreshSettings()`，让在跑的制作会话换上新设置——
+	 * 与创作者在抽屉里保存的生效时机一致；还没开始的任务按新设置执行。
+	 */
+	settingsChanged?(): void
 	/**
 	 * Forwarded to the chat service: fires when the count of busy runs
 	 * (active turns + watched workflow jobs) changes. The creator host uses
@@ -612,6 +623,7 @@ export async function projectChat(
 				revisions,
 				workflows,
 				notify,
+				options?.settingsChanged,
 			),
 			// Specialist sub-agents resolved from the configured production roles
 			// (spec §4.7): investigator and bible auditor run on the director slot,

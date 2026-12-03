@@ -1,4 +1,9 @@
-import { projectFiles, type WorkSettings } from '@novelive/format/model'
+import { compile } from '@earendil-works/pi-schema'
+import {
+	projectFiles,
+	type WorkSettings,
+	workSettingsSchema,
+} from '@novelive/format/model'
 import {
 	contentRevision,
 	recordHistory,
@@ -57,6 +62,8 @@ type SettingsEdit = {
 	}
 }
 
+const validSettings = compile(workSettingsSchema)
+
 async function writeSettings(
 	project: Project,
 	workId: string,
@@ -76,6 +83,11 @@ async function writeSettings(
 			}
 		const settings = { ...work.settings }
 		edit.apply(settings)
+		// 持久层防线：改动后的整份设置必须 schema 合法（主色 hex 等），
+		// 否则脏值会静默落进 work.json 并破坏播放器换肤。提案执行器
+		// 只改 requirements / rules，此校验守住的是这条通道的未来调用方。
+		if (!validSettings.check(settings))
+			throw { code: 'invalid_config', message: '作品设置内容无效。' }
 		const { previous, next } = edit.snapshot(work.settings, settings)
 		await writeAuditedFile(
 			project,

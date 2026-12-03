@@ -315,3 +315,18 @@
 	letter-spacing: 0.08em;
 	cursor: default;
 }
+
+.navDisabled {
+	display: block;
+	border-radius: var(--radius-lg);
+	cursor: default;
+}
+
+.navBody[data-disabled="true"] {
+	opacity: 0.55;
+}
+
+.navBody[data-disabled="true"]:hover {
+	background: transparent;
+	box-shadow: none;
+}

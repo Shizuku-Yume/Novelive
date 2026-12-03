@@ -185,7 +185,19 @@ export function usePlayerControlState({
 			else await onLoad(slot)
 			setNotice(save ? t('存档成功') : t('读档完成'))
 		} catch (error) {
-			toastError(formatErrorText(humanizeError(error)))
+			// 存档/读档失败必须让创作者看见真实原因，不能无声吞掉（以为存上
+			// 其实没有是最重的进度事故）。humanizeError 对登记过的错误给出
+			// 本地化人话；未登记的宿主/磁盘错误只剩通用句，原因藏在 detail
+			// 里——toast 没有折叠详情面板，detail 必须一起摆出来。
+			const humanized = humanizeError(error)
+			const reason = formatErrorText(humanized)
+			const detail =
+				humanized.detail && humanized.detail !== reason
+					? ` (${humanized.detail})`
+					: ''
+			toastError(
+				`${save ? t('存档失败。') : t('读档失败。')} ${reason}${detail}`,
+			)
 		}
 	}
 	return {

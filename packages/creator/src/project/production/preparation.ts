@@ -159,7 +159,8 @@ export function startPreparation(
 				onVolumeReady?.(volumeId)
 				const volume = await project.read(projectFiles.volume(volumeId))
 				for (const id of volume.workIds) {
-					await remember(host, id, root)
+					const work = await project.read(projectFiles.work(volumeId, id))
+					await remember(host, id, root, work.title)
 					if (!host.shutdown.signal.aborted && !crashPaused(project, id))
 						// The pre-warmed session surfaces its own failure when the work
 						// is selected (the rejection stays on the cached session promise);

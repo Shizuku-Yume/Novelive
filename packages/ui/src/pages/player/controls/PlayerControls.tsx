@@ -32,6 +32,8 @@ export function PlayerControls(props: PlayerControlsProps) {
 		legacySaves,
 		onSave,
 		onLoad,
+		onDelete,
+		onRename,
 		onHistory,
 		onHistoryStep,
 		controller,
@@ -45,6 +47,8 @@ export function PlayerControls(props: PlayerControlsProps) {
 		onResume,
 		workTitle,
 		onWorkPage,
+		onRelocate,
+		relocating,
 		ended = false,
 		reread = false,
 		nextChapter,
@@ -199,6 +203,8 @@ export function PlayerControls(props: PlayerControlsProps) {
 									editorButton={editorButton}
 									onWorkPage={onWorkPage}
 									onLibrary={onLibrary}
+									onRelocate={onRelocate}
+									relocating={relocating}
 								/>
 							) : screen === 'settings' ? (
 								<SettingsScreen state={state} settings={settings} />
@@ -214,6 +220,8 @@ export function PlayerControls(props: PlayerControlsProps) {
 									legacySaves={legacySaves}
 									onSave={onSave}
 									onLoad={onLoad}
+									onDelete={onDelete}
+									onRename={onRename}
 									onSlot={(slot) =>
 										void state.slotAction(slot, screen === 'save')
 									}

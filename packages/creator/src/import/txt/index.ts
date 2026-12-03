@@ -40,6 +40,8 @@ export interface TxtImportOptions {
 	encoding?: TxtEncoding
 	rules?: HeadingRule[]
 	cleanupRules?: RegExp[]
+	/** 取消信号：writeTxtLayout 在每个卷/章写边界检查（IMP-3）。 */
+	signal?: AbortSignal
 }
 
 export async function importTxt(
@@ -95,6 +97,7 @@ export async function importTxt(
 	await writeTxtLayout(project, structure.volumes, {
 		title: options.title,
 		language,
+		signal: options.signal,
 	})
 	await project.write(projectFiles.importReport, report)
 	await project.write(projectFiles.series, {
@@ -112,9 +115,17 @@ export async function writeTxtLayout(
 		language: string
 		workIds?: string[]
 		settings?: WorkSettings
+		/** 取消信号：命中即抛 `{code:'cancelled'}`，调用方负责回滚（IMP-3）。 */
+		signal?: AbortSignal
 	},
 ) {
+	// 每个卷/章写边界都检查取消：中断时正在写的卷是半成品，由 revise 的
+	// 搬开-恢复路径或 import 的整体回滚负责清理，这里只管尽快停笔。
+	const checkAborted = () => {
+		if (options.signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+	}
 	for (const [index, volume] of volumes.entries()) {
+		checkAborted()
 		const workId = options.workIds?.[index] ?? randomUUID()
 		await project.write(projectFiles.volume(volume.volumeId), {
 			formatVersion,
@@ -134,6 +145,7 @@ export async function writeTxtLayout(
 			settings: options.settings ?? defaultWorkSettings(),
 		})
 		for (const chapter of volume.chapters) {
+			checkAborted()
 			await project.write(
 				projectFiles.chapter({
 					volumeId: volume.volumeId,

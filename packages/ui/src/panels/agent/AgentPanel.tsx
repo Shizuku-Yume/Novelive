@@ -21,6 +21,7 @@ import { ScrollArea } from '../../components/ScrollArea'
 import { formatChapterLabel } from '../../format/chapter'
 import { humanizeError } from '../../format/errors'
 import { i18n, scoped } from '../../i18n'
+import type { LibraryStore } from '../../shell/library-store'
 import styles from './AgentPanel.module.css'
 import { Composer } from './Composer'
 import {
@@ -288,6 +289,7 @@ export function AgentPanel({
 	position,
 	positionLive = true,
 	modelMissing = false,
+	library,
 	onToggleFull,
 	onClose,
 }: {
@@ -298,10 +300,12 @@ export function AgentPanel({
 	positionLive?: boolean
 	/** 主模型角色未分配时输入区换成设置引导（AG-8）。 */
 	modelMissing?: boolean
+	/** 共享书库（CON-1）：面板不在 outlet 树里，由 AppShell 直接传入。 */
+	library?: LibraryStore
 	onToggleFull(): void
 	onClose(): void
 }) {
-	const chat = useAgentChat(workId)
+	const chat = useAgentChat(workId, library)
 	const { snapshot } = chat
 	const [menu, setMenu] = useState(false)
 	const [renamingCurrent, setRenamingCurrent] = useState(false)

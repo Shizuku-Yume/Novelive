@@ -232,7 +232,12 @@ describe('work titles', () => {
 		{ workId: 'a', title: '纸飞机', published: 1, chapters: 2 },
 		{ workId: 'b', title: '纸飞机', published: 1, chapters: 2 },
 		{ workId: 'c', title: '夜航', published: 1, chapters: 2 },
-	] as const
+	].map((work) => ({
+		...work,
+		reviewPending: false,
+		imported: false,
+		lastActivityAt: 0,
+	}))
 
 	it('disambiguates duplicate titles by volume when available', () => {
 		const withProject = works.map((work) => ({

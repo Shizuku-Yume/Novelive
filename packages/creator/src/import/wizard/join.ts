@@ -129,6 +129,9 @@ export async function joinImportedVolumes(
 					? 'zh-TW'
 					: 'zh-CN'
 			: 'zh-CN')
+	// 取消贯穿加入写入（IMP-3/IPC-11）：joinSeriesVolumes 内部在每个
+	// 卷/章写边界检查信号，命中即整体回滚——新卷、series.json 与绑定
+	// 都不会留下半个结果。
 	const links = await joinSeriesVolumes(
 		project,
 		volumes.map((volume) => ({
@@ -138,6 +141,7 @@ export async function joinImportedVolumes(
 			original: { extension: format === 'markdown' ? 'md' : format, bytes },
 		})),
 		register && ((workIds) => register(workIds, project.root)),
+		options.signal,
 	)
 	const joined = links.map(({ volumeId, workId }, index) => ({
 		volumeId,

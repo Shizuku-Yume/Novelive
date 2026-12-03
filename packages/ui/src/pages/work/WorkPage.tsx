@@ -23,14 +23,14 @@ import {
 	SectionLabel,
 } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
-import { Pagination, Tooltip } from '../../components/Extended'
+import { Banner, Pagination, Tooltip } from '../../components/Extended'
 import { ButtonLink } from '../../components/Feedback'
 import { GradientCover } from '../../components/GradientCover'
 import { EmptyState, Page } from '../../components/Page'
 import { formatChapterNumeral, formatVolumeLabel } from '../../format/chapter'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
-import { workRoute } from '../../routes/production'
+import { productionRoutes, workRoute } from '../../routes/production'
 import { PreparationPanel } from '../production/PreparationPanel'
 import { queuePosition, useProductionQueue } from './queue'
 import { ExportPackage } from './share/ExportPackage'
@@ -364,7 +364,7 @@ function ChapterRow({
 }
 
 export function WorkPage() {
-	const { snapshot, project } = useWorkProduction()
+	const { snapshot, project, reviewPending } = useWorkProduction()
 	const { workId, chapters, exportTarget } = snapshot
 	const share = window.novelive.host.share
 	const pickDestination = window.novelive.pickPackageDestination
@@ -437,6 +437,22 @@ export function WorkPage() {
 		>
 			<div className={local.flow}>
 				<HeroCard />
+				{reviewPending && (
+					<Banner
+						kind="warning"
+						action={
+							<ButtonLink
+								variant="ghost"
+								size="sm"
+								to={`${productionRoutes.import}?resume=${encodeURIComponent(project?.directory ?? '')}`}
+							>
+								{t('回到导入核对')}
+							</ButtonLink>
+						}
+					>
+						{t('导入尚未核对：章节划分还是导入时的默认结果。')}
+					</Banner>
+				)}
 				<PreparationPanel compact />
 				<PhaseCard position={queuePosition(queue, workId)} />
 				<div className={local.sectionLabel} id="work-chapters">

@@ -1,4 +1,8 @@
-import type { DesktopShareApi, ShareResponse } from '@novelive/creator/contract'
+import type {
+	DesktopShareApi,
+	ShareProgress,
+	ShareResponse,
+} from '@novelive/creator/contract'
 import {
 	CircleCheck,
 	NotebookPen,
@@ -7,7 +11,9 @@ import {
 	Upload,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Button } from '../../../components/Button'
+import { ProgressBar } from '../../../components/Card'
 import { Banner } from '../../../components/Extended'
 import { ErrorNotice, LoadingState } from '../../../components/Feedback'
 import { Modal } from '../../../components/Modal'
@@ -23,6 +29,14 @@ type InspectedWork = Extract<
 	Inspection,
 	{ operation: 'inspectImport' }
 >['works'][number]
+
+function formatBytes(bytes: number) {
+	if (bytes >= 1024 * 1024 * 1024)
+		return t('{{size}} GB', { size: (bytes / 1024 / 1024 / 1024).toFixed(1) })
+	if (bytes >= 1024 * 1024)
+		return t('{{size}} MB', { size: (bytes / 1024 / 1024).toFixed(1) })
+	return t('{{size}} KB', { size: Math.max(1, Math.round(bytes / 1024)) })
+}
 
 function describeVersion(entry: InspectedWork) {
 	switch (entry.relation) {
@@ -54,7 +68,9 @@ export function ImportPackage({
 	api: DesktopShareApi
 	pickPackage(): Promise<string | undefined>
 	pickProjectFolder(): Promise<string | null>
-	onImported(): void
+	/** 一次导入成功落地后调用：kind 区分去向——asProject 的作品进 我的工程
+	    标签页，其余的进 导入的作品。 */
+	onImported(kind: 'package' | 'asProject'): void
 	/** 父级（空书库的次级按钮）经此 ref 共用这个导入流程。 */
 	inspectRef?: { current: (() => void) | null }
 	/** 空书库时由空状态里的按钮触发，这里只留弹窗宿主。 */
@@ -69,8 +85,21 @@ export function ImportPackage({
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<HumanizedError>()
 	const [imported, setImported] = useState<number>()
-	const [projectImported, setProjectImported] = useState(false)
+	const [projectImported, setProjectImported] = useState<string[]>()
+	// SHR-2：导入是长操作（复制 + 解压数百 MB）——真实进度 + 可取消。
+	const [progress, setProgress] = useState<ShareProgress>()
+	// 取消点击的反馈：预取消（操作还排在队列里，宿主回报 found:false）
+	// 也必须让创作者看见——点过取消的行不再显示成一切照常。
+	const [cancelPending, setCancelPending] = useState(false)
+	const operationId = useRef<string | undefined>(undefined)
+	const navigate = useNavigate()
 	const busyRef = useRef(false)
+	useEffect(() => {
+		if (!api.onProgress) return
+		return api.onProgress((next) => {
+			if (next.operationId === operationId.current) setProgress(next)
+		})
+	}, [api])
 	const works = review?.works ?? []
 	const updates = works.flatMap((entry) =>
 		entry.relation === 'update'
@@ -108,7 +137,8 @@ export function ImportPackage({
 		setError(undefined)
 		setReview(undefined)
 		setImported(undefined)
-		setProjectImported(false)
+		setProjectImported(undefined)
+		setCancelPending(false)
 		let response: ShareResponse | undefined
 		try {
 			response = await api.call({
@@ -161,6 +191,8 @@ export function ImportPackage({
 		if (!review) return
 		setBusy(true)
 		setError(undefined)
+		operationId.current = crypto.randomUUID()
+		setProgress(undefined)
 		try {
 			const { packagePath } = review
 			if (asProject) {
@@ -170,32 +202,49 @@ export function ImportPackage({
 					operation: 'importAsProject',
 					packagePath,
 					destination,
+					operationId: operationId.current,
 				})
 				if (!response.ok) {
-					setError(humanizeError(response.error))
+					if (response.error.code !== 'cancelled')
+						setError(humanizeError(response.error))
 					return
 				}
-				setProjectImported(true)
+				setProjectImported(response.result.workIds)
 				toast(t('工程副本已创建'), NotebookPen)
 			} else {
 				const response = await api.call({
 					operation: 'import',
 					packagePath,
 					approvedUpdates: updates,
+					operationId: operationId.current,
 				})
 				if (!response.ok) {
-					setError(humanizeError(response.error))
+					if (response.error.code !== 'cancelled')
+						setError(humanizeError(response.error))
 					return
 				}
 				setImported(response.result.works.length)
 				toast(t('作品包导入完成'), CircleCheck)
 			}
-			onImported()
+			onImported(asProject ? 'asProject' : 'package')
 		} catch (failure) {
 			setError(humanizeError(failure))
 		} finally {
+			operationId.current = undefined
+			setProgress(undefined)
+			setCancelPending(false)
 			setBusy(false)
 		}
+	}
+
+	function cancelImport() {
+		const id = operationId.current
+		if (!id) return
+		// 取消经宿主落地是确定的：在途操作立即中止，还排在队列里的
+		// 操作被记成预取消、轮到它时直接以 cancelled 收尾（found:false）。
+		// 两种结局都不再有执行机会，UI 如实显示取消已生效。
+		setCancelPending(true)
+		void api.call({ operation: 'cancel', operationId: id })
 	}
 
 	const fileName = review?.packagePath.split(/[\\/]/).pop()
@@ -240,13 +289,78 @@ export function ImportPackage({
 			>
 				<div className={styles.packageContent}>
 					{busy ? (
-						<LoadingState
-							text={review ? t('正在导入…') : t('正在检查作品包…')}
-						/>
+						review ? (
+							<div role="status">
+								{cancelPending ? (
+									<p>{t('已取消。')}</p>
+								) : progress?.stage === 'copying' ? (
+									<p>
+										{t('正在复制作品包… {{done}} / {{total}}', {
+											done: formatBytes(progress.bytesDone ?? 0),
+											total: formatBytes(progress.bytesTotal ?? 0),
+										})}
+									</p>
+								) : progress?.entriesTotal ? (
+									<p>
+										{t('正在导入… {{done}} / {{total}} 个文件', {
+											done: progress.entriesDone,
+											total: progress.entriesTotal,
+										})}
+									</p>
+								) : (
+									<p>{t('正在导入…')}</p>
+								)}
+								<ProgressBar
+									value={
+										cancelPending
+											? undefined
+											: progress?.stage === 'copying' && progress.bytesTotal
+												? (progress.bytesDone ?? 0) / progress.bytesTotal
+												: progress?.entriesTotal
+													? progress.entriesDone / progress.entriesTotal
+													: undefined
+									}
+									active
+									label={t('导入进度')}
+								/>
+								<Button
+									variant="ghost"
+									disabled={cancelPending}
+									onClick={cancelImport}
+								>
+									{cancelPending ? t('已取消。') : t('取消导入')}
+								</Button>
+							</div>
+						) : (
+							<LoadingState text={t('正在检查作品包…')} />
+						)
 					) : projectImported ? (
-						<p role="status" className={styles.packageDone}>
-							{t('已导入为新工程，可以在书库中编辑。')}
-						</p>
+						<div role="status" className={styles.packageDone}>
+							<p>{t('已导入为新工程，可以在我的工程中编辑。')}</p>
+							{projectImported.length === 1 ? (
+								<Button
+									variant="primary"
+									onClick={() => {
+										setOpen(false)
+										navigate(`/work/${projectImported[0]}`)
+									}}
+								>
+									{t('打开工程')}
+								</Button>
+							) : (
+								// 多部作品没有唯一的工程页可去：直接带创作者落到
+								// 我的工程标签页，新建的几部工程都在那里。
+								<Button
+									variant="primary"
+									onClick={() => {
+										setOpen(false)
+										navigate('/?tab=projects')
+									}}
+								>
+									{t('查看我的工程')}
+								</Button>
+							)}
+						</div>
 					) : imported !== undefined ? (
 						<p role="status" className={styles.packageDone}>
 							{t('已导入或更新 {{count}} 部作品。', { count: imported })}
@@ -278,7 +392,33 @@ export function ImportPackage({
 									</>
 								) : canImport ? (
 									<Banner>{t('检查完成：是新作品，可以直接导入。')}</Banner>
-								) : null}
+								) : (
+									// SHR-3：包里没有可导入内容时导入按钮整个消失是死胡同——
+									// 说明为什么，并指出仍然可行的路（导入为工程）。
+									<Banner>
+										{works.some((entry) => entry.relation === 'current')
+											? t(
+													'包里的作品都已导入过且版本相同，没有需要导入的内容；如需修改，可以导入为工程。',
+												)
+											: t(
+													'包里的作品版本都早于书库已安装的版本，没有需要导入的内容；如需修改，可以导入为工程。',
+												)}
+									</Banner>
+								)}
+								{canImport &&
+									works.some(
+										(entry) =>
+											entry.relation === 'current' ||
+											entry.relation === 'older',
+									) && (
+										// SHR-3：混合关系（一部新 + 一部已导入）——说清哪些会被
+										// 导入、哪些保持不动，不让创作者以为整包覆盖。
+										<p className={styles.packageNote}>
+											{t(
+												'只会导入标记为新作品或可更新的作品；已导入或版本较旧的作品保持不动。',
+											)}
+										</p>
+									)}
 								<ul className={styles.packageWorks}>
 									{works.map((entry) => (
 										<li key={entry.work.workId} className={styles.packageWork}>

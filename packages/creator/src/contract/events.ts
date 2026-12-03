@@ -135,6 +135,29 @@ export const usageRecordedEventSchema = obj({
 export type UsageRecordedEvent = Static<typeof usageRecordedEventSchema>
 export const usageRecordedEvent = compile(usageRecordedEventSchema)
 
+// IMP-3：导入长操作的阶段进度。scopeId 是新建工程的项目目录或加入系列的
+// 目标工程目录（事件打出去时还没有 workId 之外的稳定标识，目录就是当时
+// 唯一双方都确定的键）。
+export const importProgressEventSchema = obj({
+	type: lit('import.progress'),
+	payload: obj({
+		projectDir: id,
+		stage: oneOf(['read', 'parse', 'build', 'copy']),
+	}),
+})
+export type ImportProgressEvent = Static<typeof importProgressEventSchema>
+const importProgressEvent = compile(importProgressEventSchema)
+
+// 书库成员变化（绑定移除/重写、导入为工程注册新作品）：事件本身不携带
+// 数据——书库的唯一事实来源是 library.list，事件只是「重读一次」的信号，
+// 与 production.snapshot 触发共享书库 store 防抖刷新同一条机制。
+export const libraryChangedEventSchema = obj({
+	type: lit('library.changed'),
+	payload: obj({ workId: opt(id) }),
+})
+export type LibraryChangedEvent = Static<typeof libraryChangedEventSchema>
+const libraryChangedEvent = compile(libraryChangedEventSchema)
+
 export const eventSchemas = {
 	'chat.message': chatMessageEventSchema,
 	'chat.job': chatJobEventSchema,
@@ -144,6 +167,8 @@ export const eventSchemas = {
 	'production.queue': productionQueueEventSchema,
 	'action.progress': actionProgressEventSchema,
 	'production.chapterRecord': productionChapterRecordEventSchema,
+	'import.progress': importProgressEventSchema,
+	'library.changed': libraryChangedEventSchema,
 	'usage.recorded': usageRecordedEventSchema,
 } as const satisfies Record<string, Schema>
 
@@ -158,6 +183,8 @@ const validators = {
 	'bible.changed': bibleChangedEvent,
 	'production.queue': productionQueueEvent,
 	'production.chapterRecord': productionChapterRecordEvent,
+	'import.progress': importProgressEvent,
+	'library.changed': libraryChangedEvent,
 	'usage.recorded': usageRecordedEvent,
 } as const
 

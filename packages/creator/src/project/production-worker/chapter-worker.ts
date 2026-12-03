@@ -57,7 +57,9 @@ export function chapterWorker(
 					imageGenerationReplay,
 					desensitized,
 					signal,
-					resolution: work.settings.outputResolution,
+					// 经 state.work 读分辨率：作品设置保存后 session refresh 换上新
+					// work 对象，此后开始的出图任务用新分辨率（PRD-7）。
+					resolution: state.work.settings.outputResolution,
 					readScope: { level: 'work', volumeId, workId: work.workId },
 				}),
 				project,
@@ -104,6 +106,11 @@ export function chapterWorker(
 		) => adoptImage(state, ...args),
 		setModels(next: ProductionModels) {
 			state.models = next
+		},
+		// 作品设置保存后 session refresh 换上新 work 对象：之后开始的任务
+		// （写出图都一样）读到新设置；进行中的任务仍按原冻结输入跑完。
+		setWork(next: Work) {
+			state.work = next
 		},
 	}
 }

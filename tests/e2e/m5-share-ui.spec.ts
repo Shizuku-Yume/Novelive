@@ -65,6 +65,10 @@ const results = {
 			workIds: [newId],
 		},
 	},
+	cancel: {
+		ok: true,
+		result: { operation: 'cancel', found: true },
+	},
 } satisfies Record<ShareRequest['operation'], ShareResponse>
 
 test('M5 share surfaces confirm overwrite after adding the package extension', async () => {
@@ -154,8 +158,18 @@ test('M5 share surfaces review export, approve updates and import as a project i
 							call(command: string) {
 								const data = {
 									'library.list': {
-										works: [{ workId, title, published: 1, chapters: 1 }],
-										unreadableCount: 0,
+										works: [
+											{
+												workId,
+												title,
+												published: 1,
+												chapters: 1,
+												reviewPending: false,
+												imported: false,
+												lastActivityAt: 0,
+											},
+										],
+										unreadable: [],
 									},
 									'production.get': {
 										workId,
@@ -299,15 +313,22 @@ test('M5 share surfaces review export, approve updates and import as a project i
 				operation: 'import',
 				packagePath,
 				approvedUpdates: [{ workId, installedVersion: 1, incomingVersion: 2 }],
+				operationId: expect.any(String),
 			})
 			await preview.getByRole('button', { name: '导入为工程' }).click()
-			await expect(preview.getByRole('status')).toHaveText(
-				'已导入为新工程，可以在书库中编辑。',
+			// SHR-2：导入为工程完成后状态里带「打开工程」链接——断言完整文本
+			// 包含链接文字（状态 + 链接同一 status 容器）。
+			await expect(preview.getByRole('status')).toContainText(
+				'已导入为新工程，可以在我的工程中编辑。',
 			)
+			await expect(
+				preview.getByRole('status').getByRole('button', { name: '打开工程' }),
+			).toBeVisible()
 			expect(requests.at(-1)).toEqual({
 				operation: 'importAsProject',
 				packagePath,
 				destination: copyPath,
+				operationId: expect.any(String),
 			})
 			await preview.getByRole('button', { name: '关闭' }).click()
 
@@ -322,13 +343,14 @@ test('M5 share surfaces review export, approve updates and import as a project i
 			await preview
 				.getByRole('button', { name: '导入为工程' })
 				.click({ timeout: 5000 })
-			await expect(preview.getByRole('status')).toHaveText(
-				'已导入为新工程，可以在书库中编辑。',
+			await expect(preview.getByRole('status')).toContainText(
+				'已导入为新工程，可以在我的工程中编辑。',
 			)
 			expect(requests.at(-1)).toEqual({
 				operation: 'importAsProject',
 				packagePath,
 				destination: copyPath,
+				operationId: expect.any(String),
 			})
 			await preview.getByRole('button', { name: '关闭' }).click()
 
@@ -397,6 +419,7 @@ test('M5 share surfaces review export, approve updates and import as a project i
 					scope: { level: 'series' },
 					includeSource: true,
 					destination: exportPath,
+					operationId: expect.any(String),
 				},
 				{
 					operation: 'export',
@@ -404,6 +427,7 @@ test('M5 share surfaces review export, approve updates and import as a project i
 					scope: { level: 'series' },
 					includeSource: true,
 					destination: exportPath,
+					operationId: expect.any(String),
 				},
 			])
 			await dialog.getByRole('button', { name: '关闭' }).click()
@@ -493,6 +517,249 @@ test('M5 share surfaces review export, approve updates and import as a project i
 			await expect(
 				page.getByRole('button', { name: '读取存档 1', exact: true }),
 			).toBeEnabled()
+		} finally {
+			await app.close()
+		}
+	} finally {
+		await rm(profile, { recursive: true, force: true })
+	}
+})
+
+// SHR-1/2：长操作的进度条与取消——mock 宿主延迟响应并推送 share.progress
+// 事件，验证进度文案随真实计数更新、取消按钮发出 cancel 操作、操作以
+// cancelled 结束后弹窗回到可重试状态而不是卡死或假装成功。
+test('M5 share progress events drive the bar and cancel aborts the operation', async () => {
+	const profile = await mkdtemp(join(tmpdir(), 'novelive-share-progress-'))
+	try {
+		skipOnboarding(profile)
+		const app = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
+		})
+		try {
+			const desktop = await app.firstWindow()
+			await expect(desktop).toHaveURL(/^file:.*\/out\/renderer\/index\.html$/)
+			const [page] = await Promise.all([
+				app.waitForEvent('window'),
+				app.evaluate(({ BrowserWindow }) => {
+					const window = new BrowserWindow({ width: 1100, height: 800 })
+					void window.loadURL('about:blank')
+				}),
+			])
+			const requests: ShareRequest[] = []
+			await page.exposeFunction(
+				'recordShareRequest',
+				(request: ShareRequest) => {
+					requests.push(request)
+				},
+			)
+			await page.addInitScript(
+				({ workId, title, volumeId, projectRoot, exportPath, packagePath }) => {
+					type Handler = (progress: {
+						operationId: string
+						operation: string
+						stage: string
+						entriesDone: number
+						entriesTotal: number | null
+						bytesDone: number | null
+						bytesTotal: number | null
+					}) => void
+					const handlers = new Set<Handler>()
+					// 取消与长操作的完成必须按宿主真实时序联动：cancel 到达时
+					// 中止在途操作（这里直接放行等待中的 Promise），绝不靠
+					// 固定延时碰巧排在取消之后。
+					const aborts = new Map<string, () => void>()
+					Object.assign(window, {
+						novelive: {
+							call(command: string) {
+								const data = {
+									'library.list': {
+										works: [
+											{
+												workId,
+												title,
+												published: 1,
+												chapters: 1,
+												reviewPending: false,
+												imported: false,
+												lastActivityAt: 0,
+											},
+										],
+										unreadable: [],
+									},
+									'production.get': {
+										workId,
+										title,
+										exportTarget: { projectRoot, volumeId },
+										phase: 'done',
+										chapters: [],
+										visual: null,
+									},
+									'production.getQueue': {
+										active: null,
+										queued: [],
+										inactive: [],
+									},
+								}
+								return {
+									promise: Promise.resolve(data[command as keyof typeof data]),
+									cancel() {},
+								}
+							},
+							on: () => () => {},
+							pickFiles: async (kind: string) =>
+								kind === 'package' ? [packagePath] : [],
+							pickPackageDestination: async () => exportPath,
+							pickFolder: async () => '/projects/copy',
+							host: {
+								appState: async () => ({ creator: 'ready' }),
+								share: {
+									async call(request: ShareRequest) {
+										await (
+											window as unknown as {
+												recordShareRequest(request: ShareRequest): Promise<void>
+											}
+										).recordShareRequest(request)
+										if (request.operation === 'cancel') {
+											const release = aborts.get(request.operationId)
+											aborts.delete(request.operationId)
+											release?.()
+											return {
+												ok: true,
+												result: {
+													operation: 'cancel',
+													found: Boolean(release),
+												},
+											}
+										}
+										if (
+											request.operation === 'export' ||
+											request.operation === 'import'
+										) {
+											// 长操作：推送真实进度的中途快照，等待测试侧取消后
+											// 以 cancelled 结束——与宿主真实行为（中止写流、清理
+											// 半成品、原请求以 cancelled 返回）同一条契约。
+											const { operationId } = request
+											if (operationId)
+												for (const handler of handlers)
+													handler({
+														operationId,
+														operation: request.operation,
+														stage:
+															request.operation === 'export'
+																? 'writing'
+																: 'extracting',
+														entriesDone: 3,
+														entriesTotal: 10,
+														bytesDone: null,
+														bytesTotal: null,
+													})
+											const gate = Promise.withResolvers<void>()
+											if (operationId) aborts.set(operationId, gate.resolve)
+											else gate.resolve()
+											await gate.promise
+											return {
+												ok: false,
+												error: { code: 'cancelled', message: '已取消。' },
+											}
+										}
+										if (request.operation === 'previewExport')
+											return {
+												ok: true,
+												result: { operation: 'previewExport', warnings: [] },
+											}
+										if (request.operation === 'inspectImport')
+											return {
+												ok: true,
+												result: {
+													operation: 'inspectImport',
+													works: [
+														{
+															relation: 'new',
+															work: { workId: 'new-work', version: 1 },
+															title: '新作品',
+														},
+													],
+												},
+											}
+										throw new Error(`unexpected ${request.operation}`)
+									},
+									onProgress(handler: Handler) {
+										handlers.add(handler)
+										return () => {
+											handlers.delete(handler)
+										}
+									},
+								},
+							},
+						},
+					})
+				},
+				{ workId, title, volumeId, projectRoot, exportPath, packagePath },
+			)
+			await page.goto(desktop.url())
+
+			// 导出：进度条按真实条目计数更新，取消发出 cancel 操作并以
+			// cancelled 结束——弹窗不留错误、不归档为成功，可重新导出。
+			await page.getByRole('tab', { name: '我的工程' }).click()
+			await page.getByRole('link', { name: title }).click()
+			await page.getByRole('button', { name: '更多', exact: true }).click()
+			await page.getByRole('menuitem', { name: '导出作品包' }).click()
+			const dialog = page.getByRole('dialog', { name: '导出作品包' })
+			await dialog.getByRole('button', { name: '检查导出内容' }).click()
+			await expect(
+				dialog.getByText('检查完成，没有使用占位图的章节。'),
+			).toBeVisible()
+			await dialog.getByRole('button', { name: '导出 .novelive' }).click()
+			await expect(dialog.getByRole('status')).toContainText(
+				'正在导出… 3 / 10 个文件',
+			)
+			const progressbar = dialog.getByRole('progressbar')
+			await expect(progressbar).toBeVisible()
+			await dialog.getByRole('button', { name: '取消导出' }).click()
+			await expect(dialog.getByRole('status')).toContainText('检查完成', {
+				timeout: 8000,
+			})
+			const cancelRequest = requests.find(
+				(request) => request.operation === 'cancel',
+			)
+			expect(cancelRequest).toBeTruthy()
+			const exportRequest = requests.find(
+				(request) => request.operation === 'export',
+			) as Extract<ShareRequest, { operation: 'export' }> | undefined
+			expect(exportRequest?.operationId).toBeTruthy()
+			expect(
+				cancelRequest &&
+					'operationId' in cancelRequest &&
+					cancelRequest.operationId,
+			).toBe(exportRequest?.operationId)
+			// 取消不是错误也不是成功：没有错误横幅，没有「已导出」假成功。
+			await expect(dialog.getByRole('alert')).toBeHidden()
+			await expect(dialog.getByText('已导出', { exact: false })).toBeHidden()
+			await expect(
+				dialog.getByRole('button', { name: '导出 .novelive' }),
+			).toBeEnabled()
+			await dialog.getByRole('button', { name: '关闭' }).click()
+
+			// 导入：同一契约——复制/解压进度、取消、结束后不留假成功。
+			await page.getByRole('link', { name: '书库' }).click()
+			await page.getByRole('button', { name: '导入作品包' }).click()
+			const preview = page.getByRole('dialog', { name: '导入作品包' })
+			await expect(preview.getByText('《新作品》')).toBeVisible()
+			await preview.getByRole('button', { name: '导入' }).click()
+			await expect(preview.getByRole('status')).toContainText(
+				'正在导入… 3 / 10 个文件',
+			)
+			await preview.getByRole('button', { name: '取消导入' }).click()
+			await expect(preview.getByText('《新作品》')).toBeVisible({
+				timeout: 8000,
+			})
+			await expect(preview.getByRole('alert')).toBeHidden()
+			await expect(
+				preview.getByText('已导入或更新', { exact: false }),
+			).toBeHidden()
+			await expect(preview.getByRole('button', { name: '导入' })).toBeEnabled()
 		} finally {
 			await app.close()
 		}

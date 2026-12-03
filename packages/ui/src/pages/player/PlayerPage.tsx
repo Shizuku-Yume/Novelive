@@ -4,10 +4,12 @@ import { type CompiledScene, compileScript } from '@novelive/format/script'
 import { mountPlayerStage } from '@novelive/player'
 import {
 	ArrowLeft,
+	BookOpen,
 	ChevronDown,
 	CircleAlert,
 	Clapperboard,
 	FolderOpen,
+	FolderSearch,
 	Hourglass,
 } from 'lucide-react'
 import {
@@ -41,6 +43,7 @@ import {
 import { type ControlChapter, PlayerControls } from './controls/PlayerControls'
 import { containsSentence, restoredChapterMode } from './controls/position'
 import { useChapterWait } from './controls/useChapterWait'
+import { LoadSerializer } from './load-serializer'
 import './player.css'
 import { Button } from '../../components/Button'
 import { ButtonLink, ErrorNotice } from '../../components/Feedback'
@@ -51,7 +54,8 @@ import {
 	type HumanizedError,
 	humanizeError,
 } from '../../format/errors'
-import { scoped } from '../../i18n'
+import { msg, scoped } from '../../i18n'
+import { stageCaptureRect } from './stage-capture'
 
 const t = scoped('player')
 
@@ -161,9 +165,23 @@ export function PlayerPage({
 		retry?: () => void
 	}>()
 	// 作品还没有发布任何可玩章节：这是制作进行中的正常状态，不是错误。
-	const [unplayable, setUnplayable] = useState(false)
+	const [unplayable, setUnplayable] = useState<false | 'chapter' | 'work'>(
+		false,
+	)
+	// PLY-1：找不到作品时说明真实原因（绑定缺失 / 目录已移动 / 工程里没有
+	// 这部作品），手动选对目录后提供「记住这个位置」持久化修复绑定，
+	// 而不是每次冷启动都重新挑一次文件夹。
+	const [notFound, setNotFound] = useState<string>()
+	const [relocating, setRelocating] = useState(false)
+	const manualDirectory = useRef<string | undefined>(undefined)
 	const transientFailure = useRef<HumanizedError | undefined>(undefined)
 	const [loading, setLoading] = useState(false)
+	// 章节装载串行化（IPC-12）：每次装载递增 generation 并取消上一次在途的
+	// production.playerChapter 调用；快速跳章时被超越的装载在落地前丢弃，
+	// 绝不出现乱序覆盖（旧代码只靠 React 状态顺序侥幸正确）。
+	const [loadSerializer] = useState(() => new LoadSerializer())
+	const loadingRef = useRef(false)
+	const veilRearm = useRef<(() => void) | undefined>(undefined)
 	const toast = useToast()
 	const toastError = useCallback(
 		(message: string) => toast(message, CircleAlert),
@@ -181,6 +199,8 @@ export function PlayerPage({
 		assetPaths.current.clear()
 		setLoaded(undefined)
 		setUnplayable(false)
+		setNotFound(undefined)
+		manualDirectory.current = undefined
 		return () => {
 			// progressId 切换或离开播放器页面时销毁渲染舞台（WebGL 与纹理缓存）。
 			const stale = playerStage.current
@@ -191,11 +211,21 @@ export function PlayerPage({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 进入播放器（progressId 变化）时重新播放进场黑幕
 	useEffect(() => {
 		setVeiled(true)
-		// 黑幕只覆盖装载与舞台亮相过程：首个文本内容一旦出现就立刻撤下，
-		// 之后的任何舞台截图都不会再叠到半透明黑幕。1250ms 兜底对应无文本章节。
-		const timer = window.setTimeout(() => setVeiled(false), 1250)
+		// 黑幕只覆盖装载与舞台亮相过程：首个文本内容一旦出现就立刻撤下。
+		// PLY-5：兜底计时器在每次装载结束时重新起算——大章首次编译与素材
+		// 拷贝可能远超 1250ms，固定到点撤幕只会露出黑舞台。
+		let timer: number | undefined
+		const arm = () => {
+			if (timer !== undefined) window.clearTimeout(timer)
+			timer = window.setTimeout(() => setVeiled(false), 1250)
+		}
+		veilRearm.current = arm
+		if (!loadingRef.current) arm()
 		const surface = host.current
-		if (!surface) return () => window.clearTimeout(timer)
+		if (!surface)
+			return () => {
+				if (timer !== undefined) window.clearTimeout(timer)
+			}
 		const unveil = () => {
 			if (
 				surface.querySelector(
@@ -204,7 +234,7 @@ export function PlayerPage({
 			) {
 				setVeiled(false)
 				observer.disconnect()
-				window.clearTimeout(timer)
+				if (timer !== undefined) window.clearTimeout(timer)
 			}
 		}
 		const observer = new MutationObserver(unveil)
@@ -212,7 +242,7 @@ export function PlayerPage({
 		unveil()
 		return () => {
 			observer.disconnect()
-			window.clearTimeout(timer)
+			if (timer !== undefined) window.clearTimeout(timer)
 		}
 	}, [progressId])
 	useEffect(() => {
@@ -284,8 +314,21 @@ export function PlayerPage({
 			}
 			setLoadError(undefined)
 			setUnplayable(false)
+			setNotFound(undefined)
 			transientFailure.current = undefined
 			setLoading(true)
+			// 手动挑过的目录从装载一开始就钉进会话，而不是等成功才记住：
+			// begin() 会取消在途装载，被取消的装载永远走不到成功落地的赋值——
+			// 「播放已发布章节」紧随被拒绝的深链就是这种序贯，第二次装载若丢回
+			// 无目录的默认路径，绑不上书库的作品就只剩 not_found，界面退回
+			// 「打开本地工程」空态。
+			if (directory) {
+				directoryRef.current = directory
+				manualDirectory.current = directory
+			}
+			const effectiveDirectory = directory ?? directoryRef.current
+			const generation = loadSerializer.begin()
+			loadingRef.current = true
 			try {
 				progressReady.current ??= (async () => {
 					const saved = await progressApi?.load(progressId)
@@ -294,6 +337,31 @@ export function PlayerPage({
 				await progressReady.current
 				const resume =
 					!chapterId && !fromStart ? progress.current.data.mainline : null
+				const useInstalled = Boolean(version && window.novelive.host.installed)
+				const chapterCall = useInstalled
+					? undefined
+					: window.novelive.call('production.playerChapter', {
+							...(effectiveDirectory ? { directory: effectiveDirectory } : {}),
+							...((chapterId ?? resume?.chapterId)
+								? { chapterId: chapterId ?? resume?.chapterId }
+								: {}),
+							workId: id,
+						})
+				if (chapterCall) loadSerializer.track(chapterCall)
+				const installed = window.novelive.host.installed
+				type LoadedChapter = NonNullable<
+					Awaited<ReturnType<NonNullable<typeof installed>['chapter']>>
+				>
+				let loadedChapter: LoadedChapter
+				if (useInstalled && installed)
+					loadedChapter = await installed.chapter(
+						id,
+						Number(version),
+						chapterId ?? resume?.chapterId,
+					)
+				else if (chapterCall) loadedChapter = await chapterCall.promise
+				else throw new Error(t('没有可用的章节来源'))
+				if (chapterCall) loadSerializer.finish(chapterCall)
 				const {
 					linked,
 					script,
@@ -303,22 +371,10 @@ export function PlayerPage({
 					speakerNames,
 					customMarks,
 					chapters,
-				} =
-					version && window.novelive.host.installed
-						? await window.novelive.host.installed.chapter(
-								id,
-								Number(version),
-								chapterId ?? resume?.chapterId,
-							)
-						: await window.novelive.call('production.playerChapter', {
-								...((directory ?? directoryRef.current)
-									? { directory: directory ?? directoryRef.current }
-									: {}),
-								...((chapterId ?? resume?.chapterId)
-									? { chapterId: chapterId ?? resume?.chapterId }
-									: {}),
-								workId: id,
-							}).promise
+				} = loadedChapter
+				// 被超越的装载（更新的跳章已经开始）在编译前整体丢弃：
+				// 编译大章与拷贝素材的开销不为零，落进状态更是乱序。
+				if (!loadSerializer.isCurrent(generation)) return false
 				let nextId = 0
 				const result = compileScript(script, {
 					makeId: (bytes) => (++nextId).toString(16).padStart(bytes * 2, '0'),
@@ -370,7 +426,6 @@ export function PlayerPage({
 								rank++,
 							)
 					}
-				if (directory) directoryRef.current = directory
 				setChapters(
 					chapters.map((chapter) => ({
 						...chapter,
@@ -404,6 +459,16 @@ export function PlayerPage({
 				})
 				return true
 			} catch (cause) {
+				// 被更新的跳章超越（或因此被取消）的装载静默退场：
+				// 它的错误层与 toast 都会盖住正在进行的更新装载。
+				if (!loadSerializer.isCurrent(generation)) return false
+				if (
+					cause &&
+					typeof cause === 'object' &&
+					'code' in cause &&
+					cause.code === 'cancelled'
+				)
+					return false
 				if (
 					report === 'block' &&
 					cause &&
@@ -411,7 +476,10 @@ export function PlayerPage({
 					'code' in cause &&
 					cause.code === 'unpublished'
 				) {
-					setUnplayable(true)
+					// PLY-2：深链指定章节未发布 ≠ 作品没有可玩章节。
+					// 本次装载指定了章节才叫「本章尚未发布」；无指定章节
+					// （含从空态回退到首章）才是「还没有可玩章节」。
+					setUnplayable(chapterId ? 'chapter' : 'work')
 					return false
 				}
 				const silent =
@@ -421,16 +489,34 @@ export function PlayerPage({
 					typeof cause === 'object' &&
 					'code' in cause &&
 					cause.code === 'not_found'
-				if (!silent)
+				if (silent) {
+					// PLY-1：不再无声只给「打开本地工程」——把后端的真实原因摆出来
+					// （绑定缺失、目录被移动或工程里没有这部作品），创作者才知道
+					// 该挑哪个文件夹。
+					const detail =
+						cause && typeof cause === 'object' && 'message' in cause
+							? String(cause.message)
+							: ''
+					setNotFound(
+						detail.includes(msg('请选择本地工程')) ||
+							detail.includes(msg('工程中找不到这部作品'))
+							? detail
+							: t('这部作品绑定的工程文件夹找不到了，可能已被移动或重命名。'),
+					)
+				} else if (!silent)
 					fail?.(
 						cause ? humanizeError(cause) : { message: t('无法打开本地工程') },
 					)
 				return false
 			} finally {
 				setLoading(false)
+				loadingRef.current = false
+				// 装载结束后黑幕的兜底计时才起算：文本先出就先撤，无文本章节
+				// 也不会永远黑着。
+				veilRearm.current?.()
 			}
 		},
-		[id, compare, progressApi, progressId, version],
+		[id, compare, progressApi, progressId, version, loadSerializer],
 	)
 	useEffect(() => {
 		void loadProject(
@@ -447,6 +533,30 @@ export function PlayerPage({
 				requestedChapter,
 				requestedChapter ? 'select-chapter' : 'main',
 			)
+	}
+	// PLY-1：手动挑对目录后「记住这个位置」——写回书库绑定（library.relocate，
+	// 与书库的重新定位同一条命令），下次冷启动直接找到，不再每次重挑。
+	// 失败（目录里其实没有这部作品）按类型错误诚实呈现。
+	async function relocate() {
+		if (!id || !manualDirectory.current || relocating) return
+		setRelocating(true)
+		try {
+			await window.novelive.call('library.relocate', {
+				workId: id,
+				directory: manualDirectory.current,
+			}).promise
+			manualDirectory.current = undefined
+			toast(t('已记住工程位置，下次直接打开。'), FolderSearch)
+			// 播放器路由在 AppShell outlet 之外（main.tsx 直挂 Routes），拿不到
+			// 共享书库 store；书库页的失效条目由 store 自己的事件/进入时
+			// refetch 覆盖，不需要跨路由手动刷新。
+		} catch (error) {
+			toastError(
+				`${t('无法记住这个位置，请重试。')} ${formatErrorText(humanizeError(error))}`,
+			)
+		} finally {
+			setRelocating(false)
+		}
 	}
 	useEffect(() => {
 		if (!loaded || loaded.workId !== id || awaitingClick || !host.current)
@@ -579,15 +689,37 @@ export function PlayerPage({
 		const stage = host.current?.querySelector('.nl-player-stage')
 		if (!progressId || !api || !latest.current || !stage)
 			throw new Error(t('当前无法存档'))
-		const bounds = stage.getBoundingClientRect()
-		const entry = await api.saveSlot(progressId, slot, latest.current, {
-			x: Math.max(0, Math.ceil(bounds.x)),
-			y: Math.max(0, Math.ceil(bounds.y)),
-			width: Math.floor(bounds.width),
-			height: Math.floor(bounds.height),
+		const rect = stageCaptureRect(stage.getBoundingClientRect(), {
+			width: window.innerWidth,
+			height: window.innerHeight,
 		})
+		if (!rect.width || !rect.height) throw new Error(t('当前无法存档'))
+		// 存档失败的错误一路传到 slotAction 的 catch——人话原因以 toast
+		// 呈现（截图范围越界、宿主拒绝、磁盘写失败各有各的说法），绝不
+		// 无声吞掉：创作者以为存上了其实没有，是最重的进度事故。
+		const entry = await api.saveSlot(progressId, slot, latest.current, rect)
 		progress.current.putSave(entry)
 		await api.save(progressId, progress.current.data)
+		redraw((value) => value + 1)
+	}
+	// PLY-3：删除与重命名存档——同步内存进度后一次性写回，与存档同一条
+	// 持久化路径；界面更新经 redraw 与存档一致。
+	async function deleteSave(slot: SaveSlot) {
+		const api = window.novelive.host.progress
+		if (!progressId || !api?.deleteSlot) throw new Error(t('当前无法删除存档'))
+		// deleteSlot 宿主端已持久化（并清理孤儿缩略图），内存镜像同步即可，
+		// 不再需要整份进度回写。
+		await api.deleteSlot(progressId, slot)
+		progress.current.deleteSave(slot)
+		redraw((value) => value + 1)
+	}
+	async function renameSave(slot: SaveSlot, label: string) {
+		const api = window.novelive.host.progress
+		if (!progressId || !api?.renameSlot)
+			throw new Error(t('当前无法重命名存档'))
+		const trimmed = label.trim()
+		await api.renameSlot(progressId, slot, trimmed)
+		progress.current.renameSave(slot, trimmed)
 		redraw((value) => value + 1)
 	}
 	async function restore(
@@ -721,7 +853,13 @@ export function PlayerPage({
 					}
 				}}
 			/>
-			{veiled && <div className="nl-enter-veil" aria-hidden="true" />}
+			{veiled && (
+				<div className="nl-enter-veil" aria-hidden="true">
+					{loading && !loaded && (
+						<span className="nl-enter-veil-loading">{t('正在载入章节…')}</span>
+					)}
+				</div>
+			)}
 			{loaded?.mode === 'reread' && !overlayActive && (
 				<div className="nl-reread-badge" aria-hidden="true">
 					{t('重看')}
@@ -736,12 +874,20 @@ export function PlayerPage({
 					surface={host.current}
 					chapters={chapters}
 					editorLinked={loaded.linked}
-					onLibrary={version ? () => navigate('/') : undefined}
+					onLibrary={() => navigate('/')}
+					onRelocate={
+						!version && manualDirectory.current && id
+							? () => void relocate()
+							: undefined
+					}
+					relocating={relocating}
 					progress={progress.current.data}
 					history={progress.current.history}
 					legacySaves={legacySaves ?? packageLegacySaves}
 					workId={progressId ?? ''}
 					onSave={save}
+					onDelete={deleteSave}
+					onRename={renameSave}
 					onLoad={(slot) =>
 						restore(
 							progress.current.data.saves.find(
@@ -786,13 +932,22 @@ export function PlayerPage({
 			)}
 			{!loaded && !version && !loadError && !unplayable && (
 				<div className="nl-player-open">
+					{notFound && (
+						<p className="nl-player-open-reason" role="status">
+							{notFound}
+						</p>
+					)}
 					<Button
 						variant="primary"
 						icon={FolderOpen}
 						loading={loading}
 						onClick={() => void openProject()}
 					>
-						{loading ? t('正在加载') : t('打开本地工程')}
+						{loading
+							? t('正在加载')
+							: notFound
+								? t('重新定位工程文件夹')
+								: t('打开本地工程')}
 					</Button>
 					<ButtonLink variant="ghost" icon={ArrowLeft} to="/">
 						{t('返回书库')}
@@ -804,13 +959,35 @@ export function PlayerPage({
 					<div className="nl-player-error-card nl-scroll-hidden">
 						<EmptyState
 							icon={Hourglass}
-							title={t('本作品还没有可供游玩的章节')}
-							text={t('等待第一章发布。')}
+							title={
+								unplayable === 'chapter'
+									? t('本章尚未发布')
+									: t('本作品还没有可供游玩的章节')
+							}
+							text={
+								unplayable === 'chapter'
+									? t('这一章还没有制作完成，可以先玩已发布的章节。')
+									: t('等待第一章发布。')
+							}
 							actions={
 								<>
+									{unplayable === 'chapter' && (
+										<Button
+											variant="primary"
+											icon={BookOpen}
+											loading={loading}
+											onClick={() =>
+												void loadProject(undefined, undefined, 'main')
+											}
+										>
+											{t('播放已发布章节')}
+										</Button>
+									)}
 									{!version && id && (
 										<ButtonLink
-											variant="primary"
+											variant={
+												unplayable === 'chapter' ? 'secondary' : 'primary'
+											}
 											icon={Clapperboard}
 											to={workRoute('production', id)}
 										>

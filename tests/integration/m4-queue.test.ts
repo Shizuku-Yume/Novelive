@@ -25,6 +25,7 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 		art: () => ({}),
 		worker: workers.get(item.workId),
 		setModels: () => {},
+		setWork: () => {},
 	}),
 }))
 

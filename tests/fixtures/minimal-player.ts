@@ -29,6 +29,7 @@ export async function seedPlayerProject(
 	root: string,
 	background: Uint8Array,
 	sprite: Uint8Array,
+	workId: string = playerWorkId,
 ) {
 	using project = await Project.create(root, {
 		formatVersion: 1,
@@ -40,11 +41,11 @@ export async function seedPlayerProject(
 		formatVersion: 1,
 		volumeId: 'v1',
 		title: '卷一',
-		workIds: [playerWorkId],
+		workIds: [workId],
 	})
-	await project.write(projectFiles.work('v1', playerWorkId), {
+	await project.write(projectFiles.work('v1', workId), {
 		formatVersion: 1,
-		workId: playerWorkId,
+		workId,
 		title: '黄昏',
 		chapterIds: ['ch1'],
 		version: 1,
@@ -56,7 +57,7 @@ export async function seedPlayerProject(
 			customMarks: { wave: { css: 'color: red', perChar: false } },
 		},
 	})
-	await project.write(projectFiles.chapter(playerRef), {
+	await project.write(projectFiles.chapter({ ...playerRef, workId }), {
 		formatVersion: 1,
 		chapterId: 'ch1',
 		title: '空屋',
@@ -65,17 +66,13 @@ export async function seedPlayerProject(
 		cg: [],
 	})
 	await project.writeFile(
-		projectFiles.scene(playerRef, 'aaaabbbb'),
+		projectFiles.scene({ ...playerRef, workId }, 'aaaabbbb'),
 		playerScript,
 	)
 	for (const [scope, id, name] of [
 		[{ level: 'series' }, 'traveler', '旅人'],
 		[{ level: 'volume', volumeId: 'v1' }, 'listener', '听者'],
-		[
-			{ level: 'work', volumeId: 'v1', workId: playerWorkId },
-			'witness',
-			'见证者',
-		],
+		[{ level: 'work', volumeId: 'v1', workId }, 'witness', '见证者'],
 	] as const) {
 		await project.write(projectFiles.character(scope, id), {
 			formatVersion: 1,

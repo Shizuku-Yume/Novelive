@@ -11,6 +11,7 @@ import {
 } from '../../format/asset'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
+import type { LibraryStore } from '../../shell/library-store'
 
 const t = scoped('agent')
 
@@ -202,7 +203,7 @@ function call<K extends Parameters<typeof window.novelive.call>[0]>(
 	return window.novelive.call(command, payload).promise
 }
 
-export function useAgentChat(workId: string) {
+export function useAgentChat(workId: string, library?: LibraryStore) {
 	const [sessions, setSessions] = useState<ChatSession[]>()
 	const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
 	const [chapterTitles, setChapterTitles] = useState<Record<string, string>>({})
@@ -276,30 +277,6 @@ export function useAgentChat(workId: string) {
 						]),
 					),
 				)
-			})
-			.catch(fail(t('无法读取会话')))
-		void call('library.list', {})
-			.then(({ works }) => {
-				setVolumeTitles(
-					Object.fromEntries(
-						works.flatMap((work) =>
-							work.project
-								? [[work.project.volumeId, work.project.volumeTitle]]
-								: [],
-						),
-					),
-				)
-				// 导入的单作品没有工程与卷：没有 bible 可读，
-				// 素材键退回逐段人性化的 slug 展示（既有产品行为），刻意跳过 bible.get。
-				const volumeId = works.find((work) => work.workId === workId)?.project
-					?.volumeId
-				if (!volumeId) return null
-				return call('bible.get', { workId, volumeId })
-			})
-			.then((bible) => {
-				if (!bible) return
-				setEntryNames(collectEntryNames(bible))
-				setAssetInfo(assetLabelInfoFromBible(bible))
 			})
 			.catch(fail(t('无法读取会话')))
 		const offEvent = window.novelive.on('event', (envelope: EventEnvelope) => {
@@ -381,6 +358,46 @@ export function useAgentChat(workId: string) {
 			offReady()
 		}
 	}, [workId, load, fail])
+
+	// 卷标题与卷归属来自共享书库（CON-1），不再单独拉 library.list；
+	// 面板不在 outlet 树里，store 由 AppShell 经 props 传入。
+	// 独立 effect：书库后到时（loading → ready）以及制作推进时都跟着刷新。
+	const libraryWorks = library?.works
+	useEffect(() => {
+		const works = libraryWorks ?? []
+		setVolumeTitles(
+			Object.fromEntries(
+				works.flatMap((work) =>
+					work.project
+						? [[work.project.volumeId, work.project.volumeTitle]]
+						: [],
+				),
+			),
+		)
+		// 导入的单作品没有工程与卷：没有 bible 可读，
+		// 素材键退回逐段人性化的 slug 展示（既有产品行为），刻意跳过 bible.get。
+		const volumeId = works.find((work) => work.workId === workId)?.project
+			?.volumeId
+		if (!volumeId) {
+			// 卷归属消失（卷合并把这部作品丢掉、书库退回 loading 空数据）时
+			// 必须清掉上一卷读到的词条名/素材信息——否则面板把合并前的
+			// bible 词条渲染到新卷的内容上，张冠李戴。
+			setEntryNames({})
+			setAssetInfo({})
+			return
+		}
+		let active = true
+		void call('bible.get', { workId, volumeId })
+			.then((bible) => {
+				if (!active) return
+				setEntryNames(collectEntryNames(bible))
+				setAssetInfo(assetLabelInfoFromBible(bible))
+			})
+			.catch(fail(t('无法读取会话')))
+		return () => {
+			active = false
+		}
+	}, [workId, libraryWorks, fail])
 
 	const latest = useRef(snapshot)
 	latest.current = snapshot

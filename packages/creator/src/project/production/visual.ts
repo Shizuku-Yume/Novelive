@@ -46,7 +46,11 @@ export async function admitVisual(
 		}
 		const owner = await visualOwner(project)
 		if (owner === workId) return undefined
-		await remember(host, owner, project.root)
+		const series = await project.read(projectFiles.series)
+		const ownerTitle = (
+			await project.read(projectFiles.work(series.volumeIds[0], owner))
+		).title
+		await remember(host, owner, project.root, ownerTitle)
 		host.checkOpen()
 		host.awaitingVisual++
 		host.publishBusy()

@@ -77,7 +77,10 @@ test('worker rolls back the project and first binding if registration of the sec
 		})
 		parent.emit('message', { ports: [transport] })
 		expect(await ready).toEqual([{ type: 'ready', generation: 1 }])
-		const response = once(transport, 'frame')
+		// import.progress 事件帧和响应帧走同一条通道：收集全部帧，
+		// 取 requestId 对应的响应，避免事件帧抢在响应前到达造成的竞态。
+		const frames: CreatorFrame[] = []
+		transport.on('frame', (frame: CreatorFrame) => frames.push(frame))
 		transport.emit('message', {
 			data: {
 				type: 'call',
@@ -93,7 +96,12 @@ test('worker rolls back the project and first binding if registration of the sec
 				},
 			},
 		})
-		expect(await response).toMatchObject([
+		await expect
+			.poll(() => frames.some((frame) => frame.type === 'error'), {
+				timeout: 10_000,
+			})
+			.toBe(true)
+		expect(frames.filter((frame) => frame.type !== 'event')).toMatchObject([
 			{
 				type: 'error',
 				requestId: 1,

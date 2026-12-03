@@ -149,4 +149,23 @@ export class PlaybackProgress {
 		this.markRead(entry.snapshot.position)
 		return structuredClone(entry.snapshot)
 	}
+
+	deleteSave(slot: SaveSlot): void {
+		const name = slotKey(slot)
+		this.progress.saves = this.progress.saves.filter(
+			(save) => slotKey(save.slot) !== name,
+		)
+	}
+
+	renameSave(slot: SaveSlot, label: string): void {
+		const name = slotKey(slot)
+		const trimmed = label.trim()
+		this.progress.saves = this.progress.saves.map((save) => {
+			if (slotKey(save.slot) !== name) return save
+			const next = { ...save }
+			if (trimmed) next.label = trimmed
+			else delete next.label
+			return next
+		})
+	}
 }

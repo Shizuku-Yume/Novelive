@@ -53,6 +53,8 @@ export function Review({
 	layout,
 	busy,
 	error,
+	progress,
+	onCancel,
 	onChange,
 	onFinish,
 }: {
@@ -62,6 +64,10 @@ export function Review({
 	layout: ImportLayout
 	busy: boolean
 	error: HumanizedError | undefined
+	/** IMP-3：开始制作（重写章节）期间的真实阶段文案；undefined 表示空闲。 */
+	progress?: string
+	/** IMP-3：取消在途的 revise 调用；后端随取消回滚到重写前的状态。 */
+	onCancel?: () => void
 	onChange(layout: ImportLayout): void
 	onFinish(revise: boolean): void
 }) {
@@ -436,15 +442,25 @@ export function Review({
 								</Button>
 							</>
 						) : (
-							<Button
-								variant="primary"
-								icon={WandSparkles}
-								loading={busy}
-								disabled={busy}
-								onClick={() => onFinish(reviewed)}
-							>
-								{t('开始制作')}
-							</Button>
+							<>
+								{busy && progress && (
+									<span className={styles.footerProgress}>{t(progress)}</span>
+								)}
+								{busy && onCancel ? (
+									<Button variant="ghost" onClick={onCancel}>
+										{t('取消')}
+									</Button>
+								) : null}
+								<Button
+									variant="primary"
+									icon={WandSparkles}
+									loading={busy}
+									disabled={busy}
+									onClick={() => onFinish(reviewed)}
+								>
+									{t('开始制作')}
+								</Button>
+							</>
 						)}
 					</span>
 				</footer>

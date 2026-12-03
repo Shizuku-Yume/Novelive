@@ -291,6 +291,12 @@
 	min-height: 24px;
 	margin-bottom: var(--space-2);
 }
+.conflictActions {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
 
 .savedBadge {
 	display: inline-flex;
@@ -445,4 +451,30 @@
 	gap: var(--space-1);
 	margin-top: var(--space-1);
 	font-weight: 600;
+}
+
+.effectNote {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.accentInput {
+	width: 110px;
+}
+
+.markForm {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+	gap: var(--space-2);
+	margin-top: var(--space-3);
+	align-items: center;
+}
+
+.markFormActions {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
 }

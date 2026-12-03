@@ -117,7 +117,9 @@ test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a ref
 		await page.getByRole('button', { name: '添加图片' }).click()
 		await expect(page.getByText('ref.png')).toBeVisible()
 		await page.getByRole('button', { name: '选择文件夹' }).click()
-		await expect(page.getByText(/projects$/)).toBeVisible()
+		// 路径显示随卡片宽度中间/头向省略：断言完整路径落在 title 上，
+		// 不断言可能被宽度裁掉的可见文本末端。
+		await expect(page.locator(`span[title$="projects"]`)).toBeVisible()
 		await page.getByRole('button', { name: '下一步', exact: true }).click()
 
 		await expect(
@@ -238,6 +240,44 @@ test('M1b TXT wizard asks for an ambiguous encoding and can skip review', async 
 		const report = await json(root, 'source/import-report.json')
 		expect(report.encoding).toBe('big5')
 		expect(report.layout).toBeUndefined()
+	} finally {
+		await closeWizard(app)
+	}
+})
+
+// IMP-1：核对中途退出（应用重启/渲染端重载）后向导可恢复——书库标出
+// 「导入尚未核对」，从那里回到核对步骤，不重新开始、不重复建工程。
+test('M1b wizard resumes the review step after a renderer reload mid-wizard', async () => {
+	const source = join(workspace, '风.txt')
+	const projects = join(workspace, 'projects')
+	await mkdir(projects)
+	await writeFile(source, `${await readFile(fixture, 'utf8')}`)
+	const { app, page } = await launch(join(workspace, 'profile'))
+	try {
+		await answerDialogs(app, [[source], [projects]])
+		await page.getByRole('link', { name: '新建工程' }).click()
+		await page.getByRole('button', { name: '选择原文' }).click()
+		await page.getByRole('button', { name: '选择文件夹' }).click()
+		await page.getByRole('button', { name: '下一步', exact: true }).click()
+		await expect(
+			page.locator('[aria-current="step"]', { hasText: '核对信息' }),
+		).toBeVisible()
+		// 渲染端重载：向导的 React state 全丢，但工程已落盘、核对必须能续上。
+		await page.reload()
+		await expect(
+			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
+		).toHaveText('创作端已就绪')
+		await page.goto(
+			`${page.url().split('#')[0]}#/import?resume=${encodeURIComponent(join(projects, '风'))}`,
+		)
+		await expect(
+			page.locator('[aria-current="step"]', { hasText: '核对信息' }),
+		).toBeVisible()
+		await page.getByRole('button', { name: '跳过核对' }).click()
+		await page.getByRole('button', { name: '开始制作' }).click()
+		await expect(page).toHaveURL(/#\/work\//)
+		// 工程文件夹只有一个：没有因为恢复而重复创建。
+		expect((await readdir(projects)).sort()).toEqual(['风'])
 	} finally {
 		await closeWizard(app)
 	}

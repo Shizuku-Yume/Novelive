@@ -142,6 +142,7 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 		}),
 		worker: workers.get(work.workId),
 		setModels: () => setModels(work.workId),
+		setWork: () => {},
 	}),
 }))
 

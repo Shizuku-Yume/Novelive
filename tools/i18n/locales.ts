@@ -153,9 +153,7 @@ export function extract() {
 		join(localeDir, 'index.ts'),
 		`${lines.join('\n')}
 
-export const locales = [
-${locales.map((locale) => `\t'${locale}',`).join('\n')}
-] as const
+export const locales = ['${locales.join("', '")}'] as const
 export type Locale = (typeof locales)[number]
 export const namespaces = [
 ${Object.keys(messages)
@@ -167,8 +165,10 @@ export const resources = {
 ${locales
 	.map(
 		(locale) =>
-			`\t'${locale}': {\n${Object.keys(messages)
-				.map((ns) => `\t\t'${ns}': ${id(locale, ns)},`)
+			`\t${/^[\w$]+$/.test(locale) ? locale : `'${locale}'`}: {\n${Object.keys(
+				messages,
+			)
+				.map((ns) => `\t\t${ns}: ${id(locale, ns)},`)
 				.join('\n')}\n\t},`,
 	)
 	.join('\n')}

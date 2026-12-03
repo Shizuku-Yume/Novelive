@@ -124,6 +124,8 @@ const entry = obj({
 	savedAt: str(),
 	snapshot,
 	thumbnailRef: str({ pattern: '^[a-f0-9]{64}\\.webp$' }),
+	// 存档昵称（PLY-3）：可选，写入时裁剪长度，界面缺省回退「存档 N」。
+	label: opt(str({ maxLength: 60 })),
 })
 export const workProgressSchema = obj({
 	mainline: nullable(position),
@@ -155,9 +157,16 @@ export const playerProgressRequest = compile(
 				height: int({ minimum: 1 }),
 			}),
 		}),
+		obj({ operation: lit('deleteSlot'), workId: id, slot }),
+		obj({
+			operation: lit('renameSlot'),
+			workId: id,
+			slot,
+			// 空字符串 = 清除昵称；长度上限与 entry.label 一致。
+			label: str({ maxLength: 60 }),
+		}),
 	]),
 )
-
 export const installedProgressKey = (workId: string, version: number) =>
 	`package:${version}:${workId}`
 
@@ -171,6 +180,8 @@ export interface DesktopProgressApi {
 		rect: { x: number; y: number; width: number; height: number },
 	): Promise<SaveEntry>
 	thumbnail(workId: string, slot: SaveSlot): Promise<string>
+	deleteSlot(workId: string, slot: SaveSlot): Promise<void>
+	renameSlot(workId: string, slot: SaveSlot, label: string): Promise<void>
 	listLegacy?(workId: string): Promise<readonly LegacySaveGroup[]>
 	deleteLegacy?(workId: string, version: number, slot: SaveSlot): Promise<void>
 }

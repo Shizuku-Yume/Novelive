@@ -29,6 +29,7 @@ import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
 import { registerModelCommands } from './runtime-models'
+import { existing } from './synthesis/patch'
 import {
 	assetUsage,
 	clearUsageRecordedListener,
@@ -75,6 +76,13 @@ export type CreatorRuntimeOptions = {
 	 * preparation when `art` is omitted) do not trigger model calls.
 	 */
 	stages?: readonly ProductionStage[]
+	/**
+	 * Moves paths into the operating system's trash. Only the desktop host
+	 * (Electron `shell.trashItem`) provides one; runtimes without it
+	 * report the removal's trash step as unavailable instead of deleting
+	 * anything for good.
+	 */
+	trashItems?: (paths: string[]) => Promise<void>
 	/**
 	 * Optional shared provider concurrency limiter across interactive chat
 	 * (including sub-agents) and background production. Defaults to a single
@@ -171,6 +179,23 @@ export function createCreatorRuntime(
 		),
 		budget.promise,
 	]).finally(() => clearTimeout(budgetTimer))
+
+	/**
+	 * PRD-7：作品设置落盘后刷新在跑的制作会话（作品设置抽屉、
+	 * config.update/reset、Agent 提案共用）。刷新是后台动作，不进
+	 * 写回路径的往返——自动保存泵每次字段改动都在写，await 全量
+	 * 模型重解析会把配置存储读取的延迟叠进每一次保存 IPC；会话侧的
+	 * 重读由 settings: 资源锁与写回串行，制作输入在每个步骤开始就
+	 * 重读 work.json，一致性不依赖刷新完成的时序。失败记日志而不
+	 * 回滚：设置已落盘，会话在下一个动作还会再刷新。
+	 */
+	function refreshProductionSettings() {
+		void production
+			?.then((service) => service.refreshSettings())
+			.catch((error) => {
+				console.error('novelive: unable to refresh production settings', error)
+			})
+	}
 
 	async function openEditorWork(workId: string) {
 		// Session opens wait for the startup sweep: an asset copied into the
@@ -428,6 +453,15 @@ export function createCreatorRuntime(
 		const { saveRules } = await import('./editor/rules')
 		return saveRules(project, volumeId, input)
 	})
+	registry.register('work.saveSettings', async (input) => {
+		const { project, volumeId } = await editorWork(input.workId)
+		const { saveSettings } = await import('./editor/rules/settings')
+		const saved = await saveSettings(project, volumeId, input)
+		// 与 config.update 相同：让在跑的制作会话换上新设置，还没开始的
+		// 任务按新设置执行（PRD-7，后台刷新，见 refreshProductionSettings）。
+		refreshProductionSettings()
+		return saved
+	})
 	const chats = new Map<string, ReturnType<typeof openChat>>()
 	const events = new EventReplay()
 	// Sequences belong to this creator generation. Reopened sessions republish their
@@ -543,6 +577,9 @@ export function createCreatorRuntime(
 							workId,
 							...args,
 						),
+					// Agent 提案落盘作品设置后刷新在跑的制作会话（PRD-7），
+					// 与作品设置抽屉／config.update 走同一条后台刷新通道。
+					settingsChanged: refreshProductionSettings,
 				},
 				async (...args) =>
 					(await getProduction()).resynthesizeVolume(project, workId, ...args),
@@ -578,6 +615,46 @@ export function createCreatorRuntime(
 			})
 		}
 		return (await opening).chat
+	}
+
+	/**
+	 * CON-2：作品被释放（从书库移除、重新定位、卷合并丢弃）后，
+	 * 挂在该 workId 上的会话必须关掉——否则聊天／编辑器继续读写一个
+	 * 绑定已经不存在的工程，之后以裸 `not_found` 失败。
+	 * 播放器没有持久会话，但在途的资源加载由 production 服务按 workId
+	 * 记账：evictWorkSessions 经 production.release 把它们作废并等 settle，
+	 * 释放返回时再没有读者握着工程文件夹。
+	 */
+	async function releaseWorkSessions(workId: string) {
+		const chatOpening = chats.get(workId)
+		if (chatOpening) {
+			chats.delete(workId)
+			try {
+				const { chat, project } = await chatOpening
+				await chat.close()
+				const { drainResourceLocks } = await import('./editor/history')
+				await drainResourceLocks(project)
+				project.close()
+			} catch (error) {
+				// 打开本身就失败的会话没有资源可泄：关闭失败不盖掉释放动作。
+				console.error('novelive: unable to close released chat session', error)
+			}
+		}
+		const editorSession = editorWorks.get(workId)
+		if (editorSession) {
+			editorWorks.delete(workId)
+			try {
+				const { project } = await editorSession
+				const { drainResourceLocks } = await import('./editor/history')
+				await drainResourceLocks(project)
+				project.close()
+			} catch (error) {
+				console.error(
+					'novelive: unable to close released editor session',
+					error,
+				)
+			}
+		}
 	}
 
 	function strictReplayOptions(): ReplayOptions | undefined {
@@ -662,6 +739,73 @@ export function createCreatorRuntime(
 	registry.register('library.list', async () =>
 		(await import('./project/library')).listLibrary(dataDir),
 	)
+	/**
+	 * 移除／重新定位共用：先释放制作会话（调度器、工程句柄）再走
+	 * releaseWorkSessions 的聊天／编辑器关闭。会话状态持久在 project.db
+	 * 里，重开会话无损恢复。
+	 */
+	async function evictWorkSessions(workId: string) {
+		if (production) await (await production).release(workId)
+		await releaseWorkSessions(workId)
+	}
+	/**
+	 * 书库成员变化（PLY-1/SHR-2 的跨路由实时性）：library.relocate/remove 与
+	 * 导入注册路径在绑定落盘后广播 library.changed——共享书库 store
+	 * （packages/ui/src/shell/library-store.ts）按这个事件防抖重读，
+	 * 播放器路由在 AppShell 之外、拿不到 store 的 refresh() 也能保持新鲜。
+	 */
+	function publishLibraryChanged(workId: string) {
+		publish({
+			scope: 'app',
+			scopeId: 'library',
+			seq: 0,
+			at: new Date().toISOString(),
+			event: { type: 'library.changed', payload: { workId } },
+		})
+	}
+	registry.register('library.relocate', async ({ workId, directory }) => {
+		const { relocateLibraryBinding } = await import('./project/library')
+		// 校验先行：目标文件夹确实装着这部作品才动内存里的会话与绑定。
+		const relocated = await relocateLibraryBinding(dataDir, workId, directory)
+		await evictWorkSessions(workId)
+		publishLibraryChanged(workId)
+		return relocated
+	})
+	registry.register('library.remove', async ({ workId, trash }) => {
+		// 先读出绑定目标（回收站要用），再把内存里这部作品的一切会话
+		// 关掉——制作（调度器、工程句柄）、Agent 聊天与编辑器——否则
+		// 回收站挪走的文件夹还被人握着，打开的编辑器继续对着不存在的
+		// 文件报错（CON-2 同类）。
+		const bindingTarget = (
+			await existing(() => readFile(join(dataDir, 'projects', workId), 'utf8'))
+		)?.split('\n')[0]
+		if (!bindingTarget)
+			throw { code: 'not_found', message: '书库里没有这部作品' }
+		await evictWorkSessions(workId)
+		const { removeLibraryBinding } = await import('./project/library')
+		await removeLibraryBinding(dataDir, workId)
+		// 绑定已忘：无论回收站步骤成败，书库成员已经变了。
+		publishLibraryChanged(workId)
+		let trashed = false
+		let trashError: string | undefined
+		if (trash) {
+			if (!options.trashItems) {
+				trashError = '当前环境没有系统回收站'
+			} else {
+				try {
+					await options.trashItems([bindingTarget])
+					trashed = true
+				} catch (error) {
+					trashError = error instanceof Error ? error.message : String(error)
+				}
+			}
+		}
+		return {
+			removed: true as const,
+			trashed,
+			...(trashError ? { trashError } : {}),
+		}
+	})
 	registry.register('usage.list', (input) => listUsage(dataDir, input))
 	registry.register('usage.workSpend', ({ workId }) =>
 		workSpend(dataDir, workId),
@@ -727,8 +871,8 @@ export function createCreatorRuntime(
 	})
 	registry.register(
 		'production.playerChapter',
-		async ({ directory, workId, chapterId }) =>
-			(await getProduction()).player(workId, directory, chapterId),
+		async ({ directory, workId, chapterId }, signal) =>
+			(await getProduction()).player(workId, directory, chapterId, signal),
 	)
 	registry.register('production.playerStatus', async ({ directory, workId }) =>
 		(await getProduction()).playerStatus(workId, directory),
@@ -795,21 +939,62 @@ export function createCreatorRuntime(
 		config.migrateLegacyProviders(),
 	)
 
-	async function importSource(payload: CommandInput<'import.file'>) {
-		const { importFileProject } = await import('./import/wizard')
+	async function importSource(
+		payload: CommandInput<'import.file'>,
+		signal: AbortSignal,
+	) {
+		const [{ importFileProject }, { Project }] = await Promise.all([
+			import('./import/wizard'),
+			import('./project'),
+		])
 		const staged: string[] = []
 		async function register(workIds: string[], projectDir: string) {
 			const service = await getProduction()
+			using project = await Project.open(projectDir)
+			const series = await project.read(projectFiles.series)
 			for (const workId of workIds) {
 				staged.push(workId)
-				await service.remember(workId, projectDir)
+				// 绑定里同时记住作品名（第二行）：书库的 unreadable 行靠它
+				// 显示可读标题而不是裸 UUID。找不到作品的卷布局变化是导入
+				// 内部状态，真丢了也不挡注册——标题退化为不写。
+				let title: string | undefined
+				for (const id of series.volumeIds) {
+					const volume = await project.read(projectFiles.volume(id))
+					if (!volume.workIds.includes(workId)) continue
+					title = (await project.read(projectFiles.work(id, workId))).title
+					break
+				}
+				await service.remember(workId, projectDir, title)
+				// 绑定落盘即书库成员变化：共享书库 store 依赖 library.changed
+				// 防抖重读，新导入的作品即时出现在书库。
+				publishLibraryChanged(workId)
 			}
 		}
+		// IMP-3：导入的四个真实阶段以 import.progress 事件发给渲染端；
+		// scopeId 用目标目录——新建工程时尚无目录可言，退回源文件路径，
+		// 与界面上正在等待的那一次调用一一对应。
+		const progressKey = payload.join?.projectDir ?? payload.folder
+		const progress = (stage: 'read' | 'parse' | 'build' | 'copy') => {
+			publish({
+				scope: 'app',
+				scopeId: progressKey,
+				seq: 0,
+				at: new Date().toISOString(),
+				event: {
+					type: 'import.progress',
+					payload: { projectDir: progressKey, stage },
+				},
+			})
+		}
 		try {
-			return await importFileProject(payload, register)
+			return await importFileProject({ ...payload, signal, progress }, register)
 		} catch (error) {
 			const settled = await Promise.allSettled(
-				staged.map((id) => rm(join(dataDir, 'projects', id), { force: true })),
+				staged.map(async (id) => {
+					await rm(join(dataDir, 'projects', id), { force: true })
+					// CON-2：回滚撤掉的绑定同样释放会话（导入窗口期打开过该作品的边角）。
+					await releaseWorkSessions(id)
+				}),
 			)
 			// The import error propagates either way; a rollback failure on top of
 			// it escalates into an AggregateError so neither failure is lost
@@ -832,27 +1017,67 @@ export function createCreatorRuntime(
 			throw error
 		}
 	}
-	registry.register('import.file', (payload) => importSource(payload))
+	registry.register('import.file', (payload, signal) =>
+		importSource(payload, signal),
+	)
 	registry.register('import.target', async ({ projectDir }) => {
 		const { readImportTarget } = await import('./import/wizard/join')
 		return readImportTarget(projectDir)
 	})
+	// IMP-1：恢复核对向导——从工程目录重建 wizard 视图。
+	registry.register('import.resume', async ({ projectDir }) => {
+		const { resumeImportWizard } = await import('./import/wizard')
+		return resumeImportWizard(projectDir)
+	})
+	// IMP-7：加入系列前的只读结构预览。
+	registry.register('import.previewJoin', async (payload, signal) => {
+		const { previewJoinStructure } = await import('./import/wizard')
+		return previewJoinStructure({ ...payload, signal })
+	})
 	registry.register(
 		'import.revise',
-		async ({ projectDir, layout, selectedIllustrations }) => {
-			const { reviseTxtProject } = await import('./project-pipeline')
+		async ({ projectDir, layout, selectedIllustrations }, signal) => {
+			const [{ reviseTxtProject }, { Project }] = await Promise.all([
+				import('./import/wizard'),
+				import('./project'),
+			])
 			const service = await getProduction()
+			const released: string[] = []
 			const result = await reviseTxtProject(
 				projectDir,
 				layout,
 				selectedIllustrations,
 				async (dropped) => {
-					for (const workId of dropped) await service.forget(workId)
+					// CON-2：卷合并丢弃的作品在文件交换之前就完成释放——制作
+					// 调度、在途播放器加载与聊天／编辑器会话全部关掉、在途
+					// 加载 settle，重写窗口里再没有读者握着卷文件。绑定此时
+					// 还不能删：revise 失败/取消会把文件原样搬回，rolled-back
+					// 工程里这些作品还在，删掉绑定就把它们从书库弄丢了；
+					// 遗忘推迟到 revise 成功之后（下面）。
+					released.push(...dropped)
+					for (const workId of dropped) await evictWorkSessions(workId)
 				},
+				signal,
 			)
 			if (result.status === 'error') return result
-			for (const workId of result.workIds)
-				await service.remember(workId, result.projectDir)
+			// revise 成功落地：被丢弃的作品连文件一起消失了，现在遗忘绑定。
+			for (const workId of released) {
+				await service.forget(workId)
+				publishLibraryChanged(workId)
+			}
+			using merged = await Project.open(result.projectDir)
+			const mergedSeries = await merged.read(projectFiles.series)
+			for (const workId of result.workIds) {
+				let title: string | undefined
+				for (const volumeId of mergedSeries.volumeIds) {
+					const volume = await merged.read(projectFiles.volume(volumeId))
+					if (!volume.workIds.includes(workId)) continue
+					title = (await merged.read(projectFiles.work(volumeId, workId))).title
+					break
+				}
+				await service.remember(workId, result.projectDir, title)
+				publishLibraryChanged(workId)
+			}
 			return result
 		},
 	)

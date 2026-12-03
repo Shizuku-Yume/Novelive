@@ -15,6 +15,7 @@
 	"创作还是游玩": "Create or play",
 	"制作": "Production",
 	"制作先停在角色设定，选好主视觉和主要角色的造型。": "Production first pauses at character design so you can pick the key visual and the main characters' looks.",
+	"前往设置": "Go to settings",
 	"图片模型": "Image model",
 	"图片模型 ID（可选）": "Image model ID (optional)",
 	"在书库点“导入作品包”，选择别人分享的 .novelive 文件，不需要配置模型。": "In the library, click “Import work package” and choose a .novelive file someone shared. No model setup needed.",
@@ -37,8 +38,9 @@
 	"无法保存界面语言设置。": "Unable to save the interface language setting.",
 	"无法确定模型 {{model}} 的上下文长度，请改在模型配置中手动添加。": "Unable to determine the context length of model {{model}}. Add it manually in model settings instead.",
 	"无法记录引导已完成，下次启动可能会再次显示引导。": "Unable to save that the guide is done; it may show again on next launch.",
-	"无法读取设置，请重新启动创作端。": "Unable to load settings. Restart the creator.",
+	"无法读取设置。": "Could not read settings.",
 	"暂不配置": "Skip for now",
+	"未配置模型，制作会在开始时失败。可以先去设置里配置，或仍然继续。": "No model is configured, so production will fail when it starts. You can configure one in settings first, or continue anyway.",
 	"概览": "Overview",
 	"模型 ID": "Model ID",
 	"模型分配": "Model assignment",
@@ -69,5 +71,6 @@
 	"边玩边改": "Play and refine",
 	"过目第一章": "Review chapter one",
 	"进入书库": "Go to library",
+	"重试": "Retry",
 	"默认供应商": "Default provider"
 }

@@ -532,4 +532,65 @@ describe('M0 configuration store', () => {
 			(await store.resolveRoleModel('illustration-screening')).vision,
 		).toBe(true)
 	})
+
+	describe('IMP-2 first-run projectDir seeding', () => {
+		const ENV_KEY = 'NL_DOCUMENTS_DIR'
+		let saved: string | undefined
+		let documents: string
+
+		beforeEach(async () => {
+			saved = process.env[ENV_KEY]
+			documents = await mkdtemp(join(tmpdir(), 'novelive-documents-'))
+		})
+
+		afterEach(async () => {
+			if (saved === undefined) delete process.env[ENV_KEY]
+			else process.env[ENV_KEY] = saved
+			await rm(documents, { recursive: true, force: true })
+		})
+
+		test('seeds <documents>/Novelive on first run and keeps it stable across reads without writing config', async () => {
+			process.env[ENV_KEY] = documents
+			const store = createConfigStore(userData, createTestCipher(), true)
+			const seeded = join(documents, 'Novelive')
+			for (let read = 0; read < 3; read += 1) {
+				const config = await store.get()
+				if ('configError' in config) throw new Error(config.configError.reason)
+				expect(config.projectDir).toBe(seeded)
+			}
+			// 种子不落盘：用户没动过设置时 userData 保持全新安装的样子，
+			// 之后的默认值变化（或换机器/换文档目录）不会被旧种子钉死。
+			expect(await readdir(userData)).toEqual([])
+			// 也绝不能去碰真实数据：种子路径本身都不创建。
+			expect(await readdir(documents)).toEqual([])
+			// 新开的 store 重读同一个 userData，种子按同一规则重算，结果一致。
+			const reopened = createConfigStore(userData, createTestCipher(), true)
+			const reread = await reopened.get()
+			if ('configError' in reread) throw new Error(reread.configError.reason)
+			expect(reread.projectDir).toBe(seeded)
+		})
+
+		test('stays empty without NL_DOCUMENTS_DIR and never touches the real home', async () => {
+			delete process.env[ENV_KEY]
+			const store = createConfigStore(userData, createTestCipher(), true)
+			const config = await store.get()
+			if ('configError' in config) throw new Error(config.configError.reason)
+			expect(config.projectDir).toBe('')
+			expect(await readdir(userData)).toEqual([])
+		})
+
+		test('never overwrites an existing configured projectDir once written', async () => {
+			process.env[ENV_KEY] = documents
+			const store = createConfigStore(userData, createTestCipher(), true)
+			const chosen = join(userData, '我的工程')
+			await store.update({ projectDir: chosen })
+			// 落了盘的配置以文件为准：种子只是首次运行的默认值，不能盖掉
+			// 用户自己的选择，哪怕之后再换 NL_DOCUMENTS_DIR。
+			process.env[ENV_KEY] = join(documents, 'elsewhere')
+			const reopened = createConfigStore(userData, createTestCipher(), true)
+			const config = await reopened.get()
+			if ('configError' in config) throw new Error(config.configError.reason)
+			expect(config.projectDir).toBe(chosen)
+		})
+	})
 })

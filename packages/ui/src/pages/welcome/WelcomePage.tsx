@@ -1,4 +1,8 @@
-import type { CommandOutput, ConfigUpdate } from '@novelive/creator/contract'
+import type {
+	CommandOutput,
+	ConfigError,
+	ConfigUpdate,
+} from '@novelive/creator/contract'
 import {
 	BookOpen,
 	BookOpenText,
@@ -16,14 +20,16 @@ import {
 	Sparkles,
 	Upload,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Button } from '../../components/Button'
 import { RadioGroup, Stepper, Tooltip } from '../../components/Extended'
-import { LoadingState } from '../../components/Feedback'
+import { Details, LoadingState } from '../../components/Feedback'
 import { ScrollArea } from '../../components/ScrollArea'
 import { useToast } from '../../components/Toast'
+import { formatConfigErrorReason } from '../../format/errors'
+import { formatPath, useHomeDir } from '../../format/path'
 import {
 	type Locale,
 	localeNames,
@@ -132,45 +138,84 @@ function Steps({ current, path }: { current: number; path: Path }) {
 	)
 }
 
+// WLC-1：创作路径走完时没有任何可用文本模型，制作会在开始时失败——
+// 「完成，新建工程」不能装作一切就绪。有可用模型 = 任一文本角色已分配
+// 供应商模型（assignments），或旧版 models 槽位填了模型与密钥。
+// 只数文本槽位（fast/main/writing/visual）：image 是出图模型，
+// 旧版迁移会自动填上它——只配过出图的人拿着它通过检查，
+// 制作却在第一个文本任务上失败，正是 WLC-1 要消除的死胡同。
+export function hasWorkingTextModel(
+	value: CommandOutput<'config.get'> | undefined,
+) {
+	if (!value || !('models' in value)) return false
+	const assigned = (['fast', 'main', 'writing', 'visual'] as const).some(
+		(slot) => {
+			const ref = value.assignments?.[slot]
+			return Boolean(ref?.providerId && ref?.modelId)
+		},
+	)
+	if (assigned) return true
+	return (['main', 'fast', 'writing', 'visual'] as const).some((slot) => {
+		const entry = value.models?.[slot]
+		return Boolean(entry?.model && entry?.apiKeyMasked)
+	})
+}
+
 export function WelcomePage() {
 	useTranslation('welcome')
 	const navigate = useNavigate()
 	const toast = useToast()
 	const [step, setStep] = useState(0)
 	const [path, setPath] = useState<Path>('create')
+	const retryConfig = useRef<(() => void) | undefined>(undefined)
 	const [config, setConfig] = useState<CommandOutput<'config.get'>>()
+	// WLC-2：配置读取失败不是永远转圈——无论 config.get 拒绝（IPC/宿主层）
+	// 还是按契约返回 configError 变体（配置文件损坏），都进入带病因、
+	// 配置文件位置和重试入口的失败态，而不是停在「正在读取设置…」。
+	const [configFailure, setConfigFailure] = useState<
+		| { kind: 'request' }
+		| { kind: 'configError'; error: ConfigError['configError'] }
+		| undefined
+	>()
 	const { language } = useAppearance(config)
 	const flow = flows[path]
+	const home = useHomeDir()
 
 	useEffect(() => {
 		let active = true
-		const load = () =>
+		const load = () => {
+			setConfigFailure(undefined)
 			void window.novelive.call('config.get', {}).promise.then(
 				(saved) => {
-					if (active) setConfig(saved)
+					if (!active) return
+					if ('configError' in saved)
+						setConfigFailure({ kind: 'configError', error: saved.configError })
+					else setConfig(saved)
 				},
 				(error) => {
-					// 读不到配置时保持未加载状态并以 toast 告知创作者，
-					// 不再无声地永远转圈。
-					toast(t('无法读取设置，请重新启动创作端。'), CircleAlert)
+					if (!active) return
+					setConfigFailure({ kind: 'request' })
 					console.error('novelive: unable to load config in welcome', error)
 				},
 			)
+		}
+		retryConfig.current = load
 		const off = window.novelive.on('creator.ready', load)
 		void window.novelive.host.appState().then(
 			(state) => {
 				if (state.creator === 'ready') load()
 			},
 			(error) => {
-				toast(t('无法读取设置，请重新启动创作端。'), CircleAlert)
+				if (active) setConfigFailure({ kind: 'request' })
 				console.error('novelive: unable to read host state', error)
 			},
 		)
 		return () => {
 			active = false
+			retryConfig.current = undefined
 			off()
 		}
-	}, [toast])
+	}, [])
 	const update = useCallback(async (patch: ConfigUpdate) => {
 		const saved = await window.novelive.call('config.update', patch).promise
 		setConfig(saved)
@@ -189,6 +234,21 @@ export function WelcomePage() {
 	const enterLibrary = () => {
 		toast(t('已进入书库'), LibraryBig)
 		leave('/?tab=imported')
+	}
+	// WLC-1：创作路径走完时没有任何可用文本模型，制作会在开始时失败——
+	// 「完成，新建工程」不能装作一切就绪。有可用模型 = 任一文本角色已分配
+	// 供应商模型（assignments），或旧版 models 槽位填了模型与密钥。
+	// 读取最新 config（保存与 onDone 同一拍发生，闭包里的 state 可能还没刷新）。
+	const configRef = useRef(config)
+	configRef.current = config
+	const hasModel = hasWorkingTextModel(config)
+	const [modelWarned, setModelWarned] = useState(false)
+	const finishCreate = () => {
+		if (!hasWorkingTextModel(configRef.current) && !modelWarned) {
+			setModelWarned(true)
+			return
+		}
+		leave(productionRoutes.import)
 	}
 
 	return (
@@ -362,8 +422,35 @@ export function WelcomePage() {
 							<WelcomeModels
 								config={config}
 								update={update}
-								onDone={() => leave(productionRoutes.import)}
+								onDone={() => finishCreate()}
 							/>
+						) : configFailure ? (
+							<div className={styles.configFailure} role="alert">
+								<p>
+									{t('无法读取设置。')}
+									{configFailure.kind === 'configError'
+										? ` ${formatConfigErrorReason(configFailure.error.reason)}`
+										: ''}
+								</p>
+								{configFailure.kind === 'configError' && (
+									<Details>
+										<span className={styles.configPath}>
+											{formatPath(configFailure.error.path, home)}
+										</span>
+									</Details>
+								)}
+								<div className={styles.configFailureActions}>
+									<Button
+										variant="secondary"
+										onClick={() => retryConfig.current?.()}
+									>
+										{t('重试')}
+									</Button>
+									<Button variant="ghost" onClick={() => leave('/settings')}>
+										{t('前往设置')}
+									</Button>
+								</div>
+							</div>
 						) : (
 							<LoadingState text={t('正在读取设置…')} />
 						)}
@@ -384,6 +471,29 @@ export function WelcomePage() {
 									{t('测试并继续')}
 								</Button>
 							</div>
+							{modelWarned && !hasModel && (
+								<div className={styles.modelWarning} role="alert">
+									<p>
+										{t(
+											'未配置模型，制作会在开始时失败。可以先去设置里配置，或仍然继续。',
+										)}
+									</p>
+									<div className={styles.footerActions}>
+										<Button
+											variant="secondary"
+											onClick={() => leave('/settings/models')}
+										>
+											{t('前往设置')}
+										</Button>
+										<Button
+											variant="primary"
+											onClick={() => leave(productionRoutes.import)}
+										>
+											{t('仍然继续')}
+										</Button>
+									</div>
+								</div>
+							)}
 						</div>
 					</section>
 				)}

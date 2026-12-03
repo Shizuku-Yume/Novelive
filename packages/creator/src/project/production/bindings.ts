@@ -16,6 +16,7 @@ export async function remember(
 	host: ProductionHost,
 	workId: string,
 	directory: string,
+	title?: string,
 ) {
 	const file = join(host.bindingsDir, workId)
 	await mkdir(dirname(file), { recursive: true })
@@ -23,7 +24,9 @@ export async function remember(
 		host.dataDir,
 		`.binding-${workId}-${Math.random().toString(36).slice(2)}.tmp`,
 	)
-	await writeFile(tmp, directory)
+	// 第二行的作品名给书库的 unreadable 行当标题用（绑定指向的文件夹
+	// 读不到时，创作者仍能认出这是哪部作品）；老绑定只有目录一行。
+	await writeFile(tmp, title ? `${directory}\n${title}` : directory)
 	await rename(tmp, file)
 }
 
@@ -33,8 +36,9 @@ export async function forget(host: ProductionHost, workId: string) {
 
 export async function directory(host: ProductionHost, workId: string) {
 	return (
-		(await existing(() => readFile(join(host.bindingsDir, workId), 'utf8'))) ??
-		fail('not_found', '工程中找不到这部作品')
+		(
+			await existing(() => readFile(join(host.bindingsDir, workId), 'utf8'))
+		)?.split('\n')[0] ?? fail('not_found', '工程中找不到这部作品')
 	)
 }
 
@@ -53,7 +57,9 @@ export async function identity(
 }
 
 export async function readBinding(host: ProductionHost, workId: string) {
-	return await existing(() => readFile(join(host.bindingsDir, workId), 'utf8'))
+	return (
+		await existing(() => readFile(join(host.bindingsDir, workId), 'utf8'))
+	)?.split('\n')[0]
 }
 
 export async function cache(

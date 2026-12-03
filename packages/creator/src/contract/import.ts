@@ -190,4 +190,34 @@ export const importCommands = {
 		}),
 		output: union([importWizardSchema, importFailureSchema]),
 	},
+	// IMP-1：恢复核对向导——工程在但核对没完成时重建 wizard 视图。
+	'import.resume': {
+		input: obj({ projectDir: text }),
+		output: union([importWizardSchema, importFailureSchema]),
+	},
+	// IMP-7：加入已有系列前的只读结构预览，不落盘、不注册。
+	// TXT 编码多候选时与 import.file 一样先返回候选，选定后再预览。
+	'import.previewJoin': {
+		input: obj({ sourcePath: text, encoding: opt(encoding) }),
+		output: union([
+			obj({
+				status: lit('preview'),
+				format: oneOf(['txt', 'epub', 'markdown', 'docx', 'pdf']),
+				volumes: arr(
+					obj({ title: text, chapters: arr(text, { minItems: 1 }) }),
+					{ minItems: 1 },
+				),
+			}),
+			obj({
+				status: lit('encoding'),
+				candidates: arr(obj({ encoding, preview: str() }), { minItems: 2 }),
+			}),
+			obj({
+				status: lit('unsupported'),
+				format: lit('pdf'),
+				reason: lit('no_extractable_text'),
+			}),
+			importFailureSchema,
+		]),
+	},
 }

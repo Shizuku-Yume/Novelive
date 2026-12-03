@@ -272,6 +272,51 @@ export class FileProgressStore implements ProgressStore {
 		})
 	}
 
+	deleteSlot(workId: string, slot: SaveSlot): Promise<void> {
+		const name = slotKey(slot)
+		return this.enqueueWrite(workId, async () => {
+			const stored = await this.read(workId)
+			if (!stored) return
+			const remaining: ProgressMigrationResult = {
+				...stored,
+				progress: {
+					...stored.progress,
+					saves: stored.progress.saves.filter(
+						(entry) => slotKey(entry.slot) !== name,
+					),
+				},
+			}
+			await this.write(workId, remaining)
+			await this.cleanThumbnails(workId, remaining)
+		})
+	}
+
+	renameSlot(workId: string, slot: SaveSlot, label: string): Promise<void> {
+		const name = slotKey(slot)
+		// 按码点截断而非 UTF-16 码元：slice(0, 60) 会把第 60 个位置上的
+		// 代理对劈开（一个 emoji 占两个码元），落盘的半截代理渲染成
+		// U+FFFD——粘贴进来的长标签或契约直达调用都会撞上。
+		const trimmed = [...label.trim()].slice(0, 60).join('')
+		return this.enqueueWrite(workId, async () => {
+			const stored = await this.read(workId)
+			if (!stored) return
+			const remaining: ProgressMigrationResult = {
+				...stored,
+				progress: {
+					...stored.progress,
+					saves: stored.progress.saves.map((entry) => {
+						if (slotKey(entry.slot) !== name) return entry
+						const next = { ...entry }
+						if (trimmed) next.label = trimmed
+						else delete next.label
+						return next
+					}),
+				},
+			}
+			await this.write(workId, remaining)
+		})
+	}
+
 	private async cleanThumbnails(
 		workId: string,
 		{ progress, legacySaves }: ProgressMigrationResult,

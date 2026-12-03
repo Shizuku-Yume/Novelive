@@ -185,12 +185,20 @@ export async function startDevBridge(options: Options = {}) {
 			)
 		})
 		next.on('message', (frame) => {
-			if (
-				worker !== next ||
-				frame?.type !== 'ready' ||
-				frame.generation !== current
-			)
+			if (worker !== next) return
+			// 回收站请求必须立刻有回音：dev 宿主没有系统回收站，诚实作答是
+			// 即时失败（runtime 转成 trashError 呈现），而不是让移除对话框
+			// 转满 30 秒超时才报「宿主进程没有回应」。
+			if (frame?.type === 'trashItems' && typeof frame.requestId === 'number') {
+				next.postMessage({
+					type: 'trashItemsResult',
+					generation: current,
+					requestId: frame.requestId,
+					error: '当前环境没有系统回收站',
+				})
 				return
+			}
+			if (frame?.type !== 'ready' || frame.generation !== current) return
 			status = 'ready'
 			publish(JSON.stringify(state()))
 		})

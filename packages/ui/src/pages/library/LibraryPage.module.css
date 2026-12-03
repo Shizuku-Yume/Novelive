@@ -5,10 +5,6 @@
 	gap: var(--space-3);
 }
 
-.tabs {
-	margin-bottom: var(--space-6);
-}
-
 .projects {
 	display: flex;
 	flex-direction: column;
@@ -262,4 +258,116 @@
 
 .packageContent :is(p, ul) {
 	margin: 0;
+}
+
+/* ---- 卡片 ⋯ 菜单与搜索（LIB-1/LIB-2） ---- */
+
+.cardWrap {
+	position: relative;
+	height: 100%;
+}
+
+.cardWrap .card {
+	height: 100%;
+}
+
+.cardMenu {
+	position: absolute;
+	top: var(--space-2);
+	right: var(--space-2);
+	z-index: 1;
+	border-radius: var(--radius-full);
+	background: var(--white-90);
+	box-shadow: var(--shadow-glass);
+}
+
+.search {
+	width: 220px;
+	margin-left: auto;
+}
+
+.tabs {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	margin-bottom: var(--space-6);
+}
+
+.trashChoice {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-top: var(--space-3);
+	font-size: var(--text-13);
+	cursor: pointer;
+}
+
+/* ---- 无法读取的作品逐条列出（LIB-1/NAV-2/IPC-07） ---- */
+
+.unreadableList {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	width: 100%;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.unreadableRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	min-height: 52px;
+	padding: var(--space-2) var(--space-4);
+	border-radius: var(--radius-lg);
+	background: var(--white-50);
+}
+
+.unreadableInfo {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	gap: 2px;
+}
+
+.unreadableTitle {
+	overflow: hidden;
+	font-size: var(--text-13);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.unreadableMeta {
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.unreadableActions {
+	display: flex;
+	flex-shrink: 0;
+	gap: var(--space-2);
+}
+
+.cardMenuButton {
+	display: flex;
+	width: 26px;
+	height: 26px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-full);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	cursor: pointer;
+}
+
+.cardMenuButton:hover {
+	background: var(--white-90);
+	color: var(--color-on-surface);
 }

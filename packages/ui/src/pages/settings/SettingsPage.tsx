@@ -17,7 +17,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
 import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
-import { Banner } from '../../components/Extended'
+import { Banner, ConfirmDialog } from '../../components/Extended'
 import { Details, ErrorNotice, LoadingState } from '../../components/Feedback'
 import { CompactSelect } from '../../components/Form'
 import { Modal } from '../../components/Modal'
@@ -136,6 +136,7 @@ export function SettingsPage() {
 	const toast = useToast()
 	const [error, setError] = useState<TestError>()
 	const [resetting, setResetting] = useState(false)
+	const [resetConfirm, setResetConfirm] = useState(false)
 	const [about, setAbout] = useState<{ version: string; packaged: boolean }>()
 	const [aboutError, setAboutError] = useState<HumanizedError>()
 	const [checkingUpdates, setCheckingUpdates] = useState(false)
@@ -181,13 +182,7 @@ export function SettingsPage() {
 									variant="ghost"
 									icon={RotateCcw}
 									disabled={resetting}
-									onClick={() => {
-										setResetting(true)
-										void apply(async () => {
-											await resetConfig()
-											toast(t('配置已重置'), RotateCcw)
-										}).finally(() => setResetting(false))
-									}}
+									onClick={() => setResetConfirm(true)}
 								>
 									{t('重置配置')}
 								</Button>
@@ -201,6 +196,27 @@ export function SettingsPage() {
 								{formatPath(config.configError.path, home)}
 							</span>
 						</Details>
+						<ConfirmDialog
+							open={resetConfirm}
+							title={t('重置配置')}
+							message={t(
+								'重置将清空全部供应商、角色分配、写手预设与高级设置，界面语言和默认工程位置也会恢复默认。无法读取的旧配置文件会保留 .bak 备份，之后可以手动找回。',
+							)}
+							confirmLabel={t('重置配置')}
+							danger
+							busy={resetting}
+							onCancel={() => setResetConfirm(false)}
+							onConfirm={() => {
+								setResetting(true)
+								void apply(async () => {
+									await resetConfig()
+									toast(t('配置已重置'), RotateCcw)
+								}).finally(() => {
+									setResetting(false)
+									setResetConfirm(false)
+								})
+							}}
+						/>
 					</div>
 				) : (
 					<>

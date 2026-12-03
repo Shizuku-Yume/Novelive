@@ -275,6 +275,14 @@ export async function installProjection(app: ElectronApplication) {
 						})
 						break
 					}
+					// The production page mounts ModelPreflightNotice, which calls
+					// config.preflight on entry. The projection models a fully working
+					// setup, so every role resolves clean and the banner stays hidden —
+					// the preflight wire shape is validated end-to-end in
+					// m0-settings.spec.ts against the real backend.
+					case 'config.preflight':
+						respond({ roles: [], ok: true })
+						break
 					case 'config.get':
 						port1.postMessage({
 							...base,

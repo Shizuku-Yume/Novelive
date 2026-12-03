@@ -20,7 +20,6 @@ import {
 import { createReplayFetch } from '../../replay/index.js'
 import { recordTextUsage } from '../../usage'
 import { SpendBudgetError } from '../../usage/spend'
-import { textUsageSlots } from '../../usage/text-slots'
 import {
 	classify,
 	descriptions,
@@ -364,7 +363,7 @@ export function createTextStream(
 					result.usage.cacheWrite >
 				0
 			)
-				recordTextUsage(model.id, result.usage, textUsageSlots.get(model))
+				recordTextUsage(model.id, result.usage, undefined, model)
 			usage = usage ? sumUsage(usage, result.usage) : result.usage
 			const empty =
 				(result.stopReason === 'stop' || result.stopReason === 'length') &&

@@ -1,6 +1,3 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { Agent } from '@earendil-works/pi-agent-core'
 import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
 import {
@@ -252,10 +249,10 @@ describe('M0 text model adapter', () => {
 		).toBeNull()
 		expect(() =>
 			buildTextModel({ ...options, model: 'offline-private' }),
-		).toThrow(/context window/)
+		).toThrow('invalid_config:problem=missing_context:role=-:slot=-')
 		expect(() =>
 			buildTextModel({ ...options, baseUrl: 'file:///tmp/key' }),
-		).toThrow(/endpoint/)
+		).toThrow('invalid_config:problem=missing_url:role=-:slot=-')
 		expect(buildTextModel({ ...options, compat: 'qwen' }).compat).toMatchObject(
 			{ maxTokensField: 'max_tokens' },
 		)

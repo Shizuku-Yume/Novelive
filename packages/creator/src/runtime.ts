@@ -23,7 +23,12 @@ import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
 import { registerModelCommands } from './runtime-models'
-import { listUsage } from './usage'
+import {
+	clearUsageRecordedListener,
+	listUsage,
+	setUsageRecordedListener,
+	workSpend,
+} from './usage'
 import { projectSpend, type RunBudget } from './usage/spend'
 
 export type CreatorRuntimeOptions = {
@@ -343,6 +348,49 @@ export function createCreatorRuntime(
 		sendEvent?.({ type: 'event', generation, envelope })
 	}
 
+	// usage.recorded is app-scoped and debounced: recording rows are the
+	// source of truth and arrive in bursts during production, so the runtime
+	// coalesces each work's burst into one event carrying the newest row
+	// timestamp after a short quiet window. Consumers refetch — the event
+	// itself carries no rows.
+	const usageFlushMs = 2_000
+	const usagePending = new Map<string, { at: number; timer: NodeJS.Timeout }>()
+	function flushUsage(workId: string) {
+		const pending = usagePending.get(workId)
+		if (!pending) return
+		clearTimeout(pending.timer)
+		usagePending.delete(workId)
+		publish({
+			scope: 'app',
+			scopeId: 'app',
+			seq: 0,
+			at: new Date().toISOString(),
+			event: {
+				type: 'usage.recorded',
+				payload: { workId, at: pending.at },
+			},
+		})
+	}
+	// The subscription fans out process-wide (recording happens deep in the
+	// pipeline with no runtime handle): every live runtime receives every
+	// row and decides for itself whether to publish — this one no-ops once
+	// closing, and shutdown detaches exactly its own listener, so
+	// overlapping runtimes can never strip each other's subscription.
+	const usageListener = ({ workId, at }: { workId: string; at: number }) => {
+		if (closing) return
+		const pending = usagePending.get(workId)
+		if (pending) {
+			pending.at = Math.max(pending.at, at)
+			clearTimeout(pending.timer)
+			pending.timer = setTimeout(() => flushUsage(workId), usageFlushMs)
+		} else {
+			usagePending.set(workId, {
+				at,
+				timer: setTimeout(() => flushUsage(workId), usageFlushMs),
+			})
+		}
+	}
+	setUsageRecordedListener(usageListener)
 	async function openChat(workId: string) {
 		await sweepDone
 		const project = await openBibleProject(dataDir, workId)
@@ -475,10 +523,14 @@ export function createCreatorRuntime(
 	}
 
 	registry.register('config.get', () => config.get())
+	registry.register('config.preflight', () => config.preflight())
 	registry.register('library.list', async () =>
 		(await import('./project/library')).listLibrary(dataDir),
 	)
-	registry.register('usage.list', () => listUsage(dataDir))
+	registry.register('usage.list', (input) => listUsage(dataDir, input))
+	registry.register('usage.workSpend', ({ workId }) =>
+		workSpend(dataDir, workId),
+	)
 	registry.register('bible.get', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
 		return await getBible(project, input)
@@ -679,6 +731,13 @@ export function createCreatorRuntime(
 	async function shutdownRuntime() {
 		sendEvent = undefined
 		closing = true
+		// Detach before draining so in-flight model calls recording during
+		// shutdown can never publish into a closing transport; pending
+		// debounce timers die with their work's burst unreported — the rows
+		// themselves are already durable in project.db.
+		clearUsageRecordedListener(usageListener)
+		for (const pending of usagePending.values()) clearTimeout(pending.timer)
+		usagePending.clear()
 		await Promise.allSettled([
 			production?.then((session) => session.close()),
 			...[...chats.values()].map(async (opening) => {

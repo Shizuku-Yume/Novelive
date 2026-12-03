@@ -14,6 +14,7 @@ import {
 	str,
 	union,
 } from '@earendil-works/pi-schema'
+import { preflightResultSchema } from '../config/preflight'
 import {
 	configErrorSchema,
 	configUpdateSchema,
@@ -25,7 +26,7 @@ import { agentTraceCommands } from './agent-trace'
 import { chatCommands } from './chat'
 import { editorCommands } from './editor'
 import { importErrorCodes } from './errors'
-import { chatMessageEventSchema } from './events'
+import { chatMessageEventSchema, usageRecordedEventSchema } from './events'
 import { importCommands } from './import'
 import type { DesktopProgressApi } from './player-progress'
 import {
@@ -37,6 +38,19 @@ import {
 import { projectErrorCodes } from './project'
 import type { DesktopShareApi } from './share'
 
+export {
+	chatRoleResolutions,
+	formatInvalidConfigMessage,
+	InvalidConfigError,
+	type InvalidConfigProblem,
+	type PreflightProblem,
+	type PreflightProblemKind,
+	type PreflightResult,
+	type PreflightRole,
+	type PreflightSlot,
+	parseInvalidConfigMessage,
+	preflightProblemKinds,
+} from '../config/preflight'
 export {
 	type ImportRegexError,
 	type ImportRegexResult,
@@ -94,6 +108,7 @@ const envelope = obj({
 		productionSnapshotEventSchema,
 		productionQueueEventSchema,
 		productionChapterRecordEventSchema,
+		usageRecordedEventSchema,
 	]),
 })
 const error = obj({
@@ -163,6 +178,7 @@ export const commands = {
 	'config.update': { input: configUpdateSchema, output: maskedConfigSchema },
 	'config.reset': { input: empty, output: maskedConfigSchema },
 	'config.migrateLegacyProviders': { input: empty, output: maskedConfigSchema },
+	'config.preflight': { input: empty, output: preflightResultSchema },
 	'model.suggestCatalogCapabilities': {
 		input: textCatalogSchema,
 		output: nullable(

@@ -5,8 +5,13 @@ import {
 	getBuiltinProviders,
 } from '@earendil-works/pi-ai/providers/all'
 import type { MaskedConfig } from '../../config/index.js'
-import { textUsageSlots } from '../../usage/text-slots'
-import { TextModelError } from './errors.js'
+import { connectionProblems, InvalidConfigError } from '../../config/preflight'
+import {
+	inheritUsageIdentity,
+	textUsageSlots,
+	usagePricing,
+	usageRoles,
+} from '../../usage/text-slots'
 import { zeroCost } from './usage.js'
 
 type Settings = MaskedConfig['models']['fast']
@@ -75,38 +80,44 @@ export function catalogCapabilities(
 }
 
 export function buildTextModel(config: TextConnection): Model<Format> {
+	// Structured invalid-config problems (CFG-5): the first violation the
+	// connection carries is thrown with the machine problem kind plus the
+	// usage slot the connection was resolved for (when known), so the UI can
+	// name the broken role in the creator's language. No English sentences.
+	const entry = catalogModel(config)
+	const catalogContext = entry?.contextWindow
+	const problems = connectionProblems({
+		baseUrl: config.baseUrl,
+		model: config.model,
+		apiKey: config.apiKey,
+		contextWindow:
+			config.contextWindow ??
+			(catalogContext !== undefined && catalogContext > 0
+				? catalogContext
+				: null),
+	})
+	if (problems.length) {
+		// 角色身份随解析后的连接对象携带（config 层在用前 stamp）；裸 slot
+		// 是次一级信息。都没有时仍抛结构化 problem，只是深链精度下降。
+		const identity = usageRoles.get(config)
+		const slot = identity?.slot ?? textUsageSlots.get(config)
+		throw new InvalidConfigError({
+			problem: problems[0],
+			...(identity ? { role: identity.role } : {}),
+			...(slot ? { slot } : {}),
+		})
+	}
 	let url: URL
 	try {
 		url = new URL(config.baseUrl)
 	} catch (error) {
 		// `new URL` throws only TypeError for an unparsable input; anything else
-		// is a real bug and propagates.
+		// is a real bug and propagates. Unreachable in practice: the structured
+		// check above already rejected unparsable endpoints.
 		if (!(error instanceof TypeError)) throw error
-		throw new TextModelError(
-			'invalid_config',
-			'Enter a valid model endpoint URL',
-		)
+		throw new InvalidConfigError({ problem: 'missing_url' })
 	}
-	if (
-		!['http:', 'https:'].includes(url.protocol) ||
-		url.username ||
-		url.password ||
-		!config.model.trim() ||
-		!config.apiKey.trim()
-	) {
-		throw new TextModelError(
-			'invalid_config',
-			'Enter a model, API key, and HTTP(S) endpoint',
-		)
-	}
-	const entry = catalogModel(config)
 	const contextWindow = config.contextWindow ?? entry?.contextWindow
-	if (contextWindow === undefined || !Number.isSafeInteger(contextWindow)) {
-		throw new TextModelError(
-			'invalid_config',
-			'Enter the model context window in tokens',
-		)
-	}
 	const provider = config.compat === 'auto' ? 'custom' : vendor(config)
 	// Relay and custom endpoints inherit the catalog compat of the configured
 	// wire format (strict mode, thinking format, token field); requiring a
@@ -164,8 +175,19 @@ export function buildTextModel(config: TextConnection): Model<Format> {
 		),
 		compat,
 	}
-	const slot = textUsageSlots.get(config)
-	if (slot) textUsageSlots.set(model, slot)
+	inheritUsageIdentity(config, model)
+	// A catalog entry with all-zero rates is the unpriced fallback `zeroCost`
+	// in everything but object identity — treat both the same: without a real
+	// rate card the usage rows are honestly unpriced, and a reported zero cost
+	// is noise rather than information.
+	usagePricing.set(
+		model,
+		entry !== undefined &&
+			(entry.cost.input !== 0 ||
+				entry.cost.output !== 0 ||
+				entry.cost.cacheRead !== 0 ||
+				entry.cost.cacheWrite !== 0),
+	)
 	return model
 }
 

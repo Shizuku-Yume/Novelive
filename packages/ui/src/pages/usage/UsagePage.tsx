@@ -1,4 +1,7 @@
-import type { CommandOutput } from '@novelive/creator/contract'
+import {
+	type CommandOutput,
+	usageRecordedEvent,
+} from '@novelive/creator/contract'
 import { ArrowUpRight, BarChart3, FileText, Image, Wallet } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Card, SectionLabel } from '../../components/Card'
@@ -22,6 +25,7 @@ import { type BarTip, UsageChart } from './UsageChart'
 import styles from './UsagePage.module.css'
 import {
 	all,
+	connectionKey,
 	dayOf,
 	type Granularity,
 	phaseLabel,
@@ -78,11 +82,19 @@ export function UsagePage() {
 			load()
 			loadTitles()
 		})
+		// 制作在后台烧模型时页面跟着走：行落库后创作端发
+		// usage.recorded（已在后端按 ~2s 合并突发），这里收到就重取，
+		// 不需要手动刷新。事件不含行数据，重取走的还是 usage.list。
+		const offUsage = window.novelive.on('event', (envelope) => {
+			if (envelope.scope === 'app' && usageRecordedEvent.check(envelope.event))
+				load()
+		})
 		load()
 		loadTitles()
 		return () => {
 			active = false
 			off()
+			offUsage()
 			cancelCurrent?.()
 		}
 	}, [])
@@ -111,7 +123,7 @@ export function UsagePage() {
 		return (
 			(!workId || record.link.workId === workId) &&
 			(!phase || record.phase === phase) &&
-			(!model || record.model === model) &&
+			(!model || connectionKey(record) === model) &&
 			(!from || period >= from) &&
 			(!to || period <= to)
 		)
@@ -128,9 +140,10 @@ export function UsagePage() {
 		const rows = byPeriod.get(period)
 		if (rows) rows.push(record)
 		else byPeriod.set(period, [record])
-		const modelRows = byModel.get(record.model)
+		const key = connectionKey(record)
+		const modelRows = byModel.get(key)
 		if (modelRows) modelRows.push(record)
-		else byModel.set(record.model, [record])
+		else byModel.set(key, [record])
 		let work = byWork.get(record.link.workId)
 		if (!work) {
 			work = { records: [], phases: new Map() }
@@ -318,7 +331,7 @@ export function UsagePage() {
 							/>
 							<CompactSelect
 								aria-label={t('模型')}
-								options={selectOptions((r) => r.model, t('全部模型'))}
+								options={selectOptions(connectionKey, t('全部模型'))}
 								value={model}
 								onChange={setModel}
 							/>

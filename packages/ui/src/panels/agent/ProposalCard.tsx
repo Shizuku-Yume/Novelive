@@ -1,8 +1,9 @@
-import type { RewriteProposal } from '@novelive/creator/contract'
+import type { ChatJob, RewriteProposal } from '@novelive/creator/contract'
 import {
 	Ban,
 	BookOpen,
 	Check,
+	CircleAlert,
 	FilePenLine,
 	Image as ImageIcon,
 	Languages,
@@ -10,11 +11,12 @@ import {
 	RotateCcw,
 	ScrollText,
 	SlidersHorizontal,
+	Square,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '../../components/Button'
 import { Chip } from '../../components/Card'
-import { Checkbox, ConfirmDialog } from '../../components/Extended'
+import { Checkbox, ConfirmDialog, Tooltip } from '../../components/Extended'
 import { Details, ErrorNotice } from '../../components/Feedback'
 import { formatAssetLabel } from '../../format/asset'
 import { formatChapterLabel } from '../../format/chapter'
@@ -53,6 +55,32 @@ const proposalIcons = {
 	redoChapter: RotateCcw,
 	resynthesizeVolume: RefreshCw,
 } as const
+
+/** 工作流任务状态行：已确认的重做/重新综合卡在面板里持续可见进度与结局。 */
+function jobStateText(
+	job: ChatJob,
+	progress: string | undefined,
+): { tone?: 'error'; icon: 'check' | 'alert' | 'stop' | 'run'; text: string } {
+	if (job.status === 'pending')
+		return {
+			icon: 'run',
+			text: progress ? t('进行中 · {{progress}}', { progress }) : t('进行中'),
+		}
+	if (job.status === 'done')
+		return { icon: 'check', text: job.summary?.trim() || t('已完成') }
+	if (job.status === 'failed')
+		return {
+			tone: 'error',
+			icon: 'alert',
+			text: job.summary?.trim() || t('工作流失败'),
+		}
+	if (job.status === 'stopped')
+		return { icon: 'stop', text: t('已停止，不再追踪这次工作流的结果') }
+	return {
+		icon: 'stop',
+		text: job.summary?.trim() || t('已取消'),
+	}
+}
 
 /* ---- 确认卡 ---- */
 function patchSummary(proposal: Proposal): { lines: string[]; note: string } {
@@ -171,6 +199,51 @@ export function ProposalCard({
 		}
 	}
 	const { payload } = current
+	const job = actions.jobs?.[current.id]
+	const workflow =
+		payload.kind === 'redoChapter' || payload.kind === 'resynthesizeVolume'
+	const chapterProgress =
+		job?.status === 'pending' &&
+		payload.kind === 'redoChapter' &&
+		actions.productionChapter
+			? (() => {
+					const chapter = actions.productionChapter(payload.chapterId)
+					if (!chapter) return undefined
+					if (chapter.status === 'producing') {
+						const steps: Record<string, string> = {
+							write: msg('写剧本'),
+							review: msg('审稿'),
+							stage: msg('演出'),
+							draw: msg('出图'),
+						}
+						return t('制作中 · {{step}}', {
+							step: t(steps[chapter.step] ?? chapter.step),
+						})
+					}
+					if (chapter.status === 'waiting') return t('排队等待中')
+					return undefined
+				})()
+			: undefined
+	const jobState = job && workflow ? jobStateText(job, chapterProgress) : null
+	const stopJob = async () => {
+		if (job?.status !== 'pending') return
+		setBusy(true)
+		setError(undefined)
+		try {
+			// redoChapter 的重做已经排进制作队列：先按制作页同款命令停下队列，
+			// 再中止面板侧的结果追踪；重新综合没有制作队列入口，仅中止追踪。
+			if (payload.kind === 'redoChapter' && actions.stopProduction)
+				await actions.stopProduction()
+			if (actions.abortJob) await actions.abortJob(current.id)
+		} catch (failure) {
+			setError({
+				...humanizeError(failure),
+				message: t('无法停止，请重试'),
+			})
+		} finally {
+			setBusy(false)
+		}
+	}
 	const destructive =
 		payload.kind === 'resynthesizeVolume' ||
 		payload.kind === 'redrawImage' ||
@@ -227,14 +300,6 @@ export function ProposalCard({
 										hunkIds: selected,
 									}).promise
 									setRewrite(undefined)
-									window.dispatchEvent(
-										new CustomEvent('novelive:chapter-changed', {
-											detail: {
-												workId: rewrite.workId,
-												chapterId: rewrite.chapterId,
-											},
-										}),
-									)
 								} catch (failure) {
 									setError({
 										...humanizeError(failure),
@@ -333,9 +398,62 @@ export function ProposalCard({
 					{t('内容已经变了，这张卡已过期')}
 				</p>
 			) : current.status === 'approved' ? (
-				<p className={styles.resolution} role="status">
-					<Check aria-hidden="true" size={14} strokeWidth={1.8} /> {t('已确认')}
-				</p>
+				<>
+					<p className={styles.resolution} role="status">
+						<Check aria-hidden="true" size={14} strokeWidth={1.8} />{' '}
+						{t('已确认')}
+					</p>
+					{jobState ? (
+						<p
+							className={styles.resolution}
+							data-tone={jobState.tone}
+							role="status"
+						>
+							{jobState.icon === 'check' ? (
+								<Check aria-hidden="true" size={14} strokeWidth={1.8} />
+							) : jobState.icon === 'alert' ? (
+								<CircleAlert aria-hidden="true" size={14} strokeWidth={1.8} />
+							) : jobState.icon === 'stop' ? (
+								<Ban aria-hidden="true" size={14} strokeWidth={1.8} />
+							) : (
+								<RefreshCw
+									aria-hidden="true"
+									size={14}
+									strokeWidth={1.8}
+									className="ink-shimmer"
+								/>
+							)}{' '}
+							{jobState.text}
+							{job?.status === 'pending' && actions.abortJob ? (
+								// 停止的实际范围按工作流种类如实告知（AG-2 不许含糊）：
+								// 重做章节会停下整部作品在制作队列里的全部排队章节；
+								// 重新综合没有制作侧取消入口，停止只是不再追踪结果，
+								// 已经开始的综合仍会在后台跑完。
+								<Tooltip
+									text={
+										payload.kind === 'redoChapter'
+											? t(
+													'停止这部作品所有排队中的章节制作，并不再追踪这次重做的结果',
+												)
+											: t(
+													'不再追踪这次综合的结果；已经开始的综合会在后台继续完成',
+												)
+									}
+								>
+									<Button
+										size="sm"
+										variant="ghost"
+										icon={Square}
+										disabled={busy}
+										onClick={() => void stopJob()}
+									>
+										{t('停止')}
+									</Button>
+								</Tooltip>
+							) : null}
+						</p>
+					) : null}
+				</>
 			) : current.status === 'rejected' ? (
 				<p className={styles.resolution} role="status">
 					<Ban aria-hidden="true" size={14} strokeWidth={1.8} /> {t('已拒绝')}
@@ -405,7 +523,9 @@ export function ProposalCard({
 					payload.kind === 'redrawImage'
 						? t('会重新画这张图，现有的画面会被替换。')
 						: payload.kind === 'resynthesizeVolume'
-							? t('会重新综合这一卷，已有的综合结果会被覆盖。')
+							? t(
+									'会重新综合这一卷，已有的综合结果会被覆盖，待处理的设定候选也会失效。',
+								)
 							: t('会重做 {{count}} 章已生成的内容。', {
 									count: current.chapterIds.length,
 								})

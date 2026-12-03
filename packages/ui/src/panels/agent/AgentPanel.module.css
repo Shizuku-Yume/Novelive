@@ -342,6 +342,11 @@
 	gap: var(--space-1);
 }
 
+/* 位置失效的 chip：灰显——去掉高亮底色的同时整体降不透明度。 */
+.contextChip[data-stale="true"] {
+	opacity: 0.55;
+}
+
 .contextDetach {
 	display: inline-flex;
 	align-items: center;

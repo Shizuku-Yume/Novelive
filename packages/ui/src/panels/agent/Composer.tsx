@@ -4,10 +4,14 @@ import { Chip } from '../../components/Card'
 import { Tooltip } from '../../components/Extended'
 import { ErrorNotice } from '../../components/Feedback'
 import { OverlayScrollbar } from '../../components/ScrollArea'
-import { type HumanizedError, humanizeError } from '../../format/errors'
+import {
+	type HumanizedError,
+	humanizeError,
+	localizedMessage,
+} from '../../format/errors'
 import { scoped } from '../../i18n'
 import styles from './AgentPanel.module.css'
-import type { Attachment } from './session'
+import { type Attachment, attachmentCountCap, attachmentError } from './session'
 
 const t = scoped('agent')
 
@@ -21,6 +25,7 @@ export function Composer({
 	sessionId,
 	disabled,
 	contextLabel,
+	contextStale,
 	expanded,
 	onExpandedChange,
 	onDetachContext,
@@ -33,11 +38,17 @@ export function Composer({
 	sessionId: string | null
 	disabled: boolean
 	contextLabel?: string | null
+	/** 位置来源已卸载：chip 灰显（不再用生效中的高亮底色）。 */
+	contextStale?: boolean
 	expanded: boolean
 	onExpandedChange(expanded: boolean): void
 	onDetachContext?(): void
 	onAttach(file: File): Promise<Attachment>
-	onSend(text: string, attachmentIds: string[]): Promise<void>
+	onSend(
+		text: string,
+		attachmentIds: string[],
+		attachments: Attachment[],
+	): Promise<void>
 	onStop(): void
 	onPreview(src: string, name: string): void
 }) {
@@ -84,9 +95,18 @@ export function Composer({
 		const images = files.filter((file) => imageTypes.includes(file.type))
 		if (!images.length) return
 		setError(undefined)
+		// 计数按循环内实时长度判断：一次贴入多张时逐张累计，超限即拒。
+		let count = pending.length
 		try {
 			for (const file of images) {
+				if (count >= attachmentCountCap)
+					throw attachmentError(
+						t('一次最多附带 {{count}} 张图片。', {
+							count: attachmentCountCap,
+						}),
+					)
 				const attachment = await onAttach(file)
+				count += 1
 				setPending((list) => [
 					...list,
 					{ attachment, url: URL.createObjectURL(file) },
@@ -94,7 +114,16 @@ export function Composer({
 			}
 		} catch (cause) {
 			const humanized = humanizeError(cause)
-			setError({ ...humanized, message: t('无法添加图片，请重试') })
+			// 附件尺寸/数量错误的文案本身就是创作者可读的一句话，
+			// 优先作为正文；其余错误照旧走 humanize 的通用措辞。
+			const readable = localizedMessage(cause)
+			setError({
+				...(humanized.hint ? { hint: humanized.hint } : {}),
+				...(readable === undefined && humanized.detail
+					? { detail: humanized.detail }
+					: {}),
+				message: readable ?? humanized.message,
+			})
 		}
 	}
 	const remove = (id: string) =>
@@ -112,6 +141,7 @@ export function Composer({
 			await onSend(
 				trimmed,
 				pending.map((item) => item.attachment.id),
+				pending.map((item) => item.attachment),
 			)
 			for (const item of pending) URL.revokeObjectURL(item.url)
 			setPending([])
@@ -233,8 +263,11 @@ export function Composer({
 		<div className={styles.composer} data-expanded={expanded}>
 			{contextLabel && (
 				<div className={styles.contextRow}>
-					<Chip active>
-						<span className={styles.contextChip}>
+					<Chip active={!contextStale}>
+						<span
+							className={styles.contextChip}
+							data-stale={contextStale || undefined}
+						>
 							{t('附带：{{context}}', { context: contextLabel })}
 							{onDetachContext && (
 								<button

@@ -1,4 +1,4 @@
-import type { CommandOutput } from '@novelive/creator/contract'
+import type { ChatJob, CommandOutput } from '@novelive/creator/contract'
 import type { AssetLabelInfo } from '../../format/asset'
 import type { Part } from './session'
 import type { ToolDisplayContext } from './tool-display'
@@ -21,6 +21,16 @@ export interface ProposalActions {
 	entryNames?: Readonly<Record<string, string>>
 	/** 素材标签查找表，见 format/asset.ts（可选） */
 	assetInfo?: AssetLabelInfo
+	/** 会话内工作流任务状态（proposalId 键）；确认卡据此渲染进行中/完成/失败与停止。 */
+	jobs?: Readonly<Record<string, ChatJob>>
+	/** 制作快照里的章节状态查找，用于 redoChapter 卡的实时进度（可选）。 */
+	productionChapter?(
+		chapterId: string,
+	): CommandOutput<'production.get'>['chapters'][number] | undefined
+	/** 中止工作流观察（chat.abortJob）：停止注入与跟踪，制作侧排队任务需在制作页停止。 */
+	abortJob?(proposalId: string): Promise<void>
+	/** 制作页同款停止（production.stop）：redoChapter 类任务的制作侧中止。 */
+	stopProduction?(): Promise<void>
 	resolve(
 		proposal: Proposal,
 		decision: { kind: 'approve' } | { kind: 'reject'; reason?: string },

@@ -2,14 +2,16 @@ import { type CommandOutput, commandError } from '@novelive/creator/contract'
 import {
 	AlertTriangle,
 	ArrowLeft,
+	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
 	CircleCheck,
 	CircleX,
 	Clock,
+	Copy,
 	XCircle,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
 	Button,
 	CompactSelect,
@@ -20,6 +22,7 @@ import {
 	LoadingState,
 	Spinner,
 } from '../../components'
+import { formatAssetLabel } from '../../format/asset'
 import { formatChapterLabelFor } from '../../format/chapter'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { i18n, msg, scoped } from '../../i18n'
@@ -32,19 +35,25 @@ type RunSummary = RunListOutput['runs'][number]
 type RunDetailOutput = Extract<CommandOutput<'agentTrace.run'>, { found: true }>
 type TraceEvent = RunDetailOutput['events'][number]
 
-/** Agent 运行阶段的本地化展示名；journal 里的阶段集合是开放的，查不到时退回原文。 */
-const stageName: Record<string, string> = {
+/**
+ * Agent 运行阶段的本地化展示名。键必须覆盖 journal 里出现的每一个
+ * 阶段字面量（packages/creator 里 `stage: '<literal>'` 的全集，由
+ * ui-trace-panel 测试对照真实枚举守护，新阶段绝不许以原文泄漏）。
+ */
+export const stageName: Record<string, string> = {
 	preview: msg('全书预览'),
 	synthesis: msg('综合'),
-	chat: msg('对话'),
-	writing: msg('写'),
+	'import-screening': msg('插图筛选'),
+	write: msg('写剧本'),
 	review: msg('审稿'),
-	art: msg('演出'),
 	stage: msg('演出'),
 	draw: msg('出图'),
+	chat: msg('对话'),
+	pick: msg('候选挑选'),
 }
+// 未登记的阶段名绝不以原文泄漏：退回一个通用的本地化标签。
 const stageLabel = (stage: string) =>
-	stageName[stage] ? t(stageName[stage]) : stage
+	stageName[stage] ? t(stageName[stage]) : t('其他阶段')
 
 /** 结局展示：面向创作者的状态词，绝不出现内部码。 */
 const outcomeMeta: Record<
@@ -89,23 +98,89 @@ function formatTime(at: number): string {
 	}).format(date)
 }
 
+/** 相对时间：刚发生的运行按分钟/小时/天近似，超出两天退回绝对日期。 */
+export function formatRelativeTime(at: number): string {
+	const diff = Date.now() - at
+	if (diff < 0 || diff > 2 * 86400000) return formatTime(at)
+	if (diff < 60000) return t('刚刚')
+	if (diff < 3600000)
+		return t('{{count}} 分钟前', { count: Math.floor(diff / 60000) })
+	if (diff < 86400000)
+		return t('{{count}} 小时前', { count: Math.floor(diff / 3600000) })
+	return t('{{count}} 天前', { count: Math.floor(diff / 86400000) })
+}
+
+/** 运行耗时：秒以下精度无意义，长运行按 分/小时 粗粒度近似。 */
+export function formatDuration(
+	startedAt: number,
+	endedAt: number | null,
+): string {
+	if (!endedAt || endedAt < startedAt) return ''
+	const ms = endedAt - startedAt
+	if (ms < 1000) return t('不到 1 秒')
+	if (ms < 60000) return t('{{count}} 秒', { count: Math.round(ms / 1000) })
+	if (ms < 3600000)
+		return t('{{count}} 分钟', { count: Math.round(ms / 60000) })
+	// 分钟四舍五入到 60 时必须进位到小时，否则会渲染出「1 小时 60 分钟」。
+	const totalMinutes = Math.round(ms / 60000)
+	return t('{{hours}} 小时 {{minutes}} 分钟', {
+		hours: Math.floor(totalMinutes / 60),
+		minutes: totalMinutes % 60,
+	})
+}
+
 function formatTokens(value: number): string {
 	return new Intl.NumberFormat(i18n.language).format(value)
 }
 
-/** 一次 run 的摘要卡：阶段、结局、轮次/工具/用量数字；点开看事件与详情。 */
-function RunCard({ run, onOpen }: { run: RunSummary; onOpen(): void }) {
+/** 场景 id → 创作者可读的场景序号；解析不了就舍弃这一段，绝不渲染原始 id。 */
+function sceneOrdinal(sceneId: string): string {
+	const match = /(\d+)(?:\D*)$/.exec(sceneId)
+	return match ? t('场景 {{index}}', { index: Number(match[1]) }) : ''
+}
+
+/** 一次 run 的摘要卡：阶段、归属（章节/场景/素材）、结局、耗时与用量；点开看事件与详情。 */
+function RunCard({
+	run,
+	chapters,
+	onOpen,
+}: {
+	run: RunSummary
+	chapters: readonly { chapterId: string; title?: string }[]
+	onOpen(): void
+}) {
+	const scope: string[] = []
+	if (run.chapterId) scope.push(formatChapterLabelFor(chapters, run.chapterId))
+	if (run.sceneId) {
+		const scene = sceneOrdinal(run.sceneId)
+		if (scene) scope.push(scene)
+	}
+	if (run.assetId) scope.push(formatAssetLabel(run.assetId))
+	const duration = formatDuration(run.startedAt, run.endedAt)
 	return (
 		<li>
 			<button type="button" className={styles.runCard} onClick={onOpen}>
 				<div className={styles.runHead}>
 					<span className={styles.runStage}>{stageLabel(run.stage)}</span>
+					{scope.length > 0 ? (
+						<span className={styles.runScope}>{scope.join(' · ')}</span>
+					) : null}
+					{run.parentRunId ? (
+						<span className={styles.runChip}>{t('子任务')}</span>
+					) : null}
+					{run.reusedFromRunId ? (
+						<span className={styles.runChip}>{t('复用结果')}</span>
+					) : null}
 					<OutcomeMark status={run.status} />
 				</div>
 				<div className={styles.runMeta}>
-					<time dateTime={new Date(run.startedAt).toISOString()}>
-						{formatTime(run.startedAt)}
+					<time
+						dateTime={new Date(run.startedAt).toISOString()}
+						title={formatTime(run.startedAt)}
+					>
+						{formatRelativeTime(run.startedAt)}
 					</time>
+					{duration ? <span>{duration}</span> : null}
 					<span>
 						{t('提示词 v{{version}}', { version: run.promptVersion })}
 					</span>
@@ -280,15 +355,21 @@ function Stat({ label, value }: { label: string; value: string }) {
 function RunDetail({
 	workId,
 	runId,
+	chapters,
 	onBack,
 }: {
 	workId: string
 	runId: string
+	chapters: readonly { chapterId: string; title?: string }[]
 	onBack(): void
 }) {
 	const [detail, setDetail] = useState<RunDetailOutput | undefined>()
 	const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
 	const [failure, setFailure] = useState<HumanizedError>()
+	const [copied, setCopied] = useState(false)
+	const [retrying, setRetrying] = useState(false)
+	const [retried, setRetried] = useState(false)
+	const [actionFailure, setActionFailure] = useState<HumanizedError>()
 
 	useEffect(() => {
 		let active = true
@@ -336,6 +417,50 @@ function RunDetail({
 			? { unresolved: detail.unresolved }
 			: {}),
 	}
+	const duration = formatDuration(summary.startedAt, summary.endedAt)
+	// 重跑只对章节级流水线阶段（写/审/演出/出图）有意义：后端唯一的
+	// 阶段级重跑入口是整章 production.retryChapter，且只对失败的章节开放；
+	// 准备阶段（预览/综合/筛选）没有对应命令——不再摆出误导性的重跑暗示。
+	const chapterStages: Record<string, true> = {
+		write: true,
+		review: true,
+		stage: true,
+		draw: true,
+	}
+	const canRetry =
+		summary.chapterId !== null &&
+		chapterStages[summary.stage] === true &&
+		(summary.status === 'escalated' || summary.status === 'interrupted')
+	const scope: string[] = []
+	if (summary.chapterId)
+		scope.push(formatChapterLabelFor(chapters, summary.chapterId))
+	if (summary.sceneId) {
+		const scene = sceneOrdinal(summary.sceneId)
+		if (scene) scope.push(scene)
+	}
+	if (summary.assetId) scope.push(formatAssetLabel(summary.assetId))
+	const detailJson = JSON.stringify(
+		{
+			runId: summary.runId,
+			workflowId: summary.workflowId,
+			parentRunId: summary.parentRunId,
+			reusedFromRunId: summary.reusedFromRunId,
+			scopeKey: summary.scopeKey,
+			promptId: summary.promptId,
+			promptVersion: summary.promptVersion,
+			model: summary.model,
+			role: summary.role,
+			...(summary.reason ? { reason: summary.reason } : {}),
+			...raw,
+			events: detail.events.map((event) => ({
+				seq: event.seq,
+				kind: event.kind,
+				payload: event.payload,
+			})),
+		},
+		null,
+		2,
+	)
 	return (
 		<div>
 			<div className={styles.detailHead}>
@@ -348,6 +473,9 @@ function RunDetail({
 				</h3>
 				<OutcomeMark status={summary.status} />
 			</div>
+			{scope.length > 0 ? (
+				<p className={styles.detailScope}>{scope.join(' · ')}</p>
+			) : null}
 			<dl className={styles.statGrid}>
 				<Stat label={t('轮次')} value={formatTokens(stats.turns)} />
 				<Stat label={t('工具调用')} value={formatTokens(stats.toolCalls)} />
@@ -355,6 +483,8 @@ function RunDetail({
 					label={t('校验退回')}
 					value={formatTokens(stats.verifyRejections)}
 				/>
+				{duration ? <Stat label={t('耗时')} value={duration} /> : null}
+				<Stat label={t('开始时间')} value={formatTime(summary.startedAt)} />
 				{usage ? (
 					<>
 						<Stat label={t('输入 token')} value={formatTokens(usage.input)} />
@@ -373,6 +503,72 @@ function RunDetail({
 					<Stat label={t('重试次数')} value={formatTokens(stats.retries)} />
 				) : null}
 			</dl>
+			<div className={styles.detailActions}>
+				<Button
+					variant="ghost"
+					size="sm"
+					icon={Copy}
+					onClick={() => {
+						void navigator.clipboard
+							.writeText(detailJson)
+							.then(() => setCopied(true))
+					}}
+				>
+					{copied ? t('已复制') : t('复制详情')}
+				</Button>
+				{canRetry && summary.chapterId ? (
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={retrying || retried}
+						onClick={() => {
+							if (!summary.chapterId) return
+							const chapterId = summary.chapterId
+							setRetrying(true)
+							setActionFailure(undefined)
+							// TR-4：「已重新排队」只在后端确实把章节重新排队之后才能亮出。
+							// 制作队列与追踪记录可能脱节（任务早已重跑成功、制作已停止），
+							// 先用 production.get 核对章节还在失败状态；后端 retryChapter
+							// 对不在 needs_attention 的章节也会如实报错，双重防线。
+							void window.novelive
+								.call('production.get', { workId })
+								.promise.then((snapshotOutput) => {
+									const chapter = snapshotOutput.chapters.find(
+										(item) => item.chapterId === chapterId,
+									)
+									if (chapter?.status !== 'waiting' || !chapter.issue)
+										throw {
+											code: 'invalid_config',
+											message: t('这一章不在可重跑状态，请刷新后再试'),
+											localized: true,
+										}
+									return window.novelive.call('production.retryChapter', {
+										workId,
+										chapterId,
+									}).promise
+								})
+								.then(
+									() => {
+										setRetried(true)
+										setRetrying(false)
+									},
+									(cause: unknown) => {
+										setActionFailure(humanizeError(cause))
+										setRetrying(false)
+									},
+								)
+						}}
+					>
+						{retried ? t('已重新排队') : t('重跑这一章')}
+					</Button>
+				) : null}
+			</div>
+			{actionFailure ? (
+				<ErrorNotice
+					message={t('无法重跑，请重试。')}
+					detail={actionFailure.detail ?? actionFailure.message}
+				/>
+			) : null}
 			{summary.unresolvedCount > 0 ? (
 				<p className={styles.notice} role="status">
 					{t('有 {{count}} 项未通过校验，结果不完整。', {
@@ -380,17 +576,12 @@ function RunDetail({
 					})}
 				</p>
 			) : null}
-			{summary.reason ? (
-				<p className={styles.notice} role="status">
-					{t('未完成任务，可重跑这一阶段。')}
-				</p>
-			) : null}
 			{events.length > 0 ? (
 				<ol className={styles.eventList}>
 					{events.map((event) => (
 						<li className={styles.eventRow} key={event.seq}>
 							<span className={styles.eventKind}>
-								{(eventKindLabel[event.kind] ?? (() => event.kind))()}
+								{(eventKindLabel[event.kind] ?? (() => t('记录')))()}
 							</span>
 							<span className={styles.eventText}>{eventText(event)}</span>
 						</li>
@@ -398,32 +589,57 @@ function RunDetail({
 				</ol>
 			) : null}
 			<Details>
-				<pre className={styles.mono}>
-					{JSON.stringify(
-						{
-							runId: summary.runId,
-							workflowId: summary.workflowId,
-							parentRunId: summary.parentRunId,
-							reusedFromRunId: summary.reusedFromRunId,
-							scopeKey: summary.scopeKey,
-							promptId: summary.promptId,
-							promptVersion: summary.promptVersion,
-							model: summary.model,
-							role: summary.role,
-							...(summary.reason ? { reason: summary.reason } : {}),
-							...raw,
-							events: detail.events.map((event) => ({
-								seq: event.seq,
-								kind: event.kind,
-								payload: event.payload,
-							})),
-						},
-						null,
-						2,
-					)}
-				</pre>
+				<pre className={styles.mono}>{detailJson}</pre>
 			</Details>
 		</div>
+	)
+}
+
+/** 同一逻辑操作（workflowId）的一次折叠分组：多条子运行归一组。 */
+function WorkflowGroup({
+	runs,
+	chapters,
+	onSelect,
+}: {
+	runs: RunSummary[]
+	chapters: readonly { chapterId: string; title?: string }[]
+	onSelect(runId: string): void
+}) {
+	const [open, setOpen] = useState(runs.some((run) => run.status === 'running'))
+	const running = runs.filter((run) => run.status === 'running').length
+	return (
+		<li className={styles.workflowGroup}>
+			<button
+				type="button"
+				className={styles.workflowHead}
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+			>
+				<ChevronDown
+					className="nl-chevron"
+					data-open={open}
+					size={14}
+					strokeWidth={1.8}
+					aria-hidden="true"
+				/>
+				<span>
+					{t('{{count}} 次相关运行', { count: runs.length })}
+					{running > 0 ? t('（{{count}} 个进行中）', { count: running }) : ''}
+				</span>
+			</button>
+			{open ? (
+				<ul className={styles.runList}>
+					{runs.map((run) => (
+						<RunCard
+							key={run.runId}
+							run={run}
+							chapters={chapters}
+							onOpen={() => onSelect(run.runId)}
+						/>
+					))}
+				</ul>
+			) : null}
+		</li>
 	)
 }
 
@@ -431,11 +647,13 @@ function RunList({
 	workId,
 	chapterId,
 	stage,
+	chapters,
 	onSelect,
 }: {
 	workId: string
 	chapterId?: string
 	stage?: string
+	chapters: readonly { chapterId: string; title?: string }[]
 	onSelect(runId: string): void
 }) {
 	const [page, setPage] = useState(0)
@@ -443,32 +661,66 @@ function RunList({
 	const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
 	const [failure, setFailure] = useState<HumanizedError>()
 
+	const reload = useRef(0)
+	const query = useCallback(
+		(background: boolean) => {
+			const generation = ++reload.current
+			if (!background) setState('loading')
+			const request = window.novelive.call('agentTrace.runs', {
+				workId,
+				...(chapterId ? { chapterId } : {}),
+				...(stage ? { stage } : {}),
+				page,
+			})
+			void request.promise.then(
+				(result) => {
+					if (reload.current !== generation) return
+					setData(result)
+					setState('ready')
+				},
+				(cause: unknown) => {
+					if (reload.current !== generation) return
+					if (background) return
+					setFailure(humanizeError(cause))
+					setState('failed')
+				},
+			)
+			return request
+		},
+		[workId, chapterId, stage, page],
+	)
+
 	useEffect(() => {
-		let active = true
-		setState('loading')
-		const request = window.novelive.call('agentTrace.runs', {
-			workId,
-			...(chapterId ? { chapterId } : {}),
-			...(stage ? { stage } : {}),
-			page,
+		const request = query(false)
+		return () => request.cancel()
+	}, [query])
+
+	// 制作快照事件意味着后台运行在推进：跟着刷新一次；
+	// 列表里还有进行中的运行时兜底每 4 秒拉一次。调度器一次状态迁移
+	// 连发多个快照事件，用尾沿定时器合并——突发期内只补一次查询，
+	// 而不是叠出一串相同的 IPC。
+	const hasRunning = data?.runs.some((run) => run.status === 'running') ?? false
+	useEffect(() => {
+		let timer: number | undefined
+		const off = window.novelive.on('event', (envelope) => {
+			if (envelope.scope !== 'work' || envelope.scopeId !== workId) return
+			if (envelope.event.type !== 'production.snapshot') return
+			if (timer !== undefined) return
+			timer = window.setTimeout(() => {
+				timer = undefined
+				query(true)
+			}, 300)
 		})
-		void request.promise.then(
-			(result) => {
-				if (!active) return
-				setData(result)
-				setState('ready')
-			},
-			(cause: unknown) => {
-				if (!active) return
-				setFailure(humanizeError(cause))
-				setState('failed')
-			},
-		)
 		return () => {
-			active = false
-			request.cancel()
+			off()
+			if (timer !== undefined) window.clearTimeout(timer)
 		}
-	}, [workId, chapterId, stage, page])
+	}, [workId, query])
+	useEffect(() => {
+		if (!hasRunning) return
+		const timer = window.setInterval(() => query(true), 4000)
+		return () => window.clearInterval(timer)
+	}, [hasRunning, query])
 
 	if (state === 'loading' && !data)
 		return <LoadingState text={t('正在读取运行记录…')} />
@@ -488,16 +740,40 @@ function RunList({
 			/>
 		)
 
+	// 同一 workflowId 的多次运行归为一组折叠卡；单运行的组直接铺平，
+	// 组次序按最新一条运行保持在列表里的位置。
+	const groups: { workflowId: string; runs: RunSummary[] }[] = []
+	const byWorkflow = new Map<string, RunSummary[]>()
+	for (const run of data.runs) {
+		const bucket = byWorkflow.get(run.workflowId)
+		if (bucket) bucket.push(run)
+		else {
+			const created = [run]
+			byWorkflow.set(run.workflowId, created)
+			groups.push({ workflowId: run.workflowId, runs: created })
+		}
+	}
+
 	return (
 		<div>
 			<ul className={styles.runList}>
-				{data.runs.map((run) => (
-					<RunCard
-						key={run.runId}
-						run={run}
-						onOpen={() => onSelect(run.runId)}
-					/>
-				))}
+				{groups.map((group) =>
+					group.runs.length === 1 ? (
+						<RunCard
+							key={group.runs[0].runId}
+							run={group.runs[0]}
+							chapters={chapters}
+							onOpen={() => onSelect(group.runs[0].runId)}
+						/>
+					) : (
+						<WorkflowGroup
+							key={group.workflowId}
+							runs={group.runs}
+							chapters={chapters}
+							onSelect={onSelect}
+						/>
+					),
+				)}
 			</ul>
 			{data.total > data.pageSize ? (
 				<div className={styles.pager}>
@@ -642,6 +918,7 @@ export function TracePanel({
 							<RunDetail
 								workId={workId}
 								runId={runId}
+								chapters={chapters}
 								onBack={() => setRunId(null)}
 							/>
 						) : (
@@ -650,6 +927,7 @@ export function TracePanel({
 								workId={workId}
 								chapterId={selectedChapter || undefined}
 								stage={stage || undefined}
+								chapters={chapters}
 								onSelect={setRunId}
 							/>
 						)}

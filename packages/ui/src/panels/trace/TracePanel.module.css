@@ -41,9 +41,12 @@
 .runHead {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: var(--space-3);
+	gap: var(--space-2);
 	min-width: 0;
+}
+
+.runHead > :last-child {
+	margin-inline-start: auto;
 }
 
 .runStage {
@@ -189,4 +192,59 @@
 .notice {
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-13);
+}
+
+/* 工作流分组与运行归属：子任务/复用 chip、章节·场景·素材归属行 */
+.runScope {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.runChip {
+	flex-shrink: 0;
+	padding: 0 var(--space-2);
+	border-radius: var(--radius-full);
+	background: var(--color-surface-container);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	line-height: 1.8;
+}
+
+.workflowGroup {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.workflowHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-1);
+	border: none;
+	background: none;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	cursor: pointer;
+	text-align: start;
+}
+
+.workflowHead:hover {
+	color: var(--color-on-surface);
+}
+
+.detailScope {
+	margin: 0 0 var(--space-2);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.detailActions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin: var(--space-2) 0;
 }

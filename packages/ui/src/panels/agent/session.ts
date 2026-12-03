@@ -1,4 +1,5 @@
 import type {
+	ChatJob,
 	CommandInput,
 	CommandOutput,
 	EventEnvelope,
@@ -18,6 +19,29 @@ export type ChatSession = Snapshot['session']
 export type Entry = Snapshot['entries'][number]
 export type Message = Extract<Entry, { kind: 'message' }>
 export type EntryNames = Readonly<Record<string, string>>
+export type { ChatJob }
+/** 附件上限：超出尺寸的贴图会让一次普通提问烧掉巨量 token，直接拒绝。 */
+export const attachmentSizeCap = 20 * 1024 * 1024
+export const attachmentCountCap = 4
+const base64Chunk = 32 * 1024
+
+/** 分块编码，避免逐字节字符串拼接的平方级内存占用。 */
+export function base64Encode(bytes: Uint8Array): string {
+	let binary = ''
+	for (let offset = 0; offset < bytes.length; offset += base64Chunk)
+		binary += String.fromCharCode(
+			...bytes.subarray(offset, offset + base64Chunk),
+		)
+	return btoa(binary)
+}
+
+/** 附件过大 / 过多的创作者可读错误：命令错误形状，humanizeError 直接取用。 */
+export function attachmentError(message: string) {
+	return Object.assign(new Error(message), {
+		code: 'invalid_config',
+		localized: true,
+	})
+}
 export type ChapterOrder = Readonly<Record<string, number>>
 
 function collectEntryNames(
@@ -60,6 +84,8 @@ type MessageEvent = {
 	status: 'streaming' | 'done' | 'cancelled' | 'failed'
 	/** 组织者自动起标题后，末次事件携带新标题，面板据此刷新会话列表 */
 	title?: string
+	/** 后台注入回合（工作流结果汇报）随事件带来的父级用户行 */
+	user?: Message
 }
 
 /** 从某个末端向上走到根，返回根在前的一条分支 */
@@ -91,30 +117,58 @@ export function headWithin(snapshot: Snapshot, entryId: string) {
 
 export function mergeMessage(snapshot: Snapshot, event: MessageEvent) {
 	const { message } = event
-	const exists = snapshot.entries.some((entry) => entry.id === message.id)
-	const entries = exists
-		? snapshot.entries.map((entry) =>
-				entry.id === message.id ? message : entry,
-			)
-		: [...snapshot.entries, message]
-	const followsHead =
-		snapshot.headId === null ||
-		branchPath(entries, event.headId).some(
-			(entry) => entry.id === snapshot.headId,
+	const upsert = (entries: Entry[], next: Entry) =>
+		entries.some((entry) => entry.id === next.id)
+			? entries.map((entry) => (entry.id === next.id ? next : entry))
+			: [...entries, next]
+	// 乐观回显对齐：助手事件的 parentId 就是真实用户消息 id。事件带来真实
+	// 用户行时直接插入并吃掉本地占位（工作流汇报等后台注入回合全靠这条
+	// 通道——父行若缺失，分支链断在缺口处，整轮汇报在面板里不可见）；
+	// 没带用户行时退回换键行为，等快照读回对齐。
+	const optimistic = snapshot.entries.filter((entry) =>
+		entry.id.startsWith(optimisticPrefix),
+	)
+	const parentId = message.kind === 'message' ? message.parentId : null
+	const rekey =
+		parentId &&
+		optimistic.length === 1 &&
+		!snapshot.entries.some((entry) => entry.id === parentId)
+			? { from: optimistic[0].id, to: parentId }
+			: null
+	let entries = snapshot.entries
+	if (event.user) {
+		entries = upsert(entries, event.user)
+		if (rekey) entries = entries.filter((entry) => entry.id !== rekey.from)
+	} else if (rekey) {
+		entries = entries.map((entry) =>
+			entry.id === rekey.from ? { ...entry, id: rekey.to } : entry,
 		)
+	}
+	entries = upsert(entries, message)
+	const currentHead = rekey
+		? snapshot.headId === rekey.from
+			? rekey.to
+			: snapshot.headId
+		: snapshot.headId
+	const followsHead =
+		currentHead === null ||
+		branchPath(entries, event.headId).some((entry) => entry.id === currentHead)
 	return {
 		...snapshot,
 		entries,
-		headId: followsHead ? event.headId : snapshot.headId,
+		headId: followsHead ? event.headId : currentHead,
 		headIds: [
-			...snapshot.headIds.filter(
-				(head) => head !== message.parentId && head !== event.headId,
-			),
+			...snapshot.headIds
+				.map((head) => (rekey && head === rekey.from ? rekey.to : head))
+				.filter((head) => head !== message.parentId && head !== event.headId),
 			event.headId,
 		],
 		status: event.status === 'streaming' ? 'streaming' : 'idle',
 	} satisfies Snapshot
 }
+
+/** 乐观回显的本地占位 id 前缀（send 里的 optimistic-）；按会话最多一条。 */
+const optimisticPrefix = 'optimistic-'
 
 /** 发送后读回的快照可能比已到的流式事件旧：保留已经长在新消息之后的内容 */
 function settle(latest: Snapshot | null, next: Snapshot, headId: string) {
@@ -158,6 +212,9 @@ export function useAgentChat(workId: string) {
 	const [assetInfo, setAssetInfo] = useState<AssetLabelInfo>({})
 	const [error, setError] = useState<HumanizedError | undefined>()
 	const [stopped, setStopped] = useState<ReadonlySet<string>>(new Set())
+	const [jobs, setJobs] = useState<Record<string, ChatJob>>({})
+	const [production, setProduction] =
+		useState<CommandOutput<'production.get'>>()
 	const active = useRef<string | null>(null)
 
 	/** UI 事件边界（形态 2）：错误转成创作者可见的一句话，原始细节进折叠的「详细信息」 */
@@ -171,12 +228,20 @@ export function useAgentChat(workId: string) {
 	const open = useCallback(
 		async (sessionId: string, headId?: string) => {
 			active.current = sessionId
-			const next = await call('chat.get', {
-				workId,
-				sessionId,
-				...(headId ? { headId } : {}),
-			})
-			if (active.current === sessionId) setSnapshot(next)
+			const [next, jobList] = await Promise.all([
+				call('chat.get', {
+					workId,
+					sessionId,
+					...(headId ? { headId } : {}),
+				}),
+				call('chat.jobs', { workId, sessionId }),
+			])
+			if (active.current === sessionId) {
+				setSnapshot(next)
+				setJobs(
+					Object.fromEntries(jobList.jobs.map((job) => [job.proposalId, job])),
+				)
+			}
 			return next
 		},
 		[workId],
@@ -201,6 +266,7 @@ export function useAgentChat(workId: string) {
 		void load().catch(fail(t('无法读取会话')))
 		void call('production.get', { workId })
 			.then((production) => {
+				setProduction(production)
 				setChapterTitles(production.chapterTitles ?? {})
 				setChapterOrder(
 					Object.fromEntries(
@@ -237,6 +303,24 @@ export function useAgentChat(workId: string) {
 			})
 			.catch(fail(t('无法读取会话')))
 		const offEvent = window.novelive.on('event', (envelope: EventEnvelope) => {
+			if (
+				envelope.scope === 'work' &&
+				envelope.scopeId === workId &&
+				envelope.event.type === 'production.snapshot'
+			) {
+				setProduction(envelope.event.payload)
+				return
+			}
+			if (envelope.event.type === 'chat.job') {
+				const payload = envelope.event.payload
+				if (payload.workId !== workId) return
+				if (payload.job.sessionId === active.current)
+					setJobs((current) => ({
+						...current,
+						[payload.job.proposalId]: payload.job,
+					}))
+				return
+			}
 			if (envelope.event.type !== 'chat.message') return
 			const payload = envelope.event.payload as MessageEvent
 			if (payload.workId !== workId) return
@@ -257,10 +341,37 @@ export function useAgentChat(workId: string) {
 						: current,
 				)
 			}
-			if (payload.sessionId === active.current)
+			if (payload.sessionId === active.current) {
 				setSnapshot((current) =>
 					current ? mergeMessage(current, payload) : current,
 				)
+				// 父行缺口兜底：助手消息指向一个本地不存在的父行且事件未携带
+				// 用户行时，分支链会断在缺口处（整轮新内容不可见）——按事件头
+				// 重读一次快照补齐。正常路径（事件已带用户行/乐观换键命中）
+				// 不会触发这里。
+				const parentId = payload.message.parentId
+				if (
+					parentId &&
+					!payload.user &&
+					latest.current &&
+					!latest.current.entries.some(
+						(entry) =>
+							entry.id === parentId || entry.id.startsWith(optimisticPrefix),
+					)
+				)
+					void call('chat.get', {
+						workId,
+						sessionId: payload.sessionId,
+						headId: payload.headId,
+					})
+						.then((next) => {
+							if (active.current === payload.sessionId)
+								setSnapshot((current) =>
+									current ? settle(current, next, payload.headId) : current,
+								)
+						})
+						.catch(fail(t('无法读取会话')))
+			}
 		})
 		const offReady = window.novelive.on('creator.ready', () => {
 			void load().catch(fail(t('无法读取会话')))
@@ -302,6 +413,8 @@ export function useAgentChat(workId: string) {
 		volumeTitles,
 		assetInfo,
 		stopped,
+		jobs,
+		production,
 		error,
 		setError,
 		open: (sessionId: string, headId?: string) =>
@@ -323,16 +436,20 @@ export function useAgentChat(workId: string) {
 			await load()
 		},
 		async attach(file: File) {
+			if (file.size > attachmentSizeCap)
+				throw attachmentError(
+					t('图片「{{name}}」太大（超过 20MB），请压缩后再添加。', {
+						name: file.name || t('粘贴的图片'),
+					}),
+				)
 			const { session } = await ensure()
 			const bytes = new Uint8Array(await file.arrayBuffer())
-			let binary = ''
-			for (const byte of bytes) binary += String.fromCharCode(byte)
 			return call('chat.attach', {
 				workId,
 				sessionId: session.sessionId,
 				name: file.name || t('粘贴的图片'),
 				mimeType: file.type as Attachment['mimeType'],
-				base64: btoa(binary),
+				base64: base64Encode(bytes),
 			})
 		},
 		async send(
@@ -340,19 +457,63 @@ export function useAgentChat(workId: string) {
 			attachmentIds: string[],
 			parentId: string | null,
 			position?: Position,
+			attachments?: Attachment[],
 		) {
 			const current = await ensure()
 			const { sessionId } = current.session
-			const { headId } = await call('chat.send', {
-				workId,
-				sessionId,
-				expectedHeadId: current.headId,
+			// 乐观回显：不等两个 IPC 往返，先把我的消息插进本地快照；
+			// 流式事件带着真实 id 到达后由 mergeMessage/settle 对齐，
+			// 失败则回滚快照，文字由输入框恢复（Composer 只在成功后清空）。
+			const optimisticId = `optimistic-${Date.now()}`
+			const optimistic: Entry = {
+				id: optimisticId,
 				parentId,
-				content: text
-					? { text, attachmentIds }
-					: { text: '', attachmentIds: attachmentIds as [string] },
-				...(position ? { position } : {}),
-			})
+				at: new Date().toISOString(),
+				kind: 'message',
+				role: 'user',
+				parts: [
+					...(text ? ([{ type: 'text', text }] as Part[]) : []),
+					...(attachments ?? [])
+						.filter((item) => attachmentIds.includes(item.id))
+						.map((attachment): Part => ({ type: 'image', attachment })),
+				],
+			}
+			const rollback = snapshot
+			if (active.current === sessionId && rollback)
+				setSnapshot({
+					...rollback,
+					entries: [...rollback.entries, optimistic],
+					headId: optimisticId,
+					headIds: rollback.headIds.some((head) => head === parentId)
+						? rollback.headIds.map((head) =>
+								head === parentId ? optimisticId : head,
+							)
+						: [...rollback.headIds, optimisticId],
+				})
+			let headId: string
+			try {
+				const sent = await call('chat.send', {
+					workId,
+					sessionId,
+					expectedHeadId: current.headId,
+					parentId,
+					content: text
+						? { text, attachmentIds }
+						: { text: '', attachmentIds: attachmentIds as [string] },
+					...(position ? { position } : {}),
+				})
+				headId = sent.headId
+			} catch (cause) {
+				if (active.current === sessionId)
+					setSnapshot((latestSnapshot) =>
+						latestSnapshot &&
+						rollback &&
+						latestSnapshot.entries.some((entry) => entry.id === optimisticId)
+							? rollback
+							: latestSnapshot,
+					)
+				throw cause
+			}
 			active.current = sessionId
 			let next: Snapshot
 			try {
@@ -367,7 +528,16 @@ export function useAgentChat(workId: string) {
 				return
 			}
 			if (active.current === sessionId)
-				setSnapshot((latest) => settle(latest, next, headId))
+				setSnapshot((latestSnapshot) => {
+					const settled = settle(latestSnapshot, next, headId)
+					return {
+						...settled,
+						entries: settled.entries.filter(
+							(entry) => entry.id !== optimisticId,
+						),
+						headIds: settled.headIds.filter((head) => head !== optimisticId),
+					}
+				})
 			setSessions((list) =>
 				list?.map((session) =>
 					session.sessionId === sessionId ? next.session : session,

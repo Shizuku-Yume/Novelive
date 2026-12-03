@@ -1,5 +1,7 @@
 import { Ban, CircleAlert, Maximize2 } from 'lucide-react'
 import { Streamdown } from 'streamdown'
+import { ButtonLink, Details } from '../../components/Feedback'
+import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import styles from './MessageView.module.css'
 import { BatchProposalCard, ProposalCard } from './ProposalCard'
@@ -196,30 +198,84 @@ export function MessageParts({
 /**
  * 助手消息的终态行：取消、失败或中断（含创作端崩溃后恢复出来的占位消息）。
  * 与确认卡的 resolution 行同一套样式：小字、可选图标、role="status"。
+ * 失败行带出分类后的原因（humanize 后的创作者文案），原始细节收进
+ * 折叠的「详细信息」；模型配置类原因附设置链接；重试重发父级用户消息。
  */
 export function MessageStatusLine({
 	status,
+	error,
+	onRetry,
 }: {
 	status: NonNullable<Message['status']>
+	error?: Message['error']
+	onRetry?(): void
 }) {
+	// 失败载荷的 code 是模型错误分类（issueKinds 一支），必须走 kind 通道：
+	// code 通道会把 not_found/internal 错配到命令错误的通用文案（「请刷新
+	// 后重试」），模型配置类病因就被抹平了（AG-1）。上下文超长在聊天里
+	// 不按「章节」措辞，单独给会话语境的一句话。
+	const failure = error
+		? error.code === 'context_limit'
+			? {
+					message: t(
+						'会话内容超出了模型一次能处理的长度，请缩短消息或换个话题重新开始。',
+					),
+				}
+			: humanizeError({ kind: error.code })
+		: undefined
+	const detail = error?.detail?.trim() || error?.message.trim() || undefined
+	const modelConfig =
+		error &&
+		(error.code === 'auth' ||
+			error.code === 'not_found' ||
+			error.code === 'invalid_config' ||
+			error.code === 'vision_unsupported')
 	const label =
 		status === 'cancelled'
 			? t('已取消')
 			: status === 'interrupted'
 				? t('回复已中断')
-				: t('失败')
+				: failure
+					? `${t('失败')} · ${failure.message}`
+					: t('失败')
 	return (
-		<p
-			className={styles.resolution}
-			data-tone={status === 'cancelled' ? undefined : 'error'}
-			role="status"
-		>
-			{status === 'cancelled' ? (
-				<Ban aria-hidden="true" size={14} strokeWidth={1.8} />
-			) : (
-				<CircleAlert aria-hidden="true" size={14} strokeWidth={1.8} />
-			)}
-			{label}
-		</p>
+		<div>
+			<p
+				className={styles.resolution}
+				data-tone={status === 'cancelled' ? undefined : 'error'}
+				role="status"
+			>
+				{status === 'cancelled' ? (
+					<Ban aria-hidden="true" size={14} strokeWidth={1.8} />
+				) : (
+					<CircleAlert aria-hidden="true" size={14} strokeWidth={1.8} />
+				)}
+				{label}
+				{(status === 'failed' || status === 'interrupted') && onRetry ? (
+					<button
+						type="button"
+						className={styles.retryButton}
+						onClick={onRetry}
+					>
+						{t('重试')}
+					</button>
+				) : null}
+				{status === 'failed' && modelConfig ? (
+					<ButtonLink variant="ghost" size="sm" to="/settings/models">
+						{t('检查模型设置')}
+					</ButtonLink>
+				) : null}
+			</p>
+			{failure?.hint ? (
+				<p className={styles.resolution} role="status">
+					{failure.hint}
+				</p>
+			) : null}
+			{status === 'failed' && detail ? (
+				<Details>
+					<pre className={styles.code}>{detail}</pre>
+				</Details>
+			) : null}
+		</div>
 	)
 }

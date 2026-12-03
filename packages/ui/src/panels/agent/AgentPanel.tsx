@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, IconButton } from '../../components/Button'
 import { Collapse } from '../../components/Collapse'
 import { ConfirmDialog, Tooltip } from '../../components/Extended'
-import { ErrorNotice } from '../../components/Feedback'
+import { ButtonLink, ErrorNotice } from '../../components/Feedback'
 import { Modal } from '../../components/Modal'
 import { ScrollArea } from '../../components/ScrollArea'
 import { formatChapterLabel } from '../../format/chapter'
@@ -33,6 +33,7 @@ import {
 	SummaryDivider,
 } from './MessageView'
 import {
+	type Attachment,
 	branchPath,
 	type ChatSession,
 	headWithin,
@@ -285,12 +286,18 @@ export function AgentPanel({
 	workId,
 	full,
 	position,
+	positionLive = true,
+	modelMissing = false,
 	onToggleFull,
 	onClose,
 }: {
 	workId: string
 	full: boolean
 	position?: Position
+	/** 位置来源页面（编辑器/设定集）是否还挂着；失活后位置 chip 灰显「位置已失效」。 */
+	positionLive?: boolean
+	/** 主模型角色未分配时输入区换成设置引导（AG-8）。 */
+	modelMissing?: boolean
 	onToggleFull(): void
 	onClose(): void
 }) {
@@ -303,6 +310,7 @@ export function AgentPanel({
 	const [deleting, setDeleting] = useState<ChatSession>()
 	const [composerExpanded, setComposerExpanded] = useState(false)
 	const [detached, setDetached] = useState(false)
+	const positionStale = Boolean(position) && !positionLive
 	const panel = useRef<HTMLElement>(null)
 	const end = useRef<HTMLDivElement>(null)
 	const path = snapshot ? branchPath(snapshot.entries, snapshot.headId) : []
@@ -326,6 +334,25 @@ export function AgentPanel({
 		volumeTitles: chat.volumeTitles,
 		chapterOrder: chat.chapterOrder,
 		assetInfo: chat.assetInfo,
+		jobs: chat.jobs,
+		productionChapter: (chapterId) =>
+			chat.production?.chapters.find(
+				(chapter) => chapter.chapterId === chapterId,
+			),
+		abortJob: (proposalId) => {
+			if (!snapshot) return Promise.resolve()
+			return window.novelive
+				.call('chat.abortJob', {
+					workId,
+					sessionId: snapshot.session.sessionId,
+					proposalId,
+				})
+				.promise.then(() => undefined)
+		},
+		stopProduction: () =>
+			window.novelive
+				.call('production.stop', { workId })
+				.promise.then(() => undefined),
 		resolve: (proposal, decision) => chat.resolve(proposal.id, decision),
 	}
 	const activityOf = (message: Message): Activity =>
@@ -338,7 +365,15 @@ export function AgentPanel({
 		text: string,
 		attachmentIds: string[],
 		parentId: string | null,
-	) => chat.send(text, attachmentIds, parentId, detached ? undefined : position)
+		attachments?: Attachment[],
+	) =>
+		chat.send(
+			text,
+			attachmentIds,
+			parentId,
+			detached || positionStale ? undefined : position,
+			attachments,
+		)
 	const contextLabel = detached
 		? null
 		: contextLabelOf(
@@ -347,6 +382,13 @@ export function AgentPanel({
 				chat.chapterOrder,
 				chat.entryNames,
 			)
+	// 位置来源（编辑器/设定集）卸载后：chip 仍在但灰显失效，
+	// 发送时不再附带——创作者能看见为什么上下文没了。
+	const contextChipLabel = positionStale
+		? contextLabel
+			? `${contextLabel} · ${t('位置已失效')}`
+			: t('位置已失效')
+		: contextLabel
 	const awaiting =
 		streaming && (last?.kind !== 'message' || last.role === 'user')
 
@@ -450,10 +492,22 @@ export function AgentPanel({
 			</Collapse>
 			<ScrollArea className={styles.thread}>
 				<div className={styles.messages}>
-					{chat.loaded && path.length === 0 && (
+					{chat.loaded && path.length === 0 && !modelMissing && (
 						<p className={styles.empty}>
 							{t('和 Novelive Agent 讨论修改，改动都会先给你确认。')}
 						</p>
+					)}
+					{chat.loaded && modelMissing && (
+						<div className={styles.empty}>
+							<p>
+								{t(
+									'先在设置里给主要角色分配模型，Novelive Agent 才能开始工作。',
+								)}
+							</p>
+							<ButtonLink variant="secondary" size="sm" to="/settings/models">
+								{t('前往模型设置')}
+							</ButtonLink>
+						</div>
 					)}
 					{snapshot &&
 						path.map((entry) => {
@@ -517,46 +571,109 @@ export function AgentPanel({
 												}
 											/>
 											{entry.role === 'assistant' && entry.status && (
-												<MessageStatusLine status={entry.status} />
+												<MessageStatusLine
+													status={entry.status}
+													error={entry.error}
+													onRetry={
+														(entry.status === 'failed' ||
+															entry.status === 'interrupted') &&
+														!streaming &&
+														entry.parentId
+															? () => {
+																	// 重试＝把父级用户消息原样重发成新分支，
+																	// 与「编辑后重新发送」同一条分支逻辑。
+																	const parent = snapshot.entries.find(
+																		(candidate) =>
+																			candidate.id === entry.parentId,
+																	)
+																	if (parent?.kind !== 'message') return
+																	const parentText = parent.parts
+																		.map((part) =>
+																			part.type === 'text' ? part.text : '',
+																		)
+																		.join('')
+																	const parentImages = parent.parts.flatMap(
+																		(part) =>
+																			part.type === 'image'
+																				? [part.attachment.id]
+																				: [],
+																	)
+																	guardChat(
+																		chat,
+																		send(
+																			parentText,
+																			parentImages,
+																			parent.parentId,
+																		),
+																		t('无法重新发送，请重试'),
+																	)
+																}
+															: undefined
+													}
+												/>
 											)}
 										</div>
 									)}
 									<div className={styles.messageTools}>
 										{siblings.length > 1 && (
 											<nav className={styles.branches} aria-label={t('分支')}>
-												<button
-													type="button"
-													className={styles.iconButton}
-													aria-label={t('上一个分支')}
-													disabled={index === 0 || streaming}
-													onClick={() => go(-1)}
+												<Tooltip
+													text={
+														streaming
+															? t('回复进行中，稍后再试')
+															: t('上一个分支')
+													}
 												>
-													<ChevronLeft
-														aria-hidden="true"
-														size={14}
-														strokeWidth={1.8}
-													/>
-												</button>
+													<button
+														type="button"
+														className={styles.iconButton}
+														aria-label={t('上一个分支')}
+														disabled={index === 0 || streaming}
+														onClick={() => go(-1)}
+													>
+														<ChevronLeft
+															aria-hidden="true"
+															size={14}
+															strokeWidth={1.8}
+														/>
+													</button>
+												</Tooltip>
 												<span className={styles.caption}>
 													{index + 1}/{siblings.length}
 												</span>
-												<button
-													type="button"
-													className={styles.iconButton}
-													aria-label={t('下一个分支')}
-													disabled={index === siblings.length - 1 || streaming}
-													onClick={() => go(1)}
+												<Tooltip
+													text={
+														streaming
+															? t('回复进行中，稍后再试')
+															: t('下一个分支')
+													}
 												>
-													<ChevronRight
-														aria-hidden="true"
-														size={14}
-														strokeWidth={1.8}
-													/>
-												</button>
+													<button
+														type="button"
+														className={styles.iconButton}
+														aria-label={t('下一个分支')}
+														disabled={
+															index === siblings.length - 1 || streaming
+														}
+														onClick={() => go(1)}
+													>
+														<ChevronRight
+															aria-hidden="true"
+															size={14}
+															strokeWidth={1.8}
+														/>
+													</button>
+												</Tooltip>
 											</nav>
 										)}
 										{entry.role === 'user' && text && editing !== entry.id && (
-											<Tooltip text={t('编辑后重新发送')}>
+											<Tooltip
+												text={
+													streaming
+														? t('回复进行中，稍后再试')
+														: t('编辑后重新发送')
+												}
+											>
 												<button
 													type="button"
 													className={styles.iconButton}
@@ -595,12 +712,15 @@ export function AgentPanel({
 				streaming={streaming ?? false}
 				sessionId={snapshot?.session.sessionId ?? null}
 				disabled={!chat.loaded}
-				contextLabel={contextLabel}
+				contextLabel={contextChipLabel}
+				contextStale={positionStale}
 				expanded={composerExpanded}
 				onExpandedChange={setComposerExpanded}
 				onDetachContext={() => setDetached(true)}
 				onAttach={chat.attach}
-				onSend={(text, ids) => send(text, ids, snapshot?.headId ?? null)}
+				onSend={(text, ids, attachments) =>
+					send(text, ids, snapshot?.headId ?? null, attachments)
+				}
 				onStop={() => guardChat(chat, chat.stop(), t('无法停止，请重试'))}
 				onPreview={(src, name) => setPreview({ src, name })}
 			/>
@@ -609,9 +729,28 @@ export function AgentPanel({
 				title={t('删除会话')}
 				message={
 					deleting
-						? t('删除「{{title}}」后，这个会话里的消息记录都找不回来了。', {
-								title: deleting.title,
-							})
+						? (() => {
+								// chat.jobs 只有当前打开的会话（open 时整体替换），
+								// 删除其他会话时改用 chat.list 投影的 pendingJobs 计数——
+								// 否则有进行中工作流的非当前会话删除时毫无警示（AG-4）。
+								const running =
+									deleting.sessionId === chat.snapshot?.session.sessionId
+										? Object.values(chat.jobs).filter(
+												(job) =>
+													job.sessionId === deleting.sessionId &&
+													job.status === 'pending',
+											).length
+										: (deleting.pendingJobs ?? 0)
+								return running > 0
+									? t(
+											'删除「{{title}}」后，这个会话里的消息记录都找不回来了。此会话还有进行中的工作流，删除后将不再追踪它们的结果。',
+											{ title: deleting.title },
+										)
+									: t(
+											'删除「{{title}}」后，这个会话里的消息记录都找不回来了。',
+											{ title: deleting.title },
+										)
+							})()
 						: ''
 				}
 				confirmLabel={t('删除')}

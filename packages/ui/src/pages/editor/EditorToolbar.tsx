@@ -146,9 +146,15 @@ export function EditorToolbar({
 					>
 						{t('放弃修改')}
 					</Button>
-					<Button disabled={!dirty || busy} onClick={onSave}>
-						{t('保存当前句')}
-					</Button>
+					<Tooltip text={t('保存修改（Ctrl/⌘+S）')}>
+						<Button
+							variant="primary"
+							disabled={!dirty || busy}
+							onClick={onSave}
+						>
+							{t('保存')}
+						</Button>
+					</Tooltip>
 				</div>
 			)}
 		</div>

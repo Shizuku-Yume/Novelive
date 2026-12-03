@@ -1418,3 +1418,115 @@
 		animation: none;
 	}
 }
+
+/* ---- ED-7 版本对比视图 ---- */
+
+.editor-compare-note {
+	margin: 0 0 var(--space-3);
+	color: var(--color-outline);
+	font-size: var(--text-13);
+	line-height: 1.6;
+}
+
+.editor-compare-shell {
+	position: relative;
+}
+
+.editor-compare-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: var(--space-3);
+	max-height: 50vh;
+	overflow-y: auto;
+}
+
+.editor-compare-column {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.editor-compare-head {
+	position: sticky;
+	top: 0;
+	padding: 4px 8px;
+	background: var(--color-surface);
+	font-size: var(--text-12);
+	font-weight: 600;
+	z-index: 1;
+}
+
+.editor-compare-line {
+	padding: 3px 8px;
+	border-radius: var(--radius-sm);
+	font-size: var(--text-12);
+	line-height: 1.6;
+	min-height: 1.6em;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.editor-compare-line[data-changed] {
+	background: color-mix(in srgb, var(--color-warning) 12%, transparent);
+}
+
+.editor-compare-raw {
+	color: var(--color-outline);
+	font-family: var(--font-mono, monospace);
+	font-size: var(--text-11);
+}
+
+/* ---- ED-10 历史差异 ---- */
+
+.editor-history-diff {
+	grid-column: 1 / -1;
+	margin-top: var(--space-1);
+	border-radius: var(--radius-sm);
+	overflow: hidden;
+	font-size: var(--text-12);
+}
+
+.editor-history-diff-line {
+	display: block;
+	padding: 2px 8px;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.editor-history-diff-line[data-side="before"] {
+	color: var(--color-error);
+	background: color-mix(in srgb, var(--color-error) 8%, transparent);
+}
+
+.editor-history-diff-line[data-side="after"] {
+	color: var(--color-success);
+	background: color-mix(in srgb, var(--color-success) 8%, transparent);
+}
+
+.editor-history-images {
+	grid-column: 1 / -1;
+	display: flex;
+	gap: var(--space-2);
+	margin-top: var(--space-1);
+}
+
+.editor-history-thumb {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-width: 45%;
+}
+
+.editor-history-thumb img {
+	width: 100%;
+	border-radius: var(--radius-sm);
+	object-fit: cover;
+}
+
+.editor-history-thumb-label {
+	font-size: var(--text-11);
+	color: var(--color-outline);
+	text-align: center;
+}

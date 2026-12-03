@@ -1,7 +1,11 @@
-import { BookOpen, FileText } from 'lucide-react'
+import { BookOpen, FileText, Hammer } from 'lucide-react'
+import { Button } from '../../components/Button'
+import { Banner } from '../../components/Extended'
 import { ErrorNotice, LoadingState } from '../../components/Feedback'
-import { EmptyState, Page } from '../../components/Page'
+import { Modal } from '../../components/Modal'
+import { EmptyState, Page, PageAction } from '../../components/Page'
 import { scoped } from '../../i18n'
+import { CompareModal } from './CompareModal'
 import { EditorMain } from './EditorMain'
 import { EditorModals } from './EditorModals'
 import { EditorSubtitle } from './EditorSubtitle'
@@ -30,6 +34,11 @@ export function EditorPage() {
 		rewriting,
 	} = editor
 
+	// 制作中只读守卫（ED-2）：锁定期间一切写入入口按 busy 处理——
+	// 保存/撤销/重做/重写/标记确认全部不可用，预览与浏览不受影响。
+	const locked = editor.productionLock !== null
+	const editBusy = busy || locked
+
 	const alert = error ? (
 		<ErrorNotice
 			className="editor-error"
@@ -51,7 +60,7 @@ export function EditorPage() {
 						chapterId={chapterId}
 						chapters={editor.chapters}
 						sceneIndex={editor.sceneIndex}
-						busy={busy}
+						busy={editBusy}
 						dirty={dirty}
 						onChooseChapter={editor.chooseChapter}
 						onChooseScene={editor.chooseScene}
@@ -67,7 +76,7 @@ export function EditorPage() {
 					redoStackCount={editor.redoStack.length}
 					dirty={dirty}
 					pendingRefresh={editor.pendingRefresh}
-					busy={busy}
+					busy={editBusy}
 					onToggleSource={() => editor.setSource((v) => !v)}
 					onStartPreview={() => {
 						editor.previewStartLineRef.current = editor.line
@@ -89,7 +98,24 @@ export function EditorPage() {
 			}
 		>
 			<div className="editor-workbench" aria-busy={busy}>
-				{error && !rewriting && alert}
+				{error && !rewriting && error.code !== 'unpublished' && alert}
+				{error?.code === 'unpublished' && !opening ? (
+					<EmptyState
+						icon={Hammer}
+						text={t('本章尚未制作完成')}
+						title={t('还没有可以编辑的内容')}
+						actions={
+							<PageAction icon={Hammer} to={`/work/${id}/production`}>
+								{t('前往制作状态页')}
+							</PageAction>
+						}
+					/>
+				) : null}
+				{editor.productionLock && opening ? (
+					<Banner kind="warning" className="editor-production-lock">
+						{editor.productionLock.reason}
+					</Banner>
+				) : null}
 				{!opening &&
 					!error &&
 					(workChapters !== undefined &&
@@ -102,16 +128,76 @@ export function EditorPage() {
 				{opening && (
 					<>
 						{chapter && (
-							<MarkBannerList
-								chapter={chapter}
-								target={editor.target}
-								workId={id}
-								editorId={opening.editorId}
-								disabled={busy || dirty}
-								run={editor.run}
-								accept={editor.accept}
-								setOpening={editor.setOpening}
-							/>
+							<>
+								<MarkBannerList
+									chapter={chapter}
+									target={editor.target}
+									workId={id}
+									editorId={opening.editorId}
+									disabled={editBusy || dirty}
+									run={editor.run}
+									accept={editor.accept}
+									setOpening={editor.setOpening}
+								/>
+								{editor.pendingRewrites.map((row) => (
+									<Banner
+										key={row.pendingId}
+										kind="info"
+										className="editor-pending-rewrite"
+										action={
+											<>
+												<Button
+													size="sm"
+													variant="secondary"
+													onClick={() => editor.viewPendingRewrite(row)}
+												>
+													{t('查看')}
+												</Button>
+												<Button
+													size="sm"
+													variant="ghost"
+													onClick={() => editor.discardPendingRewrite(row)}
+												>
+													{t('丢弃')}
+												</Button>
+											</>
+										}
+									>
+										{t('有一份未处理的重写结果（{{count}} 处改动）', {
+											count: row.hunks,
+										})}
+									</Banner>
+								))}
+								{editor.pendingCandidates.map((row) => (
+									<Banner
+										key={row.pendingId}
+										kind="info"
+										className="editor-pending-candidates"
+										action={
+											<>
+												<Button
+													size="sm"
+													variant="secondary"
+													onClick={() => editor.setPendingPicker(row)}
+												>
+													{t('查看')}
+												</Button>
+												<Button
+													size="sm"
+													variant="ghost"
+													onClick={() => editor.discardPendingCandidates(row)}
+												>
+													{t('丢弃')}
+												</Button>
+											</>
+										}
+									>
+										{t('有一组未处理的候选图（{{count}} 张）', {
+											count: row.candidates.length,
+										})}
+									</Banner>
+								))}
+							</>
 						)}
 						{!scene ? (
 							<EmptyState icon={FileText} text={t('本章还没有剧本')} />
@@ -135,7 +221,7 @@ export function EditorPage() {
 									playing={editor.preview > 0}
 									paused={editor.paused}
 									regenerating={editor.regeneratingTarget}
-									busy={busy}
+									busy={editBusy}
 									dirty={dirty}
 									line={editor.line}
 									activePortraitId={editor.activePortraitId}
@@ -190,6 +276,9 @@ export function EditorPage() {
 									setLine={editor.setLine}
 									undo={editor.undo}
 									updateSentence={editor.updateSentence}
+									insertSentence={editor.insertSentence}
+									deleteSentence={editor.deleteSentence}
+									moveSentence={editor.moveSentence}
 									onSave={() => void editor.run(editor.save)}
 									discard={editor.discard}
 									handleAskAgent={editor.handleAskAgent}
@@ -206,7 +295,7 @@ export function EditorPage() {
 								chapterId={chapterId}
 								currentChapterIndex={editor.currentChapterIndex}
 								target={editor.target}
-								busy={busy}
+								busy={editBusy}
 								dirty={dirty}
 								rewriting={rewriting}
 								error={error}
@@ -221,6 +310,8 @@ export function EditorPage() {
 								sourceAskParagraph={editor.sourceAskParagraph}
 								sourceAskInstruction={editor.sourceAskInstruction}
 								rewriteRequest={editor.rewriteRequest}
+								rewriteCall={editor.rewriteCall}
+								rewriteProgress={editor.rewriteProgress}
 								run={editor.run}
 								undo={editor.undo}
 								setOpening={editor.setOpening}
@@ -239,6 +330,96 @@ export function EditorPage() {
 								applyRewrite={editor.applyRewrite}
 								closeRewrite={editor.closeRewrite}
 							/>
+						)}
+						{opening.settings && (
+							<CompareModal
+								compare={editor.compare}
+								customMarks={opening.settings.customMarks}
+								onClose={() => editor.setCompare(undefined)}
+								onResolve={(choice) =>
+									editor.compare &&
+									editor.resolveCompare(editor.compare, choice)
+								}
+							/>
+						)}
+						{editor.pendingPicker && (
+							<Modal
+								open
+								title={t('挑选新的版本')}
+								onClose={() => editor.setPendingPicker(null)}
+								width={560}
+							>
+								<p className="regenerate-picker-note">
+									{t('不挑选也没关系：候选会保留，之后还能回来处理。')}
+								</p>
+								<section
+									className="editor-candidates-grid"
+									aria-label={t('候选图片')}
+								>
+									{editor.pendingPicker.candidates.map((candidate, index) => (
+										<button
+											type="button"
+											className="editor-candidate-card"
+											key={candidate.id}
+											aria-label={t('选择版本 {{value}}', {
+												value: index + 1,
+											})}
+											onClick={() =>
+												void editor.run(async () => {
+													const row = editor.pendingPicker
+													if (!row) return
+													const { revision } = await window.novelive.call(
+														'editor.imageRevision',
+														{ workId: id, assetId: row.assetId },
+													).promise
+													await window.novelive.call('editor.selectImage', {
+														workId: id,
+														assetId: row.assetId,
+														expectedRevision: revision,
+														candidateId: candidate.id,
+													}).promise
+													editor.resolvePendingCandidates(row)
+													// 与新鲜流程同一套舞台刷新（EditorMain onApplied）：
+													// 装回的素材路径进 registry，舞台立即换图，
+													// 不能等整章重载。
+													const asset = await window.novelive.call(
+														'production.resolveAsset',
+														{ workId: id, assetId: row.assetId },
+													).promise
+													if (asset)
+														editor.setOpening((value) =>
+															value
+																? {
+																		...value,
+																		registry: {
+																			...value.registry,
+																			entries: value.registry.entries.map(
+																				(entry) =>
+																					entry.id === row.assetId
+																						? {
+																								...entry,
+																								path: asset.cachePath,
+																							}
+																						: entry,
+																			),
+																		},
+																	}
+																: value,
+														)
+												})
+											}
+										>
+											<img
+												src={window.novelive.resourceUrl(candidate.cachePath)}
+												alt={t('候选版本 {{value}}', { value: index + 1 })}
+											/>
+											<span className="editor-candidate-badge label-caps label-caps-zh">
+												{t('候选 {{value}}', { value: index + 1 })}
+											</span>
+										</button>
+									))}
+								</section>
+							</Modal>
 						)}
 					</>
 				)}

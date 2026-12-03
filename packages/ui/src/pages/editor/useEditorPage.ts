@@ -1,10 +1,11 @@
-import type { RewriteProposal } from '@novelive/creator/contract'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PendingResult, RewriteProposal } from '@novelive/creator/contract'
+import { commandError } from '@novelive/creator/contract'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useOutletContext, useParams, useSearchParams } from 'react-router-dom'
 import { useToast } from '../../components/Toast'
 import { formatSceneLabel } from '../../format/chapter'
 import { scoped } from '../../i18n'
-import type { EditorPageError } from './page-error'
+import { type EditorPageError, toPageError } from './page-error'
 import { lineExpression, stageSnapshotAtLine } from './scene-assets'
 import {
 	parseSentenceLines,
@@ -12,13 +13,14 @@ import {
 	updateSentenceLine,
 } from './sentence-lines'
 import type { EditorLineEdit, EditorOpening, EditorPageOutlet } from './types'
-import { useEditorActions } from './useEditorActions'
+import { type EditorCompare, useEditorActions } from './useEditorActions'
 import { useEditorAgentSync } from './useEditorAgentSync'
 import { useEditorAssetInfo } from './useEditorAssetInfo'
 import { useEditorChangeListeners } from './useEditorChangeListeners'
 import { useEditorDeepLink } from './useEditorDeepLink'
 import { useEditorOpenSession } from './useEditorOpenSession'
 import { useEditorPreview } from './useEditorPreview'
+import { useEditorProductionLock } from './useEditorProductionLock'
 import { useEditorShortcuts } from './useEditorShortcuts'
 import { useEditorWorkInfo } from './useEditorWorkInfo'
 
@@ -41,6 +43,14 @@ export function useEditorPage() {
 	const [source, setSource] = useState(false)
 	const [rewriteOpen, setRewriteOpen] = useState(false)
 	const rewriteRequest = useRef(0)
+	// 重写运行中的 IPC 句柄：停止/关闭经它取消后端写入（ED-5）。
+	const rewriteCall = useRef<{ cancel(): void } | null>(null)
+	// 重写进度（action.progress）：轮次/tokens/开始时间，无事件时只剩计时。
+	const [rewriteProgress, setRewriteProgress] = useState<{
+		turns: number
+		tokens: number
+		startedAt: string
+	} | null>(null)
 	const [error, setError] = useState<EditorPageError | null>(null)
 	const [busy, setBusy] = useState(false)
 	const [undoLines, setUndoLines] = useState<string[]>([])
@@ -67,14 +77,19 @@ export function useEditorPage() {
 	const [rewriteSourceParagraph, setRewriteSourceParagraph] = useState<
 		{ id: string; text: string } | undefined
 	>()
+	const [compare, setCompare] = useState<EditorCompare | undefined>()
+	// 自己写入的 revision 集合（ED-7/ED-13 竞态修复）：保存/撤销/重写在
+	// 后端提交后触发 chapter.changed 广播，事件可能先于命令响应到达——
+	// 不能把自己刚写的版本当成「外部修改」。accept 时记录，监听器跳过。
+	const selfRevisionsRef = useRef<Set<string>>(new Set())
 	const [sourceAskParagraph, setSourceAskParagraph] = useState<{
 		id: string
 		text: string
 	} | null>(null)
 	const [sourceAskInstruction, setSourceAskInstruction] = useState('')
-	const undoEditsRef = useRef<{ sceneId: string; edit: EditorLineEdit }[]>([])
+	const undoEditsRef = useRef<{ sceneId: string; edit: EditorLineEdit }[][]>([])
 	const [redoStack, setRedoStack] = useState<
-		{ sceneId: string; edit: EditorLineEdit }[]
+		{ sceneId: string; edit: EditorLineEdit }[][]
 	>([])
 	const [editedLineIds, setEditedLineIds] = useState<ReadonlySet<string>>(
 		new Set(),
@@ -95,6 +110,14 @@ export function useEditorPage() {
 	const dirty =
 		!!scene &&
 		draft.replace(/\r\n?/g, '\n') !== scene.nvs.replace(/\r\n?/g, '\n')
+	// dirty 的活镜像：chapter.changed 的快照往返之间创作者可能继续打字，
+	// 监听器在响应落地时必须读到当下的脏状态而不是事件到达时的闭包值。
+	const dirtyRef = useRef(dirty)
+	dirtyRef.current = dirty
+	// 草稿文本的活镜像：创作端重启重开会话时按它恢复未保存的修改。
+	const draftTextRef = useRef(draft)
+	draftTextRef.current = draft
+
 	const sentences = useMemo(() => parseSentenceLines(draft), [draft])
 	const expression = useMemo(
 		() =>
@@ -159,10 +182,9 @@ export function useEditorPage() {
 	})
 
 	function selectSentenceLine(nextLine: number) {
-		if (dirty && nextLine !== line) {
-			setError({ text: t('请先保存或放弃当前修改') })
-			return
-		}
+		// 多行保存（ED-3）：每句的修改都在草稿文本里，切换当前句不丢
+		// 任何内容——两句改完一起保存正是一个批次。只有切场景/章节
+		// （会重载草稿）才要求先保存或放弃。
 		setError(null)
 		setLine(nextLine)
 		setPosition((value) => ({ line: nextLine, key: value.key + 1 }))
@@ -209,7 +231,7 @@ export function useEditorPage() {
 	useEditorChangeListeners({
 		id,
 		chapterId,
-		dirty,
+		dirtyRef,
 		opening,
 		sceneIndex,
 		setPendingRefresh,
@@ -219,6 +241,7 @@ export function useEditorPage() {
 		setUndoLines,
 		setProposal,
 		setPreview,
+		selfRevisionsRef,
 	})
 
 	const stage = useRef<HTMLDivElement>(null)
@@ -231,6 +254,8 @@ export function useEditorPage() {
 		refresh,
 		sceneIdParam,
 		lineIdParam,
+		dirtyRef,
+		draftTextRef,
 		undoEditsRef,
 		setOpening,
 		setError,
@@ -243,6 +268,116 @@ export function useEditorPage() {
 		setLine,
 		setPosition,
 	})
+
+	// 创作端重启后重开编辑会话（IPC-10）：refresh 递增触发 open 流程重跑，
+	// 历史抽屉与素材信息随 opening 一并重建。
+	useEffect(() => {
+		return window.novelive.on('creator.ready', () =>
+			setRefresh((value) => value + 1),
+		)
+	}, [])
+
+	// 重写进度（IPC-01）：writer 运行的 request 事件经 action.progress 流回
+	// 轮次与 tokens；事件只在重写对话框打开且尚无结果时才有意义。
+	const rewritingBusy = rewriteOpen && !proposal
+	useEffect(() => {
+		if (!rewritingBusy) {
+			setRewriteProgress(null)
+			return
+		}
+		setRewriteProgress({
+			turns: 0,
+			tokens: 0,
+			startedAt: new Date().toISOString(),
+		})
+		return window.novelive.on('event', (envelope) => {
+			if (envelope.scope !== 'work' || envelope.scopeId !== id) return
+			if (envelope.event.type !== 'action.progress') return
+			const payload = envelope.event.payload as {
+				kind: string
+				turns: number
+				tokens: number
+				startedAt: string
+			}
+			if (payload.kind !== 'rewrite') return
+			setRewriteProgress({
+				turns: payload.turns,
+				tokens: payload.tokens,
+				startedAt: payload.startedAt,
+			})
+		})
+	}, [rewritingBusy, id])
+
+	// 未处理的长动作结果（IPC-02）：离开页面或关闭对话框时未完成处置的
+	// 重写提案与候选图集留在后端待处理库；回到这一章时重新挂上，
+	// 横幅提供查看/丢弃。候选图集按作品列出，与章节无关。
+	const [pendingRewrites, setPendingRewrites] = useState<
+		Extract<PendingResult, { kind: 'rewrite' }>[]
+	>([])
+	const [pendingCandidates, setPendingCandidates] = useState<
+		Extract<PendingResult, { kind: 'candidates' }>[]
+	>([])
+	// reloadPending 是会话内唯一的待处理库读取入口：章节切换、重写结果
+	// 落地（关闭对话框/运行完成的 done 帧）、应用/丢弃消耗后都经它重取，
+	// 横幅永远反映后端真实库存而不是渲染瞬间的一次性快照。
+	const pendingGeneration = useRef(0)
+	const reloadPending = useCallback(() => {
+		const generation = ++pendingGeneration.current
+		if (!chapterId) {
+			setPendingRewrites([])
+			setPendingCandidates([])
+			return
+		}
+		const currentChapter = chapterId
+		void window.novelive
+			.call('editor.pendingResults', { workId: id, chapterId: currentChapter })
+			.promise.then(
+				({ results }) => {
+					if (generation !== pendingGeneration.current) return
+					setPendingRewrites(
+						results.filter(
+							(row): row is Extract<PendingResult, { kind: 'rewrite' }> =>
+								row.kind === 'rewrite',
+						),
+					)
+					setPendingCandidates(
+						results.filter(
+							(row): row is Extract<PendingResult, { kind: 'candidates' }> =>
+								row.kind === 'candidates',
+						),
+					)
+				},
+				(failure) => {
+					// 列表失败不等于「没有待处理」，但也不是致命错误：横幅保持现状。
+					if (commandError.check(failure) && failure.code === 'cancelled')
+						return
+				},
+			)
+	}, [id, chapterId])
+
+	useEffect(() => {
+		setPendingRewrites([])
+		setPendingCandidates([])
+		reloadPending()
+	}, [reloadPending])
+
+	// 跨导航完成的运行（IPC-02）：重写/重绘在路上完成时后端落库 pending
+	// 并发出 action.progress 的 done 帧——在这里把它变成横幅刷新。
+	useEffect(() => {
+		return window.novelive.on('event', (envelope) => {
+			if (envelope.scope !== 'work' || envelope.scopeId !== id) return
+			if (envelope.event.type !== 'action.progress') return
+			const payload = envelope.event.payload as { kind: string; done?: boolean }
+			if (
+				(payload.kind === 'rewrite' || payload.kind === 'regenerate') &&
+				payload.done
+			)
+				reloadPending()
+		})
+	}, [id, reloadPending])
+
+	// 制作中守卫（ED-2）：打开的章节在重做/制作时转入只读提示。
+	const productionLock = useEditorProductionLock({ workId: id, chapterId })
 
 	function stopPreview() {
 		setPreview(0)
@@ -297,6 +432,7 @@ export function useEditorPage() {
 		generateRewrite,
 		applyRewrite,
 		closeRewrite,
+		resolveCompare,
 	} = useEditorActions({
 		id,
 		chapterId,
@@ -316,6 +452,7 @@ export function useEditorPage() {
 		pendingRefresh,
 		rewriteSourceParagraph,
 		rewriteRequest,
+		rewriteCall,
 		undoEditsRef,
 		toast,
 		setOpening,
@@ -331,6 +468,9 @@ export function useEditorPage() {
 		setSelected,
 		setRewriteOpen,
 		setRewriteSourceParagraph,
+		setCompare,
+		selfRevisionsRef,
+		reloadPending,
 	})
 
 	useEditorPreview({
@@ -369,13 +509,16 @@ export function useEditorPage() {
 		rulesOpen,
 		sourceAskOpen: !!sourceAskParagraph,
 		advancedMode,
-		busy,
+		// 制作中锁定（ED-2）与写入在途同等对待：键盘是最后一条写路径，
+		// Ctrl/⌘+S 与撤销/重做在制作期间都必须沉默。
+		busy: busy || productionLock !== null,
 		sentences,
 		line,
 		stopPreview,
 		undo,
 		redo,
 		selectSentenceLine,
+		save: () => void run(save),
 	})
 
 	function updateSentence(
@@ -383,6 +526,63 @@ export function useEditorPage() {
 		patch: { text?: string; displayAs?: string },
 	) {
 		setDraft((current) => updateSentenceLine(current, lineNumber, patch))
+	}
+
+	/**
+	 * 结构编辑（ED-3）都先作用在草稿上：插入/删除/移动只改 draft 文本，
+	 * 保存时由 line-diff 对齐成 insert/delete/move 批次一次落盘。
+	 * 未保存前放弃修改即可整体还原——没有不可逆的破坏性操作。
+	 */
+	function insertSentence(lineNumber: number, position: 'above' | 'below') {
+		setDraft((current) => {
+			const parts = current.split(/\r\n?|\n/)
+			// 新行不带 id：保存时后端分配。缺省旁白行，创作者接着改文本。
+			const at = position === 'above' ? lineNumber - 1 : lineNumber
+			parts.splice(at, 0, ': ')
+			return parts.join('\n')
+		})
+		// 让插入行成为当前行，方便立刻编辑。
+		const targetLine = position === 'above' ? lineNumber : lineNumber + 1
+		setLine(targetLine)
+		setPosition((value) => ({ line: targetLine, key: value.key + 1 }))
+	}
+
+	function deleteSentence(lineNumber: number) {
+		setDraft((current) => {
+			const parts = current.split(/(\r\n?|\n)/)
+			const index = (lineNumber - 1) * 2
+			if (parts[index] === undefined) return current
+			// 连同一个相邻换行删掉，不留空行。
+			if (parts[index + 1] !== undefined) parts.splice(index, 2)
+			else if (parts[index - 1] !== undefined) parts.splice(index - 1, 2)
+			else parts.splice(index, 1)
+			return parts.join('')
+		})
+	}
+
+	function moveSentence(lineNumber: number, direction: 'up' | 'down') {
+		setDraft((current) => {
+			const lines = current.split(/\r\n?|\n/)
+			const index = lineNumber - 1
+			const row = lines[index]
+			if (row === undefined) return current
+			// 跳过空行找到交换目标：上下相邻的 id 句子行。
+			const step = direction === 'up' ? -1 : 1
+			let targetIndex = index + step
+			while (
+				lines[targetIndex] !== undefined &&
+				!(lines[targetIndex] as string).trim()
+			)
+				targetIndex += step
+			if (lines[targetIndex] === undefined) return current
+			lines[index] = lines[targetIndex] as string
+			lines[targetIndex] = row
+			return lines.join('\n')
+		})
+		const nextLine =
+			direction === 'up' ? Math.max(1, lineNumber - 1) : lineNumber + 1
+		setLine(nextLine)
+		setPosition((value) => ({ line: nextLine, key: value.key + 1 }))
 	}
 
 	// 章节清单未返回时先用打开中的章节占位，选择器不闪空。
@@ -417,12 +617,78 @@ export function useEditorPage() {
 
 	const rewriting = rewriteOpen || !!proposal
 
+	// 查看待处理重写：提案装回对话框，沿用同一套用差异/勾选/应用路径。
+	function viewPendingRewrite(
+		row: Extract<PendingResult, { kind: 'rewrite' }>,
+	) {
+		setProposal(row.proposal)
+		setSelected(row.proposal.hunks.map((hunk) => hunk.id))
+		setInstruction(row.instruction)
+		setRewriteSourceParagraph(undefined)
+		setRewriteOpen(true)
+	}
+
+	function discardPendingRewrite(
+		row: Extract<PendingResult, { kind: 'rewrite' }>,
+	) {
+		void (async () => {
+			try {
+				await window.novelive.call('editor.discardPending', {
+					workId: id,
+					pendingId: row.pendingId,
+				}).promise
+				setPendingRewrites((rows) =>
+					rows.filter((item) => item.pendingId !== row.pendingId),
+				)
+			} catch (failure) {
+				if (commandError.check(failure) && failure.code === 'cancelled') return
+				setError(toPageError(failure))
+			}
+		})()
+	}
+
+	// 候选图集的查看在横幅点开一个挑选弹窗；这里只持有打开哪一组的状态，
+	// 挑选本身走 editor.selectImage（选中即消耗整组，落选文件一并清理）。
+	const [pendingPicker, setPendingPicker] = useState<Extract<
+		PendingResult,
+		{ kind: 'candidates' }
+	> | null>(null)
+
+	function discardPendingCandidates(
+		row: Extract<PendingResult, { kind: 'candidates' }>,
+	) {
+		void (async () => {
+			try {
+				await window.novelive.call('editor.discardPending', {
+					workId: id,
+					pendingId: row.pendingId,
+				}).promise
+				setPendingCandidates((rows) =>
+					rows.filter((item) => item.pendingId !== row.pendingId),
+				)
+			} catch (failure) {
+				if (commandError.check(failure) && failure.code === 'cancelled') return
+				setError(toPageError(failure))
+			}
+		})()
+	}
+
+	function resolvePendingCandidates(
+		row: Extract<PendingResult, { kind: 'candidates' }>,
+	) {
+		setPendingCandidates((rows) =>
+			rows.filter((item) => item.pendingId !== row.pendingId),
+		)
+		setPendingPicker(null)
+	}
+
 	return {
 		id,
 		workEyebrow,
 		workChapters,
 		chapterId,
 		chapterIdParam,
+		productionLock,
 		opening,
 		setOpening,
 		chapter,
@@ -439,6 +705,17 @@ export function useEditorPage() {
 		rewriteOpen,
 		setRewriteOpen,
 		rewriteRequest,
+		rewriteCall,
+		rewriteProgress,
+		reloadPending,
+		pendingRewrites,
+		viewPendingRewrite,
+		discardPendingRewrite,
+		pendingCandidates,
+		pendingPicker,
+		setPendingPicker,
+		resolvePendingCandidates,
+		discardPendingCandidates,
 		error,
 		setError,
 		busy,
@@ -499,9 +776,15 @@ export function useEditorPage() {
 		changeExpression,
 		selectSentenceLine,
 		updateSentence,
+		insertSentence,
+		deleteSentence,
+		moveSentence,
 		generateRewrite,
 		applyRewrite,
 		closeRewrite,
+		resolveCompare,
+		compare,
+		setCompare,
 		handleAskAgent,
 		activePortraitId,
 		rewriting,

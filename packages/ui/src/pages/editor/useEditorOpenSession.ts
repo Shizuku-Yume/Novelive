@@ -1,7 +1,7 @@
 import { type RefObject, useEffect } from 'react'
 import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
-import type { EditorPageError } from './page-error'
+import { type EditorPageError, toPageError } from './page-error'
 import type { EditorLineEdit, EditorOpening } from './types'
 
 const t = scoped('editor')
@@ -12,6 +12,8 @@ export function useEditorOpenSession({
 	refresh,
 	sceneIdParam,
 	lineIdParam,
+	dirtyRef,
+	draftTextRef,
 	undoEditsRef,
 	setOpening,
 	setError,
@@ -29,13 +31,15 @@ export function useEditorOpenSession({
 	refresh: number
 	sceneIdParam: string | null
 	lineIdParam: string | null
-	undoEditsRef: RefObject<{ sceneId: string; edit: EditorLineEdit }[]>
+	dirtyRef: { current: boolean }
+	draftTextRef: { current: string }
+	undoEditsRef: RefObject<{ sceneId: string; edit: EditorLineEdit }[][]>
 	setOpening(value: EditorOpening | undefined): void
 	setError(error: EditorPageError | null): void
 	setUndoLines(value: string[]): void
 	setSceneIndex(value: number): void
 	setProposal(value: undefined): void
-	setRedoStack(value: { sceneId: string; edit: EditorLineEdit }[]): void
+	setRedoStack(value: { sceneId: string; edit: EditorLineEdit }[][]): void
 	setEditedLineIds(value: ReadonlySet<string>): void
 	setDraft(value: string): void
 	setLine(value: number): void
@@ -52,6 +56,9 @@ export function useEditorOpenSession({
 		if (!chapterId) return
 		let disposed = false
 		let opened: EditorOpening | undefined
+		// 在重置序列之前抓住当前草稿：创作端重启触发的重开会重建会话，
+		// 但未保存的修改不因此作废。只有真正脏的时候才有东西值得保留。
+		const preservedDraft = dirtyRef.current ? draftTextRef.current : undefined
 		setOpening(undefined)
 		setError(null)
 		setUndoLines([])
@@ -81,6 +88,9 @@ export function useEditorOpenSession({
 					return
 				}
 				setOpening(value)
+				// 跨会话撤销（ED-6）：后端打开时已从历史重建 undo 栈，
+				// 按钮不再是「这次打开内才记得」的黑箱。
+				setUndoLines(value.undoLines ? [...value.undoLines] : [])
 				// Deep link: find target scene from sceneId param
 				const targetSceneIdx = sceneIdParam
 					? Math.max(
@@ -108,20 +118,23 @@ export function useEditorOpenSession({
 					targetLine = firstSentence || 1
 				}
 				setSceneIndex(targetSceneIdx)
-				setDraft(targetNvs)
+				// 创作端重启重开（IPC-10）：重启不使草稿失效——后端按重新加载的
+				// 版本重建会话，保存仍然成立。重开前若有未保存修改，恢复草稿
+				// 文本而不是用旧快照覆盖，创作者一个字也不会丢。
+				setDraft(preservedDraft !== undefined ? preservedDraft : targetNvs)
 				setLine(targetLine)
 				setPosition((prev) => ({ line: targetLine, key: prev.key + 1 }))
 			})
 			.catch((cause) => {
 				if (!disposed) {
-					const humanized = humanizeError(cause)
+					// toPageError 保留后端错误码：unpublished 决定页面是走
+					// 「本章尚未制作完成」空态（带制作页链接）还是通用错误条。
+					const pageError = toPageError(cause)
 					const generic = humanizeError(undefined).message
 					setError({
+						...pageError,
 						text:
-							humanized.message === generic
-								? t('无法打开编辑器')
-								: humanized.message,
-						detail: humanized.detail,
+							pageError.text === generic ? t('无法打开编辑器') : pageError.text,
 					})
 				}
 			})

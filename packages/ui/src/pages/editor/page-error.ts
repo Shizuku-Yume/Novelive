@@ -1,6 +1,6 @@
 import { humanizeError } from '../../format/errors'
 
-export type EditorPageError = { text: string; detail?: string }
+export type EditorPageError = { text: string; detail?: string; code?: string }
 
 /** 编辑器自己拼好的本地化错误：run() 里不再经 humanizeError 改写。 */
 export class LocalizedError extends Error {}
@@ -9,5 +9,16 @@ export class LocalizedError extends Error {}
 export function toPageError(cause: unknown): EditorPageError {
 	if (cause instanceof LocalizedError) return { text: cause.message }
 	const humanized = humanizeError(cause)
-	return { text: humanized.message, detail: humanized.detail }
+	const code =
+		cause &&
+		typeof cause === 'object' &&
+		'code' in cause &&
+		typeof cause.code === 'string'
+			? cause.code
+			: undefined
+	return {
+		text: humanized.message,
+		detail: humanized.detail,
+		...(code ? { code } : {}),
+	}
 }

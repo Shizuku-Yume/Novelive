@@ -1,4 +1,8 @@
-import type { CommandOutput, RewriteProposal } from '@novelive/creator/contract'
+import {
+	type CommandOutput,
+	commandError,
+	type RewriteProposal,
+} from '@novelive/creator/contract'
 import type { RefObject } from 'react'
 import { formatParagraphLabel } from '../../format/chapter'
 import { scoped } from '../../i18n'
@@ -42,6 +46,8 @@ export interface EditorModalsProps {
 	sourceAskParagraph: { id: string; text: string } | null
 	sourceAskInstruction: string
 	rewriteRequest: RefObject<number>
+	rewriteCall: RefObject<{ cancel(): void } | null>
+	rewriteProgress: { turns: number; tokens: number; startedAt: string } | null
 	run(action: () => Promise<void>): Promise<void>
 	undo(): void
 	setOpening(
@@ -92,6 +98,8 @@ export function EditorModals({
 	sourceAskParagraph,
 	sourceAskInstruction,
 	rewriteRequest,
+	rewriteCall,
+	rewriteProgress,
 	run,
 	undo,
 	setOpening,
@@ -179,6 +187,11 @@ export function EditorModals({
 					onGenerate={generateRewrite}
 					onApply={applyRewrite}
 					onClose={closeRewrite}
+					progress={rewriteProgress}
+					onStop={() => {
+						rewriteCall.current?.cancel()
+						rewriteCall.current = null
+					}}
 				/>
 			)}
 			<SourceRewriteModal
@@ -220,17 +233,27 @@ export function EditorModals({
 					if (!target || !targetScene) return
 					void run(async () => {
 						const request = ++rewriteRequest.current
-						const value = await window.novelive.call('editor.rewriteScene', {
+						const call = window.novelive.call('editor.rewriteScene', {
 							workId,
 							chapterId: target.chapterId,
 							sceneId: targetScene.sceneId,
 							expectedRevision: target.expectedRevision,
 							instruction: instructionText,
 							sourceIds: [paragraph.id],
-						}).promise
-						if (request !== rewriteRequest.current) return
-						setProposal(value)
-						setSelected(value.hunks.map((hunk) => hunk.id))
+						})
+						rewriteCall.current = call
+						try {
+							const value = await call.promise
+							if (request !== rewriteRequest.current) return
+							setProposal(value)
+							setSelected(value.hunks.map((hunk) => hunk.id))
+						} catch (failure) {
+							if (commandError.check(failure) && failure.code === 'cancelled')
+								return
+							throw failure
+						} finally {
+							if (rewriteCall.current === call) rewriteCall.current = null
+						}
 					})
 				}}
 			/>

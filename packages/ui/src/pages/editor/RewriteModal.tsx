@@ -1,12 +1,13 @@
 import type { RewriteProposal } from '@novelive/creator/contract'
 import type { WorkSettings } from '@novelive/format/model'
-import { Check, WandSparkles } from 'lucide-react'
+import { Check, Square, WandSparkles } from 'lucide-react'
 import { Button, Spinner } from '../../components/Button'
 import { Chip } from '../../components/Card'
 import { Checkbox, Skeleton } from '../../components/Extended'
 import { Details, ErrorNotice } from '../../components/Feedback'
 import { TextInput } from '../../components/Form'
 import { Modal } from '../../components/Modal'
+import { ActionProgressLine } from '../../components/regenerate/useRegenerate'
 import { formatParagraphLabel } from '../../format/chapter'
 import { msg, scoped } from '../../i18n'
 import { describeDirective } from './directive-display'
@@ -44,6 +45,10 @@ export interface RewriteModalProps {
 	onGenerate(): void
 	onApply(): void
 	onClose(): void
+	/** 重写进度（action.progress）：生成中显示轮次/tokens/用时。 */
+	progress?: { turns: number; tokens: number; startedAt: string } | null
+	/** 停止：取消在飞行的重写运行（ED-5），仅生成中有意义。 */
+	onStop?(): void
 }
 
 function HunkText({
@@ -101,6 +106,18 @@ function hunkPosition(
 	sceneNvs: string,
 ): string {
 	const sentences = parseSentenceLines(sceneNvs)
+	// 演出指令 hunk 的位置锚是它自己的句子行（directiveBeat）：before 全是
+	// 指令行没有句子 id，afterLineId 对指令 hunk 没有定位意义，只有按
+	// directiveBeat 找到所属的句子才能给出「第 M 句」的位置上下文。
+	// 行尾指令块（directiveBeat null）定位在场景末尾。
+	if (hunk.directiveBeat !== undefined) {
+		if (hunk.directiveBeat === null) return t('场景末尾')
+		const index = sentences.findIndex(
+			(line) => line.lineId === hunk.directiveBeat,
+		)
+		if (index >= 0) return t('第 {{index}} 句', { index: index + 1 })
+		return ''
+	}
 	const firstBefore = hunk.before.length
 		? parseSentenceLines(hunk.before[0])[0]?.lineId
 		: undefined
@@ -136,6 +153,8 @@ export function RewriteModal({
 	onGenerate,
 	onApply,
 	onClose,
+	progress,
+	onStop,
 }: RewriteModalProps) {
 	return (
 		<Modal
@@ -178,15 +197,28 @@ export function RewriteModal({
 									{t('正在按指令重写本场景…')}
 								</span>
 							</div>
+							{progress ? (
+								<ActionProgressLine
+									turns={progress.turns}
+									tokens={progress.tokens}
+									startedAt={progress.startedAt}
+								/>
+							) : null}
 							<Skeleton width="88%" height={14} />
 							<Skeleton width="72%" height={14} />
 							<Skeleton width="94%" height={14} />
 						</div>
 					) : null}
 					<div className="editor-rewrite-actions">
-						<Button variant="ghost" onClick={onClose}>
-							{t('取消重写')}
-						</Button>
+						{loading && onStop ? (
+							<Button variant="secondary" icon={Square} onClick={onStop}>
+								{t('停止')}
+							</Button>
+						) : (
+							<Button variant="ghost" onClick={onClose}>
+								{t('取消重写')}
+							</Button>
+						)}
 						<Button
 							type="submit"
 							variant="primary"
@@ -212,15 +244,21 @@ export function RewriteModal({
 						) : null}
 					</div>
 					{proposal.hunks.map((hunk, hunkIndex) => {
+						// 演出指令差异（ED-4）：directiveBeat 标记的 hunk 只改方向行，
+						// 标题固定为「演出指令」，不按句子类型归类。
+						const directiveHunk = hunk.directiveBeat !== undefined
 						const beforeLines = parseSentenceLines(hunk.before.join('\n'))
 						const firstLine =
 							beforeLines[0] ?? parseSentenceLines(hunk.after.join('\n'))[0]
-						const kindText = firstLine
-							? t(hunkKindLabel[firstLine.kind] ?? msg('文本'))
-							: ''
-						const speaker = firstLine?.speaker
-							? speakerDisplayName(speakerNames, firstLine.speaker)
-							: ''
+						const kindText = directiveHunk
+							? t('演出指令')
+							: firstLine
+								? t(hunkKindLabel[firstLine.kind] ?? msg('文本'))
+								: ''
+						const speaker =
+							!directiveHunk && firstLine?.speaker
+								? speakerDisplayName(speakerNames, firstLine.speaker)
+								: ''
 						const position = hunkPosition(hunk, sceneNvs)
 						return (
 							<div key={hunk.id} className="glass-panel editor-hunk-card">

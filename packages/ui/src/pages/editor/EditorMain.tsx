@@ -78,6 +78,9 @@ export interface EditorMainProps {
 		lineNumber: number,
 		patch: { text?: string; displayAs?: string },
 	): void
+	insertSentence(lineNumber: number, position: 'above' | 'below'): void
+	deleteSentence(lineNumber: number): void
+	moveSentence(lineNumber: number, direction: 'up' | 'down'): void
 	onSave(): void
 	discard(): void
 	handleAskAgent(sentence: SentenceLine): void
@@ -132,6 +135,9 @@ export function EditorMain(props: EditorMainProps) {
 		setLine,
 		undo,
 		updateSentence,
+		insertSentence,
+		deleteSentence,
+		moveSentence,
 		onSave,
 		discard,
 		handleAskAgent,
@@ -244,6 +250,9 @@ export function EditorMain(props: EditorMainProps) {
 				onUndo={undo}
 				onSelectLine={selectSentenceLine}
 				onUpdateLine={updateSentence}
+				onInsertLine={insertSentence}
+				onDeleteLine={deleteSentence}
+				onMoveLine={moveSentence}
 				onSave={onSave}
 				onDiscard={discard}
 				onAskAgent={handleAskAgent}

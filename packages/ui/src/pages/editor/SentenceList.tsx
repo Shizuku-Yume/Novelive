@@ -1,6 +1,8 @@
 import type { WorkSettings } from '@novelive/format/model'
 import {
 	AlignLeft,
+	ArrowDown,
+	ArrowUp,
 	Check,
 	ChevronDown,
 	Clock3,
@@ -11,6 +13,7 @@ import {
 	MessageSquare,
 	MessageSquareText,
 	MoreHorizontal,
+	Plus,
 	Sparkles,
 	Subtitles,
 	Trash2,
@@ -468,12 +471,10 @@ function ActiveSentenceCard({
 					<Button
 						size="sm"
 						variant="primary"
-						disabled={
-							busy || !lineDirty || !sentence.text.trim() || !sentence.lineId
-						}
+						disabled={busy || !lineDirty || !sentence.raw.trim()}
 						onClick={onSave}
 					>
-						{t('保存当前句')}
+						{t('保存')}
 					</Button>
 				</div>
 			)}
@@ -496,6 +497,9 @@ export function SentenceList({
 	expression,
 	onSelectLine,
 	onUpdateLine,
+	onInsertLine,
+	onDeleteLine,
+	onMoveLine,
 	onChangeExpression,
 	onSave,
 	onDiscard,
@@ -519,6 +523,9 @@ export function SentenceList({
 		lineNumber: number,
 		patch: { text?: string; displayAs?: string },
 	) => void
+	onInsertLine?: (lineNumber: number, position: 'above' | 'below') => void
+	onDeleteLine?: (lineNumber: number) => void
+	onMoveLine?: (lineNumber: number, direction: 'up' | 'down') => void
 	onChangeExpression: (nextExpression: string) => void
 	onSave: () => void
 	onDiscard: () => void
@@ -623,20 +630,80 @@ export function SentenceList({
 									)}
 									{lineDirty && <Chip>{t('未保存')}</Chip>}
 								</button>
-								{onAskAgent && (
+								{(onInsertLine || onDeleteLine || onMoveLine) && (
 									<span className="row-actions editor-sentence-row-actions">
-										<Tooltip text={t('问 Agent（带着这句的上下文）')}>
-											<IconButton
-												icon={Sparkles}
-												size={28}
-												iconSize={14}
-												label={t('问 Agent')}
-												disabled={busy}
-												onClick={() => onAskAgent(sentence)}
-											/>
-										</Tooltip>
+										<Dropdown
+											label={t('句子操作')}
+											className="editor-more-marks-trigger nl-btn glass-panel"
+											trigger={
+												<Plus aria-hidden="true" size={14} strokeWidth={1.8} />
+											}
+											items={[
+												{
+													label: t('在上方插入一句'),
+													icon: Plus,
+													disabled: busy || !onInsertLine,
+													onSelect: () =>
+														onInsertLine?.(sentence.lineNumber, 'above'),
+												},
+												{
+													label: t('在下方插入一句'),
+													icon: Plus,
+													disabled: busy || !onInsertLine,
+													onSelect: () =>
+														onInsertLine?.(sentence.lineNumber, 'below'),
+												},
+												{
+													label: t('上移一句'),
+													icon: ArrowUp,
+													disabled: busy || !onMoveLine,
+													onSelect: () =>
+														onMoveLine?.(sentence.lineNumber, 'up'),
+												},
+												{
+													label: t('下移一句'),
+													icon: ArrowDown,
+													disabled: busy || !onMoveLine,
+													onSelect: () =>
+														onMoveLine?.(sentence.lineNumber, 'down'),
+												},
+												{
+													label: t('删除这句'),
+													icon: Trash2,
+													disabled: busy || !onDeleteLine,
+													onSelect: () => onDeleteLine?.(sentence.lineNumber),
+												},
+											]}
+										/>
+										{onAskAgent && (
+											<Tooltip text={t('问 Agent（带着这句的上下文）')}>
+												<IconButton
+													icon={Sparkles}
+													size={28}
+													iconSize={14}
+													label={t('问 Agent')}
+													disabled={busy}
+													onClick={() => onAskAgent(sentence)}
+												/>
+											</Tooltip>
+										)}
 									</span>
 								)}
+								{!(onInsertLine || onDeleteLine || onMoveLine) &&
+									onAskAgent && (
+										<span className="row-actions editor-sentence-row-actions">
+											<Tooltip text={t('问 Agent（带着这句的上下文）')}>
+												<IconButton
+													icon={Sparkles}
+													size={28}
+													iconSize={14}
+													label={t('问 Agent')}
+													disabled={busy}
+													onClick={() => onAskAgent(sentence)}
+												/>
+											</Tooltip>
+										</span>
+									)}
 							</div>
 							<Collapse open={active}>
 								{active && (

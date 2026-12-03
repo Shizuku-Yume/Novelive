@@ -20,6 +20,7 @@ import {
 	speakerDisplayName,
 } from './display'
 import { RichText } from './RichText'
+import { SceneDiff } from './SceneDiff'
 import { parseSentenceLines } from './sentence-lines'
 
 const t = scoped('editor')
@@ -34,6 +35,9 @@ const originLabel: Record<string, string> = {
 const kindLabel: Record<string, string> = {
 	text: msg('文本'),
 	expression: msg('表情'),
+	insert: msg('插入'),
+	delete: msg('删除'),
+	move: msg('移动'),
 	'resolve-mark': msg('标记'),
 	rules: msg('规则'),
 	rewrite: msg('重写'),
@@ -125,8 +129,24 @@ function historyValue(
 ): ReactNode {
 	const value = entry[field]
 	if (value === null || value === undefined) return null
-	if (entry.kind === 'text') {
+	if (
+		entry.kind === 'text' ||
+		entry.kind === 'insert' ||
+		entry.kind === 'delete'
+	) {
 		if (typeof value !== 'string') return null
+		// delete 的载荷是 JSON（原文 + 锚点）；insert 是纯文本行。
+		if (value.startsWith('{')) {
+			const parsed = parseJson(value)
+			if (
+				parsed &&
+				typeof parsed === 'object' &&
+				'text' in parsed &&
+				typeof parsed.text === 'string'
+			)
+				return sentenceValue(parsed.text, context)
+			return null
+		}
 		return sentenceValue(value, context)
 	}
 	if (entry.kind === 'expression') {
@@ -295,12 +315,17 @@ export function EditorPanels({
 	}
 
 	const context: DisplayContext = { speakerNames, customMarks, assetInfo }
-	// 撤销作用在编辑器 undo 栈顶——最新一条还没被回退的创建者文本/表情
-	// 修改。历史按时间倒序，undo 条目与被回退的修改严格嵌套（后进先出），
-	// 所以从头数：每遇到一条 undo 记一个待配对，创建者条目先抵消掉配对的
-	// 那条才是按钮真正回退的目标。按钮只挂在这一条上，其余条目不出现。
+	// 撤销作用在编辑器 undo 栈顶——最新一条还没被回退的创建者行编辑
+	// （文本/表情/插入/删除/移动）。历史按时间倒序，undo 条目与被回退
+	// 的修改严格嵌套（后进先出），所以从头数：每遇到一条 undo 记一个
+	// 待配对，创建者条目先抵消掉配对的那条才是按钮真正回退的目标。
+	// 重写/换图整段替换，不可撤销，不参与配对。
 	const undoable = (entry: HistoryEntry) =>
-		entry.kind === 'text' || entry.kind === 'expression'
+		entry.kind === 'text' ||
+		entry.kind === 'expression' ||
+		entry.kind === 'insert' ||
+		entry.kind === 'delete' ||
+		entry.kind === 'move'
 	let undoTargetId: string | undefined
 	if (canUndo && onUndo) {
 		let reversed = 0
@@ -354,6 +379,29 @@ export function EditorPanels({
 											{formatHistoryTime(entry.at)}
 											{target ? ` · ${target}` : ''}
 										</div>
+										{entry.kind === 'rewrite' &&
+										typeof entry.previous === 'string' &&
+										typeof entry.next === 'string' ? (
+											<SceneDiff
+												before={entry.previous}
+												after={entry.next}
+												customMarks={customMarks}
+												assetInfo={assetInfo}
+											/>
+										) : null}
+										{entry.kind === 'image' ? (
+											<HistoryImages
+												workId={workId}
+												previous={
+													typeof entry.previous === 'string'
+														? entry.previous
+														: null
+												}
+												next={
+													typeof entry.next === 'string' ? entry.next : null
+												}
+											/>
+										) : null}
 										{previous !== null && (
 											<del className="editor-history-old">{previous}</del>
 										)}
@@ -379,7 +427,9 @@ export function EditorPanels({
 						<EmptyState
 							icon={History}
 							title={t('还没有修改')}
-							text={t('每步修改都可撤销。')}
+							text={t(
+								'文本、表情、插入、删除和移动在目标行未被后续重写覆盖时都可以撤销；重写和换图是整段替换，只能从历史里对照。',
+							)}
 						/>
 					)}
 				</section>
@@ -462,5 +512,61 @@ export function EditorPanels({
 				</div>
 			</Modal>
 		</>
+	)
+}
+
+/**
+ * ED-10 图片条目的前后对照：归档在 `history/assets/…` 的旧图与注册表
+ * 里的新图都经 editor.resolveHistoryAsset 复制进缓存展示；解析失败的
+ * 一侧不渲染——绝不把原始路径露出。
+ */
+function HistoryImages({
+	workId,
+	previous,
+	next,
+}: {
+	workId: string
+	previous: string | null
+	next: string | null
+}) {
+	const [urls, setUrls] = useState<{ before?: string; after?: string }>({})
+	useEffect(() => {
+		let active = true
+		const resolve = (path: string | null) =>
+			path
+				? window.novelive
+						.call('editor.resolveHistoryAsset', { workId, path })
+						.promise.then(
+							(resolved) =>
+								resolved && window.novelive.resourceUrl(resolved.cachePath),
+							() => undefined,
+						)
+				: Promise.resolve(undefined)
+		void Promise.all([resolve(previous), resolve(next)]).then(
+			([before, after]) => {
+				if (active)
+					setUrls({ before: before || undefined, after: after || undefined })
+			},
+		)
+		return () => {
+			active = false
+		}
+	}, [workId, previous, next])
+	if (!urls.before && !urls.after) return null
+	return (
+		<div className="editor-history-images">
+			{urls.before ? (
+				<span className="editor-history-thumb">
+					<img src={urls.before} alt={t('替换前')} />
+					<span className="editor-history-thumb-label">{t('替换前')}</span>
+				</span>
+			) : null}
+			{urls.after ? (
+				<span className="editor-history-thumb">
+					<img src={urls.after} alt={t('替换后')} />
+					<span className="editor-history-thumb-label">{t('替换后')}</span>
+				</span>
+			) : null}
+		</div>
 	)
 }

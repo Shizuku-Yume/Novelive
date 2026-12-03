@@ -45,6 +45,9 @@ export interface ScriptPanelProps {
 		lineNumber: number,
 		patch: { text?: string; displayAs?: string },
 	): void
+	onInsertLine(lineNumber: number, position: 'above' | 'below'): void
+	onDeleteLine(lineNumber: number): void
+	onMoveLine(lineNumber: number, direction: 'up' | 'down'): void
 	onSave(): void
 	onDiscard(): void
 	onAskAgent(sentence: SentenceLine): void
@@ -78,6 +81,9 @@ export function ScriptPanel({
 	onUndo,
 	onSelectLine,
 	onUpdateLine,
+	onInsertLine,
+	onDeleteLine,
+	onMoveLine,
 	onSave,
 	onDiscard,
 	onAskAgent,
@@ -203,6 +209,9 @@ export function ScriptPanel({
 					assetInfo={assetInfo}
 					onSelectLine={onSelectLine}
 					onUpdateLine={onUpdateLine}
+					onInsertLine={onInsertLine}
+					onDeleteLine={onDeleteLine}
+					onMoveLine={onMoveLine}
 					onChangeExpression={onChangeExpression}
 					onSave={onSave}
 					onDiscard={onDiscard}

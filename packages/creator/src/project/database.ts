@@ -524,7 +524,6 @@ const migrations: readonly Migration[] = [
 	},
 ]
 
-
 export function openProjectDatabase(path: string, create: boolean) {
 	const db = new DatabaseSync(path)
 	try {

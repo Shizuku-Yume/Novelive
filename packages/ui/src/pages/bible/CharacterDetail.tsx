@@ -192,6 +192,8 @@ function ExpressionCard({
 				) : (
 					drawn &&
 					regenMenuItems && (
+						// 阻止冒泡到外层预览触发层：菜单本身的键盘/点击交互在
+						// Dropdown 的真 button 上，这个包装只拦截事件。
 						// biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 仅阻止冒泡到外层预览触发层，本身非交互控件
 						<span
 							onClick={(event) => event.stopPropagation()}

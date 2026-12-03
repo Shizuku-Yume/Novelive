@@ -124,5 +124,7 @@
 	"配置文件不是有效的 JSON。": "The configuration file is not valid JSON.",
 	"韩语": "Korean",
 	"项目已移动或删除": "the project was moved or deleted",
-	"项目无法读取": "the project could not be read"
+	"项目无法读取": "the project could not be read",
+	"创作端响应异常缓慢。": "The creator is responding abnormally slowly.",
+	"重新启动创作端通常可以恢复。": "Restarting the creator usually recovers it."
 }

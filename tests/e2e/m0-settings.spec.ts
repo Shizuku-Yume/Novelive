@@ -476,6 +476,11 @@ test('M0 settings backs up a damaged config before resetting it', async () => {
 				about.getByRole('button', { name: '检查更新' }),
 			).toBeEnabled()
 			await warning.getByRole('button', { name: '重置配置' }).click()
+			// CFG-8：重置前必须确认，且确认文案说明会丢失什么、备份仍在。
+			const confirm = page.getByRole('dialog', { name: '重置配置' })
+			await expect(confirm).toBeVisible()
+			await expect(confirm).toContainText('.bak')
+			await confirm.getByRole('button', { name: '重置配置' }).click()
 			await expect(page.getByRole('link', { name: /模型配置/ })).toBeVisible()
 			const backup = (await readdir(profile)).find((name) =>
 				name.startsWith('config.json.bak-'),

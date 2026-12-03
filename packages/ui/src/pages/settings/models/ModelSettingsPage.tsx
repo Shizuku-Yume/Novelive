@@ -1,8 +1,13 @@
 import { ChevronLeft, Plus, RotateCcw, Server, Sliders } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
+import {
+	Link,
+	useNavigate,
+	useOutletContext,
+	useSearchParams,
+} from 'react-router-dom'
 import { Button } from '../../../components/Button'
-import { Banner } from '../../../components/Extended'
+import { Banner, ConfirmDialog } from '../../../components/Extended'
 import {
 	Details,
 	ErrorNotice,
@@ -33,9 +38,19 @@ export function ModelSettingsPage() {
 	const home = useHomeDir()
 	const [addSignal, setAddSignal] = useState(0)
 	const [resetting, setResetting] = useState(false)
+	const [resetConfirm, setResetConfirm] = useState(false)
 	const [error, setError] = useState<TestError>()
+	// CFG-6：供应商连接草稿未保存时，切换页签 / 返回设置都要先确认。
+	const [connectionDirty, setConnectionDirty] = useState(false)
+	const [pendingTab, setPendingTab] = useState<Tab>()
+	const [pendingLeave, setPendingLeave] = useState(false)
+	const navigate = useNavigate()
 
 	function setTab(next: Tab) {
+		if (next !== tab && tab === 'providers' && connectionDirty) {
+			setPendingTab(next)
+			return
+		}
 		setSearchParams(next === 'providers' ? {} : { tab: next }, {
 			replace: true,
 		})
@@ -46,7 +61,16 @@ export function ModelSettingsPage() {
 			title={t('模型配置')}
 			width={960}
 			eyebrow={
-				<Link to="/settings" className={styles.backLink}>
+				<Link
+					to="/settings"
+					className={styles.backLink}
+					onClick={(event) => {
+						if (tab === 'providers' && connectionDirty) {
+							event.preventDefault()
+							setPendingLeave(true)
+						}
+					}}
+				>
 					<ChevronLeft size={14} strokeWidth={1.8} aria-hidden="true" />
 					{t('设置')}
 				</Link>
@@ -77,16 +101,7 @@ export function ModelSettingsPage() {
 									variant="ghost"
 									icon={RotateCcw}
 									disabled={resetting}
-									onClick={() => {
-										setResetting(true)
-										setError(undefined)
-										void resetConfig()
-											.then(
-												() => toast(t('配置已重置'), RotateCcw),
-												(failure) => setError(testError(failure)),
-											)
-											.finally(() => setResetting(false))
-									}}
+									onClick={() => setResetConfirm(true)}
 								>
 									{t('重置配置')}
 								</Button>
@@ -98,6 +113,30 @@ export function ModelSettingsPage() {
 						<Details>
 							<span>{formatPath(config.configError.path, home)}</span>
 						</Details>
+						<ConfirmDialog
+							open={resetConfirm}
+							title={t('重置配置')}
+							message={t(
+								'重置将清空全部供应商、角色分配、写手预设与高级设置，界面语言和默认工程位置也会恢复默认。无法读取的旧配置文件会保留 .bak 备份，之后可以手动找回。',
+							)}
+							confirmLabel={t('重置配置')}
+							danger
+							busy={resetting}
+							onCancel={() => setResetConfirm(false)}
+							onConfirm={() => {
+								setResetting(true)
+								setError(undefined)
+								void resetConfig()
+									.then(
+										() => toast(t('配置已重置'), RotateCcw),
+										(failure) => setError(testError(failure)),
+									)
+									.finally(() => {
+										setResetting(false)
+										setResetConfirm(false)
+									})
+							}}
+						/>
 					</div>
 				) : (
 					<>
@@ -129,6 +168,7 @@ export function ModelSettingsPage() {
 									addSignal={addSignal}
 									update={updateConfig}
 									migrateLegacy={migrateLegacyProviders}
+									onDirtyChange={setConnectionDirty}
 								/>
 							</div>
 						) : (
@@ -142,6 +182,39 @@ export function ModelSettingsPage() {
 						)}
 					</>
 				)}
+				<ConfirmDialog
+					open={pendingTab !== undefined}
+					title={t('切换页签')}
+					message={t(
+						'当前供应商的连接设置有未保存的修改，切换页签将丢失这些修改。',
+					)}
+					confirmLabel={t('放弃修改')}
+					danger
+					onCancel={() => setPendingTab(undefined)}
+					onConfirm={() => {
+						const next = pendingTab
+						setPendingTab(undefined)
+						if (next) {
+							setSearchParams(next === 'providers' ? {} : { tab: next }, {
+								replace: true,
+							})
+						}
+					}}
+				/>
+				<ConfirmDialog
+					open={pendingLeave}
+					title={t('离开模型配置')}
+					message={t(
+						'当前供应商的连接设置有未保存的修改，离开将丢失这些修改。',
+					)}
+					confirmLabel={t('放弃修改')}
+					danger
+					onCancel={() => setPendingLeave(false)}
+					onConfirm={() => {
+						setPendingLeave(false)
+						navigate('/settings')
+					}}
+				/>
 			</div>
 		</Page>
 	)

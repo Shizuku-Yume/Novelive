@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { ClientFrame, CommandOutput } from '@novelive/creator/contract'
 import { _electron as electron, expect, test } from '@playwright/test'
 import sharp from 'sharp'
@@ -30,7 +30,12 @@ test('prototype welcome saves the shared model form with reachable completion', 
 		const app = await electron.launch({
 			executablePath: require('electron'),
 			args: ['apps/desktop', `--user-data-dir=${profile}`],
-			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
+			env: {
+				...process.env,
+				NL_REPLAY: 'strict',
+				NL_CASSETTE_DIR: resolve('tests/fixtures/text-models/smoke'),
+				ELECTRON_RENDERER_URL: '',
+			},
 		})
 		try {
 			const page = await app.firstWindow()
@@ -47,7 +52,7 @@ test('prototype welcome saves the shared model form with reachable completion', 
 							id: 'existing-provider',
 							name: 'Existing',
 							compat: 'auto',
-							format: 'anthropic-messages',
+							format: 'openai-completions',
 							baseUrl: 'https://independent.invalid',
 							apiKey: 'offline-fixture-key',
 							models: [
@@ -80,8 +85,8 @@ test('prototype welcome saves the shared model form with reachable completion', 
 				.fill('gemini-3.8-flash')
 			await page
 				.getByLabel('接口地址', { exact: true })
-				.fill('https://shared.invalid')
-			const finish = page.getByRole('button', { name: '完成，新建工程' })
+				.fill('https://relay.invalid/v1')
+			const finish = page.getByRole('button', { name: '测试并继续' })
 			await finish.scrollIntoViewIfNeeded()
 			await expect(finish).toBeInViewport()
 			await finish.click()
@@ -107,7 +112,7 @@ test('prototype welcome saves the shared model form with reachable completion', 
 					}
 				}),
 			).toEqual({
-				baseUrl: 'https://shared.invalid',
+				baseUrl: 'https://relay.invalid/v1',
 				apiKeyMasked: '••••',
 				fastModel: 'gemini-3.8-flash',
 				mainModel: 'offline-independent',

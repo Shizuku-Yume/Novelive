@@ -3,10 +3,12 @@ import type {
 	ConfigErrorReason,
 	ImportErrorCode,
 	IssueKind,
+	PreflightProblemKind,
 	ProjectErrorCode,
 	ShareErrorCode,
 	UnreadableProjectReason,
 } from '@novelive/creator/contract'
+import { parseInvalidConfigMessage } from '@novelive/creator/contract'
 import { msg, scoped } from '../i18n'
 
 const t = scoped('format')
@@ -200,6 +202,66 @@ const commandOverrides: Partial<Record<AnyCode, Entry>> = {
 	not_found: { message: msg('找不到相关内容，请刷新后重试。') },
 }
 
+// 结构化 invalid_config / vision_unsupported（CFG-5）：后端抛出的是机器串
+// `invalid_config:problem=<problem>:role=<role|->:slot=<slot|->`（key=value
+// 定段编码，位置不携带含义），这里按 problem+role 拼出指明角色的本地化文案；
+// role/slot 缺失时退回通用句。角色名键与预检横幅一致。
+const invalidConfigRoleNames: Record<string, string> = {
+	organizer: msg('整理'),
+	director: msg('主控'),
+	writer: msg('写手'),
+	'reviewer-script': msg('审稿'),
+	artist: msg('美术导演'),
+	'painter-portrait': msg('立绘画师'),
+	'painter-scene': msg('场景画师'),
+	'painter-variant': msg('差分画师'),
+	'reviewer-visual': msg('视觉审核'),
+	'illustration-screening': msg('EPUB 插图筛选'),
+	image: msg('图片模型'),
+	// 聊天管线的连接角色：预检表里的 chat-* 标识。
+	'chat-main': msg('Agent 主模型'),
+	'chat-fast': msg('Agent 快速模型'),
+	'chat-organizer': msg('Agent 整理'),
+	'chat-director': msg('Agent 主控'),
+	'chat-reviewer-script': msg('Agent 审稿'),
+}
+
+const invalidConfigProblemCopy: Record<PreflightProblemKind, string> = {
+	missing_model: msg('没有填写模型名称'),
+	missing_key: msg('没有填写 API 密钥'),
+	missing_url: msg('接口地址无效'),
+	missing_context: msg('缺少上下文长度'),
+	vision_required: msg('所选模型不支持图片输入'),
+}
+
+/**
+ * 机器串 → 指明角色的本地化错误。返回 undefined 表示不是机器串，
+ * 调用方继续走通用码映射。文案一律给出「去设置修复」的恢复方向；
+ * 深链（/settings/models?tab=roles）由渲染横幅的组件挂上。
+ */
+function structuredInvalidConfig(
+	code: string,
+	message: string,
+): HumanizedError | undefined {
+	if (code !== 'invalid_config' && code !== 'vision_unsupported')
+		return undefined
+	const parsed = parseInvalidConfigMessage(message)
+	if (!parsed) return undefined
+	const roleName =
+		(parsed.role && invalidConfigRoleNames[parsed.role]) || undefined
+	const problem = t(invalidConfigProblemCopy[parsed.problem])
+	const text = roleName
+		? t(msg('「{{role}}」角色的模型配置不完整：{{problem}}。'), {
+				role: t(roleName),
+				problem,
+			})
+		: t(msg('模型配置不完整：{{problem}}。'), { problem })
+	return {
+		message: text,
+		hint: t(msg('请到「设置 → 模型角色」中修复后重试。')),
+	}
+}
+
 const fallback: Entry = { message: msg('无法完成操作，请重试。') }
 
 const prefixedCode = /^\[([a-z_]+)\]\s*(.*)$/i
@@ -273,10 +335,23 @@ export function humanizeError(input: unknown): HumanizedError {
 				? record.count
 				: undefined
 		if (typeof record.kind === 'string') {
+			// 制作章节 issue 的形状是 {kind, detail}，detail 就是抛出时的
+			// message——结构化 invalid_config 的机器串同样藏在这里。
+			if (typeof record.detail === 'string') {
+				const structured = structuredInvalidConfig(record.kind, record.detail)
+				if (structured) return structured
+			}
 			const entry = entryFor(record.kind)
 			if (entry) return render(entry, detail, count)
 		}
 		if (typeof record.code === 'string') {
+			// 结构化 invalid_config/vision_unsupported 的机器串优先于通用码映射：
+			// 它指明角色与具体问题，是创作者能直接行动的文案。机器串本身
+			// 是英文枚举拼接，不再落入 detail（detail 只放真正的技术细节）。
+			if (typeof record.message === 'string') {
+				const structured = structuredInvalidConfig(record.code, record.message)
+				if (structured) return structured
+			}
 			const entry = commandEntryFor(record.code)
 			if (entry) return render(entry, detail, count)
 		}

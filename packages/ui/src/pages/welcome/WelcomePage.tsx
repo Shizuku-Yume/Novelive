@@ -381,7 +381,7 @@ export function WelcomePage() {
 									form="welcome-model-config"
 									disabled={!config || !('models' in config)}
 								>
-									{t('完成，新建工程')}
+									{t('测试并继续')}
 								</Button>
 							</div>
 						</div>

@@ -11,9 +11,13 @@ test('production settings extend a legacy config without changing its model slot
 		const legacy = createConfigStore(profile, createTestCipher(), true)
 		await legacy.update({
 			models: {
-				fast: { model: 'offline-fast', apiKey: 'offline-fixture' },
-				writing: { model: 'offline-writer' },
-				main: { model: 'offline-main' },
+				fast: {
+					model: 'offline-fast',
+					apiKey: 'offline-fixture',
+					contextWindow: 8192,
+				},
+				writing: { model: 'offline-writer', contextWindow: 8192 },
+				main: { model: 'offline-main', contextWindow: 8192 },
 			},
 		})
 		expect(

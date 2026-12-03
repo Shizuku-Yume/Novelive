@@ -76,6 +76,10 @@ const usageFields = {
 	model: text,
 	// null is unpriced; zero is a known price.
 	costUsd: nullable(num({ minimum: 0 })),
+	// 供应商显示名（模型来自供应商绑定时）与连接的人话标签
+	// （「供应商 / 模型」或旧槽位的 host）；旧行没有这两列，字段缺省。
+	provider: opt(str()),
+	connection: opt(str()),
 }
 
 export const productionUsageSchema = union([

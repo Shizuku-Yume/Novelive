@@ -1,0 +1,146 @@
+import type {
+	PreflightProblemKind,
+	PreflightResult,
+} from '@novelive/creator/contract'
+import { Settings2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { msg, scoped } from '../i18n'
+import { Banner } from './Extended'
+import { ButtonLink } from './Feedback'
+
+const t = scoped('components')
+
+/** 生产角色 + 图片模型 + Agent 角色的本地化名称（键即 preflight 的 role id）。 */
+const roleNames: Record<string, string> = {
+	organizer: msg('整理'),
+	director: msg('主控'),
+	writer: msg('写手'),
+	'reviewer-script': msg('审稿'),
+	artist: msg('美术导演'),
+	'painter-portrait': msg('立绘画师'),
+	'painter-scene': msg('场景画师'),
+	'painter-variant': msg('差分画师'),
+	'reviewer-visual': msg('视觉审核'),
+	'illustration-screening': msg('EPUB 插图筛选'),
+	image: msg('图片模型'),
+}
+
+const problemCopy: Record<PreflightProblemKind, string> = {
+	missing_model: msg('未分配模型'),
+	missing_key: msg('未填写 API Key'),
+	missing_url: msg('接口地址无效'),
+	missing_context: msg('上下文长度未知'),
+	vision_required: msg('需要支持识图的模型'),
+}
+
+/** 每个角色收敛成一条可读问题：同角色多个问题合并为「、」连接的短语。 */
+function roleProblems(
+	result: PreflightResult,
+): Map<string, Set<PreflightProblemKind>> {
+	const byRole = new Map<string, Set<PreflightProblemKind>>()
+	for (const role of result.roles) {
+		if (!role.problems.length) continue
+		const entry = byRole.get(role.role) ?? new Set<PreflightProblemKind>()
+		for (const { problem } of role.problems) entry.add(problem)
+		byRole.set(role.role, entry)
+	}
+	return byRole
+}
+
+/**
+ * 有问题的角色 → 一行「角色名（问题、问题）」；键不在表里时回退通用措辞，
+ * 绝不渲染原始枚举拼接长句。chat-* 角色经生产角色解析，问题与来源角色重复，
+ * 统一合并为一条「Agent」。
+ */
+export function formatPreflightSummary(result: PreflightResult): string {
+	const byRole = roleProblems(result)
+	const parts: string[] = []
+	const chatProblems = new Set<PreflightProblemKind>()
+	for (const [role, problems] of [...byRole]) {
+		if (!role.startsWith('chat-')) continue
+		for (const problem of problems) chatProblems.add(problem)
+		byRole.delete(role)
+	}
+	if (chatProblems.size) {
+		const detail = [...chatProblems]
+			.map((problem) => t(problemCopy[problem]))
+			.join(t('、'))
+		parts.push(t('{{role}}（{{detail}}）', { role: t('Agent'), detail }))
+	}
+	for (const [role, problems] of byRole) {
+		const name = roleNames[role] ? t(roleNames[role]) : t('未命名角色')
+		const detail = [...problems]
+			.map((problem) => t(problemCopy[problem]))
+			.join(t('、'))
+		parts.push(t('{{role}}（{{detail}}）', { role: name, detail }))
+	}
+	return parts.join(t('；'))
+}
+
+/** 读取后端预检表并在创作端重连后刷新；`refresh` 供设置页在修改配置后主动重取。 */
+export function usePreflight(): {
+	preflight: PreflightResult | undefined
+	refresh(): void
+} {
+	const [result, setResult] = useState<PreflightResult>()
+	// active 由 effect 的清理翻转；refresh 复用同一个 load，卸载后不再写入。
+	const activeRef = useRef(false)
+	const loadRef = useRef<(() => void) | undefined>(undefined)
+
+	useEffect(() => {
+		activeRef.current = true
+		function load() {
+			window.novelive.call('config.preflight', {}).promise.then(
+				(value) => {
+					if (activeRef.current) setResult(value)
+				},
+				() => {
+					// 配置损坏等情况下预检不可用；损坏配置横幅覆盖这个场景。
+					if (activeRef.current) setResult(undefined)
+				},
+			)
+		}
+		loadRef.current = load
+		load()
+		const off = window.novelive.on('creator.ready', load)
+		return () => {
+			activeRef.current = false
+			off()
+		}
+	}, [])
+
+	return {
+		preflight: result,
+		refresh: () => loadRef.current?.(),
+	}
+}
+
+/**
+ * 模型配置预检横幅：列出无法运行的角色并深链到「模型角色」页签（CFG-1）。
+ * 一切正常、读取中、读取失败（此时创作端横幅已在别处说明）时不渲染，
+ * 绝不出现只有错误没有下一步的表面。
+ */
+export function ModelPreflightNotice() {
+	const { preflight: result } = usePreflight()
+
+	if (!result || result.ok) return null
+	const summary = formatPreflightSummary(result)
+	if (!summary) return null
+	return (
+		<Banner
+			kind="warning"
+			action={
+				<ButtonLink
+					size="sm"
+					variant="primary"
+					to="/settings/models?tab=roles"
+					icon={Settings2}
+				>
+					{t('前往模型设置')}
+				</ButtonLink>
+			}
+		>
+			{t('以下模型角色无法运行：{{summary}}', { summary })}
+		</Banner>
+	)
+}

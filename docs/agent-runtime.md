@@ -310,6 +310,10 @@ canonical JSON：对象键排序、undefined 丢弃——结构相等的输入�
 
 调用方对 `AgentRunError` 的态度：kind `cancelled` 就不重试（用户不想跑了）；kind `timed_out` 说明端到端时限已到，重跑前要先解决超时原因；kind `model_error` 可以整体重跑这个单元——`run journal` 保证重跑幂等（同输入复用、中断行被取代）。错误实例还带 `retriesUsed` 与 `retryOwner`：重试次数有一份端到端共享预算（`RunExecution`，默认上限 2），传输层、内核与调度器各自记账，嵌套调用不叠加翻倍；未显式指定归属时传输层负责整轮重发，内核只在自身被指定为 owner 时才做整轮重发。参考 `preview/index.ts` 的处理：`policy_blocked` 与 `escalated` 按阶段语义上抛为带位置的错误，`ok`/`partial` 直接用 `result.value`。
 
+### 7.4 聊天会话的失败载荷
+
+聊天会话（`chat.main`）把同一份分类带到创作者面前：一轮回复失败时，会话消息落 `status: 'failed'` 并带 `error: { code, message, detail? }`——`code` 是模型错误分类（授权、额度、上下文超限、moderation、网络等）；`message` 是面向创作者的本地化句子（后端抛出物里中文或显式 `localized` 标记的 `message` 直接采用，否则退回通用的「回复失败」，面板按 `code` 本地化的病因句才是正文）；`detail` 保留 provider / 配置的原始文本（对象字面量错误取其 `message` 字段而非 `String(error)`，绝不落 `[object Object]`），只进界面折叠的“详细信息”。取消与中断（崩溃恢复出的占位）不带 `error`。面板按 `code` 决定行动线：配置类原因给模型设置入口，其余给“重试”（重发父级用户消息成新分支）。工作流类确认卡（重做章节 / 重新综合）的生命周期经 `chat.job` 事件与 `chat.jobs` / `chat.abortJob` 命令暴露：`stopped` 是持久标记，晚到的 watcher 结局不再覆盖它，也不再注入会话。
+
 ## 8. 接入清单（新阶段 checklist）
 
 1. 写提示词 `packages/creator/src/prompts/<id>.md`：frontmatter 齐 `id/version/role/inputs`，跑 `node scripts/gen-prompts.mjs` 重新生成 `prompts/index.ts`；

@@ -190,6 +190,7 @@ const table: Record<AnyCode, Entry> = {
 		hint: msg('章节制作完成并发布后即可游玩。'),
 	},
 	creator_down: { message: msg('无法连接创作端，请重试。') },
+	validation: { message: msg('无法完成操作，输入不符合要求。') },
 }
 
 // 命令错误（`{ code, message }` 形状）里与模型错误同码但含义不同的条目：

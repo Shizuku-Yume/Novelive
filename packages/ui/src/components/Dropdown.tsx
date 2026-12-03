@@ -52,6 +52,10 @@ export function Dropdown({
 			}[event.key]
 			if (event.key === 'Escape') {
 				event.preventDefault()
+				// 菜单打开时 Escape 只关菜单：Drawer/Modal 的 Escape-to-close 同样
+				// 挂在 window 上——stopPropagation 挡不住同节点监听器，必须
+				// stopImmediatePropagation，否则按一下 Escape 连宿主抽屉一起关掉。
+				event.stopImmediatePropagation()
 				setOpen(false)
 				button.current?.focus()
 				return
@@ -78,14 +82,14 @@ export function Dropdown({
 		}
 		document.addEventListener('mousedown', onPointer)
 		document.addEventListener('focusin', onFocus)
-		window.addEventListener('keydown', onKey)
+		window.addEventListener('keydown', onKey, true)
 		window.addEventListener('scroll', onScroll, true)
 		window.addEventListener('resize', close)
 		menu.current?.querySelector<HTMLButtonElement>('button')?.focus()
 		return () => {
 			document.removeEventListener('mousedown', onPointer)
 			document.removeEventListener('focusin', onFocus)
-			window.removeEventListener('keydown', onKey)
+			window.removeEventListener('keydown', onKey, true)
 			window.removeEventListener('scroll', onScroll, true)
 			window.removeEventListener('resize', close)
 		}

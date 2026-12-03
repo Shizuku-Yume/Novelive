@@ -42,6 +42,7 @@ import { ScrollArea } from '../components/ScrollArea'
 import type { HumanizedError } from '../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../format/work'
 import { msg, scoped } from '../i18n'
+import { findAssignedModel } from '../pages/settings/models/presets'
 import { AgentPanel } from '../panels/agent/AgentPanel'
 import { productionRoutes, workRoute } from '../routes/production'
 import styles from './AppShell.module.css'
@@ -700,6 +701,19 @@ export function AppShell() {
 							key={panelWorkId}
 							workId={panelWorkId}
 							position={agentPosition}
+							positionLive={
+								agentPosition === undefined
+									? true
+									: agentPosition.kind === 'editor'
+										? pathname.includes('/edit')
+										: pathname.includes('/bible')
+							}
+							modelMissing={
+								config !== undefined &&
+								!('configError' in config) &&
+								!findAssignedModel(config, 'main') &&
+								!config.models.main.model.trim()
+							}
 							full={agentFull}
 							onToggleFull={() => setAgentFull((value) => !value)}
 							onClose={closeAgent}

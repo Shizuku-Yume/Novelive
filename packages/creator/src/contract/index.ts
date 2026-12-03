@@ -91,6 +91,7 @@ export * from './production'
 export { type ProjectErrorCode, projectErrorCodes } from './project'
 export * from './queue'
 export * from './share'
+export * from './slow'
 
 const generation = int({ minimum: 1 })
 const scope = oneOf(['app', 'work'])
@@ -127,6 +128,7 @@ const error = obj({
 		'unpublished',
 		'cancelled',
 		'creator_down',
+		'creator_slow',
 		'internal',
 		...importErrorCodes,
 		...projectErrorCodes,
@@ -177,10 +179,6 @@ export const commands = {
 	'config.reset': { input: empty, output: maskedConfigSchema },
 	'config.migrateLegacyProviders': { input: empty, output: maskedConfigSchema },
 	'config.preflight': { input: empty, output: preflightResultSchema },
-	'model.suggestContextWindow': {
-		input: textCatalogSchema,
-		output: nullable(int({ minimum: 4096 })),
-	},
 	'model.suggestCatalogCapabilities': {
 		input: textCatalogSchema,
 		output: nullable(
@@ -344,8 +342,19 @@ export interface WindowState {
 export interface NoveliveEvents {
 	'creator.ready': { generation: number }
 	'creator.down': { generation: number }
+	/**
+	 * 创作端进程活着但对心跳/读取没有响应（卡住未死）：主进程看门狗
+	 * 或快读命令的软超时都可能触发；界面据此给出重启入口。
+	 */
+	'creator.slow': { generation: number }
 	event: EventEnvelope
 	'package.open': undefined
+	/**
+	 * 宿主请求界面转去某个位置（系统通知点击、作品包打开）。导航与否
+	 * 由界面决定——正在播放/编辑时先给可点击的提示，绝不硬改写 hash
+	 * 把用户从当前页面拽走。
+	 */
+	'shell.navigate': { path: string }
 }
 
 export interface Novelive {
@@ -383,6 +392,13 @@ export interface Novelive {
 				chapterId?: string,
 			): Promise<CommandOutput<'production.playerChapter'>>
 			takeOpenFile(): Promise<string | null>
+			/**
+			 * Non-consuming check for pending double-clicked package files.
+			 * The shell polls this on mount so a `package.open` event that
+			 * arrived before the renderer subscribed is never stranded;
+			 * `takeOpenFile` remains the only consuming path.
+			 */
+			hasOpenFile(): Promise<boolean>
 		}
 		about?: {
 			info(): Promise<{ version: string; packaged: boolean }>

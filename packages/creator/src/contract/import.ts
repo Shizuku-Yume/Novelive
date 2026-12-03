@@ -182,7 +182,6 @@ export const importCommands = {
 		output: obj({ projectDir: text, seriesId: entityId, title: str() }),
 	},
 	'import.file': fileImport,
-	'import.txt': fileImport,
 	'import.revise': {
 		input: obj({
 			projectDir: text,

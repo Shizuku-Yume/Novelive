@@ -11,7 +11,6 @@ import {
 	buildTextModel,
 	catalogCapabilities,
 	createTextStream,
-	suggestContextWindow,
 	testTextConnection,
 	textResultError,
 } from '../../packages/creator/src/models/text/index.js'
@@ -227,24 +226,22 @@ describe('M0 text model adapter', () => {
 			model: 'gemini-3.8-flash',
 			contextWindow: null,
 		}
-		expect(suggestContextWindow(options)).toBeGreaterThan(4096)
+		const catalogWindow = catalogCapabilities(options)?.contextWindow
+		expect(catalogWindow).toBeGreaterThan(4096)
 		expect(buildTextModel(options)).toMatchObject({
 			provider: 'openai',
 			baseUrl: 'https://relay.invalid/v1',
-			contextWindow: suggestContextWindow(options),
+			contextWindow: catalogWindow,
 		})
 		expect(
 			buildTextModel({ ...options, contextWindow: 8192 }).contextWindow,
 		).toBe(8192)
-		expect(
-			suggestContextWindow({ ...options, model: 'offline-private' }),
-		).toBeNull()
 		// Catalog capabilities are the explicit declaration surface behind
 		// model.suggestCatalogCapabilities: whitelisted vision models report
 		// vision, non-catalog models report null so callers fall back to
 		// user-declared config instead of name guessing.
 		expect(catalogCapabilities(options)).toEqual({
-			contextWindow: suggestContextWindow(options),
+			contextWindow: catalogWindow,
 			vision: true,
 		})
 		expect(

@@ -35,6 +35,12 @@ export function collectPackageOpens(notify: () => void) {
 			}
 		}
 		if (!rejected.length) return
+		// `collect` first runs from the main entry's module scope after
+		// `initLocale` has applied the persisted language, so these strings
+		// already resolve in the user's language even on first launch. The
+		// dialog itself chains onto readiness because the app is not ready at
+		// module load; a failure to even show it joins the log line above as
+		// a visible error rather than an unobserved rejection.
 		const options = {
 			type: 'error' as const,
 			title: t('无法打开作品包'),
@@ -43,9 +49,6 @@ export function collectPackageOpens(notify: () => void) {
 			buttons: [t('确定')],
 			noLink: true,
 		}
-		// The first collect runs at module load, before the app is ready, so
-		// the dialog chains onto readiness; a failure to even show it joins the
-		// log line above as a visible error rather than an unobserved rejection.
 		void app
 			.whenReady()
 			.then(() => dialog.showMessageBox(options))

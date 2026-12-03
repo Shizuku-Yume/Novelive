@@ -59,7 +59,7 @@ export function ModelSettingsPage() {
 	return (
 		<Page
 			title={t('模型配置')}
-			width={960}
+			width="list"
 			eyebrow={
 				<Link
 					to="/settings"

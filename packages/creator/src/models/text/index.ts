@@ -7,7 +7,6 @@ export {
 export {
 	buildTextModel,
 	catalogCapabilities,
-	suggestContextWindow,
 	supportsLongCacheRetention,
 	type TextConnection,
 	textConnectionImage,

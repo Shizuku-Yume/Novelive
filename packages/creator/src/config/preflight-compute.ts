@@ -1,7 +1,4 @@
-import {
-	catalogCapabilities,
-	suggestContextWindow,
-} from '../models/text/index.js'
+import { catalogCapabilities } from '../models/text/index.js'
 import {
 	chatRoleResolutions,
 	connectionProblems,
@@ -84,10 +81,7 @@ function textRoleRow(
 	const resolved = textModel(config, slot)
 	const { source, provider, modelLabel } = sourceOf(config, slot)
 	const catalog = catalogCapabilities(resolved)
-	const contextWindow =
-		resolved.contextWindow ??
-		catalog?.contextWindow ??
-		suggestContextWindow(resolved)
+	const contextWindow = resolved.contextWindow ?? catalog?.contextWindow ?? null
 	const effectiveContext =
 		contextWindow !== null && Number.isSafeInteger(contextWindow)
 			? contextWindow

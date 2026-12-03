@@ -181,7 +181,7 @@ export function ImportPage() {
 			<Page
 				eyebrow={t('从原文开始')}
 				title={t('已加入系列')}
-				width={760}
+				width="form"
 				actions={
 					<Button
 						variant="primary"
@@ -248,7 +248,7 @@ export function ImportPage() {
 		</Button>
 	)
 	return (
-		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width={760}>
+		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
 			<div className={styles.flow}>
 				<WizardStepper current={0} />
 				<ModelPreflightNotice />

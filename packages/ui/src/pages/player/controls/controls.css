@@ -445,11 +445,18 @@
 	color: var(--color-on-surface-variant);
 }
 
-.nl-qbtn:hover,
+.nl-qbtn:hover {
+	background: color-mix(in srgb, white 12%, transparent);
+	color: color-mix(in srgb, white 98%, transparent);
+}
+
+/* 播放层在暗色画面上，焦点环用亮纸白（tokens 的 35% 墨色在暗底上不可见） */
 .nl-qbtn:focus-visible {
 	background: color-mix(in srgb, white 12%, transparent);
 	color: color-mix(in srgb, white 98%, transparent);
-	outline: none;
+	outline: var(--focus-ring-width) solid
+		color-mix(in srgb, white 70%, transparent);
+	outline-offset: var(--focus-ring-offset);
 }
 
 .nl-qbtn[aria-pressed="true"] {

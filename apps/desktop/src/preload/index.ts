@@ -4,21 +4,29 @@ import {
 	checkShareResponse,
 	creatorFrame,
 	type HostState,
+	isSoftTimeoutCommand,
 	type Novelive,
 	type NoveliveEvents,
+	resolveSoftTimeoutMs,
 	type ShareRequest,
 	type WindowState,
 } from '@novelive/creator/contract'
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron'
+import { armSoftTimeout } from './soft-timeouts'
 
 let generation = 0
 let nextRequest = 0
 let port: MessagePort | undefined
+/** 本代创作端是否已经报告过「响应异常缓慢」——每代只通知一次。 */
+let slowNotified = false
+// 软超时时长在进程生命周期内不变：e2e 用 NL_SOFT_TIMEOUT_MS 压缩到亚秒级。
+const softTimeoutMs = resolveSoftTimeoutMs(process.env)
 const pending = new Map<
 	number,
 	{
 		resolve(value: unknown): void
 		reject(error: CommandError): void
+		soft?: { cancel(): void; dispose(): void }
 	}
 >()
 const bus = new EventTarget()
@@ -34,9 +42,17 @@ function disconnect() {
 	port?.close()
 	port = undefined
 	for (const call of pending.values()) {
+		call.soft?.dispose()
 		call.reject({ code: 'creator_down', message: '创作端未连接' })
 	}
 	pending.clear()
+}
+
+/** 卡死通知每代只发一次；软超时与主进程看门狗殊途同归。 */
+function notifySlow() {
+	if (slowNotified) return
+	slowNotified = true
+	emit('creator.slow', { generation })
 }
 
 ipcRenderer.on('novelive:port', (event, current: number) => {
@@ -46,6 +62,7 @@ ipcRenderer.on('novelive:port', (event, current: number) => {
 	}
 	disconnect()
 	generation = current
+	slowNotified = false
 	const [connection] = event.ports
 	port = connection
 	connection.addEventListener('close', () => {
@@ -67,6 +84,7 @@ ipcRenderer.on('novelive:port', (event, current: number) => {
 		const call = pending.get(data.requestId)
 		if (!call) return
 		pending.delete(data.requestId)
+		call.soft?.dispose()
 		if (data.type === 'result') call.resolve(data.result)
 		else call.reject(data.error)
 	}
@@ -85,20 +103,44 @@ ipcRenderer.on(
 		emit('creator.down', frame)
 	},
 )
+ipcRenderer.on(
+	'novelive:slow',
+	(_event, frame: NoveliveEvents['creator.slow']) => {
+		// 看门狗判定创作端卡死：主进程随即会杀掉它并走断线重启路径，
+		// 这里只负责让界面立刻给出「响应异常缓慢」的提示与重启入口。
+		if (frame.generation === generation) notifySlow()
+	},
+)
 
 const api: Novelive = {
 	call(command, payload) {
 		const requestId = ++nextRequest
 		const current = generation
-		const promise = new Promise<never>((resolve, reject) => {
-			if (!port) {
-				reject({ code: 'creator_down', message: '创作端未连接' })
-				return
-			}
-			pending.set(requestId, {
+		const { promise, resolve, reject } = Promise.withResolvers<never>()
+		if (!port) {
+			reject({ code: 'creator_down', message: '创作端未连接' })
+		} else {
+			const entry: {
+				resolve(value: unknown): void
+				reject(error: CommandError): void
+				soft?: { cancel(): void; dispose(): void }
+			} = {
 				resolve: (value) => resolve(value as never),
 				reject,
-			})
+			}
+			pending.set(requestId, entry)
+			// 快读命令的软超时（白名单见 creator/contract/slow.ts）：超过
+			// 15 秒没有响应意味着创作端事件循环卡住，本地按 creator_slow
+			// 失败并通知界面；生成、导入、模型命令永远不进白名单。
+			if (isSoftTimeoutCommand(command))
+				entry.soft = armSoftTimeout({
+					ms: softTimeoutMs,
+					reject: (error) => {
+						if (!pending.delete(requestId)) return
+						reject(error as never)
+					},
+					onSlow: notifySlow,
+				})
 			port.postMessage({
 				type: 'call',
 				generation,
@@ -106,13 +148,14 @@ const api: Novelive = {
 				command,
 				payload,
 			} satisfies ClientFrame)
-		})
+		}
 		return {
 			promise,
 			cancel() {
 				const call = pending.get(requestId)
 				if (!call || current !== generation) return
 				pending.delete(requestId)
+				call.soft?.cancel()
 				port?.postMessage({
 					type: 'cancel',
 					generation,
@@ -158,6 +201,7 @@ const api: Novelive = {
 					chapterId,
 				),
 			takeOpenFile: () => ipcRenderer.invoke('novelive:take-open-package'),
+			hasOpenFile: () => ipcRenderer.invoke('novelive:has-open-package'),
 		},
 		about: {
 			info: () => ipcRenderer.invoke('novelive:about'),
@@ -228,7 +272,9 @@ contextBridge.exposeInMainWorld('novelive', api)
 ipcRenderer.on('novelive:package-open', () => emit('package.open', undefined))
 
 ipcRenderer.on('novelive:locate', (_event, path: string) => {
-	window.location.hash = path
+	// 不直接改写 hash：宿主只是想“带用户过去”，而正在播放/编辑的页面
+	// 被硬拽走会丢上下文。交给界面决定——给出可点击的提示或直接导航。
+	if (typeof path === 'string') emit('shell.navigate', { path })
 })
 window.addEventListener('novelive:player-waiting', (event) => {
 	ipcRenderer.send('novelive:player-waiting', (event as CustomEvent).detail)

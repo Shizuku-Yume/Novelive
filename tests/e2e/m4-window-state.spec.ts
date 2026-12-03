@@ -1,0 +1,163 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { _electron as electron, expect, test } from '@playwright/test'
+import { privateDisplay } from './support/display'
+import { skipOnboarding } from './support/profile'
+
+const require = createRequire(
+	new URL('../../apps/desktop/package.json', import.meta.url),
+)
+
+test('M4 window bounds persist across launches and validate against the display', async () => {
+	const profile = mkdtempSync(join(tmpdir(), 'novelive-windowstate-'))
+	// Window-manager geometry is only meaningful on a display big enough to
+	// hold the window; xvfb-run's default 640x480 screen clamps everything.
+	const x = await privateDisplay()
+	const env = { ...process.env, NL_REPLAY: 'strict', DISPLAY: x.display }
+	try {
+		skipOnboarding(profile)
+		const first = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
+		await first.firstWindow()
+		// Resize + move the window to a distinctive spot, then wait past the
+		// debounce so the placement write lands.
+		await first.evaluate(({ BrowserWindow }) => {
+			const window = BrowserWindow.getAllWindows()[0]
+			// Small enough that no plausible Xvfb RandR layout clamps it.
+			window.setBounds({ x: 40, y: 40, width: 700, height: 500 })
+		})
+		await expect
+			.poll(() => {
+				try {
+					const state = JSON.parse(
+						readFileSync(join(profile, 'window-state.json'), 'utf8'),
+					)
+					return state.width === 700 && state.height === 500
+				} catch {
+					return false
+				}
+			})
+			.toBe(true)
+		await first.close()
+
+		const second = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
+		try {
+			await second.firstWindow()
+			// Same mapping-latency race as the maximized restore below: the
+			// bounds are applied at construction, but X11 geometry reads can
+			// lag the map under parallel load — poll instead of reading once.
+			await expect
+				.poll(async () => {
+					const bounds = await second.evaluate(({ BrowserWindow }) =>
+						BrowserWindow.getAllWindows()[0].getBounds(),
+					)
+					return `${bounds.width}x${bounds.height}`
+				})
+				.toBe('700x500')
+		} finally {
+			await second.close()
+		}
+	} finally {
+		await x.close()
+		rmSync(profile, { recursive: true, force: true })
+	}
+})
+
+test('M4 maximized state persists across launches', async () => {
+	const profile = mkdtempSync(join(tmpdir(), 'novelive-windowmax-'))
+	const x = await privateDisplay()
+	const env = { ...process.env, NL_REPLAY: 'strict', DISPLAY: x.display }
+	try {
+		skipOnboarding(profile)
+		const first = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
+		await first.firstWindow()
+		await first.evaluate(({ BrowserWindow }) => {
+			BrowserWindow.getAllWindows()[0].maximize()
+		})
+		await expect
+			.poll(() => {
+				try {
+					return JSON.parse(
+						readFileSync(join(profile, 'window-state.json'), 'utf8'),
+					).maximized
+				} catch {
+					return false
+				}
+			})
+			.toBe(true)
+		await first.close()
+
+		const second = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
+		try {
+			await second.firstWindow()
+			// `maximize()` lands on the X11 wire asynchronously after the window
+			// is first mapped; under parallel test load the first read can beat
+			// it. The assertion itself is unchanged — the window must end up
+			// maximized — but the check waits for the window manager round trip.
+			await expect
+				.poll(() =>
+					second.evaluate(({ BrowserWindow }) =>
+						BrowserWindow.getAllWindows()[0].isMaximized(),
+					),
+				)
+				.toBe(true)
+		} finally {
+			await second.close()
+		}
+	} finally {
+		await x.close()
+		rmSync(profile, { recursive: true, force: true })
+	}
+})
+
+test('M4 locale mirror is written when the interface language changes', async () => {
+	const profile = mkdtempSync(join(tmpdir(), 'novelive-localemirror-'))
+	const env = { ...process.env, NL_REPLAY: 'strict', NL_E2E: '1' }
+	try {
+		skipOnboarding(profile)
+		const desktop = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
+		try {
+			const page = await desktop.firstWindow()
+			await expect(
+				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
+			).toHaveText('创作端已就绪')
+			await page.getByRole('link', { name: '设置', exact: true }).click()
+			await page.getByLabel('界面语言', { exact: true }).selectOption('en')
+			await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+			await expect
+				.poll(() => {
+					try {
+						return readFileSync(join(profile, 'locale'), 'utf8')
+					} catch {
+						return ''
+					}
+				})
+				.toBe('en')
+		} finally {
+			await desktop.close()
+		}
+	} finally {
+		rmSync(profile, { recursive: true, force: true })
+	}
+})

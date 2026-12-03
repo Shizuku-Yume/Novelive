@@ -10,6 +10,7 @@
 	"作品包或所选范围已变化，请重新检查。": "The package or selection has changed. Please inspect it again.",
 	"内容刚在别处更新过，请刷新后重试。": "The content was just updated elsewhere. Refresh and try again.",
 	"写手": "Writer",
+	"创作端响应异常缓慢。": "The creator is responding abnormally slowly.",
 	"制作花费达到预算上限，已暂停。": "Production paused: spending reached the budget limit.",
 	"加入已有系列时不能添加参考图。": "Reference images cannot be added when joining an existing series.",
 	"原文里没有正文，无法加入系列。": "The source text has no body text, so it cannot join the series.",
@@ -121,6 +122,7 @@
 	"这部作品还没有可以游玩的章节。": "This work has no playable chapters yet.",
 	"配置字段无效。": "The configuration fields are invalid.",
 	"配置文件不是有效的 JSON。": "The configuration file is not valid JSON.",
+	"重新启动创作端通常可以恢复。": "Restarting the creator usually recovers it.",
 	"韩语": "Korean",
 	"项目已移动或删除": "the project was moved or deleted",
 	"项目无法读取": "the project could not be read"

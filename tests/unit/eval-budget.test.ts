@@ -355,7 +355,7 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 		await runtime.config.update(configuration)
 		const controller = new AbortController()
 		const imported = (await runtime.registry.run(
-			'import.txt',
+			'import.file',
 			{
 				sourcePath,
 				folder: projectsDir,

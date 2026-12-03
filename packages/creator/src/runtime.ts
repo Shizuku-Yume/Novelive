@@ -7,6 +7,7 @@ import { projectFiles } from '@novelive/format/model'
 import { createProviderLimiter, type ProviderLimiter } from './agent/index'
 import { listRunsCommand, readRunCommand } from './agent/trace'
 import { getBible, openBibleProject } from './bible/editing'
+import { sweepCacheDir } from './cache-sweep'
 import { EventReplay } from './chat/events'
 import { registerChat } from './chat/register'
 import {
@@ -115,9 +116,61 @@ export function createCreatorRuntime(
 	let sendEvent: ((frame: CreatorFrame) => void) | undefined = options.onEvent
 	let production: ReturnType<typeof loadProduction> | undefined
 	const editorWorks = new Map<string, ReturnType<typeof openEditorWork>>()
-	const onActive = (active: boolean) => options.onActive?.(active)
+
+	// Power-save accounting has two independent sources of long model work:
+	// production/preparation (signalled through loadProduction's busy chain)
+	// and interactive chat/agent workflow runs (signalled per chat session).
+	// The host receives their union — a lid close must not suspend the
+	// machine while either is burning paid model calls.
+	let productionBusy = false
+	const chatBusyWorks = new Map<string, number>()
+	let activePublished = false
+	function updateActive() {
+		const active = productionBusy || chatBusyWorks.size > 0
+		if (active === activePublished) return
+		activePublished = active
+		options.onActive?.(active)
+	}
+	const onActive = (active: boolean) => {
+		if (productionBusy === active) return
+		productionBusy = active
+		updateActive()
+	}
+
+	// The cache is keyed by content hash and never shrinks on its own: sweep
+	// it once at creator start, before any session opens. Session-opening
+	// entry points (editor works, chat sessions, production) await `sweepDone`
+	// so no open session can reference a file the sweep removes. `chat/` is
+	// excluded wholesale: chat attachments are user-owned single copies
+	// referenced from project.db, not re-derivable cache. A sweep failure or
+	// overrun never blocks startup — the budget elapses or the error is
+	// logged and the cache degrades to unbounded until the next start.
+	const sweepBudgetMs = Number(process.env.NL_CACHE_SWEEP_BUDGET_MS) || 10_000
+	const budget = Promise.withResolvers<void>()
+	const budgetTimer = setTimeout(() => {
+		console.error('Cache sweep exceeded its startup budget')
+		budget.resolve()
+	}, sweepBudgetMs)
+	budgetTimer.unref()
+	const sweepDone = Promise.race([
+		sweepCacheDir(cacheDir, undefined, undefined, ['chat/']).then(
+			({ removedBytes, removed }) => {
+				if (removed)
+					console.info(
+						`Cache sweep removed ${removed} entries (${removedBytes} bytes)`,
+					)
+			},
+			(error: unknown) => console.error('Cache sweep failed', error),
+		),
+		budget.promise,
+	]).finally(() => clearTimeout(budgetTimer))
 
 	async function openEditorWork(workId: string) {
+		// Session opens wait for the startup sweep: an asset copied into the
+		// cache below must never be one the sweep is about to delete, and one
+		// the sweep already deleted must be re-copied here rather than served
+		// as a broken reference.
+		await sweepDone
 		const [{ Project }, { ProjectEditor }] = await Promise.all([
 			import('./project'),
 			import('./editor/history'),
@@ -339,6 +392,7 @@ export function createCreatorRuntime(
 	}
 	setUsageRecordedListener(usageListener)
 	async function openChat(workId: string) {
+		await sweepDone
 		const project = await openBibleProject(dataDir, workId)
 		try {
 			const { projectChat } = await import('./chat/project')
@@ -369,6 +423,11 @@ export function createCreatorRuntime(
 				await revisionsFor(workId),
 				{
 					limiter,
+					onActiveRunsChange: (count) => {
+						if (count > 0) chatBusyWorks.set(workId, count)
+						else chatBusyWorks.delete(workId)
+						updateActive()
+					},
 					watchVolumeResynthesis: async (...args) =>
 						(await getProduction()).watchVolumeResynthesis(
 							project,
@@ -415,26 +474,29 @@ export function createCreatorRuntime(
 
 	function loadProduction() {
 		const directory = process.env.NL_PRODUCTION_CASSETTE_DIR
-		return import('./project/production').then(({ createProduction }) =>
-			createProduction(
-				dataDir,
-				config,
-				{
-					...strictReplayOptions(),
-					// Kernel-era write/review requests embed generated NVS line
-					// ids (random per compile), so production replay identities must
-					// normalize them no matter which env var supplies the cassette
-					// directory; the kernel cassettes are recorded normalized too.
-					normalizeIds: true,
-					...(directory ? { directory, reuseRecorded: true } : {}),
-				},
-				publish,
-				(active) => onActive(active),
-				() => runBudget,
-				options.stages,
-				limiter,
-				chatReplayOptions(),
-			),
+		// Production sessions copy assets into the cache on demand; like the
+		// editor and chat paths they must not race the startup sweep.
+		return Promise.all([import('./project/production'), sweepDone]).then(
+			([{ createProduction }]) =>
+				createProduction(
+					dataDir,
+					config,
+					{
+						...strictReplayOptions(),
+						// Kernel-era write/review requests embed generated NVS line
+						// ids (random per compile), so production replay identities must
+						// normalize them no matter which env var supplies the cassette
+						// directory; the kernel cassettes are recorded normalized too.
+						normalizeIds: true,
+						...(directory ? { directory, reuseRecorded: true } : {}),
+					},
+					publish,
+					(active) => onActive(active),
+					() => runBudget,
+					options.stages,
+					limiter,
+					chatReplayOptions(),
+				),
 		)
 	}
 
@@ -545,13 +607,8 @@ export function createCreatorRuntime(
 		config.migrateLegacyProviders(),
 	)
 
-	async function importSource(
-		payload: CommandInput<'import.file'>,
-		txtOnly: boolean,
-	) {
-		const { importFileProject, importTxtProject } = await import(
-			'./import/wizard'
-		)
+	async function importSource(payload: CommandInput<'import.file'>) {
+		const { importFileProject } = await import('./import/wizard')
 		const staged: string[] = []
 		async function register(workIds: string[], projectDir: string) {
 			const service = await getProduction()
@@ -561,10 +618,7 @@ export function createCreatorRuntime(
 			}
 		}
 		try {
-			return await (txtOnly ? importTxtProject : importFileProject)(
-				payload,
-				register,
-			)
+			return await importFileProject(payload, register)
 		} catch (error) {
 			const settled = await Promise.allSettled(
 				staged.map((id) => rm(join(dataDir, 'projects', id), { force: true })),
@@ -590,8 +644,7 @@ export function createCreatorRuntime(
 			throw error
 		}
 	}
-	registry.register('import.file', (payload) => importSource(payload, false))
-	registry.register('import.txt', (payload) => importSource(payload, true))
+	registry.register('import.file', (payload) => importSource(payload))
 	registry.register('import.target', async ({ projectDir }) => {
 		const { readImportTarget } = await import('./import/wizard/join')
 		return readImportTarget(projectDir)

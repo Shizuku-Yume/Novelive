@@ -64,13 +64,6 @@ function catalogModel(config: Pick<Settings, 'model' | 'format' | 'compat'>) {
 	)
 }
 
-export function suggestContextWindow(
-	config: Pick<Settings, 'model' | 'format' | 'compat'>,
-) {
-	const context = catalogModel(config)?.contextWindow
-	return context !== undefined && context > 0 ? context : null
-}
-
 export function catalogCapabilities(
 	config: Pick<Settings, 'model' | 'format' | 'compat'>,
 ): { contextWindow: number | null; vision: true | null } | null {

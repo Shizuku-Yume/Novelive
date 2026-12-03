@@ -26,6 +26,7 @@ export async function installShareIpc(
 	store: FileProgressStore,
 	writes: PackageWrites,
 	takeOpenFile: () => string | null,
+	hasOpenFiles: () => boolean,
 ) {
 	const dataDir = app.getPath('userData')
 	const library = await InstalledPackages.open(
@@ -166,6 +167,10 @@ export async function installShareIpc(
 	ipcMain.handle('novelive:take-open-package', (event) => {
 		if (!allowed(event)) throw new Error('Invalid work package request')
 		return takeOpenFile()
+	})
+	ipcMain.handle('novelive:has-open-package', (event) => {
+		if (!allowed(event)) throw new Error('Invalid work package request')
+		return hasOpenFiles()
 	})
 	return library
 }

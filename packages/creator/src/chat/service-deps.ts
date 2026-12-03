@@ -5,7 +5,7 @@ import {
 	type ProviderLimiter,
 	type RunPolicy,
 } from '../agent/index.js'
-import type { CommandOutput } from '../contract'
+import type { ChatJobEvent, CommandOutput } from '../contract'
 import type { TextConnection } from '../models/text'
 import type { ReplayOptions } from '../replay'
 import type { TaskBudgetLimits } from '../usage'
@@ -28,6 +28,15 @@ export type ChatEvent = {
 		 * can refresh its session list without a reload.
 		 */
 		title?: string
+		/**
+		 * The parent user row for turns started by a fresh user message.
+		 * Workflow-job results are injected entirely in the background: the
+		 * synthetic user row exists only in the store, and the assistant
+		 * message's parentId would dangle in any open panel, hiding the whole
+		 * report turn until a manual reload. Regular sends leave this
+		 * undefined — the panel already optimistic-echoes their user row.
+		 */
+		user?: ChatMessage
 	}
 }
 export interface ChatOptions {
@@ -69,6 +78,12 @@ export interface ChatOptions {
 	replay?: ReplayOptions
 	emit(event: ChatEvent): void
 	/**
+	 * Workflow-job lifecycle events (`chat.job` on the wire). Separate channel
+	 * so chat.message payload typing stays narrow for consumers; the desktop
+	 * runtime forwards both onto the same IPC event stream.
+	 */
+	emitJob?(event: ChatJobEvent): void
+	/**
 	 * Boundary error channel for failures that surface inside background turn
 	 * execution, job watchers and context-transform hooks — positions with no
 	 * caller left to propagate to (§1 form 2). Required so a failure can never
@@ -81,6 +96,8 @@ export type Active = {
 	message: ChatMessage
 	preview: Part[]
 	turn: Turn
+	/** Projected parent user row for background-injected turns (job results). */
+	user?: ChatMessage
 	task?: Promise<void>
 }
 export type Resolution = CommandOutput<'proposal.resolve'>

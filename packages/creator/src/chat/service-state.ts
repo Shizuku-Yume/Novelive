@@ -34,6 +34,8 @@ export interface ChatServiceState {
 		{ sessionId: string | null; task: Promise<Resolution> }
 	>
 	readonly jobs: Map<Promise<void>, AbortController>
+	/** Live job watchers keyed by proposal id, for `chat.abortJob`. */
+	readonly jobControllers: Map<string, AbortController>
 	readonly readyJobs: Set<string>
 	closing: boolean
 	readonly reads: AgentTool[]
@@ -58,6 +60,7 @@ export function createChatServiceState(options: ChatOptions): ChatServiceState {
 		active: new Map(),
 		resolving: new Map(),
 		jobs: new Map(),
+		jobControllers: new Map(),
 		readyJobs: new Set(),
 		closing: false,
 		reads: options.readTools ?? [],
@@ -107,6 +110,7 @@ export function emit(
 			message: display(state, run),
 			status,
 			...(title ? { title } : {}),
+			...(run.user ? { user: run.user } : {}),
 		},
 	})
 }

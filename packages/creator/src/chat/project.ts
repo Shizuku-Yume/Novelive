@@ -2,6 +2,8 @@ import { projectFiles } from '@novelive/format/model'
 import type { ProviderLimiter } from '../agent/index.js'
 import { applyBibleProposal, bibleRevision } from '../bible/editing'
 import type { createConfigStore } from '../config'
+import type { ChatJobEvent } from '../contract'
+import type { BibleChangedEvent, ChapterChangedEvent } from '../contract/events'
 import type { CreativeRevisions } from '../editor/revisions'
 import { isFsError } from '../fs-error'
 import type { Project } from '../project'
@@ -62,6 +64,22 @@ export function projectProposals(
 	workId: string,
 	revisions?: CreativeRevisions,
 	workflows?: ProposalWorkflows,
+	/**
+	 * Work-scoped invalidation notifications (polish2612 contract §A): wired
+	 * to the runtime's chapter.changed/bible.changed publish helpers so the
+	 * editor and bible pages reload when an approved proposal mutates their
+	 * data underneath them.
+	 */
+	notify?: {
+		chapter(
+			chapterId: string,
+			reason: ChapterChangedEvent['payload']['reason'],
+		): void
+		bible(
+			reason: BibleChangedEvent['payload']['reason'],
+			volumeId?: string,
+		): void
+	},
 ): ProposalActions {
 	async function prepareBibleOrGlossary(
 		intent: Extract<
@@ -272,8 +290,15 @@ export function projectProposals(
 							signal,
 							commitApproval,
 						)
+						// bible.changed 不在此补发：regenerateImage 的 count=1 自动
+						// 应用路径经 assetReplaced 钩子统一发布（runtime 接线），
+						// 聊天侧再发一次会让设定集页重复重载。
 						return { status: 'applied' as const }
 					}
+					// chapter.changed 也不在排队时发：redoChapter 只是把章节重新
+					// 排入制作队列，内容此刻还没有变；真正的内容失效由制作管线
+					// 发布提交后的 republish 事件承担，提前广播会让打开编辑器的
+					// 「章节已更新」提示指向一个尚未变化的版本。
 					await revisions.redoChapter(
 						{
 							workId,
@@ -355,7 +380,13 @@ export function projectProposals(
 			}
 			if (payload.kind !== 'bible' && payload.kind !== 'glossary')
 				throw { code: 'unsupported', message: '未知的提议种类' }
-			return applyBibleProposal(project, proposal, commitApproval)
+			const applied = await applyBibleProposal(
+				project,
+				proposal,
+				commitApproval,
+			)
+			if (applied.status === 'applied') notify?.bible('proposal')
+			return applied
 		},
 		async recoverJob(proposal, startedAt, signal) {
 			if (proposal.payload.kind === 'redoChapter')
@@ -376,6 +407,8 @@ export function projectProposals(
 
 export type ProjectChatOptions = {
 	limiter?: ProviderLimiter
+	/** Workflow-job lifecycle events ride the same IPC stream as chat events. */
+	emitJob?: (event: ChatJobEvent) => void
 	subagentLimits?: SubagentLimits
 	taskBudget?: TaskBudgetLimits
 	watchVolumeResynthesis?: ProposalWorkflows['watchVolumeResynthesis']
@@ -391,6 +424,16 @@ export async function projectChat(
 	revisions?: CreativeRevisions,
 	options?: ProjectChatOptions,
 	resynthesizeVolume?: ProposalWorkflows['resynthesizeVolume'],
+	notify?: {
+		chapter(
+			chapterId: string,
+			reason: ChapterChangedEvent['payload']['reason'],
+		): void
+		bible(
+			reason: BibleChangedEvent['payload']['reason'],
+			volumeId?: string,
+		): void
+	},
 ) {
 	const series = await project.read(projectFiles.series)
 	let title: string | undefined
@@ -556,7 +599,13 @@ export async function projectChat(
 					return connection.vision === true
 				},
 			}),
-			proposals: projectProposals(project, workId, revisions, workflows),
+			proposals: projectProposals(
+				project,
+				workId,
+				revisions,
+				workflows,
+				notify,
+			),
 			// Specialist sub-agents resolved from the configured production roles
 			// (spec §4.7): investigator and bible auditor run on the director slot,
 			// the continuity checker on the script-reviewer's slot.
@@ -572,6 +621,7 @@ export async function projectChat(
 			...(options?.taskBudget ? { taskBudget: options.taskBudget } : {}),
 			replay,
 			emit,
+			...(options?.emitJob ? { emitJob: options.emitJob } : {}),
 			// Unexpected chat failures surface in the creator-process error log:
 			// these fire inside background turn execution, job watchers and
 			// context-transform hooks that have no caller left to propagate to.

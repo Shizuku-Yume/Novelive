@@ -29,6 +29,7 @@ type EntryRow = Row &
 					role: ChatMessage['role']
 					parts: Part[]
 					status?: ChatMessage['status']
+					error?: ChatMessage['error']
 					turn?: Turn
 					position?: Position
 				}
@@ -53,7 +54,7 @@ type ProposalData = Pick<Proposal, 'chapterIds' | 'payload'> & {
 	source?: ProposalSource
 	job?: JobData | null
 }
-type JobData = { jobId: string; outcome?: JobOutcome }
+type JobData = { jobId: string; outcome?: JobOutcome; stopped?: boolean }
 type JobRow = {
 	proposalId: string
 	sessionId: string
@@ -119,8 +120,17 @@ export class ChatStore {
 	}
 
 	list() {
+		// 每个会话携带进行中的工作流计数：面板删除非当前会话时也能如实警示
+		// （chat.jobs 只查当前打开的会话，列表是这里唯一的横向信息渠道）。
 		return this.db
-			.prepare(`SELECT ${sessionFields} FROM session
+			.prepare(`SELECT ${sessionFields},
+			(SELECT COUNT(*) FROM proposal
+				WHERE proposal.work_id = session.work_id AND proposal.session_id = session.session_id
+				AND proposal.status = 'approved'
+				AND json_type(proposal.payload, '$.job') = 'object'
+				AND json_type(proposal.payload, '$.job.outcome') IS NULL
+				AND json_extract(proposal.payload, '$.job.stopped') IS NOT 1) AS pendingJobs
+			FROM session
 			WHERE work_id = ? AND role = 'main' ORDER BY updated_at DESC, rowid DESC`)
 			.all(this.workId) as Snapshot['session'][]
 	}
@@ -289,14 +299,97 @@ export class ChatStore {
 	}
 
 	finishJob(proposalId: string, outcome: JobOutcome) {
+		// `stopped` 是持久标记（§7.4）：已停止的行即使 watcher 晚归也不再
+		// 写入结局——守卫 abort 竞态之外的恢复路径（重启后不应复活的任务）。
 		return (
 			this.db
 				.prepare(`UPDATE proposal SET payload = json_set(payload, '$.job.outcome', json(?))
 				WHERE work_id = ? AND proposal_id = ? AND session_id IS NOT NULL
 				AND status = 'approved' AND json_type(payload, '$.job') = 'object'
-				AND json_type(payload, '$.job.outcome') IS NULL`)
+				AND json_type(payload, '$.job.outcome') IS NULL
+				AND json_extract(payload, '$.job.stopped') IS NOT 1`)
 				.run(JSON.stringify(outcome), this.workId, proposalId).changes > 0
 		)
+	}
+
+	/**
+	 * Project every job row of one session into the creator-facing shape used
+	 * by `chat.jobs` and the `chat.job` event: `pending` while the workflow
+	 * runs, its terminal outcome afterwards, `stopped` once the watcher was
+	 * aborted or the session deleted (`stopped` wins over a late outcome —
+	 * the honest state after a stop, since production-side cancellation
+	 * cannot be confirmed from the chat service).
+	 */
+	sessionJobs(sessionId: string) {
+		const rows = this.db
+			.prepare(`SELECT proposal_id AS proposalId, resolved_at AS startedAt,
+				json_extract(payload, '$.job') AS job
+				FROM proposal WHERE work_id = ? AND session_id = ?
+				AND status = 'approved' AND json_type(payload, '$.job') IS NOT NULL
+				ORDER BY resolved_at, rowid`)
+			.all(this.workId, sessionId) as {
+			proposalId: string
+			startedAt: number
+			job: string
+		}[]
+		const jobs: {
+			proposalId: string
+			sessionId: string
+			jobId: string
+			startedAt: string
+			status: 'pending' | 'done' | 'failed' | 'cancelled' | 'stopped'
+			summary?: string
+		}[] = []
+		for (const row of rows) {
+			const data = JSON.parse(row.job) as {
+				jobId?: string
+				outcome?: JobOutcome
+				stopped?: boolean
+			} | null
+			if (!data || typeof data.jobId !== 'string') continue
+			const outcome = data.outcome
+			const status = data.stopped
+				? ('stopped' as const)
+				: outcome
+					? outcome.status
+					: ('pending' as const)
+			jobs.push({
+				proposalId: row.proposalId,
+				sessionId,
+				jobId: data.jobId,
+				startedAt: timestamp(row.startedAt),
+				status,
+				...(outcome?.summary ? { summary: outcome.summary } : {}),
+			})
+		}
+		return jobs
+	}
+
+	sessionJob(proposalId: string, sessionId: string) {
+		return this.sessionJobs(sessionId).find(
+			(job) => job.proposalId === proposalId,
+		)
+	}
+
+	/** Terminal states a watcher abort may not overwrite with a late outcome. */
+	abortJob(proposalId: string) {
+		return (
+			this.db
+				.prepare(`UPDATE proposal SET payload = json_set(payload, '$.job.stopped', 1)
+				WHERE work_id = ? AND proposal_id = ? AND session_id IS NOT NULL
+				AND status = 'approved' AND json_type(payload, '$.job') = 'object'
+				AND json_type(payload, '$.job.outcome') IS NULL`)
+				.run(this.workId, proposalId).changes > 0
+		)
+	}
+
+	stopSessionJobs(sessionId: string) {
+		this.db
+			.prepare(`UPDATE proposal SET payload = json_set(payload, '$.job.stopped', 1)
+			WHERE work_id = ? AND session_id = ? AND status = 'approved'
+			AND json_type(payload, '$.job') = 'object'
+			AND json_type(payload, '$.job.outcome') IS NULL`)
+			.run(this.workId, sessionId)
 	}
 
 	startJobResult(sessionId: string) {
@@ -305,7 +398,9 @@ export class ChatStore {
 			const job = this.db
 				.prepare(`SELECT proposal_id AS id, json_extract(payload, '$.job') AS data
 					FROM proposal WHERE work_id = ? AND status = 'approved' AND session_id = ?
-					AND json_type(payload, '$.job.outcome') = 'object' ORDER BY resolved_at, rowid LIMIT 1`)
+					AND json_type(payload, '$.job.outcome') = 'object'
+					AND json_extract(payload, '$.job.stopped') IS NOT 1
+					ORDER BY resolved_at, rowid LIMIT 1`)
 				.get(this.workId, sessionId)
 			if (!job) return undefined
 			const head = this.db
@@ -366,6 +461,7 @@ export class ChatStore {
 					role: 'assistant',
 					parts: message.parts,
 					status: message.status,
+					...(message.error ? { error: message.error } : {}),
 					turn,
 				}),
 				id,
@@ -512,6 +608,7 @@ export class ChatStore {
 					role: row.data.role,
 					parts: this.hydrate(row.data.parts, false),
 					...(row.data.status ? { status: row.data.status } : {}),
+					...(row.data.error ? { error: row.data.error } : {}),
 				}
 	}
 

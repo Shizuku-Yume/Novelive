@@ -56,6 +56,20 @@ export function launchTurn(
 		preview: [],
 		controller: new AbortController(),
 	}
+	// Turns started by a fresh user message project the parent row onto every
+	// emit — but only for background-injected turns (job results), whose user
+	// row no open panel can otherwise learn: regular sends optimistic-echo
+	// theirs, and a second copy would confuse the panel's rekey logic.
+	if (user && message.parentId) {
+		run.user = {
+			id: message.parentId,
+			parentId: historyHead,
+			at: new Date(user.at).toISOString(),
+			kind: 'message',
+			role: 'user',
+			parts: state.store.hydrate(user.parts, false),
+		}
+	}
 	state.active.set(sessionId, run)
 	const launch: LaunchTurn = (
 		nextSessionId,
@@ -91,6 +105,7 @@ async function generate(
 ) {
 	const signal = run.controller.signal
 	let status: Status = 'done'
+	let failure: { code: string; message: string; detail?: string } | undefined
 	let parked = false
 	let retitled: string | undefined
 	let requests = 0
@@ -368,6 +383,43 @@ async function generate(
 			cancelled: () => signal.aborted,
 		})
 		status = classified.cancelled ? 'cancelled' : 'failed'
+		// The classified failure travels with the message so the panel can
+		// humanize the reason (auth/model-missing/moderation/context-limit/
+		// network…) instead of the dead-end word 失败; `detail` keeps the raw
+		// provider/config text for the collapsed details disclosure. The code
+		// is deliberately loose (the model-error taxonomy plus config reasons
+		// like unassigned_role): the UI falls back to its generic copy.
+		if (!classified.cancelled) {
+			// 后端配置错误是对象字面量（throw { code, message }），
+			// String(error) 会得到 "[object Object]"：detail 优先取 error.message，
+			// 没有 message 时序列化对象本身，绝不把垃圾字符串写进持久化的
+			// 「详细信息」。
+			const record =
+				error && typeof error === 'object'
+					? (error as { message?: unknown; localized?: unknown })
+					: undefined
+			const raw =
+				error instanceof Error
+					? error.message
+					: typeof record?.message === 'string'
+						? record.message
+						: error && typeof error === 'object'
+							? JSON.stringify(error)
+							: String(error)
+			// §7.4：message 是面向创作者的本地化句子——后端按场景写好的中文文案
+			// （或显式 localized 标记）直接采用；英文 provider 原文只属于 detail。
+			const localized =
+				record &&
+				typeof record.message === 'string' &&
+				(record.localized !== undefined || /[㐀-鿿]/.test(record.message))
+					? record.message
+					: undefined
+			failure = {
+				code: classified.code,
+				message: localized ?? '回复失败',
+				...(raw && raw !== localized ? { detail: raw } : {}),
+			}
+		}
 		const reason = classified.cancelled
 			? 'cancelled'
 			: classified.timedOut
@@ -401,9 +453,10 @@ async function generate(
 		)
 		if (run.preview.length) run.message.parts.push(...run.preview)
 		run.preview = []
-		if (status === 'cancelled' || status === 'failed')
+		if (status === 'cancelled' || status === 'failed') {
 			run.message.status = status
-		else delete run.message.status
+			if (status === 'failed' && failure) run.message.error = failure
+		} else delete run.message.status
 		teardown(() => state.store.save(sessionId, run.message, run.turn))
 		state.active.delete(sessionId)
 		teardown(() => emit(state, sessionId, run, status, retitled))

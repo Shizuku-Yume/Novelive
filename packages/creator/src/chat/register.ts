@@ -29,6 +29,14 @@ export function registerChat(
 	registry.register('chat.stop', async ({ workId, sessionId, headId }) =>
 		(await get(workId)).stop(sessionId, headId),
 	)
+	registry.register('chat.jobs', async ({ workId, sessionId }) =>
+		(await get(workId)).jobs(sessionId),
+	)
+	registry.register(
+		'chat.abortJob',
+		async ({ workId, sessionId, proposalId }) =>
+			(await get(workId)).abortJob(sessionId, proposalId),
+	)
 	registry.register('proposal.get', async ({ workId, proposalId }) =>
 		(await get(workId)).proposal(proposalId),
 	)

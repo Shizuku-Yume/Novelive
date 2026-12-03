@@ -1,6 +1,25 @@
+import type { ChatJobEvent } from '../contract'
 import type { ChatServiceState, LaunchTurn } from './service-state'
 import { busy } from './service-state'
 import type { JobOutcome } from './tools'
+
+/** Publish the current state of one workflow job to every open panel. */
+export function emitJob(
+	state: ChatServiceState,
+	sessionId: string,
+	proposalId: string,
+) {
+	try {
+		const job = state.store.sessionJob(proposalId, sessionId)
+		if (!job) return
+		state.options.emitJob?.({
+			type: 'chat.job',
+			payload: { workId: state.options.workId, job },
+		} satisfies ChatJobEvent)
+	} catch (error) {
+		state.options.onError(error)
+	}
+}
 
 /**
  * Watch one background workflow job to completion, then claim and deliver its
@@ -15,6 +34,8 @@ export function trackJob(
 	watch: (signal: AbortSignal) => Promise<JobOutcome>,
 ) {
 	const controller = new AbortController()
+	state.jobControllers.set(proposalId, controller)
+	emitJob(state, sessionId, proposalId)
 	const task = (async () => {
 		let outcome: JobOutcome
 		try {
@@ -26,9 +47,13 @@ export function trackJob(
 				summary: `工作流出错：${error instanceof Error ? error.message : String(error)}`,
 			}
 		}
+		// A watcher aborted through `chat.abortJob` (or session deletion) must
+		// not let a late outcome overwrite the honest stopped state.
+		if (controller.signal.aborted) return
 		try {
 			if (state.store.finishJob(proposalId, outcome)) {
 				state.readyJobs.add(sessionId)
+				emitJob(state, sessionId, proposalId)
 				injectJobResult(state, launch, sessionId)
 			}
 		} catch (error) {
@@ -36,14 +61,22 @@ export function trackJob(
 		}
 	})()
 	state.jobs.set(task, controller)
-	void task.finally(() => state.jobs.delete(task))
+	void task.finally(() => {
+		state.jobs.delete(task)
+		if (state.jobControllers.get(proposalId) === controller)
+			state.jobControllers.delete(proposalId)
+	})
 }
 
 /** Re-arm watchers for workflow jobs that outlived a creator restart. */
 export function restoreJobs(state: ChatServiceState, launch: LaunchTurn) {
 	for (const job of state.store.jobs()) {
+		// `stopped` 是持久标记（§7.4）：重启后不为已停止的任务重建 watcher，
+		// 否则晚归的结局会写回并注入会话，等于停止从未生效。
+		if (job.stopped) continue
 		if (job.outcome) {
 			state.readyJobs.add(job.sessionId)
+			emitJob(state, job.sessionId, job.proposalId)
 			continue
 		}
 		const { proposal } = state.store.proposal(job.proposalId)

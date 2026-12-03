@@ -9,11 +9,13 @@ import {
 	type LaunchTurn,
 } from './service-state'
 import {
+	abortSessionJob,
 	attachToSession,
 	closeService,
 	createSession,
 	deleteSession,
 	getSession,
+	listSessionJobs,
 	listSessions,
 	renameSession,
 	sendMessage,
@@ -77,6 +79,14 @@ export class ChatService {
 
 	stop(sessionId: string, headId: string) {
 		return stopStreaming(this.state, sessionId, headId)
+	}
+
+	jobs(sessionId: string) {
+		return listSessionJobs(this.state, sessionId)
+	}
+
+	abortJob(sessionId: string, proposalId: string) {
+		return abortSessionJob(this.state, sessionId, proposalId)
 	}
 
 	close() {

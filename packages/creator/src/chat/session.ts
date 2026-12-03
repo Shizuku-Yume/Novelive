@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { CommandInput } from '../contract'
+import { emitJob } from './background'
 import { type ChatServiceState, display, requireIdle } from './service-state'
 import {
 	type ChatMessage,
@@ -66,6 +67,12 @@ export async function deleteSession(
 	state.store.session(sessionId)
 	requireIdle(state, sessionId)
 	const attachments = state.store.attachments(sessionId)
+	// Deleting a session orphans its running workflow watchers: abort them so
+	// a late outcome is never written into a deleted session, and mark the
+	// rows stopped first so the projection reads honestly if the abort races.
+	state.store.stopSessionJobs(sessionId)
+	for (const [proposalId, controller] of state.jobControllers)
+		if (state.store.sessionJob(proposalId, sessionId)) controller.abort()
 	state.store.delete(sessionId)
 	state.readyJobs.delete(sessionId)
 	// The session rows are already gone; the attachment files are orphaned
@@ -170,11 +177,40 @@ export function stopStreaming(
 	return { stopped: true }
 }
 
+export function listSessionJobs(state: ChatServiceState, sessionId: string) {
+	state.store.session(sessionId)
+	return { jobs: state.store.sessionJobs(sessionId) }
+}
+
+/**
+ * Abort one workflow-job watcher: the outcome write is suppressed (the job
+ * row is marked `stopped` first, which wins over any late outcome), so the
+ * proposal card shows the honest stopped state. Production-side work the
+ * proposal already queued is not cancelled here — the card links the creator
+ * to the production stop for that.
+ */
+export function abortSessionJob(
+	state: ChatServiceState,
+	sessionId: string,
+	proposalId: string,
+) {
+	state.store.session(sessionId)
+	const job = state.store.sessionJob(proposalId, sessionId)
+	if (job?.status !== 'pending') return { stopped: false }
+	if (!state.store.abortJob(proposalId)) return { stopped: false }
+	state.jobControllers.get(proposalId)?.abort()
+	// 面板只靠 chat.job 事件或整会话重开更新任务卡：停止成功后立刻广播
+	// stopped 投影，否则卡片在重开会话前一直渲染「进行中」（AG-2）。
+	emitJob(state, sessionId, proposalId)
+	return { stopped: true }
+}
+
 export async function closeService(state: ChatServiceState) {
 	state.closing = true
 	for (const run of state.active.values()) run.controller.abort()
 	await Promise.allSettled([...state.resolving.values()].map((run) => run.task))
 	for (const controller of state.jobs.values()) controller.abort()
+	for (const controller of state.jobControllers.values()) controller.abort()
 	await Promise.allSettled([
 		...[...state.active.values()].map((run) => run.task),
 		...state.jobs.keys(),

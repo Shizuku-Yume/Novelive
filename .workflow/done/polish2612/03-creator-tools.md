@@ -112,8 +112,15 @@ Landed on branch `polish2612/03` (worktree `polish-03`); merged into `polish2612
 - `pnpm typecheck` — exit 0.
 - `pnpm lint` — exit 0 (43 warnings, pre-existing style infos only).
 - `pnpm vitest run $(rg -l "editor\.|bible\.|chat\.|agentTrace|proposal\." tests/unit) tests/unit/m5-locales.test.ts` — exit 0, 35 files / 602 tests passed.
-- `pnpm build` + headless playwright e2e (m2-editor/bible/chat/gate/bible-tools/trace) — run post-merge, see below.
-- `NL_REPLAY=strict pnpm check` — run post-merge, see below.
+- Post-merge gates (after merging polish2612/integration incl. tasks 01/02/04/05, HEAD f88241a2):
+  - `pnpm typecheck` — exit 0.
+  - `pnpm lint` — exit 0 (25 warnings, all pre-existing on the integration baseline which itself lints exit 0 with the same warnings).
+  - `pnpm vitest run $(rg -l "editor\.|bible\.|chat\.|agentTrace|proposal\." tests/unit) tests/unit/m5-locales.test.ts` — exit 0, 40 files / 634 tests passed.
+  - `flock /tmp/polish03-build.lock pnpm build` — exit 0.
+  - headless e2e (xvfb, throwaway HOME) m2-editor/bible/chat/gate/bible-tools/trace — exit 0: 25 passed in the full post-merge run plus the two initially failing specs fixed and green on rerun (27/27 across runs). Two specs needed alignment with task-01/02 UI restructuring (fixture production.get gained required `spend`; trace library.list mock updated to the task-02 contract; row actions need hover after the a11y hover-row change; preparation now requires the explicit 开始制作 click per D1).
+  - `NL_REPLAY=strict pnpm check` — exit 0, 158/158 files, 2076 passed / 2 skipped. Note: one earlier full-suite run flaked `m4-series-production › production.stop aborts an in-flight regeneration batch` (vi.waitFor default timeout while the suite was under parallel load); the test passes standalone both on this branch and on a clean integration checkout, and the final strict check is green — recorded here as a task-01 production-timing flake independent of this task, not a regression.
+- `pnpm build` + headless playwright e2e (m2-editor/bible/chat/gate/bible-tools/trace) — see post-merge gates above.
+- `NL_REPLAY=strict pnpm check` — see post-merge gates above.
 - New tests added: chapter.changed reaches open dirty editor (`m3-work-events.test.ts`); rewrite cancel aborts backend run + result survives navigation (`editor-long-actions.test.ts`); line insert/delete round trip (`m2-line-diff.test.ts`, `m2-editor-undo-redo.test.ts`); keep-stale-asset (`bible-patch-keep.test.ts`); agent failed turn reason + retry (`ui-agent-message-status.test.ts`); trace stage label coverage (`ui-trace-stages.test.ts`); plus `bible-patch-events`, `m0-reveal-path`, `m2-chat-jobs-api`, `m2-editor-shortcuts`, `ui-agent-send`, `ui-trace-format` and e2e `m2-bible-tools`/`m2-trace` specs.
 - Headless UI evidence screenshots in `evidence/task03/` (s1..s5 + numbered flows).
 

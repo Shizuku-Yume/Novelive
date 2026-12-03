@@ -112,7 +112,16 @@ describe('legacy secret migration', () => {
 		const probe = await mkdtemp(join(tmpdir(), 'novelive-probe-'))
 		try {
 			const probeStore = createConfigStore(probe, cipher(), true)
-			await probeStore.update({ models: { fast: { apiKey } } })
+			await probeStore.update({
+				models: {
+					fast: {
+						apiKey,
+						model: 'legacy-probe-model',
+						baseUrl: 'https://probe.example.test/v1',
+						contextWindow: 8192,
+					},
+				},
+			})
 			const content = JSON.parse(
 				await readFile(join(probe, 'config.json'), 'utf8'),
 			)
@@ -216,7 +225,16 @@ describe('legacy secret migration', () => {
 
 	test('leaves backups without legacy ciphertext untouched', async () => {
 		const store = createConfigStore(userData, cipher(), true)
-		await store.update({ models: { fast: { apiKey: 'sk-current' } } })
+		await store.update({
+			models: {
+				fast: {
+					apiKey: 'sk-current',
+					model: 'probe-model',
+					baseUrl: 'https://probe.example.test/v1',
+					contextWindow: 8192,
+				},
+			},
+		})
 		const content = await readFile(path, 'utf8')
 		await writeFile(`${path}.bak-2000`, content)
 
@@ -239,7 +257,16 @@ describe('legacy secret migration', () => {
 		// before backups were rewritten — the next load must finish the job.
 		const apiKey = 'sk-current'
 		const store = createConfigStore(userData, cipher(), true)
-		await store.update({ models: { fast: { apiKey } } })
+		await store.update({
+			models: {
+				fast: {
+					apiKey,
+					model: 'probe-model',
+					baseUrl: 'https://probe.example.test/v1',
+					contextWindow: 8192,
+				},
+			},
+		})
 		const content = JSON.parse(await readFile(path, 'utf8'))
 		content.models.fast.apiKey =
 			'v1:69c0cc5c0474353ba7b41be7:f1dc26b3287c6160a0b54f9120bcad51:accf4946b91e20e9421bbba5caf612a3'
@@ -261,7 +288,12 @@ describe('legacy secret migration', () => {
 		const store = createConfigStore(userData, cipher(), true)
 		await store.update({
 			models: {
-				fast: { apiKey: 'sk-fast' },
+				fast: {
+					apiKey: 'sk-fast',
+					model: 'probe-model',
+					baseUrl: 'https://probe.example.test/v1',
+					contextWindow: 8192,
+				},
 				image: { apiKey: 'sk-image' },
 			},
 		})
@@ -288,7 +320,16 @@ describe('legacy secret migration', () => {
 
 	test('a v2 config sealed with another key surfaces decrypt_failed', async () => {
 		const store = createConfigStore(userData, cipher(), true)
-		await store.update({ models: { fast: { apiKey: 'sk-secret' } } })
+		await store.update({
+			models: {
+				fast: {
+					apiKey: 'sk-secret',
+					model: 'probe-model',
+					baseUrl: 'https://probe.example.test/v1',
+					contextWindow: 8192,
+				},
+			},
+		})
 
 		const wrong = createConfigStore(userData, wrongCipher(), true)
 		const result = await wrong.get()
@@ -352,7 +393,16 @@ describe('legacy secret migration', () => {
 		// defaults path would let a later update overwrite a healthy config.
 		if (process.getuid?.() === 0) return
 		const store = createConfigStore(userData, cipher(), true)
-		await store.update({ models: { fast: { apiKey: 'sk-precious' } } })
+		await store.update({
+			models: {
+				fast: {
+					apiKey: 'sk-precious',
+					model: 'probe-model',
+					baseUrl: 'https://probe.example.test/v1',
+					contextWindow: 8192,
+				},
+			},
+		})
 		const original = await readFile(path, 'utf8')
 		await chmod(path, 0o000)
 		try {

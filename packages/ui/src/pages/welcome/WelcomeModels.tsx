@@ -7,7 +7,7 @@ import type {
 	ProviderModel,
 	TextSlot,
 } from '@novelive/creator/contract'
-import { Cable, Check, Download, PenLine } from 'lucide-react'
+import { Download, PenLine } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/Button'
 import { ErrorNotice } from '../../components/Feedback'
@@ -59,8 +59,11 @@ export function WelcomeModels({
 	const [baseUrl, setBaseUrl] = useState(
 		existing?.baseUrl ?? config.models.fast.baseUrl,
 	)
+	// 掩码「••••」只对自己的供应商有效（views.ts 按 id 回填旧 Key）；
+	// 没有既有供应商时若沿用 legacy 槽位的掩码，会把哨兵写进新供应商、
+	// 服务端解析成空 Key，于是校验永远放不出「请填写 API Key」。
 	const [apiKey, setApiKey] = useState<string>(
-		existing?.apiKeyMasked ?? config.models.fast.apiKeyMasked,
+		existing ? existing.apiKeyMasked : '',
 	)
 	const [names, setNames] = useState({
 		fast: initialSlotModel(config, 'fast'),
@@ -74,13 +77,15 @@ export function WelcomeModels({
 	const [fetching, setFetching] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<{ message: string; detail?: string }>()
-	const [tested, setTested] = useState(false)
+	// 测试失败后主按钮保持重试，「仍然继续」作为明确的次要选择出现。
+	const [testFailed, setTestFailed] = useState(false)
 	const operation = useRef<AbortController | undefined>(undefined)
 	useEffect(() => () => operation.current?.abort(), [])
 
 	async function buildPatch(): Promise<{
 		patch: ConfigUpdate
 		firstTextModelId?: string
+		imageModelId?: string
 	}> {
 		const trimmedUrl = baseUrl.trim()
 		const finalName = providerName.trim() || t('默认供应商')
@@ -139,10 +144,11 @@ export function WelcomeModels({
 			assignments[slot] = { providerId, modelId }
 			if (!firstTextModelId) firstTextModelId = modelId
 		}
+		let imageModelId: string | undefined
 		const imageName = names.image.trim()
 		if (imageName) {
-			const modelId = await ensureModel(imageName, 'image')
-			assignments.image = { providerId, modelId }
+			imageModelId = await ensureModel(imageName, 'image')
+			assignments.image = { providerId, modelId: imageModelId }
 		}
 
 		const provider: ModelProvider = {
@@ -162,11 +168,19 @@ export function WelcomeModels({
 		return {
 			patch: { providers, assignments },
 			firstTextModelId,
+			imageModelId,
 		}
 	}
 
 	async function fetchRemote() {
 		if (fetching || busy || !baseUrl.trim()) return
+		// 拉取前连接设置会先落盘（按钮旁的说明写明这一点）；
+		// 地址或 Key 无效时一个字都不写，行内报错与提交同口径。
+		const invalid = validateConnection()
+		if (invalid) {
+			setError({ message: invalid })
+			return
+		}
 		setFetching(true)
 		setError(undefined)
 		try {
@@ -189,35 +203,139 @@ export function WelcomeModels({
 		}
 	}
 
-	async function save(test: boolean) {
+	// 一个模型名都没填时主按钮等同跳过：一个字符都不写入配置，
+	// 避免在设置里留下空壳供应商（CFG-4）。
+	function untouched() {
+		return (
+			!names.fast.trim() &&
+			!names.main.trim() &&
+			!names.writing.trim() &&
+			!names.visual.trim() &&
+			!names.image.trim()
+		)
+	}
+
+	// 部分填写时先校验再保存：接口地址必须是 http(s)、Key 不能为空；
+	// 文案与 test-error 的测试语境同口径。连接校验单独可调用：
+	// 「获取模型」也要先落盘连接设置，但不做文本模型必填检查。
+	function validateConnection(): string | undefined {
+		const trimmedUrl = baseUrl.trim()
+		let parsed: URL | undefined
+		try {
+			parsed = new URL(trimmedUrl)
+		} catch {
+			parsed = undefined
+		}
+		if (
+			!parsed ||
+			(parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+		) {
+			return t('接口地址无效，请检查接口地址。')
+		}
+		if (!apiKey.trim()) {
+			return t('请填写 API Key。')
+		}
+		return undefined
+	}
+
+	function validate(): string | undefined {
+		const connection = validateConnection()
+		if (connection) return connection
+		if (
+			!names.fast.trim() &&
+			!names.main.trim() &&
+			!names.writing.trim() &&
+			!names.visual.trim()
+		) {
+			return t('请至少填写一个文本模型。')
+		}
+		return undefined
+	}
+
+	// 主流程：校验 → 写入 → 测第一个文本模型（probeCapabilities 验证生产
+	// 依赖的强制工具调用与严格 schema）→ 填了图片模型再测图片模型；全部
+	// 通过才进入下一步，任一失败就地展示并给出「仍然继续」的明确选择。
+	async function submit() {
 		if (operation.current) return
+		if (untouched()) {
+			onDone()
+			return
+		}
+		const invalid = validate()
+		if (invalid) {
+			setError({ message: invalid })
+			setTestFailed(false)
+			return
+		}
 		const active = new AbortController()
 		operation.current = active
 		setBusy(true)
 		setError(undefined)
-		setTested(false)
+		setTestFailed(false)
 		try {
-			const { patch, firstTextModelId } = await buildPatch()
+			const { patch, firstTextModelId, imageModelId } = await buildPatch()
 			await update(patch)
 			active.signal.throwIfAborted()
-			if (test) {
-				if (!firstTextModelId) {
-					setError({ message: t('请至少填写一个文本模型后再测试。') })
-					return
-				}
-				const request = window.novelive.call('model.testText', {
-					providerId,
-					modelId: firstTextModelId,
-				})
-				active.signal.addEventListener('abort', request.cancel, { once: true })
-				await request.promise
-				active.signal.throwIfAborted()
-				setTested(true)
-			} else {
-				onDone()
+			if (!firstTextModelId) {
+				setError({ message: t('请至少填写一个文本模型。') })
+				return
 			}
+			const request = window.novelive.call('model.testText', {
+				providerId,
+				modelId: firstTextModelId,
+				probeCapabilities: true,
+			})
+			active.signal.addEventListener('abort', request.cancel, { once: true })
+			const testResult = await request.promise
+			active.signal.throwIfAborted()
+			// 生产依赖强制工具调用与严格 schema：探测显式不支持时按测试
+			// 失败处理（行内错误 + 仍然继续），不把坏连接带进生产（ONB-1）。
+			for (const [capability, copy] of [
+				[
+					'forced_tool',
+					t('该模型不支持制作必需的强制工具调用，请更换模型或供应商。'),
+				],
+				[
+					'strict_schema',
+					t('该模型不支持制作必需的严格结构化输出，请更换模型或供应商。'),
+				],
+			] as const) {
+				const probed = testResult.capabilities?.[capability]
+				if (probed && !probed.supported) {
+					throw {
+						code: 'unsupported',
+						localized: true,
+						message: copy,
+						...(probed.detail ? { detail: probed.detail } : {}),
+					}
+				}
+			}
+			active.signal.throwIfAborted()
+			if (imageModelId) {
+				const imageRequest = window.novelive.call('model.testImage', {
+					providerId,
+					modelId: imageModelId,
+				})
+				active.signal.addEventListener('abort', imageRequest.cancel, {
+					once: true,
+				})
+				const imageResult = await imageRequest.promise
+				active.signal.throwIfAborted()
+				const failed = [
+					imageResult.generate,
+					imageResult.transparent,
+					imageResult.edit,
+				].find((capability) => !capability.ok)
+				if (failed && !failed.ok) {
+					throw { code: failed.error.code, message: failed.error.message }
+				}
+			}
+			onDone()
 		} catch (cause) {
-			if (!active.signal.aborted) setError(testError(cause))
+			if (!active.signal.aborted) {
+				setError(testError(cause))
+				setTestFailed(true)
+			}
 		} finally {
 			operation.current = undefined
 			setBusy(false)
@@ -241,7 +359,7 @@ export function WelcomeModels({
 			id="welcome-model-config"
 			onSubmit={(event) => {
 				event.preventDefault()
-				void save(false)
+				void submit()
 			}}
 		>
 			<fieldset className={styles.modelForm} disabled={busy}>
@@ -255,10 +373,7 @@ export function WelcomeModels({
 								value={providerName}
 								placeholder={t('例如中转站或官方服务名')}
 								autoComplete="off"
-								onChange={(value) => {
-									setProviderName(value)
-									setTested(false)
-								}}
+								onChange={setProviderName}
 							/>
 						</Field>
 						<Field label={t('接入点格式')}>
@@ -269,10 +384,7 @@ export function WelcomeModels({
 									value,
 									label: formatLabel(value),
 								}))}
-								onChange={(value) => {
-									setFormat(value)
-									setTested(false)
-								}}
+								onChange={setFormat}
 							/>
 						</Field>
 					</div>
@@ -281,19 +393,10 @@ export function WelcomeModels({
 							value={baseUrl}
 							placeholder="https://…/v1"
 							autoComplete="off"
-							onChange={(value) => {
-								setBaseUrl(value)
-								setTested(false)
-							}}
+							onChange={setBaseUrl}
 						/>
 					</Field>
-					<ApiKeyInput
-						value={apiKey}
-						onChange={(value) => {
-							setApiKey(value)
-							setTested(false)
-						}}
-					/>
+					<ApiKeyInput value={apiKey} onChange={setApiKey} />
 				</div>
 
 				<div className={styles.modelSection}>
@@ -310,6 +413,9 @@ export function WelcomeModels({
 									{manualInput ? t('列表选择') : t('手动输入')}
 								</Button>
 							)}
+							<span className={styles.fetchHint}>
+								{t('获取前会先保存连接设置')}
+							</span>
 							<Button
 								size="sm"
 								icon={Download}
@@ -329,20 +435,18 @@ export function WelcomeModels({
 										aria-label={t(title)}
 										value={names[slot]}
 										options={remoteOptions(names[slot])}
-										onChange={(value) => {
+										onChange={(value) =>
 											setNames((previous) => ({ ...previous, [slot]: value }))
-											setTested(false)
-										}}
+										}
 									/>
 								) : (
 									<TextInput
 										value={names[slot]}
 										placeholder={t('模型 ID')}
 										autoComplete="off"
-										onChange={(value) => {
+										onChange={(value) =>
 											setNames((previous) => ({ ...previous, [slot]: value }))
-											setTested(false)
-										}}
+										}
 									/>
 								)}
 							</Field>
@@ -373,23 +477,16 @@ export function WelcomeModels({
 					</div>
 				</div>
 
-				<div className={styles.modelTest}>
-					<Button
-						size="sm"
-						icon={Cable}
-						loading={busy}
-						onClick={() => void save(true)}
-					>
-						{t('测试连接')}
-					</Button>
-					{tested && (
-						<span role="status" className={styles.testOk}>
-							<Check size={14} strokeWidth={1.8} aria-hidden="true" />
-							{t('连接成功')}
-						</span>
-					)}
-				</div>
-				{error && <ErrorNotice message={error.message} detail={error.detail} />}
+				{error && (
+					<div className={styles.modelFailure}>
+						<ErrorNotice message={error.message} detail={error.detail} />
+						{testFailed && (
+							<Button size="sm" variant="ghost" onClick={onDone}>
+								{t('仍然继续')}
+							</Button>
+						)}
+					</div>
+				)}
 			</fieldset>
 		</form>
 	)

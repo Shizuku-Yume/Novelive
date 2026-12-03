@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 11
+export const projectDatabaseVersion = 12
 
 const checkpointTables = (stages: string) =>
 	[
@@ -153,7 +153,7 @@ const schema = `
 		at INTEGER NOT NULL,
 		slot TEXT NOT NULL CHECK (slot IN ('fast','main','writing','visual','image')),
 		role TEXT, purpose TEXT,
-		provider_name TEXT, model TEXT NOT NULL,
+		provider_name TEXT, connection TEXT, model TEXT NOT NULL,
 		${usageColumns}
 	) STRICT;
 	CREATE INDEX usage_work_date ON usage(work_id, at);
@@ -442,6 +442,17 @@ const migrations: readonly Migration[] = [
 				AND COALESCE(json_extract(meta, '$.errorKind'), '') = ''`,
 		],
 	},
+	{
+		// Version-12 marker: the `usage.connection` column itself is installed
+		// by the schema inspection in openProjectDatabase before the chain
+		// runs (same drift-guard pattern as the v11 run columns), because a
+		// database whose usage table already carries the column — created
+		// fresh at v12, then rolled back in version only — must not re-add
+		// it. Rows written before the column existed carry NULL and render
+		// as bare model ids — they are honestly unattributed.
+		version: 12,
+		statements: [],
+	},
 ]
 
 export function openProjectDatabase(path: string, create: boolean) {
@@ -493,6 +504,23 @@ export function openProjectDatabase(path: string, create: boolean) {
 				db.exec('ALTER TABLE run ADD COLUMN error_message TEXT')
 			if (!runColumns.has('meta'))
 				db.exec('ALTER TABLE run ADD COLUMN meta TEXT CHECK (json_valid(meta))')
+			// The v12 usage connection column rides the same inspection: real
+			// v1–v11 databases never carry it, while a fresh v12 database that
+			// was rolled back in version only already does.
+			const usageColumnsPresent = new Set(
+				db
+					.prepare("SELECT name FROM pragma_table_info('usage')")
+					.all()
+					.map((row) => String(Object.values(row)[0])),
+			)
+			// Minimal synthetic layouts (tests) may lack the table entirely;
+			// nothing in the runtime depends on it there, so only a present
+			// usage table gains the column.
+			if (
+				usageColumnsPresent.size > 0 &&
+				!usageColumnsPresent.has('connection')
+			)
+				db.exec('ALTER TABLE usage ADD COLUMN connection TEXT')
 			for (const migration of migrations) {
 				if (typeof version !== 'number' || migration.version <= version)
 					continue

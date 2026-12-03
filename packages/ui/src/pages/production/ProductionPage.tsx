@@ -19,6 +19,7 @@ import {
 	ConfirmDialog,
 	Dropdown,
 	EmptyState,
+	ModelPreflightNotice,
 	Page,
 	ProgressBar,
 	useToast,
@@ -331,6 +332,7 @@ export function ProductionPage() {
 			}
 		>
 			<div className={styles.flow}>
+				<ModelPreflightNotice />
 				<PreparationNotice />
 				{crashed ? (
 					<ProductionNotice

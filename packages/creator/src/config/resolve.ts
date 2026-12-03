@@ -1,4 +1,5 @@
-import { withTextSlot } from '../usage/text-slots'
+import { type UsageConnection, withTextSlot } from '../usage/text-slots'
+import { InvalidConfigError } from './preflight'
 import { validateReplacementRegex } from './replacements'
 import type {
 	Config,
@@ -85,6 +86,7 @@ export type ResolvedTextModel = Config['models']['fast'] & {
 export function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 	const hit = findProviderModel(config.providers, config.assignments?.[slot])
 	if (hit && hit.model.kind === 'text') {
+		const modelName = hit.model.label?.trim() || hit.model.name
 		return withTextSlot(
 			{
 				format: hit.provider.format,
@@ -99,78 +101,107 @@ export function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 				...(hit.model.vision !== undefined ? { vision: hit.model.vision } : {}),
 			},
 			slot,
+			{
+				providerName: hit.provider.name,
+				connection: `${hit.provider.name} / ${modelName}`,
+			},
 		)
 	}
 	const { models } = config
 	const legacy = (resolved: Config['models']['fast']): ResolvedTextModel =>
 		slot === 'visual' ? { ...resolved, vision: true } : resolved
-	if (slot === 'fast') return withTextSlot(legacy(models.fast), slot)
+	// Legacy-slot connections have no provider identity; the connection label
+	// is the model id with the endpoint host so two legacy slots pointing at
+	// different endpoints still read apart in the usage table.
+	const legacyUsage = (resolved: {
+		model: string
+		baseUrl: string
+	}): UsageConnection => {
+		let host = resolved.baseUrl
+		try {
+			host = new URL(resolved.baseUrl).host
+		} catch {
+			// An unparsable baseUrl is reported by the model layer's own
+			// invalid_config validation; the usage label falls back to the raw
+			// string so identity recording never throws first.
+		}
+		return {
+			providerName: null,
+			connection: resolved.model.trim() ? `${resolved.model} (${host})` : host,
+		}
+	}
+	if (slot === 'fast')
+		return withTextSlot(legacy(models.fast), slot, legacyUsage(models.fast))
 	const { inheritFast, ...model } = models[slot]
-	if (!inheritFast) return withTextSlot(legacy(model), slot)
+	if (!inheritFast) return withTextSlot(legacy(model), slot, legacyUsage(model))
 	const { format, compat, baseUrl, apiKey } = models.fast
-	return withTextSlot(
-		legacy({ ...model, format, compat, baseUrl, apiKey }),
-		slot,
-	)
+	const inherited = { ...model, format, compat, baseUrl, apiKey }
+	return withTextSlot(legacy(inherited), slot, legacyUsage(inherited))
 }
 
-const visionRoles: Record<string, true> = {
+// Roles whose duties require image input; resolution validates the
+// capability for exactly these. Exported for the preflight table, which
+// reports the same violation as data instead of throwing.
+export const visionRoles: Record<string, true> = {
 	visual: true,
 	'reviewer-visual': true,
 	'illustration-screening': true,
 }
 
-function connectionDescription(
-	config: Config,
-	slot: TextSlot,
-	resolved: ResolvedTextModel,
-): string {
-	const hit = findProviderModel(config.providers, config.assignments?.[slot])
-	if (hit && hit.model.kind === 'text') {
-		const modelName = hit.model.label?.trim() || hit.model.name
-		return `${hit.provider.name} / ${modelName}`
-	}
-	return resolved.model.trim()
-		? `${resolved.model} (${resolved.baseUrl})`
-		: resolved.baseUrl
-}
-
 export function requireVisionForRole(
 	role: string,
-	config: Config,
 	slot: TextSlot,
 	resolved: ResolvedTextModel,
 ): ResolvedTextModel {
-	if (visionRoles[role] && resolved.vision !== true) {
-		const connection = connectionDescription(config, slot, resolved)
-		throw Object.assign(
-			new Error(
-				`角色 ${role} 所用连接「${connection}」不支持图片输入，请在模型设置中开启识图或改用支持识图的模型。`,
-			),
-			{ code: 'vision_unsupported' as const },
+	if (visionRoles[role] && resolved.vision !== true)
+		// Structured problem (CFG-5): the UI localizes and names the role with
+		// a settings deep link; no sentence crosses the wire here. The wire
+		// code stays `vision_unsupported` so existing UI mappings keep their
+		// meaning; the machine-shaped message carries problem/role/slot.
+		throw new InvalidConfigError(
+			{ problem: 'vision_required', role, slot },
+			'vision_unsupported',
 		)
-	}
 	return resolved
 }
 
 export function imageModel(config: Config): Config['models']['image'] {
 	const hit = findProviderModel(config.providers, config.assignments?.image)
 	if (hit && hit.model.kind === 'image') {
-		return {
-			...config.models.image,
-			baseUrl: hit.provider.baseUrl,
-			apiKey: hit.provider.apiKey,
-			model: hit.model.name,
-			...(hit.model.quality !== undefined
-				? { quality: hit.model.quality }
-				: {}),
-			...(hit.model.nativeMaxEdge !== undefined
-				? { nativeMaxEdge: hit.model.nativeMaxEdge }
-				: {}),
-			...(hit.model.family !== undefined ? { family: hit.model.family } : {}),
-		}
+		const modelName = hit.model.label?.trim() || hit.model.name
+		return withTextSlot(
+			{
+				...config.models.image,
+				baseUrl: hit.provider.baseUrl,
+				apiKey: hit.provider.apiKey,
+				model: hit.model.name,
+				...(hit.model.quality !== undefined
+					? { quality: hit.model.quality }
+					: {}),
+				...(hit.model.nativeMaxEdge !== undefined
+					? { nativeMaxEdge: hit.model.nativeMaxEdge }
+					: {}),
+				...(hit.model.family !== undefined ? { family: hit.model.family } : {}),
+			},
+			'image',
+			{
+				providerName: hit.provider.name,
+				connection: `${hit.provider.name} / ${modelName}`,
+			},
+		)
 	}
-	return config.models.image
+	// Legacy image slot: same fallback labelling as legacy text connections.
+	const legacy = config.models.image
+	let host = legacy.baseUrl
+	try {
+		host = new URL(legacy.baseUrl).host
+	} catch {
+		// See the text legacyUsage fallback: identity recording never throws.
+	}
+	return withTextSlot(legacy, 'image', {
+		providerName: null,
+		connection: legacy.model.trim() ? `${legacy.model} (${host})` : host,
+	})
 }
 
 export function defaultConfig(): Config {

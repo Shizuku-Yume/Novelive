@@ -48,6 +48,11 @@ export {
 } from './GradientCover'
 export { InfoTooltip } from './InfoTooltip'
 export { Modal } from './Modal'
+export {
+	formatPreflightSummary,
+	ModelPreflightNotice,
+	usePreflight,
+} from './ModelPreflightNotice'
 export { usePresence } from './Motion'
 export { EmptyState, Page, PageAction } from './Page'
 export { OverlayScrollbar, ScrollArea } from './ScrollArea'

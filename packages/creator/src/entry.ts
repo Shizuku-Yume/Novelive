@@ -219,11 +219,27 @@ export function startCreator(options: StartCreatorOptions) {
 			return draining
 		}
 		async function shutdown() {
-			clearInterval(heartbeat)
-			runtime.attachEventSink(undefined)
-			for (const controller of pending.values()) controller.abort()
-			pending.clear()
-			await Promise.allSettled([...requests, runtime.shutdown()])
+			// 心跳在排空期间必须继续：排空是活的工作（生产会话要把付费的生成
+			// 跑完才退出，可能持续几分钟），此时事件循环仍在转动——沉默反而
+			// 会让任何看门狗式观察者把健康排空误读成卡死。心跳只在排空完成、
+			// 进程真正收尾时停止；interval 是 unref 的，本身不会拖住退出。
+			try {
+				runtime.attachEventSink(undefined)
+				for (const controller of pending.values()) controller.abort()
+				pending.clear()
+				await Promise.allSettled([...requests, runtime.shutdown()])
+			} finally {
+				clearInterval(heartbeat)
+			}
+			// 排空完成是启动 `ready` 的对称信号：进程宿主（桌面主进程）靠
+			// utilityProcess 的 exit 事件观察死亡，但进程内嵌入方（单元测试、
+			// 评估驱动）没有 exit 可看——它们判断「创作端已排空」只能靠帧。
+			// 心跳在 finally 里已停，这是创作者生命周期里的最后一帧。
+			try {
+				parent.postMessage({ type: 'drained', generation })
+			} catch {
+				// 宿主已死：进程马上退出，最后一帧发不出去无所谓。
+			}
 		}
 		port.once('close', () => void drain())
 		parent.onShutdownRequest(({ data }) => {

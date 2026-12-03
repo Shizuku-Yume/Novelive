@@ -26,7 +26,11 @@ function journalStages(): string[] {
 	const stages = new Set<string>()
 	for (const file of walk(root)) {
 		const source = readFileSync(file, 'utf8')
-		for (const match of source.matchAll(/\bstage:\s*'([a-z][a-z-]*)'/g))
+			// 只计对象字面量的 stage 字段（journal 写入点的形态）：类型注解
+		// `(stage: 'read' | 'parse') => void` 里的字面量是导入管线的进度名，
+		// 在导入页本地化（ImportPage），从不进入 run journal——它们的字面量
+		// 后随 ` |` 或 `)`，对象字面量后随逗号/换行/闭合花括号。
+		for (const match of source.matchAll(/\bstage:\s*'([a-z][a-z-]*)'(?=\s*[,}\n])/g))
 			stages.add(match[1])
 	}
 	return [...stages].sort()

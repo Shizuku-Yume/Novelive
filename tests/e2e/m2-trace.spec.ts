@@ -379,9 +379,12 @@ async function installTraceProjection(app: ElectronApplication) {
 										volumeTitle: '第一卷',
 										volumeIndex: 1,
 									},
+									reviewPending: false,
+									imported: false,
+									lastActivityAt: 0,
 								},
 							],
-							unreadableCount: 0,
+							unreadable: [],
 						})
 						break
 					case 'production.get':
@@ -484,8 +487,10 @@ test('M2 trace panel shows localized runs, groups, detail and live refresh', asy
 				window.location.hash = hash
 			}, `#/work/${workId}/production`)
 
-			// 第一章行的「运行追踪」打开追踪面板，定位到该章
+			// 第一章行的「运行追踪」打开追踪面板，定位到该章；
+			// 行内操作悬停才显示（精细指针下行底操作收纳进 hover-row）。
 			const row = page.getByRole('listitem').filter({ hasText: '纸船' }).first()
+			await row.hover()
 			await row.getByRole('button', { name: '运行追踪' }).click()
 			const drawer = page.getByRole('dialog', { name: /运行追踪/ })
 			await expect(drawer).toBeVisible()

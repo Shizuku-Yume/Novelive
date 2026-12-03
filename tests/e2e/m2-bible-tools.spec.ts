@@ -396,10 +396,13 @@ test('M2 bible preparation: banner visible and entries appear live', async () =>
 					},
 				},
 			)
-			// 打开制作页触发生成会话 → 后台准备开始（预览请求挂起在本地服务器）
+			// 打开制作页并显式「开始制作」（D1：准备只由显式动作开始，
+			// 打开页面本身不消耗模型调用）→ 后台准备开始
+			// （预览请求挂起在本地服务器）。
 			await page.evaluate((id) => {
 				window.location.hash = `/work/${id}/production`
 			}, workId)
+			await page.getByRole('button', { name: '开始制作' }).click()
 			// 等本地服务器真正收到预览请求——准备确定已进入进行中状态。
 			// 请求挂起期间 preparation.running 必然为真。
 			await expect

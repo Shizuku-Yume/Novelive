@@ -626,6 +626,32 @@ export function openProjectDatabase(path: string, create: boolean) {
 								.map((row) => String(Object.values(row)[0]))
 							if (columns.includes('stages')) continue
 						}
+						if (
+							migration.version === 15 &&
+							statement.startsWith('CREATE TABLE pending_action')
+						) {
+							// Same drift guard as v13/v14: a database created fresh at
+							// v15 carries pending_action from birth; one that was rolled
+							// back in user_version only (pre-release window) must not
+							// die on the duplicate CREATE.
+							const exists = db
+								.prepare(
+									"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_action'",
+								)
+								.get()
+							if (exists) continue
+						}
+						if (
+							migration.version === 15 &&
+							statement.startsWith('CREATE INDEX pending_action_work')
+						) {
+							const exists = db
+								.prepare(
+									"SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_action_work'",
+								)
+								.get()
+							if (exists) continue
+						}
 						db.exec(statement)
 					}
 					db.exec(`PRAGMA user_version = ${migration.version}`)

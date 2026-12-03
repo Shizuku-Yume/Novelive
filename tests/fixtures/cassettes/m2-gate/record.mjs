@@ -131,6 +131,10 @@ try {
 			},
 		})
 	app = await launch()
+	// The window appears only after the main process finishes async secrets
+	// setup (same ordering caveat as the spec): wait for it before resizing,
+	// otherwise getAllWindows() is still empty and the resize throws.
+	await app.firstWindow()
 	await app.evaluate(({ BrowserWindow }) =>
 		BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000),
 	)
@@ -327,10 +331,10 @@ try {
 	// Reopen the app (persistence check) — this matches the spec's relaunch.
 	await app.close()
 	app = await launch()
+	page = await app.firstWindow()
 	await app.evaluate(({ BrowserWindow }) =>
 		BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000),
 	)
-	page = await app.firstWindow()
 	await expect(page.getByText('创作端已就绪')).toBeAttached()
 	await openEditor()
 	await expect(page.getByRole('textbox', { name: '剧本文本' })).toContainText(

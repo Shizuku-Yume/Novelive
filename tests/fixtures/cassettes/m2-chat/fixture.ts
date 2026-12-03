@@ -9,6 +9,7 @@ import {
 } from '../../../../packages/creator/src/chat'
 import { evidencePage } from '../../../../packages/creator/src/chat/evidence-page'
 import type {
+	ChatJobEvent,
 	Command,
 	CommandInput,
 	CommandOutput,
@@ -65,6 +66,7 @@ type Overrides = Partial<
 		| 'summaryModel'
 		| 'replay'
 		| 'emit'
+		| 'emitJob'
 		| 'onError'
 		| 'proposals'
 		| 'readTools'
@@ -79,6 +81,7 @@ export async function createChatFixture(
 	let db = openProjectDatabase(path, true)
 	new ProjectTasks(db).registerWork({ workId, title: 'Paper Boats' })
 	const events: ChatEvent['payload'][] = []
+	const jobEvents: ChatJobEvent['payload'][] = []
 	const errors: unknown[] = []
 	const pending = new Set<(event: ChatEvent['payload']) => void>()
 	const work = { revision: 'r1', notes: 'Keep past tense.', writes: 0 }
@@ -141,6 +144,10 @@ export async function createChatFixture(
 				events.push(structuredClone(event.payload))
 				for (const callback of pending) callback(event.payload)
 				overrides.emit?.(event)
+			},
+			emitJob(event) {
+				jobEvents.push(structuredClone(event.payload))
+				overrides.emitJob?.(event)
 			},
 			onError(error) {
 				errors.push(error)
@@ -219,6 +226,7 @@ export async function createChatFixture(
 		done,
 		work,
 		events,
+		jobEvents,
 		errors,
 		get database() {
 			return db

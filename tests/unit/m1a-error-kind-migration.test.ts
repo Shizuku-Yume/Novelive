@@ -49,9 +49,13 @@ function insertLegacyRun(
 }
 
 // Rolls the database back to the pre-errorKind generation: user_version 10
-// and no errorKind in any run meta.
+// and no errorKind in any run meta. Tables introduced by migrations after
+// v10（v12 的 pending_action）在真实 v10 数据库里不存在——simulation 必须
+// 把它们一起删掉，否则迁移重放会在已有表上 CREATE TABLE。
 function downgrade(root: string) {
 	const raw = new DatabaseSync(join(root, projectFiles.database))
+	raw.exec('PRAGMA foreign_keys = OFF')
+	raw.exec('DROP TABLE IF EXISTS pending_action')
 	raw.exec(`PRAGMA user_version = 10`)
 	raw.close()
 }

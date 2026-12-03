@@ -200,3 +200,84 @@ test.each([redo, resynthesize])(
 		expect(await results()).toHaveLength(1)
 	},
 )
+
+test('chat.message events for an injected job-result turn carry the parent user row', async () => {
+	// AG-2 活面板可见性：合成用户行（<job-result …>）只在后端存在，
+	// 打开中的面板除了事件里的 user 投影没有任何途径拿到它；
+	// 缺了这份投影，分支链断在缺口处，汇报整轮不可见。
+	const { chat, approve } = await setup()
+	await approve(redo)
+	await vi.waitFor(() => {
+		const injected = chat.events.find((candidate) =>
+			candidate.user?.parts.some(
+				(part) => part.type === 'text' && part.text.startsWith('<job-result '),
+			),
+		)
+		expect(injected).toBeTruthy()
+	})
+	const injected = chat.events.find((candidate) =>
+		candidate.user?.parts.some(
+			(part) => part.type === 'text' && part.text.startsWith('<job-result '),
+		),
+	)
+	expect(injected?.user?.id).toBe(injected?.message.parentId)
+	expect(injected?.user?.role).toBe('user')
+	expect(injected?.user?.parentId).toBeNull()
+})
+
+test('a stopped job does not resurrect after a restart', async () => {
+	// §7.4：stopped 是持久标记——重启后不为它重建 watcher、不写结局、
+	// 不注入会话；状态保持 stopped。
+	const recoverJob = vi.fn(async () => ({
+		status: 'done' as const,
+		summary: 'Recovered redo',
+	}))
+	const { chat, sessionId, approve, results } = await setup({
+		async applyIfCurrent() {
+			return {
+				status: 'applied',
+				job: {
+					jobId: 'redoChapter',
+					summary: 'Started',
+					async watch(signal) {
+						await new Promise<void>((resolve) => {
+							signal.addEventListener('abort', () => resolve(), {
+								once: true,
+							})
+							setTimeout(resolve, 30_000)
+						})
+						signal.throwIfAborted()
+						return { status: 'done' as const, summary: 'Finished' }
+					},
+				},
+			}
+		},
+		recoverJob,
+	})
+	const approval = approve(redo)
+	await approval
+	const listed = await chat.call('chat.jobs', { workId, sessionId })
+	expect(listed.jobs[0].status).toBe('pending')
+	const proposalId = listed.jobs[0].proposalId
+
+	const stopped = await chat.call('chat.abortJob', {
+		workId,
+		sessionId,
+		proposalId,
+	})
+	expect(stopped.stopped).toBe(true)
+
+	await chat.reopen()
+	// 重启后等远超 watcher 注入时间：不重新武装、不注入、不覆盖 stopped。
+	await new Promise((resolve) => setTimeout(resolve, 200))
+	expect(recoverJob).not.toHaveBeenCalled()
+	expect(await results()).toHaveLength(0)
+	const row = chat.database
+		.prepare(`SELECT payload FROM proposal WHERE proposal_id = ?`)
+		.get(proposalId) as { payload: string }
+	const job = JSON.parse(row.payload).job
+	expect(job.stopped).toBe(1)
+	expect(job.outcome).toBeUndefined()
+	const after = await chat.call('chat.jobs', { workId, sessionId })
+	expect(after.jobs[0].status).toBe('stopped')
+})

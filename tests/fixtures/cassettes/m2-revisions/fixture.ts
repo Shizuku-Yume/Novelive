@@ -44,6 +44,7 @@ export const rewritten = [
 	'scene 纸船',
 	'source p0001-p0001',
 	'',
+	'@show ada/uniform/neutral center',
 	': 暮色里，一只纸船从桥下慢慢漂过。',
 	': 桥下很安静。',
 	': 远处传来笛声。',

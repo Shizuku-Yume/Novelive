@@ -121,9 +121,13 @@ test('both entries rewrite one scene through the writer, apply only checked hunk
 				.get(workId, assetId),
 		).toEqual({ status: 'drawn', version: 1, draw_count: 1 })
 
-		expect(run.choices).toMatchObject({ status: 'candidates' })
-		if (run.choices.status !== 'candidates') throw new Error('unreachable')
+		if (run.choices.status !== 'candidates')
+			throw new Error('expected a candidate set')
 		const [, second] = run.choices.candidates
+		// Picking a candidate consumes its whole set: the winner's bytes are
+		// installed at the asset path and every candidate file is cleaned up,
+		// so compare against a copy taken before the pick.
+		const secondBytes = await project.readFile(second.cachePath)
 		await revisions.selectImage({
 			workId,
 			assetId,
@@ -131,17 +135,18 @@ test('both entries rewrite one scene through the writer, apply only checked hunk
 			candidateId: second.id,
 		})
 		const current = await project.readFile(run.path)
-		expect(
-			Buffer.compare(current, await project.readFile(second.cachePath)),
-		).toBe(0)
+		expect(Buffer.compare(current, secondBytes)).toBe(0)
+		expect(await revisions.imageRevision(assetId)).not.toBe('stale')
+		// Re-picking the consumed candidate is gone, not stale: its files were
+		// cleaned up with the set.
 		await expect(
 			revisions.selectImage({
 				workId,
 				assetId,
-				expectedRevision: 'stale',
+				expectedRevision: await revisions.imageRevision(assetId),
 				candidateId: second.id,
 			}),
-		).rejects.toMatchObject({ code: 'stale_revision' })
+		).rejects.toMatchObject({ code: 'not_found' })
 
 		expect(
 			await revisions.redoChapter({
@@ -479,8 +484,10 @@ test('rewrite applies to compact narration while still rejecting changed bases',
 		const applied = await revisions.applyRewrite(input)
 		expect(applied.scenes[0].nvs).toContain('慢慢')
 		expect(applied.scenes[0].nvs).not.toContain('笛声')
+		// Applied proposals are consumed: the rewrite file is removed with the
+		// pending entry, so a re-click reports the result as gone.
 		await expect(revisions.applyRewrite(input)).rejects.toMatchObject({
-			code: 'stale_revision',
+			code: 'not_found',
 		})
 	} finally {
 		run.project.close()
@@ -648,13 +655,13 @@ test('reconciles compatible open-editor undo steps across a partial rewrite and 
 			...session,
 			expectedRevision: firstHunkOnly.revision,
 		})
-		expect(undone.scenes[0].nvs).toContain('慢慢')
-		expect(undone.scenes[0].nvs).toContain(': 桥下很安静。 #0002')
+		expect(undone.chapter.scenes[0].nvs).toContain('慢慢')
+		expect(undone.chapter.scenes[0].nvs).toContain(': 桥下很安静。 #0002')
 
 		const secondEdit = await run.editor.editLine({
 			...session,
 			sceneId,
-			expectedRevision: undone.revision,
+			expectedRevision: undone.chapter.revision,
 			edit: {
 				kind: 'text',
 				lineId: '0002',
@@ -678,14 +685,22 @@ test('reconciles compatible open-editor undo steps across a partial rewrite and 
 		})
 		// The rewritten scene's own overwritten edit was dropped, but the edit in
 		// the untouched second scene survived and undoes cleanly.
-		expect(undoneOtherScene.scenes[0].nvs).toBe(appliedFull.scenes[0].nvs)
-		expect(undoneOtherScene.scenes[1].nvs).toContain(': 夜风吹过岸边。 #0003')
-		expect(undoneOtherScene.scenes[1].nvs).not.toContain('依然')
+		expect(undoneOtherScene.chapter.scenes[0].nvs).toBe(
+			appliedFull.scenes[0].nvs,
+		)
+		expect(undoneOtherScene.chapter.scenes[1].nvs).toContain(
+			': 夜风吹过岸边。 #0003',
+		)
+		expect(undoneOtherScene.chapter.scenes[1].nvs).not.toContain('依然')
+		// 空 undo（栈已空）返回同样的章节快照与空 undone 批次——
+		// 章节内容不变、undoLines 一致，且没有可重做的编辑。
 		const emptyUndo = await run.editor.undo({
 			...session,
-			expectedRevision: undoneOtherScene.revision,
+			expectedRevision: undoneOtherScene.chapter.revision,
 		})
-		expect(emptyUndo).toEqual(undoneOtherScene)
+		expect(emptyUndo.chapter).toEqual(undoneOtherScene.chapter)
+		expect(emptyUndo.undone).toEqual([])
+		expect(emptyUndo.undoLines).toEqual(undoneOtherScene.undoLines)
 	} finally {
 		run.project.close()
 	}

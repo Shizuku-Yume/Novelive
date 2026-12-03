@@ -64,6 +64,10 @@ describe('trace panel copy discipline', () => {
 			total: true,
 			tool: true,
 			title: true,
+			// 场景序号、阶段名与时长数字（本地化格式化函数的占位符）。
+			index: true,
+			hours: true,
+			minutes: true,
 		}
 		for (const key of keys) {
 			for (const match of key.matchAll(/\{\{\s*(\w+)\s*\}\}/g)) {
@@ -76,18 +80,20 @@ describe('trace panel copy discipline', () => {
 	})
 
 	it('renders raw run data exclusively inside the collapsed Details section', () => {
-		// JSON.stringify 只允许出现在 <Details> 内部：找到唯一的
-		// JSON.stringify 调用点与唯一的 <Details> 开标签，顺序必须正确。
+		// 原始 JSON 只在 <Details> 里渲染：detailJson（复制/折叠共用的一份
+		// 序列化）在 JSX 中的唯一渲染点必须落在 <Details> 开标签之后。
 		const detailsOpen = source.indexOf('<Details>')
-		const stringify = source.indexOf('JSON.stringify(')
 		expect(detailsOpen).toBeGreaterThan(-1)
-		expect(stringify).toBeGreaterThan(detailsOpen)
-		// runId/scopeKey 只允许出现在 Details 的 JSON.stringify 块里，
-		// 不得作为独立的创作者可见插值。
-		const beforeDetails = source.slice(0, detailsOpen)
-		expect(beforeDetails).not.toContain('summary.runId')
-		expect(beforeDetails).not.toContain('summary.scopeKey')
-		expect(beforeDetails).not.toContain('summary.model')
+		const renderUse = source.indexOf('{detailJson}')
+		expect(renderUse).toBeGreaterThan(detailsOpen)
+		// runId/scopeKey/model 只允许出现在序列化对象字面量里，
+		// 不得作为独立的创作者可见插值（JSX 花括号或 t() 占位符）。
+		// 这些字段只允许作为对象字面量的键值出现在 detailJson 的序列化里；
+		// 任何 JSX 花括号插值引用它们都是泄漏。
+		const jsxUse = source.matchAll(
+			/\{[^}\n]*summary\.(runId|scopeKey|model)[^}\n]*\}/g,
+		)
+		expect([...jsxUse]).toEqual([])
 	})
 
 	it('localizes every run outcome without exposing status codes', () => {

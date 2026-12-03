@@ -115,6 +115,7 @@ const tide: Snapshot = {
 async function installChatProjection(
 	app: ElectronApplication,
 	approvalStatus: 'restricted' | 'stale' = 'restricted',
+	failSend = false,
 ) {
 	await app.evaluate(
 		({ BrowserWindow, MessageChannelMain }, fixture) => {
@@ -203,6 +204,12 @@ async function installChatProjection(
 					case 'chat.get':
 						respond({ ...current, headId: input.headId ?? current.headId })
 						break
+					case 'chat.jobs':
+						respond({ jobs: [] })
+						break
+					case 'production.stop':
+						respond({ stopped: true })
+						break
 					case 'chat.attach':
 						respond({
 							id: 'attachment-1',
@@ -212,6 +219,55 @@ async function installChatProjection(
 						})
 						break
 					case 'chat.send': {
+						if (fixture.failSend) {
+							respond({ headId: `u${seq + 10}` })
+							const failedUser = {
+								id: `u${seq + 10}`,
+								parentId: (data.payload as { parentId: string | null })
+									.parentId,
+								at: fixture.at,
+								kind: 'message' as const,
+								role: 'user' as const,
+								parts: [
+									{
+										type: 'text' as const,
+										text: (
+											data.payload as {
+												content: { text: string }
+											}
+										).content.text,
+									},
+								],
+							}
+							const failedReply = {
+								id: `a${seq + 10}`,
+								parentId: failedUser.id,
+								at: fixture.at,
+								kind: 'message' as const,
+								role: 'assistant' as const,
+								parts: [],
+								status: 'failed' as const,
+								error: {
+									code: 'auth',
+									message: '模型授权失败',
+									detail: '401 invalid api key',
+								},
+							}
+							store[input.sessionId] = {
+								...current,
+								entries: [...current.entries, failedUser, failedReply],
+								headId: failedReply.id,
+								headIds: [...current.headIds, failedReply.id],
+							}
+							emit({
+								workId: fixture.workId,
+								sessionId: input.sessionId,
+								headId: failedReply.id,
+								message: failedReply,
+								status: 'failed',
+							})
+							break
+						}
 						const send = data.payload as {
 							parentId: string | null
 							content: { text: string; attachmentIds: string[] }
@@ -334,7 +390,7 @@ async function installChatProjection(
 			window.webContents.postMessage('novelive:port', generation, [port2])
 			window.webContents.send('novelive:ready', { generation })
 		},
-		{ keeper, tide, workId, at, approvalStatus },
+		{ keeper, tide, workId, at, approvalStatus, failSend },
 	)
 }
 
@@ -617,6 +673,55 @@ test('M2 chat panel hides actions only for a truly stale proposal', async () => 
 			await expect(
 				card.getByRole('button', { name: '拒绝', exact: true }),
 			).toHaveCount(0)
+		} finally {
+			await app.close()
+		}
+	} finally {
+		await rm(profile, { recursive: true, force: true })
+	}
+})
+
+test('M2 chat panel shows the failure reason with retry and settings link', async () => {
+	const profile = await mkdtemp(join(tmpdir(), 'novelive-m2-chat-fail-'))
+	try {
+		skipOnboarding(profile)
+		const app = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
+		})
+		try {
+			const page = await app.firstWindow()
+			await expect(page.getByText('创作端已就绪')).toBeAttached()
+			await installChatProjection(app, 'restricted', true)
+			await page.evaluate((id) => {
+				window.location.hash = `/work/${id}/bible`
+			}, workId)
+			await page.keyboard.press('Control+J')
+			const panel = page.getByRole('complementary', { name: 'Novelive Agent' })
+			await expect(panel).toBeVisible()
+
+			const input = panel.getByRole('textbox', {
+				name: '给 Novelive Agent 发消息',
+			})
+			// 既有消息在发送前就渲染（回归锚点：发送失败不清空会话）
+			await expect(panel.getByText('守塔人的年龄统一成六十岁')).toBeVisible()
+			await input.fill('这条会失败')
+			await input.press('Enter')
+			// 失败行带 humanize 后的原因，不是干巴巴的「失败」；原始细节不进状态行
+			const status = panel.getByRole('status').first()
+			await expect(status).toContainText('失败')
+			await expect(status).not.toContainText('401')
+			// auth 类原因附模型设置入口与重试按钮
+			await expect(
+				panel.getByRole('link', { name: '检查模型设置' }),
+			).toBeVisible()
+			await expect(panel.getByRole('button', { name: '重试' })).toBeVisible()
+			// 原始 provider 文本收在折叠的详细信息里
+			const details = panel.getByRole('button', { name: '详细信息' }).last()
+			await details.click()
+			await expect(panel.getByText('401 invalid api key')).toBeVisible()
+			await capture(page, 'failed-turn')
 		} finally {
 			await app.close()
 		}

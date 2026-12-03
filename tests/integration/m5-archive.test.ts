@@ -118,10 +118,12 @@ describe('M5 .novelive archive', () => {
 			async () => {},
 		)
 		expect(installed.list()).toMatchObject([{ chapters: 1, published: 0 }])
+		// 章节存在但未发布：player 现在区分 unpublished 与 not_found，
+		// 让读者端能分辨「还没出版」与「根本没有这一章」。
 		await expect(
 			installed.chapter(workA, 1, work.chapterIds[0]),
 		).rejects.toMatchObject({
-			code: 'not_found',
+			code: 'unpublished',
 		})
 		using archive = await openPackage(destination)
 		const fork = await importProject(archive, directory, directory)
@@ -174,7 +176,7 @@ describe('M5 .novelive archive', () => {
 		})
 		await expect(
 			loadPlayerChapter(fork, workIds[0], cache, ref.chapterId),
-		).rejects.toMatchObject({ code: 'not_found' })
+		).rejects.toMatchObject({ code: 'unpublished' })
 	})
 
 	it('writes the host version only after a successful export', async () => {

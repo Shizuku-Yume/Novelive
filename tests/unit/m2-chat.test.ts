@@ -109,11 +109,22 @@ test('preserves an interrupted reply in reopened history and follow-up context',
 		workId,
 		sessionId: session.sessionId,
 	})
-	expect(snapshot.entries.at(-1)).toMatchObject({
+	const failedEntry = snapshot.entries.at(-1)
+	expect(failedEntry).toMatchObject({
 		id: headId,
 		status: 'failed',
 		parts,
 	})
+	// 失败原因随消息持久化：分类码 + 面向创作者的 message + 原始 detail，
+	// 重开（读回）后仍在，面板据此处出原因行而不是干巴巴的「失败」。
+	expect(failedEntry).toMatchObject({
+		error: {
+			code: expect.any(String),
+			message: expect.any(String),
+		},
+	})
+	const failedError = (failedEntry as { error?: { detail?: string } }).error
+	expect(failedError?.detail).toContain('Connection interrupted')
 	await chat.done(
 		await chat.send(session.sessionId, 'Continue the reply', headId),
 	)
@@ -2640,4 +2651,65 @@ test('teardown failures in a completed turn route to onError instead of becoming
 		db.close()
 		await rm(directory, { recursive: true, force: true })
 	}
+})
+
+test('object-literal config errors persist a readable detail instead of [object Object]', async () => {
+	// 配置类错误在后端是对象字面量（throw { code, message }，如 requireConfig）。
+	// String(error) 会得到 "[object Object]"——持久化的 detail 必须取
+	// error.message，否则「详细信息」折叠区在模型配置失败这一类最该讲清楚
+	// 的场景里渲染垃圾（AG-1）。
+	const chat = await openFixture({
+		mainModel: async () => {
+			throw {
+				code: 'invalid_config',
+				message: 'config file is not valid JSON: /home/x/settings.json',
+			}
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const headId = await chat.send(sessionId, 'Test a config failure')
+	const terminal = await chat.waitFor(
+		(event) => event.headId === headId && event.status !== 'streaming',
+	)
+	expect(terminal.status).toBe('failed')
+	expect(terminal.message.error?.code).toBe('invalid_config')
+	expect(terminal.message.error?.detail).toBe(
+		'config file is not valid JSON: /home/x/settings.json',
+	)
+	expect(terminal.message.error?.detail).not.toContain('[object Object]')
+
+	// 重开读回：detail 仍然是可读的原始文本。
+	await chat.reopen()
+	const snapshot = await chat.call('chat.get', { workId, sessionId })
+	const failed = snapshot.entries.at(-1)
+	expect(failed?.kind === 'message' && failed.error?.detail).toBe(
+		'config file is not valid JSON: /home/x/settings.json',
+	)
+})
+
+test('localized backend error messages become the creator-facing failure message', async () => {
+	// §7.4：error.message 是面向创作者的本地化句子——后端写好的中文文案
+	// 直接采用；英文原文只进 detail。
+	const chat = await openFixture({
+		mainModel: async () => {
+			throw {
+				code: 'invalid_config',
+				message: '主要角色还没有分配模型，请在设置中分配后再试。',
+			}
+		},
+	})
+	const {
+		session: { sessionId },
+	} = await chat.call('chat.create', { workId })
+	const headId = await chat.send(sessionId, 'Test a localized failure')
+	const terminal = await chat.waitFor(
+		(event) => event.headId === headId && event.status !== 'streaming',
+	)
+	expect(terminal.message.error?.message).toBe(
+		'主要角色还没有分配模型，请在设置中分配后再试。',
+	)
+	// 同一句子即是 detail 的来源又是本地化正文时，不重复存 detail。
+	expect(terminal.message.error?.detail).toBeUndefined()
 })

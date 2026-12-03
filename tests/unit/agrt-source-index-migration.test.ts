@@ -68,6 +68,7 @@ test('opening a pre-index (v1) database backfills the FTS content once', async (
 	raw.exec('DROP TABLE resynthesis_job')
 	raw.exec('DROP TABLE production_checkpoint_file')
 	raw.exec('DROP TABLE production_checkpoint')
+	raw.exec('DROP TABLE IF EXISTS pending_action')
 	raw.exec('PRAGMA user_version = 1')
 	raw.close()
 

@@ -450,7 +450,10 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			.getByRole('textbox', { name: '剧本文本' })
 			.fill(beforeImage.replace('桥下很安静', '桥下依然很安静'))
 		await page.getByRole('textbox', { name: '剧本文本' }).press('Control+Home')
-		await page.getByRole('button', { name: '保存当前句', exact: true }).click()
+		await page
+			.getByRole('button', { name: '保存', exact: true })
+			.first()
+			.click()
 		await expect(
 			page.getByRole('button', { name: '撤销', exact: true }),
 		).toBeEnabled()
@@ -557,9 +560,8 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		await capture(page, '07-image-redrawn')
 		await page.getByRole('button', { name: '重新生成立绘' }).click()
 		await page.getByRole('menuitem', { name: '带要求重绘…' }).click()
-		await page
-			.getByRole('combobox', { name: '图片', exact: true })
-			.selectOption('ada/uniform/neutral')
+		// 共享重绘流程的菜单已从立绘卡片点开，目标图片随卡片确定，
+		// 不再有「图片」下拉——清空要求后直接多张再挑。
 		await expect(
 			page.getByRole('region', { name: '场景图片' }).getByRole('status'),
 		).toHaveCount(0)
@@ -625,9 +627,14 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		await page.keyboard.insertText('{ruby はし}')
 		await reopenedScript.press('ArrowRight')
 		await page.keyboard.insertText('{/ruby}')
-		await page.getByRole('button', { name: '保存当前句', exact: true }).click()
+		await page
+			.getByRole('button', { name: '保存', exact: true })
+			.first()
+			.click()
+		// 保存成功后脏状态清除：整个草稿操作区（未保存/放弃/保存）
+		// 一起消失，与旧的「保存当前句消失」断言同义——修改不再待存。
 		await expect(
-			page.getByRole('button', { name: '保存当前句', exact: true }),
+			page.getByRole('button', { name: '保存', exact: true }),
 		).toHaveCount(0)
 		await page.getByRole('button', { name: '从当前句预览' }).click()
 		const rubyReading = page.locator('.nl-text-display ruby rt').first()
@@ -638,11 +645,9 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		await page.getByLabel('场景', { exact: true }).selectOption('1')
 		await page.getByRole('button', { name: '重新生成立绘' }).click()
 		await page.getByRole('menuitem', { name: '带要求重绘…' }).click()
-		await expect(
-			page
-				.getByRole('combobox', { name: '图片', exact: true })
-				.locator('option'),
-		).toHaveText('Ada · Uniform · Neutral')
+		// 共享重绘流程里目标图片随卡片菜单确定（此处是立绘卡），
+		// 「图片」下拉已随旧对话框一起移除；验证带要求对话框本身打开。
+		await expect(page.getByRole('textbox', { name: '重绘要求' })).toBeVisible()
 		await page.keyboard.press('Escape')
 		await page.getByRole('button', { name: '快捷位置', exact: true }).click()
 		await page.getByRole('menuitem').filter({ hasText: '夜风吹过岸边' }).click()

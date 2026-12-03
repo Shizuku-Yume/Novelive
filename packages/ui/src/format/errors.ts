@@ -190,6 +190,10 @@ const table: Record<AnyCode, Entry> = {
 		hint: msg('章节制作完成并发布后即可游玩。'),
 	},
 	creator_down: { message: msg('无法连接创作端，请重试。') },
+	creator_slow: {
+		message: msg('创作端响应异常缓慢。'),
+		hint: msg('重新启动创作端通常可以恢复。'),
+	},
 }
 
 // 命令错误（`{ code, message }` 形状）里与模型错误同码但含义不同的条目：

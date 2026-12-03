@@ -322,7 +322,7 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 							image: { ...configuration.models.image, baseUrl },
 						}
 						await window.novelive.call('config.update', { models }).promise
-						return window.novelive.call('import.txt', {
+						return window.novelive.call('import.file', {
 							folder: projects,
 							sourcePath: source,
 							title: '纸船与灯火',
@@ -448,7 +448,7 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 							image: { ...models.image, baseUrl },
 						},
 					}).promise
-					return window.novelive.call('import.txt', {
+					return window.novelive.call('import.file', {
 						folder: projects,
 						sourcePath: source,
 						title: '纸船与灯火',

@@ -1,10 +1,16 @@
-import { ChevronDown, type LucideIcon } from 'lucide-react'
+import { ChevronDown, type LucideIcon, X } from 'lucide-react'
 import type { AnchorHTMLAttributes, CSSProperties, ReactNode } from 'react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { HumanizedError } from '../format/errors'
 import { scoped } from '../i18n'
-import { Button, type ButtonVariant, buttonClasses, Spinner } from './Button'
+import {
+	Button,
+	type ButtonVariant,
+	buttonClasses,
+	IconButton,
+	Spinner,
+} from './Button'
 import { Collapse } from './Collapse'
 import { Banner } from './Extended'
 import styles from './Feedback.module.css'
@@ -86,7 +92,7 @@ export function Details({
 	)
 }
 
-/** 统一错误展示：error Banner + 可选重试 + 原始 detail 收进折叠的「详细信息」 */
+/** 统一错误展示：error Banner + 可选重试 / 关闭 + 原始 detail 收进折叠的「详细信息」 */
 export function ErrorNotice({
 	error,
 	message,
@@ -94,6 +100,8 @@ export function ErrorNotice({
 	detail,
 	onRetry,
 	retryLabel,
+	onDismiss,
+	dismissLabel,
 	className,
 	style,
 }: {
@@ -101,8 +109,12 @@ export function ErrorNotice({
 	message?: string
 	hint?: string
 	detail?: string
+	/** 重试是一等操作：只在点了会重新执行失败动作时传。 */
 	onRetry?: () => void
 	retryLabel?: string
+	/** 关闭是一等操作：只把这条提示从界面上撤下时用，不能拿重试槽冒充。 */
+	onDismiss?: () => void
+	dismissLabel?: string
 	className?: string
 	style?: CSSProperties
 }) {
@@ -119,10 +131,22 @@ export function ErrorNotice({
 			<Banner
 				kind="error"
 				action={
-					showRetry ? (
-						<Button size="sm" variant="ghost" onClick={onRetry}>
-							{retryLabel ?? t('重试')}
-						</Button>
+					showRetry || onDismiss ? (
+						<>
+							{showRetry ? (
+								<Button size="sm" variant="ghost" onClick={onRetry}>
+									{retryLabel ?? t('重试')}
+								</Button>
+							) : null}
+							{onDismiss ? (
+								<IconButton
+									icon={X}
+									size={28}
+									label={dismissLabel ?? t('关闭')}
+									onClick={onDismiss}
+								/>
+							) : null}
+						</>
 					) : undefined
 				}
 			>

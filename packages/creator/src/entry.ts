@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { type ConfigCipher, createAesGcmCipher } from './config'
-import { type CreatorFrame, clientFrame, creatorCommandError } from './contract'
+import {
+	type CreatorFrame,
+	clientFrame,
+	creatorCommandError,
+	heartbeatIntervalMs,
+} from './contract'
 import { createCreatorRuntime } from './runtime'
 
 export type CreatorTransportPort = {
@@ -139,6 +144,21 @@ export function startCreator(options: StartCreatorOptions) {
 		const requests = new Set<Promise<void>>()
 		let draining: Promise<void> | undefined
 
+		// 心跳：只要事件循环还在转动，每 heartbeatIntervalMs 向主进程报告
+		// 一次。进程卡住（死锁、同步死循环）时心跳中断，主进程看门狗据此
+		// 把「活着但没响应」映射到既有的崩溃重启路径。unref 让心跳本身
+		// 不会拖住退出。注意心跳与命令处理共用这一个事件循环：任何同步
+		// 区段都不得连续阻塞远超几秒（不变量见 contract/slow.ts），否则
+		// 健康进程也会被看门狗误杀。
+		const heartbeat = setInterval(() => {
+			try {
+				parent.postMessage({ type: 'heartbeat', generation })
+			} catch {
+				// 主进程已退出：心跳失败无需处理，进程马上会被收走。
+			}
+		}, heartbeatIntervalMs)
+		heartbeat.unref()
+
 		async function handle(data: unknown) {
 			if (!clientFrame.check(data)) {
 				console.error('Invalid creator command frame')
@@ -199,6 +219,7 @@ export function startCreator(options: StartCreatorOptions) {
 			return draining
 		}
 		async function shutdown() {
+			clearInterval(heartbeat)
 			runtime.attachEventSink(undefined)
 			for (const controller of pending.values()) controller.abort()
 			pending.clear()

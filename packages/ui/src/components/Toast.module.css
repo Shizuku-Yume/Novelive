@@ -31,3 +31,33 @@
 .toast[data-state="exit"] {
 	animation: fade-down-out var(--dur-base) var(--ease-out) forwards;
 }
+
+.action {
+	padding: var(--space-px-3) var(--space-3);
+	border-radius: var(--radius-md);
+	background: var(--accent-wash);
+	font-size: var(--text-13);
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.action:hover {
+	background: var(--accent-border-20);
+}
+
+.close {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-md);
+	font-size: var(--text-13);
+	line-height: 1;
+	opacity: 0.6;
+}
+
+.close:hover {
+	opacity: 1;
+	background: var(--accent-wash);
+}

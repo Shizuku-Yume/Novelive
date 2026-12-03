@@ -166,7 +166,7 @@ export function SettingsPage() {
 		}
 	}
 	return (
-		<Page title={t('设置')} width={760}>
+		<Page title={t('设置')} width="form">
 			<div className={styles.page}>
 				{error && <ErrorNotice message={error.message} detail={error.detail} />}
 				{!config ? (

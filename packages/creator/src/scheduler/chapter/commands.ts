@@ -179,6 +179,38 @@ export function prioritizeChapter(
 	return snapshot(host, workId)
 }
 
+/**
+ * Undo 优先制作: clear the row badge and drop the task priority back to the
+ * neutral band. Re-prioritizing later still works — prioritization is a
+ * toggle, not a one-way door (PROD-7).
+ */
+export function unprioritizeChapter(
+	host: SchedulerHost,
+	workId: string,
+	chapterId: string,
+): ProductionSnapshot {
+	const chapter = host.get(
+		'SELECT 1 FROM chapter WHERE work_id = ? AND chapter_id = ?',
+		workId,
+		chapterId,
+	)
+	if (!chapter) throw { code: 'not_found', message: '制作队列中找不到这一章' }
+	transact(host, () => {
+		host.exec(
+			'UPDATE chapter SET prioritized = 0 WHERE work_id = ? AND chapter_id = ?',
+			workId,
+			chapterId,
+		)
+		host.exec(
+			"UPDATE task SET priority = 0 WHERE work_id = ? AND kind = 'chapter' AND ref_id = ?",
+			workId,
+			chapterId,
+		)
+	})
+	pump(host)
+	return snapshot(host, workId)
+}
+
 export function retryChapter(
 	host: SchedulerHost,
 	workId: string,

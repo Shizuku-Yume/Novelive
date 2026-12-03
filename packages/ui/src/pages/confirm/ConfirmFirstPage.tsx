@@ -1,11 +1,20 @@
 import type { AssetRegistry } from '@novelive/format/model'
 import { parseScript, type Scene } from '@novelive/format/script'
-import { Check, Ellipsis, Image, NotebookPen, PlayCircle } from 'lucide-react'
+import {
+	Check,
+	Ellipsis,
+	Image,
+	NotebookPen,
+	PlayCircle,
+	RotateCcw,
+	Settings2,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, buttonClasses } from '../../components/Button'
 import { Card, SectionLabel } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
+import { ConfirmDialog } from '../../components/Extended'
 import {
 	ButtonLink,
 	ErrorNotice,
@@ -20,6 +29,7 @@ import { formatLanguage } from '../../format/language'
 import { msg, scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
 import { useWorkProduction } from '../work/WorkProduction'
+import { WorkSettingsDrawer } from '../work/WorkSettings'
 import local from './Confirm.module.css'
 
 const t = scoped('confirm')
@@ -156,7 +166,10 @@ function useFirstChapterScenes(workId: string, chapterId?: string) {
 }
 
 export function ConfirmFirstPage() {
-	const { snapshot, run, busy, project } = useWorkProduction()
+	const { snapshot, run, pending, project } = useWorkProduction()
+	const busy = pending('production.continue')
+	const [confirmRedo, setConfirmRedo] = useState(false)
+	const [settingsOpen, setSettingsOpen] = useState(false)
 	const navigate = useNavigate()
 	const toast = useToast()
 	const { workId, phase, blockedChapterId } = snapshot
@@ -223,6 +236,17 @@ export function ConfirmFirstPage() {
 										navigate(
 											`${workRoute('editor', workId)}?chapterId=${encodeURIComponent(first.chapterId)}`,
 										),
+								},
+								{
+									label: t('重做本章'),
+									icon: RotateCcw,
+									disabled: pending('production.redoChapter'),
+									onSelect: () => setConfirmRedo(true),
+								},
+								{
+									label: t('作品设置'),
+									icon: Settings2,
+									onSelect: () => setSettingsOpen(true),
 								},
 							]}
 						/>
@@ -304,7 +328,11 @@ export function ConfirmFirstPage() {
 					<Card>
 						<EmptyState
 							icon={PlayCircle}
-							text={t('目前没有待确认的第一章。')}
+							text={
+								snapshot.preparation && snapshot.preparation.status !== 'done'
+									? t('第一章还在制作中，完成后这里会列出成品。')
+									: t('目前没有待确认的第一章。')
+							}
 							actions={
 								<ButtonLink
 									variant="secondary"
@@ -317,6 +345,33 @@ export function ConfirmFirstPage() {
 					</Card>
 				)}
 			</div>
+			<ConfirmDialog
+				open={confirmRedo}
+				title={t('重做本章')}
+				message={t(
+					'第一章会从写剧本开始重做，已发布的内容会被新版本替换；确认点会重新停在这里。',
+				)}
+				confirmLabel={t('重做本章')}
+				busy={pending('production.redoChapter')}
+				onCancel={() => setConfirmRedo(false)}
+				onConfirm={() => {
+					setConfirmRedo(false)
+					if (!first) return
+					void run('production.redoChapter', {
+						workId,
+						chapterId: first.chapterId,
+					}).then((done) => {
+						if (done) {
+							toast(t('已排入重做'), RotateCcw)
+							navigate(workRoute('production', workId))
+						}
+					})
+				}}
+			/>
+			<WorkSettingsDrawer
+				open={settingsOpen}
+				onClose={() => setSettingsOpen(false)}
+			/>
 		</Page>
 	)
 }

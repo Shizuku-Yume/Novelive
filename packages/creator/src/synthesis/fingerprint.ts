@@ -109,6 +109,15 @@ export interface SynthesisOptions {
 	 * wires this to the `bible.changed` event with reason `synthesis`.
 	 */
 	notifyPublication?: (volumeId: string) => void
+	progress?: SynthesisProgress
+}
+
+/** Live progress hook: units are synthesis model runs; `step` names the
+ * current pipeline step (disambiguate/importance/cards/arcs) so the
+ * preparation snapshot can show what the volume synthesis is doing. */
+export type SynthesisProgress = {
+	onUnit?: (outcome: 'ok' | 'degraded' | 'error') => void
+	onStep?: (step: string) => void
 }
 
 export const hash = (value: unknown) =>

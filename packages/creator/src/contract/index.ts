@@ -14,6 +14,7 @@ import {
 	str,
 	union,
 } from '@earendil-works/pi-schema'
+import { preflightResultSchema } from '../config/preflight'
 import {
 	configErrorSchema,
 	configUpdateSchema,
@@ -31,6 +32,7 @@ import {
 	chapterChangedEventSchema,
 	chatJobEventSchema,
 	chatMessageEventSchema,
+	usageRecordedEventSchema,
 } from './events'
 import { importCommands } from './import'
 import type { DesktopProgressApi } from './player-progress'
@@ -43,6 +45,19 @@ import {
 import { projectErrorCodes } from './project'
 import type { DesktopShareApi } from './share'
 
+export {
+	chatRoleResolutions,
+	formatInvalidConfigMessage,
+	InvalidConfigError,
+	type InvalidConfigProblem,
+	type PreflightProblem,
+	type PreflightProblemKind,
+	type PreflightResult,
+	type PreflightRole,
+	type PreflightSlot,
+	parseInvalidConfigMessage,
+	preflightProblemKinds,
+} from '../config/preflight'
 export {
 	type ImportRegexError,
 	type ImportRegexResult,
@@ -83,6 +98,7 @@ export * from './production'
 export { type ProjectErrorCode, projectErrorCodes } from './project'
 export * from './queue'
 export * from './share'
+export * from './slow'
 
 const generation = int({ minimum: 1 })
 const scope = oneOf(['app', 'work'])
@@ -103,6 +119,7 @@ const envelope = obj({
 		chapterChangedEventSchema,
 		actionProgressEventSchema,
 		bibleChangedEventSchema,
+		usageRecordedEventSchema,
 	]),
 })
 const error = obj({
@@ -123,6 +140,7 @@ const error = obj({
 		'cancelled',
 		'validation',
 		'creator_down',
+		'creator_slow',
 		'internal',
 		...importErrorCodes,
 		...projectErrorCodes,
@@ -172,10 +190,7 @@ export const commands = {
 	'config.update': { input: configUpdateSchema, output: maskedConfigSchema },
 	'config.reset': { input: empty, output: maskedConfigSchema },
 	'config.migrateLegacyProviders': { input: empty, output: maskedConfigSchema },
-	'model.suggestContextWindow': {
-		input: textCatalogSchema,
-		output: nullable(int({ minimum: 4096 })),
-	},
+	'config.preflight': { input: empty, output: preflightResultSchema },
 	'model.suggestCatalogCapabilities': {
 		input: textCatalogSchema,
 		output: nullable(
@@ -316,9 +331,19 @@ export function creatorCommandError(error: unknown): CommandError {
 		error instanceof Error && 'code' in error
 			? { code: error.code, message: error.message }
 			: error
-	return commandError.check(failure)
-		? failure
-		: { code: 'internal', message: '创作端命令失败' }
+	if (commandError.check(failure)) return failure
+	// The wire shape has no detail slot, so the original message rides the
+	// message field after the localized prefix: the panel humanizes the
+	// machine-readable code and shows the remainder in the details
+	// disclosure, which is how filesystem failures keep naming their cause
+	// instead of collapsing into a model-error sentence. Stack traces never
+	// cross — Error.message carries no stack.
+	const detail =
+		error instanceof Error && error.message ? error.message : undefined
+	return {
+		code: 'internal',
+		message: detail ? `创作端命令失败：${detail}` : '创作端命令失败',
+	}
 }
 export type ClientFrame = Static<typeof clientSchema>
 export type CreatorFrame = Static<typeof creatorSchema>
@@ -339,8 +364,19 @@ export interface WindowState {
 export interface NoveliveEvents {
 	'creator.ready': { generation: number }
 	'creator.down': { generation: number }
+	/**
+	 * 创作端进程活着但对心跳/读取没有响应（卡住未死）：主进程看门狗
+	 * 或快读命令的软超时都可能触发；界面据此给出重启入口。
+	 */
+	'creator.slow': { generation: number }
 	event: EventEnvelope
 	'package.open': undefined
+	/**
+	 * 宿主请求界面转去某个位置（系统通知点击、作品包打开）。导航与否
+	 * 由界面决定——正在播放/编辑时先给可点击的提示，绝不硬改写 hash
+	 * 把用户从当前页面拽走。
+	 */
+	'shell.navigate': { path: string }
 }
 
 export interface Novelive {
@@ -378,6 +414,13 @@ export interface Novelive {
 				chapterId?: string,
 			): Promise<CommandOutput<'production.playerChapter'>>
 			takeOpenFile(): Promise<string | null>
+			/**
+			 * Non-consuming check for pending double-clicked package files.
+			 * The shell polls this on mount so a `package.open` event that
+			 * arrived before the renderer subscribed is never stranded;
+			 * `takeOpenFile` remains the only consuming path.
+			 */
+			hasOpenFile(): Promise<boolean>
 		}
 		about?: {
 			info(): Promise<{ version: string; packaged: boolean }>

@@ -22,7 +22,12 @@ import {
 	mainPromptAsset,
 	type Status,
 } from './service-deps'
-import { type ChatServiceState, emit, type LaunchTurn } from './service-state'
+import {
+	type ChatServiceState,
+	emit,
+	type LaunchTurn,
+	publishActiveRuns,
+} from './service-state'
 import type { ChatMessage, Part, Position, Turn } from './store'
 import { defaultSubagentLimits, spawnTool, subagentRoles } from './subagent'
 import { checkProposal, proposalTools } from './tools'
@@ -71,6 +76,7 @@ export function launchTurn(
 		}
 	}
 	state.active.set(sessionId, run)
+	publishActiveRuns(state)
 	const launch: LaunchTurn = (
 		nextSessionId,
 		nextMessage,
@@ -459,6 +465,7 @@ async function generate(
 		} else delete run.message.status
 		teardown(() => state.store.save(sessionId, run.message, run.turn))
 		state.active.delete(sessionId)
+		publishActiveRuns(state)
 		teardown(() => emit(state, sessionId, run, status, retitled))
 		// A creator can resolve the card while the provider's last tool turn settles.
 		if (parked && status === 'done') {

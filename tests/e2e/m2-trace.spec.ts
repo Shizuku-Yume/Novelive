@@ -206,6 +206,14 @@ const snapshot: Snapshot = {
 		{ chapterId: 'two', status: 'producing', step: 'draw', priority: false },
 	],
 	visual: null,
+	// COST-1 cumulative work spend; zeroed — the trace fixture exercises run
+	// journals, not the spend aggregate.
+	spend: {
+		inputTokens: 0,
+		outputTokens: 0,
+		images: 0,
+		referenceCostUsd: null,
+	},
 }
 
 async function installTraceProjection(app: ElectronApplication) {

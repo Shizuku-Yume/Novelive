@@ -102,7 +102,11 @@ export async function importProject(
 			ReturnType<typeof projectFiles.assetRegistry>
 		>()
 		for (const { volumeId, work } of archive.works) {
-			const workId = ids.get(work.workId)!
+			const workId = ids.get(work.workId)
+			if (workId === undefined)
+				throw new Error(
+					`archive work id ${work.workId} missing from the id map`,
+				)
 			const old = projectFiles
 				.work(volumeId, work.workId)
 				.path.replace(/work\.json$/, '')
@@ -168,7 +172,12 @@ export async function importProject(
 			const volume = await project.read(file)
 			await project.write(file, {
 				...volume,
-				workIds: volume.workIds.map((id) => ids.get(id)!),
+				workIds: volume.workIds.map((id) => {
+					const remapped = ids.get(id)
+					if (remapped === undefined)
+						throw new Error(`volume work id ${id} missing from the id map`)
+					return remapped
+				}),
 			})
 		}
 		const bindings = join(dataDir, 'projects')

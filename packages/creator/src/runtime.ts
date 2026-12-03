@@ -9,6 +9,7 @@ import { listRunsCommand, readRunCommand } from './agent/trace'
 import { getBible, openBibleProject } from './bible/editing'
 import { patchBibleEntry } from './bible/editing/patch-entry'
 import { keepStaleAsset } from './bible/staleness'
+import { sweepCacheDir } from './cache-sweep'
 import { EventReplay } from './chat/events'
 import { registerChat } from './chat/register'
 import {
@@ -28,7 +29,13 @@ import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
 import { registerModelCommands } from './runtime-models'
-import { assetUsage, listUsage } from './usage'
+import {
+	assetUsage,
+	clearUsageRecordedListener,
+	listUsage,
+	setUsageRecordedListener,
+	workSpend,
+} from './usage'
 import { projectSpend, type RunBudget } from './usage/spend'
 
 export type CreatorRuntimeOptions = {
@@ -116,9 +123,61 @@ export function createCreatorRuntime(
 	let sendEvent: ((frame: CreatorFrame) => void) | undefined = options.onEvent
 	let production: ReturnType<typeof loadProduction> | undefined
 	const editorWorks = new Map<string, ReturnType<typeof openEditorWork>>()
-	const onActive = (active: boolean) => options.onActive?.(active)
+
+	// Power-save accounting has two independent sources of long model work:
+	// production/preparation (signalled through loadProduction's busy chain)
+	// and interactive chat/agent workflow runs (signalled per chat session).
+	// The host receives their union — a lid close must not suspend the
+	// machine while either is burning paid model calls.
+	let productionBusy = false
+	const chatBusyWorks = new Map<string, number>()
+	let activePublished = false
+	function updateActive() {
+		const active = productionBusy || chatBusyWorks.size > 0
+		if (active === activePublished) return
+		activePublished = active
+		options.onActive?.(active)
+	}
+	const onActive = (active: boolean) => {
+		if (productionBusy === active) return
+		productionBusy = active
+		updateActive()
+	}
+
+	// The cache is keyed by content hash and never shrinks on its own: sweep
+	// it once at creator start, before any session opens. Session-opening
+	// entry points (editor works, chat sessions, production) await `sweepDone`
+	// so no open session can reference a file the sweep removes. `chat/` is
+	// excluded wholesale: chat attachments are user-owned single copies
+	// referenced from project.db, not re-derivable cache. A sweep failure or
+	// overrun never blocks startup — the budget elapses or the error is
+	// logged and the cache degrades to unbounded until the next start.
+	const sweepBudgetMs = Number(process.env.NL_CACHE_SWEEP_BUDGET_MS) || 10_000
+	const budget = Promise.withResolvers<void>()
+	const budgetTimer = setTimeout(() => {
+		console.error('Cache sweep exceeded its startup budget')
+		budget.resolve()
+	}, sweepBudgetMs)
+	budgetTimer.unref()
+	const sweepDone = Promise.race([
+		sweepCacheDir(cacheDir, undefined, undefined, ['chat/']).then(
+			({ removedBytes, removed }) => {
+				if (removed)
+					console.info(
+						`Cache sweep removed ${removed} entries (${removedBytes} bytes)`,
+					)
+			},
+			(error: unknown) => console.error('Cache sweep failed', error),
+		),
+		budget.promise,
+	]).finally(() => clearTimeout(budgetTimer))
 
 	async function openEditorWork(workId: string) {
+		// Session opens wait for the startup sweep: an asset copied into the
+		// cache below must never be one the sweep is about to delete, and one
+		// the sweep already deleted must be re-copied here rather than served
+		// as a broken reference.
+		await sweepDone
 		const [{ Project }, { ProjectEditor }] = await Promise.all([
 			import('./project'),
 			import('./editor/history'),
@@ -388,7 +447,51 @@ export function createCreatorRuntime(
 		sendEvent?.({ type: 'event', generation, envelope })
 	}
 
+	// usage.recorded is app-scoped and debounced: recording rows are the
+	// source of truth and arrive in bursts during production, so the runtime
+	// coalesces each work's burst into one event carrying the newest row
+	// timestamp after a short quiet window. Consumers refetch — the event
+	// itself carries no rows.
+	const usageFlushMs = 2_000
+	const usagePending = new Map<string, { at: number; timer: NodeJS.Timeout }>()
+	function flushUsage(workId: string) {
+		const pending = usagePending.get(workId)
+		if (!pending) return
+		clearTimeout(pending.timer)
+		usagePending.delete(workId)
+		publish({
+			scope: 'app',
+			scopeId: 'app',
+			seq: 0,
+			at: new Date().toISOString(),
+			event: {
+				type: 'usage.recorded',
+				payload: { workId, at: pending.at },
+			},
+		})
+	}
+	// The subscription fans out process-wide (recording happens deep in the
+	// pipeline with no runtime handle): every live runtime receives every
+	// row and decides for itself whether to publish — this one no-ops once
+	// closing, and shutdown detaches exactly its own listener, so
+	// overlapping runtimes can never strip each other's subscription.
+	const usageListener = ({ workId, at }: { workId: string; at: number }) => {
+		if (closing) return
+		const pending = usagePending.get(workId)
+		if (pending) {
+			pending.at = Math.max(pending.at, at)
+			clearTimeout(pending.timer)
+			pending.timer = setTimeout(() => flushUsage(workId), usageFlushMs)
+		} else {
+			usagePending.set(workId, {
+				at,
+				timer: setTimeout(() => flushUsage(workId), usageFlushMs),
+			})
+		}
+	}
+	setUsageRecordedListener(usageListener)
 	async function openChat(workId: string) {
+		await sweepDone
 		const project = await openBibleProject(dataDir, workId)
 		try {
 			const { projectChat } = await import('./chat/project')
@@ -428,6 +531,11 @@ export function createCreatorRuntime(
 							event,
 						}
 						publish(envelope)
+					},
+					onActiveRunsChange: (count) => {
+						if (count > 0) chatBusyWorks.set(workId, count)
+						else chatBusyWorks.delete(workId)
+						updateActive()
 					},
 					watchVolumeResynthesis: async (...args) =>
 						(await getProduction()).watchVolumeResynthesis(
@@ -485,42 +593,45 @@ export function createCreatorRuntime(
 
 	function loadProduction() {
 		const directory = process.env.NL_PRODUCTION_CASSETTE_DIR
-		return import('./project/production').then(({ createProduction }) =>
-			createProduction(
-				dataDir,
-				config,
-				{
-					...strictReplayOptions(),
-					// Kernel-era write/review requests embed generated NVS line
-					// ids (random per compile), so production replay identities must
-					// normalize them no matter which env var supplies the cassette
-					// directory; the kernel cassettes are recorded normalized too.
-					normalizeIds: true,
-					...(directory ? { directory, reuseRecorded: true } : {}),
-				},
-				publish,
-				(active) => onActive(active),
-				() => runBudget,
-				options.stages,
-				limiter,
-				chatReplayOptions(),
-				{
-					chapterChanged: (chapterWorkId, chapterId, reason) =>
-						// The production chapter commit does not carry the new content
-						// revision; consumers reload instead of trusting a stale hash.
-						publishChapterChanged(publish, {
-							workId: chapterWorkId,
-							chapterId,
-							reason,
-						}),
-					bibleChanged: (bibleWorkId, volumeId, reason) =>
-						publishBibleChanged(publish, {
-							workId: bibleWorkId,
-							reason,
-							...(volumeId !== undefined ? { volumeId } : {}),
-						}),
-				},
-			),
+		// Production sessions copy assets into the cache on demand; like the
+		// editor and chat paths they must not race the startup sweep.
+		return Promise.all([import('./project/production'), sweepDone]).then(
+			([{ createProduction }]) =>
+				createProduction(
+					dataDir,
+					config,
+					{
+						...strictReplayOptions(),
+						// Kernel-era write/review requests embed generated NVS line
+						// ids (random per compile), so production replay identities must
+						// normalize them no matter which env var supplies the cassette
+						// directory; the kernel cassettes are recorded normalized too.
+						normalizeIds: true,
+						...(directory ? { directory, reuseRecorded: true } : {}),
+					},
+					publish,
+					(active) => onActive(active),
+					() => runBudget,
+					options.stages,
+					limiter,
+					chatReplayOptions(),
+					{
+						chapterChanged: (chapterWorkId, chapterId, reason) =>
+							// The production chapter commit does not carry the new content
+							// revision; consumers reload instead of trusting a stale hash.
+							publishChapterChanged(publish, {
+								workId: chapterWorkId,
+								chapterId,
+								reason,
+							}),
+						bibleChanged: (bibleWorkId, volumeId, reason) =>
+							publishBibleChanged(publish, {
+								workId: bibleWorkId,
+								reason,
+								...(volumeId !== undefined ? { volumeId } : {}),
+							}),
+					},
+				),
 		)
 	}
 
@@ -547,10 +658,14 @@ export function createCreatorRuntime(
 	}
 
 	registry.register('config.get', () => config.get())
+	registry.register('config.preflight', () => config.preflight())
 	registry.register('library.list', async () =>
 		(await import('./project/library')).listLibrary(dataDir),
 	)
-	registry.register('usage.list', () => listUsage(dataDir))
+	registry.register('usage.list', (input) => listUsage(dataDir, input))
+	registry.register('usage.workSpend', ({ workId }) =>
+		workSpend(dataDir, workId),
+	)
 	registry.register('usage.assetRefs', async (input) => {
 		const { project } = await editorWork(input.workId)
 		return assetUsage(project, input)
@@ -627,6 +742,9 @@ export function createCreatorRuntime(
 	registry.register('production.confirmVisual', async (input) =>
 		(await productionSession(input.workId)).confirm(input),
 	)
+	registry.register('production.start', async ({ workId }) =>
+		(await productionSession(workId)).start(),
+	)
 	registry.register('production.continue', async ({ workId }) =>
 		(await productionSession(workId)).continue(),
 	)
@@ -637,7 +755,7 @@ export function createCreatorRuntime(
 		(await getProduction()).moveQueueWork(workId, direction),
 	)
 	registry.register('production.stop', async ({ workId }) =>
-		(await productionSession(workId)).queue.stop(workId),
+		(await productionSession(workId)).stop(),
 	)
 	registry.register(
 		'production.prioritizeChapter',
@@ -646,6 +764,20 @@ export function createCreatorRuntime(
 			session.queue.prioritizeChapter(workId, chapterId)
 			return session.snapshot()
 		},
+	)
+	registry.register(
+		'production.unprioritizeChapter',
+		async ({ workId, chapterId }) => {
+			const session = await productionSession(workId)
+			session.queue.unprioritizeChapter(workId, chapterId)
+			return session.snapshot()
+		},
+	)
+	registry.register('production.redoChapter', async ({ workId, chapterId }) =>
+		(await productionSession(workId)).redo(chapterId),
+	)
+	registry.register('production.regenerateCandidates', async (input) =>
+		(await productionSession(input.workId)).regenerateCandidates(input),
 	)
 	registry.register('production.retryChapter', async ({ workId, chapterId }) =>
 		(await productionSession(workId)).retry(chapterId),
@@ -663,13 +795,8 @@ export function createCreatorRuntime(
 		config.migrateLegacyProviders(),
 	)
 
-	async function importSource(
-		payload: CommandInput<'import.file'>,
-		txtOnly: boolean,
-	) {
-		const { importFileProject, importTxtProject } = await import(
-			'./import/wizard'
-		)
+	async function importSource(payload: CommandInput<'import.file'>) {
+		const { importFileProject } = await import('./import/wizard')
 		const staged: string[] = []
 		async function register(workIds: string[], projectDir: string) {
 			const service = await getProduction()
@@ -679,10 +806,7 @@ export function createCreatorRuntime(
 			}
 		}
 		try {
-			return await (txtOnly ? importTxtProject : importFileProject)(
-				payload,
-				register,
-			)
+			return await importFileProject(payload, register)
 		} catch (error) {
 			const settled = await Promise.allSettled(
 				staged.map((id) => rm(join(dataDir, 'projects', id), { force: true })),
@@ -708,8 +832,7 @@ export function createCreatorRuntime(
 			throw error
 		}
 	}
-	registry.register('import.file', (payload) => importSource(payload, false))
-	registry.register('import.txt', (payload) => importSource(payload, true))
+	registry.register('import.file', (payload) => importSource(payload))
 	registry.register('import.target', async ({ projectDir }) => {
 		const { readImportTarget } = await import('./import/wizard/join')
 		return readImportTarget(projectDir)
@@ -796,6 +919,13 @@ export function createCreatorRuntime(
 	async function shutdownRuntime() {
 		sendEvent = undefined
 		closing = true
+		// Detach before draining so in-flight model calls recording during
+		// shutdown can never publish into a closing transport; pending
+		// debounce timers die with their work's burst unreported — the rows
+		// themselves are already durable in project.db.
+		clearUsageRecordedListener(usageListener)
+		for (const pending of usagePending.values()) clearTimeout(pending.timer)
+		usagePending.clear()
 		await Promise.allSettled([
 			production?.then((session) => session.close()),
 			...[...chats.values()].map(async (opening) => {

@@ -39,6 +39,8 @@ export interface ChatServiceState {
 	readonly readyJobs: Set<string>
 	closing: boolean
 	readonly reads: AgentTool[]
+	/** Last count reported through `onActiveRunsChange`; starts at 0. */
+	reportedActiveRuns: number
 }
 
 /** Launch one assistant turn; implemented in turn.ts, threaded as a parameter. */
@@ -64,6 +66,7 @@ export function createChatServiceState(options: ChatOptions): ChatServiceState {
 		readyJobs: new Set(),
 		closing: false,
 		reads: options.readTools ?? [],
+		reportedActiveRuns: 0,
 	}
 	new AgentRunJournal(options.database).interruptRunning(
 		options.workId,
@@ -80,6 +83,36 @@ export function busy(state: ChatServiceState, sessionId: string) {
 		state.active.has(sessionId) ||
 		[...state.resolving.values()].some((run) => run.sessionId === sessionId)
 	)
+}
+
+/**
+ * Count of model-burning runs currently driven by this chat service: active
+ * assistant turns plus watched workflow jobs. The creator runtime folds this
+ * into its power-save-blocker accounting — a lid close must not suspend the
+ * machine mid-run any more for an agent workflow than for production.
+ */
+export function activeRunCount(state: ChatServiceState) {
+	return state.active.size + state.jobs.size
+}
+
+/**
+ * Reports the current busy-run count to `options.onActiveRunsChange` when it
+ * changed since the last report. Every mutation site of `active`/`jobs`
+ * calls this after the mutation settles; the callback itself is synchronous
+ * and must never throw into chat logic — a throwing consumer is a creator
+ * bug surfaced to `onError`, matching the boundary-error rule (§1 form 2).
+ */
+export function publishActiveRuns(state: ChatServiceState) {
+	const count = activeRunCount(state)
+	if (count === state.reportedActiveRuns) return
+	state.reportedActiveRuns = count
+	const listener = state.options.onActiveRunsChange
+	if (!listener) return
+	try {
+		listener(count)
+	} catch (error) {
+		state.options.onError(error)
+	}
 }
 
 export function requireIdle(state: ChatServiceState, sessionId: string) {

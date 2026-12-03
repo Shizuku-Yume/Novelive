@@ -13,12 +13,23 @@ import styles from './Toast.module.css'
 
 const t = scoped('components')
 
-export type ToastFn = (text: string, icon?: LucideIcon) => void
+/** 提示可以携带一个可执行动作（如「前往查看」）：此时不再自动消失。 */
+export type ToastAction = {
+	label: string
+	run(): void
+}
+
+export type ToastFn = (
+	text: string,
+	icon?: LucideIcon,
+	action?: ToastAction,
+) => void
 
 interface ToastItem {
 	id: number
 	text: string
 	icon?: LucideIcon
+	action?: ToastAction
 	exiting?: boolean
 }
 
@@ -51,11 +62,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 	}, [])
 
 	const push = useCallback<ToastFn>(
-		(text, icon) => {
+		(text, icon, action) => {
 			const id = Date.now() + Math.random()
-			setItems((prev) => [...prev, { id, text, icon }])
-			const autoTimer = window.setTimeout(() => dismiss(id), 2400)
-			timersRef.current.set(id, autoTimer)
+			setItems((prev) => [...prev, { id, text, icon, action }])
+			// 带动作的提示等用户做决定，不自动消失；纯通知照常自动关闭。
+			if (!action) {
+				const autoTimer = window.setTimeout(() => dismiss(id), 2400)
+				timersRef.current.set(id, autoTimer)
+			}
 		},
 		[dismiss],
 	)
@@ -74,6 +88,41 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 			<div role="status" aria-live="polite" className={styles.stack}>
 				{items.map((toast) => {
 					const Icon = toast.icon
+					if (toast.action)
+						// 带动作的提示不是整体可点：动作按钮执行并关闭，× 仅关闭，
+						// 避免用户想关掉提示却误触发跳转。
+						return (
+							<div
+								key={toast.id}
+								className={`glass-panel ${styles.toast}`}
+								data-state={toast.exiting ? 'exit' : 'enter'}
+							>
+								{Icon ? (
+									<Icon size={16} strokeWidth={1.8} aria-hidden="true" />
+								) : null}
+								{toast.text}
+								<button
+									type="button"
+									className={styles.action}
+									onClick={() => {
+										const action = toast.action
+										dismiss(toast.id)
+										action?.run()
+									}}
+								>
+									{toast.action.label}
+								</button>
+								<button
+									type="button"
+									className={styles.close}
+									onClick={() => dismiss(toast.id)}
+									aria-label={t('关闭')}
+									title={t('点击关闭')}
+								>
+									×
+								</button>
+							</div>
+						)
 					return (
 						<button
 							key={toast.id}

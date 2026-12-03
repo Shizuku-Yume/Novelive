@@ -40,6 +40,12 @@ for (const fallback of [false, true]) {
 				phase: 'confirm-visual',
 				status: 'confirm',
 				chapters: [],
+				spend: {
+					inputTokens: 0,
+					outputTokens: 0,
+					images: 0,
+					referenceCostUsd: null,
+				},
 				visual: {
 					mainVisuals: candidates.map((candidate, index) => ({
 						...candidate,

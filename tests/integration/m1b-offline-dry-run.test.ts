@@ -292,6 +292,15 @@ test.each(scenarios)(
 				}[]
 			await host.remember(workId, projectDir)
 			let session = await host.get(workId)
+			// D2 explicit start: opening the session no longer launches
+			// preparation — the command drives it exactly the way the import
+			// wizard's 开始制作 does, and resolves once the first model unit is
+			// underway. The dry run then parks at the confirm-visual gate.
+			await session.start()
+			await vi.waitFor(
+				() => expect(session.snapshot().phase).toBe('confirm-visual'),
+				{ timeout: 20_000 },
+			)
 			const { phase, visual } = session.snapshot()
 			expect(phase).toBe('confirm-visual')
 			expect(visual?.mainVisuals).toHaveLength(3)

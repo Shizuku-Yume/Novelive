@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 12
+export const projectDatabaseVersion = 15
 
 const checkpointTables = (stages: string) =>
 	[
@@ -153,7 +153,7 @@ const schema = `
 		at INTEGER NOT NULL,
 		slot TEXT NOT NULL CHECK (slot IN ('fast','main','writing','visual','image')),
 		role TEXT, purpose TEXT,
-		provider_name TEXT, model TEXT NOT NULL,
+		provider_name TEXT, connection TEXT, model TEXT NOT NULL,
 		${usageColumns}
 	) STRICT;
 	CREATE INDEX usage_work_date ON usage(work_id, at);
@@ -261,6 +261,16 @@ const schema = `
 		content ANY NOT NULL,
 		created_at INTEGER NOT NULL,
 		owner_only INTEGER NOT NULL DEFAULT 0
+	) STRICT;
+	CREATE TABLE preparation_state (
+		work_id TEXT PRIMARY KEY,
+		status TEXT NOT NULL,
+		stop_reason TEXT,
+		failed_stage TEXT,
+		error_code TEXT, error_message TEXT,
+		blocked_kind TEXT, blocked_work_id TEXT, blocked_volume_id TEXT, blocked_label TEXT,
+		updated_at INTEGER NOT NULL,
+		stages TEXT CHECK (stages IS NULL OR json_valid(stages))
 	) STRICT;
 	${resynthesisJobs};
 	${productionCheckpointSchema.join(';\n')};
@@ -453,11 +463,52 @@ const migrations: readonly Migration[] = [
 		],
 	},
 	{
+		// Version-12 marker: the `usage.connection` column itself is installed
+		// by the schema inspection in openProjectDatabase before the chain
+		// runs (same drift-guard pattern as the v11 run columns), because a
+		// database whose usage table already carries the column — created
+		// fresh at v12, then rolled back in version only — must not re-add
+		// it. Rows written before the column existed carry NULL and render
+		// as bare model ids — they are honestly unattributed.
+		version: 12,
+		statements: [],
+	},
+	{
+		// Per-work persisted preparation state machine (D1). The store also
+		// creates this table defensively for pre-release databases whose chain
+		// was already partially applied, but fresh and normal migrated databases
+		// receive it here.
+		version: 13,
+		statements: [
+			`CREATE TABLE preparation_state (
+				work_id TEXT PRIMARY KEY,
+				status TEXT NOT NULL,
+				stop_reason TEXT,
+				failed_stage TEXT,
+				error_code TEXT, error_message TEXT,
+				blocked_kind TEXT, blocked_work_id TEXT, blocked_volume_id TEXT, blocked_label TEXT,
+				updated_at INTEGER NOT NULL
+			) STRICT`,
+		],
+	},
+	{
+		// Persisted per-stage preparation detail (counters and time-window
+		// bounds as one JSON document): a failed/stopped preparation keeps how
+		// far it got, and per-stage spend windows survive restarts (PREP-6,
+		// COST-1). Rows written before the column existed carry NULL and fall
+		// back to empty stages — the state machine itself never depended on it.
+		version: 14,
+		statements: [
+			`ALTER TABLE preparation_state ADD COLUMN stages TEXT
+				CHECK (stages IS NULL OR json_valid(stages))`,
+		],
+	},
+	{
 		// Pending results of interactive long actions (rewrite proposals and
 		// image candidate sets the creator has not applied or discarded yet).
 		// The backing files live in the project tree; this table tracks what
 		// is still unhandled so surfaces can re-attach after navigation.
-		version: 12,
+		version: 15,
 		statements: [
 			`CREATE TABLE pending_action (
 				pending_id TEXT PRIMARY KEY,
@@ -472,6 +523,7 @@ const migrations: readonly Migration[] = [
 		],
 	},
 ]
+
 
 export function openProjectDatabase(path: string, create: boolean) {
 	const db = new DatabaseSync(path)
@@ -522,12 +574,61 @@ export function openProjectDatabase(path: string, create: boolean) {
 				db.exec('ALTER TABLE run ADD COLUMN error_message TEXT')
 			if (!runColumns.has('meta'))
 				db.exec('ALTER TABLE run ADD COLUMN meta TEXT CHECK (json_valid(meta))')
+			// The v12 usage connection column rides the same inspection: real
+			// v1–v11 databases never carry it, while a fresh v12 database that
+			// was rolled back in version only already does.
+			const usageColumnsPresent = new Set(
+				db
+					.prepare("SELECT name FROM pragma_table_info('usage')")
+					.all()
+					.map((row) => String(Object.values(row)[0])),
+			)
+			// Minimal synthetic layouts (tests) may lack the table entirely;
+			// nothing in the runtime depends on it there, so only a present
+			// usage table gains the column.
+			if (
+				usageColumnsPresent.size > 0 &&
+				!usageColumnsPresent.has('connection')
+			)
+				db.exec('ALTER TABLE usage ADD COLUMN connection TEXT')
 			for (const migration of migrations) {
 				if (typeof version !== 'number' || migration.version <= version)
 					continue
 				db.exec('BEGIN')
 				try {
-					for (const statement of migration.statements) db.exec(statement)
+					for (const statement of migration.statements) {
+						// The preparation_state objects are the ones a pre-release
+						// database can already carry: the store's defensive
+						// ensureSchema creates the table (and later the stages
+						// column) ahead of the chain while the database still sits
+						// at user_version 12/13, and SQLite knows neither CREATE
+						// TABLE nor ADD COLUMN IF NOT EXISTS for a STRICT table —
+						// schema inspection, not error recovery, skips them.
+						if (
+							migration.version === 13 &&
+							statement.startsWith('CREATE TABLE preparation_state')
+						) {
+							const exists = db
+								.prepare(
+									"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preparation_state'",
+								)
+								.get()
+							if (exists) continue
+						}
+						if (
+							migration.version === 14 &&
+							statement.startsWith('ALTER TABLE preparation_state ADD COLUMN')
+						) {
+							const columns = db
+								.prepare(
+									"SELECT name FROM pragma_table_info('preparation_state')",
+								)
+								.all()
+								.map((row) => String(Object.values(row)[0]))
+							if (columns.includes('stages')) continue
+						}
+						db.exec(statement)
+					}
 					db.exec(`PRAGMA user_version = ${migration.version}`)
 					db.exec('COMMIT')
 				} catch (error) {

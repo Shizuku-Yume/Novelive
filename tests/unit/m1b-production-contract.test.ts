@@ -24,6 +24,14 @@ const first = {
 	issue: { kind: 'placeholder', count: 2 },
 }
 const waiting = { chapterId: 'ch2', status: 'waiting', priority: false }
+// COST-1: the snapshot carries the whole-work cumulative spend — the fixtures
+// below share one zero row; everything they assert is orthogonal to spend.
+const noSpend = {
+	inputTokens: 0,
+	outputTokens: 0,
+	images: 0,
+	referenceCostUsd: null,
+}
 
 test('queue commands validate empty state, paused reasons and queued-only move directions', () => {
 	const queue = { active: null, queued: [], inactive: [] }
@@ -50,6 +58,7 @@ test('the first chapter is published while the work awaits confirmation', () => 
 		status: 'confirm',
 		chapters: [first, waiting],
 		visual: null,
+		spend: noSpend,
 	}
 	const { output } = commands['production.get']
 	expect(compile(output).check(snapshot)).toBe(true)
@@ -75,6 +84,7 @@ test('visual confirmation requires three main visual candidates and up to two re
 		phase: 'confirm-visual',
 		status: 'confirm',
 		chapters: [waiting],
+		spend: noSpend,
 		visual: {
 			mainVisuals: ['one', 'two', 'three'].map((id) => ({
 				id,
@@ -118,8 +128,14 @@ test('immediate stop reports cancelled queue entries separately from aborted req
 		mode: 'immediate',
 		cancelledQueued: 3,
 		abortedRunning: 1,
+		preparationStopped: false,
 	}
 	expect(compile(output).check(stopped)).toBe(true)
+	// The preparation flag is required: dropping it under-reports a stop that
+	// interrupted hours of preparation model calls.
+	expect(
+		compile(output).check({ ...stopped, preparationStopped: undefined }),
+	).toBe(false)
 	expect(compile(output).check({ ...stopped, abortedRunning: -1 })).toBe(false)
 	expect(
 		compile(commands['production.retryChapter'].input).check({ workId }),

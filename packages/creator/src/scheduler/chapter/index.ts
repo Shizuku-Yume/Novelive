@@ -10,6 +10,7 @@ import {
 	retryChapter,
 	start,
 	stop,
+	unprioritizeChapter,
 } from './commands'
 import { SchedulerHost } from './host'
 import { pump } from './pump'
@@ -76,6 +77,10 @@ export class ChapterScheduler {
 
 	prioritizeChapter(workId: string, chapterId: string): ProductionSnapshot {
 		return prioritizeChapter(this.host, workId, chapterId)
+	}
+
+	unprioritizeChapter(workId: string, chapterId: string): ProductionSnapshot {
+		return unprioritizeChapter(this.host, workId, chapterId)
 	}
 
 	retryChapter(workId: string, chapterId: string): ProductionSnapshot {

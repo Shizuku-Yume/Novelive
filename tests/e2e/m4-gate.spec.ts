@@ -489,7 +489,7 @@ test.describe('M4 longform and queue', () => {
 			await capture(page, 'w1-scanned-pdf')
 			const legacySource = join(root, 'legacy.md')
 			await writeFile(legacySource, first)
-			const legacy = await call(page, 'import.txt', {
+			const legacy = await call(page, 'import.file', {
 				sourcePath: legacySource,
 				folder: projects,
 				title: '旧版 TXT 入口',

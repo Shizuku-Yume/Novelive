@@ -22,8 +22,13 @@ import {
 	LoadingState,
 	useToast,
 } from '../components'
-import { type HumanizedError, humanizeError } from '../format/errors'
+import {
+	type HumanizedError,
+	humanizeError,
+	localizedMessage,
+} from '../format/errors'
 import { scoped } from '../i18n'
+import { formatActivePreparationStage } from '../pages/production/preparationStageSummary'
 import { ProductionQueuePanel } from '../pages/production/queue/ProductionQueuePanel'
 import styles from './GlobalProductionQueue.module.css'
 
@@ -78,7 +83,10 @@ export function GlobalProductionQueue() {
 			revision++
 			setQueue(event.event.payload)
 			setLoadError(undefined)
-			setOpError(undefined)
+			// A passive queue refresh must not wipe the operation error: the
+			// continue that just failed is exactly what re-emits the queue (the
+			// preparation state changed underneath), so clearing opError here
+			// races the rejection and the alert never surfaces (IPC-17).
 		})
 		const offReady = window.novelive.on('creator.ready', load)
 		const offDown = window.novelive.on('creator.down', () => {
@@ -171,12 +179,13 @@ export function GlobalProductionQueue() {
 			// invalid_config 的中文消息是后端针对具体场景的引导文案（如「请先继续制作前卷：…」），
 			// 直接透传；英文细节统一替换为面向创作者的检查指引，原始文本不外泄。
 			if (commandError.check(failure) && failure.code === 'invalid_config') {
+				const localized = localizedMessage(failure)
 				setOpError({
-					message: /[\u3400-\u9fff]/.test(failure.message)
-						? failure.message
-						: t(
-								'模型配置无效，请在设置中检查接口地址、API Key、模型名和上下文长度。',
-							),
+					message:
+						localized ??
+						t(
+							'模型配置无效，请在设置中检查接口地址、API Key、模型名和上下文长度。',
+						),
 				})
 			} else {
 				setOpError(humanizeError(failure))
@@ -194,12 +203,31 @@ export function GlobalProductionQueue() {
 					work.reason !== 'stopped' &&
 					work.reason !== 'crashed'),
 		).length ?? 0
+	// 准备中（预读 / 综合 / 筛选 / 候选）同样在烧模型调用：只要存在
+	// running 状态的准备，全局状态就是「制作中」，绝不落回「空闲」（D4）。
+	const preparingRows = queue?.inactive ?? []
+	const preparing = preparingRows.filter(
+		(
+			work,
+		): work is Extract<
+			NonNullable<typeof queue>['inactive'][number],
+			{ status: 'preparing' }
+		> => work.status === 'preparing',
+	)
+	const preparingRunning = preparing.filter(
+		(work) => work.preparation.status === 'running',
+	)
 	const tone =
-		queue?.active || queue?.queued.length
+		queue?.active || queue?.queued.length || preparingRunning.length
 			? 'producing'
 			: waiting
 				? 'confirm'
-				: queue?.inactive.some((work) => work.status === 'paused')
+				: queue?.inactive.some(
+							(work) =>
+								work.status === 'paused' ||
+								(work.status === 'preparing' &&
+									work.preparation.status !== 'running'),
+						)
 					? 'stopped'
 					: 'idle'
 	const status = {
@@ -223,10 +251,22 @@ export function GlobalProductionQueue() {
 						title: queue.active.title,
 						index: producingIndex + 1,
 					})
-				if (activeSnapshot.phase === 'preview')
-					return t('{{title}} · 全书预览', { title: queue.active.title })
 			}
 			return queue.active.title
+		}
+		if (preparingRunning.length) {
+			const first = preparingRunning[0]
+			const summary = first.preparation.activeStage
+				? formatActivePreparationStage(first.preparation.activeStage)
+				: undefined
+			if (preparingRunning.length === 1)
+				return summary
+					? t('{{title}} · 准备中 · {{summary}}', {
+							title: first.title,
+							summary,
+						})
+					: t('{{title}} · 准备中', { title: first.title })
+			return t('{{count}} 部作品在准备', { count: preparingRunning.length })
 		}
 		if (tone === 'confirm')
 			return t('{{count}} 部作品等你确认', { count: waiting })
@@ -234,7 +274,12 @@ export function GlobalProductionQueue() {
 			return t('{{count}} 部作品在排队', { count: queue.queued.length })
 		if (tone === 'stopped') {
 			const pausedCount =
-				queue?.inactive.filter((work) => work.status === 'paused').length ?? 0
+				queue?.inactive.filter(
+					(work) =>
+						work.status === 'paused' ||
+						(work.status === 'preparing' &&
+							work.preparation.status !== 'running'),
+				).length ?? 0
 			return t('{{count}} 部作品已暂停', { count: pausedCount })
 		}
 		return t('没有排队的作品')
@@ -313,9 +358,26 @@ export function GlobalProductionQueue() {
 							}
 							onContinue={(workId) =>
 								void run(
-									() =>
-										window.novelive.call('production.continue', { workId })
-											.promise,
+									async () => {
+										const snapshot = await window.novelive.call(
+											'production.continue',
+											{ workId },
+										).promise
+										// A continue that parks behind an unfinished earlier volume
+										// resolves honestly (nothing failed, nothing burned) — but
+										// the click visibly did not start the work, so surface the
+										// blocker exactly like the invalid_config rejection the
+										// other continue paths produce, never a silent success toast.
+										const blocked = snapshot.preparation?.blocked
+										if (snapshot.preparation?.status === 'blocked' && blocked)
+											throw {
+												code: 'invalid_config',
+												message: t('请先继续制作前卷：{{label}}', {
+													label: blocked.label ?? '',
+												}),
+											}
+										return snapshot
+									},
 									t('已继续制作'),
 									Play,
 								)

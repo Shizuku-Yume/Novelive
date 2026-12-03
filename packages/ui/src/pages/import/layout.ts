@@ -4,7 +4,7 @@ import { scoped } from '../../i18n'
 const t = scoped('import')
 
 export type ImportLayout = Extract<
-	CommandOutput<'import.txt'>,
+	CommandOutput<'import.file'>,
 	{ status: 'ready' }
 >['layout']
 

@@ -37,6 +37,11 @@
 	gap: var(--space-2);
 }
 
+.fetchHint {
+	font-size: var(--text-12);
+	color: var(--color-outline);
+}
+
 .modelGrid {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -47,23 +52,19 @@
 	grid-column: 1 / -1;
 }
 
-.modelTest {
+.modelFailure {
 	display: flex;
-	align-items: center;
-	gap: var(--space-3);
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--space-2);
 }
 
-.testOk {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-px-5);
-	padding: var(--space-px-3) var(--space-2);
-	border-radius: var(--radius-sm);
-	background: var(--color-success-container);
-	color: var(--color-success);
-	font-size: var(--text-12);
-	font-weight: 600;
-	animation: fade-in var(--dur-fast) var(--ease-out);
+.modelFailure > * {
+	width: 100%;
+}
+
+.modelFailure > button {
+	width: auto;
 }
 
 .page {

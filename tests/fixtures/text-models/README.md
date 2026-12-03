@@ -12,6 +12,15 @@ only proof in the suite that the configured transport shape is one real
 providers accept. The e2e settings specs replay them when exercising the
 "测试" connection check end to end.
 
+The cassette additionally carries `synthetic`/`probe`-tagged entries authored
+offline (the same responder technique as `build-synthetic.ts`): the
+capability-probe request shapes (`probeCapabilities: true` — connectivity
+without image, plus the forced-tool call per format) that the welcome
+onboarding flow exercises. They are not live recordings and prove nothing
+about provider acceptance; they exist so strict replay can answer the probe
+sequence deterministically. Regenerate them after any intentional change to
+the probe request shapes in `models/text/probe.ts`.
+
 Re-record after any intentional change to the connection-probe request shape
 (the transport, prompt, or parameters of `testTextConnection`). From the
 repository root, with the relay credentials loaded read-only:

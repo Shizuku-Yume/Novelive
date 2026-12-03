@@ -85,6 +85,12 @@ describe('event payload schemas at the transport boundaries', () => {
 			status: 'producing',
 			chapters: [],
 			visual: null,
+			spend: {
+				inputTokens: 0,
+				outputTokens: 0,
+				images: 0,
+				referenceCostUsd: null,
+			},
 		}
 		const event = { type: 'production.snapshot', payload: snapshot }
 		expect(validatedEvent(event).type).toBe('production.snapshot')

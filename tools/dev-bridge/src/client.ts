@@ -3,8 +3,10 @@ import {
 	type CommandError,
 	creatorFrame,
 	type HostState,
+	isSoftTimeoutCommand,
 	type Novelive,
 	type NoveliveEvents,
+	resolveSoftTimeoutMs,
 } from '@novelive/creator/contract'
 import type { HostFrame, HostMessage } from './frames'
 
@@ -31,8 +33,22 @@ export function connectDevBridge({
 	const initial = Promise.withResolvers<void>()
 	const pending = new Map<
 		number,
-		{ resolve(value: unknown): void; reject(error: CommandError): void }
+		{
+			resolve(value: unknown): void
+			reject(error: CommandError): void
+			soft?: { cancel(): void; dispose(): void }
+		}
 	>()
+	/** 本代创作端是否已经报告过「响应异常缓慢」——每代只通知一次。 */
+	let slowNotified = false
+	const softTimeoutMs = resolveSoftTimeoutMs(
+		typeof process === 'undefined' ? {} : process.env,
+	)
+	function notifySlow() {
+		if (slowNotified) return
+		slowNotified = true
+		emit('creator.slow', { generation: state.generation })
+	}
 	const hostPending = new Map<
 		number,
 		{ resolve(): void; reject(error: Error): void }
@@ -51,7 +67,10 @@ export function connectDevBridge({
 			previous.creator === 'ready' &&
 			(next.creator !== 'ready' || next.generation !== previous.generation)
 		) {
-			for (const call of pending.values()) call.reject(disconnected)
+			for (const call of pending.values()) {
+				call.soft?.dispose()
+				call.reject(disconnected)
+			}
 			pending.clear()
 			emit('creator.down', { generation: previous.generation })
 		} else if (previous.creator === 'starting' && next.creator === 'failed') {
@@ -60,8 +79,10 @@ export function connectDevBridge({
 		if (
 			next.creator === 'ready' &&
 			(previous.creator !== 'ready' || previous.generation !== next.generation)
-		)
+		) {
+			slowNotified = false
 			emit('creator.ready', { generation: next.generation })
+		}
 	}
 	socket.addEventListener('close', () => {
 		setState({ ...state, creator: 'down' })
@@ -89,6 +110,7 @@ export function connectDevBridge({
 			const call = pending.get(frame.requestId)
 			if (!call) return
 			pending.delete(frame.requestId)
+			call.soft?.dispose()
 			if (frame.type === 'result') call.resolve(frame.result)
 			else call.reject(frame.error)
 			return
@@ -123,10 +145,32 @@ export function connectDevBridge({
 			const { promise, resolve, reject } = Promise.withResolvers<never>()
 			if (state.creator !== 'ready') reject(disconnected)
 			else {
-				pending.set(requestId, {
+				const entry: {
+					resolve(value: unknown): void
+					reject(error: CommandError): void
+					soft?: { cancel(): void; dispose(): void }
+				} = {
 					resolve: (value) => resolve(value as never),
 					reject,
-				})
+				}
+				pending.set(requestId, entry)
+				// 快读命令的软超时（白名单见 creator/contract/slow.ts）：超过
+				// 15 秒没有响应意味着创作端事件循环卡住；生成/导入/模型命令
+				// 永远不进白名单。开发桥与桌面 preload 行为保持一致。
+				if (isSoftTimeoutCommand(command)) {
+					const timer = setTimeout(() => {
+						if (!pending.delete(requestId)) return
+						reject({
+							code: 'creator_slow',
+							message: '创作端响应异常缓慢',
+						} as never)
+						notifySlow()
+					}, softTimeoutMs)
+					entry.soft = {
+						cancel: () => clearTimeout(timer),
+						dispose: () => clearTimeout(timer),
+					}
+				}
 				socket.send(
 					JSON.stringify({
 						type: 'call',
@@ -140,8 +184,10 @@ export function connectDevBridge({
 			return {
 				promise,
 				cancel() {
-					if (generation !== state.generation || !pending.delete(requestId))
-						return
+					const call = pending.get(requestId)
+					if (generation !== state.generation || !call) return
+					pending.delete(requestId)
+					call.soft?.cancel()
 					socket.send(
 						JSON.stringify({
 							type: 'cancel',

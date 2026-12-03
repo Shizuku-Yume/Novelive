@@ -11,6 +11,7 @@ import {
 	powerSaveBlocker,
 	protocol,
 	safeStorage,
+	screen,
 	shell,
 	utilityProcess,
 } from 'electron'
@@ -19,9 +20,10 @@ import { updateRepository } from '../../package.json'
 import { installProgressIpc } from '../progress-ipc'
 import { createDesktopProgressStore } from '../save-data'
 import { PackageWrites } from '../save-data/package-writes'
+import { type CreatorWatchdog, createCreatorWatchdog } from './creator-watchdog'
 import { collectPackageOpens } from './file-association'
 import { isFsError } from './fs-error'
-import { t } from './i18n'
+import { initLocale, t } from './i18n'
 import { loadAppIcon, loadTrayIcon } from './icons'
 import { installNotifications } from './notifications'
 import { resolveRevealPath } from './reveal'
@@ -34,11 +36,18 @@ import {
 	frameOptions,
 	installWindowControls,
 } from './window-frame'
+import {
+	loadWindowState,
+	type PersistedWindowBounds,
+	saveWindowState,
+} from './window-state'
 
 /** Resolved once after app ready, before the first creator fork. */
 let secrets: DataKey | undefined
 
 let creator: Electron.UtilityProcess | undefined
+/** 与 `creator` 同生共死的看门狗；进程被主动拆掉时随引用一起清理。 */
+let creatorWatchdog: CreatorWatchdog | undefined
 let creatorDraining = false
 let generation = 0
 let state: HostState['creator'] = 'down'
@@ -50,11 +59,26 @@ let closeNotifications: (() => void) | undefined
 const failureLimit = 3
 const handshakeTimeoutMs = 10_000
 const primaryInstance = app.requestSingleInstanceLock()
+// The persisted language must apply before ANY string is resolved for a
+// dialog or the tray — module-load-time `t()` calls included. `initLocale`
+// is synchronous and `app.getPath('userData')` answers without app ready.
+initLocale(app.getPath('userData'))
+/**
+ * Forwards a pending package open to the renderer. Files collected while the
+ * window is still loading (or before it exists) are never dropped: they stay
+ * in the collection — consumed only by `installed.takeOpenFile()` — and this
+ * delivery re-runs on `did-finish-load`. Navigation itself is the renderer's
+ * decision (toast with an action), never a hard hash rewrite.
+ */
+function deliverPackageOpen(window: BrowserWindow) {
+	if (!packageOpens.hasFiles()) return
+	lifecycle?.show()
+	window.webContents.send('novelive:package-open')
+}
+
 const packageOpens = collectPackageOpens(() => {
 	if (!library || library.webContents.isLoading()) return
-	lifecycle.show()
-	library.webContents.send('novelive:locate', '/')
-	library.webContents.send('novelive:package-open')
+	deliverPackageOpen(library)
 })
 if (!primaryInstance) app.quit()
 else
@@ -106,6 +130,10 @@ function stopCreator() {
 	keepAwake(false)
 	const worker = creator
 	creator = undefined
+	// 看门狗的生命周期严格跟随 worker 引用：进程被主动拆掉时一并清理，
+	// 而不是靠 onStalled 里的 worker!==creator 守卫兜底。
+	creatorWatchdog?.dispose()
+	creatorWatchdog = undefined
 	worker?.kill()
 }
 
@@ -113,6 +141,8 @@ async function drainCreator() {
 	creatorDraining = true
 	const worker = creator
 	creator = undefined
+	creatorWatchdog?.dispose()
+	creatorWatchdog = undefined
 	if (!worker) return
 	await new Promise<void>((resolve) => {
 		worker.once('exit', () => resolve())
@@ -150,6 +180,22 @@ function startCreator(window: BrowserWindow) {
 	creator = worker
 	const { port1, port2 } = new MessageChannelMain()
 	let ready = false
+	// 看门狗：创作端就绪后每 2 秒心跳一次；持续静默意味着进程活着但
+	// 事件循环已经卡死（SIGSTOP、死锁、同步死循环），按崩溃路径杀掉
+	// 重启。卡死发生在 ready 之后，不计入启动熔断的失败次数。
+	const watchdog = createCreatorWatchdog({
+		onStalled() {
+			// 守卫仍然保留：dispose 之后 stopped 闩锁已经让它变成空操作，
+			// 这里是防御「定时器已在飞行中」的最后一点竞态。
+			if (worker !== creator) return
+			// 从未就绪就静默等同于启动失败：握手超时与熔断器已经覆盖，
+			// 不再误报「响应异常缓慢」；就绪后的静默才是真正的卡死。
+			if (ready && !window.isDestroyed())
+				window.webContents.send('novelive:slow', { generation: current })
+			worker.kill()
+		},
+	})
+	creatorWatchdog = watchdog
 	const handshake = setTimeout(() => {
 		if (worker === creator) {
 			down()
@@ -159,6 +205,8 @@ function startCreator(window: BrowserWindow) {
 
 	function down() {
 		clearTimeout(handshake)
+		watchdog.dispose()
+		if (creatorWatchdog === watchdog) creatorWatchdog = undefined
 		if (worker !== creator) return
 		keepAwake(false)
 		creator = undefined
@@ -171,6 +219,10 @@ function startCreator(window: BrowserWindow) {
 
 	worker.on('message', (message) => {
 		if (worker !== creator || message?.generation !== current) return
+		if (message.type === 'heartbeat') {
+			watchdog.beat()
+			return
+		}
 		if (
 			ready &&
 			message.type === 'production.active' &&
@@ -202,11 +254,42 @@ function startCreator(window: BrowserWindow) {
 	window.webContents.postMessage('novelive:port', current, [port2])
 }
 
-function openLibrary() {
+function windowStateFile() {
+	return join(app.getPath('userData'), 'window-state.json')
+}
+
+/**
+ * Persists the window's normal bounds (the restore size while maximized)
+ * plus the maximized flag. Debounced by the caller; a failed write only
+ * means the next launch falls back to the default placement, so it is
+ * logged rather than surfaced.
+ */
+function captureWindowState(window: BrowserWindow) {
+	if (window.isDestroyed()) return
+	const normal = window.getNormalBounds()
+	const bounds: PersistedWindowBounds = {
+		x: normal.x,
+		y: normal.y,
+		width: normal.width,
+		height: normal.height,
+		...(window.isMaximized() ? { maximized: true } : {}),
+	}
+	saveWindowState(windowStateFile(), bounds).catch((error: unknown) =>
+		console.error('Novelive could not persist the window state', error),
+	)
+}
+
+async function openLibrary() {
 	const icon = loadAppIcon()
+	const saved = await loadWindowState(
+		windowStateFile(),
+		screen.getAllDisplays().map((display) => display.bounds),
+	)
 	const window = new BrowserWindow({
-		width: 1080,
-		height: 720,
+		width: saved?.width ?? 1080,
+		height: saved?.height ?? 720,
+		...(saved?.x !== undefined ? { x: saved.x } : {}),
+		...(saved?.y !== undefined ? { y: saved.y } : {}),
 		...(icon ? { icon } : {}),
 		...frameOptions,
 		webPreferences: {
@@ -215,19 +298,40 @@ function openLibrary() {
 			sandbox: true,
 		},
 	})
+	if (saved?.maximized) window.maximize()
 	library = window
+	// Placement persists continuously (debounced) rather than only on close:
+	// a crash or power loss then restores the same layout, and the close
+	// path stays synchronous.
+	let placement: NodeJS.Timeout | undefined
+	const persistPlacement = () => {
+		clearTimeout(placement)
+		placement = setTimeout(() => captureWindowState(window), 400)
+	}
+	window.on('resize', persistPlacement)
+	window.on('move', persistPlacement)
+	window.on('maximize', persistPlacement)
+	window.on('unmaximize', persistPlacement)
 	lifecycle.attach(window)
 	attachWindowFrame(window)
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
 	window.webContents.on('did-finish-load', () => {
 		startCreator(window)
-		if (packageOpens.hasFiles())
-			window.webContents.send('novelive:package-open')
+		// A package opened while the window was loading is still pending in
+		// the collection; delivering it here means the open is never dropped.
+		deliverPackageOpen(window)
 	})
 	window.once('closed', () => {
 		library = undefined
 		stopCreator()
+	})
+	window.on('close', () => {
+		// The debounce above drops the last moments of a resize-then-close;
+		// capture the final placement synchronously so a quit right after a
+		// move still restores exactly where the window was.
+		clearTimeout(placement)
+		captureWindowState(window)
 	})
 	// 首次启动进入引导页；双击作品包启动时直接去书库处理导入
 	const hash =
@@ -253,6 +357,7 @@ app.whenReady().then(async () => {
 		store,
 		writes,
 		packageOpens.take,
+		packageOpens.hasFiles,
 	)
 	await installProgressIpc(() => library, {
 		hasVersion: (workId, version) => installed.hasVersion(workId, version),
@@ -401,10 +506,10 @@ app.whenReady().then(async () => {
 		if (library) startCreator(library)
 	})
 
-	openLibrary()
+	void openLibrary()
 	void checkUpdates(false)
 	app.on('activate', () => {
-		if (!library) openLibrary()
+		if (!library) void openLibrary()
 		else lifecycle.show()
 	})
 })

@@ -259,6 +259,22 @@
 		"Noto Sans CJK JP", "Source Han Sans JP", sans-serif;
 }
 
+/* 焦点可见性：键盘焦点环的宽度/偏移/颜色统一取这里，组件内不写散值。
+   颜色跟随主题（亮=墨色、暗=纸白的 35% 描边），与 --shadow-focus 同源。 */
+:root {
+	--focus-ring-width: 2px;
+	--focus-ring-offset: 2px;
+	--focus-ring-color: var(--accent-border-35);
+}
+
+/* 内容宽度（DESIGN.md 内容宽度）：表单/设置、列表、工作台上限。
+   Page 的 width="form|list|workbench" 从这里取值，页面不写散值。 */
+:root {
+	--page-width-form: 760px;
+	--page-width-list: 960px;
+	--page-width-workbench: 1200px;
+}
+
 /* Printed cover ink: artwork colors that intentionally ignore the UI theme. */
 :root {
 	--cover-0: linear-gradient(160deg, #5b7a99 0%, #8fa9c2 55%, #c9d6e2 100%);

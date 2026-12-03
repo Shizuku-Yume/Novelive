@@ -1,6 +1,6 @@
 import type { ChatJobEvent } from '../contract'
 import type { ChatServiceState, LaunchTurn } from './service-state'
-import { busy } from './service-state'
+import { busy, publishActiveRuns } from './service-state'
 import type { JobOutcome } from './tools'
 
 /** Publish the current state of one workflow job to every open panel. */
@@ -61,10 +61,12 @@ export function trackJob(
 		}
 	})()
 	state.jobs.set(task, controller)
+	publishActiveRuns(state)
 	void task.finally(() => {
 		state.jobs.delete(task)
 		if (state.jobControllers.get(proposalId) === controller)
 			state.jobControllers.delete(proposalId)
+		publishActiveRuns(state)
 	})
 }
 

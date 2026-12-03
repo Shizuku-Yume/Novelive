@@ -121,6 +121,19 @@ export type ActionProgressEvent = Static<typeof actionProgressEventSchema>
 export const actionProgressEvent = compile(actionProgressEventSchema)
 
 const productionSnapshotEventCompiled = compile(productionSnapshotEventSchema)
+// App-scoped liveness signal for the usage panel (USG-2 / IPC-05): emitted
+// whenever a usage row is recorded, coalesced by the runtime within a few
+// seconds; `at` is the epoch-ms of the newest recorded row. Consumers refetch
+// `usage.list` / `usage.workSpend` on arrival — the event carries no rows.
+export const usageRecordedEventSchema = obj({
+	type: lit('usage.recorded'),
+	payload: obj({
+		workId: entityId,
+		at: int({ minimum: 0 }),
+	}),
+})
+export type UsageRecordedEvent = Static<typeof usageRecordedEventSchema>
+export const usageRecordedEvent = compile(usageRecordedEventSchema)
 
 export const eventSchemas = {
 	'chat.message': chatMessageEventSchema,
@@ -131,6 +144,7 @@ export const eventSchemas = {
 	'production.queue': productionQueueEventSchema,
 	'action.progress': actionProgressEventSchema,
 	'production.chapterRecord': productionChapterRecordEventSchema,
+	'usage.recorded': usageRecordedEventSchema,
 } as const satisfies Record<string, Schema>
 
 export type EventKind = keyof typeof eventSchemas
@@ -144,6 +158,7 @@ const validators = {
 	'bible.changed': bibleChangedEvent,
 	'production.queue': productionQueueEvent,
 	'production.chapterRecord': productionChapterRecordEvent,
+	'usage.recorded': usageRecordedEvent,
 } as const
 
 /**

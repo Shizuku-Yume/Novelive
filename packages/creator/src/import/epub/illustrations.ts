@@ -47,6 +47,8 @@ export type ScreeningContext = ModelOptions & {
 	workId?: string
 	/** Bounded parallelism across illustrations; pass production.textConcurrency (default 6). */
 	concurrency?: number
+	/** Live preparation progress: one call per settled image. */
+	onImageDone?: (archivePath: string, failed: boolean) => void
 }
 
 type ScreeningInput = {
@@ -223,6 +225,7 @@ export async function classifyIllustrations(
 				}
 				const fail = (message: string) => {
 					failures.push({ archivePath: image.location.archivePath, message })
+					options.onImageDone?.(image.location.archivePath, true)
 					return undefined
 				}
 				let result: RunResult<Classification>
@@ -262,6 +265,7 @@ export async function classifyIllustrations(
 				if (result.status === 'policy_blocked')
 					return fail('screening blocked by content policy')
 				const { characterId, ...verdict } = result.value
+				options.onImageDone?.(image.location.archivePath, false)
 				return {
 					location: image.location,
 					...verdict,

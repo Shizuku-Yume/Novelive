@@ -1,4 +1,14 @@
-import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import {
+	arr,
+	int,
+	nullable,
+	num,
+	obj,
+	oneOf,
+	opt,
+	str,
+} from '@earendil-works/pi-schema'
+import { entityId } from '@novelive/format/model'
 import { productionUsageSchema } from '../contract/queue'
 
 // 用量统计里读不了的工程只报机器原因：UI 按枚举本地化，
@@ -6,9 +16,24 @@ import { productionUsageSchema } from '../contract/queue'
 export const unreadableProjectReasons = ['moved', 'unreadable'] as const
 export type UnreadableProjectReason = (typeof unreadableProjectReasons)[number]
 
+const spendBucket = {
+	inputTokens: int({ minimum: 0 }),
+	outputTokens: int({ minimum: 0 }),
+	cacheReadTokens: int({ minimum: 0 }),
+	cacheWriteTokens: int({ minimum: 0 }),
+	imageCount: int({ minimum: 0 }),
+	// null 表示这一段里没有任何拿到单价的调用；0 是真实的零花费。
+	costUsd: nullable(num({ minimum: 0 })),
+}
+
 export const usageCommands = {
 	'usage.list': {
-		input: obj({}),
+		input: obj({
+			// 只取这部作品的行；缺省扫描全部工程。
+			workId: opt(entityId),
+			// 行时间（epoch ms）的下界，含边界；缺省不限。
+			since: opt(int({ minimum: 0 })),
+		}),
 		output: obj({
 			records: arr(obj({ id: str(), usage: productionUsageSchema })),
 			staleAssets: arr(obj({ workId: str(), assetKey: str() })),
@@ -26,6 +51,16 @@ export const usageCommands = {
 			sceneCount: int({ minimum: 0 }),
 			chapterCount: int({ minimum: 0 }),
 			firstChapterIndex: opt(int({ minimum: 1 })),
+		}),
+	},
+	// 制作页的「已用」行读这个小聚合：一部作品全时间的 tokens /
+	// 图片 / 参考金额，按阶段分桶；绑定不可读时返回全零。
+	'usage.workSpend': {
+		input: obj({ workId: entityId }),
+		output: obj({
+			workId: entityId,
+			totals: obj(spendBucket),
+			byPhase: arr(obj({ phase: str(), ...spendBucket })),
 		}),
 	},
 }

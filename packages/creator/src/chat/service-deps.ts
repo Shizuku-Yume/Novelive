@@ -76,6 +76,13 @@ export interface ChatOptions {
 	/** Optional reliability policy overrides for specialist sub-agents. */
 	subagentPolicy?: Omit<RunPolicy, 'signal'>
 	replay?: ReplayOptions
+	/**
+	 * Called synchronously when the count of busy runs (active assistant
+	 * turns + watched workflow jobs) changes, starting from the first
+	 * non-zero transition. The creator host folds this into power-save
+	 * accounting; listeners must be cheap and non-throwing.
+	 */
+	onActiveRunsChange?(activeRuns: number): void
 	emit(event: ChatEvent): void
 	/**
 	 * Workflow-job lifecycle events (`chat.job` on the wire). Separate channel

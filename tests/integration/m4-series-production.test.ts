@@ -24,6 +24,16 @@ import {
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 import { createTestCipher } from '../fixtures/test-cipher'
 
+/**
+ * Explicit-start contract (D2): `production.get` only opens the inert
+ * session — no preparation, no chapter production, no provider calls. Every
+ * flow in this file therefore starts preparation through `session.start()`
+ * (or `continue`, which shares the implementation) exactly where the old
+ * auto-start behavior was expected, and the assertions keep their original
+ * intent: preparation is shared per project, volume gates hold, visual
+ * ownership is exclusive, crashes recover honestly.
+ */
+
 /** Work identities of inactive queue entries; unavailable bindings carry none. */
 function inactiveWorkIds(queue: ProductionQueue) {
 	return queue.inactive.flatMap((item) =>
@@ -67,17 +77,62 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 	}),
 	chapterWorker: (project: Project, _volumeId: string, work: Work) => ({
 		art: (signal?: AbortSignal) => ({
-			candidates: async () => {
+			candidates: async (...args: unknown[]) => {
+				const options = args[5] as
+					| {
+							begin?: (total: number) => void
+							jobDone?: (id: string, failed: boolean) => void
+					  }
+					| undefined
+				const filter = args[6] as
+					| ((job: { id: string; group: { kind: string } }) => boolean)
+					| undefined
 				await candidates(work.workId, signal, project)
-				await project.writeFile(
-					'assets/candidate.png',
-					new Uint8Array([1, 2, 3]),
+				const generation = candidates.mock.calls.filter(
+					([id]) => id === work.workId,
+				).length
+				const jobs = ['one', 'two', 'three'].filter(
+					(id) => !filter || filter({ id, group: { kind: 'main' } }),
 				)
+				options?.begin?.(jobs.length)
+				const written: { id: string; cachePath: string }[] = []
+				for (const id of jobs) {
+					// Content depends on the generation counter: a real repaint
+					// always produces new bytes, so tests can tell a no-op redraw
+					// apart from a fresh file.
+					const cachePath = `candidates/style/${id}.webp`
+					if (filter) await project.removeFile(cachePath).catch(() => {})
+					await project.writeFile(
+						cachePath,
+						new Uint8Array([generation, id.length, id.charCodeAt(0)]),
+					)
+					written.push({ id, cachePath })
+					options?.jobDone?.(id, false)
+				}
+				// Unfiltered assembly mirrors the real batch: candidates outside
+				// the filter resolve through the file-existence check.
+				const missing = ['one', 'two', 'three'].filter(
+					(id) => !written.some((entry) => entry.id === id),
+				)
+				const survivors: { id: string; cachePath: string }[] = []
+				for (const id of missing) {
+					const cachePath = `candidates/style/${id}.webp`
+					try {
+						await project.readFile(cachePath)
+						survivors.push({ id, cachePath })
+					} catch {
+						// Missing outside the filter means it never existed.
+					}
+				}
 				return {
-					mainVisuals: ['one', 'two', 'three'].map((id) => ({
-						id,
-						cachePath: 'assets/candidate.png',
-					})),
+					mainVisuals: ['one', 'two', 'three'].map(
+						(id) =>
+							written.find((entry) => entry.id === id) ??
+							survivors.find((entry) => entry.id === id) ?? {
+								id,
+								cachePath: `candidates/style/${id}.webp`,
+							},
+					),
 					characters: [],
 					supplemental: [],
 				}
@@ -198,7 +253,14 @@ async function seed(append = '') {
 	return imported
 }
 
-test('onReady offers works before later synthesis, shares concurrent preparation, yields confirmation slots and resumes persisted volumes', async () => {
+/** Inert open (D2): the session exists but nothing burns until start. */
+async function open(host: ReturnType<typeof createProduction>, workId: string) {
+	const session = await host.get(workId)
+	expect(requests).toEqual([])
+	return session
+}
+
+test('starting shares one preparation across works, gates the sequel behind the owner confirmation and reuses finished volumes after a restart', async () => {
 	const book = await seed()
 	expect(book.workIds).toHaveLength(2)
 	const host = production()
@@ -210,22 +272,34 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 	if (!firstWorker || !secondWorker) throw new Error('Missing fixture worker')
 	firstWorker.hold('write:ch0001')
 	secondWorker.hold('write:ch0003')
-	const first = host.get(a)
-	const duplicate = host.get(a)
-	const later = host.get(b)
-	let laterReady = false
-	void later.then(
-		() => {
-			laterReady = true
-		},
-		() => {},
-	)
+	// Opening is inert for both works: no preparation, no provider traffic.
+	const first = await open(host, a)
+	const duplicate = await host.get(a)
+	const later = await open(host, b)
+	expect(duplicate).toBe(first)
+	expect((await host.getQueue()).inactive).toEqual([])
+	// The explicit start launches the shared series preparation; the sequel's
+	// own start joins the same run instead of duplicating it.
+	await first.start()
+	await later.start()
 	await laterEntered.promise
-	const initial = await first
-	expect(await duplicate).toBe(initial)
-	expect(laterReady).toBe(false)
-	expect(inactiveWorkIds(await host.getQueue())).toEqual([a])
-	await initial.confirm({
+	// The sequel rides the same shared preparation: its persisted state is a
+	// plain running row (volume gates are ordering inside the series run,
+	// not the hard blocked state), and the queue shows it preparing.
+	expect(later.snapshot().preparation).toMatchObject({ status: 'running' })
+	expect((await host.getQueue()).inactive).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				link: expect.objectContaining({ workId: b }),
+				status: 'preparing',
+			}),
+		]),
+	)
+	await vi.waitFor(() => expect(first.snapshot().phase).toBe('confirm-visual'))
+	expect(inactiveWorkIds(await host.getQueue())).toEqual(
+		expect.arrayContaining([a]),
+	)
+	await first.confirm({
 		workId: a,
 		mainVisualId: 'one',
 		supplementalIds: [],
@@ -234,10 +308,16 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 	await vi.waitFor(async () =>
 		expect((await host.getQueue()).active?.link.workId).toBe(a),
 	)
-	expect(laterReady).toBe(false)
+	// The owner's confirmation released the sequel's volume gate: the shared
+	// run is now inside the later volume's preview, still held by the test.
+	expect(later.snapshot().preparation).toMatchObject({ status: 'running' })
 	laterRelease.resolve()
-	const second = await later
-	expect(second.snapshot().visual).toBeNull()
+	await vi.waitFor(() =>
+		expect(later.snapshot().preparation?.status).toBe('done'),
+	)
+	// Inheriting the approved style, the sequel never opened its own visual
+	// gate — no candidates burned for it and the form stays null.
+	expect(later.snapshot().visual).toBeNull()
 	expect(
 		(await host.getQueue()).queued.map((item) => item.link.workId),
 	).toEqual([b])
@@ -248,7 +328,7 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 	expect((await host.getQueue()).inactive).toMatchObject([
 		{ link: { workId: a }, reason: 'confirm_first' },
 	])
-	await initial.continue()
+	await first.continue()
 	expect(
 		(await host.getQueue()).queued.map((item) => item.link.workId),
 	).toEqual([a])
@@ -265,12 +345,13 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 			),
 		).toBe(true),
 	)
-	await second.continue()
+	await later.continue()
 	await vi.waitFor(async () =>
 		expect(
 			(await host.getQueue()).inactive.every((item) => item.status === 'done'),
 		).toBe(true),
 	)
+	// One shared preparation: candidates ran exactly once, for the owner.
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([a])
 	expect(arcsPrompts).toHaveLength(2)
 	expect(arcsPrompts[1]).toContain('Earlier digest')
@@ -287,11 +368,13 @@ test('onReady offers works before later synthesis, shares concurrent preparation
 	await restarted.get(a)
 	await restarted.get(b)
 	await vi.waitFor(() => expect(hostBusy.get(restarted)).toBe(false))
+	// Both works finished; a restart restores them without re-burning a
+	// single provider call — the journal made every volume reusable.
 	expect((await restarted.getQueue()).inactive).toHaveLength(2)
 	expect(requests).toHaveLength(count)
 })
 
-test('opening the first work prepares each volume in its own work language', async () => {
+test('starting the first work prepares each volume in its own work language', async () => {
 	const book = await seed()
 	using project = await Project.open(book.projectDir)
 	const series = await project.read(projectFiles.series)
@@ -299,7 +382,8 @@ test('opening the first work prepares each volume in its own work language', asy
 	await project.write(path, { ...(await project.read(path)), language: 'ja' })
 	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
-	await host.get(book.workIds[0])
+	const session = await open(host, book.workIds[0])
+	await session.start()
 	await laterEntered.promise
 	await vi.waitFor(() => expect(arcsPrompts).toHaveLength(2))
 	// Kernel-era previews carry the work language inside the system-prompt
@@ -360,9 +444,13 @@ test.each([true, false])(
 		worker.hold('write:ch0003')
 		const host = production()
 		await host.remember(id, book.projectDir)
-		const session = await host.get(id)
+		const session = await open(host, id)
 		expect(session.snapshot().visual).toBeNull()
+		expect(worker.count('write:ch0003')).toBe(0)
+		await session.start()
 		await vi.waitFor(() => expect(worker.count('write:ch0003')).toBe(1))
+		// The approved legacy style is inherited as-is: no candidate batch, no
+		// replacement confirmation, and the artwork file is byte-identical.
 		expect(candidates.mock.calls.some(([workId]) => workId === id)).toBe(false)
 		expect(approveVisual).not.toHaveBeenCalled()
 		expect(await project.readFile('assets/style/main-visual.webp')).toEqual(
@@ -401,22 +489,37 @@ test('reconnecting and resuming the first volume leaves an unstarted sequel unpr
 	const first = await host.get(a)
 	expect(first.snapshot().status).toBe('stopped')
 	const sequel = await host.get(b)
-	expect(sequel.snapshot()).toMatchObject({ status: 'stopped', chapters: [] })
+	// The sequel never started chapter production; before any preparation
+	// start its chapter list is the import's chapters waiting (D5).
+	expect(sequel.snapshot()).toMatchObject({ status: 'stopped' })
+	expect(sequel.snapshot().preparation).toBeUndefined()
+	expect(sequel.snapshot().chapters.map(({ chapterId }) => chapterId)).toEqual([
+		'ch0003',
+		'ch0004',
+	])
+	// Both crash-paused works are visible in the queue with the crash reason
+	// before anyone touches them — the creator sees what the crash left.
 	expect((await host.getQueue()).inactive).toEqual(
 		expect.arrayContaining([
+			expect.objectContaining({
+				link: expect.objectContaining({ workId: a }),
+				reason: 'crashed',
+			}),
 			expect.objectContaining({
 				link: expect.objectContaining({ workId: b }),
 				reason: 'crashed',
 			}),
 		]),
 	)
+	// Opening either work is inert: not one provider request happened.
 	expect(requests).toEqual([])
 	expect(workers.get(b)?.count('write:ch0003')).toBe(0)
 	await first.continue()
 	await vi.waitFor(() => expect(worker.count('write:ch0001')).toBe(2))
 	worker.release('write:ch0001')
 	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
-	expect(sequel.snapshot()).toMatchObject({ status: 'stopped', chapters: [] })
+	// Resuming the first volume must not leak preparation into the sequel.
+	expect(sequel.snapshot().preparation).toBeUndefined()
 	expect(requests).toEqual([])
 	await sequel.continue()
 	await laterEntered.promise
@@ -446,13 +549,25 @@ test('cannot resume a later volume before a crash-paused predecessor has a diges
 	const host = production()
 	for (const id of [a, b, c]) await host.remember(id, book.projectDir)
 	const third = await host.get(c)
-	await expect(third.continue()).rejects.toMatchObject({
-		code: 'invalid_config',
-		message: expect.stringContaining('归来'),
-	})
 	expect(requests).toEqual([])
-	expect(third.snapshot()).toMatchObject({ status: 'stopped', chapters: [] })
+	await third.continue()
+	// Volume 2 is crash-paused without a digest, so volume 3's preparation
+	// parks behind it — blocked, carrying the owner work to open, burning
+	// nothing.
+	await vi.waitFor(() =>
+		expect(third.snapshot().preparation).toMatchObject({
+			status: 'blocked',
+			blocked: { kind: 'earlier-volume', workId: b, volumeId: 'v0002' },
+		}),
+	)
+	expect(requests).toEqual([])
+	expect(third.snapshot().status).toBe('stopped')
+	expect(third.snapshot().chapters.map(({ chapterId }) => chapterId)).toEqual([
+		'ch0005',
+	])
 	await (await host.get(b)).continue()
+	// Once the predecessor's preparation resumed, the blocked volume
+	// continues into production with every earlier digest in context.
 	await third.continue()
 	await vi.waitFor(() => expect(workers.get(c)?.count('write:ch0005')).toBe(1))
 	const thirdArcs = arcsPrompts.find((prompt) => prompt.includes('ch0005'))
@@ -486,7 +601,10 @@ test('skipping visual confirmation selects all imported references in order', as
 	await project.write(projectFiles.importReport, report)
 	const host = production()
 	await host.remember(workId, book.projectDir)
-	await host.get(workId)
+	const session = await open(host, workId)
+	expect(approveVisual).not.toHaveBeenCalled()
+	await session.start()
+	await vi.waitFor(() => expect(approveVisual).toHaveBeenCalled())
 	expect(approveVisual).toHaveBeenCalledWith(
 		expect.any(Project),
 		volumeId,
@@ -511,28 +629,33 @@ test('a sequel cannot open a visual gate before the first volume and inherits th
 	const book = await seed()
 	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
-	let laterReady = false
-	const later = host.get(book.workIds[1])
-	void later.then(
-		() => {
-			laterReady = true
-		},
-		() => {},
-	)
-	const first = await host.get(book.workIds[0])
+	const first = await open(host, book.workIds[0])
+	const later = await open(host, book.workIds[1])
+	expect(candidates).not.toHaveBeenCalled()
+	await first.start()
+	await later.start()
 	await laterEntered.promise
-	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
-	expect(laterReady).toBe(false)
-	expect(first.snapshot().phase).toBe('confirm-visual')
+	// The sequel rides the same shared preparation run; volume gates are
+	// ordering inside that run, so its persisted state stays a plain running
+	// row while the owner reaches the visual gate alone.
+	expect(later.snapshot().preparation).toMatchObject({ status: 'running' })
+	await vi.waitFor(() => expect(first.snapshot().phase).toBe('confirm-visual'))
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([book.workIds[0]])
-	expect(inactiveWorkIds(await host.getQueue())).toEqual([book.workIds[0]])
+	expect(inactiveWorkIds(await host.getQueue())).toEqual(
+		expect.arrayContaining([book.workIds[0]]),
+	)
 	await first.confirm({
 		workId: book.workIds[0],
 		mainVisualId: 'one',
 		supplementalIds: [],
 		characters: [],
 	})
-	expect((await later).snapshot().visual).toBeNull()
+	await vi.waitFor(() =>
+		expect(later.snapshot().preparation?.status).toBe('done'),
+	)
+	// Inheritance: the sequel never shows a visual form and never burns a
+	// candidate batch of its own.
+	expect(later.snapshot().visual).toBeNull()
 	expect(approveVisual).toHaveBeenCalledTimes(1)
 	await host.close()
 	hosts.splice(hosts.indexOf(host), 1)
@@ -546,13 +669,18 @@ test('stale or inherited visual forms are rejected rather than silently acceptin
 	const book = await seed()
 	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
-	const first = await host.get(book.workIds[0])
+	const first = await open(host, book.workIds[0])
 	const input = {
 		workId: book.workIds[0],
 		mainVisualId: 'one',
 		supplementalIds: [],
 		characters: [],
 	}
+	await expect(first.confirm(input)).rejects.toMatchObject({
+		code: 'invalid_config',
+	})
+	await first.start()
+	await vi.waitFor(() => expect(first.snapshot().phase).toBe('confirm-visual'))
 	await first.confirm(input)
 	await expect(first.confirm(input)).rejects.toMatchObject({
 		code: 'invalid_config',
@@ -565,84 +693,165 @@ test('stale or inherited visual forms are rejected rather than silently acceptin
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([book.workIds[0]])
 })
 
-test('closing while a sequel waits for series approval cancels its unopened gate', async () => {
+test('stopping the owner leaves the sequel-consuming shared run alive, and continuing reattaches without duplicating work', async () => {
 	const book = await seed()
 	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
-	const later = host.get(book.workIds[1])
-	const cancelled = expect(later).rejects.toMatchObject({ code: 'cancelled' })
-	await host.get(book.workIds[0])
+	laterRelease = Promise.withResolvers<void>()
+	const [ownerId, sequelId] = book.workIds
+	const owner = await open(host, ownerId)
+	const sequel = await open(host, sequelId)
+	// Both works ride one shared series preparation: the sequel's start joins
+	// the owner's run instead of duplicating it.
+	await sequel.start()
+	await owner.start()
+	await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0))
+	expect(sequel.snapshot().preparation).toMatchObject({ status: 'running' })
+	// The owner's stop detaches only the owner: the sequel still consumes the
+	// shared run, so preparation survives underneath it.
+	const stopped = await owner.stop()
+	expect(stopped.preparationStopped).toBe(true)
+	expect(owner.snapshot().preparation).toMatchObject({
+		status: 'stopped',
+		stopReason: 'user',
+	})
+	expect(sequel.snapshot().preparation).toMatchObject({ status: 'running' })
+	// Continuing the owner reattaches to the same shared run — the journal
+	// and the shared synthesis mean no work is duplicated.
+	await owner.continue()
+	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
+	await owner.confirm({
+		workId: ownerId,
+		mainVisualId: 'one',
+		supplementalIds: [],
+		characters: [],
+	})
 	await laterEntered.promise
-	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
-	await host.close()
-	await cancelled
-	hosts.splice(hosts.indexOf(host), 1)
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([book.workIds[0]])
+	laterRelease.resolve()
+	await vi.waitFor(() =>
+		expect(sequel.snapshot().preparation?.status).toBe('done'),
+	)
+	expect(sequel.snapshot().visual).toBeNull()
+	// One candidate batch for the whole series, one arcs run per volume:
+	// nothing the stopped owner had already finished ran twice.
+	expect(candidates.mock.calls.map(([id]) => id)).toEqual([ownerId])
+	expect(arcsPrompts).toHaveLength(2)
 })
 
-test('closing aborts running visual work and waits for its cleanup before closing the database', async () => {
+test('closing mid-preparation aborts the in-flight provider call and waits for its cleanup before closing the database', async () => {
 	const book = await seed()
 	const host = production()
 	const [first] = book.workIds
 	await host.remember(first, book.projectDir)
+	await open(host, first)
+	// Start preparation on a fetch that never settles until the test
+	// releases it: closing must abort the in-flight request, not abandon it.
 	const entered = Promise.withResolvers<void>()
+	const release = Promise.withResolvers<void>()
 	const aborted = Promise.withResolvers<void>()
-	const cleanup = Promise.withResolvers<void>()
-	candidates.mockImplementationOnce(async (_id, signal, project) => {
-		if (!signal || !project) throw new Error('Missing visual job context')
-		signal.addEventListener('abort', () => aborted.resolve(), { once: true })
-		entered.resolve()
-		await cleanup.promise
-		expect(project.database.prepare('SELECT 1 AS open').get()).toEqual({
-			open: 1,
+	const hanging: typeof fetch = async (input, init) => {
+		const request = new Request(input, init)
+		request.signal.addEventListener('abort', () => aborted.resolve(), {
+			once: true,
 		})
-		signal.throwIfAborted()
-	})
-	const cancelled = expect(host.get(first)).rejects.toMatchObject({
-		code: 'cancelled',
-	})
+		entered.resolve()
+		await release.promise
+		request.signal.throwIfAborted()
+		return synthetic(input, init)
+	}
+	const hangingHost = createProduction(
+		join(root, 'profile-hanging'),
+		createConfigStore(join(root, 'profile-hanging'), createTestCipher(), true),
+		{ mode: 'record', directory: join(root, 'cassettes'), fetch: hanging },
+		(event) => events.push(event),
+		() => {},
+		{ tokens: 2_000_000, images: 50 },
+	)
+	hosts.push(hangingHost)
+	await hangingHost.remember(first, book.projectDir)
+	const hangingSession = await hangingHost.get(first)
+	await hangingSession.start()
 	await entered.promise
 	const closed = vi.fn()
-	const closing = host.close().then(closed)
+	const closing = hangingHost.close().then(closed)
+	hosts.splice(hosts.indexOf(hangingHost), 1)
 	try {
-		await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
 		await aborted.promise
+		// The abort reached the provider call, but close still waits for the
+		// preparation run to unwind before releasing the project database.
 		expect(closed).not.toHaveBeenCalled()
 	} finally {
-		cleanup.resolve()
+		release.resolve()
 	}
-	await cancelled
 	await closing
-	hosts.splice(hosts.indexOf(host), 1)
+	expect(closed).toHaveBeenCalled()
+	// Graceful close is not a failure: the persisted row is never a
+	// misleading `failed` — the run was interrupted mid-flight, and startup
+	// recovery is what presents the honest stopped/crashed state next launch.
+	using project = await Project.open(book.projectDir)
+	const row = project.database
+		.prepare(
+			'SELECT status, stop_reason AS stopReason FROM preparation_state WHERE work_id = ?',
+		)
+		.get(first) as { status: string; stopReason: string | null } | undefined
+	expect(row?.status).not.toBe('failed')
+	expect(row?.stopReason).not.toBe('user')
+	// A fresh service over the same project recovers the interrupted row as
+	// stopped/crashed and burns nothing until the creator continues.
+	const restarted = production()
+	await restarted.remember(first, book.projectDir)
+	const recovered = await restarted.get(first)
+	expect(recovered.snapshot().preparation).toMatchObject({
+		status: 'stopped',
+		stopReason: 'crashed',
+	})
 })
 
-test('first-volume candidate failure rejects the waiting sequel and either work can restart the gate', async () => {
+test('first-volume candidate failure persists the failure and either work can restart the gate', async () => {
 	const book = await seed()
 	const [first, later] = book.workIds
-	const original = production()
-	for (const id of book.workIds) await original.remember(id, book.projectDir)
-	await original.get(first)
-	await original.close()
-	hosts.splice(hosts.indexOf(original), 1)
-	candidates.mockClear()
-
 	const host = production()
+	for (const id of book.workIds) await host.remember(id, book.projectDir)
+	const owner = await open(host, first)
+	const sequel = await open(host, later)
 	const failure = new Error('first visual generation failed')
 	candidates.mockImplementationOnce(async () => {
 		throw failure
 	})
-	await expect(host.get(later)).rejects.toBe(failure)
-	const retry = host.get(later)
-	const owner = await host.get(first)
-	expect(owner.snapshot().phase).toBe('confirm-visual')
+	await owner.start()
+	// The candidate batch failure surfaces as a persisted preparation
+	// failure on the owner — failed stage candidates, error carried.
+	await vi.waitFor(() =>
+		expect(owner.snapshot().preparation).toMatchObject({
+			status: 'failed',
+			failedStage: 'candidates',
+		}),
+	)
+	expect(owner.snapshot().preparation?.error).toBeDefined()
+	// The sequel starts only after the failure already persists: it rides
+	// the finished shared run into the owner's corpse — its own gate is the
+	// owner's confirmation, so it cannot burn anything either.
+	await sequel.start()
+	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first])
+	expect(sequel.snapshot().preparation?.status).not.toBe('failed')
+	// The sequel cannot burn anything while blocked behind the failed owner.
+	await sequel.continue()
+	expect(candidates).toHaveBeenCalledTimes(1)
+	// The owner retries: the continuation reruns the candidate batch (the
+	// journal keeps every valid unit free) and the gate opens.
+	await owner.continue()
+	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
+	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
 	await owner.confirm({
 		workId: first,
 		mainVisualId: 'one',
 		supplementalIds: [],
 		characters: [],
 	})
-	expect((await retry).snapshot().visual).toBeNull()
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
+	await vi.waitFor(() =>
+		expect(sequel.snapshot().preparation?.status).toBe('done'),
+	)
+	expect(sequel.snapshot().visual).toBeNull()
 })
 
 test('refreshing saved settings does not wait for a sequel to finish visual admission', async () => {
@@ -650,11 +859,15 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 	const host = production()
 	const [first, later] = book.workIds
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
-	const pending = host.get(later)
-	const ready = vi.fn()
-	void pending.then(ready, () => {})
-	const owner = await host.get(first)
-	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
+	laterRelease = Promise.withResolvers<void>()
+	const owner = await open(host, first)
+	const sequel = await open(host, later)
+	await sequel.start()
+	await owner.start()
+	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
+	// The sequel rides the owner's shared run — still live while the test
+	// holds the later preview — so it never needs its own candidate batch.
+	expect(sequel.snapshot().preparation?.status).not.toBe('failed')
 	const config = createConfigStore(
 		join(root, 'profile'),
 		createTestCipher(),
@@ -666,8 +879,10 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 	const refresh = host.refreshSettings().then(refreshed)
 	try {
 		await vi.waitFor(() => expect(refreshed).toHaveBeenCalledOnce())
-		expect(ready).not.toHaveBeenCalled()
-		expect(setModels.mock.calls).toEqual([[first]])
+		// Settings refresh reaches the open sessions immediately; the sequel
+		// waiting on the owner's shared run cannot hold it up.
+		expect(sequel.snapshot().preparation?.status).not.toBe('failed')
+		expect(setModels.mock.calls).toEqual([[first], [later]])
 	} finally {
 		await owner.confirm({
 			workId: first,
@@ -675,7 +890,6 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 			supplementalIds: [],
 			characters: [],
 		})
-		await pending
 		await refresh
 	}
 })
@@ -685,7 +899,9 @@ test('the sequel painter sends only the approved key visual, not a cached candid
 	const host = production()
 	const [first, later] = book.workIds
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
-	const owner = await host.get(first)
+	const owner = await open(host, first)
+	await owner.start()
+	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
 	const keyVisual = await sharp({
 		create: { width: 32, height: 24, channels: 3, background: '#ad592f' },
 	})
@@ -811,7 +1027,284 @@ test('empty queue and failed preparation reject cleanly and can retry without du
 	const path = projectFiles.chapterText('ch0001')
 	const body = await project.readFile(path)
 	await rm(join(project.root, path))
-	await expect(host.get(book.workId)).rejects.toMatchObject({ code: 'ENOENT' })
+	// Opening is inert even for a damaged project — the corruption surfaces
+	// when the creator explicitly starts preparation, not on page open.
+	const session = await host.get(book.workId)
+	expect(requests).toEqual([])
+	await session.start()
+	await vi.waitFor(() =>
+		expect(session.snapshot().preparation).toMatchObject({
+			status: 'failed',
+		}),
+	)
+	expect(session.snapshot().preparation?.error?.message ?? '').not.toBe('')
 	await project.writeFile(path, body)
-	expect((await host.get(book.workId)).snapshot().phase).toBe('confirm-visual')
+	// Retrying after the fix reuses the same session and reaches the visual
+	// gate — no duplicate session, no duplicate preparation.
+	await session.continue()
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	expect(await host.get(book.workId)).toBe(session)
+})
+
+test('preparation stop and continue cycle persists honest states through the wire surface', async () => {
+	const book = await seed()
+	const host = production()
+	const [first] = book.workIds
+	await host.remember(first, book.projectDir)
+	const session = await open(host, first)
+	// D2: nothing starts by itself.
+	expect(session.snapshot().preparation).toBeUndefined()
+	expect((await host.getQueue()).inactive).toEqual([])
+	await session.start()
+	await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0))
+	expect(session.snapshot().preparation).toMatchObject({ status: 'running' })
+	// D4: a preparing work is visible in the queue with live counters.
+	const preparing = (await host.getQueue()).inactive.find(
+		(item) => item.status === 'preparing',
+	)
+	expect(preparing).toMatchObject({
+		link: expect.objectContaining({ workId: first }),
+	})
+	const stopped = await session.stop()
+	expect(stopped).toMatchObject({
+		workId: first,
+		mode: 'immediate',
+		preparationStopped: true,
+	})
+	expect(session.snapshot().preparation).toMatchObject({
+		status: 'stopped',
+		stopReason: 'user',
+	})
+	const count = requests.length
+	// Stopped means stopped: the queue still shows the work, but nothing
+	// burns until the creator continues.
+	expect((await host.getQueue()).inactive).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				link: expect.objectContaining({ workId: first }),
+				status: 'preparing',
+			}),
+		]),
+	)
+	await session.continue()
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	expect(requests.length).toBeGreaterThan(count)
+	expect(session.snapshot().preparation?.status).toBe('done')
+})
+
+test('regenerating candidates redraws only the targeted ones and reuses the journal for the rest', async () => {
+	const book = await seed()
+	const host = production()
+	const [first] = book.workIds
+	await host.remember(first, book.projectDir)
+	const session = await open(host, first)
+	// Guard: no candidate pool exists before preparation finishes.
+	await expect(
+		session.regenerateCandidates({ candidateId: 'one' }),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+	await session.start()
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first])
+	const visual = session.snapshot().visual
+	expect(visual?.mainVisuals.map(({ id }) => id)).toEqual([
+		'one',
+		'two',
+		'three',
+	])
+	// Redrawing one disliked candidate in place leaves the rest of the pool
+	// untouched and refreshes the snapshot the page re-renders from.
+	const redrawn = await session.regenerateCandidates({ candidateId: 'one' })
+	expect(redrawn.visual?.mainVisuals.map(({ id }) => id)).toEqual([
+		'one',
+		'two',
+		'three',
+	])
+	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
+	// Main-visual regeneration of the whole set works through the same path.
+	const repainted = await session.regenerateCandidates({ mainVisual: true })
+	expect(repainted.visual?.mainVisuals).toHaveLength(3)
+	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first, first])
+	// A candidate that is not in the pool is rejected, not silently ignored.
+	await expect(
+		session.regenerateCandidates({ candidateId: 'missing' }),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+})
+
+test('restart parked at the confirm-visual gate repopulates the pool at zero model cost and confirm works', async () => {
+	const book = await seed()
+	const host = production()
+	const [first] = book.workIds
+	await host.remember(first, book.projectDir)
+	const session = await open(host, first)
+	await session.start()
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	expect(session.snapshot().visual?.mainVisuals).toHaveLength(3)
+	// Graceful close parked at the gate: the in-memory pool dies with the host.
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+	const burned = candidates.mock.calls.length
+	const restarted = production()
+	await restarted.remember(first, book.projectDir)
+	const reopened = await restarted.get(first)
+	expect(reopened.snapshot().phase).toBe('confirm-visual')
+	const burnedRequests = requests.length
+	// continue() is what repopulates the gate — from the deterministic
+	// on-disk candidate files, without one new provider call.
+	const resumed = await reopened.continue()
+	expect(resumed.visual?.mainVisuals.map(({ id }) => id)).toEqual([
+		'one',
+		'two',
+		'three',
+	])
+	expect(requests.length).toBe(burnedRequests)
+	// confirm() completes the gate exactly as if the restart never happened.
+	await reopened.confirm({
+		workId: first,
+		mainVisualId: 'one',
+		supplementalIds: [],
+		characters: [],
+	})
+	expect(approveVisual).toHaveBeenCalledTimes(1)
+	// Zero model cost through the whole restart: not one provider request.
+	expect(requests.length).toBe(burnedRequests)
+})
+
+test('regenerating candidates repaints only generated targets, replaces their files and never touches source files', async () => {
+	const book = await seed()
+	const host = production()
+	const [first] = book.workIds
+	await host.remember(first, book.projectDir)
+	const session = await open(host, first)
+	await session.start()
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	const { project } = session
+	// Plant a user-shaped reference file: the regeneration must never touch
+	// anything outside the candidates/ area the batch owns.
+	await project.writeFile(
+		'source/references/user.png',
+		new Uint8Array([9, 9, 9]),
+	)
+	const before = await project.readFile('candidates/style/one.webp')
+	const twoBefore = await project.readFile('candidates/style/two.webp')
+	const redrawn = await session.regenerateCandidates({ candidateId: 'one' })
+	expect(redrawn.visual?.mainVisuals.map(({ id }) => id)).toEqual([
+		'one',
+		'two',
+		'three',
+	])
+	// Exactly one new batch ran for the target (the generator was invoked
+	// for exactly that work again).
+	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
+	// The target file was really replaced: new bytes, not a no-op redraw.
+	const after = await project.readFile('candidates/style/one.webp')
+	expect(Buffer.compare(Buffer.from(before), Buffer.from(after))).not.toBe(0)
+	// The untargeted candidate is untouched byte-for-byte.
+	expect(
+		Buffer.compare(
+			Buffer.from(twoBefore),
+			Buffer.from(await project.readFile('candidates/style/two.webp')),
+		),
+	).toBe(0)
+	// No backup litter remains after a successful swap.
+	await expect(
+		project.readFile('candidates/style/one.webp.regen-backup'),
+	).rejects.toThrow()
+	// User source files are never the batch's property.
+	expect(
+		Buffer.compare(
+			Buffer.from(await project.readFile('source/references/user.png')),
+			Buffer.from([9, 9, 9]),
+		),
+	).toBe(0)
+	// Scoped candidate ids: costume candidates reject unscoped lookups of
+	// ids that only exist as main visuals when a scope is given — and
+	// unknown scoped costumes reject cleanly.
+	await expect(
+		session.regenerateCandidates({
+			candidateId: 'one',
+			characterId: 'ada',
+			costumeId: 'uniform',
+		}),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+})
+
+test('a failing regeneration batch leaves the gate referencing valid files', async () => {
+	const book = await seed()
+	const host = production()
+	const [first] = book.workIds
+	await host.remember(first, book.projectDir)
+	const session = await open(host, first)
+	await session.start()
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	const before = await session.project.readFile('candidates/style/one.webp')
+	candidates.mockImplementationOnce(async () => {
+		throw new Error('image provider melted down')
+	})
+	await expect(
+		session.regenerateCandidates({ candidateId: 'one' }),
+	).rejects.toThrow()
+	// The snapshot still lists every candidate, and the target file on disk
+	// is the restored original — the pool never references deleted files.
+	const snapshot = session.snapshot()
+	expect(snapshot.visual?.mainVisuals.map(({ id }) => id)).toEqual([
+		'one',
+		'two',
+		'three',
+	])
+	expect(
+		Buffer.compare(
+			Buffer.from(before),
+			Buffer.from(await session.project.readFile('candidates/style/one.webp')),
+		),
+	).toBe(0)
+	await expect(
+		session.project.readFile('candidates/style/one.webp.regen-backup'),
+	).rejects.toThrow()
+	// And the gate still works: confirming succeeds after the failure.
+	await session.confirm({
+		workId: first,
+		mainVisualId: 'one',
+		supplementalIds: [],
+		characters: [],
+	})
+})
+
+test('production.stop aborts an in-flight regeneration batch', async () => {
+	const book = await seed()
+	const host = production()
+	const [first] = book.workIds
+	await host.remember(first, book.projectDir)
+	const session = await open(host, first)
+	await session.start()
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	const entered = Promise.withResolvers<void>()
+	candidates.mockImplementationOnce(async (_id, signal) => {
+		entered.resolve()
+		await new Promise((resolve, reject) => {
+			signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+				once: true,
+			})
+		})
+	})
+	const redraw = session.regenerateCandidates({ mainVisual: true })
+	void redraw.catch(() => {})
+	await entered.promise
+	// Stopping the work must abort the in-flight redraw — honest stop means
+	// no image calls keep burning after the answer.
+	await session.stop()
+	await expect(redraw).rejects.toThrow()
 })

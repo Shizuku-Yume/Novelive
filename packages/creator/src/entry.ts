@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { type ConfigCipher, createAesGcmCipher } from './config'
-import { type CreatorFrame, clientFrame, creatorCommandError } from './contract'
+import {
+	type CreatorFrame,
+	clientFrame,
+	creatorCommandError,
+	heartbeatIntervalMs,
+} from './contract'
 import { createCreatorRuntime } from './runtime'
 
 export type CreatorTransportPort = {
@@ -139,6 +144,21 @@ export function startCreator(options: StartCreatorOptions) {
 		const requests = new Set<Promise<void>>()
 		let draining: Promise<void> | undefined
 
+		// 心跳：只要事件循环还在转动，每 heartbeatIntervalMs 向主进程报告
+		// 一次。进程卡住（死锁、同步死循环）时心跳中断，主进程看门狗据此
+		// 把「活着但没响应」映射到既有的崩溃重启路径。unref 让心跳本身
+		// 不会拖住退出。注意心跳与命令处理共用这一个事件循环：任何同步
+		// 区段都不得连续阻塞远超几秒（不变量见 contract/slow.ts），否则
+		// 健康进程也会被看门狗误杀。
+		const heartbeat = setInterval(() => {
+			try {
+				parent.postMessage({ type: 'heartbeat', generation })
+			} catch {
+				// 主进程已退出：心跳失败无需处理，进程马上会被收走。
+			}
+		}, heartbeatIntervalMs)
+		heartbeat.unref()
+
 		async function handle(data: unknown) {
 			if (!clientFrame.check(data)) {
 				console.error('Invalid creator command frame')
@@ -199,10 +219,27 @@ export function startCreator(options: StartCreatorOptions) {
 			return draining
 		}
 		async function shutdown() {
-			runtime.attachEventSink(undefined)
-			for (const controller of pending.values()) controller.abort()
-			pending.clear()
-			await Promise.allSettled([...requests, runtime.shutdown()])
+			// 心跳在排空期间必须继续：排空是活的工作（生产会话要把付费的生成
+			// 跑完才退出，可能持续几分钟），此时事件循环仍在转动——沉默反而
+			// 会让任何看门狗式观察者把健康排空误读成卡死。心跳只在排空完成、
+			// 进程真正收尾时停止；interval 是 unref 的，本身不会拖住退出。
+			try {
+				runtime.attachEventSink(undefined)
+				for (const controller of pending.values()) controller.abort()
+				pending.clear()
+				await Promise.allSettled([...requests, runtime.shutdown()])
+			} finally {
+				clearInterval(heartbeat)
+			}
+			// 排空完成是启动 `ready` 的对称信号：进程宿主（桌面主进程）靠
+			// utilityProcess 的 exit 事件观察死亡，但进程内嵌入方（单元测试、
+			// 评估驱动）没有 exit 可看——它们判断「创作端已排空」只能靠帧。
+			// 心跳在 finally 里已停，这是创作者生命周期里的最后一帧。
+			try {
+				parent.postMessage({ type: 'drained', generation })
+			} catch {
+				// 宿主已死：进程马上退出，最后一帧发不出去无所谓。
+			}
 		}
 		port.once('close', () => void drain())
 		parent.onShutdownRequest(({ data }) => {

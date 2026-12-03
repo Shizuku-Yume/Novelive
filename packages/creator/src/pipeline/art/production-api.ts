@@ -7,7 +7,11 @@ import type {
 import { projectFiles } from '@novelive/format/model'
 import type { Project } from '../../project'
 import type { ProductionAttempt } from '../../project/production-checkpoint'
-import { candidates } from './candidates'
+import {
+	type CandidateJobFilter,
+	type CandidateProgress,
+	candidates,
+} from './candidates'
 import type { CgReferences } from './director'
 import { drawRegistered } from './draw'
 import { adopt, confirmVisual } from './install'
@@ -151,6 +155,8 @@ export class ArtProduction {
 		creatorMainVisual?: string,
 		supplemental: Candidate[] = [],
 		illustrations?: ReadonlyMap<string, Candidate>,
+		progress?: CandidateProgress,
+		filter?: CandidateJobFilter,
 	): Promise<VisualCandidates> {
 		return candidates(
 			this.ctx,
@@ -159,6 +165,8 @@ export class ArtProduction {
 			creatorMainVisual,
 			supplemental,
 			illustrations,
+			progress,
+			filter,
 		)
 	}
 

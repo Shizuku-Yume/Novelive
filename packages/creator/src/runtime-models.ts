@@ -17,10 +17,6 @@ export function registerModelCommands(
 	},
 ) {
 	const { config, cacheDir, strictReplayOptions } = deps
-	registry.register('model.suggestContextWindow', async (model) => {
-		const { suggestContextWindow } = await import('./models/text')
-		return suggestContextWindow(model)
-	})
 	registry.register('model.suggestCatalogCapabilities', async (model) => {
 		const { catalogCapabilities } = await import('./models/text')
 		return catalogCapabilities(model)

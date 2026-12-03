@@ -116,7 +116,7 @@ export function BibleProjectionView({
 	return (
 		<Page
 			title={t('设定集')}
-			width={1200}
+			width="workbench"
 			eyebrow={eyebrow}
 			actions={
 				<div className={styles.headerControls}>

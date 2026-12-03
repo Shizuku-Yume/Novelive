@@ -10,6 +10,14 @@ export const all = ''
 
 export const dayOf = (at: number) => new Date(at).toLocaleDateString('sv')
 
+/**
+ * 一条用量记录的连接身份：有供应商/连接标签时用它（两个供应商
+ * 接入同一个模型 id 也不会在汇总里合并），改动前的旧行没有
+ * 身份列，退回裸模型 id —— 它们本来就无从归因。
+ */
+export const connectionKey = (record: UsageRecord) =>
+	record.connection ?? record.model
+
 export type Granularity = 'day' | 'month'
 
 export const phaseName: Record<string, string> = {

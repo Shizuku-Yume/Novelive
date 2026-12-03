@@ -177,7 +177,7 @@ export function createProduction(
 			])
 			if (!settled || settled === 'opening') return undefined
 			if (settled.status === 'running') return { running: true }
-			return { running: false, detail: settled.error.message }
+			return { running: false, detail: settled.error?.message }
 		},
 		resynthesizeVolume: (
 			...args: [

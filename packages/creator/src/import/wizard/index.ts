@@ -71,7 +71,10 @@ export interface ImportWizardView {
 	selectedIllustrations: string[]
 }
 
-type WizardReport = ImportReport & {
+/** The persisted import-wizard document (`import-report.json`): extraction
+ * facts plus the illustrations with their project-relative stored paths —
+ * the only place the EPUB source-file layout is typed. */
+export type WizardReport = ImportReport & {
 	format?: ImportWizardView['format']
 	encoding?: TxtEncoding
 	structure: TxtStructure
@@ -277,11 +280,31 @@ export async function readImportWizard(
 	}
 }
 
+/** Result of the EPUB illustration screening: every stored illustration
+ * with its verdict (`recommended`, optional owning `characterId`), or the
+ * fallback flag when screening could not classify them. */
+export type IllustrationScreening = {
+	fallback: boolean
+	error?: string
+	candidates: {
+		id: string
+		cachePath: string
+		recommended: boolean
+		characterId?: string | undefined
+	}[]
+}
+
 export async function screenImportedIllustrations(
 	project: Project,
 	bible: string,
 	connection: () => Promise<TextConnection>,
-	options: ModelOptions & { concurrency?: number },
+	options: ModelOptions & {
+		concurrency?: number
+		/** Live preparation progress: totals once the extraction is decoded,
+		 * then one call per settled image. */
+		onImageStart?: (total: number) => void
+		onImageDone?: (failed: boolean) => void
+	},
 	characterIds: readonly string[] = [],
 ) {
 	const report = (await project.read(projectFiles.importReport)) as WizardReport
@@ -316,6 +339,7 @@ export async function screenImportedIllustrations(
 			...extraction,
 			book: { ...extraction.book, illustrations },
 		})
+		options.onImageStart?.(images.length)
 		// Every image is an independent structured run; the journal reuses
 		// finished verdicts across attempts and model/prompt changes invalidate
 		// naturally through the input hash. There is no bespoke cache file.
@@ -324,9 +348,18 @@ export async function screenImportedIllustrations(
 			bible,
 			model,
 			{
-				...options,
+				replay: options.replay,
+				signal: options.signal,
+				concurrency: options.concurrency,
 				db: project.database,
 				workId: (await workIds(project))[0],
+				...(options.onImageDone
+					? {
+							onImageDone: (_archivePath: string, failed: boolean) => {
+								options.onImageDone?.(failed)
+							},
+						}
+					: {}),
 			},
 			characterIds,
 		)

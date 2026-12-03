@@ -24,6 +24,7 @@ import { isFsError } from './fs-error'
 import { t } from './i18n'
 import { loadAppIcon, loadTrayIcon } from './icons'
 import { installNotifications } from './notifications'
+import { resolveRevealPath } from './reveal'
 import { type DataKey, loadDataKey } from './secrets'
 import { installShareIpc } from './share'
 import { installLifecycle } from './tray'
@@ -372,6 +373,23 @@ app.whenReady().then(async () => {
 			noLink: true,
 		})
 		return response === 1 ? destination : null
+	})
+	ipcMain.handle('novelive:reveal', async (_event, target: unknown) => {
+		if (
+			typeof target !== 'object' ||
+			target === null ||
+			typeof (target as { path?: unknown }).path !== 'string'
+		)
+			return
+		const { path: relative, root } = target as {
+			path: string
+			root?: unknown
+		}
+		if (typeof root !== 'string' || !root) return
+		// 只揭示工程目录内的文件；越界路径（含符号链接跳出）直接拒绝。
+		const resolved = await resolveRevealPath(root, relative)
+		if (!resolved) return
+		shell.showItemInFolder(resolved)
 	})
 	ipcMain.handle('novelive:open-log-dir', async () => {
 		await mkdir(logDir(), { recursive: true })

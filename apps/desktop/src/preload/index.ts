@@ -218,6 +218,7 @@ const api: Novelive = {
 		onboarding: {
 			done: () => ipcRenderer.invoke('novelive:onboarding-done'),
 		},
+		revealPath: (target) => ipcRenderer.invoke('novelive:reveal', target),
 		openLogDir: () => ipcRenderer.invoke('novelive:open-log-dir'),
 		restartCreator: () => ipcRenderer.invoke('novelive:restart'),
 	},

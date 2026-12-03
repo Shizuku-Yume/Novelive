@@ -139,18 +139,29 @@ export function extract() {
 	}
 	const id = (locale: string, ns: string) =>
 		`${locale.replace('-', '')}_${ns.replace(/\W/g, '_')}`
-	const lines = locales.flatMap((locale) =>
-		Object.keys(messages).map(
-			(ns) => `import ${id(locale, ns)} from './${locale}/${ns}.json'`,
-		),
-	)
+	// Import lines are emitted in path-sorted order: biome's organizeImports
+	// sorts by source path, and a generator whose output fails the lint it
+	// feeds forces a manual fixup after every extract.
+	const lines = locales
+		.flatMap((locale) =>
+			Object.keys(messages).map(
+				(ns) => `import ${id(locale, ns)} from './${locale}/${ns}.json'`,
+			),
+		)
+		.sort((a, b) => a.localeCompare(b))
 	writeFileSync(
 		join(localeDir, 'index.ts'),
 		`${lines.join('\n')}
 
-export const locales = ${JSON.stringify(locales)} as const
+export const locales = [
+${locales.map((locale) => `\t'${locale}',`).join('\n')}
+] as const
 export type Locale = (typeof locales)[number]
-export const namespaces = ${JSON.stringify(Object.keys(messages))} as const
+export const namespaces = [
+${Object.keys(messages)
+	.map((ns) => `\t'${ns}',`)
+	.join('\n')}
+] as const
 
 export const resources = {
 ${locales

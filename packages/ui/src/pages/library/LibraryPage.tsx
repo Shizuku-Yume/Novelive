@@ -39,6 +39,7 @@ import { formatPath, useHomeDir } from '../../format/path'
 import { scoped } from '../../i18n'
 import { productionRoutes, workRoute } from '../../routes/production'
 import type { LibraryWork } from '../../shell/AppShell'
+import { formatActivePreparationStage } from '../production/preparationStageSummary'
 import styles from './LibraryPage.module.css'
 import { ImportPackage } from './share/ImportPackage'
 
@@ -97,14 +98,28 @@ function groupWorks(works: LibraryWork[]) {
 	return groups
 }
 
-/** 队列里一部作品的状态：确认点、暂停（需要处理）、制作中或已完成。 */
-type QueueState =
+/**
+ * 队列里一部作品的状态：确认点、暂停（需要处理）、准备（制作中的一种）、
+ * 制作中、已停止或已完成。准备与停下的作品同样来自 `production.getQueue`
+ * 的 inactive 段，书库卡片与侧边栏、制作页共用同一组状态词（LIB-3 / PRD-6）。
+ */
+export type QueueState =
 	| { kind: 'confirm-visual' | 'confirm-first' }
 	| { kind: 'attention' }
 	| { kind: 'producing' }
+	| {
+			kind: 'preparing'
+			activeStage?: {
+				id: 'preview' | 'synthesis' | 'screening' | 'candidates'
+				done: number
+				total: number
+			}
+			stopped: boolean
+	  }
+	| { kind: 'stopped'; crashed: boolean }
 	| { kind: 'done' }
 
-function queueState(
+export function queueState(
 	queue: Queue | undefined,
 	workId: string,
 ): QueueState | null {
@@ -120,9 +135,18 @@ function queueState(
 				kind:
 					work.reason === 'confirm_visual' ? 'confirm-visual' : 'confirm-first',
 			}
+		if (work.status === 'preparing')
+			return {
+				kind: 'preparing',
+				activeStage: work.preparation.activeStage,
+				stopped:
+					work.preparation.status === 'stopped' ||
+					work.preparation.status === 'failed' ||
+					work.preparation.status === 'blocked',
+			}
 		if (work.status === 'paused')
 			return work.reason === 'stopped' || work.reason === 'crashed'
-				? null
+				? { kind: 'stopped', crashed: work.reason === 'crashed' }
 				: { kind: 'attention' }
 		if (work.status === 'done') return { kind: 'done' }
 	}
@@ -176,6 +200,32 @@ function statusLine({
 			icon: CircleAlert,
 			tone: 'attention' as const,
 		}
+	if (state?.kind === 'preparing')
+		return state.stopped
+			? {
+					text: t('已停止 · 准备未完成'),
+					icon: CircleAlert,
+					tone: 'attention' as const,
+				}
+			: {
+					text: state.activeStage
+						? t('准备中 · {{detail}}', {
+								detail: formatActivePreparationStage(state.activeStage),
+							})
+						: t('准备中'),
+					icon: Clapperboard,
+					tone: 'quiet' as const,
+				}
+	if (state?.kind === 'stopped')
+		return {
+			text: state.crashed
+				? t('异常退出，点继续制作恢复')
+				: chapters > 0 && published > 0
+					? t('已发布 {{published}} / {{chapters}} 章 · 已停止', counts)
+					: t('已停止'),
+			icon: CircleAlert,
+			tone: 'attention' as const,
+		}
 	if (state?.kind === 'done' || (chapters > 0 && published === chapters))
 		return {
 			text: t('全部 {{chapters}} 章已发布', { chapters }),
@@ -184,7 +234,7 @@ function statusLine({
 		}
 	if (chapters === 0)
 		return {
-			text: t('全书预览中'),
+			text: t('尚未开始制作'),
 			icon: BookOpen,
 			tone: 'quiet' as const,
 		}
@@ -223,8 +273,12 @@ function WorkCard({
 		imported,
 	})
 	const Icon = line.icon
-	const producing = state?.kind === 'producing'
-	const showProduction = !imported && chapters > 0 && (!reading || producing)
+	const producing = state?.kind === 'producing' || state?.kind === 'preparing'
+	const showProduction =
+		!imported &&
+		chapters > 0 &&
+		(!reading || producing) &&
+		!(state?.kind === 'preparing' && published === 0)
 	const body = (
 		<>
 			<span className={`cover-tilt ${styles.cover}`}>

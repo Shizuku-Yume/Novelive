@@ -354,6 +354,10 @@ export async function runSample(
 
 		const targetStage = targetChapterStage(options.stages)
 
+		// Preparation starts only on an explicit creator action (D2): the
+		// driver is that actor — opening the work page never starts it.
+		await call('production.start', { workId })
+
 		// Poll until preparation leaves the preview phase or reports a failure.
 		let snapshot: ProductionSnapshot | undefined
 		let preparationError: unknown
@@ -367,7 +371,9 @@ export async function runSample(
 				break
 			}
 			if (snapshot.preparation?.status === 'failed') {
-				preparationError = new Error(snapshot.preparation.error.message)
+				preparationError = new Error(
+					snapshot.preparation.error?.message ?? '准备失败',
+				)
 				break
 			}
 			if (snapshot.phase !== 'preview') break

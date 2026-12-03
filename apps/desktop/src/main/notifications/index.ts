@@ -112,6 +112,23 @@ export function installNotifications(
 				snapshot.workId,
 				'/production',
 			)
+		// A failed preparation is exactly the 有任务需要处理 case: hours of
+		// model calls silently stall unless the creator hears about it (PRD-3).
+		// Only a real transition into failed notifies — the first snapshot ever
+		// seen for a work (after a restart, a work that failed long ago) must
+		// not re-alarm: the creator already heard about that failure when it
+		// happened, and `before` undefined means we cannot know a transition.
+		if (
+			snapshot.preparation?.status === 'failed' &&
+			before !== undefined &&
+			before.preparation?.status !== 'failed'
+		)
+			notify(
+				'attention',
+				`${title} · ${t('准备制作')}`,
+				snapshot.workId,
+				'/production',
+			)
 		if (waiting === snapshot.workId && !window()?.isFocused()) {
 			const chapter = snapshot.chapters.find(
 				(item) =>

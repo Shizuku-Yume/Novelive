@@ -17,6 +17,7 @@ import {
 } from '../../../components'
 import { scoped } from '../../../i18n'
 import { workRoute } from '../../../routes/production'
+import { formatActivePreparationStage } from '../preparationStageSummary'
 import styles from './ProductionQueuePanel.module.css'
 
 const t = scoped('production')
@@ -35,6 +36,19 @@ type InactiveRow =
 			status: 'done'
 			reason?: string
 	  })
+	| (WorkRow & {
+			status: 'preparing'
+			preparation: {
+				status: 'running' | 'stopped' | 'failed' | 'blocked'
+				activeStage?: {
+					id: 'preview' | 'synthesis' | 'screening' | 'candidates'
+					done: number
+					total: number
+				}
+				done: number
+				total: number
+			}
+	  })
 	| {
 			bindingKey: string
 			title: string
@@ -50,9 +64,30 @@ type Props = {
 	onStop(workId: string): void
 }
 
+/** 准备中状态词：准备是制作的一部分，状态词仍是「制作中」族，细节写阶段。 */
+function preparingLabel(work: Extract<InactiveRow, { status: 'preparing' }>) {
+	const { preparation } = work
+	const summary = preparation.activeStage
+		? formatActivePreparationStage(preparation.activeStage)
+		: preparation.total > 0
+			? `${preparation.done} / ${preparation.total}`
+			: undefined
+	switch (preparation.status) {
+		case 'running':
+			return summary ? t('准备中 · {{summary}}', { summary }) : t('准备中')
+		case 'stopped':
+			return t('准备已停止')
+		case 'failed':
+			return t('准备失败')
+		case 'blocked':
+			return t('准备被挡住')
+	}
+}
+
 function pausedLabel(work: InactiveRow) {
 	if (work.status === 'done') return t('已完成')
 	if (work.status === 'unavailable') return t('工程不可用')
+	if (work.status === 'preparing') return preparingLabel(work)
 	if (work.status === 'awaiting_confirm')
 		return work.reason === 'confirm_visual'
 			? t('确认角色设定和主视觉')
@@ -75,7 +110,9 @@ function pausedLabel(work: InactiveRow) {
 	}
 }
 
-function confirmRoute(work: InactiveRow) {
+function confirmRoute(
+	work: Extract<InactiveRow, { status: 'awaiting_confirm' }>,
+) {
 	return work.reason === 'confirm_visual' ? 'confirmVisual' : 'confirmFirst'
 }
 
@@ -100,8 +137,15 @@ export function ProductionQueuePanel({
 		(work): work is Extract<InactiveRow, { status: 'awaiting_confirm' }> =>
 			work.status === 'awaiting_confirm',
 	)
+	const preparingWorks = queue.inactive.filter(
+		(work): work is Extract<InactiveRow, { status: 'preparing' }> =>
+			work.status === 'preparing',
+	)
 	const inactive = queue.inactive.filter(
-		(work) => work.status !== 'awaiting_confirm',
+		(work) => work.status !== 'awaiting_confirm' && work.status !== 'preparing',
+	)
+	const runningPreparation = preparingWorks.find(
+		(work) => work.preparation.status === 'running',
 	)
 	const resumable = inactive.filter(
 		(work): work is Extract<InactiveRow, { status: 'paused' }> =>
@@ -120,6 +164,16 @@ export function ProductionQueuePanel({
 					className={styles.topAction}
 				>
 					{t('立即停止')}
+				</Button>
+			) : runningPreparation ? (
+				<Button
+					variant="danger"
+					icon={Square}
+					disabled={busy}
+					onClick={() => onStop(runningPreparation.link.workId)}
+					className={styles.topAction}
+				>
+					{t('停止准备')}
 				</Button>
 			) : promoted ? (
 				<Button
@@ -190,6 +244,54 @@ export function ProductionQueuePanel({
 							</ol>
 						)}
 					</div>
+				</section>
+			)}
+			{preparingWorks.length > 0 && (
+				<section>
+					<div className={styles.sectionLabel}>
+						<SectionLabel>{t('正在准备')}</SectionLabel>
+					</div>
+					<ul className={styles.rows}>
+						{preparingWorks.map((work) => {
+							const running = work.preparation.status === 'running'
+							return (
+								<li
+									className={`glass-panel ${styles.row}`}
+									key={`preparing:${work.link.workId}`}
+								>
+									<Cover workId={work.link.workId} />
+									<span className={styles.rowText}>
+										<Link
+											className={styles.rowLink}
+											to={workRoute('production', work.link.workId)}
+										>
+											<span className={styles.title}>{work.title}</span>
+										</Link>
+										<span className={styles.status}>
+											{preparingLabel(work)}
+										</span>
+									</span>
+									{running ? (
+										<IconButton
+											icon={Square}
+											label={t('停止准备：{{title}}', { title: work.title })}
+											disabled={busy}
+											onClick={() => onStop(work.link.workId)}
+										/>
+									) : (
+										<Button
+											variant="secondary"
+											size="sm"
+											disabled={busy}
+											onClick={() => onContinue(work.link.workId)}
+										>
+											{t('继续准备')}
+										</Button>
+									)}
+								</li>
+							)
+						})}
+					</ul>
 				</section>
 			)}
 			{awaitingConfirm.length > 0 && (

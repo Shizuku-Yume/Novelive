@@ -5,6 +5,7 @@ import {
 	FolderOpen,
 	Image,
 	ImagePlus,
+	TriangleAlert,
 	Upload,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -16,6 +17,7 @@ import { ErrorNotice } from '../../components/Feedback'
 import { Field, TextInput } from '../../components/Form'
 import { InfoTooltip } from '../../components/InfoTooltip'
 import { Page } from '../../components/Page'
+import { useToast } from '../../components/Toast'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
@@ -43,6 +45,7 @@ type Encoding = NonNullable<CommandInput<'import.file'>['encoding']>
 export function ImportPage() {
 	const { config } = useOutletContext<SettingsHost>()
 	const navigate = useNavigate()
+	const toast = useToast()
 	const [source, setSource] = useState('')
 	const [title, setTitle] = useState('')
 	const [folder, setFolder] = useState<string>()
@@ -172,6 +175,20 @@ export function ImportPage() {
 					return
 				}
 			}
+			// 制作不再随打开页面自动开始（D2）：向导的「开始制作」是显式起点。
+			// 失败不挡导航（作品页的制作面板给出同一个开始入口），但绝不静默：
+			// toast 告诉创作者开始没成功，需要到制作面板手动开始。
+			const started = window.novelive.call('production.start', {
+				workId: wizard.workId,
+			})
+			started.promise.catch((failure: unknown) => {
+				toast(
+					t('开始制作失败，请到制作面板手动开始。{{detail}}', {
+						detail: humanizeError(failure).message,
+					}),
+					TriangleAlert,
+				)
+			})
 			navigate(workRoute('work', wizard.workId))
 		})
 

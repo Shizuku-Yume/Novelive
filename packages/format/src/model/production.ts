@@ -1,6 +1,7 @@
 import {
 	arr,
 	bool,
+	int,
 	lit,
 	obj,
 	oneOf,
@@ -27,6 +28,42 @@ export const productionStatusSchema = oneOf([
 	'confirm',
 ])
 export const chapterStepSchema = oneOf(['write', 'review', 'stage', 'draw'])
+/**
+ * Preparation (previews → synthesis → screening → candidates) is a persisted
+ * per-work state machine: idle never reaches the wire (the field is omitted
+ * instead); a crash during preparation is recovered as stopped/crashed.
+ */
+export const preparationStatusSchema = oneOf([
+	'idle',
+	'running',
+	'stopped',
+	'failed',
+	'blocked',
+	'done',
+])
+export const preparationStageIdSchema = oneOf([
+	'preview',
+	'synthesis',
+	'screening',
+	'candidates',
+])
+export const preparationStopReasonSchema = oneOf(['user', 'crashed'])
+/** What a blocked preparation waits for; `workId` is the deep-link target. */
+export const preparationBlockedSchema = obj({
+	kind: oneOf(['earlier-volume', 'visual-owner']),
+	workId: entityId,
+	volumeId: opt(entityId),
+	label: opt(str()),
+})
+export type PreparationStatus = Static<typeof preparationStatusSchema>
+export type PreparationStageId = Static<typeof preparationStageIdSchema>
+export type PreparationBlocked = Static<typeof preparationBlockedSchema>
+
+// Draw-step counters are real per-image counts; absent for single-run steps.
+export const chapterDrawProgressSchema = {
+	imagesDone: opt(int({ minimum: 0 })),
+	imagesTotal: opt(int({ minimum: 0 })),
+}
 
 const chapterFields = {
 	chapterId: entityId,
@@ -36,7 +73,12 @@ const chapterFields = {
 
 export const chapterProductionSchema = union([
 	obj({ ...chapterFields, status: lit('waiting') }),
-	obj({ ...chapterFields, status: lit('producing'), step: chapterStepSchema }),
+	obj({
+		...chapterFields,
+		status: lit('producing'),
+		step: chapterStepSchema,
+		...chapterDrawProgressSchema,
+	}),
 	obj({ ...chapterFields, status: lit('published') }),
 ])
 

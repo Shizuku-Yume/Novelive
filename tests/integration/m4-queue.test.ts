@@ -121,7 +121,11 @@ async function queueState(host: Production) {
 		inactive: Object.fromEntries(
 			queue.inactive.map((item) => [
 				item.title,
-				item.status === 'done' ? 'done' : item.reason,
+				item.status === 'done'
+					? 'done'
+					: item.status === 'preparing'
+						? `preparing:${item.preparation.status}`
+						: item.reason,
 			]),
 		),
 	}

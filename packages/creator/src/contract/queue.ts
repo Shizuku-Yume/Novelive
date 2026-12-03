@@ -45,6 +45,27 @@ export const productionQueueSchema = obj({
 					'crashed',
 				]),
 			}),
+			// A work whose preparation (previews/synthesis/screening/candidates)
+			// is burning model calls or waits for the creator; it holds no
+			// production slot yet, hence inactive — but it must be visible.
+			obj({
+				...queueWork,
+				status: lit('preparing'),
+				preparation: obj({
+					status: oneOf(['running', 'stopped', 'failed', 'blocked']),
+					// The running stage as structured data — never a pre-built
+					// string: the UI formats it in the active locale.
+					activeStage: opt(
+						obj({
+							id: oneOf(['preview', 'synthesis', 'screening', 'candidates']),
+							done: count,
+							total: count,
+						}),
+					),
+					done: count,
+					total: count,
+				}),
+			}),
 			obj({ ...queueWork, status: lit('done') }),
 			// A bound project that could not be opened or recovered at startup:
 			// no series/volume/work identity can be honestly resolved without

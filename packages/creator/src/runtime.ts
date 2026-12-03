@@ -457,6 +457,9 @@ export function createCreatorRuntime(
 	registry.register('production.confirmVisual', async (input) =>
 		(await productionSession(input.workId)).confirm(input),
 	)
+	registry.register('production.start', async ({ workId }) =>
+		(await productionSession(workId)).start(),
+	)
 	registry.register('production.continue', async ({ workId }) =>
 		(await productionSession(workId)).continue(),
 	)
@@ -467,7 +470,7 @@ export function createCreatorRuntime(
 		(await getProduction()).moveQueueWork(workId, direction),
 	)
 	registry.register('production.stop', async ({ workId }) =>
-		(await productionSession(workId)).queue.stop(workId),
+		(await productionSession(workId)).stop(),
 	)
 	registry.register(
 		'production.prioritizeChapter',
@@ -476,6 +479,20 @@ export function createCreatorRuntime(
 			session.queue.prioritizeChapter(workId, chapterId)
 			return session.snapshot()
 		},
+	)
+	registry.register(
+		'production.unprioritizeChapter',
+		async ({ workId, chapterId }) => {
+			const session = await productionSession(workId)
+			session.queue.unprioritizeChapter(workId, chapterId)
+			return session.snapshot()
+		},
+	)
+	registry.register('production.redoChapter', async ({ workId, chapterId }) =>
+		(await productionSession(workId)).redo(chapterId),
+	)
+	registry.register('production.regenerateCandidates', async (input) =>
+		(await productionSession(input.workId)).regenerateCandidates(input),
 	)
 	registry.register('production.retryChapter', async ({ workId, chapterId }) =>
 		(await productionSession(workId)).retry(chapterId),

@@ -171,7 +171,9 @@ export async function synthesizeVolume(
 		volumeStats.attempted++
 		if (outcome === 'ok') volumeStats.succeeded++
 		else if (outcome === 'error') volumeStats.errors.push(error)
+		options.progress?.onUnit?.(outcome)
 	}
+	options.progress?.onStep?.('disambiguate')
 	const { clusters, verdicts: disambiguationVerdicts } =
 		await disambiguateClusters(
 			clustered,
@@ -235,6 +237,7 @@ export async function synthesizeVolume(
 		evidence,
 	)
 
+	options.progress?.onStep?.('importance')
 	// --- Step 3: deterministic importance + concurrent adjudication (before cards) ---
 	const decisions = new Map<string, { keep: boolean; reason?: string }>()
 	const scoresById = new Map<string, number>()
@@ -286,6 +289,7 @@ export async function synthesizeVolume(
 	})
 	const skipped = seeds.length - keptSeeds.length
 
+	options.progress?.onStep?.('cards')
 	// --- Step 4: per-entity card authoring (kept + existing entities only) ---
 	const existingNameByKey = new Map(
 		existingEntities.map((entry) => [`${entry.kind}:${entry.id}`, entry.name]),
@@ -345,6 +349,7 @@ export async function synthesizeVolume(
 		cardStats.errors.length > 0
 	)
 		throw cardStats.errors[0]
+	options.progress?.onStep?.('arcs')
 	// --- Step 5: plot arcs + volume-level timeline/foreshadowing ---
 	const arcs = await summarizeVolumeArcs(
 		{

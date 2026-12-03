@@ -26,6 +26,22 @@ import {
 } from './production'
 import type { Drawing } from './prompt'
 
+/** Live preparation progress for the confirm-point-1 candidate batch:
+ * totals are the assembled job count; one call per settled job with its
+ * failure state. */
+export type CandidateProgress = {
+	begin: (total: number) => void
+	jobDone: (id: string, failed: boolean) => void
+}
+
+/** Selects which assembled jobs (re)run; absent runs the whole batch.
+ * Regeneration passes the target ids — journal/file reuse still short-circuits
+ * whatever was not deleted, so the batch cost stays honest. */
+export type CandidateJobFilter = (job: {
+	id: string
+	group: { kind: 'main'; index: number } | { kind: 'costume'; key: string }
+}) => boolean
+
 export async function candidates(
 	ctx: ArtContext,
 	bible: ArtBible,
@@ -33,6 +49,8 @@ export async function candidates(
 	creatorMainVisual?: string,
 	supplemental: Candidate[] = [],
 	illustrations?: ReadonlyMap<string, Candidate>,
+	progress?: CandidateProgress,
+	filter?: CandidateJobFilter,
 ): Promise<VisualCandidates> {
 	const styleScope = await entryOwner(
 		ctx.project,
@@ -71,6 +89,10 @@ export async function candidates(
 	// candidates and EPUB-illustration edits all generate concurrently through
 	// one lane pool bounded by the configured image concurrency (spec §2.7).
 	const lanes = pool(Math.max(1, ctx.options.image.concurrency))
+	// Per-group failure counts (PREP-9): costume groups count on their own
+	// `failed` field, main visuals accumulate here; both return in the pool so
+	// the confirm page can say how many candidates never materialized.
+	let failedMainVisuals = 0
 
 	// ---- job assembly (deterministic order; execution is concurrent) ----
 	type VisualJob = {
@@ -116,6 +138,7 @@ export async function candidates(
 		costumeId: string
 		order: { id: string; path: string; fallbackPath: string }[]
 		budget: { edit: CostumeCandidateBudget; generate: CostumeCandidateBudget }
+		failed: number
 	}
 	const costumeGroups: CostumeGroup[] = []
 	for (const character of bible.characters) {
@@ -143,6 +166,7 @@ export async function candidates(
 				costumeId: costume.id,
 				order: [],
 				budget,
+				failed: 0,
 			}
 			const references = styleReferences(bible.style)
 			const designReference = characterDesignReference(character)
@@ -218,6 +242,11 @@ export async function candidates(
 		}
 	}
 
+	// Regeneration batches subset the jobs but still assemble the full pool:
+	// untouched candidates resolve from the existing-file check at assembly.
+	const runnable = filter ? jobs.filter(filter) : jobs
+	progress?.begin(runnable.length)
+
 	// ---- concurrent execution ----
 	type JobOutcome = {
 		job: VisualJob
@@ -264,11 +293,22 @@ export async function candidates(
 		return { job, saved: true }
 	}
 	const settled = await Promise.allSettled(
-		jobs.map((job) =>
+		runnable.map((job) =>
 			lanes.run(
 				async () => {
+					let reported = false
 					try {
 						const outcome = await draw(job)
+						reported = true
+						progress?.jobDone(job.id, outcome.failure !== undefined)
+						if (outcome.failure !== undefined) {
+							const group = job.group
+							if (group.kind === 'main') failedMainVisuals += 1
+							else {
+								const owner = costumeGroups.find(({ key }) => key === group.key)
+								if (owner) owner.failed += 1
+							}
+						}
 						if (
 							job.group.kind === 'main' &&
 							!outcome.saved &&
@@ -277,6 +317,7 @@ export async function candidates(
 							throw outcome.failure ?? new Error('没有生成可用图片。')
 						return outcome
 					} catch (error) {
+						if (!reported) progress?.jobDone(job.id, true)
 						batch.abort(error)
 						throw error
 					}
@@ -289,9 +330,21 @@ export async function candidates(
 	const outcomes = settled.map((result) => {
 		if (result.status === 'rejected') throw result.reason
 		return result.value
-	})
+	}) as JobOutcome[]
 
 	// ---- deterministic assembly in declared order ----
+	// Jobs outside the filter never ran: their outcomes are the pure file
+	// state, so a partial regeneration still assembles the full pool.
+	for (const job of jobs) {
+		if (runnable.includes(job)) continue
+		if (await file(ctx, job.path)) {
+			outcomes.push({ job, saved: true })
+			continue
+		}
+		if (await file(ctx, job.fallbackPath))
+			outcomes.push({ job, saved: false, fallback: {} })
+		else outcomes.push({ job, saved: false })
+	}
 	const byKey = new Map<string, JobOutcome[]>()
 	for (const outcome of outcomes) {
 		const key =
@@ -344,6 +397,7 @@ export async function candidates(
 				characterId: group.characterId,
 				costumeId: group.costumeId,
 				candidates,
+				...(group.failed ? { failed: group.failed } : {}),
 			})
 	}
 	return {
@@ -351,5 +405,6 @@ export async function candidates(
 		characters,
 		supplemental,
 		...(matting.error ? { mattingUnavailable: true } : {}),
+		...(failedMainVisuals ? { failedMainVisuals } : {}),
 	}
 }

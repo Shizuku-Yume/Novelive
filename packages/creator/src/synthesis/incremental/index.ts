@@ -23,6 +23,20 @@ import { synthesisFiles, synthesisInputFingerprint } from '../index'
  * input-hashed in the run journal, so a volume re-run reuses every entity
  * whose inputs are unchanged and re-runs exactly the affected ones.
  */
+/** Live preparation counters for the production snapshot: preview chapters
+ * and synthesis units across the whole series. Wired by the production
+ * preparation driver into a PreparationProgress reporter. */
+export interface SeriesPreparationProgress {
+	previewBegin: (total: number) => void
+	previewChapterStart: (label: string) => void
+	previewChapterDone: () => void
+	previewFinish: () => void
+	synthesisBegin: () => void
+	synthesisUnit: (failed: boolean) => void
+	synthesisStep: (step: string) => void
+	synthesisFinish: () => void
+}
+
 export async function prepareSeries(
 	project: Project,
 	options: PrepareVolumeOptions & {
@@ -31,6 +45,7 @@ export async function prepareSeries(
 			volumeId: string,
 			result: Awaited<ReturnType<typeof synthesizePreparedVolume>>,
 		) => void | Promise<void>
+		preparationProgress?: SeriesPreparationProgress
 	},
 ) {
 	return withAgentWorkflow(() => prepareSeriesVolumes(project, options))
@@ -72,11 +87,30 @@ async function prepareSeriesVolumes(
 	// that rethrows when invoked at the volume's own turn, so a rejection
 	// surfacing before its turn can never become an unhandledRejection and
 	// the error always propagates at the volume that caused it.
+	const progress = options.preparationProgress
 	const startPreview = (index: number) =>
 		prepareChapters(project, series.volumeIds[index], {
 			...options,
 			signal,
 			language: languages[index],
+			...(progress
+				? {
+						previewProgress: {
+							// Labels name the volume being prepared (PREP-11): a series
+							// preparing volume 2 in the background reads
+							// "第 2 卷标题 · 第 34 章标题" instead of an orphan chapter
+							// title the creator cannot place. Single-volume projects
+							// keep the bare chapter title.
+							onChapterStart: (label: string) =>
+								progress.previewChapterStart(
+									series.volumeIds.length > 1
+										? `${volumes[index].title} · ${label}`
+										: label,
+								),
+							onChapterDone: progress.previewChapterDone,
+						},
+					}
+				: {}),
 		}).then(
 			(result) => () => result,
 			(error: unknown) => () => {
@@ -85,6 +119,25 @@ async function prepareSeriesVolumes(
 		)
 
 	let lookahead: ReturnType<typeof startPreview> | undefined
+	if (progress) {
+		// Preview totals are deterministic before any model call: every chapter
+		// of every non-skipped volume is one unit. Synthesis deliberately does
+		// NOT begin here: the stage turns running on its first real unit/step
+		// (wired in the production preparation driver), because synthesis is
+		// strictly sequential after the previews — marking it running now would
+		// show two spinning stages for work that has not started.
+		const chapterCounts = await Promise.all(
+			series.volumeIds.map(async (volumeId, index) => {
+				if (skips[index]) return 0
+				let count = 0
+				for (const workId of volumes[index].workIds)
+					count += (await project.read(projectFiles.work(volumeId, workId)))
+						.chapterIds.length
+				return count
+			}),
+		)
+		progress.previewBegin(chapterCounts.reduce((sum, n) => sum + n, 0))
+	}
 	try {
 		const digestsByVolume = new Map<string, VolumeDigest>()
 		for (const [index, volumeId] of series.volumeIds.entries()) {
@@ -95,6 +148,11 @@ async function prepareSeriesVolumes(
 				const nextIndex = skips.indexOf(false, index + 1)
 				lookahead = nextIndex === -1 ? undefined : startPreview(nextIndex)
 				digested = (await current)()
+				// The last non-skipped volume's preview settling means every preview
+				// unit in the series is done — later volumes' lookaheads were awaited
+				// at their own turns.
+				if (progress && skips.indexOf(false, index + 1) === -1)
+					progress.previewFinish()
 			}
 			const digest = await optionalFile(() =>
 				project.read(projectFiles.digest(volumeId)),
@@ -137,6 +195,20 @@ async function prepareSeriesVolumes(
 					language: languages[index],
 					previousDigests,
 					incremental: options.incremental ?? index > 0,
+					...(progress
+						? {
+								progress: {
+									onUnit: (outcome: 'ok' | 'degraded' | 'error') =>
+										progress.synthesisUnit(outcome === 'error'),
+									onStep: (step: string) =>
+										progress.synthesisStep(
+											series.volumeIds.length > 1
+												? `${volumes[index].title} · ${step}`
+												: step,
+										),
+								},
+							}
+						: {}),
 				})
 			const result = canReuse
 				? {
@@ -149,6 +221,8 @@ async function prepareSeriesVolumes(
 					: await run()
 			await options.onReady?.(volumeId, result)
 		}
+		progress?.synthesisFinish()
+		progress?.previewFinish()
 	} finally {
 		// Any primary error propagates out of the try body itself; aborting the
 		// linked signal stops the orphaned lookahead, and the settled lookahead

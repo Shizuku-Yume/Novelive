@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 11
+export const projectDatabaseVersion = 13
 
 const checkpointTables = (stages: string) =>
 	[
@@ -252,6 +252,16 @@ const schema = `
 		created_at INTEGER NOT NULL,
 		owner_only INTEGER NOT NULL DEFAULT 0
 	) STRICT;
+	CREATE TABLE preparation_state (
+		work_id TEXT PRIMARY KEY,
+		status TEXT NOT NULL,
+		stop_reason TEXT,
+		failed_stage TEXT,
+		error_code TEXT, error_message TEXT,
+		blocked_kind TEXT, blocked_work_id TEXT, blocked_volume_id TEXT, blocked_label TEXT,
+		updated_at INTEGER NOT NULL,
+		stages TEXT CHECK (stages IS NULL OR json_valid(stages))
+	) STRICT;
 	${resynthesisJobs};
 	${productionCheckpointSchema.join(';\n')};
 `
@@ -442,6 +452,36 @@ const migrations: readonly Migration[] = [
 				AND COALESCE(json_extract(meta, '$.errorKind'), '') = ''`,
 		],
 	},
+	{
+		// Per-work persisted preparation state machine (D1). The store also
+		// creates this table defensively for pre-release databases whose chain
+		// was already partially applied, but fresh and normal migrated databases
+		// receive it here.
+		version: 12,
+		statements: [
+			`CREATE TABLE preparation_state (
+				work_id TEXT PRIMARY KEY,
+				status TEXT NOT NULL,
+				stop_reason TEXT,
+				failed_stage TEXT,
+				error_code TEXT, error_message TEXT,
+				blocked_kind TEXT, blocked_work_id TEXT, blocked_volume_id TEXT, blocked_label TEXT,
+				updated_at INTEGER NOT NULL
+			) STRICT`,
+		],
+	},
+	{
+		// Persisted per-stage preparation detail (counters and time-window
+		// bounds as one JSON document): a failed/stopped preparation keeps how
+		// far it got, and per-stage spend windows survive restarts (PREP-6,
+		// COST-1). Rows written before the column existed carry NULL and fall
+		// back to empty stages — the state machine itself never depended on it.
+		version: 13,
+		statements: [
+			`ALTER TABLE preparation_state ADD COLUMN stages TEXT
+				CHECK (stages IS NULL OR json_valid(stages))`,
+		],
+	},
 ]
 
 export function openProjectDatabase(path: string, create: boolean) {
@@ -498,7 +538,39 @@ export function openProjectDatabase(path: string, create: boolean) {
 					continue
 				db.exec('BEGIN')
 				try {
-					for (const statement of migration.statements) db.exec(statement)
+					for (const statement of migration.statements) {
+						// The preparation_state objects are the ones a pre-release
+						// database can already carry: the store's defensive
+						// ensureSchema creates the table (and later the stages
+						// column) ahead of the chain while the database still sits
+						// at user_version 11/12, and SQLite knows neither CREATE
+						// TABLE nor ADD COLUMN IF NOT EXISTS for a STRICT table —
+						// schema inspection, not error recovery, skips them.
+						if (
+							migration.version === 12 &&
+							statement.startsWith('CREATE TABLE preparation_state')
+						) {
+							const exists = db
+								.prepare(
+									"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preparation_state'",
+								)
+								.get()
+							if (exists) continue
+						}
+						if (
+							migration.version === 13 &&
+							statement.startsWith('ALTER TABLE preparation_state ADD COLUMN')
+						) {
+							const columns = db
+								.prepare(
+									"SELECT name FROM pragma_table_info('preparation_state')",
+								)
+								.all()
+								.map((row) => String(Object.values(row)[0]))
+							if (columns.includes('stages')) continue
+						}
+						db.exec(statement)
+					}
 					db.exec(`PRAGMA user_version = ${migration.version}`)
 					db.exec('COMMIT')
 				} catch (error) {

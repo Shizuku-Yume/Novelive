@@ -336,40 +336,35 @@
 }
 
 .outfitHeader {
-	float: left;
-	width: 100%;
-	padding: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
 }
 
-.outfitHeader + * {
-	clear: both;
+.outfitFailed {
+	font-size: var(--text-11);
+	color: var(--color-error);
 }
 
-.section > legend + * {
-	clear: both;
+.outfitRegen {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+	background: none;
+	border: none;
+	padding: 2px var(--space-1);
+	cursor: pointer;
+	border-radius: var(--radius-sm);
 }
 
-.scenes {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: var(--space-4);
+.outfitRegen:hover:not(:disabled) {
+	color: var(--color-on-surface);
+	background: var(--white-90);
 }
 
-.thumb[data-selected="true"] .thumbLabel img {
-	border: 2px solid var(--color-primary);
-	box-shadow: var(--shadow-glass);
-}
-
-.thumb[data-selected="true"] .thumbLabel > .caption {
-	color: var(--color-primary);
-	font-weight: 600;
-}
-
-.thumb:has(input:disabled:not(:checked)) .thumbLabel {
-	opacity: 0.55;
+.outfitRegen:disabled {
+	opacity: 0.5;
 	cursor: default;
-}
-
-.thumb:has(input:focus-visible) .thumbLabel img {
-	box-shadow: var(--shadow-focus);
 }

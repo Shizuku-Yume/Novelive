@@ -1,6 +1,7 @@
 import type { ProductionSnapshot } from '@novelive/creator/contract'
 import {
 	ChevronRight,
+	ChevronsDown,
 	ChevronsUp,
 	CircleStop,
 	Ellipsis,
@@ -10,8 +11,9 @@ import {
 	Play,
 	RotateCcw,
 	SquarePen,
+	TriangleAlert,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
 	Button,
 	ButtonLink,
@@ -33,14 +35,23 @@ import { msg, scoped } from '../../i18n'
 import { TracePanel } from '../../panels/trace/TracePanel'
 import { workRoute } from '../../routes/production'
 import { queuePosition, useProductionQueue } from '../work/queue'
-import {
-	chapterTitle,
-	PreparationNotice,
-	useWorkProduction,
-} from '../work/WorkProduction'
+import { chapterTitle, useWorkProduction } from '../work/WorkProduction'
 import { AttentionAssets } from './AttentionAssets'
+import {
+	productionPrimaryAction,
+	retryAllSummary,
+	stopConfirmCopy,
+	stopResultCopy,
+} from './actions'
 import { ChapterRecords } from './ChapterRecords'
-import { ChapterState, stepName, stepProgress, steps } from './ChapterState'
+import {
+	ChapterState,
+	drawProgressText,
+	stepName,
+	stepProgress,
+	steps,
+} from './ChapterState'
+import { formatSpend, PreparationPanel } from './PreparationPanel'
 import styles from './Production.module.css'
 import { ProductionNotice } from './ProductionNotice'
 import { StaleAssetsDrawer, useStaleAssets } from './StaleAssets'
@@ -98,6 +109,7 @@ function ChapterRow({
 	live,
 	onOpenRuns,
 	onOpenTrace,
+	onRedo,
 }: {
 	chapter: Chapter
 	index: number
@@ -105,8 +117,9 @@ function ChapterRow({
 	live: boolean
 	onOpenRuns(chapterId: string): void
 	onOpenTrace(chapterId: string): void
+	onRedo(chapter: Chapter): void
 }) {
-	const { snapshot, busy, run } = useWorkProduction()
+	const { snapshot, pending, run } = useWorkProduction()
 	const { chapterId, issue, priority, status } = chapter
 	const { workId, blockedChapterId, phase } = snapshot
 	const title = chapterTitle(snapshot, chapterId)
@@ -117,6 +130,7 @@ function ChapterRow({
 		status === 'waiting' &&
 		!priority &&
 		blockedChapterId !== chapterId
+	const drawText = drawProgressText(chapter)
 
 	return (
 		<li aria-label={title} className="hover-row">
@@ -133,6 +147,7 @@ function ChapterRow({
 					<span className={styles.waitChip}>{t('等上一章')}</span>
 				) : null}
 				<StepChain chapter={chapter} live={live} />
+				{drawText ? <span className={styles.drawCount}>{drawText}</span> : null}
 				<span className={styles.spacer} />
 				{status === 'producing' && (
 					<span className={styles.stepBar}>
@@ -161,7 +176,7 @@ function ChapterRow({
 							variant="ghost"
 							size="sm"
 							icon={RotateCcw}
-							disabled={busy}
+							disabled={pending('production.retryChapter')}
 							onClick={() =>
 								void run('production.retryChapter', { workId, chapterId })
 							}
@@ -195,26 +210,59 @@ function ChapterRow({
 					>
 						{t('运行追踪')}
 					</Button>
-					{status !== 'published' && canPrioritize ? (
-						<Dropdown
-							label={t('更多')}
-							trigger={
-								<Ellipsis aria-hidden="true" size={17} strokeWidth={1.8} />
-							}
-							items={[
-								{
-									label: t('优先制作'),
-									icon: ChevronsUp,
-									disabled: busy,
-									onSelect: () =>
-										void run('production.prioritizeChapter', {
-											workId,
-											chapterId,
-										}),
-								},
-							]}
-						/>
-					) : null}
+					<Dropdown
+						label={t('更多')}
+						trigger={
+							<Ellipsis aria-hidden="true" size={17} strokeWidth={1.8} />
+						}
+						items={[
+							{
+								label: t('重做本章'),
+								icon: RotateCcw,
+								disabled:
+									pending('production.redoChapter') || status === 'producing',
+								onSelect: () => onRedo(chapter),
+							},
+							...(canPrioritize
+								? [
+										{
+											label: t('优先制作'),
+											icon: ChevronsUp,
+											disabled: pending('production.prioritizeChapter'),
+											onSelect: () =>
+												void run('production.prioritizeChapter', {
+													workId,
+													chapterId,
+												}),
+										},
+									]
+								: []),
+							...(priority
+								? [
+										{
+											label: t('取消优先'),
+											icon: ChevronsDown,
+											disabled: pending('production.unprioritizeChapter'),
+											onSelect: () =>
+												void run('production.unprioritizeChapter', {
+													workId,
+													chapterId,
+												}),
+										},
+									]
+								: []),
+							{
+								label: t('运行记录'),
+								icon: History,
+								onSelect: () => onOpenRuns(chapterId),
+							},
+							{
+								label: t('运行追踪'),
+								icon: FileSearch,
+								onSelect: () => onOpenTrace(chapterId),
+							},
+						]}
+					/>
 				</span>
 			</div>
 			{issue ? (
@@ -226,10 +274,50 @@ function ChapterRow({
 	)
 }
 
+/** 等待章占位行：准备期还没有 chapter 行，按 work.chapterIds 合成，全部「等待」。 */
+function WaitingRow({ title, index }: { title: string; index: number }) {
+	return (
+		<li aria-label={title}>
+			<div className={styles.chapterRow}>
+				<span className={styles.index}>{formatChapterNumeral(index)}</span>
+				<span className={styles.name}>{title}</span>
+				<span className={styles.spacer} />
+				<ChapterState
+					chapter={{
+						chapterId: `waiting-${index}`,
+						priority: false,
+						status: 'waiting',
+					}}
+				/>
+			</div>
+		</li>
+	)
+}
+
+/** 暂停原因逐条实话：crashed / stopped / chapter_failed / image_unsupported 各一句。 */
+function pauseNoticeCopy(reason: string | undefined): string {
+	switch (reason) {
+		case 'crashed':
+			return t('上次异常退出，制作已停止')
+		case 'chapter_failed':
+			return t('有章节失败，制作已暂停，请在失败的章节中重试。')
+		case 'image_unsupported':
+			return t(
+				'出图所需的模型能力不足，制作已暂停，请在设置中更换支持识图的模型。',
+			)
+		case 'budget_paused':
+			return t('已暂停：模型预算不足')
+		default:
+			return t('制作已停止')
+	}
+}
+
 export function ProductionPage() {
-	const { snapshot, run, busy, project } = useWorkProduction()
+	const { snapshot, run, pending, project, actionError } = useWorkProduction()
 	const toast = useToast()
-	const { workId, phase, status, blockedChapterId, chapters } = snapshot
+	const { workId, phase, status, blockedChapterId, chapters, preparation } =
+		snapshot
+	const primary = productionPrimaryAction(snapshot)
 	const queue = useProductionQueue()
 	const {
 		assets: staleAssets,
@@ -239,8 +327,11 @@ export function ProductionPage() {
 	} = useStaleAssets(workId)
 	const [staleOpen, setStaleOpen] = useState(false)
 	const [confirmStop, setConfirmStop] = useState(false)
+	const [redoTarget, setRedoTarget] = useState<Chapter>()
 	const [runChapterId, setRunChapterId] = useState<string | null>(null)
 	const [traceChapterId, setTraceChapterId] = useState<string | null>(null)
+	const [traceOpen, setTraceOpen] = useState(false)
+
 	const published = chapters.filter(
 		(chapter) => chapter.status === 'published',
 	).length
@@ -263,32 +354,81 @@ export function ProductionPage() {
 				: undefined
 	const running = status === 'producing'
 	const inactive = queue?.inactive.find(
-		(work) => work.status === 'paused' && work.link.workId === workId,
+		(work) =>
+			(work.status === 'paused' || work.status === 'preparing') &&
+			work.link.workId === workId,
 	)
-	const crashed = inactive?.status === 'paused' && inactive.reason === 'crashed'
+	const pauseReason =
+		inactive?.status === 'paused'
+			? inactive.reason
+			: inactive?.status === 'preparing'
+				? inactive.preparation.status === 'failed'
+					? 'chapter_failed'
+					: inactive.preparation.status === 'stopped'
+						? 'stopped'
+						: undefined
+				: undefined
 	const position = queuePosition(queue, workId)
 	const isActiveWork = queue?.active?.link.workId === workId
 	const live = queue ? isActiveWork && running : running
 	const runChapter = runChapterId
 		? chapters.find((chapter) => chapter.chapterId === runChapterId)
 		: undefined
+	const prepRunning = preparation?.status === 'running'
+	const prepActionable =
+		preparation &&
+		(preparation.status === 'stopped' ||
+			preparation.status === 'failed' ||
+			preparation.status === 'blocked')
+	// 已花费：整部作品跨准备与章节制作的累计用量（快照的 spend 字段由
+	// 后端无时间窗汇总 usage 表，重启后依然完整）；各阶段分列仍在准备面板。
+	const spendText = formatSpend(snapshot.spend)
+
+	// 操作失败一律 toast（不替换页面）；成功提示由调用方按命令给。
+	useEffect(() => {
+		if (!actionError) return
+		const failure = humanizeError(actionError.error)
+		toast(formatErrorText(failure), TriangleAlert)
+	}, [actionError, toast])
 
 	async function resume() {
 		if (await run('production.continue', { workId }))
-			toast(t('继续制作，被中断的任务会重做一遍'), Play)
+			toast(
+				prepActionable
+					? t('继续准备，已完成的单元不会重做')
+					: t('继续制作，被中断的任务会重做一遍'),
+				Play,
+			)
 	}
 
 	async function retryAll() {
+		const failed: string[] = []
 		for (const chapter of flagged) {
-			if (
-				!(await run('production.retryChapter', {
-					workId,
-					chapterId: chapter.chapterId,
-				}))
-			)
-				return
+			const ok = await run('production.retryChapter', {
+				workId,
+				chapterId: chapter.chapterId,
+			})
+			if (!ok) failed.push(chapterTitle(snapshot, chapter.chapterId))
 		}
+		// 逐章汇总：哪些重试成功进队、哪些失败要单独看（PRD-9）。
+		const summary = retryAllSummary(flagged.length, failed)
+		toast(summary.text, summary.failed ? TriangleAlert : RotateCcw)
 	}
+
+	const hasChapterRows = chapters.length > 0
+	// D5：准备期 / 章节行未建时，用 chapterTitles 合成等待列表，绝不出现「暂无章节」。
+	const waitingTitles = !hasChapterRows
+		? Object.entries(snapshot.chapterTitles ?? {}).map(([id, title], i) => ({
+				id,
+				title: title || formatChapterLabel({ index: i + 1 }),
+			}))
+		: []
+	const totalChapters = hasChapterRows ? chapters.length : waitingTitles.length
+
+	const stopCopy = stopConfirmCopy({
+		prepRunning: prepRunning ?? false,
+		chaptersRunning: running,
+	})
 
 	return (
 		<Page
@@ -302,21 +442,55 @@ export function ProductionPage() {
 			title={snapshot.title ? `${snapshot.title} · ${t('制作')}` : t('制作')}
 			actions={
 				<div className={styles.actions}>
-					{running && (
+					<Button
+						variant="ghost"
+						icon={FileSearch}
+						onClick={() => {
+							setTraceChapterId(null)
+							setTraceOpen(true)
+						}}
+					>
+						{t('运行追踪')}
+					</Button>
+					{primary.id === 'stop' && (
 						<Button
 							variant="danger"
 							icon={CircleStop}
-							disabled={busy}
+							disabled={pending('production.stop')}
 							onClick={() => setConfirmStop(true)}
 						>
-							{t('立即停止')}
+							{stopCopy.title}
 						</Button>
 					)}
-					{status === 'stopped' && !blockedChapterId && !gate && (
+					{primary.id === 'start' && (
 						<Button
 							variant="primary"
 							icon={Play}
-							disabled={busy}
+							disabled={pending('production.start')}
+							onClick={() =>
+								void run('production.start', { workId }).then((done) => {
+									if (done) toast(t('开始制作'), Play)
+								})
+							}
+						>
+							{t('开始制作')}
+						</Button>
+					)}
+					{primary.id === 'continuePreparation' && (
+						<Button
+							variant="primary"
+							icon={Play}
+							disabled={pending('production.continue')}
+							onClick={() => void resume()}
+						>
+							{t('继续准备')}
+						</Button>
+					)}
+					{primary.id === 'continueProduction' && (
+						<Button
+							variant="primary"
+							icon={Play}
+							disabled={pending('production.continue')}
 							onClick={() => void resume()}
 						>
 							{t('继续制作')}
@@ -331,23 +505,13 @@ export function ProductionPage() {
 			}
 		>
 			<div className={styles.flow}>
-				<PreparationNotice />
-				{crashed ? (
-					<ProductionNotice
-						kind="warning"
-						action={
-							<Button
-								variant="primary"
-								size="sm"
-								icon={Play}
-								disabled={busy}
-								onClick={() => void resume()}
-							>
-								{t('继续制作')}
-							</Button>
-						}
-					>
-						<p>{t('上次异常退出，制作已停止')}</p>
+				<PreparationPanel />
+				{/* 暂停提示条只解释原因，不放动作：恢复制作的入口在头部主操作
+				    （stopped/crashed）或失败章节的行内重试（chapter_failed），
+				    同页重复同一动作违反一页一个主操作。 */}
+				{pauseReason && !prepActionable ? (
+					<ProductionNotice kind="warning">
+						<p>{pauseNoticeCopy(pauseReason)}</p>
 					</ProductionNotice>
 				) : null}
 				{flagged.length > 0 && (
@@ -362,7 +526,7 @@ export function ProductionPage() {
 								variant="ghost"
 								size="sm"
 								icon={RotateCcw}
-								disabled={busy}
+								disabled={pending('production.retryChapter')}
 								onClick={() => void retryAll()}
 							>
 								{t('全部重试')}
@@ -389,7 +553,9 @@ export function ProductionPage() {
 								<h2 className={styles.headline}>
 									{published === chapters.length && chapters.length
 										? t('全部章节已发布')
-										: t('等待下一个章节')}
+										: prepRunning
+											? t('正在准备制作')
+											: t('等待下一个章节')}
 								</h2>
 							) : (
 								<>
@@ -410,16 +576,34 @@ export function ProductionPage() {
 									{painting ? (
 										writing ? (
 											<p className={styles.secondaryLine}>
-												{t('同时出图：{{chapter}}', {
-													chapter: formatChapterLabel({
-														index:
-															chapters.findIndex(
-																(chapter) =>
-																	chapter.chapterId === painting.chapterId,
-															) + 1,
-														title: chapterTitle(snapshot, painting.chapterId),
-													}),
-												})}
+												{drawProgressText(painting)
+													? t('同时出图：{{chapter}}（{{progress}}）', {
+															chapter: formatChapterLabel({
+																index:
+																	chapters.findIndex(
+																		(chapter) =>
+																			chapter.chapterId === painting.chapterId,
+																	) + 1,
+																title: chapterTitle(
+																	snapshot,
+																	painting.chapterId,
+																),
+															}),
+															progress: drawProgressText(painting),
+														})
+													: t('同时出图：{{chapter}}', {
+															chapter: formatChapterLabel({
+																index:
+																	chapters.findIndex(
+																		(chapter) =>
+																			chapter.chapterId === painting.chapterId,
+																	) + 1,
+																title: chapterTitle(
+																	snapshot,
+																	painting.chapterId,
+																),
+															}),
+														})}
 											</p>
 										) : (
 											<h2 className={styles.headline}>
@@ -434,9 +618,9 @@ export function ProductionPage() {
 									) : null}
 								</>
 							)}
-							{chapters.length > 0 && (
+							{totalChapters > 0 && (
 								<ProgressBar
-									value={published / chapters.length}
+									value={totalChapters ? published / totalChapters : 0}
 									label={t('已发布章节进度')}
 									active={live}
 								/>
@@ -444,9 +628,14 @@ export function ProductionPage() {
 							<span className={styles.muted}>
 								{t('已发布 {{published}} / {{length}} 章', {
 									published,
-									length: chapters.length,
+									length: totalChapters,
 								})}
 							</span>
+							{spendText ? (
+								<span className={styles.spendLine}>
+									{t('已花费 {{spend}}', { spend: spendText })}
+								</span>
+							) : null}
 						</div>
 						{position !== undefined && position > 0 ? (
 							<Chip>{t('排在第 {{position}} 位', { position })}</Chip>
@@ -465,7 +654,7 @@ export function ProductionPage() {
 										index: project.volumeIndex,
 										title: project.volumeTitle,
 									}),
-									length: chapters.length,
+									length: totalChapters,
 								})
 							: t('章节')}
 					</h2>
@@ -481,7 +670,7 @@ export function ProductionPage() {
 					) : null}
 				</div>
 				<section className={styles.panel} aria-labelledby="production-chapters">
-					{chapters.length ? (
+					{hasChapterRows ? (
 						<ol className={styles.rows}>
 							{chapters.map((chapter, index) => (
 								<ChapterRow
@@ -491,7 +680,21 @@ export function ProductionPage() {
 									previous={index > 0 ? chapters[index - 1] : undefined}
 									live={live}
 									onOpenRuns={setRunChapterId}
-									onOpenTrace={setTraceChapterId}
+									onOpenTrace={(chapterId) => {
+										setTraceChapterId(chapterId)
+										setTraceOpen(true)
+									}}
+									onRedo={setRedoTarget}
+								/>
+							))}
+						</ol>
+					) : waitingTitles.length ? (
+						<ol className={styles.rows}>
+							{waitingTitles.map((chapter, index) => (
+								<WaitingRow
+									key={chapter.id}
+									title={chapter.title}
+									index={index}
 								/>
 							))}
 						</ol>
@@ -539,25 +742,58 @@ export function ProductionPage() {
 					title: chapterTitle(snapshot, chapter.chapterId),
 				}))}
 				chapterId={traceChapterId ?? undefined}
-				open={traceChapterId !== null}
-				onClose={() => setTraceChapterId(null)}
+				open={traceOpen}
+				onClose={() => {
+					setTraceOpen(false)
+					setTraceChapterId(null)
+				}}
 			/>
 			<ConfirmDialog
 				open={confirmStop}
-				title={t('立即停止')}
-				message={t(
-					'取消排队任务并中断正在跑的请求，下次继续时重做被中断的部分。',
-				)}
-				confirmLabel={t('立即停止')}
+				title={stopCopy.title}
+				message={stopCopy.message}
+				confirmLabel={stopCopy.title}
 				danger
-				busy={busy}
+				busy={pending('production.stop')}
 				onConfirm={() => {
 					setConfirmStop(false)
 					void run('production.stop', { workId }).then((done) => {
-						if (done) toast(t('已立即停止'), CircleStop)
+						if (!done) return
+						// 计数是真实的：零就是什么都没中断，toast 不谎称。
+						toast(stopResultCopy(done), CircleStop)
 					})
 				}}
 				onCancel={() => setConfirmStop(false)}
+			/>
+			<ConfirmDialog
+				open={redoTarget !== undefined}
+				title={t('重做本章')}
+				message={
+					redoTarget
+						? redoTarget.status === 'published'
+							? t(
+									'《{{chapter}}》会从写剧本开始重做，已发布的内容会被新版本替换；重做期间其他章节照常排队。',
+									{ chapter: chapterTitle(snapshot, redoTarget.chapterId) },
+								)
+							: t(
+									'《{{chapter}}》会从写剧本开始重做，已有的中间结果会废弃重跑。',
+									{ chapter: chapterTitle(snapshot, redoTarget.chapterId) },
+								)
+						: ''
+				}
+				confirmLabel={t('重做本章')}
+				busy={pending('production.redoChapter')}
+				onConfirm={() => {
+					if (!redoTarget) return
+					const chapterId = redoTarget.chapterId
+					setRedoTarget(undefined)
+					void run('production.redoChapter', { workId, chapterId }).then(
+						(done) => {
+							if (done) toast(t('已排入重做'), RotateCcw)
+						},
+					)
+				}}
+				onCancel={() => setRedoTarget(undefined)}
 			/>
 		</Page>
 	)

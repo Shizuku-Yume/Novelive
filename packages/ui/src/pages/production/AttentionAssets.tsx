@@ -135,7 +135,8 @@ function CandidateThumb({
  * 人工挑一张后依赖它的差分与章节发布继续。
  */
 export function AttentionAssets() {
-	const { snapshot, run, busy, project } = useWorkProduction()
+	const { snapshot, run, pending: actionPending, project } = useWorkProduction()
+	const busy = actionPending('production.pickAssetCandidate')
 	const toast = useToast()
 	const { workId, attention } = snapshot
 	const volumeId = project?.volumeId ?? snapshot.exportTarget?.volumeId

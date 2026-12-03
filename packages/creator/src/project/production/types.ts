@@ -11,6 +11,7 @@ import type { ChapterScheduler } from '../../scheduler/chapter'
 import type { WorkQueue } from '../../scheduler/work-queue'
 import type { RunBudget } from '../../usage/spend'
 import type { Project } from '../index'
+import type { PreparationProgress } from './progress'
 
 /**
  * Shared production types leaf. Every module inside production/ — and the
@@ -40,8 +41,25 @@ export type ResynthesisJob = {
 export interface Preparation {
 	readonly controller: AbortController
 	readonly running: Promise<void>
+	readonly progress: PreparationProgress
+	/** Resolves once the first model unit actually starts (preview lane or
+	 * synthesis step); rejects when the run dies before that — the explicit
+	 * start/continue commands await exactly this boundary so a preparation
+	 * that cannot dispatch even one unit fails the command honestly. */
+	readonly underway: Promise<void>
+	/** Register one consuming work's controller. The shared series run aborts
+	 * only after every registered consumer's controller has aborted. */
+	attach(signal: AbortSignal): () => void
 	has(volumeId: string): Promise<boolean>
 	volume(volumeId: string): Promise<void>
+	blocker(volumeId: string): Promise<
+		| {
+				workId: string
+				volumeId: string
+				label?: string
+		  }
+		| undefined
+	>
 }
 
 /**
@@ -59,12 +77,26 @@ export interface ProductionSession {
 	confirm(
 		input: CommandInput<'production.confirmVisual'>,
 	): Promise<ProductionSnapshot>
+	start(): Promise<ProductionSnapshot>
 	continue(): Promise<ProductionSnapshot>
+	stop(): Promise<{
+		workId: string
+		mode: 'immediate'
+		cancelledQueued: number
+		abortedRunning: number
+		preparationStopped: boolean
+	}>
 	retry(chapterId: string): Promise<ProductionSnapshot>
 	redo(
 		chapterId: string,
 		commitApproval?: CommitApproval,
 	): Promise<ProductionSnapshot>
+	regenerateCandidates(input: {
+		characterId?: string
+		costumeId?: string
+		candidateId?: string
+		mainVisual?: boolean
+	}): Promise<ProductionSnapshot>
 	pickAssetCandidate(
 		assetId: string,
 		candidateId: string,

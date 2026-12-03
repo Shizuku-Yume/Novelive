@@ -28,6 +28,7 @@ const beforeVisual: ProductionSnapshot = {
 	phase: 'confirm-visual',
 	status: 'confirm',
 	chapters: [...chapters],
+	spend: { inputTokens: 0, outputTokens: 0, images: 0, referenceCostUsd: null },
 	visual: {
 		mattingUnavailable: true,
 		mainVisuals: candidates('visual'),

@@ -5,11 +5,17 @@ import { existing } from '../../synthesis/patch'
 import { Project } from '../index'
 import { remember } from './bindings'
 import { crashPaused, fail } from './fail'
+import { createPreparationProgress } from './progress'
 import type { Preparation, ProductionHost } from './types'
 
 export type PreparationModels = {
 	organizer: Parameters<typeof prepareSeries>[1]['previewConnection']
 	director: Parameters<typeof prepareSeries>[1]['synthesisConnection']
+}
+type BlockedPrerequisite = {
+	workId: string
+	volumeId: string
+	label?: string
 }
 
 /**
@@ -24,8 +30,21 @@ export function startPreparation(
 	models: PreparationModels,
 	resumingVolume?: string,
 ): Preparation {
+	const progress = createPreparationProgress()
 	const controller = new AbortController()
 	const initialized = Promise.withResolvers<void>()
+	// Preparation is "underway" once its first model unit actually starts
+	// (a chapter preview enters the lane, a synthesis step begins). The
+	// explicit-start commands (production.start/continue) await exactly this
+	// boundary: a run that cannot dispatch even one unit — invalid model
+	// configuration, a missing prerequisite — rejects the command instead of
+	// answering a success snapshot while the row flips to 准备失败; a run
+	// genuinely underway resolves the command and reports its later failures
+	// through the persisted preparation state (IPC-17/D2).
+	const underway = Promise.withResolvers<void>()
+	const noteUnderway = () => {
+		underway.resolve()
+	}
 	// Preparation failure is stored in `failure` and re-thrown to waiters at
 	// their own await points; the gate and initialized promises themselves only
 	// ever resolve, so no rejection can die unhandled.
@@ -33,14 +52,15 @@ export function startPreparation(
 		string,
 		ReturnType<typeof Promise.withResolvers<void>>
 	>()
-	const blocked = new Map<string, string>()
+	const blocked = new Map<string, BlockedPrerequisite>()
+	const consumers = new Set<AbortSignal>()
 	host.loading++
 	host.publishBusy()
 	let failure: unknown
 	const running = (async () => {
 		using project = await Project.open(root)
 		const series = await project.read(projectFiles.series)
-		let missingDigest: string | undefined
+		let missingDigest: BlockedPrerequisite | undefined
 		for (const volumeId of series.volumeIds) {
 			const volume = await project.read(projectFiles.volume(volumeId))
 			for (const workId of volume.workIds) {
@@ -56,14 +76,20 @@ export function startPreparation(
 				blocked.set(volumeId, missingDigest)
 				continue
 			}
-			const paused =
-				volumeId !== resumingVolume &&
-				volume.workIds.some((id) => crashPaused(project, id))
+			const crashedWorkId = volume.workIds.find((id) =>
+				crashPaused(project, id),
+			)
+			const paused = volumeId !== resumingVolume && crashedWorkId !== undefined
 			if (paused) {
 				const digest = await existing(() =>
 					project.read(projectFiles.digest(volumeId)),
 				)
-				if (!digest) missingDigest = volume.title
+				if (!digest)
+					missingDigest = {
+						workId: crashedWorkId ?? volume.workIds[0],
+						volumeId,
+						label: volume.title,
+					}
 				continue
 			}
 			const gate = Promise.withResolvers<void>()
@@ -77,6 +103,31 @@ export function startPreparation(
 			fetch: createReplayFetch(host.productionReplay(project)),
 			signal: controller.signal,
 			concurrency: await host.config.resolveTextConcurrency(),
+			preparationProgress: {
+				previewBegin: (total) => progress.begin('preview', total),
+				previewChapterStart: (label) => {
+					noteUnderway()
+					progress.current('preview', label)
+				},
+				previewChapterDone: () => progress.advance('preview'),
+				previewFinish: () => progress.finish('preview'),
+				synthesisBegin: () => progress.begin('synthesis', 0),
+				// The stage only turns running when its first unit or step lands:
+				// synthesis is strictly sequential after the previews, and marking
+				// it running at series start would show two spinning stages (and
+				// inflate its elapsed time and spend window) while nothing
+				// synthesis-shaped has started yet.
+				synthesisUnit: (failed) => {
+					progress.begin('synthesis', 0)
+					progress.advance('synthesis', { failed })
+				},
+				synthesisStep: (step) => {
+					noteUnderway()
+					progress.begin('synthesis', 0)
+					progress.current('synthesis', step)
+				},
+				synthesisFinish: () => progress.finish('synthesis'),
+			},
 			skipVolume: async (volumeId) => {
 				if (!volumes.has(volumeId)) return true
 				const volume = await project.read(projectFiles.volume(volumeId))
@@ -112,6 +163,10 @@ export function startPreparation(
 			failure = error
 			host.preparations.delete(root)
 			initialized.resolve()
+			// A run that died before its first unit never got underway: the
+			// explicit-start command awaiting this boundary must see the failure,
+			// not hang or resolve into a preparation that no longer exists.
+			underway.reject(error)
 			for (const gate of volumes.values()) gate.resolve()
 			throw error
 		})
@@ -122,15 +177,47 @@ export function startPreparation(
 	// close() only sees preparations still in the map, and prepare() consumes
 	// `running` only while iterating — a failed preparation nobody is awaiting
 	// must not die as an unhandled rejection, so the failure is logged here.
+	// Aborts are control flow (creator stop or service shutdown), not a
+	// preparation failure worth alarming about.
 	running.catch((error: unknown) => {
-		console.error('Volume preparation failed', error)
+		if (!controller.signal.aborted && !host.shutdown.signal.aborted)
+			console.error('Volume preparation failed', error)
 	})
+	// The underway promise rejects when the run dies before its first unit;
+	// sessions awaiting it consume the rejection, but a preparation nobody
+	// started explicitly (a series neighbor's pre-warm) must not die as an
+	// unhandled rejection — the original failure already reaches every waiter
+	// through `running`/`failure` and is logged above.
+	underway.promise.catch(() => {})
 	return {
 		controller,
 		running,
+		progress,
+		underway: underway.promise,
+		attach(signal: AbortSignal) {
+			if (signal.aborted) {
+				if (!consumers.size) controller.abort()
+				return () => {}
+			}
+			consumers.add(signal)
+			const abort = () => {
+				consumers.delete(signal)
+				if (!consumers.size) controller.abort()
+			}
+			signal.addEventListener('abort', abort, { once: true })
+			return () => {
+				consumers.delete(signal)
+				signal.removeEventListener('abort', abort)
+			}
+		},
 		async has(volumeId: string) {
 			await initialized.promise
 			if (failure !== undefined) throw failure
+			// A run whose controller died (every consumer stopped, or the service
+			// shut it down) cannot finish any volume: report it absent so the
+			// next starter evicts the corpse and launches a fresh shared run
+			// instead of awaiting gates that will never open.
+			if (controller.signal.aborted) return false
 			return volumes.has(volumeId)
 		},
 		async volume(volumeId: string) {
@@ -138,9 +225,16 @@ export function startPreparation(
 			if (failure !== undefined) throw failure
 			const prerequisite = blocked.get(volumeId)
 			if (prerequisite !== undefined)
-				fail('invalid_config', `请先继续制作前卷：${prerequisite}`)
+				fail(
+					'invalid_config',
+					`请先继续制作前卷：${prerequisite.label ?? prerequisite.volumeId}`,
+				)
 			await volumes.get(volumeId)?.promise
 			if (failure !== undefined) throw failure
+		},
+		async blocker(volumeId: string) {
+			await initialized.promise
+			return blocked.get(volumeId)
 		},
 	}
 }

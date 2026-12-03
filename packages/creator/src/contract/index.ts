@@ -305,9 +305,19 @@ export function creatorCommandError(error: unknown): CommandError {
 		error instanceof Error && 'code' in error
 			? { code: error.code, message: error.message }
 			: error
-	return commandError.check(failure)
-		? failure
-		: { code: 'internal', message: '创作端命令失败' }
+	if (commandError.check(failure)) return failure
+	// The wire shape has no detail slot, so the original message rides the
+	// message field after the localized prefix: the panel humanizes the
+	// machine-readable code and shows the remainder in the details
+	// disclosure, which is how filesystem failures keep naming their cause
+	// instead of collapsing into a model-error sentence. Stack traces never
+	// cross — Error.message carries no stack.
+	const detail =
+		error instanceof Error && error.message ? error.message : undefined
+	return {
+		code: 'internal',
+		message: detail ? `创作端命令失败：${detail}` : '创作端命令失败',
+	}
 }
 export type ClientFrame = Static<typeof clientSchema>
 export type CreatorFrame = Static<typeof creatorSchema>

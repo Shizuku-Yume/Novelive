@@ -185,6 +185,10 @@ const table: Record<AnyCode, Entry> = {
 	stale_revision: {
 		message: msg('内容刚在别处更新过，请刷新后重试。'),
 	},
+	unpublished: {
+		message: msg('这部作品还没有可以游玩的章节。'),
+		hint: msg('章节制作完成并发布后即可游玩。'),
+	},
 	creator_down: { message: msg('无法连接创作端，请重试。') },
 }
 

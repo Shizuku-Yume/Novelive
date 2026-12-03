@@ -48,6 +48,51 @@ const configValidator = compile(privateConfigSchema)
 const updateValidator = compile(configUpdateSchema)
 
 /**
+ * Strip retired writer-preset sampling keys (`temperature`, `topP`, `maxTokens`)
+ * from legacy `config.json` payloads before strict schema validation so existing
+ * user configs remain readable across upgrades.
+ */
+function stripRetiredPresetFields(input: unknown): unknown {
+	if (typeof input !== 'object' || input === null || Array.isArray(input))
+		return input
+	const root = input as {
+		production?: { writer?: { presets?: unknown[] } }
+	}
+	const presets = root.production?.writer?.presets
+	if (!Array.isArray(presets)) return input
+	let changed = false
+	const cleaned = presets.map((entry) => {
+		if (typeof entry !== 'object' || entry === null || Array.isArray(entry))
+			return entry
+		if (
+			!('temperature' in entry) &&
+			!('topP' in entry) &&
+			!('maxTokens' in entry)
+		)
+			return entry
+		changed = true
+		const {
+			temperature: _temperature,
+			topP: _topP,
+			maxTokens: _maxTokens,
+			...rest
+		} = entry as Record<string, unknown>
+		return rest
+	})
+	if (!changed) return input
+	return {
+		...root,
+		production: {
+			...root.production,
+			writer: {
+				...root.production?.writer,
+				presets: cleaned,
+			},
+		},
+	}
+}
+
+/**
  * The config store handle returned by `createConfigStore`: read/update/reset
  * the user config plus per-slot and per-role model resolution. Named here at
  * the owning module so consumers stop spelling `ReturnType<typeof …>`.
@@ -92,10 +137,11 @@ export function createConfigStore(
 			if (error instanceof SyntaxError) return configError('invalid_json')
 			throw error
 		}
+		const normalized = stripRetiredPresetFields(input)
 		if (
-			!configValidator.check(input) ||
-			(input.production && !validWriter(input.production)) ||
-			(input.providers && !validProviders(input.providers))
+			!configValidator.check(normalized) ||
+			(normalized.production && !validWriter(normalized.production)) ||
+			(normalized.providers && !validProviders(normalized.providers))
 		)
 			return configError('invalid_fields')
 		// Only genuine decrypt failures — a wrong data key, tampered ciphertext,
@@ -108,7 +154,7 @@ export function createConfigStore(
 		let migrated: Config
 		let decrypted: Config
 		try {
-			migrated = migrateKeys(input, cipher)
+			migrated = migrateKeys(normalized, cipher)
 			decrypted = mapKeys(migrated, (apiKey) =>
 				apiKey ? cipher.open(apiKey) : '',
 			)
@@ -121,8 +167,8 @@ export function createConfigStore(
 		// (undecryptable legacy secrets redacted — see migrateBackups), so
 		// no legacy `v1:` ciphertext survives anywhere in the data directory.
 		// A crashed migration is retried on the next read.
-		if (migrated !== input) await write(decrypted)
-		if (migrated !== input || (await backupsContainLegacySecrets()))
+		if (migrated !== normalized) await write(decrypted)
+		if (migrated !== normalized || (await backupsContainLegacySecrets()))
 			await migrateBackups()
 		return decrypted
 	}
@@ -192,7 +238,8 @@ export function createConfigStore(
 			// anywhere in the data directory while the incident still leaves a
 			// visible trace instead of silent data loss.
 			let migrated: string | undefined
-			if (configValidator.check(backup)) {
+			const normalizedBackup = stripRetiredPresetFields(backup)
+			if (configValidator.check(normalizedBackup)) {
 				try {
 					// Reuse the config migration: legacy values are opened with the
 					// retired key and re-sealed; already-`v2:` values are verified
@@ -200,7 +247,7 @@ export function createConfigStore(
 					// mid-migration (crash window) still migrates instead of being
 					// dropped. Legacy ciphertext the retired key cannot open is
 					// redacted rather than fatal.
-					migrated = `${JSON.stringify(migrateKeys(backup, cipher, ''), null, 2)}\n`
+					migrated = `${JSON.stringify(migrateKeys(normalizedBackup, cipher, ''), null, 2)}\n`
 				} catch (error) {
 					// A `v2:` secret the data key cannot open neutralizes the backup
 					// (documented below) — anything unexpected propagates.

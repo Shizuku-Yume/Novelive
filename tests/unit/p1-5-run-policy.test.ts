@@ -575,25 +575,13 @@ describe('Kernel and transport integration with RunPolicy', () => {
 					},
 				)
 			}
-			const baseInput = {
-				workId: 'w1',
-				chapterId: 'c1',
-				language: 'zh-CN',
-				paragraphs: [],
-				contextPack: {} as never,
-				preset: {
-					style: '',
-					constraints: '',
-					replacements: [],
-				},
-			}
 			const baseOptions = {
 				connection: fakeConnection,
 				script: {} as never,
 				fetch: fetchMock,
 				execution,
 			}
-			const scene1Ctx = writerAgentContext(baseInput, baseOptions)
+			const scene1Ctx = writerAgentContext(baseOptions)
 			const msg1 = await scene1Ctx
 				.stream(
 					scene1Ctx.model,
@@ -607,7 +595,7 @@ describe('Kernel and transport integration with RunPolicy', () => {
 			expect(execution.retriesUsed()).toBe(1)
 			expect(execution.remainingRetries()).toBe(0)
 
-			const scene2Ctx = writerAgentContext(baseInput, baseOptions)
+			const scene2Ctx = writerAgentContext(baseOptions)
 			const msg2 = await scene2Ctx
 				.stream(
 					scene2Ctx.model,
@@ -661,22 +649,12 @@ describe('Kernel and transport integration with RunPolicy', () => {
 					},
 				])
 			}
-			const ctx = writerAgentContext(
-				{
-					workId: 'w1',
-					chapterId: 'c1',
-					language: 'zh-CN',
-					paragraphs: [],
-					contextPack: {} as never,
-					preset: { style: '', constraints: '', replacements: [] },
-				},
-				{
-					connection: fakeConnection,
-					script: {} as never,
-					fetch: fetchMock,
-					execution,
-				},
-			)
+			const ctx = writerAgentContext({
+				connection: fakeConnection,
+				script: {} as never,
+				fetch: fetchMock,
+				execution,
+			})
 			const msg = await ctx
 				.stream(
 					ctx.model,

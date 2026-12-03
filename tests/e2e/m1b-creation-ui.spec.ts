@@ -291,10 +291,43 @@ test('M1b creation surfaces persist role models and writer presets through the c
 			const editor = page.getByRole('form', { name: '编辑写手预设' })
 			await editor.getByLabel('预设名称').fill('灯塔文风')
 			await editor.getByLabel('文风说明').fill('短句，克制留白。')
-			await editor.getByLabel('温度').fill('0.7')
+			await expect(editor.getByLabel('温度')).toHaveCount(0)
+			await expect(editor.getByLabel('Top-P')).toHaveCount(0)
+			await expect(editor.getByLabel('最大输出')).toHaveCount(0)
 			await editor.getByRole('button', { name: '添加替换规则' }).click()
 			await editor.getByLabel('查找 1').fill('……')
 			await editor.getByLabel('替换为 1').fill('…')
+			await editor.getByLabel('选择正则 JSON 文件').setInputFiles({
+				name: 'st-regex.json',
+				mimeType: 'application/json',
+				buffer: Buffer.from(
+					JSON.stringify([
+						{
+							scriptName: '清理思考标签',
+							findRegex: '/<think>[\\s\\S]*?<\\/think>/gi',
+							replaceString: '',
+							placement: [2],
+							disabled: false,
+							markdownOnly: true,
+							promptOnly: false,
+						},
+						{
+							scriptName: '上下文规则应跳过',
+							findRegex: '/ctx/g',
+							replaceString: '',
+							placement: [2],
+							disabled: false,
+							markdownOnly: false,
+							promptOnly: true,
+						},
+					]),
+				),
+			})
+			await expect(editor.getByLabel('规则名称 2')).toHaveValue('清理思考标签')
+			await expect(editor.getByLabel('查找 2')).toHaveValue(
+				'<think>[\\s\\S]*?<\\/think>',
+			)
+			await expect(editor.getByLabel('正则标志 2')).toHaveValue('gi')
 			await editor.getByRole('button', { name: '保存预设' }).click()
 			await presets.getByRole('button', { name: '设为默认' }).click()
 			await expect(presets).toContainText('灯塔文风全局默认')
@@ -310,9 +343,10 @@ test('M1b creation surfaces persist role models and writer presets through the c
 			await expect(editor.getByLabel('文风说明')).toHaveValue(
 				'短句，克制留白。',
 			)
-			await expect(editor.getByLabel('温度')).toHaveValue('0.7')
 			await expect(editor.getByLabel('替换为 1')).toHaveValue('…')
 			await expect(editor.getByLabel('查找 1')).toHaveValue('……')
+			await expect(editor.getByLabel('规则名称 2')).toHaveValue('清理思考标签')
+			await expect(editor.getByLabel('正则标志 2')).toHaveValue('gi')
 			await editor.getByRole('button', { name: '取消' }).click()
 			await presets
 				.getByText('写手预设', { exact: true })

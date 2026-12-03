@@ -3,7 +3,6 @@ import {
 	bool,
 	int,
 	nullable,
-	num,
 	Optional,
 	obj,
 	oneOf,
@@ -94,15 +93,19 @@ const roleModels = obj({
 	'reviewer-visual': opt(oneOf(textSlots)),
 	'illustration-screening': opt(oneOf(textSlots)),
 })
+const writerReplacement = obj({
+	name: opt(str()),
+	find: str({ minLength: 1 }),
+	flags: opt(str()),
+	replace: str(),
+	enabled: opt(bool()),
+})
 const writerPreset = obj({
 	id: entityId,
 	name: str({ minLength: 1 }),
 	style: str(),
 	constraints: str(),
-	temperature: opt(num({ minimum: 0, maximum: 2 })),
-	topP: opt(num({ minimum: 0, maximum: 1 })),
-	maxTokens: opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-	replacements: arr(obj({ find: str({ minLength: 1 }), replace: str() })),
+	replacements: arr(writerReplacement),
 })
 const writerSettings = obj({
 	defaultPresetId: entityId,
@@ -115,6 +118,7 @@ const productionFields = {
 }
 const productionSettings = obj(productionFields)
 
+export type WriterReplacement = Static<typeof writerReplacement>
 export type WriterPreset = Static<typeof writerPreset>
 export type WriterSettings = Static<typeof writerSettings>
 export type ProductionSettings = Static<typeof productionSettings>

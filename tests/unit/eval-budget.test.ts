@@ -13,7 +13,6 @@ import { createAesGcmCipher } from '../../packages/creator/src/config'
 import type { CommandOutput } from '../../packages/creator/src/contract'
 import * as upscale from '../../packages/creator/src/pipeline/postprocess'
 import { createCreatorRuntime } from '../../packages/creator/src/runtime'
-import { SpendBudgetError } from '../../packages/creator/src/usage/spend'
 import { runSample } from '../../tools/eval/lib/driver'
 import {
 	applyRunBudget,
@@ -331,7 +330,7 @@ test('validateRunBudget and applyRunBudget build an explicit RunBudget', () => {
 	})
 })
 
-test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first image and throws SpendBudgetError on second', async () => {
+test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first image and refuses the second', async () => {
 	const { fetch, log } = await createFakeTransport()
 	vi.stubGlobal('fetch', fetch)
 
@@ -368,13 +367,25 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 		if (imported.status !== 'ready')
 			throw new Error(`Unexpected import status: ${imported.status}`)
 
-		await expect(
-			runtime.registry.run(
-				'production.get',
-				{ workId: imported.workId },
-				controller.signal,
-			),
-		).rejects.toThrow(SpendBudgetError)
+		await expect
+			.poll(
+				async () =>
+					(
+						(await runtime.registry.run(
+							'production.get',
+							{ workId: imported.workId },
+							controller.signal,
+						)) as CommandOutput<'production.get'>
+					).preparation,
+				{ timeout: 10_000 },
+			)
+			.toMatchObject({
+				status: 'failed',
+				error: {
+					code: 'invalid_config',
+					message: expect.stringContaining('超出工程预算'),
+				},
+			})
 		expect(log.imageRequests).toBe(1)
 	} finally {
 		await runtime.shutdown()

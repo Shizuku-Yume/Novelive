@@ -38,6 +38,12 @@ import { projectErrorCodes } from './project'
 import type { DesktopShareApi } from './share'
 
 export {
+	type ImportRegexError,
+	type ImportRegexResult,
+	parseImportedRegexRules,
+	validateReplacementRegex,
+} from '../config/replacements'
+export {
 	type ConfigErrorReason,
 	type ConfigUpdate,
 	configErrorReasons,
@@ -53,6 +59,7 @@ export {
 	roleModelDefaults,
 	type TextSlot,
 	type WriterPreset,
+	type WriterReplacement,
 	type WriterSettings,
 } from '../config/schema'
 export {
@@ -102,6 +109,7 @@ const error = obj({
 		'context_limit',
 		'reasoning_limit',
 		'stale_revision',
+		'unpublished',
 		'cancelled',
 		'creator_down',
 		'internal',

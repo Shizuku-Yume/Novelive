@@ -29,7 +29,6 @@ import {
 	taggedSource,
 } from './review-source-select.js'
 import { type StyleInput, type StyleOutput, styleSpec } from './review-style.js'
-import type { WriterPresetConfig } from './types.js'
 
 /**
  * First-round lane orchestration: fidelity and style lanes run in parallel
@@ -40,7 +39,6 @@ import type { WriterPresetConfig } from './types.js'
 export function reviewContext(
 	connection: TextConnection,
 	options: ReviewOptions,
-	preset?: WriterPresetConfig,
 ): AgentContext {
 	const { execution } = options
 	const model = buildTextModel(connection)
@@ -49,7 +47,6 @@ export function reviewContext(
 		...(execution ? { execution, retryOwner: 'transport' as const } : {}),
 	})
 	const deadlineMs = execution?.remainingMs()
-	const { temperature, topP } = preset ?? {}
 	return {
 		model,
 		stream: (current, context, streamOptions) =>
@@ -58,8 +55,6 @@ export function reviewContext(
 					...streamOptions,
 					apiKey: connection.apiKey,
 					signal: streamOptions?.signal ?? options.signal,
-					...(temperature !== undefined ? { temperature } : {}),
-					...(topP !== undefined ? { samplingParams: { top_p: topP } } : {}),
 				} as Parameters<typeof stream>[2]),
 			),
 		apiKey: connection.apiKey,

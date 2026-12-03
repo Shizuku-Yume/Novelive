@@ -176,7 +176,7 @@ export async function reviewChapter(
 	const fixOptions = { ...options, signal: fixSignal }
 	const contexts = {
 		reviewer: reviewContext(options.reviewer, fixOptions),
-		writer: reviewContext(options.writer, fixOptions, options.preset),
+		writer: reviewContext(options.writer, fixOptions),
 	}
 	const { makeId, speakers, customMarks, ...scriptOptions } = options.script
 	const script = {
@@ -210,25 +210,16 @@ export async function reviewChapter(
 				...(options.preset
 					? {
 							preset: {
-								...(options.preset.temperature !== undefined
-									? { temperature: options.preset.temperature }
-									: {}),
-								...(options.preset.topP !== undefined
-									? { topP: options.preset.topP }
-									: {}),
-								...(options.preset.maxTokens !== undefined
-									? { maxTokens: options.preset.maxTokens }
-									: {}),
-								replacements: options.preset.replacements.map(
-									({ find, replace }) => ({ find, replace }),
-								),
+								replacements: options.preset.replacements.map((rule) => ({
+									...rule,
+								})),
 							},
 						}
 					: {}),
 			}
 			const revision = await runStructured(
 				{
-					...revisionSpec(options.preset?.maxTokens),
+					...revisionSpec(),
 					scope: {
 						workId: options.workId,
 						stage: 'review',

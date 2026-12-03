@@ -46,10 +46,6 @@ export type PlanInput = {
 	chapterPack: string
 	adaptation: string
 	density: string
-	preset: {
-		temperature?: number
-		topP?: number
-	}
 }
 
 const planPrompt = loadPrompt('writing.chapter-plan')
@@ -272,7 +268,7 @@ export async function planChapter(
 	if (!input.paragraphs.length)
 		throw new Error('Writing requires at least one source paragraph')
 	const settings = input.settings ?? defaultWorkSettings()
-	const ctx = writerAgentContext(input, options)
+	const ctx = writerAgentContext(options)
 	const packText = chapterPackText(input, settings)
 	const planInput: PlanInput = {
 		language: input.language,
@@ -284,12 +280,6 @@ export async function planChapter(
 		chapterPack: packText,
 		adaptation: adaptationRuleFor(settings),
 		density: densityRuleFor(settings),
-		preset: {
-			...(input.preset.temperature !== undefined
-				? { temperature: input.preset.temperature }
-				: {}),
-			...(input.preset.topP !== undefined ? { topP: input.preset.topP } : {}),
-		},
 	}
 	const result = await runStructured(
 		{

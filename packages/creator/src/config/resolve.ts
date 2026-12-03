@@ -1,4 +1,5 @@
 import { withTextSlot } from '../usage/text-slots'
+import { validateReplacementRegex } from './replacements'
 import type {
 	Config,
 	ModelAssignments,
@@ -26,7 +27,14 @@ export const defaultProduction: ProductionSettings = {
 
 export function validWriter({ writer }: ProductionSettings) {
 	const ids = new Set(writer.presets.map(({ id }) => id))
-	return ids.size === writer.presets.length && ids.has(writer.defaultPresetId)
+	if (ids.size !== writer.presets.length || !ids.has(writer.defaultPresetId))
+		return false
+	for (const preset of writer.presets) {
+		for (const rule of preset.replacements) {
+			if (validateReplacementRegex(rule.find, rule.flags) !== null) return false
+		}
+	}
+	return true
 }
 
 export function validProviders(providers: ModelProvider[]) {

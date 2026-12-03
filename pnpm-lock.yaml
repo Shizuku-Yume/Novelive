@@ -260,6 +260,9 @@ importers:
       '@zip.js/zip.js':
         specifier: 2.24.0
         version: 2.24.0
+      character-entities:
+        specifier: 2.0.2
+        version: 2.0.2
       js-tiktoken:
         specifier: 1.0.21
         version: 1.0.21

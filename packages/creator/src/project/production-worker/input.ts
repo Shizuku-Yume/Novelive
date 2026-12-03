@@ -228,19 +228,12 @@ export async function input(
 				}
 			: {}),
 	})
-	// Every writer-preset field is live configuration (audit E): style and
-	// constraints reach the system prompt, temperature/topP/maxTokens reach
-	// the model request, replacements rewrite the output before compile.
+	// Every writer-preset field is live configuration: style and constraints
+	// reach the system prompt; replacements post-process model output before
+	// compile without touching context.
 	const preset: WriteChapterInput['preset'] = {
 		style: models.preset.style,
 		constraints: models.preset.constraints,
-		...(models.preset.temperature !== undefined
-			? { temperature: models.preset.temperature }
-			: {}),
-		...(models.preset.topP !== undefined ? { topP: models.preset.topP } : {}),
-		...(models.preset.maxTokens !== undefined
-			? { maxTokens: models.preset.maxTokens }
-			: {}),
 		replacements: [...(models.preset.replacements ?? [])],
 	}
 	const writeInput: WriteChapterInput = {

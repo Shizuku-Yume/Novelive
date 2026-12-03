@@ -34,7 +34,11 @@ import { workRoute } from '../../routes/production'
 import { queuePosition, useProductionQueue } from './queue'
 import { ExportPackage } from './share/ExportPackage'
 import local from './WorkPage.module.css'
-import { chapterTitle, useWorkProduction } from './WorkProduction'
+import {
+	chapterTitle,
+	PreparationNotice,
+	useWorkProduction,
+} from './WorkProduction'
 import { WorkSettingsDrawer } from './WorkSettings'
 
 const t = scoped('work')
@@ -122,7 +126,11 @@ function PhaseCard({ position }: { position?: number }) {
 					<p className={`label-caps label-caps-zh ${local.phaseLabel}`}>
 						{t('当前阶段 · 预览')}
 					</p>
-					<p className={local.phaseText}>{t('尚未开始制作')}</p>
+					<p className={local.phaseText}>
+						{snapshot.preparation?.status === 'running'
+							? t('正在准备制作')
+							: t('尚未开始制作')}
+					</p>
 					{chapters.length > 0 && (
 						<div className={local.phaseProgress}>
 							<ProgressBar value={published / chapters.length} height={6} />
@@ -424,6 +432,7 @@ export function WorkPage() {
 		>
 			<div className={local.flow}>
 				<HeroCard />
+				<PreparationNotice />
 				<PhaseCard position={queuePosition(queue, workId)} />
 				<div className={local.sectionLabel} id="work-chapters">
 					<SectionLabel>

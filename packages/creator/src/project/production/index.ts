@@ -12,7 +12,7 @@ import {
 } from '../../usage/spend'
 import type { Project } from '../index'
 import { loadPlayerChapter, loadPlayerStatus } from '../player'
-import { readBinding, remember } from './bindings'
+import { forget, readBinding, remember } from './bindings'
 import { fail } from './fail'
 import { checkOpen, publishBusy, runJob } from './lifecycle'
 import { ready } from './recovery'
@@ -147,6 +147,7 @@ export function createProduction(
 	return {
 		remember: (workId: string, directory: string) =>
 			remember(host, workId, directory),
+		forget: (workId: string) => forget(host, workId),
 		get: (workId: string) => get(host, workId),
 		resynthesizeVolume: (
 			...args: [

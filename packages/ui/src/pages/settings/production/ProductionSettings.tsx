@@ -5,25 +5,28 @@ import type {
 	WriterSettings,
 } from '@novelive/creator/contract'
 import { Check, ChevronDown, Copy, PenLine, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '../../../components/Button'
 import { Collapse } from '../../../components/Collapse'
 import { ConfirmDialog } from '../../../components/Extended'
 import { ErrorNotice } from '../../../components/Feedback'
-import { Field, TextInput } from '../../../components/Form'
+import { TextInput } from '../../../components/Form'
 import { useToast } from '../../../components/Toast'
 import { scoped } from '../../../i18n'
 import styles from '../SettingsPage.module.css'
 import { type TestError, testError } from '../test-error'
+import { ImageParamsCard } from './ImageParamsCard'
 import { WriterPresetEditor } from './WriterPresetEditor'
 
 const t = scoped('settings')
 
 export function ProductionSettings({
 	config,
+	image,
 	update,
 }: {
 	config: MaskedConfig['production']
+	image: MaskedConfig['models']['image']
 	update(patch: ConfigUpdate): Promise<MaskedConfig>
 }) {
 	const toast = useToast()
@@ -36,6 +39,9 @@ export function ProductionSettings({
 	const [textConcurrency, setTextConcurrency] = useState(
 		String(config.textConcurrency ?? 6),
 	)
+	useEffect(() => {
+		setTextConcurrency(String(config.textConcurrency ?? 6))
+	}, [config.textConcurrency])
 	const { writer } = config
 	async function save(production: NonNullable<ConfigUpdate['production']>) {
 		setBusy(true)
@@ -77,39 +83,46 @@ export function ProductionSettings({
 			<Collapse open={open}>
 				<div className={styles.cards} id="production-settings-panel">
 					<section
-						className={`glass-panel ${styles.card}`}
+						className={`glass-panel ${styles.card} ${styles.concurrency}`}
 						aria-label={t('文本并发')}
 					>
-						<Field
-							label={t('文本并发')}
-							hint={t(
-								'同时进行文本模型请求的数量上限，调高可加快制作，受供应商限速影响。',
-							)}
+						<label
+							htmlFor="text-concurrency"
+							className={styles.concurrencyMeta}
 						>
-							<TextInput
-								type="number"
-								min={1}
-								max={64}
-								step={1}
-								value={textConcurrency}
-								disabled={busy}
-								onChange={setTextConcurrency}
-								onBlur={() => {
-									const parsed = Number(textConcurrency)
-									if (
-										Number.isSafeInteger(parsed) &&
-										parsed >= 1 &&
-										parsed <= 64 &&
-										parsed !== (config.textConcurrency ?? 6)
-									) {
-										void save({ textConcurrency: parsed })
-									} else {
-										setTextConcurrency(String(config.textConcurrency ?? 6))
-									}
-								}}
-							/>
-						</Field>
+							<strong>{t('文本并发')}</strong>
+							<small>
+								{t(
+									'同时进行文本模型请求的数量上限，调高可加快制作，受供应商限速影响。',
+								)}
+							</small>
+						</label>
+						<TextInput
+							id="text-concurrency"
+							className={styles.concurrencyInput}
+							type="number"
+							min={1}
+							max={64}
+							step={1}
+							value={textConcurrency}
+							disabled={busy}
+							onChange={setTextConcurrency}
+							onBlur={() => {
+								const parsed = Number(textConcurrency)
+								if (
+									Number.isSafeInteger(parsed) &&
+									parsed >= 1 &&
+									parsed <= 64 &&
+									parsed !== (config.textConcurrency ?? 6)
+								) {
+									void save({ textConcurrency: parsed })
+								} else {
+									setTextConcurrency(String(config.textConcurrency ?? 6))
+								}
+							}}
+						/>
 					</section>
+					<ImageParamsCard image={image} update={update} />
 					<section
 						className={`glass-panel ${styles.card} ${styles.presets}`}
 						aria-label={t('写手预设')}

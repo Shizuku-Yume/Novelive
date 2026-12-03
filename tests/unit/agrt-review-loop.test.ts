@@ -1422,7 +1422,6 @@ describe('reviewChapter', () => {
 			const presetA = {
 				style: '',
 				constraints: '',
-				temperature: 0.2,
 				replacements: [{ find: '山辺', replace: '山边' }],
 			}
 			const first = await runWithOptions(

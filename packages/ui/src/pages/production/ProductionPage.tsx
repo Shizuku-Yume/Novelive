@@ -33,7 +33,11 @@ import { msg, scoped } from '../../i18n'
 import { TracePanel } from '../../panels/trace/TracePanel'
 import { workRoute } from '../../routes/production'
 import { queuePosition, useProductionQueue } from '../work/queue'
-import { chapterTitle, useWorkProduction } from '../work/WorkProduction'
+import {
+	chapterTitle,
+	PreparationNotice,
+	useWorkProduction,
+} from '../work/WorkProduction'
 import { AttentionAssets } from './AttentionAssets'
 import { ChapterRecords } from './ChapterRecords'
 import { ChapterState, stepName, stepProgress, steps } from './ChapterState'
@@ -327,6 +331,7 @@ export function ProductionPage() {
 			}
 		>
 			<div className={styles.flow}>
+				<PreparationNotice />
 				{crashed ? (
 					<ProductionNotice
 						kind="warning"

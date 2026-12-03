@@ -598,9 +598,15 @@ export async function reviseTxtProject(
 	projectDir: string,
 	layout: ImportLayout,
 	selectedIllustrations?: string[],
+	release?: (workIds: string[]) => Promise<void>,
 ) {
 	try {
-		return await reviseProject(projectDir, layout, selectedIllustrations)
+		return await reviseProject(
+			projectDir,
+			layout,
+			selectedIllustrations,
+			release,
+		)
 	} catch (error) {
 		if (error instanceof ImportFailureError) return importFailure('txt', error)
 		throw error
@@ -611,6 +617,7 @@ async function reviseProject(
 	projectDir: string,
 	layout: ImportLayout,
 	selectedIllustrations?: string[],
+	release?: (workIds: string[]) => Promise<void>,
 ) {
 	using project = await Project.open(projectDir)
 	const report = (await project.read(projectFiles.importReport)) as WizardReport
@@ -700,5 +707,8 @@ async function reviseProject(
 		title,
 		volumeIds: volumes.map((volume) => volume.volumeId),
 	})
+	// writeTxtLayout reuses work ids by volume index, so merging volumes drops
+	// the trailing works along with their files.
+	await release?.(ids.slice(volumes.length))
 	return readImportWizard(project)
 }

@@ -206,17 +206,17 @@ export async function loadPlayerChapter(
 		workId,
 		work.chapterIds,
 	)
-	if (!chapters.length) throw { code: 'not_found', message: '作品还没有章节' }
+	if (!chapters.length) throw { code: 'unpublished', message: '作品还没有章节' }
 	const chapterId =
 		selectedChapterId ??
 		(work.derivedFrom
 			? chapters.find((chapter) => chapter.published)?.chapterId
 			: work.chapterIds[0])
-	if (
-		chapterId === undefined ||
-		!chapters.find((chapter) => chapter.chapterId === chapterId)?.published
-	)
-		throw { code: 'not_found', message: '章节尚未发布' }
+	const selected = chapters.find((chapter) => chapter.chapterId === chapterId)
+	if (chapterId !== undefined && !selected)
+		throw { code: 'not_found', message: '找不到这一章' }
+	if (chapterId === undefined || !selected?.published)
+		throw { code: 'unpublished', message: '章节尚未发布' }
 	const [{ chapter, script }, { registry, speakers, speakerNames }] =
 		await Promise.all([
 			readPlayerScript(project, { volumeId, workId, chapterId }),

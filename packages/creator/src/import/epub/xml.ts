@@ -1,3 +1,4 @@
+import { characterEntities } from 'character-entities'
 import { SaxesParser } from 'saxes'
 import { ImportFailureError } from '../../contract/errors'
 
@@ -7,10 +8,19 @@ export interface Element {
 	children: (Element | string)[]
 }
 
+// EPUB 2 / XHTML 1.1 content routinely uses HTML named entities (&nbsp;,
+// &hellip;) declared only in the external XHTML DTD, which is never fetched.
+// Null prototype so `&constructor;` stays an undefined entity.
+const ENTITIES: Record<string, string> = Object.assign(
+	Object.create(null),
+	characterEntities,
+)
+
 export function xml(source: string): Element {
 	const root: Element = { name: '', attrs: {}, children: [] }
 	const stack = [root]
 	const parser = new SaxesParser({ xmlns: true })
+	parser.ENTITIES = ENTITIES
 	parser.on('doctype', (doctype) => {
 		if (doctype.includes('['))
 			throw new ImportFailureError('epub_doctype', 'EPUB DTD is not supported')

@@ -53,6 +53,8 @@
 	"无法读取这份文件，内容结构不完整。": "Unable to read this file; its content structure is incomplete.",
 	"无法读取配置文件。": "Unable to read the configuration file.",
 	"无法连接创作端，请重试。": "Unable to reach the creator backend. Please try again.",
+	"这部作品还没有可以游玩的章节。": "This work has no playable chapters yet.",
+	"章节制作完成并发布后即可游玩。": "Chapters become playable once they are produced and published.",
 	"无法连接模型服务，请检查网络后重试。": "Unable to reach the model service. Check your network connection and try again.",
 	"无法通过模型服务的验证，请检查设置中的密钥。": "Unable to authenticate with the model service. Check the API key in Settings.",
 	"日语": "Japanese",

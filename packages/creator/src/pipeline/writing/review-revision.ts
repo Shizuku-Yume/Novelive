@@ -3,6 +3,7 @@ import type { CompileOptions } from '@novelive/format/script'
 import { compileScript } from '@novelive/format/script'
 import type { AgentSpec, Verdict } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
+import type { WriterReplacement } from '../../config/schema.js'
 import { applyReplacements, formatDiagnostics } from './nvs.js'
 
 /**
@@ -36,10 +37,7 @@ export type RevisionOutput = { edits: RevisionEdit[] }
 export type VerifiedRevisionOutput = RevisionOutput & { patch?: string }
 
 type RevisionPresetInput = {
-	temperature?: number
-	topP?: number
-	maxTokens?: number
-	replacements: readonly { find: string; replace: string }[]
+	replacements: readonly WriterReplacement[]
 }
 
 export type RevisionInput = {
@@ -64,9 +62,10 @@ export type RevisionInput = {
 
 const revisePrompt = loadPrompt('writing.revise-scene')
 
-export function revisionSpec(
-	outputTokens: number | undefined,
-): Omit<AgentSpec<RevisionInput, VerifiedRevisionOutput>, 'scope'> {
+export function revisionSpec(): Omit<
+	AgentSpec<RevisionInput, VerifiedRevisionOutput>,
+	'scope'
+> {
 	return {
 		prompt: revisePrompt.ref,
 		role: 'writing',
@@ -106,7 +105,7 @@ export function revisionSpec(
 		verifierVersion: '1',
 		verify: verifyRevision,
 		submissionMode: 'atomic',
-		budget: { turns: 2, softAt: 1, ...(outputTokens ? { outputTokens } : {}) },
+		budget: { turns: 2, softAt: 1 },
 		onExhausted: 'escalate',
 	}
 }

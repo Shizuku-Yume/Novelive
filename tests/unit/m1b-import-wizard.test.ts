@@ -88,6 +88,30 @@ test('the suggested layout reproduces the M1a import exactly', async () => {
 	expect(await tree(view.projectDir)).toEqual(before)
 })
 
+test('merging volumes releases exactly the dropped works', async () => {
+	const dir = await workspace()
+	const view = await importTxtProject({
+		sourcePath: fixture.pathname,
+		folder: dir,
+		title: '风',
+		references: [],
+	})
+	if (view.status !== 'ready') throw new Error('expected a project')
+	expect(view.workIds).toHaveLength(3)
+	const released: string[][] = []
+	const merged = await reviseTxtProject(
+		view.projectDir,
+		mergeVolume(view.layout, 2),
+		undefined,
+		async (workIds) => {
+			released.push(workIds)
+		},
+	)
+	if (merged.status !== 'ready') throw new Error('Expected a ready wizard')
+	expect(merged.workIds).toEqual(view.workIds.slice(0, 2))
+	expect(released).toEqual([view.workIds.slice(2)])
+})
+
 test('revisions rewrite chapters, volumes, settings and findings', async () => {
 	const dir = await workspace()
 	const image = join(dir, 'ref.PNG')

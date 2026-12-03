@@ -354,7 +354,7 @@ export async function runSample(
 
 		const targetStage = targetChapterStage(options.stages)
 
-		// Poll until the confirm-visual phase or a preparation failure.
+		// Poll until preparation leaves the preview phase or reports a failure.
 		let snapshot: ProductionSnapshot | undefined
 		let preparationError: unknown
 		log(`${sample.id}: waiting for preview/synthesis preparation`)
@@ -364,6 +364,10 @@ export async function runSample(
 				snapshot = await get()
 			} catch (error) {
 				preparationError = error
+				break
+			}
+			if (snapshot.preparation?.status === 'failed') {
+				preparationError = new Error(snapshot.preparation.error.message)
 				break
 			}
 			if (snapshot.phase !== 'preview') break

@@ -405,6 +405,81 @@ span.rowSelect {
 
 /* ---- 写手预设 ---- */
 
+.concurrency {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-4);
+	padding: var(--space-4) var(--space-5);
+}
+
+.concurrencyMeta {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+	cursor: pointer;
+}
+
+.concurrencyMeta strong {
+	font-size: var(--text-14);
+	font-weight: 700;
+}
+
+.concurrencyMeta small {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	line-height: 1.5;
+}
+
+.concurrencyInput {
+	width: 96px;
+	flex-shrink: 0;
+}
+
+/* ---- 生图参数折叠卡 ---- */
+
+.paramHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	padding: var(--space-4) var(--space-5);
+	color: var(--color-on-surface);
+	text-align: start;
+	cursor: pointer;
+}
+
+.paramHeaderLeft {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.paramHeaderLeft strong {
+	font-size: var(--text-14);
+	font-weight: 700;
+}
+
+.paramSummary {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.paramBody {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-4);
+	padding: 0 var(--space-5) var(--space-5);
+}
+
+.paramActions {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--space-2);
+}
+
 .presets {
 	padding: var(--space-4) var(--space-5);
 }
@@ -471,7 +546,7 @@ span.rowSelect {
 }
 
 .presetAreaLabel > span:first-child,
-.replacements > span:first-child {
+.replacementsHead > span:first-child {
 	color: var(--color-on-surface-variant);
 }
 
@@ -494,12 +569,6 @@ span.rowSelect {
 	resize: none;
 }
 
-.sampling {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: var(--space-3);
-}
-
 .replacements {
 	display: flex;
 	flex-direction: column;
@@ -507,11 +576,98 @@ span.rowSelect {
 	font-size: var(--text-13);
 }
 
-.replacementRow {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+.replacementsHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.replacementsActions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.fileInput {
+	display: none;
+}
+
+.importNotice {
+	margin: 0;
+	color: var(--color-success);
+	font-size: var(--text-12);
+	line-height: 1.5;
+}
+
+.importError {
+	margin: 0;
+	color: var(--color-error);
+	font-size: var(--text-12);
+	line-height: 1.5;
+}
+
+.replacementItem {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	border: 1px solid var(--white-60);
+	border-radius: var(--radius-md);
+	background: var(--white-40);
+}
+
+.replacementDisabled {
+	opacity: 0.6;
+}
+
+.replacementHead {
+	display: flex;
 	align-items: center;
 	gap: var(--space-2);
+}
+
+.ruleName {
+	flex: 1;
+	min-width: 0;
+}
+
+.replacementRow {
+	display: grid;
+	grid-template-columns: minmax(0, 1.35fr) auto minmax(0, 1fr);
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.regexInputGroup {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.regexSlash {
+	flex-shrink: 0;
+	color: var(--color-outline);
+	font-family: var(--font-mono);
+	font-size: var(--text-13);
+}
+
+.regexPattern {
+	flex: 1;
+	min-width: 0;
+	font-family: var(--font-mono);
+}
+
+.regexFlags {
+	width: 54px;
+	flex-shrink: 0;
+	font-family: var(--font-mono);
+}
+
+.regexReplace {
+	min-width: 0;
+	font-family: var(--font-mono);
 }
 
 .replacementArrow {
@@ -519,8 +675,10 @@ span.rowSelect {
 	color: var(--color-outline);
 }
 
-.addReplacement {
-	align-self: flex-start;
+.regexError {
+	color: var(--color-error);
+	font-size: var(--text-12);
+	line-height: 1.4;
 }
 
 /*
@@ -598,7 +756,11 @@ span.rowSelect {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
-	.sampling {
+	.replacementRow {
 		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.replacementArrow {
+		display: none;
 	}
 }

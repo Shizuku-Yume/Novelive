@@ -251,18 +251,9 @@ test('M0 settings shows recorded image capabilities and loads their protocol thu
 			await core
 				.getByRole('combobox', { name: '图片模型' })
 				.selectOption({ label: smoke.model })
-
-			const params = page.getByRole('region', { name: '生图参数' })
-			await params.getByRole('button', { name: /生图参数/ }).click()
-			const tier = params.getByLabel('放大档位', { exact: true })
-			await tier.selectOption('fast')
-			await params.getByRole('button', { name: '放大档位说明' }).focus()
-			await expect(page.getByRole('tooltip')).toHaveText('低性能机用，画质下降')
-			await page.keyboard.press('Escape')
-			await tier.selectOption('anime')
-			await params.getByLabel('后处理').selectOption('off')
-			await expect(tier).toBeDisabled()
-			await params.getByRole('button', { name: '保存' }).click()
+			await expect(page.getByRole('region', { name: '生图参数' })).toHaveCount(
+				0,
+			)
 
 			await core
 				.getByRole('button', { name: '测试', exact: true })
@@ -280,6 +271,22 @@ test('M0 settings shows recorded image capabilities and loads their protocol thu
 					)
 					.toBeGreaterThan(0)
 			}
+			await page
+				.getByRole('link', { name: '设置', exact: true })
+				.first()
+				.click()
+			await page.getByRole('button', { name: '高级设置' }).click()
+			const params = page.getByRole('region', { name: '生图参数' })
+			await params.getByRole('button', { name: /生图参数/ }).click()
+			const tier = params.getByLabel('放大档位', { exact: true })
+			await tier.selectOption('fast')
+			await params.getByRole('button', { name: '放大档位说明' }).focus()
+			await expect(page.getByRole('tooltip')).toHaveText('低性能机用，画质下降')
+			await page.keyboard.press('Escape')
+			await tier.selectOption('anime')
+			await params.getByLabel('后处理').selectOption('off')
+			await expect(tier).toBeDisabled()
+			await params.getByRole('button', { name: '保存' }).click()
 		} finally {
 			await app.close()
 		}

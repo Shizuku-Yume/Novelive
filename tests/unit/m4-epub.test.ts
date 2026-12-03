@@ -690,6 +690,15 @@ test('accepts standard XHTML doctypes', async () => {
 	expect(book.volumes[0].chapters[0].title).toBe('Chapter One')
 })
 
+test('resolves HTML named entities declared by the external XHTML DTD', async () => {
+	const { book } = await extractEpub(
+		await epub({
+			'OPS/chapter.xhtml': `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">${xhtml('<p>Wait&hellip;&nbsp;what&mdash;&amp;</p>')}`,
+		}),
+	)
+	expect(book.volumes[0].chapters[0].paragraphs).toContain('Wait… what—&')
+})
+
 test('spine order, not manifest or navigation order, determines text order across documents', async () => {
 	const original = await epub()
 	const { ZipReader, Uint8ArrayReader, TextWriter } = await import(

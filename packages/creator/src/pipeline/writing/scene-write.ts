@@ -68,10 +68,7 @@ export type SceneInput = {
 	preset: {
 		style: string
 		constraints: string
-		temperature?: number
-		topP?: number
-		maxTokens?: number
-		replacements: readonly { find: string; replace: string }[]
+		replacements: WriteChapterInput['preset']['replacements']
 	}
 }
 
@@ -387,7 +384,7 @@ export async function writeScene(
 	scopeKey: string,
 ): Promise<SceneWriteOutcome> {
 	const settings = input.settings ?? defaultWorkSettings()
-	const ctx = writerAgentContext(input, options)
+	const ctx = writerAgentContext(options)
 	const paragraphs = sceneParagraphs(
 		input.paragraphs,
 		input.scene.from,
@@ -425,17 +422,7 @@ export async function writeScene(
 		preset: {
 			style: input.preset.style,
 			constraints: input.preset.constraints,
-			...(input.preset.temperature !== undefined
-				? { temperature: input.preset.temperature }
-				: {}),
-			...(input.preset.topP !== undefined ? { topP: input.preset.topP } : {}),
-			...(input.preset.maxTokens !== undefined
-				? { maxTokens: input.preset.maxTokens }
-				: {}),
-			replacements: input.preset.replacements.map(({ find, replace }) => ({
-				find,
-				replace,
-			})),
+			replacements: input.preset.replacements.map((rule) => ({ ...rule })),
 		},
 	}
 	const spec: AgentSpec<SceneInput, SceneWriteOutput> = {
@@ -511,9 +498,6 @@ export async function writeScene(
 		budget: {
 			turns: 6,
 			softAt: 4,
-			...(input.preset.maxTokens !== undefined
-				? { outputTokens: input.preset.maxTokens }
-				: {}),
 		},
 		onExhausted: 'finalize',
 		scope: {

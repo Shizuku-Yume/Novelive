@@ -548,13 +548,16 @@ export function createCreatorRuntime(
 		'import.revise',
 		async ({ projectDir, layout, selectedIllustrations }) => {
 			const { reviseTxtProject } = await import('./project-pipeline')
+			const service = await getProduction()
 			const result = await reviseTxtProject(
 				projectDir,
 				layout,
 				selectedIllustrations,
+				async (dropped) => {
+					for (const workId of dropped) await service.forget(workId)
+				},
 			)
 			if (result.status === 'error') return result
-			const service = await getProduction()
 			for (const workId of result.workIds)
 				await service.remember(workId, result.projectDir)
 			return result

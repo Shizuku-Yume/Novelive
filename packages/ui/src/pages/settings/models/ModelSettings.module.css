@@ -475,53 +475,6 @@ span.subRoleSelect {
 	color: var(--color-on-surface);
 }
 
-/* ---- 生图参数折叠卡 ---- */
-
-.paramHeader {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	width: 100%;
-	padding: var(--space-4) var(--space-5);
-	color: var(--color-on-surface);
-	text-align: start;
-	cursor: pointer;
-}
-
-.paramHeaderLeft {
-	display: flex;
-	align-items: center;
-	gap: var(--space-3);
-	min-width: 0;
-}
-
-.paramHeaderLeft strong {
-	font-size: var(--text-14);
-	font-weight: 600;
-}
-
-.paramSummary {
-	color: var(--color-on-surface-variant);
-	font-size: var(--text-12);
-}
-
-.paramBody {
-	display: flex;
-	flex-direction: column;
-	gap: var(--space-4);
-	padding: 0 var(--space-5) var(--space-5);
-}
-
-.postProcessGrid {
-	display: grid;
-	grid-column: 1 / -1;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	align-items: start;
-	gap: var(--space-4);
-	padding-top: var(--space-4);
-	border-top: 1px solid var(--divider);
-}
-
 .tooltipField {
 	display: flex;
 	flex-direction: column;
@@ -690,8 +643,7 @@ span.subRoleSelect {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
-	.formGrid,
-	.postProcessGrid {
+	.formGrid {
 		grid-template-columns: minmax(0, 1fr);
 	}
 

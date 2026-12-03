@@ -10,6 +10,10 @@ import {
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { defaultWorkSettings } from '@novelive/format/model'
 import { describe, expect, it } from 'vitest'
+import {
+	parseImportedRegexRules,
+	validateReplacementRegex,
+} from '../../packages/creator/src/config/replacements'
 import type { ContextPack } from '../../packages/creator/src/context/index.js'
 import type { TextConnection } from '../../packages/creator/src/models/text'
 import {
@@ -614,12 +618,97 @@ describe('scene.write', () => {
 // ---------------------------------------------------------------------------
 
 describe('writer preset', () => {
-	it('applies replacements deterministically before compile', () => {
+	it('applies regex replacements in order, honoring flags, capture groups, and enabled state', () => {
 		expect(
-			applyReplacements('hello woorld, woorld again', [
-				{ find: 'woorld', replace: 'world' },
+			applyReplacements('<think>internal</think>hello woorld, WOORLD [tag]', [
+				{
+					name: 'strip think',
+					find: '<think>[\\s\\S]*?</think>',
+					flags: 'gi',
+					replace: '',
+				},
+				{ find: 'woorld', flags: 'gi', replace: 'world' },
+				{ find: '\\[(\\w+)\\]', flags: 'g', replace: '($1)' },
+				{ find: 'world', flags: 'g', replace: 'disabled', enabled: false },
 			]),
-		).toBe('hello world, world again')
+		).toBe('hello world, world (tag)')
+		expect(
+			applyReplacements('foo foo', [
+				{ find: 'foo', flags: '', replace: 'bar' },
+			]),
+		).toBe('bar foo')
+		expect(validateReplacementRegex('[unclosed', 'g')).not.toBeNull()
+		expect(validateReplacementRegex('abc', 'z')).not.toBeNull()
+	})
+
+	it('imports SillyTavern regex JSON and skips context-only rules', () => {
+		const payload = JSON.stringify({
+			extensions: {
+				regex_scripts: [
+					{
+						scriptName: '去除思考过程',
+						findRegex: '/<think>[\\s\\S]*?<\\/think>/gi',
+						replaceString: '',
+						placement: [2],
+						disabled: false,
+						markdownOnly: true,
+						promptOnly: false,
+					},
+					{
+						scriptName: '包装匹配',
+						findRegex: '/「([^」]+)」/g',
+						replaceString: '{{match}}',
+						placement: [2],
+						disabled: true,
+						markdownOnly: false,
+						promptOnly: false,
+					},
+					{
+						scriptName: '改写上下文状态栏',
+						findRegex: '/<status>[\\s\\S]*?<\\/status>/g',
+						replaceString: '',
+						placement: [2],
+						disabled: false,
+						markdownOnly: false,
+						promptOnly: true,
+					},
+					{
+						scriptName: '仅改用户输入',
+						findRegex: '/foo/g',
+						replaceString: 'bar',
+						placement: [1],
+						disabled: false,
+						markdownOnly: false,
+						promptOnly: false,
+					},
+				],
+			},
+		})
+		const result = parseImportedRegexRules(payload)
+		expect(result).toEqual({
+			ok: true,
+			rules: [
+				{
+					name: '去除思考过程',
+					find: '<think>[\\s\\S]*?<\\/think>',
+					flags: 'gi',
+					replace: '',
+				},
+				{
+					name: '包装匹配',
+					find: '「([^」]+)」',
+					flags: 'g',
+					replace: '$&',
+					enabled: false,
+				},
+			],
+			skippedContext: 2,
+			skippedInvalid: 0,
+		})
+		expect(parseImportedRegexRules('not json')).toEqual({
+			ok: false,
+			error: 'invalid_json',
+		})
 	})
 
 	it('applies preset replacements to submitted NVS before compile in the pipeline', async () => {
@@ -664,36 +753,34 @@ describe('writer preset', () => {
 		}
 	})
 
-	it('forwards preset temperature, topP and maxTokens to the model request', async () => {
-		const provider = registerFauxProvider({ api: 'agrt-preset-sample' })
+	it('applies output regex post-processing without altering prompt context', async () => {
+		const provider = registerFauxProvider({ api: 'agrt-preset-postproc' })
 		try {
-			const observed: {
-				temperature?: number
-				maxTokens?: number
-				topP?: unknown
-			}[] = []
+			const seenContexts: string[] = []
 			provider.setResponses(
-				repeating((_context, options) => {
-					observed.push({
-						temperature: options?.temperature,
-						maxTokens: options?.maxTokens,
-						topP: (options?.samplingParams as { top_p?: unknown } | undefined)
-							?.top_p,
-					})
+				repeating((context) => {
+					seenContexts.push(JSON.stringify(context))
 					return answer('submit_scene', {
-						nvs: goodSceneNvs,
+						nvs: `<think>draft reasoning</think>\n${goodSceneNvs}`,
 						proposedMarks: [],
 					})
 				}),
 			)
 			const input = chapterInput()
+			input.paragraphs = input.paragraphs.map((p, idx) =>
+				idx === 0 ? { ...p, text: `${p.text} <think>原文保留</think>` } : p,
+			)
 			input.preset = {
-				style: '',
+				style: '简洁',
 				constraints: '',
-				temperature: 0.4,
-				topP: 0.7,
-				maxTokens: 1500,
-				replacements: [],
+				replacements: [
+					{
+						name: '去思考',
+						find: '<think>[\\s\\S]*?</think>\\s*',
+						flags: 'gi',
+						replace: '',
+					},
+				],
 			}
 			const outcome = await writeScene(
 				{
@@ -708,18 +795,14 @@ describe('writer preset', () => {
 						targetLines: 5,
 					},
 				},
-				writeOptions('agrt-preset-sample'),
+				writeOptions('agrt-preset-postproc'),
 				'write:ch0001:scene:0',
 			)
 			expect(outcome.needsAttention).toBe(false)
-			expect(observed.length).toBeGreaterThan(0)
-			for (const request of observed) {
-				expect(request.temperature).toBe(0.4)
-				expect(request.topP).toBe(0.7)
-				// maxTokens is the writer-role output cap; the kernel forwards it
-				// (clamped against the context window, far above 1500 here).
-				expect(request.maxTokens).toBe(1500)
-			}
+			expect(outcome.nvs).not.toContain('<think>')
+			// Context sent to the model is untouched by output post-processing regexes.
+			expect(seenContexts.length).toBeGreaterThan(0)
+			expect(seenContexts[0]).toContain('<think>原文保留</think>')
 		} finally {
 			provider.unregister()
 		}
@@ -809,9 +892,6 @@ describe('writer preset', () => {
 			const basePreset: WriteChapterInput['preset'] = {
 				style: '简洁',
 				constraints: '',
-				temperature: 0.3,
-				topP: 0.9,
-				maxTokens: 1500,
 				replacements: [],
 			}
 
@@ -841,14 +921,14 @@ describe('writer preset', () => {
 			expect(fourth.calls).toBe(1)
 			expect(fourth.result.script).toContain('星之钥')
 
-			// Changing sampling parameters invalidates both chapter.plan and scene.write.
+			// Changing constraints invalidates scene.write while chapter.plan stays cached.
 			const fifth = await runWithPreset({
 				...basePreset,
 				style: '华丽',
+				constraints: '避免倒装',
 				replacements: [{ find: '星钥', replace: '星之钥' }],
-				temperature: 0.8,
 			})
-			expect(fifth.calls).toBe(2)
+			expect(fifth.calls).toBe(1)
 		} finally {
 			db.close()
 			await rm(dir, { recursive: true, force: true })

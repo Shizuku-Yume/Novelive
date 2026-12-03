@@ -5,8 +5,10 @@ import {
 	type ProductionSnapshot,
 	productionSnapshotEvent,
 } from '@novelive/creator/contract'
+import { Hourglass } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Outlet, useOutletContext, useParams } from 'react-router-dom'
+import { Banner } from '../../components/Extended'
 import { ErrorNotice, LoadingState } from '../../components/Feedback'
 import { Page } from '../../components/Page'
 import { formatChapterLabel } from '../../format/chapter'
@@ -57,6 +59,32 @@ function humanize(failure: unknown) {
 	if (error.message === humanizeError(undefined).message)
 		return { ...error, message: t('无法读取制作状态，请重试。') }
 	return error
+}
+
+/** 后台卷准备（预读章节、整理设定集、生成主视觉候选）的进行中／失败提示。 */
+export function PreparationNotice() {
+	const { snapshot, run, busy } = useWorkProduction()
+	const { preparation, workId } = snapshot
+	if (!preparation) return null
+	if (preparation.status === 'running')
+		return (
+			<Banner icon={Hourglass}>
+				<p>
+					{t(
+						'正在准备制作：预读章节、整理设定集并生成主视觉候选。需要几分钟，完成后会自动进入下一步。',
+					)}
+				</p>
+			</Banner>
+		)
+	return (
+		<ErrorNotice
+			error={humanizeError(preparation.error)}
+			onRetry={
+				busy ? undefined : () => void run('production.continue', { workId })
+			}
+			retryLabel={t('重新准备')}
+		/>
+	)
 }
 
 export function WorkProduction() {

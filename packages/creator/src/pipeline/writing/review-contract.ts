@@ -92,10 +92,8 @@ export interface ReviewOptions {
 	workId?: string
 	events?: (event: AgentEvent) => void
 	/**
-	 * Writer preset: `temperature`/`topP` ride the revision run's requests,
-	 * `maxTokens` caps the revision output budget, and `replacements` rewrite
-	 * edit NVS text deterministically before compile (spec §4.3: all four
-	 * fields live; revision is writer work).
+	 * Writer preset: `replacements` apply output post-processing regexes to
+	 * revised NVS text before compile, without touching prompt context.
 	 */
 	preset?: WriterPresetConfig
 }

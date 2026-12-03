@@ -312,6 +312,7 @@ export function SettingsPage() {
 						</section>
 						<ProductionSettings
 							config={config.production}
+							image={config.models.image}
 							update={updateConfig}
 						/>
 					</>

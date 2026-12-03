@@ -118,6 +118,17 @@ export const productionSnapshotSchema = obj({
 			}),
 		),
 	),
+	// Background volume preparation (previews, synthesis, visual candidates);
+	// absent once it finished or when the work needs none.
+	preparation: opt(
+		union([
+			obj({ status: lit('running') }),
+			obj({
+				status: lit('failed'),
+				error: obj({ code: str(), message: str() }),
+			}),
+		]),
+	),
 })
 
 const playerChaptersSchema = arr(

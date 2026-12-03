@@ -2,7 +2,14 @@ import { commandError, installedProgressKey } from '@novelive/creator/contract'
 import type { WorkSettings } from '@novelive/format/model'
 import { type CompiledScene, compileScript } from '@novelive/format/script'
 import { mountPlayerStage } from '@novelive/player'
-import { ChevronDown, CircleAlert, FolderOpen } from 'lucide-react'
+import {
+	ArrowLeft,
+	ChevronDown,
+	CircleAlert,
+	Clapperboard,
+	FolderOpen,
+	Hourglass,
+} from 'lucide-react'
 import {
 	type RefObject,
 	useCallback,
@@ -24,6 +31,7 @@ import type {
 import { PlaybackProgress, slotKey } from '../../../../player/src/progress'
 import type { PlayerStage } from '../../../../player/src/stage'
 import { playerEditorRoute } from '../../routes/player'
+import { workRoute } from '../../routes/production'
 import type { PlayerControlsController } from './controls/controller'
 import type { LegacySaveActions } from './controls/legacy-saves/LegacySavePanel'
 import {
@@ -35,7 +43,8 @@ import { containsSentence, restoredChapterMode } from './controls/position'
 import { useChapterWait } from './controls/useChapterWait'
 import './player.css'
 import { Button } from '../../components/Button'
-import { ErrorNotice } from '../../components/Feedback'
+import { ButtonLink, ErrorNotice } from '../../components/Feedback'
+import { EmptyState } from '../../components/Page'
 import { useToast } from '../../components/Toast'
 import {
 	formatErrorText,
@@ -151,6 +160,8 @@ export function PlayerPage({
 		error: HumanizedError
 		retry?: () => void
 	}>()
+	// 作品还没有发布任何可玩章节：这是制作进行中的正常状态，不是错误。
+	const [unplayable, setUnplayable] = useState(false)
 	const transientFailure = useRef<HumanizedError | undefined>(undefined)
 	const [loading, setLoading] = useState(false)
 	const toast = useToast()
@@ -169,6 +180,7 @@ export function PlayerPage({
 		sentenceOrder.current.clear()
 		assetPaths.current.clear()
 		setLoaded(undefined)
+		setUnplayable(false)
 		return () => {
 			// progressId 切换或离开播放器页面时销毁渲染舞台（WebGL 与纹理缓存）。
 			const stale = playerStage.current
@@ -271,6 +283,7 @@ export function PlayerPage({
 					})
 			}
 			setLoadError(undefined)
+			setUnplayable(false)
 			transientFailure.current = undefined
 			setLoading(true)
 			try {
@@ -391,6 +404,16 @@ export function PlayerPage({
 				})
 				return true
 			} catch (cause) {
+				if (
+					report === 'block' &&
+					cause &&
+					typeof cause === 'object' &&
+					'code' in cause &&
+					cause.code === 'unpublished'
+				) {
+					setUnplayable(true)
+					return false
+				}
 				const silent =
 					!directory &&
 					!chapterId &&
@@ -761,7 +784,7 @@ export function PlayerPage({
 					onOverlayChange={setOverlayActive}
 				/>
 			)}
-			{!loaded && !version && !loadError && (
+			{!loaded && !version && !loadError && !unplayable && (
 				<div className="nl-player-open">
 					<Button
 						variant="primary"
@@ -771,23 +794,57 @@ export function PlayerPage({
 					>
 						{loading ? t('正在加载') : t('打开本地工程')}
 					</Button>
+					<ButtonLink variant="ghost" icon={ArrowLeft} to="/">
+						{t('返回书库')}
+					</ButtonLink>
+				</div>
+			)}
+			{unplayable && (
+				<div className="nl-player-error">
+					<div className="nl-player-error-card nl-scroll-hidden">
+						<EmptyState
+							icon={Hourglass}
+							title={t('本作品还没有可供游玩的章节')}
+							text={t('等待第一章发布。')}
+							actions={
+								<>
+									{!version && id && (
+										<ButtonLink
+											variant="primary"
+											icon={Clapperboard}
+											to={workRoute('production', id)}
+										>
+											{t('查看制作进度')}
+										</ButtonLink>
+									)}
+									<ButtonLink variant="secondary" icon={ArrowLeft} to="/">
+										{t('返回书库')}
+									</ButtonLink>
+								</>
+							}
+						/>
+					</div>
 				</div>
 			)}
 			{loadError && (
 				<div className="nl-player-error">
 					<div className="nl-player-error-card nl-scroll-hidden">
 						<ErrorNotice error={loadError.error} onRetry={loadError.retry} />
-						{!version && (
-							<Button
-								variant="secondary"
-								icon={FolderOpen}
-								loading={loading}
-								className="nl-player-error-open"
-								onClick={() => void openProject()}
-							>
-								{loading ? t('正在加载') : t('打开本地工程')}
-							</Button>
-						)}
+						<div className="nl-player-error-actions">
+							{!version && (
+								<Button
+									variant="secondary"
+									icon={FolderOpen}
+									loading={loading}
+									onClick={() => void openProject()}
+								>
+									{loading ? t('正在加载') : t('打开本地工程')}
+								</Button>
+							)}
+							<ButtonLink variant="ghost" icon={ArrowLeft} to="/">
+								{t('返回书库')}
+							</ButtonLink>
+						</div>
 					</div>
 				</div>
 			)}

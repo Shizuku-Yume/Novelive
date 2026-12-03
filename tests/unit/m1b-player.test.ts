@@ -272,7 +272,7 @@ test('player chapter selection defaults to first and only admits published produ
 	])
 	await expect(
 		loadPlayerChapter(root, playerWorkId, cache, 'ch2'),
-	).rejects.toMatchObject({ code: 'not_found' })
+	).rejects.toMatchObject({ code: 'unpublished' })
 	await expect(
 		loadPlayerChapter(root, playerWorkId, cache, 'missing'),
 	).rejects.toMatchObject({ code: 'not_found' })
@@ -298,7 +298,7 @@ test('player chapter selection defaults to first and only admits published produ
 	}
 	await expect(
 		loadPlayerChapter(root, playerWorkId, cache),
-	).rejects.toMatchObject({ code: 'not_found' })
+	).rejects.toMatchObject({ code: 'unpublished' })
 	{
 		using project = await Project.open(root)
 		await project.writeFile(
@@ -648,7 +648,7 @@ test('loads a local chapter with merged registry, resolves cache bytes and rejec
 	}
 	await expect(
 		loadPlayerChapter(root, playerRef.workId, cache),
-	).rejects.toMatchObject({ code: 'not_found' })
+	).rejects.toMatchObject({ code: 'unpublished' })
 })
 
 test('asset edits change the cache path and cached bytes on the next load', async () => {

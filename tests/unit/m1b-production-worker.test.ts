@@ -1508,11 +1508,12 @@ test('production records to NL_CASSETTE_DIR when no production directory is set'
 	)
 	try {
 		await production.remember(workId, projectDir)
-		await expect(production.get(workId)).rejects.toMatchObject({
-			code: 'invalid_config',
-		})
+		const session = await production.get(workId)
+		await expect
+			.poll(() => session.snapshot().preparation, { timeout: 10_000 })
+			.toMatchObject({ status: 'failed', error: { code: 'invalid_config' } })
 		expect(fetch).toHaveBeenCalled()
-		// The rejection is observed the moment the first preparation failure
+		// The failure is observed the moment the first preparation failure
 		// propagates. How many preparation requests were already in flight by
 		// then depends on scheduling, and each one records its cassette row
 		// only after draining its own error response. Every dispatched request
@@ -1566,10 +1567,16 @@ test('production refuses over-cap background preparation before the provider fet
 	)
 	try {
 		await production.remember(workId, projectDir)
-		await expect(production.get(workId)).rejects.toMatchObject({
-			code: 'invalid_config',
-			message: expect.stringContaining('超出工程预算'),
-		})
+		const session = await production.get(workId)
+		await expect
+			.poll(() => session.snapshot().preparation, { timeout: 10_000 })
+			.toMatchObject({
+				status: 'failed',
+				error: {
+					code: 'invalid_config',
+					message: expect.stringContaining('超出工程预算'),
+				},
+			})
 		expect(fetch).not.toHaveBeenCalled()
 		await expect(readFile(ledger)).rejects.toMatchObject({ code: 'ENOENT' })
 	} finally {

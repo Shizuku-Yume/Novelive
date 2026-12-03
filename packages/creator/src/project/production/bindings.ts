@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { existing } from '../../synthesis/patch'
@@ -25,6 +25,10 @@ export async function remember(
 	)
 	await writeFile(tmp, directory)
 	await rename(tmp, file)
+}
+
+export async function forget(host: ProductionHost, workId: string) {
+	await rm(join(host.bindingsDir, workId), { force: true })
 }
 
 export async function directory(host: ProductionHost, workId: string) {

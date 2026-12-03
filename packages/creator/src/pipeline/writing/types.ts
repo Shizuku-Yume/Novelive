@@ -10,6 +10,7 @@ import type {
 	Diagnostic,
 } from '@novelive/format/script'
 import type { AgentEvent, RunExecution } from '../../agent/index.js'
+import type { WriterReplacement } from '../../config/schema.js'
 import type { ContextPack } from '../../context/index.js'
 import type { TextConnection } from '../../models/text'
 import type { ProposedMark } from './marks'
@@ -57,14 +58,8 @@ export interface WriterPresetConfig {
 	style: string
 	/** Hard constraints, rendered into the system prompt. */
 	constraints: string
-	/** Sampling temperature forwarded to the model request. */
-	temperature?: number
-	/** Nucleus sampling forwarded as `top_p` where the API accepts it. */
-	topP?: number
-	/** Output token cap for this role; replaces the model default. */
-	maxTokens?: number
-	/** Deterministic find/replace applied to model output before compile. */
-	replacements: readonly { find: string; replace: string }[]
+	/** Output post-processing regex rules applied to model output before compile. */
+	replacements: readonly WriterReplacement[]
 }
 
 export interface WriteChapterInput {

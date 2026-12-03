@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import type { CommitApproval } from '../../chat/tools'
-import type {
-	CommandInput,
-	EventEnvelope,
-	ProductionSnapshot,
+import {
+	type CommandInput,
+	creatorCommandError,
+	type EventEnvelope,
+	type ProductionSnapshot,
 } from '../../contract'
 import { isFsError } from '../../fs-error'
 import {
@@ -122,6 +123,11 @@ export async function open(
 		let visual: ProductionSnapshot['visual'] = null
 		let confirmingVisual = false
 		let admitted = false
+		// Volume preparation (chapter previews, synthesis, visual candidates)
+		// takes minutes with real models. The session is admitted before it and
+		// reports it through the snapshot instead of holding production.get.
+		let preparationState: ProductionSnapshot['preparation']
+		let preparing: Promise<void> | undefined
 		let summary = (
 			await existing(() => project.read(projectFiles.skeleton(volumeId)))
 		)?.overview
@@ -162,6 +168,7 @@ export async function open(
 				summary,
 				chapterTitles,
 				visual: result.phase === 'confirm-visual' ? visual : null,
+				...(preparationState ? { preparation: preparationState } : {}),
 				...attentionFields(),
 			}
 		}
@@ -373,7 +380,6 @@ export async function open(
 				return
 			}
 			const inherited = await admitVisual(host, project, workId)
-			admitted = true
 			await refresh()
 			const bible = (await productionBible(project, volumeId, workId)).art
 			const wizard = await readImportWizard(project)
@@ -491,13 +497,34 @@ export async function open(
 				if (!started) queue.start(workId, work.chapterIds)
 			}
 		}
+		function prepareInBackground(run: () => Promise<void>) {
+			if (preparing) return
+			preparationState = { status: 'running' }
+			preparing = host
+				.runJob(run)
+				.then(
+					() => {
+						preparationState = undefined
+					},
+					(error: unknown) => {
+						preparationState = {
+							status: 'failed',
+							error: creatorCommandError(error),
+						}
+					},
+				)
+				.finally(() => {
+					preparing = undefined
+					emit()
+				})
+		}
+		host.checkOpen()
+		admitted = true
 		if (
 			preparation &&
 			(!started || queue.snapshot(workId).phase === 'confirm-visual')
 		)
-			await prepareVisual(preparation)
-		host.checkOpen()
-		admitted = true
+			prepareInBackground(() => prepareVisual(preparation))
 		emit()
 		host.chapterRecords.set(workId, records)
 		host.settingsRefreshers.add(refresh)
@@ -542,10 +569,16 @@ export async function open(
 			continue() {
 				continuing ??= host
 					.runJob(async () => {
+						if (preparing) return snapshot()
+						if (preparationState?.status === 'failed') {
+							const preparation = await prepare(pausedAfterCrash)
+							prepareInBackground(() => prepareVisual(preparation))
+							return snapshot()
+						}
 						if (pausedAfterCrash) {
 							const preparation = await prepare(true)
 							if (!started && crashPaused(project, workId)) {
-								await prepareVisual(preparation)
+								prepareInBackground(() => prepareVisual(preparation))
 								return snapshot()
 							}
 						}

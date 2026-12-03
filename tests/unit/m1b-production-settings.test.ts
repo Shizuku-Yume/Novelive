@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -29,7 +29,14 @@ test('production settings extend a legacy config without changing its model slot
 			...baseline,
 			id: 'custom',
 			name: '自定义',
-			temperature: 0.7,
+			replacements: [
+				{
+					name: '清理思考标签',
+					find: '<think>[\\s\\S]*?</think>',
+					flags: 'gi',
+					replace: '',
+				},
+			],
 		}
 		await store.update({
 			production: {
@@ -57,6 +64,65 @@ test('production settings extend a legacy config without changing its model slot
 			}),
 		).rejects.toMatchObject({ code: 'invalid_config' })
 		expect(await reopened.resolveWriterPreset()).toEqual(custom)
+		await expect(
+			reopened.update({
+				production: {
+					writer: {
+						defaultPresetId: 'custom',
+						presets: [
+							baseline,
+							{
+								...custom,
+								replacements: [{ find: '[unclosed', flags: 'g', replace: '' }],
+							},
+						],
+					},
+				},
+			}),
+		).rejects.toMatchObject({ code: 'invalid_config' })
+	} finally {
+		await rm(profile, { recursive: true, force: true })
+	}
+})
+
+test('legacy config with retired writer preset sampling fields loads cleanly', async () => {
+	const profile = await mkdtemp(join(tmpdir(), 'novelive-legacy-preset-'))
+	try {
+		const store = createConfigStore(profile, createTestCipher(), true)
+		await store.update({ language: 'zh-CN' })
+		const configPath = join(profile, 'config.json')
+		const raw = JSON.parse(await readFile(configPath, 'utf8'))
+		raw.production = {
+			roleModels: {},
+			writer: {
+				defaultPresetId: 'default',
+				presets: [
+					{
+						id: 'default',
+						name: '默认',
+						style: '克制',
+						constraints: '',
+						temperature: 0.7,
+						topP: 0.9,
+						maxTokens: 2048,
+						replacements: [{ find: '……', replace: '…' }],
+					},
+				],
+			},
+		}
+		await writeFile(configPath, JSON.stringify(raw, null, 2), 'utf8')
+
+		const reopened = createConfigStore(profile, createTestCipher(), true)
+		const loaded = await reopened.get()
+		expect(loaded).not.toHaveProperty('configError')
+		const preset = await reopened.resolveWriterPreset()
+		expect(preset).toEqual({
+			id: 'default',
+			name: '默认',
+			style: '克制',
+			constraints: '',
+			replacements: [{ find: '……', replace: '…' }],
+		})
 	} finally {
 		await rm(profile, { recursive: true, force: true })
 	}

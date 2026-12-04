@@ -43,6 +43,7 @@ import {
 	screeningReason,
 } from '../fixtures/cassettes/m4-gate/fixture'
 import { skipOnboarding } from './support/profile'
+import { startWindowManager } from './support/window-manager'
 
 const require = createRequire(
 	new URL('../../apps/desktop/package.json', import.meta.url),
@@ -999,6 +1000,22 @@ test.describe('M4 longform and queue', () => {
 	})
 
 	test('W3 real host no-tray, tray reopen and same-profile second instance', async () => {
+		// The app under test inherits the suite's shared display (no DISPLAY
+		// override in `env`), and its minimize/restore assertions are
+		// WM-mediated: on a bare X server `minimize()` is a silent no-op and
+		// `isMinimized()` never becomes true.
+		const display = process.env.DISPLAY
+		if (!display)
+			throw new Error('W3 real host requires DISPLAY (run under Xvfb/X11)')
+		const wm = await startWindowManager(display)
+		try {
+			await hostNoTrayTrayReopenAndSecondInstance()
+		} finally {
+			await wm.close()
+		}
+	})
+
+	async function hostNoTrayTrayReopenAndSecondInstance() {
 		const root = await mkdtemp(join(homedir(), '.m4-gate-host-'))
 		await writeFile(join(root, 'gdbus'), '#!/bin/sh\necho "(<false>,)"\n', {
 			mode: 0o755,
@@ -1116,5 +1133,5 @@ test.describe('M4 longform and queue', () => {
 			await app.close()
 			await rm(root, { recursive: true, force: true })
 		}
-	})
+	}
 })

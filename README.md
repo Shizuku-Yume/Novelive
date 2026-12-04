@@ -110,6 +110,7 @@ flowchart LR
 - Node.js `24.22.3`
 - pnpm `12.21.0`
 - On Linux, `patchelf` (≥ `0.19`) and `binutils` are required for `tools/patch-sharp.mjs` during `postinstall`.
+- On Linux, the E2E suite additionally needs `xvfb`, `x11-utils` (`xprop` / `xdpyinfo`) and `openbox`: minimize / maximize / input focus are window-manager-mediated, and on a bare Xvfb server they are silent no-ops whose assertions time out. The test displays use a 1920x1080 virtual screen, which must be larger than every window size asserted in the suite (a frameless window exactly covering the screen gets shrunk by one pixel per axis).
 
 ### Commands
 

@@ -110,6 +110,7 @@ flowchart LR
 - Node.js `24.22.3`
 - pnpm `12.21.0`
 - Linux 环境需额外安装 `patchelf`（≥ `0.19`）与 `binutils`，供 `postinstall` 阶段的 `tools/patch-sharp.mjs` 使用。
+- Linux 上运行端到端测试需安装 `xvfb`、`x11-utils`（`xprop` / `xdpyinfo`）与 `openbox`：最小化 / 最大化 / 输入焦点由窗口管理器中介，裸 Xvfb 上这些操作是无声的空操作，相关断言会超时失败；测试显示器的虚拟屏幕为 1920x1080，必须大于断言用到的窗口尺寸（无边框窗口恰好铺满屏幕时会被压缩 1 像素）。
 
 ### 常用命令
 

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { startWindowManager } from './window-manager'
 
 /**
  * X11 focus is global to a display, and Playwright workers share the one
@@ -10,7 +11,7 @@ import { once } from 'node:events'
 export async function privateDisplay() {
 	const server = spawn(
 		'Xvfb',
-		['-displayfd', '1', '-screen', '0', '1280x800x24', '-nolisten', 'tcp'],
+		['-displayfd', '1', '-screen', '0', '1920x1080x24', '-nolisten', 'tcp'],
 		{ stdio: ['ignore', 'pipe', 'ignore'] },
 	)
 	let output = ''
@@ -22,9 +23,17 @@ export async function privateDisplay() {
 	const number = output.trim()
 	if (!/^\d+$/.test(number))
 		throw new Error(`Xvfb did not report a display number: ${output}`)
+	const display = `:${number}`
+	// The screen is deliberately larger than every size the specs resize to:
+	// Chromium clamps a frameless window sized exactly to the X screen by 1px
+	// per axis, which fails exact-pixel assertions without ever occurring on
+	// a real desktop. Minimize/maximize need a WM on this private display —
+	// no WM elsewhere can reach it.
+	const wm = await startWindowManager(display)
 	return {
-		display: `:${number}`,
+		display,
 		async close() {
+			await wm.close()
 			if (server.exitCode !== null) return
 			server.kill()
 			await once(server, 'exit')

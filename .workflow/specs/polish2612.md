@@ -1,6 +1,9 @@
 # polish2612 — product polish: control, visibility, no dead ends
 
-Status: approved by the maintainer (2026-12-04). Branch base: `product-polish` (snapshot of the
+**Status:** done
+**Accepted:** 2026-12-04 by user (maintainer)
+
+Approved by the maintainer (2026-12-04). Branch base: `product-polish` (snapshot of the
 maintainer's working tree). Audit evidence (read these, they cite file:line):
 
 - `/home/shizuku/Project/Novelive-omp-artifacts/polish-2026-12-04/audit/ProductionPipelineAudit.md`

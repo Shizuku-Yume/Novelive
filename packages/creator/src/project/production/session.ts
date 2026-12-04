@@ -1874,19 +1874,17 @@ export async function get(host: ProductionHost, workId: string) {
 	host.checkOpen()
 	const session = host.sessions.get(workId)
 	if (session) return session
-	host.loading++
-	host.publishBusy()
-	const result = open(host, workId)
-		.catch((error) => {
-			// Cleanup path: the open failure itself propagates via the rethrow
-			// below; this only evicts the rejected session so a retry re-opens.
-			host.sessions.delete(workId)
-			throw error
-		})
-		.finally(() => {
-			host.loading--
-			host.publishBusy()
-		})
+	// 打开会话本身不计入制作忙碌：打开只读工程状态、恢复中断的现场，
+	// 真正的制作活动（整卷准备、章节调度）分别由 preparation 的 loading
+	// 计数和 workQueue.busy 覆盖——若把只读打开也算忙碌，打开作品页/
+	// 编辑器后立刻退出会弹出假的「制作仍在进行」确认（且 awaitingVisual
+	// 的豁免本就只是抵消这里的计数，两边同减后语义不变）。
+	const result = open(host, workId).catch((error) => {
+		// Cleanup path: the open failure itself propagates via the rethrow
+		// below; this only evicts the rejected session so a retry re-opens.
+		host.sessions.delete(workId)
+		throw error
+	})
 	host.sessions.set(workId, result)
 	return result
 }

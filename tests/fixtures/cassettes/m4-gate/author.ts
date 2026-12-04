@@ -331,6 +331,23 @@ try {
 			await production.remember(imported.workId, imported.projectDir)
 			const complete = async (workId: string) => {
 				const session = await production.get(workId)
+				// D2 显式开始契约：get 只打开惰性会话，准备要显式 start 点燃。
+				// start 在第一个准备单元真正派发后返回；主视觉候选是准备的
+				// 收尾，轮到 confirm 时快照的 visual 已经组装好——先等它出现。
+				await session.start()
+				// 主视觉候选是准备的收尾：确认前等快照把它组装出来（加入系列
+				// 继承主视觉的卷没有候选，visual 一直是 null，直接落到 confirm-first）。
+				for (
+					let spins = 0;
+					!session.snapshot().visual &&
+					session.snapshot().phase !== 'confirm-first' &&
+					spins < 6000;
+					spins++
+				) {
+					const { promise, resolve } = Promise.withResolvers<void>()
+					setTimeout(resolve, 10)
+					await promise
+				}
 				const visual = session.snapshot().visual
 				if (visual)
 					await session.confirm({

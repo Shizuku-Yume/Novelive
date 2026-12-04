@@ -4,6 +4,16 @@
  * `detail` text only belongs inside a collapsed details disclosure.
  */
 
+/**
+ * The exact `not_found` message the player commands throw when the work has
+ * no project-directory binding and the caller supplied no manual directory —
+ * i.e. the player was never bound, as opposed to a bound project folder that
+ * went missing. The wire error shape carries only `{code, message}`, so this
+ * string is the machine-stable signal the player UI branches on; backend
+ * throw sites must use this constant verbatim.
+ */
+export const playerUnboundMessage = '请选择本地工程'
+
 /** Every failure a production chapter or run record can report. */
 export const issueKinds = [
 	// Model error codes

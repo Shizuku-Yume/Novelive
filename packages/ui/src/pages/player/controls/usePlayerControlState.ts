@@ -46,14 +46,22 @@ export function usePlayerControlState({
 	const [chapterThumbs, setChapterThumbs] = useState<Record<string, string>>({})
 	const panel = useRef<HTMLElement>(null)
 	useEffect(() => {
-		if (screen)
-			panel.current
-				?.querySelector<HTMLElement>(
-					'button:not(:disabled, [hidden], .nl-page-close, .nl-focus-skip), input:not(:disabled), select:not(:disabled)',
-				)
-				// 程序化聚焦不能触发 :focus-visible 的焦点卡片，
-				// 键盘导航仍由浏览器正常绘制焦点环。
-				?.focus({ focusVisible: false })
+		if (!screen) return
+		// 打开任何面板都把焦点移进去（IPC-27 的无鼠标契约）：子屏幕优先落
+		// 在「返回菜单」——它是离开当前屏幕的导航锚点，键盘流从这里出发
+		// 循环；没有标记时退到第一个可用控件。
+		const root = panel.current
+		const initial = root?.querySelector<HTMLElement>(
+			'.nl-focus-initial:not(:disabled, [hidden])',
+		)
+		const target =
+			initial ??
+			root?.querySelector<HTMLElement>(
+				'button:not(:disabled, [hidden], .nl-page-close, .nl-focus-skip), input:not(:disabled), select:not(:disabled)',
+			)
+		// 程序化聚焦不能触发 :focus-visible 的焦点卡片，
+		// 键盘导航仍由浏览器正常绘制焦点环。
+		target?.focus({ focusVisible: false })
 	}, [screen])
 	useEffect(() => {
 		onOverlayChange?.(Boolean(screen) || hidden || confirmExit)

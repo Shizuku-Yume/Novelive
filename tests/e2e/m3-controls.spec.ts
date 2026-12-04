@@ -17,6 +17,10 @@ import {
 	playerWorkId,
 	seedPlayerProject,
 } from '../fixtures/minimal-player'
+import {
+	seedChapterTaskRows,
+	triggerProductionSnapshot,
+} from './support/production-publish'
 import { skipOnboarding } from './support/profile'
 import { expectSwitch, setSwitch } from './support/toggle'
 
@@ -345,7 +349,9 @@ test.describe('M3 player controls', () => {
 			await menu()
 			await menu()
 			await page.getByRole('button', { name: '存档', exact: true }).click()
-			await expect(page.locator('.nl-save-grid button')).toHaveCount(60)
+			await expect(
+				page.locator('.nl-save-grid .nl-save-slot > button'),
+			).toHaveCount(60)
 			await page
 				.getByRole('button', { name: '存入存档 1', exact: true })
 				.click()
@@ -698,7 +704,7 @@ test.describe('M3 player controls', () => {
 				)
 				project.database
 					.prepare(
-						'INSERT INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 0)',
+						"INSERT INTO work (work_id, title, status, queue_pos, created_at) VALUES (?, ?, 'done', 0, 0)",
 					)
 					.run(playerWorkId, '测试')
 				project.database
@@ -706,6 +712,10 @@ test.describe('M3 player controls', () => {
 						"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'published'), (?, 'ch2', 2, 'producing')",
 					)
 					.run(playerWorkId, playerWorkId)
+				// 代表性的成品库形状：章节行一定伴随 task 行（调度器 queue.start 与
+				// 整包导入都成对写入）；制作快照按 task 联表推导章节状态
+				// （见 support/production-publish.ts）。
+				seedChapterTaskRows(project.database, playerWorkId, ['ch1', 'ch2'])
 				if (scenario === 'chapter wait') {
 					await project.write(
 						projectFiles.chapter({ ...playerRef, chapterId: 'ch3' }),
@@ -720,6 +730,7 @@ test.describe('M3 player controls', () => {
 							"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch3', 3, 'producing')",
 						)
 						.run(playerWorkId)
+					seedChapterTaskRows(project.database, playerWorkId, ['ch3'])
 				}
 				if (scenario === 'reread successor')
 					project.database
@@ -1002,6 +1013,18 @@ test.describe('M3 player controls', () => {
 							)
 							.run()
 					}
+					// 数据库直写是测试对「制作完成」的模拟（replay strict 跑不了真实
+					// 制作）；事件驱动的播放器不轮询。制作中的作品在真实产品里一定
+					// 有书库绑定（制作本身需要绑定），这里补写绑定并通过产品真实命令面
+					// 触发快照重读与发布事件（见 support/production-publish.ts）。
+					await mkdir(join(directory, 'profile', 'projects'), {
+						recursive: true,
+					})
+					await writeFile(
+						join(directory, 'profile', 'projects', playerWorkId),
+						root,
+					)
+					await triggerProductionSnapshot(page, playerWorkId)
 					await expect(
 						page.getByRole('button', { name: '下一章已就绪，点击开始' }),
 					).toBeVisible({ timeout: 15000 })

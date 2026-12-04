@@ -88,6 +88,9 @@ async function importBook(
 	folder: string,
 	joinExisting = false,
 	references: string[] = [],
+	// IMP-7：加入已有系列必须先预览新卷划分并勾选确认，下一步才可用。
+	// 预览内容本身是契约的一部分，调用方给出期望的卷/章标题逐级断言。
+	joinPreview?: { volume: string; chapters: string[] },
 ) {
 	await pick(app, [source, folder, references])
 	await page.evaluate(() => {
@@ -97,6 +100,17 @@ async function importBook(
 	if (joinExisting) {
 		await page.getByLabel('加入已有系列').check()
 		await page.getByRole('button', { name: '选择已有工程' }).click()
+		// 预览新卷的划分：等预览真正渲染出来，断言卷与章的划分内容，
+		// 再勾选「按这个划分加入系列」——不是点完就走的过场。
+		await page.getByRole('button', { name: '预览新卷的划分' }).click()
+		if (joinPreview) {
+			const previewed = page
+				.locator('[class*="joinPreviewVolume"]')
+				.filter({ hasText: joinPreview.volume })
+			await expect(previewed).toBeVisible()
+			await expect(previewed).toContainText(joinPreview.chapters.join(' · '))
+		}
+		await page.getByLabel('按这个划分加入系列').check()
 	} else {
 		await page.getByRole('button', { name: '选择文件夹' }).click()
 		if (references.length)
@@ -487,7 +501,7 @@ test.describe('M4 longform and queue', () => {
 			await importBook(app, page, join(root, 'scan.pdf'), projects)
 			await expect(page.getByText(/扫描版 PDF 暂不支持识别文字/)).toBeVisible()
 			await capture(page, 'w1-scanned-pdf')
-			const legacySource = join(root, 'legacy.md')
+			const legacySource = join(root, 'legacy.txt')
 			await writeFile(legacySource, first)
 			const legacy = await call(page, 'import.file', {
 				sourcePath: legacySource,
@@ -614,7 +628,10 @@ test.describe('M4 longform and queue', () => {
 				...(await bibleFiles(join(projectA, 'bible'))),
 			])
 				saved.set(path, await readFile(path))
-			await importBook(app, page, join(root, '远行.md'), projectA, true)
+			await importBook(app, page, join(root, '远行.md'), projectA, true, [], {
+				volume: '第二卷 远行',
+				chapters: ['第三章 海岸', '第四章 灯塔'],
+			})
 			await expect(page.getByRole('region', { name: '新增卷' })).toContainText(
 				'第二卷 远行',
 			)
@@ -625,6 +642,18 @@ test.describe('M4 longform and queue', () => {
 			const v2 = series.volumeIds[1] as string
 			const a2 = (await json(join(projectA, `volumes/${v2}/volume.json`)))
 				.workIds[0] as string
+			// D2 显式开始契约：加入系列不会替创作者开始新卷——成功页的「进入
+			// 作品」打开新卷作品页，制作面板的「开始制作」才是唯一起点。这里
+			// 发出同一个命令（production.start），和 UI 按钮走完全相同的入口。
+			// 新卷复用系列已确认的主视觉（visual inheritance）：它没有自己的
+			// 主视觉确认门，准备完成后直接 queue.start 进队。启动后确定性等待
+			// 准备行出现（不靠固定 sleep），证明命令真的点燃了准备。
+			await call(page, 'production.start', { workId: a2 })
+			await expect
+				.poll(async () => (await snapshot(a2)).preparation?.status, {
+					timeout: 40_000,
+				})
+				.not.toBeUndefined()
 			await page.getByRole('link', { name: '书库', exact: true }).click()
 			await importBook(app, page, join(root, '山路.txt'), projects)
 			await page.getByRole('button', { name: '跳过核对' }).click()
@@ -634,19 +663,46 @@ test.describe('M4 longform and queue', () => {
 			const b = (await json(join(projectB, 'volumes/v0001/volume.json')))
 				.workIds[0] as string
 			await visual(b)
-			expect(
-				(await queue()).inactive
-					.filter((work) => work.status === 'awaiting_confirm')
-					.map((work) => work.link.workId)
-					.sort(),
-			).toEqual([a, b].sort())
+			// 新卷有两章：第一章做完停在确认点 2 让出制作槽，继续后第二章
+			// 还没做——a2 如实排回队列，不会做完离场。b 还在主视觉确认门里，
+			// 制作槽空着，a2 的第一章正是在这段空档连续做完的（同一时间只有
+			// 一部作品在制作，a2 与谁都未重叠）。
+			await expect
+				.poll(
+					async () =>
+						(await queue()).inactive
+							.filter((work) => work.status === 'awaiting_confirm')
+							.map((work) => work.link.workId)
+							.sort(),
+					{ timeout: 40_000 },
+				)
+				// a 与 a2 都停在第一章确认点，b 停在主视觉确认点——停在确认点
+				// 等处理的作品如实让出制作槽。
+				.toEqual([a, a2, b].sort())
 			await confirm(b)
+			// visual inheritance：新卷复用系列已确认的主视觉，不开自己的主视觉确认门。
 			expect((await snapshot(a2)).visual).toBeNull()
 			expect((await snapshot(a2)).phase).not.toBe('confirm-visual')
 			expect(await readFile(join(projectA, protectedFiles[0]))).toEqual(
 				saved.get(join(projectA, protectedFiles[0])),
 			)
+			// 确定性等到 a2 也停在第一章确认点：严格证明继承主视觉的准备一路
+			// 跑完、第一章成品产出，而不是凭一次快照猜。
+			await expect
+				.poll(async () => (await snapshot(a2)).phase, { timeout: 40_000 })
+				.toBe('confirm-first')
+			// a 与 a2 此刻同样停在第一章确认点：一起继续，确认后各自插回队首
+			//（enqueueFirst——后继续的更靠前，故先 a2 后 a，a 在队首）。
+			// a2 的第二章还没做，两卷都以原顺序 [a, a2] 排进队列、b 仍在
+			// 制作槽。requeue→入队持久化是异步的，确定性轮询到位而不是读死值。
+			await call(page, 'production.continue', { workId: a2 })
 			await call(page, 'production.continue', { workId: a })
+			await expect
+				.poll(
+					async () => (await queue()).queued.map((work) => work.link.workId),
+					{ timeout: 40_000 },
+				)
+				.toEqual([a, a2])
 			const ordered = await queue()
 			expect(ordered.active?.link.workId).toBe(b)
 			expect(ordered.queued.map((work) => work.link.workId)).toEqual([a, a2])
@@ -715,15 +771,49 @@ test.describe('M4 longform and queue', () => {
 				.getByRole('dialog', { name: '制作队列' })
 				.getByRole('button', { name: '关闭', exact: true })
 				.click()
+			// 崩溃打在第一章成品确认点之前还是之后无法预知：之前，第一次继续把
+			// 中断的第一章重新做完、停在确认点 2，要再一次继续才放行剩余章节；
+			// 之后，一次继续直接把剩余章节做完。两种都是诚实的恢复，所以每部
+			// 作品至多两次继续——超出这个上界说明恢复被卡死，必须报错而不是
+			// 靠重试把饿死的队列泵蒙混过去。
 			for (const id of [b, a2]) {
-				await call(page, 'production.continue', { workId: id })
-				await expect
-					.poll(async () => (await snapshot(id)).phase, { timeout: 40_000 })
-					.toBe('confirm-first')
-				await call(page, 'production.continue', { workId: id })
-				await expect
-					.poll(async () => (await snapshot(id)).phase, { timeout: 40_000 })
-					.toBe('done')
+				for (
+					let continues = 0;
+					(await snapshot(id)).phase !== 'done' && continues < 2;
+					continues++
+				) {
+					await call(page, 'production.continue', { workId: id })
+					if (continues === 0) {
+						// 第一次继续必须真的把作品从崩溃暂停里拉出来：它要么占了
+						// 制作槽（active），要么如实排进队列（queued）。两者都不见
+						// 就是队列泵饿死了——确定性轮询到这个形状，等不出来立即失败，
+						// 而不是靠后面的重试蒙混过去。
+						await expect
+							.poll(
+								async () => {
+									const q = await queue()
+									return (
+										q.active?.link.workId === id ||
+										q.queued.some((work) => work.link.workId === id)
+									)
+								},
+								{ timeout: 40_000 },
+							)
+							.toBe(true)
+					}
+					// 继续是异步的：等这次继续的产物落定（离开制作中、到达确认点
+					// 或 done），再决定是否需要第二次继续。
+					await expect
+						.poll(async () => (await snapshot(id)).phase, { timeout: 40_000 })
+						.not.toBe('producing')
+				}
+				expect(
+					(await snapshot(id)).phase,
+					`${id} did not finish within 2 continues after the crash — recovery is stuck`,
+				).toBe('done')
+				expect(
+					(await snapshot(id)).chapters.every((c) => c.status === 'published'),
+				).toBe(true)
 			}
 			await page.evaluate((id) => {
 				location.hash = `/work/${id}/play`
@@ -790,7 +880,8 @@ test.describe('M4 longform and queue', () => {
 					readOnly: true,
 				})
 				expect(db.prepare('SELECT count(*) AS n FROM chapter').get()?.n).toBe(
-					project === projectA ? 3 : 2,
+					// 纸船 2 章 + 加入的第二卷 2 章（海岸/灯塔）= 4；山路 2 章。
+					project === projectA ? 4 : 2,
 				)
 				expect(
 					db

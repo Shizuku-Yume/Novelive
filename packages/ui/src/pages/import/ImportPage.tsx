@@ -1,4 +1,8 @@
-import type { CommandInput, CommandOutput } from '@novelive/creator/contract'
+import {
+	type CommandInput,
+	type CommandOutput,
+	commandError,
+} from '@novelive/creator/contract'
 import {
 	ArrowRight,
 	FileText,
@@ -421,14 +425,29 @@ export function ImportPage() {
 			}
 			// 制作不再随打开页面自动开始（D2）：向导的「开始制作」是显式起点。
 			// 失败不挡导航（作品页的制作面板给出同一个开始入口），但绝不静默：
-			// toast 告诉创作者开始没成功，需要到制作面板手动开始。
+			// toast 告诉创作者开始没成功。配置无效的失败指到「请到制作面板手动
+			// 开始」是死路——手动开始会以同样的错误再失败一次，真正的修复在
+			// 设置里：此时 toast 换成持久的「前往模型设置」动作（与预检横幅
+			// 同一深链），创作者修复后回到制作面板开始即可。
 			const started = window.novelive.call('production.start', {
 				workId: wizard.workId,
 			})
 			started.promise.catch((failure: unknown) => {
+				const humanized = humanizeError(failure)
+				if (commandError.check(failure) && failure.code === 'invalid_config') {
+					toast(
+						t('开始制作失败：{{detail}}', { detail: humanized.message }),
+						TriangleAlert,
+						{
+							label: t('前往模型设置'),
+							run: () => navigate('/settings/models?tab=roles'),
+						},
+					)
+					return
+				}
 				toast(
 					t('开始制作失败，请到制作面板手动开始。{{detail}}', {
-						detail: humanizeError(failure).message,
+						detail: humanized.message,
 					}),
 					TriangleAlert,
 				)

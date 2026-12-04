@@ -9,6 +9,7 @@ import type { CommandInput, CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
 import { isFsError } from '../fs-error'
 import { Project } from '../project'
+import { parseBinding } from '../project/binding'
 import {
 	textUsageSlots,
 	type UsageSlot,
@@ -219,12 +220,19 @@ export async function listUsage(
 		throw error
 	}
 	const directories = new Set<string>()
+	// 绑定文件第二行是作品名：只有第一行是工程目录；整文件内容当路径
+	// 会把标题折进路径，真实工程全被误报 moved。标题行同时是
+	// unreadable 行的人话标签（文件夹读不到时创作者仍能认出这是哪部
+	// 作品），随行带出。
 	for (const name of names) {
+		let binding: { directory: string; title?: string } | undefined
 		try {
-			const directory = await readFile(join(dataDir, 'projects', name), 'utf8')
-			if (directories.has(directory)) continue
-			const history = await projectUsage(directory, filter)
-			directories.add(directory)
+			binding = parseBinding(
+				await readFile(join(dataDir, 'projects', name), 'utf8'),
+			)
+			if (directories.has(binding.directory)) continue
+			const history = await projectUsage(binding.directory, filter)
+			directories.add(binding.directory)
 			result.records.push(...history.records)
 			result.staleAssets.push(...history.staleAssets)
 		} catch (error) {
@@ -245,6 +253,8 @@ export async function listUsage(
 			result.unreadableProjects.push({
 				projectId: name,
 				reason: isFsError(error, 'ENOENT') ? 'moved' : 'unreadable',
+				...(binding?.title ? { title: binding.title } : {}),
+				...(binding?.directory ? { directory: binding.directory } : {}),
 			})
 		}
 	}
@@ -443,8 +453,10 @@ export async function workSpend(
  */
 async function findProjectDirectory(dataDir: string, workId: string) {
 	try {
-		const target = await readFile(join(dataDir, 'projects', workId), 'utf8')
-		return target
+		// 同 listUsage：绑定第二行是作品名，只有第一行是工程目录。
+		return parseBinding(
+			await readFile(join(dataDir, 'projects', workId), 'utf8'),
+		).directory
 	} catch (error) {
 		if (isFsError(error, 'ENOENT')) return undefined
 		throw error

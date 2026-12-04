@@ -437,7 +437,7 @@ test('SHR-2: import-as-project bindings are atomic and carry the work title line
 		'../../packages/creator/src/share/project'
 	)
 	const { parseBinding } = await import(
-		'../../packages/creator/src/project/library'
+		'../../packages/creator/src/project/binding'
 	)
 	using archive = await openPackage(archivePath)
 	const parent = join(directory, 'projects-parent')

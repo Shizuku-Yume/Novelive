@@ -17,6 +17,7 @@ import {
 	type HumanizedError,
 	humanizeError,
 } from '../../format/errors'
+import { formatPath, useHomeDir } from '../../format/path'
 import { formatWorkTitle, workTitlesFromList } from '../../format/work'
 import { i18n, scoped } from '../../i18n'
 import type { LibraryStore } from '../../shell/library-store'
@@ -51,6 +52,7 @@ export function UsagePage() {
 	const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map())
 	const [tip, setTip] = useState<BarTip | null>(null)
 	const tooltipId = useId()
+	const home = useHomeDir()
 	const outlet = useOutletContext<{ library?: LibraryStore } | undefined>()
 	const library = outlet?.library
 	useEffect(() => {
@@ -298,9 +300,14 @@ export function UsagePage() {
 								<Details className={styles.unreadableDetails}>
 									{data.unreadableProjects.map((project) => (
 										<div key={project.projectId}>
-											{project.projectId}
+											<strong>{project.title ?? t('无法读取的工程')}</strong>
 											{' · '}
 											{formatUnreadableProjectReason(project.reason)}
+											{project.directory
+												? ` · ${formatPath(project.directory, home)}`
+												: ''}
+											{/* 原始 id 不是标签：只作排查线索，短格式随行进折叠详情 */}
+											{` · ${t('标识 {{id}}', { id: project.projectId.slice(0, 8) })}`}
 										</div>
 									))}
 								</Details>

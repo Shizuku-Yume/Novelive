@@ -1,4 +1,8 @@
-import { commandError, installedProgressKey } from '@novelive/creator/contract'
+import {
+	commandError,
+	installedProgressKey,
+	playerUnboundMessage,
+} from '@novelive/creator/contract'
 import type { WorkSettings } from '@novelive/format/model'
 import { type CompiledScene, compileScript } from '@novelive/format/script'
 import { mountPlayerStage } from '@novelive/player'
@@ -54,7 +58,7 @@ import {
 	type HumanizedError,
 	humanizeError,
 } from '../../format/errors'
-import { msg, scoped } from '../../i18n'
+import { scoped } from '../../i18n'
 import { stageCaptureRect } from './stage-capture'
 
 const t = scoped('player')
@@ -168,10 +172,11 @@ export function PlayerPage({
 	const [unplayable, setUnplayable] = useState<false | 'chapter' | 'work'>(
 		false,
 	)
-	// PLY-1：找不到作品时说明真实原因（绑定缺失 / 目录已移动 / 工程里没有
-	// 这部作品），手动选对目录后提供「记住这个位置」持久化修复绑定，
-	// 而不是每次冷启动都重新挑一次文件夹。
-	const [notFound, setNotFound] = useState<string>()
+	// PLY-1：找不到作品时按真实原因区分两种情形——'unbound' 是这部作品从未
+	// 绑定过工程文件夹（该挑一个文件夹打开）；'missing' 是绑定过的文件夹
+	// 被移动或重命名（该重新定位）。手动选对目录后提供「记住这个位置」
+	// 持久化修复绑定，而不是每次冷启动都重新挑一次文件夹。
+	const [notFound, setNotFound] = useState<'unbound' | 'missing'>()
 	const [relocating, setRelocating] = useState(false)
 	const manualDirectory = useRef<string | undefined>(undefined)
 	const transientFailure = useRef<HumanizedError | undefined>(undefined)
@@ -490,23 +495,21 @@ export function PlayerPage({
 					'code' in cause &&
 					cause.code === 'not_found'
 				if (silent) {
-					// PLY-1：不再无声只给「打开本地工程」——把后端的真实原因摆出来
-					// （绑定缺失、目录被移动或工程里没有这部作品），创作者才知道
-					// 该挑哪个文件夹。
+					// PLY-1：区分「从未绑定」与「绑定后文件夹丢失」。后端只有在
+					// 没有绑定、也没有手动目录时才抛 playerUnboundMessage（跨 IPC
+					// 只剩 {code, message}，文案即机器信号，与界面语言无关）；
+					// 其余 not_found（目录被移动、工程里没有这部作品）都属于
+					// 重新定位，创作者才知道该挑哪个文件夹。
 					const detail =
 						cause && typeof cause === 'object' && 'message' in cause
 							? String(cause.message)
 							: ''
-					setNotFound(
-						detail.includes(msg('请选择本地工程')) ||
-							detail.includes(msg('工程中找不到这部作品'))
-							? detail
-							: t('这部作品绑定的工程文件夹找不到了，可能已被移动或重命名。'),
-					)
+					setNotFound(detail === playerUnboundMessage ? 'unbound' : 'missing')
 				} else if (!silent)
-					fail?.(
-						cause ? humanizeError(cause) : { message: t('无法打开本地工程') },
-					)
+					// 取消（显式 cancelled 码）上面已经静默退场；走到这里的
+					// undefined/未知原因不是取消——按共享 humanize helper 给诚实的
+					// 通用文案，原始细节进详情披露（IPC-29）。
+					fail?.(humanizeError(cause))
 				return false
 			} finally {
 				setLoading(false)
@@ -934,7 +937,9 @@ export function PlayerPage({
 				<div className="nl-player-open">
 					{notFound && (
 						<p className="nl-player-open-reason" role="status">
-							{notFound}
+							{notFound === 'unbound'
+								? t('请选择本地工程')
+								: t('这部作品绑定的工程文件夹找不到了，可能已被移动或重命名。')}
 						</p>
 					)}
 					<Button
@@ -945,7 +950,7 @@ export function PlayerPage({
 					>
 						{loading
 							? t('正在加载')
-							: notFound
+							: notFound === 'missing'
 								? t('重新定位工程文件夹')
 								: t('打开本地工程')}
 					</Button>

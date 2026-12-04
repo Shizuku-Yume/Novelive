@@ -80,6 +80,13 @@ test('M5 share and play offline: publish, launch, migrate saves, and fork', asyn
 		...process.env,
 		ELECTRON_RENDERER_URL: '',
 		NL_REPLAY: 'strict',
+		// HOME 也圈进临时目录：Linux 上 Electron 经 gio 走系统回收站，
+		// gio 只对 HOME 邻近的文件启用 home trash——进程继承维护者的真实
+		// HOME 时 /tmp 下的作品包归档会被判成「system internal mount」拒绝
+		// 回收（Trashing on system internal mounts is not supported），
+		// 测试也就永远读不到 Trash/files。隔离的 HOME 同时守住
+		// 「绝不碰真实用户数据」的底线。
+		HOME: join(directory, 'home'),
 		XDG_CONFIG_HOME: xdgConfig,
 		XDG_DATA_HOME: xdgData,
 	}
@@ -92,6 +99,7 @@ test('M5 share and play offline: publish, launch, migrate saves, and fork', asyn
 	const authorBinding = join(authorDir, 'projects', playerWorkId)
 	const opened = new Set<ElectronApplication>()
 	try {
+		await mkdir(join(directory, 'home'), { recursive: true })
 		await mkdir(xdgConfig, { recursive: true })
 		await mkdir(documents, { recursive: true })
 		await writeFile(
@@ -327,7 +335,10 @@ test('M5 share and play offline: publish, launch, migrate saves, and fork', asyn
 		}, directory)
 		await page.getByRole('button', { name: '导入为工程' }).click()
 		await expect(
-			page.getByText('已导入为新工程，可以在书库中编辑。'),
+			page.getByText('已导入为新工程，可以在我的工程中编辑。'),
+		).toBeVisible()
+		await expect(
+			page.getByRole('dialog').getByRole('button', { name: '打开工程' }),
 		).toBeVisible()
 		await page.keyboard.press('Escape')
 		await page.getByRole('tab', { name: '我的工程' }).click()

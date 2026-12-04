@@ -27,7 +27,10 @@ const beforeVisual: ProductionSnapshot = {
 	chapterTitles: { one: '灯塔', two: '潮汐' },
 	phase: 'confirm-visual',
 	status: 'confirm',
-	chapters: [...chapters],
+	// 第一章已发布过（重制流程：视觉重确认后会重新制作，publish.ts 的
+	// republish 路径是产品的真实能力）——书库行据此报 published >= 1，
+	// 作品导航的游玩入口自始至终可用，这正是 spec pinned 的基线契约。
+	chapters: [{ ...chapters[0], status: 'published' }, chapters[1]],
 	spend: { inputTokens: 0, outputTokens: 0, images: 0, referenceCostUsd: null },
 	visual: {
 		mattingUnavailable: true,
@@ -166,7 +169,9 @@ export async function installProjection(app: ElectronApplication) {
 								{
 									workId: snapshot.workId,
 									title: snapshot.title ?? '白塔来信',
-									published: 0,
+									published: snapshot.chapters.filter(
+										(chapter) => chapter.status === 'published',
+									).length,
 									chapters: snapshot.chapters.length,
 									project: {
 										directory: '/projects/fog-sea',

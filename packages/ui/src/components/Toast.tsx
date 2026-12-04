@@ -64,7 +64,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 	const push = useCallback<ToastFn>(
 		(text, icon, action) => {
 			const id = Date.now() + Math.random()
-			setItems((prev) => [...prev, { id, text, icon, action }])
+			setItems((prev) => {
+				// 同文案同动作的持久提示不堆叠：修复路径只有一条，重复行
+				// 只会把后续内容往下挤（同一错误在创作者修复前反复出现时
+				// 尤其明显，比如配置没修好就连点几次开始制作）。纯通知仍
+				// 按出现次数逐条展示、逐条自动关闭。
+				if (
+					action &&
+					prev.some(
+						(item) => item.action && item.text === text && !item.exiting,
+					)
+				)
+					return prev
+				return [...prev, { id, text, icon, action }]
+			})
 			// 带动作的提示等用户做决定，不自动消失；纯通知照常自动关闭。
 			if (!action) {
 				const autoTimer = window.setTimeout(() => dismiss(id), 2400)

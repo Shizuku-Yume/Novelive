@@ -74,6 +74,7 @@
 - 主进程建好 MessagePort 通道后，把两端分别交给界面和创作端，之后消息直连，不经主进程转发。fork 创作端时主进程注入单调递增的 generation，命令和事件帧都带上，重连后界面丢弃 generation 不匹配的帧。
 - 预加载脚本用 `contextBridge` 只暴露一个有类型的 `window.novelive`，界面拿不到 Node 能力。
 - 消息分两类：命令（请求和响应）和事件（创作端主动推送），都用 pi-schema 定义，开发模式下在边界上校验。事件用统一 envelope `{seq, scope, scopeId, at, event}`，seq 由创作端运行时统一分配、单调递增；scope 词表最小集 `app`/`work`（M0 先用 `app`）。创作端在内存里按条数（256 条）与字节数（1MB）上限保留最近的事件供回放，`events.list` 命令让界面断线后补漏，响应为 `{events[], gap, snapshot?}`；缓冲溢出时返回 `gap` 加最新快照（`app` scope 快照含 `{ready, generation}`）。
+- `production.snapshot` 事件的重复性契约：`production.get` 每次读取都把按活的库状态现算的快照重发为同名事件——会话内的 emit 只覆盖会话自己写入的变迁，而 `project.db` 是 WAL 共享状态（恢复、整包导入、跨连接的种子写入都经过它），读取是系统唯一必然重新观察全量状态的时机。事件消费者因此必须容忍重复/相同的快照（按内容行动、幂等更新），绝不能在收到 `production.snapshot` 时再调 `production.get` 回读（会形成读取→事件→读取的风暴）；缺失数据的消费者应直接以事件载荷为准。
 - 章节的制作运行记录（写 / 审稿 / 演出各步的结局与时间）不只靠内存事件缓冲：`agent_run` 表本就持久化在工程 `project.db` 里，`agent/trace.ts` 的 `listChapterStepRecords` 按章从 run journal 重建同形状的记录序列，创作端重启后运行记录照常可读；出图按资产而非章节运行，journal 不带章节归属，仍由实时事件补充。
 - 创作端给对话面板推送时，载荷是投影后的整条 assistant 消息快照加 headId（每次流式更新推一帧）；界面不自攒 delta，断线重放就是重放最近的快照帧。
 - 主进程注册 `novelive://` 协议，读取应用缓存目录（M0 起）、工程文件夹（M1a 起）和作品包（M5 起）里的资源。

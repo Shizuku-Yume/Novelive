@@ -121,7 +121,9 @@ export class InstalledPackages {
 	 * 卸载已导入的作品：删除 extracted 安装目录，把归档的 .novelive 挪进
 	 * 系统回收站（docs/work-format.md：存档与已读记录保留——它们不在安装
 	 * 目录里，而在应用存档数据中）。回收站不可用时归档原地保留，
-	 * `archived: false` 让 UI 说清。
+	 * `archived: false` 让 UI 说清。系列包的多部作品共享一份安装内容：
+	 * 最后一部卸载前磁盘上什么都不清理，这种按设计保留用
+	 * `keptForSeries` 与「回收站不可用」区分开——前者不需要警告。
 	 */
 	async uninstall(
 		workId: string,
@@ -140,7 +142,12 @@ export class InstalledPackages {
 		)
 		await writeFile(this.index, JSON.stringify(next))
 		this.works = next
-		if (shared) return { uninstalled: true as const, archived: false }
+		if (shared)
+			return {
+				uninstalled: true as const,
+				archived: false,
+				keptForSeries: true,
+			}
 		const root = join(this.directory, work.installation)
 		const archive = join(this.archiveDir, `${work.installation}.novelive`)
 		await rm(root, { recursive: true, force: true })

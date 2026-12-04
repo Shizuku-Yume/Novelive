@@ -249,6 +249,14 @@ class MiniText extends MiniNode {
 		this.data = data
 	}
 
+	// react-dom 的 setTextContent 走 nodeValue 赋值（单文本子节点快径）——
+	// DOM 规范里 CharacterData 的 nodeValue 就是 data 的别名。
+	get nodeValue(): string {
+		return this.data
+	}
+	set nodeValue(value: string) {
+		this.data = value
+	}
 	get nodeName(): string {
 		return '#text'
 	}

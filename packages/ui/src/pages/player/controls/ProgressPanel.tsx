@@ -7,7 +7,7 @@ import {
 	Save,
 	Trash2,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type KeyboardEvent, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
 	PlaybackHistory,
@@ -259,6 +259,31 @@ export function ProgressPanel({
 			})
 		}
 	}
+	// 键盘可达的重命名/删除：行内动作按钮不进 Tab 链（60 格网格会把分页
+	// 淹没在数百站里），聚焦槽位后改用文件管理器通用的 F2 重命名、
+	// Delete 删除——与悬停显现的行内按钮触发同一套流程（PLY-3，a11y）。
+	function slotKeyDown(slot: SaveSlot, entry: SaveEntry | undefined) {
+		return (event: KeyboardEvent<HTMLButtonElement>) => {
+			if (!entry) return
+			// 编辑进行中的槽位免疫快捷键：输入框渲染在槽位行内（不在按钮里，
+			// 输入框按键不会冒泡进这个处理器），但玩家编辑途中焦点可以回到
+			// 槽位按钮——指针点击槽位、输入框 blur 提交后焦点回落——此时按
+			// Delete/F2 绝不能重开重命名（清空在输内容）或对存档本身弹删除。
+			if (editing === slotKey(slot)) return
+			const name = slotKey(slot)
+			if (event.key === 'F2' && onRename) {
+				event.preventDefault()
+				event.stopPropagation()
+				setEditing(name)
+				setEditLabel(entry.label ?? '')
+			}
+			if (event.key === 'Delete' && onDelete) {
+				event.preventDefault()
+				event.stopPropagation()
+				setDeleteTarget(slot)
+			}
+		}
+	}
 	function slotActions(slot: SaveSlot, entry: SaveEntry) {
 		if (!onDelete && !onRename) return null
 		const name = slotKey(slot)
@@ -286,6 +311,12 @@ export function ProgressPanel({
 					<button
 						type="button"
 						className="nl-save-action"
+						// 60 格存档网格里每个格子都带行内动作时 Tab 链会膨胀到数百站、
+						// 把分页与槽位本身淹没；菜单键盘契约要求分页少数几站可达、
+						// 网格末位循环回退落在槽位按钮上。行内动作因此不进 Tab 链
+						// （指针可点）——键盘玩家改用文件管理器通用的 F2/Delete
+						// 快捷键在聚焦槽位上触发同一流程（见 slotKeyDown）。
+						tabIndex={-1}
 						aria-label={t('重命名存档')}
 						onClick={(event) => {
 							event.stopPropagation()
@@ -300,6 +331,7 @@ export function ProgressPanel({
 					<button
 						type="button"
 						className="nl-save-action"
+						tabIndex={-1}
 						aria-label={t('删除存档')}
 						onClick={(event) => {
 							event.stopPropagation()
@@ -333,6 +365,7 @@ export function ProgressPanel({
 						aria-label={view === 'save' ? t('快速存档') : t('快速读档')}
 						disabled={view === 'load' && !quickEntry}
 						onClick={() => onSlot(quickSlot)}
+						onKeyDown={slotKeyDown(quickSlot, quickEntry)}
 					>
 						{thumbnails[slotKey(quickSlot)] ? (
 							<img
@@ -390,6 +423,7 @@ export function ProgressPanel({
 								}
 								disabled={view === 'load' && !entry}
 								onClick={() => onSlot(slot)}
+								onKeyDown={slotKeyDown(slot, entry)}
 							>
 								{thumbnails[name] ? (
 									<img

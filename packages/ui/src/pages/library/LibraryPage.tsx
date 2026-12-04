@@ -598,8 +598,10 @@ export function LibraryPage() {
 				// 卸载结果必须照实说：系统没有回收站（或回收站失败）时归档的
 				// .novelive 原地保留在 文档/Novelive/导入的作品——不告诉创作者，
 				// 他们会以为文件已经没了。共享安装（系列包多部作品）在最后一部
-				// 卸载前本来就什么都不清理，archived 一样是 false。
-				if (outcome.archived) toast(t('已卸载，存档与已读记录保留'))
+				// 卸载前按设计保留安装内容与归档（keptForSeries）——那是正常
+				// 路径，不需要警告，也不算「没有回收站」。
+				if (outcome.archived || 'keptForSeries' in outcome)
+					toast(t('已卸载，存档与已读记录保留'))
 				else
 					toast(
 						t(

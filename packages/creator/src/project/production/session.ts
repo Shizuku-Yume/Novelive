@@ -655,11 +655,26 @@ export async function open(
 						),
 					},
 				}),
+				// The pool is a superset of the generated lanes: imported EPUB
+				// illustrations merge into it after preparation (the confirm
+				// selection can pick them), but the snapshot contract carries
+				// exactly the generated candidates here — minItems/maxItems 3 —
+				// and the imported entries only inside importedIllustrations.
+				// Their cachePath lives under source/imports, never candidates/,
+				// so the lane split is the path prefix. The initial assembly
+				// runs before the merge and filters nothing; the regeneration
+				// reassembly runs on the merged pool and must exclude them or
+				// the snapshot event fails contract validation and the whole
+				// command rejects after the repaint already succeeded.
 				mainVisuals: await Promise.all(
-					currentPool.mainVisuals.map(cacheCandidate),
+					currentPool.mainVisuals
+						.filter(({ cachePath }) => cachePath.startsWith('candidates/'))
+						.map(cacheCandidate),
 				),
 				supplemental: await Promise.all(
-					currentPool.supplemental.map(cacheCandidate),
+					currentPool.supplemental
+						.filter(({ cachePath }) => cachePath.startsWith('candidates/'))
+						.map(cacheCandidate),
 				),
 				characters: await Promise.all(
 					currentPool.characters.map(async (item) => {

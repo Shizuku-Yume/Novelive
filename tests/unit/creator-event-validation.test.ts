@@ -242,6 +242,60 @@ describe('sender-side event validation in the creator runtime', () => {
 		}
 	})
 
+	test('config.update publishes a schema-valid config.changed event', async () => {
+		// polish2612 gate：预检横幅靠这个事件在配置修复后刷新——事件必须
+		// 真实穿过发布边界校验并到达 sink，而不是只在命令返回里可见。
+		const frames: CreatorFrame[] = []
+		const runtime = openRuntime((frame) => frames.push(frame))
+		try {
+			await runtime.registry.run(
+				'config.update',
+				{ models: { main: { ...model, inheritFast: false } } },
+				new AbortController().signal,
+			)
+			const events = frames.filter(
+				(frame): frame is Extract<CreatorFrame, { type: 'event' }> =>
+					frame.type === 'event',
+			)
+			const configEvents = events.filter(
+				(frame) => frame.envelope.event.type === 'config.changed',
+			)
+			expect(configEvents).toHaveLength(1)
+			expect(creatorFrame.check(configEvents[0])).toBe(true)
+			expect(() => validatedEvent(configEvents[0].envelope.event)).not.toThrow()
+			expect(configEvents[0].envelope.scope).toBe('app')
+		} finally {
+			await runtime.shutdown()
+		}
+	})
+
+	test('config.reset publishes config.changed as well', async () => {
+		const frames: CreatorFrame[] = []
+		const runtime = openRuntime((frame) => frames.push(frame))
+		try {
+			await runtime.registry.run(
+				'config.update',
+				{ models: { main: { ...model, inheritFast: false } } },
+				new AbortController().signal,
+			)
+			frames.length = 0
+			await runtime.registry.run(
+				'config.reset',
+				{},
+				new AbortController().signal,
+			)
+			expect(
+				frames.some(
+					(frame) =>
+						frame.type === 'event' &&
+						frame.envelope.event.type === 'config.changed',
+				),
+			).toBe(true)
+		} finally {
+			await runtime.shutdown()
+		}
+	})
+
 	test('a malformed event throws at the publish boundary instead of reaching clients', async () => {
 		const frames: CreatorFrame[] = []
 		const runtime = openRuntime((frame) => frames.push(frame))

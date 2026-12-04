@@ -729,3 +729,47 @@ test('bad-image keeps JSON metadata and corrupts only the encoded image payload'
 	).toEqual(envelope)
 	expect(fetch).toHaveBeenCalledTimes(1)
 })
+
+test('concurrent recordings never interleave rows or present a half-written tail to readers', async () => {
+	// Regression for the cassette-index race: parallel paint lanes append
+	// rows concurrently, and a large row's multi-write append once interleaved
+	// with a sibling's — or landed half-written in a concurrent reuseRecorded
+	// read — corrupting the JSONL with an unparseable truncated line. Every
+	// row must parse and every concurrent reader must see only complete rows.
+	const payload = { padded: 'x'.repeat(64 * 1024) }
+	const fetch = vi.fn(async () => Response.json(payload))
+	const record = createReplayFetch({ mode: 'record', directory, fetch })
+	const url = (index: number) => `${origin}/v1/images/generations?lane=${index}`
+	const lanes = Array.from({ length: 8 }, (_, index) => index)
+	await Promise.all(
+		lanes.map(async (index) => {
+			// Interleave a reuse-style reader into the recording burst: strict
+			// replay over the same directory reads the index while the lanes
+			// are appending to it.
+			const reader = createReplayFetch({ mode: 'replay', directory, fetch })
+			const writes = Promise.all(
+				[0, 1].map(async (copy) => {
+					const response = await record(url(index * 10 + copy), {
+						method: 'POST',
+						body: JSON.stringify(payload),
+					})
+					await response.json()
+				}),
+			)
+			await writes
+			await reader(url(9999), {
+				method: 'POST',
+				body: JSON.stringify(payload),
+			}).catch(() => {})
+		}),
+	)
+	const lines = (await readFile(join(directory, rowFile), 'utf8'))
+		.split('\n')
+		.filter(Boolean)
+	expect(lines.length).toBe(16)
+	for (const line of lines) expect(() => JSON.parse(line)).not.toThrow()
+	// Lane writes are the only certain upstream traffic (16); the interleaved
+	// readers fall through to upstream only when they win the race against
+	// the writers, so their count is timing-dependent and not asserted.
+	expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(16)
+})

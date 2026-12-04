@@ -165,20 +165,47 @@ export function createProduction(
 		): Promise<{ running: boolean; detail?: string } | undefined> {
 			const root = await readBinding(host, workId)
 			if (!root) return undefined
-			if (host.preparations.has(root)) return { running: true }
+			const preparation = host.preparations.get(root)
+			if (preparation) {
+				// A finished preparation object is never evicted from the map —
+				// only failures are — so presence alone cannot mean running:
+				// the preparation outlives its completion for the session's own
+				// reuse, and a done run must report done or the bible banner
+				// （正在整理设定） would never clear while the app lives. The
+				// sentinel must be a macrotask: a resolved-promise sentinel would
+				// always win the race against the one-microtask-later resolution
+				// of even an already-settled running promise's then-chain.
+				const sentinel = Promise.withResolvers<false>()
+				const timer = setTimeout(() => sentinel.resolve(false), 0)
+				const done = await Promise.race([
+					preparation.running.then(
+						() => true,
+						() => true,
+					),
+					sentinel.promise,
+				]).finally(() => clearTimeout(timer))
+				if (!done) return { running: true }
+			}
 			const session = host.sessions.get(workId)
 			if (!session) return undefined
 			// The sessions map stores open-promises; `race` against an
 			// already-resolved sentinel so only a settled session contributes
 			// (microtask ordering: a settled session's continuation is queued
 			// first and wins the race).
+			// The sentinel must be a macrotask, exactly like the preparation
+			// race above: a resolved-promise sentinel always wins against the
+			// one-microtask-later resolution of even an already-settled
+			// session's then-chain, so the probe would never read the
+			// session's persisted preparation state at all (F1).
+			const sentinel = Promise.withResolvers<'opening' | undefined>()
+			const timer = setTimeout(() => sentinel.resolve('opening'), 0)
 			const settled = await Promise.race([
 				session.then(
 					(value) => value.snapshot().preparation,
 					() => undefined,
 				),
-				Promise.resolve('opening' as const),
-			])
+				sentinel.promise,
+			]).finally(() => clearTimeout(timer))
 			if (!settled || settled === 'opening') return undefined
 			if (settled.status === 'running') return { running: true }
 			return { running: false, detail: settled.error?.message }

@@ -77,7 +77,7 @@ export function formatPreflightSummary(result: PreflightResult): string {
 	return parts.join(t('；'))
 }
 
-/** 读取后端预检表并在创作端重连后刷新；`refresh` 供设置页在修改配置后主动重取。 */
+/** 读取后端预检表并在创作端重连、配置变更（config.changed）后刷新；`refresh` 供设置页在修改配置后主动重取。 */
 export function usePreflight(): {
 	preflight: PreflightResult | undefined
 	refresh(): void
@@ -103,9 +103,16 @@ export function usePreflight(): {
 		loadRef.current = load
 		load()
 		const off = window.novelive.on('creator.ready', load)
+		// config.changed 覆盖「设置已修、横幅还停在旧结论」：导入向导与
+		// 制作页在用户去模型设置修完配置后可能仍然挂着（hash 路由返回同一
+		// 实例、多窗口），不订阅就永远显示修复前的角色清单。
+		const offEvent = window.novelive.on('event', (envelope) => {
+			if (envelope.event.type === 'config.changed') load()
+		})
 		return () => {
 			activeRef.current = false
 			off()
+			offEvent()
 		}
 	}, [])
 

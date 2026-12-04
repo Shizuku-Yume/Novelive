@@ -105,6 +105,18 @@ export const chatJobEvent = compile(chatJobEventSchema)
  * `done` marks the action's terminal frame (success, failure or cancel):
  * surfaces use it to re-fetch persisted results the moment they exist.
  */
+
+// 模型/服务商配置变化（config.update/reset 落盘后广播）：事件不携带配置
+// 本身——预检表按活的配置现算，事件只是「重读一次」的信号，与
+// library.changed 同一合同。挂载中的预检横幅（导入向导、制作页）据此刷新，
+// 不会停留在配置修复之前的旧结论上。
+export const configChangedEventSchema = obj({
+	type: lit('config.changed'),
+	payload: obj({}),
+})
+export type ConfigChangedEvent = Static<typeof configChangedEventSchema>
+const configChangedEvent = compile(configChangedEventSchema)
+
 export const actionProgressEventSchema = obj({
 	type: lit('action.progress'),
 	payload: obj({
@@ -169,6 +181,7 @@ export const eventSchemas = {
 	'production.chapterRecord': productionChapterRecordEventSchema,
 	'import.progress': importProgressEventSchema,
 	'library.changed': libraryChangedEventSchema,
+	'config.changed': configChangedEventSchema,
 	'usage.recorded': usageRecordedEventSchema,
 } as const satisfies Record<string, Schema>
 
@@ -185,6 +198,7 @@ const validators = {
 	'production.chapterRecord': productionChapterRecordEvent,
 	'import.progress': importProgressEvent,
 	'library.changed': libraryChangedEvent,
+	'config.changed': configChangedEvent,
 	'usage.recorded': usageRecordedEvent,
 } as const
 

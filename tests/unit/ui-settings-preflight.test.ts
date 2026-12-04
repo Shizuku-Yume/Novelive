@@ -682,3 +682,115 @@ describe('RolesTab 顶部告警（CFG-3）', () => {
 		await view.unmount()
 	})
 })
+
+describe('usePreflight 的 config.changed 刷新（polish2612 gate）', () => {
+	// 桥接存根：config.preflight 按序返回多张表，on 记录 event 订阅以便
+	// 测试手动派发 config.changed / 无关事件。
+	function installEventBridge(results: PreflightResult[]) {
+		const queue = [...results]
+		const handlers: ((envelope: {
+			event: { type: string; payload: unknown }
+		}) => void)[] = []
+		let calls = 0
+		Object.defineProperty(window, 'novelive', {
+			value: {
+				call(command: string) {
+					if (command !== 'config.preflight')
+						return { promise: Promise.reject(new Error(command)), cancel() {} }
+					calls++
+					const result = queue.length > 1 ? queue.shift() : queue[0]
+					return { promise: Promise.resolve(result), cancel() {} }
+				},
+				on(event: string, handler: never) {
+					if (event !== 'event') return () => {}
+					handlers.push(handler)
+					// 真实退订：把回调从派发清单里移除——usePreflight 的清理
+					// 依赖它，卸载后残留的订阅是「组件已死仍在刷新」的来源。
+					return () => {
+						const index = handlers.indexOf(handler)
+						if (index >= 0) handlers.splice(index, 1)
+					}
+				},
+			},
+			configurable: true,
+		})
+		return {
+			handlers,
+			calls: () => calls,
+			emit(type: string) {
+				for (const handler of handlers)
+					handler({
+						event: { type, payload: {} },
+					})
+			},
+		}
+	}
+
+	const broken: PreflightResult = {
+		ok: false,
+		roles: [
+			preflightRow({
+				role: 'writer',
+				slot: 'writing',
+				source: 'unassigned',
+				problems: [
+					{ problem: 'missing_model', role: 'writer', slot: 'writing' },
+				],
+			}),
+		],
+	}
+	const healthy: PreflightResult = {
+		ok: true,
+		roles: [preflightRow({ role: 'writer', slot: 'writing' })],
+	}
+
+	async function mountNotice() {
+		const { ModelPreflightNotice } = await import(
+			'../../packages/ui/src/components/ModelPreflightNotice'
+		)
+		return mount(h(MemoryRouter, null, h(ModelPreflightNotice, null)))
+	}
+
+	test('挂载中的横幅在 config.changed 后重取预检表并消失', async () => {
+		// 维护者路径：导入向导挂着横幅，用户去模型设置修完配置返回，
+		// 同一个向导实例必须反映修复后的真值而不是停在旧警告上。
+		const bridge = installEventBridge([broken, healthy])
+		const view = await mountNotice()
+		await act(async () => {
+			await Promise.resolve()
+		})
+		expect(view.host.textContent).toContain('以下模型角色无法运行')
+		expect(bridge.calls()).toBe(1)
+		await act(async () => {
+			bridge.emit('config.changed')
+			await Promise.resolve()
+		})
+		expect(bridge.calls()).toBe(2)
+		expect(view.host.textContent ?? '').not.toContain('以下模型角色无法运行')
+		await view.unmount()
+	})
+
+	test('无关事件不触发重取；卸载后事件不再写入状态', async () => {
+		const bridge = installEventBridge([broken, healthy])
+		const view = await mountNotice()
+		await act(async () => {
+			await Promise.resolve()
+		})
+		expect(bridge.calls()).toBe(1)
+		await act(async () => {
+			bridge.emit('library.changed')
+			await Promise.resolve()
+		})
+		expect(bridge.calls()).toBe(1)
+		await view.unmount()
+		// 卸载时 usePreflight 的清理必须真正退订：事件处理器清单清空，
+		// 再派发 config.changed 没有订阅者可触发——退订是 noop 的旧存根
+		// 下残留的 handler 仍会重取预检表（calls 变 2），这里钉死真实语义。
+		expect(bridge.handlers).toHaveLength(0)
+		await act(async () => {
+			bridge.emit('config.changed')
+			await Promise.resolve()
+		})
+		expect(bridge.calls()).toBe(1)
+	})
+})

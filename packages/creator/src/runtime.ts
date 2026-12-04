@@ -879,14 +879,28 @@ export function createCreatorRuntime(
 		}
 	})
 	registerChat(registry, getChat)
+	// 配置落盘后广播 config.changed：挂载中的预检横幅（导入向导、制作页）
+	// 按事件重读 config.preflight，不会停留在配置修复之前的旧结论上；
+	// 事件不携带配置本身，与 library.changed 同一「重读一次」合同。
+	function publishConfigChanged() {
+		publish({
+			scope: 'app',
+			scopeId: 'config',
+			seq: 0,
+			at: new Date().toISOString(),
+			event: { type: 'config.changed', payload: {} },
+		})
+	}
 	registry.register('config.update', async (patch) => {
 		const value = await config.update(patch)
 		await (await production)?.refreshSettings()
+		publishConfigChanged()
 		return value
 	})
 	registry.register('config.reset', async () => {
 		const value = await config.reset()
 		await (await production)?.refreshSettings()
+		publishConfigChanged()
 		return value
 	})
 	registry.register(

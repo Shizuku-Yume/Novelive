@@ -222,7 +222,7 @@ function modeFromEnvironment() {
 	throw new Error('Invalid NL_REPLAY mode')
 }
 
-async function readCassetteRows(index: string) {
+async function readCassetteRowsRaw(index: string) {
 	const text = await readFile(index, 'utf8').catch((error) => {
 		if (!isFsError(error, 'ENOENT')) throw error
 		return ''
@@ -239,6 +239,35 @@ async function readCassetteRows(index: string) {
 				throw new Error('Invalid cassette entry')
 			return row
 		})
+}
+
+/**
+ * Cassette index appends serialize per file across the whole process:
+ * concurrent recordings (image candidates paint in parallel lanes, and a
+ * project can carry several replay-fetch instances over one directory)
+ * otherwise interleave their multi-write large rows and every concurrent
+ * reader parses a truncated line. Reads key off the same chain — a read
+ * queued behind in-flight appends never sees a half-written tail.
+ */
+const cassetteFileChains = new Map<string, Promise<void>>()
+function enqueueCassetteFileOp<T>(
+	file: string,
+	op: () => Promise<T>,
+): Promise<T> {
+	const prior = cassetteFileChains.get(file) ?? Promise.resolve()
+	const result = prior.then(op, op)
+	cassetteFileChains.set(
+		file,
+		result.then(
+			() => undefined,
+			() => undefined,
+		),
+	)
+	return result
+}
+
+function readCassetteRows(index: string) {
+	return enqueueCassetteFileOp(index, () => readCassetteRowsRaw(index))
 }
 
 async function readCassetteBody(
@@ -441,7 +470,9 @@ function replayFetch(
 			case: options.case ?? '',
 			tags: options.tags ?? [],
 		}
-		await appendFile(index, `${JSON.stringify(row)}\n`)
+		await enqueueCassetteFileOp(index, () =>
+			appendFile(index, `${JSON.stringify(row)}\n`),
+		)
 	}
 
 	const dispatch: typeof fetch = async (input, init) => {

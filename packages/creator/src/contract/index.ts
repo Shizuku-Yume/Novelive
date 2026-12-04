@@ -33,6 +33,7 @@ import {
 	chapterChangedEventSchema,
 	chatJobEventSchema,
 	chatMessageEventSchema,
+	configChangedEventSchema,
 	importProgressEventSchema,
 	libraryChangedEventSchema,
 	usageRecordedEventSchema,
@@ -125,6 +126,7 @@ const envelope = obj({
 		bibleChangedEventSchema,
 		importProgressEventSchema,
 		libraryChangedEventSchema,
+		configChangedEventSchema,
 		usageRecordedEventSchema,
 	]),
 })

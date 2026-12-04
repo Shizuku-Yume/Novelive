@@ -243,9 +243,12 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 
 			const lineInput = page.getByRole('textbox', { name: '文本', exact: true })
 			await lineInput.fill(v1Line)
-			await page.getByRole('button', { name: '保存当前句' }).first().click()
+			await page
+				.getByRole('button', { name: '保存', exact: true })
+				.first()
+				.click()
 			await expect(
-				page.getByRole('button', { name: '保存当前句' }),
+				page.getByRole('button', { name: '保存', exact: true }),
 			).toHaveCount(0)
 
 			await page.reload()
@@ -373,9 +376,12 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 			const lineInput = page.getByRole('textbox', { name: '文本', exact: true })
 			await expect(lineInput).toHaveValue(v1Line)
 			await lineInput.fill(v2Line)
-			await page.getByRole('button', { name: '保存当前句' }).first().click()
+			await page
+				.getByRole('button', { name: '保存', exact: true })
+				.first()
+				.click()
 			await expect(
-				page.getByRole('button', { name: '保存当前句' }),
+				page.getByRole('button', { name: '保存', exact: true }),
 			).toHaveCount(0)
 
 			await page
@@ -483,7 +489,7 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 		).toBeVisible()
 		await reader.page.getByRole('button', { name: '导入为工程' }).click()
 		await expect(
-			reader.page.getByText('已导入为新工程，可以在书库中编辑。'),
+			reader.page.getByText('已导入为新工程，可以在我的工程中编辑。'),
 		).toBeVisible()
 		await reader.page.keyboard.press('Escape')
 

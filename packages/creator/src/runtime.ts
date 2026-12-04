@@ -25,6 +25,7 @@ import {
 } from './events/work-events'
 import { isFsError } from './fs-error'
 import { catalogBilling } from './models/catalog/billing'
+import { parseBinding } from './project/binding'
 import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
@@ -209,7 +210,11 @@ export function createCreatorRuntime(
 		])
 		let directory: string
 		try {
-			directory = await readFile(join(dataDir, 'projects', workId), 'utf8')
+			// 绑定文件的第二行是作品名（project/binding.ts 的格式注释）：
+			// 只有第一行是工程目录，整文件内容直接当路径会把标题折进路径里。
+			directory = parseBinding(
+				await readFile(join(dataDir, 'projects', workId), 'utf8'),
+			).directory
 		} catch (error) {
 			if (!isFsError(error, 'ENOENT')) throw error
 			throw { code: 'not_found', message: '工程中找不到这部作品' }

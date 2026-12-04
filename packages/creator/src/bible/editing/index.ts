@@ -10,6 +10,7 @@ import {
 } from '../../editor/history/storage'
 import { isFsError } from '../../fs-error'
 import { Project } from '../../project'
+import { parseBinding } from '../../project/binding'
 import { SourceIndex } from '../../source-index'
 import { type Bible, readCommittedBible } from '../../synthesis/patch'
 import { prepareStaleness } from '../staleness'
@@ -36,7 +37,11 @@ export function bibleRevision(bible: Bible): string {
 export async function openBibleProject(dataDir: string, workId: string) {
 	let directory: string
 	try {
-		directory = await readFile(join(dataDir, 'projects', workId), 'utf8')
+		// 绑定文件第二行是作品名（project/library.ts 的格式注释）——只有
+		// 第一行是工程目录；整文件内容当路径会把标题折进路径。
+		directory = parseBinding(
+			await readFile(join(dataDir, 'projects', workId), 'utf8'),
+		).directory
 	} catch (error) {
 		// 绑定不存在（从书库移除、卷合并丢弃）是作品级 not_found，
 		// 与 openEditorWork 一致；裸 ENOENT 漏到 UI 无法本地化。

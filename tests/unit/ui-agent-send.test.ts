@@ -6,7 +6,9 @@ import {
 	attachmentSizeCap,
 	base64Encode,
 	branchPath,
+	headWithin,
 	mergeMessage,
+	siblingsOf,
 } from '../../packages/ui/src/panels/agent/session'
 
 /*
@@ -230,5 +232,48 @@ describe('optimistic send reconcile', () => {
 				},
 			)
 		})
+	})
+})
+
+describe('branch navigation helpers', () => {
+	// 分支导航（AG-1 rework 后保留的用户旅程）：siblingsOf 决定「分支」
+	// 导航是否渲染（>1 条兄弟才出现），headWithin 决定切换后落在哪条
+	// 末端——切到某条兄弟时必须落在包含它的最新末端，否则面板什么也
+	// 不显示。
+	it('finds sibling messages sharing one parent and excludes other branches', () => {
+		const entries = [
+			message('u1', null, 'user'),
+			message('a1', 'u1', 'assistant'),
+			message('a2', 'u1', 'assistant'),
+			message('u1b', null, 'user'),
+			message('a1b', 'u1b', 'assistant'),
+		]
+		const siblings = siblingsOf(entries, entries[1])
+		expect(siblings.map((entry) => entry.id)).toEqual(['a1', 'a2'])
+		// 只有一条兄弟（自己）时导航不渲染——首轮分支各自的链内消息都是独子。
+		expect(siblingsOf(entries, entries[4]).map((entry) => entry.id)).toEqual([
+			'a1b',
+		])
+		expect(siblingsOf(entries, entries[0]).map((entry) => entry.id)).toEqual([
+			'u1',
+			'u1b',
+		])
+	})
+
+	it('headWithin lands on the most recent head containing the sibling', () => {
+		const entries = [
+			message('u1', null, 'user'),
+			message('a1', 'u1', 'assistant'),
+			message('u2', 'a1', 'user'),
+			message('a2deep', 'u2', 'assistant'),
+			message('a2', 'u1', 'assistant'),
+		]
+		const snap = snapshot(entries, 'a2deep')
+		// a1 在 a2deep 这条更深的末端链上：切回 a1 落在 a2deep，而不是 a1 本身。
+		expect(headWithin(snap, 'a1')).toBe('a2deep')
+		// a2 自己是末端：headWithin 找到的就是它。
+		expect(headWithin(snap, 'a2')).toBe('a2')
+		// headIds 里没有任何链包含目标时兜底落在目标本身（不丢消息）。
+		expect(headWithin({ ...snap, headIds: ['a2deep'] }, 'a2')).toBe('a2')
 	})
 })

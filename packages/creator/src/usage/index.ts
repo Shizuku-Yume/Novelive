@@ -9,6 +9,7 @@ import type { CommandInput, CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
 import { isFsError } from '../fs-error'
 import { Project } from '../project'
+import { parseBinding } from '../project/binding'
 import {
 	textUsageSlots,
 	type UsageSlot,
@@ -221,7 +222,11 @@ export async function listUsage(
 	const directories = new Set<string>()
 	for (const name of names) {
 		try {
-			const directory = await readFile(join(dataDir, 'projects', name), 'utf8')
+			// 绑定文件第二行是作品名（project/library.ts 的格式注释）——
+			// 只有第一行是工程目录；整文件内容当路径会把标题折进路径。
+			const directory = parseBinding(
+				await readFile(join(dataDir, 'projects', name), 'utf8'),
+			).directory
 			if (directories.has(directory)) continue
 			const history = await projectUsage(directory, filter)
 			directories.add(directory)
@@ -443,8 +448,10 @@ export async function workSpend(
  */
 async function findProjectDirectory(dataDir: string, workId: string) {
 	try {
-		const target = await readFile(join(dataDir, 'projects', workId), 'utf8')
-		return target
+		// 同 listUsage：绑定第二行是作品名，只有第一行是工程目录。
+		return parseBinding(
+			await readFile(join(dataDir, 'projects', workId), 'utf8'),
+		).directory
 	} catch (error) {
 		if (isFsError(error, 'ENOENT')) return undefined
 		throw error

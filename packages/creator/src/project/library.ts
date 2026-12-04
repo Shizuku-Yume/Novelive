@@ -12,7 +12,7 @@ import { projectFiles } from '@novelive/format/model'
 import { isFsError } from '../fs-error'
 import { isImportReviewPending } from '../import/wizard'
 import { existing } from '../synthesis/patch'
-import { formatBinding, parseBinding } from './binding-file'
+import { formatBinding, parseBinding } from './binding'
 import { Project } from './index'
 import { chapterStates, isChapterPublished } from './publication'
 
@@ -46,6 +46,11 @@ export type LibraryUnreadableEntry = {
 		| 'unreadable'
 	message: string
 }
+
+// 绑定格式的权威定义在 ./binding（零依赖叶子模块，usage/编辑器会话路径
+// 直接引用，避免把导入向导依赖图拖进每一条绑定读取）；这里再导出以
+// 保持既有 import 路径不变。
+export { formatBinding, parseBinding }
 
 async function readBinding(dataDir: string, workId: string) {
 	const content = await existing(() =>

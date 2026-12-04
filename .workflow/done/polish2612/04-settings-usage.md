@@ -157,3 +157,66 @@ projection models a working setup).
   check-pnpm-check.txt. Note: bare `pnpm check` without NL_REPLAY additionally fails m3-upscale by
   design (its beforeAll asserts NL_REPLAY==='strict').
 - Screenshots: evidence/task04/settings-*.png (4), welcome-*.png (7), usage-*.png (2) — all present.
+
+### Rework round 1
+
+Both rework findings fixed by a dedicated fix worker, reviewed PASS by a read-only reviewer;
+evidence in `evidence/task04/rework-*.log`.
+
+**04-A — m4-gate W1 invalid_config / 开始制作 strict-mode violation (blocking, closed).**
+Root-cause probe **disproved the gate's hypothesis**: a legacy-only config (fast/main/writing/
+visual/image slots, no providers/assignments) resolves and genuinely starts production — the new
+regression test `tests/integration/m4-legacy-role-fallback.test.ts` proves `production.start` with
+that config resolves the organizer role to the legacy fast slot and the first preview unit reaches
+the wire carrying the legacy fast model id. The real defects were two: (1) the dead-end failure
+toast — when the start genuinely failed with `invalid_config` (the m4-gate W1 path drives the
+wizard through fixture steps whose book is later deleted, so the failure is real), the toast copy
+told the creator to go start manually on the production page, which fails identically forever, and
+its text starting with 开始制作失败 collided with the `getByRole('button', { name: '开始制作' })`
+selector producing the strict-mode violation. Fixed in `ImportPage.tsx`: an `invalid_config`
+failure now raises a **persistent action toast** (Toast.tsx learned action-carrying toasts never
+auto-dismiss, and same-text persistent toasts dedupe instead of stacking) with a 前往模型设置
+action deep-linking `/settings/models?tab=roles` — the same target as the preflight notice; other
+failures keep the manual-start copy. (2) the stale fixture filename in `tests/e2e/m4-gate.spec.ts`:
+the W1 legacy import used `legacy.md`, but the import contract only accepts `.txt`/`.epub`/`.pdf`;
+renamed to `legacy.txt` — this was the actual source of the start-failure the test surfaced, not a
+config regression. Regression coverage: `tests/integration/m4-legacy-role-fallback.test.ts` +
+`tests/e2e/m4-gate.spec.ts` W1 green + a toast-probe e2e run proving the persistent action toast.
+
+**04-B — usage page raw projectId for unreadable entries (minor, closed).** `UsagePage.tsx` no
+longer prints raw binding ids as row labels: rows show the remembered work title (or localized
+无法读取的工程 when absent), the localized reason, the binding's directory (`~/`-shortened) as the
+locating cue, and only a shortened 8-char id as a diagnostic hint — consistent with the page's
+other rows per the task05 humanize handoff. Doing so exposed and fixed a real backend bug in the
+same pass: `usage/index.ts` `listUsage` read each `projects/<id>` binding file whole as the
+directory, but `remember` writes two lines (directory + title), so the newline poisoned the path
+and **every titled project was falsely reported moved**. The binding is now parsed line-wise
+(format matches the library's; parsed inline rather than importing `parseBinding` because the
+library dependency chain loops back through the import wizard into the agent kernel), and
+`usage/contract.ts` carries optional `title`/`directory` on `unreadableProjects` rows. Tests:
+`tests/unit/m4-usage-staleness.test.ts` (titled binding no longer false-moved; titled-but-gone
+binding carries title+directory) and `tests/e2e/m4-usage.spec.ts` updated to the humanized rows
+( assertions strengthened, not weakened — they now pin the humanized shape).
+
+**Checks** (receipts `evidence/task04/rework-*.log`):
+- Fix-worker's `NL_REPLAY=strict pnpm check` run before handoff: 159 test files passed,
+  2077 passed / 2 skipped (of 2079); lint exit 0 (25 pre-existing warnings / 2 infos in other
+  slices' files, unchanged baseline).
+- `tests/e2e/m4-gate.spec.ts -g W1` headless xvfb: 1 passed (rework-w1-final.log, 9.2 s).
+- `tests/e2e/m4-usage.spec.ts` headless xvfb: 1 passed (rework-m4-usage.log, 13.6 s).
+- Toast-probe e2e: 1 passed (rework-toast-probe.log); screenshot evidence
+  `rework-wizard-config-toast.png` shows the persistent 前往模型设置 action toast.
+- Regression sweep: m4-import-join 1/1, m0-settings+ui-shell 8/8, m1b-wizard 3/3 — all green.
+- Post-merge results (landing worker, after merging polish2612/integration into this branch —
+  one conflict in usage/index.ts resolved keeping both intents: integration's zero-dependency
+  `project/binding.ts` `parseBinding` is the canonical parser — task 03's binding reader module
+  is dependency-free so the cycle my inline-parse comment feared does not exist — and this
+  rework's title/directory-carrying unreadable rows ride on the same parse):
+  `NL_REPLAY=strict pnpm check` — 159/160 files, 2077 passed / 2 skipped; the single failing
+  file `tests/integration/m4-series-production.test.ts` (3 tests: sequel painter key visual,
+  failing regeneration batch, production.stop abort) is flaky under full-suite parallel load —
+  standalone rerun passes 21/21 twice consecutively (landing-series-standalone-rerun.log);
+  failure signatures match the pre-existing baseline breakage documented in round 0
+  (confirm-visual gate machinery owned by task 01; no overlap with this task's diff).
+  `pnpm build` exit 0; post-merge e2e headless xvfb: `m4-gate.spec.ts -g "W1 five formats"`
+  1 passed (17.4 s, landing-w1.log), `m4-usage.spec.ts` 1 passed (23.8 s, landing-m4-usage.log).

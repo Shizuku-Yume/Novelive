@@ -25,7 +25,7 @@ import {
 } from './events/work-events'
 import { isFsError } from './fs-error'
 import { catalogBilling } from './models/catalog/billing'
-import { parseBinding } from './project/binding-file'
+import { parseBinding } from './project/binding'
 import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
@@ -210,9 +210,8 @@ export function createCreatorRuntime(
 		])
 		let directory: string
 		try {
-			// 绑定第一行是工程目录（可选第二行作品名，parseBinding 已剥离）——
-			// 带标题的绑定（导入为工程写入的就是这种）整文件读出会把
-			// 「目录\n标题」当成路径。
+			// 绑定文件的第二行是作品名（project/binding.ts 的格式注释）：
+			// 只有第一行是工程目录，整文件内容直接当路径会把标题折进路径里。
 			directory = parseBinding(
 				await readFile(join(dataDir, 'projects', workId), 'utf8'),
 			).directory

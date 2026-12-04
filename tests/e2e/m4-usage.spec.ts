@@ -345,8 +345,16 @@ test('M4 usage and stale assets', async () => {
 					a.projectId.localeCompare(b.projectId),
 				),
 			).toEqual([
-				{ projectId: 'broken', reason: 'moved' },
-				{ projectId: 'broken-too', reason: 'moved' },
+				{
+					projectId: 'broken',
+					reason: 'moved',
+					directory: join(root, 'missing'),
+				},
+				{
+					projectId: 'broken-too',
+					reason: 'moved',
+					directory: join(root, 'missing-too'),
+				},
 			])
 			await page.reload()
 			// 警示横幅：人话条目（一部作品无法读取 + 本地化原因），
@@ -367,12 +375,18 @@ test('M4 usage and stale assets', async () => {
 			await expect(detailsToggle).toHaveAttribute('aria-expanded', 'false')
 			await detailsToggle.click()
 			await expect(detailsToggle).toHaveAttribute('aria-expanded', 'true')
-			// 两个 broken 绑定的原始行都留在「详细信息」里
+			// 两条 broken 绑定的人话行留在「详细信息」里：没有标题的绑定
+			// 标签是本地化的「无法读取的工程」，原始 id 只以短格式作排查线索，
+			// 绝不当行标签。
 			await expect(
-				warning.getByText(/^broken · 项目已移动或删除$/),
+				warning.getByText(
+					/^无法读取的工程 · 项目已移动或删除 · .*missing · 标识 broken$/,
+				),
 			).toBeVisible()
 			await expect(
-				warning.getByText(/^broken-too · 项目已移动或删除$/),
+				warning.getByText(
+					/^无法读取的工程 · 项目已移动或删除 · .*missing-too · 标识 broken-t$/,
+				),
 			).toBeVisible()
 			await expect(
 				page.getByRole('region', { name: '按模型汇总' }),

@@ -151,7 +151,10 @@ test('M3 custom marks render an accepted per-glyph mark and a run mark in previe
 			await page.keyboard.insertText(
 				': {glow}萤火{/glow}{unsafe}照亮了{/unsafe}{wave}夜空{/wave}。 #0001',
 			)
-			const save = page.getByRole('button', { name: '保存当前句' })
+			// 批次保存（ED-3）：编辑先留在草稿里，经工具栏「保存」一次原子落盘——
+			// 与旧的逐句「保存当前句」断言同义：保存成功后整个草稿操作区
+			// （未保存/放弃/保存）一起消失，修改不再待存。
+			const save = page.getByRole('button', { name: '保存', exact: true })
 			await expect(save).toBeEnabled()
 			await save.click()
 			await expect(save).toHaveCount(0)
@@ -190,7 +193,16 @@ test('M3 custom marks render an accepted per-glyph mark and a run mark in previe
 			const fits = await large.evaluate((element) => {
 				const glyph = element.getBoundingClientRect()
 				const clip = element.closest('.nl-text-window')?.getBoundingClientRect()
-				return !!clip && clip.top <= glyph.top && clip.bottom >= glyph.bottom
+				// 字形渲染盒与窗口裁剪盒经不同的浮点路径算出，同一视觉边界
+				// 可差出零点零几个像素——断言的是「大字不被裁剪」。两边都取整到
+				// 百分之一像素再严格比较：既消掉浮点噪声，又不给任何方向留
+				// 单向容差（真正的裁剪差出的是几十像素，两位小数无碍）。
+				if (!clip) return false
+				const clipTop = Math.round(clip.top * 100) / 100
+				const clipBottom = Math.round(clip.bottom * 100) / 100
+				const glyphTop = Math.round(glyph.top * 100) / 100
+				const glyphBottom = Math.round(glyph.bottom * 100) / 100
+				return clipTop <= glyphTop && clipBottom >= glyphBottom
 			})
 			expect
 				.soft(fits, 'enlarged glyph is inside the visible text window')

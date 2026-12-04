@@ -46,19 +46,12 @@ export type LibraryUnreadableEntry = {
 	message: string
 }
 
-/**
- * 绑定文件格式：一行目录，可选第二行作品名（remember 时写入）。
- * 书库的 unreadable 行拿它当标题——文件夹读不到时创作者仍能认出是哪部
- * 作品。老绑定只有一行目录，按没有标题读，绝不因格式升级拒绝旧文件。
- */
-export function parseBinding(content: string) {
-	const lines = content.split('\n')
-	return { directory: lines[0], title: lines[1] || undefined }
-}
+// 绑定格式的权威定义在 ./binding（零依赖叶子模块，usage/编辑器会话路径
+// 直接引用，避免把导入向导依赖图拖进每一条绑定读取）；这里再导出以
+// 保持既有 import 路径不变。
+import { formatBinding, parseBinding } from './binding'
 
-export function formatBinding(directory: string, title?: string) {
-	return title ? `${directory}\n${title}` : directory
-}
+export { formatBinding, parseBinding }
 
 async function readBinding(dataDir: string, workId: string) {
 	const content = await existing(() =>

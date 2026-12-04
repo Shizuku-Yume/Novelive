@@ -744,7 +744,7 @@ test('agent drawer captures matched-viewport parity evidence', async () => {
 						const base = { generation, requestId: data.requestId }
 						const respond = (result: unknown) =>
 							port1.postMessage({ ...base, type: 'result', result })
-						const input = data.payload as Record<string, string>
+						const input = data.payload as { headId?: string }
 						switch (data.command) {
 							case 'production.get':
 								respond({
@@ -760,6 +760,9 @@ test('agent drawer captures matched-viewport parity evidence', async () => {
 									...fixture.keeper,
 									headId: input.headId ?? fixture.keeper.headId,
 								})
+								break
+							case 'chat.jobs':
+								respond({ jobs: [] })
 								break
 							default:
 								port1.postMessage({
@@ -781,10 +784,29 @@ test('agent drawer captures matched-viewport parity evidence', async () => {
 			await page.keyboard.press('Control+J')
 			const panel = page.getByRole('complementary', { name: 'Novelive Agent' })
 			await expect(panel).toBeVisible()
-			await panel
-				.getByRole('navigation', { name: '分支' })
-				.getByRole('button', { name: '上一个分支' })
-				.click()
+			// 分支导航旅程（基线行为，与 rework 前一致）：fixture 的两条首轮
+			// 分支 u1/u1b 都是没有父行的根消息——siblingsOf 按 parentId 相等
+			// 归组，null === null，二者互为兄弟，「分支」导航直接渲染在 u1b 上。
+			// 原断言原样保留：点「上一个分支」切到 a1 所在的第一条分支。
+			const rootBranches = panel.getByRole('navigation', { name: '分支' })
+			await expect(rootBranches).toHaveCount(1)
+			await expect(rootBranches).toContainText('2/2')
+			await rootBranches.getByRole('button', { name: '上一个分支' }).click()
+			// 切分支真实生效：u1b 链离开视野，第一条分支 a1 的答复回来。
+			await expect(panel.getByText('守塔人的年龄统一成六十岁')).toHaveCount(0)
+			await expect(panel.getByText('第二章误写成六十岁')).toBeVisible()
+			// 键盘可达性扩展：分支切换按钮可聚焦、可按 Enter 触发。现在在
+			// 第一条分支（u1 是兄弟中的第一条），「下一个分支」可用——按
+			// Enter 切回 u1b 所在的第二条分支，再切回来继续工具调用断言。
+			const forward = rootBranches.getByRole('button', { name: '下一个分支' })
+			await expect(forward).toBeEnabled()
+			await forward.focus()
+			await expect(forward).toBeFocused()
+			await page.keyboard.press('Enter')
+			await expect(panel.getByText('第二章误写成六十岁')).toHaveCount(0)
+			await expect(panel.getByText('守塔人的年龄统一成六十岁')).toBeVisible()
+			await rootBranches.getByRole('button', { name: '上一个分支' }).click()
+			await expect(panel.getByText('第二章误写成六十岁')).toBeVisible()
 			await panel.getByRole('button', { name: /读取设定条目/ }).click()
 			await panel.getByRole('button', { name: '详细信息' }).first().click()
 			await expect(panel.getByText('"field": "年龄"')).toBeVisible()

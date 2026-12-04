@@ -397,7 +397,7 @@ try {
 		.getByRole('textbox', { name: '剧本文本' })
 		.fill(beforeImage.replace('桥下很安静', '桥下依然很安静'))
 	await page.getByRole('textbox', { name: '剧本文本' }).press('Control+Home')
-	await page.getByRole('button', { name: '保存当前句', exact: true }).click()
+	await page.getByRole('button', { name: '保存', exact: true }).click()
 	await expect(
 		page.getByRole('button', { name: '撤销', exact: true }),
 	).toBeEnabled()
@@ -491,9 +491,9 @@ try {
 	await page.keyboard.insertText('{ruby はし}')
 	await reopenedScript.press('ArrowRight')
 	await page.keyboard.insertText('{/ruby}')
-	await page.getByRole('button', { name: '保存当前句', exact: true }).click()
+	await page.getByRole('button', { name: '保存', exact: true }).click()
 	await expect(
-		page.getByRole('button', { name: '保存当前句', exact: true }),
+		page.getByRole('button', { name: '保存', exact: true }),
 	).toHaveCount(0)
 	await page.getByRole('button', { name: '从当前句预览' }).click()
 	const rubyReading = page.locator('.nl-text-display ruby rt').first()

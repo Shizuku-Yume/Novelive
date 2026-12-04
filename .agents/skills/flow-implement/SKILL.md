@@ -24,6 +24,7 @@ Make the smallest clear change across code, callers, tests, and docs (CONVENTION
 
 - Run `Check` and record `Check after:` as the Check's own result in `## Progress`, receipts under the Evidence directory (never a temp path), plus one real user, CLI, or service run. If the user waives it, record `Check waived: <reason; who; date>`. When the change alters visible UI, also save screenshots of the changed screens — each tagged with the flow step — to the Evidence directory; `flow-verify` hands them to `design-advisor` (CONVENTIONS §3). Two failed attempts at the same `Check`: stop and replan (CONVENTIONS §3). A check failure counts as pre-existing only when reproduced on a clean checkout of the merge-base, not the task HEAD — record the command and the receipt (CONVENTIONS §6).
 - If the change affects them, update relevant lines in `specs/`, `glossary.md`, `standards.md`, or `technical-debt.md`. Log costly-to-reverse choices in `.workflow/decisions.md`.
+- Before review, check what this task's runs left behind in the system temp directory, the home directory, and the repo root; fix the test or script that leaked it and delete what this project created (CONVENTIONS §8).
 
 ## 4. Review
 

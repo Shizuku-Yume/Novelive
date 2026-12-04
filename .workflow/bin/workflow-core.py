@@ -32,7 +32,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "2.13.0"
+VERSION = "2.13.1"
 KNOWN_FIELDS = {
     "task", "effort", "task type", "base commit", "base branch", "delivers", "blocked by",
     "files", "read first", "check", "covers", "question", "time box", "priority",
@@ -1032,24 +1032,16 @@ class Validator(object):
         return self.meta[path].line.get(key, 1)
 
     def run(self):
+        # An absent tasks/ is a normal state (git drops empty directories and
+        # `task archive` removes emptied ones), so only .workflow itself is required.
         if self.staged:
             ready, out = git_result(self.root, "ls-files", "--cached", "--", ".workflow")
-            if not ready or not out.strip():
-                if not os.path.isdir(self.wf):
-                    self.issue("ERROR", self.wf, 1, "missing .workflow directory", "Run: workflow init")
-                    return
-            ready, out = git_result(self.root, "ls-files", "--cached", "--", ".workflow/tasks")
-            if not ready or not out.strip():
-                if not os.path.isdir(os.path.join(self.wf, "tasks")):
-                    self.issue("WARNING", os.path.join(self.wf, "tasks"), 1,
-                               "tasks directory is missing", "Run: workflow init")
-        else:
-            if not os.path.isdir(self.wf):
+            if (not ready or not out.strip()) and not os.path.isdir(self.wf):
                 self.issue("ERROR", self.wf, 1, "missing .workflow directory", "Run: workflow init")
                 return
-            if not os.path.isdir(os.path.join(self.wf, "tasks")):
-                self.issue("WARNING", os.path.join(self.wf, "tasks"), 1,
-                           "tasks directory is missing", "Run: workflow init")
+        elif not os.path.isdir(self.wf):
+            self.issue("ERROR", self.wf, 1, "missing .workflow directory", "Run: workflow init")
+            return
         if self.staged and self.docs_mode == "local":
             self.check_staged_litter()
         self.collect()
@@ -3281,7 +3273,7 @@ def cmd_next(args):
             sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
         else:
             extra = "".join(text_sections(state, opts))
-            sys.stdout.write(header + extra + "No tasks found (tasks directory is missing).\n")
+            sys.stdout.write(header + extra + "No tasks found.\n")
         return 0
 
     ready = state["ready"]

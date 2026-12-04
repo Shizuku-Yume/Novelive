@@ -44,4 +44,4 @@ Write `.workflow/done/<effort>/closeout.md`. On a reopened effort, append a `## 
 <open technical-debt.md items or follow-up tasks, or None>
 ```
 
-Set `**Status:** done` in the spec, run `.workflow/bin/workflow validate`, commit `closeout.md` together with the spec, and land, including the integration branch if the effort has one (CONVENTIONS §7). Anything `Delivers` shipped but never wired up is a follow-up under Remaining debt.
+Set `**Status:** done` in the spec, run `.workflow/bin/workflow validate`, commit `closeout.md` together with the spec, and land, including the integration branch if the effort has one (CONVENTIONS §7). Anything `Delivers` shipped but never wired up is a follow-up under Remaining debt. Last, remove the effort's merged worktrees and branches and sweep what its runs left in the system temp directory and the home directory (CONVENTIONS §8).

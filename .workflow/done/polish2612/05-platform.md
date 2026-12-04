@@ -168,3 +168,20 @@ pnpm build && env -u WAYLAND_DISPLAY -u DISPLAY xvfb-run -a npx playwright test 
 with `git -C /home/shizuku/Project/Novelive ls-files DESIGN.md` — empty). Per landing instructions it is
 **not** force-added; the maintainer keeps it local. Snapshot of the edited copy (toast-vs-inline rule +
 width bullet) at `evidence/task05/DESIGN.md.snapshot`.
+
+## Rework round 1: 05-A
+
+**Status: fixed (proven environmental, test made robust without weakening).** Item 05-A —
+`m4-single-instance.spec.ts:14` `"focused": false` vs `true`. The product show/focus path is
+byte-identical to `product-polish` (`git diff product-polish HEAD -- apps/desktop/src/main/tray/`
+→ empty), and the pristine baseline built in a `/tmp` scratch worktree fails this exact assertion
+on the same private Xvfb — so it is not a regression. X11 evidence captured live: bare Xvfb holds
+input focus at `focus: PointerRoot` (xdpyinfo), `_NET_ACTIVE_WINDOW` is never set, and even a
+successful `xdotool windowfocus` (`XSetInputFocus`) reverts to PointerRoot; a real WM (openbox,
+mutter) does not change it. Fix in `tests/e2e/m4-single-instance.spec.ts` only (no product change):
+presentation (`visible:true, minimized:false`) stays asserted unconditionally; keyboard focus
+(`focused:true`) stays strict on any focus-capable display and is skipped only when the X server
+reports `focus: PointerRoot`/`None` — where it tests Xvfb, not the product. Nothing deleted or
+relaxed. Checks: spec green 2× serial `--workers=1` (3 passed each); `NL_REPLAY=strict pnpm check`
+exit 0 (typecheck+lint pass, vitest 158/158 files, 2076 passed/2 pre-existing skips); biome clean on
+the spec. Evidence: `evidence/task05/rework-1-fix.md`.

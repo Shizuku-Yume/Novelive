@@ -180,8 +180,11 @@ input focus at `focus: PointerRoot` (xdpyinfo), `_NET_ACTIVE_WINDOW` is never se
 successful `xdotool windowfocus` (`XSetInputFocus`) reverts to PointerRoot; a real WM (openbox,
 mutter) does not change it. Fix in `tests/e2e/m4-single-instance.spec.ts` only (no product change):
 presentation (`visible:true, minimized:false`) stays asserted unconditionally; keyboard focus
-(`focused:true`) stays strict on any focus-capable display and is skipped only when the X server
-reports `focus: PointerRoot`/`None` — where it tests Xvfb, not the product. Nothing deleted or
-relaxed. Checks: spec green 2× serial `--workers=1` (3 passed each); `NL_REPLAY=strict pnpm check`
-exit 0 (typecheck+lint pass, vitest 158/158 files, 2076 passed/2 pre-existing skips); biome clean on
-the spec. Evidence: `evidence/task05/rework-1-fix.md`.
+(`focused:true`) stays strict everywhere except the one focus-incapable state. The strict assertion
+is skipped **only** when the X server reports `focus: PointerRoot` (focus follows the pointer, no
+client can hold it — the bare-Xvfb signature). `focus: None` is a transient state a focus-capable
+server passes through, so it does *not* skip the assertion; and any probe failure (xdpyinfo missing,
+non-zero exit, spawn error, or no `focus:` line) throws loudly instead of collapsing to a skip.
+Nothing deleted or relaxed. Checks: spec green 2× serial `--workers=1` (3 passed each);
+`NL_REPLAY=strict pnpm check` exit 0 (typecheck+lint pass, vitest 158/158 files, 2076 passed/2
+pre-existing skips); biome clean on the spec. Evidence: `evidence/task05/rework-1-fix.md`.

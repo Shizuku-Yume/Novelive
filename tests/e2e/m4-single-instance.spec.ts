@@ -76,18 +76,35 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 		// exists (non-Xvfb CI, real desktops) focus is a genuine requirement
 		// and stays strict; the product already issues restore+show+focus on
 		// second-instance (apps/desktop/src/main/tray/index.ts).
+		// Probe the X server's input-focus target. Bare Xvfb never grants focus
+		// to a client: it reports `focus: PointerRoot` (focus follows the
+		// pointer, no window holds it). `None` is a *different*, transient state
+		// (the focused window was destroyed/unmapped) that a focus-capable server
+		// passes through — it does NOT mean focus is impossible, so it must keep
+		// the strict assertion. Only `PointerRoot` proves this harness cannot
+		// grant focus at all.
 		const focusProbe = spawnSync('xdpyinfo', ['-display', x.display], {
 			encoding: 'utf8',
 		})
+		// A probe that cannot answer must fail loudly: silently collapsing to a
+		// skip would hide a broken harness and weaken the focus contract.
+		if (focusProbe.error)
+			throw new Error(
+				`xdpyinfo focus probe failed to spawn on ${x.display}: ${focusProbe.error.message}`,
+			)
+		if (focusProbe.status !== 0)
+			throw new Error(
+				`xdpyinfo focus probe exited ${focusProbe.status} on ${x.display}: ${(focusProbe.stderr ?? '').trim()}`,
+			)
 		const focusLine = (focusProbe.stdout ?? '')
 			.split('\n')
 			.find((line) => line.startsWith('focus:'))
-		const focusTarget = focusLine?.replace(/^focus:\s*/, '').trim() ?? ''
-		if (
-			focusTarget !== 'PointerRoot' &&
-			focusTarget !== 'None' &&
-			focusTarget !== ''
-		)
+		if (!focusLine)
+			throw new Error(
+				`xdpyinfo focus probe on ${x.display} reported no focus: line`,
+			)
+		const focusTarget = focusLine.replace(/^focus:\s*/, '').trim()
+		if (focusTarget !== 'PointerRoot')
 			await expect
 				.poll(() =>
 					first.evaluate(({ BrowserWindow }) =>

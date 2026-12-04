@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -18,6 +17,7 @@ import {
 	ProjectTasks,
 } from '../../packages/creator/src/project/database'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 /**
@@ -86,7 +86,7 @@ describe('organizer abilities', () => {
 	let directory: string
 	let db: DatabaseSync
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'agrt-organizer-'))
+		directory = await tempdir('agrt-organizer-')
 		db = openProjectDatabase(join(directory, 'project.db'), true)
 		new ProjectTasks(db).registerWork({ workId: 'w1', title: '纸船' })
 	})
@@ -342,7 +342,7 @@ describe('session title generation through projectChat', () => {
 	let directory: string
 	let project: Project
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'agrt-organizer-chat-'))
+		directory = await tempdir('agrt-organizer-chat-')
 		await seed(join(directory, 'project'))
 		project = await Project.open(join(directory, 'project'))
 	})

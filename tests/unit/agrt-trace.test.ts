@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -31,6 +30,7 @@ import {
 import { openProjectDatabase } from '../../packages/creator/src/project/database.js'
 import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter/index.js'
 import { kernelSseTurn } from '../fixtures/kernel-sse.js'
+import { tempdir } from '../fixtures/tempdir'
 
 const outputSchema = obj({
 	summary: str(),
@@ -121,7 +121,7 @@ async function runOnce(
 describe('agent trace read model', () => {
 	let directory: string
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'agrt-trace-'))
+		directory = await tempdir('agrt-trace-')
 	})
 	afterEach(async () => {
 		await rm(directory, { recursive: true, force: true })

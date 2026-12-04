@@ -831,6 +831,7 @@ test('classification errors are collected per image and never silently discard m
 		throw new Error('invalid classification')
 	}
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-screening-'))
+	screeningDirectories.push(directory)
 	const { candidates, failures } = await classifyIllustrations(
 		images,
 		'',
@@ -897,6 +898,7 @@ test.each(classificationCases)(
 	'imported EPUB illustration screening replays $label through the run journal when its cassette is missing',
 	async (sample) => {
 		const folder = await mkdtemp(join(tmpdir(), 'novelive-epub-wizard-'))
+		screeningDirectories.push(folder)
 		try {
 			const sourcePath = join(folder, 'fixture.epub')
 			const picture = await readFile(

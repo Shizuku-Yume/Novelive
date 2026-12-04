@@ -299,9 +299,11 @@ test('M2 bible preparation: banner visible and entries appear live', async () =>
 			// 请求挂起：准备保持在进行中；测试收尾时统一释放
 		})
 	})
-	await new Promise<void>((resolve) => stalled.listen(0, '127.0.0.1', resolve))
-	const port = (stalled.address() as { port: number }).port
 	try {
+		await new Promise<void>((resolve) =>
+			stalled.listen(0, '127.0.0.1', resolve),
+		)
+		const port = (stalled.address() as { port: number }).port
 		using project = await Project.create(directory, {
 			formatVersion,
 			seriesId: 'fixture',

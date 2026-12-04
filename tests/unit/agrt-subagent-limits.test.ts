@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import {
@@ -16,6 +15,7 @@ import {
 	createTaskBudget,
 	TaskBudgetError,
 } from '../../packages/creator/src/usage/task-budget'
+import { tempdir } from '../fixtures/tempdir'
 
 /*
  * P0-3 故障注入与回归测试：
@@ -606,7 +606,7 @@ test('TaskBudget rejects an unquotable request instead of silently estimating it
 })
 
 test('ChatService shares one TaskBudget across controller and all subagents, stopping excess fan-out', async () => {
-	tempDir = await mkdtemp(join(tmpdir(), 'novelive-chat-budget-'))
+	tempDir = await tempdir('novelive-chat-budget-')
 	const db = openProjectDatabase(join(tempDir, 'project.db'), true)
 	try {
 		db.prepare(

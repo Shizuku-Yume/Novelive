@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron as electron, expect, test } from '@playwright/test'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	test,
+} from '@playwright/test'
 import { Project } from '../../packages/creator/src/project'
 import { joinSeriesVolumes } from '../../packages/creator/src/project/series'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
@@ -14,44 +19,45 @@ const require = createRequire(
 
 test('M4 global production drawer shows paused rows, refetches and reorders a seeded two-work queue', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-global-queue-'))
-	const profile = join(root, 'profile')
-	const projectDir = join(root, 'project')
-	await mkdir(join(profile, 'projects'), { recursive: true })
-	const works = []
-	const chapters = []
-	{
-		using project = await Project.create(projectDir, {
-			formatVersion: 1,
-			seriesId: 'series',
-			title: '队列工程',
-			volumeIds: [],
-		})
-		for (const title of ['排队甲', '排队乙']) {
-			const [result] = await joinSeriesVolumes(project, [
-				{
-					title,
-					language: 'zh-CN',
-					chapters: [{ title: '第一章', paragraphs: ['她推开了门。'] }],
-				},
-			])
-			project.tasks.registerWork({ workId: result.workId, title })
-			project.database
-				.prepare(
-					"UPDATE work SET status = 'paused', pause_reason = 'crashed' WHERE work_id = ?",
-				)
-				.run(result.workId)
-			await writeFile(join(profile, 'projects', result.workId), projectDir)
-			works.push(result.workId)
-			chapters.push(result.chapterIds[0])
-		}
-	}
-	skipOnboarding(profile)
-	const app = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
-	})
+	let app: ElectronApplication | undefined
 	try {
+		const profile = join(root, 'profile')
+		const projectDir = join(root, 'project')
+		await mkdir(join(profile, 'projects'), { recursive: true })
+		const works = []
+		const chapters = []
+		{
+			using project = await Project.create(projectDir, {
+				formatVersion: 1,
+				seriesId: 'series',
+				title: '队列工程',
+				volumeIds: [],
+			})
+			for (const title of ['排队甲', '排队乙']) {
+				const [result] = await joinSeriesVolumes(project, [
+					{
+						title,
+						language: 'zh-CN',
+						chapters: [{ title: '第一章', paragraphs: ['她推开了门。'] }],
+					},
+				])
+				project.tasks.registerWork({ workId: result.workId, title })
+				project.database
+					.prepare(
+						"UPDATE work SET status = 'paused', pause_reason = 'crashed' WHERE work_id = ?",
+					)
+					.run(result.workId)
+				await writeFile(join(profile, 'projects', result.workId), projectDir)
+				works.push(result.workId)
+				chapters.push(result.chapterIds[0])
+			}
+		}
+		skipOnboarding(profile)
+		app = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
+		})
 		const page = await app.firstWindow()
 		await app.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].setContentSize(1280, 900),
@@ -155,13 +161,13 @@ test('M4 global production drawer shows paused rows, refetches and reorders a se
 		await page.keyboard.press('Escape')
 		await expect(drawer).not.toBeVisible()
 	} finally {
-		await app.evaluate(({ dialog }) => {
+		await app?.evaluate(({ dialog }) => {
 			dialog.showMessageBox = async () => ({
 				response: 1,
 				checkboxChecked: false,
 			})
 		})
-		await app.close()
+		await app?.close()
 		await rm(root, { recursive: true, force: true })
 	}
 })

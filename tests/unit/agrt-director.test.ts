@@ -1,5 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AssetRegistry, projectFiles } from '@novelive/format/model'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -20,6 +19,7 @@ import {
 } from '../fixtures/cassettes/m1b-art/fixture'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { kernelRequestText, kernelSse, textSse } from '../fixtures/kernel-sse'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const twoSceneScript = `scene 教室
@@ -49,7 +49,7 @@ let tempDir: string
 
 beforeEach(async () => {
 	vi.stubEnv('NL_REPLAY', '')
-	tempDir = await mkdtemp(join(tmpdir(), 'novelive-agrt-director-'))
+	tempDir = await tempdir('novelive-agrt-director-')
 })
 
 afterEach(async () => {

@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron as electron, expect, test } from '@playwright/test'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	test,
+} from '@playwright/test'
 import sharp from 'sharp'
 import { Project } from '../../packages/creator/src/project'
 import { projectFiles } from '../../packages/format/src/model'
@@ -31,27 +36,28 @@ const require = createRequire(
 test.describe('M3 player controls', () => {
 	test('skip-read completes read cont and captions with pauses but leaves unread auto text alone', async () => {
 		const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-auto-skip-'))
-		const root = join(directory, 'project')
-		const png = await sharp({
-			create: { width: 32, height: 32, channels: 3, background: '#203060' },
-		})
-			.png()
-			.toBuffer()
-		await seedPlayerProject(root, png, png)
-		{
-			using project = await Project.open(root)
-			await project.writeFile(
-				projectFiles.scene(playerRef, 'aaaabbbb'),
-				'scene 空屋\nsource p0001\n: 开始 #0001\n: {wait 60}已读自动{wait 60} cont #0002\n@caption {wait 60}已读字幕{wait 60} #0003\n: {wait 60}未读自动 cont #0004\n: 结束 #0005\n',
-			)
-		}
-		skipOnboarding(join(directory, 'profile'))
-		const app = await electron.launch({
-			executablePath: require('electron'),
-			args: ['apps/desktop', `--user-data-dir=${join(directory, 'profile')}`],
-			env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
-		})
+		let app: ElectronApplication | undefined
 		try {
+			const root = join(directory, 'project')
+			const png = await sharp({
+				create: { width: 32, height: 32, channels: 3, background: '#203060' },
+			})
+				.png()
+				.toBuffer()
+			await seedPlayerProject(root, png, png)
+			{
+				using project = await Project.open(root)
+				await project.writeFile(
+					projectFiles.scene(playerRef, 'aaaabbbb'),
+					'scene 空屋\nsource p0001\n: 开始 #0001\n: {wait 60}已读自动{wait 60} cont #0002\n@caption {wait 60}已读字幕{wait 60} #0003\n: {wait 60}未读自动 cont #0004\n: 结束 #0005\n',
+				)
+			}
+			skipOnboarding(join(directory, 'profile'))
+			app = await electron.launch({
+				executablePath: require('electron'),
+				args: ['apps/desktop', `--user-data-dir=${join(directory, 'profile')}`],
+				env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
+			})
 			const page = await app.firstWindow()
 			await expect(
 				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -89,7 +95,7 @@ test.describe('M3 player controls', () => {
 			await expect(display).toHaveText('未读自动')
 			await expect(viewport).toHaveAttribute('data-revealed', '0')
 		} finally {
-			await app.close()
+			await app?.close()
 			await rm(directory, { recursive: true, force: true })
 		}
 	})
@@ -97,31 +103,32 @@ test.describe('M3 player controls', () => {
 	test('live text speed, page dwell, first-page saves and read-only page skipping', async () => {
 		test.setTimeout(60000)
 		const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-pages-'))
-		const root = join(directory, 'project')
-		const read = '山川河流正在等待旅人。'.repeat(24)
-		const unread = '下一句仍未读，不能跳过。'.repeat(24)
-		const png = await sharp({
-			create: { width: 32, height: 32, channels: 3, background: '#203060' },
-		})
-			.png()
-			.toBuffer()
-		await seedPlayerProject(root, png, png)
-		{
-			using project = await Project.open(root)
-			await project.writeFile(
-				projectFiles.scene(playerRef, 'aaaabbbb'),
-				playerScript
-					.replace('你好，世界。', read)
-					.replace('我在想什么？', unread),
-			)
-		}
-		skipOnboarding(join(directory, 'profile'))
-		const app = await electron.launch({
-			executablePath: require('electron'),
-			args: ['apps/desktop', `--user-data-dir=${join(directory, 'profile')}`],
-			env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
-		})
+		let app: ElectronApplication | undefined
 		try {
+			const root = join(directory, 'project')
+			const read = '山川河流正在等待旅人。'.repeat(24)
+			const unread = '下一句仍未读，不能跳过。'.repeat(24)
+			const png = await sharp({
+				create: { width: 32, height: 32, channels: 3, background: '#203060' },
+			})
+				.png()
+				.toBuffer()
+			await seedPlayerProject(root, png, png)
+			{
+				using project = await Project.open(root)
+				await project.writeFile(
+					projectFiles.scene(playerRef, 'aaaabbbb'),
+					playerScript
+						.replace('你好，世界。', read)
+						.replace('我在想什么？', unread),
+				)
+			}
+			skipOnboarding(join(directory, 'profile'))
+			app = await electron.launch({
+				executablePath: require('electron'),
+				args: ['apps/desktop', `--user-data-dir=${join(directory, 'profile')}`],
+				env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
+			})
 			const page = await app.firstWindow()
 			await expect(
 				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -224,61 +231,66 @@ test.describe('M3 player controls', () => {
 				path: 'test-results/evidence/m3-playback/05-controls-pages.png',
 			})
 		} finally {
-			await app.close()
+			await app?.close()
 			await rm(directory, { recursive: true, force: true })
 		}
 	})
 
 	test('persistent slots, thumbnails, history and reread survive restart', async () => {
 		const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-persistent-'))
-		const root = join(directory, 'project')
-		const profile = join(directory, 'profile')
-		const png = await sharp({
-			create: { width: 32, height: 128, channels: 3, background: '#203060' },
-		})
-			.png()
-			.toBuffer()
-		await seedPlayerProject(root, png, png)
-		{
-			using project = await Project.open(root)
-			const file = projectFiles.work('v1', playerWorkId)
-			await project.write(file, {
-				...(await project.read(file)),
-				chapterIds: ['ch1', 'ch2'],
-			})
-			await project.write(
-				projectFiles.chapter({ ...playerRef, chapterId: 'ch2' }),
-				{
-					...(await project.read(projectFiles.chapter(playerRef))),
-					chapterId: 'ch2',
-					title: '晨光',
-				},
-			)
-			await project.writeFile(
-				projectFiles.scene({ ...playerRef, chapterId: 'ch2' }, 'aaaabbbb'),
-				playerScript.replace('你好，世界。', '第二章开始。'),
-			)
-		}
-		await mkdir(join(profile, 'projects'), { recursive: true })
-		await writeFile(join(profile, 'projects', playerWorkId), root)
-		async function open() {
-			skipOnboarding(profile)
-			const app = await electron.launch({
-				executablePath: require('electron'),
-				args: ['apps/desktop', `--user-data-dir=${profile}`],
-				env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
-			})
-			const page = await app.firstWindow()
-			await expect(
-				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-			).toHaveText('创作端已就绪')
-			await page.evaluate((id) => {
-				window.location.hash = `/work/${id}/play`
-			}, playerWorkId)
-			return { app, page }
-		}
-		let { app, page } = await open()
+		let app: ElectronApplication | undefined
 		try {
+			const root = join(directory, 'project')
+			const profile = join(directory, 'profile')
+			const png = await sharp({
+				create: { width: 32, height: 128, channels: 3, background: '#203060' },
+			})
+				.png()
+				.toBuffer()
+			await seedPlayerProject(root, png, png)
+			{
+				using project = await Project.open(root)
+				const file = projectFiles.work('v1', playerWorkId)
+				await project.write(file, {
+					...(await project.read(file)),
+					chapterIds: ['ch1', 'ch2'],
+				})
+				await project.write(
+					projectFiles.chapter({ ...playerRef, chapterId: 'ch2' }),
+					{
+						...(await project.read(projectFiles.chapter(playerRef))),
+						chapterId: 'ch2',
+						title: '晨光',
+					},
+				)
+				await project.writeFile(
+					projectFiles.scene({ ...playerRef, chapterId: 'ch2' }, 'aaaabbbb'),
+					playerScript.replace('你好，世界。', '第二章开始。'),
+				)
+			}
+			await mkdir(join(profile, 'projects'), { recursive: true })
+			await writeFile(join(profile, 'projects', playerWorkId), root)
+			async function open() {
+				skipOnboarding(profile)
+				app = await electron.launch({
+					executablePath: require('electron'),
+					args: ['apps/desktop', `--user-data-dir=${profile}`],
+					env: {
+						...process.env,
+						ELECTRON_RENDERER_URL: '',
+						NL_REPLAY: 'strict',
+					},
+				})
+				const page = await app.firstWindow()
+				await expect(
+					page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
+				).toHaveText('创作端已就绪')
+				await page.evaluate((id) => {
+					window.location.hash = `/work/${id}/play`
+				}, playerWorkId)
+				return { page }
+			}
+			let { page } = await open()
 			const text = () => page.locator('.nl-player-text .nl-text-display')
 			const advance = async () => {
 				await expect(page.locator('.nl-player-text')).toHaveAttribute(
@@ -450,8 +462,8 @@ test.describe('M3 player controls', () => {
 					),
 				)
 				.toBe(mainline)
-			await app.close()
-			;({ app, page } = await open())
+			await app?.close()
+			;({ page } = await open())
 			await expect(text()).toHaveText('我在想什么？')
 			await menu()
 			await page.getByRole('button', { name: '读档', exact: true }).click()
@@ -502,8 +514,8 @@ test.describe('M3 player controls', () => {
 					mainline: { ...saved.mainline, sentenceId: 'removed' },
 				})
 			}, playerWorkId)
-			await app.close()
-			;({ app, page } = await open())
+			await app?.close()
+			;({ page } = await open())
 			await expect(text()).toHaveText('第二章开始。')
 			await page.evaluate(async (id) => {
 				const api = window.novelive.host.progress
@@ -527,8 +539,8 @@ test.describe('M3 player controls', () => {
 					),
 				})
 			}, playerWorkId)
-			await app.close()
-			;({ app, page } = await open())
+			await app?.close()
+			;({ page } = await open())
 			await expect(text()).toHaveText('第二章开始。')
 			await advance()
 			await expect(text()).toHaveText('我在想什么？')
@@ -574,7 +586,7 @@ test.describe('M3 player controls', () => {
 			)
 			expect(savedText).toEqual([{ type: 'text', text: '你好，世界。' }])
 		} finally {
-			await app.close()
+			await app?.close()
 			await rm(directory, { recursive: true, force: true })
 		}
 	})
@@ -664,88 +676,101 @@ test.describe('M3 player controls', () => {
 	] as const) {
 		test(`${scenario} in the real Electron player`, async () => {
 			const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-controls-'))
-			const root = join(directory, 'project')
-			const png = await sharp({
-				create: { width: 32, height: 128, channels: 3, background: '#203060' },
-			})
-				.png()
-				.toBuffer()
-			await seedPlayerProject(root, png, png)
-			if (scenario === 'chapter wait') {
-				using project = await Project.open(root)
-				await project.writeFile(
-					projectFiles.scene(playerRef, 'aaaabbbb'),
-					playerScript.replace('source p0001', 'source p0001\n@wait 0.01'),
-				)
-			}
-			{
-				using project = await Project.open(root)
-				const file = projectFiles.work('v1', playerWorkId)
-				await project.write(file, {
-					...(await project.read(file)),
-					chapterIds:
-						scenario === 'chapter wait'
-							? ['ch1', 'ch2', 'ch3']
-							: ['ch1', 'ch2'],
-				})
-				await project.write(
-					projectFiles.chapter({ ...playerRef, chapterId: 'ch2' }),
-					{
-						...(await project.read(projectFiles.chapter(playerRef))),
-						chapterId: 'ch2',
-						title: '晨光',
+			let app: ElectronApplication | undefined
+			try {
+				const root = join(directory, 'project')
+				const png = await sharp({
+					create: {
+						width: 32,
+						height: 128,
+						channels: 3,
+						background: '#203060',
 					},
-				)
-				await project.writeFile(
-					projectFiles.scene({ ...playerRef, chapterId: 'ch2' }, 'aaaabbbb'),
-					playerScript
-						.replace('你好，世界。', '第二章开始。')
-						.replace('source p0001', 'source p0001\n@caption 自动开场'),
-				)
-				project.database
-					.prepare(
-						"INSERT INTO work (work_id, title, status, queue_pos, created_at) VALUES (?, ?, 'done', 0, 0)",
-					)
-					.run(playerWorkId, '测试')
-				project.database
-					.prepare(
-						"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'published'), (?, 'ch2', 2, 'producing')",
-					)
-					.run(playerWorkId, playerWorkId)
-				// 代表性的成品库形状：章节行一定伴随 task 行（调度器 queue.start 与
-				// 整包导入都成对写入）；制作快照按 task 联表推导章节状态
-				// （见 support/production-publish.ts）。
-				seedChapterTaskRows(project.database, playerWorkId, ['ch1', 'ch2'])
+				})
+					.png()
+					.toBuffer()
+				await seedPlayerProject(root, png, png)
 				if (scenario === 'chapter wait') {
+					using project = await Project.open(root)
+					await project.writeFile(
+						projectFiles.scene(playerRef, 'aaaabbbb'),
+						playerScript.replace('source p0001', 'source p0001\n@wait 0.01'),
+					)
+				}
+				{
+					using project = await Project.open(root)
+					const file = projectFiles.work('v1', playerWorkId)
+					await project.write(file, {
+						...(await project.read(file)),
+						chapterIds:
+							scenario === 'chapter wait'
+								? ['ch1', 'ch2', 'ch3']
+								: ['ch1', 'ch2'],
+					})
 					await project.write(
-						projectFiles.chapter({ ...playerRef, chapterId: 'ch3' }),
+						projectFiles.chapter({ ...playerRef, chapterId: 'ch2' }),
 						{
 							...(await project.read(projectFiles.chapter(playerRef))),
-							chapterId: 'ch3',
-							title: '后续章节',
+							chapterId: 'ch2',
+							title: '晨光',
 						},
+					)
+					await project.writeFile(
+						projectFiles.scene({ ...playerRef, chapterId: 'ch2' }, 'aaaabbbb'),
+						playerScript
+							.replace('你好，世界。', '第二章开始。')
+							.replace('source p0001', 'source p0001\n@caption 自动开场'),
 					)
 					project.database
 						.prepare(
-							"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch3', 3, 'producing')",
+							"INSERT INTO work (work_id, title, status, queue_pos, created_at) VALUES (?, ?, 'done', 0, 0)",
 						)
-						.run(playerWorkId)
-					seedChapterTaskRows(project.database, playerWorkId, ['ch3'])
-				}
-				if (scenario === 'reread successor')
+						.run(playerWorkId, '测试')
 					project.database
 						.prepare(
-							"UPDATE chapter SET user_state = 'published' WHERE chapter_id = 'ch2'",
+							"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'published'), (?, 'ch2', 2, 'producing')",
 						)
-						.run()
-			}
-			skipOnboarding(join(directory, 'profile'))
-			const app = await electron.launch({
-				executablePath: require('electron'),
-				args: ['apps/desktop', `--user-data-dir=${join(directory, 'profile')}`],
-				env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
-			})
-			try {
+						.run(playerWorkId, playerWorkId)
+					// 代表性的成品库形状：章节行一定伴随 task 行（调度器 queue.start 与
+					// 整包导入都成对写入）；制作快照按 task 联表推导章节状态
+					// （见 support/production-publish.ts）。
+					seedChapterTaskRows(project.database, playerWorkId, ['ch1', 'ch2'])
+					if (scenario === 'chapter wait') {
+						await project.write(
+							projectFiles.chapter({ ...playerRef, chapterId: 'ch3' }),
+							{
+								...(await project.read(projectFiles.chapter(playerRef))),
+								chapterId: 'ch3',
+								title: '后续章节',
+							},
+						)
+						project.database
+							.prepare(
+								"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch3', 3, 'producing')",
+							)
+							.run(playerWorkId)
+						seedChapterTaskRows(project.database, playerWorkId, ['ch3'])
+					}
+					if (scenario === 'reread successor')
+						project.database
+							.prepare(
+								"UPDATE chapter SET user_state = 'published' WHERE chapter_id = 'ch2'",
+							)
+							.run()
+				}
+				skipOnboarding(join(directory, 'profile'))
+				app = await electron.launch({
+					executablePath: require('electron'),
+					args: [
+						'apps/desktop',
+						`--user-data-dir=${join(directory, 'profile')}`,
+					],
+					env: {
+						...process.env,
+						ELECTRON_RENDERER_URL: '',
+						NL_REPLAY: 'strict',
+					},
+				})
 				const page = await app.firstWindow()
 				await expect(
 					page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -1048,7 +1073,7 @@ test.describe('M3 player controls', () => {
 					await expect(text).toHaveText('我在想什么？')
 				}
 			} finally {
-				await app.close()
+				await app?.close()
 				await rm(directory, { recursive: true, force: true })
 			}
 		})

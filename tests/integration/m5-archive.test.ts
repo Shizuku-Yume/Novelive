@@ -1,14 +1,12 @@
 import { createWriteStream } from 'node:fs'
 import {
 	mkdir,
-	mkdtemp,
 	readdir,
 	readFile,
 	rm,
 	symlink,
 	writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
@@ -30,6 +28,7 @@ import {
 	initializeExtractedProject,
 } from '../../packages/creator/src/share/project'
 import { migratePackageJson } from '../../packages/format/src/package/migrations'
+import { tempdir } from '../fixtures/tempdir'
 import {
 	artPath,
 	chapterPath,
@@ -50,7 +49,7 @@ let projectRoot: string
 let destination: string
 
 beforeEach(async () => {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-archive-test-'))
+	directory = await tempdir('novelive-archive-test-')
 	projectRoot = join(directory, 'project')
 	destination = join(directory, 'book.novelive')
 	await writeProject(projectRoot)

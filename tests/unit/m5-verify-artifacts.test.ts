@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
 	verifyChecksums,
 	verifyPackage, // @ts-expect-error plain ESM packaging tool
 } from '../../tools/package/verify-artifacts.mjs'
+import { tempdir } from '../fixtures/tempdir'
 
 let dist: string
 
@@ -18,7 +18,7 @@ async function fixture(
 	platform: 'linux' | 'win32' | 'darwin',
 	options: { resources?: boolean; sums?: string } = {},
 ) {
-	const pkg = await mkdtemp(join(tmpdir(), `novelive-verify-${platform}-`))
+	const pkg = await tempdir(`novelive-verify-${platform}-`)
 	const artifacts = join(pkg, 'artifacts')
 	await mkdir(artifacts, { recursive: true })
 	const files = {
@@ -53,9 +53,6 @@ async function fixture(
 }
 
 describe('M5 packaged artifact verification', () => {
-	beforeEach(() => {
-		dist = ''
-	})
 	afterEach(async () => {
 		if (dist) await rm(dist, { recursive: true, force: true })
 	})

@@ -3,7 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron as electron, expect, test } from '@playwright/test'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	test,
+} from '@playwright/test'
 import { privateDisplay } from './support/display'
 import { skipOnboarding } from './support/profile'
 
@@ -13,25 +18,27 @@ const require = createRequire(
 
 test('M4 same-profile second instance exits and focuses the hidden original; distinct profiles remain independent', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-single-instance-'))
-	const profile = join(root, 'primary')
-	// Focus assertions need a display no parallel test's window can take.
-	const x = await privateDisplay()
-	const env = {
-		...process.env,
-		DISPLAY: x.display,
-		ELECTRON_RENDERER_URL: '',
-		NL_REPLAY: 'strict',
-	}
-	const executablePath = require('electron') as string
-	skipOnboarding(profile)
-	const first = await electron.launch({
-		executablePath,
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env,
-	})
+	let first: ElectronApplication | undefined
+	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
 	let duplicate: ChildProcess | undefined
 	let independent: Awaited<ReturnType<typeof electron.launch>> | undefined
 	try {
+		const profile = join(root, 'primary')
+		// Focus assertions need a display no parallel test's window can take.
+		x = await privateDisplay()
+		const env = {
+			...process.env,
+			DISPLAY: x.display,
+			ELECTRON_RENDERER_URL: '',
+			NL_REPLAY: 'strict',
+		}
+		const executablePath = require('electron') as string
+		skipOnboarding(profile)
+		first = await electron.launch({
+			executablePath,
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
 		const page = await first.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -55,7 +62,7 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 		// everywhere: the second instance's only job is to surface the original.
 		await expect
 			.poll(() =>
-				first.evaluate(({ BrowserWindow }) => {
+				first?.evaluate(({ BrowserWindow }) => {
 					const window = BrowserWindow.getAllWindows()[0]
 					return {
 						visible: window.isVisible(),
@@ -107,7 +114,7 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 		if (focusTarget !== 'PointerRoot')
 			await expect
 				.poll(() =>
-					first.evaluate(({ BrowserWindow }) =>
+					first?.evaluate(({ BrowserWindow }) =>
 						BrowserWindow.getAllWindows()[0].isFocused(),
 					),
 				)
@@ -136,32 +143,34 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 	} finally {
 		if (duplicate?.exitCode === null) duplicate.kill()
 		await independent?.close()
-		await first.close()
-		await x.close()
+		await first?.close()
+		await x?.close()
 		await rm(root, { recursive: true, force: true })
 	}
 })
 
 test('M4 package open while deep in the app surfaces as an actionable toast, never a hard navigation', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-pkgopen-'))
-	const profile = join(root, 'primary')
-	// Focus assertions need a display no parallel test's window can take.
-	const x = await privateDisplay()
-	const env = {
-		...process.env,
-		DISPLAY: x.display,
-		ELECTRON_RENDERER_URL: '',
-		NL_REPLAY: 'strict',
-	}
-	const executablePath = require('electron') as string
-	skipOnboarding(profile)
-	const first = await electron.launch({
-		executablePath,
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env,
-	})
+	let first: ElectronApplication | undefined
+	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
 	let duplicate: ChildProcess | undefined
 	try {
+		const profile = join(root, 'primary')
+		// Focus assertions need a display no parallel test's window can take.
+		x = await privateDisplay()
+		const env = {
+			...process.env,
+			DISPLAY: x.display,
+			ELECTRON_RENDERER_URL: '',
+			NL_REPLAY: 'strict',
+		}
+		const executablePath = require('electron') as string
+		skipOnboarding(profile)
+		first = await electron.launch({
+			executablePath,
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
 		const page = await first.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -197,31 +206,33 @@ test('M4 package open while deep in the app surfaces as an actionable toast, nev
 		).toBeVisible()
 	} finally {
 		if (duplicate?.exitCode === null) duplicate.kill()
-		await first.close()
-		await x.close()
+		await first?.close()
+		await x?.close()
 		await rm(root, { recursive: true, force: true })
 	}
 })
 
 test('M4 package open delivered before the renderer mounts still surfaces after a reload', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-pkgopen-early-'))
-	const profile = join(root, 'primary')
-	const x = await privateDisplay()
-	const env = {
-		...process.env,
-		DISPLAY: x.display,
-		ELECTRON_RENDERER_URL: '',
-		NL_REPLAY: 'strict',
-	}
-	const executablePath = require('electron') as string
-	skipOnboarding(profile)
-	const first = await electron.launch({
-		executablePath,
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env,
-	})
+	let first: ElectronApplication | undefined
+	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
 	let duplicate: ChildProcess | undefined
 	try {
+		const profile = join(root, 'primary')
+		x = await privateDisplay()
+		const env = {
+			...process.env,
+			DISPLAY: x.display,
+			ELECTRON_RENDERER_URL: '',
+			NL_REPLAY: 'strict',
+		}
+		const executablePath = require('electron') as string
+		skipOnboarding(profile)
+		first = await electron.launch({
+			executablePath,
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env,
+		})
 		const page = await first.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -248,8 +259,8 @@ test('M4 package open delivered before the renderer mounts still surfaces after 
 		await expect(page.getByText('收到待导入的作品包')).toHaveCount(1)
 	} finally {
 		if (duplicate?.exitCode === null) duplicate.kill()
-		await first.close()
-		await x.close()
+		await first?.close()
+		await x?.close()
 		await rm(root, { recursive: true, force: true })
 	}
 })

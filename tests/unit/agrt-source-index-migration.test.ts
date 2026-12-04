@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { formatVersion, projectFiles } from '@novelive/format/model'
@@ -7,6 +6,7 @@ import { afterEach, expect, test } from 'vitest'
 import { importTxt } from '../../packages/creator/src/import/txt'
 import { Project } from '../../packages/creator/src/project'
 import { SourceIndex } from '../../packages/creator/src/source-index'
+import { tempdir } from '../fixtures/tempdir'
 
 let directory: string | undefined
 afterEach(async () => {
@@ -19,7 +19,7 @@ const book = Buffer.from(
 )
 
 async function createProject() {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-migration-'))
+	directory = await tempdir('novelive-migration-')
 	const root = join(directory, 'project')
 	const project = await Project.create(root, {
 		formatVersion,

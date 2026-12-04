@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -18,6 +17,7 @@ import {
 	runAgent,
 } from '../../packages/creator/src/agent/index.js'
 import { openProjectDatabase } from '../../packages/creator/src/project/database.js'
+import { tempdir } from '../fixtures/tempdir'
 
 type Output = {
 	summary: string
@@ -145,7 +145,7 @@ function respondRepeatedly(provider: Faux) {
 describe('journal cache output contract', () => {
 	let directory: string
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'agrt-contract-'))
+		directory = await tempdir('agrt-contract-')
 	})
 	afterEach(async () => {
 		await rm(directory, { recursive: true, force: true })

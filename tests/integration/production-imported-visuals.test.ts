@@ -1,5 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
@@ -22,6 +21,7 @@ import {
 } from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 import { journeyEpub, journeyTitle } from '../fixtures/source/polish-journey'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 /**
@@ -167,7 +167,7 @@ let events: EventEnvelope[]
 let holdNextPreview: Promise<void> | undefined
 
 beforeEach(async () => {
-	root = await mkdtemp(join(tmpdir(), 'novelive-imported-visuals-'))
+	root = await tempdir('novelive-imported-visuals-')
 	hosts = []
 	requests = []
 	events = []

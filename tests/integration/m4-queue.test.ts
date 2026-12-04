@@ -1,8 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -16,6 +15,7 @@ import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
 import { projectFiles } from '../../packages/format/src/model'
 import { ref, series, work } from '../fixtures/project-schema/seed'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const workers = new Map<string, ScriptedWorker>()
@@ -37,7 +37,7 @@ let hosts: Production[]
 let events: EventEnvelope[]
 
 beforeEach(async () => {
-	profile = await mkdtemp(join(tmpdir(), 'novelive-work-queue-'))
+	profile = await tempdir('novelive-work-queue-')
 	hosts = []
 	events = []
 })

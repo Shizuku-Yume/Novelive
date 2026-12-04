@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
@@ -22,6 +21,7 @@ import {
 } from '../../packages/creator/src/synthesis/patch'
 import { formatVersion, projectFiles } from '../../packages/format/src/model'
 import { ref, scope, seed } from '../fixtures/project-schema/seed'
+import { tempdir } from '../fixtures/tempdir'
 
 let directory: string
 let project: Project
@@ -29,10 +29,8 @@ const input = { workId: ref.workId, volumeId: ref.volumeId }
 const file = synthesisFiles(ref.volumeId).result
 
 beforeEach(async () => {
-	directory = join(
-		await mkdtemp(join(tmpdir(), 'novelive-bible-sources-')),
-		'project',
-	)
+	const parent = await tempdir('novelive-bible-sources-')
+	directory = join(parent, 'project')
 	await seed(directory)
 	project = await Project.open(directory)
 })

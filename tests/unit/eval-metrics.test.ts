@@ -2,8 +2,7 @@
  * Unit tests for tools/eval/metrics.ts with synthetic project databases.
  * Everything runs offline; no model calls, no cassettes needed.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
@@ -14,6 +13,7 @@ import {
 	mergeOrchestrationMetrics,
 } from '../../tools/eval/metrics'
 import type { EvalReport, SampleMetrics } from '../../tools/eval/types'
+import { tempdir } from '../fixtures/tempdir'
 
 let directory: string
 let projectDir: string
@@ -23,7 +23,7 @@ const workId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 const volumeId = 'vol1'
 
 beforeEach(async () => {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-eval-metrics-'))
+	directory = await tempdir('novelive-eval-metrics-')
 	projectDir = join(directory, 'project')
 	outDir = join(directory, 'out')
 	await mkdir(projectDir, { recursive: true })

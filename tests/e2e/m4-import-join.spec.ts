@@ -9,7 +9,12 @@ import {
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron as electron, expect, test } from '@playwright/test'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	test,
+} from '@playwright/test'
 import { skipOnboarding } from './support/profile'
 
 const require = createRequire(
@@ -18,23 +23,24 @@ const require = createRequire(
 
 test('M4 wizard joins a second book to an existing series in real Electron', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-join-ui-'))
-	const projects = join(root, 'projects')
-	const first = join(root, '已有系列.md')
-	const second = join(root, '第二本.md')
-	const projectDir = join(projects, '已有系列')
-	await mkdir(projects)
-	await writeFile(first, '# 第一卷\n\n## 第一章\n\n她推开门。')
-	await writeFile(
-		second,
-		'# 第二卷 远行\n\n## 第二章\n\n她离开门前。\n\n# 第三卷 归来\n\n## 第三章\n\n她回到门前。',
-	)
-	skipOnboarding(join(root, 'profile'))
-	const app = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', `--user-data-dir=${join(root, 'profile')}`],
-		env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
-	})
+	let app: ElectronApplication | undefined
 	try {
+		const projects = join(root, 'projects')
+		const first = join(root, '已有系列.md')
+		const second = join(root, '第二本.md')
+		const projectDir = join(projects, '已有系列')
+		await mkdir(projects)
+		await writeFile(first, '# 第一卷\n\n## 第一章\n\n她推开门。')
+		await writeFile(
+			second,
+			'# 第二卷 远行\n\n## 第二章\n\n她离开门前。\n\n# 第三卷 归来\n\n## 第三章\n\n她回到门前。',
+		)
+		skipOnboarding(join(root, 'profile'))
+		app = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${join(root, 'profile')}`],
+			env: { ...process.env, ELECTRON_RENDERER_URL: '', NL_REPLAY: 'strict' },
+		})
 		const page = await app.firstWindow()
 		await app.evaluate(
 			({ dialog, BrowserWindow }, answers) => {
@@ -157,13 +163,13 @@ test('M4 wizard joins a second book to an existing series in real Electron', asy
 		await page.getByRole('button', { name: '进入作品' }).click()
 		await expect(page).toHaveURL(/#\/work\/[0-9a-f-]+$/)
 	} finally {
-		await app.evaluate(({ dialog }) => {
+		await app?.evaluate(({ dialog }) => {
 			dialog.showMessageBox = async () => ({
 				response: 1,
 				checkboxChecked: false,
 			})
 		})
-		await app.close()
+		await app?.close()
 		await rm(root, { recursive: true, force: true })
 	}
 })

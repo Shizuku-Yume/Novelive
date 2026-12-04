@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UpdateInfo } from 'electron-updater'
 import { describe, expect, it, vi } from 'vitest'
@@ -10,6 +9,7 @@ import {
 } from '../../apps/desktop/src/main/update/policy'
 // @ts-expect-error 开发工具的 ESM 入口
 import * as licenses from '../../tools/licenses/generate.mjs'
+import { tempdir } from '../fixtures/tempdir'
 
 const feed = 'http://127.0.0.1:8080/artifacts'
 const sha512 = Buffer.alloc(64, 1).toString('base64')
@@ -114,7 +114,7 @@ describe('M5 本地应用更新', () => {
 })
 
 it('includes the component list shipped in the Windows sharp binary README', async () => {
-	const scratch = await mkdtemp(join(tmpdir(), 'novelive-sharp-notices-'))
+	const scratch = await tempdir('novelive-sharp-notices-')
 	const component = '| libvips | LGPLv3 |'
 	try {
 		await writeFile(join(scratch, 'LICENSE'), 'Apache-2.0')
@@ -128,7 +128,7 @@ it('includes the component list shipped in the Windows sharp binary README', asy
 })
 
 it('generates licensing from the production graph and local bundled models', async () => {
-	const scratch = await mkdtemp(join(tmpdir(), 'novelive-notices-'))
+	const scratch = await tempdir('novelive-notices-')
 	try {
 		const file = join(scratch, 'THIRD_PARTY_NOTICES.txt')
 		await licenses.generateNotices(file)

@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { normalizeContext } from '@earendil-works/pi-ai'
 import {
@@ -16,6 +15,7 @@ import {
 import { createReadBible } from '../../packages/creator/src/chat/read-tools-bible'
 import { Project } from '../../packages/creator/src/project'
 import { SourceIndex } from '../../packages/creator/src/source-index'
+import { tempdir } from '../fixtures/tempdir'
 
 /*
  * 只读工具（spec §4.7）：参数只收 id、输出紧凑带 cursor、
@@ -39,7 +39,7 @@ afterEach(async () => {
 })
 
 async function fixture() {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-read-tools-'))
+	directory = await tempdir('novelive-read-tools-')
 	const project = await Project.create(join(directory, 'project'), {
 		formatVersion,
 		seriesId: 'series',

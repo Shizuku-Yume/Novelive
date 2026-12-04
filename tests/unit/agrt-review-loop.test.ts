@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
@@ -26,6 +25,7 @@ import {
 } from '../../packages/creator/src/pipeline/writing/review'
 import { openProjectDatabase } from '../../packages/creator/src/project/database'
 import { kernelRequest, kernelSse } from '../fixtures/kernel-sse'
+import { tempdir } from '../fixtures/tempdir'
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -1361,7 +1361,7 @@ describe('reviewChapter', () => {
 	})
 
 	it('reruns revision rather than reusing the journal when the preset or compile options change', async () => {
-		const dir = await mkdtemp(join(tmpdir(), 'agrt-review-preset-'))
+		const dir = await tempdir('agrt-review-preset-')
 		const db = openProjectDatabase(join(dir, 'project.db'), true)
 		try {
 			db.prepare(

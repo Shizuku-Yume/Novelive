@@ -1,5 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -9,6 +8,7 @@ import {
 } from '../../packages/creator/src/pipeline/postprocess'
 // @ts-expect-error 开发工具的 ESM 入口
 import { fetchUpscale } from '../../tools/upscale/fetch.mjs'
+import { tempdir } from '../fixtures/tempdir'
 
 const target = { width: 32, height: 48 }
 const options = { mode: 'single', tier: 'anime', target, fit: 'fill' } as const
@@ -114,7 +114,7 @@ describe('M3 本地放大', () => {
 	it.skipIf(process.platform === 'win32')(
 		'第二次进程未写输出时拒绝复用第一次结果',
 		async () => {
-			const directory = await mkdtemp(join(tmpdir(), 'upscale-stale-'))
+			const directory = await tempdir('upscale-stale-')
 			try {
 				const seed = join(directory, 'seed.png')
 				const marker = join(directory, 'finished')
@@ -164,7 +164,7 @@ if (!existsSync(${JSON.stringify(marker)})) {
 		await expect(
 			postprocess(opaque, options, { signal: controller.signal }),
 		).rejects.toThrow()
-		const directory = await mkdtemp(join(tmpdir(), 'upscale-invalid-'))
+		const directory = await tempdir('upscale-invalid-')
 		try {
 			await expect(
 				postprocess(opaque, options, { binary, models: directory }),

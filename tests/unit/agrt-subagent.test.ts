@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { obj, str } from '@earendil-works/pi-schema'
@@ -12,6 +11,7 @@ import {
 	spawnTool,
 } from '../../packages/creator/src/chat/subagent'
 import { openProjectDatabase } from '../../packages/creator/src/project/database'
+import { tempdir } from '../fixtures/tempdir'
 
 /*
  * 子 Agent（spec §4.7）：investigator / continuity_checker / bible_auditor
@@ -213,7 +213,7 @@ afterEach(async () => {
 })
 
 async function openDb() {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-subagent-'))
+	directory = await tempdir('novelive-subagent-')
 	return openProjectDatabase(join(directory, 'project.db'), true)
 }
 

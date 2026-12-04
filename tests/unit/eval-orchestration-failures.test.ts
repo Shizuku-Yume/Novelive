@@ -11,8 +11,7 @@
  *  6. Partial specialist failure during parallel `spawn_agent` fan-out
  *  7. Turn budget exhaustion and explicit `RunBudget` (`SpendBudgetError`) caps
  */
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
@@ -49,6 +48,7 @@ import {
 } from '../../packages/creator/src/usage/spend.js'
 import { ref, series } from '../fixtures/project-schema/seed.js'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker.js'
+import { tempdir } from '../fixtures/tempdir'
 
 type PreviewOutput = {
 	summary: string
@@ -174,7 +174,7 @@ describe('orchestration failure evals', () => {
 	let directory: string
 
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'eval-orch-'))
+		directory = await tempdir('eval-orch-')
 	})
 
 	afterEach(async () => {

@@ -4,7 +4,12 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ProductionSnapshot } from '@novelive/creator/contract'
-import { _electron as electron, expect, test } from '@playwright/test'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	test,
+} from '@playwright/test'
 import ts from 'typescript'
 import { skipOnboarding } from './support/profile'
 
@@ -14,21 +19,22 @@ const require = createRequire(
 
 test('M4 desktop lifecycle keeps the real creator alive without a tray and reopens on activation', async () => {
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-tray-'))
-	writeFileSync(join(profile, 'gdbus'), '#!/bin/sh\necho "(<false>,)"\n', {
-		mode: 0o755,
-	})
-	skipOnboarding(profile)
-	const desktop = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env: {
-			...process.env,
-			PATH: `${profile}:${process.env.PATH}`,
-			NL_E2E: '1',
-			NL_REPLAY: 'strict',
-		},
-	})
+	let desktop: ElectronApplication | undefined
 	try {
+		writeFileSync(join(profile, 'gdbus'), '#!/bin/sh\necho "(<false>,)"\n', {
+			mode: 0o755,
+		})
+		skipOnboarding(profile)
+		desktop = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: {
+				...process.env,
+				PATH: `${profile}:${process.env.PATH}`,
+				NL_E2E: '1',
+				NL_REPLAY: 'strict',
+			},
+		})
 		const page = await desktop.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -62,7 +68,7 @@ test('M4 desktop lifecycle keeps the real creator alive without a tray and reope
 		})
 		await expect
 			.poll(() =>
-				desktop.evaluate(({ BrowserWindow }) =>
+				desktop?.evaluate(({ BrowserWindow }) =>
 					BrowserWindow.getAllWindows()[0].isVisible(),
 				),
 			)
@@ -74,7 +80,7 @@ test('M4 desktop lifecycle keeps the real creator alive without a tray and reope
 			),
 		).toBe(true)
 	} finally {
-		await desktop.close()
+		await desktop?.close()
 		rmSync(profile, { recursive: true, force: true })
 	}
 })
@@ -90,13 +96,14 @@ test('M4 desktop lifecycle confirms active quit, cancels safely and cleans up on
 		},
 	).outputText
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-quit-'))
-	skipOnboarding(profile)
-	const desktop = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env: { ...process.env, NL_REPLAY: 'strict' },
-	})
+	let desktop: ElectronApplication | undefined
 	try {
+		skipOnboarding(profile)
+		desktop = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: { ...process.env, NL_REPLAY: 'strict' },
+		})
 		await desktop.firstWindow()
 		const result = await desktop.evaluate(
 			async ({ app, dialog, Menu }, code) => {
@@ -176,24 +183,25 @@ test('M4 desktop lifecycle confirms active quit, cancels safely and cleans up on
 			accepted: { cleaned: 1, prompts: 3, quits: 1 },
 		})
 	} finally {
-		await desktop.evaluate(({ BrowserWindow }) => {
+		await desktop?.evaluate(({ BrowserWindow }) => {
 			for (const window of BrowserWindow.getAllWindows())
 				window.removeAllListeners('close')
 		})
-		await desktop.close()
+		await desktop?.close()
 		rmSync(profile, { recursive: true, force: true })
 	}
 })
 
 test('M4 desktop lifecycle validates notifications, strips tags, limits text and locates all four destinations', async () => {
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-notify-'))
-	skipOnboarding(profile)
-	const desktop = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env: { ...process.env, NL_REPLAY: 'strict' },
-	})
+	let desktop: ElectronApplication | undefined
 	try {
+		skipOnboarding(profile)
+		desktop = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: { ...process.env, NL_REPLAY: 'strict' },
+		})
 		const page = await desktop.firstWindow()
 		await page.waitForLoadState('domcontentloaded')
 		const result = await desktop.evaluate(
@@ -293,7 +301,7 @@ test('M4 desktop lifecycle validates notifications, strips tags, limits text and
 			.poll(() => page.evaluate(() => location.hash))
 			.toBe('#/work/11111111-1111-4111-8111-111111111111')
 	} finally {
-		await desktop.close()
+		await desktop?.close()
 		rmSync(profile, { recursive: true, force: true })
 	}
 })
@@ -328,13 +336,14 @@ function desktopScreenshot(name: string) {
 test('M4 native desktop lifecycle minimizes without a tray or reopens through the real tray', async () => {
 	test.skip(!nativeMode, 'Requires an isolated Linux desktop and session bus')
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-native-tray-'))
-	skipOnboarding(profile)
-	const desktop = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env: { ...process.env, NL_E2E: '1', NL_REPLAY: 'strict' },
-	})
+	let desktop: ElectronApplication | undefined
 	try {
+		skipOnboarding(profile)
+		desktop = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: { ...process.env, NL_E2E: '1', NL_REPLAY: 'strict' },
+		})
 		const page = await desktop.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -361,7 +370,7 @@ test('M4 native desktop lifecycle minimizes without a tray or reopens through th
 			expect(names).not.toContain('org.kde.StatusNotifierWatcher')
 			await expect
 				.poll(() =>
-					desktop.evaluate(({ BrowserWindow }) =>
+					desktop?.evaluate(({ BrowserWindow }) =>
 						BrowserWindow.getAllWindows()[0].isMinimized(),
 					),
 				)
@@ -371,7 +380,7 @@ test('M4 native desktop lifecycle minimizes without a tray or reopens through th
 			expect(trayProperty('IsStatusNotifierHostRegistered')).toContain('true')
 			await expect
 				.poll(() =>
-					desktop.evaluate(({ BrowserWindow }) =>
+					desktop?.evaluate(({ BrowserWindow }) =>
 						BrowserWindow.getAllWindows()[0].isVisible(),
 					),
 				)
@@ -399,7 +408,7 @@ test('M4 native desktop lifecycle minimizes without a tray or reopens through th
 			])
 			await expect
 				.poll(() =>
-					desktop.evaluate(({ BrowserWindow }) =>
+					desktop?.evaluate(({ BrowserWindow }) =>
 						BrowserWindow.getAllWindows()[0].isVisible(),
 					),
 				)
@@ -409,7 +418,7 @@ test('M4 native desktop lifecycle minimizes without a tray or reopens through th
 			(await page.evaluate(() => window.novelive.host.appState())).generation,
 		).toBe(before.generation)
 	} finally {
-		await desktop.close()
+		await desktop?.close()
 		rmSync(profile, { recursive: true, force: true })
 	}
 })
@@ -417,14 +426,15 @@ test('M4 native desktop lifecycle minimizes without a tray or reopens through th
 test('M4 native desktop lifecycle delivers and activates new-chapter and completion notifications', async () => {
 	test.skip(nativeMode !== 'tray', 'Requires Dunst on an isolated desktop bus')
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-native-notify-'))
-	skipOnboarding(profile)
-	const desktop = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', `--user-data-dir=${profile}`],
-		env: { ...process.env, NL_REPLAY: 'strict' },
-	})
-	const workId = '11111111-1111-4111-8111-111111111111'
+	let desktop: ElectronApplication | undefined
 	try {
+		skipOnboarding(profile)
+		desktop = await electron.launch({
+			executablePath: require('electron'),
+			args: ['apps/desktop', `--user-data-dir=${profile}`],
+			env: { ...process.env, NL_REPLAY: 'strict' },
+		})
+		const workId = '11111111-1111-4111-8111-111111111111'
 		const page = await desktop.firstWindow()
 		await page.getByRole('heading', { name: '书库', exact: true }).waitFor()
 		for (const phase of ['producing', 'done'] as const) {
@@ -491,7 +501,7 @@ test('M4 native desktop lifecycle delivers and activates new-chapter and complet
 			).toBe(true)
 		}
 	} finally {
-		await desktop.close()
+		await desktop?.close()
 		rmSync(profile, { recursive: true, force: true })
 	}
 })

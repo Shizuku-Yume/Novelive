@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -30,6 +29,7 @@ import {
 	projectDatabaseVersion,
 } from '../../packages/creator/src/project/database.js'
 import * as usage from '../../packages/creator/src/usage/index.js'
+import { tempdir } from '../fixtures/tempdir'
 
 type Output = {
 	summary: string
@@ -147,7 +147,7 @@ function seedWork(
 describe('agent kernel', () => {
 	let directory: string
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'agrt-agent-'))
+		directory = await tempdir('agrt-agent-')
 	})
 	afterEach(async () => {
 		await rm(directory, { recursive: true, force: true })
@@ -1944,7 +1944,7 @@ describe('wire output cap determinism', () => {
 describe('project database migrations', () => {
 	let directory: string
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'agrt-migrate-'))
+		directory = await tempdir('agrt-migrate-')
 	})
 	afterEach(async () => {
 		await rm(directory, { recursive: true, force: true })

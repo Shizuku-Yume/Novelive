@@ -992,10 +992,14 @@ test.describe('M4 longform and queue', () => {
 				'M4 strict misses:',
 				await readFile(join(root, 'missing.log'), 'utf8').catch(() => '(none)'),
 			)
-			console.error('M4 project retained:', root)
 			throw error
 		} finally {
 			await app.close()
+			// 失败现场默认也删除：目录在 homedir 下，每个约 6MB，
+			// 需要调试现场时显式 KEEP_TEST_TMP=1 保留并打印路径。
+			if (!process.env.KEEP_TEST_TMP)
+				await rm(root, { recursive: true, force: true })
+			else console.error('KEEP_TEST_TMP: retained', root)
 		}
 	})
 

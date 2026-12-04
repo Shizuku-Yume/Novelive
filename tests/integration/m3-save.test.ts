@@ -1,6 +1,5 @@
 import {
 	mkdir,
-	mkdtemp,
 	readdir,
 	readFile,
 	rm,
@@ -8,7 +7,6 @@ import {
 	utimes,
 	writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -23,6 +21,7 @@ import {
 	restoreSnapshot,
 	slotKey,
 } from '../../packages/player/src/progress'
+import { tempdir } from '../fixtures/tempdir'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -34,7 +33,7 @@ afterEach(async () => {
 })
 
 async function store() {
-	const directory = await mkdtemp(join(tmpdir(), 'novelive-save-'))
+	const directory = await tempdir('novelive-save-')
 	directories.push(directory)
 	return { directory, saves: new FileProgressStore(directory) }
 }

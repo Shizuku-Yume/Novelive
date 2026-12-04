@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron, expect, test } from '@playwright/test'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	test,
+} from '@playwright/test'
 import sharp from 'sharp'
 import { Project } from '../../packages/creator/src/project'
 import { projectFiles } from '../../packages/format/src/model'
@@ -92,19 +97,20 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 			.toBuffer()
 	).toString('base64')
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-stage-'))
-	skipOnboarding(join(directory, 'profile'))
-	const app = await electron.launch({
-		executablePath: require('electron'),
-		args: [
-			'apps/desktop',
-			'--enable-unsafe-swiftshader',
-			'--use-gl=angle',
-			'--use-angle=swiftshader',
-			`--user-data-dir=${join(directory, 'profile')}`,
-		],
-		env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
-	})
+	let app: ElectronApplication | undefined
 	try {
+		skipOnboarding(join(directory, 'profile'))
+		app = await electron.launch({
+			executablePath: require('electron'),
+			args: [
+				'apps/desktop',
+				'--enable-unsafe-swiftshader',
+				'--use-gl=angle',
+				'--use-angle=swiftshader',
+				`--user-data-dir=${join(directory, 'profile')}`,
+			],
+			env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
+		})
 		const page = await app.firstWindow()
 		await app.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].setContentSize(960, 540),
@@ -816,7 +822,7 @@ test('M3 save stage renders WebP thumbnails and restores state, replay actions a
 			(globalThis as unknown as StageHarness).abort.abort(),
 		)
 	} finally {
-		await app.close()
+		await app?.close()
 		await rm(directory, { recursive: true, force: true })
 	}
 })

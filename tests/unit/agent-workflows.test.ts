@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { compile } from '@earendil-works/pi-schema'
@@ -19,6 +18,7 @@ import {
 import { commands } from '../../packages/creator/src/contract/index.js'
 import { Project } from '../../packages/creator/src/project/index.js'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { tempdir } from '../fixtures/tempdir'
 
 /**
  * Workflow projection tests: journal rows seeded the way the kernel writes
@@ -81,7 +81,7 @@ describe('agent workflow projection', () => {
 	let dataDir: string
 	let projectDir: string
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'agent-workflows-'))
+		directory = await tempdir('agent-workflows-')
 		dataDir = join(directory, 'data')
 		projectDir = join(directory, 'project')
 		await seed(projectDir)

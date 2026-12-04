@@ -16,7 +16,7 @@ afterEach(async () => {
 	)
 })
 
-async function tempdir() {
+async function makeTempdir() {
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-uninstall-'))
 	directories.push(directory)
 	return directory
@@ -61,7 +61,7 @@ async function openInstalled(root: string) {
 }
 
 test('uninstall of a shared multi-work package keeps the install dir until the last work', async () => {
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const { destination, works } = await writeSeriesArchive(root)
 	expect(works.length).toBeGreaterThanOrEqual(2)
 	const { dataDir, documents, library } = await openInstalled(root)
@@ -132,7 +132,7 @@ test('uninstall of a shared multi-work package keeps the install dir until the l
 })
 
 test('uninstall keeps the archive in place when the system trash fails', async () => {
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const { destination } = await writeSeriesArchive(root)
 	const { documents, library } = await openInstalled(root)
 	// 逐部卸载到只剩最后一部，再验证回收站失败时的归档留存。

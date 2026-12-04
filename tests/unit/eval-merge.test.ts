@@ -2,8 +2,7 @@
  * Unit tests for tools/eval/merge.ts with synthetic part directories.
  * Everything runs offline; no model calls, no cassettes needed.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { mergeReports } from '../../tools/eval/merge'
@@ -13,11 +12,12 @@ import type {
 	StageMetrics,
 } from '../../tools/eval/types'
 import { REPORT_FORMAT_VERSION } from '../../tools/eval/types'
+import { tempdir } from '../fixtures/tempdir'
 
 let directory: string
 
 beforeEach(async () => {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-eval-merge-'))
+	directory = await tempdir('novelive-eval-merge-')
 })
 
 afterEach(async () => {

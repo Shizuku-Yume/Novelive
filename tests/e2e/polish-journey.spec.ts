@@ -126,10 +126,10 @@ test.setTimeout(600_000)
 
 test('polish gate journey: the maintainer path end to end in one serial flow', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-polish-journey-'))
-	await restoreReplayGate(creatorBundle)
 	// Populated in the outermost finally before the root removal.
 	let missing = ''
 	try {
+		await restoreReplayGate(creatorBundle)
 		const projects = join(root, 'projects')
 		const cassette = join(root, 'cassette')
 		const gateDir = join(root, 'gate')

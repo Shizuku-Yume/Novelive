@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+	type ElectronApplication,
 	_electron as electron,
 	expect,
 	type Page,
@@ -510,16 +511,21 @@ test.describe('contract-render', () => {
 			const profile = await mkdtemp(
 				join(tmpdir(), 'novelive-editor-component-'),
 			)
-			skipOnboarding(profile)
-			const app = await electron.launch({
-				executablePath: require('electron'),
-				args: ['apps/desktop', `--user-data-dir=${profile}`],
-				env: { ...process.env, NL_REPLAY: 'strict', ELECTRON_RENDERER_URL: '' },
-			})
-			// 先等主窗口就绪：之后的 window 事件一定属于 fixture 窗口，
-			// 不会和主窗口的创建事件竞争。
-			await app.firstWindow()
+			let app: ElectronApplication | undefined
 			try {
+				skipOnboarding(profile)
+				app = await electron.launch({
+					executablePath: require('electron'),
+					args: ['apps/desktop', `--user-data-dir=${profile}`],
+					env: {
+						...process.env,
+						NL_REPLAY: 'strict',
+						ELECTRON_RENDERER_URL: '',
+					},
+				})
+				// 先等主窗口就绪：之后的 window 事件一定属于 fixture 窗口，
+				// 不会和主窗口的创建事件竞争。
+				await app.firstWindow()
 				// about:blank / data: 文档是 opaque origin，Blink 连 localStorage
 				// 属性访问本身都会抛 SecurityError；改用一个真实的 file: 页面
 				// 承载 fixture，保证 bundle 在带源的文档里初始化。
@@ -1066,7 +1072,7 @@ test.describe('contract-render', () => {
 					path: `${evidence}/05-editor-contract-fixture.png`,
 				})
 			} finally {
-				await app.close()
+				await app?.close()
 				await rm(profile, { recursive: true, force: true })
 			}
 		})

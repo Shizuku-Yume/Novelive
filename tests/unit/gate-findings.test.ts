@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { creatorCommandError } from '../../packages/creator/src/contract'
@@ -13,6 +12,7 @@ import {
 	writePreparationState,
 } from '../../packages/creator/src/project/production/state'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { tempdir } from '../fixtures/tempdir'
 
 /**
  * Review-findings regression coverage for the preparation state machine and
@@ -24,7 +24,7 @@ let directory: string
 let project: Project
 
 beforeEach(async () => {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-gate-findings-'))
+	directory = await tempdir('novelive-gate-findings-')
 	const root = join(directory, 'project')
 	await seed(root)
 	project = await Project.open(root)

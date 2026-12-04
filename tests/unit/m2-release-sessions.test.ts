@@ -28,6 +28,7 @@ afterEach(async () => {
 
 async function setup() {
 	const dir = await mkdtemp(join(tmpdir(), 'novelive-release-sessions-'))
+	temporary.push(dir)
 	const folder = join(dir, 'import')
 	await mkdir(folder, { recursive: true })
 	const view = await importTxtProject({

@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { registerFauxProvider } from '@earendil-works/pi-ai/compat'
 import {
@@ -28,6 +27,7 @@ import type {
 	WriteOptions,
 } from '../../packages/creator/src/pipeline/writing/types'
 import { openProjectDatabase } from '../../packages/creator/src/project/database'
+import { tempdir } from '../fixtures/tempdir'
 
 // ---------------------------------------------------------------------------
 // Fixtures: one chapter, one character, deterministic ids.
@@ -330,7 +330,7 @@ describe('chapter.plan', () => {
 
 	it('rejects overlapping saved scenes even when chapter endpoints match', async () => {
 		const api = 'agrt-plan-overlapping-journal'
-		const dir = await mkdtemp(join(tmpdir(), 'agrt-plan-journal-'))
+		const dir = await tempdir('agrt-plan-journal-')
 		const db = openProjectDatabase(join(dir, 'project.db'), true)
 		const provider = registerFauxProvider({ api })
 		try {
@@ -857,7 +857,7 @@ describe('writer preset', () => {
 	})
 
 	it('reruns the model instead of reusing the journal when the preset changes', async () => {
-		const dir = await mkdtemp(join(tmpdir(), 'agrt-writer-journal-'))
+		const dir = await tempdir('agrt-writer-journal-')
 		const db = openProjectDatabase(join(dir, 'project.db'), true)
 		try {
 			db.prepare(

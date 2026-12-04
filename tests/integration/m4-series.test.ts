@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -29,6 +28,7 @@ import {
 	kernelRequestText,
 	kernelSse,
 } from '../fixtures/kernel-sse'
+import { tempdir } from '../fixtures/tempdir'
 
 async function joinSeries(
 	p: Project,
@@ -52,7 +52,7 @@ afterEach(async () => {
 
 async function project() {
 	vi.stubGlobal('fetch', network)
-	const root = await mkdtemp(join(tmpdir(), 'm4-series-'))
+	const root = await tempdir('m4-series-')
 	roots.push(root)
 	return Project.create(join(root, 'project'), {
 		formatVersion: 1,

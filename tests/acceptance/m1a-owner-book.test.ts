@@ -8,7 +8,7 @@ import {
 	rm,
 	writeFile,
 } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
@@ -28,6 +28,7 @@ import {
 	type VolumeSynthesis,
 } from '../../packages/creator/src/synthesis'
 import { projectFiles } from '../../packages/format/src/model'
+import { tempdir } from '../fixtures/tempdir'
 import { writeOwnerBookEvidence } from './owner-book-evidence'
 import {
 	scoreOwnerBookAgainstReference,
@@ -285,7 +286,7 @@ test.skipIf(
 			timelineReference.entries.length,
 		)
 		if (offlineReferenceStub) {
-			const stubDir = await mkdtemp(join(tmpdir(), 'novelive-w4-stub-'))
+			const stubDir = await tempdir('novelive-w4-stub-')
 			try {
 				const projectDir = join(stubDir, 'project')
 				const project = await Project.create(projectDir, {

@@ -22,7 +22,7 @@ afterEach(async () => {
 			.map((path) => rm(path, { recursive: true, force: true })),
 	)
 })
-async function tempdir() {
+async function makeTempdir() {
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-slice5-'))
 	directories.push(directory)
 	return directory
@@ -56,7 +56,7 @@ function entry(slot: SaveEntry['slot'], thumbnailRef: string): SaveEntry {
 }
 
 test('PLY-3: deleting a save slot removes the entry and its orphan thumbnail', async () => {
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const store = new FileProgressStore(root)
 	const workId = 'work-delete'
 	const manual = entry({ kind: 'manual', slot: 1 }, `${'a'.repeat(64)}.webp`)
@@ -97,7 +97,7 @@ test('PLY-3: deleting a save slot removes the entry and its orphan thumbnail', a
 })
 
 test('PLY-3: renaming a save slot sets, trims and clears the label in place', async () => {
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const store = new FileProgressStore(root)
 	const workId = 'work-rename'
 	const manual = entry({ kind: 'manual', slot: 3 }, `${'c'.repeat(64)}.webp`)
@@ -140,7 +140,7 @@ test('PLY-3: progress contract admits deleteSlot and renameSlot operations', () 
 })
 
 test('SHR-1: cancelling an export reports cancelled and leaves no partial package', async () => {
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const project = join(root, 'project')
 	await writeProject(project)
 	const destination = join(root, 'out.novelive')
@@ -188,7 +188,7 @@ async function writeArchive(root: string, destination: string) {
 }
 
 test('SHR-2: cancelling extraction reports cancelled and removes the half-written tree', async () => {
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const archivePath = join(root, 'in.novelive')
 	await writeArchive(root, archivePath)
 	using archive = await openPackage(archivePath)
@@ -204,7 +204,7 @@ test('SHR-2: cancelling extraction reports cancelled and removes the half-writte
 })
 
 test('SHR-2: extraction progress reports real entry counts', async () => {
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const archivePath = join(root, 'in.novelive')
 	await writeArchive(root, archivePath)
 	using archive = await openPackage(archivePath)
@@ -288,7 +288,7 @@ test('PLY-2: an unpublished deep-linked chapter and a work without playable chap
 	const { projectFiles } = await import('../../packages/format/src/model')
 	const { seedPlayerProject, playerRef, playerScript, playerWorkId } =
 		await import('../fixtures/minimal-player')
-	const directory = await tempdir()
+	const directory = await makeTempdir()
 	const root = join(directory, 'project')
 	const cache = join(directory, 'cache')
 	await seedPlayerProject(
@@ -371,7 +371,7 @@ test('PLY-2: with no explicit chapter the player loads the first published chapt
 	const { projectFiles } = await import('../../packages/format/src/model')
 	const { seedPlayerProject, playerRef, playerScript, playerWorkId } =
 		await import('../fixtures/minimal-player')
-	const directory = await tempdir()
+	const directory = await makeTempdir()
 	const root = join(directory, 'project')
 	const cache = join(directory, 'cache')
 	await seedPlayerProject(
@@ -430,7 +430,7 @@ test('SHR-2: import-as-project bindings are atomic and carry the work title line
 	// 绑定格式与 relocate/remember 同一约定：第一行目录、第二行作品名，
 	// 书库 unreadable 行靠它显示作品名而不是裸 UUID；temp+rename 原子写
 	// 不留半截绑定。
-	const directory = await tempdir()
+	const directory = await makeTempdir()
 	const archivePath = join(directory, 'series.novelive')
 	await writeArchive(directory, archivePath)
 	const { importProject } = await import(
@@ -465,7 +465,7 @@ test('PLY-3: save-slot label truncation counts code points, never splitting a su
 	// '🎭' 占两个 UTF-16 码元：61 个 emoji 的标签按码元 slice(0, 60)
 	// 会劈开第 30 对代理——落盘的半截代理渲染成 U+FFFD。按码点截断
 	// 必须保留 60 个完整 emoji。
-	const root = await tempdir()
+	const root = await makeTempdir()
 	const store = new FileProgressStore(root)
 	const workId = 'work-emoji'
 	const manual = entry({ kind: 'manual', slot: 1 }, `${'d'.repeat(64)}.webp`)
@@ -491,7 +491,7 @@ test('IPC-12: a cancelled chapter load stops copying assets instead of running t
 	const { seedPlayerProject, playerWorkId } = await import(
 		'../fixtures/minimal-player'
 	)
-	const directory = await tempdir()
+	const directory = await makeTempdir()
 	const root = join(directory, 'project')
 	const cache = join(directory, 'cache')
 	await seedPlayerProject(

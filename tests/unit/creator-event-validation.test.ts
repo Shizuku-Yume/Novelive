@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import {
@@ -11,6 +10,7 @@ import {
 import { createCreatorRuntime } from '../../packages/creator/src/runtime'
 import { model } from '../fixtures/cassettes/m2-chat/fixture'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const at = '2026-11-30T00:00:00.000Z'
@@ -149,7 +149,7 @@ describe('event payload schemas at the transport boundaries', () => {
 describe('sender-side event validation in the creator runtime', () => {
 	let dataDir: string
 	beforeEach(async () => {
-		dataDir = await mkdtemp(join(tmpdir(), 'novelive-events-'))
+		dataDir = await tempdir('novelive-events-')
 	})
 	afterEach(async () => {
 		await rm(dataDir, { recursive: true, force: true })

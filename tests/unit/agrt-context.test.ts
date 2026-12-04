@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
 	type AssetRegistry,
@@ -16,6 +15,7 @@ import {
 } from '../../packages/creator/src/context'
 import { Project } from '../../packages/creator/src/project'
 import { SourceIndex } from '../../packages/creator/src/source-index'
+import { tempdir } from '../fixtures/tempdir'
 
 const workId = 'f947f6e9-b854-4b16-b322-6aad47eb5df8'
 const volumeId = 'v0001'
@@ -154,7 +154,7 @@ afterEach(async () => {
 })
 
 async function projectFixture() {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-context-'))
+	directory = await tempdir('novelive-context-')
 	const project = await Project.create(join(directory, 'project'), {
 		formatVersion,
 		seriesId: 'series',

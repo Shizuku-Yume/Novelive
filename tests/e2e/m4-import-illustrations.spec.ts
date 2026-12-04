@@ -9,7 +9,12 @@ import {
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron as electron, expect, test } from '@playwright/test'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	test,
+} from '@playwright/test'
 import { illustratedBook } from '../fixtures/source/illustrations'
 import { skipOnboarding } from './support/profile'
 
@@ -20,23 +25,24 @@ const require = createRequire(
 for (const format of ['epub', 'docx'] as const) {
 	test(`M4 illustration selection persists only the chosen ${format} candidate in real Electron`, async () => {
 		const root = await mkdtemp(join(tmpdir(), 'novelive-illustrations-'))
-		const projects = join(root, 'projects')
-		const source = join(root, `插图.${format}`)
-		const missing = join(root, 'missing.jsonl')
-		await mkdir(projects)
-		await writeFile(source, await illustratedBook(format, 4))
-		skipOnboarding(join(root, 'profile'))
-		const app = await electron.launch({
-			executablePath: require('electron'),
-			args: ['apps/desktop', `--user-data-dir=${join(root, 'profile')}`],
-			env: {
-				...process.env,
-				ELECTRON_RENDERER_URL: '',
-				NL_REPLAY: 'strict',
-				NL_REPLAY_MISSING_LOG: missing,
-			},
-		})
+		let app: ElectronApplication | undefined
 		try {
+			const projects = join(root, 'projects')
+			const source = join(root, `插图.${format}`)
+			const missing = join(root, 'missing.jsonl')
+			await mkdir(projects)
+			await writeFile(source, await illustratedBook(format, 4))
+			skipOnboarding(join(root, 'profile'))
+			app = await electron.launch({
+				executablePath: require('electron'),
+				args: ['apps/desktop', `--user-data-dir=${join(root, 'profile')}`],
+				env: {
+					...process.env,
+					ELECTRON_RENDERER_URL: '',
+					NL_REPLAY: 'strict',
+					NL_REPLAY_MISSING_LOG: missing,
+				},
+			})
 			const page = await app.firstWindow()
 			await app.evaluate(
 				({ dialog, BrowserWindow }, answers) => {
@@ -123,13 +129,13 @@ for (const format of ['epub', 'docx'] as const) {
 			).toBe('89504e470d0a1a0a')
 			expect(await readFile(missing, 'utf8').catch(() => '')).toBe('')
 		} finally {
-			await app.evaluate(({ dialog }) => {
+			await app?.evaluate(({ dialog }) => {
 				dialog.showMessageBox = async () => ({
 					response: 1,
 					checkboxChecked: false,
 				})
 			})
-			await app.close()
+			await app?.close()
 			await rm(root, { recursive: true, force: true })
 		}
 	})

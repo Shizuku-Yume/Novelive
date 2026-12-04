@@ -6,8 +6,7 @@
  * mocks, no network (NL_REPLAY=strict compatible).
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import type { BiblePatch as BiblePatchT } from '../../packages/format/src/model'
@@ -57,6 +56,7 @@ import type {
 	OrchestrationMetrics,
 	StageMetrics,
 } from '../../tools/eval/types'
+import { tempdir } from '../fixtures/tempdir'
 
 /* ------------------------------------------------------------------ *
  * Synthetic report builders
@@ -827,7 +827,7 @@ test('bibleContentToPatch bridges publication files into patch shape', () => {
 let workdir: string
 
 beforeEach(async () => {
-	workdir = await mkdtemp(join(tmpdir(), 'eval-compare-'))
+	workdir = await tempdir('eval-compare-')
 })
 
 afterEach(async () => {

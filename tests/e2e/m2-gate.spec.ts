@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
+	type ElectronApplication,
 	_electron as electron,
 	expect,
 	type Page,
@@ -67,70 +68,71 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			'Recording requires private NL_CHAT_CASSETTE_DIR and NL_USAGE_CSV, NL_IMAGE_BASE_URL and NL_IMAGE_API_KEY',
 		)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-m2-gate-'))
-	await mkdir(evidence, { recursive: true })
-	const fixture = await revisionProject(root, { mode: 'strict', directory })
-	const { workId, project } = fixture
-	project.database
-		.prepare(
-			"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, ?, 0, 'published')",
-		)
-		.run(workId, chapterId)
-	project.database
-		.prepare("UPDATE work SET status = 'done' WHERE work_id = ?")
-		.run(workId)
-	const secondSceneId = '11223344'
-	const chapterRef = { volumeId, workId, chapterId }
-	const chapterRecord = await project.read(projectFiles.chapter(chapterRef))
-	await project.write(projectFiles.chapter(chapterRef), {
-		...chapterRecord,
-		paragraphIds: ['p0001', 'p0002'],
-		sceneIds: [sceneId, secondSceneId],
-	})
-	await project.writeFile(
-		projectFiles.chapterText(chapterId),
-		'暮色中，一只纸船从桥下漂过。\n\n夜风吹过岸边。',
-	)
-	await project.writeFile(
-		projectFiles.scene(chapterRef, secondSceneId),
-		'scene 岸边\nsource p0002\n\n: 夜风吹过岸边。 #0003\n',
-	)
-	const projectDir = project.root
-	project.close()
-	const profile = join(root, 'profile')
-	const missingLog = join(root, 'missing-replay.txt')
-	// One explicit cassette directory per run: the m2-revisions rows come
-	// first because the recorded gate consumed them ahead of the m2-gate
-	// rows for keys both fixtures carry (the painter briefs and redraws);
-	// gate-only rows keep their recorded order after them.
-	const cassetteDirectory = recording ? chatDirectory : join(root, 'cassette')
-	if (!recording) {
-		await mkdir(cassetteDirectory, { recursive: true })
-		const rows = await Promise.all(
-			[directory, chatDirectory].map(async (source) =>
-				(await readFile(join(source, 'cassette.jsonl'), 'utf8')).trim(),
-			),
-		)
-		await writeFile(
-			join(cassetteDirectory, 'cassette.jsonl'),
-			`${rows.join('\n')}\n`,
-		)
-	}
-	skipOnboarding(profile)
-	const launch = () =>
-		electron.launch({
-			executablePath: require('electron'),
-			args: ['apps/desktop', `--user-data-dir=${profile}`],
-			env: {
-				...process.env,
-				ELECTRON_RENDERER_URL: '',
-				NL_REPLAY: recording ? 'record' : 'strict',
-				NL_CHAT_CASSETTE_DIR: cassetteDirectory,
-				NL_PRODUCTION_CASSETTE_DIR: cassetteDirectory,
-				NL_REPLAY_MISSING_LOG: missingLog,
-			},
-		})
-	let app = await launch()
+	let app: ElectronApplication | undefined
 	try {
+		await mkdir(evidence, { recursive: true })
+		const fixture = await revisionProject(root, { mode: 'strict', directory })
+		const { workId, project } = fixture
+		project.database
+			.prepare(
+				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, ?, 0, 'published')",
+			)
+			.run(workId, chapterId)
+		project.database
+			.prepare("UPDATE work SET status = 'done' WHERE work_id = ?")
+			.run(workId)
+		const secondSceneId = '11223344'
+		const chapterRef = { volumeId, workId, chapterId }
+		const chapterRecord = await project.read(projectFiles.chapter(chapterRef))
+		await project.write(projectFiles.chapter(chapterRef), {
+			...chapterRecord,
+			paragraphIds: ['p0001', 'p0002'],
+			sceneIds: [sceneId, secondSceneId],
+		})
+		await project.writeFile(
+			projectFiles.chapterText(chapterId),
+			'暮色中，一只纸船从桥下漂过。\n\n夜风吹过岸边。',
+		)
+		await project.writeFile(
+			projectFiles.scene(chapterRef, secondSceneId),
+			'scene 岸边\nsource p0002\n\n: 夜风吹过岸边。 #0003\n',
+		)
+		const projectDir = project.root
+		project.close()
+		const profile = join(root, 'profile')
+		const missingLog = join(root, 'missing-replay.txt')
+		// One explicit cassette directory per run: the m2-revisions rows come
+		// first because the recorded gate consumed them ahead of the m2-gate
+		// rows for keys both fixtures carry (the painter briefs and redraws);
+		// gate-only rows keep their recorded order after them.
+		const cassetteDirectory = recording ? chatDirectory : join(root, 'cassette')
+		if (!recording) {
+			await mkdir(cassetteDirectory, { recursive: true })
+			const rows = await Promise.all(
+				[directory, chatDirectory].map(async (source) =>
+					(await readFile(join(source, 'cassette.jsonl'), 'utf8')).trim(),
+				),
+			)
+			await writeFile(
+				join(cassetteDirectory, 'cassette.jsonl'),
+				`${rows.join('\n')}\n`,
+			)
+		}
+		skipOnboarding(profile)
+		const launch = () =>
+			electron.launch({
+				executablePath: require('electron'),
+				args: ['apps/desktop', `--user-data-dir=${profile}`],
+				env: {
+					...process.env,
+					ELECTRON_RENDERER_URL: '',
+					NL_REPLAY: recording ? 'record' : 'strict',
+					NL_CHAT_CASSETTE_DIR: cassetteDirectory,
+					NL_PRODUCTION_CASSETTE_DIR: cassetteDirectory,
+					NL_REPLAY_MISSING_LOG: missingLog,
+				},
+			})
+		app = await launch()
 		// The window appears only after the main process finishes async secrets
 		// setup, so wait for it before resizing (same ordering as m2-bible).
 		await app.firstWindow()
@@ -706,7 +708,7 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			page.getByRole('textbox', { name: '剧本文本' }),
 		).not.toContainText('ada/uniform/smile')
 	} finally {
-		await app.close()
+		await app?.close()
 		await rm(root, { recursive: true, force: true })
 	}
 })

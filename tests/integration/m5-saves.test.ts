@@ -1,14 +1,12 @@
 import { createHash } from 'node:crypto'
 import {
 	mkdir,
-	mkdtemp,
 	readdir,
 	readFile,
 	rename,
 	rm,
 	writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, expect, test } from 'vitest'
@@ -30,6 +28,7 @@ import {
 	stageAssets,
 } from '../../packages/player/src/stage/state'
 import { playerWorkId, seedPlayerProject } from '../fixtures/minimal-player'
+import { tempdir } from '../fixtures/tempdir'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -55,7 +54,7 @@ const otherChapter = { ...removedChapter, chapterId: 'new' }
 const otherScene = { ...removedSentence, sceneId: 'scene-c' }
 
 async function createStore() {
-	const userData = await mkdtemp(join(tmpdir(), 'novelive-m5-saves-'))
+	const userData = await tempdir('novelive-m5-saves-')
 	directories.push(userData)
 	const directory = join(
 		userData,

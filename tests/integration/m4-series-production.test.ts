@@ -1,5 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -22,6 +21,7 @@ import {
 	kernelSse,
 } from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 /**
@@ -156,7 +156,7 @@ let laterEntered: ReturnType<typeof Promise.withResolvers<void>>
 let laterRelease: ReturnType<typeof Promise.withResolvers<void>> | undefined
 
 beforeEach(async () => {
-	root = await mkdtemp(join(tmpdir(), 'novelive-series-production-'))
+	root = await tempdir('novelive-series-production-')
 	hosts = []
 	requests = []
 	arcsPrompts = []

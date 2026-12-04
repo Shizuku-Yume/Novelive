@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import {
@@ -7,6 +6,7 @@ import {
 	runGate,
 	strictFetch,
 } from '../fixtures/cassettes/m1a-offline/gate'
+import { tempdir } from '../fixtures/tempdir'
 
 test.each([
 	{ scenario: 'with chapters in each volume', emptyVolume: false },
@@ -14,7 +14,7 @@ test.each([
 ])(
 	'imports, prepares and reopens a multivolume TXT project $scenario',
 	async ({ emptyVolume }) => {
-		const directory = await mkdtemp(join(tmpdir(), 'novelive-m1a-offline-'))
+		const directory = await tempdir('novelive-m1a-offline-')
 		try {
 			const root = join(directory, 'project')
 			await importFixture(root, emptyVolume)

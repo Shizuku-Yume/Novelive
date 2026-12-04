@@ -1,5 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
@@ -17,6 +16,7 @@ import {
 	kernelSse,
 } from '../fixtures/kernel-sse'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 /**
@@ -100,7 +100,7 @@ let requests: string[]
 let events: EventEnvelope[]
 
 beforeEach(async () => {
-	root = await mkdtemp(join(tmpdir(), 'novelive-stop-restart-'))
+	root = await tempdir('novelive-stop-restart-')
 	hosts = []
 	requests = []
 	events = []

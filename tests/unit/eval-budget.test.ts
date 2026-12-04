@@ -4,8 +4,7 @@
  * in-memory fake fetch transport (zero network, zero paid model calls).
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -25,12 +24,13 @@ import {
 import { EVAL_SLOT_MODELS } from '../../tools/eval/lib/models'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { kernelFinishTools, kernelSse } from '../fixtures/kernel-sse'
+import { tempdir } from '../fixtures/tempdir'
 
 let root: string
 
 beforeEach(async () => {
 	vi.stubEnv('NL_REPLAY', '')
-	root = await mkdtemp(join(tmpdir(), 'novelive-eval-budget-'))
+	root = await tempdir('novelive-eval-budget-')
 })
 
 afterEach(async () => {

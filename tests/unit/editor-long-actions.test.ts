@@ -1,6 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
 import { projectFiles } from '@novelive/format/model'
 import { parseScript } from '@novelive/format/script'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -16,12 +14,13 @@ import {
 	rewritten,
 	sceneId,
 } from '../fixtures/cassettes/m2-revisions/fixture'
+import { tempdir } from '../fixtures/tempdir'
 
 let directory: string
 
 beforeEach(async () => {
 	vi.stubEnv('NL_REPLAY', 'strict')
-	directory = await mkdtemp(join(tmpdir(), 'novelive-long-actions-'))
+	directory = await tempdir('novelive-long-actions-')
 })
 afterEach(async () => {
 	vi.unstubAllEnvs()

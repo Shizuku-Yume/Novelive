@@ -12,11 +12,12 @@ const require = createRequire(
 
 test('M4 window bounds persist across launches and validate against the display', async () => {
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-windowstate-'))
-	// Window-manager geometry is only meaningful on a display big enough to
-	// hold the window; xvfb-run's default 640x480 screen clamps everything.
-	const x = await privateDisplay()
-	const env = { ...process.env, NL_REPLAY: 'strict', DISPLAY: x.display }
+	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
 	try {
+		// Window-manager geometry is only meaningful on a display big enough to
+		// hold the window; xvfb-run's default 640x480 screen clamps everything.
+		x = await privateDisplay()
+		const env = { ...process.env, NL_REPLAY: 'strict', DISPLAY: x.display }
 		skipOnboarding(profile)
 		const first = await electron.launch({
 			executablePath: require('electron'),
@@ -67,16 +68,17 @@ test('M4 window bounds persist across launches and validate against the display'
 			await second.close()
 		}
 	} finally {
-		await x.close()
+		await x?.close()
 		rmSync(profile, { recursive: true, force: true })
 	}
 })
 
 test('M4 maximized state persists across launches', async () => {
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-windowmax-'))
-	const x = await privateDisplay()
-	const env = { ...process.env, NL_REPLAY: 'strict', DISPLAY: x.display }
+	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
 	try {
+		x = await privateDisplay()
+		const env = { ...process.env, NL_REPLAY: 'strict', DISPLAY: x.display }
 		skipOnboarding(profile)
 		const first = await electron.launch({
 			executablePath: require('electron'),
@@ -122,7 +124,7 @@ test('M4 maximized state persists across launches', async () => {
 			await second.close()
 		}
 	} finally {
-		await x.close()
+		await x?.close()
 		rmSync(profile, { recursive: true, force: true })
 	}
 })

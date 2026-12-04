@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import {
@@ -12,16 +11,14 @@ import { Project } from '../../packages/creator/src/project'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { projectFiles } from '../../packages/format/src/model'
 import { ref, scope, seed } from '../fixtures/project-schema/seed'
+import { tempdir } from '../fixtures/tempdir'
 
 let directory: string
 let project: Project
 const input = { workId: ref.workId, volumeId: ref.volumeId }
 
 beforeEach(async () => {
-	directory = join(
-		await mkdtemp(join(tmpdir(), 'novelive-bible-patch-')),
-		'project',
-	)
+	directory = join(await tempdir('novelive-bible-patch-'), 'project')
 	await seed(directory)
 	project = await Project.open(directory)
 })

@@ -56,10 +56,10 @@ function delay(ms: number) {
 test('M1b preparation: panel counts real stages, stop gates every model call, continue resumes to the visual gate', async () => {
 	test.setTimeout(180_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-preparation-control-'))
-	// A leftover shim from a crashed earlier run must not bleed into this
-	// bundle: the harness restores before installing fresh.
-	await restoreReplayGate(creatorBundle)
 	try {
+		// A leftover shim from a crashed earlier run must not bleed into this
+		// bundle: the harness restores before installing fresh.
+		await restoreReplayGate(creatorBundle)
 		const source = join(root, '纸船与灯火.txt')
 		const projects = join(root, 'projects')
 		const cassette = join(root, 'cassette')

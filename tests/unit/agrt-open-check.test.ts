@@ -1,12 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { Project } from '../../packages/creator/src/project'
 import { formatVersion } from '../../packages/format/src/model'
+import { tempdir } from '../fixtures/tempdir'
 
 test('Project.open works when series references volumes without files (create contract)', async () => {
-	const directory = await mkdtemp(join(tmpdir(), 'novelive-open-check-'))
+	const directory = await tempdir('novelive-open-check-')
 	try {
 		const root = join(directory, 'project')
 		{

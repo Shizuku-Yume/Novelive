@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import {
@@ -11,11 +10,12 @@ import { Project } from '../../packages/creator/src/project'
 import { createCreatorRuntime } from '../../packages/creator/src/runtime'
 import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { ref, seed } from '../fixtures/project-schema/seed'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 let dataDir: string
 beforeEach(async () => {
-	dataDir = await mkdtemp(join(tmpdir(), 'novelive-bible-events-'))
+	dataDir = await tempdir('novelive-bible-events-')
 })
 afterEach(async () => {
 	await rm(dataDir, { recursive: true, force: true })

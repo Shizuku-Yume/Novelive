@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { compileScript } from '@novelive/format/script'
@@ -22,6 +21,7 @@ import {
 	type Fault,
 	fakeRelay,
 } from '../fixtures/m1b-offline-relay'
+import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const scenarios: { name: string; faults: Fault[] }[] = [
@@ -99,7 +99,7 @@ const scenarios: { name: string; faults: Fault[] }[] = [
 test.each(scenarios)(
 	'offline four-chapter production: $name',
 	async ({ name, faults }) => {
-		const root = await mkdtemp(join(tmpdir(), 'novelive-m1b-offline-'))
+		const root = await tempdir('novelive-m1b-offline-')
 		const overdelivery = faults.includes('image-overdelivery')
 		const overlap = name === 'staging-during-sunburst-draw'
 		const reopenDrawing = name === 'reopen-mid-drawing'

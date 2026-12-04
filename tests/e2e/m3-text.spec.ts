@@ -44,13 +44,13 @@ test('M3 text typography timing units: empty, instant, nested speed and pauses',
 
 test('M3 text typography: stable CJK, ruby, pauses, speed segments, tags and three-line pages', async () => {
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-text-'))
-	const root = join(directory, 'project')
-	const png = await sharp({
-		create: { width: 32, height: 32, channels: 3, background: '#203060' },
-	})
-		.png()
-		.toBuffer()
 	try {
+		const root = join(directory, 'project')
+		const png = await sharp({
+			create: { width: 32, height: 32, channels: 3, background: '#203060' },
+		})
+			.png()
+			.toBuffer()
 		await seedPlayerProject(root, png, png)
 		{
 			using project = await Project.open(root)
@@ -245,13 +245,13 @@ test('M3 text typography: stable CJK, ruby, pauses, speed segments, tags and thr
 
 test('M3 text typography: page clip boundary keeps every rendered line whole, including ruby-inflated lines', async () => {
 	const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-clip-'))
-	const root = join(directory, 'project')
-	const png = await sharp({
-		create: { width: 32, height: 32, channels: 3, background: '#203060' },
-	})
-		.png()
-		.toBuffer()
 	try {
+		const root = join(directory, 'project')
+		const png = await sharp({
+			create: { width: 32, height: 32, channels: 3, background: '#203060' },
+		})
+			.png()
+			.toBuffer()
 		await seedPlayerProject(root, png, png)
 		{
 			using project = await Project.open(root)

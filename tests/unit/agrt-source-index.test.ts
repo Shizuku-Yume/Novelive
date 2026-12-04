@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { afterEach, expect, test } from 'vitest'
@@ -8,6 +7,7 @@ import {
 	readChapterParagraphs,
 	SourceIndex,
 } from '../../packages/creator/src/source-index'
+import { tempdir } from '../fixtures/tempdir'
 
 const workId = 'f947f6e9-b854-4b16-b322-6aad47eb5df8'
 const paragraphs = [
@@ -26,7 +26,7 @@ afterEach(async () => {
 })
 
 async function fixture() {
-	directory = await mkdtemp(join(tmpdir(), 'novelive-source-index-'))
+	directory = await tempdir('novelive-source-index-')
 	const project = await Project.create(join(directory, 'project'), {
 		formatVersion,
 		seriesId: 'series',

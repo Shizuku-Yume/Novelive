@@ -523,8 +523,35 @@ test('usage keeps readable history and distinguishes broken bindings from empty 
 		expect(partial.records).toHaveLength(1)
 		expect(partial.unreadableProjects).toEqual([
 			{ projectId: 'invalid-binding', reason: 'unreadable' },
-			{ projectId: 'moved', reason: 'moved' },
+			{
+				projectId: 'moved',
+				reason: 'moved',
+				directory: join(profile, 'missing'),
+			},
 		])
+		// 带标题行的绑定（remember 的真实格式）不再被误报 moved：
+		// 目录行参与解析，标题行只是标签。
+		await writeFile(
+			join(profile, 'projects', 'titled'),
+			`${project.root}\n纸船`,
+		)
+		const titled = await listUsage(profile)
+		expect(titled.records).toEqual(history.records)
+		expect(
+			titled.unreadableProjects.map(({ projectId }) => projectId),
+		).not.toContain('titled')
+		// 标题绑定指向的文件夹真的读不到时，标题随行进 unreadable 行。
+		await writeFile(
+			join(profile, 'projects', 'titled-moved'),
+			`${join(profile, 'missing-titled')}\n纸船`,
+		)
+		const titledMoved = await listUsage(profile)
+		expect(titledMoved.unreadableProjects).toContainEqual({
+			projectId: 'titled-moved',
+			reason: 'moved',
+			title: '纸船',
+			directory: join(profile, 'missing-titled'),
+		})
 	})
 })
 

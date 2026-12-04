@@ -38,7 +38,14 @@ export const usageCommands = {
 			records: arr(obj({ id: str(), usage: productionUsageSchema })),
 			staleAssets: arr(obj({ workId: str(), assetKey: str() })),
 			unreadableProjects: arr(
-				obj({ projectId: str(), reason: oneOf(unreadableProjectReasons) }),
+				obj({
+					projectId: str(),
+					reason: oneOf(unreadableProjectReasons),
+					// 绑定记住的作品名与目录：UI 的行标签与定位线索；
+					// 老绑定没有标题，绑定文件本身损坏时两者都可能缺席。
+					title: opt(str()),
+					directory: opt(str()),
+				}),
 			),
 		}),
 	},

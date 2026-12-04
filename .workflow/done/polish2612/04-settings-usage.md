@@ -207,5 +207,16 @@ binding carries title+directory) and `tests/e2e/m4-usage.spec.ts` updated to the
 - Toast-probe e2e: 1 passed (rework-toast-probe.log); screenshot evidence
   `rework-wizard-config-toast.png` shows the persistent 前往模型设置 action toast.
 - Regression sweep: m4-import-join 1/1, m0-settings+ui-shell 8/8, m1b-wizard 3/3 — all green.
-- Post-merge `NL_REPLAY=strict pnpm check` and W1/usage e2e rerun by the landing worker; results
-  appended below after the integration merge.
+- Post-merge results (landing worker, after merging polish2612/integration into this branch —
+  one conflict in usage/index.ts resolved keeping both intents: integration's zero-dependency
+  `project/binding.ts` `parseBinding` is the canonical parser — task 03's binding reader module
+  is dependency-free so the cycle my inline-parse comment feared does not exist — and this
+  rework's title/directory-carrying unreadable rows ride on the same parse):
+  `NL_REPLAY=strict pnpm check` — 159/160 files, 2077 passed / 2 skipped; the single failing
+  file `tests/integration/m4-series-production.test.ts` (3 tests: sequel painter key visual,
+  failing regeneration batch, production.stop abort) is flaky under full-suite parallel load —
+  standalone rerun passes 21/21 twice consecutively (landing-series-standalone-rerun.log);
+  failure signatures match the pre-existing baseline breakage documented in round 0
+  (confirm-visual gate machinery owned by task 01; no overlap with this task's diff).
+  `pnpm build` exit 0; post-merge e2e headless xvfb: `m4-gate.spec.ts -g "W1 five formats"`
+  1 passed (17.4 s, landing-w1.log), `m4-usage.spec.ts` 1 passed (23.8 s, landing-m4-usage.log).

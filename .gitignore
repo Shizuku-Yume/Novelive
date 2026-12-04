@@ -25,9 +25,7 @@ blob-report/
 *.keystore
 *.jks
 
-# Local workflow & agent tooling
-.workflow/
-.agents/
+# Local agent tooling (workflow docs stay local via .workflow/.gitignore)
 .claude/
 .omp/
 DESIGN.md

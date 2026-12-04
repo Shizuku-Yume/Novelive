@@ -1,0 +1,33 @@
+version: 2.13.0
+installed: 2026-12-04T18:09:04Z
+claude: no
+skills:
+  - flow-architect
+  - flow-break
+  - flow-close
+  - flow-grill
+  - flow-implement
+  - flow-retro
+  - flow-spec
+  - flow-start
+  - flow-verify
+managed:
+  3645275783 .agents/agents/design-advisor.md
+  1127014906 .agents/agents/oracle.md
+  3300851704 .agents/skills/flow-architect/SKILL.md
+  3097089431 .agents/skills/flow-break/SKILL.md
+  1166584858 .agents/skills/flow-close/SKILL.md
+  2945049568 .agents/skills/flow-grill/SKILL.md
+  1038919575 .agents/skills/flow-implement/SKILL.md
+  4184859751 .agents/skills/flow-retro/SKILL.md
+  2692924289 .agents/skills/flow-spec/SKILL.md
+  2871224252 .agents/skills/flow-start/SKILL.md
+  3043398414 .agents/skills/flow-verify/SKILL.md
+  4008674659 .workflow/CONVENTIONS.md
+  3093806405 .workflow/STYLE.md
+  940715495 .workflow/bin/workflow
+  4165038518 .workflow/bin/workflow-core.py
+  2747054011 .workflow/decisions.md#workflow-block
+  868838361 .workflow/glossary.md#workflow-block
+  3941154182 .workflow/technical-debt.md#workflow-block
+  2731050569 AGENTS.md#workflow-block

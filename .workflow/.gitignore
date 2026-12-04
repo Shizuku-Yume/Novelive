@@ -1,0 +1,10 @@
+# workflow: Docs is local, so everything here is local except the shared set.
+# New files agents drop here are local automatically.
+/*
+!/bin/
+!/CONVENTIONS.md
+!/STYLE.md
+!/standards.md
+!.gitignore
+!.workflow-version
+!.*.workflow-managed

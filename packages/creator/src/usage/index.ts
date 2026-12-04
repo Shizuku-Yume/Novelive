@@ -9,6 +9,7 @@ import type { CommandInput, CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
 import { isFsError } from '../fs-error'
 import { Project } from '../project'
+import { parseBinding } from '../project/binding'
 import {
 	textUsageSlots,
 	type UsageSlot,
@@ -219,19 +220,16 @@ export async function listUsage(
 		throw error
 	}
 	const directories = new Set<string>()
-	// 绑定文件格式与书库一致：一行目录，可选第二行作品名（remember 时
-	// 写入）。整文件当目录读会把换行符带进路径，真实工程全被误报
-	// moved——标题行同时是 unreadable 行的人话标签（文件夹读不到时
-	// 创作者仍能认出这是哪部作品），随行带出。两行解析原地展开而不
-	// 从 project/library 借 parseBinding：library 的依赖链经 import
-	// wizard 回到 agent kernel，会把 estimateTokens 的引用方绕成循环。
+	// 绑定文件第二行是作品名：只有第一行是工程目录；整文件内容当路径
+	// 会把标题折进路径，真实工程全被误报 moved。标题行同时是
+	// unreadable 行的人话标签（文件夹读不到时创作者仍能认出这是哪部
+	// 作品），随行带出。
 	for (const name of names) {
 		let binding: { directory: string; title?: string } | undefined
 		try {
-			const lines = (
-				await readFile(join(dataDir, 'projects', name), 'utf8')
-			).split('\n')
-			binding = { directory: lines[0], title: lines[1] || undefined }
+			binding = parseBinding(
+				await readFile(join(dataDir, 'projects', name), 'utf8'),
+			)
 			if (directories.has(binding.directory)) continue
 			const history = await projectUsage(binding.directory, filter)
 			directories.add(binding.directory)
@@ -455,8 +453,10 @@ export async function workSpend(
  */
 async function findProjectDirectory(dataDir: string, workId: string) {
 	try {
-		const target = await readFile(join(dataDir, 'projects', workId), 'utf8')
-		return target
+		// 同 listUsage：绑定第二行是作品名，只有第一行是工程目录。
+		return parseBinding(
+			await readFile(join(dataDir, 'projects', workId), 'utf8'),
+		).directory
 	} catch (error) {
 		if (isFsError(error, 'ENOENT')) return undefined
 		throw error

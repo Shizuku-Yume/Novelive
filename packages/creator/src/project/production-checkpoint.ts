@@ -12,6 +12,9 @@ export type ProductionAttempt = {
 	taskId: string
 	runId: string
 	startedAt: number
+	/** 步骤级运行身份（IPC-09）：checkpoint 直接落终态 run_step 行时以它为
+	 *  step_id，与 journal workflow_id / chapterRecord 事件 runId 同值。 */
+	stepId?: string
 }
 type Outcome =
 	| { stage: 'write'; marks: readonly ProposedMark[] }
@@ -106,6 +109,14 @@ function finish(
 	row: PendingRow,
 	outcome: Outcome,
 	at: number,
+	stepId?: string,
+	// 崩溃恢复路径（recoverProductionCheckpoints）：活路径穿透的随机 stepId
+	// 已随进程蒸发，但崩溃尝试在 journal 里留下了 status='running' 的
+	// agent_run 行，共享该次尝试的 workflow_id——同一份身份。恰好一条
+	// DISTINCT 时取回它落终态行，runLog 重放的事件卡与 journal 聚合卡
+	// 才能去重成一张（与 scheduler/chapter/recovery.ts 的补偿同一规则：
+	// 多条说明并发同阶段调用穿透了不同身份，无法判断这次是哪次，退回随机）。
+	recoverIdentity?: boolean,
 ) {
 	const task = target(db, row)
 	if (!task)
@@ -133,9 +144,24 @@ function finish(
 		db.prepare(
 			'UPDATE task SET phase = ?, attempts = 0, error_type = NULL WHERE task_id = ?',
 		).run(outcome.stage === 'write' ? 'review' : 'stage', row.task_id)
+	const recovered =
+		stepId === undefined && recoverIdentity === true
+			? (() => {
+					const rows = db
+						.prepare(
+							`SELECT DISTINCT workflow_id FROM agent_run
+							WHERE work_id = ? AND chapter_id = ? AND stage = ?
+							AND status = 'running' AND workflow_id IS NOT NULL`,
+						)
+						.all(task.work_id, task.ref_id, outcome.stage) as {
+						workflow_id: string
+					}[]
+					return rows.length === 1 ? rows[0]?.workflow_id : undefined
+				})()
+			: undefined
 	db.prepare(`INSERT INTO run_step (step_id, run_id, seq, operation_name, role, purpose, status, started_at, ended_at)
 		SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, 'chat', ?, ?, 'completed', ?, ? FROM run_step WHERE run_id = ?`).run(
-		randomUUID(),
+		stepId ?? recovered ?? randomUUID(),
 		row.run_id,
 		outcome.stage === 'write'
 			? 'writer'
@@ -156,7 +182,13 @@ function finish(
 	)
 }
 
-async function materialize(project: Project, row: PendingRow, discard = false) {
+async function materialize(
+	project: Project,
+	row: PendingRow,
+	discard = false,
+	stepId?: string,
+	recoverIdentity?: boolean,
+) {
 	const db = project.database
 	const key = [row.task_id, row.run_id, row.stage] as const
 	const manifest = JSON.parse(row.manifest) as ManifestEntry[]
@@ -225,7 +257,7 @@ async function materialize(project: Project, row: PendingRow, discard = false) {
 		else await project.writeFile(entry.path, entry.file.content)
 	}
 	transaction(db, () => {
-		finish(db, row, outcome, Date.now())
+		finish(db, row, outcome, Date.now(), stepId, recoverIdentity)
 		db.prepare(`UPDATE production_checkpoint SET status = 'committed'
 			WHERE task_id = ? AND run_id = ? AND stage = ?`).run(...key)
 		db.prepare(
@@ -295,7 +327,12 @@ export function commitProductionCheckpoint(
 		})
 		let applied: boolean
 		try {
-			applied = await materialize(project, row)
+			// 活路径带步骤级身份（IPC-09）：终态 run_step 行以它为 step_id，
+			// 与 journal workflow_id / chapterRecord 事件 runId 同值。
+			// 崩溃恢复路径（recoverProductionCheckpoints）的活路径随机身份已
+			// 随进程蒸发，改由 finish() 从 journal 里 status='running' 的行
+			// 取回同一身份——详见那里的注释。
+			applied = await materialize(project, row, false, attempt.stepId)
 		} catch (error) {
 			// Cleanup path: the commit failure itself propagates via the rethrow
 			// below; this only restores the checkpointed files to their prior bytes.
@@ -314,7 +351,10 @@ export function recoverProductionCheckpoints(project: Project) {
 			.all() as PendingRow[]
 		for (const row of pending) {
 			try {
-				await materialize(project, row)
+				// 崩溃恢复：活路径的随机 stepId 已随进程蒸发，让 finish()
+				// 从 journal 里 status='running' 的行取回崩溃尝试的 workflow
+				// 身份——终态 run_step 行与 journal 聚合卡同 runId，抽屉去重。
+				await materialize(project, row, false, undefined, true)
 			} catch (error) {
 				// Recovery discards a pending checkpoint that fails to commit; the
 				// failure is made visible here instead of being retried silently.

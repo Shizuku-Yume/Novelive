@@ -225,6 +225,12 @@ export async function installProjection(app: ElectronApplication) {
 					case 'events.list':
 						respond({ events: persistentEvents, gap: false, snapshot: null })
 						break
+					// IPC-09：drawer 现在同时查 journal 记录。夹具不模拟创作端
+					// 重启，journal 为空即可——记录仍全部来自事件缓冲/实时事件，
+					// 与重启前的行为一致（journal 持久性的覆盖在单元/集成层）。
+					case 'agentTrace.chapterRecords':
+						respond({ records: [] })
+						break
 					case 'production.playerChapter': {
 						const chapterId =
 							(data.payload as CommandInput<'production.playerChapter'>)

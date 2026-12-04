@@ -135,22 +135,28 @@ export function runLog(host: SchedulerHost, workId: string): RunLogEntry[] {
 				errorKind: meta.errorKind ?? null,
 				steps: host
 					.all<{
+						step_id: string
 						role: string
 						purpose: string
 						status: string
 						error_type: string | null
 						error_message: string | null
+						started_at: number
+						ended_at: number | null
 					}>(
-						'SELECT role, purpose, status, error_type, error_message FROM run_step WHERE run_id = ? ORDER BY seq',
+						'SELECT step_id, role, purpose, status, error_type, error_message, started_at, ended_at FROM run_step WHERE run_id = ? ORDER BY seq',
 						run.run_id,
 					)
 					.map((step) => ({
+						stepId: step.step_id,
 						role: step.role,
 						purpose: step.purpose,
 						status: step.status,
 						errorType: step.error_type,
 						errorMessage: step.error_message,
 						errorKind: meta.stepKinds?.[step.purpose] ?? null,
+						startedAt: step.started_at,
+						endedAt: step.ended_at,
 					})),
 			}
 		})

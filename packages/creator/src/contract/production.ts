@@ -324,6 +324,14 @@ export const productionChapterRecordEventSchema = obj({
 		status: oneOf(['running', 'done', 'failed', 'cancelled']),
 		errorKind: opt(oneOf(issueKinds)),
 		detail: opt(str()),
+		/**
+		 * 步骤级运行身份（IPC-09）：写/审稿/演出事件的 runId 是 journal 里
+		 * 该次步骤尝试全部模型调用的 workflow_id（同时是 run_step.step_id），
+		 * agentTrace.chapterRecords 的同一次运行带同一个值——运行记录抽屉
+		 * 据此把 journal 持久记录与实时/缓冲事件对齐成同一张卡。出图步骤
+		 * 在 journal 没有章节归属、没有对应身份，runId 缺省。
+		 */
+		runId: opt(str()),
 	}),
 })
 export const productionChapterRecordEvent = compile(

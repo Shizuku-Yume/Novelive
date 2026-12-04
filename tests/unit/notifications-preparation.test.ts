@@ -154,3 +154,68 @@ describe('preparation-failure notification', () => {
 		expect(state.shown).toHaveLength(2)
 	})
 })
+
+describe('invalid snapshot rejection', () => {
+	beforeEach(() => {
+		state.listeners.clear()
+		state.shown.length = 0
+	})
+
+	function install() {
+		const win = { webContents, isFocused: () => true }
+		return installNotifications(
+			() => win as never,
+			() => {},
+		)
+	}
+
+	it('drops invalid snapshots without notifying but logs the validation failure', () => {
+		install()
+		const errors: unknown[][] = []
+		const original = console.error
+		console.error = (...args: unknown[]) => {
+			errors.push(args)
+		}
+		try {
+			// Missing the required spend field — exactly the fixture drift that
+			// silently disabled every notification before the rejection was
+			// logged. The drop itself stays: a corrupt snapshot must never
+			// reach a notification.
+			emit({
+				type: 'production.snapshot',
+				payload: {
+					workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
+					phase: 'done',
+					status: 'idle',
+					chapters: [],
+					visual: null,
+				},
+			})
+			expect(state.shown).toEqual([])
+			expect(errors).toHaveLength(1)
+			expect(errors[0][0]).toBe(
+				'Novelive dropped an invalid production snapshot event',
+			)
+		} finally {
+			console.error = original
+		}
+	})
+
+	it('does not log for valid snapshots', () => {
+		install()
+		const errors: unknown[][] = []
+		const original = console.error
+		console.error = (...args: unknown[]) => {
+			errors.push(args)
+		}
+		try {
+			emit({
+				type: 'production.snapshot',
+				payload: snapshot({ phase: 'done', status: 'idle' }),
+			})
+			expect(errors).toEqual([])
+		} finally {
+			console.error = original
+		}
+	})
+})

@@ -192,6 +192,17 @@ export async function open(
 		let resolveLaunchedUnderway: (() => void) | undefined
 		const pausedAfterCrash = crashPaused(project, workId)
 		let continuing: Promise<ProductionSnapshot> | undefined
+		// One in-flight zero-cost gate rebuild per session (restart at the
+		// confirm-visual gate): the session-open repopulation and an explicit
+		// continue/confirm can overlap, and both must attach to the same
+		// deterministic reassembly instead of probing/copying twice. The
+		// boolean payload is false when the rebuild fell through to the
+		// preparation rerun (nothing to emit then).
+		let repopulating: Promise<boolean> | undefined
+		// What cost contract the in-flight rebuild runs under: a paid caller
+		// attaching to a verify-only rebuild cannot report the free probe as
+		// its own recovery — it re-enters paid-capable once the probe settles.
+		let repopulateKind: 'free' | 'paid' | undefined
 		let pool: VisualCandidates | undefined
 		let visual: ProductionSnapshot['visual'] = null
 		let confirmingVisual = false
@@ -283,7 +294,7 @@ export async function open(
 			signal: AbortSignal,
 		): Promise<T> {
 			const abortError = () => ({
-				code: 'cancelled',
+				code: 'cancelled' as const,
 				message: '制作准备已停止',
 			})
 			if (signal.aborted) return Promise.reject(abortError())
@@ -500,7 +511,15 @@ export async function open(
 						status,
 						...(step.errorKind ? { errorKind: step.errorKind } : {}),
 						...(step.errorMessage ? { detail: step.errorMessage } : {}),
+						// 写/审稿/演出的步骤级运行身份（IPC-09）：终态 run_step 行的
+						// step_id 即 journal workflow_id，运行记录抽屉按它与 journal
+						// 持久记录去重对齐；draw 步骤在 journal 无归属，不带身份。
+						...(purpose !== 'draw' ? { runId: step.stepId } : {}),
 					})
+					// 信封时间用步骤自身的诚实时刻（落定时间，缺失退回开始时间），
+					// 不是重放当前时刻——重启后 runLog 整账重发，emission 时间会把
+					// 全部历史记录压到重启瞬间，抽屉按 at 排的真实时间轴就塌了。
+					event.at = new Date(step.endedAt ?? step.startedAt).toISOString()
 					records.push(event)
 					host.publish(event)
 				})
@@ -680,15 +699,22 @@ export async function open(
 			}
 		}
 		/**
-		 * Rebuild the confirm-visual pool after a restart parked at the gate
-		 * — zero model cost. Every generated candidate file is deterministic
-		 * (same path per candidate id), so the reassembled batch resolves all
-		 * of them through the file-existence check without repainting a single
-		 * image; a file genuinely missing (a batch that died mid-paint) fails
-		 * the batch exactly like a fresh generation failure, and the caller
-		 * falls through to a real preparation rerun.
+		 * Rebuild the confirm-visual pool after a restart parked at the gate.
+		 * Every generated candidate file is deterministic (same path per
+		 * candidate id), so the reassembly verifies them through the
+		 * file-existence check. `verifyOnly` is the session-open contract
+		 * (docs/ux.md: opening a project consumes no model calls): no job is
+		 * allowed to paint — every candidate file must already exist — and
+		 * screening verdicts come strictly from the journal, so the rebuild
+		 * either restores the gate untouched or proves it cannot be restored
+		 * for free and rejects. The paid-capable explicit paths omit the
+		 * flag: their batch reuses every surviving file through the same
+		 * existence check and repaints only what is genuinely missing.
 		 */
-		async function rebuildPoolFromDisk(signal: AbortSignal) {
+		async function rebuildPoolFromDisk(
+			signal: AbortSignal,
+			verifyOnly = false,
+		) {
 			const bible = (await productionBible(project, volumeId, workId)).art
 			const { wizard, references } = await wizardReferences()
 			const report = (await project.read(
@@ -698,13 +724,20 @@ export async function open(
 			// Illustration screening verdicts are journaled model calls: the
 			// screening rerun resolves entirely from the journal (zero cost),
 			// so the pool keeps its EPUB-derived candidates and references
-			// exactly as the creator saw them before the restart.
+			// exactly as the creator saw them before the restart. The
+			// verify-only open path reads the journal directly instead: a
+			// single miss proves the screening cannot be restored for free
+			// (its input hash no longer matches — model or prompt drift), and
+			// the rebuild rejects rather than re-classifying a single image
+			// at session open. The two outcomes are told apart by the
+			// zero-illustration case: no EPUB illustrations means there was
+			// never anything to screen, so a journal miss cannot exist.
 			const imported = await withUsage(project, workId, 'draw', () =>
 				screenImportedIllustrations(
 					project,
 					JSON.stringify(bible),
 					() => host.config.resolveRoleModel('illustration-screening'),
-					{ replay: projectReplay, signal },
+					{ replay: projectReplay, signal, journaledOnly: verifyOnly },
 					bible.characters
 						.filter(
 							({ major, firstSeenChapter }) =>
@@ -715,6 +748,8 @@ export async function open(
 						.map(({ id }) => id),
 				),
 			)
+			if (verifyOnly && !imported && stored.length)
+				throw new Error('插图筛选的日志结果已失效，无法零成本恢复主视觉确认')
 			const characterReferences = new Map<
 				string,
 				{ id: string; cachePath: string }
@@ -724,6 +759,14 @@ export async function open(
 				if (characterId && !characterReferences.has(characterId))
 					characterReferences.set(characterId, candidate)
 			}
+			// Verify-only hands the batch a job filter that is guaranteed
+			// false for every generated job: candidates never reach paint —
+			// the file check short-circuits whatever exists — and any missing
+			// main visual fails the batch exactly like a fresh generation
+			// failure, which is precisely the cannot-repopulate-for-free
+			// outcome. References are supplemental entries, never generated
+			// jobs, so they carry no paint risk either way.
+			const verifyNeverPaints = () => false
 			let rebuilt = await art(signal).candidates(
 				bible,
 				work.chapterIds,
@@ -737,6 +780,8 @@ export async function open(
 						)
 					: references,
 				characterReferences.size ? characterReferences : undefined,
+				undefined,
+				verifyOnly ? verifyNeverPaints : undefined,
 			)
 			// Deterministic verification keyed on the candidate id, never the
 			// path: generated candidates are deterministic per id, so an id
@@ -769,6 +814,17 @@ export async function open(
 				// 检查已经放行了它们。
 				const lost = (entry: Candidate) =>
 					entry.cachePath.includes(entry.id) && missingIds.has(entry.id)
+				// Verify-only can never drop a missing candidate into a smaller
+				// pool: the gate the creator parked showed every candidate, so
+				// a file that no longer exists proves the rebuild cannot restore
+				// for free. Reject instead of repainting — the honest failure
+				// leaves the gate un-repopulated for the explicit continue.
+				// The paid path never reaches this branch for a repaintable
+				// loss: its batch already repainted the missing candidate, so
+				// a file still absent here is one the paint lane could not
+				// produce — the honest partial outcome the filter below drops.
+				if (verifyOnly && rebuilt.mainVisuals.some(lost))
+					throw new Error('候选文件缺失，无法零成本恢复主视觉确认')
 				rebuilt = {
 					...rebuilt,
 					mainVisuals: rebuilt.mainVisuals.filter((entry) => !lost(entry)),
@@ -852,6 +908,11 @@ export async function open(
 			if (host.stages && !host.stages.includes('art')) {
 				livePreparation()?.progress.skip('screening')
 				livePreparation()?.progress.skip('candidates')
+				// A stopped leg must not commit production state after the
+				// creator stopped it: re-check the abort the very moment before
+				// the commit — the preparation volume await above resolves through
+				// the abort race, but nothing re-checks the signal afterwards.
+				signal.throwIfAborted()
 				if (!started) queue.start(workId, work.chapterIds)
 				if (
 					host.stages.some((stage) => stage === 'writing' || stage === 'review')
@@ -896,6 +957,10 @@ export async function open(
 			if (inherited) {
 				livePreparation()?.progress.skip('screening')
 				livePreparation()?.progress.skip('candidates')
+				// Abort re-check before the commit: the inherit probe and settings
+				// refresh above are abort-oblivious file/cache work, and a stopped
+				// leg must not stage production rows after the creator stopped it.
+				signal.throwIfAborted()
 				if (!started) queue.start(workId, work.chapterIds)
 				queue.confirmVisual(workId)
 			} else if (
@@ -920,6 +985,10 @@ export async function open(
 						characters: [],
 					},
 				)
+				// Abort re-check before the commit: confirming the series visual
+				// above is abort-oblivious file work, and a stopped leg must not
+				// stage production rows after the creator stopped it.
+				signal.throwIfAborted()
 				if (!started) queue.start(workId, work.chapterIds)
 				queue.confirmVisual(workId)
 			} else {
@@ -991,6 +1060,11 @@ export async function open(
 				)
 				mergeImportedIntoPool(pool, imported)
 				await refresh()
+				// Abort re-check before the commit: candidate assembly and the
+				// settings refresh above are abort-oblivious file/cache work, and
+				// a stopped leg must not stage production rows after the creator
+				// stopped it.
+				signal.throwIfAborted()
 				if (!started) queue.start(workId, work.chapterIds)
 			}
 		}
@@ -1007,13 +1081,79 @@ export async function open(
 					},
 				)
 			preparationController = controller
+			// The launch latch keys on the work, never the session (DEFECT-1):
+			// a pre-warm session and the explicit continue of the same work run
+			// in different session instances, and their prepareVisual legs must
+			// serialize — otherwise both legs observe "nothing in flight",
+			// launch, and race their commits against the same chapter rows.
+			// The latch is held for the whole preparation leg; a second launcher
+			// arriving mid-flight waits the first leg out inside its own leg
+			// and then re-decides on the settled state: preparation finished
+			// (or failed honestly), so there is nothing to duplicate. The wait
+			// happens inside the leg, not before it: the controller and the
+			// persisted running row exist from the synchronous decision point
+			// on, so production.stop can never miss a launching leg.
+			const launchKey = `${project.root}:${workId}`
+			// Captured synchronously at the launch decision, before this launch
+			// registers its own latch: the prior leg this one must serialize
+			// behind. The launch decisions of two overlapping runs are themselves
+			// serialized by the caller chain (a second explicit continue awaits
+			// the first launch's synchronous registration before its own
+			// decision fires), so the capture here names the predecessor, never
+			// this leg — registration below can only overwrite the entry after
+			// the capture already happened. The job body re-checks by identity
+			// as a backstop: a leg must never wait on itself.
+			const inFlight = host.preparationLaunches.get(launchKey)
 			writePreparationState(project, workId, { status: 'running' })
-			preparing = host
-				.runJob(() => run(controller.signal))
+			const job = host
+				.runJob(async () => {
+					// The latch wait races this leg's own abort: a stop must never
+					// block on a sibling session's preparation leg finishing — the
+					// stopped leg dies here and the sibling's run converges on its
+					// own. The identity re-check covers the one scheduling the
+					// synchronous capture cannot: two launches decided inside one
+					// microtask window, where the second capture already reads the
+					// overwritten entry — itself.
+					const predecessor =
+						inFlight !== undefined && inFlight !== launchLatch
+							? inFlight
+							: undefined
+					if (predecessor)
+						await racePreparationAbort(predecessor, controller.signal)
+					controller.signal.throwIfAborted()
+					// The predecessor's outcome is history: re-stake the running
+					// claim so a failed predecessor's row never survives this
+					// leg's success, and so the stop command keeps seeing a live
+					// running preparation for exactly the leg that owns it.
+					if (predecessor)
+						writePreparationState(project, workId, { status: 'running' })
+					// The leg waited out may have finished the work's preparation
+					// entirely. This leg still runs its own prepareVisual: every
+					// model unit resolves journaled (zero cost) and queue.start is
+					// idempotent, so the re-run converges — and the session-local
+					// confirm-visual pool assembles on this session too, which a
+					// skip-the-rerun shortcut could never populate.
+					await run(controller.signal)
+				})
 				.then(
 					() => {
-						if (readPreparationState(project, workId)?.status === 'running')
-							writePreparationState(project, workId, { status: 'done' })
+						// The latch identity is the outcome ownership token: a
+						// successor that serialized behind this leg already holds
+						// the map entry, so a displaced leg writes nothing. While
+						// the token is still this leg's own, its success IS the
+						// truth of the run and overwrites whatever a dead
+						// predecessor left behind — a failed predecessor's row
+						// must never outlive the rerun that actually finished
+						// the work. What success never overwrites is this leg's
+						// own honest terminal state: a run that parked blocked
+						// behind an earlier volume ends successfully without
+						// preparing anything, and a stopped row is the creator's
+						// word — neither is the predecessor's history.
+						if (host.preparationLaunches.get(launchKey) === launchLatch) {
+							const terminal = readPreparationState(project, workId)?.status
+							if (terminal !== 'blocked' && terminal !== 'stopped')
+								writePreparationState(project, workId, { status: 'done' })
+						}
 						host.notify?.bibleChanged(workId, undefined, 'preparation')
 					},
 					(error: unknown) => {
@@ -1022,8 +1162,27 @@ export async function open(
 						// persisted row as running lets startup recovery present the
 						// truthful stopped/crashed state instead of a misleading failure.
 						if (host.shutdown.signal.aborted) return
+						// A creator stop already persisted the honest stopped row —
+						// the abort unwind must not overwrite it with a failure.
 						if (readPreparationState(project, workId)?.status === 'stopped')
 							return
+						// Cancellation is an interruption, never a failure: the
+						// latch evicting this leg hands outcome ownership to the
+						// successor that already re-staked running, and an abort
+						// nobody owns leaves the row running for startup recovery
+						// to report honestly as stopped/crashed. Persisting failed
+						// here would let a dead leg overwrite its successor's truth.
+						if (
+							typeof error === 'object' &&
+							error !== null &&
+							(error as { code?: unknown }).code === 'cancelled'
+						)
+							return
+						// A latched successor owns the outcome now: the map no
+						// longer holds this leg's latch, so this leg's failure is
+						// private history — writing it would overwrite the
+						// successor's running row with a corpse's report.
+						if (host.preparationLaunches.get(launchKey) !== launchLatch) return
 						const failure = creatorCommandError(error)
 						const failedStage = preparationFailureStage()
 						livePreparation()?.progress.failStage(failedStage)
@@ -1034,12 +1193,25 @@ export async function open(
 						})
 					},
 				)
+			// The leg never rejects into a waiter: every failure path is
+			// handled in the then above and surfaces through the persisted
+			// preparation state. Waiters (the latch, production.stop) only
+			// ever serialize on it.
+			const launchLatch = job
 				.finally(() => {
 					detachPreparationConsumer?.()
 					detachPreparationConsumer = undefined
 					preparing = undefined
+					if (host.preparationLaunches.get(launchKey) === launchLatch)
+						host.preparationLaunches.delete(launchKey)
 					emit()
 				})
+				.then(
+					() => undefined,
+					() => undefined,
+				)
+			host.preparationLaunches.set(launchKey, launchLatch)
+			preparing = launchLatch
 			return preparing
 		}
 		function launchPreparation(resuming = false) {
@@ -1085,35 +1257,124 @@ export async function open(
 		/**
 		 * The confirm-visual gate must survive an app restart: the in-memory
 		 * pool is gone but every candidate file on disk is deterministic, so
-		 * a parked gate repopulates at zero model cost — reassembled from the
-		 * same file existence checks the batch itself uses. When the rebuild
-		 * cannot account for every candidate file (a batch that died
-		 * mid-paint), it rejects and the caller falls through to a real
-		 * preparation rerun instead of presenting a broken gate.
+		 * a parked gate repopulates reassembled from the same file existence
+		 * checks the batch itself uses. `verifyOnly` splits the two callers:
+		 *
+		 * - verify-only (the session-open path; docs/ux.md: opening a project
+		 *   consumes no model calls) proves every file exists and every
+		 *   screening verdict journaled, and anything missing rejects — the
+		 *   caller leaves the gate un-repopulated and the snapshot honest
+		 *   until the creator presses 继续制作;
+		 * - paid-capable (the explicit continue/confirm, itself an explicit
+		 *   start action) keeps the original contract: when the rebuild
+		 *   cannot account for every candidate file (a batch that died
+		 *   mid-paint) it falls through to a real preparation rerun instead
+		 *   of presenting a broken gate.
 		 */
-		async function repopulateGate(signal: AbortSignal) {
+		async function repopulateGate(signal: AbortSignal, verifyOnly = false) {
 			if (pool) return
 			if (queue.snapshot(workId).phase !== 'confirm-visual') return
 			if (await racePreparationAbort(approvedVisual(project), signal)) return
 			if ((await racePreparationAbort(visualOwner(project), signal)) !== workId)
 				return
-			try {
-				await rebuildPoolFromDisk(signal)
-			} catch (error) {
-				if (signal.aborted) throw error
-				// Files genuinely missing: the zero-cost path cannot honestly
-				// restore the gate. Drop the partial pool and let preparation
-				// rerun — the journal keeps every surviving unit free.
-				pool = undefined
-				visual = null
-				launchPreparation(true)
+			// The session-open path and an explicit continue/confirm can reach
+			// the rebuild concurrently: both run the same deterministic
+			// reassembly, so a second caller attaches to the in-flight one
+			// instead of duplicating the file probes and cache copies — but
+			// only when it agrees with the contract already in flight. A paid
+			// caller attaching to a verify-only rebuild would skip the recovery
+			// rerun it owes, so it re-enters paid-capable afterwards instead.
+			// The shared rebuild races the shutdown signal alone — one caller's
+			// stop must not kill the reassembly another caller still awaits,
+			// and the rebuild is abort-oblivious file/cache work either way.
+			if (!repopulating) {
+				repopulateKind = verifyOnly ? 'free' : 'paid'
+				repopulating = rebuildPoolFromDisk(
+					host.shutdown.signal,
+					verifyOnly,
+				).then(
+					() => {
+						repopulating = undefined
+						return true
+					},
+					(error: unknown) => {
+						repopulating = undefined
+						if (host.shutdown.signal.aborted) throw error
+						// The rebuild cannot honestly restore the gate. Verify-only
+						// leaves everything exactly as it is — pool empty, snapshot
+						// truthful, nothing burning; the explicit continue is the
+						// start action that pays for recovery. The open-path probe
+						// failing silently would leave the creator staring at an empty
+						// gate with no trace of why — log the cause, then stay honest.
+						if (verifyOnly)
+							console.error(
+								`Gate repopulation probe for ${workId} could not restore for free`,
+								error,
+							)
+						pool = undefined
+						visual = null
+						if (!verifyOnly) launchPreparation(true)
+						return false
+					},
+				)
+				// A rejection can only be the shutdown abort; it is consumed by
+				// the awaiting caller, but a caller that already detached through
+				// its own abort must not leave the rejection unhandled.
+				repopulating.catch(() => {})
+			}
+			const restored = await racePreparationAbort(repopulating, signal)
+			if (restored) emit()
+			// The paid caller cannot report a verify-only rebuild as its own
+			// outcome: the free probe never risks paint, while the explicit
+			// path owns the recovery contract. Re-enter paid-capable — the
+			// file and journal reuse keeps it free whenever the probe just
+			// succeeded, so nothing actually burns. The re-entry matters most
+			// when the free probe FAILED: cannot-repopulate-for-free is the
+			// exact case the paid recovery exists to repaint.
+			if (!verifyOnly && repopulateKind !== 'paid' && !pool) {
+				await repopulateGate(signal, false)
 				return
 			}
-			emit()
+			if (!restored) return
 		}
 		host.checkOpen()
 		admitted = true
 		emit()
+		// The confirm-visual gate must already be interactive when the session
+		// opens onto it: an app restart (or the creator service restarting)
+		// dropped the in-memory pool, and nothing the creator does should be
+		// required to bring the parked gate back — the work sits at
+		// confirm-visual precisely because the batch finished before the
+		// restart. `production.get` only snapshots, so without this the
+		// reopened gate page would render an empty 目前没有待确认的主视觉
+		// forever even though every candidate file is still on disk. The
+		// verify-only rebuild is strictly zero-cost — journaled screening
+		// verdicts, deterministic candidate files, a batch that cannot
+		// paint — and runs in the background: the admission emit above
+		// reports the gate honestly as not-yet-repopulated, and the
+		// rebuild's own emit repopulates it. A rebuild that cannot account
+		// for every file or verdict leaves the gate exactly as it is —
+		// un-repopulated, preparation untouched — until the creator presses
+		// 继续制作, the explicit action that pays for the recovery.
+		if (queue.snapshot(workId).phase === 'confirm-visual' && !pool) {
+			const controller = new AbortController()
+			if (host.shutdown.signal.aborted) controller.abort()
+			else
+				host.shutdown.signal.addEventListener(
+					'abort',
+					() => controller.abort(),
+					{ once: true },
+				)
+			void host
+				.runJob(() => repopulateGate(controller.signal, true))
+				.catch((error: unknown) => {
+					// An abort here is the service shutting down. Anything else is
+					// logged, never silent — the gate simply stays un-repopulated
+					// and the explicit continue remains the recovery path.
+					if (!controller.signal.aborted && !host.shutdown.signal.aborted)
+						console.error(`Gate repopulation for ${workId} failed`, error)
+				})
+		}
 		host.chapterRecords.set(workId, records)
 		host.settingsRefreshers.add(refresh)
 		function continueProduction() {

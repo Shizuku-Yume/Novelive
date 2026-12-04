@@ -192,6 +192,17 @@ export interface ProductionHost {
 	readonly recoveredProjects: Map<string, Promise<void>>
 	readonly resyntheses: Map<string, Promise<JobOutcome>>
 	readonly preparations: Map<string, Preparation>
+	/**
+	 * Per-work launch latch (DEFECT-1): preparation launches key on the work,
+	 * never the session instance — the pre-warm launch (fired by the shared
+	 * preparation's volume gate) and an explicit production.start/continue
+	 * can otherwise both be mid-flight for one work in two sessions, and
+	 * both prepareVisual legs would race to commit the same chapter rows.
+	 * Keyed on `${projectRoot}:${workId}`; the promise settles when the
+	 * launcher's prepareVisual leg finishes (successfully or not), so a
+	 * later launch after a settle starts fresh.
+	 */
+	readonly preparationLaunches: Map<string, Promise<void>>
 	readonly visualChanges: Map<
 		string,
 		ReturnType<typeof Promise.withResolvers<void>>

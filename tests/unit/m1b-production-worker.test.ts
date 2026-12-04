@@ -590,6 +590,14 @@ test('records a manually interrupted chapter as cancelled when production reopen
 				},
 			},
 		])
+		// IPC-09 接缝断言：事件载荷的 runId 就是产生它的 run_step 行主键
+		// （步骤级运行身份）——写/审稿/演出事件都带它，运行记录抽屉靠它
+		// 与 journal 记录对齐。
+		const stepRows = session.project.database
+			.prepare("SELECT step_id AS stepId FROM run_step WHERE purpose = 'write'")
+			.all() as { stepId: string }[]
+		expect(stepRows).toHaveLength(1)
+		expect(events[0]?.payload).toMatchObject({ runId: stepRows[0]?.stepId })
 	} finally {
 		await production.close()
 	}

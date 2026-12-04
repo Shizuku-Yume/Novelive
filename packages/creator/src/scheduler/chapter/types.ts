@@ -115,12 +115,20 @@ export type RunLogEntry = {
 	errorMessage: string | null
 	errorKind: IssueKind | null
 	steps: {
+		/** 步骤级运行身份（IPC-09）：写/审稿/演出的终态行 step_id 即 journal
+		 *  workflow_id，进 chapterRecord 事件的 runId；draw 与崩溃恢复补行
+		 *  是随机主键，不共享身份。 */
+		stepId: string
 		role: string
 		purpose: string
 		status: string
 		errorType: string | null
 		errorMessage: string | null
 		errorKind: IssueKind | null
+		/** 步骤开始的毫秒时间（host.now 时钟）：记录排序的真实时间轴。 */
+		startedAt: number
+		/** 步骤落定的毫秒时间；崩溃前的旧行可能缺。 */
+		endedAt: number | null
 	}[]
 }
 

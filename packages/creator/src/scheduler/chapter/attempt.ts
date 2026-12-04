@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createRunExecution, type RunExecution } from '../../agent/index.js'
 import { withAgentWorkflow } from '../../agent/trace-context.js'
 import { productionCheckpointCommitted } from '../../project/production-checkpoint'
@@ -26,7 +27,9 @@ export async function attempt<T>(
 		signal: AbortSignal,
 		execution: RunExecution,
 		startedAt: number,
+		stepRunId: string | undefined,
 	) => Promise<T>,
+	stepIdentity?: boolean,
 ): Promise<{ ok: true; value: T } | { ok: false; error: Error } | null> {
 	const signal = host.inflight.get(task.task_id)?.controller.signal
 	if (!signal) return null
@@ -46,15 +49,37 @@ export async function attempt<T>(
 		for (;;) {
 			const started = host.now()
 			const retriesBeforeCall = execution.retriesUsed()
+			// 步骤级运行身份（IPC-09）：每一次内部尝试（含 transient 重试的每
+			// 一遍）一个 id——穿透 withAgentWorkflow 进 agent journal 的
+			// workflow_id，同时成为终态 run_step 行的 step_id 与
+			// production.chapterRecord 事件载荷的 runId，三处同指一次尝试；
+			// 重试的另一遍换新 id，不会撞上主键，journal 里也各是一条记录。
+			// 未开启时（draw）保持旧行为：workflow 继承 run 级身份，step_id 随机。
+			const stepRunId = stepIdentity === true ? randomUUID() : undefined
 			try {
 				const value = await withAgentWorkflow(
 					() =>
-						call(task.desensitized === 1, execution.signal, execution, started),
-					task.run_id ?? undefined,
+						call(
+							task.desensitized === 1,
+							execution.signal,
+							execution,
+							started,
+							stepRunId,
+						),
+					stepRunId ?? task.run_id ?? undefined,
 				)
 				if (!current(host, task)) return null
 				if (!checkpointCommitted(host, task, purpose))
-					step(host, task, purpose, started, 'completed')
+					step(
+						host,
+						task,
+						purpose,
+						started,
+						'completed',
+						undefined,
+						undefined,
+						stepRunId,
+					)
 				return { ok: true, value }
 			} catch (cause) {
 				if (!current(host, task)) return null
@@ -92,7 +117,16 @@ export async function attempt<T>(
 					: error instanceof ProductionTaskError
 						? error.kind
 						: 'final'
-				step(host, task, purpose, started, 'failed', kind, error.message)
+				step(
+					host,
+					task,
+					purpose,
+					started,
+					'failed',
+					kind,
+					error.message,
+					stepRunId,
+				)
 				recordStepKind(host, task, purpose, failureKind(error))
 				if (
 					kind === 'transient' &&

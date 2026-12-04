@@ -58,12 +58,20 @@ export function step(
 	status: 'completed' | 'failed',
 	errorType?: string,
 	errorMessage?: string,
+	stepId?: string,
 ) {
+	// stepId（IPC-09 步骤级运行身份，同时是 journal workflow_id 与
+	// chapterRecord 事件 runId）落成行的主键：写/审稿/演出的每一次尝试
+	// 一行、身份唯一。不在场时（draw 内部步骤、崩溃恢复补行）随机主键，
+	// 不共享这个身份。OR IGNORE 护住唯一的双写边角：checkpoint 已把这次
+	// 尝试落成 completed（finish() 直接写终态行），步骤随后才失败时
+	// 不再插第二行——completed 是已落盘事实的诚实终态，与
+	// checkpointCommitted 跳过落行的正常路径同一语义。
 	host.exec(
-		`INSERT INTO run_step (step_id, run_id, seq, operation_name, role, purpose, status,
+		`INSERT OR IGNORE INTO run_step (step_id, run_id, seq, operation_name, role, purpose, status,
 		error_type, error_message, started_at, ended_at)
 		SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ? FROM run_step WHERE run_id = ?`,
-		randomUUID(),
+		stepId ?? randomUUID(),
 		task.run_id,
 		purpose === 'draw' ? 'generate_content' : 'chat',
 		roles[purpose as keyof typeof roles],

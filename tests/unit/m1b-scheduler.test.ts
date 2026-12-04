@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { listChapterStepRecords } from '../../packages/creator/src/agent/trace'
 import {
 	approvePending,
 	ChatStore,
@@ -766,6 +767,92 @@ test('continuing a budget pause preserves the image moderation retry', async () 
 		true,
 	])
 	expect(snapshot()).toMatchObject({ chapters: [{ status: 'published' }] })
+})
+
+test('crash compensation reuses the crashed attempt journal identity for the cancelled step', async () => {
+	const worker = new ScriptedWorker()
+	const first = open(worker)
+	first.start(workId, ['ch1'])
+	worker.hold('write:ch1')
+	first.confirmVisual(workId)
+	await vi.waitFor(() => expect(worker.calls).toContain('write:ch1'))
+
+	// Simulate what the pipeline had written before dying: one running journal
+	// row carrying the crashed write attempt's step-level workflow identity.
+	// (The scripted worker never reaches the real pipelines, so the row is
+	// seeded the way the kernel writes it — same insert shape as journal.ts.)
+	project.database
+		.prepare(
+			`INSERT INTO agent_run
+				(run_id, work_id, stage, scope_key, chapter_id, workflow_id,
+				 prompt_id, prompt_version, role, model, api, input_hash,
+				 status, started_at)
+			VALUES ('jr-write-1', ?, 'write', 'write:ch1:plan', 'ch1', 'write-attempt-W',
+				'prompt.test', 1, 'writer', 'faux', 'faux', 'hash',
+				'running', 1000)`,
+		)
+		.run(workId)
+
+	// The simulated crash: the scheduler goes away without finishing the step.
+	first.dispose()
+	project.close()
+
+	project = await Project.open(root)
+	const second = open(new ScriptedWorker())
+	const interrupted = second
+		.runLog(workId)
+		.find((run) => run.status === 'interrupted')
+	expect(interrupted).toBeDefined()
+	const cancelled = interrupted?.steps.find((step) => step.purpose === 'write')
+	expect(cancelled?.status).toBe('cancelled')
+	// 补偿行用回崩溃尝试的 workflow 身份（journal 侧聚合记录的 runId）——
+	// runLog 重放产生的事件卡与 journal 聚合卡 runId 相同，抽屉去重成一张。
+	expect(cancelled?.stepId).toBe('write-attempt-W')
+	// journal 侧记录确实以同一身份聚合：两路对齐的证据闭环。
+	const records = listChapterStepRecords(project.database, {
+		workId,
+		chapterId: 'ch1',
+	})
+	expect(records.map((record) => record.runId)).toContain('write-attempt-W')
+	second.dispose()
+})
+
+test('crash compensation falls back to a random step id when the crashed attempt identity is ambiguous', async () => {
+	const worker = new ScriptedWorker()
+	const first = open(worker)
+	first.start(workId, ['ch1'])
+	worker.hold('write:ch1')
+	first.confirmVisual(workId)
+	await vi.waitFor(() => expect(worker.calls).toContain('write:ch1'))
+
+	// 两个不同的 workflow 身份同时 'running'：无法判断崩溃的是哪一次
+	// 尝试，张冠李戴比不去重更糟——补偿行退回随机主键。
+	const insert = project.database.prepare(
+		`INSERT INTO agent_run
+			(run_id, work_id, stage, scope_key, chapter_id, workflow_id,
+			 prompt_id, prompt_version, role, model, api, input_hash,
+			 status, started_at)
+		VALUES (?, ?, 'write', ?, 'ch1', ?,
+			'prompt.test', 1, 'writer', 'faux', 'faux', 'hash',
+			'running', 1000)`,
+	)
+	insert.run('jr-write-a', workId, 'write:ch1:plan', 'workflow-A')
+	insert.run('jr-write-b', workId, 'write:ch1:scene:0', 'workflow-B')
+
+	first.dispose()
+	project.close()
+
+	project = await Project.open(root)
+	const second = open(new ScriptedWorker())
+	const cancelled = second
+		.runLog(workId)
+		.find((run) => run.status === 'interrupted')
+		?.steps.find((step) => step.purpose === 'write')
+	expect(cancelled?.status).toBe('cancelled')
+	expect(cancelled?.stepId).toEqual(expect.any(String))
+	expect(cancelled?.stepId).not.toBe('workflow-A')
+	expect(cancelled?.stepId).not.toBe('workflow-B')
+	second.dispose()
 })
 
 test('crash recovery keeps confirmed work, skips saved images and leaves a replayable run log', async () => {

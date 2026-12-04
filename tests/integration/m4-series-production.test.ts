@@ -254,6 +254,21 @@ async function seed(append = '') {
 	return imported
 }
 
+/**
+ * Reaching `confirm-visual` is a whole preparation leg: the volume's chapter
+ * previews must settle inside the shared series pipeline before screening,
+ * the candidate batch and the commit can run. That cost is inherent — the
+ * per-work launch latch serializes overlapping legs behind the volume wait —
+ * not a regression: measured end to end it is a ~0.7s median that exceeds
+ * vitest's 1s `waitFor` default at the tail (p90 ≈ 0.9s, max ≈ 1.5s) exactly
+ * when the rest of the suite starves the event loop, while an unloaded run
+ * is well under it. The waits below therefore carry an explicit budget in
+ * line with the other integration files (production-reopen-gate waits 15s
+ * on the same transition); flakiness must never come from the budget, only
+ * from a genuine stall — which a generous timeout still fails loudly on.
+ */
+const PREPARATION_WAIT = { timeout: 15_000 }
+
 /** Inert open (D2): the session exists but nothing burns until start. */
 async function open(host: ReturnType<typeof createProduction>, workId: string) {
 	const session = await host.get(workId)
@@ -296,7 +311,10 @@ test('starting shares one preparation across works, gates the sequel behind the 
 			}),
 		]),
 	)
-	await vi.waitFor(() => expect(first.snapshot().phase).toBe('confirm-visual'))
+	await vi.waitFor(
+		() => expect(first.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
+	)
 	expect(inactiveWorkIds(await host.getQueue())).toEqual(
 		expect.arrayContaining([a]),
 	)
@@ -386,7 +404,7 @@ test('starting the first work prepares each volume in its own work language', as
 	const session = await open(host, book.workIds[0])
 	await session.start()
 	await laterEntered.promise
-	await vi.waitFor(() => expect(arcsPrompts).toHaveLength(2))
+	await vi.waitFor(() => expect(arcsPrompts).toHaveLength(2), PREPARATION_WAIT)
 	// Kernel-era previews carry the work language inside the system-prompt
 	// body of the submit_preview run ('write them in <language>'), not in a
 	// 'Preview fiction in …' user prefix.
@@ -449,7 +467,10 @@ test.each([true, false])(
 		expect(session.snapshot().visual).toBeNull()
 		expect(worker.count('write:ch0003')).toBe(0)
 		await session.start()
-		await vi.waitFor(() => expect(worker.count('write:ch0003')).toBe(1))
+		await vi.waitFor(
+			() => expect(worker.count('write:ch0003')).toBe(1),
+			PREPARATION_WAIT,
+		)
 		// The approved legacy style is inherited as-is: no candidate batch, no
 		// replacement confirmation, and the artwork file is byte-identical.
 		expect(candidates.mock.calls.some(([workId]) => workId === id)).toBe(false)
@@ -481,7 +502,10 @@ test('reconnecting and resuming the first volume leaves an unstarted sequel unpr
 		const scheduler = new ChapterScheduler(project.database, worker)
 		scheduler.start(a, ['ch0001'])
 		scheduler.confirmVisual(a)
-		await vi.waitFor(() => expect(worker.count('write:ch0001')).toBe(1))
+		await vi.waitFor(
+			() => expect(worker.count('write:ch0001')).toBe(1),
+			PREPARATION_WAIT,
+		)
 		scheduler.dispose()
 		await scheduler.idle()
 	}
@@ -516,7 +540,10 @@ test('reconnecting and resuming the first volume leaves an unstarted sequel unpr
 	expect(requests).toEqual([])
 	expect(workers.get(b)?.count('write:ch0003')).toBe(0)
 	await first.continue()
-	await vi.waitFor(() => expect(worker.count('write:ch0001')).toBe(2))
+	await vi.waitFor(
+		() => expect(worker.count('write:ch0001')).toBe(2),
+		PREPARATION_WAIT,
+	)
 	worker.release('write:ch0001')
 	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
 	// Resuming the first volume must not leak preparation into the sequel.
@@ -524,7 +551,10 @@ test('reconnecting and resuming the first volume leaves an unstarted sequel unpr
 	expect(requests).toEqual([])
 	await sequel.continue()
 	await laterEntered.promise
-	await vi.waitFor(() => expect(workers.get(b)?.count('write:ch0003')).toBe(1))
+	await vi.waitFor(
+		() => expect(workers.get(b)?.count('write:ch0003')).toBe(1),
+		PREPARATION_WAIT,
+	)
 })
 
 test('cannot resume a later volume before a crash-paused predecessor has a digest', async () => {
@@ -570,7 +600,10 @@ test('cannot resume a later volume before a crash-paused predecessor has a diges
 	// Once the predecessor's preparation resumed, the blocked volume
 	// continues into production with every earlier digest in context.
 	await third.continue()
-	await vi.waitFor(() => expect(workers.get(c)?.count('write:ch0005')).toBe(1))
+	await vi.waitFor(
+		() => expect(workers.get(c)?.count('write:ch0005')).toBe(1),
+		PREPARATION_WAIT,
+	)
 	const thirdArcs = arcsPrompts.find((prompt) => prompt.includes('ch0005'))
 	expect(thirdArcs).toContain('Earlier volume digests')
 	expect(thirdArcs).toContain('First volume digest')
@@ -605,7 +638,10 @@ test('skipping visual confirmation selects all imported references in order', as
 	const session = await open(host, workId)
 	expect(approveVisual).not.toHaveBeenCalled()
 	await session.start()
-	await vi.waitFor(() => expect(approveVisual).toHaveBeenCalled())
+	await vi.waitFor(
+		() => expect(approveVisual).toHaveBeenCalled(),
+		PREPARATION_WAIT,
+	)
 	expect(approveVisual).toHaveBeenCalledWith(
 		expect.any(Project),
 		volumeId,
@@ -640,7 +676,10 @@ test('a sequel cannot open a visual gate before the first volume and inherits th
 	// ordering inside that run, so its persisted state stays a plain running
 	// row while the owner reaches the visual gate alone.
 	expect(later.snapshot().preparation).toMatchObject({ status: 'running' })
-	await vi.waitFor(() => expect(first.snapshot().phase).toBe('confirm-visual'))
+	await vi.waitFor(
+		() => expect(first.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
+	)
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([book.workIds[0]])
 	expect(inactiveWorkIds(await host.getQueue())).toEqual(
 		expect.arrayContaining([book.workIds[0]]),
@@ -681,7 +720,10 @@ test('stale or inherited visual forms are rejected rather than silently acceptin
 		code: 'invalid_config',
 	})
 	await first.start()
-	await vi.waitFor(() => expect(first.snapshot().phase).toBe('confirm-visual'))
+	await vi.waitFor(
+		() => expect(first.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
+	)
 	await first.confirm(input)
 	await expect(first.confirm(input)).rejects.toMatchObject({
 		code: 'invalid_config',
@@ -720,7 +762,10 @@ test('stopping the owner leaves the sequel-consuming shared run alive, and conti
 	// Continuing the owner reattaches to the same shared run — the journal
 	// and the shared synthesis mean no work is duplicated.
 	await owner.continue()
-	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
+	await vi.waitFor(
+		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
+	)
 	await owner.confirm({
 		workId: ownerId,
 		mainVisualId: 'one',
@@ -841,7 +886,10 @@ test('first-volume candidate failure persists the failure and either work can re
 	// The owner retries: the continuation reruns the candidate batch (the
 	// journal keeps every valid unit free) and the gate opens.
 	await owner.continue()
-	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
+	await vi.waitFor(
+		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
+	)
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
 	await owner.confirm({
 		workId: first,
@@ -865,7 +913,10 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 	const sequel = await open(host, later)
 	await sequel.start()
 	await owner.start()
-	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
+	await vi.waitFor(
+		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
+	)
 	// The sequel rides the owner's shared run — still live while the test
 	// holds the later preview — so it never needs its own candidate batch.
 	expect(sequel.snapshot().preparation?.status).not.toBe('failed')
@@ -883,7 +934,21 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 		// Settings refresh reaches the open sessions immediately; the sequel
 		// waiting on the owner's shared run cannot hold it up.
 		expect(sequel.snapshot().preparation?.status).not.toBe('failed')
-		expect(setModels.mock.calls).toEqual([[first], [later]])
+		// The contract is per-session, never cross-session ordered: each
+		// session applies the refreshed models to its own worker exactly
+		// once. The fan-out (host.refreshSettings) runs the sessions'
+		// independent asynchronous settings resolutions concurrently — their
+		// completion order is scheduling-dependent by design, and no product
+		// channel may order one work's worker behind another's, so ordering
+		// must not be asserted here. Set-equality per session is exactly the
+		// contract: both applications land, neither is duplicated, and the
+		// sequel's application arrived even though its visual admission is
+		// still parked behind the owner's confirmation (refreshSettings
+		// already resolved above while the admission only unblocks in the
+		// finally below).
+		expect(setModels.mock.calls.flat().sort()).toEqual([first, later].sort())
+		expect(setModels.mock.calls).toHaveLength(2)
+		for (const call of setModels.mock.calls) expect(call).toHaveLength(1)
 	} finally {
 		await owner.confirm({
 			workId: first,
@@ -902,7 +967,10 @@ test('the sequel painter sends only the approved key visual, not a cached candid
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
 	const owner = await open(host, first)
 	await owner.start()
-	await vi.waitFor(() => expect(owner.snapshot().phase).toBe('confirm-visual'))
+	await vi.waitFor(
+		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
+	)
 	const keyVisual = await sharp({
 		create: { width: 32, height: 24, channels: 3, background: '#ad592f' },
 	})
@@ -1043,8 +1111,9 @@ test('empty queue and failed preparation reject cleanly and can retry without du
 	// Retrying after the fix reuses the same session and reaches the visual
 	// gate — no duplicate session, no duplicate preparation.
 	await session.continue()
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	expect(await host.get(book.workId)).toBe(session)
 })
@@ -1090,8 +1159,9 @@ test('preparation stop and continue cycle persists honest states through the wir
 		]),
 	)
 	await session.continue()
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	expect(requests.length).toBeGreaterThan(count)
 	expect(session.snapshot().preparation?.status).toBe('done')
@@ -1108,8 +1178,9 @@ test('regenerating candidates redraws only the targeted ones and reuses the jour
 		session.regenerateCandidates({ candidateId: 'one' }),
 	).rejects.toMatchObject({ code: 'invalid_config' })
 	await session.start()
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first])
 	const visual = session.snapshot().visual
@@ -1144,8 +1215,9 @@ test('restart parked at the confirm-visual gate repopulates the pool at zero mod
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
 	await session.start()
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	expect(session.snapshot().visual?.mainVisuals).toHaveLength(3)
 	// Graceful close parked at the gate: the in-memory pool dies with the host.
@@ -1185,8 +1257,9 @@ test('regenerating candidates repaints only generated targets, replaces their fi
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
 	await session.start()
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	const { project } = session
 	// Plant a user-shaped reference file: the regeneration must never touch
@@ -1246,8 +1319,9 @@ test('a failing regeneration batch leaves the gate referencing valid files', asy
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
 	await session.start()
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	const before = await session.project.readFile('candidates/style/one.webp')
 	candidates.mockImplementationOnce(async () => {
@@ -1289,8 +1363,9 @@ test('production.stop aborts an in-flight regeneration batch', async () => {
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
 	await session.start()
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	const entered = Promise.withResolvers<void>()
 	candidates.mockImplementationOnce(async (_id, signal) => {

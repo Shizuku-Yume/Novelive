@@ -230,6 +230,20 @@ describe('structured error kinds', () => {
 				},
 			}),
 		).toBe(true)
+		// IPC-09: the step-identity runId is optional (draw events omit it)
+		// but when present it validates as the journal/event alignment key.
+		expect(
+			productionChapterRecordEvent.check({
+				type: 'production.chapterRecord',
+				payload: { ...payload, runId: 'step-attempt-1' },
+			}),
+		).toBe(true)
+		expect(
+			productionChapterRecordEvent.check({
+				type: 'production.chapterRecord',
+				payload: { ...payload, runId: 42 },
+			}),
+		).toBe(false)
 	})
 
 	test('importFailure classifies typed import errors into importErrorCodes', () => {

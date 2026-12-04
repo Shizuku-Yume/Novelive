@@ -120,4 +120,27 @@ export const agentTraceCommands = {
 			obj({ found: oneOf([false]) }),
 		]),
 	},
+	/**
+	 * IPC-09：一章的持久化运行记录（写／审稿／演出），从 project.db 的
+	 * run journal 按步骤尝试（workflow 身份）聚合重建。创作端重启后内存里
+	 * 的事件缓冲蒸发，journal 行仍在——制作页的运行记录抽屉用它打底，
+	 * 实时事件流继续补增量；两路按 runId 去重合并（事件的 runId 与这里的
+	 * runId 同指一次步骤尝试；见 agent/trace.ts 的语义注释）。出图记录
+	 * journal 里没有章节归属，仍只由事件缓冲/实时流提供。
+	 */
+	'agentTrace.chapterRecords': {
+		input: obj({ ...workTarget, chapterId: id }),
+		output: obj({
+			records: arr(
+				obj({
+					step: oneOf(['write', 'review', 'stage']),
+					status: oneOf(['running', 'done', 'failed', 'cancelled']),
+					detail: opt(str()),
+					runId: id,
+					seq: num(),
+					at: str(),
+				}),
+			),
+		}),
+	},
 } as const

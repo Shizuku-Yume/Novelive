@@ -235,14 +235,19 @@ describe('agent trace read model', () => {
 		}
 	})
 
-	it('links a chapter workflow across a cached write and streamed review with an HTTP retry', async () => {
+	it('groups journal runs per step attempt: write and review carry their own step identity across a cached write and a streamed review with an HTTP retry', async () => {
 		const db = openDb(directory)
 		const provider = registerFauxProvider({ api: 'agrt-trace-workflow' })
 		try {
 			seedWork(db)
 			const input = { chapter: 'ch01' }
 			const write = makeSpec({
-				scope: { workId: 'w1', stage: 'writing', key: 'writing:ch01' },
+				scope: {
+					workId: 'w1',
+					stage: 'writing',
+					chapterId: 'ch01',
+					key: 'writing:ch01',
+				},
 			})
 			provider.setResponses([
 				fauxAssistantMessage(
@@ -276,7 +281,12 @@ describe('agent trace read model', () => {
 							]),
 			})
 			const review = makeSpec({
-				scope: { workId: 'w1', stage: 'review', key: 'review:ch01' },
+				scope: {
+					workId: 'w1',
+					stage: 'review',
+					chapterId: 'ch01',
+					key: 'review:ch01',
+				},
 			})
 			const reviewContext: AgentContext = {
 				model,
@@ -310,37 +320,69 @@ describe('agent trace read model', () => {
 					throw new Error('Unexpected placeholder')
 				},
 			})
-			let workflowId: string
+			// IPC-09：workflow 身份按步骤尝试而非整个章节 run 聚合——写步骤的
+			// journal 行共享写步骤的 stepId，审稿行共享审稿的 stepId；两者是
+			// 不同的身份（见 run_step.step_id，也是 chapterRecord 事件的 runId）。
+			let writeWorkflowId: string
+			let reviewWorkflowId: string
 			try {
 				queue.start('w1', ['ch01'])
 				queue.confirmVisual('w1')
 				await queue.idle()
 				const [workflow] = queue.runLog('w1')
-				workflowId = workflow.runId
 				expect(workflow.steps.map((step) => step.status)).toEqual([
 					'completed',
 					'completed',
 					'completed',
 				])
+				const writeStep = workflow.steps.find(
+					(step) => step.purpose === 'write',
+				)
+				const reviewStep = workflow.steps.find(
+					(step) => step.purpose === 'review',
+				)
+				writeWorkflowId = writeStep?.stepId ?? ''
+				reviewWorkflowId = reviewStep?.stepId ?? ''
+				expect(writeWorkflowId).toEqual(expect.any(String))
+				expect(reviewWorkflowId).toEqual(expect.any(String))
+				expect(writeWorkflowId).not.toBe(reviewWorkflowId)
 			} finally {
 				queue.dispose()
 			}
 			expect(provider.state.callCount).toBe(1)
 			expect(calls).toBe(2)
-			const workflowRuns = listRunsCommand(db, {
+			// 写步骤的 journal 行（缓存命中的记账行）归在写步骤身份下。
+			const writeRuns = listRunsCommand(db, {
 				workId: 'w1',
-				workflowId,
+				workflowId: writeWorkflowId,
 			}).runs
-			expect(workflowRuns).toHaveLength(2)
-			expect(workflowRuns).toContainEqual(
+			expect(writeRuns).toContainEqual(
 				expect.objectContaining({
-					workflowId,
+					workflowId: writeWorkflowId,
 					stage: 'writing',
 					reusedFromRunId: original.runId,
 				}),
 			)
+			// 审稿的 journal 行归在审稿步骤身份下——与写步骤互不混组。
+			const workflowRuns = listRunsCommand(db, {
+				workId: 'w1',
+				workflowId: reviewWorkflowId,
+			}).runs
+			expect(workflowRuns.length).toBeGreaterThanOrEqual(1)
 			const reviewRun = workflowRuns.find((run) => run.stage === 'review')
 			expect(reviewRun?.status).toBe('ok')
+			// IPC-09 接缝：agentTrace.chapterRecords 重建的审稿记录 runId 与
+			// run_step.step_id（= chapterRecord 事件载荷 runId 的唯一来源）
+			// 同值——journal 持久记录与实时事件按它对齐成同一张卡。
+			const { listChapterStepRecords } = await import(
+				'../../packages/creator/src/agent/trace.js'
+			)
+			const records = listChapterStepRecords(db, {
+				workId: 'w1',
+				chapterId: 'ch01',
+			})
+			const reviewRecord = records.find((record) => record.step === 'review')
+			expect(reviewRecord?.runId).toBe(reviewWorkflowId)
 			const detail = readAgentRun(db, 'w1', reviewRun?.runId ?? '')
 			const events = detail?.events ?? []
 			const attempts = events.filter((event) => event.kind === 'model_attempt')

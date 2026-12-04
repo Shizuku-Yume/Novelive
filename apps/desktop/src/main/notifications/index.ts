@@ -68,11 +68,25 @@ export function installNotifications(
 		notification.show()
 	}
 	ipcMain.on('novelive:production-event', (event, input: unknown) => {
-		if (
-			event.sender !== window()?.webContents ||
-			!productionSnapshotEvent.check(input)
-		)
+		if (event.sender !== window()?.webContents) return
+		// Reject — never tolerate — invalid snapshots: delivering a corrupt
+		// state as a desktop notification would mislead the creator into the
+		// wrong work/phase, and the contract check is the one guarantee the
+		// wire shape matches what the diff logic below reads. But a silent
+		// drop is fragile in the opposite direction: a schema evolution that
+		// leaves every event invalid would disable *all* notifications with
+		// zero trace anywhere (exactly the failure mode the e2e fixture drift
+		// exercised). So the rejection is logged with the validation errors —
+		// the desktop main process convention is console.error, which lands in
+		// the main-process output a bug report captures — while the invalid
+		// snapshot still never reaches a notification.
+		if (!productionSnapshotEvent.check(input)) {
+			console.error(
+				'Novelive dropped an invalid production snapshot event',
+				productionSnapshotEvent.errors(input),
+			)
 			return
+		}
 		const snapshot = input.payload
 		if (snapshot.workId.length > 1000 || (snapshot.title?.length ?? 0) > 1000)
 			return

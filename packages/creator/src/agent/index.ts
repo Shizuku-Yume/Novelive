@@ -4,7 +4,12 @@ export type {
 	ModelIdentityInput,
 	ReusedRun,
 } from './journal.js'
-export { AgentRunJournal, modelIdentity, stableInputHash } from './journal.js'
+export {
+	AgentRunJournal,
+	contractFingerprint,
+	modelIdentity,
+	stableInputHash,
+} from './journal.js'
 export type {
 	AgentBudget,
 	AgentContext,
@@ -61,3 +66,4 @@ export {
 	MissingPromptVariableError,
 	UnknownPromptError,
 } from './prompts.js'
+export { reusedResultStillValid } from './run-reuse.js'

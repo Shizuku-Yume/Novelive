@@ -68,6 +68,7 @@ export function createProduction(
 		recoveredProjects: new Map(),
 		resyntheses: new Map(),
 		preparations: new Map(),
+		preparationLaunches: new Map(),
 		visualChanges: new Map(),
 		loading: 0,
 		awaitingVisual: 0,

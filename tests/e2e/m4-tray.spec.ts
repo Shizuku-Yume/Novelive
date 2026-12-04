@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ProductionSnapshot } from '@novelive/creator/contract'
 import { _electron as electron, expect, test } from '@playwright/test'
 import ts from 'typescript'
 import { skipOnboarding } from './support/profile'
@@ -210,7 +211,12 @@ test('M4 desktop lifecycle validates notifications, strips tags, limits text and
 					send(channel, ...args)
 				}
 				const event = { sender: window.webContents }
-				const snapshot = {
+				// The fixture mirrors the real productionSnapshotSchema —
+				// `spend` is a required work-level cumulative field (COST-1) and
+				// the notifier validates every event against the contract before
+				// acting on it, so a hand-written snapshot missing required
+				// fields is rejected exactly like a corrupt wire event.
+				const snapshot: ProductionSnapshot = {
 					workId: '11111111-1111-4111-8111-111111111111',
 					title: `<b>${'书'.repeat(990)}</b>`,
 					phase: 'confirm-visual',
@@ -219,6 +225,12 @@ test('M4 desktop lifecycle validates notifications, strips tags, limits text and
 						{ chapterId: 'chapter', priority: false, status: 'waiting' },
 					],
 					visual: null,
+					spend: {
+						inputTokens: 0,
+						outputTokens: 0,
+						images: 0,
+						referenceCostUsd: null,
+					},
 				}
 				const publish = () =>
 					ipcMain.emit('novelive:production-event', event, {

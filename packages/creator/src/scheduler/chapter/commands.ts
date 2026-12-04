@@ -29,6 +29,15 @@ export function start(
 	visual: readonly ImageQueueItem[] = [],
 ): ProductionSnapshot {
 	transact(host, () => {
+		// Idempotent commit boundary (DEFECT-1): a stopped preparation leg can
+		// still reach this command after the relaunch already committed the
+		// same chapters — the PRIMARY KEY must never be able to poison a run.
+		// The insert below is one transaction, so rows for the work exist
+		// either completely or not at all; when they exist, this execution is
+		// the stale duplicate and every side effect below already happened
+		// under the first — re-staging anything would regress the work state.
+		if (host.get('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1', workId))
+			return
 		let previous: string | undefined
 		chapterIds.forEach((chapterId, index) => {
 			const first = index === 0 ? 1 : 0

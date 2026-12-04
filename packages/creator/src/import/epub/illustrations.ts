@@ -1,14 +1,19 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { compile, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { formats } from '@earendil-works/pi-schema/formats'
 import sharp from 'sharp'
 import {
 	type AgentContext,
 	AgentRunError,
+	AgentRunJournal,
 	type AgentSpec,
+	contractFingerprint,
 	pool,
 	type RunResult,
+	reusedResultStillValid,
 	runStructured,
+	stableInputHash,
 } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import { ImportFailureError } from '../../contract/errors'
@@ -284,4 +289,76 @@ export async function classifyIllustrations(
 		),
 		failures,
 	}
+}
+
+/**
+ * Zero-cost journal probe for the verify-only rebuild path (a session
+ * reopened onto the parked confirm-visual gate): resolves every
+ * illustration's screening verdict strictly from journaled runs, keyed by
+ * the exact input hash the kernel computes — prompt identity, model
+ * identity, screening input (including the image hash) and the output
+ * contract fingerprint. Returns undefined the moment anything cannot be
+ * proven reusable: no journaled run, an interrupted one, or a stored
+ * verdict that no longer validates against the current contract. It never
+ * dispatches a model call and never writes to the journal, so reopening a
+ * project consumes nothing (docs/ux.md: preparation only starts by
+ * explicit action). Verifier exceptions propagate exactly like the
+ * kernel's own reuse check — a broken verifier is a real error, not a
+ * cache miss.
+ */
+export function journaledScreeningVerdicts(
+	images: readonly ScreeningImage[],
+	bible: string,
+	connection: TextConnection,
+	db: DatabaseSync,
+	workId: string,
+	characterIds: readonly string[] = [],
+): IllustrationCandidate[] | undefined {
+	const journal = new AgentRunJournal(db)
+	const model = buildTextModel(connection)
+	const spec = screeningSpec('')
+	const fingerprint = contractFingerprint(spec.output, spec.verifierVersion)
+	const validator = compile(spec.output, {
+		coerce: true,
+		formats,
+		unresolvedRefs: 'reject',
+	})
+	const verdicts: IllustrationCandidate[] = []
+	for (const image of images) {
+		const imageHash = createHash('sha256').update(image.png).digest('hex')
+		const input: ScreeningInput = {
+			bible,
+			characterIds,
+			chapter: image.chapter,
+			nearby: image.nearby,
+			archivePath: image.location.archivePath,
+			imageHash,
+		}
+		const inputHash = stableInputHash(spec.prompt, model, input, fingerprint)
+		const reused = journal.reuse<Classification>(
+			workId,
+			`import-screening:${image.location.archivePath}`,
+			inputHash,
+		)
+		if (!reused || reused === 'interrupted') return undefined
+		if (
+			!reusedResultStillValid(
+				reused.result,
+				spec,
+				validator,
+				journal.visibleEvidenceIds(reused.runId),
+			)
+		)
+			return undefined
+		const { characterId, ...verdict } = reused.result
+		verdicts.push({
+			location: image.location,
+			...verdict,
+			...(reused.result.label === 'character' &&
+				characterId &&
+				characterIds.includes(characterId) && { characterId }),
+			selected: false,
+		})
+	}
+	return verdicts
 }

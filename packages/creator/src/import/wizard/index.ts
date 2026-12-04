@@ -32,6 +32,7 @@ import { extractEpub } from '../epub'
 import {
 	classifyIllustrations,
 	decodeScreeningImages,
+	journaledScreeningVerdicts,
 } from '../epub/illustrations'
 import { extractMarkdown } from '../markdown'
 import { assertContainedPath } from '../paths'
@@ -375,6 +376,13 @@ export async function screenImportedIllustrations(
 		 * then one call per settled image. */
 		onImageStart?: (total: number) => void
 		onImageDone?: (failed: boolean) => void
+		/** Verify-only mode for the zero-cost gate rebuild after a restart:
+		 * verdicts come exclusively from journaled runs and a single miss
+		 * returns undefined — the caller treats the screening as not freely
+		 * restorable. No model connection is ever resolved, so reopening a
+		 * project parked at the visual gate consumes nothing (docs/ux.md:
+		 * preparation only starts by explicit action). */
+		journaledOnly?: boolean
 	},
 	characterIds: readonly string[] = [],
 ) {
@@ -411,29 +419,52 @@ export async function screenImportedIllustrations(
 			book: { ...extraction.book, illustrations },
 		})
 		options.onImageStart?.(images.length)
+		const screeningWorkId = (await workIds(project))[0]
 		// Every image is an independent structured run; the journal reuses
 		// finished verdicts across attempts and model/prompt changes invalidate
 		// naturally through the input hash. There is no bespoke cache file.
-		const { candidates: results, failures } = await classifyIllustrations(
-			images,
-			bible,
-			model,
-			{
-				replay: options.replay,
-				signal: options.signal,
-				concurrency: options.concurrency,
-				db: project.database,
-				workId: (await workIds(project))[0],
-				...(options.onImageDone
-					? {
-							onImageDone: (_archivePath: string, failed: boolean) => {
-								options.onImageDone?.(failed)
-							},
-						}
-					: {}),
-			},
-			characterIds,
-		)
+		// The verify-only rebuild reads the journal directly instead: a single
+		// miss means the screening cannot be restored for free, and the caller
+		// leaves the gate un-repopulated rather than burning a model call at
+		// session open.
+		const journaled = options.journaledOnly
+			? (() => {
+					const verdicts = journaledScreeningVerdicts(
+						images,
+						bible,
+						model,
+						project.database,
+						screeningWorkId,
+						characterIds,
+					)
+					return verdicts
+						? { candidates: verdicts, failures: [] as never[] }
+						: undefined
+				})()
+			: undefined
+		if (options.journaledOnly && !journaled) return undefined
+		const { candidates: results, failures } =
+			journaled ??
+			(await classifyIllustrations(
+				images,
+				bible,
+				model,
+				{
+					replay: options.replay,
+					signal: options.signal,
+					concurrency: options.concurrency,
+					db: project.database,
+					workId: screeningWorkId,
+					...(options.onImageDone
+						? {
+								onImageDone: (_archivePath: string, failed: boolean) => {
+									options.onImageDone?.(failed)
+								},
+							}
+						: {}),
+				},
+				characterIds,
+			))
 		options.signal?.throwIfAborted()
 		const detail = failures.length
 			? `插图筛选部分失败（${failures.length}/${images.length} 张）：${failures[0].archivePath}：${failures[0].message}`

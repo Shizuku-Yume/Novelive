@@ -15,6 +15,7 @@ export const softTimeoutCommands = [
 	'bible.get',
 	'agentTrace.runs',
 	'agentTrace.run',
+	'agentTrace.chapterRecords',
 	'production.get',
 	'production.getQueue',
 	'production.playerStatus',

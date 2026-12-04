@@ -13,11 +13,13 @@ import { useNavigate } from 'react-router-dom'
 import { Button, buttonClasses, IconButton } from '../../components/Button'
 import { Card, SectionLabel } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
+import { Details } from '../../components/Feedback'
 import { InfoTooltip } from '../../components/InfoTooltip'
 import { Modal } from '../../components/Modal'
 import { EmptyState, Page } from '../../components/Page'
 import { useToast } from '../../components/Toast'
 import { formatVolumeLabel } from '../../format/chapter'
+import { formatErrorText, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
 import { PreparationPanel } from '../production/PreparationPanel'
@@ -194,6 +196,41 @@ const keyOf = ({
 	costumeId: string
 }) => `${characterId}/${costumeId}`
 
+/**
+ * 插图筛选失败横幅：后端的 error 是原始英文流水线串（如
+ * "screening blocked by content policy"），绝不直出——humanizeError 给出
+ * 本地化句子，原文只进折叠的「详细信息」（IPC-29）。
+ */
+function ScreeningFailureNotice({
+	rawError,
+	fallback,
+}: {
+	rawError: string | undefined
+	fallback: boolean
+}) {
+	const failure = humanizeError(rawError)
+	const detail = failure.detail ?? rawError
+	// rawError 缺失时（fallback 无详情）不拼接 humanize 的通用句——
+	// 「无法完成操作，请重试。」暗示有可重试之事，而这里只是如实说明
+	// 全部插图已展示、没有失败细节可给。
+	const fallbackSentence = t('未能筛选 EPUB 插图，已显示全部插图，可手动选择。')
+	return (
+		<ProductionNotice kind={fallback ? 'info' : 'warning'}>
+			<span role="status">
+				{fallback
+					? rawError
+						? `${fallbackSentence} ${formatErrorText(failure)}`
+						: fallbackSentence
+					: formatErrorText(failure)}
+			</span>
+			{detail ? (
+				<Details>
+					<p>{detail}</p>
+				</Details>
+			) : null}
+		</ProductionNotice>
+	)
+}
 function VisualChoices({ visual }: { visual: Visual }) {
 	const { snapshot, run, pending, project, clearActionError } =
 		useWorkProduction()
@@ -463,12 +500,7 @@ function VisualChoices({ visual }: { visual: Visual }) {
 					</ProductionNotice>
 				)}
 				{imported?.fallback && (
-					<ProductionNotice>
-						<span role="status">
-							{t('未能筛选 EPUB 插图，已显示全部插图，可手动选择。')}
-							{imported.error ? ` ${imported.error}` : ''}
-						</span>
-					</ProductionNotice>
+					<ScreeningFailureNotice fallback rawError={imported.error} />
 				)}
 				{failedMain > 0 && (
 					<ProductionNotice
@@ -500,9 +532,7 @@ function VisualChoices({ visual }: { visual: Visual }) {
 					</ProductionNotice>
 				)}
 				{!imported?.fallback && imported?.error && (
-					<ProductionNotice kind="warning">
-						<span role="status">{imported.error}</span>
-					</ProductionNotice>
+					<ScreeningFailureNotice fallback={false} rawError={imported.error} />
 				)}
 				{!imported?.fallback &&
 					importedCandidates.some(

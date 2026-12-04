@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { createProviderLimiter, type ProviderLimiter } from './agent/index'
-import { listRunsCommand, readRunCommand } from './agent/trace'
+import {
+	listChapterStepRecords,
+	listRunsCommand,
+	readRunCommand,
+} from './agent/trace'
 import { getBible, openBibleProject } from './bible/editing'
 import { patchBibleEntry } from './bible/editing/patch-entry'
 import { keepStaleAsset } from './bible/staleness'
@@ -857,6 +861,15 @@ export function createCreatorRuntime(
 	registry.register('agentTrace.run', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
 		return readRunCommand(project.database, input)
+	})
+	registry.register('agentTrace.chapterRecords', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		return {
+			records: listChapterStepRecords(project.database, {
+				workId: input.workId,
+				chapterId: input.chapterId,
+			}),
+		}
 	})
 	registerChat(registry, getChat)
 	registry.register('config.update', async (patch) => {

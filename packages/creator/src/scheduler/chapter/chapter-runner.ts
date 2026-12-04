@@ -38,7 +38,7 @@ export async function runChapter(
 			host,
 			task,
 			name,
-			(_desensitized, signal, execution, startedAt) => {
+			(_desensitized, signal, execution, startedAt, stepRunId) => {
 				const context: StepContext = {
 					workId: task.work_id,
 					chapterId: task.ref_id,
@@ -55,6 +55,9 @@ export async function runChapter(
 							taskId: task.task_id,
 							runId: task.run_id,
 							startedAt,
+							// checkpoint 落终态行需要同一个步骤级身份（IPC-09）——
+							// 它在 journal / run_step / chapterRecord 事件三处同值。
+							...(stepRunId !== undefined ? { stepId: stepRunId } : {}),
 						},
 					}),
 				}
@@ -72,6 +75,10 @@ export async function runChapter(
 						})
 					: host.worker[name](context).then(() => [])
 			},
+			// 写/审稿/演出步骤开启步骤级运行身份（attempt 内部每一次尝试
+			// 一个 id）：它是 journal workflow_id、终态 run_step.step_id 与
+			// chapterRecord 事件 runId 的同一份身份（IPC-09）。
+			true,
 		)
 		if (!result) return
 		if (!result.ok) {

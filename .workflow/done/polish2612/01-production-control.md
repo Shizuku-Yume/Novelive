@@ -216,3 +216,233 @@ state machine, explicit start, stop semantics during preparation and stage progr
 
 Evidence (screenshots + replay-gate log + spec transcript):
 `/home/shizuku/Project/Novelive-omp-artifacts/polish-2026-12-04/evidence/task01/`.
+
+### Rework round 1 (gate 06 feedback, items 01-A..01-H)
+
+All eight items landed; per-item detail below. Files changed are grouped per item; several files
+serve more than one item and are listed under each they belong to.
+
+#### 01-A — replay gate cannot install on the chunked creator bundle · closed
+
+Harness-side fix only, no product change (the gate confirmed bundle drift, not a defect).
+`installReplayGate` now locates whichever emitted file actually carries the replay layer's
+`reply` closure: the entry bundle first, then every sibling chunk in `out/main/chunks/`
+(rollup code-splits the replay layer into a lazy chunk — verified in this build it lives in
+`chunks/read-*.js`). Install fails loudly when zero or more than one candidate matches (genuine
+drift / double-counting risk), and the installed check scans the same candidate set. Shim content
+unchanged — both entry and chunk files import their own `node:fs/promises` bindings, so chunk
+patching is equivalent to entry patching.
+
+- Files: `tests/e2e/support/replay-gate/index.ts`.
+- Proof: `tests/e2e/m1b-preparation-control.spec.ts` — 1 passed (11.2 s), green end to end.
+
+#### 01-B — m4-tray captures zero notifications (fixture vs. snapshot schema) · closed
+
+Fixture updated to the real schema: the hand-written `production.snapshot` now carries the
+required work-level cumulative `spend` field (COST-1) typed as a real `ProductionSnapshot`, so
+the notifier's contract validation passes. Schema NOT weakened — `spend` stays required. The
+reject-vs-tolerate decision, documented in a code comment at the validation site: invalid
+snapshots are still rejected (a corrupt state must never become a notification), but the
+rejection is now logged with the validation errors via the main-process `console.error`
+convention — a schema evolution can never again disable every notification with zero trace.
+
+- Files: `tests/e2e/m4-tray.spec.ts`, `apps/desktop/src/main/notifications/index.ts`.
+- Tests: `tests/unit/notifications-preparation.test.ts` — invalid snapshots drop without
+  notifying but log the validation failure; valid snapshots don't log.
+- Proof: `tests/e2e/m4-tray.spec.ts` — 3 passed, 2 skipped (the two environmental skips
+  verified legitimate by the gate), the same 5 notification titles asserted as before.
+
+#### 01-C — DEFECT-1 hardening: queue.start idempotency + abort re-checks + per-work latch · closed
+
+1. `queue.start` is idempotent: inside the same transaction, an early return when rows already
+   exist for the work — rows for a work exist either completely or not at all, so existing rows
+   prove this execution is the stale duplicate and every side effect already happened.
+   The PRIMARY KEY can never poison a run regardless of launcher races.
+2. `signal.throwIfAborted()` immediately before every production-state commit in
+   `prepareVisual` — the four commit sites (art-skipped, series-inherited, series-visual-confirmed,
+   normal batch) each re-check the abort the moment before `queue.start`/`confirmVisual`,
+   covering the abort-oblivious file/cache work (assembleVisual/refresh) between the last
+   guarded await and the commit.
+3. The launch latch keys on the work, never the session: `host.preparationLaunches`, a
+   `Map<projectRoot:workId, Promise>` threaded through the host. A second launch arriving
+   mid-flight captures the predecessor latch synchronously at the launch decision, waits it out
+   inside its own leg (racing its own abort — a stop never blocks on a sibling's leg), then
+   re-stakes the running claim and re-runs its own prepareVisual: every model unit resolves
+   journaled (zero cost), queue.start is idempotent, and the session-local confirm-visual pool
+   assembles on this session too, which a skip-the-rerun shortcut could never populate. Outcome
+   ownership follows latch identity: the leg holding the map entry writes the terminal state;
+   a displaced leg's failure or cancellation is private history and never overwrites its
+   successor's truth; blocked/stopped rows written by the leg itself are never overwritten by
+   the success path.
+4. Deterministic regression test on the verifier's probe seam (mocked production-worker, real
+   createProduction + Project.open, real sqlite).
+
+- Files: `packages/creator/src/scheduler/chapter/commands.ts`,
+  `packages/creator/src/project/production/session.ts`,
+  `packages/creator/src/project/production/index.ts`,
+  `packages/creator/src/project/production/types.ts`.
+- Tests added: `tests/integration/production-stop-restart.test.ts` (stop mid-preparation →
+  close → reopen → continue: no UNIQUE constraint failure, final state `preparation: done`,
+  chapter rows exactly the work's chapters, the exact collision replayed against the live seam;
+  plus the launch-latch overlap tests in production-reopen-gate below).
+
+#### 01-D — production.continue after stop+restart blocks 29 s+ on launchedUnderway · closed
+
+Liveness contract fixed at the source: journal-reused units count exactly like fresh ones for
+the underway boundary. `noteUnderway` now fires on the preview-settle and synthesis-unit-settle
+callbacks as well as dispatch starts — a fully journaled restart never fires a start callback
+(the reused preview settles without one) but every reused unit still settles. Additionally the
+boundary resolves at preparation completion: a run that finishes without dispatching even one
+unit (every volume skipped or empty) is genuinely finished and must never hang the command.
+
+- Files: `packages/creator/src/project/production/preparation.ts`.
+- Tests added: `tests/integration/production-stop-restart.test.ts` second test — fully
+  journaled stop+restart, `continue()` resolves BEFORE the preparation finishes settling its
+  reused units (deterministic event ordering `['continue', 'gate']`, not a wall-clock timeout);
+  zero new provider requests after the restart.
+
+#### 01-E — IPC-09: chapter records survive creator restart · closed
+
+New step-identity thread end to end: every write/review/stage attempt gets a step-level run
+identity (`randomUUID` per internal attempt including each transient-retry pass) that is at once
+the agent journal `workflow_id` (via `withAgentWorkflow`), the terminal `run_step.step_id`, and
+the `production.chapterRecord` event's new optional `runId` — three names, one value, one
+attempt. Draw steps have no journal chapter ownership and omit runId (identity falls back to
+the event envelope seq). Crash-compensation rows recover the same identity from the crashed
+attempt's `status='running'` journal rows — used only when exactly one DISTINCT workflow_id is
+found (multiple mean concurrent same-stage calls pierced different identities; wrong attribution
+is worse than no dedup, so it falls back to a random primary key, the pre-change behavior).
+`agentTrace.chapterRecords` is now a wire command (`contract/slow.ts`, `runtime.ts`) aggregating
+journal rows per step attempt — grouped by `(workflow_id, stage)` so the pre-change run-level
+workflow shape splits back into per-stage records instead of collapsing into one bogus write
+record. `ChapterRecords.tsx` loads both sources in parallel: the journal (restart-surviving
+底账) and the ephemeral event buffer/stream (the only source of typed `errorKind` and draw
+records), merging by runId identity — live events upgrade journal cards instead of duplicating
+them, and everything sorts on the real chronology (event envelopes now carry the step's honest
+settle/start time, not the replay emission time). Old-shape rows (pre-upgrade real user
+projects) cannot dedup — the two random identities were never written down anywhere commensurable
+— producing at worst a cosmetic double card; documented in the trace comments.
+
+- Files: `packages/creator/src/scheduler/chapter/attempt.ts`,
+  `packages/creator/src/scheduler/chapter/chapter-runner.ts`,
+  `packages/creator/src/scheduler/chapter/state.ts`,
+  `packages/creator/src/scheduler/chapter/snapshot.ts`,
+  `packages/creator/src/scheduler/chapter/types.ts`,
+  `packages/creator/src/scheduler/chapter/recovery.ts`,
+  `packages/creator/src/project/production-checkpoint.ts`,
+  `packages/creator/src/project/production/session.ts` (runId on emitted events, honest at),
+  `packages/creator/src/agent/trace.ts` (per-attempt aggregation),
+  `packages/creator/src/agent/index.ts` (exports),
+  `packages/creator/src/contract/agent-trace.ts`, `packages/creator/src/contract/production.ts`
+  (optional runId — schema additive, not weakened), `packages/creator/src/contract/slow.ts`,
+  `packages/creator/src/runtime.ts`, `packages/ui/src/pages/production/ChapterRecords.tsx`,
+  `tests/fixtures/creation-ui/projection.ts` (fixture answers the new command with empty
+  records — journal persistence is covered at unit/integration level).
+- Tests added: `tests/unit/ui-chapter-records.test.ts` (7 tests — journal-only post-restart
+  rendering, no-dup merge, live upgrade, chronology, both-source querying),
+  `tests/unit/production-chapter-records-wire.test.ts` (3 tests — records survive a full
+  creator restart on the same project db, unknown work rejects not_found, empty before any
+  run), plus `agrt-chapter-records`/`agrt-trace` aggregation cases, `m1b-scheduler` crash-identity
+  recovery cases, `m1b-production-worker` runId = run_step primary key seam assertion,
+  `creator-contract` runId validation cases.
+
+#### 01-F — m4-series-production settings-refresh flake · closed (test-side, with justification)
+
+Fixed test-side with the written justification the feedback allows, because the product contract
+is genuinely order-independent: `refreshSettings` fans out the sessions' independent asynchronous
+settings resolutions concurrently, each session applies the refreshed models to ITS OWN worker
+exactly once, and no product channel may order one work's worker behind another's — the cross-
+session completion order is scheduling-dependent by design. The assertion now proves exactly the
+contract: set-equality per session — both applications land (`toHaveLength(2)`, each call exactly
+one argument, flattened set equals `{first, later}`), neither duplicated — and the sequel's
+application arrived even though its visual admission was still parked (the not-awaited proof,
+unchanged). Nothing weakened: the flake's observed reordering was two correct applications
+landing in either order, never a missing or duplicated one. Separately, the file's waits carry
+an explicit 15 s `PREPARATION_WAIT` budget with a measured justification in the file header —
+reaching confirm-visual is a whole preparation leg (~0.7 s median, p90 ≈ 0.9 s, tail past the
+1 s vitest default exactly when parallel load starves the event loop); the budget is generous
+enough that only a genuine stall can fail it.
+
+- Files: `tests/integration/m4-series-production.test.ts` only — no product change, because no
+  product defect exists here (ordering across independent sessions is not a product guarantee).
+
+#### 01-G — m4-gate EPUB-screening visual gate never interactive after reopen · closed
+
+Root cause: the session-open gate repopulation was dropped by the explicit-start rework — a
+restarted session opening onto the parked confirm-visual gate never rebuilt the in-memory pool,
+so `production.get` snapshotted an empty gate forever even though every candidate file was on
+disk. Restored strictly verify-only, honoring the explicit-start contract (docs/ux.md: opening
+a project consumes no model calls): on session open at the confirm-visual phase, a background
+host-tracked job runs `repopulateGate(signal, verifyOnly: true)` — screening verdicts resolve
+exclusively from the journal (new `journaledScreeningVerdicts` keyed by exact input hash incl.
+the output-contract fingerprint; a single miss rejects rather than re-classifying one image at
+session open), and the candidate batch gets a job filter that admits nothing: files resolve
+through the existence check, a missing file fails the batch, zero paint, zero spend. A rebuild
+that cannot restore for free leaves the gate honestly un-repopulated (logged, never silent) and
+preparation untouched until the creator presses 继续制作 — the paid explicit path, which keeps
+the original recovery contract (repaint what's missing / rerun preparation). The two callers
+share one in-flight rebuild (`repopulating` latch, raced against shutdown alone so one caller's
+abort never kills the reassembly another awaits); a paid caller attaching to a verify-only
+rebuild re-enters paid-capable afterwards so it never reports the free probe as its own
+recovery. The upstream screening chain (`screenImportedIllustrations`) threads `journaledOnly`
+and returns undefined on any miss instead of burning a call.
+
+- Files: `packages/creator/src/project/production/session.ts`,
+  `packages/creator/src/import/epub/illustrations.ts` (`journaledScreeningVerdicts`),
+  `packages/creator/src/import/wizard/index.ts` (`journaledOnly` threading),
+  `packages/creator/src/agent/index.ts` (`contractFingerprint`, `reusedResultStillValid`
+  exports), `docs/ux.md`, `docs/visuals.md` (the zero-cost reopen contract documented).
+- Tests added: `tests/integration/production-reopen-gate.test.ts` (4 tests — reopen repopulates
+  with zero model and paint cost and the gate is genuinely interactive after a fresh open;
+  missing candidate file burns nothing, does not start preparation, explicit continue recovers;
+  failed preparation leg never poisons the recovery continue; latched launch behind a failed
+  leg reports its own honest outcome).
+- Proof: `tests/e2e/m4-gate.spec.ts -g "EPUB screening survives reopening"` — 1 passed
+  (31.1 s), the Ada radio group renders, all assertions unchanged.
+
+#### 01-H — IPC-29 residual: raw backend English screening errors in confirm-visual banner · closed
+
+`ScreeningFailureNotice` humanizes through `humanizeError`/`formatErrorText` (the shared
+format-errors layer): the localized sentence is the headline, the raw backend string hides
+behind the collapsed 详细信息 disclosure. Applied at both banner sites (fallback-with-error and
+the plain warning); when the fallback has no error detail the bare honest fallback sentence
+stands alone (the humanizer's generic retry implication would lie there).
+
+- Files: `packages/ui/src/pages/confirm/ConfirmVisualPage.tsx`.
+- Tests added: `tests/unit/ui-confirm-visual-errors.test.ts` — banner never renders raw English
+  verbatim; humanized copy headlines; raw detail only inside the disclosure.
+
+#### Cross-cutting notes (rework round 1)
+
+- Step identity change (01-E): journal `workflow_id` is now per step attempt (write/review/
+  stage), `production.chapterRecord` carries optional `runId`; contract change is additive
+  only — no field weakened or removed anywhere.
+- `run_step` inserts are `INSERT OR IGNORE` for the single double-write edge: checkpoint already
+  wrote the attempt's terminal row as completed and the step fails afterwards — completed is
+  the honest terminal state of a committed fact, same semantics as the checkpointCommitted
+  skip.
+- Known leftovers (reviewed, accepted): m1b-creation-ui first test still fails — nav 游玩 gating
+  is task 02's item 02-C, verified failing for exactly that reason in this worktree; the latch
+  chain-break narrow edge — a dying middle leg can delete the map entry while its predecessor is
+  still running, so a third launch would serialize behind nothing — bounded because queue.start
+  is idempotent and journal reuse keeps any overlapping rerun zero-cost; the production-checkpoint
+  `recoverIdentity` path is effectively unreachable in practice (crash recovery materializes
+  through the same finish() identity recovery) and was reviewed as such.
+
+#### Checks run in this worktree (rework round 1, all real numbers)
+
+- `NL_REPLAY=strict pnpm check` — exit 0: typecheck pass, lint pass (0 errors; 25 warnings +
+  2 infos pre-existing in other tasks' files), vitest **163/163 files passed, 2103 passed /
+  2 skipped of 2105 tests** (274 s).
+- `flock pnpm build` — exit 0.
+- Playwright headless (`--workers=1`, each alone through the flock'd wrapper):
+  - `tests/e2e/m1b-preparation-control.spec.ts` — 1 passed (11.2 s). [01-A]
+  - `tests/e2e/m4-tray.spec.ts` — 3 passed, 2 skipped (5.4 s). [01-B]
+  - `tests/e2e/m4-gate.spec.ts -g "EPUB screening survives reopening"` — 1 passed (31.1 s). [01-G]
+  - `tests/e2e/m1b-creation-ui.spec.ts` — 1 passed, 1 failed: the first test fails on nav
+    `游玩` missing — task 02's item 02-C, unrelated to this task (creation-ui fixture drives no
+    production snapshot here; the rework's only fixture touch is the additive
+    `agentTrace.chapterRecords` answer). The second test (the one exercising this task's
+    chapter-records surface) passes.
+- Raw command outputs: `/home/shizuku/Project/Novelive-omp-artifacts/polish-2026-12-04/evidence/task01/rework1/`
+  (`pnpm-check.txt`, `pnpm-build.txt`, `e2e-*.txt`, `m1b-creation-ui-error-context/`).

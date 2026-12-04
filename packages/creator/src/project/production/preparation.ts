@@ -39,14 +39,21 @@ export function startPreparation(
 	const progress = createPreparationProgress()
 	const controller = new AbortController()
 	const initialized = Promise.withResolvers<void>()
-	// Preparation is "underway" once its first model unit actually starts
-	// (a chapter preview enters the lane, a synthesis step begins). The
-	// explicit-start commands (production.start/continue) await exactly this
-	// boundary: a run that cannot dispatch even one unit — invalid model
-	// configuration, a missing prerequisite — rejects the command instead of
-	// answering a success snapshot while the row flips to 准备失败; a run
-	// genuinely underway resolves the command and reports its later failures
-	// through the persisted preparation state (IPC-17/D2).
+	// Preparation is "underway" once its first unit actually runs — a chapter
+	// preview enters the lane or settles, a synthesis step begins or a
+	// synthesis unit settles. Journal-reused units count exactly like fresh
+	// ones (IPC-17/D2 liveness): a stop+restart whose preparation is entirely
+	// journaled never fires a *start* callback — the reused preview settles
+	// without one, the fingerprint-matched volume never synthesizes at all —
+	// but every reused unit still fires its settle callback, so the boundary
+	// must resolve there too, or the explicit continue would wait forever
+	// on a preparation that is already finishing. The explicit-start commands
+	// (production.start/continue) await exactly this boundary: a run that
+	// cannot dispatch even one unit — invalid model configuration, a missing
+	// prerequisite — rejects the command instead of answering a success
+	// snapshot while the row flips to 准备失败; a run genuinely underway
+	// resolves the command and reports its later failures through the
+	// persisted preparation state.
 	const underway = Promise.withResolvers<void>()
 	const noteUnderway = () => {
 		underway.resolve()
@@ -124,7 +131,12 @@ export function startPreparation(
 					noteUnderway()
 					progress.current('preview', label)
 				},
-				previewChapterDone: () => progress.advance('preview'),
+				previewChapterDone: () => {
+					// Reused journal units settle without a start callback — the
+					// settle itself proves preparation is genuinely progressing.
+					noteUnderway()
+					progress.advance('preview')
+				},
 				previewFinish: () => progress.finish('preview'),
 				synthesisBegin: () => progress.begin('synthesis', 0),
 				// The stage only turns running when its first unit or step lands:
@@ -133,6 +145,9 @@ export function startPreparation(
 				// inflate its elapsed time and spend window) while nothing
 				// synthesis-shaped has started yet.
 				synthesisUnit: (failed) => {
+					// Same liveness contract as the preview settle: a reused
+					// synthesis unit never fired a step start for itself.
+					noteUnderway()
 					progress.begin('synthesis', 0)
 					progress.advance('synthesis', { failed })
 				},
@@ -171,6 +186,12 @@ export function startPreparation(
 				}
 			},
 		})
+		// A run that completed without dispatching even one unit — every
+		// volume skipped or empty — is still genuinely finished, so the
+		// underway boundary resolves at completion: the explicit continue
+		// must never hang on a preparation that no longer exists. A run
+		// that did dispatch units already resolved; this is a no-op then.
+		noteUnderway()
 	})()
 		.catch((error) => {
 			// The failure reaches every waiter through `failure` checked at their

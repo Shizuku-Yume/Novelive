@@ -32,7 +32,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "2.13.1"
+VERSION = "2.13.2"
 KNOWN_FIELDS = {
     "task", "effort", "task type", "base commit", "base branch", "delivers", "blocked by",
     "files", "read first", "check", "covers", "question", "time box", "priority",
@@ -1043,7 +1043,13 @@ class Validator(object):
             self.issue("ERROR", self.wf, 1, "missing .workflow directory", "Run: workflow init")
             return
         if self.staged and self.docs_mode == "local":
+            # A commit carries only the shared set, so the hook judges that alone:
+            # live local docs (another task's half-written card) never block an
+            # unrelated code commit. `validate`, `next`, and `task archive` still
+            # judge the docs on disk.
             self.check_staged_litter()
+            self.check_standards()
+            return
         self.collect()
         self.check_required()
         self.check_types_and_slugs()

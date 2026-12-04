@@ -217,3 +217,92 @@ status-line logic byte-identical to baseline (task 01 owns it).
 ### Post-merge verification
 
 (filled in after merging polish2612/integration)
+
+### Rework round 1
+
+Gate 06 rework feedback items 02-A..02-F, landed in `a0cd99c7` + merge `bd5745fd` + binding-path unification `8c28b1b5`.
+
+- **02-A — player open gate 打开本地工程 vs 重新定位：fixed (product).** Decision: the correct product
+  behavior is the **unbound vs missing distinction**, not a label swap. Backend now throws the typed
+  `playerUnboundMessage` constant (`contract/errors.ts`) only when the work has no binding *and* no manual
+  directory — i.e. never bound. `PlayerPage` branches on that machine-stable wire message: never-bound →
+  gate renders **打开本地工程**; bound-then-missing → **重新定位工程文件夹** with the moved/renamed copy.
+  Covered by `tests/unit/polish02-player-open-gate.test.ts` (both branches) + the 8 affected e2e specs green.
+- **02-B — focus 返回菜单 + chapter-wait event: fixed (product).** `usePlayerControlState` now focuses the
+  `.nl-focus-initial` element (the 返回菜单 navigation anchor) when a panel opens, falling back to the first
+  enabled control; save-slot inline action buttons left the Tab chain (60-slot grid would bury pagination)
+  with **F2 rename / Delete delete** keyboard shortcuts on the focused slot triggering the same flows (PLY-3
+  a11y, `ProgressPanel`). Chapter wait: `production.get` now **republishes the freshly-computed snapshot as a
+  work-scope event** on every read — the session's own `emit` only covers writes the session itself makes,
+  while project.db is WAL-shared state (recovery, package import, cross-connection seeds); the read is the
+  system's only guaranteed re-observation point. Consumers must not call `production.get` in response to
+  this event (documented in docs/architecture.md). Session-open no longer counts as production-busy — opening
+  a work page/editor then quitting no longer pops a fake 制作仍在进行 confirm (the `awaitingVisual` exemption
+  semantics unchanged, both sides of the counter removed together). e2e driver `tests/e2e/support/production-publish.ts`
+  seeds chapter rows then triggers the re-read through the real `production.get` command surface.
+- **02-C — 游玩 nav absent + exact-version stale wipe: fixed (product, both halves).** (1) The gate was wrong,
+  not the fixture: `library.list`'s `published` count legitimately lags the production snapshot (debounced
+  refetch) while a chapter publishes mid-confirmation. `AppShell` now tracks per-work published counts from
+  `production.snapshot` events (`snapshotPublished`) and `workNavDisabledReason` takes the max of library
+  count and snapshot count — publication is terminal, monotonic. Fixture untouched where the work truly has
+  chapters. (2) Exact-version memory: `resolvePackageMemory` (work-nav.ts) resolves `package:<id>:<older>`
+  to the **installed** version (one entry per workId in the install index, update=replacement) and rewrites
+  the memory once; only a workId entirely absent from the installed list counts as stale. Documented behavior
+  restored; `ui-work-nav.test.ts` covers both. Both specs green with assertions unchanged.
+- **02-D — m4-gate W2 下一步 disabled: fixed (spec updated to the legitimate new contract).** IMP-7's
+  preview-before-confirm is the correct product behavior (kept). The spec now drives 预览新卷的划分, asserts
+  the preview content itself (volume title + chapter titles), checks 按这个划分加入系列, then proceeds — equal
+  strictness, plus the D2 explicit-start contract: joining a series no longer auto-starts the new volume;
+  the spec issues `production.start` through the same command surface as the UI button. Fixture/cassette
+  regenerated with a **second joined chapter** so continuous-series scheduling is genuinely exercised;
+  crash-recovery loop bounded (deterministic `expect.poll`, no fixed sleeps). All downstream W2–W3 assertions
+  (continuous series, scheduling, crash recovery, usage) run unchanged.
+- **02-E — m5-share XDG Trash missing: fixed (test environment + honest contract).** Root cause: Linux gio
+  only enables home-trash for files near HOME — with the maintainer's real HOME inherited, /tmp archives are
+  refused as "system internal mount". The spec now isolates **HOME** into the tmpdir (also hardening the
+  never-touch-real-data rule). Product side: series-shared installations return `keptForSeries` distinct from
+  trash-unavailable `archived:false` — the shared dir is cleaned only when the last work uninstalls
+  (docs/work-format.md rule), and the toast copy no longer warns for by-design retention. The `binding-file`
+  read/write format was extracted to a shared zero-dependency leaf module (`project/binding.ts`) instead of
+  each consumer re-splitting lines. Spec green.
+- **02-F — IPC-29 player generic fallback: fixed.** Undefined/unknown open causes now go through the shared
+  `humanizeError` (honest generic copy distinct from cancellation); explicit `cancelled` codes stay silent.
+
+**Cross-file hooks touched outside task scope:** `packages/creator/src/project/production/session.ts` +
+`index.ts` + `lifecycle.ts` (session-open busy counting, snapshot republish in `runtime.ts` `production.get`,
+`peekPreparation` read-only probe, idempotent `INSERT OR IGNORE` open-path work-row insert) — overlap with
+task 01's production ownership, kept minimal and required by 02-B/02-D; `tests/integration/m4-series-production.test.ts`
+adapted to the D2 explicit-start contract (every flow now starts preparation via `session.start()`); binding
+module `project/binding.ts` created as `binding-file.ts` by 02-E and **unified with task 03's independently
+created `project/binding.ts`** during the merge (kept the `Binding` type export + both doc comments).
+
+**Followups:** (1) the `production.get` echo could be diff-suppressed (skip republish when the computed
+snapshot deep-equals the last emitted one) if event volume ever matters — currently one small frame per read;
+(2) ProgressPanel cross-slot F2/Delete during another slot's in-progress rename is guarded per-slot but a
+renaming session doesn't block shortcuts on *other* slots — harmless because each opens its own editor,
+worth a polish pass if confusing in practice.
+
+**Checks (rework round 1, all real runs in this worktree):**
+
+- `NL_REPLAY=strict pnpm check` → typecheck exit 0, lint exit 0 (25 warnings + 2 infos all pre-existing
+  warning-class in `base.css`/`controls.css`/`CharacterDetail.tsx`, same set the gate filed as followups),
+  vitest **2084 passed / 3 failed / 2 skipped in exactly one file** — `tests/integration/m4-series-production.test.ts`
+  (the `refreshing saved settings` ordering test + two `confirm-visual` admission tests). Classification:
+  **pre-existing task-01-owned flake (01-F)** — the same file fails intermittently on pristine
+  `polish2612/integration` HEAD (clone at `dd2c0f99`, 1 failure in first run then 3/3 clean passes) and passes
+  on this branch in 6/8 isolated reruns (`NL_REPLAY=strict npx vitest run tests/integration/m4-series-production.test.ts`
+  → 22/22 six times, 1×1-failure, 1×3-failure under parallel load). The reordering-under-load signature matches
+  the gate's 01-F root cause exactly (refreshSettings fan-out ordering race). Not in this diff's scope to fix;
+  task 01's rework owns it.
+- `pnpm build` → exit 0.
+- E2e (each `…/headless npx playwright test --workers=1 <spec>`, first four via `/tmp/headless-big` 1920x1080):
+  - `tests/e2e/m3-controls.spec.ts` → **7 passed** (40.3s)
+  - `tests/e2e/m3-text.spec.ts` → **3 passed** (20.5s)
+  - `tests/e2e/m3-gate.spec.ts` → **1 passed** (22.8s)
+  - `tests/e2e/m3-stage.spec.ts` → **2 passed** (31.9s)
+  - `tests/e2e/m1b-creation-ui.spec.ts` → **2 passed** (9.6s)
+  - `tests/e2e/prototype-parity.spec.ts` → **9 passed** (28.8s) — first parallel attempt lost 5 tests to
+    Xvfb display exhaustion (`Missing X server or $DISPLAY`, environmental); clean serial rerun all green.
+    The line-665 上一个分支 test (task 03-C's) passes here because task 03's rework already landed on integration.
+  - `tests/e2e/m5-share.spec.ts` → **1 passed** (8.0s)
+  - `tests/e2e/m4-gate.spec.ts --grep W2` → **1 passed** (1.3m)

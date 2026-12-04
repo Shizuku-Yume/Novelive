@@ -10,7 +10,7 @@ import {
 	type WorkPackage,
 } from '@novelive/format/package/codec'
 import { Project } from '../project'
-import { formatBinding } from '../project/binding-file'
+import { formatBinding } from '../project/binding'
 import { openProjectDatabase } from '../project/database'
 import { chapterStates, isChapterPublished } from '../project/publication'
 import { optionalFile, scopeLevels } from '../project/series/resolve'

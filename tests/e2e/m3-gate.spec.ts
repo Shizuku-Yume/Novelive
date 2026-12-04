@@ -11,6 +11,10 @@ import {
 	playerWorkId,
 	seedPlayerProject,
 } from '../fixtures/minimal-player'
+import {
+	seedChapterTaskRows,
+	triggerProductionSnapshot,
+} from './support/production-publish'
 import { skipOnboarding } from './support/profile'
 import { setSwitch } from './support/toggle'
 
@@ -97,6 +101,10 @@ listener (inner): 演出已经清除。 #0002
 				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'published'), (?, 'ch2', 2, 'producing')",
 			)
 			.run(playerWorkId, playerWorkId)
+		// 代表性的成品库形状：调度器（与整包导入路径）写章节行时一定伴随
+		// task 行——制作快照按 task 联表推导章节状态，缺了 task 行就是产品
+		// 从未产生过的形状（见 support/production-publish.ts）。
+		seedChapterTaskRows(project.database, playerWorkId, ['ch1', 'ch2'])
 		await mkdir(join(profile, 'projects'), { recursive: true })
 		await writeFile(join(profile, 'projects', playerWorkId), root)
 		await writeFile(
@@ -256,7 +264,9 @@ listener (inner): 演出已经清除。 #0002
 				filter: { effect: 'brightness', value: 0.5 },
 			})
 			await menu('存档')
-			await expect(page.locator('.nl-save-grid button')).toHaveCount(60)
+			await expect(
+				page.locator('.nl-save-grid .nl-save-slot > button'),
+			).toHaveCount(60)
 			await button('存入存档 1').click()
 			await status('存档成功')
 			expect(await snapshot('manual')).toEqual(saved)
@@ -294,6 +304,11 @@ listener (inner): 演出已经清除。 #0002
 					"UPDATE chapter SET user_state = 'published' WHERE chapter_id = 'ch2'",
 				)
 				.run()
+			// 数据库直写是测试对「制作完成」的模拟（replay strict 跑不了真实
+			// 制作）；事件驱动的播放器不轮询——通过产品真实命令面触发快照
+			// 重读与发布事件（见 support/production-publish.ts），之后的一切
+			// 播放器行为仍是真实产品路径。
+			await triggerProductionSnapshot(page, playerWorkId)
 			await button('下一章已就绪，点击开始').click()
 			await expect(text).toHaveText('晨光来了。')
 			const mainline = await player.getAttribute('data-mainline')

@@ -10,6 +10,7 @@ import {
 } from '../../editor/history/storage'
 import { isFsError } from '../../fs-error'
 import { Project } from '../../project'
+import { type Binding, parseBinding } from '../../project/binding-file'
 import { SourceIndex } from '../../source-index'
 import { type Bible, readCommittedBible } from '../../synthesis/patch'
 import { prepareStaleness } from '../staleness'
@@ -34,16 +35,19 @@ export function bibleRevision(bible: Bible): string {
 }
 
 export async function openBibleProject(dataDir: string, workId: string) {
-	let directory: string
+	let binding: Binding
 	try {
-		directory = await readFile(join(dataDir, 'projects', workId), 'utf8')
+		// 绑定第一行是工程目录（可选第二行作品名，parseBinding 已剥离）。
+		binding = parseBinding(
+			await readFile(join(dataDir, 'projects', workId), 'utf8'),
+		)
 	} catch (error) {
 		// 绑定不存在（从书库移除、卷合并丢弃）是作品级 not_found，
 		// 与 openEditorWork 一致；裸 ENOENT 漏到 UI 无法本地化。
 		if (!isFsError(error, 'ENOENT')) throw error
 		throw { code: 'not_found', message: '工程中找不到这部作品' }
 	}
-	return Project.open(directory)
+	return Project.open(binding.directory)
 }
 
 async function workContext(

@@ -25,6 +25,7 @@ import {
 } from './events/work-events'
 import { isFsError } from './fs-error'
 import { catalogBilling } from './models/catalog/billing'
+import { parseBinding } from './project/binding-file'
 import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
@@ -209,7 +210,12 @@ export function createCreatorRuntime(
 		])
 		let directory: string
 		try {
-			directory = await readFile(join(dataDir, 'projects', workId), 'utf8')
+			// 绑定第一行是工程目录（可选第二行作品名，parseBinding 已剥离）——
+			// 带标题的绑定（导入为工程写入的就是这种）整文件读出会把
+			// 「目录\n标题」当成路径。
+			directory = parseBinding(
+				await readFile(join(dataDir, 'projects', workId), 'utf8'),
+			).directory
 		} catch (error) {
 			if (!isFsError(error, 'ENOENT')) throw error
 			throw { code: 'not_found', message: '工程中找不到这部作品' }
@@ -776,9 +782,11 @@ export function createCreatorRuntime(
 		// 关掉——制作（调度器、工程句柄）、Agent 聊天与编辑器——否则
 		// 回收站挪走的文件夹还被人握着，打开的编辑器继续对着不存在的
 		// 文件报错（CON-2 同类）。
-		const bindingTarget = (
-			await existing(() => readFile(join(dataDir, 'projects', workId), 'utf8'))
-		)?.split('\n')[0]
+		const bound = await existing(() =>
+			readFile(join(dataDir, 'projects', workId), 'utf8'),
+		)
+		const bindingTarget =
+			bound === undefined ? undefined : parseBinding(bound).directory
 		if (!bindingTarget)
 			throw { code: 'not_found', message: '书库里没有这部作品' }
 		await evictWorkSessions(workId)
@@ -877,9 +885,24 @@ export function createCreatorRuntime(
 	registry.register('production.playerStatus', async ({ directory, workId }) =>
 		(await getProduction()).playerStatus(workId, directory),
 	)
-	registry.register('production.get', async ({ workId }) =>
-		(await productionSession(workId)).snapshot(),
-	)
+	registry.register('production.get', async ({ workId }) => {
+		const snapshot = await (await productionSession(workId)).snapshot()
+		// 每次读取都向事件流重发同一份快照：快照按活的库状态现算，事件消费者
+		// （章末等待的播放器、通知中继）绝不应该拿着比一次读取更旧的真相——
+		// 会话内的 emit 只覆盖会话自己写入的变迁，而 project.db 是 WAL 共享
+		// 状态（恢复、整包导入、跨连接的种子写入都经过它），读取是系统唯一
+		// 必然重新观察全量状态的时机。重发幂等：消费者按内容行动，重复快照
+		// 不改变任何状态；消费者也不得在收到此事件时回调 production.get
+		// （读取→事件→读取的风暴），契约见 docs/architecture.md 事件一节。
+		publish({
+			scope: 'work',
+			scopeId: workId,
+			seq: 0,
+			at: new Date().toISOString(),
+			event: { type: 'production.snapshot', payload: snapshot },
+		})
+		return snapshot
+	})
 	registry.register('production.resolveAsset', async ({ workId, assetId }) =>
 		(await productionSession(workId)).asset(assetId),
 	)

@@ -12,6 +12,7 @@ import { projectFiles } from '@novelive/format/model'
 import { isFsError } from '../fs-error'
 import { isImportReviewPending } from '../import/wizard'
 import { existing } from '../synthesis/patch'
+import { formatBinding, parseBinding } from './binding-file'
 import { Project } from './index'
 import { chapterStates, isChapterPublished } from './publication'
 
@@ -44,20 +45,6 @@ export type LibraryUnreadableEntry = {
 		| 'work-not-found'
 		| 'unreadable'
 	message: string
-}
-
-/**
- * 绑定文件格式：一行目录，可选第二行作品名（remember 时写入）。
- * 书库的 unreadable 行拿它当标题——文件夹读不到时创作者仍能认出是哪部
- * 作品。老绑定只有一行目录，按没有标题读，绝不因格式升级拒绝旧文件。
- */
-export function parseBinding(content: string) {
-	const lines = content.split('\n')
-	return { directory: lines[0], title: lines[1] || undefined }
-}
-
-export function formatBinding(directory: string, title?: string) {
-	return title ? `${directory}\n${title}` : directory
 }
 
 async function readBinding(dataDir: string, workId: string) {

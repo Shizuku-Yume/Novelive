@@ -9,6 +9,7 @@ import type { CommandInput, CommandOutput } from '../contract'
 import type { ProductionUsage } from '../contract/queue'
 import { isFsError } from '../fs-error'
 import { Project } from '../project'
+import { parseBinding } from '../project/binding-file'
 import {
 	textUsageSlots,
 	type UsageSlot,
@@ -221,7 +222,9 @@ export async function listUsage(
 	const directories = new Set<string>()
 	for (const name of names) {
 		try {
-			const directory = await readFile(join(dataDir, 'projects', name), 'utf8')
+			const directory = parseBinding(
+				await readFile(join(dataDir, 'projects', name), 'utf8'),
+			).directory
 			if (directories.has(directory)) continue
 			const history = await projectUsage(directory, filter)
 			directories.add(directory)
@@ -443,8 +446,10 @@ export async function workSpend(
  */
 async function findProjectDirectory(dataDir: string, workId: string) {
 	try {
-		const target = await readFile(join(dataDir, 'projects', workId), 'utf8')
-		return target
+		// 绑定第一行是工程目录（可选第二行作品名，parseBinding 已剥离）。
+		return parseBinding(
+			await readFile(join(dataDir, 'projects', workId), 'utf8'),
+		).directory
 	} catch (error) {
 		if (isFsError(error, 'ENOENT')) return undefined
 		throw error

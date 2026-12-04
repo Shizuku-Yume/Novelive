@@ -246,7 +246,11 @@ export function PlayerControls(props: PlayerControlsProps) {
 							)}
 						</ScrollArea>
 						{screen !== 'menu' && (
-							<button type="button" onClick={() => setScreen('menu')}>
+							<button
+								type="button"
+								className="nl-focus-initial"
+								onClick={() => setScreen('menu')}
+							>
 								{t('返回菜单')}
 							</button>
 						)}

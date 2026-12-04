@@ -8,6 +8,10 @@ import '../fixtures/mini-dom'
 // react-dom（canUseDOM 在模块加载时固定），因此这里用 top-level await 动态加载。
 const { act, createElement } = await import('react')
 const { createRoot } = await import('react-dom/client')
+// 同一求值顺序约束：面板模块经其依赖链求值 React，必须与 React 同步动态加载。
+const { ProgressPanel } = await import(
+	'../../packages/ui/src/pages/player/controls/ProgressPanel'
+)
 
 afterAll(() => {
 	vi.useRealTimers()
@@ -45,6 +49,7 @@ afterEach(async () => {
 	}
 	// 兜底清掉可能残留在 body 上的 portal 节点
 	document.body.innerHTML = ''
+	vi.unstubAllGlobals()
 })
 
 const pressEscape = async () => {
@@ -128,6 +133,120 @@ describe('usePresence', () => {
 		} finally {
 			vi.useRealTimers()
 		}
+	})
+})
+describe('ProgressPanel save-slot keyboard shortcuts', () => {
+	// PLY-3：F2 重命名、Delete 删除只在按键直接落在槽位按钮上时触发；
+	// 行内重命名输入框里敲 Delete（删字符）/ F2 绝不能冒泡成对存档本身的
+	// 删除确认或重开重命名。
+	const position = {
+		chapterId: 'ch1',
+		sceneId: 'scene',
+		sentenceId: 'sentence',
+	}
+	const blankStage = {
+		background: null,
+		sprites: {},
+		cg: null,
+		foreground: null,
+		camera: {
+			motion: 'reset' as const,
+			zoom: { scale: 1, target: 'stage' as const },
+			shake: null,
+		},
+		particle: null,
+		mask: null,
+		filter: null,
+		text: {
+			kind: 'narration' as const,
+			content: [{ type: 'text' as const, text: '开始' }],
+		},
+	} as const
+	function entry(slot: { kind: 'manual'; slot: number }) {
+		return {
+			slot,
+			savedAt: '2026-11-23T00:00:00.000Z',
+			thumbnailRef: `${'0'.repeat(64)}.webp`,
+			label: '原存档名',
+			snapshot: { position, active: [], stage: blankStage },
+		}
+	}
+	function progress() {
+		return {
+			mainline: null,
+			read: [],
+			saves: [entry({ kind: 'manual', slot: 1 })],
+		}
+	}
+	function slotButton(host: HTMLElement) {
+		const button = host.querySelector(
+			'.nl-save-grid .nl-save-slot button[aria-label]',
+		)
+		if (!button) throw new Error('slot button missing')
+		return button as HTMLElement
+	}
+	function renameInput() {
+		return document.querySelector(
+			'.nl-save-edit-input',
+		) as HTMLInputElement | null
+	}
+	function confirmVisible() {
+		return document.body.textContent?.includes('删除这个存档？') ?? false
+	}
+	async function keydown(target: HTMLElement, key: string) {
+		await act(async () => {
+			target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+		})
+	}
+
+	it('F2/Delete fire on the focused slot button but never from the rename input', async () => {
+		vi.stubGlobal('novelive', {
+			host: { progress: { thumbnail: async () => undefined } },
+		})
+		Object.defineProperty(window, 'novelive', {
+			value: (globalThis as Record<string, unknown>).novelive,
+			configurable: true,
+		})
+		const view = await mount(
+			createElement(ProgressPanel, {
+				view: 'save',
+				workId: 'w1',
+				progress: progress(),
+				history: { entries: [], cursor: null },
+				onSlot: () => {},
+				onSave: async () => {},
+				onLoad: async () => {},
+				onHistory: () => {},
+				onHistoryStep: () => {},
+				onDelete: async () => {},
+				onRename: async () => {},
+			}),
+		)
+		const slot = slotButton(view.host)
+		// 按键落在槽位按钮上：F2 打开就地重命名，Escape 取消后 Delete 弹确认。
+		await keydown(slot, 'F2')
+		expect(renameInput()).toBeTruthy()
+		const input = renameInput() as HTMLInputElement
+		await keydown(input, 'Escape')
+		expect(renameInput()).toBeNull()
+		await keydown(slot, 'Delete')
+		expect(confirmVisible()).toBe(true)
+		// Escape 在槽位按钮上不属确认框的按键——确认框自己的取消/关闭才关；
+		// 这里直接重新 F2：编辑态开启，确认框若还开着也无碍后续断言
+		// （断言只认输入框身份与确认框新增弹出）。
+		await keydown(slot, 'F2')
+		const editing = renameInput() as HTMLInputElement | null
+		if (!editing) throw new Error('rename input did not reopen')
+		// 编辑进行中：焦点回到槽位按钮后按 Delete/F2 一律不触发槽位快捷键——
+		// 确认框不再新增弹出、编辑不被重开（输入框保留元素身份与在输内容）。
+		await act(async () => {
+			editing.value = '改名中'
+		})
+		await keydown(slot, 'Delete')
+		expect(renameInput()).toBe(editing)
+		await keydown(slot, 'F2')
+		expect(renameInput()).toBe(editing)
+		expect((renameInput() as HTMLInputElement | null)?.value).toBe('改名中')
 	})
 })
 

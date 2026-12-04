@@ -57,6 +57,7 @@ import {
 	packageMemoryStale,
 	parsePackageMemoryRef,
 	projectMemoryStale,
+	resolvePackageMemory,
 	type WorkNavRoute,
 	workNavDisabledReason,
 } from './work-nav'
@@ -189,6 +190,28 @@ export function AppShell() {
 	// 是瞬时故障（works 为空但不能据此判断作品没了），NAV-3 的清理与
 	// 导航禁用都必须等 ready，绝不拿 error 态的空数组当事实。
 	const worksLoaded = library.status === 'ready'
+	// 游玩门控的事实源（NAV-1）：书库行的 published 计数是防抖重拉的结果，
+	// 章节刚发布时落后 production.snapshot 几百毫秒。快照事件经 IPC 即时
+	// 到达，这里记下每部作品最近一次快照里的已发布章节数，交给
+	// workNavDisabledReason 与书库计数取较大者（发布是终态，只增不减）。
+	const [snapshotPublished, setSnapshotPublished] = useState<
+		ReadonlyMap<string, number>
+	>(new Map())
+	useEffect(() => {
+		return window.novelive.on('event', (envelope) => {
+			if (envelope.event.type !== 'production.snapshot') return
+			const snapshot = envelope.event.payload
+			const count = snapshot.chapters.filter(
+				(chapter) => chapter.status === 'published',
+			).length
+			setSnapshotPublished((current) => {
+				if ((current.get(snapshot.workId) ?? 0) >= count) return current
+				const next = new Map(current)
+				next.set(snapshot.workId, count)
+				return next
+			})
+		})
+	}, [])
 	const [recentWorkId, setRecentWorkId] = useState(readRecentWork)
 	const installed = window.novelive.host.installed
 	const [packages, setPackages] = useState<InstalledWork[]>([])
@@ -197,16 +220,13 @@ export function AppShell() {
 		routeWorkId || !recentWorkId
 			? undefined
 			: parsePackageMemoryRef(recentWorkId)
-	// 记忆里的版本号必须精确匹配：同 workId 的包卸载后以别的版本重装，
-	// 旧记忆绝不能深链到旧版本字符串——精确匹配失败即视为 stale，
-	// 由下面的清理效果抹掉。
-	const recentPackage = packageRef
-		? packages.find(
-				(item) =>
-					item.workId === packageRef.workId &&
-					item.version === Number(packageRef.version),
-			)
+	// 记忆里的版本号解析到已安装版本：同 workId 的包以新版本替换安装后，
+	// 旧版本号的记忆指向当前安装的版本（docs/ux.md 版本更新），只有
+	// workId 整个不在已安装列表里（卸载）才算 stale，由下面的清理效果抹掉。
+	const resolvedPackage = packageRef
+		? resolvePackageMemory(packageRef, packages)
 		: undefined
+	const recentPackage = resolvedPackage?.installed
 	const routePackage = routeWorkId
 		? packages.find((item) => String(item.workId) === String(routeWorkId))
 		: undefined
@@ -226,8 +246,8 @@ export function AppShell() {
 			setRecentWorkId(undefined)
 		}
 	}, [worksLoaded, recentWorkId, workIsPackageRef, works])
-	// 作品包记忆同样要清理：包卸载后 ref 永远匹配不上，留着只会在
-	// 同 workId 重装时复活一条指向旧版本的死链。包列表成功加载过才判断，
+	// 作品包记忆同样要清理：包卸载后（workId 整个不在已安装列表里）
+	// ref 再也解析不到作品。包列表成功加载过才判断，
 	// 加载失败/未到不当作证据（与 ready 门控同一原则）。
 	useEffect(() => {
 		// 在效果内部重新解析：packageRef 是每次渲染现算的对象
@@ -237,6 +257,23 @@ export function AppShell() {
 		if (ref && packageMemoryStale(ref, packages, packagesLoaded)) {
 			localStorage.removeItem(recentWorkKey)
 			setRecentWorkId(undefined)
+		}
+	}, [recentWorkId, packages, packagesLoaded])
+	// 替换安装后记忆里的旧版本号重写为已安装版本：解析一次到位，
+	// 之后深链、切换菜单与卸载（installed-remove 按版本定位）都直接命中，
+	// 不再每轮渲染现算。
+	useEffect(() => {
+		if (!recentWorkId) return
+		const ref = parsePackageMemoryRef(recentWorkId)
+		if (!ref) return
+		// 与上面 stale 清理同一门控：包列表还没成功加载过时，空数组只是
+		// 「不知道」，绝不能据此判定「版本不精确」而把记忆改写丢作品。
+		if (!packagesLoaded) return
+		const resolved = resolvePackageMemory(ref, packages)
+		if (resolved && !resolved.exact) {
+			const next = `package:${ref.workId}:${resolved.installed.version}`
+			writeRecentWork(next)
+			setRecentWorkId(next)
 		}
 	}, [recentWorkId, packages, packagesLoaded])
 	// 侧边栏与切换菜单的作品名统一经过格式化：查不到绝不回退到 UUID
@@ -634,6 +671,7 @@ export function AppShell() {
 												work,
 												worksLoaded,
 												t,
+												workId ? snapshotPublished.get(workId) : undefined,
 											)}
 										>
 											{t(name)}

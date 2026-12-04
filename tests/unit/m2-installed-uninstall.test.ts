@@ -93,7 +93,11 @@ test('uninstall of a shared multi-work package keeps the install dir until the l
 
 	// 第一部卸载：安装目录与归档都必须原样保留——其余作品还要玩。
 	const firstOut = await library.uninstall(first.workId, first.version, trash)
-	expect(firstOut).toEqual({ uninstalled: true, archived: false })
+	expect(firstOut).toEqual({
+		uninstalled: true,
+		archived: false,
+		keptForSeries: true,
+	})
 	expect(
 		(await stat(join(installationRoot, installationId))).isDirectory(),
 	).toBe(true)
@@ -106,7 +110,11 @@ test('uninstall of a shared multi-work package keeps the install dir until the l
 	// 中间每一部（共享安装尚未清空）同样不动磁盘。
 	for (const work of rest.slice(0, -1)) {
 		const out = await library.uninstall(work.workId, work.version, trash)
-		expect(out).toEqual({ uninstalled: true, archived: false })
+		expect(out).toEqual({
+			uninstalled: true,
+			archived: false,
+			keptForSeries: true,
+		})
 		expect(
 			(await stat(join(installationRoot, installationId))).isDirectory(),
 		).toBe(true)

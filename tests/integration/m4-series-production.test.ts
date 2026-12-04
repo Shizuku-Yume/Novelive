@@ -1309,3 +1309,51 @@ test('production.stop aborts an in-flight regeneration batch', async () => {
 	await session.stop()
 	await expect(redraw).rejects.toThrow()
 })
+
+test('opening a session alone never counts toward production busy, while preparation and the queue do', async () => {
+	// Busy accounting contract (session open ≠ production running): the exit
+	// confirmation must not fire just because a work page/editor is open.
+	// (a) get() alone stays not-busy; (b) an active preparation flips busy
+	// on; (c) once preparation settles at its visual-confirmation gate the
+	// preparation work itself is finished — busy drops back while the
+	// session stays open.
+	const book = await seed()
+	const [a] = book.workIds
+	const host = production()
+	await host.remember(a, book.projectDir)
+	// (a) Opening the session is inert: no busy publication, no requests.
+	const session = await host.get(a)
+	expect(session.snapshot().status).toBe('idle')
+	expect(hostBusy.get(host)).toBeFalsy()
+	// (b) Explicit start launches preparation: the loading count drives busy
+	// true while the series run is in flight.
+	await session.start()
+	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(true))
+	// (c) Preparation reaching the confirm-visual gate means its own work is
+	// done — the owner is now awaited, not actively producing. Busy drops
+	// back to false even though the session is still open and the gate
+	// blocks progress.
+	await vi.waitFor(() =>
+		expect(session.snapshot().phase).toBe('confirm-visual'),
+	)
+	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
+	// Confirming the visual lets chapter production onto the work queue: the
+	// queue being busy drives busy true again — still independent of whether
+	// any session is open.
+	const worker = workers.get(a)
+	if (!worker) throw new Error('Missing fixture worker')
+	worker.hold('write:ch0001')
+	await session.confirm({
+		workId: a,
+		mainVisualId: 'one',
+		supplementalIds: [],
+		characters: [],
+	})
+	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(true))
+	expect((await host.getQueue()).active?.link.workId).toBe(a)
+	// Finishing the queue empties the last busy source: not busy again,
+	// session still open throughout.
+	worker.release('write:ch0001')
+	worker.release('write:ch0002')
+	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
+})

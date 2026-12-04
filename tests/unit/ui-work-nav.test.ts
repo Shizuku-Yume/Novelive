@@ -4,6 +4,7 @@ import {
 	packageMemoryStale,
 	parsePackageMemoryRef,
 	projectMemoryStale,
+	resolvePackageMemory,
 	workNavDisabledReason,
 } from '../../packages/ui/src/shell/work-nav'
 
@@ -115,19 +116,19 @@ describe('packageMemoryStale (NAV-3 package refs)', () => {
 		expect(packageMemoryStale(ref, [], false)).toBe(false)
 	})
 
-	it('clears the memory when the exact workId+version is no longer installed', () => {
-		// 卸载后 ref 永远匹配不上，不能留成死链。
+	it('clears the memory when the work is no longer installed at all', () => {
+		// 卸载后 ref 再也解析不到作品，不能留成死链。
 		expect(packageMemoryStale(ref, [], true)).toBe(true)
 		expect(packageMemoryStale(ref, [{ workId: 'w2', version: 3 }], true)).toBe(
 			true,
 		)
 	})
 
-	it('does not match a same-workId package at a different version', () => {
-		// 同 workId 以别的版本重装时，旧记忆指向的版本字符串已不存在：
-		// 按精确匹配判定 stale，而不是把旧记忆贴到新版本上深链死路。
+	it('does not treat a replaced version as stale — it resolves to the installed version', () => {
+		// 同 workId 以别的版本替换安装时（docs/ux.md 版本更新），作品还在：
+		// 记忆不算 stale，resolvePackageMemory 把它解析到已安装版本。
 		expect(packageMemoryStale(ref, [{ workId: 'w1', version: 4 }], true)).toBe(
-			true,
+			false,
 		)
 	})
 
@@ -135,5 +136,36 @@ describe('packageMemoryStale (NAV-3 package refs)', () => {
 		expect(packageMemoryStale(ref, [{ workId: 'w1', version: 3 }], true)).toBe(
 			false,
 		)
+	})
+})
+
+describe('resolvePackageMemory (NAV-3 version resolution)', () => {
+	const ref = { workId: 'w1', version: '3' }
+
+	it('resolves an older remembered version to the installed version', () => {
+		// 版本更新替换安装后，`package:w1:1` 的记忆深链到已安装的 v2，
+		// 而不是死在旧版本字符串上。
+		const installed = { workId: 'w1', version: 2 }
+		expect(
+			resolvePackageMemory({ workId: 'w1', version: '1' }, [installed]),
+		).toEqual({
+			installed,
+			exact: false,
+		})
+	})
+
+	it('reports an exact hit when the remembered version is the installed one', () => {
+		const installed = { workId: 'w1', version: 3 }
+		expect(resolvePackageMemory(ref, [installed])).toEqual({
+			installed,
+			exact: true,
+		})
+	})
+
+	it('returns nothing once the work is uninstalled', () => {
+		expect(resolvePackageMemory(ref, [])).toBeUndefined()
+		expect(
+			resolvePackageMemory(ref, [{ workId: 'w2', version: 3 }]),
+		).toBeUndefined()
 	})
 })

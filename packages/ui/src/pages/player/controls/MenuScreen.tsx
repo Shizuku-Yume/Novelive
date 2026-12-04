@@ -96,6 +96,12 @@ export function MenuScreen({
 					{t('返回作品页')}
 				</button>
 			)}
+			{onLibrary && (
+				<button type="button" onClick={onLibrary}>
+					{icon(LibraryBig, 17)}
+					{t('返回书库')}
+				</button>
+			)}
 			{(onWorkPage || onLibrary) && <hr className="nl-menu-divider" />}
 			<div className="nl-menu-secondary">
 				<button
@@ -137,12 +143,6 @@ export function MenuScreen({
 					{t('隐藏界面')}
 				</button>
 			</div>
-			{onLibrary && (
-				<button type="button" onClick={onLibrary}>
-					{icon(LibraryBig, 17)}
-					{t('返回书库')}
-				</button>
-			)}
 		</>
 	)
 }

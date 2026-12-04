@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import type { ProviderLimiter } from '../../agent/index.js'
 import type { createConfigStore } from '../../config'
 import type { EventEnvelope } from '../../contract'
+import { playerUnboundMessage } from '../../contract/errors'
 import type { ReplayOptions } from '../../replay'
 import type { QueueMove } from '../../scheduler/work-queue'
 import { WorkQueue } from '../../scheduler/work-queue'
@@ -251,7 +252,7 @@ export function createProduction(
 				const linked = await readBinding(host, workId)
 				if (linked) await host.ready()
 				return loadPlayerStatus(
-					linked ?? selected ?? fail('not_found', '请选择本地工程'),
+					linked ?? selected ?? fail('not_found', playerUnboundMessage),
 					workId,
 				)
 			})
@@ -267,7 +268,7 @@ export function createProduction(
 				if (linked) await host.ready()
 				return {
 					...(await loadPlayerChapter(
-						linked ?? selected ?? fail('not_found', '请选择本地工程'),
+						linked ?? selected ?? fail('not_found', playerUnboundMessage),
 						workId,
 						host.cacheDir,
 						chapterId,

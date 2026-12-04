@@ -238,6 +238,36 @@ test('occurrences counts paragraphs mentioning any of the names', async () => {
 	expect(index.occurrences(workId, [])).toBe(0)
 })
 
+test('paragraphsMatchingAny ORs names inside the chapter filter with document rowids', async () => {
+	using project = await fixture()
+	const index = new SourceIndex(project.database)
+	index.updateChapter(workId, 'ch0001', paragraphs)
+	index.updateChapter(workId, 'ch0002', english)
+
+	const hits = index.paragraphsMatchingAny(
+		workId,
+		['沈复字', '明察秋毫', 'tower'],
+		['ch0001'],
+	)
+	expect(
+		hits.sort((a, b) => a.rowid - b.rowid).map((hit) => hit.paragraphId),
+	).toEqual(['p0001', 'p0002'])
+	// The trigram index folds latin case; callers filter for exact case.
+	expect(
+		index
+			.paragraphsMatchingAny(workId, ['TOWER'], ['ch0002'])
+			.map((hit) => hit.paragraphId)
+			.sort(),
+	).toEqual(['p0001', 'p0002'])
+	expect(() =>
+		index.paragraphsMatchingAny(workId, ['沈'], ['ch0001']),
+	).toThrow()
+	expect(index.paragraphsMatchingAny(workId, ['沈复字'], [])).toEqual([])
+	expect(
+		index.paragraphs(workId, ['ch0002']).map((row) => row.paragraphId),
+	).toEqual(['p0001', 'p0002'])
+})
+
 test('snippets center on the first query token with ellipses', async () => {
 	using project = await fixture()
 	const index = new SourceIndex(project.database)

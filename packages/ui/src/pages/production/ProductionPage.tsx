@@ -5,7 +5,6 @@ import {
 	ChevronsUp,
 	CircleStop,
 	Ellipsis,
-	FileSearch,
 	History,
 	ImageOff,
 	Play,
@@ -14,6 +13,7 @@ import {
 	TriangleAlert,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
 	Button,
 	ButtonLink,
@@ -33,7 +33,6 @@ import {
 } from '../../format/chapter'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
-import { TracePanel } from '../../panels/trace/TracePanel'
 import { workRoute } from '../../routes/production'
 import { queuePosition, useProductionQueue } from '../work/queue'
 import { chapterTitle, useWorkProduction } from '../work/WorkProduction'
@@ -44,7 +43,6 @@ import {
 	stopConfirmCopy,
 	stopResultCopy,
 } from './actions'
-import { ChapterRecords } from './ChapterRecords'
 import {
 	ChapterState,
 	drawProgressText,
@@ -108,19 +106,16 @@ function ChapterRow({
 	index,
 	previous,
 	live,
-	onOpenRuns,
-	onOpenTrace,
 	onRedo,
 }: {
 	chapter: Chapter
 	index: number
 	previous?: Chapter
 	live: boolean
-	onOpenRuns(chapterId: string): void
-	onOpenTrace(chapterId: string): void
 	onRedo(chapter: Chapter): void
 }) {
 	const { snapshot, pending, run } = useWorkProduction()
+	const navigate = useNavigate()
 	const { chapterId, issue, priority, status } = chapter
 	const { workId, blockedChapterId, phase } = snapshot
 	const title = chapterTitle(snapshot, chapterId)
@@ -195,22 +190,14 @@ function ChapterRow({
 							{t('编辑')}
 						</ButtonLink>
 					)}
-					<Button
+					<ButtonLink
 						variant="ghost"
 						size="sm"
 						icon={History}
-						onClick={() => onOpenRuns(chapterId)}
+						to={`${workRoute('runs', workId)}?chapter=${encodeURIComponent(chapterId)}`}
 					>
 						{t('运行记录')}
-					</Button>
-					<Button
-						variant="ghost"
-						size="sm"
-						icon={FileSearch}
-						onClick={() => onOpenTrace(chapterId)}
-					>
-						{t('运行追踪')}
-					</Button>
+					</ButtonLink>
 					<Dropdown
 						label={t('更多')}
 						trigger={
@@ -255,12 +242,10 @@ function ChapterRow({
 							{
 								label: t('运行记录'),
 								icon: History,
-								onSelect: () => onOpenRuns(chapterId),
-							},
-							{
-								label: t('运行追踪'),
-								icon: FileSearch,
-								onSelect: () => onOpenTrace(chapterId),
+								onSelect: () =>
+									navigate(
+										`${workRoute('runs', workId)}?chapter=${encodeURIComponent(chapterId)}`,
+									),
 							},
 						]}
 					/>
@@ -329,9 +314,6 @@ export function ProductionPage() {
 	const [staleOpen, setStaleOpen] = useState(false)
 	const [confirmStop, setConfirmStop] = useState(false)
 	const [redoTarget, setRedoTarget] = useState<Chapter>()
-	const [runChapterId, setRunChapterId] = useState<string | null>(null)
-	const [traceChapterId, setTraceChapterId] = useState<string | null>(null)
-	const [traceOpen, setTraceOpen] = useState(false)
 
 	const published = chapters.filter(
 		(chapter) => chapter.status === 'published',
@@ -372,9 +354,6 @@ export function ProductionPage() {
 	const position = queuePosition(queue, workId)
 	const isActiveWork = queue?.active?.link.workId === workId
 	const live = queue ? isActiveWork && running : running
-	const runChapter = runChapterId
-		? chapters.find((chapter) => chapter.chapterId === runChapterId)
-		: undefined
 	const prepRunning = preparation?.status === 'running'
 	const prepActionable =
 		preparation &&
@@ -443,16 +422,13 @@ export function ProductionPage() {
 			title={snapshot.title ? `${snapshot.title} · ${t('制作')}` : t('制作')}
 			actions={
 				<div className={styles.actions}>
-					<Button
+					<ButtonLink
 						variant="ghost"
-						icon={FileSearch}
-						onClick={() => {
-							setTraceChapterId(null)
-							setTraceOpen(true)
-						}}
+						icon={History}
+						to={workRoute('runs', workId)}
 					>
-						{t('运行追踪')}
-					</Button>
+						{t('运行记录')}
+					</ButtonLink>
 					{primary.id === 'stop' && (
 						<Button
 							variant="danger"
@@ -681,11 +657,6 @@ export function ProductionPage() {
 									index={index}
 									previous={index > 0 ? chapters[index - 1] : undefined}
 									live={live}
-									onOpenRuns={setRunChapterId}
-									onOpenTrace={(chapterId) => {
-										setTraceChapterId(chapterId)
-										setTraceOpen(true)
-									}}
 									onRedo={setRedoTarget}
 								/>
 							))}
@@ -719,36 +690,6 @@ export function ProductionPage() {
 				error={staleError}
 				onRetry={retryStale}
 				onResolved={resolveStale}
-			/>
-			<ChapterRecords
-				workId={workId}
-				chapter={runChapter}
-				title={
-					runChapter
-						? formatChapterLabel({
-								index:
-									chapters.findIndex(
-										(chapter) => chapter.chapterId === runChapter.chapterId,
-									) + 1,
-								title: chapterTitle(snapshot, runChapter.chapterId),
-							})
-						: ''
-				}
-				open={runChapterId !== null}
-				onClose={() => setRunChapterId(null)}
-			/>
-			<TracePanel
-				workId={workId}
-				chapters={chapters.map((chapter) => ({
-					chapterId: chapter.chapterId,
-					title: chapterTitle(snapshot, chapter.chapterId),
-				}))}
-				chapterId={traceChapterId ?? undefined}
-				open={traceOpen}
-				onClose={() => {
-					setTraceOpen(false)
-					setTraceChapterId(null)
-				}}
 			/>
 			<ConfirmDialog
 				open={confirmStop}

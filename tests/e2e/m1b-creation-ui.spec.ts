@@ -160,34 +160,64 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 			await expect(page.getByRole('button', { name: '继续制作' })).toHaveCount(
 				0,
 			)
+			// 章节行的「运行记录」是深链：打开运行记录页并选中该章的
+			// 最近一次执行，写剧本步的条目带网络错误摘录与需要处理的状态。
 			await failed.hover()
-			await failed.getByRole('button', { name: '运行记录' }).click()
-			const drawer = page.getByRole('dialog', { name: /运行记录/ })
-			const records = drawer.getByRole('region', { name: '章节运行记录' })
-			await expect(records).toContainText(
-				'写剧本 · 无法连接模型服务，请检查网络后重试。',
+			await failed.getByRole('link', { name: '运行记录' }).click()
+			// ?chapter=two 重定向（replace）到该章最近一次执行的 ?run= 深链
+			await expect(page).toHaveURL(
+				new RegExp(`/work/${workId}/runs\\?run=chapter`),
 			)
-			await expect(records).not.toContainText('写剧本 · 完成')
-			await expect(records.getByRole('listitem')).toHaveCount(1)
-			await records.getByText('详细信息', { exact: true }).click()
 			await expect(
-				records.getByText('[network] Model connection interrupted'),
+				page.getByRole('heading', { name: /第 2 章 · 潮汐 · 第 1 次制作/ }),
+			).toBeVisible()
+			await expect(
+				page.getByText('无法连接模型服务，请检查网络后重试。').first(),
+			).toBeVisible()
+			// 写剧本步是需要处理的步骤，默认展开：条目带需要处理的状态，尚未完成
+			const writeStep = page.getByRole('button', {
+				name: '写剧本',
+				expanded: true,
+			})
+			await expect(writeStep).toBeVisible()
+			const writeItemRow = page.getByRole('button', {
+				name: /无法连接模型服务/,
+			})
+			await expect(writeItemRow.getByText('需要处理').first()).toBeVisible()
+			// 条目抽屉里能看到原始网络错误（失败尝试顶部的错误句）
+			const inspector = page.getByRole('dialog', { name: /写剧本/ })
+			await writeItemRow.first().click()
+			await expect(inspector).toBeVisible()
+			await expect(
+				inspector.getByText('[network] Model connection interrupted').first(),
 			).toBeVisible()
 			await capture(page, 'production-records')
-			// ChapterRecords 现在通过 portal 挂在 body 上，scrim 覆盖整个视口；
-			// 列表项里的「重试」被遮罩挡住，先关闭抽屉再用真实点击触发重试。
-			// 运行记录 live 事件会被夹具持久化到 events.list，重新打开抽屉即可读到。
-			await drawer.getByRole('button', { name: '关闭' }).click()
-			await expect(drawer).toHaveCount(0)
-			await failed.getByRole('button', { name: '重试' }).click()
+			await page.keyboard.press('Escape')
+			await expect(inspector).toHaveCount(0)
+			// 回到制作页重试：重试后运行记录页（实时刷新）的写剧本条目翻成进行中。
+			await page.evaluate((id) => {
+				location.hash = `#/work/${id}/production`
+			}, workId)
+			await page
+				.getByRole('listitem', { name: '潮汐' })
+				.getByRole('button', { name: '重试' })
+				.click()
 			expect(await fixture.calls('production.retryChapter')).toEqual([
 				{ workId, chapterId: 'two' },
 			])
 			await expect(failed).toContainText('出图')
-			await failed.getByRole('button', { name: '运行记录' }).click()
-			await expect(records).toContainText('写剧本 · 进行中')
-			await drawer.getByRole('button', { name: '关闭' }).click()
-			await expect(drawer).toHaveCount(0)
+			await failed.hover()
+			await failed.getByRole('link', { name: '运行记录' }).click()
+			// 条目行的状态 Chip 翻成进行中（实时刷新）
+			await expect(
+				page
+					.getByRole('button', { name: /写剧本 · 第 2 章/ })
+					.getByText('进行中', { exact: true }),
+			).toBeVisible()
+			// 停止 / 继续按钮在制作页头部：回到制作页再走停止流程。
+			await page.evaluate((id) => {
+				location.hash = `#/work/${id}/production`
+			}, workId)
 			await page.getByRole('button', { name: '立即停止' }).click()
 			await page
 				.getByRole('dialog')

@@ -242,13 +242,51 @@ test('M1b make and play publishes through both confirmation points in real Elect
 				page.getByText('1 章需要处理', { exact: true }),
 			).toBeVisible()
 			await expect(page.getByText(/制作已暂停/)).toHaveCount(0)
-			await second.getByRole('button', { name: '运行记录' }).click()
-			// 运行记录现在在抽屉（Drawer）里渲染，不再内嵌于列表项
+			// 章节行的「运行记录」深链到运行记录页：?chapter 重定向到该章
+			// 最近一次执行（重试后发布的执行）。失败的那次执行是否单列取决于
+			// 后端分组（合同未定），所以两种形态都接受：列表里另有带
+			// 「需要处理」的灯火执行行，或当前执行自身的条目保留升级出局状态。
+			// ?chapter 重定向（replace）到该章最近一次执行的 ?run= 深链；
+			// 标题是执行标题——章标题含原书自带章名（「第二章 灯火」），用制作次数匹配。
+			await second.getByRole('link', { name: '运行记录' }).click()
 			await expect(
-				page
-					.getByRole('region', { name: '章节运行记录' })
-					.getByText(/模型请求的配置无效/),
+				page.getByRole('heading', { name: /第 2 章 · .+ · 第 \d+ 次制作/ }),
+			).toBeVisible({ timeout: 15_000 })
+			await expect(page).toHaveURL(/runs\?run=chapter/)
+			// 配置无效的拒绝是不可恢复错误：那一章的制作执行以已中断收场，
+			// 在视图 A 列表里单列。回到列表打开那次失败执行（行本身是 button，
+			// 用第二章标题加状态 Chip 过滤，避开第一章的已中断行）。
+			await page.getByRole('link', { name: '← 运行记录' }).click()
+			await expect(
+				page.getByRole('heading', { name: '运行记录' }),
 			).toBeVisible()
+			const failedExecution = page
+				.getByRole('button', {
+					name: /第 2 章 · 第二章 灯火[\s\S]*(需要处理|已中断)/,
+				})
+				.first()
+			await expect(failedExecution).toBeVisible()
+			await failedExecution.click()
+			await expect(page).toHaveURL(/runs\?run=chapter/)
+			// 写剧本步里是失败的那次写剧本（已中断的执行默认展开最后一步，
+			// 写剧本若不是展开状态就先点开）。
+			const writeStep = page.getByRole('button', { name: /^写剧本/ })
+			await expect(writeStep).toBeVisible({ timeout: 15_000 })
+			if ((await writeStep.getAttribute('aria-expanded')) !== 'true')
+				await writeStep.click()
+			// 写剧本步里已中断的条目（章节规划或场景写作——拒绝发生在哪一步
+			// 取决于剧本管线进度）：打开它就能看到那次尝试的错误句。
+			const writeItemRow = page
+				.getByRole('button', { name: /第 2 章[\s\S]*已中断/ })
+				.first()
+			await expect(writeItemRow).toBeVisible()
+			await writeItemRow.click()
+			// 条目抽屉里能看到升级出局的那次尝试：错误句带配置无效的原因。
+			const inspector = page.getByRole('dialog')
+			await expect(inspector).toBeVisible()
+			await expect(
+				inspector.getByText(/模型请求的配置无效/).first(),
+			).toBeVisible({ timeout: 15_000 })
 			await capture(page, '05-chapter-two-published')
 			expect(published()).toEqual(['ch0001', 'ch0002'])
 			const registry = JSON.parse(

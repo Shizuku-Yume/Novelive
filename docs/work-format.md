@@ -155,7 +155,7 @@ lin-xiao as 神秘少女: 你终于来了。 #d77e
 
 ```text
 <工程>/
-  project.db                 任务状态、用量记录、对话记录（会话条目树）、提议（确认卡）、修改历史、运行记录（SQLite）
+  project.db                 任务状态、用量记录、对话记录（会话条目树）、提议（确认卡）、修改历史、运行记录、出图候选缩略图记录（SQLite）
   source/                    原文与导入产物：
                              original.<ext> 原始文件、chapters/<章节 ID>.txt 分段纯文本、
                              chapters/<章节 ID>.notes.txt 章附注（导入时剔除的注释、脚注、版权页等非正文段）、

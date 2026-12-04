@@ -6,10 +6,10 @@ import { dirname, extname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { createProviderLimiter, type ProviderLimiter } from './agent/index'
 import {
-	listChapterStepRecords,
-	listRunsCommand,
-	readRunCommand,
-} from './agent/trace'
+	listWorkflowsCommand,
+	readItemCommand,
+	readWorkflowCommand,
+} from './agent/workflows'
 import { getBible, openBibleProject } from './bible/editing'
 import { patchBibleEntry } from './bible/editing/patch-entry'
 import { keepStaleAsset } from './bible/staleness'
@@ -861,22 +861,19 @@ export function createCreatorRuntime(
 		})
 		return result
 	})
-	registry.register('agentTrace.runs', async (input) => {
+	registry.register('agentTrace.workflows', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
-		return listRunsCommand(project.database, input)
+		// `await` matters: `using` disposes the project when the handler
+		// returns, so the projection must settle inside the handler scope.
+		return await listWorkflowsCommand(project, input)
 	})
-	registry.register('agentTrace.run', async (input) => {
+	registry.register('agentTrace.workflow', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
-		return readRunCommand(project.database, input)
+		return await readWorkflowCommand(project, cacheDir, input)
 	})
-	registry.register('agentTrace.chapterRecords', async (input) => {
+	registry.register('agentTrace.item', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)
-		return {
-			records: listChapterStepRecords(project.database, {
-				workId: input.workId,
-				chapterId: input.chapterId,
-			}),
-		}
+		return await readItemCommand(project, cacheDir, input)
 	})
 	registerChat(registry, getChat)
 	// 配置落盘后广播 config.changed：挂载中的预检横幅（导入向导、制作页）

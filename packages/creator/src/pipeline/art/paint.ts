@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { runStructured } from '../../agent/index.js'
+import { recordTraceImage } from '../../agent/workflows.js'
 import {
 	imageReferenceLimit,
 	resolveImageCapabilities,
@@ -192,6 +193,20 @@ export async function paint(
 			),
 		)
 		const preview = await auditPreview(png)
+		// Persist the technically-valid round candidate for the run history
+		// before the audit runs: the journal row keys on the audit scope key
+		// (`audit:<unit>:<round>:<index>`), the bytes live in the creator
+		// cache content-addressed. Persistence is observability — it logs and
+		// continues, never fails the paint.
+		if (workId !== undefined)
+			void recordTraceImage(ctx.project.database, ctx.options.cacheDir, {
+				workId,
+				scopeKey: `audit:${unit}:${round}:${index}`,
+				...(scopeId !== undefined ? { assetId: scopeId } : {}),
+				round,
+				index,
+				png,
+			}).catch(() => {})
 		// The audit always compares against the stable original reference set
 		// (never the per-round retry mutations): the auditor judges identity
 		// and style against the same anchors every round.

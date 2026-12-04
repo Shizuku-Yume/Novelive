@@ -290,12 +290,17 @@ export function AgentPanel({
 	positionLive = true,
 	modelMissing = false,
 	library,
+	sessionRequest,
+	onSessionRequestConsumed,
 	onToggleFull,
 	onClose,
 }: {
 	workId: string
 	full: boolean
 	position?: Position
+	/** 深链请求切到的会话（运行记录页「打开对话」）；消费后经回调清空。 */
+	sessionRequest?: string
+	onSessionRequestConsumed?(): void
 	/** 位置来源页面（编辑器/设定集）是否还挂着；失活后位置 chip 灰显「位置已失效」。 */
 	positionLive?: boolean
 	/** 主模型角色未分配时输入区换成设置引导（AG-8）。 */
@@ -307,6 +312,17 @@ export function AgentPanel({
 }) {
 	const chat = useAgentChat(workId, library)
 	const { snapshot } = chat
+
+	// 深链会话请求：面板已挂载时直接切（unmounted 时 hook 初次 load 会兜底
+	// 首个会话，这里在 sessions 到达后覆盖成请求的会话）；消费后立刻清空
+	// 请求，同一会话再次「打开对话」仍然有效。
+	const chatLoaded = chat.loaded
+	const chatOpen = chat.open
+	useEffect(() => {
+		if (!sessionRequest || !chatLoaded) return
+		onSessionRequestConsumed?.()
+		void chatOpen(sessionRequest)
+	}, [sessionRequest, chatLoaded, chatOpen, onSessionRequestConsumed])
 	const [menu, setMenu] = useState(false)
 	const [renamingCurrent, setRenamingCurrent] = useState(false)
 	const [editing, setEditing] = useState<string>()

@@ -649,11 +649,12 @@ async function executeWithPolicy<I extends InputLike, O>(
 				// exhaustion: the run cannot produce more output without spending
 				// the caller is not willing to pay for, so the refusal itself
 				// surfaces instead of a partial or an escalation.
-				finalize('interrupted')
 				const classified = textResultError(
 					failed.message,
 					'Model request failed',
 				)
+				recorder.recordError(classified.message)
+				finalize('interrupted')
 				throw classified.cause instanceof SpendBudgetError
 					? classified.cause
 					: classified
@@ -695,8 +696,11 @@ async function executeWithPolicy<I extends InputLike, O>(
 				agent = createAgent()
 				continue
 			}
-			finalize('interrupted')
 			const classified = textResultError(failedMessage, 'Model request failed')
+			// The run journal is the creator's only durable record of why the
+			// attempt failed: persist the message before finalizing.
+			recorder.recordError(classified.message)
+			finalize('interrupted')
 			throw new AgentRunError('model_error', classified.message, {
 				cause: classified,
 				code: classified.code,

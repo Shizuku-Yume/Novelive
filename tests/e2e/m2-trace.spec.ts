@@ -20,165 +20,194 @@ const require = createRequire(
 	new URL('../../apps/desktop/package.json', import.meta.url),
 )
 const workId = '5c1d7d3e-2f0b-4b8e-9a51-8f3c2b6d9e10'
-type RunListOutput = CommandOutput<'agentTrace.runs'>
-type RunSummary = RunListOutput['runs'][number]
+type WorkflowListOutput = CommandOutput<'agentTrace.workflows'>
+type WorkflowSummary = WorkflowListOutput['workflows'][number]
+type WorkflowStep = Extract<
+	CommandOutput<'agentTrace.workflow'>,
+	{ found: true }
+>['steps'][number]
+type ItemDetail = Extract<CommandOutput<'agentTrace.item'>, { found: true }>
 type Snapshot = CommandOutput<'production.get'>
 type Driver = { calls: Extract<ClientFrame, { type: 'call' }>[] }
 
 const now = Date.now()
 const minutes = (value: number) => value * 60000
 
-function run(
-	overrides: Partial<RunSummary> & Pick<RunSummary, 'runId'>,
-): RunSummary {
+/*
+ * 运行记录页的端到端契约：执行列表 / 工作流图 / 步骤条目 /
+ * 条目检查器 / 介入按钮，全部建立在 agentTrace.workflows /
+ * workflow / item 三条只读命令上。fixture 覆盖：
+ * - chapter 工作流 wf-write（写/审/演出/出图四步，审稿条目
+ *   escalated 带校验退回提示与重跑按钮）
+ * - 进行中的出图工作流 wf-live，快照事件到达后翻成完成（实时刷新）
+ * - preparation 工作流（预览/综合/筛选/候选步）
+ * - agent 工作流（打开对话按钮）
+ * 深链 ?chapter=one 直接选中第一章的最近一次执行。
+ */
+
+function subject(overrides: Partial<WorkflowSummary['subject']> = {}) {
 	return {
-		parentRunId: null,
-		workflowId: overrides.runId,
-		reusedFromRunId: null,
-		stage: 'write',
-		scopeKey: 'scope',
 		chapterId: null,
 		sceneId: null,
 		assetId: null,
-		promptId: 'prompt',
-		promptVersion: 3,
-		role: 'writer',
-		model: 'offline-art-main',
-		status: 'ok',
-		reason: null,
-		startedAt: now - minutes(30),
-		endedAt: now - minutes(27),
-		usage: {
-			input: 12400,
-			output: 2100,
-			cacheRead: 0,
-			cacheWrite: 800,
-			totalTokens: 14500,
-		},
-		unresolvedCount: 0,
+		sessionId: null,
+		names: [] as string[],
+		sourcePath: null,
+		ordinal: null,
 		...overrides,
 	}
 }
 
-/*
- * 运行列表覆盖追踪面板的全部展示维度：
- * - wf-write：一章的写/审/演出三步归一个 workflow 折叠组
- * - wf-scene：场景级出图运行，带场景序号与素材键上下文、缓存命中用量
- * - wf-sub：父子任务组（子任务 chip），父运行已中断
- * - wf-reuse：复用结果 chip（reusedFromRunId）
- * - wf-live：进行中的运行，快照事件到达后翻成完成（live refresh）
- * - import-screening / synthesis / preview 阶段覆盖本地化标签
- */
-const initialRuns: RunSummary[] = [
-	run({
-		runId: 'run-live',
-		workflowId: 'wf-live',
-		stage: 'draw',
-		chapterId: 'two',
-		assetId: 'cg-bridge-night',
-		status: 'running',
-		endedAt: null,
-		startedAt: now - minutes(2),
-		usage: null,
-	}),
-	run({
-		runId: 'run-reuse',
-		workflowId: 'wf-reuse',
-		stage: 'import-screening',
-		reusedFromRunId: 'run-reuse-origin',
-		startedAt: now - minutes(50),
-		endedAt: now - minutes(50) + 42000,
-	}),
-	run({
-		runId: 'run-sub-child',
-		workflowId: 'wf-sub',
-		parentRunId: 'run-sub-parent',
-		stage: 'review',
-		chapterId: 'two',
-		status: 'ok',
-		startedAt: now - minutes(90),
-		endedAt: now - minutes(85),
-	}),
-	run({
-		runId: 'run-sub-parent',
-		workflowId: 'wf-sub',
-		stage: 'write',
-		chapterId: 'two',
-		status: 'interrupted',
-		startedAt: now - minutes(120),
-		endedAt: now - minutes(95),
-		usage: {
-			input: 30200,
-			output: 5400,
-			cacheRead: 12800,
-			cacheWrite: 0,
-			totalTokens: 35600,
-		},
-	}),
-	run({
-		runId: 'run-scene',
-		workflowId: 'wf-scene',
-		stage: 'draw',
-		chapterId: 'one',
-		sceneId: 'scene-002',
-		assetId: 'bridge-sunset/dusk',
-		startedAt: now - minutes(160),
-		endedAt: now - minutes(160) + 47000,
-		usage: {
-			input: 4300,
-			output: 900,
-			cacheRead: 2100,
-			cacheWrite: 300,
-			totalTokens: 5200,
-		},
-	}),
-	run({
-		runId: 'run-write-review',
-		workflowId: 'wf-write',
-		stage: 'review',
-		chapterId: 'one',
-		status: 'escalated',
-		reason: 'verify_rejected',
-		unresolvedCount: 2,
+function workflow(
+	overrides: Partial<WorkflowSummary> & Pick<WorkflowSummary, 'workflowKey'>,
+): WorkflowSummary {
+	return {
+		kind: 'chapter',
+		subject: subject(),
+		attempt: 1,
+		status: 'done',
 		startedAt: now - minutes(200),
-		endedAt: now - minutes(197),
-	}),
-	run({
-		runId: 'run-write-stage',
-		workflowId: 'wf-write',
-		stage: 'stage',
-		chapterId: 'one',
-		startedAt: now - minutes(230),
-		endedAt: now - minutes(228),
-	}),
-	run({
-		runId: 'run-write-main',
-		workflowId: 'wf-write',
-		stage: 'write',
-		chapterId: 'one',
-		startedAt: now - minutes(260),
-		endedAt: now - minutes(260) + 950,
-	}),
-	run({
-		runId: 'run-synthesis',
-		workflowId: 'wf-synthesis',
-		stage: 'synthesis',
-		startedAt: now - minutes(300),
-		endedAt: now - minutes(295),
-	}),
-	run({
-		runId: 'run-preview',
-		workflowId: 'wf-preview',
-		stage: 'preview',
-		startedAt: now - minutes(400),
-		endedAt: now - minutes(398),
-	}),
-]
+		endedAt: now - minutes(100),
+		activeMs: minutes(80),
+		usage: null,
+		images: 0,
+		runCount: 1,
+		steps: [],
+		...overrides,
+	}
+}
 
-const finishedLive: RunSummary = {
-	...initialRuns[0],
-	status: 'ok',
-	endedAt: initialRuns[0].startedAt + minutes(4),
+function item(
+	overrides: Partial<WorkflowStep['items'][number]> &
+		Pick<WorkflowStep['items'][number], 'itemKey'>,
+): WorkflowStep['items'][number] {
+	return {
+		operation: 'writing.scene-write',
+		subject: subject(),
+		status: 'done',
+		startedAt: now - minutes(200),
+		endedAt: now - minutes(190),
+		activeMs: minutes(9),
+		usage: null,
+		attempts: 1,
+		reused: false,
+		thumbnail: null,
+		excerpt: null,
+		...overrides,
+	}
+}
+
+function step(
+	overrides: Partial<WorkflowStep> & Pick<WorkflowStep, 'id'>,
+): WorkflowStep {
+	return {
+		status: 'done',
+		startedAt: now - minutes(200),
+		endedAt: now - minutes(100),
+		activeMs: minutes(20),
+		done: 1,
+		total: 1,
+		items: [],
+		...overrides,
+	}
+}
+
+const chapterOneWorkflow = workflow({
+	workflowKey: 'chapter:one:wf-write-1',
+	subject: subject({ chapterId: 'one' }),
+	attempt: 1,
+	status: 'attention',
+	startedAt: now - minutes(260),
+	endedAt: now - minutes(195),
+	usage: {
+		input: 30200,
+		output: 5400,
+		cacheRead: 12800,
+		cacheWrite: 0,
+		totalTokens: 35600,
+	},
+	runCount: 4,
+	steps: [
+		{ id: 'write', status: 'done', done: 1, total: 1 },
+		{ id: 'review', status: 'attention', done: 0, total: 1 },
+		{ id: 'stage', status: 'done', done: 1, total: 1 },
+		{ id: 'draw', status: 'waiting', done: 0, total: 0 },
+	],
+})
+
+const chapterOneDetail = {
+	found: true as const,
+	summary: chapterOneWorkflow,
+	steps: [
+		step({
+			id: 'write',
+			items: [
+				item({
+					itemKey: 'write:one',
+					operation: 'writing.scene-write',
+					subject: subject({ chapterId: 'one' }),
+					excerpt: '章稿完成',
+				}),
+			],
+		}),
+		step({
+			id: 'review',
+			status: 'attention',
+			done: 0,
+			items: [
+				item({
+					itemKey: 'review:one',
+					operation: 'writing.review-fidelity',
+					subject: subject({ chapterId: 'one' }),
+					status: 'attention',
+					excerpt: '有 2 项未通过校验',
+				}),
+			],
+		}),
+		step({
+			id: 'stage',
+			items: [
+				item({
+					itemKey: 'stage:one',
+					operation: 'writing.nvs-reference',
+					subject: subject({ chapterId: 'one' }),
+				}),
+			],
+		}),
+		step({
+			id: 'draw',
+			status: 'waiting',
+			startedAt: null,
+			endedAt: null,
+			done: 0,
+			total: 0,
+			items: [],
+		}),
+	],
+}
+
+const liveWorkflow = workflow({
+	workflowKey: 'chapter:two:wf-live',
+	subject: subject({ chapterId: 'two' }),
+	attempt: 1,
+	status: 'running',
+	startedAt: now - minutes(2),
+	endedAt: null,
+	usage: null,
+	images: 2,
+	runCount: 2,
+	steps: [
+		{ id: 'write', status: 'done', done: 1, total: 1 },
+		{ id: 'review', status: 'done', done: 1, total: 1 },
+		{ id: 'stage', status: 'done', done: 1, total: 1 },
+		{ id: 'draw', status: 'running', done: 1, total: 2 },
+	],
+})
+
+const finishedLiveWorkflow: WorkflowSummary = {
+	...liveWorkflow,
+	status: 'done',
+	endedAt: liveWorkflow.startedAt + minutes(4),
 	usage: {
 		input: 8200,
 		output: 1600,
@@ -186,6 +215,129 @@ const finishedLive: RunSummary = {
 		cacheWrite: 400,
 		totalTokens: 9800,
 	},
+	steps: liveWorkflow.steps.map((entry) =>
+		entry.id === 'draw' ? { ...entry, status: 'done', done: 2 } : entry,
+	),
+}
+
+const preparationWorkflow = workflow({
+	workflowKey: 'preparation',
+	kind: 'preparation',
+	status: 'done',
+	startedAt: now - minutes(400),
+	endedAt: now - minutes(300),
+	runCount: 6,
+	steps: [
+		{ id: 'preview', status: 'done', done: 1, total: 1 },
+		{ id: 'synthesis', status: 'done', done: 3, total: 3 },
+		{ id: 'screening', status: 'done', done: 2, total: 2 },
+		{ id: 'candidates', status: 'done', done: 4, total: 4 },
+	],
+})
+
+const agentWorkflow = workflow({
+	workflowKey: 'agent:session-1',
+	kind: 'agent',
+	subject: subject({ sessionId: 'session-1', names: ['银票提案'] }),
+	status: 'done',
+	startedAt: now - minutes(150),
+	endedAt: now - minutes(148),
+	runCount: 2,
+	steps: [
+		{ id: 'agent', status: 'done', done: 1, total: 1 },
+		{ id: 'subagent', status: 'done', done: 1, total: 1 },
+	],
+})
+
+const initialWorkflows: WorkflowSummary[] = [
+	liveWorkflow,
+	agentWorkflow,
+	chapterOneWorkflow,
+	preparationWorkflow,
+]
+
+const reviewItemDetail: ItemDetail = {
+	found: true,
+	item: chapterOneDetail.steps[1].items[0],
+	runs: [
+		{
+			summary: {
+				runId: 'run-review-1',
+				parentRunId: null,
+				workflowId: 'wf-write-1',
+				reusedFromRunId: null,
+				stage: 'review',
+				scopeKey: 'chapter:one',
+				chapterId: 'one',
+				sceneId: null,
+				assetId: null,
+				promptId: 'writing.review-fidelity',
+				promptVersion: 3,
+				role: 'writing',
+				model: 'offline-art-writing',
+				status: 'escalated',
+				reason: 'verify_rejected',
+				startedAt: now - minutes(220),
+				endedAt: now - minutes(215),
+				usage: null,
+				unresolvedCount: 2,
+			},
+			stats: {
+				turns: 4,
+				toolCalls: 2,
+				verifyAttempts: 1,
+				verifyRejections: 1,
+				compactions: 0,
+				retries: 1,
+			},
+			events: [
+				{
+					seq: 1,
+					kind: 'model_attempt',
+					at: now - minutes(220),
+					payload: { attempt: 1, status: 'completed', firstTokenMs: 1320 },
+				},
+				{
+					seq: 2,
+					kind: 'request',
+					at: now - minutes(219),
+					payload: { turn: 1, input: 12400, output: 2100, cacheRead: 3200 },
+				},
+				{
+					seq: 3,
+					kind: 'tool_call',
+					at: now - minutes(218),
+					payload: { tool: 'search_source' },
+				},
+				{
+					seq: 4,
+					kind: 'tool_result',
+					at: now - minutes(217),
+					payload: { tool: 'search_source', isError: false },
+				},
+				{
+					seq: 5,
+					kind: 'verify',
+					at: now - minutes(216),
+					payload: {
+						rejected: [
+							{ issue: '节奏断层', note: '第二幕转折过快' },
+							{ issue: '视角漂移', note: '第三段视角越界' },
+						],
+					},
+				},
+			],
+			result: {
+				issues: [
+					{ issue: '节奏断层', suggestion: '第二幕转折过快' },
+					{ issue: '视角漂移', suggestion: '第三段视角越界' },
+				],
+			},
+		},
+	],
+	images: [],
+	sourceImage: null,
+	currentImage: null,
 }
 
 const snapshot: Snapshot = {
@@ -195,8 +347,8 @@ const snapshot: Snapshot = {
 	phase: 'producing',
 	status: 'producing',
 	chapters: [
-		// 第一章处于校验退回后的失败等待态：只有这样的章节，
-		// 追踪面板的「重跑这一章」才允许走到真正重新排队（TR-4 诚实约束）。
+		// 第一章处于校验退回后的失败等待态：只有这样，
+		// 执行头部的「重跑这一章」才允许真正重新排队。
 		{
 			chapterId: 'one',
 			status: 'waiting',
@@ -206,8 +358,6 @@ const snapshot: Snapshot = {
 		{ chapterId: 'two', status: 'producing', step: 'draw', priority: false },
 	],
 	visual: null,
-	// COST-1 cumulative work spend; zeroed — the trace fixture exercises run
-	// journals, not the spend aggregate.
 	spend: {
 		inputTokens: 0,
 		outputTokens: 0,
@@ -219,12 +369,14 @@ const snapshot: Snapshot = {
 async function installTraceProjection(app: ElectronApplication) {
 	await app.evaluate(
 		({ BrowserWindow, MessageChannelMain }, fixture) => {
-			type Run = (typeof fixture.initialRuns)[number]
+			type Wf = (typeof fixture.initialWorkflows)[number]
 			const window = BrowserWindow.getAllWindows()[0]
 			const { port1, port2 } = new MessageChannelMain()
 			const generation = 200
 			const calls: Driver['calls'] = []
-			const store = { runs: fixture.initialRuns.map((item) => ({ ...item })) }
+			const store = {
+				workflows: fixture.initialWorkflows.map((item) => ({ ...item })),
+			}
 			let seq = 0
 			const emit = (event: EventEnvelope['event']) =>
 				port1.postMessage({
@@ -238,51 +390,6 @@ async function installTraceProjection(app: ElectronApplication) {
 						event,
 					} satisfies EventEnvelope,
 				})
-			const detailFor = (summary: Run) => ({
-				found: true as const,
-				summary,
-				stats: {
-					turns: 4,
-					toolCalls: 2,
-					verifyAttempts: 1,
-					verifyRejections: 0,
-					compactions: 0,
-					retries: 1,
-				},
-				events: [
-					{
-						seq: 1,
-						kind: 'model_attempt' as const,
-						at: summary.startedAt,
-						payload: { attempt: 1, status: 'completed', firstTokenMs: 1320 },
-					},
-					{
-						seq: 2,
-						kind: 'request' as const,
-						at: summary.startedAt + 1000,
-						payload: { turn: 1, input: 12400, output: 2100, cacheRead: 3200 },
-					},
-					{
-						seq: 3,
-						kind: 'tool_call' as const,
-						at: summary.startedAt + 2000,
-						payload: { tool: 'search_source' },
-					},
-					{
-						seq: 4,
-						kind: 'tool_result' as const,
-						at: summary.startedAt + 3000,
-						payload: { tool: 'search_source', isError: false },
-					},
-					{
-						seq: 5,
-						kind: 'verify' as const,
-						at: summary.startedAt + 4000,
-						payload: { rejected: [] },
-					},
-				],
-				result: { summary: '章稿完成' },
-			})
 			;(
 				globalThis as typeof globalThis & {
 					traceProjection: Driver & {
@@ -293,10 +400,10 @@ async function installTraceProjection(app: ElectronApplication) {
 			).traceProjection = {
 				calls,
 				finishLiveRun() {
-					const index = store.runs.findIndex(
-						(item) => item.runId === 'run-live',
+					const index = store.workflows.findIndex(
+						(item) => item.workflowKey === 'chapter:two:wf-live',
 					)
-					if (index >= 0) store.runs[index] = fixture.finishedLive
+					if (index >= 0) store.workflows[index] = fixture.finishedLiveWorkflow
 				},
 				emitSnapshot() {
 					emit({ type: 'production.snapshot', payload: fixture.snapshot })
@@ -402,26 +509,50 @@ async function installTraceProjection(app: ElectronApplication) {
 					case 'events.list':
 						respond({ events: [], snapshot: null, hasMore: false })
 						break
-					case 'agentTrace.runs': {
-						const filtered = store.runs.filter((item) => {
-							if (input.chapterId && item.chapterId !== input.chapterId)
+					case 'agentTrace.workflows': {
+						const filtered = store.workflows.filter((item: Wf) => {
+							if (input.kind && item.kind !== input.kind) return false
+							if (input.chapterId && item.subject.chapterId !== input.chapterId)
 								return false
-							if (input.stage && item.stage !== input.stage) return false
+							if (input.status && item.status !== input.status) return false
 							return true
 						})
-						respond({
-							runs: filtered,
-							stages: [...new Set(store.runs.map((item) => item.stage))],
-							page: 0,
-							pageSize: 20,
-							total: filtered.length,
-							hasMore: false,
-						})
+						respond({ workflows: filtered })
 						break
 					}
-					case 'agentTrace.run': {
-						const found = store.runs.find((item) => item.runId === input.runId)
-						respond(found ? detailFor(found) : { found: false })
+					case 'agentTrace.workflow': {
+						if (input.workflowKey === 'chapter:one:wf-write-1') {
+							respond(fixture.chapterOneDetail)
+							break
+						}
+						const found = store.workflows.find(
+							(item: Wf) => item.workflowKey === input.workflowKey,
+						)
+						respond(
+							found
+								? {
+										found: true,
+										summary: found,
+										steps: found.steps.map((entry) => ({
+											...entry,
+											startedAt: found.startedAt,
+											endedAt: found.endedAt,
+											items: [],
+										})),
+									}
+								: { found: false },
+						)
+						break
+					}
+					case 'agentTrace.item': {
+						if (
+							input.workflowKey === 'chapter:one:wf-write-1' &&
+							input.itemKey === 'review:one'
+						) {
+							respond(fixture.reviewItemDetail)
+							break
+						}
+						respond({ found: false })
 						break
 					}
 					case 'production.retryChapter':
@@ -439,7 +570,14 @@ async function installTraceProjection(app: ElectronApplication) {
 			window.webContents.postMessage('novelive:port', generation, [port2])
 			window.webContents.send('novelive:ready', { generation })
 		},
-		{ workId, initialRuns, finishedLive, snapshot },
+		{
+			workId,
+			initialWorkflows,
+			finishedLiveWorkflow,
+			chapterOneDetail,
+			reviewItemDetail,
+			snapshot,
+		},
 	)
 }
 
@@ -463,7 +601,7 @@ async function capture(page: Page, name: string) {
 
 test.setTimeout(120_000)
 
-test('M2 trace panel shows localized runs, groups, detail and live refresh', async () => {
+test('M2 runs page shows workflow executions, steps, items and live refresh', async () => {
 	const profile = await mkdtemp(join(tmpdir(), 'novelive-m2-trace-'))
 	try {
 		skipOnboarding(profile)
@@ -479,159 +617,126 @@ test('M2 trace panel shows localized runs, groups, detail and live refresh', asy
 		try {
 			const page = await app.firstWindow()
 			await app.evaluate(({ BrowserWindow }) =>
-				BrowserWindow.getAllWindows()[0].setContentSize(1440, 960),
+				BrowserWindow.getAllWindows()[0].setContentSize(1600, 960),
 			)
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
 			await installTraceProjection(app)
 			await page.evaluate((hash) => {
 				window.location.hash = hash
-			}, `#/work/${workId}/production`)
+			}, `#/work/${workId}/runs`)
 
-			// 第一章行的「运行追踪」打开追踪面板，定位到该章；
-			// 行内操作悬停才显示（精细指针下行底操作收纳进 hover-row）。
-			const row = page.getByRole('listitem').filter({ hasText: '纸船' }).first()
-			await row.hover()
-			await row.getByRole('button', { name: '运行追踪' }).click()
-			const drawer = page.getByRole('dialog', { name: /运行追踪/ })
-			await expect(drawer).toBeVisible()
+			// —— 页面骨架：标题、返回制作、执行列表 ——
 			await expect(
-				drawer.getByRole('heading', { name: /运行追踪 · 第 1 章 · 纸船/ }),
+				page.getByRole('heading', { name: '运行记录' }),
 			).toBeVisible()
+			await expect(page.getByRole('link', { name: '返回制作' })).toBeVisible()
+			// 执行列表：四种类型各一行，人类化标题
+			await expect(page.getByText('准备制作')).toBeVisible()
+			await expect(page.getByText(/第 1 章 · 纸船 · 第 1 次制作/)).toBeVisible()
+			await expect(page.getByText(/Agent 对话/)).toBeVisible()
+			// 列表绝不出现 workflowKey 原始身份
+			await expect(page.getByText('chapter:one:wf-write-1')).toHaveCount(0)
+			await expect(page.getByText('preparation', { exact: true })).toHaveCount(
+				0,
+			)
+			// 章节执行的列表行：标题 + 内联元信息 + 状态 Chip
+			const chapterRow = page
+				.getByRole('button', { name: /第 1 章 · 纸船/ })
+				.first()
+			await expect(chapterRow).toBeVisible()
 
-			// 章节过滤生效：第一章视图里没有第二章的子任务组（2 次相关运行），
-			// 第一章自己的写作流水线组（3 次相关运行）在
-			await expect(drawer.getByText('2 次相关运行')).toHaveCount(0)
-			await expect(drawer.getByText('3 次相关运行')).toBeVisible()
-			// 阶段名绝不渲染原始字面量
-			for (const raw of [
-				'write',
-				'review',
-				'stage',
-				'draw',
-				'import-screening',
-				'synthesis',
-				'preview',
-			])
-				await expect(drawer.getByText(raw, { exact: true })).toHaveCount(0)
-
-			// 切到全部章节看完整列表
-			await drawer.getByRole('combobox', { name: '章节' }).selectOption('')
-			await expect(
-				drawer.getByRole('heading', { name: '运行追踪 · 整部作品' }),
-			).toBeVisible()
-
-			// —— TR-1/TR-2/TR-6：列表卡的本地化阶段、归属上下文、耗时 ——
-			// 插图筛选卡：复用结果 chip + 42 秒耗时
-			const reuseCard = drawer
-				.getByRole('listitem')
-				.filter({ hasText: '插图筛选' })
-			await expect(reuseCard.getByText('复用结果')).toBeVisible()
-			await expect(reuseCard.getByText('42 秒')).toBeVisible()
-			// 场景级出图卡：章节 · 场景 · 素材键的人性化标签（绝不渲染原始键）
-			const sceneCard = drawer
-				.getByRole('listitem')
-				.filter({ hasText: '场景 2' })
-			await expect(
-				sceneCard.getByText('第 1 章 · 纸船 · 场景 2 · Bridge sunset · Dusk'),
-			).toBeVisible()
-			await expect(
-				sceneCard.getByText('bridge-sunset/dusk', { exact: true }),
-			).toHaveCount(0)
-			// 缓存命中用量行
-			await expect(sceneCard.getByText(/缓存命中 2,100/)).toBeVisible()
-			// 不到 1 秒的短写作运行（wf-write 组是折叠组，展开前先不出现；
-			// 此卡属于单运行组 write 的子任务组父卡不可见——用 review 组外卡验证）
-			await capture(page, 's5-trace-list')
-
-			// —— TR-5：workflow 分组折叠/展开 ——
-			// wf-write 组三次运行折叠成一张组卡
-			const group = drawer
-				.getByRole('listitem')
-				.filter({ hasText: '3 次相关运行' })
-			const groupHead = group.getByRole('button', {
-				name: /3 次相关运行/,
-			})
-			await expect(groupHead).toHaveAttribute('aria-expanded', 'false')
-			await groupHead.click()
-			await expect(groupHead).toHaveAttribute('aria-expanded', 'true')
-			// 展开后组内三阶段卡可见：写剧本 / 审稿 / 演出，短运行耗时「不到 1 秒」
-			await expect(
-				group.getByRole('listitem').filter({ hasText: '审稿' }),
-			).toBeVisible()
-			await expect(
-				group.getByRole('listitem').filter({ hasText: '演出' }),
-			).toBeVisible()
-			await expect(group.getByText('不到 1 秒')).toBeVisible()
-			// 子任务组：父运行已中断 + 子任务 chip
-			const subGroup = drawer
-				.getByRole('listitem')
-				.filter({ hasText: '2 次相关运行' })
-			await subGroup.getByRole('button', { name: /2 次相关运行/ }).click()
-			await expect(subGroup.getByText('子任务')).toBeVisible()
-			await expect(subGroup.getByText('已中断')).toBeVisible()
-			await capture(page, 's5-trace-groups')
-
-			// —— TR-4/TR-6：详情视图 ——
-			// escalated 的审稿运行：校验退回提示 + 重跑按钮（章节级失败阶段）
-			await group
-				.getByRole('listitem')
-				.filter({ hasText: '审稿' })
-				.getByRole('button')
+			// —— 点行进入视图 B：运行中的 wf-live 执行 ——
+			// 步骤名全部本地化（写剧本/审稿/出图），绝不渲染原始 stepId / stage 字面量
+			await page
+				.getByRole('button', { name: /第 2 章 · 潮汐/ })
 				.first()
 				.click()
 			await expect(
-				drawer.getByRole('heading', { name: /审稿 · 提示词 v3/ }),
+				page.getByRole('heading', { name: /第 2 章 · 潮汐 · 第 1 次制作/ }),
 			).toBeVisible()
 			await expect(
-				drawer.getByRole('paragraph').filter({ hasText: '第 1 章 · 纸船' }),
+				page.getByRole('button', { name: '写剧本', exact: true }),
 			).toBeVisible()
-			// 统计格：轮次/工具调用/耗时
-			await expect(drawer.getByText('轮次')).toBeVisible()
-			await expect(drawer.getByText('耗时')).toBeVisible()
 			await expect(
-				drawer.getByText('有 2 项未通过校验，结果不完整。'),
+				page.getByRole('button', { name: '审稿', exact: true }),
 			).toBeVisible()
-			// 事件时间线：本地化工具名与请求行，绝不出现原始工具名
-			await expect(drawer.getByText('搜索原文').first()).toBeVisible()
 			await expect(
-				drawer.getByText('search_source', { exact: true }),
+				page.getByRole('button', { name: '出图', exact: true }),
+			).toBeVisible()
+			for (const raw of ['write', 'review', 'stage', 'draw', 'synthesis'])
+				await expect(page.getByText(raw, { exact: true })).toHaveCount(0)
+
+			// —— 选中第一章执行：?chapter 深链重定向到该章最近一次执行 ——
+			await page.evaluate((hash) => {
+				window.location.hash = hash
+			}, `#/work/${workId}/runs?chapter=one`)
+			await expect(
+				page.getByRole('heading', { name: /第 1 章 · 纸船 · 第 1 次制作/ }),
+			).toBeVisible()
+			await expect(page).toHaveURL(/runs\?run=chapter/)
+			// 执行级用量行
+			await expect(page.getByText(/输入 30,200 · 输出 5,400/)).toBeVisible()
+
+			// —— 步骤条目：审稿步骤的条目带需要处理的状态与摘录 ——
+			// 默认选中第一个需要处理的步骤（审稿）
+			await expect(page.getByText('有 2 项未通过校验')).toBeVisible()
+			await capture(page, 's5-runs-execution')
+
+			// —— 条目检查器：打开审稿条目 ——
+			await page
+				.getByRole('button', { name: /有 2 项未通过校验/ })
+				.first()
+				.click()
+			const inspector = page.getByRole('dialog', { name: /审稿/ })
+			await expect(inspector).toBeVisible()
+			// 尝试记录：审稿尝试默认展开，统计句带轮次 / 工具调用 / 校验退回
+			await expect(inspector.getByText(/4 轮 · 2 次工具调用/)).toBeVisible()
+			// 事件日志收在折叠区里：打开后是本地化工具名与请求行，绝不出现原始工具名
+			await inspector.getByRole('button', { name: '事件日志' }).click()
+			await expect(inspector.getByText('搜索原文').first()).toBeVisible()
+			await expect(
+				inspector.getByText('search_source', { exact: true }),
 			).toHaveCount(0)
 			await expect(
-				drawer.getByText(/第 1 轮 · 输入 12,400 · 输出 2,100 · 缓存命中 3,200/),
+				inspector.getByText(
+					/第 1 轮 · 输入 12,400 · 输出 2,100 · 缓存命中 3,200/,
+				),
 			).toBeVisible()
-			// 重跑按钮存在（escalated + 章节级阶段）；点击后调 retryChapter
-			const retry = drawer.getByRole('button', { name: '重跑这一章' })
+			// 结果区：审稿问题清单渲染
+			await expect(
+				inspector.getByText('节奏断层', { exact: true }),
+			).toBeVisible()
+			// 复制详情收在 ⋯ 菜单里，复制后以提示确认
+			await inspector.getByRole('button', { name: '更多' }).click()
+			await page.getByRole('menuitem', { name: '复制详情' }).click()
+			await expect(page.getByText('已复制').first()).toBeVisible()
+			// 原始数据收在折叠的详细信息里
+			const detailsToggle = inspector.getByRole('button', {
+				name: '原始数据',
+			})
+			await detailsToggle.click()
+			await expect(inspector.getByText(/"runId": "run-review-1"/)).toBeVisible()
+			// Esc 关闭检查器
+			await page.keyboard.press('Escape')
+			await expect(inspector).toHaveCount(0)
+			await capture(page, 's5-runs-inspector')
+
+			// —— 介入按钮：执行头部的「重跑这一章」走 production.retryChapter ——
+			const retry = page.getByRole('button', { name: '重跑这一章' })
 			await expect(retry).toBeVisible()
 			await retry.click()
-			await expect(
-				drawer.getByRole('button', { name: '已重新排队' }),
-			).toBeVisible()
 			expect(await calls(app, 'production.retryChapter')).toEqual([
 				{ workId, chapterId: 'one' },
 			])
-			// 复制详情按钮
-			await drawer.getByRole('button', { name: '复制详情' }).click()
-			await expect(drawer.getByRole('button', { name: '已复制' })).toBeVisible()
-			// 原始 JSON 收在折叠的详细信息里
-			const detailsToggle = drawer.getByRole('button', { name: '详细信息' })
-			await expect(detailsToggle).toHaveAttribute('aria-expanded', 'false')
-			await detailsToggle.click()
-			await expect(
-				drawer.getByText(/"runId": "run-write-review"/),
-			).toBeVisible()
-			await capture(page, 's5-trace-detail')
-			await drawer.getByRole('button', { name: '返回列表' }).click()
 
-			// —— TR-3：快照事件驱动的实时刷新 ——
-			// 唯一的进行中运行：wf-live 出图卡（整列表里只有它有运行中状态行）
-			const liveCard = drawer
-				.getByRole('listitem')
-				.filter({ hasText: '提示词 v3' })
-				.filter({ hasNotText: '次相关运行' })
-				.filter({ hasText: 'Bridge' })
+			// —— 实时刷新：运行中的执行翻成完成 ——
+			await page.evaluate((hash) => {
+				window.location.hash = hash
+			}, `#/work/${workId}/runs`)
+			const liveRow = page
+				.getByRole('button', { name: /第 2 章 · 潮汐/ })
 				.first()
-			await expect(liveCard.getByText('进行中')).toBeVisible()
-			// 后台完成运行 + 发快照事件：不交互，列表自己翻新
+			await expect(liveRow.getByText('进行中')).toBeVisible()
 			await app.evaluate(() => {
 				const projection = (
 					globalThis as typeof globalThis & {
@@ -644,10 +749,38 @@ test('M2 trace panel shows localized runs, groups, detail and live refresh', asy
 				projection.finishLiveRun()
 				projection.emitSnapshot()
 			})
-			await expect(liveCard.getByText('完成')).toBeVisible()
-			await expect(liveCard.getByText('进行中')).toHaveCount(0)
-			// 完成后的运行补出了耗时（4 分钟）
-			await expect(liveCard.getByText('4 分钟')).toBeVisible()
+			await expect(liveRow.getByText('完成')).toBeVisible()
+			await expect(liveRow.getByText('进行中')).toHaveCount(0)
+
+			// —— agent 执行的「打开对话」按钮 ——
+			await page
+				.getByRole('button', { name: /Agent 对话/ })
+				.first()
+				.click()
+			await expect(
+				page.getByRole('heading', { name: /Agent 对话/ }),
+			).toBeVisible()
+			await expect(page.getByRole('button', { name: '打开对话' })).toBeVisible()
+			await capture(page, 's5-runs-agent')
+
+			// —— 深链直达条目 ——
+			await page.evaluate((hash) => {
+				window.location.hash = hash
+			}, `#/work/${workId}/runs?run=chapter%3Aone%3Awf-write-1&item=review%3Aone`)
+			await expect(
+				page.getByRole('dialog', { name: /审稿/ }).getByText(/4 轮/),
+			).toBeVisible()
+
+			// —— 章节行入口：制作页章节行的运行记录链接 ——
+			await page.evaluate((hash) => {
+				window.location.hash = hash
+			}, `#/work/${workId}/production`)
+			const row = page.getByRole('listitem').filter({ hasText: '纸船' }).first()
+			await row.hover()
+			await row.getByRole('link', { name: '运行记录' }).click()
+			await expect(
+				page.getByRole('heading', { name: /第 1 章 · 纸船 · 第 1 次制作/ }),
+			).toBeVisible()
 		} finally {
 			await app.close()
 		}

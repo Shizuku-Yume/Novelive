@@ -154,6 +154,172 @@ export async function installProjection(app: ElectronApplication) {
 					event: { type: 'production.snapshot', payload: snapshot },
 				})
 			}
+			// —— 运行记录投影：第二章执行（wf-two-1）——
+			// writeFailed=true：写剧本条目 escalated，摘录带网络错误原文；
+			// retryChapter 之后翻成 running。execute 页的状态全部从此推导。
+			let writeFailed = true
+			const workflowKey = 'chapter:two:wf-two-1'
+			const itemKey = 'write:two'
+			const subject = {
+				chapterId: 'two',
+				sceneId: null,
+				assetId: null,
+				sessionId: null,
+				names: [] as string[],
+				sourcePath: null,
+				ordinal: null,
+			}
+			const chapterTwoWorkflows = () => {
+				const running = !writeFailed
+				return [
+					{
+						workflowKey,
+						kind: 'chapter',
+						subject,
+						attempt: 1,
+						status: running ? 'running' : 'attention',
+						startedAt: Date.now() - 600000,
+						endedAt: null,
+						activeMs: 120000,
+						usage: null,
+						images: 0,
+						runCount: 1,
+						steps: [
+							{
+								id: 'write',
+								status: running ? 'running' : 'attention',
+								done: 0,
+								total: 1,
+							},
+							{ id: 'review', status: 'waiting', done: 0, total: 0 },
+							{ id: 'stage', status: 'waiting', done: 0, total: 0 },
+							{ id: 'draw', status: 'waiting', done: 0, total: 0 },
+						],
+					},
+				]
+			}
+			const writeItem = () => ({
+				itemKey,
+				operation: 'writing.scene-write',
+				subject,
+				status: writeFailed ? 'attention' : 'running',
+				startedAt: Date.now() - 600000,
+				endedAt: null,
+				activeMs: 120000,
+				usage: null,
+				attempts: 1,
+				reused: false,
+				thumbnail: null,
+				excerpt: writeFailed ? '无法连接模型服务，请检查网络后重试。' : null,
+			})
+			const chapterTwoDetail = () => {
+				const running = !writeFailed
+				return {
+					found: true as const,
+					summary: chapterTwoWorkflows()[0],
+					steps: [
+						{
+							id: 'write',
+							status: running ? 'running' : 'attention',
+							startedAt: Date.now() - 600000,
+							endedAt: null,
+							activeMs: 120000,
+							done: 0,
+							total: 1,
+							items: [writeItem()],
+						},
+						{
+							id: 'review',
+							status: 'waiting',
+							startedAt: null,
+							endedAt: null,
+							activeMs: 0,
+							done: 0,
+							total: 0,
+							items: [],
+						},
+						{
+							id: 'stage',
+							status: 'waiting',
+							startedAt: null,
+							endedAt: null,
+							activeMs: 0,
+							done: 0,
+							total: 0,
+							items: [],
+						},
+						{
+							id: 'draw',
+							status: 'waiting',
+							startedAt: null,
+							endedAt: null,
+							activeMs: 0,
+							done: 0,
+							total: 0,
+							items: [],
+						},
+					],
+				}
+			}
+			const chapterTwoItem = () => ({
+				found: true as const,
+				item: writeItem(),
+				runs: [
+					{
+						summary: {
+							runId: 'run-write-two-1',
+							parentRunId: null,
+							workflowId: 'wf-two-1',
+							reusedFromRunId: null,
+							stage: 'write',
+							scopeKey: 'chapter:two',
+							chapterId: 'two',
+							sceneId: null,
+							assetId: null,
+							promptId: 'writing.scene-write',
+							promptVersion: 1,
+							role: 'writing',
+							model: 'offline-writing',
+							status: writeFailed ? 'escalated' : 'running',
+							reason: writeFailed ? 'network' : null,
+							startedAt: Date.now() - 600000,
+							endedAt: null,
+							usage: null,
+							unresolvedCount: 0,
+						},
+						stats: {
+							turns: 1,
+							toolCalls: 0,
+							verifyAttempts: 0,
+							verifyRejections: 0,
+							compactions: 0,
+							retries: 0,
+						},
+						events: writeFailed
+							? [
+									{
+										seq: 1,
+										kind: 'error' as const,
+										at: Date.now() - 590000,
+										payload: {
+											message: '[network] Model connection interrupted',
+										},
+									},
+								]
+							: [],
+						...(writeFailed
+							? {
+									result: {
+										error: '[network] Model connection interrupted',
+									},
+								}
+							: {}),
+					},
+				],
+				images: [],
+				sourceImage: null,
+				currentImage: null,
+			})
 			;(globalThis as TestGlobal).creationProjection = { calls, publish }
 			port1.on('message', ({ data }: { data: ClientFrame }) => {
 				if (data.type !== 'call') return
@@ -208,6 +374,7 @@ export async function installProjection(app: ElectronApplication) {
 						break
 					case 'production.retryChapter': {
 						snapshot = fixture.second
+						writeFailed = false
 						respond(snapshot)
 						const liveEvent = { ...fixture.live, seq: ++seq }
 						persistentEvents.push(liveEvent)
@@ -230,12 +397,31 @@ export async function installProjection(app: ElectronApplication) {
 					case 'events.list':
 						respond({ events: persistentEvents, gap: false, snapshot: null })
 						break
-					// IPC-09：drawer 现在同时查 journal 记录。夹具不模拟创作端
-					// 重启，journal 为空即可——记录仍全部来自事件缓冲/实时事件，
-					// 与重启前的行为一致（journal 持久性的覆盖在单元/集成层）。
-					case 'agentTrace.chapterRecords':
-						respond({ records: [] })
+					// 运行记录页的三条只读命令：投影第二章的执行——
+					// 写剧本条目先因网络错误失败（needs attention），retryChapter 之后
+					// 同一条目翻成进行中（实时事件驱动列表刷新）。步骤条带上
+					// write/review/stage/draw 四步，其余的步没有开始。
+					case 'agentTrace.workflows': {
+						respond({ workflows: chapterTwoWorkflows() })
 						break
+					}
+					case 'agentTrace.workflow': {
+						const key = (data.payload as { workflowKey?: string }).workflowKey
+						respond(key === workflowKey ? chapterTwoDetail() : { found: false })
+						break
+					}
+					case 'agentTrace.item': {
+						const input = data.payload as {
+							workflowKey?: string
+							itemKey?: string
+						}
+						respond(
+							input.workflowKey === workflowKey && input.itemKey === itemKey
+								? chapterTwoItem()
+								: { found: false },
+						)
+						break
+					}
 					case 'production.playerChapter': {
 						const chapterId =
 							(data.payload as CommandInput<'production.playerChapter'>)

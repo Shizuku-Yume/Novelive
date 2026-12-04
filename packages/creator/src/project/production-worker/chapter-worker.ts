@@ -26,6 +26,7 @@ export function chapterWorker(
 	models: ProductionModels,
 	replay?: ReplayOptions,
 	runBudget?: RunBudget | (() => RunBudget | undefined),
+	cacheDir?: string,
 ) {
 	const state: WorkerState = {
 		project,
@@ -61,6 +62,7 @@ export function chapterWorker(
 					// work 对象，此后开始的出图任务用新分辨率（PRD-7）。
 					resolution: state.work.settings.outputResolution,
 					readScope: { level: 'work', volumeId, workId: work.workId },
+					...(cacheDir !== undefined ? { cacheDir } : {}),
 				}),
 				project,
 				work.workId,

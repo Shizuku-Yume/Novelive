@@ -11,7 +11,7 @@ import {
 import { isFsError } from '../../fs-error'
 import { Project } from '../../project'
 import { type Binding, parseBinding } from '../../project/binding'
-import { SourceIndex } from '../../source-index'
+import { type IndexedParagraph, SourceIndex } from '../../source-index'
 import { type Bible, readCommittedBible } from '../../synthesis/patch'
 import { prepareStaleness } from '../staleness'
 import { prepareBiblePatch } from './patch'
@@ -105,10 +105,28 @@ export async function getBible(
 	const chapterOrder = new Map(
 		work.chapterIds.map((chapterId, position) => [chapterId, position]),
 	)
-	const rowPosition = project.database.prepare(
-		`SELECT rowid FROM source_paragraph
-		WHERE work_id = ? AND chapter_id = ? AND paragraph_id = ?`,
-	)
+	// Short names (under three characters) cannot use the trigram index;
+	// they filter one shared scan of the work's paragraphs instead of
+	// re-reading every paragraph per entry.
+	let allParagraphs: IndexedParagraph[] | undefined
+	function paragraphsWith(names: readonly string[]): IndexedParagraph[] {
+		if (!names.length || !work.chapterIds.length) return []
+		let candidates: IndexedParagraph[]
+		if (names.some((name) => name.length < 3)) {
+			allParagraphs ??= index.paragraphs(input.workId, work.chapterIds)
+			candidates = allParagraphs
+		} else
+			candidates = index.paragraphsMatchingAny(
+				input.workId,
+				names,
+				work.chapterIds,
+			)
+		// The index folds latin case; occurrences keep exact case-sensitive
+		// substring semantics.
+		return candidates.filter((row) =>
+			names.some((name) => row.text.includes(name)),
+		)
+	}
 	function namesOf(entry: Entry): string[] {
 		const record = entry as Entry & Record<string, unknown>
 		const names = ['name', 'originalName', 'original', 'written'].flatMap(
@@ -122,55 +140,20 @@ export async function getBible(
 		return [...new Set(names)]
 	}
 	function locate<T extends Entry>(entry: T): T {
-		const hits = new Map<
-			string,
-			{ chapterId: string; paragraphId: string; quote: string }
-		>()
-		for (const name of work.chapterIds.length ? namesOf(entry) : []) {
-			let cursor: string | undefined
-			do {
-				const page = index.search(input.workId, name, {
-					chapterIds: work.chapterIds,
-					limit: 100,
-					...(cursor ? { cursor } : {}),
-				})
-				for (const hit of page.hits) {
-					// The index folds latin case; occurrences keep the exact
-					// case-sensitive substring semantics of the scan they replace,
-					// so drop case-only false positives here (hits are few).
-					if (!hit.text.includes(name)) continue
-					hits.set(`${hit.chapterId}${hit.paragraphId}`, {
-						chapterId: hit.chapterId,
-						paragraphId: hit.paragraphId,
-						quote: hit.text,
-					})
-				}
-				cursor = page.cursor
-			} while (cursor)
-		}
-		// Search hits come back bm25-ranked; occurrences are a reading-order
-		// list, so re-establish document order — by chapter position in the
-		// work, then by row order inside the chapter (the index stores rows in
-		// document order, so a hit's rowid is its paragraph position).
-		const positions = new Map<string, number>()
-		for (const [key, hit] of hits) {
-			const row = rowPosition.get(
-				input.workId,
-				hit.chapterId,
-				hit.paragraphId,
-			) as { rowid: number } | undefined
-			if (row) positions.set(key, row.rowid)
-		}
-		const occurrences = [...hits.values()].sort((a, b) => {
-			const chapterPositions =
-				(chapterOrder.get(a.chapterId) ?? 0) -
-				(chapterOrder.get(b.chapterId) ?? 0)
-			if (chapterPositions) return chapterPositions
-			return (
-				(positions.get(`${a.chapterId}${a.paragraphId}`) ?? 0) -
-				(positions.get(`${b.chapterId}${b.paragraphId}`) ?? 0)
+		// Occurrences are a reading-order list: chapter position in the work,
+		// then row order inside the chapter (the index stores a chapter's
+		// rows in document order, so rowid is the paragraph position).
+		const occurrences = paragraphsWith(namesOf(entry))
+			.sort(
+				(a, b) =>
+					(chapterOrder.get(a.chapterId) ?? 0) -
+						(chapterOrder.get(b.chapterId) ?? 0) || a.rowid - b.rowid,
 			)
-		})
+			.map(({ chapterId, paragraphId, text }) => ({
+				chapterId,
+				paragraphId,
+				quote: text,
+			}))
 		return { ...entry, occurrences }
 	}
 	const proposalIds = project.database

@@ -1,0 +1,154 @@
+import { ImageOff } from 'lucide-react'
+import { scoped } from '../../i18n'
+import styles from './Runs.module.css'
+import { FlowChip, StatusIcon } from './StatusMark'
+import type { ItemSummary, WorkflowStep } from './useWorkflows'
+
+const t = scoped('runs')
+
+/** 出图/候选/筛选步以缩略图网格展示，其余步骤按行展示。 */
+export function isVisualStep(stepId: string): boolean {
+	return stepId === 'draw' || stepId === 'candidates' || stepId === 'screening'
+}
+
+/** 需要处理的条目排在最前；其余保持流水线原始次序。 */
+export function attentionFirst(items: readonly ItemSummary[]): ItemSummary[] {
+	return [...items].sort((a, b) => {
+		const score = (item: ItemSummary) => (item.status === 'attention' ? 0 : 1)
+		return score(a) - score(b)
+	})
+}
+
+function resourceUrl(cachePath: string): string {
+	return window.novelive.resourceUrl(cachePath)
+}
+
+/** 缩略图卡：3:4 封面 + 标题/副行说明；非完成态在图角叠一枚状态字形。 */
+function ThumbCard({
+	item,
+	label,
+	subtitle,
+	onSelect,
+}: {
+	item: ItemSummary
+	label: string
+	subtitle: string
+	onSelect(): void
+}) {
+	const overlay =
+		item.status === 'running' ||
+		item.status === 'attention' ||
+		item.status === 'stopped'
+	return (
+		<button
+			type="button"
+			className={styles.thumbCard}
+			onClick={onSelect}
+			aria-label={label}
+		>
+			<span className={styles.thumbFrame}>
+				{item.thumbnail ? (
+					<img
+						className={styles.thumbImage}
+						src={resourceUrl(item.thumbnail)}
+						alt=""
+						loading="lazy"
+					/>
+				) : (
+					<span className={styles.thumbEmpty}>
+						<ImageOff aria-hidden="true" size={16} strokeWidth={1.8} />
+					</span>
+				)}
+				{overlay ? (
+					<span className={styles.thumbBadge} data-tone={item.status}>
+						<StatusIcon status={item.status} size={13} />
+					</span>
+				) : null}
+			</span>
+			<span className={styles.thumbBody}>
+				<span className={styles.thumbLabel}>{label}</span>
+				{subtitle ? (
+					<span className={styles.thumbSubtitle}>{subtitle}</span>
+				) : null}
+			</span>
+		</button>
+	)
+}
+
+/** 文本条目行：标题 + 右侧单行 muted 摘录 + 仅非完成态的状态 Chip。 */
+function ItemRow({
+	item,
+	label,
+	subtitle,
+	onSelect,
+}: {
+	item: ItemSummary
+	label: string
+	subtitle: string
+	onSelect(): void
+}) {
+	const excerpt = item.excerpt || subtitle
+	return (
+		<button type="button" className={styles.itemRow} onClick={onSelect}>
+			<span className={styles.itemRowLabel}>
+				<span className={styles.itemRowTitle}>{label}</span>
+			</span>
+			{excerpt ? (
+				<span className={styles.itemRowExcerpt}>{excerpt}</span>
+			) : (
+				<span style={{ flex: 1 }} />
+			)}
+			<span className={styles.itemRowMeta}>
+				{item.attempts > 1 ? (
+					<span>{t('第 {{count}} 次', { count: item.attempts })}</span>
+				) : null}
+				{item.status !== 'done' ? <FlowChip status={item.status} /> : null}
+			</span>
+		</button>
+	)
+}
+
+/** 展开步骤的条目区：缩略图网格（绘制/候选/筛选）或行列表（文本步骤）。 */
+export function StepItems({
+	step,
+	labels,
+	subtitles,
+	onSelect,
+}: {
+	step: WorkflowStep
+	labels: ReadonlyMap<string, string>
+	subtitles: ReadonlyMap<string, string>
+	onSelect(itemKey: string): void
+}) {
+	const items = attentionFirst(step.items)
+	if (items.length === 0) return null
+	if (isVisualStep(step.id))
+		return (
+			<ul className={styles.thumbGrid}>
+				{items.map((item) => (
+					<li key={item.itemKey}>
+						<ThumbCard
+							item={item}
+							label={labels.get(item.itemKey) ?? ''}
+							subtitle={subtitles.get(item.itemKey) ?? ''}
+							onSelect={() => onSelect(item.itemKey)}
+						/>
+					</li>
+				))}
+			</ul>
+		)
+	return (
+		<ul className={styles.itemRows}>
+			{items.map((item) => (
+				<li key={item.itemKey}>
+					<ItemRow
+						item={item}
+						label={labels.get(item.itemKey) ?? ''}
+						subtitle={subtitles.get(item.itemKey) ?? ''}
+						onSelect={() => onSelect(item.itemKey)}
+					/>
+				</li>
+			))}
+		</ul>
+	)
+}

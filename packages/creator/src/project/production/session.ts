@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
+import { withAgentWorkflow } from '../../agent/trace-context.js'
 import type { CommitApproval } from '../../chat/tools'
 import {
 	type CommandInput,
@@ -108,6 +109,7 @@ export async function open(
 			models,
 			projectReplay,
 			host.budget,
+			host.cacheDir,
 		)
 		const service = art(host.shutdown.signal)
 		const data = project.database
@@ -782,21 +784,23 @@ export async function open(
 			// outcome. References are supplemental entries, never generated
 			// jobs, so they carry no paint risk either way.
 			const verifyNeverPaints = () => false
-			let rebuilt = await art(signal).candidates(
-				bible,
-				work.chapterIds,
-				undefined,
-				imported
-					? references.filter(
-							({ cachePath }) =>
-								!wizard.selectedIllustrations.some(
-									(id) => cachePath === `source/references/${id}.png`,
-								),
-						)
-					: references,
-				characterReferences.size ? characterReferences : undefined,
-				undefined,
-				verifyOnly ? verifyNeverPaints : undefined,
+			let rebuilt = await withAgentWorkflow(() =>
+				art(signal).candidates(
+					bible,
+					work.chapterIds,
+					undefined,
+					imported
+						? references.filter(
+								({ cachePath }) =>
+									!wizard.selectedIllustrations.some(
+										(id) => cachePath === `source/references/${id}.png`,
+									),
+							)
+						: references,
+					characterReferences.size ? characterReferences : undefined,
+					undefined,
+					verifyOnly ? verifyNeverPaints : undefined,
+				),
 			)
 			// Deterministic verification keyed on the candidate id, never the
 			// path: generated candidates are deterministic per id, so an id
@@ -1047,24 +1051,26 @@ export async function open(
 					if (characterId && !characterReferences.has(characterId))
 						characterReferences.set(characterId, candidate)
 				}
-				pool = await art(signal).candidates(
-					bible,
-					work.chapterIds,
-					undefined,
-					imported
-						? references.filter(
-								({ cachePath }) =>
-									!wizard.selectedIllustrations.some(
-										(id) => cachePath === `source/references/${id}.png`,
-									),
-							)
-						: references,
-					characterReferences,
-					{
-						begin: (total) => live?.progress.begin('candidates', total),
-						jobDone: (_id, failed) =>
-							live?.progress.advance('candidates', { failed }),
-					},
+				pool = await withAgentWorkflow(() =>
+					art(signal).candidates(
+						bible,
+						work.chapterIds,
+						undefined,
+						imported
+							? references.filter(
+									({ cachePath }) =>
+										!wizard.selectedIllustrations.some(
+											(id) => cachePath === `source/references/${id}.png`,
+										),
+								)
+							: references,
+						characterReferences,
+						{
+							begin: (total) => live?.progress.begin('candidates', total),
+							jobDone: (_id, failed) =>
+								live?.progress.advance('candidates', { failed }),
+						},
+					),
 				)
 				live?.progress.finish('candidates')
 				visual = await assembleVisual(
@@ -1720,18 +1726,20 @@ export async function open(
 								if (!isFsError(error, 'ENOENT')) throw error
 							}
 						try {
-							const redrawn = await art(signal).candidates(
-								bible,
-								work.chapterIds,
-								undefined,
-								references,
-								undefined,
-								{
-									begin: (total) => live?.progress.begin('candidates', total),
-									jobDone: (_id, failed) =>
-										live?.progress.advance('candidates', { failed }),
-								},
-								(job) => isTarget(job.group, job.id),
+							const redrawn = await withAgentWorkflow(() =>
+								art(signal).candidates(
+									bible,
+									work.chapterIds,
+									undefined,
+									references,
+									undefined,
+									{
+										begin: (total) => live?.progress.begin('candidates', total),
+										jobDone: (_id, failed) =>
+											live?.progress.advance('candidates', { failed }),
+									},
+									(job) => isTarget(job.group, job.id),
+								),
 							)
 							// The batch resolved: verify every swapped-out target really
 							// produced a fresh file — a no-op redraw (nothing repainted,

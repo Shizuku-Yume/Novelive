@@ -7,6 +7,7 @@ export const productionRoutes = {
 	bible: '/work/:id/bible',
 	play: '/work/:id/play',
 	production: '/work/:id/production',
+	runs: '/work/:id/runs',
 	confirmVisual: '/work/:id/confirm/visual',
 	confirmFirst: '/work/:id/confirm/first',
 } as const

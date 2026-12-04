@@ -9,9 +9,9 @@ import en_library from './en/library.json'
 import en_main from './en/main.json'
 import en_player from './en/player.json'
 import en_production from './en/production.json'
+import en_runs from './en/runs.json'
 import en_settings from './en/settings.json'
 import en_shell from './en/shell.json'
-import en_trace from './en/trace.json'
 import en_usage from './en/usage.json'
 import en_welcome from './en/welcome.json'
 import en_work from './en/work.json'
@@ -26,9 +26,9 @@ import ja_library from './ja/library.json'
 import ja_main from './ja/main.json'
 import ja_player from './ja/player.json'
 import ja_production from './ja/production.json'
+import ja_runs from './ja/runs.json'
 import ja_settings from './ja/settings.json'
 import ja_shell from './ja/shell.json'
-import ja_trace from './ja/trace.json'
 import ja_usage from './ja/usage.json'
 import ja_welcome from './ja/welcome.json'
 import ja_work from './ja/work.json'
@@ -43,9 +43,9 @@ import zhCN_library from './zh-CN/library.json'
 import zhCN_main from './zh-CN/main.json'
 import zhCN_player from './zh-CN/player.json'
 import zhCN_production from './zh-CN/production.json'
+import zhCN_runs from './zh-CN/runs.json'
 import zhCN_settings from './zh-CN/settings.json'
 import zhCN_shell from './zh-CN/shell.json'
-import zhCN_trace from './zh-CN/trace.json'
 import zhCN_usage from './zh-CN/usage.json'
 import zhCN_welcome from './zh-CN/welcome.json'
 import zhCN_work from './zh-CN/work.json'
@@ -60,9 +60,9 @@ import zhTW_library from './zh-TW/library.json'
 import zhTW_main from './zh-TW/main.json'
 import zhTW_player from './zh-TW/player.json'
 import zhTW_production from './zh-TW/production.json'
+import zhTW_runs from './zh-TW/runs.json'
 import zhTW_settings from './zh-TW/settings.json'
 import zhTW_shell from './zh-TW/shell.json'
-import zhTW_trace from './zh-TW/trace.json'
 import zhTW_usage from './zh-TW/usage.json'
 import zhTW_welcome from './zh-TW/welcome.json'
 import zhTW_work from './zh-TW/work.json'
@@ -81,9 +81,9 @@ export const namespaces = [
 	'main',
 	'player',
 	'production',
+	'runs',
 	'settings',
 	'shell',
-	'trace',
 	'usage',
 	'welcome',
 	'work',
@@ -102,9 +102,9 @@ export const resources = {
 		main: zhCN_main,
 		player: zhCN_player,
 		production: zhCN_production,
+		runs: zhCN_runs,
 		settings: zhCN_settings,
 		shell: zhCN_shell,
-		trace: zhCN_trace,
 		usage: zhCN_usage,
 		welcome: zhCN_welcome,
 		work: zhCN_work,
@@ -121,9 +121,9 @@ export const resources = {
 		main: zhTW_main,
 		player: zhTW_player,
 		production: zhTW_production,
+		runs: zhTW_runs,
 		settings: zhTW_settings,
 		shell: zhTW_shell,
-		trace: zhTW_trace,
 		usage: zhTW_usage,
 		welcome: zhTW_welcome,
 		work: zhTW_work,
@@ -140,9 +140,9 @@ export const resources = {
 		main: en_main,
 		player: en_player,
 		production: en_production,
+		runs: en_runs,
 		settings: en_settings,
 		shell: en_shell,
-		trace: en_trace,
 		usage: en_usage,
 		welcome: en_welcome,
 		work: en_work,
@@ -159,9 +159,9 @@ export const resources = {
 		main: ja_main,
 		player: ja_player,
 		production: ja_production,
+		runs: ja_runs,
 		settings: ja_settings,
 		shell: ja_shell,
-		trace: ja_trace,
 		usage: ja_usage,
 		welcome: ja_welcome,
 		work: ja_work,

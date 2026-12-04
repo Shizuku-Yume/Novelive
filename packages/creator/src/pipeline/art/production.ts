@@ -79,6 +79,12 @@ export type Options = ModelOptions & {
 	resolution?: '2K' | '4K'
 	lossless?: boolean
 	desensitized?: boolean
+	/**
+	 * Creator cache root (`<dataDir>/cache`): round candidates persist there
+	 * content-addressed for the run history. Absent in tests that exercise
+	 * the pipeline without a runtime — persistence simply skips.
+	 */
+	cacheDir?: string
 }
 
 export const isDrawnBase = ({ type, status }: RegistryEntry) =>

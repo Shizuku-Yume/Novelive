@@ -67,14 +67,22 @@ export async function readBinding(host: ProductionHost, workId: string) {
 }
 
 export async function cache(
-	host: ProductionHost,
+	host: Pick<ProductionHost, 'cacheDir'>,
 	project: Project,
 	path: string,
 ) {
 	const bytes = await project.readFile(path)
 	const file = `production/${createHash('sha256').update(bytes).digest('hex')}${extname(path)}`
 	const destination = join(host.cacheDir, file)
-	await mkdir(dirname(destination), { recursive: true })
-	await writeFile(destination, bytes)
-	return file
+	try {
+		// Content-addressed: an existing destination is byte-identical, so the
+		// copy is already done — re-reading callers (the run-history
+		// projection among them) must not rewrite it on every view.
+		await readFile(destination)
+		return file
+	} catch {
+		await mkdir(dirname(destination), { recursive: true })
+		await writeFile(destination, bytes)
+		return file
+	}
 }

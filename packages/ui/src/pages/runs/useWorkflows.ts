@@ -1,0 +1,330 @@
+import type {
+	CommandOutput,
+	ProductionSnapshot,
+} from '@novelive/creator/contract'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { type HumanizedError, humanizeError } from '../../format/errors'
+
+export type WorkflowSummary =
+	CommandOutput<'agentTrace.workflows'>['workflows'][number]
+export type WorkflowDetail = Extract<
+	CommandOutput<'agentTrace.workflow'>,
+	{ found: true }
+>
+export type ItemDetail = Extract<
+	CommandOutput<'agentTrace.item'>,
+	{ found: true }
+>
+export type WorkflowStep = WorkflowDetail['steps'][number]
+export type ItemSummary = WorkflowStep['items'][number]
+export type TraceImage = ItemDetail['images'][number]
+export type RunDetail = ItemDetail['runs'][number]
+
+/**
+ * 运行记录页的数据流：agentTrace.workflows 列表 + 选中执行的
+ * agentTrace.workflow 详情 + 检查器的 agentTrace.item。
+ * production.snapshot / bible.changed 事件经 300ms 尾沿合并后重取；
+ * 选中或列表里有进行中的执行时每 4 秒兜底轮询。过期请求一律取消，
+ * 重取期间保留旧数据在屏（无加载闪烁）。
+ */
+
+function subscribeWorkEvents(workId: string, handler: () => void): () => void {
+	let timer: number | undefined
+	return window.novelive.on('event', (envelope) => {
+		if (envelope.scope !== 'work' || envelope.scopeId !== workId) return
+		const type = envelope.event.type
+		if (type !== 'production.snapshot' && type !== 'bible.changed') return
+		if (timer !== undefined) return
+		timer = window.setTimeout(() => {
+			timer = undefined
+			handler()
+		}, 300)
+	})
+}
+
+type CallHandle<T> = { promise: Promise<T>; cancel(): void }
+
+/**
+ * 带取消与代际守卫的查询：`fetcher` 必须由调用方用 useCallback 按查询
+ * 参数键住——它的身份变化就是重取信号。过期应答被代际计数丢弃，
+ * 卸载与重取前取消在途请求。
+ */
+function useRefreshableQuery<T>(
+	fetcher: () => CallHandle<T>,
+	onResult: (result: T) => void,
+	onFailure?: (cause: unknown) => void,
+) {
+	const generation = useRef(0)
+	const inFlight = useRef<CallHandle<T> | undefined>(undefined)
+	const fetcherRef = useRef(fetcher)
+	fetcherRef.current = fetcher
+	const resultRef = useRef(onResult)
+	resultRef.current = onResult
+	const failureRef = useRef(onFailure)
+	failureRef.current = onFailure
+
+	const query = useCallback(() => {
+		const current = ++generation.current
+		inFlight.current?.cancel()
+		const request = fetcherRef.current()
+		inFlight.current = request
+		void request.promise.then(
+			(result) => {
+				if (generation.current !== current) return
+				resultRef.current(result)
+			},
+			(cause: unknown) => {
+				if (generation.current !== current) return
+				failureRef.current?.(cause)
+			},
+		)
+		return request
+	}, [])
+
+	// fetcher 身份变化（= 查询参数变化）即重取；卸载时取消在途请求。
+	// biome-ignore lint/correctness/useExhaustiveDependencies: fetcher 就是重取信号本身
+	useEffect(() => {
+		query()
+		return () => {
+			generation.current++
+			inFlight.current?.cancel()
+		}
+	}, [query, fetcher])
+
+	return query
+}
+
+/** 执行列表的数据面：分页游标、首读错误与后台刷新全部收敛在这一个形状里。 */
+export interface WorkflowListState {
+	workflows: WorkflowSummary[]
+	cursor: string | undefined
+	loaded: boolean
+	failure: HumanizedError | undefined
+	loadingMore: boolean
+	loadMore(): void
+	refresh(): void
+}
+
+export function useWorkflowList({
+	workId,
+	kind,
+	status,
+}: {
+	workId: string
+	kind?: WorkflowSummary['kind']
+	status?: WorkflowSummary['status']
+}): WorkflowListState {
+	const [workflows, setWorkflows] = useState<WorkflowSummary[]>([])
+	const [cursor, setCursor] = useState<string | undefined>()
+	const [loaded, setLoaded] = useState(false)
+	const [failure, setFailure] = useState<HumanizedError>()
+	const pages = useRef(0)
+
+	const fetcher = useCallback(
+		() =>
+			window.novelive.call('agentTrace.workflows', {
+				workId,
+				...(kind ? { kind } : {}),
+				...(status ? { status } : {}),
+				limit: 50,
+			}),
+		[workId, kind, status],
+	)
+
+	const query = useRefreshableQuery(
+		fetcher,
+		(result) => {
+			pages.current = 1
+			setWorkflows(result.workflows)
+			setCursor(result.cursor)
+			setLoaded(true)
+			setFailure(undefined)
+		},
+		(cause) => {
+			// 后台刷新失败不顶替已有列表；首次读取失败才进入错误态。
+			setLoaded((loadedNow) => {
+				if (!loadedNow) setFailure(humanizeError(cause))
+				return loadedNow
+			})
+		},
+	)
+
+	// 事件尾沿合并刷新 + 进行中兜底轮询
+	useEffect(() => subscribeWorkEvents(workId, query), [workId, query])
+	const hasRunning = workflows.some((workflow) => workflow.status === 'running')
+	useEffect(() => {
+		if (!hasRunning) return
+		const timer = window.setInterval(query, 4000)
+		return () => window.clearInterval(timer)
+	}, [hasRunning, query])
+
+	const [loadingMore, setLoadingMore] = useState(false)
+	const loadMore = useCallback(() => {
+		if (!cursor || loadingMore) return
+		setLoadingMore(true)
+		const page = ++pages.current
+		const request = window.novelive.call('agentTrace.workflows', {
+			workId,
+			...(kind ? { kind } : {}),
+			...(status ? { status } : {}),
+			cursor,
+			limit: 50,
+		})
+		void request.promise.then(
+			(result) => {
+				// 只拼接仍然是当前页的应答：期间发生了刷新（pages 归零）就丢弃。
+				if (pages.current !== page) return
+				setWorkflows((current) => {
+					const seen = new Set(current.map((item) => item.workflowKey))
+					return [
+						...current,
+						...result.workflows.filter((item) => !seen.has(item.workflowKey)),
+					]
+				})
+				setCursor(result.cursor)
+				setLoadingMore(false)
+			},
+			() => setLoadingMore(false),
+		)
+	}, [cursor, loadingMore, workId, kind, status])
+
+	return {
+		workflows,
+		cursor,
+		loaded,
+		failure,
+		loadingMore,
+		loadMore,
+		refresh: query,
+	}
+}
+
+export function useWorkflowDetail(workId: string, workflowKey: string | null) {
+	const [detail, setDetail] = useState<WorkflowDetail | undefined>()
+	const [missing, setMissing] = useState(false)
+	const [failure, setFailure] = useState<HumanizedError>()
+	const [loaded, setLoaded] = useState(false)
+
+	const fetcher = useCallback(
+		() =>
+			workflowKey
+				? window.novelive.call('agentTrace.workflow', {
+						workId,
+						workflowKey,
+					})
+				: { promise: new Promise<never>(() => {}), cancel: () => {} },
+		[workId, workflowKey],
+	)
+
+	const query = useRefreshableQuery(
+		fetcher,
+		(result) => {
+			if (result.found) {
+				setDetail(result)
+				setMissing(false)
+			} else {
+				setDetail(undefined)
+				setMissing(true)
+			}
+			setLoaded(true)
+			setFailure(undefined)
+		},
+		(cause) => {
+			setLoaded((loadedNow) => {
+				if (!loadedNow) setFailure(humanizeError(cause))
+				return loadedNow
+			})
+		},
+	)
+
+	useEffect(() => {
+		if (!workflowKey) return
+		return subscribeWorkEvents(workId, query)
+	}, [workId, workflowKey, query])
+
+	const running = detail?.summary.status === 'running'
+	useEffect(() => {
+		if (!running || !workflowKey) return
+		const timer = window.setInterval(query, 4000)
+		return () => window.clearInterval(timer)
+	}, [running, workflowKey, query])
+
+	// 切换执行时保留旧详情在屏直到新数据到达（无闪烁），
+	// 但 missing/failure 属于上一次的身份，切换时立即失效。
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 只在身份切换时复位
+	useEffect(() => {
+		setMissing(false)
+		setFailure(undefined)
+		setLoaded(false)
+	}, [workflowKey])
+
+	return { detail, missing, failure, loaded, refresh: query }
+}
+
+export function useItemDetail(
+	workId: string,
+	workflowKey: string | null,
+	itemKey: string | null,
+) {
+	const [detail, setDetail] = useState<ItemDetail | undefined>()
+	const [missing, setMissing] = useState(false)
+	const [failure, setFailure] = useState<HumanizedError>()
+	const [loaded, setLoaded] = useState(false)
+
+	const fetcher = useCallback(
+		() =>
+			workflowKey && itemKey
+				? window.novelive.call('agentTrace.item', {
+						workId,
+						workflowKey,
+						itemKey,
+					})
+				: { promise: new Promise<never>(() => {}), cancel: () => {} },
+		[workId, workflowKey, itemKey],
+	)
+
+	const query = useRefreshableQuery(
+		fetcher,
+		(result) => {
+			if (result.found) {
+				setDetail(result)
+				setMissing(false)
+			} else {
+				setDetail(undefined)
+				setMissing(true)
+			}
+			setLoaded(true)
+			setFailure(undefined)
+		},
+		(cause) => {
+			setLoaded((loadedNow) => {
+				if (!loadedNow) setFailure(humanizeError(cause))
+				return loadedNow
+			})
+		},
+	)
+
+	useEffect(() => {
+		if (!workflowKey || !itemKey) return
+		return subscribeWorkEvents(workId, query)
+	}, [workId, workflowKey, itemKey, query])
+
+	const running = detail?.item.status === 'running'
+	useEffect(() => {
+		if (!running || !workflowKey || !itemKey) return
+		const timer = window.setInterval(query, 4000)
+		return () => window.clearInterval(timer)
+	}, [running, workflowKey, itemKey, query])
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 只在身份切换时复位
+	useEffect(() => {
+		setDetail(undefined)
+		setMissing(false)
+		setFailure(undefined)
+		setLoaded(false)
+	}, [workflowKey, itemKey])
+
+	return { detail, missing, failure, loaded, refresh: query }
+}
+
+export type { ProductionSnapshot }

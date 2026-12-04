@@ -93,7 +93,9 @@ test('M5 keyboard focus reveals row actions and candidate radios show a focus ri
 			}, workId)
 			const row = page.getByRole('listitem', { name: '潮汐' })
 			await expect(row).toBeVisible()
-			const runsButton = row.getByRole('button', { name: '运行记录' })
+			// 运行记录现在是深链（ButtonLink → <a>），行内操作按 DOM 序：
+			// 游玩 → 编辑 → 运行记录 → ⋯（已发布章节的全套操作）。
+			const runsButton = row.getByRole('link', { name: '运行记录' })
 			// 透明度在 .row-actions 容器上（子元素继承组透明，自身 computed 恒为 1）
 			const containerOpacity = async () =>
 				runsButton.evaluate(
@@ -116,12 +118,14 @@ test('M5 keyboard focus reveals row actions and candidate radios show a focus ri
 			expect(outline.style).toBe('solid')
 			expect(Number.parseFloat(outline.width)).toBeGreaterThanOrEqual(1.5)
 			expect(Number.parseFloat(outline.width)).toBeLessThanOrEqual(2.5)
-			// Tab 顺序在行内继续下去：运行记录 → 运行追踪（DOM 顺序即焦点顺序）
+			// Tab 顺序在行内继续下去：运行记录 → ⋯ 更多菜单
+			// （运行追踪已并入运行记录页，行内不再有第二个记录入口；
+			// DOM 顺序即焦点顺序，下一棒是行尾的更多菜单触发器）。
 			await page.keyboard.press('Tab')
-			const focused = await page.evaluate(
-				() => document.activeElement?.textContent,
+			const focusedLabel = await page.evaluate(
+				() => document.activeElement?.getAttribute('aria-label') ?? '',
 			)
-			expect(focused).toContain('运行追踪')
+			expect(focusedLabel).toContain('更多')
 		} finally {
 			await app.close()
 		}

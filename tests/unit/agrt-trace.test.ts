@@ -10,7 +10,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux'
-import { arr, compile, obj, str } from '@earendil-works/pi-schema'
+import { arr, obj, str } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
 	type AgentContext,
@@ -22,11 +22,8 @@ import {
 	agentRunStats,
 	listAgentRunStages,
 	listAgentRuns,
-	listRunsCommand,
 	readAgentRun,
-	readRunCommand,
 } from '../../packages/creator/src/agent/trace.js'
-import { commands } from '../../packages/creator/src/contract/index.js'
 import {
 	buildTextModel,
 	createTextStream,
@@ -352,7 +349,7 @@ describe('agent trace read model', () => {
 			expect(provider.state.callCount).toBe(1)
 			expect(calls).toBe(2)
 			// 写步骤的 journal 行（缓存命中的记账行）归在写步骤身份下。
-			const writeRuns = listRunsCommand(db, {
+			const writeRuns = listAgentRuns(db, {
 				workId: 'w1',
 				workflowId: writeWorkflowId,
 			}).runs
@@ -364,25 +361,16 @@ describe('agent trace read model', () => {
 				}),
 			)
 			// 审稿的 journal 行归在审稿步骤身份下——与写步骤互不混组。
-			const workflowRuns = listRunsCommand(db, {
+			const workflowRuns = listAgentRuns(db, {
 				workId: 'w1',
 				workflowId: reviewWorkflowId,
 			}).runs
 			expect(workflowRuns.length).toBeGreaterThanOrEqual(1)
 			const reviewRun = workflowRuns.find((run) => run.stage === 'review')
 			expect(reviewRun?.status).toBe('ok')
-			// IPC-09 接缝：agentTrace.chapterRecords 重建的审稿记录 runId 与
-			// run_step.step_id（= chapterRecord 事件载荷 runId 的唯一来源）
-			// 同值——journal 持久记录与实时事件按它对齐成同一张卡。
-			const { listChapterStepRecords } = await import(
-				'../../packages/creator/src/agent/trace.js'
-			)
-			const records = listChapterStepRecords(db, {
-				workId: 'w1',
-				chapterId: 'ch01',
-			})
-			const reviewRecord = records.find((record) => record.step === 'review')
-			expect(reviewRecord?.runId).toBe(reviewWorkflowId)
+			// 步骤身份贯通 journal：写／审稿各行挂在各自步骤的 workflow 下，
+			// workflow 投影（agent-workflows.test.ts）按它聚合成章节尝试。
+			expect(reviewRun?.workflowId).toBe(reviewWorkflowId)
 			const detail = readAgentRun(db, 'w1', reviewRun?.runId ?? '')
 			const events = detail?.events ?? []
 			const attempts = events.filter((event) => event.kind === 'model_attempt')
@@ -478,12 +466,11 @@ describe('agent trace read model', () => {
 					}),
 				)
 			}
-			const first = listRunsCommand(db, { workId: 'w1', page: 0, pageSize: 2 })
+			const first = listAgentRuns(db, { workId: 'w1', page: 0, pageSize: 2 })
 			expect(first.total).toBe(3)
 			expect(first.runs).toHaveLength(2)
 			expect(first.hasMore).toBe(true)
-			expect(first.stages).toEqual(['preview'])
-			const second = listRunsCommand(db, { workId: 'w1', page: 1, pageSize: 2 })
+			const second = listAgentRuns(db, { workId: 'w1', page: 1, pageSize: 2 })
 			expect(second.runs).toHaveLength(1)
 			expect(second.hasMore).toBe(false)
 			// Pages are disjoint.
@@ -532,58 +519,17 @@ describe('agent trace read model', () => {
 			const result = await runOnce(db, 'agrt-trace-full')
 			const full = readAgentRun(db, 'w1', result.runId, { detail: 'full' })
 			expect(full?.result).toEqual({ summary: '摘要', evidence: [] })
-			// The command facade shapes the contract union.
-			const found = readRunCommand(db, {
-				workId: 'w1',
-				runId: result.runId,
-				detail: 'full',
-			})
-			expect(found.found).toBe(true)
-			if (found.found) {
-				expect(found.result).toEqual({ summary: '摘要', evidence: [] })
-			}
-			const missing = readRunCommand(db, {
-				workId: 'w1',
-				runId: 'does-not-exist',
-			})
-			expect(missing.found).toBe(false)
+			expect(readAgentRun(db, 'w1', 'does-not-exist')).toBeUndefined()
 		} finally {
 			db.close()
 		}
 	})
 
-	it('passes the command output schema validation both for the list and the detail', async () => {
+	it('derives stats purely from the event stream', async () => {
 		const db = openDb(directory)
 		try {
 			seedWork(db)
 			const result = await runOnce(db, 'agrt-trace-schema')
-			const listOut = compile(commands['agentTrace.runs'].output)
-			const list = listRunsCommand(db, { workId: 'w1' })
-			if (!listOut.check(list)) {
-				expect.unreachable(
-					'agentTrace.runs output fails its own contract schema',
-				)
-			}
-			const detailOut = compile(commands['agentTrace.run'].output)
-			for (const detail of ['summary', 'full'] as const) {
-				const one = readRunCommand(db, {
-					workId: 'w1',
-					runId: result.runId,
-					detail,
-				})
-				if (!detailOut.check(one)) {
-					expect.unreachable(
-						`agentTrace.run ${detail} output fails its contract schema`,
-					)
-				}
-			}
-			const missing = readRunCommand(db, { workId: 'w1', runId: 'nope' })
-			if (!detailOut.check(missing)) {
-				expect.unreachable(
-					'agentTrace.run not-found output fails its contract schema',
-				)
-			}
-			// Stats derive purely from the event stream.
 			const stats = agentRunStats(db, result.runId)
 			expect(stats.turns).toBeGreaterThanOrEqual(1)
 		} finally {

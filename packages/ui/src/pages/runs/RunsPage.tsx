@@ -1,0 +1,332 @@
+import { ArrowLeft, Clapperboard, TriangleAlert } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
+import {
+	ButtonLink,
+	Drawer,
+	EmptyState,
+	ErrorNotice,
+	LoadingState,
+	Page,
+	useToast,
+} from '../../components'
+import { formatVolumeLabel } from '../../format/chapter'
+import { formatErrorText, humanizeError } from '../../format/errors'
+import { scoped } from '../../i18n'
+import { workRoute } from '../../routes/production'
+import type { ShellOutletContext } from '../../shell/AppShell'
+import { chapterTitle, useWorkProduction } from '../work/WorkProduction'
+import { ExecutionActions } from './ExecutionActions'
+import { ItemInspector } from './ItemInspector'
+import styles from './Runs.module.css'
+import { FlowChip } from './StatusMark'
+import { itemSubtitle, itemTitle, workflowTitle } from './titles'
+import { formatDurationMs, formatTime, formatTokens } from './traceText'
+import {
+	useItemDetail,
+	useWorkflowDetail,
+	useWorkflowList,
+} from './useWorkflows'
+import { WorkflowListView } from './WorkflowList'
+import { WorkflowSteps } from './WorkflowSteps'
+
+const t = scoped('runs')
+
+/**
+ * 运行记录页：一屏一个焦点的两个视图。
+ * 视图 A（无 run 参数）：执行列表——筛选工具行 + 按天分组的行卡。
+ * 视图 B（?run=<key>，可选 &item=）：单次执行——头行主操作 + ⋯ 菜单、
+ * 一行 meta、纵向可折叠步骤；点条目弹出右侧抽屉（item 在 URL，Esc 收起）。
+ * ?chapter=<id> 不带 run 时重定向到该章最近一次执行。
+ */
+export function RunsPage() {
+	const [params, setParams] = useSearchParams()
+	const { snapshot, project, actionError } = useWorkProduction()
+	const shell = useOutletContext<ShellOutletContext | undefined>()
+	const toast = useToast()
+	const { workId } = snapshot
+
+	const runParam = params.get('run')
+	const itemParam = params.get('item')
+	const chapterParam = params.get('chapter')
+	const [kindFilter, setKindFilter] = useState('')
+	const [statusFilter, setStatusFilter] = useState('')
+
+	const list = useWorkflowList({
+		workId,
+		kind: (kindFilter || undefined) as
+			| 'preparation'
+			| 'chapter'
+			| 'agent'
+			| 'redraw'
+			| undefined,
+		status: (statusFilter || undefined) as 'running' | 'attention' | undefined,
+	})
+
+	// 章节列表：序数与标题取自制作快照（与制作页同一份事实）。
+	const chapters = useMemo(
+		() =>
+			snapshot.chapters.map((chapter) => ({
+				chapterId: chapter.chapterId,
+				title: chapterTitle(snapshot, chapter.chapterId),
+			})),
+		[snapshot],
+	)
+
+	const titleFor = useCallback(
+		(workflow: (typeof list.workflows)[number]) =>
+			workflowTitle(workflow, chapters),
+		[chapters],
+	)
+
+	// ?chapter=<id>（无 run）：重定向到该章最近一次执行——列表运行中的
+	// 在前、新的在前，第一个 chapter 匹配即最新。
+	const chapterLatest = useMemo(() => {
+		if (runParam || !chapterParam) return null
+		if (!list.loaded) return undefined
+		return (
+			list.workflows.find(
+				(workflow) =>
+					workflow.kind === 'chapter' &&
+					workflow.subject.chapterId === chapterParam,
+			)?.workflowKey ?? null
+		)
+	}, [runParam, chapterParam, list.loaded, list.workflows])
+
+	useEffect(() => {
+		if (!chapterLatest) return
+		setParams(
+			(current) => {
+				const next = new URLSearchParams(current)
+				next.set('run', chapterLatest)
+				next.delete('chapter')
+				return next
+			},
+			{ replace: true },
+		)
+	}, [chapterLatest, setParams])
+
+	const selectWorkflow = useCallback(
+		(workflowKey: string) => {
+			setParams((current) => {
+				const next = new URLSearchParams(current)
+				next.set('run', workflowKey)
+				next.delete('chapter')
+				next.delete('item')
+				return next
+			})
+		},
+		[setParams],
+	)
+
+	const selectItem = useCallback(
+		(itemKey: string | null) => {
+			setParams((current) => {
+				const next = new URLSearchParams(current)
+				if (itemKey) next.set('item', itemKey)
+				else next.delete('item')
+				return next
+			})
+		},
+		[setParams],
+	)
+
+	const detailState = useWorkflowDetail(workId, runParam)
+	const detail = detailState.detail
+
+	// 条目标题/副行：全部步骤合在一张表（标题只依赖条目自身，与展开状态无关）。
+	const itemLabels = useMemo(() => {
+		const map = new Map<string, string>()
+		if (!detail) return map
+		for (const step of detail.steps)
+			for (const item of step.items)
+				map.set(item.itemKey, itemTitle(item, chapters))
+		return map
+	}, [detail, chapters])
+
+	// 副行：造型描述等长文本（仅视觉素材有），muted 单行省略渲染。
+	const itemSubtitles = useMemo(() => {
+		const map = new Map<string, string>()
+		if (!detail) return map
+		for (const step of detail.steps)
+			for (const item of step.items) {
+				const subtitle = itemSubtitle(item)
+				if (subtitle) map.set(item.itemKey, subtitle)
+			}
+		return map
+	}, [detail])
+
+	const itemState = useItemDetail(workId, runParam, itemParam)
+
+	const refreshAll = useCallback(() => {
+		list.refresh()
+		detailState.refresh()
+		itemState.refresh()
+	}, [list, detailState, itemState])
+
+	const openAgent = useCallback(
+		(sessionId: string) => {
+			shell?.openAgent(sessionId)
+		},
+		[shell],
+	)
+
+	// 动作失败与制作页同一通道：humanizeError 后的 toast，
+	// 抽屉内的条目级错误另有内联 ErrorNotice。
+	useEffect(() => {
+		if (!actionError) return
+		const failure = humanizeError(actionError.error)
+		toast(formatErrorText(failure), TriangleAlert)
+	}, [actionError, toast])
+
+	const eyebrow =
+		project &&
+		t('{{series}} · {{volume}}', {
+			series: project.seriesTitle,
+			volume: formatVolumeLabel({ index: project.volumeIndex }),
+		})
+
+	// —— 视图 A：执行列表 ——
+	if (!runParam) {
+		// chapter 重定向等待列表首读期间不闪列表/空态。
+		const redirecting = chapterParam !== null && chapterLatest === undefined
+		return (
+			<Page
+				width="list"
+				eyebrow={eyebrow}
+				title={t('运行记录')}
+				actions={
+					<ButtonLink
+						variant="ghost"
+						icon={ArrowLeft}
+						to={workRoute('production', workId)}
+					>
+						{t('返回制作')}
+					</ButtonLink>
+				}
+			>
+				{redirecting ? (
+					<LoadingState text={t('正在读取运行记录…')} />
+				) : (
+					<WorkflowListView
+						state={list}
+						titleFor={titleFor}
+						kindFilter={kindFilter}
+						statusFilter={statusFilter}
+						onKindFilter={setKindFilter}
+						onStatusFilter={setStatusFilter}
+						onSelect={selectWorkflow}
+					/>
+				)}
+			</Page>
+		)
+	}
+
+	// —— 视图 B：单次执行 ——
+	const duration = detail ? formatDurationMs(detail.summary.activeMs) : ''
+	const itemDrawerTitle =
+		(itemParam && itemLabels.get(itemParam)) ||
+		(itemState.detail && itemTitle(itemState.detail.item, chapters)) ||
+		t('条目详情')
+
+	return (
+		<Page
+			width="list"
+			eyebrow={
+				<Link className={styles.backLink} to={workRoute('runs', workId)}>
+					{t('← 运行记录')}
+				</Link>
+			}
+			title={detail ? titleFor(detail.summary) : t('运行记录')}
+			actions={
+				<div className={styles.executionActions}>
+					{detail ? (
+						<ExecutionActions
+							workflow={detail.summary}
+							snapshot={snapshot}
+							onOpenAgent={openAgent}
+						/>
+					) : null}
+				</div>
+			}
+		>
+			{detailState.missing ? (
+				<div className={`${styles.panel} ${styles.emptyCenter}`}>
+					<ErrorNotice message={t('这次执行的记录已经不存在。')} />
+				</div>
+			) : detailState.failure && !detail ? (
+				<div className={`${styles.panel} ${styles.emptyCenter}`}>
+					<ErrorNotice
+						message={t('无法读取执行详情，请重试。')}
+						detail={detailState.failure.detail ?? detailState.failure.message}
+						onRetry={detailState.refresh}
+					/>
+				</div>
+			) : !detail ? (
+				<LoadingState text={t('正在读取执行详情…')} />
+			) : (
+				<>
+					<div className={styles.executionMeta}>
+						<FlowChip status={detail.summary.status} />
+						<time dateTime={new Date(detail.summary.startedAt).toISOString()}>
+							{t('开始于 {{time}}', {
+								time: formatTime(detail.summary.startedAt),
+							})}
+						</time>
+						{duration ? (
+							<span>{t('用时 {{duration}}', { duration })}</span>
+						) : null}
+						{detail.summary.usage ? (
+							<span>
+								{t('输入 {{input}} · 输出 {{output}}', {
+									input: formatTokens(detail.summary.usage.input),
+									output: formatTokens(detail.summary.usage.output),
+								})}
+							</span>
+						) : null}
+						{detail.summary.images > 0 ? (
+							<span>
+								{t('{{count}} 张图', { count: detail.summary.images })}
+							</span>
+						) : null}
+					</div>
+					{detail.steps.length === 0 ? (
+						<div className={`${styles.panel} ${styles.emptyCenter}`}>
+							<EmptyState
+								icon={Clapperboard}
+								title={t('还没有步骤')}
+								text={t('这次执行还没有产生步骤记录。')}
+							/>
+						</div>
+					) : (
+						<WorkflowSteps
+							steps={detail.steps}
+							identity={detail.summary.workflowKey}
+							labels={itemLabels}
+							subtitles={itemSubtitles}
+							onSelectItem={(itemKey) => selectItem(itemKey)}
+						/>
+					)}
+				</>
+			)}
+			<Drawer
+				open={itemParam !== null}
+				title={itemDrawerTitle}
+				width={560}
+				onClose={() => selectItem(null)}
+			>
+				{itemParam ? (
+					<ItemInspector
+						workId={workId}
+						detail={itemState.detail}
+						missing={itemState.missing}
+						failure={itemState.failure}
+						loaded={itemState.loaded}
+						onActionDone={refreshAll}
+						openAgent={openAgent}
+					/>
+				) : null}
+			</Drawer>
+		</Page>
+	)
+}

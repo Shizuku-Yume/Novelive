@@ -108,6 +108,7 @@ function NavItem({
 	end,
 	icon: Icon,
 	disabledReason,
+	activeWhen,
 	children,
 }: {
 	to: string
@@ -115,8 +116,12 @@ function NavItem({
 	icon: LucideIcon
 	/** 给原因即禁用：不渲染链接，tooltip 说清为什么点不了（NAV-1）。 */
 	disabledReason?: string
+	/** 额外的激活路径（/work/:id/runs 深链也点亮「制作」）。 */
+	activeWhen?: string
 	children: ReactNode
 }) {
+	// 钩子必须无条件先于一切提前返回：禁用态下不渲染链接，代价是一次无命中匹配。
+	const extraActive = useMatch(activeWhen ?? '/never-match-0000')
 	if (disabledReason)
 		return (
 			<span
@@ -139,7 +144,7 @@ function NavItem({
 			{({ isActive }) => (
 				<span
 					className={`nl-nav-item ${styles.navBody}`}
-					data-active={isActive ? 'true' : 'false'}
+					data-active={isActive || extraActive ? 'true' : 'false'}
 				>
 					<Icon aria-hidden="true" size={18} strokeWidth={1.8} />
 					<span>{children}</span>
@@ -157,7 +162,7 @@ export interface SettingsHost {
 
 export interface ShellOutletContext extends SettingsHost {
 	agentOpen: boolean
-	openAgent(): void
+	openAgent(sessionId?: string): void
 	closeAgent(): void
 	setAgentPosition(position: CommandInput<'chat.send'>['position']): void
 	/** 共享书库（CON-1）：全应用唯一一份 library.list 数据，事件驱动保持实时。 */
@@ -284,6 +289,10 @@ export function AppShell() {
 	const isProject = Boolean(workId && showWork && !isImportedPackage)
 	const [agentOpen, setAgentOpen] = useState(false)
 	const [agentFull, setAgentFull] = useState(false)
+	// 待切到的会话：运行记录页「打开对话」等深链入口请求一次，
+	// 面板消费后清空（不是常驻状态——同一会话重复打开也要能再触发）。
+	const [agentSessionRequest, setAgentSessionRequest] = useState<string>()
+
 	const [agentPosition, setAgentPosition] =
 		useState<CommandInput<'chat.send'>['position']>()
 	const [pendingTheme, setPendingTheme] = useState<ThemeMode>()
@@ -423,9 +432,14 @@ export function AppShell() {
 		setAgentOpen(false)
 		setAgentFull(false)
 	}, [])
-	const openAgent = useCallback(() => {
-		if (showAgent) setAgentOpen(true)
-	}, [showAgent])
+	const openAgent = useCallback(
+		(sessionId?: string) => {
+			if (!showAgent) return
+			if (sessionId) setAgentSessionRequest(sessionId)
+			setAgentOpen(true)
+		},
+		[showAgent],
+	)
 	// 全局拖放守卫（IMP-5）：浏览器/Electron 默认把窗口内松开的文件当导航
 	// 处理——整个会话被替换掉，向导状态全丢。除了显式声明拖放目标的组件
 	// （它们自己已经 preventDefault），窗口任何位置的 dragover/drop 都拦下。
@@ -666,6 +680,9 @@ export function AppShell() {
 											end
 											to={workRoute(route, workId)}
 											icon={icon}
+											activeWhen={
+												route === 'production' ? '/work/:id/runs' : undefined
+											}
 											disabledReason={workNavDisabledReason(
 												route,
 												work,
@@ -800,6 +817,8 @@ export function AppShell() {
 						<AgentPanel
 							key={panelWorkId}
 							workId={panelWorkId}
+							sessionRequest={agentSessionRequest}
+							onSessionRequestConsumed={() => setAgentSessionRequest(undefined)}
 							position={agentPosition}
 							positionLive={
 								agentPosition === undefined

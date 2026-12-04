@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 15
+export const projectDatabaseVersion = 16
 
 const checkpointTables = (stages: string) =>
 	[
@@ -272,6 +272,17 @@ const schema = `
 		updated_at INTEGER NOT NULL,
 		stages TEXT CHECK (stages IS NULL OR json_valid(stages))
 	) STRICT;
+	CREATE TABLE trace_image (
+		work_id TEXT NOT NULL,
+		scope_key TEXT NOT NULL,
+		asset_id TEXT,
+		round INTEGER NOT NULL,
+		idx INTEGER NOT NULL,
+		cache_path TEXT NOT NULL,
+		at INTEGER NOT NULL,
+		PRIMARY KEY (work_id, scope_key)
+	) STRICT;
+	CREATE INDEX trace_image_work_asset ON trace_image(work_id, asset_id, at);
 	${resynthesisJobs};
 	${productionCheckpointSchema.join(';\n')};
 `
@@ -522,6 +533,28 @@ const migrations: readonly Migration[] = [
 			'CREATE INDEX pending_action_work ON pending_action(work_id, kind)',
 		],
 	},
+	{
+		// Every round candidate a painter renders, keyed by its audit scope key
+		// (`audit:<unit>:<round>:<index>`): the run-history page joins them to
+		// the audit run of the same scope key. The webp thumbnail lives in the
+		// content-addressed creator cache (`trace/<sha256>.webp`) and can be
+		// LRU-swept — the row stays truthful about the round existing, the
+		// reader reports a null path when the file is gone.
+		version: 16,
+		statements: [
+			`CREATE TABLE trace_image (
+				work_id TEXT NOT NULL,
+				scope_key TEXT NOT NULL,
+				asset_id TEXT,
+				round INTEGER NOT NULL,
+				idx INTEGER NOT NULL,
+				cache_path TEXT NOT NULL,
+				at INTEGER NOT NULL,
+				PRIMARY KEY (work_id, scope_key)
+			) STRICT`,
+			'CREATE INDEX trace_image_work_asset ON trace_image(work_id, asset_id, at)',
+		],
+	},
 ]
 
 export function openProjectDatabase(path: string, create: boolean) {
@@ -648,6 +681,32 @@ export function openProjectDatabase(path: string, create: boolean) {
 							const exists = db
 								.prepare(
 									"SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_action_work'",
+								)
+								.get()
+							if (exists) continue
+						}
+						if (
+							migration.version === 16 &&
+							statement.startsWith('CREATE TABLE trace_image')
+						) {
+							// Same drift guard as v13–v15: a database created fresh at
+							// v16 carries trace_image from birth; one that was rolled
+							// back in user_version only must not die on the duplicate
+							// CREATE.
+							const exists = db
+								.prepare(
+									"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trace_image'",
+								)
+								.get()
+							if (exists) continue
+						}
+						if (
+							migration.version === 16 &&
+							statement.startsWith('CREATE INDEX trace_image_work_asset')
+						) {
+							const exists = db
+								.prepare(
+									"SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'trace_image_work_asset'",
 								)
 								.get()
 							if (exists) continue

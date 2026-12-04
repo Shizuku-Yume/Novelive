@@ -8,6 +8,7 @@ import { formatScene, parseScript, type Scene } from '@novelive/format/script'
 import { actionNames } from '../../../../format/src/script/grammar'
 import type { AgentEvent } from '../../agent/index.js'
 import { pool } from '../../agent/index.js'
+import { withAgentWorkflow } from '../../agent/trace-context.js'
 import type { CommitApproval } from '../../chat/tools'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type {
@@ -243,6 +244,19 @@ export class CreativeRevisions {
 	async regenerateImage(
 		input: CommandInput<'editor.regenerateImage'>,
 		signal = new AbortController().signal,
+		commitApproval?: CommitApproval,
+	): Promise<CommandOutput<'editor.regenerateImage'>> {
+		// One regeneration request is one workflow execution in the run
+		// history: every candidate draw of the batch shares this workflow id
+		// through the journal, however many `count` the creator asked for.
+		return withAgentWorkflow(() =>
+			this.regenerateImageRuns(input, signal, commitApproval),
+		)
+	}
+
+	private async regenerateImageRuns(
+		input: CommandInput<'editor.regenerateImage'>,
+		signal: AbortSignal,
 		commitApproval?: CommitApproval,
 	): Promise<CommandOutput<'editor.regenerateImage'>> {
 		await withResourceLock(this.project, `asset:${input.assetId}`, () =>

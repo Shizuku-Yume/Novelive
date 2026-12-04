@@ -1,0 +1,210 @@
+import {
+	Bot,
+	ChevronRight,
+	Clapperboard,
+	Clock,
+	Image as ImageIcon,
+	Sparkles,
+} from 'lucide-react'
+import {
+	Button,
+	CompactSelect,
+	EmptyState,
+	ErrorNotice,
+	LoadingState,
+} from '../../components'
+import { i18n, msg, scoped } from '../../i18n'
+import styles from './Runs.module.css'
+import { FlowChip } from './StatusMark'
+import { formatDurationMs, formatRelativeTime } from './traceText'
+import type { WorkflowListState, WorkflowSummary } from './useWorkflows'
+
+const t = scoped('runs')
+
+const kindIcon = {
+	preparation: Sparkles,
+	chapter: Clapperboard,
+	agent: Bot,
+	redraw: ImageIcon,
+} as const
+
+export const kindFilterName = {
+	preparation: msg('准备'),
+	chapter: msg('章节'),
+	agent: msg('Agent'),
+	redraw: msg('重绘'),
+} as const
+
+/**
+ * 执行行：与制作页章节行同一形态——类型图标 + 标题 + muted 内联元信息
+ * （相对时间 · 用时）+ 右侧状态 Chip，整行是进视图 B 的按钮。
+ */
+function WorkflowRow({
+	workflow,
+	title,
+	onSelect,
+}: {
+	workflow: WorkflowSummary
+	title: string
+	onSelect(): void
+}) {
+	const Icon = kindIcon[workflow.kind]
+	const duration = formatDurationMs(workflow.activeMs)
+	return (
+		<button type="button" className={styles.runRow} onClick={onSelect}>
+			<span className={styles.kindIcon}>
+				<Icon aria-hidden="true" size={16} strokeWidth={1.8} />
+			</span>
+			<span className={styles.runLabel}>
+				<span className={styles.runTitle}>{title}</span>
+				<span className={styles.runMeta}>
+					<time dateTime={new Date(workflow.startedAt).toISOString()}>
+						{formatRelativeTime(workflow.startedAt)}
+					</time>
+					{duration ? ` · ${t('用时 {{duration}}', { duration })}` : null}
+				</span>
+			</span>
+			<FlowChip status={workflow.status} />
+			<ChevronRight
+				className={styles.runChevron}
+				aria-hidden="true"
+				size={16}
+				strokeWidth={1.8}
+			/>
+		</button>
+	)
+}
+
+/** 日期分组：今天 / 昨天 / 本地化的绝对日期。 */
+function dayLabel(at: number, now: number): string {
+	const day = new Date(at)
+	const today = new Date(now)
+	const startOf = (date: Date) =>
+		new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+	const diff = startOf(today) - startOf(day)
+	if (diff <= 0) return t('今天')
+	if (diff === 86400000) return t('昨天')
+	return new Intl.DateTimeFormat(i18n.language, {
+		dateStyle: 'medium',
+	}).format(day)
+}
+
+type Group = { label: string; workflows: WorkflowSummary[] }
+
+export function groupByDay(workflows: readonly WorkflowSummary[]): Group[] {
+	const groups: Group[] = []
+	const now = Date.now()
+	for (const workflow of workflows) {
+		const label = dayLabel(workflow.startedAt, now)
+		const last = groups[groups.length - 1]
+		if (last && last.label === label) last.workflows.push(workflow)
+		else groups.push({ label, workflows: [workflow] })
+	}
+	return groups
+}
+
+/**
+ * 视图 A 主体：筛选工具行 + 按天分组的执行卡（一组一张卡，行同章节行）。
+ * 首读未完成时不闪空态。
+ */
+export function WorkflowListView({
+	state,
+	titleFor,
+	kindFilter,
+	statusFilter,
+	onKindFilter,
+	onStatusFilter,
+	onSelect,
+}: {
+	state: WorkflowListState
+	titleFor(workflow: WorkflowSummary): string
+	kindFilter: string
+	statusFilter: string
+	onKindFilter(value: string): void
+	onStatusFilter(value: string): void
+	onSelect(workflowKey: string): void
+}) {
+	const { workflows, cursor, loaded, failure, loadingMore, loadMore } = state
+
+	if (!loaded && workflows.length === 0)
+		return <LoadingState text={t('正在读取运行记录…')} />
+	if (failure && workflows.length === 0)
+		return (
+			<ErrorNotice
+				message={t('无法读取运行记录，请重试。')}
+				detail={failure.detail ?? failure.message}
+				onRetry={state.refresh}
+			/>
+		)
+
+	const groups = groupByDay(workflows)
+
+	return (
+		<div className={styles.flow}>
+			<div className={styles.filterBar}>
+				<CompactSelect
+					value={kindFilter}
+					onChange={onKindFilter}
+					options={[
+						{ value: '', label: t('全部类型') },
+						{ value: 'preparation', label: t(kindFilterName.preparation) },
+						{ value: 'chapter', label: t(kindFilterName.chapter) },
+						{ value: 'agent', label: t(kindFilterName.agent) },
+						{ value: 'redraw', label: t(kindFilterName.redraw) },
+					]}
+					aria-label={t('类型')}
+				/>
+				<CompactSelect
+					value={statusFilter}
+					onChange={onStatusFilter}
+					options={[
+						{ value: '', label: t('全部状态') },
+						{ value: 'running', label: t('进行中') },
+						{ value: 'attention', label: t('需要处理') },
+					]}
+					aria-label={t('状态')}
+				/>
+			</div>
+			{workflows.length === 0 ? (
+				<EmptyState
+					icon={Clock}
+					title={t('还没有运行记录')}
+					text={t('制作开始后，每一次工作流执行会显示在这里。')}
+				/>
+			) : (
+				groups.map((group) => (
+					<section key={group.label} aria-label={group.label}>
+						<h2 className={`label-caps label-caps-zh ${styles.sectionLabel}`}>
+							{group.label}
+						</h2>
+						<div className={styles.panel}>
+							<ul className={styles.rows}>
+								{group.workflows.map((workflow) => (
+									<li key={workflow.workflowKey}>
+										<WorkflowRow
+											workflow={workflow}
+											title={titleFor(workflow)}
+											onSelect={() => onSelect(workflow.workflowKey)}
+										/>
+									</li>
+								))}
+							</ul>
+						</div>
+					</section>
+				))
+			)}
+			{cursor ? (
+				<div className={styles.loadMore}>
+					<Button
+						variant="ghost"
+						size="sm"
+						loading={loadingMore}
+						onClick={loadMore}
+					>
+						{t('加载更多')}
+					</Button>
+				</div>
+			) : null}
+		</div>
+	)
+}

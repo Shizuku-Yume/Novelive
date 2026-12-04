@@ -1,0 +1,816 @@
+/* 运行记录页：视图 A 执行列表 / 视图 B 单次执行（纵向步骤 + 条目抽屉）。
+   与制作页同一套面板语言：玻璃卡片、52px 行、label-caps 分节标签。 */
+
+.flow {
+	display: grid;
+	gap: var(--space-4);
+	margin-top: var(--space-6);
+}
+
+.flow > * {
+	margin-block: 0;
+}
+
+.flow .sectionLabel {
+	margin: var(--space-3) 0 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+}
+
+.panel {
+	min-width: 0;
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-xl);
+	background: var(--panel-70);
+	box-shadow: var(--shadow-glass);
+	backdrop-filter: blur(16px);
+}
+
+.rows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.rows > li + li {
+	border-top: 1px solid var(--divider);
+}
+
+/* 视图 B 眉行返回链接：继承眉行小字样式，悬停提亮 */
+.backLink {
+	color: inherit;
+	text-decoration: none;
+}
+
+.backLink:hover {
+	color: var(--color-on-surface-variant);
+}
+
+/* —— 视图 A：工具行与执行行 —— */
+
+.filterBar {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.runRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: 52px;
+	padding: var(--space-2) var(--space-4);
+	border: none;
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	color: inherit;
+	text-align: start;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.runRow:hover {
+	background: var(--white-50);
+}
+
+.kindIcon {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-on-surface-variant);
+}
+
+.runLabel {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+}
+
+.runTitle {
+	overflow: hidden;
+	font-size: var(--text-14);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.runMeta {
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.runChevron {
+	flex-shrink: 0;
+	color: var(--color-outline);
+}
+
+.loadMore {
+	display: flex;
+	justify-content: center;
+}
+
+/* —— 状态 Chip（执行 / 步骤 / 条目共用流状态词汇） —— */
+
+.flowChip {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-px-5);
+	padding: var(--space-px-3) var(--space-2);
+	border-radius: var(--radius-sm);
+	font-size: var(--text-11);
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	line-height: 1.35;
+	white-space: nowrap;
+}
+
+.flowChip[data-tone="done"] {
+	background: var(--color-success-container);
+	color: var(--color-success);
+}
+
+.flowChip[data-tone="running"] {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.flowChip[data-tone="attention"] {
+	background: var(--color-error-container);
+	color: var(--color-on-error-container);
+}
+
+.flowChip[data-tone="stopped"],
+.flowChip[data-tone="waiting"] {
+	background: var(--color-surface-container-high);
+	color: var(--color-outline);
+}
+
+/* —— 视图 B：执行头 —— */
+
+.executionMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+	margin-top: calc(0px - var(--space-3));
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-variant-numeric: tabular-nums;
+}
+
+.executionActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--space-2) var(--space-3);
+}
+
+/* —— 视图 B：纵向步骤 —— */
+
+.stepRows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.stepRows > li + li {
+	border-top: 1px solid var(--divider);
+}
+
+.stepRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: 52px;
+	padding: var(--space-2) var(--space-5);
+	border: none;
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	color: inherit;
+	text-align: start;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.stepRow:hover {
+	background: var(--white-50);
+}
+
+.stepGlyph {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+}
+
+.stepGlyph[data-tone="done"] {
+	color: var(--color-success);
+}
+
+.stepGlyph[data-tone="running"] {
+	color: var(--color-primary);
+}
+
+.stepGlyph[data-tone="attention"] {
+	color: var(--color-error);
+}
+
+.stepGlyph[data-tone="stopped"] {
+	color: var(--color-outline);
+}
+
+.stepGlyph[data-tone="waiting"] {
+	color: var(--color-outline);
+	opacity: 0.55;
+}
+
+.stepName {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font-size: var(--text-14);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.stepRow[data-status="waiting"] .stepName {
+	color: var(--color-on-surface-variant);
+}
+
+.stepMeta {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.stepChevron {
+	flex-shrink: 0;
+	color: var(--color-outline);
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.stepChevron[data-open="true"] {
+	transform: rotate(180deg);
+}
+
+/* 展开的条目区缩进到步骤名的起始位置（状态字形 + 行内间距之后） */
+.stepBody {
+	padding: 0 var(--space-5) var(--space-4) calc(var(--space-5) + var(--space-6));
+}
+
+/* —— 视觉步骤：缩略图网格 —— */
+
+.thumbGrid {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: var(--space-3);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.thumbCard {
+	display: block;
+	width: 100%;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-md);
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	color: inherit;
+	text-align: start;
+}
+
+.thumbCard:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.thumbFrame {
+	position: relative;
+	display: block;
+	width: 100%;
+	overflow: hidden;
+	border-radius: var(--radius-md);
+	aspect-ratio: 3 / 4;
+	background: var(--color-surface-container-high);
+}
+
+.thumbImage {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.thumbEmpty {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.thumbBadge {
+	position: absolute;
+	top: var(--space-2);
+	inset-inline-start: var(--space-2);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--space-5);
+	height: var(--space-5);
+	border-radius: var(--radius-full);
+	background: var(--veil-90);
+	backdrop-filter: blur(8px);
+}
+
+.thumbBadge[data-tone="running"] {
+	color: var(--color-primary);
+}
+
+.thumbBadge[data-tone="attention"] {
+	color: var(--color-error);
+}
+
+.thumbBadge[data-tone="stopped"] {
+	color: var(--color-outline);
+}
+
+.thumbBody {
+	display: grid;
+	gap: var(--space-px-2);
+	padding: var(--space-1) var(--space-px-2) 0;
+}
+
+.thumbLabel {
+	overflow: hidden;
+	font-size: var(--text-13);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.thumbSubtitle {
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* —— 文本步骤：行 —— */
+
+.itemRows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.itemRows > li + li {
+	border-top: 1px solid var(--divider);
+}
+
+.itemRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: 52px;
+	padding: var(--space-2) 0;
+	border: none;
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	color: inherit;
+	text-align: start;
+	border-radius: var(--radius-md);
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.itemRow:hover {
+	background: var(--white-50);
+}
+
+.itemRowLabel {
+	display: grid;
+	flex-shrink: 0;
+	min-width: 0;
+	max-width: 45%;
+}
+
+.itemRowTitle {
+	overflow: hidden;
+	font-size: var(--text-14);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.itemRowExcerpt {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	text-align: end;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.itemRowMeta {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* —— 条目抽屉 —— */
+
+.drawerBody {
+	display: grid;
+	gap: var(--space-4);
+}
+
+.drawerMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-variant-numeric: tabular-nums;
+}
+
+.drawerActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+}
+
+/* ⋯ 触发器：与 IconButton 同一形态（圆底、悬停提亮） */
+.dropdownIcon {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	border-radius: var(--radius-full);
+	color: var(--color-on-surface-variant);
+}
+
+.reusedTag {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+/* 绘制条目的当前结果：大图先行，点击进灯箱 */
+.currentImage {
+	display: block;
+	width: 100%;
+	padding: 0;
+	overflow: hidden;
+	border: none;
+	border-radius: var(--radius-lg);
+	background: var(--color-surface-container-low);
+	cursor: zoom-in;
+}
+
+.currentImage img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.sourceImage {
+	width: 100%;
+	border-radius: var(--radius-lg);
+}
+
+/* —— 尝试记录 —— */
+
+.attemptList {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.attemptList > li + li {
+	border-top: 1px solid var(--divider);
+}
+
+.attemptHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+	width: 100%;
+	min-height: 52px;
+	padding: var(--space-2) 0;
+	border: none;
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	color: inherit;
+	text-align: start;
+	border-radius: var(--radius-md);
+}
+
+.attemptHead:hover {
+	background: var(--white-50);
+}
+
+.attemptTitle {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font-size: var(--text-14);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.attemptMeta {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.attemptBody {
+	display: grid;
+	gap: var(--space-3);
+	padding: 0 0 var(--space-4);
+}
+
+.attemptError {
+	margin: 0;
+	color: var(--color-on-error-container);
+	font-size: var(--text-13);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.attemptStats {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+}
+
+/* 绘制提示词的标注段落：主题 / 姿态 / 镜头 各成一段 */
+.promptFacts {
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+}
+
+.promptFact {
+	display: grid;
+	gap: var(--space-px-2);
+}
+
+.promptFact dt {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+}
+
+.promptFact dd {
+	margin: 0;
+	font-size: var(--text-13);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.roundImages {
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.roundImage {
+	display: block;
+	width: 100%;
+	padding: 0;
+	overflow: hidden;
+	border: none;
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	cursor: zoom-in;
+}
+
+.roundImage img {
+	display: block;
+	width: 100%;
+	aspect-ratio: 1;
+	object-fit: cover;
+}
+
+.roundImageEmpty {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	aspect-ratio: 1;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+/* 审核结论：徽标 + 失败检查 Chip + 分数条 + 反馈，不用灰盒子 */
+.auditView {
+	display: grid;
+	gap: var(--space-2);
+	font-size: var(--text-12);
+}
+
+.auditHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.verdictBadge {
+	padding: var(--space-px-2) var(--space-2);
+	border-radius: var(--radius-sm);
+	font-size: var(--text-10);
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.verdictBadge[data-tone="pass"] {
+	background: var(--color-success-container);
+	color: var(--color-success);
+}
+
+.verdictBadge[data-tone="reject"] {
+	background: var(--color-error-container);
+	color: var(--color-on-error-container);
+}
+
+.scoreRow {
+	display: grid;
+	grid-template-columns: 5.5em minmax(0, 12em) 2.5em;
+	align-items: center;
+	gap: var(--space-2);
+	font-size: var(--text-11);
+}
+
+.scoreLabel {
+	color: var(--color-on-surface-variant);
+	white-space: nowrap;
+}
+
+.scoreTrack {
+	height: var(--space-px-3);
+	overflow: hidden;
+	border-radius: var(--radius-full);
+	background: var(--color-surface-container-highest);
+}
+
+.scoreFill {
+	height: 100%;
+	border-radius: var(--radius-full);
+	background: var(--color-success);
+}
+
+.scoreFill[data-low="true"] {
+	background: var(--color-error);
+}
+
+.scoreValue {
+	font-variant-numeric: tabular-nums;
+	text-align: end;
+}
+
+.auditFeedback {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.checkChips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.checkChip {
+	padding: var(--space-px-2) var(--space-2);
+	border-radius: var(--radius-sm);
+	background: var(--color-error-container);
+	color: var(--color-on-error-container);
+	font-size: var(--text-10);
+	font-weight: 600;
+}
+
+/* 文本结果：剧本正文用正文字体、保留换行 */
+.scriptText {
+	margin: 0;
+	font: 400 var(--text-14) / 1.8 var(--font-body);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.muted {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.eventList {
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.eventRow {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-3);
+	min-width: 0;
+	font-size: var(--text-13);
+}
+
+.eventKind {
+	flex-shrink: 0;
+	min-width: 5.5em;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+}
+
+.eventText {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.mono {
+	font-family: var(--font-mono, monospace);
+	font-size: var(--text-11);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+/* 审稿问题：纯文本列表，不用灰底卡片 */
+.findingList {
+	display: grid;
+	gap: var(--space-1);
+	margin: 0;
+	padding-inline-start: var(--space-5);
+	font-size: var(--text-14);
+	line-height: 1.6;
+}
+
+.finding {
+	overflow-wrap: anywhere;
+}
+
+.emptyCenter {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: calc(var(--space-8) * 4);
+	padding: var(--space-6);
+}

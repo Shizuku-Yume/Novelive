@@ -46,6 +46,13 @@ export interface SourceSearchPage {
 	cursor?: string
 }
 
+export interface IndexedParagraph {
+	rowid: number
+	chapterId: string
+	paragraphId: string
+	text: string
+}
+
 export type SourceIndexParagraph = { id: string; text: string }
 
 const defaultLimit = 20
@@ -215,6 +222,49 @@ export class SourceIndex {
 				hits.add(`${row.chapterId}${row.paragraphId}`)
 		}
 		return hits.size
+	}
+
+	/**
+	 * Paragraphs of the given chapters matching any of `names` through one
+	 * OR-ed trigram query, with their rowid (document order inside a
+	 * chapter). Every name must reach three characters; the trigram index
+	 * folds latin case, so callers needing exact case filter the rows.
+	 */
+	paragraphsMatchingAny(
+		workId: string,
+		names: readonly string[],
+		chapterIds: readonly string[],
+	): IndexedParagraph[] {
+		if (!names.length || !chapterIds.length) return []
+		if (names.some((name) => name.length < trigramLength))
+			throw new Error('Trigram match needs names of three or more characters')
+		return this.database
+			.prepare(
+				`SELECT rowid, chapter_id AS chapterId, paragraph_id AS paragraphId, text
+				FROM source_paragraph
+				WHERE work_id = ? AND source_paragraph MATCH ?
+					AND chapter_id IN (${chapterIds.map(() => '?').join(',')})`,
+			)
+			.all(
+				workId,
+				names.map(escapeToken).join(' OR '),
+				...chapterIds,
+			) as unknown as IndexedParagraph[]
+	}
+
+	/** Every paragraph of the given chapters, with its rowid. */
+	paragraphs(
+		workId: string,
+		chapterIds: readonly string[],
+	): IndexedParagraph[] {
+		if (!chapterIds.length) return []
+		return this.database
+			.prepare(
+				`SELECT rowid, chapter_id AS chapterId, paragraph_id AS paragraphId, text
+				FROM source_paragraph
+				WHERE work_id = ? AND chapter_id IN (${chapterIds.map(() => '?').join(',')})`,
+			)
+			.all(workId, ...chapterIds) as unknown as IndexedParagraph[]
 	}
 
 	private matchingRows(

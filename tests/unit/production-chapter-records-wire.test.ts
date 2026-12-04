@@ -13,11 +13,11 @@ import { ref, seed } from '../fixtures/project-schema/seed'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 /**
- * IPC-09 wire-level regression: journal-backed chapter records must survive a
- * creator restart. The in-memory event buffer (`events.list`) evaporates when
- * the runtime dies; `agentTrace.chapterRecords` reads the persisted run
- * journal in project.db, so a brand-new runtime on the same data directory
- * still answers the write/review/stage history.
+ * Wire-level regression: the workflow projection must survive a full creator
+ * restart. The in-memory event buffer (`events.list`) evaporates when the
+ * runtime dies; `agentTrace.workflow` reads the persisted run journal in
+ * project.db, so a brand-new runtime on the same data directory still
+ * rebuilds the chapter attempt with its write/review history.
  */
 
 let directory: string
@@ -53,6 +53,7 @@ function seedJournalRun(row: {
 	runId: string
 	stage: string
 	scopeKey: string
+	workflowId?: string
 	status: 'ok' | 'partial' | 'escalated' | 'interrupted'
 	reason?: string
 	startedAt: number
@@ -66,10 +67,10 @@ function seedJournalRun(row: {
 	)
 	db.prepare(
 		`INSERT INTO agent_run
-			(run_id, work_id, stage, scope_key, chapter_id,
+			(run_id, work_id, stage, scope_key, chapter_id, workflow_id,
 			 prompt_id, prompt_version, role, model, api, input_hash,
 			 status, reason, started_at, ended_at)
-			VALUES (?, ?, ?, ?, ?, 'prompt.test', 1, 'writer', 'faux', 'faux', 'hash',
+			VALUES (?, ?, ?, ?, ?, ?, 'prompt.test', 1, 'writer', 'faux', 'faux', 'hash',
 				?, ?, ?, ?)`,
 	).run(
 		row.runId,
@@ -77,6 +78,7 @@ function seedJournalRun(row: {
 		row.stage,
 		row.scopeKey,
 		ref.chapterId,
+		row.workflowId ?? row.runId,
 		row.status,
 		row.reason ?? null,
 		row.startedAt,
@@ -84,13 +86,14 @@ function seedJournalRun(row: {
 	)
 }
 
-test('agentTrace.chapterRecords survives a full creator restart on the same project db', async () => {
+test('agentTrace.workflow survives a full creator restart on the same project db', async () => {
 	const first = await wireRuntime()
 	try {
 		seedJournalRun({
 			runId: 'r-write-before',
 			stage: 'write',
 			scopeKey: 'write:ch1:plan',
+			workflowId: 'wf-attempt-write',
 			status: 'ok',
 			startedAt: 1_000,
 			endedAt: 1_900,
@@ -99,18 +102,19 @@ test('agentTrace.chapterRecords survives a full creator restart on the same proj
 			runId: 'r-review-before',
 			stage: 'review',
 			scopeKey: 'review:fidelity:ch1:1',
+			workflowId: 'wf-attempt-write',
 			status: 'escalated',
 			reason: '审稿校验耗尽',
 			startedAt: 2_000,
 			endedAt: 2_800,
 		})
-		// Sanity: the first runtime already answers the records.
+		// Sanity: the first runtime already projects the chapter attempt.
 		const before = (await first.registry.run(
-			'agentTrace.chapterRecords',
-			{ workId: ref.workId, chapterId: ref.chapterId },
+			'agentTrace.workflow',
+			{ workId: ref.workId, workflowKey: 'chapter:ch1:wf-attempt-write' },
 			new AbortController().signal,
-		)) as CommandOutput<'agentTrace.chapterRecords'>
-		expect(before.records).toHaveLength(2)
+		)) as CommandOutput<'agentTrace.workflow'>
+		expect(before.found).toBe(true)
 	} finally {
 		await first.shutdown()
 	}
@@ -120,29 +124,19 @@ test('agentTrace.chapterRecords survives a full creator restart on the same proj
 	const second = await wireRuntime()
 	try {
 		const after = (await second.registry.run(
-			'agentTrace.chapterRecords',
-			{ workId: ref.workId, chapterId: ref.chapterId },
+			'agentTrace.workflow',
+			{ workId: ref.workId, workflowKey: 'chapter:ch1:wf-attempt-write' },
 			new AbortController().signal,
-		)) as CommandOutput<'agentTrace.chapterRecords'>
-		expect(after.records).toEqual([
-			{
-				step: 'write',
-				status: 'done',
-				runId: 'r-write-before',
-				seq: 1_000,
-				at: new Date(1_900).toISOString(),
-			},
-			{
-				step: 'review',
-				status: 'failed',
-				detail: '审稿校验耗尽',
-				runId: 'r-review-before',
-				seq: 2_000,
-				at: new Date(2_800).toISOString(),
-			},
-		])
+		)) as CommandOutput<'agentTrace.workflow'>
+		if (!after.found) throw new Error('chapter attempt lost across restart')
+		const write = after.steps.find((step) => step.id === 'write')
+		const review = after.steps.find((step) => step.id === 'review')
+		expect(write?.status).toBe('done')
+		expect(review?.status).toBe('attention')
+		expect(review?.items[0]?.excerpt).toBe('审稿校验耗尽')
+		expect(after.summary.subject.chapterId).toBe('ch1')
 		// The event buffer of the fresh runtime is empty for this work — proof
-		// the records above come from the journal, not from replayed events.
+		// the projection above comes from the journal, not from replayed events.
 		const events = (await second.registry.run(
 			'events.list',
 			{ scope: 'work', scopeId: ref.workId, afterSeq: 0 },
@@ -154,18 +148,15 @@ test('agentTrace.chapterRecords survives a full creator restart on the same proj
 	}
 })
 
-test('agentTrace.chapterRecords rejects unknown works with not_found across the wire', async () => {
+test('agentTrace.workflows rejects unknown works with not_found across the wire', async () => {
 	const runtime = await wireRuntime()
 	try {
 		await expect(
 			runtime.registry.run(
-				'agentTrace.chapterRecords',
+				'agentTrace.workflows',
 				// A UUID-shaped but unbound work id: passes input validation,
 				// the binding lookup must answer not_found (not a crash).
-				{
-					workId: '00000000-0000-4000-8000-000000000000',
-					chapterId: ref.chapterId,
-				},
+				{ workId: '00000000-0000-4000-8000-000000000000' },
 				new AbortController().signal,
 			),
 		).rejects.toMatchObject({ code: 'not_found' })
@@ -174,18 +165,18 @@ test('agentTrace.chapterRecords rejects unknown works with not_found across the 
 	}
 })
 
-test('agentTrace.chapterRecords returns schema-valid empty records before any run', async () => {
+test('agentTrace.workflows returns schema-valid empty workflows before any run', async () => {
 	const runtime = await wireRuntime()
 	try {
-		// Empty journal → empty records. The registry validates the output
+		// Empty journal → empty list. The registry validates the output
 		// against the contract schema itself; an invalid shape would throw
 		// internal before the caller ever sees it.
 		const result = (await runtime.registry.run(
-			'agentTrace.chapterRecords',
-			{ workId: ref.workId, chapterId: ref.chapterId },
+			'agentTrace.workflows',
+			{ workId: ref.workId },
 			new AbortController().signal,
-		)) as CommandOutput<'agentTrace.chapterRecords'>
-		expect(result.records).toEqual([])
+		)) as CommandOutput<'agentTrace.workflows'>
+		expect(result.workflows).toEqual([])
 	} finally {
 		await runtime.shutdown()
 	}

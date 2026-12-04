@@ -13,6 +13,7 @@ import { ImportPage } from './pages/import/ImportPage'
 import { LibraryPage } from './pages/library/LibraryPage'
 import { PlayerPage } from './pages/player/PlayerPage'
 import { ProductionPage } from './pages/production/ProductionPage'
+import { RunsPage } from './pages/runs/RunsPage'
 import { ModelSettingsPage } from './pages/settings/models/ModelSettingsPage'
 import { SettingsPage } from './pages/settings/SettingsPage'
 import { UsagePage } from './pages/usage/UsagePage'
@@ -92,6 +93,10 @@ if (root)
 										<Route
 											path={productionRoutes.work}
 											element={<WorkPage />}
+										/>
+										<Route
+											path={productionRoutes.runs}
+											element={<RunsPage />}
 										/>
 										<Route
 											path={productionRoutes.production}

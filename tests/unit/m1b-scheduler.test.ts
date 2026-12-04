@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { listChapterStepRecords } from '../../packages/creator/src/agent/trace'
 import {
 	approvePending,
 	ChatStore,
@@ -808,12 +807,15 @@ test('crash compensation reuses the crashed attempt journal identity for the can
 	// 补偿行用回崩溃尝试的 workflow 身份（journal 侧聚合记录的 runId）——
 	// runLog 重放产生的事件卡与 journal 聚合卡 runId 相同，抽屉去重成一张。
 	expect(cancelled?.stepId).toBe('write-attempt-W')
-	// journal 侧记录确实以同一身份聚合：两路对齐的证据闭环。
-	const records = listChapterStepRecords(project.database, {
-		workId,
-		chapterId: 'ch1',
-	})
-	expect(records.map((record) => record.runId)).toContain('write-attempt-W')
+	// journal 侧的行确实挂在同一 workflow 身份下：两路对齐的证据闭环。
+	const journalRows = project.database
+		.prepare(
+			"SELECT workflow_id FROM agent_run WHERE work_id = ? AND chapter_id = 'ch1'",
+		)
+		.all(workId)
+	expect(journalRows.map((row) => row?.workflow_id)).toContain(
+		'write-attempt-W',
+	)
 	second.dispose()
 })
 

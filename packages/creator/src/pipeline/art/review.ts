@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { arr, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { arr, bool, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
 import { type AgentContext, runStructured } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 
@@ -20,19 +20,44 @@ export const reviewChecks = [
 export type ReviewCheck = (typeof reviewChecks)[number]
 export const reviewPassThreshold = 0.5
 
+/**
+ * Style is judged as per-item comparisons against the style reference images
+ * (or the written style description when no references reached the painter):
+ * line weight, skin rendering, shadow depth and fragment texture. Any failing
+ * item fails the `style` check.
+ */
+export const styleItems = [
+	'lineWeight',
+	'skin',
+	'shadowDepth',
+	'fragmentTexture',
+] as const
+export type StyleItem = (typeof styleItems)[number]
+
+const styleItemVerdictSchema = obj({ pass: bool(), reason: str() })
+
 const auditOutputSchema = obj({
 	identity: num({ minimum: 0, maximum: 1 }),
 	anchors: num({ minimum: 0, maximum: 1 }),
 	description: num({ minimum: 0, maximum: 1 }),
 	style: num({ minimum: 0, maximum: 1 }),
 	artifacts: num({ minimum: 0, maximum: 1 }),
+	styleItems: obj({
+		lineWeight: styleItemVerdictSchema,
+		skin: styleItemVerdictSchema,
+		shadowDepth: styleItemVerdictSchema,
+		fragmentTexture: styleItemVerdictSchema,
+	}),
 	failedChecks: arr(oneOf(reviewChecks), { uniqueItems: true }),
 	feedback: str(),
 	styleReferenceFeedback: opt(str()),
 })
 
+export type StyleItemVerdict = { pass: boolean; reason: string }
+
 export type VisualAudit = {
 	scores: Record<ReviewCheck, number>
+	styleItems: Record<StyleItem, StyleItemVerdict>
 	failedChecks: ReviewCheck[]
 	feedback: string
 	styleReferenceFeedback?: string
@@ -70,15 +95,23 @@ function verdict(output: {
 	description: number
 	style: number
 	artifacts: number
+	styleItems: Record<StyleItem, StyleItemVerdict>
 	failedChecks: string[]
 	feedback: string
 	styleReferenceFeedback?: string
 }): VisualAudit {
+	const failedItems = styleItems.filter((item) => !output.styleItems[item].pass)
 	const scores: Record<ReviewCheck, number> = {
 		identity: output.identity,
 		anchors: output.anchors,
 		description: output.description,
-		style: output.style,
+		// A failing style item fails the style check even when the model
+		// scored style at or above the threshold; the score stays the ground
+		// truth for ranking, so it is clamped just below the threshold rather
+		// than rewritten to a fixed value.
+		style: failedItems.length
+			? Math.min(output.style, reviewPassThreshold - 0.01)
+			: output.style,
 		artifacts: output.artifacts,
 	}
 	// The score is the ground truth; a model that lists a passing check in
@@ -89,6 +122,7 @@ function verdict(output: {
 	)
 	return {
 		scores,
+		styleItems: output.styleItems,
 		failedChecks,
 		feedback: output.feedback,
 		...(output.styleReferenceFeedback
@@ -180,7 +214,7 @@ export async function auditImage(
 			finishTool: {
 				name: 'submit_visual_audit',
 				description:
-					'Submit the visual audit of the candidate image: five independent scores, the failing checks and painter feedback.',
+					'Submit the visual audit of the candidate image: five independent scores, the per-item style comparison verdicts, the failing checks and painter feedback.',
 			},
 			system: (input: AuditInput) => [
 				{

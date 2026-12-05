@@ -167,6 +167,12 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			description: 1,
 			style: 1,
 			artifacts: 1,
+			styleItems: {
+				lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+				skin: { pass: true, reason: '肤色与参考一致。' },
+				shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+				fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+			},
 			failedChecks: [],
 			feedback: '',
 		})
@@ -292,18 +298,26 @@ try {
 			assert.equal(imported.status, 'ready')
 			await production.remember(imported.workId, imported.projectDir)
 			const session = await production.get(imported.workId)
-			// D2 显式开始契约：get 只打开惰性会话，准备由 start 点燃；确认前
-			// 等快照把 visual 组装出来（筛选建议、候选、EPUB 服装都在其中）。
+			// D2 explicit start, same contract as the production units below:
+			// opening the session only opens the lazy session, so the screening
+			// preparation begins with the explicit start command and runs as
+			// service-level background work — poll the snapshot until the
+			// confirm-visual pool assembles.
 			await session.start()
-			for (
-				let spins = 0;
-				!session.snapshot().visual?.importedIllustrations && spins < 6000;
-				spins++
-			) {
+			for (let spins = 0; !session.snapshot().visual && spins < 3000; spins++) {
+				const preparation = session.snapshot().preparation
+				if (preparation?.status === 'failed')
+					throw new Error(
+						`Preparation failed while authoring: ${JSON.stringify(preparation.error)}`,
+					)
 				const { promise, resolve } = Promise.withResolvers<void>()
-				setTimeout(resolve, 10)
+				setTimeout(resolve, 20)
 				await promise
 			}
+			assert.ok(
+				session.snapshot().visual,
+				`confirm-visual pool never assembled: ${JSON.stringify(session.snapshot().preparation)}`,
+			)
 			const visual = session.snapshot().visual?.importedIllustrations
 			assert.deepEqual(visual?.recommended, ['illustration-1'])
 			assert.equal(visual?.candidates.length, 2)

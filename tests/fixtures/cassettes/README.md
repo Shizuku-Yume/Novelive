@@ -41,4 +41,8 @@ introduce new `fixture-*` names. Real provider recordings always use the
 whitelisted ids (`gpt-image-2.6-sunburst`, `devin-swe-2-1`,
 `deepseek-v4.1-flash`, `gemini-3.8-flash`), and cassette response bodies are
 normalized so provider-echoed variants of those ids (vendor prefixes,
-suffixed revisions) are stored as the requested whitelisted id.
+suffixed revisions) are stored as the requested whitelisted id. When the
+relay retires a whitelisted id, a recording may use its current successor
+instead — but only when the cassette's own README documents the deviation,
+the way `art-review-style-items/` records with `gemini-4-neon` in place of
+the retired `gemini-3.8-flash`.

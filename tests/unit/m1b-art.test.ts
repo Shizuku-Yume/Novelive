@@ -67,12 +67,18 @@ type ReviewCheckName =
 	| 'style'
 	| 'artifacts'
 
+type StyleItemVerdictArgs = { pass: boolean; reason: string }
+
 type VisualAuditArgs = {
 	identity: number
 	anchors: number
 	description: number
 	style: number
 	artifacts: number
+	styleItems: Record<
+		'lineWeight' | 'skin' | 'shadowDepth' | 'fragmentTexture',
+		StyleItemVerdictArgs
+	>
 	failedChecks: ReviewCheckName[]
 	feedback: string
 	styleReferenceFeedback?: string
@@ -87,6 +93,16 @@ type PainterSlotsArgs = {
 	expressionCue?: string
 }
 
+/** Every style item passing, with a one-sentence reason each. */
+function passingStyleItems(): VisualAuditArgs['styleItems'] {
+	return {
+		lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+		skin: { pass: true, reason: '肤色与参考一致。' },
+		shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+		fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+	}
+}
+
 /** Passing visual-audit tool arguments: every check at the top of the scale. */
 function passingAudit(): VisualAuditArgs {
 	return {
@@ -95,6 +111,7 @@ function passingAudit(): VisualAuditArgs {
 		description: 1,
 		style: 1,
 		artifacts: 1,
+		styleItems: passingStyleItems(),
 		failedChecks: [],
 		feedback: '',
 	}
@@ -113,6 +130,17 @@ function failingAudit(
 		description: score('description'),
 		style: score('style'),
 		artifacts: score('artifacts'),
+		styleItems: failing.has('style')
+			? {
+					lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+					skin: {
+						pass: false,
+						reason: '肤色发灰发白，比参考暗淡。',
+					},
+					shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+					fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+				}
+			: passingStyleItems(),
 		failedChecks: [...checks],
 		feedback,
 	}
@@ -392,6 +420,7 @@ test('picks the highest-scoring passing base candidate regardless of render orde
 				description: score,
 				style: score,
 				artifacts: score,
+				styleItems: passingStyleItems(),
 				failedChecks: [],
 				feedback: '',
 			}
@@ -1636,6 +1665,9 @@ test.each([
 				// withdrawn text-only wording.
 				expect(auditCalls[0].prompt).not.toContain(
 					'Judge the blocking style check only against this written style description',
+				)
+				expect(auditCalls[0].prompt).not.toContain(
+					'The painter could not see the style images',
 				)
 				expect(auditCalls[0].prompt).toContain('Match how it is drawn')
 				expect(auditCalls[0].images).toBe(2)

@@ -94,6 +94,19 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 	}),
 }))
 
+/**
+ * Reaching `confirm-visual` — or even the first candidate batch — is a whole
+ * preparation leg: chapter previews, synthesis and screening must settle
+ * before the gate or the paint batch can start. That cost is inherent and
+ * exceeds vitest's 1s `waitFor` default at the tail when the rest of the
+ * suite starves the event loop (see the same note in m4-series-production);
+ * an unloaded run is well under it. The waits below therefore carry an
+ * explicit budget in line with the other integration files; flakiness must
+ * never come from the budget, only from a genuine stall — which a generous
+ * timeout still fails loudly on.
+ */
+const PREPARATION_WAIT = { timeout: 15_000 }
+
 let root: string
 let hosts: ReturnType<typeof createProduction>[]
 let requests: string[]
@@ -219,8 +232,9 @@ test('stop mid-preparation, close, reopen and continue never poisons the run wit
 	// chapter rows exactly the work's chapters — no UNIQUE constraint
 	// failure, no duplicated rows, no poisoned preparation state.
 	await session2.continue()
-	await vi.waitFor(() =>
-		expect(session2.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session2.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	expect(session2.snapshot().preparation?.status).toBe('done')
 	using project = await Project.open(book.projectDir)
@@ -268,8 +282,10 @@ test('continue after stop+restart with fully journaled preparation resolves prom
 	const painting = Promise.withResolvers<void>()
 	candidates.mockImplementationOnce(() => painting.promise)
 	await session.start()
-	await vi.waitFor(() =>
-		expect(candidates.mock.calls.some(([id]) => id === workId)).toBe(true),
+	await vi.waitFor(
+		() =>
+			expect(candidates.mock.calls.some(([id]) => id === workId)).toBe(true),
+		PREPARATION_WAIT,
 	)
 	const stopping = session.stop()
 	// The stop aborts the preparation controller; the held batch observes
@@ -295,8 +311,9 @@ test('continue after stop+restart with fully journaled preparation resolves prom
 		() => order.push('continue'),
 		(error) => order.push(`error:${error?.code ?? error}`),
 	)
-	await vi.waitFor(() =>
-		expect(session2.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session2.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	order.push('gate')
 	await continued

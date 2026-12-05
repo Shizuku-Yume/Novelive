@@ -867,11 +867,13 @@ test('first-volume candidate failure persists the failure and either work can re
 	await owner.start()
 	// The candidate batch failure surfaces as a persisted preparation
 	// failure on the owner — failed stage candidates, error carried.
-	await vi.waitFor(() =>
-		expect(owner.snapshot().preparation).toMatchObject({
-			status: 'failed',
-			failedStage: 'candidates',
-		}),
+	await vi.waitFor(
+		() =>
+			expect(owner.snapshot().preparation).toMatchObject({
+				status: 'failed',
+				failedStage: 'candidates',
+			}),
+		PREPARATION_WAIT,
 	)
 	expect(owner.snapshot().preparation?.error).toBeDefined()
 	// The sequel starts only after the failure already persists: it rides

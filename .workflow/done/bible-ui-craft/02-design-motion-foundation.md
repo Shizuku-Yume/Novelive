@@ -94,3 +94,22 @@ Landed on branch `bible-ui-craft/02` (implementation commit `68453247`). Merged 
 ### Evidence
 
 **Note (b):** screenshot evidence (dark/light shell) and command receipts in `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/evidence/task02/` (`shell-dark.png`, `shell-light.png`, `receipts.txt`).
+
+### Rework round 1
+
+Fixed the two task-02 regressions from the gate-05 rework feedback (commit `7f160630`, plus the review-driven refactor extraction in the same commit):
+
+1. **Package memory wipe** (`prototype-parity`): `projectMemoryStale` in `shell/work-nav.ts` now returns false for refs `parsePackageMemoryRef` parses — package refs' fact source is the installed-package list (own cleanup effect), never the library, so the NAV-3 stale-memory sweep can no longer wipe a just-written `package:<id>:<ver>` memory entry.
+2. **Stale deferred navigation clobbering** (`m4-gate`): the VT navigation design was replaced wholesale. `navigate()` is now fully synchronous in the click handler (pushState lands synchronously — ordering strict, write-annihilation/clobbering impossible in principle), and capture correctness is carried by a navigation **hold** instead of deferral: `HeldRoutes` (extracted to `shell/HeldRoutes.tsx`, wired in `main.tsx`) freezes `<Routes location>` at the pre-navigation location while the hold is engaged, so the browser captures the real old page. Release paths (first wins, idempotent): VT update callback via `flushSync`; popstate early-release registered before react-router's own `handlePop`, so the intermediate page still commits (correct unmount/remount for superseding hash writes); `updateCallbackDone` rejection fallback for skipped transitions. Empirically verified by the fix worker: frozen `::view-transition-old(main)` shows the origin page, and every simpler design (sync-lane commit races, transition lanes, navigate-in-callback + guards, raw pin) was falsified in the real m4 environment.
+
+Files: `packages/ui/src/shell/{route-transition.ts,work-nav.ts,AppShell.tsx,useShellNavigation.ts}`, new `packages/ui/src/shell/HeldRoutes.tsx`, `packages/ui/src/main.tsx`, `tests/unit/ui-route-transition.test.ts` (rewritten: ordering, hold lifecycle, popstate preempt, fallback, plus render-level `HeldRoutes` tests through mini-dom + react-dom/client — mutation-checked: unpinning the Routes location fails exactly those tests), `tests/unit/ui-work-nav.test.ts` (package-ref exemption).
+
+Checks (rework round 1, after merging integration `c9467769` into the branch — clean, no lockfile change):
+- `pnpm typecheck` → exit 0.
+- `pnpm lint` → exit 0 (23 warnings + 2 infos, identical baseline to integration HEAD; the one intermediate error was a format slip in this round's own test edit, fixed).
+- `pnpm vitest run tests/unit/ui-control-kit.test.ts tests/unit/ui-work-nav.test.ts tests/unit/m5-locales.test.ts` → exit 0 (77/77).
+- `npx vitest run tests/unit/ui-route-transition.test.ts tests/unit/ui-work-nav.test.ts` → 36/36.
+- `pnpm build` → exit 0.
+- `headless npx playwright test --workers=1 tests/e2e/prototype-parity.spec.ts tests/e2e/m0-ui-shell.spec.ts tests/e2e/m5-a11y.spec.ts` → exit 0, 12/12 passed (~33s).
+- `NL_REPLAY=strict pnpm check` (full suite) → exit 0.
+- `headless npx playwright test --workers=1 tests/e2e/m4-gate.spec.ts` → exit 0, 5/5 passed (~2.7m). Note: the formerly failing `~949` 候选与冲突 chip segment (`河岸过期提醒`) is task-03-owned and was migrated to the inline-conflict UI by task-03's rework (already merged here); the import-flow regression (item 2) is fixed — the W2–W3 test passes the import wizard reset that the VT ordering bug had broken.

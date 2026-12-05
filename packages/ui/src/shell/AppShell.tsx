@@ -32,6 +32,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+	type NavigateFunction,
 	type NavigateOptions,
 	NavLink,
 	Outlet,
@@ -61,7 +62,10 @@ import markDark from './brand/novelive-mark-dark.svg'
 import { CreatorSlowNotice } from './CreatorSlowNotice'
 import { GlobalProductionQueue } from './GlobalProductionQueue'
 import { type LibraryStore, useLibraryStore } from './library-store'
-import { runWithViewTransition, shouldHandleNavClick } from './route-transition'
+import {
+	runNavigationWithViewTransition,
+	shouldHandleNavClick,
+} from './route-transition'
 import {
 	buildShellOutletContext,
 	createSnapshotPublishedStore,
@@ -198,15 +202,15 @@ function NavItem({
  * 声明式 <HashRouter> 下 RR 自带 viewTransition 无效（见 route-transition.ts），
  * 所有壳内导航——NavLink 点击、编程式 navigate——都经此包裹。
  */
-function useViewTransitionNavigate(): ReturnType<typeof useNavigate> {
+function useViewTransitionNavigate(): NavigateFunction {
 	const routerNavigate = useNavigate()
-	return useCallback<ReturnType<typeof useNavigate>>(
+	return useCallback<NavigateFunction>(
 		((to: To | number, options?: NavigateOptions) => {
-			runWithViewTransition(() => {
+			runNavigationWithViewTransition(() => {
 				if (typeof to === 'number') routerNavigate(to)
 				else routerNavigate(to, options)
 			})
-		}) as ReturnType<typeof useNavigate>,
+		}) as NavigateFunction,
 		[routerNavigate],
 	)
 }

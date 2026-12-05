@@ -120,6 +120,7 @@ export function service(
 		tier: 'anime',
 	},
 	retries = 1,
+	concurrency = 2,
 ) {
 	return new ArtProduction(project, {
 		replay,
@@ -131,7 +132,7 @@ export function service(
 			apiKey,
 			model: imageModel,
 			nativeMaxEdge: 1536,
-			concurrency: 2,
+			concurrency,
 			retries,
 			quality: 'medium',
 			postProcess: profile.mode,

@@ -3345,7 +3345,22 @@ test.each(['audit rejection', 'undecodable redraw'] as const)(
 		})
 		try {
 			await projectTest(async (project) => {
-				const art = service(project, { ...replay, mode: 'replay', fetch })
+				// Serial candidate lane: the frames below key on render invocation
+				// order, which matches the visual-job order only when the lane pool
+				// admits one job at a time — under concurrency the jobs' slot fills
+				// race and any visual can enter its render first, scrambling which
+				// invocation the noise and the redraw become. What this test
+				// verifies (redraw persistence, last-usable fallback, reuse) is
+				// independent of concurrency.
+				const art = service(
+					project,
+					{ ...replay, mode: 'replay', fetch },
+					'offline-art-image',
+					'offline-art-visual',
+					{ mode: 'off', tier: 'anime' },
+					1,
+					1,
+				)
 				const input = { ...bible, characters: [] }
 				const pool = await art.candidates(input, ['c1'])
 				expect(pool.mainVisuals.map(({ id }) => id)).toEqual([

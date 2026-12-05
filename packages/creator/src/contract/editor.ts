@@ -26,16 +26,38 @@ import {
 	sceneId,
 	styleSchema,
 	timelineEntrySchema,
-	workId,
 	workSettingsSchema,
 } from '@novelive/format/model'
 
+import { proposalSchema } from './chat'
+
+// 目标/修订/改写基础件已移入 './shared'（叶子模块，打破 editor↔chat 的
+// schema 循环）；此处原样再导出，既有引用方不受影响。
+import {
+	chapterTarget,
+	type RewriteProposal,
+	type RewriteRequest,
+	revisionSchema,
+	rewriteProposalSchema,
+	rewriteRequestSchema,
+	sceneTarget,
+	workTarget,
+} from './shared'
+
+export {
+	chapterTarget,
+	type RewriteProposal,
+	type RewriteRequest,
+	revisionSchema,
+	rewriteProposalSchema,
+	rewriteRequestSchema,
+	sceneTarget,
+	workTarget,
+}
+
 const text = str({ minLength: 1 })
 const nvsLine = str({ minLength: 1, pattern: '^[^\\r\\n]+$' })
-export const revisionSchema = text
-export const workTarget = { workId }
-export const chapterTarget = { ...workTarget, chapterId: entityId }
-export const sceneTarget = { ...chapterTarget, sceneId }
+
 const openEditor = { ...chapterTarget, editorId: text }
 const versioned = { expectedRevision: revisionSchema }
 const lineEdit = union([
@@ -101,35 +123,6 @@ const ruleTarget = union([
 const candidate = obj({ id: text, cachePath: text })
 const imageRevision = { ...workTarget, assetId, ...versioned }
 
-export const rewriteRequestSchema = obj({
-	...sceneTarget,
-	...versioned,
-	instruction: text,
-	sourceIds: opt(arr(paragraphId, { minItems: 1, uniqueItems: true })),
-})
-export const rewriteProposalSchema = obj({
-	...sceneTarget,
-	proposalId: text,
-	...versioned,
-	hunks: arr(
-		obj({
-			id: text,
-			afterLineId: nullable(lineId),
-			before: arr(nvsLine),
-			after: arr(nvsLine),
-			// Hunks touching stage directions (演出指令) are anchored at the
-			// beat whose directions they change: `directiveBeat` is the line id
-			// of the text line the directions belong to, or null when the beat
-			// itself is added or removed. Apply requires every `after` line of
-			// such a hunk to compile as a valid directive.
-			directiveBeat: opt(nullable(lineId)),
-		}),
-		{ minItems: 1 },
-	),
-})
-export type RewriteRequest = Static<typeof rewriteRequestSchema>
-export type RewriteProposal = Static<typeof rewriteProposalSchema>
-
 /** A finished rewrite the creator has not applied or discarded yet. */
 const pendingRewrite = obj({
 	kind: lit('rewrite'),
@@ -154,6 +147,20 @@ const pendingCandidates = obj({
 })
 const pendingResult = union([pendingRewrite, pendingCandidates])
 export type PendingResult = Static<typeof pendingResult>
+
+/**
+ * 设定集分类键（复数）：`bible.patch` 的 `category` 与 `bible.confirmBatch`
+ * 的 `entries[].kind` / `category` 共用同一份枚举。
+ */
+const bibleCategory = oneOf([
+	'characters',
+	'locations',
+	'relations',
+	'timeline',
+	'foreshadowing',
+	'styles',
+	'glossary',
+])
 
 export const editorCommands = {
 	'editor.open': {
@@ -303,6 +310,15 @@ export const editorCommands = {
 			styles: arr(styleSchema),
 			glossary: arr(glossaryEntrySchema),
 			proposalIds: arr(text, { uniqueItems: true }),
+			// 内嵌待定候选（D3）：与 proposalIds 同序同长的完整候选对象
+			// （即 proposal.get 的返回形状），配套 proposalActions 的动作性
+			// 信息一次读全，消除按条 proposal.get 的 N+1 往返。
+			proposals: arr(proposalSchema),
+			// 有待决冲突候选指向的条目数（跨全部分类含术语，按条目计）。
+			conflictCount: int({ minimum: 0 }),
+			// status 为 candidate 且无冲突的条目数（跨全部分类含术语）；
+			// 与 conflictCount 互斥：冲突候选只计入 conflictCount。
+			unreviewedCount: int({ minimum: 0 }),
 			proposalActions: map(
 				obj({
 					canApprove: bool(),
@@ -329,19 +345,32 @@ export const editorCommands = {
 		input: obj({
 			...workTarget,
 			volumeId: entityId,
-			category: oneOf([
-				'characters',
-				'locations',
-				'relations',
-				'timeline',
-				'foreshadowing',
-				'styles',
-				'glossary',
-			]),
+			category: bibleCategory,
 			entryId: entityId,
 			expectedRevision: revisionSchema,
 			changes: map(str()),
 		}),
 		output: obj({ revision: revisionSchema }),
+	},
+	// 批量确认候选（D2）：一次加锁把一批无冲突 candidate 条目提升为
+	// confirmed，写盘原子化，只发一个 bible.changed（reason: 'confirm'）。
+	// `entries` 给出显式清单（此时忽略 `category`）；省略 `entries` 时按
+	// `category` 过滤，两者都省略则确认本卷全部分类（含术语）的无冲突候选。
+	// 有未决冲突候选指向的条目不确认，记入 skippedConflictIds（仅条目 id）。
+	'bible.confirmBatch': {
+		input: obj({
+			...workTarget,
+			volumeId: entityId,
+			expectedRevision: revisionSchema,
+			entries: opt(
+				arr(obj({ kind: bibleCategory, id: entityId }), { minItems: 1 }),
+			),
+			category: opt(bibleCategory),
+		}),
+		output: obj({
+			revision: revisionSchema,
+			confirmedCount: int({ minimum: 0 }),
+			skippedConflictIds: arr(text),
+		}),
 	},
 } as const

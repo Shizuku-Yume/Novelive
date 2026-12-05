@@ -156,23 +156,29 @@ export async function getBible(
 			}))
 		return { ...entry, occurrences }
 	}
-	const proposalIds = project.database
+	// Embedded proposals (D3): resolve each pending bible/glossary proposal
+	// exactly once per bible.get — no per-proposal IPC roundtrips in the UI.
+	// `proposals` is parallel to `proposalIds` (same order, same length).
+	const store = new ChatStore(project.database, input.workId)
+	const proposals: Proposal[] = []
+	const proposalIds: string[] = []
+	const pendingRows = project.database
 		.prepare(
 			"SELECT proposal_id FROM proposal WHERE work_id = ? AND status = 'pending' AND kind IN ('bible','glossary') ORDER BY created_at, proposal_id",
 		)
 		.all(input.workId)
-		.flatMap((row) => {
-			const proposal = getBibleProposal(
-				project,
-				input.workId,
-				String(row.proposal_id),
-			)
-			return 'volumeId' in proposal.payload &&
-				proposal.payload.volumeId === input.volumeId
-				? [proposal.id]
-				: []
-		})
-	const store = new ChatStore(project.database, input.workId)
+	for (const row of pendingRows) {
+		const { proposal } = store.proposal(String(row.proposal_id))
+		if (
+			'volumeId' in proposal.payload &&
+			proposal.payload.volumeId === input.volumeId
+		) {
+			proposals.push(proposal)
+			proposalIds.push(proposal.id)
+		}
+	}
+	// Actionability is the same computation `proposal.get`-era consumers used:
+	// per-entry source freshness, base revisions and patch validity.
 	const proposalActions = Object.fromEntries(
 		await Promise.all(
 			proposalIds.map(async (id) => {
@@ -190,6 +196,49 @@ export async function getBible(
 			}),
 		),
 	)
+	// Conflict/review counters (D1/D3), counted per entry id, not per physical
+	// row — a confirmed entry and its conflict-shadow candidate share one id.
+	// An entry is conflicted when a pending proposal targets it, or when its
+	// candidate version carries the quarantine `conflict` marker the synthesis
+	// writes onto shadow entries, or when a candidate coexists with a confirmed
+	// version of the same id (the same detection `confirmBibleBatch` uses to
+	// skip). Everything else in candidate status is quietly unreviewed; the two
+	// counters are mutually exclusive per entry.
+	const conflicted = new Set<string>()
+	for (const proposal of proposals) {
+		const payload = proposal.payload
+		if (payload.kind === 'bible')
+			for (const change of payload.changes)
+				conflicted.add(`${change.kind}/${change.entry.id}`)
+		else if (payload.kind === 'glossary')
+			for (const entry of payload.changes)
+				conflicted.add(`glossary/${entry.id}`)
+	}
+	let conflictCount = 0
+	let unreviewedCount = 0
+	for (const kind of Object.keys(bible) as Kind[]) {
+		const byId = new Map<string, Entry[]>()
+		for (const entry of bible[kind]) {
+			const versions = byId.get(entry.id) ?? []
+			versions.push(entry)
+			byId.set(entry.id, versions)
+		}
+		for (const [id, versions] of byId) {
+			const hasCandidate = versions.some(
+				(entry) => entry.status === 'candidate',
+			)
+			const markedConflict = versions.some(
+				(entry) => typeof entry.conflict === 'string' && entry.conflict !== '',
+			)
+			// Coexistence means a shadow candidate next to its confirmed twin —
+			// a lone confirmed entry is not a conflict.
+			const shadowCoexists =
+				hasCandidate && versions.some((entry) => entry.status === 'confirmed')
+			if (conflicted.has(`${kind}/${id}`) || markedConflict || shadowCoexists)
+				conflictCount++
+			else if (hasCandidate) unreviewedCount++
+		}
+	}
 	return {
 		revision: bibleRevision(bible),
 		characters: bible.character.map(locate),
@@ -200,6 +249,9 @@ export async function getBible(
 		styles: bible.style.map(locate),
 		glossary: bible.glossary.map(locate),
 		proposalIds,
+		proposals,
+		conflictCount,
+		unreviewedCount,
 		proposalActions,
 		defaultVolumeId: homeVolumeId,
 	}

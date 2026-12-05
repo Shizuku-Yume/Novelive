@@ -66,7 +66,7 @@ pnpm build && /home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-1
 
 ## Progress
 
-Landed on branch `bible-ui-craft/02` (commit `68453247`, merged `bible-ui-craft/integration` at `7d857519` cleanly — integration brought only task-01 backend/bible-test files, no conflicts).
+Landed on branch `bible-ui-craft/02` (implementation commit `68453247`). Merged `bible-ui-craft/integration` twice while landing: first at `7d857519` (task-01 backend/bible-test files, clean), then again at `c9915b2b` after task-04 landed on integration mid-flight (clean, no lockfile change); all checks below were rerun after the final merge (HEAD `4411a759`).
 
 ### What landed
 

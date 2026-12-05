@@ -23,3 +23,11 @@ pnpm exec tsx tests/fixtures/cassettes/style-library/author.ts
 
 The unit tests (`tests/unit/style-library.test.ts`) only replay the committed
 cassette in strict mode; missing requests fail closed.
+
+注意：磁带键由请求字节哈希决定，任何改变请求内容的改动都会让已提交的磁带
+在 strict 回放下全部失配——尤其是 `packages/creator/src/pipeline/art/` 下的
+提示词组装（`drawing.ts`、`prompt.ts`、`paint.ts` 等）以及 `packages/creator/src/prompts/` 的模板。
+这类改动合并后必须用上面的命令重新录制本磁带并提交，否则
+`tests/unit/style-library.test.ts` 会以步骤状态 `failed`（而非 `done`）失败，
+根因是抛出的 `Missing strict replay cassette: POST <hash>`。可用
+`NL_REPLAY_MISSING_LOG=<路径>` 运行测试把失配键逐条写入该文件来确认。

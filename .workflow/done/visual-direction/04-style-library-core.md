@@ -25,5 +25,8 @@
 - `landing-e2e-m1b.log` — `pnpm build`（退出 0）+ headless Playwright `m1b-gate.spec.ts m1b-creation-ui.spec.ts`（6 过）
 - `check-command.log`、`unit-test-final.log`、`typecheck.log` — 评审前基线（1 文件 15 过 + typecheck 退出 0）
 - `real-run/` — 真实运行：所有者柚子社立绘 6 张参考上传后四步全 done（`style.json` steps 全 `done`、状态 `analyzing` 待人工确认入库）；`samples/` 6 张按发色覆盖男女样本、`trials/` 男女试画各 1 张、`classification.json`、`generated-description.txt`、`export-for-work.json`、`progress-log.json`、`usage.jsonl`（真实用量，模型 gemini-3.5-flash-lite / gpt-image 系）、`real-run-output.log`（306.4s 跑完，退出 0）；原图只在本地不进仓库
-
+- `landing2-task-check.log` — 二次落地复核：`pnpm exec vitest run tests/unit/style-library.test.ts`（17 过）+ `pnpm typecheck` 退出 0
+- `landing2-strict-test.log` — `NL_REPLAY=strict pnpm exec vitest run tests/unit/style-library.test.ts` 退出 0（17 过；integration 端同文件曾 6/17 红，根因为 task-01 改 `pipeline/art` 提示词组装后磁带键失配 `Missing strict replay cassette`，`e5e94a41` 重录磁带修复，README 已补重录说明）
+- `landing2-pnpm-check.log` — `NL_REPLAY=strict pnpm check` 跑到底退出 0（181 文件 2274 过 2 跳过，一轮即绿，无需复跑 flake）
+- `landing2-build.log`、`landing2-e2e-m1b.log` — `pnpm build` 退出 0 + headless Playwright `m1b-gate.spec.ts m1b-creation-ui.spec.ts` 6 过退出 0
 **Review:** pass (base ccdb786529192197f18eabd57eda20d083675fa8, reviewer vd04-reviewer)

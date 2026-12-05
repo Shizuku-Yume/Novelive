@@ -143,15 +143,20 @@ export function useLibraryStore(): LibraryStore {
 			(value) => {
 				if (generation.current < current) return
 				setWorks((previous) =>
-					reconcileLibraryRows(previous, value.works, sameWork, (row) => row.workId),
+					reconcileLibraryRows(
+						previous,
+						value.works,
+						sameWork,
+						(row) => row.workId,
+					),
 				)
 				setUnreadable((previous) =>
 					reconcileLibraryRows(
-					previous,
-					value.unreadable,
-					sameUnreadable,
-					(row) => row.workId,
-				),
+						previous,
+						value.unreadable,
+						sameUnreadable,
+						(row) => row.workId,
+					),
 				)
 				setError(null)
 				setStatus('ready')

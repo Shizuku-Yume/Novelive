@@ -248,6 +248,10 @@ export const commands = {
 	'config.reset': { input: empty, output: maskedConfigSchema },
 	'config.migrateLegacyProviders': { input: empty, output: maskedConfigSchema },
 	'config.preflight': { input: empty, output: preflightResultSchema },
+	'config.revealProviderKey': {
+		input: obj({ providerId: str({ minLength: 1 }) }),
+		output: obj({ apiKey: str() }),
+	},
 	'model.suggestCatalogCapabilities': {
 		input: textCatalogSchema,
 		output: nullable(

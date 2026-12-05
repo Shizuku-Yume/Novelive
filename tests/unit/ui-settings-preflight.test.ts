@@ -220,6 +220,7 @@ describe('useProviders 脏草稿守卫（CFG-6）', () => {
 				compat: 'auto' as const,
 				baseUrl: 'https://relay.invalid/v1',
 				apiKeyMasked: '••••' as const,
+				apiKeyLength: 4,
 				models: [],
 			})),
 		}

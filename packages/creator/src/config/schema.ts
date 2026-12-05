@@ -242,7 +242,13 @@ export const secretStorageSchema = obj({ protected: bool() })
 export const maskedConfigSchema = obj({
 	...configFields({ apiKeyMasked: oneOf(['', apiKeyMasked]) }),
 	providers: arr(
-		obj(providerFields({ apiKeyMasked: oneOf(['', apiKeyMasked]) })),
+		obj(
+			providerFields({
+				apiKeyMasked: oneOf(['', apiKeyMasked]),
+				// 已保存 Key 的字符数：界面据此画出等长的圆点，不暴露内容
+				apiKeyLength: int({ minimum: 0 }),
+			}),
+		),
 	),
 	assignments: modelAssignmentsSchema,
 	production: productionSettings,

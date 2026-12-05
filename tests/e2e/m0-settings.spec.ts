@@ -181,7 +181,9 @@ test('M0 settings configures providers, assigns roles, and runs recorded text an
 			})
 
 			const conn = page.getByRole('region', { name: '连接设置' })
-			await expect(conn.getByLabel('API Key')).toHaveValue('••••')
+			await expect(conn.getByLabel('API Key')).toHaveValue(
+				'•'.repeat(visualSmoke.apiKey.length),
+			)
 
 			await page.getByRole('tab', { name: '模型角色' }).click()
 			const core = page.getByRole('region', { name: '核心角色' })

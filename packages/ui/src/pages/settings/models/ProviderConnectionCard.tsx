@@ -89,6 +89,9 @@ export function ProviderConnectionCard({
 					</div>
 					<div className={styles.fullSpan}>
 						<ApiKeyInput
+							key={provider.id}
+							providerId={provider.id}
+							savedLength={provider.apiKeyLength}
 							value={draft.apiKey}
 							disabled={saving}
 							onChange={(apiKey) =>

@@ -27,7 +27,10 @@ export function mask(
 	} = config
 	return {
 		...app,
-		providers: (providers ?? []).map(maskModel),
+		providers: (providers ?? []).map((provider) => ({
+			...maskModel(provider),
+			apiKeyLength: provider.apiKey.length,
+		})),
 		assignments: assignments ?? {},
 		production: app.production ?? defaultProduction,
 		models: {

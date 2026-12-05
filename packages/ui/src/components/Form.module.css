@@ -24,6 +24,23 @@
 	font-size: var(--text-14);
 }
 
+.secretShell {
+	position: relative;
+	display: flex;
+	width: 100%;
+}
+
+.secretInput {
+	padding-right: 44px;
+}
+
+.secretToggle {
+	position: absolute;
+	top: 50%;
+	right: var(--space-px-6);
+	transform: translateY(-50%);
+}
+
 .textarea {
 	padding: var(--space-px-10);
 	font-size: var(--text-13);
@@ -71,6 +88,9 @@
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
 	font-size: var(--text-13);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .select:disabled,

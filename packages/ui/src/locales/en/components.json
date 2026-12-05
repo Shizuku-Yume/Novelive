@@ -33,6 +33,7 @@
 	"挑选「{{label}}」的新图": "Pick a new image for “{{label}}”",
 	"接口地址无效": "invalid endpoint URL",
 	"整理": "Organizer",
+	"显示": "Show",
 	"未分配模型": "no model assigned",
 	"未命名角色": "unnamed role",
 	"未填写 API Key": "API key missing",
@@ -53,6 +54,7 @@
 	"重画后第 {{chapter}} 章的 {{scenes}} 个场景会一起换新图": "After redrawing, {{scenes}} scenes in chapter {{chapter}} will use the new image",
 	"重绘要求": "Redraw instructions",
 	"重试": "Retry",
+	"隐藏": "Hide",
 	"需要处理": "Needs attention",
 	"需要支持识图的模型": "needs a vision-capable model",
 	"；": "; "

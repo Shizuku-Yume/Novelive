@@ -31,7 +31,7 @@ export function toUpdateProvider(
 	provider: MaskedModelProvider,
 	apiKey?: string,
 ): ModelProvider {
-	const { apiKeyMasked, ...rest } = provider
+	const { apiKeyMasked, apiKeyLength: _apiKeyLength, ...rest } = provider
 	return {
 		...rest,
 		apiKey: apiKey ?? apiKeyMasked,

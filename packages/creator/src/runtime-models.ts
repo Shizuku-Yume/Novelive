@@ -17,6 +17,9 @@ export function registerModelCommands(
 	},
 ) {
 	const { config, cacheDir, strictReplayOptions } = deps
+	registry.register('config.revealProviderKey', async ({ providerId }) => ({
+		apiKey: (await config.resolveProvider(providerId)).apiKey,
+	}))
 	registry.register('model.suggestCatalogCapabilities', async (model) => {
 		const { catalogCapabilities } = await import('./models/text')
 		return catalogCapabilities(model)

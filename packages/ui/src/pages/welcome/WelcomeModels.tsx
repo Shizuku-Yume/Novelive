@@ -396,7 +396,12 @@ export function WelcomeModels({
 							onChange={setBaseUrl}
 						/>
 					</Field>
-					<ApiKeyInput value={apiKey} onChange={setApiKey} />
+					<ApiKeyInput
+						value={apiKey}
+						providerId={existing?.id}
+						savedLength={existing?.apiKeyLength}
+						onChange={setApiKey}
+					/>
 				</div>
 
 				<div className={styles.modelSection}>

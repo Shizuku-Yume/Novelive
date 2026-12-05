@@ -1,0 +1,273 @@
+import {
+	arr,
+	bool,
+	compile,
+	int,
+	lit,
+	num,
+	obj,
+	oneOf,
+	opt,
+	type Schema,
+	type Static,
+	str,
+} from '@earendil-works/pi-schema'
+
+/**
+ * 画风库 IPC 契约：命令命名统一 `styleLibrary.<verb>`，事件经
+ * `styleLibraryEventSchemas` / `styleLibraryEventValidators` 并入运行时校验
+ * （common.md 禁止编辑 contract/events.ts，注册方式见 contract/index.ts 与
+ * runtime.ts 的注册行）。契约文档：
+ * `.workflow/evidence/visual-direction/task04/contract.md`。
+ * 枚举值与任务 01 的 styleReference schema（@novelive/format/model/bible.ts）
+ * 同名同值。
+ */
+
+const id = str({ minLength: 1 })
+
+export const styleStatusValues = [
+	'analyzing',
+	'review',
+	'ready',
+	'needs_attention',
+] as const
+export const styleReferenceModeValues = ['samples', 'originals'] as const
+export const styleStepNameValues = [
+	'classify',
+	'describe',
+	'samples',
+	'trial',
+] as const
+export const styleStepStateValues = [
+	'pending',
+	'running',
+	'done',
+	'failed',
+] as const
+
+const status = oneOf(styleStatusValues)
+const referenceMode = oneOf(styleReferenceModeValues)
+const stepState = oneOf(styleStepStateValues)
+
+export const styleReferenceTagsDtoSchema = obj(
+	{
+		gender: opt(oneOf(['male', 'female'])),
+		age: opt(oneOf(['child', 'teen', 'adult', 'elder'])),
+	},
+	{ open: true },
+)
+
+export const styleReferenceDtoSchema = obj(
+	{
+		id,
+		// 画风目录内相对路径（originals/<refId>.<ext> 或 samples/<refId>.webp）。
+		file: id,
+		assetType: oneOf(['sprite', 'scene', 'cg']),
+		tags: opt(styleReferenceTagsDtoSchema),
+		color: oneOf(['color', 'mono']),
+		origin: oneOf(['original', 'sample']),
+		classificationEdited: bool(),
+		sampleStatus: opt(oneOf(['pending', 'confirmed', 'discarded'])),
+	},
+	{ open: true },
+)
+export type StyleReferenceDto = Static<typeof styleReferenceDtoSchema>
+
+const stepRecord = obj({ state: stepState, error: opt(str()) }, { open: true })
+
+export const styleDtoSchema = obj(
+	{
+		id,
+		name: id,
+		userDescription: str(),
+		generatedDescription: str(),
+		status,
+		referenceMode,
+		version: int({ minimum: 0 }),
+		steps: obj({
+			classify: stepRecord,
+			describe: stepRecord,
+			samples: stepRecord,
+			trial: stepRecord,
+		}),
+		references: arr(styleReferenceDtoSchema),
+		trials: arr(
+			obj(
+				{
+					version: int({ minimum: 1 }),
+					male: id,
+					female: id,
+					at: num(),
+				},
+				{ open: true },
+			),
+		),
+	},
+	{ open: true },
+)
+export type StyleDto = Static<typeof styleDtoSchema>
+
+const styleId = { styleId: id }
+const referenceId = { referenceId: id }
+
+export const styleLibraryCommands = {
+	'styleLibrary.list': {
+		input: obj({}),
+		output: obj({ styles: arr(styleDtoSchema) }),
+	},
+	'styleLibrary.create': {
+		input: obj({ name: id, userDescription: opt(str()) }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.uploadReference': {
+		input: obj({ ...styleId, fileName: id, bytesBase64: str() }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.deleteReference': {
+		input: obj({ ...styleId, ...referenceId }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.updateReference': {
+		// 改分类/标签/彩色标记；落库时置 classificationEdited: true。
+		input: obj({
+			...styleId,
+			...referenceId,
+			assetType: opt(oneOf(['sprite', 'scene', 'cg'])),
+			tags: opt(styleReferenceTagsDtoSchema),
+			color: opt(oneOf(['color', 'mono'])),
+		}),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.updateDescription': {
+		input: obj({ ...styleId, userDescription: str() }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.startAnalysis': {
+		input: obj(styleId),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.stopAnalysis': {
+		input: obj(styleId),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.confirmSamples': {
+		// 逐张确认/弃用样本（refId 列表）；弃用样本文件删除。
+		input: obj({ ...styleId, keep: arr(id), discard: arr(id) }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.redrawTrial': {
+		input: obj({ ...styleId, generatedDescription: opt(str()) }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.confirmTrial': {
+		input: obj({ ...styleId, generatedDescription: opt(str()) }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.setReferenceMode': {
+		input: obj({ ...styleId, mode: referenceMode }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.deleteStyle': {
+		// 回收站语义（契约 §1）：trash: true 而没有回收站/回收站失败时
+		// 拒绝并报告——抛错在移除动作之前，目录原样留在 userData（输出里
+		// removed 恒为 true，拒绝只能走抛错）；trashError 为线上契约形状
+		// 保留（回收站实现报告部分失败的余地）。trash 缺省/false 彻底删除。
+		input: obj({ ...styleId, trash: opt(bool()) }),
+		output: obj({
+			removed: lit(true),
+			trashed: bool(),
+			trashError: opt(str()),
+		}),
+	},
+	'styleLibrary.readFile': {
+		// 读 style 目录内文件（originals/samples/trials），界面显示用；
+		// file 必须落在该 style 目录内，越界拒绝。
+		input: obj({ ...styleId, file: id }),
+		output: obj({ bytesBase64: str(), mimeType: str() }),
+	},
+} as const satisfies Record<string, { input: Schema; output: Schema }>
+
+// 事件：scope 都是 'app'、scopeId 'app'（画风库是应用级，不属于任何作品；
+// 与 usage.recorded 同一合同——事件只发「重读一次」信号加必要增量）。
+
+/**
+ * 任何 style.json 变更（创建、上传/删除参考、改分类/描述、确认样本、
+ * 切换模式、删除、状态变化）：列表/详情重读 styleLibrary.list。
+ */
+export const styleLibraryChangedEventSchema = obj({
+	type: lit('styleLibrary.changed'),
+	payload: obj({ styleId: id }),
+})
+export type StyleLibraryChangedEvent = Static<
+	typeof styleLibraryChangedEventSchema
+>
+export const styleLibraryChangedEvent = compile(styleLibraryChangedEventSchema)
+
+/**
+ * 步骤开始/完成/失败，以及步骤内的颗粒进度（samples/trial 的每张图），
+ * 界面用它驱动 Stepper 实时进度。
+ */
+export const styleLibraryProgressEventSchema = obj({
+	type: lit('styleLibrary.progress'),
+	payload: obj({
+		styleId: id,
+		step: oneOf(styleStepNameValues),
+		state: stepState,
+		detail: opt(str()),
+		imagesDone: opt(int({ minimum: 0 })),
+		imagesTotal: opt(int({ minimum: 0 })),
+	}),
+})
+export type StyleLibraryProgressEvent = Static<
+	typeof styleLibraryProgressEventSchema
+>
+export const styleLibraryProgressEvent = compile(
+	styleLibraryProgressEventSchema,
+)
+
+/**
+ * 两个事件 schema 的聚合对象：contract/index.ts 的注册行把它们并入传输
+ * 信封的 event union（common.md 禁止编辑 contract/events.ts，所以 events.ts
+ * 的 eventSchemas/validators 不含这两个 kind；运行时发布侧的校验在
+ * runtime.ts 的 publish 里对这两个 kind 走本模块的 validators 补充检查，
+ * 接收侧按事件类型查本表）。
+ */
+export const styleLibraryEventSchemas = {
+	'styleLibrary.changed': styleLibraryChangedEventSchema,
+	'styleLibrary.progress': styleLibraryProgressEventSchema,
+} as const satisfies Record<string, Schema>
+
+export const styleLibraryEventValidators = {
+	'styleLibrary.changed': styleLibraryChangedEvent,
+	'styleLibrary.progress': styleLibraryProgressEvent,
+} as const
+
+/**
+ * 与 events.ts 的 validatedEvent 同合同的画风库事件校验：未知 kind 或
+ * payload 不符即抛错。runtime.ts 的 publish 在 events.ts 校验之外对
+ * 这两个 kind 调用本函数；UI 接收侧同理。
+ */
+export function validatedStyleLibraryEvent(event: unknown): {
+	[K in keyof typeof styleLibraryEventSchemas]: Static<
+		(typeof styleLibraryEventSchemas)[K]
+	>
+}[keyof typeof styleLibraryEventSchemas] {
+	if (
+		typeof event !== 'object' ||
+		event === null ||
+		!('type' in event) ||
+		typeof event.type !== 'string' ||
+		!(event.type in styleLibraryEventValidators)
+	)
+		throw new Error(
+			`Invalid creator event: unknown kind ${JSON.stringify(
+				typeof event === 'object' && event !== null && 'type' in event
+					? event.type
+					: undefined,
+			)}`,
+		)
+	const kind = event.type as keyof typeof styleLibraryEventValidators
+	if (!styleLibraryEventValidators[kind].check(event))
+		throw new Error(`Invalid creator event payload for kind ${kind}`)
+	return event as never
+}

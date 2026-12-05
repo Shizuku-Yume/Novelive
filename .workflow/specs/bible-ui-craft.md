@@ -1,6 +1,6 @@
 # bible-ui-craft — 设定集模型与界面返工 + 全站视觉质感、动效与流畅度治理
 
-**Status:** in progress
+**Status:** done
 **Accepted:** 2026-12-05 by user (maintainer)
 
 Base branch: `bible-ui-craft` (branched from `main` at `fe28d659`).

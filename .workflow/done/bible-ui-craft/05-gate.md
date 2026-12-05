@@ -46,4 +46,31 @@ pnpm build && /home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-1
 
 ## Progress
 
-(Filled by Task 05 before archiving to `.workflow/done/bible-ui-craft/`.)
+### Round 1 — audit, visual review, full suite (2026-12-05/06, head `ec64da04`)
+
+- **Contract & code audit** (`gate-audit.md`): verified Tasks 01–04 deliverables on integration — bible model batch/atomic APIs, CJK font weights + font-synthesis-none + surface tokens, codex workbench full-width rework, perf memos/polling/decoding. Findings graded; blocking/major defects sent back as rework round 1.
+- **Visual review** (`gate-visual.md`, screenshots in `evidence/gate/`): dark & light captures of 设定集 tabs, library, production, editor, usage at 1440×900/1920×1080. 11 minor findings recorded to `followups.md`; glossary table overflow and index-search input styling graded blocking/major.
+- **Full suite + baseline comparison** (`gate-suite.md`, `gate-baseline.md`): 4 deterministic e2e failures at `ec64da04`; base (`fe28d659`) comparison proved 3 were regressions from tasks 02/03 and 1 pre-existing (`m4-usage-cost` `$` assertion after `40ad379f`).
+
+### Rework round 1 — 7 items, all fixed and verified
+
+| # | Item | Fix |
+|---|------|-----|
+| 1 | NAV-3 cleanup wiped just-written package ref during VT-deferred navigate (prototype-parity:220) | `shell/work-nav.ts` `projectMemoryStale` returns false for refs `parsePackageMemoryRef` parses; unit-tested in `tests/unit/ui-work-nav.test.ts` |
+| 2 | Stale deferred VT navigation clobbered newer `location.hash` write (m4-gate:527) | `shell/route-transition.ts` reworked: navigation runs synchronously in the event handler; capture correctness moved to render-hold lock + `HeldRoutes`; three release paths unit-tested in `tests/unit/ui-route-transition.test.ts` |
+| 3 | Glossary table overflow/clipping at 1440×900 | real `.colSource` width (9.5em), `.colPronunciation` ≥7em, widths on `thead th`, empty-field ghosts nowrap+ellipsis |
+| 4 | Index search input browser-default styling | design-system tokens matching `Form.module.css .input` |
+| 5 | `m4-usage.spec.ts` `propose()` drove removed chip/drawer | migrated to inline-conflict UI (`bible-conflict-cta` → `bible-conflict-compare` → `bible-adopt-new`) |
+| 6 | `m4-gate.spec.ts` 河岸过期提醒 segment same stale flow | migrated likewise |
+| 7 | `m4-usage-cost.spec.ts` `$` assertion stale since `40ad379f` | inverted to cost-free assertions, connections split/filter assertions retained |
+
+### Re-verification (head `c45851ba`, reports `reverify-code.md` + `reverify-run.md`)
+
+- **Static re-review** (`reverify-code.md`): all 7 rework items confirmed fixed in code; no blocking/major regressions; 2 minors (R1 stale `colNote` class — fixed at landing; R2 pre-existing unmemoized `switchItems` — recorded in `followups.md`).
+- **Dynamic re-verification** (`reverify-run.md`):
+  - `pnpm build` exit 0
+  - targeted e2e (prototype-parity, m4-gate, m4-usage, m4-usage-cost; workers=1): **16/16 passed** (3.0m) — all four previously-deterministic failures gone
+  - shell unit tests (`ui-route-transition`, `ui-work-nav`): **36/36 passed**
+  - `NL_REPLAY=strict pnpm check` exit 0: typecheck+biome clean (0 errors), vitest **178 files / 2239 passed / 2 skipped**
+  - full e2e (workers=2, 115 tests): **112 passed / 3 skipped / 0 failed / 0 flaky**
+- Minors and flakes recorded in `followups.md` (artifacts dir).

@@ -1,8 +1,17 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { afterEach, expect, test, vi } from 'vitest'
+import { Project } from '../../packages/creator/src/project'
+import { importProject } from '../../packages/creator/src/share/project'
+import { projectFiles } from '../../packages/format/src/model'
+import { openPackage } from '../../packages/format/src/package/codec'
+import { exportPackage } from '../../packages/format/src/package/codec/export'
+import {
+	writeProject,
+	scope as fixtureScope,
+} from '../fixtures/work-packages/series'
 
 // 宿主端 share IPC（SHR-1/2）：cancel 绕过串行队列真正中止在途导出，
 // 进度事件按 operationId 推送到渲染端 webContents。
@@ -207,4 +216,110 @@ test('SHR-1: a cancel for a still-queued operation is recorded and the operation
 				progress.operationId === 'op-b',
 		),
 	).toEqual([])
+})
+
+test('W6: export always skips assets/style/local/ but keeps samples and other style assets', async () => {
+	// 创作者上传的画风原图只存在于本机，绝不随包发出（W6）：
+	// 导出工程带 assets/style/local/x.png（原图）与 assets/style/sample.webp
+	// （样本），包内不得出现任何 local/ 条目，样本必须保留——且与
+	// includeSource 无关。
+	for (const includeSource of [false, true]) {
+		const root = await mkdtemp(join(tmpdir(), 'novelive-share-host-'))
+		directories.push(root)
+		const project = join(root, 'project')
+		await writeProject(project)
+		await mkdir(join(project, 'assets/style/local'), { recursive: true })
+		await writeFile(
+			join(project, 'assets/style/local/x.png'),
+			'original upload',
+		)
+		await writeFile(join(project, 'assets/style/sample.webp'), 'sample image')
+		const destination = join(root, 'out.novelive')
+		await exportPackage({
+			projectRoot: project,
+			destination,
+			scope: fixtureScope,
+			includeSource,
+		})
+		using archive = await openPackage(destination)
+		const entries = [...archive.entries()]
+		expect(entries.some((path) => path.includes('/local/'))).toBe(false)
+		expect(entries).toContain('assets/style/sample.webp')
+		// 夹具原有画风参考图仍在包内。
+		expect(entries).toContain('assets/style/插图.webp')
+	}
+})
+
+test('W6: import of a round-trip package drops dangling local/ references and keeps samples', async () => {
+	// 往返：导出工程带画风参考（一张样本、一张只存在于 local/ 的原图），
+	// 导入为新工程后 bible/style.json 里指向缺失文件的引用被丢弃、指向
+	// 样本的引用保留，工程照常可读可继续出图（W6）。
+	const scope = fixtureScope
+	const root = await mkdtemp(join(tmpdir(), 'novelive-share-host-'))
+	directories.push(root)
+	const project = join(root, 'project')
+	await writeProject(project)
+	await mkdir(join(project, 'assets/style/local'), { recursive: true })
+	await writeFile(join(project, 'assets/style/local/x.png'), 'original upload')
+	await writeFile(join(project, 'assets/style/sample.webp'), 'sample image')
+	await mkdir(join(project, 'bible'), { recursive: true })
+	await writeFile(
+		join(project, 'bible/style.json'),
+		JSON.stringify({
+			formatVersion: 1,
+			entries: [
+				{
+					id: 'style-main',
+					status: 'confirmed',
+					description: '柔和水彩',
+					references: [
+						{ path: 'assets/style/local/x.png', description: '原图' },
+						{ path: 'assets/style/sample.webp', description: '样本' },
+					],
+				},
+			],
+		}),
+	)
+	const destination = join(root, 'round-trip.novelive')
+	await exportPackage({ projectRoot: project, destination, scope })
+	// sanity：包内本就没有 local/ 原图，style.json 里的引用必然悬空——
+	// 这正是导入侧必须兜住的情形。
+	{
+		using archive = await openPackage(destination)
+		expect([...archive.entries()].some((p) => p.includes('/local/'))).toBe(
+			false,
+		)
+	}
+
+	using archive = await openPackage(destination)
+	const parent = join(root, 'projects-parent')
+	const dataDir = join(root, 'user-data')
+	await mkdir(parent, { recursive: true })
+	const { projectRoot, workIds } = await importProject(archive, parent, dataDir)
+	expect(workIds.length).toBeGreaterThanOrEqual(1)
+	// 导入工程里没有 local/ 目录。
+	const localExists = await stat(join(projectRoot, 'assets/style/local')).then(
+		() => true,
+		() => false,
+	)
+	expect(localExists).toBe(false)
+	// 样本文件照常落地。
+	expect(
+		await readFile(join(projectRoot, 'assets/style/sample.webp'), 'utf8'),
+	).toBe('sample image')
+	// style.json：悬空的原图引用被丢弃，样本引用与描述保留。
+	const styleDocument = JSON.parse(
+		await readFile(join(projectRoot, 'bible/style.json'), 'utf8'),
+	)
+	expect(styleDocument.entries).toHaveLength(1)
+	expect(styleDocument.entries[0].description).toBe('柔和水彩')
+	expect(styleDocument.entries[0].references).toEqual([
+		{ path: 'assets/style/sample.webp', description: '样本' },
+	])
+	// 导入后的工程照常打开读取（Project.open 全流程）。
+	{
+		using opened = await Project.open(projectRoot)
+		const style = await opened.read(projectFiles.style({ level: 'series' }))
+		expect(style.entries[0].references).toHaveLength(1)
+	}
 })

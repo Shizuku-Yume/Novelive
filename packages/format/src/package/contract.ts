@@ -90,6 +90,10 @@ function scopedContent(parts: string[]) {
 	const relative = file.join('/')
 	if (folder === 'bible') return relative.endsWith('.json')
 	if (folder !== 'assets') return false
+	// `assets/style/local/` 是创作者上传的原图，绝不导出（W6）：样本与描述
+	// 仍在 `assets/style/` 与 `bible/style.json` 里，导入后的工程没有原图
+	// 也能继续出图。这里同时拒收，导入端拿到含 local/ 的篡改包也会拒绝。
+	if (file[0] === 'style' && file[1] === 'local') return false
 	return (
 		relative === 'asset-registry.json' ||
 		relative.endsWith('.webp') ||

@@ -179,7 +179,8 @@ lin-xiao as 神秘少女: 你终于来了。 #d77e
 ```text
 assets/
   asset-registry.json        素材登记表
-  style/                     画风参考图：main-visual.webp（主视觉）及最多 2 张补充参考（路径与风格描述记于 bible/style.json）
+  style/                     本作的画风参考图（路径、描述与每张的素材类型等记于 bible/style.json，见下）
+    local/                   画风库复制来的原图（按原字节存放，originals 模式的 references 直接指向这里），只在本地使用；导出 .novelive 时始终跳过这个目录
   fonts/                     作品自定义字体（woff2）
   characters/<角色>/<造型>/<表情>.webp
   locations/<地点>/<变体>.webp
@@ -187,6 +188,8 @@ assets/
 ```
 
 `assets/asset-registry.json` 是素材登记表，系列内逐级共享、按 ID 整条覆盖（同“系列共享与覆盖”）：地点 `place/variant`、角色 `character/costume/expression`、CG `cg-<id>` 每条登记成一行，含 ID、类型、文件路径、状态（已画 / 待画 / 占位）；同义表情合并登记的别名（[视觉管线](./visuals.md) §2.1）也写在这张表里，按别名查到同一素材。说话人 ID 不在这张表，查设定集角色表。字段说明见[设定集与术语表](./bible.md)。
+
+`bible/style.json` 记录画风描述和每张画风参考图的路径与说明，参考张数没有上限；每张参考可另记素材类型（`assetType`：立绘 / 场景 / CG）、人物标签（`tags`：性别、年龄段）和来源类型（`origin`：原图 / 生成样本），均可选，旧工程没写这些字段照常读。风格条目另有可选的来源记录 `source`：选用画风库画风时记 `kind: 'library'` 和画风库 id、复制时的版本号（`styleId`、`version`）；用原作彩色插图为 `kind: 'illustration'`；画风样张转正为 `kind: 'sample'`；纯文字兜底为 `kind: 'none'`。选用画风库画风的作品按当前的参考模式复制：样本是应用自生成图，转无损 WebP 复制进 `assets/style/`，随作品包导出；原图多为第三方作品图，绝不随包分发，按原字节只复制进 `assets/style/local/`，references 直接指向 `local/` 下的文件——本地工程里 `local/` 始终在，出图始终读得到原图。没有任何参考图时风格条目上标 `noReferenceImage`（“没有参考图”），出图只靠画风描述（画风来源顺序见[视觉管线](./visuals.md) 2.2）。
 
 图片默认存为有损 WebP（质量 90，保留透明通道），应用设置里的全局开关可改无损；由创作端在出图后转换（见[视觉管线](./visuals.md)）。
 
@@ -204,7 +207,7 @@ assets/
 
 ### 导出
 
-导出功能将工程中可以分享的部分打包为 `.novelive` 文件（ZIP），目录结构与工程相同，不含 `project.db` 和 `candidates/`。分享只靠文件，不记录、不展示版权或署名信息。
+导出功能将工程中可以分享的部分打包为 `.novelive` 文件（ZIP），目录结构与工程相同，不含 `project.db`、`candidates/` 和 `assets/style/local/`（画风原图不随作品包分发）。分享只靠文件，不记录、不展示版权或署名信息。
 
 - **导出范围**：可选单部作品、整卷或整个系列；导出单部作品或整卷时，带上它继承的上级共享内容。
 - **原文选项**：导出时可选是否带上 `source/`，默认不带。
@@ -229,7 +232,7 @@ assets/
 
 ### 导入为工程
 
-`.novelive` 作品包可以导入为新工程继续编辑；再导出就是一部新作品，有新的作品 ID，`work.json` 里记录它来自哪部作品。
+`.novelive` 作品包可以导入为新工程继续编辑；再导出就是一部新作品，有新的作品 ID，`work.json` 里记录它来自哪部作品。作品包不含 `assets/style/local/` 里的原图：samples 模式的参考图随包导出，导入后的工程照常出图；originals 模式的 references 指向 `local/` 下的原图，导入后这批引用失去文件，导入时与出图前都按缺失文件跳过，引用清空后靠画风描述继续出图。
 
 `.novelive` 包本身不带可执行内容（只有文本、JSON、WebP、CSS），导入时解出的路径按上面“包内约定”的校验走。
 

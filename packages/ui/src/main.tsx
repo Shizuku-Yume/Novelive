@@ -2,7 +2,7 @@ import type { Novelive } from '@novelive/creator/contract'
 import { CircleAlert } from 'lucide-react'
 import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { HashRouter, Route, useNavigate } from 'react-router-dom'
 import { ToastProvider, useToast } from './components/Toast'
 import { scoped } from './i18n'
 import { BiblePage } from './pages/bible/BiblePage'
@@ -22,6 +22,7 @@ import { WorkPage } from './pages/work/WorkPage'
 import { WorkProduction } from './pages/work/WorkProduction'
 import { productionRoutes } from './routes/production'
 import { AppShell } from './shell/AppShell'
+import { HeldRoutes } from './shell/HeldRoutes'
 import { TitleBar } from './shell/TitleBar'
 import '@fontsource/hanken-grotesk/400.css'
 import '@fontsource/hanken-grotesk/500.css'
@@ -74,7 +75,7 @@ if (root)
 					<div className="nl-frame">
 						<TitleBar />
 						<div className="nl-frame-body">
-							<Routes>
+							<HeldRoutes>
 								<Route path={productionRoutes.play} element={<PlayerPage />} />
 								<Route path="/package/:id/:version" element={<PlayerPage />} />
 								<Route path="/welcome" element={<WelcomePage />} />
@@ -119,7 +120,7 @@ if (root)
 									</Route>
 									<Route path="*" element={<UnknownRouteRedirect />} />
 								</Route>
-							</Routes>
+							</HeldRoutes>
 						</div>
 					</div>
 				</HashRouter>

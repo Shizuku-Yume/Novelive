@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useToast } from '../components/Toast'
 import { scoped } from '../i18n'
-import { runWithViewTransition } from './route-transition'
+import { runNavigationWithViewTransition } from './route-transition'
 
 const t = scoped('shell')
 
@@ -30,7 +30,7 @@ export function useShellNavigation() {
 	useEffect(() => {
 		return window.novelive.on('shell.navigate', ({ path }) => {
 			if (typeof path === 'string' && path.startsWith('/'))
-				runWithViewTransition(() => navigate(path))
+				runNavigationWithViewTransition(() => navigate(path))
 		})
 	}, [navigate])
 
@@ -47,7 +47,7 @@ export function useShellNavigation() {
 			toastShown.current = true
 			toast(t('收到待导入的作品包'), PackageOpen, {
 				label: t('前往查看'),
-				run: () => runWithViewTransition(() => navigate('/')),
+				run: () => runNavigationWithViewTransition(() => navigate('/')),
 			})
 		}
 		// Pull the state first: an open delivered before this effect ran is

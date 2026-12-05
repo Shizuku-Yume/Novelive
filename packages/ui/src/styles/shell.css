@@ -27,7 +27,6 @@ body,
 body {
 	background-color: var(--color-background);
 	background-image: var(--page-texture);
-	background-attachment: fixed;
 	color: var(--color-on-surface);
 	font: var(--text-14) / 1.5 var(--font-body);
 	-webkit-font-smoothing: antialiased;

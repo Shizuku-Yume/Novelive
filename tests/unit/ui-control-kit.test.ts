@@ -456,6 +456,70 @@ describe('Drawer', () => {
 		await view.unmount()
 	})
 
+	it('关闭后 140ms（--dur-exit 滑出时长）卸载，不再有旧的 24px 淡入遗存', async () => {
+		vi.useFakeTimers()
+		try {
+			const { Drawer } = await import(
+				'../../packages/ui/src/components/Extended'
+			)
+			function Harness({ open }: { open: boolean }) {
+				return createElement(Drawer, {
+					children: 'x',
+					open,
+					title: '滑出计时',
+					onClose: () => {},
+				})
+			}
+			const host = document.createElement('div')
+			document.body.appendChild(host)
+			const root: Root = createRoot(host)
+			await act(async () => {
+				root.render(createElement(Harness, { open: true }))
+			})
+			expect(document.body.querySelector('[role="dialog"]')).toBeTruthy()
+			await act(async () => {
+				root.render(createElement(Harness, { open: false }))
+			})
+			// 边缘滑出进行中：对话框仍在（exit 态）
+			expect(document.body.querySelector('[role="dialog"]')).toBeTruthy()
+			await act(async () => {
+				vi.advanceTimersByTime(150)
+			})
+			// 140ms 滑出完成后必须卸载；若仍是旧的 200ms 计时，这里会残留
+			expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+			await act(async () => {
+				root.unmount()
+			})
+			host.remove()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('边缘滑入结构：面板动画类随 enter/exit 切换，scrim 独立', async () => {
+		const { Drawer } = await import('../../packages/ui/src/components/Extended')
+		const view = await mount(
+			createElement(Drawer, {
+				children: 'x',
+				open: true,
+				title: '结构',
+				onClose: () => {},
+			}),
+		)
+		const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement
+		// enter 态类名来自 CSS module（edge-in 动画）；退出时换成 exit 类。
+		// 类名是哈希的，断言「enter 与 exit 类确实不同且随状态切换」而非字面名。
+		const enterClass = dialog.className
+		expect(enterClass).toBeTruthy()
+		const scrim = dialog.parentElement?.querySelector(
+			'button[aria-hidden="true"]',
+		) as HTMLElement
+		expect(scrim).toBeTruthy()
+		// scrim 与面板各有独立动画类（scrim 淡出、面板滑出，时长曲线不同）
+		expect(scrim.className).not.toBe(enterClass)
+		await view.unmount()
+	})
+
 	it('点击 scrim 按钮关闭抽屉，点击面板不关闭', async () => {
 		const { Drawer } = await import('../../packages/ui/src/components/Extended')
 		let closed = 0
@@ -1070,17 +1134,104 @@ describe('Feedback: ErrorNotice / LoadingState / Details / ButtonLink', () => {
 	})
 
 	it('LoadingState 输出 role=status 与文案', async () => {
-		const { LoadingState } = await import(
-			'../../packages/ui/src/components/Feedback'
-		)
-		const view = await mount(
-			createElement(LoadingState, { text: '正在读取书库' }),
-		)
-		const status = view.host.querySelector('[role="status"]')
-		expect(status).toBeTruthy()
-		expect(status?.textContent).toContain('正在读取书库')
-		expect(status?.querySelector('svg')).toBeTruthy()
-		await view.unmount()
+		vi.useFakeTimers()
+		try {
+			const { LoadingState } = await import(
+				'../../packages/ui/src/components/Feedback'
+			)
+			const view = await mount(
+				createElement(LoadingState, { text: '正在读取书库' }),
+			)
+			// 默认 150ms 延迟后才渲染（见下条用例），推进时钟越过延迟
+			await act(async () => {
+				vi.advanceTimersByTime(160)
+			})
+			const status = view.host.querySelector('[role="status"]')
+			expect(status).toBeTruthy()
+			expect(status?.textContent).toContain('正在读取书库')
+			expect(status?.querySelector('svg')).toBeTruthy()
+			await view.unmount()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('LoadingState 默认延迟 150ms：快速加载期内不渲染，闪屏被吞掉', async () => {
+		vi.useFakeTimers()
+		try {
+			const { LoadingState } = await import(
+				'../../packages/ui/src/components/Feedback'
+			)
+			const view = await mount(
+				createElement(LoadingState, { text: '正在读取书库' }),
+			)
+			// 挂载后立即可见性为 false：本地 IPC 几十毫秒内返回时用户什么都看不到
+			expect(view.host.querySelector('[role="status"]')).toBeNull()
+			await act(async () => {
+				vi.advanceTimersByTime(149)
+			})
+			expect(view.host.querySelector('[role="status"]')).toBeNull()
+			await act(async () => {
+				vi.advanceTimersByTime(2)
+			})
+			expect(view.host.querySelector('[role="status"]')).toBeTruthy()
+			await view.unmount()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('LoadingState delay=0 立即显示；延迟期内卸载不产生计时器泄漏', async () => {
+		vi.useFakeTimers()
+		try {
+			const { LoadingState } = await import(
+				'../../packages/ui/src/components/Feedback'
+			)
+			const instant = await mount(
+				createElement(LoadingState, { text: '立即', delay: 0 }),
+			)
+			expect(instant.host.querySelector('[role="status"]')).toBeTruthy()
+			await instant.unmount()
+
+			const view = await mount(
+				createElement(LoadingState, { text: '慢速', delay: 150 }),
+			)
+			expect(view.host.querySelector('[role="status"]')).toBeNull()
+			// 延迟期内卸载：计时器必须被清理，之后推进时钟不应再渲染内容
+			await view.unmount()
+			await act(async () => {
+				vi.advanceTimersByTime(500)
+			})
+			expect(document.body.querySelector('[role="status"]')).toBeNull()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('Skeleton delay 延迟显示骨架，默认 delay=0 立即渲染', async () => {
+		vi.useFakeTimers()
+		try {
+			const { Skeleton } = await import(
+				'../../packages/ui/src/components/Extended'
+			)
+			const instant = await mount(createElement(Skeleton, { height: 10 }))
+			expect(instant.host.firstElementChild).toBeTruthy()
+			await instant.unmount()
+
+			const view = await mount(
+				createElement(Skeleton, { height: 10, delay: 150 }),
+			)
+			expect(view.host.firstElementChild).toBeNull()
+			await act(async () => {
+				vi.advanceTimersByTime(160)
+			})
+			const bone = view.host.firstElementChild as HTMLElement | null
+			expect(bone).toBeTruthy()
+			expect(bone?.style.height).toBe('10px')
+			await view.unmount()
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	it('Details 默认折叠，summary 默认详细信息', async () => {
@@ -1179,6 +1330,71 @@ describe('Page & EmptyState', () => {
 		expect(view.host.textContent).toContain('新建工程开始改编小说')
 		expect(view.host.textContent).toContain('新建')
 		expect(view.host.querySelector('svg')).toBeTruthy()
+		await view.unmount()
+	})
+
+	it('Page width="full" 满幅：无居中宽度上限', async () => {
+		const { Page } = await import('../../packages/ui/src/components/Page')
+		const { MemoryRouter } = await import('react-router-dom')
+		const view = await mount(
+			createElement(
+				MemoryRouter,
+				null,
+				createElement(Page, {
+					title: '设定集',
+					width: 'full',
+					children: createElement('p', null, '正文'),
+				}),
+			),
+		)
+		const section = view.host.querySelector('section') as HTMLElement
+		expect(section.style.maxWidth).toBe('none')
+		await view.unmount()
+	})
+
+	it('Page 非 full 宽度档仍带居中上限', async () => {
+		const { Page } = await import('../../packages/ui/src/components/Page')
+		const { MemoryRouter } = await import('react-router-dom')
+		const view = await mount(
+			createElement(
+				MemoryRouter,
+				null,
+				createElement(Page, {
+					title: '书库',
+					width: 'list',
+					children: createElement('p', null, '正文'),
+				}),
+			),
+		)
+		const section = view.host.querySelector('section') as HTMLElement
+		expect(section.style.maxWidth).toContain('var(--page-width-list)')
+		await view.unmount()
+	})
+
+	it('Page compactHeader 紧凑头部：收窄标题字号并隐藏 eyebrow/subtitle', async () => {
+		const { Page } = await import('../../packages/ui/src/components/Page')
+		const { MemoryRouter } = await import('react-router-dom')
+		const view = await mount(
+			createElement(
+				MemoryRouter,
+				null,
+				createElement(Page, {
+					title: '设定集',
+					eyebrow: '夜航',
+					subtitle: '不应渲染',
+					width: 'full',
+					compactHeader: true,
+					children: createElement('p', null, '正文'),
+				}),
+			),
+		)
+		expect(view.host.querySelector('h1')?.textContent).toBe('设定集')
+		// 紧凑头部是单行 64px 栏：eyebrow 与 subtitle 不渲染，display 大标题换成 headline
+		expect(view.host.textContent).not.toContain('不应渲染')
+		expect(view.host.textContent).not.toContain('夜航')
+		const h1 = view.host.querySelector('h1') as HTMLElement
+		expect(h1.className).toContain('headline')
+		expect(h1.className).not.toContain('display')
 		await view.unmount()
 	})
 

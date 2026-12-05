@@ -1,0 +1,26 @@
+/* 共享滑动选中指示器：transform 位移 + 尺寸过渡，首次落位不动画（data-ready 后才启用 transition）。
+   prefers-reduced-motion 由全局 token collapse（transition-duration: 0s）统一覆盖，此处不写局部覆盖。 */
+.indicator {
+	position: absolute;
+	top: 0;
+	left: 0;
+	z-index: 0;
+	border-radius: var(--radius-md);
+	background: var(--white-90);
+	box-shadow: var(--shadow-chip);
+	pointer-events: none;
+	opacity: 0;
+	transition: none;
+}
+
+.indicator[data-ready="true"] {
+	transition:
+		transform var(--dur-move) var(--ease-move),
+		width var(--dur-move) var(--ease-move),
+		height var(--dur-move) var(--ease-move),
+		opacity var(--dur-fast) var(--ease-out);
+}
+
+.indicator[data-visible="true"] {
+	opacity: 1;
+}

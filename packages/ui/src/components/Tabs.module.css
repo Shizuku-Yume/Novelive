@@ -1,4 +1,5 @@
 .tabs {
+	position: relative;
 	display: inline-flex;
 	gap: var(--space-1);
 	padding: var(--space-1);
@@ -8,18 +9,20 @@
 	box-shadow: var(--shadow-glass);
 }
 
+/* 选中底色由共享 <SlidingIndicator> 承载（transform 滑动），
+   tab 本体只做过渡文字颜色，不再各自画背景 */
 .tab {
+	position: relative;
+	z-index: 1;
 	display: inline-flex;
 	align-items: center;
 	gap: var(--space-px-6);
 	padding: var(--space-2) var(--space-px-14);
 	border-radius: var(--radius-md);
 	color: var(--color-on-surface-variant);
-	transition: all var(--dur-fast) var(--ease-out);
+	transition: color var(--dur-fast) var(--ease-out);
 }
 
 .tab[aria-selected="true"] {
-	background: var(--white-90);
-	box-shadow: var(--shadow-chip);
 	color: var(--color-primary);
 }

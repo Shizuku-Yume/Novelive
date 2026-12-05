@@ -14,6 +14,7 @@ import {
 import { Collapse } from './Collapse'
 import { Banner } from './Extended'
 import styles from './Feedback.module.css'
+import { useDelayedVisible } from './Motion'
 import { ScrollArea } from './ScrollArea'
 
 const t = scoped('components')
@@ -166,16 +167,21 @@ export function ErrorNotice({
 	)
 }
 
-/** 统一加载态：细线 Spinner + 文案 */
+/** 统一加载态：细线 Spinner + 文案；默认延迟 150ms 显示，避免本地快速 IPC 的闪屏 */
 export function LoadingState({
 	text,
+	delay = 150,
 	className,
 	style,
 }: {
 	text?: string
+	/** 延迟显示的毫秒数；0 表示立即显示。默认 150ms */
+	delay?: number
 	className?: string
 	style?: CSSProperties
 }) {
+	const visible = useDelayedVisible(delay)
+	if (!visible) return null
 	return (
 		<p
 			role="status"

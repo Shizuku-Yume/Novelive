@@ -59,9 +59,4 @@
 	background: var(--scrollbar-thumb-active);
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.track,
-	.thumb {
-		transition: none;
-	}
-}
+/* reduced-motion 由全局 token collapse 统一覆盖（base.css） */

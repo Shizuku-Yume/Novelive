@@ -1,5 +1,7 @@
 import type { LucideIcon } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
+import { useRef } from 'react'
+import { SlidingIndicator } from './SlidingIndicator'
 import styles from './Tabs.module.css'
 
 /** Props for the panel controlled by tab `key` of the `Tabs` with this `id`. */
@@ -23,6 +25,7 @@ export function Tabs<Key extends string>({
 	onChange: (key: Key) => void
 	label?: string
 }) {
+	const listRef = useRef<HTMLDivElement | null>(null)
 	function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
 		const index = tabs.findIndex(({ key }) => key === active)
 		const next = {
@@ -39,11 +42,17 @@ export function Tabs<Key extends string>({
 	}
 	return (
 		<div
+			ref={listRef}
 			className={styles.tabs}
 			role="tablist"
 			aria-label={label}
 			onKeyDown={onKeyDown}
 		>
+			<SlidingIndicator
+				containerRef={listRef}
+				activeSelector='[aria-selected="true"]'
+				axis="both"
+			/>
 			{tabs.map(({ key, label: text, icon: Icon }) => (
 				<button
 					key={key}

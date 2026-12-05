@@ -323,11 +323,21 @@ describe('WLC-2 welcome config failure states', () => {
 			configurable: true,
 			writable: true,
 		})
-		await mountWelcome()
-		await flush()
-		await walkToModelStep()
-		await flush()
-		expect(bodyText()).toContain('正在读取设置…')
-		expect(bodyText()).not.toContain('无法读取设置。')
+		// LoadingState 延迟 150ms 显示（避免快速本地 IPC 闪屏）：用假时钟推进过延迟后再断言。
+		vi.useFakeTimers()
+		try {
+			await mountWelcome()
+			await flush()
+			await walkToModelStep()
+			await flush()
+			await act(async () => {
+				vi.advanceTimersByTime(200)
+			})
+			await flush()
+			expect(bodyText()).toContain('正在读取设置…')
+			expect(bodyText()).not.toContain('无法读取设置。')
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 })

@@ -311,22 +311,24 @@ function WorkCard({
 							{title}
 						</strong>
 					</span>
-					{badge ? <span className={styles.cardBadge}>{badge}</span> : null}
 				</span>
 				<div className={styles.cardFoot}>
-					<span
-						className={`${styles.status} ${
-							line.tone === 'attention'
-								? styles.statusAttention
-								: line.tone === 'done'
-									? styles.statusDone
-									: styles.statusQuiet
-						}`}
-						id={`work-progress-${id}`}
-					>
-						<Icon aria-hidden="true" size={14} strokeWidth={1.8} />
-						{line.text}
-					</span>
+					<div className={styles.statusRow}>
+						<span
+							className={`${styles.status} ${
+								line.tone === 'attention'
+									? styles.statusAttention
+									: line.tone === 'done'
+										? styles.statusDone
+										: styles.statusQuiet
+							}`}
+							id={`work-progress-${id}`}
+						>
+							<Icon aria-hidden="true" size={14} strokeWidth={1.8} />
+							{line.text}
+						</span>
+						{badge ? <span className={styles.cardBadge}>{badge}</span> : null}
+					</div>
 					{/* 卡内只保留一条进度：制作中展示发布进度，其余情况有阅读进度时展示阅读进度 */}
 					{showProduction ? (
 						<ProgressBar

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import { scoped } from '../i18n'
 import { IconButton } from './Button'
 import styles from './Modal.module.css'
-import { usePresence } from './Motion'
+import { usePresence, useRetained } from './Motion'
 import { ScrollArea } from './ScrollArea'
 
 export { Dropdown, type DropdownItem } from './Dropdown'
@@ -29,6 +29,7 @@ export function Modal({
 	closeDisabled?: boolean
 }) {
 	const { mounted, state } = usePresence(open, 180)
+	const shown = useRetained({ title, children, footer, width }, open)
 	const headingId = useId()
 
 	useEffect(() => {
@@ -62,11 +63,11 @@ export function Modal({
 				aria-labelledby={headingId}
 				className={`glass-panel ${styles.panel}`}
 				data-state={state}
-				style={{ width }}
+				style={{ width: shown.width }}
 			>
 				<div className={styles.header}>
 					<h2 id={headingId} className={`headline ${styles.title}`}>
-						{title}
+						{shown.title}
 					</h2>
 					<IconButton
 						icon={X}
@@ -79,9 +80,11 @@ export function Modal({
 					style={{ flex: 1 }}
 					viewportStyle={{ padding: '8px 24px 20px' }}
 				>
-					{children}
+					{shown.children}
 				</ScrollArea>
-				{footer ? <div className={styles.footer}>{footer}</div> : null}
+				{shown.footer ? (
+					<div className={styles.footer}>{shown.footer}</div>
+				) : null}
 			</div>
 		</div>,
 		document.body,

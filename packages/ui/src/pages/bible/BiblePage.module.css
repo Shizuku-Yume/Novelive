@@ -710,6 +710,7 @@
 .timelineTime {
 	flex-shrink: 0;
 	min-width: 88px;
+	max-width: 40%;
 	color: var(--color-outline);
 	font-size: var(--text-11);
 	font-weight: 700;

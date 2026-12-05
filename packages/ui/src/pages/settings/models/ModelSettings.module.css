@@ -457,8 +457,9 @@ span.roleSelect {
 }
 
 span.subRoleSelect {
-	width: 240px;
-	max-width: 100%;
+	flex-shrink: 0;
+	width: 360px;
+	max-width: 55%;
 }
 
 .collapseToggle {

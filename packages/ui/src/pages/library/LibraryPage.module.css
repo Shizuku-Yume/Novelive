@@ -111,15 +111,31 @@
 }
 
 .cardTitles {
+	flex: 1;
 	min-width: 0;
 }
 
 .cardBody .title {
+	display: block;
 	overflow: hidden;
 	margin-bottom: var(--space-px-2);
 	font-size: var(--text-16);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* 状态行：状态文字在左，确认点等标记在右，放不下时整体换行 */
+.statusRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-1) var(--space-2);
+}
+
+/* 右上角留给 ⋯ 菜单，标题不会被它盖住 */
+.cardWrap .cardHead {
+	padding-right: var(--space-6);
 }
 
 .cardBadge {

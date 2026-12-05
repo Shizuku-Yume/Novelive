@@ -65,6 +65,5 @@
 	flex-wrap: wrap;
 	justify-content: flex-end;
 	gap: var(--space-3);
-	padding: var(--space-px-14) var(--space-5);
-	border-top: 1px solid var(--white-60);
+	padding: var(--space-px-14) var(--space-5) var(--space-px-20);
 }

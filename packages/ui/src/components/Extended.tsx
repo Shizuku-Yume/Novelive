@@ -24,7 +24,7 @@ import { scoped } from '../i18n'
 import { Button, IconButton } from './Button'
 import styles from './Extended.module.css'
 import { Modal } from './Modal'
-import { usePresence } from './Motion'
+import { usePresence, useRetained } from './Motion'
 import { ScrollArea } from './ScrollArea'
 
 const t = scoped('components')
@@ -380,6 +380,7 @@ export function Drawer({
 	width?: number
 }) {
 	const { mounted, state } = usePresence(open, 200)
+	const shown = useRetained({ title, children, width }, open)
 	const headingId = useId()
 
 	useEffect(() => {
@@ -409,11 +410,11 @@ export function Drawer({
 				aria-modal="true"
 				aria-labelledby={headingId}
 				className={`glass-panel ${styles.drawer} ${state === 'enter' ? styles.drawerEnter : styles.drawerExit}`}
-				style={{ width }}
+				style={{ width: shown.width }}
 			>
 				<div className={styles.drawerHeader}>
 					<h2 id={headingId} className={`headline ${styles.drawerTitle}`}>
-						{title}
+						{shown.title}
 					</h2>
 					<IconButton icon={X} label={t('关闭')} onClick={onClose} />
 				</div>
@@ -421,7 +422,7 @@ export function Drawer({
 					style={{ flex: 1 }}
 					viewportStyle={{ padding: '8px 20px 20px' }}
 				>
-					{children}
+					{shown.children}
 				</ScrollArea>
 			</div>
 		</div>,

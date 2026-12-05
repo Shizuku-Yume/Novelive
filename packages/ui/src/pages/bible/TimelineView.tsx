@@ -63,22 +63,23 @@ export function TimelineView({
 								strokeWidth={1.8}
 								className={styles.foreshadowIcon}
 							/>
-							{entry.storyTime &&
-								(onPatch ? (
-									<EditableText
-										text={entry.storyTime}
-										entryId={entry.id}
-										field="storyTime"
-										multiline={false}
-										onSave={onPatch}
-									/>
-								) : (
-									<span
-										className={`label-caps label-caps-zh ${styles.timelineTime}`}
-									>
-										{entry.storyTime}
-									</span>
-								))}
+							{entry.storyTime && (
+								<span
+									className={`label-caps label-caps-zh ${styles.timelineTime}`}
+								>
+									{onPatch ? (
+										<EditableText
+											text={entry.storyTime}
+											entryId={entry.id}
+											field="storyTime"
+											multiline={false}
+											onSave={onPatch}
+										/>
+									) : (
+										entry.storyTime
+									)}
+								</span>
+							)}
 							<span className={styles.listRowMain}>
 								{onPatch ? (
 									<EditableText

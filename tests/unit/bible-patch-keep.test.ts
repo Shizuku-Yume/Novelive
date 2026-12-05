@@ -8,8 +8,15 @@ import {
 import { patchBibleEntry } from '../../packages/creator/src/bible/editing/patch-entry'
 import { keepStaleAsset } from '../../packages/creator/src/bible/staleness'
 import { Project } from '../../packages/creator/src/project'
-import { readBible } from '../../packages/creator/src/synthesis/patch'
-import { projectFiles } from '../../packages/format/src/model'
+import {
+	synthesisFiles,
+	type VolumeSynthesis,
+} from '../../packages/creator/src/synthesis'
+import {
+	bibleEntryBases,
+	readBible,
+} from '../../packages/creator/src/synthesis/patch'
+import { formatVersion, projectFiles } from '../../packages/format/src/model'
 import { ref, scope, seed } from '../fixtures/project-schema/seed'
 import { tempdir } from '../fixtures/tempdir'
 
@@ -134,9 +141,52 @@ test('bible.patch edits nested appearance and glossary note fields', async () =>
 	)
 })
 
-test('bible.patch refuses entries that only exist as candidates', async () => {
-	// 候选不是已确认内容：直接编辑会把过期传播到制作素材上，
-	// 可创作端还没决定是否采用这条候选。必须先处置候选再编辑。
+test('bible.patch edits a clean candidate and implicitly confirms it', async () => {
+	// D2: 候选可直接编辑；编辑成功即隐式确认，之后按卷综合不再覆盖它。
+	const revision = bibleRevision(await readBible(project))
+	const result = await patchBibleEntry(project, {
+		...input,
+		category: 'glossary',
+		entryId: 'door',
+		expectedRevision: revision,
+		changes: { note: '只有主角这样叫' },
+	})
+	expect(result.revision).not.toBe(revision)
+	const after = await readBible(project)
+	const door = after.glossary.find((entry) => entry.id === 'door')
+	expect(door).toMatchObject({ note: '只有主角这样叫', status: 'confirmed' })
+	// 审计历史里有这条编辑
+	const rows = project.database
+		.prepare('SELECT kind, origin FROM history WHERE work_id = ?')
+		.all(ref.workId)
+	expect(rows).toHaveLength(1)
+	expect(String(rows[0].kind)).toBe('bible-patch:glossary')
+})
+
+test('bible.patch on a candidate with an unresolved conflict is rejected', async () => {
+	// D2 的边界：有未决冲突提议落在上面的候选不能直接编辑——处置冲突
+	// （接受/拒绝提议）会整条改写或删掉它，此刻的编辑要么被覆盖、要么
+	// 抢跑在裁决前面。这里给只有候选版本的术语 door 发布一条冲突提议。
+	// 直接编辑被拒绝。
+	const bible = await readBible(project)
+	const result: VolumeSynthesis = {
+		formatVersion,
+		volumeId: ref.volumeId,
+		overview: 'conflict fixture',
+		chapters: [],
+		biblePatch: [],
+		glossaryPatch: [],
+		conflicts: [],
+		glossaryConflicts: [
+			{ ...bible.glossary[0], written: '铁门', conflict: '术语写法冲突' },
+		],
+		bibleRevision: bibleRevision(bible),
+		bibleBase: bibleEntryBases(bible),
+		baseVersion: 1,
+	}
+	await project.write(synthesisFiles(ref.volumeId).result, result)
+	// 桥接冲突提议进库
+	await getBible(project, input)
 	const revision = bibleRevision(await readBible(project))
 	await expect(
 		patchBibleEntry(project, {
@@ -147,11 +197,6 @@ test('bible.patch refuses entries that only exist as candidates', async () => {
 			changes: { note: 'x' },
 		}),
 	).rejects.toMatchObject({ code: 'validation' })
-	// 什么都没写出：候选保持原样，也没有审计行。
-	const after = await readBible(project)
-	expect(
-		after.glossary.find((entry) => entry.id === 'door')?.note,
-	).toBeUndefined()
 })
 
 test('bible.patch rejects a volumeId that does not contain the work', async () => {

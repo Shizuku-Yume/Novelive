@@ -85,12 +85,12 @@ function chat() {
 	})
 }
 
-test('getBible reads the series, each volume and work once regardless of candidate count', async () => {
+test('getBible reads the series, each volume and work once regardless of conflict count', async () => {
 	await publish()
 	const reads = vi.spyOn(project, 'read')
 	try {
 		const view = await getBible(project, input)
-		expect(view.proposalIds.length).toBeGreaterThan(1)
+		expect(view.proposalIds.length).toBeGreaterThan(0)
 		for (const path of [
 			projectFiles.series.path,
 			projectFiles.volume(ref.volumeId).path,
@@ -255,15 +255,53 @@ test('unversioned legacy conflicts stay stale without a trusted original base', 
 	expect((await readBible(project)).character[0].name).toBe('旅人')
 })
 
-test('candidate deduplication survives rejection, unrelated collection edits and reopen', async () => {
-	const first = await getBible(project, input)
+test('legacy non-conflict bible-source proposals are auto-dismissed on bible.get and never resurface', async () => {
+	// D1/D3 迁移：升级前桥接的非冲突候选提议（`bible-source:` 前缀、无
+	// 当前综合冲突支撑）在第一次 bible.get 时被自动处置——不再出现在
+	// 待决清单里，审计行保留，重开工程也不复活。
+	const before = await readBible(project)
+	const door = before.glossary.find((entry) => entry.id === 'door')
+	if (!door) throw new Error('Missing seeded glossary candidate')
 	const store = new ChatStore(project.database, ref.workId)
-	const term = first.proposalIds
-		.map((id) => store.proposal(id).proposal)
-		.find(({ payload }) => payload.kind === 'glossary')
-	if (!term) throw new Error('Missing glossary candidate')
-	const source = store.proposal(term.id).source
-	store.resolve(term, 'rejected', 'Keep original')
+	const legacyId = `bible-source:${sourceRevision(['legacy', 'glossary/door'])}`
+	store.recordStandaloneProposal(
+		{
+			id: legacyId,
+			workId: ref.workId,
+			sessionId: null,
+			prompt: `综合候选：glossary/door`,
+			status: 'pending',
+			chapterIds: [],
+			payload: {
+				kind: 'glossary',
+				volumeId: ref.volumeId,
+				expectedRevision: sourceRevision(before),
+				changes: [door],
+			},
+		},
+		{
+			path: projectFiles.glossary(scope).path,
+			revision: sourceRevision(door),
+			entry: { kind: 'glossary', id: 'door' },
+		},
+	)
+	expect(
+		project.database
+			.prepare("SELECT COUNT(*) AS n FROM proposal WHERE status = 'pending'")
+			.get(),
+	).toEqual({ n: 1 })
+
+	const first = await getBible(project, input)
+	// 旧提议已被清理：待决清单为空，且 bible.get 幂等（再调一次结果相同）。
+	expect(first.proposalIds).toEqual([])
+	expect(first.proposals).toEqual([])
+	const row = new ChatStore(project.database, ref.workId).proposal(legacyId)
+	expect(row.proposal.status).not.toBe('pending')
+	const second = await getBible(project, input)
+	expect(second.proposalIds).toEqual([])
+	expect(second.proposals).toEqual([])
+
+	// 集合编辑与重开工程都不复活已清理的旧提议。
 	const glossary = await project.read(projectFiles.glossary(scope))
 	await project.write(projectFiles.glossary(scope), {
 		...glossary,
@@ -280,13 +318,12 @@ test('candidate deduplication survives rejection, unrelated collection edits and
 	})
 	project.close()
 	project = await Project.open(directory)
-	expect((await getBible(project, input)).proposalIds).not.toContain(term.id)
+	const third = await getBible(project, input)
+	expect(third.proposalIds).toEqual([])
 	expect(
-		new ChatStore(project.database, ref.workId).proposal(term.id),
-	).toMatchObject({
-		source,
-		proposal: { status: 'rejected', feedback: 'Keep original' },
-	})
+		new ChatStore(project.database, ref.workId).proposal(legacyId).proposal
+			.status,
+	).not.toBe('pending')
 })
 
 test('empty sources yield no proposals and invalid synthesis is not silently ignored', async () => {
@@ -306,14 +343,20 @@ test('empty sources yield no proposals and invalid synthesis is not silently ign
 	).toEqual({ n: 0 })
 })
 
-test('a pending file candidate can be approved through the unified resolver', async () => {
+test('a bridged glossary conflict carries a readable prompt and can be approved through the unified resolver', async () => {
+	// D1：冲突提议保留真实操作，prompt 用实体名/术语写法，不再是
+	// 「综合候选：glossary/door」这种机器键。
+	await publish()
 	const first = await getBible(project, input)
 	const term = first.proposalIds
 		.map(
 			(id) => new ChatStore(project.database, ref.workId).proposal(id).proposal,
 		)
 		.find(({ payload }) => payload.kind === 'glossary')
-	if (!term) throw new Error('Missing glossary candidate')
+	if (!term) throw new Error('Missing bridged glossary conflict')
+	expect(term.prompt).toContain('铁门')
+	expect(term.prompt).not.toContain('glossary/door')
+	expect(term.prompt).not.toMatch(/综合候选：\S+\//)
 	const service = chat()
 	try {
 		expect(
@@ -325,10 +368,9 @@ test('a pending file candidate can be approved through the unified resolver', as
 	} finally {
 		await service.close()
 	}
-	expect((await readBible(project)).glossary[0].status).toBe('confirmed')
+	expect((await readBible(project)).glossary[0].written).toBe('铁门')
 	expect((await getBible(project, input)).proposalIds).not.toContain(term.id)
 })
-
 test('legacy synthesis without per-entry provenance bridges proposals that can never be approved', async () => {
 	const {
 		bibleRevision: basis,
@@ -337,18 +379,10 @@ test('legacy synthesis without per-entry provenance bridges proposals that can n
 		...legacy
 	} = await publish()
 	await project.write(file, legacy)
-	await project.write(projectFiles.style(scope), {
-		formatVersion,
-		entries: [
-			{
-				id: 'merged',
-				status: 'candidate',
-				description: 'Synthesis merged style',
-			},
-		],
-	})
 	const first = await getBible(project, input)
-	expect(first.revision).not.toBe(basis)
+	// 旧版综合没有逐条目出处：即便设定集一字未动，缺可信快照本身就
+	// 让它永远无法通过审批（不像新版只看目标条目是否漂移）。
+	expect(first.revision).toBe(basis)
 	for (const id of first.proposalIds) {
 		const row = new ChatStore(project.database, ref.workId).proposal(id)
 		if (row.source?.path === file.path)
@@ -356,38 +390,19 @@ test('legacy synthesis without per-entry provenance bridges proposals that can n
 				expectedRevision: 'unversioned-synthesis',
 			})
 	}
-	await project.write(projectFiles.style(scope), {
-		formatVersion,
-		entries: [{ id: 'new', status: 'confirmed', description: 'Newer style' }],
-	})
+	// 冲突提议是幂等桥接的：再次 bible.get 清单不变。
 	expect((await getBible(project, input)).proposalIds).toEqual(
 		first.proposalIds,
 	)
-	for (const id of first.proposalIds) {
-		const row = new ChatStore(project.database, ref.workId).proposal(id)
-		if (row.source?.path === file.path)
-			expect(row.proposal.payload).toMatchObject({
-				expectedRevision: 'unversioned-synthesis',
-			})
-	}
 	const service = chat()
 	try {
-		for (const id of first.proposalIds) {
-			const { proposal } = new ChatStore(project.database, ref.workId).proposal(
-				id,
-			)
-			if (
-				proposal.payload.kind === 'bible' &&
-				proposal.payload.changes.some(({ kind }) => kind === 'style')
-			)
-				continue
+		for (const id of first.proposalIds)
 			expect(
 				await service.resolve(
 					{ ...input, proposalId: id, decision: { kind: 'approve' } },
 					new AbortController().signal,
 				),
 			).toMatchObject({ status: 'stale' })
-		}
 	} finally {
 		await service.close()
 	}

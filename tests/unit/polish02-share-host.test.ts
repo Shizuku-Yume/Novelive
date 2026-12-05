@@ -9,8 +9,8 @@ import { projectFiles } from '../../packages/format/src/model'
 import { openPackage } from '../../packages/format/src/package/codec'
 import { exportPackage } from '../../packages/format/src/package/codec/export'
 import {
-	writeProject,
 	scope as fixtureScope,
+	writeProject,
 } from '../fixtures/work-packages/series'
 
 // 宿主端 share IPC（SHR-1/2）：cancel 绕过串行队列真正中止在途导出，

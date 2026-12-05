@@ -45,7 +45,7 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 			entityLine,
 			`entity card request lacks the entity line: ${text.slice(0, 400)}`,
 		)
-		const [, name, , id] = entityLine
+		const [, name] = entityLine
 		if (body.model === 'offline-synthesis-invalid' && name === 'Ada') {
 			// A card whose relation targets a roster entry of the wrong kind:
 			// roster verification passes (the id exists), but validatePatch

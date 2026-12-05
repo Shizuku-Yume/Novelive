@@ -5,8 +5,8 @@
  * LLM fills only the structured slots `{ subject, pose, lighting, mood }`
  * (plus `camera` where framing is not fixed and `expressionCue` for
  * expression variants) through the kernel `runStructured` spec built by
- * {@link painterSlotSpec}; everything else — reference declarations, kind
- * sentence, appearance and colour locks, framing, style description and the
+ * {@link painterSlotSpec}; everything else — reference declarations, style
+ * description, kind sentence, appearance and colour locks, framing and the
  * fixed finish sentence — is composed deterministically from the
  * {@link Drawing}.
  *
@@ -54,8 +54,10 @@ import type { AgentSpec } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 import type { ArtJob } from './plan'
 
+// Cleanliness and texture suppression only: line weight, coloring, shading
+// and highlights come from the style references and the style description.
 export const finish =
-	'Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes; flat base colors with smooth airbrushed gradients; highlights placed as a few clean, deliberate shapes, as in Image 1. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. large simple color masses, low visual frequency, restrained edge density, clear edge hierarchy, minimal internal contour lines, broad shadow shapes, suppress micro-texture and micro-contrast, no unnecessary specular highlights, except that hair highlights, eyes, the gradients, and the brushwork and stroke texture of Image 1 stay exactly as in Image 1.'
+	'Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.'
 
 const descriptions = {
 	character: 'Draw a costume base sprite.',
@@ -222,8 +224,7 @@ function compose(
 	const suffix = styleIndices.length
 		? finish.replaceAll('Image 1', numbered)
 		: finish
-				.replaceAll(', as in Image 1', '')
-				.replaceAll(' of Image 1', '')
+				.replace(' of Image 1', '')
 				.replace(
 					' exactly as in Image 1',
 					' consistent with the described style',
@@ -232,12 +233,12 @@ function compose(
 		[
 			declaration,
 			...other,
+			style,
 			descriptions[kind],
 			content,
 			feedback,
 			drawing.characterDescriptionFallback,
 			...appearance,
-			style,
 			framing,
 		]
 			.filter(Boolean)

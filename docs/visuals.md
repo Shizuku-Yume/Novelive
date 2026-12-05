@@ -55,22 +55,22 @@
 
 ### 2.4 出图提示词
 
-生图请求的提示词由确定性编译器（`pipeline/art/prompt.ts`）拼装：画师模型只填结构化槽位 `{ subject, pose, lighting, mood }`（取景不固定的图另有 `camera`，表情差分另有 `expressionCue`），编译器把槽位按固定顺序拼成内容段，再接参考图声明、素材类型句、角色外貌与颜色锁定、画风描述、构图约束和画风固定句。让模型自由写整段提示词，出来的是图片模型的默认画风：细节过密、边缘碎、处处高光；模型也碰不到外貌与颜色——它们从设定集原文复制，画师不转述。
+生图请求的提示词由确定性编译器（`pipeline/art/prompt.ts`）拼装：画师模型只填结构化槽位 `{ subject, pose, lighting, mood }`（取景不固定的图另有 `camera`，表情差分另有 `expressionCue`），编译器把槽位按固定顺序拼成内容段，前面接参考图声明、画风描述和素材类型句，后面接角色外貌、构图约束、颜色锁定和画风固定句。让模型自由写整段提示词，出来的是图片模型的默认画风：细节过密、边缘碎、处处高光；模型也碰不到外貌与颜色——它们从设定集原文复制，画师不转述。
 
 表情差分使用独立的局部编辑提示词：保存的表情描述和画师的五官动作说明在前，随后给出保持人物一致性的上下文，不拼入画风描述或画风固定句。其他图片的拼装顺序如下，拼成一段连续文字，不用 `Scene:`、`Subject:` 这类标签行（标签格式无法约束画风）：
 
 1. **参考图声明**（代码）：逐张写明角色，见 2.3；画风参考的排序和声明见 2.5。
-2. **素材类型句**（代码）：立绘、背景、CG、表情差分、背景变体各一句固定说明。
-3. **内容段**（画师槽位）：`subject → pose → camera → lighting → mood` 按序拼成的可见内容，规则见下；立绘和表情差分的取景固定，`camera` 不进内容段。视觉审核的 `feedback` 和审核拒绝的固定句由编译器接在内容段之后。
-4. **角色外貌**（代码）：立绘和 CG 从设定集外貌字段原文拼入，锚点特征只拼一次，画师不转述。
-5. **画风描述**（代码）：`bible/style.json` 里的画风描述原文。
+2. **画风描述**（代码）：`bible/style.json` 里的画风描述原文，紧跟在参考图声明后面，说明参考图是怎么画的。
+3. **素材类型句**（代码）：立绘、背景、CG、表情差分、背景变体各一句固定说明。
+4. **内容段**（画师槽位）：`subject → pose → camera → lighting → mood` 按序拼成的可见内容，规则见下；立绘和表情差分的取景固定，`camera` 不进内容段。视觉审核的 `feedback` 和审核拒绝的固定句由编译器接在内容段之后。
+5. **角色外貌**（代码）：立绘和 CG 从设定集外貌字段原文拼入，锚点特征只拼一次，画师不转述。
 6. **构图与输出约束**（代码）：
    - 立绘：从头顶画到膝盖上方，腿在膝盖上方被画面底边裁断，人物居中，头顶留少量余量；透明背景，没有地面和影子；半透明边缘的颜色和相邻的衣服或皮肤一致。
    - 背景和 CG：主体在中央 4:3 区域，左右两侧只画延展配景；背景另写“空景，画面里没有人”。
    - 差分：只改一处，其余和第 1 张一致，并逐项列出“其余保持”清单（keep-list）。
-7. **画风固定句**（代码，固定放在最后一行；立绘和 CG 在它前面紧接一句颜色锁定句，见 2.5）：`Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes; flat base colors with smooth airbrushed gradients; highlights placed as a few clean, deliberate shapes, as in Image 1. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. large simple color masses, low visual frequency, restrained edge density, clear edge hierarchy, minimal internal contour lines, broad shadow shapes, suppress micro-texture and micro-contrast, no unnecessary specular highlights, except that hair highlights, eyes, the gradients, and the brushwork and stroke texture of Image 1 stay exactly as in Image 1.`
+7. **画风固定句**（代码，固定放在最后一行；立绘和 CG 在它前面紧接一句颜色锁定句，见 2.5）：`Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.`
 
-   依次是成稿措辞、细节分主次、线条收尾、渲染块和例外句。单独使用渲染块会压掉参考图的高光、渐变和笔触质感，因此保留末尾例外句，在抑制布料和大面分层碎纹理的同时保留厚涂、颗粒感等画风特征。
+   依次是成稿措辞、细节分主次、线条收尾、碎纹理抑制和例外句。固定句只管干净和碎纹理（布料、头发和大面上的鳞片状、分层碎纹），不规定上色和明暗：线条粗细、上色、阴影和高光由画风参考和画风描述决定。原来写进固定句的“平涂底色 + 喷枪渐变、大色块、低视觉频率”等画法规定会和画风参考抢控制权，实测中出现皮肤发灰、像没上完色的图，已去掉。例外句保留参考图的高光、渐变和笔触质感，避免抑制碎纹理时连厚涂、颗粒感等画风特征一起压掉。没有画风参考时，例外句改为“与画风描述一致”。
 
 固定句是 `creator` 包里的英文常量；内容段、外貌、画风描述用作品语言（内容段无需译成英文）。
 
@@ -104,7 +104,7 @@
 
 **画风参考的声明句**（代码，英文常量，一张时把复数改成单数）：`Images 1–3 are style references only. Match how they are drawn: line quality, coloring and shading method, brushwork, level of detail, lighting and overall color treatment, including whether they are in color or monochrome. Do not copy the people in them: face, hairstyle, hair and eye color, outfit and accessories come only from the description below.`
 
-**颜色锁定句**（代码，立绘和 CG 用，紧接在画风固定句前面）：从设定集外貌的 `keyColors`（见[设定集与术语表](./bible.md)）拼出，CG 里每个出场角色一句：`{name}: {keyColors}. These colors come from the description, not from the style references; in a monochrome style, show them as tones.` 写在后面，是因为越靠后的句子对结果影响越大，而固定句里反复出现 `as in Image 1`。
+**颜色锁定句**（代码，立绘和 CG 用，紧接在画风固定句前面）：从设定集外貌的 `keyColors`（见[设定集与术语表](./bible.md)）拼出，CG 里每个出场角色一句：`{name}: {keyColors}. These colors come from the description, not from the style references; in a monochrome style, show them as tones.` 写在后面，是因为越靠后的句子对结果影响越大，而固定句的例外句要求按 `Image 1` 保留高光和渐变。
 
 **审核兜底**：视觉审核的 `anchors` 一项同时逐项核对 `keyColors`，颜色画偏就不通过，`feedback` 写明哪一项偏了。
 

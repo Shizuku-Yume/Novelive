@@ -1,6 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
 import { Card } from '../../components/Card'
-import { formatCost } from '../../format/cost'
 import { i18n, scoped } from '../../i18n'
 import styles from './UsagePage.module.css'
 import type { UsageTotals } from './usage-data'
@@ -48,7 +47,6 @@ export function AggregateTable({
 		t('缓存命中'),
 		t('缓存写入'),
 		t('图片'),
-		t('参考金额'),
 	]
 	const numeric = (row: UsageTotals) => [
 		row.calls,
@@ -87,13 +85,6 @@ export function AggregateTable({
 								)}
 							</td>
 						))}
-						<td data-label={t('参考金额')}>
-							{row.totals.cost === null ? (
-								<span className={styles.none}>{t('没有单价')}</span>
-							) : (
-								formatCost(row.totals.cost)
-							)}
-						</td>
 					</tr>
 				))}
 			</tbody>

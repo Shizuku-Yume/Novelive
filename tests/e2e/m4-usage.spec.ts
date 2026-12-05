@@ -143,9 +143,7 @@ test('M4 usage and stale assets', async () => {
 			await expect(
 				page
 					.getByRole('tooltip')
-					.getByText(
-						'文本按 tokens，图片按张数；参考金额只计入有单价的调用，仅供参考，不设预算或自动停机。',
-					),
+					.getByText('文本按 tokens，图片按张数；不设预算或自动停机。'),
 			).toBeVisible()
 			await page.keyboard.press('Escape')
 			await expect(page.getByRole('tooltip')).toHaveCount(0)

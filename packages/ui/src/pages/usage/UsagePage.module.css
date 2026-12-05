@@ -13,7 +13,7 @@
 
 .totals {
 	display: grid;
-	grid-template-columns: repeat(4, minmax(0, 1fr));
+	grid-template-columns: repeat(3, minmax(0, 1fr));
 	gap: var(--space-4);
 }
 
@@ -155,11 +155,6 @@
 
 .tipLine {
 	color: var(--color-on-surface-variant);
-}
-
-.tipCost {
-	color: var(--color-outline);
-	font-size: var(--text-11);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -2,7 +2,7 @@ import {
 	type CommandOutput,
 	usageRecordedEvent,
 } from '@novelive/creator/contract'
-import { ArrowUpRight, BarChart3, FileText, Image, Wallet } from 'lucide-react'
+import { ArrowUpRight, BarChart3, FileText, Image } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
 import { Card, SectionLabel } from '../../components/Card'
@@ -11,7 +11,6 @@ import { Details, ErrorNotice, LoadingState } from '../../components/Feedback'
 import { CompactSelect } from '../../components/Form'
 import { InfoTooltip } from '../../components/InfoTooltip'
 import { EmptyState, Page } from '../../components/Page'
-import { formatCost } from '../../format/cost'
 import {
 	formatUnreadableProjectReason,
 	type HumanizedError,
@@ -194,11 +193,6 @@ export function UsagePage() {
 						})
 					: ''}
 			</span>
-			<span className={styles.tipCost}>
-				{dayTotals.cost === null
-					? t('暂无单价')
-					: t('参考 {{cost}}', { cost: formatCost(dayTotals.cost) })}
-			</span>
 		</>
 	)
 	const showTip = (
@@ -359,9 +353,7 @@ export function UsagePage() {
 							</span>
 							<InfoTooltip
 								label={t('用量说明')}
-								text={t(
-									'文本按 tokens，图片按张数；参考金额只计入有单价的调用，仅供参考，不设预算或自动停机。',
-								)}
+								text={t('文本按 tokens，图片按张数；不设预算或自动停机。')}
 							/>
 						</div>
 						{!shown.length ? (
@@ -396,18 +388,6 @@ export function UsagePage() {
 										value={t('{{images}} 张', {
 											images: sum.images.toLocaleString(i18n.language),
 										})}
-									/>
-									<Stat
-										icon={Wallet}
-										label={t('参考金额')}
-										value={
-											sum.cost === null ? t('没有单价') : formatCost(sum.cost)
-										}
-										hint={
-											sum.cost !== null && sum.unpriced
-												? t('部分调用拿不到单价，未计入')
-												: undefined
-										}
 									/>
 								</div>
 								<Card
@@ -477,12 +457,10 @@ export function UsagePage() {
 												{phases.map((p) => (
 													<th key={p}>{phaseLabel(p)}</th>
 												))}
-												<th>{t('参考金额')}</th>
 											</tr>
 										</thead>
 										<tbody>
 											{works.map(([work, bucket]) => {
-												const row = totals(bucket.records)
 												return (
 													<tr key={work} className="hover-row">
 														<td>{titleOf(work)}</td>
@@ -509,15 +487,6 @@ export function UsagePage() {
 																</td>
 															)
 														})}
-														<td data-label={t('参考金额')}>
-															{row.cost === null ? (
-																<span className={styles.none}>
-																	{t('没有单价')}
-																</span>
-															) : (
-																formatCost(row.cost)
-															)}
-														</td>
 													</tr>
 												)
 											})}

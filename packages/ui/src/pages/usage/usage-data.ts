@@ -40,8 +40,6 @@ export interface UsageTotals {
 	cacheRead: number
 	cacheWrite: number
 	images: number
-	cost: number | null
-	unpriced: number
 }
 
 export function totals(records: UsageRecord[]): UsageTotals {
@@ -50,8 +48,6 @@ export function totals(records: UsageRecord[]): UsageTotals {
 	let cacheRead = 0
 	let cacheWrite = 0
 	let images = 0
-	let cost = 0
-	let priced = 0
 	for (const record of records) {
 		if (record.kind === 'image') images += record.imageCount
 		else {
@@ -59,10 +55,6 @@ export function totals(records: UsageRecord[]): UsageTotals {
 			output += record.outputTokens
 			cacheRead += record.cacheReadTokens
 			cacheWrite += record.cacheWriteTokens
-		}
-		if (record.costUsd !== null) {
-			cost += record.costUsd
-			priced++
 		}
 	}
 	return {
@@ -72,7 +64,5 @@ export function totals(records: UsageRecord[]): UsageTotals {
 		cacheRead,
 		cacheWrite,
 		images,
-		cost: priced ? cost : null,
-		unpriced: records.length - priced,
 	}
 }

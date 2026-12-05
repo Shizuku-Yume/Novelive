@@ -97,6 +97,15 @@ describe('projectMemoryStale (NAV-3)', () => {
 		expect(projectMemoryStale('w1', [work({ workId: 'w2' })], true)).toBe(true)
 	})
 
+	it('never treats a package ref as stale project memory (transitional render)', () => {
+		// 切换菜单写入 `package:<id>:<ver>` 后、导航落地前的过渡窗口里，
+		// 路由仍指向旧作品、书库自然不含包作品——包记忆的存废只看
+		// 已安装列表（packageMemoryStale），这里误判 true 会把刚写入的
+		// 记忆连同侧边栏作品分区一起抹掉（prototype-parity 回归）。
+		expect(projectMemoryStale('package:w9:3', [], true)).toBe(false)
+		expect(projectMemoryStale('package:w9:3', [work()], true)).toBe(false)
+	})
+
 	it('keeps the memory while the work is still listed', () => {
 		expect(projectMemoryStale('w1', [work()], true)).toBe(false)
 	})

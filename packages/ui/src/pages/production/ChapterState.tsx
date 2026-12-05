@@ -1,4 +1,5 @@
 import type { ProductionSnapshot } from '@novelive/creator/contract'
+import { memo } from 'react'
 import { ChapterStatusMark, Tooltip } from '../../components'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
@@ -48,8 +49,13 @@ export function drawProgressText(chapter: Chapter): string | undefined {
 	})
 }
 
-/** 章状态标记：复用控件库 ChapterStatusMark；「需要处理」原因放进 Tooltip，不占用行内空间 */
-export function ChapterState({ chapter }: { chapter: Chapter }) {
+/** 章状态标记：复用控件库 ChapterStatusMark；「需要处理」原因放进 Tooltip，不占用行内空间。
+    memo 后挂在快照行引用上：章节对象没变时连这个小叶子也不重渲染。 */
+export const ChapterState = memo(function ChapterState({
+	chapter,
+}: {
+	chapter: Chapter
+}) {
 	if (chapter.issue)
 		return (
 			<Tooltip text={formatErrorText(humanizeError(chapter.issue))}>
@@ -59,4 +65,4 @@ export function ChapterState({ chapter }: { chapter: Chapter }) {
 			</Tooltip>
 		)
 	return <ChapterStatusMark status={chapter.status} />
-}
+})

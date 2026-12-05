@@ -1,0 +1,60 @@
+/* 设定集页头 ⋯ 溢出菜单：与 components/Dropdown 同构的玻璃面板浮层，
+   触发钮是安静圆形图标钮。 */
+
+.trigger {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: var(--radius-full);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	cursor: pointer;
+	transition: background-color var(--dur-press) var(--ease-enter);
+}
+
+.trigger:hover {
+	background: var(--white-60);
+}
+
+.trigger:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.menu {
+	position: fixed;
+	z-index: 150;
+	min-width: 200px;
+	padding: var(--space-px-6);
+	border-radius: var(--radius-lg);
+	background: var(--veil-95);
+}
+
+.menu[data-state="enter"] {
+	animation: fade-up var(--dur-fast) var(--ease-out) forwards;
+}
+
+.menu[data-state="exit"] {
+	animation: fade-down-out 130ms var(--ease-out) forwards;
+}
+
+.item {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-10);
+	width: 100%;
+	padding: var(--space-px-9) var(--space-3);
+	border-radius: var(--radius-md);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	text-align: left;
+}
+
+.item:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}

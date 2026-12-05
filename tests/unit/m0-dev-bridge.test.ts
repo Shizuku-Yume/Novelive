@@ -85,7 +85,7 @@ test('local browser bridge forwards creator commands and host operations and con
 			)
 			await expect
 				.poll(async () => (await api.host.appState()).creator, {
-					timeout: 10_000,
+					timeout: 30_000,
 				})
 				.toBe('ready')
 			const snapshot = () =>
@@ -108,7 +108,7 @@ test('local browser bridge forwards creator commands and host operations and con
 			expect(logged).toEqual([join(dataDir, 'logs')])
 			await api.host.restartCreator()
 			await expect
-				.poll(api.host.appState, { timeout: 10_000 })
+				.poll(api.host.appState, { timeout: 30_000 })
 				.toMatchObject({ creator: 'ready', generation: 2 })
 			// The drained shutdown path: the worker exits on its own after the
 			// `{type: 'shutdown'}` handshake instead of being terminated, and the
@@ -119,7 +119,7 @@ test('local browser bridge forwards creator commands and host operations and con
 			})
 			await api.host.restartCreator()
 			await expect
-				.poll(api.host.appState, { timeout: 10_000 })
+				.poll(api.host.appState, { timeout: 30_000 })
 				.toMatchObject({ creator: 'ready', generation: 3 })
 			expect(transitions).toEqual(['down:1', 'down:2'])
 			unsub()

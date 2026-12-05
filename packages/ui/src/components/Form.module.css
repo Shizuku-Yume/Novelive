@@ -142,6 +142,7 @@
 	background: var(--veil-95);
 	box-shadow: var(--shadow-pop);
 	backdrop-filter: blur(16px);
+	-webkit-backdrop-filter: blur(16px);
 	color: var(--color-on-surface);
 	scrollbar-width: thin;
 	scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -160,6 +161,12 @@
 	translate: 0 0;
 }
 
+/* 暗色下 picker 底色近乎不透明（--veil-95 → 0.96），模糊无合成对象，纯浪费 GPU */
+:global(:root[data-theme="dark"]) .select::picker(select),
+:global(:root[data-theme="dark"]) .compactSelect::picker(select) {
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+}
 @starting-style {
 	.select:open::picker(select),
 	.compactSelect:open::picker(select) {
@@ -237,15 +244,7 @@
 		center / contain no-repeat;
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.chevron,
-	.select::picker(select),
-	.compactSelect::picker(select),
-	.select option,
-	.compactSelect option {
-		transition: none;
-	}
-}
+/* reduced-motion 由全局 token collapse 统一覆盖（base.css） */
 
 /* ---- 开关 ---- */
 .toggle {

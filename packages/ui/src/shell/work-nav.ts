@@ -7,6 +7,11 @@ import type { LibraryWork } from './library-store'
  * 只有成功读到完整事实（书库 ready / 已安装列表加载成功）才算
  * 「知道它还在不在」——首次拉取失败是瞬时故障，error 态的空数组
  * 绝不能当作「作品没了」的证据清空用户记忆。
+ *
+ * `package:<workId>:<version>` 记忆不在此判断范围内：包作品的
+ * 「还在不在」事实源是已安装列表而不是书库，交给 packageMemoryStale
+ * 的专用清理效果。这里误判 true 会在导航的过渡渲染窗口（路由仍指向
+ * 旧作品、记忆已写入包 ref）把刚写入的记忆抹掉。
  */
 export function projectMemoryStale(
 	recentWorkId: string,
@@ -14,6 +19,7 @@ export function projectMemoryStale(
 	libraryReady: boolean,
 ): boolean {
 	if (!libraryReady) return false
+	if (parsePackageMemoryRef(recentWorkId)) return false
 	return !works.some((item) => item.workId === recentWorkId)
 }
 

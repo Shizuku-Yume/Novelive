@@ -1,0 +1,96 @@
+/* 伏笔：埋设 → 回收 生命周期行，未回收状态一眼可读 */
+
+.card {
+	padding: var(--space-4) var(--space-5);
+}
+
+.list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	column-gap: var(--space-4);
+	align-items: start;
+	padding: var(--space-3) 0;
+}
+
+.row + .row {
+	border-top: 1px solid var(--divider);
+}
+
+.row[data-focused] {
+	background: var(--white-40);
+}
+
+.body {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.description {
+	font-size: var(--text-13);
+	line-height: 1.7;
+}
+
+.meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 20px;
+}
+
+.unreviewed {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.rowActions {
+	display: inline-flex;
+	align-items: center;
+}
+
+/* 生命周期：埋于 第N章 → 第M章 已回收 / 未回收 */
+.lifecycle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	flex-shrink: 0;
+	padding-block-start: 2px;
+	white-space: nowrap;
+}
+
+.lifecycleStage {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-3);
+	font-size: var(--text-11);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.planted {
+	color: var(--color-outline);
+}
+
+.lifecycleArrow {
+	color: var(--color-outline);
+	flex-shrink: 0;
+}
+
+.resolved {
+	color: var(--color-success);
+}
+
+.unresolved {
+	color: var(--color-error);
+}
+
+.occurrences {
+	grid-column: 1 / -1;
+}

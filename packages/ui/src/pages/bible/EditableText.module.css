@@ -1,0 +1,188 @@
+/* EditableText：零跳动内联编辑。
+   展示态与编辑态字体、字号、行高完全一致；悬停底色用负外边距扩张，
+   文字本身永不位移；铅笔只在悬停/聚焦时浮现在右缘。 */
+
+.root {
+	position: relative;
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	width: 100%;
+	min-width: 0;
+	font-size: var(--text-14);
+	line-height: 1.75;
+}
+
+.display {
+	position: relative;
+	display: block;
+	width: 100%;
+	min-width: 0;
+	margin: -2px -6px;
+	padding: 2px 6px;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	line-height: inherit;
+	text-align: start;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	cursor: text;
+	transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.display:hover,
+.display:focus-visible {
+	background: var(--white-50);
+}
+
+.display:focus-visible {
+	outline: none;
+}
+
+.text {
+	display: block;
+	padding-inline-end: var(--space-5);
+	white-space: pre-wrap;
+}
+
+.placeholder {
+	display: block;
+	padding-inline-end: var(--space-5);
+	color: var(--color-outline);
+	opacity: 0.75;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pencil {
+	position: absolute;
+	inset-block-start: 3px;
+	inset-inline-end: 6px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--color-outline);
+	cursor: pointer;
+	opacity: 0;
+	transition:
+		opacity var(--dur-fast) var(--ease-out),
+		background-color var(--dur-fast) var(--ease-out);
+}
+
+.display:hover .pencil,
+.display:focus-visible .pencil,
+.pencil:focus-visible {
+	opacity: 1;
+}
+
+.pencil:hover {
+	background: var(--white-60);
+}
+
+.pencil:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+/* 编辑态：Chromium field-sizing 自动随内容增高；
+   与展示态保持同样的排版盒，切换瞬间无跳动。 */
+.textarea {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	margin: -2px -6px;
+	padding: 2px 6px;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: var(--white-90);
+	color: inherit;
+	font: inherit;
+	line-height: inherit;
+	field-sizing: content;
+	resize: none;
+	overflow: hidden;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	box-shadow: var(--shadow-focus);
+}
+
+.textarea:focus-visible {
+	outline: none;
+}
+
+.textarea:disabled {
+	opacity: 0.65;
+}
+
+/* 保存状态与过期恢复：嵌进标签行，不占独立行 */
+.saving {
+	align-self: center;
+	flex-shrink: 0;
+	margin-inline-start: var(--space-1);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	white-space: nowrap;
+}
+
+.saved {
+	align-self: center;
+	flex-shrink: 0;
+	margin-inline-start: var(--space-1);
+	color: var(--color-success);
+	font-size: var(--text-11);
+	white-space: nowrap;
+	animation: bible-editable-fade var(--dur-slow) var(--ease-out);
+}
+
+.stale {
+	display: inline-flex;
+	flex: 1 0 100%;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	margin-block-start: var(--space-1);
+	color: var(--color-on-error-container, var(--color-error));
+	font-size: var(--text-12);
+}
+
+.staleButton {
+	padding: var(--space-px-2) var(--space-2);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--color-primary);
+	font: inherit;
+	font-size: var(--text-12);
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.staleButton:hover {
+	background: var(--white-60);
+}
+
+.staleButton:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+@keyframes bible-editable-fade {
+	from {
+		opacity: 0;
+	}
+
+	to {
+		opacity: 1;
+	}
+}

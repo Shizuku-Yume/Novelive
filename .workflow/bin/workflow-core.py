@@ -1186,7 +1186,12 @@ class Validator(object):
     def check_staged_litter(self):
         """In local docs mode nothing under .workflow/ outside the shared set
         may be staged: the docs set lives on disk only."""
-        ready, listing = git_result(self.root, "ls-files", "--cached", "--", ".workflow")
+        # Judge only what this commit carries (CONVENTIONS: the hook judges the
+        # staged diff, not the whole index). `ls-files` would flag local-docs paths
+        # already committed in HEAD on an earlier archival commit even when the
+        # current commit never touches them, making every subsequent commit fail.
+        ready, listing = git_result(self.root, "diff", "--cached", "--name-only",
+                                    "--diff-filter=ACMR", "HEAD", "--", ".workflow")
         if not ready or not listing:
             return
         for rel in sorted(set(listing.splitlines())):

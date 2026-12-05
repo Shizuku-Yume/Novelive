@@ -9,6 +9,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
+import { ElapsedTime } from '../../pages/production/ElapsedTime'
 import { Button, Spinner } from '../Button'
 import type { DropdownItem } from '../Dropdown'
 import { Field, TextInput } from '../Form'
@@ -61,12 +62,16 @@ export interface RegenerateFlow {
 	active: boolean
 }
 
-function elapsed(startedAt: string, now: number) {
-	const seconds = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1000))
+function elapsed(elapsedMs: number) {
+	const seconds = Math.max(0, Math.floor(elapsedMs / 1000))
 	return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-/** Progress line of one in-flight rewrite/regeneration: real counts only. */
+/**
+ * Progress line of one in-flight rewrite/regeneration: real counts only.
+ * 走秒的 interval 收在 ElapsedTime 叶子里：每秒只有计时数字重渲染，
+ * 挂这条进度行的弹窗 / 编辑面板主体不随秒针整棵重渲染。
+ */
 export function ActionProgressLine({
 	turns,
 	tokens,
@@ -76,20 +81,20 @@ export function ActionProgressLine({
 	tokens: number
 	startedAt: string
 }) {
-	const [now, setNow] = useState(() => Date.now())
-	useEffect(() => {
-		const timer = setInterval(() => setNow(Date.now()), 1000)
-		return () => clearInterval(timer)
-	}, [])
 	return (
 		<span className="action-progress-line">
-			{turns > 0 || tokens > 0
-				? t('第 {{turns}} 轮 · 已用 {{tokens}} tokens · 用时 {{elapsed}}', {
-						turns,
-						tokens,
-						elapsed: elapsed(startedAt, now),
-					})
-				: t('用时 {{elapsed}}', { elapsed: elapsed(startedAt, now) })}
+			<ElapsedTime
+				since={startedAt}
+				format={(elapsedMs) =>
+					turns > 0 || tokens > 0
+						? t('第 {{turns}} 轮 · 已用 {{tokens}} tokens · 用时 {{elapsed}}', {
+								turns,
+								tokens,
+								elapsed: elapsed(elapsedMs),
+							})
+						: t('用时 {{elapsed}}', { elapsed: elapsed(elapsedMs) })
+				}
+			/>
 		</span>
 	)
 }

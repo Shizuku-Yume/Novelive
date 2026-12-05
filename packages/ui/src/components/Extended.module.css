@@ -96,7 +96,10 @@
 	border: 1px solid var(--color-outline-variant);
 	border-radius: var(--radius-sm);
 	background: var(--white-60);
-	transition: all var(--dur-fast) var(--ease-out);
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
 }
 
 .checkBoxActive {
@@ -120,7 +123,9 @@
 	border: 1px solid var(--color-outline-variant);
 	border-radius: var(--radius-full);
 	background: var(--white-60);
-	transition: all var(--dur-fast) var(--ease-out);
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
 }
 
 .radioBoxActive {
@@ -144,6 +149,7 @@
 .slider .sliderReadout {
 	min-width: 52px;
 	color: var(--color-primary);
+	font-variant-numeric: tabular-nums;
 	text-align: right;
 	text-transform: none;
 }
@@ -182,7 +188,10 @@
 	padding: var(--space-px-7) var(--space-px-14);
 	border: 1px solid var(--white-60);
 	border-radius: var(--radius-md);
-	transition: all var(--dur-base) var(--ease-out);
+	transition:
+		border-color var(--dur-base) var(--ease-out),
+		background var(--dur-base) var(--ease-out),
+		color var(--dur-base) var(--ease-out);
 }
 
 .stepCurrent {
@@ -203,6 +212,7 @@
 .stepIndex {
 	font-size: var(--text-12);
 	font-weight: 700;
+	font-variant-numeric: tabular-nums;
 }
 
 .connector {
@@ -216,7 +226,7 @@
 	background: var(--color-primary);
 }
 
-/* ---- Drawer ---- */
+/* ---- Drawer：真实边缘滑入（translateX 100% → 0），scrim 压暗到 0.35 ---- */
 .drawerRoot {
 	position: fixed;
 	z-index: 100;
@@ -232,12 +242,36 @@
 	cursor: default;
 }
 
+/* scrim 统一压到 0.35：暗色 token 是 0.55 黑，按 0.35/0.55 用 transparent 稀释（token-based color-mix，不写死 hex） */
+:global(:root[data-theme="dark"]) .drawerScrim {
+	background: color-mix(in srgb, var(--scrim) 63.6%, transparent);
+}
+
+/* 真实边缘滑入/滑出：keyframes 定义在本模块内（base.css 的全局 drawer-in/out 是旧的 24px 淡入版本） */
+@keyframes drawer-edge-in {
+	from {
+		transform: translateX(100%);
+	}
+	to {
+		transform: translateX(0);
+	}
+}
+
+@keyframes drawer-edge-out {
+	from {
+		transform: translateX(0);
+	}
+	to {
+		transform: translateX(100%);
+	}
+}
+
 .drawerScrimEnter {
-	animation: scrim-in var(--dur-fast) var(--ease-out) forwards;
+	animation: scrim-in var(--dur-fast) var(--ease-enter) forwards;
 }
 
 .drawerScrimExit {
-	animation: scrim-out var(--dur-fast) var(--ease-out) forwards;
+	animation: scrim-out var(--dur-exit) var(--ease-exit) forwards;
 }
 
 .drawer {
@@ -248,16 +282,20 @@
 	display: flex;
 	flex-direction: column;
 	max-width: 90vw;
+	/* 左缘描边由 --shadow-overlay 自带的 1px hairline 环承担，不叠 border */
 	border-radius: var(--radius-2xl) 0 0 var(--radius-2xl);
-	background: var(--veil-95);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
 }
 
+/* 不透明暗色表面不用 backdrop-filter（无合成对象，纯浪费 GPU） */
+
 .drawerEnter {
-	animation: drawer-in var(--dur-base) var(--ease-out) forwards;
+	animation: drawer-edge-in var(--dur-sheet) var(--ease-enter) forwards;
 }
 
 .drawerExit {
-	animation: drawer-out var(--dur-base) var(--ease-out) forwards;
+	animation: drawer-edge-out var(--dur-exit) var(--ease-exit) forwards;
 }
 
 .drawerHeader {
@@ -302,16 +340,8 @@
 
 .pageReadout {
 	color: var(--color-on-surface-variant);
+	font-variant-numeric: tabular-nums;
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.banner,
-	.tipBubble,
-	.skeleton,
-	.drawerScrimEnter,
-	.drawerScrimExit,
-	.drawerEnter,
-	.drawerExit {
-		animation: none;
-	}
-}
+/* reduced-motion 由全局 token collapse 统一覆盖（base.css：animation-duration 归零，
+   入/退场即时落位；usePresence 的 JS 计时不受影响的兼容写法） */

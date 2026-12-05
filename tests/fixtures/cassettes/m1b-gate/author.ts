@@ -385,12 +385,13 @@ try {
 		assert.equal(session.snapshot().phase, 'confirm-visual')
 		const { visual } = session.snapshot()
 		assert.equal(visual?.characters.length, 1)
+		assert.ok(visual)
 		await session.confirm({
 			workId,
 			mainVisualId: 'visual-1',
 			characters: [
 				{
-					characterId: visual!.characters[0].characterId,
+					characterId: visual.characters[0].characterId,
 					costumeId: 'uniform',
 					candidateId: 'costume-1',
 				},

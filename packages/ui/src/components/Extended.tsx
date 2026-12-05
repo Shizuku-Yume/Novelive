@@ -24,7 +24,7 @@ import { scoped } from '../i18n'
 import { Button, IconButton } from './Button'
 import styles from './Extended.module.css'
 import { Modal } from './Modal'
-import { usePresence, useRetained } from './Motion'
+import { useDelayedVisible, usePresence, useRetained } from './Motion'
 import { ScrollArea } from './ScrollArea'
 
 const t = scoped('components')
@@ -301,20 +301,25 @@ export function Slider({
 	)
 }
 
-/** 骨架屏（加载占位） */
+/** 骨架屏（加载占位）；支持 delay 延迟显示，避免快速加载时的闪屏 */
 export function Skeleton({
 	width = '100%',
 	height = 14,
 	radius = 'var(--radius-md)',
+	delay = 0,
 	className,
 	style,
 }: {
 	width?: number | string
 	height?: number | string
 	radius?: string
+	/** 延迟显示的毫秒数；0 表示立即显示（骨架常成组使用，延迟由调用方按需传入） */
+	delay?: number
 	className?: string
 	style?: CSSProperties
 }) {
+	const visible = useDelayedVisible(delay)
+	if (!visible) return null
 	return (
 		<span
 			className={[styles.skeleton, className].filter(Boolean).join(' ')}
@@ -379,7 +384,7 @@ export function Drawer({
 	children: ReactNode
 	width?: number
 }) {
-	const { mounted, state } = usePresence(open, 200)
+	const { mounted, state } = usePresence(open, 140)
 	const shown = useRetained({ title, children, width }, open)
 	const headingId = useId()
 
@@ -409,7 +414,7 @@ export function Drawer({
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby={headingId}
-				className={`glass-panel ${styles.drawer} ${state === 'enter' ? styles.drawerEnter : styles.drawerExit}`}
+				className={`${styles.drawer} ${state === 'enter' ? styles.drawerEnter : styles.drawerExit}`}
 				style={{ width: shown.width }}
 			>
 				<div className={styles.drawerHeader}>

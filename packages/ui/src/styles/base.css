@@ -4,6 +4,11 @@
 	color: var(--color-on-surface);
 }
 
+/* 已加载真实 CJK 500/700 字重（main.tsx），禁止浏览器合成假粗体 */
+html {
+	font-synthesis-weight: none;
+}
+
 /* ---- 全局自定义滚动条（全项目禁止系统默认滚轮控件） ---- */
 *::-webkit-scrollbar {
 	width: 8px;
@@ -161,6 +166,14 @@ textarea:focus,
 	-webkit-backdrop-filter: blur(16px);
 	border: 1px solid var(--glass-border);
 	box-shadow: var(--shadow-glass);
+}
+
+/* 暗色下表面不透明且自带阶梯（--surface-*），玻璃模糊只对叠在画面上的
+   内容（播放器覆盖层、灯箱）有意义——它们不引用 .glass-panel 基础规则，
+   自行声明模糊。实底 chrome 不再浪费 GPU 合成层。 */
+:root[data-theme="dark"] .glass-panel {
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
 }
 button.glass-panel {
 	transition:
@@ -371,17 +384,33 @@ button.glass-panel:active:not(:disabled) {
 }
 
 /* ---- 通用排版类 ---- */
+/* 拉丁小标签：全大写 + 宽字距；中文没有大小写，套用 uppercase 无意义且
+   宽字距会拉散方块字，故 `.label-caps-zh` 叠用收敛规则（500 中黑 + 微距） */
 .label-caps {
 	font-family: var(--font-body);
 	font-size: var(--text-12);
 	font-weight: 600;
-	letter-spacing: 0.08em;
+	letter-spacing: 0.12em;
 	text-transform: uppercase;
 	line-height: 1.2;
 }
 .label-caps-zh {
-	letter-spacing: 0.12em;
-} /* 中文标签收敛用 */
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	text-transform: none;
+}
+
+/* 长文阅读排印：正文 14px、1.75 倍行高、行长收敛在 68 个字符内 */
+.prose {
+	font-size: var(--text-14);
+	line-height: 1.75;
+	max-width: 68ch;
+}
+
+/* 计数、进度与指标数字用等宽数字，跳位不抖 */
+.tabular-nums {
+	font-variant-numeric: tabular-nums;
+}
 
 .headline {
 	font-family: var(--font-display);
@@ -582,7 +611,52 @@ a {
 	animation: caret-blink var(--dur-blink) var(--ease-in-out) infinite;
 }
 
+/* ---- 路由切换 View Transitions（D6）----
+   主区域以 `view-transition-name: main` 参与过渡：旧页 120ms 加速淡出，
+   新页 240ms 减速淡入并上浮 6px。根快照（含固定侧边栏）不做交叉淡入淡出。 */
+::view-transition-group(root),
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation: none;
+}
+::view-transition-old(main) {
+	animation: vt-main-exit 120ms var(--ease-exit) both;
+}
+::view-transition-new(main) {
+	animation: vt-main-enter var(--dur-page) var(--ease-enter) both;
+}
+@keyframes vt-main-exit {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+	}
+}
+@keyframes vt-main-enter {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+/* 全局唯一的减弱动效收敛：时长 token 归零（JS/动画读取同一来源），
+   CSS 动画与过渡一并压平，View Transitions 因时长为零而即时完成。 */
 @media (prefers-reduced-motion: reduce) {
+	:root {
+		--dur-press: 0ms;
+		--dur-exit: 0ms;
+		--dur-move: 0ms;
+		--dur-page: 0ms;
+		--dur-sheet: 0ms;
+		--dur-fast: 0ms;
+		--dur-base: 0ms;
+		--dur-slow: 0ms;
+	}
 	*,
 	*::before,
 	*::after {

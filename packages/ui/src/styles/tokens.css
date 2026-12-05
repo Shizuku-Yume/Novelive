@@ -69,6 +69,15 @@
 	--shadow-focus:
 		0 4px 16px rgba(24, 25, 22, 0.09), 0 0 0 3px var(--accent-wash);
 
+	/* 语义表面阶梯（D5）：纸面从画布依次抬高；hairline 是分隔细线 */
+	--surface-canvas: #faf9f7;
+	--surface-sunken: #f4f3f1;
+	--surface-raised: #ffffff;
+	--surface-overlay: #ffffff;
+	--hairline: rgba(24, 25, 22, 0.08);
+	--hairline-strong: rgba(24, 25, 22, 0.14);
+	--shadow-overlay:
+		0 24px 48px -12px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--hairline-strong);
 	/* 质感：玻璃描边、柔光 */
 	--glass-border: rgba(255, 255, 255, 0.8);
 
@@ -152,6 +161,15 @@
 	--shadow-pop: 0 6px 20px rgba(0, 0, 0, 0.5);
 	--shadow-focus: 0 4px 18px rgba(0, 0, 0, 0.45), 0 0 0 3px var(--accent-wash);
 	--glass-border: rgba(120, 118, 140, 0.1);
+	/* 语义表面阶梯（D5）：不透明深色阶梯，无需模糊即可读出层级 */
+	--surface-canvas: #0f0f12;
+	--surface-sunken: #131316;
+	--surface-raised: #18181c;
+	--surface-overlay: #1f1f24;
+	--hairline: rgba(255, 255, 255, 0.07);
+	--hairline-strong: rgba(255, 255, 255, 0.11);
+	--shadow-overlay:
+		0 24px 48px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--hairline-strong);
 
 	/* 黑曜石的冷色反光，左上方一片、右下方一片 */
 	--page-texture:
@@ -225,13 +243,23 @@
 	--space-7: 48px;
 	--space-8: 64px;
 
-	/* 动效：纸墨质感（Paper & Ink Motion） */
+	/* 动效：纸墨质感（Paper & Ink Motion）
+	   进/退场曲线分离：enter 减速、exit 加速、move 移动选中指示。
+	   prefers-reduced-motion 的全局收敛在 base.css 一处统一处理。 */
 	--ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 	--ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+	--ease-enter: cubic-bezier(0.2, 0, 0, 1);
+	--ease-exit: cubic-bezier(0.4, 0, 1, 1);
+	--ease-move: cubic-bezier(0.3, 0, 0, 1);
 	--dur-fast: 140ms;
 	--dur-base: 200ms;
 	--dur-slow: 260ms;
 	--dur-breath: 2200ms;
+	--dur-press: 90ms;
+	--dur-exit: 140ms;
+	--dur-move: 220ms;
+	--dur-page: 240ms;
+	--dur-sheet: 280ms;
 
 	/* 自绘窗口顶栏：桌面端非全屏时为 36px，浮层从它下方开始 */
 	--titlebar-height: 0px;

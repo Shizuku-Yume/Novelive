@@ -18,7 +18,7 @@ import {
 	Subtitles,
 	Trash2,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { memo, type RefObject, useEffect, useRef, useState } from 'react'
 import { Button, IconButton } from '../../components/Button'
 import { Chip, SectionLabel } from '../../components/Card'
 import { Collapse } from '../../components/Collapse'
@@ -482,6 +482,254 @@ function ActiveSentenceCard({
 	)
 }
 
+type RowUpdateLine = (
+	lineNumber: number,
+	patch: { text?: string; displayAs?: string },
+) => void
+
+type RowLineOp = (lineNumber: number, position: 'above' | 'below') => void
+
+type RowDeleteOp = (lineNumber: number) => void
+
+type RowMoveOp = (lineNumber: number, direction: 'up' | 'down') => void
+
+type RowAskAgent = (sentence: SentenceLine) => void
+
+interface SentenceRowProps {
+	sentence: SentenceLine
+	savedRaw: string
+	active: boolean
+	playing: boolean
+	dirty: boolean
+	pendingRefresh: boolean
+	busy: boolean
+	editedLineIds: ReadonlySet<string> | undefined
+	speakerNames: Record<string, string>
+	customMarks: WorkSettings['customMarks']
+	expression: { lineId: string; current: string; choices: string[] } | undefined
+	assetInfo: AssetLabelInfo
+	cardRef: RefObject<HTMLDivElement | null> | undefined
+	onSelectLine: (lineNumber: number) => void
+	onUpdateLine: RowUpdateLine
+	onInsertLine: RowLineOp | undefined
+	onDeleteLine: RowDeleteOp | undefined
+	onMoveLine: RowMoveOp | undefined
+	onChangeExpression: (nextExpression: string) => void
+	onSave: () => void
+	onDiscard: () => void
+	onUndo: () => void
+	onAskAgent: RowAskAgent | undefined
+}
+
+function sentenceRowEqual(
+	prev: SentenceRowProps,
+	next: SentenceRowProps,
+): boolean {
+	return (
+		prev.sentence === next.sentence &&
+		prev.savedRaw === next.savedRaw &&
+		prev.active === next.active &&
+		prev.playing === next.playing &&
+		prev.dirty === next.dirty &&
+		prev.pendingRefresh === next.pendingRefresh &&
+		prev.busy === next.busy &&
+		prev.editedLineIds === next.editedLineIds &&
+		prev.speakerNames === next.speakerNames &&
+		prev.customMarks === next.customMarks &&
+		prev.expression === next.expression &&
+		prev.assetInfo === next.assetInfo &&
+		prev.cardRef === next.cardRef &&
+		prev.onSelectLine === next.onSelectLine &&
+		prev.onUpdateLine === next.onUpdateLine &&
+		prev.onInsertLine === next.onInsertLine &&
+		prev.onDeleteLine === next.onDeleteLine &&
+		prev.onMoveLine === next.onMoveLine &&
+		prev.onChangeExpression === next.onChangeExpression &&
+		prev.onSave === next.onSave &&
+		prev.onDiscard === next.onDiscard &&
+		prev.onUndo === next.onUndo &&
+		prev.onAskAgent === next.onAskAgent
+	)
+}
+
+/** 单句行：memo 隔离使一句的输入不再连带重渲染整章其余行。 */
+export const SentenceRow = memo(function SentenceRow({
+	sentence,
+	savedRaw,
+	active,
+	playing,
+	dirty,
+	pendingRefresh,
+	busy,
+	editedLineIds,
+	speakerNames,
+	customMarks,
+	expression,
+	assetInfo,
+	cardRef,
+	onSelectLine,
+	onUpdateLine,
+	onInsertLine,
+	onDeleteLine,
+	onMoveLine,
+	onChangeExpression,
+	onSave,
+	onDiscard,
+	onUndo,
+	onAskAgent,
+}: SentenceRowProps) {
+	const lineDirty = sentence.raw !== savedRaw
+	const meta = kindMeta[sentence.kind]
+	const KindIcon = meta.icon
+	const speakerName = sentence.speaker
+		? speakerDisplayName(speakerNames, sentence.speaker)
+		: undefined
+	const edited =
+		lineDirty ||
+		(sentence.lineId !== undefined &&
+			editedLineIds?.has(sentence.lineId) === true)
+
+	return (
+		<div
+			ref={cardRef}
+			className="editor-sentence-card hover-row"
+			data-active={active || undefined}
+			data-playing={playing && active ? 'true' : undefined}
+		>
+			<div className="editor-sentence-row">
+				<button
+					type="button"
+					className="editor-sentence-trigger"
+					aria-expanded={active}
+					onClick={() => onSelectLine(sentence.lineNumber)}
+				>
+					<span
+						className="editor-sentence-kind label-caps label-caps-zh"
+						data-active={active || undefined}
+					>
+						<KindIcon aria-hidden="true" size={13} strokeWidth={1.8} />
+						{t(meta.label)}
+					</span>
+					<span className="editor-sentence-summary">
+						{sentence.speaker && (
+							<span className="editor-sentence-speaker">
+								{sentence.displayAs || speakerName}
+								{sentence.displayAs && sentence.displayAs !== speakerName
+									? t('（{{name}}）', { name: speakerName })
+									: ''}
+							</span>
+						)}
+						<span
+							className="editor-sentence-preview"
+							data-expanded={active || undefined}
+						>
+							<RichText
+								src={sentence.text}
+								base="list"
+								customMarks={customMarks}
+							/>
+						</span>
+					</span>
+					{edited && (
+						<Tooltip text={t('这句改过了')}>
+							<span className="editor-edited-dot" />
+						</Tooltip>
+					)}
+					{lineDirty && <Chip>{t('未保存')}</Chip>}
+				</button>
+				{(onInsertLine || onDeleteLine || onMoveLine) && (
+					<span className="row-actions editor-sentence-row-actions">
+						<Dropdown
+							label={t('句子操作')}
+							className="editor-more-marks-trigger nl-btn glass-panel"
+							trigger={<Plus aria-hidden="true" size={14} strokeWidth={1.8} />}
+							items={[
+								{
+									label: t('在上方插入一句'),
+									icon: Plus,
+									disabled: busy || !onInsertLine,
+									onSelect: () => onInsertLine?.(sentence.lineNumber, 'above'),
+								},
+								{
+									label: t('在下方插入一句'),
+									icon: Plus,
+									disabled: busy || !onInsertLine,
+									onSelect: () => onInsertLine?.(sentence.lineNumber, 'below'),
+								},
+								{
+									label: t('上移一句'),
+									icon: ArrowUp,
+									disabled: busy || !onMoveLine,
+									onSelect: () => onMoveLine?.(sentence.lineNumber, 'up'),
+								},
+								{
+									label: t('下移一句'),
+									icon: ArrowDown,
+									disabled: busy || !onMoveLine,
+									onSelect: () => onMoveLine?.(sentence.lineNumber, 'down'),
+								},
+								{
+									label: t('删除这句'),
+									icon: Trash2,
+									disabled: busy || !onDeleteLine,
+									onSelect: () => onDeleteLine?.(sentence.lineNumber),
+								},
+							]}
+						/>
+						{onAskAgent && (
+							<Tooltip text={t('问 Agent（带着这句的上下文）')}>
+								<IconButton
+									icon={Sparkles}
+									size={28}
+									iconSize={14}
+									label={t('问 Agent')}
+									disabled={busy}
+									onClick={() => onAskAgent(sentence)}
+								/>
+							</Tooltip>
+						)}
+					</span>
+				)}
+				{!(onInsertLine || onDeleteLine || onMoveLine) && onAskAgent && (
+					<span className="row-actions editor-sentence-row-actions">
+						<Tooltip text={t('问 Agent（带着这句的上下文）')}>
+							<IconButton
+								icon={Sparkles}
+								size={28}
+								iconSize={14}
+								label={t('问 Agent')}
+								disabled={busy}
+								onClick={() => onAskAgent(sentence)}
+							/>
+						</Tooltip>
+					</span>
+				)}
+			</div>
+			<Collapse open={active}>
+				{active && (
+					<ActiveSentenceCard
+						key={sentence.lineId ?? sentence.lineNumber}
+						sentence={sentence}
+						speakerName={speakerName}
+						lineDirty={lineDirty}
+						dirty={dirty}
+						pendingRefresh={pendingRefresh}
+						busy={busy}
+						assetInfo={assetInfo}
+						expression={expression}
+						customMarks={customMarks}
+						onUpdateLine={onUpdateLine}
+						onChangeExpression={onChangeExpression}
+						onSave={onSave}
+						onDiscard={onDiscard}
+						onUndo={onUndo}
+					/>
+				)}
+			</Collapse>
+		</div>
+	)
+}, sentenceRowEqual)
+
 export function SentenceList({
 	sentences,
 	savedNvs,
@@ -565,168 +813,39 @@ export function SentenceList({
 
 	return (
 		<ScrollArea className="editor-sentences-scroll">
-			<div className="editor-sentence-list">
+			<div
+				className="editor-sentence-list"
+				data-windowed={sentences.length > 80 || undefined}
+			>
 				{sentences.map((sentence) => {
 					const active = sentence.lineNumber === activeLine
-					const lineDirty =
-						sentence.raw !== (savedLines[sentence.lineNumber - 1] ?? '')
-					const meta = kindMeta[sentence.kind]
-					const KindIcon = meta.icon
-					const speakerName = sentence.speaker
-						? speakerDisplayName(speakerNames, sentence.speaker)
-						: undefined
-					const edited =
-						lineDirty ||
-						(sentence.lineId !== undefined &&
-							editedLineIds?.has(sentence.lineId) === true)
-
 					return (
-						<div
+						<SentenceRow
 							key={sentence.lineId ?? sentence.lineNumber}
-							ref={active ? activeRef : undefined}
-							className="editor-sentence-card hover-row"
-							data-active={active || undefined}
-							data-playing={playing && active ? 'true' : undefined}
-						>
-							<div className="editor-sentence-row">
-								<button
-									type="button"
-									className="editor-sentence-trigger"
-									aria-expanded={active}
-									onClick={() => onSelectLine(sentence.lineNumber)}
-								>
-									<span
-										className="editor-sentence-kind label-caps label-caps-zh"
-										data-active={active || undefined}
-									>
-										<KindIcon aria-hidden="true" size={13} strokeWidth={1.8} />
-										{t(meta.label)}
-									</span>
-									<span className="editor-sentence-summary">
-										{sentence.speaker && (
-											<span className="editor-sentence-speaker">
-												{sentence.displayAs || speakerName}
-												{sentence.displayAs &&
-												sentence.displayAs !== speakerName
-													? t('（{{name}}）', { name: speakerName })
-													: ''}
-											</span>
-										)}
-										<span
-											className="editor-sentence-preview"
-											data-expanded={active || undefined}
-										>
-											<RichText
-												src={sentence.text}
-												base="list"
-												customMarks={customMarks}
-											/>
-										</span>
-									</span>
-									{edited && (
-										<Tooltip text={t('这句改过了')}>
-											<span className="editor-edited-dot" />
-										</Tooltip>
-									)}
-									{lineDirty && <Chip>{t('未保存')}</Chip>}
-								</button>
-								{(onInsertLine || onDeleteLine || onMoveLine) && (
-									<span className="row-actions editor-sentence-row-actions">
-										<Dropdown
-											label={t('句子操作')}
-											className="editor-more-marks-trigger nl-btn glass-panel"
-											trigger={
-												<Plus aria-hidden="true" size={14} strokeWidth={1.8} />
-											}
-											items={[
-												{
-													label: t('在上方插入一句'),
-													icon: Plus,
-													disabled: busy || !onInsertLine,
-													onSelect: () =>
-														onInsertLine?.(sentence.lineNumber, 'above'),
-												},
-												{
-													label: t('在下方插入一句'),
-													icon: Plus,
-													disabled: busy || !onInsertLine,
-													onSelect: () =>
-														onInsertLine?.(sentence.lineNumber, 'below'),
-												},
-												{
-													label: t('上移一句'),
-													icon: ArrowUp,
-													disabled: busy || !onMoveLine,
-													onSelect: () =>
-														onMoveLine?.(sentence.lineNumber, 'up'),
-												},
-												{
-													label: t('下移一句'),
-													icon: ArrowDown,
-													disabled: busy || !onMoveLine,
-													onSelect: () =>
-														onMoveLine?.(sentence.lineNumber, 'down'),
-												},
-												{
-													label: t('删除这句'),
-													icon: Trash2,
-													disabled: busy || !onDeleteLine,
-													onSelect: () => onDeleteLine?.(sentence.lineNumber),
-												},
-											]}
-										/>
-										{onAskAgent && (
-											<Tooltip text={t('问 Agent（带着这句的上下文）')}>
-												<IconButton
-													icon={Sparkles}
-													size={28}
-													iconSize={14}
-													label={t('问 Agent')}
-													disabled={busy}
-													onClick={() => onAskAgent(sentence)}
-												/>
-											</Tooltip>
-										)}
-									</span>
-								)}
-								{!(onInsertLine || onDeleteLine || onMoveLine) &&
-									onAskAgent && (
-										<span className="row-actions editor-sentence-row-actions">
-											<Tooltip text={t('问 Agent（带着这句的上下文）')}>
-												<IconButton
-													icon={Sparkles}
-													size={28}
-													iconSize={14}
-													label={t('问 Agent')}
-													disabled={busy}
-													onClick={() => onAskAgent(sentence)}
-												/>
-											</Tooltip>
-										</span>
-									)}
-							</div>
-							<Collapse open={active}>
-								{active && (
-									<ActiveSentenceCard
-										key={sentence.lineId ?? sentence.lineNumber}
-										sentence={sentence}
-										speakerName={speakerName}
-										lineDirty={lineDirty}
-										dirty={dirty}
-										pendingRefresh={pendingRefresh}
-										busy={busy}
-										assetInfo={assetInfo}
-										expression={expression}
-										customMarks={customMarks}
-										onUpdateLine={onUpdateLine}
-										onChangeExpression={onChangeExpression}
-										onSave={onSave}
-										onDiscard={onDiscard}
-										onUndo={onUndo}
-									/>
-								)}
-							</Collapse>
-						</div>
+							sentence={sentence}
+							savedRaw={savedLines[sentence.lineNumber - 1] ?? ''}
+							active={active}
+							playing={playing}
+							dirty={dirty}
+							pendingRefresh={pendingRefresh}
+							busy={busy}
+							editedLineIds={editedLineIds}
+							speakerNames={speakerNames}
+							customMarks={customMarks}
+							expression={expression}
+							assetInfo={assetInfo}
+							cardRef={active ? activeRef : undefined}
+							onSelectLine={onSelectLine}
+							onUpdateLine={onUpdateLine}
+							onInsertLine={onInsertLine}
+							onDeleteLine={onDeleteLine}
+							onMoveLine={onMoveLine}
+							onChangeExpression={onChangeExpression}
+							onSave={onSave}
+							onDiscard={onDiscard}
+							onUndo={onUndo}
+							onAskAgent={onAskAgent}
+						/>
 					)
 				})}
 			</div>

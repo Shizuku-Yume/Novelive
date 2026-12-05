@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { Collapse } from '../../components'
 import { scoped } from '../../i18n'
 import styles from './Runs.module.css'
@@ -9,6 +9,77 @@ import { formatDurationMs, stepLabel } from './traceText'
 import type { WorkflowStep } from './useWorkflows'
 
 const t = scoped('runs')
+
+/** 单个步骤行 + 展开条目区：memo 后步骤刷新时未变的行（同一份 step
+ * 记录、同样的展开状态）不重渲染。 */
+const StepRow = memo(function StepRow({
+	step,
+	expanded,
+	first,
+	labels,
+	subtitles,
+	onToggle,
+	onSelectItem,
+}: {
+	step: WorkflowStep
+	expanded: boolean
+	first: boolean
+	labels: ReadonlyMap<string, string>
+	subtitles: ReadonlyMap<string, string>
+	onToggle(stepId: string): void
+	onSelectItem(itemKey: string): void
+}) {
+	const handleToggle = useCallback(() => onToggle(step.id), [onToggle, step.id])
+	const duration =
+		step.status !== 'waiting' && step.activeMs > 0
+			? formatDurationMs(step.activeMs)
+			: ''
+	return (
+		<>
+			<button
+				type="button"
+				className={styles.stepRow}
+				data-status={step.status}
+				aria-expanded={expanded}
+				aria-label={stepLabel(step.id)}
+				onClick={handleToggle}
+			>
+				<StepGlyph status={step.status} />
+				<span className={styles.stepName}>{stepLabel(step.id)}</span>
+				<span className={styles.stepMeta}>
+					{step.total > 0 ? (
+						<span>
+							{t('{{done}} / {{total}}', {
+								done: step.done,
+								total: step.total,
+							})}
+						</span>
+					) : null}
+					{duration ? <span>{duration}</span> : null}
+				</span>
+				{first ? null : (
+					<ChevronDown
+						className={styles.stepChevron}
+						data-open={expanded}
+						aria-hidden="true"
+						size={16}
+						strokeWidth={1.8}
+					/>
+				)}
+			</button>
+			<Collapse open={expanded}>
+				<div className={styles.stepBody}>
+					<StepItems
+						step={step}
+						labels={labels}
+						subtitles={subtitles}
+						onSelect={onSelectItem}
+					/>
+				</div>
+			</Collapse>
+		</>
+	)
+})
 
 /**
  * 视图 B 的步骤区：一张卡片里的纵向步骤列表（GitHub Actions 步骤的观感）。
@@ -50,29 +121,35 @@ export function WorkflowSteps({
 		setCollapsed(new Set())
 	}, [identity])
 
-	const expandedFor = (stepId: string): boolean =>
-		open.has(stepId) ||
-		(stepId === defaultOpen && !collapsed.has(stepId) && open.size === 0)
+	const expandedFor = useCallback(
+		(stepId: string): boolean =>
+			open.has(stepId) ||
+			(stepId === defaultOpen && !collapsed.has(stepId) && open.size === 0),
+		[open, collapsed, defaultOpen],
+	)
 
-	const toggle = (stepId: string) => {
-		if (expandedFor(stepId)) {
-			setOpen((current) => {
-				if (!current.has(stepId)) return current
-				const next = new Set(current)
-				next.delete(stepId)
-				return next
-			})
-			setCollapsed((current) => new Set(current).add(stepId))
-		} else {
-			setOpen((current) => new Set(current).add(stepId))
-			setCollapsed((current) => {
-				if (!current.has(stepId)) return current
-				const next = new Set(current)
-				next.delete(stepId)
-				return next
-			})
-		}
-	}
+	const toggle = useCallback(
+		(stepId: string) => {
+			if (expandedFor(stepId)) {
+				setOpen((current) => {
+					if (!current.has(stepId)) return current
+					const next = new Set(current)
+					next.delete(stepId)
+					return next
+				})
+				setCollapsed((current) => new Set(current).add(stepId))
+			} else {
+				setOpen((current) => new Set(current).add(stepId))
+				setCollapsed((current) => {
+					if (!current.has(stepId)) return current
+					const next = new Set(current)
+					next.delete(stepId)
+					return next
+				})
+			}
+		},
+		[expandedFor],
+	)
 
 	return (
 		<section
@@ -81,58 +158,19 @@ export function WorkflowSteps({
 			style={{ marginTop: 'var(--space-4)' }}
 		>
 			<ol className={styles.stepRows}>
-				{steps.map((step, stepIndex) => {
-					const expanded = expandedFor(step.id)
-					const duration =
-						step.status !== 'waiting' && step.activeMs > 0
-							? formatDurationMs(step.activeMs)
-							: ''
-					return (
-						<li key={step.id}>
-							<button
-								type="button"
-								className={styles.stepRow}
-								data-status={step.status}
-								aria-expanded={expanded}
-								aria-label={stepLabel(step.id)}
-								onClick={() => toggle(step.id)}
-							>
-								<StepGlyph status={step.status} />
-								<span className={styles.stepName}>{stepLabel(step.id)}</span>
-								<span className={styles.stepMeta}>
-									{step.total > 0 ? (
-										<span>
-											{t('{{done}} / {{total}}', {
-												done: step.done,
-												total: step.total,
-											})}
-										</span>
-									) : null}
-									{duration ? <span>{duration}</span> : null}
-								</span>
-								{stepIndex === 0 ? null : (
-									<ChevronDown
-										className={styles.stepChevron}
-										data-open={expanded}
-										aria-hidden="true"
-										size={16}
-										strokeWidth={1.8}
-									/>
-								)}
-							</button>
-							<Collapse open={expanded}>
-								<div className={styles.stepBody}>
-									<StepItems
-										step={step}
-										labels={labels}
-										subtitles={subtitles}
-										onSelect={onSelectItem}
-									/>
-								</div>
-							</Collapse>
-						</li>
-					)
-				})}
+				{steps.map((step, stepIndex) => (
+					<li key={step.id}>
+						<StepRow
+							step={step}
+							expanded={expandedFor(step.id)}
+							first={stepIndex === 0}
+							labels={labels}
+							subtitles={subtitles}
+							onToggle={toggle}
+							onSelectItem={onSelectItem}
+						/>
+					</li>
+				))}
 			</ol>
 		</section>
 	)

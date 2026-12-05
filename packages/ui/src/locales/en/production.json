@@ -118,6 +118,7 @@
 	"正在制作": "Producing",
 	"正在处理：{{label}}": "Processing: {{label}}",
 	"正在等待《{{label}}》确认角色设定和主视觉。": "Waiting for \"{{label}}\" to confirm character designs and the main visual.",
+	"正在读取制作状态…": "Loading production status…",
 	"游玩": "Play",
 	"演出": "Staging",
 	"用「{{asset}}」的候选 {{value}} 作为正式素材？依赖它的差分图会接着出。": "Use candidate {{value}} of \"{{asset}}\" as the final asset? Dependent variants will resume.",

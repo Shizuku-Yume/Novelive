@@ -23,23 +23,49 @@ export type RunDetail = ItemDetail['runs'][number]
 /**
  * 运行记录页的数据流：agentTrace.workflows 列表 + 选中执行的
  * agentTrace.workflow 详情 + 检查器的 agentTrace.item。
- * production.snapshot / bible.changed 事件经 300ms 尾沿合并后重取；
- * 选中或列表里有进行中的执行时每 4 秒兜底轮询。过期请求一律取消，
- * 重取期间保留旧数据在屏（无加载闪烁）。
+ * 事件驱动刷新：preparation/chapter 制作流水线的快照与步骤终态走
+ * production.snapshot / production.chapterRecord（后者在 chapterRecord 之外
+ * 另发快照），agent 工作流走 chat.job，redraw/rewrite 动作走 action.progress
+ * 与 production.snapshot；全部按 300ms 尾沿合并。进行中时保留一条 4 秒兜底
+ * 轮询（事件丢失或上游实现变动的最后防线），空闲（无 running）立即停。
+ * 过期请求一律取消，重取期间保留旧数据在屏（无加载闪烁）。
  */
+
+const REFRESH_EVENTS: Record<string, true> = {
+	'production.snapshot': true,
+	'production.chapterRecord': true,
+	'bible.changed': true,
+	'chat.job': true,
+	'action.progress': true,
+}
 
 function subscribeWorkEvents(workId: string, handler: () => void): () => void {
 	let timer: number | undefined
 	return window.novelive.on('event', (envelope) => {
 		if (envelope.scope !== 'work' || envelope.scopeId !== workId) return
-		const type = envelope.event.type
-		if (type !== 'production.snapshot' && type !== 'bible.changed') return
+		if (!REFRESH_EVENTS[envelope.event.type]) return
 		if (timer !== undefined) return
 		timer = window.setTimeout(() => {
 			timer = undefined
 			handler()
 		}, 300)
 	})
+}
+
+/**
+ * 唯一的兜底轮询：任一订阅查询仍标记 running 时每 4 秒重取一遍三者，
+ * 事件通道已覆盖所有 settle/进度路径，这只是事件丢失时的最后防线；
+ * 没有进行中的执行（idle）时立即停，不在后台空转。
+ */
+export function useRunsFallbackPoll(
+	running: boolean,
+	refresh: () => void,
+): void {
+	useEffect(() => {
+		if (!running) return
+		const timer = window.setInterval(refresh, 4000)
+		return () => window.clearInterval(timer)
+	}, [running, refresh])
 }
 
 type CallHandle<T> = { promise: Promise<T>; cancel(): void }
@@ -101,6 +127,8 @@ export interface WorkflowListState {
 	loaded: boolean
 	failure: HumanizedError | undefined
 	loadingMore: boolean
+	/** 列表里有 running 执行：驱动 RunsPage 的统一兜底轮询。 */
+	hasRunning: boolean
 	loadMore(): void
 	refresh(): void
 }
@@ -149,14 +177,10 @@ export function useWorkflowList({
 		},
 	)
 
-	// 事件尾沿合并刷新 + 进行中兜底轮询
+	// 事件尾沿合并刷新（覆盖 preparation/chapter/agent/redraw 全部事件源）；
+	// 进行中兜底轮询收敛在 RunsPage 的 useRunsFallbackPoll（三者共用一条）。
 	useEffect(() => subscribeWorkEvents(workId, query), [workId, query])
 	const hasRunning = workflows.some((workflow) => workflow.status === 'running')
-	useEffect(() => {
-		if (!hasRunning) return
-		const timer = window.setInterval(query, 4000)
-		return () => window.clearInterval(timer)
-	}, [hasRunning, query])
 
 	const [loadingMore, setLoadingMore] = useState(false)
 	const loadMore = useCallback(() => {
@@ -194,6 +218,7 @@ export function useWorkflowList({
 		loaded,
 		failure,
 		loadingMore,
+		hasRunning,
 		loadMore,
 		refresh: query,
 	}
@@ -242,12 +267,9 @@ export function useWorkflowDetail(workId: string, workflowKey: string | null) {
 		return subscribeWorkEvents(workId, query)
 	}, [workId, workflowKey, query])
 
+	// 事件已驱动刷新；running 只上报给 RunsPage 的统一兜底轮询，
+	// 本 hook 不再自挂 interval。
 	const running = detail?.summary.status === 'running'
-	useEffect(() => {
-		if (!running || !workflowKey) return
-		const timer = window.setInterval(query, 4000)
-		return () => window.clearInterval(timer)
-	}, [running, workflowKey, query])
 
 	// 切换执行时保留旧详情在屏直到新数据到达（无闪烁），
 	// 但 missing/failure 属于上一次的身份，切换时立即失效。
@@ -258,7 +280,7 @@ export function useWorkflowDetail(workId: string, workflowKey: string | null) {
 		setLoaded(false)
 	}, [workflowKey])
 
-	return { detail, missing, failure, loaded, refresh: query }
+	return { detail, missing, failure, loaded, running, refresh: query }
 }
 
 export function useItemDetail(
@@ -309,12 +331,9 @@ export function useItemDetail(
 		return subscribeWorkEvents(workId, query)
 	}, [workId, workflowKey, itemKey, query])
 
+	// 事件已驱动刷新；running 只上报给 RunsPage 的统一兜底轮询，
+	// 本 hook 不再自挂 interval。
 	const running = detail?.item.status === 'running'
-	useEffect(() => {
-		if (!running || !workflowKey || !itemKey) return
-		const timer = window.setInterval(query, 4000)
-		return () => window.clearInterval(timer)
-	}, [running, workflowKey, itemKey, query])
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 只在身份切换时复位
 	useEffect(() => {
@@ -324,7 +343,7 @@ export function useItemDetail(
 		setLoaded(false)
 	}, [workflowKey, itemKey])
 
-	return { detail, missing, failure, loaded, refresh: query }
+	return { detail, missing, failure, loaded, running, refresh: query }
 }
 
 export type { ProductionSnapshot }

@@ -12,7 +12,7 @@ import {
 	SquarePen,
 	TriangleAlert,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
 	Button,
@@ -68,7 +68,13 @@ const workStatus = {
 type Chapter = ProductionSnapshot['chapters'][number]
 
 /** 四步流水线：写 › 审稿 › 演出 › 出图；当前步墨水微扫光 + 2px 下划条，已完成 / 未到的步用字重与颜色分层 */
-function StepChain({ chapter, live }: { chapter: Chapter; live: boolean }) {
+const StepChain = memo(function StepChain({
+	chapter,
+	live,
+}: {
+	chapter: Chapter
+	live: boolean
+}) {
 	if (chapter.status !== 'producing') return null
 	const current = steps.indexOf(chapter.step)
 	return (
@@ -99,33 +105,55 @@ function StepChain({ chapter, live }: { chapter: Chapter; live: boolean }) {
 			})}
 		</span>
 	)
-}
+})
 
-function ChapterRow({
+/**
+ * 单行章节：memo 的生效前提是全部 props 引用稳定——快照经
+ * reconcileDeep 合并后未变的 chapter/previous 行保留原引用，
+ * title/pendingFlags 由父级按 id 缓存，操作回调在父级按 id 参数化。
+ * 行内不再订阅 outlet context：快照洪流只重渲染真正变的那一行。
+ */
+const ChapterRow = memo(function ChapterRow({
 	chapter,
 	index,
 	previous,
+	title,
 	live,
+	workId,
+	phase,
+	blocked,
+	pendingFlags,
+	onOpenRuns,
+	onRetry,
+	onPrioritize,
+	onUnprioritize,
 	onRedo,
 }: {
 	chapter: Chapter
 	index: number
 	previous?: Chapter
+	title: string
 	live: boolean
+	workId: string
+	phase: ProductionSnapshot['phase']
+	blocked: boolean
+	pendingFlags: {
+		retry: boolean
+		redo: boolean
+		prioritize: boolean
+		unprioritize: boolean
+	}
+	onRetry(workId: string, chapterId: string): void
+	onPrioritize(workId: string, chapterId: string): void
+	onUnprioritize(workId: string, chapterId: string): void
+	onOpenRuns(workId: string, chapterId: string): void
 	onRedo(chapter: Chapter): void
 }) {
-	const { snapshot, pending, run } = useWorkProduction()
-	const navigate = useNavigate()
 	const { chapterId, issue, priority, status } = chapter
-	const { workId, blockedChapterId, phase } = snapshot
-	const title = chapterTitle(snapshot, chapterId)
 	const waitForPrev =
 		status === 'waiting' && (priority || previous?.status === 'producing')
 	const canPrioritize =
-		phase === 'producing' &&
-		status === 'waiting' &&
-		!priority &&
-		blockedChapterId !== chapterId
+		phase === 'producing' && status === 'waiting' && !priority && !blocked
 	const drawText = drawProgressText(chapter)
 
 	return (
@@ -167,15 +195,13 @@ function ChapterRow({
 							{t('游玩')}
 						</ButtonLink>
 					)}
-					{blockedChapterId === chapterId && (
+					{blocked && (
 						<Button
 							variant="ghost"
 							size="sm"
 							icon={RotateCcw}
-							disabled={pending('production.retryChapter')}
-							onClick={() =>
-								void run('production.retryChapter', { workId, chapterId })
-							}
+							disabled={pendingFlags.retry}
+							onClick={() => onRetry(workId, chapterId)}
 						>
 							{t('重试')}
 						</Button>
@@ -207,8 +233,7 @@ function ChapterRow({
 							{
 								label: t('重做本章'),
 								icon: RotateCcw,
-								disabled:
-									pending('production.redoChapter') || status === 'producing',
+								disabled: pendingFlags.redo || status === 'producing',
 								onSelect: () => onRedo(chapter),
 							},
 							...(canPrioritize
@@ -216,12 +241,8 @@ function ChapterRow({
 										{
 											label: t('优先制作'),
 											icon: ChevronsUp,
-											disabled: pending('production.prioritizeChapter'),
-											onSelect: () =>
-												void run('production.prioritizeChapter', {
-													workId,
-													chapterId,
-												}),
+											disabled: pendingFlags.prioritize,
+											onSelect: () => onPrioritize(workId, chapterId),
 										},
 									]
 								: []),
@@ -230,22 +251,15 @@ function ChapterRow({
 										{
 											label: t('取消优先'),
 											icon: ChevronsDown,
-											disabled: pending('production.unprioritizeChapter'),
-											onSelect: () =>
-												void run('production.unprioritizeChapter', {
-													workId,
-													chapterId,
-												}),
+											disabled: pendingFlags.unprioritize,
+											onSelect: () => onUnprioritize(workId, chapterId),
 										},
 									]
 								: []),
 							{
 								label: t('运行记录'),
 								icon: History,
-								onSelect: () =>
-									navigate(
-										`${workRoute('runs', workId)}?chapter=${encodeURIComponent(chapterId)}`,
-									),
+								onSelect: () => onOpenRuns(workId, chapterId),
 							},
 						]}
 					/>
@@ -258,10 +272,16 @@ function ChapterRow({
 			) : null}
 		</li>
 	)
-}
+})
 
 /** 等待章占位行：准备期还没有 chapter 行，按 work.chapterIds 合成，全部「等待」。 */
-function WaitingRow({ title, index }: { title: string; index: number }) {
+const WaitingRow = memo(function WaitingRow({
+	title,
+	index,
+}: {
+	title: string
+	index: number
+}) {
 	return (
 		<li aria-label={title}>
 			<div className={styles.chapterRow}>
@@ -278,7 +298,7 @@ function WaitingRow({ title, index }: { title: string; index: number }) {
 			</div>
 		</li>
 	)
-}
+})
 
 /** 暂停原因逐条实话：crashed / stopped / chapter_failed / image_unsupported 各一句。 */
 function pauseNoticeCopy(reason: string | undefined): string {
@@ -314,6 +334,62 @@ export function ProductionPage() {
 	const [staleOpen, setStaleOpen] = useState(false)
 	const [confirmStop, setConfirmStop] = useState(false)
 	const [redoTarget, setRedoTarget] = useState<Chapter>()
+	const navigate = useNavigate()
+
+	// 行内操作回调按 (workId, chapterId) 参数化并用 useCallback 固定：
+	// 快照流不换引用，memo 的 ChapterRow 才不会被回调翻新击穿。
+	const retryChapter = useCallback(
+		(work: string, chapterId: string) => {
+			void run('production.retryChapter', { workId: work, chapterId })
+		},
+		[run],
+	)
+	const prioritizeChapter = useCallback(
+		(work: string, chapterId: string) => {
+			void run('production.prioritizeChapter', { workId: work, chapterId })
+		},
+		[run],
+	)
+	const unprioritizeChapter = useCallback(
+		(work: string, chapterId: string) => {
+			void run('production.unprioritizeChapter', { workId: work, chapterId })
+		},
+		[run],
+	)
+	const openChapterRuns = useCallback(
+		(work: string, chapterId: string) => {
+			navigate(
+				`${workRoute('runs', work)}?chapter=${encodeURIComponent(chapterId)}`,
+			)
+		},
+		[navigate],
+	)
+	// onRedo 直接转发 setRedoTarget：dispatch 本身引用恒定。
+	const redoChapter = setRedoTarget
+
+	// 进行中标记与行标题都按值缓存：内容没变就保留旧引用，
+	// memo 的行 props 不因同值新对象而失效。
+	const retryPending = pending('production.retryChapter')
+	const redoPending = pending('production.redoChapter')
+	const prioritizePending = pending('production.prioritizeChapter')
+	const unprioritizePending = pending('production.unprioritizeChapter')
+	const pendingFlags = useMemo(
+		() => ({
+			retry: retryPending,
+			redo: redoPending,
+			prioritize: prioritizePending,
+			unprioritize: unprioritizePending,
+		}),
+		[retryPending, redoPending, prioritizePending, unprioritizePending],
+	)
+	const titleCache = useRef(new Map<string, string>())
+	const chapterTitles = new Map<string, string>()
+	for (const chapter of chapters) {
+		const next = chapterTitle(snapshot, chapter.chapterId)
+		const cached = titleCache.current.get(chapter.chapterId)
+		chapterTitles.set(chapter.chapterId, cached === next ? cached : next)
+	}
+	titleCache.current = chapterTitles
 
 	const published = chapters.filter(
 		(chapter) => chapter.status === 'published',
@@ -656,8 +732,19 @@ export function ProductionPage() {
 									chapter={chapter}
 									index={index}
 									previous={index > 0 ? chapters[index - 1] : undefined}
+									title={
+										chapterTitles.get(chapter.chapterId) ?? chapter.chapterId
+									}
 									live={live}
-									onRedo={setRedoTarget}
+									workId={workId}
+									phase={phase}
+									blocked={blockedChapterId === chapter.chapterId}
+									pendingFlags={pendingFlags}
+									onRetry={retryChapter}
+									onPrioritize={prioritizeChapter}
+									onUnprioritize={unprioritizeChapter}
+									onOpenRuns={openChapterRuns}
+									onRedo={redoChapter}
 								/>
 							))}
 						</ol>

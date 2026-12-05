@@ -98,7 +98,7 @@ export function EditorPage() {
 						editor.setRewriteOpen(true)
 					}}
 					onDiscard={editor.discard}
-					onSave={() => void editor.run(editor.save)}
+					onSave={editor.saveAndRun}
 				/>
 			}
 		>
@@ -296,7 +296,7 @@ export function EditorPage() {
 									insertSentence={editor.insertSentence}
 									deleteSentence={editor.deleteSentence}
 									moveSentence={editor.moveSentence}
-									onSave={() => void editor.run(editor.save)}
+									onSave={editor.saveAndRun}
 									discard={editor.discard}
 									handleAskAgent={editor.handleAskAgent}
 								/>
@@ -429,6 +429,7 @@ export function EditorPage() {
 											<img
 												src={window.novelive.resourceUrl(candidate.cachePath)}
 												alt={t('候选版本 {{value}}', { value: index + 1 })}
+												decoding="async"
 											/>
 											<span className="editor-candidate-badge label-caps label-caps-zh">
 												{t('候选 {{value}}', { value: index + 1 })}

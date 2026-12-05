@@ -1,4 +1,5 @@
 import { ImageOff } from 'lucide-react'
+import { memo, useCallback } from 'react'
 import { scoped } from '../../i18n'
 import styles from './Runs.module.css'
 import { FlowChip, StatusIcon } from './StatusMark'
@@ -23,18 +24,23 @@ function resourceUrl(cachePath: string): string {
 	return window.novelive.resourceUrl(cachePath)
 }
 
-/** 缩略图卡：3:4 封面 + 标题/副行说明；非完成态在图角叠一枚状态字形。 */
-function ThumbCard({
+/** 缩略图卡：3:4 封面 + 标题/副行说明；非完成态在图角叠一枚状态字形。
+ * memo 行：步骤刷新时未变的条目（同一份 item 记录）不重渲染。 */
+const ThumbCard = memo(function ThumbCard({
 	item,
 	label,
 	subtitle,
-	onSelect,
+	onSelectKey,
 }: {
 	item: ItemSummary
 	label: string
 	subtitle: string
-	onSelect(): void
+	onSelectKey(itemKey: string): void
 }) {
+	const handleSelect = useCallback(
+		() => onSelectKey(item.itemKey),
+		[onSelectKey, item.itemKey],
+	)
 	const overlay =
 		item.status === 'running' ||
 		item.status === 'attention' ||
@@ -43,7 +49,7 @@ function ThumbCard({
 		<button
 			type="button"
 			className={styles.thumbCard}
-			onClick={onSelect}
+			onClick={handleSelect}
 			aria-label={label}
 		>
 			<span className={styles.thumbFrame}>
@@ -73,23 +79,28 @@ function ThumbCard({
 			</span>
 		</button>
 	)
-}
+})
 
-/** 文本条目行：标题 + 右侧单行 muted 摘录 + 仅非完成态的状态 Chip。 */
-function ItemRow({
+/** 文本条目行：标题 + 右侧单行 muted 摘录 + 仅非完成态的状态 Chip。
+ * memo 行：步骤刷新时未变的条目（同一份 item 记录）不重渲染。 */
+const ItemRow = memo(function ItemRow({
 	item,
 	label,
 	subtitle,
-	onSelect,
+	onSelectKey,
 }: {
 	item: ItemSummary
 	label: string
 	subtitle: string
-	onSelect(): void
+	onSelectKey(itemKey: string): void
 }) {
+	const handleSelect = useCallback(
+		() => onSelectKey(item.itemKey),
+		[onSelectKey, item.itemKey],
+	)
 	const excerpt = item.excerpt || subtitle
 	return (
-		<button type="button" className={styles.itemRow} onClick={onSelect}>
+		<button type="button" className={styles.itemRow} onClick={handleSelect}>
 			<span className={styles.itemRowLabel}>
 				<span className={styles.itemRowTitle}>{label}</span>
 			</span>
@@ -106,7 +117,7 @@ function ItemRow({
 			</span>
 		</button>
 	)
-}
+})
 
 /** 展开步骤的条目区：缩略图网格（绘制/候选/筛选）或行列表（文本步骤）。 */
 export function StepItems({
@@ -131,7 +142,7 @@ export function StepItems({
 							item={item}
 							label={labels.get(item.itemKey) ?? ''}
 							subtitle={subtitles.get(item.itemKey) ?? ''}
-							onSelect={() => onSelect(item.itemKey)}
+							onSelectKey={onSelect}
 						/>
 					</li>
 				))}
@@ -145,7 +156,7 @@ export function StepItems({
 						item={item}
 						label={labels.get(item.itemKey) ?? ''}
 						subtitle={subtitles.get(item.itemKey) ?? ''}
-						onSelect={() => onSelect(item.itemKey)}
+						onSelectKey={onSelect}
 					/>
 				</li>
 			))}

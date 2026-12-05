@@ -653,6 +653,16 @@ class MiniElement extends MiniNode {
 		return compileSelector(selector)(this)
 	}
 
+	closest(selector: string): MiniElement | null {
+		const matcher = compileSelector(selector)
+		let node: MiniElement | null = this
+		while (node) {
+			if (matcher(node)) return node
+			node = node.parentElement
+		}
+		return null
+	}
+
 	querySelector(selector: string): MiniElement | null {
 		const matcher = compileSelector(selector)
 		for (const el of collectElements(this)) {

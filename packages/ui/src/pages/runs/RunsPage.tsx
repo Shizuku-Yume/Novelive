@@ -6,8 +6,8 @@ import {
 	Drawer,
 	EmptyState,
 	ErrorNotice,
-	LoadingState,
 	Page,
+	Skeleton,
 	useToast,
 } from '../../components'
 import { formatVolumeLabel } from '../../format/chapter'
@@ -24,13 +24,40 @@ import { itemSubtitle, itemTitle, workflowTitle } from './titles'
 import { formatDurationMs, formatTime, formatTokens } from './traceText'
 import {
 	useItemDetail,
+	useRunsFallbackPoll,
 	useWorkflowDetail,
 	useWorkflowList,
 } from './useWorkflows'
-import { WorkflowListView } from './WorkflowList'
+import { WorkflowListSkeleton, WorkflowListView } from './WorkflowList'
 import { WorkflowSteps } from './WorkflowSteps'
 
 const t = scoped('runs')
+
+/** 视图 B 首读骨架：meta 行 + 步骤卡内 4 条步骤行，与详情到达后的布局同形。 */
+function WorkflowDetailSkeleton() {
+	return (
+		<div aria-busy="true">
+			<div className={styles.skeletonMeta}>
+				<Skeleton width={64} height={22} radius="var(--radius-md)" />
+				<Skeleton width={140} height={14} />
+				<Skeleton width={80} height={14} />
+			</div>
+			<section className={styles.panel} style={{ marginTop: 'var(--space-4)' }}>
+				<ol className={styles.stepRows}>
+					{[0, 1, 2, 3].map((index) => (
+						<li key={index}>
+							<div className={styles.skeletonStepRow}>
+								<Skeleton width={16} height={16} radius="var(--radius-sm)" />
+								<Skeleton width={96} height={14} style={{ flex: 1 }} />
+								<Skeleton width={56} height={13} />
+							</div>
+						</li>
+					))}
+				</ol>
+			</section>
+		</div>
+	)
+}
 
 /**
  * 运行记录页：一屏一个焦点的两个视图。
@@ -158,11 +185,22 @@ export function RunsPage() {
 
 	const itemState = useItemDetail(workId, runParam, itemParam)
 
+	// refresh 都是 useCallback([]) 键住的稳定函数：直接按它们依赖，
+	// refreshAll 身份不随每次渲染的对象字面量漂移（兜底轮询的 interval
+	// 不会因无关重渲染反复清除重排）。
+	const listRefresh = list.refresh
+	const detailRefresh = detailState.refresh
+	const itemRefresh = itemState.refresh
 	const refreshAll = useCallback(() => {
-		list.refresh()
-		detailState.refresh()
-		itemState.refresh()
-	}, [list, detailState, itemState])
+		listRefresh()
+		detailRefresh()
+		itemRefresh()
+	}, [listRefresh, detailRefresh, itemRefresh])
+
+	// 唯一的兜底轮询：列表/详情/检查器任一仍 running 时每 4 秒重取全部；
+	// settle/进度本由事件推送（见 useWorkflows.ts 头注），空闲立即停。
+	const anyRunning = list.hasRunning || detailState.running || itemState.running
+	useRunsFallbackPoll(anyRunning, refreshAll)
 
 	const openAgent = useCallback(
 		(sessionId: string) => {
@@ -206,7 +244,7 @@ export function RunsPage() {
 				}
 			>
 				{redirecting ? (
-					<LoadingState text={t('正在读取运行记录…')} />
+					<WorkflowListSkeleton />
 				) : (
 					<WorkflowListView
 						state={list}
@@ -263,7 +301,7 @@ export function RunsPage() {
 					/>
 				</div>
 			) : !detail ? (
-				<LoadingState text={t('正在读取执行详情…')} />
+				<WorkflowDetailSkeleton />
 			) : (
 				<>
 					<div className={styles.executionMeta}>
@@ -304,7 +342,7 @@ export function RunsPage() {
 							identity={detail.summary.workflowKey}
 							labels={itemLabels}
 							subtitles={itemSubtitles}
-							onSelectItem={(itemKey) => selectItem(itemKey)}
+							onSelectItem={selectItem}
 						/>
 					)}
 				</>

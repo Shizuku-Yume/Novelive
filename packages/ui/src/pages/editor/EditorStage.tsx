@@ -98,6 +98,7 @@ export function EditorStage({
 							className="editor-stage-bg-img"
 							src={window.novelive.resourceUrl(backdrop.path)}
 							alt=""
+							decoding="async"
 							onError={() => markBroken(backdrop.path ?? '')}
 						/>
 					)}
@@ -126,6 +127,7 @@ export function EditorStage({
 										className="editor-stage-portrait"
 										src={window.novelive.resourceUrl(member.path)}
 										alt=""
+										decoding="async"
 										onError={() => markBroken(member.path ?? '')}
 									/>
 								) : (

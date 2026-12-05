@@ -66,4 +66,31 @@ pnpm build && /home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-1
 
 ## Progress
 
-(Filled by Task 02 before archiving to `.workflow/done/bible-ui-craft/`.)
+Landed on branch `bible-ui-craft/02` (commit `68453247`, merged `bible-ui-craft/integration` at `7d857519` cleanly — integration brought only task-01 backend/bible-test files, no conflicts).
+
+### What landed
+
+1. **Tokens / typography / DESIGN.md**: Noto Sans SC/TC/JP 500+700 fontsource imports in `main.tsx`; global `font-synthesis-weight: none` on `html`; `.label-caps` Latin-only uppercase + `.label-caps-zh` CJK variant (no transform, 0.02em, weight 500); `.prose` and `.tabular-nums` utilities with tabular-nums on badge/count/progress/metric primitives; semantic surface ladder tokens (`--surface-canvas/sunken/raised/overlay`, `--hairline/-strong`, `--shadow-overlay`) for both themes with dark opaque lightness ladder (#0f0f12 → #1f1f24); motion tokens (`--ease-enter/exit/move`, `--dur-press/exit/move/page/sheet`); single global `@media (prefers-reduced-motion: reduce)` collapse in `base.css`. `DESIGN.md` rewritten to codify all of it (CJK weights + no fake bold, dark surface ladder + limited blur, positive motion spec, `width="full"` workbench rule, 设定集 status vocabulary 冲突/未核对/已确认). `DESIGN.md` is gitignored (`.gitignore:31`) per repo convention; force-added with `git add -f` so the deliverable lands.
+2. **Primitives**: new `SlidingIndicator.tsx`/`SlidingIndicator.module.css` (ResizeObserver-measured, transform-only slide over `--dur-move`/`--ease-move`) wired into `Tabs` and AppShell sidebar nav; `Drawer` true edge-slide (`translateX(100%) → 0`, `--dur-sheet`/`--ease-enter`, exit `--dur-exit`/`--ease-exit`, softer 0.35 scrim, `--shadow-overlay`); `Page` supports `width="full"` (no centering cap) + compact 64px `compactHeader` workbench variant; `Skeleton`/`LoadingState` delayed-show (150ms) to prevent spinner flash on fast local IPC; `transition: all` eliminated across `packages/ui/src/components/**` (verified: `grep -rnE "transition(-property)?\s*:\s*all" packages/ui/src/components` → empty); backdrop-filter removed from opaque dark surfaces; `background-attachment: fixed` removed from scrolling shell surface.
+3. **AppShell**: View Transitions API route transitions (`shell/route-transition.ts` — `document.startViewTransition` wrapper when supported and motion not reduced; `view-transition-name: main` on main content; sidebar pinned to root snapshot; old view 120ms exit / new view 240ms enter + 6px rise), wired through `useShellNavigation` and sidebar nav clicks; high-frequency `production.snapshot` extracted into external `shell/snapshot-store.ts` subscription store so snapshot events no longer re-render AppShell/`<Outlet>`; `outletContext` memoized with `useMemo`.
+4. **Layout-triggering animation fixes**: `AgentPanel.module.css` animates `transform` (clip-path/transform-based) instead of `width`; `UsagePage.module.css` bars animate `transform: scaleY(var(--bar-scale))` instead of `height`, with `UsageChart.tsx` setting the `--bar-scale` custom property.
+5. **SWR hook**: `packages/ui/src/hooks/useCachedQuery.ts` — in-memory stale-while-revalidate cache keyed by query key (instant stale render, background revalidate, epoch-guarded invalidation/mutation). Delivered and unit-tested (`tests/unit/ui-cached-query.test.ts`, incl. invalidate-while-in-flight epoch supersede). **Note (a): adopting `useCachedQuery` in route pages belongs to the tasks that own those pages — task 04 for `pages/library|work|runs|production|editor`, task 03 for `pages/bible` — and was deliberately not done here by task ownership.**
+6. **Tests**: new `tests/unit/ui-sliding-indicator.test.ts`, `ui-route-transition.test.ts`, `ui-snapshot-store.test.ts`, `ui-shell-context.test.ts`, `ui-cached-query.test.ts`, `ui-design-tokens.test.ts` (teeth guards: multiline-aware `transition: all` scan, single global reduced-motion collapse guard, CJK 500/700 real font-file existence); `ui-control-kit.test.ts` extended (Drawer slide, Page full/compactHeader, delayed Skeleton/LoadingState, tabular-nums); `ui-welcome-config.test.ts` updated for the 150ms LoadingState delay (fake timers).
+
+### Files changed
+
+`DESIGN.md` (force-added; gitignored by repo convention), `packages/ui/src/main.tsx`, `styles/{tokens,base,shell}.css`, `components/{Card,Collapse,Extended,Form,InfoTooltip,Page,ScrollArea,Tabs}.module.css`, `components/{Extended,Feedback,Motion,Page,Tabs,index}.tsx/.ts`, new `components/SlidingIndicator.{tsx,module.css}`, new `hooks/useCachedQuery.ts`, `shell/{AppShell.tsx,AppShell.module.css,useShellNavigation.ts}`, new `shell/{route-transition,snapshot-store}.ts`, `panels/agent/AgentPanel.module.css`, `pages/usage/{UsagePage.module.css,UsageChart.tsx}`, `tests/unit/ui-control-kit.test.ts`, `tests/unit/ui-welcome-config.test.ts`, new `tests/unit/ui-{cached-query,design-tokens,route-transition,shell-context,sliding-indicator,snapshot-store}.test.ts`.
+
+### Checks (post-merge, landing worker)
+
+- `pnpm typecheck` → exit 0.
+- `pnpm lint` (biome check + stylelint) → exit 0; 26 warnings + 2 infos, **note (c): all pre-existing at HEAD `56e159d8`, untouched by this task** (per-file baseline diff in evidence receipts).
+- `pnpm vitest run tests/unit/ui-control-kit.test.ts tests/unit/ui-work-nav.test.ts tests/unit/m5-locales.test.ts` → exit 0 (76/76 passed).
+- `pnpm build` → exit 0.
+- `headless npx playwright test tests/e2e/m0-ui-shell.spec.ts tests/e2e/m5-a11y.spec.ts` (throwaway `HOME=/tmp/bc-02/t02-landing/home`) → exit 0, 3 passed.
+- Full `pnpm check` (typecheck + lint + entire vitest suite) → exit 0 with `NL_REPLAY=strict` (the env CI sets; without it `tests/integration/m3-upscale.test.ts` fails its own `expect(process.env.NL_REPLAY).toBe('strict')` guard — pre-existing environmental requirement, unrelated to this task).
+- `grep -rnE "transition(-property)?\s*:\s*all" packages/ui/src/components` → empty (exit 1, no matches).
+
+### Evidence
+
+**Note (b):** screenshot evidence (dark/light shell) and command receipts in `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/evidence/task02/` (`shell-dark.png`, `shell-light.png`, `receipts.txt`).

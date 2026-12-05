@@ -1041,6 +1041,12 @@ test('the sequel painter sends only the approved key visual, not a cached candid
 			description: 1,
 			style: 1,
 			artifacts: 1,
+			styleItems: {
+				lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+				skin: { pass: true, reason: '肤色与参考一致。' },
+				shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+				fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+			},
 			failedChecks: [],
 			feedback: '',
 		})

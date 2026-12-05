@@ -226,6 +226,12 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			description: 1,
 			style: 1,
 			artifacts: 1,
+			styleItems: {
+				lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+				skin: { pass: true, reason: '肤色与参考一致。' },
+				shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+				fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+			},
 			failedChecks: [],
 			feedback: '',
 		})
@@ -352,6 +358,30 @@ try {
 	try {
 		await production.remember(workId, projectDir)
 		const session = await production.get(workId)
+		// D2 explicit start: opening the session only opens the lazy session —
+		// preparation begins with the explicit start command, exactly the way
+		// the import wizard's 开始制作 drives it. Preparation then runs as
+		// service-level background work, so poll the snapshot until the
+		// confirm-visual gate assembles instead of the queue idle.
+		await session.start()
+		for (
+			let spins = 0;
+			session.snapshot().phase !== 'confirm-visual';
+			spins++
+		) {
+			assert.ok(
+				spins < 3000,
+				`Preparation never reached confirm-visual: ${JSON.stringify(session.snapshot().preparation)}`,
+			)
+			const preparation = session.snapshot().preparation
+			if (preparation?.status === 'failed')
+				throw new Error(
+					`Preparation failed while authoring: ${JSON.stringify(preparation.error)}`,
+				)
+			const { promise, resolve } = Promise.withResolvers<void>()
+			setTimeout(resolve, 20)
+			await promise
+		}
 		assert.equal(session.snapshot().phase, 'confirm-visual')
 		const { visual } = session.snapshot()
 		assert.equal(visual?.characters.length, 1)

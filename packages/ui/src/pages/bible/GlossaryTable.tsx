@@ -194,9 +194,7 @@ export const GlossaryTable = memo(function GlossaryTable({
 							<th scope="col" className={styles.colCategory}>
 								{t('类别')}
 							</th>
-							<th scope="col" className={styles.colNote}>
-								{t('备注')}
-							</th>
+							<th scope="col">{t('备注')}</th>
 							<th scope="col" className={styles.colSource}>
 								{t('原文出处')}
 							</th>

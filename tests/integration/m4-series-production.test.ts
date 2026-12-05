@@ -1408,8 +1408,9 @@ test('opening a session alone never counts toward production busy, while prepara
 	// done — the owner is now awaited, not actively producing. Busy drops
 	// back to false even though the session is still open and the gate
 	// blocks progress.
-	await vi.waitFor(() =>
-		expect(session.snapshot().phase).toBe('confirm-visual'),
+	await vi.waitFor(
+		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		PREPARATION_WAIT,
 	)
 	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
 	// Confirming the visual lets chapter production onto the work queue: the

@@ -1,0 +1,98 @@
+/* 术语表：紧凑 40px 行，整宽布局内不强制横向滚动 */
+
+.card {
+	display: grid;
+	gap: var(--space-3);
+	padding: var(--space-4) var(--space-5);
+}
+
+.note {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.tableWrap {
+	max-width: 100%;
+}
+
+.table {
+	width: 100%;
+	table-layout: fixed;
+	border-collapse: collapse;
+	font-size: var(--text-13);
+}
+
+/* 列宽：出处列收缩到内容宽度，其余按比例分；
+   内容列内编辑控件任意换行，绝不撑出横向滚动 */
+.colOriginal {
+	width: 14%;
+}
+
+.colWritten {
+	width: 14%;
+}
+
+.colPronunciation {
+	width: 12%;
+}
+
+.colCategory {
+	width: 9em;
+}
+
+.colNote {
+	width: auto;
+}
+
+.colSource {
+	width: 1%;
+	white-space: nowrap;
+}
+
+.table thead th {
+	padding: var(--space-1) var(--space-2);
+	color: var(--color-outline);
+	font-size: var(--text-12);
+	font-weight: 600;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.table tbody :is(td, th) {
+	height: 40px;
+	padding: var(--space-px-6) var(--space-2);
+	border-top: 1px solid var(--divider);
+	font-weight: 400;
+	text-align: left;
+	vertical-align: middle;
+	overflow-wrap: anywhere;
+}
+
+.table tbody th {
+	font-weight: 600;
+}
+
+.table tbody tr[data-focused] {
+	background: var(--white-40);
+}
+
+.unreviewed {
+	margin-inline-start: var(--space-1);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 400;
+}
+
+.sourceCell {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	white-space: nowrap;
+}
+
+.rowActions {
+	display: inline-flex;
+	align-items: center;
+}

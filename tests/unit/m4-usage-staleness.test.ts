@@ -29,7 +29,7 @@ import {
 	recordImageUsage,
 	withUsage,
 } from '../../packages/creator/src/usage'
-import { approvalNotice } from '../../packages/ui/src/pages/bible/BiblePage'
+import { approvalNotice } from '../../packages/ui/src/pages/bible/approval-notice'
 import { bible } from '../fixtures/cassettes/m1b-art/fixture'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { kernelSse } from '../fixtures/kernel-sse'

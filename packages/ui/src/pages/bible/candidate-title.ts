@@ -50,10 +50,12 @@ function relationSideName(
 	return t('未命名角色')
 }
 
-/** 候选小节标题：按条目类型合成人类可读名，绝不回退到内部 id。 */
+/** 候选小节标题：按条目类型合成人类可读名，绝不回退到内部 id。
+ *  条目参数按开放记录读取（候选/已确认条目的 schema 都是开放对象），
+ *  传入未知形状时按通用名兜底，绝不透出内部 id。 */
 export function candidateTitle(
 	kind: keyof typeof collection,
-	entry: Entry | ProposalEntry,
+	entry: Entry | ProposalEntry | Record<string, unknown>,
 	bible: Bible,
 	proposals: readonly Proposal[],
 ): string {

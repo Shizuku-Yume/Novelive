@@ -1,9 +1,9 @@
 import { Maximize2, Mountain, RefreshCw } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { Button, Chip, Spinner, Tooltip } from '../../components'
 import { Dropdown, type DropdownItem } from '../../components/Dropdown'
 import { scoped } from '../../i18n'
-import styles from './BiblePage.module.css'
+import type { ConflictRenderProps } from './BibleProjectionView'
 import {
 	assetResourceUrl,
 	type BibleLocation,
@@ -15,11 +15,38 @@ import {
 	type ResolvedAssetMap,
 } from './bibleHelpers'
 import { ChangeList, ClampedText } from './ChangeList'
-import { EditableText } from './EditableText'
+import { ConflictCompare } from './ConflictCompare'
+import { type EditableSaveResult, EditableText } from './EditableText'
 import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
+import styles from './LocationCard.module.css'
 import { OtherFields } from './OtherFields'
 
 const t = scoped('bible')
+/** 条目内联冲突块：挂在卡片/行内部，渲染该条目的全部冲突对比 */
+function EntryConflicts({
+	conflict,
+	compact,
+}: {
+	conflict: ConflictRenderProps | undefined
+	compact?: boolean
+}) {
+	if (!conflict) return null
+	return (
+		<>
+			{conflict.conflicts.map((item) => (
+				<ConflictCompare
+					key={item.key}
+					item={item}
+					pending={conflict.pendingIds.has(item.proposalId)}
+					focused={conflict.conflictFocusKey === item.key}
+					onAdopt={conflict.onAdopt}
+					onKeepOriginal={conflict.onKeepOriginal}
+					compact={compact}
+				/>
+			))}
+		</>
+	)
+}
 
 const handledLocationKeys = [
 	'name',
@@ -31,7 +58,7 @@ const handledLocationKeys = [
 	'revealedChapter',
 ] as const
 
-export function LocationCard({
+export const LocationCard = memo(function LocationCard({
 	location,
 	focused,
 	chapterCutoff,
@@ -44,6 +71,8 @@ export function LocationCard({
 	regenMenuItems,
 	onAskAgent,
 	onPatch,
+	onReload,
+	conflict,
 }: {
 	location: BibleLocation
 	focused?: boolean
@@ -59,7 +88,9 @@ export function LocationCard({
 	onPatch?: (
 		entryId: string,
 		changes: Record<string, string>,
-	) => Promise<boolean>
+	) => Promise<EditableSaveResult>
+	onReload?: () => unknown
+	conflict?: ConflictRenderProps
 }) {
 	const candidates = locationCandidateAssetIds(location)
 	const drawnId = candidates.find((id) => resolvedAssets?.[id])
@@ -88,7 +119,7 @@ export function LocationCard({
 
 	return (
 		<article
-			className={`${styles.card} ${beforeFirst ? styles.charDimmed : ''}`}
+			className={`${styles.card} ${beforeFirst ? styles.dimmed : ''}`}
 			id={`bible-entry-${location.id}`}
 			data-focused={focused || undefined}
 		>
@@ -97,7 +128,7 @@ export function LocationCard({
 					aria-hidden="true"
 					size={17}
 					strokeWidth={1.8}
-					className={styles.relationIcon}
+					className={styles.headIcon}
 				/>
 				<h3>{location.name}</h3>
 				<StatusChip status={location.status} />
@@ -124,9 +155,11 @@ export function LocationCard({
 				<p className={styles.conflictBox}>{location.conflict}</p>
 			)}
 
-			{/* biome-ignore lint/a11y/useSemanticElements: 复合媒体块内含预览/重绘子按钮，不能用原生 button 嵌套 */}
+			{/* 16:9 基准图图块：宽高比容器先占位，图片解码完成也不推挤布局。
+			    外壳网格（一行最多 3 张）由分类视图层提供。 */}
+			{/* biome-ignore lint/a11y/useSemanticElements: 媒体块内嵌预览/重绘子操作，不能用原生 button 嵌套 */}
 			<div
-				className={`${styles.mediaCard} ${styles.locationPreview} ${imgUrl ? styles.locationPreviewHasImg : ''}`}
+				className={`${styles.tile} ${imgUrl ? styles.tileHasImg : ''}`}
 				role="button"
 				tabIndex={0}
 				onClick={openPreview}
@@ -140,71 +173,77 @@ export function LocationCard({
 					}
 				}}
 			>
-				{imgUrl && (
+				{imgUrl ? (
 					<>
 						<img
-							className={styles.locationPreviewImg}
+							className={styles.tileImg}
 							src={imgUrl}
 							alt={location.name}
+							decoding="async"
 						/>
-						<span className={styles.locationPreviewScrim} aria-hidden="true" />
+						<span className={styles.tileScrim} aria-hidden="true" />
 					</>
+				) : (
+					<span className={styles.tileEmpty} aria-hidden="true">
+						<Mountain size={22} strokeWidth={1.8} />
+					</span>
 				)}
-				<div className={styles.locationPreviewInfo}>
-					<div
-						className={`label-caps label-caps-zh ${styles.locationPreviewMeta}`}
-					>
+				<span className={styles.tileInfo}>
+					<span className={`label-caps label-caps-zh ${styles.tileMeta}`}>
 						{variants.length
 							? t('场景基准图 · {{count}} 个时段变体', {
 									count: variants.length,
 								})
 							: t('场景基准图')}
-					</div>
-					<div className={styles.locationPreviewRef}>{referencePreview}</div>
-				</div>
+					</span>
+					{referencePreview && (
+						<span className={styles.tileRef}>{referencePreview}</span>
+					)}
+				</span>
 				{/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 仅阻止冒泡到外层预览触发层，本身非交互控件 */}
 				<div
-					className={styles.locationMediaActions}
+					className={styles.tileActions}
 					onClick={(event) => event.stopPropagation()}
 				>
-					<div className={styles.mediaActions}>
-						<Button size="sm" icon={Maximize2} onClick={openPreview}>
-							{t('预览')}
-						</Button>
-						{drawn && regenMenuItems && (
-							<Dropdown
-								label={t('重新生成')}
-								className={styles.locationRegenBtn}
-								trigger={
-									<>
-										<RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
-										{isRegen ? t('正在生成…') : t('重新生成')}
-									</>
-								}
-								items={regenMenuItems(primaryAssetId, location.name)}
-							/>
-						)}
-					</div>
+					<Button size="sm" icon={Maximize2} onClick={openPreview}>
+						{t('预览')}
+					</Button>
+					{drawn && regenMenuItems && (
+						<Dropdown
+							label={t('重新生成')}
+							trigger={
+								<>
+									<RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
+									{isRegen ? t('正在生成…') : t('重新生成')}
+								</>
+							}
+							items={regenMenuItems(primaryAssetId, location.name)}
+						/>
+					)}
 				</div>
 				{isRegen && (
-					<div className={styles.shimmerOverlay}>
-						<div className={styles.shimmerContent}>
+					<span className={styles.shimmerOverlay}>
+						<span className={styles.shimmerContent}>
 							<Spinner size={14} />
 							<span className={`ink-shimmer ${styles.shimmerText}`}>
 								{t('正在生成…')}
 							</span>
-						</div>
-					</div>
+						</span>
+					</span>
 				)}
 			</div>
 
 			{onPatch ? (
-				<EditableText
-					text={location.description}
-					entryId={location.id}
-					field="description"
-					onSave={onPatch}
-				/>
+				<div className={styles.description}>
+					<EditableText
+						text={location.description}
+						entryId={location.id}
+						field="description"
+						label={t('描述')}
+						onSave={onPatch}
+						onReload={onReload}
+					/>
+				</div>
 			) : (
 				<ClampedText
 					className={styles.detailText}
@@ -242,6 +281,8 @@ export function LocationCard({
 			/>
 
 			{occurrences}
+
+			<EntryConflicts conflict={conflict} />
 		</article>
 	)
-}
+})

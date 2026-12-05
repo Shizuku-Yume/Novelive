@@ -1,8 +1,8 @@
 import { useId, useState } from 'react'
 import { Collapse } from '../../components'
 import { scoped } from '../../i18n'
-import styles from './BiblePage.module.css'
 import { occurrenceText } from './bibleHelpers'
+import styles from './occurrences.module.css'
 
 const t = scoped('bible')
 
@@ -13,8 +13,10 @@ type Occurrence = {
 }
 
 function occurrencesOfEntry(entry: unknown): Occurrence[] {
-	const list = (entry as { occurrences?: Occurrence[] })?.occurrences
-	return Array.isArray(list) ? list : []
+	if (!entry || typeof entry !== 'object' || !('occurrences' in entry))
+		return []
+	const list = entry.occurrences
+	return Array.isArray(list) ? (list as Occurrence[]) : []
 }
 
 /** 出现位置展开区：只渲染展开内容，供整行跨列铺开（术语表）等容器使用 */
@@ -29,12 +31,9 @@ export function OccurrenceList({
 	if (!occurrences.length)
 		return <p className={styles.muted}>{t('暂无原文匹配')}</p>
 	return (
-		<ul className={styles.occurrencesList}>
+		<ul className={styles.list}>
 			{occurrences.map(({ chapterId, paragraphId, quote }) => (
-				<li
-					key={`${chapterId}/${paragraphId}`}
-					className={styles.occurrencesItem}
-				>
+				<li key={`${chapterId}/${paragraphId}`} className={styles.item}>
 					<strong>
 						{occurrenceText(chapterId, paragraphId, chapterOrder)}
 					</strong>
@@ -124,8 +123,8 @@ export function OccurrenceExpandedRow({
 }) {
 	if (!open) return null
 	return (
-		<tr className={styles.glossaryOccurrenceRow}>
-			<td colSpan={colSpan} className={styles.glossaryOccurrenceExpanded}>
+		<tr className={styles.expandedRow}>
+			<td colSpan={colSpan} className={styles.expandedContent}>
 				<div id={contentId}>
 					<OccurrenceList entry={entry} chapterOrder={chapterOrder} />
 				</div>

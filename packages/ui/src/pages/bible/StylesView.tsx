@@ -1,8 +1,8 @@
 import { Palette } from 'lucide-react'
-import { type CSSProperties, type ReactNode, useState } from 'react'
+import { type CSSProperties, memo, type ReactNode, useState } from 'react'
 import { Card, EmptyState } from '../../components'
 import { scoped } from '../../i18n'
-import styles from './BiblePage.module.css'
+import type { ConflictRenderProps } from './BibleProjectionView'
 import {
 	assetResourceUrl,
 	type BibleStyle,
@@ -11,36 +11,210 @@ import {
 	type PreviewTarget,
 } from './bibleHelpers'
 import { ClampedText } from './ChangeList'
-import { EditableText } from './EditableText'
+import { ConflictCompare } from './ConflictCompare'
+import { type EditableSaveResult, EditableText } from './EditableText'
 import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
 import { OtherFields } from './OtherFields'
+import styles from './StylesView.module.css'
 
 const t = scoped('bible')
+/** 条目内联冲突块：挂在卡片/行内部，渲染该条目的全部冲突对比 */
+function EntryConflicts({
+	conflict,
+	compact,
+}: {
+	conflict: ConflictRenderProps | undefined
+	compact?: boolean
+}) {
+	if (!conflict) return null
+	return (
+		<>
+			{conflict.conflicts.map((item) => (
+				<ConflictCompare
+					key={item.key}
+					item={item}
+					pending={conflict.pendingIds.has(item.proposalId)}
+					focused={conflict.conflictFocusKey === item.key}
+					onAdopt={conflict.onAdopt}
+					onKeepOriginal={conflict.onKeepOriginal}
+					compact={compact}
+				/>
+			))}
+		</>
+	)
+}
 
 const handledStyleKeys = ['description', 'narration', 'references'] as const
 
-function StyleRefThumb({ path, alt }: { path: string; alt: string }) {
+const StyleRefThumb = memo(function StyleRefThumb({
+	path,
+	alt,
+}: {
+	path: string
+	alt: string
+}) {
 	const [failed, setFailed] = useState(false)
 	const url = assetResourceUrl(path)
 	const thumbStyle = {
 		'--styleref-bg': coverGradientVar(path),
 	} as CSSProperties
 	return (
-		<div className={styles.styleRefThumb} style={thumbStyle}>
+		<div className={styles.refThumb} style={thumbStyle}>
 			{url && !failed && (
 				<img
-					className={styles.styleRefImg}
+					className={styles.refImg}
 					src={url}
 					alt={alt}
 					loading="lazy"
+					decoding="async"
 					onError={() => setFailed(true)}
 				/>
 			)}
 		</div>
 	)
-}
+})
 
-export function StylesView({
+const StyleCard = memo(function StyleCard({
+	style,
+	focused,
+	chapterOrder,
+	renderOccurrences,
+	onPreview,
+	onAskAgent,
+	onPatch,
+	onReload,
+	conflict,
+}: {
+	style: BibleStyle
+	focused?: boolean
+	chapterOrder?: ReadonlyMap<string, number>
+	renderOccurrences?: (entry: BibleStyle) => ReactNode
+	onPreview?: (target: PreviewTarget) => void
+	onAskAgent?: (entryId: string) => void
+	onPatch?: (
+		entryId: string,
+		changes: Record<string, string>,
+	) => Promise<EditableSaveResult>
+	onReload?: () => unknown
+	conflict?: ConflictRenderProps
+}) {
+	return (
+		<article
+			className={styles.card}
+			id={`bible-entry-${style.id}`}
+			data-focused={focused || undefined}
+		>
+			<header className={styles.cardHead}>
+				<Palette
+					aria-hidden="true"
+					size={17}
+					strokeWidth={1.8}
+					className={styles.headIcon}
+				/>
+				<h3>{t('风格设定')}</h3>
+				<StatusChip status={style.status} />
+				<LayerChip entry={style} />
+				<span className={styles.cardActions}>
+					<AskAgentButton onAskAgent={onAskAgent} entryId={style.id} />
+				</span>
+			</header>
+
+			{style.conflict && <p className={styles.conflictBox}>{style.conflict}</p>}
+
+			<div className={styles.blocks}>
+				<div className={styles.block}>
+					<div className={`label-caps-zh ${styles.blockLabel}`}>
+						{t('画风 / 主视觉参考')}
+					</div>
+					{onPatch ? (
+						<div className={styles.body}>
+							<EditableText
+								text={style.description}
+								entryId={style.id}
+								field="description"
+								label={t('画风描述')}
+								onSave={onPatch}
+								onReload={onReload}
+							/>
+						</div>
+					) : (
+						<ClampedText className={styles.body} text={style.description} />
+					)}
+				</div>
+				{style.narration && (
+					<div className={styles.block}>
+						<div className={`label-caps-zh ${styles.blockLabel}`}>
+							{t('旁白语气')}
+						</div>
+						{onPatch ? (
+							<div className={styles.body}>
+								<EditableText
+									text={style.narration}
+									entryId={style.id}
+									field="narration"
+									label={t('旁白语气')}
+									onSave={onPatch}
+									onReload={onReload}
+								/>
+							</div>
+						) : (
+							<ClampedText className={styles.body} text={style.narration} />
+						)}
+					</div>
+				)}
+				{style.references && style.references.length > 0 && (
+					<div className={styles.block}>
+						<div className={`label-caps-zh ${styles.blockLabel}`}>
+							{t('画风参考')}
+						</div>
+						<div className={styles.refs}>
+							{(() => {
+								const seen = new Map<string, number>()
+								return style.references?.map((ref, index) => {
+									const base = `${ref.path}-${ref.description}`
+									const count = (seen.get(base) ?? 0) + 1
+									seen.set(base, count)
+									return (
+										<button
+											key={`${base}-${count}`}
+											type="button"
+											className={styles.refCard}
+											onClick={() =>
+												onPreview?.({
+													kind: 'styleRef',
+													styleId: style.id,
+													index,
+													title: ref.description,
+													path: ref.path,
+													gradientIndex: hashIndex(ref.path, 6),
+												})
+											}
+										>
+											<StyleRefThumb path={ref.path} alt={ref.description} />
+											<div className={styles.refTitle}>{ref.description}</div>
+										</button>
+									)
+								})
+							})()}
+						</div>
+					</div>
+				)}
+			</div>
+
+			<OtherFields
+				entry={style as unknown as Record<string, unknown>}
+				omit={handledStyleKeys}
+				chapterOrder={chapterOrder}
+			/>
+
+			<EntryConflicts conflict={conflict} />
+
+			{renderOccurrences?.(style)}
+		</article>
+	)
+})
+
+export const StylesView = memo(function StylesView({
 	entries,
 	focused,
 	chapterOrder,
@@ -48,6 +222,8 @@ export function StylesView({
 	onPreview,
 	onAskAgent,
 	onPatch,
+	onReload,
+	conflictFor,
 }: {
 	entries: readonly BibleStyle[]
 	focused?: string
@@ -58,7 +234,9 @@ export function StylesView({
 	onPatch?: (
 		entryId: string,
 		changes: Record<string, string>,
-	) => Promise<boolean>
+	) => Promise<EditableSaveResult>
+	onReload?: () => unknown
+	conflictFor?: (entryId: string) => ConflictRenderProps | undefined
 }) {
 	if (!entries.length)
 		return (
@@ -73,120 +251,19 @@ export function StylesView({
 	return (
 		<>
 			{entries.map((style) => (
-				<article
+				<StyleCard
 					key={style.id}
-					className={styles.card}
-					id={`bible-entry-${style.id}`}
-					data-focused={focused === style.id || undefined}
-				>
-					<header className={styles.cardHead}>
-						<StatusChip status={style.status} />
-						<LayerChip entry={style} />
-						<span className={styles.cardActions}>
-							<AskAgentButton onAskAgent={onAskAgent} entryId={style.id} />
-						</span>
-					</header>
-
-					{style.conflict && (
-						<p className={styles.conflictBox}>{style.conflict}</p>
-					)}
-
-					<div className={styles.styleBlocks}>
-						<div className={styles.styleBlock}>
-							<div className={`label-caps label-caps-zh ${styles.styleLabel}`}>
-								{t('画风 / 主视觉参考')}
-							</div>
-							{onPatch ? (
-								<EditableText
-									text={style.description}
-									entryId={style.id}
-									field="description"
-									onSave={onPatch}
-								/>
-							) : (
-								<ClampedText
-									className={styles.styleBody}
-									text={style.description}
-								/>
-							)}
-						</div>
-						{style.narration && (
-							<div className={styles.styleBlock}>
-								<div
-									className={`label-caps label-caps-zh ${styles.styleLabel}`}
-								>
-									{t('旁白语气')}
-								</div>
-								{onPatch ? (
-									<EditableText
-										text={style.narration}
-										entryId={style.id}
-										field="narration"
-										onSave={onPatch}
-									/>
-								) : (
-									<ClampedText
-										className={styles.styleBody}
-										text={style.narration}
-									/>
-								)}
-							</div>
-						)}
-						{style.references && style.references.length > 0 && (
-							<div className={styles.styleBlock}>
-								<div
-									className={`label-caps label-caps-zh ${styles.styleLabel}`}
-								>
-									{t('画风参考')}
-								</div>
-								<div className={styles.styleRefs}>
-									{(() => {
-										const seen = new Map<string, number>()
-										return style.references?.map((ref, index) => {
-											const base = `${ref.path}-${ref.description}`
-											const count = (seen.get(base) ?? 0) + 1
-											seen.set(base, count)
-											return (
-												<button
-													key={`${base}-${count}`}
-													type="button"
-													className={`${styles.mediaCard} ${styles.styleRefCard} nl-card-interactive`}
-													onClick={() =>
-														onPreview?.({
-															kind: 'styleRef',
-															styleId: style.id,
-															index,
-															title: ref.description,
-															path: ref.path,
-															gradientIndex: hashIndex(ref.path, 6),
-														})
-													}
-												>
-													<StyleRefThumb
-														path={ref.path}
-														alt={ref.description}
-													/>
-													<div className={styles.styleRefTitle}>
-														{ref.description}
-													</div>
-												</button>
-											)
-										})
-									})()}
-								</div>
-							</div>
-						)}
-					</div>
-
-					<OtherFields
-						entry={style as unknown as Record<string, unknown>}
-						omit={handledStyleKeys}
-						chapterOrder={chapterOrder}
-					/>
-
-					{renderOccurrences?.(style)}
-				</article>
+					style={style}
+					focused={focused === style.id}
+					chapterOrder={chapterOrder}
+					renderOccurrences={renderOccurrences}
+					onPreview={onPreview}
+					onAskAgent={onAskAgent}
+					onPatch={onPatch}
+					onReload={onReload}
+					conflict={conflictFor?.(style.id)}
+				/>
 			))}
 		</>
 	)
-}
+})

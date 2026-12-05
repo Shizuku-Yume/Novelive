@@ -144,27 +144,44 @@ test('M2 bible creator tools: inline edit, keep stale asset, cutoff reset', asyn
 				volumeId,
 			)
 
-			// BI-5: 内联编辑角色性格
-			await page
-				.getByRole('button', { name: '小夏', exact: true })
-				.first()
+			// BI-5: 零跳转内联编辑角色性格——从索引行进入档案，
+			// 点字段即进入自动生长的编辑框，失焦保存。
+			const index = page.getByTestId('bible-index')
+			await expect(index).toBeVisible()
+			await index
+				.locator('[data-testid="bible-index-row"]', { hasText: '小夏' })
 				.click()
-			const card = page.locator('article', { hasText: '谨慎' }).first()
-			await card.getByRole('button', { name: '编辑' }).first().click()
-			await card.getByRole('textbox').fill('沉稳而谨慎')
-			await card.getByRole('button', { name: '保存' }).click()
-			await expect(page.getByText('已保存修改。')).toBeVisible()
-			await expect(card.getByText('沉稳而谨慎')).toBeVisible()
+			const dossier = page.getByTestId('bible-dossier')
+			const personality = dossier.locator(
+				'[data-testid="bible-editable"][data-field="personality"]',
+			)
+			await expect(personality).toContainText('谨慎')
+			await personality.click()
+			const input = dossier.getByTestId('bible-editable-input')
+			await expect(input).toBeFocused()
+			await input.fill('沉稳而谨慎')
+			await input.blur()
+			await expect(dossier.getByTestId('bible-saved-indicator')).toBeVisible()
+			await expect(personality).toContainText('沉稳而谨慎')
 			await page.screenshot({
 				path: `${evidence}/s4-bible-inline-edit.png`,
 				fullPage: true,
 			})
 
-			// ED-9/BI-6: 设定集卡片的重绘入口是共享流程菜单——出一张直接替换/
-			// 多出几张再挑/带要求重绘三选一，不再是一键静默替换。
-			const exprRegen = card
-				.getByRole('button', { name: '重新生成', exact: true })
+			// ED-9/BI-6: 设定集的重绘入口在表情缩略图的灯箱里——缩略图归情境侧栏，
+			// 点开灯箱后底部是共享流程菜单（出一张直接替换/多出几张再挑/带要求重绘），
+			// 不再是一键静默替换。
+			const exprThumb = dossier
+				.getByRole('complementary')
+				.getByRole('button', { name: /平静/ })
 				.first()
+			await expect(exprThumb).toBeVisible()
+			await exprThumb.click()
+			const lightbox = page.getByRole('dialog')
+			const exprRegen = lightbox.getByRole('button', {
+				name: '重新生成',
+				exact: true,
+			})
 			await expect(exprRegen).toBeVisible()
 			await exprRegen.click()
 			const regenMenu = page.getByRole('menu', { name: '重新生成' })
@@ -182,16 +199,19 @@ test('M2 bible creator tools: inline edit, keep stale asset, cutoff reset', asyn
 				fullPage: true,
 			})
 			await page.keyboard.press('Escape')
+			// 菜单关掉后再关掉灯箱，后续步骤在干净的设定集页上进行
+			await page.keyboard.press('Escape')
+			await expect(page.getByRole('dialog')).toHaveCount(0)
 
-			// BI-7: 截止章手动调整出现重置按钮，重置后消失
-			const slider = page.getByRole('slider', { name: '截至章节' })
-			await slider.fill('1')
+			// BI-7: 截止章步进器手动提前出现重置按钮，重置后消失
+			const back = page.getByRole('button', { name: '提前一章' })
+			await expect(back).toBeVisible()
+			await back.click()
+			const reset = page.getByRole('button', { name: '重置为最新章' })
+			await expect(reset).toBeVisible()
+			await reset.click()
 			await expect(
-				page.getByRole('button', { name: '重置', exact: true }),
-			).toBeVisible()
-			await page.getByRole('button', { name: '重置', exact: true }).click()
-			await expect(
-				page.getByRole('button', { name: '重置', exact: true }),
+				page.getByRole('button', { name: '重置为最新章' }),
 			).toHaveCount(0)
 
 			// BI-4: 过期图片抽屉 → 保留确认对话框（连带范围单选可见）→ 已保留。

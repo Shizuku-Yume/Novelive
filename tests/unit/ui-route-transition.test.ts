@@ -262,7 +262,6 @@ describe('runNavigationWithViewTransition', () => {
 		})
 		host.remove()
 	})
-
 })
 
 describe('HeldRoutes 渲染挂起层', () => {

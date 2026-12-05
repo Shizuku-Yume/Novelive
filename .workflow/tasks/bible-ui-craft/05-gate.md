@@ -7,7 +7,7 @@ Spec: `.workflow/specs/bible-ui-craft.md`.
 
 ## Goal
 
-Verify on the integrated `bible-ui-craft/integration` build that Tasks 01–04 work cleanly together end to end, pass `pnpm check` and the full headless Playwright e2e suite, pass visual/UX review on captured dark & light screenshots, and fast-forward `bible-ui-craft`.
+Verify on the integrated `bible-ui-craft/integration` build that Tasks 01–04 work cleanly together end to end, pass `pnpm check` and the full headless Playwright e2e suite, pass visual/UX review on captured dark & light screenshots, and fast-forward `bible-ui-craft-main`.
 
 ## Round one (complete audit, write every finding down)
 
@@ -33,9 +33,9 @@ Verify on the integrated `bible-ui-craft/integration` build that Tasks 01–04 w
 ## Landing
 
 After all checks pass and this task file is archived to `.workflow/done/bible-ui-craft/05-gate.md` on `bible-ui-craft/integration`:
-- Fast-forward `bible-ui-craft` without touching `main` or `/home/shizuku/Project/Novelive`'s working tree:
-  `git -C /home/shizuku/Project/Novelive fetch . bible-ui-craft/integration:bible-ui-craft`
-- Write `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/done-05.json` with `head` = `git -C /home/shizuku/Project/Novelive rev-parse bible-ui-craft`.
+- Fast-forward `bible-ui-craft-main` without touching `main` or `/home/shizuku/Project/Novelive`'s working tree:
+  `git -C /home/shizuku/Project/Novelive fetch . bible-ui-craft/integration:bible-ui-craft-main`
+- Write `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/done-05.json` with `head` = `git -C /home/shizuku/Project/Novelive rev-parse bible-ui-craft-main`.
 
 ## Check
 

@@ -90,6 +90,7 @@ export const bibleChangedEventSchema = obj({
 			'asset',
 			'keep',
 			'preparation',
+			'confirm',
 		]),
 	}),
 })

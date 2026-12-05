@@ -10,7 +10,7 @@ import type { Project } from '../../project'
 import { readCommittedBible } from '../../synthesis/patch'
 import { prepareStaleness } from '../staleness'
 import { bibleRevision } from './index'
-import { prepareBiblePatch } from './patch'
+import { kindFor, pendingConflictTargets, prepareBiblePatch } from './patch'
 import { fileFor } from './sources'
 
 type PatchInput = CommandInput<'bible.patch'>
@@ -20,20 +20,6 @@ type Category = PatchInput['category']
 // 直接编辑复用同一份校验与合并逻辑；编辑后的条目与候选条目同为
 // schema 验证过的形状，但 TS 无法从 unknown 记录推导，此处命名一次。
 type PatchPayload = Extract<Proposal['payload'], { kind: 'bible' | 'glossary' }>
-
-/**
- * 输出分类（复数）到设定集内部 kind（单数）的映射。
- * 设定集文件按 kind 组织；契约面向创作者用分类名。
- */
-const kindFor = {
-	characters: 'character',
-	locations: 'location',
-	relations: 'relation',
-	timeline: 'timeline',
-	foreshadowing: 'foreshadowing',
-	styles: 'style',
-	glossary: 'glossary',
-} as const satisfies Record<Category, string>
 
 /**
  * 每类条目允许直接编辑的字段：
@@ -149,8 +135,11 @@ async function seriesChapters(project: Project): Promise<Set<string>> {
  * per-entry collection files, staleness propagation) and records a history
  * row so the edit is visible in `editor.history`.
  *
- * 同一 id 可能同时存在已确认与候选两个版本（同文件并存）：直接编辑只
- * 落在已确认版本上；只有候选的条目先拒绝——处置候选之后再来编辑。
+ * 候选条目可直接编辑（D2）：编辑成功即把这条候选提升为已确认——既保护
+ * 它不被后续重综合覆盖，也让落在它头上的过期传播有的放矢（制作端用的
+ * 正是这份内容）。例外只有一个：条目有未决冲突（pendingConflictTargets，
+ * 同卷存在改动落在它头上的未处置设定/术语提议，或它自身带着冲突标记/
+ * 与已确认版本并存）时仍拒绝——处置提议之前编辑会抢跑在冲突裁决前面。
  */
 export async function patchBibleEntry(
 	project: Project,
@@ -179,12 +168,29 @@ export async function patchBibleEntry(
 			)[0]
 		if (!current)
 			throw { code: 'not_found', message: '找不到这条设定，可能已被移除。' }
-		// 候选不是已确认内容：直接编辑落在它头上，过期传播会把制作素材
-		// 标过期，可创作端还没决定采用这条候选——编辑与制作互相打架。
-		// 先在「候选与冲突」里处置（接受/拒绝），再编辑确认版本。
-		if (current.status !== 'confirmed')
-			validation('这条设定还是候选，请先在候选与冲突中处置，再编辑已确认内容。')
+		// 未决冲突中的候选不可直接编辑：冲突裁决（接受/拒绝提议）会整条
+		// 改写或删除它，此刻的编辑要么被覆盖、要么抢跑在裁决前面。冲突提议
+		// 处置完毕后候选恢复可编辑。干净候选落到下面正常编辑并隐式确认。
+		if (current.status !== 'confirmed') {
+			const conflicted = await pendingConflictTargets(
+				project,
+				input.workId,
+				input.volumeId,
+			)
+			// current 是候选时已确认版本必然不存在（confirmed 排序在前），
+			// 无需再查并存；未决冲突只看提议目标与条目自带的冲突标记。
+			if (
+				conflicted.has(`${kind}/${input.entryId}`) ||
+				typeof current.conflict === 'string'
+			)
+				validation('这条设定有未决冲突，请先在候选与冲突中处置，再编辑。')
+		}
 		const edited = structuredClone(current)
+		// 隐式确认：编辑候选的文本就是创作者采用了这条候选，提升为已确认，
+		// 之后的重综合只把它当增量合并对象而不再整体覆盖；冲突标记一并剥掉
+		// （能走到这里它必然不带未决冲突，残留标记是历史快照）。
+		delete edited.conflict
+		edited.status = 'confirmed'
 		applyFieldChanges(edited, input.category, input.changes)
 		const previousText = JSON.stringify(current)
 		const nextText = JSON.stringify(edited)

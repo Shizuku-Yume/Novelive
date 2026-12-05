@@ -1,14 +1,10 @@
 import { createHash } from 'node:crypto'
-import type { BiblePatch } from '@novelive/format/model'
 import { projectFiles } from '@novelive/format/model'
 import { ChatStore, type ProposalSource } from '../../chat/store'
 import type { CommandInput, Proposal } from '../../contract'
 import type { Project } from '../../project'
-import {
-	bibleEntryBases,
-	existing,
-	type readBible,
-} from '../../synthesis/patch'
+import { synthesisFiles } from '../../synthesis'
+import { existing, type readBible } from '../../synthesis/patch'
 import { prepareBiblePatch } from './patch'
 
 type Bible = Awaited<ReturnType<typeof readBible>>
@@ -130,14 +126,63 @@ export async function bridgeBibleSources(
 	bible: Bible,
 	chapterIds: string[],
 ) {
-	const { synthesisFiles } = await import('../../synthesis')
 	const files = synthesisFiles(input.volumeId)
 	const result = await existing(() => project.read(files.result))
 	const store = new ChatStore(project.database, input.workId)
-	const currentBases = bibleEntryBases(bible)
+	// Display names for human-readable prompts (D1): entity name / glossary
+	// term when present, never raw internal ids. Conflict entries written by
+	// `update`/`delete` operations against confirmed content always carry the
+	// name fields; additions may lack them and fall back to a generic label.
+	function displayName(kind: string, entry: unknown): string {
+		const record = entry as Record<string, unknown>
+		if (kind === 'glossary') {
+			const written = typeof record.written === 'string' ? record.written : ''
+			const original =
+				typeof record.original === 'string' ? record.original : ''
+			if (original && written && original !== written)
+				return `${original} → ${written}`
+			if (written) return written
+			if (original) return original
+			return '未命名术语'
+		}
+		if (kind === 'relation') {
+			// Relation entries carry endpoint ids, not names: resolve each side
+			// against the committed bible, falling back to a generic label —
+			// never the raw internal id.
+			const side = (id: unknown): string => {
+				if (typeof id !== 'string' || !id) return '未命名角色'
+				for (const character of bible.character)
+					if (character.id === id && character.name) return character.name
+				return '未命名角色'
+			}
+			return `${side(record.from)} → ${side(record.to)}`
+		}
+		if (typeof record.name === 'string' && record.name) return record.name
+		if (typeof record.event === 'string' && record.event) return record.event
+		if (typeof record.description === 'string' && record.description) {
+			const description = record.description.trim()
+			if (kind === 'style')
+				return description ? `画风 · ${description}` : '画风'
+			if (description) return description
+		}
+		if (kind === 'character') return '未命名角色'
+		if (kind === 'style') return '画风'
+		return '未命名条目'
+	}
+	function opName(op: string): string {
+		switch (op) {
+			case 'add':
+				return '新增'
+			case 'delete':
+				return '删除'
+			default:
+				return '更新'
+		}
+	}
 	function record(
 		source: ProposalSource,
 		key: string,
+		prompt: string,
 		payload: Payload,
 		baseline: ProposalSource['bases'],
 	) {
@@ -164,7 +209,7 @@ export async function bridgeBibleSources(
 				id,
 				workId: input.workId,
 				sessionId: null,
-				prompt: `综合候选：${key}`,
+				prompt,
 				status: 'pending',
 				chapterIds,
 				payload,
@@ -172,7 +217,6 @@ export async function bridgeBibleSources(
 			{ ...source, bases },
 		)
 	}
-	const conflicts = new Set<string>()
 	if (result) {
 		const expectedRevision = result.bibleRevision ?? 'unversioned-synthesis'
 		// Per-entry provenance: the snapshot the synthesis recorded at
@@ -195,10 +239,10 @@ export async function bridgeBibleSources(
 		for (const change of result.conflicts) {
 			if (change.op === 'none') continue
 			const key = `${change.kind}/${change.entry.id}`
-			conflicts.add(key)
 			record(
 				source,
 				`${key}/${sourceRevision(change)}`,
+				`综合冲突：${displayName(change.kind, change.entry)} · ${opName(change.op)}`,
 				{
 					kind: 'bible',
 					volumeId: input.volumeId,
@@ -210,10 +254,10 @@ export async function bridgeBibleSources(
 		}
 		for (const entry of result.glossaryConflicts) {
 			const key = `glossary/${entry.id}`
-			conflicts.add(key)
 			record(
 				source,
 				`${key}/${sourceRevision(entry)}`,
+				`综合冲突：${displayName('glossary', entry)} · 更新`,
 				{
 					kind: 'glossary',
 					volumeId: input.volumeId,
@@ -224,34 +268,63 @@ export async function bridgeBibleSources(
 			)
 		}
 	}
-	for (const kind of Object.keys(bible) as Kind[]) {
-		for (const entry of bible[kind]) {
-			if (entry.status !== 'candidate' || conflicts.has(`${kind}/${entry.id}`))
-				continue
-			const source = {
-				path: fileFor(kind, entry.id),
-				revision: sourceRevision(entry),
-				entry: { kind, id: entry.id },
-			}
-			const expectedRevision = sourceRevision(bible)
-			record(
-				source,
-				`${kind}/${entry.id}`,
-				{
-					volumeId: input.volumeId,
-					expectedRevision,
-					...(kind === 'glossary'
-						? {
-								kind: 'glossary',
-								changes: [entry as Bible['glossary'][number]],
-							}
-						: {
-								kind: 'bible',
-								changes: [{ kind, op: 'update', entry } as BiblePatch[number]],
-							}),
-				},
-				currentBases,
-			)
+	// Legacy cleanup (D1): works synthesized before conflict-only bridging
+	// carry pending `bible-source:` proposals that merely mirror non-conflicting
+	// candidate entries (the old fan-out loop created one per candidate).
+	// Conflict-sourced proposals keep their target ids in the synthesis result,
+	// so anything pointing at a plain candidate is obsolete: auto-reject it.
+	// Resolution writes the row once, so repeated bible.get calls are
+	// idempotent and never thrash.
+	const conflictTargets = new Set<string>()
+	if (result) {
+		for (const change of result.conflicts)
+			conflictTargets.add(`${change.kind}/${change.entry.id}`)
+		for (const entry of result.glossaryConflicts)
+			conflictTargets.add(`glossary/${entry.id}`)
+	}
+	// Entries quarantined in the committed bible itself (conflict-marker shadow
+	// candidates) are conflicts even when the synthesis result is missing.
+	for (const kind of Object.keys(bible) as Kind[])
+		for (const entry of bible[kind])
+			if (typeof entry.conflict === 'string' && entry.conflict !== '')
+				conflictTargets.add(`${kind}/${entry.id}`)
+	const stale = project.database
+		.prepare(
+			`SELECT proposal_id AS id, payload AS data FROM proposal
+			WHERE work_id = ? AND status = 'pending' AND proposal_id LIKE 'bible-source:%'`,
+		)
+		.all(input.workId) as unknown as { id: string; data: string }[]
+	for (const row of stale) {
+		let parsed: {
+			payload?: Extract<Proposal['payload'], { kind: 'bible' | 'glossary' }>
+			source?: ProposalSource
+		}
+		try {
+			parsed = JSON.parse(String(row.data))
+		} catch {
+			continue
+		}
+		const payload = parsed.payload
+		if (!payload || (payload.kind !== 'bible' && payload.kind !== 'glossary'))
+			continue
+		if (payload.volumeId !== input.volumeId) continue
+		const targets =
+			payload.kind === 'bible'
+				? payload.changes.map((change) => `${change.kind}/${change.entry.id}`)
+				: payload.changes.map((entry) => `glossary/${entry.id}`)
+		// The discriminator is structural: the removed fan-out loop was the only
+		// bridge that recorded per-entry file sources (`source.entry`); genuine
+		// conflict proposals point at the synthesis result file instead. Anything
+		// with a per-entry source is legacy whatever state the entry is in now —
+		// the conflict-target guard protects true conflicts that happen to share
+		// the id.
+		const isLegacy =
+			parsed.source?.entry !== undefined &&
+			targets.length === 1 &&
+			!conflictTargets.has(targets[0])
+		if (isLegacy) {
+			const { proposal } = store.proposal(row.id)
+			store.resolve(proposal, 'rejected', '候选条目无需确认，此提议已自动清理')
 		}
 	}
 }

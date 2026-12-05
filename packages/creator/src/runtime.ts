@@ -11,6 +11,7 @@ import {
 	readWorkflowCommand,
 } from './agent/workflows'
 import { getBible, openBibleProject } from './bible/editing'
+import { confirmBibleBatch } from './bible/editing/patch'
 import { patchBibleEntry } from './bible/editing/patch-entry'
 import { keepStaleAsset } from './bible/staleness'
 import { sweepCacheDir } from './cache-sweep'
@@ -850,6 +851,19 @@ export function createCreatorRuntime(
 			volumeId: input.volumeId,
 			reason: 'patch',
 		})
+		return result
+	})
+	registry.register('bible.confirmBatch', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		const result = await confirmBibleBatch(project, input)
+		// 零确认即零写入（全部跳过或没有命中）：不写盘就不发事件，
+		// 避免打开中的设定集页为一次无变化的批量确认重读一遍。
+		if (result.confirmedCount > 0)
+			publishBibleChanged(publish, {
+				workId: input.workId,
+				volumeId: input.volumeId,
+				reason: 'confirm',
+			})
 		return result
 	})
 	registry.register('production.keepStaleAsset', async (input) => {

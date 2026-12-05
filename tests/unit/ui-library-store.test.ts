@@ -159,6 +159,160 @@ describe('useLibraryStore', () => {
 		).toBeGreaterThan(0)
 	})
 
+	it('preserves works array identity on an unchanged refetch', async () => {
+		// 事件驱动的防抖重读逐字节返回同样的作品记录时，works 数组本身
+		// 不换引用——书库卡片墙与侧边栏挂在引用相等上跳过重渲染。
+		bridge.respond(async (command) => {
+			if (command === 'library.list')
+				return libraryResult([
+					{ workId: 'w1', title: '夜航', published: 1, chapters: 3 },
+					{ workId: 'w2', title: '远星', published: 2, chapters: 5 },
+				])
+			throw { code: 'unsupported', message: command }
+		})
+		let latest: Store | undefined
+		await mount(
+			createElement(Probe, {
+				onStore: (store) => {
+					latest = store
+				},
+			}),
+		)
+		await bridge.flush()
+		expect(latest?.status).toBe('ready')
+		const firstWorks = latest?.works
+		const firstRows = latest?.works.map((work) => work)
+		expect(firstWorks).toBeDefined()
+
+		await act(async () => {
+			await latest?.refresh()
+		})
+		expect(latest?.works).toBe(firstWorks)
+		expect(latest?.works[0]).toBe(firstRows?.[0])
+		expect(latest?.works[1]).toBe(firstRows?.[1])
+	})
+
+	it('keeps surviving row references when a work is added or removed', async () => {
+		// 长度变化时按 workId 对齐：新增一部作品不连带既有行的引用，
+		// 书库只渲染新加的那张卡。
+		let includeSecond = false
+		bridge.respond(async (command) => {
+			if (command === 'library.list')
+				return libraryResult([
+					{ workId: 'w1', title: '夜航', published: 1, chapters: 3 },
+					...(includeSecond
+						? [{ workId: 'w2', title: '远星', published: 2, chapters: 5 }]
+						: []),
+				])
+			throw { code: 'unsupported', message: command }
+		})
+		let latest: Store | undefined
+		await mount(
+			createElement(Probe, {
+				onStore: (store) => {
+					latest = store
+				},
+			}),
+		)
+		await bridge.flush()
+		const surviving = latest?.works[0]
+		includeSecond = true
+		await act(async () => {
+			await latest?.refresh()
+		})
+		expect(latest?.works).toHaveLength(2)
+		expect(latest?.works[0]).toBe(surviving)
+
+		// 移除同样不连带：回到单条时 w1 的引用依旧。
+		includeSecond = false
+		await act(async () => {
+			await latest?.refresh()
+		})
+		expect(latest?.works).toHaveLength(1)
+		expect(latest?.works[0]).toBe(surviving)
+	})
+
+	it('replaces only the changed work row, keeping untouched rows referentially stable', async () => {
+		// 制作推进只改一行的 published/chapters：那一条换新对象，
+		// 其余行保留旧引用，变了行的卡片重渲染、没变的整张跳过。
+		let published = 1
+		bridge.respond(async (command) => {
+			if (command === 'library.list')
+				return libraryResult([
+					{ workId: 'w1', title: '夜航', published, chapters: 3 },
+					{ workId: 'w2', title: '远星', published: 2, chapters: 5 },
+				])
+			throw { code: 'unsupported', message: command }
+		})
+		let latest: Store | undefined
+		await mount(
+			createElement(Probe, {
+				onStore: (store) => {
+					latest = store
+				},
+			}),
+		)
+		await bridge.flush()
+		const firstWorks = latest?.works
+		const unchangedRow = latest?.works[1]
+		const changedRow = latest?.works[0]
+
+		published = 2
+		await act(async () => {
+			await latest?.refresh()
+		})
+		expect(latest?.works).not.toBe(firstWorks)
+		expect(latest?.works[0]).not.toBe(changedRow)
+		expect(latest?.works[0]?.published).toBe(2)
+		expect(latest?.works[1]).toBe(unchangedRow)
+	})
+
+	it('treats reordered project fields as unchanged content', async () => {
+		// project 是嵌套对象：后端按同一构造顺序序列化时逐字段相同，
+		// 合并必须看透对象身份、按字段值判断相等。
+		bridge.respond(async (command) => {
+			if (command === 'library.list')
+				return {
+					works: [
+						{
+							workId: 'w1',
+							title: '夜航',
+							published: 1,
+							chapters: 3,
+							reviewPending: false,
+							imported: false,
+							lastActivityAt: 0,
+							project: {
+								directory: '/books/re0',
+								seriesId: 're0',
+								seriesTitle: 'Re:Zero',
+								volumeId: 'v1',
+								volumeTitle: '第一卷',
+								volumeIndex: 1,
+							},
+						},
+					],
+					unreadable: [],
+				}
+			throw { code: 'unsupported', message: command }
+		})
+		let latest: Store | undefined
+		await mount(
+			createElement(Probe, {
+				onStore: (store) => {
+					latest = store
+				},
+			}),
+		)
+		await bridge.flush()
+		const firstWorks = latest?.works
+		await act(async () => {
+			await latest?.refresh()
+		})
+		expect(latest?.works).toBe(firstWorks)
+		expect(latest?.works[0]?.project).toBe(firstWorks?.[0]?.project)
+	})
+
 	it('refreshes on library.changed events (relocate/remove/import registration)', async () => {
 		// PLY-1/SHR-2：library.relocate/remove 与导入注册路径在创作端（或宿主
 		// 代发）广播 library.changed——播放器路由在 AppShell 之外调不到

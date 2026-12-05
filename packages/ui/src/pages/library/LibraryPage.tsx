@@ -24,14 +24,22 @@ import {
 	Trash2,
 	Upload,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+	memo,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import {
 	Link,
 	useNavigate,
 	useOutletContext,
 	useSearchParams,
 } from 'react-router-dom'
-import { Banner, Details, ErrorNotice, LoadingState } from '../../components'
+import { Banner, Details, ErrorNotice, Skeleton } from '../../components'
 import { Button } from '../../components/Button'
 import { Chip, ProgressBar } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
@@ -66,6 +74,14 @@ interface Group {
 	key: string
 	title?: string
 	volumes: { key: string; title?: string; works: LibraryWork[] }[]
+}
+
+function matchesNeedle(needle: string, title: string, series?: string) {
+	return (
+		!needle ||
+		title.toLowerCase().includes(needle) ||
+		(series ?? '').toLowerCase().includes(needle)
+	)
 }
 
 /** Series are grouped per project folder: different projects may reuse a series id. */
@@ -167,6 +183,48 @@ export function queueState(
 	return null
 }
 
+/**
+ * queueState 的按队列缓存：同一队列对象里同一作品的状态行结构不变时
+ * 保留旧引用——memo 的卡片行只在状态真正变化的那一张上重渲染。
+ * 缓存随 queue 引用更换整体重建，键是 workId。
+ */
+const queueStateCache = new WeakMap<
+	Queue,
+	Map<string, { state: QueueState | null }>
+>()
+function queueStateMemoized(
+	queue: Queue | undefined,
+	workId: string,
+): QueueState | null {
+	const next = queueState(queue, workId)
+	if (!queue) return next
+	let perQueue = queueStateCache.get(queue)
+	if (!perQueue) {
+		perQueue = new Map()
+		queueStateCache.set(queue, perQueue)
+	}
+	const cached = perQueue.get(workId)
+	if (cached && sameQueueState(cached.state, next)) return cached.state
+	perQueue.set(workId, { state: next })
+	return next
+}
+
+/** QueueState 的结构相等：kind 相同且携带的字段逐个一致。 */
+function sameQueueState(a: QueueState | null, b: QueueState | null): boolean {
+	if (a === b) return true
+	if (!a || !b || a.kind !== b.kind) return false
+	if (a.kind === 'preparing' && b.kind === 'preparing') {
+		if (a.stopped !== b.stopped) return false
+		const [sa, sb] = [a.activeStage, b.activeStage]
+		if (sa === sb) return true
+		if (!sa || !sb) return false
+		return sa.id === sb.id && sa.done === sb.done && sa.total === sb.total
+	}
+	if (a.kind === 'stopped' && b.kind === 'stopped')
+		return a.crashed === b.crashed
+	return true
+}
+
 interface ReadingProgress {
 	read: number
 	total: number
@@ -259,18 +317,7 @@ function statusLine({
 	}
 }
 
-function WorkCard({
-	id,
-	title,
-	to,
-	published,
-	chapters,
-	state,
-	reading,
-	badge,
-	imported,
-	actions,
-}: {
+type WorkCardProps = {
 	id: string
 	title: string
 	to?: string
@@ -282,7 +329,48 @@ function WorkCard({
 	imported?: boolean
 	/** 卡片右上角 ⋯ 菜单（移除／卸载）。 */
 	actions?: ReactNode
-}) {
+}
+
+/**
+ * WorkCard 的比较器：标量逐字段、state/reading/badge/actions 看引用。
+ * badge/actions 必须由父级缓存出稳定引用，这个契约钉在比较器旁边。
+ */
+function shallowWorkCardProps(
+	a: Readonly<WorkCardProps>,
+	b: Readonly<WorkCardProps>,
+): boolean {
+	return (
+		a.id === b.id &&
+		a.title === b.title &&
+		a.to === b.to &&
+		a.published === b.published &&
+		a.chapters === b.chapters &&
+		a.state === b.state &&
+		a.reading === b.reading &&
+		a.badge === b.badge &&
+		a.imported === b.imported &&
+		a.actions === b.actions
+	)
+}
+
+/**
+ * 书库作品卡：memo 生效的前提是父级把标量 props（id/title/计数/状态键）
+ * 稳定下来——badge/actions 的 jsx 由父级按卡片参数缓存（见 useMemo），
+ * 队列状态在父级压成不可变的状态键传入。这样书库重读、阅读进度或
+ * 别张卡片的状态变化都不会连带整面卡片墙重渲染。
+ */
+const WorkCard = memo(function WorkCard({
+	id,
+	title,
+	to,
+	published,
+	chapters,
+	state,
+	reading,
+	badge,
+	imported,
+	actions,
+}: WorkCardProps) {
 	const line = statusLine({
 		state: state ?? null,
 		published,
@@ -393,7 +481,132 @@ function WorkCard({
 			{actions ? <span className={styles.cardMenu}>{actions}</span> : null}
 		</div>
 	)
-}
+}, shallowWorkCardProps)
+
+/**
+ * 工程作品卡的 memo 边界：badge/actions 的 jsx 与菜单闭包都收在这里，
+ * 按 work/queue/reading 输入重算——输入引用没变（library-store 结构合并
+ * + queueState 缓存）时整行不重渲染，卡片墙不随无关状态翻新。
+ */
+const ProjectWorkCard = memo(function ProjectWorkCard({
+	work,
+	state,
+	reading,
+	onRequestRemoval,
+	onRelocate,
+}: {
+	work: LibraryWork
+	state: QueueState | null
+	reading?: ReadingProgress
+	onRequestRemoval(target: RemoveTarget): void
+	onRelocate(entry: UnreadableEntry): void
+}) {
+	const navigate = useNavigate()
+	const { workId, title, published, chapters } = work
+	return (
+		<WorkCard
+			id={workId}
+			title={title}
+			to={workRoute('work', workId)}
+			published={published}
+			chapters={chapters}
+			state={state}
+			reading={reading}
+			badge={
+				<>
+					{work.reviewPending && <Chip active>{t('导入尚未核对')}</Chip>}
+					{state?.kind === 'confirm-visual' ? (
+						<Chip active>{t('确认点 1')}</Chip>
+					) : state?.kind === 'confirm-first' ? (
+						<Chip active>{t('确认点 2')}</Chip>
+					) : undefined}
+				</>
+			}
+			actions={
+				<CardMenu
+					label={t('更多操作')}
+					items={[
+						...(work.reviewPending
+							? [
+									{
+										label: t('回到导入核对'),
+										icon: NotebookPen,
+										onSelect: () =>
+											navigate(
+												`${productionRoutes.import}?resume=${encodeURIComponent(work.project?.directory ?? '')}`,
+											),
+									},
+								]
+							: []),
+						{
+							label: t('重新定位…'),
+							icon: FolderSearch,
+							onSelect: () =>
+								onRelocate({
+									workId,
+									directory: work.project?.directory ?? null,
+									reason: 'missing-directory',
+									message: '',
+								}),
+						},
+						{
+							label: t('从书库移除…'),
+							icon: Trash2,
+							danger: true,
+							onSelect: () => onRequestRemoval({ kind: 'work', workId, title }),
+						},
+					]}
+				/>
+			}
+		/>
+	)
+})
+
+/** 导入作品包的卡片行：卸载菜单闭包按包参数缓存，随同上书库卡片墙。 */
+const PackageWorkCard = memo(function PackageWorkCard({
+	workId,
+	title,
+	version,
+	published,
+	chapters,
+	reading,
+	onRequestRemoval,
+}: {
+	workId: string
+	title: string
+	version: number
+	published: number
+	chapters: number
+	reading?: ReadingProgress
+	onRequestRemoval(target: RemoveTarget): void
+}) {
+	return (
+		<WorkCard
+			id={workId}
+			title={title}
+			to={published ? `/package/${workId}/${version}` : undefined}
+			published={published}
+			chapters={chapters}
+			reading={reading}
+			badge={<Chip>v{version}</Chip>}
+			imported
+			actions={
+				<CardMenu
+					label={t('更多操作')}
+					items={[
+						{
+							label: t('卸载…'),
+							icon: PackageX,
+							danger: true,
+							onSelect: () =>
+								onRequestRemoval({ kind: 'package', workId, version, title }),
+						},
+					]}
+				/>
+			}
+		/>
+	)
+})
 
 /** 卡片 ⋯ 菜单（移除／卸载）。 */
 function CardMenu({
@@ -422,6 +635,41 @@ type RemoveTarget =
 			title: string
 	  }
 	| { kind: 'unreadable'; entry: UnreadableEntry }
+
+/**
+ * 书库冷启动骨架：按作品卡的真实版面占位（88px 3:4 封面 + 标题 +
+ * 状态行 + 进度条），书库到达时不发生布局跳动，替代 LoadingState
+ * 的居中菊花。
+ */
+function LibraryCardSkeletons() {
+	return (
+		<ul className={styles.grid} role="status" aria-label={t('正在读取书库')}>
+			{[0, 1, 2].map((card) => (
+				<li key={card}>
+					<div className={`glass-panel ${styles.card}`}>
+						<Skeleton
+							className={styles.cover}
+							width={88}
+							height={117}
+							radius="var(--radius-md)"
+						/>
+						<span className={styles.cardBody}>
+							<span className={styles.cardHead}>
+								<span className={styles.cardTitles}>
+									<Skeleton width={`${46 + ((card * 17) % 26)}%`} height={16} />
+								</span>
+							</span>
+							<div className={styles.cardFoot}>
+								<Skeleton width="58%" height={12} />
+								<Skeleton height={5} radius="var(--radius-full)" />
+							</div>
+						</span>
+					</div>
+				</li>
+			))}
+		</ul>
+	)
+}
 
 export function LibraryPage() {
 	const { library, refreshLibrary } = useOutletContext<ShellOutletContext>()
@@ -551,19 +799,20 @@ export function LibraryPage() {
 		}
 	}, [progressApi, libraryReady, store.works, packages])
 
+	// 搜索过滤与系列/卷分组按输入 memo：书库重读经结构合并后未变的
+	// works 数组保留引用，整棵分组树不重算，卡片墙也不随无关状态翻新。
 	const needle = query.trim().toLowerCase()
-	const matches = (title: string, series?: string) =>
-		!needle ||
-		title.toLowerCase().includes(needle) ||
-		(series ?? '').toLowerCase().includes(needle)
-	const visibleWorks = needle
-		? store.works.filter((work) =>
-				matches(work.title, work.project?.seriesTitle),
-			)
-		: store.works
-	const visiblePackages = needle
-		? packages.filter((pack) => matches(pack.title))
-		: packages
+	const visibleWorks = useMemo(() => {
+		if (!needle) return store.works
+		return store.works.filter((work) =>
+			matchesNeedle(needle, work.title, work.project?.seriesTitle),
+		)
+	}, [needle, store.works])
+	const visiblePackages = useMemo(() => {
+		if (!needle) return packages
+		return packages.filter((pack) => matchesNeedle(needle, pack.title))
+	}, [needle, packages])
+	const groups = useMemo(() => groupWorks(visibleWorks), [visibleWorks])
 
 	const empty =
 		libraryReady &&
@@ -571,24 +820,37 @@ export function LibraryPage() {
 		store.unreadable.length === 0 &&
 		packages.length === 0
 
-	async function relocateUnreadable(entry: UnreadableEntry) {
-		const directory = await window.novelive.pickFolder()
-		if (!directory) return
-		try {
-			await window.novelive.call('library.relocate', {
-				workId: entry.workId,
-				directory,
-			}).promise
-			toast(t('已重新定位，作品回到书库'))
-			void refreshLibrary()
-		} catch (failure) {
-			const error = humanizeError(failure)
-			toast(
-				`${error.message}${error.hint ? ` ${error.hint}` : ''}`,
-				CircleAlert,
-			)
-		}
-	}
+	const relocateUnreadable = useCallback(
+		async (entry: UnreadableEntry) => {
+			const directory = await window.novelive.pickFolder()
+			if (!directory) return
+			try {
+				await window.novelive.call('library.relocate', {
+					workId: entry.workId,
+					directory,
+				}).promise
+				toast(t('已重新定位，作品回到书库'))
+				void refreshLibrary()
+			} catch (failure) {
+				const error = humanizeError(failure)
+				toast(
+					`${error.message}${error.hint ? ` ${error.hint}` : ''}`,
+					CircleAlert,
+				)
+			}
+		},
+		[toast, refreshLibrary],
+	)
+	// 移除请求经 context 下发给卡片行菜单；setRemoval 的 dispatch 引用
+	// 恒定，useCallback 只是补一层稳定签名。
+	const requestRemoval = useCallback(
+		(target: RemoveTarget) => setRemoval(target),
+		[],
+	)
+	const relocateEntry = useCallback(
+		(entry: UnreadableEntry) => void relocateUnreadable(entry),
+		[relocateUnreadable],
+	)
 
 	async function confirmRemoval() {
 		if (!removal) return
@@ -721,7 +983,7 @@ export function LibraryPage() {
 					onRetry={() => void refreshLibrary()}
 				/>
 			) : waitingFirstLoad ? (
-				<LoadingState text={t('正在读取书库')} />
+				<LibraryCardSkeletons />
 			) : empty ? (
 				<EmptyState
 					card
@@ -844,7 +1106,7 @@ export function LibraryPage() {
 								</div>
 							)}
 							{!libraryReady ? (
-								<LoadingState text={t('正在读取书库')} />
+								<LibraryCardSkeletons />
 							) : visibleWorks.length === 0 && store.works.length === 0 ? (
 								<EmptyState icon={NotebookPen} text={t('还没有作品')} card />
 							) : visibleWorks.length === 0 ? (
@@ -854,7 +1116,7 @@ export function LibraryPage() {
 									card
 								/>
 							) : (
-								groupWorks(visibleWorks).map((group) => (
+								groups.map((group) => (
 									<div key={group.key} className={styles.group}>
 										{group.title && (
 											<h2
@@ -877,77 +1139,17 @@ export function LibraryPage() {
 													<h3 className={styles.volumeTitle}>{volume.title}</h3>
 												)}
 												<ul className={styles.grid}>
-													{volume.works.map((work) => {
-														const { workId, title, published, chapters } = work
-														const state = queueState(queue, workId)
-														return (
-															<li key={workId}>
-																<WorkCard
-																	id={workId}
-																	title={title}
-																	to={workRoute('work', workId)}
-																	published={published}
-																	chapters={chapters}
-																	state={state}
-																	reading={reading[workId]}
-																	badge={
-																		<>
-																			{work.reviewPending && (
-																				<Chip active>{t('导入尚未核对')}</Chip>
-																			)}
-																			{state?.kind === 'confirm-visual' ? (
-																				<Chip active>{t('确认点 1')}</Chip>
-																			) : state?.kind === 'confirm-first' ? (
-																				<Chip active>{t('确认点 2')}</Chip>
-																			) : undefined}
-																		</>
-																	}
-																	actions={
-																		<CardMenu
-																			label={t('更多操作')}
-																			items={[
-																				...(work.reviewPending
-																					? [
-																							{
-																								label: t('回到导入核对'),
-																								icon: NotebookPen,
-																								onSelect: () =>
-																									navigate(
-																										`${productionRoutes.import}?resume=${encodeURIComponent(work.project?.directory ?? '')}`,
-																									),
-																							},
-																						]
-																					: []),
-																				{
-																					label: t('重新定位…'),
-																					icon: FolderSearch,
-																					onSelect: () =>
-																						void relocateUnreadable({
-																							workId,
-																							directory:
-																								work.project?.directory ?? null,
-																							reason: 'missing-directory',
-																							message: '',
-																						}),
-																				},
-																				{
-																					label: t('从书库移除…'),
-																					icon: Trash2,
-																					danger: true,
-																					onSelect: () =>
-																						setRemoval({
-																							kind: 'work',
-																							workId,
-																							title,
-																						}),
-																				},
-																			]}
-																		/>
-																	}
-																/>
-															</li>
-														)
-													})}
+													{volume.works.map((work) => (
+														<li key={work.workId}>
+															<ProjectWorkCard
+																work={work}
+																state={queueStateMemoized(queue, work.workId)}
+																reading={reading[work.workId]}
+																onRequestRemoval={requestRemoval}
+																onRelocate={relocateEntry}
+															/>
+														</li>
+													))}
 												</ul>
 											</div>
 										))}
@@ -987,40 +1189,16 @@ export function LibraryPage() {
 									{visiblePackages.map(
 										({ workId, title, version, published, chapters }) => (
 											<li key={`${workId}/${version}`}>
-												<WorkCard
-													id={workId}
+												<PackageWorkCard
+													workId={workId}
 													title={title}
-													to={
-														published
-															? `/package/${workId}/${version}`
-															: undefined
-													}
+													version={version}
 													published={published}
 													chapters={chapters}
 													reading={
 														reading[installedProgressKey(workId, version)]
 													}
-													badge={<Chip>v{version}</Chip>}
-													imported
-													actions={
-														<CardMenu
-															label={t('更多操作')}
-															items={[
-																{
-																	label: t('卸载…'),
-																	icon: PackageX,
-																	danger: true,
-																	onSelect: () =>
-																		setRemoval({
-																			kind: 'package',
-																			workId,
-																			version,
-																			title,
-																		}),
-																},
-															]}
-														/>
-													}
+													onRequestRemoval={requestRemoval}
 												/>
 											</li>
 										),

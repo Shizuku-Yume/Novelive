@@ -804,6 +804,19 @@
 	box-shadow: 0 0 0 2px var(--accent-border-30);
 }
 
+/*
+ * 长场次的轻量窗口化：>80 句时（SentenceList 标记 data-windowed）
+ * 非活跃句卡片用 content-visibility 跳过屏外行的布局与绘制，
+ * contain-intrinsic-size 以折叠行高近似占位（min-height 52 + 上下内边距
+ * 与卡片间距），滚动条几何保持稳定；DOM 节点全部保留，因此
+ * scroll-to-line、键盘导航、焦点与 Playwright 选择器完全不受影响。
+ * 活跃句永不跳过（展开高度远超占位估值，跳过会造成跳动的滚动位置）。
+ */
+.editor-sentence-list[data-windowed] .editor-sentence-card:not([data-active]) {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 74px;
+}
+
 .editor-sentence-row {
 	display: flex;
 	align-items: flex-start;
@@ -1521,7 +1534,9 @@
 
 .editor-history-thumb img {
 	width: 100%;
+	aspect-ratio: 16 / 10;
 	border-radius: var(--radius-sm);
+	background: var(--stage-frame);
 	object-fit: cover;
 }
 

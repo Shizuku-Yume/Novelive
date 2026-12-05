@@ -11,6 +11,7 @@ import {
 } from '../../format/asset'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
+import { reconcileDeep } from '../../pages/work/WorkProduction'
 import type { LibraryStore } from '../../shell/library-store'
 
 const t = scoped('agent')
@@ -89,6 +90,11 @@ type MessageEvent = {
 	user?: Message
 }
 
+/** 流式增量事件的生效消息 id（助手消息本体）；状态位翻转时整条跟随新引用。 */
+function activeMessageId(entries: Entry[], headId: string | null) {
+	return branchPath(entries, headId).at(-1)?.id ?? null
+}
+
 /** 从某个末端向上走到根，返回根在前的一条分支 */
 export function branchPath(entries: Entry[], headId: string | null) {
 	const byId = new Map(entries.map((entry) => [entry.id, entry]))
@@ -118,14 +124,28 @@ export function headWithin(snapshot: Snapshot, entryId: string) {
 
 export function mergeMessage(snapshot: Snapshot, event: MessageEvent) {
 	const { message } = event
-	const upsert = (entries: Entry[], next: Entry) =>
-		entries.some((entry) => entry.id === next.id)
-			? entries.map((entry) => (entry.id === next.id ? next : entry))
-			: [...entries, next]
-	// 乐观回显对齐：助手事件的 parentId 就是真实用户消息 id。事件带来真实
-	// 用户行时直接插入并吃掉本地占位（工作流汇报等后台注入回合全靠这条
-	// 通道——父行若缺失，分支链断在缺口处，整轮汇报在面板里不可见）；
-	// 没带用户行时退回换键行为，等快照读回对齐。
+	// 流式状态位翻转（streaming ⇄ idle）影响整条消息的渲染，无法用行内容
+	// 相等短路；行内容相等时保留旧引用，memo 比较靠它免重渲。
+	const statusFlipped =
+		(event.status === 'streaming') !== (snapshot.status === 'streaming')
+	const upsert = (entries: Entry[], next: Entry): Entry[] => {
+		const index = entries.findIndex((entry) => entry.id === next.id)
+		if (index === -1) return [...entries, next]
+		const existing = entries[index]
+		if (
+			existing.kind === 'message' &&
+			next.kind === 'message' &&
+			sameMessage(existing, next) &&
+			(!statusFlipped || next.id !== activeMessageId(entries, event.headId))
+		)
+			return entries
+		if (index === entries.length - 1) {
+			const copy = entries.slice()
+			copy[index] = next
+			return copy
+		}
+		return entries.map((entry) => (entry.id === next.id ? next : entry))
+	}
 	const optimistic = snapshot.entries.filter((entry) =>
 		entry.id.startsWith(optimisticPrefix),
 	)
@@ -154,40 +174,93 @@ export function mergeMessage(snapshot: Snapshot, event: MessageEvent) {
 	const followsHead =
 		currentHead === null ||
 		branchPath(entries, event.headId).some((entry) => entry.id === currentHead)
+	const headId = followsHead ? event.headId : currentHead
+	const headIds = [
+		...snapshot.headIds
+			.map((head) => (rekey && head === rekey.from ? rekey.to : head))
+			.filter((head) => head !== message.parentId && head !== event.headId),
+		event.headId,
+	]
+	const status = event.status === 'streaming' ? 'streaming' : 'idle'
+	// 全部相等时原快照引用直通：面板状态不翻转，一行不重渲。
+	if (
+		entries === snapshot.entries &&
+		headId === snapshot.headId &&
+		status === snapshot.status &&
+		headIds.length === snapshot.headIds.length &&
+		headIds.every((head, index) => head === snapshot.headIds[index])
+	)
+		return snapshot
 	return {
 		...snapshot,
 		entries,
-		headId: followsHead ? event.headId : currentHead,
-		headIds: [
-			...snapshot.headIds
-				.map((head) => (rekey && head === rekey.from ? rekey.to : head))
-				.filter((head) => head !== message.parentId && head !== event.headId),
-			event.headId,
-		],
-		status: event.status === 'streaming' ? 'streaming' : 'idle',
+		headId,
+		headIds,
+		status,
 	} satisfies Snapshot
 }
 
 /** 乐观回显的本地占位 id 前缀（send 里的 optimistic-）；按会话最多一条。 */
 const optimisticPrefix = 'optimistic-'
 
-/** 发送后读回的快照可能比已到的流式事件旧：保留已经长在新消息之后的内容 */
+/** 逐字节内容相等：事件对象每次都是新解析的 JSON，引用比较永远失败。 */
+function sameMessage(a: Message, b: Message) {
+	if (
+		a.parentId !== b.parentId ||
+		a.role !== b.role ||
+		a.at !== b.at ||
+		a.status !== b.status ||
+		a.error !== b.error ||
+		a.parts.length !== b.parts.length
+	)
+		return false
+	return a.parts.every((part, index) => samePart(part, b.parts[index]))
+}
+
+function samePart(a: Part, b: Part) {
+	if (a.type !== b.type) return false
+	if (a.type === 'text' && b.type === 'text') return a.text === b.text
+	if (a.type === 'reasoning' && b.type === 'reasoning') return a.text === b.text
+	if (a.type === 'image' && b.type === 'image')
+		return a.attachment.id === b.attachment.id
+	if (a.type === 'tool' && b.type === 'tool')
+		return a.id === b.id && a.input === b.input && a.result === b.result
+	// 名称/角色/状态都在 SubtaskCard 里逐项渲染，任一项变化都不能直通旧引用。
+	if (a.type === 'subtask' && b.type === 'subtask')
+		return (
+			a.id === b.id &&
+			a.label === b.label &&
+			a.role === b.role &&
+			a.status === b.status
+		)
+	if (a.type === 'proposal' && b.type === 'proposal')
+		return a.proposal === b.proposal || a.proposal.id === b.proposal.id
+	return false
+}
+
+/**
+ * 发送后读回的快照可能比已到的流式事件旧：保留已经长在新消息之后的内容。
+ * 追加缺失行时拼共享前缀数组而不是逐条 upsert——否则每条入位后，
+ * 下一条又落在末端触发整表 map 重写，前面每一行的引用全被换掉，
+ * 整轮合并渲染的 memo 全部失效。
+ */
 function settle(latest: Snapshot | null, next: Snapshot, headId: string) {
 	if (latest?.session.sessionId !== next.session.sessionId) return next
 	const known = new Set(next.entries.map((entry) => entry.id))
-	const entries = [
-		...next.entries,
-		...latest.entries.filter((entry) => !known.has(entry.id)),
-	]
+	const missing = latest.entries.filter((entry) => !known.has(entry.id))
+	// 分支判定要走在合并后的数组上：长大的末端可能途经本次快照缺失的行
+	// （乐观回显/流式增量比 chat.get 先到的内容），只在 next.entries 里找
+	// 会在链断处提前停下、误判成分支外。
+	const merged = missing.length ? [...next.entries, ...missing] : next.entries
 	const grown = [latest.headId, ...latest.headIds].findLast(
 		(head) =>
 			head !== headId &&
-			branchPath(entries, head).some((entry) => entry.id === headId),
+			branchPath(merged, head).some((entry) => entry.id === headId),
 	)
 	if (!grown) return next
 	return {
 		...next,
-		entries,
+		entries: merged,
 		headId: grown,
 		headIds: [...new Set([...next.headIds, ...latest.headIds])].filter(
 			(head) => head !== headId,
@@ -285,7 +358,15 @@ export function useAgentChat(workId: string, library?: LibraryStore) {
 				envelope.scopeId === workId &&
 				envelope.event.type === 'production.snapshot'
 			) {
-				setProduction(envelope.event.payload)
+				// 窄化不进闭包：先从事件里取出负载（类型在此刻已经窄化），
+				// 状态更新器内不再回读 envelope.event。
+				const payload = envelope.event.payload
+				// 快照事件每次重建整棵对象树：结构相等合并让逐字段相同的章节行
+				// 保住引用，redoChapter 确认卡的进度行才能按行精准重渲（而不是
+				// 每张快照把全部气泡的 memo 打穿）。
+				setProduction((current) =>
+					current === undefined ? payload : reconcileDeep(current, payload),
+				)
 				return
 			}
 			if (envelope.event.type === 'chat.job') {
@@ -547,6 +628,8 @@ export function useAgentChat(workId: string, library?: LibraryStore) {
 			if (active.current === sessionId)
 				setSnapshot((latestSnapshot) => {
 					const settled = settle(latestSnapshot, next, headId)
+					if (!settled.entries.some((entry) => entry.id === optimisticId))
+						return settled
 					return {
 						...settled,
 						entries: settled.entries.filter(

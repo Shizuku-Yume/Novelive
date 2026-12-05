@@ -4,17 +4,76 @@ import {
 	type ProductionSnapshot,
 	productionSnapshotEvent,
 } from '@novelive/creator/contract'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet, useOutletContext, useParams } from 'react-router-dom'
-import { ErrorNotice, LoadingState } from '../../components/Feedback'
+import { ErrorNotice } from '../../components/Feedback'
 import { Page } from '../../components/Page'
 import { formatChapterLabel } from '../../format/chapter'
 import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import type { LibraryStore } from '../../shell/library-store'
 import { pendingBegin, pendingEnd } from '../production/actions'
+import { ProductionSkeleton } from '../production/ProductionSkeleton'
 
 const t = scoped('work')
+
+/**
+ * 快照结构相等合并（sweep-line 思想的深度版）：制作快照事件每秒多次，
+ * 后端每次重建整棵对象树，但绝大多数章节行逐字段相同。递归对照前后
+ * 两份快照，叶子相等就保留旧引用——`chapters` 数组与未变的章节行
+ * 引用不变，挂在 React.memo 上的 ChapterRow 整行跳过重渲染；快照本身
+ * 完全没变时根引用也保留，Outlet context 不换，整页一拍都不动。
+ * 递归只进普通对象（Object.prototype / null 原型）与数组：Date、
+ * class 实例等非普通对象按叶子处理（Object.is 不等就取新值）——
+ * 否则零自有键的实例之间会被误判成「完全相等」的旧引用直通。
+ * 对象按键序无关、数组按下标逐一比较；类型不同的值直接判异。
+ */
+export function reconcileDeep<T>(previous: T, next: T): T {
+	if (Object.is(previous, next)) return previous
+	if (
+		typeof previous !== 'object' ||
+		typeof next !== 'object' ||
+		previous === null ||
+		next === null
+	)
+		return next
+	const prototype = Object.getPrototypeOf(previous)
+	if (
+		prototype !== Object.prototype &&
+		prototype !== null &&
+		!Array.isArray(previous)
+	)
+		return next
+	if (Array.isArray(previous) || Array.isArray(next)) {
+		if (!Array.isArray(previous) || !Array.isArray(next)) return next
+		if (previous.length !== next.length) return next
+		let changed = false
+		const merged = next.map((item, index) => {
+			const mergedItem = reconcileDeep(previous[index], item)
+			if (!Object.is(mergedItem, previous[index])) changed = true
+			return mergedItem
+		})
+		return (changed ? merged : previous) as T
+	}
+	const nextPrototype = Object.getPrototypeOf(next)
+	if (nextPrototype !== Object.prototype && nextPrototype !== null) return next
+	const beforeKeys = Object.keys(previous as Record<string, unknown>)
+	const afterKeys = Object.keys(next as Record<string, unknown>)
+	if (beforeKeys.length !== afterKeys.length) return next
+	let changed = false
+	const merged: Record<string, unknown> = {}
+	for (const key of afterKeys) {
+		if (!Object.hasOwn(previous as Record<string, unknown>, key)) return next
+		const value = reconcileDeep(
+			(previous as Record<string, unknown>)[key],
+			(next as Record<string, unknown>)[key],
+		)
+		if (!Object.is(value, (previous as Record<string, unknown>)[key]))
+			changed = true
+		merged[key] = value
+	}
+	return (changed ? merged : previous) as T
+}
 
 export type ProductionAction =
 	| 'production.start'
@@ -91,7 +150,7 @@ export function WorkProduction() {
 }
 
 function Projection({ workId, retry }: { workId: string; retry(): void }) {
-	const [snapshot, setSnapshot] = useState<ProductionSnapshot>()
+	const [snapshot, setSnapshotState] = useState<ProductionSnapshot>()
 	const [project, setProject] = useState<WorkProductionContext['project']>()
 	const [reviewPending, setReviewPending] = useState(false)
 	const [failure, setFailure] = useState<unknown>()
@@ -104,6 +163,13 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 		useState<WorkProductionContext['actionError']>()
 	const pendingRef = useRef<ReadonlySet<ProductionAction>>(new Set())
 	const eventVersion = useRef(0)
+	// 所有写入快照的入口都经这里：合并保留未变子树的引用后再 set，
+	// 完全没变时连根引用都不换，下游 memo 的整棵子树跳过重渲染。
+	const applySnapshot = useCallback((next: ProductionSnapshot) => {
+		setSnapshotState((previous) =>
+			previous === undefined ? next : reconcileDeep(previous, next),
+		)
+	}, [])
 
 	useEffect(() => {
 		let active = true
@@ -121,7 +187,7 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 						current === loadVersion &&
 						before === eventVersion.current
 					) {
-						setSnapshot(next)
+						applySnapshot(next)
 						setFailure(undefined)
 						setOffline(undefined)
 					}
@@ -149,7 +215,7 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 				)
 					return
 				eventVersion.current++
-				setSnapshot(event.payload)
+				applySnapshot(event.payload)
 				setFailure(undefined)
 				setOffline(undefined)
 			},
@@ -158,7 +224,7 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 		const offDown = window.novelive.on('creator.down', () => {
 			loadVersion++
 			eventVersion.current++
-			setSnapshot(undefined)
+			setSnapshotState(undefined)
 			setFailure(undefined)
 			setOffline(t('创作端已断开，等待重新连接。'))
 		})
@@ -182,51 +248,87 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 			offDown()
 			offEvent()
 		}
-	}, [workId])
+	}, [workId, applySnapshot])
 
 	// 系列／卷归属来自共享书库（CON-1）：不再单独拉 library.list，
 	// 卷合并等变更经事件订阅自动反映到页头。
 	const outlet = useOutletContext<{ library?: LibraryStore } | undefined>()
+	const libraryWorks = outlet?.library?.works
+	const libraryStatus = outlet?.library?.status
 	useEffect(() => {
-		if (outlet?.library?.status !== 'ready') return
-		const row = outlet?.library?.works.find((work) => work.workId === workId)
-		setProject(row?.project)
+		if (libraryStatus !== 'ready') return
+		const row = libraryWorks?.find((work) => work.workId === workId)
+		setProject(
+			(previous) => reconcileDeep(previous, row?.project) as typeof previous,
+		)
 		setReviewPending(row?.reviewPending ?? false)
-	}, [workId, outlet?.library, outlet?.library?.works, outlet?.library?.status])
+	}, [workId, libraryWorks, libraryStatus])
 
-	async function run<K extends ProductionAction>(
-		command: K,
-		input: CommandInput<K>,
-	) {
-		// 同一个操作已在进行时忽略重入；不同操作并行不互相禁用（IPC-08）。
-		const begun = pendingBegin(pendingRef.current, command)
-		if (!begun.started) return false
-		pendingRef.current = begun.set
-		setPendingSet(begun.set)
-		setActionError(undefined)
-		const before = eventVersion.current
-		try {
-			const result: unknown = await window.novelive.call<K>(command, input)
-				.promise
-			const next: ProductionSnapshot | undefined =
-				typeof result === 'object' && result !== null && 'phase' in result
-					? (result as ProductionSnapshot)
-					: before === eventVersion.current
-						? await window.novelive.call('production.get', { workId }).promise
-						: undefined
-			if (next && eventVersion.current === before) setSnapshot(next)
-			return result as CommandOutput<K>
-		} catch (error) {
-			// 操作失败只记录为操作级错误：页面渲染层就近 toast/行内呈现，
-			// 绝不顶替整个页面快照（IPC-17）。
-			setActionError({ command, error })
-			return false
-		} finally {
-			const ended = pendingEnd(pendingRef.current, command)
-			pendingRef.current = ended
-			setPendingSet(ended)
-		}
-	}
+	const run = useCallback(
+		async <K extends ProductionAction>(
+			command: K,
+			input: CommandInput<K>,
+		): Promise<CommandOutput<K> | false> => {
+			// 同一个操作已在进行时忽略重入；不同操作并行不互相禁用（IPC-08）。
+			const begun = pendingBegin(pendingRef.current, command)
+			if (!begun.started) return false
+			pendingRef.current = begun.set
+			setPendingSet(begun.set)
+			setActionError(undefined)
+			const before = eventVersion.current
+			try {
+				const result: unknown = await window.novelive.call<K>(command, input)
+					.promise
+				const next: ProductionSnapshot | undefined =
+					typeof result === 'object' && result !== null && 'phase' in result
+						? (result as ProductionSnapshot)
+						: before === eventVersion.current
+							? await window.novelive.call('production.get', { workId }).promise
+							: undefined
+				if (next && eventVersion.current === before) applySnapshot(next)
+				return result as CommandOutput<K>
+			} catch (error) {
+				// 操作失败只记录为操作级错误：页面渲染层就近 toast/行内呈现，
+				// 绝不顶替整个页面快照（IPC-17）。
+				setActionError({ command, error })
+				return false
+			} finally {
+				const ended = pendingEnd(pendingRef.current, command)
+				pendingRef.current = ended
+				setPendingSet(ended)
+			}
+		},
+		[workId, applySnapshot],
+	)
+
+	const clearActionError = useCallback(() => setActionError(undefined), [])
+	// pending 的判定闭包挂在 pendingSet 上：只有操作进出进行中集合时
+	// 才换引用，快照流本身不再连带整个 Outlet context 翻新。
+	const pending = useCallback(
+		(action: ProductionAction) => pendingSet.has(action),
+		[pendingSet],
+	)
+
+	const context = useMemo(
+		(): WorkProductionContext => ({
+			snapshot: snapshot as ProductionSnapshot,
+			project,
+			run,
+			actionError,
+			clearActionError,
+			pending,
+			reviewPending,
+		}),
+		[
+			snapshot,
+			project,
+			run,
+			actionError,
+			clearActionError,
+			pending,
+			reviewPending,
+		],
+	)
 
 	// 只有读取快照本身失败才顶替页面；操作失败一律不下沉到这里。
 	const error = offline
@@ -247,23 +349,13 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 				</Page>
 			)}
 			{snapshot ? (
-				<Outlet
-					context={
-						{
-							snapshot,
-							project,
-							run,
-							actionError,
-							clearActionError: () => setActionError(undefined),
-							pending: (action: ProductionAction) => pendingSet.has(action),
-							reviewPending,
-						} satisfies WorkProductionContext
-					}
-				/>
+				<Outlet context={context} />
 			) : (
 				!error && (
 					<Page title={t('作品')}>
-						<LoadingState text={t('正在读取制作状态…')} />
+						{/* 冷启动不闪菊花：骨架摆出页头与章节列表的真实版面，
+						    快照到达时不发生布局跳动。 */}
+						<ProductionSkeleton />
 					</Page>
 				)
 			)}

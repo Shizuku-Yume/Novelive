@@ -338,6 +338,7 @@ function StaleAssetCard({
 							className={styles.staleImage}
 							src={preview}
 							alt=""
+							decoding="async"
 							onError={() => setThumbFailed(true)}
 						/>
 					) : null}

@@ -34,6 +34,79 @@ export type LibraryStore = {
 /** 事件密集时（制作中每秒多次快照）合并成一次拉取。 */
 const refreshDebounceMs = 400
 
+/**
+ * 单条作品记录的结构相等：library.list 的字段全是标量加一层 project。
+ * 逐字段比较，不用 JSON 序列化（键序由后端对象构造决定，序列化比较会
+ * 把同义重排误判为变更）。
+ */
+function sameWork(a: LibraryWork, b: LibraryWork): boolean {
+	if (a === b) return true
+	if (
+		a.workId !== b.workId ||
+		a.title !== b.title ||
+		a.published !== b.published ||
+		a.chapters !== b.chapters ||
+		a.reviewPending !== b.reviewPending ||
+		a.imported !== b.imported ||
+		a.lastActivityAt !== b.lastActivityAt
+	)
+		return false
+	if (a.project === b.project) return true
+	if (!a.project || !b.project) return false
+	return (
+		a.project.directory === b.project.directory &&
+		a.project.seriesId === b.project.seriesId &&
+		a.project.seriesTitle === b.project.seriesTitle &&
+		a.project.volumeId === b.project.volumeId &&
+		a.project.volumeTitle === b.project.volumeTitle &&
+		a.project.volumeIndex === b.project.volumeIndex
+	)
+}
+
+function sameUnreadable(
+	a: LibraryUnreadable[number],
+	b: LibraryUnreadable[number],
+): boolean {
+	return (
+		a === b ||
+		(a.workId === b.workId &&
+			a.title === b.title &&
+			a.directory === b.directory &&
+			a.reason === b.reason &&
+			a.message === b.message)
+	)
+}
+
+/**
+ * 结构相等等价合并（sweep-line + id 对齐）：逐条对照前后两次拉取，
+ * 没变的数据行保留旧引用——书库卡片与侧边栏挂在引用相等上跳过
+ * 重渲染；变了的行才换新对象。全部没变时数组本身也保留，整个 shell
+ * 一拍都不动。长度变化时按 key 对齐旧行：新增 / 移除一部作品不连带
+ * 其余行的引用。
+ */
+export function reconcileLibraryRows<T>(
+	previous: readonly T[],
+	next: readonly T[],
+	equal: (a: T, b: T) => boolean,
+	key: (row: T) => string,
+): T[] {
+	if (previous.length !== next.length) {
+		const byKey = new Map(previous.map((row) => [key(row), row]))
+		return next.map((row) => {
+			const before = byKey.get(key(row))
+			return before !== undefined && equal(before, row) ? before : row
+		})
+	}
+	let changed = false
+	const merged = next.map((row, index) => {
+		const before = previous[index]
+		if (before !== undefined && equal(before, row)) return before
+		changed = true
+		return row
+	})
+	return changed ? merged : (previous as T[])
+}
+
 export function useLibraryStore(): LibraryStore {
 	const [status, setStatus] = useState<LibraryStore['status']>('loading')
 	const [works, setWorks] = useState<LibraryWorks>([])
@@ -69,8 +142,17 @@ export function useLibraryStore(): LibraryStore {
 		const running = request.promise.then(
 			(value) => {
 				if (generation.current < current) return
-				setWorks(value.works)
-				setUnreadable(value.unreadable)
+				setWorks((previous) =>
+					reconcileLibraryRows(previous, value.works, sameWork, (row) => row.workId),
+				)
+				setUnreadable((previous) =>
+					reconcileLibraryRows(
+					previous,
+					value.unreadable,
+					sameUnreadable,
+					(row) => row.workId,
+				),
+				)
 				setError(null)
 				setStatus('ready')
 			},

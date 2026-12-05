@@ -118,7 +118,34 @@ export function useEditorPage() {
 	const draftTextRef = useRef(draft)
 	draftTextRef.current = draft
 
-	const sentences = useMemo(() => parseSentenceLines(draft), [draft])
+	// 结构共享：草稿重解析时未改动的句子行保留原对象身份，
+	// 否则 SentenceList 的 memo 行在每个按键上全部失效重渲染。
+	const sentencesRef = useRef<SentenceLine[]>([])
+	const sentences = useMemo(() => {
+		const parsed = parseSentenceLines(draft)
+		// 按行号分桶上一轮的句子对象：桶是本次新建的数组，
+		// 可以安全 splice；绝不改动上一轮返回给 memo 消费者的数组本体。
+		const byLine = new Map<number, SentenceLine[]>()
+		for (const item of sentencesRef.current) {
+			const bucket = byLine.get(item.lineNumber)
+			if (bucket) bucket.push(item)
+			else byLine.set(item.lineNumber, [item])
+		}
+		const merged = parsed.map((line) => {
+			const bucket = byLine.get(line.lineNumber)
+			if (!bucket) return line
+			const at = bucket.findIndex((item) => item.raw === line.raw)
+			if (at < 0) return line
+			const [found] = bucket.splice(at, 1)
+			return found as SentenceLine
+		})
+		return merged
+	}, [draft])
+	// useMemo 必须纯净（StrictMode 双重求值/并发丢弃都要求无副作用）：
+	// 已提交值的镜像放进 effect 里写——未被提交的中间合并结果绝不进 ref。
+	useEffect(() => {
+		sentencesRef.current = sentences
+	}, [sentences])
 	const expression = useMemo(
 		() =>
 			opening && chapter && scene
@@ -181,52 +208,80 @@ export function useEditorPage() {
 		sceneDisplay,
 	})
 
-	function selectSentenceLine(nextLine: number) {
+	const selectSentenceLine = useCallback((nextLine: number) => {
 		// 多行保存（ED-3）：每句的修改都在草稿文本里，切换当前句不丢
 		// 任何内容——两句改完一起保存正是一个批次。只有切场景/章节
 		// （会重载草稿）才要求先保存或放弃。
 		setError(null)
 		setLine(nextLine)
 		setPosition((value) => ({ line: nextLine, key: value.key + 1 }))
+	}, [])
+
+	// 状态探针镜像：回调本身用 useCallback 固定引用（memo 行的
+	// 问 Agent 按钮），点击时读的是当下状态而不是挂载时的闭包。
+	const askProbeRef = useRef({
+		dirty,
+		line,
+		scene,
+		chapterId,
+		outlet,
+		currentChapterIndex,
+		sceneDisplay,
+		sentences,
+	})
+	askProbeRef.current = {
+		dirty,
+		line,
+		scene,
+		chapterId,
+		outlet,
+		currentChapterIndex,
+		sceneDisplay,
+		sentences,
 	}
 
-	function handleAskAgent(sentence: SentenceLine) {
-		if (dirty && sentence.lineNumber !== line) {
-			setError({ text: t('请先保存或放弃当前修改') })
-			return
-		}
-		selectSentenceLine(sentence.lineNumber)
-		if (scene && chapterId) {
-			outlet?.setAgentPosition?.({
-				kind: 'editor',
-				chapterId,
-				sceneId: scene.sceneId,
-				sourceIds: scene.sourceIds,
-			})
-			outlet?.setAgentContext?.(
-				t('第 {{chapter}} 章 · {{scene}} · 第 {{sentence}} 句', {
-					chapter: currentChapterIndex || 1,
-					scene: sceneDisplay,
-					sentence:
-						sentences.findIndex((s) => s.lineNumber === sentence.lineNumber) +
-						1,
-				}),
-			)
-		}
-		if (outlet?.openAgent) {
-			outlet.openAgent()
-		} else if (
-			!document.querySelector('[role="complementary"][aria-label="Agent"]')
-		) {
-			window.dispatchEvent(
-				new KeyboardEvent('keydown', {
-					key: 'j',
-					ctrlKey: true,
-					bubbles: true,
-				}),
-			)
-		}
-	}
+	const handleAskAgent = useCallback(
+		(sentence: SentenceLine) => {
+			const probe = askProbeRef.current
+			if (probe.dirty && sentence.lineNumber !== probe.line) {
+				setError({ text: t('请先保存或放弃当前修改') })
+				return
+			}
+			selectSentenceLine(sentence.lineNumber)
+			if (probe.scene && probe.chapterId) {
+				probe.outlet?.setAgentPosition?.({
+					kind: 'editor',
+					chapterId: probe.chapterId,
+					sceneId: probe.scene.sceneId,
+					sourceIds: probe.scene.sourceIds,
+				})
+				probe.outlet?.setAgentContext?.(
+					t('第 {{chapter}} 章 · {{scene}} · 第 {{sentence}} 句', {
+						chapter: probe.currentChapterIndex || 1,
+						scene: probe.sceneDisplay,
+						sentence:
+							probe.sentences.findIndex(
+								(s) => s.lineNumber === sentence.lineNumber,
+							) + 1,
+					}),
+				)
+			}
+			if (probe.outlet?.openAgent) {
+				probe.outlet.openAgent()
+			} else if (
+				!document.querySelector('[role="complementary"][aria-label="Agent"]')
+			) {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'j',
+						ctrlKey: true,
+						bubbles: true,
+					}),
+				)
+			}
+		},
+		[selectSentenceLine],
+	)
 
 	useEditorChangeListeners({
 		id,
@@ -424,11 +479,11 @@ export function useEditorPage() {
 		accept,
 		run,
 		target,
-		save,
-		discard,
-		undo,
+		save: rawSave,
+		discard: rawDiscard,
+		undo: rawUndo,
 		redo,
-		changeExpression,
+		changeExpression: rawChangeExpression,
 		generateRewrite,
 		applyRewrite,
 		closeRewrite,
@@ -472,6 +527,32 @@ export function useEditorPage() {
 		selfRevisionsRef,
 		reloadPending,
 	})
+
+	// 稳定引用包装：句子行的 memo 依赖 save/discard/undo/changeExpression
+	// 在打字期间引用不变。useEditorActions 每次渲染都返回新闭包（它必须
+	// 闭包最新状态），稳定版经最新镜像 ref 转发——语义与直接调用一致，
+	// 引用恒等。组合保存（fire-and-forget 的 `void run(save)`）同样在此
+	// 固定：在页面/面板渲染里组合会每轮生成新闭包，行级 memo 全部失效。
+	const saveRef = useRef(rawSave)
+	saveRef.current = rawSave
+	const save = useCallback(() => saveRef.current(), [])
+	const discardRef = useRef(rawDiscard)
+	discardRef.current = rawDiscard
+	const discard = useCallback(() => discardRef.current(), [])
+	const undoRef = useRef(rawUndo)
+	undoRef.current = rawUndo
+	const undo = useCallback(() => undoRef.current(), [])
+	const changeExpressionRef = useRef(rawChangeExpression)
+	changeExpressionRef.current = rawChangeExpression
+	const changeExpression = useCallback(
+		(next: string) => changeExpressionRef.current(next),
+		[],
+	)
+	const runRef = useRef(run)
+	runRef.current = run
+	const saveAndRun = useCallback(() => {
+		void runRef.current(() => saveRef.current())
+	}, [])
 
 	useEditorPreview({
 		preview,
@@ -518,36 +599,41 @@ export function useEditorPage() {
 		undo,
 		redo,
 		selectSentenceLine,
-		save: () => void run(save),
+		save: saveAndRun,
 	})
 
-	function updateSentence(
-		lineNumber: number,
-		patch: { text?: string; displayAs?: string },
-	) {
-		setDraft((current) => updateSentenceLine(current, lineNumber, patch))
-	}
+	// 纯草稿更新不依赖任何状态闭包：useCallback 固定引用，
+	// 句子行的 memo 才能按行隔离重渲染。
+	const updateSentence = useCallback(
+		(lineNumber: number, patch: { text?: string; displayAs?: string }) => {
+			setDraft((current) => updateSentenceLine(current, lineNumber, patch))
+		},
+		[],
+	)
 
 	/**
 	 * 结构编辑（ED-3）都先作用在草稿上：插入/删除/移动只改 draft 文本，
 	 * 保存时由 line-diff 对齐成 insert/delete/move 批次一次落盘。
 	 * 未保存前放弃修改即可整体还原——没有不可逆的破坏性操作。
 	 */
-	function insertSentence(lineNumber: number, position: 'above' | 'below') {
-		setDraft((current) => {
-			const parts = current.split(/\r\n?|\n/)
-			// 新行不带 id：保存时后端分配。缺省旁白行，创作者接着改文本。
-			const at = position === 'above' ? lineNumber - 1 : lineNumber
-			parts.splice(at, 0, ': ')
-			return parts.join('\n')
-		})
-		// 让插入行成为当前行，方便立刻编辑。
-		const targetLine = position === 'above' ? lineNumber : lineNumber + 1
-		setLine(targetLine)
-		setPosition((value) => ({ line: targetLine, key: value.key + 1 }))
-	}
+	const insertSentence = useCallback(
+		(lineNumber: number, position: 'above' | 'below') => {
+			setDraft((current) => {
+				const parts = current.split(/\r\n?|\n/)
+				// 新行不带 id：保存时后端分配。缺省旁白行，创作者接着改文本。
+				const at = position === 'above' ? lineNumber - 1 : lineNumber
+				parts.splice(at, 0, ': ')
+				return parts.join('\n')
+			})
+			// 让插入行成为当前行，方便立刻编辑。
+			const targetLine = position === 'above' ? lineNumber : lineNumber + 1
+			setLine(targetLine)
+			setPosition((value) => ({ line: targetLine, key: value.key + 1 }))
+		},
+		[],
+	)
 
-	function deleteSentence(lineNumber: number) {
+	const deleteSentence = useCallback((lineNumber: number) => {
 		setDraft((current) => {
 			const parts = current.split(/(\r\n?|\n)/)
 			const index = (lineNumber - 1) * 2
@@ -558,32 +644,35 @@ export function useEditorPage() {
 			else parts.splice(index, 1)
 			return parts.join('')
 		})
-	}
+	}, [])
 
-	function moveSentence(lineNumber: number, direction: 'up' | 'down') {
-		setDraft((current) => {
-			const lines = current.split(/\r\n?|\n/)
-			const index = lineNumber - 1
-			const row = lines[index]
-			if (row === undefined) return current
-			// 跳过空行找到交换目标：上下相邻的 id 句子行。
-			const step = direction === 'up' ? -1 : 1
-			let targetIndex = index + step
-			while (
-				lines[targetIndex] !== undefined &&
-				!(lines[targetIndex] as string).trim()
-			)
-				targetIndex += step
-			if (lines[targetIndex] === undefined) return current
-			lines[index] = lines[targetIndex] as string
-			lines[targetIndex] = row
-			return lines.join('\n')
-		})
-		const nextLine =
-			direction === 'up' ? Math.max(1, lineNumber - 1) : lineNumber + 1
-		setLine(nextLine)
-		setPosition((value) => ({ line: nextLine, key: value.key + 1 }))
-	}
+	const moveSentence = useCallback(
+		(lineNumber: number, direction: 'up' | 'down') => {
+			setDraft((current) => {
+				const lines = current.split(/\r\n?|\n/)
+				const index = lineNumber - 1
+				const row = lines[index]
+				if (row === undefined) return current
+				// 跳过空行找到交换目标：上下相邻的 id 句子行。
+				const step = direction === 'up' ? -1 : 1
+				let targetIndex = index + step
+				while (
+					lines[targetIndex] !== undefined &&
+					!(lines[targetIndex] as string).trim()
+				)
+					targetIndex += step
+				if (lines[targetIndex] === undefined) return current
+				lines[index] = lines[targetIndex] as string
+				lines[targetIndex] = row
+				return lines.join('\n')
+			})
+			const nextLine =
+				direction === 'up' ? Math.max(1, lineNumber - 1) : lineNumber + 1
+			setLine(nextLine)
+			setPosition((value) => ({ line: nextLine, key: value.key + 1 }))
+		},
+		[],
+	)
 
 	// 章节清单未返回时先用打开中的章节占位，选择器不闪空。
 	const listed = (workChapters ?? []).filter(
@@ -769,6 +858,7 @@ export function useEditorPage() {
 		chooseChapter,
 		chapters,
 		save,
+		saveAndRun,
 		discard,
 		undo,
 		redo,

@@ -557,13 +557,13 @@ function HistoryImages({
 		<div className="editor-history-images">
 			{urls.before ? (
 				<span className="editor-history-thumb">
-					<img src={urls.before} alt={t('替换前')} />
+					<img src={urls.before} alt={t('替换前')} decoding="async" />
 					<span className="editor-history-thumb-label">{t('替换前')}</span>
 				</span>
 			) : null}
 			{urls.after ? (
 				<span className="editor-history-thumb">
-					<img src={urls.after} alt={t('替换后')} />
+					<img src={urls.after} alt={t('替换后')} decoding="async" />
 					<span className="editor-history-thumb-label">{t('替换后')}</span>
 				</span>
 			) : null}

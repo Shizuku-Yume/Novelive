@@ -4,7 +4,7 @@ import type {
 	PreparationStage,
 } from '@novelive/creator/contract'
 import { AlertTriangle, ChevronRight } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { memo } from 'react'
 import { Link } from 'react-router-dom'
 import { ProgressBar, Spinner } from '../../components'
 import { formatCost } from '../../format/cost'
@@ -12,6 +12,7 @@ import { humanizeError } from '../../format/errors'
 import { i18n, scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
 import { useWorkProduction } from '../work/WorkProduction'
+import { ElapsedTime } from './ElapsedTime'
 import styles from './PreparationPanel.module.css'
 import { queuePreparationStageName } from './preparationStageSummary'
 
@@ -102,10 +103,30 @@ export function totalSpend(
 	return sum
 }
 
-function StageRow({ stage, now }: { stage: PreparationStage; now: number }) {
-	const elapsed = stage.startedAt
-		? Math.max(0, (stage.endedAt ?? now) - stage.startedAt)
-		: undefined
+/**
+ * 单行已用时间：走秒隔离在 ElapsedTime 叶子里，面板主体不随秒针
+ * 重渲染；阶段停下（endedAt 写入）后定格在最终读数。
+ */
+function StageElapsed({ stage }: { stage: PreparationStage }) {
+	if (!stage.startedAt) return null
+	const stopped = stage.endedAt !== undefined
+	return (
+		<span className={styles.stageElapsed}>
+			<ElapsedTime
+				since={stage.startedAt}
+				format={formatElapsed}
+				active={!stopped}
+				minimum={1000}
+			/>
+		</span>
+	)
+}
+
+const StageRow = memo(function StageRow({
+	stage,
+}: {
+	stage: PreparationStage
+}) {
 	const spend = formatSpend(stage.spend)
 	return (
 		<li className={styles.stage} data-tone={stage.status}>
@@ -136,11 +157,7 @@ function StageRow({ stage, now }: { stage: PreparationStage; now: number }) {
 							{t('{{count}} 项失败', { count: stage.failures })}
 						</span>
 					)}
-					{elapsed !== undefined && elapsed > 1000 && (
-						<span className={styles.stageElapsed}>
-							{formatElapsed(elapsed)}
-						</span>
-					)}
+					<StageElapsed stage={stage} />
 				</span>
 			</div>
 			{stage.status === 'running' && stage.total > 0 && (
@@ -159,7 +176,7 @@ function StageRow({ stage, now }: { stage: PreparationStage; now: number }) {
 			{spend ? <p className={styles.stageSpend}>{spend}</p> : null}
 		</li>
 	)
-}
+})
 
 /** 停止原因文案：crash / user 各自一句实话；failed 走错误正文。 */
 export function preparationNotice(
@@ -174,18 +191,10 @@ export function preparationNotice(
 export function PreparationPanel({ compact = false }: { compact?: boolean }) {
 	const { snapshot } = useWorkProduction()
 	const { preparation } = snapshot
-	const [, setTick] = useState(0)
 	const running = preparation?.status === 'running'
-	// 进行中的阶段每秒刷新一次已用时间；不动的时候不空转渲染。
-	useEffect(() => {
-		if (!running) return
-		const timer = window.setInterval(() => setTick((n) => n + 1), 1000)
-		return () => window.clearInterval(timer)
-	}, [running])
 	if (!preparation) return null
 	if (preparation.status === 'done' && !totalSpend(preparation.stages))
 		return null
-	const now = Date.now()
 	const notice = preparationNotice(preparation)
 	const failure =
 		preparation.status === 'failed' && preparation.error
@@ -305,7 +314,7 @@ export function PreparationPanel({ compact = false }: { compact?: boolean }) {
 			{preparation.stages.length > 0 && (
 				<ol className={styles.stages}>
 					{preparation.stages.map((stage) => (
-						<StageRow key={stage.id} stage={stage} now={now} />
+						<StageRow key={stage.id} stage={stage} />
 					))}
 				</ol>
 			)}

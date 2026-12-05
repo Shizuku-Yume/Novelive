@@ -23,6 +23,7 @@ import {
 } from './config'
 import type { CommandInput, CreatorFrame, EventEnvelope } from './contract'
 import { validatedEvent } from './contract/events'
+import { validatedStyleLibraryEvent } from './contract/style-library'
 import {
 	publishBibleChanged,
 	publishChapterChanged,
@@ -34,6 +35,7 @@ import type { ProductionStage } from './project/production'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
 import { registerModelCommands } from './runtime-models'
+import { registerStyleLibraryCommands } from './style-library/commands'
 import { existing } from './synthesis/patch'
 import {
 	assetUsage,
@@ -484,7 +486,14 @@ export function createCreatorRuntime(
 	// bug and throws here at the publish boundary, visible to the command or
 	// task that produced it, instead of reaching clients unchecked.
 	function publish(envelope: EventEnvelope) {
-		validatedEvent(envelope.event)
+		// 画风库两个事件不进 contract/events.ts 的 validators（common.md 禁止
+		// 编辑该文件）：发布侧校验在这里按 kind 分派，校验强度与其余事件相同。
+		if (
+			envelope.event.type === 'styleLibrary.changed' ||
+			envelope.event.type === 'styleLibrary.progress'
+		)
+			validatedStyleLibraryEvent(envelope.event)
+		else validatedEvent(envelope.event)
 		envelope.seq = ++eventSeq
 		events.append(envelope)
 		sendEvent?.({ type: 'event', generation, envelope })
@@ -984,6 +993,13 @@ export function createCreatorRuntime(
 	registry.register('config.migrateLegacyProviders', () =>
 		config.migrateLegacyProviders(),
 	)
+	registerStyleLibraryCommands(registry, {
+		dataDir,
+		config,
+		publish,
+		trashItems: options.trashItems,
+		strictReplayOptions,
+	})
 
 	async function importSource(
 		payload: CommandInput<'import.file'>,

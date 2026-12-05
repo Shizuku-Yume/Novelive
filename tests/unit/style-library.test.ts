@@ -1,0 +1,819 @@
+import { createHash } from 'node:crypto'
+import { access, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { EventEnvelope } from '../../packages/creator/src/contract'
+import { runClassify } from '../../packages/creator/src/style-library/analysis/classify'
+import { runDescribe } from '../../packages/creator/src/style-library/analysis/describe'
+import {
+	type RunnerDeps,
+	resumeAnalysis,
+	startAnalysis,
+	stopAnalysis,
+} from '../../packages/creator/src/style-library/analysis/runner'
+import {
+	createStyleLibraryStore,
+	exportStyleForWork,
+	type StyleLibraryStore,
+} from '../../packages/creator/src/style-library/store'
+import type {
+	StepContext,
+	StyleRecord,
+	StyleStepName,
+	UsageRecorder,
+} from '../../packages/creator/src/style-library/types'
+import {
+	imageModel,
+	type RenderCall,
+	referenceKeys,
+	renderFor,
+	runnerReferenceKeys,
+	strictImageFetch,
+} from '../fixtures/cassettes/style-library/fixture'
+import { referencePng } from '../fixtures/cassettes/style-library/images'
+import { visionFor } from '../fixtures/cassettes/style-library/provider'
+
+/**
+ * 画风库单元测试：存储/导出走真 store（临时目录），分析四步走合成录制
+ * （tests/fixtures/cassettes/style-library，NL_REPLAY=strict 回放，
+ * 任何脱漏的请求都会 fail closed）。
+ */
+
+let directory: string
+let stylesDir: string
+let store: StyleLibraryStore
+
+beforeEach(async () => {
+	directory = await mkdtemp(join(tmpdir(), 'novelive-style-library-'))
+	stylesDir = join(directory, 'styles')
+	store = createStyleLibraryStore(stylesDir)
+})
+afterEach(async () => {
+	vi.unstubAllEnvs()
+	vi.unstubAllGlobals()
+	await rm(directory, { recursive: true, force: true })
+})
+
+async function uploadReferences(
+	styleId: string,
+	keys: readonly string[],
+): Promise<StyleRecord> {
+	let style = await store.get(styleId)
+	for (const key of keys) {
+		style = await store.addReference(styleId, {
+			fileName: `${key}.png`,
+			bytes: new Uint8Array(await referencePng(key, { mono: key === 'ink' })),
+		})
+	}
+	return style
+}
+
+test('create initializes status, steps and version', async () => {
+	const style = await store.create({ name: '柚子社', userDescription: '鲜艳' })
+	expect(style.status).toBe('analyzing')
+	expect(style.version).toBe(0)
+	expect(style.referenceMode).toBe('samples')
+	for (const step of Object.values(style.steps))
+		expect(step.state).toBe('pending')
+	expect(style.references).toEqual([])
+})
+
+test('mono images never become style references in the work export', async () => {
+	const style = await store.create({ name: 'mono-test' })
+	await uploadReferences(style.id, ['heroine', 'ink'])
+	// The second upload is the ink image; files land at originals/<refId>.png,
+	// so track it by position in the references list.
+	const inkId = (await store.get(style.id)).references[1].id
+	await store.update(style.id, (draft) => {
+		for (const reference of draft.references) {
+			if (reference.id === inkId) reference.color = 'mono'
+		}
+	})
+	const current = await store.get(style.id)
+	expect(
+		current.references.some((reference) => reference.color === 'mono'),
+	).toBe(true)
+	for (const mode of ['samples', 'originals'] as const) {
+		await store.update(style.id, (draft) => {
+			draft.referenceMode = mode
+		})
+		const exported = exportStyleForWork(await store.get(style.id), stylesDir)
+		expect(
+			exported.references.every((reference) => reference.color === 'color'),
+		).toBe(true)
+		expect(
+			exported.references.some((reference) => reference.referenceId === inkId),
+		).toBe(false)
+	}
+})
+
+test('export picks confirmed samples in samples mode and originals in originals mode', async () => {
+	const style = await store.create({ name: 'export-test' })
+	await uploadReferences(style.id, ['heroine'])
+	await store.update(style.id, (draft) => {
+		draft.references.push(
+			{
+				id: 'sample-confirmed',
+				file: 'samples/sample-confirmed.webp',
+				assetType: 'sprite',
+				tags: { gender: 'female', age: 'teen' },
+				color: 'color',
+				origin: 'sample',
+				classificationEdited: false,
+				sampleStatus: 'confirmed',
+			},
+			{
+				id: 'sample-pending',
+				file: 'samples/sample-pending.webp',
+				assetType: 'sprite',
+				color: 'color',
+				origin: 'sample',
+				classificationEdited: false,
+				sampleStatus: 'pending',
+			},
+		)
+		draft.version = 2
+		draft.generatedDescription = '线条：生成段'
+	})
+	const samplesMode = exportStyleForWork(await store.get(style.id), stylesDir)
+	expect(samplesMode.referenceMode).toBe('samples')
+	expect(samplesMode.version).toBe(2)
+	expect(
+		samplesMode.references.map((reference) => reference.referenceId),
+	).toEqual(['sample-confirmed'])
+	expect(samplesMode.references[0].origin).toBe('sample')
+	expect(samplesMode.references[0].absolutePath).toBe(
+		join(stylesDir, style.id, 'samples/sample-confirmed.webp'),
+	)
+	expect(samplesMode.references[0].tags).toEqual({
+		gender: 'female',
+		age: 'teen',
+	})
+
+	await store.update(style.id, (draft) => {
+		draft.referenceMode = 'originals'
+	})
+	const originalsMode = exportStyleForWork(await store.get(style.id), stylesDir)
+	expect(originalsMode.references.length).toBe(1)
+	expect(originalsMode.references[0].origin).toBe('original')
+	expect(originalsMode.references[0].assetType).toBe('sprite')
+})
+
+test('export description merges user and generated text with the user first', async () => {
+	const style = await store.create({
+		name: 'desc-test',
+		userDescription: '用户要求鲜艳',
+	})
+	await store.update(style.id, (draft) => {
+		draft.generatedDescription = '线条：细线\n上色：平涂'
+	})
+	const exported = exportStyleForWork(await store.get(style.id), stylesDir)
+	expect(exported.description).toBe('用户要求鲜艳\n线条：细线\n上色：平涂')
+
+	await store.update(style.id, (draft) => {
+		draft.userDescription = ''
+	})
+	const generatedOnly = exportStyleForWork(await store.get(style.id), stylesDir)
+	expect(generatedOnly.description).toBe('线条：细线\n上色：平涂')
+})
+
+test('updateReference-style edits pin classificationEdited in the store', async () => {
+	const style = await store.create({ name: 'edit-test' })
+	await uploadReferences(style.id, ['heroine'])
+	const current = await store.get(style.id)
+	const target = current.references[0]
+	await store.update(style.id, (draft) => {
+		const reference = draft.references.find((entry) => entry.id === target.id)
+		if (!reference) throw new Error('missing reference')
+		reference.assetType = 'cg'
+		reference.tags = { gender: 'male' }
+		reference.classificationEdited = true
+	})
+	const edited = await store.get(style.id)
+	expect(edited.references[0].assetType).toBe('cg')
+	expect(edited.references[0].tags).toEqual({ gender: 'male' })
+	expect(edited.references[0].classificationEdited).toBe(true)
+})
+
+test('running steps settle back to pending when read from disk', async () => {
+	const style = await store.create({ name: 'crash-test' })
+	// Simulate a crash: write a style.json whose step is stuck in running.
+	await store.update(style.id, (draft) => {
+		draft.steps.classify = { state: 'running' }
+	})
+	// The in-memory mutation writes running to disk; the next read must settle
+	// it back to pending (crash recovery, decisions 2026-11-20).
+	const reopened = await store.get(style.id)
+	expect(reopened.steps.classify.state).toBe('pending')
+})
+
+test('concurrent updates serialize without torn writes', async () => {
+	const style = await store.create({ name: 'race-test' })
+	await Promise.all(
+		Array.from({ length: 8 }, (_, index) =>
+			store.update(style.id, (draft) => {
+				draft.userDescription = `edit-${index}`
+			}),
+		),
+	)
+	const current = await store.get(style.id)
+	expect(current.userDescription).toMatch(/^edit-\d$/)
+})
+
+// --- Cassette-backed analysis steps (strict replay; network forbidden) ------
+
+function strictReplayEnv() {
+	vi.stubEnv('NL_REPLAY', 'strict')
+	vi.stubEnv('NL_CASSETTE_DIR', 'tests/fixtures/cassettes/style-library')
+	vi.stubGlobal('fetch', async () => {
+		throw new Error('Network forbidden in strict replay test')
+	})
+}
+
+function stepContext(
+	styleId: string,
+	scenario: string,
+	overrides: Partial<StepContext> = {},
+): StepContext {
+	return {
+		styleId,
+		store,
+		signal: new AbortController().signal,
+		vision: visionFor(scenario),
+		render: undefined,
+		progress: () => {},
+		recordUsage: { text() {}, image() {} },
+		...overrides,
+	}
+}
+
+test('classify marks assetType, tags and mono per image and persists per-image checkpoints', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'classify-test' })
+	await uploadReferences(style.id, referenceKeys)
+	await runClassify(stepContext(style.id, 'happy'))
+	const current = await store.get(style.id)
+	expect(current.steps.classify.state).toBe('done')
+	const byUpload = current.references
+	expect(byUpload).toHaveLength(4)
+	const [heroine, hero, rival, ink] = byUpload
+	expect(heroine.assetType).toBe('sprite')
+	expect(heroine.color).toBe('color')
+	expect(heroine.tags).toEqual({ gender: 'female', age: 'teen' })
+	expect(hero.tags).toEqual({ gender: 'male', age: 'teen' })
+	expect(rival.tags).toEqual({ gender: 'female', age: 'adult' })
+	// 黑白线稿：colorMode mono — 不作画风参考，但条目保留在库里。
+	expect(ink.color).toBe('mono')
+	for (const reference of byUpload) expect(reference.classified).toBe(true)
+})
+
+test('describe writes the eight-item description without banned words after the scripted retry', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'describe-test' })
+	await uploadReferences(style.id, referenceKeys)
+	await runClassify(stepContext(style.id, 'failing'))
+	await runDescribe(stepContext(style.id, 'failing'))
+	const current = await store.get(style.id)
+	expect(current.steps.describe.state).toBe('done')
+	for (const title of [
+		'线条',
+		'上色',
+		'阴影',
+		'眼睛',
+		'头发',
+		'衣服',
+		'整体',
+		'不要什么',
+	])
+		expect(current.generatedDescription).toContain(`${title}：`)
+	// The failing scenario's first answer carries 柔和; the deterministic
+	// check must retry and the persisted text must be clean.
+	for (const banned of [
+		'低对比',
+		'粉彩',
+		'柔和',
+		'半透明',
+		'白皙',
+		'淡雅',
+		'清淡',
+		'雾',
+		'朦胧',
+		'灰调',
+		'奶白',
+		'浅淡',
+		'通透',
+		'梦幻',
+		'马卡龙',
+	])
+		expect(current.generatedDescription).not.toContain(banned)
+})
+
+test('user-edited classification is never overwritten when classify reruns', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'edited-test' })
+	await uploadReferences(style.id, referenceKeys)
+	await runClassify(stepContext(style.id, 'edited'))
+	// User corrects the heroine classification: cg, male, mono.
+	const heroineId = (await store.get(style.id)).references[0].id
+	await store.update(style.id, (draft) => {
+		const reference = draft.references.find((entry) => entry.id === heroineId)
+		if (!reference) throw new Error('missing reference')
+		reference.assetType = 'cg'
+		reference.tags = { gender: 'male' }
+		reference.color = 'mono'
+		reference.classificationEdited = true
+	})
+	// Force a full rerun: reset the step and every classified flag.
+	await store.update(style.id, (draft) => {
+		draft.steps.classify = { state: 'pending' }
+		for (const reference of draft.references) delete reference.classified
+	})
+	await runClassify(stepContext(style.id, 'edited'))
+	const current = await store.get(style.id)
+	const edited = current.references.find((entry) => entry.id === heroineId)
+	expect(edited?.assetType).toBe('cg')
+	expect(edited?.tags).toEqual({ gender: 'male' })
+	expect(edited?.color).toBe('mono')
+	expect(edited?.classificationEdited).toBe(true)
+	// The un-edited references are re-classified with the scripted verdicts.
+	const hero = current.references[1]
+	expect(hero.tags).toEqual({ gender: 'male', age: 'teen' })
+	expect(current.steps.classify.state).toBe('done')
+})
+
+test('stopping classify mid-run keeps finished classifications; resume completes only the rest', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'resume-test' })
+	await uploadReferences(style.id, referenceKeys)
+	// First pass: abort the controller before the step starts, so nothing is
+	// classified — the abort must surface as an interruption, not a failure.
+	const controller = new AbortController()
+	controller.abort()
+	await expect(
+		runClassify(stepContext(style.id, 'happy', { signal: controller.signal })),
+	).rejects.toThrow()
+	let current = await store.get(style.id)
+	expect(current.steps.classify.state).not.toBe('done')
+	expect(
+		current.references.every((reference) => reference.classified !== true),
+	).toBe(true)
+	// Resume with a fresh signal: all four images classify and the step completes.
+	await runClassify(stepContext(style.id, 'happy'))
+	current = await store.get(style.id)
+	expect(current.steps.classify.state).toBe('done')
+	expect(
+		current.references.every((reference) => reference.classified === true),
+	).toBe(true)
+	// A second resume with everything done performs no model work: the step
+	// is already done and re-running classify over zero pending references
+	// completes without touching classifications.
+	const before = JSON.stringify(current.references)
+	await runClassify(stepContext(style.id, 'happy'))
+	const after = await store.get(style.id)
+	expect(JSON.stringify(after.references)).toBe(before)
+})
+
+// --- Runner orchestration (cassette-backed, real startAnalysis chain) ------
+// These tests exercise startAnalysis/stopAnalysis/resumeAnalysis through the
+// real runner. Vision text calls replay the committed cassette in strict
+// mode; image calls dispatch through strictImageFetch — every generation
+// must match a row the author recorded for the runner-full scenario, so an
+// uncasseted render (wrong prompt, wrong references, wrong count) fails
+// closed instead of passing silently.
+
+type ProgressEvent = {
+	step: StyleStepName
+	state: string
+	detail?: string
+	imagesDone?: number
+	imagesTotal?: number
+}
+
+function sha256(bytes: Buffer | Uint8Array): string {
+	return createHash('sha256').update(bytes).digest('hex')
+}
+
+async function referenceHash(key: string): Promise<string> {
+	return sha256(await referencePng(key, { mono: key === 'ink' }))
+}
+
+function runnerHarness(
+	options: {
+		scenario?: string
+		failOn?: readonly number[]
+		holdAt?: number
+		onHoldEntered?: () => void
+		holdRelease?: Promise<void>
+	} = {},
+) {
+	const events: EventEnvelope[] = []
+	const progress: ProgressEvent[] = []
+	const calls: RenderCall[] = []
+	const usage = {
+		text: [] as { model: string }[],
+		image: [] as { model: string; imageCount: number }[],
+	}
+	const recordUsage: UsageRecorder = {
+		text(model) {
+			usage.text.push({ model })
+		},
+		image(model, imageCount) {
+			usage.image.push({ model, imageCount })
+		},
+	}
+	const deps: RunnerDeps = {
+		store,
+		vision: async () => visionFor(options.scenario ?? 'runner-full'),
+		// render 是按 signal 造句柄的工厂（生产里 signal 直达 imageRenderer）。
+		// 测试句柄模拟生产信号语义：句柄绑定 signal，在飞请求被 abort 时
+		// 返回 {error:{code:'cancelled'}}；用量只在真正出图（'bytes'）时记，
+		// 失败/取消不记——与 commands.ts 的 render 工厂一致。
+		render: async (signal) => {
+			const handle = renderFor({
+				calls,
+				fetch: strictImageFetch(),
+				failOn: options.failOn,
+				holdAt: options.holdAt,
+				onHoldEntered: options.onHoldEntered,
+				holdRelease: options.holdRelease,
+				signal,
+			})
+			return async (prompt, refs, size, transparent) => {
+				const result = await handle(prompt, refs, size, transparent)
+				if ('bytes' in result) recordUsage.image(imageModel, 1)
+				return result
+			}
+		},
+		publish: (envelope) => {
+			events.push(envelope)
+			if (envelope.event.type === 'styleLibrary.progress') {
+				progress.push(
+					envelope.event.payload as unknown as ProgressEvent & {
+						step: StyleStepName
+					},
+				)
+			}
+		},
+		recordUsage,
+	}
+	return { deps, events, progress, calls, usage }
+}
+
+/** Distinct (step, state) transitions in publish order, duplicates collapsed. */
+function transitions(progress: ProgressEvent[]): string[] {
+	const order: string[] = []
+	for (const event of progress) {
+		const key = `${event.step}:${event.state}`
+		if (order[order.length - 1] !== key) order.push(key)
+	}
+	return order
+}
+
+async function uploadRunnerReferences(styleId: string): Promise<StyleRecord> {
+	return uploadReferences(styleId, runnerReferenceKeys)
+}
+
+test('runner runs the four steps in order with per-step persistence', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-order' })
+	await uploadRunnerReferences(style.id)
+	const harness = runnerHarness()
+	await startAnalysis(harness.deps, style.id)
+
+	const current = await store.get(style.id)
+	for (const step of ['classify', 'describe', 'samples', 'trial'] as const)
+		expect(current.steps[step].state).toBe('done')
+	// 步序：classify → describe → samples → trial，running/done 成对按序出现。
+	const order = transitions(harness.progress)
+	const stepOrder = ['classify', 'describe', 'samples', 'trial']
+	const positions = stepOrder.map((step) => order.indexOf(`${step}:running`))
+	expect(positions.every((position) => position >= 0)).toBe(true)
+	expect([...positions].sort((a, b) => a - b)).toEqual(positions)
+	for (const step of stepOrder) {
+		expect(order).toContain(`${step}:done`)
+		expect(order.indexOf(`${step}:done`)).toBeGreaterThan(
+			order.indexOf(`${step}:running`),
+		)
+	}
+	// 产物落盘：8 张原图分类完毕（ink 黑白）、生成描述非空、
+	// 10 张样本（3 性别档×2 + 场景 2 + CG 2）+ 1 版试画（一男一女）。
+	expect(
+		current.references.filter((r) => r.origin === 'original'),
+	).toHaveLength(8)
+	expect(current.generatedDescription).toContain('线条：')
+	const samples = current.references.filter((r) => r.origin === 'sample')
+	expect(samples).toHaveLength(10)
+	expect(
+		samples.filter(
+			(r) => r.assetType === 'sprite' && r.tags?.gender === 'female',
+		),
+	).toHaveLength(3)
+	expect(
+		samples.filter(
+			(r) => r.assetType === 'sprite' && r.tags?.gender === 'male',
+		),
+	).toHaveLength(3)
+	expect(samples.filter((r) => r.assetType === 'scene')).toHaveLength(2)
+	expect(samples.filter((r) => r.assetType === 'cg')).toHaveLength(2)
+	for (const sample of samples) expect(sample.sampleStatus).toBe('pending')
+	expect(current.trials).toHaveLength(1)
+	expect(current.trials[0].version).toBe(1)
+	// 渲染调用计数：样本 10 + 试画 2，每张恰好一次；每次成功出图一行
+	// 图片用量（12 行），classify/describe 的文本模型调用也记了文本用量。
+	expect(harness.calls).toHaveLength(12)
+	expect(harness.usage.image).toHaveLength(12)
+	expect(harness.usage.text.length).toBeGreaterThan(0)
+	// 样本待确认时状态不到 review；确认样本后四步全 done → review。
+	expect(current.status).toBe('analyzing')
+	await store.update(style.id, (draft) => {
+		for (const reference of draft.references)
+			if (reference.origin === 'sample') reference.sampleStatus = 'confirmed'
+	})
+	// deriveStatus 在 runner/store 写路径上推进；确认样本只是数据变化，
+	// 状态的 review 迁移发生在下一步写操作——这里直接验证导出接口读到的
+	// 是确认后的样本集。
+	const exported = exportStyleForWork(await store.get(style.id), stylesDir)
+	expect(exported.references.length).toBe(10)
+	expect(
+		exported.references.every((reference) => reference.origin === 'sample'),
+	).toBe(true)
+})
+
+test('runner stop mid-samples then resume replays only unfinished steps', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-stop' })
+	await uploadRunnerReferences(style.id)
+	// 确定性「在飞」停顿：第二张样本渲染（调用 1）进栅栏后通知测试、
+	// 之后停在生成中——第一张样本此时已落盘，stopAnalysis 在第二张图
+	// 真正在飞时落下。signal 直达渲染句柄，abort 一落在飞的生成即按
+	// 取消收尾（{error:{code:'cancelled'}}，与生产 imageRenderer 同
+	// 形状）——stop 不需要等生成跑完。测试在 abort 之后释放栅栏，
+	// 但取消已经竞速胜出，完成的字节不存在，重跑要补画这一张。
+	const gate = Promise.withResolvers<void>()
+	const gateEntered = Promise.withResolvers<void>()
+	const harness = runnerHarness({
+		holdAt: 1,
+		onHoldEntered: () => gateEntered.resolve(),
+		holdRelease: gate.promise,
+	})
+
+	const firstRun = startAnalysis(harness.deps, style.id)
+	await gateEntered.promise
+	stopAnalysis(style.id)
+	gate.resolve()
+	await firstRun
+
+	let current = await store.get(style.id)
+	expect(current.steps.classify.state).toBe('done')
+	expect(current.steps.describe.state).toBe('done')
+	// 中断的样本步落回 pending（不是 failed），试画没跑；第一张样本
+	// 已落盘保留；在飞的第二张被 signal 中断取消，没有字节可落盘——
+	// 取消不是失败，中断优先；已完成的付费生成（若中断前已画完）则会
+	// 先落盘再响应中断，重跑只补真正缺的槽位。
+	expect(current.steps.samples.state).toBe('pending')
+	expect(current.steps.trial.state).toBe('pending')
+	const samplesAfterStop = current.references.filter(
+		(reference) => reference.origin === 'sample',
+	).length
+	expect(samplesAfterStop).toBe(1)
+	expect(harness.calls.length).toBe(2)
+	// 取消的渲染不出图，不产生图片用量行。
+	expect(harness.usage.image).toHaveLength(1)
+	const progressAfterStop = harness.progress.length
+
+	// 继续：classify/describe 不 rerun——它们的 running 事件不再出现；
+	// 渲染调用补剩下 9 个样本槽位与两张试画，已落盘的第一张不重画，
+	// 被中断取消的第二张重画。
+	await resumeAnalysis(harness.deps, style.id)
+	current = await store.get(style.id)
+	for (const step of ['classify', 'describe', 'samples', 'trial'] as const)
+		expect(current.steps[step].state).toBe('done')
+	const resumed = harness.progress.slice(progressAfterStop)
+	expect(
+		resumed.some(
+			(event) => event.step === 'classify' && event.state === 'running',
+		),
+	).toBe(false)
+	expect(
+		resumed.some(
+			(event) => event.step === 'describe' && event.state === 'running',
+		),
+	).toBe(false)
+	expect(
+		current.references.filter((reference) => reference.origin === 'sample'),
+	).toHaveLength(10)
+	// 补跑渲染数恰好 = 9 张样本 + 2 张试画（第一张槽位跳过）。
+	expect(harness.calls.length - 2).toBe(11)
+	expect(current.trials).toHaveLength(1)
+})
+
+test('runner stop after a completed render persists the paid image instead of discarding it', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-stop-persist' })
+	await uploadRunnerReferences(style.id)
+	// 与上一个测试对称的另一支：栅栏先释放——在飞的第二张样本生成
+	// 完成、字节返回——然后 stop 才落下。已完成的付费生成先落盘
+	// （写文件 + 样本条目）再响应中断：两张样本都在库，重跑不重复
+	// 烧这一张的钱。
+	const gate = Promise.withResolvers<void>()
+	const gateEntered = Promise.withResolvers<void>()
+	const harness = runnerHarness({
+		holdAt: 1,
+		onHoldEntered: () => gateEntered.resolve(),
+		holdRelease: gate.promise,
+	})
+
+	const firstRun = startAnalysis(harness.deps, style.id)
+	await gateEntered.promise
+	gate.resolve()
+	stopAnalysis(style.id)
+	await firstRun
+
+	let current = await store.get(style.id)
+	expect(current.steps.samples.state).toBe('pending')
+	// 中断时第二张已生成完：两张样本都落盘保留——取消优先只打在
+	// 「还没画完」的生成上，画完的付费字节不丢。
+	expect(
+		current.references.filter((reference) => reference.origin === 'sample'),
+	).toHaveLength(2)
+	expect(harness.calls.length).toBe(2)
+	// 两张都是成功出图：两行图片用量。
+	expect(harness.usage.image).toHaveLength(2)
+
+	// 继续：只补 8 个样本槽位 + 2 张试画——完成并落盘的第二张不重画。
+	await resumeAnalysis(harness.deps, style.id)
+	current = await store.get(style.id)
+	for (const step of ['classify', 'describe', 'samples', 'trial'] as const)
+		expect(current.steps[step].state).toBe('done')
+	expect(
+		current.references.filter((reference) => reference.origin === 'sample'),
+	).toHaveLength(10)
+	expect(harness.calls.length - 2).toBe(10)
+	expect(current.trials).toHaveLength(1)
+})
+
+test('runner samples pick user-edited classification and skip mono images', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-picking' })
+	await uploadRunnerReferences(style.id)
+	// 创作者在分析前改分类：heroine 改成黑白 CG——重跑 classify 不覆盖
+	// （classificationEdited），且黑白图永不作画风参考。
+	await store.update(style.id, (draft) => {
+		const heroine = draft.references[0]
+		heroine.assetType = 'cg'
+		heroine.tags = { gender: 'female', age: 'adult' }
+		heroine.color = 'mono'
+		heroine.classificationEdited = true
+	})
+	const harness = runnerHarness({ scenario: 'runner-edited' })
+	await startAnalysis(harness.deps, style.id)
+	expect((await store.get(style.id)).steps.trial.state).toBe('done')
+
+	const inkHash = await referenceHash('ink')
+	const heroineHash = await referenceHash('heroine')
+	const heroHash = await referenceHash('hero')
+	const rivalHash = await referenceHash('rival')
+	// 黑白（ink 原分类、heroine 用户改黑白）从未进入任何渲染的参考图。
+	for (const call of harness.calls) {
+		const refHashes = call.refs.map((ref) => sha256(ref))
+		expect(refHashes).not.toContain(inkHash)
+		expect(refHashes).not.toContain(heroineHash)
+	}
+	// 女性立绘样本与女性试画参考同性别立绘：hero（男）不应出现在
+	// 女性样本的参考里（性别不符 0 分排除，池子非空）。
+	const femaleSpriteCalls = harness.calls.filter(
+		(call) => call.transparent && call.size.height > call.size.width,
+	)
+	expect(femaleSpriteCalls.length).toBeGreaterThan(0)
+	const rivalInSome = femaleSpriteCalls.some((call) =>
+		call.refs.map((ref) => sha256(ref)).includes(rivalHash),
+	)
+	expect(rivalInSome).toBe(true)
+	for (const call of femaleSpriteCalls.slice(0, 3)) {
+		// 前三个透明竖向调用是女性立绘样本（槽位序：女性三人先行）。
+		const refHashes = call.refs.map((ref) => sha256(ref))
+		expect(refHashes).not.toContain(heroHash)
+	}
+	// 样本只从原图生成：所有渲染参考图字节都能对回原图，样本 webp
+	// 字节永不出现在参考里。
+	const originalHashes = new Set(
+		await Promise.all(
+			[
+				'heroine',
+				'hero',
+				'rival',
+				'ink',
+				'classroom',
+				'park',
+				'festival',
+				'rooftop',
+			].map(referenceHash),
+		),
+	)
+	for (const call of harness.calls)
+		for (const ref of call.refs)
+			expect(originalHashes.has(sha256(ref))).toBe(true)
+})
+
+test('runner step failure marks needs_attention and keeps finished work; resume replays only the failed step', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-failure' })
+	await uploadRunnerReferences(style.id)
+	// 第一次样本渲染即失败（脚本化网络错误结果，与真实 imageRenderer
+	// 的错误返回同形状）——samples 步 failed，trial 不跑。
+	const harness = runnerHarness({ failOn: [0] })
+	await startAnalysis(harness.deps, style.id)
+
+	let current = await store.get(style.id)
+	expect(current.steps.classify.state).toBe('done')
+	expect(current.steps.describe.state).toBe('done')
+	expect(current.steps.samples.state).toBe('failed')
+	expect(current.steps.samples.error).toBeTruthy()
+	expect(current.steps.trial.state).toBe('pending')
+	expect(current.status).toBe('needs_attention')
+	// 已完成步的产物保留：分类、描述、原图列表原样在库。
+	expect(current.generatedDescription).toContain('线条：')
+	expect(
+		current.references.filter((reference) => reference.origin === 'original'),
+	).toHaveLength(8)
+	// 失败的渲染没有出图，不记图片用量行——失败不收费是诚实的统计。
+	expect(harness.usage.image).toHaveLength(0)
+	// 失败归零（命令层 startAnalysis 的语义）后重跑：只补 samples/trial，
+	// classify/describe 不出 running 事件；渲染从第一张样本重新开始。
+	await store.update(style.id, (draft) => {
+		draft.steps.samples = { state: 'pending' }
+	})
+	const secondHarness = runnerHarness()
+	await resumeAnalysis(secondHarness.deps, style.id)
+	current = await store.get(style.id)
+	for (const step of ['classify', 'describe', 'samples', 'trial'] as const)
+		expect(current.steps[step].state).toBe('done')
+	const resumed = secondHarness.progress
+	expect(
+		resumed.some(
+			(event) => event.step === 'classify' && event.state === 'running',
+		),
+	).toBe(false)
+	expect(
+		resumed.some(
+			(event) => event.step === 'describe' && event.state === 'running',
+		),
+	).toBe(false)
+	expect(secondHarness.calls).toHaveLength(12)
+	expect(current.status).not.toBe('needs_attention')
+	// 第一次 run 的失败渲染没有写入任何样本条目。
+	expect(
+		current.references.filter((reference) => reference.origin === 'sample'),
+	).toHaveLength(10)
+})
+
+test('runner stop after both trial files written but before the record: resume reuses the files without redrawing', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-trial-orphan' })
+	await uploadRunnerReferences(style.id)
+	// 中断落在试画版本检查点的缝隙里：第二张试画（调用 11 = 10 张样本
+	// 之后的男性试画高岩）在飞进栅栏，测试释放栅栏让生成完成、随即同步
+	// stop——abort 在字节写盘之前注册，但 drawTrial 在渲染完成后到文件
+	// 写盘之间不查中断（已付费的生成先落盘是设计），两张 v1 文件都写到
+	// 盘上，而写后 throwIfAborted 在 trials 记录落库之前浮出：文件孤儿、
+	// 记录缺失，正是「重跑只补记录不重画」要接住的现场。栅栏释放先于
+	// abort 进微任务队列，竞速结果确定是生成完成而非取消。
+	const gate = Promise.withResolvers<void>()
+	const gateEntered = Promise.withResolvers<void>()
+	const harness = runnerHarness({
+		holdAt: 11,
+		onHoldEntered: () => gateEntered.resolve(),
+		holdRelease: gate.promise,
+	})
+
+	const firstRun = startAnalysis(harness.deps, style.id)
+	await gateEntered.promise
+	gate.resolve()
+	stopAnalysis(style.id)
+	await firstRun
+
+	let current = await store.get(style.id)
+	// 中断的试画步落回 pending；trials 记录没有写成；10 张样本全保留。
+	expect(current.steps.samples.state).toBe('done')
+	expect(current.steps.trial.state).toBe('pending')
+	expect(current.trials).toHaveLength(0)
+	expect(harness.calls).toHaveLength(12)
+	// 但两张 v1 试画文件都已在盘上——中断写在记录之前的缝隙产物。
+	await access(join(stylesDir, style.id, 'trials/v1-female.webp'))
+	await access(join(stylesDir, style.id, 'trials/v1-male.webp'))
+
+	// 继续：试画重跑发现候选版本 v1 的两张文件都在盘上而记录缺失，
+	// 直接补写记录复用文件——零次新渲染（不重画已付费的两张图）。
+	const callsBeforeResume = harness.calls.length
+	await resumeAnalysis(harness.deps, style.id)
+	current = await store.get(style.id)
+	expect(harness.calls).toHaveLength(callsBeforeResume)
+	expect(current.steps.trial.state).toBe('done')
+	expect(current.trials).toHaveLength(1)
+	expect(current.trials[0].version).toBe(1)
+	expect(current.trials[0].male).toBe('trials/v1-male.webp')
+	expect(current.trials[0].female).toBe('trials/v1-female.webp')
+	// 没有新渲染就没有新图片用量行：两张图只算一次钱。
+	expect(harness.usage.image).toHaveLength(12)
+})

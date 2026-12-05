@@ -4,6 +4,18 @@
 	padding: var(--space-7) var(--space-7) var(--space-8);
 }
 
+/* width="full"：满幅工作台，无居中宽度上限，横向 padding 收窄让工作台贴边布局 */
+.pageFull {
+	max-width: none;
+	padding-right: var(--space-6);
+	padding-left: var(--space-6);
+}
+
+/* compactHeader：64px 单行工作台标题栏，配 width="full" 使用 */
+.pageCompact {
+	padding-top: 0;
+}
+
 .header {
 	display: flex;
 	flex-wrap: wrap;
@@ -32,6 +44,27 @@
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-14);
 	line-height: 1.6;
+}
+
+/* compactHeader：64px 单行工作台标题栏（置于基础规则之后，避免降序特异性） */
+.headerCompact {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	min-height: var(--space-8); /* 64px 工作台标题栏 */
+	margin-bottom: var(--space-4);
+}
+
+.headerCompact .heading {
+	display: flex;
+	flex: 1 1 auto;
+	align-items: center;
+	min-width: 0;
+	gap: var(--space-3);
+}
+
+.headerCompact .title {
+	font-size: var(--text-20);
 }
 
 .actions {

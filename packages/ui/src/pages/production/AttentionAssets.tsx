@@ -108,6 +108,7 @@ function CandidateThumb({
 					<img
 						src={window.novelive.resourceUrl(candidate.cachePath)}
 						alt={name}
+						decoding="async"
 						onError={() => setBroken(true)}
 					/>
 				)}
@@ -288,6 +289,7 @@ export function AttentionAssets() {
 						<img
 							src={window.novelive.resourceUrl(zoomCandidate.cachePath)}
 							alt={t('候选 {{value}}', { value: zoom.index + 1 })}
+							decoding="async"
 						/>
 					</div>
 				) : null}

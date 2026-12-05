@@ -1,0 +1,149 @@
+/* 关系卡：按角色分组，A ↔ B · 关系 行配双方 24px 徽标/字母章 */
+
+.card {
+	display: grid;
+	gap: var(--space-3);
+	padding: var(--space-4) var(--space-5);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-xl);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+	overflow-wrap: anywhere;
+}
+
+.card[data-focused] {
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-focus);
+}
+
+.cardHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.relationPair {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.endpoint {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	min-width: 0;
+}
+
+.monogram {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	flex-shrink: 0;
+	border-radius: var(--radius-md);
+	background: var(--avatar-bg, var(--color-secondary-container));
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-primary);
+	font-size: var(--text-11);
+	font-weight: 700;
+	line-height: 1;
+}
+
+.endpointName {
+	font-size: var(--text-14);
+	font-weight: 700;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pairArrow {
+	flex-shrink: 0;
+	color: var(--color-outline);
+}
+
+.muted {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.cardActions {
+	margin-inline-start: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.conflictBox {
+	margin: 0;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-md);
+	background: var(--white-40);
+	color: var(--color-error);
+	font-size: var(--text-12);
+}
+
+.descriptionLabel {
+	display: block;
+	margin-block-end: var(--space-px-2);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 500;
+	letter-spacing: 0.02em;
+}
+
+.description {
+	font-size: var(--text-14);
+	line-height: 1.75;
+}
+
+.detailText {
+	margin: 0;
+	font-size: var(--text-13);
+	line-height: 1.8;
+	white-space: pre-wrap;
+}
+
+/* 按角色分组的关系列表 */
+.groups {
+	display: grid;
+	gap: var(--space-6);
+}
+
+.group {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.groupHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin: 0;
+	font-size: var(--text-13);
+	font-weight: 600;
+}
+
+.groupName {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.groupCount {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+
+.groupItems {
+	display: grid;
+	gap: var(--space-3);
+}

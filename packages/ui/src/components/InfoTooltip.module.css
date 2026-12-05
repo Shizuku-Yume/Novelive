@@ -43,8 +43,4 @@
 	animation: fade-up var(--dur-fast) var(--ease-out);
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.tipBubble {
-		animation: none;
-	}
-}
+/* reduced-motion 由全局 token collapse 统一覆盖（base.css） */

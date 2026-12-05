@@ -11,7 +11,7 @@ import {
 	Trash2,
 	X,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconButton } from '../../components/Button'
 import { Collapse } from '../../components/Collapse'
 import { ConfirmDialog, Tooltip } from '../../components/Extended'
@@ -26,19 +26,19 @@ import styles from './AgentPanel.module.css'
 import { Composer } from './Composer'
 import {
 	type Activity,
-	MessageParts,
-	MessageStatusLine,
+	MessageBubble,
 	type ProposalActions,
 	ScrollField,
 	StreamingPlaceholder,
 	SummaryDivider,
 } from './MessageView'
+import { productionTickOf } from './proposal-types'
 import {
 	type Attachment,
 	branchPath,
 	type ChatSession,
+	type Entry,
 	headWithin,
-	type Message,
 	type Position,
 	siblingsOf,
 	useAgentChat,
@@ -348,52 +348,134 @@ export function AgentPanel({
 		end.current?.scrollIntoView({ block: 'end' })
 	}, [snapshot])
 
-	const actions: ProposalActions = {
-		chapterTitles: chat.chapterTitles,
-		entryNames: chat.entryNames,
-		volumeTitles: chat.volumeTitles,
-		chapterOrder: chat.chapterOrder,
-		assetInfo: chat.assetInfo,
-		jobs: chat.jobs,
-		productionChapter: (chapterId) =>
-			chat.production?.chapters.find(
+	// actions / preview / 行级重试全部按引用稳定：memo 化的 MessageBubble
+	// 以引用比较它们，任何一块流式 token 到达时引用漂移都会让整列气泡
+	// 白重渲（streaming 性能目标）。会话级瞬时状态经 ref 读取，
+	// 回调本身不参与渲染节奏。
+	const sessionIdRef = useRef<string | undefined>(undefined)
+	sessionIdRef.current = snapshot?.session.sessionId
+	const resolveRef = useRef(chat.resolve)
+	resolveRef.current = chat.resolve
+	// 制作快照查找经 ref 镜像读取：production.snapshot 事件每张都是新对象，
+	// 若把它列进依赖，actions 引用逐快照漂移，整列气泡的 memo 形同虚设。
+	// 依赖章节进度的 redoChapter 卡改为经 productionTick 触发重渲（见下）。
+	const productionRef = useRef(chat.production)
+	productionRef.current = chat.production
+	const productionChapter = useCallback(
+		(chapterId: string) =>
+			productionRef.current?.chapters.find(
 				(chapter) => chapter.chapterId === chapterId,
 			),
-		abortJob: (proposalId) => {
-			if (!snapshot) return Promise.resolve()
+		[],
+	)
+	const abortJob = useCallback(
+		(proposalId: string) => {
+			const sessionId = sessionIdRef.current
+			if (!sessionId) return Promise.resolve()
 			return window.novelive
-				.call('chat.abortJob', {
-					workId,
-					sessionId: snapshot.session.sessionId,
-					proposalId,
-				})
+				.call('chat.abortJob', { workId, sessionId, proposalId })
 				.promise.then(() => undefined)
 		},
-		stopProduction: () =>
+		[workId],
+	)
+	const stopProduction = useCallback(
+		() =>
 			window.novelive
 				.call('production.stop', { workId })
 				.promise.then(() => undefined),
-		resolve: (proposal, decision) => chat.resolve(proposal.id, decision),
-	}
-	const activityOf = (message: Message): Activity =>
-		streaming && message.id === last?.id
-			? 'streaming'
-			: chat.stopped.has(message.id)
-				? 'stopped'
-				: 'idle'
-	const send = (
-		text: string,
-		attachmentIds: string[],
-		parentId: string | null,
-		attachments?: Attachment[],
-	) =>
-		chat.send(
-			text,
-			attachmentIds,
-			parentId,
-			detached || positionStale ? undefined : position,
-			attachments,
-		)
+		[workId],
+	)
+	const resolveProposal = useCallback<ProposalActions['resolve']>(
+		(proposal, decision) => resolveRef.current(proposal.id, decision),
+		[],
+	)
+	const actions: ProposalActions = useMemo(
+		() => ({
+			chapterTitles: chat.chapterTitles,
+			entryNames: chat.entryNames,
+			volumeTitles: chat.volumeTitles,
+			chapterOrder: chat.chapterOrder,
+			assetInfo: chat.assetInfo,
+			jobs: chat.jobs,
+			productionChapter,
+			abortJob,
+			stopProduction,
+			resolve: resolveProposal,
+		}),
+		[
+			chat.chapterTitles,
+			chat.entryNames,
+			chat.volumeTitles,
+			chat.chapterOrder,
+			chat.assetInfo,
+			chat.jobs,
+			productionChapter,
+			abortJob,
+			stopProduction,
+			resolveProposal,
+		],
+	)
+	const previewAttachment = useCallback(
+		(attachment: Attachment) =>
+			setPreview({
+				src: window.novelive.resourceUrl(attachment.cachePath),
+				name: attachment.name,
+			}),
+		[],
+	)
+	// send / retry 走 ref 读最新的 chat 与上下文：chat 每渲染都是新对象，
+	// 直接列依赖会让回调引用逐渲染漂移，memo 化的气泡形同虚设。
+	const chatRef = useRef(chat)
+	chatRef.current = chat
+	const positionRef = useRef(position)
+	positionRef.current = position
+	const detachRef = useRef(detached || positionStale)
+	detachRef.current = detached || positionStale
+	const send = useCallback(
+		(
+			text: string,
+			attachmentIds: string[],
+			parentId: string | null,
+			attachments?: Attachment[],
+		) =>
+			chatRef.current.send(
+				text,
+				attachmentIds,
+				parentId,
+				detachRef.current ? undefined : positionRef.current,
+				attachments,
+			),
+		[],
+	)
+	// 重试＝把父级用户消息原样重发成新分支，与「编辑后重新发送」同一条
+	// 分支逻辑。按行参数化 + ref 读快照：回调引用在流式全程稳定，
+	// memo 化的气泡不用跟着每块 token 重渲。
+	const snapshotRef = useRef(snapshot)
+	snapshotRef.current = snapshot
+	const streamingRef = useRef(streaming)
+	streamingRef.current = streaming
+	const retryEntry = useCallback(
+		(entry: Extract<Entry, { kind: 'message' }>) => {
+			const current = snapshotRef.current
+			if (!current || streamingRef.current || !entry.parentId) return
+			const parent = current.entries.find(
+				(candidate) => candidate.id === entry.parentId,
+			)
+			if (parent?.kind !== 'message') return
+			const parentText = parent.parts
+				.map((part) => (part.type === 'text' ? part.text : ''))
+				.join('')
+			const parentImages = parent.parts.flatMap((part) =>
+				part.type === 'image' ? [part.attachment.id] : [],
+			)
+			guardChat(
+				chatRef.current,
+				send(parentText, parentImages, parent.parentId),
+				t('无法重新发送，请重试'),
+			)
+		},
+		[send],
+	)
 	const contextLabel = detached
 		? null
 		: contextLabelOf(
@@ -549,6 +631,27 @@ export function AgentPanel({
 										headWithin(snapshot, target.id),
 									)
 							}
+							const activity: Activity =
+								streaming && entry.id === last?.id
+									? 'streaming'
+									: chat.stopped.has(entry.id)
+										? 'stopped'
+										: 'idle'
+							const retryable =
+								entry.role === 'assistant' &&
+								(entry.status === 'failed' || entry.status === 'interrupted') &&
+								!streaming &&
+								Boolean(entry.parentId)
+							// redoChapter 卡的进度重渲按行精准化：会话侧已对快照做结构
+							// 相等合并，未变章节行引用不变。只对「有 pending 重做任务」
+							// 的提议现算章节版本号——那一章推进时只有依赖它的行重渲，
+							// 其余行 prop 逐项不变、memo 直接 bail out；没有 pending
+							// 重做的行恒为 0，制作推进完全不惊动它们。
+							const productionTick = productionTickOf(
+								entry.parts,
+								chat.jobs,
+								chat.production,
+							)
 							return (
 								<article
 									key={entry.id}
@@ -575,64 +678,14 @@ export function AgentPanel({
 											}}
 										/>
 									) : (
-										<div className={styles.bubble}>
-											<MessageParts
-												parts={entry.parts}
-												activity={activityOf(entry)}
-												actions={actions}
-												mine={entry.role === 'user'}
-												onPreview={(attachment) =>
-													setPreview({
-														src: window.novelive.resourceUrl(
-															attachment.cachePath,
-														),
-														name: attachment.name,
-													})
-												}
-											/>
-											{entry.role === 'assistant' && entry.status && (
-												<MessageStatusLine
-													status={entry.status}
-													error={entry.error}
-													onRetry={
-														(entry.status === 'failed' ||
-															entry.status === 'interrupted') &&
-														!streaming &&
-														entry.parentId
-															? () => {
-																	// 重试＝把父级用户消息原样重发成新分支，
-																	// 与「编辑后重新发送」同一条分支逻辑。
-																	const parent = snapshot.entries.find(
-																		(candidate) =>
-																			candidate.id === entry.parentId,
-																	)
-																	if (parent?.kind !== 'message') return
-																	const parentText = parent.parts
-																		.map((part) =>
-																			part.type === 'text' ? part.text : '',
-																		)
-																		.join('')
-																	const parentImages = parent.parts.flatMap(
-																		(part) =>
-																			part.type === 'image'
-																				? [part.attachment.id]
-																				: [],
-																	)
-																	guardChat(
-																		chat,
-																		send(
-																			parentText,
-																			parentImages,
-																			parent.parentId,
-																		),
-																		t('无法重新发送，请重试'),
-																	)
-																}
-															: undefined
-													}
-												/>
-											)}
-										</div>
+										<MessageBubble
+											entry={entry}
+											activity={activity}
+											actions={actions}
+											productionTick={productionTick}
+											onPreview={previewAttachment}
+											onRetry={retryable ? retryEntry : undefined}
+										/>
 									)}
 									<div className={styles.messageTools}>
 										{siblings.length > 1 && (

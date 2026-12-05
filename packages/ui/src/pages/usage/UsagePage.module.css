@@ -102,12 +102,20 @@
 	min-height: 0;
 }
 
+/* 柱体静止高度恒为轨道的 100%，占比由 tsx 内联的 --bar-scale 经
+   scaleY 表达：transform 纯合成器插值，key 不变的柱条在数据切换时
+   平滑过渡，零 layout 开销；transform-origin 对齐轴底。
+   原先的 height 过渡与 bar-grow 挂载关键帧均已移除——前者每帧触发
+   整图重排，后者与 transform 过渡写同一属性会互相覆盖。 */
 .barFill {
 	width: 100%;
+	height: 100%;
 	border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 	background: color-mix(in srgb, var(--color-primary) 78%, transparent);
+	transform: scaleY(var(--bar-scale));
+	transform-origin: bottom;
 	transition:
-		height var(--dur-slow) var(--ease-out),
+		transform var(--dur-move) var(--ease-move),
 		background var(--dur-fast) var(--ease-out);
 }
 
@@ -155,12 +163,6 @@
 
 .tipLine {
 	color: var(--color-on-surface-variant);
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.tipCard {
-		animation: none;
-	}
 }
 
 /* ---- 汇总表格 ---- */

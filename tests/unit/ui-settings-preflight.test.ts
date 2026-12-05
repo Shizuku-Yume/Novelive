@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 // 注入最小 DOM（见 fixtures/mini-dom.ts）；必须在任何 React 求值之前。
 import '../fixtures/mini-dom'
 import type {
@@ -292,10 +292,13 @@ describe('useProviders 脏草稿守卫（CFG-6）', () => {
 		if (!cancel) throw new Error('cancel button missing')
 		await act(async () => {
 			;(cancel as HTMLElement).click()
-			// Modal 退出动画 180ms 后才卸载（usePresence）
-			await new Promise((resolvePromise) => setTimeout(resolvePromise, 250))
 		})
-		expect(document.body.querySelector('[role="dialog"]')).toBeFalsy()
+		// Modal 退出动画 180ms 后才卸载（usePresence）：不等墙钟，等结果——
+		// 套件并行压满事件循环时定时器可能晚于任何固定 sleep 触发。
+		await vi.waitFor(
+			() => expect(document.body.querySelector('[role="dialog"]')).toBeFalsy(),
+			{ timeout: 5_000 },
+		)
 		const stillInput = view.host.querySelector('input')
 		expect(stillInput?.value).toBe('改名')
 		await view.unmount()

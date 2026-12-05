@@ -22,11 +22,21 @@ import {
 	Sparkles,
 	Sun,
 } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+	type NavigateFunction,
+	type NavigateOptions,
 	NavLink,
 	Outlet,
+	type To,
 	useLocation,
 	useMatch,
 	useNavigate,
@@ -38,6 +48,7 @@ import { ErrorNotice } from '../components/Feedback'
 import { GradientCover } from '../components/GradientCover'
 import { usePresence } from '../components/Motion'
 import { ScrollArea } from '../components/ScrollArea'
+import { SlidingIndicator } from '../components/SlidingIndicator'
 import type { HumanizedError } from '../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../format/work'
 import { msg, scoped } from '../i18n'
@@ -51,6 +62,16 @@ import markDark from './brand/novelive-mark-dark.svg'
 import { CreatorSlowNotice } from './CreatorSlowNotice'
 import { GlobalProductionQueue } from './GlobalProductionQueue'
 import { type LibraryStore, useLibraryStore } from './library-store'
+import {
+	runNavigationWithViewTransition,
+	shouldHandleNavClick,
+} from './route-transition'
+import {
+	buildShellOutletContext,
+	createSnapshotPublishedStore,
+	publishedCountFromSnapshot,
+	useSnapshotPublishedCount,
+} from './snapshot-store'
 import { useShellNavigation } from './useShellNavigation'
 import { useUnhandledRejectionNotice } from './useUnhandledRejectionNotice'
 import {
@@ -69,6 +90,14 @@ const navigation = [
 	{ to: '/usage', icon: BarChart3, name: msg('用量') },
 	{ to: '/settings', icon: Settings, name: msg('设置') },
 ]
+
+/**
+ * 快照已发布计数的外部存储（NAV-1）：模块级单例而非 AppShell state——
+ * production.snapshot 事件在制作中每秒多次到达，放进 React state 会让
+ * 整个 `<Outlet>` 子树跟着重渲染；订阅经 useSyncExternalStore 精确到
+ * 真正读取计数的侧边栏导航子树（snapshot-store.ts）。
+ */
+const snapshotPublishedStore = createSnapshotPublishedStore()
 const themes: { value: ThemeMode; icon: LucideIcon; name: string }[] = [
 	{ value: 'light', icon: Sun, name: msg('亮色') },
 	{ value: 'dark', icon: Moon, name: msg('暗色') },
@@ -122,6 +151,8 @@ function NavItem({
 }) {
 	// 钩子必须无条件先于一切提前返回：禁用态下不渲染链接，代价是一次无命中匹配。
 	const extraActive = useMatch(activeWhen ?? '/never-match-0000')
+	const vtNavigate = useViewTransitionNavigate()
+	const { pathname, search } = useLocation()
 	if (disabledReason)
 		return (
 			<span
@@ -140,7 +171,19 @@ function NavItem({
 			</span>
 		)
 	return (
-		<NavLink to={to} end={end} className={styles.navLink}>
+		<NavLink
+			to={to}
+			end={end}
+			className={styles.navLink}
+			onClick={(event) => {
+				// 声明式 <HashRouter> 下 react-router 的 viewTransition 选项不接线
+				// （仅数据路由器支持），点击统一改走壳内的 VT 包裹导航；
+				// replace 语义与 RR 一致：已在目标路径上不向历史栈压重复条目。
+				if (!shouldHandleNavClick(event)) return
+				event.preventDefault()
+				vtNavigate(to, { replace: `${pathname}${search}` === to })
+			}}
+		>
 			{({ isActive }) => (
 				<span
 					className={`nl-nav-item ${styles.navBody}`}
@@ -151,6 +194,66 @@ function NavItem({
 				</span>
 			)}
 		</NavLink>
+	)
+}
+
+/**
+ * 壳内统一导航钩子：useNavigate 的 View Transitions 包裹版本。
+ * 声明式 <HashRouter> 下 RR 自带 viewTransition 无效（见 route-transition.ts），
+ * 所有壳内导航——NavLink 点击、编程式 navigate——都经此包裹。
+ */
+function useViewTransitionNavigate(): NavigateFunction {
+	const routerNavigate = useNavigate()
+	return useCallback<NavigateFunction>(
+		((to: To | number, options?: NavigateOptions) => {
+			runNavigationWithViewTransition(() => {
+				if (typeof to === 'number') routerNavigate(to)
+				else routerNavigate(to, options)
+			})
+		}) as NavigateFunction,
+		[routerNavigate],
+	)
+}
+
+/**
+ * 作品导航列表：独立组件，只有它订阅 snapshotPublishedStore——
+ * 高频快照事件的重渲染被隔离在这一小棵子树内，AppShell 本体、
+ * 侧边栏其余部分与 `<Outlet>` 页面子树都不参与（D6 渲染级联治理）。
+ */
+function WorkNavItems({
+	workId,
+	work,
+	worksLoaded,
+}: {
+	workId: string
+	work: LibraryStore['works'][number] | undefined
+	worksLoaded: boolean
+}) {
+	const snapshotCount = useSnapshotPublishedCount(
+		snapshotPublishedStore,
+		workId,
+	)
+	return (
+		<>
+			{workNavigation.map(({ route, icon, name }) => (
+				<NavItem
+					key={route}
+					end
+					to={workRoute(route, workId)}
+					icon={icon}
+					activeWhen={route === 'production' ? '/work/:id/runs' : undefined}
+					disabledReason={workNavDisabledReason(
+						route,
+						work,
+						worksLoaded,
+						t,
+						snapshotCount,
+					)}
+				>
+					{t(name)}
+				</NavItem>
+			))}
+		</>
 	)
 }
 export interface SettingsHost {
@@ -188,33 +291,25 @@ export function AppShell() {
 	useShellNavigation()
 	const { pathname } = useLocation()
 	const routeWorkId = useMatch('/work/:id/*')?.params.id
-	const navigate = useNavigate()
+	// 壳内编程式导航统一过 View Transitions 包裹：支持且未要求减弱动效时
+	// 包进视图过渡，否则直接同步导航；快速连续导航由浏览器跳过旧过渡。
+	const navigate = useViewTransitionNavigate()
 	const library = useLibraryStore()
 	const works = library.works
 	// 只有成功加载过书库（ready）才算「知道作品还在不在」：首次拉取失败
 	// 是瞬时故障（works 为空但不能据此判断作品没了），NAV-3 的清理与
 	// 导航禁用都必须等 ready，绝不拿 error 态的空数组当事实。
 	const worksLoaded = library.status === 'ready'
-	// 游玩门控的事实源（NAV-1）：书库行的 published 计数是防抖重拉的结果，
-	// 章节刚发布时落后 production.snapshot 几百毫秒。快照事件经 IPC 即时
-	// 到达，这里记下每部作品最近一次快照里的已发布章节数，交给
-	// workNavDisabledReason 与书库计数取较大者（发布是终态，只增不减）。
-	const [snapshotPublished, setSnapshotPublished] = useState<
-		ReadonlyMap<string, number>
-	>(new Map())
+	// 快照事件只写入外部存储（模块级单例），不进 React state：高频
+	// production.snapshot 不再触发 AppShell 与 <Outlet> 子树重渲染，
+	// 真正读取计数的是侧边栏导航的订阅子树（见渲染处的 WorkNavItems）。
 	useEffect(() => {
 		return window.novelive.on('event', (envelope) => {
 			if (envelope.event.type !== 'production.snapshot') return
-			const snapshot = envelope.event.payload
-			const count = snapshot.chapters.filter(
-				(chapter) => chapter.status === 'published',
-			).length
-			setSnapshotPublished((current) => {
-				if ((current.get(snapshot.workId) ?? 0) >= count) return current
-				const next = new Map(current)
-				next.set(snapshot.workId, count)
-				return next
-			})
+			const { workId, count } = publishedCountFromSnapshot(
+				envelope.event.payload,
+			)
+			snapshotPublishedStore.observe(workId, count)
 		})
 	}, [])
 	const [recentWorkId, setRecentWorkId] = useState(readRecentWork)
@@ -417,7 +512,9 @@ export function AppShell() {
 	}, [workId])
 	const showAgent = isProject
 	const agentVisible = agentOpen && showAgent
-	const agentPresence = usePresence(agentVisible, 200)
+	// 退场时长对齐 --dur-exit（140ms）：overlay 的 drawer-out 动画同值，
+	// 超时卸载发生在动画完成之后，不会截尾。
+	const agentPresence = usePresence(agentVisible, 140)
 	const lastAgentWorkId = useRef<string | undefined>(undefined)
 	if (workId && showAgent) lastAgentWorkId.current = workId
 	// 作品消失（例如回到书库）时退出动画仍需要有效的 workId
@@ -492,18 +589,59 @@ export function AppShell() {
 		return () => window.removeEventListener('keydown', onKey)
 	}, [showAgent, agentFull, agentVisible, closeAgent])
 
-	const outletContext: ShellOutletContext = {
-		config,
-		updateConfig,
-		resetConfig,
-		migrateLegacyProviders,
-		agentOpen: agentVisible,
-		openAgent,
-		closeAgent,
-		setAgentPosition,
-		library,
-		refreshLibrary: () => void library.refresh(),
-	}
+	// useLibraryStore 每轮渲染返回新对象字面量；上下文的稳定性取决于
+	// 真实数据原语（works/unreadable/status/error 是 state 值，refresh 是
+	// 稳定 useCallback），按原语重组后身份只在数据变化时更新。
+	// library-store 内部的原子化重构属于任务 04，这里只做壳侧稳定化。
+	const stableLibrary: LibraryStore = useMemo(
+		() => ({
+			status: library.status,
+			works: library.works,
+			unreadable: library.unreadable,
+			error: library.error,
+			refresh: library.refresh,
+		}),
+		[
+			library.status,
+			library.works,
+			library.unreadable,
+			library.error,
+			library.refresh,
+		],
+	)
+	const refreshLibrary = useCallback(
+		() => void stableLibrary.refresh(),
+		[stableLibrary],
+	)
+	// 上下文身份只随真实输入变化：构建器是纯净透传（snapshot-store.ts，
+	// 可单测），useMemo 保证无关 shell 状态（快照流已被隔离在存储外，
+	// 未处理通知、主题切换等）不再重建上下文、级联重渲染消费页面。
+	const outletContext: ShellOutletContext = useMemo(
+		() =>
+			buildShellOutletContext({
+				config,
+				updateConfig,
+				resetConfig,
+				migrateLegacyProviders,
+				agentOpen: agentVisible,
+				openAgent,
+				closeAgent,
+				setAgentPosition,
+				library: stableLibrary,
+				refreshLibrary,
+			}),
+		[
+			config,
+			updateConfig,
+			resetConfig,
+			migrateLegacyProviders,
+			agentVisible,
+			openAgent,
+			closeAgent,
+			refreshLibrary,
+			stableLibrary,
+		],
+	)
 
 	const rememberRecent = (ref: string) => {
 		setRecentWorkId(ref)
@@ -569,6 +707,12 @@ export function AppShell() {
 			? routePackage
 			: recentPackage
 		: undefined
+	// 三段导航各自的容器：共享滑动指示器（SlidingIndicator）渲染在容器内，
+	// 测量 offsetTop 相对最近的 position 祖先，容器自身必须 position:relative
+	// （AppShell.module.css 的 .navigation）。
+	const globalNavRef = useRef<HTMLElement>(null)
+	const packageNavRef = useRef<HTMLElement>(null)
+	const workNavRef = useRef<HTMLElement>(null)
 
 	return (
 		<div className={styles.shell}>
@@ -592,7 +736,12 @@ export function AppShell() {
 							/>
 							<span>NOVELIVE</span>
 						</div>
-						<nav aria-label={t('全局导航')} className={styles.navigation}>
+						<nav
+							ref={globalNavRef}
+							aria-label={t('全局导航')}
+							className={styles.navigation}
+						>
+							<SlidingIndicator containerRef={globalNavRef} axis="y" />
 							{navigation.map(({ to, icon, name }) => (
 								<NavItem key={to} to={to} end={to === '/'} icon={icon}>
 									{t(name)}
@@ -627,7 +776,12 @@ export function AppShell() {
 									</div>
 									{switcher}
 								</div>
-								<nav aria-label={t('作品导航')} className={styles.navigation}>
+								<nav
+									ref={packageNavRef}
+									aria-label={t('作品导航')}
+									className={styles.navigation}
+								>
+									<SlidingIndicator containerRef={packageNavRef} axis="y" />
 									<NavItem to="/?tab=imported" end icon={BookOpen}>
 										{t('概览')}
 									</NavItem>
@@ -673,27 +827,17 @@ export function AppShell() {
 									</div>
 									{switcher}
 								</div>
-								<nav aria-label={t('作品导航')} className={styles.navigation}>
-									{workNavigation.map(({ route, icon, name }) => (
-										<NavItem
-											key={route}
-											end
-											to={workRoute(route, workId)}
-											icon={icon}
-											activeWhen={
-												route === 'production' ? '/work/:id/runs' : undefined
-											}
-											disabledReason={workNavDisabledReason(
-												route,
-												work,
-												worksLoaded,
-												t,
-												workId ? snapshotPublished.get(workId) : undefined,
-											)}
-										>
-											{t(name)}
-										</NavItem>
-									))}
+								<nav
+									ref={workNavRef}
+									aria-label={t('作品导航')}
+									className={styles.navigation}
+								>
+									<SlidingIndicator containerRef={workNavRef} axis="y" />
+									<WorkNavItems
+										workId={workId}
+										work={work}
+										worksLoaded={worksLoaded}
+									/>
 								</nav>
 								{showAgent && (
 									<button
@@ -724,6 +868,11 @@ export function AppShell() {
 										to={productionRoutes.import}
 										className={`glass-panel ${styles.firstWork}`}
 										aria-label={t('开始第一部作品')}
+										onClick={(event) => {
+											if (!shouldHandleNavClick(event)) return
+											event.preventDefault()
+											navigate(productionRoutes.import)
+										}}
 									>
 										<Plus aria-hidden="true" size={17} strokeWidth={1.8} />
 										<span>

@@ -1,0 +1,113 @@
+/* 时间线：纵向章节轨道，章节刻度在左侧竖轨上，内容干净内联编辑 */
+
+.card {
+	padding: var(--space-4) var(--space-5);
+}
+
+.list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.row {
+	position: relative;
+	display: grid;
+	grid-template-columns: 72px 20px minmax(0, 1fr);
+	column-gap: var(--space-3);
+	padding: var(--space-2) 0;
+}
+
+.row + .row {
+	border-top: 1px solid var(--divider);
+}
+
+.row[data-focused] {
+	background: var(--white-40);
+}
+
+/* 章节刻度：竖轨左侧的章节标签，tabular-nums 不跳位 */
+.tick {
+	align-self: start;
+	padding-block-start: 3px;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* 竖轨与节点：整条时间线一根细线，事件落在节点上 */
+.rail {
+	position: relative;
+	align-self: stretch;
+}
+
+.railLine {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-start: 50%;
+	width: 1px;
+	background: var(--hairline-strong);
+	transform: translateX(-50%);
+}
+
+.row:first-child .railLine {
+	inset-block-start: 14px;
+}
+
+.row:last-child .railLine {
+	inset-block-end: auto;
+	height: 14px;
+}
+
+.row:first-child:last-child .railLine {
+	display: none;
+}
+
+.node {
+	position: absolute;
+	inset-block-start: 10px;
+	inset-inline-start: 50%;
+	width: 7px;
+	height: 7px;
+	border-radius: var(--radius-full);
+	background: var(--color-outline);
+	transform: translateX(-50%);
+}
+
+.body {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+	padding-inline-end: var(--space-2);
+}
+
+.storyTime {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+	font-weight: 500;
+}
+
+.event {
+	font-size: var(--text-13);
+	line-height: 1.7;
+}
+
+.meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 20px;
+}
+
+.unreviewed {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.rowActions {
+	display: inline-flex;
+	align-items: center;
+}

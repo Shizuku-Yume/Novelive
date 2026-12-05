@@ -13,3 +13,66 @@
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-primary);
 }
+
+/* 档案双栏网格：档案卡占满阅读列，内容上限在卡内字段（68ch 散文）；
+   ≥1360px 容器宽度时右侧加 320px 情境侧栏，窄时侧栏堆叠到下方。
+   Agent 面板打开时（data-agent-open 在页根）面板浮在档案之上，
+   有效宽度按面板覆盖宽度收敛——同一断点规则改为容器宽 + 420px。 */
+.detailGrid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-5);
+	align-content: start;
+	align-items: start;
+}
+
+@container (min-width: 1360px) {
+	.detailGrid {
+		grid-template-columns: minmax(0, 1fr) 320px;
+	}
+}
+
+/* Agent 面板覆盖 420px：有效宽度 = 容器宽 - 420px，
+   因此双栏断点相应提高到 1360+420px。
+   （data-agent-open 在页面根元素上，模块外类名不可引用——用纯属性选择器） */
+
+[data-agent-open="true"] .detailGrid {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 1780px) {
+	[data-agent-open="true"] .detailGrid {
+		grid-template-columns: minmax(0, 1fr) 320px;
+	}
+}
+
+/* 头像内真图与首字符 */
+.avatarBadge img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	border-radius: inherit;
+}
+
+.avatarBadge {
+	position: relative;
+	overflow: hidden;
+}
+
+.avatarInitial {
+	color: var(--color-on-primary);
+	font-weight: 600;
+	line-height: 1;
+}
+
+/* 未画表情缩略占位：88×108 框内居中铅笔（颜色继承 asideThumb 的 token 调性） */
+.asideThumbEmpty {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-outline);
+}

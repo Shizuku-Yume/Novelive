@@ -10,6 +10,7 @@ import {
 import { exportPackage, openPackage } from '@novelive/format/package/codec'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
+import { confirmVisual } from '../../packages/creator/src/pipeline/art/install'
 import {
 	type ArtContext,
 	createArtContext,
@@ -282,26 +283,24 @@ test('bindLibraryStyle copies confirmed samples into assets/style and records th
 	expect(entry && styleEntryShape(entry)).toEqual(styleEntryShape(style))
 })
 
-// --- 2. originals 模式：原图只进 local/，导出没有 local/ -----------------------
+// --- 2. originals 模式：原图只进 local/、样本随包导出 --------------------------
 
 // originals 模式的工程导出需要一个真实存在的卷/作品——空工程的 series
 // 导出找不到任何作品，exportPackage 会以 invalid_selection 诚实失败。
 
-test('originals mode lands originals only under assets/style/local and the export carries no local entry', async () => {
+test('originals mode lands originals under assets/style/local and exports the confirmed samples but no local entry', async () => {
 	const root = await tempRoot()
 	using project = await createProject(root)
 	const originalBytes = await png('#c06060')
+	const sampleBytes = await png('#111111')
 	const seeded = await seedStyle({
 		userDescription: '原图模式',
 		referenceMode: 'originals',
 		version: 1,
 		originals: [{ fileName: 'upload.png', bytes: originalBytes }],
 		samples: [
-			{
-				id: 'samplex111',
-				status: 'confirmed',
-				bytes: await png('#111111'),
-			},
+			{ id: 'samplex111', status: 'confirmed', bytes: sampleBytes },
+			{ id: 'pendingy22', status: 'pending', bytes: await png('#222222') },
 		],
 	})
 	const originalRefId = seeded.record.references[0].id
@@ -313,25 +312,40 @@ test('originals mode lands originals only under assets/style/local and the expor
 		seeded.styleId,
 	)
 
-	// references 指向 local/ 下的原图；样本在 originals 模式下不作参考。
-	expect(style.references).toHaveLength(1)
+	// references 前半指向 local/ 下的原图，后半是已确认样本
+	// （spec「作品包导入后没有原图就用样本和描述」）：未确认样本不进。
+	expect(style.references).toHaveLength(2)
 	expect(style.references?.[0].path).toBe(
 		`assets/style/local/${originalRefId}.png`,
 	)
 	expect(style.references?.[0].origin).toBe('original')
+	expect(style.references?.[1].path).toBe('assets/style/samplex111.webp')
+	expect(style.references?.[1].origin).toBe('sample')
 	// 原图按原字节复制，不改编码。
 	expect(
 		(await project.readFile(`assets/style/local/${originalRefId}.png`)).equals(
 			originalBytes,
 		),
 	).toBe(true)
-	// assets/style/ 根层没有样本副本。
+	// 样本副本转无损 webp 落在 assets/style/ 顶层（随包导出）；
+	// 未确认样本不进工程。
+	const copiedSample = await project.readFile('assets/style/samplex111.webp')
+	expect((await sharp(copiedSample).metadata()).format).toBe('webp')
+	const pixelOf = async (input: Buffer) =>
+		sharp(input).removeAlpha().raw().toBuffer()
+	expect((await pixelOf(copiedSample)).equals(await pixelOf(sampleBytes))).toBe(
+		true,
+	)
 	await expect(
-		project.statFile('assets/style/samplex111.webp'),
+		project.statFile('assets/style/pendingy22.webp'),
+	).rejects.toMatchObject({ code: 'ENOENT' })
+	// 样本只进 assets/style/ 顶层：local/ 里没有任何样本副本。
+	await expect(
+		project.statFile('assets/style/local/samplex111.webp'),
 	).rejects.toMatchObject({ code: 'ENOENT' })
 	await seedWork(project)
 
-	// originals 模式的工程导出：包内没有任何 local/ 条目。
+	// originals 模式的工程导出：包内没有 local/ 条目、带着样本文件。
 	// exportPackage 只收 schema 内的 content 路径，原图是 .png 本来不在
 	// content 清单里——种一张 webp 原图才能证明跳过规则真的拦住文件，
 	// 而不是靠扩展名碰巧不导出。
@@ -350,6 +364,7 @@ test('originals mode lands originals only under assets/style/local and the expor
 		const entries = [...archive.entries()]
 		expect(entries.some((path) => path.includes('/local/'))).toBe(false)
 		expect(entries.some((path) => path.endsWith('hidden.webp'))).toBe(false)
+		expect(entries).toContain('assets/style/samplex111.webp')
 	}
 })
 
@@ -870,4 +885,257 @@ test('chooseStyleSample writes the chosen sample as the style reference and dele
 	const { art } = await productionBible(project, volumeId, workId)
 	expect(art.style.references).toHaveLength(1)
 	expect(art.style.noReferenceImage).toBeUndefined()
+})
+
+// --- 7. 定稿写入真实参考图后丢弃兜底标记 ----------------------------------------
+
+test('confirmVisual drops noReferenceImage and the none source when real references land', async () => {
+	const root = await tempRoot()
+	using project = await createProject(root)
+	// 纯文字兜底条目（带 noReferenceImage + source none）走确认点：
+	// 参考图真实写入后这两个兜底标记都必须消失（bible.ts：移除而不是置 false）。
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [fallbackStyle()],
+	})
+	const costumeImage = await png('#336699', 64, 96)
+	await project.writeFile('candidates/main.webp', await png('#aa4400'))
+	await project.writeFile('candidates/supp.webp', await png('#00aa44'))
+	await project.writeFile('candidates/costume.webp', costumeImage)
+
+	const ctx = artContext(project)
+	const chosen = await confirmVisual(
+		ctx,
+		fallbackStyle(),
+		{
+			mainVisuals: [{ id: 'main1', cachePath: 'candidates/main.webp' }],
+			supplemental: [{ id: 'supp1', cachePath: 'candidates/supp.webp' }],
+			characters: [
+				{
+					characterId: 'ada',
+					costumeId: 'default',
+					candidates: [{ id: 'c1', cachePath: 'candidates/costume.webp' }],
+				},
+			],
+		},
+		{
+			mainVisualId: 'main1',
+			supplementalIds: ['supp1'],
+			characters: [
+				{ characterId: 'ada', costumeId: 'default', candidateId: 'c1' },
+			],
+		},
+	)
+
+	expect(chosen.status).toBe('confirmed')
+	expect(chosen.references).toHaveLength(2)
+	// 兜底标记移除：key 本身不存在（不是 false），source none 也不再成立。
+	expect('noReferenceImage' in chosen).toBe(false)
+	expect('source' in chosen).toBe(false)
+	// 持久化后的条目同样干净。
+	const stored = await project.read(projectFiles.style({ level: 'series' }))
+	const entry = stored.entries.find((item) => item.id === 'style')
+	expect(entry && 'noReferenceImage' in entry).toBe(false)
+	expect(entry && 'source' in entry).toBe(false)
+	// library 来源的条目确认后来源保留——确认主视觉替换的是参考图，
+	// 不改画风出处。
+	const libraryStyle: Style = {
+		id: 'style',
+		status: 'candidate',
+		description: '库画风',
+		source: { kind: 'library', styleId: 'lib', version: 1 },
+	}
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [libraryStyle],
+	})
+	const again = await confirmVisual(
+		ctx,
+		libraryStyle,
+		{
+			mainVisuals: [{ id: 'main1', cachePath: 'candidates/main.webp' }],
+			supplemental: [],
+			characters: [
+				{
+					characterId: 'ada',
+					costumeId: 'default',
+					candidates: [{ id: 'c1', cachePath: 'candidates/costume.webp' }],
+				},
+			],
+		},
+		{
+			mainVisualId: 'main1',
+			supplementalIds: [],
+			characters: [
+				{ characterId: 'ada', costumeId: 'default', candidateId: 'c1' },
+			],
+		},
+	)
+	expect(again.source).toEqual({ kind: 'library', styleId: 'lib', version: 1 })
+})
+
+// --- 8. 所有者层级：外层已有条目时参考图路径跟随外层 ------------------------------
+
+test('binding from a work scope writes references relative to the existing series-level owner', async () => {
+	const root = await tempRoot()
+	using project = await createProject(root)
+	await seedWork(project)
+	// 系列级已有一条 style 条目：从 work 作用域绑定时条目写回系列级，
+	// 参考图路径必须以系列级目录为基准——不以 work 内层目录为基准。
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'style',
+				status: 'candidate' as const,
+				description: '旧条目',
+			},
+		],
+	})
+	const seeded = await seedStyle({
+		userDescription: '系列级绑定',
+		version: 1,
+		referenceMode: 'originals',
+		originals: [{ fileName: 'upload.png', bytes: await png('#c06060') }],
+		samples: [
+			{ id: 'scopesmp1', status: 'confirmed', bytes: await png('#13579b') },
+		],
+	})
+	const originalRefId = seeded.record.references[0].id
+	const workScope = { level: 'work' as const, volumeId, workId }
+	const ctx = { ...artContext(project), scope: workScope }
+
+	const style = await bindLibraryStyle(
+		ctx,
+		seeded.store,
+		seeded.stylesDir,
+		seeded.styleId,
+	)
+
+	// references 全部落在系列级 assets/style/ 下，文件真实存在于该处。
+	for (const reference of style.references ?? []) {
+		expect(reference.path.startsWith('assets/style/')).toBe(true)
+		await expect(project.statFile(reference.path)).resolves.toBeDefined()
+	}
+	expect(
+		style.references?.some((reference) =>
+			reference.path.startsWith('volumes/'),
+		),
+	).toBe(false)
+	expect(style.references?.[0].path).toBe(
+		`assets/style/local/${originalRefId}.png`,
+	)
+	expect(style.references?.[1].path).toBe('assets/style/scopesmp1.webp')
+	// 条目写进系列级的 bible/style.json（所有者），work 级不出现新文件。
+	const seriesDocument = await project.read(
+		projectFiles.style({ level: 'series' }),
+	)
+	const stored = seriesDocument.entries.find((item) => item.id === 'style')
+	expect(stored?.source).toEqual({
+		kind: 'library',
+		styleId: seeded.styleId,
+		version: 1,
+	})
+	expect(stored?.references).toHaveLength(2)
+	await expect(
+		project.statFile(projectFiles.style(workScope).path),
+	).rejects.toMatchObject({ code: 'ENOENT' })
+	// work 内层目录里没有任何误落的参考图。
+	await expect(
+		project.statFile(
+			`volumes/${volumeId}/works/${workId}/assets/style/scopesmp1.webp`,
+		),
+	).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('adoptIllustrationStyle writes references relative to the existing series-level owner', async () => {
+	const root = await tempRoot()
+	using project = await createProject(root)
+	await seedWork(project)
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'style',
+				status: 'candidate' as const,
+				description: '旧条目',
+			},
+		],
+	})
+	await project.writeFile('assets/colour1.png', await png('#3a7bd5'))
+	const workScope = { level: 'work' as const, volumeId, workId }
+
+	const style = await adoptIllustrationStyle(
+		project,
+		workScope,
+		workScope,
+		[{ id: 'colour1', cachePath: 'assets/colour1.png' }],
+		'原作氛围',
+	)
+
+	expect(style.references?.[0].path).toBe(
+		'assets/style/illustration-colour1.webp',
+	)
+	await expect(
+		project.statFile('assets/style/illustration-colour1.webp'),
+	).resolves.toBeDefined()
+	const seriesDocument = await project.read(
+		projectFiles.style({ level: 'series' }),
+	)
+	expect(
+		seriesDocument.entries.find((item) => item.id === 'style')?.references,
+	).toHaveLength(1)
+})
+
+// --- 9. 样张转正的来源保留 -------------------------------------------------------
+
+test('chooseStyleSample keeps a library source untouched and only replaces the none fallback', async () => {
+	const root = await tempRoot()
+	using project = await createProject(root)
+	await writeCharacterFile(project, [majorCharacter('ada', 'ch-1')])
+	// library 来源的条目（参考列表意外为空——比如绑定时库里还没有已确认
+	// 样本）：追加样张不覆盖创作者既有来源，描述仍记 library。
+	const librarySource = {
+		kind: 'library' as const,
+		styleId: 'lib-style',
+		version: 4,
+	}
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'style',
+				status: 'candidate' as const,
+				description: '库画风描述',
+				source: librarySource,
+				noReferenceImage: true,
+			},
+		],
+	})
+	const ctx = artContext(project)
+	ctx.render = async () => ({ bytes: await png('#778899', 64, 96) })
+	const [sample] = await generateStyleSamples(ctx, {
+		firstVolumeChapters: ['ch-1'],
+		count: 1,
+	})
+
+	const chosen = await chooseStyleSample(project, sample)
+	expect(chosen.source).toEqual(librarySource)
+	expect('noReferenceImage' in chosen).toBe(false)
+	expect(chosen.references).toHaveLength(1)
+	const stored = await project.read(projectFiles.style({ level: 'series' }))
+	expect(stored.entries[0].source).toEqual(librarySource)
+
+	// 纯文字兜底（source none）选中样张后来源转记 sample——
+	// 覆盖既有 chooseStyleSample 测试之外的另一半规则。
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [fallbackStyle()],
+	})
+	const [again] = await generateStyleSamples(ctx, {
+		firstVolumeChapters: ['ch-1'],
+		count: 1,
+	})
+	const replaced = await chooseStyleSample(project, again)
+	expect(replaced.source).toEqual({ kind: 'sample' })
 })

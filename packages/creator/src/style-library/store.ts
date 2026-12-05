@@ -324,6 +324,33 @@ export function exportStyleForWork(
 }
 
 /**
+ * 已确认的彩色样本（origin 'sample'、sampleStatus 'confirmed'、非黑白）：
+ * 与 exportStyleForWork samples 分支同一套挑选规则。originals 模式绑定
+ * 作品时同样复制这批样本——原图不随作品包分发，导入工程靠样本与描述
+ * 继续出图（spec「作品包导入后没有原图就用样本和描述」）。
+ */
+export function confirmedStyleSamples(
+	style: StyleRecord,
+	stylesDir: string,
+): StyleExportReference[] {
+	return style.references
+		.filter(
+			(reference) =>
+				reference.origin === 'sample' &&
+				reference.sampleStatus === 'confirmed' &&
+				reference.color !== 'mono',
+		)
+		.map((reference) => ({
+			referenceId: reference.id,
+			absolutePath: join(stylesDir, style.id, reference.file),
+			assetType: reference.assetType,
+			...(reference.tags ? { tags: reference.tags } : {}),
+			color: reference.color,
+			origin: reference.origin,
+		}))
+}
+
+/**
  * 删除画风的文件搬运助手：把目录挪进回收站由 runtime 的 trashItems 做；
  * 无回收站时调用方决定拒绝。这里只负责把目录路径交出去。
  */

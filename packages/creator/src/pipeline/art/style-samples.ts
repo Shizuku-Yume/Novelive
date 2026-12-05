@@ -265,13 +265,14 @@ export async function chooseStyleSample(
 		origin: 'sample',
 		...(character?.figure ? { tags: { ...character.figure } } : {}),
 	}
-	// 样张转正改变画风来源：source 标成 { kind: 'sample' }（记录「本作画风
-	// 来自画风样张」这一事实，包括从纯文字兜底转过来的轨迹），并删掉
-	// noReferenceImage 的「没有参考图」标记——参考图已经真实存在。
-	const { noReferenceImage: _dropped, ...rest } = style
+	// 样张转正后「没有参考图」标记移除——参考图已经真实存在。来源按
+	// 文档承诺处理：library / illustration 来源原样保留（描述仍来自它，
+	// 追加样张不覆盖创作者既有来源），只有纯文字兜底的 'none' 换成
+	// { kind: 'sample' }，记录「本作画风参考来自画风样张」的轨迹。
+	const { noReferenceImage: _dropped, source, ...rest } = style
 	const chosen: Style = {
 		...rest,
-		source: { kind: 'sample' },
+		source: source && source.kind !== 'none' ? source : { kind: 'sample' },
 		references: [...(style.references ?? []), reference],
 	}
 	// 与 style-binding.ts 同一套落盘语义：参考图字节和 bible/style.json

@@ -12,6 +12,7 @@ import { entryOwner } from '../../project/series/ownership'
 import { optionalFile } from '../../project/series/resolve'
 import { toLosslessWebp } from '../../style-library/analysis/steps'
 import {
+	confirmedStyleSamples,
 	exportStyleForWork,
 	type StyleLibraryStore,
 } from '../../style-library/store'
@@ -25,20 +26,20 @@ import type { ArtContext } from './production'
  *
  * 目录布局（style 条目所有者层级下，系列级画风在工程根、卷/作品级在对应
  * 层级目录内）：
- * - `assets/style/<refId>.webp`：samples 模式的已确认样本（生成图，可分发）
- *   统一转无损 webp 放在这层，随作品包导出。
+ * - `assets/style/<refId>.webp`：已确认样本（生成图，可分发）统一转无损
+ *   webp 放在这层，随作品包导出。samples 模式下它们就是全部参考；
+ *   originals 模式下排在原图引用之后（origin 'sample' 与原图可区分）。
  * - `assets/style/local/<refId>.<原扩展名>`：原图按原字节复制，只在本地——
  *   用户上传的原图多为第三方作品图，绝不随作品包分发（spec「What it must
  *   not do」）。导出 `.novelive` 时这个目录始终被跳过
  *   （format/package/contract.ts）。
  *
  * originals 模式（界面说明「原图效果更好、导出作品包只带样本」）的
- * references 直接指向 local/ 下的原图：导出不带 local/，作品包导入成
- * 工程后这些引用失去文件，导入侧（share/project.ts）与解析侧
- * （synthesis/style-references.ts）都跳过缺失文件——引用清空后剩下
- * 画风描述继续出图，正是 spec 的「没有原图就用样本和描述」（这个画风
- * 原本就没有样本可带，originals 模式的导出降级为纯描述）。本地工程里
- * local/ 永远在，出图始终读得到原图。
+ * references 分两段：前半指向 local/ 下的原图（本地出图始终读得到），
+ * 后半是复制进 assets/style/ 的已确认样本。导出不带 local/，作品包导入
+ * 成工程后原图引用失去文件，导入侧（share/project.ts）与解析侧
+ * （synthesis/style-references.ts）都跳过缺失文件——剩下的样本引用与
+ * 画风描述继续出图，正是 spec 的「没有原图就用样本和描述」。
  *
  * references 条目带上画风库的 refId（libraryReferenceId，open object 透传
  * 字段）：重新绑定同一画风时工作台能认出这批图来自哪一次绑定。
@@ -93,12 +94,22 @@ export async function bindLibraryStyle(
 ): Promise<Style> {
 	const record = await store.get(styleId)
 	const exported = exportStyleForWork(record, stylesDir)
-	const base = projectFiles
-		.style(ctx.scope)
-		.path.replace(/bible\/style\.json$/, '')
+	// 先解析条目真正的所有者层级：entry 可能已存在于外层（系列级），
+	// commitStyleFiles 会把它写在那里——参考图路径必须以所有者层级为
+	// 基准，否则写到外层的条目指着内层目录的文件（同 style-samples.ts）。
+	const owner = await entryOwner(
+		ctx.project,
+		ctx.options.readScope ?? ctx.scope,
+		ctx.scope,
+		projectFiles.style,
+		'style',
+	)
+	const base = projectFiles.style(owner).path.replace(/bible\/style\.json$/, '')
 	const images = new Map<string, Uint8Array>()
 	const references: NonNullable<Style['references']> = []
-	for (const reference of exported.references) {
+	const copyReference = async (
+		reference: (typeof exported.references)[number],
+	) => {
 		const bytes = await readFile(reference.absolutePath)
 		ctx.options.signal?.throwIfAborted()
 		let path: string
@@ -122,22 +133,14 @@ export async function bindLibraryStyle(
 			libraryReferenceId: reference.referenceId,
 		} as NonNullable<Style['references']>[number])
 	}
-	// 黑白原图不进 exported（不作画风参考），但仍是人物参考的来源图——
-	// originals 模式下照样复制进 local/ 留在工程里，不进 references。
-	if (exported.referenceMode === 'originals') {
-		for (const reference of record.references.filter(
-			(item) => item.origin === 'original' && item.color === 'mono',
-		)) {
-			const bytes = await readFile(
-				store.referenceFilePath(styleId, reference.file),
-			)
-			ctx.options.signal?.throwIfAborted()
-			images.set(
-				`${base}assets/style/local/${reference.id}.${extensionOf(reference.file)}`,
-				bytes,
-			)
-		}
-	}
+	for (const reference of exported.references) await copyReference(reference)
+	// originals 模式在原图引用之后追加已确认样本（spec「作品包导入后没有
+	// 原图就用样本和描述」）：原图不随作品包分发，没有这批样本导入工程
+	// 就一张参考都不剩。origin 'sample' 与 samples 分支同一套挑选规则
+	// （confirmedStyleSamples），字节转无损 webp 落在 assets/style/ 随包导出。
+	if (exported.referenceMode === 'originals')
+		for (const sample of confirmedStyleSamples(record, stylesDir))
+			await copyReference(sample)
 
 	const target: Style = {
 		id: 'style',
@@ -185,12 +188,6 @@ export function fallbackStyle(): Style {
 		noReferenceImage: true,
 	}
 }
-
-/** 条目带不带真实画风参考图（references 非空）。 */
-export function hasStyleReferences(style: Style): boolean {
-	return (style.references?.length ?? 0) > 0
-}
-
 /**
  * 原作彩色插图候选：从入选插图里挑出可作画风参考的彩色图。黑白插图
  * 只作人物参考（spec「插图裁切」：黑白只载人不载画风）。彩色/黑白标记
@@ -221,7 +218,16 @@ export async function adoptIllustrationStyle(
 	illustrations: readonly { id: string; cachePath: string }[],
 	description: string,
 ): Promise<Style> {
-	const base = projectFiles.style(scope).path.replace(/bible\/style\.json$/, '')
+	// 同 bindLibraryStyle：先解析条目真正的所有者层级再定参考图路径——
+	// 条目已存在于外层（系列级）时会写在那里，路径必须以它为基准。
+	const owner = await entryOwner(
+		project,
+		readScope,
+		scope,
+		projectFiles.style,
+		'style',
+	)
+	const base = projectFiles.style(owner).path.replace(/bible\/style\.json$/, '')
 	const images = new Map<string, Uint8Array>()
 	const references: NonNullable<Style['references']> = []
 	for (const illustration of illustrations) {

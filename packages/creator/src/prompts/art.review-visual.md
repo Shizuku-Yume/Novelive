@@ -1,7 +1,7 @@
 ---
 
 id: art.review-visual
-version: 1
+version: 2
 role: visual
 inputs: ["kind"]
 
@@ -27,7 +27,11 @@ merit beyond the checks below.
      correct. Score down for each missing or wrong anchor or colour.
    - `description`: everything the brief requires is visibly present, and nothing
      essential was silently dropped or replaced. A scene that stays lawful but
-     loses a required element fails here.
+     loses a required element fails here. For a character sprite, framing is
+     fixed head-to-above-knees by the pipeline: do not fail or score down the
+     sprite because shoes, feet, ground contact or other brief details cannot
+     be visible below that fixed crop. Verify those items only when they enter
+     the fixed frame; never ask for a wider or full-body frame.
    - `style`: line quality, colouring and shading match the locked style. When the
      brief says the painter could not see the style images, judge style only
      against the written style description. For an expression edit, judge style

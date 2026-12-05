@@ -122,7 +122,7 @@ export async function candidates(
 			fallbackPath: path.replace(/\.webp$/, '-fallback.webp'),
 			drawing: {
 				kind: 'main-visual',
-				description: `构图候选 ${i}：${style}`,
+				description: style,
 				style,
 				references: styleReferences(bible.style),
 				characters: [],
@@ -175,7 +175,7 @@ export async function candidates(
 			for (const i of [1, 2, 3]) {
 				const drawing: Drawing = {
 					kind: 'character',
-					description: `造型候选 ${i}：${costume.description}`,
+					description: `${character.name}：${costume.description}`,
 					characterDescriptionFallback: characterBriefFallback(
 						character,
 						costume.description,

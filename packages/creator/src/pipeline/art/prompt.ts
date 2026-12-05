@@ -2,12 +2,13 @@
  * Deterministic painter prompt compiler (spec §4.6).
  *
  * The image-model prompt is compiled here, never written by a model. A painter
- * LLM fills only the structured slots `{ subject, pose, camera, lighting,
- * mood }` (plus `expressionCue` for expression variants) through the kernel
- * `runStructured` spec built by {@link painterSlotSpec}; everything else —
- * reference declarations, kind sentence, appearance and colour locks, framing,
- * style description and the fixed finish sentence — is composed
- * deterministically from the {@link Drawing}.
+ * LLM fills only the structured slots `{ subject, pose, lighting, mood }`
+ * (plus `camera` where framing is not fixed and `expressionCue` for
+ * expression variants) through the kernel `runStructured` spec built by
+ * {@link painterSlotSpec}; everything else — reference declarations, kind
+ * sentence, appearance and colour locks, framing, style description and the
+ * fixed finish sentence — is composed deterministically from the
+ * {@link Drawing}.
  *
  * Appearance and colour locks come from the character's bible entry
  * (`appearance.description` / `anchorFeatures` / `keyColors`; characters
@@ -82,7 +83,10 @@ export type Drawing = {
 /**
  * Structured slots the painter model fills — the only free composition the
  * LLM contributes. Everything is visible-content prose in the work language;
- * style, framing, medium and quality wording are owned by the compiler.
+ * style, medium and quality wording are owned by the compiler. Framing is
+ * code-owned for character sprites and expression edits: `camera` stays in
+ * the wire schema because pi-schema cannot key optionality on input, but the
+ * compiler drops it there.
  */
 export type PainterSlots = {
 	subject: string
@@ -113,10 +117,21 @@ export function expressionPreservation(drawing: Drawing) {
 /**
  * Flatten the structured slots into the content prose embedded in the image
  * prompt. Statement order is fixed (subject → pose → camera → lighting →
- * mood) so the prompt is deterministic for identical slots.
+ * mood) so the prompt is deterministic for identical slots. Character sprites
+ * and expression edits have fixed compiler-owned framing, so their camera
+ * slot never reaches the prompt.
  */
-export function compileSlots(slots: PainterSlots): string {
-	return [slots.subject, slots.pose, slots.camera, slots.lighting, slots.mood]
+export function compileSlots(
+	slots: PainterSlots,
+	includeCamera = true,
+): string {
+	return [
+		slots.subject,
+		slots.pose,
+		...(includeCamera ? [slots.camera] : []),
+		slots.lighting,
+		slots.mood,
+	]
 		.map((part) => part.trim())
 		.filter(Boolean)
 		.join(' ')
@@ -140,7 +155,9 @@ export function compileImagePrompt(
 	adjustment?: RetryAdjustment,
 	firstReference = 1,
 ): string {
-	const content = compileSlots(slots)
+	const fixedFraming =
+		drawing.kind === 'character' || drawing.kind === 'expression'
+	const content = compileSlots(slots, !fixedFraming)
 	const feedback = adjustmentNote(adjustment)
 	return compose(drawing, content, feedback, firstReference, slots)
 }
@@ -238,17 +255,24 @@ function compose(
  * one fall back to the bible identity text — the existing free-text
  * character description field. The painter never paraphrases either, and the
  * costume itself is already part of the job brief, never duplicated here.
- * Composition matches the long-standing image prompt shape: description,
- * then the anchors joined as one breath.
+ * New visual cards put non-anchor visual context in `description` and the
+ * compiler appends the anchors once. Bibles written before that split used
+ * the joined anchors themselves as `description`; recognize that shape, in
+ * either sentence separator, and drop it rather than falling back to unrelated
+ * identity prose, so those anchors still reach the prompt once.
  */
 export function appearanceLock(character: Character): string {
 	const { appearance } = character
-	const anchors = (appearance?.anchorFeatures ?? [])
+	const anchorList = (appearance?.anchorFeatures ?? [])
 		.map((feature) => feature.trim())
 		.filter(Boolean)
-		.join('；')
-	const base =
-		appearance?.description?.trim() || character.identity?.trim() || ''
+	const anchors = anchorList.join('；')
+	const legacyDescription = [anchorList.join('; '), anchorList.join(' ; ')]
+	const description = appearance?.description?.trim() || ''
+	const legacy = description !== '' && legacyDescription.includes(description)
+	const base = legacy
+		? ''
+		: description || (appearance ? '' : character.identity?.trim() || '')
 	return [base, anchors].filter(Boolean).join(' ')
 }
 
@@ -277,6 +301,8 @@ export type PainterInput = {
 	feedback?: string
 	/** Non-graphic adaptation guidance when the work is desensitized. */
 	moderationGuidance?: string
+	/** Character sprites and expression edits have compiler-owned framing. */
+	fixedFraming: boolean
 	/** Expression variants always fill `expressionCue`. */
 	expression: boolean
 }
@@ -305,6 +331,7 @@ export function painterSlotInput(
 		...(options.moderationGuidance
 			? { moderationGuidance: options.moderationGuidance }
 			: {}),
+		fixedFraming: drawing.kind === 'character' || drawing.kind === 'expression',
 		expression: drawing.kind === 'expression',
 	}
 }
@@ -349,6 +376,9 @@ export function painterSlotSpec(): Omit<
 				type: 'text',
 				text: [
 					`Image brief (${input.kind}): ${input.brief}`,
+					input.fixedFraming
+						? 'Framing is fixed by the compiler for this asset: head-to-above-knees for character sprites, or the exact base canvas for expression edits. Do not compose or restate framing in any slot.'
+						: undefined,
 					input.preservation
 						? `Character preservation context (not part of the expression cue): ${input.preservation}.`
 						: undefined,

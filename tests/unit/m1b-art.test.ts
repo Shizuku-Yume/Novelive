@@ -1791,13 +1791,14 @@ test('removes an opaque sprite background before validating and auditing the res
 		.fn<ReturnType<typeof artModels.imageRenderer>>()
 		.mockImplementation(
 			async (prompt, _refs, { width, height }, transparent) => {
-				// The painter slots are embedded in the compiled image prompt: the
-				// ada uniform costume-1 slots resolve to 造型候选 1 and bea's jacket to
-				// 银色外套; those two candidates render valid transparent natives while
-				// everything else stays opaque (and so cannot be matted).
+				// The compiled prompt no longer carries candidate numbering. Choose
+				// the successful natives by asset facts instead: Bea's whole jacket
+				// group, plus the Ada edit candidate that carries the EPUB identity
+				// reference. Everything else stays opaque (and so cannot be matted).
 				const native =
 					nativeCandidate &&
-					(prompt.includes('造型候选 1') || prompt.includes('银色外套'))
+					(prompt.includes('Bea:') ||
+						(_refs.length > 0 && prompt.includes('Ada 外套')))
 				return {
 					bytes: !transparent
 						? landscape
@@ -1811,11 +1812,11 @@ test('removes an opaque sprite background before validating and auditing the res
 	const fetch = kernelFetch({
 		slots: (request) =>
 			painterSlots(
-				request.text.includes('银色外套')
-					? '银色外套'
-					: request.text.includes('造型候选 1')
-						? '造型候选 1'
-						: 'Ada',
+				request.text.includes('Bea')
+					? 'Bea 银色外套'
+					: request.text.includes('外套')
+						? 'Ada 外套'
+						: 'Ada 蓝色制服',
 			),
 		audit: (request) => {
 			const images = kernelImageBuffers(request.body)
@@ -1902,10 +1903,10 @@ test('removes an opaque sprite background before validating and auditing the res
 					]),
 				),
 			)
-			// Only the candidates whose painter slots produce a valid transparent
-			// native survive review: ada's coat costume-epub (slots 造型候选 1) and
-			// every bea jacket candidate (slots 银色外套). The opaque rest cannot be
-			// matted while matting is unavailable, so mattingUnavailable stays set.
+			// Only the candidates rendered as valid transparent natives survive
+			// review: ada's coat costume-epub edit and every bea jacket candidate.
+			// The opaque rest cannot be matted while matting is unavailable, so
+			// mattingUnavailable stays set.
 			expect(withIllustration).toMatchObject({
 				mattingUnavailable: true,
 				characters: [
@@ -1982,41 +1983,37 @@ test('retries after an unmattable image instead of immediately offering a reject
 		.negate({ alpha: false })
 		.png()
 		.toBuffer()
-	// Per-candidate sequences so concurrent candidate jobs do not race on one
-	// shared array: candidate 1's first portrait is style-rejected, its next
-	// opaque image cannot be matted (unavailable), and its third portrait
-	// passes; candidates 2 and 3 hit unavailable matting on every attempt.
-	const queues: Record<string, Buffer[]> = {
-		c1: [portrait, opaque, approved],
-		c2: [opaque, opaque, opaque],
-		c3: [opaque, opaque, opaque],
-	}
+	// The first three costume renders are technically valid. Their audits are
+	// indistinguishable now that candidate numbering no longer reaches the
+	// prompt, so the third costume audit is the deterministic one to reject;
+	// by then every initial render exists. Only that rejected candidate
+	// continues: its next opaque image cannot be matted (unavailable), and the
+	// following retry passes.
+	let portraitRenders = 0
+	let costumeReviews = 0
 	const portraitPrompts: string[] = []
-	let portraitReviews = 0
-	let c1Reviews = 0
 	const matte = vi
 		.spyOn(background, 'removeBackground')
 		.mockRejectedValue(new background.MattingUnavailableError(undefined))
 	const renderer = vi
 		.spyOn(artModels, 'imageRenderer')
 		.mockReturnValue(async (prompt, _refs, _size, transparent) => {
-			if (transparent) portraitPrompts.push(prompt)
+			if (transparent) {
+				portraitPrompts.push(prompt)
+				portraitRenders++
+			}
 			if (!transparent) return { bytes: landscape }
-			const tag = /Ada (c[123])/.exec(prompt)?.[1] ?? 'c1'
-			return { bytes: queues[tag]?.shift() ?? opaque }
+			if (portraitRenders <= 3) return { bytes: portrait }
+			if (portraitRenders === 4) return { bytes: opaque }
+			return { bytes: approved }
 		})
 	const fetch = kernelFetch({
-		slots: (request) => {
-			const index = /造型候选 (\d)/.exec(request.text)?.[1]
-			return painterSlots(index ? `Ada c${index}` : 'Ada')
-		},
+		slots: () => painterSlots('Ada'),
 		audit: (request) => {
-			if (!request.text.includes('造型候选')) return passingAudit()
-			portraitReviews++
-			if (request.text.includes('Ada c1')) {
-				c1Reviews++
-				if (c1Reviews === 1) return failingAudit(['style'], 'Try another style')
-			}
+			if (!request.text.includes('Ada：蓝色制服')) return passingAudit()
+			costumeReviews++
+			if (costumeReviews === 3)
+				return failingAudit(['style'], 'Try another style')
 			return passingAudit()
 		},
 	})
@@ -2037,20 +2034,23 @@ test('retries after an unmattable image instead of immediately offering a reject
 			expect(pool.characters).toHaveLength(1)
 			expect(pool.characters[0].characterId).toBe('ada')
 			expect(pool.characters[0].candidates.length).toBeGreaterThanOrEqual(1)
-			expect(portraitReviews).toBeGreaterThanOrEqual(1)
-			const { cachePath } = pool.characters[0].candidates[0]
-			const saved = sharp(await project.readFile(cachePath))
-			const { width, height } = await saved.metadata()
-			const pixel = await saved
-				.extract({
-					left: Math.floor(width / 2),
-					top: Math.floor(height / 2),
-					width: 1,
-					height: 1,
-				})
-				.raw()
-				.toBuffer()
-			expect(pixel[0]).toBeGreaterThan(128)
+			expect(costumeReviews).toBeGreaterThanOrEqual(1)
+			let approvedPixel = 0
+			for (const { cachePath } of pool.characters[0].candidates) {
+				const saved = sharp(await project.readFile(cachePath))
+				const { width, height } = await saved.metadata()
+				const pixel = await saved
+					.extract({
+						left: Math.floor(width / 2),
+						top: Math.floor(height / 2),
+						width: 1,
+						height: 1,
+					})
+					.raw()
+					.toBuffer()
+				approvedPixel = Math.max(approvedPixel, pixel[0])
+			}
+			expect(approvedPixel).toBeGreaterThan(128)
 		})
 	} finally {
 		matte.mockRestore()
@@ -2073,7 +2073,7 @@ test('offers all technically valid costume options after visual rejection when m
 	const fetch = kernelFetch({
 		slots: () => painterSlots('Ada'),
 		audit: (request) =>
-			request.text.includes('造型候选')
+			request.text.includes('Ada：蓝色制服')
 				? failingAudit(['style'], 'Try another style')
 				: passingAudit(),
 	})
@@ -3290,18 +3290,38 @@ test.each(['audit rejection', 'undecodable redraw'] as const)(
 		const render = vi
 			.fn<ReturnType<typeof artModels.imageRenderer>>()
 			.mockImplementation(async (_prompt, _refs, size) => {
-				if (redraw === 'undecodable redraw' && render.mock.calls.length === 3)
+				const invocation = render.mock.calls.length
+				if (redraw === 'undecodable redraw' && invocation === 3)
 					return { bytes: Buffer.from('not an image') }
-				const bytes = await sharp({
-					create: {
-						...size,
-						channels: 3,
-						background: { r: 40 + 50 * frames.length, g: 80, b: 120 },
-					},
-				})
-					.png()
-					.toBuffer()
-				frames.push(bytes)
+				let bytes: Buffer
+				if (invocation === 2) {
+					// The second main visual is deliberately noisy: its large PNG
+					// encoding survives audit preview recompression and lets the audit
+					// mock reject exactly that candidate without any label in the prompt.
+					const channels = 3
+					const data = Buffer.alloc(size.width * size.height * channels)
+					let state = 0x9e3779b9
+					for (let i = 0; i < data.length; i++) {
+						state = (state * 1664525 + 1013904223) >>> 0
+						data[i] = state >>> 24
+					}
+					bytes = await sharp(data, {
+						raw: { ...size, channels },
+					})
+						.png()
+						.toBuffer()
+				} else {
+					bytes = await sharp({
+						create: {
+							...size,
+							channels: 3,
+							background: { r: 40 + 50 * (invocation - 1), g: 80, b: 120 },
+						},
+					})
+						.png()
+						.toBuffer()
+				}
+				frames[invocation - 1] = bytes
 				return { bytes }
 			})
 		const renderer = vi
@@ -3312,7 +3332,8 @@ test.each(['audit rejection', 'undecodable redraw'] as const)(
 			slots: () => painterSlots('窗光'),
 			audit: (request) => {
 				auditPrompts.push(request.text)
-				return request.text.includes('构图候选 2：')
+				const [candidate] = kernelImageBuffers(request.body)
+				return candidate.length > 50_000
 					? failingAudit(['style'], '收敛画风')
 					: passingAudit()
 			},
@@ -3398,7 +3419,7 @@ test('uses a supplied character design in both costume candidate rendering and a
 			expect(audits).toHaveLength(3)
 			for (const { text, images } of audits) {
 				expect(images).toBe(2)
-				expect(text).toMatch(/Original image brief .*: 造型候选 \d：蓝色制服/)
+				expect(text).toMatch(/Original image brief .*: Ada：蓝色制服/)
 				expect(text).toContain('Image 2 is the ada character design reference.')
 				expect(text).not.toContain(
 					'Image 1 is the ada character design reference.',
@@ -3466,11 +3487,10 @@ test('stops starting confirm-point-1 candidates once a main visual fails the bat
 		const renderer = vi
 			.spyOn(artModels, 'imageRenderer')
 			.mockReturnValue(render)
-		const started: string[] = []
+		let started = 0
 		const fetch = kernelFetch({
-			slots: (request) => {
-				const label = /(构图|造型)候选 \d/.exec(request.text)?.[0]
-				if (label) started.push(label)
+			slots: () => {
+				started++
 				return painterSlots('Ada')
 			},
 			audit: () => passingAudit(),
@@ -3484,10 +3504,7 @@ test('stops starting confirm-point-1 candidates once a main visual fails the bat
 				await new Promise((resolve) => setTimeout(resolve, 200))
 				// Concurrency 2 starts two main visuals; the first failure dooms
 				// the batch, so the third main visual and every costume never draw.
-				expect(started.toSorted(), failure).toEqual([
-					'构图候选 1',
-					'构图候选 2',
-				])
+				expect(started, failure).toBe(2)
 				expect(portraits, failure).toBe(0)
 			})
 		} finally {

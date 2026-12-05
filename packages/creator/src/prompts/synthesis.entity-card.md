@@ -1,7 +1,7 @@
 ---
 
 id: synthesis.entity-card
-version: 3
+version: 4
 role: main
 inputs: ["language"]
 ---
@@ -70,17 +70,23 @@ Submit via the `submit_entity_card` tool:
   rejects quotes that are not verbatim substrings, so never normalize, translate, or splice
   with ellipses. `notes` may summarize the speech pattern in one sentence.
   Skip `voice` entirely for characters who never speak on stage.
-- `visual` (characters only, include when the source gives any visual evidence): `anchors` —
+- `visual` (characters only, include when the source gives any visual evidence): every visual
+  fact must be a fact a single still image of one character can show at one moment. `anchors` —
   2–3 immutable visual facts copied or closely paraphrased from the source (build, a scar,
   a signature garment); never invent hair, eye, or outfit details the text does not state or
-  strongly imply. `colors` — hair/eyes/outfit colors only where the source states them; omit
-  any color the text never gives. Artists are locked to this card: what you omit, they may not
-  assume. `costumes` — the distinct attires the character wears in this volume, one entry per
-  outfit: a short lowercase latin `id` fit for an asset name (e.g. `uniform`, `travel`,
-  `evening-dress`), a `description` of the outfit as the source shows it, and `fromChapter`
-  when the attire first appears partway through the story (omit it for what the character
-  already wears at their first appearance). When the source never describes clothing, author
-  the single default attire the character is shown in from the visual evidence rather than
+  strongly imply. Write only directly visible facts: no height or size relative to another
+  character, no backstory or temporal narration, no comparison with an earlier appearance,
+  and nothing an image cannot observe. Rewrite such source wording as the visible fact itself
+  (write `眼角下垂的三角眼`, not `如今因眼角无力下垂而失去霸气`; never write facts such as
+  `还没洗` or `鞋龄两年`). `colors` — hair/eyes/outfit colors only where the source states
+  them; omit any color the text never gives. Artists are locked to this card: what you omit,
+  they may not assume. `costumes` — the distinct attires the character wears in this volume,
+  one entry per outfit: a short lowercase latin `id` fit for an asset name (e.g. `uniform`,
+  `travel`, `evening-dress`), a `description` of the outfit as one still image shows it
+  (garments, shape, wear, colors and visible materials only), and `fromChapter` when the
+  attire first appears partway through the story (omit it for what the character already
+  wears at their first appearance). When the source never describes clothing, author the
+  single default attire the character is shown in from the visual evidence rather than
   skipping `costumes`: without one attire the artists cannot draw the character at all.
   Never invent a second outfit the source never shows.
   </output-requirements>

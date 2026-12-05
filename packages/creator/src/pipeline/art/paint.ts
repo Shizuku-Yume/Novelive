@@ -223,7 +223,12 @@ export async function paint(
 				kind: drawing.kind,
 				imagePrompt: auditDrawingPrompt,
 				brief:
-					moderationGuidance || moderated ? compileSlots(roundSlots) : brief,
+					moderationGuidance || moderated
+						? compileSlots(
+								roundSlots,
+								drawing.kind !== 'character' && !expression,
+							)
+						: brief,
 				...(roundSlots.expressionCue
 					? { expressionCue: roundSlots.expressionCue }
 					: {}),

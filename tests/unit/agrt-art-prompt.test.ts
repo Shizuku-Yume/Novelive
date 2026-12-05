@@ -69,8 +69,11 @@ describe('compileImagePrompt', () => {
 		const again = compileImagePrompt(drawingOf({ references: [] }), slots)
 		expect(prompt).toBe(again)
 		expect(prompt).toContain(
-			'Ada 站在窗前。 单手扶着窗框。 半身取景，视线平齐。 午后斜光从左侧照入。 安静而克制。',
+			'Ada 站在窗前。 单手扶着窗框。 午后斜光从左侧照入。 安静而克制。',
 		)
+		expect(prompt).not.toContain('半身取景')
+		const scenePrompt = compileImagePrompt(drawingOf({ kind: 'cg' }), slots)
+		expect(scenePrompt).toContain('半身取景，视线平齐。')
 		expect(prompt).toContain('Draw a costume base sprite.')
 	})
 
@@ -98,7 +101,7 @@ describe('compileImagePrompt', () => {
 				anchorFeatures: ['黑发', '发卡'],
 			},
 		}
-		expect(appearanceLock(emptyDescription)).toBe('冷漠的转校生 黑发；发卡')
+		expect(appearanceLock(emptyDescription)).toBe('黑发；发卡')
 		const withoutIdentity = {
 			...emptyDescription,
 			identity: undefined,
@@ -106,6 +109,25 @@ describe('compileImagePrompt', () => {
 		expect(appearanceLock(withoutIdentity)).toBe('黑发；发卡')
 		const prompt = compileImagePrompt(
 			drawingOf({ characters: [withoutIdentity] }),
+			slots,
+		)
+		expect(prompt).toContain('Ada: 黑发；发卡')
+	})
+
+	it('states legacy joined-anchor descriptions only once', () => {
+		const legacy = {
+			...character,
+			appearance: {
+				description: '黑发; 发卡',
+				anchorFeatures: ['黑发', '发卡'],
+			},
+		}
+		const locked = appearanceLock(legacy)
+		expect(locked).toBe('黑发；发卡')
+		expect(locked.split('黑发').length - 1).toBe(1)
+		expect(locked.split('发卡').length - 1).toBe(1)
+		const prompt = compileImagePrompt(
+			drawingOf({ characters: [legacy] }),
 			slots,
 		)
 		expect(prompt).toContain('Ada: 黑发；发卡')
@@ -227,6 +249,7 @@ describe('painterSlotSpec', () => {
 			expressionPreservation(drawingOf({ kind: 'expression' })),
 		)
 		expect(input.feedback).toBe('发卡缺失')
+		expect(input.fixedFraming).toBe(true)
 		expect(spec.task(input)).toContain('expression cue')
 		const context = spec.context(input)
 		expect(context[0]).toMatchObject({ type: 'text' })
@@ -236,6 +259,9 @@ describe('painterSlotSpec', () => {
 		const input = painterSlotInput(drawingOf({ kind: 'cg' }), '简报')
 		expect(input.expression).toBe(false)
 		expect(input.preservation).toBeUndefined()
+		expect(
+			painterSlotInput(drawingOf({ kind: 'character' }), '简报').fixedFraming,
+		).toBe(true)
 		expect(painterSlotSpec().task(input)).not.toContain('expression cue')
 	})
 })

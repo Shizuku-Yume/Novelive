@@ -46,8 +46,11 @@ function uniqueVariantId(alias: string, used: Set<string>): string {
  * The visual card folds into the bible's existing `appearance` shape —
  * `anchorFeatures` (2–3 anchors) and `keyColors` — rather than inventing a
  * parallel structure (spec §3: reuse fields that already express the same
- * information). The appearance `description` summarizes the anchors rather
- * than duplicating the card's prose description.
+ * information). The required appearance `description` stays empty when
+ * anchors exist: joining the anchors into it would make the image-prompt
+ * appearance lock state every anchor twice, and a structured visual card does
+ * not fall back to unrelated identity prose. Without anchors the card
+ * description is still the only available visual lead.
  */
 export function cardPatch(
 	seed: EntitySeed,
@@ -93,7 +96,7 @@ export function cardPatch(
 		if (card.visual) {
 			const anchors = uniqueBy(card.visual.anchors, (anchor) => anchor)
 			character.appearance = dropEmpty({
-				description: anchors.join('; ') || card.description,
+				description: anchors.length ? '' : card.description,
 				anchorFeatures: anchors.length ? anchors.slice(0, 3) : undefined,
 				keyColors: card.visual.colors
 					? dropEmpty({

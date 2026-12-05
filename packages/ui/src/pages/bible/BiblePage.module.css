@@ -114,7 +114,15 @@
 
 .indexSearchBox input {
 	width: 100%;
+	height: 36px;
+	padding: var(--space-px-10) var(--space-px-14);
 	padding-inline-start: var(--space-6);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-md);
+	background: var(--white-60);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
 }
 
 .indexSearchIcon {

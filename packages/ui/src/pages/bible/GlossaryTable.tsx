@@ -180,22 +180,26 @@ export const GlossaryTable = memo(function GlossaryTable({
 			<p className={styles.note}>{t('角色名和地名只记在角色和地点条目里。')}</p>
 			<div className={styles.tableWrap}>
 				<table className={styles.table}>
-					<colgroup>
-						<col className={styles.colOriginal} />
-						<col className={styles.colWritten} />
-						<col className={styles.colPronunciation} />
-						<col className={styles.colCategory} />
-						<col className={styles.colNote} />
-						<col className={styles.colSource} />
-					</colgroup>
 					<thead>
 						<tr>
-							<th scope="col">{t('原文写法')}</th>
-							<th scope="col">{t('作品写法')}</th>
-							<th scope="col">{t('注音')}</th>
-							<th scope="col">{t('类别')}</th>
-							<th scope="col">{t('备注')}</th>
-							<th scope="col">{t('原文出处')}</th>
+							<th scope="col" className={styles.colOriginal}>
+								{t('原文写法')}
+							</th>
+							<th scope="col" className={styles.colWritten}>
+								{t('作品写法')}
+							</th>
+							<th scope="col" className={styles.colPronunciation}>
+								{t('注音')}
+							</th>
+							<th scope="col" className={styles.colCategory}>
+								{t('类别')}
+							</th>
+							<th scope="col" className={styles.colNote}>
+								{t('备注')}
+							</th>
+							<th scope="col" className={styles.colSource}>
+								{t('原文出处')}
+							</th>
 						</tr>
 					</thead>
 					{entries.map((entry) => (

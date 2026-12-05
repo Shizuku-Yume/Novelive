@@ -23,33 +23,9 @@
 	font-size: var(--text-13);
 }
 
-/* 列宽：出处列收缩到内容宽度，其余按比例分；
-   内容列内编辑控件任意换行，绝不撑出横向滚动 */
-.colOriginal {
-	width: 14%;
-}
-
-.colWritten {
-	width: 14%;
-}
-
-.colPronunciation {
-	width: 12%;
-}
-
-.colCategory {
-	width: 9em;
-}
-
-.colNote {
-	width: auto;
-}
-
-.colSource {
-	width: 1%;
-	white-space: nowrap;
-}
-
+/* 列宽挂在首行表头上：fixed 布局按第一行定宽，且 min-width 真正生效。
+   出处列给真实宽度，完整容下「出现位置（N）」开关与行内操作；
+   注音列保底 7em，幽灵占位单行省略，窄容器也不会压成多行 */
 .table thead th {
 	padding: var(--space-1) var(--space-2);
 	color: var(--color-outline);
@@ -59,6 +35,27 @@
 	white-space: nowrap;
 }
 
+.colOriginal {
+	width: 12%;
+}
+
+.colWritten {
+	width: 13%;
+}
+
+.colPronunciation {
+	width: 17%;
+	min-width: 7em;
+}
+
+.colCategory {
+	width: 5em;
+}
+
+.colSource {
+	width: 9.5em;
+}
+
 .table tbody :is(td, th) {
 	height: 40px;
 	padding: var(--space-px-6) var(--space-2);
@@ -66,6 +63,11 @@
 	font-weight: 400;
 	text-align: left;
 	vertical-align: middle;
+}
+
+/* 内容列内任意断行兜底：fixed 布局下长内容绝不撑出横向滚动；
+   幽灵占位等单行内容靠自身的 nowrap 不受此影响 */
+.table tbody :is(td, th) {
 	overflow-wrap: anywhere;
 }
 

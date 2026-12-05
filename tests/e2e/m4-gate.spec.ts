@@ -945,14 +945,19 @@ test.describe('M4 longform and queue', () => {
 				location.hash = `/work/${id}/bible?volume=v0001`
 			}, a)
 			{
-				const chip = page.getByRole('button', { name: /^候选与冲突/ })
-				if ((await chip.getAttribute('aria-expanded')) !== 'true')
-					await chip.click()
+				// 内联冲突复核（取代旧候选与冲突 chip + 接受候选 Drawer）：
+				// 头部主操作跳到第一条冲突，对照块就地挂在河岸条目档案内，
+				// 渲染提示词与「描述」字段差异，「采用新值」即接受提案。
+				const cta = page.getByTestId('bible-conflict-cta')
+				await expect(cta).toBeVisible()
+				await cta.click()
+				const compare = page
+					.getByTestId('bible-conflict-compare')
+					.filter({ hasText: '河岸过期提醒' })
+				await expect(compare).toBeVisible()
+				await expect(compare).toContainText('雨后的河岸')
+				await compare.getByTestId('bible-adopt-new').click()
 			}
-			await page
-				.getByRole('article', { name: '河岸过期提醒', exact: true })
-				.getByRole('button', { name: '接受候选' })
-				.click()
 			await expect(
 				page.getByRole('status').filter({ hasText: '已接受候选' }),
 			).toContainText('已标记过期')

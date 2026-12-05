@@ -96,3 +96,21 @@ Full-width 设定集 Codex workbench rework on branch `bible-ui-craft/03`:
 - `pnpm build` — exit 0 (renderer bundle built in 14.15s)
 - `headless npx playwright test tests/e2e/m2-bible.spec.ts tests/e2e/m2-bible-tools.spec.ts` — exit 0, 6 passed (31.1s)
 - `NL_REPLAY=strict pnpm check` — exit 0, 178/178 test files passed, 2227 passed / 2 skipped (typecheck + lint + full vitest suite)
+
+### Rework round 1 (2026-12-06)
+
+Re-review fixes on top of the landed rework, committed as `66bded9d`:
+
+- **术语表列宽** (`GlossaryTable.tsx`, `GlossaryTable.module.css`): 列宽从 `<colgroup>` 移到首行表头（fixed 布局按第一行定宽、`min-width` 真正生效）；出处列给真实 9.5em 宽度完整容下「出现位置（N）」开关与行内操作，注音列保底 7em，类别列收紧到 5em；内容列 `overflow-wrap: anywhere` 兜底，fixed 布局下长内容绝不撑出横向滚动。
+- **`EditableText` 幽灵占位** (`EditableText.module.css`): 空字段占位改为单行省略（`nowrap` + `text-overflow: ellipsis`），不再按 `pre-wrap` 折成多行撑高字段。
+- **索引搜索框** (`BiblePage.module.css`): 补齐输入框实高与玻璃风格（36px、`--white-60` 底、`--shadow-glass`、`--radius-md`），不再是无边框裸输入。
+- **E2E 迁移** (`tests/e2e/m4-usage.spec.ts`, `m4-usage-cost.spec.ts`, `m4-gate.spec.ts`): 三处沿用旧「候选与冲突」chip + 接受候选 Drawer 的断言迁移到内联冲突复核（`bible-conflict-cta` → `bible-conflict-compare` → `bible-adopt-new`），收尾改为负向断言无遗留抽屉；`m4-usage-cost` 同步到用量页无成本列的契约（40ad379f：参考金额已删，全页不出现 `$`）。
+
+Checks run（全部在本分支重跑，非沿用归档数字）:
+
+- `pnpm build` — exit 0 (renderer built in 6.24s)
+- `headless npx playwright test --workers=1 tests/e2e/m2-bible.spec.ts tests/e2e/m2-bible-tools.spec.ts tests/e2e/m4-usage.spec.ts tests/e2e/m4-usage-cost.spec.ts tests/e2e/m4-gate.spec.ts` — 12 passed / 1 failed (2.8m)。唯一失败 `m4-gate.spec.ts:527`（W2–W3）：侧边栏「书库」VT 包裹导航后 `location.hash = '/import'` 原始赋值被吞，`选择原文` 按钮 30s 未挂载——integration 未包含 task-02 的 view-transition 修复（`git log bible-ui-craft/integration`、`bible-ui-craft/02` 均无 clobber/hashchange 修复提交，`route-transition.ts` 两边一致），属 task-02 所有权，不在本任务范围。
+- `pnpm typecheck` — exit 0
+- `pnpm lint` — exit 0 (biome: 1075 files checked, 23 warnings 均为 pre-existing；stylelint clean)
+- `pnpm vitest run tests/unit/m5-locales.test.ts $(rg -l "bible" tests/unit)` — exit 0, 42 files passed, 773 passed / 1 skipped
+- `NL_REPLAY=strict pnpm check` — exit 0, 178/178 test files passed, 2227 passed / 2 skipped

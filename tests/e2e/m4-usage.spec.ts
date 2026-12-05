@@ -236,14 +236,20 @@ test('M4 usage and stale assets', async () => {
 				)
 				await page.reload()
 				{
-					const chip = page.getByRole('button', { name: /^候选与冲突/ })
-					if ((await chip.getAttribute('aria-expanded')) !== 'true')
-						await chip.click()
+					// 内联冲突复核（取代旧候选与冲突 chip + 接受候选 Drawer）：
+					// 提案对已确认条目的字段级差异就地渲染成对照块，
+					// 处置按钮在块内——不是全局 chip 也不是抽屉。
+					const cta = page.getByTestId('bible-conflict-cta')
+					await expect(cta).toBeVisible()
+					await cta.click()
 				}
-				await page
-					.getByRole('article', { name: id, exact: true })
-					.getByRole('button', { name: '接受候选' })
-					.click()
+				// 对照块本身渲染提示词与差异字段（id 是提案提示词，挂在
+				// 受影响条目档案内），点击「采用新值」即接受这条提案。
+				const compare = page
+					.getByTestId('bible-conflict-compare')
+					.filter({ hasText: id })
+				await expect(compare).toBeVisible()
+				await compare.getByTestId('bible-adopt-new').click()
 			}
 			await propose('修改风格', [
 				{
@@ -294,13 +300,14 @@ test('M4 usage and stale assets', async () => {
 			expect(
 				(await listUsage(profile)).staleAssets.map((row) => row.assetKey),
 			).toEqual(expected)
-			// 候选与冲突现在是有意保持打开的模态 Drawer（原型组件升级：
-			// 内嵌面板 → Drawer），接受最后一个候选后渲染空态；
-			// 离开前必须显式关闭，否则 scrim 会拦截后续导航点击。
-			const drawer = page.getByRole('dialog', { name: '候选与冲突' })
-			await expect(drawer.getByText('暂无待确认候选')).toBeVisible()
-			await drawer.getByRole('button', { name: '关闭' }).click()
-			await expect(drawer).toBeHidden()
+			// 候选与冲突抽屉已删除（内联冲突复核取代）：全部冲突处置完毕后
+			// 头部主操作退场、页面不再有任何对照块，也没有遗留的模态抽屉
+			// 拦截后续导航——导航前显式负向断言，而不是特地去关抽屉。
+			await expect(page.getByTestId('bible-conflict-cta')).toHaveCount(0)
+			await expect(page.getByTestId('bible-conflict-compare')).toHaveCount(0)
+			await expect(
+				page.getByRole('dialog', { name: '候选与冲突' }),
+			).toHaveCount(0)
 			await page.getByRole('link', { name: '用量', exact: true }).click()
 			// 「过期素材」栏已从用量页删除（ui-polish 决定：制作页拥有过期素材）；
 			// 后端数据仍由 listUsage 提供，上面已逐键断言

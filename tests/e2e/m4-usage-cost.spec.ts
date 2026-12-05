@@ -1,9 +1,11 @@
-// M4 usage cost & connection identity: drives the built app headless with a
-// throwaway profile, seeds real usage rows (priced, unpriced, provider and
-// legacy connection identities) into a real project.db, then verifies the
-// usage page splits connections with equal model ids, shows reference cost
-// only for priced rows and filters by connection. Screenshots land in the
-// polish evidence directory when it exists. No network — NL_REPLAY strict
+// M4 usage connection identity: drives the built app headless with a
+// throwaway profile, seeds real usage rows (provider and legacy connection
+// identities on both sides of two days) into a real project.db, then
+// verifies the usage page splits connections with equal model ids and
+// filters by connection. Reference cost was removed from the usage page
+// (40ad379f: cost cannot be measured reliably) — the page must render no
+// cost column or dollar amounts at all. Screenshots land in the polish
+// evidence directory when it exists. No network — NL_REPLAY strict
 // without a cassette dir makes model calls impossible and none are issued.
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -26,7 +28,7 @@ const volumeId = 'v1'
 const evidenceDir =
 	'/home/shizuku/Project/Novelive-omp-artifacts/polish-2026-12-04/evidence/task04'
 
-test('M4 usage page renders cost and splits connections by provider', async () => {
+test('M4 usage page splits connections by provider and renders no cost', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-usage-evidence-'))
 	const directory = join(root, 'project')
 	const profile = join(root, 'profile')
@@ -95,7 +97,8 @@ test('M4 usage page renders cost and splits connections by provider', async () =
 				costUsd,
 				priced,
 			)
-		// Priced rows through a provider connection across two days.
+		// Provider-connection rows across two days — the seeded cost cents
+		// exercise nothing visible: the page renders no cost column at all.
 		text(
 			'p1',
 			now - day,
@@ -149,7 +152,8 @@ test('M4 usage page renders cost and splits connections by provider', async () =
 			0.0084,
 			1,
 		)
-		// Unpriced rows (model without catalog rates) on a legacy connection.
+		// Rows on a legacy connection (no provider identity — the label
+		// falls back to the raw connection string).
 		text(
 			'u1',
 			now - 2_000_000,
@@ -215,12 +219,14 @@ test('M4 usage page renders cost and splits connections by provider', async () =
 			await expect(byModel).toContainText('中继站 / Flash')
 			await expect(byModel).toContainText('devin-swe-2-1 (relay.invalid)')
 			await expect(byModel).toContainText('火山方舟 / seedream')
-			// The reference cost totals only ever count priced rows.
-			await expect(byModel).toContainText('$')
+			// 参考金额已从用量页删除（40ad379f：成本无法可靠计量）——
+			// 整页不出现美元符号或成本列，无论行是否有单价。
+			await expect(byModel).not.toContainText('$')
+			expect(await page.getByText('$').count()).toBe(0)
 			if (process.env.NL_USAGE_EVIDENCE) {
 				await mkdir(evidenceDir, { recursive: true })
 				await page.screenshot({
-					path: join(evidenceDir, 'usage-page-live-cost.png'),
+					path: join(evidenceDir, 'usage-page-connections.png'),
 					fullPage: true,
 				})
 			}

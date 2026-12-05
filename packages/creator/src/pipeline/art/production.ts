@@ -3,7 +3,6 @@ import type {
 	ImageJobResult,
 	ProjectDocument,
 	ProjectScope,
-	Style,
 } from '@novelive/format/model'
 import { projectFiles } from '@novelive/format/model'
 import { type AgentContext, loadPrompt } from '../../agent/index.js'
@@ -31,9 +30,7 @@ import type { Profile } from '../postprocess'
 import type { MattingUnavailableError } from './background'
 import type { Dimensions } from './check'
 import type { imageRenderer, ModelOptions } from './models'
-import type { Drawing } from './prompt'
 
-export const styleAdvisoryPrompt = loadPrompt('art.review-style-advisory')
 export const nonGraphicPrompt = loadPrompt('art.non-graphic')
 
 export type RegistryEntry = AssetRegistry['entries'][number]
@@ -204,18 +201,6 @@ export function outputSize(ctx: ArtContext, portrait: boolean): Dimensions {
 	return ctx.options.resolution === '4K'
 		? { width: 3840, height: 2160 }
 		: { width: 2560, height: 1440 }
-}
-
-export function styleReferences(style: Style): Drawing['references'] {
-	// No cap here: the product rule (1 main visual + at most 2 supplemental)
-	// is enforced when the visual confirmation is written, so the bible never
-	// holds more style references; the provider-side reference budget is
-	// applied where the references are consumed (imageReferenceLimit).
-	return (style.references ?? []).map(({ path, description }) => ({
-		path,
-		role: 'style',
-		label: description,
-	}))
 }
 
 export function configuredProfile(ctx: ArtContext): Profile {

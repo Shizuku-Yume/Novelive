@@ -1,7 +1,7 @@
 ---
 
 id: art.painter
-version: 2
+version: 3
 role: main
 inputs: ["kind"]
 
@@ -26,12 +26,19 @@ locks, and fixed style sentences you never see or control.
      framing only when the brief does not say it is fixed. When framing is
      fixed, write `fixed` here and do not compose or restate framing anywhere.
    - `lighting`: time of day, weather, light direction and quality as visible facts.
+     For costume base sprites and expression edits, lighting is fixed by the
+     compiler into one even, neutral sentence and your slot is ignored; write
+     `fixed` here, like a fixed camera.
    - `mood`: the emotional register as it shows in visual atmosphere, not as analysis.
 3. Describe facial expression through brow, eye and mouth movements, never emotion
    words alone.
 4. For dark scenes (violence, death) use light, shadow and silhouettes; omit graphic
    detail and use non-graphic visual atmosphere instead.
-5. Submit exactly one `submit_image_slots` call.
+5. A costume base sprite is a natural standing pose that works with any
+   expression, with a neutral expression close to how the character usually
+   looks. Exaggerated actions and hand-held props belong to CG illustrations,
+   not sprites — except props that are part of the costume itself.
+6. Submit exactly one `submit_image_slots` call.
 </workflow>
 
 <expression-cue>

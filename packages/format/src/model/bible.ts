@@ -24,12 +24,26 @@ export const paragraphRefSchema = obj(
 const voiceSample = obj({ paragraphId, quote: str() }, open)
 const shape = obj({ id: entityId, description: str() }, open)
 const reference = obj({ path: str(), description: str() }, open)
+const gender = oneOf(['male', 'female'])
+const age = oneOf(['child', 'teen', 'adult', 'elder'])
+const figureTags = obj({ gender: opt(gender), age: opt(age) }, open)
+const styleReference = obj(
+	{
+		path: str(),
+		description: str(),
+		assetType: opt(oneOf(['sprite', 'scene', 'cg'])),
+		tags: opt(figureTags),
+		origin: opt(oneOf(['original', 'sample'])),
+	},
+	open,
+)
 const named = { name: str(), originalName: opt(str()) }
 
 const characterFields = {
 	...entry,
 	...named,
 	aliases: arr(str()),
+	figure: opt(figureTags),
 	major: opt(bool()),
 	addresses: opt(arr(obj({ speakerId: entityId, name: str() }, open))),
 	identity: opt(str()),
@@ -120,7 +134,7 @@ export const styleSchema = obj(
 		...entry,
 		description: str(),
 		narration: opt(str()),
-		references: opt(arr(reference, { maxItems: 3 })),
+		references: opt(arr(styleReference)),
 	},
 	open,
 )

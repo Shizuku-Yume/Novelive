@@ -7,7 +7,6 @@ import {
 } from '../../models/image'
 import { MattingUnavailableError, removeBackground } from './background'
 import { checkImage, type Dimensions } from './check'
-import { generationReferenceFilter, hasTextOnlyCharacterStyle } from './drawing'
 import { imageRenderer } from './models'
 import {
 	type ArtContext,
@@ -15,7 +14,6 @@ import {
 	type CostumeCandidateBudget,
 	nonGraphicPrompt,
 	type PaintStop,
-	styleAdvisoryPrompt,
 } from './production'
 import {
 	compileImagePrompt,
@@ -104,10 +102,11 @@ export async function paint(
 				.toBuffer()
 		}),
 	)
-	const auditDrawing = { ...drawing, references }
 	const expression = drawing.kind === 'expression'
-	const forGeneration = generationReferenceFilter(auditDrawing)
-	const textOnlyStyle = hasTextOnlyCharacterStyle(auditDrawing)
+	// Sprites and expressions compile with fixed framing and lighting: the
+	// painter's camera/lighting slots never reach the image prompt, so the
+	// moderation audit brief drops them the same way.
+	const fixedLook = drawing.kind === 'character' || expression
 	// Reference bytes by path: retry strategies reorder or drop entries in
 	// the working copy, and each round's generation refs must follow the
 	// working order so the image model receives exactly what the compiled
@@ -117,10 +116,7 @@ export async function paint(
 		if (!refBytes.has(reference.path))
 			refBytes.set(reference.path, auditRefs[index])
 	})
-	const promptDrawing = {
-		...drawing,
-		references: references.filter(forGeneration),
-	}
+	const promptDrawing = { ...drawing, references }
 	const generationRefs = (drawingRefs: Drawing['references']) =>
 		drawingRefs.flatMap((reference) => {
 			const bytes = refBytes.get(reference.path)
@@ -211,7 +207,7 @@ export async function paint(
 		// (never the per-round retry mutations): the auditor judges identity
 		// and style against the same anchors every round.
 		const auditDrawingPrompt = compileImagePrompt(
-			textOnlyStyle ? promptDrawing : { ...promptDrawing, references },
+			promptDrawing,
 			roundSlots,
 			undefined,
 			2,
@@ -224,32 +220,13 @@ export async function paint(
 				imagePrompt: auditDrawingPrompt,
 				brief:
 					moderationGuidance || moderated
-						? compileSlots(
-								roundSlots,
-								drawing.kind !== 'character' && !expression,
-							)
+						? compileSlots(roundSlots, !fixedLook, !fixedLook)
 						: brief,
 				...(roundSlots.expressionCue
 					? { expressionCue: roundSlots.expressionCue }
 					: {}),
 				...(expression
 					? { preservation: expressionPreservation(drawing) }
-					: {}),
-				...(textOnlyStyle ? { textOnlyStyle: drawing.style } : {}),
-				...(textOnlyStyle && promptDrawing.references.length < auditRefs.length
-					? {
-							styleAdvisory: styleAdvisoryPrompt
-								.render({
-									references: references
-										.flatMap(({ role }, index) =>
-											role === 'style'
-												? [`Image ${index + 2} is a style reference only.`]
-												: [],
-										)
-										.join(' '),
-								})
-								.trim(),
-						}
 					: {}),
 				...(moderationGuidance || moderated
 					? { moderationGuidance: moderationGuidance ?? nonGraphic }
@@ -482,8 +459,8 @@ export async function paint(
 						),
 					}
 				}
-				// Text-only-style characters get the auditor's advisory wording
-				// in place of the reference comparison the painter cannot see.
+				// Every drawing carries style references now, so the auditor's
+				// comparison feedback reaches the painter as the style retry note.
 				adjustment = {
 					kind: 'style',
 					note: best.audit.styleReferenceFeedback ?? feedback,

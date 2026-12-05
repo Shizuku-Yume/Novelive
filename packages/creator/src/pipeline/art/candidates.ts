@@ -6,7 +6,7 @@ import { recordProfile } from '../postprocess'
 import {
 	characterBriefFallback,
 	characterDesignReference,
-	generationReferenceFilter,
+	selectStyleReferences,
 } from './drawing'
 import { saveWebp } from './install'
 import { paint } from './paint'
@@ -20,7 +20,6 @@ import {
 	file,
 	nativeSize,
 	outputSize,
-	styleReferences,
 	type VisualCandidates,
 	writeRegistry,
 } from './production'
@@ -124,7 +123,7 @@ export async function candidates(
 				kind: 'main-visual',
 				description: style,
 				style,
-				references: styleReferences(bible.style),
+				references: selectStyleReferences(bible.style, 'main-visual'),
 				characters: [],
 				keep: [],
 			},
@@ -137,7 +136,7 @@ export async function candidates(
 		characterId: string
 		costumeId: string
 		order: { id: string; path: string; fallbackPath: string }[]
-		budget: { edit: CostumeCandidateBudget; generate: CostumeCandidateBudget }
+		budget: CostumeCandidateBudget
 		failed: number
 	}
 	const costumeGroups: CostumeGroup[] = []
@@ -148,10 +147,7 @@ export async function candidates(
 			!firstVolumeChapters.includes(character.firstSeenChapter)
 		)
 			continue
-		const budget = {
-			edit: { matting },
-			generate: { matting },
-		}
+		const budget: CostumeCandidateBudget = { matting }
 		const illustration = illustrations?.get(character.id)
 		const illustrationKey = illustration
 			? createHash('sha256')
@@ -168,7 +164,11 @@ export async function candidates(
 				budget,
 				failed: 0,
 			}
-			const references = styleReferences(bible.style)
+			const references = selectStyleReferences(
+				bible.style,
+				'character',
+				character.figure,
+			)
 			const designReference = characterDesignReference(character)
 			if (designReference) references.push(designReference)
 			const directory = `candidates/characters/${character.id}/${costume.id}`
@@ -203,7 +203,11 @@ export async function candidates(
 						drawing: {
 							...drawing,
 							references: [
-								...styleReferences(bible.style),
+								...selectStyleReferences(
+									bible.style,
+									'character',
+									character.figure,
+								),
 								{
 									role: 'identity',
 									path: illustration.cachePath,
@@ -213,7 +217,7 @@ export async function candidates(
 						},
 						portrait: true,
 						optionalReference: true,
-						budget: budget.edit,
+						budget,
 					})
 					continue
 				}
@@ -224,9 +228,6 @@ export async function candidates(
 					path,
 					fallbackPath: path.replace(/\.webp$/, '-fallback.webp'),
 				})
-				const usesEdit = drawing.references.some(
-					generationReferenceFilter(drawing),
-				)
 				jobs.push({
 					group: { kind: 'costume', key },
 					id,
@@ -235,7 +236,7 @@ export async function candidates(
 					drawing,
 					portrait: true,
 					optionalReference: false,
-					budget: usesEdit ? budget.edit : budget.generate,
+					budget,
 				})
 			}
 			costumeGroups.push(group)

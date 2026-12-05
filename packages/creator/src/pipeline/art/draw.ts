@@ -10,6 +10,7 @@ import {
 	baseKeep,
 	characterBriefFallback,
 	characterDesignReference,
+	selectStyleReferences,
 } from './drawing'
 import { saveWebp } from './install'
 import { paint } from './paint'
@@ -25,7 +26,6 @@ import {
 	registry,
 	resizeProfile,
 	saveStatus,
-	styleReferences,
 	update,
 	writeRegistry,
 } from './production'
@@ -112,7 +112,9 @@ export async function drawRegistered(
 				)
 			: undefined,
 		style: bible.style.description,
-		references: expression ? [] : styleReferences(bible.style),
+		references: expression
+			? []
+			: selectStyleReferences(bible.style, job.kind, character?.figure),
 		characters: character ? [character] : [],
 		keep: portrait
 			? [

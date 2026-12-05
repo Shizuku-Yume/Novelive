@@ -19,10 +19,12 @@ import {
 	compileSlots,
 	type Drawing,
 	expressionPreservation,
+	finish,
 	moderationHint,
 	type PainterSlots,
 	painterSlotInput,
 	painterSlotSpec,
+	spriteLighting,
 } from '../../packages/creator/src/pipeline/art/prompt'
 
 const character = {
@@ -68,13 +70,86 @@ describe('compileImagePrompt', () => {
 		const prompt = compileImagePrompt(drawingOf({ references: [] }), slots)
 		const again = compileImagePrompt(drawingOf({ references: [] }), slots)
 		expect(prompt).toBe(again)
-		expect(prompt).toContain(
-			'Ada 站在窗前。 单手扶着窗框。 午后斜光从左侧照入。 安静而克制。',
-		)
+		expect(prompt).toContain('Ada 站在窗前。 单手扶着窗框。 安静而克制。')
+		expect(prompt).toContain(` ${spriteLighting} `)
+		expect(prompt).not.toContain('午后斜光')
 		expect(prompt).not.toContain('半身取景')
 		const scenePrompt = compileImagePrompt(drawingOf({ kind: 'cg' }), slots)
 		expect(scenePrompt).toContain('半身取景，视线平齐。')
 		expect(prompt).toContain('Draw a costume base sprite.')
+	})
+
+	it('fixes sprite lighting by code and drops painter lighting', () => {
+		const sprite = compileImagePrompt(drawingOf({}), slots)
+		expect(sprite.split(spriteLighting)).toHaveLength(2)
+		expect(sprite).not.toContain(slots.lighting)
+		// The fixed sentence sits inside the assembled first paragraph, where
+		// the content used to hand over to the feedback/appearance sections.
+		const [first] = sprite.split('\n')
+		expect(first).toContain(spriteLighting)
+		expect(first.indexOf('安静而克制。')).toBeLessThan(
+			first.indexOf(spriteLighting),
+		)
+
+		const expression = compileImagePrompt(
+			drawingOf({
+				kind: 'expression',
+				description: '双眉压低、牙关紧咬',
+				keep: ['脸型'],
+			}),
+			slots,
+		)
+		expect(expression.split(spriteLighting)).toHaveLength(2)
+		expect(expression).not.toContain(slots.lighting)
+
+		// Scenes, variants, CGs and the main visual keep painter lighting.
+		for (const kind of ['location', 'variant', 'cg', 'main-visual'] as const) {
+			const scenePrompt = compileImagePrompt(drawingOf({ kind }), slots)
+			expect(scenePrompt).toContain(slots.lighting)
+			expect(scenePrompt).not.toContain(spriteLighting)
+		}
+	})
+
+	it('keeps the fixed sentences and assembly order for a drawing with N style references', () => {
+		const drawing = drawingOf({
+			references: [
+				{ role: 'style', path: 'a.webp', label: '风格一' },
+				{ role: 'style', path: 'b.webp', label: '风格二' },
+				{ role: 'identity', path: 'c.webp', label: 'ada design' },
+			],
+		})
+		const prompt = compileImagePrompt(drawing, slots)
+		const declaration =
+			'Images 1–2 are style references only. Match how they are drawn: line quality, coloring and shading method, brushwork, level of detail, lighting and overall color treatment, including whether they are in color or monochrome.'
+		expect(prompt).toContain(declaration)
+		// Finish sentence points at the numbered style references.
+		const numberedFinish = finish.replaceAll('Image 1', 'Images 1–2')
+		expect(prompt).toContain(numberedFinish)
+		const rows = prompt.split('\n')
+		expect(rows).toHaveLength(3)
+		expect(rows[2]).toBe(numberedFinish)
+		expect(rows[1]).toContain(
+			'Ada: black hair, blue eyes, blue uniform. These colors come from the description',
+		)
+		// First-row assembly order: declaration, other refs, style, kind
+		// description, content, sprite lighting, appearance, framing.
+		const first = rows[0]
+		const order = [
+			declaration,
+			'Image 3 is the ada design.',
+			'柔和赛璐璐插画',
+			'Draw a costume base sprite.',
+			'Ada 站在窗前。',
+			spriteLighting,
+			'Ada: 黑发、蓝眼 黑发；发卡',
+			'Center the character from the top of the head to above the knees',
+		]
+		let position = -1
+		for (const part of order) {
+			const at = first.indexOf(part)
+			expect(at).toBeGreaterThan(position)
+			position = at
+		}
 	})
 
 	it('locks appearance and colours verbatim from the bible visual fields', () => {
@@ -230,6 +305,18 @@ describe('compileSlots', () => {
 				mood: '',
 			}),
 		).toBe('主体。 镜头。 光。')
+	})
+
+	it('drops camera and lighting when their flags are off', () => {
+		expect(compileSlots(slots, false, false)).toBe(
+			'Ada 站在窗前。 单手扶着窗框。 安静而克制。',
+		)
+		expect(compileSlots(slots, false, true)).toBe(
+			'Ada 站在窗前。 单手扶着窗框。 午后斜光从左侧照入。 安静而克制。',
+		)
+		expect(compileSlots(slots, true, false)).toBe(
+			'Ada 站在窗前。 单手扶着窗框。 半身取景，视线平齐。 安静而克制。',
+		)
 	})
 })
 

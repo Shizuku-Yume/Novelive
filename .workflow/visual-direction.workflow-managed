@@ -1,0 +1,15 @@
+.workflow/specs/visual-direction.md
+.workflow/research/visual-direction-workflow.md
+.workflow/research/visual-direction-ui.md
+.workflow/tasks/visual-direction/01-art-references.md
+.workflow/done/visual-direction/01-art-references.md
+.workflow/tasks/visual-direction/02-review-style-items.md
+.workflow/done/visual-direction/02-review-style-items.md
+.workflow/tasks/visual-direction/03-illustration-crops.md
+.workflow/tasks/visual-direction/04-style-library-core.md
+.workflow/tasks/visual-direction/05-work-style-binding.md
+.workflow/tasks/visual-direction/06-workbench-core.md
+.workflow/tasks/visual-direction/07-style-library-ui.md
+.workflow/tasks/visual-direction/08-workbench-ui.md
+.workflow/tasks/visual-direction/09-wizard-and-settings.md
+.workflow/tasks/visual-direction/10-gate.md

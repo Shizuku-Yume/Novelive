@@ -81,10 +81,6 @@ export type AuditInput = {
 	expressionCue?: string
 	/** Preservation context for expression edits. */
 	preservation?: string
-	/** Written style description when no style images reached the painter. */
-	textOnlyStyle?: string
-	/** Advisory-only style reference instructions for text-only characters. */
-	styleAdvisory?: string
 	/** Non-graphic adaptation guidance when the work is desensitized. */
 	moderationGuidance?: string
 	/** Transparency hint when the candidate has an alpha channel. */
@@ -234,10 +230,6 @@ export async function auditImage(
 					type: 'text' as const,
 					text: [
 						input.transparencyHint,
-						input.textOnlyStyle
-							? `The painter could not see the style images: judge the blocking style check and every style item only against this written style description: ${input.textOnlyStyle}`
-							: undefined,
-						input.styleAdvisory,
 						input.moderationGuidance
 							? `Adapted image brief: ${input.brief}`
 							: `Original image brief (verify independently of the painter's rewrite): ${input.brief}`,

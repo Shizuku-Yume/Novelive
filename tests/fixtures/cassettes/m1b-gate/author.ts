@@ -352,6 +352,18 @@ try {
 	try {
 		await production.remember(workId, projectDir)
 		const session = await production.get(workId)
+		// D2 显式开始契约：get 只打开惰性会话，准备由 start 点燃；主视觉候选
+		// 是准备的收尾，confirm 前等快照把 visual 组装出来。
+		await session.start()
+		for (
+			let spins = 0;
+			session.snapshot().phase !== 'confirm-visual' && spins < 6000;
+			spins++
+		) {
+			const { promise, resolve } = Promise.withResolvers<void>()
+			setTimeout(resolve, 10)
+			await promise
+		}
 		assert.equal(session.snapshot().phase, 'confirm-visual')
 		const { visual } = session.snapshot()
 		assert.equal(visual?.characters.length, 1)

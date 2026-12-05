@@ -292,6 +292,18 @@ try {
 			assert.equal(imported.status, 'ready')
 			await production.remember(imported.workId, imported.projectDir)
 			const session = await production.get(imported.workId)
+			// D2 显式开始契约：get 只打开惰性会话，准备由 start 点燃；确认前
+			// 等快照把 visual 组装出来（筛选建议、候选、EPUB 服装都在其中）。
+			await session.start()
+			for (
+				let spins = 0;
+				!session.snapshot().visual?.importedIllustrations && spins < 6000;
+				spins++
+			) {
+				const { promise, resolve } = Promise.withResolvers<void>()
+				setTimeout(resolve, 10)
+				await promise
+			}
 			const visual = session.snapshot().visual?.importedIllustrations
 			assert.deepEqual(visual?.recommended, ['illustration-1'])
 			assert.equal(visual?.candidates.length, 2)

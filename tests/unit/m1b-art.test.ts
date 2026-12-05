@@ -770,9 +770,8 @@ test('retries the style failure by dropping a style reference', async () => {
 			await project.writeFile(designPath, design)
 			const styled = {
 				...bible,
-				// A character without any identity reference is text-only-styled,
-				// which withholds the style images from the painter entirely; the
-				// design reference keeps them in the generation request.
+				// The identity design reference joins the style references in
+				// the generation request; the style-drop retry must never drop it.
 				characters: bible.characters.map((character) => ({
 					...character,
 					references: [{ path: designPath, description: 'Design' }],
@@ -1341,6 +1340,9 @@ test('a reduced-sensitivity expression audit checks the adapted saved cue indepe
 				prompt.includes('Character preservation context:'),
 			)
 			expect(audit).toContain('Adapted image brief: Ada tilts her head.')
+			// Expressions compile with fixed lighting, so the painter's lighting
+			// slot never reaches the audit brief — same as the image prompt.
+			expect(audit).not.toContain('Soft window light')
 			expect(audit).toContain(
 				"Saved expression cue (verify independently of the painter's rewrite): One brow raised, eyes wide, lips parted.",
 			)
@@ -1533,13 +1535,13 @@ test('restores a narrow expression crown without accepting clipped bases or shif
 
 test.each([
 	{
-		name: 'reference-only style advice does not block',
+		name: 'a passing audit draws with the style reference',
 		appearance: undefined,
 		verdict: passingAudit(),
 		status: 'drawn',
 	},
 	{
-		name: 'a mismatch against written style still blocks',
+		name: 'a style mismatch blocks and exhausts into needs_attention',
 		appearance: { description: ' ' },
 		verdict: failingAudit(['style'], 'Use thicker black contours.'),
 		// Review exhaustion on a base asset with audited candidates is a
@@ -1614,7 +1616,7 @@ test.each([
 				expect(render).toHaveBeenCalledTimes(2)
 				expect(render.mock.calls[0][0]).toContain(description)
 				expect(render.mock.calls[0][0]).toContain(style)
-				expect(render.mock.calls[0][1]).toEqual([])
+				expect(render.mock.calls[0][1]).toHaveLength(1)
 				const slotsCalls = textCalls.filter((call) =>
 					call.tools.includes('submit_image_slots'),
 				)
@@ -1629,13 +1631,13 @@ test.each([
 				expect(auditCalls[0].prompt).toContain(
 					`Original image brief (verify independently of the painter's rewrite): ${description}`,
 				)
-				expect(auditCalls[0].prompt).toContain(
-					`Judge the blocking style check only against this written style description: ${style}`,
+				// The painter sees the style reference even without an identity
+				// reference: the audit is the reference comparison, never the
+				// withdrawn text-only wording.
+				expect(auditCalls[0].prompt).not.toContain(
+					'Judge the blocking style check only against this written style description',
 				)
-				expect(auditCalls[0].prompt).toContain(
-					'must not affect the scores, failedChecks',
-				)
-				expect(auditCalls[0].prompt).not.toContain('Match how it is drawn')
+				expect(auditCalls[0].prompt).toContain('Match how it is drawn')
 				expect(auditCalls[0].images).toBe(2)
 			})
 		} finally {
@@ -1720,16 +1722,19 @@ test('an expression uses only the base and retries composition and blocking audi
 				styled,
 			)
 			expect(await art.draw(base, styled)).toEqual({ status: 'drawn' })
-			// The base is a base asset: 2 concurrent candidates, no references for
-			// a text-only character (style images withheld from the painter).
-			expect(render.mock.calls[0][1]).toEqual([])
+			// The base is a base asset: 2 concurrent candidates; a character
+			// without identity references still sends the style reference image
+			// (no text-only exclusion anymore).
+			expect(render.mock.calls[0][1]).toHaveLength(1)
 			expect(render.mock.calls[0][0]).toContain(styled.style.description)
-			const baseAudit = auditPrompts.find((prompt) =>
-				prompt.includes('Image 2 is a style reference only.'),
+			expect(render.mock.calls[0][0]).toContain(
+				'Image 1 is a style reference only.',
 			)
-			expect(baseAudit).toContain(
-				'Describe style differences and concrete corrections in words; do not refer to reference images by number.',
+			const baseAudit = auditPrompts[0]
+			expect(baseAudit).not.toContain(
+				'Judge the blocking style check only against this written style description',
 			)
+			expect(baseAudit).toContain('Image prompt the painter saw')
 			expect(await art.draw(expression, styled)).toEqual({ status: 'drawn' })
 			// Base (2 candidates) + expression first attempt (1) + retry (1) = 4.
 			expect(render).toHaveBeenCalledTimes(4)

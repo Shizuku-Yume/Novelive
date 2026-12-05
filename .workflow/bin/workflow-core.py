@@ -93,6 +93,47 @@ def shared_workflow_relset():
     return rels
 
 
+def effort_tracked_rels(root):
+    """Repo-relative paths effort branches track under .workflow/.
+
+    A `.workflow/<effort>.workflow-managed` file (one repo-relative path per
+    line, `#` comments allowed) names non-shared docs — specs, research,
+    tasks and their `done/` archives — that an effort branch carries in git
+    even under `Docs: local`. The track list itself is always commitable.
+    """
+    out = set()
+    wf = os.path.join(root, ".workflow")
+    try:
+        names = os.listdir(wf)
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".workflow-managed") or name.startswith("."):
+            continue
+        try:
+            lines = read_lines(os.path.join(wf, name))
+        except OSError:
+            continue
+        for line in lines:
+            entry = line.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            entry = entry.replace(os.sep, "/").lstrip("/")
+            if entry.startswith(".workflow/"):
+                out.add(entry)
+    return out
+
+
+def effort_track_path(root, rel):
+    """True when a repo-relative path is an effort track list or on one."""
+    rel = rel.replace(os.sep, "/").lstrip("/")
+    base = os.path.basename(rel)
+    if (base.endswith(".workflow-managed") and not base.startswith(".")
+            and os.path.dirname(rel) == ".workflow"):
+        return True
+    return rel in effort_tracked_rels(root)
+
+
 def is_shared_workflow_path(rel):
     """True when a repo-relative .workflow/ path is in the always-committed set."""
     rel = rel.replace(os.sep, "/").lstrip("/")
@@ -1153,6 +1194,8 @@ class Validator(object):
             if not rel.startswith(".workflow/"):
                 continue
             if is_shared_workflow_path(rel):
+                continue
+            if effort_track_path(self.root, rel):
                 continue
             self.issue("ERROR", os.path.join(self.root, rel), 1,
                        "staged local-docs path %s, which Docs: local keeps out of git" % rel,

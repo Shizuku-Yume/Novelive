@@ -1,19 +1,100 @@
+import type { Character, Style } from '@novelive/format/model'
 import type { ArtBible } from './plan'
 import type { Drawing } from './prompt'
 
 export const baseKeep = ['脸型', '发型', '瞳色', '服装', '姿势', '取景', '画风']
 
-export function hasTextOnlyCharacterStyle(drawing: Drawing) {
-	return (
-		drawing.kind === 'character' &&
-		!drawing.references.some(({ role }) => role === 'identity')
-	)
+export type StyleReferenceSelectionKind =
+	| 'character'
+	| 'expression'
+	| 'location'
+	| 'variant'
+	| 'cg'
+	| 'main-visual'
+
+/** Hard cap of style reference images per drawing (spec: 每次最多 4 张). */
+export const styleReferenceSelectionLimit = 4
+
+type StyleAssetType = 'sprite' | 'scene' | 'cg'
+
+const assetTypeFor: Partial<
+	Record<StyleReferenceSelectionKind, StyleAssetType>
+> = {
+	character: 'sprite',
+	expression: 'sprite',
+	location: 'scene',
+	variant: 'scene',
+	cg: 'cg',
 }
 
-export function generationReferenceFilter(drawing: Drawing) {
-	const useStyle = !hasTextOnlyCharacterStyle(drawing)
-	return ({ role }: Drawing['references'][number]) =>
-		useStyle || role !== 'style'
+type FigureFacet = 'male' | 'female' | 'child' | 'teen' | 'adult' | 'elder'
+
+/**
+ * Pick the style references one drawing carries (docs/visuals.md §2.5).
+ *
+ * Filtering by asset type: characters draw from `sprite` references,
+ * locations and their variants from `scene`, CGs from `cg`; a reference
+ * without an `assetType` is usable for every type. The main visual
+ * establishes the style itself and keeps the whole library.
+ *
+ * Sprite ranking (only `character`/`expression` with a `figure`): for each
+ * present facet a reference is tagged matching, untagged or conflicting — a
+ * conflicting tag ranks *below* untagged, since it is evidence the reference
+ * depicts a different kind of person, while silence carries no information.
+ * The per-facet ranks sort lexicographically with gender weighing most, then
+ * age; ties keep the library order. The ranking only applies when at least
+ * one reference matches a present facet — with no matching group the type's
+ * references go in library order.
+ *
+ * Either way the selection truncates to at most
+ * {@link styleReferenceSelectionLimit} entries, in style-first order so the
+ * compiled prompt's `Image N` numbering stays consistent.
+ */
+export function selectStyleReferences(
+	style: Style,
+	kind: StyleReferenceSelectionKind,
+	figure?: Pick<NonNullable<Character['figure']>, 'gender' | 'age'>,
+): Drawing['references'] {
+	const assetType = assetTypeFor[kind]
+	const typed = (style.references ?? []).filter(
+		(reference) =>
+			!assetType || !reference.assetType || reference.assetType === assetType,
+	)
+	let picked = typed
+	if (assetType === 'sprite' && figure && (figure.gender || figure.age)) {
+		const facetRank = (
+			expected: FigureFacet | undefined,
+			tagged: FigureFacet | undefined,
+		) => {
+			if (!expected) return 0
+			if (tagged === undefined) return 1
+			return tagged === expected ? 2 : 0
+		}
+		const scored = typed.map((reference) => ({
+			reference,
+			ranks: [
+				facetRank(figure.gender, reference.tags?.gender),
+				facetRank(figure.age, reference.tags?.age),
+			],
+		}))
+		if (scored.some(({ ranks }) => ranks.some((rank) => rank === 2)))
+			picked = scored
+				.map((entry, index) => ({ ...entry, index }))
+				.sort(
+					(a, b) =>
+						b.ranks[0] - a.ranks[0] ||
+						b.ranks[1] - a.ranks[1] ||
+						a.index - b.index,
+				)
+				.map(({ reference }) => reference)
+	}
+	return picked
+		.slice(0, styleReferenceSelectionLimit)
+		.map(({ path, description }) => ({
+			path,
+			role: 'style',
+			label: description,
+		}))
 }
 
 export function characterBriefFallback(

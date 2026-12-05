@@ -59,6 +59,12 @@ import type { ArtJob } from './plan'
 export const finish =
 	'Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.'
 
+// Sprites and expression variants sit on arbitrary backgrounds, so their
+// light must not carry a direction or a cast: one fixed sentence replaces
+// whatever the painter wrote in the lighting slot.
+export const spriteLighting =
+	'Light the character with even, neutral light from the front, with no strong directional shadows or colored cast, so the sprite sits naturally on any background.'
+
 const descriptions = {
 	character: 'Draw a costume base sprite.',
 	location: 'Draw a location base background.',
@@ -86,9 +92,10 @@ export type Drawing = {
  * Structured slots the painter model fills — the only free composition the
  * LLM contributes. Everything is visible-content prose in the work language;
  * style, medium and quality wording are owned by the compiler. Framing is
- * code-owned for character sprites and expression edits: `camera` stays in
- * the wire schema because pi-schema cannot key optionality on input, but the
- * compiler drops it there.
+ * code-owned for character sprites and expression edits: `camera` and `lighting`
+ * stay in the wire schema because pi-schema cannot key optionality on input,
+ * but the compiler drops them there (lighting is replaced by the fixed
+ * {@link spriteLighting} sentence).
  */
 export type PainterSlots = {
 	subject: string
@@ -121,17 +128,19 @@ export function expressionPreservation(drawing: Drawing) {
  * prompt. Statement order is fixed (subject → pose → camera → lighting →
  * mood) so the prompt is deterministic for identical slots. Character sprites
  * and expression edits have fixed compiler-owned framing, so their camera
- * slot never reaches the prompt.
+ * slot never reaches the prompt; their lighting slot is dropped there too,
+ * because sprite lighting is compiler-fixed ({@link spriteLighting}).
  */
 export function compileSlots(
 	slots: PainterSlots,
 	includeCamera = true,
+	includeLighting = true,
 ): string {
 	return [
 		slots.subject,
 		slots.pose,
 		...(includeCamera ? [slots.camera] : []),
-		slots.lighting,
+		...(includeLighting ? [slots.lighting] : []),
 		slots.mood,
 	]
 		.map((part) => part.trim())
@@ -157,9 +166,9 @@ export function compileImagePrompt(
 	adjustment?: RetryAdjustment,
 	firstReference = 1,
 ): string {
-	const fixedFraming =
+	const spriteLight =
 		drawing.kind === 'character' || drawing.kind === 'expression'
-	const content = compileSlots(slots, !fixedFraming)
+	const content = compileSlots(slots, !spriteLight, !spriteLight)
 	const feedback = adjustmentNote(adjustment)
 	return compose(drawing, content, feedback, firstReference, slots)
 }
@@ -176,6 +185,7 @@ function compose(
 		return [
 			`Edit only the brows, eyes and mouth of Image ${firstReference}. Expression cue: ${slots?.expressionCue?.trim() || drawing.description}`,
 			content,
+			spriteLighting,
 			feedback,
 			`Use the base as the exact canvas, including the transparent background. Keep the pose, hair, silhouette, position and scale pixel-aligned outside the face. Preserve the base colors, shading and linework; do not restyle it. Preserve: ${expressionPreservation(drawing)}.`,
 		]
@@ -236,6 +246,7 @@ function compose(
 			style,
 			descriptions[kind],
 			content,
+			...(kind === 'character' ? [spriteLighting] : []),
 			feedback,
 			drawing.characterDescriptionFallback,
 			...appearance,
@@ -378,7 +389,7 @@ export function painterSlotSpec(): Omit<
 				text: [
 					`Image brief (${input.kind}): ${input.brief}`,
 					input.fixedFraming
-						? 'Framing is fixed by the compiler for this asset: head-to-above-knees for character sprites, or the exact base canvas for expression edits. Do not compose or restate framing in any slot.'
+						? 'Framing and lighting are fixed by the compiler for this asset: head-to-above-knees framing for character sprites, or the exact base canvas for expression edits; sprite lighting is a fixed even, neutral sentence. Do not compose or restate framing in any slot, and write `fixed` in the lighting slot.'
 						: undefined,
 					input.preservation
 						? `Character preservation context (not part of the expression cue): ${input.preservation}.`

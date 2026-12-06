@@ -425,9 +425,7 @@ test('starting shares one preparation across works, gates the sequel behind the 
 	// run is now inside the later volume's preview, still held by the test.
 	expect(later.snapshot().preparation).toMatchObject({ status: 'running' })
 	laterRelease.resolve()
-	await vi.waitFor(() =>
-		expect(later.snapshot().preparation?.status).toBe('done'),
-	)
+	await preparationDone(later)
 	// Inheriting the confirmed style, the sequel finalizes its own cards
 	// inside preparation and never burns a candidate batch of its own.
 	expect(later.snapshot().visual?.gates).toEqual({
@@ -791,9 +789,7 @@ test('a sequel cannot finalize a style card before the first volume and inherits
 	).rejects.toMatchObject({ code: 'invalid_config' })
 	await admit(first, book.workIds[0])
 	await later.continue()
-	await vi.waitFor(() =>
-		expect(later.snapshot().preparation?.status).toBe('done'),
-	)
+	await preparationDone(later)
 	// Inheritance: the sequel finalizes inside preparation and never burns
 	// a candidate batch of its own.
 	expect(later.snapshot().visual?.gates).toEqual({
@@ -896,9 +892,7 @@ test('stopping the owner leaves the sequel-consuming shared run alive, and conti
 	await admit(owner, ownerId)
 	await laterEntered.promise
 	laterRelease.resolve()
-	await vi.waitFor(() =>
-		expect(sequel.snapshot().preparation?.status).toBe('done'),
-	)
+	await preparationDone(sequel)
 	// Inheriting the confirmed style, the sequel finalizes inside
 	// preparation and never opens a draft gate of its own.
 	expect(sequel.snapshot().visual?.gates).toEqual({
@@ -1028,9 +1022,7 @@ test('first-volume preparation failure persists and either work can restart the 
 	)
 	await admit(owner, first)
 	await sequel.continue()
-	await vi.waitFor(() =>
-		expect(sequel.snapshot().preparation?.status).toBe('done'),
-	)
+	await preparationDone(sequel)
 	// Inheritance finalizes the sequel's style card inside preparation.
 	expect(sequel.snapshot().visual?.gates).toEqual({
 		styleFinal: true,

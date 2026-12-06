@@ -135,6 +135,19 @@ export interface ImportLayout {
 	volumes: { title: string; start: number }[]
 }
 
+/**
+ * 视觉想法（spec「导入向导的视觉想法」）：画风库画风 id、一段补充画风
+ * 要求、拖入的参考图。向导只收图不分类——分类在准备阶段走插图裁切
+ * 路径（认出书中角色的当人物参考，其余彩色图当画风参考）。
+ * 持久化与向导视图里 `references` 都是工程内路径；`import.revise`
+ * 输入里混着创作者本机的绝对路径（待复制）与已入库的工程内路径。
+ */
+export interface VisualIdea {
+	styleId?: string
+	extraStyleText?: string
+	references: string[]
+}
+
 export interface ImportWizardView {
 	status: 'ready'
 	format: 'txt' | ExtractedBook['format']
@@ -146,7 +159,7 @@ export interface ImportWizardView {
 	layout: ImportLayout
 	suggested: ImportLayout
 	findings: { paragraph?: number; note: string }[]
-	references: string[]
+	visualIdea: VisualIdea
 	illustrations: WizardIllustration[]
 	selectedIllustrations: string[]
 }
@@ -158,8 +171,14 @@ export type WizardReport = ImportReport & {
 	format?: ImportWizardView['format']
 	encoding?: TxtEncoding
 	structure: TxtStructure
+	/** 旧工程的合并参考清单（externalReferences + 入选插图副本）：
+	 * 只作读取迁移——新写入的核对结果不再带它，画风参考候选由
+	 * selectedIllustrations 副本与 visualIdea 参考图按裁切分类现算。 */
 	references?: string[]
+	/** 旧工程的创作者上传参考图（未分类）：读取时并入 visualIdea.references，
+	 * 下一次核对落盘即完成迁移。 */
 	externalReferences?: string[]
+	visualIdea?: VisualIdea
 	illustrations?: StoredIllustration[]
 	selectedIllustrations?: string[]
 	layout?: ImportLayout
@@ -182,6 +201,50 @@ function originals(structure: TxtStructure) {
 		}),
 	)
 }
+
+/**
+ * 创作者拖入的参考图清单（视觉想法）：新工程读 visualIdea.references，
+ * 旧工程的 externalReferences（导入时未分类的上传）并入同一份清单——
+ * 两者从此走同一条裁切分类路径。去重保序，visualIdea 优先。
+ * 更旧的工程只有合并清单 references（上传 + 入选插图副本）：插图副本
+ * 由 selectedIllustrations 现算、不属上传，按命名剔除后剩下的才是
+ * 创作者上传——不迁移这批图等于把旧工程创作者给的参考图静默丢掉。
+ */
+export function visualIdeaReferences(report: WizardReport): string[] {
+	return [
+		...new Set([
+			...(report.visualIdea?.references ?? []),
+			...(report.externalReferences ?? []),
+			...(report.references ?? []).filter(
+				(path) => !path.startsWith('source/references/illustration-'),
+			),
+		]),
+	]
+}
+
+/** 报告里的视觉想法（迁移视角）：旧工程没有 visualIdea 字段时由
+ * externalReferences 合成一个——恢复向导与准备阶段读到的形状一致。 */
+export function reportVisualIdea(report: WizardReport): VisualIdea {
+	const references = visualIdeaReferences(report)
+	const idea = report.visualIdea
+	return {
+		...(idea?.styleId ? { styleId: idea.styleId } : {}),
+		...(idea?.extraStyleText ? { extraStyleText: idea.extraStyleText } : {}),
+		references,
+	}
+}
+
+/** 视觉想法参考图的工程内落点：`source/references/visual-NN.<ext>`。
+ * 与插图副本（`illustration-N.png`）和旧上传（`NN.ext`）命名错开，
+ * 下游按清单成员关系分类，不靠文件名猜。 */
+export function visualReferencePath(index: number, extension: string) {
+	return `source/references/visual-${String(index + 1).padStart(2, '0')}${extension}`
+}
+
+/** 判断一个 visualIdea 参考路径是否已经在工程内（恢复向导重新核对时
+ * 已入库的参考图不再复制一遍）。 */
+export const isStoredVisualReference = (path: string) =>
+	path.startsWith('source/references/')
 
 function suggestedLayout(
 	structure: TxtStructure,
@@ -348,7 +411,7 @@ export async function readImportWizard(
 			})),
 			...(report.importFindings ?? []),
 		],
-		references: report.references ?? [],
+		visualIdea: reportVisualIdea(report),
 		illustrations: (report.illustrations ?? []).map(
 			({ cachePath: _cachePath, ...candidate }) => candidate,
 		),
@@ -531,9 +594,11 @@ export function cropRoster(
  * 插图人物参考的框选 + 裁切（规格「插图裁切」）：筛选之后对每张入选插图
  * 跑一次视觉模型框选，`sharp` 按框裁进 `source/imports/illustrations/crops/`，
  * 结果索引（含每张插图的彩色 / 黑白标记）持久化在 crops/index.json。
- * 输入只看 import-report 里的 selectedIllustrations，不关心来源是 EPUB
- * 还是上传——两者在导入时落在同一份插图清单里。没有入选插图时返回
- * undefined；失败逐张记录在索引里，不中断整批（与筛选同一约定）。
+ * 输入是入选插图加视觉想法的拖入参考图——裁切不关心来源（EPUB 导入的
+ * 插图和创作者自己拖入的参考图都走这条路，来源只是输入里的 stable id）。
+ * 拖入参考图的自动分类也由这里的结果决定：裁切认出书中角色的图是人物
+ * 参考，一张都没认出的彩色图是画风参考。没有入选输入时返回 undefined；
+ * 失败逐张记录在索引里，不中断整批（与筛选同一约定）。
  */
 export async function cropSelectedIllustrations(
 	project: Project,
@@ -549,7 +614,8 @@ export async function cropSelectedIllustrations(
 	const stored = report.illustrations ?? []
 	const selected = new Set(report.selectedIllustrations ?? [])
 	const chosen = stored.filter(({ id }) => selected.has(id))
-	if (!chosen.length) return undefined
+	const uploads = visualIdeaReferences(report)
+	if (!chosen.length && !uploads.length) return undefined
 	const images: IllustrationCropInput[] = []
 	for (const illustration of chosen) {
 		const png = await project.readFile(illustration.cachePath)
@@ -557,6 +623,21 @@ export async function cropSelectedIllustrations(
 			await decodeCropInput(illustration.id, illustration.cachePath, png),
 		)
 	}
+	for (const path of uploads) {
+		// 拖入参考图可以是 png/jpg/webp：decodeCropInput 统一转成 PNG，
+		// 裁切坐标与模型看到的图共享同一坐标系。id 用工程内路径——
+		// 它在报告里唯一且稳定，裁切索引与分类消费都按它认图。
+		// 解码失败（损坏或非图片字节）逐张跳过：与裁切失败同一约定，
+		// 不中断整批；没有裁切记录的图在定稿时按画风参考候选处理。
+		try {
+			const bytes = await project.readFile(path)
+			images.push(await decodeCropInput(path, path, bytes))
+		} catch (error) {
+			options.signal?.throwIfAborted()
+			console.error(`参考图解码失败，跳过裁切：${path}`, error)
+		}
+	}
+	if (!images.length) return undefined
 	const model = await connection()
 	options.signal?.throwIfAborted()
 	const workId = (await workIds(project))[0]
@@ -736,7 +817,6 @@ export async function importTxtProject(
 		folder: string
 		title: string
 		encoding?: TxtEncoding
-		references: string[]
 		join?: ImportJoinTarget
 		/** 取消信号：中断后工程目录整体回滚（IMP-3/IPC-11） */
 		signal?: AbortSignal
@@ -770,20 +850,6 @@ async function importProject(
 	format: ImportWizardView['format'],
 	register?: RegisterImported,
 ) {
-	for (const path of options.references)
-		if (!referenceTypes.has(extname(path).toLowerCase()))
-			return importFailure(
-				format,
-				invalid(
-					'unsupported_reference_format',
-					`不支持的参考图格式：${basename(path)}`,
-				),
-			)
-	if (options.references.length > 3)
-		return importFailure(
-			format,
-			invalid('reference_limit', '最多选择 3 张参考图'),
-		)
 	// 取消贯穿四个真实阶段（IMP-3）：读文件 / 解析提取 / 写入工程 / 复制素材。
 	// 提取器本身还不支持中断，但每个阶段边界都会检查信号；取消或失败都会
 	// 走到末尾的整体回滚——不留下半个工程文件夹，也不留下作品绑定。
@@ -951,13 +1017,6 @@ async function importProject(
 		}
 		progress?.('copy')
 		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
-		const references: string[] = []
-		await mkdir(join(opened.root, 'source/references'), { recursive: true })
-		for (const [i, path] of options.references.entries()) {
-			const relative = `source/references/${String(i + 1).padStart(2, '0')}${extname(path).toLowerCase()}`
-			await copyFile(path, join(opened.root, relative))
-			references.push(relative)
-		}
 		const report = (await opened.read(
 			projectFiles.importReport,
 		)) as WizardReport
@@ -967,8 +1026,6 @@ async function importProject(
 		const importFindings = [...extractionFindings, ...imported.findings]
 		const next: WizardReport = {
 			...report,
-			references,
-			externalReferences: references,
 			illustrations: imported.illustrations,
 			selectedIllustrations: [],
 			...(importFindings.length ? { importFindings } : {}),
@@ -993,6 +1050,7 @@ export async function reviseTxtProject(
 	selectedIllustrations?: string[],
 	release?: (workIds: string[]) => Promise<void>,
 	signal?: AbortSignal,
+	visualIdea?: VisualIdea,
 ) {
 	try {
 		return await reviseProject(
@@ -1001,6 +1059,7 @@ export async function reviseTxtProject(
 			selectedIllustrations,
 			release,
 			signal,
+			visualIdea,
 		)
 	} catch (error) {
 		if (error instanceof ImportFailureError) return importFailure('txt', error)
@@ -1014,6 +1073,7 @@ async function reviseProject(
 	selectedIllustrations?: string[],
 	release?: (workIds: string[]) => Promise<void>,
 	signal?: AbortSignal,
+	visualIdea?: VisualIdea,
 ) {
 	// 取消一律转成类型化 cancelled：命令层与界面按 code 识别，不认 DOMException。
 	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
@@ -1021,8 +1081,6 @@ async function reviseProject(
 
 	const report = (await project.read(projectFiles.importReport)) as WizardReport
 	const selected = selectedIllustrations ?? report.selectedIllustrations ?? []
-	const externalReferences =
-		report.externalReferences ?? report.references ?? []
 	const illustrations = report.illustrations ?? []
 	if (new Set(selected).size !== selected.length)
 		throw invalid('invalid_illustration_selection', '插图选择无效')
@@ -1032,8 +1090,43 @@ async function reviseProject(
 			throw invalid('invalid_illustration_selection', '插图选择无效')
 		return candidate
 	})
-	if (externalReferences.length + selected.length > 3)
-		throw invalid('reference_limit', '最多选择 3 张参考图')
+	if (selected.length > 3) throw invalid('reference_limit', '最多选择 3 张插图')
+	// 视觉想法（spec「导入向导的视觉想法」）：输入缺省时沿用报告里的现状
+	// （核对中途的恢复不丢已落盘的选择）；给了就以输入为准整份替换。
+	// references 里混着两种路径：已入库的工程内路径（恢复向导重新核对时
+	// 原样保留）与创作者本机的绝对路径（这里复制进工程）。复制按名单
+	// 顺序落 `visual-NN.<ext>`，去掉不再引用的旧 visual-* 文件。
+	const ideaInput = visualIdea ?? reportVisualIdea(report)
+	const ideaReferences: string[] = []
+	const hostUploads: { source: string; target: string }[] = []
+	// 序号占用按序号而不是完整路径算：visual-01.png 与 visual-01.jpg 共享
+	// 序号 01——一个序号一张图，否则移除其中一张后另一张的序号语义就乱了，
+	// 名单重跑也不再收敛到同一批文件名。
+	const usedIndices = new Set<number>()
+	for (const path of ideaInput.references) {
+		if (isStoredVisualReference(path)) {
+			ideaReferences.push(path)
+			const stored = /^source\/references\/visual-(\d+)\.[^.]+$/.exec(path)
+			if (stored) usedIndices.add(Number(stored[1]))
+			continue
+		}
+		if (!referenceTypes.has(extname(path).toLowerCase()))
+			throw invalid(
+				'unsupported_reference_format',
+				`不支持的参考图格式：${basename(path)}`,
+			)
+		// 新图落最低的空闲序号：已入库文件占住的序号跳过，同一份输入
+		// 名单每次都收敛到同一批文件名，恢复向导重跑不复制第二遍。
+		const extension = extname(path).toLowerCase()
+		let index = 0
+		while (usedIndices.has(index + 1)) index++
+		const target = visualReferencePath(index, extension)
+		usedIndices.add(index + 1)
+		hostUploads.push({ source: path, target })
+		ideaReferences.push(target)
+	}
+	if (ideaReferences.length > 8)
+		throw invalid('reference_limit', '视觉想法参考图最多 8 张')
 	const volumes = applyLayout(report.structure, layout)
 	const ids = await workIds(project)
 	if (
@@ -1041,7 +1134,6 @@ async function reviseProject(
 		(report.layout?.volumes.length ?? report.structure.volumes.length)
 	)
 		throw invalid('relayout_volume_added', '系列已添加新卷，不能重新划分原文')
-	const references = [...externalReferences]
 	// 取消贯穿核对重写（IMP-3/IPC-11）：每个阶段边界都检查信号。搬开
 	// volumes/source/chapters 之前的取消什么都不用恢复；之后的取消走
 	// 同一条搬回路径——工程保持重写前的状态，reviewed 不落盘。
@@ -1052,9 +1144,23 @@ async function reviseProject(
 	for (const candidate of selectedCandidates) {
 		const path = `source/references/${candidate.id}.png`
 		await project.writeFile(path, await project.readFile(candidate.cachePath))
-		references.push(path)
 		checkAborted()
 	}
+	if (hostUploads.length)
+		await mkdir(join(project.root, 'source/references'), { recursive: true })
+	for (const upload of hostUploads) {
+		await copyFile(upload.source, join(project.root, upload.target))
+		checkAborted()
+	}
+	// 被移出名单的旧 visual-* 参考图删除文件——cropping 输入以报告名单为准，
+	// 留下孤儿文件只会占空间（它们从未进过任何画风/人物参考）。
+	const keptReferences = new Set(ideaReferences)
+	for (const stale of report.visualIdea?.references ?? [])
+		if (
+			stale.startsWith('source/references/visual-') &&
+			!keptReferences.has(stale)
+		)
+			await rm(join(project.root, stale), { force: true })
 	const settings = {
 		...(await firstSettings(project)),
 		autoFinalize: layout.autoFinalize,
@@ -1107,9 +1213,19 @@ async function reviseProject(
 	const starts = layout.chapters.map((chapter) => chapter.start)
 	const next: WizardReport = {
 		...report,
-		externalReferences,
+		// 旧字段迁移到此为止：合并清单与未分类上传不再写回——画风参考
+		// 候选由入选插图副本与 visualIdea 参考图按裁切分类现算（session
+		// 的 confirmSeriesStyleReferences），上传统一进 visualIdea.references。
+		references: undefined,
+		externalReferences: undefined,
+		visualIdea: {
+			...(ideaInput.styleId ? { styleId: ideaInput.styleId } : {}),
+			...(ideaInput.extraStyleText?.trim()
+				? { extraStyleText: ideaInput.extraStyleText.trim() }
+				: {}),
+			references: ideaReferences,
+		},
 		selectedIllustrations: selected,
-		references,
 		check: {
 			title,
 			language: layout.language,

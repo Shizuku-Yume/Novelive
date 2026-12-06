@@ -70,6 +70,9 @@ for (const format of ['epub', 'docx'] as const) {
 					exact: true,
 				})
 				.click()
+			await expect(
+				page.locator('[aria-current="step"]', { hasText: '视觉想法' }),
+			).toBeVisible()
 			const candidates = page.getByRole('group', {
 				name: '插图参考（最多 3 张）',
 			})
@@ -91,6 +94,7 @@ for (const format of ['epub', 'docx'] as const) {
 			await checks.nth(0).check()
 			await checks.nth(1).check()
 			await checks.nth(2).check()
+			// 插图勾选上限 3 张（task 09 起只数插图，不再与参考图共享）。
 			await expect(checks.nth(3)).toBeDisabled()
 			await checks.nth(0).uncheck()
 			await checks.nth(2).uncheck()
@@ -116,14 +120,17 @@ for (const format of ['epub', 'docx'] as const) {
 			const report = JSON.parse(
 				await readFile(join(projectDir, 'source/import-report.json'), 'utf8'),
 			)
-			expect(report.references).toEqual([
-				'source/references/illustration-2.png',
-			])
+			// 入选插图的副本落在插图命名空间；视觉想法为空（没拖参考图）。
+			expect(report.visualIdea.references).toEqual([])
 			expect(await readdir(join(projectDir, 'source/references'))).toEqual([
 				'illustration-2.png',
 			])
 			expect(
-				(await readFile(join(projectDir, report.references[0])))
+				(
+					await readFile(
+						join(projectDir, 'source/references/illustration-2.png'),
+					)
+				)
 					.subarray(0, 8)
 					.toString('hex'),
 			).toBe('89504e470d0a1a0a')

@@ -82,7 +82,6 @@ export const importErrorCodes = [
 	'join_series_missing',
 	'join_series_invalid',
 	'join_target_missing',
-	'join_references_unsupported',
 	'join_no_text',
 	'join_empty_sections',
 ] as const

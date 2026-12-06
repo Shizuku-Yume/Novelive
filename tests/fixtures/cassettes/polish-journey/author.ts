@@ -386,7 +386,6 @@ try {
 		sourcePath,
 		folder: root,
 		title: journeyTitle,
-		references: [],
 	})
 	assert.equal(imported.status, 'ready')
 	if (imported.status !== 'ready')

@@ -92,7 +92,6 @@ test('worker rolls back the project and first binding if registration of the sec
 					folder: root,
 					title: '系列',
 					encoding: 'utf-8',
-					references: [],
 				},
 			},
 		})

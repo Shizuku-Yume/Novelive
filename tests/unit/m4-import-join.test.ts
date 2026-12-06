@@ -36,7 +36,6 @@ async function existingProject() {
 		sourcePath,
 		folder: root,
 		title: '已有系列',
-		references: [],
 	})
 	if (initial.status !== 'ready') throw new Error('Expected ready')
 	using project = await Project.open(initial.projectDir)
@@ -138,7 +137,6 @@ test.each(['md', 'docx', 'txt', 'epub', 'pdf'] as const)(
 			folder: root,
 			title: '新书',
 			encoding: 'utf-8',
-			references: [],
 			join: { projectDir: initial.projectDir, seriesId: series.seriesId },
 		})
 		expect(compile(importCommands['import.file'].output).check(result)).toBe(
@@ -195,7 +193,6 @@ test('does not publish any volumes if writing the second volume fails and can re
 		sourcePath,
 		folder: root,
 		title: '续卷',
-		references: [],
 		join: { projectDir: initial.projectDir, seriesId: series.seriesId },
 	}
 	const writeProjectFile = Project.prototype.writeFile
@@ -245,7 +242,6 @@ test.each(['en', 'ja'])(
 				sourcePath: join(root, 'sequel.epub'),
 				folder: root,
 				title: 'Sequel',
-				references: [],
 				join: { projectDir: initial.projectDir, seriesId: series.seriesId },
 			},
 			source,
@@ -302,7 +298,6 @@ test('rejects missing/corrupt targets, wrong series IDs and empty books without 
 		sourcePath,
 		folder: root,
 		title: '新书',
-		references: [],
 		join: { projectDir: initial.projectDir, seriesId: 'missing-series' },
 	}
 	await expect(importFileProject(options)).resolves.toMatchObject({
@@ -325,16 +320,6 @@ test('rejects missing/corrupt targets, wrong series IDs and empty books without 
 			join: { projectDir: initial.projectDir, seriesId: series.seriesId },
 		}),
 	).resolves.toMatchObject({ status: 'error', code: 'join_no_text' })
-	await expect(
-		importFileProject({
-			...options,
-			references: ['external.png'],
-			join: { projectDir: initial.projectDir, seriesId: series.seriesId },
-		}),
-	).resolves.toMatchObject({
-		status: 'error',
-		code: 'join_references_unsupported',
-	})
 	expect(await readFile(join(initial.projectDir, 'series.json'))).toEqual(
 		beforeSeries,
 	)

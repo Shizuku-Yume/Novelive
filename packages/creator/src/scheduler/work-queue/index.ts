@@ -31,7 +31,7 @@ type Participant = {
  * persisted state machine — the queue never re-derives either.
  */
 export type QueuePreparation = {
-	status: 'running' | 'stopped' | 'failed' | 'blocked'
+	status: 'running' | 'stopped' | 'failed' | 'blocked' | 'done'
 	/** The running stage as structured counters; the UI formats it in the
 	 * active locale — never a pre-built server string. */
 	activeStage?: {
@@ -62,7 +62,8 @@ function persistedPreparation(
 		row.status !== 'running' &&
 		row.status !== 'stopped' &&
 		row.status !== 'failed' &&
-		row.status !== 'blocked'
+		row.status !== 'blocked' &&
+		row.status !== 'done'
 	)
 		return undefined
 	// A restart never resumes preparation by itself (D1/D2): what was

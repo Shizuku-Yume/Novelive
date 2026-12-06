@@ -134,7 +134,6 @@ test('production.start with legacy-only slots resolves the organizer role and st
 		sourcePath,
 		folder: root,
 		title: '旧配置',
-		references: [],
 		encoding: 'utf-8',
 	})
 	if (imported.status !== 'ready') throw new Error('Expected ready')

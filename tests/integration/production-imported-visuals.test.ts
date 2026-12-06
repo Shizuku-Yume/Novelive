@@ -393,7 +393,6 @@ async function seed() {
 		sourcePath,
 		folder: root,
 		title: journeyTitle,
-		references: [],
 		encoding: 'utf-8',
 	})
 	if (imported.status !== 'ready') throw new Error('Expected ready')

@@ -75,11 +75,6 @@ export async function joinImportedVolumes(
 		options.join.projectDir,
 		options.join.seriesId,
 	)
-	if (options.references.length)
-		throw invalid(
-			'join_references_unsupported',
-			'加入已有系列时不支持添加参考图',
-		)
 	if (!bytes.length) throw invalid('join_no_text', '原文无正文，无法加入系列')
 	const series = await project.read(projectFiles.series)
 	const firstVolume = series.volumeIds[0]

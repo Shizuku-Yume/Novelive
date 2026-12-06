@@ -104,6 +104,17 @@ export const importLayoutSchema = obj({
 	volumes: arr(obj({ title: text, start }), { minItems: 1 }),
 })
 
+// 视觉想法（spec「导入向导的视觉想法」）：画风库画风 id、一段补充画风
+// 要求、拖入的参考图（工程内路径）。参考图在准备阶段走插图裁切路径
+// 自动分类——认出书中角色的当人物参考，其余彩色图当画风参考；
+// 向导只收图不分类（先收意图，再花钱）。
+export const visualIdeaSchema = obj({
+	styleId: opt(text),
+	extraStyleText: opt(str()),
+	references: arr(text, { maxItems: 8, uniqueItems: true }),
+})
+export type VisualIdea = Static<typeof visualIdeaSchema>
+
 export const importWizardSchema = obj({
 	status: lit('ready'),
 	format: oneOf(['txt', 'epub', 'markdown', 'docx', 'pdf']),
@@ -116,7 +127,7 @@ export const importWizardSchema = obj({
 	suggested: importLayoutSchema,
 	// Extraction-wide findings (bad nav, undecodable images) carry no paragraph.
 	findings: arr(obj({ paragraph: opt(start), note: str() })),
-	references: arr(text),
+	visualIdea: visualIdeaSchema,
 	illustrations: arr(
 		obj({
 			id: text,
@@ -158,7 +169,6 @@ const fileImport = {
 		folder: text,
 		title: text,
 		encoding: opt(encoding),
-		references: arr(text, { maxItems: 3 }),
 		join: opt(importJoinTargetSchema),
 	}),
 	output: union([
@@ -188,6 +198,7 @@ export const importCommands = {
 			projectDir: text,
 			layout: importLayoutSchema,
 			selectedIllustrations: opt(arr(text, { maxItems: 3, uniqueItems: true })),
+			visualIdea: opt(visualIdeaSchema),
 		}),
 		output: union([importWizardSchema, importFailureSchema]),
 	},

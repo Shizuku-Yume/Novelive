@@ -42,6 +42,10 @@
 	gap: var(--space-4);
 }
 
+.dropsSingle {
+	grid-template-columns: 1fr;
+}
+
 .drop {
 	display: grid;
 	justify-items: center;
@@ -334,6 +338,29 @@
 	font-size: var(--text-11);
 	font-weight: 600;
 	letter-spacing: 0.08em;
+}
+
+/* ---- 第三步：视觉想法 ---- */
+.ideaSection {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.ideaEmptyLine {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.ideaLink {
+	color: var(--color-primary);
+	font-size: var(--text-12);
+}
+
+.ideaLink:hover {
+	text-decoration: underline;
 }
 
 /* ---- 第三步：插图与参考 ---- */

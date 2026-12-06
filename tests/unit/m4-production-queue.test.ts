@@ -139,10 +139,16 @@ test('startup recovery lists a crashed preparation as preparing/stopped from the
 		status: 'preparing',
 		preparation: { status: 'stopped' },
 	})
-	// Done preparations are invisible: production either started or never
-	// will through this entry.
+	// A done preparation with no chapter rows is the visual-workbench parking
+	// truth: preparation finished but the creator has not finalized the visual
+	// cards, so production never started. The queue must still show the work
+	// honestly — vanishing it would hide exactly the creator action (定稿)
+	// there is to take. It surfaces as preparing/done, occupying no slot.
 	writePreparationState(project, workId, { status: 'done' })
-	expect(readQueueWork(project.database, queueWork())).toBeNull()
+	expect(readQueueWork(project.database, queueWork())).toMatchObject({
+		status: 'preparing',
+		preparation: { status: 'done' },
+	})
 })
 
 test('a crash-paused work keeps its crash reason over a terminal preparation state', () => {

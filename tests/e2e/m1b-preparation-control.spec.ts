@@ -105,7 +105,6 @@ test('M1b preparation: panel counts real stages, stop gates every model call, co
 						sourcePath,
 						title: '纸船与灯火',
 						encoding: 'utf-8',
-						references: [],
 					}).promise,
 				{ folder: projects, sourcePath: source },
 			)

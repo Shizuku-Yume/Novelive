@@ -344,7 +344,6 @@ try {
 		folder: root,
 		title: '纸船与灯火',
 		encoding: 'utf-8',
-		references: [],
 	})
 	assert.equal(imported.status, 'ready')
 	if (imported.status !== 'ready') throw new Error('TXT fixture did not import')

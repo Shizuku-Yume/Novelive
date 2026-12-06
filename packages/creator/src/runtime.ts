@@ -1118,7 +1118,10 @@ export function createCreatorRuntime(
 	})
 	registry.register(
 		'import.revise',
-		async ({ projectDir, layout, selectedIllustrations }, signal) => {
+		async (
+			{ projectDir, layout, selectedIllustrations, visualIdea },
+			signal,
+		) => {
 			const [{ reviseTxtProject }, { Project }] = await Promise.all([
 				import('./import/wizard'),
 				import('./project'),
@@ -1140,6 +1143,7 @@ export function createCreatorRuntime(
 					for (const workId of dropped) await evictWorkSessions(workId)
 				},
 				signal,
+				visualIdea,
 			)
 			if (result.status === 'error') return result
 			// revise 成功落地：被丢弃的作品连文件一起消失了，现在遗忘绑定。

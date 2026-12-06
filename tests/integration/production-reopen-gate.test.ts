@@ -421,7 +421,6 @@ async function seed(options?: {
 		sourcePath,
 		folder: root,
 		title: '纸船',
-		references: [],
 		encoding: 'utf-8',
 	})
 	if (imported.status !== 'ready') throw new Error('Expected ready')

@@ -251,7 +251,6 @@ test('importFileProject completes through a symlinked destination folder (canoni
 		folder,
 		title: '目标',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (result.status === 'error')
 		throw new Error(`Import failed: ${result.code}`)
@@ -272,7 +271,6 @@ test('importFileProject propagates a typed escape error when the destination can
 			folder: join(base, 'missing-dest'),
 			title: '目标',
 			encoding: 'utf-8',
-			references: [],
 		}),
 	).rejects.toThrow()
 })

@@ -201,7 +201,7 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			// both chapters listed with their extracted titles (the `&nbsp;`
 			// entity paragraphs parsed without breaking extraction; the two
 			// embedded illustrations surface on the next step and are asserted
-			// there at 插图与参考, then again on confirm-visual).
+			// there at the 视觉想法 step's illustration lane, then again in the visual workbench).
 			await expect(
 				page1.locator('[aria-current="step"]', { hasText: '核对信息' }),
 			).toBeVisible({ timeout: 20_000 })

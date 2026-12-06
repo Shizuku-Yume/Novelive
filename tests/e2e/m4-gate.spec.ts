@@ -40,7 +40,6 @@ import {
 	joined,
 	other,
 	screeningDirectory,
-	screeningReason,
 } from '../fixtures/cassettes/m4-gate/fixture'
 import { skipOnboarding } from './support/profile'
 import { startWindowManager } from './support/window-manager'
@@ -114,10 +113,13 @@ async function importBook(
 		await page.getByLabel('按这个划分加入系列').check()
 	} else {
 		await page.getByRole('button', { name: '选择文件夹' }).click()
-		if (references.length)
-			await page.getByRole('button', { name: '添加图片' }).click()
 	}
 	await page.getByRole('button', { name: '下一步', exact: true }).click()
+}
+/** 视觉想法（task 09）：参考图改在第三步「视觉想法」里点「添加参考图」
+ * 选取——对话框答案已在 importBook 的队列里排好。 */
+async function pickVisualReferences(page: Page) {
+	await page.getByRole('button', { name: '添加参考图' }).click()
 }
 async function launch(
 	root: string,
@@ -165,41 +167,91 @@ test.describe('M4 longform and queue', () => {
 				await call(page, 'config.update', configuration)
 				await importBook(app, page, source, folder)
 				await page.getByRole('button', { name: '跳过核对' }).click()
+				// 视觉设定工作台（task 06）：插图裁切只服务勾选的插图——盒带按
+				// 两张插图都勾选录制（author.ts 同一选择），crop/裁图参考与
+				// costume-epub 候选全部以此为准。不勾就没有裁切请求，严格重放
+				// 会多出未消费的盒带行。
+				const illustrations = page
+					.getByRole('group', { name: '插图参考（最多 3 张）' })
+					.getByRole('checkbox')
+				await expect(illustrations).toHaveCount(2)
+				await illustrations.nth(0).check()
+				await illustrations.nth(1).check()
 				await page.getByRole('button', { name: '开始制作' }).click()
-				// Preparation is gated on the epub-screening cassette, whose four
-				// full-image rows stream at the harness-artificial NL_REPLAY_DELAY_MS
-				// per KiB (10+ seconds of mandatory latency inside preparation alone),
-				// so the visual-gate link can legitimately take most of a minute to
-				// appear on a loaded machine.
-				await page
-					.getByRole('link', { name: '选择主视觉' })
-					.click({ timeout: 60_000 })
+				// 自动定稿默认关：准备停在草稿卡上，第一章不开工——创作者在
+				// 工作台定稿才放行。「开始制作」先进 import.revise 才 navigate
+				// 回概览，等这次导航落定再改写 hash（改早会被向导自己的
+				// navigate 覆盖）。工作台任何时候都可达：准备还在跑时它渲染
+				// 准备进度而不是空态。
+				await expect(page).toHaveURL(/#\/work\/[^/?]+(\?.*)?$/, {
+					timeout: 30_000,
+				})
+				await page.evaluate(() => {
+					const match = location.hash.match(/\/work\/([^/?]+)/)
+					if (match) location.hash = `/work/${match[1]}/confirm/visual`
+				})
 				await expect(
-					page.getByRole('radio', { name: 'EPUB 参考方案' }),
-				).toBeVisible()
+					page.getByRole('heading', { name: /视觉设定/ }),
+				).toBeVisible({ timeout: 30_000 })
+				// 等准备落定：画风卡与 Ada 的角色卡都以草稿出现。草稿状态下
+				// 还没有造型候选（spec「画风定稿才画造型候选」——烧图之前先收
+				// 创作者意图），工作台的候选组在定稿画风后才补画；这里只钉住
+				// 两张卡的草稿与定稿入口。盒带的整图/裁切按 NL_REPLAY_DELAY_MS
+				// 每 KiB 人工限速，准备自身就要十几秒——两卡带分钟级预算等。
+				const styleCard = page.getByRole('region', {
+					name: '画风',
+					exact: true,
+				})
+				// 角色卡的标题取自候选组的角色名：草稿状态没有候选组时回退成
+				// 「角色 N」，候选落库后变成「Ada（第一章主要角色）」——两种
+				// 形状用同一个表达式匹配（本书第一章只有 Ada 一个主要角色，
+				// 画风卡的名字与二者都不重叠）。
+				const adaCard = page
+					.getByRole('region', { name: /角色 \d|Ada/ })
+					.first()
+				await expect(styleCard).toBeVisible({ timeout: 60_000 })
+				await expect(adaCard).toBeVisible({ timeout: 60_000 })
+				await expect(
+					styleCard.getByRole('button', { name: '定稿', exact: true }),
+				).toBeVisible({ timeout: 30_000 })
 				pendingRoute = new URL(page.url()).hash
 			} finally {
 				await firstRun.app.close()
 			}
 
+			// 重开零成本断言的准备一半：准备阶段的模型单元（预览/摘要/实体卡/
+			// 卷弧线/裁切）全部进了准备日志——重开后重放它们即命中日志，根本
+			// 不发请求。把这些行从盒带里剥掉：任何一条在重开后重新发射，
+			// 严格重放立即以 missing 炸掉（日志失效=烧钱回归，零成本语义破裂）。
+			// 出图（image_slots/visual_audit/images edits）与章节行保留——它们
+			// 是定稿后出图与第一章制作的正当消费，重开后本该命中。准备单元
+			// 在盒带里共 9 条（预览 1、摘要 1、实体卡 2——初版与裁切后重合成、
+			// 卷弧线 1、裁切 4——两张插图的正反两轮），剥少了是断言说谎，
+			// 钉死条数不让它悄悄退化。
 			const rows = (
 				await readFile(join(screeningDirectory, 'cassette.jsonl'), 'utf8')
 			)
 				.trim()
 				.split('\n')
-			const withoutScreening = rows.filter((line) => {
+			const preparationUnits = [
+				'submit_preview',
+				'submit_digest',
+				'submit_entity_card',
+				'submit_volume_arcs',
+				'submit_crops',
+			]
+			const withoutPreparation = rows.filter((line) => {
 				const { body } = JSON.parse(line)
-				return (
-					!body.b64 ||
-					!Buffer.from(body.b64, 'base64').includes(screeningReason)
-				)
+				if (!body.b64) return true
+				const response = Buffer.from(body.b64, 'base64').toString('utf8')
+				return !preparationUnits.some((unit) => response.includes(unit))
 			})
-			expect(rows.length - withoutScreening.length).toBe(2)
-			const reopenedCassette = join(root, 'without-screening')
+			expect(rows.length - withoutPreparation.length).toBe(9)
+			const reopenedCassette = join(root, 'without-preparation')
 			await mkdir(reopenedCassette)
 			await writeFile(
 				join(reopenedCassette, 'cassette.jsonl'),
-				withoutScreening.join('\n'),
+				withoutPreparation.join('\n'),
 			)
 
 			const { app, page } = await launch(root, true, reopenedCassette)
@@ -208,54 +260,194 @@ test.describe('M4 longform and queue', () => {
 				await page.evaluate((hash) => {
 					location.hash = hash
 				}, pendingRoute)
-				const character = page.getByRole('group', { name: /Ada/ })
-				const epubCostume = character.getByRole('radio', {
-					name: 'EPUB 参考方案',
-				})
-				await character.getByRole('radio').nth(1).press('Space')
-				await expect(epubCostume).not.toBeChecked()
-				await epubCostume.press('Space')
-				await expect(epubCostume).toBeChecked()
-				const visuals = page.getByRole('group', { name: '主视觉', exact: true })
-				await expect(
-					visuals.getByRole('radio', { name: '推荐 · EPUB 插图 1' }),
-				).toBeChecked()
-				const missing = await readdir(root)
-				expect(missing).not.toContain('missing.log')
-				const override = visuals.getByRole('radio', {
-					name: 'EPUB 插图 2',
+				// 重开零成本：工作台状态全部出自工程数据库（readWorkbenchState），
+				// 卡与候选版本原样装回——任何重新发射的准备请求此刻已经让严格
+				// 重放炸掉（missing.log 在根目录落成，下面断言它不存在）。
+				const styleCard = page.getByRole('region', {
+					name: '画风',
 					exact: true,
 				})
-				await expect(override).toHaveCount(0)
-				await page.getByRole('button', { name: '显示全部 EPUB 插图' }).click()
-				await override.check()
-				await page.getByRole('button', { name: '确认并制作第一章' }).click()
-				await expect(page).toHaveURL(/\/production$/, { timeout: 25_000 })
-
+				const adaCard = page
+					.getByRole('region', { name: /角色 \d|Ada/ })
+					.first()
+				await expect(
+					page.getByRole('heading', { name: /视觉设定/ }),
+				).toBeVisible({ timeout: 30_000 })
+				await expect(styleCard).toBeVisible({ timeout: 60_000 })
+				await expect(adaCard).toBeVisible({ timeout: 60_000 })
+				// 零成本重开的第一道证明：准备行连一条重发都没有（missing.log
+				// 不存在）而卡已经装回——工作台状态全部出自工程数据库。
+				const missing = await readdir(root)
+				expect(missing).not.toContain('missing.log')
+				// 工作台门禁（spec「画风定稿才画造型候选」）：草稿状态下还没有
+				// 任何造型候选——候选是定稿画风后的补画。先定稿画风卡：这一笔
+				// 触发主视觉绘制与首批造型候选补画（EPUB 裁入的 costume-epub
+				// 与两张批量候选）。等 Ada 组的候选图真正渲染出来。
+				await styleCard
+					.getByRole('button', { name: '定稿', exact: true })
+					.click()
+				const costume = page.getByRole('group', { name: /Ada · 蓝色制服/ })
+				const thumbs = costume.locator('img')
+				await expect(thumbs).toHaveCount(3, { timeout: 60_000 })
+				await expect(thumbs.first()).toBeVisible({ timeout: 60_000 })
+				// 手动覆盖（迁移自确认点 1 的 radio 改选）：EPUB 裁入的候选是
+				// 组内第 1 张（source 'epub'），生效指针默认指它——那张上没有
+				// 「用这张」按钮（指针所在即生效，无需再指）。组内「用这张」按钮
+				// 按候选顺序渲染：第 1 张生效时按钮 0/1 属于第 2/3 张；创作者
+				// 改选另一张再指回 EPUB 候选，证明覆盖是创作者可控的来回而不
+				// 是一次性开关。这里落定在第 2 张：覆盖的语义是创作者的选择
+				// 赢过 EPUB 默认。
+				const useThisButtons = costume.getByRole('button', { name: '用这张' })
+				// 首批版本全部渲染「用这张」（current 指针在定稿安装时才第一次
+				// 落库）：3 张候选 3 个按钮，按钮 0 即第 1 张 EPUB 候选。
+				await expect(useThisButtons).toHaveCount(3, { timeout: 15_000 })
+				// 创作者改选第 2 张（按钮 1）——覆盖 EPUB 默认；再点第 1 张
+				// 指回 EPUB 候选（指针落库后该张的按钮消失，按钮总数减一），
+				// 最终再点第 2 张落定：覆盖是创作者可控的来回而不是一次性开关。
+				await useThisButtons.nth(1).click()
+				await expect(useThisButtons).toHaveCount(2, { timeout: 15_000 })
+				await useThisButtons.nth(0).click()
+				await expect(useThisButtons).toHaveCount(2, { timeout: 15_000 })
+				await useThisButtons.nth(0).click()
+				await expect(useThisButtons).toHaveCount(2, { timeout: 15_000 })
+				// 定稿 Ada 的角色卡：这次定稿让放行门首次成立——第一章自动开工，
+				// 工作台弹出去留确认；它不是闸门，点「留下」留在工作台。
+				await adaCard.getByRole('button', { name: '定稿', exact: true }).click()
+				const started = page.getByRole('dialog')
+				await expect(started.getByRole('button', { name: '留下' })).toBeVisible(
+					{ timeout: 15_000 },
+				)
+				await started.getByRole('button', { name: '留下' }).click()
+				// 等第一章制作真正开工（章节行出现）再验收工程状态——定稿命令
+				// 返回时开工提交已发生，但章节行的持久化与首轮调度是异步的。
 				using project = await Project.open(join(folder, 'epub-screening'))
+				const series = await project.read(projectFiles.series)
+				const [volumeId] = series.volumeIds
+				const volume = await project.read(projectFiles.volume(volumeId))
+				const [workId] = volume.workIds
+				await expect
+					.poll(
+						async () => {
+							using db = new DatabaseSync(
+								join(folder, 'epub-screening', 'project.db'),
+								{ readOnly: true },
+							)
+							return db
+								.prepare('SELECT count(*) AS n FROM chapter WHERE work_id = ?')
+								.get(workId)?.n
+						},
+						{ timeout: 40_000 },
+					)
+					.toBeGreaterThan(0)
+				// 画风条目：原作彩色插图在创作者没有指定画风时接管画风参考
+				// （spec「画风怎么定」第 2 档），定稿时条目转 confirmed——参考图
+				// 是两张入选插图经无损 webp 落进 assets/style 的副本，来源标记
+				// illustration、描述「原作插图」。这取代确认点 1 时代「主视觉即
+				// 画风参考」的旧形状：参考不再经过一次生成，直接衍生自原作插图。
 				const style = await project.read(
 					projectFiles.style({ level: 'series' }),
 				)
-				const [reference] =
-					style.entries.find(({ status }) => status === 'confirmed')
-						?.references ?? []
-				expect(reference?.description).toBe('主视觉')
-				const chosen = await project.readFile(reference.path)
-				const { width, height } = await sharp(chosen).metadata()
-				const expected = await sharp(
-					await project.readFile(
-						'source/imports/illustrations/illustration-2.png',
-					),
+				const confirmed = style.entries.find(
+					({ status }) => status === 'confirmed',
 				)
-					.resize({ width, height, fit: 'cover', kernel: 'lanczos3' })
-					.webp({ quality: 90 })
-					.toBuffer()
-				expect(chosen.equals(expected)).toBe(true)
+				expect(confirmed?.source).toEqual({ kind: 'illustration' })
+				expect(confirmed?.references).toEqual([
+					{
+						path: 'assets/style/illustration-illustration-1.webp',
+						description: '原作插图',
+						origin: 'original',
+					},
+					{
+						path: 'assets/style/illustration-illustration-2.webp',
+						description: '原作插图',
+						origin: 'original',
+					},
+				])
+				// 参考图衍生自 EPUB 原插图：无损 webp 保住每一个像素——解码后
+				// 的位图与原件逐字节一致（无损转换的诚实性证明，替代旧测试里
+				// 主视觉对有损覆盖图的字节比对）。
+				for (const [index, reference] of (
+					confirmed?.references ?? []
+				).entries()) {
+					const referencePixels = await sharp(
+						await project.readFile(reference.path),
+					)
+						.ensureAlpha()
+						.raw()
+						.toBuffer()
+					const originalPixels = await sharp(
+						await project.readFile(
+							`source/imports/illustrations/illustration-${index + 1}.png`,
+						),
+					)
+						.ensureAlpha()
+						.raw()
+						.toBuffer()
+					expect(referencePixels.equals(originalPixels)).toBe(true)
+				}
+				// Ada 的立绘基准已安装进 asset-registry（registry 是作品级文件，
+				// 在卷的 work 目录下）：手动覆盖在数据库里落定——visual_current
+				// 指针指向第 2 张批量候选（costume-2）而不是 EPUB 默认那张，
+				// 安装的 neutral.webp 存在且与候选同尺寸（安装经 saveWebp 重编码，
+				// 字节级一致不成立——覆盖的诚实证明是生效指针，不是安装字节）。
+				const registryPath = `volumes/${volumeId}/works/${workId}/assets/asset-registry.json`
+				const registry = JSON.parse(
+					(await project.readFile(registryPath)).toString('utf8'),
+				) as { entries: { id: string; status: string; path: string }[] }
+				expect(registry.entries).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							id: 'new-character-ada/uniform/neutral',
+							status: 'drawn',
+						}),
+					]),
+				)
+				// 生效指针的持久真相在工程数据库：覆盖落定在 version 1 的第
+				// 2 张候选（candidate_index 2——costume-2.webp，批量候选），
+				// 不是第 1 张 EPUB 裁入候选。
+				{
+					using db = new DatabaseSync(
+						join(folder, 'epub-screening', 'project.db'),
+						{ readOnly: true },
+					)
+					const pointer = db
+						.prepare(
+							`SELECT version, candidate_index AS candidateIndex FROM visual_current
+							WHERE work_id = ? AND card_id = 'new-character-ada' AND costume_id = 'uniform'`,
+						)
+						.get(workId) as
+						| { version: number; candidateIndex: number }
+						| undefined
+					expect(pointer).toEqual({ version: 1, candidateIndex: 2 })
+				}
+				// 安装的立绘文件按 registry 记录的作品相对路径落盘，与候选同
+				// 尺寸（2048×3072 立绘）——它不是 EPUB 默认那一张：数据库里
+				// costume-epub 的候选行还在（版本历史完整保留），但生效的是批量
+				// 第 2 张。
+				const installedEntry = registry.entries.find(
+					(entry) => entry.id === 'new-character-ada/uniform/neutral',
+				)
+				expect(installedEntry).toBeTruthy()
+				if (!installedEntry) throw new Error('installed entry missing')
+				const installed = await project.readFile(installedEntry.path)
+				const { width, height } = await sharp(installed).metadata()
+				const chosenMeta = await sharp(
+					await project.readFile(
+						'candidates/characters/new-character-ada/uniform/costume-2.webp',
+					),
+				).metadata()
+				expect({ width, height }).toEqual({
+					width: chosenMeta.width,
+					height: chosenMeta.height,
+				})
 			} finally {
 				await app.close()
 			}
 		} finally {
-			await rm(root, { recursive: true, force: true })
+			// 与 W2–W3 同一约定：KEEP_TEST_TMP=1 保留失败现场（每份约 6MB）。
+			if (!process.env.KEEP_TEST_TMP)
+				await rm(root, { recursive: true, force: true })
+			else console.error('KEEP_TEST_TMP: retained', root)
 		}
 	})
 
@@ -317,10 +509,17 @@ test.describe('M4 longform and queue', () => {
 			await page.evaluate((id) => {
 				location.hash = `/work/${id}/confirm/visual`
 			}, workId)
-			const choices = page
-				.getByRole('group', { name: '主视觉', exact: true })
-				.getByRole('radio')
-			await expect(choices).toHaveCount(3, { timeout: 30_000 })
+			// 视觉设定工作台（task 06）：TXT 没有角色——工作台上只有画风卡。
+			// 等它带草稿状态出现即准备落定（首轮候选对 TXT 而言不存在，
+			// 定稿画风卡即放行第一章）。
+			const styleCard = page.getByRole('region', { name: '画风', exact: true })
+			await expect(page.getByRole('heading', { name: /视觉设定/ })).toBeVisible(
+				{ timeout: 30_000 },
+			)
+			await expect(styleCard).toBeVisible({ timeout: 60_000 })
+			await expect(
+				styleCard.getByRole('button', { name: '定稿', exact: true }),
+			).toBeVisible({ timeout: 30_000 })
 			await app.evaluate(({ dialog }, path) => {
 				dialog.showMessageBox = async (
 					first: Electron.BaseWindow | Electron.MessageBoxOptions,
@@ -336,8 +535,15 @@ test.describe('M4 longform and queue', () => {
 					return { response: 1, checkboxChecked: false }
 				}
 			}, receipt)
-			await choices.first().check()
-			await page.getByRole('button', { name: '确认并制作第一章' }).click()
+			// 定稿画风卡：唯一的第一章放行条件，这次定稿同时触发主视觉绘制
+			// 与第一章开工（无角色卡要定）。工作台弹出去留确认（web 弹窗，
+			// 不是原生 showMessageBox）——它只是提示，制作已在后台开工；
+			// 点「留下」关掉它再验证烧钱的任务行出现。
+			await styleCard.getByRole('button', { name: '定稿', exact: true }).click()
+			await page
+				.getByRole('dialog')
+				.getByRole('button', { name: '留下' })
+				.click({ timeout: 15_000 })
 			using db = new DatabaseSync(join(project, 'project.db'), {
 				readOnly: true,
 			})
@@ -428,21 +634,29 @@ test.describe('M4 longform and queue', () => {
 					report.structure.volumes[0].chapters[0].paragraphs.length,
 				).toBeGreaterThan(0)
 				await page.getByRole('button', { name: '下一步', exact: true }).click()
+				await expect(
+					page.locator('[aria-current="step"]', { hasText: '视觉想法' }),
+				).toBeVisible()
+				// 视觉想法（task 09）：本机参考图在这一步选取；插图勾选上限 3 张
+				// 只数插图，不再和参考图共享。
+				if (external.length) {
+					await pickVisualReferences(page)
+					await expect(page.getByText('character.png')).toBeVisible()
+					await expect(page.getByText('scene.png')).toBeVisible()
+				}
 				const images = page
 					.getByRole('group', { name: '插图参考（最多 3 张）' })
 					.getByRole('checkbox')
 				if (book.name === 'docx' || book.name.startsWith('epub')) {
 					await expect(images).toHaveCount(2)
 					await expect(images.first()).not.toBeChecked()
-					expect(report.references).toHaveLength(external.length)
+					expect(report.visualIdea?.references ?? []).toHaveLength(0)
 					await images.first().check()
-					if (external.length) {
-						await expect(images.last()).toBeDisabled()
-						await expect(images.last()).not.toBeChecked()
-						await images.first().uncheck()
-						await expect(images.last()).toBeEnabled()
-						await images.first().check()
-					}
+					// 两张插图都勾得上：参考图不再占用插图的上限。
+					await expect(images.last()).toBeEnabled()
+					await images.last().check()
+					await expect(images.first()).toBeChecked()
+					await images.last().uncheck()
 				}
 				await capture(page, `w1-${book.name}`)
 				await page.getByRole('button', { name: '开始制作' }).click()
@@ -486,14 +700,22 @@ test.describe('M4 longform and queue', () => {
 					const [selected, skipped] = report.illustrations
 					expect(saved.selectedIllustrations).toEqual([selected.id])
 					const embedded = `source/references/${selected.id}.png`
-					expect(saved.references).toEqual([...report.references, embedded])
 					expect(await project.readFile(embedded)).toEqual(
 						await project.readFile(selected.cachePath),
 					)
+					// 本机参考图落在视觉想法的 visual-NN 命名空间，与插图副本错开。
+					expect(saved.visualIdea.references).toEqual(
+						external.length
+							? [
+									'source/references/visual-01.png',
+									'source/references/visual-02.png',
+								]
+							: [],
+					)
 					for (const [index, source] of external.entries())
-						expect(await project.readFile(report.references[index])).toEqual(
-							await readFile(source),
-						)
+						expect(
+							await project.readFile(saved.visualIdea.references[index]),
+						).toEqual(await readFile(source))
 					expect(
 						await readdir(join(projectDir, 'source/references')),
 					).not.toContain(`${skipped.id}.png`)
@@ -509,7 +731,6 @@ test.describe('M4 longform and queue', () => {
 				folder: projects,
 				title: '旧版 TXT 入口',
 				encoding: 'utf-8',
-				references: [],
 			})
 			expect(legacy).toMatchObject({ status: 'ready', format: 'txt' })
 			expect(
@@ -575,6 +796,11 @@ test.describe('M4 longform and queue', () => {
 			const snapshot = (workId: string) =>
 				call(page, 'production.get', { workId })
 			const queue = () => call(page, 'production.getQueue', {})
+			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
+			// TXT 没有角色——工作台上只有画风卡，定稿它即放行第一章
+			// （firstChapterReady 当场成立：开工提交章节行并恢复调度）。
+			// visual() 导航进工作台并等准备落定（画风卡草稿出现）；
+			// confirm() 定稿画风卡、关掉去留提示、确定性等到开工提交。
 			const visual = async (workId: string) => {
 				await page.evaluate((id) => {
 					location.hash = `/work/${id}/confirm/visual`
@@ -585,29 +811,47 @@ test.describe('M4 longform and queue', () => {
 						.getByRole('link', { name: '概览', exact: true }),
 				).toHaveAttribute('href', `#/work/${workId}`)
 				await expect(
-					page
-						.getByRole('group', { name: '主视觉', exact: true })
-						.getByRole('radio'),
-				).toHaveCount(3, { timeout: 30_000 })
+					page.getByRole('heading', { name: /视觉设定/ }),
+				).toBeVisible({ timeout: 30_000 })
+				const styleCard = page.getByRole('region', {
+					name: '画风',
+					exact: true,
+				})
+				await expect(styleCard).toBeVisible({ timeout: 60_000 })
+				await expect(
+					styleCard.getByRole('button', { name: '定稿', exact: true }),
+				).toBeVisible({ timeout: 30_000 })
 			}
 			const confirm = async (workId: string) => {
 				await page
-					.getByRole('group', { name: '主视觉', exact: true })
-					.getByRole('radio')
-					.first()
-					.check()
-				await page.getByRole('button', { name: '确认并制作第一章' }).click()
+					.getByRole('region', { name: '画风', exact: true })
+					.getByRole('button', { name: '定稿', exact: true })
+					.click()
+				// 触发开工的那次定稿弹去留确认（提示不是闸门，制作已在后台
+				// 开工）——点「留下」关掉它，工作台不退役。
+				await page
+					.getByRole('dialog')
+					.getByRole('button', { name: '留下' })
+					.click({ timeout: 15_000 })
+				// 开工提交即章节行落库：相位离开 preview/confirm-visual 的证明
+				// 是 confirm-first 或 producing（confirm-visual 已随确认点 1
+				// 废止，永远不会经过）。
 				await expect
-					.poll(async () => (await snapshot(workId)).phase)
-					.not.toBe('confirm-visual')
+					.poll(async () => (await snapshot(workId)).phase, { timeout: 40_000 })
+					.not.toBe('preview')
 			}
 			await visual(a)
 			await confirm(a)
 			await expect
 				.poll(async () => (await snapshot(a)).phase, { timeout: 40_000 })
 				.toBe('confirm-first')
+			// 纯文字兜底作品的画风条目写在作品级（entryOwner 取作品层），主视觉
+			// 随之落在作品目录 volumes/v0001/works/<id>/assets/style/main-visual.webp
+			// ——task 06 的归属语义，visual-workbench-scheduling 集成测试钉死同一
+			// 形状。系列级 assets/style/main-visual.webp 只在一部参照系级条目
+			// 画主视觉时才出现，这条 TXT 流程里不存在。
 			const protectedFiles = [
-				'assets/style/main-visual.webp',
+				`volumes/v0001/works/${a}/assets/style/main-visual.webp`,
 				'volumes/v0001/volume.json',
 				`volumes/v0001/works/${a}/work.json`,
 			]
@@ -665,9 +909,12 @@ test.describe('M4 longform and queue', () => {
 				.workIds[0] as string
 			await visual(b)
 			// 新卷有两章：第一章做完停在确认点 2 让出制作槽，继续后第二章
-			// 还没做——a2 如实排回队列，不会做完离场。b 还在主视觉确认门里，
-			// 制作槽空着，a2 的第一章正是在这段空档连续做完的（同一时间只有
-			// 一部作品在制作，a2 与谁都未重叠）。
+			// 还没做——a2 如实排回队列，不会做完离场。b 还停在视觉设定工作台
+			// 的草稿卡上：第一章的章节行只在定稿放行后提交，在此之前它从未
+			// 进过制作槽——制作槽空着，a2 的第一章正是在这段空档连续做完的
+			// （同一时间只有一部作品在制作，a2 与谁都未重叠）。队列如实呈现
+			// 两种「不占槽」：a 与 a2 是 awaiting_confirm（成品已出、停确认点），
+			// b 是 preparing done（准备跑完、烧钱为零，只等创作者定稿）。
 			await expect
 				.poll(
 					async () =>
@@ -677,12 +924,40 @@ test.describe('M4 longform and queue', () => {
 							.sort(),
 					{ timeout: 40_000 },
 				)
-				// a 与 a2 都停在第一章确认点，b 停在主视觉确认点——停在确认点
-				// 等处理的作品如实让出制作槽。
-				.toEqual([a, a2, b].sort())
+				// a 与 a2 都停在第一章确认点——停在确认点等处理的作品如实
+				// 让出制作槽。b 不在此列：它还没到确认点，它连第一章都还没
+				// 开工——这正是「工作台停草稿的作品不阻塞制作调度」的队列形状。
+				.toEqual([a, a2].sort())
+			// b 的诚实队列形状：准备 done、不占槽、不入队——它烧的钱已经
+			// 归零，唯一的门槛是创作者还没定稿画风卡。
+			{
+				// unavailable 行没有作品链接（绑定都解不开）——过滤出携带
+				// link 的队列形状再按 workId 找 b。
+				const linked = (await queue()).inactive.filter((work) => 'link' in work)
+				const entry = linked.find((work) => work.link.workId === b)
+				expect(entry?.status).toBe('preparing')
+				expect(
+					entry?.status === 'preparing' ? entry.preparation.status : null,
+				).toBe('done')
+				const q = await queue()
+				expect(q.active).toBeNull()
+				expect(q.queued.map((work) => work.link.workId)).not.toContain(b)
+			}
 			await confirm(b)
-			// visual inheritance：新卷复用系列已确认的主视觉，不开自己的主视觉确认门。
-			expect((await snapshot(a2)).visual).toBeNull()
+			// visual inheritance（task 06 工作台形状）：新卷复用系列已确认的
+			// 画风——它不注册自己的画风卡（系列级事实不是工作台行），快照的
+			// visual.cards 为空而两道放行门都成立（styleFinal 经系列级
+			// fallthrough，firstChapterReady 随之）；继承的准备一路跑到开工，
+			// 相位不经任何视觉确认点（该相位已随确认点 1 废止）。视觉活动
+			// 本身发生过（准备 done + 章节行已提交），所以工作台快照在而
+			// 非 null——空卡即继承的诚实形状。
+			const inheritedVisual = (await snapshot(a2)).visual
+			expect(inheritedVisual).not.toBeNull()
+			expect(inheritedVisual?.cards).toEqual([])
+			expect(inheritedVisual?.gates).toEqual({
+				styleFinal: true,
+				firstChapterReady: true,
+			})
 			expect((await snapshot(a2)).phase).not.toBe('confirm-visual')
 			expect(await readFile(join(projectA, protectedFiles[0]))).toEqual(
 				saved.get(join(projectA, protectedFiles[0])),

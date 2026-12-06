@@ -48,11 +48,15 @@ export const productionQueueSchema = obj({
 			// A work whose preparation (previews/synthesis/screening/candidates)
 			// is burning model calls or waits for the creator; it holds no
 			// production slot yet, hence inactive — but it must be visible.
+			// `done` is the visual-workbench parking truth: preparation finished
+			// but the creator has not finalized the visual cards, so no chapter
+			// rows exist and the work never entered the production slot — the
+			// queue must still show it honestly rather than vanish it.
 			obj({
 				...queueWork,
 				status: lit('preparing'),
 				preparation: obj({
-					status: oneOf(['running', 'stopped', 'failed', 'blocked']),
+					status: oneOf(['running', 'stopped', 'failed', 'blocked', 'done']),
 					// The running stage as structured data — never a pre-built
 					// string: the UI formats it in the active locale.
 					activeStage: opt(

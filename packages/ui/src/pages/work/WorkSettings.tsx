@@ -53,14 +53,24 @@ type SettingsEdit = (apply: (settings: WorkSettings) => void) => void
 
 function SettingRow({
 	label,
+	hint,
 	children,
 }: {
 	label: string
+	/** 标签下的说明小字：只在开关后果从名字看不出来的行上使用。 */
+	hint?: string
 	children: React.ReactNode
 }) {
 	return (
 		<div className={local.settingRow}>
-			<span>{label}</span>
+			{hint ? (
+				<span className={local.settingLabel}>
+					{label}
+					<span className={local.settingHint}>{hint}</span>
+				</span>
+			) : (
+				<span>{label}</span>
+			)}
 			{children}
 		</div>
 	)
@@ -489,7 +499,10 @@ function SettingsPanels({
 				<span className={`label-caps label-caps-zh ${local.settingsGroup}`}>
 					{t('出图')}
 				</span>
-				<SettingRow label={t('自动定稿')}>
+				<SettingRow
+					label={t('自动定稿')}
+					hint={t('候选画完后自动定稿并开工，不用逐张确认。')}
+				>
 					<Toggle
 						on={draft.autoFinalize}
 						onChange={(on) =>
@@ -501,7 +514,10 @@ function SettingsPanels({
 						aria-label={t('自动定稿')}
 					/>
 				</SettingRow>
-				<SettingRow label={t('第一章做完后停下')}>
+				<SettingRow
+					label={t('第一章做完后停下')}
+					hint={t('关闭后第一章发布，后续章节不停直接继续做。')}
+				>
 					<Toggle
 						on={draft.confirmFirstChapter}
 						onChange={(on) =>

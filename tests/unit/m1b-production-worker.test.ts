@@ -86,7 +86,6 @@ async function fixture(source = original, title = 'Paper boat') {
 		folder: directory,
 		title,
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (imported.status !== 'ready') throw new Error('Fixture import failed')
 	return imported

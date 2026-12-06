@@ -22,6 +22,7 @@ import {
 	cropRoster,
 	cropSelectedIllustrations,
 	readImportWizard,
+	reportVisualIdea,
 	type WizardReport,
 } from '../../import/wizard'
 import {
@@ -33,6 +34,7 @@ import { installBase } from '../../pipeline/art/install'
 import { createArtContext, writeRegistry } from '../../pipeline/art/production'
 import {
 	adoptIllustrationStyle,
+	bindLibraryStyle,
 	colourIllustrations,
 } from '../../pipeline/art/style-binding'
 import { chooseStyleSample } from '../../pipeline/art/style-samples'
@@ -48,6 +50,7 @@ import {
 	type ProductionWorker,
 } from '../../scheduler/chapter'
 import { readQueueWork } from '../../scheduler/work-queue'
+import { createStyleLibraryStore } from '../../style-library'
 import { existing } from '../../synthesis/patch'
 import { withUsage } from '../../usage'
 import { chapterImageBudget, SpendBudgetError } from '../../usage/spend'
@@ -320,12 +323,7 @@ export async function open(
 			)
 				return undefined
 			const persisted = readPreparationState(project, workId)
-			if (
-				!persisted ||
-				persisted.status === 'idle' ||
-				persisted.status === 'done'
-			)
-				return undefined
+			if (!persisted || persisted.status === 'idle') return undefined
 			const live = livePreparation()
 			const aggregate = live?.progress.aggregate() ?? { done: 0, total: 0 }
 			const activeStage = live?.progress.activeStage()
@@ -912,10 +910,17 @@ export async function open(
 				throw new Error(
 					`造型 ${characterId}/${costumeId} 没有任何候选版本，不能安装`,
 				)
-			const target = pick ?? {
-				version: versions[versions.length - 1].version,
-				candidateIndex: 1,
-			}
+			// 缺省沿用生效指针：创作者在定稿前/两轮定稿之间用「用这张」
+			// 指认的候选不能被（重）定稿冲回第一张——那会把创作者的选择
+			// 无声吞掉。还没有任何指针（首次安装）时才退回最新版第一张。
+			const target = pick ??
+				readWorkbenchState(project, workId).groups.find(
+					(group) =>
+						group.cardId === characterId && group.costumeId === costumeId,
+				)?.current ?? {
+					version: versions[versions.length - 1].version,
+					candidateIndex: 1,
+				}
 			const candidate = resolveVersionCandidate(project, workId, {
 				cardId: characterId,
 				costumeId,
@@ -956,14 +961,29 @@ export async function open(
 			}
 			const wizard = await readImportWizard(project)
 			const cropIndex = await readIllustrationCropIndex(project)
-			const monoCopies = new Set(
-				(cropIndex?.illustrations ?? [])
-					.filter(({ colorMode }) => colorMode === 'mono')
-					.map(({ id }) => `source/references/${id}.png`),
+			const cropEntries = new Map(
+				(cropIndex?.illustrations ?? []).map((entry) => [entry.id, entry]),
 			)
-			const creatorReferences = wizard.references.filter(
-				(cachePath) => !monoCopies.has(cachePath),
-			)
+			// 黑白只作人物参考（调研 Settled 3）：插图副本按裁切索引的彩色
+			// 标记过滤，拖入参考图同规则——索引里没有记录（解码失败等）的
+			// 按彩色算，宁可多给不错杀（与 colourIllustrations 同一约定）。
+			// 画风参考候选（spec「画风怎么定」+ 视觉想法的自动分类）：
+			// 1. 入选插图副本——原作彩色插图本来就是画风来源第 2 档，含角色
+			//    不影响它当画风参考（裁切照跑，人物参考另写进角色）；
+			// 2. 视觉想法的拖入参考图里裁切一个书中角色都没认出的——认出的
+			//    是人物参考（裁图已进角色 references），与画风参考互斥。
+			const illustrationCopies = wizard.selectedIllustrations
+				.filter((id) => cropEntries.get(id)?.colorMode !== 'mono')
+				.map((id) => `source/references/${id}.png`)
+			const uploadReferences = wizard.visualIdea.references.filter((path) => {
+				const entry = cropEntries.get(path)
+				if (entry?.colorMode === 'mono') return false
+				if (entry && entry.sightings.length > 0) return false
+				return true
+			})
+			const creatorReferences = [
+				...new Set([...illustrationCopies, ...uploadReferences]),
+			]
 			const references = bible.style.references?.length
 				? bible.style.references
 				: creatorReferences.length
@@ -1664,6 +1684,14 @@ export async function open(
 				const report = (await project.read(
 					projectFiles.importReport,
 				)) as WizardReport
+				const idea = reportVisualIdea(report)
+				const extra = idea.extraStyleText?.trim()
+				// 补充画风要求（视觉想法）：追加在本作画风描述之后——用户写的
+				// 优先（调研 Settled），库画风/插图/纯文字各档共用这一段。
+				const withExtra = (description: string) =>
+					extra && !description.includes(extra)
+						? `${description}\n\n${extra}`
+						: description
 				const stored = report.illustrations ?? []
 				const selected = new Set(report.selectedIllustrations ?? [])
 				const colourModes = new Map(
@@ -1680,7 +1708,43 @@ export async function open(
 							colorMode: colourModes.get(illustration.id),
 						})),
 				)
+				// 画风来源第 1 档（spec「画风怎么定」+ 视觉想法）：创作者在向导
+				// 指定的画风库画风——绑定把描述与当前参考模式下的参考图复制进
+				// 工程。库条目被删掉/读不出时按没指定继续往下走（插图、文字），
+				// 失败不挡准备——删库不是毁掉在制作品的理由。
+				let libraryBound = false
+				if (idea.styleId && !inherited) {
+					try {
+						const bound = await bindLibraryStyle(
+							createArtContext(project, artOptions),
+							createStyleLibraryStore(join(host.dataDir, 'styles')),
+							join(host.dataDir, 'styles'),
+							idea.styleId,
+						)
+						if (extra)
+							// 绑定落盘后补写带补充要求的描述——条目所有权与参考图
+							// 路径已在 bind 里写对，这里只覆盖 description。
+							await writeRegistry(createArtContext(project, artOptions), () =>
+								persistOwnedEntries(
+									project,
+									{ level: 'work', volumeId, workId },
+									{ level: 'work', volumeId, workId },
+									projectFiles.style,
+									[{ ...bound, description: withExtra(bound.description) }],
+								),
+							)
+						libraryBound = true
+						await refreshVisualInfo()
+					} catch (error) {
+						signal.throwIfAborted()
+						console.error(
+							`画风库绑定失败（${idea.styleId}），按未指定继续`,
+							error,
+						)
+					}
+				}
 				if (
+					!libraryBound &&
 					adoptable.length &&
 					!inherited &&
 					bible.style.source?.kind === 'none' &&
@@ -1691,7 +1755,40 @@ export async function open(
 						{ level: 'series' },
 						{ level: 'series' },
 						adoptable,
-						bible.style.description,
+						withExtra(bible.style.description),
+					)
+					await refreshVisualInfo()
+				}
+				// 补充画风要求的末档（视觉想法）：没选画风库、插图也没接管
+				// （全黑白/全勾掉/没有插图）时，创作者写下的要求不能丢——落成
+				// 纯文字候选条目，覆盖兜底句成为本作的描述；条目仍标
+				// 「没有参考图」，工作台照常提示画风会偏 AI 默认并给样张入口。
+				// 已有真实条目/继承画风/已写过（重跑零成本）时跳过。
+				if (
+					extra &&
+					!libraryBound &&
+					!inherited &&
+					bible.style.source?.kind === 'none' &&
+					!(bible.style.references ?? []).length &&
+					bible.style.description !== extra &&
+					!(await approvedVisual(project))
+				) {
+					await writeRegistry(createArtContext(project, artOptions), () =>
+						persistOwnedEntries(
+							project,
+							{ level: 'series' },
+							{ level: 'series' },
+							projectFiles.style,
+							[
+								{
+									id: 'style',
+									status: 'candidate' as const,
+									description: extra,
+									source: { kind: 'none' as const },
+									noReferenceImage: true,
+								},
+							],
+						),
 					)
 					await refreshVisualInfo()
 				}

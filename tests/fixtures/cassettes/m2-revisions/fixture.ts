@@ -61,7 +61,6 @@ export async function revisionProject(folder: string, replay: ReplayOptions) {
 		folder,
 		title: 'Paper boat',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (imported.status !== 'ready') throw new Error('Fixture import failed')
 	const { projectDir, workId } = imported

@@ -300,7 +300,6 @@ async function seed(append = '') {
 		sourcePath,
 		folder: root,
 		title: '系列',
-		references: [],
 		encoding: 'utf-8',
 	})
 	if (imported.status !== 'ready') throw new Error('Expected ready')

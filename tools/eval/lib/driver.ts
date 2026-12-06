@@ -331,7 +331,6 @@ export async function runSample(
 				sourcePath: importPath,
 				folder: projectsRoot,
 				title: sample.id,
-				references: [],
 			})
 			if (imported.status === 'error')
 				throw new Error(

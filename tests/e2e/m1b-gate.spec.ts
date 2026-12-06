@@ -386,7 +386,6 @@ test('M1b Electron refuses a zero-budget production request before transport', a
 							sourcePath: source,
 							title: '纸船与灯火',
 							encoding: 'utf-8',
-							references: [],
 						}).promise
 					},
 					{ configuration, baseUrl, projects, source },
@@ -547,7 +546,6 @@ test('M1b creation surfaces an unresolved synthesis and does not redispatch afte
 						sourcePath: source,
 						title: '纸船与灯火',
 						encoding: 'utf-8',
-						references: [],
 					}).promise
 				},
 				{ models: configuration.models, baseUrl, director, projects, source },

@@ -92,7 +92,7 @@ test.afterEach(async () => {
 	await rm(workspace, { recursive: true, force: true })
 })
 
-test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a reference image', async () => {
+test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a visual idea reference', async () => {
 	const source = join(workspace, 'books', '风.txt')
 	const image = join(workspace, 'books', 'ref.png')
 	const projects = join(workspace, 'projects')
@@ -109,13 +109,12 @@ test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a ref
 		.toFile(image)
 	const { app, page } = await launch(join(workspace, 'profile'))
 	try {
-		await answerDialogs(app, [[source], [image], [projects]])
+		// 对话框答案按点击顺序排队：原文 → 文件夹 → 第三步的参考图。
+		await answerDialogs(app, [[source], [projects], [image]])
 		await page.getByRole('link', { name: '新建工程' }).click()
 		await expect(page.getByRole('heading', { name: '新建工程' })).toBeVisible()
 		await page.getByRole('button', { name: '选择原文' }).click()
 		await expect(page.getByLabel('作品名')).toHaveValue('风')
-		await page.getByRole('button', { name: '添加图片' }).click()
-		await expect(page.getByText('ref.png')).toBeVisible()
 		await page.getByRole('button', { name: '选择文件夹' }).click()
 		// 路径显示随卡片宽度中间/头向省略：断言完整路径落在 title 上，
 		// 不断言可能被宽度裁掉的可见文本末端。
@@ -164,6 +163,13 @@ test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a ref
 		await page.getByLabel('第 2 卷标题').fill('风起')
 		await expect(page.getByLabel('第 3 卷标题')).toHaveValue('第二卷 风止')
 		await page.getByRole('button', { name: '下一步', exact: true }).click()
+		await expect(
+			page.locator('[aria-current="step"]', { hasText: '视觉想法' }),
+		).toBeVisible()
+		// 视觉想法（task 09）：参考图在第三步拖入/选取，自动识别分类；
+		// 这里走点击选取（对话框答案队列的第三个答案）。
+		await page.getByRole('button', { name: '添加参考图' }).click()
+		await expect(page.getByText('ref.png')).toBeVisible()
 		// 视觉设定工作台的开关（task 06）：自动定稿默认关、第一章做完后停下默认开。
 		const autoFinalize = page.getByRole('switch', { name: '自动定稿' })
 		await expect(autoFinalize).toHaveAttribute('aria-checked', 'false')
@@ -191,16 +197,18 @@ test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a ref
 			],
 		])
 		const report = await json(root, 'source/import-report.json')
-		expect(report.references).toEqual(['source/references/01.png'])
+		expect(report.visualIdea.references).toEqual([
+			'source/references/visual-01.png',
+		])
 		expect(report.check.chapterFindings).toEqual([
 			{
 				chapterId: 'ch0006',
 				note: 'fuzzy-heading: 疑似标题，保留在正文待核对 (line 27: Chapter One 余波)',
 			},
 		])
-		expect(await readFile(join(root, 'source/references/01.png'))).toEqual(
-			await readFile(image),
-		)
+		expect(
+			await readFile(join(root, 'source/references/visual-01.png')),
+		).toEqual(await readFile(image))
 		const volume = await json(root, 'volumes/v0003/volume.json')
 		const work = await json(
 			root,

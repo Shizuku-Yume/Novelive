@@ -268,13 +268,17 @@ test.describe('M4 longform and queue', () => {
 				// 重开零成本：工作台状态全部出自工程数据库（readWorkbenchState），
 				// 卡与候选版本原样装回——任何重新发射的准备请求此刻已经让严格
 				// 重放炸掉（missing.log 在根目录落成，下面断言它不存在）。
+				// pendingRoute 带着第一程的 ?card=<角色>——工作台中区一次只渲染
+				// 一张卡，画风卡的断言前先点回画风 rail 行（旧确认页一次渲染
+				// 全部卡，工作台不是）。
+				await expect(
+					page.getByRole('heading', { name: /视觉设定/ }),
+				).toBeVisible({ timeout: 30_000 })
+				await page.getByTestId('visual-rail-item-style').click()
 				const styleCard = page.getByRole('region', {
 					name: '画风',
 					exact: true,
 				})
-				await expect(
-					page.getByRole('heading', { name: /视觉设定/ }),
-				).toBeVisible({ timeout: 30_000 })
 				await expect(styleCard).toBeVisible({ timeout: 60_000 })
 				// 零成本重开的第一道证明：准备行连一条重发都没有（missing.log
 				// 不存在）而卡已经装回——工作台状态全部出自工程数据库。
@@ -292,7 +296,11 @@ test.describe('M4 longform and queue', () => {
 					.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
 				await adaItem.click({ timeout: 60_000 })
 				const costume = page.getByTestId('costume-block-uniform')
-				const thumbs = costume.locator('img')
+				// 候选网格的图按 candidate testid 数——costume 块里还有重画行的
+				// 基底缩略图（旧确认页没有这块），裸 img 计数多一张。
+				const thumbs = costume.locator(
+					'[data-testid^="candidate-uniform-"] img',
+				)
 				await expect(thumbs).toHaveCount(3, { timeout: 60_000 })
 				await expect(thumbs.first()).toBeVisible({ timeout: 60_000 })
 				await expect
@@ -307,18 +315,28 @@ test.describe('M4 longform and queue', () => {
 					)
 					.toBe(true)
 				// 手动覆盖（迁移自确认点 1 的改选）：EPUB 裁入的候选是组内第 1 张
-				// （source 'epub'），生效指针默认指它。候选网格的每张图带选用
-				// radio（「方案 N」）——点第 2 张改选覆盖 EPUB 默认，再点第 1 张
-				// 指回，最终落定第 2 张：覆盖是创作者可控的来回而不是一次性
-				// 开关，且创作者的选择赢过 EPUB 默认。
+				// （source 'epub'），生效指针默认指它。候选格选用是受控 radio——
+				// checked 状态要等 restoreVersion 命令回合快照才翻，既不能
+				// .check()（受控组件点击后立即断言状态必败）也不能点视觉隐藏
+				// 的 input 本身；真实点击面是 label 里的候选格，状态用 poll 等。
+				// 点第 2 张改选覆盖 EPUB 默认，再点第 1 张指回，最终落定第 2 张：
+				// 覆盖是创作者可控的来回而不是一次性开关，且创作者的选择赢过
+				// EPUB 默认。
 				const choices = costume.getByRole('radio')
 				await expect(choices).toHaveCount(3, { timeout: 15_000 })
-				await choices.nth(1).check()
-				await expect(choices.nth(1)).toBeChecked({ timeout: 15_000 })
-				await choices.nth(0).check()
-				await expect(choices.nth(0)).toBeChecked({ timeout: 15_000 })
-				await choices.nth(1).check()
-				await expect(choices.nth(1)).toBeChecked({ timeout: 15_000 })
+				const pickCandidate = async (candidateIndex: number) => {
+					await costume
+						.getByTestId(`candidate-uniform-1-${candidateIndex}`)
+						.click()
+					await expect
+						.poll(() => choices.nth(candidateIndex - 1).isChecked(), {
+							timeout: 15_000,
+						})
+						.toBe(true)
+				}
+				await pickCandidate(2)
+				await pickCandidate(1)
+				await pickCandidate(2)
 				// 定稿 Ada 的角色卡：这次定稿让放行门首次成立——第一章自动开工，
 				// 工作台弹出去留确认；它不是闸门，点「留下」留在工作台。
 				await page.getByTestId('card-finalize').click()

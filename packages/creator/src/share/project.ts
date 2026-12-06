@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { projectFiles } from '@novelive/format/model'
+import {
+	type ProjectScope,
+	projectFiles,
+	type Style,
+} from '@novelive/format/model'
 import { forkWorkIdentity } from '@novelive/format/package'
 import {
 	exportPackage,
@@ -9,7 +13,8 @@ import {
 	type PackageExportOptions,
 	type WorkPackage,
 } from '@novelive/format/package/codec'
-import { Project } from '../project'
+import { isFsError } from '../fs-error'
+import { isProjectRelativePath, Project } from '../project'
 import { formatBinding } from '../project/binding'
 import { openProjectDatabase } from '../project/database'
 import { chapterStates, isChapterPublished } from '../project/publication'
@@ -77,6 +82,53 @@ export async function exportProject(options: PackageExportOptions) {
 		await project.write(file, { ...current, version: work.version })
 	}
 	return released.map(({ work: { workId, version } }) => ({ workId, version }))
+}
+
+// 导入的工程永远没有 `assets/style/local/` 原图（导出侧始终跳过，W6）。
+// 手工组装的包可能只带 style.json 引用而不带图片本体，乃至还引用 local/
+// 下的路径：这类引用在导入工程里永远解析不到文件，留在 style 条目里只会
+// 让每次出图重复告警（validateStyleReferences 逐个丢弃），导入时直接删掉，
+// 样本与描述照常保留。
+async function scrubDanglingStyleReferences(
+	project: Project,
+	scopes: ProjectScope[],
+) {
+	for (const scope of scopes) {
+		const file = projectFiles.style(scope)
+		const document = await optionalFile(() => project.read(file))
+		if (!document) continue
+		let changed = false
+		const entries = []
+		for (const entry of document.entries) {
+			if (!entry.references?.length) {
+				entries.push(entry)
+				continue
+			}
+			const kept: NonNullable<Style['references']> = []
+			for (const reference of entry.references) {
+				if (!isProjectRelativePath(reference.path)) {
+					changed = true
+					continue
+				}
+				const missing = await project
+					.statFile(reference.path)
+					.then(() => false)
+					.catch((error: unknown) => {
+						if (isFsError(error, 'ENOENT', 'ENOTDIR')) return true
+						throw error
+					})
+				if (missing) changed = true
+				else kept.push(reference)
+			}
+			if (kept.length === entry.references.length) {
+				entries.push(entry)
+				continue
+			}
+			const { references: _, ...rest } = entry
+			entries.push(kept.length ? { ...rest, references: kept } : rest)
+		}
+		if (changed) await project.write(file, { ...document, entries })
+	}
 }
 
 export function initializeExtractedProject(root: string) {
@@ -182,6 +234,19 @@ export async function importProject(
 				}),
 			})
 		}
+		await scrubDanglingStyleReferences(project, [
+			{ level: 'series' },
+			...archive.series.volumeIds.map((volumeId) => ({
+				level: 'volume' as const,
+				volumeId,
+			})),
+			...archive.works.map(({ volumeId, work }) => ({
+				level: 'work' as const,
+				volumeId,
+				// 作品目录已按新 id 改名，读取要用导入后的 id。
+				workId: ids.get(work.workId) ?? work.workId,
+			})),
+		])
 		const bindings = join(dataDir, 'projects')
 		await mkdir(bindings, { recursive: true })
 		for (const { work } of archive.works) {

@@ -48,6 +48,11 @@ import {
 } from './production'
 import { projectErrorCodes } from './project'
 import type { DesktopShareApi } from './share'
+import {
+	styleLibraryChangedEventSchema,
+	styleLibraryCommands,
+	styleLibraryProgressEventSchema,
+} from './style-library'
 
 export {
 	chatRoleResolutions,
@@ -104,6 +109,7 @@ export { type ProjectErrorCode, projectErrorCodes } from './project'
 export * from './queue'
 export * from './share'
 export * from './slow'
+export * from './style-library'
 
 const generation = int({ minimum: 1 })
 const scope = oneOf(['app', 'work'])
@@ -128,6 +134,11 @@ const envelope = obj({
 		libraryChangedEventSchema,
 		configChangedEventSchema,
 		usageRecordedEventSchema,
+		// 画风库两个事件（common.md 禁止编辑 contract/events.ts，所以它们
+		// 不进 events.ts 的 eventSchemas/validators；传输信封在这里并入，
+		// 发布侧校验由 runtime.ts 的注册行补充——见 styleLibraryEventValidators）。
+		styleLibraryChangedEventSchema,
+		styleLibraryProgressEventSchema,
 	]),
 })
 const error = obj({
@@ -167,6 +178,7 @@ export const commands = {
 	...editorCommands,
 	...productionCommands,
 	...importCommands,
+	...styleLibraryCommands,
 	'library.list': {
 		input: empty,
 		output: obj({

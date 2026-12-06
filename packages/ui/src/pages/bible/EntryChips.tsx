@@ -1,14 +1,36 @@
 import { Sparkles } from 'lucide-react'
 import { Chip, IconButton, Tooltip } from '../../components'
 import { scoped } from '../../i18n'
+import styles from './BiblePage.module.css'
 import { entryLayer } from './bibleHelpers'
 
 const t = scoped('bible')
 
-/** 状态标记统一约定：候选需要处理用强调，已确认安静展示 */
-export function StatusChip({ status }: { status: string }) {
-	if (status === 'confirmed') return <Chip>{t('已确认')}</Chip>
-	return <Chip active>{t('候选')}</Chip>
+/**
+ * 状态标记统一约定（DESIGN.md 设定集状态用词：冲突 / 未核对 / 已确认）：
+ * 全部安静轮廓小标签，`未核对` 绝不用反白亮色胶囊在每行抢眼。
+ */
+export function StatusChip({
+	status,
+	conflict,
+}: {
+	status: string
+	/** 条目带未决冲突标记时优先展示「冲突」 */
+	conflict?: string | boolean
+}) {
+	if (conflict)
+		return (
+			<span className={`${styles.statusTag} ${styles.statusTagConflict}`}>
+				{t('冲突')}
+			</span>
+		)
+	if (status === 'confirmed')
+		return (
+			<span className={`${styles.statusTag} ${styles.statusTagConfirmed}`}>
+				{t('已确认')}
+			</span>
+		)
+	return <span className={styles.statusTag}>{t('未核对')}</span>
 }
 
 /** 唯一的问 Agent 入口：卡片头部常显，列表行内由 row-actions 悬停露出 */

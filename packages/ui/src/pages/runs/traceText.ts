@@ -21,6 +21,8 @@ export const stageName: Record<string, string> = {
 	draw: msg('出图'),
 	chat: msg('对话'),
 	pick: msg('候选挑选'),
+	'style-library-classify': msg('画风分类'),
+	'style-library-describe': msg('画风描述'),
 }
 
 export const stageLabel = (stage: string): string =>
@@ -78,6 +80,10 @@ export const operationName: Record<string, string> = {
 	'organizer.session-title': msg('整理会话标题'),
 	'organizer.rules-from-edits': msg('总结写作规则'),
 	'ledger.update': msg('更新账目'),
+	'style.classify': msg('画风分类'),
+	'style.describe': msg('写画风描述'),
+	'style.sample': msg('生成画风样本'),
+	'style.trial': msg('试画'),
 }
 
 export const operationLabel = (operation: string): string =>

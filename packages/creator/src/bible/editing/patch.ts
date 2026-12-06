@@ -1,11 +1,46 @@
-import type { BiblePatch } from '@novelive/format/model'
-import type { Proposal } from '../../contract'
-import { type readBible, validatePatch } from '../../synthesis/patch'
+import {
+	type BiblePatch,
+	formatVersion,
+	projectFiles,
+} from '@novelive/format/model'
+import type { CommandInput, CommandOutput, Proposal } from '../../contract'
+import {
+	recordHistory,
+	withResourceLock,
+	writeAuditedFiles,
+} from '../../editor/history/storage'
+import { isFsError } from '../../fs-error'
+import type { Project } from '../../project'
+import {
+	type readBible,
+	readCommittedBible,
+	validatePatch,
+} from '../../synthesis/patch'
+import { bibleRevision } from './index'
+import { bridgeBibleSources, fileFor } from './sources'
 
 type Bible = Awaited<ReturnType<typeof readBible>>
 type Kind = keyof Bible
 type Entry = Bible[Kind][number]
 type Payload = Extract<Proposal['payload'], { kind: 'bible' | 'glossary' }>
+type MutableEntry = Record<string, unknown>
+type ConfirmInput = CommandInput<'bible.confirmBatch'>
+type ConfirmOutput = CommandOutput<'bible.confirmBatch'>
+type Category = NonNullable<ConfirmInput['category']>
+
+/**
+ * 输出分类（复数）到设定集内部 kind（单数）的映射，与 patch-entry 共用。
+ * 设定集文件按 kind 组织；契约面向创作者用分类名。
+ */
+export const kindFor = {
+	characters: 'character',
+	locations: 'location',
+	relations: 'relation',
+	timeline: 'timeline',
+	foreshadowing: 'foreshadowing',
+	styles: 'style',
+	glossary: 'glossary',
+} as const satisfies Record<Category, string>
 
 export function prepareBiblePatch(
 	bible: Bible,
@@ -69,4 +104,202 @@ export function prepareBiblePatch(
 	) as BiblePatch
 	validatePatch(after, remaining, after.glossary, chapters, chapters, false)
 	return { after, touched }
+}
+
+/**
+ * 条目「未决冲突」的判定：这部作品当前卷下存在未处置（pending）的设定/术语
+ * 提议，且其负载的改动落在该 kind+id 上。冲突提议由 bridgeBibleSources 从按卷
+ * 综合结果的 `conflicts` / `glossaryConflicts` 隔离区桥接而来（综合补丁与已确认
+ * 条目冲突时不写进设定集，而是留在 synthesis.json 等创作者处置）；创作者与
+ * Agent 在对话里提出的未决提议同样算作未决冲突——批量确认与直接编辑都不应
+ * 抢在创作者处置提议之前改写同一条目。提议被接受/拒绝后状态翻转，条目随即
+ * 恢复可确认；synthesis.json 里的冲突记录是历史快照、不随处置变化，不能作为
+ * 判定来源。
+ */
+export async function pendingConflictTargets(
+	project: Project,
+	workId: string,
+	volumeId: string,
+): Promise<Set<string>> {
+	const rows = project.database
+		.prepare(
+			"SELECT payload FROM proposal WHERE work_id = ? AND status = 'pending' AND kind IN ('bible','glossary')",
+		)
+		.all(workId)
+	const targets = new Set<string>()
+	for (const row of rows) {
+		const { payload } = JSON.parse(String(row.payload)) as {
+			payload?: Payload
+		}
+		if (
+			!payload ||
+			(payload.kind !== 'bible' && payload.kind !== 'glossary') ||
+			payload.volumeId !== volumeId
+		)
+			continue
+		if (payload.kind === 'bible')
+			for (const change of payload.changes)
+				if (change.op !== 'none')
+					targets.add(`${change.kind}/${change.entry.id}`)
+		if (payload.kind === 'glossary')
+			for (const entry of payload.changes) targets.add(`glossary/${entry.id}`)
+	}
+	return targets
+}
+
+function failStale(): never {
+	throw {
+		code: 'stale_revision',
+		message: '设定集已变更，请刷新后重试。',
+	}
+}
+
+/**
+ * 批量确认候选条目（bible.confirmBatch）：在 bible 资源锁内做一次乐观版本
+ * 检查，把选中的无冲突候选一次性提升为已确认，单批审计写入、单个事件。
+ *
+ * 跳过规则（id 进 skippedConflictIds，保持候选状态）：
+ * - 有未决冲突提议落在这条目上（见 pendingConflictTargets）；
+ * - 同 kind+id 已并存一个已确认版本——这条候选本身就是与已确认版本相左的
+ *   另一版本，盲目提升会写出两个同 id 的已确认条目，须先处置冲突；
+ * - 候选自身带 `conflict` 冲突标记（冲突版本的 schema 记号，正常综合不写进
+ *   可用条目，出现时即视为未决冲突）。
+ * 显式清单里已确认或不存在的条目静默跳过（幂等、可重试）：不计数、不进
+ * 任何输出列表、不算错误。confirmedCount 只计真正从候选提升为已确认的条目。
+ *
+ * 过期传播故意不做（patch-entry 对它做的原因是文本字段编辑会动作画输入）：
+ * 确认只翻转 status 元数据，外貌/描述等作画输入一个字不动——stalePrefixes
+ * 对比的字段没有任何变化，跑了也是空调用。
+ */
+export async function confirmBibleBatch(
+	project: Project,
+	input: ConfirmInput,
+): Promise<ConfirmOutput> {
+	return withResourceLock(project, 'bible', async () => {
+		// volumeId 不是装饰：确认影响的是这部作品所属卷的设定集视图，
+		// 卷必须真实存在且包含这部作品，否则写进历史/事件的卷号是错的。
+		const volume = await project
+			.read(projectFiles.volume(input.volumeId))
+			.catch((error: unknown) => {
+				if (isFsError(error, 'ENOENT'))
+					throw { code: 'not_found', message: '工程中找不到这部作品或卷。' }
+				throw error
+			})
+		if (!volume.workIds.includes(input.workId))
+			throw { code: 'not_found', message: '工程中找不到这部作品或卷。' }
+		const before = await readCommittedBible(project)
+		// 先把当前综合结果的冲突提议桥接进库（与 getBible 同一前置步骤）：
+		// 冲突提议不落库就拿它当判定依据会漏掉最新一次综合的隔离区。
+		const work = await project.read(
+			projectFiles.work(input.volumeId, input.workId),
+		)
+		await bridgeBibleSources(
+			project,
+			{ workId: input.workId, volumeId: input.volumeId },
+			before,
+			work.chapterIds,
+		)
+		if (bibleRevision(before) !== input.expectedRevision) failStale()
+		const conflicted = await pendingConflictTargets(
+			project,
+			input.workId,
+			input.volumeId,
+		)
+
+		// 目标选择：显式清单优先（此时 category 被忽略）；否则按 category
+		// 扫全部候选，category 缺省时扫所有分类（含术语表）。
+		const requested = new Map<string, { kind: Kind; id: string }>()
+		const offer = (kind: Kind, id: string) =>
+			requested.set(`${kind}/${id}`, { kind, id })
+		if (input.entries)
+			for (const { kind, id } of input.entries) offer(kindFor[kind], id)
+		else {
+			const kinds = input.category
+				? [kindFor[input.category]]
+				: (Object.values(kindFor) as Kind[])
+			for (const kind of new Set(kinds))
+				for (const entry of before[kind] as MutableEntry[])
+					if (entry.status === 'candidate') offer(kind, String(entry.id))
+		}
+
+		const after = structuredClone(before)
+		const skippedConflictIds = new Set<string>()
+		const promotedPrevious: unknown[] = []
+		const promotedNext: unknown[] = []
+		const touched = new Map<Kind, Set<string>>()
+		for (const { kind, id } of requested.values()) {
+			const versions = (after[kind] as MutableEntry[]).filter(
+				(entry) => entry.id === id,
+			)
+			const candidates = versions.filter(
+				(entry) => entry.status === 'candidate',
+			)
+			// 已确认或不存在的条目是静默无操作：批量确认幂等可重试。
+			if (!candidates.length) continue
+			if (
+				conflicted.has(`${kind}/${id}`) ||
+				versions.some((entry) => entry.status === 'confirmed') ||
+				candidates.some(
+					(entry) =>
+						typeof entry.conflict === 'string' && entry.conflict !== '',
+				)
+			) {
+				skippedConflictIds.add(id)
+				continue
+			}
+			for (const entry of candidates) {
+				promotedPrevious.push(structuredClone(entry))
+				entry.status = 'confirmed'
+				promotedNext.push(structuredClone(entry))
+			}
+			const ids = touched.get(kind) ?? new Set<string>()
+			ids.add(id)
+			touched.set(kind, ids)
+		}
+		if (!promotedNext.length)
+			return {
+				revision: input.expectedRevision,
+				confirmedCount: 0,
+				skippedConflictIds: [...skippedConflictIds],
+			}
+
+		const writes = new Map<string, string>()
+		for (const [kind, ids] of touched) {
+			if (kind === 'character' || kind === 'location')
+				for (const id of ids)
+					writes.set(
+						fileFor(kind, id),
+						`${JSON.stringify(
+							{
+								formatVersion,
+								entries: (after[kind] as MutableEntry[]).filter(
+									(entry) => entry.id === id,
+								),
+							},
+							null,
+							'\t',
+						)}\n`,
+					)
+			else
+				writes.set(
+					fileFor(kind, ''),
+					`${JSON.stringify({ formatVersion, entries: after[kind] }, null, '\t')}\n`,
+				)
+		}
+		// 一批一条审计行：previous/next 分别是提升前后的条目数组，
+		// 与 bible-patch:<kind> 的单条目审计同一约定（整份 JSON 快照）。
+		await writeAuditedFiles(project, writes, () => {
+			recordHistory(project, input.workId, {
+				origin: 'creator',
+				kind: 'bible-confirm',
+				previous: JSON.stringify(promotedPrevious),
+				next: JSON.stringify(promotedNext),
+			})
+		})
+		return {
+			revision: bibleRevision(after),
+			confirmedCount: promotedNext.length,
+			skippedConflictIds: [...skippedConflictIds],
+		}
+	})
 }

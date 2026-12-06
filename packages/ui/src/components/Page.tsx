@@ -19,6 +19,7 @@ export function Page({
 	subtitle,
 	actions,
 	width = 'list',
+	compactHeader = false,
 	children,
 }: {
 	title: ReactNode
@@ -26,22 +27,37 @@ export function Page({
 	subtitle?: ReactNode
 	actions?: ReactNode
 	width?: PageWidth
+	/** 工作台紧凑头部：64px 单行标题栏（配 width="full" 的满幅工作台，如设定集），
+	   省略 eyebrow/subtitle 的纵向堆叠，标题收窄为 --text-20 */
+	compactHeader?: boolean
 	children?: ReactNode
 }) {
 	return (
 		<section
-			className={styles.page}
+			className={[
+				styles.page,
+				width === 'full' ? styles.pageFull : '',
+				compactHeader ? styles.pageCompact : '',
+			]
+				.filter(Boolean)
+				.join(' ')}
 			style={{ maxWidth: width === 'full' ? 'none' : widthValue[width] }}
 		>
-			<header className={styles.header}>
+			<header className={compactHeader ? styles.headerCompact : styles.header}>
 				<div className={styles.heading}>
-					{eyebrow && (
+					{eyebrow && !compactHeader && (
 						<div className={`label-caps label-caps-zh ${styles.eyebrow}`}>
 							{eyebrow}
 						</div>
 					)}
-					<h1 className={`display ${styles.title}`}>{title}</h1>
-					{subtitle && <div className={styles.subtitle}>{subtitle}</div>}
+					<h1
+						className={`${compactHeader ? 'headline' : 'display'} ${styles.title}`}
+					>
+						{title}
+					</h1>
+					{subtitle && !compactHeader && (
+						<div className={styles.subtitle}>{subtitle}</div>
+					)}
 				</div>
 				{actions && <div className={styles.actions}>{actions}</div>}
 			</header>

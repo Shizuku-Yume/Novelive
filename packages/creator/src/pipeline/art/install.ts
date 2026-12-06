@@ -214,7 +214,17 @@ export async function confirmVisual(
 		}
 		await persistRegistry(ctx, resolved)
 	})
-	const chosen: Style = { ...style, status: 'confirmed', references }
+	// 写入真实参考图后，纯文字兜底的标记不再成立：noReferenceImage 移除
+	// （不是置 false，见 bible.ts 的字段注释）；kind 'none' 的来源同样不
+	// 再成立（本条目不携带任何「没有参考图」语义），library/illustration/
+	// sample 来源原样保留——确认主视觉替换的是参考图，不改画风出处。
+	const { noReferenceImage: _dropped, source, ...rest } = style
+	const chosen: Style = {
+		...rest,
+		...(source && source.kind !== 'none' ? { source } : {}),
+		status: 'confirmed',
+		references,
+	}
 	await writeRegistry(ctx, () =>
 		persistOwnedEntries(
 			ctx.project,

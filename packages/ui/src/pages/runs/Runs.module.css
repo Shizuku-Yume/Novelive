@@ -118,6 +118,40 @@
 	justify-content: center;
 }
 
+/* —— 首读骨架：与真实行同尺寸同间距（52px 行、图标/标题/Chip 位），不挪布局 —— */
+
+.skeletonRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: 52px;
+	padding: var(--space-2) var(--space-4);
+}
+
+.skeletonRowLabel {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	gap: var(--space-1);
+}
+
+.skeletonStepRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: 52px;
+	padding: var(--space-2) var(--space-5);
+}
+
+.skeletonMeta {
+	display: flex;
+	align-items: center;
+	gap: var(--space-4);
+	padding: var(--space-2) 0;
+}
+
 /* —— 状态 Chip（执行 / 步骤 / 条目共用流状态词汇） —— */
 
 .flowChip {

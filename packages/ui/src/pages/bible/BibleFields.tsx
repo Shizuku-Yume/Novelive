@@ -6,7 +6,6 @@
 
 export { ChangeList, ClampedText } from './ChangeList'
 export { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
-export { EntryDetails } from './EntryDetails'
 export { ForeshadowingView } from './ForeshadowingView'
 export { GlossaryTable } from './GlossaryTable'
 export { LocationCard } from './LocationCard'

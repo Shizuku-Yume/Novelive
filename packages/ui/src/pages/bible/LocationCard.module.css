@@ -1,0 +1,220 @@
+/* 地点卡：16:9 图块网格（一行最多 3 张）+ 干净的详情/编辑区 */
+
+.card {
+	display: grid;
+	gap: var(--space-4);
+	padding: var(--space-5);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-xl);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+	container-type: inline-size;
+	overflow-wrap: anywhere;
+}
+
+.card[data-focused] {
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-focus);
+}
+
+.dimmed {
+	opacity: 0.55;
+}
+
+.cardHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.cardHead h3 {
+	margin: 0;
+	font-size: var(--text-18);
+	font-weight: 600;
+}
+
+.headIcon {
+	flex-shrink: 0;
+	color: var(--color-outline);
+}
+
+.muted {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.cardActions {
+	margin-inline-start: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.conflictBox {
+	margin: 0;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-md);
+	background: var(--white-40);
+	color: var(--color-error);
+	font-size: var(--text-12);
+}
+
+/* 16:9 图块：宽高比由 aspect-ratio 固定，图片解码不推挤布局 */
+.tile {
+	position: relative;
+	display: block;
+	width: 100%;
+	padding: 0;
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-lg);
+	background: linear-gradient(
+		135deg,
+		var(--color-surface-container-high),
+		var(--color-secondary-container)
+	);
+	aspect-ratio: 16 / 9;
+	overflow: hidden;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.tile:hover {
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-glass);
+}
+
+.tile:focus-visible {
+	outline: none;
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-focus);
+}
+
+.tileImg {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.tileScrim {
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(180deg, transparent 40%, var(--scrim) 100%);
+}
+
+.tileInfo {
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: 0;
+	z-index: 1;
+	display: grid;
+	gap: var(--space-px-2);
+	padding: var(--space-3);
+	min-width: 0;
+}
+
+.tileMeta {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-10);
+	font-weight: 700;
+	letter-spacing: 0.08em;
+}
+
+.tileRef {
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tileHasImg .tileMeta,
+.tileHasImg .tileRef {
+	color: var(--stage-text);
+}
+
+.tileEmpty {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-outline);
+}
+
+/* 悬停/聚焦露出的媒体操作层 */
+.tileActions {
+	position: absolute;
+	inset-block-start: var(--space-2);
+	inset-inline-end: var(--space-2);
+	z-index: 2;
+	display: flex;
+	gap: var(--space-2);
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.tile:hover .tileActions,
+.tile:focus-within .tileActions {
+	opacity: 1;
+}
+
+.shimmerOverlay {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-px-6);
+	padding: var(--space-px-6);
+	background: linear-gradient(
+		110deg,
+		var(--panel-75) 30%,
+		var(--white-80) 50%,
+		var(--panel-75) 70%
+	);
+	background-size: 200% 100%;
+	animation:
+		skeleton-wave 1.5s linear infinite,
+		fade-in var(--dur-fast) var(--ease-out);
+}
+
+.shimmerContent {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-primary);
+}
+
+.shimmerText {
+	font-size: var(--text-11);
+	font-weight: 600;
+}
+
+.description {
+	font-size: var(--text-14);
+	line-height: 1.75;
+}
+
+.detailText {
+	margin: 0;
+	font-size: var(--text-13);
+	line-height: 1.8;
+	white-space: pre-wrap;
+}
+
+.variantChips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}

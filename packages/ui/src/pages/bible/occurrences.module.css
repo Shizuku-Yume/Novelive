@@ -1,0 +1,56 @@
+/* 出现位置折叠/展开区样式（从共享 BiblePage.module.css 独立出来） */
+
+.muted {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.disclosure {
+	padding: var(--space-1) 0;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--color-primary);
+	font: inherit;
+	font-size: var(--text-12);
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.disclosure:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.list {
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.item {
+	display: grid;
+	gap: var(--space-px-2);
+	font-size: var(--text-12);
+}
+
+.item p {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+}
+
+/* 术语表展开行：整行铺开，主行保持紧凑 */
+.expandedRow > td {
+	height: auto;
+	padding: 0 var(--space-2) var(--space-2);
+	border-top: 0;
+	background: var(--white-40);
+	vertical-align: top;
+}
+
+.expandedContent {
+	font-size: var(--text-12);
+}

@@ -1,5 +1,6 @@
 import { projectFiles, type Style } from '@novelive/format/model'
 import type { createConfigStore } from '../../config'
+import { fallbackStyle } from '../../pipeline/art/style-binding'
 import { existing, readBible } from '../../synthesis/patch'
 import { validateStyleReferences } from '../../synthesis/style-references'
 import type { Project } from '../index'
@@ -97,23 +98,28 @@ export async function productionBible(
 						status === 'confirmed' && references?.length,
 				)
 			: undefined
-	const style: Style = approved ??
+	// 画风来源顺序（spec「画风怎么定」）：创作者指定的画风库画风与原作
+	// 彩色插图都是在进入制作前写进 bible/style.json 的真实条目（带参考图，
+	// source 记来源）；一个都没有时落到纯文字兜底——固定句不变，但条目
+	// 标 `source: { kind: 'none' }` + `noReferenceImage: true`，工作台据此
+	// 提示「没有参考图，画风会偏 AI 默认」并提供画几张画风样张。系列级
+	// 已确认画风的优先级不变：approved 条目继续盖过作品级候选。
+	const style: Style =
+		approved ??
 		seriesStyle ??
 		bible.style.find(({ status }) => status === 'confirmed') ??
-		bible.style[0] ?? {
-			id: 'style',
-			status: 'candidate',
-			description: '克制的叙事插画，自然光，线条干净',
-		}
+		bible.style[0] ??
+		fallbackStyle()
 	return {
 		bible,
 		art: {
 			characters: bible.character,
 			locations: bible.location,
-			style:
-				style.status === 'candidate'
-					? await validateStyleReferences(project, style)
-					: style,
+			// 引用逐张按文件存在性过滤，不分候选/已定稿：作品包不带
+			// assets/style/local/（originals 模式的原图引用在导入工程里
+			// 全部失去文件），已定稿的条目同样可能带着读不到的引用——
+			// paint 逐张 readFile，失效引用会把整张图的出图打成 ENOENT。
+			style: await validateStyleReferences(project, style),
 		},
 	}
 }

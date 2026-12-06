@@ -1,0 +1,194 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import {
+	AgentRunError,
+	pool,
+	type RunResult,
+	runStructured,
+} from '../../agent/index.js'
+import { loadPrompt } from '../../agent/prompts.js'
+import type { TextConnection } from '../../models/text/index.js'
+import { SpendBudgetError } from '../../usage/spend.js'
+import type { StepContext, StyleReferenceRecord } from '../types.js'
+import {
+	mimeTypeOf,
+	totalsToUsage,
+	usageCapture,
+	visionAgentContext,
+} from './vision.js'
+
+/**
+ * 第 1 步：视觉模型逐张给 original 参考图分类——素材类型（立绘 / 场景 / CG）、
+ * 人物标签（性别、年龄段，仅有人物时）、彩色还是黑白。黑白图（mono）不作
+ * 画风参考（导出给作品时排除，样本生成也不参与），但仍留在库里。
+ *
+ * 断点粒度是单张图：每张判完立刻经 store.update 落盘并打 `classified` 标记，
+ * 中断或失败的重跑只补没标记的图；`classificationEdited` 的条目永不覆盖。
+ * 全部判完才把 classify 步记 done——状态的读写都在 store.update 的串行链里，
+ * 不需要额外的合并写。
+ */
+
+const classifyOutput = obj({
+	assetType: oneOf(['sprite', 'scene', 'cg'] as const),
+	hasPerson: bool(),
+	gender: opt(oneOf(['male', 'female'] as const)),
+	age: opt(oneOf(['child', 'teen', 'adult', 'elder'] as const)),
+	colorMode: oneOf(['color', 'mono'] as const),
+	reason: str({ minLength: 1 }),
+})
+
+type Classification = {
+	assetType: 'sprite' | 'scene' | 'cg'
+	hasPerson: boolean
+	gender?: 'male' | 'female'
+	age?: 'child' | 'teen' | 'adult' | 'elder'
+	colorMode: 'color' | 'mono'
+	reason: string
+}
+
+type ClassifyInput = {
+	/** sha256 of the image bytes: pins the picture into the input hash. */
+	imageHash: string
+	fileName: string
+}
+
+const classifyPrompt = loadPrompt('style.classify')
+
+async function classifyOne(
+	ctx: StepContext,
+	connection: TextConnection,
+	reference: StyleReferenceRecord,
+): Promise<void> {
+	// 用量按图归属：每张图独立的 capture 与内核上下文，并发 lanes 互不相串。
+	const capture = usageCapture()
+	const agentCtx = visionAgentContext(connection, ctx.signal, capture.events)
+	const path = ctx.store.referenceFilePath(ctx.styleId, reference.file)
+	const bytes = await readFile(path)
+	const input: ClassifyInput = {
+		imageHash: createHash('sha256').update(bytes).digest('hex'),
+		fileName: reference.file,
+	}
+	const result: RunResult<Classification> = await runStructured(
+		{
+			prompt: classifyPrompt.ref,
+			role: 'visual',
+			cache: 'long',
+			finishTool: {
+				name: 'submit_classification',
+				description:
+					'Submit the classification verdict for this reference image. Submit exactly once.',
+			},
+			system: () => [{ title: 'role', body: classifyPrompt.render({}) }],
+			context: () => [
+				{
+					type: 'text' as const,
+					text: '判定这张参考图，通过 submit_classification 提交。',
+				},
+				{
+					type: 'image' as const,
+					mimeType: mimeTypeOf(reference.file),
+					data: Buffer.from(bytes).toString('base64'),
+				},
+			],
+			task: () =>
+				'Classify the reference image and submit the verdict through the submit_classification tool.',
+			tools: [],
+			output: classifyOutput,
+			verifierVersion: '1',
+			budget: { turns: 2, softAt: 1 },
+			onExhausted: 'escalate',
+			scope: {
+				stage: 'style-library-classify',
+				key: `style-library-classify:${ctx.styleId}:${reference.id}`,
+			},
+		},
+		input,
+		agentCtx,
+	)
+	if (result.status === 'escalated')
+		throw new Error(`分类模型没有给出判定：${result.reason}`)
+	if (result.status === 'policy_blocked') throw new Error('分类被内容策略拦截')
+	// 用量每张图记一行：即使后面的落盘失败，已花的钱也不丢。
+	ctx.recordUsage.text(
+		connection.model,
+		totalsToUsage(capture.totals),
+		agentCtx.model,
+	)
+	const value = result.value
+	// 没有人物时标签一律抹掉：分类器的 gender/age 只在 hasPerson 为 true 时有意义。
+	const gender = value.hasPerson ? value.gender : undefined
+	const age = value.hasPerson ? value.age : undefined
+	await ctx.store.update(ctx.styleId, (style) => {
+		const entry = style.references.find(
+			(candidate) => candidate.id === reference.id,
+		)
+		if (!entry || entry.classificationEdited) return
+		entry.assetType = value.assetType
+		if (gender !== undefined || age !== undefined) {
+			entry.tags = {
+				...(gender !== undefined ? { gender } : {}),
+				...(age !== undefined ? { age } : {}),
+			}
+		} else {
+			delete entry.tags
+		}
+		entry.color = value.colorMode
+		entry.classified = true
+	})
+}
+export async function runClassify(ctx: StepContext): Promise<void> {
+	if (!ctx.vision) throw new Error('视觉模型未配置，无法分类参考图')
+	const vision = ctx.vision
+	const style = await ctx.store.get(ctx.styleId)
+	const pending = style.references.filter(
+		(reference) =>
+			reference.origin === 'original' &&
+			reference.classified !== true &&
+			!reference.classificationEdited,
+	)
+	const total = style.references.filter(
+		(reference) => reference.origin === 'original',
+	).length
+	let done = total - pending.length
+	ctx.progress({ detail: '分类参考图', imagesDone: done, imagesTotal: total })
+	const lanes = pool(3)
+	const failures: string[] = []
+	await Promise.all(
+		pending.map((reference) =>
+			lanes.run(async () => {
+				ctx.signal.throwIfAborted()
+				try {
+					await classifyOne(ctx, vision, reference)
+				} catch (error) {
+					// 取消与用量拒绝是整批的硬停止，不是单张的分类结果：
+					// 中断按 pending 处理（runner 负责），不记失败。
+					if (error instanceof AgentRunError && error.kind === 'cancelled')
+						throw error
+					for (
+						let current: unknown = error;
+						current instanceof Error;
+						current = current.cause
+					)
+						if (current instanceof SpendBudgetError) throw current
+					ctx.signal.throwIfAborted()
+					failures.push(
+						`${reference.file}: ${error instanceof Error ? error.message : String(error)}`,
+					)
+					return
+				}
+				done += 1
+				ctx.progress({
+					detail: '分类参考图',
+					imagesDone: done,
+					imagesTotal: total,
+				})
+			}),
+		),
+	)
+	if (failures.length)
+		throw new Error(`分类失败 ${failures.length} 张：${failures.join('；')}`)
+	await ctx.store.update(ctx.styleId, (style) => {
+		style.steps.classify = { state: 'done' }
+	})
+}

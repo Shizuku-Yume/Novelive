@@ -2,7 +2,7 @@ import type { Novelive } from '@novelive/creator/contract'
 import { CircleAlert } from 'lucide-react'
 import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { HashRouter, Route, useNavigate } from 'react-router-dom'
 import { ToastProvider, useToast } from './components/Toast'
 import { scoped } from './i18n'
 import { BiblePage } from './pages/bible/BiblePage'
@@ -16,12 +16,15 @@ import { ProductionPage } from './pages/production/ProductionPage'
 import { RunsPage } from './pages/runs/RunsPage'
 import { ModelSettingsPage } from './pages/settings/models/ModelSettingsPage'
 import { SettingsPage } from './pages/settings/SettingsPage'
+import { StyleDetailPage } from './pages/styles/detail/StyleDetailPage'
+import { StylesPage } from './pages/styles/StylesPage'
 import { UsagePage } from './pages/usage/UsagePage'
 import { WelcomePage } from './pages/welcome/WelcomePage'
 import { WorkPage } from './pages/work/WorkPage'
 import { WorkProduction } from './pages/work/WorkProduction'
 import { productionRoutes } from './routes/production'
 import { AppShell } from './shell/AppShell'
+import { HeldRoutes } from './shell/HeldRoutes'
 import { TitleBar } from './shell/TitleBar'
 import '@fontsource/hanken-grotesk/400.css'
 import '@fontsource/hanken-grotesk/500.css'
@@ -30,8 +33,14 @@ import '@fontsource/manrope/400.css'
 import '@fontsource/manrope/600.css'
 import '@fontsource/manrope/700.css'
 import '@fontsource/noto-sans-sc/chinese-simplified-400.css'
+import '@fontsource/noto-sans-sc/chinese-simplified-500.css'
+import '@fontsource/noto-sans-sc/chinese-simplified-700.css'
 import '@fontsource/noto-sans-tc/chinese-traditional-400.css'
+import '@fontsource/noto-sans-tc/chinese-traditional-500.css'
+import '@fontsource/noto-sans-tc/chinese-traditional-700.css'
 import '@fontsource/noto-sans-jp/japanese-400.css'
+import '@fontsource/noto-sans-jp/japanese-500.css'
+import '@fontsource/noto-sans-jp/japanese-700.css'
 import './styles/tokens.css'
 import './styles/shell.css'
 import './styles/base.css'
@@ -68,13 +77,15 @@ if (root)
 					<div className="nl-frame">
 						<TitleBar />
 						<div className="nl-frame-body">
-							<Routes>
+							<HeldRoutes>
 								<Route path={productionRoutes.play} element={<PlayerPage />} />
 								<Route path="/package/:id/:version" element={<PlayerPage />} />
 								<Route path="/welcome" element={<WelcomePage />} />
 								<Route element={<AppShell />}>
 									<Route index element={<LibraryPage />} />
 									<Route path="import" element={<ImportPage />} />
+									<Route path="styles" element={<StylesPage />} />
+									<Route path="styles/:id" element={<StyleDetailPage />} />
 									<Route path="usage" element={<UsagePage />} />
 									<Route path="settings" element={<SettingsPage />} />
 									<Route
@@ -113,7 +124,7 @@ if (root)
 									</Route>
 									<Route path="*" element={<UnknownRouteRedirect />} />
 								</Route>
-							</Routes>
+							</HeldRoutes>
 						</div>
 					</div>
 				</HashRouter>

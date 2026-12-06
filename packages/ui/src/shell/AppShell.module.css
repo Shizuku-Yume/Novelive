@@ -4,6 +4,8 @@
 	overflow: hidden;
 }
 
+/* 侧边栏是不透明深色/纸面实心表面：不用 backdrop-filter（无合成对象，纯浪费 GPU），
+   层级交给语义表面阶梯（--surface-sunken）与 hairline 描边（D5）。 */
 .sidebar {
 	flex: 0 0 248px;
 	width: 248px;
@@ -11,12 +13,10 @@
 	display: flex;
 	flex-direction: column;
 	margin: var(--space-3) 0 var(--space-3) var(--space-3);
-	border: 1px solid var(--glass-border);
+	border: 1px solid var(--hairline);
 	border-radius: var(--radius-2xl);
-	background: var(--panel-70);
+	background: var(--surface-sunken);
 	box-shadow: var(--shadow-glass);
-	backdrop-filter: blur(16px);
-	-webkit-backdrop-filter: blur(16px);
 }
 
 /* 顶栏已经留出上边距 */
@@ -27,8 +27,8 @@
 .firstWork {
 	display: flex;
 	align-items: flex-start;
-	gap: var(--space-px-10);
-	padding: var(--space-px-10) var(--space-3);
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-3);
 	border-radius: var(--radius-lg);
 	color: var(--color-primary);
 	text-decoration: none;
@@ -65,6 +65,12 @@
 	min-width: 0;
 }
 
+/* 主滚动容器是路由过渡的唯一参与者（view-transition-name: main）：
+   侧边栏留在根快照里固定不动；新旧主区域的动画在 base.css（D6）。 */
+.mainScroll {
+	view-transition-name: main;
+}
+
 .sideContent {
 	min-width: 0;
 	display: flex;
@@ -76,8 +82,8 @@
 .brand {
 	display: flex;
 	align-items: center;
-	gap: var(--space-px-10);
-	padding: var(--space-px-2) var(--space-3) var(--space-px-14);
+	gap: var(--space-2);
+	padding: var(--space-1) var(--space-3) var(--space-4);
 	font-family: var(--font-display);
 	font-size: var(--text-16);
 	font-weight: 700;
@@ -85,6 +91,7 @@
 }
 
 .navigation {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-px-2);
@@ -97,7 +104,11 @@
 	text-decoration: none;
 }
 
+/* 选中底色由共享 <SlidingIndicator> 承载（transform 滑动），条目本体只过渡文字色，
+   不再各自画选中背景；内容层 z-index 抬到指示器之上。 */
 .navBody {
+	position: relative;
+	z-index: 1;
 	display: flex;
 	align-items: center;
 	gap: var(--space-3);
@@ -108,19 +119,16 @@
 	font-weight: 500;
 	transition:
 		background var(--dur-fast) var(--ease-out),
-		color var(--dur-fast) var(--ease-out),
-		box-shadow var(--dur-fast) var(--ease-out);
+		color var(--dur-fast) var(--ease-out);
 }
 
 .navBody[data-active="true"] {
-	background: var(--white-90);
-	box-shadow: var(--shadow-glass);
 	color: var(--color-primary);
 	font-weight: 600;
 }
 
 .sectionTitle {
-	padding: var(--space-px-18) var(--space-3) var(--space-2);
+	padding: var(--space-5) var(--space-3) var(--space-2);
 	color: var(--color-outline);
 	font-size: var(--text-11);
 }
@@ -187,8 +195,8 @@
 .agent {
 	display: flex;
 	align-items: center;
-	gap: var(--space-px-10);
-	margin-top: var(--space-px-14);
+	gap: var(--space-2);
+	margin-top: var(--space-3);
 	padding: var(--space-px-9) var(--space-3);
 	border-radius: var(--radius-lg);
 	color: var(--color-primary);
@@ -215,7 +223,7 @@
 .footer {
 	display: flex;
 	flex-direction: column;
-	gap: var(--space-px-10);
+	gap: var(--space-2);
 	margin-top: auto;
 	padding-top: var(--space-5);
 }
@@ -234,7 +242,7 @@
 	display: flex;
 	flex: 1;
 	justify-content: center;
-	padding: var(--space-px-5);
+	padding: var(--space-1);
 	border-radius: var(--radius-full);
 	color: var(--color-outline);
 	transition:
@@ -288,17 +296,11 @@
 }
 
 .agentOverlay[data-state="enter"] {
-	animation: drawer-in var(--dur-base) var(--ease-out) forwards;
+	animation: drawer-in var(--dur-sheet) var(--ease-enter) forwards;
 }
 
 .agentOverlay[data-state="exit"] {
-	animation: drawer-out var(--dur-base) var(--ease-out) forwards;
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.agentOverlay {
-		animation: none;
-	}
+	animation: drawer-out var(--dur-exit) var(--ease-exit) forwards;
 }
 
 /* 切换菜单的分组标题（禁用菜单项）不参与悬停高亮，呈现为安静的分组标签。

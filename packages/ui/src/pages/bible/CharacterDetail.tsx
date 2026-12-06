@@ -1,21 +1,7 @@
-import {
-	ArrowRight,
-	FolderOpen,
-	Lock,
-	PenLine,
-	RefreshCw,
-	User,
-	UserX,
-} from 'lucide-react'
-import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
-import {
-	Chip,
-	IconButton,
-	SectionLabel,
-	Spinner,
-	Tooltip,
-} from '../../components'
-import { Dropdown, type DropdownItem } from '../../components/Dropdown'
+import { ArrowRight, FolderOpen, Lock, PenLine } from 'lucide-react'
+import type { CSSProperties, ReactNode } from 'react'
+import { Fragment } from 'react'
+import { Chip, IconButton, SectionLabel } from '../../components'
 import { scoped } from '../../i18n'
 import {
 	AskAgentButton,
@@ -26,6 +12,7 @@ import {
 	StatusChip,
 } from './BibleFields'
 import styles from './BiblePage.module.css'
+import type { ConflictRenderProps } from './BibleProjectionView'
 import {
 	assetResourceUrl,
 	type BibleCharacter,
@@ -37,7 +24,8 @@ import {
 	type ResolvedAssetMap,
 } from './bibleHelpers'
 import ownStyles from './CharacterDetail.module.css'
-import { EditableText } from './EditableText'
+import { ConflictCompare } from './ConflictCompare'
+import { type EditableSaveResult, EditableText } from './EditableText'
 
 const t = scoped('bible')
 
@@ -61,69 +49,117 @@ const handledCharacterKeys = [
 	'revealedChapter',
 ] as const
 
-/** 渐变圆形角色徽标；一次性角色用 UserX 标记 */
+/** 档案头部头像：有基准肖像用真图，否则散列渐变 + 首字符字母徽标——
+ *  与索引行同一语言，永不渲染线框 User 图标 */
 export function CharacterAvatar({
 	character,
 	size = 44,
+	resolvedAssets,
+	assetVersions,
 }: {
 	character: Pick<BibleCharacter, 'id' | 'name' | 'reuse'>
 	size?: number
+	resolvedAssets?: ResolvedAssetMap
+	assetVersions?: Readonly<Record<string, number>>
 }) {
-	const Icon = character.reuse === 'one-off' ? UserX : User
+	const assetId = `${character.id}/base/base`
+	const portraitUrl = assetResourceUrl(
+		resolvedAssets?.[assetId],
+		assetVersions?.[assetId],
+	)
 	const avatarStyle = {
 		'--avatar-size': `${size}px`,
 		'--avatar-bg': coverGradientVar(character.id),
 	} as CSSProperties
+	const initial = (character.name.trim().charAt(0) || '·').toUpperCase()
 	return (
 		<span className={ownStyles.avatarBadge} style={avatarStyle}>
-			<Icon
-				size={Math.round(size * 0.52)}
-				strokeWidth={1.8}
-				aria-hidden="true"
-			/>
+			{portraitUrl ? (
+				<img src={portraitUrl} alt="" decoding="async" loading="lazy" />
+			) : (
+				<span
+					className={ownStyles.avatarInitial}
+					style={{ fontSize: Math.round(size * 0.42) }}
+					aria-hidden="true"
+				>
+					{initial}
+				</span>
+			)}
 		</span>
 	)
 }
 
-type AssetProps = {
-	resolvedAssets?: ResolvedAssetMap
-	assetVersions?: Readonly<Record<string, number>>
-	regenKeys?: Readonly<Record<string, boolean>>
-	onPreview?: (target: PreviewTarget) => void
-	regenMenuItems?: (assetId: string, label: string) => DropdownItem[]
+/** 一条冲突的字段级内联块：fields 里命中 affectedKey 的字段对比整段拆出。
+ *  一个冲突提案可覆盖多个字段；按行锚定时只渲染该字段的行。
+ *  wrapperClassName 给调用方决定网格跨度（dl 里 1/-1，卡片里默认流）。 */
+function FieldConflicts({
+	conflict,
+	affectedKeys,
+	wrapperClassName,
+}: {
+	conflict: ConflictRenderProps | undefined
+	affectedKeys: readonly string[]
+	wrapperClassName?: string
+}) {
+	if (!conflict) return null
+	const items = conflict.conflicts.filter((item) =>
+		item.fields.some((field) => affectedKeys.includes(field.key)),
+	)
+	if (!items.length) return null
+	const blocks = items.map((item) => (
+		<ConflictCompare
+			key={item.key}
+			item={item}
+			pending={conflict.pendingIds.has(item.proposalId)}
+			focused={conflict.conflictFocusKey === item.key}
+			onAdopt={conflict.onAdopt}
+			onKeepOriginal={conflict.onKeepOriginal}
+			onlyFields={affectedKeys}
+		/>
+	))
+	return wrapperClassName ? (
+		<div className={wrapperClassName}>{blocks}</div>
+	) : (
+		blocks
+	)
 }
 
-function ExpressionCard({
+/** 灯箱标题按 角色 · 造型 · 表情 组合，去掉重复段（造型与表情描述同源时） */
+function expressionTitle(
+	characterName: string,
+	costumeName: string,
+	exprName: string,
+): string {
+	return [characterName, costumeName, exprName]
+		.filter(
+			(segment, index, list) => segment && list.indexOf(segment) === index,
+		)
+		.join(' · ')
+}
+
+/** 侧栏 88×108 缩略块：造型×表情清单，点击打开灯箱（重绘入口在灯箱内） */
+function AsideThumb({
 	character,
 	costumeId,
 	costumeName,
 	expr,
-	singleBase,
 	resolvedAssets,
 	assetVersions,
-	regenKeys,
 	onPreview,
-	regenMenuItems,
 }: {
 	character: BibleCharacter
 	costumeId: string
 	costumeName: string
 	expr: { id: string; description: string }
-	singleBase?: boolean
-} & AssetProps) {
+	resolvedAssets?: ResolvedAssetMap
+	assetVersions?: Readonly<Record<string, number>>
+	onPreview?: (target: PreviewTarget) => void
+}) {
 	const assetId = `${character.id}/${costumeId}/${expr.id}`
 	const cachePath = resolvedAssets?.[assetId] ?? undefined
 	const imgUrl = assetResourceUrl(cachePath, assetVersions?.[assetId])
-	const drawn = Boolean(imgUrl)
-	const isRegen = Boolean(regenKeys?.[assetId])
 	const exprName = nameOrSlug(expr)
-	// 灯箱标题按 角色 · 造型 · 表情 组合；造型与表情描述同源时去掉重复段，
-	// 不再另传 subtitle / description —— 描述被 nameOrSlug 优先采用后必然已含在标题里
-	const title = [character.name, costumeName, exprName]
-		.filter(
-			(segment, index, list) => segment && list.indexOf(segment) === index,
-		)
-		.join(' · ')
+	const title = expressionTitle(character.name, costumeName, exprName)
 	const openPreview = () => {
 		onPreview?.({
 			kind: 'expression',
@@ -134,103 +170,89 @@ function ExpressionCard({
 			title,
 		})
 	}
-	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-		if (
-			event.target === event.currentTarget &&
-			(event.key === 'Enter' || event.key === ' ')
-		) {
-			event.preventDefault()
-			openPreview()
-		}
-	}
 	return (
-		<Tooltip
-			text={
-				drawn
-					? t('{{costume}} · {{expr}}（点击预览）', {
-							costume: costumeName,
-							expr: exprName,
-						})
-					: t('{{expr}} · 还没画（点击查看详情）', { expr: exprName })
-			}
+		<button
+			type="button"
+			className={styles.asideThumb}
+			onClick={openPreview}
+			title={title}
 		>
-			{/* biome-ignore lint/a11y/useSemanticElements: 复合媒体块内含重绘子按钮与生成遮罩，不能用原生 button 嵌套 */}
-			<div
-				role="button"
-				tabIndex={0}
-				onClick={openPreview}
-				onKeyDown={onKeyDown}
-				className={`${styles.mediaCard} ${styles.exprCard} ${
-					drawn ? styles.exprCardDrawn : styles.exprCardEmpty
-				}`}
-			>
-				<div className={styles.exprCardInner}>
-					{drawn && imgUrl ? (
-						<>
-							<img className={styles.exprImg} src={imgUrl} alt={exprName} />
-							<span className={styles.exprLabel}>{exprName}</span>
-						</>
-					) : (
-						<>
-							<PenLine aria-hidden="true" size={18} strokeWidth={1.8} />
-							{!singleBase && (
-								<span className={styles.exprLabel}>{exprName}</span>
-							)}
-							<span className={styles.exprLabel}>{t('还没画')}</span>
-						</>
-					)}
-				</div>
-				{isRegen ? (
-					<div className={styles.shimmerOverlay}>
-						<div className={styles.shimmerContent}>
-							<Spinner size={14} />
-							<span className={`ink-shimmer ${styles.shimmerText}`}>
-								{t('正在生成…')}
-							</span>
-						</div>
-					</div>
+			<div className={styles.asideThumbFrame}>
+				{imgUrl ? (
+					<img src={imgUrl} alt={exprName} decoding="async" loading="lazy" />
 				) : (
-					drawn &&
-					regenMenuItems && (
-						// 阻止冒泡到外层预览触发层：菜单本身的键盘/点击交互在
-						// Dropdown 的真 button 上，这个包装只拦截事件。
-						// biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 仅阻止冒泡到外层预览触发层，本身非交互控件
-						<span
-							onClick={(event) => event.stopPropagation()}
-							onMouseDown={(event) => event.stopPropagation()}
-							onKeyDown={(event) => event.stopPropagation()}
-						>
-							<Dropdown
-								label={t('重新生成')}
-								className={`${styles.mediaActions} ${styles.exprRegenBtn}`}
-								trigger={
-									<RefreshCw size={11} strokeWidth={1.8} aria-hidden="true" />
-								}
-								items={regenMenuItems(assetId, title)}
-							/>
-						</span>
-					)
+					<span className={ownStyles.asideThumbEmpty} aria-hidden="true">
+						<PenLine size={16} strokeWidth={1.8} />
+					</span>
 				)}
 			</div>
-		</Tooltip>
+			<span className={styles.asideThumbName}>{exprName}</span>
+		</button>
 	)
 }
 
-/** 造型 + 表情网格；按章节筛选拆分可见与未来造型 */
-function OutfitExpressions({
+/** 造型与表情缩略清单：与 OutfitExpressions 画廊同源（含合成基础造型），
+ *  只收章节截止内可见的造型 */
+function galleryThumbs(
+	character: BibleCharacter,
+	chapterCutoff?: number,
+	chapterOrder?: ReadonlyMap<string, number>,
+): {
+	key: string
+	costumeId: string
+	costumeName: string
+	expr: { id: string; description: string }
+}[] {
+	const costumes = character.costumes ?? []
+	const visibleCostumes = costumes.filter((costume) =>
+		isWithinChapter(costume.fromChapter, chapterCutoff, chapterOrder),
+	)
+	const expressions = character.expressions ?? []
+	const thumbs: {
+		key: string
+		costumeId: string
+		costumeName: string
+		expr: { id: string; description: string }
+	}[] = []
+	if (visibleCostumes.length === 0) {
+		if (expressions.length === 0) return []
+		return expressions.map((expr) => ({
+			key: `base/${expr.id}`,
+			costumeId: 'base',
+			costumeName: t('基础造型'),
+			expr,
+		}))
+	}
+	for (const costume of visibleCostumes) {
+		const syntheticBase = expressions.length === 0
+		const exprList = syntheticBase
+			? [{ id: 'base', description: costume.description }]
+			: expressions
+		const costumeName = nameOrSlug(costume)
+		for (const expr of exprList) {
+			thumbs.push({
+				key: `${costume.id}/${expr.id}`,
+				costumeId: costume.id,
+				costumeName,
+				expr,
+			})
+		}
+	}
+	return thumbs
+}
+
+/** 造型文字档案：造型名 + 章节 + 描述与未来造型提示。
+ *  表情/造型缩略图统一归情境侧栏（88×108 清单，含灯箱与重绘入口），
+ *  卡内不再铺重复缩略条——同一屏幕上同一张缩略图只出现一次。 */
+function OutfitDescriptions({
 	character,
 	chapterCutoff,
 	chapterOrder,
-	resolvedAssets,
-	assetVersions,
-	regenKeys,
-	onPreview,
-	regenMenuItems,
 }: {
 	character: BibleCharacter
 	chapterCutoff?: number
 	chapterOrder?: ReadonlyMap<string, number>
-} & AssetProps) {
+}) {
 	const costumes = character.costumes ?? []
 	const visibleCostumes = costumes.filter((costume) =>
 		isWithinChapter(costume.fromChapter, chapterCutoff, chapterOrder),
@@ -239,73 +261,26 @@ function OutfitExpressions({
 		(costume) =>
 			!isWithinChapter(costume.fromChapter, chapterCutoff, chapterOrder),
 	)
-	const expressions = character.expressions ?? []
-	const assetProps: AssetProps = {
-		resolvedAssets,
-		assetVersions,
-		regenKeys,
-		onPreview,
-		regenMenuItems,
-	}
 
-	if (costumes.length === 0) {
-		if (expressions.length === 0) return null
-		return (
-			<section className={styles.detailSection}>
-				<SectionLabel>{t('表情')}</SectionLabel>
-				<div className={styles.exprRow}>
-					{expressions.map((expr) => (
-						<ExpressionCard
-							key={expr.id}
-							character={character}
-							costumeId="base"
-							costumeName={t('基础造型')}
-							expr={expr}
-							{...assetProps}
-						/>
-					))}
-				</div>
-			</section>
-		)
-	}
+	if (visibleCostumes.length === 0 && futureCostumes.length === 0) return null
 
 	return (
 		<section className={styles.detailSection}>
-			<SectionLabel>{t('造型与表情')}</SectionLabel>
+			<SectionLabel>{t('造型')}</SectionLabel>
 			<div className={styles.outfitList}>
-				{visibleCostumes.map((costume, index) => {
-					const syntheticBase = expressions.length === 0
-					const exprList = syntheticBase
-						? [{ id: 'base', description: costume.description }]
-						: expressions
-					const costumeName = nameOrSlug(costume)
-					return (
-						<div key={costume.id} className={styles.outfitBlock}>
-							<div className={styles.outfitHead}>
-								<span className={styles.outfitName}>
-									{t('造型 {{n}}', { n: index + 1 })}
-								</span>
-								{costume.fromChapter && (
-									<Chip>{chapterText(costume.fromChapter, chapterOrder)}</Chip>
-								)}
-							</div>
-							<p className={styles.outfitDesc}>{costume.description}</p>
-							<div className={styles.exprRow}>
-								{exprList.map((expr) => (
-									<ExpressionCard
-										key={expr.id}
-										character={character}
-										costumeId={costume.id}
-										costumeName={costumeName}
-										expr={expr}
-										singleBase={syntheticBase}
-										{...assetProps}
-									/>
-								))}
-							</div>
+				{visibleCostumes.map((costume, index) => (
+					<div key={costume.id} className={styles.outfitBlock}>
+						<div className={styles.outfitHead}>
+							<span className={styles.outfitName}>
+								{t('造型 {{n}}', { n: index + 1 })}
+							</span>
+							{costume.fromChapter && (
+								<Chip>{chapterText(costume.fromChapter, chapterOrder)}</Chip>
+							)}
 						</div>
-					)
-				})}
+						<p className={styles.outfitDesc}>{costume.description}</p>
+					</div>
+				))}
 				{futureCostumes.map((costume) => (
 					<div key={costume.id} className={styles.futureOutfit}>
 						<Lock aria-hidden="true" size={13} strokeWidth={1.8} />
@@ -331,12 +306,12 @@ export function CharacterDetail({
 	chapterOrder,
 	resolvedAssets,
 	assetVersions,
-	regenKeys,
 	onPreview,
-	regenMenuItems,
 	onAskAgent,
 	onPatch,
+	onReload,
 	onOpenFolder,
+	conflict,
 }: {
 	character: BibleCharacter
 	characters: readonly BibleCharacter[]
@@ -346,15 +321,15 @@ export function CharacterDetail({
 	chapterOrder?: ReadonlyMap<string, number>
 	resolvedAssets?: ResolvedAssetMap
 	assetVersions?: Readonly<Record<string, number>>
-	regenKeys?: Readonly<Record<string, boolean>>
 	onPreview?: (target: PreviewTarget) => void
-	regenMenuItems?: (assetId: string, label: string) => DropdownItem[]
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
 		entryId: string,
 		changes: Record<string, string>,
-	) => Promise<boolean>
+	) => Promise<EditableSaveResult>
+	onReload?: () => unknown
 	onOpenFolder?: (entryId: string) => void
+	conflict?: ConflictRenderProps
 }) {
 	const beforeFirst =
 		Boolean(character.firstSeenChapter) &&
@@ -386,12 +361,16 @@ export function CharacterDetail({
 			key: 'identity',
 			label: t('身份'),
 			content: (
-				<EditableText
-					text={character.identity}
-					entryId={character.id}
-					field="identity"
-					onSave={onPatch}
-				/>
+				<span className={styles.prose}>
+					<EditableText
+						text={character.identity}
+						entryId={character.id}
+						field="identity"
+						label={t('身份')}
+						onSave={onPatch}
+						onReload={onReload}
+					/>
+				</span>
 			),
 		})
 	if (character.personality || onPatch)
@@ -399,12 +378,16 @@ export function CharacterDetail({
 			key: 'personality',
 			label: t('性格'),
 			content: (
-				<EditableText
-					text={character.personality}
-					entryId={character.id}
-					field="personality"
-					onSave={onPatch}
-				/>
+				<span className={styles.prose}>
+					<EditableText
+						text={character.personality}
+						entryId={character.id}
+						field="personality"
+						label={t('性格')}
+						onSave={onPatch}
+						onReload={onReload}
+					/>
+				</span>
 			),
 		})
 	if (character.speech || onPatch)
@@ -412,242 +395,342 @@ export function CharacterDetail({
 			key: 'speech',
 			label: t('说话方式'),
 			content: (
-				<EditableText
-					text={character.speech}
-					entryId={character.id}
-					field="speech"
-					onSave={onPatch}
-				/>
+				<span className={styles.prose}>
+					<EditableText
+						text={character.speech}
+						entryId={character.id}
+						field="speech"
+						label={t('说话方式')}
+						onSave={onPatch}
+						onReload={onReload}
+					/>
+				</span>
 			),
 		})
 
 	const knows = (character.knows ?? []).filter((item) =>
 		isWithinChapter(item.chapterId, chapterCutoff, chapterOrder),
 	)
-	const hasGallery =
-		(character.costumes?.length ?? 0) > 0 ||
-		(character.expressions?.length ?? 0) > 0
+
+	// 情境侧栏数据：与画廊同源的造型×表情缩略清单
+	const thumbs = galleryThumbs(character, chapterCutoff, chapterOrder)
+
+	// 相关角色：本角色如何称呼他们（speakerId 解析回角色表），去重保序
+	const relatedCharacters: BibleCharacter[] = []
+	if (character.addresses) {
+		const seen = new Set<string>()
+		for (const address of character.addresses) {
+			if (seen.has(address.speakerId)) continue
+			seen.add(address.speakerId)
+			const other = characters.find((item) => item.id === address.speakerId)
+			if (other) relatedCharacters.push(other)
+		}
+	}
 
 	return (
-		<article
-			className={`${styles.card} ${beforeFirst ? styles.charDimmed : ''}`}
-			id={`bible-entry-${character.id}`}
-			data-focused={focused || undefined}
-		>
-			<header className={styles.charHead}>
-				<CharacterAvatar character={character} size={52} />
-				<div className={styles.charHeadBody}>
-					<div className={styles.charTitleRow}>
-						<h3 className="headline">{character.name}</h3>
-						<StatusChip status={character.status} />
-						<LayerChip entry={character} />
-						{character.major && <Chip>{t('主要角色')}</Chip>}
-						{character.reuse && (
-							<Chip>
-								{character.reuse === 'reusable' ? t('可复用') : t('一次性')}
-							</Chip>
-						)}
-					</div>
-					{(character.firstSeenChapter || character.revealedChapter) && (
-						<div className={styles.charMeta}>
-							{character.firstSeenChapter && (
-								<span>
-									{t('首次出场')}{' '}
-									{chapterText(character.firstSeenChapter, chapterOrder)}
-								</span>
+		<div className={ownStyles.detailGrid}>
+			<article
+				className={`${styles.card} ${beforeFirst ? styles.charDimmed : ''}`}
+				id={`bible-entry-${character.id}`}
+				data-focused={focused || undefined}
+			>
+				<header className={styles.charHead}>
+					<CharacterAvatar character={character} size={52} />
+					<div className={styles.charHeadBody}>
+						<div className={styles.charTitleRow}>
+							<h3 className="headline">{character.name}</h3>
+							<StatusChip
+								status={character.status}
+								conflict={character.conflict}
+							/>
+							<LayerChip entry={character} />
+							{character.major && <Chip>{t('主要角色')}</Chip>}
+							{character.reuse && (
+								<Chip>
+									{character.reuse === 'reusable' ? t('可复用') : t('一次性')}
+								</Chip>
 							)}
-							{character.revealedChapter && (
-								<span>
-									{t('揭示章节')}{' '}
-									{chapterText(character.revealedChapter, chapterOrder)}
-								</span>
-							)}
-							{beforeFirst && <span>{t('当前章节前尚未出场')}</span>}
 						</div>
-					)}
-				</div>
-				<span className={styles.cardActions}>
-					{onOpenFolder && (
-						<IconButton
-							icon={FolderOpen}
-							label={t('在文件夹中打开')}
-							onClick={() => onOpenFolder(character.id)}
-						/>
-					)}
-					<AskAgentButton onAskAgent={onAskAgent} entryId={character.id} />
-				</span>
-			</header>
-
-			{character.conflict && (
-				<p className={styles.conflictBox}>{character.conflict}</p>
-			)}
-
-			{profileRows.length > 0 && (
-				<dl className={styles.fields}>
-					{profileRows.map((row) => (
-						<div key={row.key}>
-							<dt>{row.label}</dt>
-							<dd>{row.content}</dd>
-						</div>
-					))}
-				</dl>
-			)}
-
-			{character.appearance && (
-				<section className={styles.detailSection}>
-					<SectionLabel>{t('外貌')}</SectionLabel>
-					{onPatch ? (
-						<EditableText
-							text={character.appearance.description}
-							entryId={character.id}
-							field="appearance.description"
-							onSave={onPatch}
-						/>
-					) : (
-						<ClampedText
-							className={styles.detailText}
-							text={character.appearance.description}
-						/>
-					)}
-					{character.appearance.anchorFeatures &&
-						character.appearance.anchorFeatures.length > 0 && (
-							<div className={styles.subGroup}>
-								<span className={styles.subLabel}>{t('锚点特征')}</span>
-								<ul className={styles.chipList}>
-									{character.appearance.anchorFeatures.map((feature) => (
-										<li key={feature}>
-											<Chip>{feature}</Chip>
-										</li>
-									))}
-								</ul>
+						{(character.firstSeenChapter || character.revealedChapter) && (
+							<div className={styles.charMeta}>
+								{character.firstSeenChapter && (
+									<span>
+										{t('首次出场')}{' '}
+										{chapterText(character.firstSeenChapter, chapterOrder)}
+									</span>
+								)}
+								{character.revealedChapter && (
+									<span>
+										{t('揭示章节')}{' '}
+										{chapterText(character.revealedChapter, chapterOrder)}
+									</span>
+								)}
+								{beforeFirst && <span>{t('当前章节前尚未出场')}</span>}
 							</div>
 						)}
-					{character.appearance.keyColors && (
-						<div className={styles.subGroup}>
-							<span className={styles.subLabel}>{t('关键颜色')}</span>
-							<dl className={styles.keyColors}>
-								<div>
-									<dt>{t('发色')}</dt>
-									<dd>{character.appearance.keyColors.hair}</dd>
-								</div>
-								<div>
-									<dt>{t('瞳色')}</dt>
-									<dd>{character.appearance.keyColors.eyes}</dd>
-								</div>
-								<div>
-									<dt>{t('服装')}</dt>
-									<dd>{character.appearance.keyColors.clothing}</dd>
-								</div>
-							</dl>
-						</div>
-					)}
-				</section>
-			)}
+					</div>
+					<span className={styles.cardActions}>
+						{onOpenFolder && (
+							<IconButton
+								icon={FolderOpen}
+								label={t('在文件夹中打开')}
+								onClick={() => onOpenFolder(character.id)}
+							/>
+						)}
+						<AskAgentButton onAskAgent={onAskAgent} entryId={character.id} />
+					</span>
+				</header>
 
-			{character.addresses && character.addresses.length > 0 && (
-				<section className={styles.detailSection}>
-					<SectionLabel>{t('称呼')}</SectionLabel>
-					<ul className={styles.objectList}>
-						{(() => {
-							const seen = new Map<string, number>()
-							return character.addresses.map((address) => {
-								const speakerName =
-									characters.find((item) => item.id === address.speakerId)
-										?.name ?? t('未命名角色')
-								const base = `${address.speakerId}-${address.name}`
-								const count = (seen.get(base) ?? 0) + 1
-								seen.set(base, count)
-								return (
-									<li key={`${base}-${count}`} className={styles.addressRow}>
-										<span>{speakerName}</span>
-										<ArrowRight
-											aria-hidden="true"
-											size={13}
-											strokeWidth={1.8}
-										/>
-										<strong>{address.name}</strong>
-									</li>
-								)
-							})
-						})()}
-					</ul>
-				</section>
-			)}
+				{character.conflict && (
+					<p className={styles.conflictBox}>{character.conflict}</p>
+				)}
 
-			{hasGallery && (
-				<OutfitExpressions
+				{/* 名字/别名类字段冲突：锚定在头部之后、字段列表之前 */}
+				<FieldConflicts
+					conflict={conflict}
+					affectedKeys={['name', 'originalName', 'aliases']}
+				/>
+
+				{profileRows.length > 0 && (
+					<dl className={styles.fields}>
+						{profileRows.map((row) => (
+							<Fragment key={row.key}>
+								<dt>{row.label}</dt>
+								<dd>{row.content}</dd>
+								<FieldConflicts
+									conflict={conflict}
+									affectedKeys={[row.key]}
+									wrapperClassName={styles.fieldWide}
+								/>
+							</Fragment>
+						))}
+					</dl>
+				)}
+
+				{character.appearance && (
+					<section className={styles.detailSection}>
+						<SectionLabel>{t('外貌')}</SectionLabel>
+						<FieldConflicts conflict={conflict} affectedKeys={['appearance']} />
+						{onPatch ? (
+							<div className={styles.prose}>
+								<EditableText
+									text={character.appearance.description}
+									entryId={character.id}
+									field="appearance.description"
+									label={t('外貌')}
+									onSave={onPatch}
+									onReload={onReload}
+								/>
+							</div>
+						) : (
+							<ClampedText
+								className={styles.detailText}
+								text={character.appearance.description}
+							/>
+						)}
+						{character.appearance.anchorFeatures &&
+							character.appearance.anchorFeatures.length > 0 && (
+								<div className={styles.subGroup}>
+									<span className={styles.subLabel}>{t('锚点特征')}</span>
+									<ul className={styles.chipList}>
+										{character.appearance.anchorFeatures.map((feature) => (
+											<li key={feature}>
+												<Chip>{feature}</Chip>
+											</li>
+										))}
+									</ul>
+								</div>
+							)}
+						{character.appearance.keyColors && (
+							<div className={styles.subGroup}>
+								<span className={styles.subLabel}>{t('关键颜色')}</span>
+								<dl className={styles.keyColors}>
+									<div>
+										<dt>{t('发色')}</dt>
+										<dd>{character.appearance.keyColors.hair}</dd>
+									</div>
+									<div>
+										<dt>{t('瞳色')}</dt>
+										<dd>{character.appearance.keyColors.eyes}</dd>
+									</div>
+									<div>
+										<dt>{t('服装')}</dt>
+										<dd>{character.appearance.keyColors.clothing}</dd>
+									</div>
+								</dl>
+							</div>
+						)}
+					</section>
+				)}
+
+				{character.addresses && character.addresses.length > 0 && (
+					<section className={styles.detailSection}>
+						<SectionLabel>{t('称呼')}</SectionLabel>
+						<ul className={styles.objectList}>
+							{(() => {
+								const seen = new Map<string, number>()
+								return character.addresses.map((address) => {
+									const speakerName =
+										characters.find((item) => item.id === address.speakerId)
+											?.name ?? t('未命名角色')
+									const base = `${address.speakerId}-${address.name}`
+									const count = (seen.get(base) ?? 0) + 1
+									seen.set(base, count)
+									return (
+										<li key={`${base}-${count}`} className={styles.addressRow}>
+											<span>{speakerName}</span>
+											<ArrowRight
+												aria-hidden="true"
+												size={13}
+												strokeWidth={1.8}
+											/>
+											<strong>{address.name}</strong>
+										</li>
+									)
+								})
+							})()}
+						</ul>
+					</section>
+				)}
+
+				<OutfitDescriptions
 					character={character}
 					chapterCutoff={chapterCutoff}
 					chapterOrder={chapterOrder}
-					resolvedAssets={resolvedAssets}
-					assetVersions={assetVersions}
-					regenKeys={regenKeys}
-					onPreview={onPreview}
-					regenMenuItems={regenMenuItems}
 				/>
-			)}
 
-			{knows.length > 0 && (
-				<section className={styles.detailSection}>
-					<SectionLabel>{t('已知事实')}</SectionLabel>
-					<ul className={styles.objectList}>
-						{(() => {
-							const seen = new Map<string, number>()
-							return knows.map((item) => {
-								const base = `${item.chapterId}-${item.fact}`
-								const count = (seen.get(base) ?? 0) + 1
-								seen.set(base, count)
-								return (
-									<li key={`${base}-${count}`} className={styles.changeRow}>
-										<Chip>{chapterText(item.chapterId, chapterOrder)}</Chip>
-										<span>{item.fact}</span>
-									</li>
+				{knows.length > 0 && (
+					<section className={styles.detailSection}>
+						<SectionLabel>{t('已知事实')}</SectionLabel>
+						<ul className={styles.objectList}>
+							{(() => {
+								const seen = new Map<string, number>()
+								return knows.map((item) => {
+									const base = `${item.chapterId}-${item.fact}`
+									const count = (seen.get(base) ?? 0) + 1
+									seen.set(base, count)
+									return (
+										<li key={`${base}-${count}`} className={styles.changeRow}>
+											<Chip>{chapterText(item.chapterId, chapterOrder)}</Chip>
+											<span>{item.fact}</span>
+										</li>
+									)
+								})
+							})()}
+						</ul>
+					</section>
+				)}
+
+				{character.references && character.references.length > 0 && (
+					<section className={styles.detailSection}>
+						<SectionLabel>{t('参考图')}</SectionLabel>
+						<ul className={styles.objectList}>
+							{(() => {
+								const seen = new Map<string, number>()
+								return character.references.map((ref) => {
+									const base = `${ref.path}-${ref.description}`
+									const count = (seen.get(base) ?? 0) + 1
+									seen.set(base, count)
+									return (
+										<li key={`${base}-${count}`} className={styles.subCard}>
+											<strong>{ref.description}</strong>
+										</li>
+									)
+								})
+							})()}
+						</ul>
+					</section>
+				)}
+
+				{(character.changes?.length ?? 0) > 0 && (
+					<section className={styles.detailSection}>
+						<SectionLabel>{t('剧情变化')}</SectionLabel>
+						<ChangeList
+							changes={character.changes}
+							chapterCutoff={chapterCutoff}
+							chapterOrder={chapterOrder}
+						/>
+					</section>
+				)}
+
+				{/* 其余字段（外貌/造型/表情/称呼/章节等未逐行锚定的键）的冲突兜底：
+				    收在卡片尾部，保证每条冲突总在条目卡内有一处可达 */}
+				<FieldConflicts
+					conflict={conflict}
+					affectedKeys={
+						conflict
+							? [
+									...new Set(
+										conflict.conflicts.flatMap((item) =>
+											item.fields.map((field) => field.key),
+										),
+									),
+								].filter(
+									(key) =>
+										!['name', 'originalName', 'aliases', 'appearance'].includes(
+											key,
+										) && !profileRows.some((row) => row.key === key),
 								)
-							})
-						})()}
-					</ul>
-				</section>
-			)}
+							: []
+					}
+				/>
 
-			{character.references && character.references.length > 0 && (
-				<section className={styles.detailSection}>
-					<SectionLabel>{t('参考图')}</SectionLabel>
-					<ul className={styles.objectList}>
-						{(() => {
-							const seen = new Map<string, number>()
-							return character.references.map((ref) => {
-								const base = `${ref.path}-${ref.description}`
-								const count = (seen.get(base) ?? 0) + 1
-								seen.set(base, count)
-								return (
-									<li key={`${base}-${count}`} className={styles.subCard}>
-										<strong>{ref.description}</strong>
-									</li>
-								)
-							})
-						})()}
-					</ul>
-				</section>
-			)}
+				<OtherFields
+					entry={character as unknown as Record<string, unknown>}
+					omit={handledCharacterKeys}
+					chapterOrder={chapterOrder}
+				/>
+			</article>
 
-			{(character.changes?.length ?? 0) > 0 && (
-				<section className={styles.detailSection}>
-					<SectionLabel>{t('剧情变化')}</SectionLabel>
-					<ChangeList
-						changes={character.changes}
-						chapterCutoff={chapterCutoff}
-						chapterOrder={chapterOrder}
-					/>
-				</section>
-			)}
+			<aside className={styles.aside} aria-label={t('情境侧栏')}>
+				{thumbs.length > 0 && (
+					<div className={styles.asideSection}>
+						<span className={styles.asideLabel}>{t('造型与表情')}</span>
+						<div className={styles.asideThumbs}>
+							{thumbs.map((thumb) => (
+								<AsideThumb
+									key={thumb.key}
+									character={character}
+									costumeId={thumb.costumeId}
+									costumeName={thumb.costumeName}
+									expr={thumb.expr}
+									resolvedAssets={resolvedAssets}
+									assetVersions={assetVersions}
+									onPreview={onPreview}
+								/>
+							))}
+						</div>
+					</div>
+				)}
 
-			<OtherFields
-				entry={character as unknown as Record<string, unknown>}
-				omit={handledCharacterKeys}
-				chapterOrder={chapterOrder}
-			/>
+				{relatedCharacters.length > 0 && (
+					<div className={styles.asideSection}>
+						<span className={styles.asideLabel}>{t('相关角色')}</span>
+						{relatedCharacters.map((other) => (
+							<div key={other.id} className={styles.asideRelRow}>
+								<span
+									className={styles.miniAvatar}
+									style={
+										{
+											'--avatar-bg': coverGradientVar(other.id),
+										} as CSSProperties
+									}
+									aria-hidden="true"
+								>
+									{[...other.name][0] ?? ''}
+								</span>
+								<span className={styles.asideRelNames}>
+									<span className={styles.asideRelLine}>{other.name}</span>
+								</span>
+							</div>
+						))}
+					</div>
+				)}
 
-			{occurrences}
-		</article>
+				{occurrences && (
+					<div className={styles.asideSection}>{occurrences}</div>
+				)}
+			</aside>
+		</div>
 	)
 }

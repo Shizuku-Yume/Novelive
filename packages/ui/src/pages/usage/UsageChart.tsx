@@ -1,4 +1,9 @@
-import { type ReactNode, useLayoutEffect, useRef } from 'react'
+import {
+	type CSSProperties,
+	type ReactNode,
+	useLayoutEffect,
+	useRef,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { scoped } from '../../i18n'
 import { formatAxisLabel, formatPeriodDisplay } from './date-format'
@@ -124,9 +129,11 @@ export function UsageChart({
 											? `${styles.barFill} ${styles.barFillActive}`
 											: styles.barFill
 									}
-									style={{
-										height: `${Math.max(4, (dayRow.calls / maxDay) * 100)}%`,
-									}}
+									style={
+										{
+											'--bar-scale': Math.max(0.04, dayRow.calls / maxDay),
+										} as CSSProperties
+									}
 								/>
 							</span>
 							{index % labelEvery === 0 ? (

@@ -1,11 +1,14 @@
 import {
 	arr,
 	bool,
+	int,
+	lit,
 	obj,
 	oneOf,
 	opt,
 	type Static,
 	str,
+	union,
 } from '@earendil-works/pi-schema'
 import { entityId, open, paragraphId, version } from './metadata'
 
@@ -135,6 +138,29 @@ export const styleSchema = obj(
 		description: str(),
 		narration: opt(str()),
 		references: opt(arr(styleReference)),
+		// 画风来源（spec「画风怎么定」；均可选，旧工程照常读）：
+		// library = 创作者指定的画风库画风（记画风库 id 与复制时的版本）；
+		// illustration = 原作彩色插图；sample = 工作台画风样张；
+		// none = 纯文字兜底（没有任何参考图）。
+		source: opt(
+			union([
+				obj(
+					{
+						kind: lit('library'),
+						styleId: str(),
+						version: int({ minimum: 0 }),
+					},
+					open,
+				),
+				obj({ kind: lit('illustration') }, open),
+				obj({ kind: lit('sample') }, open),
+				obj({ kind: lit('none') }, open),
+			]),
+		),
+		// 「没有参考图」标记：纯文字兜底画风为 true，工作台据此提示
+		// 「没有参考图，画风会偏 AI 默认」；有了真实参考图（确认主视觉、
+		// 绑定画风库、选中样张）后这个字段被移除而不是置 false。
+		noReferenceImage: opt(bool()),
 	},
 	open,
 )

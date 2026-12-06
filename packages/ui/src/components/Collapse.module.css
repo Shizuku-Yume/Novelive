@@ -18,8 +18,4 @@
 	min-height: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.collapse {
-		transition: none;
-	}
-}
+/* 折叠过渡的 reduced-motion 由全局 token collapse 统一覆盖（base.css），不写局部覆盖 */

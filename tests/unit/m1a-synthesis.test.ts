@@ -716,7 +716,7 @@ test('synthesis rejects chapter ids outside the volume before any model call', a
 // merge behavior of the surviving patch.ts — no model involvement.
 // ---------------------------------------------------------------------------
 
-test('consolidated style references prioritize the latest repeat before applying the image cap', async () => {
+test('consolidated style references prioritize the latest repeat without an image cap', async () => {
 	await seed(root)
 	using project = await Project.open(root)
 	const reference = (image: string) => ({
@@ -743,7 +743,7 @@ test('consolidated style references prioritize the latest repeat before applying
 		new Set(chapters),
 	)
 	expect(conflicts).toEqual([])
-	const references = ['c', 'd', 'a'].map(reference)
+	const references = ['b', 'c', 'd', 'a'].map(reference)
 	expect((await readBible(project)).style).toContainEqual(
 		expect.objectContaining({ id: 'layout', references }),
 	)

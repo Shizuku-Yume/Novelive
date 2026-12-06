@@ -1,0 +1,334 @@
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { CommandInput } from '@novelive/creator/contract'
+import {
+	type ElectronApplication,
+	_electron as electron,
+	expect,
+	type Page,
+	test,
+} from '@playwright/test'
+import {
+	e2eEditedColoring,
+	e2eUserDescription,
+	imageModel,
+	runnerReferenceKeys,
+} from '../fixtures/cassettes/style-library/fixture'
+import { referencePng } from '../fixtures/cassettes/style-library/images'
+import { skipOnboarding } from './support/profile'
+
+const require = createRequire(
+	new URL('../../apps/desktop/package.json', import.meta.url),
+)
+
+/**
+ * 画风库 e2e：真实 Electron 里走「新建 → 分析四步 → 确认入库」与
+ * 「中途停止 → 继续」。模型调用全部 strict 回放合成磁带
+ * （tests/fixtures/cassettes/style-library，e2e 场景行由 author.ts 的
+ * e2e 分支按生产 wire 形状录制）；磁带在运行时复制进临时目录，
+ * NL_REPLAY=strict + NL_CASSETTE_DIR 指向副本，脱漏的请求 fail closed。
+ *
+ * 录制/回放确定性（author.ts 头部注释与 replay/index.ts 的位置钳制）：
+ * 上传字节、用户描述、编辑后的生成描述都是规格里的固定常量，严格回放
+ * 按键匹配请求内容；重复请求钳制到最后一行，继续分析重放的补跑请求
+ * 因此永远命中同一批行。
+ */
+
+const cassetteSource = 'tests/fixtures/cassettes/style-library/cassette.jsonl'
+
+/**
+ * 离线模型配置：视觉走 openai-completions 的 `offline-style-visual-e2e`
+ * （磁带 e2e 场景的视觉模型 id），图片走 seedream 协议的
+ * `offline-style-image`（生产 wire 形状录制——multipart 无法回放，
+ * seedream 的 JSON data-url 参考图形状才行，见 author.ts 注释）。
+ */
+function offlineConfiguration(): CommandInput<'config.update'> {
+	const text = {
+		baseUrl: 'https://relay.invalid/v1',
+		apiKey: 'offline-placeholder',
+		format: 'openai-completions' as const,
+		compat: 'auto' as const,
+		contextWindow: 100_000,
+	}
+	return {
+		models: {
+			fast: { ...text, model: 'offline-style-visual-e2e' },
+			main: { ...text, model: 'offline-style-visual-e2e', inheritFast: false },
+			writing: {
+				...text,
+				model: 'offline-style-visual-e2e',
+				inheritFast: false,
+			},
+			visual: {
+				...text,
+				model: 'offline-style-visual-e2e',
+				inheritFast: false,
+			},
+			image: {
+				baseUrl: text.baseUrl,
+				apiKey: text.apiKey,
+				model: imageModel,
+				nativeMaxEdge: 1536,
+				concurrency: 1,
+				retries: 0,
+				quality: 'medium',
+				postProcess: 'off',
+				upscaleTier: 'anime',
+				family: 'seedream',
+			},
+		},
+	}
+}
+
+type Launch = {
+	app: ElectronApplication
+	page: Page
+	root: string
+}
+
+/**
+ * 启动真实 Electron：一次性 HOME/userData 全在临时目录，磁带复制进
+ * 临时目录后 strict 回放。`delayMs` 灌进 NL_REPLAY_DELAY_MS——停止测试
+ * 需要一个在飞窗口：每次磁带回放的字节流按行间隔 delayMs 毫秒吐出，
+ * 分析在样本步停留足够久，停止能稳定落在 running 上（不定长死等：
+ * 全程用 expect.poll / locator 等待，不靠固定 sleep 推断进度）。
+ */
+async function launchApp(delayMs: number): Promise<Launch> {
+	const root = await mkdtemp(join(tmpdir(), 'novelive-style-e2e-'))
+	const cassette = join(root, 'cassette')
+	await mkdir(cassette, { recursive: true })
+	await copyFile(cassetteSource, join(cassette, 'cassette.jsonl'))
+	// cassette-files（大行外置）本磁带用不到——行都不超过 256KiB 内联上限，
+	// 但复制时带上它，重录引入大行后规格不需要跟着改。
+	await mkdir(join(cassette, 'cassette-files'), { recursive: true }).catch(
+		() => {},
+	)
+	skipOnboarding(join(root, 'profile'))
+	const app = await electron.launch({
+		executablePath: require('electron'),
+		args: ['apps/desktop', `--user-data-dir=${join(root, 'profile')}`],
+		env: {
+			...process.env,
+			ELECTRON_RENDERER_URL: '',
+			NL_REPLAY: 'strict',
+			NL_CASSETTE_DIR: cassette,
+			NL_REPLAY_DELAY_MS: String(delayMs),
+		},
+	})
+	const page = await app.firstWindow()
+	await expect(page.getByText('创作端已就绪')).toBeAttached()
+	await page.evaluate(
+		(patch) => window.novelive.call('config.update', patch).promise,
+		offlineConfiguration(),
+	)
+	return { app, page, root }
+}
+
+/** 上传八张 runner 参考图（规格与录制共用同一组字节）到新建对话框。 */
+async function writeReferenceFiles(root: string): Promise<string[]> {
+	const dir = join(root, 'references')
+	await mkdir(dir, { recursive: true })
+	const paths: string[] = []
+	for (const key of runnerReferenceKeys) {
+		const file = join(dir, `${key}.png`)
+		await writeFile(file, await referencePng(key, { mono: key === 'ink' }))
+		paths.push(file)
+	}
+	return paths
+}
+
+/** 新建画风并落到详情页。返回画风 id（从详情页 URL 取）。 */
+async function createStyle(
+	page: Page,
+	root: string,
+	name: string,
+): Promise<string> {
+	const paths = await writeReferenceFiles(root)
+	await page.getByTestId('nav-styles').click()
+	await expect(page.getByTestId('style-create-open')).toBeVisible()
+	await page.getByTestId('style-create-open').click()
+	await expect(page.getByTestId('style-create-dialog')).toBeVisible()
+	await page.getByTestId('style-name-input').fill(name)
+	await page.getByTestId('style-file-input').setInputFiles(paths)
+	await page.getByTestId('style-description-input').fill(e2eUserDescription)
+	await page.getByTestId('style-create-submit').click()
+	await expect(page).toHaveURL(/#\/styles\/[^/?]+$/, { timeout: 15_000 })
+	const url = await page.evaluate(() => location.hash)
+	const styleId = url.match(/#\/styles\/([^/?]+)/)?.[1]
+	expect(styleId).toBeTruthy()
+	return styleId as string
+}
+
+const stepIds = ['classify', 'describe', 'samples', 'trial'] as const
+
+function step(page: Page, name: (typeof stepIds)[number]) {
+	return page.getByTestId(`style-step-${name}`)
+}
+
+/** 等四步全部 done：Stepper 每步的 data-state 落盘驱动，轮询到齐。 */
+async function expectAllStepsDone(page: Page, timeout = 90_000) {
+	for (const name of stepIds)
+		await expect(step(page, name)).toHaveAttribute('data-state', 'done', {
+			timeout,
+		})
+}
+
+test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 → 确认入库', async () => {
+	test.setTimeout(300_000)
+	const { app, page, root } = await launchApp(0)
+	try {
+		const styleId = await createStyle(page, root, '柚子社')
+		await expect(page.getByTestId('style-detail')).toBeVisible()
+
+		// 四步依次跑完：Stepper 全部 done。
+		await expectAllStepsDone(page)
+
+		// 分类与标签可改： heroine 是第一张上传的参考图，年龄 少女 → 成年。
+		// 编辑只动年龄段（性别/类型/彩色不变），样本与试画的参考挑选不受
+		// 影响——重放键逐字节稳定（录制同样只改年龄，见 author.ts e2e 分支）。
+		const heroineRef = page.locator('[data-testid^="style-ref-"]').first()
+		await expect(heroineRef).toBeVisible()
+		const tagChip = heroineRef.locator('[data-testid^="style-ref-tag-"]')
+		const before = await tagChip.textContent()
+		expect(before).toContain('少女')
+		await tagChip.click()
+		// 标签弹层（role=dialog）里四组 CompactSelect 按 素材类型/性别/年龄段/
+		// 彩色 顺序排——年龄段是第三个原生 select；选择即生效（无需保存）。
+		const popover = page.getByRole('dialog').last()
+		await expect(popover).toBeVisible()
+		const ageSelect = popover.locator('select').nth(2)
+		await ageSelect.selectOption('adult')
+		await expect(tagChip).toContainText('成年', { timeout: 10_000 })
+
+		// 确认样本：样本区出现（10 张待确认），逐张默认保留，一次提交。
+		const sampleConfirm = page.getByTestId('style-sample-confirm')
+		await expect(sampleConfirm).toBeVisible()
+		// style-sample-confirm 与卡片同前缀——卡片按 refId（12 位小写十六进制）命名，
+		// 用完整 testid 形状排除确认按钮。
+		const sampleCount = await page
+			.locator(
+				'[data-testid^="style-sample-"]:not([data-testid="style-sample-confirm"])',
+			)
+			.count()
+		expect(sampleCount).toBe(10)
+		await sampleConfirm.click()
+		await expect(sampleConfirm).toHaveCount(0, { timeout: 10_000 })
+
+		// 试画与同性别参考并排：男/女各一行，试画图与同性别参考同时可见。
+		await expect(page.getByTestId('style-trial-male')).toBeVisible()
+		await expect(page.getByTestId('style-trial-female')).toBeVisible()
+
+		// 改描述后重画：生成描述八项里把「上色」改成规格的编辑文本，
+		// 点重画——trial 步回到 running 再 done，试画版本号 +1。
+		const generated = page.getByTestId('style-generated-description')
+		await expect(generated).toBeVisible()
+		const coloring = generated.getByLabel('上色', { exact: true })
+		await coloring.fill(e2eEditedColoring)
+		await page.getByTestId('style-redraw').first().click()
+		await expect(step(page, 'trial')).toHaveAttribute('data-state', 'done', {
+			timeout: 60_000,
+		})
+
+		// 用生成样本 / 用原图切换：ⓘ 说明原图效果更好、导出只带样本。
+		// InfoTooltip 点击触发，说明文字在 role=tooltip 的浮层里。
+		await expect(page.getByTestId('style-mode-samples')).toBeVisible()
+		await page
+			.getByTestId('style-mode-originals')
+			.locator('xpath=../input[@type="radio"]')
+			.click({ force: true })
+		await page
+			.getByRole('button', { name: /关于样本与原图|样本与原图/ })
+			.click()
+		await expect(
+			page.getByRole('tooltip').getByText(/原图效果更好/),
+		).toBeVisible()
+		await expect(
+			page.getByRole('tooltip').getByText(/只带生成样本/),
+		).toBeVisible()
+		await page.keyboard.press('Escape')
+		await page
+			.getByTestId('style-mode-samples')
+			.locator('xpath=../input[@type="radio"]')
+			.click({ force: true })
+
+		// 确认入库：状态 ready，列表里显示「可用」。
+		await page.getByTestId('style-confirm-library').click()
+		await expect(page.getByTestId('style-status')).toHaveAttribute(
+			'data-status',
+			'ready',
+			{ timeout: 10_000 },
+		)
+		await page.getByTestId('nav-styles').click()
+		const row = page.getByTestId(`style-row-${styleId}`)
+		await expect(row).toBeVisible()
+		await expect(row.getByTestId('style-row-name')).toHaveText('柚子社')
+		await expect(row.getByText('可用', { exact: true })).toBeVisible()
+	} finally {
+		await app.close().catch(() => {})
+		await rm(root, { recursive: true, force: true })
+	}
+})
+
+test('画风库：中途停止后继续只补没完成的步骤', async () => {
+	test.setTimeout(300_000)
+	// 每次回放行间隔 150ms：样本步 10 张图、响应分行吐出，分析在样本步
+	// 停留数秒——停止稳定落在 running 上，窗口足够宽。
+	const { app, page, root } = await launchApp(150)
+	try {
+		await createStyle(page, root, '停止继续')
+		await expect(page.getByTestId('style-detail')).toBeVisible()
+
+		// 等样本步进入 running：running 态只经 styleLibrary.progress 事件
+		// 浮到 DOM（store 读侧把 running 回落 pending，IPC 快照永无 running），
+		// 所以必须断 DOM 的 data-state。150ms/行下样本步 10 张图撑开数秒窗口。
+		await expect(step(page, 'samples')).toHaveAttribute(
+			'data-state',
+			'running',
+			{ timeout: 90_000 },
+		)
+		await expect(step(page, 'classify')).toHaveAttribute('data-state', 'done')
+		await expect(step(page, 'describe')).toHaveAttribute('data-state', 'done')
+
+		// 停止：中断的样本步落回 pending（不是 failed），试画仍 pending。
+		// 「停止」在页头 ⋯ 菜单里（菜单项只在展开后渲染），先开菜单再点。
+		await page
+			.getByRole('button', { name: /更多操作|more actions/i })
+			.first()
+			.click()
+		await page.getByTestId('style-stop').click()
+		await expect(step(page, 'samples')).toHaveAttribute(
+			'data-state',
+			'pending',
+			{ timeout: 10_000 },
+		)
+		await expect(step(page, 'samples')).not.toHaveAttribute(
+			'data-state',
+			'failed',
+		)
+		await expect(step(page, 'trial')).toHaveAttribute('data-state', 'pending')
+		// 停止后出现「继续分析」。
+		const continueButton = page.getByTestId('style-continue')
+		await expect(continueButton).toBeVisible()
+
+		// 继续：只补没完成的步骤——样本与试画跑完，分类/描述不重新进
+		// running（它们从 pending/done 直接保持 done，事件流不再发 running）。
+		// 断言方式：点击继续后分类/描述步自始至终保持 done，样本/试画最终 done。
+		await continueButton.click()
+		// 样本步重新进入 running（继续确实在补跑），随后四步全部 done。
+		await expect(step(page, 'samples')).toHaveAttribute(
+			'data-state',
+			'running',
+			{ timeout: 30_000 },
+		)
+		// 在整个补跑过程中，分类/描述从未离开 done——
+		// 这里的断言点在样本 running 期间，最有力地捕捉「重跑前两步」的回归。
+		await expect(step(page, 'classify')).toHaveAttribute('data-state', 'done')
+		await expect(step(page, 'describe')).toHaveAttribute('data-state', 'done')
+		await expectAllStepsDone(page)
+	} finally {
+		await app.close().catch(() => {})
+		await rm(root, { recursive: true, force: true })
+	}
+})

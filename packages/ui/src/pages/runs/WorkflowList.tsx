@@ -6,12 +6,13 @@ import {
 	Image as ImageIcon,
 	Sparkles,
 } from 'lucide-react'
+import { memo, useCallback } from 'react'
 import {
 	Button,
 	CompactSelect,
 	EmptyState,
 	ErrorNotice,
-	LoadingState,
+	Skeleton,
 } from '../../components'
 import { i18n, msg, scoped } from '../../i18n'
 import styles from './Runs.module.css'
@@ -38,20 +39,26 @@ export const kindFilterName = {
 /**
  * 执行行：与制作页章节行同一形态——类型图标 + 标题 + muted 内联元信息
  * （相对时间 · 用时）+ 右侧状态 Chip，整行是进视图 B 的按钮。
+ * memo 行：列表刷新时未变的行（同一份 workflow 记录 + 同一个 title）
+ * 不重渲染；onSelect 是行内 useCallback 键住的稳定闭包。
  */
-function WorkflowRow({
+const WorkflowRow = memo(function WorkflowRow({
 	workflow,
 	title,
-	onSelect,
+	onSelectKey,
 }: {
 	workflow: WorkflowSummary
 	title: string
-	onSelect(): void
+	onSelectKey(workflowKey: string): void
 }) {
+	const handleSelect = useCallback(
+		() => onSelectKey(workflow.workflowKey),
+		[onSelectKey, workflow.workflowKey],
+	)
 	const Icon = kindIcon[workflow.kind]
 	const duration = formatDurationMs(workflow.activeMs)
 	return (
-		<button type="button" className={styles.runRow} onClick={onSelect}>
+		<button type="button" className={styles.runRow} onClick={handleSelect}>
 			<span className={styles.kindIcon}>
 				<Icon aria-hidden="true" size={16} strokeWidth={1.8} />
 			</span>
@@ -73,7 +80,7 @@ function WorkflowRow({
 			/>
 		</button>
 	)
-}
+})
 
 /** 日期分组：今天 / 昨天 / 本地化的绝对日期。 */
 function dayLabel(at: number, now: number): string {
@@ -103,6 +110,39 @@ export function groupByDay(workflows: readonly WorkflowSummary[]): Group[] {
 	return groups
 }
 
+/** 首读骨架：筛选行 + 一张分节卡内 4 条 52px 行，与数据到达后的布局同形。 */
+export function WorkflowListSkeleton() {
+	return (
+		<div className={styles.flow} aria-busy="true">
+			<div className={styles.filterBar}>
+				<Skeleton width={112} height={32} radius="var(--radius-md)" />
+				<Skeleton width={112} height={32} radius="var(--radius-md)" />
+			</div>
+			<section>
+				<h2 className={`label-caps label-caps-zh ${styles.sectionLabel}`}>
+					<Skeleton width={48} height={12} />
+				</h2>
+				<div className={styles.panel}>
+					<ul className={styles.rows}>
+						{[0, 1, 2, 3].map((index) => (
+							<li key={index}>
+								<div className={styles.skeletonRow}>
+									<Skeleton width={16} height={16} radius="var(--radius-sm)" />
+									<span className={styles.skeletonRowLabel}>
+										<Skeleton width="42%" height={14} />
+										<Skeleton width="30%" height={12} />
+									</span>
+									<Skeleton width={56} height={22} radius="var(--radius-md)" />
+								</div>
+							</li>
+						))}
+					</ul>
+				</div>
+			</section>
+		</div>
+	)
+}
+
 /**
  * 视图 A 主体：筛选工具行 + 按天分组的执行卡（一组一张卡，行同章节行）。
  * 首读未完成时不闪空态。
@@ -126,8 +166,7 @@ export function WorkflowListView({
 }) {
 	const { workflows, cursor, loaded, failure, loadingMore, loadMore } = state
 
-	if (!loaded && workflows.length === 0)
-		return <LoadingState text={t('正在读取运行记录…')} />
+	if (!loaded && workflows.length === 0) return <WorkflowListSkeleton />
 	if (failure && workflows.length === 0)
 		return (
 			<ErrorNotice
@@ -184,7 +223,7 @@ export function WorkflowListView({
 										<WorkflowRow
 											workflow={workflow}
 											title={titleFor(workflow)}
-											onSelect={() => onSelect(workflow.workflowKey)}
+											onSelectKey={onSelect}
 										/>
 									</li>
 								))}

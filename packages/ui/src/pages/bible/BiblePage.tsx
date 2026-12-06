@@ -15,7 +15,6 @@ export function BiblePage() {
 	const { id: workId } = useParams()
 	const [params, setParams] = useSearchParams()
 	const requested = params.get('volume')
-	const [attempt, setAttempt] = useState(0)
 	// 归属卷解析结果：undefined 还在读，null 表示书库不可达或查不到，
 	// 此时退回 v0001 让页面自身的错误呈现接管而不是停在空白屏。
 	const [home, setHome] = useState<string | null | undefined>()
@@ -56,11 +55,10 @@ export function BiblePage() {
 	}
 	return (
 		<BibleProjection
-			key={`${workId}/${volumeId}/${attempt}`}
+			key={`${workId}/${volumeId}`}
 			workId={workId}
 			volumeId={volumeId}
 			changeVolume={(volume) => setParams({ volume })}
-			refresh={() => setAttempt((value) => value + 1)}
 		/>
 	)
 }
@@ -69,12 +67,10 @@ function BibleProjection({
 	workId,
 	volumeId,
 	changeVolume,
-	refresh,
 }: {
 	workId: string | undefined
 	volumeId: string
 	changeVolume(volume: string): void
-	refresh(): void
 }) {
 	const projection = useBibleProjection({ workId, volumeId })
 	return (
@@ -82,9 +78,6 @@ function BibleProjection({
 			projection={projection}
 			volumeId={volumeId}
 			changeVolume={changeVolume}
-			refresh={refresh}
 		/>
 	)
 }
-
-export { approvalNotice } from './approval-notice'

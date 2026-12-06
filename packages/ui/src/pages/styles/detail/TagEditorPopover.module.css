@@ -1,0 +1,23 @@
+/* 标签编辑弹层：与 Dropdown 同一视觉（glass-panel + veil 底 + 圆角浮层）；
+   外层 fixed 定位壳与内层 fade 入场分离（DESIGN.md 动效规则）。 */
+.panel {
+	position: fixed;
+	z-index: 150;
+	width: 300px;
+	padding: var(--space-4);
+	border-radius: var(--radius-lg);
+	background: var(--veil-95);
+}
+
+.panel[data-state="enter"] {
+	animation: fade-up var(--dur-fast) var(--ease-out) forwards;
+}
+
+.panel[data-state="exit"] {
+	animation: fade-down-out 130ms var(--ease-out) forwards;
+}
+
+.form {
+	display: grid;
+	gap: var(--space-4);
+}

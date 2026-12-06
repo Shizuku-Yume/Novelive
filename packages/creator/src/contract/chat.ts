@@ -25,7 +25,7 @@ import {
 	rewriteRequestSchema,
 	sceneTarget,
 	workTarget,
-} from './editor'
+} from './shared'
 
 const id = str({ minLength: 1 })
 const sessionTarget = { ...workTarget, sessionId: id }

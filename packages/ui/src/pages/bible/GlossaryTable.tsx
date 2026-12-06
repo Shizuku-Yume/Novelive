@@ -1,26 +1,55 @@
 import { Languages } from 'lucide-react'
-import { useId, useState } from 'react'
-import { Card, Chip, EmptyState } from '../../components'
+import { memo, useId, useState } from 'react'
+import { Card, EmptyState } from '../../components'
 import { scoped } from '../../i18n'
-import styles from './BiblePage.module.css'
+import type { ConflictRenderProps } from './BibleProjectionView'
 import type { BibleGlossary } from './bibleHelpers'
-import { EditableText } from './EditableText'
+import { ConflictCompare } from './ConflictCompare'
+import { type EditableSaveResult, EditableText } from './EditableText'
 import { AskAgentButton } from './EntryChips'
+import styles from './GlossaryTable.module.css'
 import { OccurrenceExpandedRow, OccurrenceToggle } from './occurrences'
 
 const t = scoped('bible')
+/** 条目内联冲突块：挂在卡片/行内部，渲染该条目的全部冲突对比 */
+function EntryConflicts({
+	conflict,
+	compact,
+}: {
+	conflict: ConflictRenderProps | undefined
+	compact?: boolean
+}) {
+	if (!conflict) return null
+	return (
+		<>
+			{conflict.conflicts.map((item) => (
+				<ConflictCompare
+					key={item.key}
+					item={item}
+					pending={conflict.pendingIds.has(item.proposalId)}
+					focused={conflict.conflictFocusKey === item.key}
+					onAdopt={conflict.onAdopt}
+					onKeepOriginal={conflict.onKeepOriginal}
+					compact={compact}
+				/>
+			))}
+		</>
+	)
+}
 
 /**
  * 单条术语的两行：主行放字段与「原文出处」开关，
  * 展开的引文列表整行铺开，不影响主行行高。
  */
-function GlossaryEntryRows({
+const GlossaryEntryRows = memo(function GlossaryEntryRows({
 	entry,
 	focused,
 	chapterOrder,
 	colSpan,
 	onAskAgent,
 	onPatch,
+	onReload,
+	conflict,
 }: {
 	entry: BibleGlossary
 	focused?: boolean
@@ -30,7 +59,9 @@ function GlossaryEntryRows({
 	onPatch?: (
 		entryId: string,
 		changes: Record<string, string>,
-	) => Promise<boolean>
+	) => Promise<EditableSaveResult>
+	onReload?: () => unknown
+	conflict?: ConflictRenderProps
 }) {
 	const [open, setOpen] = useState(false)
 	const contentId = useId()
@@ -44,7 +75,9 @@ function GlossaryEntryRows({
 				<td>{entry.original}</td>
 				<th scope="row">
 					{entry.written}
-					{entry.status !== 'confirmed' && <Chip active>{t('候选')}</Chip>}
+					{entry.status !== 'confirmed' && (
+						<span className={styles.unreviewed}>{t('未核对')}</span>
+					)}
 				</th>
 				<td>
 					{onPatch ? (
@@ -53,15 +86,15 @@ function GlossaryEntryRows({
 							entryId={entry.id}
 							field="pronunciation"
 							multiline={false}
+							label={t('注音')}
 							onSave={onPatch}
+							onReload={onReload}
 						/>
 					) : (
 						entry.pronunciation || '—'
 					)}
 				</td>
-				<td>
-					<Chip>{entry.category}</Chip>
-				</td>
+				<td>{entry.category}</td>
 				<td>
 					{onPatch ? (
 						<EditableText
@@ -69,14 +102,16 @@ function GlossaryEntryRows({
 							entryId={entry.id}
 							field="note"
 							multiline={false}
+							label={t('备注')}
 							onSave={onPatch}
+							onReload={onReload}
 						/>
 					) : (
 						entry.note || '—'
 					)}
 				</td>
 				<td>
-					<div className={styles.glossarySourceCell}>
+					<div className={styles.sourceCell}>
 						<OccurrenceToggle
 							entry={entry}
 							open={open}
@@ -84,7 +119,7 @@ function GlossaryEntryRows({
 							onToggle={() => setOpen((value) => !value)}
 						/>
 						{onAskAgent && (
-							<span className={`row-actions ${styles.rowAskBtn}`}>
+							<span className={`row-actions ${styles.rowActions}`}>
 								<AskAgentButton onAskAgent={onAskAgent} entryId={entry.id} />
 							</span>
 						)}
@@ -98,16 +133,25 @@ function GlossaryEntryRows({
 				chapterOrder={chapterOrder}
 				colSpan={colSpan}
 			/>
+			{conflict && conflict.conflicts.length > 0 && (
+				<tr>
+					<td colSpan={colSpan}>
+						<EntryConflicts conflict={conflict} compact />
+					</td>
+				</tr>
+			)}
 		</tbody>
 	)
-}
+})
 
-export function GlossaryTable({
+export const GlossaryTable = memo(function GlossaryTable({
 	entries,
 	focused,
 	chapterOrder,
 	onAskAgent,
 	onPatch,
+	onReload,
+	conflictFor,
 }: {
 	entries: readonly BibleGlossary[]
 	focused?: string
@@ -116,7 +160,9 @@ export function GlossaryTable({
 	onPatch?: (
 		entryId: string,
 		changes: Record<string, string>,
-	) => Promise<boolean>
+	) => Promise<EditableSaveResult>
+	onReload?: () => unknown
+	conflictFor?: (entryId: string) => ConflictRenderProps | undefined
 }) {
 	if (!entries.length)
 		return (
@@ -130,20 +176,28 @@ export function GlossaryTable({
 		)
 	const colCount = 6
 	return (
-		<Card className={styles.glossaryCard}>
-			<p className={styles.glossaryNote}>
-				{t('角色名和地名只记在角色和地点条目里。')}
-			</p>
-			<div className={`nl-scroll-hidden ${styles.glossaryTableWrap}`}>
-				<table className={styles.glossaryTable}>
+		<Card className={styles.card}>
+			<p className={styles.note}>{t('角色名和地名只记在角色和地点条目里。')}</p>
+			<div className={styles.tableWrap}>
+				<table className={styles.table}>
 					<thead>
 						<tr>
-							<th scope="col">{t('原文写法')}</th>
-							<th scope="col">{t('作品写法')}</th>
-							<th scope="col">{t('注音')}</th>
-							<th scope="col">{t('类别')}</th>
+							<th scope="col" className={styles.colOriginal}>
+								{t('原文写法')}
+							</th>
+							<th scope="col" className={styles.colWritten}>
+								{t('作品写法')}
+							</th>
+							<th scope="col" className={styles.colPronunciation}>
+								{t('注音')}
+							</th>
+							<th scope="col" className={styles.colCategory}>
+								{t('类别')}
+							</th>
 							<th scope="col">{t('备注')}</th>
-							<th scope="col">{t('原文出处')}</th>
+							<th scope="col" className={styles.colSource}>
+								{t('原文出处')}
+							</th>
 						</tr>
 					</thead>
 					{entries.map((entry) => (
@@ -155,10 +209,12 @@ export function GlossaryTable({
 							colSpan={colCount}
 							onAskAgent={onAskAgent}
 							onPatch={onPatch}
+							onReload={onReload}
+							conflict={conflictFor?.(entry.id)}
 						/>
 					))}
 				</table>
 			</div>
 		</Card>
 	)
-}
+})

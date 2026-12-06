@@ -1,4 +1,10 @@
 export {
+	clearCachedQueries,
+	createQueryCache,
+	invalidateCachedQuery,
+	useCachedQuery,
+} from '../hooks/useCachedQuery'
+export {
 	Button,
 	type ButtonVariant,
 	buttonClasses,
@@ -53,9 +59,14 @@ export {
 	ModelPreflightNotice,
 	usePreflight,
 } from './ModelPreflightNotice'
-export { usePresence } from './Motion'
+export { useDelayedVisible, usePresence, useRetained } from './Motion'
 export { EmptyState, Page, PageAction } from './Page'
 export { OverlayScrollbar, ScrollArea } from './ScrollArea'
-export { ShareDialog } from './ShareDialog'
-export { Tabs, tabPanel } from './Tabs'
+export {
+	findActiveItem,
+	measureIndicatorTarget,
+	SLIDING_INDICATOR_DEFAULT_SELECTOR,
+	SlidingIndicator,
+	type SlidingIndicatorRect,
+} from './SlidingIndicator'
 export { type ToastFn, ToastProvider, useToast } from './Toast'

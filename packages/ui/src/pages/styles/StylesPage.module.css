@@ -1,0 +1,268 @@
+/* 画风库列表页与新建弹窗：紧凑横卡（左 2×2 拼贴 + 右信息），
+    tokens 取值，不写硬编码颜色。 */
+
+.list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.row {
+	position: relative;
+}
+
+.rowLink {
+	display: flex;
+	align-items: center;
+	gap: var(--space-4);
+	width: 100%;
+	min-height: 52px;
+	padding: var(--space-3);
+	border-radius: var(--radius-2xl);
+	color: inherit;
+	text-decoration: none;
+}
+
+/* 2×2 参考图拼贴：单格 34px、整体 72px 见方 */
+.collage {
+	display: grid;
+	width: 72px;
+	height: 72px;
+	flex-shrink: 0;
+	grid-template-columns: 1fr 1fr;
+	grid-template-rows: 1fr 1fr;
+	gap: 2px;
+	overflow: hidden;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-md);
+	background: var(--surface-sunken);
+}
+
+.collageCell {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+	background: var(--surface-sunken);
+	color: var(--color-outline);
+}
+
+/* 不足 4 张时拼贴格子合并：1 张占满、2 张左右分、3 张左侧整列加右侧上下 */
+.collage[data-count="1"] .collageCell {
+	grid-column: 1 / -1;
+	grid-row: 1 / -1;
+}
+
+.collage[data-count="2"] .collageCell {
+	grid-row: 1 / -1;
+}
+
+.collage[data-count="3"] .collageCell:first-child {
+	grid-row: 1 / -1;
+}
+
+.collageCell img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+/* 拼贴占位（空画风或图片未读出）：居中一枚安静图标 */
+.collageEmpty {
+	grid-column: 1 / -1;
+	grid-row: 1 / -1;
+}
+
+.rowBody {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	gap: var(--space-1);
+}
+
+.rowHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	/* 右上角留给 ⋯ 菜单，标题不会被它盖住 */
+	padding-right: var(--space-6);
+}
+
+.rowName {
+	overflow: hidden;
+	font-size: var(--text-16);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.rowMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1) var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.statusChip {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-5);
+	flex-shrink: 0;
+}
+
+.rowMenu {
+	position: absolute;
+	top: var(--space-3);
+	right: var(--space-3);
+	z-index: 1;
+}
+
+.menuButton {
+	display: flex;
+	width: 26px;
+	height: 26px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-full);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	cursor: pointer;
+	opacity: 0;
+	transition:
+		opacity var(--dur-exit) var(--ease-exit),
+		background-color var(--dur-press) var(--ease-enter);
+}
+
+.row:hover .menuButton,
+.row:focus-within .menuButton {
+	opacity: 1;
+}
+
+.menuButton:hover {
+	background: var(--white-90);
+	color: var(--color-on-surface);
+}
+
+/* ---- 新建画风弹窗 ---- */
+
+.createForm {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-4);
+}
+
+/* 多图拖放区：沿用导入向导虚线拖选区的写法（wizard.tsx DropZone 的视觉） */
+.drop {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	padding: var(--space-5) var(--space-4);
+	border: 1px dashed var(--hairline-strong);
+	border-radius: var(--radius-lg);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	font: inherit;
+	cursor: pointer;
+	transition:
+		border-color var(--dur-press) var(--ease-enter),
+		background-color var(--dur-press) var(--ease-enter);
+}
+
+.drop:hover {
+	background: var(--white-50);
+}
+
+.dropActive {
+	border-color: var(--color-primary);
+	background: var(--white-90);
+	color: var(--color-on-surface);
+}
+
+.drop strong {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 600;
+}
+
+.drop span {
+	font-size: var(--text-12);
+}
+
+/* 已选图片缩略图：悬停/聚焦浮出移除按钮（DESIGN.md 贴图缩略图约定） */
+.thumbs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.thumb {
+	position: relative;
+	width: 64px;
+	height: 64px;
+	overflow: hidden;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-md);
+	background: var(--surface-sunken);
+}
+
+.thumb img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.thumbRemove {
+	position: absolute;
+	top: var(--space-px-3);
+	right: var(--space-px-3);
+	display: flex;
+	width: 18px;
+	height: 18px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-full);
+	background: var(--white-90);
+	box-shadow: var(--shadow-chip);
+	color: var(--color-on-surface);
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity var(--dur-exit) var(--ease-exit);
+}
+
+.thumb:hover .thumbRemove,
+.thumb:focus-within .thumbRemove {
+	opacity: 1;
+}
+
+/* 费用说明放在弹窗页脚、主操作左侧；margin-right:auto 顶住右对齐按钮组 */
+.footerCost {
+	align-self: center;
+	margin-right: auto;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+/* 弹窗内文本框禁用原生拖角：固定 560px 弹窗不允许手动拉伸破坏版面 */
+.createForm textarea {
+	resize: none;
+}
+
+.createError {
+	margin: 0;
+}

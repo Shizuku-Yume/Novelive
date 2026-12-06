@@ -1,0 +1,409 @@
+/* 画风详情页：四步 Stepper、参考图分组、样本确认、试画对比。
+   全部取 tokens；图片是主角，控件放次要位置。 */
+
+.content {
+	display: grid;
+	gap: var(--space-7);
+	font-family: var(--font-body);
+}
+
+/* ---- 页头状态行 ---- */
+.titleRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.version {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+}
+
+/* ---- 四步 Stepper ---- */
+.stepper {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.stepperItem {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.step {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-px-7) var(--space-px-14);
+	border: 1px solid var(--white-60);
+	border-radius: var(--radius-md);
+	transition:
+		border-color var(--dur-base) var(--ease-out),
+		background var(--dur-base) var(--ease-out),
+		color var(--dur-base) var(--ease-out);
+}
+
+.stepCurrent {
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+.stepPassed {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.stepFuture {
+	background: var(--white-50);
+	color: var(--color-on-surface-variant);
+}
+
+.stepFailed {
+	border-color: var(--color-error);
+	background: var(--white-50);
+	color: var(--color-error);
+}
+
+.stepIndex {
+	font-size: var(--text-12);
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+
+.connector {
+	width: 24px;
+	height: 1px;
+	background: var(--color-outline-variant);
+	transition: background var(--dur-base) var(--ease-out);
+}
+
+.connectorPassed {
+	background: var(--color-primary);
+}
+
+/* 当前步的颗粒进度：进度条 + 真实计数（样本 3/8） */
+.stepProgress {
+	display: grid;
+	gap: var(--space-2);
+	max-width: 420px;
+	margin-top: var(--space-3);
+}
+
+.stepProgressMeta {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.stepProgressCount {
+	font-variant-numeric: tabular-nums;
+}
+
+.stepError {
+	max-width: 640px;
+	margin-top: var(--space-3);
+}
+
+/* ---- 区块骨架 ---- */
+.section {
+	display: grid;
+	gap: var(--space-4);
+}
+
+.sectionHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+/* ---- 参考图分组网格 ---- */
+.refGroups {
+	display: grid;
+	gap: var(--space-5);
+}
+
+.refGrid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+	gap: var(--space-3);
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.refCard {
+	position: relative;
+	display: grid;
+	gap: var(--space-2);
+}
+
+.refImageShell {
+	position: relative;
+	display: grid;
+	place-items: center;
+	aspect-ratio: 3 / 4;
+	overflow: hidden;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-md);
+	background: var(--surface-sunken);
+}
+
+.refImage {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+/* 行内操作平时隐藏，悬停/键盘聚焦出现（DESIGN.md 行内操作规则） */
+.refActions {
+	position: absolute;
+	top: var(--space-2);
+	right: var(--space-2);
+	display: flex;
+	gap: var(--space-1);
+	opacity: 0;
+	transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.refCard:hover .refActions,
+.refCard:focus-within .refActions {
+	opacity: 1;
+}
+
+.refActionButton {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-md);
+	background: var(--surface-overlay);
+	color: var(--color-on-surface-variant);
+	cursor: pointer;
+}
+
+.refActionButton:hover {
+	color: var(--color-on-surface);
+	background: var(--white-90);
+}
+
+.refTags {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.refTagButton {
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+}
+
+/* 修正分类的弹层内容：四组字段各占一行 */
+.refEdit {
+	display: grid;
+	gap: var(--space-4);
+	min-width: 260px;
+	padding: var(--space-2) 0;
+}
+
+/* ---- 上传入口 ---- */
+.uploadRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.dropHint {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+/* ---- 画风描述 ---- */
+.descriptionGrid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-4);
+}
+
+/* 详情页内的描述文本框禁用原生拖角：手动拉伸会破坏固定网格版面 */
+.section textarea {
+	resize: none;
+}
+
+@media (max-width: 720px) {
+	.descriptionGrid {
+		grid-template-columns: 1fr;
+	}
+}
+
+.descriptionItem {
+	display: grid;
+	gap: var(--space-1);
+}
+
+/* ---- 样本确认 ---- */
+.sampleGrid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+	gap: var(--space-3);
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.sampleCard {
+	position: relative;
+	display: grid;
+	gap: var(--space-2);
+}
+
+.sampleImageShell {
+	position: relative;
+	display: grid;
+	place-items: center;
+	aspect-ratio: 3 / 4;
+	overflow: hidden;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-md);
+	background: var(--surface-sunken);
+	cursor: pointer;
+	transition:
+		border-color var(--dur-base) var(--ease-out),
+		opacity var(--dur-base) var(--ease-out);
+}
+
+.sampleImageShell[data-discarded="true"] {
+	opacity: 0.45;
+}
+
+.sampleImageShell[data-kept="true"] {
+	border-color: var(--color-primary);
+}
+
+.sampleImage {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+.sampleToggle {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-1);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.sampleFooter {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.sampleSummary {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+}
+
+/* ---- 参考资产模式 ---- */
+.modeRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+/* ---- 试画对比 ---- */
+.trialRows {
+	display: grid;
+	gap: var(--space-5);
+}
+
+.trialRow {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.trialPair {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: var(--space-4);
+}
+
+@media (max-width: 720px) {
+	.trialPair {
+		grid-template-columns: 1fr;
+	}
+}
+
+.trialCell {
+	display: grid;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.trialCaption {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.trialStage {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 320px;
+	gap: var(--space-2);
+	overflow: hidden;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-lg);
+	background: var(--surface-sunken);
+}
+
+.trialStage img {
+	max-width: 100%;
+	height: 320px;
+	object-fit: contain;
+}
+
+.trialEmpty {
+	display: grid;
+	place-items: center;
+	height: 320px;
+	color: var(--color-outline);
+	font-size: var(--text-13);
+}
+
+.trialActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+/* ---- 骨架 ---- */
+.skeletonBlock {
+	display: grid;
+	gap: var(--space-4);
+}
+
+/* ---- 空态回列表 ---- */
+.backRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}

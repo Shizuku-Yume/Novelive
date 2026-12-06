@@ -3,9 +3,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createConfigStore } from '../../../../packages/creator/src/config'
-import { importFileProject } from '../../../../packages/creator/src/import/wizard'
+import {
+	importFileProject,
+	type WizardReport,
+} from '../../../../packages/creator/src/import/wizard'
+import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
+import { projectFiles } from '../../../../packages/format/src/model'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -66,12 +71,34 @@ function kernelStage(
 	if (tools.includes('submit_screening')) {
 		// The journey book imports exactly two illustrations: the character
 		// design (archive path ends with character.png) and a decorative
-		// image. The verdict keys the confirm-visual EPUB candidate lane.
+		// image. The verdict keys the workbench EPUB costume-candidate lane.
 		const character = text.includes('character.png')
 		return kernelSse('submit_screening', {
 			label: character ? 'character' : 'irrelevant',
 			...(character ? { characterId: 'new-character-ada' } : {}),
 			reason: 'Synthetic journey screening verdict.',
+		})
+	}
+
+	if (tools.includes('submit_crops')) {
+		// 插图人物裁切（task 03/06）：准备对每张入选插图跑一次框选——人设图
+		// 是 document-order 的第一张（character.png → illustration-1，见
+		// tests/fixtures/source/polish-journey.ts），框出 Ada 的全身与脸部；
+		// 装饰图没有可识别角色。裁出的人物参考是造型候选 costume-epub 编辑
+		// 的身份参考来源。
+		const isDesign = text.includes('Illustration: illustration-1')
+		return kernelSse('submit_crops', {
+			colorMode: 'color',
+			characters: isDesign
+				? [
+						{
+							characterId: 'new-character-ada',
+							body: { ymin: 100, xmin: 250, ymax: 933, xmax: 800 },
+							face: { ymin: 117, xmin: 325, ymax: 350, xmax: 675 },
+							confidence: 0.9,
+						},
+					]
+				: [],
 		})
 	}
 
@@ -320,17 +347,36 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 	}
 }
 
+// Crash determinism: leg one's crash shape must be byte-identical across
+// author runs — «units in flight, nothing committed». The synthetic
+// responder answers in microseconds, so a wall-clock kill let a
+// machine-dependent number of units COMMIT before the process moved on
+// (the relaunch then re-issued a different request stream: chapter digests
+// and the costume batch keyed on whatever had or had not landed — the
+// cassette drifted run to run). Leg one therefore drives every request
+// through `gated`, which holds each one in flight forever: zero units
+// commit in leg one, always, and the relaunch's stream is a pure function
+// of the fixture. The first leg is never closed — the process-crash shape
+// the journey replays — so nothing ever releases the held requests; the
+// abort listener is the escape hatch if that ever changes.
+const gated: typeof globalThis.fetch = async (input, init) => {
+	const signal = new Request(input, init).signal
+	const { promise, resolve } = Promise.withResolvers<void>()
+	if (signal.aborted) resolve()
+	else signal.addEventListener('abort', () => resolve(), { once: true })
+	await promise
+	throw new DOMException('The operation was aborted.', 'AbortError')
+}
+
 const root = await mkdtemp(join(homedir(), '.polish-journey-author-'))
 try {
 	await rm(join(directory, 'cassette.jsonl'), { force: true })
 	const config = createConfigStore(root, createTestCipher(), true)
-	await config.update({
-		...configuration,
-		models: {
-			...configuration.models,
-			image: { ...configuration.models.image, concurrency: 3 },
-		},
-	})
+	// 图像并发必须保持 fixture 的 concurrency: 1（缺省，勿覆写）：并发 3
+	// 时图片完成与图像位规划/审核车道按机器时序交错，规划输入嵌入的
+	// 素材注册表状态随完成顺序漂移——盒带行数在 44-48 间抖动，严格回放
+	// 无键可寻。串行绘制下请求流是纯函数：三次录制逐字节一致（40 行）。
+	await config.update(configuration)
 	const sourcePath = join(root, 'journey.epub')
 	await writeFile(sourcePath, await journeyEpub())
 
@@ -346,14 +392,38 @@ try {
 	if (imported.status !== 'ready')
 		throw new Error('EPUB fixture did not import')
 	const { workId, projectDir } = imported
+	// 视觉设定工作台（task 06 新流程）：确认点 1 已废止，创作者在工作台
+	// 定稿——autoFinalize 保持缺省（关）。这是盒带确定性的根基：开
+	// autoFinalize 时准备在 firstChapterReady 一刻直接开工，章节出图与
+	// 工作台的重画/恢复并发交错，画面数量随机器时序漂移（盒带 5 次录制
+	// 47-61 行不等）；关时准备停在草稿卡，作者按旅程的确切顺序串行驱动
+	// ——定稿画风 → 等首批 → 在这张基础上改 → 定稿角色 → 恢复方案 2——
+	// 开工只发生在角色定稿一刻，出图步远在写/审之后，恢复指针早已落定。
+	// 这也正是旅程本身的时间线：创作者在开始制作之前完成全部视觉交互。
+	// 视觉想法的插图勾选（向导步骤）是创作者在真实流程里的选择：无头导入
+	// 写 selectedIllustrations: []，准备的裁切与画风来源判定都只认入选
+	// 插图——按向导的真实行为把两张插图都选上（人设图经裁切进造型候选，
+	// 彩色图进画风参考判定）。
+	{
+		using project = await Project.open(projectDir)
+		const reportFile = projectFiles.importReport
+		const report = (await project.read(reportFile)) as WizardReport
+		await project.write(reportFile, {
+			...report,
+			selectedIllustrations: (report.illustrations ?? []).map(({ id }) => id),
+		} as WizardReport)
+	}
 
 	// Leg one: explicit preparation start; the service is closed right after
 	// the run is underway — the exact crash-shape the relaunch recovers as
 	// stopped/crashed without re-burning a single unit.
+	// 第一段走 gated 请求面：准备的首个单元一旦派出就被掐在「在途」——
+	// 进程崩溃的形状（服务不 close，作者脚本直接弃置，与真实崩溃一致），
+	// 但不会有任何响应落地，崩溃点由此逐字节确定（见 gated 的注释）。
 	const firstLeg = createProduction(
 		root,
 		config,
-		{ fetch },
+		{ fetch: gated },
 		() => {},
 		() => {},
 	)
@@ -362,16 +432,9 @@ try {
 	// start() itself answers at the underway boundary (D2): the first model
 	// unit has genuinely been dispatched once it resolves.
 	await firstSession.start()
-	// Kill the service the instant the run is underway: the exact crash
-	// shape D1 specifies — units in flight, nothing committed past the
-	// journal. A longer settle raced the queue into a double-start (the
-	// candidate batch had already finished its first files when close
-	// landed, and the restart's rebuild then collided with the pre-warmed
-	// session's queue rows), which is not the shape the maintainer hit.
-	await delay(150)
 
 	// Leg two: the relaunched service continues the crashed preparation to
-	// the visual gate, through the gate into chapter one (which parks the
+	// the workbench, through it into chapter one (which parks the
 	// work at confirm-first), then onward through chapter two — the exact
 	// sequence the e2e journey replays across its own app restart.
 	const secondLeg = createProduction(
@@ -389,23 +452,30 @@ try {
 		// nor the pre-warm may re-burn a unit; the explicit continue is the
 		// creator's start action. The maintainer clicks 继续准备 right after
 		// the restart, so the cassette drives continue() here exactly the way
-		// the e2e journey does, then polls the relaunched preparation to the
-		// visual gate. The request stream is identical either way.
+		// the e2e journey does, then polls the relaunched preparation to
+		// completion. The request stream is identical either way.
 		await session.continue()
 		// Poll the snapshot instead of the queue idle: preparation is
-		// service-level background work, not a queue task.
+		// service-level background work, not a queue task. 视觉设定工作台
+		// （task 06 新流程）：确认点 1 已废止——autoFinalize 开在准备里自动
+		// 定稿全部卡并直接开工；准备落定后由工作台命令补上旅程的交互：
+		// 「在这张基础上改」重画一组造型候选（对应旧 confirm 页的重出这张，
+		// 保留该批次的盒带覆盖）、恢复第一版的 方案 2（e2e 在候选多于一张
+		// 时的选择）。相位经 producing 落到 confirm-first，不停在
+		// confirm-visual。
 		const deadline = Date.now() + 420_000
 		for (;;) {
 			const snapshot = session.snapshot()
-			if (
-				snapshot.phase === 'confirm-visual' &&
-				snapshot.preparation?.status === 'done'
-			)
-				break
 			if (snapshot.preparation?.status === 'failed')
 				throw new Error(
 					`Preparation failed while authoring: ${JSON.stringify(snapshot.preparation.error)}`,
 				)
+			if (
+				snapshot.preparation?.status === 'done' &&
+				snapshot.visual &&
+				!snapshot.visual.groups.some((group) => group.drawing)
+			)
+				break
 			if (Date.now() > deadline)
 				throw new Error(
 					`Preparation did not finish while authoring: ${JSON.stringify(snapshot.preparation)}`,
@@ -413,51 +483,103 @@ try {
 
 			await delay(200)
 		}
-		// The pool assembles in the session just before the gate phase is
-		// observable; give the snapshot a beat to carry it.
+		// The pool assembles in the session just before preparation settles;
+		// give the snapshot a beat to carry it.
 		let visual = session.snapshot().visual
 		for (let waited = 0; !visual && waited < 10_000; waited += 200) {
 			await delay(200)
 			visual = session.snapshot().visual
 		}
-		assert.ok(visual, 'Expected the confirm-visual pool')
-		assert.equal(visual.characters.length, 1)
-		// The EPUB screening must have classified the character design into
-		// the imported-illustration lane; the spec asserts this surfaces.
-		assert.ok(
-			visual.importedIllustrations?.candidates.length,
-			'Expected imported EPUB illustrations in the visual pool',
+		assert.ok(visual, 'Expected the visual workbench')
+		const characterCards = visual.cards.filter(
+			(card) => card.kind === 'character',
 		)
-		// The journey regenerates exactly one main-visual candidate through
-		// the confirm page's 重出这张 before confirming: record that repaint
-		// here so the cassette covers the regeneration batch verbatim — the
-		// requests key like the originals only when nothing about the drawing
-		// changed, and any drift must surface here, not mid-e2e.
-		await session.regenerateCandidates({
-			candidateId: visual.mainVisuals[0].id,
-		})
-		// The command itself awaits the repaint batch settling; no poll needed.
-		visual = session.snapshot().visual
-		assert.ok(visual, 'Expected the pool after regeneration')
-		// Mirror the journey's exact picks: the spec checks the SECOND costume
-		// radio when the group carries more than one candidate (the generated
-		// 方案 2 over the EPUB 参考方案), and the chapter-production art inputs
-		// key on the selected costume visual — a different pick here records a
-		// cassette strict replay cannot answer mid-production.
-		const costumeCandidates = visual.characters[0].candidates
-		const pickedCostume =
-			costumeCandidates.length > 1 ? costumeCandidates[1] : costumeCandidates[0]
-		await session.confirm({
+		assert.equal(characterCards.length, 1)
+		// The EPUB screening must have classified the character design into
+		// the costume candidate lane: the first batch's first candidate is
+		// the costume-epub edit (source 'epub'); the spec asserts this
+		// surfaces.
+		const costumeGroup = () => {
+			const current = session.snapshot().visual
+			return current?.groups.find(
+				(group) => group.cardId === characterCards[0].cardId,
+			)
+		}
+		// autoFinalize 开时画风卡与角色卡都已在准备里定稿——finalizeCard
+		// 幂等短路；守卫留着是为了设置回退（手动流）时作者直接失败得明白，
+		// 而不是挂在下面的候选等待里。
+		if (!visual.gates.styleFinal)
+			await session.finalizeCard({ workId, cardId: 'style' })
+		// 首批候选在准备里画完（autoFinalize）；等批次落定再进重画。
+		for (let waited = 0; waited < 300_000; waited += 300) {
+			const group = costumeGroup()
+			if (group?.versions.length && !group.drawing) break
+			if (waited >= 300_000 - 300)
+				throw new Error('Costume candidates never landed in the workbench')
+			await delay(300)
+		}
+		const batch = costumeGroup()
+		assert.ok(batch?.versions.length, 'Expected the costume candidate batch')
+		assert.equal(
+			batch.versions[0].candidates[0]?.source,
+			'epub',
+			'Expected the EPUB-derived candidate first in the batch',
+		)
+		// The journey repaints one batch of candidates through the workbench's
+		// 在这张基础上改 before finalizing: record that repaint here so the
+		// cassette covers the redraw batch verbatim — the requests key like
+		// the originals only when nothing about the drawing changed, and any
+		// drift must surface here, not mid-e2e. redrawCandidates returns at
+		// once with the batch drawing in the background; poll the new version
+		// settling.
+		const baseVersion = batch.versions[batch.versions.length - 1].version
+		await session.redrawCandidates({
 			workId,
-			mainVisualId: visual.mainVisuals[0].id,
-			characters: [
-				{
-					characterId: visual.characters[0].characterId,
-					costumeId: visual.characters[0].costumeId,
-					candidateId: pickedCostume.id,
-				},
-			],
-			supplementalIds: [],
+			cardId: characterCards[0].cardId,
+			costumeId: batch.costumeId,
+			baseVersion,
+			baseCandidateIndex: 1,
+			note: '在这张基础上改：保留构图，微调光影。',
+			count: 2,
+		})
+		for (let waited = 0; waited < 300_000; waited += 300) {
+			const group = costumeGroup()
+			if (
+				group &&
+				group.versions.length > batch.versions.length &&
+				!group.drawing
+			)
+				break
+			if (waited >= 300_000 - 300)
+				throw new Error('Redraw candidates never landed in the workbench')
+			await delay(300)
+		}
+		visual = session.snapshot().visual
+		assert.ok(visual, 'Expected the workbench after the redraw')
+		// Mirror the journey's exact picks: the spec checks the SECOND costume
+		// candidate when the batch carries more than one (the generated 方案 2
+		// over the EPUB 参考方案), and the chapter-production art inputs key
+		// on the installed costume visual — a different pick here records a
+		// cassette strict replay cannot answer mid-production. The character
+		// card is already final (autoFinalize, installed first-batch candidate
+		// 1); restoreVersion re-installs the picked first-batch candidate and
+		// moves the current pointer. The finalize loop is an idempotent guard
+		// for the manual-flow fallback; the restore must land before chapter
+		// one's draw step reads the installed file (the write/review steps run
+		// long before it).
+		for (const card of characterCards)
+			await session.finalizeCard({ workId, cardId: card.cardId })
+		const firstVersion = costumeGroup()?.versions[0]
+		if (!firstVersion) throw new Error('Expected the first costume batch')
+		const pickedIndex = firstVersion.candidates.length > 1 ? 2 : 1
+		const costumeId = costumeGroup()?.costumeId
+		if (!costumeId) throw new Error('Expected the costume group')
+		await session.restoreVersion({
+			workId,
+			cardId: characterCards[0].cardId,
+			costumeId,
+			version: firstVersion.version,
+			candidateIndex: pickedIndex,
 		})
 		// Chapter one publishes and parks the work at confirm-first; poll with
 		// diagnostics so a cassette miss surfaces with the actual state.

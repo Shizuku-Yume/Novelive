@@ -256,7 +256,7 @@ function statusLine({
 				}
 	if (state?.kind === 'confirm-visual')
 		return {
-			text: t('等你确认角色设定'),
+			text: t('视觉设定等你定稿'),
 			icon: Palette,
 			tone: 'attention' as const,
 		}
@@ -516,7 +516,7 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 				<>
 					{work.reviewPending && <Chip active>{t('导入尚未核对')}</Chip>}
 					{state?.kind === 'confirm-visual' ? (
-						<Chip active>{t('确认点 1')}</Chip>
+						<Chip active>{t('视觉设定')}</Chip>
 					) : state?.kind === 'confirm-first' ? (
 						<Chip active>{t('确认点 2')}</Chip>
 					) : undefined}

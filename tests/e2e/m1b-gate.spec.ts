@@ -120,35 +120,56 @@ test('M1b make and play publishes through both confirmation points in real Elect
 				original,
 			)
 			await page.getByRole('button', { name: '跳过核对' }).click()
+			// 自动定稿（task 06）：盒带按自动定稿录制——准备阶段画完候选即
+			// 自动定稿画风与角色卡，firstChapterReady 成立时第一章自动开工；
+			// 请求流与录制一致，创作者到工作台看到的是已定稿的卡。
+			await page.getByRole('switch', { name: '自动定稿' }).click()
 			await page.getByRole('button', { name: '开始制作' }).click()
-			await page
-				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 60_000 })
-			await expect(
-				page.getByRole('heading', { name: /角色设定 \/ 主视觉/ }),
-			).toBeVisible()
-			const visuals = page.getByRole('group', { name: '主视觉', exact: true })
+			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
+			// 自动定稿开时准备完成即开工，工作台里画风卡与 Ada 角色卡都已定稿，
+			// 候选版本按组列出版本历史。作品的相位不再停在确认点（无章节行时
+			// 是 preview/制作中），书库与制作页都没有门禁链接——直接导航到工作台。
+			// 开始制作是异步的：它先跑完 import.revise（把自动定稿写进 work.json）
+			// 才 navigate 回概览。等这次导航落定再改写 hash——改早会被向导自己
+			// 的 navigate 覆盖回概览。准备跑完后 visual 快照不再因开工消失
+			// （视觉活动已发生），工作台任何时候都可达。
+			await expect(page).toHaveURL(/#\/work\/[^/?]+(\?.*)?$/, {
+				timeout: 30_000,
+			})
+			await page.evaluate(() => {
+				const match = location.hash.match(/\/work\/([^/?]+)/)
+				if (match) location.hash = `/work/${match[1]}/confirm/visual`
+			})
+			await expect(page.getByRole('heading', { name: /视觉设定/ })).toBeVisible(
+				{ timeout: 60_000 },
+			)
 			const costume = page.getByRole('group', { name: /Ada/ })
-			await expect(visuals.getByRole('radio')).toHaveCount(3)
-			await expect(costume.getByRole('radio')).toHaveCount(3)
+			await expect(costume.locator('img').first()).toBeVisible({
+				timeout: 60_000,
+			})
 			await expect
-				.poll(() =>
-					page
-						.locator('fieldset img')
-						.evaluateAll((images) =>
-							images.every(
-								(image) =>
-									image instanceof HTMLImageElement &&
-									image.complete &&
-									image.naturalWidth > 0,
+				.poll(
+					() =>
+						page
+							.locator('fieldset img')
+							.evaluateAll((images) =>
+								images.every(
+									(image) =>
+										image instanceof HTMLImageElement &&
+										image.complete &&
+										image.naturalWidth > 0,
+								),
 							),
-						),
+					{ timeout: 60_000 },
 				)
 				.toBe(true)
-			await visuals.getByRole('radio').first().check()
-			await costume.getByRole('radio').first().check()
+			await expect(page.getByText('已定稿').first()).toBeVisible()
 			await capture(page, '02-confirm-visual')
-			await page.getByRole('button', { name: '确认并制作第一章' }).click()
+			// 第一章已在制作：停止入口在制作页头部。
+			await page.evaluate(() => {
+				const match = location.hash.match(/\/work\/([^/?]+)/)
+				if (match) location.hash = `/work/${match[1]}/production`
+			})
 			await page.getByRole('button', { name: '立即停止' }).click()
 			await page
 				.getByRole('dialog')
@@ -775,20 +796,34 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			await page.getByRole('button', { name: '下一步', exact: true }).click()
 			await page.getByRole('button', { name: '跳过核对' }).click()
 			await page.getByRole('button', { name: '开始制作' }).click()
+			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
+			// 自动定稿默认关（本测试没翻开关）——准备停在草稿卡上，创作者在
+			// 工作台逐张定稿：先定稿画风卡放行造型候选的首批补画，等 Ada 的
+			// 候选画出来再定稿角色卡。firstChapterReady 一旦成立第一章自动开工
+			// （定稿动作本身是放行，不是闸门后的第二次确认）。概览页在
+			// confirm-visual 相位挂出视觉设定链接——经它进工作台而不是手写
+			// hash，导航与创作者实际路径一致。
 			await page
-				.getByRole('link', { name: '选择主视觉' })
+				.getByRole('link', { name: '视觉设定' })
 				.click({ timeout: 60_000 })
+			await expect(page.getByRole('heading', { name: /视觉设定/ })).toBeVisible(
+				{ timeout: 60_000 },
+			)
+			// 先定稿画风卡：造型候选的首批补画由这次定稿触发。
 			await page
-				.getByRole('group', { name: '主视觉', exact: true })
-				.getByRole('radio')
-				.first()
-				.check()
-			await page
-				.getByRole('group', { name: /Ada/ })
-				.getByRole('radio')
-				.first()
-				.check()
-			await page.getByRole('button', { name: '确认并制作第一章' }).click()
+				.getByRole('region', { name: '画风', exact: true })
+				.getByRole('button', { name: '定稿', exact: true })
+				.click()
+			// Ada 的候选画出来（定稿角色卡的前提是候选已具备）再定稿角色卡。
+			const adaCard = page.getByRole('region', { name: /Ada/ })
+			await expect(
+				page.getByRole('group', { name: /Ada/ }).locator('img').first(),
+			).toBeVisible({ timeout: 60_000 })
+			await adaCard.getByRole('button', { name: '定稿', exact: true }).click()
+			// 这次定稿触发开工：工作台弹出去留确认（规格「触发开工的那次定稿
+			// 弹确认」——提示不是闸门，制作已在后台开工）。选「去制作页」，
+			// 预算暂停的横幅与章节行都在制作页。
+			await page.getByRole('button', { name: '去制作页' }).click()
 			// Kernel-era write step (spec §4.3): the chapter.plan run finishes
 			// with a usage spike over the soft budget line, so the scene.write
 			// admission is refused before transport and the write step pauses on

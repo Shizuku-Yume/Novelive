@@ -2,16 +2,22 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
+import { createConfigStore } from '../../packages/creator/src/config'
+import type { WizardReport } from '../../packages/creator/src/import/wizard'
 import { ArtProduction } from '../../packages/creator/src/pipeline/art'
+import { createArtContext } from '../../packages/creator/src/pipeline/art/production'
+import { drawCostumeBatch } from '../../packages/creator/src/pipeline/art/visual-workbench'
 import { writeChapterScript } from '../../packages/creator/src/pipeline/writing'
 import { Project } from '../../packages/creator/src/project'
 import { loadPlayerChapter } from '../../packages/creator/src/project/player'
+import { createProduction } from '../../packages/creator/src/project/production'
 import { productionBible } from '../../packages/creator/src/project/production-worker'
 import {
 	joinSeriesVolumes,
 	resolveBible,
 	resolveRegistry,
 } from '../../packages/creator/src/project/series'
+import { registerCards } from '../../packages/creator/src/project/visual-workbench'
 import { synthesizeVolume } from '../../packages/creator/src/synthesis'
 import { prepareSeries } from '../../packages/creator/src/synthesis/incremental'
 import {
@@ -20,6 +26,7 @@ import {
 	projectFiles,
 } from '../../packages/format/src/model'
 import { connection } from '../fixtures/cassettes/m1a-synthesis/fixture'
+import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { fixtureOptions } from '../fixtures/cassettes/m1b-writer/fixture'
 import {
 	isDigestRequest,
@@ -29,6 +36,7 @@ import {
 	kernelSse,
 } from '../fixtures/kernel-sse'
 import { tempdir } from '../fixtures/tempdir'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 async function joinSeries(
 	p: Project,
@@ -82,13 +90,6 @@ const term = {
 	category: 'item',
 }
 const series = { level: 'series' } as const
-
-function sse(content: unknown) {
-	return new Response(
-		`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
-		{ headers: { 'content-type': 'text/event-stream' } },
-	)
-}
 
 test('whole-entry overlays follow series, volume, work order, including empty layers', async () => {
 	expect(
@@ -717,20 +718,15 @@ test('production updates the effective asset and style owners without hiding art
 		volumeId: joined.volumeId,
 		workId: joined.workId,
 	} as const
-	const baseStyle = {
-		id: 'style',
-		status: 'confirmed' as const,
-		description: 'Series style',
-	}
+	// 系列级没有画风条目（新系列首作）：productionBible 的 approved 解析
+	// 现在优先系列级 confirmed 条目（系列继承语义）——若留一个无参考图的
+	// 系列 confirmed 占位，被确认的将是系列条目而不是本作候选，测试前提
+	// 就不成立。首作现实即系列无条目，候选确认后继承写进系列才是被测行为。
 	const workStyle = {
 		id: 'style',
 		status: 'candidate' as const,
 		description: 'Work style',
 	}
-	await p.write(projectFiles.style(series), {
-		formatVersion: 1,
-		entries: [baseStyle],
-	})
 	await p.write(projectFiles.style(scope), {
 		formatVersion: 1,
 		entries: [workStyle],
@@ -798,24 +794,130 @@ test('production updates the effective asset and style owners without hiding art
 	)
 	expect(playback.registry.entries[0].status).toBe('drawn')
 	expect(playback.registry.entries[0].path).not.toContain('unavailable')
-	await service.confirmVisual(
-		art.style,
-		{
-			mainVisuals: [{ id: 'main', cachePath: 'source/visual.webp' }],
-			supplemental: [],
-			characters: [],
-		},
-		{ mainVisualId: 'main', supplementalIds: [], characters: [] },
+	// 工作台流程的画风定稿（session.finalizeCard → confirmSeriesStyleReferences，
+	// 取代确认点 1 的 service.confirmVisual）：条目在产权层级转 confirmed——
+	// 作品级候选条目的确认写回作品级 style.json；参考图不再是重画的拷贝，
+	// 创作者供图/既有引用原样保留（validateStyleReferences 只按文件存在性
+	// 过滤）。系列级还没有带参考图的确认画风时，定稿条目同步写进系列
+	// bible——后续作品直接继承（沿用 confirmSeriesVisual 的语义）。
+	// 作品级候选条目带上参考图（文件已在上文写盘）：定稿照原样保留引用。
+	await p.write(projectFiles.style(scope), {
+		formatVersion: 1,
+		entries: [
+			{
+				...workStyle,
+				references: [
+					{ path: 'source/visual.webp', description: '创作者提供的画风参考' },
+				],
+			},
+		],
+	})
+	const profile = join(p.root, '..', 'profile-style-confirm')
+	const config = createConfigStore(profile, createTestCipher(), true)
+	await config.update(configuration)
+	// 工作台定稿的副作用（task 06）：画风定稿画一张主视觉（spec：作品
+	// 主色与书库封面），这部无角色 fixture 的首批补画短路为零——出图
+	// 走 live image 端点（createProduction 第三参 undefined 即不重放），
+	// 用真实字节应答并计数；afterEach 的 network 禁令管其他一切请求。
+	const imageBytes = await sharp({
+		create: { width: 64, height: 64, channels: 3, background: '#a8572f' },
+	})
+		.png()
+		.toBuffer()
+	const imageFetch = vi.fn<typeof fetch>(async (input, init) => {
+		const request = new Request(input, init)
+		if (request.url.includes('/images/'))
+			return Response.json({
+				data: [{ b64_json: imageBytes.toString('base64') }],
+			})
+		// 主视觉是完整的 paint 管线：先跑 visual 模型的 submit_image_slots
+		// 文本run（构图槽位），再跑 submit_visual_audit 审核，最后才到图像
+		// 端点——文本模型走同一 strict 回放 fetch，按收尾工具应答。
+		const body = await request
+			.clone()
+			.json()
+			.catch(() => undefined)
+		if (body && typeof body === 'object' && 'messages' in body) {
+			const tools = kernelFinishTools(body)
+			if (tools.includes('submit_image_slots'))
+				return kernelSse('submit_image_slots', {
+					subject: 'A riverside room at dusk.',
+					pose: 'empty',
+					camera: 'wide',
+					lighting: 'warm lantern light',
+					mood: 'calm',
+				})
+			if (tools.includes('submit_visual_audit'))
+				return kernelSse('submit_visual_audit', {
+					identity: 1,
+					anchors: 1,
+					description: 1,
+					style: 1,
+					artifacts: 1,
+					styleItems: {
+						lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+						skin: { pass: true, reason: '肤色与参考一致。' },
+						shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+						fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+					},
+					failedChecks: [],
+					feedback: '',
+				})
+		}
+		throw new Error(`Unexpected request: ${request.url}`)
+	})
+	const host = createProduction(
+		profile,
+		config,
+		{ mode: 'strict', fetch: imageFetch },
+		() => {},
+		() => {},
 	)
-	expect((await p.read(projectFiles.style(series))).entries).toEqual([
-		baseStyle,
-	])
+	try {
+		await host.remember(joined.workId, p.root)
+		const session = await host.get(joined.workId)
+		// confirmSeriesStyleReferences 现读 import-report（创作者供图来源）——
+		// 本作不是导入来的，补一份最小空报告：无供图、无插图，结构为空。
+		// import-report 的持久 schema 是 open 的（向导期附加字段写进同一文档，
+		// WizardReport 才是全貌类型）；写入端类型只声明 schema 三件套，字面量
+		// 先按 WizardReport 组好再写——结构与参考空即「无供图、无插图」。
+		const emptyReport: WizardReport = {
+			formatVersion: 1,
+			volumeSuggestions: [],
+			structure: { volumes: [], findings: [] },
+			references: [],
+		}
+		await p.write(projectFiles.importReport, emptyReport)
+		// 会话定稿只校验工作台卡存在——准备阶段注册是正常路径，这里直接登记
+		// （visual_card 外键依赖 work 行，会话打开已落行，登记必须在打开后）。
+		registerCards(p, joined.workId, [{ cardId: 'style', kind: 'style' }])
+		await session.finalizeCard({ workId: joined.workId, cardId: 'style' })
+	} finally {
+		await host.close()
+	}
+	// 定稿的主视觉副作用按契约 §3 非阻塞：这个 fixture 的制作会话解析
+	// 真实配置模型（不是 fixture 的罐装 connection），paint 管线的文本
+	// 调用没有脚本化传输——画图以 strict 回放缺失告终（只打日志），
+	// 定稿本身照常完成。被测对象是产权写入，主视觉的端到端覆盖在
+	// visual-workbench-scheduling 的专项测试里（脚本化全管线）。
+	expect(imageFetch).not.toHaveBeenCalled()
+	// 产权层级：作品级候选条目确认后写回作品级文件，参考图路径原样保留。
 	const confirmedStyle = (await p.read(projectFiles.style(scope))).entries[0]
 	expect(confirmedStyle.status).toBe('confirmed')
 	expect(confirmedStyle.description).toBe('Work style')
-	expect(confirmedStyle.references?.[0].path).toContain(
-		`volumes/${joined.volumeId}/works/${joined.workId}/`,
-	)
+	expect(confirmedStyle.references).toEqual([
+		{ path: 'source/visual.webp', description: '创作者提供的画风参考' },
+	])
+	// 系列继承：系列级尚无确认画风（approvedVisual 为空）——定稿条目
+	// 同步写进系列 bible，后续作品继承的是带参考图的确认画风。
+	// 这是「系列级还没有确认画风时同步写进系列」的诚实终态。
+	const seriesEntries = (await p.read(projectFiles.style(series))).entries
+	expect(seriesEntries).toHaveLength(1)
+	expect(seriesEntries[0]).toMatchObject({
+		id: 'style',
+		status: 'confirmed',
+		description: 'Work style',
+	})
 })
 
 test('visual candidate caches follow style ownership and remain shared for series styles', async () => {
@@ -837,48 +939,78 @@ test('visual candidate caches follow style ownership and remain shared for serie
 		formatVersion: 1,
 		entries: [{ ...style, description: 'Work A style' }],
 	})
+	// 工作台流程的造型候选批次（pipeline/art/visual-workbench.ts）按画风条目
+	// 的所有者层级解析缓存路径——与确认点 1 时代 candidates() 同一语义：
+	// 作品级画风在自己 volumes/ 前缀下，系列级画风共享系列根下的 candidates/。
+	// 批次的路径解析是确定性的（costume-1..count），文件存在性检查使已落盘
+	// 的候选直接复用——预写候选文件后批次零出图，解析出的路径即被测行为。
+	const character = {
+		id: 'ada',
+		status: 'confirmed' as const,
+		name: 'Ada',
+		aliases: [],
+		costumes: [{ id: 'uniform', description: '蓝色制服' }],
+	}
+	const costume = character.costumes[0]
 	const prefix = projectFiles
 		.style(workScope(works[0]))
 		.path.replace('bible/style.json', '')
+	const candidatePath = (i: number) =>
+		`candidates/characters/ada/uniform/costume-${i}.webp`
 	for (const i of [1, 2, 3]) {
+		await p.writeFile(candidatePath(i), Buffer.from('series candidate'))
 		await p.writeFile(
-			`candidates/style/visual-${i}.webp`,
-			Buffer.from('series candidate'),
-		)
-		await p.writeFile(
-			`${prefix}candidates/style/visual-${i}.webp`,
+			`${prefix}${candidatePath(i)}`,
 			Buffer.from('work A candidate'),
 		)
 	}
-	const pools = []
+	const imageConfig = {
+		baseUrl: 'https://relay.invalid/v1',
+		apiKey: 'offline',
+		model: 'offline-image',
+		concurrency: 1,
+		retries: 0,
+		quality: 'low',
+		nativeMaxEdge: 1536,
+		postProcess: 'off',
+		upscaleTier: 'anime',
+	} as const
+	const batches = []
 	for (const work of works) {
 		const { art } = await productionBible(p, work.volumeId, work.workId)
-		const service = new ArtProduction(p, {
+		// productionBible 不带本测试手写的角色（它不在设定集文件里）——
+		// 批次只关心画风与调用侧角色，按产权读出的画风 scope 才是关键输入。
+		const ctx = createArtContext(p, {
 			readScope: workScope(work),
 			resolution: '2K',
 			main: connection,
 			fast: connection,
 			visual: connection,
-			image: {
-				baseUrl: 'https://relay.invalid/v1',
-				apiKey: 'offline',
-				model: 'offline-image',
-				concurrency: 1,
-				retries: 0,
-				quality: 'low',
-				nativeMaxEdge: 1536,
-				postProcess: 'off',
-				upscaleTier: 'anime',
-			},
+			image: imageConfig,
 		})
-		pools.push(await service.candidates(art, work.chapterIds))
+		batches.push(
+			await drawCostumeBatch(
+				ctx,
+				{ ...art, characters: [character] },
+				character,
+				costume,
+			),
+		)
 	}
-	expect(pools[0].mainVisuals.map(({ cachePath }) => cachePath)).toEqual(
-		[1, 2, 3].map((i) => `${prefix}candidates/style/visual-${i}.webp`),
+	// 作品 A 的画风条目是作品级覆盖：候选解析在 volumes/ 前缀下，读到的是
+	// 作品 A 自己的候选文件；作品 B/C 读系列级同一画风，解析到系列根下的
+	// 共享 candidates/——三个作品的同一组造型候选路径各自遵循画风产权。
+	expect(batches[0].candidates.map(({ cachePath }) => cachePath)).toEqual(
+		[1, 2, 3].map((i) => `${prefix}${candidatePath(i)}`),
 	)
-	expect(pools[1].mainVisuals).toEqual(pools[2].mainVisuals)
-	for (const { cachePath } of pools[0].mainVisuals)
+	expect(batches[1].candidates).toEqual(batches[2].candidates)
+	expect(batches[1].candidates.map(({ cachePath }) => cachePath)).toEqual(
+		[1, 2, 3].map((i) => candidatePath(i)),
+	)
+	for (const { cachePath } of batches[0].candidates)
 		expect((await p.readFile(cachePath)).toString()).toBe('work A candidate')
-	for (const { cachePath } of pools[1].mainVisuals)
+	for (const { cachePath } of batches[1].candidates)
 		expect((await p.readFile(cachePath)).toString()).toBe('series candidate')
+	// 文件存在性检查使三批全部零出图复用——failed 为零即没有一张重画。
+	for (const batch of batches) expect(batch.failed).toBe(0)
 })

@@ -405,8 +405,14 @@ export function ProductionPage() {
 	const currentIndex = current
 		? chapters.findIndex((chapter) => chapter.chapterId === current.chapterId)
 		: -1
+	// 视觉设定工作台（task 06）：confirm_visual 相位已死——章节行只在
+	// firstChapterReady 成立时提交并当场恢复，confirm-visual 相位永不可观测。
+	// 工作台入口与概览页同一份快照事实：工作台存在且第一章放行门还没开时，
+	// 制作被视觉设定挡着，头部必须给出进工作台的主链接——与相位无关。
+	const visualPending =
+		snapshot.visual !== null && !snapshot.visual.gates.firstChapterReady
 	const gate =
-		phase === 'confirm-visual'
+		phase === 'confirm-visual' || visualPending
 			? 'confirmVisual'
 			: phase === 'confirm-first'
 				? 'confirmFirst'
@@ -551,7 +557,7 @@ export function ProductionPage() {
 					)}
 					{gate && (
 						<ButtonLink variant="primary" to={workRoute(gate, workId)}>
-							{gate === 'confirmVisual' ? t('选择主视觉') : t('确认第一章')}
+							{gate === 'confirmVisual' ? t('视觉设定') : t('确认第一章')}
 						</ButtonLink>
 					)}
 				</div>

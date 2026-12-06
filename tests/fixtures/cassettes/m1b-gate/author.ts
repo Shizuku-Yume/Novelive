@@ -8,6 +8,7 @@ import { importTxtProject } from '../../../../packages/creator/src/import/wizard
 import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
+import { projectFiles } from '../../../../packages/format/src/model'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -361,49 +362,59 @@ try {
 		// D2 explicit start: opening the session only opens the lazy session —
 		// preparation begins with the explicit start command, exactly the way
 		// the import wizard's 开始制作 drives it. Preparation then runs as
-		// service-level background work, so poll the snapshot until the
-		// confirm-visual gate assembles instead of the queue idle.
+		// service-level background work, so the snapshot is polled instead of
+		// the queue idle. 视觉设定工作台（task 06 新流程）：确认点 1 已废止，
+		// confirmVisual 不存在。
+		// 开 autoFinalize——准备阶段自动定稿画风卡与每张已具备候选的
+		// 角色卡，firstChapterReady 成立即提交章节行并恢复调度，第一章自动
+		// 开工；保留盒带原本「一气呵成」的时间线（手动定稿路径下首批造型
+		// 候选只能逐组 redrawCandidates，请求流完全不同）。设置必须在 start
+		// 之前写好：准备现读作品文件里的 settings。
+		{
+			using project = await Project.open(projectDir)
+			const series = await project.read(projectFiles.series)
+			const file = projectFiles.work(series.volumeIds[0], workId)
+			const work = await project.read(file)
+			await project.write(file, {
+				...work,
+				settings: { ...work.settings, autoFinalize: true },
+			})
+		}
 		await session.start()
-		for (
-			let spins = 0;
-			session.snapshot().phase !== 'confirm-visual';
-			spins++
-		) {
-			assert.ok(
-				spins < 3000,
-				`Preparation never reached confirm-visual: ${JSON.stringify(session.snapshot().preparation)}`,
-			)
+		// 第一章自动开工（不停在已废止的 confirm-visual）：准备落定后章节行
+		// 已提交，等相位经 producing 落到 confirm-first。
+		for (let spins = 0; session.snapshot().phase !== 'confirm-first'; spins++) {
 			const preparation = session.snapshot().preparation
 			if (preparation?.status === 'failed')
 				throw new Error(
 					`Preparation failed while authoring: ${JSON.stringify(preparation.error)}`,
 				)
+			assert.ok(
+				spins < 3000,
+				`Production never reached confirm-first: ${JSON.stringify(session.snapshot().preparation)}`,
+			)
 			const { promise, resolve } = Promise.withResolvers<void>()
 			setTimeout(resolve, 20)
 			await promise
 		}
-		assert.equal(session.snapshot().phase, 'confirm-visual')
-		const { visual } = session.snapshot()
-		assert.equal(visual?.characters.length, 1)
-		assert.ok(visual)
-		await session.confirm({
-			workId,
-			mainVisualId: 'visual-1',
-			characters: [
-				{
-					characterId: visual.characters[0].characterId,
-					costumeId: 'uniform',
-					candidateId: 'costume-1',
-				},
-			],
-			supplementalIds: [],
-		})
 		await session.queue.idle()
 		assert.equal(
 			session.snapshot().phase,
 			'confirm-first',
 			JSON.stringify(session.snapshot()),
 		)
+		// 工作台终态（对应旧 visual.characters.length === 1 的断言）：一张
+		// 角色卡，画风与角色卡都由 autoFinalize 定稿，第一章放行门已开。
+		const visual = session.snapshot().visual
+		assert.ok(visual, 'Expected the visual workbench snapshot')
+		assert.equal(
+			visual.cards.filter((card) => card.kind === 'character').length,
+			1,
+		)
+		assert.deepEqual(visual.gates, {
+			styleFinal: true,
+			firstChapterReady: true,
+		})
 		{
 			using project = await Project.open(projectDir)
 			const editor = new ProjectEditor(project, 'v0001', workId)

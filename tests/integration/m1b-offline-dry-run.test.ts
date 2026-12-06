@@ -4,7 +4,10 @@ import { projectFiles } from '@novelive/format/model'
 import { compileScript } from '@novelive/format/script'
 import { expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
-import { productionSnapshotEvent } from '../../packages/creator/src/contract/production'
+import {
+	type ProductionSnapshot,
+	productionSnapshotEvent,
+} from '../../packages/creator/src/contract/production'
 import { importTxtProject } from '../../packages/creator/src/import/wizard'
 import { playbackAssetIds } from '../../packages/creator/src/pipeline/art/plan'
 import { Project } from '../../packages/creator/src/project'
@@ -132,6 +135,9 @@ test.each(scenarios)(
 		const published = new Map(
 			chapterIds.map((id) => [id, Promise.withResolvers<void>()]),
 		)
+		// 工作台快照记忆（task 06）：visual 只在视觉阶段存活——开工后快照
+		// 退役为 null——逐帧留下非 null 视觉快照，开工前的终态帧供断言。
+		const visualSnapshots: NonNullable<ProductionSnapshot['visual']>[] = []
 		const relay = fakeRelay(
 			faults,
 			false,
@@ -190,7 +196,9 @@ test.each(scenarios)(
 				config,
 				{ fetch: relay.fetch },
 				({ event }) => {
-					if (!overdelivery || !productionSnapshotEvent.check(event)) return
+					if (!productionSnapshotEvent.check(event)) return
+					if (event.payload.visual) visualSnapshots.push(event.payload.visual)
+					if (!overdelivery) return
 					for (const chapter of event.payload.chapters) {
 						if (chapter.status === 'published')
 							published.get(chapter.chapterId)?.resolve()
@@ -290,48 +298,54 @@ test.each(scenarios)(
 					actual_tokens: number | null
 					actual_images: number | null
 				}[]
+			// 视觉设定工作台（task 06）：autoFinalize 取代确认点 1 的「不停」
+			// 语义——准备阶段自动定稿画风卡、画造型首批候选、定稿已具备候选的
+			// 角色卡，放行条件成立即提交章节行，第一章自动开工。设置必须在
+			// start 之前写好：准备现读作品文件里的 settings。
+			{
+				using settingsProject = await Project.open(projectDir)
+				const workFile = projectFiles.work('v0001', workId)
+				const seededWork = await settingsProject.read(workFile)
+				await settingsProject.write(workFile, {
+					...seededWork,
+					settings: { ...seededWork.settings, autoFinalize: true },
+				})
+			}
 			await host.remember(workId, projectDir)
 			let session = await host.get(workId)
 			// D2 explicit start: opening the session no longer launches
 			// preparation — the command drives it exactly the way the import
 			// wizard's 开始制作 does, and resolves once the first model unit is
-			// underway. The dry run then parks at the confirm-visual gate.
+			// underway. 准备落定后章节行已提交、第一章自动开工——等相位离开
+			// preview 即「开门」；制作本身不需任何确认。
 			await session.start()
 			await vi.waitFor(
-				() => expect(session.snapshot().phase).toBe('confirm-visual'),
-				{ timeout: 20_000 },
+				() => expect(session.snapshot().phase).not.toBe('preview'),
+				{ timeout: 30_000 },
 			)
-			const { phase, visual } = session.snapshot()
-			expect(phase).toBe('confirm-visual')
-			expect(visual?.mainVisuals).toHaveLength(3)
-			expect(visual?.characters).toHaveLength(1)
-			if (name === 'concurrent-sunburst') {
-				await host.close()
-				startWindow()
-				host = createHost()
-				session = await host.get(workId)
-				expect(session.snapshot().phase).toBe('confirm-visual')
-			}
-			// Entity ids are minted deterministically by synthesis (`new-character-*`
-			// for a Chinese source), never dictated by the fixture: confirm exactly
-			// what the visual pool offers, the same way the UI and eval driver do.
-			const castId = visual?.characters[0]?.characterId ?? ''
-			await session.confirm({
-				workId,
-				mainVisualId: 'visual-1',
-				supplementalIds: [],
-				characters: (visual?.characters ?? []).flatMap((entry) =>
-					entry.candidates[0]
-						? [
-								{
-									characterId: entry.characterId,
-									costumeId: entry.costumeId,
-									candidateId: entry.candidates[0].id,
-								},
-							]
-						: [],
-				),
+			// 工作台开工前的终态（从快照事件的记忆取——开工后快照的 visual
+			// 退役为 null）：画风卡与角色卡全部定稿、造型候选版本落库——
+			// 取代旧的「3 主视觉 + 1 角色候选」定点断言。
+			const lastVisual = visualSnapshots.at(-1)
+			expect(lastVisual?.cards.length).toBeGreaterThan(0)
+			expect(lastVisual?.cards.every((card) => card.status === 'final')).toBe(
+				true,
+			)
+			expect(lastVisual?.gates).toEqual({
+				styleFinal: true,
+				firstChapterReady: true,
 			})
+			expect(lastVisual?.groups.length).toBeGreaterThan(0)
+			expect(
+				lastVisual?.groups.every((group) => group.versions.length > 0),
+			).toBe(true)
+			// Entity ids are minted deterministically by synthesis (`new-character-*`
+			// for a Chinese source), never dictated by the fixture: the character
+			// card id of the workbench is the bible id, exactly what the UI and
+			// eval driver would drive.
+			const castId =
+				lastVisual?.cards.find((card) => card.kind === 'character')?.cardId ??
+				''
 			const reopen = async (newWindow = false) => {
 				await host.close()
 				const previous = reservations()
@@ -453,13 +467,28 @@ test.each(scenarios)(
 								({ operation, chapter }) =>
 									operation === 'stage' && chapter === 1,
 							)?.imageAllowance,
-						).toBe(11)
+						).toBe(10)
+						// 定稿即安装（task 06 installBase）：立绘基准在准备期随角色
+						// 定稿落注册表，第一章 staging 复用它而不再重画。章一出图是
+						// 每场景 1 背景 + 9 CG（concurrent-sunburst 每场景 9 张），
+						// 两场景共 (1+9)×2=20——旧确认点流程多画的两张正是重画的立绘
+						// 基准（22→20）。「新图配额」按花费台账记：准备期 4 张造型候选
+						// 各记 actual 1（reserve 3 只在在飞时占额），主视觉确认前不在库，
+						// (50−4−5)/4=10。配额 11→10、出图 22→20 都是诚实会计。
 						expect(
 							relay.admissions.filter(
 								({ operation, chapter }) =>
 									operation === 'image' && chapter === 1,
 							),
-						).toHaveLength(22)
+						).toHaveLength(20)
+						// 宿主轮换（原在确认点 1 的视觉闸门做）：确认点 1 已废止，
+						// 制作期唯一的静止门是 confirm-first——章节行在库、无在飞
+						// 任务，轮换后记账与门禁断言不受影响，恰是原断言的落点。
+						await host.close()
+						startWindow()
+						host = createHost()
+						session = await host.get(workId)
+						expect(session.snapshot().phase).toBe('confirm-first')
 					}
 					await play(chapterIds[0])
 					expect(

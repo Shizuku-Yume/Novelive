@@ -89,7 +89,8 @@ test('work.saveSettings round trip persists every editable field and bumps the r
 		writerPresetId: 'preset-fast',
 		fidelityReview: false,
 		styleReview: true,
-		confirmWithReferences: false,
+		confirmFirstChapter: false,
+		autoFinalize: true,
 		outputResolution: '4K',
 		accent: '#c04030',
 	}
@@ -250,9 +251,27 @@ test('field validation: the contract schema accepts every documented field and r
 	expect(
 		input.check({
 			...base,
-			settings: { ...settings, confirmWithReferences: false },
+			settings: { ...settings, autoFinalize: true },
 		}),
 	).toBe(true)
+	expect(
+		input.check({
+			...base,
+			settings: { ...settings, confirmFirstChapter: false },
+		}),
+	).toBe(true)
+	expect(
+		input.check({
+			...base,
+			settings: { ...settings, autoFinalize: 'yes' },
+		}),
+	).toBe(false)
+	expect(
+		input.check({
+			...base,
+			settings: { ...settings, confirmFirstChapter: 'no' },
+		}),
+	).toBe(false)
 	expect(
 		input.check({
 			...base,

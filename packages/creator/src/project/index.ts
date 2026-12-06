@@ -15,6 +15,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { compile } from '@earendil-works/pi-schema'
 import {
 	formatVersion,
+	migrateWorkSettings,
 	type ProjectDocument,
 	projectFiles,
 	type Series,
@@ -89,6 +90,19 @@ function decode<T>(file: ProjectDocument<T>, input: unknown): T {
 				`minReaderVersion ${input.minReaderVersion}; update the app`,
 			)
 		}
+	}
+	// 旧作品设置的字段迁移在校验之前做（visual-direction 任务 06）：旧
+	// work.json 的 settings 没有 autoFinalize / confirmFirstChapter（必填），
+	// 只有已删除的 `confirmWithReferences`；先映射补齐再校验，旧工程照常读。
+	// 映射是确定性的纯函数，规则见 @novelive/format/model 的
+	// migrateWorkSettings；写回编码也经过这里，但写回的值已是新形状，
+	// 迁移幂等不改变它。
+	if (file.schema === workSchema) {
+		const candidate = input as { settings?: unknown }
+		if (candidate.settings && typeof candidate.settings === 'object')
+			candidate.settings = migrateWorkSettings(
+				candidate.settings as Parameters<typeof migrateWorkSettings>[0],
+			)
 	}
 	const result = compile(file.schema).validate(input)
 	if (!result.ok) {

@@ -84,19 +84,31 @@ export async function productionBible(
 		volumeId && workId
 			? await resolveBible(project, { level: 'work', volumeId, workId })
 			: await readBible(project)
-	const approved = bible.style.find(
-		({ status, references }) => status === 'confirmed' && references?.length,
-	)
-	const seriesStyle =
-		!approved && volumeId && workId
-			? (
-					await existing(() =>
-						project.read(projectFiles.style({ level: 'series' })),
-					)
-				)?.entries.find(
-					({ status, references }) =>
-						status === 'confirmed' && references?.length,
+	// 分层优先级（spec「画风怎么定」的既有规则 + 纯文字兜底的末档）：
+	// 带参考图的 confirmed 条目永远压过没有参考图的（纯文字条目不抢
+	// 画风库/插图来源）；同层内系列级 approved 压过作品级（继承语义）。
+	// 纯文字兜底（references 为空）也是定稿事实——只在任何带图条目
+	// 都不存在时生效，与 visual.ts 的 approvedVisual 同一份判定。
+	const seriesEntries = volumeId
+		? (
+				await existing(() =>
+					project.read(projectFiles.style({ level: 'series' })),
 				)
+			)?.entries
+		: undefined
+	const confirmed = (entries: typeof bible.style) =>
+		entries.find(
+			({ status, references }) => status === 'confirmed' && references?.length,
+		)
+	const approved = confirmed(bible.style) ?? confirmed(seriesEntries ?? [])
+	const seriesStyle =
+		!approved &&
+		volumeId &&
+		workId &&
+		// 纯文字层内作品级优先（本作的事实压过继承的兜底）；系列级纯文字
+		// 只在作品级连纯文字 confirmed 都没有时补位（继承链末档）。
+		!bible.style.some(({ status }) => status === 'confirmed')
+			? seriesEntries?.find(({ status }) => status === 'confirmed')
 			: undefined
 	// 画风来源顺序（spec「画风怎么定」）：创作者指定的画风库画风与原作
 	// 彩色插图都是在进入制作前写进 bible/style.json 的真实条目（带参考图，
@@ -104,6 +116,8 @@ export async function productionBible(
 	// 标 `source: { kind: 'none' }` + `noReferenceImage: true`，工作台据此
 	// 提示「没有参考图，画风会偏 AI 默认」并提供画几张画风样张。系列级
 	// 已确认画风的优先级不变：approved 条目继续盖过作品级候选。
+	// 取值链：带图 confirmed（作品/系列）→ 系列级纯文字 confirmed（仅当
+	// 作品级无任何 confirmed）→ 作品级纯文字 confirmed → 首条候选 → 兜底。
 	const style: Style =
 		approved ??
 		seriesStyle ??

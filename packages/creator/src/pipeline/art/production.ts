@@ -46,23 +46,6 @@ export type PaintStop =
 	| 'provider-unsupported'
 	| 'provider-outcome'
 	| 'escalated'
-export type Candidate = { id: string; cachePath: string }
-export type VisualCandidates = {
-	mainVisuals: Candidate[]
-	mattingUnavailable?: true
-	characters: {
-		characterId: string
-		costumeId: string
-		candidates: Candidate[]
-		/** Costume-candidate jobs of this group that failed to generate
-		 * (PREP-9); absent when nothing failed. */
-		failed?: number
-	}[]
-	supplemental: Candidate[]
-	/** Main-visual jobs that failed to generate; absent when all three
-	 * candidates exist. */
-	failedMainVisuals?: number
-}
 export type Options = ModelOptions & {
 	image: ImageConfig
 	imageGenerationReplay?: ReplayOptions

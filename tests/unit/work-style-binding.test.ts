@@ -10,7 +10,6 @@ import {
 import { exportPackage, openPackage } from '@novelive/format/package/codec'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
-import { confirmVisual } from '../../packages/creator/src/pipeline/art/install'
 import {
 	type ArtContext,
 	createArtContext,
@@ -28,8 +27,12 @@ import {
 } from '../../packages/creator/src/pipeline/art/style-samples'
 import { Project } from '../../packages/creator/src/project'
 import { productionBible } from '../../packages/creator/src/project/production-worker'
+import { registerCards } from '../../packages/creator/src/project/visual-workbench'
+import { createCreatorRuntime } from '../../packages/creator/src/runtime'
 import { importProject } from '../../packages/creator/src/share/project'
 import { createStyleLibraryStore } from '../../packages/creator/src/style-library/store'
+import { model as wireModel } from '../fixtures/cassettes/m2-chat/fixture'
+import { createTestCipher } from '../fixtures/test-cipher'
 import { writeProject } from '../fixtures/work-packages/series'
 
 /**
@@ -889,89 +892,147 @@ test('chooseStyleSample writes the chosen sample as the style reference and dele
 
 // --- 7. 定稿写入真实参考图后丢弃兜底标记 ----------------------------------------
 
-test('confirmVisual drops noReferenceImage and the none source when real references land', async () => {
+test('finalizing the style card drops noReferenceImage and the none source when real references land', async () => {
+	// 确认点 1 随视觉设定工作台废止（visual-direction 任务 06）：画风条目的
+	// 定稿变换——参考图落齐后丢弃 noReferenceImage 与 kind-'none' 来源、
+	// 保留 library 等真实来源——搬进 session.ts confirmSeriesStyleReferences，
+	// 由 finalizeCard 命令触发。本测试经 runtime 命令注册表驱动真实的
+	// production.finalizeCard（与界面同一条路径），不断言已随确认点删除的
+	// 「从候选抄参考图」行为——新流程的参考图只来自向导供图/画风库/原作
+	// 插图/样张，定稿不再抄写任何候选。
 	const root = await tempRoot()
-	using project = await createProject(root)
-	// 纯文字兜底条目（带 noReferenceImage + source none）走确认点：
-	// 参考图真实写入后这两个兜底标记都必须消失（bible.ts：移除而不是置 false）。
-	await project.write(projectFiles.style({ level: 'series' }), {
+	const projectDir = join(root, 'project')
+	const seeded = await Project.create(projectDir, seriesSeed)
+	const volumeId = 'vol-a'
+	const styleWorkId = '00000000-0000-4000-8000-0000000000b2'
+	await seeded.write(projectFiles.volume(volumeId), {
 		formatVersion,
-		entries: [fallbackStyle()],
+		volumeId,
+		title: '第一卷',
+		workIds: [styleWorkId],
 	})
-	const costumeImage = await png('#336699', 64, 96)
-	await project.writeFile('candidates/main.webp', await png('#aa4400'))
-	await project.writeFile('candidates/supp.webp', await png('#00aa44'))
-	await project.writeFile('candidates/costume.webp', costumeImage)
-
-	const ctx = artContext(project)
-	const chosen = await confirmVisual(
-		ctx,
-		fallbackStyle(),
+	await seeded.write(projectFiles.work(volumeId, styleWorkId), {
+		formatVersion,
+		workId: styleWorkId,
+		title: seriesSeed.title,
+		chapterIds: ['ch1'],
+		version: 0,
+		minReaderVersion: 1,
+		appVersion: '0.1.0',
+		language: 'zh-CN',
+		settings: defaultWorkSettings(),
+	})
+	await seeded.write(
+		projectFiles.chapter({ volumeId, workId: styleWorkId, chapterId: 'ch1' }),
 		{
-			mainVisuals: [{ id: 'main1', cachePath: 'candidates/main.webp' }],
-			supplemental: [{ id: 'supp1', cachePath: 'candidates/supp.webp' }],
-			characters: [
-				{
-					characterId: 'ada',
-					costumeId: 'default',
-					candidates: [{ id: 'c1', cachePath: 'candidates/costume.webp' }],
-				},
-			],
-		},
-		{
-			mainVisualId: 'main1',
-			supplementalIds: ['supp1'],
-			characters: [
-				{ characterId: 'ada', costumeId: 'default', candidateId: 'c1' },
-			],
+			formatVersion,
+			chapterId: 'ch1',
+			title: '第一章',
+			paragraphIds: ['p0001'],
+			sceneIds: [],
+			cg: [],
 		},
 	)
+	// readImportWizard 在定稿路径上必读：最小合法 import-report。structure
+	// 是向导扩展字段（schema 为 open object），与 m4-series-production 同一
+	// 写入模式——类型边界处一次性命名扩展形状。
+	await seeded.write(projectFiles.importReport, {
+		formatVersion,
+		volumeSuggestions: [],
+		check: { title: seriesSeed.title, language: 'zh-CN', chapterFindings: [] },
+		structure: { volumes: [], findings: [] },
+	} as never)
+	// 真实参考图文件：productionBible 按文件存在性过滤引用。
+	await seeded.writeFile('assets/style/ref-1.webp', await png('#aa4400'))
+	// 一张第一章角色卡（不定稿、无候选）：firstChapterReady 不成立——
+	// 定稿只跑画风变换，章节不开工。
+	seeded.tasks.registerWork({ workId: styleWorkId, title: seriesSeed.title })
+	registerCards(seeded, styleWorkId, [
+		{ cardId: 'style', kind: 'style' },
+		{ cardId: 'traveler', kind: 'character', firstChapter: true },
+	])
+	seeded.close()
 
-	expect(chosen.status).toBe('confirmed')
-	expect(chosen.references).toHaveLength(2)
-	// 兜底标记移除：key 本身不存在（不是 false），source none 也不再成立。
-	expect('noReferenceImage' in chosen).toBe(false)
-	expect('source' in chosen).toBe(false)
-	// 持久化后的条目同样干净。
-	const stored = await project.read(projectFiles.style({ level: 'series' }))
-	const entry = stored.entries.find((item) => item.id === 'style')
-	expect(entry && 'noReferenceImage' in entry).toBe(false)
-	expect(entry && 'source' in entry).toBe(false)
-	// library 来源的条目确认后来源保留——确认主视觉替换的是参考图，
-	// 不改画风出处。
-	const libraryStyle: Style = {
-		id: 'style',
-		status: 'candidate',
-		description: '库画风',
-		source: { kind: 'library', styleId: 'lib', version: 1 },
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'projects'), { recursive: true })
+	await writeFile(join(dataDir, 'projects', styleWorkId), projectDir)
+	const runtime = createCreatorRuntime({
+		dataDir,
+		generation: 1,
+		cipher: createTestCipher(),
+		keychainAvailable: true,
+		onEvent: () => {},
+	})
+	try {
+		await runtime.config.update({
+			models: { main: { ...wireModel, inheritFast: false } },
+		})
+		const finalizeStyle = () =>
+			runtime.registry.run(
+				'production.finalizeCard',
+				{ workId: styleWorkId, cardId: 'style' },
+				new AbortController().signal,
+			)
+		const readStyleEntry = async () => {
+			using reopened = await Project.open(projectDir)
+			const document = await reopened.read(
+				projectFiles.style({ level: 'series' }),
+			)
+			return document.entries.find((item) => item.id === 'style')
+		}
+		const reference = {
+			path: 'assets/style/ref-1.webp',
+			description: '创作者提供的画风参考',
+		}
+		// 纯文字兜底条目（noReferenceImage + source none）带真实参考图走
+		// 定稿：两个兜底标记都必须消失（移除而不是置 false），参考图沿用
+		// 条目已有 references，状态转 confirmed。
+		{
+			using writer = await Project.open(projectDir)
+			await writer.write(projectFiles.style({ level: 'series' }), {
+				formatVersion,
+				entries: [{ ...fallbackStyle(), references: [reference] }],
+			})
+		}
+		await finalizeStyle()
+		const entry = await readStyleEntry()
+		expect(entry?.status).toBe('confirmed')
+		expect(entry?.references).toEqual([reference])
+		expect(entry && 'noReferenceImage' in entry).toBe(false)
+		expect(entry && 'source' in entry).toBe(false)
+
+		// library 来源的条目定稿后来源保留——定稿确认的是参考图，不改画风
+		// 出处。重开画风卡回草稿再定稿一次，驱动同一条路径。
+		{
+			using writer = await Project.open(projectDir)
+			const libraryStyle: Style = {
+				id: 'style',
+				status: 'candidate',
+				description: '库画风',
+				source: { kind: 'library', styleId: 'lib', version: 1 },
+				references: [reference],
+			}
+			await writer.write(projectFiles.style({ level: 'series' }), {
+				formatVersion,
+				entries: [libraryStyle],
+			})
+		}
+		await runtime.registry.run(
+			'production.reopenCard',
+			{ workId: styleWorkId, cardId: 'style' },
+			new AbortController().signal,
+		)
+		await finalizeStyle()
+		const again = await readStyleEntry()
+		expect(again?.source).toEqual({
+			kind: 'library',
+			styleId: 'lib',
+			version: 1,
+		})
+		expect(again && 'noReferenceImage' in again).toBe(false)
+	} finally {
+		await runtime.shutdown()
 	}
-	await project.write(projectFiles.style({ level: 'series' }), {
-		formatVersion,
-		entries: [libraryStyle],
-	})
-	const again = await confirmVisual(
-		ctx,
-		libraryStyle,
-		{
-			mainVisuals: [{ id: 'main1', cachePath: 'candidates/main.webp' }],
-			supplemental: [],
-			characters: [
-				{
-					characterId: 'ada',
-					costumeId: 'default',
-					candidates: [{ id: 'c1', cachePath: 'candidates/costume.webp' }],
-				},
-			],
-		},
-		{
-			mainVisualId: 'main1',
-			supplementalIds: [],
-			characters: [
-				{ characterId: 'ada', costumeId: 'default', candidateId: 'c1' },
-			],
-		},
-	)
-	expect(again.source).toEqual({ kind: 'library', styleId: 'lib', version: 1 })
 })
 
 // --- 8. 所有者层级：外层已有条目时参考图路径跟随外层 ------------------------------

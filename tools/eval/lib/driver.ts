@@ -8,8 +8,10 @@
  * with the remaining samples.
  *
  * Pipeline driving (spec §5):
- *   truncate source (optional) → import.file → production.get polling
- *   → confirm point 1 (first candidate of every visual group)
+ *   truncate source (optional) → import.file → import.revise with
+ *   autoFinalize: true (the visual workbench replacement for confirm
+ *   point 1 — preparation finalizes every card itself and chapter
+ *   production starts unattended) → production.get polling
  *   → produce N chapters → production.continue at the first-chapter
  *   confirmation → wait until the requested stages complete for every
  *   requested chapter → production.stop.
@@ -354,6 +356,38 @@ export async function runSample(
 
 		const targetStage = targetChapterStage(options.stages)
 
+		/* ---- autoFinalize before preparation starts -----------------------
+		 * Replaces confirm point 1. The eval import carries the wizard's
+		 * default layout (autoFinalize: false), which ends preparation with
+		 * draft character cards that have no candidates — finalizing them is
+		 * rejected (invalid_config) and no wire command draws a first batch,
+		 * so the work would park in the workbench forever. The eval goal is
+		 * reaching chapter production deterministically, so the driver
+		 * commits the layout with autoFinalize: true through the same
+		 * import.revise the wizard's confirm button uses, BEFORE starting
+		 * production: preparation then finalizes the style card, draws the
+		 * first costume batches, and finalizes the character cards itself —
+		 * firstChapterReady commits the chapter rows and chapter production
+		 * starts unattended. When the art lane is truncated
+		 * (--stages preview,synthesis) the revise is a harmless no-op: that
+		 * preparation path never registers cards and never reads the
+		 * setting. */
+		if (targetStage) {
+			try {
+				const revised = await call('import.revise', {
+					projectDir,
+					layout: { ...wizard.layout, autoFinalize: true },
+				})
+				if (revised.status === 'error')
+					throw new Error(
+						`import.revise failed: ${revised.code} ${revised.detail ?? ''}`,
+					)
+			} catch (error) {
+				failStage('writing', error)
+				return buildResult(models)
+			}
+		}
+
 		// Preparation starts only on an explicit creator action (D2): the
 		// driver is that actor — opening the work page never starts it.
 		await call('production.start', { workId })
@@ -449,51 +483,106 @@ export async function runSample(
 
 		if (!targetStage) return buildResult(models)
 
-		/* ---- confirmation point 1: pick the first candidate everywhere - */
-		if (snapshot.phase === 'confirm-visual') {
-			const visual = snapshot.visual
+		/* ---- visual workbench: wait for production release ----------------
+		 * The autoFinalize revise above (committed before production.start)
+		 * makes preparation itself finalize every card; the driver only
+		 * watches. When the art lane is truncated out of the run
+		 * (--stages preview,synthesis,writing) preparation never registers
+		 * workbench cards — the release signal there is the chapter rows
+		 * themselves (preparation commits them and resumes the scheduler in
+		 * one step), observable as a producing/paused work phase. */
+		const artLaneActive = options.stages.includes('art')
+		for (;;) {
+			controller.signal.throwIfAborted()
+			const current = await get()
+			if (!artLaneActive) {
+				if (current.preparation?.status === 'failed') {
+					failStage(
+						'writing',
+						new Error(current.preparation.error?.message ?? '准备失败'),
+					)
+					return buildResult(models)
+				}
+				// The art-excluded preparation path commits the chapter rows and
+				// calls confirmVisual internally in one shot — once preparation
+				// is done the chapters are already producing (or waiting on the
+				// first-chapter confirm), never parked at a visual gate.
+				if (current.preparation?.status === 'done') break
+				await sleep(pollMs, controller.signal)
+				continue
+			}
+			const visual = current.visual
 			if (!visual) {
+				// Cards appear only once preparation registers them — before
+				// that the snapshot honestly carries no workbench at all.
+				if (current.preparation?.status === 'failed') {
+					failStage(
+						'writing',
+						new Error(current.preparation.error?.message ?? '准备失败'),
+					)
+					return buildResult(models)
+				}
+				if (current.preparation?.status === 'done') {
+					failStage(
+						'writing',
+						new Error('preparation done but no workbench cards registered'),
+					)
+					return buildResult(models)
+				}
+				await sleep(pollMs, controller.signal)
+				continue
+			}
+			const cards = visual.cards
+			const style = cards.find((card) => card.kind === 'style')
+			const characters = cards.filter((card) => card.kind === 'character')
+			const released =
+				visual.gates.firstChapterReady ||
+				(style?.status === 'final' &&
+					!characters.some((card) => card.firstChapter) &&
+					cards.length > 0)
+			if (released) break
+			if (current.preparation?.status === 'failed') {
 				failStage(
 					'writing',
-					new Error('confirm-visual phase without visual payload'),
+					new Error(current.preparation.error?.message ?? '准备失败'),
 				)
 				return buildResult(models)
 			}
-			const mainVisualId =
-				visual.mainVisuals[0]?.id ??
-				visual.importedIllustrations?.candidates[0]?.id
-			if (!mainVisualId) {
-				failStage('writing', new Error('no main visual candidates to confirm'))
-				return buildResult(models)
+			let acted = false
+			if (style?.status === 'draft') {
+				try {
+					await call('production.finalizeCard', { workId, cardId: 'style' })
+					acted = true
+				} catch (error) {
+					if (
+						!(await get()).visual?.cards.some(
+							(card) => card.kind === 'style' && card.status === 'final',
+						)
+					) {
+						failStage('writing', error)
+						return buildResult(models)
+					}
+				}
+			} else if (current.preparation?.status === 'done') {
+				// Preparation is over: nothing will draw more candidates on its
+				// own. A draft card at this point can only be stuck for good —
+				// report it instead of burning the six-hour watchdog.
+				const stuck = cards.find((card) => card.status === 'draft')
+				if (stuck) {
+					failStage(
+						'writing',
+						new Error(
+							`workbench card ${stuck.cardId} stuck in draft after preparation ` +
+								'(no candidates to finalize — the costume batch drew nothing)',
+						),
+					)
+					return buildResult(models)
+				}
 			}
-			const characters = visual.characters.flatMap((entry) => {
-				const candidate = entry.candidates[0]
-				return candidate
-					? [
-							{
-								characterId: entry.characterId,
-								costumeId: entry.costumeId,
-								candidateId: candidate.id,
-							},
-						]
-					: []
-			})
-			const supplementalIds = visual.supplemental
-				.slice(0, 2)
-				.map((candidate) => candidate.id)
-			log(`${sample.id}: confirming visual (main=${mainVisualId})`)
-			try {
-				await call('production.confirmVisual', {
-					workId,
-					mainVisualId,
-					characters,
-					supplementalIds,
-				})
-			} catch (error) {
-				failStage('writing', error)
-				return buildResult(models)
-			}
+			if (!acted) await sleep(pollMs, controller.signal)
 		}
+		log(`${sample.id}: visual workbench final — production released`)
+		snapshot = await get()
 
 		/* ---- produce chapters: continue at confirm-first, watch steps -- */
 		let continued = false

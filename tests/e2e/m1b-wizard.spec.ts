@@ -164,12 +164,15 @@ test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a ref
 		await page.getByLabel('第 2 卷标题').fill('风起')
 		await expect(page.getByLabel('第 3 卷标题')).toHaveValue('第二卷 风止')
 		await page.getByRole('button', { name: '下一步', exact: true }).click()
-		const confirmWithReferences = page.getByRole('switch', {
-			name: /参考图时也停在角色设定/,
-		})
-		await expect(confirmWithReferences).toHaveAttribute('aria-checked', 'true')
-		await confirmWithReferences.click()
-		await expect(confirmWithReferences).toHaveAttribute('aria-checked', 'false')
+		// 视觉设定工作台的开关（task 06）：自动定稿默认关、第一章做完后停下默认开。
+		const autoFinalize = page.getByRole('switch', { name: '自动定稿' })
+		await expect(autoFinalize).toHaveAttribute('aria-checked', 'false')
+		await autoFinalize.click()
+		await expect(autoFinalize).toHaveAttribute('aria-checked', 'true')
+		const confirmFirst = page.getByRole('switch', { name: '第一章做完后停下' })
+		await expect(confirmFirst).toHaveAttribute('aria-checked', 'true')
+		await confirmFirst.click()
+		await expect(confirmFirst).toHaveAttribute('aria-checked', 'false')
 		await page.getByRole('button', { name: '开始制作' }).click()
 		await expect(page).toHaveURL(/#\/work\//)
 
@@ -203,7 +206,8 @@ test('M1b TXT wizard reviews findings, revises chapter divisions and keeps a ref
 			root,
 			`volumes/v0003/works/${volume.workIds[0]}/work.json`,
 		)
-		expect(work.settings.confirmWithReferences).toBe(false)
+		expect(work.settings.autoFinalize).toBe(true)
+		expect(work.settings.confirmFirstChapter).toBe(false)
 	} finally {
 		await closeWizard(app)
 	}

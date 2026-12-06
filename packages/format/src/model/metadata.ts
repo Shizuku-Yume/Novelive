@@ -58,7 +58,8 @@ export const workSettingsSchema = obj(
 		writerPresetId: opt(entityId),
 		fidelityReview: bool(),
 		styleReview: bool(),
-		confirmWithReferences: bool(),
+		autoFinalize: bool(),
+		confirmFirstChapter: bool(),
 		customMarks: customMarksSchema,
 		outputResolution: oneOf(['2K', '4K']),
 		// 作品主色：文档契约是「任意十六进制颜色」（docs/ux.md），且被当作
@@ -141,8 +142,42 @@ export function defaultWorkSettings(): WorkSettings {
 		chapterRules: {},
 		fidelityReview: true,
 		styleReview: false,
-		confirmWithReferences: true,
+		autoFinalize: false,
+		confirmFirstChapter: true,
 		customMarks: {},
 		outputResolution: '2K',
 	}
+}
+
+/**
+ * 旧工程设置迁移（visual-direction 任务 06，decisions 2026-12-06
+ * 「视觉设定工作台的定稿取代确认点 1，确认点 2 改为开关」）。
+ *
+ * 旧字段 `confirmWithReferences`（「已有参考图时停在确认点 1」，默认开）
+ * 已随确认点 1 的废止删除；schema 是 open object，字段永不出现在类型里，
+ * 但旧 work.json 的字节里还有它。映射规则（确定性的，逐字段）：
+ *
+ * - 旧 `confirmWithReferences: false`（不停在确认点 1，直接继续）→
+ *   `autoFinalize: true`：准备阶段候选完成后自动定稿，与「不停」同义；
+ * - 旧 `confirmWithReferences: true`（默认，停下等创作者）→
+ *   `autoFinalize: false`：每张卡草稿，等创作者在工作台定稿；
+ * - `confirmFirstChapter` 无对应旧字段：旧行为恒为「第一章做完后停下」，
+ *   一律迁移为 `true`（新默认值），行为不变；
+ * - 旧字段本身从结果中删除，不写回磁盘——下次保存设置时文件自然干净。
+ *
+ * 输入是 schema 校验通过后的值（open object 保留未知键），输出是完整的
+ * 当前 `WorkSettings`。已是新形状的输入原样通过（幂等）。
+ */
+export function migrateWorkSettings(input: WorkSettings): WorkSettings {
+	const legacy = input as unknown as Record<string, unknown>
+	const output: Record<string, unknown> = { ...legacy }
+	if ('confirmWithReferences' in output) {
+		const stoppedAtConfirm = output.confirmWithReferences !== false
+		delete output.confirmWithReferences
+		// 只在新字段缺席时映射；两者同现（半迁移状态）以新字段为准。
+		if (!('autoFinalize' in output)) output.autoFinalize = !stoppedAtConfirm
+	}
+	if (!('autoFinalize' in output)) output.autoFinalize = false
+	if (!('confirmFirstChapter' in output)) output.confirmFirstChapter = true
+	return output as unknown as WorkSettings
 }

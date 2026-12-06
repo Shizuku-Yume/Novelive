@@ -69,7 +69,7 @@ export function Review({
 	/** IMP-3：取消在途的 revise 调用；后端随取消回滚到重写前的状态。 */
 	onCancel?: () => void
 	onChange(layout: ImportLayout): void
-	onFinish(revise: boolean): void
+	onFinish(): void
 }) {
 	const total = wizard.paragraphs
 	const chapterAt = (paragraph: number) =>
@@ -80,9 +80,7 @@ export function Review({
 		layout.volumes.every((volume) => volume.title.trim())
 	const references = wizard.references.length + selectedIllustrations.length
 	const [step, setStep] = useState(1)
-	const [reviewed, setReviewed] = useState(true)
-	const advance = (review: boolean) => {
-		setReviewed(review)
+	const advance = () => {
 		setStep(2)
 	}
 	const languageOptions = [
@@ -136,7 +134,8 @@ export function Review({
 												...wizard.suggested,
 												title: layout.title,
 												language: layout.language,
-												confirmWithReferences: layout.confirmWithReferences,
+												autoFinalize: layout.autoFinalize,
+												confirmFirstChapter: layout.confirmFirstChapter,
 											})
 										}
 									>
@@ -383,30 +382,38 @@ export function Review({
 								})}
 							</fieldset>
 						)}
-						{references > 0 && (
-							<div className={styles.toggleRow}>
-								<span className={styles.toggleCopy}>
-									<strong>
-										{t('已有 {{value}} 张参考图时也停在角色设定', {
-											value: references,
-										})}
-									</strong>
-									<span className={styles.hint}>
-										{t('关闭后直接用参考图开始制作第一章。')}
-									</span>
+						<div className={styles.toggleRow}>
+							<span className={styles.toggleCopy}>
+								<strong>{t('自动定稿')}</strong>
+								<span className={styles.hint}>
+									{t('候选画完后自动定稿并开工，不用逐张确认。')}
 								</span>
-								<Toggle
-									on={layout.confirmWithReferences}
-									disabled={busy}
-									aria-label={t('已有 {{value}} 张参考图时也停在角色设定', {
-										value: references,
-									})}
-									onChange={(confirmWithReferences) =>
-										onChange({ ...layout, confirmWithReferences })
-									}
-								/>
-							</div>
-						)}
+							</span>
+							<Toggle
+								on={layout.autoFinalize}
+								disabled={busy}
+								aria-label={t('自动定稿')}
+								onChange={(autoFinalize) =>
+									onChange({ ...layout, autoFinalize })
+								}
+							/>
+						</div>
+						<div className={styles.toggleRow}>
+							<span className={styles.toggleCopy}>
+								<strong>{t('第一章做完后停下')}</strong>
+								<span className={styles.hint}>
+									{t('关闭后第一章发布，后续章节不停直接继续做。')}
+								</span>
+							</span>
+							<Toggle
+								on={layout.confirmFirstChapter}
+								disabled={busy}
+								aria-label={t('第一章做完后停下')}
+								onChange={(confirmFirstChapter) =>
+									onChange({ ...layout, confirmFirstChapter })
+								}
+							/>
+						</div>
 					</Card>
 				)}
 				<footer className={styles.footer}>
@@ -428,7 +435,7 @@ export function Review({
 								<Button
 									variant="ghost"
 									disabled={busy}
-									onClick={() => advance(false)}
+									onClick={() => advance()}
 								>
 									{t('跳过核对')}
 								</Button>
@@ -436,7 +443,7 @@ export function Review({
 									variant="primary"
 									icon={ArrowRight}
 									disabled={busy || !valid}
-									onClick={() => advance(true)}
+									onClick={() => advance()}
 								>
 									{t('下一步')}
 								</Button>
@@ -456,7 +463,7 @@ export function Review({
 									icon={WandSparkles}
 									loading={busy}
 									disabled={busy}
-									onClick={() => onFinish(reviewed)}
+									onClick={() => onFinish()}
 								>
 									{t('开始制作')}
 								</Button>

@@ -46,7 +46,7 @@ async function existingProject() {
 	const work = await project.read(workFile)
 	await project.write(workFile, {
 		...work,
-		settings: { ...work.settings, confirmWithReferences: false },
+		settings: { ...work.settings, autoFinalize: true },
 	})
 	for (const scope of [
 		{ level: 'series' },

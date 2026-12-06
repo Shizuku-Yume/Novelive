@@ -3,15 +3,19 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createConfigStore } from '../../../../packages/creator/src/config'
-import { importFileProject } from '../../../../packages/creator/src/import/wizard'
+import {
+	importFileProject,
+	type WizardReport,
+} from '../../../../packages/creator/src/import/wizard'
+import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import { entitySlug } from '../../../../packages/creator/src/synthesis/cluster'
+import { projectFiles } from '../../../../packages/format/src/model'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
 	kernelRequest,
-	kernelRequestText,
 	kernelSse,
 	kernelSseTurn,
 } from '../../kernel-sse'
@@ -62,6 +66,27 @@ const synthetic: typeof globalThis.fetch = async (input, init) => {
 			label: isScene ? 'character' : 'irrelevant',
 			...(isScene ? { characterId: 'new-character-ada' } : {}),
 			reason: screeningReason,
+		})
+	}
+	// 插图人物裁切（task 03 插图裁切 / task 06 工作台的 EPUB 身份参考来源）：
+	// 准备阶段对每张入选插图跑一次框选。人设图（scene.png 筛选判为
+	// character 的那张）框出 Ada 的全身与脸部；无关插图没有可识别角色。
+	// 请求文本里带 Illustration: <id>——illustration-1 是书里的第一张
+	// （scene.png，见 books.ts 的 spine 顺序）。
+	if (kernel.tools.includes('submit_crops')) {
+		const isDesign = kernel.text.includes('Illustration: illustration-1')
+		return kernelSse('submit_crops', {
+			colorMode: 'color',
+			characters: isDesign
+				? [
+						{
+							characterId: 'new-character-ada',
+							body: { ymin: 100, xmin: 250, ymax: 933, xmax: 800 },
+							face: { ymin: 117, xmin: 325, ymax: 350, xmax: 675 },
+							confidence: 0.9,
+						},
+					]
+				: [],
 		})
 	}
 	if (kernel.tools.includes('submit_plan'))
@@ -297,44 +322,79 @@ try {
 			})
 			assert.equal(imported.status, 'ready')
 			await production.remember(imported.workId, imported.projectDir)
+			// 视觉想法的插图勾选（向导第 2 步）是创作者在真实流程里的选择：
+			// 无头导入写 selectedIllustrations: []，准备的裁切与画风来源都只认
+			// 入选插图——这里按向导的真实行为把两张插图都选上（人设图经裁切
+			// 进造型候选，彩色图进画风参考判定）。
+			{
+				using project = await Project.open(imported.projectDir)
+				const reportFile = projectFiles.importReport
+				const report = (await project.read(reportFile)) as WizardReport
+				// 向导报告 schema 是 open object：`illustrations`/
+				// `selectedIllustrations` 是向导扩展字段（与下方 references
+				// 写法一致）——在写边界一次性命名扩展形状。
+				await project.write(reportFile, {
+					...report,
+					selectedIllustrations: (report.illustrations ?? []).map(
+						({ id }) => id,
+					),
+				} as WizardReport)
+			}
+			{
+				using project = await Project.open(imported.projectDir)
+				const series = await project.read(projectFiles.series)
+				const file = projectFiles.work(series.volumeIds[0], imported.workId)
+				const work = await project.read(file)
+				await project.write(file, {
+					...work,
+					settings: { ...work.settings, autoFinalize: true },
+				})
+			}
 			const session = await production.get(imported.workId)
 			// D2 explicit start, same contract as the production units below:
 			// opening the session only opens the lazy session, so the screening
 			// preparation begins with the explicit start command and runs as
-			// service-level background work — poll the snapshot until the
-			// confirm-visual pool assembles.
+			// service-level background work. 视觉设定工作台（task 06 新流程）：
+			// 确认点 1 已废止——开 autoFinalize 让准备自动定稿，保留盒带
+			// 原本「一气呵成」的时间线；设置必须在 start 之前写好。
 			await session.start()
-			for (let spins = 0; !session.snapshot().visual && spins < 3000; spins++) {
-				const preparation = session.snapshot().preparation
+			// autoFinalize 开：准备在内部定稿画风卡（原作彩色插图为画风参考，
+			// source.kind 'illustration'）并自动开工。等准备落定且造型候选批次
+			// 出完，断言新工作台形状——EPUB 人设经裁切进入造型候选批次，第一版
+			// 第一张即 costume-epub 编辑（来源 epub）。
+			for (let spins = 0; ; spins++) {
+				const snapshot = session.snapshot()
+				const preparation = snapshot.preparation
 				if (preparation?.status === 'failed')
 					throw new Error(
 						`Preparation failed while authoring: ${JSON.stringify(preparation.error)}`,
 					)
+				if (
+					preparation?.status === 'done' &&
+					snapshot.visual &&
+					!snapshot.visual.groups.some((group) => group.drawing)
+				)
+					break
+				assert.ok(
+					spins < 3000,
+					`Preparation never settled: ${JSON.stringify(preparation)}`,
+				)
 				const { promise, resolve } = Promise.withResolvers<void>()
 				setTimeout(resolve, 20)
 				await promise
 			}
-			assert.ok(
-				session.snapshot().visual,
-				`confirm-visual pool never assembled: ${JSON.stringify(session.snapshot().preparation)}`,
+			const visual = session.snapshot().visual
+			assert.ok(visual, 'Expected the visual workbench snapshot')
+			assert.equal(visual.style.sourceKind, 'illustration')
+			const characterCard = visual.cards.find(
+				(card) => card.kind === 'character',
 			)
-			const visual = session.snapshot().visual?.importedIllustrations
-			assert.deepEqual(visual?.recommended, ['illustration-1'])
-			assert.equal(visual?.candidates.length, 2)
-			const group = session.snapshot().visual?.characters[0]
-			assert.equal(group?.candidates[0].id, 'costume-epub')
-			await session.confirm({
-				workId: imported.workId,
-				mainVisualId: 'illustration-2',
-				supplementalIds: [],
-				characters: [
-					{
-						characterId: group.characterId,
-						costumeId: group.costumeId,
-						candidateId: 'costume-epub',
-					},
-				],
-			})
+			assert.ok(characterCard, 'Expected a character card in the workbench')
+			const group = visual.groups.find(
+				(candidate) => candidate.cardId === characterCard.cardId,
+			)
+			assert.ok(group, 'Expected the EPUB costume candidate group')
+			assert.equal(group.versions[0]?.candidates[0]?.source, 'epub')
 			await session.queue.idle()
 			assert.notEqual(session.snapshot().phase, 'confirm-visual')
 		}
@@ -355,33 +415,72 @@ try {
 			})
 			if (imported.status !== 'ready') throw new Error('Expected ready')
 			await production.remember(imported.workId, imported.projectDir)
+			// 向导参考图：新流程里主视觉不再充当画风参考，系列继承
+			// （approvedVisual）只认 confirmed 且带 references 的画风条目——
+			// 没有参考图的 TXT 作品永远写不出系列画风，合入的卷会卡在
+			// visual-owner 门。创作者导入时供图是向导的真实能力，这里写进
+			// 向导报告（confirmSeriesStyleReferences 在画风定稿时消费），
+			// 与 production-reopen-gate 的集成测试同一种写法。
+			{
+				using project = await Project.open(imported.projectDir)
+				await project.writeFile(
+					'source/references/01.png',
+					await picture(64, 64, false),
+				)
+				const reportFile = projectFiles.importReport
+				// 向导报告 schema 是 open object：`references` 是向导扩展字段，
+				// schema 静态类型里没有（与 production-reopen-gate 同一写法）——
+				// 在写边界一次性命名扩展形状。
+				const report = {
+					...(await project.read(reportFile)),
+					references: ['source/references/01.png'],
+				} as WizardReport
+				await project.write(reportFile, report)
+			}
+
+			// 视觉设定工作台（task 06 新流程）：确认点 1 已废止，confirmVisual
+			// 不存在。开 autoFinalize——视觉属主卷的准备自动定稿画风卡并直接
+			// 开工；继承画风的续卷/合卷沿用同一连续时间线。设置必须在 start
+			// 之前写好：准备现读作品文件里的 settings。合入的卷在同一工程里
+			// 有自己的 work.json，每个作品开工前都要写。
+			const autoFinalize = async (workId: string) => {
+				using project = await Project.open(imported.projectDir)
+				const series = await project.read(projectFiles.series)
+				for (const volumeId of series.volumeIds) {
+					const volume = await project.read(projectFiles.volume(volumeId))
+					if (!volume.workIds.includes(workId)) continue
+					const file = projectFiles.work(volumeId, workId)
+					const work = await project.read(file)
+					await project.write(file, {
+						...work,
+						settings: { ...work.settings, autoFinalize: true },
+					})
+					return
+				}
+				throw new Error(`No volume owns ${workId}`)
+			}
 			const complete = async (workId: string) => {
 				const session = await production.get(workId)
 				// D2 显式开始契约：get 只打开惰性会话，准备要显式 start 点燃。
-				// start 在第一个准备单元真正派发后返回；主视觉候选是准备的
-				// 收尾，轮到 confirm 时快照的 visual 已经组装好——先等它出现。
+				// 自动定稿的作品不停在 confirm-visual（该相位已随确认点 1 废止）：
+				// 准备落定即开工，等相位经 producing 落到 confirm-first；继承
+				// 画风的卷同样一路开到 confirm-first。
+				await autoFinalize(workId)
 				await session.start()
-				// 主视觉候选是准备的收尾：确认前等快照把它组装出来（加入系列
-				// 继承主视觉的卷没有候选，visual 一直是 null，直接落到 confirm-first）。
 				for (
 					let spins = 0;
-					!session.snapshot().visual &&
-					session.snapshot().phase !== 'confirm-first' &&
-					spins < 6000;
+					session.snapshot().phase !== 'confirm-first' && spins < 6000;
 					spins++
 				) {
+					const preparation = session.snapshot().preparation
+					if (preparation?.status === 'failed')
+						throw new Error(
+							`Preparation failed while authoring: ${JSON.stringify(preparation.error)}`,
+						)
 					const { promise, resolve } = Promise.withResolvers<void>()
 					setTimeout(resolve, 10)
 					await promise
 				}
-				const visual = session.snapshot().visual
-				if (visual)
-					await session.confirm({
-						workId,
-						mainVisualId: visual.mainVisuals[0].id,
-						characters: [],
-						supplementalIds: [],
-					})
 				await session.queue.idle()
 				assert.equal(
 					session.snapshot().phase,

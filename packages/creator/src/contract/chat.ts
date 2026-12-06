@@ -45,6 +45,9 @@ const position = union([
 		sourceIds: opt(arr(paragraphId, { uniqueItems: true })),
 	}),
 	obj({ kind: lit('bible'), entryId: opt(entityId) }),
+	// 视觉设定工作台的卡：cardId 为 'style' 或角色 id；Agent 改卡片走
+	// 现有的设定修改提议（propose_bible_change），position 只标记语境。
+	obj({ kind: lit('visual'), cardId: entityId }),
 ])
 
 export const proposalPayloadSchema = union([

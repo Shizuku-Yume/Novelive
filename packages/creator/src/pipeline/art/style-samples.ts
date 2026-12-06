@@ -99,8 +99,16 @@ function sampleSlots(character: Character): PainterSlots {
 }
 
 function sampleStyle(bible: { style: readonly Style[] }): Style {
+	// 纯文字兜底条目没有参考图：多条兜底并存时（合成/visual lane 的兜底
+	// 在各层级的重复写入）引用列空的是同一条的副本，选带引用的那条——
+	// 样张是「还没有参考图」的补救，不该把参考图已存在的条目重复覆盖。
 	return (
-		bible.style.find(({ status }) => status === 'confirmed') ?? bible.style[0]
+		bible.style.find(
+			({ status, references }) => status === 'confirmed' && references?.length,
+		) ??
+		bible.style.find(({ status }) => status === 'confirmed') ??
+		bible.style.find(({ references }) => references?.length) ??
+		bible.style[0]
 	)
 }
 
@@ -227,19 +235,34 @@ export async function chooseStyleSample(
 	options: {
 		scope?: ProjectScope
 		readScope?: ProjectScope
+		// 视觉设定工作台的调用方把 visual lane 解析出的兜底画风条目显式
+		// 传入：工作台样张（candidates/style/sample/）服务于纯文字兜底，
+		// 而兜底条目经常根本没落盘（productionBible 的内存兜底链）——
+		//  bible 里查不到条目不是拒绝的理由，传入的条目就是要写的那条。
+		baseStyle?: Style
 	} = {},
 ): Promise<Style> {
 	const scope = options.scope ?? { level: 'series' }
 	const readScope = options.readScope ?? scope
 	const bible = await resolveBible(project, readScope)
-	const style = sampleStyle(bible)
+	const style = options.baseStyle ?? sampleStyle(bible)
 	if (!style) throw new Error('设定集里还没有画风条目')
 	// id 与路径经 IPC round-trip 回来：id 必须是生成时下发的目录安全短 ID，
-	// 路径必须落在 samples 目录内——否则拒绝，不把任意工程文件复制成参考。
+	// 路径必须是样张候选——探索通道（assets/style/samples/）与工作台通道
+	// （candidates/style/sample/v<version>/）都接受，拒绝把任意工程文件
+	// 复制成参考。
 	if (!/^[0-9a-f]{12}$/.test(sample.id))
 		throw new Error(`画风样张 ID 无效：${sample.id}`)
-	const expectedSuffix = `${styleSampleDirectory}/${sample.id}.webp`
-	if (!sample.path.endsWith(expectedSuffix))
+	const explorationSuffix = `${styleSampleDirectory}/${sample.id}.webp`
+	const workbenchSuffix = `candidates/style/sample/${sample.id}.webp`
+	const workbenchVersioned = new RegExp(
+		`candidates/style/sample/v\\d+/${sample.id}\\.webp$`,
+	)
+	if (
+		!sample.path.endsWith(explorationSuffix) &&
+		!sample.path.endsWith(workbenchSuffix) &&
+		!workbenchVersioned.test(sample.path)
+	)
 		throw new Error(`画风样张路径无效：${sample.path}`)
 	// 样张文件必须存在——id 是创作者在界面点选的那张，读不到说明文件被
 	// 外部动过，拒绝写入比静默跳过诚实。

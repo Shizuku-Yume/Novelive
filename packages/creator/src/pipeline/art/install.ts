@@ -1,10 +1,10 @@
-import { projectFiles, type Style } from '@novelive/format/model'
+import { projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import {
 	encodeRedrawUpdate,
 	writeAuditedFiles,
 } from '../../editor/history/storage'
-import { entryOwner, persistOwnedEntries } from '../../project/series/ownership'
+import { entryOwner } from '../../project/series/ownership'
 import {
 	type Profile,
 	postprocess,
@@ -15,14 +15,12 @@ import {
 import type { Dimensions } from './check'
 import {
 	type ArtContext,
-	type Candidate,
 	isDrawnBase,
 	outputSize,
 	persistRegistry,
 	registry,
 	resizeProfile,
 	scoped,
-	type VisualCandidates,
 	writeRegistry,
 } from './production'
 
@@ -103,136 +101,46 @@ export function adopt(
 	})
 }
 
-export async function confirmVisual(
-	ctx: ArtContext,
-	style: Style,
-	pool: VisualCandidates,
-	selection: {
-		mainVisualId: string
-		supplementalIds: readonly string[]
-		characters: readonly {
-			characterId: string
-			costumeId: string
-			candidateId: string
-		}[]
-	},
-) {
-	const find = (candidates: readonly Candidate[], id: string) => {
-		const match = candidates.find((candidate) => candidate.id === id)
-		if (!match) throw new Error(`Unknown visual candidate: ${id}`)
-		return match.cachePath
-	}
-	if (
-		selection.supplementalIds.length > 2 ||
-		new Set(selection.supplementalIds).size !==
-			selection.supplementalIds.length ||
-		selection.supplementalIds.includes(selection.mainVisualId) ||
-		selection.characters.length !== pool.characters.length
-	)
-		throw new Error('Invalid visual selection')
-	const main = find(pool.mainVisuals, selection.mainVisualId)
-	const supplemental = selection.supplementalIds.map((id) =>
-		find(pool.supplemental, id),
-	)
-	const costumes = pool.characters.map(
-		({ characterId, costumeId, candidates }) => {
-			const matches = selection.characters.filter(
-				(item) =>
-					item.characterId === characterId && item.costumeId === costumeId,
-			)
-			if (matches.length !== 1)
-				throw new Error(`Select a candidate for ${characterId}/${costumeId}`)
-			return {
-				id: `${characterId}/${costumeId}/neutral`,
-				path: find(candidates, matches[0].candidateId),
-			}
-		},
-	)
-	const references: NonNullable<Style['references']> = []
-	const styleScope = await entryOwner(
-		ctx.project,
-		ctx.options.readScope ?? ctx.scope,
-		ctx.scope,
-		projectFiles.style,
-		style.id,
-	)
-	for (const [i, source] of [main, ...supplemental].entries()) {
-		const path = projectFiles
-			.style(styleScope)
-			.path.replace(
-				'bible/style.json',
-				i === 0
-					? 'assets/style/main-visual.webp'
-					: `assets/style/supplemental-${i}.webp`,
-			)
-		await saveWebp(
-			ctx,
-			path,
-			await ctx.project.readFile(source),
-			outputSize(ctx, false),
-			resizeProfile(ctx),
-		)
-		await writeRegistry(ctx, async () => {
-			const profile = (await readProfiles(ctx.project))[source]?.profile
-			await recordProfile(ctx.project, path, profile ?? resizeProfile(ctx))
-		})
-		references.push({
-			path,
-			description: i === 0 ? '主视觉' : '补充画风参考',
-		})
-	}
-	await writeRegistry(ctx, async () => {
+/**
+ * 装成立绘基准（视觉设定工作台的定稿/恢复路径）：把候选写进
+ * `<characterId>/<costumeId>/neutral` 的资产路径并保证登记条目存在。
+ * 与 adopt 的区别：adopt 要求条目已登记（章节换装/编辑器替换，登记由
+ * 章节暂存完成），而定稿一张角色卡时该角色的 neutral 往往还没登记——
+ * 登记条目本是章节暂存或已删除的 confirmVisual 创建的。这里沿用旧
+ * confirmVisual 的语义：条目缺失时按 `assets/characters/<id>.webp` 自建，
+ * 已有时覆盖写并把状态转回 drawn（清除 mattingUnavailableIssue）。
+ */
+export function installBase(ctx: ArtContext, id: string, source: string) {
+	return writeRegistry(ctx, async () => {
 		const resolved = await registry(ctx)
 		const profiles = await readProfiles(ctx.project)
-		for (const { id, path } of costumes) {
-			const existing = resolved.entries.find((entry) => entry.id === id)
-			const destination =
-				existing?.path ?? scoped(ctx, `assets/characters/${id}.webp`)
-			await saveWebp(
-				ctx,
-				destination,
-				await ctx.project.readFile(path),
-				outputSize(ctx, true),
-				resizeProfile(ctx),
-			)
-			await recordProfile(
-				ctx.project,
-				destination,
-				profiles[path]?.profile ?? resizeProfile(ctx),
-			)
-			if (existing) {
-				existing.status = 'drawn'
-				delete existing.mattingUnavailableIssue
-			} else
-				resolved.entries.push({
-					id,
-					path: destination,
-					type: 'character',
-					status: 'drawn',
-					aliases: [],
-				})
-		}
-		await persistRegistry(ctx, resolved)
-	})
-	// 写入真实参考图后，纯文字兜底的标记不再成立：noReferenceImage 移除
-	// （不是置 false，见 bible.ts 的字段注释）；kind 'none' 的来源同样不
-	// 再成立（本条目不携带任何「没有参考图」语义），library/illustration/
-	// sample 来源原样保留——确认主视觉替换的是参考图，不改画风出处。
-	const { noReferenceImage: _dropped, source, ...rest } = style
-	const chosen: Style = {
-		...rest,
-		...(source && source.kind !== 'none' ? { source } : {}),
-		status: 'confirmed',
-		references,
-	}
-	await writeRegistry(ctx, () =>
-		persistOwnedEntries(
+		const existing = resolved.entries.find((entry) => entry.id === id)
+		const destination =
+			existing?.path ?? scoped(ctx, `assets/characters/${id}.webp`)
+		await saveWebp(
+			ctx,
+			destination,
+			await ctx.project.readFile(source),
+			outputSize(ctx, true),
+			resizeProfile(ctx),
+		)
+		await recordProfile(
 			ctx.project,
-			ctx.options.readScope ?? ctx.scope,
-			ctx.scope,
-			projectFiles.style,
-			[chosen],
-		),
-	)
-	return chosen
+			destination,
+			profiles[source]?.profile ?? resizeProfile(ctx),
+		)
+		if (existing) {
+			existing.status = 'drawn'
+			delete existing.mattingUnavailableIssue
+		} else
+			resolved.entries.push({
+				id,
+				path: destination,
+				type: 'character',
+				status: 'drawn',
+				aliases: [],
+			})
+		await persistRegistry(ctx, resolved)
+		return destination
+	})
 }

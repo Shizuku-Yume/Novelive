@@ -21,6 +21,7 @@ export class SchedulerHost {
 	readonly slot?: SchedulerOptions['slot']
 	readonly imageBudget?: SchedulerOptions['imageBudget']
 	readonly runPolicy?: SchedulerOptions['runPolicy']
+	readonly confirmFirstChapter?: SchedulerOptions['confirmFirstChapter']
 	disposed = false
 	// Prepared statements are cached per SQL text on the host — the owner of
 	// shared mutable state — never in module scope. Cached statements die with
@@ -39,6 +40,7 @@ export class SchedulerHost {
 		this.slot = options.slot
 		this.imageBudget = options.imageBudget
 		this.runPolicy = options.runPolicy
+		this.confirmFirstChapter = options.confirmFirstChapter
 	}
 
 	private statement(sql: string) {

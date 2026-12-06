@@ -1,10 +1,20 @@
 import { appendFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { projectFiles, type Style } from '@novelive/format/model'
 import sharp from 'sharp'
 import type { TextConnection } from '../../../../packages/creator/src/models/text'
 import { ArtProduction } from '../../../../packages/creator/src/pipeline/art'
+import {
+	createArtContext,
+	writeRegistry,
+} from '../../../../packages/creator/src/pipeline/art/production'
+import {
+	drawCostumeBatch,
+	drawMainVisual,
+} from '../../../../packages/creator/src/pipeline/art/visual-workbench'
 import { Project } from '../../../../packages/creator/src/project'
+import { persistOwnedEntries } from '../../../../packages/creator/src/project/series/ownership'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import { bible, projectSeed } from './fixture'
 
@@ -166,14 +176,69 @@ async function run() {
 				upscaleTier: 'anime',
 			},
 		})
-		const pool = await art.candidates(bible, [])
-		console.log(`Key visual candidates: ${pool.mainVisuals.length}`)
-		const style = await art.confirmVisual(bible.style, pool, {
-			mainVisualId: 'visual-1',
-			supplementalIds: [],
-			characters: [],
+		// 视觉设定工作台流程（任务 06 后确认点 1 的 candidates/confirmVisual
+		// 已删除）：造型候选按组画一批、定稿一张装成立绘基准，画风定稿后画
+		// 一张主视觉。提供方冒烟覆盖的仍是同一条出图后端管线。
+		const ctx = createArtContext(project, {
+			replay: {
+				mode: mode === 'record' ? 'replay' : 'strict',
+				directory,
+				fetch: mode === 'record' ? recordMissing : paidFetch,
+			},
+			main: { ...connection, model: mainModel },
+			fast: { ...connection, model: fastModel },
+			visual: { ...connection, model: visualModel, vision: true },
+			image: {
+				baseUrl: connection.baseUrl,
+				apiKey,
+				model: imageModel,
+				nativeMaxEdge: 1536,
+				concurrency: 1,
+				retries: 1,
+				quality: 'medium',
+				postProcess: 'off',
+				upscaleTier: 'anime',
+			},
 		})
+		// 画风定稿（fixture 级复刻 confirmSeriesStyleReferences 的持久终态：
+		// 作品没有向导参考图时纯文字兜底——references 为空、条目转
+		// confirmed）；随后一张主视觉。
+		const style: Style = { ...bible.style, status: 'confirmed' }
+		await writeRegistry(ctx, () =>
+			persistOwnedEntries(
+				project,
+				ctx.options.readScope ?? ctx.scope,
+				ctx.scope,
+				projectFiles.style,
+				[style],
+			),
+		)
+		await drawMainVisual(ctx, { ...bible, style })
+		const adaCostumes = bible.characters[0].costumes
+		if (!adaCostumes?.length)
+			throw new Error('Fixture bible is missing ada costumes')
+		const batch = await drawCostumeBatch(
+			ctx,
+			{ ...bible, style },
+			bible.characters[0],
+			adaCostumes[0],
+		)
+		console.log(`Costume candidates: ${batch.candidates.length}`)
 		const confirmed = { ...bible, style }
+		// 注册先行（ada/uniform/neutral 在行里）才能把候选装成基准——与
+		// session 定稿的安装副作用同一路径（installCostumeCandidate → adopt）。
+		// 冒烟直接登记立绘基准行：真实流程里它由导演 staging 声明进登记表。
+		const [base] = await art.register(
+			[
+				{
+					id: 'ada/uniform/neutral',
+					kind: 'character',
+					description: 'Ada in her uniform',
+				},
+			],
+			confirmed,
+		)
+		await art.adopt(base.assetId, batch.candidates[0].cachePath)
 		const jobs = await art.register(
 			[
 				{

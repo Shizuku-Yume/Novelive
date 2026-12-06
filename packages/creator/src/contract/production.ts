@@ -66,17 +66,107 @@ const candidateSchema = obj({
 	id: entityId,
 	cachePath: str({ minLength: 1 }),
 })
-const visualChoices = {
-	mainVisualId: entityId,
-	characters: arr(
+// 视觉设定工作台的候选来源：首批自动生成 batch；「在这张基础上改」redraw；
+// EPUB 插图裁入 epub；创作者上传 upload；向导参考图 reference。
+// 与工程数据库 visual_candidate.source 的 CHECK 一一对应。
+const visualCandidateSource = oneOf([
+	'batch',
+	'redraw',
+	'epub',
+	'upload',
+	'reference',
+])
+
+// 工作台卡标识：画风卡固定 'style'（样张组 costumeId 固定 'sample'），
+// 角色卡是设定集角色 id、组按造型 id 分组。
+const visualCard = obj({
+	cardId: entityId,
+	kind: oneOf(['style', 'character']),
+	status: oneOf(['draft', 'final']),
+	// 第一章主要角色（仅角色卡有意义；准备阶段按设定集写入，创作者不可改）
+	firstChapter: bool(),
+	finalizedAt: opt(int({ minimum: 0 })),
+})
+
+const visualVersion = obj({
+	version: int({ minimum: 1 }),
+	createdAt: int({ minimum: 0 }),
+	note: opt(str()),
+	base: opt(
 		obj({
-			characterId: entityId,
-			costumeId: entityId,
-			candidateId: entityId,
+			version: int({ minimum: 1 }),
+			candidateIndex: int({ minimum: 1 }),
 		}),
 	),
-	supplementalIds: arr(entityId, { maxItems: 2, uniqueItems: true }),
-}
+	candidates: arr(
+		obj({
+			candidateIndex: int({ minimum: 1 }),
+			cachePath: str({ minLength: 1 }),
+			source: visualCandidateSource,
+		}),
+		{ minItems: 1 },
+	),
+})
+
+const visualGroup = obj({
+	cardId: entityId,
+	// 角色卡为造型 id；画风兜底样张固定 'sample'
+	costumeId: entityId,
+	costumeName: opt(str()),
+	characterName: opt(str()),
+	versions: arr(visualVersion),
+	// 当前生效的候选（安装进素材登记表的那张）；未定稿时为空 = 未选
+	current: opt(
+		obj({
+			version: int({ minimum: 1 }),
+			candidateIndex: int({ minimum: 1 }),
+		}),
+	),
+	// 本批生成失败张数（沿用 PREP-9 语义；不入库，按内存批次计）
+	failed: opt(int({ minimum: 0 })),
+	// 正在重画（界面禁用入口）
+	drawing: opt(lit(true)),
+	// 该组最近一次重画批次的失败（命令已返回成功快照后批次在后台爆炸：
+	// 失败经快照透出，直到同组下一次重画启动/成功）。界面据它提示重画失败。
+	error: opt(obj({ code: str(), message: str() })),
+})
+
+const visualNote = obj({
+	noteId: str({ minLength: 1 }),
+	cardId: entityId,
+	costumeId: entityId,
+	note: str(),
+	createdAt: int({ minimum: 0 }),
+})
+
+// 工作台快照（取代确认点 1 的固定 3 主视觉契约）：卡列表 + 放行门 +
+// 画风来源 + 每组候选版本 + 修改意见 + 主视觉。契约细节见
+// .workflow/evidence/visual-direction/task06/contract.md §4。
+const visualWorkbench = obj({
+	cards: arr(visualCard),
+	gates: obj({
+		styleFinal: bool(),
+		// 画风 + 第一章主要角色全部定稿；界面据它弹确认（只是提示不是闸门）
+		firstChapterReady: bool(),
+	}),
+	style: obj({
+		sourceKind: oneOf(['library', 'illustration', 'sample', 'none']),
+		sourceLabel: opt(str()),
+		// 自动选择的理由（界面展示）
+		reason: str(),
+		noReferenceImage: opt(lit(true)),
+	}),
+	groups: arr(visualGroup),
+	notes: arr(visualNote),
+	// 主视觉（画风定稿后画一张；只用于作品主色与书库封面，不决定画风）
+	mainVisual: opt(
+		obj({
+			cachePath: str({ minLength: 1 }),
+			createdAt: int({ minimum: 0 }),
+		}),
+	),
+	mainVisualPending: opt(lit(true)),
+})
 
 /**
  * Real cumulative spend of one preparation stage, read out of the `usage`
@@ -150,38 +240,7 @@ export const productionSnapshotSchema = obj({
 	status: productionStatusSchema,
 	chapters: arr(productionChapterSchema),
 	blockedChapterId: opt(entityId),
-	visual: nullable(
-		obj({
-			mainVisuals: arr(candidateSchema, { minItems: 3, maxItems: 3 }),
-			mattingUnavailable: opt(lit(true)),
-			characters: arr(
-				obj({
-					characterId: entityId,
-					costumeId: entityId,
-					characterName: opt(str()),
-					costumeName: opt(str()),
-					candidates: arr(candidateSchema, { minItems: 1 }),
-					// Costume candidates that failed to generate (missing choices);
-					// zero/absent when every candidate succeeded (PREP-9).
-					failed: opt(int({ minimum: 0 })),
-				}),
-			),
-			supplemental: arr(candidateSchema),
-			// Main-visual candidates that failed to generate; surfaced so the
-			// creator knows they are seeing fewer than the promised three.
-			failedMainVisuals: opt(int({ minimum: 0 })),
-			importedIllustrations: opt(
-				obj({
-					fallback: bool(),
-					// Why screening failed or partially failed; shown in the banner.
-					error: opt(str()),
-					recommended: arr(entityId),
-					selected: arr(entityId),
-					candidates: arr(candidateSchema),
-				}),
-			),
-		}),
-	),
+	visual: nullable(visualWorkbench),
 	attention: opt(
 		arr(
 			obj({
@@ -242,8 +301,46 @@ export const productionCommands = {
 		input: obj({ ...work, assetId }),
 		output: nullable(obj({ cachePath: str({ minLength: 1 }) })),
 	},
-	'production.confirmVisual': {
-		input: obj({ ...work, ...visualChoices }),
+	// 视觉设定工作台：定稿一张卡（画风 'style' 或角色 id）。幂等；
+	// 角色卡要求每套造型都有候选，画风未定稿时定稿角色卡报
+	// visual_style_not_final。触发开工的那次定稿由调度侧启动第一章，
+	// 界面据快照 gates.firstChapterReady 的变化弹确认（只是提示）。
+	'production.finalizeCard': {
+		input: obj({ ...work, cardId: entityId, costumeId: opt(entityId) }),
+		output: productionSnapshotSchema,
+	},
+	// 重开一张卡回草稿。画风卡重开时全部角色卡连锁回草稿；已开工的
+	// 章节与素材不撤回，只影响尚未开工的图。
+	'production.reopenCard': {
+		input: obj({ ...work, cardId: entityId }),
+		output: productionSnapshotSchema,
+	},
+	// 「在这张基础上改」：以指定版本指定候选为 identity 参考，带修改意见
+	// 重画 count 张，写为新版本（历史保留）。画风未定稿报
+	// visual_style_not_final；画风兜底样张用 cardId 'style' +
+	// costumeId 'sample'。批次落库后即返回快照，绘制完成后快照再推。
+	'production.redrawCandidates': {
+		input: obj({
+			...work,
+			cardId: entityId,
+			costumeId: entityId,
+			baseVersion: int({ minimum: 1 }),
+			baseCandidateIndex: int({ minimum: 1 }),
+			note: str({ minLength: 1 }),
+			count: int({ minimum: 1, maximum: 4 }),
+		}),
+		output: productionSnapshotSchema,
+	},
+	// 恢复旧版：把该版本指定候选重新安装为生效基准（与初次采用同一条
+	// 文件安装路径），不删任何历史、不新增版本。版本不存在报 invalid_config。
+	'production.restoreVersion': {
+		input: obj({
+			...work,
+			cardId: entityId,
+			costumeId: entityId,
+			version: int({ minimum: 1 }),
+			candidateIndex: int({ minimum: 1 }),
+		}),
 		output: productionSnapshotSchema,
 	},
 	'production.start': { input: obj(work), output: productionSnapshotSchema },
@@ -264,20 +361,6 @@ export const productionCommands = {
 	},
 	'production.unprioritizeChapter': {
 		input: obj(chapter),
-		output: productionSnapshotSchema,
-	},
-	// Regenerate visual candidates at confirm point 1. `candidateId` redraws
-	// one disliked/failed candidate in place; omitting it redraws the whole
-	// costume (`characterId`+`costumeId`) or — both absent — the main visuals.
-	// Journal reuse keeps still-valid candidates untouched (GATE-2, PREP-9).
-	'production.regenerateCandidates': {
-		input: obj({
-			...work,
-			characterId: opt(entityId),
-			costumeId: opt(entityId),
-			candidateId: opt(entityId),
-			mainVisual: opt(bool()),
-		}),
 		output: productionSnapshotSchema,
 	},
 	'production.prioritizeChapter': {

@@ -37,7 +37,8 @@ function baseSettings(): WorkSettings {
 		chapterRules: {},
 		fidelityReview: true,
 		styleReview: false,
-		confirmWithReferences: true,
+		autoFinalize: false,
+		confirmFirstChapter: true,
 		customMarks: {},
 		outputResolution: '2K',
 	}

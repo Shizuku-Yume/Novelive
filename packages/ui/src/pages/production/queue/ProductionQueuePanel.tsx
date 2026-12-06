@@ -90,11 +90,11 @@ function pausedLabel(work: InactiveRow) {
 	if (work.status === 'preparing') return preparingLabel(work)
 	if (work.status === 'awaiting_confirm')
 		return work.reason === 'confirm_visual'
-			? t('确认角色设定和主视觉')
+			? t('视觉设定等你定稿')
 			: t('第一章做好了，试玩后继续')
 	switch (work.reason) {
 		case 'confirm_visual':
-			return t('待确认主视觉')
+			return t('待完成视觉设定')
 		case 'confirm_first':
 			return t('待确认第一章')
 		case 'chapter_failed':

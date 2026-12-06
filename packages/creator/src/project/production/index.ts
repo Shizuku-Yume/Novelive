@@ -329,6 +329,10 @@ export function createProduction(
 				results.map(async (result) => {
 					if (result.status !== 'fulfilled') return
 					const { queue, project, workId } = result.value
+					// 工作台出图任务（重画批次/首批补画）跑在自己的任务句柄上，
+					// 不在 host.jobs 里——中止并等完它们再关数据库，否则 close
+					// 之后仍有写候选目录/建行的任务在半空（拆卸竞态）。
+					await result.value.settleWorkbenchJobs()
 					await queue.idle()
 					host.workQueue.detach(workId)
 					project.close()

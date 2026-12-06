@@ -17,16 +17,30 @@ import {
 	applyDirectives,
 	directChapterArt,
 } from '../../packages/creator/src/pipeline/art/director'
+import { characterDesignReference } from '../../packages/creator/src/pipeline/art/drawing'
+import { saveWebp } from '../../packages/creator/src/pipeline/art/install'
 import * as artModels from '../../packages/creator/src/pipeline/art/models'
 import {
 	type ManifestItem,
 	planArt,
 	playbackAssetIds,
 } from '../../packages/creator/src/pipeline/art/plan'
+import {
+	type ArtContext,
+	createArtContext,
+	outputSize,
+	resizeProfile,
+	writeRegistry,
+} from '../../packages/creator/src/pipeline/art/production'
 import { auditImage } from '../../packages/creator/src/pipeline/art/review'
 import { trimStagingToBudget } from '../../packages/creator/src/pipeline/art/trim'
+import {
+	drawCostumeBatch,
+	drawMainVisual,
+} from '../../packages/creator/src/pipeline/art/visual-workbench'
 import * as upscale from '../../packages/creator/src/pipeline/postprocess'
 import { Project } from '../../packages/creator/src/project'
+import { persistOwnedEntries } from '../../packages/creator/src/project/series/ownership'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import {
 	projectSpend,
@@ -35,6 +49,7 @@ import {
 	SpendBudgetError,
 } from '../../packages/creator/src/usage/spend'
 import {
+	options as artOptions,
 	bible,
 	directory,
 	empty,
@@ -266,6 +281,92 @@ async function projectTest(run: (project: Project) => Promise<void>) {
 	} finally {
 		await rm(dir, { recursive: true, force: true })
 	}
+}
+
+// --- Workbench helpers: the confirm-point-1 candidates/confirmVisual driver
+// is gone; tests drive the visual workbench backend (visual-workbench.ts)
+// with fixture-level replicates of the session.ts persistence steps. ---------
+
+/** Art context over the fixture options for direct workbench-backend calls. */
+function workbenchContext(
+	project: Project,
+	replayOptions: Parameters<typeof artOptions>[0],
+	retries = 1,
+	concurrency = 2,
+) {
+	return createArtContext(
+		project,
+		artOptions(
+			replayOptions,
+			'offline-art-image',
+			'offline-art-visual',
+			{ mode: 'off', tier: 'anime' },
+			retries,
+			concurrency,
+		),
+	)
+}
+
+/** The costume of a fixture character, which always declares at least one. */
+function costumeOf(character: (typeof bible)['characters'][number], index = 0) {
+	const costume = character.costumes?.[index]
+	if (!costume) throw new Error('fixture character must carry the costume')
+	return costume
+}
+
+/**
+ * Fixture-level replicate of the fixture's internal style confirmation:
+ * creator reference images persist through the postprocess pipeline into
+ * assets/style/reference-N.webp and the style entry flips to confirmed —
+ * the workbench analog of what confirmVisual did with the chosen pool images.
+ */
+async function confirmStyle(
+	ctx: ArtContext,
+	creatorReferences: readonly { cachePath: string; description: string }[],
+) {
+	const references: { path: string; description: string }[] = []
+	for (const [index, source] of creatorReferences.entries()) {
+		const path = `assets/style/reference-${index + 1}.webp`
+		await saveWebp(
+			ctx,
+			path,
+			await ctx.project.readFile(source.cachePath),
+			outputSize(ctx, false),
+			resizeProfile(ctx),
+		)
+		await writeRegistry(ctx, async () => {
+			const profile = (await readProfiles(ctx.project))[source.cachePath]
+				?.profile
+			await upscale.recordProfile(
+				ctx.project,
+				path,
+				profile ?? resizeProfile(ctx),
+			)
+		})
+		references.push({ path, description: source.description })
+	}
+	const { noReferenceImage: _dropped, source, ...rest } = bible.style
+	const style = {
+		...rest,
+		...(source && source.kind !== 'none' ? { source } : {}),
+		status: 'confirmed' as const,
+		...(references.length ? { references } : {}),
+	}
+	await writeRegistry(ctx, () =>
+		persistOwnedEntries(
+			ctx.project,
+			ctx.options.readScope ?? ctx.scope,
+			ctx.scope,
+			projectFiles.style,
+			[style],
+		),
+	)
+	return style
+}
+
+/** Mean red-channel value of a one-pixel downscale — color discriminator. */
+async function pixel(bytes: Buffer) {
+	return (await sharp(bytes).resize(1, 1).raw().toBuffer())[0]
 }
 
 test('parallel jobs serialize registry updates across art service instances', async () => {
@@ -842,18 +943,31 @@ test('retries the style failure by dropping a style reference', async () => {
 	}
 }, 30_000)
 
-test('confirms three main visuals and costumes, stages the chapter and draws canonical assets in strict replay', async () => {
+test('confirms the style card and costume candidates, stages the chapter and draws canonical assets in strict replay', async () => {
 	await projectTest(async (project) => {
-		const { art, pool, style, manifest, jobs, results, confirmed, chapter } =
-			await runArt(project, replay)
-		expect(pool.mainVisuals).toHaveLength(3)
-		expect(pool.characters).toMatchObject([
-			{ characterId: 'ada', costumeId: 'uniform' },
-		])
-		expect(pool.characters[0].candidates).toHaveLength(3)
+		const {
+			art,
+			batch,
+			mainVisual,
+			style,
+			manifest,
+			jobs,
+			results,
+			confirmed,
+			chapter,
+		} = await runArt(project, replay)
+		// The workbench style card finalizes on the creator reference images
+		// themselves — no three-visual confirm page — and exactly one main
+		// visual is drawn afterwards for the accent color and cover only.
+		expect(mainVisual.cachePath).toBe('assets/style/main-visual.webp')
+		expect(batch.candidates).toHaveLength(3)
+		expect(
+			batch.candidates.every(({ cachePath }) =>
+				cachePath.startsWith('candidates/characters/ada/uniform/costume-'),
+			),
+		).toBe(true)
 		expect(style.references?.map(({ path }) => path)).toEqual([
-			'assets/style/main-visual.webp',
-			'assets/style/supplemental-1.webp',
+			'assets/style/reference-1.webp',
 		])
 		expect(
 			(await project.read(projectFiles.style({ level: 'series' }))).entries,
@@ -1097,56 +1211,62 @@ test('candidates retain their applied profile and base redraws keep existing var
 	try {
 		await projectTest(async (project) => {
 			const profile = { mode: 'single', tier: 'fast' } as const
-			const art = service(
-				project,
+			const drawingOptions = artOptions(
 				{ ...replay, mode: 'replay', fetch },
-				undefined,
-				undefined,
+				'offline-art-image',
+				'offline-art-visual',
 				profile,
 			)
-			const imported = 'assets/imported.png'
-			await project.writeFile(imported, await picture(32, 24, false))
-			const pool = await art.candidates(bible, ['c1'], imported, [
-				{ id: 'imported', cachePath: imported },
-			])
-			expect(postprocess).toHaveBeenCalledTimes(5)
-			const portrait = pool.characters[0].candidates[0]
+			const ctx = createArtContext(project, drawingOptions)
+			const [ada] = bible.characters
+			// The costume batch postprocesses each of its 3 candidates with the
+			// configured profile and records exactly that profile per candidate.
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(postprocess).toHaveBeenCalledTimes(3)
+			const portrait = batch.candidates[0]
 			const records = await readProfiles(project)
 			expect(records[portrait.cachePath]?.profile).toEqual(profile)
-			expect(records[pool.mainVisuals[1].cachePath]?.profile).toEqual(profile)
-			expect(records[imported]).toBeUndefined()
 
-			const changed = service(
-				project,
-				{ ...replay, mode: 'replay', fetch },
-				undefined,
-				undefined,
-				{
-					mode: 'double',
-					tier: 'detail',
-				},
-			)
-			const style = await changed.confirmVisual(bible.style, pool, {
-				mainVisualId: pool.mainVisuals[1].id,
-				supplementalIds: ['imported'],
-				characters: [
-					{
-						characterId: 'ada',
-						costumeId: 'uniform',
-						candidateId: portrait.id,
-					},
-				],
+			// The single post-finalize main visual postprocesses with the same
+			// configured profile, replacing the confirm-point-1 visual pool.
+			const mainVisual = await drawMainVisual(ctx, {
+				...bible,
+				style: { ...bible.style, status: 'confirmed' },
 			})
-			expect(postprocess).toHaveBeenCalledTimes(5)
-			const baseId = 'ada/uniform/neutral'
-			const profiles = await readProfiles(project)
-			expect(profiles[style.references?.[0].path ?? '']?.profile).toEqual(
-				profile,
+			expect(postprocess).toHaveBeenCalledTimes(4)
+			expect(
+				(await readProfiles(project))[mainVisual.cachePath]?.profile,
+			).toEqual(profile)
+
+			// Style confirmation in the workbench persists the creator reference
+			// itself: bytes copy through saveWebp's resize path (never upscaled),
+			// and the recorded profile is the resize profile of the confirming
+			// context — here the 'detail' tier of a reconfigured pipeline.
+			const imported = 'assets/imported.png'
+			await project.writeFile(imported, await picture(32, 24, false))
+			const changedOptions = artOptions(
+				{ ...replay, mode: 'replay', fetch },
+				'offline-art-image',
+				'offline-art-visual',
+				{ mode: 'double', tier: 'detail' },
 			)
-			expect(profiles[style.references?.[1].path ?? '']?.profile).toEqual({
+			const changed = new ArtProduction(project, changedOptions)
+			const style = await confirmStyle(
+				createArtContext(project, changedOptions),
+				[{ cachePath: imported, description: '创作者参考' }],
+			)
+			expect(records[imported]).toBeUndefined()
+			expect(postprocess).toHaveBeenCalledTimes(4)
+			const baseId = 'ada/uniform/neutral'
+			const basePath = `assets/characters/${baseId}.webp`
+			const profiles = await readProfiles(project)
+			expect(profiles[style.references?.[0].path ?? '']?.profile).toEqual({
 				mode: 'off',
 				tier: 'detail',
 			})
+			// The workbench character finalize installs a costume candidate as
+			// the neutral base (session.ts installCostumeCandidate); registering
+			// the expression first creates the base entry adopt overwrites.
 			const [base, variant] = await changed.register(
 				[
 					{
@@ -1158,6 +1278,8 @@ test('candidates retain their applied profile and base redraws keep existing var
 				bible,
 			)
 			expect(base.assetId).toBe(baseId)
+			await changed.adopt(baseId, portrait.cachePath)
+			expect((await readProfiles(project))[basePath]?.profile).toEqual(profile)
 			expect(await changed.draw(variant, bible)).toEqual({ status: 'drawn' })
 			const path = 'candidates/redraw.webp'
 			expect(await changed.redraw(base, bible, undefined, { path })).toEqual({
@@ -1171,7 +1293,10 @@ test('candidates retain their applied profile and base redraws keep existing var
 					({ id }) => id === variant.assetId,
 				)?.path ?? ''
 			expect(after[variantPath]?.profile).toEqual(profile)
-			expect(postprocess).toHaveBeenCalledTimes(7)
+			// 3 costume candidates + the main visual + the expression variant +
+			// the base redraw upscale with the configured profile; nothing else
+			// ever upscales.
+			expect(postprocess).toHaveBeenCalledTimes(6)
 			for (const [, options] of postprocess.mock.calls)
 				expect(options).toMatchObject(profile)
 			const adoptedImported = await changed.adopt(baseId, imported)
@@ -1902,13 +2027,26 @@ test('removes an opaque sprite background before validating and auditing the res
 			const portraitRequests = () =>
 				render.mock.calls.filter(([, , , portrait]) => portrait)
 			vi.stubEnv('NL_MATTING_DIR', join(project.root, 'missing-matting'))
-			const pool = await art.candidates(
-				twoCostumes,
-				['c1'],
-				'assets/main.webp',
-				[],
-			)
-			expect(pool).toMatchObject({ mattingUnavailable: true, characters: [] })
+			const ctx = workbenchContext(project, {
+				...replay,
+				mode: 'replay',
+				fetch,
+			})
+			// Every opaque candidate fails technical validation while matting is
+			// unavailable: both costume groups of ada exhaust their retries into
+			// zero candidates and the per-batch failed count.
+			for (const costume of [0, 1].map((index) =>
+				costumeOf(twoCostumes.characters[0], index),
+			)) {
+				const batch = await drawCostumeBatch(
+					ctx,
+					twoCostumes,
+					twoCostumes.characters[0],
+					costume,
+				)
+				expect(batch.candidates).toHaveLength(0)
+				expect(batch.failed).toBe(3)
+			}
 			// Without the deleted opaque-streak cutoff each opaque candidate now
 			// retries its full budget: 2 costumes × 3 candidates × (retries=1 → 2
 			// rounds) portrait requests, none passing technical validation.
@@ -1917,59 +2055,62 @@ test('removes an opaque sprite background before validating and auditing the res
 			await project.writeFile(illustration, landscape)
 			render.mockClear()
 			nativeCandidate = true
-			const withIllustration = await art.candidates(
-				{
-					...twoCostumes,
-					characters: [
-						...twoCostumes.characters,
-						{
-							...ada,
-							id: 'bea',
-							name: 'Bea',
-							costumes: [{ id: 'jacket', description: '银色外套' }],
-						},
-					],
-				},
-				['c1'],
-				'assets/main.webp',
-				[],
-				new Map(
-					['ada', 'bea'].map((id) => [
-						id,
-						{ id: 'illustration-1', cachePath: illustration },
-					]),
-				),
-			)
+			const bea = {
+				...ada,
+				id: 'bea',
+				name: 'Bea',
+				costumes: [{ id: 'jacket', description: '银色外套' }],
+			}
+			const cast = {
+				...twoCostumes,
+				characters: [...twoCostumes.characters, bea],
+			}
 			// Only the candidates rendered as valid transparent natives survive
-			// review: ada's coat costume-epub edit and every bea jacket candidate.
-			// The opaque rest cannot be matted while matting is unavailable, so
-			// mattingUnavailable stays set.
-			expect(withIllustration).toMatchObject({
-				mattingUnavailable: true,
-				characters: [
-					{
-						characterId: 'ada',
-						costumeId: 'coat',
-						candidates: [{ id: 'costume-epub' }],
-					},
-					{
-						characterId: 'bea',
-						costumeId: 'jacket',
-						candidates: [
-							{ id: 'costume-epub' },
-							{ id: 'costume-2' },
-							{ id: 'costume-3' },
-						],
-					},
-				],
-			})
-			// The EPUB character-design reference rides only the costume-epub edit
-			// candidates; plain generations carry no reference. Exact ordering is
-			// nondeterministic because the candidates render concurrently, so assert
-			// the invariant rather than a positional sequence.
-			const refCounts = portraitRequests().map(([, refs]) => refs.length)
-			expect(refCounts.every((count) => count === 0 || count === 1)).toBe(true)
-			expect(refCounts.filter((count) => count === 1)).toHaveLength(4)
+			// review: ada's coat costume-epub edit (identity reference = the EPUB
+			// illustration) and every bea jacket candidate. The opaque rest cannot
+			// be matted while matting is unavailable, so the batch `failed` count
+			// carries what the pool's mattingUnavailable flag used to say.
+			const coatBatch = await drawCostumeBatch(
+				ctx,
+				cast,
+				cast.characters[0],
+				costumeOf(cast.characters[0], 1),
+				{ illustration: { cachePath: illustration } },
+			)
+			expect(coatBatch.candidates).toHaveLength(1)
+			expect(coatBatch.candidates[0].cachePath).toContain('costume-epub')
+			expect(coatBatch.failed).toBe(2)
+			const jacketBatch = await drawCostumeBatch(
+				ctx,
+				cast,
+				bea,
+				costumeOf(bea),
+				{ illustration: { cachePath: illustration } },
+			)
+			expect(jacketBatch.candidates).toHaveLength(3)
+			expect(jacketBatch.candidates[0].cachePath).toContain('costume-epub')
+			expect(
+				jacketBatch.candidates.slice(1).map(({ cachePath }) => cachePath),
+			).toEqual([
+				expect.stringContaining('costume-2'),
+				expect.stringContaining('costume-3'),
+			])
+			expect(jacketBatch.failed).toBe(0)
+			// The EPUB character-design reference rides only renders whose prompt
+			// declares the EPUB design reference — never a plain generation; each
+			// illustrated batch produced at least one such render. (Retry rounds
+			// may repeat a candidate's render, so the invariant keys on the
+			// prompt content rather than render positions.)
+			const epubRenders = portraitRequests().filter(([prompt]) =>
+				prompt.includes('EPUB character design reference'),
+			)
+			expect(epubRenders.length).toBeGreaterThanOrEqual(2)
+			for (const [, refs] of epubRenders) expect(refs).toHaveLength(1)
+			const plainRenders = portraitRequests().filter(
+				([prompt]) => !prompt.includes('EPUB character design reference'),
+			)
+			expect(plainRenders.length).toBeGreaterThan(0)
+			for (const [, refs] of plainRenders) expect(refs).toHaveLength(0)
 			nativeCandidate = false
 			const [fallback] = await art.register(
 				[{ id: 'ada/coat/neutral', kind: 'character', description: 'Ada' }],
@@ -2012,82 +2153,49 @@ test('removes an opaque sprite background before validating and auditing the res
 	}
 }, 15_000)
 
-test('retries after an unmattable image instead of immediately offering a rejected fallback', async () => {
+test('retries after an unmattable image instead of dropping the costume candidate', async () => {
+	// The workbench batch paints one candidate per job with no positional
+	// label in the prompt, so the unmattable render cannot key on a candidate
+	// position. What the confirm-point-1 test pinned — a candidate whose
+	// round-2 render cannot be matted is retried again rather than dropped —
+	// is exactly the paint loop's technical-retry path, which the two sides
+	// of the coin pin here through the render sequence: opaque renders can
+	// never validate while matting is unavailable, valid transparent ones
+	// pass and persist.
 	const opaque = await picture(320, 480, false)
 	const landscape = await picture(320, 180, false)
 	const portrait = await picture(320, 480, true)
-	const approved = await sharp(portrait)
-		.negate({ alpha: false })
-		.png()
-		.toBuffer()
-	// The first three costume renders are technically valid. Their audits are
-	// indistinguishable now that candidate numbering no longer reaches the
-	// prompt, so the third costume audit is the deterministic one to reject;
-	// by then every initial render exists. Only that rejected candidate
-	// continues: its next opaque image cannot be matted (unavailable), and the
-	// following retry passes.
 	let portraitRenders = 0
-	let costumeReviews = 0
-	const portraitPrompts: string[] = []
 	const matte = vi
 		.spyOn(background, 'removeBackground')
 		.mockRejectedValue(new background.MattingUnavailableError(undefined))
 	const renderer = vi
 		.spyOn(artModels, 'imageRenderer')
-		.mockReturnValue(async (prompt, _refs, _size, transparent) => {
-			if (transparent) {
-				portraitPrompts.push(prompt)
-				portraitRenders++
-			}
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
 			if (!transparent) return { bytes: landscape }
-			if (portraitRenders <= 3) return { bytes: portrait }
-			if (portraitRenders === 4) return { bytes: opaque }
-			return { bytes: approved }
+			portraitRenders++
+			// Every odd render is opaque and unmattable; every even one is a
+			// valid transparent sprite. The lane pool is serialized below
+			// (concurrency 1) so each job's two rounds are exactly one opaque
+			// first try and one valid retry, in order.
+			return { bytes: portraitRenders % 2 === 1 ? opaque : portrait }
 		})
 	const fetch = kernelFetch({
 		slots: () => painterSlots('Ada'),
-		audit: (request) => {
-			if (!request.text.includes('Ada：蓝色制服')) return passingAudit()
-			costumeReviews++
-			if (costumeReviews === 3)
-				return failingAudit(['style'], 'Try another style')
-			return passingAudit()
-		},
+		audit: () => passingAudit(),
 	})
 	try {
 		await projectTest(async (project) => {
-			const art = service(
-				project,
-				{ mode: 'replay', fetch },
-				undefined,
-				undefined,
-				undefined,
-				2,
-			)
-			const pool = await art.candidates(bible, ['c1'], 'assets/main.webp')
-			// Matting unavailability is recorded on the pool, and the technically
-			// valid costume candidates that survived review are offered.
-			expect(pool.mattingUnavailable).toBe(true)
-			expect(pool.characters).toHaveLength(1)
-			expect(pool.characters[0].characterId).toBe('ada')
-			expect(pool.characters[0].candidates.length).toBeGreaterThanOrEqual(1)
-			expect(costumeReviews).toBeGreaterThanOrEqual(1)
-			let approvedPixel = 0
-			for (const { cachePath } of pool.characters[0].candidates) {
-				const saved = sharp(await project.readFile(cachePath))
-				const { width, height } = await saved.metadata()
-				const pixel = await saved
-					.extract({
-						left: Math.floor(width / 2),
-						top: Math.floor(height / 2),
-						width: 1,
-						height: 1,
-					})
-					.raw()
-					.toBuffer()
-				approvedPixel = Math.max(approvedPixel, pixel[0])
-			}
-			expect(approvedPixel).toBeGreaterThan(128)
+			const ctx = workbenchContext(project, { mode: 'replay', fetch }, 1, 1)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			// Matting unavailability no longer surfaces on a pool flag: with a
+			// technically valid retry inside the budget every candidate survives,
+			// so nothing fails — the opaque renders cost the extra round each.
+			expect(batch.candidates).toHaveLength(3)
+			expect(batch.failed).toBe(0)
+			expect(portraitRenders).toBe(6)
+			expect(matte).toHaveBeenCalled()
 		})
 	} finally {
 		matte.mockRestore()
@@ -2118,26 +2226,24 @@ test('offers all technically valid costume options after visual rejection when m
 		await projectTest(async (project) => {
 			const illustration = 'source/references/illustration-1.png'
 			await project.writeFile(illustration, landscape)
-			const art = service(
+			const ctx = workbenchContext(
 				project,
 				{ ...replay, mode: 'replay', fetch },
-				undefined,
-				undefined,
-				undefined,
 				0,
 			)
-			const pool = await art.candidates(
-				bible,
-				['c1'],
-				'assets/main.webp',
-				[],
-				new Map([['ada', { id: 'illustration-1', cachePath: illustration }]]),
-			)
-			expect(pool.mattingUnavailable).toBeUndefined()
-			expect(pool.characters[0].candidates.map(({ id }) => id)).toEqual([
-				'costume-epub',
-				'costume-2',
-				'costume-3',
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada), {
+				illustration: { cachePath: illustration },
+			})
+			// Matting works: every opaque candidate recovers through the local
+			// matte, the visual rejection still offers the technically valid
+			// candidates — costume-epub edit first, then the plain generations in
+			// batch order.
+			expect(batch.failed).toBe(0)
+			expect(batch.candidates.map(({ cachePath }) => cachePath)).toEqual([
+				expect.stringContaining('costume-epub'),
+				expect.stringContaining('costume-2'),
+				expect.stringContaining('costume-3'),
 			])
 			expect(matte).toHaveBeenCalledTimes(3)
 		})
@@ -2147,37 +2253,23 @@ test('offers all technically valid costume options after visual rejection when m
 	}
 }, 30_000)
 
-test('failed costume and main-visual jobs surface as nonzero failed counts (PREP-9)', async () => {
+test('failed costume jobs surface as nonzero failed counts (PREP-9)', async () => {
 	// costume-1 and costume-2 already exist as persisted candidates (the
-	// journal/file reuse path): only costume-3 actually runs, and its single
-	// round fails the audit — retries are 0 in this service setup. The audit
-	// discriminates the candidate by its bytes: the costume job renders a
-	// large solid-red portrait, everything else a small landscape, so there
-	// is no dependence on prompt text or render order.
-	const portrait = await sharp({
-		create: {
-			width: 320,
-			height: 480,
-			channels: 3,
-			background: { r: 200, g: 30, b: 30 },
-		},
-	})
-		.png()
-		.toBuffer()
+	// file-reuse path): only costume-3 actually runs, and retries are 0 in
+	// this context setup. The workbench batch counts a job as failed when no
+	// technically valid image ever materialized — audit-rejected fallbacks
+	// still persist as candidates — so the failure channel here is the
+	// undecodable render, the same technical exhaustion the confirm-point-1
+	// pool counted.
 	const landscape = await picture(320, 180, false)
 	const renderer = vi
 		.spyOn(artModels, 'imageRenderer')
 		.mockReturnValue(async (_prompt, _refs, _size, transparent) => ({
-			bytes: transparent ? portrait : landscape,
+			bytes: transparent ? Buffer.from('not an image') : landscape,
 		}))
 	const fetch = kernelFetch({
 		slots: () => painterSlots('Ada'),
-		audit: (request) => {
-			const [candidate] = kernelImageBuffers(request.body)
-			return candidate.length > 50_000
-				? failingAudit(['style'], 'Try another style')
-				: passingAudit()
-		},
+		audit: () => passingAudit(),
 	})
 	const events: [string, boolean][] = []
 	try {
@@ -2190,38 +2282,29 @@ test('failed costume and main-visual jobs surface as nonzero failed counts (PREP
 					`${scope}candidates/characters/ada/uniform/${id}.webp`,
 					await picture(320, 480, true),
 				)
-			const art = service(
+			const ctx = workbenchContext(
 				project,
 				{ ...replay, mode: 'replay', fetch },
-				undefined,
-				undefined,
-				undefined,
 				0,
 			)
-			const pool = await art.candidates(
-				bible,
-				['c1'],
-				'assets/main.webp',
-				[],
-				undefined,
-				{
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada), {
+				progress: {
 					begin: () => {},
 					jobDone: (id, failed) => events.push([id, failed]),
 				},
-			)
-			// The failed job is counted both on its costume group and through the
-			// jobDone progress feed — the confirm page reads exactly these numbers.
-			expect(pool.characters).toHaveLength(1)
-			expect(pool.characters[0].failed).toBe(1)
-			expect(pool.characters[0].candidates.map(({ id }) => id)).toEqual([
-				'costume-1',
-				'costume-2',
+			})
+			// The failed job is counted both on the batch result and through the
+			// jobDone progress feed — the workbench's candidate counter reads
+			// exactly these numbers; the reused costume-1/2 never ran a job.
+			expect(batch.failed).toBe(1)
+			expect(batch.candidates.map(({ cachePath }) => cachePath)).toEqual([
+				expect.stringContaining('costume-1'),
+				expect.stringContaining('costume-2'),
 			])
 			expect(events.filter(([, failed]) => failed).map(([id]) => id)).toEqual([
 				'costume-3',
 			])
-			// Every main visual passed: the count stays absent.
-			expect(pool.failedMainVisuals).toBeUndefined()
 		})
 	} finally {
 		renderer.mockRestore()
@@ -3321,42 +3404,47 @@ test('trim remaps stage assets after leading named options without changing the 
 })
 
 test.each(['audit rejection', 'undecodable redraw'] as const)(
-	'keeps the last usable visual after %s and reuses saved candidates',
+	'keeps the last usable main visual after %s and reuses the saved file',
 	async (redraw) => {
 		const frames: Buffer[] = []
+		const solid = async (
+			size: { width: number; height: number },
+			red: number,
+		) =>
+			sharp({
+				create: { ...size, channels: 3, background: { r: red, g: 80, b: 120 } },
+			})
+				.png()
+				.toBuffer()
 		const render = vi
 			.fn<ReturnType<typeof artModels.imageRenderer>>()
 			.mockImplementation(async (_prompt, _refs, size) => {
 				const invocation = render.mock.calls.length
-				if (redraw === 'undecodable redraw' && invocation === 3)
-					return { bytes: Buffer.from('not an image') }
 				let bytes: Buffer
-				if (invocation === 2) {
-					// The second main visual is deliberately noisy: its large PNG
-					// encoding survives audit preview recompression and lets the audit
-					// mock reject exactly that candidate without any label in the prompt.
-					const channels = 3
-					const data = Buffer.alloc(size.width * size.height * channels)
-					let state = 0x9e3779b9
-					for (let i = 0; i < data.length; i++) {
-						state = (state * 1664525 + 1013904223) >>> 0
-						data[i] = state >>> 24
+				if (invocation === 1) {
+					if (redraw === 'undecodable redraw') {
+						// Round 1 decodes into garbage: the technical retry renders
+						// round 2 without any audit of the broken bytes.
+						bytes = Buffer.from('not an image')
+					} else {
+						// Round 1 is deliberately noisy: its large PNG encoding
+						// survives audit preview recompression and lets the audit mock
+						// reject exactly that render without any label in the prompt.
+						const channels = 3
+						const data = Buffer.alloc(size.width * size.height * channels)
+						let state = 0x9e3779b9
+						for (let i = 0; i < data.length; i++) {
+							state = (state * 1664525 + 1013904223) >>> 0
+							data[i] = state >>> 24
+						}
+						bytes = await sharp(data, {
+							raw: { ...size, channels },
+						})
+							.png()
+							.toBuffer()
 					}
-					bytes = await sharp(data, {
-						raw: { ...size, channels },
-					})
-						.png()
-						.toBuffer()
 				} else {
-					bytes = await sharp({
-						create: {
-							...size,
-							channels: 3,
-							background: { r: 40 + 50 * (invocation - 1), g: 80, b: 120 },
-						},
-					})
-						.png()
-						.toBuffer()
+					bytes = await solid(size, 40 + 50 * (invocation - 2))
 				}
 				frames[invocation - 1] = bytes
 				return { bytes }
@@ -3377,43 +3465,36 @@ test.each(['audit rejection', 'undecodable redraw'] as const)(
 		})
 		try {
 			await projectTest(async (project) => {
-				// Serial candidate lane: the frames below key on render invocation
-				// order, which matches the visual-job order only when the lane pool
-				// admits one job at a time — under concurrency the jobs' slot fills
-				// race and any visual can enter its render first, scrambling which
-				// invocation the noise and the redraw become. What this test
-				// verifies (redraw persistence, last-usable fallback, reuse) is
-				// independent of concurrency.
-				const art = service(
+				// drawMainVisual draws exactly one visual with one retry: round 1's
+				// noisy image fails the audit (or decodes into garbage), the redraw
+				// persists to the deterministic accent/cover path. What the old
+				// three-visual pool asserted per candidate — redraw persistence,
+				// last-usable fallback, file-existence reuse — the single visual
+				// now pins alone.
+				const ctx = workbenchContext(
 					project,
 					{ ...replay, mode: 'replay', fetch },
-					'offline-art-image',
-					'offline-art-visual',
-					{ mode: 'off', tier: 'anime' },
 					1,
 					1,
 				)
-				const input = { ...bible, characters: [] }
-				const pool = await art.candidates(input, ['c1'])
-				expect(pool.mainVisuals.map(({ id }) => id)).toEqual([
-					'visual-1',
-					'visual-2',
-					'visual-3',
-				])
-				expect(render).toHaveBeenCalledTimes(4)
-				expect(render.mock.calls[2][0]).toContain('收敛画风')
-				expect(auditPrompts).toHaveLength(redraw === 'audit rejection' ? 4 : 3)
-				const saved = await project.readFile(pool.mainVisuals[1].cachePath)
-				const pixel = async (bytes: Buffer) =>
-					(await sharp(bytes).resize(1, 1).raw().toBuffer())[0]
-				expect(await pixel(saved)).toBeCloseTo(
-					await pixel(frames[redraw === 'audit rejection' ? 2 : 1]),
-					-1,
-				)
-				if (redraw === 'audit rejection')
-					expect(await pixel(saved)).not.toBeCloseTo(await pixel(frames[1]), -1)
-				expect(await art.candidates(input, ['c1'])).toEqual(pool)
-				expect(render).toHaveBeenCalledTimes(4)
+				const visual = await drawMainVisual(ctx, bible)
+				expect(visual.cachePath).toBe('assets/style/main-visual.webp')
+				// Round 1 failed (audit rejection or undecodable bytes), round 2's
+				// redraw passed and persisted — exactly two renders, never a third.
+				expect(render).toHaveBeenCalledTimes(2)
+				expect(auditPrompts).toHaveLength(redraw === 'audit rejection' ? 2 : 1)
+				const saved = await project.readFile(visual.cachePath)
+				// The persisted visual is the round-2 frame — never the rejected or
+				// broken round-1 render.
+				expect(await pixel(saved)).toBeCloseTo(await pixel(frames[1]), -1)
+				if (redraw === 'audit rejection') {
+					expect(render.mock.calls[1][0]).toContain('收敛画风')
+					expect(await pixel(saved)).not.toBeCloseTo(await pixel(frames[0]), -1)
+				}
+				// The deterministic path already holds the visual: a rerun reuses
+				// the file at zero render cost instead of redrawing.
+				expect(await drawMainVisual(ctx, bible)).toEqual(visual)
+				expect(render).toHaveBeenCalledTimes(2)
 			})
 		} finally {
 			renderer.mockRestore()
@@ -3442,18 +3523,25 @@ test('uses a supplied character design in both costume candidate rendering and a
 			const path = 'assets/ada-design.png'
 			const design = await picture(64, 96, true)
 			await project.writeFile(path, design)
-			const art = service(project, { ...replay, mode: 'replay', fetch })
-			await art.candidates(
-				{
-					...bible,
-					characters: [
-						{
-							...bible.characters[0],
-							references: [{ path, description: '创作者设定图' }],
-						},
-					],
-				},
-				['c1'],
+			const ctx = workbenchContext(project, {
+				...replay,
+				mode: 'replay',
+				fetch,
+			})
+			const designed = {
+				...bible,
+				characters: [
+					{
+						...bible.characters[0],
+						references: [{ path, description: '创作者设定图' }],
+					},
+				],
+			}
+			await drawCostumeBatch(
+				ctx,
+				designed,
+				designed.characters[0],
+				costumeOf(designed.characters[0]),
 			)
 			const portraits = render.mock.calls.filter((call) => call[3])
 			expect(portraits).toHaveLength(3)
@@ -3477,13 +3565,19 @@ test('uses a supplied character design in both costume candidate rendering and a
 					'Image 1 is the ada character design reference.',
 				)
 			}
+			// The design reference is the identity image the batch appends after
+			// the style selection, exactly as characterDesignReference declares.
+			expect(characterDesignReference(designed.characters[0])).toMatchObject({
+				role: 'identity',
+				path,
+			})
 		})
 	} finally {
 		renderer.mockRestore()
 	}
 }, 30_000)
 
-test('generates confirm-point-1 main visual and costume candidates concurrently within image concurrency', async () => {
+test('generates workbench costume candidates concurrently within image concurrency', async () => {
 	const portrait = await picture(320, 480, true)
 	const landscape = await picture(320, 180, false)
 	let active = 0
@@ -3508,12 +3602,12 @@ test('generates confirm-point-1 main visual and costume candidates concurrently 
 	})
 	try {
 		await projectTest(async (project) => {
-			const art = service(project, { mode: 'replay', fetch })
-			const pool = await art.candidates(bible, ['c1'])
-			expect(pool.mainVisuals).toHaveLength(3)
-			expect(pool.characters[0].candidates).toHaveLength(3)
-			// fixture service configures concurrency=2: main visuals and costume
-			// candidates share one pool so peak stays bounded at 2 (>1 proves concurrent).
+			const ctx = workbenchContext(project, { mode: 'replay', fetch })
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.candidates).toHaveLength(3)
+			// fixture options configure concurrency=2: the batch's candidates
+			// share one lane pool so peak stays bounded at 2 (>1 proves concurrent).
 			expect(peak).toBe(2)
 		})
 	} finally {
@@ -3521,7 +3615,12 @@ test('generates confirm-point-1 main visual and costume candidates concurrently 
 	}
 }, 30_000)
 
-test('stops starting confirm-point-1 candidates once a main visual fails the batch', async () => {
+test('a provider-incapable costume batch rejects while undecodable renders only count per-job failures', async () => {
+	// Confirm-point-1 doomed the whole batch on one main-visual failure. The
+	// workbench batch splits the two failure channels honestly: a provider
+	// incapability cannot be retried, so it propagates as the batch
+	// rejection; undecodable bytes only exhaust their own job's retries into
+	// the per-batch failed count.
 	const portrait = await picture(320, 480, true)
 	for (const failure of ['unsupported', 'undecodable'] as const) {
 		let portraits = 0
@@ -3530,34 +3629,37 @@ test('stops starting confirm-point-1 candidates once a main visual fails the bat
 			.mockImplementation(async (_prompt, _refs, _size, transparent) => {
 				if (transparent) {
 					portraits++
-					return { bytes: portrait }
+					return failure === 'unsupported'
+						? { error: { code: 'unsupported', message: '文生图能力不支持' } }
+						: { bytes: Buffer.from('not an image') }
 				}
-				return failure === 'unsupported'
-					? { error: { code: 'unsupported', message: '文生图能力不支持' } }
-					: { bytes: Buffer.from('not an image') }
+				return { bytes: portrait }
 			})
 		const renderer = vi
 			.spyOn(artModels, 'imageRenderer')
 			.mockReturnValue(render)
-		let started = 0
 		const fetch = kernelFetch({
-			slots: () => {
-				started++
-				return painterSlots('Ada')
-			},
+			slots: () => painterSlots('Ada'),
 			audit: () => passingAudit(),
 		})
 		try {
 			await projectTest(async (project) => {
-				const art = service(project, { mode: 'replay', fetch })
-				await expect(art.candidates(bible, ['c1'])).rejects.toThrow(
-					failure === 'unsupported' ? '能力不支持' : '图片无法解码',
-				)
-				await new Promise((resolve) => setTimeout(resolve, 200))
-				// Concurrency 2 starts two main visuals; the first failure dooms
-				// the batch, so the third main visual and every costume never draw.
-				expect(started, failure).toBe(2)
-				expect(portraits, failure).toBe(0)
+				const ctx = workbenchContext(project, { mode: 'replay', fetch })
+				const [ada] = bible.characters
+				// Costume candidates paint transparent: every job of the batch hits
+				// the failing portrait lane. provider-unsupported propagates as the
+				// batch rejection (the capability cannot be retried); undecodable
+				// bytes only exhaust each job's retries into the failed count.
+				if (failure === 'unsupported')
+					await expect(
+						drawCostumeBatch(ctx, bible, ada, costumeOf(ada)),
+					).rejects.toThrow('能力不支持')
+				else {
+					const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+					expect(batch.candidates).toHaveLength(0)
+					expect(batch.failed).toBe(3)
+				}
+				expect(portraits, failure).toBeGreaterThan(0)
 			})
 		} finally {
 			renderer.mockRestore()
@@ -3565,32 +3667,49 @@ test('stops starting confirm-point-1 candidates once a main visual fails the bat
 	}
 }, 30_000)
 
-test('a failed confirm-point-1 batch leaves no candidate written after it rejects', async () => {
-	let landscapes = 0
+test('a provider-incapable costume batch settles every lane before rejecting and persists nothing', async () => {
+	// Confirm-point-1 doomed the batch on the first failure: queued candidates
+	// never started and in-flight ones were aborted mid-flight. The workbench
+	// batch has no abort — every queued lane runs its paint out and the
+	// rejection propagates only after allSettled, so all three jobs burn their
+	// round and still nothing persists when every render is incapable.
 	const render = vi
 		.fn<ReturnType<typeof artModels.imageRenderer>>()
-		.mockImplementation(async (_prompt, _refs, _size, transparent) => {
-			if (transparent || landscapes++ === 0)
+		.mockImplementation(async (_prompt, _refs, size, transparent) => {
+			if (transparent)
 				return { error: { code: 'unsupported', message: '文生图能力不支持' } }
-			await new Promise((resolve) => setTimeout(resolve, 100))
-			return { bytes: await picture(320, 180, false) }
+			return { bytes: await picture(size.width, size.height, false) }
 		})
 	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	let slots = 0
 	const fetch = kernelFetch({
-		slots: () => painterSlots('Ada'),
+		slots: () => {
+			slots++
+			return painterSlots('Ada')
+		},
 		audit: () => passingAudit(),
 	})
 	try {
 		await projectTest(async (project) => {
-			const art = service(project, { mode: 'replay', fetch })
-			await expect(art.candidates(bible, ['c1'])).rejects.toThrow('能力不支持')
-			// The second main visual was still drawing when the first failed; it
-			// is aborted rather than left to save into the candidate cache later.
-			await new Promise((resolve) => setTimeout(resolve, 3000))
-			const second = projectFiles
+			const ctx = workbenchContext(project, { mode: 'replay', fetch })
+			const [ada] = bible.characters
+			const scope = projectFiles
 				.style({ level: 'series' })
-				.path.replace('bible/style.json', 'candidates/style/visual-2.webp')
-			await expect(project.readFile(second)).rejects.toThrow()
+				.path.replace('bible/style.json', '')
+			await expect(
+				drawCostumeBatch(ctx, bible, ada, costumeOf(ada)),
+			).rejects.toThrow('能力不支持')
+			// provider-unsupported is a paint-level stop with no retry: exactly
+			// one render per job, and the third job ran too — the lanes settled
+			// in full instead of aborting the way the confirm-point-1 batch did.
+			expect(render).toHaveBeenCalledTimes(3)
+			expect(slots).toBe(3)
+			for (const id of ['costume-1', 'costume-2', 'costume-3'])
+				await expect(
+					project.readFile(
+						`${scope}candidates/characters/ada/uniform/${id}.webp`,
+					),
+				).rejects.toThrow()
 		})
 	} finally {
 		renderer.mockRestore()

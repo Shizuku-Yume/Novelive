@@ -98,7 +98,8 @@ export type ImportExtraction = Static<typeof importExtractionSchema>
 export const importLayoutSchema = obj({
 	title: text,
 	language: text,
-	confirmWithReferences: bool(),
+	autoFinalize: bool(),
+	confirmFirstChapter: bool(),
 	chapters: arr(obj({ title: text, start }), { minItems: 1 }),
 	volumes: arr(obj({ title: text, start }), { minItems: 1 }),
 })

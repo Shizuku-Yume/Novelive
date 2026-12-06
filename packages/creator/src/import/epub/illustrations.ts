@@ -292,11 +292,12 @@ export async function classifyIllustrations(
 }
 
 /**
- * Zero-cost journal probe for the verify-only rebuild path (a session
- * reopened onto the parked confirm-visual gate): resolves every
- * illustration's screening verdict strictly from journaled runs, keyed by
- * the exact input hash the kernel computes — prompt identity, model
- * identity, screening input (including the image hash) and the output
+ * Zero-cost journal probe for the verify-only rebuild path (restoring the
+ * illustration screening verdicts when a session reopens a prepared work
+ * without burning model calls): resolves every illustration's screening
+ * verdict strictly from journaled runs, keyed by the exact input hash the
+ * kernel computes — prompt identity, model identity, screening input
+ * (including the image hash) and the output
  * contract fingerprint. Returns undefined the moment anything cannot be
  * proven reusable: no journaled run, an interrupted one, or a stored
  * verdict that no longer validates against the current contract. It never

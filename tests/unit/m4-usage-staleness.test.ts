@@ -18,6 +18,8 @@ import { ChatStore } from '../../packages/creator/src/chat/store'
 import { createConfigStore } from '../../packages/creator/src/config'
 import { testTextConnection } from '../../packages/creator/src/models/text'
 import * as artModels from '../../packages/creator/src/pipeline/art/models'
+import { createArtContext } from '../../packages/creator/src/pipeline/art/production'
+import { drawCostumeBatch } from '../../packages/creator/src/pipeline/art/visual-workbench'
 import { Project } from '../../packages/creator/src/project'
 import {
 	chapterWorker,
@@ -111,31 +113,30 @@ test.each(['appearance', 'costume'] as const)(
 					.png()
 					.toBuffer(),
 			)
-			const candidate = { id: 'approved', cachePath: 'source/candidate.png' }
-			await service.confirmVisual(
-				bible.style,
-				{
-					mainVisuals: [candidate],
-					supplemental: [],
-					characters: [
-						{
-							characterId: 'ada',
-							costumeId: 'uniform',
-							candidates: [candidate],
-						},
-					],
-				},
-				{
-					mainVisualId: candidate.id,
-					supplementalIds: [],
-					characters: [
-						{
-							characterId: 'ada',
-							costumeId: 'uniform',
-							candidateId: candidate.id,
-						},
-					],
-				},
+			// candidate.png stands in for the drawn costume candidate file.
+			// The workbench flow (visual-direction task 06) installs a finalized
+			// costume candidate through the session's installCostumeCandidate →
+			// adopt() path: the registry entry lands drawn without any scheduler
+			// rows. That install path is pinned end-to-end by the visual-workbench
+			// tests; what this test needs is exactly the post-install state — a
+			// drawn costume base in the registry, zero task rows — so it is
+			// written directly, the same way the CG staleness test below seeds
+			// its registry.
+			await project.write(projectFiles.assetRegistry({ level: 'series' }), {
+				formatVersion,
+				entries: [
+					{
+						id: 'ada/uniform/neutral',
+						path: 'assets/characters/ada/uniform/neutral.webp',
+						type: 'character',
+						status: 'drawn',
+						aliases: [],
+					},
+				],
+			})
+			await project.writeFile(
+				'assets/characters/ada/uniform/neutral.webp',
+				await project.readFile('source/candidate.png'),
 			)
 			expect((await service.registry()).entries).toEqual([
 				expect.objectContaining({
@@ -452,7 +453,7 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 				'source/production/c1/draft.nvs',
 				'scene Boat\nsource p0001-p0001\n\n: A paper boat drifts under the bridge.\n',
 			)
-			const { worker, art } = chapterWorker(
+			const { worker } = chapterWorker(
 				project,
 				'v1',
 				work,
@@ -472,7 +473,38 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 				link: 'none',
 				signal: new AbortController().signal,
 			})
-			await expect(art().candidates(bible, ['c1'])).rejects.toBe(painted)
+			// candidates() 随确认点 1 废止删除（visual-direction 任务 06）：
+			// 工作台时代的候选出图是 visual-workbench.ts 的 drawCostumeBatch，
+			// 与 candidates 同一条 paint/usage 通道。session 的候选批次同样
+			// 裹在 withUsage(..., 'draw', ...) 里（runCostumeBatches 经
+			// preparation 的 usage 作用域）——usage 归属的钉法不变。
+			const character = bible.characters.find(({ id }) => id === 'ada')
+			const costume = character?.costumes?.find(({ id }) => id === 'uniform')
+			if (!character || !costume) throw new Error('fixture bible missing ada')
+			const models = await productionModels(config)
+			await expect(
+				withUsage(project, workId, 'draw', () =>
+					drawCostumeBatch(
+						createArtContext(project, {
+							main: models.main,
+							portrait: models.portrait,
+							fast: models.fast,
+							visual: models.visual,
+							image: models.image,
+							replay: {
+								mode: 'record',
+								directory: join(profile, 'usage-cassette'),
+								fetch: synthetic,
+							},
+							readScope: { level: 'work', volumeId: 'v1', workId },
+							scope: { level: 'work', volumeId: 'v1', workId },
+						}),
+						bible,
+						character,
+						costume,
+					),
+				),
+			).rejects.toBe(painted)
 			const records = (await listUsage(profile)).records.map(
 				({ usage: row }) => ({
 					workId: row.link.workId,

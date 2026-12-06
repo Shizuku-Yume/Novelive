@@ -206,9 +206,10 @@ test('M1b preparation: panel counts real stages, stop gates every model call, co
 				})
 				.toBeGreaterThan(frozenCount)
 
-			// Preparation finishes: the work lands on the visual confirmation
-			// gate, the fixture cassette's proven end state.
-			await expect(page.getByRole('link', { name: '选择主视觉' })).toBeVisible({
+			// Preparation finishes: the visual workbench has cards waiting for
+			// finalization (task 06 — confirm point 1 的三选一被工作台取代；
+			// autoFinalize 默认关，作品停在草稿卡上而不是整体确认点)。
+			await expect(page.getByRole('link', { name: '视觉设定' })).toBeVisible({
 				timeout: 90_000,
 			})
 			const done = await page.evaluate(
@@ -216,7 +217,12 @@ test('M1b preparation: panel counts real stages, stop gates every model call, co
 				workId,
 			)
 			expect(done.preparation?.status).toBe('done')
-			expect(done.phase).toBe('confirm-visual')
+			// task 06 相位模型：confirm-visual 相位已废止——章节行只在放行门
+			// 成立时提交并当场恢复。草稿卡等定稿期间没有章节行，相位是 preview；
+			// 工作台的等待状态由 visual 卡/闸门事实表达（下行断言）。
+			expect(done.phase).toBe('preview')
+			expect(done.visual?.cards.length).toBeGreaterThan(0)
+			expect(done.visual?.gates.firstChapterReady).toBe(false)
 			// Every stage the pipeline ran settled honestly — done or skipped,
 			// none dangling in running/pending behind the finished state.
 			for (const stage of done.preparation?.stages ?? []) {

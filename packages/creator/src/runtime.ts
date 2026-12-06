@@ -952,8 +952,17 @@ export function createCreatorRuntime(
 	registry.register('production.resolveAsset', async ({ workId, assetId }) =>
 		(await productionSession(workId)).asset(assetId),
 	)
-	registry.register('production.confirmVisual', async (input) =>
-		(await productionSession(input.workId)).confirm(input),
+	registry.register('production.finalizeCard', async (input) =>
+		(await productionSession(input.workId)).finalizeCard(input),
+	)
+	registry.register('production.reopenCard', async (input) =>
+		(await productionSession(input.workId)).reopenCard(input),
+	)
+	registry.register('production.redrawCandidates', async (input) =>
+		(await productionSession(input.workId)).redrawCandidates(input),
+	)
+	registry.register('production.restoreVersion', async (input) =>
+		(await productionSession(input.workId)).restoreVersion(input),
 	)
 	registry.register('production.start', async ({ workId }) =>
 		(await productionSession(workId)).start(),
@@ -988,9 +997,6 @@ export function createCreatorRuntime(
 	)
 	registry.register('production.redoChapter', async ({ workId, chapterId }) =>
 		(await productionSession(workId)).redo(chapterId),
-	)
-	registry.register('production.regenerateCandidates', async (input) =>
-		(await productionSession(input.workId)).regenerateCandidates(input),
 	)
 	registry.register('production.retryChapter', async ({ workId, chapterId }) =>
 		(await productionSession(workId)).retry(chapterId),

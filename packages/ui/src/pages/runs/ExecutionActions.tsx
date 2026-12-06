@@ -54,7 +54,11 @@ function PreparationActions({
 		(preparation.status === 'stopped' ||
 			preparation.status === 'failed' ||
 			preparation.status === 'blocked')
-	const atVisualConfirm = snapshot.phase === 'confirm-visual'
+	// 视觉设定工作台（task 06）：confirm-visual 相位永不可观测（章节行在
+	// firstChapterReady 成立时提交并当场恢复），这里与 WorkPage 同一推导：
+	// 工作台存在且第一章放行门还没开时，制作被视觉设定挡着，给出进工作台的入口。
+	const visual = snapshot.visual
+	const atVisualConfirm = visual !== null && !visual.gates.firstChapterReady
 	const stopCopy = stopConfirmCopy({
 		prepRunning: prepRunning ?? false,
 		chaptersRunning: snapshot.status === 'producing',
@@ -96,7 +100,7 @@ function PreparationActions({
 				icon={Palette}
 				to={workRoute('confirmVisual', workId)}
 			>
-				{t('去确认主视觉')}
+				{t('去视觉设定')}
 			</ButtonLink>
 		)
 	if (

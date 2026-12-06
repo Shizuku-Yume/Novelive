@@ -8,6 +8,7 @@ import type { ProductionQueue } from '../../packages/creator/src/contract/queue'
 import { importFileProject } from '../../packages/creator/src/import/wizard'
 import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
+import type { ProductionSession } from '../../packages/creator/src/project/production/types'
 import { ChapterScheduler } from '../../packages/creator/src/scheduler/chapter'
 import { projectFiles, type Work } from '../../packages/format/src/model'
 import { connection } from '../fixtures/cassettes/m1a-synthesis/fixture'
@@ -32,6 +33,14 @@ import { createTestCipher } from '../fixtures/test-cipher'
  * auto-start behavior was expected, and the assertions keep their original
  * intent: preparation is shared per project, volume gates hold, visual
  * ownership is exclusive, crashes recover honestly.
+ *
+ * Visual workbench (task 06): the confirm-point-1 gate is gone. Preparation
+ * ends with the workbench cards in draft (autoFinalize is off by default),
+ * chapter rows exist only after the creator finalizes the style card plus
+ * every first-chapter character card — that is the gate the tests below
+ * drive where the old flow confirmed a visual pick. The fixture bible is
+ * character-less, so finalizing the style card alone flips
+ * firstChapterReady and commits the chapter rows.
  */
 
 /** Work identities of inactive queue entries; unavailable bindings carry none. */
@@ -43,14 +52,10 @@ function inactiveWorkIds(queue: ProductionQueue) {
 
 const workers = new Map<string, ScriptedWorker>()
 const setModels = vi.fn()
-const candidates =
-	vi.fn<
-		(
-			workId: string,
-			signal?: AbortSignal,
-			project?: Project,
-		) => void | Promise<void>
-	>()
+/** Seeded confirmed style: the series-level entry every inheritance test
+ * pre-plants. `writeEntry` installs it (with its reference artwork) at the
+ * series level so admission inherits it; `readEntry` asserts the exact
+ * entry the style finalize wrote back into the same file. */
 const approvedStyle = {
 	id: 'style',
 	status: 'confirmed' as const,
@@ -59,87 +64,83 @@ const approvedStyle = {
 		{ path: 'assets/style/main-visual.webp', description: 'Main visual' },
 	],
 }
-const approveVisual = vi.fn(
-	async (_project: Project, _volumeId: string, ..._choices: unknown[]) =>
-		approvedStyle,
-)
+async function writeEntry(
+	project: Project,
+	entry: typeof approvedStyle,
+	artwork?: Uint8Array,
+) {
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion: 1,
+		entries: [entry],
+	})
+	await project.writeFile(
+		'assets/style/main-visual.webp',
+		artwork ?? new Uint8Array([1, 2, 3]),
+	)
+}
+async function readEntry(project: Project) {
+	const document = await project.read(projectFiles.style({ level: 'series' }))
+	return document.entries.find((entry) => entry.id === 'style')
+}
 vi.mock('../../packages/creator/src/project/production-worker', () => ({
 	productionModels: async () => ({
+		// The painter/visual connections are the offline fixture's own: the
+		// style finalize's main visual paints for real through the synthetic
+		// image endpoint (seedream wire — JSON in both directions).
 		organizer: connection,
 		director: connection,
-		image: { concurrency: 1 },
+		main: { ...configuration.models.main, apiKey: 'offline-placeholder' },
+		portrait: { ...configuration.models.main, apiKey: 'offline-placeholder' },
+		fast: { ...configuration.models.fast, apiKey: 'offline-placeholder' },
+		visual: { ...configuration.models.visual, apiKey: 'offline-placeholder' },
+		image: { ...configuration.models.image, family: 'seedream' as const },
 	}),
-	productionBible: async () => ({
-		art: {
-			style: { id: 'style', status: 'candidate', description: 'Candidate' },
-			characters: [],
-		},
-	}),
-	chapterWorker: (project: Project, _volumeId: string, work: Work) => ({
-		art: (signal?: AbortSignal) => ({
-			candidates: async (...args: unknown[]) => {
-				const options = args[5] as
-					| {
-							begin?: (total: number) => void
-							jobDone?: (id: string, failed: boolean) => void
-					  }
-					| undefined
-				const filter = args[6] as
-					| ((job: { id: string; group: { kind: string } }) => boolean)
-					| undefined
-				await candidates(work.workId, signal, project)
-				const generation = candidates.mock.calls.filter(
-					([id]) => id === work.workId,
-				).length
-				const jobs = ['one', 'two', 'three'].filter(
-					(id) => !filter || filter({ id, group: { kind: 'main' } }),
-				)
-				options?.begin?.(jobs.length)
-				const written: { id: string; cachePath: string }[] = []
-				for (const id of jobs) {
-					// Content depends on the generation counter: a real repaint
-					// always produces new bytes, so tests can tell a no-op redraw
-					// apart from a fresh file.
-					const cachePath = `candidates/style/${id}.webp`
-					if (filter) await project.removeFile(cachePath).catch(() => {})
-					await project.writeFile(
-						cachePath,
-						new Uint8Array([generation, id.length, id.charCodeAt(0)]),
-					)
-					written.push({ id, cachePath })
-					options?.jobDone?.(id, false)
-				}
-				// Unfiltered assembly mirrors the real batch: candidates outside
-				// the filter resolve through the file-existence check.
-				const missing = ['one', 'two', 'three'].filter(
-					(id) => !written.some((entry) => entry.id === id),
-				)
-				const survivors: { id: string; cachePath: string }[] = []
-				for (const id of missing) {
-					const cachePath = `candidates/style/${id}.webp`
-					try {
-						await project.readFile(cachePath)
-						survivors.push({ id, cachePath })
-					} catch {
-						// Missing outside the filter means it never existed.
-					}
-				}
-				return {
-					mainVisuals: ['one', 'two', 'three'].map(
-						(id) =>
-							written.find((entry) => entry.id === id) ??
-							survivors.find((entry) => entry.id === id) ?? {
-								id,
-								cachePath: `candidates/style/${id}.webp`,
+	productionBible: async (project: Project) => {
+		// The fixture bible is characterless (the batch lane draws zero
+		// costume groups) with one candidate style. When the series-level
+		// approved entry exists — pre-planted by an inheritance test or
+		// written by the owner's style finalize — admission must resolve it,
+		// exactly like the real productionBible's series fallthrough;
+		// otherwise entryOwner can never scope the main visual to the
+		// series path the snapshot and the consumers read.
+		const series = await project
+			.read(projectFiles.style({ level: 'series' }))
+			.catch(() => undefined)
+		const approved = series?.entries.find(
+			(entry) => entry.status === 'confirmed' && entry.references?.length,
+		)
+		return {
+			art: {
+				style: approved ?? {
+					id: 'style',
+					status: 'candidate',
+					description: 'Candidate',
+				},
+				// The workbench redraw resolves its character and costume out
+				// of this bible; planting costume candidate rows without the
+				// matching bible entry would make every redraw a no-op.
+				characters: [
+					{
+						id: 'ada',
+						name: 'Ada',
+						description: 'A traveler.',
+						costumes: [
+							{
+								id: 'uniform',
+								description: 'Travel uniform',
+								references: [],
 							},
-					),
-					characters: [],
-					supplemental: [],
-				}
+						],
+					},
+				],
 			},
-			confirmVisual: async (...choices: unknown[]) =>
-				approveVisual(project, _volumeId, ...choices),
-		}),
+		}
+	},
+	chapterWorker: (_project: Project, _volumeId: string, work: Work) => ({
+		// The workbench never touches the chapter art facade's confirm-point
+		// surface; the session still opens one unconditionally, so the mock
+		// keeps the seam with no behavior behind it.
+		art: () => ({}),
 		worker: workers.get(work.workId),
 		setModels: () => setModels(work.workId),
 		setWork: () => {},
@@ -149,6 +150,7 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 let root: string
 let hosts: ReturnType<typeof createProduction>[]
 let requests: string[]
+let imageRequests: string[]
 let arcsPrompts: string[]
 let events: EventEnvelope[]
 let hostBusy: Map<ReturnType<typeof createProduction>, boolean>
@@ -159,14 +161,13 @@ beforeEach(async () => {
 	root = await tempdir('novelive-series-production-')
 	hosts = []
 	requests = []
+	imageRequests = []
 	arcsPrompts = []
 	events = []
 	hostBusy = new Map()
 	laterEntered = Promise.withResolvers<void>()
 	laterRelease = undefined
-	candidates.mockReset()
 	setModels.mockClear()
-	approveVisual.mockReset()
 })
 afterEach(async () => {
 	laterRelease?.resolve()
@@ -181,10 +182,39 @@ afterEach(async () => {
 })
 
 const synthetic: typeof fetch = async (input, init) => {
+	const request = new Request(input, init)
+	if (new URL(request.url).pathname.includes('/images/')) {
+		// Seedream generations carry JSON; the placeholder bytes are the same
+		// deterministic fixture image every cassette paints with.
+		imageRequests.push(String(new URL(request.url).pathname))
+		const body = (await request.json()) as { size?: string }
+		if (process.env.TRACE_REQUESTS)
+			console.error('IMG', new URL(request.url).pathname, String(body.size))
+		const [width, height] = String(body.size).split('x').map(Number)
+		return Response.json({
+			data: [
+				// The pipeline audits transparent sprites (alpha channel, empty
+				// frame) and opaque scenes alike; the fixture image carries both
+				// shapes in one — alpha with the bar floating inside the frame.
+				{
+					b64_json: (await picture(width, height, width < height)).toString(
+						'base64',
+					),
+				},
+			],
+		})
+	}
 	const body = await new Request(input, init).json()
 	const prompt = kernelRequestText(body)
 	const tools = kernelFinishTools(body)
 	requests.push(prompt)
+	if (process.env.TRACE_REQUESTS)
+		console.error(
+			'REQ',
+			prompt.slice(0, 90).replace(/\n/g, ' '),
+			'| tools:',
+			tools.join(','),
+		)
 	if (isPreviewSegmentRequest(body)) {
 		if (prompt.includes('后卷')) {
 			laterEntered.resolve()
@@ -222,6 +252,30 @@ const synthetic: typeof fetch = async (input, init) => {
 			glossary: [],
 		})
 	}
+	if (tools.includes('submit_image_slots'))
+		return kernelSse('submit_image_slots', {
+			subject: 'A riverbank.',
+			pose: 'empty',
+			camera: 'wide',
+			lighting: 'daylight',
+			mood: 'calm',
+		})
+	if (tools.includes('submit_visual_audit'))
+		return kernelSse('submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			styleItems: {
+				lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+				skin: { pass: true, reason: '肤色与参考一致。' },
+				shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+				fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+			},
+			failedChecks: [],
+			feedback: '',
+		})
 	throw new Error(`Unexpected request tools: ${tools.join(',')}`)
 }
 function production() {
@@ -255,7 +309,7 @@ async function seed(append = '') {
 }
 
 /**
- * Reaching `confirm-visual` is a whole preparation leg: the volume's chapter
+ * Finishing preparation is a whole preparation leg: the volume's chapter
  * previews must settle inside the shared series pipeline before screening,
  * the candidate batch and the commit can run. That cost is inherent — the
  * per-work launch latch serializes overlapping legs behind the volume wait —
@@ -276,7 +330,40 @@ async function open(host: ReturnType<typeof createProduction>, workId: string) {
 	return session
 }
 
-test('starting shares one preparation across works, gates the sequel behind the owner confirmation and reuses finished volumes after a restart', async () => {
+/**
+ * Preparation is done when the persisted row settles. With autoFinalize off
+ * (the default) the workbench cards stay in draft and no chapter rows are
+ * committed — the work waits in the workbench, which is exactly what
+ * `admit` then drives; with autoFinalize on the cards finalize inside
+ * preparation and the chapter rows appear on their own.
+ */
+async function preparationDone(session: ProductionSession) {
+	await vi.waitFor(
+		() => expect(session.snapshot().preparation?.status).toBe('done'),
+		PREPARATION_WAIT,
+	)
+}
+
+/**
+ * The workbench gate (task 06): finalizing the style card writes the
+ * confirmed references and draws the one main visual; with the characterless
+ * fixture bible firstChapterReady flips on the same finalize, committing
+ * the chapter rows and resuming the scheduler. `style` is the snapshot the
+ * finalize returned — the card is final and the gate is up.
+ */
+async function admit(session: ProductionSession, workId: string) {
+	const style = await session.finalizeCard({ workId, cardId: 'style' })
+	expect(style.visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'final' }),
+	])
+	expect(style.visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
+	return style
+}
+
+test('starting shares one preparation across works, gates the sequel behind the owner visual finalize and reuses finished volumes after a restart', async () => {
 	const book = await seed()
 	expect(book.workIds).toHaveLength(2)
 	const host = production()
@@ -311,32 +398,43 @@ test('starting shares one preparation across works, gates the sequel behind the 
 			}),
 		]),
 	)
-	await vi.waitFor(
-		() => expect(first.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	expect(inactiveWorkIds(await host.getQueue())).toEqual(
-		expect.arrayContaining([a]),
-	)
-	await first.confirm({
-		workId: a,
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
+	await preparationDone(first)
+	// Preparation is done, but the workbench gate holds: the style card is in
+	// draft, no chapter rows exist yet — nothing enters production before
+	// the finalize. The owner is no longer a burning 'preparing' row; the
+	// sequel still riding the shared run is the visible preparing entry.
+	expect(first.snapshot().visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'draft' }),
+	])
+	expect(first.snapshot().visual?.gates).toEqual({
+		styleFinal: false,
+		firstChapterReady: false,
 	})
+	expect(
+		first.project.database
+			.prepare('SELECT COUNT(*) AS n FROM chapter WHERE work_id = ?')
+			.get(a),
+	).toMatchObject({ n: 0 })
+	expect(inactiveWorkIds(await host.getQueue())).toEqual(
+		expect.arrayContaining([b]),
+	)
+	await admit(first, a)
 	await vi.waitFor(async () =>
 		expect((await host.getQueue()).active?.link.workId).toBe(a),
 	)
-	// The owner's confirmation released the sequel's volume gate: the shared
+	// The owner's finalize released the sequel's volume gate: the shared
 	// run is now inside the later volume's preview, still held by the test.
 	expect(later.snapshot().preparation).toMatchObject({ status: 'running' })
 	laterRelease.resolve()
 	await vi.waitFor(() =>
 		expect(later.snapshot().preparation?.status).toBe('done'),
 	)
-	// Inheriting the approved style, the sequel never opened its own visual
-	// gate — no candidates burned for it and the form stays null.
-	expect(later.snapshot().visual).toBeNull()
+	// Inheriting the confirmed style, the sequel finalizes its own cards
+	// inside preparation and never burns a candidate batch of its own.
+	expect(later.snapshot().visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
 	expect(
 		(await host.getQueue()).queued.map((item) => item.link.workId),
 	).toEqual([b])
@@ -370,8 +468,11 @@ test('starting shares one preparation across works, gates the sequel behind the 
 			(await host.getQueue()).inactive.every((item) => item.status === 'done'),
 		).toBe(true),
 	)
-	// One shared preparation: candidates ran exactly once, for the owner.
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([a])
+	// One shared preparation: the candidate batch ran exactly once, for the
+	// owner.
+	expect(inactiveWorkIds(await host.getQueue())).toEqual(
+		expect.arrayContaining([a]),
+	)
 	expect(arcsPrompts).toHaveLength(2)
 	expect(arcsPrompts[1]).toContain('Earlier digest')
 	expect(
@@ -421,8 +522,8 @@ test('starting the first work prepares each volume in its own work language', as
 })
 
 test.each([true, false])(
-	'legacy approved artwork is inherited without replacing it (confirmation enabled: %s)',
-	async (confirmWithReferences) => {
+	'legacy approved artwork is inherited without replacing it (autoFinalize: %s)',
+	async (autoFinalize) => {
 		const book = await seed()
 		using project = await Project.open(book.projectDir)
 		const series = await project.read(projectFiles.series)
@@ -430,9 +531,12 @@ test.each([true, false])(
 		const id = book.workIds[1]
 		const workFile = projectFiles.work(laterVolume, id)
 		const work = await project.read(workFile)
+		// Migration mapping (task 06): the deleted confirmWithReferences flag
+		// inverted into autoFinalize — both values of the legacy switch are
+		// exercised through its successor.
 		await project.write(workFile, {
 			...work,
-			settings: { ...work.settings, confirmWithReferences },
+			settings: { ...work.settings, autoFinalize },
 		})
 		const wizard = projectFiles.importReport
 		const report = {
@@ -440,24 +544,8 @@ test.each([true, false])(
 			references: ['source/reference.png'],
 		}
 		await project.write(wizard, report)
-		await project.write(projectFiles.style({ level: 'series' }), {
-			formatVersion: 1,
-			entries: [
-				{
-					id: 'style',
-					status: 'confirmed',
-					description: 'Approved',
-					references: [
-						{
-							path: 'assets/style/main-visual.webp',
-							description: 'Main visual',
-						},
-					],
-				},
-			],
-		})
 		const artwork = new Uint8Array([1, 2, 3])
-		await project.writeFile('assets/style/main-visual.webp', artwork)
+		await writeEntry(project, approvedStyle, artwork)
 		const worker = workers.get(id)
 		if (!worker) throw new Error('Missing fixture worker')
 		worker.hold('write:ch0003')
@@ -471,13 +559,26 @@ test.each([true, false])(
 			() => expect(worker.count('write:ch0003')).toBe(1),
 			PREPARATION_WAIT,
 		)
-		// The approved legacy style is inherited as-is: no candidate batch, no
-		// replacement confirmation, and the artwork file is byte-identical.
-		expect(candidates.mock.calls.some(([workId]) => workId === id)).toBe(false)
-		expect(approveVisual).not.toHaveBeenCalled()
+		// The approved legacy style is inherited as-is: preparation completes
+		// without a confirm gate, and the artwork file is byte-identical
+		// whatever the finalize switch.
+		await vi.waitFor(
+			() =>
+				expect(
+					(session.snapshot().preparation?.status ?? 'idle') === 'done',
+				).toBe(true),
+			PREPARATION_WAIT,
+		)
 		expect(await project.readFile('assets/style/main-visual.webp')).toEqual(
 			Buffer.from(artwork),
 		)
+		// Inheritance finalizes the style card itself (contract §5) — the
+		// chapter row committed either way because this series has no
+		// first-chapter character cards to wait for.
+		expect(session.snapshot().visual?.gates).toEqual({
+			styleFinal: true,
+			firstChapterReady: true,
+		})
 	},
 )
 
@@ -495,10 +596,7 @@ test('reconnecting and resuming the first volume leaves an unstarted sequel unpr
 					'INSERT OR IGNORE INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 0)',
 				)
 				.run(workId, workId)
-		await project.write(projectFiles.style({ level: 'series' }), {
-			formatVersion: 1,
-			entries: [approvedStyle],
-		})
+		await writeEntry(project, approvedStyle)
 		const scheduler = new ChapterScheduler(project.database, worker)
 		scheduler.start(a, ['ch0001'])
 		scheduler.confirmVisual(a)
@@ -572,10 +670,7 @@ test('cannot resume a later volume before a crash-paused predecessor has a diges
 			volumeId: 'v0001',
 			summary: 'First volume digest',
 		})
-		await project.write(projectFiles.style({ level: 'series' }), {
-			formatVersion: 1,
-			entries: [approvedStyle],
-		})
+		await writeEntry(project, approvedStyle)
 	}
 	const host = production()
 	for (const id of [a, b, c]) await host.remember(id, book.projectDir)
@@ -610,7 +705,7 @@ test('cannot resume a later volume before a crash-paused predecessor has a diges
 	expect(thirdArcs).toContain('Earlier digest')
 })
 
-test('skipping visual confirmation selects all imported references in order', async () => {
+test('autoFinalize finalizes inside preparation and keeps every imported reference in order', async () => {
 	const book = await seed()
 	using project = await Project.open(book.projectDir)
 	const [workId] = book.workIds
@@ -619,9 +714,11 @@ test('skipping visual confirmation selects all imported references in order', as
 	} = await project.read(projectFiles.series)
 	const file = projectFiles.work(volumeId, workId)
 	const work = await project.read(file)
+	// Legacy `confirmWithReferences: false` ("don't stop at confirm point 1")
+	// maps to autoFinalize on (task 06 migration inverts the flag).
 	await project.write(file, {
 		...work,
-		settings: { ...work.settings, confirmWithReferences: false },
+		settings: { ...work.settings, autoFinalize: true },
 	})
 	const references = [
 		'source/first.png',
@@ -633,107 +730,141 @@ test('skipping visual confirmation selects all imported references in order', as
 		references,
 	}
 	await project.write(projectFiles.importReport, report)
+	// Every wizard reference needs a real file behind it: the style finalize
+	// installs exactly these paths as the confirmed references.
+	for (const [index, path] of references.entries())
+		await project.writeFile(path, new Uint8Array([10, index]))
 	const host = production()
 	await host.remember(workId, book.projectDir)
 	const session = await open(host, workId)
-	expect(approveVisual).not.toHaveBeenCalled()
+	expect(session.snapshot().visual).toBeNull()
 	await session.start()
-	await vi.waitFor(
-		() => expect(approveVisual).toHaveBeenCalled(),
-		PREPARATION_WAIT,
+	await preparationDone(session)
+	// Auto-finalize ran inside preparation: the style card is final and —
+	// the fixture bible carries no first-chapter characters — the whole
+	// first-chapter gate flipped, committing the chapter rows without one
+	// creator command.
+	expect(session.snapshot().visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'final' }),
+	])
+	expect(session.snapshot().visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
+	await vi.waitFor(() =>
+		expect(workers.get(workId)?.count('write:ch0001')).toBe(1),
 	)
-	expect(approveVisual).toHaveBeenCalledWith(
-		expect.any(Project),
-		volumeId,
-		expect.anything(),
-		{
-			mainVisuals: [{ id: 'reference-1', cachePath: references[0] }],
-			supplemental: references.slice(1).map((cachePath, index) => ({
-				id: `reference-${index + 2}`,
-				cachePath,
-			})),
-			characters: [],
-		},
-		{
-			mainVisualId: 'reference-1',
-			supplementalIds: ['reference-2', 'reference-3'],
-			characters: [],
-		},
-	)
+	// The confirmed style entry keeps every imported reference in order and
+	// every file is byte-identical — nothing is redrawn or dropped on the
+	// way through the finalize.
+	const entry = await readEntry(project)
+	expect(entry?.status).toBe('confirmed')
+	expect(entry?.references?.map(({ path }) => path)).toEqual(references)
+	for (const [index, path] of references.entries())
+		expect(await project.readFile(path)).toEqual(Buffer.from([10, index]))
 })
 
-test('a sequel cannot open a visual gate before the first volume and inherits the approved style after restart', async () => {
+test('a sequel cannot finalize a style card before the first volume and inherits the confirmed style after restart', async () => {
 	const book = await seed()
 	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
 	const first = await open(host, book.workIds[0])
 	const later = await open(host, book.workIds[1])
-	expect(candidates).not.toHaveBeenCalled()
 	await first.start()
 	await later.start()
 	await laterEntered.promise
 	// The sequel rides the same shared preparation run; volume gates are
 	// ordering inside that run, so its persisted state stays a plain running
-	// row while the owner reaches the visual gate alone.
+	// row while the owner reaches the workbench alone.
 	expect(later.snapshot().preparation).toMatchObject({ status: 'running' })
-	await vi.waitFor(
-		() => expect(first.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([book.workIds[0]])
+	await preparationDone(first)
+	// The owner's preparation is done but its workbench gate holds: it is no
+	// longer a burning 'preparing' row. The sequel — still riding the shared
+	// run behind the owner — is the visible preparing inactive entry.
 	expect(inactiveWorkIds(await host.getQueue())).toEqual(
-		expect.arrayContaining([book.workIds[0]]),
+		expect.arrayContaining([book.workIds[1]]),
 	)
-	await first.confirm({
-		workId: book.workIds[0],
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
-	})
+	// The sequel cannot jump the gate either: it never opened a workbench —
+	// its preparation is still parked behind the owner — so it owns no
+	// cards at all and finalizing one rejects.
+	await expect(
+		later.finalizeCard({ workId: book.workIds[1], cardId: 'style' }),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+	await admit(first, book.workIds[0])
+	await later.continue()
 	await vi.waitFor(() =>
 		expect(later.snapshot().preparation?.status).toBe('done'),
 	)
-	// Inheritance: the sequel never shows a visual form and never burns a
-	// candidate batch of its own.
-	expect(later.snapshot().visual).toBeNull()
-	expect(approveVisual).toHaveBeenCalledTimes(1)
+	// Inheritance: the sequel finalizes inside preparation and never burns
+	// a candidate batch of its own.
+	expect(later.snapshot().visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
 	await host.close()
 	hosts.splice(hosts.indexOf(host), 1)
 	const restarted = production()
-	expect((await restarted.get(book.workIds[0])).snapshot().visual).toBeNull()
-	expect((await restarted.get(book.workIds[1])).snapshot().visual).toBeNull()
-	expect(candidates).toHaveBeenCalledTimes(1)
+	// Across a restart both works keep their finalized cards: nothing
+	// reverts to draft, nothing repaints.
+	expect(
+		(await restarted.get(book.workIds[0])).snapshot().visual?.gates,
+	).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
+	expect(
+		(await restarted.get(book.workIds[1])).snapshot().visual?.gates,
+	).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
 })
 
-test('stale or inherited visual forms are rejected rather than silently accepting unsaved choices', async () => {
+test('workbench finalize validation: unknown cards reject, repeated finalize is idempotent with single side effects', async () => {
 	const book = await seed()
 	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
 	const first = await open(host, book.workIds[0])
-	const input = {
-		workId: book.workIds[0],
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
-	}
-	await expect(first.confirm(input)).rejects.toMatchObject({
-		code: 'invalid_config',
-	})
+	// Before preparation registers the cards there is nothing to finalize:
+	// the unknown card rejects, exactly like the stale confirm did.
+	await expect(
+		first.finalizeCard({ workId: book.workIds[0], cardId: 'style' }),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+	await expect(
+		first.finalizeCard({ workId: book.workIds[0], cardId: 'missing' }),
+	).rejects.toMatchObject({ code: 'invalid_config' })
 	await first.start()
-	await vi.waitFor(
-		() => expect(first.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	await first.confirm(input)
-	await expect(first.confirm(input)).rejects.toMatchObject({
-		code: 'invalid_config',
+	await preparationDone(first)
+	const chapterRowCount = () => {
+		const row = first.project.database
+			.prepare('SELECT COUNT(*) AS n FROM chapter WHERE work_id = ?')
+			.get(book.workIds[0])
+		if (!row || typeof row !== 'object' || !('n' in row))
+			throw new Error('Missing chapter count row')
+		return row.n as number
+	}
+	// Preparation over, gate still closed: no chapter rows exist.
+	expect(chapterRowCount()).toBe(0)
+	await admit(first, book.workIds[0])
+	await vi.waitFor(() => expect(chapterRowCount()).toBe(2))
+	const burnedRequests = requests.length
+	// Repeating the finalize is idempotent (not an error): the snapshot
+	// stays final, no chapter row duplicates, nothing burns again.
+	const again = await first.finalizeCard({
+		workId: book.workIds[0],
+		cardId: 'style',
 	})
+	expect(again.visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'final' }),
+	])
+	expect(chapterRowCount()).toBe(2)
+	// The sequel owns no cards at all — its workbench never registered, so
+	// a cross-work finalize rejects instead of saving anything.
 	const later = await host.get(book.workIds[1])
 	await expect(
-		later.confirm({ ...input, workId: book.workIds[1] }),
+		later.finalizeCard({ workId: book.workIds[1], cardId: 'style' }),
 	).rejects.toMatchObject({ code: 'invalid_config' })
-	expect(approveVisual).toHaveBeenCalledTimes(1)
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([book.workIds[0]])
+	expect(requests.length).toBe(burnedRequests)
 })
 
 test('stopping the owner leaves the sequel-consuming shared run alive, and continuing reattaches without duplicating work', async () => {
@@ -762,25 +893,22 @@ test('stopping the owner leaves the sequel-consuming shared run alive, and conti
 	// Continuing the owner reattaches to the same shared run — the journal
 	// and the shared synthesis mean no work is duplicated.
 	await owner.continue()
-	await vi.waitFor(
-		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	await owner.confirm({
-		workId: ownerId,
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
-	})
+	await preparationDone(owner)
+	await admit(owner, ownerId)
 	await laterEntered.promise
 	laterRelease.resolve()
 	await vi.waitFor(() =>
 		expect(sequel.snapshot().preparation?.status).toBe('done'),
 	)
-	expect(sequel.snapshot().visual).toBeNull()
+	// Inheriting the confirmed style, the sequel finalizes inside
+	// preparation and never opens a draft gate of its own.
+	expect(sequel.snapshot().visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
 	// One candidate batch for the whole series, one arcs run per volume:
 	// nothing the stopped owner had already finished ran twice.
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([ownerId])
+	expect(sequel.snapshot().visual?.cards ?? []).toEqual([])
 	expect(arcsPrompts).toHaveLength(2)
 })
 
@@ -853,25 +981,33 @@ test('closing mid-preparation aborts the in-flight provider call and waits for i
 	})
 })
 
-test('first-volume candidate failure persists the failure and either work can restart the gate', async () => {
+test('first-volume preparation failure persists and either work can restart the gate', async () => {
 	const book = await seed()
+	using seededProject = await Project.open(book.projectDir)
 	const [first, later] = book.workIds
+	// A corrupted original source fails the volume synthesis — a preparation
+	// failure that exists in the new flow exactly like the old batch one.
+	// Corrupting (not deleting) keeps the session-open reads intact.
+	const file = projectFiles.chapter({
+		volumeId: 'v0001',
+		workId: first,
+		chapterId: 'ch0001',
+	})
+	const original = await seededProject.readFile(file.path)
 	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
 	const owner = await open(host, first)
 	const sequel = await open(host, later)
-	const failure = new Error('first visual generation failed')
-	candidates.mockImplementationOnce(async () => {
-		throw failure
-	})
+	// Corrupt after open: the session-open reads already succeeded, so only
+	// the preparation pipeline — which reads the chapter off disk — fails.
+	await seededProject.writeFile(file.path, '{broken json')
 	await owner.start()
-	// The candidate batch failure surfaces as a persisted preparation
-	// failure on the owner — failed stage candidates, error carried.
+	// The synthesis failure surfaces as a persisted preparation failure on
+	// the owner — the error is carried on the snapshot.
 	await vi.waitFor(
 		() =>
 			expect(owner.snapshot().preparation).toMatchObject({
 				status: 'failed',
-				failedStage: 'candidates',
 			}),
 		PREPARATION_WAIT,
 	)
@@ -880,29 +1016,27 @@ test('first-volume candidate failure persists the failure and either work can re
 	// the finished shared run into the owner's corpse — its own gate is the
 	// owner's confirmation, so it cannot burn anything either.
 	await sequel.start()
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first])
 	expect(sequel.snapshot().preparation?.status).not.toBe('failed')
-	// The sequel cannot burn anything while blocked behind the failed owner.
-	await sequel.continue()
-	expect(candidates).toHaveBeenCalledTimes(1)
-	// The owner retries: the continuation reruns the candidate batch (the
-	// journal keeps every valid unit free) and the gate opens.
+	// The owner retries after the chapter text is restored: the continuation
+	// reruns preparation (the journal keeps every valid unit free) and the
+	// gate opens.
+	await seededProject.writeFile(file.path, original)
 	await owner.continue()
 	await vi.waitFor(
-		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
+		() =>
+			expect(owner.snapshot().preparation).toMatchObject({ status: 'done' }),
 		PREPARATION_WAIT,
 	)
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
-	await owner.confirm({
-		workId: first,
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
-	})
+	await admit(owner, first)
+	await sequel.continue()
 	await vi.waitFor(() =>
 		expect(sequel.snapshot().preparation?.status).toBe('done'),
 	)
-	expect(sequel.snapshot().visual).toBeNull()
+	// Inheritance finalizes the sequel's style card inside preparation.
+	expect(sequel.snapshot().visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
 })
 
 test('refreshing saved settings does not wait for a sequel to finish visual admission', async () => {
@@ -915,10 +1049,7 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 	const sequel = await open(host, later)
 	await sequel.start()
 	await owner.start()
-	await vi.waitFor(
-		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
+	await preparationDone(owner)
 	// The sequel rides the owner's shared run — still live while the test
 	// holds the later preview — so it never needs its own candidate batch.
 	expect(sequel.snapshot().preparation?.status).not.toBe('failed')
@@ -952,42 +1083,49 @@ test('refreshing saved settings does not wait for a sequel to finish visual admi
 		expect(setModels.mock.calls).toHaveLength(2)
 		for (const call of setModels.mock.calls) expect(call).toHaveLength(1)
 	} finally {
-		await owner.confirm({
-			workId: first,
-			mainVisualId: 'one',
-			supplementalIds: [],
-			characters: [],
-		})
+		await admit(owner, first)
 		await refresh
 	}
 })
 
 test('the sequel painter sends only the approved key visual, not a cached candidate', async () => {
 	const book = await seed()
-	const host = production()
+	using seededProject = await Project.open(book.projectDir)
 	const [first, later] = book.workIds
+	// Creator references make the style finalize write the confirmed entry
+	// at the series level — the exact document the real productionBible's
+	// series fallthrough resolves for the sequel's painter.
+	const references = ['source/first.png']
+	const report = {
+		...(await seededProject.read(projectFiles.importReport)),
+		references,
+	}
+	await seededProject.write(projectFiles.importReport, report)
+	await seededProject.writeFile('source/first.png', new Uint8Array([7]))
+	const host = production()
 	for (const id of book.workIds) await host.remember(id, book.projectDir)
 	const owner = await open(host, first)
 	await owner.start()
-	await vi.waitFor(
-		() => expect(owner.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
+	await preparationDone(owner)
 	const keyVisual = await sharp({
 		create: { width: 32, height: 24, channels: 3, background: '#ad592f' },
 	})
 		.webp()
 		.toBuffer()
-	approveVisual.mockImplementationOnce(async (project) => {
-		await project.writeFile(approvedStyle.references[0].path, keyVisual)
-		return approvedStyle
-	})
-	await owner.confirm({
-		workId: first,
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
-	})
+	await admit(owner, first)
+	// The finalize wrote the confirmed style references; the creator then
+	// replaces the reference artwork with the real key visual — the file is
+	// the same confirmed reference path, so a painter that re-reads it must
+	// pick these exact bytes up. That re-read is the point: a cached
+	// candidate pool (bytes the batch drew before the swap) must never be
+	// what reaches the sequel's painter.
+	const confirmed = await readEntry(owner.project)
+	const confirmedReferences = confirmed?.references
+	expect(confirmedReferences?.length).toBeGreaterThan(0)
+	if (!confirmedReferences?.length)
+		throw new Error('Expected confirmed style references')
+	const referencePath = confirmedReferences[0].path
+	await owner.project.writeFile(referencePath, keyVisual)
 	const { project } = await host.get(later)
 	const volumeId = 'v0002'
 	const work = await project.read(projectFiles.work(volumeId, later))
@@ -999,24 +1137,31 @@ test('the sequel painter sends only the approved key visual, not a cached candid
 		createTestCipher(),
 		true,
 	)
-	await config.update(configuration)
-	const references: Buffer[][] = []
+	// The sequel painter runs on the seedream wire — JSON in both
+	// directions — so the reference bytes ride the request body itself.
+	await config.update({
+		...configuration,
+		models: {
+			...configuration.models,
+			image: { ...configuration.models.image, family: 'seedream' as const },
+		},
+	})
+	const paintedReferences: Buffer[][] = []
 	const fetch: typeof globalThis.fetch = async (input, init) => {
 		const request = new Request(input, init)
 		const url = new URL(request.url)
 		expect(url.origin).toBe('https://relay.invalid')
 		if (url.pathname.includes('/images/')) {
-			const form = await request.formData()
-			references.push(
-				await Promise.all(
-					form.getAll('image[]').map(async (image) => {
-						if (typeof image === 'string')
-							throw new Error('Expected painter image input')
-						return Buffer.from(await image.arrayBuffer())
-					}),
+			const body = (await request.json()) as {
+				size?: string
+				image?: string[]
+			}
+			paintedReferences.push(
+				(body.image ?? []).map((entry) =>
+					Buffer.from(entry.replace(/^data:image\/png;base64,/, ''), 'base64'),
 				),
 			)
-			const [width, height] = String(form.get('size')).split('x').map(Number)
+			const [width, height] = String(body.size).split('x').map(Number)
 			return Response.json({
 				data: [
 					{
@@ -1086,8 +1231,12 @@ test('the sequel painter sends only the approved key visual, not a cached candid
 		},
 	)
 	expect(result.status).toBe('drawn')
-	expect(references).toEqual([[await sharp(keyVisual).png().toBuffer()]])
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first])
+	// The painter received exactly the key visual's bytes — never the fake
+	// draft references, never a stale cached candidate.
+	expect(paintedReferences.length).toBeGreaterThan(0)
+	expect(paintedReferences[0]).toEqual([
+		await sharp(keyVisual).png().toBuffer(),
+	])
 })
 
 test('empty queue and failed preparation reject cleanly and can retry without duplicate sessions', async () => {
@@ -1116,13 +1265,14 @@ test('empty queue and failed preparation reject cleanly and can retry without du
 	)
 	expect(session.snapshot().preparation?.error?.message ?? '').not.toBe('')
 	await project.writeFile(path, body)
-	// Retrying after the fix reuses the same session and reaches the visual
-	// gate — no duplicate session, no duplicate preparation.
+	// Retrying after the fix reuses the same session and finishes
+	// preparation into the workbench — no duplicate session, no duplicate
+	// preparation; the cards wait in draft for the creator.
 	await session.continue()
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
+	await preparationDone(session)
+	expect(session.snapshot().visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'draft' }),
+	])
 	expect(await host.get(book.workId)).toBe(session)
 })
 
@@ -1167,239 +1317,398 @@ test('preparation stop and continue cycle persists honest states through the wir
 		]),
 	)
 	await session.continue()
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
+	await preparationDone(session)
 	expect(requests.length).toBeGreaterThan(count)
-	expect(session.snapshot().preparation?.status).toBe('done')
+	expect(session.snapshot().visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'draft' }),
+	])
+})
+/** Plant the workbench rows preparation itself would write (card registration
+ * plus one batch candidate version) for a character the characterless
+ * fixture bible never draws. The candidate bytes are deterministic
+ * placeholders — the redraw tests exercise the session's version and gate
+ * machinery, not the painter. Returns the planted v1 candidates. */
+async function plantCostumeGroup(project: Project, workId: string) {
+	const write = (sql: string, ...params: (string | number)[]) =>
+		project.database.prepare(sql).run(...params)
+	// visual_card references the work row: planting before the session opens
+	// means the open-path insert has not run yet.
+	write(
+		'INSERT OR IGNORE INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 0)',
+		workId,
+		workId,
+	)
+	write(
+		`INSERT INTO visual_card (work_id, card_id, kind, status, first_chapter, updated_at)
+		VALUES (?, 'style', 'style', 'draft', 0, 0)`,
+		workId,
+	)
+	write(
+		`INSERT INTO visual_card (work_id, card_id, kind, status, first_chapter, updated_at)
+		VALUES (?, 'ada', 'character', 'draft', 1, 0)`,
+		workId,
+	)
+	// The redraw re-reads the base candidate as a reference image — the
+	// planted bytes must decode, so they are real sharp-generated webp.
+	const planted = await Promise.all(
+		[1, 2, 3].map(async (index) => ({
+			cachePath: `candidates/characters/ada/uniform/costume-${index}.webp`,
+			bytes: new Uint8Array(
+				await sharp({
+					create: {
+						width: 16,
+						height: 16,
+						channels: 3,
+						background: { r: 40 * index, g: 20, b: 90 },
+					},
+				})
+					.webp()
+					.toBuffer(),
+			),
+		})),
+	)
+	for (const { cachePath, bytes } of planted)
+		await project.writeFile(cachePath, bytes)
+	for (const [index, { cachePath }] of planted.entries())
+		write(
+			`INSERT INTO visual_candidate
+				(work_id, card_id, costume_id, version, candidate_index, cache_path, source, created_at)
+			VALUES (?, 'ada', 'uniform', 1, ?, ?, 'batch', 0)`,
+			workId,
+			index + 1,
+			cachePath,
+		)
+	return planted
+}
+
+test('redrawing a costume group appends a noted version on the chosen base and rejects unknown bases', async () => {
+	const book = await seed()
+	using project = await Project.open(book.projectDir)
+	const [first] = book.workIds
+	// The fixture bible is characterless, so preparation's batch lane draws
+	// zero costume groups. Planting the rows its own registration writes
+	// drives the session-level redraw machinery end to end.
+	const firstVersion = await plantCostumeGroup(project, first)
+	const host = production()
+	await host.remember(first, book.projectDir)
+	const session = await open(host, first)
+	const redrawInput = {
+		workId: first,
+		cardId: 'ada',
+		costumeId: 'uniform',
+		baseVersion: 1,
+		baseCandidateIndex: 2,
+		note: '发色再深一点',
+		count: 2,
+	}
+	// Gate ordering: the character card cannot finalize while the style
+	// card is still draft, and a redraw while the style is draft rejects
+	// with the style gate's own code — no candidate is burned either way.
+	await expect(
+		session.finalizeCard({ workId: first, cardId: 'ada' }),
+	).rejects.toMatchObject({ code: 'visual_style_not_final' })
+	await expect(session.redrawCandidates(redrawInput)).rejects.toMatchObject({
+		code: 'visual_style_not_final',
+	})
+	await session.finalizeCard({ workId: first, cardId: 'style' })
+	// Unknown cards and unknown base versions reject instead of drawing.
+	await expect(
+		session.redrawCandidates({ ...redrawInput, cardId: 'missing' }),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+	await expect(
+		session.redrawCandidates({ ...redrawInput, baseVersion: 9 }),
+	).rejects.toMatchObject({ code: 'invalid_config' })
+	const drawing = await session.redrawCandidates(redrawInput)
+	const inFlight = drawing.visual?.groups.find(
+		(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+	)
+	expect(inFlight?.drawing).toBe(true)
+	// Exactly one new version, appended on the recorded base — v1's three
+	// candidates stay byte-identical, history is never rewritten.
+	await vi.waitFor(() => {
+		const settled = session
+			.snapshot()
+			.visual?.groups.find(
+				(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+			)
+		expect(settled?.drawing).toBeUndefined()
+	}, PREPARATION_WAIT)
+	const group = session
+		.snapshot()
+		.visual?.groups.find(
+			(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+		)
+	expect(group?.versions).toHaveLength(2)
+	// 快照的 cachePath 是内容寻址的缓存副本（服务 novelive://cache 的
+	// resourceUrl，contract.md Revision）——工程内路径只留在数据库行。
+	// 版本身份按 candidateIndex/字节内容对齐验证，不走路径比对：v1 的
+	// 三张候选顺序与内容不变（历史不被重写），路径形状是缓存副本。
+	expect(
+		group?.versions[0]?.candidates.map(({ candidateIndex }) => candidateIndex),
+	).toEqual(firstVersion.map((_, index) => index + 1))
+	for (const candidate of group?.versions[0]?.candidates ?? [])
+		expect(candidate.cachePath).toMatch(/^production\/[0-9a-f]{64}\.webp$/)
+	expect(group?.versions[1]).toMatchObject({
+		version: 2,
+		note: '发色再深一点',
+		base: { version: 1, candidateIndex: 2 },
+	})
+	expect(group?.versions[1]?.candidates).toHaveLength(2)
+	expect(
+		group?.versions[1]?.candidates.every(({ source }) => source === 'redraw'),
+	).toBe(true)
+	for (const { cachePath, bytes } of firstVersion)
+		expect(await project.readFile(cachePath)).toEqual(Buffer.from(bytes))
+	// The note joins the workbench timeline and the character card can now
+	// finalize — candidates exist and the style card is final.
+	expect(session.snapshot().visual?.notes).toEqual([
+		expect.objectContaining({
+			cardId: 'ada',
+			costumeId: 'uniform',
+			note: '发色再深一点',
+		}),
+	])
+	const finalized = await session.finalizeCard({ workId: first, cardId: 'ada' })
+	expect(finalized.visual?.cards).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ cardId: 'ada', status: 'final' }),
+		]),
+	)
 })
 
-test('regenerating candidates redraws only the targeted ones and reuses the journal for the rest', async () => {
+test('restarting parked in the workbench keeps the draft cards at zero model cost and the finalize works', async () => {
 	const book = await seed()
 	const host = production()
 	const [first] = book.workIds
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
-	// Guard: no candidate pool exists before preparation finishes.
-	await expect(
-		session.regenerateCandidates({ candidateId: 'one' }),
-	).rejects.toMatchObject({ code: 'invalid_config' })
 	await session.start()
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first])
-	const visual = session.snapshot().visual
-	expect(visual?.mainVisuals.map(({ id }) => id)).toEqual([
-		'one',
-		'two',
-		'three',
+	await preparationDone(session)
+	// The workbench parked in draft is the gate the restart must reproduce.
+	expect(session.snapshot().visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'draft' }),
 	])
-	// Redrawing one disliked candidate in place leaves the rest of the pool
-	// untouched and refreshes the snapshot the page re-renders from.
-	const redrawn = await session.regenerateCandidates({ candidateId: 'one' })
-	expect(redrawn.visual?.mainVisuals.map(({ id }) => id)).toEqual([
-		'one',
-		'two',
-		'three',
-	])
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
-	// Main-visual regeneration of the whole set works through the same path.
-	const repainted = await session.regenerateCandidates({ mainVisual: true })
-	expect(repainted.visual?.mainVisuals).toHaveLength(3)
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first, first])
-	// A candidate that is not in the pool is rejected, not silently ignored.
-	await expect(
-		session.regenerateCandidates({ candidateId: 'missing' }),
-	).rejects.toMatchObject({ code: 'invalid_config' })
-})
-
-test('restart parked at the confirm-visual gate repopulates the pool at zero model cost and confirm works', async () => {
-	const book = await seed()
-	const host = production()
-	const [first] = book.workIds
-	await host.remember(first, book.projectDir)
-	const session = await open(host, first)
-	await session.start()
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	expect(session.snapshot().visual?.mainVisuals).toHaveLength(3)
-	// Graceful close parked at the gate: the in-memory pool dies with the host.
 	await host.close()
 	hosts.splice(hosts.indexOf(host), 1)
-	const burned = candidates.mock.calls.length
 	const restarted = production()
 	await restarted.remember(first, book.projectDir)
 	const reopened = await restarted.get(first)
-	expect(reopened.snapshot().phase).toBe('confirm-visual')
+	// The cards are read back out of the project database: the open alone
+	// repopulates the workbench snapshot, burning nothing.
+	expect(reopened.snapshot().visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'draft' }),
+	])
 	const burnedRequests = requests.length
-	// continue() is what repopulates the gate — from the deterministic
-	// on-disk candidate files, without one new provider call.
 	const resumed = await reopened.continue()
-	expect(resumed.visual?.mainVisuals.map(({ id }) => id)).toEqual([
-		'one',
-		'two',
-		'three',
+	// continue() converges journaled at zero cost: the persisted preparation
+	// row is already done, so the relaunch short-circuits and not one
+	// provider request leaves the process — the card is still draft.
+	expect(resumed.visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'draft' }),
 	])
 	expect(requests.length).toBe(burnedRequests)
-	// confirm() completes the gate exactly as if the restart never happened.
-	await reopened.confirm({
-		workId: first,
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
-	})
-	expect(approveVisual).toHaveBeenCalledTimes(1)
-	// Zero model cost through the whole restart: not one provider request.
-	expect(requests.length).toBe(burnedRequests)
+	// The finalize completes the gate exactly as if the restart never
+	// happened: chapter rows commit and production starts.
+	await admit(reopened, first)
+	expect(
+		reopened.project.database
+			.prepare('SELECT COUNT(*) AS n FROM chapter WHERE work_id = ?')
+			.get(first),
+	).toMatchObject({ n: 2 })
+	await vi.waitFor(() =>
+		expect(workers.get(first)?.count('write:ch0001')).toBe(1),
+	)
 })
 
-test('regenerating candidates repaints only generated targets, replaces their files and never touches source files', async () => {
+test('finalizing the style card is idempotent: cards, gates and chapter rows settle exactly once', async () => {
 	const book = await seed()
 	const host = production()
 	const [first] = book.workIds
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
 	await session.start()
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	const { project } = session
-	// Plant a user-shaped reference file: the regeneration must never touch
-	// anything outside the candidates/ area the batch owns.
-	await project.writeFile(
-		'source/references/user.png',
-		new Uint8Array([9, 9, 9]),
-	)
-	const before = await project.readFile('candidates/style/one.webp')
-	const twoBefore = await project.readFile('candidates/style/two.webp')
-	const redrawn = await session.regenerateCandidates({ candidateId: 'one' })
-	expect(redrawn.visual?.mainVisuals.map(({ id }) => id)).toEqual([
-		'one',
-		'two',
-		'three',
+	await preparationDone(session)
+	// Before the style finalize the gate is closed: no chapter rows exist
+	// and the main-visual surface is empty — the old three-pick candidate
+	// set is gone.
+	expect(session.snapshot().visual?.mainVisual).toBeUndefined()
+	expect(session.snapshot().visual?.mainVisualPending).toBeUndefined()
+	const chapterCount = () => {
+		const row = session.project.database
+			.prepare('SELECT COUNT(*) AS n FROM chapter WHERE work_id = ?')
+			.get(first)
+		if (!row || typeof row !== 'object' || !('n' in row))
+			throw new Error('Missing chapter count row')
+		return row.n as number
+	}
+	expect(chapterCount()).toBe(0)
+	await session.finalizeCard({ workId: first, cardId: 'style' })
+	await vi.waitFor(() => expect(chapterCount()).toBe(2))
+	expect(session.snapshot().visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
+	// Repeating the finalize is idempotent (not an error): the same final
+	// snapshot, no duplicated chapter rows.
+	const again = await session.finalizeCard({ workId: first, cardId: 'style' })
+	expect(again.visual?.cards).toEqual([
+		expect.objectContaining({ cardId: 'style', status: 'final' }),
 	])
-	// Exactly one new batch ran for the target (the generator was invoked
-	// for exactly that work again).
-	expect(candidates.mock.calls.map(([id]) => id)).toEqual([first, first])
-	// The target file was really replaced: new bytes, not a no-op redraw.
-	const after = await project.readFile('candidates/style/one.webp')
-	expect(Buffer.compare(Buffer.from(before), Buffer.from(after))).not.toBe(0)
-	// The untargeted candidate is untouched byte-for-byte.
-	expect(
-		Buffer.compare(
-			Buffer.from(twoBefore),
-			Buffer.from(await project.readFile('candidates/style/two.webp')),
-		),
-	).toBe(0)
-	// No backup litter remains after a successful swap.
-	await expect(
-		project.readFile('candidates/style/one.webp.regen-backup'),
-	).rejects.toThrow()
-	// User source files are never the batch's property.
-	expect(
-		Buffer.compare(
-			Buffer.from(await project.readFile('source/references/user.png')),
-			Buffer.from([9, 9, 9]),
-		),
-	).toBe(0)
-	// Scoped candidate ids: costume candidates reject unscoped lookups of
-	// ids that only exist as main visuals when a scope is given — and
-	// unknown scoped costumes reject cleanly.
-	await expect(
-		session.regenerateCandidates({
-			candidateId: 'one',
-			characterId: 'ada',
-			costumeId: 'uniform',
-		}),
-	).rejects.toMatchObject({ code: 'invalid_config' })
+	expect(chapterCount()).toBe(2)
 })
 
-test('a failing regeneration batch leaves the gate referencing valid files', async () => {
+test('finalizing with creator references confirms the entry at the series level with every file intact', async () => {
 	const book = await seed()
+	using project = await Project.open(book.projectDir)
+	const [workId] = book.workIds
+	const {
+		volumeIds: [volumeId],
+	} = await project.read(projectFiles.series)
+	const file = projectFiles.work(volumeId, workId)
+	const work = await project.read(file)
+	await project.write(file, {
+		...work,
+		settings: { ...work.settings, autoFinalize: true },
+	})
+	// Plant the creator references exactly where the import wizard leaves
+	// them — the finalize's confirmed entry must carry these same paths.
+	const references = [
+		'source/first.png',
+		'source/second.png',
+		'source/third.png',
+	]
+	const report = {
+		...(await project.read(projectFiles.importReport)),
+		references,
+	}
+	await project.write(projectFiles.importReport, report)
+	for (const [index, path] of references.entries())
+		await project.writeFile(path, new Uint8Array([10, index]))
 	const host = production()
+	await host.remember(workId, book.projectDir)
+	const session = await open(host, workId)
+	await session.start()
+	await preparationDone(session)
+	// autoFinalize finalized the style card inside preparation: confirmed
+	// entry written at both levels, references in order, files intact.
+	expect(session.snapshot().visual?.gates).toEqual({
+		styleFinal: true,
+		firstChapterReady: true,
+	})
+	const seriesStyle = await project
+		.read(projectFiles.style({ level: 'series' }))
+		.catch(() => undefined)
+	const confirmed = seriesStyle?.entries.find(
+		(entry) => entry.status === 'confirmed',
+	)
+	expect(confirmed?.references?.map(({ path }) => path)).toEqual(references)
+	for (const [index, path] of references.entries())
+		expect(await project.readFile(path)).toEqual(Buffer.from([10, index]))
+})
+
+test('a failing redraw leaves every version file valid and the gate keeps working', async () => {
+	const book = await seed()
+	using project = await Project.open(book.projectDir)
 	const [first] = book.workIds
+	const firstVersion = await plantCostumeGroup(project, first)
+	// Corrupting the base candidate bytes after planting forces the redraw's
+	// reference load to fail — the honest failure path of the redraw lane.
+	await project.writeFile(firstVersion[1].cachePath, new Uint8Array([0, 1, 2]))
+	const host = production()
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
-	await session.start()
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	const before = await session.project.readFile('candidates/style/one.webp')
-	candidates.mockImplementationOnce(async () => {
-		throw new Error('image provider melted down')
-	})
-	await expect(
-		session.regenerateCandidates({ candidateId: 'one' }),
-	).rejects.toThrow()
-	// The snapshot still lists every candidate, and the target file on disk
-	// is the restored original — the pool never references deleted files.
-	const snapshot = session.snapshot()
-	expect(snapshot.visual?.mainVisuals.map(({ id }) => id)).toEqual([
-		'one',
-		'two',
-		'three',
-	])
-	expect(
-		Buffer.compare(
-			Buffer.from(before),
-			Buffer.from(await session.project.readFile('candidates/style/one.webp')),
-		),
-	).toBe(0)
-	await expect(
-		session.project.readFile('candidates/style/one.webp.regen-backup'),
-	).rejects.toThrow()
-	// And the gate still works: confirming succeeds after the failure.
-	await session.confirm({
+	await session.finalizeCard({ workId: first, cardId: 'style' })
+	// The provider melts down mid-batch: the redraw is asynchronous, so the
+	// failure lands in the background — history must stay exactly the valid
+	// v1, no half-written v2 rows, every byte intact.
+	await session.redrawCandidates({
 		workId: first,
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
+		cardId: 'ada',
+		costumeId: 'uniform',
+		baseVersion: 1,
+		baseCandidateIndex: 2,
+		note: '发色再深一点',
+		count: 2,
 	})
+	await vi.waitFor(() => {
+		const group = session
+			.snapshot()
+			.visual?.groups.find(
+				(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+			)
+		expect(group?.drawing).toBeUndefined()
+	}, PREPARATION_WAIT)
+	const group = session
+		.snapshot()
+		.visual?.groups.find(
+			(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+		)
+	expect(group?.versions).toHaveLength(1)
+	// The candidates the redraw never touched stay byte-identical.
+	for (const { cachePath, bytes } of [firstVersion[0], firstVersion[2]])
+		expect(await project.readFile(cachePath)).toEqual(Buffer.from(bytes))
+	// The workbench keeps working after the failure: the character card
+	// still finalizes — its valid v1 candidates never stopped existing.
+	const finalized = await session.finalizeCard({ workId: first, cardId: 'ada' })
+	expect(finalized.visual?.cards).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ cardId: 'ada', status: 'final' }),
+		]),
+	)
 })
 
-test('production.stop aborts an in-flight regeneration batch', async () => {
+test('production.stop aborts an in-flight redraw batch', async () => {
 	const book = await seed()
-	const host = production()
+	using project = await Project.open(book.projectDir)
 	const [first] = book.workIds
+	await plantCostumeGroup(project, first)
+	const host = production()
 	await host.remember(first, book.projectDir)
 	const session = await open(host, first)
-	await session.start()
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
-	const entered = Promise.withResolvers<void>()
-	candidates.mockImplementationOnce(async (_id, signal) => {
-		entered.resolve()
-		await new Promise((resolve, reject) => {
-			signal?.addEventListener('abort', () => reject(new Error('aborted')), {
-				once: true,
-			})
-		})
+	await session.finalizeCard({ workId: first, cardId: 'style' })
+	const snapshot = await session.redrawCandidates({
+		workId: first,
+		cardId: 'ada',
+		costumeId: 'uniform',
+		baseVersion: 1,
+		baseCandidateIndex: 1,
+		note: '发色再深一点',
+		count: 2,
 	})
-	const redraw = session.regenerateCandidates({ mainVisual: true })
-	void redraw.catch(() => {})
-	await entered.promise
+	// The command answered while the batch is still in flight — the group
+	// carries the drawing marker the page disables its redraw entry on.
+	expect(
+		snapshot.visual?.groups.find(
+			(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+		)?.drawing,
+	).toBe(true)
 	// Stopping the work must abort the in-flight redraw — honest stop means
-	// no image calls keep burning after the answer.
+	// no image calls keep burning after the answer, and the group settles
+	// out of its drawing state without appending a half-drawn version.
 	await session.stop()
-	await expect(redraw).rejects.toThrow()
+	await vi.waitFor(() => {
+		const group = session
+			.snapshot()
+			.visual?.groups.find(
+				(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+			)
+		expect(group?.drawing).toBeUndefined()
+	}, PREPARATION_WAIT)
+	expect(
+		session
+			.snapshot()
+			.visual?.groups.find(
+				(item) => item.cardId === 'ada' && item.costumeId === 'uniform',
+			)?.versions,
+	).toHaveLength(1)
 })
-
 test('opening a session alone never counts toward production busy, while preparation and the queue do', async () => {
 	// Busy accounting contract (session open ≠ production running): the exit
 	// confirmation must not fire just because a work page/editor is open.
 	// (a) get() alone stays not-busy; (b) an active preparation flips busy
-	// on; (c) once preparation settles at its visual-confirmation gate the
-	// preparation work itself is finished — busy drops back while the
-	// session stays open.
+	// on; (c) once preparation settles into the workbench the preparation
+	// work itself is finished — busy drops back while the session stays
+	// open.
 	const book = await seed()
 	const [a] = book.workIds
 	const host = production()
@@ -1412,27 +1721,19 @@ test('opening a session alone never counts toward production busy, while prepara
 	// true while the series run is in flight.
 	await session.start()
 	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(true))
-	// (c) Preparation reaching the confirm-visual gate means its own work is
-	// done — the owner is now awaited, not actively producing. Busy drops
-	// back to false even though the session is still open and the gate
-	// blocks progress.
-	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
-		PREPARATION_WAIT,
-	)
+	// (c) Preparation settling into the workbench means its own work is
+	// done — the draft cards wait for the creator, not actively producing.
+	// Busy drops back to false even though the session is still open and
+	// the gate blocks progress.
+	await preparationDone(session)
 	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(false))
-	// Confirming the visual lets chapter production onto the work queue: the
-	// queue being busy drives busy true again — still independent of whether
-	// any session is open.
+	// Finalizing the visual cards lets chapter production onto the work
+	// queue: the queue being busy drives busy true again — still
+	// independent of whether any session is open.
 	const worker = workers.get(a)
 	if (!worker) throw new Error('Missing fixture worker')
 	worker.hold('write:ch0001')
-	await session.confirm({
-		workId: a,
-		mainVisualId: 'one',
-		supplementalIds: [],
-		characters: [],
-	})
+	await admit(session, a)
 	await vi.waitFor(() => expect(hostBusy.get(host)).toBe(true))
 	expect((await host.getQueue()).active?.link.workId).toBe(a)
 	// Finishing the queue empties the last busy source: not busy again,

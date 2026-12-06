@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 16
+export const projectDatabaseVersion = 18
 
 const checkpointTables = (stages: string) =>
 	[
@@ -54,6 +54,61 @@ const resynthesisJobs = `CREATE TABLE resynthesis_job (
 	volume_id TEXT NOT NULL,
 	status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'done', 'failed'))
 ) STRICT`
+
+// 视觉设定工作台的持久状态（规格「工作台状态」）：每张卡的草稿/定稿、
+// 候选版本历史与修改意见。候选图片文件本体在工程目录 candidates/ 下，
+// 数据库只记路径与版本关系；恢复旧版不删历史、不回写版本号。
+const visualWorkbenchTables = [
+	`CREATE TABLE visual_card (
+		work_id TEXT NOT NULL REFERENCES work(work_id),
+		card_id TEXT NOT NULL,
+		kind TEXT NOT NULL CHECK (kind IN ('style','character')),
+		status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','final')),
+		first_chapter INTEGER NOT NULL DEFAULT 0 CHECK (first_chapter IN (0, 1)),
+		finalized_at INTEGER,
+		updated_at INTEGER NOT NULL,
+		PRIMARY KEY (work_id, card_id)
+	) STRICT`,
+	`CREATE TABLE visual_candidate (
+		work_id TEXT NOT NULL,
+		card_id TEXT NOT NULL,
+		costume_id TEXT NOT NULL,
+		version INTEGER NOT NULL,
+		candidate_index INTEGER NOT NULL,
+		cache_path TEXT NOT NULL,
+		source TEXT NOT NULL CHECK (source IN ('batch','redraw','epub','upload','reference')),
+		note TEXT,
+		base_version INTEGER,
+		base_candidate_index INTEGER,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (work_id, card_id, costume_id, version, candidate_index),
+		FOREIGN KEY (work_id, card_id) REFERENCES visual_card(work_id, card_id) ON DELETE CASCADE
+	) STRICT`,
+	`CREATE INDEX visual_candidate_card ON visual_candidate(work_id, card_id, costume_id, version)`,
+	`CREATE TABLE visual_note (
+		work_id TEXT NOT NULL,
+		card_id TEXT NOT NULL,
+		costume_id TEXT NOT NULL DEFAULT '',
+		note_id TEXT NOT NULL,
+		note TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (work_id, note_id),
+		FOREIGN KEY (work_id, card_id) REFERENCES visual_card(work_id, card_id) ON DELETE CASCADE
+	) STRICT`,
+	`CREATE INDEX visual_note_card ON visual_note(work_id, card_id)`,
+	// 每组（卡 + 造型）当前生效的候选指针：定稿/恢复旧版时更新；
+	// 没有行表示该组还没有安装过任何候选。
+	`CREATE TABLE visual_current (
+		work_id TEXT NOT NULL,
+		card_id TEXT NOT NULL,
+		costume_id TEXT NOT NULL,
+		version INTEGER NOT NULL,
+		candidate_index INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		PRIMARY KEY (work_id, card_id, costume_id),
+		FOREIGN KEY (work_id, card_id) REFERENCES visual_card(work_id, card_id) ON DELETE CASCADE
+	) STRICT`,
+] as const
 
 const schema = `
 	CREATE TABLE work (
@@ -115,6 +170,7 @@ const schema = `
 		draw_count INTEGER NOT NULL DEFAULT 0,
 		version INTEGER NOT NULL DEFAULT 0,
 		chapter_id TEXT,
+		depicts TEXT,
 		PRIMARY KEY (work_id, asset_key)
 	) STRICT;
 	CREATE INDEX asset_pending ON asset(work_id, status);
@@ -285,6 +341,7 @@ const schema = `
 	CREATE INDEX trace_image_work_asset ON trace_image(work_id, asset_id, at);
 	${resynthesisJobs};
 	${productionCheckpointSchema.join(';\n')};
+	${visualWorkbenchTables.join(';\n')};
 `
 
 // The exact framing-exhausted issue sentence the art review writes as the
@@ -375,12 +432,18 @@ const migrations: readonly Migration[] = [
 				chapter_id TEXT,
 				PRIMARY KEY (work_id, asset_key)
 			) STRICT`,
-			`INSERT INTO asset_v5 SELECT * FROM asset`,
+			// 显式列清单（不用 SELECT *）：v18 加的 depicts 列在回退重放的库上
+			// 已经存在，通配会把 9 列值塞进 8 列的新表——重建只搬运 v5 时代
+			// 已知的列，depicts 既然不在 v5 的 schema 里，重放者本就丢失了
+			// 版本链，列值随 DROP 一起舍弃（与任何回退重放的语义一致）。
+			`INSERT INTO asset_v5 (work_id, asset_key, kind, base_key, status, draw_count, version, chapter_id)
+				SELECT work_id, asset_key, kind, base_key, status, draw_count, version, chapter_id FROM asset`,
 			`DROP TABLE asset`,
 			`ALTER TABLE asset_v5 RENAME TO asset`,
 			`CREATE INDEX asset_pending ON asset(work_id, status)`,
 		],
 	},
+
 	{
 		version: 6,
 		statements: [
@@ -396,8 +459,8 @@ const migrations: readonly Migration[] = [
 			'ALTER TABLE production_checkpoint RENAME TO production_checkpoint_v7',
 			'ALTER TABLE production_checkpoint_file RENAME TO production_checkpoint_file_v7',
 			...productionCheckpointSchema,
-			'INSERT INTO production_checkpoint SELECT * FROM production_checkpoint_v7',
-			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v7',
+			'INSERT INTO production_checkpoint (task_id, run_id, stage, input_revision, manifest, outcome, status, started_at) SELECT task_id, run_id, stage, input_revision, manifest, outcome, status, started_at FROM production_checkpoint_v7',
+			'INSERT INTO production_checkpoint_file (task_id, run_id, stage, path, previous, content) SELECT task_id, run_id, stage, path, previous, content FROM production_checkpoint_file_v7',
 			'DROP TABLE production_checkpoint_file_v7',
 			'DROP TABLE production_checkpoint_v7',
 		],
@@ -424,7 +487,7 @@ const migrations: readonly Migration[] = [
 		statements: [
 			'ALTER TABLE production_checkpoint_file RENAME TO production_checkpoint_file_v9',
 			productionCheckpointSchema[1],
-			'INSERT INTO production_checkpoint_file SELECT * FROM production_checkpoint_file_v9',
+			'INSERT INTO production_checkpoint_file (task_id, run_id, stage, path, previous, content) SELECT task_id, run_id, stage, path, previous, content FROM production_checkpoint_file_v9',
 			'DROP TABLE production_checkpoint_file_v9',
 		],
 	},
@@ -555,8 +618,56 @@ const migrations: readonly Migration[] = [
 			'CREATE INDEX trace_image_work_asset ON trace_image(work_id, asset_id, at)',
 		],
 	},
+	{
+		// 视觉设定工作台（visual-direction 任务 06）：每张卡的草稿/定稿、
+		// 候选版本历史、修改意见与当前生效指针。候选图片本体在工程目录，
+		// 数据库只记版本关系。
+		version: 17,
+		statements: visualWorkbenchTables,
+	},
+	{
+		version: 18,
+		statements: ['ALTER TABLE asset ADD COLUMN depicts TEXT'],
+	},
 ]
 
+// 回退重放的通用漂移守卫（v13–v18 逐条特判的一般化）：pre-release 窗口里
+// 存在的库可能只是 user_version 被回退——对象本身（列、表、索引、虚拟表）
+// 一个不缺。整条迁移链按对象存在性跳过而不是逐版本特判：真实旧库（对象
+// 确实不存在）照跑不误，回退库幂等。检查以语句形状为准：
+// - ALTER TABLE … ADD COLUMN：pragma_table_info 现查列名
+// - CREATE TABLE / INDEX / VIRTUAL TABLE：sqlite_master 现查对象名
+// 其余形状（RENAME / INSERT / DROP / UPDATE）不是加性对象，存在性检查
+// 对它们恒为 false（照跑）——重建序列的幂等由 rebuildMigrations 整段
+// 处理（见迁移循环）。
+function migrationObjectExists(db: DatabaseSync, statement: string): boolean {
+	const addColumn = statement.match(/^ALTER TABLE (\w+) ADD COLUMN (\w+)/i)
+	if (addColumn) {
+		const columns = db
+			.prepare(`SELECT name FROM pragma_table_info('${addColumn[1]}')`)
+			.all()
+			.map((row) => String(Object.values(row)[0]))
+		return columns.includes(addColumn[2])
+	}
+	const create = statement.match(/^CREATE (?:VIRTUAL )?(TABLE|INDEX) (\w+)/i)
+	if (create) {
+		const type = create[1].toLowerCase() === 'table' ? 'table' : 'index'
+		const exists = db
+			.prepare('SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?')
+			.get(type, create[2])
+		return exists !== undefined
+	}
+	return false
+}
+
+// 含表重建序列（RENAME 旧表 → CREATE 新表 → 搬数据 → DROP → 改回名）的
+// 迁移版本。重建不是加性对象，逐句存在性跳过会破坏序列（跳过 CREATE
+// 但跑 RENAME/DROP 反而毁表）；同时重建要修复的旧形状约束在回退库里
+// 本来就已是最终形状（fresh create 的 schema 是当前形状），整段重放
+// 是空操作。真实旧库照跑不误：它们的重建序列每一步都需要执行。
+// 中止恢复（上一次迁移在序列中途崩溃、临时表 _vN 残留）不在守卫范围——
+// 那种库从来没能成功打开过，也不存在「回退后重开」的语义。
+const rebuildMigrations = new Set([5, 8, 9, 10])
 export function openProjectDatabase(path: string, create: boolean) {
 	const db = new DatabaseSync(path)
 	try {
@@ -628,89 +739,82 @@ export function openProjectDatabase(path: string, create: boolean) {
 					continue
 				db.exec('BEGIN')
 				try {
+					// 重建序列（v5 asset、v8/v10 checkpoint、v9 file_write_intent）
+					// 在回退库上整段跳过：序列要修复的旧形状约束在回退库里本来就
+					// 已是最终形状（fresh create 的 schema 是当前形状），重放是
+					// 空操作，而逐句跑反而在第一步 RENAME 就崩。真实旧库（对象
+					// 处于旧形状）照跑——判断不依赖形状探测而依赖重放语境本身：
+					// 只有「库已是当前形状、仅版本号回退」才会让整个序列变成
+					// 空操作，真实旧库的序列每一步都必要且不会触发守卫。
+					// 加性对象（列、表、索引）逐句按存在性跳过——v13–v18 曾有的
+					// 逐版本特判全部由 migrationObjectExists 一般化覆盖。
+					if (rebuildMigrations.has(migration.version)) {
+						// 探测序列产物是否已是当前形状；是则整段重放为空
+						// 操作，跳过并把版本号推进。
+						// 探测点必须区分「重建前的旧形状」与「重建后的当前
+						// 形状」——重建序列不改对象名就分辨不了，所以锚定
+						// 重建生效后才可能存在的形状证据或更晚对象（回退库
+						// 里它们天生存在，真实旧库里它们不可能存在）：
+						// - v5：asset 表 sql 里的 needs_attention CHECK 文本
+						//   （直接形状证据）——v5 重建的全部意义就是把这个
+						//   状态加进 CHECK，真实 pre-v5 库的旧 CHECK 没有它，
+						//   回退库的当前形状 CHECK 必有它。不能锚 asset_pending
+						//   索引：它 v1 时代的基座 schema 就存在（v5 序列末尾
+						//   的 CREATE INDEX 只是补回 DROP 连带删掉的同名索引），
+						//   真实 pre-v5 库带着它，锚它会把真实旧库误判成
+						//   已重放而跳过重建，旧 CHECK 永远拒绝 needs_attention；
+						// - v8：v9 才出生的 resynthesis_job 表——v8/v9 的
+						//   重建是同一组 CHECK/FK 形状修正的连用对，回退库
+						//   要么两个都不需要要么两个都需要，用 v9 的新表
+						//   作锚点，真实 v8 库（没有它）照跑不误；
+						// - v9：重建后的 file_write_intent 带 owner_only 列
+						//   （直接形状证据）；
+						// - v10：v13 才出生的 preparation_state 表——v10
+						//   自身的重建不改任何列或 CHECK（只重挂 FK），
+						//   没有自身的形状证据；用链上更晚的加性对象作锚
+						//   依据与 v8 相同：能到这里的真实旧库按版本链
+						//   推进，绝不会有 v13 的表。
+						const tableSql = (name: string) =>
+							String(
+								(
+									db
+										.prepare(
+											"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+										)
+										.get(name) as { sql?: string } | undefined
+								)?.sql ?? '',
+							)
+						const replayed = (() => {
+							if (migration.version === 5)
+								return tableSql('asset').includes('needs_attention')
+							if (migration.version === 8)
+								return (
+									db
+										.prepare(
+											"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'resynthesis_job'",
+										)
+										.get() !== undefined
+								)
+							if (migration.version === 10)
+								return (
+									db
+										.prepare(
+											"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preparation_state'",
+										)
+										.get() !== undefined
+								)
+							if (migration.version === 9)
+								return tableSql('file_write_intent').includes('owner_only')
+							return false
+						})()
+						if (replayed) {
+							db.exec(`PRAGMA user_version = ${migration.version}`)
+							db.exec('COMMIT')
+							continue
+						}
+					}
 					for (const statement of migration.statements) {
-						// The preparation_state objects are the ones a pre-release
-						// database can already carry: the store's defensive
-						// ensureSchema creates the table (and later the stages
-						// column) ahead of the chain while the database still sits
-						// at user_version 12/13, and SQLite knows neither CREATE
-						// TABLE nor ADD COLUMN IF NOT EXISTS for a STRICT table —
-						// schema inspection, not error recovery, skips them.
-						if (
-							migration.version === 13 &&
-							statement.startsWith('CREATE TABLE preparation_state')
-						) {
-							const exists = db
-								.prepare(
-									"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preparation_state'",
-								)
-								.get()
-							if (exists) continue
-						}
-						if (
-							migration.version === 14 &&
-							statement.startsWith('ALTER TABLE preparation_state ADD COLUMN')
-						) {
-							const columns = db
-								.prepare(
-									"SELECT name FROM pragma_table_info('preparation_state')",
-								)
-								.all()
-								.map((row) => String(Object.values(row)[0]))
-							if (columns.includes('stages')) continue
-						}
-						if (
-							migration.version === 15 &&
-							statement.startsWith('CREATE TABLE pending_action')
-						) {
-							// Same drift guard as v13/v14: a database created fresh at
-							// v15 carries pending_action from birth; one that was rolled
-							// back in user_version only (pre-release window) must not
-							// die on the duplicate CREATE.
-							const exists = db
-								.prepare(
-									"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_action'",
-								)
-								.get()
-							if (exists) continue
-						}
-						if (
-							migration.version === 15 &&
-							statement.startsWith('CREATE INDEX pending_action_work')
-						) {
-							const exists = db
-								.prepare(
-									"SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_action_work'",
-								)
-								.get()
-							if (exists) continue
-						}
-						if (
-							migration.version === 16 &&
-							statement.startsWith('CREATE TABLE trace_image')
-						) {
-							// Same drift guard as v13–v15: a database created fresh at
-							// v16 carries trace_image from birth; one that was rolled
-							// back in user_version only must not die on the duplicate
-							// CREATE.
-							const exists = db
-								.prepare(
-									"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trace_image'",
-								)
-								.get()
-							if (exists) continue
-						}
-						if (
-							migration.version === 16 &&
-							statement.startsWith('CREATE INDEX trace_image_work_asset')
-						) {
-							const exists = db
-								.prepare(
-									"SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'trace_image_work_asset'",
-								)
-								.get()
-							if (exists) continue
-						}
+						if (migrationObjectExists(db, statement)) continue
 						db.exec(statement)
 					}
 					db.exec(`PRAGMA user_version = ${migration.version}`)

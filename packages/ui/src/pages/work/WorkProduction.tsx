@@ -77,14 +77,16 @@ export function reconcileDeep<T>(previous: T, next: T): T {
 
 export type ProductionAction =
 	| 'production.start'
-	| 'production.confirmVisual'
 	| 'production.continue'
 	| 'production.stop'
 	| 'production.prioritizeChapter'
 	| 'production.unprioritizeChapter'
 	| 'production.redoChapter'
 	| 'production.pickAssetCandidate'
-	| 'production.regenerateCandidates'
+	| 'production.finalizeCard'
+	| 'production.reopenCard'
+	| 'production.redrawCandidates'
+	| 'production.restoreVersion'
 	| 'production.retryChapter'
 
 /** `production.get` 调用句柄：页面只需要 promise 与取消能力。 */

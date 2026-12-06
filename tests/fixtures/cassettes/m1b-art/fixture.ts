@@ -1,12 +1,34 @@
-import { type AssetRegistry, projectFiles } from '@novelive/format/model'
+import {
+	type AssetRegistry,
+	projectFiles,
+	type Style,
+} from '@novelive/format/model'
 import sharp from 'sharp'
 import {
 	type ArtBible,
 	ArtProduction,
 	directChapterArt,
 } from '../../../../packages/creator/src/pipeline/art'
-import type { Profile } from '../../../../packages/creator/src/pipeline/postprocess'
+import { saveWebp } from '../../../../packages/creator/src/pipeline/art/install'
+import {
+	type ArtContext,
+	type Options as ArtOptions,
+	createArtContext,
+	outputSize,
+	resizeProfile,
+	writeRegistry,
+} from '../../../../packages/creator/src/pipeline/art/production'
+import {
+	drawCostumeBatch,
+	drawMainVisual,
+} from '../../../../packages/creator/src/pipeline/art/visual-workbench'
+import {
+	type Profile,
+	readProfiles,
+	recordProfile,
+} from '../../../../packages/creator/src/pipeline/postprocess'
 import type { Project } from '../../../../packages/creator/src/project'
+import { persistOwnedEntries } from '../../../../packages/creator/src/project/series/ownership'
 import {
 	createReplayFetch,
 	type ReplayOptions,
@@ -110,8 +132,7 @@ export const projectSeed = {
 	volumeIds: ['v1'],
 } as const
 
-export function service(
-	project: Project,
+export function options(
 	replay: ReplayOptions,
 	imageModel = 'offline-art-image',
 	visualModel = 'offline-art-visual',
@@ -121,8 +142,8 @@ export function service(
 	},
 	retries = 1,
 	concurrency = 2,
-) {
-	return new ArtProduction(project, {
+): ArtOptions {
+	return {
 		replay,
 		main,
 		fast: { ...text, model: 'offline-art-fast' },
@@ -138,7 +159,25 @@ export function service(
 			postProcess: profile.mode,
 			upscaleTier: profile.tier,
 		},
-	})
+	}
+}
+
+export function service(
+	project: Project,
+	replay: ReplayOptions,
+	imageModel = 'offline-art-image',
+	visualModel = 'offline-art-visual',
+	profile: Profile = {
+		mode: 'off',
+		tier: 'anime',
+	},
+	retries = 1,
+	concurrency = 2,
+) {
+	return new ArtProduction(
+		project,
+		options(replay, imageModel, visualModel, profile, retries, concurrency),
+	)
 }
 
 export function picture(
@@ -155,22 +194,84 @@ export function picture(
 	return (transparent ? image : image.removeAlpha()).png().toBuffer()
 }
 
+/**
+ * 工作台流程的画风定稿持久态（session.ts confirmSeriesStyleReferences 的
+ * fixture 级复刻）：创作者供图照常通过检查后处理管线落进 assets/style/，
+ * 条目转 confirmed 并写进系列设定集——任务 06 后「主视觉 + 补充参考」的
+ * 三选一确认页不复存在，画风参考就是创作者拖进向导的图本身。
+ */
+async function confirmStyle(
+	ctx: ArtContext,
+	creatorReferences: readonly { cachePath: string; description: string }[],
+): Promise<Style> {
+	const references: NonNullable<Style['references']> = []
+	for (const [index, source] of creatorReferences.entries()) {
+		const path = `assets/style/reference-${index + 1}.webp`
+		await saveWebp(
+			ctx,
+			path,
+			await ctx.project.readFile(source.cachePath),
+			outputSize(ctx, false),
+			resizeProfile(ctx),
+		)
+		await writeRegistry(ctx, async () => {
+			const profile = (await readProfiles(ctx.project))[source.cachePath]
+				?.profile
+			await recordProfile(ctx.project, path, profile ?? resizeProfile(ctx))
+		})
+		references.push({ path, description: source.description })
+	}
+	const { noReferenceImage: _dropped, source, ...rest } = bible.style
+	const style: Style = {
+		...rest,
+		...(source && source.kind !== 'none' ? { source } : {}),
+		status: 'confirmed',
+		...(references.length ? { references } : {}),
+	}
+	await writeRegistry(ctx, () =>
+		persistOwnedEntries(
+			ctx.project,
+			ctx.options.readScope ?? ctx.scope,
+			ctx.scope,
+			projectFiles.style,
+			[style],
+		),
+	)
+	return style
+}
+
+/**
+ * 视觉设定工作台流程的出图管线定稿段（取代确认点 1 的 candidates +
+ * confirmVisual 驱动）：造型候选按组画出、定稿一张装成立绘基准，画风卡
+ * 定稿写 confirmed 参考并触发一张主视觉——与 session.ts 的准备/定稿序列
+ * 同一持久终态，同一批管线请求因此进磁带。
+ */
 export async function runArt(project: Project, replay: ReplayOptions) {
 	const art = service(project, replay)
+	const ctx = createArtContext(project, options(replay))
 	await project.writeFile(
 		'assets/creator-style.png',
 		await picture(320, 180, false),
 	)
-	const pool = await art.candidates(bible, ['c1'], undefined, [
-		{ id: 'creator-style', cachePath: 'assets/creator-style.png' },
+	// 画风定稿：创作者参考图落库、条目转 confirmed，随后一张主视觉
+	// （只用于主色与封面，不决定画风）。
+	const style = await confirmStyle(ctx, [
+		{
+			cachePath: 'assets/creator-style.png',
+			description: '创作者提供的画风参考',
+		},
 	])
-	const style = await art.confirmVisual(bible.style, pool, {
-		mainVisualId: 'visual-2',
-		supplementalIds: ['creator-style'],
-		characters: [
-			{ characterId: 'ada', costumeId: 'uniform', candidateId: 'costume-3' },
-		],
-	})
+	const mainVisual = await drawMainVisual(ctx, { ...bible, style })
+	// 造型首批候选（画风已定稿，门禁放行）：ada/uniform 3 张。
+	const adaCostumes = bible.characters[0].costumes
+	if (!adaCostumes?.length)
+		throw new Error('Fixture bible is missing ada costumes')
+	const batch = await drawCostumeBatch(
+		ctx,
+		{ ...bible, style },
+		bible.characters[0],
+		adaCostumes[0],
+	)
 	const confirmed = { ...bible, style }
 	const manifest = await directChapterArt(
 		script,
@@ -197,12 +298,27 @@ export async function runArt(project: Project, replay: ReplayOptions) {
 		manifest.merges,
 		chapter,
 	)
+	// 角色定稿的安装副作用（session.ts installCostumeCandidate 同一路径）：
+	// 指定候选覆盖写进 asset-registry 的 ada/uniform/neutral。确认点 1 时代
+	// 选的是 costume-3；工作台语义的等效选择是最新版第一张之后的候选——
+	// 保留「不是第一张」的覆盖语义，选第 3 张。
+	await art.adopt('ada/uniform/neutral', batch.candidates[2].cachePath)
 	const results = []
 	for (const job of jobs)
 		results.push(
 			await art.draw(job, confirmed, manifest.cgReferences.get(job.assetId)),
 		)
-	return { art, pool, style, manifest, jobs, results, confirmed, chapter }
+	return {
+		art,
+		batch,
+		mainVisual,
+		style,
+		manifest,
+		jobs,
+		results,
+		confirmed,
+		chapter,
+	}
 }
 
 export async function runFailures(project: Project, replay: ReplayOptions) {

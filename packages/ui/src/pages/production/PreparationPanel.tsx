@@ -26,7 +26,7 @@ export function blockedCopy(blocked: {
 }): { text: string; route: string } {
 	if (blocked.kind === 'visual-owner')
 		return {
-			text: t('正在等待《{{label}}》确认角色设定和主视觉。', {
+			text: t('正在等待《{{label}}》完成视觉设定。', {
 				label: blocked.label ?? '',
 			}),
 			route: workRoute('confirmVisual', blocked.workId),

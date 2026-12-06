@@ -80,7 +80,8 @@ export const importanceMajorThreshold = 0.7
 /**
  * Maximum number of new `major: true` characters promoted in one volume,
  * scaled to volume length so dense multi-chapter books do not explode visual
- * portrait generation at confirm-visual.
+ * portrait generation during preparation's visual-workbench candidate
+ * batches.
  */
 export function maxMajorCharacters(volumeChapters: number): number {
 	return Math.max(3, Math.min(8, Math.ceil(Math.max(1, volumeChapters) * 0.6)))

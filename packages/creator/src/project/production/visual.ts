@@ -21,9 +21,10 @@ export async function approvedVisual(
 	const document = await existing(() =>
 		project.read(projectFiles.style({ level: 'series' })),
 	)
-	return document?.entries.find(
-		(style) => style.status === 'confirmed' && style.references?.length,
-	)
+	// confirmed 即放行——纯文字兜底（spec「画风怎么定」末档）没有参考图，
+	// references 为空，但定稿本身已是创作者（或 autoFinalize/继承链）确认
+	// 过的画风事实，续卷继承的是同一份兜底而不是永无止境的等待。
+	return document?.entries.find((style) => style.status === 'confirmed')
 }
 
 export async function admitVisual(
@@ -55,10 +56,7 @@ export async function admitVisual(
 		host.awaitingVisual++
 		host.publishBusy()
 		try {
-			await Promise.race([
-				change.promise,
-				host.get(owner).then(() => change.promise),
-			])
+			await change.promise
 		} finally {
 			host.awaitingVisual--
 			host.publishBusy()

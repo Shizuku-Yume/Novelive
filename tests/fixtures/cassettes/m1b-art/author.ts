@@ -115,13 +115,16 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 			assert.doesNotMatch(body.prompt, /style references?/)
 		} else if (body.prompt.includes('Edit only')) {
 			assert.ok(form)
-			assert.match(body.prompt, /Images 2–3 are style references/)
+			// 工作台流程的画风格局：唯一一张创作者参考图在立绘/场景差分的
+			// 参考序列里排第二（Image 1 是差分基准），确认点 1 时代的
+			// 「Images 2–3 两张参考」随着 supplemental 一并消失。
+			assert.match(body.prompt, /Image 2 is a style reference/)
 			assert.match(body.prompt, /Image 1 is the .* base image/)
 		}
 		if (body.prompt.includes('previous costume base image')) {
 			assert.match(
 				body.prompt,
-				/Image 3 is the ada\/uniform\/neutral previous costume base image/,
+				/Image 2 is the ada\/uniform\/neutral previous costume base image/,
 			)
 			assert.match(body.prompt, /identity reference for the subject/)
 			assert.match(body.prompt, /not the style reference’s pose or silhouette/)
@@ -133,9 +136,9 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 			assert.ok(form)
 			assert.match(
 				body.prompt,
-				/Image 3 is the ada\/uniform\/neutral costume base image/,
+				/Image 2 is the ada\/uniform\/neutral costume base image/,
 			)
-			assert.match(body.prompt, /Image 4 is the room\/day location base image/)
+			assert.match(body.prompt, /Image 3 is the room\/day location base image/)
 			assert.match(body.prompt, /black hair, blue eyes, blue uniform/)
 		}
 		return Response.json({

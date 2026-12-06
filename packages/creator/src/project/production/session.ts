@@ -1,8 +1,14 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { Style } from '@novelive/format/model'
 import { formatVersion, projectFiles } from '@novelive/format/model'
-import { withAgentWorkflow } from '../../agent/trace-context.js'
 import type { CommitApproval } from '../../chat/tools'
 import {
 	type CommandInput,
@@ -15,17 +21,28 @@ import { isFsError } from '../../fs-error'
 import {
 	cropRoster,
 	cropSelectedIllustrations,
-	type IllustrationScreening,
 	readImportWizard,
-	screenImportedIllustrations,
 	type WizardReport,
 } from '../../import/wizard'
 import {
 	type IllustrationCropIndex,
 	readIllustrationCropIndex,
 } from '../../import/wizard/illustration-crops'
-import type { ArtBible, VisualCandidates } from '../../pipeline/art'
-import type { Candidate } from '../../pipeline/art/production'
+import type { ArtBible } from '../../pipeline/art'
+import { installBase } from '../../pipeline/art/install'
+import { createArtContext, writeRegistry } from '../../pipeline/art/production'
+import {
+	adoptIllustrationStyle,
+	colourIllustrations,
+} from '../../pipeline/art/style-binding'
+import { chooseStyleSample } from '../../pipeline/art/style-samples'
+import {
+	drawCostumeBatch,
+	drawMainVisual,
+	drawStyleSampleBatch,
+	mainVisualPath,
+	redrawCostumeBatch,
+} from '../../pipeline/art/visual-workbench'
 import {
 	ChapterScheduler,
 	type ProductionWorker,
@@ -40,6 +57,21 @@ import {
 	productionBible,
 	productionModels,
 } from '../production-worker.js'
+import { persistOwnedEntries } from '../series/ownership'
+import {
+	addCandidateVersion,
+	finalizeCard,
+	firstChapterReady,
+	isCardFinal,
+	latestVersion,
+	markCurrentVersion,
+	prepareRedraw,
+	readWorkbenchState,
+	registerCards,
+	reopenCard,
+	resolveVersionCandidate,
+	styleFinal,
+} from '../visual-workbench'
 import { cache, directory, identity } from './bindings'
 import { crashPaused, fail } from './fail'
 import { startPreparation } from './preparation'
@@ -200,28 +232,36 @@ export async function open(
 		let resolveLaunchedUnderway: (() => void) | undefined
 		const pausedAfterCrash = crashPaused(project, workId)
 		let continuing: Promise<ProductionSnapshot> | undefined
-		// One in-flight zero-cost gate rebuild per session (restart at the
-		// confirm-visual gate): the session-open repopulation and an explicit
-		// continue/confirm can overlap, and both must attach to the same
-		// deterministic reassembly instead of probing/copying twice. The
-		// boolean payload is false when the rebuild fell through to the
-		// preparation rerun (nothing to emit then).
-		let repopulating: Promise<boolean> | undefined
-		// What cost contract the in-flight rebuild runs under: a paid caller
-		// attaching to a verify-only rebuild cannot report the free probe as
-		// its own recovery — it re-enters paid-capable once the probe settles.
-		let repopulateKind: 'free' | 'paid' | undefined
-		let pool: VisualCandidates | undefined
-		let visual: ProductionSnapshot['visual'] = null
-		let confirmingVisual = false
-		let admitted = false
-		// One in-flight candidate-regeneration command per session; a second
-		// invocation attaches to the same job instead of double-billing the
-		// redraw. The controller is per command (never the shutdown signal):
-		// production.stop aborts it as part of the honest stop.
+		// 视觉设定工作台（规格：定稿取代确认点 1）：候选批次失败后重跑准备的
+		// 张数计数（沿用 PREP-9 语义，不入库）；批次中途失败时按组保留。
+		const workbenchFailed = new Map<string, number>()
+		// 正在异步重画的造型组 key（cardId/costumeId）：快照 drawing 标记的数据源，
+		// production.stop 中止在飞批次（沿用旧 regenerateCandidates 的停止语义）。
+		// error 记录批次爆炸的失败（视觉错误码 + 消息）：快照按组透出——
+		// 命令早已返回成功快照，失败不能只留在 console。中止不算失败。
 		let regenerating:
-			| { controller: AbortController; done: Promise<void> }
+			| {
+					key: string
+					controller: AbortController
+					done: Promise<void>
+					error?: { code: string; message: string }
+			  }
 			| undefined
+		// 上一次重画批次的组 key 与错误（regenerating 清空后快照继续透出，
+		// 直到同组下一次重画启动——创作者总要能看到「那次重画炸了」）。
+		let lastRedrawError:
+			| { key: string; error: { code: string; message: string } }
+			| undefined
+		// 画风定稿后在飞的主视觉绘制：快照 mainVisualPending 的数据源。
+		let mainVisualJob: Promise<void> | undefined
+		// 主视觉文件落盘时刻与路径（快照 mainVisual 的数据源）：路径经
+		// pipeline/art 的 mainVisualPath 判定（画风条目所有者层级）——绘制
+		// 落盘、快照探测与封面/主色消费方从此是同一份判定，不再各猜路径。
+		// 会话内缓存一次：一张作品的主视觉路径在定稿后不再变化（画风条目
+		// 的所有权在定稿时落定）；还没定稿的会话探测不到文件，与此前一致。
+		let mainVisualFile: { path: string; drawnAt: number } | undefined
+		let admitted = false
+
 		// Volume preparation (chapter previews, synthesis, visual candidates)
 		// takes minutes with real models. The session is admitted before it and
 		// reports it through the snapshot instead of holding production.get.
@@ -357,7 +397,7 @@ export async function open(
 				title: work.title,
 				summary,
 				chapterTitles,
-				visual: result.phase === 'confirm-visual' ? visual : null,
+				visual: workbenchVisual(),
 				// COST-1: the whole work's cumulative spend — every usage row without
 				// windows, preparation and chapter production alike, live on every
 				// emission and honest after restarts.
@@ -550,6 +590,26 @@ export async function open(
 		const queue = new ChapterScheduler(data, chapterSteps, {
 			imageConcurrency: models.image.concurrency,
 			imageBudget: (id) => chapterImageBudget(data, id, host.currentBudget()),
+			// 确认点 2 开关（confirmFirstChapter）随发布现读作品设置
+			// （visual-direction 任务 06，W7）：调度器是同步热点，不挂资源锁；
+			// work.json 的写入是原子 rename（writeFile 先落临时文件再换名），
+			// 同步读到的永远是一份完整文件。旧工程的 settings 里可能还有
+			// 已删除的 confirmWithReferences 而没有 confirmFirstChapter，
+			// 缺席一律按默认开（与迁移映射一致）；读失败不阻断发布。
+			confirmFirstChapter: (id) => {
+				if (id !== workId) return true
+				try {
+					const document = JSON.parse(
+						readFileSync(
+							join(project.root, projectFiles.work(volumeId, workId).path),
+							'utf8',
+						),
+					) as { settings?: { confirmFirstChapter?: unknown } }
+					return document.settings?.confirmFirstChapter !== false
+				} catch {
+					return true
+				}
+			},
 			onChange: emit,
 			onPublish: (publishedWorkId, chapterId) =>
 				host.notify?.chapterChanged(publishedWorkId, chapterId, 'republish'),
@@ -604,10 +664,346 @@ export async function open(
 			)
 			queue.setImageConcurrency(next.image.concurrency)
 		}
-		async function confirmSeriesVisual(
-			...args: Parameters<typeof service.confirmVisual>
+		/**
+		 * 工作台候选/主视觉的展示副本：数据库行记的是工程内路径
+		 * （`candidates/characters/...`、`assets/style/main-visual.webp`）——那是
+		 * 持久真相，重画/恢复/安装都经 DB 解析回工程内路径，绝不动它。但
+		 * `novelive://cache` 协议只服务 userData 缓存目录，工程内文件直接当
+		 * cachePath 返回会全部 404。与关注候选（attentionCopyMemo）同一份
+		 * 内容寻址复制：快照投影把 cachePath 重写成缓存副本路径，按内容哈希
+		 * 命名、每会话记忆化，重复发快照零成本。文件缺失时返回 undefined，
+		 * 投影留工程内原值（其余失败照常传播）。
+		 *
+		 * 记忆键带文件 mtime+size：首批候选是确定性路径（costume-1.webp——
+		 * 重画补齐缺失文件、安装覆盖写都复用同一路径），内容变了键就变，
+		 * 旧哈希副本不会把过时图片喂给界面。
+		 */
+		const workbenchCopyMemo = new Map<string, string>()
+		function workbenchDisplayCopy(path: string): string | undefined {
+			let memoKey: string
+			try {
+				const stat = statSync(join(project.root, path))
+				memoKey = `${workId}:${path}:${stat.mtimeMs}:${stat.size}`
+			} catch (error) {
+				if (isFsError(error, 'ENOENT')) return undefined
+				throw error
+			}
+			const memoized = workbenchCopyMemo.get(memoKey)
+			if (memoized) return memoized
+			const bytes = readFileSync(join(project.root, path))
+			const file = `production/${createHash('sha256').update(bytes).digest('hex')}.webp`
+			const destination = join(host.cacheDir, file)
+			if (!existsSync(destination)) {
+				mkdirSync(dirname(destination), { recursive: true })
+				writeFileSync(destination, bytes)
+			}
+			workbenchCopyMemo.set(memoKey, file)
+			return file
+		}
+		/**
+		 * 视觉设定工作台快照（契约 task06/contract.md §4，替换固定 3 主视觉的
+		 * 确认点 1 契约）：卡、放行门、画风来源与每组候选版本全部出自工程数据库
+		 * （readWorkbenchState），重启后快照不丢；主视觉文件沿用
+		 * `assets/style/main-visual.webp` 的消费路径。工作台只在准备阶段注册过卡
+		 * 之后才出现——没有视觉阶段的作品 visual 恒为 null。
+		 */
+		function workbenchVisual(): ProductionSnapshot['visual'] {
+			const state = readWorkbenchState(project, workId)
+			if (!state.cards.length) {
+				// 卡行为空时工作台通常不存在——例外是继承画风的续卷：它不
+				// 注册自己的画风卡（系列级事实不是工作台行），但闸门事实
+				// （继承即定稿）必须在快照里可见。会话内状态在重启后丢失，
+				// 可视化边界由持久行推导：任何版本/候选行、或准备已经跑完
+				// （done/failed/stopped 行只在准备过后存在——blocked/idle 是
+				// 开工前状态，不亮工作台）都算视觉活动发生过。
+				const persisted = readPreparationState(project, workId)
+				const visualActivity =
+					state.groups.length > 0 ||
+					(persisted !== undefined &&
+						persisted.status !== 'idle' &&
+						persisted.status !== 'blocked' &&
+						persisted.status !== 'running') ||
+					// 准备完成行被清理/还没写时，开工本身（章节行已提交）也
+					// 证明视觉阶段发生过——章节行只在闸门成立后提交。
+					project.database
+						.prepare('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1')
+						.get(workId) !== undefined
+				if (!visualActivity) return null
+			}
+			const costumeNames = new Map<string, string>()
+			const characterNames = new Map<string, string>()
+			for (const character of bibleCharacters) {
+				characterNames.set(character.id, character.name)
+				for (const costume of character.costumes ?? [])
+					costumeNames.set(`${character.id}/${costume.id}`, costume.description)
+			}
+			// 主视觉探测走绘制落盘的同一份路径判定（GAP 1）：画风继承/系列级
+			// 条目画在项目根，作品级兜底画风画在作品目录——只探测项目根的
+			// 旧写法会让后者的 mainVisual 永远不出现。existsSync 与准备阶段
+			// 其余文件探测同一路径（statFile 是 async，同步调用会把拒绝的
+			// promise 丢给运行时）。
+			const mainVisualExists =
+				mainVisualFile !== undefined &&
+				existsSync(join(project.root, mainVisualFile.path))
+			return {
+				cards: state.cards,
+				gates: state.gates,
+				style: styleSourceInfo,
+				groups: state.groups.map((group) => ({
+					cardId: group.cardId,
+					costumeId: group.costumeId,
+					...(costumeNames.has(`${group.cardId}/${group.costumeId}`)
+						? {
+								costumeName: costumeNames.get(
+									`${group.cardId}/${group.costumeId}`,
+								),
+							}
+						: {}),
+					...(characterNames.has(group.cardId)
+						? { characterName: characterNames.get(group.cardId) }
+						: {}),
+					versions: group.versions.map((version) => ({
+						...version,
+						// cachePath 投影成内容寻址的缓存副本路径（`production/<sha256>
+						// .webp`）：数据库行仍是工程内持久真相，重画/恢复/安装经 DB
+						// 解析它从不动；快照里这条路径只服务 `novelive://cache` 的
+						// 资源 URL（与关注候选/asset() 同一份复制语义）。文件缺失时
+						// 留工程内原值——界面该格 404 而已，投影不为展示丢数据。
+						candidates: version.candidates.map((candidate) => {
+							const copy = workbenchDisplayCopy(candidate.cachePath)
+							return copy ? { ...candidate, cachePath: copy } : candidate
+						}),
+					})),
+					...(group.current ? { current: group.current } : {}),
+					...(workbenchFailed.get(`${group.cardId}/${group.costumeId}`)
+						? {
+								failed: workbenchFailed.get(
+									`${group.cardId}/${group.costumeId}`,
+								),
+							}
+						: {}),
+					...(regenerating?.key === `${group.cardId}/${group.costumeId}`
+						? {
+								drawing: true as const,
+								...(regenerating.error ? { error: regenerating.error } : {}),
+							}
+						: lastRedrawError?.key === `${group.cardId}/${group.costumeId}`
+							? { error: lastRedrawError.error }
+							: {}),
+				})),
+				notes: state.notes,
+				...(mainVisualExists && mainVisualFile
+					? {
+							mainVisual: {
+								cachePath:
+									workbenchDisplayCopy(mainVisualFile.path) ??
+									mainVisualFile.path,
+								createdAt: mainVisualFile.drawnAt,
+							},
+						}
+					: mainVisualJob
+						? { mainVisualPending: true as const }
+						: {}),
+			}
+		}
+		// 设定集角色与画风来源的会话内缓存：快照的名称/来源查询用，
+		// 准备阶段与 refresh 重读，会话开启时装载一次。
+		let bibleCharacters: ArtBible['characters'] = []
+		let styleSourceInfo: NonNullable<ProductionSnapshot['visual']>['style'] = {
+			sourceKind: 'none',
+			reason: '',
+		}
+		async function refreshVisualInfo() {
+			const bible = (await productionBible(project, volumeId, workId)).art
+			bibleCharacters = bible.characters
+			const source = bible.style.source
+			styleSourceInfo = {
+				sourceKind: source?.kind ?? 'none',
+				...(source?.kind === 'library' ? { sourceLabel: source.styleId } : {}),
+				reason:
+					source?.kind === 'library'
+						? '创作者在画风库指定的画风'
+						: source?.kind === 'illustration'
+							? '没有另外指定画风，用原作的彩色插图'
+							: source?.kind === 'sample'
+								? '用书中主要角色画的画风样张'
+								: '没有参考图，画风会偏 AI 默认',
+				...(bible.style.noReferenceImage
+					? { noReferenceImage: true as const }
+					: {}),
+			}
+		}
+		/**
+		 * 画风定稿后的主视觉后台绘制（spec：只用于作品主色与书库封面，
+		 * 不决定画风）。失败只记日志、不阻塞定稿——快照没有 mainVisual；
+		 * v1 不定义主视觉重画命令（contract.md Revision (s2) §3）。
+		 */
+		function launchMainVisual() {
+			if (mainVisualJob) return
+			const job = (async () => {
+				try {
+					const bible = (await productionBible(project, volumeId, workId)).art
+					const ctx = createArtContext(project, {
+						...artOptions,
+						signal: host.shutdown.signal,
+					})
+					// 路径判定先于绘制：文件已存在时 drawMainVisual 零成本收敛，
+					// 快照同样需要路径报告已落盘的主视觉（重启后 drawnAt 归零，
+					// 消费方只读文件路径）。
+					const path = await mainVisualPath(ctx, bible)
+					await drawMainVisual(ctx, bible)
+					mainVisualFile = { path, drawnAt: Date.now() }
+				} catch (error) {
+					console.error(`主视觉绘制失败（${workId}）`, error)
+				} finally {
+					mainVisualJob = undefined
+					if (!host.shutdown.signal.aborted) emit()
+				}
+			})()
+			mainVisualJob = job
+		}
+		/**
+		 * 定稿副作用（契约 §7）：画风定稿触发主视觉；放行条件首次成立时
+		 * 提交章节行并立即从 confirm_visual 恢复——第一章自动开工，不等
+		 * 任何确认（「触发开工的那次定稿弹确认」只是界面提示，不是闸门）。
+		 * 章节行只在这一刻提交：开工前不存在行，派发循环的定稿门禁在
+		 * 开工后逐图判定。wake 重踢派发：角色定稿放行的图不等下一次事件。
+		 */
+		async function afterCardFinalized(cardId: string) {
+			let launched:
+				| { controller: AbortController; done: Promise<void>; error?: unknown }
+				| undefined
+			if (cardId === 'style') {
+				launchMainVisual()
+				// 画风经命令定稿（默认 autoFinalize 关）时准备阶段的首批
+				// 造型候选从来没画过——候选是角色定稿与开工的前提，在这里补。
+				launched = launchFirstCostumeBatch()
+			}
+			if (
+				firstChapterReady(project, workId) &&
+				!data
+					.prepare('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1')
+					.get(workId)
+			) {
+				queue.start(workId, work.chapterIds)
+				queue.confirmVisual(workId)
+			}
+			queue.wake()
+			if (!host.shutdown.signal.aborted) emit()
+			return launched
+		}
+		/**
+		 * 把一组候选装成立绘基准：指定候选（缺省最新版第一张）经 install.ts
+		 * installBase 覆盖写进 asset-registry 的 `<characterId>/<costumeId>
+		 * /neutral`（条目缺失时自建——定稿时 neutral 往往还没登记，沿用旧
+		 * confirmVisual 的语义），随后记录生效指针。顺序不可换：先装成功
+		 * 再动指针，失败时历史与指针都不动。
+		 */
+		async function installCostumeCandidate(
+			characterId: string,
+			costumeId: string,
+			pick?: { version: number; candidateIndex: number },
 		) {
-			const chosen = await art(host.shutdown.signal).confirmVisual(...args)
+			const versions = readWorkbenchState(project, workId).groups.find(
+				(group) =>
+					group.cardId === characterId && group.costumeId === costumeId,
+			)?.versions
+			if (!versions?.length)
+				throw new Error(
+					`造型 ${characterId}/${costumeId} 没有任何候选版本，不能安装`,
+				)
+			const target = pick ?? {
+				version: versions[versions.length - 1].version,
+				candidateIndex: 1,
+			}
+			const candidate = resolveVersionCandidate(project, workId, {
+				cardId: characterId,
+				costumeId,
+				version: target.version,
+				candidateIndex: target.candidateIndex,
+			})
+			await installBase(
+				createArtContext(project, artOptions),
+				`${characterId}/${costumeId}/neutral`,
+				candidate.cachePath,
+			)
+			markCurrentVersion(project, workId, {
+				cardId: characterId,
+				costumeId,
+				version: target.version,
+				candidateIndex: target.candidateIndex,
+			})
+		}
+		/**
+		 * 画风定稿：条目转 confirmed 并写入参考图。参考图优先用向导/视觉想法的
+		 * 创作者供图（过滤裁切标记为黑白的插图——黑白只作人物参考，调研
+		 * Settled 3）；没有供图时沿用既有画风来源（画风库绑定/原作彩图/兜底
+		 * 样张都已在 references 里），只转状态。系列级还没有确认画风时同步
+		 * 写进系列 bible，后续作品直接继承（沿用 confirmSeriesVisual 的语义）。
+		 */
+		async function confirmSeriesStyleReferences() {
+			const bible = (await productionBible(project, volumeId, workId)).art
+			// 继承链的短路：条目已定稿且登记录已持久化时（继承画风的作品在
+			// 准备里写过一次）不重复装配——但定稿事件（visualChanged）必须
+			// 照常补发：admitVisual 的等待方靠它重查，短路不发等于把续卷
+			// 重新关回闸门（幂等定稿的第二次也靠这条路径放行迟到者）。
+			if (
+				bible.style.status === 'confirmed' &&
+				bible.style.references?.length
+			) {
+				host.visualChanged(project.root)
+				return
+			}
+			const wizard = await readImportWizard(project)
+			const cropIndex = await readIllustrationCropIndex(project)
+			const monoCopies = new Set(
+				(cropIndex?.illustrations ?? [])
+					.filter(({ colorMode }) => colorMode === 'mono')
+					.map(({ id }) => `source/references/${id}.png`),
+			)
+			const creatorReferences = wizard.references.filter(
+				(cachePath) => !monoCopies.has(cachePath),
+			)
+			const references = bible.style.references?.length
+				? bible.style.references
+				: creatorReferences.length
+					? creatorReferences.map((path) => ({
+							path,
+							description: '创作者提供的画风参考',
+						}))
+					: undefined
+			// 纯文字兜底（没有任何参考图）同样写 confirmed 条目——spec「画风
+			// 怎么定」的末档：条目保留 noReferenceImage 与 source.kind 'none'，
+			// references 留空。早退不写是 GAP 2 的根因：admitVisual 只认系列级
+			// confirmed 条目，后卷的放行事件（visualChanged）又只在写入后触发，
+			// 没有参考图的系列从此永远放不出续卷。条目本身不参考任何图，
+			// 继承它的续卷画风来源照旧是纯文字兜底。
+			const noReferences = !references?.length
+			const { noReferenceImage, source, ...rest } = bible.style
+			const chosen: Style = {
+				...rest,
+				// 纯文字兜底保留来源与标记（画风卡的「没有参考图」提示是创作者
+				// 可见的事实）；有真实来源/参考时按原语义丢弃二者。
+				...(noReferences
+					? {
+							...(source ? { source } : {}),
+							...(noReferenceImage ? { noReferenceImage } : {}),
+						}
+					: source && source.kind !== 'none'
+						? { source }
+						: {}),
+				status: 'confirmed',
+				...(references?.length ? { references } : {}),
+			}
+			await writeRegistry(createArtContext(project, artOptions), () =>
+				persistOwnedEntries(
+					project,
+					{ level: 'work', volumeId, workId },
+					{ level: 'work', volumeId, workId },
+					projectFiles.style,
+					[chosen],
+				),
+			)
 			if (!(await approvedVisual(project))) {
 				const file = projectFiles.style({ level: 'series' })
 				const document = await existing(() => project.read(file))
@@ -622,111 +1018,217 @@ export async function open(
 			}
 			host.visualChanged(project.root)
 		}
-		type ImportedScreening = IllustrationScreening
-		/** Cache-copy one project file into the content-addressed cache the
-		 * confirm page renders from. */
-		const cacheCandidate = async ({
-			id,
-			cachePath,
-		}: {
-			id: string
-			cachePath: string
-		}) => ({
-			id,
-			cachePath: await cache(host, project, cachePath),
-		})
-		/** Snapshot visual shape from the pool and the screening result —
-		 * shared between the initial preparation, a regeneration merge and
-		 * the zero-cost restart rebuild: all three must present the exact
-		 * same structure to the confirm page. */
-		async function assembleVisual(
-			currentPool: VisualCandidates,
-			bible: ArtBible,
-			imported: ImportedScreening | undefined,
-			selectedIllustrations: readonly string[],
-		): Promise<NonNullable<ProductionSnapshot['visual']>> {
-			return {
-				...(currentPool.mattingUnavailable ? { mattingUnavailable: true } : {}),
-				...(currentPool.failedMainVisuals
-					? { failedMainVisuals: currentPool.failedMainVisuals }
-					: {}),
-				...(imported && {
-					importedIllustrations: {
-						fallback: imported.fallback,
-						...(imported.error ? { error: imported.error } : {}),
-						selected: [...selectedIllustrations],
-						recommended: imported.candidates
-							.filter(({ recommended }) => recommended)
-							.map(({ id }) => id),
-						candidates: await Promise.all(
-							imported.candidates.map(cacheCandidate),
-						),
-					},
-				}),
-				// The pool is a superset of the generated lanes: imported EPUB
-				// illustrations merge into it after preparation (the confirm
-				// selection can pick them), but the snapshot contract carries
-				// exactly the generated candidates here — minItems/maxItems 3 —
-				// and the imported entries only inside importedIllustrations.
-				// Their cachePath lives under source/imports, never candidates/,
-				// so the lane split is the path prefix. The initial assembly
-				// runs before the merge and filters nothing; the regeneration
-				// reassembly runs on the merged pool and must exclude them or
-				// the snapshot event fails contract validation and the whole
-				// command rejects after the repaint already succeeded.
-				mainVisuals: await Promise.all(
-					currentPool.mainVisuals
-						.filter(({ cachePath }) => cachePath.startsWith('candidates/'))
-						.map(cacheCandidate),
+		/**
+		 * 画风样张批次（spec「画风怎么定」末档 + 契约 §3）：(style, sample) 组
+		 * 的异步出图——准备阶段纯文字兜底的首批与 finalizeCard 选中样张后的
+		 * 补批共用。张数定死第一卷主要角色数（上界 4），多张样张才有得挑；
+		 * 记版本后创作者经 redrawCandidates 带修改意见重画、finalizeCard 定稿
+		 * 时把生效样张写成本作画风参考。失败按组记 error 透出快照（与重画
+		 * 同一通道），绝不只 console。
+		 */
+		let sampleBatch:
+			| {
+					controller: AbortController
+					done: Promise<void>
+					error?: unknown
+			  }
+			| undefined
+		function launchStyleSampleBatch(options: { count: number }): void {
+			if (sampleBatch) return
+			const controller = new AbortController()
+			const signal = AbortSignal.any([controller.signal, host.shutdown.signal])
+			const key = 'style/sample'
+			if (lastRedrawError?.key === key) lastRedrawError = undefined
+			let batch!: {
+				controller: AbortController
+				done: Promise<void>
+				error?: unknown
+			}
+			const run = (async () => {
+				try {
+					const bible = (await productionBible(project, volumeId, workId)).art
+					if (bible.style.references?.length) return // 已有真实参考：末档不成立
+					const version = latestVersion(project, workId, 'style', 'sample') + 1
+					const result = await drawStyleSampleBatch(
+						createArtContext(project, { ...artOptions, signal }),
+						bible,
+						{
+							version,
+							count: options.count,
+							firstVolumeChapters: work.chapterIds,
+						},
+					)
+					if (result.candidates.length)
+						addCandidateVersion(project, workId, {
+							cardId: 'style',
+							costumeId: 'sample',
+							entries: result.candidates.map((candidate) => ({
+								cachePath: candidate.cachePath,
+								source: 'batch' as const,
+							})),
+						})
+					if (result.failed) workbenchFailed.set(key, result.failed)
+					else workbenchFailed.delete(key)
+				} catch (error) {
+					// 记录不吞：快照按组透出（创作者看得见「样张没画成」），
+					// 后台无人等待的落定也留痕。中止不算失败。
+					console.error(`画风样张批次失败（${workId}）`, error)
+					if (!signal.aborted) {
+						batch.error = error
+						lastRedrawError = { key, error: visualErrorInfo(error) }
+					}
+				} finally {
+					sampleBatch = undefined
+					if (!host.shutdown.signal.aborted) emit()
+				}
+			})()
+			batch = {
+				controller,
+				done: run.then(
+					() => undefined,
+					() => undefined,
 				),
-				supplemental: await Promise.all(
-					currentPool.supplemental
-						.filter(({ cachePath }) => cachePath.startsWith('candidates/'))
-						.map(cacheCandidate),
-				),
-				characters: await Promise.all(
-					currentPool.characters.map(async (item) => {
-						const character = bible.characters.find(
-							({ id }) => id === item.characterId,
+			}
+			sampleBatch = batch
+		}
+		/**
+		 * 重画/样张批次的失败透出形状：creatorCommandError 整理成 {code, message}
+		 * 后快照按组携带——命令早已返回成功快照，失败只能经这条通道到达界面。
+		 */
+		function visualErrorInfo(error: unknown): {
+			code: string
+			message: string
+		} {
+			const failure = creatorCommandError(error)
+			return { code: failure.code, message: failure.message }
+		}
+		/**
+		 * 定稿一张卡并执行副作用（autoFinalize 与 finalizeCard 命令共用）：
+		 * 角色卡逐造型安装生效候选；画风卡写 confirmed references 并触发
+		 * 主视觉。finalizeCard 本身幂等，重复定稿在这里直接短路。
+		 * 角色卡的造型全集从设定集传入 finalizeCard（契约 §3「每套造型都已
+		 * 有候选」——缺任何一套 invalid_config，数据库不知道设定集的造型
+		 * 列表，只能在这里对齐）。
+		 */
+		async function finalizeCardWithEffects(cardId: string) {
+			if (isCardFinal(project, workId, cardId)) return
+			if (cardId === 'style') {
+				// 样张转正（spec「画风怎么定」末档：「选中的一张作为本作的画风
+				// 参考」）：创作者在 (style, sample) 组里挑过样张（current 指针）
+				// 且本作仍是纯文字兜底（没有真实参考图——有图时末档不成立，
+				// 定稿只是确认状态）时，先把选中的样张经 chooseStyleSample 写进
+				// bible/style.json（references + source 'sample'），再走统一的
+				// 参考图确认。chooseStyleSample 复制样张到 assets/style/ 并清理
+				// samples 探索目录——版本文件（candidates/style/sample/）是
+				// 版本历史的持久真相，不动。
+				const samplePick = readWorkbenchState(project, workId).groups.find(
+					(group) => group.cardId === 'style' && group.costumeId === 'sample',
+				)?.current
+				if (samplePick) {
+					const artBible = (await productionBible(project, volumeId, workId))
+						.art
+					// 创作者拒掉的参考（向导里后来勾掉/删掉）不该被样张定稿
+					// 恢复——样张末档成立的条件是定稿此刻参考列表仍为空。
+					if (!artBible.style.references?.length) {
+						const picked = resolveVersionCandidate(project, workId, {
+							cardId: 'style',
+							costumeId: 'sample',
+							version: samplePick.version,
+							candidateIndex: samplePick.candidateIndex,
+						})
+						const sampleId = /\/([0-9a-f]{12})\.webp$/.exec(
+							picked.cachePath,
+						)?.[1]
+						if (!sampleId)
+							throw new Error(`画风样张候选路径无效：${picked.cachePath}`)
+						await chooseStyleSample(
+							project,
+							{
+								id: sampleId,
+								path: picked.cachePath,
+								characterId: artBible.characters[0]?.id ?? '',
+							},
+							{
+								scope: { level: 'work', volumeId, workId },
+								readScope: { level: 'work', volumeId, workId },
+								// visual lane 的兜底条目经常根本没落盘（productionBible
+								// 的内存兜底链）：把它显式传入——它就是样张要写进去
+								// 的那条，bible 文件里查不到不是拒绝的理由。
+								baseStyle: artBible.style,
+							},
 						)
-						return {
-							...item,
-							characterName: character?.name,
-							candidates: await Promise.all(
-								item.candidates.map(cacheCandidate),
-							),
-						}
-					}),
-				),
+						await refreshVisualInfo()
+					}
+				}
+				finalizeCard(project, workId, cardId)
+				await confirmSeriesStyleReferences()
+			} else {
+				const bible = (await productionBible(project, volumeId, workId)).art
+				const character = bible.characters.find(({ id }) => id === cardId)
+				finalizeCard(
+					project,
+					workId,
+					cardId,
+					(character?.costumes ?? []).map((costume) => costume.id),
+				)
+				const costumes = readWorkbenchState(project, workId)
+					.groups.filter((group) => group.cardId === cardId)
+					.map((group) => group.costumeId)
+				for (const costumeId of costumes)
+					await installCostumeCandidate(cardId, costumeId)
+			}
+			const launched = await afterCardFinalized(cardId)
+			if (cardId === 'style') {
+				// 样张补齐：定稿把生效样张写成了本作参考（chooseStyleSample）时
+				// 末档不再成立，无需补；仍是纯文字兜底且样张组为空/被清空时补
+				// 一批——创作者总要在一批真实样张里挑，而不是面对空组。
+				if (sampleBatch) await sampleBatch.done
+				if (!latestVersion(project, workId, 'style', 'sample')) {
+					const bible = (await productionBible(project, volumeId, workId)).art
+					if (!bible.style.references?.length) {
+						const count = bible.characters.filter(
+							(character) =>
+								character.major &&
+								character.firstSeenChapter &&
+								work.chapterIds.includes(character.firstSeenChapter),
+						).length
+						if (count) launchStyleSampleBatch({ count: Math.min(count, 4) })
+					}
+				}
+				// 定稿命令的烧账确定性：主视觉与首批补画虽是后台形状
+				// （快照的 mainVisualPending 正好覆盖在飞窗口），但定稿
+				// 命令必须在它们落定后才算完成——否则命令返回后再量
+				// 「什么都不再烧」的调用方会抓到还在半空的画图请求。
+				// 失败照常传播：首批补画是准备腿自己的出图单元，它的
+				// 爆炸就是准备失败（持久行记 failed，显式继续重跑收敛），
+				// 吞掉它会让炸掉的腿报成 done。主视觉则按契约 s2 §3
+				// 永不阻塞定稿——它内部已 catch 干净，这里只等落定。
+				// 批次句柄由 afterCardFinalized 同步捕获返回：批次的
+				// finally 在落定时把 firstBatch 清零，事后再读会拿到
+				// undefined，跳过整个落定+再抛——炸掉的批次就此被吞。
+				if (mainVisualJob) await mainVisualJob.catch(() => {})
+				if (launched) {
+					await launched.done
+					if (launched.error !== undefined) throw launched.error
+				}
 			}
 		}
-		/** Imported illustrations join the candidate pool after assembly so the
-		 * confirm selection can pick them. Colour illustrations enter both
-		 * lanes; monochrome ones only the main-visual lane — a black-and-white
-		 * image is a person reference and a content choice, never a style
-		 * reference candidate (research Settled 3: 黑白只作人物参考). */
-		function mergeImportedIntoPool(
-			currentPool: VisualCandidates,
-			imported: ImportedScreening | undefined,
-			colorModes?: ReadonlyMap<string, 'color' | 'mono'>,
-		) {
-			if (!imported) return
-			currentPool.mainVisuals.push(...imported.candidates)
-			currentPool.supplemental.push(
-				...imported.candidates.filter(
-					({ id }) => colorModes?.get(id) !== 'mono',
-				),
-			)
-		}
-		const wizardReferences = async () => {
-			const wizard = await readImportWizard(project)
-			return {
-				wizard,
-				references: wizard.references.map((cachePath, i) => ({
-					id: `reference-${i + 1}`,
-					cachePath,
-				})),
-			}
+		/**
+		 * 出图后端共享的模型与范围配置：与 chapterWorker 同一个 art context
+		 * 参数面（主视觉与候选批次都经它现造 context；命令批次在调用处
+		 * 并联自己的停止控制器）。
+		 */
+		const artOptions = {
+			main: models.main,
+			portrait: models.portrait,
+			fast: models.fast,
+			visual: models.visual,
+			image: models.image,
+			replay: projectReplay,
+			imageGenerationReplay: projectReplay,
+			resolution: work.settings.outputResolution,
+			readScope: { level: 'work' as const, volumeId, workId },
+			scope: { level: 'work' as const, volumeId, workId },
 		}
 
 		/**
@@ -859,188 +1361,200 @@ export async function open(
 			}
 		}
 		/**
-		 * Rebuild the confirm-visual pool after a restart parked at the gate.
-		 * Every generated candidate file is deterministic (same path per
-		 * candidate id), so the reassembly verifies them through the
-		 * file-existence check. `verifyOnly` is the session-open contract
-		 * (docs/ux.md: opening a project consumes no model calls): no job is
-		 * allowed to paint — every candidate file must already exist — and
-		 * screening verdicts come strictly from the journal, so the rebuild
-		 * either restores the gate untouched or proves it cannot be restored
-		 * for free and rejects. The paid-capable explicit paths omit the
-		 * flag: their batch reuses every surviving file through the same
-		 * existence check and repaints only what is genuinely missing.
+		 * 准备阶段的造型候选批次（视觉设定工作台，contract.md Revision (s2)）：
+		 * 第一章主要角色逐套造型各画首批候选，版本与卡状态写工程数据库。
+		 * 画风定稿才排造型候选（spec 门禁）——autoFinalize 关、画风未定稿时
+		 * 本步跳过（不画不等）：候选是创作者定稿画风后在工作台触发的重画，
+		 * 准备阶段烧钱之前先收意图。批次的文件存在性检查使重跑零成本收敛，
+		 * 已落库的版本不重复登记。
 		 */
-		async function rebuildPoolFromDisk(
-			signal: AbortSignal,
-			verifyOnly = false,
-		) {
-			const bible = (await productionBible(project, volumeId, workId)).art
-			const { wizard, references } = await wizardReferences()
-			const report = (await project.read(
-				projectFiles.importReport,
-			)) as WizardReport
-			const stored = report.illustrations ?? []
-			// Illustration screening verdicts are journaled model calls: the
-			// screening rerun resolves entirely from the journal (zero cost),
-			// so the pool keeps its EPUB-derived candidates and references
-			// exactly as the creator saw them before the restart. The
-			// verify-only open path reads the journal directly instead: a
-			// single miss proves the screening cannot be restored for free
-			// (its input hash no longer matches — model or prompt drift), and
-			// the rebuild rejects rather than re-classifying a single image
-			// at session open. The two outcomes are told apart by the
-			// zero-illustration case: no EPUB illustrations means there was
-			// never anything to screen, so a journal miss cannot exist.
-			const imported = await withUsage(project, workId, 'draw', () =>
-				screenImportedIllustrations(
-					project,
-					JSON.stringify(bible),
-					() => host.config.resolveRoleModel('illustration-screening'),
-					{ replay: projectReplay, signal, journaledOnly: verifyOnly },
-					bible.characters
-						.filter(
-							({ major, firstSeenChapter }) =>
-								major &&
-								firstSeenChapter &&
-								work.chapterIds.includes(firstSeenChapter),
-						)
-						.map(({ id }) => id),
+		// 画风定稿后补画的造型候选首批（在飞任务的句柄与中止控制器）：
+		// production.stop 与关机信号一起中止——停止作品后不再烧钱。
+		let firstBatch:
+			| { controller: AbortController; done: Promise<void>; error?: unknown }
+			| undefined
+		/**
+		 * 画风定稿后经任何路径（命令定稿、自动定稿、重开再定稿）触发一次
+		 * 造型候选首批补画：只画还没有候选版本的组——首章主要角色在前，
+		 * 其余已注册工作台角色在后（spec「画风定稿才画造型候选」的补画路径：
+		 * 准备阶段跑在画风定稿之前时，候选由这里补）。与重画命令同一异步
+		 * 形状：任务在后台出图，快照先返，完成后 emit 再推。在飞守卫使
+		 * 重复定稿（幂等路径已在 finalizeCardWithEffects 短路，重开再定稿
+		 * 会再次到达这里）不会叠出第二个批次。
+		 */
+		function launchFirstCostumeBatch():
+			| { controller: AbortController; done: Promise<void>; error?: unknown }
+			| undefined {
+			if (firstBatch) return firstBatch
+			const controller = new AbortController()
+			const signal = AbortSignal.any([controller.signal, host.shutdown.signal])
+			// batch 在 run 启动后同步填充：catch 最早在首个 await 落定后
+			// 才执行（至少一个微任务），那时赋值早已完成——闭包捕获的是
+			// 变量本身。非空断言只在声明处出现一次。
+			let batch!: {
+				controller: AbortController
+				done: Promise<void>
+				error?: unknown
+			}
+			const run = (async () => {
+				try {
+					const bible = (await productionBible(project, volumeId, workId)).art
+					const cropIndex = await readIllustrationCropIndex(project)
+					const missing = (cardId: string, costumeId: string) =>
+						!latestVersion(project, workId, cardId, costumeId)
+					const registered = readWorkbenchState(project, workId).cards.filter(
+						(card) => card.kind === 'character',
+					)
+					const roster = bible.characters.filter((character) =>
+						registered.some((card) => card.cardId === character.id),
+					)
+					const ordered = [
+						...roster.filter(
+							(character) =>
+								character.major &&
+								character.firstSeenChapter &&
+								work.chapterIds.includes(character.firstSeenChapter),
+						),
+						...roster.filter(
+							(character) =>
+								!(
+									character.major &&
+									character.firstSeenChapter &&
+									work.chapterIds.includes(character.firstSeenChapter)
+								),
+						),
+					]
+					// 全部注册角色都已有候选时整批短路——重开再定稿而候选齐全
+					// 不烧钱（画风重开要烧的是创作者明确触发的重画命令）。
+					const groups = ordered.flatMap((character) =>
+						(character.costumes ?? [])
+							.filter((costume) => missing(character.id, costume.id))
+							.map((costume) => [character, costume] as const),
+					)
+					if (!groups.length) return
+					await runCostumeBatches(bible, cropIndex, signal, ordered)
+				} catch (error) {
+					// 记录不吞：失败写进批次句柄，同步等落定的调用方
+					// （finalizeCardWithEffects）原样再抛——准备腿里的首批补画
+					// 爆炸就是准备失败（持久行记 failed）；后台火忘路径无人
+					// 等待，记录只是留痕。中止不算失败：signal.aborted 时错误
+					// 不记，停止/关机路径照旧的干净落定。
+					console.error(`造型候选首批补画失败（${workId}）`, error)
+					if (!signal.aborted) batch.error = error
+				} finally {
+					firstBatch = undefined
+					if (!host.shutdown.signal.aborted) emit()
+				}
+			})()
+			batch = {
+				controller,
+				done: run.then(
+					() => undefined,
+					() => undefined,
 				),
+			}
+			firstBatch = batch
+			return batch
+		}
+		/**
+		 * 中止并等完所有在飞的工作台出图任务（重画命令批次 + 首批补画）：
+		 * production.stop 与服务 close 共用——close 关掉工程数据库之前
+		 * 必须让这些写任务落定，否则任务在测试拆卸/应用退出后仍写候选
+		 * 目录（ENOTEMPTY 竞态）或往已关闭的数据库建行。
+		 */
+		async function abortWorkbenchJobs() {
+			if (regenerating) {
+				regenerating.controller.abort()
+				await regenerating.done.catch(() => {})
+			}
+			if (firstBatch) {
+				firstBatch.controller.abort()
+				await firstBatch.done.catch(() => {})
+			}
+			if (sampleBatch) {
+				sampleBatch.controller.abort()
+				await sampleBatch.done.catch(() => {})
+			}
+		}
+		async function runCostumeBatches(
+			cropBible: ArtBible,
+			cropIndex: IllustrationCropIndex | undefined,
+			signal: AbortSignal,
+			scope?: readonly ArtBible['characters'][number][],
+		) {
+			// 首批补画（scope 传入时）跑在准备阶段结束之后：livePreparation()
+			// 仍解析到同一个共享跑的进度对象，若沿用它的 candidates 阶段，
+			// 重入 begin 会卡死准备腿（同一阶段两次 begin 的状态机不许）。
+			// 补画不报进准备进度——它是定稿副作用，不是准备单元。
+			const live = scope ? undefined : livePreparation()
+			const firstChapterCharacters = cropBible.characters.filter(
+				(character) =>
+					character.major &&
+					character.firstSeenChapter &&
+					work.chapterIds.includes(character.firstSeenChapter),
 			)
-			if (verifyOnly && !imported && stored.length)
-				throw new Error('插图筛选的日志结果已失效，无法零成本恢复主视觉确认')
-			// The crop index on disk is the exact outcome of the preparation's
-			// crop pass, so the rebuild restores character references and
-			// identity crops from it at zero cost — no model call ever runs here,
-			// verify-only or not. A missing index means the original run never
-			// completed a crop pass (or had nothing selected), which restores
-			// honestly as "no illustration references".
-			const cropIndex = await readIllustrationCropIndex(project)
-			const characters = cropIndex?.characters.length
-				? await writeCropReferences(cropIndex, bible.characters)
-				: bible.characters
-			const cropBible = { ...bible, characters }
-			const characterReferences = new Map<
-				string,
-				{ id: string; cachePath: string }
-			>()
+			// 角色卡注册（upsert 不覆盖已有定稿；firstChapter 标记跟随设定集
+			// 每次刷新）。画风卡不在这里注册——它只属于 prepareVisual 的非继承
+			// 分支：继承画风的续卷没有自己的画风卡（系列级事实不是工作台行），
+			// 而定稿后的首批补画（本函数的另一调用方）更不该把卡补回来。
+			registerCards(
+				project,
+				workId,
+				firstChapterCharacters.map((character) => ({
+					cardId: character.id,
+					kind: 'character' as const,
+					firstChapter: true,
+				})),
+			)
+			if (!isCardFinal(project, workId, 'style')) return
+			const characterReferences = new Map<string, { cachePath: string }>()
 			for (const crop of cropIndex?.characters ?? [])
 				if (!characterReferences.has(crop.characterId))
 					characterReferences.set(crop.characterId, {
-						id: crop.sourceIllustrationId,
 						cachePath: crop.bodyCropPath,
 					})
-			const colorModes = new Map(
-				(cropIndex?.illustrations ?? []).map(
-					({ id, colorMode }) => [id, colorMode] as const,
+			// 批次覆盖的造型组：准备阶段只画第一章主要角色（烧钱之前先收
+			// 创作者意图）；定稿后的首批补画传入显式范围——首章主要角色在
+			// 前，其余已注册工作台角色在后（spec 门禁的完整放行面）。
+			const groups = (scope ?? firstChapterCharacters).flatMap((character) =>
+				(character.costumes ?? []).map(
+					(costume) => [character, costume] as const,
 				),
 			)
-			// Verify-only hands the batch a job filter that is guaranteed
-			// false for every generated job: candidates never reach paint —
-			// the file check short-circuits whatever exists — and any missing
-			// main visual fails the batch exactly like a fresh generation
-			// failure, which is precisely the cannot-repopulate-for-free
-			// outcome. References are supplemental entries, never generated
-			// jobs, so they carry no paint risk either way.
-			const verifyNeverPaints = () => false
-			let rebuilt = await withAgentWorkflow(() =>
-				art(signal).candidates(
+			live?.progress.begin('candidates', 0)
+			visualStage = 'candidates'
+			live?.progress.setTotal('candidates', groups.length)
+			for (const [character, costume] of groups) {
+				signal.throwIfAborted()
+				if (latestVersion(project, workId, character.id, costume.id)) {
+					live?.progress.advance('candidates', {})
+					continue
+				}
+				const batch = await drawCostumeBatch(
+					createArtContext(project, { ...artOptions, signal }),
 					cropBible,
-					work.chapterIds,
-					undefined,
-					imported
-						? references.filter(
-								({ cachePath }) =>
-									!wizard.selectedIllustrations.some(
-										(id) => cachePath === `source/references/${id}.png`,
-									),
-							)
-						: references,
-					characterReferences.size ? characterReferences : undefined,
-					undefined,
-					verifyOnly ? verifyNeverPaints : undefined,
-				),
-			)
-			// Deterministic verification keyed on the candidate id, never the
-			// path: generated candidates are deterministic per id, so an id
-			// whose file no longer exists must not enter the pool. costume-epub
-			// is content-keyed by its illustration hash — a stored illustration
-			// proves the batch really assembled that character's costume group.
-			// Non-generated entries (creator references, EPUB illustrations)
-			// belong to the wizard flow and are never the batch's output.
-			const missingIds = new Set<string>()
-			const probe = async ({ id, cachePath }: Candidate) => {
-				if (!cachePath.startsWith('candidates/')) return
-				try {
-					await project.statFile(cachePath)
-				} catch (error) {
-					if (isFsError(error, 'ENOENT')) missingIds.add(id)
-					else throw error
-				}
+					character,
+					costume,
+					{
+						illustration: characterReferences.get(character.id),
+					},
+				)
+				if (batch.candidates.length)
+					addCandidateVersion(project, workId, {
+						cardId: character.id,
+						costumeId: costume.id,
+						entries: batch.candidates.map((candidate) => ({
+							cachePath: candidate.cachePath,
+							source: candidate.cachePath.includes('costume-epub')
+								? ('epub' as const)
+								: ('batch' as const),
+						})),
+					})
+				if (batch.failed)
+					workbenchFailed.set(`${character.id}/${costume.id}`, batch.failed)
+				live?.progress.advance('candidates', { failed: batch.failed > 0 })
 			}
-			for (const entry of rebuilt.mainVisuals) await probe(entry)
-			for (const item of rebuilt.characters)
-				for (const entry of item.candidates) {
-					if (entry.id === 'costume-epub') continue
-					await probe(entry)
-				}
-			if (missingIds.size) {
-				// 生成式候选的确定性路径按 id 含在 cachePath 里（造型候选
-				// 同时含组身份）：文件缺失只证明这一个候选没画完。路径里
-				// 没有 id 的候选（自定义主视觉路径，或测试桩的共享路径）
-				// 无法按 id 判定，保留原样——它们要么从不生成，要么存在性
-				// 检查已经放行了它们。
-				const lost = (entry: Candidate) =>
-					entry.cachePath.includes(entry.id) && missingIds.has(entry.id)
-				// Verify-only can never drop a missing candidate into a smaller
-				// pool: the gate the creator parked showed every candidate, so
-				// a file that no longer exists proves the rebuild cannot restore
-				// for free. Reject instead of repainting — the honest failure
-				// leaves the gate un-repopulated for the explicit continue.
-				// The paid path never reaches this branch for a repaintable
-				// loss: its batch already repainted the missing candidate, so
-				// a file still absent here is one the paint lane could not
-				// produce — the honest partial outcome the filter below drops.
-				if (verifyOnly && rebuilt.mainVisuals.some(lost))
-					throw new Error('候选文件缺失，无法零成本恢复主视觉确认')
-				rebuilt = {
-					...rebuilt,
-					mainVisuals: rebuilt.mainVisuals.filter((entry) => !lost(entry)),
-					characters: rebuilt.characters.map((item) => ({
-						...item,
-						candidates: item.candidates.filter((entry) => !lost(entry)),
-					})),
-				}
-			}
-			// The illustration candidates the creator saw in the gate come
-			// from the stored import list (verdicts may be absent when the
-			// original run never reached screening — then there is nothing
-			// imported to show either way).
-			const importedView = imported
-				? {
-						fallback: imported.fallback,
-						...(imported.error ? { error: imported.error } : {}),
-						candidates: stored.map((entry) => {
-							const verdict = imported.candidates.find(
-								({ id }) => id === entry.id,
-							)
-							return {
-								...entry,
-								recommended: verdict?.recommended ?? false,
-								characterId: verdict?.characterId,
-							}
-						}),
-					}
-				: undefined
-			pool = rebuilt
-			visual = await assembleVisual(
-				rebuilt,
-				bible,
-				importedView,
-				wizard.selectedIllustrations,
-			)
-			mergeImportedIntoPool(rebuilt, importedView, colorModes)
+			live?.progress.finish('candidates')
 		}
 
 		async function prepareVisual(
@@ -1065,19 +1579,10 @@ export async function open(
 						},
 					})
 					// The persisted state is honestly 'blocked' — nothing burned,
-					// nothing failed. But a blocked run never starts a unit, so
-					// its underway boundary would hang the explicit continue
-					// forever: reject the boundary with the humanizable
-					// prerequisite so the caller's alert names the earlier volume
-					// to continue first. When another volume of the series did get
-					// underway first the command already resolved, and this
-					// rejection is a no-op — the snapshot/queue surface the block.
-					// A blocked run never starts a unit, so its underway boundary
-					// would hang the explicit continue forever. The parked state
-					// is honest — nothing burned, nothing failed — so settle the
-					// boundary as reached and let the command resolve: the caller
-					// reads the blocker off the returned snapshot, and the queue
-					// surfaces it with its deep link.
+					// nothing failed. A blocked run never starts a unit, so its
+					// underway boundary would hang the explicit continue forever:
+					// settle the boundary as reached and let the command resolve —
+					// the caller reads the blocker off the returned snapshot.
 					resolveLaunchedUnderway?.()
 					return
 				}
@@ -1092,11 +1597,15 @@ export async function open(
 				// the commit — the preparation volume await above resolves through
 				// the abort race, but nothing re-checks the signal afterwards.
 				signal.throwIfAborted()
-				if (!started) queue.start(workId, work.chapterIds)
-				if (
-					host.stages.some((stage) => stage === 'writing' || stage === 'review')
-				)
-					queue.confirmVisual(workId)
+				if (!started) {
+					queue.start(workId, work.chapterIds)
+					if (
+						host.stages.some(
+							(stage) => stage === 'writing' || stage === 'review',
+						)
+					)
+						queue.confirmVisual(workId)
+				}
 				return
 			}
 			const owner = await racePreparationAbort(visualOwner(project), signal)
@@ -1127,166 +1636,147 @@ export async function open(
 			if (readPreparationState(project, workId)?.status === 'blocked')
 				writePreparationState(project, workId, { status: 'running' })
 			await refresh()
+			await refreshVisualInfo()
 			const bible = (await productionBible(project, volumeId, workId)).art
-			const wizard = await readImportWizard(project)
-			const references = wizard.references.map((cachePath, i) => ({
-				id: `reference-${i + 1}`,
-				cachePath,
-			}))
-			if (inherited) {
-				livePreparation()?.progress.skip('screening')
-				livePreparation()?.progress.skip('candidates')
-				// Abort re-check before the commit: the inherit probe and settings
-				// refresh above are abort-oblivious file/cache work, and a stopped
-				// leg must not stage production rows after the creator stopped it.
-				signal.throwIfAborted()
-				if (!started) queue.start(workId, work.chapterIds)
-				queue.confirmVisual(workId)
-				return
-			}
 			const screeningConcurrency = await host.config.resolveTextConcurrency()
-			const autoConfirm =
-				references.length > 0 &&
-				// 开关以即将确认时的作品设置为准（PRD-7）：上面 refresh 之后重读，
-				// 创作者在准备期间改的开关在这里生效。
-				!(await project.read(projectFiles.work(volumeId, workId))).settings
-					.confirmWithReferences
-			// 人物参考的框选 + 裁切（规格「插图人物参考」）是准备阶段的一环，与是否
-			// 停在确认点无关：每个可识别角色写进一张全身、一张脸部参考，多人图由
-			// 裁切按角色拆开，整页插图从此不再是人物参考。裁切同时给出每张入选
-			// 插图的彩色 / 黑白标记。自动确认路径不筛图（确认点被跳过，筛选没有
-			// 服务对象），但裁切照跑。
-			if (autoConfirm) {
-				visualStage = 'screening'
-				const cropIndex = await runCropPass(bible, signal, screeningConcurrency)
-				if (cropIndex?.characters.length)
-					await writeCropReferences(cropIndex, bible.characters)
-				// 黑白插图只作人物参考，绝不自动当选画风参考（调研 Settled 3：避免
-				// 成品被带成黑白）；创作者自己上传的参考图不在裁切范围内，按创作者
-				// 的显式选择照常使用。
-				const monoCopies = new Set(
-					(cropIndex?.illustrations ?? [])
-						.filter(({ colorMode }) => colorMode === 'mono')
-						.map(({ id }) => `source/references/${id}.png`),
-				)
-				const styleReferences = references.filter(
-					({ cachePath }) => !monoCopies.has(cachePath),
-				)
-				if (styleReferences.length) {
-					livePreparation()?.progress.skip('screening')
-					livePreparation()?.progress.skip('candidates')
-					await confirmSeriesVisual(
-						bible.style,
-						{
-							mainVisuals: styleReferences.slice(0, 1),
-							supplemental: styleReferences.slice(1),
-							characters: [],
-						},
-						{
-							mainVisualId: styleReferences[0].id,
-							supplementalIds: styleReferences.slice(1).map(({ id }) => id),
-							characters: [],
-						},
-					)
-					// Abort re-check before the commit: confirming the series visual
-					// above is abort-oblivious file work, and a stopped leg must not
-					// stage production rows after the creator stopped it.
-					signal.throwIfAborted()
-					if (!started) queue.start(workId, work.chapterIds)
-					queue.confirmVisual(workId)
-					return
-				}
-				// 参考图全是黑白插图：自动确认会把成品带成黑白，这条路不再适用——
-				// 落回下面的完整筛选与确认点，由创作者决定画风。裁切已经做完且
-				// 结果记入日志，筛选路径重跑裁切零成本复用，不重复模型调用。
-			}
+			// 人物参考的框选 + 裁切（规格「插图人物参考」）是准备阶段的一环：
+			// 每个可识别角色写进一张全身、一张脸部参考，多人图由裁切按角色拆开，
+			// 整页插图从此不再是人物参考。工作台取代确认点 1 后，筛选结果不再
+			// 服务「三选一」确认页，不再整批筛图——裁切照跑（视觉想法里创作者
+			// 勾选的插图仍进裁切），黑白标记照旧写入索引供画风参考过滤。
 			const live = livePreparation()
 			live?.progress.begin('screening', 0)
 			visualStage = 'screening'
-			const imported = await withUsage(project, workId, 'draw', () =>
-				screenImportedIllustrations(
-					project,
-					JSON.stringify(bible),
-					() => host.config.resolveRoleModel('illustration-screening'),
-					{
-						replay: projectReplay,
-						signal,
-						concurrency: screeningConcurrency,
-						onImageStart: (total) =>
-							live?.progress.setTotal('screening', total),
-						onImageDone: (failed) =>
-							live?.progress.advance('screening', { failed }),
-					},
-					bible.characters
-						.filter(
-							({ major, firstSeenChapter }) =>
-								major &&
-								firstSeenChapter &&
-								work.chapterIds.includes(firstSeenChapter),
-						)
-						.map(({ id }) => id),
-				),
-			)
-			live?.progress.finish('screening')
 			const cropIndex = await runCropPass(bible, signal, screeningConcurrency)
 			const characters = cropIndex?.characters.length
 				? await writeCropReferences(cropIndex, bible.characters)
 				: bible.characters
 			const cropBible = { ...bible, characters }
-			const colorModes = new Map(
-				(cropIndex?.illustrations ?? []).map(
-					({ id, colorMode }) => [id, colorMode] as const,
-				),
+			live?.progress.finish('screening')
+			// 画风来源第 2 档（spec「画风怎么定」）：原作彩色插图在创作者没有
+			// 指定画风库画风、也没有全部勾掉时接管画风参考——写进 style.json
+			// 的条目带 source: illustration，快照的 visual.style.sourceKind
+			// 由此报 'illustration'。黑白插图只作人物参考不进画风（裁切索引
+			// 的 colorMode 过滤）；勾掉的插图是创作者的显式拒绝，不进输入。
+			// 已有真实画风条目（画风库绑定/原作彩图/创作者样张都在
+			// references 里）时跳过——准备重跑不覆盖创作者后来的选择。
+			{
+				const report = (await project.read(
+					projectFiles.importReport,
+				)) as WizardReport
+				const stored = report.illustrations ?? []
+				const selected = new Set(report.selectedIllustrations ?? [])
+				const colourModes = new Map(
+					(cropIndex?.illustrations ?? []).map(
+						(entry) => [entry.id, entry.colorMode] as const,
+					),
+				)
+				const adoptable = colourIllustrations(
+					stored
+						.filter(({ id }) => selected.has(id))
+						.map((illustration) => ({
+							id: illustration.id,
+							cachePath: illustration.cachePath,
+							colorMode: colourModes.get(illustration.id),
+						})),
+				)
+				if (
+					adoptable.length &&
+					!inherited &&
+					bible.style.source?.kind === 'none' &&
+					!(bible.style.references ?? []).length
+				) {
+					await adoptIllustrationStyle(
+						project,
+						{ level: 'series' },
+						{ level: 'series' },
+						adoptable,
+						bible.style.description,
+					)
+					await refreshVisualInfo()
+				}
+			}
+			// 注册工作台卡（upsert 不覆盖已有定稿）；继承系列画风的作品画风卡
+			// 直接定稿（contract.md Revision (s2) §5）。
+			const firstChapterCharacters = cropBible.characters.filter(
+				(character) =>
+					character.major &&
+					character.firstSeenChapter &&
+					work.chapterIds.includes(character.firstSeenChapter),
 			)
-			live?.progress.begin('candidates', 0)
-			visualStage = 'candidates'
-			const characterReferences = new Map<
-				string,
-				{ id: string; cachePath: string }
-			>()
-			for (const crop of cropIndex?.characters ?? [])
-				if (!characterReferences.has(crop.characterId))
-					characterReferences.set(crop.characterId, {
-						id: crop.sourceIllustrationId,
-						cachePath: crop.bodyCropPath,
-					})
-			pool = await withAgentWorkflow(() =>
-				art(signal).candidates(
-					cropBible,
-					work.chapterIds,
-					undefined,
-					imported
-						? references.filter(
-								({ cachePath }) =>
-									!wizard.selectedIllustrations.some(
-										(id) => cachePath === `source/references/${id}.png`,
-									),
-							)
-						: references,
-					characterReferences,
-					{
-						begin: (total) => live?.progress.begin('candidates', total),
-						jobDone: (_id, failed) =>
-							live?.progress.advance('candidates', { failed }),
-					},
-				),
-			)
-			live?.progress.finish('candidates')
-			visual = await assembleVisual(
-				pool,
-				cropBible,
-				imported,
-				wizard.selectedIllustrations,
-			)
-			mergeImportedIntoPool(pool, imported, colorModes)
+			if (inherited) {
+				// 继承画风的续卷不注册自己的画风卡行：画风是系列级事实，
+				// 工作台界面不为同一条目开一张空洞回声卡（f1 迁移钉下的形状：
+				// 快照 visual.cards 为空而 gates 成立——闸门经 styleFinal 的
+				// 系列级 fallthrough 直接成立，重启重跑也不丢）。这里只跑
+				// 副作用：确认条目落盘（幂等）+ 闸门成立时的开工提交。
+				await confirmSeriesStyleReferences()
+				await afterCardFinalized('style')
+			}
+			registerCards(project, workId, [
+				...(inherited ? [] : [{ cardId: 'style', kind: 'style' as const }]),
+				...firstChapterCharacters.map((character) => ({
+					cardId: character.id,
+					kind: 'character' as const,
+					firstChapter: true,
+				})),
+			])
+			signal.throwIfAborted() // autoFinalize（取代「已有参考图时停在确认点 1」，迁移语义反向）：
+			// 开时准备阶段自动定稿画风卡——造型候选的门禁由此放行；
+			// 关时卡停草稿，等创作者在工作台定稿（候选由重画命令触发，
+			// 准备阶段不为未定稿的画风烧钱）。
+			const settingsNow = (
+				await project.read(projectFiles.work(volumeId, workId))
+			).settings as { autoFinalize?: boolean }
+			if (settingsNow.autoFinalize === true && !inherited) {
+				signal.throwIfAborted()
+				await finalizeCardWithEffects('style')
+			}
+			// 画风末档（spec「画风怎么定」：「在工作台里用书中主要角色画几张
+			// 画风样张，选中的一张作为本作的画风参考」）：纯文字兜底且还没有
+			// 任何样张版本时，准备阶段异步起一批样张进 (style, sample) 组——
+			// 创作者进工作台就有样张可挑、可带修改意见重画；定稿画风卡时生效
+			// 样张经 chooseStyleSample 写成本作画风参考。样张不堵准备完成：
+			// 批次在后台画，失败按组透出快照。已有真实参考/继承画风/已有版本
+			// 时跳过（重跑零成本）。
+			if (!inherited && !latestVersion(project, workId, 'style', 'sample')) {
+				const current = (await productionBible(project, volumeId, workId)).art
+				if (!current.style.references?.length) {
+					const count = current.characters.filter(
+						(character) =>
+							character.major &&
+							character.firstSeenChapter &&
+							work.chapterIds.includes(character.firstSeenChapter),
+					).length
+					if (count) launchStyleSampleBatch({ count: Math.min(count, 4) })
+				}
+			}
+
+			await runCostumeBatches(cropBible, cropIndex, signal)
+			if (settingsNow.autoFinalize === true) {
+				// 自动定稿：每张已具备候选的角色卡执行与 finalizeCard 命令相同的
+				// 逻辑（定稿 + 安装 + 放行）；使 firstChapterReady 成立的那次定稿
+				// 在 afterCardFinalized 里提交章节行并恢复——第一章自动开工。
+				for (const card of readWorkbenchState(project, workId).cards) {
+					if (card.kind !== 'character' || card.status === 'final') continue
+					signal.throwIfAborted()
+					await finalizeCardWithEffects(card.cardId)
+				}
+			}
 			await refresh()
 			// Abort re-check before the commit: candidate assembly and the
 			// settings refresh above are abort-oblivious file/cache work, and
 			// a stopped leg must not stage production rows after the creator
-			// stopped it.
+			// stopped it. 章节行只在放行条件成立时提交（afterCardFinalized 内
+			// 同一份判定）：创作者还没定稿时准备在这里结束，作品在工作台里
+			// 等定稿，不再停在整体确认点。
 			signal.throwIfAborted()
-			if (!started) queue.start(workId, work.chapterIds)
+			if (!started && firstChapterReady(project, workId)) {
+				queue.start(workId, work.chapterIds)
+				queue.confirmVisual(workId)
+			}
 		}
+
 		function prepareInBackground(run: (signal: AbortSignal) => Promise<void>) {
 			if (preparing) return undefined
 			const controller = new AbortController()
@@ -1350,8 +1840,10 @@ export async function open(
 					// entirely. This leg still runs its own prepareVisual: every
 					// model unit resolves journaled (zero cost) and queue.start is
 					// idempotent, so the re-run converges — and the session-local
-					// confirm-visual pool assembles on this session too, which a
-					// skip-the-rerun shortcut could never populate.
+					// workbench state assembles on this session too: the snapshot
+					// failed counts live in this session's workbenchFailed map and
+					// its progress consumer attaches here, neither of which a
+					// skip-the-rerun shortcut could ever populate.
 					await run(controller.signal)
 				})
 				.then(
@@ -1473,127 +1965,28 @@ export async function open(
 				await prepareVisual(preparation, signal)
 			})
 		}
-		/**
-		 * The confirm-visual gate must survive an app restart: the in-memory
-		 * pool is gone but every candidate file on disk is deterministic, so
-		 * a parked gate repopulates reassembled from the same file existence
-		 * checks the batch itself uses. `verifyOnly` splits the two callers:
-		 *
-		 * - verify-only (the session-open path; docs/ux.md: opening a project
-		 *   consumes no model calls) proves every file exists and every
-		 *   screening verdict journaled, and anything missing rejects — the
-		 *   caller leaves the gate un-repopulated and the snapshot honest
-		 *   until the creator presses 继续制作;
-		 * - paid-capable (the explicit continue/confirm, itself an explicit
-		 *   start action) keeps the original contract: when the rebuild
-		 *   cannot account for every candidate file (a batch that died
-		 *   mid-paint) it falls through to a real preparation rerun instead
-		 *   of presenting a broken gate.
-		 */
-		async function repopulateGate(signal: AbortSignal, verifyOnly = false) {
-			if (pool) return
-			if (queue.snapshot(workId).phase !== 'confirm-visual') return
-			if (await racePreparationAbort(approvedVisual(project), signal)) return
-			if ((await racePreparationAbort(visualOwner(project), signal)) !== workId)
-				return
-			// The session-open path and an explicit continue/confirm can reach
-			// the rebuild concurrently: both run the same deterministic
-			// reassembly, so a second caller attaches to the in-flight one
-			// instead of duplicating the file probes and cache copies — but
-			// only when it agrees with the contract already in flight. A paid
-			// caller attaching to a verify-only rebuild would skip the recovery
-			// rerun it owes, so it re-enters paid-capable afterwards instead.
-			// The shared rebuild races the shutdown signal alone — one caller's
-			// stop must not kill the reassembly another caller still awaits,
-			// and the rebuild is abort-oblivious file/cache work either way.
-			if (!repopulating) {
-				repopulateKind = verifyOnly ? 'free' : 'paid'
-				repopulating = rebuildPoolFromDisk(
-					host.shutdown.signal,
-					verifyOnly,
-				).then(
-					() => {
-						repopulating = undefined
-						return true
-					},
-					(error: unknown) => {
-						repopulating = undefined
-						if (host.shutdown.signal.aborted) throw error
-						// The rebuild cannot honestly restore the gate. Verify-only
-						// leaves everything exactly as it is — pool empty, snapshot
-						// truthful, nothing burning; the explicit continue is the
-						// start action that pays for recovery. The open-path probe
-						// failing silently would leave the creator staring at an empty
-						// gate with no trace of why — log the cause, then stay honest.
-						if (verifyOnly)
-							console.error(
-								`Gate repopulation probe for ${workId} could not restore for free`,
-								error,
-							)
-						pool = undefined
-						visual = null
-						if (!verifyOnly) launchPreparation(true)
-						return false
-					},
-				)
-				// A rejection can only be the shutdown abort; it is consumed by
-				// the awaiting caller, but a caller that already detached through
-				// its own abort must not leave the rejection unhandled.
-				repopulating.catch(() => {})
-			}
-			const restored = await racePreparationAbort(repopulating, signal)
-			if (restored) emit()
-			// The paid caller cannot report a verify-only rebuild as its own
-			// outcome: the free probe never risks paint, while the explicit
-			// path owns the recovery contract. Re-enter paid-capable — the
-			// file and journal reuse keeps it free whenever the probe just
-			// succeeded, so nothing actually burns. The re-entry matters most
-			// when the free probe FAILED: cannot-repopulate-for-free is the
-			// exact case the paid recovery exists to repaint.
-			if (!verifyOnly && repopulateKind !== 'paid' && !pool) {
-				await repopulateGate(signal, false)
-				return
-			}
-			if (!restored) return
-		}
 		host.checkOpen()
+		await refreshVisualInfo()
+		// 重启后的主视觉恢复：绘制在会话内只记路径，重启后按同一份判定
+		// 重解一次——文件还在（落盘即永久）就把 mainVisual 还给快照；
+		// 画风卡没定稿的作品没有主视觉，探测不到就不报（与此前一致）。
+		// 判定失败（bible 还没合成出来等准备期状态）不影响会话开启。
+		if (styleFinal(project, workId)) {
+			try {
+				const bible = (await productionBible(project, volumeId, workId)).art
+				const resolved = await mainVisualPath(
+					createArtContext(project, artOptions),
+					bible,
+				)
+				if (existsSync(join(project.root, resolved)))
+					mainVisualFile = { path: resolved, drawnAt: 0 }
+			} catch {
+				// 开启会话不为主视觉探测失败：下一次定稿/重画会重新解析。
+			}
+		}
 		admitted = true
 		emit()
-		// The confirm-visual gate must already be interactive when the session
-		// opens onto it: an app restart (or the creator service restarting)
-		// dropped the in-memory pool, and nothing the creator does should be
-		// required to bring the parked gate back — the work sits at
-		// confirm-visual precisely because the batch finished before the
-		// restart. `production.get` only snapshots, so without this the
-		// reopened gate page would render an empty 目前没有待确认的主视觉
-		// forever even though every candidate file is still on disk. The
-		// verify-only rebuild is strictly zero-cost — journaled screening
-		// verdicts, deterministic candidate files, a batch that cannot
-		// paint — and runs in the background: the admission emit above
-		// reports the gate honestly as not-yet-repopulated, and the
-		// rebuild's own emit repopulates it. A rebuild that cannot account
-		// for every file or verdict leaves the gate exactly as it is —
-		// un-repopulated, preparation untouched — until the creator presses
-		// 继续制作, the explicit action that pays for the recovery.
-		if (queue.snapshot(workId).phase === 'confirm-visual' && !pool) {
-			const controller = new AbortController()
-			if (host.shutdown.signal.aborted) controller.abort()
-			else
-				host.shutdown.signal.addEventListener(
-					'abort',
-					() => controller.abort(),
-					{ once: true },
-				)
-			void host
-				.runJob(() => repopulateGate(controller.signal, true))
-				.catch((error: unknown) => {
-					// An abort here is the service shutting down. Anything else is
-					// logged, never silent — the gate simply stays un-repopulated
-					// and the explicit continue remains the recovery path.
-					if (!controller.signal.aborted && !host.shutdown.signal.aborted)
-						console.error(`Gate repopulation for ${workId} failed`, error)
-				})
-		}
+
 		host.chapterRecords.set(workId, records)
 		host.settingsRefreshers.add(refresh)
 		function continueProduction() {
@@ -1607,10 +2000,6 @@ export async function open(
 							() => controller.abort(),
 							{ once: true },
 						)
-					// A restart parked at the confirm-visual gate repopulates the
-					// pool before anything else is decided: confirm() must be able
-					// to complete without repainting a single candidate.
-					if (!preparing) await repopulateGate(controller.signal)
 					if (preparing) return snapshot()
 					const persisted = readPreparationState(project, workId)
 					const chaptersExist = !!data
@@ -1618,9 +2007,27 @@ export async function open(
 						.get(workId)
 					const preparationIncomplete =
 						persisted !== undefined && persisted.status !== 'done'
+					// 重启廉价探针（先于整腿重跑）：准备已经做完、闸门其实成立、
+					// 只是章节行还没提交（定稿后重启/崩溃的窗口）时，开工只在
+					// 这一刻提交——重跑整条准备会把分钟级的合成/出图白白再烧
+					// 一遍。queue.start 幂等（章节行存在性检查），confirmVisual
+					// 恢复后派发循环按 visual_card 现读逐图门禁。
+					if (
+						!chaptersExist &&
+						persisted?.status === 'done' &&
+						firstChapterReady(project, workId)
+					) {
+						queue.start(workId, work.chapterIds)
+						queue.confirmVisual(workId)
+					}
+					const chaptersNow =
+						chaptersExist ||
+						!!data
+							.prepare('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1')
+							.get(workId)
 					const needsPreparation =
 						!work.derivedFrom &&
-						(!chaptersExist ||
+						(!chaptersNow ||
 							preparationIncomplete ||
 							(!persisted && queue.snapshot(workId).phase === 'confirm-visual'))
 					if (needsPreparation) {
@@ -1674,48 +2081,161 @@ export async function open(
 			queue,
 			snapshot,
 			records,
-			confirm: (input: CommandInput<'production.confirmVisual'>) =>
+			finalizeCard: (input: CommandInput<'production.finalizeCard'>) =>
 				host.runJob(async () => {
-					if (!pool && !preparing && snapshot().phase === 'confirm-visual') {
-						// Direct confirm after a restart parked at the gate: rebuild
-						// the pool at zero cost instead of dead-ending. When the files
-						// cannot all be accounted for the rebuild launches a real
-						// preparation rerun and the gate stays closed until it
-						// finishes — the confirm then correctly rejects.
-						const controller = new AbortController()
-						if (host.shutdown.signal.aborted) controller.abort()
-						await repopulateGate(controller.signal)
-					}
-					const choices = pool
-					if (
-						snapshot().phase !== 'confirm-visual' ||
-						!choices ||
-						confirmingVisual
-					)
-						return fail(
-							'invalid_config',
-							'当前没有可提交的主视觉确认，请刷新后重试',
-						)
-					confirmingVisual = true
-					try {
-						await refresh()
-						if (
-							(await approvedVisual(project)) ||
-							(await visualOwner(project)) !== workId
-						) {
-							host.visualChanged(project.root)
-							fail('invalid_config', '系列主视觉确认状态已变化，请刷新后重试')
-						}
-						const style = (await productionBible(project, volumeId, workId)).art
-							.style
-						await confirmSeriesVisual(style, choices, input)
-						queue.confirmVisual(workId)
-						host.visualChanged(project.root)
-						return snapshot()
-					} finally {
-						confirmingVisual = false
-					}
+					await refresh()
+					await finalizeCardWithEffects(input.cardId)
+					return snapshot()
 				}),
+			reopenCard: (input: CommandInput<'production.reopenCard'>) =>
+				host.runJob(async () => {
+					reopenCard(project, workId, input.cardId)
+					queue.wake()
+					emit()
+					return snapshot()
+				}),
+			redrawCandidates: (input: CommandInput<'production.redrawCandidates'>) =>
+				host.runJob(async () => {
+					const key = `${input.cardId}/${input.costumeId}`
+					if (regenerating)
+						return fail('invalid_config', '候选正在重画，请等这次完成')
+					const base = prepareRedraw(project, workId, input)
+					const version =
+						latestVersion(project, workId, input.cardId, input.costumeId) + 1
+					// 重画是异步出图（契约 §3）：控制器挂在这次命令上，
+					// production.stop 中止它；关机信号并联。命令先返回快照——
+					// 快照里该组带 drawing 标记，绘制完成后 emit 再推。
+					const controller = new AbortController()
+					const signal = AbortSignal.any([
+						controller.signal,
+						host.shutdown.signal,
+					])
+					// 上一次的失败在新一批启动时清掉——失败透出的是「最近一次」，
+					// 新批次就是创作者对失败的回应。
+					if (lastRedrawError?.key === key) lastRedrawError = undefined
+					const isStyleSample = input.cardId === 'style'
+					// job 同步占位：catch 最早在首个 await 落定后才执行，那时赋值
+					// 早已完成——闭包捕获的是变量本身（与首批补画同一模式）。
+					let job!: {
+						key: string
+						controller: AbortController
+						done: Promise<void>
+						error?: { code: string; message: string }
+					}
+					const run = (async () => {
+						try {
+							const bible = (await productionBible(project, volumeId, workId))
+								.art
+							const batch = isStyleSample
+								? // 画风样张组（契约 §3：cardId 'style' + costumeId 'sample'）：
+									// 没有 bible 角色可查——样张组走自己的角色轮换出图通道，
+									// 修改意见与基底样张同规则进内容段/identity 参考。
+									await drawStyleSampleBatch(
+										createArtContext(project, { ...artOptions, signal }),
+										bible,
+										{
+											version,
+											count: input.count,
+											firstVolumeChapters: work.chapterIds,
+											note: input.note,
+											baseCachePath: base.cachePath,
+										},
+									)
+								: await (async () => {
+										const character = bible.characters.find(
+											({ id }) => id === input.cardId,
+										)
+										const costume = character?.costumes?.find(
+											({ id }) => id === input.costumeId,
+										)
+										if (!character || !costume)
+											throw new Error('这套造型不在设定集里，请刷新后重试')
+										return redrawCostumeBatch(
+											createArtContext(project, { ...artOptions, signal }),
+											bible,
+											character,
+											costume,
+											{
+												baseCachePath: base.cachePath,
+												note: input.note,
+												count: input.count,
+												version,
+											},
+										)
+									})()
+							if (batch.candidates.length)
+								addCandidateVersion(project, workId, {
+									cardId: input.cardId,
+									costumeId: input.costumeId,
+									entries: batch.candidates.map((candidate) => ({
+										cachePath: candidate.cachePath,
+										source: 'redraw' as const,
+									})),
+									note: input.note,
+									base: {
+										version: input.baseVersion,
+										candidateIndex: input.baseCandidateIndex,
+									},
+								})
+							if (batch.failed) workbenchFailed.set(key, batch.failed)
+							else workbenchFailed.delete(key)
+						} catch (error) {
+							// 失败必须到达创作者：命令早已返回成功快照，错误记在批次
+							// 句柄上并透出到该组快照（error 字段），批次清空后由
+							// lastRedrawError 继续透出，直到同组下一次重画启动。
+							// 中止（停止/关机）不算失败。
+							console.error(`候选重画失败（${key}）`, error)
+							if (!signal.aborted) {
+								const info = visualErrorInfo(error)
+								job.error = info
+								lastRedrawError = { key, error: info }
+							}
+						} finally {
+							regenerating = undefined
+							if (!host.shutdown.signal.aborted) emit()
+						}
+					})()
+					job = {
+						key,
+						controller,
+						done: run.then(
+							() => undefined,
+							() => undefined,
+						),
+					}
+					regenerating = job
+					emit()
+					return snapshot()
+				}),
+			restoreVersion: (input: CommandInput<'production.restoreVersion'>) =>
+				host.runJob(async () => {
+					await refresh()
+					if (input.cardId === 'style') {
+						// 画风样张组的「恢复/挑选」只动生效指针：样张不是人物立绘，
+						// 不安装进 asset-registry（`style/sample/neutral` 是无人消费
+						// 的垃圾条目）——它的生效路径是定稿时的 chooseStyleSample。
+						resolveVersionCandidate(project, workId, {
+							cardId: input.cardId,
+							costumeId: input.costumeId,
+							version: input.version,
+							candidateIndex: input.candidateIndex,
+						})
+						markCurrentVersion(project, workId, {
+							cardId: input.cardId,
+							costumeId: input.costumeId,
+							version: input.version,
+							candidateIndex: input.candidateIndex,
+						})
+					} else {
+						await installCostumeCandidate(input.cardId, input.costumeId, {
+							version: input.version,
+							candidateIndex: input.candidateIndex,
+						})
+					}
+					emit()
+					return snapshot()
+				}),
+
 			start: () => continueProduction(),
 			continue: () => continueProduction(),
 			stop: () =>
@@ -1744,13 +2264,11 @@ export async function open(
 					// An in-flight candidate regeneration burns image calls on its
 					// own per-command controller: stopping the work aborts it too —
 					// honest stop means nothing keeps drawing after the answer.
-					if (regenerating) {
-						regenerating.controller.abort()
-						await regenerating.done.catch(() => {})
-					}
+					await abortWorkbenchJobs()
 					if (preparationStopped) emit()
 					return { ...result, preparationStopped }
 				}),
+			settleWorkbenchJobs: () => abortWorkbenchJobs(),
 			retry: (chapterId: string) =>
 				host.runJob(async () => {
 					await refresh()
@@ -1761,296 +2279,6 @@ export async function open(
 				host.runJob(async () => {
 					await refresh()
 					queue.redoChapter(workId, chapterId, commitApproval)
-					return snapshot()
-				}),
-			regenerateCandidates: (input: {
-				characterId?: string
-				costumeId?: string
-				candidateId?: string
-				mainVisual?: boolean
-			}) =>
-				host.runJob(async () => {
-					// Guard: regeneration only makes sense while the confirm-visual
-					// pool exists; the journal makes every still-valid candidate free.
-					if (!pool || snapshot().phase !== 'confirm-visual')
-						return fail('invalid_config', '当前没有可重出的候选，请刷新后重试')
-					// One redraw at a time per work: a second click while the batch
-					// is still painting rejects instead of double-billing.
-					if (regenerating)
-						return fail('invalid_config', '候选正在重出，请等这次完成')
-					await refresh()
-					const bible = (await productionBible(project, volumeId, workId)).art
-					const currentPool = pool
-					// 候选 id（costume-1 等）在每套造型之间重复，目标定位必须带
-					// 组身份：主视觉按 id，造型候选必须同时匹配
-					// characterId/costumeId + id——只有 candidateId 的调用绝不猜测
-					// 第一个包含该 id 的造型。
-					type Target = {
-						scope: 'main' | { characterId: string; costumeId: string }
-						id: string
-						cachePath: string
-					}
-					const costumeScope = (item: {
-						characterId: string
-						costumeId: string
-					}) => ({
-						characterId: item.characterId,
-						costumeId: item.costumeId,
-					})
-					const targets: Target[] = []
-					if (input.candidateId) {
-						const inMain = currentPool.mainVisuals.find(
-							({ id }) => id === input.candidateId,
-						)
-						if (inMain && !input.characterId && !input.costumeId)
-							targets.push({ scope: 'main', ...inMain })
-						else {
-							const scopedOwners = currentPool.characters.filter(
-								(item) =>
-									(!input.characterId ||
-										item.characterId === input.characterId) &&
-									(!input.costumeId || item.costumeId === input.costumeId),
-							)
-							const owner = scopedOwners.find((item) =>
-								item.candidates.some(({ id }) => id === input.candidateId),
-							)
-							const found = owner?.candidates.find(
-								({ id }) => id === input.candidateId,
-							)
-							if (!owner || !found)
-								return fail(
-									'invalid_config',
-									'这张候选不在当前候选池里，请刷新后重试',
-								)
-							targets.push({ scope: costumeScope(owner), ...found })
-						}
-					} else if (input.mainVisual) {
-						for (const entry of currentPool.mainVisuals)
-							targets.push({ scope: 'main', ...entry })
-					} else if (input.characterId || input.costumeId) {
-						for (const item of currentPool.characters) {
-							if (input.characterId && item.characterId !== input.characterId)
-								continue
-							if (input.costumeId && item.costumeId !== input.costumeId)
-								continue
-							for (const entry of item.candidates)
-								targets.push({ scope: costumeScope(item), ...entry })
-						}
-						if (!targets.length)
-							return fail(
-								'invalid_config',
-								'这套造型不在当前候选池里，请刷新后重试',
-							)
-					} else {
-						return fail(
-							'invalid_config',
-							'重出候选需要指定一张候选、一套造型或主视觉',
-						)
-					}
-					// 替换只针对批次自己生成的候选文件（candidates/ 区域）；
-					// source/ 下的一切——创作者导入的参考图、EPUB 插图——绝不是
-					// 候选批次的所有物，动它们就是损坏用户数据。costume-epub
-					// 是 EPUB 插图的确定性编辑产物，文件保留、由存在性检查直接
-					// 复用。重出采用先备份、后画、成功才弃旧：批次开始之前把旧
-					// 文件复制到备份并移出路径（writeFile 原子 rename，新文件
-					// 落盘即完成替换）；批次失败或中止时把备份原样放回——内存
-					// 里的池在任何失败顺序下都引用磁盘上仍然存在的文件。
-					// 未被针对的候选靠文件存在性检查跳过，零花费。
-					const removals: { target: Target; backup: string }[] = []
-					for (const target of targets) {
-						if (target.id === 'costume-epub') continue
-						if (!target.cachePath.startsWith('candidates/')) continue
-						removals.push({
-							target,
-							backup: `${target.cachePath}.regen-backup`,
-						})
-					}
-					const targetKey = (scope: Target['scope'], id: string) =>
-						scope === 'main'
-							? `main/${id}`
-							: `${scope.characterId}/${scope.costumeId}/${id}`
-					const targetIds = new Set(
-						targets.map((target) => targetKey(target.scope, target.id)),
-					)
-					const isTarget = (
-						group:
-							| { kind: 'main'; index: number }
-							| { kind: 'costume'; key: string },
-						id: string,
-					) =>
-						targets.some((target) => {
-							if (target.id !== id) return false
-							if (group.kind === 'main') return target.scope === 'main'
-							return (
-								target.scope !== 'main' &&
-								`${target.scope.characterId}/${target.scope.costumeId}` ===
-									group.key
-							)
-						})
-					const { wizard, references } = await wizardReferences()
-					// 重出是创作端命令，不是服务后台任务：控制器挂在这次命令上，
-					// production.stop 中止它；关机信号并联，服务关闭同样能打断。
-					const controller = new AbortController()
-					const signal = AbortSignal.any([
-						controller.signal,
-						host.shutdown.signal,
-					])
-					// 重画进度复用准备阶段的 candidates 计数器：确认页的准备进度
-					// 面板按 done/total 展示重出进展，而不是几分钟没有任何反馈。
-					const live = livePreparation()
-					const restoreBackups = async () => {
-						for (const { target, backup } of removals)
-							try {
-								const bytes = await project.readFile(backup)
-								await project.writeFile(target.cachePath, bytes)
-								await project.removeFile(backup).catch(() => {})
-							} catch (error) {
-								// A missing backup means this target never got swapped out
-								// (nothing to restore); any other failure is a filesystem
-								// problem the original batch error must not hide.
-								if (!isFsError(error, 'ENOENT')) throw error
-							}
-					}
-					const regenRun = (async () => {
-						// Swap out the targets before anything paints: the batch only
-						// repaints what is missing, so the existence check must see
-						// the target gone from the start.
-						for (const { target, backup } of removals)
-							try {
-								const bytes = await project.readFile(target.cachePath)
-								await project.writeFile(backup, bytes)
-								await project.removeFile(target.cachePath)
-							} catch (error) {
-								if (!isFsError(error, 'ENOENT')) throw error
-							}
-						try {
-							const redrawn = await withAgentWorkflow(() =>
-								art(signal).candidates(
-									bible,
-									work.chapterIds,
-									undefined,
-									references,
-									undefined,
-									{
-										begin: (total) => live?.progress.begin('candidates', total),
-										jobDone: (_id, failed) =>
-											live?.progress.advance('candidates', { failed }),
-									},
-									(job) => isTarget(job.group, job.id),
-								),
-							)
-							// The batch resolved: verify every swapped-out target really
-							// produced a fresh file — a no-op redraw (nothing repainted,
-							// nothing replaced) is a regeneration failure the creator
-							// must see, not a silent success.
-							const missing: string[] = []
-							for (const { target } of removals) {
-								try {
-									await project.statFile(target.cachePath)
-								} catch (error) {
-									if (isFsError(error, 'ENOENT')) missing.push(target.cachePath)
-									else throw error
-								}
-							}
-							if (missing.length)
-								throw new Error(
-									`重出没有产生新文件（${missing.length} 项）：${missing[0]}`,
-								)
-							for (const { backup } of removals)
-								await project.removeFile(backup).catch(() => {})
-							return redrawn
-						} catch (error) {
-							await restoreBackups()
-							throw error
-						}
-					})()
-					const done = regenRun.then(
-						() => undefined,
-						() => undefined,
-					)
-					regenerating = { controller, done }
-					let nextPool: VisualCandidates
-					try {
-						nextPool = await regenRun
-					} catch (error) {
-						// 批次失败：旧文件已按备份恢复（见上），内存里的池和快照
-						// 视觉保持引用磁盘上仍然存在的文件——确认点绝不展示坏图，
-						// 也不需要重建引用本来就有效的池。
-						live?.progress.finish('candidates')
-						emit()
-						throw error
-					} finally {
-						regenerating = undefined
-					}
-					// 合并：重出的候选原位替换，其余候选（含创作者已选的）不动。
-					const mergeCandidates = (
-						scope: Target['scope'],
-						before: { id: string; cachePath: string }[],
-						after: { id: string; cachePath: string }[],
-					) =>
-						before.map((entry) => {
-							if (!targetIds.has(targetKey(scope, entry.id))) return entry
-							return after.find(({ id }) => id === entry.id) ?? entry
-						})
-					pool = {
-						...nextPool,
-						mainVisuals: mergeCandidates(
-							'main',
-							currentPool.mainVisuals,
-							nextPool.mainVisuals,
-						),
-						supplemental: currentPool.supplemental,
-						characters: currentPool.characters.map((item) => {
-							const scope = costumeScope(item)
-							const refreshed = nextPool.characters.find(
-								(next) =>
-									next.characterId === item.characterId &&
-									next.costumeId === item.costumeId,
-							)
-							return refreshed
-								? {
-										...item,
-										candidates: mergeCandidates(
-											scope,
-											item.candidates,
-											refreshed.candidates,
-										),
-									}
-								: item
-						}),
-					}
-					live?.progress.finish('candidates')
-					// 与 prepareVisual 相同的方式重建快照 visual；EPUB 插图的
-					// 筛选结果不因重出改变——按导入报告里存储的原始插图文件
-					// 重装（它们的 cachePath 指向 source/imports，绝不经过候选
-					// 批次），推荐与否沿用现有快照里的筛选结论。
-					const report = (await project.read(
-						projectFiles.importReport,
-					)) as WizardReport
-					const storedIllustrations = report.illustrations ?? []
-					const previousImported = visual?.importedIllustrations
-					visual = await assembleVisual(
-						pool,
-						bible,
-						previousImported
-							? {
-									fallback: previousImported.fallback,
-									...(previousImported.error
-										? { error: previousImported.error }
-										: {}),
-									candidates: storedIllustrations.map((entry) => ({
-										id: entry.id,
-										cachePath: entry.cachePath,
-										recommended: previousImported.recommended.includes(
-											entry.id,
-										),
-										characterId: undefined,
-									})),
-								}
-							: undefined,
-						wizard.selectedIllustrations,
-					)
-					emit()
 					return snapshot()
 				}),
 			pickAssetCandidate: (assetId: string, candidateId: string) =>

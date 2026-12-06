@@ -136,7 +136,7 @@ test('revisions rewrite chapters, volumes, settings and findings', async () => {
 	expect(view.findings).toEqual([
 		{ paragraph: 7, note: '疑似标题，保留在正文待核对：Chapter One 余波' },
 	])
-	expect(view.layout.confirmWithReferences).toBe(true)
+	expect(view.layout.autoFinalize).toBe(false)
 	let layout = renameChapter(view.layout, 1, '序章 门')
 	layout = splitChapter(layout, 2, view.paragraphs)
 	layout = mergeChapter(layout, 6)
@@ -145,7 +145,7 @@ test('revisions rewrite chapters, volumes, settings and findings', async () => {
 	layout = {
 		...layout,
 		title: '风 修订',
-		confirmWithReferences: false,
+		autoFinalize: true,
 		volumes: layout.volumes.map((volume, i) => ({
 			...volume,
 			title: ['上卷', '风起', '第二卷 风止'][i],
@@ -169,7 +169,7 @@ test('revisions rewrite chapters, volumes, settings and findings', async () => {
 			`volumes/${volumeId}/works/${volume.workIds[0]}/work.json`,
 		)
 		expect(work.title).toBe('风 修订')
-		expect(work.settings.confirmWithReferences).toBe(false)
+		expect(work.settings.autoFinalize).toBe(true)
 		for (const chapterId of work.chapterIds) {
 			const chapter = await json(
 				root,
@@ -238,7 +238,8 @@ test('invalid layouts are rejected', () => {
 	const base = {
 		title: '风',
 		language: 'zh-CN',
-		confirmWithReferences: true,
+		autoFinalize: false,
+		confirmFirstChapter: true,
 		chapters: [
 			{ title: '一', start: 0 },
 			{ title: '二', start: 2 },

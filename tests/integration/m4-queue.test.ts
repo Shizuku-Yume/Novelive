@@ -19,15 +19,29 @@ import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const workers = new Map<string, ScriptedWorker>()
-vi.mock('../../packages/creator/src/project/production-worker', () => ({
-	productionModels: async () => ({ image: { concurrency: 1 } }),
-	chapterWorker: (_project: Project, _volumeId: string, item: typeof work) => ({
-		art: () => ({}),
-		worker: workers.get(item.workId),
-		setModels: () => {},
-		setWork: () => {},
-	}),
-}))
+vi.mock(
+	'../../packages/creator/src/project/production-worker',
+	async (importActual) => {
+		const actual =
+			await importActual<
+				typeof import('../../packages/creator/src/project/production-worker')
+			>()
+		return {
+			...actual,
+			productionModels: async () => ({ image: { concurrency: 1 } }),
+			chapterWorker: (
+				_project: Project,
+				_volumeId: string,
+				item: typeof work,
+			) => ({
+				art: () => ({}),
+				worker: workers.get(item.workId),
+				setModels: () => {},
+				setWork: () => {},
+			}),
+		}
+	},
+)
 
 type Production = ReturnType<typeof createProduction>
 const validateQueue = compile(productionQueueSchema)

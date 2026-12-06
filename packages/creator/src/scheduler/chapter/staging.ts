@@ -42,6 +42,22 @@ export function addDependency(
 	).run(taskId, dependsOn, soft ? 1 : 0)
 }
 
+/**
+ * 素材的人物记录（视觉设定工作台的角色级放行）：CG 从登记计划
+ * （planArt，director 出图清单）带 depicts.characters；角色立绘/表情
+ * 差分本身就是角色素材，键首段即角色 id，不重复记。地点与变体不带
+ * 人物记录，序列化进 asset.depicts 供派发门禁现读。
+ */
+function depictsOf(item: ImageQueueItem): string | null {
+	const depicts =
+		'depicts' in item
+			? (item.depicts as { characters?: readonly string[] } | undefined)
+			: undefined
+	return depicts?.characters?.length
+		? JSON.stringify({ characters: [...depicts.characters] })
+		: null
+}
+
 export function ensureImageTask(
 	db: DatabaseSync,
 	workId: string,
@@ -49,13 +65,14 @@ export function ensureImageTask(
 	at: number,
 	chapterId?: string,
 ) {
-	db.prepare(`INSERT INTO asset (work_id, asset_key, kind, base_key, chapter_id)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`).run(
+	db.prepare(`INSERT INTO asset (work_id, asset_key, kind, base_key, chapter_id, depicts)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`).run(
 		workId,
 		item.assetId,
 		assetKind[item.kind],
 		'baseAssetId' in item ? item.baseAssetId : null,
 		chapterId ?? null,
+		depictsOf(item),
 	)
 	const existing = db
 		.prepare(

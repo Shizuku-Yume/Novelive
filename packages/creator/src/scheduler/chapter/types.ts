@@ -99,6 +99,13 @@ export type SchedulerOptions = {
 	onPublish?: (workId: string, chapterId: string) => void
 	/** Shared stage-level reliability policy (deadline, retry cap, retry owner). */
 	runPolicy?: Pick<RunPolicy, 'deadlineMs' | 'maxRetries' | 'retryOwner'>
+	/**
+	 * 作品设置 `confirmFirstChapter`（「第一章做完后停下」，默认开）的读取口：
+	 * 调度器本身不碰 work.json，由会话把现有 settings 读取路径接进来；
+	 * 每次发布时现调，创作者改开关后下一章发布即生效（PRD-7 同一语义）。
+	 * 缺省（测试与极简宿主）按默认开处理。
+	 */
+	confirmFirstChapter?: (workId: string) => boolean
 	slot?: {
 		workId: string
 		granted(): boolean

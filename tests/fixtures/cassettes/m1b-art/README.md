@@ -2,9 +2,9 @@
 
 The committed cassette is synthetic. The author uses an in-process HTTP
 responder and Sharp-generated PNGs; it cannot call any provider. It covers
-director staging, main visual and costume candidates, normal generation and
-multipart edits, structured visual feedback, malformed images, moderation and
-unsupported size. It is not evidence of provider compliance or art quality.
+director staging, costume candidate batches, the single post-finalize main
+visual, normal generation and multipart edits, structured visual feedback,
+malformed images, moderation and unsupported size. It is not evidence of provider compliance or art quality.
 
 Regenerate from the repository root:
 
@@ -19,9 +19,10 @@ mkdir -p "$HOME/novelive-art-smoke"
 NL_REPLAY=strict pnpm exec tsx tests/fixtures/cassettes/m1b-art/run.ts "$HOME/novelive-art-smoke"
 ```
 
-The separate provider smoke uses the same production service. It confirms one
-of three generated key visuals, makes a single transparent costume base,
-requests its expression edit, and reuses the costume and classroom bases for the CG.
+The separate provider smoke uses the same production service. It draws one
+costume candidate batch and the post-finalize main visual, installs a
+candidate as the transparent costume base, requests its expression edit, and
+reuses the costume and classroom bases for the CG.
 Technical checks and structured visual review run before publishing.
 
 ```sh

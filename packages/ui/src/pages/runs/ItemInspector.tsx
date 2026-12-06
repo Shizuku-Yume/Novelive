@@ -1,4 +1,3 @@
-import type { CommandInput } from '@novelive/creator/contract'
 import { BookOpen, Copy, Ellipsis, RefreshCw, SquarePen } from 'lucide-react'
 import { type ReactNode, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -345,7 +344,6 @@ export function ItemInspector({
 	const [copied, setCopied] = useState(false)
 	const [preview, setPreview] = useState<TraceImage | null>(null)
 	const [actionError, setActionError] = useState<string>()
-	const [pending, setPending] = useState(false)
 
 	const regenerate = useRegenerate({
 		workId,
@@ -393,41 +391,17 @@ export function ItemInspector({
 		)
 	}, [detail])
 
-	async function runAction(
-		command: 'production.regenerateCandidates',
-		input: CommandInput<'production.regenerateCandidates'>,
-		done: string,
-	) {
-		if (pending) return
-		setPending(true)
-		setActionError(undefined)
-		try {
-			await window.novelive.call(command, input).promise
-			toast(done, RefreshCw)
-			onActionDone()
-		} catch (cause) {
-			setActionError(formatErrorText(humanizeError(cause)))
-		} finally {
-			setPending(false)
-		}
-	}
-
 	const assetId = detail?.item.subject.assetId ?? null
 	const chapterId = detail?.item.subject.chapterId ?? null
 	const sceneId = detail?.item.subject.sceneId ?? null
 	const sessionId = detail?.item.subject.sessionId ?? null
 	const names = detail?.item.subject.names.filter(Boolean) ?? []
 
-	const candidateParts = assetId?.split('/') ?? []
-	const regenerateCandidateInput =
-		isCandidate && candidateParts.length === 3
-			? {
-					workId,
-					characterId: candidateParts[0],
-					costumeId: candidateParts[1],
-					candidateId: candidateParts[2],
-				}
-			: null
+	// 候选素材 id 形为 <characterId>/<costumeId>/<candidateId>。重画必须在
+	// 工作台写修改意见——重画命令的 note 必填，会写进意见时间线并逐字喂给
+	// 图片模型，不能在这里塞一句随界面语言变化的占位文案。重画语义属于
+	// 工作台，这里只保留「去视觉设定」深链（见下方动作区）。
+	const isWorkbenchCandidate = isCandidate
 
 	const menuItems = [
 		{
@@ -471,29 +445,12 @@ export function ItemInspector({
 
 			{/* 条目级介入动作：按类型各归其位，主行动作 + ⋯ 菜单 */}
 			<div className={styles.drawerActions}>
-				{regenerateCandidateInput ? (
-					<Button
-						variant="secondary"
-						size="sm"
-						icon={RefreshCw}
-						disabled={pending}
-						onClick={() =>
-							void runAction(
-								'production.regenerateCandidates',
-								regenerateCandidateInput,
-								t('已排队重新生成'),
-							)
-						}
-					>
-						{t('重新生成这张')}
-					</Button>
-				) : null}
-				{regenerateCandidateInput ? (
+				{isWorkbenchCandidate ? (
 					<Link
 						className="nl-btn nl-btn-ghost"
 						to={workRoute('confirmVisual', workId)}
 					>
-						{t('去确认主视觉')}
+						{t('去视觉设定')}
 					</Link>
 				) : null}
 				{isDrawItem && assetId && !isCandidate ? (

@@ -5,16 +5,20 @@ import {
 	CircleCheck,
 	Ellipsis,
 	Expand,
+	History,
+	Lock,
+	LockOpen,
 	Palette,
 	RotateCcw,
+	TriangleAlert,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, buttonClasses, IconButton } from '../../components/Button'
 import { Card, SectionLabel } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
-import { Details } from '../../components/Feedback'
-import { InfoTooltip } from '../../components/InfoTooltip'
+import { ConfirmDialog } from '../../components/Extended'
+import { CompactSelect, Textarea } from '../../components/Form'
 import { Modal } from '../../components/Modal'
 import { EmptyState, Page } from '../../components/Page'
 import { useToast } from '../../components/Toast'
@@ -30,76 +34,51 @@ import local from './Confirm.module.css'
 const t = scoped('confirm')
 
 type Visual = NonNullable<ProductionSnapshot['visual']>
-type Candidate = Visual['mainVisuals'][number]
-type CharacterEntry = Visual['characters'][number]
+type Group = Visual['groups'][number]
+type Version = Group['versions'][number]
+type VersionCandidate = Version['candidates'][number]
 
 interface PreviewTarget {
-	candidate: Candidate
+	cachePath: string
 	label: string
 	subtitle: string
-	source: string
-	selected: boolean
-	/** Costume scope when the previewed candidate belongs to a costume
-	 * group — candidate ids repeat across costumes, so 重出这张 must carry
-	 * the group identity or the backend cannot know which one to redraw. */
-	scope?: { characterId: string; costumeId: string }
-	onPick(): void
 }
 
-function CandidateCard({
-	candidate,
-	index,
-	name,
+/** 一张候选图：点击放大预览；「当前生效」角标跟着组的 current 指针。 */
+function CandidateThumb({
+	cachePath,
 	label,
-	checked,
-	onChange,
+	current,
 	onPreview,
-	source,
-	multiple = false,
-	disabled,
 }: {
-	candidate: Candidate
-	index: number
-	name: string
-	label?: string
-	checked: boolean
-	onChange(): void
+	cachePath: string
+	label: string
+	current: boolean
 	onPreview(): void
-	source: string
-	multiple?: boolean
-	disabled?: boolean
 }) {
-	const caption = label ?? t('方案 {{value}}', { value: index + 1 })
 	return (
-		<div className={local.thumb} data-selected={checked}>
-			{/* label 包住 input 与说明文字，点击文字或图片都切换候选；zoom 与选中角标浮在图片上 */}
-			<label className={local.thumbLabel}>
-				<input
-					type={multiple ? 'checkbox' : 'radio'}
-					name={name}
-					checked={checked}
-					disabled={disabled}
-					onChange={onChange}
-				/>
-				<img src={window.novelive.resourceUrl(candidate.cachePath)} alt="" />
+		<div className={local.thumb} data-selected={current}>
+			<button
+				type="button"
+				className={local.thumbLabel}
+				onClick={onPreview}
+				aria-label={label}
+			>
+				<img src={window.novelive.resourceUrl(cachePath)} alt="" />
 				<span className={local.caption}>
-					{caption}
-					{checked && <Check size={16} aria-hidden="true" />}
+					{label}
+					{current && <Check size={16} aria-hidden="true" />}
 				</span>
-				<span className={local.source} aria-hidden="true">
-					{source}
-				</span>
-			</label>
+			</button>
 			<IconButton
 				icon={Expand}
-				label={t('放大预览 {{label}}', { label: caption })}
+				label={t('放大预览 {{label}}', { label })}
 				size={26}
 				iconSize={13}
 				className={local.zoom}
-				disabled={disabled}
 				onClick={onPreview}
 			/>
-			{checked && (
+			{current && (
 				<span className={local.badge} aria-hidden="true">
 					<Check size={13} strokeWidth={1.8} />
 				</span>
@@ -111,34 +90,34 @@ function CandidateCard({
 export function ConfirmVisualPage() {
 	const { snapshot } = useWorkProduction()
 	const navigate = useNavigate()
-	const visual = snapshot.phase === 'confirm-visual' ? snapshot.visual : null
-	if (visual) return <VisualChoices visual={visual} />
-	// 候选还在生成（或准备失败/停止在候选之前）时，这个确认点迟早会到来：
+	const visual = snapshot.visual
+	if (visual) return <VisualWorkbench visual={visual} />
+	// 候选还在生成（或准备失败/停止在候选之前）时，工作台迟早会有内容：
 	// 渲染准备进度而不是一条死路空态（GATE-1 / CNF-2）。
 	if (snapshot.preparation && snapshot.preparation.status !== 'done')
 		return (
-			<Page title={t('角色设定 / 主视觉')}>
+			<Page title={t('视觉设定')}>
 				<div className={local.flow}>
 					<PreparationPanel />
 					{snapshot.preparation.status === 'running' ? (
 						<EmptyState
 							icon={Palette}
-							text={t('主视觉候选还在生成，完成后这里会列出候选。')}
+							text={t('候选还在生成，完成后这里会列出每张卡。')}
 						/>
 					) : (
 						<EmptyState
 							icon={Palette}
-							text={t('准备完成后，主视觉候选会列在这里。')}
+							text={t('准备完成后，视觉设定的候选会列在这里。')}
 						/>
 					)}
 				</div>
 			</Page>
 		)
 	return (
-		<Page title={t('角色设定 / 主视觉')}>
+		<Page title={t('视觉设定')}>
 			<EmptyState
 				icon={Palette}
-				text={t('目前没有待确认的主视觉。')}
+				text={t('目前没有视觉设定候选。')}
 				actions={
 					<Button
 						variant="primary"
@@ -152,267 +131,127 @@ export function ConfirmVisualPage() {
 	)
 }
 
-/** 展示名解析：名字缺失时用组内序数（角色 N / 造型 N），绝不显示内部 id。 */
-function displayNames(groups: CharacterEntry[][]) {
-	const characters = new Map<string, string>()
-	const costumes = new Map<string, string>()
-	groups.forEach((group, groupIndex) => {
-		const first = group[0]
-		if (!first) return
-		characters.set(
-			first.characterId,
-			first.characterName ?? t('角色 {{value}}', { value: groupIndex + 1 }),
-		)
-		group.forEach((entry, entryIndex) => {
-			costumes.set(
-				keyOf(entry),
-				entry.costumeName ?? t('造型 {{value}}', { value: entryIndex + 1 }),
-			)
-		})
-	})
-	return { characters, costumes }
+/** 组标题：角色组用角色名 · 造型名，画风样张组用固定名；名字缺失退回序数，绝不显示内部 id。 */
+function groupTitle(group: Group, index: number) {
+	if (group.cardId === 'style') return t('画风样张')
+	const character =
+		group.characterName ?? t('角色 {{value}}', { value: index + 1 })
+	const costume = group.costumeName ?? t('造型 {{value}}', { value: index + 1 })
+	return `${character} · ${costume}`
 }
 
-/** 同一角色的多套造型在左侧只占一行；右边每张造型卡单独一个 fieldset */
-function groupByCharacter(entries: CharacterEntry[]) {
-	const order: string[] = []
-	const map = new Map<string, CharacterEntry[]>()
-	for (const entry of entries) {
-		const group = map.get(entry.characterId)
-		if (group) group.push(entry)
-		else {
-			map.set(entry.characterId, [entry])
-			order.push(entry.characterId)
-		}
-	}
-	return order.map((characterId) => map.get(characterId) ?? [])
-}
-
-const keyOf = ({
-	characterId,
-	costumeId,
-}: {
-	characterId: string
-	costumeId: string
-}) => `${characterId}/${costumeId}`
-
-/**
- * 插图筛选失败横幅：后端的 error 是原始英文流水线串（如
- * "screening blocked by content policy"），绝不直出——humanizeError 给出
- * 本地化句子，原文只进折叠的「详细信息」（IPC-29）。
- */
-function ScreeningFailureNotice({
-	rawError,
-	fallback,
-}: {
-	rawError: string | undefined
-	fallback: boolean
-}) {
-	const failure = humanizeError(rawError)
-	const detail = failure.detail ?? rawError
-	// rawError 缺失时（fallback 无详情）不拼接 humanize 的通用句——
-	// 「无法完成操作，请重试。」暗示有可重试之事，而这里只是如实说明
-	// 全部插图已展示、没有失败细节可给。
-	const fallbackSentence = t('未能筛选 EPUB 插图，已显示全部插图，可手动选择。')
+function isCurrent(group: Group, version: number, candidateIndex: number) {
 	return (
-		<ProductionNotice kind={fallback ? 'info' : 'warning'}>
-			<span role="status">
-				{fallback
-					? rawError
-						? `${fallbackSentence} ${formatErrorText(failure)}`
-						: fallbackSentence
-					: formatErrorText(failure)}
-			</span>
-			{detail ? (
-				<Details>
-					<p>{detail}</p>
-				</Details>
-			) : null}
-		</ProductionNotice>
+		group.current?.version === version &&
+		group.current.candidateIndex === candidateIndex
 	)
 }
-function VisualChoices({ visual }: { visual: Visual }) {
-	const { snapshot, run, pending, project, clearActionError } =
+
+function latestVersion(group: Group): Version | undefined {
+	return group.versions[group.versions.length - 1]
+}
+
+function VisualWorkbench({ visual }: { visual: Visual }) {
+	const { snapshot, run, pending, project, actionError, clearActionError } =
 		useWorkProduction()
 	const busy =
-		pending('production.confirmVisual') ||
-		pending('production.regenerateCandidates')
+		pending('production.finalizeCard') ||
+		pending('production.reopenCard') ||
+		pending('production.redrawCandidates') ||
+		pending('production.restoreVersion')
 	const navigate = useNavigate()
 	const toast = useToast()
-	const imported = visual.importedIllustrations
-	const recommended = imported?.recommended ?? []
-	const importedCandidates = imported?.candidates ?? []
-	const defaults = [...new Set([...(imported?.selected ?? []), ...recommended])]
-	const [mainId, setMainId] = useState(() => defaults[0] ?? '')
-	const [characterIds, setCharacterIds] = useState<Record<string, string>>({})
-	const [supplemental, setSupplemental] = useState(() => defaults.slice(1, 3))
-	const [showAll, setShowAll] = useState(false)
-	const [selectedCharacter, setSelectedCharacter] = useState('')
-	const [preview, setPreview] = useState<PreviewTarget | null>(null)
-	const [regenerating, setRegenerating] = useState<string | null>(null)
-	const visibleImported = importedCandidates.filter(
-		({ id }) =>
-			showAll ||
-			imported?.fallback ||
-			recommended.includes(id) ||
-			imported?.selected.includes(id) ||
-			id === mainId ||
-			supplemental.includes(id),
-	)
-	const label = (id: string) => {
-		const index = importedCandidates.findIndex(
-			(candidate) => candidate.id === id,
-		)
-		return index === -1
-			? undefined
-			: recommended.includes(id)
-				? t('推荐 · EPUB 插图 {{value}}', { value: index + 1 })
-				: t('EPUB 插图 {{value}}', { value: index + 1 })
-	}
-	const mainVisuals = [...visual.mainVisuals, ...visibleImported]
-	const supplementalVisuals = [
-		...visual.supplemental,
-		...visibleImported,
-	].filter(({ id }) => id !== mainId)
-	const main = mainVisuals.find(({ id }) => id === mainId)
-	const supplementalIds = supplemental.filter((id) =>
-		supplementalVisuals.some((candidate) => candidate.id === id),
-	)
-	const characters = visual.characters.flatMap(
-		({ characterId, costumeId, candidates }) => {
-			const key = `${characterId}/${costumeId}`
-			const picked = characterIds[key]
-			if (candidates.some(({ id }) => id === picked))
-				return [{ characterId, costumeId, candidateId: picked }]
-			// 只有一张候选时没有可比较的对象，直接视为选定（CNF-3）。
-			if (candidates.length === 1)
-				return [
-					{ characterId, costumeId, candidateId: candidates[0]?.id ?? '' },
-				]
-			return []
-		},
-	)
-	// 有效选择 = 手动选择优先；只有一张候选时该候选即为选择（与 characters 一致）。
-	const effectivePick = (
-		key: string,
-		candidates: readonly { id: string }[],
-	) => {
-		const [characterId, costumeId] = key.split('/')
-		const entry = characters.find(
-			(pick) =>
-				pick.characterId === characterId && pick.costumeId === costumeId,
-		)
-		return (
-			entry?.candidateId ??
-			(candidates.length === 1 ? candidates[0]?.id : undefined)
-		)
-	}
 	const workId = snapshot.workId
-	const groups = groupByCharacter(visual.characters)
-	const names = displayNames(groups)
-	const activeGroup =
-		groups.find((group) => group[0]?.characterId === selectedCharacter) ??
-		groups[0]
-	const activeCharacterId = activeGroup?.[0]?.characterId ?? ''
+	const [preview, setPreview] = useState<PreviewTarget | null>(null)
+	const [redrawTarget, setRedrawTarget] = useState<{
+		group: Group
+		version: Version
+		candidate: VersionCandidate
+	} | null>(null)
+	const [redrawNote, setRedrawNote] = useState('')
+	const [redrawCount, setRedrawCount] = useState('2')
+	const [chapterStarted, setChapterStarted] = useState(false)
+	const [expanded, setExpanded] = useState<Record<string, number>>({})
 
-	const missing = (main ? 0 : 1) + visual.characters.length - characters.length
-	const ready = !busy && missing === 0
-
-	// 来源只写真实渠道：EPUB 导入的插图来自作品包，其余由制作流水线生成。
-	const isImported = (id: string) =>
-		importedCandidates.some((candidate) => candidate.id === id) ||
-		id === 'costume-epub'
-	const sourceOf = (id: string) =>
-		isImported(id) ? t('EPUB 插图') : t('生成候选')
-	const modalSourceOf = (id: string) =>
-		isImported(id) ? t('来源：EPUB 插图') : t('来源：生成候选')
-
-	const pickMain = (id: string) => {
-		setMainId(id)
-		setSupplemental((ids) => ids.filter((item) => item !== id))
-	}
-
-	const openMainPreview = (candidate: Candidate, index: number) =>
-		setPreview({
-			candidate,
-			label: label(candidate.id) ?? t('方案 {{value}}', { value: index + 1 }),
-			subtitle: t('主视觉'),
-			source: modalSourceOf(candidate.id),
-			selected: candidate.id === mainId,
-			onPick: () => pickMain(candidate.id),
-		})
-
-	const openCharacterPreview = (
-		entry: CharacterEntry,
-		candidate: Candidate,
-		index: number,
-	) => {
-		const key = keyOf(entry)
-		setPreview({
-			candidate,
-			label:
-				candidate.id === 'costume-epub'
-					? t('EPUB 参考方案')
-					: t('方案 {{value}}', { value: index + 1 }),
-			subtitle: t('{{character}} · {{costume}}', {
-				character: names.characters.get(entry.characterId) ?? '',
-				costume: names.costumes.get(key) ?? '',
-			}),
-			source: modalSourceOf(candidate.id),
-			selected: characterIds[key] === candidate.id,
-			scope: { characterId: entry.characterId, costumeId: entry.costumeId },
-			onPick: () =>
-				setCharacterIds((choices) => ({ ...choices, [key]: candidate.id })),
-		})
-	}
-
-	const openSupplementalPreview = (
-		candidate: Candidate,
-		index: number,
-		checked: boolean,
-		locked: boolean,
-	) =>
-		setPreview({
-			candidate,
-			label: label(candidate.id) ?? t('方案 {{value}}', { value: index + 1 }),
-			subtitle: t('补充画风参考（最多两张）'),
-			source: modalSourceOf(candidate.id),
-			selected: checked,
-			onPick: () => {
-				if (!checked && locked) return
-				setSupplemental(
-					checked
-						? supplementalIds.filter((id) => id !== candidate.id)
-						: [...supplementalIds, candidate.id],
-				)
-			},
-		})
-
-	const failedMain = visual.failedMainVisuals ?? 0
-	const failedCostumes = visual.characters.filter(
-		(entry) => (entry.failed ?? 0) > 0,
-	)
-
-	async function regenerate(target: {
-		characterId?: string
-		costumeId?: string
-		candidateId?: string
-		mainVisual?: boolean
-	}) {
-		const key =
-			target.candidateId ??
-			(target.characterId && target.costumeId
-				? `${target.characterId}/${target.costumeId}`
-				: 'main')
-		setRegenerating(key)
+	// 操作失败一律 toast（不替换页面），与制作页同一收口；文案经 humanizeError
+	// 本地化——机器码与英文原文不进正文。
+	useEffect(() => {
+		if (!actionError) return
+		const failure = humanizeError(actionError.error)
+		toast(formatErrorText(failure), TriangleAlert)
 		clearActionError()
-		const ok = await run('production.regenerateCandidates', {
-			workId,
-			...target,
-		})
-		setRegenerating(null)
-		if (ok) toast(t('候选已重出'), RotateCcw)
+	}, [actionError, toast, clearActionError])
+
+	const cardOf = (cardId: string) =>
+		visual.cards.find((card) => card.cardId === cardId)
+	const keyOf = (group: Group) => `${group.cardId}/${group.costumeId}`
+
+	async function finalize(cardId: string) {
+		clearActionError()
+		const before = visual.gates.firstChapterReady
+		const result = await run('production.finalizeCard', { workId, cardId })
+		if (!result) return
+		// 「触发开工的那次定稿弹确认」（规格）：这次定稿让放行条件首次成立时
+		// 弹确认让创作者选择去留——确认只是提示不是闸门，制作不等确认。
+		// 开工后工作台不退役（卡行持久，开工后仍可回来调整未定稿的卡），
+		// 所以返回快照里 visual 恒在；`?? true` 只兜底工作台整棵消失的边界。
+		if (!before && (result.visual?.gates.firstChapterReady ?? true)) {
+			setChapterStarted(true)
+		} else {
+			toast(t('已定稿'), CircleCheck)
+		}
 	}
+
+	async function reopen(cardId: string) {
+		clearActionError()
+		if (await run('production.reopenCard', { workId, cardId }))
+			toast(t('已重开为草稿'), LockOpen)
+	}
+
+	async function restore(
+		group: Group,
+		version: number,
+		candidateIndex: number,
+	) {
+		clearActionError()
+		if (
+			await run('production.restoreVersion', {
+				workId,
+				cardId: group.cardId,
+				costumeId: group.costumeId,
+				version,
+				candidateIndex,
+			})
+		)
+			toast(t('已恢复这一版'), History)
+	}
+
+	async function redraw() {
+		if (!redrawTarget || !redrawNote.trim()) return
+		const { group, version, candidate } = redrawTarget
+		clearActionError()
+		const ok = await run('production.redrawCandidates', {
+			workId,
+			cardId: group.cardId,
+			costumeId: group.costumeId,
+			baseVersion: version.version,
+			baseCandidateIndex: candidate.candidateIndex,
+			note: redrawNote.trim(),
+			count: Number(redrawCount),
+		})
+		if (ok) {
+			toast(t('候选已重出'), RotateCcw)
+			setRedrawTarget(null)
+			setRedrawNote('')
+		}
+	}
+
+	const styleCard = cardOf('style')
+	const characterCards = visual.cards.filter(
+		(card) => card.kind === 'character',
+	)
+	const groupsOf = (cardId: string) =>
+		visual.groups.filter((group) => group.cardId === cardId)
 
 	return (
 		<Page
@@ -421,365 +260,145 @@ function VisualChoices({ visual }: { visual: Visual }) {
 					? `${t('{{series}} · {{volume}}', {
 							series: project.seriesTitle,
 							volume: formatVolumeLabel({ index: project.volumeIndex }),
-						})} · ${t('确认点 1 / 2')}`
-					: t('确认点 1 / 2')
+						})} · ${t('视觉设定')}`
+					: t('视觉设定')
 			}
 			title={
-				<span className={local.title}>
-					{snapshot.title
-						? `${snapshot.title} · ${t('角色设定 / 主视觉')}`
-						: t('角色设定 / 主视觉')}
-					<InfoTooltip
-						label={t('确认点说明')}
-						text={t('确认后开始制作第一章；第一章做完会再停一次。')}
-					/>
-				</span>
+				snapshot.title ? `${snapshot.title} · ${t('视觉设定')}` : t('视觉设定')
 			}
 			actions={
-				<div className={local.actions}>
-					{missing > 0 && (
-						<span className={local.missing}>
-							{t('还差 {{value}} 项未选定', { value: missing })}
-						</span>
-					)}
-					<Dropdown
-						label={t('更多')}
-						className={buttonClasses('ghost')}
-						trigger={
-							<>
-								<Ellipsis aria-hidden="true" size={16} />
-								{t('更多')}
-							</>
-						}
-						items={[
-							{
-								label: t('先不确认，回作品页'),
-								icon: ArrowLeft,
-								onSelect: () => navigate(workRoute('work', workId)),
-							},
-						]}
-					/>
-					<Button
-						variant="primary"
-						icon={Check}
-						disabled={!ready}
-						type="submit"
-						form="visual-choices"
-					>
-						{t('确认并制作第一章')}
-					</Button>
-				</div>
+				<Dropdown
+					label={t('更多')}
+					className={buttonClasses('ghost')}
+					trigger={
+						<>
+							<Ellipsis aria-hidden="true" size={16} />
+							{t('更多')}
+						</>
+					}
+					items={[
+						{
+							label: t('回作品页'),
+							icon: ArrowLeft,
+							onSelect: () => navigate(workRoute('work', workId)),
+						},
+					]}
+				/>
 			}
 		>
-			<form
-				id="visual-choices"
-				className={local.flow}
-				onSubmit={async (event) => {
-					event.preventDefault()
-					if (!main || characters.length !== visual.characters.length) return
-					if (
-						await run('production.confirmVisual', {
-							workId,
-							mainVisualId: main.id,
-							characters,
-							supplementalIds,
-						})
-					) {
-						toast(t('角色设定和主视觉已确认，开始制作第一章'), Check)
-						navigate(workRoute('production', workId))
-					}
-				}}
-			>
-				{visual.mattingUnavailable && (
-					<ProductionNotice kind="warning">
+			<div className={local.flow}>
+				{visual.gates.firstChapterReady ? (
+					<ProductionNotice kind="info">
 						<span role="status">
-							{t(
-								'本地去背景不可用；无法生成透明底的角色可以使用占位图继续制作。',
-							)}
+							{t('画风和第一章主要角色全部定稿，第一章已在制作。')}
 						</span>
 					</ProductionNotice>
-				)}
-				{imported?.fallback && (
-					<ScreeningFailureNotice fallback rawError={imported.error} />
-				)}
-				{failedMain > 0 && (
-					<ProductionNotice
-						kind="warning"
-						action={
-							<Button
-								variant="secondary"
-								size="sm"
-								icon={RotateCcw}
-								disabled={busy || regenerating !== null}
-								onClick={() => void regenerate({ mainVisual: true })}
-							>
-								{t('重出主视觉候选')}
-							</Button>
-						}
+				) : null}
+				{styleCard && (
+					<CardSection
+						title={t('画风')}
+						status={styleCard.status}
+						summary={visual.style.reason}
+						busy={busy}
+						onFinalize={() => void finalize('style')}
+						onReopen={() => void reopen('style')}
 					>
-						<span role="status">
-							{t('{{count}} 张主视觉候选生成失败', { count: failedMain })}
-						</span>
-					</ProductionNotice>
-				)}
-				{failedCostumes.length > 0 && (
-					<ProductionNotice kind="warning">
-						<span role="status">
-							{t('{{count}} 套造型的候选生成不完整，可在下方逐套重出。', {
-								count: failedCostumes.length,
-							})}
-						</span>
-					</ProductionNotice>
-				)}
-				{!imported?.fallback && imported?.error && (
-					<ScreeningFailureNotice fallback={false} rawError={imported.error} />
-				)}
-				{!imported?.fallback &&
-					importedCandidates.some(
-						({ id }) =>
-							!recommended.includes(id) && !imported?.selected.includes(id),
-					) && (
-						<Button
-							variant="secondary"
-							size="sm"
-							aria-pressed={showAll}
-							onClick={() => setShowAll(!showAll)}
-						>
-							{showAll ? t('收起未推荐的 EPUB 插图') : t('显示全部 EPUB 插图')}
-						</Button>
-					)}
-				<fieldset className={local.section} disabled={busy}>
-					<legend>
-						<SectionLabel>{t('主视觉')}</SectionLabel>
-					</legend>
-					<Card className={`${local.cardBody} ${local.grid}`}>
-						{mainVisuals.map((candidate, index) => (
-							<CandidateCard
-								key={candidate.id}
-								candidate={candidate}
+						{groupsOf('style').map((group, index) => (
+							<GroupBlock
+								key={keyOf(group)}
+								group={group}
 								index={index}
-								name="main-visual"
-								label={label(candidate.id)}
-								checked={candidate.id === mainId}
-								onChange={() => pickMain(candidate.id)}
-								onPreview={() => openMainPreview(candidate, index)}
-								source={sourceOf(candidate.id)}
+								busy={busy}
+								expanded={expanded}
+								setExpanded={setExpanded}
+								onPreview={setPreview}
+								onRedraw={(version, candidate) => {
+									setRedrawTarget({ group, version, candidate })
+									setRedrawNote('')
+									setRedrawCount('2')
+								}}
+								onRestore={restore}
 							/>
 						))}
-					</Card>
-				</fieldset>
-				{activeGroup && (
-					<section
-						aria-labelledby="major-characters"
-						className={local.characters}
-					>
-						<h2 id="major-characters">
-							<SectionLabel>{t('第一卷主要角色')}</SectionLabel>
-						</h2>
-						<div className={local.characterLayout}>
-							<div className={local.characterList}>
-								{groups.map((group) => {
-									const first = group[0]
-									const characterId = first.characterId
-									const doneCount = group.filter((entry) =>
-										characters.some(
-											(choice) =>
-												choice.characterId === entry.characterId &&
-												choice.costumeId === entry.costumeId,
-										),
-									).length
-									const allDone = doneCount === group.length
-									const summary =
-										group.length === 1
-											? `${names.costumes.get(keyOf(first)) ?? ''} · ${
-													doneCount === 1 ? t('已选定') : t('未选定')
-												}`
-											: t('已选 {{done}} / {{total}} 套造型', {
-													done: doneCount,
-													total: group.length,
-												})
-									return (
-										<button
-											key={characterId}
-											type="button"
-											className={local.characterTab}
-											aria-pressed={characterId === activeCharacterId}
-											onClick={() => setSelectedCharacter(characterId)}
-										>
-											<span>
-												<strong>{names.characters.get(characterId)}</strong>
-												<small>{summary}</small>
-											</span>
-											{allDone && <CircleCheck aria-hidden="true" size={16} />}
-										</button>
-									)
-								})}
+						{visual.mainVisual ? (
+							<div className={local.mainVisualRow}>
+								<SectionLabel>{t('主视觉')}</SectionLabel>
+								<CandidateThumb
+									cachePath={visual.mainVisual.cachePath}
+									label={t('主视觉')}
+									current={false}
+									onPreview={() =>
+										setPreview({
+											cachePath: visual.mainVisual?.cachePath ?? '',
+											label: t('主视觉'),
+											subtitle: t('用于作品主色和书库封面'),
+										})
+									}
+								/>
 							</div>
-							<div className={local.characterDetail}>
-								{activeGroup.map((entry) => {
-									const key = keyOf(entry)
-									const groupName = `${names.characters.get(entry.characterId) ?? ''} · ${names.costumes.get(key) ?? ''}`
-									return (
-										<fieldset
-											key={key}
-											className={`${local.outfit} ${local.portraits}`}
-											aria-label={groupName}
-											disabled={busy}
-										>
-											<legend className={local.outfitHeader}>
-												<SectionLabel>
-													{names.costumes.get(key) ?? ''}
-													{(entry.failed ?? 0) > 0 && (
-														<span className={local.outfitFailed}>
-															{t('{{count}} 张失败', {
-																count: entry.failed ?? 0,
-															})}
-														</span>
-													)}
-												</SectionLabel>
-												<button
-													type="button"
-													className={local.outfitRegen}
-													disabled={busy || regenerating !== null}
-													aria-busy={regenerating === key}
-													onClick={() =>
-														void regenerate({
-															characterId: entry.characterId,
-															costumeId: entry.costumeId,
-														})
-													}
-												>
-													<RotateCcw
-														aria-hidden="true"
-														size={13}
-														strokeWidth={1.8}
-													/>
-													{(entry.failed ?? 0) > 0
-														? t('重出失败的候选')
-														: t('重出这套候选')}
-												</button>
-											</legend>
-											<Card className={`${local.cardBody} ${local.grid}`}>
-												{entry.candidates.map((candidate, index) => (
-													<CandidateCard
-														key={candidate.id}
-														candidate={candidate}
-														index={index}
-														name={key}
-														label={
-															candidate.id === 'costume-epub'
-																? t('EPUB 参考方案')
-																: undefined
-														}
-														checked={
-															effectivePick(key, entry.candidates) ===
-															candidate.id
-														}
-														onChange={() =>
-															setCharacterIds((choices) => ({
-																...choices,
-																[key]: candidate.id,
-															}))
-														}
-														onPreview={() =>
-															openCharacterPreview(entry, candidate, index)
-														}
-														source={sourceOf(candidate.id)}
-													/>
-												))}
-											</Card>
-										</fieldset>
-									)
-								})}
-							</div>
-						</div>
-					</section>
+						) : visual.mainVisualPending ? (
+							<p className={local.pendingNote}>{t('主视觉绘制中…')}</p>
+						) : null}
+					</CardSection>
 				)}
-				{supplementalVisuals.length > 0 && (
-					<fieldset className={local.section} disabled={busy}>
-						<legend>
-							<SectionLabel>{t('补充画风参考（最多两张）')}</SectionLabel>
-						</legend>
-						<Card className={`${local.cardBody} ${local.grid}`}>
-							{supplementalVisuals.map((candidate, index) => {
-								const checked = supplementalIds.includes(candidate.id)
-								const locked = !checked && supplementalIds.length >= 2
-								return (
-									<CandidateCard
-										key={candidate.id}
-										candidate={candidate}
-										index={index}
-										name="supplemental"
-										label={label(candidate.id)}
-										multiple
-										checked={checked}
-										disabled={locked}
-										onChange={() =>
-											setSupplemental(
-												checked
-													? supplementalIds.filter((id) => id !== candidate.id)
-													: [...supplementalIds, candidate.id],
-											)
-										}
-										onPreview={() =>
-											openSupplementalPreview(candidate, index, checked, locked)
-										}
-										source={sourceOf(candidate.id)}
-									/>
-								)
-							})}
-						</Card>
-					</fieldset>
-				)}
-			</form>
+				{characterCards.map((card) => {
+					const groups = groupsOf(card.cardId)
+					const first = groups[0]
+					const name =
+						first?.characterName ??
+						t('角色 {{value}}', {
+							value: characterCards.indexOf(card) + 1,
+						})
+					return (
+						<CardSection
+							key={card.cardId}
+							title={
+								card.firstChapter
+									? t('{{name}}（第一章主要角色）', { name })
+									: name
+							}
+							status={card.status}
+							busy={busy}
+							onFinalize={() => void finalize(card.cardId)}
+							onReopen={() => void reopen(card.cardId)}
+						>
+							{groups.map((group, index) => (
+								<GroupBlock
+									key={keyOf(group)}
+									group={group}
+									index={index}
+									busy={busy}
+									expanded={expanded}
+									setExpanded={setExpanded}
+									onPreview={setPreview}
+									onRedraw={(version, candidate) => {
+										setRedrawTarget({ group, version, candidate })
+										setRedrawNote('')
+										setRedrawCount('2')
+									}}
+									onRestore={restore}
+								/>
+							))}
+						</CardSection>
+					)
+				})}
+			</div>
 			<Modal
 				open={preview !== null}
 				title={preview?.label ?? ''}
 				onClose={() => setPreview(null)}
 				width={640}
 				footer={
-					preview ? (
-						<>
-							<Button variant="ghost" onClick={() => setPreview(null)}>
-								{t('关闭')}
-							</Button>
-							{!isImported(preview.candidate.id) && (
-								<Button
-									variant="secondary"
-									icon={RotateCcw}
-									disabled={busy || regenerating !== null}
-									onClick={() => {
-										const target = preview.candidate
-										const scope = preview.scope
-										setPreview(null)
-										// 造型候选 id 在每套造型之间重复：scope 必须在场，
-										// 否则后端无法知道重出哪一套里的这张。
-										void regenerate({ candidateId: target.id, ...scope })
-									}}
-								>
-									{t('重出这张')}
-								</Button>
-							)}
-							<Button
-								variant="primary"
-								icon={Check}
-								disabled={preview.selected}
-								onClick={() => {
-									preview.onPick()
-									setPreview(null)
-								}}
-							>
-								{preview.selected ? t('当前已选用') : t('选用这一版')}
-							</Button>
-						</>
-					) : null
+					<Button variant="ghost" onClick={() => setPreview(null)}>
+						{t('关闭')}
+					</Button>
 				}
 			>
 				{preview ? (
 					<div className={local.flow}>
 						<div className={local.preview}>
 							<img
-								src={window.novelive.resourceUrl(preview.candidate.cachePath)}
+								src={window.novelive.resourceUrl(preview.cachePath)}
 								alt={preview.label}
 							/>
 						</div>
@@ -789,11 +408,265 @@ function VisualChoices({ visual }: { visual: Visual }) {
 							>
 								{preview.subtitle}
 							</span>
-							<span className={local.previewSource}>{preview.source}</span>
 						</div>
 					</div>
 				) : null}
 			</Modal>
+			<Modal
+				open={redrawTarget !== null}
+				title={t('在这张基础上改')}
+				onClose={() => setRedrawTarget(null)}
+				footer={
+					<>
+						<Button variant="ghost" onClick={() => setRedrawTarget(null)}>
+							{t('关闭')}
+						</Button>
+						<Button
+							variant="primary"
+							icon={RotateCcw}
+							disabled={busy || !redrawNote.trim()}
+							onClick={() => void redraw()}
+						>
+							{t('重画')}
+						</Button>
+					</>
+				}
+			>
+				{redrawTarget ? (
+					<div className={local.flow}>
+						<div className={local.preview}>
+							<img
+								src={window.novelive.resourceUrl(
+									redrawTarget.candidate.cachePath,
+								)}
+								alt={t('基底候选')}
+							/>
+						</div>
+						<Textarea
+							value={redrawNote}
+							onChange={setRedrawNote}
+							placeholder={t('要写哪里不对、改成什么样。')}
+							rows={3}
+							aria-label={t('修改意见')}
+						/>
+						<CompactSelect
+							value={redrawCount}
+							onChange={setRedrawCount}
+							options={['1', '2', '3', '4'].map((value) => ({
+								value,
+								label: t('重画 {{value}} 张', { value }),
+							}))}
+							aria-label={t('重画张数')}
+						/>
+					</div>
+				) : null}
+			</Modal>
+			<ConfirmDialog
+				open={chapterStarted}
+				title={t('第一章开始制作')}
+				message={t(
+					'画风和第一章主要角色全部定稿，第一章已经开始制作。其余角色和造型还可以继续在这里调整。',
+				)}
+				confirmLabel={t('去制作页')}
+				cancelLabel={t('留下')}
+				onConfirm={() => {
+					setChapterStarted(false)
+					navigate(workRoute('production', workId))
+				}}
+				onCancel={() => setChapterStarted(false)}
+			/>
 		</Page>
+	)
+}
+
+/** 一张卡（画风 / 角色）：头部是名称 + 草稿/定稿状态与切换按钮，下面是这套卡的各组候选。 */
+function CardSection({
+	title,
+	status,
+	summary,
+	busy,
+	onFinalize,
+	onReopen,
+	children,
+}: {
+	title: string
+	status: 'draft' | 'final'
+	summary?: string
+	busy: boolean
+	onFinalize(): void
+	onReopen(): void
+	children: React.ReactNode
+}) {
+	return (
+		<section className={local.section} aria-label={title}>
+			<div className={local.cardHead}>
+				<div>
+					<SectionLabel>{title}</SectionLabel>
+					{summary ? <p className={local.cardReason}>{summary}</p> : null}
+				</div>
+				<div className={local.cardStatus}>
+					{status === 'final' ? (
+						<>
+							<span className={local.statusFinal}>
+								<Lock size={13} strokeWidth={1.8} aria-hidden="true" />
+								{t('已定稿')}
+							</span>
+							<Button
+								variant="ghost"
+								size="sm"
+								icon={LockOpen}
+								disabled={busy}
+								onClick={onReopen}
+							>
+								{t('重开')}
+							</Button>
+						</>
+					) : (
+						<>
+							<span className={local.statusDraft}>{t('草稿')}</span>
+							<Button
+								size="sm"
+								icon={CircleCheck}
+								disabled={busy}
+								onClick={onFinalize}
+							>
+								{t('定稿')}
+							</Button>
+						</>
+					)}
+				</div>
+			</div>
+			{children}
+		</section>
+	)
+}
+
+/** 一套造型（或画风样张）的候选版本：默认展开最新版，旧版收进版本历史。 */
+function GroupBlock({
+	group,
+	index,
+	busy,
+	expanded,
+	setExpanded,
+	onPreview,
+	onRedraw,
+	onRestore,
+}: {
+	group: Group
+	index: number
+	busy: boolean
+	expanded: Record<string, number>
+	setExpanded: React.Dispatch<React.SetStateAction<Record<string, number>>>
+	onPreview(target: PreviewTarget): void
+	onRedraw(version: Version, candidate: VersionCandidate): void
+	onRestore(group: Group, version: number, candidateIndex: number): void
+}) {
+	const key = `${group.cardId}/${group.costumeId}`
+	const names = groupTitle(group, index)
+	const latest = latestVersion(group)
+	const shownVersion = expanded[key] ?? latest?.version ?? 0
+	const version =
+		group.versions.find((entry) => entry.version === shownVersion) ?? latest
+	if (!version) return null
+	const older = group.versions.filter(
+		(entry) => entry.version !== version.version,
+	)
+	return (
+		<fieldset className={local.outfit} aria-label={names} disabled={busy}>
+			<legend className={local.outfitHeader}>
+				<SectionLabel>
+					{names}
+					{(group.failed ?? 0) > 0 && (
+						<span className={local.outfitFailed}>
+							{t('{{count}} 张失败', { count: group.failed ?? 0 })}
+						</span>
+					)}
+				</SectionLabel>
+				{group.drawing ? (
+					<span className={local.drawingNote}>{t('正在重画…')}</span>
+				) : null}
+			</legend>
+			{version.note ? (
+				<p className={local.versionNote}>
+					{t('修改意见：{{note}}', { note: version.note })}
+				</p>
+			) : null}
+			<Card className={`${local.cardBody} ${local.grid}`}>
+				{version.candidates.map((candidate) => {
+					const label = t('方案 {{value}}', {
+						value: candidate.candidateIndex,
+					})
+					const current = isCurrent(
+						group,
+						version.version,
+						candidate.candidateIndex,
+					)
+					return (
+						<div key={candidate.candidateIndex} className={local.candidateCell}>
+							<CandidateThumb
+								cachePath={candidate.cachePath}
+								label={label}
+								current={current}
+								onPreview={() =>
+									onPreview({
+										cachePath: candidate.cachePath,
+										label,
+										subtitle: names,
+									})
+								}
+							/>
+							<div className={local.candidateActions}>
+								<button
+									type="button"
+									className={local.outfitRegen}
+									disabled={busy || group.drawing === true}
+									onClick={() => onRedraw(version, candidate)}
+								>
+									<RotateCcw aria-hidden="true" size={13} strokeWidth={1.8} />
+									{t('在这张基础上改')}
+								</button>
+								{!current && (
+									<button
+										type="button"
+										className={local.outfitRegen}
+										disabled={busy}
+										onClick={() =>
+											onRestore(
+												group,
+												version.version,
+												candidate.candidateIndex,
+											)
+										}
+									>
+										<History aria-hidden="true" size={13} strokeWidth={1.8} />
+										{t('用这张')}
+									</button>
+								)}
+							</div>
+						</div>
+					)
+				})}
+			</Card>
+			{older.length > 0 && (
+				<div className={local.versionRow}>
+					<CompactSelect
+						value={String(version.version)}
+						onChange={(next) =>
+							setExpanded((map) => ({ ...map, [key]: Number(next) }))
+						}
+						options={[...group.versions]
+							.sort((a, b) => b.version - a.version)
+							.map((entry) => ({
+								value: String(entry.version),
+								label:
+									entry.version === latest?.version
+										? t('版本 {{value}}（最新）', { value: entry.version })
+										: t('版本 {{value}}', { value: entry.version }),
+							}))}
+						aria-label={t('版本历史')}
+					/>
+				</div>
+			)}
+		</fieldset>
 	)
 }

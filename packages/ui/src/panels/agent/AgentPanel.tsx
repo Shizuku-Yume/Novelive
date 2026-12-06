@@ -278,6 +278,7 @@ function contextLabelOf(
 				})
 			: t('编辑器 · {{chapter}}', { chapter })
 	}
+	if (position.kind === 'visual') return t('视觉设定')
 	if (!position.entryId) return t('设定集')
 	const entry = entryNames[position.entryId]
 	return entry ? t('设定集 · {{entry}}', { entry }) : t('设定集')

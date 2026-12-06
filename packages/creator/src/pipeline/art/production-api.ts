@@ -2,19 +2,13 @@ import type {
 	AssetRegistry,
 	ChapterRef,
 	ImageJobResult,
-	Style,
 } from '@novelive/format/model'
 import { projectFiles } from '@novelive/format/model'
 import type { Project } from '../../project'
 import type { ProductionAttempt } from '../../project/production-checkpoint'
-import {
-	type CandidateJobFilter,
-	type CandidateProgress,
-	candidates,
-} from './candidates'
 import type { CgReferences } from './director'
 import { drawRegistered } from './draw'
-import { adopt, confirmVisual } from './install'
+import { adopt } from './install'
 import {
 	attentionCandidates,
 	pickCandidate,
@@ -24,14 +18,12 @@ import type { ArtBible, ArtJob, ManifestItem } from './plan'
 import { planArt } from './plan'
 import {
 	type ArtContext,
-	type Candidate,
 	createArtContext,
 	type Options,
 	persistRegistry,
 	registry,
 	scoped,
 	stageRegistry,
-	type VisualCandidates,
 	writeRegistry,
 } from './production'
 
@@ -147,42 +139,5 @@ export class ArtProduction {
 	) {
 		if (commit) return adopt(this.ctx, id, source, commit)
 		return adopt(this.ctx, id, source)
-	}
-
-	candidates(
-		bible: ArtBible,
-		firstVolumeChapters: readonly string[],
-		creatorMainVisual?: string,
-		supplemental: Candidate[] = [],
-		illustrations?: ReadonlyMap<string, Candidate>,
-		progress?: CandidateProgress,
-		filter?: CandidateJobFilter,
-	): Promise<VisualCandidates> {
-		return candidates(
-			this.ctx,
-			bible,
-			firstVolumeChapters,
-			creatorMainVisual,
-			supplemental,
-			illustrations,
-			progress,
-			filter,
-		)
-	}
-
-	confirmVisual(
-		style: Style,
-		pool: VisualCandidates,
-		selection: {
-			mainVisualId: string
-			supplementalIds: readonly string[]
-			characters: readonly {
-				characterId: string
-				costumeId: string
-				candidateId: string
-			}[]
-		},
-	) {
-		return confirmVisual(this.ctx, style, pool, selection)
 	}
 }

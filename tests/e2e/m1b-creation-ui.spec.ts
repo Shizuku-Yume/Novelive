@@ -75,23 +75,16 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 			await expect(
 				page.getByRole('navigation', { name: '作品导航' }).getByRole('link'),
 			).toHaveText(['概览', '游玩', '制作', '编辑', '设定集'])
-			await page.getByRole('link', { name: '选择主视觉' }).click()
-			const matting = page
-				.getByRole('status')
-				.filter({ hasText: '本地去背景不可用' })
-			await expect(matting).toBeVisible()
-			const dismissMatting = page.getByRole('button', { name: '关闭提示' })
-			await expect(dismissMatting.locator('svg')).toHaveAttribute(
-				'stroke-width',
-				'1.8',
-			)
-			await page.getByRole('button', { name: '关闭提示' }).click()
-			await expect(matting).toHaveCount(0)
-			const main = page.getByRole('group', { name: '主视觉', exact: true })
-			await expect(main.getByRole('radio')).toHaveCount(3)
+			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
+			// 抠图不可用的横幅随死契约字段 mattingUnavailable 一并删除（fx-ui 修订）——
+			// 抠不出透明底的候选按技术失败计入批次失败数，工作台不再有这条横幅。
+			await page.getByRole('link', { name: '视觉设定' }).click()
+			// 画风卡已定稿（投影），角色卡是草稿；守塔人 · 旧外套组列出三张候选。
+			const group = page.getByRole('group', { name: '守塔人 · 旧外套' })
+			await expect(group.locator('img')).toHaveCount(3)
 			await expect
 				.poll(() =>
-					main
+					group
 						.locator('img')
 						.evaluateAll((images) =>
 							images.every(
@@ -103,42 +96,18 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 						),
 				)
 				.toBe(true)
-			const confirm = page.getByRole('button', { name: '确认并制作第一章' })
-			await expect(confirm).toBeDisabled()
-			await main.getByText('方案 2').click()
-			await expect(confirm).toBeDisabled()
 			await capture(page, 'visual-confirmation')
-			await page
-				.getByRole('group', { name: '守塔人 · 旧外套' })
-				.getByText('方案 3')
-				.click()
-			const references = page.getByRole('group', {
-				name: '补充画风参考（最多两张）',
-			})
-			await references.getByText('方案 1').click()
-			await references.getByText('方案 2').click()
-			await expect(
-				references.getByRole('checkbox', { name: '方案 3' }),
-			).toBeDisabled()
-			await confirm.click()
+			// 定稿角色卡：投影在 firstChapterReady 成立时切到制作中。触发开工的
+			// 这次定稿弹出去留确认（规格：提示不是闸门）——选「去制作页」。
+			await page.getByRole('button', { name: '定稿', exact: true }).click()
+			await page.getByRole('button', { name: '去制作页' }).click()
+			expect(await fixture.calls('production.finalizeCard')).toEqual([
+				{ workId, cardId: 'keeper' },
+			])
 			await expect(
 				page.getByRole('heading', { name: '白塔来信 · 制作', exact: true }),
 			).toBeVisible()
 			await expect(page.getByText('写剧本', { exact: true })).toBeVisible()
-			expect(await fixture.calls('production.confirmVisual')).toEqual([
-				{
-					workId,
-					mainVisualId: 'visual-2',
-					characters: [
-						{
-							characterId: 'keeper',
-							costumeId: 'coat',
-							candidateId: 'portrait-3',
-						},
-					],
-					supplementalIds: ['reference-1', 'reference-2'],
-				},
-			])
 			await fixture.publish('first')
 			await page.getByRole('link', { name: '确认第一章' }).click()
 			await expect(

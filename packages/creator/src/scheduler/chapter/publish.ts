@@ -47,7 +47,11 @@ export function maybePublish(host: SchedulerHost, chapterTaskId: string) {
 			task.work_id,
 			task.ref_id,
 		)?.ord
-	if (first && workRow.status === 'active') {
+	// 确认点 2 是作品设置开关（visual-direction 任务 06，W7）：
+	// `confirmFirstChapter` 关时第一章发布后不停，后续章节照常排队制作，
+	// 永不进入 confirm_first 待确认。读取口缺省按默认开。
+	const confirmFirst = host.confirmFirstChapter?.(task.work_id) ?? true
+	if (first && confirmFirst && workRow.status === 'active') {
 		setWork(host, task.work_id, 'awaiting_confirm', 'confirm_first')
 	} else if (
 		!host.get(

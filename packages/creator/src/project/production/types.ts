@@ -94,8 +94,17 @@ export interface ProductionSession {
 	readonly queue: ChapterScheduler
 	readonly snapshot: () => ProductionSnapshot
 	readonly records: readonly EventEnvelope[]
-	confirm(
-		input: CommandInput<'production.confirmVisual'>,
+	finalizeCard(
+		input: CommandInput<'production.finalizeCard'>,
+	): Promise<ProductionSnapshot>
+	reopenCard(
+		input: CommandInput<'production.reopenCard'>,
+	): Promise<ProductionSnapshot>
+	redrawCandidates(
+		input: CommandInput<'production.redrawCandidates'>,
+	): Promise<ProductionSnapshot>
+	restoreVersion(
+		input: CommandInput<'production.restoreVersion'>,
 	): Promise<ProductionSnapshot>
 	start(): Promise<ProductionSnapshot>
 	continue(): Promise<ProductionSnapshot>
@@ -106,17 +115,15 @@ export interface ProductionSession {
 		abortedRunning: number
 		preparationStopped: boolean
 	}>
+	/** 服务 close 的拆卸钩子（不进命令契约）：中止并等完在飞的工作台
+	 * 出图任务（重画批次/首批补画），让工程数据库关闭前没有写任务
+	 * 还在半空。stop 内部共用同一实现。 */
+	settleWorkbenchJobs(): Promise<void>
 	retry(chapterId: string): Promise<ProductionSnapshot>
 	redo(
 		chapterId: string,
 		commitApproval?: CommitApproval,
 	): Promise<ProductionSnapshot>
-	regenerateCandidates(input: {
-		characterId?: string
-		costumeId?: string
-		candidateId?: string
-		mainVisual?: boolean
-	}): Promise<ProductionSnapshot>
 	pickAssetCandidate(
 		assetId: string,
 		candidateId: string,

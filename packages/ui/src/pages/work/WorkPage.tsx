@@ -66,13 +66,21 @@ function QueueChip({
 
 function PhaseCard({ position }: { position?: number }) {
 	const { snapshot } = useWorkProduction()
-	const { workId, phase, chapters, status } = snapshot
+	const { workId, phase, chapters, status, visual: workbench } = snapshot
 	const published = chapters.filter(
 		(chapter) => chapter.status === 'published',
 	).length
 	const running = status === 'producing'
-	if (phase === 'confirm-visual' || phase === 'confirm-first') {
-		const visual = phase === 'confirm-visual'
+	// 视觉设定工作台（task 06）：confirm_visual 相位已死——章节行只在
+	// firstChapterReady 成立时提交并当场恢复，confirm-visual 相位永不可观测。
+	// 工作台入口改由快照事实驱动：工作台存在且第一章放行门还没开
+	// （画风或第一章主要角色仍是草稿）时，制作被视觉设定挡着，
+	// 概览必须给出进工作台的链接——与相位无关。
+	const visualPending =
+		phase === 'confirm-visual' ||
+		(workbench !== null && !workbench.gates.firstChapterReady)
+	if (visualPending || phase === 'confirm-first') {
+		const visual = visualPending
 		const Icon = visual ? Palette : Play
 		return (
 			<Card className={local.phase}>
@@ -84,11 +92,11 @@ function PhaseCard({ position }: { position?: number }) {
 						className={`label-caps label-caps-zh ${local.phaseLabel}`}
 						data-tone="attention"
 					>
-						{visual ? t('待确认 · 确认点 1 / 2') : t('待确认 · 确认点 2 / 2')}
+						{visual ? t('视觉设定 · 待完成') : t('待确认 · 第一章')}
 					</p>
 					<p className={local.phaseText}>
 						{visual
-							? t('第一卷角色和主视觉已就绪，等待确认。')
+							? t('第一卷角色和画风的候选已就绪，等待定稿。')
 							: t('第一章已发布，可以先试玩，再继续制作。')}
 					</p>
 				</div>
@@ -96,7 +104,7 @@ function PhaseCard({ position }: { position?: number }) {
 					variant="primary"
 					to={workRoute(visual ? 'confirmVisual' : 'confirmFirst', workId)}
 				>
-					{visual ? t('选择主视觉') : t('确认第一章')}
+					{visual ? t('视觉设定') : t('确认第一章')}
 				</ButtonLink>
 			</Card>
 		)

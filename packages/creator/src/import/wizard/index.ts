@@ -11,6 +11,7 @@ import {
 	formatVersion,
 	type ImportReport,
 	projectFiles,
+	type WorkSettings,
 } from '@novelive/format/model'
 import {
 	type ImportErrorCode,
@@ -126,7 +127,8 @@ export async function isImportReviewPending(
 export interface ImportLayout {
 	title: string
 	language: string
-	confirmWithReferences: boolean
+	autoFinalize: boolean
+	confirmFirstChapter: boolean
 	/** `start` is the chapter's first paragraph across the whole book. */
 	chapters: { title: string; start: number }[]
 	/** `start` is the index of the volume's first chapter. */
@@ -185,7 +187,7 @@ function suggestedLayout(
 	structure: TxtStructure,
 	title: string,
 	language: string,
-	confirmWithReferences: boolean,
+	settings: Pick<WorkSettings, 'autoFinalize' | 'confirmFirstChapter'>,
 ): ImportLayout {
 	const chapters = originals(structure)
 	const volumes: ImportLayout['volumes'] = []
@@ -198,7 +200,8 @@ function suggestedLayout(
 	return {
 		title,
 		language,
-		confirmWithReferences,
+		autoFinalize: settings.autoFinalize,
+		confirmFirstChapter: settings.confirmFirstChapter,
 		chapters: chapters.map(({ chapter, start }) => ({
 			title: chapter.title,
 			start,
@@ -322,14 +325,9 @@ export async function readImportWizard(
 	const report = (await project.read(projectFiles.importReport)) as WizardReport
 	const title = report.check?.title ?? ''
 	const language = report.check?.language ?? 'zh-CN'
-	const { confirmWithReferences } = await firstSettings(project)
+	const settings = await firstSettings(project)
 	const ids = await workIds(project)
-	const suggested = suggestedLayout(
-		report.structure,
-		title,
-		language,
-		confirmWithReferences,
-	)
+	const suggested = suggestedLayout(report.structure, title, language, settings)
 	return {
 		status: 'ready',
 		format: report.format ?? 'txt',
@@ -1059,7 +1057,8 @@ async function reviseProject(
 	}
 	const settings = {
 		...(await firstSettings(project)),
-		confirmWithReferences: layout.confirmWithReferences,
+		autoFinalize: layout.autoFinalize,
+		confirmFirstChapter: layout.confirmFirstChapter,
 	}
 	const title = layout.title.trim()
 	const staged = ['volumes', 'source/chapters'].map((path) => [

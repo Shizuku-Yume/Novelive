@@ -45,18 +45,10 @@ vi.mock(
 		return {
 			...actual,
 			chapterWorker: (_project: Project, _volumeId: string, work: Work) => ({
-				art: () => ({
-					candidates: async () => ({
-						mainVisuals: [],
-						characters: [],
-						supplemental: [],
-					}),
-					confirmVisual: async () => ({
-						id: 'style',
-						status: 'confirmed',
-						description: 'Approved',
-					}),
-				}),
+				// 工作台取代确认点 1 后准备阶段不再经 chapterWorker 的 art() 画候选
+				// （造型批次由 session 直接经出图后端绘制）；art 只剩章节出图步骤的
+				// 消费面，本测试只跑到准备阶段的第一个 preview 单元，永远触不到它。
+				art: () => ({}),
 				worker: workers.get(work.workId),
 				setModels: () => {},
 				setWork: () => {},

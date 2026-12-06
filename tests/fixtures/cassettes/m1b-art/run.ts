@@ -20,7 +20,7 @@ const replay = { directory, mode: 'strict' } as const
 		Array(6).fill('drawn'),
 	)
 	console.log(
-		'Stage, confirm and draw: 3 main visuals, 3 costume candidates, 6 drawn assets',
+		`Workbench finalize and draw: ${result.batch.candidates.length} costume candidates, one main visual, 6 drawn assets`,
 	)
 }
 {
@@ -38,9 +38,15 @@ const replay = { directory, mode: 'strict' } as const
 	const { results } = await runFailures(project, replay)
 	assert.deepEqual(
 		results.map(({ status }) => status),
-		['placeholder', 'placeholder', 'placeholder', 'unsupported', 'placeholder'],
+		[
+			'placeholder',
+			'placeholder',
+			'needs_attention',
+			'unsupported',
+			'placeholder',
+		],
 	)
 	console.log(
-		'Failure mapping: 4 placeholders, 1 unsupported (not substituted)',
+		'Failure mapping: 2 placeholders, 1 needs_attention (audited candidates persist), 1 unsupported, 1 moderation placeholder',
 	)
 }

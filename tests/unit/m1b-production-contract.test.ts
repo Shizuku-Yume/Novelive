@@ -77,45 +77,112 @@ test('the first chapter is published while the work awaits confirmation', () => 
 	)
 })
 
-test('visual confirmation requires three main visual candidates and up to two references', () => {
-	const { input, output } = commands['production.confirmVisual']
+test('visual workbench snapshot carries cards, gates and version groups; confirm-point commands are gone', () => {
+	expect(commands).not.toHaveProperty('production.confirmVisual')
+	expect(commands).not.toHaveProperty('production.regenerateCandidates')
+	const { output } = commands['production.get']
+	const visual = {
+		cards: [
+			{
+				cardId: 'style',
+				kind: 'style',
+				status: 'final',
+				firstChapter: false,
+				finalizedAt: 1,
+			},
+			{
+				cardId: 'traveler',
+				kind: 'character',
+				status: 'draft',
+				firstChapter: true,
+			},
+		],
+		gates: { styleFinal: true, firstChapterReady: false },
+		style: {
+			sourceKind: 'illustration',
+			reason: '没有指定画风，用原作彩色插图',
+		},
+		groups: [
+			{
+				cardId: 'traveler',
+				costumeId: 'default',
+				versions: [
+					{
+						version: 1,
+						createdAt: 1,
+						candidates: [
+							{
+								candidateIndex: 1,
+								cachePath: 'visual/v1-1.webp',
+								source: 'batch',
+							},
+						],
+					},
+				],
+				current: { version: 1, candidateIndex: 1 },
+			},
+		],
+		notes: [],
+	}
 	const snapshot = {
 		workId,
-		phase: 'confirm-visual',
-		status: 'confirm',
+		phase: 'producing',
+		status: 'producing',
 		chapters: [waiting],
 		spend: noSpend,
-		visual: {
-			mainVisuals: ['one', 'two', 'three'].map((id) => ({
-				id,
-				cachePath: `visual/${id}.webp`,
-			})),
-			characters: [],
-			supplemental: [],
-		},
+		visual,
 	}
 	expect(compile(output).check(snapshot)).toBe(true)
+	// 卡状态枚举：draft/final 之外不合法。
 	expect(
 		compile(output).check({
 			...snapshot,
 			visual: {
-				...snapshot.visual,
-				mainVisuals: snapshot.visual.mainVisuals.slice(1),
+				...visual,
+				cards: [{ ...visual.cards[0], status: 'confirmed' }],
 			},
 		}),
 	).toBe(false)
-	const selection = {
-		workId,
-		mainVisualId: 'one',
-		characters: [],
-		supplementalIds: ['a', 'b'],
-	}
-	expect(compile(input).check(selection)).toBe(true)
+	// 候选版本至少一张。
 	expect(
-		compile(input).check({ ...selection, supplementalIds: ['a', 'b', 'c'] }),
+		compile(output).check({
+			...snapshot,
+			visual: {
+				...visual,
+				groups: [
+					{
+						...visual.groups[0],
+						versions: [{ version: 1, createdAt: 1, candidates: [] }],
+					},
+				],
+			},
+		}),
 	).toBe(false)
+	// 新命令的输入校验：finalize 幂等定稿、redraw 带修改意见与张数上限。
+	const finalize = compile(commands['production.finalizeCard'].input)
+	expect(finalize.check({ workId, cardId: 'style' })).toBe(true)
+	const redraw = compile(commands['production.redrawCandidates'].input)
 	expect(
-		compile(input).check({ ...selection, supplementalIds: ['a', 'a'] }),
+		redraw.check({
+			workId,
+			cardId: 'traveler',
+			costumeId: 'default',
+			baseVersion: 1,
+			baseCandidateIndex: 1,
+			note: '发色再深一点',
+			count: 4,
+		}),
+	).toBe(true)
+	expect(
+		redraw.check({
+			workId,
+			cardId: 'traveler',
+			costumeId: 'default',
+			baseVersion: 1,
+			baseCandidateIndex: 1,
+			note: '发色再深一点',
+			count: 5,
+		}),
 	).toBe(false)
 })
 

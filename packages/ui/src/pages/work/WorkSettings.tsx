@@ -489,16 +489,28 @@ function SettingsPanels({
 				<span className={`label-caps label-caps-zh ${local.settingsGroup}`}>
 					{t('出图')}
 				</span>
-				<SettingRow label={t('已有参考图时也停在角色设定')}>
+				<SettingRow label={t('自动定稿')}>
 					<Toggle
-						on={draft.confirmWithReferences}
+						on={draft.autoFinalize}
 						onChange={(on) =>
 							edit((settings) => {
-								settings.confirmWithReferences = on
+								settings.autoFinalize = on
 							})
 						}
 						disabled={disabled}
-						aria-label={t('已有参考图时也停在角色设定')}
+						aria-label={t('自动定稿')}
+					/>
+				</SettingRow>
+				<SettingRow label={t('第一章做完后停下')}>
+					<Toggle
+						on={draft.confirmFirstChapter}
+						onChange={(on) =>
+							edit((settings) => {
+								settings.confirmFirstChapter = on
+							})
+						}
+						disabled={disabled}
+						aria-label={t('第一章做完后停下')}
 					/>
 				</SettingRow>
 				<SettingRow label={t('输出分辨率')}>

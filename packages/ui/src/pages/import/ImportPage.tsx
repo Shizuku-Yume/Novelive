@@ -80,7 +80,8 @@ function sameLayout(a: ImportLayout, b: ImportLayout) {
 	return (
 		a.title.trim() === b.title.trim() &&
 		a.language === b.language &&
-		a.confirmWithReferences === b.confirmWithReferences &&
+		a.autoFinalize === b.autoFinalize &&
+		a.confirmFirstChapter === b.confirmFirstChapter &&
 		a.chapters.length === b.chapters.length &&
 		a.chapters.every(
 			(chapter, i) =>
@@ -395,21 +396,21 @@ export function ImportPage() {
 			setSelectedIllustrations(result.selectedIllustrations)
 			setLayout(result.layout)
 		})
-	const finish = (revise: boolean) =>
+	const finish = () =>
 		run(async () => {
 			if (!wizard || !layout) return
-			const confirm = layout.confirmWithReferences
 			const editedIllustrations =
 				selectedIllustrations.length !== wizard.selectedIllustrations.length ||
 				selectedIllustrations.some(
 					(id) => !wizard.selectedIllustrations.includes(id),
 				)
 			// IMP-6：布局与后端建议一致、插图与开关都没动过时不再付一次完整重写。
+			// 第 2 步的开关（自动定稿/第一章做完后停下）与分卷编辑只在 revise 里
+			// 落盘——只要布局与后端最后一次写入的建议不同（哪怕只是翻了一个开关），
+			// 就必须重写一次把设置写进 work.json，否则开关在界面上翻了、作品文件里
+			// 还是旧值。
 			const layoutUnchanged = sameLayout(layout, wizard.layout)
-			const needsRevise =
-				(revise && !layoutUnchanged) ||
-				editedIllustrations ||
-				confirm !== wizard.layout.confirmWithReferences
+			const needsRevise = !layoutUnchanged || editedIllustrations
 			if (needsRevise) {
 				const call = window.novelive.call('import.revise', {
 					projectDir: wizard.projectDir,

@@ -33,18 +33,10 @@ import { createTestCipher } from '../fixtures/test-cipher'
  * 之后对每张入选插图框选裁切，每个可识别角色写进一张全身、一张脸部参考，
  * `description` 标明全身 / 脸部与来源插图；多人图按角色拆开。整页插图不再
  * 作为人物参考。这里用真实的 createProduction + 导入 + EPUB 提取跑通准备
- * 流程，模拟 candidate 批与供应商应答，断言写进 bible 角色文件的参考。
+ * 流程，供应商应答全在合成 fetch 层模拟，断言写进 bible 角色文件的参考。
  */
 
 const workers = new Map<string, ScriptedWorker>()
-const approvedStyle = {
-	id: 'style',
-	status: 'confirmed' as const,
-	description: 'Approved',
-	references: [
-		{ path: 'assets/style/main-visual.webp', description: 'Main visual' },
-	],
-}
 
 // The bible carries ada as a major character first seen in the work's first
 // chapter, so the crop pass closes its character id set around her.
@@ -77,42 +69,11 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 			characters: [adaCharacter],
 		},
 	}),
-	chapterWorker: (project: Project, _volumeId: string, work: Work) => ({
-		art: (signal?: AbortSignal) => ({
-			candidates: async (...args: unknown[]) => {
-				const filter = args[6] as
-					| ((job: { id: string; group: { kind: string } }) => boolean)
-					| undefined
-				const options = args[5] as
-					| {
-							begin?: (total: number) => void
-							jobDone?: (id: string, failed: boolean) => void
-					  }
-					| undefined
-				signal?.throwIfAborted()
-				const ids = ['one', 'two', 'three']
-				const runnable = ids.filter(
-					(id) => !filter || filter({ id, group: { kind: 'main' } }),
-				)
-				options?.begin?.(runnable.length)
-				const written: { id: string; cachePath: string }[] = []
-				for (const id of runnable) {
-					const cachePath = `candidates/style/${id}.webp`
-					await project.writeFile(
-						cachePath,
-						new Uint8Array([1, id.length, id.charCodeAt(0)]),
-					)
-					written.push({ id, cachePath })
-					options?.jobDone?.(id, false)
-				}
-				return {
-					mainVisuals: written,
-					characters: [],
-					supplemental: [],
-				}
-			},
-			confirmVisual: async () => approvedStyle,
-		}),
+	chapterWorker: (_project: Project, _volumeId: string, work: Work) => ({
+		// 工作台取代确认点 1 后，准备阶段不再经 chapterWorker 的 art() 画候选：
+		// 造型批次由 session 直接经出图后端绘制，且画风未定稿时准备阶段不画。
+		// 本测试只跑到准备完成（无人定稿），art 的章节出图消费面永远触不到。
+		art: () => ({}),
 		worker: workers.get(work.workId),
 		setModels: () => {},
 		setWork: () => {},
@@ -289,8 +250,11 @@ test('preparation writes full-body and face crop references into the bible chara
 	await host.remember(workId, imported.projectDir)
 	const session = await host.get(workId)
 	await session.start()
+	// 工作台取代确认点 1 后准备不再停在 confirm-visual：准备完成即终态，
+	// 卡留在草稿等创作者定稿（本测试无人定稿，章节行永不提交，phase 恒为
+	// preview）。裁切与裁切重写在准备内部完成，done 是诚实观测点。
 	await vi.waitFor(
-		() => expect(session.snapshot().phase).toBe('confirm-visual'),
+		() => expect(session.snapshot().preparation?.status).toBe('done'),
 		{ timeout: 15_000 },
 	)
 

@@ -421,6 +421,7 @@ function buildItem(
 	runs: RunRow[],
 	subject: Subject,
 	thumbnail: string | null,
+	now: number,
 ): Item {
 	const ordered = [...runs].sort(
 		(a, b) => a.startedAt - b.startedAt || a.runId.localeCompare(b.runId),
@@ -445,7 +446,7 @@ function buildItem(
 			status === 'running'
 				? null
 				: Math.max(...ordered.map((run) => run.endedAt ?? 0)) || null,
-		activeMs: activeMsOf(ordered, Date.now()),
+		activeMs: activeMsOf(ordered, now),
 		usage: usageSum(ordered),
 		attempts: ordered.length,
 		reused: latest.reusedFromRunId !== null,
@@ -459,7 +460,8 @@ function buildItem(
 function stepOf(
 	id: StepId,
 	items: Item[],
-	totals?: { done: number; total: number },
+	totals: { done: number; total: number } | undefined,
+	now: number,
 ): Step {
 	const status = aggregateStatus(items.map((item) => item.status))
 	const runs = items.flatMap((item) => item.runs)
@@ -473,7 +475,7 @@ function stepOf(
 			status === 'running' || !items.length
 				? null
 				: Math.max(...items.map((item) => item.endedAt ?? 0)) || null,
-		activeMs: activeMsOf(runs, Date.now()),
+		activeMs: activeMsOf(runs, now),
 		done:
 			totals?.done ?? items.filter((item) => item.status !== 'running').length,
 		total: totals?.total ?? items.length,
@@ -488,6 +490,7 @@ function assembleWorkflow(
 	attempt: number,
 	steps: Step[],
 	images: number,
+	now: number,
 ): Workflow {
 	const runs = steps.flatMap((step) => step.items.flatMap((item) => item.runs))
 	const started = aggregateStatus(
@@ -507,7 +510,7 @@ function assembleWorkflow(
 			status === 'running' || !runs.length
 				? null
 				: Math.max(...runs.map((run) => run.endedAt ?? 0)) || null,
-		activeMs: activeMsOf(runs, Date.now()),
+		activeMs: activeMsOf(runs, now),
 		usage: usageSum(runs),
 		images,
 		runCount: runs.length,
@@ -592,6 +595,7 @@ function drawItems(
 	runs: RunRow[],
 	stepId: StepId,
 	subjectFor: (unit: string) => Subject,
+	now: number,
 ): Item[] {
 	const byUnit = new Map<string, RunRow[]>()
 	for (const run of runs) {
@@ -602,7 +606,7 @@ function drawItems(
 		byUnit.set(unit, list)
 	}
 	return [...byUnit.entries()].map(([unit, unitRuns]) =>
-		buildItem(`draw:${unit}`, stepId, unitRuns, subjectFor(unit), null),
+		buildItem(`draw:${unit}`, stepId, unitRuns, subjectFor(unit), null, now),
 	)
 }
 
@@ -639,6 +643,11 @@ function projectRuns(
 	names: NameResolution,
 	assetChapters: ReadonlyMap<string, string>,
 ): Workflow[] {
+	// One consistent instant per projection read: the running runs' open
+	// intervals count to this `now` at item, step and workflow level alike,
+	// so their unioned activeMs agree exactly instead of drifting apart by
+	// the millisecond boundary separate Date.now() reads can straddle.
+	const now = Date.now()
 	const runs = loadRuns(db, workId)
 	const preparationStages = loadPreparationStages(db, workId)
 
@@ -734,6 +743,7 @@ function projectRuns(
 						ordinal: segment !== undefined ? segment + 1 : null,
 					},
 					null,
+					now,
 				),
 			)
 		}
@@ -794,7 +804,7 @@ function projectRuns(
 			}
 			subject.ordinal = group.ordinal
 			items.synthesis.push(
-				buildItem(key, 'synthesis', group.runs, subject, null),
+				buildItem(key, 'synthesis', group.runs, subject, null, now),
 			)
 		}
 		// Screening: one item per source illustration.
@@ -816,29 +826,34 @@ function projectRuns(
 				if (resolved) subject.names = [resolved]
 			}
 			items.screening.push(
-				buildItem(`screening:${path}`, 'screening', group, subject, null),
+				buildItem(`screening:${path}`, 'screening', group, subject, null, now),
 			)
 		}
 		// Candidates: one draw item per candidate unit.
 		items.candidates.push(
-			...drawItems(candidateRuns, 'candidates', (unit) => {
-				const subject = emptySubject()
-				subject.assetId = unit
-				const visual = /^visual-(\d+)$/.exec(unit)
-				if (visual) {
-					subject.ordinal = Number(visual[1])
+			...drawItems(
+				candidateRuns,
+				'candidates',
+				(unit) => {
+					const subject = emptySubject()
+					subject.assetId = unit
+					const visual = /^visual-(\d+)$/.exec(unit)
+					if (visual) {
+						subject.ordinal = Number(visual[1])
+						return subject
+					}
+					subject.names = names.assetNames(unit)
+					const index = /costume-(\d+)$/.exec(unit)
+					if (index) subject.ordinal = Number(index[1])
 					return subject
-				}
-				subject.names = names.assetNames(unit)
-				const index = /costume-(\d+)$/.exec(unit)
-				if (index) subject.ordinal = Number(index[1])
-				return subject
-			}),
+				},
+				now,
+			),
 		)
 		const steps: Step[] = preparationStepOrder.map((id) => {
 			const here = items[id].sort((a, b) => a.startedAt - b.startedAt)
 			const counters = stageCounters(preparationStages, id)
-			const step = stepOf(id, here)
+			const step = stepOf(id, here, undefined, now)
 			if (!counters) return step
 			if (counters.total > 0) {
 				step.done = counters.done
@@ -867,6 +882,7 @@ function projectRuns(
 				1,
 				steps,
 				countTraceImages(db, workId, candidateRuns),
+				now,
 			),
 		)
 	}
@@ -948,6 +964,7 @@ function projectRuns(
 					sceneId: itemRuns[0].sceneId,
 				},
 				null,
+				now,
 			),
 		)
 		const laneItems = (stage: 'review' | 'stage'): Item[] => {
@@ -971,6 +988,7 @@ function projectRuns(
 						sceneId: itemRuns[0].sceneId,
 					},
 					null,
+					now,
 				),
 			)
 		}
@@ -983,15 +1001,22 @@ function projectRuns(
 						? laneItems('review')
 						: id === 'stage'
 							? laneItems('stage')
-							: drawItems(draws, 'draw', (unit) => ({
-									...emptySubject(),
-									chapterId: attempt.chapterId,
-									assetId: unit,
-									names: names.assetNames(unit),
-								}))
+							: drawItems(
+									draws,
+									'draw',
+									(unit) => ({
+										...emptySubject(),
+										chapterId: attempt.chapterId,
+										assetId: unit,
+										names: names.assetNames(unit),
+									}),
+									now,
+								)
 			return stepOf(
 				id,
 				items.sort((a, b) => a.startedAt - b.startedAt),
+				undefined,
+				now,
 			)
 		})
 		workflows.push(
@@ -1002,6 +1027,7 @@ function projectRuns(
 				attempt.attempt,
 				steps,
 				countTraceImages(db, workId, draws),
+				now,
 			),
 		)
 	}
@@ -1024,21 +1050,32 @@ function projectRuns(
 			}
 			if (run.parentRunId !== null)
 				subagentItems.push(
-					buildItem(`subagent:${run.runId}`, 'subagent', [run], subject, null),
+					buildItem(
+						`subagent:${run.runId}`,
+						'subagent',
+						[run],
+						subject,
+						null,
+						now,
+					),
 				)
 			else
 				agentItems.push(
-					buildItem(`agent:${run.runId}`, 'agent', [run], subject, null),
+					buildItem(`agent:${run.runId}`, 'agent', [run], subject, null, now),
 				)
 		}
 		const steps: Step[] = [
 			stepOf(
 				'agent',
 				agentItems.sort((a, b) => a.startedAt - b.startedAt),
+				undefined,
+				now,
 			),
 			stepOf(
 				'subagent',
 				subagentItems.sort((a, b) => a.startedAt - b.startedAt),
+				undefined,
+				now,
 			),
 		].filter((step) => step.items.length > 0)
 		workflows.push(
@@ -1057,6 +1094,7 @@ function projectRuns(
 				1,
 				steps,
 				0,
+				now,
 			),
 		)
 	}
@@ -1103,15 +1141,22 @@ function projectRuns(
 		const splitAt = key.lastIndexOf(separator)
 		const unit = key.slice(0, splitAt)
 		const workflowId = key.slice(splitAt + 1)
-		const items = drawItems(group, 'draw', (drawnUnit) => ({
-			...emptySubject(),
-			assetId: drawnUnit,
-			names: names.assetNames(drawnUnit),
-		}))
+		const items = drawItems(
+			group,
+			'draw',
+			(drawnUnit) => ({
+				...emptySubject(),
+				assetId: drawnUnit,
+				names: names.assetNames(drawnUnit),
+			}),
+			now,
+		)
 		const steps: Step[] = [
 			stepOf(
 				'draw',
 				items.sort((a, b) => a.startedAt - b.startedAt),
+				undefined,
+				now,
 			),
 		]
 		workflows.push(
@@ -1128,6 +1173,7 @@ function projectRuns(
 				1,
 				steps,
 				countTraceImages(db, workId, group),
+				now,
 			),
 		)
 	}
@@ -1141,17 +1187,24 @@ function projectRuns(
 				emptySubject(),
 				1,
 				[
-					stepOf('agent', [
-						buildItem(
-							`other:${run.runId}`,
-							'agent',
-							[run],
-							emptySubject(),
-							null,
-						),
-					]),
+					stepOf(
+						'agent',
+						[
+							buildItem(
+								`other:${run.runId}`,
+								'agent',
+								[run],
+								emptySubject(),
+								null,
+								now,
+							),
+						],
+						undefined,
+						now,
+					),
 				],
 				0,
+				now,
 			),
 		)
 	}

@@ -89,22 +89,44 @@ test('production.unprioritizeChapter rejects unknown chapters with not_found acr
 	}
 })
 
-test('production.regenerateCandidates rejects with invalid_config when no gate is open', async () => {
+test('production.redrawCandidates rejects with a typed guard when the workbench has no matching candidates', async () => {
 	const runtime = await wireRuntime()
 	try {
-		// No candidate pool exists before preparation finishes — the wire
-		// caller must see the invalid_config guard, not an internal error.
+		// redrawCandidates is the workbench successor of regenerateCandidates
+		// (task 06). Before any preparation the style card is not final, so
+		// prepareRedraw's first guard rejects deterministically with
+		// visual_style_not_final (the card-existence invalid_config check comes
+		// after the style gate) — the wire caller must see that typed code,
+		// never an internal error. The input schema itself is also validated:
+		// a missing note fails schema rejection before reaching the session.
+		const input = {
+			workId: ref.workId,
+			cardId: 'emilia',
+			costumeId: 'default',
+			baseVersion: 1,
+			baseCandidateIndex: 1,
+			note: '换一种发型',
+			count: 2,
+		}
 		await expect(
 			runtime.registry.run(
-				'production.regenerateCandidates',
-				{ workId: ref.workId, candidateId: 'costume-1' },
+				'production.redrawCandidates',
+				input,
 				new AbortController().signal,
 			),
-		).rejects.toMatchObject({ code: 'invalid_config' })
+		).rejects.toMatchObject({ code: 'visual_style_not_final' })
+	} finally {
+		await runtime.shutdown()
+	}
+})
+
+test('production.finalizeCard rejects unknown cards with a typed guard across the wire', async () => {
+	const runtime = await wireRuntime()
+	try {
 		await expect(
 			runtime.registry.run(
-				'production.regenerateCandidates',
-				{ workId: ref.workId, mainVisual: true },
+				'production.finalizeCard',
+				{ workId: ref.workId, cardId: 'no-such-card' },
 				new AbortController().signal,
 			),
 		).rejects.toMatchObject({ code: 'invalid_config' })
@@ -127,13 +149,21 @@ test('production commands reject unknown works with not_found across the wire', 
 					new AbortController().signal,
 				),
 			).rejects.toMatchObject({ code: 'not_found' })
-		// regenerateCandidates guards on the pool before resolving the work
-		// binding: with no gate open the caller sees invalid_config either
-		// way — never an internal error.
+		// redrawCandidates is validated before the work binding resolves in
+		// either direction; an unknown work must surface a typed rejection —
+		// never an internal error.
 		await expect(
 			runtime.registry.run(
-				'production.regenerateCandidates',
-				{ workId: '00000000-0000-4000-8000-000000000000', candidateId: 'c' },
+				'production.redrawCandidates',
+				{
+					workId: '00000000-0000-4000-8000-000000000000',
+					cardId: 'c',
+					costumeId: 'default',
+					baseVersion: 1,
+					baseCandidateIndex: 1,
+					note: '重画',
+					count: 1,
+				},
 				new AbortController().signal,
 			),
 		).rejects.toMatchObject({ code: expect.stringMatching(/./) })

@@ -9,16 +9,49 @@ import type { ElectronApplication } from '@playwright/test'
 
 export const workId = '1827a019-0693-4cf5-8cd3-5dd70b9f8127'
 export const candidateColors = ['#849589', '#aaaa89', '#7d8998']
-const candidates = (prefix: string) =>
+// 视觉设定工作台（task 06）：confirm-visual 页渲染画风卡/角色卡与按版本
+// 组织的候选组，不再是三选一主视觉 radio。快照形状见 contract
+// production.ts 的 visualWorkbench。
+const portraitCandidates = () =>
 	candidateColors.map((_color, index) => ({
-		id: `${prefix}-${index + 1}`,
-		cachePath: `creation-ui/${prefix}-${index + 1}.png`,
+		candidateIndex: index + 1,
+		cachePath: `creation-ui/portrait-${index + 1}.png`,
+		source: 'batch' as const,
 	}))
 
 const chapters = [
 	{ chapterId: 'one', status: 'waiting', priority: true },
 	{ chapterId: 'two', status: 'waiting', priority: false },
 ] as const
+
+const workbench: NonNullable<ProductionSnapshot['visual']> = {
+	cards: [
+		{ cardId: 'style', kind: 'style', status: 'final', firstChapter: false },
+		{
+			cardId: 'keeper',
+			kind: 'character',
+			status: 'draft',
+			firstChapter: true,
+		},
+	],
+	gates: { styleFinal: true, firstChapterReady: false },
+	style: {
+		sourceKind: 'illustration',
+		reason: '原作插图带有完整画风，直接沿用为画风参考。',
+	},
+	groups: [
+		{
+			cardId: 'keeper',
+			costumeId: 'coat',
+			characterName: '守塔人',
+			costumeName: '旧外套',
+			versions: [
+				{ version: 1, createdAt: 1, candidates: portraitCandidates() },
+			],
+		},
+	],
+	notes: [],
+}
 
 const beforeVisual: ProductionSnapshot = {
 	workId,
@@ -32,20 +65,7 @@ const beforeVisual: ProductionSnapshot = {
 	// 作品导航的游玩入口自始至终可用，这正是 spec pinned 的基线契约。
 	chapters: [{ ...chapters[0], status: 'published' }, chapters[1]],
 	spend: { inputTokens: 0, outputTokens: 0, images: 0, referenceCostUsd: null },
-	visual: {
-		mattingUnavailable: true,
-		mainVisuals: candidates('visual'),
-		characters: [
-			{
-				characterId: 'keeper',
-				costumeId: 'coat',
-				characterName: '守塔人',
-				costumeName: '旧外套',
-				candidates: candidates('portrait'),
-			},
-		],
-		supplemental: candidates('reference'),
-	},
+	visual: workbench,
 }
 const producing: ProductionSnapshot = {
 	...beforeVisual,
@@ -55,7 +75,16 @@ const producing: ProductionSnapshot = {
 		{ ...chapters[0], status: 'producing', step: 'write' },
 		chapters[1],
 	],
-	visual: null,
+	// 开工后 visual 不退役：后端 workbenchVisual 的卡/版本行持久存在，
+	// 快照在第一章开工后照样带工作台（集成测试 m4-series-production 锁定），
+	// 创作者在开工后仍可回工作台调整未定稿的卡——放行门同步翻新。
+	visual: {
+		...workbench,
+		cards: workbench.cards.map((card) =>
+			card.cardId === 'keeper' ? { ...card, status: 'final' as const } : card,
+		),
+		gates: { styleFinal: true, firstChapterReady: true },
+	},
 }
 const first: ProductionSnapshot = {
 	...producing,
@@ -361,8 +390,27 @@ export async function installProjection(app: ElectronApplication) {
 					case 'production.get':
 						respond(snapshot)
 						break
-					case 'production.confirmVisual':
-						snapshot = fixture.producing
+					// 视觉设定工作台命令（task 06）：第一章主要角色卡定稿使
+					// firstChapterReady 成立，第一章自动开工——快照切到 producing，
+					// 与后端 afterCardFinalized 的放行同一条路径。画风卡定稿（或
+					// 重开/重画/恢复）不改变投影的相位，回应当前快照。
+					case 'production.finalizeCard': {
+						const input =
+							data.payload as CommandInput<'production.finalizeCard'>
+						const styleFinal = snapshot.visual?.cards.some(
+							(card) => card.cardId === 'style' && card.status === 'final',
+						)
+						const characterCard = snapshot.visual?.cards.find(
+							(card) =>
+								card.cardId === input.cardId && card.kind === 'character',
+						)
+						if (characterCard && styleFinal) snapshot = fixture.producing
+						respond(snapshot)
+						break
+					}
+					case 'production.reopenCard':
+					case 'production.redrawCandidates':
+					case 'production.restoreVersion':
 						respond(snapshot)
 						break
 					case 'production.continue':

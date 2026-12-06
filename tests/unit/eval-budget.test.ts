@@ -23,7 +23,12 @@ import {
 } from '../../tools/eval/lib/driver-budget'
 import { EVAL_SLOT_MODELS } from '../../tools/eval/lib/models'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
-import { kernelFinishTools, kernelSse } from '../fixtures/kernel-sse'
+import {
+	kernelFinishTools,
+	kernelRequest,
+	kernelSse,
+	kernelSseTurn,
+} from '../fixtures/kernel-sse'
 import { tempdir } from '../fixtures/tempdir'
 
 let root: string
@@ -240,6 +245,36 @@ async function createFakeTransport(): Promise<{
 				injuries: [],
 				openThreads: [],
 			}
+		} else if (tools.includes('submit_staging')) {
+			// 导演暂存（视觉工作台流程的章节出图前置）：首轮回答侦查工具
+			// 调用（注册表/资产搜索都为空——这部单章 fixture 没有已登记
+			// 资产），收尾轮提交 staging——内联声明 bg 资产，章节出图
+			// 由此落到 imageCap 拒绝前的最后一次 paint。
+			const kernel = kernelRequest(body)
+			if (kernel.toolResults === 0) {
+				if (url.pathname.endsWith('/messages'))
+					return anthropicToolSse('list_registry', {})
+				if (url.pathname.endsWith('/responses'))
+					return responsesToolSse('list_registry', {})
+				return kernelSseTurn('Checking the registry before staging.', [
+					{ name: 'list_registry', args: {} },
+				])
+			}
+			toolName = 'submit_staging'
+			toolArgs = {
+				directives: [
+					{ afterLineId: '', op: 'bg', args: { asset: 'riverbank/day' } },
+				],
+				newAssets: [
+					{
+						id: 'riverbank/day',
+						kind: 'location',
+						description: '暮色中的河岸',
+						reason: '首次出现',
+					},
+				],
+				merges: {},
+			}
 		} else if (tools.includes('submit_image_slots')) {
 			toolName = 'submit_image_slots'
 			toolArgs = {
@@ -356,6 +391,11 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 		cipher: createAesGcmCipher(randomBytes(32)),
 		keychainAvailable: false,
 		runBudget,
+		// Truncate the review lane exactly like the eval-driver budget test
+		// below: the fake transport answers every finish tool in one round,
+		// which the multi-round review agent cannot verify — review is
+		// orthogonal to the image-cap enforcement this test pins.
+		stages: ['preview', 'synthesis', 'writing', 'art'],
 	})
 	try {
 		await runtime.config.update(configuration)
@@ -382,11 +422,30 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 		)) as CommandOutput<'production.get'>
 		expect(beforeStart.preparation?.status ?? 'idle').not.toBe('running')
 		expect(log.imageRequests).toBe(0)
+		// The workbench flow (visual-direction task 06) parks preparation with
+		// draft cards unless the work settings auto-finalize — commit the
+		// layout with autoFinalize: true exactly like the eval driver does,
+		// so preparation finalizes the style card and draws the main visual:
+		// the first (admitted) image request of this run.
+		const revised = (await runtime.registry.run(
+			'import.revise',
+			{
+				projectDir: imported.projectDir,
+				layout: { ...imported.layout, autoFinalize: true },
+			},
+			controller.signal,
+		)) as { status: string }
+		if (revised.status === 'error')
+			throw new Error(`Unexpected revise status: ${revised.status}`)
 		await runtime.registry.run(
 			'production.start',
 			{ workId: imported.workId },
 			controller.signal,
 		)
+		// imageCap: 1 admits the main visual (the first image request ever
+		// made); the chapter stage planner then reads a fully exhausted
+		// per-chapter budget, cannot trim the chapter's images into it and
+		// fails budget_paused before any second image request is made.
 		await expect
 			.poll(
 				async () =>
@@ -396,14 +455,13 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 							{ workId: imported.workId },
 							controller.signal,
 						)) as CommandOutput<'production.get'>
-					).preparation,
+					).chapters.find((chapter) => chapter.issue),
 				{ timeout: 10_000 },
 			)
 			.toMatchObject({
-				status: 'failed',
-				error: {
-					code: 'invalid_config',
-					message: expect.stringContaining('超出工程预算'),
+				issue: {
+					kind: 'budget_paused',
+					detail: expect.stringContaining('budget is 0'),
 				},
 			})
 		expect(log.imageRequests).toBe(1)
@@ -503,7 +561,7 @@ test('runSample --stages preview,synthesis,writing runs writing without triggeri
 	}
 })
 
-test('runSample --stages preview,synthesis,art enforces --image-cap via SpendBudgetError', async () => {
+test('runSample enforces --image-cap via SpendBudgetError once chapter production starts', async () => {
 	const { fetch, log } = await createFakeTransport()
 	vi.stubGlobal('fetch', fetch)
 
@@ -529,7 +587,11 @@ test('runSample --stages preview,synthesis,art enforces --image-cap via SpendBud
 	// The eval budget declares imageOutputsPerRequest: 3 for the image slot
 	// model, so one request reserves 3 images and settles the actual returned
 	// count (1); imageCap: 3 admits the 1st request and refuses the 2nd
-	// before transport.
+	// before transport. In the workbench flow (visual-direction task 06) the
+	// first image is the main visual drawn when preparation auto-finalizes
+	// the style card; the second is the chapter draw, whose refusal surfaces
+	// as the chapter's budget_paused issue — writing must run for real so
+	// the chapter reaches the draw step with a draft in place.
 	const result = await runSample(
 		{
 			id: 'sample-art',
@@ -541,22 +603,25 @@ test('runSample --stages preview,synthesis,art enforces --image-cap via SpendBud
 		},
 		{
 			chapters: 1,
-			stages: ['preview', 'synthesis', 'art'],
+			stages: ['preview', 'synthesis', 'writing', 'art'],
 			budget: { tokenCap: 1_000_000, imageCap: 3 },
 			relay: { baseUrl: 'https://relay.invalid', apiKey: 'test-key' },
 			tempRoot: root,
 		},
 	)
 	try {
+		// The cap is enforced even though no stage fails: the main visual
+		// settles 1 image against imageCap: 3, the chapter planner reads a
+		// per-chapter budget of 0 and the director's trim folds the chapter's
+		// single image into the already-drawn costume base rather than burn a
+		// second provider image. Enforcement proof: imageRequests stays 1 —
+		// the chapter never reaches the transport.
 		expect(result.collect.stageOutcomes).toEqual([
 			{ stage: 'import', status: 'ok', error: null },
 			{ stage: 'preview', status: 'ok', error: null },
 			{ stage: 'synthesis', status: 'ok', error: null },
-			{
-				stage: 'art',
-				status: 'failed',
-				error: expect.stringContaining('超出工程预算'),
-			},
+			{ stage: 'writing', status: 'ok', error: null },
+			{ stage: 'art', status: 'ok', error: null },
 		])
 		expect(log.imageRequests).toBe(1)
 	} finally {

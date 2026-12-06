@@ -90,6 +90,177 @@
 	padding: var(--space-5);
 }
 
+.section {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.section > legend {
+	float: left;
+	width: 100%;
+	padding: 0;
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-4);
+}
+
+.thumb {
+	position: relative;
+	display: block;
+}
+
+.thumbLabel {
+	position: relative;
+	display: grid;
+	gap: var(--space-2);
+	cursor: pointer;
+}
+
+.zoom {
+	position: absolute;
+	z-index: 2;
+	top: var(--space-2);
+	left: var(--space-2);
+	width: 26px;
+	height: 26px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-full);
+	background: var(--veil-90);
+	box-shadow: var(--shadow-chip);
+	opacity: 0;
+	transition:
+		opacity var(--dur-fast) var(--ease-out),
+		transform var(--dur-fast) var(--ease-out);
+}
+
+.zoom:hover:not(:disabled) {
+	background: var(--veil-90);
+}
+
+.thumb:hover .zoom,
+.thumb:focus-within .zoom {
+	opacity: 1;
+}
+
+.badge {
+	position: absolute;
+	z-index: 2;
+	top: 6px;
+	right: 6px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+/* 说明文字下方安静的来源行 */
+.source {
+	display: block;
+	margin-top: var(--space-px-2);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 400;
+}
+
+.preview {
+	border-radius: var(--radius-lg);
+	overflow: hidden;
+}
+
+.preview img {
+	display: block;
+	width: 100%;
+	height: 320px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-lg);
+	background: var(--color-surface-container-high);
+	object-fit: contain;
+	box-shadow: var(--shadow-glass);
+}
+
+.previewMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.previewSubtitle {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.previewSource {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.thumbLabel img {
+	grid-area: 1 / 1;
+	display: block;
+	width: 100%;
+	height: 180px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	object-fit: cover;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.portraits .thumbLabel img {
+	height: 220px;
+	object-fit: contain;
+}
+
+.thumbLabel:hover img {
+	box-shadow: var(--shadow-glass);
+}
+
+/* 键盘焦点：候选缩略图本身即是按钮（label 里不再铺视觉隐藏的 radio），
+   焦点环画在卡片图片上——按钮外框同时覆盖 caption 文字，环贴图才不糊。 */
+.thumbLabel:focus-visible {
+	outline: none;
+}
+
+.thumbLabel:focus-visible img {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+	box-shadow: var(--shadow-focus);
+}
+
+.thumbLabel > .caption {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.missing {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.characters {
+	display: grid;
+	gap: var(--space-3);
+}
+
 .scenes {
 	display: grid;
 	gap: var(--space-3);

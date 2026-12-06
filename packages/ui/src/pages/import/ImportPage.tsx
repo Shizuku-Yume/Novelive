@@ -2,13 +2,12 @@ import {
 	type CommandInput,
 	type CommandOutput,
 	commandError,
+	type VisualIdea,
 } from '@novelive/creator/contract'
 import {
 	ArrowRight,
 	FileText,
 	FolderOpen,
-	Image,
-	ImagePlus,
 	TriangleAlert,
 	Upload,
 	X,
@@ -39,6 +38,7 @@ import { Review } from './Review'
 import {
 	DropZone,
 	encodingNames,
+	extensionOf,
 	extIcon,
 	FileRow,
 	fileName,
@@ -59,10 +59,6 @@ type JoinPreview = Extract<
 >
 
 const sourceExtensions = ['txt', 'epub', 'md', 'markdown', 'docx', 'pdf']
-const imageExtensions = ['png', 'jpg', 'jpeg', 'webp']
-
-const extensionOf = (path: string) =>
-	fileName(path).split('.').pop()?.toLowerCase() ?? ''
 
 /** IMP-3：导入四个阶段在界面上的文案键；进度条的份额按真实阶段顺序推进。 */
 const importStages = ['read', 'parse', 'build', 'copy'] as const
@@ -112,7 +108,7 @@ export function ImportPage() {
 		setTitleState(value)
 	}
 	const [folder, setFolder] = useState<string>()
-	const [references, setReferences] = useState<string[]>([])
+	const [visualIdea, setVisualIdea] = useState<VisualIdea>({ references: [] })
 	const [selectedIllustrations, setSelectedIllustrations] = useState<string[]>(
 		[],
 	)
@@ -163,6 +159,7 @@ export function ImportPage() {
 					}
 					setWizard(result)
 					setSelectedIllustrations(result.selectedIllustrations)
+					setVisualIdea(result.visualIdea)
 					setLayout(result.layout)
 					setResuming(undefined)
 				},
@@ -275,26 +272,6 @@ export function ImportPage() {
 		setJoinPreview(undefined)
 		setJoinConfirmed(false)
 	}
-	const pickReferences = () =>
-		run(async () => {
-			const paths = await window.novelive.pickFiles('image')
-			setReferences((current) =>
-				[...new Set([...current, ...paths])].slice(0, 3),
-			)
-		})
-	const dropReferences = (paths: string[]) => {
-		const images = paths.filter((item) =>
-			imageExtensions.includes(extensionOf(item)),
-		)
-		if (!images.length) {
-			setError({ message: t('参考图只支持 PNG、JPG、WebP。') })
-			return
-		}
-		setError(undefined)
-		setReferences((current) =>
-			[...new Set([...current, ...images])].slice(0, 3),
-		)
-	}
 	const pickLocation = () =>
 		run(async () => {
 			const path = await window.novelive.pickFolder()
@@ -363,7 +340,6 @@ export function ImportPage() {
 				folder: joining ? (joinTarget?.projectDir ?? '') : location,
 				title: joining ? (joinTarget?.title ?? '') : title.trim(),
 				encoding,
-				references: joining ? [] : references,
 				join:
 					joining && joinTarget
 						? {
@@ -409,6 +385,7 @@ export function ImportPage() {
 			}
 			setWizard(result)
 			setSelectedIllustrations(result.selectedIllustrations)
+			setVisualIdea(result.visualIdea)
 			setLayout(result.layout)
 		})
 	const finish = () =>
@@ -423,14 +400,26 @@ export function ImportPage() {
 			// 第 2 步的开关（自动定稿/第一章做完后停下）与分卷编辑只在 revise 里
 			// 落盘——只要布局与后端最后一次写入的建议不同（哪怕只是翻了一个开关），
 			// 就必须重写一次把设置写进 work.json，否则开关在界面上翻了、作品文件里
-			// 还是旧值。
+			// 还是旧值。视觉想法同理：只改了画风/补充要求/参考图也触发一次 revise。
+			// 补充要求按落盘形状比较——后端只持久化非空白(trim 后)的文本，用户
+			// 敲入又清空、或只敲了空白都不该白白付一次整卷重写。
 			const layoutUnchanged = sameLayout(layout, wizard.layout)
-			const needsRevise = !layoutUnchanged || editedIllustrations
+			const visualIdeaChanged =
+				visualIdea.styleId !== wizard.visualIdea.styleId ||
+				(visualIdea.extraStyleText?.trim() || undefined) !==
+					wizard.visualIdea.extraStyleText ||
+				visualIdea.references.length !== wizard.visualIdea.references.length ||
+				visualIdea.references.some(
+					(path) => !wizard.visualIdea.references.includes(path),
+				)
+			const needsRevise =
+				!layoutUnchanged || editedIllustrations || visualIdeaChanged
 			if (needsRevise) {
 				const call = window.novelive.call('import.revise', {
 					projectDir: wizard.projectDir,
 					layout: { ...layout, title: layout.title.trim() },
 					selectedIllustrations,
+					visualIdea,
 				})
 				activeCall.current = call
 				const revised = await call.promise
@@ -558,6 +547,8 @@ export function ImportPage() {
 				wizard={wizard}
 				selectedIllustrations={selectedIllustrations}
 				onSelectIllustrations={setSelectedIllustrations}
+				visualIdea={visualIdea}
+				onChangeVisualIdea={setVisualIdea}
 				layout={layout}
 				busy={busy}
 				error={error}
@@ -611,7 +602,7 @@ export function ImportPage() {
 				<ModelPreflightNotice />
 				{error && <ErrorNotice error={error} />}
 				<Card className={styles.cardBody}>
-					<div className={styles.drops}>
+					<div className={`${styles.drops} ${styles.dropsSingle}`}>
 						<DropZone
 							icon={Upload}
 							title={t('选择原文文件')}
@@ -623,46 +614,15 @@ export function ImportPage() {
 							onPick={() => void pickSource()}
 							onDropFiles={dropSource}
 						/>
-						<DropZone
-							icon={ImagePlus}
-							title={t('参考图（可选）')}
-							caption={
-								joining
-									? t('参考图沿用已有工程')
-									: t('最多 3 张，已选 {{length}} 张', {
-											length: references.length,
-										})
-							}
-							aria-label={t('添加图片')}
-							disabled={busy || joining || references.length >= 3}
-							onPick={() => void pickReferences()}
-							onDropFiles={dropReferences}
-						/>
 					</div>
-					{(source || (!joining && references.length > 0)) && (
+					{source && (
 						<div className={styles.files}>
-							{source && (
-								<FileRow
-									path={source}
-									icon={extIcon[extensionOf(source)] ?? FileText}
-									tag={t('原文')}
-									onRemove={removeSource}
-								/>
-							)}
-							{!joining &&
-								references.map((path) => (
-									<FileRow
-										key={path}
-										path={path}
-										icon={Image}
-										tag={t('参考图')}
-										onRemove={() =>
-											setReferences((current) =>
-												current.filter((item) => item !== path),
-											)
-										}
-									/>
-								))}
+							<FileRow
+								path={source}
+								icon={extIcon[extensionOf(source)] ?? FileText}
+								tag={t('原文')}
+								onRemove={removeSource}
+							/>
 						</div>
 					)}
 					<div className={styles.grid}>

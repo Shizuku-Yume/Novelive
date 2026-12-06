@@ -151,10 +151,10 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 				page.locator('[aria-current="step"]', { hasText: '核对信息' }),
 			).toBeVisible()
 			await page.getByRole('button', { name: '跳过核对' }).click()
-			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
-			// 本测试的覆盖对象是交付链路（导出/分享/更新/再导出），视觉定稿
-			// 只是开工的前置——向导里打开「自动定稿」，准备阶段候选画完即
-			// 自动定稿画风与角色卡并直接开工；盒带（m1b-gate 家族）正按
+			// 视觉设定工作台（task 06/08）：确认点 1 的三选一 radio 已被卡片
+			// 定稿取代。本测试的覆盖对象是交付链路（导出/分享/更新/再导出），
+			// 视觉定稿只是开工的前置——向导里打开「自动定稿」，准备阶段候选
+			// 画完即自动定稿画风与角色卡并直接开工；盒带（m1b-gate 家族）正按
 			// autoFinalize 录制，请求键逐字节对齐。手动定稿路径的覆盖在
 			// visual-workbench.spec 里。
 			await page.getByRole('switch', { name: '自动定稿' }).click()
@@ -167,13 +167,53 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 			})
 			await page.evaluate(() => {
 				const match = location.hash.match(/\/work\/([^/?]+)/)
+				if (match) location.hash = `/work/${match[1]}/visual`
+			})
+			// 工作台任何时候都可达：准备还在跑时它渲染准备进度而不是空态。
+			// 自动定稿开时准备完成即开工：画风卡与 Ada 的角色卡都已定稿，
+			// 候选版本按组列出版本历史。中区一次只渲染选中的一张卡——默认
+			// 是画风卡；Ada 的造型组在她的角色卡里，先经左栏第一张角色卡
+			// 切过去（角色卡 id 由设定集生成，枚举 testid 前缀拿到，与
+			// visual-workbench.spec 同一手法）。
+			await expect(page.getByTestId('visual-page')).toBeVisible({
+				timeout: 60_000,
+			})
+			const characterItem = page
+				.locator('[data-testid^="visual-rail-item-"]:not([data-testid="visual-rail-item-style"])')
+				.first()
+			await expect(characterItem).toBeVisible({ timeout: 120_000 })
+			await characterItem.click()
+			await expect(characterItem).toHaveAttribute('aria-current', 'true')
+			const costume = page.getByTestId('costume-block-uniform')
+			await expect(costume.locator('img').first()).toBeVisible({
+				timeout: 60_000,
+			})
+			await expect
+				.poll(() =>
+					page
+						.locator('fieldset img')
+						.evaluateAll((images) =>
+							images.every(
+								(image) =>
+									image instanceof HTMLImageElement &&
+									image.complete &&
+									image.naturalWidth > 0,
+							),
+						),
+				)
+				.toBe(true)
+			await expect(page.getByText('已定稿').first()).toBeVisible()
+
+			// Confirmation point 2: playable first chapter. The workbench has
+			// no 确认第一章 entry — the gate link lives on the production page
+			// header (and the overview phase card); navigate there first.
+			await page.evaluate(() => {
+				const match = location.hash.match(/\/work\/([^/?]+)/)
 				if (match) location.hash = `/work/${match[1]}/production`
 			})
-
-			// Confirmation point 2: playable first chapter
 			await page
 				.getByRole('link', { name: '确认第一章' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 120_000 })
 			await expect(page.getByText(/确认点 2/)).toBeVisible()
 			await expect(page.getByRole('link', { name: '试玩第一章' })).toBeVisible()
 			const hash = await page.evaluate(() => location.hash)

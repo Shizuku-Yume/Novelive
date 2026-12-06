@@ -68,30 +68,34 @@ test('M5 keyboard focus reveals row actions; workbench rail items activate and c
 			// Space 激活角色卡：aria-current 换到 keeper，画风卡不再是当前项；
 			// URL 同步选中态 ?card=keeper（useSelectedCard 把选中态写进
 			// search params）——候选缩略图在角色卡里，后续焦点环断言需要
-			//  keeper 停留选中。
+			// keeper 停留选中。
 			await keeperItem.focus()
 			await page.keyboard.press('Space')
 			await expect(keeperItem).toHaveAttribute('aria-current', 'true')
 			await expect(page).toHaveURL(/card=keeper/)
 			await expect(styleItem).not.toHaveAttribute('aria-current', 'true')
 			// 候选缩略图（守塔人 · 旧外套 版本 1 的三张 batch 候选）键盘聚焦时
-			// 必须有可见焦点环。Chromium 把 outline 宽度对齐到物理像素，
-			// 非整数倍 DPR 下会出现 1.6px 这类回读值；断言其非零且贴齐
-			// token（2px），不按字面等值比较
-			// 候选是视觉隐藏 radio + label 的结构（选一个装为生效基准）：
-			// 键盘焦点落在 input 上，焦点环画在候选图上（:focus-visible ~ img）。
+			// 必须有可见焦点环。候选是视觉隐藏 radio + label 的结构（选一个
+			// 装为生效基准）：键盘焦点落在 input 上，焦点环画在候选图上
+			//（candidateLabel input:focus-visible ~ img 规则）。
 			const candidate = page.getByTestId('candidate-coat-1-1')
 			await expect(candidate).toBeVisible()
 			const radio = candidate.getByRole('radio')
+			// :focus-visible 只吃键盘模态：上面的 Enter/Space 已经建立键盘
+			// 模态，随后的程序化 focus 继承该模态（Chromium 焦点可见性启发
+			// 式），与创作者真实按 Tab 走到缩略图是同一个焦点环分支。
 			await radio.focus()
 			await expect(radio).toBeFocused()
 			const ring = await candidate.locator('img').evaluate((element) => {
 				const style = getComputedStyle(element)
 				return {
+					found: true,
 					outlineStyle: style.outlineStyle,
 					outlineWidth: style.outlineWidth,
 				}
 			})
+			// Chromium 把 outline 宽度对齐到物理像素，非整数倍 DPR 下会出现 1.6px
+			// 这类回读值；断言其非零且贴齐 token（2px），不按字面等值比较
 			expect(ring.outlineStyle).toBe('solid')
 			expect(Number.parseFloat(ring.outlineWidth)).toBeGreaterThanOrEqual(1.5)
 			expect(Number.parseFloat(ring.outlineWidth)).toBeLessThanOrEqual(2.5)

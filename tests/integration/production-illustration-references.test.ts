@@ -208,7 +208,6 @@ test('preparation writes full-body and face crop references into the bible chara
 		sourcePath,
 		folder: root,
 		title: journeyTitle,
-		references: [],
 		encoding: 'utf-8',
 	})
 	if (imported.status !== 'ready') throw new Error('Expected ready')

@@ -55,7 +55,6 @@ test('write commit with proposedMarks persists proposals and editor.open returns
 		folder: directory,
 		title: '纸船与灯火',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (imported.status !== 'ready') throw new Error('Fixture import failed')
 	const { workId, projectDir } = imported

@@ -930,7 +930,6 @@ test.each(classificationCases)(
 				folder,
 				sourcePath,
 				title: 'Fixture',
-				references: [],
 			})
 			if (view.status !== 'ready') throw new Error('Expected EPUB import')
 			await reviseTxtProject(view.projectDir, view.layout, ['illustration-1'])

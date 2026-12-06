@@ -463,7 +463,6 @@ test('production worker stage step forwards degraded scene issues via recordStep
 		folder: tempDir,
 		title: 'Paper boat',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (imported.status !== 'ready') throw new Error('Fixture import failed')
 	using project = await Project.open(imported.projectDir)

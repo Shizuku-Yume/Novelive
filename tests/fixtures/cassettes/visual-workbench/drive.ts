@@ -43,7 +43,6 @@ export async function driveWorkbenchJourneys(options: {
 		sourcePath,
 		folder: root,
 		title: workbenchTitle,
-		references: [],
 	})
 	assert.equal(imported.status, 'ready')
 	if (imported.status !== 'ready')
@@ -285,7 +284,6 @@ export async function driveWorkbenchJourneys(options: {
 			sourcePath: secondPath,
 			folder: secondFolder,
 			title: workbenchTitle,
-			references: [],
 		})
 		assert.equal(secondImport.status, 'ready')
 		if (secondImport.status !== 'ready')

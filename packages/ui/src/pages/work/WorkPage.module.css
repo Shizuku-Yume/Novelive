@@ -348,6 +348,17 @@
 	font-weight: 600;
 }
 
+.settingLabel {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.settingHint {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-weight: 400;
+}
+
 .settingValue {
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-13);

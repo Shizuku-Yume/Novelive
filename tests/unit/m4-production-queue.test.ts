@@ -145,13 +145,17 @@ test('startup recovery lists a crashed preparation as preparing/stopped from the
 		status: 'preparing',
 		preparation: { status: 'stopped' },
 	})
-	// fx-ui §2 之后，done 的准备行本身就是视觉活动证据：闸门未开时作品
-	// 是「等待视觉定稿」，留在队列里并亮 visualPending——若像旧契约那样
-	// 直接隐身，创作者没有任何入口发现它卡在定稿前（这正是 fx-ui §2
-	// 要修的盲区）。
+	// A done preparation with no chapter rows is the visual-workbench parking
+	// truth: preparation finished but the creator has not finalized the visual
+	// cards, so production never started. The queue must still show the work
+	// honestly — vanishing it would hide exactly the creator action (定稿)
+	// there is to take. It surfaces as preparing/done, occupying no slot.
+	// fx-ui §2 之后这行同时亮 visualPending——闸门未开时作品是「等待视觉
+	// 定稿」，若像旧契约那样直接隐身，创作者没有任何入口发现它卡在定稿前。
 	writePreparationState(project, workId, { status: 'done' })
 	expect(readQueueWork(project.database, queueWork())).toMatchObject({
 		status: 'preparing',
+		preparation: { status: 'done' },
 		visualPending: true,
 	})
 })

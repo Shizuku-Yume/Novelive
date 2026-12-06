@@ -406,7 +406,6 @@ test('explicit RunBudget{imageCap:1} through createCreatorRuntime admits first i
 				sourcePath,
 				folder: projectsDir,
 				title: '纸船',
-				references: [],
 			},
 			controller.signal,
 		)) as CommandOutput<'import.file'>

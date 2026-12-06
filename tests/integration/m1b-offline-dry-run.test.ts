@@ -271,7 +271,6 @@ test.each(scenarios)(
 				sourcePath,
 				folder: root,
 				title: '河边手记',
-				references: [],
 				encoding: 'utf-8',
 			})
 			expect(result.status).toBe('ready')

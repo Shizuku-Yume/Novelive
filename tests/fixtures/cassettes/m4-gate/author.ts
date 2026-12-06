@@ -12,7 +12,6 @@ import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import { entitySlug } from '../../../../packages/creator/src/synthesis/cluster'
-import { projectFiles } from '../../../../packages/format/src/model'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -319,7 +318,6 @@ try {
 				sourcePath,
 				title: 'epub-screening',
 				folder: root,
-				references: [],
 			})
 			assert.equal(imported.status, 'ready')
 			await production.remember(imported.workId, imported.projectDir)
@@ -343,28 +341,16 @@ try {
 				if (result.status === 'error')
 					throw new Error(`revise failed: ${JSON.stringify(result)}`)
 			}
-			{
-				using project = await Project.open(imported.projectDir)
-				const series = await project.read(projectFiles.series)
-				const file = projectFiles.work(series.volumeIds[0], imported.workId)
-				const work = await project.read(file)
-				await project.write(file, {
-					...work,
-					settings: { ...work.settings, autoFinalize: true },
-				})
-			}
 			const session = await production.get(imported.workId)
 			// D2 explicit start, same contract as the production units below:
 			// opening the session only opens the lazy session, so the screening
 			// preparation begins with the explicit start command and runs as
 			// service-level background work. 视觉设定工作台（task 06 新流程）：
-			// 确认点 1 已废止——开 autoFinalize 让准备自动定稿，保留盒带
-			// 原本「一气呵成」的时间线；设置必须在 start 之前写好。
+			// 确认点 1 已废止，autoFinalize 默认关——准备停在草稿卡上烧钱归零，
+			// 与创作者在向导里点「开始制作」后的真实时间线一致。
 			await session.start()
-			// autoFinalize 开：准备在内部定稿画风卡（原作彩色插图为画风参考，
-			// source.kind 'illustration'）并自动开工。等准备落定且造型候选批次
-			// 出完，断言新工作台形状——EPUB 人设经裁切进入造型候选批次，第一版
-			// 第一张即 costume-epub 编辑（来源 epub）。
+			// 等准备落定：画风卡与角色卡以草稿注册，造型候选还没画（spec
+			// 「画风定稿才画造型候选」——烧钱之前先收创作者意图）。
 			for (let spins = 0; ; spins++) {
 				const snapshot = session.snapshot()
 				const preparation = snapshot.preparation
@@ -372,12 +358,7 @@ try {
 					throw new Error(
 						`Preparation failed while authoring: ${JSON.stringify(preparation.error)}`,
 					)
-				if (
-					preparation?.status === 'done' &&
-					snapshot.visual &&
-					!snapshot.visual.groups.some((group) => group.drawing)
-				)
-					break
+				if (preparation?.status === 'done') break
 				assert.ok(
 					spins < 3000,
 					`Preparation never settled: ${JSON.stringify(preparation)}`,
@@ -386,6 +367,12 @@ try {
 				setTimeout(resolve, 20)
 				await promise
 			}
+			// 手动定稿（e2e 的真实流程）：先定稿画风卡——这一笔触发主视觉绘制
+			// 与首批造型候选补画（EPUB 裁入的 costume-epub 与两张批量候选），
+			// 命令在两者落定后才返回；候选装齐再定稿 Ada 的角色卡——这次定稿
+			// 让放行门首次成立，第一章开工提交。e2e 在开工前还多一轮「用这张」
+			// 覆盖：安装只是文件复制，不发模型请求，盒带形状不受影响。
+			await session.finalizeCard({ workId: imported.workId, cardId: 'style' })
 			const visual = session.snapshot().visual
 			assert.ok(visual, 'Expected the visual workbench snapshot')
 			assert.equal(visual.style.sourceKind, 'illustration')
@@ -398,7 +385,35 @@ try {
 			)
 			assert.ok(group, 'Expected the EPUB costume candidate group')
 			assert.equal(group.versions[0]?.candidates[0]?.source, 'epub')
+			await session.finalizeCard({
+				workId: imported.workId,
+				cardId: characterCard.cardId,
+			})
+			// 与 TXT 单元同一约定：盒带行按请求内容配键，没消费的行在严格
+			// 重放里无害——e2e 只跑到第一章开工，这里一路做完到 done，
+			// 一条盒带同时服务两侧。
+			for (
+				let spins = 0;
+				session.snapshot().phase !== 'confirm-first' && spins < 6000;
+				spins++
+			) {
+				const { promise, resolve } = Promise.withResolvers<void>()
+				setTimeout(resolve, 10)
+				await promise
+			}
 			await session.queue.idle()
+			assert.equal(
+				session.snapshot().phase,
+				'confirm-first',
+				JSON.stringify(session.snapshot()),
+			)
+			await session.continue()
+			await session.queue.idle()
+			assert.equal(
+				session.snapshot().phase,
+				'done',
+				JSON.stringify(session.snapshot()),
+			)
 			assert.notEqual(session.snapshot().phase, 'confirm-visual')
 		}
 		for (const [title, text] of screening
@@ -409,72 +424,60 @@ try {
 				]) {
 			const sourcePath = join(root, `${title}.txt`)
 			await writeFile(sourcePath, text)
-			// 向导参考图：新流程里主视觉不再充当画风参考，系列继承
-			// （approvedVisual）只认 confirmed 且带 references 的画风条目——
-			// 没有参考图的 TXT 作品永远写不出系列画风，合入的卷会卡在
-			// visual-owner 门。创作者在向导里供图：与 e2e 的参考图挑选同一
-			// 入口——importFileProject 把图片复制进 source/references/ 并同时
-			// 写 references 与 externalReferences（缺了后者，准备阶段画风
-			// 参考判定的请求体与 e2e 真实路径不同，磁带键对不上）。
-			const referencePath = join(root, `${title}-reference.png`)
-			await writeFile(referencePath, await picture(64, 64, false))
 			const imported = await importFileProject({
 				sourcePath,
 				title,
 				folder: root,
 				encoding: 'utf-8',
-				references: [referencePath],
 			})
 			if (imported.status !== 'ready') throw new Error('Expected ready')
 			await production.remember(imported.workId, imported.projectDir)
-			// e2e 在向导里打开「自动定稿」开关——开关属于 layout，翻开关使
-			// layout 与后端建议不同，开始制作时 import.revise 必跑一次把设置
-			// 写进 work.json（IMP-6）。作者侧走同一条 reviseTxtProject 真实
-			// 路径：布局取后端建议原样、只翻 autoFinalize——与界面逐字节一致。
-			{
-				using project = await Project.open(imported.projectDir)
-				const wizard = await readImportWizard(project)
-				if (wizard.status !== 'ready') throw new Error('wizard view not ready')
-				const result = await reviseTxtProject(
-					imported.projectDir,
-					{ ...wizard.layout, autoFinalize: true },
-					(wizard.illustrations ?? [])
-						.filter(({ id }) => wizard.selectedIllustrations.includes(id))
-						.map(({ id }) => id),
-				)
-				if (result.status === 'error')
-					throw new Error(`revise failed: ${JSON.stringify(result)}`)
-			}
+			// TXT 导入不带参考图（e2e 的创作者也没在视觉想法里上传）：画风
+			// 条目以纯文字兜底定稿、references 留空——继承只认 confirmed
+			// 状态本身（approvedVisual，GAP-2 修复后不再要求参考图），合入
+			// 的卷照常放行。主视觉与章节插画的出图请求因此没有参考图输入
+			// （images/generations 而非 edits）——这正是 e2e 真实流程发射
+			// 的请求形状，盒带必须按它录。
 
 			// 视觉设定工作台（task 06 新流程）：确认点 1 已废止，confirmVisual
-			// 不存在。开 autoFinalize——视觉属主卷的准备自动定稿画风卡并直接
-			// 开工；继承画风的续卷/合卷沿用同一连续时间线。设置必须在 start
-			// 之前写好：准备现读作品文件里的 settings。合入的卷在同一工程里
-			// 有自己的 work.json，每个作品开工前都要写。
-			const autoFinalize = async (workId: string) => {
-				using project = await Project.open(imported.projectDir)
-				const series = await project.read(projectFiles.series)
-				for (const volumeId of series.volumeIds) {
-					const volume = await project.read(projectFiles.volume(volumeId))
-					if (!volume.workIds.includes(workId)) continue
-					const file = projectFiles.work(volumeId, workId)
-					const work = await project.read(file)
-					await project.write(file, {
-						...work,
-						settings: { ...work.settings, autoFinalize: true },
-					})
-					return
-				}
-				throw new Error(`No volume owns ${workId}`)
-			}
+			// 不存在。autoFinalize 默认关——属主卷的准备停在草稿卡上，与创作者
+			// 在向导里点「开始制作」后的真实时间线一致：e2e 里创作者进工作台
+			// 手动定稿画风卡，这一笔触发主视觉绘制（画风条目此刻已 confirmed，
+			// 与自动定稿的准备内出图内容不同——盒带必须按手动流程录）。继承
+			// 画风的合入卷在准备内部自动定稿（prepareVisual 的 inherited 分支
+			// 不看 autoFinalize），无需手动定稿。
 			const complete = async (workId: string) => {
 				const session = await production.get(workId)
 				// D2 显式开始契约：get 只打开惰性会话，准备要显式 start 点燃。
-				// 自动定稿的作品不停在 confirm-visual（该相位已随确认点 1 废止）：
-				// 准备落定即开工，等相位经 producing 落到 confirm-first；继承
-				// 画风的卷同样一路开到 confirm-first。
-				await autoFinalize(workId)
 				await session.start()
+				// 等准备落定（手动模式：卡停草稿、烧钱归零、章节行未提交）再
+				// 决定要不要手动定稿——继承画风的卷在准备里已自动定稿并开工，
+				// 它的画风卡根本没注册（finalizeCard 幂等短路，多调无害但会
+				// 说谎），只有草稿卡存在时才走创作者的手动定稿。
+				for (let spins = 0; ; spins++) {
+					const snapshot = session.snapshot()
+					const preparation = snapshot.preparation
+					if (preparation?.status === 'failed')
+						throw new Error(
+							`Preparation failed while authoring: ${JSON.stringify(preparation.error)}`,
+						)
+					if (preparation?.status === 'done') break
+					assert.ok(
+						spins < 6000,
+						`Preparation never settled: ${JSON.stringify(preparation)}`,
+					)
+					const { promise, resolve } = Promise.withResolvers<void>()
+					setTimeout(resolve, 10)
+					await promise
+				}
+				if (
+					session
+						.snapshot()
+						.visual?.cards.some(
+							(card) => card.cardId === 'style' && card.status === 'draft',
+						)
+				)
+					await session.finalizeCard({ workId, cardId: 'style' })
 				for (
 					let spins = 0;
 					session.snapshot().phase !== 'confirm-first' && spins < 6000;
@@ -514,7 +517,6 @@ try {
 					sourcePath: path,
 					title: '远行',
 					folder: root,
-					references: [],
 					join: { projectDir: imported.projectDir, seriesId: target.seriesId },
 				})
 				if (appended.status !== 'joined') throw new Error('Expected joined')

@@ -26,7 +26,7 @@ export const encodingNames: Record<Encoding, string> = {
 	'utf-16be': 'UTF-16 BE',
 }
 
-const steps = [msg('选择文件'), msg('核对信息'), msg('插图与参考')]
+const steps = [msg('选择文件'), msg('核对信息'), msg('视觉想法')]
 
 /** 向导步骤指示：共享 Stepper 负责视觉，这里补上 aria-current 步骤语义。 */
 export function WizardStepper({ current }: { current: number }) {
@@ -47,6 +47,8 @@ export function WizardStepper({ current }: { current: number }) {
 }
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path
+export const extensionOf = (path: string) =>
+	fileName(path).split('.').pop()?.toLowerCase() ?? ''
 export const extIcon: Record<string, LucideIcon> = {
 	epub: BookOpen,
 	docx: FileType2,

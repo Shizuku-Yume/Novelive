@@ -52,7 +52,6 @@ test('resume rebuilds the wizard after a mid-wizard restart and clears reviewPen
 		folder: dir,
 		title: '旅途',
 		encoding: 'utf-8',
-		references: [],
 	})
 	expect(first.status).toBe('ready')
 	if (first.status !== 'ready') return
@@ -91,7 +90,6 @@ test('resume refuses a project whose production already started', async () => {
 		folder: dir,
 		title: '旅途',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (first.status !== 'ready') throw new Error('import failed')
 	using project = await Project.open(first.projectDir)
@@ -148,7 +146,6 @@ test('cancelling import.file leaves no project folder and no binding', async () 
 				folder: projectsDir,
 				title: '旅途',
 				encoding: 'utf-8',
-				references: [],
 			},
 			controller.signal,
 		)
@@ -184,7 +181,6 @@ test('aborting mid-import rolls back a partially written project', async () => {
 		folder: dir,
 		title: '旅途',
 		encoding: 'utf-8',
-		references: [],
 		signal: controller.signal,
 	}).catch((error: unknown) => error)
 	expect(result).toMatchObject({ code: 'cancelled' })
@@ -208,7 +204,6 @@ test('aborting mid-join rolls back staged volumes, series.json and bindings', as
 		folder: projectsDir,
 		title: '旅途',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (initial.status !== 'ready') throw new Error('initial import failed')
 	// 多卷多章的大原文：abort 落在首章写入时的 spy 里，join 的章循环
@@ -259,7 +254,6 @@ test('aborting mid-join rolls back staged volumes, series.json and bindings', as
 				folder: initial.projectDir,
 				title: '旅途',
 				encoding: 'utf-8',
-				references: [],
 				join: { projectDir: initial.projectDir, seriesId },
 			},
 			controller.signal,
@@ -307,7 +301,6 @@ test('join publishes all four progress stages in order', async () => {
 		folder: projectsDir,
 		title: '旅途',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (initial.status !== 'ready') throw new Error('initial import failed')
 	const joinSource = join(dir, 'sequel.txt')
@@ -339,7 +332,6 @@ test('join publishes all four progress stages in order', async () => {
 				folder: initial.projectDir,
 				title: '旅途',
 				encoding: 'utf-8',
-				references: [],
 				join: { projectDir: initial.projectDir, seriesId },
 			},
 			new AbortController().signal,
@@ -365,7 +357,6 @@ test('aborting mid-revise restores the pre-rewrite project and keeps reviewed fa
 		folder: dir,
 		title: '旅途',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (first.status !== 'ready') throw new Error('import failed')
 	const chaptersBefore = await readdir(
@@ -472,7 +463,6 @@ test('resume refuses an already reviewed project with a typed error', async () =
 		folder: dir,
 		title: '旅途',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (first.status !== 'ready') throw new Error('import failed')
 	// 核对完成后再恢复：必须拒绝，且章节文本不被重写。

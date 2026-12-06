@@ -54,7 +54,6 @@ test('ambiguous bytes return encoding candidates without creating a project', as
 		sourcePath: source,
 		folder: dir,
 		title: '中',
-		references: [],
 	}
 	const result = await importTxtProject(options)
 	expect(result.status).toBe('encoding')
@@ -77,7 +76,6 @@ test('the suggested layout reproduces the M1a import exactly', async () => {
 		sourcePath: fixture.pathname,
 		folder: dir,
 		title: '风',
-		references: [],
 	})
 	if (view.status !== 'ready') throw new Error('expected a project')
 	expect(view.paragraphs).toBe(7)
@@ -98,7 +96,6 @@ test('merging volumes releases exactly the dropped works', async () => {
 		sourcePath: fixture.pathname,
 		folder: dir,
 		title: '风',
-		references: [],
 	})
 	if (view.status !== 'ready') throw new Error('expected a project')
 	expect(view.workIds).toHaveLength(3)
@@ -129,16 +126,28 @@ test('revisions rewrite chapters, volumes, settings and findings', async () => {
 		sourcePath: source,
 		folder: dir,
 		title: '风',
-		references: [image],
 	})
 	if (view.status !== 'ready') throw new Error('expected a project')
-	expect(view.references).toEqual(['source/references/01.png'])
+	// 视觉想法（task 09）：上传只在核对时经 import.revise 落盘，
+	// 复制进 visual-NN 命名空间并按序命名。
+	const ideaView = await reviseTxtProject(
+		view.projectDir,
+		view.layout,
+		undefined,
+		undefined,
+		undefined,
+		{ references: [image] },
+	)
+	if (ideaView.status !== 'ready') throw new Error('expected a ready wizard')
+	expect(ideaView.visualIdea.references).toEqual([
+		'source/references/visual-01.png',
+	])
 	expect(view.findings).toEqual([
 		{ paragraph: 7, note: '疑似标题，保留在正文待核对：Chapter One 余波' },
 	])
 	expect(view.layout.autoFinalize).toBe(false)
-	let layout = renameChapter(view.layout, 1, '序章 门')
-	layout = splitChapter(layout, 2, view.paragraphs)
+	let layout = renameChapter(ideaView.layout, 1, '序章 门')
+	layout = splitChapter(layout, 2, ideaView.paragraphs)
 	layout = mergeChapter(layout, 6)
 	layout = mergeVolume(layout, 1)
 	layout = startVolume(layout, 1)
@@ -220,7 +229,6 @@ test('a finding follows its paragraph into a split chapter', async () => {
 		sourcePath: source,
 		folder: dir,
 		title: '风',
-		references: [],
 	})
 	if (view.status !== 'ready') throw new Error('expected a project')
 	await reviseTxtProject(

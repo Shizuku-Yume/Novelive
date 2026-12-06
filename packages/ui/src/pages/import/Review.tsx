@@ -1,20 +1,29 @@
-import type { CommandOutput } from '@novelive/creator/contract'
+import type { CommandOutput, VisualIdea } from '@novelive/creator/contract'
 import {
 	ArrowDown,
 	ArrowLeft,
 	ArrowRight,
 	ArrowUp,
+	Image,
+	ImagePlus,
 	Merge,
 	Scissors,
 	SplitSquareVertical,
 	WandSparkles,
 } from 'lucide-react'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Button, IconButton } from '../../components/Button'
 import { Card, SectionLabel } from '../../components/Card'
 import { Banner, Checkbox, Tooltip } from '../../components/Extended'
 import { ErrorNotice } from '../../components/Feedback'
-import { Field, Select, TextInput, Toggle } from '../../components/Form'
+import {
+	Field,
+	Select,
+	Textarea,
+	TextInput,
+	Toggle,
+} from '../../components/Form'
 import { Page } from '../../components/Page'
 import {
 	formatChapterLabel,
@@ -26,6 +35,7 @@ import {
 import type { HumanizedError } from '../../format/errors'
 import { formatLanguage, languages } from '../../format/language'
 import { scoped } from '../../i18n'
+import { useStyles } from '../styles/api'
 import styles from './ImportPage.module.css'
 import {
 	chapterLength,
@@ -39,9 +49,17 @@ import {
 	splitChapter,
 	startVolume,
 } from './layout'
-import { encodingNames, WizardStepper } from './wizard'
+import {
+	DropZone,
+	encodingNames,
+	extensionOf,
+	FileRow,
+	WizardStepper,
+} from './wizard'
 
 const t = scoped('import')
+
+const imageExtensions = ['png', 'jpg', 'jpeg', 'webp']
 
 type Result = CommandOutput<'import.file'>
 type Wizard = Extract<Result, { status: 'ready' }>
@@ -50,6 +68,8 @@ export function Review({
 	wizard,
 	selectedIllustrations,
 	onSelectIllustrations,
+	visualIdea,
+	onChangeVisualIdea,
 	layout,
 	busy,
 	error,
@@ -61,6 +81,8 @@ export function Review({
 	wizard: Wizard
 	selectedIllustrations: string[]
 	onSelectIllustrations(ids: string[]): void
+	visualIdea: VisualIdea
+	onChangeVisualIdea(next: VisualIdea): void
 	layout: ImportLayout
 	busy: boolean
 	error: HumanizedError | undefined
@@ -78,8 +100,46 @@ export function Review({
 		layout.title.trim() &&
 		layout.chapters.every((chapter) => chapter.title.trim()) &&
 		layout.volumes.every((volume) => volume.title.trim())
-	const references = wizard.references.length + selectedIllustrations.length
 	const [step, setStep] = useState(1)
+	const { styles: styleList } = useStyles()
+	const readyStyles = (styleList ?? []).filter(
+		(entry) => entry.status === 'ready',
+	)
+	// 参考图与插图分开计数：插图勾选上限仍是 3，视觉想法的参考图不再占用它。
+	const illustrationCap = 3
+	const referenceCap = 8
+	const ideaEmpty =
+		!visualIdea.styleId &&
+		!visualIdea.extraStyleText?.trim() &&
+		visualIdea.references.length === 0
+	const [rejectedDrop, setRejectedDrop] = useState(false)
+	const addReferences = (paths: string[]) => {
+		// 核对在途（busy）时参考图清单整体只读：DropZone 的 disabled 只挡
+		// 交互入口，文件管理器的异步回投仍可能落在核对中途——清单此时
+		// 改动会被进行中的 revise 无声吞掉或错位，直接拒收。
+		if (busy) return
+		const images = paths.filter((item) =>
+			imageExtensions.includes(extensionOf(item)),
+		)
+		// 不合法的后缀不静默吞掉（DropZone 约定）：与点击选取同一文案反馈。
+		// 全部合法时清掉上一次的警告——警告只针对最近一次拖/选。
+		setRejectedDrop(images.length < paths.length)
+		if (!images.length) {
+			return
+		}
+		onChangeVisualIdea({
+			...visualIdea,
+			references: [...new Set([...visualIdea.references, ...images])].slice(
+				0,
+				referenceCap,
+			),
+		})
+	}
+	const pickReferences = () => {
+		void window.novelive.pickFiles('image').then((paths) => {
+			if (paths.length) addReferences(paths)
+		})
+	}
 	const advance = () => {
 		setStep(2)
 	}
@@ -315,11 +375,101 @@ export function Review({
 				)}
 				{step === 2 && (
 					<Card className={styles.cardBody}>
-						{wizard.illustrations.length === 0 && references === 0 && (
+						{ideaEmpty && wizard.illustrations.length === 0 && (
 							<Banner kind="info">
-								{t('这份原文没有需要额外设置的项目，可以直接开始制作。')}
+								{t(
+									'视觉想法可以跳过——不选画风、不写要求、不放参考图，直接开始制作也行。',
+								)}
 							</Banner>
 						)}
+						<section className={styles.ideaSection} aria-label={t('画风')}>
+							<SectionLabel>{t('画风')}</SectionLabel>
+							{styleList === undefined || readyStyles.length > 0 ? (
+								<Select
+									aria-label={t('画风')}
+									disabled={busy || styleList === undefined}
+									value={visualIdea.styleId ?? ''}
+									onChange={(styleId) =>
+										onChangeVisualIdea({
+											...visualIdea,
+											styleId: styleId || undefined,
+										})
+									}
+									options={[
+										{ value: '', label: t('不指定画风') },
+										...readyStyles.map((entry) => ({
+											value: entry.id,
+											label: entry.name,
+										})),
+									]}
+								/>
+							) : (
+								<span className={styles.ideaEmptyLine}>
+									{t('画风库还没有可用的画风')}
+									<Link className={styles.ideaLink} to="/styles">
+										{t('去画风库新建')}
+									</Link>
+								</span>
+							)}
+						</section>
+						<Field label={t('补充画风要求')}>
+							<Textarea
+								value={visualIdea.extraStyleText ?? ''}
+								disabled={busy}
+								placeholder={t('例如：线条细一些，发色按原作，整体亮一点')}
+								onChange={(extraStyleText) =>
+									onChangeVisualIdea({
+										...visualIdea,
+										extraStyleText: extraStyleText || undefined,
+									})
+								}
+							/>
+						</Field>
+						<section className={styles.ideaSection} aria-label={t('参考图')}>
+							<DropZone
+								icon={ImagePlus}
+								title={t('参考图（可选）')}
+								caption={t(
+									'画风或人物参考，拖进来或点击选择，最多 8 张，已选 {{length}} 张',
+									{
+										length: visualIdea.references.length,
+									},
+								)}
+								aria-label={t('添加参考图')}
+								disabled={busy || visualIdea.references.length >= referenceCap}
+								onPick={pickReferences}
+								onDropFiles={addReferences}
+							/>
+							{rejectedDrop && (
+								<Banner kind="warning">
+									{t('参考图只支持 PNG、JPG、WebP。')}
+								</Banner>
+							)}
+
+							{visualIdea.references.length > 0 && (
+								<div className={styles.files}>
+									{visualIdea.references.map((path) => (
+										<FileRow
+											key={path}
+											path={path}
+											icon={Image}
+											tag={t('参考图')}
+											onRemove={() =>
+												onChangeVisualIdea({
+													...visualIdea,
+													references: visualIdea.references.filter(
+														(item) => item !== path,
+													),
+												})
+											}
+										/>
+									))}
+								</div>
+							)}
+							<span className={styles.hint}>
+								{t('准备时自动识别是画风参考还是人物参考')}
+							</span>
+						</section>
 						{wizard.illustrations.length > 0 && (
 							<fieldset className={styles.illustrations}>
 								<legend
@@ -356,7 +506,11 @@ export function Review({
 												checked ? styles.illustrationSelected : ''
 											}`}
 											checked={checked}
-											disabled={busy || (!checked && references >= 3)}
+											disabled={
+												busy ||
+												(!checked &&
+													selectedIllustrations.length >= illustrationCap)
+											}
 											onChange={(next) =>
 												onSelectIllustrations(
 													next

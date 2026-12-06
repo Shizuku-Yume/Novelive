@@ -357,7 +357,6 @@ test('默认设置：命令定稿画风补画首批候选，角色定稿后第�
 		folder: directory,
 		title: '纸船',
 		encoding: 'utf-8',
-		references: [],
 	})
 	if (imported.status !== 'ready') throw new Error('fixture 导入失败')
 	const { projectDir, workId: sessionWorkId } = imported
@@ -631,7 +630,6 @@ test('EPUB 彩色插图接管画风参考，裁切人设进造型候选首批', 
 		sourcePath,
 		folder: directory,
 		title: 'epub-screening',
-		references: [],
 	})
 	if (imported.status !== 'ready') throw new Error('fixture 导入失败')
 	const { projectDir, workId: sessionWorkId } = imported
@@ -857,6 +855,282 @@ test('EPUB 彩色插图接管画风参考，裁切人设进造型候选首批', 
 		).groups.flatMap((group) => group.versions)[0]
 		expect(firstVersion.candidates[0].source).toBe('epub')
 		expect(firstVersion.candidates[0].cachePath).toContain('costume-epub')
+	} finally {
+		await production.close()
+	}
+})
+
+test('视觉想法拖入参考图经裁切自动分类：认出角色的当人物参考，没认出的彩图当画风参考', async () => {
+	// task 09 的分类路由（spec「导入向导的视觉想法」）：向导只收图不分类，
+	// 准备阶段拖入参考图与入选插图走同一条裁切路径——裁切认出书中角色
+	// 的图是人物参考（裁图进角色 references，不进画风候选），一个角色都
+	// 没认出的彩色图是画风参考（定稿时写进 confirmed 条目）。
+	vi.stubEnv('NL_REPLAY', '')
+	const sourcePath = join(directory, '纸船.txt')
+	await writeFile(
+		sourcePath,
+		[
+			'第一章 纸船',
+			'暮色中，一只纸船从桥下漂过。',
+			'Ada 站在桥头，黑发被风吹起。',
+			'她望着水面，没有说话。',
+			'第二章 灯火',
+			'桥边的灯亮了，纸船继续向前漂。',
+			'Ada 沿着河岸追赶那只纸船。',
+			'灯火把她的影子投在水上。',
+			'',
+		].join('\n'),
+	)
+	const imported = await importTxtProject({
+		sourcePath,
+		folder: directory,
+		title: '纸船',
+		encoding: 'utf-8',
+	})
+	if (imported.status !== 'ready') throw new Error('fixture 导入失败')
+	const { projectDir, workId: sessionWorkId } = imported
+	// 两张本机参考图经 revise 落进 visual-NN 命名空间：一张画风参考
+	// （裁切一个角色也认不出），一张人物参考（裁切认出 Ada）。
+	const upload = async (name: string, color: string) => {
+		const path = join(directory, name)
+		await writeFile(
+			path,
+			await sharp({
+				create: { width: 64, height: 64, channels: 3, background: color },
+			})
+				.png()
+				.toBuffer(),
+		)
+		return path
+	}
+	const styleUpload = await upload('style-upload.png', '#406080')
+	const characterUpload = await upload('character-upload.png', '#804060')
+	const revised = await reviseTxtProject(
+		projectDir,
+		imported.layout,
+		undefined,
+		undefined,
+		undefined,
+		{ references: [styleUpload, characterUpload] },
+	)
+	if (revised.status !== 'ready') throw new Error('Expected a ready wizard')
+	expect(revised.visualIdea.references).toEqual([
+		'source/references/visual-01.png',
+		'source/references/visual-02.png',
+	])
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+
+	const width = 256
+	const height = 384
+	const pixels = Buffer.alloc(width * height * 4, 0)
+	for (let y = 40; y < height - 20; y++)
+		for (let x = 40; x < width - 40; x++) {
+			const offset = (y * width + x) * 4
+			pixels[offset] = 200
+			pixels[offset + 1] = 180
+			pixels[offset + 2] = 160
+			pixels[offset + 3] = 255
+		}
+	const imageBytes = await sharp(pixels, {
+		raw: { width, height, channels: 4 },
+	})
+		.png()
+		.toBuffer()
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		if (request.url.includes('/images/'))
+			return Response.json({
+				data: [{ b64_json: imageBytes.toString('base64') }],
+			})
+		const body = await request.json()
+		if (isPreviewSegmentRequest(body)) {
+			const second = kernelRequestText(body).includes('桥边的灯亮了')
+			return kernelSse('submit_preview', {
+				summary: second ? '灯火照亮纸船的去路。' : '纸船在暮色中经过桥下。',
+				characters: [
+					{
+						name: 'Ada',
+						aliases: [],
+						description: '黑发、蓝眼的少女',
+						evidence: second ? ['p0001', 'p0002'] : ['p0001', 'p0002', 'p0003'],
+					},
+				],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			})
+		}
+		if (isDigestRequest(body))
+			return kernelSse('submit_digest', { summary: '纸船启程。' })
+		const { tools } = kernelRequest(body)
+		if (tools.includes('submit_crops')) {
+			// 分类的关键编排：visual-01 一个角色也认不出（画风参考候选），
+			// visual-02 认出 Ada（人物参考）。裁切请求的上下文文本按
+			// `Illustration: <工程内路径>` 带图 id，应答按 id 分发。
+			const serialized = JSON.stringify(body)
+			const characterish = serialized.includes('visual-02')
+			return kernelSse('submit_crops', {
+				colorMode: 'color',
+				characters: characterish
+					? [
+							{
+								characterId: 'new-character-ada',
+								body: { ymin: 100, xmin: 200, ymax: 950, xmax: 800 },
+								face: { ymin: 120, xmin: 350, ymax: 350, xmax: 650 },
+								confidence: 0.9,
+							},
+						]
+					: [],
+			})
+		}
+		if (tools.includes('submit_disambiguation'))
+			return kernelSse('submit_disambiguation', {
+				verdict: 'merge',
+				canonicalName: 'Ada',
+				reason: '同一人物',
+				evidence: [],
+			})
+		if (tools.includes('submit_importance_verdicts')) {
+			const text = kernelRequestText(body)
+			const section = text.split('Borderline candidates:\n')[1] ?? ''
+			const ids = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map(
+				(match) => match[1],
+			)
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: ids.map((id) => ({ id, keep: true, reason: '测试保留' })),
+			})
+		}
+		if (tools.includes('submit_entity_card'))
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: '黑发、蓝眼的少女。',
+				evidence: [
+					{ chapterId: 'ch0001', paragraphId: 'p0001' },
+					{ chapterId: 'ch0002', paragraphId: 'p0001' },
+				],
+				relations: [],
+				visual: {
+					anchors: ['黑发', '发卡'],
+					colors: {
+						hair: 'black hair',
+						eyes: 'blue eyes',
+						outfit: 'blue uniform',
+					},
+					costumes: [{ id: 'uniform', description: '蓝色制服' }],
+				},
+			})
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		if (tools.includes('submit_style'))
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		if (tools.includes('submit_visual_audit'))
+			return kernelSse('submit_visual_audit', {
+				identity: 1,
+				anchors: 1,
+				description: 1,
+				style: 1,
+				artifacts: 1,
+				styleItems: {
+					lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+					skin: { pass: true, reason: '肤色与参考一致。' },
+					shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+					fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+				},
+				failedChecks: [],
+				feedback: '',
+			})
+		if (tools.includes('submit_image_slots'))
+			return kernelSse('submit_image_slots', {
+				subject: '黑发蓝眼的少女，蓝色制服',
+				pose: '正面站姿',
+				camera: '全身',
+				lighting: '均匀中性光',
+				mood: '安静',
+			})
+		if (!tools.length)
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		throw new Error(`未编排的准备请求；收尾工具：${tools.join(', ') || '(无)'}`)
+	}
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+		{ tokens: 2_000_000, images: 50 },
+	)
+	try {
+		await production.remember(sessionWorkId, projectDir)
+		const session = await production.get(sessionWorkId)
+		await session.start()
+		await vi.waitFor(
+			() => {
+				expect(session.snapshot().preparation).not.toMatchObject({
+					status: 'running',
+				})
+			},
+			{ timeout: 15_000 },
+		)
+		// 两张上传都进了裁切输入（与插图同一条路）：crop 索引按工程内
+		// 路径记图，人物图带 sighting，画风图 sightings 为空。
+		using opened = await Project.open(projectDir)
+		const { readIllustrationCropIndex } = await import(
+			'../../packages/creator/src/import/wizard/illustration-crops'
+		)
+		const index = await readIllustrationCropIndex(opened)
+		const entries = new Map(
+			(index?.illustrations ?? []).map((entry) => [entry.id, entry]),
+		)
+		const styleEntry = entries.get('source/references/visual-01.png')
+		const characterEntry = entries.get('source/references/visual-02.png')
+		expect(styleEntry?.sightings).toEqual([])
+		expect(characterEntry?.sightings.length).toBeGreaterThan(0)
+		expect(characterEntry?.sightings[0].characterId).toBe('new-character-ada')
+
+		// 定稿画风：confirmed 条目的参考图只收没认出角色的 visual-01——
+		// 认出 Ada 的 visual-02 是人物参考，与画风参考互斥。
+		await session.finalizeCard({ workId: sessionWorkId, cardId: 'style' })
+		const styleFile = await opened.read(
+			projectFiles.style({
+				level: 'work',
+				volumeId: 'v0001',
+				workId: sessionWorkId,
+			}),
+		)
+		const confirmed = styleFile.entries.find(
+			(entry) => entry.status === 'confirmed',
+		)
+		const paths = (confirmed?.references ?? []).map(({ path }) => path)
+		// 视觉想法的上传是创作者供图（多为第三方作品图），绝不随作品包
+		// 分发（spec「导出作品包不带用户上传的原图」）：定稿把 visual-01
+		// 按内容散列复制进 assets/style/local/（导出始终跳过该目录），
+		// 引用改写指向复制并标 origin 'original'；认出 Ada 的 visual-02
+		// 是人物参考，与画风参考互斥，不进确认条目。
+		const localized = paths.filter((path) =>
+			path.startsWith('assets/style/local/visual-'),
+		)
+		expect(localized).toHaveLength(1)
+		expect(
+			confirmed?.references?.find(
+				(reference) => reference.path === localized[0],
+			)?.origin,
+		).toBe('original')
+		expect(paths).not.toContain('source/references/visual-01.png')
+		expect(paths).not.toContain('source/references/visual-02.png')
+		const copied = await opened.readFile(localized[0])
+		expect(copied.length).toBeGreaterThan(0)
 	} finally {
 		await production.close()
 	}

@@ -16,6 +16,11 @@ import {
 	type Page,
 	test,
 } from '@playwright/test'
+import type {
+	CommandInput,
+	CommandOutput,
+	commands,
+} from '../../packages/creator/src/contract'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { combineJourneyCassettes } from '../fixtures/cassettes/polish-journey/fixture'
 import { journeyEpub, journeyTitle } from '../fixtures/source/polish-journey'
@@ -36,11 +41,11 @@ import {
  * preflight warning, EPUB import (the synthetic book carries `&nbsp;`
  * entities and two illustrations) with review, explicit 开始制作, live
  * preparation stages with real moving counts, 立即停止, the stopped state
- * surviving an app restart, 继续, workbench candidate redraw （在这张基础
- * 上改）and version restore,
- * the first chapter, 游玩 before/after publish, an editor edit while
- * production is idle, live bible entries, and finally library
- * remove/relocate including the unreadable row.
+ * surviving an app restart, 继续, the visual workbench (task 06/08: style
+ * and character card finalization, a real 在这张基础上改 redraw batch,
+ * the version-1 candidate restore), the first chapter, 游玩 before/after
+ * publish, an editor edit while production is idle, live bible entries,
+ * and finally library remove/relocate including the unreadable row.
  *
  * Everything model-shaped replays from the polish-journey cassette family
  * (`tests/fixtures/cassettes/polish-journey`, authored synthetically through
@@ -116,15 +121,58 @@ async function launch(options: LaunchOptions) {
 	return { app, page }
 }
 
-async function call(page: Page, command: string, input: unknown) {
+async function call<K extends keyof typeof commands>(
+	page: Page,
+	command: K,
+	input: CommandInput<K>,
+): Promise<CommandOutput<K>> {
 	return page.evaluate(
 		({ command, input }) =>
 			window.novelive.call(command as never, input as never).promise,
 		{ command, input },
-	) as Promise<never>
+	) as Promise<CommandOutput<K>>
 }
 
 test.setTimeout(600_000)
+
+/**
+ * Drain the requests parked behind the closed replay gate by opening it
+ * wide and waiting for the settled condition. The cassette is keyed, not
+ * positional across keys, and the author burns every lane of this journey
+ * fully concurrent with no gate at all (preparation pools up to 6 text
+ * lanes; the costume/main-visual batches run as parallel jobs), so the
+ * wide-open drain reproduces the cassette's exact key stream — the phased
+ * order (preparation → style finalize → first batch → redraw → chapter
+ * production) is enforced by the maintainer's own clicks, never by request
+ * pacing. The gate closes again in the finally so the stop/restart honesty
+ * windows keep their closed gate.
+ *
+ * A one-at-a-time drain (stepping `closedAt` past a single parked seq per
+ * wave) is fatally wrong here: holding every follow-up while the head
+ * drains parks each text-lane stream far past the 90s stream idle watchdog
+ * (`models/text/stream.ts`), the watchdog aborts the replayed stream, the
+ * transport layer resends the turn as a brand-new seq at the very back of
+ * the held queue — where it starves again. That retry regress never
+ * converges: the pre-fix failure had audit 9ba33d and painter-slots e3a8
+ * ping-ponging forever with zero candidates persisted.
+ */
+async function drainOpen(
+	gateDir: string,
+	settled: () => Promise<boolean>,
+	deadline: number,
+	what: string,
+) {
+	await openReplayGate(gateDir)
+	try {
+		for (;;) {
+			if (await settled()) return
+			if (Date.now() > deadline) throw new Error(`${what}：开闸 draining 超时`)
+			await delay(300)
+		}
+	} finally {
+		await closeReplayGate(gateDir)
+	}
+}
 
 test('polish gate journey: the maintainer path end to end in one serial flow', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-polish-journey-'))
@@ -205,7 +253,7 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			// both chapters listed with their extracted titles (the `&nbsp;`
 			// entity paragraphs parsed without breaking extraction; the two
 			// embedded illustrations surface on the next step and are asserted
-			// there at 插图与参考, then again in the visual workbench).
+			// there at the 视觉想法 step's illustration lane, then again in the visual workbench).
 			await expect(
 				page1.locator('[aria-current="step"]', { hasText: '核对信息' }),
 			).toBeVisible({ timeout: 20_000 })
@@ -229,19 +277,20 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			await delay(1200)
 			expect(await requestCount(gateDir)).toBe(beforeStart)
 			await page1.getByRole('button', { name: '跳过核对' }).click()
-			// 视觉想法步（核对步「跳过核对」直达）：EPUB 插图默认不入选，
-			// 两张都勾上——人设图经裁切进人物参考与造型候选，彩色图参与
-			// 画风来源判定；盒带录制时作者在 revise 里写入同一批入选 id，
-			// 且走的是 reviseTxtProject 真实路径（references 落盘一致）。
-			// 勾选框的可访问名是 img alt 与说明文字的串接，按插图参考组
-			// 整组圈而不是按名匹配。
+			// 视觉想法步（核对步「跳过核对」直达，task 09）：EPUB 插图默认
+			// 不入选，两张都勾上——人设图经裁切进人物参考与造型候选，彩色图
+			// 参与画风来源判定；准备的筛选/裁切单元只跑入选插图，盒带录制时
+			// 作者在 revise 里写入同一批入选 id，且走的是 reviseTxtProject
+			// 真实路径（references 落盘一致）——少勾一张就会丢 strict replay
+			// 必须应答的裁切请求。勾选框的可访问名是 img alt 与说明文字的
+			// 串接，按插图参考组整组圈而不是按名匹配。
 			{
 				const illustrationsGroup = page1.getByRole('group', {
 					name: /插图参考/,
 				})
-				for (const checkbox of await illustrationsGroup
-					.getByRole('checkbox')
-					.all())
+				const checkboxes = illustrationsGroup.getByRole('checkbox')
+				await expect(checkboxes).toHaveCount(2)
+				for (const checkbox of await checkboxes.all())
 					if (!(await checkbox.isChecked())) await checkbox.check()
 			}
 			// 关门再点开始：第一段必须零提交（盒带作者的 leg one 用 gated
@@ -359,8 +408,17 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				await delay(1500)
 				expect(await requestCount(gateDir)).toBe(restartedCount)
 
-				// ---- step 7: 继续 — preparation resumes; autoFinalize 关，
-				// 准备落定后概览页挂出视觉设定链接（visual != null 且放行门未开）。 ----
+				// ---- step 7: 继续 — preparation resumes and lands on the visual
+				// workbench gate (task 06/08: the 确认点 1 confirm-visual phase is
+				// dead; the workbench gate is snapshot-driven — once preparation
+				// commits the cards, the production page's header links into the
+				// workbench while 第一章放行门 is still closed). The cassette
+				// replays the author's exact serial order: preparation settles
+				// with draft cards BEFORE any costume batch draws, so the
+				// maintainer-scale pacing is deterministic — drain the parked
+				// preparation units in pulses behind the closed gate until the
+				// gate link appears, never opening the floodgates into the
+				// workbench batches. ----
 				await page2.getByRole('button', { name: '继续准备' }).click()
 				await expect(panel2.getByText('正在准备制作')).toBeVisible({
 					timeout: 15_000,
@@ -382,49 +440,89 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 					const match = /(\d+) \/ 2/.exec(textContent ?? '')
 					return match ? Number(match[1]) : -1
 				}
-				await expect
-					.poll(previewCount2, { timeout: 30_000, intervals: [100] })
-					.toBeGreaterThan(0)
-				await expect
-					.poll(previewCount2, { timeout: 30_000, intervals: [100] })
-					.toBe(2)
+				// Preparation converges in finitely many waves: the units are
+				// concurrent in the author (preview/synthesis lanes pool up to
+				// 6), so the window drains through the wide-open gate exactly
+				// the way the cassette was burned (see drainOpen's comment).
+				// The closing wave commits the workbench cards and nothing else
+				// can park — the link must surface. The 240s budget is the old
+				// step's own.
+				await drainOpen(
+					gateDir,
+					async () => (await previewCount2()) > 0,
+					Date.now() + 240_000,
+					'章节预读脉冲前进（>0）',
+				)
+				await drainOpen(
+					gateDir,
+					async () => (await previewCount2()) === 2,
+					Date.now() + 240_000,
+					'章节预读走满（2/2）',
+				)
 				// 视觉设定工作台（task 06）：确认点 1 已废止——没有「选择主视觉」
-				// 门禁链接；工作台入口是概览页 PhaseCard 的「视觉设定」链接
-				// （快照事实驱动：visual != null && !firstChapterReady）。
-				const overviewLink = page2
+				// 门禁链接；工作台入口是概览页 PhaseCard 与制作页头部的
+				// 「视觉设定」链接（快照事实驱动：visual != null &&
+				// !firstChapterReady）。准备落定后除了链接出现再无在途请求——
+				// 这里补最后一次开闸 draining，而不是裸等链接。
+				const workbenchLink = page2
 					.getByRole('link', { name: '视觉设定', exact: true })
 					.first()
-				await expect(overviewLink).toBeVisible({ timeout: 240_000 })
+				await drainOpen(
+					gateDir,
+					() => workbenchLink.isVisible().catch(() => false),
+					Date.now() + 240_000,
+					'准备落定（视觉设定链接出现）',
+				)
 				await capture(page2, '08-preparation-done')
 
-				// ---- step 8: 视觉设定工作台 — EPUB 裁入的候选进角色组；
-				// 「在这张基础上改」真实重画一组候选。 ----
-				await overviewLink.click()
+				// ---- step 8: the visual workbench — draft cards settle, the
+				// style gate keeps costume candidates back until 定稿画风, and
+				// one costume batch repaints for real through 在这张基础上改.
+				// The batch lanes are concurrent in the author, so every
+				// workbench window drains through drainOpen (the wide-open
+				// gate); the cassette's phased order (style batch → first
+				// costume batch → redraw batch, then — and only then — chapter
+				// production) is enforced by the maintainer's clicks. ----
+				await workbenchLink.click()
 				await expect(page2.getByTestId('visual-page')).toBeVisible({
 					timeout: 15_000,
 				})
-				// 自动定稿关：画风卡还是草稿。先定稿画风——快照里首批造型候选
-				// 已在（盒带按「候选批次完成后手工定稿」录制），但角色定稿的门
-				// 与盒带录入的重画命令都要求画风已定稿。
+				// 自动定稿关：画风卡还是草稿。先定稿画风——盒带按这个次序
+				// 录制，角色定稿的门与重画命令都要求画风已定稿。定稿命令 await
+				// 它触发的主视觉与首批补画落定后才返回（session.ts
+				// finalizeCardWithEffects 的烧账确定性），而 runJob 不串行化
+				// 命令——准备尾巴与补画批次的每个请求都扣在关着的门内，
+				// 只有开闸 draining 它们才走得到落定。
 				await page2.getByTestId('visual-rail-item-style').click()
-				await expect(page2.getByTestId('style-card')).toBeVisible()
-				await page2.getByTestId('card-finalize').click()
+				const styleCard = page2.getByTestId('style-card')
+				await expect(styleCard).toBeVisible()
+				await styleCard.getByTestId('card-finalize').click()
+				await drainOpen(
+					gateDir,
+					() =>
+						styleCard
+							.getByTestId('card-status')
+							.filter({ hasText: '已定稿' })
+							.isVisible()
+							.catch(() => false),
+					Date.now() + 240_000,
+					'定稿画风卡（含主视觉批次落定）',
+				)
 				// 画风卡定稿不触发开工（firstChapterReady 还差角色卡），
 				// 没有确认弹窗；状态直接翻成已定稿。
-				await expect(
-					page2.getByTestId('card-status').filter({ hasText: '已定稿' }),
-				).toBeVisible({ timeout: 15_000 })
 				await expect(
 					page2.getByRole('button', { name: '去制作页' }),
 				).toHaveCount(0)
 				// Ada 的角色卡：EPUB 筛选把人设图裁进造型候选（source 'epub'，
 				// 批次第一张）——筛选裁决真的跑过。rail 项 testid 按 cardId
-				// 命名，按可见文本进卡。
+				// 命名，按可见文本进卡。首批造型候选是画风定稿的尾随效果，
+				// 同一轮 draining 里按盒带速度烧完。
 				const adaItem = page2
 					.getByTestId('visual-rail')
 					.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
 				await adaItem.click()
-				await expect(page2.getByTestId('character-card')).toBeVisible()
+				const characterCard = page2.getByTestId('character-card')
+				await expect(characterCard).toBeVisible()
 				const costumeBlocks = page2.locator('[data-testid^="costume-block-"]')
 				const costumeTestId = await costumeBlocks
 					.first()
@@ -436,12 +534,45 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				)
 				expect(costumeId).toBeTruthy()
 				const block = page2.getByTestId(`costume-block-${costumeId}`)
-				// 第一版第一张是 EPUB 裁入的候选（盒带断言 source 'epub'）；
-				// 候选图真的加载出来——UI 层不再把 EPUB 标签逐张铺开，诚实断言
-				// 留在候选层级：版本 1 的候选渲染（EPUB 来源由 cassette 在后端断言）。
-				await expect(
-					page2.getByTestId(`candidate-${costumeId}-1-1`),
-				).toBeVisible({ timeout: 60_000 })
+				await drainOpen(
+					gateDir,
+					() =>
+						page2
+							.getByTestId(`candidate-${costumeId}-1-1`)
+							.isVisible()
+							.catch(() => false),
+					Date.now() + 240_000,
+					'首批造型候选渲染',
+				)
+				// The EPUB screening lane survives into the workbench: the first
+				// batch's first candidate is the costume-epub edit derived from
+				// the character design's crops — the screening verdicts and the
+				// crop pipeline really ran. The UI renders no provenance label,
+				// but the production snapshot carries every candidate's `source`
+				// (contract visualCandidateSource): the Ada group's version-1
+				// candidate 1 must be the 'epub' one, and every candidate image
+				// really decodes.
+				const snapshot = await call(page2, 'production.get', {
+					workId: workId as string,
+				})
+				const adaGroups =
+					snapshot.visual?.groups.filter(
+						(group) => group.characterName === 'Ada',
+					) ?? []
+				expect(adaGroups.length).toBeGreaterThan(0)
+				// 每组首批（version 1）的第 1 张候选即以裁切插图为身份参考的
+				// costume-epub 编辑——快照 cachePath 投影成内容寻址缓存副本
+				// （session.ts workbenchDisplayCopy），来源真相只在 source 字段。
+				for (const group of adaGroups) {
+					const firstBatch = group.versions.find(
+						(version) => version.version === 1,
+					)
+					expect(firstBatch).toBeTruthy()
+					const epubCandidate = firstBatch?.candidates.find(
+						(candidate) => candidate.candidateIndex === 1,
+					)
+					expect(epubCandidate?.source).toBe('epub')
+				}
 				await expect
 					.poll(() =>
 						block
@@ -459,20 +590,35 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 					)
 					.toBe(true)
 				await capture(page2, '09-visual-workbench')
-				// 「在这张基础上改」（旧「重出这张」的工作台形态）：以版本 1 第
-				// 一张为基底、盒带录入的修改意见原样重画 2 张——出图是真实模型
-				// 往返，candidates 段的请求计数再动一次，版本 2 的候选落进组里。
+				// 「在这张基础上改」（旧「重出这张」的工作台形态）：以当前基底
+				// （未选时即版本 1 第一张）、盒带录入的修改意见原样重画 2 张——
+				// 出图是真实模型往返，candidates 段的请求计数再动一次，版本 2
+				// 的候选落进组里。重画是命令返回后的后台批次：请求计数先动、
+				// drawing 标记（重画行换成 ActionProgressLine + 停止）消失即
+				// 落定，全程开闸 draining。
 				await page2
 					.getByTestId(`costume-redraw-note-${costumeId}`)
 					.fill('在这张基础上改：保留构图，微调光影。')
 				const regenRequestsBefore = await requestCount(gateDir)
 				await page2.getByTestId(`costume-redraw-submit-${costumeId}`).click()
-				await expect
-					.poll(() => requestCount(gateDir), {
-						timeout: 60_000,
-						intervals: [100],
-					})
-					.toBeGreaterThan(regenRequestsBefore)
+				const redrawDeadline = Date.now() + 240_000
+				let redrawMoved = false
+				await drainOpen(
+					gateDir,
+					async () => {
+						if ((await requestCount(gateDir)) > regenRequestsBefore)
+							redrawMoved = true
+						return (
+							redrawMoved &&
+							!(await block
+								.getByRole('button', { name: '停止', exact: true })
+								.isVisible()
+								.catch(() => false))
+						)
+					},
+					redrawDeadline,
+					'在这张基础上改的重画批次落定',
+				)
 				await expect(
 					page2.getByTestId(`candidate-${costumeId}-2-1`),
 				).toBeVisible({ timeout: 120_000 })
@@ -486,21 +632,22 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				// 抽屉里——版本 1 的形状断言随抽屉打开一起断言（见下方）。
 				// 定稿角色卡：这次定稿使 firstChapterReady 由 false 变 true，
 				// 工作台弹出去留确认（提示不是闸门——制作已在后台开工）。
-				// 顺序不可换：定稿把每组最新版第一张装成立绘基准，恢复必须在
-				// 定稿之后才能把它改写回版本 1（与盒带录入的命令次序一致；
-				// 写/审步远在出图步之前，恢复在出图读取立绘文件前落定）。
-				await page2.getByTestId('card-finalize').click()
+				// 顺序不可换：定稿安装沿用生效指针、无指针时退回最新版第一张，
+				// 恢复必须在定稿之后才能把它改写回版本 1（与盒带录入的命令
+				// 次序一致；写/审步远在出图步之前，恢复在出图读取立绘文件前
+				// 落定）。
+				await characterCard.getByTestId('card-finalize').click()
 				await expect(page2.getByTestId('start-confirm-dialog')).toBeVisible({
 					timeout: 15_000,
 				})
 				// 先「留下」完成恢复，再自己去制作页——恢复是出图输入的一部分。
+				// Chapter production now burns behind the closed gate (drainOpen
+				// re-closes it in its finally); it reopens wide only after the
+				// restore lands — every later step replays at cassette speed.
 				await page2.getByRole('button', { name: '留下' }).click()
 				// 版本历史入口在卡头「更多」菜单里；恢复版本 1 的候选 2——
 				// 与盒带录制的 restoreVersion candidateIndex 逐字节一致。
-				await page2
-					.getByTestId('character-card')
-					.getByRole('button', { name: '更多' })
-					.click()
+				await characterCard.getByRole('button', { name: '更多' }).click()
 				await page2.getByTestId('character-version-history').click()
 				// 抽屉里版本 1 的候选逐张列出：第一版带 EPUB 候选与生成候选
 				// （多于一张），版本 2 是「在这张基础上改」重画的 2 张。
@@ -530,7 +677,10 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 						{ timeout: 15_000 },
 					)
 					.toEqual([`${costumeId}:1`])
-				// 恢复落定：去制作页等第一章。
+				// 恢复落定：开闸到底——之后的每一步都按盒带速度回放；去制作页
+				// 等第一章（工作台只挂「第一章已在制作」提示，确认第一章的入口
+				// 在制作页头部——正是弹窗「去制作页」提供的导航）。
+				await openReplayGate(gateDir)
 				await page2.evaluate((hash) => {
 					location.hash = hash
 				}, `#/work/${workId}/production`)

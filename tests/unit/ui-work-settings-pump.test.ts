@@ -290,6 +290,39 @@ describe('work settings auto-save pump', () => {
 		expect(bridge.saves).toHaveLength(2)
 	})
 
+	it('the visual-direction toggles render with helper text and write autoFinalize / confirmFirstChapter', async () => {
+		vi.useFakeTimers()
+		const bridge = installNovelive()
+		await mountDrawer()
+		await flush()
+
+		// 两个开关都带着说明小字渲染（任务 09：取代旧「已有参考图时停在
+		// 确认点 1」的开关）；默认 autoFinalize 关、confirmFirstChapter 开。
+		const text = document.body.textContent ?? ''
+		expect(text).toContain('候选画完后自动定稿并开工，不用逐张确认。')
+		expect(text).toContain('关闭后第一章发布，后续章节不停直接继续做。')
+
+		// 拨动「自动定稿」：整份草稿写回里 autoFinalize 翻开、
+		// confirmFirstChapter 保持默认开——键名没有接错。
+		await click(toggle('自动定稿'))
+		expect(bridge.saves).toHaveLength(1)
+		expect(bridge.saves[0].settings.autoFinalize).toBe(true)
+		expect(bridge.saves[0].settings.confirmFirstChapter).toBe(true)
+
+		// 第一笔写回落地后拨动「第一章做完后停下」：同一整份快照里
+		// 两个键都按界面状态写回。
+		await act(async () => {
+			bridge.accept(bridge.saves[0])
+			await Promise.resolve()
+		})
+		await click(toggle('第一章做完后停下'))
+		expect(bridge.saves).toHaveLength(2)
+		expect(bridge.saves[1].settings.autoFinalize).toBe(true)
+		expect(bridge.saves[1].settings.confirmFirstChapter).toBe(false)
+		// 旧字段已经废除：写回的整份设置里不得再出现它。
+		expect(bridge.saves[1].settings).not.toHaveProperty('confirmWithReferences')
+	})
+
 	it('a conflict keeps the dirty draft and the banner warns about unsaved edits', async () => {
 		vi.useFakeTimers()
 		const bridge = installNovelive()

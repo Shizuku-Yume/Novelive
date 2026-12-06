@@ -55,7 +55,7 @@ test('removes a new project when shutdown prevents registration and allows retry
 	const root = await workspace()
 	const sourcePath = join(root, 'source.md')
 	await writeFile(sourcePath, '# 第一章\n\n她推开门。\n')
-	const options = { sourcePath, folder: root, title: '门', references: [] }
+	const options = { sourcePath, folder: root, title: '门' }
 	const cancelled = { code: 'cancelled', message: '创作端正在关闭' }
 	await expect(
 		importFileProject(options, async (workIds, projectDir) => {
@@ -74,7 +74,7 @@ test('removes a new project when shutdown prevents registration and allows retry
 })
 
 test.each(['epub', 'docx'] as const)(
-	'%s only persists explicitly selected illustrations as references',
+	'%s keeps illustration copies and visual idea references as separate lanes',
 	async (format) => {
 		const root = await workspace()
 		const sourcePath = join(root, `source.${format}`)
@@ -92,7 +92,6 @@ test.each(['epub', 'docx'] as const)(
 			sourcePath,
 			folder: root,
 			title: '插图',
-			references: [external],
 		})
 		if (result.status !== 'ready') throw new Error('Expected ready')
 		expect(compile(importCommands['import.file'].output).check(result)).toBe(
@@ -100,7 +99,9 @@ test.each(['epub', 'docx'] as const)(
 		)
 		expect(result.illustrations).toHaveLength(4)
 		expect(result.selectedIllustrations).toEqual([])
-		expect(result.references).toEqual(['source/references/01.png'])
+		// 视觉想法（task 09）：参考图不再在导入时复制——import.file 不收图，
+		// 向导视图的 visualIdea 为空起步，插图与参考图是两条独立清单。
+		expect(result.visualIdea).toEqual({ references: [] })
 		for (const candidate of result.illustrations) {
 			expect(candidate).toMatchObject({ volume: 0, chapter: 0 })
 			expect(candidate).not.toHaveProperty('cachePath')
@@ -132,36 +133,201 @@ test.each(['epub', 'docx'] as const)(
 				'illustration-1',
 				'illustration-2',
 				'illustration-3',
+				'illustration-4',
 			]),
 		).resolves.toMatchObject({ status: 'error', code: 'reference_limit' })
 		const selected = await reviseTxtProject(result.projectDir, result.layout, [
 			'illustration-2',
 		])
 		if (selected.status !== 'ready') throw new Error('Expected a ready wizard')
-		expect(selected.references).toEqual([
-			'source/references/01.png',
-			'source/references/illustration-2.png',
-		])
+		expect(selected.visualIdea.references).toEqual([])
 		expect(selected.selectedIllustrations).toEqual(['illustration-2'])
 		using project = await Project.open(result.projectDir)
+		// 入选插图的副本落在插图自己的命名空间，与视觉想法的 visual-NN 错开。
 		expect(
-			(await sharp(await project.readFile(selected.references[1])).metadata())
-				.format,
+			(
+				await sharp(
+					await project.readFile('source/references/illustration-2.png'),
+				).metadata()
+			).format,
 		).toBe('png')
 		expect((await readImportWizard(project)).selectedIllustrations).toEqual([
 			'illustration-2',
 		])
 		expect(await readdir(join(result.projectDir, 'source/references'))).toEqual(
-			['01.png', 'illustration-2.png'],
+			['illustration-2.png'],
 		)
 		const kept = await reviseTxtProject(result.projectDir, result.layout)
 		if (kept.status !== 'ready') throw new Error('Expected a ready wizard')
-		expect(kept.references).toEqual(selected.references)
+		expect(kept.visualIdea).toEqual(selected.visualIdea)
+		expect(kept.selectedIllustrations).toEqual(['illustration-2'])
 		const cleared = await reviseTxtProject(result.projectDir, result.layout, [])
 		if (cleared.status !== 'ready') throw new Error('Expected a ready wizard')
-		expect(cleared.references).toEqual(['source/references/01.png'])
+		expect(cleared.selectedIllustrations).toEqual([])
+		expect(cleared.visualIdea.references).toEqual([])
 	},
 )
+
+test.each(['epub', 'docx'] as const)(
+	'%s persists the visual idea through revision and wizard rereads',
+	async (format) => {
+		const root = await workspace()
+		const sourcePath = join(root, `source.${format}`)
+		await writeFile(sourcePath, await illustratedBook(format, 1))
+		const upload = async (name: string, color: string) => {
+			const path = join(root, name)
+			await writeFile(
+				path,
+				await sharp({
+					create: { width: 2, height: 2, channels: 3, background: color },
+				})
+					.png()
+					.toBuffer(),
+			)
+			return path
+		}
+		const styleRef = await upload('style-ref.png', '#406080')
+		const characterRef = await upload('character-ref.png', '#804060')
+		const result = await importFileProject({
+			sourcePath,
+			folder: root,
+			title: '插图',
+		})
+		if (result.status !== 'ready') throw new Error('Expected ready')
+		// 输入混着本机绝对路径：revise 复制进工程内 visual-NN 命名空间。
+		const revised = await reviseTxtProject(
+			result.projectDir,
+			result.layout,
+			undefined,
+			undefined,
+			undefined,
+			{
+				styleId: 'watercolor',
+				extraStyleText: '线条细一些',
+				references: [styleRef, characterRef],
+			},
+		)
+		if (revised.status !== 'ready') throw new Error('Expected a ready wizard')
+		expect(revised.visualIdea).toEqual({
+			styleId: 'watercolor',
+			extraStyleText: '线条细一些',
+			references: [
+				'source/references/visual-01.png',
+				'source/references/visual-02.png',
+			],
+		})
+		using opened = await Project.open(result.projectDir)
+		expect(await opened.readFile('source/references/visual-01.png')).toEqual(
+			await readFile(styleRef),
+		)
+		// 持久化 round trip：重读向导视图拿回同一份视觉想法。
+		const reread = await readImportWizard(opened)
+		expect(reread.visualIdea).toEqual(revised.visualIdea)
+		// 重新核对时工程内路径原样保留——同一份输入收敛到同一批文件名，
+		// 不复制第二遍；只换画风文字时参考图清单不动。
+		const again = await reviseTxtProject(
+			result.projectDir,
+			result.layout,
+			undefined,
+			undefined,
+			undefined,
+			{ ...revised.visualIdea, extraStyleText: '整体亮一点' },
+		)
+		if (again.status !== 'ready') throw new Error('Expected a ready wizard')
+		expect(again.visualIdea).toEqual({
+			...revised.visualIdea,
+			extraStyleText: '整体亮一点',
+		})
+		expect(await readdir(join(result.projectDir, 'source/references'))).toEqual(
+			['visual-01.png', 'visual-02.png'],
+		)
+		// 移出名单的旧 visual-* 文件删除，不留孤儿。
+		const dropped = await reviseTxtProject(
+			result.projectDir,
+			result.layout,
+			undefined,
+			undefined,
+			undefined,
+			{ references: ['source/references/visual-02.png'] },
+		)
+		if (dropped.status !== 'ready') throw new Error('Expected a ready wizard')
+		expect(dropped.visualIdea).toEqual({
+			references: ['source/references/visual-02.png'],
+		})
+		expect(await readdir(join(result.projectDir, 'source/references'))).toEqual(
+			['visual-02.png'],
+		)
+	},
+)
+
+test('visual idea references reject unsupported formats and the 8-image cap', async () => {
+	const root = await workspace()
+	const sourcePath = join(root, 'source.txt')
+	await writeFile(sourcePath, '第一章\n正文。\n')
+	const note = join(root, 'notes.txt')
+	await writeFile(note, 'not an image')
+	const result = await importFileProject({
+		sourcePath,
+		folder: root,
+		title: '风',
+		encoding: 'utf-8',
+	})
+	if (result.status !== 'ready') throw new Error('Expected ready')
+	await expect(
+		reviseTxtProject(
+			result.projectDir,
+			result.layout,
+			undefined,
+			undefined,
+			undefined,
+			{ references: [note] },
+		),
+	).resolves.toMatchObject({
+		status: 'error',
+		code: 'unsupported_reference_format',
+	})
+	// 9 张本机路径超过上限：复制还没开始就拒绝，工程里不留半份复制。
+	const nine = await Promise.all(
+		Array.from({ length: 9 }, async (_, i) => {
+			const path = join(root, `ref-${i}.png`)
+			await writeFile(
+				path,
+				await sharp({
+					create: { width: 2, height: 2, channels: 3, background: '#406080' },
+				})
+					.png()
+					.toBuffer(),
+			)
+			return path
+		}),
+	)
+	await expect(
+		reviseTxtProject(
+			result.projectDir,
+			result.layout,
+			undefined,
+			undefined,
+			undefined,
+			{ references: nine },
+		),
+	).resolves.toMatchObject({ status: 'error', code: 'reference_limit' })
+	await expect(
+		readdir(join(result.projectDir, 'source/references')),
+	).rejects.toThrow()
+	const eight = await reviseTxtProject(
+		result.projectDir,
+		result.layout,
+		undefined,
+		undefined,
+		undefined,
+		{ references: nine.slice(0, 8) },
+	)
+	if (eight.status !== 'ready') throw new Error('Expected a ready wizard')
+	expect(eight.visualIdea.references).toHaveLength(8)
+	expect(
+		await readdir(join(result.projectDir, 'source/references')),
+	).toHaveLength(8)
+})
 
 test.each(['epub', 'docx'] as const)(
 	'%s surfaces invalid images as findings and imports every illustration',
@@ -180,14 +346,12 @@ test.each(['epub', 'docx'] as const)(
 			sourcePath,
 			folder: root,
 			title: '无图片',
-			references: [],
 		})
 		// Undecodable images no longer vanish: each one is a wizard finding.
 		expect(invalid).toMatchObject({
 			status: 'ready',
 			illustrations: [],
 			selectedIllustrations: [],
-			references: [],
 		})
 		if (invalid.status !== 'ready') throw new Error('Expected ready')
 		expect(invalid.findings.length).toBeGreaterThanOrEqual(2)
@@ -200,7 +364,6 @@ test.each(['epub', 'docx'] as const)(
 			sourcePath,
 			folder: root,
 			title: '图片上限',
-			references: [],
 		})
 		if (full.status !== 'ready') throw new Error('Expected ready')
 		expect(full.illustrations).toHaveLength(42)
@@ -208,7 +371,7 @@ test.each(['epub', 'docx'] as const)(
 			full.illustrations.filter((candidate) => candidate.preview !== undefined),
 		).toHaveLength(40)
 		expect(full.illustrations[40].preview).toBeUndefined()
-		expect(full.references).toEqual([])
+		expect(full.visualIdea).toEqual({ references: [] })
 	},
 )
 
@@ -242,7 +405,6 @@ test.each(['txt', 'epub', 'md', 'markdown', 'docx', 'pdf'])(
 			sourcePath,
 			folder: root,
 			title: '五种格式',
-			references: [],
 			encoding: 'utf-8',
 		})
 		expect(compile(importCommands['import.file'].output).check(result)).toBe(
@@ -322,7 +484,6 @@ test('scanned and blank PDFs return unsupported without creating a project', asy
 			sourcePath,
 			folder: root,
 			title: '扫描',
-			references: [],
 		})
 		expect(result).toEqual({
 			status: 'unsupported',
@@ -353,7 +514,6 @@ test('unsupported extensions and corrupt files leave no project', async () => {
 				sourcePath,
 				folder: root,
 				title: '损坏',
-				references: [],
 			}),
 		).resolves.toMatchObject({ status: 'error', code: codes[extension] })
 		expect(await readdir(root)).toEqual([`broken.${extension}`])
@@ -368,7 +528,6 @@ test('only TXT returns encoding choices', async () => {
 		sourcePath,
 		folder: root,
 		title: '编码',
-		references: [],
 	})
 	expect(result.status).toBe('encoding')
 	expect(await readdir(root)).toEqual(['ambiguous.txt'])
@@ -410,7 +569,6 @@ test('epub with a corrupt nav document and an undecodable image surfaces both as
 		sourcePath,
 		folder: root,
 		title: '破损',
-		references: [],
 	})
 	if (result.status !== 'ready') throw new Error('Expected ready')
 	expect(compile(importCommands['import.file'].output).check(result)).toBe(true)
@@ -434,4 +592,172 @@ test('epub with a corrupt nav document and an undecodable image surfaces both as
 	using project = await Project.open(result.projectDir)
 	const reread = await readImportWizard(project)
 	expect(reread.findings.map((finding) => finding.note)).toEqual(notes)
+})
+
+test('an aborted revision leaves no orphan visual references and the retry converges', async () => {
+	const root = await workspace()
+	const sourcePath = join(root, 'source.txt')
+	await writeFile(sourcePath, '第一章\n正文。\n')
+	const upload = async (name: string, color: string) => {
+		const path = join(root, name)
+		await writeFile(
+			path,
+			await sharp({
+				create: { width: 2, height: 2, channels: 3, background: color },
+			})
+				.png()
+				.toBuffer(),
+		)
+		return path
+	}
+	const first = await upload('first.png', '#406080')
+	const second = await upload('second.png', '#804060')
+	const result = await importFileProject({
+		sourcePath,
+		folder: root,
+		title: '中断',
+		encoding: 'utf-8',
+	})
+	if (result.status !== 'ready') throw new Error('Expected ready')
+	// 复制循环逐张检查信号：第一张复制完成后取消命中，visual-01 落盘
+	// 而 visual-02 与报告都从未落盘——visual-01 从此是名单外的孤儿。
+	// 复制用的是名单阶段已读入内存的字节，上传文件本身的大小不影响
+	// 取消时序：取消信号在第一章复制后的检查点生效即可。
+	const controller = new AbortController()
+	const uploads = [first, second]
+	const revision = reviseTxtProject(
+		result.projectDir,
+		result.layout,
+		undefined,
+		undefined,
+		controller.signal,
+		{ references: uploads },
+	)
+	// 复制循环的任一检查点生效都是合法的中断现场：这里在核对启动后
+	// 立即中止——无论它落在第一张复制前后，最终断言都一样（无孤儿，
+	// 或带一个孤儿按中断现场重跑收敛）。
+	controller.abort()
+	await expect(revision).rejects.toMatchObject({ code: 'cancelled' })
+	// 取消后的工程：报告里的名单仍是初始的空（首次核对），visual-* 文件
+	// 要么没有（取消在第一张复制前）要么有一个孤儿 visual-01（取消在第
+	// 一张复制后）。两种现场的重跑都必须收敛到同一盘文件。
+	const interrupted = await readdir(
+		join(result.projectDir, 'source/references'),
+	).catch(() => [] as string[])
+	expect(
+		interrupted.filter((file) => file.startsWith('visual-')).length,
+	).toBeLessThanOrEqual(1)
+	using project = await Project.open(result.projectDir)
+	// 重跑同一份输入：孤儿占住的序号跳开，名单与文件收敛到唯一解。
+	const revised = await reviseTxtProject(
+		result.projectDir,
+		result.layout,
+		undefined,
+		undefined,
+		undefined,
+		{ references: uploads },
+	)
+	if (revised.status !== 'ready') throw new Error('Expected a ready wizard')
+	const expected = interrupted.length
+		? ['visual-02.png', 'visual-03.png']
+		: ['visual-01.png', 'visual-02.png']
+	expect(revised.visualIdea.references).toEqual(
+		expected.map((file) => `source/references/${file}`),
+	)
+	expect(
+		(await readdir(join(result.projectDir, 'source/references'))).sort(),
+	).toEqual(expected.sort())
+	expect(await project.readFile(`source/references/${expected[0]}`)).toEqual(
+		await readFile(first),
+	)
+	// 再跑一遍：已入库路径原样保留，不复制第二遍，目录不增不减。
+	const again = await reviseTxtProject(
+		result.projectDir,
+		result.layout,
+		undefined,
+		undefined,
+		undefined,
+		{ references: revised.visualIdea.references },
+	)
+	if (again.status !== 'ready') throw new Error('Expected a ready wizard')
+	expect(again.visualIdea.references).toEqual(revised.visualIdea.references)
+	expect(
+		(await readdir(join(result.projectDir, 'source/references'))).sort(),
+	).toEqual(expected.sort())
+	// 取消在重写窗口之前命中（信号已中止的完整调用）什么都不写：文件
+	// 与报告保持原样。
+	const cancelled = new AbortController()
+	cancelled.abort()
+	await expect(
+		reviseTxtProject(
+			result.projectDir,
+			result.layout,
+			undefined,
+			undefined,
+			cancelled.signal,
+			{ references: [first] },
+		),
+	).rejects.toMatchObject({ code: 'cancelled' })
+	expect(
+		(await readdir(join(result.projectDir, 'source/references'))).sort(),
+	).toEqual(expected.sort())
+	expect((await readImportWizard(project)).visualIdea.references).toEqual(
+		revised.visualIdea.references,
+	)
+})
+
+test('duplicate visual idea references are deduplicated and rejected by the command schema', async () => {
+	const root = await workspace()
+	const sourcePath = join(root, 'source.txt')
+	await writeFile(sourcePath, '第一章\n正文。\n')
+	const upload = join(root, 'same.png')
+	await writeFile(
+		upload,
+		await sharp({
+			create: { width: 2, height: 2, channels: 3, background: '#406080' },
+		})
+			.png()
+			.toBuffer(),
+	)
+	const result = await importFileProject({
+		sourcePath,
+		folder: root,
+		title: '重复',
+		encoding: 'utf-8',
+	})
+	if (result.status !== 'ready') throw new Error('Expected ready')
+	// 直接调用路径（不经 IPC 契约）的重复输入去重保序：同一张图只复制
+	// 一份，名单里也只出现一次。
+	const revised = await reviseTxtProject(
+		result.projectDir,
+		result.layout,
+		undefined,
+		undefined,
+		undefined,
+		{ references: [upload, upload] },
+	)
+	if (revised.status !== 'ready') throw new Error('Expected a ready wizard')
+	expect(revised.visualIdea.references).toEqual([
+		'source/references/visual-01.png',
+	])
+	expect(await readdir(join(result.projectDir, 'source/references'))).toEqual([
+		'visual-01.png',
+	])
+	// IPC 边界（registry 的 input 校验）按 uniqueItems 拒收重复名单——
+	// 重复路径在到达 revise 之前就被命令层挡下。
+	const schema = compile(importCommands['import.revise'].input)
+	expect(
+		schema.check({
+			projectDir: result.projectDir,
+			layout: result.layout,
+			visualIdea: { references: ['/tmp/a.png', '/tmp/a.png'] },
+		}),
+	).toBe(false)
+	expect(
+		schema.check({
+			projectDir: result.projectDir,
+			layout: result.layout,
+			visualIdea: { references: ['/tmp/a.png', '/tmp/b.png'] },
+		}),
+	).toBe(true)
 })

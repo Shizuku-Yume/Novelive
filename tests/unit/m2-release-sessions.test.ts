@@ -35,7 +35,6 @@ async function setup() {
 		sourcePath: fixture.pathname,
 		folder,
 		title: '风',
-		references: [],
 	})
 	if (view.status !== 'ready') throw new Error('expected a project')
 	const runtime = createCreatorRuntime({

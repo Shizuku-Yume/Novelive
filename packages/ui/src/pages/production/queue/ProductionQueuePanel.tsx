@@ -41,7 +41,7 @@ type InactiveRow =
 			status: 'preparing'
 			visualPending?: boolean
 			preparation: {
-				status: 'running' | 'stopped' | 'failed' | 'blocked'
+				status: 'running' | 'stopped' | 'failed' | 'blocked' | 'done'
 				activeStage?: {
 					id: 'preview' | 'synthesis' | 'screening' | 'candidates'
 					done: number
@@ -88,6 +88,8 @@ function preparingLabel(work: Extract<InactiveRow, { status: 'preparing' }>) {
 			return t('准备失败')
 		case 'blocked':
 			return t('准备被挡住')
+		case 'done':
+			return t('准备完成 · 等你定稿')
 	}
 }
 
@@ -285,7 +287,10 @@ export function ProductionQueuePanel({
 											disabled={busy}
 											onClick={() => onStop(work.link.workId)}
 										/>
-									) : (
+									) : work.preparation.status ===
+										'done' ? // 准备已跑完、停在视觉设定工作台等定稿：没有可继续的准备，
+									// 动作入口是作品页浮现的工作台门，标题链接已指向那里。
+									null : (
 										<Button
 											variant="secondary"
 											size="sm"

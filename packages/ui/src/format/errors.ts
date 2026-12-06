@@ -175,9 +175,6 @@ const table: Record<AnyCode, Entry> = {
 		message: msg('无法加入，这个工程的系列数据已损坏。'),
 	},
 	join_target_missing: { message: msg('无法加入，找不到所选工程文件夹。') },
-	join_references_unsupported: {
-		message: msg('加入已有系列时不能添加参考图。'),
-	},
 	join_no_text: { message: msg('原文里没有正文，无法加入系列。') },
 	join_empty_sections: {
 		message: msg('无法加入，原文里有缺少正文的卷或章节。'),

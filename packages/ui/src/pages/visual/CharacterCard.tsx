@@ -194,7 +194,6 @@ export function CharacterCard({ workId, visual, card }: CardProps) {
 				workId={workId}
 				group={historyOpen ? (group ?? null) : null}
 				open={historyOpen}
-				readonly={final}
 				onClose={() => setHistoryOpen(false)}
 			/>
 		</div>

@@ -28,7 +28,10 @@ export function productionPrimaryAction(
 	},
 ): ProductionPrimaryAction {
 	const { phase, status, preparation, blockedChapterId } = snapshot
-	const gate = phase === 'confirm-visual' || phase === 'confirm-first'
+	// confirm-visual 相位已死（task 06：章节行在放行门成立时提交并当场恢复），
+	// 等待视觉定稿的作品由快照的 visual.gates 透出，不在这里拦截——准备
+	// stopped/done 与相位 preview 的组合自然不会落进下面的开始分支。
+	const gate = phase === 'confirm-first'
 	const chaptersRunning = status === 'producing'
 	const prepRunning = preparation?.status === 'running'
 	const prepActionable =

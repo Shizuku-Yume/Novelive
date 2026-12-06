@@ -129,12 +129,19 @@ function groupWorks(works: LibraryWork[]) {
 }
 
 /**
- * 队列里一部作品的状态：确认点、暂停（需要处理）、准备（制作中的一种）、
- * 制作中、已停止或已完成。准备与停下的作品同样来自 `production.getQueue`
- * 的 inactive 段，书库卡片与侧边栏、制作页共用同一组状态词（LIB-3 / PRD-6）。
+ * 队列里一部作品的状态：等待视觉定稿、第一章确认点、暂停（需要处理）、
+ * 准备（制作中的一种）、制作中、已停止或已完成。准备与停下的作品同样
+ * 来自 `production.getQueue` 的 inactive 段，书库卡片与侧边栏、制作页
+ * 共用同一组状态词（LIB-3 / PRD-6）。
+ *
+ * 等待视觉定稿（task 06 契约修订 fx-ui §2）：confirm_visual 相位已死——
+ * 章节行在放行门成立的那一刻提交并当场恢复，永不停在 confirm-visual。
+ * 信号由队列行持久事实投影（visualPending：准备跑过/有视觉候选，但画风
+ * 或第一章主要角色未定稿）驱动，优先级高于其余 inactive 状态词——它是
+ * 作品当前唯一可推进的动作。
  */
 export type QueueState =
-	| { kind: 'confirm-visual' | 'confirm-first' }
+	| { kind: 'visual-pending' | 'confirm-first' }
 	| { kind: 'attention' }
 	| { kind: 'producing' }
 	| {
@@ -160,11 +167,10 @@ export function queueState(
 	for (const work of queue.inactive) {
 		if (work.status === 'unavailable') continue
 		if (work.link.workId !== workId) continue
-		if (work.status === 'awaiting_confirm')
-			return {
-				kind:
-					work.reason === 'confirm_visual' ? 'confirm-visual' : 'confirm-first',
-			}
+		if (work.status === 'preparing' || work.status === 'paused') {
+			if (work.visualPending) return { kind: 'visual-pending' }
+		}
+		if (work.status === 'awaiting_confirm') return { kind: 'confirm-first' }
 		if (work.status === 'preparing')
 			return {
 				kind: 'preparing',
@@ -254,7 +260,7 @@ function statusLine({
 					icon: PackageOpen,
 					tone: 'quiet' as const,
 				}
-	if (state?.kind === 'confirm-visual')
+	if (state?.kind === 'visual-pending')
 		return {
 			text: t('视觉设定等你定稿'),
 			icon: Palette,
@@ -507,7 +513,11 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 		<WorkCard
 			id={workId}
 			title={title}
-			to={workRoute('work', workId)}
+			to={
+				state?.kind === 'visual-pending'
+					? workRoute('visual', workId)
+					: workRoute('work', workId)
+			}
 			published={published}
 			chapters={chapters}
 			state={state}
@@ -515,7 +525,7 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 			badge={
 				<>
 					{work.reviewPending && <Chip active>{t('导入尚未核对')}</Chip>}
-					{state?.kind === 'confirm-visual' ? (
+					{state?.kind === 'visual-pending' ? (
 						<Chip active>{t('视觉设定')}</Chip>
 					) : state?.kind === 'confirm-first' ? (
 						<Chip active>{t('确认点 2')}</Chip>

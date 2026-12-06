@@ -16,20 +16,24 @@ function formatTime(epochMs: number): string {
  * 版本历史抽屉：一套造型的全部候选版本（新→旧），每版列出缩略图、
  * 当时的修改意见、时间、基底版本，以及「恢复这一版」（restoreVersion
  * ——与初次采用同一文件安装路径，不删历史、不新增版本）。当前生效的
- * 候选标「当前」，不提供重复恢复。定稿后恢复入口隐藏（结构只读）。
+ * 候选标「当前」，不提供重复恢复。
+ *
+ * 恢复入口不随定稿隐藏——它是定稿后唯一有效的改选通道：finalizeCard
+ * 安装的是「每组最新版第一张」，此前在草稿态的恢复会被定稿覆盖；真正
+ * 的改选流程是定稿后 restoreVersion 选中的候选（后端不拦 final 卡，
+ * 契约盒带作者驱动的正是 finalize → restore → 章节出图读恢复后的
+ * 安装）。readonly 只约束重画类编辑，不是恢复。
  */
 export function VersionHistoryDrawer({
 	workId,
 	group,
 	open,
-	readonly,
 	onClose,
 }: {
 	workId: string
 	/** 版本历史按套展示：打开抽屉时页面上定位到的那套造型。 */
 	group: VisualGroup | null
 	open: boolean
-	readonly: boolean
 	onClose(): void
 }) {
 	const commands = useVisualCommands(workId)
@@ -88,7 +92,10 @@ export function VersionHistoryDrawer({
 										group?.current?.version === version.version &&
 										group.current.candidateIndex === candidate.candidateIndex
 									return (
-										<div key={candidate.candidateIndex}>
+										<div
+											key={candidate.candidateIndex}
+											data-testid={`candidate-${group?.costumeId ?? ''}-${version.version}-${candidate.candidateIndex}`}
+										>
 											<img
 												src={window.novelive.resourceUrl(candidate.cachePath)}
 												alt={t('方案 {{value}}', {
@@ -96,31 +103,29 @@ export function VersionHistoryDrawer({
 												})}
 												decoding="async"
 											/>
-											{!readonly && (
-												<div className={styles.versionActions}>
-													{current ? (
-														<span className={styles.versionMeta}>
-															{t('当前生效')}
-														</span>
-													) : (
-														<Button
-															variant="ghost"
-															size="sm"
-															icon={History}
-															disabled={commands.busy}
-															data-testid={`version-restore-${version.version}`}
-															onClick={() =>
-																void restore(
-																	version.version,
-																	candidate.candidateIndex,
-																)
-															}
-														>
-															{t('恢复这一版')}
-														</Button>
-													)}
-												</div>
-											)}
+											<div className={styles.versionActions}>
+												{current ? (
+													<span className={styles.versionMeta}>
+														{t('当前生效')}
+													</span>
+												) : (
+													<Button
+														variant="ghost"
+														size="sm"
+														icon={History}
+														disabled={commands.busy}
+														data-testid={`version-restore-${version.version}-${candidate.candidateIndex}`}
+														onClick={() =>
+															void restore(
+																version.version,
+																candidate.candidateIndex,
+															)
+														}
+													>
+														{t('恢复这一版')}
+													</Button>
+												)}
+											</div>
 										</div>
 									)
 								})}

@@ -71,7 +71,11 @@ function isCurrent(
  *   失败重出用最新版第一张为基底、空意见是说不通的，所以这里沿用
  *   当前选中基底与创作者写的意见；没有意见时按钮禁用。
  *
- * 定稿后整块只读：radio 禁用、重画行隐藏、失败提示保留（它是事实）。
+ * 定稿后重画行隐藏、失败提示保留（它是事实）；选用 radio 不随定稿禁用——
+ * 选用就是 restoreVersion，是定稿后唯一有效的改选通道：finalizeCard 装的
+ * 是「每组最新版第一张」，定稿后改选只能靠 restore（后端不拦 final 卡，
+ * 契约盒带驱动的正是 finalize → restore → 章节出图读恢复后的安装）。
+ * 真正被定稿约束的是重画类编辑（redraw 写新版本），不是生效指针移动。
  */
 export function CostumeSection({
 	workId,
@@ -80,7 +84,7 @@ export function CostumeSection({
 }: {
 	workId: string
 	group: VisualGroup
-	/** 卡已定稿：输入只读、操作隐藏。 */
+	/** 卡已定稿：重画类编辑隐藏；选用 radio 仍可点（恢复语义见上）。 */
 	readonly: boolean
 }) {
 	const commands = useVisualCommands(workId)
@@ -206,7 +210,7 @@ export function CostumeSection({
 									type="radio"
 									name={`costume-${group.cardId}-${group.costumeId}`}
 									checked={current}
-									disabled={readonly || commands.busy}
+									disabled={commands.busy}
 									aria-label={label}
 									onChange={() =>
 										void restore(latest.version, candidate.candidateIndex)

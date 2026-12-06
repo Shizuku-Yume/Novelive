@@ -283,12 +283,14 @@ export function Toggle({
 	disabled,
 	title,
 	'aria-label': ariaLabel,
+	'data-testid': testId,
 }: {
 	on: boolean
 	onChange: (next: boolean) => void
 	disabled?: boolean
 	title?: string
 	'aria-label'?: string
+	'data-testid'?: string
 }) {
 	return (
 		<button
@@ -297,6 +299,7 @@ export function Toggle({
 			aria-checked={on}
 			aria-label={ariaLabel}
 			disabled={disabled}
+			data-testid={testId}
 			onClick={() => onChange(!on)}
 			title={title}
 			className={`${styles.toggle} ${on ? styles.toggleOn : ''}`}

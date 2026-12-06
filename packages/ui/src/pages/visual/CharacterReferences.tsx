@@ -219,7 +219,16 @@ export function CharacterReferences({
 						</span>
 					</button>
 				)}
-				<p className={styles.refCaption}>{slotCaption(ref)}</p>
+				{/* caption 宽度约束进槽位宽（全身/脸部各自的缩略图宽），
+				    超长出省略号、悬停 title 读全文——不顶框硬切半个字。 */}
+				<p
+					className={`${styles.refCaption} ${
+						slot === 'full' ? styles.refCaptionFull : styles.refCaptionFace
+					}`}
+					title={slotCaption(ref)}
+				>
+					{slotCaption(ref)}
+				</p>
 			</div>
 		)
 	}

@@ -195,10 +195,15 @@ export function GlobalProductionQueue() {
 			setBusy(false)
 		}
 	}
+	// 等你确认/定稿的作品数：确认点行、非主动暂停的待处理行，以及等待
+	// 视觉定稿（visualPending 投影）的行——后者哪怕准备状态是 stopped
+	// 也在等创作者的动作，不是「已停止」。
 	const waiting =
 		queue?.inactive.filter(
 			(work) =>
 				work.status === 'awaiting_confirm' ||
+				((work.status === 'paused' || work.status === 'preparing') &&
+					work.visualPending === true) ||
 				(work.status === 'paused' &&
 					work.reason !== 'stopped' &&
 					work.reason !== 'crashed'),

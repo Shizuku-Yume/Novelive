@@ -411,12 +411,11 @@ export function ProductionPage() {
 	// 制作被视觉设定挡着，头部必须给出进工作台的主链接——与相位无关。
 	const visualPending =
 		snapshot.visual !== null && !snapshot.visual.gates.firstChapterReady
-	const gate =
-		phase === 'confirm-visual' || visualPending
-			? 'visual'
-			: phase === 'confirm-first'
-				? 'confirmFirst'
-				: undefined
+	const gate = visualPending
+		? 'visual'
+		: phase === 'confirm-first'
+			? 'confirmFirst'
+			: undefined
 	const running = status === 'producing'
 	const inactive = queue?.inactive.find(
 		(work) =>

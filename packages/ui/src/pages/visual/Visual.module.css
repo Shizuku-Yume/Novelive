@@ -68,15 +68,19 @@
 }
 
 .countLink {
-	padding: 0;
+	padding: var(--space-px-2) var(--space-1);
 	border: 0;
+	border-radius: var(--radius-sm);
 	background: transparent;
 	color: var(--color-primary);
 	font: inherit;
 	font-weight: 500;
 	cursor: pointer;
-	text-decoration: underline;
-	text-underline-offset: 3px;
+	transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.countLink:hover {
+	background: var(--white-90);
 }
 
 .root {
@@ -233,6 +237,11 @@
 	min-width: 0;
 	min-height: 0;
 	background: var(--surface-raised);
+	/* 卡内容随这一格的宽度收放（候选网格降列、参考槽放大、外形
+	   降单列）：Agent 面板打开时 padding-inline-end 直接压窄这一格
+	   的内容盒，容器查询因此能看见真实剩余宽度（与设定集页同一
+	   容器查询模式，只是容器落在真正被挤压的格子上）。 */
+	container-type: inline-size;
 }
 
 .centerScroll {
@@ -253,7 +262,7 @@
    面板盖在页面上，卡的正文右移，永不压在面板底下（研究 §一）。
    面板宽 420px 取自 AgentPanel.module.css（width: min(420px, …)）。 */
 
-.page[data-agent-open="true"] .centerColumn {
+.page[data-agent-open="true"] .center {
 	padding-inline-end: calc(420px + var(--space-6));
 }
 

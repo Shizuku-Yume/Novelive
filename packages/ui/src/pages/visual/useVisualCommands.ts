@@ -70,7 +70,8 @@ export function useVisualCommands(workId: string) {
 		pending('production.finalizeCard') ||
 		pending('production.reopenCard') ||
 		pending('production.redrawCandidates') ||
-		pending('production.restoreVersion')
+		pending('production.restoreVersion') ||
+		pending('production.drawStyleSamples')
 
 	useEffect(() => {
 		if (!actionError) return
@@ -115,7 +116,12 @@ export function useVisualCommands(workId: string) {
 		return run('production.restoreVersion', { workId, ...input })
 	}
 
-	return { finalize, reopen, redraw, restore, busy }
+	async function drawSamples(): Promise<VisualCommandResult> {
+		clearActionError()
+		return run('production.drawStyleSamples', { workId })
+	}
+
+	return { finalize, reopen, redraw, restore, drawSamples, busy }
 }
 
 /**

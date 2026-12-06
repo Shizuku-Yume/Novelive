@@ -202,6 +202,51 @@ function AppearanceField({
 					: 'clothing'
 	}`
 
+	if (readonly) {
+		return (
+			<div
+				className={`${styles.fieldShell} ${spec.wide ? styles.fieldWide : ''}`}
+				data-testid={testId}
+			>
+				<span className={`label-caps label-caps-zh ${styles.fieldLabelRow}`}>
+					{spec.label}
+					{spec.source === 'illustration' ? (
+						<span className={styles.sourceMark}>
+							<ImageIcon
+								size={13}
+								strokeWidth={1.8}
+								aria-label={t('来自插图')}
+							/>
+						</span>
+					) : (
+						<span className={styles.sourceMark}>
+							<BookOpen
+								size={13}
+								strokeWidth={1.8}
+								aria-label={t('来自原文')}
+							/>
+						</span>
+					)}
+					{spec.original !== undefined && (
+						<Tooltip text={t('原文：{{text}}', { text: spec.original })}>
+							<span className={styles.sourceMark}>
+								<Info size={13} strokeWidth={1.8} aria-label={t('原文对照')} />
+							</span>
+						</Tooltip>
+					)}
+				</span>
+				{/* 定稿态是纯文本不是输入框（研究 §一「定稿状态靠卡片锁住」）：
+				    空字段渲染安静的 ——，不再借输入框的壳装占位文字。 */}
+				<span
+					className={styles.fieldValue}
+					data-empty={(spec.value ?? '') === '' || undefined}
+				>
+					{(spec.value ?? '') === '' ? '—' : spec.value}
+				</span>
+			</div>
+		)
+	}
+
 	return (
 		<div
 			className={`${styles.fieldShell} ${spec.wide ? styles.fieldWide : ''}`}
@@ -229,16 +274,13 @@ function AppearanceField({
 				id={testId}
 				data-testid={testId}
 				value={draft}
-				readOnly={readonly}
 				placeholder={t('未填写')}
 				aria-label={spec.label}
 				onChange={(next) => {
 					editing.current = true
 					setDraft(next)
 				}}
-				onBlur={() => {
-					if (!readonly) void commit()
-				}}
+				onBlur={() => void commit()}
 				onKeyDown={(event) => {
 					if (event.key === 'Enter' && event.target === event.currentTarget)
 						void commit()
@@ -302,6 +344,60 @@ export function CharacterFigure({
 		}
 	}
 
+	const genderOptions: { value: string; label: string }[] = [
+		{ value: '', label: t('未标注') },
+		{ value: 'female', label: t('女') },
+		{ value: 'male', label: t('男') },
+	]
+	const ageOptions: { value: string; label: string }[] = [
+		{ value: '', label: t('未标注') },
+		{ value: 'child', label: t('儿童') },
+		{ value: 'teen', label: t('少年') },
+		{ value: 'adult', label: t('成年') },
+		{ value: 'elder', label: t('老年') },
+	]
+
+	if (readonly) {
+		// 定稿态标签读作纯文本（不带 chevron 与控件壳——与外形字段同一
+		// 锁住语言）；未标注同样落成安静的 ——，不渲染成可选内容。
+		const gender = genderOptions.find(
+			(option) => option.value === (character.figure?.gender ?? ''),
+		)
+		const age = ageOptions.find(
+			(option) => option.value === (character.figure?.age ?? ''),
+		)
+		return (
+			<section className={styles.section} aria-label={t('人物标签')}>
+				<div className={styles.figureRow}>
+					<div
+						className={styles.figureField}
+						data-testid="character-figure-gender"
+					>
+						<span className={styles.figureLabel}>{t('性别')}</span>
+						<span
+							className={styles.fieldValue}
+							data-empty={!character.figure?.gender || undefined}
+						>
+							{character.figure?.gender ? gender?.label : '—'}
+						</span>
+					</div>
+					<div
+						className={styles.figureField}
+						data-testid="character-figure-age"
+					>
+						<span className={styles.figureLabel}>{t('年龄段')}</span>
+						<span
+							className={styles.fieldValue}
+							data-empty={!character.figure?.age || undefined}
+						>
+							{character.figure?.age ? age?.label : '—'}
+						</span>
+					</div>
+				</div>
+			</section>
+		)
+	}
+
 	return (
 		<section className={styles.section} aria-label={t('人物标签')}>
 			<div className={styles.figureRow}>
@@ -309,14 +405,9 @@ export function CharacterFigure({
 					<span className={styles.figureLabel}>{t('性别')}</span>
 					<CompactSelect
 						value={character.figure?.gender ?? ''}
-						disabled={readonly}
 						data-testid="character-figure-gender"
 						aria-label={t('性别')}
-						options={[
-							{ value: '', label: t('未标注') },
-							{ value: 'female', label: t('女') },
-							{ value: 'male', label: t('男') },
-						]}
+						options={genderOptions}
 						onChange={(value) => void save('figure.gender', value)}
 					/>
 				</div>
@@ -324,16 +415,9 @@ export function CharacterFigure({
 					<span className={styles.figureLabel}>{t('年龄段')}</span>
 					<CompactSelect
 						value={character.figure?.age ?? ''}
-						disabled={readonly}
 						data-testid="character-figure-age"
 						aria-label={t('年龄段')}
-						options={[
-							{ value: '', label: t('未标注') },
-							{ value: 'child', label: t('儿童') },
-							{ value: 'teen', label: t('少年') },
-							{ value: 'adult', label: t('成年') },
-							{ value: 'elder', label: t('老年') },
-						]}
+						options={ageOptions}
 						onChange={(value) => void save('figure.age', value)}
 					/>
 				</div>

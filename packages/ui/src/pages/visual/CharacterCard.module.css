@@ -27,16 +27,29 @@
 /* —— 参考图：全身 3:4 高 220px contain，脸部正方形 120px —— */
 
 .references {
+	--ref-full-width: 165px;
+	--ref-face-size: 120px;
 	display: flex;
 	align-items: flex-start;
-	gap: var(--space-5);
+	gap: var(--space-6);
+}
+
+/* 宽屏（容器 >= 1100px，即 1920 无面板、正文抵到 960 上限的宽余量
+   状态）：槽位随卡宽放大一档，图片真正占住上部视觉重心
+   （研究 §一「图片是主角」）。 */
+@container (min-width: 1100px) {
+	.references {
+		--ref-full-width: 216px;
+		--ref-face-size: 152px;
+	}
 }
 
 .refSlot {
 	position: relative;
 	display: grid;
 	gap: var(--space-2);
-	justify-items: center;
+	justify-items: start;
+	justify-content: start;
 }
 
 .refFrame {
@@ -53,13 +66,13 @@
 }
 
 .refFull {
-	width: 165px;
-	height: 220px;
+	width: var(--ref-full-width, 165px);
+	height: calc(var(--ref-full-width, 165px) * 4 / 3);
 }
 
 .refFace {
-	width: 120px;
-	height: 120px;
+	width: var(--ref-face-size, 120px);
+	height: var(--ref-face-size, 120px);
 }
 
 .refFrame img {
@@ -149,18 +162,26 @@
 	opacity: 0.6;
 }
 
-/* 槽位下方的来源行（插图 3 · 多人）：安静 11px。 */
+/* 槽位下方的来源行（插图 3 · 多人）：安静 11px，宽度收进各自槽位
+   的缩略图宽（全身 165px / 脸部 120px），悬停 title 读全文。 */
 .refCaption {
-	display: flex;
-	align-items: center;
-	gap: var(--space-1);
-	max-width: 165px;
+	display: block;
 	margin: 0;
 	overflow: hidden;
 	color: var(--color-outline);
 	font-size: var(--text-11);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.refCaptionFull {
+	width: var(--ref-full-width, 165px);
+	max-width: 100%;
+}
+
+.refCaptionFace {
+	width: var(--ref-face-size, 120px);
+	max-width: 100%;
 }
 
 /* —— 换一张 Modal：按来源插图分组 + 其他角色的裁图 —— */
@@ -230,7 +251,7 @@
 	gap: var(--space-4) var(--space-5);
 }
 
-@media (max-width: 720px) {
+@container (max-width: 560px) {
 	.appearanceGrid {
 		grid-template-columns: minmax(0, 1fr);
 	}
@@ -262,6 +283,19 @@
 	margin-inline-start: var(--space-1);
 	color: var(--color-outline);
 	vertical-align: -2px;
+}
+
+/* 定稿态的字段值：纯文本（去输入框壳），正文字号；
+   空值渲染安静的 ——（比正文再降一档亮度）。 */
+.fieldValue {
+	font-size: var(--text-14);
+	line-height: 1.6;
+	white-space: pre-wrap;
+}
+
+.fieldValue[data-empty] {
+	color: var(--color-outline);
+	font-size: var(--text-13);
 }
 
 /* —— 人物标签 —— */
@@ -328,6 +362,15 @@
 	grid-template-columns: repeat(3, minmax(0, 1fr));
 	gap: var(--space-4);
 	padding: var(--space-4);
+}
+
+/* 窄宽度（Agent 面板打开等中区被压窄的状态）：候选降为两列，
+   每张图保持可读尺寸，不切成细长条（容器宽度见 Visual.module.css
+   的 container-type）。 */
+@container (max-width: 660px) {
+	.grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
 }
 
 .candidate {
@@ -524,6 +567,17 @@
 .versionActions {
 	display: flex;
 	align-items: center;
+	justify-content: center;
+	min-width: 0;
+}
+
+/* 「恢复这一版」相对缩略图居中、不超框：列宽即图宽（三列均分），
+   按钮可缩，文字到极限出省略号而不是溢出到图外。 */
+.versionActions button {
+	max-width: 100%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 /* —— 空态与提示 —— */
@@ -554,4 +608,24 @@
 
 .candidate[data-selected="true"] .candidateLabel img {
 	border-color: var(--color-primary);
+}
+
+/* 定稿锁住态（研究 §一「定稿状态靠卡片锁住，不只靠一个标签」）：
+   编辑类控件在结构上消失（只读分支渲染纯文本），这里给整卡一层
+   克制的「落定」外观——来源标记降一档，参考图悬停不再提亮，
+   卡片本身不灰不暗（图片仍是主角）。规则置底，压过上方同名选择器。 */
+:global([data-status="final"]) .sourceMark {
+	opacity: 0.6;
+}
+
+:global([data-status="final"]) .refSlot:hover .refFrame,
+:global([data-status="final"]) .refSlot:focus-within .refFrame {
+	box-shadow: none;
+}
+
+/* 定稿卡的候选图不再随悬停发光——选用仍是唯一改选通道（见
+   CostumeSection 注释），但它是低频恢复动作，不该像草稿态那样
+   每次滑过都招手。 */
+:global([data-status="final"]) .candidateLabel:hover img {
+	box-shadow: none;
 }

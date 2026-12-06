@@ -25,7 +25,6 @@ import {
 } from '../../components'
 import { useToast } from '../../components/Toast'
 import { scoped } from '../../i18n'
-import { useStyles } from '../styles/api'
 import { useWorkProduction } from '../work/WorkProduction'
 import { CardHeader } from './CardHeader'
 import local from './StyleCard.module.css'
@@ -70,40 +69,13 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 	)
 	const styleEntry = bible?.styles[0]
 
-	// 本作补充的拆分：绑定画风库时描述是库里「生效描述」的快照副本，
-	// 补充追加在副本之后（空行分隔）。基底取库里当前的生效描述——
-	// 库条目查不到（库被删、非库来源）时整段存文就是基底，补充为空。
-	// 这是 bible.patch 既有写路径上的界面层合成，不新增命令。
-	const { styles: libraryStyles } = useStyles()
-	const libraryStyle =
-		visual.style.sourceKind === 'library'
-			? libraryStyles?.find((entry) => entry.id === visual.style.sourceLabel)
-			: undefined
-	const libraryText = (() => {
-		if (!libraryStyle) return undefined
-		const user = libraryStyle.userDescription.trim()
-		const generated = libraryStyle.generatedDescription.trim()
-		if (!user) return generated
-		if (!generated) return user
-		if (generated.includes(user)) return generated
-		return `${user}\n${generated}`
-	})()
+	// 本作补充是结构化字段（visual-direction 任务 08 修复轮）：库画风描述
+	// 在绑定时复制进条目的 description（只读基底——出图拼装与界面同读
+	// 这一段，库后续改动不影响已绑定的副本），这部作品的额外要求直读
+	// 直写 `supplement`——不做前缀拆分拼合，库文本变动不会让补充失真。
 	const storedDescription = styleEntry?.description ?? ''
 	const isLibrary = visual.style.sourceKind === 'library'
-	const baseDescription = (() => {
-		if (!isLibrary) return ''
-		if (libraryText && storedDescription.startsWith(libraryText))
-			return libraryText
-		// 库文本对不上（库后来改过、快照是旧版本）：整段当基底，
-		// 补充为空——创作者看到的只读文本与出图用的描述一致。
-		return storedDescription
-	})()
-	const supplement = (() => {
-		if (!isLibrary || !storedDescription) return ''
-		if (!storedDescription.startsWith(baseDescription)) return ''
-		const rest = storedDescription.slice(baseDescription.length).trim()
-		return rest
-	})()
+	const supplement = isLibrary ? (styleEntry?.supplement ?? '') : ''
 
 	// 补充编辑：本地草稿 + 失焦保存（与作品设置抽屉一致的自动保存）。
 	const [draft, setDraft] = useState<string | null>(null)
@@ -123,9 +95,6 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 			setDraft(null)
 			return
 		}
-		const description = trimmed
-			? `${baseDescription}\n\n${trimmed}`
-			: baseDescription
 		setSaving(true)
 		try {
 			await window.novelive.call('bible.patch', {
@@ -134,7 +103,7 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 				category: 'styles',
 				entryId: styleEntry.id,
 				expectedRevision: bible.revision,
-				changes: { description },
+				changes: { supplement: trimmed },
 			}).promise
 			invalidateCachedQuery(queryKey ?? '')
 			void reloadBible()
@@ -175,8 +144,9 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 	const sampleGroup = visual.groups.find(
 		(group) => group.cardId === 'style' && group.costumeId === 'sample',
 	)
-	// 「画几张画风样张」是定位锚不是触发器——样张由准备阶段自动起批，
-	// 按钮把候选组滚动进视野（还没画出来时滚到提示行）。
+	// 样张组的滚动锚：组已存在时「画几张画风样张」退化为定位锚
+	// （批次在飞/已有候选时触发无意义）；组不存在时按钮经
+	// production.drawStyleSamples 真正起批。
 	const samplesRef = useRef<HTMLDivElement | null>(null)
 
 	return (
@@ -225,12 +195,21 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 									size="sm"
 									icon={Palette}
 									data-testid="style-draw-samples"
-									onClick={() =>
-										samplesRef.current?.scrollIntoView({
-											block: 'nearest',
-											behavior: 'smooth',
-										})
-									}
+									disabled={commands.busy || sampleGroup?.drawing === true}
+									onClick={() => {
+										// 样张组已有候选：按钮退化为定位锚（批次由准备/定稿
+										// 自动起批，迭代走组内「在这张基础上改」）；组不存在
+										// （准备批次失败/作品在视觉工作台落地前已完成准备）
+										// 才真正触发一批——05 接口的按需入口。
+										if (sampleGroup) {
+											samplesRef.current?.scrollIntoView({
+												block: 'nearest',
+												behavior: 'smooth',
+											})
+											return
+										}
+										void commands.drawSamples()
+									}}
 								>
 									{t('画几张画风样张')}
 								</Button>
@@ -250,9 +229,7 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 						{isLibrary ? (
 							<>
 								<Card className={local.descriptionReadonly}>
-									<p className={local.descriptionText}>
-										{baseDescription || storedDescription}
-									</p>
+									<p className={local.descriptionText}>{storedDescription}</p>
 								</Card>
 								{visual.style.sourceLabel ? (
 									<Link
@@ -430,7 +407,18 @@ function StyleSampleGroup({
 		}
 	}
 
-	if (!version) return null
+	if (!version) {
+		// 首批样张在飞：快照投影的空版本组（drawing 标记）——候选项还没
+		// 落库，网格无可渲染，但正在画的事实要看得见。
+		if (group.drawing)
+			return (
+				<div className={local.block}>
+					<SectionLabel>{t('画风样张')}</SectionLabel>
+					<p className={local.drawingNote}>{t('正在重画…')}</p>
+				</div>
+			)
+		return null
+	}
 	const older = group.versions.filter(
 		(entry) => entry.version !== version.version,
 	)
@@ -467,7 +455,11 @@ function StyleSampleGroup({
 						group.current.candidateIndex === candidate.candidateIndex
 					return (
 						<div key={candidate.candidateIndex} className={local.cell}>
-							<div className={local.thumb} data-selected={current}>
+							<div
+								className={local.thumb}
+								data-selected={current}
+								data-testid={`candidate-sample-${version.version}-${candidate.candidateIndex}`}
+							>
 								<button
 									type="button"
 									className={local.thumbButton}

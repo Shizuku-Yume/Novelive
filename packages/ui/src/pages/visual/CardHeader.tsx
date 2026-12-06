@@ -44,7 +44,6 @@ export function CardHeader({
 	visual,
 	card,
 	title,
-	staleCount,
 	extraItems,
 	extraMenu,
 }: {
@@ -52,8 +51,6 @@ export function CardHeader({
 	visual: Visual
 	card: VisualCard
 	title: string
-	/** 这张卡已用于出图的张数（重开时会标为过期的数量）；0 / 缺省时确认不附图数。 */
-	staleCount?: number
 	/** ⋯ 菜单里追加的菜单项（「版本历史」等——研究 §一「从卡头 ⋯ → 版本历史打开」），排在「改回草稿」之后。 */
 	extraItems?: DropdownItem[]
 	/** 卡头操作区追加的自由内容（渲染在 ⋯ 菜单之后；进菜单的项请用 extraItems）。 */
@@ -153,7 +150,7 @@ export function CardHeader({
 			</div>
 			<ReopenWarning
 				open={confirmReopen}
-				staleCount={staleCount}
+				staleCount={card.staleCount}
 				busy={commands.busy}
 				onConfirm={() => void reopen()}
 				onCancel={() => setConfirmReopen(false)}

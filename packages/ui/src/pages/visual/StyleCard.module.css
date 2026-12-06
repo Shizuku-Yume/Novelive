@@ -118,6 +118,14 @@
 	gap: var(--space-4);
 }
 
+/* 窄宽度（1440 + Agent 面板打开时中区约 500px）：候选降为两列，
+   操作按钮永远一行排开，不逐字竖折（文字不换行、省字距保形）。 */
+@container (max-width: 660px) {
+	.grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
 .cell {
 	display: grid;
 	gap: var(--space-1);
@@ -128,6 +136,8 @@
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
+	overflow-x: auto;
+	scrollbar-width: none;
 }
 
 .preview {
@@ -235,6 +245,7 @@
 
 .action {
 	display: inline-flex;
+	flex-shrink: 0;
 	align-items: center;
 	gap: var(--space-1);
 	padding: 2px var(--space-1);
@@ -243,6 +254,7 @@
 	background: none;
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-12);
+	white-space: nowrap;
 	cursor: pointer;
 }
 

@@ -103,7 +103,14 @@ export function ImportPage() {
 	const [searchParams] = useSearchParams()
 	const toast = useToast()
 	const [source, setSource] = useState('')
-	const [title, setTitle] = useState('')
+	const [title, setTitleState] = useState('')
+	// 创作者一旦亲手碰过作品名（哪怕清空），自动填名就永久让位——
+	// 对话框应答是异步的，晚到的文件名绝不能盖掉创作者的手笔。
+	const titleTouched = useRef(false)
+	const setTitle = (value: string) => {
+		titleTouched.current = true
+		setTitleState(value)
+	}
 	const [folder, setFolder] = useState<string>()
 	const [references, setReferences] = useState<string[]>([])
 	const [selectedIllustrations, setSelectedIllustrations] = useState<string[]>(
@@ -225,8 +232,16 @@ export function ImportPage() {
 	}
 
 	const acceptSource = useCallback((path: string) => {
+		// 自动填名只在创作者还没碰过作品名时生效：对话框应答是异步的，
+		// 创作者可能在应答落定前已经开始输入/清空——晚到的自动填名
+		// 绝不能覆盖创作者的手笔（把清空改回文件名会让「下一步」在
+		// 作品名其实被清空的情况下错误放行）。
 		setSource(path)
-		setTitle(fileName(path).replace(/\.(txt|epub|md|markdown|docx|pdf)$/i, ''))
+		setTitleState((current) =>
+			titleTouched.current
+				? current
+				: fileName(path).replace(/\.(txt|epub|md|markdown|docx|pdf)$/i, ''),
+		)
 		setCandidates(undefined)
 		setEncoding(undefined)
 		setJoinPreview(undefined)

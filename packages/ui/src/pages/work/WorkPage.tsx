@@ -76,9 +76,7 @@ function PhaseCard({ position }: { position?: number }) {
 	// 工作台入口改由快照事实驱动：工作台存在且第一章放行门还没开
 	// （画风或第一章主要角色仍是草稿）时，制作被视觉设定挡着，
 	// 概览必须给出进工作台的链接——与相位无关。
-	const visualPending =
-		phase === 'confirm-visual' ||
-		(workbench !== null && !workbench.gates.firstChapterReady)
+	const visualPending = workbench !== null && !workbench.gates.firstChapterReady
 	if (visualPending || phase === 'confirm-first') {
 		const visual = visualPending
 		const Icon = visual ? Palette : Play

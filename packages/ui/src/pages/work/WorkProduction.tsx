@@ -87,6 +87,7 @@ export type ProductionAction =
 	| 'production.reopenCard'
 	| 'production.redrawCandidates'
 	| 'production.restoreVersion'
+	| 'production.drawStyleSamples'
 	| 'production.listCharacterCrops'
 	| 'production.setCharacterReference'
 	| 'production.removeCharacterReference'
@@ -118,6 +119,12 @@ type WorkProductionContext = {
 	clearActionError(): void
 	/** 导入向导未完成核对且制作未开始（IMP-1）；书库与作品页都给回到核对的路。 */
 	reviewPending?: boolean
+	// —— 壳层 Agent 面板语境透传：useOutletContext 只拿得到最近一层
+	// Outlet（本布局），工作台/制作页的「带进 Agent」与面板让位都依赖
+	// 壳层这三件套——不经这里转发，子路由拿到的永远是本布局的 context。
+	agentOpen?: boolean
+	openAgent?(sessionId?: string): void
+	setAgentPosition?(position: CommandInput<'chat.send'>['position']): void
 }
 
 export function useWorkProduction() {
@@ -257,8 +264,18 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 	}, [workId, applySnapshot])
 
 	// 系列／卷归属来自共享书库（CON-1）：不再单独拉 library.list，
-	// 卷合并等变更经事件订阅自动反映到页头。
-	const outlet = useOutletContext<{ library?: LibraryStore } | undefined>()
+	// 卷合并等变更经事件订阅自动反映到页头。Agent 三件套（openAgent/
+	// setAgentPosition/agentOpen）同样从壳层 context 读出、经本布局的
+	// context 透传给子路由——useOutletContext 在子路由里只看得见本层。
+	const outlet = useOutletContext<
+		| {
+				library?: LibraryStore
+				agentOpen?: boolean
+				openAgent?(sessionId?: string): void
+				setAgentPosition?(position: CommandInput<'chat.send'>['position']): void
+		  }
+		| undefined
+	>()
 	const libraryWorks = outlet?.library?.works
 	const libraryStatus = outlet?.library?.status
 	useEffect(() => {
@@ -324,6 +341,9 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 			clearActionError,
 			pending,
 			reviewPending,
+			agentOpen: outlet?.agentOpen,
+			openAgent: outlet?.openAgent,
+			setAgentPosition: outlet?.setAgentPosition,
 		}),
 		[
 			snapshot,
@@ -333,9 +353,11 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 			clearActionError,
 			pending,
 			reviewPending,
+			outlet?.agentOpen,
+			outlet?.openAgent,
+			outlet?.setAgentPosition,
 		],
 	)
-
 	// 只有读取快照本身失败才顶替页面；操作失败一律不下沉到这里。
 	const error = offline
 		? { message: offline }

@@ -31,6 +31,7 @@ type InactiveRow =
 	| (WorkRow & {
 			status: 'paused'
 			reason?: string
+			visualPending?: boolean
 	  })
 	| (WorkRow & {
 			status: 'done'
@@ -38,6 +39,7 @@ type InactiveRow =
 	  })
 	| (WorkRow & {
 			status: 'preparing'
+			visualPending?: boolean
 			preparation: {
 				status: 'running' | 'stopped' | 'failed' | 'blocked'
 				activeStage?: {
@@ -56,6 +58,11 @@ type InactiveRow =
 			reason?: string
 			detail?: string
 	  }
+/**
+ * 等待视觉定稿的行（task 06 契约修订 fx-ui §2 的 visualPending 投影）：
+ * 从准备/暂停两段提出来单列，行的主入口是工作台链接。
+ */
+type VisualPendingRow = Extract<InactiveRow, { status: 'paused' | 'preparing' }>
 type Props = {
 	queue: { active: WorkRow | null; queued: WorkRow[]; inactive: InactiveRow[] }
 	busy: boolean
@@ -87,16 +94,11 @@ function preparingLabel(work: Extract<InactiveRow, { status: 'preparing' }>) {
 function pausedLabel(work: InactiveRow) {
 	if (work.status === 'done') return t('已完成')
 	if (work.status === 'unavailable') return t('工程不可用')
-	if (work.status === 'preparing') return preparingLabel(work)
-	if (work.status === 'awaiting_confirm')
-		return work.reason === 'confirm_visual'
-			? t('视觉设定等你定稿')
-			: t('第一章做好了，试玩后继续')
+	if (work.status === 'preparing')
+		return work.visualPending ? t('视觉设定等你定稿') : preparingLabel(work)
+	if (work.status === 'awaiting_confirm') return t('第一章做好了，试玩后继续')
+	if (work.visualPending) return t('视觉设定等你定稿')
 	switch (work.reason) {
-		case 'confirm_visual':
-			return t('待完成视觉设定')
-		case 'confirm_first':
-			return t('待确认第一章')
 		case 'chapter_failed':
 			return t('章节需要处理')
 		case 'image_unsupported':
@@ -108,12 +110,6 @@ function pausedLabel(work: InactiveRow) {
 		default:
 			return t('已暂停')
 	}
-}
-
-function confirmRoute(
-	work: Extract<InactiveRow, { status: 'awaiting_confirm' }>,
-) {
-	return work.reason === 'confirm_visual' ? 'visual' : 'confirmFirst'
 }
 
 function Cover({ workId }: { workId: string }) {
@@ -137,12 +133,23 @@ export function ProductionQueuePanel({
 		(work): work is Extract<InactiveRow, { status: 'awaiting_confirm' }> =>
 			work.status === 'awaiting_confirm',
 	)
+	// 等待视觉定稿（visualPending 投影）的行从准备/暂停两段里提出来单列：
+	// 它们等的不是模型调用而是创作者进工作台定稿，行的主入口是工作台
+	// 链接，不是「继续准备/继续制作」。
+	const visualPendingRows = queue.inactive.filter(
+		(work): work is VisualPendingRow =>
+			(work.status === 'preparing' || work.status === 'paused') &&
+			work.visualPending === true,
+	)
 	const preparingWorks = queue.inactive.filter(
 		(work): work is Extract<InactiveRow, { status: 'preparing' }> =>
-			work.status === 'preparing',
+			work.status === 'preparing' && work.visualPending !== true,
 	)
 	const inactive = queue.inactive.filter(
-		(work) => work.status !== 'awaiting_confirm' && work.status !== 'preparing',
+		(work) =>
+			work.status !== 'awaiting_confirm' &&
+			work.status !== 'preparing' &&
+			!(work.status === 'paused' && work.visualPending === true),
 	)
 	const runningPreparation = preparingWorks.find(
 		(work) => work.preparation.status === 'running',
@@ -294,6 +301,37 @@ export function ProductionQueuePanel({
 					</ul>
 				</section>
 			)}
+			{visualPendingRows.length > 0 && (
+				<section>
+					<div className={styles.sectionLabel}>
+						<SectionLabel>{t('等你定稿')}</SectionLabel>
+					</div>
+					<ul className={styles.rows}>
+						{visualPendingRows.map((work) => (
+							<li key={work.link.workId}>
+								<Link
+									className={`glass-panel ${styles.row}`}
+									to={workRoute('visual', work.link.workId)}
+								>
+									<Cover workId={work.link.workId} />
+									<span className={styles.rowText}>
+										<span className={styles.title}>{work.title}</span>
+										<span className={`${styles.status} ${styles.confirm}`}>
+											{t('视觉设定等你定稿')}
+										</span>
+									</span>
+									<ChevronRight
+										size={18}
+										strokeWidth={1.8}
+										className={styles.chevron}
+										aria-hidden="true"
+									/>
+								</Link>
+							</li>
+						))}
+					</ul>
+				</section>
+			)}
 			{awaitingConfirm.length > 0 && (
 				<section>
 					<div className={styles.sectionLabel}>
@@ -304,7 +342,7 @@ export function ProductionQueuePanel({
 							<li key={work.link.workId}>
 								<Link
 									className={`glass-panel ${styles.row}`}
-									to={workRoute(confirmRoute(work), work.link.workId)}
+									to={workRoute('confirmFirst', work.link.workId)}
 								>
 									<Cover workId={work.link.workId} />
 									<span className={styles.rowText}>

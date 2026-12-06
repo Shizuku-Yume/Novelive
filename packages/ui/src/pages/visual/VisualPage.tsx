@@ -112,8 +112,8 @@ function Workbench({
 	const { snapshot } = useWorkProduction()
 	const { sections, groupsOf } = workbench
 	const { selectedId, select } = useSelectedCard(visual.cards)
+	const autoFinalize = useAutoFinalize(workId)
 	const outlet = useOutletContext<AgentOutlet | undefined>()
-	const autoFinalize = useAutoFinalize(workId, snapshot.chapters[0]?.chapterId)
 
 	// 把当前卡带进 Agent 面板语境（position 只标记语境，chat.send 的
 	// {kind:'visual', cardId} 分支——契约 s4 Revision §2）；离开页面时清除，
@@ -202,7 +202,7 @@ function WorkbenchHeader({
 	visual?: Visual
 	workId?: string
 }) {
-	const { snapshot, project } = useWorkProduction()
+	const { project } = useWorkProduction()
 	const navigate = useNavigate()
 	const { finalized, total } = finalizedCount(visual)
 	const firstChapterReady = visual?.gates.firstChapterReady ?? false
@@ -220,11 +220,7 @@ function WorkbenchHeader({
 				<span className={`label-caps label-caps-zh ${styles.eyebrow}`}>
 					{eyebrow}
 				</span>
-				<h1 className={styles.headerTitle}>
-					{snapshot.title
-						? `${snapshot.title} · ${t('视觉设定')}`
-						: t('视觉设定')}
-				</h1>
+				<h1 className={styles.headerTitle}>{t('视觉设定')}</h1>
 			</div>
 			<div className={styles.headerControls}>
 				{visual && workId ? (

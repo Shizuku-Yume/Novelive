@@ -379,13 +379,13 @@ describe('per-action pending state machine', () => {
 })
 
 describe('blocked copy and deep links', () => {
-	it('visual-owner deep-links to the owner confirm-visual page', () => {
+	it('visual-owner deep-links to the owner visual workbench', () => {
 		const copy = blockedCopy({
 			kind: 'visual-owner',
 			workId: 'owner-1',
 			label: '前作',
 		})
-		expect(copy.route).toBe('/work/owner-1/confirm/visual')
+		expect(copy.route).toBe('/work/owner-1/visual')
 		expect(copy.text).toContain('前作')
 	})
 

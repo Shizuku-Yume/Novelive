@@ -378,13 +378,15 @@ test('authoring flow pages capture matched-viewport parity evidence', async () =
 				).toBeVisible()
 				await shot(`work-${theme}`)
 
+				// 视觉设定工作台（task 06 取代确认点 1）：固定 3 主视觉 radio
+				// 与确认点 caption 随旧页一并废止。钉工作台页本身——页根
+				// testid 与左栏画风卡条目是工作台契约的最低事实。
 				await page.evaluate((id) => {
-					location.hash = `#/work/${id}/confirm/visual`
+					location.hash = `#/work/${id}/visual`
 				}, workId)
-				await expect(
-					page.getByText('雾海纪行 · 第 1 卷 · 确认点 1 / 2'),
-				).toBeVisible()
-				await shot(`confirm-visual-${theme}`)
+				await expect(page.getByTestId('visual-page')).toBeVisible()
+				await expect(page.getByTestId('visual-rail-item-style')).toBeVisible()
+				await shot(`visual-workbench-${theme}`)
 
 				await fixture.publish('first')
 				await page.evaluate((id) => {

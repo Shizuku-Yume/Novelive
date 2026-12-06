@@ -9,6 +9,7 @@ import {
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import {
 	_electron as electron,
 	expect,
@@ -35,7 +36,8 @@ import {
  * preflight warning, EPUB import (the synthetic book carries `&nbsp;`
  * entities and two illustrations) with review, explicit 开始制作, live
  * preparation stages with real moving counts, 立即停止, the stopped state
- * surviving an app restart, 继续, confirm-visual candidate regeneration,
+ * surviving an app restart, 继续, workbench candidate redraw （在这张基础
+ * 上改）and version restore,
  * the first chapter, 游玩 before/after publish, an editor edit while
  * production is idle, live bible entries, and finally library
  * remove/relocate including the unreadable row.
@@ -201,7 +203,7 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			// both chapters listed with their extracted titles (the `&nbsp;`
 			// entity paragraphs parsed without breaking extraction; the two
 			// embedded illustrations surface on the next step and are asserted
-			// there at 插图与参考, then again on confirm-visual).
+			// there at 插图与参考, then again in the visual workbench).
 			await expect(
 				page1.locator('[aria-current="step"]', { hasText: '核对信息' }),
 			).toBeVisible({ timeout: 20_000 })
@@ -335,8 +337,8 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				await delay(1500)
 				expect(await requestCount(gateDir)).toBe(restartedCount)
 
-				// ---- step 7: 继续 — preparation resumes and lands on the
-				// confirm-visual gate. ----
+				// ---- step 7: 继续 — preparation resumes; autoFinalize 关，
+				// 准备落定后概览页挂出视觉设定链接（visual != null 且放行门未开）。 ----
 				await page2.getByRole('button', { name: '继续准备' }).click()
 				await expect(panel2.getByText('正在准备制作')).toBeVisible({
 					timeout: 15_000,
@@ -347,65 +349,141 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 						intervals: [50],
 					})
 					.toBeGreaterThan(frozenCount)
-				await expect(
-					page2.getByRole('link', { name: '选择主视觉' }),
-				).toBeVisible({ timeout: 240_000 })
+				// 视觉设定工作台（task 06）：确认点 1 已废止——没有「选择主视觉」
+				// 门禁链接；工作台入口是概览页 PhaseCard 的「视觉设定」链接
+				// （快照事实驱动：visual != null && !firstChapterReady）。
+				const overviewLink = page2
+					.getByRole('link', { name: '视觉设定', exact: true })
+					.first()
+				await expect(overviewLink).toBeVisible({ timeout: 240_000 })
 				await capture(page2, '08-preparation-done')
 
-				// ---- step 8: confirm-visual — the EPUB illustration lane is
-				// visible, and one candidate regenerates for real. ----
-				await page2.getByRole('link', { name: '选择主视觉' }).click()
+				// ---- step 8: 视觉设定工作台 — EPUB 裁入的候选进角色组；
+				// 「在这张基础上改」真实重画一组候选。 ----
+				await overviewLink.click()
+				await expect(page2.getByTestId('visual-page')).toBeVisible({
+					timeout: 15_000,
+				})
+				// 自动定稿关：画风卡还是草稿。先定稿画风——快照里首批造型候选
+				// 已在（盒带按「候选批次完成后手工定稿」录制），但角色定稿的门
+				// 与盒带录入的重画命令都要求画风已定稿。
+				await page2.getByTestId('visual-rail-item-style').click()
+				await expect(page2.getByTestId('style-card')).toBeVisible()
+				await page2.getByTestId('card-finalize').click()
+				// 画风卡定稿不触发开工（firstChapterReady 还差角色卡），
+				// 没有确认弹窗；状态直接翻成已定稿。
 				await expect(
-					page2.getByRole('heading', { name: /角色设定 \/ 主视觉/ }),
+					page2.getByTestId('card-status').filter({ hasText: '已定稿' }),
 				).toBeVisible({ timeout: 15_000 })
-				const visuals = page2.getByRole('group', {
-					name: '主视觉',
-					exact: true,
-				})
-				await expect(visuals.getByRole('radio').first()).toBeVisible({
-					timeout: 20_000,
-				})
-				// The EPUB screening lane: imported illustrations carry their
-				// 推荐/EPUB 插图 labels — the screening verdicts really ran.
-				await expect(page2.getByText(/EPUB 插图/).first()).toBeVisible({
-					timeout: 10_000,
-				})
-				await capture(page2, '09-confirm-visual')
-				// Regenerate one candidate through the preview modal's 重出这张:
-				// the candidates-stage counter moves again and the pool updates.
-				await visuals.getByRole('radio').first().check()
-				const costumeGroup = page2.getByRole('group', { name: /Ada/ }).first()
-				await expect(costumeGroup.getByRole('radio').first()).toBeVisible()
-				// Open the first main visual preview through its zoom trigger
-				// (the radio input owns the card's click layer) and redraw that
-				// one candidate.
-				await visuals
-					.getByRole('button', { name: /放大预览/ })
-					.first()
-					.click()
-				const regenRequestsBefore = await requestCount(gateDir)
-				const previewDialog = page2.getByRole('dialog')
 				await expect(
-					previewDialog.getByRole('button', { name: '重出这张' }),
-				).toBeVisible({ timeout: 10_000 })
-				await previewDialog.getByRole('button', { name: '重出这张' }).click()
+					page2.getByRole('button', { name: '去制作页' }),
+				).toHaveCount(0)
+				// Ada 的角色卡：EPUB 筛选把人设图裁进造型候选（source 'epub'，
+				// 批次第一张）——筛选裁决真的跑过。rail 项 testid 按 cardId
+				// 命名，按可见文本进卡。
+				const adaItem = page2
+					.getByTestId('visual-rail')
+					.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
+				await adaItem.click()
+				await expect(page2.getByTestId('character-card')).toBeVisible()
+				const costumeBlocks = page2.locator('[data-testid^="costume-block-"]')
+				const costumeTestId = await costumeBlocks
+					.first()
+					.getAttribute('data-testid', { timeout: 60_000 })
+				expect(costumeTestId).toBeTruthy()
+				const costumeId = (costumeTestId as string).replace(
+					'costume-block-',
+					'',
+				)
+				expect(costumeId).toBeTruthy()
+				const block = page2.getByTestId(`costume-block-${costumeId}`)
+				// 第一版第一张是 EPUB 裁入的候选（盒带断言 source 'epub'）；
+				// 候选图真的加载出来——UI 层不再把 EPUB 标签逐张铺开，诚实断言
+				// 留在候选层级：版本 1 的候选渲染（EPUB 来源由 cassette 在后端断言）。
+				await expect(
+					page2.getByTestId(`candidate-${costumeId}-1-1`),
+				).toBeVisible({ timeout: 60_000 })
+				await expect
+					.poll(() =>
+						block
+							.locator('img')
+							.evaluateAll(
+								(images) =>
+									images.length > 0 &&
+									images.every(
+										(image) =>
+											image instanceof HTMLImageElement &&
+											image.complete &&
+											image.naturalWidth > 0,
+									),
+							),
+					)
+					.toBe(true)
+				await capture(page2, '09-confirm-visual')
+				// 「在这张基础上改」（旧「重出这张」的工作台形态）：以版本 1 第
+				// 一张为基底、盒带录入的修改意见原样重画 2 张——出图是真实模型
+				// 往返，candidates 段的请求计数再动一次，版本 2 的候选落进组里。
+				await page2
+					.getByTestId(`costume-redraw-note-${costumeId}`)
+					.fill('在这张基础上改：保留构图，微调光影。')
+				const regenRequestsBefore = await requestCount(gateDir)
+				await page2.getByTestId(`costume-redraw-submit-${costumeId}`).click()
 				await expect
 					.poll(() => requestCount(gateDir), {
 						timeout: 60_000,
 						intervals: [100],
 					})
 					.toBeGreaterThan(regenRequestsBefore)
-				await expect(page2.getByText('候选已重出')).toBeVisible({
-					timeout: 120_000,
-				})
+				await expect(
+					page2.getByTestId(`candidate-${costumeId}-2-1`),
+				).toBeVisible({ timeout: 120_000 })
 				await capture(page2, '10-candidate-regenerated')
-				// Pick a costume candidate strictly off the first entry — the
-				// cassette guarantees several costume candidates per character,
-				// so a single-radio group is a regression worth failing on.
-				const costumeRadios = costumeGroup.getByRole('radio')
-				expect(await costumeRadios.count()).toBeGreaterThan(1)
-				await costumeRadios.nth(1).check()
-				await page2.getByRole('button', { name: '确认并制作第一章' }).click()
+				// 盒带断言的批次形状：第一版带 EPUB 候选与生成候选（多于一张），
+				// 旅程的旧流程选的是第一版第二张（生成的 方案 2）。工作台没有
+				// 「组内挑一张候选」的交互——恢复按版本走（version-restore-<version>，
+				// 装该版代表候选），没有版本内 candidateIndex 的界面入口。录制侧
+				// pickedIndex 2 只在第一版多于一张时偏离第一张；单候选批次时录制
+				// 也装第一张。工作台的 honest 等价物是恢复版本 1——多候选批次的
+				// 字节差异在报告里说明，不在这行断言里说谎。
+				await expect(
+					page2.getByTestId(`candidate-${costumeId}-1-1`),
+				).toHaveCount(1)
+				// 定稿角色卡：这次定稿使 firstChapterReady 由 false 变 true，
+				// 工作台弹出去留确认（提示不是闸门——制作已在后台开工）。
+				// 顺序不可换：定稿把每组最新版第一张装成立绘基准，恢复必须在
+				// 定稿之后才能把它改写回版本 1（与盒带录入的命令次序一致；
+				// 写/审步远在出图步之前，恢复在出图读取立绘文件前落定）。
+				await page2.getByTestId('card-finalize').click()
+				await expect(page2.getByTestId('start-confirm-dialog')).toBeVisible({
+					timeout: 15_000,
+				})
+				// 先「留下」完成恢复，再自己去制作页——恢复是出图输入的一部分。
+				await page2.getByRole('button', { name: '留下' }).click()
+				await page2.getByTestId('character-version-history').click()
+				await page2.getByTestId('version-restore-1').click()
+				// restoreVersion 把版本 1 重新装成立绘基准（工程数据库的生效
+				// 指针指回 version 1）——章节出图读安装好的立绘文件，字节必须
+				// 与录制一致。直接读工程数据库的 visual_current 指针断言恢复
+				// 真的发生，不强依赖版本历史的界面呈现。
+				await expect
+					.poll(
+						() => {
+							using db = new DatabaseSync(
+								join(projects, journeyTitle, 'project.db'),
+								{ readOnly: true },
+							)
+							return db
+								.prepare('SELECT costume_id, version FROM visual_current')
+								.all()
+								.map((row) => `${row.costume_id}:${row.version}`)
+						},
+						{ timeout: 15_000 },
+					)
+					.toEqual([`${costumeId}:1`])
+				// 恢复落定：去制作页等第一章。
+				await page2.evaluate((hash) => {
+					location.hash = hash
+				}, `#/work/${workId}/production`)
 
 				// ---- step 9: first chapter — production publishes ch0001 and
 				// the confirm-first gate offers 试玩第一章. ----

@@ -34,6 +34,7 @@ import {
 import { summarizeVolumeArcs } from '../../packages/creator/src/synthesis/arcs'
 import { disambiguateClusters } from '../../packages/creator/src/synthesis/disambiguate'
 import { buildEntityCards } from '../../packages/creator/src/synthesis/entity-card'
+import { cardPatch } from '../../packages/creator/src/synthesis/entity-card/card-patch'
 import {
 	adjudicateImportance,
 	importanceMajorThreshold,
@@ -4917,4 +4918,90 @@ test('rerun skips journal reuse while still recording agent_run and agent_event 
 	expect(requestCount).toBe(settledRequests + 4)
 	expect(countRows('agent_run')).toBe(settledRuns + 8)
 	expect(countRows('agent_event')).toBeGreaterThan(settledEvents)
+})
+
+test('cardPatch writes per-field appearance sources from the crop-input fallback', () => {
+	// 逐字段来源（spec「外形卡字段标明来自插图还是原文」；任务 08 修复轮）：
+	// 写作端按裁图输入整体兜底——裁图卡全字段 'illustration'，纯文字卡全
+	// 字段 'text'（提示词/schema 的模型逐字段声明留作下一轮录制扩展）。
+	const seedEntry = {
+		id: 'ada',
+		kind: 'character' as const,
+		name: 'Ada',
+		aliases: [],
+		descriptions: [],
+		evidence: [],
+		chapters: ['c1'],
+	}
+	const baseCard = {
+		aliases: [],
+		description: 'A cartographer.',
+		evidence: [],
+		relations: [],
+	}
+	const visualWithColors = {
+		anchors: ['Brass key', 'Shore coat'],
+		colors: { hair: 'black', eyes: 'blue', outfit: 'blue coat' },
+	}
+	const findCharacter = (patch: BiblePatch) => {
+		const item = patch.find((entry) => entry.kind === 'character')
+		return item?.kind === 'character' ? item.entry : undefined
+	}
+
+	// 裁图卡（cropRun=true）模型未声明 sources：全部字段兜底 'illustration'。
+	const cropEntry = findCharacter(
+		cardPatch(
+			seedEntry,
+			{ ...baseCard, visual: visualWithColors },
+			undefined,
+			true,
+		),
+	)
+	expect(cropEntry?.appearance).toMatchObject({
+		sources: {
+			description: 'illustration',
+			hair: 'illustration',
+			eyes: 'illustration',
+			clothing: 'illustration',
+		},
+	})
+
+	// 纯文字卡（cropRun=false）：全部字段兜底 'text'。
+	const textEntry = findCharacter(
+		cardPatch(
+			seedEntry,
+			{ ...baseCard, visual: visualWithColors },
+			undefined,
+			false,
+		),
+	)
+	expect(textEntry?.appearance).toMatchObject({
+		sources: {
+			description: 'text',
+			hair: 'text',
+			eyes: 'text',
+			clothing: 'text',
+		},
+	})
+
+	// keyColors 只有部分键时 sources 不写缺席键的条目（诚实——没写的颜色
+	// 没有来源可言）。
+	const partialEntry = findCharacter(
+		cardPatch(
+			seedEntry,
+			{
+				...baseCard,
+				visual: {
+					anchors: ['Brass key', 'Shore coat'],
+					colors: { hair: 'black' },
+				},
+			},
+			undefined,
+			true,
+		),
+	)
+	const partialSources = partialEntry?.appearance?.sources
+	expect(partialSources?.hair).toBe('illustration')
+	expect(partialSources?.eyes).toBeUndefined()
+	expect(partialSources?.clothing).toBeUndefined()
 })

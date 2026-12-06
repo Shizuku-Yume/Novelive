@@ -9,9 +9,9 @@ import type { ElectronApplication } from '@playwright/test'
 
 export const workId = '1827a019-0693-4cf5-8cd3-5dd70b9f8127'
 export const candidateColors = ['#849589', '#aaaa89', '#7d8998']
-// 视觉设定工作台（task 06）：confirm-visual 页渲染画风卡/角色卡与按版本
-// 组织的候选组，不再是三选一主视觉 radio。快照形状见 contract
-// production.ts 的 visualWorkbench。
+// 视觉设定工作台（task 06）：快照 visual 带画风卡/角色卡与按版本组织的
+// 候选组，不再是三选一主视觉 radio。快照形状见 contract production.ts
+// 的 visualWorkbench 与 .workflow/evidence/visual-direction/task06/contract.md。
 const portraitCandidates = () =>
 	candidateColors.map((_color, index) => ({
 		candidateIndex: index + 1,
@@ -26,7 +26,15 @@ const chapters = [
 
 const workbench: NonNullable<ProductionSnapshot['visual']> = {
 	cards: [
-		{ cardId: 'style', kind: 'style', status: 'final', firstChapter: false },
+		// 画风卡开局已定稿（finalizeCard 写 finalized_at）：本作沿用原作
+		// 插图的画风参考，准备阶段自动定稿语义等价于创作者早已定稿。
+		{
+			cardId: 'style',
+			kind: 'style',
+			status: 'final',
+			firstChapter: false,
+			finalizedAt: 1,
+		},
 		{
 			cardId: 'keeper',
 			kind: 'character',
@@ -58,13 +66,50 @@ const beforeVisual: ProductionSnapshot = {
 	title: '白塔来信',
 	summary: '一封深夜送到灯塔的信。',
 	chapterTitles: { one: '灯塔', two: '潮汐' },
-	phase: 'confirm-visual',
-	status: 'confirm',
+	// 准备完成、在工作台等待定稿的作品没有 confirm-visual 相位（task 06：
+	// 章节行只在放行门成立的那一刻提交并当场恢复，相位永不停在
+	// confirm-visual）。scheduler/chapter/snapshot.ts 的 phaseOf：确认原因
+	// 不在、章节任务行尚未提交时作品报 ['preview', 'idle']——等待定稿
+	// 就是准备做完后的 preview 闲置态，概览页/制作页的工作台入口只认
+	// visual != null && !gates.firstChapterReady，与相位无关。
+	phase: 'preview',
+	status: 'idle',
 	// 第一章已发布过（重制流程：视觉重确认后会重新制作，publish.ts 的
 	// republish 路径是产品的真实能力）——书库行据此报 published >= 1，
 	// 作品导航的游玩入口自始至终可用，这正是 spec pinned 的基线契约。
 	chapters: [{ ...chapters[0], status: 'published' }, chapters[1]],
 	spend: { inputTokens: 0, outputTokens: 0, images: 0, referenceCostUsd: null },
+	// 准备状态一旦跑过就持久化在 project.db 并随快照透出（session.ts 的
+	// snapshot() 只在 persisted 缺失且没有阶段行时才省略该字段）——等待
+	// 定稿的作品 preparation 是 done。缺了它 productionPrimaryAction 会把
+	// preview 相位当成「还没开始准备」而亮出开始制作按钮，那不是一部
+	// 准备做完、只差定稿的作品该有的样子。
+	preparation: {
+		status: 'done',
+		stages: (
+			[
+				['preview', 2],
+				['synthesis', 1],
+				['screening', 3],
+				['candidates', 3],
+			] as const
+		).map(([id, total]) => ({
+			id,
+			status: 'done' as const,
+			done: total,
+			total,
+			failures: 0,
+			startedAt: 1,
+			endedAt: 2,
+			spend: {
+				inputTokens: 0,
+				outputTokens: 0,
+				images: 0,
+				referenceCostUsd: null,
+			},
+		})),
+		updatedAt: 2,
+	},
 	visual: workbench,
 }
 const producing: ProductionSnapshot = {
@@ -81,7 +126,9 @@ const producing: ProductionSnapshot = {
 	visual: {
 		...workbench,
 		cards: workbench.cards.map((card) =>
-			card.cardId === 'keeper' ? { ...card, status: 'final' as const } : card,
+			card.cardId === 'keeper'
+				? { ...card, status: 'final' as const, finalizedAt: 2 }
+				: card,
 		),
 		gates: { styleFinal: true, firstChapterReady: true },
 	},
@@ -173,14 +220,41 @@ export async function installProjection(app: ElectronApplication) {
 			const calls: ProjectionDriver['calls'] = []
 			const sendEvent = (envelope: EventEnvelope) =>
 				port1.postMessage({ type: 'event', generation, envelope })
+			// 工作台卡状态是投影里的可变真相：finalize/reopen 命令改写它，
+			// 相位与章节行仍由快照基底（fixture 的各阶段）承担。publish(stage)
+			// 是测试驱动把世界整体拨到某阶段——卡状态随之重置成该阶段的
+			// visual，之后命令 mutation 在其上累积。gates 每次从卡状态重算
+			// （后端 readWorkbenchState 同一份判定：画风定稿且全部第一章
+			// 主要角色定稿时 firstChapterReady 成立），绝不手写。
+			type VisualState = NonNullable<ProductionSnapshot['visual']>
+			const cloneVisual = (visual: VisualState): VisualState =>
+				JSON.parse(JSON.stringify(visual)) as VisualState
+			const recomputeGates = (visual: VisualState) => {
+				const styleFinal = visual.cards.some(
+					(card) => card.kind === 'style' && card.status === 'final',
+				)
+				const characterPending = visual.cards.some(
+					(card) =>
+						card.kind === 'character' &&
+						card.firstChapter &&
+						card.status !== 'final',
+				)
+				visual.gates = {
+					styleFinal,
+					firstChapterReady: styleFinal && !characterPending,
+				}
+			}
+			let visual = cloneVisual(fixture.beforeVisual.visual as VisualState)
+			const serve = () => ({ ...snapshot, visual })
 			const publish = (stage: Stage) => {
 				snapshot = fixture[stage]
+				visual = cloneVisual(fixture[stage].visual as VisualState)
 				sendEvent({
 					seq: ++seq,
 					scope: 'work',
 					scopeId: snapshot.workId,
 					at: new Date().toISOString(),
-					event: { type: 'production.snapshot', payload: snapshot },
+					event: { type: 'production.snapshot', payload: serve() },
 				})
 			}
 			// —— 运行记录投影：第二章执行（wf-two-1）——
@@ -388,42 +462,73 @@ export async function installProjection(app: ElectronApplication) {
 						respond({ active: null, queued: [], inactive: [] })
 						break
 					case 'production.get':
-						respond(snapshot)
+						respond(serve())
 						break
-					// 视觉设定工作台命令（task 06）：第一章主要角色卡定稿使
-					// firstChapterReady 成立，第一章自动开工——快照切到 producing，
-					// 与后端 afterCardFinalized 的放行同一条路径。画风卡定稿（或
-					// 重开/重画/恢复）不改变投影的相位，回应当前快照。
+					// 视觉设定工作台命令（task 06）：定稿把卡转 final，使
+					// firstChapterReady 由 false 翻 true 的那次定稿触发第一章开工
+					// ——章节行在放行门成立的那一刻提交，快照基底切到 producing，
+					// 与后端 afterCardFinalized 的放行同一条路径（开工后重开卡
+					// 不回笼：相位与章节行不动，只有 visual 卡状态与放行门翻新）。
+					// 重复定稿幂等：卡已 final 时什么也不翻。
 					case 'production.finalizeCard': {
 						const input =
 							data.payload as CommandInput<'production.finalizeCard'>
-						const styleFinal = snapshot.visual?.cards.some(
-							(card) => card.cardId === 'style' && card.status === 'final',
+						const card = visual.cards.find(
+							(entry) => entry.cardId === input.cardId,
 						)
-						const characterCard = snapshot.visual?.cards.find(
-							(card) =>
-								card.cardId === input.cardId && card.kind === 'character',
-						)
-						if (characterCard && styleFinal) snapshot = fixture.producing
-						respond(snapshot)
+						if (card) {
+							const wasReady = visual.gates.firstChapterReady
+							card.status = 'final'
+							card.finalizedAt = Date.now()
+							recomputeGates(visual)
+							if (
+								!wasReady &&
+								visual.gates.firstChapterReady &&
+								snapshot.phase === 'preview'
+							)
+								snapshot = fixture.producing
+						}
+						respond(serve())
 						break
 					}
-					case 'production.reopenCard':
+					// 重开：卡回草稿；画风卡重开连锁全部角色卡回草稿（契约 §3
+					// 「整批重画」的受控入口），放行门随之翻新。已开工的制作不停——
+					// 已放行的图不回笼，只有尚未开工的图重新等待（s2 逐图门禁
+					// 每次重读卡状态），所以这里绝不回退快照基底的相位。
+					case 'production.reopenCard': {
+						const input = data.payload as CommandInput<'production.reopenCard'>
+						const card = visual.cards.find(
+							(entry) => entry.cardId === input.cardId,
+						)
+						if (card) {
+							card.status = 'draft'
+							delete card.finalizedAt
+							if (card.kind === 'style')
+								for (const entry of visual.cards)
+									if (entry.kind === 'character') {
+										entry.status = 'draft'
+										delete entry.finalizedAt
+									}
+							recomputeGates(visual)
+						}
+						respond(serve())
+						break
+					}
 					case 'production.redrawCandidates':
 					case 'production.restoreVersion':
-						respond(snapshot)
+						respond(serve())
 						break
 					case 'production.continue':
 						snapshot =
 							snapshot.phase === 'confirm-first'
 								? fixture.blocked
 								: fixture.second
-						respond(snapshot)
+						respond(serve())
 						break
 					case 'production.retryChapter': {
 						snapshot = fixture.second
 						writeFailed = false
-						respond(snapshot)
+						respond(serve())
 						const liveEvent = { ...fixture.live, seq: ++seq }
 						persistentEvents.push(liveEvent)
 						sendEvent(liveEvent)
@@ -552,15 +657,53 @@ export async function installProjection(app: ElectronApplication) {
 					case 'production.resolveAsset':
 						respond({ cachePath: 'creation-ui/visual-1.png' })
 						break
+					// 设定集投影：工作台角色卡读 bible 的 references（全身/脸部
+					// 参考的换一张/删除数据源，契约 §4 修订——references 不进
+					// visual 快照）、appearance 外形卡字段与 figure 人物标签。
+					// references 顺序是硬契约（writeCropReferences：全身必须第一、
+					// 脸部第二——出图管线拿 references[0] 当身份参考）；路径指向
+					// 各 spec 写进 userData 缓存的 creation-ui/reference-N.png，
+					// 与候选 cachePath 同一份可服务副本语义。description 沿用后端
+					// 写入格式「全身参考（裁自插图 …）」。appearance 填满三类字段：
+					// 描述句是原文事实，锚点/主色是插图看得见的细节——工作台按
+					// 字段标明来自插图还是原文时需要两类都有得渲染。
 					case 'bible.get':
 						respond({
 							revision: 1,
 							characters: [
 								{
 									id: 'keeper',
+									status: 'confirmed',
 									name: '守塔人',
+									aliases: ['老人'],
+									major: true,
+									firstSeenChapter: 'one',
+									figure: { gender: 'male', age: 'elder' },
+									appearance: {
+										description: '原文只写他背微驼、嗓音低，插图之外不添细节。',
+										anchorFeatures: [
+											'花白短发',
+											'海风刻出的深皱纹',
+											'旧铜钥匙串',
+										],
+										keyColors: {
+											hair: '灰白',
+											eyes: '深灰',
+											clothing: '褪色海军蓝',
+										},
+									},
 									costumes: [{ id: 'coat', description: '旧外套' }],
 									expressions: [],
+									references: [
+										{
+											path: 'creation-ui/reference-1.png',
+											description: '全身参考（裁自插图 cover）',
+										},
+										{
+											path: 'creation-ui/reference-2.png',
+											description: '脸部参考（裁自插图 cover）',
+										},
+									],
 								},
 							],
 							locations: [

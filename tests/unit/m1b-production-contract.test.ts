@@ -186,10 +186,99 @@ test('visual workbench snapshot carries cards, gates and version groups; confirm
 	).toBe(false)
 })
 
+test('character reference commands validate slots, crop ids and output shapes', () => {
+	// 任务 08 加接线：换一张/删除/上传三条命令 + 裁图列表。
+	const list = compile(commands['production.listCharacterCrops'].input)
+	expect(list.check({ workId })).toBe(true)
+	expect(list.check({ workId, characterId: 'traveler' })).toBe(true)
+	const cropsOut = compile(commands['production.listCharacterCrops'].output)
+	expect(
+		cropsOut.check({
+			crops: [
+				{
+					cropId: 'duo:traveler:full',
+					characterId: 'traveler',
+					characterName: '旅人',
+					slot: 'full',
+					illustrationId: 'duo',
+					illustrationLabel: '第1卷 第2章',
+					multiPerson: true,
+					cachePath: 'production/abc.webp',
+				},
+			],
+		}),
+	).toBe(true)
+	// 槽位枚举之外不合法。
+	expect(
+		cropsOut.check({
+			crops: [
+				{
+					cropId: 'x',
+					characterId: 'traveler',
+					characterName: '旅人',
+					slot: 'half',
+					illustrationId: 'duo',
+					illustrationLabel: '',
+					multiPerson: false,
+					cachePath: 'p.webp',
+				},
+			],
+		}),
+	).toBe(false)
+	const set = compile(commands['production.setCharacterReference'].input)
+	expect(
+		set.check({ workId, characterId: 'traveler', slot: 'face', cropId: 'c' }),
+	).toBe(true)
+	expect(
+		set.check({ workId, characterId: 'traveler', slot: 'half', cropId: 'c' }),
+	).toBe(false)
+	const remove = compile(commands['production.removeCharacterReference'].input)
+	expect(remove.check({ workId, characterId: 'traveler', slot: 'full' })).toBe(
+		true,
+	)
+	const upload = compile(commands['production.uploadCharacterReference'].input)
+	expect(
+		upload.check({
+			workId,
+			characterId: 'traveler',
+			slot: 'full',
+			path: '/tmp/x.png',
+		}),
+	).toBe(true)
+	expect(
+		upload.check({ workId, characterId: 'traveler', slot: 'full', path: '' }),
+	).toBe(false)
+	// 三条写命令的输出同为该角色的 references（bible 条目同一形状）。
+	for (const name of [
+		'production.setCharacterReference',
+		'production.removeCharacterReference',
+		'production.uploadCharacterReference',
+	] as const) {
+		const out = compile(commands[name].output)
+		expect(
+			out.check({
+				references: [{ path: 'p.png', description: '全身参考（创作者上传）' }],
+			}),
+		).toBe(true)
+		expect(out.check({ references: [{ path: 'p.png' }] })).toBe(false)
+	}
+})
+
 test('immediate stop reports cancelled queue entries separately from aborted requests', () => {
 	const { input, output } = commands['production.stop']
 	expect(compile(input).check({ workId })).toBe(true)
 	expect(compile(input).check({ workId, mode: 'after-current' })).toBe(false)
+	// 逐组停止（视觉工作台造型区「停止」）：cardId+costumeId 成对合法；
+	// 只给一个、或夹带其他字段都是调用方错误，schema 层拒掉。
+	expect(
+		compile(input).check({
+			workId,
+			cardId: 'traveler',
+			costumeId: 'default',
+		}),
+	).toBe(true)
+	expect(compile(input).check({ workId, cardId: 'traveler' })).toBe(false)
+	expect(compile(input).check({ workId, costumeId: 'default' })).toBe(false)
 	const stopped = {
 		workId,
 		mode: 'immediate',
@@ -241,7 +330,7 @@ test('each work route yields the same work ID when mounted', () => {
 		'work',
 		'play',
 		'production',
-		'confirmVisual',
+		'visual',
 		'confirmFirst',
 	] as const) {
 		expect(

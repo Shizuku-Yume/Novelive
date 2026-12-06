@@ -227,7 +227,7 @@ test('M4 desktop lifecycle validates notifications, strips tags, limits text and
 				const snapshot: ProductionSnapshot = {
 					workId: '11111111-1111-4111-8111-111111111111',
 					title: `<b>${'书'.repeat(990)}</b>`,
-					phase: 'confirm-visual',
+					phase: 'confirm-first',
 					status: 'confirm',
 					chapters: [
 						{ chapterId: 'chapter', priority: false, status: 'waiting' },
@@ -258,8 +258,6 @@ test('M4 desktop lifecycle validates notifications, strips tags, limits text and
 				)
 				publish()
 				publish()
-				snapshot.phase = 'confirm-first'
-				publish()
 				snapshot.phase = 'producing'
 				snapshot.status = 'producing'
 				Object.assign(snapshot, { blockedChapterId: 'chapter' })
@@ -280,7 +278,6 @@ test('M4 desktop lifecycle validates notifications, strips tags, limits text and
 		)
 		expect(result.text.map((item) => item.title)).toEqual([
 			'等待确认',
-			'等待确认',
 			'需要处理',
 			'新章已就绪',
 			'制作完成',
@@ -289,8 +286,9 @@ test('M4 desktop lifecycle validates notifications, strips tags, limits text and
 			expect(notice.body).not.toContain('<')
 			expect(notice.body.length).toBeLessThanOrEqual(1000)
 		}
+		// confirm-visual 相位随确认点 1 废止（task 06）：「等待确认」的通知
+		// 只剩第一章确认点一种，四个目的地对应四种通知。
 		expect(result.locations).toEqual([
-			'/work/11111111-1111-4111-8111-111111111111/confirm/visual',
 			'/work/11111111-1111-4111-8111-111111111111/confirm/first',
 			'/work/11111111-1111-4111-8111-111111111111/production',
 			'/work/11111111-1111-4111-8111-111111111111/play',

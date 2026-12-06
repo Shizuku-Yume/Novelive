@@ -414,3 +414,89 @@ test('bible.patch covers timeline and relations entries beyond characters/locati
 		'旅人对影子的执念',
 	)
 })
+
+test('bible.patch edits figure tags and keyColors with enum validation', async () => {
+	const before = await readBible(project)
+	let revision = bibleRevision(before)
+	// 写入 figure.gender / figure.age；keyColors 需要外貌描述与三键齐全
+	// （schema 硬约束），一次编辑里带齐。
+	const first = await patchBibleEntry(project, {
+		...input,
+		category: 'characters',
+		entryId: 'traveler',
+		expectedRevision: revision,
+		changes: {
+			'figure.gender': 'female',
+			'figure.age': 'adult',
+			'appearance.description': '银发少女',
+			'appearance.keyColors.hair': '银白',
+			'appearance.keyColors.eyes': '紫',
+			'appearance.keyColors.clothing': '白',
+		},
+	})
+	revision = first.revision
+	let traveler = (await readBible(project)).character.find(
+		(entry) => entry.id === 'traveler' && entry.status === 'confirmed',
+	)
+	expect(traveler?.figure).toEqual({ gender: 'female', age: 'adult' })
+	expect(traveler?.appearance?.keyColors?.hair).toBe('银白')
+	// 枚举之外的值：typed validation，不写库。
+	await expect(
+		patchBibleEntry(project, {
+			...input,
+			category: 'characters',
+			entryId: 'traveler',
+			expectedRevision: revision,
+			changes: { 'figure.gender': 'unknown-gender' },
+		}),
+	).rejects.toMatchObject({ code: 'validation' })
+	await expect(
+		patchBibleEntry(project, {
+			...input,
+			category: 'characters',
+			entryId: 'traveler',
+			expectedRevision: revision,
+			changes: { 'figure.age': 'ancient' },
+		}),
+	).rejects.toMatchObject({ code: 'validation' })
+	// 清空两个标签：figure 整体剪掉（空对象与缺省同义，反向 diff 不留噪音）。
+	const cleared = await patchBibleEntry(project, {
+		...input,
+		category: 'characters',
+		entryId: 'traveler',
+		expectedRevision: revision,
+		changes: { 'figure.gender': '', 'figure.age': '' },
+	})
+	revision = cleared.revision
+	traveler = (await readBible(project)).character.find(
+		(entry) => entry.id === 'traveler' && entry.status === 'confirmed',
+	)
+	expect(traveler?.figure).toBeUndefined()
+	// keyColors 不允许清空（schema 要求三键齐全）。
+	await expect(
+		patchBibleEntry(project, {
+			...input,
+			category: 'characters',
+			entryId: 'traveler',
+			expectedRevision: revision,
+			changes: { 'appearance.keyColors.hair': '' },
+		}),
+	).rejects.toMatchObject({ code: 'validation' })
+	// 审计历史保留旧值（反向 diff 的数据源）：第一次编辑的 previous 没有
+	// figure，next 带着写入的标签——前后都是完整条目 JSON。
+	const rows = project.database
+		.prepare(
+			"SELECT previous, next FROM history WHERE work_id = ? AND kind = 'bible-patch:character' ORDER BY rowid",
+		)
+		.all(ref.workId) as { previous: string; next: string }[]
+	// recordHistory 的 previous/next 是完整条目内容的持久化文本（具体编码
+	// 与编辑器历史共用同一约定）——反向 diff 所需的旧值/新值都在里面：
+	// 第一次编辑的 next 带写入的标签，previous 没有 figure。
+	const writeWithFigure = rows.find(
+		(row) => row.next.includes('female') && row.next.includes('adult'),
+	)
+	expect(writeWithFigure).toBeDefined()
+	expect(writeWithFigure?.previous.includes('female')).toBe(false)
+	const clearWrite = rows.find((row) => row.next.includes('keyColors'))
+	expect(clearWrite).toBeDefined()
+})

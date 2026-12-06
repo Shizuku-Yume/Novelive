@@ -138,32 +138,41 @@ test('M1b make and play publishes through both confirmation points in real Elect
 			})
 			await page.evaluate(() => {
 				const match = location.hash.match(/\/work\/([^/?]+)/)
-				if (match) location.hash = `/work/${match[1]}/confirm/visual`
+				if (match) location.hash = `/work/${match[1]}/visual`
 			})
-			await expect(page.getByRole('heading', { name: /视觉设定/ })).toBeVisible(
-				{ timeout: 60_000 },
-			)
-			const costume = page.getByRole('group', { name: /Ada/ })
-			await expect(costume.locator('img').first()).toBeVisible({
+			// 工作台页（testid 锚点）：自动定稿开时第一张卡（画风）已选中，
+			// 两张卡都是已定稿，rail 里画风卡与角色卡都在。
+			await expect(page.getByTestId('visual-page')).toBeVisible({
 				timeout: 60_000,
 			})
+			await expect(page.getByTestId('visual-rail-item-style')).toBeVisible()
+			const adaItem = page
+				.getByTestId('visual-rail')
+				.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
+			await expect(adaItem).toBeVisible({ timeout: 60_000 })
+			await expect(
+				page.getByTestId('card-status').filter({ hasText: '已定稿' }).first(),
+			).toBeVisible()
+			// 候选 img 全部真的加载出来（快照 cachePath 经 novelive://cache 服务）。
 			await expect
 				.poll(
 					() =>
 						page
-							.locator('fieldset img')
-							.evaluateAll((images) =>
-								images.every(
-									(image) =>
-										image instanceof HTMLImageElement &&
-										image.complete &&
-										image.naturalWidth > 0,
-								),
+							.getByTestId('visual-page')
+							.locator('img')
+							.evaluateAll(
+								(images) =>
+									images.length > 0 &&
+									images.every(
+										(image) =>
+											image instanceof HTMLImageElement &&
+											image.complete &&
+											image.naturalWidth > 0,
+									),
 							),
 					{ timeout: 60_000 },
 				)
 				.toBe(true)
-			await expect(page.getByText('已定稿').first()).toBeVisible()
 			await capture(page, '02-confirm-visual')
 			// 第一章已在制作：停止入口在制作页头部。
 			await page.evaluate(() => {
@@ -797,29 +806,36 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			await page.getByRole('button', { name: '跳过核对' }).click()
 			await page.getByRole('button', { name: '开始制作' }).click()
 			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
+			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
 			// 自动定稿默认关（本测试没翻开关）——准备停在草稿卡上，创作者在
 			// 工作台逐张定稿：先定稿画风卡放行造型候选的首批补画，等 Ada 的
 			// 候选画出来再定稿角色卡。firstChapterReady 一旦成立第一章自动开工
 			// （定稿动作本身是放行，不是闸门后的第二次确认）。概览页在
-			// confirm-visual 相位挂出视觉设定链接——经它进工作台而不是手写
+			// 工作台未放行时挂出视觉设定链接——经它进工作台而不是手写
 			// hash，导航与创作者实际路径一致。
 			await page
 				.getByRole('link', { name: '视觉设定' })
 				.click({ timeout: 60_000 })
-			await expect(page.getByRole('heading', { name: /视觉设定/ })).toBeVisible(
-				{ timeout: 60_000 },
-			)
+			await expect(page.getByTestId('visual-page')).toBeVisible({
+				timeout: 60_000,
+			})
 			// 先定稿画风卡：造型候选的首批补画由这次定稿触发。
-			await page
-				.getByRole('region', { name: '画风', exact: true })
-				.getByRole('button', { name: '定稿', exact: true })
-				.click()
+			await page.getByTestId('visual-rail-item-style').click()
+			await page.getByTestId('card-finalize').click()
 			// Ada 的候选画出来（定稿角色卡的前提是候选已具备）再定稿角色卡。
-			const adaCard = page.getByRole('region', { name: /Ada/ })
+			// rail 项的 testid 按 cardId 命名（设定集角色 id，Ada 不字面出现）——
+			// 先按可见文本找到 Ada 的卡再进。
+			const adaItem = page
+				.getByTestId('visual-rail')
+				.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
+			await adaItem.click({ timeout: 60_000 })
+			await expect(page.getByTestId('character-card')).toBeVisible()
+			// 候选组按 costumeId 挂 testid：等任一候选 img 真的渲染出来
+			// （首批补画是真实出图，完成前组里没有版本）。
 			await expect(
-				page.getByRole('group', { name: /Ada/ }).locator('img').first(),
+				page.locator('[data-testid^="candidate-"]').first(),
 			).toBeVisible({ timeout: 60_000 })
-			await adaCard.getByRole('button', { name: '定稿', exact: true }).click()
+			await page.getByTestId('card-finalize').click()
 			// 这次定稿触发开工：工作台弹出去留确认（规格「触发开工的那次定稿
 			// 弹确认」——提示不是闸门，制作已在后台开工）。选「去制作页」，
 			// 预算暂停的横幅与章节行都在制作页。

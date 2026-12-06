@@ -39,8 +39,8 @@ test('M4 EPUB screening confirmation', async () => {
 		const snapshot: ProductionSnapshot = {
 			workId,
 			title: 'EPUB 插图筛选',
-			phase: 'confirm-visual',
-			status: 'confirm',
+			phase: 'preview',
+			status: 'idle',
 			chapters: [],
 			spend: {
 				inputTokens: 0,
@@ -117,16 +117,18 @@ test('M4 EPUB screening confirmation', async () => {
 				window.webContents.send('novelive:ready', { generation })
 			}, snapshot)
 			await page.evaluate((id) => {
-				location.hash = `/work/${id}/confirm/visual`
+				location.hash = `/work/${id}/visual`
 			}, workId)
-			// 工作台把 EPUB 裁入的候选按版本列在角色组里；单张截图保留同一
-			// 证据位（候选数与来源分布随筛选结果变化）。
-			const group = page.getByRole('group', { name: /守塔人/ })
-			await expect(group).toBeVisible()
+			// 工作台把 EPUB 裁入的候选按版本列在角色组里（costume-block-<costumeId>
+			// / candidate-<costumeId>-1-<index>）；单张截图保留同一证据位。
+			await expect(page.getByTestId('visual-page')).toBeVisible()
+			// 画风卡的来源理由（快照 style.reason）在工作台直接展示。
 			await expect(
 				page.getByText('原作彩色插图，创作者没有拒绝。'),
 			).toBeVisible()
-			await expect(group.locator('img')).toHaveCount(3)
+			const group = page.getByTestId('costume-block-coat')
+			await expect(group).toBeVisible()
+			await expect(group.locator('img')).toHaveCount(3, { timeout: 15_000 })
 			await expect
 				.poll(() =>
 					group
@@ -141,13 +143,11 @@ test('M4 EPUB screening confirmation', async () => {
 						),
 				)
 				.toBe(true)
-			// 每张候选都有「在这张基础上改」入口；定稿按钮属于角色卡头。
-			await expect(
-				group.getByRole('button', { name: '在这张基础上改' }).first(),
-			).toBeVisible()
-			await expect(
-				page.getByRole('button', { name: '定稿', exact: true }),
-			).toBeVisible()
+			// 每张候选都有「在这张基础上改」入口（redraw 意见框 + 提交）；
+			// 定稿按钮属于角色卡头。
+			await expect(page.getByTestId('costume-redraw-note-coat')).toBeVisible()
+			await expect(page.getByTestId('costume-redraw-submit-coat')).toBeVisible()
+			await expect(page.getByTestId('card-finalize')).toBeVisible()
 			const evidence = process.env.NL_EPUB_UI_EVIDENCE
 			if (evidence) {
 				await page.evaluate(() => document.fonts.ready)

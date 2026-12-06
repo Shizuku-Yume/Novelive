@@ -153,34 +153,46 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 			await page.getByRole('button', { name: '跳过核对' }).click()
 			await page.getByRole('button', { name: '开始制作' }).click()
 
-			// Confirmation point 1: visual style & major character costume
+			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
+			// 自动定稿默认关——创作者在工作台逐张定稿：先画风（放行首批造型
+			// 候选的补画），再 Ada 角色卡；触发开工的那次定稿弹出去留确认。
+			// 概览页 PhaseCard 的「视觉设定」链接是唯一入口（快照事实驱动）。
 			await page
-				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
-			await expect(
-				page.getByRole('heading', { name: /角色设定 \/ 主视觉/ }),
-			).toBeVisible()
-			const visuals = page.getByRole('group', { name: '主视觉', exact: true })
-			const costume = page.getByRole('group', { name: /Ada/ })
-			await expect(visuals.getByRole('radio')).toHaveCount(3)
-			await expect(costume.getByRole('radio')).toHaveCount(3)
+				.getByRole('link', { name: '视觉设定', exact: true })
+				.first()
+				.click({ timeout: 60_000 })
+			await expect(page.getByTestId('visual-page')).toBeVisible()
+			await page.getByTestId('visual-rail-item-style').click()
+			await page.getByTestId('card-finalize').click()
+			const adaItem = page
+				.getByTestId('visual-rail')
+				.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
+			await adaItem.click()
+			await expect(page.getByTestId('character-card')).toBeVisible()
+			// 候选 img 全部真的加载出来（首批补画在画风定稿后真实出图）。
 			await expect
-				.poll(() =>
-					page
-						.locator('fieldset img')
-						.evaluateAll((images) =>
-							images.every(
-								(image) =>
-									image instanceof HTMLImageElement &&
-									image.complete &&
-									image.naturalWidth > 0,
+				.poll(
+					() =>
+						page
+							.locator('[data-testid^="candidate-"]')
+							.evaluateAll(
+								(images) =>
+									images.length > 0 &&
+									images.every(
+										(image) =>
+											image instanceof HTMLImageElement &&
+											image.complete &&
+											image.naturalWidth > 0,
+									),
 							),
-						),
+					{ timeout: 60_000 },
 				)
 				.toBe(true)
-			await visuals.getByRole('radio').first().check()
-			await costume.getByRole('radio').first().check()
-			await page.getByRole('button', { name: '确认并制作第一章' }).click()
+			await page.getByTestId('card-finalize').click()
+			// 触发开工的那次定稿：去留确认弹出（提示不是闸门——制作已开工）。
+			await expect(page.getByTestId('start-confirm-dialog')).toBeVisible()
+			await page.getByRole('button', { name: '去制作页' }).click()
+			await expect(page).toHaveURL(/\/production$/, { timeout: 15_000 })
 
 			// Confirmation point 2: playable first chapter
 			await page

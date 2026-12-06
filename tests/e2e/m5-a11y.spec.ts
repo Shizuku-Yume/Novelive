@@ -15,8 +15,8 @@ const require = createRequire(
 	new URL('../../apps/desktop/package.json', import.meta.url),
 )
 
-/** 键盘可达性：Tab 聚焦行内操作要露出，候选卡 radio 要有可见焦点环 */
-test('M5 keyboard focus reveals row actions and candidate radios show a focus ring', async () => {
+/** 键盘可达性：Tab 聚焦行内操作要露出，工作台左栏卡与候选缩略图键盘可用且有可见焦点环 */
+test('M5 keyboard focus reveals row actions; workbench rail items activate and candidates show a focus ring', async () => {
 	const profile = await mkdtemp(join(tmpdir(), 'novelive-a11y-'))
 	try {
 		const cache = join(profile, 'cache', 'creation-ui')
@@ -48,44 +48,45 @@ test('M5 keyboard focus reveals row actions and candidate radios show a focus ri
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
 			const fixture = await installProjection(app)
 
-			// ---- 确认点 1：候选卡 radio 的焦点环 ----
+			// ---- 视觉设定工作台：左栏卡与候选缩略图的键盘可达性 ----
+			// （确认点 1 的三选一 radio 已废——工作台左栏每项是一张卡，
+			// Enter/Space 激活后 aria-current 跟随、选中的卡进 URL ?card=）
 			await page.evaluate((id) => {
-				location.hash = `#/work/${id}/confirm/visual`
+				location.hash = `#/work/${id}/visual`
 			}, workId)
-			const main = page.getByRole('group', { name: '主视觉', exact: true })
-			await expect(main.getByRole('radio')).toHaveCount(3)
-			// radio 视觉隐藏（opacity 0 铺满 label），键盘聚焦时焦点环必须画在卡片图片上
-			await main.getByRole('radio').first().focus()
-			const ring = await main
-				.getByRole('radio')
-				.first()
-				.evaluate((input) => {
-					const image = input.parentElement?.querySelector('img')
-					if (!image)
-						return { found: false, outlineStyle: '', outlineWidth: '0px' }
-					const style = getComputedStyle(image)
-					return {
-						found: true,
-						outlineStyle: style.outlineStyle,
-						outlineWidth: style.outlineWidth,
-					}
-				})
-			// Chromium 把 outline 宽度对齐到物理像素，非整数倍 DPR 下会出现 1.6px
-			// 这类回读值；断言其非零且贴齐 token（2px），不按字面等值比较
-			expect(ring.found).toBe(true)
+			await expect(page.getByTestId('visual-page')).toBeVisible()
+			const styleItem = page.getByTestId('visual-rail-item-style')
+			const keeperItem = page.getByTestId('visual-rail-item-keeper')
+			await expect(styleItem).toBeVisible()
+			await expect(keeperItem).toBeVisible()
+			// Enter 激活画风卡：aria-current 落到它身上，URL 带出 ?card=style
+			await styleItem.focus()
+			await page.keyboard.press('Enter')
+			await expect(styleItem).toHaveAttribute('aria-current', 'true')
+			await expect(page).toHaveURL(/card=style/)
+			// Space 激活角色卡：aria-current 换到 keeper，画风卡不再是当前项
+			await keeperItem.focus()
+			await page.keyboard.press('Space')
+			await expect(keeperItem).toHaveAttribute('aria-current', 'true')
+			await expect(page).toHaveURL(/card=keeper/)
+			await expect(styleItem).not.toHaveAttribute('aria-current', 'true')
+			// 候选缩略图（守塔人 · 旧外套 版本 1 的三张 batch 候选）键盘聚焦时
+			// 必须有可见焦点环。Chromium 把 outline 宽度对齐到物理像素，
+			// 非整数倍 DPR 下会出现 1.6px 这类回读值；断言其非零且贴齐
+			// token（2px），不按字面等值比较
+			const candidate = page.getByTestId('candidate-coat-1-1')
+			await expect(candidate).toBeVisible()
+			await candidate.focus()
+			const ring = await candidate.evaluate((element) => {
+				const style = getComputedStyle(element)
+				return {
+					outlineStyle: style.outlineStyle,
+					outlineWidth: style.outlineWidth,
+				}
+			})
 			expect(ring.outlineStyle).toBe('solid')
 			expect(Number.parseFloat(ring.outlineWidth)).toBeGreaterThanOrEqual(1.5)
 			expect(Number.parseFloat(ring.outlineWidth)).toBeLessThanOrEqual(2.5)
-			// 箭头键在同名 radio 组内移动并选中（原生 radiogroup 行为）
-			await page.keyboard.press('ArrowDown')
-			expect(
-				await main
-					.getByRole('radio')
-					.evaluateAll((inputs) =>
-						inputs.indexOf(document.activeElement as HTMLInputElement),
-					),
-			).toBeGreaterThanOrEqual(0)
-			expect(await main.getByRole('radio').nth(1).isChecked()).toBe(true)
 			// ---- 制作页：行内操作键盘聚焦时露出 ----
 			await fixture.publish('finished')
 			await page.evaluate((id) => {

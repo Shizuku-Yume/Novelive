@@ -179,7 +179,9 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 				timeout: 60_000,
 			})
 			const characterItem = page
-				.locator('[data-testid^="visual-rail-item-"]:not([data-testid="visual-rail-item-style"])')
+				.locator(
+					'[data-testid^="visual-rail-item-"]:not([data-testid="visual-rail-item-style"])',
+				)
 				.first()
 			await expect(characterItem).toBeVisible({ timeout: 120_000 })
 			await characterItem.click()

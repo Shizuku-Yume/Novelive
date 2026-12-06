@@ -30,3 +30,17 @@
 - `landing2-pnpm-check.log` — `NL_REPLAY=strict pnpm check` 跑到底退出 0（181 文件 2274 过 2 跳过，一轮即绿，无需复跑 flake）
 - `landing2-build.log`、`landing2-e2e-m1b.log` — `pnpm build` 退出 0 + headless Playwright `m1b-gate.spec.ts m1b-creation-ui.spec.ts` 6 过退出 0
 **Review:** pass (base ccdb786529192197f18eabd57eda20d083675fa8, reviewer vd04-reviewer)
+
+### Rework round 1（04-a deriveStyleStatus 共享化 + review 不再以样本确认为门；04-b 结构化失败细节 + 简短中文摘要）
+
+**Base commit:** 5cdda3ba7c94b3717085ea140601cc656f8382d7（rework 提交：共享 `status.ts` deriveStyleStatus、`StyleStepError` 结构化 details、`confirmTrial` 入库前置守卫；含评审三项 minor 修复——`stepFailureSummary` 识别 plain-object 契约错误的 message、confirmTrial 守卫单元测试、contract.md 补 `details[].index` 非参考图单元语义行）
+
+**Check after:** 证据在 `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task04/rework-r1/`：
+
+- `task-check.log` — 任务 Check：`pnpm exec vitest run tests/unit/style-library.test.ts`（24 过，新增 4 个 rework 用例：deriveStyleStatus/收敛、classify 失败摘要、confirmTrial 三态守卫、stepFailureSummary plain-object）+ `pnpm typecheck` 均退出 0
+- `pnpm-check.log` — `NL_REPLAY=strict pnpm check` 退出 1（2422 过 / 1 失败 / 2 跳过）：唯一失败 `tests/integration/m1b-offline-dry-run.test.ts › concurrent-sunburst`——打回反馈钉死的 rework 项 **06-b**（并发 8 档位快照时序 race，归任务 06 修复），与本任务 diff 零交集（`git diff integration...HEAD` 仅 style-library 模块）
+- `m1b-offline-dry-run-rerun.log` — 该失败文件在本分支单跑复现退出 1（确定性 race，非负载 flake）
+- `m1b-offline-dry-run-integration-base.log` — 同一文件在 integration 基座 `2fdea524`（不含 vd-04 任何内容）单跑同样失败退出 1：证实为 06-b 钉死的既有 race，非本 rework 引入；其余全部测试两跑全绿
+- `build.log`、`e2e.log` — `pnpm build` 退出 0 + headless Playwright `style-library.spec.ts style-library.screenshots.spec.ts m1b-gate.spec.ts m1b-creation-ui.spec.ts` 10 过退出 0
+
+**Review:** pass (base 5cdda3ba7c94b3717085ea140601cc656f8382d7, reviewer vd04-review) — 评审三项 minor 已修复：`stepFailureSummary` 对 `{code,message}` plain-object 取中文 message（proper type narrowing，无 `as any`）+ 单元测试；confirmTrial 守卫三个单元测试（samples 无确认样本拒「还没有确认任何样本」/步未跑完拒「分析还没有跑完」/originals 四步 done 入库成功）；contract.md 补非参考图单元 `details[].index` 为 1-based 生成顺序位次、`unit` 为中文标识标签的语义行。

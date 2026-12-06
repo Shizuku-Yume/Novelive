@@ -7,13 +7,13 @@
 **Read first:** spec「视觉设定工作台」「界面」；`.workflow/research/visual-direction-ui.md`；`DESIGN.md`；06 的快照与命令
 **Check:** `pnpm build && /home/shizuku/Project/Novelive-omp-artifacts/visual-direction-2026-12-06/headless npx playwright test tests/e2e/visual-workbench.spec.ts tests/e2e/m1b-creation-ui.spec.ts tests/e2e/m1b-gate.spec.ts` → 通过 (on base: 后两个通过；第一个尚不存在)
 
-- [ ] 左栏：“画风”固定第一行，下面是第一章出场主要角色；行尾 lucide 图标表示草稿 / 定稿 / 生成中 / 失败；栏底“自动定稿”开关（与作品设置同一个值）。中区一次一张卡；Agent 面板打开时中区让位不被遮挡。
-- [ ] 画风卡：来源与自动选择理由；画风库来源时描述只读可加本作补充；仅文字时提示“没有参考图，画风会偏 AI 默认”并提供去画风库新建与“画几张画风样张”（05 的接口）。
-- [ ] 角色卡：全身和脸部参考（换一张可选其他角色的裁图、删除、上传）；外形卡字段标明来自插图还是原文；人物标签可改；造型候选“在这张基础上改”、版本历史与恢复。画风未定稿时造型区给出空态和“去定稿画风”。
-- [ ] 定稿；触发开工的那次定稿弹确认；改回草稿说明会让多少图过期。卡头可以把这张卡带进 Agent 面板。
-- [ ] 删掉旧确认页及其不再使用的代码；迁移受影响的 e2e，不删测试。
-- [ ] 截图（深色、浅色，1440×900、1920×1080，Agent 面板开/关）存 `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/`，交 design-advisor 复核并修掉 blocking/major；4 种语言齐全；更新 `docs/ux.md` 确认点 1 一节。
-- [ ] wire 工作台快照与命令 from 06。
+- [x] 左栏：“画风”固定第一行，下面是第一章出场主要角色；行尾 lucide 图标表示草稿 / 定稿 / 生成中 / 失败；栏底“自动定稿”开关（与作品设置同一个值）。中区一次一张卡；Agent 面板打开时中区让位不被遮挡。
+- [x] 画风卡：来源与自动选择理由；画风库来源时描述只读可加本作补充；仅文字时提示“没有参考图，画风会偏 AI 默认”并提供去画风库新建与“画几张画风样张”（05 的接口）。
+- [x] 角色卡：全身和脸部参考（换一张可选其他角色的裁图、删除、上传）；外形卡字段标明来自插图还是原文；人物标签可改；造型候选“在这张基础上改”、版本历史与恢复。画风未定稿时造型区给出空态和“去定稿画风”。
+- [x] 定稿；触发开工的那次定稿弹确认；改回草稿说明会让多少图过期。卡头可以把这张卡带进 Agent 面板。
+- [x] 删掉旧确认页及其不再使用的代码；迁移受影响的 e2e，不删测试。
+- [x] 截图（深色、浅色，1440×900、1920×1080，Agent 面板开/关）存 `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/`，交 design-advisor 复核并修掉 blocking/major；4 种语言齐全；更新 `docs/ux.md` 确认点 1 一节。
+- [x] wire 工作台快照与命令 from 06。
 
 ## Notes
 
@@ -56,3 +56,25 @@
 2. **画风样张的两处修复**（M2）：(a) `prepareRedraw` 的 `visual_style_not_final` 门禁豁免 `cardId === 'style'`——兜底样张组的全部意义就是画风未定稿时的画风探索，对它适用门禁会让无参考作品唯一的画风迭代入口必然报错（这偏离契约 §3 的字面规则，按评审要求在此修订记录）。(b) 新命令 `production.drawStyleSamples`（输入 `{workId, count?}`，输出快照）——纯文字兜底作品的样张批次按需入口：准备批次失败或作品在视觉工作台落地前已完成准备时，创作者在工作台手动补一批；已有真实参考图或画风已定稿报 invalid_config，批次在飞时幂等。UI「画几张画风样张」按钮在样张组不存在/失败时真正触发该命令（busy/disabled 跟随命令与组 drawing 状态），组已存在时退化为滚动锚。
 3. **本作补充结构化**（M3）：`styleSchema` 增加可选 `supplement`（`packages/format/model/bible.ts`，open object 旧工程照常读；docs/work-format.md、docs/visuals.md 2.4 已记）；`bible.patch` 的 styles 白名单加 `supplement`（空串清除）；出图拼装经 `styleDescriptionText`（`pipeline/art/drawing.ts`）把补充接在 description 之后作为画风描述段（2.4 固定顺序不变），draw.ts / visual-workbench.ts / style-samples.ts 的全部 Drawing 构造点统一走它；UI StyleCard 直读直写结构化字段、库画风描述只读展示（绑定时的快照副本，与出图同一段），前缀拆分拼合全部删除。旧工程已拼进 description 的补充不迁移、不猜测，按原样读出。
 4. **自动定稿开关的作品级设置路径**（m2）：新命令 `work.getSettings`（输入 `{workId}`，输出 `{revision, settings}`）直读 work.json——视觉待定稿期间第一章行/文件尚未提交，借道 `editor.snapshot` 的读取必抛 ENOENT，开关恰在那时最需要可用；revision 与 editor.snapshot 的 settingsRevision 同一内容哈希，直接喂 `work.saveSettings`。`useAutoFinalize` 改走该命令（不再要 chapterId），`VisualPage` 调用点同步。
+
+## Progress
+
+Base commit: 9ec18ae23eb640bad54be58fa244abf2179a168d
+
+Check after:
+- 合并前终验（task 08 树，2026-12-07，worker f6-final-e2e）：`pnpm typecheck` / `pnpm lint` / `pnpm build` exit 0；任务 Check（visual-workbench + m1b-creation-ui + m1b-gate）9 passed (43.4s) exit 0；`NL_REPLAY=strict pnpm check` 191/191 文件、2408 passed / 2 skipped exit 0。证据：`/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/e2e-final/SUMMARY.md`（含全套 e2e 的负载型抖动隔离复核表）与同目录 `17-check-specs-final.log`、`27-check-final2.log` 及全部 `.exit`。
+- 合并 integration（task 09）后落地复核（2026-12-07，worker landing，/tmp/vd-08/landing/ 日志）：合并解冲突修了两处真语义——(1) 队列「准备 done」停放可见性以放行门为界（闸门已开即退场，与 visualPending 同一 firstChapterReadyAt 边界，契约注释同义）；(2) 两个 spec 里三处旧确认页习惯的误植（草稿期 rail 行按角色名匹配、中区单卡导航、候选图计数范围、受控 radio 改选手法）。m4-gate/epub-screening 磁带在合并后的树上重录（零真实付费调用）。终态：
+  - `pnpm typecheck` exit 0、`pnpm lint` exit 0（typecheck.log / lint2.log）。
+  - `NL_REPLAY=strict pnpm check`：run1/run2/run3 均只剩 `m1b-offline-dry-run concurrent-sunburst` 一列失败（2415 passed）；该例合并前树上同样整文件跑败（同一断言逐字——实证非回归）、`-t` 单跑与合并后整文件重跑 31/31 全绿（sunburst-premerge-full.log / sunburst-merged-full2.log），是 f6 记录在案的文件内并发时序抖动。终跑 **exit 0**：191/191 文件、2416 passed / 2 skipped（check-final.log / .exit，机器负载 0.88 单次跑通，sunburst 在内全绿）。
+  - 任务 Check 三 spec 合并后重跑：9 passed (51.2s) exit 0（e2e-check-specs.log / .exit）。
+  - 合并波及的 spec（m4-gate、m5-a11y、m5-delivery、polish-journey、prototype-parity、m4-epub-screening）修复后重跑全绿：polish-journey 全文件过、m4-gate EPUB 用例过（e2e-fixed-rerun.log、e2e-epub-fixed4.log）；终跑汇总 **27 passed exit 0**（任务 Check 三 spec + 全部波及 spec 一次跑通，e2e-final-all.log / .exit）。两份证据已复制进 evidence/visual-direction/task08/e2e-final/。
+- 截图证据：`/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/shots/index.md`（45 张：深色/浅色 × 1440×900/1920×1080 × Agent 面板开/关，逐张程序化布局核查——卡不被面板遮挡、无横向溢出、无原生滚动条、rail 行全部可见）。
+- design-advisor 复核（R2，2026-12-07，/tmp/vd-08/design-advisor/review.md）：**复核无 blocking/major**——R1 的 M1（定稿卡锁定态）、M2（参考图 caption 截断/对齐）、M3（窄宽度候选格按钮竖排）与 m1/m2/m4 全部修复确认。剩余 minor 如实记录为已知遗留：
+  - n1：本作补充 textarea 草稿态缺可见字段标签，与只读画风描述盒子视觉几乎同形（StyleCard）。
+  - n2：窄宽度下纯文字告警 banner 文字被按钮挤压成竖条、断词别扭。
+  - n3：空槽位「没有参考图」与槽外 caption「还没有参考图」语义重复、措辞不一致。
+  - n4：1920 宽屏参考图仍偏小、卡右半留白大（较 R1 已改善，属优化空间）。
+  - n5：页头「去制作页」仍是 underline 文字链接，与玻璃 chrome 语言略不协调。
+  - n6：对话框 scrim 使用 backdrop-filter 模糊——全局 Modal 组件问题、非本工作台引入，是否按 DESIGN.md 字面收紧留维护者裁决。
+
+Review: pass (base 9ec18ae2, reviewer reviewer)——两轮：R1 四缺口（B1 stale 计数闭环、M1 visualPending 投影、M2 样张门禁/命令、M3 supplement 结构化 + m1–m3）全部修复并经 R2 逐项复核 FIXED（/tmp/vd-08/reviewer/findings-r2.md），设计复核无 blocking/major。

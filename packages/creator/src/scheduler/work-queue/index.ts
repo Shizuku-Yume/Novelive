@@ -218,7 +218,18 @@ export function readQueueWork(
 				} as QueueEntry
 			return { ...work, status, reason, ...marker } as QueueEntry
 		}
+		// 「准备 done 即停放」的可见性理由只有一个：闸门未开（视觉卡还
+		// 没定稿），作品烧不了钱也进不了槽，藏在队列外创作者就永远
+		// 发现不了它卡在定稿前。闸门一旦打开（继承画风/全部定稿），
+		// 章节行随即提交、作品立刻进槽——停放理由消失，此时再按 done
+		// detail 挂一行「等待」是噪声：它没有任何可待办的事。闸门已开
+		// 而章节行尚未提交的过渡态按缺席处理，与 visualPending 投影
+		// 同一闸门边界（firstChapterReadyAt）。
+		const parkedDone =
+			detail?.status === 'done' &&
+			firstChapterReadyAt(db, work.projectDir, work.link.workId)
 		if (!detail && !pending) return null
+		if (parkedDone) return null
 		return {
 			...work,
 			status: 'preparing',

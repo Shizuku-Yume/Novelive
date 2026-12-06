@@ -515,11 +515,19 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				).toHaveCount(0)
 				// Ada 的角色卡：EPUB 筛选把人设图裁进造型候选（source 'epub'，
 				// 批次第一张）——筛选裁决真的跑过。rail 项 testid 按 cardId
-				// 命名，按可见文本进卡。首批造型候选是画风定稿的尾随效果，
-				// 同一轮 draining 里按盒带速度烧完。
+				// 命名，按可见文本进卡：候选组落库前角色名回退成「角色 N」，
+				// 首批造型候选是画风定稿的尾随效果、按盒带速度烧完，名字的
+				// 出现本身就要开闸 draining——裸 click 的默认超时会在并发
+				//  sweep 下确定性超时。
 				const adaItem = page2
 					.getByTestId('visual-rail')
 					.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
+				await drainOpen(
+					gateDir,
+					() => adaItem.isVisible().catch(() => false),
+					Date.now() + 240_000,
+					'Ada 角色卡候选组落库（rail 行带角色名）',
+				)
 				await adaItem.click()
 				const characterCard = page2.getByTestId('character-card')
 				await expect(characterCard).toBeVisible()

@@ -203,9 +203,16 @@ test.describe('M4 longform and queue', () => {
 					name: '画风',
 					exact: true,
 				})
+				// 角色卡的左栏标题取自候选组的角色名：草稿状态还没有候选组，
+				// 回退成「角色 N」（角色名在定稿画风、候选落库后才出现）——不能
+				// 按名字匹配。本书第一章只有 Ada 一个主要角色，画风卡之后的第一
+				// 个非画风 rail 行就是她的卡（visual-workbench.spec 的枚举手法）。
 				const adaItem = page
 					.getByTestId('visual-rail')
-					.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
+					.locator(
+						'[data-testid^="visual-rail-item-"]:not([data-testid="visual-rail-item-style"])',
+					)
+					.first()
 				await expect(styleCard).toBeVisible({ timeout: 60_000 })
 				await expect(adaItem).toBeVisible({ timeout: 60_000 })
 				await adaItem.click({ timeout: 60_000 })

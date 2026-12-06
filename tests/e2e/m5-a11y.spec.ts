@@ -59,12 +59,16 @@ test('M5 keyboard focus reveals row actions; workbench rail items activate and c
 			const keeperItem = page.getByTestId('visual-rail-item-keeper')
 			await expect(styleItem).toBeVisible()
 			await expect(keeperItem).toBeVisible()
-			// Enter 激活画风卡：aria-current 落到它身上，URL 带出 ?card=style
+			// Enter 激活画风卡：初始选中就是画风——aria-current 落在它身上；
+			// 画风是默认卡，URL 的 card 参数按规范化省略（默认卡不占参数）。
 			await styleItem.focus()
 			await page.keyboard.press('Enter')
 			await expect(styleItem).toHaveAttribute('aria-current', 'true')
-			await expect(page).toHaveURL(/card=style/)
-			// Space 激活角色卡：aria-current 换到 keeper，画风卡不再是当前项
+			await expect(page).not.toHaveURL(/card=/)
+			// Space 激活角色卡：aria-current 换到 keeper，画风卡不再是当前项；
+			// URL 同步选中态 ?card=keeper（useSelectedCard 把选中态写进
+			// search params）——候选缩略图在角色卡里，后续焦点环断言需要
+			//  keeper 停留选中。
 			await keeperItem.focus()
 			await page.keyboard.press('Space')
 			await expect(keeperItem).toHaveAttribute('aria-current', 'true')
@@ -74,10 +78,14 @@ test('M5 keyboard focus reveals row actions; workbench rail items activate and c
 			// 必须有可见焦点环。Chromium 把 outline 宽度对齐到物理像素，
 			// 非整数倍 DPR 下会出现 1.6px 这类回读值；断言其非零且贴齐
 			// token（2px），不按字面等值比较
+			// 候选是视觉隐藏 radio + label 的结构（选一个装为生效基准）：
+			// 键盘焦点落在 input 上，焦点环画在候选图上（:focus-visible ~ img）。
 			const candidate = page.getByTestId('candidate-coat-1-1')
 			await expect(candidate).toBeVisible()
-			await candidate.focus()
-			const ring = await candidate.evaluate((element) => {
+			const radio = candidate.getByRole('radio')
+			await radio.focus()
+			await expect(radio).toBeFocused()
+			const ring = await candidate.locator('img').evaluate((element) => {
 				const style = getComputedStyle(element)
 				return {
 					outlineStyle: style.outlineStyle,

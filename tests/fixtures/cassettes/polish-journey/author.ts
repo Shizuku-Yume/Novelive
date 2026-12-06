@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { createConfigStore } from '../../../../packages/creator/src/config'
 import {
 	importFileProject,
-	type WizardReport,
+	readImportWizard,
+	reviseTxtProject,
 } from '../../../../packages/creator/src/import/wizard'
 import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
-import { projectFiles } from '../../../../packages/format/src/model'
 import {
 	isDigestRequest,
 	isPreviewSegmentRequest,
@@ -406,12 +406,20 @@ try {
 	// 彩色图进画风参考判定）。
 	{
 		using project = await Project.open(projectDir)
-		const reportFile = projectFiles.importReport
-		const report = (await project.read(reportFile)) as WizardReport
-		await project.write(reportFile, {
-			...report,
-			selectedIllustrations: (report.illustrations ?? []).map(({ id }) => id),
-		} as WizardReport)
+		const wizard = await readImportWizard(project)
+		if (wizard.status !== 'ready') throw new Error('wizard view not ready')
+		// revise 把入选插图复制进 source/references/ 并把 references 列表
+		// 写进 import-report——直接改 selectedIllustrations 会漏掉这两条
+		// 副作用，准备的综合/画风来源判定请求体随之与 e2e 真实路径不同
+		// （磁带键对不上）。布局用后端建议原样（创作者没改划分），
+		// 选择集 = 全部插图——与 e2e 向导步的勾选一致。
+		const result = await reviseTxtProject(
+			projectDir,
+			wizard.layout,
+			(wizard.illustrations ?? []).map(({ id }) => id),
+		)
+		if (result.status === 'error')
+			throw new Error(`revise failed: ${JSON.stringify(result)}`)
 	}
 
 	// Leg one: explicit preparation start; the service is closed right after

@@ -151,48 +151,24 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 				page.locator('[aria-current="step"]', { hasText: '核对信息' }),
 			).toBeVisible()
 			await page.getByRole('button', { name: '跳过核对' }).click()
-			await page.getByRole('button', { name: '开始制作' }).click()
-
 			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
-			// 自动定稿默认关——创作者在工作台逐张定稿：先画风（放行首批造型
-			// 候选的补画），再 Ada 角色卡；触发开工的那次定稿弹出去留确认。
-			// 概览页 PhaseCard 的「视觉设定」链接是唯一入口（快照事实驱动）。
-			await page
-				.getByRole('link', { name: '视觉设定', exact: true })
-				.first()
-				.click({ timeout: 60_000 })
-			await expect(page.getByTestId('visual-page')).toBeVisible()
-			await page.getByTestId('visual-rail-item-style').click()
-			await page.getByTestId('card-finalize').click()
-			const adaItem = page
-				.getByTestId('visual-rail')
-				.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
-			await adaItem.click()
-			await expect(page.getByTestId('character-card')).toBeVisible()
-			// 候选 img 全部真的加载出来（首批补画在画风定稿后真实出图）。
-			await expect
-				.poll(
-					() =>
-						page
-							.locator('[data-testid^="candidate-"]')
-							.evaluateAll(
-								(images) =>
-									images.length > 0 &&
-									images.every(
-										(image) =>
-											image instanceof HTMLImageElement &&
-											image.complete &&
-											image.naturalWidth > 0,
-									),
-							),
-					{ timeout: 60_000 },
-				)
-				.toBe(true)
-			await page.getByTestId('card-finalize').click()
-			// 触发开工的那次定稿：去留确认弹出（提示不是闸门——制作已开工）。
-			await expect(page.getByTestId('start-confirm-dialog')).toBeVisible()
-			await page.getByRole('button', { name: '去制作页' }).click()
-			await expect(page).toHaveURL(/\/production$/, { timeout: 15_000 })
+			// 本测试的覆盖对象是交付链路（导出/分享/更新/再导出），视觉定稿
+			// 只是开工的前置——向导里打开「自动定稿」，准备阶段候选画完即
+			// 自动定稿画风与角色卡并直接开工；盒带（m1b-gate 家族）正按
+			// autoFinalize 录制，请求键逐字节对齐。手动定稿路径的覆盖在
+			// visual-workbench.spec 里。
+			await page.getByRole('switch', { name: '自动定稿' }).click()
+			await page.getByRole('button', { name: '开始制作' }).click()
+			// 开工是异步的：先跑完 import.revise（把自动定稿写进 work.json）
+			// 才 navigate 回概览。等导航落定再改写 hash——改早会被向导自己
+			// 的 navigate 覆盖回概览（与 m1b-gate 同一教训）。
+			await expect(page).toHaveURL(/#\/work\/[^/?]+(\?.*)?$/, {
+				timeout: 30_000,
+			})
+			await page.evaluate(() => {
+				const match = location.hash.match(/\/work\/([^/?]+)/)
+				if (match) location.hash = `/work/${match[1]}/production`
+			})
 
 			// Confirmation point 2: playable first chapter
 			await page
@@ -373,7 +349,7 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 		await reader.page.keyboard.press('Escape')
 		await reader.page.getByRole('button', { name: '返回书库' }).click()
 		await expect(
-			reader.page.getByRole('heading', { name: '书库' }),
+			reader.page.getByRole('heading', { name: '书库', exact: true }),
 		).toBeVisible()
 
 		// 5. Work update & save migration: export v2 from author, update in reader
@@ -490,7 +466,7 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 		await reader.page.getByRole('button', { name: '返回菜单' }).click()
 		await reader.page.getByRole('button', { name: '返回书库' }).click()
 		await expect(
-			reader.page.getByRole('heading', { name: '书库' }),
+			reader.page.getByRole('heading', { name: '书库', exact: true }),
 		).toBeVisible()
 
 		// 6. Import package as a new creator project and re-export with a new work identity

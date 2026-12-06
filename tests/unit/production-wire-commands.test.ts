@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
@@ -144,6 +145,32 @@ test('production.finalizeCard rejects unknown cards with a typed guard across th
 	}
 })
 
+test('production.drawStyleSamples rejects unknown works with not_found across the wire', async () => {
+	const runtime = await wireRuntime()
+	try {
+		// 「画几张画风样张」（任务 08 修复轮 M2 的按需入口）：与姊妹命令同
+		// 一条 wire——未知作品在会话门禁之前以 not_found 拒绝，绝不是
+		// internal error。
+		await expect(
+			runtime.registry.run(
+				'production.drawStyleSamples',
+				{ workId: '00000000-0000-4000-8000-000000000000' },
+				new AbortController().signal,
+			),
+		).rejects.toMatchObject({ code: 'not_found' })
+		// count 的范围由 schema 层钳制（1–4）：越界输入到不了会话。
+		await expect(
+			runtime.registry.run(
+				'production.drawStyleSamples',
+				{ workId: ref.workId, count: 9 },
+				new AbortController().signal,
+			),
+		).rejects.toMatchObject({ code: 'invalid_config' })
+	} finally {
+		await runtime.shutdown()
+	}
+})
+
 test('production commands reject unknown works with not_found across the wire', async () => {
 	const runtime = await wireRuntime()
 	try {
@@ -158,9 +185,8 @@ test('production commands reject unknown works with not_found across the wire', 
 					new AbortController().signal,
 				),
 			).rejects.toMatchObject({ code: 'not_found' })
-		// redrawCandidates is validated before the work binding resolves in
-		// either direction; an unknown work must surface a typed rejection —
-		// never an internal error.
+		// redrawCandidates 的绑定解析在最前：未知作品在会话门禁之前就以
+		// not_found 拒绝——书库没有这个 binding。绝不能是 internal error。
 		await expect(
 			runtime.registry.run(
 				'production.redrawCandidates',
@@ -175,7 +201,7 @@ test('production commands reject unknown works with not_found across the wire', 
 				},
 				new AbortController().signal,
 			),
-		).rejects.toMatchObject({ code: expect.stringMatching(/./) })
+		).rejects.toMatchObject({ code: 'not_found' })
 	} finally {
 		await runtime.shutdown()
 	}
@@ -561,6 +587,120 @@ test('production.stop with cardId+costumeId aborts only that redraw batch across
 			new AbortController().signal,
 		)) as { cancelledQueued: number; preparationStopped: boolean }
 		expect(full.cancelledQueued).toBeTypeOf('number')
+	} finally {
+		await runtime.shutdown()
+	}
+})
+
+test('bible.get memoizes reference copies by mtime+size — no re-read while the key holds, re-read once content changes', async () => {
+	// M4（任务 08 修复轮）：bible.patch 触发的 bible.changed 让界面每次按键
+	// 重读一遍 bible.get——投影不得逐张重读重哈希参考图。探测不依赖 mock，
+	// 走公开可观察行为的双向证明：
+	// 1) 覆写源文件为「不同字节、相同长度」，再用 utimes 把 mtime 精确调回
+	//    首次记忆时的值——mtime+size 键不变 → 命中记忆 → 返回的还是旧内容
+	//    哈希 H1。若实现真的重读了源文件，内容寻址的哈希必然变成新内容的
+	//    H2——相同返回路径本身就证明读没有发生。
+	// 2) 再覆写一次并放任 mtime 前进（writeFile 自然 bump，整秒钉值距今
+	//    多年，必然严格更大）→ 键变 → 重读 → 返回新哈希 H2，且缓存目录里
+	//    出现对应的第二个副本。
+	//
+	// utimes 的亚毫秒精度会被截断（mtimeMs 小数部分经秒级系统调用往返后
+	// 丢失），所以源文件的 mtime 在第一次 bible.get 前就钉到一个整秒固定
+	// 值——首次记忆的键就是这个整秒值，重写后调回同一整秒值才能保证键
+	// 逐位相同。
+	const runtime = await wireRuntimeWithCrops()
+	try {
+		// 建立一张真实的角色参考图（裁图进 references，与 UI 的路径相同）。
+		const assigned = (await runtime.registry.run(
+			'production.setCharacterReference',
+			{
+				workId: ref.workId,
+				characterId: 'traveler',
+				slot: 'full',
+				cropId: 'duo:traveler:full',
+			},
+			new AbortController().signal,
+		)) as { references: { path: string }[] }
+		const originalPath = assigned.references[0]?.path
+		expect(originalPath).toMatch(/^production\/[0-9a-f]{64}\.png$/)
+		const hashOf = (bytes: Buffer) =>
+			createHash('sha256').update(bytes).digest('hex')
+		const hashPart = (cachePath: string) =>
+			cachePath.match(/^production\/([0-9a-f]{64})\.png$/)?.[1]
+		const cacheRoot = join(dataDir, 'cache')
+		const cropPath = 'source/imports/illustrations/crops/duo-traveler-body.png'
+		const projectDir = join(directory, 'project')
+		const pinnedTime = new Date('2024-06-01T00:00:00Z')
+
+		// 钉住源文件 mtime，再发第一次 bible.get：未命中——读源文件并复制
+		// 出内容寻址副本，记忆的键带这个整秒 mtime。
+		await utimes(join(projectDir, cropPath), pinnedTime, pinnedTime)
+		const first = (await runtime.registry.run(
+			'bible.get',
+			{ workId: ref.workId, volumeId: ref.volumeId },
+			new AbortController().signal,
+		)) as {
+			characters: { id: string; references?: { path: string }[] }[]
+		}
+		const referencePathOf = (bible: typeof first) =>
+			bible.characters
+				.find((entry) => entry.id === 'traveler')
+				?.references?.find((reference) =>
+					reference.path.startsWith('production/'),
+				)?.path
+		const firstPath = referencePathOf(first)
+		expect(firstPath).toBe(originalPath)
+		expect(firstPath).toBeDefined()
+		// 缓存副本真实存在于 userData 缓存目录。
+		await stat(join(cacheRoot, firstPath as string))
+
+		// 覆写源文件：不同字节、相同长度，mtime 调回同一整秒钉值 → 键不变。
+		const project = await Project.open(projectDir)
+		try {
+			const bytes = await project.readFile(cropPath)
+			expect(hashPart(firstPath as string)).toBe(hashOf(bytes))
+			const swapped = Buffer.from(bytes)
+			swapped[swapped.length - 1] = swapped[swapped.length - 1] ^ 0xff
+			expect(swapped.length).toBe(bytes.length)
+			expect(hashOf(swapped)).not.toBe(hashOf(bytes))
+			await project.writeFile(cropPath, swapped)
+			await utimes(join(projectDir, cropPath), pinnedTime, pinnedTime)
+		} finally {
+			project.close()
+		}
+
+		// 第二次 bible.get：mtime+size 都与首次相同 → 记忆命中，不重读——
+		// 证据是返回的哈希仍是旧内容的 H1，而不是磁盘上新内容的哈希。
+		const second = (await runtime.registry.run(
+			'bible.get',
+			{ workId: ref.workId, volumeId: ref.volumeId },
+			new AbortController().signal,
+		)) as typeof first
+		expect(referencePathOf(second)).toBe(firstPath)
+
+		// 第三次：再覆写一次并放任 mtime 前进 → 键变 → 重读 → 哈希切换到
+		// 新内容，缓存目录里出现第二个副本。
+		const project2 = await Project.open(projectDir)
+		let rewrittenHash: string
+		try {
+			const bytes = await project2.readFile(cropPath)
+			const again = Buffer.from(bytes)
+			again[again.length - 1] = again[again.length - 1] ^ 0x0f
+			rewrittenHash = hashOf(again)
+			await project2.writeFile(cropPath, again)
+		} finally {
+			project2.close()
+		}
+		const third = (await runtime.registry.run(
+			'bible.get',
+			{ workId: ref.workId, volumeId: ref.volumeId },
+			new AbortController().signal,
+		)) as typeof first
+		const thirdPath = referencePathOf(third)
+		expect(thirdPath).toBeDefined()
+		expect(thirdPath).not.toBe(firstPath)
+		expect(hashPart(thirdPath as string)).toBe(rewrittenHash)
+		await stat(join(cacheRoot, thirdPath as string))
 	} finally {
 		await runtime.shutdown()
 	}

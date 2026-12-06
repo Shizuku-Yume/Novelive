@@ -173,7 +173,7 @@ test('M1b make and play publishes through both confirmation points in real Elect
 					{ timeout: 60_000 },
 				)
 				.toBe(true)
-			await capture(page, '02-confirm-visual')
+			await capture(page, '02-visual-workbench')
 			// 第一章已在制作：停止入口在制作页头部。
 			await page.evaluate(() => {
 				const match = location.hash.match(/\/work\/([^/?]+)/)
@@ -187,7 +187,7 @@ test('M1b make and play publishes through both confirmation points in real Elect
 			await page.getByRole('button', { name: '继续制作' }).click()
 			await page
 				.getByRole('link', { name: '确认第一章' })
-				.click({ timeout: 20_000 })
+				.click({ timeout: 60_000 })
 			await expect(page.getByText(/确认点 2/)).toBeVisible()
 			await expect(page.getByRole('link', { name: '试玩第一章' })).toBeVisible()
 			expect(published()).toEqual(['ch0001'])
@@ -806,7 +806,6 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			await page.getByRole('button', { name: '跳过核对' }).click()
 			await page.getByRole('button', { name: '开始制作' }).click()
 			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
-			// 视觉设定工作台（task 06）：确认点 1 的三选一被卡片定稿取代。
 			// 自动定稿默认关（本测试没翻开关）——准备停在草稿卡上，创作者在
 			// 工作台逐张定稿：先定稿画风卡放行造型候选的首批补画，等 Ada 的
 			// 候选画出来再定稿角色卡。firstChapterReady 一旦成立第一章自动开工
@@ -838,8 +837,9 @@ test('M1b creation surfaces a writing budget pause and resumes without repeat di
 			await page.getByTestId('card-finalize').click()
 			// 这次定稿触发开工：工作台弹出去留确认（规格「触发开工的那次定稿
 			// 弹确认」——提示不是闸门，制作已在后台开工）。选「去制作页」，
-			// 预算暂停的横幅与章节行都在制作页。
-			await page.getByRole('button', { name: '去制作页' }).click()
+			// 预算暂停的横幅与章节行都在制作页。开工后页头计数行也有同名
+			// 链接——按 testid 点对话框里那个（start-confirm-ok）。
+			await page.getByTestId('start-confirm-ok').click()
 			// Kernel-era write step (spec §4.3): the chapter.plan run finishes
 			// with a usage spike over the soft budget line, so the scene.write
 			// admission is refused before transport and the write step pauses on

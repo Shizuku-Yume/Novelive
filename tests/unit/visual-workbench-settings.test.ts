@@ -295,3 +295,49 @@ test('publish: confirmFirstChapter off and last chapter done marks the work done
 	expect(work.pause_reason).toBeNull()
 	db.close()
 })
+
+test('work.getSettings reads and round-trips settings with no chapter file on disk', async () => {
+	// 视觉待定稿期间第一章行/文件尚未提交（m2 修复）：设置读写不借道
+	// editor.snapshot 的章节路径——work.json 直读，修订号直接喂写回。
+	const project = await fixture({ autoFinalize: false })
+	try {
+		const { readSettings, saveSettings } = await import(
+			'../../packages/creator/src/editor/rules/settings'
+		)
+		// 章节文件确实不存在（fixture 只写 work.json）——借道章节路径的
+		// 读取在这里必抛，本测试的存在即证明新路径不经过它。work 行由
+		// 入库/绑定流程写（fixture 不走那条路），这里直插一行模拟。
+		project.database
+			.prepare(
+				'INSERT INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 1)',
+			)
+			.run(workId, '灯火')
+		const read = await readSettings(project, volumeId, { workId })
+		expect(read.settings.autoFinalize).toBe(false)
+		expect(read.revision.length).toBeGreaterThan(0)
+		const saved = await saveSettings(project, volumeId, {
+			workId,
+			revision: read.revision,
+			settings: { ...read.settings, autoFinalize: true },
+		})
+		expect(saved.settings.autoFinalize).toBe(true)
+		// 写回后的重读拿到新值与新修订号（乐观修订链完整）。
+		const reread = await readSettings(project, volumeId, { workId })
+		expect(reread.settings.autoFinalize).toBe(true)
+		expect(reread.revision).toBe(saved.revision)
+		// 陈旧修订号写回被拒（stale_revision）——读-改-写闭环的并发语义。
+		let code: string | undefined
+		try {
+			await saveSettings(project, volumeId, {
+				workId,
+				revision: read.revision,
+				settings: { ...read.settings, autoFinalize: false },
+			})
+		} catch (error) {
+			code = (error as { code?: string }).code
+		}
+		expect(code).toBe('stale_revision')
+	} finally {
+		project.close()
+	}
+})

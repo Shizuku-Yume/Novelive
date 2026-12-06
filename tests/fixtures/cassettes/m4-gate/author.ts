@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { createConfigStore } from '../../../../packages/creator/src/config'
 import {
 	importFileProject,
-	type WizardReport,
+	readImportWizard,
+	reviseTxtProject,
 } from '../../../../packages/creator/src/import/wizard'
 import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
@@ -326,19 +327,21 @@ try {
 			// 无头导入写 selectedIllustrations: []，准备的裁切与画风来源都只认
 			// 入选插图——这里按向导的真实行为把两张插图都选上（人设图经裁切
 			// 进造型候选，彩色图进画风参考判定）。
+			// revise 把入选插图复制进 source/references/ 并把 references 列表
+			// 写进 import-report——直接改 selectedIllustrations 会漏掉这两条
+			// 副作用，准备的综合/画风来源判定请求体随之与 e2e 真实路径不同
+			// （磁带键对不上）。布局用后端建议原样，选择集 = 全部插图。
 			{
 				using project = await Project.open(imported.projectDir)
-				const reportFile = projectFiles.importReport
-				const report = (await project.read(reportFile)) as WizardReport
-				// 向导报告 schema 是 open object：`illustrations`/
-				// `selectedIllustrations` 是向导扩展字段（与下方 references
-				// 写法一致）——在写边界一次性命名扩展形状。
-				await project.write(reportFile, {
-					...report,
-					selectedIllustrations: (report.illustrations ?? []).map(
-						({ id }) => id,
-					),
-				} as WizardReport)
+				const wizard = await readImportWizard(project)
+				if (wizard.status !== 'ready') throw new Error('wizard view not ready')
+				const result = await reviseTxtProject(
+					imported.projectDir,
+					wizard.layout,
+					(wizard.illustrations ?? []).map(({ id }) => id),
+				)
+				if (result.status === 'error')
+					throw new Error(`revise failed: ${JSON.stringify(result)}`)
 			}
 			{
 				using project = await Project.open(imported.projectDir)
@@ -406,36 +409,41 @@ try {
 				]) {
 			const sourcePath = join(root, `${title}.txt`)
 			await writeFile(sourcePath, text)
+			// 向导参考图：新流程里主视觉不再充当画风参考，系列继承
+			// （approvedVisual）只认 confirmed 且带 references 的画风条目——
+			// 没有参考图的 TXT 作品永远写不出系列画风，合入的卷会卡在
+			// visual-owner 门。创作者在向导里供图：与 e2e 的参考图挑选同一
+			// 入口——importFileProject 把图片复制进 source/references/ 并同时
+			// 写 references 与 externalReferences（缺了后者，准备阶段画风
+			// 参考判定的请求体与 e2e 真实路径不同，磁带键对不上）。
+			const referencePath = join(root, `${title}-reference.png`)
+			await writeFile(referencePath, await picture(64, 64, false))
 			const imported = await importFileProject({
 				sourcePath,
 				title,
 				folder: root,
 				encoding: 'utf-8',
-				references: [],
+				references: [referencePath],
 			})
 			if (imported.status !== 'ready') throw new Error('Expected ready')
 			await production.remember(imported.workId, imported.projectDir)
-			// 向导参考图：新流程里主视觉不再充当画风参考，系列继承
-			// （approvedVisual）只认 confirmed 且带 references 的画风条目——
-			// 没有参考图的 TXT 作品永远写不出系列画风，合入的卷会卡在
-			// visual-owner 门。创作者导入时供图是向导的真实能力，这里写进
-			// 向导报告（confirmSeriesStyleReferences 在画风定稿时消费），
-			// 与 production-reopen-gate 的集成测试同一种写法。
+			// e2e 在向导里打开「自动定稿」开关——开关属于 layout，翻开关使
+			// layout 与后端建议不同，开始制作时 import.revise 必跑一次把设置
+			// 写进 work.json（IMP-6）。作者侧走同一条 reviseTxtProject 真实
+			// 路径：布局取后端建议原样、只翻 autoFinalize——与界面逐字节一致。
 			{
 				using project = await Project.open(imported.projectDir)
-				await project.writeFile(
-					'source/references/01.png',
-					await picture(64, 64, false),
+				const wizard = await readImportWizard(project)
+				if (wizard.status !== 'ready') throw new Error('wizard view not ready')
+				const result = await reviseTxtProject(
+					imported.projectDir,
+					{ ...wizard.layout, autoFinalize: true },
+					(wizard.illustrations ?? [])
+						.filter(({ id }) => wizard.selectedIllustrations.includes(id))
+						.map(({ id }) => id),
 				)
-				const reportFile = projectFiles.importReport
-				// 向导报告 schema 是 open object：`references` 是向导扩展字段，
-				// schema 静态类型里没有（与 production-reopen-gate 同一写法）——
-				// 在写边界一次性命名扩展形状。
-				const report = {
-					...(await project.read(reportFile)),
-					references: ['source/references/01.png'],
-				} as WizardReport
-				await project.write(reportFile, report)
+				if (result.status === 'error')
+					throw new Error(`revise failed: ${JSON.stringify(result)}`)
 			}
 
 			// 视觉设定工作台（task 06 新流程）：确认点 1 已废止，confirmVisual

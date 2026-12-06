@@ -126,21 +126,28 @@ test('M4 EPUB screening confirmation', async () => {
 			await expect(
 				page.getByText('原作彩色插图，创作者没有拒绝。'),
 			).toBeVisible()
+			// 候选组在角色卡里：工作台一次一张卡，默认画风卡——
+			// 左栏选中守塔人（rail item 的卡 id 投影为 keeper）再进组。
+			await page.getByTestId('visual-rail-item-keeper').click()
+			await expect(page.getByTestId('character-card')).toBeVisible()
 			const group = page.getByTestId('costume-block-coat')
 			await expect(group).toBeVisible()
-			await expect(group.locator('img')).toHaveCount(3, { timeout: 15_000 })
+			// 候选网格是三张方案图（「在这张基础上改」区还有一张基底缩略图，
+			// 不是候选）——按候选网格自己的作用域数（与 m1b-creation-ui 同式）。
+			const candidatesGrid = group.locator(
+				'[data-testid^="candidate-coat-"] img',
+			)
+			await expect(candidatesGrid).toHaveCount(3, { timeout: 15_000 })
 			await expect
 				.poll(() =>
-					group
-						.locator('img')
-						.evaluateAll((images) =>
-							images.every(
-								(image) =>
-									image instanceof HTMLImageElement &&
-									image.complete &&
-									image.naturalWidth > 0,
-							),
+					candidatesGrid.evaluateAll((images) =>
+						images.every(
+							(image) =>
+								image instanceof HTMLImageElement &&
+								image.complete &&
+								image.naturalWidth > 0,
 						),
+					),
 				)
 				.toBe(true)
 			// 每张候选都有「在这张基础上改」入口（redraw 意见框 + 提交）；

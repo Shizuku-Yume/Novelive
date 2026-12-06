@@ -233,10 +233,13 @@ describe('production primary action matrix', () => {
 	})
 
 	it('gate phases surface no production primary action', () => {
+		// confirm-visual 相位已死（task 06）——唯一可观测的确认相位是
+		// confirm-first；视觉定稿期由快照 visual.gates 驱动的入口接管，
+		// 不走这里的主操作矩阵。
 		expect(
 			productionPrimaryAction({
 				...base,
-				phase: 'confirm-visual',
+				phase: 'confirm-first',
 				preparation: prep('stopped'),
 			}).id,
 		).toBe('none')

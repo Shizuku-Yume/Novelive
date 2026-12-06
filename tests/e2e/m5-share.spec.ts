@@ -282,7 +282,9 @@ test('M5 share and play offline: publish, launch, migrate saves, and fork', asyn
 		assert(prior, 'Version 1 progress is missing')
 		await page.keyboard.press('Escape')
 		await page.getByRole('button', { name: '返回书库' }).click()
-		await expect(page.getByRole('heading', { name: '书库' })).toBeVisible()
+		await expect(
+			page.getByRole('heading', { name: '书库', exact: true }),
+		).toBeVisible()
 		const playerCache = join(readerDir, 'cache', 'player')
 		await rm(playerCache, { recursive: true })
 		await promisify(execFile)(

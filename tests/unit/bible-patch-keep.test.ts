@@ -500,3 +500,45 @@ test('bible.patch edits figure tags and keyColors with enum validation', async (
 	const clearWrite = rows.find((row) => row.next.includes('keyColors'))
 	expect(clearWrite).toBeDefined()
 })
+
+test('bible.patch writes and clears the style supplement field', async () => {
+	// 本作补充（visual-direction 任务 08 修复轮）是 styles 条目的结构化
+	// 字段——直接编辑写 supplement，不再拼进 description；空串清除。
+	await project.write(projectFiles.style(scope), {
+		formatVersion,
+		entries: [
+			{
+				id: 'main',
+				status: 'confirmed',
+				description: '柔和赛璐璐插画',
+			},
+		],
+	})
+	const before = await readBible(project)
+	const result = await patchBibleEntry(project, {
+		...input,
+		category: 'styles',
+		entryId: 'main',
+		expectedRevision: bibleRevision(before),
+		changes: { supplement: '本作的眼睛要画得更圆' },
+	})
+	expect(result.revision).not.toBe(bibleRevision(before))
+	let after = await readBible(project)
+	let style = after.style.find((entry) => entry.id === 'main')
+	expect(style?.supplement).toBe('本作的眼睛要画得更圆')
+	// 描述不受补充编辑影响——拼接失真（修复前的前缀拼合）不存在了。
+	expect(style?.description).toBe('柔和赛璐璐插画')
+	// 空字符串清除字段（patchable 顶层可选字段的通用语义）。
+	await patchBibleEntry(project, {
+		...input,
+		category: 'styles',
+		entryId: 'main',
+		expectedRevision: result.revision,
+		changes: { supplement: '' },
+	})
+	after = await readBible(project)
+	style = after.style.find((entry) => entry.id === 'main')
+	expect(style && 'supplement' in style ? style.supplement : undefined).toBe(
+		undefined,
+	)
+})

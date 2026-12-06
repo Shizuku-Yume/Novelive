@@ -79,28 +79,36 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 			// 抠图不可用的横幅随死契约字段 mattingUnavailable 一并删除（fx-ui 修订）——
 			// 抠不出透明底的候选按技术失败计入批次失败数，工作台不再有这条横幅。
 			await page.getByRole('link', { name: '视觉设定' }).click()
-			// 画风卡已定稿（投影），角色卡是草稿；守塔人 · 旧外套组列出三张候选。
-			const group = page.getByRole('group', { name: '守塔人 · 旧外套' })
-			await expect(group.locator('img')).toHaveCount(3)
+			// 画风卡已定稿（投影），角色卡是草稿。工作台一次一张卡——候选组
+			// 在角色卡里：左栏选中守塔人（rail item 的卡 id 投影为 keeper），
+			// 中区渲染旧外套组的三张候选（组的 aria-label 是造型名）。
+			await page.getByTestId('visual-rail-item-keeper').click()
+			const group = page.getByRole('group', { name: '旧外套' })
+			// 候选网格是三张方案图（「在这张基础上改」区还有一张基底缩略图，
+			// 不是候选）——按候选网格自己的作用域数。
+			const candidatesGrid = group.locator(
+				'[data-testid^="candidate-coat-"] img',
+			)
+			await expect(candidatesGrid).toHaveCount(3)
 			await expect
 				.poll(() =>
-					group
-						.locator('img')
-						.evaluateAll((images) =>
-							images.every(
-								(image) =>
-									image instanceof HTMLImageElement &&
-									image.complete &&
-									image.naturalWidth > 0,
-							),
+					candidatesGrid.evaluateAll((images) =>
+						images.every(
+							(image) =>
+								image instanceof HTMLImageElement &&
+								image.complete &&
+								image.naturalWidth > 0,
 						),
+					),
 				)
 				.toBe(true)
 			await capture(page, 'visual-confirmation')
 			// 定稿角色卡：投影在 firstChapterReady 成立时切到制作中。触发开工的
-			// 这次定稿弹出去留确认（规格：提示不是闸门）——选「去制作页」。
+			// 这次定稿弹出去留确认（规格：提示不是闸门）——对话框里的
+			// 「去制作页」（start-confirm-ok）与开工后页头计数行的链接同名，
+			// 按 testid 点对话框里那个。
 			await page.getByRole('button', { name: '定稿', exact: true }).click()
-			await page.getByRole('button', { name: '去制作页' }).click()
+			await page.getByTestId('start-confirm-ok').click()
 			expect(await fixture.calls('production.finalizeCard')).toEqual([
 				{ workId, cardId: 'keeper' },
 			])

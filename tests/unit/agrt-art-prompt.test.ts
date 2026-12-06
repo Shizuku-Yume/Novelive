@@ -65,6 +65,52 @@ function drawingOf(partial: Partial<Drawing>): Drawing {
 	}
 }
 
+describe('styleDescriptionText（本作补充的拼装顺序）', () => {
+	it('appends the supplement right after the description as one style text', async () => {
+		const { styleDescriptionText } = await import(
+			'../../packages/creator/src/pipeline/art/drawing'
+		)
+		const style = {
+			id: 's1',
+			name: '画风',
+			aliases: [],
+			status: 'confirmed' as const,
+			description: '柔和赛璐璐插画',
+			supplement: '本作的眼睛要画得更圆',
+		}
+		// docs/visuals.md 2.4 固定顺序：描述在前、补充紧跟其后，同属画风描述段。
+		expect(styleDescriptionText(style)).toBe(
+			'柔和赛璐璐插画\n本作的眼睛要画得更圆',
+		)
+		// 写进 Drawing.style 后进提示词的画风描述位置（参考图声明之后、
+		// 素材类型句之前）——拼装顺序的终端验证。
+		const prompt = compileImagePrompt(
+			drawingOf({ style: styleDescriptionText(style), references: [] }),
+			slots,
+		)
+		const text = Array.isArray(prompt) ? prompt.join(' ') : prompt
+		expect(text).toContain('柔和赛璐璐插画\n本作的眼睛要画得更圆')
+	})
+
+	it('leaves the description untouched when no supplement exists（旧工程照常读）', async () => {
+		const { styleDescriptionText } = await import(
+			'../../packages/creator/src/pipeline/art/drawing'
+		)
+		const style = {
+			id: 's1',
+			name: '画风',
+			aliases: [],
+			status: 'confirmed' as const,
+			description: '柔和赛璐璐插画',
+		}
+		expect(styleDescriptionText(style)).toBe('柔和赛璐璐插画')
+		// 空白补充等于没有补充（不遗留空行进提示词）。
+		expect(styleDescriptionText({ ...style, supplement: '   ' })).toBe(
+			'柔和赛璐璐插画',
+		)
+	})
+})
+
 describe('compileImagePrompt', () => {
 	it('compiles slots deterministically into the content position', () => {
 		const prompt = compileImagePrompt(drawingOf({ references: [] }), slots)

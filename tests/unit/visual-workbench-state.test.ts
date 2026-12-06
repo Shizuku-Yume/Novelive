@@ -18,6 +18,7 @@ import {
 	readWorkbenchState,
 	registerCards,
 	reopenCard,
+	reopenStaleCount,
 	resolveVersionCandidate,
 	styleFinal,
 } from '../../packages/creator/src/project/visual-workbench'
@@ -365,4 +366,127 @@ test('migrating a pre-17 database adds the workbench tables', async () => {
 	).toBe(projectDatabaseVersion)
 	registerStyleAndEmilia(reopened)
 	expect(readWorkbenchState(reopened, ref.workId).cards).toHaveLength(3)
+})
+
+test('reopening a character card marks its drawn assets stale and counts them beforehand', async () => {
+	using project = await Project.open(root)
+	registerStyleAndEmilia(project)
+	seedVersion(project, 'emilia')
+	finalizeCard(project, ref.workId, 'style')
+	finalizeCard(project, ref.workId, 'emilia')
+	// 章节开工后的 asset 行：emilia 的立绘基准与表情差分（三段键）、
+	// 画了 emilia 的 CG、subaru 的立绘与一张地点背景（后三者不该翻）。
+	const insert = project.database.prepare(
+		`INSERT INTO asset (work_id, asset_key, kind, status, depicts)
+		VALUES (?, ?, ?, ?, ?)`,
+	)
+	insert.run(ref.workId, 'emilia/default/neutral', 'base', 'drawn', null)
+	insert.run(ref.workId, 'emilia/default/smile', 'variant', 'drawn', null)
+	insert.run(
+		ref.workId,
+		'cg-reunion',
+		'cg',
+		'drawn',
+		JSON.stringify({ characters: ['emilia'] }),
+	)
+	insert.run(
+		ref.workId,
+		'cg-pin',
+		'cg',
+		'drawn',
+		JSON.stringify({ characters: ['emilia/default'] }),
+	)
+	insert.run(ref.workId, 'subaru/default/neutral', 'base', 'drawn', null)
+	insert.run(ref.workId, 'garden/default', 'base', 'drawn', null)
+	insert.run(ref.workId, 'emilia/default/angry', 'variant', 'pending', null)
+	// 计数与翻行同一查询：重开前 4 张（基准+差分+两张 CG），pending/地点/
+	// 其他角色不计。
+	expect(reopenStaleCount(project, ref.workId, 'emilia')).toBe(4)
+	expect(reopenStaleCount(project, ref.workId, 'subaru')).toBe(1)
+	reopenCard(project, ref.workId, 'emilia')
+	const status = (key: string) =>
+		project.database
+			.prepare('SELECT status FROM asset WHERE work_id = ? AND asset_key = ?')
+			.get(ref.workId, key)?.status
+	expect(status('emilia/default/neutral')).toBe('stale')
+	expect(status('emilia/default/smile')).toBe('stale')
+	expect(status('cg-reunion')).toBe('stale')
+	expect(status('cg-pin')).toBe('stale')
+	expect(status('subaru/default/neutral')).toBe('drawn')
+	expect(status('garden/default')).toBe('drawn')
+	expect(status('emilia/default/angry')).toBe('pending')
+	// 翻完后计数归零（没有剩余 drawn 行可翻）——确认框的 0 走无计数文案。
+	expect(reopenStaleCount(project, ref.workId, 'emilia')).toBe(0)
+})
+
+test('reopening the style card stales every character asset but no locations', async () => {
+	using project = await Project.open(root)
+	registerStyleAndEmilia(project)
+	seedVersion(project, 'emilia')
+	seedVersion(project, 'subaru')
+	finalizeCard(project, ref.workId, 'style')
+	finalizeCard(project, ref.workId, 'emilia')
+	finalizeCard(project, ref.workId, 'subaru')
+	const insert = project.database.prepare(
+		`INSERT INTO asset (work_id, asset_key, kind, status, depicts)
+		VALUES (?, ?, ?, ?, ?)`,
+	)
+	insert.run(ref.workId, 'emilia/default/neutral', 'base', 'drawn', null)
+	insert.run(ref.workId, 'subaru/default/neutral', 'base', 'drawn', null)
+	insert.run(
+		ref.workId,
+		'cg-both',
+		'cg',
+		'drawn',
+		JSON.stringify({ characters: ['emilia', 'subaru'] }),
+	)
+	insert.run(ref.workId, 'garden/default', 'base', 'drawn', null)
+	// 画风卡按全部角色卡并集计数：两张立绘 + 一张 CG（CG 只算一次）。
+	expect(reopenStaleCount(project, ref.workId, 'style')).toBe(3)
+	reopenCard(project, ref.workId, 'style')
+	const status = (key: string) =>
+		project.database
+			.prepare('SELECT status FROM asset WHERE work_id = ? AND asset_key = ?')
+			.get(ref.workId, key)?.status
+	expect(status('emilia/default/neutral')).toBe('stale')
+	expect(status('subaru/default/neutral')).toBe('stale')
+	expect(status('cg-both')).toBe('stale')
+	expect(status('garden/default')).toBe('drawn')
+})
+
+test('prepareRedraw exempts the style sample group from the style-final gate', async () => {
+	using project = await Project.open(root)
+	registerStyleAndEmilia(project)
+	// 画风未定稿：角色造型候选仍被门禁挡住……
+	seedVersion(project)
+	expect(
+		failCode(() =>
+			prepareRedraw(project, ref.workId, {
+				cardId: 'emilia',
+				costumeId: 'default',
+				baseVersion: 1,
+				baseCandidateIndex: 1,
+				note: '改',
+				count: 2,
+			}),
+		),
+	).toBe('visual_style_not_final')
+	// ……但兜底样张组（cardId 'style' + costumeId 'sample'）豁免——它的全部
+	// 意义就是画风未定稿时的画风探索。
+	seedVersion(project, 'style', 'sample', [
+		{
+			cachePath: 'candidates/style/sample/v1/aabbccddeeff.webp',
+			source: 'batch',
+		},
+	])
+	expect(
+		prepareRedraw(project, ref.workId, {
+			cardId: 'style',
+			costumeId: 'sample',
+			baseVersion: 1,
+			baseCandidateIndex: 1,
+			note: '线条再细一点',
+			count: 2,
+		}).cachePath,
+	).toBe('candidates/style/sample/v1/aabbccddeeff.webp')
 })

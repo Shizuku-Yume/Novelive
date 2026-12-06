@@ -171,6 +171,12 @@ test('M1b preparation: panel counts real stages, stop gates every model call, co
 
 			// Stopped state: the panel reports 准备已停止, offers 继续准备 as the
 			// page's one primary action, and the global word drops to 已停止.
+			// 这条旅程在两次预读分发后就关门——综合（视觉弧之前的纯文本阶段）
+			// 一行都没提交，角色卡/候选行都不存在。task06 契约修订 fx-ui §2 的
+			// visualPending 投影按持久行重推导「视觉活动发生过」（state.ts
+			// preparationReachedVisualStages 与 session workbenchVisual 同一
+			// 边界）：停在预读/综合文本阶段的准备不算视觉活动，工作台还是空的，
+			// 作品诚实落「已停止」而不是被错投成「等待视觉定稿」。
 			await expect(panel).toHaveAttribute('data-tone', 'stopped', {
 				timeout: 15_000,
 			})

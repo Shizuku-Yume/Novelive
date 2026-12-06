@@ -518,6 +518,103 @@ export async function installProjection(app: ElectronApplication) {
 					case 'production.restoreVersion':
 						respond(serve())
 						break
+					// 裁图索引投影（契约 03）：守塔人从多人插图裁出的全身/脸部
+					// 裁图各一条，multiPerson 如实标记——角色卡的插图来源判定、
+					// 换一张面板都读这份索引。reference-N.png 与 bible.get 的
+					// references 路径同一份缓存副本（spec 写进 userData 缓存的
+					// creation-ui/ 前缀下）。
+					case 'production.listCharacterCrops':
+						respond({
+							crops: [
+								{
+									cropId: 'crop-keeper-full',
+									characterId: 'keeper',
+									characterName: '守塔人',
+									slot: 'full',
+									illustrationId: 'cover',
+									illustrationLabel: '封面',
+									multiPerson: true,
+									cachePath: 'creation-ui/reference-1.png',
+								},
+								{
+									cropId: 'crop-keeper-face',
+									characterId: 'keeper',
+									characterName: '守塔人',
+									slot: 'face',
+									illustrationId: 'cover',
+									illustrationLabel: '封面',
+									multiPerson: true,
+									cachePath: 'creation-ui/reference-2.png',
+								},
+							],
+						})
+						break
+					// 作品设置快照投影（自动定稿开关的读取基线）：editor.snapshot
+					// 的契约形状 = chapter 快照 + settings 整份 + settingsRevision。
+					// settings 是 workSettingsSchema 的全必填形状（缺省值如实填：
+					// autoFinalize 关、confirmFirstChapter 开），与作品设置抽屉
+					// 同一份初值；chapter 行给第一章的空快照（工作台只读 settings，
+					// 章节字段没人消费，但 schema 必填就得给真形状）。
+					case 'editor.snapshot':
+						respond({
+							chapter: {
+								workId: fixture.workId,
+								chapterId: 'one',
+								revision: '1',
+								title: '灯塔',
+								paragraphs: [],
+								scenes: [],
+								markSuggestions: [],
+							},
+							settings: {
+								adaptation: 'faithful',
+								stagingDensity: 'standard',
+								requirements: '',
+								rules: [],
+								chapterRules: {},
+								fidelityReview: true,
+								styleReview: true,
+								autoFinalize: false,
+								confirmFirstChapter: true,
+								customMarks: {},
+								outputResolution: '2K',
+							},
+							settingsRevision: '1',
+							undoLines: [],
+						})
+						break
+					case 'work.saveSettings': {
+						// 整份乐观写回的契约输出 = 新 revision + 写进去的 settings
+						// 整份（workSettingsSchema 全必填——echo 调用方提交的内容，
+						// 与后端持久化后回读同一份语义）。
+						const input = data.payload as {
+							settings?: Record<string, unknown>
+						}
+						respond({ revision: '2', settings: input.settings })
+						break
+					}
+					case 'production.setCharacterReference':
+					case 'production.removeCharacterReference':
+					case 'production.uploadCharacterReference':
+						respond({
+							references: [
+								{
+									path: 'creation-ui/reference-1.png',
+									description: '全身参考（裁自插图 cover）',
+								},
+								{
+									path: 'creation-ui/reference-2.png',
+									description: '脸部参考（裁自插图 cover）',
+								},
+							],
+						})
+						break
+					// 画风库列表投影：本作画风来源是插图（不在画风库），
+					// 列表为空——画风卡的「在画风库中编辑」链接不渲染，
+					// 与测试作品的设定一致。
+					case 'styleLibrary.list':
+						respond({ styles: [] })
+						break
 					case 'production.continue':
 						snapshot =
 							snapshot.phase === 'confirm-first'
@@ -723,7 +820,19 @@ export async function installProjection(app: ElectronApplication) {
 						})
 						break
 					default:
-						throw new Error(`Unexpected command: ${data.command}`)
+						// 未建模的命令按错误帧应答而不是抛出：port 消息回调里的
+						// 未捕获异常会杀掉整个 Electron 主进程（应用当场退出，
+						// 渲染端既等不到响应也再不能跑——表现就是点击永久挂起）。
+						// 错误帧让调用方走自己的失败路径（工作台/设置各自降级），
+						// 测试里仍然能一眼看见哪条命令缺了投影（调用方 console.error）。
+						port1.postMessage({
+							...base,
+							type: 'error',
+							error: {
+								code: 'unsupported',
+								message: `Test projection: unexpected command ${data.command}`,
+							},
+						})
 				}
 			})
 			port1.start()

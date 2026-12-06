@@ -289,6 +289,78 @@ describe('visual workbench card header (task06 contract)', () => {
 		).toBe(true)
 	})
 
+	it('shows the real stale count in the reopen warning when the card carries one', async () => {
+		const calls: Calls = []
+		installNovelive(calls)
+		const snapshot = visualSnapshot()
+		// 快照逐卡透出计数（契约 visual.cards[].staleCount）：画风卡 3 张
+		// 已画好的图会随重开翻过期——确认对话框必须说出这个数字。
+		const styled = {
+			...snapshot,
+			visual: {
+				...snapshot.visual,
+				cards: snapshot.visual.cards.map((card) =>
+					card.cardId === 'style' ? { ...card, staleCount: 3 } : card,
+				),
+			},
+		}
+		const card = styled.visual.cards.find((entry) => entry.cardId === 'style')
+		if (!card) throw new Error('fixture must define style card')
+		const outletContext = {
+			snapshot: styled,
+			pending: () => false,
+			project: undefined,
+			run: (command: string, payload: unknown) => {
+				calls.push({ command, payload })
+				return Promise.resolve(styled)
+			},
+			clearActionError: () => {},
+		}
+		await mount(
+			h(
+				ToastProvider,
+				null,
+				h(
+					MemoryRouter,
+					{ initialEntries: ['/work/w1/visual'] },
+					h(
+						Routes,
+						null,
+						h(
+							Route,
+							{
+								path: '/work/w1/visual',
+								element: h(Outlet, { context: outletContext }),
+							},
+							h(Route, {
+								index: true,
+								element: h(CardHeader, {
+									workId: 'w1',
+									visual: styled.visual as never,
+									card: card as never,
+									title: '画风',
+								}),
+							}),
+						),
+					),
+				),
+			),
+		)
+		const trigger = [...document.querySelectorAll('button')].find(
+			(el) => el.getAttribute('aria-label') === '更多',
+		)
+		await act(async () => {
+			;(trigger as HTMLButtonElement).click()
+		})
+		const reopenItem = document.querySelector('[data-testid="card-reopen"]')
+		await act(async () => {
+			;(reopenItem as HTMLButtonElement).click()
+		})
+		// 计数分支：「已用它画好的 3 张图会标为过期」。
+		expect(testId('reopen-warning')?.textContent).toContain('3')
+		expect(testId('reopen-warning')?.textContent).toContain('过期')
+	})
+
 	it('prompts stay-or-go when the finalize triggers chapter 1 (spec: 触发开工的那次定稿弹确认)', async () => {
 		const calls: Calls = []
 		// 这次定稿让放行条件首次成立：返回快照里 firstChapterReady 变 true。

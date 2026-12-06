@@ -160,7 +160,9 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			await page1.getByRole('button', { name: '跳过引导' }).click()
 			// The library opens empty; the preflight warning is not on the
 			// library — it lives on the import wizard and production pages.
-			await expect(page1.getByRole('heading', { name: '书库' })).toBeVisible({
+			await expect(
+				page1.getByRole('heading', { name: '书库', exact: true }),
+			).toBeVisible({
 				timeout: 15_000,
 			})
 			await expect(
@@ -227,6 +229,27 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			await delay(1200)
 			expect(await requestCount(gateDir)).toBe(beforeStart)
 			await page1.getByRole('button', { name: '跳过核对' }).click()
+			// 视觉想法步（核对步「跳过核对」直达）：EPUB 插图默认不入选，
+			// 两张都勾上——人设图经裁切进人物参考与造型候选，彩色图参与
+			// 画风来源判定；盒带录制时作者在 revise 里写入同一批入选 id，
+			// 且走的是 reviseTxtProject 真实路径（references 落盘一致）。
+			// 勾选框的可访问名是 img alt 与说明文字的串接，按插图参考组
+			// 整组圈而不是按名匹配。
+			{
+				const illustrationsGroup = page1.getByRole('group', {
+					name: /插图参考/,
+				})
+				for (const checkbox of await illustrationsGroup
+					.getByRole('checkbox')
+					.all())
+					if (!(await checkbox.isChecked())) await checkbox.check()
+			}
+			// 关门再点开始：第一段必须零提交（盒带作者的 leg one 用 gated
+			// 把每个请求都扣在在途、一个都不落地——重开后的请求流才是fixture
+			// 的纯函数）。门内被扣的请求照样计数（计数先于扣留判定），所以
+			// requestCount 照常前进——准备确实开工的证据不丢；但预览计数
+			// 一格都不许动，任何提交都是泄漏。
+			await closeReplayGate(gateDir)
 			await page1.getByRole('button', { name: '开始制作' }).click()
 			await expect
 				.poll(() => requestCount(gateDir), {
@@ -234,7 +257,6 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 					intervals: [25],
 				})
 				.toBeGreaterThan(beforeStart)
-			await closeReplayGate(gateDir)
 
 			// ---- step 4: preparation panel shows real stages with moving
 			// counts; the sidebar says 制作中 · 准备中. Requests park behind
@@ -267,11 +289,11 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			await expect(previewRow.getByText(/\d+ \/ 2/)).toBeVisible({
 				timeout: 30_000,
 			})
-			const firstCount = await previewCount()
-			await openReplayGate(gateDir)
-			await expect
-				.poll(previewCount, { timeout: 30_000, intervals: [100] })
-				.toBeGreaterThan(firstCount)
+			// 零提交锁：门从点击前一刻就关着，预览计数必须停在 0——脉冲
+			// 前进的证据挪到第二段（继续准备之后），那里的重开不再受崩溃
+			// 时序影响，提交序列是确定的。
+			await delay(800)
+			expect(await previewCount()).toBe(0)
 			const globalStatus = page1.getByRole('button', {
 				name: /全局制作状态/,
 			})
@@ -279,10 +301,10 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 			await expect(globalStatus).toContainText('准备中')
 			await capture(page1, '04-preparation-running')
 
-			// ---- step 5: freeze the replay layer behind in-flight units, then
-			// 立即停止. The gate closes while requests are in the air, so the
-			// next wave parks deterministically inside the shim. ----
-			await closeReplayGate(gateDir)
+			// ---- step 5: the gate has been closed since before the start
+			// click — every preparation request is parked in the shim, so the
+			// stop lands on a deterministic in-flight shape: zero committed
+			// units, the first wave still waiting inside the replay layer. ----
 			await expect
 				.poll(async () => (await heldRequests(gateDir)).length, {
 					timeout: 20_000,
@@ -349,6 +371,23 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 						intervals: [50],
 					})
 					.toBeGreaterThan(frozenCount)
+				// 计数是真实前进的（脉冲证据挪到第二段）：重开后的准备不再
+				// 受停止/崩溃时序影响，预览计数按 1/2、2/2 诚实走满——
+				// 提交序列从这一刻起是 fixture 的纯函数，盒带键逐字节可寻。
+				const previewRow2 = panel2
+					.getByRole('listitem')
+					.filter({ hasText: '章节预读' })
+				const previewCount2 = async () => {
+					const textContent = await previewRow2.textContent()
+					const match = /(\d+) \/ 2/.exec(textContent ?? '')
+					return match ? Number(match[1]) : -1
+				}
+				await expect
+					.poll(previewCount2, { timeout: 30_000, intervals: [100] })
+					.toBeGreaterThan(0)
+				await expect
+					.poll(previewCount2, { timeout: 30_000, intervals: [100] })
+					.toBe(2)
 				// 视觉设定工作台（task 06）：确认点 1 已废止——没有「选择主视觉」
 				// 门禁链接；工作台入口是概览页 PhaseCard 的「视觉设定」链接
 				// （快照事实驱动：visual != null && !firstChapterReady）。
@@ -419,7 +458,7 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 							),
 					)
 					.toBe(true)
-				await capture(page2, '09-confirm-visual')
+				await capture(page2, '09-visual-workbench')
 				// 「在这张基础上改」（旧「重出这张」的工作台形态）：以版本 1 第
 				// 一张为基底、盒带录入的修改意见原样重画 2 张——出图是真实模型
 				// 往返，candidates 段的请求计数再动一次，版本 2 的候选落进组里。
@@ -439,15 +478,12 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				).toBeVisible({ timeout: 120_000 })
 				await capture(page2, '10-candidate-regenerated')
 				// 盒带断言的批次形状：第一版带 EPUB 候选与生成候选（多于一张），
-				// 旅程的旧流程选的是第一版第二张（生成的 方案 2）。工作台没有
-				// 「组内挑一张候选」的交互——恢复按版本走（version-restore-<version>，
-				// 装该版代表候选），没有版本内 candidateIndex 的界面入口。录制侧
-				// pickedIndex 2 只在第一版多于一张时偏离第一张；单候选批次时录制
-				// 也装第一张。工作台的 honest 等价物是恢复版本 1——多候选批次的
-				// 字节差异在报告里说明，不在这行断言里说谎。
-				await expect(
-					page2.getByTestId(`candidate-${costumeId}-1-1`),
-				).toHaveCount(1)
+				// 旅程的旧流程选的是第一版第二张（生成的 方案 2）——录制侧
+				// pickedIndex 2（多候选时；单候选批次装第一张）。工作台的版本历史
+				// 抽屉里恢复按钮按版本+候选粒度挂 testid
+				// （version-restore-<version>-<index>），恢复的正是录制的那张。
+				// 注意：中区只渲染最新版的候选，旧版候选的 testid 挂在版本历史
+				// 抽屉里——版本 1 的形状断言随抽屉打开一起断言（见下方）。
 				// 定稿角色卡：这次定稿使 firstChapterReady 由 false 变 true，
 				// 工作台弹出去留确认（提示不是闸门——制作已在后台开工）。
 				// 顺序不可换：定稿把每组最新版第一张装成立绘基准，恢复必须在
@@ -459,8 +495,22 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				})
 				// 先「留下」完成恢复，再自己去制作页——恢复是出图输入的一部分。
 				await page2.getByRole('button', { name: '留下' }).click()
+				// 版本历史入口在卡头「更多」菜单里；恢复版本 1 的候选 2——
+				// 与盒带录制的 restoreVersion candidateIndex 逐字节一致。
+				await page2
+					.getByTestId('character-card')
+					.getByRole('button', { name: '更多' })
+					.click()
 				await page2.getByTestId('character-version-history').click()
-				await page2.getByTestId('version-restore-1').click()
+				// 抽屉里版本 1 的候选逐张列出：第一版带 EPUB 候选与生成候选
+				// （多于一张），版本 2 是「在这张基础上改」重画的 2 张。
+				await expect(
+					page2.getByTestId(`candidate-${costumeId}-1-1`),
+				).toBeVisible()
+				await expect(
+					page2.getByTestId(`candidate-${costumeId}-1-2`),
+				).toBeVisible()
+				await page2.getByTestId('version-restore-1-2').click()
 				// restoreVersion 把版本 1 重新装成立绘基准（工程数据库的生效
 				// 指针指回 version 1）——章节出图读安装好的立绘文件，字节必须
 				// 与录制一致。直接读工程数据库的 visual_current 指针断言恢复
@@ -588,7 +638,9 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				await page2.evaluate(() => {
 					location.hash = '#/'
 				})
-				await expect(page2.getByRole('heading', { name: '书库' })).toBeVisible({
+				await expect(
+					page2.getByRole('heading', { name: '书库', exact: true }),
+				).toBeVisible({
 					timeout: 15_000,
 				})
 				const card = page2

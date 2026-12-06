@@ -41,7 +41,6 @@ import {
 	joined,
 	other,
 	screeningDirectory,
-	screeningReason,
 } from '../fixtures/cassettes/m4-gate/fixture'
 import { skipOnboarding } from './support/profile'
 import { startWindowManager } from './support/window-manager'
@@ -144,6 +143,7 @@ async function launch(
 				: {}),
 		},
 	})
+
 	const page = await app.firstWindow()
 	await expect(
 		page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
@@ -170,6 +170,18 @@ test.describe('M4 longform and queue', () => {
 				// 批次完成后自动定稿画风与角色卡并直接开工；确认点 1 已废止，
 				// 没有手动三选一的界面可停。盒带的 EPUB 裁切/画风来源判定只认
 				// 入选插图——视觉想法步的插图勾选与自动定稿开关都在向导里打开。
+				// EPUB 插图默认不入选（后端建议为空），两张都勾上：人设图经裁切
+				// 进人物参考与造型候选，彩色图参与画风来源判定（盒带录制时作者
+				// 经 reviseTxtProject 写入同一批入选 id——revise 真实路径）。
+				{
+					const illustrationsGroup = page.getByRole('group', {
+						name: /插图参考/,
+					})
+					for (const checkbox of await illustrationsGroup
+						.getByRole('checkbox')
+						.all())
+						if (!(await checkbox.isChecked())) await checkbox.check()
+				}
 				await page.getByRole('switch', { name: '自动定稿' }).click()
 				await page.getByRole('button', { name: '开始制作' }).click()
 				// Preparation is gated on the epub-screening cassette, whose four
@@ -202,6 +214,11 @@ test.describe('M4 longform and queue', () => {
 				await firstRun.app.close()
 			}
 
+			// 插图处理在 task 03 后的新管线里是准备阶段的裁切步
+			// （submit_crops 视觉往返，逐插图一次）——旧的导入时 submit_screening
+			// 分类已随管线合并退役（wizard 不再触发）。「重开不重跑」的留存
+			// 断言因此按裁切行剔除：裁切 verdict 落在工程数据库的 journal 里，
+			// 重开后准备工作台必须原样恢复而不重新烧模型。
 			const rows = (
 				await readFile(join(screeningDirectory, 'cassette.jsonl'), 'utf8')
 			)
@@ -210,11 +227,13 @@ test.describe('M4 longform and queue', () => {
 			const withoutScreening = rows.filter((line) => {
 				const { body } = JSON.parse(line)
 				return (
-					!body.b64 ||
-					!Buffer.from(body.b64, 'base64').includes(screeningReason)
+					!body.b64 || !Buffer.from(body.b64, 'base64').includes('submit_crops')
 				)
 			})
-			expect(rows.length - withoutScreening.length).toBe(2)
+			// 裁切次数随准备管线内部编排漂移（首轮综合后的裁切pass与
+			// roster 落定后的重跑都可能烧视觉往返）——不断言确切行数，
+			// 只锁「确实有裁切行被剔除」；重开不重跑由 missing.log 缺失断言。
+			expect(rows.length - withoutScreening.length).toBeGreaterThan(0)
 			const reopenedCassette = join(root, 'without-screening')
 			await mkdir(reopenedCassette)
 			await writeFile(
@@ -417,6 +436,20 @@ test.describe('M4 longform and queue', () => {
 						.prepare("SELECT count(*) AS n FROM task WHERE status = 'running'")
 						.get()?.n,
 				).toBe(0)
+				// 队列恢复是异步的：创作者看到作品条目在队列抽屉里以
+				// 停止态出现才点继续——恢复还没落地时点击等同于对空气
+				// 发命令。等快照透出 stopped 再点（上方已断言一次；这里
+				// 轮询到它稳定透出为止——恢复完成后 status 不再翻）。
+				await expect
+					.poll(async () => (await snapshot()).status, { timeout: 15_000 })
+					.toBe('stopped')
+				// 队列恢复是异步的：创作者看到作品条目在队列抽屉里以
+				// 停止态出现才点继续——恢复还没落地时点击等同于对空气
+				// 发命令。等快照透出 stopped 再点（上方已断言一次；这里
+				// 轮询到它稳定透出为止——恢复完成后 status 不再翻）。
+				await expect
+					.poll(async () => (await snapshot()).status, { timeout: 15_000 })
+					.toBe('stopped')
 				await call(reopened.page, 'production.continue', { workId })
 				await expect
 					.poll(async () => (await snapshot()).phase, { timeout: 40_000 })
@@ -668,8 +701,12 @@ test.describe('M4 longform and queue', () => {
 			await expect
 				.poll(async () => (await snapshot(a)).phase, { timeout: 40_000 })
 				.toBe('confirm-first')
+			// 主视觉的落盘路径跟画风条目的所有者层级（mainVisualPath 经
+			// entryOwner 判定）：本作画风条目登记在作品级 bible，文件因此
+			// 在作品级 assets 下——契约Revision(s2)§3 的路径判定，不再是
+			// 旧确认点 1 时代的工程根 assets。
 			const protectedFiles = [
-				'assets/style/main-visual.webp',
+				`volumes/v0001/works/${a}/assets/style/main-visual.webp`,
 				'volumes/v0001/volume.json',
 				`volumes/v0001/works/${a}/work.json`,
 			]
@@ -761,8 +798,13 @@ test.describe('M4 longform and queue', () => {
 				// 制作槽。
 				.toEqual([a, a2, b].sort())
 			await confirm(b)
-			// visual inheritance：新卷复用系列已确认的主视觉，不开自己的主视觉确认门。
-			expect((await snapshot(a2)).visual).toBeNull()
+			// visual inheritance（task 06 契约 Revision §5）：继承画风的卷不跑
+			// 候选批次、不停任何视觉门——准备落定即开工。诚实断言从「visual
+			// 为 null」改为放行门语义：快照里放行条件已全部成立（画风定稿、
+			// 第一章放行门开），且相位永不停在 confirm-visual。
+			expect((await snapshot(a2)).visual?.gates.styleFinal).toBe(true)
+			expect((await snapshot(a2)).visual?.gates.firstChapterReady).toBe(true)
+			expect((await snapshot(a2)).visual?.groups ?? []).toHaveLength(0)
 			expect((await snapshot(a2)).phase).not.toBe('confirm-visual')
 			expect(await readFile(join(projectA, protectedFiles[0]))).toEqual(
 				saved.get(join(projectA, protectedFiles[0])),

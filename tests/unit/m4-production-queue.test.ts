@@ -8,6 +8,11 @@ import { productionQueueSchema } from '../../packages/creator/src/contract/queue
 import { Project } from '../../packages/creator/src/project'
 import { writePreparationState } from '../../packages/creator/src/project/production/state'
 import {
+	addCandidateVersion,
+	finalizeCard,
+	registerCards,
+} from '../../packages/creator/src/project/visual-workbench'
+import {
 	ChapterScheduler,
 	ProductionTaskError,
 } from '../../packages/creator/src/scheduler/chapter'
@@ -15,6 +20,7 @@ import {
 	readQueueWork,
 	WorkQueue,
 } from '../../packages/creator/src/scheduler/work-queue'
+import { formatVersion, projectFiles } from '../../packages/format/src/model'
 import { ref, series } from '../fixtures/project-schema/seed'
 import { ScriptedWorker } from '../fixtures/scheduler/m1b/worker'
 
@@ -139,10 +145,15 @@ test('startup recovery lists a crashed preparation as preparing/stopped from the
 		status: 'preparing',
 		preparation: { status: 'stopped' },
 	})
-	// Done preparations are invisible: production either started or never
-	// will through this entry.
+	// fx-ui §2 之后，done 的准备行本身就是视觉活动证据：闸门未开时作品
+	// 是「等待视觉定稿」，留在队列里并亮 visualPending——若像旧契约那样
+	// 直接隐身，创作者没有任何入口发现它卡在定稿前（这正是 fx-ui §2
+	// 要修的盲区）。
 	writePreparationState(project, workId, { status: 'done' })
-	expect(readQueueWork(project.database, queueWork())).toBeNull()
+	expect(readQueueWork(project.database, queueWork())).toMatchObject({
+		status: 'preparing',
+		visualPending: true,
+	})
 })
 
 test('a crash-paused work keeps its crash reason over a terminal preparation state', () => {
@@ -420,4 +431,249 @@ test('a failed chapter pauses the work and redo resumes it without the retry pat
 	target.redoChapter(workId, 'ch1')
 	await target.idle()
 	expect(target.snapshot(workId).chapters[0]?.status).not.toBe('waiting')
+})
+
+// ---- 「等待视觉定稿」投影（task06 契约修订 fx-ui §2）----
+//
+// confirm_visual 相位已死：章节行在放行门成立那一刻提交并当场恢复，等待
+// 定稿的作品永不停在 awaiting_confirm。队列行的 visualPending 由持久行
+// 重推导：视觉活动存在（visual_card/visual_candidate 行，或准备已跑过——
+// idle/blocked/running 不算）且第一章放行门未开时，preparing/paused 条目
+// 才带 visualPending: true；其余状态与缺席时不透字段。
+
+function seedWorkbenchCards() {
+	registerCards(project, workId, [
+		{ cardId: 'style', kind: 'style' },
+		{ cardId: 'emilia', kind: 'character', firstChapter: true },
+	])
+}
+
+function seedCandidate(cardId: string, costumeId = 'default') {
+	addCandidateVersion(project, workId, {
+		cardId,
+		costumeId,
+		entries: [
+			{
+				cachePath: `candidates/characters/${cardId}/${costumeId}/costume-1.webp`,
+				source: 'batch',
+			},
+		],
+	})
+}
+
+function finalizeWorkbench() {
+	finalizeCard(project, workId, 'style')
+	finalizeCard(project, workId, 'emilia')
+}
+
+test('a preparing work with draft visual cards carries visualPending', () => {
+	// 准备跑完、工作台卡注册而画风未定时，作品是「等待视觉定稿」——
+	// 队列行必须亮信号，创作者才能从书库/队列进工作台。
+	seedWorkbenchCards()
+	writePreparationState(project, workId, { status: 'done' })
+	// 没有持久行以外的准备细节可回时（重启恢复路径），done 的准备本身
+	// 不提供队列详情——但等待定稿的视觉活动让作品仍然可见。
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry).toMatchObject({
+		status: 'preparing',
+		visualPending: true,
+	})
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [entry] }),
+	).toBe(true)
+	// 活体会话喂的准备详情同样带上信号。
+	const live = readQueueWork(project.database, queueWork(), {
+		status: 'stopped',
+		done: 4,
+		total: 4,
+	})
+	expect(live).toMatchObject({ status: 'preparing', visualPending: true })
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [live] }),
+	).toBe(true)
+})
+
+test('visualPending clears once the style and first-chapter characters are final', () => {
+	seedWorkbenchCards()
+	seedCandidate('emilia')
+	finalizeWorkbench()
+	writePreparationState(project, workId, { status: 'done' })
+	const entry = readQueueWork(project.database, queueWork())
+	// 闸门已开：信号必须消失（缺席而不是 false——opt 字段的省略语义），
+	// 而准备 done 且闸门已开的作品没有任何可待办的事，队列不再显示它。
+	expect(entry).toBeNull()
+	// 还在跑准备的作品即使闸门开了也不亮信号。
+	writePreparationState(project, workId, { status: 'running' })
+	const running = readQueueWork(project.database, queueWork(), {
+		status: 'running',
+		activeStage: { id: 'candidates', done: 1, total: 3 },
+		done: 1,
+		total: 3,
+	})
+	expect(running).toMatchObject({ status: 'preparing' })
+	expect(running).not.toHaveProperty('visualPending')
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [running] }),
+	).toBe(true)
+})
+
+test('a partially finalized workbench still reports visualPending', () => {
+	// 画风定稿但第一章主要角色未定稿——闸门未开，信号照亮。
+	seedWorkbenchCards()
+	seedCandidate('emilia')
+	finalizeCard(project, workId, 'style')
+	writePreparationState(project, workId, { status: 'done' })
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry).toMatchObject({ status: 'preparing', visualPending: true })
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [entry] }),
+	).toBe(true)
+})
+
+test('candidate rows alone count as visual activity even without card rows', () => {
+	// 继承画风的续卷不注册自己的画风卡行——卡行可能为空而候选行在，
+	// 视觉活动照样成立（与 session.ts workbenchVisual 的 visualActivity
+	// 同一边界）。没有系列级 confirmed 画风时闸门未开。
+	registerCards(project, workId, [
+		{ cardId: 'emilia', kind: 'character', firstChapter: true },
+	])
+	seedCandidate('emilia')
+	writePreparationState(project, workId, { status: 'done' })
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry).toMatchObject({ status: 'preparing', visualPending: true })
+})
+
+test('inherited series-level style opens the gate without a work style card row', async () => {
+	// 续卷继承画风：系列级 style.json 存在 confirmed 条目即「画风已定稿」
+	// （styleFinal 的分层读——队列投影经 firstChapterReadyAt 共用同一份
+	// 判定，不能重implement）。角色卡定稿后闸门开，信号消失。
+	await project.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [{ id: 'style', description: '低饱和水彩', status: 'confirmed' }],
+	})
+	registerCards(project, workId, [
+		{ cardId: 'emilia', kind: 'character', firstChapter: true },
+	])
+	seedCandidate('emilia')
+	writePreparationState(project, workId, { status: 'done' })
+	// 角色未定稿：闸门未开，信号在。
+	expect(readQueueWork(project.database, queueWork())).toMatchObject({
+		status: 'preparing',
+		visualPending: true,
+	})
+	// 角色定稿：继承的画风 + 全部第一章角色定稿 → 闸门开。
+	finalizeCard(project, workId, 'emilia')
+	expect(readQueueWork(project.database, queueWork())).toBeNull()
+})
+
+test('a work with no visual activity never carries visualPending', () => {
+	// 纯写作路径：没有卡行、候选行，准备还在跑——视觉阶段从未发生，
+	// 投影必须是缺席而不是 true。
+	writePreparationState(project, workId, { status: 'running' })
+	const entry = readQueueWork(project.database, queueWork(), {
+		status: 'running',
+		activeStage: { id: 'preview', done: 1, total: 3 },
+		done: 1,
+		total: 3,
+	})
+	expect(entry).toMatchObject({ status: 'preparing' })
+	expect(entry).not.toHaveProperty('visualPending')
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [entry] }),
+	).toBe(true)
+	// running 准备行不算视觉活动（开工前状态）：即使持久行写着 running，
+	// 重启视角下它翻成 stopped 也不亮视觉待定。
+	writePreparationState(project, workId, { status: 'running' })
+	expect(readQueueWork(project.database, queueWork())).not.toHaveProperty(
+		'visualPending',
+	)
+})
+
+test('a crash-paused work with visual activity carries visualPending on the paused entry', () => {
+	// 崩溃暂停 + 等待定稿叠加：条目的诚实身份仍是 paused/crashed
+	// （崩溃才是要处理的事），但 visualPending 同时透出——书库按
+	// 「视觉设定等你定稿」优先显示。
+	seedWorkbenchCards()
+	writePreparationState(project, workId, { status: 'done' })
+	project.database
+		.prepare(
+			"UPDATE work SET status = 'paused', pause_reason = 'crashed' WHERE work_id = ?",
+		)
+		.run(workId)
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry).toMatchObject({
+		status: 'paused',
+		reason: 'crashed',
+		visualPending: true,
+	})
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [entry] }),
+	).toBe(true)
+})
+
+test('once chapter rows exist the entry never carries visualPending', async () => {
+	// 章节行只在闸门成立时提交——开工后的作品按定义不是「等待定稿」，
+	// 投影只附着在 preparing/paused 条目上，active/awaiting_confirm/
+	// done 不透字段。
+	const worker = new ScriptedWorker()
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry?.status).toBe('awaiting_confirm')
+	expect(entry).not.toHaveProperty('visualPending')
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [entry] }),
+	).toBe(true)
+})
+
+test('preparation done alone counts as visual activity and keeps the work visible', () => {
+	// 准备跑完但工作台没注册任何卡（准备阶段没跑出视觉设定的退化路径）：
+	// preparation done 行本身就是视觉活动证据——作品不能从队列消失，
+	// 否则创作者没有任何入口能发现它卡在定稿前。
+	writePreparationState(project, workId, { status: 'done' })
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry).toMatchObject({ status: 'preparing', visualPending: true })
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [entry] }),
+	).toBe(true)
+})
+
+test('idle/blocked preparation rows are not visual activity', () => {
+	// idle/blocked 是开工前状态——工作台不该亮，队列也不该透信号；
+	// blocked 的准备本身让作品可见（卡住要人处理），但不是因为视觉待定。
+	writePreparationState(project, workId, { status: 'blocked' })
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry).toMatchObject({ status: 'preparing' })
+	expect(entry).not.toHaveProperty('visualPending')
+})
+
+test('a legacy persisted confirm_visual row maps to confirm_first on the wire', () => {
+	// fx-ui 之前的旧工程库可能留着 awaiting_confirm/confirm_visual 行
+	// （确认点 1 废止前它是真实停留态；启动恢复只翻 active/queued 为
+	// crashed，不动 awaiting_confirm）。wire schema 已不承认这个 reason，
+	// 原样透出会让整份队列快照 schema-invalid。映射选择 confirm_first：
+	// 此类作品的章节行已提交、制作未推进，诚实状态就是「待创作者确认后
+	// 开工」——与 confirm_first 确认点同一语义。scheduler 行内恢复路径
+	// （continueWork 按 DB reason 分支）不属于本投影的范围。
+	const worker = new ScriptedWorker()
+	const target = open(worker)
+	target.start(workId, ['ch1'])
+	// start 现行实现写的恰是 confirm_visual——借它把行摆成旧工程的持久
+	// 状态；这里只验证投影读取时的 wire 输出与持久行不被改写。
+	const entry = readQueueWork(project.database, queueWork())
+	expect(entry).toMatchObject({
+		status: 'awaiting_confirm',
+		reason: 'confirm_first',
+	})
+	expect(
+		validateQueue.check({ active: null, queued: [], inactive: [entry] }),
+	).toBe(true)
+	// 数据库行本身不被投影改写——持久真相原样保留。
+	expect(
+		(
+			project.database
+				.prepare('SELECT pause_reason AS reason FROM work WHERE work_id = ?')
+				.get(workId) as { reason: string }
+		).reason,
+	).toBe('confirm_visual')
 })

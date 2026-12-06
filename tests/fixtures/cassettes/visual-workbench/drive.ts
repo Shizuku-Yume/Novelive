@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import type { ConfigStore } from '../../../../packages/creator/src/config'
 import {
 	importFileProject,
-	type WizardReport,
+	readImportWizard,
+	reviseTxtProject,
 } from '../../../../packages/creator/src/import/wizard'
 import { Project } from '../../../../packages/creator/src/project'
 import { createProduction } from '../../../../packages/creator/src/project/production'
@@ -49,14 +49,24 @@ export async function driveWorkbenchJourneys(options: {
 	if (imported.status !== 'ready')
 		throw new Error('EPUB fixture did not import')
 	const { workId, projectDir } = imported
+	// 插图入选走维护者的真实核对路径（import.revise）：UI 里创作者在
+	// 「插图与参考」步勾两张插图点开始制作，界面调 import.revise——
+	// revise 把入选插图复制进 source/references/ 并把 references 列表
+	// 写进 import-report。直接改 report 的 selectedIllustrations 会漏掉
+	// 这两条副作用，准备的综合/画风来源判定的请求体随之与 e2e 真实
+	// 路径不同（磁带键对不上，实测综合键漂移）。布局用后端建议原样
+	// （创作者没改划分），选择集 = 全部插图。
 	{
 		using project = await Project.open(projectDir)
-		const reportFile = projectFiles.importReport
-		const report = (await project.read(reportFile)) as WizardReport
-		await project.write(reportFile, {
-			...report,
-			selectedIllustrations: (report.illustrations ?? []).map(({ id }) => id),
-		} as WizardReport)
+		const wizard = await readImportWizard(project)
+		if (wizard.status !== 'ready') throw new Error('wizard view not ready')
+		const result = await reviseTxtProject(
+			projectDir,
+			wizard.layout,
+			(wizard.illustrations ?? []).map(({ id }) => id),
+		)
+		if (result.status === 'error')
+			throw new Error(`revise failed: ${JSON.stringify(result)}`)
 	}
 
 	const production = createProduction(

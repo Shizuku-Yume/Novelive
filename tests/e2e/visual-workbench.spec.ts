@@ -70,6 +70,7 @@ async function launchAndImport(options?: { selectIllustrations?: boolean }) {
 			HOME: home,
 			NL_REPLAY: 'strict',
 			NL_CASSETTE_DIR: cassette,
+			NL_REPLAY_MISSING_LOG: join(root, 'missing.log'),
 			NL_E2E: '1',
 		},
 	})
@@ -97,18 +98,15 @@ async function launchAndImport(options?: { selectIllustrations?: boolean }) {
 		page.locator('[aria-current="step"]', { hasText: '核对信息' }),
 	).toBeVisible({ timeout: 30_000 })
 	await page.getByRole('button', { name: '跳过核对' }).click()
-	// 视觉想法步（task 09）：把两张插图都选上——人设图经裁切进人物参考与
-	// 造型候选，彩色图参与画风来源判定。自动定稿保持默认关。
+	// 插图与参考步（核对步「跳过核对」直达的第 2 步）：EPUB 插图默认
+	// 不入选（后端建议为空），两张都勾上——人设图经裁切进人物参考与
+	// 造型候选，彩色图参与画风来源判定（磁带录制时驱动写入同一批
+	// 入选 id）。自动定稿保持默认关。勾选框的可访问名是 img alt 与
+	// 说明文字的串接，按插图参考组整组圈而不是按名匹配。
 	if (options?.selectIllustrations !== false) {
-		const illustrationStep = page.locator('[aria-current="step"]', {
-			hasText: '视觉想法',
-		})
-		if (await illustrationStep.isVisible().catch(() => false)) {
-			for (const checkbox of await page
-				.getByRole('checkbox', { name: /插图/ })
-				.all())
-				if (!(await checkbox.isChecked())) await checkbox.check()
-		}
+		const illustrationsGroup = page.getByRole('group', { name: /插图参考/ })
+		for (const checkbox of await illustrationsGroup.getByRole('checkbox').all())
+			if (!(await checkbox.isChecked())) await checkbox.check()
 	}
 	await page.getByRole('button', { name: '开始制作' }).click()
 	await expect(page).toHaveURL(/#\/work\/[^/?]+(\?.*)?$/, { timeout: 30_000 })
@@ -190,7 +188,9 @@ test.describe('视觉设定工作台', () => {
 				'data-testid',
 				'visual-rail-item-style',
 			)
-			// 两个第一章主要角色卡在栏内（id 由设定集生成，经 testid 前缀枚举）。
+			// 两个第一章主要角色卡在栏内（id 由设定集生成，经 testid 前缀枚举）——
+			// 卡行在准备阶段注册，工作台打开时可能还没齐：先等够三张再枚举。
+			await expect(railItems).toHaveCount(3, { timeout: 120_000 })
 			const itemIds = await railItems.evaluateAll((items) =>
 				items.map((item) => item.getAttribute('data-testid') ?? ''),
 			)
@@ -252,10 +252,49 @@ test.describe('视觉设定工作台', () => {
 			)
 			// 画风定稿不触发开工确认（角色卡还全是草稿）。
 			await expect(page.getByTestId('start-confirm-dialog')).toHaveCount(0)
+			// 页头定稿计数（开工前的呈现）：画风定稿后至少 1 张已定稿。
+			await expect(page.getByTestId('visual-count')).toBeVisible()
+			await expect(page.getByTestId('visual-count')).toContainText(/1\s*\//)
 
-			// ---- 角色卡：参考图、外形卡来源标记、人物标签、造型候选 ----
+			// ---- 自动定稿开关在第一章开工前就可用（评审修复：work.getSettings
+			// 是作品级读取，不借道章节行——视觉待定稿期间章节文件尚未提交，
+			// editor.snapshot 必抛；开关恰恰在这个阶段最需要可用）。此时第一章
+			// 远未开工：开关必须已加载完毕（enabled）且默认关。点击写回的落盘
+			// 断言在旅程末尾（开工后）做，这里只钉「第一章存在前已可用」。----
+			const autoFinalizeEarly = page.getByTestId('visual-auto-finalize')
+			await expect(autoFinalizeEarly).toBeEnabled({ timeout: 15_000 })
+			await expect(autoFinalizeEarly).toHaveAttribute('aria-checked', 'false')
+
+			// ---- 等待视觉定稿的队列投影（fx-ui §2）：书库卡片与全局制作
+			// 队列抽屉都亮「视觉设定等你定稿」——准备已跑完、卡行已注册，
+			// 但放行门未开（角色卡全是草稿）。书库卡的主入口此时直达工作台。
+			await page.getByRole('link', { name: '书库', exact: true }).click()
+			const libraryCard = page
+				.getByRole('link', { name: workbenchTitle })
+				.first()
+			await expect(libraryCard).toBeVisible({ timeout: 30_000 })
+			await expect(libraryCard.getByText('视觉设定等你定稿')).toBeVisible()
+			// 全局制作队列抽屉：视觉待定稿的行单列「等你定稿」段。
+			await page.getByRole('button', { name: /全局制作状态/ }).click()
+			const queueDrawer = page.getByRole('dialog', { name: '制作队列' })
+			await expect(queueDrawer).toBeVisible({ timeout: 10_000 })
+			const pendingRow = queueDrawer.getByRole('link', {
+				name: new RegExp(workbenchTitle),
+			})
+			await expect(pendingRow).toBeVisible()
+			await expect(pendingRow.getByText('视觉设定等你定稿')).toBeVisible()
+			// 队列行主入口直达工作台——跟它走进视觉页再继续旅程。
+			await pendingRow.click()
+			await expect(page.getByTestId('visual-page')).toBeVisible({
+				timeout: 15_000,
+			})
+			await expect(page).toHaveURL(new RegExp(`/work/${workId}/visual`))
+			// 回到画风定稿后的同一张卡语境：重选 Ada 继续角色卡断言
+			// （书库/队列往返后选中态可能留在 style 上，点击幂等）。
 			await adaRail.click()
 			await expect(page.getByTestId('character-card')).toBeVisible()
+
+			// ---- 角色卡：参考图、外形卡来源标记、人物标签、造型候选 ----
 			// 全身与脸部参考（插图裁切真实落盘）：img 真实渲染。
 			const fullRef = page.getByTestId('character-ref-full')
 			const faceRef = page.getByTestId('character-ref-face')
@@ -265,15 +304,19 @@ test.describe('视觉设定工作台', () => {
 			await expectImagesLoaded(fullRef.locator('img'))
 			await expectImagesLoaded(faceRef.locator('img'))
 			// 外形卡字段带来源标记：标记是带中文 aria-label 的 lucide 图标
-			// （来自插图 / 来自原文），两种来源至少在字段行各出现一次（盒带的
-			// entity-card 视觉字段经裁图核对：看得见的以插图为准，插图没体现
-			// 的保留原文）。
+			// （来自插图 / 来自原文）。来源判定的事实层（card-patch.ts）：写作端
+			// 按卡片级兜底——有裁图输入的卡视觉字段全部以插图为准，纯文字卡
+			// 全部来自原文。盒带里 Ada 与 Bob 都有裁图（duo 拆裁），所以字段行
+			// 必须逐个带「来自插图」；「来自原文」在这盒磁带的世界里不存在
+			// （没有无裁图的角色），逐字段混合粒度是任务 08 Notes 留待下一轮
+			// 录制扩展的契约——这里断言磁带事实能支撑的最强形式。
 			const appearanceFields = page.locator(
 				'[data-testid^="character-appearance-"]',
 			)
 			await expect(appearanceFields.first()).toBeVisible()
-			await expect(page.getByLabel('来自插图').first()).toBeVisible()
-			await expect(page.getByLabel('来自原文').first()).toBeVisible()
+			const illustrationMarks = page.getByLabel('来自插图')
+			await expect(illustrationMarks.first()).toBeVisible()
+			expect(await illustrationMarks.count()).toBeGreaterThanOrEqual(2)
 			// 人物标签可改：性别/年龄段控件存在且能交互。
 			const gender = page.getByTestId('character-figure-gender')
 			await expect(gender).toBeVisible()
@@ -290,12 +333,11 @@ test.describe('视觉设定工作台', () => {
 			await expect(firstBatch.first()).toBeVisible({ timeout: 120_000 })
 			await expectImagesLoaded(costumeBlocks.first().locator('img'))
 			// ---- 参考图操作：换一张（可选其他角色的裁图）、删除、上传 ----
-			// 顺序按磁带录制（drive.ts）：参考图操作在重画之前——它们不产生
-			// 模型请求，但上传的随机落盘路径会泄进演出请求体；磁带在开工前
-			// 已卸掉上传，e2e 留着它只影响演出键（落脱漏日志，开工证据远在
-			// 演出之前成立，见 cassette README）。
+			// 顺序按磁带录制（drive.ts）：参考图操作在重画之前，上传随即卸除
+			// ——它们本身不产生模型请求，但上传的随机落盘路径会泄进演出请求体
+			// （开工前必须卸掉，理由见上传断言之后的卸载注释与 cassette README）。
 			await fullRef.hover()
-			await page.getByTestId('character-ref-swap').click()
+			await fullRef.getByTestId('character-ref-swap').click()
 			// 换图面板里能选到其他角色的裁图（多人插图拆给各角色）。
 			const swapDialog = page.getByRole('dialog')
 			await expect(swapDialog).toBeVisible({ timeout: 10_000 })
@@ -306,7 +348,7 @@ test.describe('视觉设定工作台', () => {
 			await swapDialog.locator('img').nth(1).click()
 			await expect(swapDialog).toHaveCount(0, { timeout: 10_000 })
 			// 删除参考：点击后全身槽位的 img 消失（露出「没有参考图」空槽）。
-			await page.getByTestId('character-ref-delete').click()
+			await fullRef.getByTestId('character-ref-delete').click()
 			await expect(fullRef.locator('img')).toHaveCount(0)
 			// 上传走原生文件 picker（pickFiles → Electron showOpenDialog）：
 			// 预生成 PNG（与磁带录制同一尺寸/底色），把主进程的 dialog 应答
@@ -323,10 +365,18 @@ test.describe('视觉设定工作台', () => {
 					filePaths: [target],
 				})
 			}, uploadPng)
-			await page.getByTestId('character-ref-upload').click()
+			await fullRef.getByTestId('character-ref-upload').click()
 			await expect(fullRef.locator('img').first()).toBeVisible({
 				timeout: 15_000,
 			})
+			// 上传随即卸除（与磁带录制同一顺序）：产品级上传落盘路径带随机
+			// UUID，normalizeIds 不认得这个形状——留着它开工时演出请求嵌的
+			// bible 路径与录制逐字节不同，strict 回放脱漏即抛错，第一章的
+			// 演出/出图永远跑不完，拆卸时制作会话悬在半空。卸掉上传后 bible
+			// 在开工一刻无随机路径，全部请求键字节复现（cassette README）。
+			await fullRef.hover()
+			await fullRef.getByTestId('character-ref-delete').click()
+			await expect(fullRef.locator('img')).toHaveCount(0)
 
 			// ---- 在这张基础上改：写修改意见重画，版本历史出现新版 ----
 			// 磁带按 baseVersion 1 / baseCandidateIndex 1 / count 2 录制
@@ -341,9 +391,17 @@ test.describe('视觉设定工作台', () => {
 			)
 			await expect(versionTwo.first()).toBeVisible({ timeout: 120_000 })
 			// ---- 版本历史恢复：恢复第一版的候选，current 指针回移 ----
+			// 入口在卡头的「更多」菜单里（DropdownItem 携带 testid）。
+			await page
+				.getByTestId('character-card')
+				.getByRole('button', { name: '更多' })
+				.click()
 			await page.getByTestId('character-version-history').click()
-			await page.getByTestId('version-restore-1').click()
-			await expect(page.getByTestId('character-version-history')).toBeVisible()
+			// 磁带录制的恢复是版本 1 的候选 2（restoreVersion 的 candidateIndex
+			// 入参）——恢复按钮按版本+候选粒度挂 testid。
+			await page.getByTestId('version-restore-1-2').click()
+			// 恢复无模型调用：抽屉里版本 1 其余候选的恢复按钮还在（可重复点）。
+			await expect(page.getByTestId('version-restore-1-1')).toBeVisible()
 
 			// ---- 定稿第一张角色卡：还不触发开工（Bob 未定稿时 firstChapterReady 不成立）----
 			await page.getByTestId('card-finalize').click()
@@ -354,10 +412,24 @@ test.describe('视觉设定工作台', () => {
 			)
 			await expect(page.getByTestId('start-confirm-dialog')).toHaveCount(0)
 			// ---- 重开警告：改回草稿说明会让多少图过期 ----
+			// 「改回草稿」在卡头「更多」菜单里（仅定稿态出现）。
+			await page
+				.getByTestId('character-card')
+				.getByRole('button', { name: '更多' })
+				.click()
 			await page.getByTestId('card-reopen').click()
 			const reopenWarning = page.getByTestId('reopen-warning')
 			await expect(reopenWarning).toBeVisible({ timeout: 10_000 })
-			await expect(reopenWarning).toContainText(/\d+ 张|过期/)
+			// 过期计数的事实层（评审修复后重开警告带真实张数 staleCount）：
+			// 重开说明会让多少「已用这张卡画好的图」过期——旅程走到这里第一章
+			// 尚未开工（Bob 未定稿），制作管线一张成图都没画，可过期数诚实为
+			// 0，界面落零计数文案分支（尚未开工的图会重新等待）。非零分支
+			// （「已用它画好的 N 张图会标为过期」）需要章节出图之后重开才存在，
+			// 本磁带旅程不经过。
+			await expect(reopenWarning).toContainText(/过期|重新等待/)
+			// 零计数分支的排他钉法：不谎称有图会过期（真实计数是 0 时
+			// 「N 张图会标为过期」文案绝不出现）。
+			await expect(reopenWarning).not.toContainText('张图会标为过期')
 			await page.getByTestId('reopen-confirm').click()
 			await expect(page.getByTestId('visual-card')).toHaveAttribute(
 				'data-status',
@@ -386,8 +458,8 @@ test.describe('视觉设定工作台', () => {
 			await expect(
 				page.getByTestId('visual-first-chapter-running'),
 			).toBeVisible()
-			// 选「去制作页」离开工作台。
-			await startConfirm.getByRole('button', { name: '去制作页' }).click()
+			// 选「去制作页」离开工作台（确认钮带 start-confirm-ok 测试id）。
+			await page.getByTestId('start-confirm-ok').click()
 			await expect(page).toHaveURL(new RegExp(`/work/${workId}/production`), {
 				timeout: 15_000,
 			})
@@ -409,8 +481,22 @@ test.describe('视觉设定工作台', () => {
 				)
 				.toBe(true)
 
-			// ---- 左栏计数与状态行 ----
-			await expect(page.getByTestId('visual-count')).toBeVisible()
+			// ---- 开工后的页头：firstChapterReady 成立后定稿计数换成
+			// 「第一章制作中」状态行（设计如此），计数不再渲染——开工前的
+			// 计数已在画风定稿时断言过。
+			await expect(page.getByTestId('visual-count')).toHaveCount(0)
+
+			// ---- 第一章跑到 confirm-first（确认点 2 = 作品设置开关
+			// 「第一章做完后停下」，磁带旅程的终点）：制作页出现确认第一章
+			// 入口。磁带录制只到这里——等它落定再上第二章行已在的证据，
+			// 拆卸时没有在飞会话，app.close 利落收掉（strict 回放约 18 秒
+			// 跑完，见 cassette README）。
+			await page.evaluate((id) => {
+				location.hash = `#/work/${id}/production`
+			}, workId)
+			await expect(page.getByRole('link', { name: '确认第一章' })).toBeVisible({
+				timeout: 300_000,
+			})
 		} finally {
 			await app.close()
 			await rm(root, { recursive: true, force: true })
@@ -425,6 +511,8 @@ test.describe('视觉设定工作台', () => {
 			const railItems = page
 				.getByTestId('visual-rail')
 				.locator('[data-testid^="visual-rail-item-"]')
+			// 卡行在准备阶段注册，工作台打开时可能还没齐：先等够三张再枚举。
+			await expect(railItems).toHaveCount(3, { timeout: 120_000 })
 			const itemIds = await railItems.evaluateAll((items) =>
 				items.map((item) => item.getAttribute('data-testid') ?? ''),
 			)
@@ -435,7 +523,10 @@ test.describe('视觉设定工作台', () => {
 			await expect(page.getByTestId('character-card')).toBeVisible()
 
 			// ---- 卡头「带进 Agent」：面板打开且带这张卡的语境 ----
-			const card = page.getByTestId('visual-card')
+			// 覆盖断言量的是看得见的卡本身（character-card 区域）：visual-card
+			// 测试id在中区容器上，让位靠容器内边距把卡内容推出面板覆盖范围，
+			// 容器自身的 border-box 始终满幅、不能作为测量对象。
+			const card = page.getByTestId('character-card')
 			const cardBoxBefore = await card.boundingBox()
 			expect(cardBoxBefore).not.toBeNull()
 			await page.getByTestId('card-ask-agent').click()
@@ -460,6 +551,15 @@ test.describe('视觉设定工作台', () => {
 			await expect(panel.getByText('这张卡的光影再暗一点')).toBeVisible({
 				timeout: 30_000,
 			})
+			// 应答轮的诚实终态：磁带没有录这轮聊天（驱动序列不走 chat 服务——
+			// 录制面只有 production 路径），strict 回放在模型请求上脱漏即抛，
+			// 面板把分类后的失败落成终态行（role=status 的「失败」行）。等到
+			// 终态再拆——chat 的 active run 随终态 settle，app.close 的拆卸
+			// （closeService 等所有 active run 落定）才不会悬在半空：这是
+			// 断言本身之外的刚性收尾，不是装饰。
+			await expect(
+				panel.getByRole('status').filter({ hasText: '失败' }).first(),
+			).toBeVisible({ timeout: 60_000 })
 		} finally {
 			await app.close()
 			await rm(root, { recursive: true, force: true })
@@ -485,12 +585,22 @@ test.describe('视觉设定工作台', () => {
 			await expect(page.getByTestId('style-draw-samples')).toBeVisible()
 			// 来源说明是纯文字。
 			await expect(page.getByTestId('style-source')).toContainText(/仅文字/)
-			// 「画几张画风样张」是定位锚不是触发器——纯文字兜底作品的准备
-			// 阶段已经自动起批（fx-backend 修订 §1），按钮把候选组滚进视野；
-			// 样张候选（cardId style + costumeId sample 组）真实画出即覆盖。
-			await page.getByTestId('style-draw-samples').click()
+			// 「画几张画风样张」按钮与 production.drawStyleSamples 的命令接线
+			// （评审修复：05 接口的按需入口真正起批）：纯文字兜底作品的准备
+			// 阶段已经自动起批（fx-backend 修订 §1）——样张组存在时按钮退化
+			// 为定位锚，把候选组滚进视野而不重复起批；它必须可点（不在
+			// disabled/drawing 卡死态）。点击后样张候选（cardId style +
+			// costumeId sample 组）真实画出即覆盖整条 drawStyleSamples 车道。
+			const drawSamplesButton = page.getByTestId('style-draw-samples')
+			await expect(drawSamplesButton).toBeEnabled()
+			await drawSamplesButton.click()
+			// 点击后按钮不失联：要么仍在（定位锚语义，批次在飞时短暂
+			// disabled 随即恢复），要么样张组已带着候选出现在视野里。
 			const samples = page.locator('[data-testid^="candidate-sample-1-"]')
 			await expect(samples.first()).toBeVisible({ timeout: 180_000 })
+			// 样张真实渲染（非占位、非破碎）——drawStyleSamples 起批的终态
+			// 证据：候选图字节落盘且 <img> 解码成功。
+			await expectImagesLoaded(samples.first().locator('img'))
 		} finally {
 			await app.close()
 			await rm(root, { recursive: true, force: true })

@@ -1,4 +1,19 @@
+import { createHash } from 'node:crypto'
 import type { EntityKind } from '../cluster.js'
+
+/** sha256 of empty input: the pin for a crop the entity does not have. */
+export const emptyCropSha = createHash('sha256').digest('hex')
+
+/**
+ * Crop image pins embedded in the run input (spec「插图人物参考」). The sha
+ * of the actual bytes keeps the journal input hash honest about what the
+ * vision model saw; entities without crops pin the empty hash so their
+ * input shape never changes (their cards behave exactly as before).
+ */
+export type CropPins = {
+	fullBody: { path: string; sha256: string }
+	face: { path: string; sha256: string }
+}
 
 export type CardAgentInput = {
 	language: string
@@ -17,6 +32,12 @@ export type CardAgentInput = {
 		aliases: readonly string[]
 		description?: string
 	}
+	/**
+	 * Illustration crops this character may be authored from: full-body and
+	 * face reference pins. Absent for locations and characters without
+	 * crops; present keys always pin the bytes the vision run will see.
+	 */
+	crops?: CropPins
 	roster: readonly { id: string; kind: EntityKind; name: string }[]
 	/** Volume chapters in reading order. */
 	chapterIds: readonly string[]

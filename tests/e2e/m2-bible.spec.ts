@@ -30,6 +30,7 @@ import {
 	chapters,
 	connection,
 	seed as seedSynthesis,
+	visionConnection,
 } from '../fixtures/cassettes/m1a-synthesis/fixture'
 import { skipOnboarding } from './support/profile'
 
@@ -520,6 +521,10 @@ test('M2 bible and glossary bridges a synthesized conflict into persistent appro
 		using project = await Project.open(directory)
 		const synthesis = await synthesizeVolume(project, 'v1', chapters, {
 			connection,
+			// Crop-bearing cards need the vision connection exactly like the
+			// production wiring: without it Ada's crop-bearing unit degrades to a
+			// typed failure instead of reaching the cassette.
+			visionConnection,
 			language: 'en',
 			fetch: createReplayFetch({
 				mode: 'strict',

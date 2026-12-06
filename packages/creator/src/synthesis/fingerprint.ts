@@ -20,9 +20,35 @@ import {
 	version,
 } from '@novelive/format/model'
 import { type ModelIdentityInput, modelIdentity } from '../agent/index.js'
-import type { TextConnection } from '../models/text'
+import { InvalidConfigError } from '../config/preflight'
+import { buildTextModel, type TextConnection } from '../models/text'
 import type { Project } from '../project'
 import { existing } from './patch/read'
+
+/**
+ * Build the vision model crop-bearing entity cards run on, tolerating the
+ * one failure shape the crop pass itself degrades on: a structured
+ * invalid-config rejection of the vision connection (an incomplete or
+ * broken visual slot). Crops exist only because a vision model once boxed
+ * them — so a since-broken vision configuration degrades the crop-bearing
+ * units to typed per-entity failures exactly like a missing connection,
+ * instead of failing the whole volume. `needed` keeps the
+ * build lazy: crop-free volumes never construct the model, so a broken
+ * vision endpoint can never fail a volume with no crop-bearing cards.
+ * Non-config errors (programmer bugs) still propagate.
+ */
+export function buildVisionModelTolerant(
+	connection: TextConnection | undefined,
+	needed: boolean,
+): ReturnType<typeof buildTextModel> | undefined {
+	if (!connection || !needed) return undefined
+	try {
+		return buildTextModel(connection)
+	} catch (error) {
+		if (error instanceof InvalidConfigError) return undefined
+		throw error
+	}
+}
 
 /**
  * Volume synthesis preparation and fingerprinting: the persisted result
@@ -99,6 +125,17 @@ export interface SynthesisOptions {
 	rerun?: boolean
 	/** Text-stage parallelism; defaults to 6 like every other stage. */
 	concurrency?: number
+	/**
+	 * Connection of the vision role crop-bearing entity cards run on
+	 * (spec「插图人物参考」). Cards of characters with illustration crops are
+	 * authored over the crop images, which only a vision-capable model can
+	 * see — the production resolves this from the same vision-validated role
+	 * the crop pass itself uses (`illustration-screening`). When absent,
+	 * crop-bearing units degrade to per-entity failures inside an otherwise
+	 * usable volume instead of silently authoring blind; text-only units are
+	 * unaffected either way.
+	 */
+	visionConnection?: TextConnection
 	signal?: AbortSignal
 	fetch?: typeof globalThis.fetch
 	commitPublication?: () => void
@@ -130,7 +167,33 @@ export function synthesisInputFingerprint(input: {
 	language: string
 	requirements?: string
 	model: ModelIdentityInput
+	/**
+	 * Identity of the vision model crop-bearing entity cards run on, folded
+	 * in whenever the crop set is non-empty: switching the vision model (or
+	 * its endpoint) must re-author exactly those cards, the same invalidation
+	 * contract the main synthesis model has always had. Empty crop sets omit
+	 * it so a no-crop synthesis never invalidates on vision settings alone.
+	 */
+	visionModel?: ModelIdentityInput
 	incremental?: boolean
+	/**
+	 * Illustration crop pins of the crop pass's recognized characters
+	 * (character id plus the persisted crop index paths), sorted by id.
+	 * Cards of crop-bearing characters are authored by the vision model over
+	 * the crops, so the synthesis input honestly changes when the crop set
+	 * does: folding the pins into the volume fingerprint invalidates the
+	 * whole-volume reuse exactly once when crops land (or change), while the
+	 * per-unit journal pins (crop shas in the card inputs) keep the re-run's
+	 * cost to only the crop-bearing characters — every other unit's input
+	 * hash is unchanged and resolves from the journal. Omitted/undefined
+	 * (older projects, no crop pass, nothing recognized) reads as no crops,
+	 * so a no-crop synthesis never invalidates.
+	 */
+	cropPins?: readonly {
+		characterId: string
+		bodyCropPath: string
+		faceCropPath: string
+	}[]
 }): string {
 	return hash({
 		previews: input.previews,
@@ -142,6 +205,14 @@ export function synthesisInputFingerprint(input: {
 		requirements: input.requirements ?? '',
 		model: modelIdentity(input.model),
 		incremental: input.incremental ?? false,
+		...(input.cropPins?.length && input.visionModel
+			? { visionModel: modelIdentity(input.visionModel) }
+			: {}),
+		cropPins: (input.cropPins ?? []).map((pin) => [
+			pin.characterId,
+			pin.bodyCropPath,
+			pin.faceCropPath,
+		]),
 	})
 }
 

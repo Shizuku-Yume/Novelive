@@ -283,6 +283,17 @@ export function verifyCard(
 		}
 	}
 
+	// --- figure: characters only, derived from the source text ---
+	// Empty shells (neither gender nor age) carry no information and are
+	// dropped rather than rejected: the rest of the card is unaffected, and
+	// the schema already constrains the enum values.
+	let figure = output.figure
+	if (figure !== undefined) {
+		if (input.entity.kind !== 'character') figure = undefined
+		else if (figure.gender === undefined && figure.age === undefined)
+			figure = undefined
+	}
+
 	// --- personality: characters only ---
 	let personality = output.personality
 	if (personality !== undefined && input.entity.kind !== 'character') {
@@ -309,6 +320,7 @@ export function verifyCard(
 			aliases,
 			description: output.description,
 			...(personality !== undefined ? { personality } : {}),
+			...(figure !== undefined ? { figure } : {}),
 			evidence,
 			relations,
 			...(voice !== undefined ? { voice } : {}),

@@ -55,6 +55,8 @@ import {
 	projectFiles,
 } from '../../packages/format/src/model'
 import {
+	adaCropFacePath,
+	adaCropFullBodyPath,
 	arcsSubmission,
 	candidateTower,
 	chapters,
@@ -65,10 +67,13 @@ import {
 	scope,
 	seed,
 	term,
+	visionConnection,
 	workId,
+	writeCropArtifacts,
 } from '../fixtures/cassettes/m1a-synthesis/fixture'
 import {
 	kernelFinishTools,
+	kernelRequest,
 	kernelRequestText,
 	kernelSse,
 } from '../fixtures/kernel-sse'
@@ -85,7 +90,11 @@ const strict = () =>
 		directory: 'tests/fixtures/cassettes/m1a-synthesis',
 		fetch: network,
 	})
-const options = { connection, language: 'en' }
+// Crop-bearing entity cards need the vision connection exactly like the
+// production wiring provides it: the main fixture connection is deliberately
+// text-only, so every cassette-driven crop assertion would fail if the cards
+// regressed back onto the director's connection.
+const options = { connection, visionConnection, language: 'en' }
 const files = synthesisFiles('v1')
 
 beforeEach(async () => {
@@ -202,6 +211,7 @@ test('voice and visual cards grounded in the source survive verification whole',
 			appearance: {
 				anchorFeatures: ['Carries a brass key', 'Wears a shore crew coat'],
 			},
+			figure: { gender: 'female', age: 'adult' },
 			costumes: [
 				{
 					id: 'shore-coat',
@@ -210,6 +220,191 @@ test('voice and visual cards grounded in the source survive verification whole',
 			],
 		},
 	})
+})
+
+test('text-derived figure tags land on new bible characters while crops only reach crop-bearing card requests', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	const requests: { tools: string[]; serialized: string }[] = []
+	const replay = strict()
+	const fetch: typeof globalThis.fetch = async (...args) => {
+		const body = await new Request(...args).json()
+		requests.push({
+			tools: kernelFinishTools(body),
+			serialized: JSON.stringify(body.messages),
+		})
+		return replay(...args)
+	}
+	const result = await synthesizeVolume(project, 'v1', chapters, {
+		...options,
+		fetch,
+	})
+	// Bo's scripted minimal card carries figure tags derived from the source
+	// text; the patch publishes them onto the new bible entry (01's wiring —
+	// the drawing pipeline matches style references against them).
+	const bo = result.biblePatch.find(
+		(item) => item.kind === 'character' && item.entry.id === 'new-character-bo',
+	)
+	expect(bo?.entry).toMatchObject({
+		figure: { gender: 'male', age: 'adult' },
+	})
+	const bibleBo = (await readBible(project)).character.find(
+		({ id }) => id === 'new-character-bo',
+	)
+	expect(bibleBo).toMatchObject({ figure: { gender: 'male', age: 'adult' } })
+	// Ada has persisted illustration crops: her card request carries the two
+	// crop images under their labels. Bo and the Paper Tower have none —
+	// their requests stay exactly the text-only shape they had before.
+	const cards = requests.filter(({ tools }) =>
+		tools.includes('submit_entity_card'),
+	)
+	const adaRequest = cards.find(({ serialized }) =>
+		serialized.includes('Entity: Ada '),
+	)
+	expect(adaRequest?.serialized).toContain(
+		'Illustration crop — full body of Ada:',
+	)
+	expect(adaRequest?.serialized).toContain('Illustration crop — face of Ada:')
+	expect(adaRequest?.serialized).toContain('image_url')
+	for (const other of cards.filter(
+		({ serialized }) => !serialized.includes('Entity: Ada '),
+	)) {
+		expect(other.serialized).not.toContain('image_url')
+		expect(other.serialized).not.toContain('Illustration crop')
+	}
+})
+
+test('real preparation order: crops landing after the first synthesis re-author only crop-bearing cards, then never again', async () => {
+	// The crop pass needs the character roster only synthesis produces, so
+	// the real flow is always: volume synthesis writes every card text-only,
+	// the crop pass completes afterwards, and the preparation driver's
+	// cropPass hook re-runs the volume synthesis once over exactly the
+	// crop-bearing characters (spec「插图人物参考」). The driver's hook
+	// running the real crop pass is covered end-to-end by
+	// tests/integration/production-illustration-references.test.ts; here the
+	// two syntheses run exactly as the driver sequences them, with the crop
+	// index landing in between.
+	await seed(root, false, { crops: false })
+	using project = await Project.open(root)
+	type CardRequest = { entityLine: string; serialized: string }
+	const cardRequests: CardRequest[] = []
+	const requestLog: string[][] = []
+	const replay = strict()
+	const fetch: typeof globalThis.fetch = async (...args) => {
+		const body = await new Request(...args).json()
+		const tools = kernelFinishTools(body)
+		requestLog.push(tools)
+		if (tools.includes('submit_entity_card')) {
+			const serialized = JSON.stringify(body.messages)
+			const entityLine =
+				/^Entity: .+$/m.exec(kernelRequestText(body))?.[0] ?? '(unknown)'
+			cardRequests.push({ entityLine, serialized })
+		}
+		return replay(...args)
+	}
+	// First synthesis, no crop index on disk: every card request is
+	// text-only — no image blocks, no crop labels.
+	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
+	const firstAda = cardRequests.find(({ entityLine }) =>
+		entityLine.includes('Ada'),
+	)
+	expect(firstAda).toBeDefined()
+	expect(firstAda?.serialized).not.toContain('image_url')
+	expect(firstAda?.serialized).not.toContain('Illustration crop')
+	const firstSynthesis = await project.read(synthesisFiles('v1').result)
+	expect(firstSynthesis.inputFingerprint).toBe(
+		synthesisInputFingerprint({
+			previews,
+			digestSummary: '',
+			language: 'en',
+			model: buildTextModel(connection),
+		}),
+	)
+	// The crop pass completes: its persisted index and crop files land
+	// exactly as cropIllustrationCharacters writes them.
+	await writeCropArtifacts(root)
+	// The crop-pass hook's change detection: the digest differed, so the
+	// driver re-runs the volume synthesis once. The fingerprint it computes
+	// now mismatches the persisted one — the invalidation the whole design
+	// keys on.
+	expect(
+		synthesisInputFingerprint({
+			previews,
+			digestSummary: '',
+			language: 'en',
+			model: buildTextModel(connection),
+			visionModel: buildTextModel(visionConnection),
+			cropPins: [
+				{
+					characterId: 'ada',
+					bodyCropPath: adaCropFullBodyPath,
+					faceCropPath: adaCropFacePath,
+				},
+			],
+		}),
+	).not.toBe(firstSynthesis.inputFingerprint)
+	const beforeRerun = cardRequests.length
+	const arcsBeforeRerun = requestLog
+		.flat()
+		.filter((tool) => tool === 'submit_volume_arcs').length
+	expect(arcsBeforeRerun).toBe(1)
+	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
+	// The re-run re-authors the crop-bearing character with the crop images
+	// in its request — the one entity whose card the crops actually change.
+	const rerunRequests = cardRequests.slice(beforeRerun)
+	const adaRerun = rerunRequests.find(({ entityLine }) =>
+		entityLine.includes('Ada'),
+	)
+	expect(adaRerun).toBeDefined()
+	expect(adaRerun?.serialized).toContain(
+		'Illustration crop — full body of Ada:',
+	)
+	expect(adaRerun?.serialized).toContain('Illustration crop — face of Ada:')
+	expect(adaRerun?.serialized).toContain('image_url')
+	// Ada's re-authored card is the ONLY one carrying image blocks. The other
+	// re-run requests stay text-only: pass-1-new entities honestly re-run
+	// once here because the first synthesis committed them into the bible,
+	// and the existing-entry refinement block in their card input is part of
+	// the journal input hash (the same refine-in-place semantics every
+	// later-volume synthesis relies on). This is the one-time cost of the
+	// crop landing; the follow-up pass below proves it does not recur.
+	for (const other of rerunRequests.filter(
+		({ entityLine }) => !entityLine.includes('Ada'),
+	)) {
+		expect(other.serialized).not.toContain('image_url')
+		expect(other.serialized).not.toContain('Illustration crop')
+	}
+	// A follow-up preparation with unchanged crops makes zero model calls.
+	// The guarantee lives exactly where the driver consumes it: the crop
+	// pass reports no change (its digest comparison), and the persisted
+	// fingerprint now pins the crops, so the series preparation's reuse
+	// check — the same computation prepareSeries performs — matches the
+	// persisted result and no synthesis is ever dispatched. Assert the gate
+	// itself rather than re-driving the preview stage: previews are
+	// fingerprint-reused too, so nothing in the preparation would spend a
+	// model call.
+	const reuseDecision = await project.read(synthesisFiles('v1').result)
+	expect(reuseDecision.inputFingerprint).toBe(
+		synthesisInputFingerprint({
+			previews,
+			digestSummary: '',
+			language: 'en',
+			model: buildTextModel(connection),
+			visionModel: buildTextModel(visionConnection),
+			cropPins: [
+				{
+					characterId: 'ada',
+					bodyCropPath: adaCropFullBodyPath,
+					faceCropPath: adaCropFacePath,
+				},
+			],
+		}),
+	)
+	// And within a synthesis that did dispatch (e.g. the driver's re-run in
+	// the same preparation), the crop-bearing character's journal entry is
+	// now itself crop-pinned: a further synthesis reuses it too — verified
+	// by the reuse-hit count dropping across passes in the interrupted-run
+	// test above and by the journal contract keyed on the input hash.
 })
 
 test('invented citations never publish while the valid items of the same run still do', async () => {
@@ -239,6 +434,181 @@ test('invented citations never publish while the valid items of the same run sti
 	expect(result.biblePatch.map(({ entry }) => entry.id)).toEqual(
 		expect.arrayContaining(['new-location-paper-tower', 'new-character-bo']),
 	)
+})
+
+test('crop-bearing card requests go to the vision model while text-only cards stay on the main connection', async () => {
+	// The fixture's main connection is deliberately text-only (vision false),
+	// the production configuration this feature ships into: authored on it,
+	// pi-ai would replace the crop images with an omission placeholder and the
+	// appearance card would be written blind. The crop-bearing card must ride
+	// the vision connection — and its model identity is what the journal
+	// input hash pins, so a vision-model swap re-authors exactly that card.
+	await seed(root)
+	using project = await Project.open(root)
+	const requests: { tools: string[]; model: unknown; serialized: string }[] = []
+	const replay = strict()
+	const fetch: typeof globalThis.fetch = async (...args) => {
+		const body = await new Request(...args).json()
+		const kernel = kernelRequest(body)
+		requests.push({
+			tools: kernelFinishTools(body),
+			model: kernel.body.model,
+			serialized: JSON.stringify(kernel.body.messages),
+		})
+		return replay(...args)
+	}
+	await synthesizeVolume(project, 'v1', chapters, { ...options, fetch })
+	const cards = requests.filter(({ tools }) =>
+		tools.includes('submit_entity_card'),
+	)
+	const ada = cards.find(({ serialized }) =>
+		serialized.includes('Entity: Ada '),
+	)
+	expect(ada).toBeDefined()
+	expect(ada?.model).toBe('offline-synthesis-visual')
+	expect(ada?.serialized).toContain('image_url')
+	expect(ada?.serialized).toContain('Illustration crop — full body of Ada:')
+	// Every other card — Bo, the Paper Tower — authors on the text-only main
+	// connection exactly as before: the main model id, and never an image.
+	const others = cards.filter(
+		({ serialized }) => !serialized.includes('Entity: Ada '),
+	)
+	expect(others.length).toBeGreaterThan(0)
+	for (const other of others) {
+		expect(other.model).toBe('offline-synthesis')
+		expect(other.serialized).not.toContain('image_url')
+	}
+	// Non-card units (importance, arcs) never leave the main connection either.
+	for (const request of requests.filter(
+		({ tools }) => !tools.includes('submit_entity_card'),
+	))
+		expect(request.model).toBe('offline-synthesis')
+})
+
+test('without a vision connection no crop image is silently dropped: the crop-bearing card degrades to a typed failure', async () => {
+	// The crop-pass convention for a missing vision capability is degrade, not
+	// blind authoring: the volume still synthesizes, but the crop-bearing
+	// card surfaces as a per-entity failure instead of a card written without
+	// ever seeing the crops. Text-only cards are unaffected.
+	await seed(root)
+	using project = await Project.open(root)
+	const requests: { tools: string[]; serialized: string }[] = []
+	const replay = strict()
+	const fetch: typeof globalThis.fetch = async (...args) => {
+		const body = await new Request(...args).json()
+		requests.push({
+			tools: kernelFinishTools(body),
+			serialized: JSON.stringify(body.messages),
+		})
+		return replay(...args)
+	}
+	const result = await synthesizeVolume(project, 'v1', chapters, {
+		connection,
+		language: 'en',
+		fetch,
+	})
+	// Ada's crop-bearing unit never reaches the wire — no request of it may
+	// exist, with or without image blocks: silent omission is exactly the
+	// failure mode this wiring exists to prevent.
+	const cardRequests = requests.filter(({ tools }) =>
+		tools.includes('submit_entity_card'),
+	)
+	expect(
+		cardRequests.find(({ serialized }) => serialized.includes('Entity: Ada ')),
+	).toBeUndefined()
+	expect(result.failures).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				entityId: 'ada',
+				status: 'configuration',
+				reason: expect.stringContaining('vision'),
+			}),
+		]),
+	)
+	// The volume still synthesizes: text-only cards and the arcs pass run on
+	// the main connection and publish exactly as before.
+	expect(result.biblePatch.map((item) => item.entry.id)).toEqual(
+		expect.arrayContaining(['new-location-paper-tower', 'new-character-bo']),
+	)
+	expect(cardRequests.length).toBeGreaterThan(0)
+	for (const other of cardRequests)
+		expect(other.serialized).not.toContain('image_url')
+	// The degrade never escapes onto the wire no matter how often the volume
+	// re-runs: a second synthesis (the preparation driver re-runs volumes
+	// with failures — the standard degraded-unit retry semantics) still
+	// authors no crop-bearing card request, with or without images. What the
+	// retry costs is bounded by the journal exactly like every other
+	// re-synthesis; what it never costs is a blind crop-bearing card.
+	const before = requests.length
+	const rerun = await synthesizeVolume(project, 'v1', chapters, {
+		connection,
+		language: 'en',
+		fetch,
+	})
+	expect(
+		requests
+			.slice(before)
+			.find(({ serialized }) => serialized.includes('Entity: Ada ')),
+	).toBeUndefined()
+	expect(rerun.failures).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ entityId: 'ada', status: 'configuration' }),
+		]),
+	)
+})
+
+test('a volume whose only kept card is crop-bearing returns instead of throwing when no vision connection resolves', async () => {
+	await seed(root)
+	using project = await Project.open(root)
+	// Strip every other entity from the previews: no Bo cluster forms, no
+	// location cluster forms, and the only card seed left is the existing
+	// confirmed Ada — a single crop-bearing unit. Without a vision
+	// connection her card degrades to a typed configuration failure, which
+	// must not feed the service-down abort accounting: the volume returns
+	// with the failure recorded instead of throwing an undefined error.
+	for (const preview of previews)
+		await project.write(projectFiles.preview(preview.chapterId), {
+			...preview,
+			characters: preview.characters.filter(({ name }) => name === 'Ada'),
+			locations: [],
+		})
+	const cardRequests: string[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const body = await new Request(input, init).json()
+		const tools = kernelFinishTools(body)
+		if (tools.includes('submit_entity_card')) {
+			cardRequests.push(JSON.stringify(body.messages))
+			throw new Error('a card request must never reach the wire')
+		}
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', arcsSubmission)
+		if (tools.includes('submit_importance_verdicts'))
+			return kernelSse('submit_importance_verdicts', { verdicts: [] })
+		throw new Error(`unexpected request: ${tools.join(',')}`)
+	}
+	const result = await synthesizeVolume(project, 'v1', chapters, {
+		connection,
+		language: 'en',
+		fetch,
+	})
+	expect(cardRequests).toEqual([])
+	expect(result.failures).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				entityId: 'ada',
+				kind: 'character',
+				status: 'configuration',
+				reason: expect.stringContaining('vision'),
+			}),
+		]),
+	)
+	// The synthesis itself completes end to end — the arcs pass after the
+	// card step ran and landed: the crop-bearing unit is a degraded outcome,
+	// not a transport failure, so it never triggers the all-cards-failed
+	// abort — and the throw sites can never see an undefined error because
+	// degraded outcomes carry no error object at all.
+	expect(result.arcs).toHaveLength(1)
+	expect(await project.read(files.result)).toBeDefined()
 })
 
 test('an interrupted run reuses completed units through the run journal instead of paying for them again', async () => {

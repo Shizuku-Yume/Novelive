@@ -4,7 +4,14 @@ import { Project } from '../../../../packages/creator/src/project'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import { synthesizeVolume } from '../../../../packages/creator/src/synthesis'
 import { projectFiles } from '../../../../packages/format/src/model'
-import { chapters, confirmed, connection, scope, seed } from './fixture'
+import {
+	chapters,
+	confirmed,
+	connection,
+	scope,
+	seed,
+	visionConnection,
+} from './fixture'
 
 const [directory, step] = process.argv.slice(2)
 assert.ok(directory)
@@ -21,7 +28,7 @@ const fetch: typeof globalThis.fetch = (...args) => {
 	requests++
 	return strict(...args)
 }
-const options = { connection, fetch, language: 'en' }
+const options = { connection, visionConnection, fetch, language: 'en' }
 
 if (step === 'cold') await seed(root)
 using project = await Project.open(root)

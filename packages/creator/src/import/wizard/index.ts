@@ -49,6 +49,12 @@ import {
 	writeTxtLayout,
 } from '../txt'
 import {
+	cropIllustrationCharacters,
+	decodeCropInput,
+	type IllustrationCropIndex,
+	type IllustrationCropInput,
+} from './illustration-crops'
+import {
 	importIllustrations,
 	type StoredIllustration,
 	type WizardIllustration,
@@ -498,6 +504,81 @@ export async function screenImportedIllustrations(
 		options.signal?.throwIfAborted()
 		return fallback(error instanceof Error ? error.message : String(error))
 	}
+}
+/** Roster the crop model identifies characters against: id, name and the
+ * bible's appearance text. Kept stable across the batch so the per-image
+ * requests share one cached prefix. */
+export function cropRoster(
+	characters: readonly {
+		id: string
+		name: string
+		originalName?: string | undefined
+		aliases?: readonly string[]
+		appearance?: { description: string } | undefined
+	}[],
+): string {
+	return characters
+		.map((character) => {
+			const names = [character.originalName, ...(character.aliases ?? [])]
+				.filter((name): name is string => name !== undefined)
+				.join(', ')
+			const head = `- ${character.id}: ${character.name}${names ? ` (${names})` : ''}`
+			return character.appearance?.description
+				? `${head}\n  ${character.appearance.description}`
+				: head
+		})
+		.join('\n')
+}
+/**
+ * 插图人物参考的框选 + 裁切（规格「插图裁切」）：筛选之后对每张入选插图
+ * 跑一次视觉模型框选，`sharp` 按框裁进 `source/imports/illustrations/crops/`，
+ * 结果索引（含每张插图的彩色 / 黑白标记）持久化在 crops/index.json。
+ * 输入只看 import-report 里的 selectedIllustrations，不关心来源是 EPUB
+ * 还是上传——两者在导入时落在同一份插图清单里。没有入选插图时返回
+ * undefined；失败逐张记录在索引里，不中断整批（与筛选同一约定）。
+ */
+export async function cropSelectedIllustrations(
+	project: Project,
+	bible: string,
+	roster: string,
+	connection: () => Promise<TextConnection>,
+	options: ModelOptions & {
+		concurrency?: number
+	},
+	characterIds: readonly string[] = [],
+): Promise<IllustrationCropIndex | undefined> {
+	const report = (await project.read(projectFiles.importReport)) as WizardReport
+	const stored = report.illustrations ?? []
+	const selected = new Set(report.selectedIllustrations ?? [])
+	const chosen = stored.filter(({ id }) => selected.has(id))
+	if (!chosen.length) return undefined
+	const images: IllustrationCropInput[] = []
+	for (const illustration of chosen) {
+		const png = await project.readFile(illustration.cachePath)
+		images.push(
+			await decodeCropInput(illustration.id, illustration.cachePath, png),
+		)
+	}
+	const model = await connection()
+	options.signal?.throwIfAborted()
+	const workId = (await workIds(project))[0]
+	return await cropIllustrationCharacters(
+		project,
+		images,
+		model,
+		bible,
+		roster,
+		characterIds,
+		{
+			...(options.replay ? { replay: options.replay } : {}),
+			...(options.signal ? { signal: options.signal } : {}),
+			...(options.concurrency !== undefined
+				? { concurrency: options.concurrency }
+				: {}),
+			db: project.database,
+			workId,
+		},
+	)
 }
 
 /**

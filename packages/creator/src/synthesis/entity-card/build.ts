@@ -1,20 +1,27 @@
+import type { Api, Model } from '@earendil-works/pi-ai'
 import {
 	type AgentContext,
 	type RunResult,
 	runAgent,
 } from '../../agent/index.js'
+import type { Project } from '../../project/index.js'
 import type { SourceIndex } from '../../source-index/index.js'
-import { isFatalRunError, runSynthesisBatch } from '../batch.js'
+import {
+	isFatalRunError,
+	runSynthesisBatch,
+	type UnitOutcomeReporter,
+} from '../batch.js'
 import type { EntitySeed } from '../cluster.js'
 import {
 	type EntityCardToolInput,
 	entityCardTools,
 	excerpt,
 } from '../entity-card-tools.js'
-import type { CardAgentInput } from './agent-input.js'
+import { type CardAgentInput, emptyCropSha } from './agent-input.js'
 import { cardPatch } from './card-patch.js'
 import type { EntityCardSubmission } from './card-schema.js'
-import { cardSpec } from './card-spec.js'
+import { type CropPayloads, cardSpec } from './card-spec.js'
+import { loadCropImages } from './crop-images.js'
 import { scopeCardRoster } from './roster.js'
 import type {
 	EntityCardEntry,
@@ -23,9 +30,23 @@ import type {
 	EntityCardResult,
 } from './types.js'
 
-/** Dependencies the cards need beyond the pure input. */
+/** Dependencies the cards need beyond the pure input. `project` resolves
+ * crop paths to bytes; unit tests driving the kernel without a project on
+ * disk omit it and get deterministic placeholder bytes instead. */
 export interface EntityCardDeps {
 	sourceIndex: SourceIndex
+	project?: Project
+	/**
+	 * Vision-capable model crop-bearing character cards run on (spec
+	 * 「插图人物参考」): only a model whose input modalities include images
+	 * actually sees the crop payloads — pi-ai replaces image blocks with an
+	 * omission placeholder otherwise, so a crop-bearing card must never be
+	 * authored on the text-only main model. When absent, crop-bearing units
+	 * fail as per-entity errors (visible in the synthesis result failures)
+	 * instead of silently dropping the images; text-only cards always run on
+	 * the caller's own context model exactly as before.
+	 */
+	visionModel?: Model<Api>
 }
 
 const maxKeyPassages = 6
@@ -165,10 +186,7 @@ export async function buildEntityCards(
 	ctx: AgentContext,
 	options: {
 		concurrency?: number
-		onUnitOutcome?: (
-			outcome: 'ok' | 'degraded' | 'error',
-			error?: unknown,
-		) => void
+		onUnitOutcome?: UnitOutcomeReporter
 	} = {},
 ): Promise<EntityCardResult> {
 	const toolInput: EntityCardToolInput = {
@@ -220,6 +238,45 @@ export async function buildEntityCards(
 		async (seed, position) => {
 			ctx.signal?.throwIfAborted()
 			const existing = existingByKey.get(`${seed.kind}:${seed.id}`)
+			// Illustration crops (spec「插图人物参考」): characters with a crop
+			// entry get their card written by the vision model over the cropped
+			// references. Every character input pins both crops — the empty sha
+			// when the crop does not exist — so characters without crops keep an
+			// unchanging input shape and adding crops later invalidates exactly
+			// their card.
+			const cropPaths =
+				seed.kind === 'character' ? input.crops?.[seed.id] : undefined
+			const loaded = await loadCropImages(deps.project, cropPaths)
+			const cropPins = {
+				fullBody: {
+					path: loaded?.fullBody?.path ?? '',
+					sha256: loaded?.fullBody?.sha256 ?? emptyCropSha,
+				},
+				face: {
+					path: loaded?.face?.path ?? '',
+					sha256: loaded?.face?.sha256 ?? emptyCropSha,
+				},
+			}
+			const cropPayloads: CropPayloads | undefined = loaded
+				? {
+						...(loaded.fullBody
+							? {
+									fullBody: {
+										data: loaded.fullBody.data,
+										mimeType: loaded.fullBody.mimeType,
+									},
+								}
+							: {}),
+						...(loaded.face
+							? {
+									face: {
+										data: loaded.face.data,
+										mimeType: loaded.face.mimeType,
+									},
+								}
+							: {}),
+					}
+				: undefined
 			const seedExcerpts = selectKeyPassages(seed, chapterParagraphs)
 			const agentInput: CardAgentInput = {
 				language: input.language,
@@ -248,12 +305,35 @@ export async function buildEntityCards(
 				chapterIds: [...input.chapterIds],
 				seedExcerpts,
 				chapterParagraphs,
+				...(seed.kind === 'character' ? { crops: cropPins } : {}),
+			}
+			// A crop-bearing card must run on the vision model — authoring it on
+			// the text-only main model would let pi-ai replace the crop images
+			// with an omission placeholder and write the appearance card blind.
+			// Without one the unit degrades to a typed configuration failure,
+			// reported exactly like the policy-blocked and escalated outcomes: a
+			// missing vision capability is not a transport or model failure, so
+			// it must not feed the service-down abort accounting — the synthesis
+			// result carries it as a degraded unit instead of silently dropping
+			// the images, mirroring the crop pass's own degrade-not-fail
+			// convention; text-only units are unaffected.
+			const cropRun = cropPayloads !== undefined
+			if (cropRun && !deps.visionModel) {
+				options.onUnitOutcome?.('degraded')
+				failures.push({
+					entityId: seed.id,
+					kind: seed.kind,
+					status: 'configuration',
+					reason:
+						'crop-bearing entity card requires a vision-capable model, but no vision connection was resolved — configure a vision model for the visual slot',
+				})
+				return
 			}
 			let result: RunResult<EntityCardSubmission>
 			try {
 				result = await runAgent(
 					{
-						...cardSpec(),
+						...cardSpec(cropPayloads),
 						tools,
 						scope: {
 							workId: input.workId,
@@ -262,7 +342,14 @@ export async function buildEntityCards(
 						},
 					},
 					agentInput,
-					ctx,
+					// The input hash pins the run's model identity, so routing the
+					// crop-bearing run onto the vision model both lets it see the
+					// images and re-authors the card whenever the vision model
+					// changes; usage rows key off the model object, so the shared
+					// stream wrapper needs no retargeting.
+					cropRun && deps.visionModel
+						? { ...ctx, model: deps.visionModel }
+						: ctx,
 				)
 			} catch (error) {
 				// Fatal conditions (cancellation, budget refusal) propagate out of

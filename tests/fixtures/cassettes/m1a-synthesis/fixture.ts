@@ -14,6 +14,26 @@ export const connection: TextConnection = {
 	baseUrl: 'https://relay.invalid/v1',
 	compat: 'auto',
 	apiKey: 'offline-placeholder',
+	// The main synthesis connection is deliberately text-only, like the common
+	// production configuration: crop-bearing entity cards must reach the
+	// vision connection instead — authored on this one, pi-ai would replace
+	// the crop images with an omission placeholder and write the appearance
+	// card blind. Every crop test asserting image blocks would fail if the
+	// wiring regressed back onto the director.
+	vision: false,
+}
+
+/**
+ * Vision connection crop-bearing entity cards run on (spec「插图人物参考」):
+ * the production resolves it from the vision-validated `illustration-screening`
+ * role. The cassette keys on the request body, so the vision model id must
+ * differ from the main one — the crop-bearing card requests replay against
+ * their own rows instead of collapsing onto the text-only card's key.
+ */
+export const visionConnection: TextConnection = {
+	...connection,
+	model: 'offline-synthesis-visual',
+	vision: true,
 }
 export const scope = { level: 'series' } as const
 export const candidateTower = {
@@ -128,7 +148,26 @@ export const planted = {
 	plantedChapter: 'earlier',
 } as const
 
-export async function seed(root: string, crossVolume = false) {
+/** Deterministic 1×1 PNG bytes the fixture crops are written from — generated
+ * once with sharp, embedded so cassette requests byte-match across machines. */
+export const cropPngBase64 =
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg=='
+
+/** Project-relative crop paths the persisted crop index points at. */
+export const adaCropFullBodyPath =
+	'source/imports/illustrations/crops/illustration-1-ada-body.png'
+export const adaCropFacePath =
+	'source/imports/illustrations/crops/illustration-1-ada-face.png'
+
+export async function seed(
+	root: string,
+	crossVolume = false,
+	// The crop index lands only after the crop pass recognizes characters —
+	// a volume's first synthesis honestly runs without it. Tests reproducing
+	// that real order seed with `crops: false` and write the index themselves
+	// at the moment the crop pass would have completed.
+	{ crops = true }: { crops?: boolean } = {},
+) {
 	using project = await Project.create(root, {
 		formatVersion,
 		seriesId: 'paper',
@@ -201,8 +240,48 @@ export async function seed(root: string, crossVolume = false) {
 		formatVersion,
 		entries: [term],
 	})
+	// Illustration crops (spec「插图人物参考」): Ada's card runs read the
+	// cropped references through the vision model, so every project the
+	// cassette drives carries her full-body and face crop plus the persisted
+	// crop index the synthesis wiring resolves them from. The bytes are a
+	// deterministic 1×1 PNG — the cassette's request hash pins exactly them.
+	if (crops) await writeCropArtifacts(root)
 	for (const preview of previews)
 		await project.write(projectFiles.preview(preview.chapterId), preview)
+}
+
+/** The persisted crop index exactly as the crop pass writes it once it
+ * recognizes Ada — factored out so tests reproducing the real preparation
+ * order (synthesis first, crops landing afterwards) write the identical
+ * document at that later moment. */
+export async function writeCropArtifacts(root: string) {
+	using project = await Project.open(root)
+	await project.writeFile(
+		adaCropFullBodyPath,
+		Buffer.from(cropPngBase64, 'base64'),
+	)
+	await project.writeFile(adaCropFacePath, Buffer.from(cropPngBase64, 'base64'))
+	await project.writeFile(
+		'source/imports/illustrations/crops/index.json',
+		JSON.stringify({
+			formatVersion: 1,
+			illustrations: [],
+			characters: [
+				{
+					characterId: 'ada',
+					bodyCropPath: adaCropFullBodyPath,
+					faceCropPath: adaCropFacePath,
+					sourceIllustrationId: 'illustration-1',
+					sourceCachePath: 'source/imports/illustrations/illustration-1.png',
+					bodyBox: { x: 0, y: 0, width: 1, height: 1 },
+					faceBox: { x: 0, y: 0, width: 1, height: 1 },
+					colorMode: 'color',
+					confidence: 0.9,
+				},
+			],
+			failures: [],
+		}),
+	)
 }
 
 export const progress = [
@@ -215,6 +294,7 @@ export const adaCard = {
 	aliases: [],
 	description: 'A cartographer who takes command of the shore crew.',
 	personality: 'Resourceful and decisive.',
+	figure: { gender: 'female', age: 'adult' },
 	evidence: [
 		{ chapterId: 'c1', paragraphId: 'p0001' },
 		{ chapterId: 'c2', paragraphId: 'p0001' },

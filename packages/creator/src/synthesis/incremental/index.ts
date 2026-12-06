@@ -1,5 +1,6 @@
 import { projectFiles, type VolumeDigest } from '@novelive/format/model'
 import { withAgentWorkflow } from '../../agent/trace-context.js'
+import { readIllustrationCropIndex } from '../../import/wizard/illustration-crops'
 import { buildTextModel } from '../../models/text'
 import type { Project } from '../../project'
 import { optionalFile } from '../../project/series/resolve'
@@ -9,7 +10,11 @@ import {
 	synthesizePreparedVolume,
 } from '../../project-pipeline'
 import { withUsage } from '../../usage'
-import { synthesisFiles, synthesisInputFingerprint } from '../index'
+import {
+	buildVisionModelTolerant,
+	synthesisFiles,
+	synthesisInputFingerprint,
+} from '../index'
 
 /**
  * Series preparation (spec §4.2 step 6): synthesis proceeds in volume order —
@@ -36,6 +41,43 @@ export interface SeriesPreparationProgress {
 	synthesisStep: (step: string) => void
 	synthesisFinish: () => void
 }
+export interface SeriesCropPass {
+	/**
+	 * Run the illustration crop pass against the roster of the volume whose
+	 * synthesis just committed. Returns true when the persisted crop index
+	 * changed as a result (first pass, or a different crop selection); false
+	 * when nothing changed — the re-synthesis must not fire then, or every
+	 * preparation would re-author the crop-bearing cards a second time.
+	 */
+	run: (volumeId: string) => Promise<boolean>
+}
+/**
+ * The crop/vision pair the reuse fingerprint shares with the write path in
+ * `synthesizeVolume`: crop pins of the persisted crop index plus the
+ * tolerantly built vision model — constructed only when crops exist, so a
+ * crop-free volume never invalidates on vision settings and a since-broken
+ * vision configuration degrades exactly like the write path instead of
+ * failing the reuse check.
+ */
+async function visionFingerprintInputs(
+	project: Project,
+	options: PrepareVolumeOptions,
+): Promise<{
+	cropPins?: NonNullable<
+		Awaited<ReturnType<typeof readIllustrationCropIndex>>
+	>['characters']
+	visionModel?: ReturnType<typeof buildVisionModelTolerant>
+}> {
+	const cropPins = (await readIllustrationCropIndex(project))?.characters
+	const visionModel = buildVisionModelTolerant(
+		options.visionConnection,
+		(cropPins?.length ?? 0) > 0,
+	)
+	return {
+		cropPins,
+		...(visionModel ? { visionModel } : {}),
+	}
+}
 
 export async function prepareSeries(
 	project: Project,
@@ -45,6 +87,20 @@ export async function prepareSeries(
 			volumeId: string,
 			result: Awaited<ReturnType<typeof synthesizePreparedVolume>>,
 		) => void | Promise<void>
+		/**
+		 * Illustration crop pass hook (spec「插图人物参考」). The crop pass
+		 * needs the character roster only synthesis produces, so entity cards
+		 * are always authored text-only on a volume's first synthesis; after
+		 * the pass lands crops, exactly the crop-bearing characters' cards
+		 * are re-authored by the vision model over them. That re-authoring is
+		 * not a parallel path but the volume's own synthesis re-run through
+		 * the journal: the crop pins in `synthesisInputFingerprint`
+		 * invalidate the whole-volume reuse exactly once, and the per-unit
+		 * crop-sha pins in the card inputs then re-run only the crop-bearing
+		 * characters — every other unit (and every later preparation with
+		 * unchanged crops) resolves journaled at zero cost.
+		 */
+		cropPass?: SeriesCropPass
 		preparationProgress?: SeriesPreparationProgress
 	},
 ) {
@@ -187,6 +243,17 @@ async function prepareSeriesVolumes(
 						requirements: options.requirements,
 						model: buildTextModel(options.synthesisConnection),
 						incremental: options.incremental ?? index > 0,
+						// Crop-bearing characters' cards are authored over the crops,
+						// so the crop set is part of the synthesis input: when the crop
+						// pass lands (or re-crops) after this volume first synthesized,
+						// the fingerprint mismatch re-runs the volume exactly once, and
+						// the per-unit journal pins limit that re-run's cost to the
+						// crop-bearing characters alone. The vision model identity is
+						// pinned exactly like the write path does — built tolerantly
+						// and only when crops exist, so a crop-free volume never
+						// invalidates on vision settings and a since-broken vision
+						// configuration degrades instead of failing the reuse check.
+						...(await visionFingerprintInputs(project, options)),
 					})
 			const run = () =>
 				synthesizePreparedVolume(project, volumeId, digested, {
@@ -210,7 +277,7 @@ async function prepareSeriesVolumes(
 							}
 						: {}),
 				})
-			const result = canReuse
+			let result = canReuse
 				? {
 						previews: digested.previews,
 						digests: digested.digests,
@@ -219,6 +286,25 @@ async function prepareSeriesVolumes(
 				: workId
 					? await withUsage(project, workId, 'synthesize', run)
 					: await run()
+			// 插图人物参考（规格「插图人物参考」）：裁切需要综合产出的角色
+			// 名单，所以实体卡在卷的首次综合里始终是纯文本写的；裁切落地后，
+			// 有裁图的角色由视觉模型读着裁图重写外形卡。重写不是平行路径——
+			// 就是这一卷自己的综合再走一遍：裁切标进 synthesisInputFingerprint
+			// 使整卷复用恰好失效一次。这次重跑里，有裁图的角色因裁图 sha 标定
+			// 改变而必跑；首次综合新进设定集的实体的输入也诚实地变了（committed
+			// 条目进入 existing 块，与后续每卷合成依赖的原位精修同一语义），
+			// 所以它们也重跑一次——这是裁切落地的一次性开销，卷级单元（消歧、
+			// 分级、剧情线）无裁图输入、全部日志命中。钩子的布尔返回值区分裁切
+			// 索引是否真的变了：没变就绝不能触发重跑；之后的每次准备整卷指纹
+			// 命中，零模型调用。
+			if (options.cropPass && result.synthesis.chapters.length) {
+				signal.throwIfAborted()
+				if (await options.cropPass.run(volumeId)) {
+					result = workId
+						? await withUsage(project, workId, 'synthesize', run)
+						: await run()
+				}
+			}
 			await options.onReady?.(volumeId, result)
 		}
 		progress?.synthesisFinish()

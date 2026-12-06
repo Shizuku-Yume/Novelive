@@ -1,3 +1,4 @@
+import type { Api, Model } from '@earendil-works/pi-ai'
 import {
 	type BiblePatch,
 	formatVersion,
@@ -6,16 +7,19 @@ import {
 	type VolumeSkeleton,
 } from '@novelive/format/model'
 import type { AgentContext } from '../agent/index.js'
+import { readIllustrationCropIndex } from '../import/wizard/illustration-crops'
 import { buildTextModel, createTextStream } from '../models/text'
 import { encodeProjectDocument, type Project } from '../project'
 import { SourceIndex } from '../source-index'
 import { usagePhase } from '../usage'
 import { summarizeVolumeArcs } from './arcs'
+import type { UnitOutcomeReporter, UnitOutcomeReporterImpl } from './batch'
 import { clusterEntities, clusterSeed, previewEntities } from './cluster'
 import { disambiguateClusters } from './disambiguate'
 import { buildEntityCards, type RosterEntry } from './entity-card'
 import { countDialogueLines, createSourceEvidence } from './evidence'
 import {
+	buildVisionModelTolerant,
 	chapterProgress,
 	hash,
 	type SynthesisOptions,
@@ -81,13 +85,27 @@ export async function synthesizeVolume(
 		throw new Error('Synthesis requires distinct ordered chapter IDs')
 	const model = buildTextModel(options.connection)
 	const stream = createTextStream({ fetch: options.fetch })
+	// Crop-bearing entity cards run on the vision connection (spec
+	// 「插图人物参考」): only a vision-capable model can see the crop images,
+	// and its identity is pinned into the whole-volume fingerprint (and, per
+	// unit, into the journal input hash through the crop-bearing run's own
+	// model), so changing the vision model re-authors exactly those cards.
+	// Text-only units never touch it: it is built lazily at the card step.
+	let visionModel: Model<Api> | undefined
 	const ctx = {
 		model,
+		// The stream key follows the model the run actually targets: crop-bearing
+		// card runs ride the vision connection, whose provider may differ from
+		// the main synthesis connection's — keying every request off the main
+		// connection would send the vision endpoint the wrong credential.
 		stream: (current, context, streamOptions) =>
 			usagePhase('synthesize', () =>
 				stream(current, context, {
 					...streamOptions,
-					apiKey: options.connection.apiKey,
+					apiKey:
+						current === visionModel && options.visionConnection
+							? options.visionConnection.apiKey
+							: options.connection.apiKey,
 					signal: options.signal,
 				} as Parameters<typeof stream>[2]),
 			),
@@ -164,7 +182,7 @@ export async function synthesizeVolume(
 	})
 	const evidence = createSourceEvidence(index, workId)
 	const volumeStats = { attempted: 0, succeeded: 0, errors: [] as unknown[] }
-	const recordVolumeUnit = (
+	const recordVolumeUnit: UnitOutcomeReporter = (
 		outcome: 'ok' | 'degraded' | 'error',
 		error?: unknown,
 	) => {
@@ -291,6 +309,30 @@ export async function synthesizeVolume(
 
 	options.progress?.onStep?.('cards')
 	// --- Step 4: per-entity card authoring (kept + existing entities only) ---
+	// Illustration crops (spec「插图人物参考」): characters the crop pass
+	// recognized get their card written over the cropped full-body and face
+	// references. Crop index entries are keyed by bible id, the same ids the
+	// seeds carry, so the lookup is direct. No index on disk (older projects,
+	// text-only imports) reads as undefined — text-only cards, as before.
+	const cropIndex = await readIllustrationCropIndex(project)
+	const cardCrops: Record<string, { fullBody: string; face: string }> = {}
+	for (const character of cropIndex?.characters ?? [])
+		cardCrops[character.characterId] = {
+			fullBody: character.bodyCropPath,
+			face: character.faceCropPath,
+		}
+	// The vision model is built only when the crop index actually offers
+	// crops: a text-only synthesis never constructs it, so the vision
+	// connection's own validation (a broken vision endpoint) can never fail
+	// a volume that has no crop-bearing cards to author. And when crops do
+	// exist, an unbuildable vision connection degrades exactly like a missing
+	// one — the crop-bearing units surface typed per-entity failures instead
+	// of failing the whole volume, mirroring the crop pass's own
+	// degrade-not-fail convention for the same broken configuration.
+	visionModel = buildVisionModelTolerant(
+		options.visionConnection,
+		Object.keys(cardCrops).length > 0,
+	)
 	const existingNameByKey = new Map(
 		existingEntities.map((entry) => [`${entry.kind}:${entry.id}`, entry.name]),
 	)
@@ -317,6 +359,16 @@ export async function synthesizeVolume(
 		).values(),
 	]
 	const cardStats = { attempted: 0, succeeded: 0, errors: [] as unknown[] }
+	const recordCardUnit: UnitOutcomeReporterImpl = (outcome, error) => {
+		cardStats.attempted++
+		if (outcome === 'error') {
+			cardStats.errors.push(error)
+			recordVolumeUnit('error', error)
+		} else {
+			if (outcome === 'ok') cardStats.succeeded++
+			recordVolumeUnit(outcome)
+		}
+	}
 	const cards = await buildEntityCards(
 		{
 			language: options.language,
@@ -328,17 +380,17 @@ export async function synthesizeVolume(
 			previews,
 			roster,
 			existingEntities,
+			...(Object.keys(cardCrops).length ? { crops: cardCrops } : {}),
 		},
-		{ sourceIndex: index },
+		{
+			sourceIndex: index,
+			project,
+			visionModel,
+		},
 		ctx,
 		{
 			concurrency,
-			onUnitOutcome: (outcome, error) => {
-				cardStats.attempted++
-				if (outcome === 'ok') cardStats.succeeded++
-				else if (outcome === 'error') cardStats.errors.push(error)
-				recordVolumeUnit(outcome, error)
-			},
+			onUnitOutcome: recordCardUnit,
 		},
 	)
 	// Every card failed and at least one failure was a transport/model error:
@@ -395,7 +447,7 @@ export async function synthesizeVolume(
 	if (volumeStats.attempted > 0 && volumeStats.succeeded === 0) {
 		if (volumeStats.errors.length) throw volumeStats.errors[0]
 		throw new Error(
-			`Synthesis of volume ${volumeId} produced no usable unit: all ${volumeStats.attempted} units were policy-blocked or escalated`,
+			`Synthesis of volume ${volumeId} produced no usable unit: all ${volumeStats.attempted} units were degraded (policy-blocked, escalated, or missing capability)`,
 		)
 	}
 
@@ -738,7 +790,17 @@ export async function synthesizeVolume(
 					language: options.language,
 					requirements: options.requirements,
 					model,
+					// The exact model object the card step built (or didn't): a
+					// crop-free volume never pins the vision connection, and an
+					// unbuildable one degrades to no-pin rather than failing the
+					// volume write — symmetric with the reuse path.
+					...(visionModel ? { visionModel } : {}),
 					incremental,
+					// The crop pins recorded here are exactly what this run's card
+					// inputs carried: re-computing the fingerprint against the current
+					// crop index invalidates the whole-volume reuse exactly once when
+					// crops land or change.
+					cropPins: cropIndex?.characters,
 				}),
 			}
 			const skeletonFile = projectFiles.skeleton(volumeId)

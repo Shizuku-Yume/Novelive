@@ -51,6 +51,10 @@ function uniqueVariantId(alias: string, used: Set<string>): string {
  * appearance lock state every anchor twice, and a structured visual card does
  * not fall back to unrelated identity prose. Without anchors the card
  * description is still the only available visual lead.
+ *
+ * `figure` (task 01's person tags) passes straight through: the model
+ * derives it from the source text and the drawing pipeline matches style
+ * references against it.
  */
 export function cardPatch(
 	seed: EntitySeed,
@@ -77,6 +81,15 @@ export function cardPatch(
 			identity: card.description,
 			...(card.personality !== undefined
 				? { personality: card.personality }
+				: {}),
+			...(card.figure &&
+			(card.figure.gender !== undefined || card.figure.age !== undefined)
+				? {
+						figure: dropEmpty({
+							gender: card.figure.gender,
+							age: card.figure.age,
+						}),
+					}
 				: {}),
 			...(existing?.major !== undefined ? { major: existing.major } : {}),
 			...(firstSeenChapter ? { firstSeenChapter } : {}),

@@ -33,6 +33,15 @@ const patchableFields: Record<Category, readonly string[]> = {
 		'personality',
 		'speech',
 		'appearance.description',
+		// 视觉设定工作台（visual-direction 任务 08）：关键颜色与人物标签
+		// 可直接编辑——角色卡的人物标签（性别、年龄段）参与画风参考挑选，
+		// 不能只走 Agent 提议。figure.* 的值是枚举（写错即 validation）；
+		// 空字符串清除该标签。
+		'appearance.keyColors.hair',
+		'appearance.keyColors.eyes',
+		'appearance.keyColors.clothing',
+		'figure.gender',
+		'figure.age',
 		'costumes',
 		'expressions',
 	],
@@ -48,6 +57,14 @@ const listFields: Record<string, true> = {
 	costumes: true,
 	expressions: true,
 	variants: true,
+}
+
+// figure 标签的枚举约束（与 format/model 的 figureTags schema 一致——
+// schema 在 prepareBiblePatch 还会再挡一次，这里提前报出字段级的
+// 可读 validation，不让创作者看到整条目的 schema 拒绝）。
+const figureEnums: Record<string, readonly string[]> = {
+	gender: ['male', 'female'],
+	age: ['child', 'teen', 'adult', 'elder'],
 }
 
 function validation(message: string): never {
@@ -66,9 +83,12 @@ function listItems(value: unknown): MutableEntry[] {
 /**
  * Applies one category's allowed field edits onto the entry copy.
  * Field paths: plain (`description`), nested (`appearance.description`) or
+ * three-level nested (`appearance.keyColors.hair` / `figure.gender`) or
  * list-item (`costumes.<costumeId>` → that item's `description`). An empty
  * top-level value clears the optional field; list-item and appearance
- * descriptions must stay non-empty.
+ * descriptions must stay non-empty. figure.* tags are enum-validated and
+ * cleared by an empty string; keyColors values must stay non-empty (the
+ * schema requires all three keys once the object exists).
  */
 function applyFieldChanges(
 	entry: MutableEntry,
@@ -92,18 +112,107 @@ function applyFieldChanges(
 			item.description = value
 			continue
 		}
+		if (segments.length === 3) {
+			// 三级嵌套只服务 appearance.keyColors.<键>（patchableFields 白名单
+			// 在上面已经挡掉其余三级路径）。figure.<标签> 是两级路径，在下方
+			// 两级分支里处理。
+			const leaf = segments[2]
+			// appearance.keyColors.<hair|eyes|clothing>：颜色是自由文本但
+			// 不能为空——schema 要求 keyColors 一旦存在三键齐全，清空单个
+			// 键只会写出非法条目。
+			if (!value.trim()) validation('关键颜色不能为空。')
+			const appearance = entry.appearance
+			let appearanceRecord: MutableEntry
+			if (typeof appearance === 'object' && appearance !== null)
+				appearanceRecord = appearance as MutableEntry
+			else {
+				appearanceRecord = {}
+				entry.appearance = appearanceRecord
+			}
+			const colors = appearanceRecord.keyColors
+			let colorRecord: MutableEntry
+			if (typeof colors === 'object' && colors !== null)
+				colorRecord = colors as MutableEntry
+			else {
+				colorRecord = {}
+				appearanceRecord.keyColors = colorRecord
+			}
+			colorRecord[leaf] = value
+			// 逐字段来源（spec「外形卡字段标明来自插图还是原文」）：创作者
+			// 亲手改过的字段不再是插图的原文——它的来源变成创作者写下的话，
+			// 与「插图没体现、保留文字」同属文字事实，标 'text'。sources 存在
+			// 才更新（没有来源记录的旧工程不凭空补一份粗粒度假数据）。
+			const sourcesRecord = appearanceRecord.sources
+			if (typeof sourcesRecord === 'object' && sourcesRecord !== null)
+				(sourcesRecord as MutableEntry)[leaf] = 'text'
+			continue
+		}
 		if (segments.length === 2) {
+			if (head === 'figure') {
+				// 人物标签（visual-direction 任务 08）：枚举校验——写错值报
+				// 字段级 validation；空字符串清除该标签。两个标签都清除后
+				// figure 只剩空对象：空对象与缺省同义，剪掉它，反向 diff
+				// 才不会留下一处无信息噪音。
+				const values = figureEnums[nested ?? '']
+				if (!values) validation(`字段 ${field} 不支持直接编辑。`)
+				if (value.trim() && !values.includes(value.trim()))
+					validation(
+						`人物标签 ${nested} 只能是 ${values.join(' / ')}（留空清除）。`,
+					)
+				const current = entry.figure
+				let record: MutableEntry
+				if (typeof current === 'object' && current !== null)
+					record = current as MutableEntry
+				else {
+					record = {}
+					entry.figure = record
+				}
+				if (!value.trim()) delete record[nested]
+				else record[nested] = value.trim()
+				if (!Object.keys(record).length) delete entry.figure
+				continue
+			}
 			if (!value.trim()) validation('外貌描述不能为空。')
 			const current = entry[head]
 			if (typeof current === 'object' && current !== null) {
 				const record: MutableEntry = current as MutableEntry
 				record[nested] = value
+				// 创作者亲手改写的外貌描述不再是插图的原文——与 keyColors
+				// 同一规则，sources 存在才更新（见上面三级嵌套分支的注释）。
+				if (head === 'appearance') {
+					const sourcesRecord = record.sources
+					if (typeof sourcesRecord === 'object' && sourcesRecord !== null)
+						(sourcesRecord as MutableEntry)[nested] = 'text'
+				}
 			} else entry[head] = { [nested]: value }
 			continue
 		}
 		if (segments.length !== 1) validation(`字段 ${field} 的路径层级不受支持。`)
 		if (!value.trim()) delete entry[head]
 		else entry[head] = value
+	}
+	// schema 硬约束（在全部修改落定之后一次性校验——同一次编辑可以同时
+	// 带齐多个键）：appearance 一旦存在必须有 description；keyColors 一旦
+	// 存在三键齐全。缺其一就写出非法条目会让下次读取整份设定集崩溃，
+	// 在这里如实拒绝并指明缺什么，创作者补齐后重试。
+	const appearance = entry.appearance
+	if (typeof appearance === 'object' && appearance !== null) {
+		const record = appearance as MutableEntry
+		if (
+			typeof record.description !== 'string' ||
+			!(record.description as string).trim()
+		)
+			validation('请先填写外貌描述，再登记关键颜色。')
+		const colors = record.keyColors
+		if (typeof colors === 'object' && colors !== null) {
+			const colorRecord = colors as MutableEntry
+			for (const key of ['hair', 'eyes', 'clothing'])
+				if (
+					typeof colorRecord[key] !== 'string' ||
+					!(colorRecord[key] as string).trim()
+				)
+					validation('关键颜色的发色、瞳色、服装三项要一起填写。')
+		}
 	}
 }
 

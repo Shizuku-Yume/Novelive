@@ -55,11 +55,19 @@ function uniqueVariantId(alias: string, used: Set<string>): string {
  * `figure` (task 01's person tags) passes straight through: the model
  * derives it from the source text and the drawing pipeline matches style
  * references against it.
+ *
+ * `cropRun` tells the writer whether this card was authored with crop
+ * images in its input — the fallback granularity of the appearance
+ * per-field provenance (`appearance.sources`) when the model did not
+ * declare `visual.sources` itself (spec「外形卡字段标明来自插图还是
+ * 原文」; crop-bearing cards follow the illustration for what it shows,
+ * text-only cards never saw an image).
  */
 export function cardPatch(
 	seed: EntitySeed,
 	card: EntityCardSubmission,
 	existing: ExistingEntity | undefined,
+	cropRun = false,
 ): BiblePatch {
 	const evidence: ParagraphRef[] = uniqueBy(
 		card.evidence.map((ref) => ({
@@ -108,6 +116,16 @@ export function cardPatch(
 			})
 		if (card.visual) {
 			const anchors = uniqueBy(card.visual.anchors, (anchor) => anchor)
+			// 逐字段来源（spec「外形卡字段标明来自插图还是原文」）：写作端按
+			// 这张卡有没有裁图输入整体兜底——裁图卡的视觉字段以插图为准
+			// （crop-rules：看得见的细节以插图为准），纯文字卡全部来自原文。
+			// 粒度诚实到卡片级：逐字段更细的真相（哪个颜色插图没体现、保留
+			// 了原文）只有模型知道，而提示词/输出 schema 要求模型逐字段声明
+			// 会改动工具 parameters、失效全部 entity-card 磁带——留作下一轮
+			// 录制时的契约扩展（见任务 08 Notes）。
+			const fallback: 'illustration' | 'text' = cropRun
+				? 'illustration'
+				: 'text'
 			character.appearance = dropEmpty({
 				description: anchors.length ? '' : card.description,
 				anchorFeatures: anchors.length ? anchors.slice(0, 3) : undefined,
@@ -118,6 +136,12 @@ export function cardPatch(
 							clothing: card.visual.colors.outfit,
 						})
 					: undefined,
+				sources: dropEmpty({
+					description: fallback,
+					hair: card.visual.colors?.hair ? fallback : undefined,
+					eyes: card.visual.colors?.eyes ? fallback : undefined,
+					clothing: card.visual.colors?.outfit ? fallback : undefined,
+				}),
 			})
 			// Costumes are additive attire facts, not fixed identity: the bible
 			// merge protects confirmed entries wholesale (the owner picks the

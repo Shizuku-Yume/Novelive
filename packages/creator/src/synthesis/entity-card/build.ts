@@ -391,7 +391,7 @@ export async function buildEntityCards(
 			entries[position] = {
 				entityId: seed.id,
 				kind: seed.kind,
-				patch: cardPatch(seed, result.value, existing),
+				patch: cardPatch(seed, result.value, existing, cropRun),
 				runId: result.runId,
 				partial: result.status === 'partial',
 				unresolved:

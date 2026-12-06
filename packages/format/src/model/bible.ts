@@ -60,6 +60,21 @@ const characterFields = {
 				keyColors: opt(
 					obj({ hair: str(), eyes: str(), clothing: str() }, open),
 				),
+				// 逐字段来源（spec「外形卡字段标明来自插图还是原文」；任务 08
+				// 修复轮）：'illustration' 值以插图为准、'text' 插图没体现保留
+				// 原文。optional——旧工程没有它，写作端（synthesis.entity-card）
+				// 按卡片有没有裁图输入兜底填写；缺席时界面按卡片级事实判定。
+				sources: opt(
+					obj(
+						{
+							description: opt(oneOf(['illustration', 'text'])),
+							hair: opt(oneOf(['illustration', 'text'])),
+							eyes: opt(oneOf(['illustration', 'text'])),
+							clothing: opt(oneOf(['illustration', 'text'])),
+						},
+						open,
+					),
+				),
 			},
 			open,
 		),

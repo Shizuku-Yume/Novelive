@@ -3,7 +3,7 @@ import type { Scene } from '@novelive/format/script'
 import type { AgentEvent, ProviderLimiter } from '../../agent/index.js'
 import type { CommitApproval, JobOutcome } from '../../chat/tools'
 import type { ConfigStore } from '../../config'
-import type { CommandInput, EventEnvelope } from '../../contract'
+import type { CommandInput, CommandOutput, EventEnvelope } from '../../contract'
 import type { ProductionSnapshot } from '../../contract/production'
 import type { ProductionQueue } from '../../contract/queue'
 import type { ReplayOptions } from '../../replay'
@@ -29,7 +29,9 @@ export interface ProductionNotify {
 	bibleChanged(
 		workId: string,
 		volumeId: string | undefined,
-		reason: 'synthesis' | 'preparation',
+		// 'patch'：工作台的角色参考图命令（任务 08）——写设定集条目的
+		// 非合成路径与 bible.patch 同一失效语义（打开中的设定集页重读）。
+		reason: 'synthesis' | 'preparation' | 'patch',
 	): void
 }
 
@@ -106,9 +108,21 @@ export interface ProductionSession {
 	restoreVersion(
 		input: CommandInput<'production.restoreVersion'>,
 	): Promise<ProductionSnapshot>
+	listCharacterCrops(
+		input: CommandInput<'production.listCharacterCrops'>,
+	): Promise<CommandOutput<'production.listCharacterCrops'>>
+	setCharacterReference(
+		input: CommandInput<'production.setCharacterReference'>,
+	): Promise<CommandOutput<'production.setCharacterReference'>>
+	removeCharacterReference(
+		input: CommandInput<'production.removeCharacterReference'>,
+	): Promise<CommandOutput<'production.removeCharacterReference'>>
+	uploadCharacterReference(
+		input: CommandInput<'production.uploadCharacterReference'>,
+	): Promise<CommandOutput<'production.uploadCharacterReference'>>
 	start(): Promise<ProductionSnapshot>
 	continue(): Promise<ProductionSnapshot>
-	stop(): Promise<{
+	stop(input?: CommandInput<'production.stop'>): Promise<{
 		workId: string
 		mode: 'immediate'
 		cancelledQueued: number

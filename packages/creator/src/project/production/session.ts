@@ -72,6 +72,13 @@ import {
 	resolveVersionCandidate,
 	styleFinal,
 } from '../visual-workbench'
+import {
+	listCharacterCrops,
+	removeCharacterReference,
+	setCharacterReference,
+	slotOf,
+	uploadCharacterReference,
+} from '../visual-workbench/references'
 import { cache, directory, identity } from './bindings'
 import { crashPaused, fail } from './fail'
 import { startPreparation } from './preparation'
@@ -1461,12 +1468,15 @@ export async function open(
 		 * production.stop 与服务 close 共用——close 关掉工程数据库之前
 		 * 必须让这些写任务落定，否则任务在测试拆卸/应用退出后仍写候选
 		 * 目录（ENOTEMPTY 竞态）或往已关闭的数据库建行。
+		 * groupKey（cardId/costumeId）提供时只中止该组的重画批次（视觉
+		 * 工作台造型区「停止」的逐组语义），其余在飞任务不受影响。
 		 */
-		async function abortWorkbenchJobs() {
-			if (regenerating) {
+		async function abortWorkbenchJobs(groupKey?: string) {
+			if (regenerating && (!groupKey || regenerating.key === groupKey)) {
 				regenerating.controller.abort()
 				await regenerating.done.catch(() => {})
 			}
+			if (groupKey) return
 			if (firstBatch) {
 				firstBatch.controller.abort()
 				await firstBatch.done.catch(() => {})
@@ -2075,6 +2085,35 @@ export async function open(
 			return continuing
 		}
 
+		/**
+		 * 参考图输出的显示投影（契约与候选快照/e2e 修复轮 §6 同一语义）：
+		 * references 的 path 在工程内是持久真相，但 novelive://cache 只
+		 * 服务 userData 缓存目录——出网前逐张复制成内容寻址的缓存副本
+		 * 路径，界面 resourceUrl() 直用。文件缺失（作品包不含原图等）
+		 * 保留原路径透出，复制失败照常传播。
+		 */
+		async function projectReferencePaths(
+			references: readonly { path: string; description: string }[],
+		) {
+			return Promise.all(
+				references.map(async (reference) => {
+					// 结构化槽位是 wire 投影层的派生（description 前缀与服务端
+					// slotOf 同一规则）——UI 槽位判定不匹配中文前缀；不落库。
+					const slot = slotOf(reference.description)
+					const withSlot = slot ? { ...reference, slot } : reference
+					try {
+						return {
+							...withSlot,
+							path: await cache(host, project, reference.path),
+						}
+					} catch (error) {
+						if (isFsError(error, 'ENOENT')) return withSlot
+						throw error
+					}
+				}),
+			)
+		}
+
 		return {
 			workId,
 			project,
@@ -2235,11 +2274,90 @@ export async function open(
 					emit()
 					return snapshot()
 				}),
+			listCharacterCrops: (
+				input: CommandInput<'production.listCharacterCrops'>,
+			) =>
+				host.runJob(async () => {
+					const bible = (await productionBible(project, volumeId, workId)).art
+					const crops = await listCharacterCrops(
+						project,
+						bible.characters,
+						input.characterId,
+					)
+					// 与候选快照同一投影（e2e 修复轮修订 §6）：工程内路径服务不到
+					// novelive://cache，逐张复制成内容寻址的缓存副本路径。
+					return {
+						crops: await Promise.all(
+							crops.map(async (crop) => ({
+								...crop,
+								cachePath: await cache(host, project, crop.cachePath),
+							})),
+						),
+					}
+				}),
+			setCharacterReference: (
+				input: CommandInput<'production.setCharacterReference'>,
+			) =>
+				host.runJob(async () => {
+					const references = await setCharacterReference(
+						project,
+						workId,
+						input.characterId,
+						input.slot,
+						input.cropId,
+					)
+					host.notify?.bibleChanged(workId, volumeId, 'patch')
+					emit()
+					return { references: await projectReferencePaths(references) }
+				}),
+			removeCharacterReference: (
+				input: CommandInput<'production.removeCharacterReference'>,
+			) =>
+				host.runJob(async () => {
+					const references = await removeCharacterReference(
+						project,
+						workId,
+						input.characterId,
+						input.slot,
+					)
+					host.notify?.bibleChanged(workId, volumeId, 'patch')
+					emit()
+					return { references: await projectReferencePaths(references) }
+				}),
+			uploadCharacterReference: (
+				input: CommandInput<'production.uploadCharacterReference'>,
+			) =>
+				host.runJob(async () => {
+					const references = await uploadCharacterReference(
+						project,
+						workId,
+						input.characterId,
+						input.slot,
+						input.path,
+					)
+					host.notify?.bibleChanged(workId, volumeId, 'patch')
+					emit()
+					return { references: await projectReferencePaths(references) }
+				}),
 
 			start: () => continueProduction(),
 			continue: () => continueProduction(),
-			stop: () =>
+			stop: (input?: CommandInput<'production.stop'>) =>
 				host.runJob(async () => {
+					// 逐组停止（视觉工作台造型区「停止」）：cardId+costumeId 成对
+					// 提供时只中止这一组的重画批次——不动准备、队列与其他出图
+					// 任务（创作者停的是这次重画，不是整部作品的生产）。
+					if (input && 'cardId' in input && 'costumeId' in input) {
+						await abortWorkbenchJobs(`${input.cardId}/${input.costumeId}`)
+						emit()
+						return {
+							workId,
+							mode: 'immediate' as const,
+							cancelledQueued: 0,
+							abortedRunning: 0,
+							preparationStopped: false,
+						}
+					}
 					const persisted = readPreparationState(project, workId)
 					// True only when a live run is actually interrupted: a preparation
 					// already parked in blocked exited on its own (nothing is burning,

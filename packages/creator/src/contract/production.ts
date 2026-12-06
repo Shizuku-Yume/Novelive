@@ -269,6 +269,32 @@ const playerChaptersSchema = arr(
 	}),
 )
 
+// 角色参考图命令（任务 08 加接线）：插图裁切索引
+// （source/imports/illustrations/crops/index.json，03 落地）的每张裁图；
+// 「换一张」也能选其他角色的裁图（多人插图拆错时的修正入口）。裁图
+// cachePath 与候选快照同一语义：可服务的缓存副本路径，界面直接喂
+// resourceUrl()。references 输出与 bible.get 角色条目里的同一形状，
+// 界面更新免重读。
+const characterReference = obj({
+	path: str(),
+	description: str(),
+	// 派生的结构化槽位（wire 投影层按 description 前缀推导，不落库——
+	// 持久真相仍是 path+description）：UI 的槽位判定不靠中文前缀匹配。
+	slot: opt(oneOf(['full', 'face'])),
+})
+const characterReferences = obj({ references: arr(characterReference) })
+const referenceSlot = oneOf(['full', 'face'])
+const characterCrop = obj({
+	cropId: str({ minLength: 1 }),
+	characterId: entityId,
+	characterName: str(),
+	slot: referenceSlot,
+	illustrationId: str({ minLength: 1 }),
+	illustrationLabel: str(),
+	multiPerson: bool(),
+	cachePath: str({ minLength: 1 }),
+})
+
 export const productionCommands = {
 	'production.getQueue': { input: obj({}), output: productionQueueSchema },
 	'production.moveQueueWork': {
@@ -343,10 +369,62 @@ export const productionCommands = {
 		}),
 		output: productionSnapshotSchema,
 	},
+	// 列出插图裁切索引里的裁图（03 落地）。characterId 缺省时返回全部
+	// 角色的裁图；没有任何裁切结果时 crops 为空数组（不是错误——作品
+	// 可能根本没有插图或裁切失败降级）。
+	'production.listCharacterCrops': {
+		input: obj({ ...work, characterId: opt(entityId) }),
+		output: obj({ crops: arr(characterCrop) }),
+	},
+	// 「换一张」：把一张裁图（可以是其他角色的——多人插图拆错的修正
+	// 入口）装成该角色的全身/脸部参考。裁图文件复制进该角色的参考
+	// 区（references[0] 恒为全身参考的出图契约不动它：换的是哪条槽位
+	// 就替换哪条，另一条原样保留）。已定稿的角色卡报 invalid_config
+	// 「已定稿，先改回草稿」。返回该角色更新后的 references（与
+	// bible.get 同一形状），界面免重读。
+	'production.setCharacterReference': {
+		input: obj({
+			...work,
+			characterId: entityId,
+			slot: referenceSlot,
+			cropId: str({ minLength: 1 }),
+		}),
+		output: characterReferences,
+	},
+	// 删除该角色的全身/脸部参考。已定稿报 invalid_config；删除不动
+	// 其他角色共享同一裁图的引用（文件只在没有任何引用时留着不动——
+	// 裁图索引文件是持久真相，references 只是指针）。
+	'production.removeCharacterReference': {
+		input: obj({
+			...work,
+			characterId: entityId,
+			slot: referenceSlot,
+		}),
+		output: characterReferences,
+	},
+	// 上传一张图作为该角色的全身/脸部参考：sharp 校验确实是图片，
+	// 归一化复制进工程 source/references/ 区，description 标明上传。
+	// 已定稿报 invalid_config。
+	'production.uploadCharacterReference': {
+		input: obj({
+			...work,
+			characterId: entityId,
+			slot: referenceSlot,
+			path: str({ minLength: 1 }),
+		}),
+		output: characterReferences,
+	},
 	'production.start': { input: obj(work), output: productionSnapshotSchema },
 	'production.continue': { input: obj(work), output: productionSnapshotSchema },
 	'production.stop': {
-		input: obj(work),
+		// cardId+costumeId 成对提供时只中止这一组的重画批次（视觉工作台
+		// 造型区的「停止」），不动队列、准备与其他出图任务；都缺省时是
+		// 全作品立即停止（语义不变）。只给一个属于调用方错误，schema 层
+		// 就拒掉——成对是组 key（cardId/costumeId）的完整形状。
+		input: union([
+			obj(work),
+			obj({ ...work, cardId: entityId, costumeId: entityId }),
+		]),
 		output: obj({
 			...work,
 			mode: lit('immediate'),

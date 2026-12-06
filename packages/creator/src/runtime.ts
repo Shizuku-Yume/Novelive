@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
@@ -33,6 +34,7 @@ import { isFsError } from './fs-error'
 import { catalogBilling } from './models/catalog/billing'
 import { parseBinding } from './project/binding'
 import type { ProductionStage } from './project/production'
+import { slotOf as referenceSlotOf } from './project/visual-workbench/references'
 import { createRegistry, type Registry } from './registry'
 import type { ReplayOptions } from './replay'
 import { registerModelCommands } from './runtime-models'
@@ -844,8 +846,54 @@ export function createCreatorRuntime(
 		const preparation = productionService
 			? await productionService.peekPreparation(input.workId)
 			: undefined
+		// 参考图显示投影（与编辑器条目的缓存复制同一语义，任务 08）：
+		// references[].path 的工程内路径是持久真相，但 novelive://cache 只
+		// 服务 userData 缓存目录——出网前逐张复制成内容寻址的缓存副本，
+		// 界面 resourceUrl() 直用。文件缺失（作品包不含原图等）保留原路径
+		// 透出。回写安全：references 不进 bible.patch 可编辑字段，Agent
+		// 提议的条目负载由创作端从自己的设定集读取构造，永不回吃 wire
+		// 上的投影路径。
+		const projectReferences = async <
+			T extends { references?: { path: string; description: string }[] },
+		>(
+			entries: T[],
+		): Promise<T[]> =>
+			Promise.all(
+				entries.map(async (entry) => {
+					if (!entry.references?.length) return entry
+					return {
+						...entry,
+						references: await Promise.all(
+							entry.references.map(async (reference) => {
+								// 结构化槽位是 wire 投影层的派生（description 前缀规则
+								// 与 visual-workbench/references 的 slotOf 同源）——UI 的
+								// 槽位判定不匹配中文前缀；不落库。
+								const slot = referenceSlotOf(reference.description)
+								const withSlot = slot ? { ...reference, slot } : reference
+								let bytes: Buffer
+								try {
+									bytes = await project.readFile(reference.path)
+								} catch (error) {
+									if (isFsError(error, 'ENOENT')) return withSlot
+									throw error
+								}
+								const cachePath = `production/${createHash('sha256').update(bytes).digest('hex')}${extname(reference.path)}`
+								const destination = join(cacheDir, cachePath)
+								if (!existsSync(destination)) {
+									await mkdir(dirname(destination), { recursive: true })
+									await writeFile(destination, bytes)
+								}
+								return { ...withSlot, path: cachePath }
+							}),
+						),
+					}
+				}),
+			)
 		return {
 			...result,
+			characters: await projectReferences(result.characters),
+			locations: await projectReferences(result.locations),
+			styles: await projectReferences(result.styles),
 			// 运行中带上 detail（准备进度）；失败/停止也如实上报——
 			// 否则准备失败后设定集页只剩光秃秃的「暂无条目」，创作者
 			// 无从得知是去制作页重试还是继续等。
@@ -964,6 +1012,18 @@ export function createCreatorRuntime(
 	registry.register('production.restoreVersion', async (input) =>
 		(await productionSession(input.workId)).restoreVersion(input),
 	)
+	registry.register('production.listCharacterCrops', async (input) =>
+		(await productionSession(input.workId)).listCharacterCrops(input),
+	)
+	registry.register('production.setCharacterReference', async (input) =>
+		(await productionSession(input.workId)).setCharacterReference(input),
+	)
+	registry.register('production.removeCharacterReference', async (input) =>
+		(await productionSession(input.workId)).removeCharacterReference(input),
+	)
+	registry.register('production.uploadCharacterReference', async (input) =>
+		(await productionSession(input.workId)).uploadCharacterReference(input),
+	)
 	registry.register('production.start', async ({ workId }) =>
 		(await productionSession(workId)).start(),
 	)
@@ -976,8 +1036,8 @@ export function createCreatorRuntime(
 	registry.register('production.moveQueueWork', async ({ workId, direction }) =>
 		(await getProduction()).moveQueueWork(workId, direction),
 	)
-	registry.register('production.stop', async ({ workId }) =>
-		(await productionSession(workId)).stop(),
+	registry.register('production.stop', async (input) =>
+		(await productionSession(input.workId)).stop(input),
 	)
 	registry.register(
 		'production.prioritizeChapter',

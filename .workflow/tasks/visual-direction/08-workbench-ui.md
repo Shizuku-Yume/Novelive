@@ -43,3 +43,16 @@
 - ⓘ 原文对照：当前管线不记录被覆盖的原文内容本身（逐字段原文需要模型额外输出 `original`，同样牵动磁带重录），故 ⓘ 提示源数据不存在、UI 不展示——修复范围内只落实诚实的逐字段来源图标。
 
 逐组停止（造型区「停止」）：`production.stop` 输入扩为 union——缺省 `{workId}` 全作品立即停止（语义不变），或 `{workId, cardId, costumeId}` 成对只中止该组重画批次（`abortWorkbenchJobs` 加 `groupKey` 作用域，不动队列/准备/其他出图任务）。只给一个键被 schema 层拒掉（registry 输入校验 `invalid_config`）。`CostumeSection` 的停止按钮改成成对调用。
+
+### Revision (task 08 评审修复轮) — 2026-12-07（f3-review-fixes-a）
+
+独立评审（reviewer）发现的四条缺口与修复，全部是已落地的既成事实：
+
+1. **「改回草稿说明会让多少图过期」闭环**（B1）。`reopenCard`（`project/visual-workbench/index.ts`） now truly 把范围内已画好的素材按 staleness 同一语义翻 'stale'，操作面是 asset 表行（过期/保留/重画的消费面——StaleAssets、usage.list、keepStaleAsset——全部以 asset 表为准）：
+   - 角色卡：键落在 `<角色 id>/` 前缀下的 drawn 行（三段键 `<角色>/<造型>/<表情>`；两段键的地点不动）+ depicts 记录里画了该角色的 CG（条目为角色本身或其造型钉 `<角色>/<造型>`）。
+   - 画风卡：按连锁的全部角色卡并集适用同一规则（含本来就是草稿的角色卡——它们的素材同样是这个画风画的）。
+   - 计数在重开确认前经快照透出：`visual.cards[].staleCount`（opt int，契约 production.ts），快照装配时现查 asset 表，与 reopenCard 实际翻的行同一查询。0/缺省时确认对话框走无计数文案（「改回草稿后可以重新调整这张卡；尚未开工的图会重新等待」）。UI 侧 CardHeader 直接从 `card.staleCount` 读数传入 ReopenWarning，原来从未接线的 `staleCount` prop 已删。
+   - 边界如实：章节行尚未提交（开工前重开）时 asset 表没有行，计数为 0；定稿时安装进登记表的 neutral 基准不是章节素材（它是候选版本历史的生效指针，由恢复/重画机制覆盖），不算「已用它画好的图」。
+2. **画风样张的两处修复**（M2）：(a) `prepareRedraw` 的 `visual_style_not_final` 门禁豁免 `cardId === 'style'`——兜底样张组的全部意义就是画风未定稿时的画风探索，对它适用门禁会让无参考作品唯一的画风迭代入口必然报错（这偏离契约 §3 的字面规则，按评审要求在此修订记录）。(b) 新命令 `production.drawStyleSamples`（输入 `{workId, count?}`，输出快照）——纯文字兜底作品的样张批次按需入口：准备批次失败或作品在视觉工作台落地前已完成准备时，创作者在工作台手动补一批；已有真实参考图或画风已定稿报 invalid_config，批次在飞时幂等。UI「画几张画风样张」按钮在样张组不存在/失败时真正触发该命令（busy/disabled 跟随命令与组 drawing 状态），组已存在时退化为滚动锚。
+3. **本作补充结构化**（M3）：`styleSchema` 增加可选 `supplement`（`packages/format/model/bible.ts`，open object 旧工程照常读；docs/work-format.md、docs/visuals.md 2.4 已记）；`bible.patch` 的 styles 白名单加 `supplement`（空串清除）；出图拼装经 `styleDescriptionText`（`pipeline/art/drawing.ts`）把补充接在 description 之后作为画风描述段（2.4 固定顺序不变），draw.ts / visual-workbench.ts / style-samples.ts 的全部 Drawing 构造点统一走它；UI StyleCard 直读直写结构化字段、库画风描述只读展示（绑定时的快照副本，与出图同一段），前缀拆分拼合全部删除。旧工程已拼进 description 的补充不迁移、不猜测，按原样读出。
+4. **自动定稿开关的作品级设置路径**（m2）：新命令 `work.getSettings`（输入 `{workId}`，输出 `{revision, settings}`）直读 work.json——视觉待定稿期间第一章行/文件尚未提交，借道 `editor.snapshot` 的读取必抛 ENOENT，开关恰在那时最需要可用；revision 与 editor.snapshot 的 settingsRevision 同一内容哈希，直接喂 `work.saveSettings`。`useAutoFinalize` 改走该命令（不再要 chapterId），`VisualPage` 调用点同步。

@@ -1,6 +1,33 @@
 import { AgentRunError, pool } from '../agent/index.js'
 import { SpendBudgetError } from '../usage/spend'
 
+/**
+ * Per-unit outcome callback shared by every synthesis stage. The error
+ * report carries the error mandatorily: the volume-level service-down
+ * accounting throws the first recorded error when no unit succeeds, so an
+ * error outcome without the error object would make that throw undefined —
+ * the type keeps that state unrepresentable. Degraded outcomes (policy
+ * blocks, escalations, missing capabilities) never carry one: they are not
+ * transport failures and must not feed the abort accounting.
+ */
+export type UnitOutcomeReporter = {
+	(outcome: 'ok' | 'degraded'): void
+	(outcome: 'error', error: unknown): void
+}
+
+/**
+ * Implementation shape every reporter body is written in: one function
+ * taking the broad outcome union with an optional error. Assignable to
+ * {@link UnitOutcomeReporter} (a caller either omits the error on
+ * non-error outcomes or always passes it on error), and writable without
+ * an `as` cast — bare arrow literals cannot implement the overloaded
+ * reporter type because contextual typing binds them to a single overload.
+ */
+export type UnitOutcomeReporterImpl = (
+	outcome: 'ok' | 'degraded' | 'error',
+	error?: unknown,
+) => void
+
 export function isFatalRunError(error: unknown, signal?: AbortSignal): boolean {
 	if (signal?.aborted) return true
 	if (error instanceof AgentRunError && error.kind === 'cancelled') return true

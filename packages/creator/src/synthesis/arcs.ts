@@ -6,7 +6,7 @@ import {
 	loadPrompt,
 	runStructured,
 } from '../agent/index.js'
-import { isFatalRunError } from './batch.js'
+import { isFatalRunError, type UnitOutcomeReporter } from './batch.js'
 
 /**
  * Synthesis step 5 (spec §4.2): plot-arc summaries plus the volume-level
@@ -355,10 +355,7 @@ export async function summarizeVolumeArcs(
 	ctx: AgentContext,
 	options: {
 		workId?: string
-		onUnitOutcome?: (
-			outcome: 'ok' | 'degraded' | 'error',
-			error?: unknown,
-		) => void
+		onUnitOutcome?: UnitOutcomeReporter
 	} = {},
 ): Promise<ArcsResult> {
 	let result: Awaited<ReturnType<typeof runStructured<ArcsInput, ArcsOutput>>>

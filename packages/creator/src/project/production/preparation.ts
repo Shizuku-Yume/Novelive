@@ -1,7 +1,13 @@
 import { projectFiles } from '@novelive/format/model'
+import { InvalidConfigError } from '../../config/preflight'
+import { withResourceLock } from '../../editor/history/storage'
+import { cropRoster, cropSelectedIllustrations } from '../../import/wizard'
+import { readIllustrationCropIndex } from '../../import/wizard/illustration-crops'
 import { createReplayFetch } from '../../replay'
 import { prepareSeries } from '../../synthesis/incremental'
-import { existing } from '../../synthesis/patch'
+import { existing, readCommittedBible } from '../../synthesis/patch'
+import { withUsage } from '../../usage'
+import { SpendBudgetError } from '../../usage/spend'
 import { Project } from '../index'
 import { remember } from './bindings'
 import { crashPaused, fail } from './fail'
@@ -11,11 +17,62 @@ import type { Preparation, ProductionHost } from './types'
 export type PreparationModels = {
 	organizer: Parameters<typeof prepareSeries>[1]['previewConnection']
 	director: Parameters<typeof prepareSeries>[1]['synthesisConnection']
+	// NOTE: the vision-validated `illustration-screening` connection that
+	// crop-bearing entity cards run on is deliberately absent here.
+	// `productionModels` must not resolve it eagerly — the visual slot is
+	// legitimately text-only for creators who never import illustrations,
+	// so eager resolution would block even writing-only runs. Preparation
+	// resolves it once, tolerating the vision-required rejection exactly
+	// like the crop pass itself does (degrade, never fail the production).
 }
 type BlockedPrerequisite = {
 	workId: string
 	volumeId: string
 	label?: string
+}
+
+/**
+ * Resolve the vision-validated `illustration-screening` role connection for
+ * crop-bearing entity cards, tolerating exactly one failure shape: the
+ * structured vision-required rejection (`vision_unsupported`) that fires
+ * when the configured visual slot is text-only or unassigned — a legitimate
+ * configuration for creators who never import illustrations. Every other
+ * resolution error propagates.
+ */
+export async function resolveScreeningTolerant(
+	host: ProductionHost,
+): Promise<Parameters<typeof prepareSeries>[1]['visionConnection']> {
+	try {
+		return await host.config.resolveRoleModel('illustration-screening')
+	} catch (error) {
+		if (
+			error instanceof InvalidConfigError &&
+			error.code === 'vision_unsupported'
+		)
+			return undefined
+		throw error
+	}
+}
+
+/**
+ * Change-detection digest of the persisted crop index: the per-character
+ * crop paths and per-illustration colour flags are exactly what downstream
+ * consumers (entity-card crop inputs, style/mono lanes) observe, so two
+ * indexes with the same digest are interchangeable and the re-synthesis
+ * must not fire for them.
+ */
+function cropIndexDigest(
+	index: Awaited<ReturnType<typeof cropSelectedIllustrations>>,
+): string | undefined {
+	if (!index) return undefined
+	return JSON.stringify({
+		characters: index.characters.map((entry) => [
+			entry.characterId,
+			entry.bodyCropPath,
+			entry.faceCropPath,
+		]),
+		colorModes: index.illustrations.map((entry) => [entry.id, entry.colorMode]),
+	})
 }
 
 /**
@@ -117,10 +174,89 @@ export function startPreparation(
 		await prepareSeries(project, {
 			previewConnection: models.organizer,
 			synthesisConnection: models.director,
+			// The vision-validated `illustration-screening` connection crop-bearing
+			// entity cards run on — the same role the crop pass itself resolves.
+			// Resolution is tolerated exactly like the crop pass's own failure
+			// handling: a vision-incapable (or missing) visual slot must not fail a
+			// production that never imports illustrations, so only the structured
+			// vision-required rejection degrades to `undefined` — crop-bearing
+			// units then surface per-entity typed failures instead of silently
+			// dropping their images, and only when crops actually exist. Any other
+			// resolution error (corrupt assignments, missing provider) still
+			// propagates as the configuration failure it is.
+			visionConnection: await resolveScreeningTolerant(host),
 			language,
 			fetch: createReplayFetch(host.productionReplay(project)),
 			signal: controller.signal,
 			concurrency: await host.config.resolveTextConcurrency(),
+			cropPass: {
+				run: async (cropVolumeId) => {
+					// The crop pass runs inside preparation, right after the volume's
+					// first synthesis commits its roster — the one moment both sides
+					// of the dependency exist: the bible names the characters, and the
+					// re-synthesis machinery is still inside the same preparation run,
+					// so the crop-bearing cards land before the volume's gate resolves
+					// and before any costume candidate draws. Failure degrades exactly
+					// like in the visual lane: no illustration references, preparation
+					// continues — while cancellation and spend-budget refusals
+					// propagate as hard stops.
+					const bible = await readCommittedBible(project)
+					const volume = await project.read(projectFiles.volume(cropVolumeId))
+					const workId = volume.workIds[0]
+					const cropWork = workId
+						? await project.read(projectFiles.work(cropVolumeId, workId))
+						: undefined
+					const screenable = bible.character.filter(
+						({ major, firstSeenChapter }) =>
+							major &&
+							firstSeenChapter &&
+							(cropWork?.chapterIds.includes(firstSeenChapter) ?? false),
+					)
+					// The digest comparison must bracket exactly one crop pass, so
+					// the pass itself runs under the project-wide resource lock the
+					// visual lane's invocation shares: a stop/restart overlapping
+					// this pass can never box the same illustration twice, and the
+					// before/after digests never observe a sibling's half-written
+					// index.
+					const digests = await withResourceLock(
+						project,
+						'illustration-crops',
+						async () => {
+							const prior = cropIndexDigest(
+								await readIllustrationCropIndex(project),
+							)
+							try {
+								await withUsage(project, workId ?? cropVolumeId, 'draw', () =>
+									cropSelectedIllustrations(
+										project,
+										JSON.stringify(bible),
+										cropRoster(screenable),
+										() =>
+											host.config.resolveRoleModel('illustration-screening'),
+										{
+											replay: host.productionReplay(project),
+											signal: controller.signal,
+										},
+										screenable.map(({ id }) => id),
+									),
+								)
+							} catch (error) {
+								if (error instanceof SpendBudgetError) throw error
+								controller.signal.throwIfAborted()
+								console.error('插图人物裁切失败', error)
+								return { prior, after: prior }
+							}
+							return {
+								prior,
+								after: cropIndexDigest(
+									await readIllustrationCropIndex(project),
+								),
+							}
+						},
+					)
+					return digests.prior !== digests.after
+				},
+			},
 			notifyPublication: (publishedVolume) => {
 				for (const workId of volumeWorks.get(publishedVolume) ?? [])
 					host.notify?.bibleChanged(workId, publishedVolume, 'synthesis')

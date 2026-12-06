@@ -18,6 +18,12 @@ export async function productionModels(
 ) {
 	// reviewer-visual is the one production role whose resolution validates a
 	// capability (vision); a run without the art stage never reviews images.
+	// illustration-screening is deliberately NOT resolved here: it is the
+	// vision role crop-bearing entity cards run on, but resolving it eagerly
+	// would block every production whose visual slot is text-only — including
+	// writing-only runs that never import an illustration. Preparation and
+	// resynthesis resolve it themselves, tolerating the vision-required
+	// rejection exactly like the crop pass does.
 	const art = !stages || stages.includes('art')
 	const [
 		organizer,

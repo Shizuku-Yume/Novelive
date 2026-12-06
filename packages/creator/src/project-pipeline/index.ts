@@ -25,6 +25,12 @@ export interface PrepareVolumeOptions
 	extends Omit<SynthesisOptions, 'connection'> {
 	previewConnection: TextConnection
 	synthesisConnection: TextConnection
+	/**
+	 * Vision-capable connection crop-bearing entity cards run on (spec
+	 * 「插图人物参考」), forwarded into synthesis. Production resolves it from
+	 * the same vision-validated role the crop pass itself uses.
+	 */
+	visionConnection?: TextConnection
 	/** Digests of preceding volumes, passed to synthesis as context. */
 	previousDigests?: readonly VolumeDigest[]
 	/** Stricter source-wording extraction, forwarded to the preview stage. */

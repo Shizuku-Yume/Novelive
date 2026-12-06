@@ -13,11 +13,17 @@ import {
 import { withResourceLock } from '../../editor/history/storage'
 import { isFsError } from '../../fs-error'
 import {
+	cropRoster,
+	cropSelectedIllustrations,
 	type IllustrationScreening,
 	readImportWizard,
 	screenImportedIllustrations,
 	type WizardReport,
 } from '../../import/wizard'
+import {
+	type IllustrationCropIndex,
+	readIllustrationCropIndex,
+} from '../../import/wizard/illustration-crops'
 import type { ArtBible, VisualCandidates } from '../../pipeline/art'
 import type { Candidate } from '../../pipeline/art/production'
 import {
@@ -27,7 +33,7 @@ import {
 import { readQueueWork } from '../../scheduler/work-queue'
 import { existing } from '../../synthesis/patch'
 import { withUsage } from '../../usage'
-import { chapterImageBudget } from '../../usage/spend'
+import { chapterImageBudget, SpendBudgetError } from '../../usage/spend'
 import { Project } from '../index'
 import {
 	chapterWorker,
@@ -694,16 +700,23 @@ export async function open(
 				),
 			}
 		}
-		/** Imported illustrations the wizard selected join both candidate
-		 * lists after assembly (the generated pool never contains them, but
-		 * the confirm selection can pick them). */
+		/** Imported illustrations join the candidate pool after assembly so the
+		 * confirm selection can pick them. Colour illustrations enter both
+		 * lanes; monochrome ones only the main-visual lane — a black-and-white
+		 * image is a person reference and a content choice, never a style
+		 * reference candidate (research Settled 3: 黑白只作人物参考). */
 		function mergeImportedIntoPool(
 			currentPool: VisualCandidates,
 			imported: ImportedScreening | undefined,
+			colorModes?: ReadonlyMap<string, 'color' | 'mono'>,
 		) {
 			if (!imported) return
 			currentPool.mainVisuals.push(...imported.candidates)
-			currentPool.supplemental.push(...imported.candidates)
+			currentPool.supplemental.push(
+				...imported.candidates.filter(
+					({ id }) => colorModes?.get(id) !== 'mono',
+				),
+			)
 		}
 		const wizardReferences = async () => {
 			const wizard = await readImportWizard(project)
@@ -713,6 +726,136 @@ export async function open(
 					id: `reference-${i + 1}`,
 					cachePath,
 				})),
+			}
+		}
+
+		/**
+		 * Write the crop pass's per-character reference pair into the bible
+		 * (spec「插图人物参考」): every recognized character keeps exactly one
+		 * full-body and one face reference, each naming the source illustration
+		 * in its description. Characters the model never recognized keep no
+		 * illustration reference at all — the whole page is never a substitute.
+		 *
+		 * The merge preserves every non-crop reference the entry already
+		 * carries (creator uploads, references written by an earlier volume's
+		 * synthesis): crop entries are exactly the references whose path
+		 * points into `source/imports/illustrations/crops/`, so re-running
+		 * replaces only the previous crop entries and never duplicates or
+		 * drops creator-owned ones. Ordering is a hard contract, not a
+		 * coincidence: `characterDesignReference` (pipeline/art/drawing.ts)
+		 * reads `references[0]` as the identity reference for every costume
+		 * and sprite the pipeline draws, so the full-body crop MUST stay
+		 * first, the face crop second, and preserved references follow after
+		 * — a reorder silently switches every drawn identity reference to a
+		 * face close-up or a creator upload.
+		 *
+		 * Entries identical to what is already persisted are skipped by the
+		 * ownership diff, so rewriting after a restart costs nothing.
+		 *
+		 * Returns the bible character list with the new references applied, so
+		 * the caller's candidate batch draws with the same identity reference
+		 * the persisted bible carries.
+		 */
+		async function writeCropReferences(
+			index: IllustrationCropIndex,
+			characters: ArtBible['characters'],
+		): Promise<ArtBible['characters']> {
+			const updated = new Map<string, ArtBible['characters'][number]>()
+			for (const crop of index.characters) {
+				const character = characters.find(({ id }) => id === crop.characterId)
+				if (!character) continue
+				const entry = {
+					...character,
+					references: [
+						{
+							path: crop.bodyCropPath,
+							description: `全身参考（裁自插图 ${crop.sourceIllustrationId}）`,
+						},
+						{
+							path: crop.faceCropPath,
+							description: `脸部参考（裁自插图 ${crop.sourceIllustrationId}）`,
+						},
+						...(character.references ?? []).filter(
+							(reference) =>
+								!reference.path.startsWith(
+									'source/imports/illustrations/crops/',
+								),
+						),
+					],
+				}
+				updated.set(character.id, entry)
+			}
+			// 设定集角色按 id 分文件持久化在系列层级（与合成同一所有权）；文件
+			// 里是整个条目的数组版本，重写单个角色即写回该角色的完整条目。
+			for (const [id, entry] of updated) {
+				const file = projectFiles.character({ level: 'series' }, id)
+				const current = await existing(() => project.read(file))
+				if (
+					current?.entries.length === 1 &&
+					JSON.stringify(current.entries[0]) === JSON.stringify(entry)
+				)
+					continue
+				await project.write(file, { formatVersion, entries: [entry] })
+			}
+			if (!updated.size) return characters
+			return characters.map(
+				(character) => updated.get(character.id) ?? character,
+			)
+		}
+
+		/**
+		 * Run the crop pass over the wizard's selected illustrations (spec
+		 * 「插图裁切」): after screening, the vision model boxes every
+		 * recognizable character on each selected illustration and the pass
+		 * crops one full-body and one face reference per character. Cropping
+		 * is origin-agnostic — EPUB and uploaded illustrations share the one
+		 * path — and the whole page is never a person reference again.
+		 *
+		 * The pass is journaled per image and deterministic in its inputs, so
+		 * the crop-bearing entity cards are normally already re-authored by
+		 * the time the visual lane runs: the preparation driver runs this
+		 * same pass right after the volume's first synthesis and re-runs the
+		 * volume synthesis once over the crop-bearing characters (see
+		 * `prepareSeries`' `cropPass` hook). The visual lane still invokes it
+		 * here because it consumes the index for references and candidate
+		 * identity — the rerun converges at zero cost through the journal.
+		 * Both invocations serialize on the project-wide `illustration-crops`
+		 * resource lock, so a stop/restart overlapping the preparation's own
+		 * pass can never box the same illustration twice.
+		 *
+		 * Failure degrades exactly like screening: the characters simply have
+		 * no illustration references and preparation continues, while
+		 * cancellation and spend-budget refusals propagate as hard stops.
+		 */
+		async function runCropPass(
+			bible: ArtBible,
+			signal: AbortSignal,
+			concurrency: number,
+		): Promise<IllustrationCropIndex | undefined> {
+			const screenable = bible.characters.filter(
+				({ major, firstSeenChapter }) =>
+					major &&
+					firstSeenChapter &&
+					work.chapterIds.includes(firstSeenChapter),
+			)
+			try {
+				return await withResourceLock(project, 'illustration-crops', () =>
+					withUsage(project, workId, 'draw', () =>
+						cropSelectedIllustrations(
+							project,
+							JSON.stringify(bible),
+							cropRoster(screenable),
+							() => host.config.resolveRoleModel('illustration-screening'),
+							{ replay: projectReplay, signal, concurrency },
+							screenable.map(({ id }) => id),
+						),
+					),
+				)
+			} catch (error) {
+				if (error instanceof SpendBudgetError) throw error
+				signal.throwIfAborted()
+				console.error('插图人物裁切失败', error)
+				return undefined
 			}
 		}
 		/**
@@ -767,15 +910,32 @@ export async function open(
 			)
 			if (verifyOnly && !imported && stored.length)
 				throw new Error('插图筛选的日志结果已失效，无法零成本恢复主视觉确认')
+			// The crop index on disk is the exact outcome of the preparation's
+			// crop pass, so the rebuild restores character references and
+			// identity crops from it at zero cost — no model call ever runs here,
+			// verify-only or not. A missing index means the original run never
+			// completed a crop pass (or had nothing selected), which restores
+			// honestly as "no illustration references".
+			const cropIndex = await readIllustrationCropIndex(project)
+			const characters = cropIndex?.characters.length
+				? await writeCropReferences(cropIndex, bible.characters)
+				: bible.characters
+			const cropBible = { ...bible, characters }
 			const characterReferences = new Map<
 				string,
 				{ id: string; cachePath: string }
 			>()
-			for (const candidate of imported?.candidates ?? []) {
-				const { characterId } = candidate
-				if (characterId && !characterReferences.has(characterId))
-					characterReferences.set(characterId, candidate)
-			}
+			for (const crop of cropIndex?.characters ?? [])
+				if (!characterReferences.has(crop.characterId))
+					characterReferences.set(crop.characterId, {
+						id: crop.sourceIllustrationId,
+						cachePath: crop.bodyCropPath,
+					})
+			const colorModes = new Map(
+				(cropIndex?.illustrations ?? []).map(
+					({ id, colorMode }) => [id, colorMode] as const,
+				),
+			)
 			// Verify-only hands the batch a job filter that is guaranteed
 			// false for every generated job: candidates never reach paint —
 			// the file check short-circuits whatever exists — and any missing
@@ -786,7 +946,7 @@ export async function open(
 			const verifyNeverPaints = () => false
 			let rebuilt = await withAgentWorkflow(() =>
 				art(signal).candidates(
-					bible,
+					cropBible,
 					work.chapterIds,
 					undefined,
 					imported
@@ -880,7 +1040,7 @@ export async function open(
 				importedView,
 				wizard.selectedIllustrations,
 			)
-			mergeImportedIntoPool(rebuilt, importedView)
+			mergeImportedIntoPool(rebuilt, importedView, colorModes)
 		}
 
 		async function prepareVisual(
@@ -982,112 +1142,150 @@ export async function open(
 				signal.throwIfAborted()
 				if (!started) queue.start(workId, work.chapterIds)
 				queue.confirmVisual(workId)
-			} else if (
-				references.length &&
+				return
+			}
+			const screeningConcurrency = await host.config.resolveTextConcurrency()
+			const autoConfirm =
+				references.length > 0 &&
 				// 开关以即将确认时的作品设置为准（PRD-7）：上面 refresh 之后重读，
 				// 创作者在准备期间改的开关在这里生效。
 				!(await project.read(projectFiles.work(volumeId, workId))).settings
 					.confirmWithReferences
-			) {
-				livePreparation()?.progress.skip('screening')
-				livePreparation()?.progress.skip('candidates')
-				await confirmSeriesVisual(
-					bible.style,
-					{
-						mainVisuals: references.slice(0, 1),
-						supplemental: references.slice(1),
-						characters: [],
-					},
-					{
-						mainVisualId: references[0].id,
-						supplementalIds: references.slice(1).map(({ id }) => id),
-						characters: [],
-					},
-				)
-				// Abort re-check before the commit: confirming the series visual
-				// above is abort-oblivious file work, and a stopped leg must not
-				// stage production rows after the creator stopped it.
-				signal.throwIfAborted()
-				if (!started) queue.start(workId, work.chapterIds)
-				queue.confirmVisual(workId)
-			} else {
-				const screeningConcurrency = await host.config.resolveTextConcurrency()
-				const live = livePreparation()
-				live?.progress.begin('screening', 0)
+			// 人物参考的框选 + 裁切（规格「插图人物参考」）是准备阶段的一环，与是否
+			// 停在确认点无关：每个可识别角色写进一张全身、一张脸部参考，多人图由
+			// 裁切按角色拆开，整页插图从此不再是人物参考。裁切同时给出每张入选
+			// 插图的彩色 / 黑白标记。自动确认路径不筛图（确认点被跳过，筛选没有
+			// 服务对象），但裁切照跑。
+			if (autoConfirm) {
 				visualStage = 'screening'
-				const imported = await withUsage(project, workId, 'draw', () =>
-					screenImportedIllustrations(
-						project,
-						JSON.stringify(bible),
-						() => host.config.resolveRoleModel('illustration-screening'),
-						{
-							replay: projectReplay,
-							signal,
-							concurrency: screeningConcurrency,
-							onImageStart: (total) =>
-								live?.progress.setTotal('screening', total),
-							onImageDone: (failed) =>
-								live?.progress.advance('screening', { failed }),
-						},
-						bible.characters
-							.filter(
-								({ major, firstSeenChapter }) =>
-									major &&
-									firstSeenChapter &&
-									work.chapterIds.includes(firstSeenChapter),
-							)
-							.map(({ id }) => id),
-					),
+				const cropIndex = await runCropPass(bible, signal, screeningConcurrency)
+				if (cropIndex?.characters.length)
+					await writeCropReferences(cropIndex, bible.characters)
+				// 黑白插图只作人物参考，绝不自动当选画风参考（调研 Settled 3：避免
+				// 成品被带成黑白）；创作者自己上传的参考图不在裁切范围内，按创作者
+				// 的显式选择照常使用。
+				const monoCopies = new Set(
+					(cropIndex?.illustrations ?? [])
+						.filter(({ colorMode }) => colorMode === 'mono')
+						.map(({ id }) => `source/references/${id}.png`),
 				)
-				live?.progress.finish('screening')
-				live?.progress.begin('candidates', 0)
-				visualStage = 'candidates'
-				const characterReferences = new Map<
-					string,
-					{ id: string; cachePath: string }
-				>()
-				for (const candidate of imported?.candidates ?? []) {
-					const { characterId } = candidate
-					if (characterId && !characterReferences.has(characterId))
-						characterReferences.set(characterId, candidate)
+				const styleReferences = references.filter(
+					({ cachePath }) => !monoCopies.has(cachePath),
+				)
+				if (styleReferences.length) {
+					livePreparation()?.progress.skip('screening')
+					livePreparation()?.progress.skip('candidates')
+					await confirmSeriesVisual(
+						bible.style,
+						{
+							mainVisuals: styleReferences.slice(0, 1),
+							supplemental: styleReferences.slice(1),
+							characters: [],
+						},
+						{
+							mainVisualId: styleReferences[0].id,
+							supplementalIds: styleReferences.slice(1).map(({ id }) => id),
+							characters: [],
+						},
+					)
+					// Abort re-check before the commit: confirming the series visual
+					// above is abort-oblivious file work, and a stopped leg must not
+					// stage production rows after the creator stopped it.
+					signal.throwIfAborted()
+					if (!started) queue.start(workId, work.chapterIds)
+					queue.confirmVisual(workId)
+					return
 				}
-				pool = await withAgentWorkflow(() =>
-					art(signal).candidates(
-						bible,
-						work.chapterIds,
-						undefined,
-						imported
-							? references.filter(
-									({ cachePath }) =>
-										!wizard.selectedIllustrations.some(
-											(id) => cachePath === `source/references/${id}.png`,
-										),
-								)
-							: references,
-						characterReferences,
-						{
-							begin: (total) => live?.progress.begin('candidates', total),
-							jobDone: (_id, failed) =>
-								live?.progress.advance('candidates', { failed }),
-						},
-					),
-				)
-				live?.progress.finish('candidates')
-				visual = await assembleVisual(
-					pool,
-					bible,
-					imported,
-					wizard.selectedIllustrations,
-				)
-				mergeImportedIntoPool(pool, imported)
-				await refresh()
-				// Abort re-check before the commit: candidate assembly and the
-				// settings refresh above are abort-oblivious file/cache work, and
-				// a stopped leg must not stage production rows after the creator
-				// stopped it.
-				signal.throwIfAborted()
-				if (!started) queue.start(workId, work.chapterIds)
+				// 参考图全是黑白插图：自动确认会把成品带成黑白，这条路不再适用——
+				// 落回下面的完整筛选与确认点，由创作者决定画风。裁切已经做完且
+				// 结果记入日志，筛选路径重跑裁切零成本复用，不重复模型调用。
 			}
+			const live = livePreparation()
+			live?.progress.begin('screening', 0)
+			visualStage = 'screening'
+			const imported = await withUsage(project, workId, 'draw', () =>
+				screenImportedIllustrations(
+					project,
+					JSON.stringify(bible),
+					() => host.config.resolveRoleModel('illustration-screening'),
+					{
+						replay: projectReplay,
+						signal,
+						concurrency: screeningConcurrency,
+						onImageStart: (total) =>
+							live?.progress.setTotal('screening', total),
+						onImageDone: (failed) =>
+							live?.progress.advance('screening', { failed }),
+					},
+					bible.characters
+						.filter(
+							({ major, firstSeenChapter }) =>
+								major &&
+								firstSeenChapter &&
+								work.chapterIds.includes(firstSeenChapter),
+						)
+						.map(({ id }) => id),
+				),
+			)
+			live?.progress.finish('screening')
+			const cropIndex = await runCropPass(bible, signal, screeningConcurrency)
+			const characters = cropIndex?.characters.length
+				? await writeCropReferences(cropIndex, bible.characters)
+				: bible.characters
+			const cropBible = { ...bible, characters }
+			const colorModes = new Map(
+				(cropIndex?.illustrations ?? []).map(
+					({ id, colorMode }) => [id, colorMode] as const,
+				),
+			)
+			live?.progress.begin('candidates', 0)
+			visualStage = 'candidates'
+			const characterReferences = new Map<
+				string,
+				{ id: string; cachePath: string }
+			>()
+			for (const crop of cropIndex?.characters ?? [])
+				if (!characterReferences.has(crop.characterId))
+					characterReferences.set(crop.characterId, {
+						id: crop.sourceIllustrationId,
+						cachePath: crop.bodyCropPath,
+					})
+			pool = await withAgentWorkflow(() =>
+				art(signal).candidates(
+					cropBible,
+					work.chapterIds,
+					undefined,
+					imported
+						? references.filter(
+								({ cachePath }) =>
+									!wizard.selectedIllustrations.some(
+										(id) => cachePath === `source/references/${id}.png`,
+									),
+							)
+						: references,
+					characterReferences,
+					{
+						begin: (total) => live?.progress.begin('candidates', total),
+						jobDone: (_id, failed) =>
+							live?.progress.advance('candidates', { failed }),
+					},
+				),
+			)
+			live?.progress.finish('candidates')
+			visual = await assembleVisual(
+				pool,
+				cropBible,
+				imported,
+				wizard.selectedIllustrations,
+			)
+			mergeImportedIntoPool(pool, imported, colorModes)
+			await refresh()
+			// Abort re-check before the commit: candidate assembly and the
+			// settings refresh above are abort-oblivious file/cache work, and
+			// a stopped leg must not stage production rows after the creator
+			// stopped it.
+			signal.throwIfAborted()
+			if (!started) queue.start(workId, work.chapterIds)
 		}
 		function prepareInBackground(run: (signal: AbortSignal) => Promise<void>) {
 			if (preparing) return undefined

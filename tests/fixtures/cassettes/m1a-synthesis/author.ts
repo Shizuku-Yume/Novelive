@@ -20,6 +20,7 @@ import {
 	scope,
 	seed,
 	towerCard,
+	visionConnection,
 } from './fixture'
 
 // Local synthetic SSE only; never contacts a provider.
@@ -45,7 +46,21 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 			entityLine,
 			`entity card request lacks the entity line: ${text.slice(0, 400)}`,
 		)
-		const [, name] = entityLine
+		const [, name, kind] = entityLine
+		// Crop-bearing characters are authored by the vision run: the request
+		// must carry the crop images as image_url blocks introduced by their
+		// labels, or the cassette answer is meaningless.
+		if (name === 'Ada') {
+			const serialized = JSON.stringify(body.messages)
+			assert.ok(
+				serialized.includes('Illustration crop — full body of Ada:'),
+				'Ada card request lacks the full-body crop label',
+			)
+			assert.ok(
+				serialized.includes('image_url'),
+				'Ada card request carries no image blocks',
+			)
+		}
 		if (body.model === 'offline-synthesis-invalid' && name === 'Ada') {
 			// A card whose relation targets a roster entry of the wrong kind:
 			// roster verification passes (the id exists), but validatePatch
@@ -75,6 +90,9 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
 		return kernelSse('submit_entity_card', {
 			aliases: [],
 			description: `${name} appears in this volume.`,
+			...(kind === 'character'
+				? { figure: { gender: 'male', age: 'adult' } }
+				: {}),
 			evidence: [{ chapterId: 'c1', paragraphId: 'p0001' }],
 			relations: [],
 		})
@@ -178,6 +196,11 @@ try {
 			incremental: scenario === 'cross-volume',
 			language: 'en',
 			connection: { ...connection, model },
+			// Crop-bearing cards run on the vision connection, mirroring the
+			// production wiring: their requests carry `offline-synthesis-visual`
+			// in the body, so the cassette keys them apart from the text-only
+			// card requests of the other entities.
+			visionConnection,
 			fetch: createReplayFetch({
 				mode: 'record',
 				directory: cassette,
@@ -193,6 +216,7 @@ try {
 			await synthesizeVolume(project, 'v1', chapters, {
 				language: 'en',
 				connection: { ...connection, model },
+				visionConnection,
 				rerun: true,
 				fetch: createReplayFetch({
 					mode: 'record',

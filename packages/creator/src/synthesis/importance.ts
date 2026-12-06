@@ -5,7 +5,11 @@ import {
 	loadPrompt,
 	runStructured,
 } from '../agent/index.js'
-import { isFatalRunError, runSynthesisBatch } from './batch.js'
+import {
+	isFatalRunError,
+	runSynthesisBatch,
+	type UnitOutcomeReporter,
+} from './batch.js'
 
 /**
  * Synthesis step 3 (spec §4.2): importance adjudication.
@@ -230,10 +234,7 @@ export async function adjudicateImportance(
 	ctx: AgentContext,
 	options: {
 		concurrency?: number
-		onUnitOutcome?: (
-			outcome: 'ok' | 'degraded' | 'error',
-			error?: unknown,
-		) => void
+		onUnitOutcome?: UnitOutcomeReporter
 	} = {},
 ): Promise<{
 	verdicts: Map<string, { keep: boolean; reason?: string }>

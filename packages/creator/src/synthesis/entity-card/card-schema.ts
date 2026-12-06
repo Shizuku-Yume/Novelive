@@ -1,6 +1,25 @@
-import { arr, obj, opt, type Static, str } from '@earendil-works/pi-schema'
+import {
+	arr,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+} from '@earendil-works/pi-schema'
 import { entityId, paragraphId } from '@novelive/format/model'
 
+/**
+ * Person tags the drawing pipeline matches style references against
+ * (bible `figure`, task 01). The card author derives them from the source
+ * text — never from the crop images (a drawn face is not evidence of age).
+ */
+const figureSubmission = obj(
+	{
+		gender: opt(oneOf(['male', 'female'])),
+		age: opt(oneOf(['child', 'teen', 'adult', 'elder'])),
+	},
+	{ open: true },
+)
 /** Ids are asset names: lowercase latin, hyphenated (bible schema). */
 const costumeId = entityId
 
@@ -30,6 +49,7 @@ export const cardOutputSchema = obj(
 	{
 		aliases: arr(str()),
 		description: str({ minLength: 1 }),
+		figure: opt(figureSubmission),
 		personality: opt(str()),
 		evidence: arr(evidenceRef),
 		relations: arr(relationSubmission),

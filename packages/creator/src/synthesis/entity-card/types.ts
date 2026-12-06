@@ -52,12 +52,19 @@ export interface EntityCardInput {
 	 * facts are preserved.
 	 */
 	existingEntities?: readonly ExistingEntity[]
+	/**
+	 * Illustration crops per character id (spec「插图人物参考」): paths of
+	 * the character's kept full-body and face crop, resolved by the caller
+	 * from the persisted crop index. Characters absent here author their
+	 * card exactly as before (text only).
+	 */
+	crops?: Readonly<Record<string, { fullBody?: string; face?: string }>>
 }
 
 export type EntityCardFailure = {
 	entityId: string
 	kind: EntityKind
-	status: 'escalated' | 'policy_blocked' | 'error'
+	status: 'escalated' | 'policy_blocked' | 'configuration' | 'error'
 	reason: string
 	runId?: string
 }

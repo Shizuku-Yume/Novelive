@@ -133,11 +133,50 @@ type Launch = {
 async function launchApp(
 	theme: 'light' | 'dark',
 	delayMs: number,
+	options: { failFirstSample?: boolean } = {},
 ): Promise<Launch> {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-style-shot-'))
 	const cassette = join(root, 'cassette')
 	await mkdir(cassette, { recursive: true })
 	await copyFile(cassetteSource, join(cassette, 'cassette.jsonl'))
+	if (options.failFirstSample) {
+		// 与 style-library.spec.ts 同一手法：第一张样本（文件序第一条
+		// generations 行）的回包换成供应商错误 data[0].error 形状。
+		const jsonl = join(cassette, 'cassette.jsonl')
+		const rows = (await readFile(jsonl, 'utf8'))
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line) as Record<string, unknown>)
+		const firstEdit = rows.find((row) => row.path === '/v1/images/generations')
+		if (!firstEdit) throw new Error('cassette has no image generation rows')
+		const errorBody = Buffer.from(
+			JSON.stringify({
+				data: [
+					{
+						error: {
+							code: 'service_unavailable',
+							message:
+								'Upstream provider temporarily unavailable: connection reset by peer',
+						},
+					},
+				],
+			}),
+		).toString('base64')
+		const rewritten = rows.map((row) =>
+			row.key === firstEdit.key
+				? {
+						...row,
+						status: 200,
+						headers: { 'content-type': 'application/json' },
+						body: { b64: errorBody },
+					}
+				: row,
+		)
+		await writeFile(
+			jsonl,
+			`${rewritten.map((row) => JSON.stringify(row)).join('\n')}\n`,
+		)
+	}
 	const profile = join(root, 'profile')
 	skipOnboarding(profile)
 	const projectDir = join(root, 'project')
@@ -422,6 +461,17 @@ for (const theme of ['dark', 'light'] as const) {
 			})
 			await expect(page.getByTestId('style-trial-male')).toBeVisible()
 			await expect(page.getByTestId('style-trial-female')).toBeVisible()
+			// D-01 断言（截图同时是视觉证据）：review 态页头 chip 是「待确认」——
+			// 不带 spinner、不假「分析中」；试画区的重画在该态可见。
+			await expect(page.getByTestId('style-status')).toHaveAttribute(
+				'data-status',
+				'review',
+			)
+			await expect(page.getByTestId('style-status')).toContainText('待确认')
+			await expect(
+				page.getByTestId('style-status').locator('svg.lucide-loader-circle'),
+			).toHaveCount(0)
+			await expect(page.getByTestId('style-redraw').first()).toBeVisible()
 			// 等图片加载完再截（blob URL 经 readFile 逐张出）。
 			await expect
 				.poll(() =>
@@ -452,6 +502,48 @@ for (const theme of ['dark', 'light'] as const) {
 				{ timeout: 15_000 },
 			)
 			await shotDetail(app, page, `detail-ready-${theme}`)
+		} finally {
+			await app.close().catch(() => {})
+			await rm(root, { recursive: true, force: true })
+		}
+	})
+}
+
+for (const theme of ['dark', 'light'] as const) {
+	test(`画风库失败态截图（${theme}）`, async () => {
+		test.setTimeout(300_000)
+		// 磁带第一张样本必败（launchApp 改造）：分析跑到 samples 步 failed，
+		// needs_attention 详情——D-06 横幅是简短中文摘要，原始细节收在
+		// 「查看失败细节」折叠里（折叠展开态一并截入）。
+		const { app, page, root } = await launchApp(theme, 0, {
+			failFirstSample: true,
+		})
+		try {
+			const styleId = await seedStyle(page, root, '失败画风')
+			await page.evaluate((hash) => {
+				location.hash = hash
+			}, `#/styles/${styleId}`)
+			await expect(page.getByTestId('style-detail')).toBeVisible()
+			await expect(page.getByTestId('style-step-samples')).toHaveAttribute(
+				'data-state',
+				'failed',
+				{ timeout: 120_000 },
+			)
+			await expect(page.getByTestId('style-status')).toHaveAttribute(
+				'data-status',
+				'needs_attention',
+			)
+			// 展开「查看失败细节」：Details 内容（按单元名指代、无内部路径）入镜。
+			await page.getByTestId('style-failure-details').click()
+			await expect(
+				page.getByTestId('style-failure-detail-list').locator('li').first(),
+			).toBeVisible()
+			const rows = await page
+				.getByTestId('style-failure-detail-list')
+				.locator('li')
+				.allTextContents()
+			for (const row of rows) expect(row).not.toContain('originals/')
+			await shotDetail(app, page, `detail-attention-${theme}`)
 		} finally {
 			await app.close().catch(() => {})
 			await rm(root, { recursive: true, force: true })

@@ -7,6 +7,7 @@ import {
 	Button,
 	buttonClasses,
 	ConfirmDialog,
+	Details,
 	Dropdown,
 	type DropdownItem,
 	EmptyState,
@@ -53,12 +54,34 @@ function DetailSkeleton() {
 	)
 }
 
+type StepFailureDetail = NonNullable<
+	StyleDto['steps'][StyleStepName]['details']
+>[number]
+
 type MergedStep = {
 	state: StyleDto['steps'][StyleStepName]['state']
 	error?: string
+	details?: StepFailureDetail[]
 	detail?: string
 	imagesDone?: number
 	imagesTotal?: number
+}
+
+/**
+ * Details 折叠里的一行失败细节：参考图用 1-based 上传序号指代（创作者上传
+ * 参考图时的第几张，参考图区按素材类型分组排列、与此序号顺序不同），
+ * 出图单元直接给中文单元名——绝不渲染内部存储路径（契约 §2，D-06/V-01）。
+ */
+function failureDetailLine(detail: StepFailureDetail): string {
+	if (detail.unit)
+		return t('{{unit}}：{{message}}', {
+			unit: detail.unit,
+			message: detail.message,
+		})
+	return t('第 {{index}} 张参考图：{{message}}', {
+		index: detail.index,
+		message: detail.message,
+	})
 }
 
 export function StyleDetailPage() {
@@ -357,7 +380,29 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 									</Button>
 								}
 							>
-								{steps[failedStep].error}
+								<span className={styles.stepErrorText}>
+									{steps[failedStep].error}
+								</span>
+								{steps[failedStep].details?.length ? (
+									<Details
+										className={styles.stepErrorDetails}
+										summary={t('查看失败细节')}
+										testId="style-failure-details"
+									>
+										<ul
+											className={styles.stepErrorList}
+											data-testid="style-failure-detail-list"
+										>
+											{steps[failedStep].details?.map((detail) => (
+												<li
+													key={`${detail.index}-${detail.unit ?? detail.referenceId ?? ''}`}
+												>
+													{failureDetailLine(detail)}
+												</li>
+											))}
+										</ul>
+									</Details>
+								) : null}
 							</Banner>
 						</div>
 					) : null}

@@ -1,5 +1,5 @@
 import type { StyleDto, StyleReferenceDto } from '@novelive/creator/contract'
-import { ImagePlus, Trash2 } from 'lucide-react'
+import { ChevronDown, ImagePlus, Trash2 } from 'lucide-react'
 import {
 	type ChangeEvent,
 	type DragEvent,
@@ -143,10 +143,11 @@ function ReferenceCard({
 					label={t('修改分类与标签')}
 					className={styles.refTagButton}
 					trigger={
-						<Chip>
+						<Chip className={styles.refTagChip}>
 							<span data-testid={`style-ref-tag-${reference.id}`}>
 								{tagSummary(reference)}
 							</span>
+							<ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
 						</Chip>
 					}
 				>

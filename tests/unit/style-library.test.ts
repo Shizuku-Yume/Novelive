@@ -14,6 +14,7 @@ import {
 	startAnalysis,
 	stopAnalysis,
 } from '../../packages/creator/src/style-library/analysis/runner'
+import { redrawTrial } from '../../packages/creator/src/style-library/analysis/trial'
 import { registerStyleLibraryCommands } from '../../packages/creator/src/style-library/commands'
 import { deriveStyleStatus } from '../../packages/creator/src/style-library/status'
 import {
@@ -771,6 +772,76 @@ test('runner step failure marks needs_attention and keeps finished work; resume 
 	expect(
 		current.references.filter((reference) => reference.origin === 'sample'),
 	).toHaveLength(10)
+})
+
+test('runner pipeline failure: step.error is the short Chinese summary and step.details carry the structured rows without internal paths (D-06 end-to-end)', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-failure-details' })
+	await uploadRunnerReferences(style.id)
+	// 第一张样本渲染失败（脚本化错误结果与真实 imageRenderer 同形状）——
+	// samples 步 failed。界面横幅只读 step.error：必须是简短中文摘要，
+	// 不带 originals/ 内部路径、不带底层原文；Details 折叠读 step.details：
+	// 出图单元按中文单元名（unit）指代，同样没有内部路径。
+	const harness = runnerHarness({ failOn: [0] })
+	await startAnalysis(harness.deps, style.id)
+
+	const current = await store.get(style.id)
+	const failed = current.steps.samples
+	expect(failed.state).toBe('failed')
+	expect(failed.error).toBeTruthy()
+	expect(failed.error).not.toContain('originals/')
+	expect(failed.error).not.toMatch(/\.png|\.webp/)
+	// 摘要是创作者可读的中文一句（样本步按单元名指代，如「生成样本
+	// 「立绘·女性·深发色（沈梧）」失败…」），不含底层网络错误原文。
+	expect(failed.error).toContain('失败')
+	expect(failed.error).toContain('重试')
+	const details = failed.details
+	expect(details?.length).toBeGreaterThan(0)
+	for (const detail of details ?? []) {
+		expect(detail.unit).toBeTruthy()
+		expect(detail.unit).toMatch(/^样本·/)
+		expect(detail.message).not.toContain('originals/')
+	}
+	// 失败步落盘后 failed 进度事件的 detail 与 step.error 同文——
+	// 事件流进不了界面的 Details 折叠，绝不能泄漏内部路径。
+	const failedEvent = harness.progress.find(
+		(event) => event.step === 'samples' && event.state === 'failed',
+	)
+	expect(failedEvent?.detail).toBe(failed.error)
+	expect(failedEvent?.detail).not.toContain('originals/')
+})
+
+test('redrawTrial is accepted while the style waits in review (D-01: 待确认态可改描述重画)', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'redraw-in-review' })
+	await uploadRunnerReferences(style.id)
+	const harness = runnerHarness()
+	await startAnalysis(harness.deps, style.id)
+	const current = await store.get(style.id)
+	expect(current.status).toBe('review')
+	// review（待确认）态的 redrawTrial 必须被接受：试画版本 +1，
+	// 状态保持 review——确认入库的门槛是样本确认，重画不是状态迁移。
+	const versionBefore = current.trials.at(-1)?.version ?? 0
+	const calls: RenderCall[] = []
+	const controller = new AbortController()
+	await redrawTrial({
+		styleId: style.id,
+		store,
+		signal: controller.signal,
+		vision: visionFor('runner-full'),
+		render: renderFor({
+			calls,
+			fetch: strictImageFetch(),
+			signal: controller.signal,
+		}),
+		progress: () => {},
+		recordUsage: { text() {}, image() {} },
+	})
+	const redrawn = await store.get(style.id)
+	expect(redrawn.trials.at(-1)?.version).toBe(versionBefore + 1)
+	expect(redrawn.status).toBe('review')
+	// 重画只画试画两张（一男一女），不碰样本与分类。
+	expect(calls).toHaveLength(2)
 })
 
 test('runner stop after both trial files written but before the record: resume reuses the files without redrawing', async () => {

@@ -52,6 +52,7 @@ export function Details({
 	onToggle,
 	maxHeight = 220,
 	className,
+	testId,
 }: {
 	summary?: ReactNode
 	children: ReactNode
@@ -59,6 +60,8 @@ export function Details({
 	onToggle?: (open: boolean) => void
 	maxHeight?: number
 	className?: string
+	/** 锚到折叠按钮（toggle）上：e2e 点击/断言都用它。 */
+	testId?: string
 }) {
 	const [innerOpen, setInnerOpen] = useState(false)
 	const expanded = open ?? innerOpen
@@ -73,6 +76,7 @@ export function Details({
 				type="button"
 				className={styles.detailsToggle}
 				aria-expanded={expanded}
+				data-testid={testId}
 				onClick={toggle}
 			>
 				<span>{summary ?? t('详细信息')}</span>

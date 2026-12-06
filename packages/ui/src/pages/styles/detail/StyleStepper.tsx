@@ -1,4 +1,5 @@
 import { Check, CircleAlert } from 'lucide-react'
+import { Spinner } from '../../../components'
 import { msg, scoped } from '../../../i18n'
 import type { StyleStepName, StyleStepState } from '../api'
 import styles from './StyleDetailPage.module.css'
@@ -67,6 +68,8 @@ export function StyleStepper({
 								<CircleAlert size={14} strokeWidth={1.8} aria-hidden="true" />
 							) : state === 'done' ? (
 								<Check size={14} strokeWidth={1.8} aria-hidden="true" />
+							) : state === 'running' ? (
+								<Spinner size={12} className={styles.stepSpinner} />
 							) : (
 								<span className={styles.stepIndex}>{index + 1}</span>
 							)}

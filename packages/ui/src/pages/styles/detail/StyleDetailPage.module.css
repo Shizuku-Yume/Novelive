@@ -49,9 +49,16 @@
 		color var(--dur-base) var(--ease-out);
 }
 
+/* running 步是被动进度指示：accent-wash 底 + 细线 spinner，视觉权重压在
+   主操作按钮之下（D-15）——不用反白实底，避免被误读成可点按钮。 */
 .stepCurrent {
-	background: var(--color-primary);
-	color: var(--color-on-primary);
+	border-color: var(--color-primary);
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.stepSpinner {
+	display: inline-flex;
 }
 
 .stepPassed {
@@ -110,6 +117,23 @@
 .stepError {
 	max-width: 640px;
 	margin-top: var(--space-3);
+}
+
+/* 失败摘要一行 + Details 折叠（原始细节：按上传序号/单元名指代，无内部路径） */
+.stepErrorText {
+	display: block;
+}
+
+.stepErrorDetails {
+	margin-top: var(--space-2);
+}
+
+.stepErrorList {
+	display: grid;
+	gap: var(--space-1);
+	margin: 0;
+	padding-inline-start: var(--space-4);
+	font-size: var(--text-12);
 }
 
 /* ---- 区块骨架 ---- */
@@ -206,7 +230,22 @@
 	padding: 0;
 	border: 0;
 	background: none;
+	border-radius: var(--radius-md);
 	cursor: pointer;
+}
+
+/* 可点可供性（D-14）：chip 行尾带 12px chevron-down，悬停/键盘聚焦整 chip
+   轻微抬高底色——纯展示标签与可编辑入口一眼可分。 */
+.refTagChip {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-5);
+	transition: background var(--dur-base) var(--ease-out);
+}
+
+.refTagButton:hover .refTagChip,
+.refTagButton:focus-visible .refTagChip {
+	background: var(--white-90);
 }
 
 /* 修正分类的弹层内容：四组字段各占一行 */

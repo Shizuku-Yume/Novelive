@@ -1,4 +1,11 @@
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import {
+	copyFile,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	writeFile,
+} from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -95,11 +102,55 @@ type Launch = {
  * 分析在样本步停留足够久，停止能稳定落在 running 上（不定长死等：
  * 全程用 expect.poll / locator 等待，不靠固定 sleep 推断进度）。
  */
-async function launchApp(delayMs: number): Promise<Launch> {
+async function launchApp(
+	delayMs: number,
+	options: { failFirstSample?: boolean } = {},
+): Promise<Launch> {
 	const root = await mkdtemp(join(tmpdir(), 'novelive-style-e2e-'))
 	const cassette = join(root, 'cassette')
 	await mkdir(cassette, { recursive: true })
 	await copyFile(cassetteSource, join(cassette, 'cassette.jsonl'))
+	if (options.failFirstSample) {
+		// 失败用例的磁带改造：e2e 场景按生产 wire 走 /images/generations
+		// （seedream 生成端点，见 author.ts），每张样本/试画一个独立键。
+		// 第一张样本（文件序第一条 generations 行）的回包换成供应商错误
+		// data[0].error 形状（与真实 seedream 失败同构）——第一张样本必败、
+		// 其余各行不受影响：确定性失败，不靠网络/时序运气。
+		const jsonl = join(cassette, 'cassette.jsonl')
+		const rows = (await readFile(jsonl, 'utf8'))
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line) as Record<string, unknown>)
+		const firstEdit = rows.find((row) => row.path === '/v1/images/generations')
+		if (!firstEdit) throw new Error('cassette has no image generation rows')
+		const errorBody = Buffer.from(
+			JSON.stringify({
+				data: [
+					{
+						error: {
+							code: 'service_unavailable',
+							message:
+								'Upstream provider temporarily unavailable: connection reset by peer',
+						},
+					},
+				],
+			}),
+		).toString('base64')
+		const rewritten = rows.map((row) =>
+			row.key === firstEdit.key
+				? {
+						...row,
+						status: 200,
+						headers: { 'content-type': 'application/json' },
+						body: { b64: errorBody },
+					}
+				: row,
+		)
+		await writeFile(
+			jsonl,
+			`${rewritten.map((row) => JSON.stringify(row)).join('\n')}\n`,
+		)
+	}
 	// cassette-files（大行外置）本磁带用不到——行都不超过 256KiB 内联上限，
 	// 但复制时带上它，重录引入大行后规格不需要跟着改。
 	await mkdir(join(cassette, 'cassette-files'), { recursive: true }).catch(
@@ -185,6 +236,28 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 		// 四步依次跑完：Stepper 全部 done。
 		await expectAllStepsDone(page)
 
+		// D-01：四步全 done、样本未确认——状态即「待确认」（review），
+		// 不带 spinner、绝不假「分析中」；试画区的「改描述后重画」在该态可用。
+		await expect(page.getByTestId('style-status')).toHaveAttribute(
+			'data-status',
+			'review',
+			{ timeout: 15_000 },
+		)
+		const reviewChip = page.getByTestId('style-status')
+		await expect(reviewChip).toContainText('待确认')
+		await expect(reviewChip).not.toContainText('分析中')
+		await expect(reviewChip.locator('svg.lucide-loader-circle')).toHaveCount(0)
+		// 试画区在 review 态给出「改描述后重画」（showRedraw 不受样本确认门）。
+		await expect(page.getByTestId('style-redraw').first()).toBeVisible()
+		// 列表行同口径：回到列表，这一行是「待确认」且无 spinner。
+		await page.getByTestId('nav-styles').click()
+		const reviewRow = page.getByTestId(`style-row-${styleId}`)
+		await expect(reviewRow).toBeVisible()
+		await expect(reviewRow.getByText('待确认', { exact: true })).toBeVisible()
+		await expect(reviewRow.locator('svg.lucide-loader-circle')).toHaveCount(0)
+		// 回详情页继续主流程。
+		await reviewRow.click()
+		await expect(page.getByTestId('style-detail')).toBeVisible()
 		// 分类与标签可改： heroine 是第一张上传的参考图，年龄 少女 → 成年。
 		// 编辑只动年龄段（性别/类型/彩色不变），样本与试画的参考挑选不受
 		// 影响——重放键逐字节稳定（录制同样只改年龄，见 author.ts e2e 分支）。
@@ -327,6 +400,69 @@ test('画风库：中途停止后继续只补没完成的步骤', async () => {
 		await expect(step(page, 'classify')).toHaveAttribute('data-state', 'done')
 		await expect(step(page, 'describe')).toHaveAttribute('data-state', 'done')
 		await expectAllStepsDone(page)
+	} finally {
+		await app.close().catch(() => {})
+		await rm(root, { recursive: true, force: true })
+	}
+})
+
+test('画风库：出图失败——横幅只给中文摘要，原始细节收进 Details 且无内部路径', async () => {
+	test.setTimeout(300_000)
+	const { app, page, root } = await launchApp(0, { failFirstSample: true })
+	try {
+		// 磁带已把第一张样本请求的回包换成供应商错误（见 launchApp）——
+		// 分类/描述走磁带照常 done，样本步第一张出图即失败：
+		// samples 步 failed，状态 needs_attention。确定性失败，不等网络错误。
+		await createStyle(page, root, '失败画风')
+		await expect(page.getByTestId('style-detail')).toBeVisible()
+
+		// 样本步 failed 落定；分类/描述保持 done（只补没完成的部分语义）。
+		await expect(step(page, 'samples')).toHaveAttribute(
+			'data-state',
+			'failed',
+			{ timeout: 120_000 },
+		)
+		await expect(step(page, 'classify')).toHaveAttribute('data-state', 'done')
+		await expect(step(page, 'describe')).toHaveAttribute('data-state', 'done')
+		await expect(page.getByTestId('style-status')).toHaveAttribute(
+			'data-status',
+			'needs_attention',
+		)
+
+		// D-06：横幅文本是简短中文摘要——「生成样本「…」失败，点重试…」形状，
+		// 绝不出现内部存储路径（originals/<sha256>.png）、文件名后缀或
+		// 底层英文 provider 原文（ECONNREFUSED/connection refused 等）。
+		// Banner 是 CSS-module 类，按结构锚：含「重试这一步」按钮的容器。
+		const retryButton = page.getByTestId('style-retry')
+		const banner = page.locator('div', { has: retryButton }).last()
+		await expect(retryButton).toBeVisible()
+		await expect(banner).toBeVisible()
+		const bannerText = (await banner.textContent()) ?? ''
+		expect(bannerText).toContain('失败')
+		expect(bannerText).not.toContain('originals/')
+		expect(bannerText).not.toMatch(/\.png|\.webp/)
+		expect(bannerText).not.toMatch(/ECONNREFUSED|refused|fetch failed/i)
+		// 整页（Details 折叠之外）都不该有内部路径——折叠默认收起，
+		// 但即使内容已在 DOM 里也不允许 originals/ 出现（契约：details 按
+		// 单元中文名/上传序号指代，路径在任何一层都不渲染）。
+		const detailText =
+			(await page.getByTestId('style-detail').textContent()) ?? ''
+		expect(detailText).not.toContain('originals/')
+
+		// Details 折叠：摘要行为「查看失败细节」，点开是逐条结构化细节——
+		// 出图单元按中文单元名（样本·…）指代，每条都不带内部路径。
+		const toggle = page.getByTestId('style-failure-details')
+		await expect(toggle).toBeVisible()
+		await toggle.click()
+		await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+		const expanded = page.getByTestId('style-failure-detail-list').locator('li')
+		await expect(expanded.first()).toBeVisible()
+		const rows = await expanded.allTextContents()
+		expect(rows.length).toBeGreaterThan(0)
+		for (const row of rows) {
+			expect(row).toContain('样本·')
+			expect(row).not.toContain('originals/')
+		}
 	} finally {
 		await app.close().catch(() => {})
 		await rm(root, { recursive: true, force: true })

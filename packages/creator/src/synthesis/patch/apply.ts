@@ -254,9 +254,7 @@ async function applyCurrentPatches(
 					keyed.set(key, value)
 				}
 				const values = unique([...keyed.values()])
-				Object.assign(entry, {
-					[field]: kind === 'style' ? values.slice(-3) : values,
-				})
+				Object.assign(entry, { [field]: values })
 			}
 			const op = originalIds.has(id) ? 'update' : 'add'
 			const source = merged.find((item) => item.op === op) ?? merged[0]

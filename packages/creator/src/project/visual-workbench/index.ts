@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
 import { projectFiles } from '@novelive/format/model'
 import { isFsError } from '../../fs-error'
 import type { Project } from '../index'
@@ -218,13 +219,16 @@ function readNotes(project: Project, workId: string): WorkbenchNote[] {
 
 // ---- 状态读取（s2-scheduling 的放行判定每次重读这些，无缓存状态遗漏）----
 
-export function isCardFinal(
-	project: Project,
+// 闸门判定的 (db, projectRoot) 变体：Project 方法只是转发，生产队列投影
+// （readQueueWork 只有 DatabaseSync 与工程根，不开 Project）共用同一份
+// 判定——两份实现会随门禁语义漂移而说谎，必须单源。
+export function cardFinalRow(
+	db: DatabaseSync,
 	workId: string,
 	cardId: string,
 ): boolean {
 	return (
-		project.database
+		db
 			.prepare(
 				"SELECT 1 FROM visual_card WHERE work_id = ? AND card_id = ? AND status = 'final'",
 			)
@@ -232,8 +236,20 @@ export function isCardFinal(
 	)
 }
 
-export function styleFinal(project: Project, workId: string): boolean {
-	if (isCardFinal(project, workId, 'style')) return true
+export function isCardFinal(
+	project: Project,
+	workId: string,
+	cardId: string,
+): boolean {
+	return cardFinalRow(project.database, workId, cardId)
+}
+
+export function styleFinalGate(
+	db: DatabaseSync,
+	projectRoot: string,
+	workId: string,
+): boolean {
+	if (cardFinalRow(db, workId, 'style')) return true
 	// 继承画风的续卷不注册自己的画风卡行（系列级事实不是工作台行——
 	// 界面不为同一条目开一张空洞回声卡），但「画风已定稿」的闸门事实
 	// 对它照样成立：系列级存在 confirmed 条目即定稿，与 productionBible
@@ -243,7 +259,7 @@ export function styleFinal(project: Project, workId: string): boolean {
 	// project.read 是 async，门禁判定（派发循环/afterCardFinalized）走同步
 	// SQLite——系列级画风文件直接同步读，与 session 的 registry 探测同一
 	// 模式；文件不存在（从没定稿过画风的系列）即未确认。
-	const path = join(project.root, projectFiles.style({ level: 'series' }).path)
+	const path = join(projectRoot, projectFiles.style({ level: 'series' }).path)
 	let entries: { status?: string }[]
 	try {
 		entries =
@@ -259,6 +275,10 @@ export function styleFinal(project: Project, workId: string): boolean {
 	return entries.some((entry) => entry.status === 'confirmed')
 }
 
+export function styleFinal(project: Project, workId: string): boolean {
+	return styleFinalGate(project.database, project.root, workId)
+}
+
 export function finalizedCards(
 	project: Project,
 	workId: string,
@@ -268,10 +288,17 @@ export function finalizedCards(
 		.map(({ cardId, kind, firstChapter }) => ({ cardId, kind, firstChapter }))
 }
 
-/** 画风定稿 且 全部第一章主要角色定稿——第一章自动开工的放行条件。 */
-export function firstChapterReady(project: Project, workId: string): boolean {
-	if (!styleFinal(project, workId)) return false
-	const pending = project.database
+/**
+ * 画风定稿 且 全部第一章主要角色定稿的 (db, projectRoot) 变体——生产
+ * 队列投影（readQueueWork）不开 Project，经它共用同一份放行判定。
+ */
+export function firstChapterReadyAt(
+	db: DatabaseSync,
+	projectRoot: string,
+	workId: string,
+): boolean {
+	if (!styleFinalGate(db, projectRoot, workId)) return false
+	const pending = db
 		.prepare(
 			`SELECT 1 FROM visual_card
 			WHERE work_id = ? AND kind = 'character' AND first_chapter = 1 AND status != 'final'
@@ -279,6 +306,11 @@ export function firstChapterReady(project: Project, workId: string): boolean {
 		)
 		.get(workId)
 	return pending === undefined
+}
+
+/** 画风定稿 且 全部第一章主要角色定稿——第一章自动开工的放行条件。 */
+export function firstChapterReady(project: Project, workId: string): boolean {
+	return firstChapterReadyAt(project.database, project.root, workId)
 }
 
 /** 快照组装的一次性读出：卡、版本组、修改意见与放行门。 */
@@ -381,10 +413,111 @@ export function finalizeCard(
 		.run(now, now, workId, cardId)
 }
 
+// ---- 重开的过期联动 ----
+
+/**
+ * 重开一张卡会把「已用它画好的图」标为过期（研究 visual-direction-ui §一，
+ * 沿用 bible/staleness 的同一语义，按 asset 表行操作——过期/保留/重画的
+ * 消费面（StaleAssets、usage.list、keepStaleAsset）全部以 asset 表为准）：
+ *
+ * - 角色卡：键落在 `<角色 id>/` 前缀下的 drawn 行（角色立绘基准与表情差分
+ *   都是三段键 `<角色>/<造型>/<表情>`——地点两段键永远不会落在角色前缀下，
+ *   与 staleness 的 `character` family 前缀匹配同一结论），外加 depicts
+ *   记录里画了该角色的 CG（depicts 字符条目是该角色本身或其造型钉
+ *   `<角色>/<造型>`——与 staleness 的 under() 双向嵌套在角色级目标下
+ *   等价：目标恒为角色级前缀，反向嵌套不成立）。
+ * - 画风卡：重开连锁把所有角色卡带回草稿，过期联动按全部角色卡的并集
+ *   适用同一规则（画风没有自己的素材键——画风体现为每张角色图与 CG
+ *   的画法，重画画风就是重画全部人物素材）。
+ *
+ * 只翻 asset 表里的 drawn 行：章节行尚未提交（开工前重开）时表里没有
+ * 任何行，计数如实为 0；定稿时安装进登记表的 neutral 基准不是章节
+ * 素材，它是候选版本历史的生效指针，由恢复/重画机制覆盖，不算
+ * 「已用它画好的图」。
+ */
+function drawnAssetsInScope(
+	project: Project,
+	workId: string,
+	characterIds: readonly string[],
+): string[] {
+	if (!characterIds.length) return []
+	const rows = project.database
+		.prepare(
+			"SELECT asset_key, kind, depicts FROM asset WHERE work_id = ? AND status = 'drawn'",
+		)
+		.all(workId) as {
+		asset_key: string
+		kind: 'base' | 'variant' | 'cg'
+		depicts: string | null
+	}[]
+	const inScope = (id: string) =>
+		characterIds.some((target) => id === target || id.startsWith(`${target}/`))
+	const stale: string[] = []
+	for (const row of rows) {
+		if (row.kind === 'cg') {
+			if (!row.depicts) continue
+			let depicts: { characters?: unknown }
+			try {
+				depicts = JSON.parse(row.depicts) as { characters?: unknown }
+			} catch {
+				continue
+			}
+			const characters = Array.isArray(depicts.characters)
+				? depicts.characters.filter(
+						(id): id is string => typeof id === 'string',
+					)
+				: []
+			if (characters.some(inScope)) stale.push(row.asset_key)
+			continue
+		}
+		// 三段键 `<角色>/<造型>/<表情>` 整体落在角色前缀下（inScope 的
+		// startsWith 判定）；两段键是地点素材，重开角色/画风卡不动它。
+		if (row.asset_key.split('/').length === 3 && inScope(row.asset_key))
+			stale.push(row.asset_key)
+	}
+	return stale
+}
+/**
+ * 重开会影响的已画好素材张数（重开确认对话框的「已用它画好的 N 张图
+ * 会标为过期」计数来源——快照逐卡透出，与 reopenCard 实际翻的同一
+ * 查询，不可能数错了才翻）。画风卡按全部角色卡并集计数。
+ */
+export function reopenStaleCount(
+	project: Project,
+	workId: string,
+	cardId: string,
+): number {
+	const card = readCard(project, workId, cardId)
+	if (!card) return 0
+	const characterIds =
+		card.kind === 'style'
+			? readCards(project, workId)
+					.filter((other) => other.kind === 'character')
+					.map((other) => other.cardId)
+			: [cardId]
+	return drawnAssetsInScope(project, workId, characterIds).length
+}
+
+/** reopenCard 的过期联动一半：把范围内的 drawn 行翻成 stale。 */
+function markReopenedAssetsStale(
+	project: Project,
+	workId: string,
+	characterIds: readonly string[],
+) {
+	const keys = drawnAssetsInScope(project, workId, characterIds)
+	if (!keys.length) return
+	const update = project.database.prepare(
+		"UPDATE asset SET status = 'stale' WHERE work_id = ? AND asset_key = ? AND status = 'drawn'",
+	)
+	for (const key of keys) update.run(workId, key)
+}
+
 /**
  * 重开（回到草稿，幂等）。画风卡重开连锁把所有角色卡带回草稿——
  * 规格未禁止的受控「整批重画」入口；已安装的素材文件不动，
  * 调度放行按最新状态重新等待（s2 每次重读 isCardFinal）。
+ * 过期联动（本文件顶部「重开的过期联动」一节）：范围内已画好的素材
+ * 行翻成 stale——角色卡管自己，画风卡按连锁的全部角色并集。
  * 返回连锁重开的角色卡 id 列表（session 快照/日志用）。
  */
 export function reopenCard(
@@ -395,16 +528,28 @@ export function reopenCard(
 	const card = readCard(project, workId, cardId)
 	if (!card) workbenchFail('invalid_config', '这张卡不存在，请刷新后重试')
 	const now = Date.now()
+	const cascaded =
+		card.kind === 'style'
+			? readCards(project, workId)
+					.filter(
+						(other) => other.kind === 'character' && other.status === 'final',
+					)
+					.map((other) => other.cardId)
+			: []
+	// 过期联动的范围：画风卡连锁全部角色卡（含本来就是草稿的——它们的
+	// 素材同样是用这个画风画的），角色卡只管自己。
+	const staleScope =
+		card.kind === 'style'
+			? readCards(project, workId)
+					.filter((other) => other.kind === 'character')
+					.map((other) => other.cardId)
+			: [cardId]
 	project.database
 		.prepare(
 			`UPDATE visual_card SET status = 'draft', finalized_at = NULL, updated_at = ?
 			WHERE work_id = ? AND card_id = ?`,
 		)
 		.run(now, workId, cardId)
-	if (card.kind !== 'style') return []
-	const cascaded = readCards(project, workId)
-		.filter((other) => other.kind === 'character' && other.status === 'final')
-		.map((other) => other.cardId)
 	if (cascaded.length)
 		project.database
 			.prepare(
@@ -412,9 +557,9 @@ export function reopenCard(
 				WHERE work_id = ? AND kind = 'character'`,
 			)
 			.run(now, workId)
+	markReopenedAssetsStale(project, workId, staleScope)
 	return cascaded
 }
-
 // ---- 版本历史 ----
 
 /** 该组当前最大版本号；没有候选记录时 0。 */
@@ -529,6 +674,10 @@ export function addCandidateVersion(
  * 「在这张基础上改」的持久层一半：校验门禁与基底存在性，返回重画所需的
  * 基底候选信息。绘制由 session 的出图批次完成，落盘后调用
  * addCandidateVersion 记版本（本函数不写任何行——画失败了就不存在这一版）。
+ * 画风卡自身（`cardId === 'style'` 的兜底样张组）豁免画风定稿门禁：
+ * 样张组的全部意义就是画风未定稿的纯文字兜底作品的画风探索——对它
+ * 适用门禁会让无参考作品唯一的画风迭代入口必然报错（契约 §3 的字面
+ * 规则以角色造型候选为对象；修订见任务文件 Notes）。
  */
 export function prepareRedraw(
 	project: Project,
@@ -542,7 +691,7 @@ export function prepareRedraw(
 		count: number
 	},
 ): { cachePath: string } {
-	if (!styleFinal(project, workId))
+	if (input.cardId !== 'style' && !styleFinal(project, workId))
 		workbenchFail('visual_style_not_final', '画风定稿后才能重画造型候选')
 	const card = readCard(project, workId, input.cardId)
 	if (!card) workbenchFail('invalid_config', '这张卡不存在，请刷新后重试')

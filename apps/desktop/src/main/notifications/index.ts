@@ -93,18 +93,19 @@ export function installNotifications(
 		const before = previous.get(snapshot.workId)
 		previous.set(snapshot.workId, snapshot)
 		const title = snapshot.title ?? t('作品')
+		// confirm-visual 相位随确认点 1 废止（task 06）：「等待确认」的通知
+		// 只剩第一章确认点一种——等待视觉定稿不进 confirm 状态，也就不
+		// 发系统通知（工作台是创作者主动回去的地方，不是系统催办的事）。
 		if (
 			snapshot.status === 'confirm' &&
 			(before?.phase !== snapshot.phase || before.status !== 'confirm')
-		) {
-			const visual = snapshot.phase === 'confirm-visual'
+		)
 			notify(
 				'confirm',
-				`${title} · ${visual ? t('角色设定 / 主视觉') : t('第一章试玩')}`,
+				`${title} · ${t('第一章试玩')}`,
 				snapshot.workId,
-				`/confirm/${visual ? 'visual' : 'first'}`,
+				'/confirm/first',
 			)
-		}
 		if (snapshot.phase === 'done' && before?.phase !== 'done')
 			notify('done', `${title} · ${t('全部章节')}`, snapshot.workId, '')
 		const issue = snapshot.chapters.find(

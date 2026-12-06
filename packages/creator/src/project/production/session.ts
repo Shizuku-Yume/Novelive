@@ -1,14 +1,9 @@
 import { createHash } from 'node:crypto'
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	statSync,
-	writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Style } from '@novelive/format/model'
 import { formatVersion, projectFiles } from '@novelive/format/model'
+import { contentCopySync } from '../../cache-copy'
 import type { CommitApproval } from '../../chat/tools'
 import {
 	type CommandInput,
@@ -69,6 +64,7 @@ import {
 	readWorkbenchState,
 	registerCards,
 	reopenCard,
+	reopenStaleCount,
 	resolveVersionCandidate,
 	styleFinal,
 } from '../visual-workbench'
@@ -86,6 +82,7 @@ import { workSpend } from './progress'
 import { recoverProject } from './recovery'
 import {
 	persistPreparationStages,
+	preparationReachedVisualStages,
 	preparationSnapshot,
 	readPreparationState,
 	writePreparationState,
@@ -687,25 +684,16 @@ export async function open(
 		 */
 		const workbenchCopyMemo = new Map<string, string>()
 		function workbenchDisplayCopy(path: string): string | undefined {
-			let memoKey: string
-			try {
-				const stat = statSync(join(project.root, path))
-				memoKey = `${workId}:${path}:${stat.mtimeMs}:${stat.size}`
-			} catch (error) {
-				if (isFsError(error, 'ENOENT')) return undefined
-				throw error
-			}
-			const memoized = workbenchCopyMemo.get(memoKey)
-			if (memoized) return memoized
-			const bytes = readFileSync(join(project.root, path))
-			const file = `production/${createHash('sha256').update(bytes).digest('hex')}.webp`
-			const destination = join(host.cacheDir, file)
-			if (!existsSync(destination)) {
-				mkdirSync(dirname(destination), { recursive: true })
-				writeFileSync(destination, bytes)
-			}
-			workbenchCopyMemo.set(memoKey, file)
-			return file
+			// 记忆键语义与 bible.get 参考图投影共用（cache-copy.ts 的模块注释
+			// 记了键形状与「只记成功复制」的理由）；候选恒为 .webp，参考图
+			// 投影才是按 extname 的那一侧。
+			return contentCopySync(
+				workbenchCopyMemo,
+				host.cacheDir,
+				join(project.root, path),
+				path,
+				'.webp',
+			)
 		}
 		/**
 		 * 视觉设定工作台快照（契约 task06/contract.md §4，替换固定 3 主视觉的
@@ -720,16 +708,15 @@ export async function open(
 				// 卡行为空时工作台通常不存在——例外是继承画风的续卷：它不
 				// 注册自己的画风卡（系列级事实不是工作台行），但闸门事实
 				// （继承即定稿）必须在快照里可见。会话内状态在重启后丢失，
-				// 可视化边界由持久行推导：任何版本/候选行、或准备已经跑完
-				// （done/failed/stopped 行只在准备过后存在——blocked/idle 是
-				// 开工前状态，不亮工作台）都算视觉活动发生过。
+				// 可视化边界由持久行推导：任何版本/候选行、或准备的视觉弧
+				// 真正跑过（state.ts preparationReachedVisualStages——停在/
+				// 失败在预读/综合文本阶段的准备一行视觉单元都没跑，不算；
+				// 队列 visualPending 投影共用同一边界）才算视觉活动发生过。
 				const persisted = readPreparationState(project, workId)
 				const visualActivity =
 					state.groups.length > 0 ||
 					(persisted !== undefined &&
-						persisted.status !== 'idle' &&
-						persisted.status !== 'blocked' &&
-						persisted.status !== 'running') ||
+						preparationReachedVisualStages(project, workId, persisted)) ||
 					// 准备完成行被清理/还没写时，开工本身（章节行已提交）也
 					// 证明视觉阶段发生过——章节行只在闸门成立后提交。
 					project.database
@@ -753,7 +740,13 @@ export async function open(
 				mainVisualFile !== undefined &&
 				existsSync(join(project.root, mainVisualFile.path))
 			return {
-				cards: state.cards,
+				cards: state.cards.map((card) => ({
+					...card,
+					// 「改回草稿会让多少图过期」的计数（契约 visual.cards[].staleCount）：
+					// 与 reopenCard 实际翻的 asset 行同一查询，快照每次现查——
+					// 开工前没有 asset 行时如实为 0，确认对话框走无计数文案。
+					staleCount: reopenStaleCount(project, workId, card.cardId),
+				})),
 				gates: state.gates,
 				style: styleSourceInfo,
 				groups: state.groups.map((group) => ({
@@ -789,15 +782,37 @@ export async function open(
 								),
 							}
 						: {}),
-					...(regenerating?.key === `${group.cardId}/${group.costumeId}`
+					...(regenerating?.key === `${group.cardId}/${group.costumeId}` ||
+					(sampleBatch !== undefined &&
+						`${group.cardId}/${group.costumeId}` === 'style/sample')
 						? {
 								drawing: true as const,
-								...(regenerating.error ? { error: regenerating.error } : {}),
+								...(regenerating?.key ===
+									`${group.cardId}/${group.costumeId}` && regenerating.error
+									? { error: regenerating.error }
+									: {}),
 							}
 						: lastRedrawError?.key === `${group.cardId}/${group.costumeId}`
 							? { error: lastRedrawError.error }
 							: {}),
 				})),
+				// 首批样张在飞时组还没有任何版本行（落库在绘制完成后）——
+				// 界面「画几张画风样张」的 busy 状态依赖 drawing 标记，补一个
+				// 空版本组的投影：versions 空数组是契约合法形状，绘制完成
+				// 落库后组自然换成真实行。
+				...(sampleBatch !== undefined &&
+				!state.groups.some(
+					(group) => group.cardId === 'style' && group.costumeId === 'sample',
+				)
+					? [
+							{
+								cardId: 'style',
+								costumeId: 'sample',
+								versions: [],
+								drawing: true as const,
+							},
+						]
+					: []),
 				notes: state.notes,
 				...(mainVisualExists && mainVisualFile
 					? {
@@ -1787,7 +1802,10 @@ export async function open(
 			}
 		}
 
-		function prepareInBackground(run: (signal: AbortSignal) => Promise<void>) {
+		function prepareInBackground(
+			run: (signal: AbortSignal) => Promise<void>,
+			resumeQueue = false,
+		) {
 			if (preparing) return undefined
 			const controller = new AbortController()
 			if (host.shutdown.signal.aborted) controller.abort()
@@ -1855,6 +1873,20 @@ export async function open(
 					// its progress consumer attaches here, neither of which a
 					// skip-the-rerun shortcut could ever populate.
 					await run(controller.signal)
+					// 崩溃恢复的重跑（task 06 时序：候选补画与第一章制作在崩溃
+					// 窗口里重叠）不带开工副作用——章节行早已提交，准备收敛时
+					// 没有事件会再踢派发：作品停在 paused/crashed、第一章任务
+					// 停在 interrupted，而 continue 本身走准备分支从不执行
+					// queue.continue。重跑收敛在这里把中断的章节队列恢复进槽位
+					// ——requeueWork 把作品重新排队、泵在同一进程内重新派发；
+					// continueWork 对 active/queued 之外的状态幂等，章节行还
+					// 没提交的作品（首轮准备）不走这个分支，语义不变。
+					if (
+						resumeQueue &&
+						!controller.signal.aborted &&
+						!host.shutdown.signal.aborted
+					)
+						queue.continue(workId)
 				})
 				.then(
 					() => {
@@ -1935,7 +1967,7 @@ export async function open(
 			preparing = launchLatch
 			return preparing
 		}
-		function launchPreparation(resuming = false) {
+		function launchPreparation(resuming = false, resumeQueue = false) {
 			// Capture the exact run's underway boundary into the session-visible
 			// deferred before the job even starts: continueProduction awaits it
 			// immediately after launching, when `prepare()` has not yet resolved
@@ -1973,7 +2005,7 @@ export async function open(
 					throw error
 				}
 				await prepareVisual(preparation, signal)
-			})
+			}, resumeQueue)
 		}
 		host.checkOpen()
 		await refreshVisualInfo()
@@ -2043,6 +2075,7 @@ export async function open(
 					if (needsPreparation) {
 						launchPreparation(
 							pausedAfterCrash || persisted?.stopReason === 'crashed',
+							chaptersNow,
 						)
 						// The explicit-start boundary (D2/IPC-17): the command answers
 						// once the preparation is genuinely underway — its first model
@@ -2270,6 +2303,36 @@ export async function open(
 							version: input.version,
 							candidateIndex: input.candidateIndex,
 						})
+					}
+					emit()
+					return snapshot()
+				}),
+			drawStyleSamples: (input: CommandInput<'production.drawStyleSamples'>) =>
+				host.runJob(async () => {
+					await refresh()
+					// 门禁（契约）：末档不成立（已有真实参考图）或画风已定稿时
+					// 拒绝——定稿后的画风迭代走「改回草稿」。批次在飞时幂等：
+					// 重复点击返回当前快照（组上已带 drawing 标记）。
+					if (isCardFinal(project, workId, 'style'))
+						return fail('invalid_config', '画风已定稿，先改回草稿再画样张')
+					const bible = (await productionBible(project, volumeId, workId)).art
+					if (bible.style.references?.length)
+						return fail('invalid_config', '本作已有画风参考图，不需要画风样张')
+					if (!sampleBatch) {
+						const count =
+							input.count ??
+							bible.characters.filter(
+								(character) =>
+									character.major &&
+									character.firstSeenChapter &&
+									work.chapterIds.includes(character.firstSeenChapter),
+							).length
+						if (!count)
+							return fail(
+								'invalid_config',
+								'设定集里还没有第一章的主要角色，画不了样张',
+							)
+						launchStyleSampleBatch({ count: Math.min(count, 4) })
 					}
 					emit()
 					return snapshot()

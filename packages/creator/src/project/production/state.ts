@@ -100,6 +100,38 @@ export type PreparationStateRow = {
 	updatedAt: number
 }
 
+/**
+ * 「视觉活动发生过」的持久行判定（task06 契约修订 fx-ui §2 的共享边界）：
+ * session 的 workbenchVisual 与队列的 visualPending 投影共用——准备状态行
+ * 只有在视觉弧（筛选/候选）真正开始过之后才算视觉活动。停在/失败在
+ * 预读/综合（纯文本阶段）的准备一行视觉单元都没跑：工作台还没有一张卡、
+ * 一个候选，把作品投成「等待视觉定稿」会让书库/队列/概览页全都指向
+ * 一个空工作台。done 必然跑过视觉弧（视觉舞台在 done 前要么做完要么
+ * 按 PREP 语义跳过）；其余状态则按持久化的阶段行判断——screening 或
+ * candidates 曾离开 pending（开始过，不论成败）即视觉活动。
+ *
+ * 阶段行在每次计数变动时落盘（persistPreparationStages），停止/失败/
+ * 崩溃后依然如实留着准备跑到哪一段；老库没有 stages 列内容时退化
+ * 为旧边界（非 idle/blocked/running 即活动），宁可多亮不漏亮。
+ */
+export function preparationReachedVisualStages(
+	project: Project,
+	workId: string,
+	persisted: PreparationStateRow,
+): boolean {
+	if (persisted.status === 'idle' || persisted.status === 'blocked')
+		return false
+	if (persisted.status === 'running') return false
+	if (persisted.status === 'done') return true
+	const stages = readPreparationStages(project, workId)
+	if (!stages.length) return true
+	return stages.some(
+		(stage) =>
+			(stage.id === 'screening' || stage.id === 'candidates') &&
+			stage.status !== 'pending',
+	)
+}
+
 export function writePreparationState(
 	project: Project,
 	workId: string,

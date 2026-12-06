@@ -22,6 +22,29 @@ const validSettings = compile(workSettingsSchema)
  * 规则（rules / chapterRules）仍走 `editor.saveRules`；这里原样带回，
  * 因此并发的规则改动同样会以修订冲突的形式浮现，不会被静默覆盖。
  */
+/**
+ * `work.getSettings`：作品级设置读取，不借道章节——视觉待定稿期间
+ * 第一章行/文件尚未提交（章节行在放行门成立时一次性提交），
+ * `editor.snapshot` 的章节读取必抛，而「自动定稿」开关恰恰在那个
+ * 阶段最需要可用。修订号与 `editor.snapshot` 的 settingsRevision
+ * 同一内容哈希（`[settings_rev, settings]`），可直接喂写回。
+ */
+export async function readSettings(
+	project: Project,
+	volumeId: string,
+	input: CommandInput<'work.getSettings'>,
+): Promise<CommandOutput<'work.getSettings'>> {
+	const row = project.database
+		.prepare('SELECT settings_rev FROM work WHERE work_id = ?')
+		.get(input.workId)
+	if (!row) throw { code: 'not_found', message: '工程中找不到这部作品。' }
+	const work = await project.read(projectFiles.work(volumeId, input.workId))
+	return {
+		revision: contentRevision([Number(row.settings_rev), work.settings]),
+		settings: work.settings,
+	}
+}
+
 export function saveSettings(
 	project: Project,
 	volumeId: string,

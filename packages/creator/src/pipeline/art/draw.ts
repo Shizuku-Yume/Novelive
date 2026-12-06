@@ -11,6 +11,7 @@ import {
 	characterBriefFallback,
 	characterDesignReference,
 	selectStyleReferences,
+	styleDescriptionText,
 } from './drawing'
 import { saveWebp } from './install'
 import { paint } from './paint'
@@ -111,7 +112,7 @@ export async function drawRegistered(
 					expression ? undefined : costumeDescription,
 				)
 			: undefined,
-		style: bible.style.description,
+		style: styleDescriptionText(bible.style),
 		references: expression
 			? []
 			: selectStyleReferences(bible.style, job.kind, character?.figure),

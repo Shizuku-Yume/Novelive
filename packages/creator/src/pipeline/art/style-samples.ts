@@ -12,7 +12,7 @@ import { encodeProjectDocument, type Project } from '../../project'
 import { entryOwner } from '../../project/series/ownership'
 import { optionalFile, resolveBible } from '../../project/series/resolve'
 import { sampleSize, toLosslessWebp } from '../../style-library/analysis/steps'
-import { characterBriefFallback } from './drawing'
+import { characterBriefFallback, styleDescriptionText } from './drawing'
 import { imageRenderer } from './models'
 import type { ArtContext } from './production'
 import { compileImagePrompt, type PainterSlots } from './prompt'
@@ -179,7 +179,7 @@ export async function generateStyleSamples(
 					character,
 					character.costumes?.[0]?.description,
 				),
-				style: style.description,
+				style: styleDescriptionText(style),
 				references: [],
 				characters: [character],
 				keep: [],

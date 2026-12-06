@@ -176,6 +176,12 @@ export const styleSchema = obj(
 		// 「没有参考图，画风会偏 AI 默认」；有了真实参考图（确认主视觉、
 		// 绑定画风库、选中样张）后这个字段被移除而不是置 false。
 		noReferenceImage: opt(bool()),
+		// 本作补充（visual-direction 任务 08）：画风库来源的作品把库
+		// 画风描述复制进 description（只读基底），这部作品在画风上的
+		// 额外要求单独写进 supplement——出图拼装接在 description 之后
+		// （docs/visuals.md 2.4 的画风描述段），不写回 description，
+		// 库文本后续变动不会让补充失真。旧工程没有此字段照常读。
+		supplement: opt(str()),
 	},
 	open,
 )

@@ -97,6 +97,18 @@ export function selectStyleReferences(
 		}))
 }
 
+/**
+ * 出图拼装的画风描述文本（docs/visuals.md 2.4 的画风描述段——固定顺序
+ * 里 supplement 紧跟 description，同处一段）：`description` 原文在前，
+ * 本作补充（visual-direction 任务 08 的结构化字段，画风库来源作品的
+ * 本作级额外要求）接在其后。没有补充时就是 description 原文——
+ * 提示词与字段落地前完全一致。
+ */
+export function styleDescriptionText(style: Style) {
+	const supplement = style.supplement?.trim()
+	return supplement ? `${style.description}\n${supplement}` : style.description
+}
+
 export function characterBriefFallback(
 	character: Drawing['characters'][number] | undefined,
 	costumeDescription: string | undefined,

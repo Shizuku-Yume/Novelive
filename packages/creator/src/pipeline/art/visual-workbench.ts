@@ -7,6 +7,7 @@ import {
 	characterBriefFallback,
 	characterDesignReference,
 	selectStyleReferences,
+	styleDescriptionText,
 } from './drawing'
 import { saveWebp } from './install'
 import { paint } from './paint'
@@ -200,7 +201,7 @@ export async function drawStyleSampleBatch(
 				characterDescriptionFallback: character
 					? characterBriefFallback(character, costume?.description)
 					: undefined,
-				style: bible.style.description,
+				style: styleDescriptionText(bible.style),
 				references,
 				characters: character ? [character] : [],
 				keep: [],
@@ -233,7 +234,7 @@ function costumeStyleDrawing(
 			character,
 			costume.description,
 		),
-		style: bible.style.description,
+		style: styleDescriptionText(bible.style),
 		references,
 		characters: [character],
 		keep: [],
@@ -416,7 +417,7 @@ export async function drawMainVisual(
 		{
 			kind: 'main-visual',
 			description: bible.style.description,
-			style: bible.style.description,
+			style: styleDescriptionText(bible.style),
 			references: selectStyleReferences(bible.style, 'main-visual'),
 			characters: [],
 			keep: [],

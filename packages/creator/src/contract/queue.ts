@@ -1,5 +1,6 @@
 import {
 	arr,
+	bool,
 	int,
 	lit,
 	nullable,
@@ -32,7 +33,11 @@ export const productionQueueSchema = obj({
 			obj({
 				...queueWork,
 				status: lit('awaiting_confirm'),
-				reason: oneOf(['confirm_visual', 'confirm_first']),
+				// confirm_visual is dead (task06 contract revision fx-ui §2):
+				// chapter rows commit and instantly resume the moment the visual
+				// gate opens, so the work never rests at it — confirm_first is
+				// the only confirm point a queue row can honestly carry.
+				reason: lit('confirm_first'),
 			}),
 			obj({
 				...queueWork,
@@ -44,6 +49,10 @@ export const productionQueueSchema = obj({
 					'stopped',
 					'crashed',
 				]),
+				// 等待视觉定稿（fx-ui §2）：视觉工作台存在且第一章放行门未开——
+				// 纯持久行投影，缺省即 false。暂停的作品在等待定稿时同样亮
+				// 「视觉设定等你定稿」，优先级高于暂停状态词。
+				visualPending: opt(bool()),
 			}),
 			// A work whose preparation (previews/synthesis/screening/candidates)
 			// is burning model calls or waits for the creator; it holds no
@@ -65,6 +74,10 @@ export const productionQueueSchema = obj({
 					done: count,
 					total: count,
 				}),
+				// 等待视觉定稿（fx-ui §2）：与 paused 行同一投影——视觉活动已
+				// 发生（卡/候选行或准备已跑完）但第一章放行门未开。准备还在跑
+				// 视觉候选时同样可以亮。
+				visualPending: opt(bool()),
 			}),
 			obj({ ...queueWork, status: lit('done') }),
 			// A bound project that could not be opened or recovered at startup:

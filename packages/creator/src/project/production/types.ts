@@ -108,6 +108,9 @@ export interface ProductionSession {
 	restoreVersion(
 		input: CommandInput<'production.restoreVersion'>,
 	): Promise<ProductionSnapshot>
+	drawStyleSamples(
+		input: CommandInput<'production.drawStyleSamples'>,
+	): Promise<ProductionSnapshot>
 	listCharacterCrops(
 		input: CommandInput<'production.listCharacterCrops'>,
 	): Promise<CommandOutput<'production.listCharacterCrops'>>

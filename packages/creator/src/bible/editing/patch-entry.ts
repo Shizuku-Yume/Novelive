@@ -49,7 +49,9 @@ const patchableFields: Record<Category, readonly string[]> = {
 	relations: ['description'],
 	timeline: ['event', 'storyTime'],
 	foreshadowing: ['description'],
-	styles: ['description', 'narration'],
+	// supplement（visual-direction 任务 08）：画风库来源作品的「本作补充」
+	// 是独立结构化字段，不再拼进 description——空字符串清除。
+	styles: ['description', 'narration', 'supplement'],
 	glossary: ['pronunciation', 'note'],
 }
 

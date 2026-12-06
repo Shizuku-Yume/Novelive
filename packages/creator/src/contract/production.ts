@@ -86,6 +86,11 @@ const visualCard = obj({
 	// 第一章主要角色（仅角色卡有意义；准备阶段按设定集写入，创作者不可改）
 	firstChapter: bool(),
 	finalizedAt: opt(int({ minimum: 0 })),
+	// 「改回草稿」会标为过期的已画好素材张数（重开确认对话框的计数——
+	// 角色卡是它自己的立绘/差分/画了它的 CG，画风卡是全部角色卡的并集；
+	// 0 时对话框走无计数文案）。快照装配时现查 asset 表，与 reopenCard
+	// 实际翻的行同一查询。
+	staleCount: opt(int({ minimum: 0 })),
 })
 
 const visualVersion = obj({
@@ -335,8 +340,12 @@ export const productionCommands = {
 		input: obj({ ...work, cardId: entityId, costumeId: opt(entityId) }),
 		output: productionSnapshotSchema,
 	},
-	// 重开一张卡回草稿。画风卡重开时全部角色卡连锁回草稿；已开工的
-	// 章节与素材不撤回，只影响尚未开工的图。
+	// 重开一张卡回草稿。画风卡重开时全部角色卡连锁回草稿；范围内
+	// 已画好的素材（角色卡：它的立绘/差分与画了它的 CG；画风卡：全部
+	// 角色卡的并集）标为过期——计数逐卡在快照 visual.cards[].staleCount
+	// 透出，界面在确认前据它说明「已用它画好的 N 张图会标为过期」。
+	// 已开工的章节与素材文件不撤回，过期的图由创作者在过期列表里
+	// 逐张保留或重画。
 	'production.reopenCard': {
 		input: obj({ ...work, cardId: entityId }),
 		output: productionSnapshotSchema,
@@ -367,6 +376,18 @@ export const productionCommands = {
 			version: int({ minimum: 1 }),
 			candidateIndex: int({ minimum: 1 }),
 		}),
+		output: productionSnapshotSchema,
+	},
+	// 「画几张画风样张」（spec「画风怎么定」末档的按需入口）：纯文字
+	// 兜底作品的样张批次本来由准备阶段/定稿补齐两个时机自动起批——
+	// 批次失败或作品在视觉工作台落地前已完成准备时，创作者在工作台
+	// 手动补一批（无需修改意见的首批；带意见的迭代走 redrawCandidates）。
+	// 已有真实参考图（末档不成立）或画风已定稿时报 invalid_config——
+	// 定稿后调整画风走「改回草稿」。批次在飞时重复调用幂等返回快照。
+	// 异步出图：命令登记批次后返回快照（样张组带 drawing 标记），
+	// 绘制完成后快照再推。
+	'production.drawStyleSamples': {
+		input: obj({ ...work, count: opt(int({ minimum: 1, maximum: 4 })) }),
 		output: productionSnapshotSchema,
 	},
 	// 列出插图裁切索引里的裁图（03 落地）。characterId 缺省时返回全部

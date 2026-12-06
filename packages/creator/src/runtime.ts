@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
@@ -15,6 +14,7 @@ import { getBible, openBibleProject } from './bible/editing'
 import { confirmBibleBatch } from './bible/editing/patch'
 import { patchBibleEntry } from './bible/editing/patch-entry'
 import { keepStaleAsset } from './bible/staleness'
+import { contentCopy } from './cache-copy'
 import { sweepCacheDir } from './cache-sweep'
 import { EventReplay } from './chat/events'
 import { registerChat } from './chat/register'
@@ -138,6 +138,12 @@ export function createCreatorRuntime(
 		options.keychainAvailable,
 	)
 	const cacheDir = join(dataDir, 'cache')
+	// 参考图/候选投影的内容寻址复制记忆（任务 08 修复轮）：bible.patch
+	// 触发的 bible.changed 会让界面每次按键重读一遍 bible.get，逐张重读
+	// 重哈希参考图是数十 MB 的 IO。键语义与工作台候选投影共用同一助手
+	// （cache-copy.ts）；键带 mtime+size，同路径重写自动失效，随运行时
+	// 寿命生灭。
+	const referenceCopyMemo = new Map<string, string>()
 	let sendEvent: ((frame: CreatorFrame) => void) | undefined = options.onEvent
 	let production: ReturnType<typeof loadProduction> | undefined
 	const editorWorks = new Map<string, ReturnType<typeof openEditorWork>>()
@@ -466,6 +472,11 @@ export function createCreatorRuntime(
 		const { project, volumeId } = await editorWork(input.workId)
 		const { saveRules } = await import('./editor/rules')
 		return saveRules(project, volumeId, input)
+	})
+	registry.register('work.getSettings', async (input) => {
+		const { project, volumeId } = await editorWork(input.workId)
+		const { readSettings } = await import('./editor/rules/settings')
+		return readSettings(project, volumeId, input)
 	})
 	registry.register('work.saveSettings', async (input) => {
 		const { project, volumeId } = await editorWork(input.workId)
@@ -870,19 +881,15 @@ export function createCreatorRuntime(
 								// 槽位判定不匹配中文前缀；不落库。
 								const slot = referenceSlotOf(reference.description)
 								const withSlot = slot ? { ...reference, slot } : reference
-								let bytes: Buffer
-								try {
-									bytes = await project.readFile(reference.path)
-								} catch (error) {
-									if (isFsError(error, 'ENOENT')) return withSlot
-									throw error
-								}
-								const cachePath = `production/${createHash('sha256').update(bytes).digest('hex')}${extname(reference.path)}`
-								const destination = join(cacheDir, cachePath)
-								if (!existsSync(destination)) {
-									await mkdir(dirname(destination), { recursive: true })
-									await writeFile(destination, bytes)
-								}
+								const cachePath = await contentCopy(
+									referenceCopyMemo,
+									cacheDir,
+									join(project.root, reference.path),
+									reference.path,
+									extname(reference.path),
+									() => project.readFile(reference.path),
+								)
+								if (cachePath === undefined) return withSlot
 								return { ...withSlot, path: cachePath }
 							}),
 						),
@@ -1011,6 +1018,9 @@ export function createCreatorRuntime(
 	)
 	registry.register('production.restoreVersion', async (input) =>
 		(await productionSession(input.workId)).restoreVersion(input),
+	)
+	registry.register('production.drawStyleSamples', async (input) =>
+		(await productionSession(input.workId)).drawStyleSamples(input),
 	)
 	registry.register('production.listCharacterCrops', async (input) =>
 		(await productionSession(input.workId)).listCharacterCrops(input),

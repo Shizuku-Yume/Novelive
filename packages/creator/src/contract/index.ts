@@ -239,6 +239,17 @@ export const commands = {
 		}),
 		output: obj({ workId: str(), directory: str() }),
 	},
+	'work.getSettings': {
+		// 作品级设置读取（不需章节行——视觉待定稿期间章节文件尚未提交，
+		// 借道 editor.snapshot 的读取必抛；「自动定稿」开关恰恰在那个
+		// 阶段最需要可用）。revision 与 editor.snapshot 的 settingsRevision
+		// 同一内容哈希，可直接喂 work.saveSettings。
+		input: obj({ workId: str({ minLength: 1 }) }),
+		output: obj({
+			revision: str({ minLength: 1 }),
+			settings: workSettingsSchema,
+		}),
+	},
 	'work.saveSettings': {
 		// PRD-7：整份作品设置的乐观修订写回；revision 即 editor.snapshot
 		// 返回的 settingsRevision，陈旧时抛 stale_revision。

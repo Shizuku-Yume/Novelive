@@ -29,6 +29,14 @@ Check after:
 
 Review: pass (base a9eb45acae6bb717b959e848f3d7867c9f6b758d, reviewer vd07-reviewer)
 
+Review (rework round 1): pass (base a9eb45acae6bb717b959e848f3d7867c9f6b758d, reviewer vd07-rework-reviewer)——无 blocker/major，两条 minor 已修：① `refTagChip` 悬停的 `border-color` 及其 transition 项在 Chip 无边框前提下是死代码，已移除（保留底色抬高悬停）；② `failureDetailLine` 注释误称 1-based 上传序号与参考图区从左到右同序——参考图区按素材类型分组排列，注释已改为如实描述序号语义（行为不变，`docs/ux.md` 核查无同样错误表述）。顺带把 spec 里一处字符串拼接改为模板字面量。
+
+Rework round 1 Check after（rework 提交 `d9f19e78`；integration 已于首轮含入本分支，rework 后合并为 Already up to date）：
+- `rework2-check-task.txt`：任务 Check（`pnpm build && headless npx playwright test tests/e2e/style-library.spec.ts`）exit 0，3 passed —— `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task07/rework2-check-task.txt`
+- `rework2-check-pnpm.txt`：`NL_REPLAY=strict pnpm check` exit 0，typecheck/lint 通过，vitest 全绿 —— `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task07/rework2-check-pnpm.txt`；首轮 attempt（`rework2-check-pnpm-attempt1-failed-under-load.txt`）仅 `m1b-offline-dry-run concurrent-sunburst` 在并行负载下断言时序帧失败——06 rework 的套件已知 race，隔离单跑本分支（`rework2-flake-rerun-m1b-offline-solo.txt`，31/31 通过）与 pristine integration 基线（`rework2-flake-m1b-offline-integration-baseline.txt`，31/31 通过）均绿，确认与本任务 diff 无关，全套重跑转绿
+- `rework2-check-e2e-styles.txt`：`pnpm build` 后画风库两 spec（`style-library.spec.ts` + `style-library.screenshots.spec.ts`）exit 0，7 passed —— `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task07/rework2-check-e2e-styles.txt`
+- `rework2-check-e2e-full.txt`：全套 e2e 119 passed / 2 failed / 3 skipped —— 两失败均为负载偶发且已记录两次运行：`m4-window-state`（已知 flake，隔离单跑 `rework2-flake-rerun-m4-window-state-solo.txt` 3/3 通过）；`m4-usage`（GPU 崩溃型负载偶发——运行 1 `rework2-flake-rerun-m4-usage-solo-run1.txt` 渲染进程崩溃断开、运行 2 `rework2-flake-rerun-m4-usage-solo-run2.txt` 1/1 通过；pristine integration 基线同样失败 `rework2-flake-m4-usage-integration-baseline.txt`，task08 收口轮全套跑中亦同现此失败并随隔离重跑转绿，根因即 followups.md W2-03 记载的既有问题）
+
 Design-advisor: vd07-design-advisor 第二轮复核无 blocking/major 遗留；按复核意见「确认样本」由主要按钮降级为次要操作、移除参考图缩放 grippers。
 
 已知既有问题（非本任务引入）：AppShell 只在 `creator.ready` 时读取 config，壳外（如 e2e 直接改写 config.json）对主题/语言的带外修改不会被重新读取；截图 spec 因此采用预置 config.json 的方式注入主题。本任务未改动该行为。

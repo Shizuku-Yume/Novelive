@@ -92,7 +92,7 @@ const classifications: Record<
 	},
 }
 
-const cleanDescription = {
+export const scriptedDescriptionItems = {
 	lines: '线稿为纯黑细线，外轮廓略粗于内部细节，笔触干净无抖动。',
 	coloring: '赛璐璐平涂，色块边界硬，饱和度高，肤色偏暖粉橙。',
 	shading: '一层硬边阴影，阴影色相偏紫，暗部压到明度三成左右。',
@@ -105,7 +105,7 @@ const cleanDescription = {
 
 /** The first describe answer of the `failing` scenario carries 柔和. */
 function bannedDescription() {
-	return { ...cleanDescription, coloring: '赛璐璐平涂，整体柔和明亮。' }
+	return { ...scriptedDescriptionItems, coloring: '赛璐璐平涂，整体柔和明亮。' }
 }
 
 /**
@@ -214,7 +214,7 @@ export function syntheticProvider(
 				body.model === 'offline-style-visual-failing'
 			return kernelSse(
 				'submit_style_description',
-				retry || !banned ? cleanDescription : bannedDescription(),
+				retry || !banned ? scriptedDescriptionItems : bannedDescription(),
 			)
 		}
 		throw new Error(

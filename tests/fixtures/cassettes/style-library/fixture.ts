@@ -187,3 +187,48 @@ export function renderFor(options: {
 export function strictImageFetch(): typeof globalThis.fetch {
 	return createReplayFetch({ mode: 'strict', directory })
 }
+
+import { scriptedDescriptionItems } from './provider'
+
+/**
+ * Shared constants for the e2e scenario and the Playwright spec that
+ * replays it (tests/e2e/style-library.spec.ts). The spec types exactly
+ * these strings; the recording embeds them in the describe/sample/trial
+ * requests, so the two sides must never drift apart.
+ */
+
+/** User description the spec types into the create dialog. */
+export const e2eUserDescription = '色彩鲜艳，线条干净，饱和度高。'
+
+/** The 上色 line as the spec edits it on the detail page before redrawing. */
+export const e2eEditedColoring =
+	'赛璐璐平涂，色块边界硬，饱和度极高，肤色偏暖粉橙。'
+
+// 录制落库的生成描述就是 provider 脚本回答的原文——constants 从它推导，
+// 两边共享一份数据，重录时 assert 保证磁带里的描述与这里逐字一致。
+
+export function formatE2eDescription(items: Record<string, string>): string {
+	return [
+		['lines', '线条'],
+		['coloring', '上色'],
+		['shading', '阴影'],
+		['eyes', '眼睛'],
+		['hair', '头发'],
+		['clothes', '衣服'],
+		['overall', '整体'],
+		['avoid', '不要什么'],
+	]
+		.map(([key, title]) => `${title}：${items[key]}`)
+		.join('\n')
+}
+
+/** Generated description as the scripted describe lands it (unedited). */
+export const e2eGeneratedDescription = formatE2eDescription(
+	scriptedDescriptionItems,
+)
+
+/** Generated description after the spec's 上色 edit. */
+export const e2eEditedGeneratedDescription = formatE2eDescription({
+	...scriptedDescriptionItems,
+	coloring: e2eEditedColoring,
+})

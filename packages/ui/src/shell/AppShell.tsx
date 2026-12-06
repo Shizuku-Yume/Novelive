@@ -16,6 +16,7 @@ import {
 	type LucideIcon,
 	Moon,
 	NotebookPen,
+	Palette,
 	PlayCircle,
 	Plus,
 	Settings,
@@ -86,9 +87,10 @@ import {
 const t = scoped('shell')
 
 const navigation = [
-	{ to: '/', icon: LibraryBig, name: msg('书库') },
-	{ to: '/usage', icon: BarChart3, name: msg('用量') },
-	{ to: '/settings', icon: Settings, name: msg('设置') },
+	{ to: '/', icon: LibraryBig, name: msg('书库'), testId: undefined },
+	{ to: '/styles', icon: Palette, name: msg('画风库'), testId: 'nav-styles' },
+	{ to: '/usage', icon: BarChart3, name: msg('用量'), testId: undefined },
+	{ to: '/settings', icon: Settings, name: msg('设置'), testId: undefined },
 ]
 
 /**
@@ -138,6 +140,7 @@ function NavItem({
 	icon: Icon,
 	disabledReason,
 	activeWhen,
+	testId,
 	children,
 }: {
 	to: string
@@ -147,6 +150,7 @@ function NavItem({
 	disabledReason?: string
 	/** 额外的激活路径（/work/:id/runs 深链也点亮「制作」）。 */
 	activeWhen?: string
+	testId?: string
 	children: ReactNode
 }) {
 	// 钩子必须无条件先于一切提前返回：禁用态下不渲染链接，代价是一次无命中匹配。
@@ -175,6 +179,7 @@ function NavItem({
 			to={to}
 			end={end}
 			className={styles.navLink}
+			data-testid={testId}
 			onClick={(event) => {
 				// 声明式 <HashRouter> 下 react-router 的 viewTransition 选项不接线
 				// （仅数据路由器支持），点击统一改走壳内的 VT 包裹导航；
@@ -742,8 +747,14 @@ export function AppShell() {
 							className={styles.navigation}
 						>
 							<SlidingIndicator containerRef={globalNavRef} axis="y" />
-							{navigation.map(({ to, icon, name }) => (
-								<NavItem key={to} to={to} end={to === '/'} icon={icon}>
+							{navigation.map(({ to, icon, name, testId }) => (
+								<NavItem
+									key={to}
+									to={to}
+									end={to === '/'}
+									icon={icon}
+									testId={testId}
+								>
 									{t(name)}
 								</NavItem>
 							))}

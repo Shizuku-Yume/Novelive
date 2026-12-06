@@ -10,6 +10,8 @@ export interface DropdownItem {
 	icon?: LucideIcon
 	danger?: boolean
 	disabled?: boolean
+	/** e2e 锚点：透传到菜单项按钮的 data-testid。 */
+	testId?: string
 	onSelect(): void
 }
 
@@ -130,13 +132,21 @@ export function Dropdown({
 					>
 						<ScrollArea viewportStyle={{ maxHeight: position.maxHeight }}>
 							{items.map(
-								({ label: text, icon: Icon, danger, disabled, onSelect }) => (
+								({
+									label: text,
+									icon: Icon,
+									danger,
+									disabled,
+									testId,
+									onSelect,
+								}) => (
 									<button
 										key={text}
 										type="button"
 										role="menuitem"
 										disabled={disabled}
 										data-danger={danger}
+										data-testid={testId}
 										className={`nl-dropdown-item ${styles.item}`}
 										onClick={() => {
 											setOpen(false)

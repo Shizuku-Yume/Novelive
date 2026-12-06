@@ -12,6 +12,9 @@ import { createStyleLibraryStore } from '../../../../packages/creator/src/style-
 import {
 	connection,
 	directory,
+	e2eEditedGeneratedDescription,
+	e2eGeneratedDescription,
+	e2eUserDescription,
 	imageModel,
 	referenceKeys,
 	runnerReferenceKeys,
@@ -43,7 +46,6 @@ import { syntheticProvider, visionFor } from './provider'
  *  - resume:  same uploads as happy; the test aborts mid-run and resumes —
  *             repeated identical requests replay in recorded cursor order.
  */
-
 process.env.NL_REPLAY = ''
 
 async function main() {
@@ -61,12 +63,22 @@ async function main() {
 			'failing',
 			'runner-full',
 			'runner-edited',
+			'e2e',
 		] as const) {
 			const stylesDir = join(scratch, scenario, 'styles')
 			const store = createStyleLibraryStore(stylesDir)
-			const style = await store.create({ name: `作者-${scenario}` })
+			// The e2e scenario creates the style with the user description the
+			// spec types into the create dialog: the describe request embeds it,
+			// so its rows differ from the unit-test scenarios and must be
+			// recorded with exactly this text.
+			const style = await store.create({
+				name: `作者-${scenario}`,
+				...(scenario === 'e2e' ? { userDescription: e2eUserDescription } : {}),
+			})
 			const keys =
-				scenario === 'runner-full' || scenario === 'runner-edited'
+				scenario === 'runner-full' ||
+				scenario === 'runner-edited' ||
+				scenario === 'e2e'
 					? runnerReferenceKeys
 					: referenceKeys
 			for (const key of keys) {
@@ -102,21 +114,33 @@ async function main() {
 					// 录制身份按规范化 JSON 派生，回放键稳定覆盖提示词与
 					// 参考图字节——multipart 边界在重放的 Request 重建中
 					// 丢失，formData 解析不出边界，不能用表单协议录制。
-					const response = await fetch(`${connection.baseUrl}/images/edits`, {
-						method: 'POST',
-						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({
-							model: imageModel,
-							prompt,
-							size: `${size.width}x${size.height}`,
-							...(transparent
-								? { background: 'transparent', output_format: 'png' }
-								: {}),
-							image: refs.map(
-								(ref) => `data:image/png;base64,${ref.toString('base64')}`,
-							),
-						}),
-					})
+					// e2e 场景按生产 wire 形状录制：真正的 imageRenderer 在
+					// seedream 协议下除了作者的字段外还发 watermark:false 与
+					// response_format:'b64_json'，且端点是 /images/generations
+					// 而不是 /images/edits（生成端点）——回放键覆盖路径与规范化
+					// 请求体，字段或路径不符都匹配不上 Electron 里的真实客户端。
+					const productionWire = scenario === 'e2e'
+					const response = await fetch(
+						`${connection.baseUrl}/images/${productionWire ? 'generations' : 'edits'}`,
+						{
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({
+								model: imageModel,
+								prompt,
+								size: `${size.width}x${size.height}`,
+								...(transparent
+									? { background: 'transparent', output_format: 'png' }
+									: {}),
+								...(productionWire
+									? { watermark: false, response_format: 'b64_json' }
+									: {}),
+								image: refs.map(
+									(ref) => `data:image/png;base64,${ref.toString('base64')}`,
+								),
+							}),
+						},
+					)
 					if (!response.ok)
 						return {
 							error: {
@@ -164,13 +188,32 @@ async function main() {
 				await runDescribe(ctx)
 				await runSamples(ctx)
 				await runTrial(ctx)
-				const recorded = await store.get(style.id)
+				let recorded = await store.get(style.id)
 				assert.equal(recorded.steps.classify.state, 'done')
 				assert.equal(recorded.steps.describe.state, 'done')
 				assert.equal(recorded.steps.samples.state, 'done')
 				assert.equal(recorded.steps.trial.state, 'done')
 				assert.ok(recorded.generatedDescription.length > 0)
 				assert.equal(recorded.trials.length, 1)
+				if (scenario === 'e2e') {
+					// The spec redraws the trial after editing the generated
+					// description on the detail page: the exact edited text is a
+					// shared constant, and the redraw draws the v2 pair with it.
+					// Recording it here captures the two v2 image rows; the v1
+					// rows above double as the analysis-run rows.
+					assert.equal(
+						recorded.generatedDescription,
+						e2eGeneratedDescription,
+						'scripted describe must land the clean eight items verbatim',
+					)
+					await store.update(style.id, (draft) => {
+						draft.generatedDescription = e2eEditedGeneratedDescription
+					})
+					await runTrial(ctx)
+					recorded = await store.get(style.id)
+					assert.equal(recorded.trials.length, 2)
+				}
+				assert.equal(recorded.trials.length, scenario === 'e2e' ? 2 : 1)
 			} finally {
 				globalThis.fetch = previousFetch
 			}

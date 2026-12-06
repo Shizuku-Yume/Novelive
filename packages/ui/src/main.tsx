@@ -16,6 +16,8 @@ import { ProductionPage } from './pages/production/ProductionPage'
 import { RunsPage } from './pages/runs/RunsPage'
 import { ModelSettingsPage } from './pages/settings/models/ModelSettingsPage'
 import { SettingsPage } from './pages/settings/SettingsPage'
+import { StyleDetailPage } from './pages/styles/detail/StyleDetailPage'
+import { StylesPage } from './pages/styles/StylesPage'
 import { UsagePage } from './pages/usage/UsagePage'
 import { WelcomePage } from './pages/welcome/WelcomePage'
 import { WorkPage } from './pages/work/WorkPage'
@@ -82,6 +84,8 @@ if (root)
 								<Route element={<AppShell />}>
 									<Route index element={<LibraryPage />} />
 									<Route path="import" element={<ImportPage />} />
+									<Route path="styles" element={<StylesPage />} />
+									<Route path="styles/:id" element={<StyleDetailPage />} />
 									<Route path="usage" element={<UsagePage />} />
 									<Route path="settings" element={<SettingsPage />} />
 									<Route

@@ -14,3 +14,32 @@
 - [ ] 删掉旧确认页及其不再使用的代码；迁移受影响的 e2e，不删测试。
 - [ ] 截图（深色、浅色，1440×900、1920×1080，Agent 面板开/关）存 `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/`，交 design-advisor 复核并修掉 blocking/major；4 种语言齐全；更新 `docs/ux.md` 确认点 1 一节。
 - [ ] wire 工作台快照与命令 from 06。
+
+## Notes
+
+### Revision (task 08) — 2026-12-06（s6-reference-commands）
+
+任务 08 的角色卡「全身 / 脸部参考：换一张、删除、上传」需要创作端命令，06 契约未覆盖（`bible.patch` 不管 references，crop 索引不暴露给界面）。经确认为任务 08 的加接线补充，新增四条命令（`packages/creator/src/contract/production.ts`，session/runtime 同路径接线）：
+
+- `production.listCharacterCrops` 输入 `{workId, characterId?}` → `{crops: [{cropId, characterId, characterName, slot: 'full'|'face', illustrationId, illustrationLabel, multiPerson, cachePath}]}`；characterId 缺省列全部角色（多人插图拆错的修正入口）；cachePath 与候选快照同一内容寻址缓存副本语义。
+- `production.setCharacterReference` 输入 `{workId, characterId, slot, cropId}` → `{references: [...]}`（bible 条目同一形状，界面免重读）。
+- `production.removeCharacterReference` 输入 `{workId, characterId, slot}` → 同上。
+- `production.uploadCharacterReference` 输入 `{workId, characterId, slot, path}` → 同上；sharp 校验图片并归一化进 `source/references/`。
+
+门禁：已定稿的角色卡报 `invalid_config`「已定稿，先改回草稿」；写入走 03 同一条角色文件路径并发 `bible.changed`（reason 'patch'）。
+
+补充（同轮，s3-character-card 实机对接发现的两个契约空缺，已落地）：references 输出（三条命令 + `bible.get` 的 characters/locations/styles）的 `path` 出网前统一投影为内容寻址缓存副本路径（`production/<sha256>.<ext>`，与候选快照 e2e 修复轮 §6 同一语义）——工程内路径是持久真相但永不出网，UI `resourceUrl()` 直用；文件缺失时保留原路径透出。每项 references 另带派生的结构化 `slot?: 'full' | 'face'`（wire 投影层按 description 前缀判定，不落库）——UI 槽位判定不匹配中文前缀、不靠位置（删除全身后脸部前移，位置契约不成立）。
+
+同轮追加（creator side）：`bible.patch` 的 characters 可编辑字段扩展 `figure.gender` / `figure.age`（枚举校验，空串清除）与 `appearance.keyColors.hair/eyes/clothing`（要求外貌描述在、三键齐全）——角色卡的人物标签编辑走直接编辑而非 Agent 提议。
+
+### Revision (task 08 修复轮) — 2026-12-06（f1-character-gaps）
+
+外形卡逐字段来源（spec「外形卡字段标明来自插图还是原文」）的诚实实现：
+
+- schema：`character.appearance.sources` 增为可选的逐字段 `'illustration' | 'text'` 映射（`description` / `hair` / `eyes` / `clothing`；`packages/format/src/model/bible.ts`），bible 条目持久形状。
+- 写作端（`synthesis/entity-card/card-patch.ts`）：按这张卡有没有裁图输入（`cropRun`）整体兜底——裁图卡全部字段标 `'illustration'`（crop-rules：看得见的细节以插图为准），纯文字卡全部标 `'text'`。**逐字段更细的真相（哪个颜色插图没体现、保留了原文）只有模型知道，但让模型逐字段声明需要改 `cardOutputSchema`——该 schema 原样进请求的工具 parameters，任何改动都失效全部 entity-card 磁带（m1a-synthesis、visual-workbench 等，需付费重录）。本修复试加过 `visual.sources` 字段并立即验证到全部 12 个合成磁带用例脱漏，遂回退：卡片级兜底是与修复前 UI 判定等价的诚实粒度，但从今起落库随行（bible.patch 的创作者编辑能逐字段翻 'text'，见下）；模型逐字段声明留作下一轮磁带重录时的契约扩展。**
+- `bible.patch`：创作者亲手改写 `appearance.description` / `appearance.keyColors.*` 时该字段来源翻成 `'text'`（不再是插图的原文）；sources 存在才更新，没有来源记录的旧工程不凭空补粗粒度假数据。
+- UI（`CharacterAppearance.tsx`）：逐字段读 `appearance.sources`，缺记录的旧工程按卡片级事实（有没有人物裁图）判定——与修复前行为一致。
+- ⓘ 原文对照：当前管线不记录被覆盖的原文内容本身（逐字段原文需要模型额外输出 `original`，同样牵动磁带重录），故 ⓘ 提示源数据不存在、UI 不展示——修复范围内只落实诚实的逐字段来源图标。
+
+逐组停止（造型区「停止」）：`production.stop` 输入扩为 union——缺省 `{workId}` 全作品立即停止（语义不变），或 `{workId, cardId, costumeId}` 成对只中止该组重画批次（`abortWorkbenchJobs` 加 `groupKey` 作用域，不动队列/准备/其他出图任务）。只给一个键被 schema 层拒掉（registry 输入校验 `invalid_config`）。`CostumeSection` 的停止按钮改成成对调用。

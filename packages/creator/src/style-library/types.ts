@@ -88,11 +88,76 @@ export const styleReferenceRecordSchema = obj(
 )
 export type StyleReferenceRecord = Static<typeof styleReferenceRecordSchema>
 
+/**
+ * 步骤失败的结构化细节（契约 §2）：一张参考图/一个出图单元一条。
+ * 参考图用 1-based 上传序号（index）与条目 id（referenceId）指代；
+ * 出图单元（样本/试画）用中文单元名（unit，如「样本·立绘·女性·深发色（沈梧）」/
+ * 「试画·女性测试角色」）指代——绝不带内部存储路径（originals/<sha>.png
+ * 之类）。message 保留底层原文供诊断，但只出现在这个结构化字段里
+ * （界面在 Details 折叠里展示），不进简短中文摘要（step.error 与
+ * 进度事件的 detail）。
+ */
+export const styleStepFailureDetailSchema = obj(
+	{
+		index: int({ minimum: 1 }),
+		referenceId: opt(str({ minLength: 1 })),
+		unit: opt(str({ minLength: 1 })),
+		message: str(),
+	},
+	{ open: true },
+)
+export type StyleStepFailureDetail = Static<typeof styleStepFailureDetailSchema>
+
 export const styleStepRecordSchema = obj(
-	{ state: stepState, error: opt(str()) },
+	{
+		state: stepState,
+		error: opt(str()),
+		details: opt(arr(styleStepFailureDetailSchema)),
+	},
 	{ open: true },
 )
 export type StyleStepRecord = Static<typeof styleStepRecordSchema>
+
+/**
+ * 步骤失败错误（契约 §2）：message 是简短中文摘要——落 step.error、
+ * 发进度事件 detail，是创作者直接看到的文本，绝不内嵌内部路径与
+ * 底层提供方原文。details 是结构化逐条细节（落 step.details，供界面
+ * 在 Details 折叠里展示）：分类失败按 1-based 序号/条目 id 指代
+ * 参考图并保留底层原文供诊断；出图失败按单元中文名指代。
+ */
+export class StyleStepError extends Error {
+	constructor(
+		message: string,
+		readonly details: StyleStepFailureDetail[] | undefined = undefined,
+	) {
+		super(message)
+		this.name = 'StyleStepError'
+	}
+}
+
+/** 步骤失败落到 step.error / 进度事件 detail 的简短文本。 */
+export function stepFailureSummary(error: unknown): string {
+	if (error instanceof Error) return error.message
+	// 命令/步骤层抛的契约错误是普通对象（{ code, message }，如
+	// renderUnavailable 的 invalid_config）——不是 Error 实例，String()
+	// 只会得到 "[object Object]"；message 是字符串时取它（创作者可见的
+	// 中文错误都在这层），否则兜底 String()。
+	if (
+		typeof error === 'object' &&
+		error !== null &&
+		'message' in error &&
+		typeof error.message === 'string'
+	)
+		return error.message
+	return String(error)
+}
+
+/** 步骤失败的结构化细节：只有 StyleStepError 才携带。 */
+export function stepFailureDetails(
+	error: unknown,
+): StyleStepFailureDetail[] | undefined {
+	return error instanceof StyleStepError ? error.details : undefined
+}
 
 export const styleTrialSchema = obj(
 	{

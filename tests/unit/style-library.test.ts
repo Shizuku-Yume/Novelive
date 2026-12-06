@@ -3,7 +3,9 @@ import { access, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { createConfigStore } from '../../packages/creator/src/config'
 import type { EventEnvelope } from '../../packages/creator/src/contract'
+import { createRegistry } from '../../packages/creator/src/registry'
 import { runClassify } from '../../packages/creator/src/style-library/analysis/classify'
 import { runDescribe } from '../../packages/creator/src/style-library/analysis/describe'
 import {
@@ -12,16 +14,19 @@ import {
 	startAnalysis,
 	stopAnalysis,
 } from '../../packages/creator/src/style-library/analysis/runner'
+import { registerStyleLibraryCommands } from '../../packages/creator/src/style-library/commands'
+import { deriveStyleStatus } from '../../packages/creator/src/style-library/status'
 import {
 	createStyleLibraryStore,
 	exportStyleForWork,
 	type StyleLibraryStore,
 } from '../../packages/creator/src/style-library/store'
-import type {
-	StepContext,
-	StyleRecord,
-	StyleStepName,
-	UsageRecorder,
+import {
+	type StepContext,
+	type StyleRecord,
+	type StyleStepName,
+	stepFailureSummary,
+	type UsageRecorder,
 } from '../../packages/creator/src/style-library/types'
 import {
 	imageModel,
@@ -33,6 +38,7 @@ import {
 } from '../fixtures/cassettes/style-library/fixture'
 import { referencePng } from '../fixtures/cassettes/style-library/images'
 import { visionFor } from '../fixtures/cassettes/style-library/provider'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 /**
  * 画风库单元测试：存储/导出走真 store（临时目录），分析四步走合成录制
@@ -524,15 +530,14 @@ test('runner runs the four steps in order with per-step persistence', async () =
 	expect(harness.calls).toHaveLength(12)
 	expect(harness.usage.image).toHaveLength(12)
 	expect(harness.usage.text.length).toBeGreaterThan(0)
-	// 样本待确认时状态不到 review；确认样本后四步全 done → review。
-	expect(current.status).toBe('analyzing')
+	// 四步全 done、样本尚未确认：状态已经是 review（待确认）——样本确认
+	// 只是 confirmTrial 入库的前置，不再是 review 状态的门（D-01）。
+	expect(current.status).toBe('review')
 	await store.update(style.id, (draft) => {
 		for (const reference of draft.references)
 			if (reference.origin === 'sample') reference.sampleStatus = 'confirmed'
 	})
-	// deriveStatus 在 runner/store 写路径上推进；确认样本只是数据变化，
-	// 状态的 review 迁移发生在下一步写操作——这里直接验证导出接口读到的
-	// 是确认后的样本集。
+	// 确认样本只是数据变化；这里直接验证导出接口读到的是确认后的样本集。
 	const exported = exportStyleForWork(await store.get(style.id), stylesDir)
 	expect(exported.references.length).toBe(10)
 	expect(
@@ -816,4 +821,238 @@ test('runner stop after both trial files written but before the record: resume r
 	expect(current.trials[0].female).toBe('trials/v1-female.webp')
 	// 没有新渲染就没有新图片用量行：两张图只算一次钱。
 	expect(harness.usage.image).toHaveLength(12)
+})
+
+test('deriveStyleStatus: four steps done without confirmed samples is review (D-01)', async () => {
+	const style = await store.create({ name: 'derive-review' })
+	await uploadReferences(style.id, ['heroine'])
+	// samples 模式、四步全 done、样本待确认（无 confirmed）：状态必须是
+	// review——样本确认只是 confirmTrial 入库的前置，不再是状态的门。
+	await store.update(style.id, (draft) => {
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+		draft.references.push({
+			id: 'sample-pending',
+			file: 'samples/sample-pending.webp',
+			assetType: 'sprite',
+			color: 'color',
+			origin: 'sample',
+			classificationEdited: false,
+			sampleStatus: 'pending',
+		})
+	})
+	expect(deriveStyleStatus(await store.get(style.id))).toBe('review')
+	// originals 模式同样四步全 done → review。
+	await store.update(style.id, (draft) => {
+		draft.referenceMode = 'originals'
+	})
+	expect(deriveStyleStatus(await store.get(style.id))).toBe('review')
+	// 任一步 failed → needs_attention；步没跑完 → analyzing。
+	await store.update(style.id, (draft) => {
+		draft.steps.samples = { state: 'failed', error: 'x' }
+	})
+	expect(deriveStyleStatus(await store.get(style.id))).toBe('needs_attention')
+	await store.update(style.id, (draft) => {
+		draft.steps.samples = { state: 'pending' }
+		draft.steps.trial = { state: 'running' }
+	})
+	expect(deriveStyleStatus(await store.get(style.id))).toBe('analyzing')
+	// ready 粘性：四步全 done 且已入库的画风保持 ready。
+	await store.update(style.id, (draft) => {
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+		draft.status = 'ready'
+	})
+	expect(deriveStyleStatus(await store.get(style.id))).toBe('ready')
+})
+
+test('runner converges a legacy all-done analyzing style to review without rerunning anything', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'runner-converge' })
+	await uploadRunnerReferences(style.id)
+	const harness = runnerHarness()
+	await startAnalysis(harness.deps, style.id)
+	let current = await store.get(style.id)
+	expect(current.status).toBe('review')
+	// 模拟规则调整前落盘的旧状态：四步全 done 但状态停在 analyzing。
+	// 再次 startAnalysis 一步也不重跑（零次新渲染），但派生状态必须先
+	// 收敛到 review——否则没有任何写操作的 run 会把 analyzing 永远留下。
+	await store.update(style.id, (draft) => {
+		draft.status = 'analyzing'
+	})
+	const callsBefore = harness.calls.length
+	await startAnalysis(harness.deps, style.id)
+	current = await store.get(style.id)
+	expect(current.status).toBe('review')
+	expect(harness.calls).toHaveLength(callsBefore)
+})
+
+test('runClassify failure error is a short Chinese summary without internal paths; details are structured (D-06)', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'classify-failure' })
+	await uploadReferences(style.id, referenceKeys)
+	// 用不存在 cassette 的 scenario 跑：strict replay 对每张图的请求都
+	// fail closed（Missing strict replay cassette，英文底层错误原文），
+	// 四张图全部失败。runClassify 必须把每张的原文收进结构化 details
+	// （按 1-based 序号 + referenceId 指代），抛出的 message 只是简短
+	// 中文摘要——不带 originals/ 内部路径、不带底层原文。
+	let thrown: unknown
+	try {
+		await runClassify(stepContext(style.id, 'missing-cassette-scenario'))
+	} catch (error) {
+		thrown = error
+	}
+	expect(thrown).toBeInstanceOf(Error)
+	const message = (thrown as Error).message
+	// 简短中文摘要形状：「N / total 张参考图分类失败」。
+	expect(message).toMatch(/^\d+ \/ \d+ 张参考图分类失败/)
+	expect(message).toContain(`${referenceKeys.length} / ${referenceKeys.length}`)
+	// 不含内部存储路径与底层 replay/provider 原文。
+	expect(message).not.toContain('originals/')
+	expect(message).not.toContain('Missing strict replay cassette')
+	// 结构化 details：每张失败参考图一条，按 1-based 序号 + referenceId
+	// 指代，底层原文只留在这里供界面 Details 折叠展示。
+	const { stepFailureDetails } = await import(
+		'../../packages/creator/src/style-library/types'
+	)
+	const details = stepFailureDetails(thrown)
+	expect(details).toBeDefined()
+	expect(details?.length).toBe(referenceKeys.length)
+	for (const detail of details ?? []) {
+		expect(detail.index).toBeGreaterThanOrEqual(1)
+		expect(detail.referenceId).toBeTruthy()
+		expect(typeof detail.message).toBe('string')
+		expect(detail.message).not.toContain('originals/')
+	}
+	// 序号覆盖上传顺序的 1..N 且互不重复。
+	expect(
+		[...(details ?? [])].map((detail) => detail.index).sort((a, b) => a - b),
+	).toEqual(referenceKeys.map((_, position) => position + 1))
+	// referenceId 都是真实条目 id。
+	const ids = new Set(
+		(await store.get(style.id)).references.map((reference) => reference.id),
+	)
+	for (const detail of details ?? [])
+		expect(ids.has(detail.referenceId ?? '')).toBe(true)
+})
+
+test('stepFailureSummary surfaces the Chinese message of plain-object contract errors (D-06 rework)', () => {
+	// 契约错误是普通对象不是 Error 实例（renderUnavailable、confirmTrial
+	// 前置、store 的 not_found 都是这个形状）：String() 只会得到
+	// "[object Object]"。摘要必须取其 message——这才是创作者在界面上
+	// 看到的中文失败原因。
+	expect(
+		stepFailureSummary({
+			code: 'invalid_config',
+			message: '图片模型没有配置，先在设置里填好图片模型的地址和模型名',
+		}),
+	).toBe('图片模型没有配置，先在设置里填好图片模型的地址和模型名')
+	// Error 实例走 message；message 非字符串/缺失时兜底 String()。
+	expect(stepFailureSummary(new Error('boom'))).toBe('boom')
+	expect(stepFailureSummary({ code: 'internal' })).not.toBe('')
+	expect(stepFailureSummary('plain string')).toBe('plain string')
+})
+
+// --- confirmTrial 入库前置守卫（commands.ts，契约 §3）--------------------
+
+function commandHarness() {
+	// 真 registry + 真 store 的命令层接线：confirmTrial 的前置守卫只在
+	// 命令实现里，不走 registry 就测不到。config/publish/strictReplayOptions
+	// 是守卫路径不碰的依赖，按最素形状给出（confirmTrial 同步抛在
+	// updateAndPublish 的 mutate 里，视觉/图片模型工厂根本不会被调用）。
+	const registry = createRegistry()
+	registerStyleLibraryCommands(registry, {
+		dataDir: directory,
+		config: createConfigStore(directory, createTestCipher(), true),
+		publish: () => {},
+		strictReplayOptions: () => undefined,
+	})
+	const signal = new AbortController().signal
+	return {
+		run: (name: 'styleLibrary.confirmTrial', input: { styleId: string }) =>
+			registry.run(name, input, signal),
+	}
+}
+
+async function confirmTrialError(styleId: string): Promise<{
+	code?: string
+	message?: string
+}> {
+	const harness = commandHarness()
+	try {
+		await harness.run('styleLibrary.confirmTrial', { styleId })
+		throw new Error('confirmTrial unexpectedly succeeded')
+	} catch (error) {
+		return error as { code?: string; message?: string }
+	}
+}
+
+test('confirmTrial rejects when not all four steps are done', async () => {
+	const style = await store.create({ name: 'confirm-steps' })
+	await uploadReferences(style.id, ['heroine'])
+	// 默认四步全 pending → invalid_state「分析还没有跑完」。
+	const pending = await confirmTrialError(style.id)
+	expect(pending.code).toBe('invalid_state')
+	expect(pending.message).toContain('分析还没有跑完')
+	// 差一步没跑完同样拒绝（trial 还停在 pending）。
+	await store.update(style.id, (draft) => {
+		draft.steps.classify = { state: 'done' }
+		draft.steps.describe = { state: 'done' }
+		draft.steps.samples = { state: 'done' }
+	})
+	const partial = await confirmTrialError(style.id)
+	expect(partial.code).toBe('invalid_state')
+	expect(partial.message).toContain('分析还没有跑完')
+})
+
+test('confirmTrial in samples mode rejects without a confirmed sample', async () => {
+	const style = await store.create({ name: 'confirm-samples' })
+	await uploadReferences(style.id, ['heroine'])
+	// 四步全 done、samples 模式、只有 pending 样本（一张 confirmed 都没有）
+	// → invalid_state「还没有确认任何样本」。样本确认是入库门槛，
+	// 不再是 review 状态的门（D-01），但门槛本身必须还在。
+	await store.update(style.id, (draft) => {
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+		draft.references.push({
+			id: 'sample-unconfirmed',
+			file: 'samples/sample-unconfirmed.webp',
+			assetType: 'sprite',
+			color: 'color',
+			origin: 'sample',
+			classificationEdited: false,
+			sampleStatus: 'pending',
+		})
+	})
+	const rejected = await confirmTrialError(style.id)
+	expect(rejected.code).toBe('invalid_state')
+	expect(rejected.message).toContain('还没有确认任何样本')
+	// 确认一张样本后门槛放行：version +1、status ready。
+	await store.update(style.id, (draft) => {
+		const sample = draft.references.find(
+			(reference) => reference.origin === 'sample',
+		)
+		if (sample) sample.sampleStatus = 'confirmed'
+	})
+	const confirmed = (await commandHarness().run('styleLibrary.confirmTrial', {
+		styleId: style.id,
+	})) as StyleRecord
+	expect(confirmed.status).toBe('ready')
+	expect(confirmed.version).toBe(1)
+})
+
+test('confirmTrial in originals mode succeeds with four steps done and no samples at all', async () => {
+	const style = await store.create({ name: 'confirm-originals' })
+	await uploadReferences(style.id, ['heroine'])
+	// originals 模式不用样本、无样本前置：四步全 done 即可入库。
+	await store.update(style.id, (draft) => {
+		draft.referenceMode = 'originals'
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+	})
+	const result = (await commandHarness().run('styleLibrary.confirmTrial', {
+		styleId: style.id,
+	})) as StyleRecord
+	expect(result.status).toBe('ready')
+	expect(result.version).toBe(1)
+	// 盘上落库的也是 ready（updateAndPublish 的写经真 store 原子落盘）。
+	const persisted = await store.get(style.id)
+	expect(persisted.status).toBe('ready')
+	expect(persisted.version).toBe(1)
 })

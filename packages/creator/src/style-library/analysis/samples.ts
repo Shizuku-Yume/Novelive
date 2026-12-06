@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { effectiveDescription } from '../store'
-import type { StepContext } from '../types'
+import { type StepContext, StyleStepError } from '../types'
 import {
 	compileStylePrompt,
 	pickStyleReferences,
@@ -283,7 +283,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 	}
 
 	let generated = 0
-	for (const slot of runnable) {
+	for (const [slotPosition, slot] of runnable.entries()) {
 		ctx.signal.throwIfAborted()
 		// 每张图参考在生成时现取：创作者中途删参考图时，下一张立刻按
 		// 最新列表挑（契约 §3：分析中也可删，运行中的步骤读到最新列表）。
@@ -336,7 +336,18 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 			// 取消是中断不是失败：signal 中止后渲染句柄返回 cancelled，
 			// 抛 AbortError 让 runner 把步落回 pending 而不是 failed。
 			if (result.error.code === 'cancelled') ctx.signal.throwIfAborted()
-			throw new Error(result.error.message)
+			// 底层 provider 原文不进给创作者看的摘要：按槽位中文名指代，
+			// 原文落 details（界面 Details 折叠展示）。
+			throw new StyleStepError(
+				`生成样本「${slot.label}」失败，点重试可以只补没画出来的`,
+				[
+					{
+						index: slotPosition + 1,
+						unit: `样本·${slot.label}`,
+						message: result.error.message,
+					},
+				],
+			)
 		}
 		const webp = await toLosslessWebp(result.bytes)
 		const refId = randomUUID().replaceAll('-', '').slice(0, 12)

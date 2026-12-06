@@ -1,7 +1,7 @@
 import { access, mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { effectiveDescription } from '../store'
-import type { StepContext } from '../types'
+import { type StepContext, StyleStepError } from '../types'
 import {
 	compileStylePrompt,
 	pickStyleReferences,
@@ -114,7 +114,18 @@ async function drawTrial(
 		// 取消是中断不是失败：signal 中止后渲染句柄返回 cancelled，
 		// 抛 AbortError 让 runner/命令层把步落回 pending 而不是 failed。
 		if (result.error.code === 'cancelled') ctx.signal.throwIfAborted()
-		throw new Error(result.error.message)
+		// 底层 provider 原文不进给创作者看的摘要：按测试角色指代，
+		// 原文落 details（界面 Details 折叠展示）。
+		throw new StyleStepError(
+			`试画${figure.gender === 'female' ? '女性' : '男性'}测试角色（${figure.name}）失败，点重试可以只补没画出来的`,
+			[
+				{
+					index: index + 1,
+					unit: `试画·${figure.gender === 'female' ? '女性' : '男性'}测试角色（${figure.name}）`,
+					message: result.error.message,
+				},
+			],
+		)
 	}
 	const webp = await toLosslessWebp(result.bytes)
 	const path = join(

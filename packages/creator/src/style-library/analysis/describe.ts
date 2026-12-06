@@ -166,7 +166,7 @@ async function requestDescription(
 		agentCtx,
 	)
 	if (result.status === 'escalated')
-		throw new Error(`画风描述模型没有给出结果：${result.reason}`)
+		throw new Error('画风描述模型没有给出结果，点重试再跑一次')
 	if (result.status === 'policy_blocked')
 		throw new Error('画风描述被内容策略拦截')
 	ctx.recordUsage.text(

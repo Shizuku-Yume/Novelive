@@ -73,7 +73,31 @@ export const styleReferenceDtoSchema = obj(
 )
 export type StyleReferenceDto = Static<typeof styleReferenceDtoSchema>
 
-const stepRecord = obj({ state: stepState, error: opt(str()) }, { open: true })
+/**
+ * 步骤失败的结构化细节（契约文档 §2）：一张参考图/一个出图单元一条。
+ * 参考图用 1-based 上传序号（index）与条目 id（referenceId）指代；
+ * 出图单元用中文单元名（unit）指代——绝不带内部存储路径。message 是
+ * 底层原文，只在这个字段里出现，界面在 Details 折叠里展示；创作者
+ * 直接看到的横幅只是 step.error 的简短中文摘要。
+ */
+const stepFailureDetail = obj(
+	{
+		index: int({ minimum: 1 }),
+		referenceId: opt(id),
+		unit: opt(id),
+		message: str(),
+	},
+	{ open: true },
+)
+
+const stepRecord = obj(
+	{
+		state: stepState,
+		error: opt(str()),
+		details: opt(arr(stepFailureDetail)),
+	},
+	{ open: true },
+)
 
 export const styleDtoSchema = obj(
 	{

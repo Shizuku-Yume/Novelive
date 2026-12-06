@@ -17,12 +17,15 @@ import {
 	stopAnalysis,
 } from './analysis/runner'
 import { redrawTrial } from './analysis/trial'
+import { deriveStyleStatus } from './status'
 import { createStyleLibraryStore } from './store'
 import {
 	type StepProgress,
 	type StyleRecord,
 	type StyleStepName,
 	type StyleStepState,
+	stepFailureDetails,
+	stepFailureSummary,
 	styleRecordFile,
 	type UsageRecorder,
 } from './types'
@@ -52,29 +55,6 @@ function isAbortError(error: unknown): boolean {
 		error instanceof Error &&
 		(error.name === 'AbortError' || error.name === 'APIUserAbortError')
 	)
-}
-
-/**
- * 状态迁移（契约 §2）：任一步 failed → needs_attention；四步全部 done
- * 且存在已确认样本（或用户选用 originals 模式）→ review；其余为 analyzing。
- * ready 只有 confirmTrial 能进入，且确认后不因后续编辑自动退出
- * （重新分析/重画试画把状态归零由 startAnalysis/redrawTrial 显式做）。
- */
-function deriveStatus(style: StyleRecord): StyleRecord['status'] {
-	if (style.status === 'ready') return 'ready'
-	const steps = Object.values(style.steps)
-	if (steps.some((step) => step.state === 'failed')) return 'needs_attention'
-	if (
-		steps.every((step) => step.state === 'done') &&
-		(style.referenceMode === 'originals' ||
-			style.references.some(
-				(reference) =>
-					reference.origin === 'sample' &&
-					reference.sampleStatus === 'confirmed',
-			))
-	)
-		return 'review'
-	return 'analyzing'
 }
 
 /**
@@ -342,7 +322,7 @@ export function registerStyleLibraryCommands(
 				if (draft.steps[name].state === 'running')
 					draft.steps[name] = { state: 'pending' }
 			}
-			draft.status = deriveStatus(draft)
+			draft.status = deriveStyleStatus(draft)
 		})
 	})
 
@@ -371,7 +351,7 @@ export function registerStyleLibraryCommands(
 						...draft.references.splice(index, 1).map((entry) => entry.file),
 					)
 			}
-			draft.status = deriveStatus(draft)
+			draft.status = deriveStyleStatus(draft)
 		})
 		for (const file of deletions) {
 			await rm(store.referenceFilePath(input.styleId, file), { force: true })
@@ -430,7 +410,7 @@ export function registerStyleLibraryCommands(
 			if (!owns()) return
 			await store.update(styleId, (draft) => {
 				draft.steps.trial = { state: 'done' }
-				draft.status = deriveStatus(draft)
+				draft.status = deriveStyleStatus(draft)
 			})
 			publishProgress(styleId, 'trial', 'done')
 		} catch (error) {
@@ -441,10 +421,15 @@ export function registerStyleLibraryCommands(
 				})
 				publishProgress(styleId, 'trial', 'pending')
 			} else {
-				const detail = error instanceof Error ? error.message : String(error)
+				const detail = stepFailureSummary(error)
+				const details = stepFailureDetails(error)
 				await store.update(styleId, (draft) => {
-					draft.steps.trial = { state: 'failed', error: detail }
-					draft.status = deriveStatus(draft)
+					draft.steps.trial = {
+						state: 'failed',
+						error: detail,
+						...(details?.length ? { details } : {}),
+					}
+					draft.status = deriveStyleStatus(draft)
 				})
 				publishProgress(styleId, 'trial', 'failed', { detail })
 			}
@@ -457,6 +442,26 @@ export function registerStyleLibraryCommands(
 	}
 	registry.register('styleLibrary.confirmTrial', async (input) =>
 		updateAndPublish(input.styleId, (style) => {
+			// 确认入库的前置（契约 §2/§3）：四步全部跑完；samples 模式下至少
+			// 有一张已确认样本（originals 模式不用样本，无此前置）。样本确认
+			// 只是这道入库门槛——它不再是 review 状态的门。
+			if (!stepNames.every((name) => style.steps[name].state === 'done'))
+				throw {
+					code: 'invalid_state',
+					message: '分析还没有跑完，等四步全部完成后再确认入库',
+				}
+			if (
+				style.referenceMode === 'samples' &&
+				!style.references.some(
+					(reference) =>
+						reference.origin === 'sample' &&
+						reference.sampleStatus === 'confirmed',
+				)
+			)
+				throw {
+					code: 'invalid_state',
+					message: '还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+				}
 			if (input.generatedDescription !== undefined)
 				style.generatedDescription = input.generatedDescription
 			// 确认入库：版本 +1、状态 ready（契约 §3）。
@@ -468,7 +473,7 @@ export function registerStyleLibraryCommands(
 	registry.register('styleLibrary.setReferenceMode', async (input) =>
 		updateAndPublish(input.styleId, (style) => {
 			style.referenceMode = input.mode
-			style.status = deriveStatus(style)
+			style.status = deriveStyleStatus(style)
 		}),
 	)
 

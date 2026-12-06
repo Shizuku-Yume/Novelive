@@ -1,3 +1,4 @@
+export { deriveStyleStatus } from './status'
 export {
 	createStyleLibraryStore,
 	effectiveDescription,
@@ -16,9 +17,15 @@ export type {
 	StyleReferenceMode,
 	StyleReferenceRecord,
 	StyleStatus,
+	StyleStepFailureDetail,
 	StyleStepName,
 	StyleStepRecord,
 	StyleStepState,
 	StyleTrial,
 	UsageRecorder,
+} from './types'
+export {
+	StyleStepError,
+	stepFailureDetails,
+	stepFailureSummary,
 } from './types'

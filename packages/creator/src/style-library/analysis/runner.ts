@@ -1,6 +1,7 @@
 import type { EventEnvelope } from '../../contract'
 import type { TextConnection } from '../../models/text'
 import type { RenderImage } from '../../pipeline/art/production'
+import { deriveStyleStatus } from '../status'
 import type { StyleLibraryStore } from '../store'
 import type {
 	StepContext,
@@ -9,6 +10,7 @@ import type {
 	StyleStepState,
 	UsageRecorder,
 } from '../types'
+import { stepFailureDetails, stepFailureSummary } from '../types'
 import { runClassify } from './classify'
 import { runDescribe } from './describe'
 import { runSamples } from './samples'
@@ -63,35 +65,6 @@ function isAbortError(error: unknown): boolean {
 		error instanceof Error &&
 		(error.name === 'AbortError' || error.name === 'APIUserAbortError')
 	)
-}
-
-/**
- * 派生状态（与 commands.ts 的 deriveStatus 同规则；runner 不能依赖
- * commands.ts——依赖方向相反——因此这里保留一份相同实现）：任一步
- * failed → needs_attention；四步全 done 且 samples 模式存在已确认样本
- * （或 originals 模式）→ review；其余 analyzing。ready 不由 runner 进入
- * （只有 confirmTrial 命令能确认入库），已在 ready 的画风重跑分析时
- * 由命令层先行归零。
- */
-function deriveStatus(style: {
-	status: string
-	referenceMode: string
-	steps: Record<string, { state: string }>
-	references: { origin: string; sampleStatus?: string }[]
-}): 'analyzing' | 'review' | 'needs_attention' {
-	const steps = Object.values(style.steps)
-	if (steps.some((step) => step.state === 'failed')) return 'needs_attention'
-	if (
-		steps.every((step) => step.state === 'done') &&
-		(style.referenceMode === 'originals' ||
-			style.references.some(
-				(reference) =>
-					reference.origin === 'sample' &&
-					reference.sampleStatus === 'confirmed',
-			))
-	)
-		return 'review'
-	return 'analyzing'
 }
 
 type LiveRun = {
@@ -150,6 +123,16 @@ async function runPipeline(
 ): Promise<void> {
 	const { store, signal } = { store: deps.store, signal: controller.signal }
 	const owns = () => liveRuns.get(styleId)?.controller === controller
+	// 进循环前先收敛一次派生状态：四步早已全 done 的画风（比如规则调整
+	// 前落盘的 analyzing）不会再有任何一步进 running，循环里没有任何
+	// 写操作——不在这里补写，状态会永远停在 analyzing。状态真的变了要发
+	// changed，否则界面读不到这次收敛。
+	const before = await store.get(styleId)
+	const converged = await store.update(styleId, (draft) => {
+		const derived = deriveStyleStatus(draft)
+		if (draft.status !== 'ready') draft.status = derived
+	})
+	if (converged.status !== before.status) publishChanged(deps, styleId)
 	for (const step of stepOrder) {
 		if (signal.aborted) break
 		// 只跑非 done 的步：resume 的「只补没完成的部分」在步级由这里
@@ -186,10 +169,15 @@ async function runPipeline(
 				publishChanged(deps, styleId)
 				return
 			}
-			const detail = error instanceof Error ? error.message : String(error)
+			const detail = stepFailureSummary(error)
+			const details = stepFailureDetails(error)
 			await store.update(styleId, (draft) => {
-				draft.steps[step] = { state: 'failed', error: detail }
-				const derived = deriveStatus(draft)
+				draft.steps[step] = {
+					state: 'failed',
+					error: detail,
+					...(details?.length ? { details } : {}),
+				}
+				const derived = deriveStyleStatus(draft)
 				if (draft.status !== 'ready') draft.status = derived
 			})
 			publishEvent(deps, styleId, step, 'failed', { detail })
@@ -203,7 +191,7 @@ async function runPipeline(
 		await store.update(styleId, (draft) => {
 			if (draft.steps[step].state === 'running')
 				draft.steps[step] = { state: 'done' }
-			const derived = deriveStatus(draft)
+			const derived = deriveStyleStatus(draft)
 			if (draft.status !== 'ready') draft.status = derived
 		})
 		publishEvent(deps, styleId, step, 'done')

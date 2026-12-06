@@ -10,7 +10,12 @@ import {
 import { loadPrompt } from '../../agent/prompts.js'
 import type { TextConnection } from '../../models/text/index.js'
 import { SpendBudgetError } from '../../usage/spend.js'
-import type { StepContext, StyleReferenceRecord } from '../types.js'
+import {
+	type StepContext,
+	type StyleReferenceRecord,
+	StyleStepError,
+	type StyleStepFailureDetail,
+} from '../types.js'
 import {
 	mimeTypeOf,
 	totalsToUsage,
@@ -27,6 +32,12 @@ import {
  * 中断或失败的重跑只补没标记的图；`classificationEdited` 的条目永不覆盖。
  * 全部判完才把 classify 步记 done——状态的读写都在 store.update 的串行链里，
  * 不需要额外的合并写。
+ *
+ * 单张失败不炸整批：失败的图收进结构化 details（1-based 上传序号 +
+ * 条目 id 指代，底层原文只留在这里供界面 Details 折叠展示），其余图
+ * 照常判完；步末有失败时抛 StyleStepError——message 是简短中文摘要
+ * （「N / total 张参考图分类失败」），绝不内嵌内部存储路径
+ * （originals/<sha>.png）与底层 provider 原文（契约 §2，D-06）。
  */
 
 const classifyOutput = obj({
@@ -152,8 +163,17 @@ export async function runClassify(ctx: StepContext): Promise<void> {
 	).length
 	let done = total - pending.length
 	ctx.progress({ detail: '分类参考图', imagesDone: done, imagesTotal: total })
+	// 参考图按上传顺序的 1-based 序号指代（含已分类/用户改过的条目——
+	// 序号在创作者眼里就是参考图区从左到右的第几张）；失败细节落
+	// step.details 供界面 Details 折叠展示，底层原文只进 details，
+	// 不进抛给创作者的简短摘要。
+	const ordinalOf = new Map(
+		style.references
+			.filter((reference) => reference.origin === 'original')
+			.map((reference, position) => [reference.id, position + 1] as const),
+	)
 	const lanes = pool(3)
-	const failures: string[] = []
+	const failures: StyleStepFailureDetail[] = []
 	await Promise.all(
 		pending.map((reference) =>
 			lanes.run(async () => {
@@ -172,9 +192,14 @@ export async function runClassify(ctx: StepContext): Promise<void> {
 					)
 						if (current instanceof SpendBudgetError) throw current
 					ctx.signal.throwIfAborted()
-					failures.push(
-						`${reference.file}: ${error instanceof Error ? error.message : String(error)}`,
-					)
+					const index = ordinalOf.get(reference.id)
+					if (index === undefined)
+						throw new Error('分类失败的参考图不在原图列表里')
+					failures.push({
+						index,
+						referenceId: reference.id,
+						message: error instanceof Error ? error.message : String(error),
+					})
 					return
 				}
 				done += 1
@@ -187,7 +212,10 @@ export async function runClassify(ctx: StepContext): Promise<void> {
 		),
 	)
 	if (failures.length)
-		throw new Error(`分类失败 ${failures.length} 张：${failures.join('；')}`)
+		throw new StyleStepError(
+			`${failures.length} / ${total} 张参考图分类失败，点重试可以只补没分类的`,
+			failures,
+		)
 	await ctx.store.update(ctx.styleId, (style) => {
 		style.steps.classify = { state: 'done' }
 	})

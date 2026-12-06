@@ -1,0 +1,557 @@
+/* 角色卡：参考图槽位、外形卡、造型候选、版本历史抽屉。
+   全部颜色/圆角/阴影/字号/间距取自 tokens；滚动区域交给组件库
+   ScrollArea / OverlayScrollbar（Drawer / Modal 内部已带）。 */
+
+.card {
+	display: grid;
+	gap: var(--space-7);
+	min-width: 0;
+}
+
+.section {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.sectionHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+/* —— 参考图：全身 3:4 高 220px contain，脸部正方形 120px —— */
+
+.references {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-5);
+}
+
+.refSlot {
+	position: relative;
+	display: grid;
+	gap: var(--space-2);
+	justify-items: center;
+}
+
+.refFrame {
+	position: relative;
+	display: block;
+	width: 100%;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	overflow: hidden;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.refFull {
+	width: 165px;
+	height: 220px;
+}
+
+.refFace {
+	width: 120px;
+	height: 120px;
+}
+
+.refFrame img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+.refSlot:hover .refFrame,
+.refSlot:focus-within .refFrame {
+	box-shadow: var(--shadow-glass);
+}
+
+/* 空槽：可拖放上传区。虚线下沉底 + 居中天平图标，悬停/聚焦/拖入提亮。 */
+.refEmpty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	border: 1px dashed var(--hairline-strong);
+	border-radius: var(--radius-md);
+	background: var(--surface-sunken);
+	color: var(--color-outline);
+	cursor: pointer;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		background-color var(--dur-fast) var(--ease-out);
+}
+
+.refEmpty:hover,
+.refEmpty:focus-visible,
+.refEmpty[data-drop="true"] {
+	border-color: var(--accent-border-30);
+	background: var(--accent-wash);
+	color: var(--color-on-surface-variant);
+}
+
+.refEmptyText {
+	font-size: var(--text-11);
+	text-align: center;
+}
+
+/* 悬停 / 聚焦露出的行内操作（换一张 / 删除 / 上传）：
+   沿用 .row-actions 语义——平时隐藏，hover / focus-within 浮现。 */
+.refActions {
+	position: absolute;
+	z-index: 2;
+	inset-inline: var(--space-1);
+	bottom: var(--space-1);
+	display: flex;
+	justify-content: center;
+	gap: var(--space-px-2);
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.refSlot:hover .refActions,
+.refSlot:focus-within .refActions {
+	opacity: 1;
+}
+
+.refAction {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-2);
+	padding: 2px var(--space-1);
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-sm);
+	background: var(--veil-90);
+	box-shadow: var(--shadow-chip);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-10);
+	cursor: pointer;
+	transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.refAction:hover:not(:disabled) {
+	background: var(--color-surface-container-lowest);
+	color: var(--color-on-surface);
+}
+
+.refAction:disabled {
+	cursor: default;
+	opacity: 0.6;
+}
+
+/* 槽位下方的来源行（插图 3 · 多人）：安静 11px。 */
+.refCaption {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	max-width: 165px;
+	margin: 0;
+	overflow: hidden;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* —— 换一张 Modal：按来源插图分组 + 其他角色的裁图 —— */
+
+.pickerGroups {
+	display: grid;
+	gap: var(--space-5);
+}
+
+.pickerGroup {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.pickerGroupTitle {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-weight: 500;
+}
+
+.pickerGrid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: var(--space-3);
+}
+
+.pickerItem {
+	position: relative;
+	display: grid;
+	gap: var(--space-1);
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+}
+
+.pickerItem img {
+	display: block;
+	width: 100%;
+	height: 108px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	object-fit: contain;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.pickerItemLabel {
+	overflow: hidden;
+	color: var(--color-outline);
+	font-size: var(--text-10);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* —— 外形卡：两列 Field + TextInput，来源图标（插图 / 原文）—— */
+
+.appearanceGrid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-4) var(--space-5);
+}
+
+@media (max-width: 720px) {
+	.appearanceGrid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.fieldWide {
+	grid-column: 1 / -1;
+}
+.fieldShell {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-6);
+	min-width: 0;
+}
+
+.fieldLabelRow {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-2);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+/* 字段标签后的来源标记：13px lucide（Image 来自插图 / BookOpen 来自原文），
+   ⓘ 悬停提示写插图覆盖前的原文。 */
+.sourceMark {
+	display: inline-flex;
+	align-items: center;
+	margin-inline-start: var(--space-1);
+	color: var(--color-outline);
+	vertical-align: -2px;
+}
+
+/* —— 人物标签 —— */
+
+.figureRow {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-4) var(--space-6);
+}
+
+.figureField {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 160px;
+}
+
+.figureLabel {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+/* —— 造型：候选网格（一行 3 张，radio 选用）—— */
+
+.costume {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.costumeHeader {
+	float: left;
+	width: 100%;
+	padding: 0;
+}
+
+.costumeTitle {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.costumeFailed {
+	color: var(--color-error);
+	font-size: var(--text-11);
+	font-weight: 400;
+}
+
+.versionNote {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.versionBase {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-4);
+	padding: var(--space-4);
+}
+
+.candidate {
+	position: relative;
+	display: grid;
+	gap: var(--space-2);
+}
+
+.candidateLabel {
+	position: relative;
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+	cursor: pointer;
+}
+
+.candidateLabel input {
+	position: absolute;
+	z-index: 1;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	opacity: 0;
+	cursor: pointer;
+}
+
+.candidateLabel input:disabled {
+	cursor: default;
+}
+
+.candidateLabel img {
+	display: block;
+	width: 100%;
+	height: 180px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	object-fit: contain;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.candidateCaption {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.candidateBadge {
+	position: absolute;
+	z-index: 2;
+	top: var(--space-px-6);
+	right: var(--space-px-6);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+	pointer-events: none;
+}
+
+/* 重画进行中的覆盖：与 bible 页 shimmerOverlay 同一语言——
+   扫光渐变 + ink-shimmer 文字，叠在被改的那张候选上。 */
+.shimmerOverlay {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-px-6);
+	padding: var(--space-px-6);
+	border-radius: var(--radius-md);
+	background: linear-gradient(
+		110deg,
+		var(--panel-75) 30%,
+		var(--white-80) 50%,
+		var(--panel-75) 70%
+	);
+	background-size: 200% 100%;
+	animation: skeleton-wave 1.5s linear infinite;
+}
+
+.shimmerContent {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-primary);
+}
+
+.shimmerText {
+	font-size: var(--text-11);
+	font-weight: 600;
+}
+
+/* 「在这张基础上改」行：48px 基底缩略图 + 自适应意见框 + 张数 + 重画钮。 */
+.redrawRow {
+	display: flex;
+	align-items: flex-end;
+	gap: var(--space-3);
+}
+
+.redrawThumb {
+	position: relative;
+	flex-shrink: 0;
+	width: 48px;
+	height: 48px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	overflow: hidden;
+}
+
+.redrawThumb img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+.redrawNote {
+	flex: 1;
+	min-width: 0;
+}
+
+.redrawNoteGrow {
+	display: block;
+}
+
+.redrawNote textarea {
+	resize: none;
+	overflow-y: auto;
+}
+
+.redrawProgress {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+/* —— 版本历史抽屉 —— */
+
+.versionList {
+	display: grid;
+	gap: var(--space-5);
+}
+
+.versionBlock {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.versionMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.versionThumbs {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-2);
+}
+
+.versionThumbs img {
+	display: block;
+	width: 100%;
+	height: 88px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	object-fit: contain;
+}
+
+.versionNoteText {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.versionActions {
+	display: flex;
+	align-items: center;
+}
+
+/* —— 空态与提示 —— */
+
+.noticeActions {
+	display: inline-flex;
+}
+
+.pickerItem:hover img,
+.pickerItem:focus-visible img {
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-focus);
+}
+
+.pickerItem[data-current="true"] img {
+	border-color: var(--color-primary);
+}
+
+.candidateLabel:hover img {
+	box-shadow: var(--shadow-glass);
+}
+
+/* 键盘焦点：视觉隐藏的 radio 铺满 label，焦点环画在候选图上。 */
+.candidateLabel input:focus-visible ~ img {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.candidate[data-selected="true"] .candidateLabel img {
+	border-color: var(--color-primary);
+}

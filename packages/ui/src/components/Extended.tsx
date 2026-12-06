@@ -444,6 +444,8 @@ export function ConfirmDialog({
 	cancelLabel,
 	danger,
 	busy,
+	testId,
+	confirmTestId,
 	onConfirm,
 	onCancel,
 }: {
@@ -454,6 +456,9 @@ export function ConfirmDialog({
 	cancelLabel?: string
 	danger?: boolean
 	busy?: boolean
+	/** e2e 锚点：透传到对话框正文与确认按钮的 data-testid。 */
+	testId?: string
+	confirmTestId?: string
 	onConfirm: () => void
 	onCancel: () => void
 }) {
@@ -472,6 +477,7 @@ export function ConfirmDialog({
 					<Button
 						variant={danger ? 'danger' : 'primary'}
 						loading={busy}
+						data-testid={confirmTestId}
 						onClick={onConfirm}
 					>
 						{confirmLabel ?? t('确认')}
@@ -479,7 +485,9 @@ export function ConfirmDialog({
 				</>
 			}
 		>
-			<p className={styles.confirmMessage}>{message}</p>
+			<p className={styles.confirmMessage} data-testid={testId}>
+				{message}
+			</p>
 		</Modal>
 	)
 }

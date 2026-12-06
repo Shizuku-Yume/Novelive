@@ -448,7 +448,7 @@ export function ItemInspector({
 				{isWorkbenchCandidate ? (
 					<Link
 						className="nl-btn nl-btn-ghost"
-						to={workRoute('confirmVisual', workId)}
+						to={workRoute('visual', workId)}
 					>
 						{t('去视觉设定')}
 					</Link>

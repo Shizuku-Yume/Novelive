@@ -113,7 +113,7 @@ function pausedLabel(work: InactiveRow) {
 function confirmRoute(
 	work: Extract<InactiveRow, { status: 'awaiting_confirm' }>,
 ) {
-	return work.reason === 'confirm_visual' ? 'confirmVisual' : 'confirmFirst'
+	return work.reason === 'confirm_visual' ? 'visual' : 'confirmFirst'
 }
 
 function Cover({ workId }: { workId: string }) {

@@ -413,7 +413,7 @@ export function ProductionPage() {
 		snapshot.visual !== null && !snapshot.visual.gates.firstChapterReady
 	const gate =
 		phase === 'confirm-visual' || visualPending
-			? 'confirmVisual'
+			? 'visual'
 			: phase === 'confirm-first'
 				? 'confirmFirst'
 				: undefined
@@ -557,7 +557,7 @@ export function ProductionPage() {
 					)}
 					{gate && (
 						<ButtonLink variant="primary" to={workRoute(gate, workId)}>
-							{gate === 'confirmVisual' ? t('视觉设定') : t('确认第一章')}
+							{gate === 'visual' ? t('视觉设定') : t('确认第一章')}
 						</ButtonLink>
 					)}
 				</div>

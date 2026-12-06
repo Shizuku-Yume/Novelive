@@ -985,7 +985,9 @@ export function AppShell() {
 									? true
 									: agentPosition.kind === 'editor'
 										? pathname.includes('/edit')
-										: pathname.includes('/bible')
+										: agentPosition.kind === 'visual'
+											? pathname.includes('/visual')
+											: pathname.includes('/bible')
 							}
 							modelMissing={
 								config !== undefined &&

@@ -7,7 +7,6 @@ import { ToastProvider, useToast } from './components/Toast'
 import { scoped } from './i18n'
 import { BiblePage } from './pages/bible/BiblePage'
 import { ConfirmFirstPage } from './pages/confirm/ConfirmFirstPage'
-import { ConfirmVisualPage } from './pages/confirm/ConfirmVisualPage'
 import { EditorPage } from './pages/editor/EditorPage'
 import { ImportPage } from './pages/import/ImportPage'
 import { LibraryPage } from './pages/library/LibraryPage'
@@ -19,6 +18,7 @@ import { SettingsPage } from './pages/settings/SettingsPage'
 import { StyleDetailPage } from './pages/styles/detail/StyleDetailPage'
 import { StylesPage } from './pages/styles/StylesPage'
 import { UsagePage } from './pages/usage/UsagePage'
+import { VisualPage } from './pages/visual/VisualPage'
 import { WelcomePage } from './pages/welcome/WelcomePage'
 import { WorkPage } from './pages/work/WorkPage'
 import { WorkProduction } from './pages/work/WorkProduction'
@@ -114,8 +114,8 @@ if (root)
 											element={<ProductionPage />}
 										/>
 										<Route
-											path={productionRoutes.confirmVisual}
-											element={<ConfirmVisualPage />}
+											path={productionRoutes.visual}
+											element={<VisualPage />}
 										/>
 										<Route
 											path={productionRoutes.confirmFirst}

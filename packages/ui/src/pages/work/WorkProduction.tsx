@@ -87,6 +87,10 @@ export type ProductionAction =
 	| 'production.reopenCard'
 	| 'production.redrawCandidates'
 	| 'production.restoreVersion'
+	| 'production.listCharacterCrops'
+	| 'production.setCharacterReference'
+	| 'production.removeCharacterReference'
+	| 'production.uploadCharacterReference'
 	| 'production.retryChapter'
 
 /** `production.get` 调用句柄：页面只需要 promise 与取消能力。 */

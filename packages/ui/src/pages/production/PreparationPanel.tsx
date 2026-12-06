@@ -29,7 +29,7 @@ export function blockedCopy(blocked: {
 			text: t('正在等待《{{label}}》完成视觉设定。', {
 				label: blocked.label ?? '',
 			}),
-			route: workRoute('confirmVisual', blocked.workId),
+			route: workRoute('visual', blocked.workId),
 		}
 	// 没有自动续跑：准备任务在阻塞处结束，创作者必须自己推进前卷再回到这里。
 	return {

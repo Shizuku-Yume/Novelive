@@ -1,0 +1,305 @@
+/* 画风卡：来源行、描述、参考图与样张候选网格。全部取 DESIGN.md tokens。 */
+
+.card {
+	display: grid;
+	gap: var(--space-5);
+	min-width: 0;
+}
+
+.body {
+	display: grid;
+	gap: var(--space-5);
+	min-width: 0;
+}
+
+/* 来源行：Sparkles + 一行安静的来源说明（研究 §一，不做横幅） */
+.source {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.source svg {
+	flex-shrink: 0;
+	color: var(--color-outline);
+}
+
+.warning {
+	margin: 0;
+}
+
+.warningActions {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.block {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.descriptionReadonly {
+	padding: var(--space-4) var(--space-5);
+}
+
+.descriptionText {
+	margin: 0;
+	font-size: var(--text-14);
+	line-height: 1.7;
+	white-space: pre-wrap;
+}
+
+.libraryLink {
+	justify-self: start;
+	color: var(--color-primary);
+	font-size: var(--text-13);
+	text-decoration: none;
+}
+
+.libraryLink:hover {
+	text-decoration: underline;
+}
+
+.supplement {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.supplementReadonly {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	line-height: 1.6;
+	white-space: pre-wrap;
+}
+
+/* 参考图缩略图行 */
+.refs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.refThumb {
+	position: relative;
+	width: 72px;
+	height: 96px;
+	overflow: hidden;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+}
+
+.refThumb img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.refFallback {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	color: var(--color-outline);
+}
+
+/* 样张候选网格（沿用确认页的 3 列网格与候选卡语义） */
+.grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-4);
+}
+
+.cell {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.cellActions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.preview {
+	border-radius: var(--radius-lg);
+	overflow: hidden;
+}
+
+.preview img {
+	display: block;
+	width: 100%;
+	height: 320px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-lg);
+	background: var(--color-surface-container-high);
+	object-fit: contain;
+	box-shadow: var(--shadow-glass);
+}
+
+.thumb {
+	position: relative;
+	display: block;
+}
+
+.thumbButton {
+	position: relative;
+	display: grid;
+	width: 100%;
+	gap: var(--space-2);
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+}
+
+.thumbButton img {
+	display: block;
+	width: 100%;
+	height: 180px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+	object-fit: cover;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.thumbButton:hover img {
+	box-shadow: var(--shadow-glass);
+}
+
+.thumbButton:focus-visible img {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+	box-shadow: var(--shadow-focus);
+}
+
+.thumb[data-selected="true"] .thumbButton img {
+	border-color: var(--accent-border-20);
+}
+
+.caption {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.zoom {
+	position: absolute;
+	z-index: 2;
+	top: var(--space-2);
+	left: var(--space-2);
+	width: 26px;
+	height: 26px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-full);
+	background: var(--veil-90);
+	box-shadow: var(--shadow-chip);
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.thumb:hover .zoom,
+.thumb:focus-within .zoom {
+	opacity: 1;
+}
+
+.badge {
+	position: absolute;
+	z-index: 2;
+	top: 6px;
+	right: 6px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+.action {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: 2px var(--space-1);
+	border: none;
+	border-radius: var(--radius-sm);
+	background: none;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	cursor: pointer;
+}
+
+.action:hover:not(:disabled) {
+	color: var(--color-on-surface);
+	background: var(--white-90);
+}
+
+.action:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.failed {
+	margin-inline-start: var(--space-2);
+	color: var(--color-error);
+	font-size: var(--text-11);
+}
+
+.drawingNote {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.versionNote {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	line-height: 1.6;
+}
+
+.versionRow {
+	display: flex;
+	justify-content: flex-end;
+}
+
+.sampleHint {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.redrawBody {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.samplesAnchor {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.samplesAnchor:empty {
+	display: none;
+}

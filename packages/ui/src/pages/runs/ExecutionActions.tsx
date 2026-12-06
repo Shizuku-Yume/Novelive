@@ -98,7 +98,7 @@ function PreparationActions({
 			<ButtonLink
 				variant="primary"
 				icon={Palette}
-				to={workRoute('confirmVisual', workId)}
+				to={workRoute('visual', workId)}
 			>
 				{t('去视觉设定')}
 			</ButtonLink>

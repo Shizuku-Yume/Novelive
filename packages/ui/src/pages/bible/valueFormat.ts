@@ -20,6 +20,9 @@ export const fieldLabels: Record<string, string> = {
 	hair: msg('发色'),
 	eyes: msg('瞳色'),
 	clothing: msg('服装'),
+	figure: msg('人物标签'),
+	gender: msg('性别'),
+	age: msg('年龄段'),
 	costumes: msg('造型'),
 	fromChapter: msg('起始章'),
 	expressions: msg('表情'),
@@ -80,6 +83,13 @@ export const hiddenValueKeys: ReadonlySet<string> = new Set(['id', 'path'])
 const enumValueMap: Record<string, Record<string, string>> = {
 	reuse: { reusable: msg('可复用'), 'one-off': msg('一次性') },
 	status: { confirmed: msg('已确认'), candidate: msg('候选') },
+	gender: { male: msg('男性'), female: msg('女性') },
+	age: {
+		child: msg('儿童'),
+		teen: msg('少年'),
+		adult: msg('成年'),
+		elder: msg('老年'),
+	},
 }
 
 /** 引用角色条目的键：值必须解析为角色名，绝不渲染原始 slug */

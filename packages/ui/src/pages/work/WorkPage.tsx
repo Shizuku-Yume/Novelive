@@ -102,7 +102,7 @@ function PhaseCard({ position }: { position?: number }) {
 				</div>
 				<ButtonLink
 					variant="primary"
-					to={workRoute(visual ? 'confirmVisual' : 'confirmFirst', workId)}
+					to={workRoute(visual ? 'visual' : 'confirmFirst', workId)}
 				>
 					{visual ? t('视觉设定') : t('确认第一章')}
 				</ButtonLink>

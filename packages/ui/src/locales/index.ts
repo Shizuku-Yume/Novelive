@@ -14,6 +14,7 @@ import en_settings from './en/settings.json'
 import en_shell from './en/shell.json'
 import en_styles from './en/styles.json'
 import en_usage from './en/usage.json'
+import en_visual from './en/visual.json'
 import en_welcome from './en/welcome.json'
 import en_work from './en/work.json'
 import ja_agent from './ja/agent.json'
@@ -32,6 +33,7 @@ import ja_settings from './ja/settings.json'
 import ja_shell from './ja/shell.json'
 import ja_styles from './ja/styles.json'
 import ja_usage from './ja/usage.json'
+import ja_visual from './ja/visual.json'
 import ja_welcome from './ja/welcome.json'
 import ja_work from './ja/work.json'
 import zhCN_agent from './zh-CN/agent.json'
@@ -50,6 +52,7 @@ import zhCN_settings from './zh-CN/settings.json'
 import zhCN_shell from './zh-CN/shell.json'
 import zhCN_styles from './zh-CN/styles.json'
 import zhCN_usage from './zh-CN/usage.json'
+import zhCN_visual from './zh-CN/visual.json'
 import zhCN_welcome from './zh-CN/welcome.json'
 import zhCN_work from './zh-CN/work.json'
 import zhTW_agent from './zh-TW/agent.json'
@@ -68,6 +71,7 @@ import zhTW_settings from './zh-TW/settings.json'
 import zhTW_shell from './zh-TW/shell.json'
 import zhTW_styles from './zh-TW/styles.json'
 import zhTW_usage from './zh-TW/usage.json'
+import zhTW_visual from './zh-TW/visual.json'
 import zhTW_welcome from './zh-TW/welcome.json'
 import zhTW_work from './zh-TW/work.json'
 
@@ -90,6 +94,7 @@ export const namespaces = [
 	'shell',
 	'styles',
 	'usage',
+	'visual',
 	'welcome',
 	'work',
 ] as const
@@ -112,6 +117,7 @@ export const resources = {
 		shell: zhCN_shell,
 		styles: zhCN_styles,
 		usage: zhCN_usage,
+		visual: zhCN_visual,
 		welcome: zhCN_welcome,
 		work: zhCN_work,
 	},
@@ -132,6 +138,7 @@ export const resources = {
 		shell: zhTW_shell,
 		styles: zhTW_styles,
 		usage: zhTW_usage,
+		visual: zhTW_visual,
 		welcome: zhTW_welcome,
 		work: zhTW_work,
 	},
@@ -152,6 +159,7 @@ export const resources = {
 		shell: en_shell,
 		styles: en_styles,
 		usage: en_usage,
+		visual: en_visual,
 		welcome: en_welcome,
 		work: en_work,
 	},
@@ -172,6 +180,7 @@ export const resources = {
 		shell: ja_shell,
 		styles: ja_styles,
 		usage: ja_usage,
+		visual: ja_visual,
 		welcome: ja_welcome,
 		work: ja_work,
 	},

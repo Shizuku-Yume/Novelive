@@ -15,6 +15,11 @@ import {
 	type Page,
 	test,
 } from '@playwright/test'
+import type {
+	CommandInput,
+	CommandOutput,
+	commands,
+} from '../../packages/creator/src/contract'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { combineJourneyCassettes } from '../fixtures/cassettes/polish-journey/fixture'
 import { journeyEpub, journeyTitle } from '../fixtures/source/polish-journey'
@@ -115,12 +120,16 @@ async function launch(options: LaunchOptions) {
 	return { app, page }
 }
 
-async function call(page: Page, command: string, input: unknown) {
+async function call<K extends keyof typeof commands>(
+	page: Page,
+	command: K,
+	input: CommandInput<K>,
+): Promise<CommandOutput<K>> {
 	return page.evaluate(
 		({ command, input }) =>
 			window.novelive.call(command as never, input as never).promise,
 		{ command, input },
-	) as Promise<never>
+	) as Promise<CommandOutput<K>>
 }
 
 test.setTimeout(600_000)
@@ -482,8 +491,32 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				// The EPUB screening lane survives into the workbench: the first
 				// batch's first candidate is the costume-epub edit derived from
 				// the character design's crops — the screening verdicts and the
-				// crop pipeline really ran, and every candidate image really
-				// decodes.
+				// crop pipeline really ran. The UI renders no provenance label,
+				// but the production snapshot carries every candidate's `source`
+				// (contract visualCandidateSource): the Ada group's version-1
+				// candidate 1 must be the 'epub' one, and every candidate image
+				// really decodes.
+				const snapshot = await call(page2, 'production.get', {
+					workId: workId as string,
+				})
+				const adaGroups =
+					snapshot.visual?.groups.filter(
+						(group) => group.characterName === 'Ada',
+					) ?? []
+				expect(adaGroups.length).toBeGreaterThan(0)
+				// 每组首批（version 1）的第 1 张候选即以裁切插图为身份参考的
+				// costume-epub 编辑——快照 cachePath 投影成内容寻址缓存副本
+				// （session.ts workbenchDisplayCopy），来源真相只在 source 字段。
+				for (const group of adaGroups) {
+					const firstBatch = group.versions.find(
+						(version) => version.version === 1,
+					)
+					expect(firstBatch).toBeTruthy()
+					const epubCandidate = firstBatch?.candidates.find(
+						(candidate) => candidate.candidateIndex === 1,
+					)
+					expect(epubCandidate?.source).toBe('epub')
+				}
 				const costumeImgs = costumeGroup.locator('img')
 				await expect
 					.poll(() =>

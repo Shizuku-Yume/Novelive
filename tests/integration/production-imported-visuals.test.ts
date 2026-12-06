@@ -1,4 +1,4 @@
-import { rm, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -11,9 +11,9 @@ import {
 	importFileProject,
 	reviseTxtProject,
 } from '../../packages/creator/src/import/wizard'
-import type { Project } from '../../packages/creator/src/project'
+import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
-import type { Work } from '../../packages/format/src/model'
+import { projectFiles, type Work } from '../../packages/format/src/model'
 import { connection } from '../fixtures/cassettes/m1a-synthesis/fixture'
 import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import {
@@ -264,6 +264,9 @@ let batchWorkId = ''
 /** One-shot gate the next preview response waits behind: the deterministic
  * "preparation genuinely in flight" window for the probe test. */
 let holdNextPreview: Promise<void> | undefined
+/** 下一次框选请求返回空 sightings（装饰性上传认不出书中角色）。 */
+let cropEmptySightings = false
+let cropRequests = 0
 
 beforeEach(async () => {
 	root = await tempdir('novelive-imported-visuals-')
@@ -272,6 +275,8 @@ beforeEach(async () => {
 	events = []
 	batchWorkId = ''
 	holdNextPreview = undefined
+	cropEmptySightings = false
+	cropRequests = 0
 	costumeBatch.mockReset()
 	redrawBatch.mockReset()
 	styleSampleBatch.mockReset()
@@ -292,16 +297,25 @@ const synthetic: typeof fetch = async (input, init) => {
 	const tools = kernelFinishTools(body)
 	requests.push(prompt)
 	if (tools.includes('submit_crops')) {
+		// 只有书中插图里认得出角色：视觉想法的装饰性上传（封面/场景
+		// 参考）框不出任何书中角色——这正是裁切把上传分成人物参考与
+		// 画风参考两条车道的输入。哪些输入图认不出角色由测试按图序
+		// 指定：裁切按输入逐张请求，请求顺序即输入顺序（插图在前、
+		// 上传在后）。
+		cropRequests += 1
+		const empty = cropEmptySightings && cropRequests > 1
 		return kernelSse('submit_crops', {
 			colorMode: 'color',
-			characters: [
-				{
-					characterId: 'ada',
-					body: { ymin: 100, xmin: 250, ymax: 933, xmax: 800 },
-					face: { ymin: 117, xmin: 325, ymax: 350, xmax: 675 },
-					confidence: 0.9,
-				},
-			],
+			characters: empty
+				? []
+				: [
+						{
+							characterId: 'ada',
+							body: { ymin: 100, xmin: 250, ymax: 933, xmax: 800 },
+							face: { ymin: 117, xmin: 325, ymax: 350, xmax: 675 },
+							confidence: 0.9,
+						},
+					],
 		})
 	}
 	if (isPreviewSegmentRequest(body)) {
@@ -696,4 +710,98 @@ test('reopening after a completed preparation repopulates the workbench with the
 		.snapshot()
 		.visual?.groups.find((entry) => entry.cardId === 'ada')
 	expect(installed?.current).toBeDefined()
+})
+
+test('finalizing with visual-idea uploads confirms references into assets/style/local/ and never at the source paths', async () => {
+	// spec「导出作品包不带用户上传的原图」：视觉想法拖入的参考图落在
+	// source/references/visual-NN（原文可随包导出），定稿必须把上传复制
+	// 进 assets/style/local/（导出始终跳过）并改写引用——确认的
+	// references 里一个 source/references/visual- 路径都不留。
+	const sourcePath = join(root, 'journey.epub')
+	await writeFile(sourcePath, await journeyEpub())
+	const upload = join(root, 'creator-upload.png')
+	await writeFile(
+		upload,
+		await sharp({
+			create: { width: 2, height: 2, channels: 3, background: '#406080' },
+		})
+			.png()
+			.toBuffer(),
+	)
+	const imported = await importFileProject({
+		sourcePath,
+		folder: root,
+		title: journeyTitle,
+		encoding: 'utf-8',
+	})
+	if (imported.status !== 'ready') throw new Error('Expected ready')
+	await reviseTxtProject(
+		imported.projectDir,
+		imported.layout,
+		['illustration-1'],
+		undefined,
+		undefined,
+		{ references: [upload] },
+	)
+	for (const id of imported.workIds) workers.set(id, new ScriptedWorker())
+	const [workId] = imported.workIds
+	batchWorkId = workId
+	const host = await production()
+	await host.remember(workId, imported.projectDir)
+	const session = await host.get(workId)
+	// 裁切索引对这张上传没有任何角色 sighting：它是装饰性参考图，
+	// 按画风参考候选进确认条目（合成响应按请求序返回空 sightings——
+	// 插图在前、上传在后）。
+	cropEmptySightings = true
+	await session.start()
+	await vi.waitFor(
+		() => expect(session.snapshot().preparation?.status).toBe('done'),
+		{ timeout: 15_000 },
+	)
+	using project = await Project.open(imported.projectDir)
+	await session.finalizeCard({ workId, cardId: 'style' })
+	await vi.waitFor(
+		() =>
+			expect(
+				session.snapshot().visual?.cards.find((card) => card.cardId === 'style')
+					?.status,
+			).toBe('final'),
+		{ timeout: 10_000 },
+	)
+	const seriesDocument = await project
+		.read(projectFiles.style({ level: 'series' }))
+		.catch(() => undefined)
+	const {
+		volumeIds: [volumeId],
+	} = await project.read(projectFiles.series)
+	const workDocument = await project
+		.read(projectFiles.style({ level: 'work', volumeId, workId }))
+		.catch(() => undefined)
+	const confirmed =
+		seriesDocument?.entries.find((entry) => entry.status === 'confirmed') ??
+		workDocument?.entries.find((entry) => entry.status === 'confirmed')
+	if (!confirmed?.references?.length)
+		throw new Error('Expected confirmed style references')
+	const paths = confirmed.references.map(({ path }) => path)
+	// 上传的引用指向 assets/style/local/ 下的内容寻址复制，标记 origin
+	// 'original'；source/references/visual- 路径一个不留。插图副本不是
+	// 用户上传，保持原路径引用。
+	expect(
+		paths.some((path) => path.startsWith('source/references/visual-')),
+	).toBe(false)
+	const localized = confirmed.references.filter((reference) =>
+		reference.path.startsWith('assets/style/local/visual-'),
+	)
+	expect(localized).toHaveLength(1)
+	expect(localized[0].origin).toBe('original')
+	expect(await project.readFile(localized[0].path)).toEqual(
+		await readFile(upload),
+	)
+	expect(paths).toContain('source/references/illustration-1.png')
+	// 重跑幂等：再次定稿不新增复制、引用路径不变。
+	const before = await readdir(join(imported.projectDir, 'assets/style/local'))
+	await session.finalizeCard({ workId, cardId: 'style' })
+	expect(
+		await readdir(join(imported.projectDir, 'assets/style/local')),
+	).toEqual(before)
 })

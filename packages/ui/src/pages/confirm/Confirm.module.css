@@ -244,8 +244,13 @@
 	box-shadow: var(--shadow-glass);
 }
 
-/* 键盘焦点：视觉隐藏的 radio/checkbox 铺满 label，焦点环画在卡片图片上 */
-.thumbLabel input:focus-visible ~ img {
+/* 键盘焦点：候选缩略图本身即是按钮（label 里不再铺视觉隐藏的 radio），
+   焦点环画在卡片图片上——按钮外框同时覆盖 caption 文字，环贴图才不糊。 */
+.thumbLabel:focus-visible {
+	outline: none;
+}
+
+.thumbLabel:focus-visible img {
 	outline: var(--focus-ring-width) solid var(--focus-ring-color);
 	outline-offset: var(--focus-ring-offset);
 	box-shadow: var(--shadow-focus);

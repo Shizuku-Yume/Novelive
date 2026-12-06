@@ -6,6 +6,7 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs'
+import { readdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Style } from '@novelive/format/model'
 import { formatVersion, projectFiles } from '@novelive/format/model'
@@ -16,7 +17,10 @@ import {
 	type EventEnvelope,
 	type ProductionSnapshot,
 } from '../../contract'
-import { withResourceLock } from '../../editor/history/storage'
+import {
+	withResourceLock,
+	writeAuditedFiles,
+} from '../../editor/history/storage'
 import { isFsError } from '../../fs-error'
 import {
 	cropRoster,
@@ -54,7 +58,7 @@ import { createStyleLibraryStore } from '../../style-library'
 import { existing } from '../../synthesis/patch'
 import { withUsage } from '../../usage'
 import { chapterImageBudget, SpendBudgetError } from '../../usage/spend'
-import { Project } from '../index'
+import { encodeProjectDocument, Project } from '../index'
 import {
 	chapterWorker,
 	productionBible,
@@ -981,15 +985,84 @@ export async function open(
 				if (entry && entry.sightings.length > 0) return false
 				return true
 			})
+			// 创作者上传的视觉想法参考图（visual-NN）绝不随作品包分发——
+			// 它们多为第三方作品图，而 `source/` 原文可选随包导出
+			// （spec「导出作品包不带用户上传的原图」）。定稿前先把它们按
+			// 内容散列复制进 `assets/style/local/`（与画风库 originals
+			// 同一约定：导出始终跳过这个目录，导入侧按缺失文件跳过、
+			// 剩样本与描述继续出图），确认条目指向副本。复制与条目合进
+			// 同一份 writeAuditedFiles 清单，要么一起落地要么一起不落地；
+			// 复制按内容寻址、再写同字节，重跑幂等。原作插图副本不是
+			// 用户上传，保持原路径引用、随原文导出选项走。
+			const visualUploads = new Set(
+				uploadReferences.filter((path) =>
+					/^source\/references\/visual-\d+\.[^.]+$/.test(path),
+				),
+			)
+			const copies = new Map<string, Uint8Array>()
+			const localized = new Map<string, string>()
+			const localizedPaths = new Set<string>()
+			const missingUploads: string[] = []
+			for (const path of visualUploads) {
+				try {
+					const bytes = await project.readFile(path)
+					const digest = createHash('sha256')
+						.update(bytes)
+						.digest('hex')
+						.slice(0, 16)
+					const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1] ?? 'png'
+					const local = `assets/style/local/visual-${digest}.${extension.toLowerCase()}`
+					copies.set(local, bytes)
+					localized.set(path, local)
+					localizedPaths.add(local)
+				} catch (error) {
+					if (!isFsError(error, 'ENOENT', 'ENOTDIR')) throw error
+					// 丢失的上传文件不挡定稿：引用原地保留，出图侧与导入侧
+					// 都按缺失文件跳过（validateStyleReferences / scrub 同一
+					// 语义）——定稿动作不能拿一张早已丢掉的图要挟创作者。
+					missingUploads.push(path)
+				}
+			}
+			for (const path of missingUploads) visualUploads.delete(path)
+			// 不再被本次定稿引用的旧复制散列文件一并清掉：重新定稿
+			// （参考名单变了）后上一轮的复制只会占空间。它们与画风库
+			// originals 的 local/ 文件按 visual-<散列> 前缀错开，绝不
+			// 误删库绑定复制的原图；`references` 里仍引用旧 local 副本
+			// 的既有确认条目走「bible.style.references?.length」分支，
+			// 不经这段复制路径，不受影响。
+			const liveCopies = new Set(copies.keys())
+			const staleCopies = (
+				await readdir(join(project.root, 'assets/style/local')).catch(
+					(error: unknown) => {
+						if (isFsError(error, 'ENOENT', 'ENOTDIR')) return [] as string[]
+						throw error
+					},
+				)
+			).filter(
+				(file) =>
+					/^visual-[0-9a-f]{16}\.[^.]+$/.test(file) &&
+					!liveCopies.has(`assets/style/local/${file}`),
+			)
+			// 名单去重必须发生在改写到 local/ 之前：同一上传在清单里重复
+			// 出现时只解析到同一个 local 副本，两条引用不会因为改写顺序
+			// 一个改成一个没改成而分叉。
 			const creatorReferences = [
 				...new Set([...illustrationCopies, ...uploadReferences]),
-			]
+			].map((path) => localized.get(path) ?? path)
 			const references = bible.style.references?.length
 				? bible.style.references
 				: creatorReferences.length
 					? creatorReferences.map((path) => ({
 							path,
 							description: '创作者提供的画风参考',
+							// 复制进 assets/style/local/ 的上传引用标 origin
+							// 'original'——与画风库绑定同一约定：origin 标记
+							// 「用户上传的原图，绝不随作品包分发」这一事实。
+							// 复制丢失的上传引用留在 source/references/ 原位，
+							// 不带此标记（它们本来就随原文导出选项走）。
+							...(localizedPaths.has(path)
+								? { origin: 'original' as const }
+								: {}),
 						}))
 					: undefined
 			// 纯文字兜底（没有任何参考图）同样写 confirmed 条目——spec「画风
@@ -1015,27 +1088,50 @@ export async function open(
 				status: 'confirmed',
 				...(references?.length ? { references } : {}),
 			}
-			await writeRegistry(createArtContext(project, artOptions), () =>
-				persistOwnedEntries(
+			// 上传复制与条目写入同走 registry 锁：复制经 writeAuditedFiles
+			// 的意图清单落盘（崩溃恢复后条目引用的复制一定真实存在），与
+			// style-binding 的 commitStyleFiles 同一语义。
+			const files = new Map<string, string | Uint8Array>(copies)
+			await writeRegistry(createArtContext(project, artOptions), async () => {
+				// 条目落盘沿用 persistOwnedEntries（与库绑定的补写、补充画风
+				// 末档一致）：继承链里已存在同 id 条目时就地更新，否则落
+				// 作品级，内容未变时跳过。复制与系列级继承写合进一份
+				// writeAuditedFiles 清单，要么一起落地要么一起不落地——崩溃
+				// 恢复后条目引用的复制一定真实存在（commitStyleFiles 同一
+				// 语义）。
+				await persistOwnedEntries(
 					project,
 					{ level: 'work', volumeId, workId },
 					{ level: 'work', volumeId, workId },
 					projectFiles.style,
 					[chosen],
-				),
-			)
-			if (!(await approvedVisual(project))) {
-				const file = projectFiles.style({ level: 'series' })
-				const document = await existing(() => project.read(file))
-				await project.write(file, {
-					...document,
-					formatVersion,
-					entries: [
-						chosen,
-						...(document?.entries ?? []).filter(({ id }) => id !== chosen.id),
-					],
+				)
+				if (!(await approvedVisual(project))) {
+					const seriesFile = projectFiles.style({ level: 'series' })
+					const seriesDocument = await existing(() => project.read(seriesFile))
+					files.set(
+						seriesFile.path,
+						encodeProjectDocument(seriesFile, {
+							...seriesDocument,
+							formatVersion,
+							entries: [
+								chosen,
+								...(seriesDocument?.entries ?? []).filter(
+									({ id }) => id !== chosen.id,
+								),
+							],
+						}),
+					)
+				}
+				if (files.size) await writeAuditedFiles(project, files, () => {}, true)
+			})
+			// 复制与条目已原子落地，现在清理上一轮定稿留下的失效散列复制——
+			// 放在清单之后：清理失败只留孤儿文件，绝不会出现条目引用了已被
+			// 删掉的复制。
+			for (const file of staleCopies)
+				await rm(join(project.root, 'assets/style/local', file), {
+					force: true,
 				})
-			}
 			host.visualChanged(project.root)
 		}
 		/**
@@ -1723,7 +1819,13 @@ export async function open(
 						)
 						if (extra)
 							// 绑定落盘后补写带补充要求的描述——条目所有权与参考图
-							// 路径已在 bind 里写对，这里只覆盖 description。
+							// 路径已在 bind 里写对，这里只覆盖 description。scope/fallback
+							// 故意传作品级：persistOwnedEntries 把「外层已有同 id 条目
+							// 就地更新、否则落 fallback」的规则同一条应用到补写——补写
+							// 与 bind 的内部写入必须收进同一个文件，绝不能出现一个条目
+							// 两个层级的分叉。第 2/3 档（插图、纯文字）传系列级则是因为
+							// 它们只在没有任何真实画风时触发，fallback 落到哪层哪层
+							// 就是唯一副本，系列级让续卷直接继承（spec「作品使用画风」）。
 							await writeRegistry(createArtContext(project, artOptions), () =>
 								persistOwnedEntries(
 									project,

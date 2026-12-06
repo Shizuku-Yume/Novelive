@@ -15,8 +15,8 @@ const require = createRequire(
 	new URL('../../apps/desktop/package.json', import.meta.url),
 )
 
-/** 键盘可达性：Tab 聚焦行内操作要露出，候选卡 radio 要有可见焦点环 */
-test('M5 keyboard focus reveals row actions and candidate radios show a focus ring', async () => {
+/** 键盘可达性：Tab 聚焦行内操作要露出，工作台候选卡缩略图要有可见焦点环 */
+test('M5 keyboard focus reveals row actions and workbench candidate thumbs show a focus ring', async () => {
 	const profile = await mkdtemp(join(tmpdir(), 'novelive-a11y-'))
 	try {
 		const cache = join(profile, 'cache', 'creation-ui')
@@ -48,44 +48,47 @@ test('M5 keyboard focus reveals row actions and candidate radios show a focus ri
 			await expect(page.getByText('创作端已就绪')).toBeAttached()
 			const fixture = await installProjection(app)
 
-			// ---- 确认点 1：候选卡 radio 的焦点环 ----
+			// ---- 视觉设定工作台（task 06/08）：候选卡缩略图的焦点环 ----
+			// 三选一 radio 已被候选缩略图按钮取代；焦点环画在卡片图片上
+			//（thumbLabel focus-visible 规则），候选间移动走原生 Tab 顺序。
 			await page.evaluate((id) => {
 				location.hash = `#/work/${id}/confirm/visual`
 			}, workId)
-			const main = page.getByRole('group', { name: '主视觉', exact: true })
-			await expect(main.getByRole('radio')).toHaveCount(3)
-			// radio 视觉隐藏（opacity 0 铺满 label），键盘聚焦时焦点环必须画在卡片图片上
-			await main.getByRole('radio').first().focus()
-			const ring = await main
-				.getByRole('radio')
-				.first()
-				.evaluate((input) => {
-					const image = input.parentElement?.querySelector('img')
-					if (!image)
-						return { found: false, outlineStyle: '', outlineWidth: '0px' }
-					const style = getComputedStyle(image)
-					return {
-						found: true,
-						outlineStyle: style.outlineStyle,
-						outlineWidth: style.outlineWidth,
-					}
-				})
+			const costume = page.getByRole('group', { name: /守塔人 · 旧外套/ })
+			// 缩略图按钮的可及名严格等于「方案 N」（aria-label）；放大预览的
+			// 悬浮按钮名字带「放大预览」前缀，锚定正则排除。
+			const thumbs = costume.getByRole('button', { name: /^方案 \d$/ })
+			await expect(thumbs).toHaveCount(3)
+			// :focus-visible 只吃键盘模态：先按一次 Tab 建立键盘模态，
+			// 随后的程序化 focus 继承该模态（Chromium 焦点可见性启发式），
+			// 与创作者真实按 Tab 走到缩略图是同一个焦点环分支。
+			await page.keyboard.press('Tab')
+			await thumbs.first().focus()
+			const ring = await thumbs.first().evaluate((button) => {
+				const image = button.querySelector('img')
+				if (!image)
+					return { found: false, outlineStyle: '', outlineWidth: '0px' }
+				const style = getComputedStyle(image)
+				return {
+					found: true,
+					outlineStyle: style.outlineStyle,
+					outlineWidth: style.outlineWidth,
+				}
+			})
 			// Chromium 把 outline 宽度对齐到物理像素，非整数倍 DPR 下会出现 1.6px
 			// 这类回读值；断言其非零且贴齐 token（2px），不按字面等值比较
 			expect(ring.found).toBe(true)
 			expect(ring.outlineStyle).toBe('solid')
 			expect(Number.parseFloat(ring.outlineWidth)).toBeGreaterThanOrEqual(1.5)
 			expect(Number.parseFloat(ring.outlineWidth)).toBeLessThanOrEqual(2.5)
-			// 箭头键在同名 radio 组内移动并选中（原生 radiogroup 行为）
-			await page.keyboard.press('ArrowDown')
-			expect(
-				await main
-					.getByRole('radio')
-					.evaluateAll((inputs) =>
-						inputs.indexOf(document.activeElement as HTMLInputElement),
-					),
-			).toBeGreaterThanOrEqual(0)
-			expect(await main.getByRole('radio').nth(1).isChecked()).toBe(true)
+			// Tab 顺序在候选卡的操作间前进：缩略图之后是它在 DOM 里的下一个
+			// 可聚焦操作——放大预览悬浮按钮（聚焦经 :focus-within 露出）；
+			// 再往后才是「在这张基础上改」。整组操作键盘都到得了。
+			await page.keyboard.press('Tab')
+			const zoomLabel = await page.evaluate(
+				() => document.activeElement?.getAttribute('aria-label') ?? '',
+			)
+			expect(zoomLabel).toContain('放大预览')
 			// ---- 制作页：行内操作键盘聚焦时露出 ----
 			await fixture.publish('finished')
 			await page.evaluate((id) => {

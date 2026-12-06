@@ -151,19 +151,31 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 				page.locator('[aria-current="step"]', { hasText: '核对信息' }),
 			).toBeVisible()
 			await page.getByRole('button', { name: '跳过核对' }).click()
+			// 视觉设定工作台（task 06/08）：确认点 1 的三选一 radio 已被卡片
+			// 定稿取代。盒带按自动定稿录制（与 m1b-gate 同一份请求流）——
+			// 准备阶段画完候选即自动定稿画风与角色卡，firstChapterReady 成立
+			// 时第一章自动开工；创作者到工作台看到的是已定稿的卡。
+			await page.getByRole('switch', { name: '自动定稿' }).click()
 			await page.getByRole('button', { name: '开始制作' }).click()
-
-			// Confirmation point 1: visual style & major character costume
-			await page
-				.getByRole('link', { name: '选择主视觉' })
-				.click({ timeout: 25_000 })
-			await expect(
-				page.getByRole('heading', { name: /角色设定 \/ 主视觉/ }),
-			).toBeVisible()
-			const visuals = page.getByRole('group', { name: '主视觉', exact: true })
+			// 「开始制作」先进 import.revise 才 navigate 回概览，等这次导航
+			// 落定再改写 hash（改早会被向导自己的 navigate 覆盖）。工作台
+			// 任何时候都可达：准备还在跑时它渲染准备进度而不是空态。
+			await expect(page).toHaveURL(/#\/work\/[^/?]+(\?.*)?$/, {
+				timeout: 30_000,
+			})
+			await page.evaluate(() => {
+				const match = location.hash.match(/\/work\/([^/?]+)/)
+				if (match) location.hash = `/work/${match[1]}/confirm/visual`
+			})
+			await expect(page.getByRole('heading', { name: /视觉设定/ })).toBeVisible(
+				{ timeout: 60_000 },
+			)
+			// 自动定稿开时准备完成即开工：画风卡与 Ada 的角色卡都已定稿，
+			// 候选版本按组列出版本历史。
 			const costume = page.getByRole('group', { name: /Ada/ })
-			await expect(visuals.getByRole('radio')).toHaveCount(3)
-			await expect(costume.getByRole('radio')).toHaveCount(3)
+			await expect(costume.locator('img').first()).toBeVisible({
+				timeout: 60_000,
+			})
 			await expect
 				.poll(() =>
 					page
@@ -178,14 +190,18 @@ test('M5 full delivery: creation, confirmations, edit, share, update, re-export 
 						),
 				)
 				.toBe(true)
-			await visuals.getByRole('radio').first().check()
-			await costume.getByRole('radio').first().check()
-			await page.getByRole('button', { name: '确认并制作第一章' }).click()
+			await expect(page.getByText('已定稿').first()).toBeVisible()
 
-			// Confirmation point 2: playable first chapter
+			// Confirmation point 2: playable first chapter. The workbench has
+			// no 确认第一章 entry — the gate link lives on the production page
+			// header (and the overview phase card); navigate there first.
+			await page.evaluate(() => {
+				const match = location.hash.match(/\/work\/([^/?]+)/)
+				if (match) location.hash = `/work/${match[1]}/production`
+			})
 			await page
 				.getByRole('link', { name: '确认第一章' })
-				.click({ timeout: 25_000 })
+				.click({ timeout: 120_000 })
 			await expect(page.getByText(/确认点 2/)).toBeVisible()
 			await expect(page.getByRole('link', { name: '试玩第一章' })).toBeVisible()
 			const hash = await page.evaluate(() => location.hash)

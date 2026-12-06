@@ -968,7 +968,6 @@ test('视觉想法拖入参考图经裁切自动分类：认出角色的当人�
 			// 分类的关键编排：visual-01 一个角色也认不出（画风参考候选），
 			// visual-02 认出 Ada（人物参考）。裁切请求的上下文文本按
 			// `Illustration: <工程内路径>` 带图 id，应答按 id 分发。
-			const text = kernelRequestText(body)
 			const serialized = JSON.stringify(body)
 			const characterish = serialized.includes('visual-02')
 			return kernelSse('submit_crops', {
@@ -1114,8 +1113,24 @@ test('视觉想法拖入参考图经裁切自动分类：认出角色的当人�
 			(entry) => entry.status === 'confirmed',
 		)
 		const paths = (confirmed?.references ?? []).map(({ path }) => path)
-		expect(paths).toContain('source/references/visual-01.png')
+		// 视觉想法的上传是创作者供图（多为第三方作品图），绝不随作品包
+		// 分发（spec「导出作品包不带用户上传的原图」）：定稿把 visual-01
+		// 按内容散列复制进 assets/style/local/（导出始终跳过该目录），
+		// 引用改写指向复制并标 origin 'original'；认出 Ada 的 visual-02
+		// 是人物参考，与画风参考互斥，不进确认条目。
+		const localized = paths.filter((path) =>
+			path.startsWith('assets/style/local/visual-'),
+		)
+		expect(localized).toHaveLength(1)
+		expect(
+			confirmed?.references?.find(
+				(reference) => reference.path === localized[0],
+			)?.origin,
+		).toBe('original')
+		expect(paths).not.toContain('source/references/visual-01.png')
 		expect(paths).not.toContain('source/references/visual-02.png')
+		const copied = await opened.readFile(localized[0])
+		expect(copied.length).toBeGreaterThan(0)
 	} finally {
 		await production.close()
 	}

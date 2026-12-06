@@ -1,12 +1,12 @@
 import {
-	copyFile,
 	mkdir,
+	readdir,
 	readFile,
 	rename,
 	rm,
 	writeFile,
 } from 'node:fs/promises'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
 import {
 	formatVersion,
 	type ImportReport,
@@ -245,6 +245,15 @@ export function visualReferencePath(index: number, extension: string) {
  * 已入库的参考图不再复制一遍）。 */
 export const isStoredVisualReference = (path: string) =>
 	path.startsWith('source/references/')
+
+/** 同一参考图路径的判定（名单去重）：逐字相同，或同一本机文件的不同
+ * 写法（`/a/./b.png` 与 `/a//b.png` 这类规范化等价）。工程内相对路径
+ * 不做规范化：它们由本应用落盘，写法本身唯一。 */
+function sameVisualReference(a: string, b: string) {
+	if (a === b) return true
+	if (isStoredVisualReference(a) || isStoredVisualReference(b)) return false
+	return resolve(a) === resolve(b)
+}
 
 function suggestedLayout(
 	structure: TxtStructure,
@@ -1098,31 +1107,61 @@ async function reviseProject(
 	// 顺序落 `visual-NN.<ext>`，去掉不再引用的旧 visual-* 文件。
 	const ideaInput = visualIdea ?? reportVisualIdea(report)
 	const ideaReferences: string[] = []
-	const hostUploads: { source: string; target: string }[] = []
 	// 序号占用按序号而不是完整路径算：visual-01.png 与 visual-01.jpg 共享
 	// 序号 01——一个序号一张图，否则移除其中一张后另一张的序号语义就乱了，
-	// 名单重跑也不再收敛到同一批文件名。
+	// 名单重跑也不再收敛到同一批文件名。占用先扫目录实物再叠名单里的已
+	// 入库路径：上次核对在复制途中中断时多复制/少引用的文件报告里没有
+	// 记录，只看报告会把新图盖到它们头上。
 	const usedIndices = new Set<number>()
-	for (const path of ideaInput.references) {
-		if (isStoredVisualReference(path)) {
-			ideaReferences.push(path)
-			const stored = /^source\/references\/visual-(\d+)\.[^.]+$/.exec(path)
+	// 复制开始之前扫一次目录实物：序号占用与复制后的孤儿清理共用同
+	// 一份扫描——复制窗口里中断的上一次核对留下的文件既占序号又待
+	// 清理，而本次复制新落的文件全部在名单内，晚扫不会改变结论。
+	const storedReferences = await readdir(
+		join(project.root, 'source/references'),
+	).catch((error: unknown) => {
+		if (isFsError(error, 'ENOENT', 'ENOTDIR')) return [] as string[]
+		throw error
+	})
+	for (const file of storedReferences) {
+		const onDisk = /^visual-(\d+)\.[^.]+$/.exec(file)
+		if (onDisk) usedIndices.add(Number(onDisk[1]))
+	}
+	// 目录里已落盘的 visual-* 文件同样占住序号——上次核对中断留下的
+	// 文件报告里没有，不避开它们新图就会盖写/挤占同一序号；复用同一
+	// 文件只允许经「已入库路径」分支（创作者原样保留名单里的路径）。
+	const allocateIndex = () => {
+		let index = 0
+		while (usedIndices.has(index + 1)) index++
+		usedIndices.add(index + 1)
+		return index
+	}
+	// 去重保序：同一路径（逐字相同或规范化等价的变相写法）只有第一份
+	// 是真实上传或保留，多余的出现不再复制——同一张图复制两遍既浪费
+	// 空间也让「移除参考图」语义错乱（删掉一行，文件因为另一行还在而
+	// 留着）。契约层已经按 uniqueItems 拒收逐字重复的输入，这里是直接
+	// 调用路径的同一规则。上传在名单阶段一次读入内存：复制用的是读时
+	// 的字节，本机文件在读与写之间被换掉也不会复制进另一张图。
+	const hostPaths: string[] = []
+	const uploads: { target: string; bytes: Buffer }[] = []
+	for (const entry of ideaInput.references) {
+		if (hostPaths.some((kept) => sameVisualReference(kept, entry))) continue
+		if (isStoredVisualReference(entry)) {
+			ideaReferences.push(entry)
+			const stored = /^source\/references\/visual-(\d+)\.[^.]+$/.exec(entry)
 			if (stored) usedIndices.add(Number(stored[1]))
 			continue
 		}
-		if (!referenceTypes.has(extname(path).toLowerCase()))
+		if (!referenceTypes.has(extname(entry).toLowerCase()))
 			throw invalid(
 				'unsupported_reference_format',
-				`不支持的参考图格式：${basename(path)}`,
+				`不支持的参考图格式：${basename(entry)}`,
 			)
+		hostPaths.push(entry)
 		// 新图落最低的空闲序号：已入库文件占住的序号跳过，同一份输入
 		// 名单每次都收敛到同一批文件名，恢复向导重跑不复制第二遍。
-		const extension = extname(path).toLowerCase()
-		let index = 0
-		while (usedIndices.has(index + 1)) index++
-		const target = visualReferencePath(index, extension)
-		usedIndices.add(index + 1)
-		hostUploads.push({ source: path, target })
+		const extension = extname(entry).toLowerCase()
+		const target = visualReferencePath(allocateIndex(), extension)
+		uploads.push({ target, bytes: await readFile(entry) })
 		ideaReferences.push(target)
 	}
 	if (ideaReferences.length > 8)
@@ -1146,21 +1185,24 @@ async function reviseProject(
 		await project.writeFile(path, await project.readFile(candidate.cachePath))
 		checkAborted()
 	}
-	if (hostUploads.length)
+	if (uploads.length)
 		await mkdir(join(project.root, 'source/references'), { recursive: true })
-	for (const upload of hostUploads) {
-		await copyFile(upload.source, join(project.root, upload.target))
+	for (const upload of uploads) {
+		await writeFile(join(project.root, upload.target), upload.bytes)
 		checkAborted()
 	}
-	// 被移出名单的旧 visual-* 参考图删除文件——cropping 输入以报告名单为准，
-	// 留下孤儿文件只会占空间（它们从未进过任何画风/人物参考）。
 	const keptReferences = new Set(ideaReferences)
-	for (const stale of report.visualIdea?.references ?? [])
+	// 被移出名单的旧 visual-* 参考图删除文件——cropping 输入以报告名单为准，
+	// 留下孤儿文件只会占空间（它们从未进过任何画风/人物参考）。扫描以目录
+	// 实物为准而不是报告名单：上次核对在复制途中取消/崩溃时，多复制的文件
+	// 从未进过报告，按报告清理永远碰不到它们；下一次核对走到这里把上一轮
+	// 的孤儿一并清掉，重跑收敛到与名单完全一致的一盘文件。
+	for (const file of storedReferences)
 		if (
-			stale.startsWith('source/references/visual-') &&
-			!keptReferences.has(stale)
+			/^visual-\d+\.[^.]+$/.test(file) &&
+			!keptReferences.has(`source/references/${file}`)
 		)
-			await rm(join(project.root, stale), { force: true })
+			await rm(join(project.root, 'source/references', file), { force: true })
 	const settings = {
 		...(await firstSettings(project)),
 		autoFinalize: layout.autoFinalize,
@@ -1209,6 +1251,10 @@ async function reviseProject(
 	}
 	for (const [, previous] of staged)
 		await rm(previous, { recursive: true, force: true })
+	// 复制窗口里中断（取消或崩溃）的孤儿 visual-* 文件在上文已按目录
+	// 清理完毕，这里落盘的报告名单因此与磁盘始终一致——重跑核对时
+	// 报告里的路径全部真实存在，不存在「引用了却被中断吃掉」的半份
+	// 复制。
 	const chapters = volumes.flatMap((volume) => volume.chapters)
 	const starts = layout.chapters.map((chapter) => chapter.start)
 	const next: WizardReport = {

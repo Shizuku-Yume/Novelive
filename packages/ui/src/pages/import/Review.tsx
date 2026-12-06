@@ -114,6 +114,10 @@ export function Review({
 		visualIdea.references.length === 0
 	const [rejectedDrop, setRejectedDrop] = useState(false)
 	const addReferences = (paths: string[]) => {
+		// 核对在途（busy）时参考图清单整体只读：DropZone 的 disabled 只挡
+		// 交互入口，文件管理器的异步回投仍可能落在核对中途——清单此时
+		// 改动会被进行中的 revise 无声吞掉或错位，直接拒收。
+		if (busy) return
 		const images = paths.filter((item) =>
 			imageExtensions.includes(extensionOf(item)),
 		)

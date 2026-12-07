@@ -33,6 +33,11 @@ W 检查（证据都在 `.workflow/evidence/visual-direction/`）：
 - 12 主视觉接封面和主色：Check 通过；Review pass（base 92c0b387），首轮 1 项阻塞已修，design-advisor 复核无阻塞。
 - 13 裁切覆盖所有已知角色：Check 通过；Review pass（base 92a7d2c4），真实验证配角拿到裁图。
 - 14 二次收口：0 blocking / 0 major / 9 minor；Review pass（base 8232a6bb）。
+- 15 画风参考统一补满、确认入库按钮对齐后端：Check 通过；Review pass（base 06830991）。
+- 16 主视觉接作品概览、侧栏和导入的作品：Check 通过；Review pass（base 9b083553），design-advisor 复核无阻塞。
+- 17 取景检查容忍碰边：Check 通过；Review pass（base 06830991）；154 张实图加合成反例定阈值（`task17/measure.md`），林夏真实出图 2/2 一次通过（`task17/real-run.md`）。
+- 18 永久性失败不再重开即重画：Check 通过；Review pass（base 2f19635c）。
+- 19 第三次收口：0 blocking / 0 major；磁带全部重录无请求漂移；`pnpm check`、`pnpm build` 通过，e2e 124/125（`m3-controls:239` 隔离 3/3 通过，基线同样失败，属环境）；Review pass（base 6d5e89a3）。
 
 ## Key decisions & plan changes
 
@@ -41,6 +46,7 @@ W 检查（证据都在 `.workflow/evidence/visual-direction/`）：
 - 收口后所有者要求修取景检查：构图句写具体的留边描述（不用百分比），贴边后的重画只重发同一条留边要求（`d6b666f1`、`a2693344`）。
 - 收尾审查（`close-review.md`）判 blocked：上传原图会进作品包、主视觉没接封面和主色、裁切只覆盖主要角色。按所有者选择追加任务 11–14 修复后再落地。
 - `bible-ui-craft` 合入本 effort 的集成分支作为界面基础（`1364113e`），随本 effort 一起进入 `main`。
+- 落地 `main`（`4aa1aea3`）后所有者选择修掉后续事项，重开本 effort 追加任务 15–19；W3-02 定为“同类优先、不够用异性补满”，生产出图和画风库试画共用一套排序。
 
 ## Waived checks & skipped reviews
 
@@ -48,13 +54,9 @@ None.
 
 ## Remaining debt & follow-ups
 
-完整清单：`.workflow/evidence/visual-direction/followups.md`（收口两轮与任务 14 的 minor 项）。要点：
+完整清单：`.workflow/evidence/visual-direction/followups.md`（收口两轮与任务 14 的 minor 项）；W3-02、T14-01/02/03/06、W3-01（取景）、R2-m6 已由任务 15–18 修复。仍留：
 
-- 所有者待定 W3-02：立绘参考同性别不足 4 张时，用异性样本补满（`pipeline/art/drawing.ts` `selectStyleReferences`），与画风库试画的挑选器（排除异性）不一致。
-- 主视觉还没接到作品概览大封面、侧边栏缩略图和“导入的作品”卡片（T14-02、T14-03）。
-- 画风详情页“确认入库”按钮在原图模式 0 样本时未禁用，只靠后端拒绝（T14-01）。
-- 取景检查仍是贴边 1 像素即失败，留边改动后实测边距约 7px，偶发两轮都贴边时转为待处理（`frame-fix/`）。
-- 整组失败的造型候选每次打开工程会重画一批（R2-m6）。
 - m2-gate Electron 重录链不认识 `submit_scene`（T14-07，本 effort 之前就存在）。
 - e2e：`m3-controls:239`、`m4-window-state`、`startWindowManager` 在 8 worker 并行下偶发失败（T14-08、T14-09、R2-flake）。
-- 设计细节：`WorkSettings` 分组在实底抽屉上仍用 `backdrop-filter`、`LibraryPage.module.css:355` 字面量间距、`Form.module.css` 选择框边框（T14-04 至 T14-06、R2-m4）。
+- 设计细节：`WorkSettings` 分组在实底抽屉上仍用 `backdrop-filter`、`Form.module.css` 选择框边框（T14-04、T14-05、R2-m4）。
+- 第三次收口的 minor：m2-revisions 重录多出一行重复的视觉审核响应（回放不受影响）；亮色主题禁用主按钮对比度约 3.4:1（`task19/gate-cassettes.md`、`gate-visual.md`）。

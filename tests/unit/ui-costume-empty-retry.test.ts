@@ -72,6 +72,7 @@ afterEach(async () => {
 		await mountedViews.pop()?.unmount()
 	}
 	document.body.innerHTML = ''
+	Reflect.deleteProperty(window, 'novelive')
 	redraw.mockClear()
 })
 
@@ -312,5 +313,83 @@ describe('CostumeSection 永久失败放弃自动重试（task 18）', () => {
 				'[data-testid="costume-given-up-detail-default"]',
 			),
 		).toBeNull()
+	})
+
+	it('已有造型版本但仍带 autoRetryGivenUp 时：展示停试原因，填写修改意见前重画禁用，填后可调用 redraw', async () => {
+		Reflect.set(window, 'novelive', {
+			resourceUrl: (path: string) => `novelive://cache/${path}`,
+		})
+		const view = await mount(
+			createElement(CostumeSection, {
+				workId: 'w1',
+				group: emptyGroup({
+					failed: 1,
+					versions: [
+						{
+							version: 1,
+							createdAt: 1000,
+							candidates: [
+								{
+									candidateIndex: 1,
+									cachePath: 'cache/costume-1.webp',
+									source: 'batch',
+								},
+							],
+						},
+					],
+					autoRetryGivenUp: {
+						reason: 'content_policy',
+						message: '造型触发审核规则',
+					},
+				}),
+				readonly: false,
+			}),
+		)
+
+		const status = view.host.querySelector(
+			'[data-testid="costume-given-up-default"]',
+		)
+		expect(status?.textContent).toContain('内容审核拒绝了该造型的出图请求')
+		expect(status?.textContent).toContain('已停止自动重试')
+		expect(status?.textContent).toContain('造型触发审核规则')
+		expect(
+			view.host.querySelector(
+				'[data-testid="costume-given-up-detail-default"]',
+			),
+		).toBeNull()
+
+		const submit = view.host.querySelector<HTMLButtonElement>(
+			'[data-testid="costume-redraw-submit-default"]',
+		)
+		expect(submit).not.toBeNull()
+		expect(submit?.disabled).toBe(true)
+		await act(async () => {
+			submit?.click()
+		})
+		expect(redraw).not.toHaveBeenCalled()
+
+		const noteInput = view.host.querySelector<HTMLTextAreaElement>(
+			'[data-testid="costume-redraw-note-default"]',
+		)
+		expect(noteInput).not.toBeNull()
+		await act(async () => {
+			if (!noteInput) return
+			noteInput.value = '领口改成浅蓝色'
+			noteInput.dispatchEvent(new Event('input', { bubbles: true }))
+		})
+
+		expect(submit?.disabled).toBe(false)
+		await act(async () => {
+			submit?.click()
+		})
+		expect(redraw).toHaveBeenCalledTimes(1)
+		expect(redraw.mock.calls[0]?.[0]).toMatchObject({
+			cardId: 'traveler',
+			costumeId: 'default',
+			baseVersion: 1,
+			baseCandidateIndex: 1,
+			note: '领口改成浅蓝色',
+			count: 2,
+		})
 	})
 })

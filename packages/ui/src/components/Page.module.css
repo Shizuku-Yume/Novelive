@@ -74,6 +74,24 @@
 	gap: var(--space-3);
 }
 
+.headerGroup {
+	margin-bottom: var(--space-7);
+}
+
+.headerGroup .header {
+	margin-bottom: 0;
+}
+
+.headerGroup .actions {
+	margin-left: auto;
+}
+
+.actionsNote {
+	display: flex;
+	justify-content: flex-end;
+	margin-top: var(--space-1);
+}
+
 .empty {
 	display: flex;
 	flex-direction: column;

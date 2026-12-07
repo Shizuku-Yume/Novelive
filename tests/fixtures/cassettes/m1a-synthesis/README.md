@@ -9,9 +9,11 @@ pnpm exec tsx tests/fixtures/cassettes/m1a-synthesis/author.ts
 NL_REPLAY=strict pnpm exec vitest run tests/unit/m1a-synthesis.test.ts
 ```
 
-For a disk smoke test, run `run.ts <new-project-path> whole`, then run
-`run.ts <different-new-project-path> checkpoint`, `resume`, and `reopen` against
-the second path in separate `pnpm exec tsx` processes. All runs use strict replay.
+For a disk smoke test, run
+`NL_REPLAY=strict pnpm exec tsx tests/fixtures/cassettes/m1a-synthesis/run.ts <new-project-path> cold`,
+then run
+`NL_REPLAY=strict pnpm exec tsx tests/fixtures/cassettes/m1a-synthesis/run.ts <same-project-path> resume`
+against the same path in a separate `pnpm exec tsx` process. All runs use strict replay.
 
 `synthesizeVolume` normally chooses whole or event extraction based on its context
 budget. M1a/07 can force `strategy: 'whole'` and `strategy: 'events'` against

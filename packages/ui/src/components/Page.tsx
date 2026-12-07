@@ -18,6 +18,7 @@ export function Page({
 	eyebrow,
 	subtitle,
 	actions,
+	actionsNote,
 	width = 'list',
 	compactHeader = false,
 	children,
@@ -26,12 +27,34 @@ export function Page({
 	eyebrow?: ReactNode
 	subtitle?: ReactNode
 	actions?: ReactNode
+	/** 操作区下方在正常文档流中占位的提示（不推挤页头标题与操作按钮的对齐） */
+	actionsNote?: ReactNode
 	width?: PageWidth
 	/** 工作台紧凑头部：64px 单行标题栏（配 width="full" 的满幅工作台，如设定集），
 	   省略 eyebrow/subtitle 的纵向堆叠，标题收窄为 --text-20 */
 	compactHeader?: boolean
 	children?: ReactNode
 }) {
+	const header = (
+		<header className={compactHeader ? styles.headerCompact : styles.header}>
+			<div className={styles.heading}>
+				{eyebrow && !compactHeader && (
+					<div className={`label-caps label-caps-zh ${styles.eyebrow}`}>
+						{eyebrow}
+					</div>
+				)}
+				<h1
+					className={`${compactHeader ? 'headline' : 'display'} ${styles.title}`}
+				>
+					{title}
+				</h1>
+				{subtitle && !compactHeader && (
+					<div className={styles.subtitle}>{subtitle}</div>
+				)}
+			</div>
+			{actions && <div className={styles.actions}>{actions}</div>}
+		</header>
+	)
 	return (
 		<section
 			className={[
@@ -43,24 +66,14 @@ export function Page({
 				.join(' ')}
 			style={{ maxWidth: width === 'full' ? 'none' : widthValue[width] }}
 		>
-			<header className={compactHeader ? styles.headerCompact : styles.header}>
-				<div className={styles.heading}>
-					{eyebrow && !compactHeader && (
-						<div className={`label-caps label-caps-zh ${styles.eyebrow}`}>
-							{eyebrow}
-						</div>
-					)}
-					<h1
-						className={`${compactHeader ? 'headline' : 'display'} ${styles.title}`}
-					>
-						{title}
-					</h1>
-					{subtitle && !compactHeader && (
-						<div className={styles.subtitle}>{subtitle}</div>
-					)}
+			{actionsNote && !compactHeader ? (
+				<div className={styles.headerGroup}>
+					{header}
+					<div className={styles.actionsNote}>{actionsNote}</div>
 				</div>
-				{actions && <div className={styles.actions}>{actions}</div>}
-			</header>
+			) : (
+				header
+			)}
 			{children}
 		</section>
 	)

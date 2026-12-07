@@ -279,36 +279,29 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 			// 前置未满足时禁用并给可见提示：Tooltip（悬停/聚焦浮层）+ 按钮下方
 			// 的提示行（Tooltip 触屏点不到，提示行常驻可见）。禁用的 button 不
 			// 触发悬停/聚焦事件，所以 Tooltip 套在外层 span 上而不是按钮本身。
-			<span className={styles.confirmWrap}>
-				{confirmDisabledReason ? (
-					<Tooltip text={confirmDisabledReason}>
-						<span className={styles.confirmDisabledShell}>
-							<Button
-								variant="primary"
-								disabled
-								data-testid="style-confirm-library"
-								onClick={confirmLibrary}
-							>
-								{t('确认入库')}
-							</Button>
-						</span>
-					</Tooltip>
-				) : (
-					<Button
-						variant="primary"
-						loading={actionBusy}
-						data-testid="style-confirm-library"
-						onClick={confirmLibrary}
-					>
-						{t('确认入库')}
-					</Button>
-				)}
-				{confirmDisabledReason ? (
-					<span className={styles.confirmHint} data-testid="style-confirm-hint">
-						{confirmDisabledReason}
+			confirmDisabledReason ? (
+				<Tooltip text={confirmDisabledReason}>
+					<span className={styles.confirmDisabledShell}>
+						<Button
+							variant="primary"
+							disabled
+							data-testid="style-confirm-library"
+							onClick={confirmLibrary}
+						>
+							{t('确认入库')}
+						</Button>
 					</span>
-				) : null}
-			</span>
+				</Tooltip>
+			) : (
+				<Button
+					variant="primary"
+					loading={actionBusy}
+					data-testid="style-confirm-library"
+					onClick={confirmLibrary}
+				>
+					{t('确认入库')}
+				</Button>
+			)
 		) : style.status === 'ready' ? (
 			<Button
 				variant="primary"
@@ -366,7 +359,7 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 				</span>
 			}
 			actions={
-				<>
+				<div className={styles.headerActions}>
 					{primary}
 					<Dropdown
 						label={t('更多操作')}
@@ -379,7 +372,14 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 						}
 						items={menuItems}
 					/>
-				</>
+				</div>
+			}
+			actionsNote={
+				style.status === 'review' && confirmDisabledReason ? (
+					<span className={styles.confirmHint} data-testid="style-confirm-hint">
+						{confirmDisabledReason}
+					</span>
+				) : undefined
 			}
 		>
 			<div className={styles.content} data-testid="style-detail">

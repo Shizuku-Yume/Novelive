@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { projectFiles } from '@novelive/format/model'
 import { pool } from '../../agent/index.js'
 import { entryOwner } from '../../project/series/ownership'
+import { SpendBudgetError } from '../../usage/spend'
 import { recordProfile } from '../postprocess'
 import {
 	characterBriefFallback,
@@ -137,13 +138,28 @@ async function runCostumeJobs(
 	)
 	ctx.options.signal?.throwIfAborted()
 	const candidates: { cachePath: string }[] = []
-	// 单候选爆炸（抠图崩溃、写盘失败等 paint 之外的意外）留在 allSettled
-	// 的拒绝里：与供应商能力缺失同一语义——其余候选照常收集，只有中止
-	// 信号（上面的 throwIfAborted）能中止整批。拒绝原因进 console；
+	// 预算拒绝是整批的硬停止，不是单张候选的技术失败：paint 特意把
+	// SpendBudgetError 原样重抛（models.ts——SDK 重试包装之外保预算语义），
+	// 这里必须在计数 failed 之前沿 cause 链找出来原样抛出，否则一次预算
+	// 耗尽会被静默吞掉——批次报成功、准备腿报 done、budget_paused 永远
+	// 透不出来（failure-kind.ts 的 budgetRefusal 契约；classify.ts 同一
+	// 约定）。其余单候选爆炸（抠图崩溃、写盘失败等 paint 之外的意外）留在
+	// allSettled 的拒绝里：与供应商能力缺失同一语义——其余候选照常收集，
+	// 只有中止信号（上面的 throwIfAborted）能中止整批。拒绝原因进 console；
 	// 界面侧的失败透出是该组的 failed 计数，不是异常。
 	for (const result of settled)
-		if (result.status === 'rejected')
+		if (result.status === 'rejected') {
+			// cause 链成环（a.cause = b、b.cause = a，甚至自环）在畸形
+			// 包装器下并非不可能——无限深走会挂死整个批次，层数封 8 层
+			// 封顶：真实的包装链（SDK 重试层 + paint 一层）远到不了。
+			for (
+				let current: unknown = result.reason, depth = 0;
+				current instanceof Error && depth < 8;
+				current = current.cause, depth += 1
+			)
+				if (current instanceof SpendBudgetError) throw current
 			console.error('造型候选绘制失败', result.reason)
+		}
 	for (const [index, result] of settled.entries()) {
 		const saved = result.status === 'fulfilled' && result.value.saved
 		// 存在性检查兜底：批次重跑时未画就存在的文件同样算候选（确定性路径）。

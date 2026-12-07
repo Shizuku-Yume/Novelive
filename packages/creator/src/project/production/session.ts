@@ -1817,6 +1817,9 @@ export async function open(
 					})
 				if (batch.failed)
 					workbenchFailed.set(`${character.id}/${costume.id}`, batch.failed)
+				// 全成的恢复批次必须清掉上一轮的失败计数——只 set 不 delete
+				// 会把陈旧计数永远留在快照里（与样张批次/重画批次同一语义）。
+				else workbenchFailed.delete(`${character.id}/${costume.id}`)
 				// 整批失败/全废的组在数据库里没有任何版本行——快照从不出组，
 				// 界面连重试入口都渲染不出来（task06-d）。补进内存投影：
 				// 空版本数组 + failed 计数是契约合法形状，重画/重启补齐后

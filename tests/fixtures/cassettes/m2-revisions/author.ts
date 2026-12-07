@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import {
 	kernelFinishTools,
 	kernelRequest,
-	kernelRequestText,
 	kernelSse,
 	kernelSseTurn,
 } from '../../kernel-sse'

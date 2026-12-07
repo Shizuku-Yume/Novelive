@@ -1,11 +1,5 @@
 import { createHash } from 'node:crypto'
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	statSync,
-	writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Style } from '@novelive/format/model'
@@ -28,6 +22,7 @@ import {
 	cropSelectedIllustrations,
 	readImportWizard,
 	reportVisualIdea,
+	visualIdeaReferences,
 	type WizardReport,
 } from '../../import/wizard'
 import {
@@ -80,6 +75,7 @@ import {
 	reopenStaleCount,
 	resolveVersionCandidate,
 	styleFinal,
+	type WorkbenchCard,
 } from '../visual-workbench'
 import {
 	listCharacterCrops,
@@ -91,7 +87,7 @@ import {
 import { cache, directory, identity } from './bindings'
 import { crashPaused, fail } from './fail'
 import { startPreparation } from './preparation'
-import { workSpend } from './progress'
+import { type PreparationProgress, workSpend } from './progress'
 import { recoverProject } from './recovery'
 import {
 	persistPreparationStages,
@@ -252,6 +248,11 @@ export async function open(
 		// 视觉设定工作台（规格：定稿取代确认点 1）：候选批次失败后重跑准备的
 		// 张数计数（沿用 PREP-9 语义，不入库）；批次中途失败时按组保留。
 		const workbenchFailed = new Map<string, number>()
+		// 数据库里没有任何版本行、但批次跑过且全废的造型组 key
+		// （cardId/costumeId）：快照投影的空组补集——整批失败不等于
+		// 这组不存在，界面要能渲染它（重试入口）。重启后清空：
+		// 恢复批次重跑成功就有真实版本行，仍失败则由重跑自己再补进。
+		const emptyCostumeGroups = new Set<string>()
 		// 正在异步重画的造型组 key（cardId/costumeId）：快照 drawing 标记的数据源，
 		// production.stop 中止在飞批次（沿用旧 regenerateCandidates 的停止语义）。
 		// error 记录批次爆炸的失败（视觉错误码 + 消息）：快照按组透出——
@@ -754,73 +755,112 @@ export async function open(
 					// 与 reopenCard 实际翻的 asset 行同一查询，快照每次现查——
 					// 开工前没有 asset 行时如实为 0，确认对话框走无计数文案。
 					staleCount: reopenStaleCount(project, workId, card.cardId),
+					// 设定集角色名投影上卡（契约 visual.cards[].characterName）：
+					// 卡还没有任何候选组时名字也不能消失——组的 characterName
+					// 只在组存在时可查。
+					...(card.kind === 'character' && characterNames.has(card.cardId)
+						? { characterName: characterNames.get(card.cardId) }
+						: {}),
 				})),
 				gates: state.gates,
 				style: styleSourceInfo,
-				groups: state.groups.map((group) => ({
-					cardId: group.cardId,
-					costumeId: group.costumeId,
-					...(costumeNames.has(`${group.cardId}/${group.costumeId}`)
-						? {
-								costumeName: costumeNames.get(
-									`${group.cardId}/${group.costumeId}`,
-								),
-							}
-						: {}),
-					...(characterNames.has(group.cardId)
-						? { characterName: characterNames.get(group.cardId) }
-						: {}),
-					versions: group.versions.map((version) => ({
-						...version,
-						// cachePath 投影成内容寻址的缓存副本路径（`production/<sha256>
-						// .webp`）：数据库行仍是工程内持久真相，重画/恢复/安装经 DB
-						// 解析它从不动；快照里这条路径只服务 `novelive://cache` 的
-						// 资源 URL（与关注候选/asset() 同一份复制语义）。文件缺失时
-						// 留工程内原值——界面该格 404 而已，投影不为展示丢数据。
-						candidates: version.candidates.map((candidate) => {
-							const copy = workbenchDisplayCopy(candidate.cachePath)
-							return copy ? { ...candidate, cachePath: copy } : candidate
-						}),
+				groups: [
+					...state.groups.map((group) => ({
+						cardId: group.cardId,
+						costumeId: group.costumeId,
+						...(costumeNames.has(`${group.cardId}/${group.costumeId}`)
+							? {
+									costumeName: costumeNames.get(
+										`${group.cardId}/${group.costumeId}`,
+									),
+								}
+							: {}),
+						...(characterNames.has(group.cardId)
+							? { characterName: characterNames.get(group.cardId) }
+							: {}),
+						versions: group.versions.map((version) => ({
+							...version,
+							// cachePath 投影成内容寻址的缓存副本路径（`production/<sha256>
+							// .webp`）：数据库行仍是工程内持久真相，重画/恢复/安装经 DB
+							// 解析它从不动；快照里这条路径只服务 `novelive://cache` 的
+							// 资源 URL（与关注候选/asset() 同一份复制语义）。文件缺失时
+							// 留工程内原值——界面该格 404 而已，投影不为展示丢数据。
+							candidates: version.candidates.map((candidate) => {
+								const copy = workbenchDisplayCopy(candidate.cachePath)
+								return copy ? { ...candidate, cachePath: copy } : candidate
+							}),
+						})),
+						...(group.current ? { current: group.current } : {}),
+						...(workbenchFailed.get(`${group.cardId}/${group.costumeId}`)
+							? {
+									failed: workbenchFailed.get(
+										`${group.cardId}/${group.costumeId}`,
+									),
+								}
+							: {}),
+						...(regenerating?.key === `${group.cardId}/${group.costumeId}` ||
+						(sampleBatch !== undefined &&
+							`${group.cardId}/${group.costumeId}` === 'style/sample')
+							? {
+									drawing: true as const,
+									...(regenerating?.key ===
+										`${group.cardId}/${group.costumeId}` && regenerating.error
+										? { error: regenerating.error }
+										: {}),
+								}
+							: lastRedrawError?.key === `${group.cardId}/${group.costumeId}`
+								? { error: lastRedrawError.error }
+								: {}),
 					})),
-					...(group.current ? { current: group.current } : {}),
-					...(workbenchFailed.get(`${group.cardId}/${group.costumeId}`)
-						? {
-								failed: workbenchFailed.get(
-									`${group.cardId}/${group.costumeId}`,
-								),
-							}
-						: {}),
-					...(regenerating?.key === `${group.cardId}/${group.costumeId}` ||
-					(sampleBatch !== undefined &&
-						`${group.cardId}/${group.costumeId}` === 'style/sample')
-						? {
-								drawing: true as const,
-								...(regenerating?.key ===
-									`${group.cardId}/${group.costumeId}` && regenerating.error
-									? { error: regenerating.error }
+					// 首批样张在飞时组还没有任何版本行（落库在绘制完成后）——
+					// 界面「画几张画风样张」的 busy 状态依赖 drawing 标记，补一个
+					// 空版本组的投影：versions 空数组是契约合法形状，绘制完成
+					// 落库后组自然换成真实行。
+					...(sampleBatch !== undefined &&
+					!state.groups.some(
+						(group) => group.cardId === 'style' && group.costumeId === 'sample',
+					)
+						? [
+								{
+									cardId: 'style',
+									costumeId: 'sample',
+									versions: [],
+									drawing: true as const,
+								},
+							]
+						: []),
+					// 整批失败/全废的造型组（数据库没有版本行，task06-d）：
+					// 空版本 + failed 计数补进投影，界面才能渲染重试入口——
+					// 空组被快照省略等于候选批次黑洞。重启后 emptyCostumeGroups
+					// 清空：恢复批次在飞时这些组还没有行，但批次自己会补画，
+					// 落定后要么有真实版本、要么由重跑重新补进这个集合。
+					// 与样张在飞组同一形状（versions 空数组是契约合法形状）。
+					...[...emptyCostumeGroups]
+						.filter((key) => {
+							const [cardId, costumeId] = key.split('/')
+							return !state.groups.some(
+								(group) =>
+									group.cardId === cardId && group.costumeId === costumeId,
+							)
+						})
+						.map((key) => {
+							const [cardId, costumeId] = key.split('/')
+							return {
+								cardId,
+								costumeId,
+								...(costumeNames.has(key)
+									? { costumeName: costumeNames.get(key) }
+									: {}),
+								...(characterNames.has(cardId)
+									? { characterName: characterNames.get(cardId) }
+									: {}),
+								versions: [],
+								...(workbenchFailed.get(key)
+									? { failed: workbenchFailed.get(key) }
 									: {}),
 							}
-						: lastRedrawError?.key === `${group.cardId}/${group.costumeId}`
-							? { error: lastRedrawError.error }
-							: {}),
-				})),
-				// 首批样张在飞时组还没有任何版本行（落库在绘制完成后）——
-				// 界面「画几张画风样张」的 busy 状态依赖 drawing 标记，补一个
-				// 空版本组的投影：versions 空数组是契约合法形状，绘制完成
-				// 落库后组自然换成真实行。
-				...(sampleBatch !== undefined &&
-				!state.groups.some(
-					(group) => group.cardId === 'style' && group.costumeId === 'sample',
-				)
-					? [
-							{
-								cardId: 'style',
-								costumeId: 'sample',
-								versions: [],
-								drawing: true as const,
-							},
-						]
-					: []),
+						}),
+				],
 				notes: state.notes,
 				...(mainVisualExists && mainVisualFile
 					? {
@@ -1333,8 +1373,7 @@ export async function open(
 						const count = bible.characters.filter(
 							(character) =>
 								character.major &&
-								character.firstSeenChapter &&
-								work.chapterIds.includes(character.firstSeenChapter),
+								character.firstSeenChapter === work.chapterIds[0],
 						).length
 						if (count) launchStyleSampleBatch({ count: Math.min(count, 4) })
 					}
@@ -1450,6 +1489,66 @@ export async function open(
 		}
 
 		/**
+		 * 补画缺口判定的唯一真源（批次范围与恢复探针共用，两者不能发散）：
+		 * 已注册工作台角色卡逐角色逐套造型检查——任一造型没有任何候选
+		 * 版本（latestVersion 为 0）即缺口。批次缺失测试是逐组的（一组
+		 * 落了另一组没落的崩溃半截面也是缺口），探针按同一份判定决定
+		 * 要不要重启批次。造型全集取设定集（注册卡覆盖不了设定集编辑的
+		 * 新增造型——那不是崩溃形状，是新的工作）；设定集读不出来
+		 * （准备期 bible 还没合成）时没有缺口可算。
+		 */
+		async function missingCostumeUnits(
+			cards: readonly WorkbenchCard[],
+		): Promise<{ characterId: string; costumeId: string }[]> {
+			const characters = cards.filter((card) => card.kind === 'character')
+			if (!characters.length) return []
+			let bible: ArtBible
+			try {
+				bible = (await productionBible(project, volumeId, workId)).art
+			} catch {
+				return []
+			}
+			const missing: { characterId: string; costumeId: string }[] = []
+			for (const card of characters) {
+				const character = bible.characters.find(
+					(entry) => entry.id === card.cardId,
+				)
+				for (const costume of character?.costumes ?? [])
+					if (!latestVersion(project, workId, card.cardId, costume.id))
+						missing.push({ characterId: card.cardId, costumeId: costume.id })
+			}
+			return missing
+		}
+
+		/**
+		 * 「第一章出场」的单一判定（卡注册与补画排序共用）：major 且首次
+		 * 出场章就是整卷第一章。`chapterIds.includes` 的「在本书里出场」对
+		 * 任何主要角色都成立——按它判定会把后出场的主要角色也算成首章
+		 * 角色：首章开工闸门被堵、「其余角色」分组恒空、派发层逐角色门禁
+		 * 无卡可拦（只有在册的卡才拦图）。
+		 */
+		function firstChapterCharacter(
+			character: ArtBible['characters'][number],
+			chapterIds: readonly string[],
+		) {
+			return character.major && character.firstSeenChapter === chapterIds[0]
+		}
+		/**
+		 * 工作台角色卡注册的单一入口（两个注册调用点共用）：每个主要角色
+		 * 都注册——第一章出场的标 firstChapter: true，其余主要角色标
+		 * firstChapter: false（判定见 firstChapterCharacter）。非主要角色
+		 * 不注册：规格只把主要角色放进工作台。
+		 */
+		function workbenchCharacterCards(characters: ArtBible['characters']) {
+			return characters
+				.filter((character) => character.major)
+				.map((character) => ({
+					cardId: character.id,
+					kind: 'character' as const,
+					firstChapter: firstChapterCharacter(character, work.chapterIds),
+				}))
+		}
+		/**
 		 * Run the crop pass over the wizard's selected illustrations (spec
 		 * 「插图裁切」): after screening, the vision model boxes every
 		 * recognizable character on each selected illustration and the pass
@@ -1477,6 +1576,7 @@ export async function open(
 			bible: ArtBible,
 			signal: AbortSignal,
 			concurrency: number,
+			progress?: PreparationProgress,
 		): Promise<IllustrationCropIndex | undefined> {
 			const screenable = bible.characters.filter(
 				({ major, firstSeenChapter }) =>
@@ -1486,16 +1586,34 @@ export async function open(
 			)
 			try {
 				return await withResourceLock(project, 'illustration-crops', () =>
-					withUsage(project, workId, 'draw', () =>
-						cropSelectedIllustrations(
+					withUsage(project, workId, 'draw', async () => {
+						// 进度的总数在锁内按导入报告现算：入选插图 + 视觉想法拖入
+						// 参考图，与 cropSelectedIllustrations 实际展开的输入同一口径
+						// ——begin 时总数还没数出来，之前整场「插图筛选 0 项」。
+						const report = (await project.read(
+							projectFiles.importReport,
+						)) as WizardReport
+						const inputs =
+							(report.illustrations ?? []).filter(({ id }) =>
+								(report.selectedIllustrations ?? []).includes(id),
+							).length + visualIdeaReferences(report).length
+						progress?.setTotal('screening', inputs)
+						return await cropSelectedIllustrations(
 							project,
 							JSON.stringify(bible),
 							cropRoster(screenable),
 							() => host.config.resolveRoleModel('illustration-screening'),
-							{ replay: projectReplay, signal, concurrency },
+							{
+								replay: projectReplay,
+								signal,
+								concurrency,
+								...(progress
+									? { onProgress: () => progress.advance('screening') }
+									: {}),
+							},
 							screenable.map(({ id }) => id),
-						),
-					),
+						)
+					}),
 				)
 			} catch (error) {
 				if (error instanceof SpendBudgetError) throw error
@@ -1544,39 +1662,43 @@ export async function open(
 				try {
 					const bible = (await productionBible(project, volumeId, workId)).art
 					const cropIndex = await readIllustrationCropIndex(project)
-					const missing = (cardId: string, costumeId: string) =>
-						!latestVersion(project, workId, cardId, costumeId)
 					const registered = readWorkbenchState(project, workId).cards.filter(
 						(card) => card.kind === 'character',
 					)
 					const roster = bible.characters.filter((character) =>
 						registered.some((card) => card.cardId === character.id),
 					)
+					// 「第一章出场」与 workbenchCharacterCards 同一判定（首次出场
+					// 章就是整卷第一章）：includes 的「在本书里出场」对任何主要角色
+					// 都成立，后出场角色会被错排进首章梯队。
 					const ordered = [
-						...roster.filter(
-							(character) =>
-								character.major &&
-								character.firstSeenChapter &&
-								work.chapterIds.includes(character.firstSeenChapter),
+						...roster.filter((character) =>
+							firstChapterCharacter(character, work.chapterIds),
 						),
 						...roster.filter(
-							(character) =>
-								!(
-									character.major &&
-									character.firstSeenChapter &&
-									work.chapterIds.includes(character.firstSeenChapter)
-								),
+							(character) => !firstChapterCharacter(character, work.chapterIds),
 						),
 					]
+					// 重跑/崩溃恢复按组现算缺口：没有任何候选版本的组才进范围
+					// （runCostumeBatches 内部同一存在性判定再兜一层）——批次重跑
+					// 只补缺失单元，已落盘文件经出图通道的文件存在性检查零成本
+					// 复用，版本行绝不重复登记。缺口判定与恢复探针共用同一个
+					// missingCostumeUnits：探针看到缺口才会启动批次，批次对探针
+					// 没看到的组绝不画——两边不可能发散。
+					const missing = new Set(
+						(await missingCostumeUnits(registered)).map(
+							(unit) => `${unit.characterId}/${unit.costumeId}`,
+						),
+					)
+					const missingCharacters = ordered.filter((character) =>
+						(character.costumes ?? []).some((costume) =>
+							missing.has(`${character.id}/${costume.id}`),
+						),
+					)
 					// 全部注册角色都已有候选时整批短路——重开再定稿而候选齐全
 					// 不烧钱（画风重开要烧的是创作者明确触发的重画命令）。
-					const groups = ordered.flatMap((character) =>
-						(character.costumes ?? [])
-							.filter((costume) => missing(character.id, costume.id))
-							.map((costume) => [character, costume] as const),
-					)
-					if (!groups.length) return
-					await runCostumeBatches(bible, cropIndex, signal, ordered)
+					if (!missingCharacters.length) return
+					await runCostumeBatches(bible, cropIndex, signal, missingCharacters)
 				} catch (error) {
 					// 记录不吞：失败写进批次句柄，同步等落定的调用方
 					// （finalizeCardWithEffects）原样再抛——准备腿里的首批补画
@@ -1636,22 +1758,18 @@ export async function open(
 			const live = scope ? undefined : livePreparation()
 			const firstChapterCharacters = cropBible.characters.filter(
 				(character) =>
-					character.major &&
-					character.firstSeenChapter &&
-					work.chapterIds.includes(character.firstSeenChapter),
+					character.major && character.firstSeenChapter === work.chapterIds[0],
 			)
 			// 角色卡注册（upsert 不覆盖已有定稿；firstChapter 标记跟随设定集
-			// 每次刷新）。画风卡不在这里注册——它只属于 prepareVisual 的非继承
-			// 分支：继承画风的续卷没有自己的画风卡（系列级事实不是工作台行），
-			// 而定稿后的首批补画（本函数的另一调用方）更不该把卡补回来。
+			// 每次刷新）——全部主要角色都注册：首章角色 true、其余 false
+			// （见 workbenchCharacterCards）。画风卡不在这里注册——它只属于
+			// prepareVisual 的非继承分支：继承画风的续卷没有自己的画风卡
+			// （系列级事实不是工作台行），而定稿后的首批补画（本函数的另一
+			// 调用方）更不该把卡补回来。
 			registerCards(
 				project,
 				workId,
-				firstChapterCharacters.map((character) => ({
-					cardId: character.id,
-					kind: 'character' as const,
-					firstChapter: true,
-				})),
+				workbenchCharacterCards(cropBible.characters),
 			)
 			if (!isCardFinal(project, workId, 'style')) return
 			const characterReferences = new Map<string, { cachePath: string }>()
@@ -1699,6 +1817,16 @@ export async function open(
 					})
 				if (batch.failed)
 					workbenchFailed.set(`${character.id}/${costume.id}`, batch.failed)
+				// 整批失败/全废的组在数据库里没有任何版本行——快照从不出组，
+				// 界面连重试入口都渲染不出来（task06-d）。补进内存投影：
+				// 空版本数组 + failed 计数是契约合法形状，重画/重启补齐后
+				// 数据库行自然取代它（名称在投影处现查设定集缓存）。
+				if (
+					!batch.candidates.length &&
+					!latestVersion(project, workId, character.id, costume.id)
+				)
+					emptyCostumeGroups.add(`${character.id}/${costume.id}`)
+				else emptyCostumeGroups.delete(`${character.id}/${costume.id}`)
 				live?.progress.advance('candidates', { failed: batch.failed > 0 })
 			}
 			live?.progress.finish('candidates')
@@ -1794,7 +1922,12 @@ export async function open(
 			const live = livePreparation()
 			live?.progress.begin('screening', 0)
 			visualStage = 'screening'
-			const cropIndex = await runCropPass(bible, signal, screeningConcurrency)
+			const cropIndex = await runCropPass(
+				bible,
+				signal,
+				screeningConcurrency,
+				live?.progress,
+			)
 			const characters = cropIndex?.characters.length
 				? await writeCropReferences(cropIndex, bible.characters)
 				: bible.characters
@@ -1927,13 +2060,8 @@ export async function open(
 				}
 			}
 			// 注册工作台卡（upsert 不覆盖已有定稿）；继承系列画风的作品画风卡
-			// 直接定稿（contract.md Revision (s2) §5）。
-			const firstChapterCharacters = cropBible.characters.filter(
-				(character) =>
-					character.major &&
-					character.firstSeenChapter &&
-					work.chapterIds.includes(character.firstSeenChapter),
-			)
+			// 直接定稿（contract.md Revision (s2) §5）。全部主要角色都注册——
+			// 首章角色 firstChapter true、其余 false（见 workbenchCharacterCards）。
 			if (inherited) {
 				// 继承画风的续卷不注册自己的画风卡行：画风是系列级事实，
 				// 工作台界面不为同一条目开一张空洞回声卡（f1 迁移钉下的形状：
@@ -1945,11 +2073,7 @@ export async function open(
 			}
 			registerCards(project, workId, [
 				...(inherited ? [] : [{ cardId: 'style', kind: 'style' as const }]),
-				...firstChapterCharacters.map((character) => ({
-					cardId: character.id,
-					kind: 'character' as const,
-					firstChapter: true,
-				})),
+				...workbenchCharacterCards(cropBible.characters),
 			])
 			signal.throwIfAborted() // autoFinalize（取代「已有参考图时停在确认点 1」，迁移语义反向）：
 			// 开时准备阶段自动定稿画风卡——造型候选的门禁由此放行；
@@ -1975,8 +2099,7 @@ export async function open(
 					const count = current.characters.filter(
 						(character) =>
 							character.major &&
-							character.firstSeenChapter &&
-							work.chapterIds.includes(character.firstSeenChapter),
+							character.firstSeenChapter === work.chapterIds[0],
 					).length
 					if (count) launchStyleSampleBatch({ count: Math.min(count, 4) })
 				}
@@ -2229,6 +2352,33 @@ export async function open(
 					mainVisualFile = { path: resolved, drawnAt: 0 }
 			} catch {
 				// 开启会话不为主视觉探测失败：下一次定稿/重画会重新解析。
+			}
+		}
+		// 崩溃恢复（task06-d）：画风已定稿而候选批次死在崩溃/关机窗口时，
+		// 唯一的补画触发（定稿 IPC 副作用）永远不会再来——准备已 done 的
+		// 作品不会重跑准备腿，工作台只剩空组且无路可恢复。会话开启即恢复
+		// 批次：state 派生（风格定稿 && 注册角色缺候选版本），批次内部只画
+		// 缺失的组、经文件存在性检查复用已落盘候选。与准备重跑的并发按
+		// 状态收敛不叠画：准备腿自己的 candidates 步对已有版本的组逐组
+		// 跳过，本批次的组判定同一存在性语义——两边都跑时各自只补
+		// 自己看到的缺口；同组重叠补画落同一批确定性路径的文件
+		// （写相同字节），版本行各记一条新版本是诚实的绘制史，不是
+		// 重复扣费之外的语义错误。非视觉作品（derivedFrom 等没有工作台
+		// 卡行的）不参与：没有任何注册角色卡时无组可缺。
+		if (styleFinal(project, workId) && !host.shutdown.signal.aborted) {
+			// 缺口判定与批次共用同一个 missingCostumeUnits（逐造型的缺失
+			// 测试）：一套造型落了另一套没落的崩溃半截面也是缺口——只看
+			// 「卡有没有任何组」的整卡判定会漏掉它。state 读取是纯同步
+			// SQLite 不抛；探针的意外不挡会话开启（与主视觉探测同一态度），
+			// 批次启动即抛也由火忘句柄的 catch 兜底记录。
+			try {
+				const missing = await missingCostumeUnits(
+					readWorkbenchState(project, workId).cards,
+				)
+				if (missing.length) launchFirstCostumeBatch()
+			} catch (error) {
+				// 开启会话不为恢复探针失败：意外时留待下一次定稿/重启重探。
+				console.error(`造型候选恢复探针失败（${workId}）`, error)
 			}
 		}
 		admitted = true
@@ -2529,8 +2679,7 @@ export async function open(
 							bible.characters.filter(
 								(character) =>
 									character.major &&
-									character.firstSeenChapter &&
-									work.chapterIds.includes(character.firstSeenChapter),
+									character.firstSeenChapter === work.chapterIds[0],
 							).length
 						if (!count)
 							return fail(

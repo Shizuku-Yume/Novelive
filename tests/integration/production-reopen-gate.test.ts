@@ -67,6 +67,10 @@ const redrawBatch = vi.fn<() => void | Promise<void>>()
 const styleSampleBatch = vi.fn<() => void | Promise<void>>()
 const mainVisualDraw = vi.fn<() => void | Promise<void>>()
 
+/** 整批失败的造型组 key（cardId/costumeId）：mock 批次对它返回
+ * {candidates: [], failed: N} 的落空形状（提供方失败，与爆炸两个形状）。 */
+const failedGroups = new Set<string>()
+
 /** Deterministic candidate bytes with a generation counter: a repaint
  * always produces new bytes, so tests can tell a no-op redraw apart from
  * a fresh file. */
@@ -101,10 +105,15 @@ vi.mock('../../packages/creator/src/pipeline/art/visual-workbench', () => ({
 		const workId = (ctx.options as { workId?: string }).workId ?? batchWorkId
 		await costumeBatch(workId)
 		ctx.options.signal?.throwIfAborted()
+		const count = options?.count ?? 3
+		// 整批失败形状（提供方失败）：候选零产出、张数计入 failed——真实
+		// 批次的 {candidates: [], failed: N} 落空语义（task06-d），与爆炸
+		// （throw 传播杀整批）是两个形状，用例各取其一。
+		if (failedGroups.has(`${character.id}/${costume.id}`))
+			return { candidates: [], failed: count }
 		const generation = costumeBatch.mock.calls.filter(
 			([id]) => id === workId,
 		).length
-		const count = options?.count ?? 3
 		const candidates: { cachePath: string }[] = []
 		for (const index of Array.from({ length: count }, (_, i) => i + 1)) {
 			// Mirror the real batch's identity-reference semantics: with an
@@ -269,7 +278,7 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 				// The visual lane's bible mirrors what volume synthesis commits:
 				// ada is the book's one first-chapter major character, so her card
 				// and costume group are what the workbench populates.
-				characters: [adaCharacter],
+				characters: bibleRoster,
 			},
 		}
 	},
@@ -296,6 +305,9 @@ const adaCharacter = {
 	firstSeenChapter: 'ch0001',
 	costumes: [{ id: 'uniform', description: '蓝色制服' }],
 }
+// 多造型/多角色的用例在准备落齐之后覆写 roster（恢复探针按注册卡 ×
+// 设定集造型全集判定缺口，roster 必须在重开探针读到之前换好）。
+let bibleRoster = [adaCharacter]
 let root: string
 let hosts: ReturnType<typeof createProduction>[]
 let requests: string[]
@@ -313,6 +325,8 @@ beforeEach(async () => {
 	redrawBatch.mockReset()
 	styleSampleBatch.mockReset()
 	mainVisualDraw.mockReset()
+	bibleRoster = [adaCharacter]
+	failedGroups.clear()
 })
 afterEach(async () => {
 	for (const host of hosts) await host.close()
@@ -1155,3 +1169,318 @@ test('the no-reference tier paints style samples, redraws them, and finalizing w
 	await host.close()
 	hosts.splice(hosts.indexOf(host), 1)
 })
+
+/**
+ * task06-d 的崩溃恢复形状：autoFinalize 关时准备结束（done）→ 创作者
+ * 定稿画风触发首批补画 → 补画中途宿主死亡（崩溃/关机窗口）。此时唯一
+ * 的补画触发（定稿 IPC 副作用）永远不会再来，重开工程必须自己恢复
+ * 批次——只画还没有候选版本的组，已落盘/已登记的候选零成本复用。
+ */
+test('crash mid-first-batch restarts the batch on project open', async () => {
+	const { book, workId, host, session } = await prepareToWorkbench()
+	// 崩溃窗口的持久终态：风格已 final（定稿副作用起步）、准备 done、
+	// 注册角色 ada 零候选——补画批次死在崩溃/关机窗口，唯一的重启
+	// 触发（定稿 IPC 副作用）永远不会再来。诚实形状经命令走：
+	// finalizeCard('style') 在 await 首批落定之前已完成定稿写库——
+	// 批次句柄的 error 再抛发生在副作用之后，持久行不会回滚。
+	// 让批次爆炸：命令行 reject（调用方见得着失败），数据库里
+	// 风格 final + 零候选的崩溃形状就此成型。
+	costumeBatch.mockImplementationOnce(async () => {
+		throw new Error('batch died with the host')
+	})
+	// 批次爆炸的结果是 half-crash 形状：组内已有部分候选落盘（批次不
+	// 再整批 abort——task06-d 的核心语义），数据库行照常登记。纯崩溃
+	// 窗口的干净形状（零候选）由行删除做出——进程死在任何文件写入
+	// 之前，等价于批次根本没跑成。
+	await session.finalizeCard({ workId, cardId: 'style' }).catch(() => {})
+	{
+		using project = await Project.open(book.projectDir)
+		project.database
+			.prepare('DELETE FROM visual_candidate WHERE work_id = ?')
+			.run(workId)
+		expect(readPreparationState(project, workId)?.status).toBe('done')
+		expect(
+			project.database
+				.prepare('SELECT 1 FROM visual_candidate WHERE work_id = ? LIMIT 1')
+				.get(workId),
+		).toBeUndefined()
+		expect(
+			(
+				project.database
+					.prepare(
+						`SELECT status FROM visual_card WHERE work_id = ? AND card_id = 'style'`,
+					)
+					.get(workId) as { status: string } | undefined
+			)?.status,
+		).toBe('final')
+	}
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+	const batches = costumeBatch.mock.calls.length
+
+	// 重开工程即恢复：不需要任何命令——会话开启的恢复探针看到
+	// 风格已定稿而注册角色缺候选，重启批次把缺口画上。
+	const reopened = await production()
+	await reopened.remember(workId, book.projectDir)
+	const session2 = await reopened.get(workId)
+	await vi.waitFor(
+		() => {
+			const groups = session2.snapshot().visual?.groups ?? []
+			expect(
+				groups.some(
+					(group) => group.cardId === 'ada' && group.versions.length > 0,
+				),
+			).toBe(true)
+		},
+		{ timeout: 10_000 },
+	)
+	expect(costumeBatch.mock.calls.length).toBeGreaterThan(batches)
+	// 幂等：组已落齐后再开一次会话，恢复探针整批短路，一张都不再画。
+	const afterRecovery = costumeBatch.mock.calls.length
+	await reopened.close()
+	hosts.splice(hosts.indexOf(reopened), 1)
+
+	const third = await production()
+	await third.remember(workId, book.projectDir)
+	await third.get(workId)
+	// 等一拍：开启路径的探针是同步决策——若短路失效批次早已登记。
+	await new Promise((resolve) => setTimeout(resolve, 200))
+	expect(costumeBatch.mock.calls.length).toBe(afterRecovery)
+	await third.close()
+	hosts.splice(hosts.indexOf(third), 1)
+}, 30_000)
+
+test('crash recovery draws only missing costume groups and reuses persisted files', async () => {
+	const { book, workId, host, session } = await prepareToWorkbench()
+	await session.finalizeCard({ workId, cardId: 'style' })
+	// 等首批补画落齐：ada/uniform 的版本行与候选文件都在。
+	await vi.waitFor(
+		() => {
+			const groups = session.snapshot().visual?.groups ?? []
+			expect(
+				groups.some(
+					(group) => group.cardId === 'ada' && group.versions.length > 0,
+				),
+			).toBe(true)
+		},
+		{ timeout: 10_000 },
+	)
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	// 崩溃窗口的形状（行级缺口 + 文件幸存）：候选文件已落盘但版本行
+	// 没能写进数据库——批次的文件写入先于 addCandidateVersion，进程
+	// 死在两者之间。恢复必须只补「没有候选版本的组」，且重画经文件
+	// 存在性检查零成本复用幸存文件：字节逐张不变是复用的证据，
+	// 重画一张就是把已经付过的钱再烧一遍。
+	const survivors: { path: string; bytes: Uint8Array }[] = []
+	{
+		using project = await Project.open(book.projectDir)
+		const rows = project.database
+			.prepare(
+				`SELECT cache_path FROM visual_candidate
+				WHERE work_id = ? AND card_id = 'ada' ORDER BY candidate_index`,
+			)
+			.all(workId) as { cache_path: string }[]
+		if (!rows.length) throw new Error('Expected journaled candidates')
+		for (const row of rows)
+			survivors.push({
+				path: row.cache_path,
+				bytes: await project.readFile(row.cache_path),
+			})
+		project.database
+			.prepare(
+				`DELETE FROM visual_candidate WHERE work_id = ? AND card_id = 'ada'`,
+			)
+			.run(workId)
+	}
+	const batches = costumeBatch.mock.calls.length
+
+	const reopened = await production()
+	await reopened.remember(workId, book.projectDir)
+	const session2 = await reopened.get(workId)
+	// 恢复探针看到 ada 缺候选版本（行已删）→ 批次重跑；版本行重新
+	// 登记回来，ada 组重新出现在快照里。
+	await vi.waitFor(
+		() => {
+			const groups = session2.snapshot().visual?.groups ?? []
+			expect(
+				groups.some(
+					(group) => group.cardId === 'ada' && group.versions.length > 0,
+				),
+			).toBe(true)
+		},
+		{ timeout: 10_000 },
+	)
+	expect(costumeBatch.mock.calls.length).toBeGreaterThan(batches)
+	// 文件逐张字节相同：批次走了存在性检查的复用路径，没重画一张；
+	// 版本行重新登记（缺口已补，恢复语义完成）。
+	{
+		using project = await Project.open(book.projectDir)
+		for (const survivor of survivors)
+			expect(await project.readFile(survivor.path)).toEqual(survivor.bytes)
+		const count = project.database
+			.prepare(
+				`SELECT COUNT(*) AS count FROM visual_candidate
+				WHERE work_id = ? AND card_id = 'ada'`,
+			)
+			.get(workId) as { count: number }
+		expect(count.count).toBe(survivors.length)
+	}
+	await reopened.close()
+	hosts.splice(hosts.indexOf(reopened), 1)
+})
+
+/**
+ * 逐造型缺口的崩溃半截面（task06 修复轮）：同一角色的多套造型——一套的
+ * 版本行已落库、另一套死在崩溃窗口——恢复探针必须按逐造型的缺失测试
+ * 看到缺口（整卡「有没有任何组」的旧判定对这种半截面失明）。重开只补
+ * 缺失的那套，已落盘那套的文件字节逐张不动。
+ */
+test('crash recovery draws only the missing costume of a multi-costume character', async () => {
+	const { book, workId, host, session } = await prepareToWorkbench()
+	await session.finalizeCard({ workId, cardId: 'style' })
+	// 首批补画落齐 ada/uniform：版本行与候选文件都在。
+	await vi.waitFor(
+		() => {
+			const groups = session.snapshot().visual?.groups ?? []
+			expect(
+				groups.some(
+					(group) =>
+						group.cardId === 'ada' &&
+						group.costumeId === 'uniform' &&
+						group.versions.length > 0,
+				),
+			).toBe(true)
+		},
+		{ timeout: 10_000 },
+	)
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	// 崩溃半截面：ada 的设定集造型全集变成两套（seasonal 是崩溃前那次
+	// 设定集编辑加上的——批次死在它开画之前，或行级缺口等价形状），
+	// uniform 已落齐、seasonal 零候选。幸存文件的字节先记下来：恢复
+	// 只能补 seasonal，uniform 一张都不许重画。
+	bibleRoster = [
+		{
+			...adaCharacter,
+			costumes: [
+				{ id: 'uniform', description: '蓝色制服' },
+				{ id: 'seasonal', description: '冬季外套' },
+			],
+		},
+	]
+	const survivors: { path: string; bytes: Uint8Array }[] = []
+	{
+		using project = await Project.open(book.projectDir)
+		const rows = project.database
+			.prepare(
+				`SELECT cache_path FROM visual_candidate
+				WHERE work_id = ? AND card_id = 'ada' AND costume_id = 'uniform'
+				ORDER BY candidate_index`,
+			)
+			.all(workId) as { cache_path: string }[]
+		if (!rows.length) throw new Error('Expected journaled uniform candidates')
+		for (const row of rows)
+			survivors.push({
+				path: row.cache_path,
+				bytes: await project.readFile(row.cache_path),
+			})
+	}
+	const batches = costumeBatch.mock.calls.length
+
+	// 重开工程：探针按逐造型判定看到 ada/seasonal 的缺口——uniform 已有
+	// 版本行不再画。恢复落齐后两套造型都有版本组。
+	const reopened = await production()
+	await reopened.remember(workId, book.projectDir)
+	const session2 = await reopened.get(workId)
+	await vi.waitFor(
+		() => {
+			const groups = session2.snapshot().visual?.groups ?? []
+			expect(
+				groups.some(
+					(group) =>
+						group.cardId === 'ada' &&
+						group.costumeId === 'seasonal' &&
+						group.versions.length > 0,
+				),
+			).toBe(true)
+		},
+		{ timeout: 10_000 },
+	)
+	// 只补了缺失的一套：批次调用次数恰好 +1（ada/seasonal 一组一批）。
+	expect(costumeBatch.mock.calls.length).toBe(batches + 1)
+	// uniform 的文件字节逐张不动：恢复经存在性检查复用，没重画一张。
+	{
+		using project = await Project.open(book.projectDir)
+		for (const survivor of survivors)
+			expect(await project.readFile(survivor.path)).toEqual(survivor.bytes)
+	}
+	await reopened.close()
+	hosts.splice(hosts.indexOf(reopened), 1)
+}, 30_000)
+
+/**
+ * 整批失败不自杀循环（task06 修复轮）：提供方失败的组在数据库里不留
+ * 任何版本行（失败候选不占行是契约语义）——缺口判定对它们恒真，恢复
+ * 探针每次重开都会重启批次。这是诚实行为（提供方恢复后重启自然补画）
+ * 而不是循环：同一次会话内探针只跑在开启路径一次，批次火忘落定后没
+ * 有任何东西再次触发它；落空组经 emptyCostumeGroups 透出快照（界面
+ * 重试入口），重启后集合清空由恢复批次重新填充。
+ */
+test('wholly failed costume groups relaunch once per session without an in-session loop', async () => {
+	const { book, workId, host, session } = await prepareToWorkbench()
+	// 批次整批失败（提供方失败形状）：候选零落盘、版本行零登记——
+	// ada/uniform 成为落空组。
+	failedGroups.add('ada/uniform')
+	await session.finalizeCard({ workId, cardId: 'style' }).catch(() => {})
+	// 等火忘批次落定：落空组透出快照（versions 空 + 无版本行）。
+	await vi.waitFor(
+		() => {
+			const groups = session.snapshot().visual?.groups ?? []
+			expect(
+				groups.some(
+					(group) =>
+						group.cardId === 'ada' &&
+						group.costumeId === 'uniform' &&
+						group.versions.length === 0,
+				),
+			).toBe(true)
+		},
+		{ timeout: 10_000 },
+	)
+	const batchesInSession = costumeBatch.mock.calls.length
+	// 会话内不重试：批次落定后再等一拍，没有第二次启动（在飞守卫 +
+	// 探针只在开启路径跑——自杀循环不存在）。
+	await new Promise((resolve) => setTimeout(resolve, 500))
+	expect(costumeBatch.mock.calls.length).toBe(batchesInSession)
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	// 重开工程：探针看到缺口（全败组没有版本行）再跑一轮——仍然全败，
+	// 落空组重新透出，但同一次会话内依旧只跑一轮。
+	const reopened = await production()
+	await reopened.remember(workId, book.projectDir)
+	const session2 = await reopened.get(workId)
+	await vi.waitFor(
+		() => {
+			const groups = session2.snapshot().visual?.groups ?? []
+			expect(
+				groups.some(
+					(group) =>
+						group.cardId === 'ada' &&
+						group.costumeId === 'uniform' &&
+						group.versions.length === 0,
+				),
+			).toBe(true)
+		},
+		{ timeout: 10_000 },
+	)
+	const batchesAfterReopen = costumeBatch.mock.calls.length
+	expect(batchesAfterReopen).toBe(batchesInSession + 1)
+	await new Promise((resolve) => setTimeout(resolve, 500))
+	expect(costumeBatch.mock.calls.length).toBe(batchesAfterReopen)
+	await reopened.close()
+	hosts.splice(hosts.indexOf(reopened), 1)
+}, 30_000)

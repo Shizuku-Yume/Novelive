@@ -102,8 +102,13 @@ async function runCostumeJobs(
 			1,
 			`${directory}/${job.id}`,
 		)
-		if ('issue' in result && result.stop === 'provider-unsupported')
-			throw new Error(result.issue)
+		// 供应商能力缺失（透明底/参考图不受支持）是这张候选自己的技术失败：
+		// 计进批次的 failed 张数（PREP-9），不炸掉整批——同批其余候选与
+		// 后续角色的批次照常画完，快照按组透出失败计数供重试入口。
+		if ('issue' in result && result.stop === 'provider-unsupported') {
+			failed += 1
+			return { job, saved: false }
+		}
 		const retained = 'png' in result ? result.png : result.reviewed
 		if (!retained) {
 			failed += 1
@@ -132,11 +137,23 @@ async function runCostumeJobs(
 	)
 	ctx.options.signal?.throwIfAborted()
 	const candidates: { cachePath: string }[] = []
+	// 单候选爆炸（抠图崩溃、写盘失败等 paint 之外的意外）留在 allSettled
+	// 的拒绝里：与供应商能力缺失同一语义——其余候选照常收集，只有中止
+	// 信号（上面的 throwIfAborted）能中止整批。拒绝原因进 console；
+	// 界面侧的失败透出是该组的 failed 计数，不是异常。
+	for (const result of settled)
+		if (result.status === 'rejected')
+			console.error('造型候选绘制失败', result.reason)
 	for (const [index, result] of settled.entries()) {
-		if (result.status === 'rejected') throw result.reason
+		const saved = result.status === 'fulfilled' && result.value.saved
 		// 存在性检查兜底：批次重跑时未画就存在的文件同样算候选（确定性路径）。
-		if (result.value.saved || (await file(ctx, jobs[index].path)))
+		if (saved || (await file(ctx, jobs[index].path)))
 			candidates.push({ cachePath: jobs[index].path })
+		// 意外拒绝计进 failed（与 provider-unsupported 同一透出通道）——
+		// 不计数的话爆炸的候选既不落盘也不进失败计数，界面连重试入口都
+		// 没有，批次黑洞。幸存者文件与失败计数互斥：爆炸却留下可用文件
+		// 的候选已经进了候选集，failed 语义是没画成的张数（PREP-9）。
+		else if (result.status === 'rejected') failed += 1
 	}
 	return { candidates, failed }
 }

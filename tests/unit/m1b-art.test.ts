@@ -2311,6 +2311,117 @@ test('failed costume jobs surface as nonzero failed counts (PREP-9)', async () =
 	}
 }, 30_000)
 
+test('a single unsupported candidate fails into the count without voiding the batch', async () => {
+	// task06-d：供应商能力缺失（透明底/参考图不受支持）是这张候选自己的
+	// 技术失败，不是整批的死刑——costume-2 的渲染器报 unsupported 时，
+	// costume-1/3 照常画成并落盘，failed 计 1，批次本身不抛。并发 1
+	// 使三张候选的渲染顺序确定，按序命中主题。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	let portraitRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			portraitRenders++
+			if (portraitRenders === 2)
+				// 与真实供应商的 capability 拒绝同一形状：renderImage 返回
+				// 带 code 'unsupported' 的错误结果，paint 译作
+				// provider-unsupported（渲染器 throw 会炸掉 paint 自己的
+				// Promise.all——那不是供应商语义，是渲染器契约外行为）。
+				return { error: { code: 'unsupported', message: '文生图能力不支持' } }
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	const events: [string, boolean][] = []
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada), {
+				progress: {
+					begin: () => {},
+					jobDone: (id, failed) => events.push([id, failed]),
+				},
+			})
+			// 批次不抛：两张画成的候选按批内顺序落盘，失败的一张计入
+			// failed（PREP-9 语义扩展——能力缺失与审核/技术穷尽同一计数通道）。
+			expect(batch.failed).toBe(1)
+			expect(batch.candidates.map(({ cachePath }) => cachePath)).toEqual([
+				expect.stringContaining('costume-1'),
+				expect.stringContaining('costume-3'),
+			])
+			expect(events.filter(([, failed]) => failed).map(([id]) => id)).toEqual([
+				'costume-2',
+			])
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('other characters proceed when one costume group has a failing candidate', async () => {
+	// task06-d：跨角色隔离——ada 的一张候选失败不再炸掉整批 promise，
+	// 后续角色（bea）的批次照常画完。两个批次顺序驱动（与 session 的
+	// runCostumeBatches 循环同一形状），两边都不许抛。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	let adaRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			if (prompt.includes('Ada')) {
+				adaRenders++
+				if (adaRenders === 1)
+					return {
+						error: { code: 'unsupported', message: '文生图能力不支持' },
+					}
+			}
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			const bea = {
+				...ada,
+				id: 'bea',
+				name: 'Bea',
+				costumes: [{ id: 'jacket', description: '银色外套' }],
+			}
+			const cast = { ...bible, characters: [ada, bea] }
+			const adaBatch = await drawCostumeBatch(ctx, cast, ada, costumeOf(ada))
+			const beaBatch = await drawCostumeBatch(ctx, cast, bea, costumeOf(bea))
+			// ada：第一张失败计入 failed，其余两张画成；bea：三张全成——
+			// 一个角色的失败候选对另一个角色的批次零影响。
+			expect(adaBatch.failed).toBe(1)
+			expect(adaBatch.candidates).toHaveLength(2)
+			expect(beaBatch.failed).toBe(0)
+			expect(beaBatch.candidates).toHaveLength(3)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
 test.each([2, 1])(
 	'trims least-used CGs first, then variants and expressions, without dropping bases at budget %i',
 	(limit) => {
@@ -3615,12 +3726,12 @@ test('generates workbench costume candidates concurrently within image concurren
 	}
 }, 30_000)
 
-test('a provider-incapable costume batch rejects while undecodable renders only count per-job failures', async () => {
-	// Confirm-point-1 doomed the whole batch on one main-visual failure. The
-	// workbench batch splits the two failure channels honestly: a provider
-	// incapability cannot be retried, so it propagates as the batch
-	// rejection; undecodable bytes only exhaust their own job's retries into
-	// the per-batch failed count.
+test('a provider-incapable costume batch counts per-job failures exactly like undecodable renders', async () => {
+	// task06-d 前的旧语义是让 provider-unsupported 炸掉整批——单候选的
+	// 能力缺失把同批画成的候选与后续角色的批次一起拖死。两种失败通道
+	// 现在同一计数语义（PREP-9）：供应商能力缺失与不可解码字节都只
+	// 耗尽自己那张候选的重试、计进批次的 failed 张数，批次本身不抛——
+	// 整失败组的快照透出靠这个计数（重试入口），不靠异常。
 	const portrait = await picture(320, 480, true)
 	for (const failure of ['unsupported', 'undecodable'] as const) {
 		let portraits = 0
@@ -3647,18 +3758,11 @@ test('a provider-incapable costume batch rejects while undecodable renders only 
 				const ctx = workbenchContext(project, { mode: 'replay', fetch })
 				const [ada] = bible.characters
 				// Costume candidates paint transparent: every job of the batch hits
-				// the failing portrait lane. provider-unsupported propagates as the
-				// batch rejection (the capability cannot be retried); undecodable
-				// bytes only exhaust each job's retries into the failed count.
-				if (failure === 'unsupported')
-					await expect(
-						drawCostumeBatch(ctx, bible, ada, costumeOf(ada)),
-					).rejects.toThrow('能力不支持')
-				else {
-					const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
-					expect(batch.candidates).toHaveLength(0)
-					expect(batch.failed).toBe(3)
-				}
+				// the failing portrait lane. 能力缺失与不可解码同一结局——
+				// 零候选、failed 计满、批次正常返回（调用方按计数透出快照）。
+				const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+				expect(batch.candidates).toHaveLength(0)
+				expect(batch.failed).toBe(3)
 				expect(portraits, failure).toBeGreaterThan(0)
 			})
 		} finally {
@@ -3667,12 +3771,12 @@ test('a provider-incapable costume batch rejects while undecodable renders only 
 	}
 }, 30_000)
 
-test('a provider-incapable costume batch settles every lane before rejecting and persists nothing', async () => {
+test('a provider-incapable costume batch settles every lane in full and persists nothing', async () => {
 	// Confirm-point-1 doomed the batch on the first failure: queued candidates
 	// never started and in-flight ones were aborted mid-flight. The workbench
-	// batch has no abort — every queued lane runs its paint out and the
-	// rejection propagates only after allSettled, so all three jobs burn their
-	// round and still nothing persists when every render is incapable.
+	// batch has no abort — every queued lane runs its paint out（task06-d：
+	// 全部落定后也不再拒绝——单候选的能力缺失计入 failed 张数，批次正常
+	// 返回）。三个任务各烧一轮，什么也不落盘。
 	const render = vi
 		.fn<ReturnType<typeof artModels.imageRenderer>>()
 		.mockImplementation(async (_prompt, _refs, size, transparent) => {
@@ -3696,12 +3800,12 @@ test('a provider-incapable costume batch settles every lane before rejecting and
 			const scope = projectFiles
 				.style({ level: 'series' })
 				.path.replace('bible/style.json', '')
-			await expect(
-				drawCostumeBatch(ctx, bible, ada, costumeOf(ada)),
-			).rejects.toThrow('能力不支持')
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
 			// provider-unsupported is a paint-level stop with no retry: exactly
 			// one render per job, and the third job ran too — the lanes settled
 			// in full instead of aborting the way the confirm-point-1 batch did.
+			expect(batch.candidates).toHaveLength(0)
+			expect(batch.failed).toBe(3)
 			expect(render).toHaveBeenCalledTimes(3)
 			expect(slots).toBe(3)
 			for (const id of ['costume-1', 'costume-2', 'costume-3'])

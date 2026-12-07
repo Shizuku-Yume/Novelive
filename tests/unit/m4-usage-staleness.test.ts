@@ -504,7 +504,10 @@ test('chapterWorker and its ArtProduction attribute asynchronous model usage wit
 						costume,
 					),
 				),
-			).rejects.toBe(painted)
+			).resolves.toEqual({ candidates: [], failed: 3 })
+			// 批次语义（task06-d 修订 2/3）：单候选爆炸不再炸掉整批——
+			// 计进 failed 张数由快照透出重试入口；usage 归属的钉法不变，
+			// 模型调用都发生在候选爆炸之前。
 			const records = (await listUsage(profile)).records.map(
 				({ usage: row }) => ({
 					workId: row.link.workId,

@@ -1,9 +1,11 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { calculateCost } from '@earendil-works/pi-ai'
 import {
 	getBuiltinImageModels,
 	getBuiltinProviders,
 } from '@earendil-works/pi-ai/providers/all'
-import OpenAI, { toFile } from 'openai'
+import OpenAI, { type APIPromise, toFile } from 'openai'
+import type { ImagesResponse } from 'openai/resources/images.mjs'
 import type { CommandError } from '../../contract'
 import {
 	type ImageCapability,
@@ -106,6 +108,32 @@ export function imageRenderer(
 			downloadPositions,
 		)(prompt, refs, size, transparent)
 }
+
+/**
+ * 编辑端点偶发地对已知合法的尺寸与图片参数回 400 InvalidParameter（同一份
+ * 参数稍后重放即可成功），而 SDK 的重试只覆盖 408/409/429/5xx 与连接错误，
+ * 从不重试 400。该错误先按真实分类抛出，由调用方据此追加有界重试。
+ */
+function transientParameterRefusal(
+	error: unknown,
+	capability: ImageCapability,
+	signal?: AbortSignal,
+): boolean {
+	if (!(error instanceof OpenAI.APIError) || error.status !== 400) return false
+	const detail = `${error.code ?? ''} ${error.message}`
+	if (
+		!/size|background|quality|output_format/i.test(`${detail} ${error.param}`)
+	)
+		return false
+	// 审核误报按 moderation 分类，不属于可重试的参数抖动。中止信号
+	// 一并传入——与外层失败分类（imageError(error, capability, signal)）
+	// 同一口径，中止出的 400 不会被误判成可重试的参数抖动。
+	if (imageError(error, capability, signal).code !== 'unsupported') return false
+	return true
+}
+
+/** 参数抖动重试上限：首轮正常下发加一次重试，仍失败则维持 unsupported 终态。 */
+const transientParameterRetries = 1
 
 function imageRequest(
 	config: ImageConfig,
@@ -214,43 +242,71 @@ function imageRequest(
 		let generationSucceeded = false
 		try {
 			signal?.throwIfAborted()
-			const generation = seedream
-				? client.images.generate(parameters, {
-						...requestOptions,
-						body: {
-							...parameters,
-							...output,
-							watermark: false,
-							response_format: 'b64_json',
-							...(refs.length
-								? {
-										image: refs.map(
-											(ref) =>
-												`data:image/png;base64,${ref.toString('base64')}`,
+			let transientRetries = refs.length ? transientParameterRetries : 0
+			// 下发语句从不携带流式参数，重载解析恒落在非流式的
+			// APIPromise<ImagesResponse> 上。
+			let generation!: APIPromise<ImagesResponse>
+			for (;;) {
+				try {
+					generation = seedream
+						? client.images.generate(parameters, {
+								...requestOptions,
+								body: {
+									...parameters,
+									...output,
+									watermark: false,
+									response_format: 'b64_json',
+									...(refs.length
+										? {
+												image: refs.map(
+													(ref) =>
+														`data:image/png;base64,${ref.toString('base64')}`,
+												),
+											}
+										: {}),
+								},
+							})
+						: refs.length
+							? client.images.edit(
+									{
+										...parameters,
+										...output,
+										n: 1,
+										quality: config.quality,
+										image: await Promise.all(
+											refs.map((ref, index) =>
+												toFile(ref, `ref-${index + 1}.png`, {
+													type: 'image/png',
+												}),
+											),
 										),
-									}
-								: {}),
-						},
-					})
-				: refs.length
-					? client.images.edit(
-							{
-								...parameters,
-								...output,
-								n: 1,
-								quality: config.quality,
-								image: await Promise.all(
-									refs.map((ref, index) =>
-										toFile(ref, `ref-${index + 1}.png`, { type: 'image/png' }),
-									),
-								),
-							},
-							requestOptions,
-						)
-					: client.images.generate(
-							{ ...parameters, ...output, n: 1, quality: config.quality },
-							requestOptions,
-						)
+									},
+									requestOptions,
+								)
+							: client.images.generate(
+									{ ...parameters, ...output, n: 1, quality: config.quality },
+									requestOptions,
+								)
+					// APIPromise 在构造时就发出请求，拒绝只在兑现时抛出；必须在循环
+					// 内兑现一次，参数抖动重试才有机会拦截本次失败。成功后外层复用
+					// 同一 promise，不会重复下发。
+					await generation.asResponse()
+					break
+				} catch (error) {
+					// 参数抖动重试的每次重发都是一次新的计费下发，走与首轮相同的
+					// 计量准入。其余分类（审核、鉴权、无效配置等）与
+					// 生成端点一律不重试，unsupported 对真实不支持的参数仍是终态。
+					if (
+						!transientRetries ||
+						!transientParameterRefusal(error, capability, signal)
+					)
+						throw error
+					transientRetries--
+					// 与 SDK 指数退避的首拍一致稍作等待；取消信号随等待抛出，
+					// 经外层分类仍是 cancelled。
+					await delay(500, undefined, { signal })
+				}
+			}
 			const raw = await generation.asResponse()
 			generationSucceeded = raw.ok
 			const response = await generation

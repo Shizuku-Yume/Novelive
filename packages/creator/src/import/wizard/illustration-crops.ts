@@ -380,6 +380,8 @@ export type CropIllustrationsOptions = ModelOptions & {
 	workId?: string
 	/** Bounded parallelism across illustrations (default 6). */
 	concurrency?: number
+	/** 每张插图裁切落定（含失败）时回调一次——准备进度按它推进。 */
+	onProgress?: () => void
 }
 
 function sanitizeFilePart(value: string) {
@@ -438,6 +440,7 @@ export async function cropIllustrationCharacters(
 				options.signal?.throwIfAborted()
 				const fail = (message: string) => {
 					index.failures.push({ id: image.id, message })
+					options.onProgress?.()
 					return undefined
 				}
 				const normalized = image.png
@@ -514,6 +517,7 @@ export async function cropIllustrationCharacters(
 						faceCropPath,
 					})
 				}
+				options.onProgress?.()
 				return {
 					position,
 					result: {

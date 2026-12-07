@@ -93,7 +93,7 @@ Landed on branch `bible-ui-craft/02` (implementation commit `68453247`). Merged 
 
 ### Evidence
 
-**Note (b):** screenshot evidence (dark/light shell) and command receipts in `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/evidence/task02/` (`shell-dark.png`, `shell-light.png`, `receipts.txt`).
+**Note (b):** screenshot evidence (dark/light shell) and command receipts in `.workflow/evidence/bible-ui-craft/task02/` (`shell-dark.png`, `shell-light.png`, `receipts.txt`).
 
 ### Rework round 1
 
@@ -113,3 +113,6 @@ Checks (rework round 1, after merging integration `c9467769` into the branch —
 - `headless npx playwright test --workers=1 tests/e2e/prototype-parity.spec.ts tests/e2e/m0-ui-shell.spec.ts tests/e2e/m5-a11y.spec.ts` → exit 0, 12/12 passed (~33s).
 - `NL_REPLAY=strict pnpm check` (full suite) → exit 0.
 - `headless npx playwright test --workers=1 tests/e2e/m4-gate.spec.ts` → exit 0, 5/5 passed (~2.7m). Note: the formerly failing `~949` 候选与冲突 chip segment (`河岸过期提醒`) is task-03-owned and was migrated to the inline-conflict UI by task-03's rework (already merged here); the import-flow regression (item 2) is fixed — the W2–W3 test passes the import wizard reset that the VT ordering bug had broken.
+
+**Check after:** `.workflow/evidence/bible-ui-craft/task02/receipts.txt`（typecheck、lint、单测 76/76、build、m0-ui-shell + m5-a11y e2e 均 exit 0）；返工后复验见 `.workflow/evidence/bible-ui-craft/reverify-run.md`。
+**Review:** pass (base 56e159d8, reviewer task-02 reviewer worker)；收口返工 2 项回归由 `.workflow/evidence/bible-ui-craft/reverify-code.md` 逐项确认已修。

@@ -77,7 +77,7 @@ Landed 2026-12-05 on branch `bible-ui-craft/04`, merged into `bible-ui-craft/int
 
 `packages/ui/src/pages/work/WorkProduction.tsx`, `pages/production/{ProductionPage,PreparationPanel,ChapterState,AttentionAssets,StaleAssets,ElapsedTime,ProductionSkeleton}.tsx`, `pages/runs/{useWorkflows,RunsPage,WorkflowList,WorkflowSteps,StepItems}.ts(x)` + `Runs.module.css`, `pages/library/LibraryPage.tsx`, `shell/library-store.ts`, `pages/editor/{SentenceList,EditorPage,EditorPanels,EditorStage,useEditorPage}.ts(x)` + `editor.css`, `panels/agent/{MessageView,ProposalCard,AgentPanel,session,proposal-types}.ts(x)`, `components/regenerate/useRegenerate.tsx`, locales `production/runs/work.json` × 4 languages, `tests/fixtures/mini-dom.ts`, new `tests/unit/ui-{runs-polling,elapsed-time,work-production,agent-streaming-identity,editor-sentence-list}.test.ts`, `tests/unit/ui-library-store.test.ts` extended. Also carried along: `.workflow/bin/workflow-core.py` staged-litter fix (from task 01 branch, required for any commit to pass the hook once task docs are force-tracked).
 
-### Checks run (evidence: `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/evidence/task04/`)
+### Checks run (evidence: `.workflow/evidence/bible-ui-craft/task04/`)
 
 - `pnpm typecheck` — exit 0.
 - `pnpm lint` — exit 0 (one biome format drift in `library-store.ts` fixed with the project's own formatter; the pre-existing `noImportantStyles`/`noDescendingSpecificity`/unused-import diagnostics are configured biome warnings, not errors — lint exits 0 with them, and they exist identically on the integration tip, so they were left to their owning tasks per triage).
@@ -87,4 +87,6 @@ Landed 2026-12-05 on branch `bible-ui-craft/04`, merged into `bible-ui-craft/int
 - `pnpm check` full suite (`NL_REPLAY=strict pnpm test`): 171 files, 2158 passed + 2 skipped, exit 0; merge-affected task-01 tests re-verified on the final merged tree — 65/65 exit 0.
 - Additionally: all four e2e specs (`m1b-preparation-control`, `m2-trace`, `m2-editor`, `m2-chat`) on the final merged tree — 23/23 exit 0; `m2-editor`+`m2-chat` `--repeat-each=3` — 63/63 exit 0 (one earlier single failure of the editor spec was a resource-contention flake under parallel load, reproduced 0/5 times afterwards).
 
-Review: reviewer worker findings (rounded progress-bar validation, terminal-state fallback polling, chat.job identity, EventListener types, mini-dom scrollIntoView, editor save shortcut) were fixed by fix workers before landing.
+**Review:** pass (base 56e159d8, reviewer task-04 reviewer worker)；reviewer worker findings (rounded progress-bar validation, terminal-state fallback polling, chat.job identity, EventListener types, mini-dom scrollIntoView, editor save shortcut) were fixed by fix workers before landing.
+
+**Check after:** `.workflow/evidence/bible-ui-craft/task04/`（typecheck、lint、7 个任务单测 80/80、build、e2e 23/23 均 exit 0）。

@@ -80,3 +80,6 @@ Checks (evidence in `evidence/task01/`):
 - Task Check `pnpm typecheck && pnpm lint && pnpm vitest run <21 bible/proposal unit files> tests/unit/creator-contract.test.ts tests/unit/m5-locales.test.ts` → exit 0; 23 test files, 456/456 tests passed (`land-check.txt`).
 - Full gate `NL_REPLAY=strict pnpm check` → exit 0; 167/167 test files, 2141 passed, 2 skipped (`land-pnpm-check.txt`). Two pre-existing timing-sensitive integration/unit tests (`m4-series-production`, `agent-workflows`) flake only under full-suite parallel load and pass in isolation; the m4 one is fixed as above. `agent-workflows`'s rare 1 ms `activeMs` drift is a pre-existing race in `agent/workflows.ts` (multiple independent `Date.now()` calls per read) outside this task's files, not a regression — it passed in the final green run.
 - Reviewer: zero blockers/majors; the one wording fix (`conflictCount` counts committed-bible entries only) applied to `evidence/task01/contract.md`.
+
+**Check after:** `.workflow/evidence/bible-ui-craft/task01/land-check.txt`（任务 Check exit 0，456/456）、`.workflow/evidence/bible-ui-craft/task01/land-pnpm-check.txt`（`NL_REPLAY=strict pnpm check` exit 0）。
+**Review:** pass (base 56e159d8, reviewer task-01 reviewer worker)；零 blocking/major，唯一措辞修正已落进 `.workflow/evidence/bible-ui-craft/task01/contract.md`。

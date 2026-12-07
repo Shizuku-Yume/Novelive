@@ -18,7 +18,7 @@ Verify on the integrated `bible-ui-craft/integration` build that Tasks 01–04 w
    - `AppShell` isolated from `production.snapshot`, `ChapterRow`/`MessageParts`/`SentenceList`/`Library` memoized, Runs idle polling removed, images carry `decoding="async"`.
    Write findings table to `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/gate-audit.md`.
 2. **Visual verification (headless Playwright)**:
-   - Capture screenshots on the built integrated app into `/home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-12-05/evidence/gate/`:
+   - Capture screenshots on the built integrated app into `.workflow/evidence/bible-ui-craft/gate/`:
      - 设定集 (dark + light, 1440×900 & 1920×1080): characters (clean unreviewed + active inline conflict), relations, locations, timeline, foreshadowing, glossary, inline field edit mode, and narrow width with Agent panel docked.
      - Library, Production, Editor, and Usage pages in dark mode to confirm surface hierarchy, crisp CJK headings, and zero regressions.
    - Inspect every screenshot (or delegate visual inspection to `design-advisor` with screenshot paths) to catch clipped text, broken alignment, contrast regressions, or leftover raw IDs.
@@ -74,3 +74,6 @@ pnpm build && /home/shizuku/Project/Novelive-omp-artifacts/bible-ui-craft-2026-1
   - `NL_REPLAY=strict pnpm check` exit 0: typecheck+biome clean (0 errors), vitest **178 files / 2239 passed / 2 skipped**
   - full e2e (workers=2, 115 tests): **112 passed / 3 skipped / 0 failed / 0 flaky**
 - Minors and flakes recorded in `followups.md` (artifacts dir).
+
+**Check after:** `.workflow/evidence/bible-ui-craft/reverify-run.md`（`NL_REPLAY=strict pnpm check` exit 0，2239 通过 / 2 跳过；全量 e2e 112 通过 / 3 跳过 / 0 失败）、`.workflow/evidence/bible-ui-craft/gate-suite.md`、`.workflow/evidence/bible-ui-craft/gate-visual.md`、截图 `.workflow/evidence/bible-ui-craft/gate/`。
+**Review:** pass (base c45851ba, reviewer gate-05 reverify-code)；第 1 轮 7 项返工全部修复，`.workflow/evidence/bible-ui-craft/reverify-code.md` 无 blocking/major。

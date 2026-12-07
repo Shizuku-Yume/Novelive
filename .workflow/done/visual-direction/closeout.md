@@ -54,9 +54,4 @@ None.
 
 ## Remaining debt & follow-ups
 
-完整清单：`.workflow/evidence/visual-direction/followups.md`（收口两轮与任务 14 的 minor 项）；W3-02、T14-01/02/03/06、W3-01（取景）、R2-m6 已由任务 15–18 修复。仍留：
-
-- m2-gate Electron 重录链不认识 `submit_scene`（T14-07，本 effort 之前就存在）。
-- e2e：`m3-controls:239`、`m4-window-state`、`startWindowManager` 在 8 worker 并行下偶发失败（T14-08、T14-09、R2-flake）。
-- 设计细节：`WorkSettings` 分组在实底抽屉上仍用 `backdrop-filter`、`Form.module.css` 选择框边框（T14-04、T14-05、R2-m4）。
-- 第三次收口的 minor：m2-revisions 重录多出一行重复的视觉审核响应（回放不受影响）；亮色主题禁用主按钮对比度约 3.4:1（`task19/gate-cassettes.md`、`gate-visual.md`）。
+完整清单：`.workflow/evidence/visual-direction/followups.md`（收口两轮与任务 14 的 minor 项）；W3-02、T14-01/02/03/06、W3-01（取景）、R2-m6 已由任务 15–18 修复。其余（T14-04/05/07/08/09、R2-m4、R2-flake、第三次收口的两项 minor）在 `e6514c16` 修复，其中 `m4-window-state` 偶发失败的根因是退出时窗口状态异步写入被截断（产品缺陷，已改为同步原子写入）；修复后 `NL_REPLAY=strict pnpm check`、`pnpm build`、全量 e2e（125 通过 / 3 跳过）全部通过。

@@ -57,6 +57,24 @@
 3. **本作补充结构化**（M3）：`styleSchema` 增加可选 `supplement`（`packages/format/model/bible.ts`，open object 旧工程照常读；docs/work-format.md、docs/visuals.md 2.4 已记）；`bible.patch` 的 styles 白名单加 `supplement`（空串清除）；出图拼装经 `styleDescriptionText`（`pipeline/art/drawing.ts`）把补充接在 description 之后作为画风描述段（2.4 固定顺序不变），draw.ts / visual-workbench.ts / style-samples.ts 的全部 Drawing 构造点统一走它；UI StyleCard 直读直写结构化字段、库画风描述只读展示（绑定时的快照副本，与出图同一段），前缀拆分拼合全部删除。旧工程已拼进 description 的补充不迁移、不猜测，按原样读出。
 4. **自动定稿开关的作品级设置路径**（m2）：新命令 `work.getSettings`（输入 `{workId}`，输出 `{revision, settings}`）直读 work.json——视觉待定稿期间第一章行/文件尚未提交，借道 `editor.snapshot` 的读取必抛 ENOENT，开关恰在那时最需要可用；revision 与 editor.snapshot 的 settingsRevision 同一内容哈希，直接喂 `work.saveSettings`。`useAutoFinalize` 改走该命令（不再要 chapterId），`VisualPage` 调用点同步。
 
+### Revision (task 08 返工第 1 轮) — 2026-12-07
+
+门禁复核（gate-audit-design/visual/w2）与 rework-round-1-feedback 开出的条目逐项修复，UI 为主、创作端只做最小必要接线：
+
+- **D-02 浅色输入隐形**：`Form.module.css` 输入边框换 `--hairline-strong`，亮色主题补 `--surface-sunken` 底（暗色沿用白玻璃层），与 design audit 药方一致；bible/settings 等白卡页面同向受益。
+- **D-03 候选选择可供性**：未选中候选图右上恒显细线空圈（与选中对勾同位同尺寸）；网格下恒显状态行「点一张选用 · 不选时定稿将采用方案 1」/「已选用方案 N · 点其他方案可以改选」——与 `installCostumeCandidate` 首次安装退回最新版第一张的事实一致；radio 语义结构不动。
+- **D-04 页头让位**：`.page[data-agent-open="true"] .header` 与中区同一 calc 让位（420px + space-6），页头不再被 Agent 面板遮挡；e2e 有断言。
+- **D-05 参考图大图 + 预览**：`.refThumb` 72×96 cover 升横排 160px 高 contain（容器 ≥1100px 升 200px），点击开与样张组同款预览 Modal。
+- **D-07 时间戳 locale**：版本历史抽屉时间戳传 `i18n.language` + `dateStyle/timeStyle`，zh-CN 出「2025年12月6日 13:46」式无歧义格式。
+- **D-09 来源图标 tooltip**：外形卡逐字段来源图标（编辑/只读两处共 4 个）全部包 `<Tooltip>`。
+- **D-11 空槽虚线 + 操作权重**：空槽虚线升 `1.5px dashed var(--color-outline)`；「用这张」升 `.actionPrimary`。
+- **V-02/V-04 caption 措辞与槽位识别**：参考描述写入格式改「插图 N · 全身参考」/「创作者上传 · 脸部参考」式识别信息前置（session.ts 写入端三处 + references.ts 换一张/上传），caption 直出 description；`slotOf` 兼容旧格式「全身参考（…）」持久条目不迁移（锚定后缀匹配，非子串）；caption 宽度约束沿用前轮。
+- **W2-04 UI 空组重试**（+ 最小创作端接线）：造型候选组全失败/为空时 CostumeSection 渲染告警 notice + 「重新画这套造型的候选」按钮（drawing 中/readonly 隐藏，failed 计数透出）；创作端 `prepareRedraw` 容忍空组（空组时 note 缺省给默认文案、baseVersion/baseCandidateIndex 在首批下忽略），`redrawCostumeBatch` baseCachePath 改可选（无基底时去 identity 参考，风格参考链路与首批同一 selectStyleReferences），契约 note 放宽为 `str()`——非空组门禁零放松：组有版本时空 note / 未知基底仍 `invalid_config`（visual-workbench-state 新测试逐条钉死）。
+- **W2-06 UI 实名**：rail 行与「全部定稿」弹窗优先 `card.characterName`（任务 06 已在 HEAD 投影），「角色 N」占位永不出现；m4-gate spec 注释同步勘误（草稿期即可按真名，但合成设定集名字按内容漂移不宜当定位锚，沿用枚举手法）。
+- **磁带重录（合成、零真实供应商调用）**：visual-workbench、polish-journey、m4-gate/epub-screening 三盘——描述措辞变化改变 staging 请求体字节 → 磁带键偏移（visual-workbench 唯一换键行即唯一 submit_staging 行、polish-journey 换键 2 行即其 2 个 staging 行，同键行除 recordedAt 外逐字节不变）；epub-screening 是评审 blocking B-1 发现的漏网之盘（e2e 真跑定稿开工后的第一章演出）。creation-ui 投影夹具的描述同步新格式。
+- **i18n**：5 个新键 + 「放大预览」在四 locale 齐全（zh-CN/en/ja/zh-TW 互无 missing/extra），无硬编码中文。
+- **新测试**：`tests/unit/ui-costume-empty-retry.test.ts`（5 例：渲染/计数透出/点击负载/readonly/drawing）；visual-workbench-state 新增 prepareRedraw 空组测试（含非空组门禁恢复断言）；polish-journey drain 语义如实调整（角色名出现不再是批次代理，costume-block drain 注释写明空组 testid 先出现的陷阱，candidate-1-1 drain 兜住真正落库）。无删除/跳过/弱化既有测试——被换断言全是描述格式更新的对等替换。
+
 ## Progress
 
 Base commit: 9ec18ae23eb640bad54be58fa244abf2179a168d
@@ -78,3 +96,18 @@ Check after:
   - n6：对话框 scrim 使用 backdrop-filter 模糊——全局 Modal 组件问题、非本工作台引入，是否按 DESIGN.md 字面收紧留维护者裁决。
 
 Review: pass (base 9ec18ae2, reviewer reviewer)——两轮：R1 四缺口（B1 stale 计数闭环、M1 visualPending 投影、M2 样张门禁/命令、M3 supplement 结构化 + m1–m3）全部修复并经 R2 逐项复核 FIXED（/tmp/vd-08/reviewer/findings-r2.md），设计复核无 blocking/major。
+
+## 返工第 1 轮 — 2026-12-07
+
+Base commit: f516cc08524328a9b8afcb5ad91fcc30c585c1d0
+
+Check after（落地 worker vd08-rework-landing，日志与 .exit 在 /tmp/vd-08/landing2/；合并 visual-direction/integration 为 Already up to date——integration HEAD 即 base，磁带无需再验）：
+
+- `pnpm typecheck` exit 0（typecheck.log/.exit；flake 修复后复跑 typecheck-final.log/.exit 同 0）。
+- `pnpm lint` exit 0，17 warnings 0 errors（lint.log/.exit；flake 修复后复跑 lint-final.log/.exit 同 0）。
+- 任务 Check `pnpm build && headless npx playwright test tests/e2e/visual-workbench.spec.ts tests/e2e/m1b-creation-ui.spec.ts tests/e2e/m1b-gate.spec.ts`：build exit 0（build.log），e2e **9 passed exit 0**（e2e-checkspecs.log/.exit）。
+- `NL_REPLAY=strict pnpm check`：**exit 0 一次跑通**，193/193 文件、2445 passed / 2 skipped（check.log/.exit）——m1b-art / agent-workflows / m1b-offline-dry-run concurrent-sunburst 三个已知抖动例本轮未复发，无需隔离重跑。
+- 全套 e2e `headless npx playwright test`：run1/run2 各 2 例 m4-window-state 负载型抖动（初映射中间态被 debounce 写盘 + xprop 在负载下失灵导致重复 spawn openbox），修复见 f6942017 与 524b3939 两提交，终跑 **121 passed / 3 skipped / 0 failed exit 0**（e2e-final2.log/.exit）。抖动修复本身：m4-window-state 两个用例在断言持久化文件前先等 live 几何/最大化态落稳再让 debounce 窗口走完（f6942017）；openbox 启动按显示号共享单次启动、xprop 探测失败与真空缺分流（524b3939+cffe5985）——两者皆是 e2e 基建的真实竞态修复，非遮断言。
+- 截图证据：`/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/shots/`（rw08-* 84 张，深色/浅色 × 1440×900/1920×1080 × Agent 开/关 × 草稿/候选/定稿等状态，shots/index.md 索引含程序化布局核查）。
+
+Review: pass (base f516cc08, reviewer vd08-rework-reviewer)——逐项验收 15/15 已修复（/tmp/vd-08/rework-reviewer/findings.md）；唯一 blocking **B-1**（m4-gate/epub-screening 磁带漏重录，strict 回放必脱键）已由 fix worker 重录并验证（/tmp/vd-08/rework-fix/rerecord.log、epub-verify.log、epub-after.log）；minor m-1..m-5（biome 特异性警告、e2e 锚点收紧、slotOf 锚定后缀、Form 注释勘误、refThumb 超宽约束）全部修复（/tmp/vd-08/rework-fix/、/tmp/vd-08/rework-impl/）。

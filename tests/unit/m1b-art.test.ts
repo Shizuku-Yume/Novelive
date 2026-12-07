@@ -12,7 +12,11 @@ import {
 } from '../../packages/creator/src/models/text'
 import { ArtProduction } from '../../packages/creator/src/pipeline/art'
 import * as background from '../../packages/creator/src/pipeline/art/background'
-import { checkImage } from '../../packages/creator/src/pipeline/art/check'
+import {
+	checkImage,
+	framingRecoveryNote,
+	spriteFrameIssue,
+} from '../../packages/creator/src/pipeline/art/check'
 import {
 	applyDirectives,
 	directChapterArt,
@@ -1803,6 +1807,63 @@ test.each([
 		}
 	},
 )
+
+test('a sprite touching the top edge retries with the margin instruction', async () => {
+	const touchingTop = (width: number, height: number) =>
+		sharp({
+			create: {
+				width,
+				height,
+				channels: 4,
+				background: { r: 0, g: 0, b: 0, alpha: 0 },
+			},
+		})
+			.composite([
+				{
+					input: {
+						create: {
+							width: Math.round(width / 2),
+							height: Math.round(height * 0.8),
+							channels: 4,
+							background: { r: 200, g: 60, b: 40, alpha: 1 },
+						},
+					},
+					left: Math.round(width / 4),
+					top: 0,
+				},
+			])
+			.png()
+			.toBuffer()
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async (_prompt, _refs, { width, height }) => ({
+			bytes:
+				render.mock.calls.length <= 2
+					? await touchingTop(width, height)
+					: await picture(width, height, true),
+		}))
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('The subject looks up.'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const art = service(project, { ...replay, mode: 'replay', fetch })
+			const [base] = await art.register(
+				[{ id: 'ada/uniform/neutral', kind: 'character', description: '' }],
+				bible,
+			)
+			expect((await art.draw(base, bible)).status).toBe('drawn')
+			expect(render).toHaveBeenCalledTimes(4)
+			expect(render.mock.calls[0][0]).not.toContain(framingRecoveryNote)
+			expect(render.mock.calls[2][0]).toContain(framingRecoveryNote)
+			expect(render.mock.calls[2][0]).not.toContain(spriteFrameIssue)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+})
 
 test('an expression uses only the base and retries composition and blocking audit failures', async () => {
 	const render = vi

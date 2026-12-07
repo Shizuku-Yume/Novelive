@@ -3,6 +3,9 @@ import { hasTransparency } from '../../models/image'
 
 export type Dimensions = { width: number; height: number }
 export const spriteFrameIssue = '立绘主体缺失，或头部、侧面超出画布。'
+/** Retry instruction for a sprite that touched the top or a side edge. */
+export const framingRecoveryNote =
+	'The previous image touched the canvas edge. Redraw with the whole character, including every hair strand, ponytail and hair ornament, at least 5% of the canvas height below the top edge and at least 5% of the canvas width from each side; scale the character down if needed.'
 export const derivedFrameIssue = '差分图主体外框偏离基准图。'
 type Pixels = Dimensions & { data: Buffer }
 

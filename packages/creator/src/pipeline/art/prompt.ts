@@ -227,7 +227,7 @@ function compose(
 			: []
 	const framing =
 		kind === 'character'
-			? 'Center the character from the top of the head to above the knees, with a little headroom and the legs cut by the bottom edge above the knees. Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.'
+			? 'Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees. Keep the whole head, including hair strands, ponytails and hair ornaments, at least 5% of the canvas height below the top edge, and keep at least 5% of the canvas width clear on each side. Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.'
 			: kind === 'variant'
 				? `Keep everything else aligned to Image ${firstReference}: ${keep.join('；')}.`
 				: `Keep the subject in the central 4:3 safe area of the 16:9 canvas; extend only the surroundings to the left and right.${kind === 'location' ? ' Show an empty scene without people.' : ''}`

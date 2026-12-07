@@ -67,7 +67,7 @@
 4. **内容段**（画师槽位）：`subject → pose → camera → lighting → mood` 按序拼成的可见内容，规则见下；立绘和表情差分的取景固定，`camera` 不进内容段，它们的 `lighting` 也不进内容段——立绘要放到任意背景上，光线由代码固定为一句均匀中性光（英文常量，见本节末尾的画师规则），接在内容段后面；场景和 CG 的 `lighting` 照常进内容段。视觉审核的 `feedback` 和审核拒绝的固定句由编译器接在其后。
 5. **角色外貌**（代码）：立绘和 CG 从设定集外貌字段原文拼入，锚点特征只拼一次，画师不转述。
 6. **构图与输出约束**（代码）：
-   - 立绘：从头顶画到膝盖上方，腿在膝盖上方被画面底边裁断，人物居中，头顶留少量余量；透明背景，没有地面和影子；半透明边缘的颜色和相邻的衣服或皮肤一致。
+   - 立绘：从头顶画到膝盖上方，腿在膝盖上方被画面底边裁断，人物居中；头部连同发丝、马尾和发饰离画布上沿至少留出画布高度的 5%，两侧各留至少画布宽度的 5%；透明背景，没有地面和影子；半透明边缘的颜色和相邻的衣服或皮肤一致。技术检查发现立绘碰到上沿或两侧时，下一轮不转述检查结果，改拼固定的留边重画句（`check.ts` 的 `framingRecoveryNote`），要求留出同样的边距、必要时把人物缩小。
    - 背景和 CG：主体在中央 4:3 区域，左右两侧只画延展配景；背景另写“空景，画面里没有人”。
    - 差分：只改一处，其余和第 1 张一致，并逐项列出“其余保持”清单（keep-list）。
 7. **画风固定句**（代码，固定放在最后一行；立绘和 CG 在它前面紧接一句颜色锁定句，见 2.5）：`Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.`

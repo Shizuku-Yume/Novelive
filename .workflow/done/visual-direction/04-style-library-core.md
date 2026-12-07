@@ -57,4 +57,4 @@
 - `e2e-full.log` — 全量 e2e（124 测试 8 workers）：119 过 / 3 跳过 / 2 失败——`m4-single-instance`（215 行 reload 表面化）与 `m4-window-state`（95 行最大化持久化，打回反馈点名的已知负载 flake）均为负载型抖动，与本 diff 零交集（m4 模块，不触 style-library/visual/workbench）
 - `e2e-flake-rerun.log` — 两失败 spec 单跑 6/6 全过退出 0，证实负载 flake 非回归
 
-**Review:** 待评审（rework round 2）
+**Review:** pass (base 461c870f, reviewer vd04-rework-reviewer)

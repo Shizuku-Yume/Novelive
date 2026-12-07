@@ -46,10 +46,10 @@ import { Button } from '../components/Button'
 import { Dropdown } from '../components/Dropdown'
 import { Banner } from '../components/Extended'
 import { ErrorNotice } from '../components/Feedback'
-import { GradientCover } from '../components/GradientCover'
 import { usePresence } from '../components/Motion'
 import { ScrollArea } from '../components/ScrollArea'
 import { SlidingIndicator } from '../components/SlidingIndicator'
+import { WorkCover } from '../components/WorkCover'
 import type { HumanizedError } from '../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../format/work'
 import { msg, scoped } from '../i18n'
@@ -511,6 +511,29 @@ export function AppShell() {
 			active = false
 		}
 	}, [installed, pathname])
+	useEffect(() => {
+		if (!installed) return
+		let active = true
+		const offEvent = window.novelive.on('event', (envelope) => {
+			if (envelope.event.type !== 'library.changed') return
+			void installed.list().then(
+				(list) => {
+					if (!active) return
+					setPackages(list)
+					setPackagesLoaded(true)
+				},
+				(error) => {
+					if (!active) return
+					console.error('novelive: unable to list installed packages', error)
+					setHostError(t('无法读取已导入的作品。'))
+				},
+			)
+		})
+		return () => {
+			active = false
+			offEvent()
+		}
+	}, [installed])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 换作品时清空 Agent 的位置；同作品内的页面切换保留
 	useEffect(() => {
 		setAgentPosition(undefined)
@@ -767,8 +790,17 @@ export function AppShell() {
 									{routePackage && !work ? t('当前作品') : t('最近打开')}
 								</div>
 								<div className={styles.currentWork}>
-									<div className={styles.workCover}>
-										<GradientCover seed={packageSection.workId} compact />
+									<div
+										className={styles.workCover}
+										data-testid="sidebar-package-cover"
+									>
+										<WorkCover
+											seed={packageSection.workId}
+											mainVisual={packageSection.mainVisual}
+											compact
+											surface="sidebar-package"
+											testId="sidebar-package-cover-image"
+										/>
 									</div>
 									<div className={styles.workText}>
 										<div className={styles.workTitle}>
@@ -815,8 +847,17 @@ export function AppShell() {
 									{routeWorkId ? t('当前作品') : t('最近打开')}
 								</div>
 								<div className={styles.currentWork}>
-									<div className={styles.workCover}>
-										<GradientCover seed={workId} compact />
+									<div
+										className={styles.workCover}
+										data-testid="sidebar-work-cover"
+									>
+										<WorkCover
+											seed={workId}
+											mainVisual={work?.mainVisual}
+											compact
+											surface="sidebar-work"
+											testId="sidebar-work-cover-image"
+										/>
 									</div>
 									<div className={styles.workText}>
 										<div className={styles.workTitle}>

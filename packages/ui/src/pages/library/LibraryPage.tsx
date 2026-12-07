@@ -45,10 +45,10 @@ import { Chip, ProgressBar } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
 import { ConfirmDialog } from '../../components/Extended'
 import { TextInput } from '../../components/Form'
-import { GradientCover } from '../../components/GradientCover'
 import { EmptyState, Page, PageAction } from '../../components/Page'
 import { Tabs, tabPanel } from '../../components/Tabs'
 import { useToast } from '../../components/Toast'
+import { WorkCover } from '../../components/WorkCover'
 import { formatVolumeLabel } from '../../format/chapter'
 import { humanizeError } from '../../format/errors'
 import { formatPath, useHomeDir } from '../../format/path'
@@ -323,19 +323,6 @@ function statusLine({
 	}
 }
 
-function coverImageUrl(
-	mainVisual: LibraryWork['mainVisual'],
-): string | undefined {
-	if (!mainVisual?.src) return undefined
-	if (
-		typeof window === 'undefined' ||
-		typeof window.novelive?.resourceUrl !== 'function'
-	)
-		return undefined
-	const base = window.novelive.resourceUrl(mainVisual.src)
-	return `${base}${base.includes('?') ? '&' : '?'}v=${encodeURIComponent(String(mainVisual.version))}`
-}
-
 type WorkCardProps = {
 	id: string
 	title: string
@@ -394,8 +381,6 @@ const WorkCard = memo(function WorkCard({
 	imported,
 	actions,
 }: WorkCardProps) {
-	const [failedUrl, setFailedUrl] = useState<string | null>(null)
-	const coverUrl = coverImageUrl(mainVisual)
 	const line = statusLine({
 		state: state ?? null,
 		published,
@@ -411,20 +396,17 @@ const WorkCard = memo(function WorkCard({
 		!(state?.kind === 'preparing' && published === 0)
 	const body = (
 		<>
-			<span className={`cover-tilt ${styles.cover}`}>
-				{coverUrl && failedUrl !== coverUrl ? (
-					<img
-						src={coverUrl}
-						alt=""
-						aria-hidden="true"
-						className={styles.coverImage}
-						data-testid="library-cover-image"
-						decoding="async"
-						onError={() => setFailedUrl(coverUrl)}
-					/>
-				) : (
-					<GradientCover seed={id} compact />
-				)}
+			<span
+				className={`cover-tilt ${styles.cover}`}
+				data-testid={imported ? 'imported-cover' : 'library-cover'}
+			>
+				<WorkCover
+					seed={id}
+					mainVisual={mainVisual}
+					compact
+					surface={imported ? 'imported' : 'library'}
+					testId="library-cover-image"
+				/>
 			</span>
 			<span className={styles.cardBody}>
 				<span className={styles.cardHead}>
@@ -612,6 +594,7 @@ const PackageWorkCard = memo(function PackageWorkCard({
 	published,
 	chapters,
 	reading,
+	mainVisual,
 	onRequestRemoval,
 }: {
 	workId: string
@@ -620,6 +603,7 @@ const PackageWorkCard = memo(function PackageWorkCard({
 	published: number
 	chapters: number
 	reading?: ReadingProgress
+	mainVisual?: LibraryWork['mainVisual']
 	onRequestRemoval(target: RemoveTarget): void
 }) {
 	return (
@@ -630,6 +614,7 @@ const PackageWorkCard = memo(function PackageWorkCard({
 			published={published}
 			chapters={chapters}
 			reading={reading}
+			mainVisual={mainVisual}
 			badge={<Chip>v{version}</Chip>}
 			imported
 			actions={
@@ -739,18 +724,25 @@ export function LibraryPage() {
 	useEffect(() => {
 		if (!installed) return
 		let active = true
-		void installed.list().then(
-			(works) => {
-				if (active) setPackages(works)
-			},
-			(cause: unknown) => {
-				// 安装列表读不到时导入栏留空；错误沿浮空 promise 进 shell 的
-				// unhandledrejection 边界，不在书库再画一条重复的错误横幅。
-				console.error('novelive: unable to list installed packages', cause)
-			},
-		)
+		const loadPackages = () => {
+			void installed.list().then(
+				(works) => {
+					if (active) setPackages(works)
+				},
+				(cause: unknown) => {
+					// 安装列表读不到时导入栏留空；错误沿浮空 promise 进 shell 的
+					// unhandledrejection 边界，不在书库再画一条重复的错误横幅。
+					console.error('novelive: unable to list installed packages', cause)
+				},
+			)
+		}
+		loadPackages()
+		const offEvent = window.novelive.on('event', (envelope) => {
+			if (envelope.event.type === 'library.changed') loadPackages()
+		})
 		return () => {
 			active = false
+			offEvent()
 		}
 	}, [installed])
 	useEffect(() => {
@@ -1229,7 +1221,14 @@ export function LibraryPage() {
 							) : (
 								<ul className={styles.grid}>
 									{visiblePackages.map(
-										({ workId, title, version, published, chapters }) => (
+										({
+											workId,
+											title,
+											version,
+											published,
+											chapters,
+											mainVisual,
+										}) => (
 											<li key={`${workId}/${version}`}>
 												<PackageWorkCard
 													workId={workId}
@@ -1240,6 +1239,7 @@ export function LibraryPage() {
 													reading={
 														reading[installedProgressKey(workId, version)]
 													}
+													mainVisual={mainVisual}
 													onRequestRemoval={requestRemoval}
 												/>
 											</li>

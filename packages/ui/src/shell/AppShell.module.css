@@ -145,6 +145,7 @@
 	height: 46px;
 	flex-shrink: 0;
 	overflow: hidden;
+	border: 1px solid var(--hairline);
 	border-radius: var(--radius-sm);
 	box-shadow: var(--shadow-glass);
 }

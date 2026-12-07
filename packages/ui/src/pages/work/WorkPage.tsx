@@ -25,8 +25,8 @@ import {
 import { Dropdown } from '../../components/Dropdown'
 import { Banner, Pagination, Tooltip } from '../../components/Extended'
 import { ButtonLink } from '../../components/Feedback'
-import { GradientCover } from '../../components/GradientCover'
 import { EmptyState, Page } from '../../components/Page'
+import { WorkCover } from '../../components/WorkCover'
 import { formatChapterNumeral, formatVolumeLabel } from '../../format/chapter'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
@@ -222,7 +222,7 @@ function PhaseCard({ position }: { position?: number }) {
 }
 
 function HeroCard() {
-	const { snapshot, project } = useWorkProduction()
+	const { snapshot, project, mainVisual } = useWorkProduction()
 	const { workId, summary, chapters } = snapshot
 	const [expanded, setExpanded] = useState(false)
 	const [reading, setReading] = useState<{ chapter: number; value: number }>()
@@ -255,8 +255,17 @@ function HeroCard() {
 
 	return (
 		<Card className={local.hero}>
-			<span className={`cover-tilt ${local.cover}`}>
-				<GradientCover seed={workId} title={snapshot.title} />
+			<span
+				className={`cover-tilt ${local.cover}`}
+				data-testid="work-hero-cover"
+			>
+				<WorkCover
+					seed={workId}
+					mainVisual={mainVisual}
+					title={snapshot.title}
+					surface="hero"
+					testId="work-hero-cover-image"
+				/>
 			</span>
 			<div className={local.heroText}>
 				{project && (

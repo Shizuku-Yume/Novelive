@@ -249,15 +249,16 @@ test.each([false, true])(
 		try {
 			await Promise.race([staged.promise, migration])
 			const installed = await InstalledPackages.open(userData, documents)
-			expect(installed.list()).toMatchObject([
+			expect(await installed.list()).toMatchObject([
 				{ workId: playerWorkId, version: published ? 3 : 2 },
 			])
 			const restarted = new FileProgressStore(userData)
 			expect((await restarted.load(key))?.saves).toEqual([])
 			const versions = new Map(
-				installed
-					.list()
-					.map(({ workId, version }) => [packageProgressId(workId), version]),
+				(await installed.list()).map(({ workId, version }) => [
+					packageProgressId(workId),
+					version,
+				]),
 			)
 			const hasVersion = (id: string, version: number) =>
 				versions.get(id) === version
@@ -308,7 +309,9 @@ test('keeps a committed update when the old package cannot be trashed', async ()
 		),
 	).resolves.toEqual([{ workId: playerWorkId, version: 3 }])
 	const reopened = await InstalledPackages.open(userData, documents)
-	expect(reopened.list()).toMatchObject([{ workId: playerWorkId, version: 3 }])
+	expect(await reopened.list()).toMatchObject([
+		{ workId: playerWorkId, version: 3 },
+	])
 	expect(await readdir(archives)).toContain(oldArchive)
 	expect(await readdir(join(userData, 'installed-works'))).toHaveLength(2)
 })

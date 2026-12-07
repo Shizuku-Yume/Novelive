@@ -67,7 +67,7 @@
 4. **内容段**（画师槽位）：`subject → pose → camera → lighting → mood` 按序拼成的可见内容，规则见下；立绘和表情差分的取景固定，`camera` 不进内容段，它们的 `lighting` 也不进内容段——立绘要放到任意背景上，光线由代码固定为一句均匀中性光（英文常量，见本节末尾的画师规则），接在内容段后面；场景和 CG 的 `lighting` 照常进内容段。视觉审核的 `feedback` 和审核拒绝的固定句由编译器接在其后。
 5. **角色外貌**（代码）：立绘和 CG 从设定集外貌字段原文拼入，锚点特征只拼一次，画师不转述。
 6. **构图与输出约束**（代码）：
-   - 立绘：从头顶画到膝盖上方，腿在膝盖上方被画面底边裁断，人物居中；头顶和人物两侧留出空白，头顶、散开的发丝、呆毛、马尾、双马尾、发饰以及肩、肘、手都在画布内，不碰上沿和左右两边（`prompt.ts` 的 `spriteMargins`）；透明背景，没有地面和影子；半透明边缘的颜色和相邻的衣服或皮肤一致。技术检查发现立绘碰到上沿或两侧时，下一轮不转述检查结果，而是把这条留边要求再发一次。
+   - 立绘：从头顶画到膝盖上方，腿在膝盖上方被画面底边裁断，人物居中；头顶和人物两侧留出空白，头顶、散开的发丝、呆毛、马尾、双马尾、发饰以及肩、肘、手都在画布内，不碰上沿和左右两边（`prompt.ts` 的 `spriteMargins`）；透明背景，没有地面和影子；半透明边缘的颜色和相邻的衣服或皮肤一致。技术检查发现主体被上沿或两侧裁断时（判定见第 4 节），下一轮不转述检查结果，而是把这条留边要求再发一次。
    - 背景和 CG：主体在中央 4:3 区域，左右两侧只画延展配景；背景另写“空景，画面里没有人”。
    - 差分：只改一处，其余和第 1 张一致，并逐项列出“其余保持”清单（keep-list）。
 7. **画风固定句**（代码，固定放在最后一行；立绘和 CG 在它前面紧接一句颜色锁定句，见 2.5）：`Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.`
@@ -172,6 +172,7 @@ OpenAI 自家模型换代快（上一代模型已于 2026-10 关闭，当前为 
 - 主体是否完整。
 - 构图与安全区用数值判断，不交给视觉模型：
   - 派生图和基准图的 alpha 外框（宽、高、中心）差值超过阈值就拦。
+  - 立绘触边按接触量判定，不是碰到就算：逐边数边线上的不透明像素（alpha ≥ 128），占边线长度不超过 1.2% 时视为零星细小接触（几根发丝尖、呆毛尖、飘起的饰带尖碰上沿或侧边）通过；超过即判主体被裁断（头顶、马尾发块、肩、手臂、衣摆被边缘切掉），下一轮重画带 `spriteMargins` 留边句。只按 alpha ≥ 128 计——几乎所有立绘的边线上都有抗锯齿留下的零散半透明像素，计入它们会拦下每一张图。底边不参与判定（腿本来就应由底边裁断）。
   - 表情差分只有头顶一小段轮廓轻微触边、与基准轮廓吻合时，先用基准图恢复这一小段，再检查透明度与外框；真实裁切仍拦。
   - CG 和背景另加一条：显著主体落在中央 4:3 安全区内的比例 ≥ 0.70。
 - 透明底是否有效：第一道查 alpha 通道（有 alpha，且全透明像素占比 ≥ 0.5%），第二道查像素里有没有画出棋盘格。透明底失败常见于返回 RGB 图或将灰白棋盘格画入像素，第一道查 alpha 通道即可拦下绝大多数情况，像素检测用于兜底“有 alpha 但仍画了棋盘格”的情形。

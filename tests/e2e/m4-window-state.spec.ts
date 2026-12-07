@@ -1,5 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, expect, test } from '@playwright/test'
@@ -25,13 +26,31 @@ test('M4 window bounds persist across launches and validate against the display'
 			env,
 		})
 		await first.firstWindow()
-		// Resize + move the window to a distinctive spot, then wait past the
-		// debounce so the placement write lands.
+		// Resize + move the window to a distinctive spot. The placement write
+		// is debounced in the app, and a freshly mapped frameless window's X11
+		// geometry settles asynchronously — under parallel load the initial
+		// map can carry pre-resize geometry for a while, every intermediate
+		// resize/move event re-scheduling the debounce. A persist fired before
+		// settle-out would rewrite the file with the intermediate size, so the
+		// file check alone can pass transiently on a wrong value (or the live
+		// geometry never reaches 700x500 before the write). Wait until the
+		// live geometry matches what was requested, then let the debounce
+		// fully elapse before trusting the file.
 		await first.evaluate(({ BrowserWindow }) => {
 			const window = BrowserWindow.getAllWindows()[0]
 			// Small enough that no plausible Xvfb RandR layout clamps it.
 			window.setBounds({ x: 40, y: 40, width: 700, height: 500 })
 		})
+		await expect
+			.poll(() =>
+				first.evaluate(({ BrowserWindow }) => {
+					const window = BrowserWindow.getAllWindows()[0]
+					const normal = window.getNormalBounds()
+					return `${normal.width}x${normal.height}`
+				}),
+			)
+			.toBe('700x500')
+		await delay(800)
 		await expect
 			.poll(() => {
 				try {
@@ -89,6 +108,18 @@ test('M4 maximized state persists across launches', async () => {
 		await first.evaluate(({ BrowserWindow }) => {
 			BrowserWindow.getAllWindows()[0].maximize()
 		})
+		// Same settle-out hazard as the bounds test above: the maximize
+		// request is an X11 round trip and the state persist is debounced —
+		// confirm the window manager actually applied the maximized state,
+		// then let the debounce elapse so the file write records it.
+		await expect
+			.poll(() =>
+				first.evaluate(({ BrowserWindow }) =>
+					BrowserWindow.getAllWindows()[0].isMaximized(),
+				),
+			)
+			.toBe(true)
+		await delay(800)
 		await expect
 			.poll(() => {
 				try {

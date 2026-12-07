@@ -6,10 +6,27 @@
 	padding: var(--space-4) var(--space-5);
 }
 
-.note {
-	margin: 0;
-	color: var(--color-outline);
-	font-size: var(--text-12);
+/* 工具行：搜索占满剩余宽度，类别下拉不收缩 */
+.toolbar {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.search {
+	flex: 1;
+	min-width: 0;
+	height: 32px;
+	padding: var(--space-px-6) var(--space-px-10);
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-control);
+	background: var(--white-60);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+}
+
+.categorySelect {
+	flex-shrink: 0;
 }
 
 .tableWrap {
@@ -24,7 +41,7 @@
 }
 
 /* 列宽挂在首行表头上：fixed 布局按第一行定宽，且 min-width 真正生效。
-   出处列给真实宽度，完整容下「出现位置（N）」开关与行内操作；
+   出现列给真实宽度，完整容下「出现位置（N）」开关；
    注音列保底 7em，幽灵占位单行省略，窄容器也不会压成多行 */
 .table thead th {
 	padding: var(--space-1) var(--space-2);
@@ -36,24 +53,32 @@
 }
 
 .colOriginal {
-	width: 12%;
+	width: 11%;
 }
 
 .colWritten {
-	width: 13%;
+	width: 12%;
 }
 
 .colPronunciation {
-	width: 17%;
+	width: 15%;
 	min-width: 7em;
 }
 
 .colCategory {
-	width: 5em;
+	width: 4.5em;
 }
 
-.colSource {
-	width: 9.5em;
+.colOccurrence {
+	width: 8em;
+}
+
+.colStatus {
+	width: 3.5em;
+}
+
+.colActions {
+	width: 2.5em;
 }
 
 .table tbody :is(td, th) {
@@ -79,22 +104,35 @@
 	background: var(--white-40);
 }
 
-.unreviewed {
-	margin-inline-start: var(--space-1);
+.muted {
 	color: var(--color-outline);
-	font-size: var(--text-11);
-	font-weight: 400;
 }
 
-.sourceCell {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: var(--space-2);
+.occurrenceCell {
+	white-space: nowrap;
+}
+
+/* 状态列：安静的 12px 对勾或冲突标签，居中靠左对齐即可 */
+.statusCell {
+	white-space: nowrap;
+}
+
+.actionsCell {
+	text-align: right;
 	white-space: nowrap;
 }
 
 .rowActions {
 	display: inline-flex;
 	align-items: center;
+}
+
+/* 筛选无结果：整行安静的占位文案，不占行高 */
+.emptyRow {
+	height: 40px;
+	padding: var(--space-px-6) var(--space-2);
+	border-top: 1px solid var(--divider);
+	color: var(--color-outline);
+	font-size: var(--text-13);
+	text-align: center;
 }

@@ -13,6 +13,7 @@ export const softTimeoutCommands = [
 	'config.get',
 	'usage.list',
 	'bible.get',
+	'bible.sourceParagraphs',
 	'agentTrace.workflows',
 	'agentTrace.workflow',
 	'agentTrace.item',

@@ -1,5 +1,5 @@
 import { Clock } from 'lucide-react'
-import { memo, type ReactNode } from 'react'
+import { memo, type ReactNode, useId } from 'react'
 import { Card, EmptyState } from '../../components'
 import { scoped } from '../../i18n'
 import type { ConflictRenderProps } from './BibleProjectionView'
@@ -7,6 +7,7 @@ import {
 	type BibleTimeline,
 	chapterText,
 	isWithinChapter,
+	resolveChapterOrdinal,
 } from './bibleHelpers'
 import { ConflictCompare } from './ConflictCompare'
 import { type EditableSaveResult, EditableText } from './EditableText'
@@ -43,7 +44,6 @@ function EntryConflicts({
 const TimelineRow = memo(function TimelineRow({
 	entry,
 	focused,
-	chapterOrder,
 	renderOccurrences,
 	onAskAgent,
 	onPatch,
@@ -52,7 +52,6 @@ const TimelineRow = memo(function TimelineRow({
 }: {
 	entry: BibleTimeline
 	focused?: boolean
-	chapterOrder?: ReadonlyMap<string, number>
 	renderOccurrences?: (entry: BibleTimeline) => ReactNode
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
@@ -68,11 +67,7 @@ const TimelineRow = memo(function TimelineRow({
 			data-focused={focused || undefined}
 			className={styles.row}
 		>
-			<span className={styles.tick}>
-				{chapterText(entry.chapterId, chapterOrder)}
-			</span>
 			<span className={styles.rail} aria-hidden="true">
-				<span className={styles.railLine} />
 				<span className={styles.node} />
 			</span>
 			<div className={`hover-row ${styles.body}`}>
@@ -107,16 +102,11 @@ const TimelineRow = memo(function TimelineRow({
 						entry.event
 					)}
 				</span>
-				<span className={styles.meta}>
-					{entry.status !== 'confirmed' && (
-						<span className={styles.unreviewed}>{t('未核对')}</span>
-					)}
-					{onAskAgent && (
-						<span className={`row-actions ${styles.rowActions}`}>
-							<AskAgentButton onAskAgent={onAskAgent} entryId={entry.id} />
-						</span>
-					)}
-				</span>
+				{onAskAgent && (
+					<span className={`row-actions ${styles.rowActions}`}>
+						<AskAgentButton onAskAgent={onAskAgent} entryId={entry.id} />
+					</span>
+				)}
 				{renderOccurrences?.(entry)}
 			</div>
 			<EntryConflicts conflict={conflict} compact />
@@ -124,7 +114,7 @@ const TimelineRow = memo(function TimelineRow({
 	)
 })
 
-/** 时间线：纵向章节轨道视图，刻度/节点在左，事件文本干净内联编辑 */
+/** 时间线：满宽视图，左 200px 吸顶章节迷你图 + 右侧按章分组的事件列表 */
 export const TimelineView = memo(function TimelineView({
 	entries,
 	focused,
@@ -148,7 +138,9 @@ export const TimelineView = memo(function TimelineView({
 	) => Promise<EditableSaveResult>
 	onReload?: () => unknown
 	conflictFor?: (entryId: string) => ConflictRenderProps | undefined
+	workId?: string
 }) {
+	const mapId = useId()
 	const shown = entries.filter((entry) =>
 		isWithinChapter(entry.chapterId, chapterCutoff, chapterOrder),
 	)
@@ -162,23 +154,88 @@ export const TimelineView = memo(function TimelineView({
 				/>
 			</Card>
 		)
+
+	// 按章节分组：保序（章节序号升序，序号缺失的排尾）
+	const groups = new Map<string, BibleTimeline[]>()
+	for (const entry of shown) {
+		const list = groups.get(entry.chapterId) ?? []
+		list.push(entry)
+		groups.set(entry.chapterId, list)
+	}
+	const sortedGroups = [...groups.entries()].sort(([a], [b]) => {
+		const oa = resolveChapterOrdinal(a, chapterOrder) ?? Number.MAX_SAFE_INTEGER
+		const ob = resolveChapterOrdinal(b, chapterOrder) ?? Number.MAX_SAFE_INTEGER
+		return oa - ob
+	})
+
+	const chapterHeading = (chapterId: string) => {
+		const label = chapterText(chapterId, chapterOrder)
+		if (!chapterOrder?.size || chapterOrder.has(chapterId)) return label
+		return `${t('前卷')} · ${label}`
+	}
+	const scrollToGroup = (chapterId: string) => {
+		document
+			.getElementById(`${mapId}-group-${chapterId}`)
+			?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+	}
+
 	return (
 		<Card className={styles.card}>
-			<ul className={styles.list}>
-				{shown.map((entry) => (
-					<TimelineRow
-						key={entry.id}
-						entry={entry}
-						focused={focused === entry.id}
-						chapterOrder={chapterOrder}
-						renderOccurrences={renderOccurrences}
-						onAskAgent={onAskAgent}
-						onPatch={onPatch}
-						onReload={onReload}
-						conflict={conflictFor?.(entry.id)}
-					/>
-				))}
-			</ul>
+			<div className={styles.layout}>
+				<nav className={styles.map} aria-label={t('章节导航')}>
+					<ul className={styles.mapList}>
+						{sortedGroups.map(([chapterId, items]) => (
+							<li key={chapterId}>
+								<button
+									type="button"
+									className={styles.mapItem}
+									onClick={() => scrollToGroup(chapterId)}
+								>
+									<span className={styles.mapChapter}>
+										{chapterHeading(chapterId)}
+									</span>
+									<span className={styles.mapDots} aria-hidden="true">
+										{items.map((entry) => (
+											<span key={entry.id} className={styles.mapDot} />
+										))}
+									</span>
+									<span className={styles.mapCount}>
+										{t('{{count}} 条', { count: items.length })}
+									</span>
+								</button>
+							</li>
+						))}
+					</ul>
+				</nav>
+				<div className={styles.chapters}>
+					{sortedGroups.map(([chapterId, items]) => (
+						<section
+							key={chapterId}
+							id={`${mapId}-group-${chapterId}`}
+							className={styles.chapterGroup}
+							aria-label={chapterHeading(chapterId)}
+						>
+							<h3 className={styles.chapterHead}>
+								{chapterHeading(chapterId)}
+							</h3>
+							<ul className={styles.list}>
+								{items.map((entry) => (
+									<TimelineRow
+										key={entry.id}
+										entry={entry}
+										focused={focused === entry.id}
+										renderOccurrences={renderOccurrences}
+										onAskAgent={onAskAgent}
+										onPatch={onPatch}
+										onReload={onReload}
+										conflict={conflictFor?.(entry.id)}
+									/>
+								))}
+							</ul>
+						</section>
+					))}
+				</div>
+			</div>
 		</Card>
 	)
 })

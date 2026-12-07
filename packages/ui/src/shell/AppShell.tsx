@@ -44,7 +44,7 @@ import {
 } from 'react-router-dom'
 import { Button } from '../components/Button'
 import { Dropdown } from '../components/Dropdown'
-import { Banner } from '../components/Extended'
+import { Banner, Tooltip } from '../components/Extended'
 import { ErrorNotice } from '../components/Feedback'
 import { usePresence } from '../components/Motion'
 import { ScrollArea } from '../components/ScrollArea'
@@ -159,20 +159,18 @@ function NavItem({
 	const { pathname, search } = useLocation()
 	if (disabledReason)
 		return (
-			<span
-				className={styles.navDisabled}
-				title={disabledReason}
-				aria-disabled="true"
-			>
-				<span
-					className={`nl-nav-item ${styles.navBody}`}
-					data-active="false"
-					data-disabled="true"
-				>
-					<Icon aria-hidden="true" size={18} strokeWidth={1.8} />
-					<span>{children}</span>
+			<Tooltip text={disabledReason}>
+				<span className={styles.navDisabled} aria-disabled="true">
+					<span
+						className={`nl-nav-item ${styles.navBody}`}
+						data-active="false"
+						data-disabled="true"
+					>
+						<Icon aria-hidden="true" size={18} strokeWidth={1.8} />
+						<span>{children}</span>
+					</span>
 				</span>
-			</span>
+			</Tooltip>
 		)
 	return (
 		<NavLink

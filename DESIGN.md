@@ -13,7 +13,13 @@
 - 底纹和玻璃描边都是 Tokens（`--page-texture`、`--glass-border`），亮暗两套各自定义。
 - 不用浮雕（左上白光加右下阴影的凸起效果）。次要按钮（`Button` 默认样式，如“导入作品包”“更多”）、图标底座和侧边栏里单独的条目（Novelive Agent、全局制作状态）都用玻璃面板；可点的玻璃面板悬停时底色变亮，和导航选中项一致。
 - **图标**：界面和播放器统一用 lucide 细线图标，线宽 1.8，不用带填充的图标。
-- **标签与圆角**：文字标签（`Chip`、角标、状态标签、步骤项、Toast）统一用紧凑圆角矩形（`--radius-sm` / `--radius-md` / `--radius-lg`），**禁止**在文字标签上使用 `border-radius: var(--radius-full)` 做成细长胶囊；`--radius-full` 仅用于圆形图标按钮、开关/单选圆点和进度条。
+- **标签与圆角**：文字标签（`Chip`、角标、状态标签、步骤项、Toast）统一用紧凑圆角矩形（`--radius-sm` / `--radius-md` / `--radius-lg`），**禁止**在文字标签上使用 `border-radius: var(--radius-full)` 做成细长胶囊；`--radius-full` 仅用于开关/单选圆点和进度条。圆角一律写**语义 Token**，不写物理阶梯：
+  - `--radius-shell`（16px）：壳层——侧边栏、Agent 面板、Modal、Drawer 前缘。
+  - `--radius-card`（12px）：卡片层——Card、面板、舞台、popover/menu/toast/空态图标。
+  - `--radius-inset`（8px）：内嵌层——嵌套子卡、行悬停、缩略图、瓷贴、详情折叠区。
+  - `--radius-control`（8px）：控件层——Button、IconButton（圆角方形）、Input、Select、Textarea、搜索框、分段容器。
+  - `--radius-tag`（4px）：标签层——Chip、状态标签、角标、kbd、≤24px 控件、分段项。
+- **空态与主操作**：列表有内容时主操作在页头；列表为空时主操作放到空态里——**两者不同时出现**，空态不再套 24px 大卡框（borderless 透明底 + 56×56 圆角方形图标，`--radius-card` / `--surface-sunken` / 1px hairline）。
 - **输入框聚焦**：输入框、下拉与多行文本域聚焦时**不用生硬实线描边**，改为底色轻提亮（`--white-90`）叠加柔和聚焦阴影（`--shadow-focus`）。
 
 ## 导航

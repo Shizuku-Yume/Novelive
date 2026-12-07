@@ -78,15 +78,73 @@
 	container-type: inline-size;
 }
 
-/* ---- 工作台三栏：288px 索引 + 档案 + 320px 情境侧栏 ---- */
+/* ---- 工作台布局：data-layout 三态 ——
+   three（角色/地点）: 264px 索引 | minmax 档案 | 300px 情境侧栏（≥1040px）；
+   低于 1040px 收为 240px + 单栏，侧栏内容改在档案内横排铺开。
+   two（关系/风格）: 264px 索引 | minmax 档案。
+   full（时间线/伏笔/术语）: 满幅单栏，无冗余索引列。 ---- */
 
 .workbench {
 	display: grid;
-	grid-template-columns: 288px minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr);
 	align-items: stretch;
 	flex: 1;
 	min-height: 0;
 	border-top: 1px solid var(--hairline);
+}
+
+.workbench[data-layout="two"] {
+	grid-template-columns: 264px minmax(0, 1fr);
+}
+
+.workbench[data-layout="three"] {
+	grid-template-columns: 240px minmax(0, 1fr);
+}
+
+@container (min-width: 1040px) {
+	.workbench[data-layout="two"] {
+		grid-template-columns: 264px minmax(0, 1fr);
+	}
+
+	.workbench[data-layout="three"] {
+		grid-template-columns: 264px minmax(0, 1fr) 300px;
+	}
+}
+
+/* 窄布局下 railPane 隐藏、railStrip 在档案内显示；宽布局反之 */
+
+.railStrip {
+	display: block;
+}
+
+.railPane {
+	display: none;
+	min-height: 0;
+	border-left: 1px solid var(--hairline);
+	background: var(--surface-sunken);
+}
+
+@container (min-width: 1040px) {
+	.workbench[data-layout="three"] .railStrip {
+		display: none;
+	}
+
+	.workbench[data-layout="three"] .railPane {
+		display: block;
+	}
+}
+
+.railScroll {
+	height: 100%;
+}
+
+/* rail 根元素带 data-variant（跨模块用属性选择器，不经哈希类名） */
+
+.railPane [data-variant="column"] {
+	display: grid;
+	gap: var(--space-5);
+	align-content: start;
+	padding: var(--space-5) var(--space-4) var(--space-8);
 }
 
 /* ---- 左侧索引面板 ---- */
@@ -118,7 +176,7 @@
 	padding: var(--space-px-10) var(--space-px-14);
 	padding-inline-start: var(--space-6);
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
@@ -161,7 +219,7 @@
 	min-height: 52px;
 	padding: var(--space-1) var(--space-2);
 	border: 0;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: transparent;
 	color: var(--color-on-surface);
 	font: inherit;
@@ -217,13 +275,13 @@
 	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
-	width: 36px;
-	height: 36px;
+	width: 28px;
+	height: 28px;
 	overflow: hidden;
-	border-radius: var(--radius-full);
+	border-radius: var(--radius-inset);
 	background: var(--avatar-bg, var(--color-secondary-container));
 	color: var(--color-on-secondary-container);
-	font-size: var(--text-14);
+	font-size: var(--text-12);
 	font-weight: 600;
 }
 
@@ -234,12 +292,11 @@
 	height: 100%;
 	object-fit: cover;
 }
-
 .indexTag {
 	flex-shrink: 0;
 	padding: 1px var(--space-1);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	color: var(--color-outline);
 	font-size: var(--text-10);
 	font-weight: 500;
@@ -255,14 +312,24 @@
 	color: var(--color-on-error-container);
 }
 
-/* 卡片头部状态标签：与索引行同一安静轮廓语言（DESIGN.md 未核对不用反白胶囊） */
+/* 已确认：安静 12px 对勾，不抢行内注意 */
+
+.indexCheck {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	color: var(--color-outline);
+}
+
+/* 冲突状态标签：警示用唯一的显眼状态；已确认降级为安静对勾，
+   未核对是默认底色不再渲染（DESIGN.md 状态降噪） */
 
 .statusTag {
 	display: inline-flex;
 	align-items: center;
 	padding: 1px var(--space-1);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	color: var(--color-outline);
 	font-size: var(--text-10);
 	font-weight: 500;
@@ -279,8 +346,9 @@
 	color: var(--color-on-error-container);
 }
 
-.statusTagConfirmed {
-	border-color: var(--hairline);
+.statusCheck {
+	display: inline-flex;
+	align-items: center;
 	color: var(--color-outline);
 }
 
@@ -292,7 +360,7 @@
 	text-align: center;
 }
 
-/* 章节截止步进器：钉在索引面板底部 */
+/* 章节截止紧凑下拉：钉在索引面板底部 */
 
 .indexFooter {
 	display: flex;
@@ -302,56 +370,34 @@
 	border-top: 1px solid var(--hairline);
 }
 
-.indexCutoffLabel {
+.indexCutoffSelect {
 	flex: 1;
 	min-width: 0;
-	overflow: hidden;
-	color: var(--color-on-surface-variant);
-	font-size: var(--text-11);
-	white-space: nowrap;
 }
 
-.indexCutoffStepper {
+.indexCutoffReset {
 	display: inline-flex;
-	align-items: center;
-	gap: var(--space-1);
-}
-
-.indexCutoffBtn {
-	display: inline-flex;
+	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
-	width: 22px;
-	height: 22px;
+	width: 24px;
+	height: 24px;
 	padding: 0;
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-control);
 	background: transparent;
 	color: var(--color-on-surface-variant);
 	cursor: pointer;
 }
 
-.indexCutoffBtn:hover:not(:disabled) {
+.indexCutoffReset:hover {
 	background: var(--white-60);
 	color: var(--color-on-surface);
 }
 
-.indexCutoffBtn:disabled {
-	opacity: 0.4;
-	cursor: not-allowed;
-}
-
-.indexCutoffBtn:focus-visible {
+.indexCutoffReset:focus-visible {
 	outline: none;
 	box-shadow: var(--shadow-focus);
-}
-
-.indexCutoffValue {
-	min-width: 2ch;
-	font-variant-numeric: tabular-nums;
-	font-size: var(--text-12);
-	font-weight: 600;
-	text-align: center;
 }
 
 /* ---- 档案主栏 ---- */
@@ -373,19 +419,18 @@
 	padding: var(--space-5) var(--space-6) var(--space-8);
 }
 
-/* 阅读列：左对齐、舒适上限 = 字段 68ch + 卡片内边距 + 320px 侧栏 + 间距，
-   双栏模式下卡片不剩内腔死空间；窄模式侧栏堆叠铺开吃掉宽度。
-   非角色分类（术语表、时间线）需要更宽时在卡内自便 */
+/* 档案正文只限散文行宽：布局列满宽伸展（右栏死空已被三态布局消除），
+   68ch 舒适阅读上限只落在文字块上。非角色分类（术语表、时间线）
+   需要更宽时在卡内自便。 */
 
 .dossierColumn {
 	display: grid;
 	gap: var(--space-4);
 	width: 100%;
-	max-width: calc(68ch + 320px + 144px);
 	align-content: start;
 }
 
-/* ---- 情境侧栏 ---- */
+/* ---- 情境侧栏（角色/地点 rail 共用类，组件内部经 ownStyles 引用） ---- */
 
 .aside {
 	display: grid;
@@ -406,18 +451,19 @@
 }
 
 .asideThumbs {
-	display: flex;
-	flex-wrap: wrap;
+	display: grid;
+	grid-template-columns: repeat(3, 88px);
 	gap: var(--space-2);
 }
 
 .asideThumb {
 	position: relative;
 	width: 88px;
-	overflow: hidden;
+	padding: 0;
 	border: 1px solid var(--hairline);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--surface-sunken);
+	font: inherit;
 	cursor: pointer;
 }
 
@@ -435,6 +481,7 @@
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
+	border-radius: var(--radius-inset) var(--radius-inset) 0 0;
 }
 
 .asideThumbName {
@@ -479,7 +526,7 @@
 	justify-content: center;
 	width: 24px;
 	height: 24px;
-	border-radius: var(--radius-full);
+	border-radius: var(--radius-tag);
 	background: var(--avatar-bg, var(--color-secondary-container));
 	color: var(--color-on-secondary-container);
 	font-size: var(--text-11);
@@ -495,7 +542,7 @@
 	padding: var(--space-4);
 	border: 1px solid
 		color-mix(in srgb, var(--color-on-error-container) 25%, transparent);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: color-mix(
 		in srgb,
 		var(--color-error-container) 30%,
@@ -514,7 +561,7 @@
 	gap: var(--space-2);
 	margin: 0;
 	padding: var(--space-3);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: var(--accent-wash);
 	font-size: var(--text-13);
 	line-height: 1.6;
@@ -565,7 +612,7 @@
 	gap: var(--space-1);
 	min-width: 0;
 	padding: var(--space-2) var(--space-3);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	font-size: var(--text-13);
 	line-height: 1.7;
 	white-space: pre-wrap;
@@ -597,12 +644,12 @@
 }
 
 .conflictDiffAdded {
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--color-success-container);
 }
 
 .conflictDiffRemoved {
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--color-error-container);
 	text-decoration: line-through;
 	text-decoration-thickness: 1px;
@@ -642,7 +689,7 @@
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid
 		color-mix(in srgb, var(--color-on-error-container) 25%, transparent);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: color-mix(
 		in srgb,
 		var(--color-error-container) 30%,
@@ -658,7 +705,7 @@
 .conflictJumpItem {
 	padding: var(--space-px-3) var(--space-2);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--surface-raised);
 	color: var(--color-on-surface);
 	font: inherit;
@@ -686,7 +733,7 @@
 	gap: 2px;
 	padding: 2px;
 	border: 1px solid var(--hairline);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-control);
 	background: var(--surface-sunken);
 }
 
@@ -703,7 +750,7 @@
 	gap: var(--space-1);
 	padding: var(--space-1) var(--space-px-10);
 	border: 0;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-tag);
 	background: transparent;
 	color: var(--color-on-surface-variant);
 	font: inherit;
@@ -747,7 +794,7 @@
 	padding: var(--space-px-8) var(--space-px-14);
 	border: 1px solid
 		color-mix(in srgb, var(--color-on-error-container) 30%, transparent);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--color-error-container);
 	color: var(--color-on-error-container);
 	font: inherit;
@@ -770,6 +817,43 @@
 	color: var(--color-outline);
 	font-size: var(--text-12);
 	white-space: nowrap;
+}
+
+/* 「N 条未核对」过滤芯片：默认安静轮廓，开启时用 accent-wash 表示在筛 */
+
+.filterChip {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: var(--space-px-4) var(--space-px-10);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	font: inherit;
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		background-color var(--dur-press) var(--ease-enter),
+		color var(--dur-press) var(--ease-enter);
+}
+
+.filterChip:hover {
+	background: var(--white-60);
+	color: var(--color-on-surface);
+}
+
+.filterChip[data-active="true"] {
+	border-color: var(--accent-border-30);
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.filterChip:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
 }
 
 /* ---- 骨架屏 ---- */
@@ -854,6 +938,7 @@
 }
 
 .prose {
+	max-width: 68ch;
 	font-size: var(--text-14);
 	line-height: 1.75;
 }
@@ -882,7 +967,7 @@
 	display: inline-flex;
 	align-items: center;
 	padding: var(--space-px-3) var(--space-2);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--color-tertiary-fixed);
 	color: var(--color-on-secondary-container);
 	font-size: var(--text-11);
@@ -950,7 +1035,7 @@
 	justify-self: start;
 	padding: var(--space-1) 0;
 	border: 0;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: transparent;
 	color: var(--color-outline);
 	font: inherit;
@@ -973,7 +1058,7 @@
 	gap: var(--space-1);
 	padding: var(--space-3);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--panel-75);
 	font-size: var(--text-13);
 }
@@ -1018,7 +1103,7 @@
 .exprCard {
 	width: 66px;
 	height: 80px;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	cursor: pointer;
 }
 
@@ -1073,7 +1158,7 @@
 
 .exprCardDrawn .exprLabel {
 	padding: 1px var(--space-1);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--veil-80);
 }
 
@@ -1186,7 +1271,7 @@
 	height: 86px;
 	padding: var(--space-px-10) var(--space-px-14);
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: linear-gradient(
 		135deg,
 		var(--color-surface-container-high),
@@ -1389,7 +1474,7 @@
 .styleRefCard {
 	padding: 0;
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: var(--panel-75);
 	font: inherit;
 	text-align: start;
@@ -1400,7 +1485,7 @@
 	position: relative;
 	height: 92px;
 	overflow: hidden;
-	border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+	border-radius: var(--radius-card) var(--radius-card) 0 0;
 	background: var(--styleref-bg, var(--panel-75));
 }
 
@@ -1437,7 +1522,7 @@
 	padding: var(--space-5);
 	overflow: hidden;
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: linear-gradient(
 		160deg,
 		var(--color-surface-container-high),
@@ -1494,6 +1579,39 @@
 	font-size: var(--text-12);
 }
 
+/* 灯箱 ‹ › 翻页：媒体浮层上的圆形悬浮按钮（--radius-full 白名单场景） */
+
+.lightboxPrev,
+.lightboxNext {
+	position: absolute;
+	top: 50%;
+	z-index: 4;
+	border-radius: var(--radius-full);
+	background: var(--panel-75);
+	box-shadow: var(--shadow-glass);
+	transform: translateY(-50%);
+}
+
+.lightboxPrev {
+	left: var(--space-3);
+}
+
+.lightboxNext {
+	right: var(--space-3);
+}
+
+.lightboxCounter {
+	position: absolute;
+	right: var(--space-3);
+	bottom: var(--space-2);
+	z-index: 4;
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-tag);
+	background: var(--panel-75);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-10);
+}
+
 /* ---- 通用卡片与字段 ---- */
 
 .card {
@@ -1501,7 +1619,7 @@
 	gap: var(--space-3);
 	padding: var(--space-5);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-xl);
+	border-radius: var(--radius-card);
 	background: var(--panel-70);
 	box-shadow: var(--shadow-glass);
 	overflow-wrap: anywhere;
@@ -1543,11 +1661,11 @@
 	margin-inline-start: auto;
 }
 
-/* 定义列表字段：88px 标签列 + 68ch 内容列，行距 20px（D4 单栏阅读档案） */
+/* 定义列表字段：72px 标签列 + 68ch 内容列，行距 20px（单栏阅读档案） */
 
 .fields {
 	display: grid;
-	grid-template-columns: 88px minmax(0, 68ch);
+	grid-template-columns: 72px minmax(0, 1fr);
 	margin: 0;
 	column-gap: 24px;
 	row-gap: 20px;
@@ -1596,7 +1714,7 @@
 .disclosure {
 	padding: var(--space-1) 0;
 	border: 0;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: transparent;
 	color: var(--color-primary);
 	font: inherit;
@@ -1643,7 +1761,7 @@
 	justify-self: start;
 	padding: var(--space-1) 0;
 	border: 0;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: transparent;
 	color: var(--color-outline);
 	font: inherit;
@@ -1679,7 +1797,7 @@
 .clampToggle {
 	padding: 0;
 	border: 0;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: transparent;
 	color: var(--color-primary);
 	font: inherit;
@@ -1699,37 +1817,23 @@
 
 /* ---- 容器查询：窄宽度收放 ---- */
 
-/* 侧栏在主内容下方堆叠时（CharacterDetail 内部网格降为单列）铺开；
-   Agent 面板打开时面板覆盖 420px，堆叠断点相应提高（与 detailGrid 同步） */
+/* 窄布局 railStrip 横排铺开（角色/地点共用：rail 根元素是直接子节点） */
 
-@container (max-width: 1360px) {
-	.aside {
+@container (max-width: 1040px) {
+	.railStrip [data-variant="strip"] {
 		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 	}
 }
 
-[data-agent-open="true"] .aside {
-	grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-}
-
-@container (min-width: 1780px) {
-	[data-agent-open="true"] .aside {
-		grid-template-columns: none;
-	}
-}
-
 @container (max-width: 960px) {
-	.workbench {
-		grid-template-columns: 232px minmax(0, 1fr);
-	}
-
 	.dossierBody {
 		padding: var(--space-4) var(--space-4) var(--space-6);
 	}
 }
 
 @container (max-width: 720px) {
-	.workbench {
+	.workbench[data-layout="two"],
+	.workbench[data-layout="three"] {
 		grid-template-columns: minmax(0, 1fr);
 	}
 

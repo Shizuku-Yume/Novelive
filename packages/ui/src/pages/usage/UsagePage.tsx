@@ -19,7 +19,7 @@ import {
 import { formatPath, useHomeDir } from '../../format/path'
 import { formatWorkTitle, workTitlesFromList } from '../../format/work'
 import { i18n, scoped } from '../../i18n'
-import type { LibraryStore } from '../../shell/library-store'
+import type { ShellOutletContext } from '../../shell/AppShell'
 import { AggregateTable, Stat } from './Aggregates'
 import { formatPeriodDisplay } from './date-format'
 import { RangeInput } from './RangeInput'
@@ -30,6 +30,7 @@ import {
 	connectionKey,
 	dayOf,
 	type Granularity,
+	modelLabel,
 	phaseLabel,
 	phaseName,
 	totals,
@@ -52,8 +53,10 @@ export function UsagePage() {
 	const [tip, setTip] = useState<BarTip | null>(null)
 	const tooltipId = useId()
 	const home = useHomeDir()
-	const outlet = useOutletContext<{ library?: LibraryStore } | undefined>()
+	const outlet = useOutletContext<ShellOutletContext | undefined>()
 	const library = outlet?.library
+	const config = outlet?.config
+	const cfg = config && !('configError' in config) ? config : undefined
 	useEffect(() => {
 		let active = true
 		let cancelCurrent: (() => void) | undefined
@@ -117,16 +120,28 @@ export function UsagePage() {
 	const periods = records.map((r) => periodOf(r.at)).sort()
 	const first = periods[0] ?? ''
 	const last = periods.at(-1) ?? ''
+	// 「按天」缺省看最近 14 天（含今天）：from/to 留空即默认区间，
+	// 输入框显示的也是生效边界；「按月」仍由数据首末月决定。
+	const today = dayOf(Date.now())
+	const defaultFrom = dayOf(Date.now() - 13 * 86400000)
+	const effFrom = granularity === 'day' ? from || defaultFrom : from || first
+	const effTo = granularity === 'day' ? to || today : to || last
 	const shown = records.filter((record) => {
 		const period = periodOf(record.at)
 		return (
 			(!workId || record.link.workId === workId) &&
 			(!phase || record.phase === phase) &&
 			(!model || connectionKey(record) === model) &&
-			(!from || period >= from) &&
-			(!to || period <= to)
+			(!effFrom || period >= effFrom) &&
+			(!effTo || period <= effTo)
 		)
 	})
+	// 连接 key → 人读模型名：selectOptions 只拿得到 key，先按 key 记一份。
+	const modelLabels = new Map<string, string>()
+	for (const record of records) {
+		const key = connectionKey(record)
+		if (!modelLabels.has(key)) modelLabels.set(key, modelLabel(record, cfg))
+	}
 	const sum = totals(shown)
 	const byPeriod = new Map<string, UsageRecord[]>()
 	const byModel = new Map<string, UsageRecord[]>()
@@ -153,11 +168,32 @@ export function UsagePage() {
 		if (phaseRows) phaseRows.push(record)
 		else work.phases.set(record.phase, [record])
 	}
+	// 「按天」把默认/所选区间里没记录的日期补零，
+	// 免得唯一活跃日画成一根顶天立地的孤柱。
 	const perPeriod = [...byPeriod]
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([period, rows]) => ({ period, ...totals(rows) }))
+	if (granularity === 'day' && effFrom && effTo) {
+		const filled = []
+		const rows = new Map(perPeriod.map((row) => [row.period, row]))
+		const end = new Date(`${effTo}T12:00:00`)
+		for (
+			const day = new Date(`${effFrom}T12:00:00`);
+			day <= end;
+			day.setDate(day.getDate() + 1)
+		) {
+			const period = dayOf(day.getTime())
+			filled.push(rows.get(period) ?? { period, ...totals([]) })
+		}
+		perPeriod.length = 0
+		perPeriod.push(...filled)
+	}
 	const perModel = [...byModel]
-		.map(([name, rows]) => ({ key: name, label: name, totals: totals(rows) }))
+		.map(([name, rows]) => ({
+			key: name,
+			label: modelLabel(rows[0], cfg),
+			totals: totals(rows),
+		}))
 		.sort((a, b) => b.totals.calls - a.totals.calls)
 	const works = [...byWork].sort(([a], [b]) => a.localeCompare(b))
 	const phaseOrder = Object.keys(phaseName)
@@ -330,7 +366,11 @@ export function UsagePage() {
 							/>
 							<CompactSelect
 								aria-label={t('模型')}
-								options={selectOptions(connectionKey, t('全部模型'))}
+								options={selectOptions(
+									connectionKey,
+									t('全部模型'),
+									(key) => modelLabels.get(key) ?? key,
+								)}
 								value={model}
 								onChange={setModel}
 							/>
@@ -338,16 +378,16 @@ export function UsagePage() {
 								<RangeInput
 									granularity={granularity}
 									ariaLabel={t('开始日期')}
-									value={from || first}
-									max={to || last || undefined}
+									value={from || effFrom}
+									max={to || effTo || undefined}
 									onChange={setFrom}
 								/>
 								<span>{t('到')}</span>
 								<RangeInput
 									granularity={granularity}
 									ariaLabel={t('结束日期')}
-									value={to || last}
-									min={from || first || undefined}
+									value={to || effTo}
+									min={from || effFrom || undefined}
 									onChange={setTo}
 								/>
 							</span>
@@ -424,12 +464,15 @@ export function UsagePage() {
 									</SectionLabel>
 									<AggregateTable
 										leadHeader={granularity === 'month' ? t('月份') : t('日期')}
-										rows={perPeriod.map((row) => ({
-											key: row.period,
-											label: formatPeriodDisplay(row.period, granularity),
-											dateTime: row.period,
-											totals: row,
-										}))}
+										rows={perPeriod
+											.filter((row) => row.calls > 0)
+											.reverse()
+											.map((row) => ({
+												key: row.period,
+												label: formatPeriodDisplay(row.period, granularity),
+												dateTime: row.period,
+												totals: row,
+											}))}
 									/>
 								</Card>
 								<Card

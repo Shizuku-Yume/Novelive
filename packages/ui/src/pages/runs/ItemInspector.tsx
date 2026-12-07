@@ -2,7 +2,6 @@ import { BookOpen, Copy, Ellipsis, RefreshCw, SquarePen } from 'lucide-react'
 import { type ReactNode, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-	Button,
 	Collapse,
 	Details,
 	Dropdown,
@@ -15,7 +14,11 @@ import { useRegenerate } from '../../components/regenerate/useRegenerate'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
-import { AuditView, OperationResult } from './InspectorResults'
+import {
+	AuditView,
+	OperationResult,
+	setInspectorWorkId,
+} from './InspectorResults'
 import styles from './Runs.module.css'
 import { FlowChip, StatusIcon } from './StatusMark'
 import {
@@ -32,9 +35,10 @@ import type { ItemDetail, RunDetail, TraceImage } from './useWorkflows'
 const t = scoped('runs')
 
 /**
- * 条目抽屉的内容：状态行 + 介入动作、当前结果（图 / 判定 / 最新文本）、
- * 尝试记录（每次尝试一条 Collapse 行，最新展开）。错误消息在尝试顶部
- * 以平实句子出现，不只一句「发生错误」。
+ * 条目详情（检查器）的内容：头部（标题 + 状态 Chip + 时间/耗时 +
+ * 一条上下文链接 + ⋯ 菜单）→ 当前结果卡 → 尝试记录（1 次尝试给
+ * 一行统计，多次给折叠列表）→ 技术详情（事件日志 + 原始 JSON，
+ * 默认折叠在页面最底部）。错误消息在尝试顶部以平实句子出现。
  */
 
 function resourceUrl(cachePath: string): string {
@@ -72,7 +76,7 @@ function RoundImages({
 	)
 }
 
-/** 一次尝试的聚合统计句：轮次 · 工具调用 · 校验退回 · tokens · 耗时（只写有值的）。 */
+/** 一轮的聚合统计句：轮次 · 工具调用 · 校验退回 · tokens · 耗时（只写有值的）。 */
 function attemptStatsText(run: RunDetail): string {
 	const parts: string[] = []
 	if (run.stats.turns > 0)
@@ -111,6 +115,8 @@ function failureText(run: RunDetail): string {
 		if (event.kind !== 'error') continue
 		const message = eventErrorMessage(event.payload)
 		if (!message) continue
+		// 机器分类串（[code] … 前缀的英文消息）走本地化改写，
+		// 其余原文原样上屏——但整条混入中文标点的英文错误不再透出。
 		if (/^\[[a-z_]+\] /i.test(message))
 			return formatErrorText(humanizeError(new Error(message)))
 		return message
@@ -120,14 +126,18 @@ function failureText(run: RunDetail): string {
 	if (reason === 'verify_rejected') return t('校验没有通过这次的提交。')
 	if (reason.startsWith('verify error: '))
 		return t('校验出错：{{message}}', { message: reason.slice(14) })
-	if (/[\u3000-\u30ff\u3400-\u9fff]/.test(reason)) return reason
+	// reason 里带 CJK 字符才是创作者可读的本地化文案；
+	// 纯 ASCII 的机器 reason（matching_result 等）不上屏。
+	if (/[　-鿿]/.test(reason)) return reason
 	return ''
 }
 
+/** 事件日志：技术详情折叠区内部的一段，单列事件种类与可读文案。 */
 function EventLog({ run }: { run: RunDetail }) {
 	if (run.events.length === 0) return null
 	return (
-		<Details summary={t('事件日志')}>
+		<div className={styles.eventLog}>
+			<span className={styles.eventLogLabel}>{t('事件日志')}</span>
 			<ol className={styles.eventList}>
 				{run.events.map((event) => (
 					<li className={styles.eventRow} key={event.seq}>
@@ -138,13 +148,14 @@ function EventLog({ run }: { run: RunDetail }) {
 					</li>
 				))}
 			</ol>
-		</Details>
+		</div>
 	)
 }
 
 /**
  * 一次尝试：Collapse 行（操作名 · 第 N 次 + 状态图标 + 时间 + 耗时）。
- * 展开后依次是错误句（失败时）/ 结果视图 / 一句统计 / 事件日志与原始数据。
+ * 展开后依次是错误句（失败时）/ 结果视图 / 一句统计 / 事件日志。
+ * 多次尝试才进折叠列表；单次尝试在 Inspector 顶部单行统计呈现。
  */
 function AttemptRow({
 	run,
@@ -153,6 +164,11 @@ function AttemptRow({
 	open,
 	onToggle,
 	extra,
+	item,
+	sourceImage,
+	workId,
+	images,
+	onPreviewImage,
 }: {
 	run: RunDetail
 	/** 同一提示词、同一轮之内的序号（画面提示词 · 第 1 次）。 */
@@ -162,6 +178,11 @@ function AttemptRow({
 	onToggle(): void
 	/** 绘制轮次：该次提示词产出的候选大图与逐张审核结论。 */
 	extra?: ReactNode
+	item: ItemDetail['item']
+	sourceImage: string | null
+	workId: string
+	images: readonly TraceImage[]
+	onPreviewImage(image: TraceImage): void
 }) {
 	const duration =
 		run.summary.endedAt !== null && run.summary.endedAt >= run.summary.startedAt
@@ -200,11 +221,15 @@ function AttemptRow({
 						<OperationResult
 							operation={run.summary.promptId}
 							result={run.result}
+							item={item}
+							sourceImage={sourceImage}
+							workId={workId}
+							images={images}
+							onPreviewImage={onPreviewImage}
 						/>
 					) : null}
 					{extra}
 					{stats ? <p className={styles.attemptStats}>{stats}</p> : null}
-					<EventLog run={run} />
 				</div>
 			</Collapse>
 		</li>
@@ -212,23 +237,39 @@ function AttemptRow({
 }
 
 /**
- * 尝试记录：每次尝试一条 Collapse 行，最新一次默认展开，其余收起。
+ * 尝试记录：1 次尝试给单行统计（不套折叠），多次给 Collapse 列表，
+ * 最新一次默认展开，其余收起。
  * 序号按（提示词 + 轮次）分组各自数：画面提示词 · 第 1 次 / 审核画面 · 第 2 次。
  */
 function AttemptHistory({
 	runs,
 	roundOf,
 	extra,
+	item,
+	sourceImage,
+	workId,
+	images,
+	onPreviewImage,
 }: {
 	runs: readonly RunDetail[]
 	roundOf?(run: RunDetail): number | undefined
 	extra?(run: RunDetail): ReactNode
+	item: ItemDetail['item']
+	sourceImage: string | null
+	workId: string
+	images: readonly TraceImage[]
+	onPreviewImage(image: TraceImage): void
 }) {
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
 	const [closed, setClosed] = useState<ReadonlySet<string>>(new Set())
-	const latest = runs[runs.length - 1]?.summary.runId
+	// 顶部已展示最新结果时，只有失败的最新尝试默认展开，避免在底部重复铺一张完全一样的结果卡。
+	const latestRun = runs[runs.length - 1]
+	const autoExpandId =
+		latestRun && latestRun.summary.status !== 'ok'
+			? latestRun.summary.runId
+			: undefined
 	const expandedFor = (runId: string): boolean =>
-		open.has(runId) || (runId === latest && !closed.has(runId))
+		open.has(runId) || (runId === autoExpandId && !closed.has(runId))
 	const toggle = (runId: string) => {
 		if (expandedFor(runId)) {
 			setOpen((current) => {
@@ -248,6 +289,7 @@ function AttemptHistory({
 			})
 		}
 	}
+
 	// 序号在（promptId + round）组内数：绘制条目里画家与审核各自的第 N 次。
 	const ordinals = new Map<string, number>()
 	const ordinalOf = (run: RunDetail): number => {
@@ -256,6 +298,22 @@ function AttemptHistory({
 		ordinals.set(key, next)
 		return next
 	}
+
+	// 单次尝试：一行统计，不再包一层手风琴。
+	if (runs.length === 1) {
+		const run = runs[0]
+		const stats = attemptStatsText(run)
+		return (
+			<section aria-label={t('尝试记录')} className={styles.singleAttempt}>
+				<span className={styles.singleAttemptLabel}>{t('尝试记录')}</span>
+				<span className={styles.singleAttemptStats}>
+					{t('{{count}} 次尝试', { count: 1 })}
+					{stats ? ` · ${stats}` : ''}
+				</span>
+			</section>
+		)
+	}
+
 	return (
 		<section aria-label={t('尝试记录')}>
 			<h3 className={`label-caps label-caps-zh ${styles.sectionLabel}`}>
@@ -271,6 +329,11 @@ function AttemptHistory({
 						open={expandedFor(run.summary.runId)}
 						onToggle={() => toggle(run.summary.runId)}
 						extra={extra?.(run)}
+						item={item}
+						sourceImage={sourceImage}
+						workId={workId}
+						images={images}
+						onPreviewImage={onPreviewImage}
 					/>
 				))}
 			</ol>
@@ -284,10 +347,18 @@ function AttemptHistory({
  */
 function DrawAttempts({
 	detail,
+	item,
+	sourceImage,
+	workId,
 	onPreview,
+	onPreviewImage,
 }: {
 	detail: ItemDetail
+	item: ItemDetail['item']
+	sourceImage: string | null
+	workId: string
 	onPreview(image: TraceImage): void
+	onPreviewImage(image: TraceImage): void
 }) {
 	const rounds = new Map<number, TraceImage[]>()
 	for (const image of detail.images) {
@@ -307,11 +378,26 @@ function DrawAttempts({
 		run.summary.promptId === 'art.painter'
 			? painterRounds.get(run.summary.runId)
 			: undefined
-	if (rounds.size === 0) return <AttemptHistory runs={detail.runs} />
+	if (rounds.size === 0)
+		return (
+			<AttemptHistory
+				runs={detail.runs}
+				item={item}
+				sourceImage={sourceImage}
+				workId={workId}
+				images={detail.images}
+				onPreviewImage={onPreviewImage}
+			/>
+		)
 	return (
 		<AttemptHistory
 			runs={detail.runs}
 			roundOf={roundOf}
+			item={item}
+			sourceImage={sourceImage}
+			workId={workId}
+			images={detail.images}
+			onPreviewImage={onPreviewImage}
 			extra={(run) => {
 				const round = roundOf(run)
 				const images = round !== undefined ? rounds.get(round) : undefined
@@ -329,6 +415,7 @@ export function ItemInspector({
 	missing,
 	failure,
 	loaded,
+	title,
 	onActionDone,
 	openAgent,
 }: {
@@ -337,6 +424,8 @@ export function ItemInspector({
 	missing: boolean
 	failure: { message: string; detail?: string } | undefined
 	loaded: boolean
+	/** 顶部标题（条目名 + 类型标签），缺省用 operation 标签。 */
+	title?: string
 	onActionDone(): void
 	openAgent?(sessionId: string): void
 }) {
@@ -414,6 +503,15 @@ export function ItemInspector({
 				})
 			},
 		},
+		...(sessionId && openAgent
+			? [
+					{
+						label: t('打开对话'),
+						icon: BookOpen,
+						onSelect: () => openAgent(sessionId),
+					},
+				]
+			: []),
 	]
 
 	if (!loaded && !detail) return <LoadingState text={t('正在读取详情…')} />
@@ -427,32 +525,82 @@ export function ItemInspector({
 	if (missing) return <ErrorNotice message={t('这一条目的详情已经不存在。')} />
 	if (!detail) return null
 
+	// 出处引用芯片的浮层需要 workId：在渲染结果视图前注入到 InspectorResults。
+	setInspectorWorkId(workId)
+
 	const itemDuration = formatDurationMs(detail.item.activeMs)
 	const latestRun = detail.runs[detail.runs.length - 1]
+	const heading = title || operationLabel(detail.item.operation)
+
+	/** 上下文链接：按条目类型给一条最相关的深链。 */
+	const contextLink = (() => {
+		if (isWorkbenchCandidate)
+			return {
+				to: workRoute('visual', workId),
+				label: t('去视觉设定'),
+				icon: BookOpen,
+			}
+		if (sceneId && chapterId)
+			return {
+				to: `${workRoute('editor', workId)}?chapterId=${encodeURIComponent(chapterId)}&sceneId=${encodeURIComponent(sceneId)}`,
+				label: t('在编辑器中打开'),
+				icon: SquarePen,
+			}
+		if (!sceneId && names.length > 0 && !isDrawItem)
+			return {
+				to: workRoute('bible', workId),
+				label: t('在设定集中查看'),
+				icon: BookOpen,
+			}
+		return null
+	})()
 
 	return (
-		<div className={styles.drawerBody}>
-			<div className={styles.drawerMeta}>
-				<FlowChip status={detail.item.status} />
-				<time dateTime={new Date(detail.item.startedAt).toISOString()}>
-					{formatTime(detail.item.startedAt)}
-				</time>
-				{itemDuration ? <span>{itemDuration}</span> : null}
-				{detail.item.reused ? (
-					<span className={styles.reusedTag}>{t('复用结果')}</span>
+		<div className={styles.inspectorBody}>
+			{/* 头部：标题 + 状态 Chip + 时间/耗时 + 上下文链接 + ⋯ 菜单 */}
+			<header className={styles.inspectorHead}>
+				<div className={styles.inspectorTitle}>
+					<h2 className={styles.inspectorName}>{heading}</h2>
+					<div className={styles.inspectorMeta}>
+						<FlowChip status={detail.item.status} />
+						<time dateTime={new Date(detail.item.startedAt).toISOString()}>
+							{formatTime(detail.item.startedAt)}
+						</time>
+						{itemDuration ? <span>{itemDuration}</span> : null}
+						{detail.item.reused ? (
+							<span className={styles.reusedTag}>{t('复用结果')}</span>
+						) : null}
+					</div>
+				</div>
+				{contextLink ? (
+					<Link className={styles.contextLink} to={contextLink.to}>
+						{contextLink.icon ? (
+							<contextLink.icon
+								aria-hidden="true"
+								size={13}
+								strokeWidth={1.8}
+							/>
+						) : null}
+						{contextLink.label}
+					</Link>
 				) : null}
-			</div>
+				<Dropdown
+					label={t('更多')}
+					className={`nl-icon-btn ${styles.dropdownIcon}`}
+					trigger={<Ellipsis aria-hidden="true" size={16} strokeWidth={1.8} />}
+					items={menuItems}
+				/>
+			</header>
+
+			{actionError ? (
+				<ErrorNotice
+					message={actionError}
+					onDismiss={() => setActionError(undefined)}
+				/>
+			) : null}
 
 			{/* 条目级介入动作：按类型各归其位，主行动作 + ⋯ 菜单 */}
 			<div className={styles.drawerActions}>
-				{isWorkbenchCandidate ? (
-					<Link
-						className="nl-btn nl-btn-ghost"
-						to={workRoute('visual', workId)}
-					>
-						{t('去视觉设定')}
-					</Link>
-				) : null}
 				{isDrawItem && assetId && !isCandidate ? (
 					<Dropdown
 						label={t('重绘')}
@@ -469,43 +617,7 @@ export function ItemInspector({
 						})}
 					/>
 				) : null}
-				{sceneId && chapterId ? (
-					<Link
-						className="nl-btn nl-btn-ghost"
-						to={`${workRoute('editor', workId)}?chapterId=${encodeURIComponent(chapterId)}&sceneId=${encodeURIComponent(sceneId)}`}
-					>
-						<SquarePen aria-hidden="true" size={13} strokeWidth={1.8} />
-						{t('在编辑器中打开这一场景')}
-					</Link>
-				) : null}
-				{!sceneId && names.length > 0 && !isDrawItem ? (
-					<Link className="nl-btn nl-btn-ghost" to={workRoute('bible', workId)}>
-						<BookOpen aria-hidden="true" size={13} strokeWidth={1.8} />
-						{t('在设定集中查看')}
-					</Link>
-				) : null}
-				{sessionId && openAgent ? (
-					<Button
-						variant="ghost"
-						size="sm"
-						onClick={() => openAgent(sessionId)}
-					>
-						{t('打开对话')}
-					</Button>
-				) : null}
-				<Dropdown
-					label={t('更多')}
-					className={`nl-icon-btn ${styles.dropdownIcon}`}
-					trigger={<Ellipsis aria-hidden="true" size={16} strokeWidth={1.8} />}
-					items={menuItems}
-				/>
 			</div>
-			{actionError ? (
-				<ErrorNotice
-					message={actionError}
-					onDismiss={() => setActionError(undefined)}
-				/>
-			) : null}
 
 			{/* 当前结果先行：筛选 → 源图 + 判定；绘制 → 当前图；文本 → 最新一次的结果视图 */}
 			{detail.sourceImage ? (
@@ -544,19 +656,41 @@ export function ItemInspector({
 				<OperationResult
 					operation={latestRun.summary.promptId}
 					result={latestRun.result}
+					item={detail.item}
+					sourceImage={detail.sourceImage}
+					workId={workId}
+					images={detail.images}
+					onPreviewImage={setPreview}
 				/>
 			) : null}
 
 			{isDrawItem ? (
-				<DrawAttempts detail={detail} onPreview={setPreview} />
+				<DrawAttempts
+					detail={detail}
+					item={detail.item}
+					sourceImage={detail.sourceImage}
+					workId={workId}
+					onPreview={setPreview}
+					onPreviewImage={setPreview}
+				/>
 			) : (
-				<AttemptHistory runs={detail.runs} />
+				<AttemptHistory
+					runs={detail.runs}
+					item={detail.item}
+					sourceImage={detail.sourceImage}
+					workId={workId}
+					images={detail.images}
+					onPreviewImage={setPreview}
+				/>
 			)}
-			{detailJson ? (
-				<Details summary={t('原始数据')}>
-					<pre className={styles.mono}>{detailJson}</pre>
-				</Details>
-			) : null}
+
+			{/* 技术详情：单份事件日志 + 原始 JSON，默认折叠在页面最底部 */}
+			<Details summary={t('技术详情')} className={styles.technicalDetails}>
+				{detail.runs.map((run) => (
+					<EventLog key={run.summary.runId} run={run} />
+				))}
+				{detailJson ? <pre className={styles.mono}>{detailJson}</pre> : null}
+			</Details>
 
 			{/* 图片预览：复用控件库 Modal 的灯箱形态 */}
 			<Modal
@@ -579,7 +713,7 @@ export function ItemInspector({
 						<img
 							src={resourceUrl(preview.cachePath)}
 							alt=""
-							style={{ width: '100%', borderRadius: 'var(--radius-lg)' }}
+							style={{ width: '100%', borderRadius: 'var(--radius-card)' }}
 						/>
 						{preview.audit ? <AuditView audit={preview.audit} /> : null}
 					</div>

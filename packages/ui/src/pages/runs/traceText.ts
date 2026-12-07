@@ -23,6 +23,9 @@ export const stageName: Record<string, string> = {
 	pick: msg('候选挑选'),
 	'style-library-classify': msg('画风分类'),
 	'style-library-describe': msg('画风描述'),
+	'style-library-compose-trial': msg('试画'),
+	'style-library-fill-design': msg('生成画风样本'),
+	'style-library-sample-review': msg('画风样本审核'),
 }
 
 export const stageLabel = (stage: string): string =>
@@ -84,6 +87,10 @@ export const operationName: Record<string, string> = {
 	'style.describe': msg('写画风描述'),
 	'style.sample': msg('生成画风样本'),
 	'style.trial': msg('试画'),
+	'style.compose-trial': msg('试画'),
+	'style.fill-design': msg('生成画风样本'),
+	'style.review-convert': msg('画风样本审核'),
+	'style.review-scene': msg('画风样本审核'),
 }
 
 export const operationLabel = (operation: string): string =>
@@ -138,7 +145,21 @@ function asObject(value: unknown): Record<string, unknown> | undefined {
 		: undefined
 }
 
+/**
+ * Token 计数的紧凑中文记数：一万以上用「万」作单位（保留一位小数，
+ * 去掉 .0 尾巴），以内退回本地化分组数字。表格与进度条统一走这里，
+ * 配合 font-variant-numeric: tabular-nums 对齐。
+ */
 export function formatTokens(value: number): string {
+	if (!Number.isFinite(value)) return '0'
+	if (value >= 10000) {
+		const wan = value / 10000
+		const text =
+			wan >= 100
+				? Math.round(wan).toString()
+				: wan.toFixed(1).replace(/\.0$/, '')
+		return t('{{count}} 万', { count: text })
+	}
 	return new Intl.NumberFormat(i18n.language).format(value)
 }
 

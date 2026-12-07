@@ -575,14 +575,13 @@ export function Review({
 						<Button
 							variant="ghost"
 							icon={ArrowLeft}
+							className={styles.footerBack}
 							disabled={busy}
 							onClick={() => setStep(1)}
 						>
 							{t('上一步')}
 						</Button>
-					) : (
-						<span />
-					)}
+					) : null}
 					<span className={styles.footerActions}>
 						{step === 1 ? (
 							<>

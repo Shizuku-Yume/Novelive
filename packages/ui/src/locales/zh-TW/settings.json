@@ -10,7 +10,7 @@
 	"{{ctx}} 上下文 · 默认输出": "{{ctx}} 上下文 · 預設輸出",
 	"{{name}} 副本": "{{name}} 副本",
 	"{{name}}模型": "{{name}}模型",
-	"{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个角色": "{{providers}} 個供應商 · 已分配 {{assigned}} / 5 個角色",
+	"{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个模型角色": "{{providers}} 個供應商 · 已分配 {{assigned}} / 5 個模型角色",
 	"{{provider}} · {{model}}": "{{provider}} · {{model}}",
 	"{{role}}（{{detail}}）": "{{role}}（{{detail}}）",
 	"{{source}} 补全失败：{{message}}": "{{source}} 補全失敗：{{message}}",

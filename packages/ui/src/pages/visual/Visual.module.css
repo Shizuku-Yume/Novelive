@@ -230,6 +230,9 @@
 }
 
 .railFooterLabel {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
 	overflow: hidden;
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-12);

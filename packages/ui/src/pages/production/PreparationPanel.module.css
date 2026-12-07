@@ -2,10 +2,9 @@
 	min-width: 0;
 	padding: var(--space-5);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-xl);
+	border-radius: var(--radius-card);
 	background: var(--panel-70);
 	box-shadow: var(--shadow-glass);
-	backdrop-filter: blur(16px);
 }
 
 .head {

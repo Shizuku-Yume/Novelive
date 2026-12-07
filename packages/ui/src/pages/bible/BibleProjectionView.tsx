@@ -1,4 +1,11 @@
-import { FolderOpen, Hammer, Image as ImageIcon, RefreshCw } from 'lucide-react'
+import {
+	ChevronLeft,
+	ChevronRight,
+	FolderOpen,
+	Hammer,
+	Image as ImageIcon,
+	RefreshCw,
+} from 'lucide-react'
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	useCallback,
@@ -14,6 +21,7 @@ import {
 	CompactSelect,
 	EmptyState,
 	ErrorNotice,
+	IconButton,
 	Modal,
 	ScrollArea,
 	Skeleton,
@@ -22,19 +30,21 @@ import {
 import { Dropdown } from '../../components/Dropdown'
 import { SlidingIndicator } from '../../components/SlidingIndicator'
 import { scoped } from '../../i18n'
+import { workRoute } from '../../routes/production'
 import styles from './BiblePage.module.css'
 import {
 	assetResourceUrl,
 	type Bible,
 	type BibleEntry,
+	type BibleLocation,
 	nameOrSlug,
 } from './bibleHelpers'
-import { CharacterDetail } from './CharacterDetail'
+import { CharacterDetail, CharacterRail } from './CharacterDetail'
 import { type CategoryKey, categories, icons } from './categories'
 import { ForeshadowingView } from './ForeshadowingView'
 import { GlossaryTable } from './GlossaryTable'
 import { IndexPane } from './IndexPane'
-import { LocationCard } from './LocationCard'
+import { LocationCard, LocationRail } from './LocationCard'
 import { OverflowMenu } from './OverflowMenu'
 import { Occurrences } from './occurrences'
 import { RelationList } from './RelationCard'
@@ -56,6 +66,17 @@ export interface ConflictRenderProps {
 	conflictFocusKey: string | undefined
 	onAdopt: (item: ConflictItem) => void
 	onKeepOriginal: (item: ConflictItem) => void
+}
+
+/** 三种工作台布局：三栏（角色/地点）、两栏（关系/风格）、满幅（时间线/伏笔/术语） */
+const layoutOf: Record<CategoryKey, 'three' | 'two' | 'full'> = {
+	characters: 'three',
+	locations: 'three',
+	relations: 'two',
+	styles: 'two',
+	timeline: 'full',
+	foreshadowing: 'full',
+	glossary: 'full',
 }
 
 /** 冷载骨架：索引列 + 档案列的结构占位（Skeleton 自带 150ms 延迟，快 IPC 不闪） */
@@ -219,6 +240,8 @@ export function BibleProjectionView({
 		addReason,
 		confirmBatch,
 		confirmBatchPending,
+		unreviewedOnly,
+		setUnreviewedOnly,
 		reload,
 	} = projection
 
@@ -232,7 +255,7 @@ export function BibleProjectionView({
 		setPreviewLoadFailed(false)
 	}
 
-	// 索引行选中：切分类 + 聚焦条目
+	// 索引行选中：切分类 + 聚焦条目（关系索引行是 `char:<id>` 角色组约定）
 	const onSelectRow = useCallback(
 		(row: IndexRow) => {
 			if (row.category !== category) setCategory(row.category)
@@ -241,14 +264,31 @@ export function BibleProjectionView({
 		[category, setCategory, setFocused],
 	)
 
-	// 索引行头像：只有角色条目有基准肖像；其余分类退回字母徽标
+	// 索引行头像：角色与关系索引行（avatarEntryId 指向角色）有基准肖像；
+	// 其余分类退回字母徽标
 	const portraitUrlOf = useCallback(
 		(row: IndexRow): string | undefined => {
-			if (row.category !== 'characters') return undefined
-			const assetId = `${row.id}/base/base`
-			return assetResourceUrl(resolvedAssets[assetId], assetVersions[assetId])
+			const avatarId = row.avatarEntryId
+			if (row.category === 'characters') {
+				const assetId = `${row.id}/base/base`
+				return assetResourceUrl(resolvedAssets[assetId], assetVersions[assetId])
+			}
+			if (row.category === 'relations' && avatarId) {
+				const assetId = `${avatarId}/base/base`
+				return assetResourceUrl(resolvedAssets[assetId], assetVersions[assetId])
+			}
+			return undefined
 		},
 		[resolvedAssets, assetVersions],
+	)
+
+	// 相关角色跳转：切到关系页并聚焦该角色的关系分组
+	const focusRelationCharacter = useCallback(
+		(characterId: string) => {
+			setCategory('relations')
+			setFocused(`char:${characterId}`)
+		},
+		[setCategory, setFocused],
 	)
 
 	// J/K/A/R 键盘复核：输入态（含 textarea/contenteditable）内全部忽略
@@ -303,8 +343,28 @@ export function BibleProjectionView({
 		return () => window.cancelAnimationFrame(frame)
 	}, [conflictFocusKey])
 
-	const occurrencesOf = (entry: BibleEntry) => (
-		<Occurrences entry={entry} chapterOrder={chapterOrder} />
+	// 深链/聚焦条目滚动进视野（角色档案、关系分组、卡片共用 bible-entry-* 锚）
+	useEffect(() => {
+		if (!focused) return
+		const frame = window.requestAnimationFrame(() => {
+			const anchor = focused.startsWith('char:')
+				? `bible-entry-char-${focused.slice(5)}`
+				: `bible-entry-${focused}`
+			document.getElementById(anchor)?.scrollIntoView({ block: 'nearest' })
+		})
+		return () => window.cancelAnimationFrame(frame)
+	}, [focused])
+
+	const occurrencesOf = useCallback(
+		(entry: BibleEntry, highlightTerms?: readonly string[]) => (
+			<Occurrences
+				entry={entry}
+				chapterOrder={chapterOrder}
+				workId={projection.workId}
+				highlightTerms={highlightTerms}
+			/>
+		),
+		[chapterOrder, projection.workId],
 	)
 
 	// 其他分类的冲突跳转条：本类之外还存在冲突时给出 1 击可达入口
@@ -353,6 +413,20 @@ export function BibleProjectionView({
 		},
 	]
 
+	const layout = layoutOf[category]
+	const selectedLocation =
+		category === 'locations' && selected
+			? (selected as BibleLocation)
+			: undefined
+
+	// 灯箱主图：styleRef/reference 走文件路径直读，其余走已解引素材缓存
+	const previewIsFileRef =
+		preview?.kind === 'styleRef' || preview?.kind === 'reference'
+	const previewStep =
+		preview?.kind === 'reference' && preview.onStep && (preview.count ?? 0) > 1
+			? preview
+			: undefined
+
 	return (
 		<div
 			className={styles.page}
@@ -382,7 +456,19 @@ export function BibleProjectionView({
 						onChange={changeVolume}
 						options={volumeOptions}
 					/>
-					{conflictCount > 0 ? (
+					{unreviewedCount > 0 && (
+						<button
+							type="button"
+							className={styles.filterChip}
+							data-active={unreviewedOnly ? 'true' : undefined}
+							data-testid="bible-unreviewed-filter"
+							aria-pressed={unreviewedOnly}
+							onClick={() => setUnreviewedOnly((value) => !value)}
+						>
+							{t('{{count}} 条未核对', { count: unreviewedCount })}
+						</button>
+					)}
+					{conflictCount > 0 && (
 						<button
 							type="button"
 							className={styles.conflictCta}
@@ -391,14 +477,9 @@ export function BibleProjectionView({
 						>
 							{t('{{count}} 处冲突待处理', { count: conflictCount })}
 						</button>
-					) : (
-						<span className={styles.quietStatus}>
-							{revalidating
-								? t('正在刷新…')
-								: unreviewedCount > 0
-									? t('{{count}} 条未核对', { count: unreviewedCount })
-									: t('全部已核对')}
-						</span>
+					)}
+					{revalidating && (
+						<span className={styles.quietStatus}>{t('正在刷新…')}</span>
 					)}
 					<OverflowMenu items={overflowItems} testId="bible-overflow-menu" />
 				</div>
@@ -432,63 +513,64 @@ export function BibleProjectionView({
 					)}
 				{loading && !bible && <CodexSkeleton />}
 				{bible && (
-					<div className={styles.workbench}>
-						<IndexPane
-							groups={indexGroups}
-							activeId={selected?.id ?? focused}
-							searchQuery={searchQuery}
-							onSearchChange={setSearchQuery}
-							chapterCutoff={chapterCutoff}
-							totalChapters={totalChapters}
-							manualCutoff={manualCutoff.current}
-							onCutoffChange={(value) => {
-								manualCutoff.current = true
-								setChapterCutoff(value)
-							}}
-							onResetCutoff={resetCutoff}
-							portraitUrlOf={portraitUrlOf}
-							onSelect={onSelectRow}
-						/>
+					<div className={styles.workbench} data-layout={layout}>
+						{layout !== 'full' && (
+							<IndexPane
+								groups={indexGroups}
+								activeId={selected?.id ?? focused}
+								searchQuery={searchQuery}
+								onSearchChange={setSearchQuery}
+								chapterCutoff={chapterCutoff}
+								totalChapters={totalChapters}
+								manualCutoff={manualCutoff.current}
+								onCutoffChange={(value) => {
+									manualCutoff.current = true
+									setChapterCutoff(value)
+								}}
+								onResetCutoff={resetCutoff}
+								portraitUrlOf={portraitUrlOf}
+								onSelect={onSelectRow}
+							/>
+						)}
 						<div className={styles.dossierPane} data-testid="bible-dossier">
 							<ScrollArea className={styles.dossierScroll}>
 								<div className={styles.dossierBody}>
-									<div className={styles.dossierColumn}>
-										{otherConflicts.length > 0 && (
-											<div className={styles.conflictJumpBar}>
-												<span className={styles.conflictJumpLabel}>
-													{t('全部冲突')}
-												</span>
-												{otherConflicts.map((item) => (
-													<button
-														key={item.key}
-														type="button"
-														className={styles.conflictJumpItem}
-														onClick={() => focusConflict(item.key)}
-													>
-														{item.entryTitle}
-													</button>
-												))}
-											</div>
-										)}
-										<section aria-label={t('已登记内容')}>
-											{entries.length === 0 &&
-												category !== 'timeline' &&
-												category !== 'foreshadowing' &&
-												category !== 'styles' &&
-												category !== 'glossary' && (
-													<EmptyState
-														card
-														icon={icons[category]}
-														text={t('暂无条目')}
-													/>
-												)}
-											{category === 'characters' && selectedCharacter ? (
+									{otherConflicts.length > 0 && (
+										<div className={styles.conflictJumpBar}>
+											<span className={styles.conflictJumpLabel}>
+												{t('全部冲突')}
+											</span>
+											{otherConflicts.map((item) => (
+												<button
+													key={item.key}
+													type="button"
+													className={styles.conflictJumpItem}
+													onClick={() => focusConflict(item.key)}
+												>
+													{item.entryTitle}
+												</button>
+											))}
+										</div>
+									)}
+									<section aria-label={t('已登记内容')}>
+										{entries.length === 0 &&
+											category !== 'timeline' &&
+											category !== 'foreshadowing' &&
+											category !== 'styles' &&
+											category !== 'glossary' && (
+												<EmptyState
+													card
+													icon={icons[category]}
+													text={t('暂无条目')}
+												/>
+											)}
+										{category === 'characters' && selectedCharacter ? (
+											<>
 												<CharacterDetail
 													key={selectedCharacter.id}
 													character={selectedCharacter}
 													characters={bible.characters}
 													focused={focused === selectedCharacter.id}
-													occurrences={occurrencesOf(selectedCharacter)}
 													chapterCutoff={chapterCutoff}
 													chapterOrder={chapterOrder}
 													resolvedAssets={resolvedAssets}
@@ -499,100 +581,173 @@ export function BibleProjectionView({
 													onReload={reload}
 													onOpenFolder={openInFolder}
 													conflict={conflictFor(selectedCharacter.id)}
+													workId={projection.workId}
 												/>
-											) : null}
-											{category === 'relations' && (
-												<RelationList
-													relations={entries as Bible['relations']}
-													characters={bible.characters}
-													focused={focused}
-													chapterCutoff={chapterCutoff}
-													chapterOrder={chapterOrder}
-													renderOccurrences={occurrencesOf}
-													onAskAgent={handleAskAgent}
-													onPatch={patchEntry}
-													onReload={reload}
-													conflictFor={conflictFor}
-												/>
-											)}
-											{category === 'locations' && (
-												<div className={styles.locationGrid}>
-													{entries.map((entry) => (
-														<LocationCard
-															key={entry.id}
-															location={entry as Bible['locations'][number]}
-															focused={focused === entry.id}
-															chapterCutoff={chapterCutoff}
-															chapterOrder={chapterOrder}
-															resolvedAssets={resolvedAssets}
-															assetVersions={assetVersions}
-															regenKeys={regenKeys}
-															occurrences={occurrencesOf(entry)}
-															onPreview={setPreview}
-															regenMenuItems={regenMenuItems}
-															onAskAgent={handleAskAgent}
-															onPatch={patchEntry}
-															onReload={reload}
-															conflict={conflictFor(entry.id)}
-														/>
-													))}
+												<div className={styles.railStrip}>
+													<CharacterRail
+														character={selectedCharacter}
+														characters={bible.characters}
+														occurrences={occurrencesOf(selectedCharacter, [
+															selectedCharacter.name,
+															...selectedCharacter.aliases,
+														])}
+														resolvedAssets={resolvedAssets}
+														assetVersions={assetVersions}
+														onPreview={setPreview}
+														onFocusCharacter={focusRelationCharacter}
+														workId={projection.workId}
+														chapterOrder={chapterOrder}
+														variant="strip"
+													/>
 												</div>
-											)}
-											{category === 'timeline' && (
-												<TimelineView
-													entries={bible.timeline}
-													focused={focused}
+											</>
+										) : null}
+										{category === 'relations' && (
+											<RelationList
+												relations={entries as Bible['relations']}
+												characters={bible.characters}
+												focused={focused}
+												chapterCutoff={chapterCutoff}
+												chapterOrder={chapterOrder}
+												renderOccurrences={occurrencesOf}
+												workId={projection.workId}
+												onAskAgent={handleAskAgent}
+												onPatch={patchEntry}
+												onReload={reload}
+												conflictFor={conflictFor}
+											/>
+										)}
+										{category === 'locations' && selectedLocation && (
+											<>
+												<LocationCard
+													key={selectedLocation.id}
+													location={selectedLocation}
+													focused={focused === selectedLocation.id}
 													chapterCutoff={chapterCutoff}
 													chapterOrder={chapterOrder}
-													renderOccurrences={occurrencesOf}
-													onAskAgent={handleAskAgent}
-													onPatch={patchEntry}
-													onReload={reload}
-													conflictFor={conflictFor}
-												/>
-											)}
-											{category === 'foreshadowing' && (
-												<ForeshadowingView
-													entries={bible.foreshadowing}
-													focused={focused}
-													chapterCutoff={chapterCutoff}
-													chapterOrder={chapterOrder}
-													renderOccurrences={occurrencesOf}
-													onAskAgent={handleAskAgent}
-													onPatch={patchEntry}
-													onReload={reload}
-													conflictFor={conflictFor}
-												/>
-											)}
-											{category === 'styles' && (
-												<StylesView
-													entries={bible.styles}
-													focused={focused}
-													chapterOrder={chapterOrder}
-													renderOccurrences={occurrencesOf}
+													resolvedAssets={resolvedAssets}
+													assetVersions={assetVersions}
+													regenKeys={regenKeys}
 													onPreview={setPreview}
+													regenMenuItems={regenMenuItems}
 													onAskAgent={handleAskAgent}
 													onPatch={patchEntry}
 													onReload={reload}
-													conflictFor={conflictFor}
+													conflict={conflictFor(selectedLocation.id)}
+													workId={projection.workId}
 												/>
-											)}
-											{category === 'glossary' && (
-												<GlossaryTable
-													entries={bible.glossary}
-													focused={focused}
-													chapterOrder={chapterOrder}
-													onAskAgent={handleAskAgent}
-													onPatch={patchEntry}
-													onReload={reload}
-													conflictFor={conflictFor}
-												/>
-											)}
-										</section>
-									</div>
+												<div className={styles.railStrip}>
+													<LocationRail
+														location={selectedLocation}
+														occurrences={occurrencesOf(selectedLocation, [
+															selectedLocation.name,
+														])}
+														resolvedAssets={resolvedAssets}
+														assetVersions={assetVersions}
+														onPreview={setPreview}
+														chapterOrder={chapterOrder}
+														workId={projection.workId}
+														variant="strip"
+													/>
+												</div>
+											</>
+										)}
+										{category === 'timeline' && (
+											<TimelineView
+												entries={bible.timeline}
+												focused={focused}
+												chapterCutoff={chapterCutoff}
+												chapterOrder={chapterOrder}
+												renderOccurrences={occurrencesOf}
+												workId={projection.workId}
+												onAskAgent={handleAskAgent}
+												onPatch={patchEntry}
+												onReload={reload}
+												conflictFor={conflictFor}
+											/>
+										)}
+										{category === 'foreshadowing' && (
+											<ForeshadowingView
+												entries={bible.foreshadowing}
+												focused={focused}
+												chapterCutoff={chapterCutoff}
+												chapterOrder={chapterOrder}
+												renderOccurrences={occurrencesOf}
+												workId={projection.workId}
+												onAskAgent={handleAskAgent}
+												onPatch={patchEntry}
+												onReload={reload}
+												conflictFor={conflictFor}
+											/>
+										)}
+										{category === 'styles' && (
+											<StylesView
+												entries={bible.styles}
+												focused={focused}
+												chapterOrder={chapterOrder}
+												renderOccurrences={occurrencesOf}
+												workId={projection.workId}
+												onPreview={setPreview}
+												onAskAgent={handleAskAgent}
+												onPatch={patchEntry}
+												onReload={reload}
+												conflictFor={conflictFor}
+											/>
+										)}
+										{category === 'glossary' && (
+											<GlossaryTable
+												entries={bible.glossary}
+												focused={focused}
+												chapterOrder={chapterOrder}
+												workId={projection.workId}
+												unreviewedOnly={unreviewedOnly}
+												onAskAgent={handleAskAgent}
+												onPatch={patchEntry}
+												onReload={reload}
+												conflictFor={conflictFor}
+											/>
+										)}
+									</section>
 								</div>
 							</ScrollArea>
 						</div>
+						{layout === 'three' && (
+							<aside className={styles.railPane} aria-label={t('情境侧栏')}>
+								<ScrollArea className={styles.railScroll}>
+									{category === 'characters' && selectedCharacter && (
+										<CharacterRail
+											character={selectedCharacter}
+											characters={bible.characters}
+											occurrences={occurrencesOf(selectedCharacter, [
+												selectedCharacter.name,
+												...selectedCharacter.aliases,
+											])}
+											resolvedAssets={resolvedAssets}
+											assetVersions={assetVersions}
+											onPreview={setPreview}
+											onFocusCharacter={focusRelationCharacter}
+											workId={projection.workId}
+											chapterOrder={chapterOrder}
+											variant="column"
+										/>
+									)}
+									{category === 'locations' && selectedLocation && (
+										<LocationRail
+											location={selectedLocation}
+											occurrences={occurrencesOf(selectedLocation, [
+												selectedLocation.name,
+											])}
+											resolvedAssets={resolvedAssets}
+											assetVersions={assetVersions}
+											onPreview={setPreview}
+											chapterOrder={chapterOrder}
+											workId={projection.workId}
+											variant="column"
+										/>
+									)}
+								</ScrollArea>
+							</aside>
+						)}
 					</div>
 				)}
 			</div>
@@ -607,8 +762,18 @@ export function BibleProjectionView({
 						<Button variant="ghost" onClick={() => setPreview(null)}>
 							{t('关闭')}
 						</Button>
+						{preview?.kind === 'reference' && projection.workId && (
+							<ButtonLink
+								size="sm"
+								variant="ghost"
+								to={workRoute('visual', projection.workId)}
+							>
+								{t('在视觉设定中管理')}
+							</ButtonLink>
+						)}
 						{preview &&
 						preview.kind !== 'styleRef' &&
+						preview.kind !== 'reference' &&
 						previewUrl &&
 						(preview.kind === 'expression' || preview.kind === 'location') ? (
 							<Dropdown
@@ -631,14 +796,12 @@ export function BibleProjectionView({
 							className={[
 								styles.lightboxStage,
 								preview.kind !== 'expression' && styles.lightboxStageWide,
-								!previewUrl &&
-									preview.kind !== 'styleRef' &&
-									styles.lightboxStageEmpty,
+								!previewUrl && !previewIsFileRef && styles.lightboxStageEmpty,
 							]
 								.filter(Boolean)
 								.join(' ')}
 							style={
-								preview.kind === 'styleRef'
+								preview.kind === 'styleRef' || preview.kind === 'reference'
 									? { background: `var(--cover-${preview.gradientIndex})` }
 									: undefined
 							}
@@ -658,13 +821,32 @@ export function BibleProjectionView({
 									<p className={styles.lightboxCaption}>{preview.title}</p>
 									<Chip>{t('图片加载失败')}</Chip>
 								</div>
-							) : preview.kind !== 'styleRef' ? (
+							) : !previewIsFileRef ? (
 								<div className={styles.lightboxPlaceholder}>
 									<ImageIcon aria-hidden="true" size={40} strokeWidth={1.8} />
 									<p className={styles.lightboxCaption}>{preview.title}</p>
 									<Chip>{t('还没画')}</Chip>
 								</div>
 							) : null}
+							{previewStep && (
+								<>
+									<IconButton
+										icon={ChevronLeft}
+										label={t('上一张')}
+										className={styles.lightboxPrev}
+										onClick={() => previewStep.onStep?.(-1)}
+									/>
+									<IconButton
+										icon={ChevronRight}
+										label={t('下一张')}
+										className={styles.lightboxNext}
+										onClick={() => previewStep.onStep?.(1)}
+									/>
+									<span className={`tabular-nums ${styles.lightboxCounter}`}>
+										{(previewStep.index ?? 0) + 1} / {previewStep.count}
+									</span>
+								</>
+							)}
 							{projection.previewRegen ? (
 								<div className={styles.shimmerOverlay}>
 									<span className={styles.shimmerContent}>
@@ -676,10 +858,10 @@ export function BibleProjectionView({
 								</div>
 							) : null}
 						</div>
-						{preview.kind !== 'styleRef' && preview.description ? (
+						{'description' in preview && preview.description ? (
 							<p className={styles.muted}>{preview.description}</p>
 						) : null}
-						{preview.kind !== 'styleRef' && preview.subtitle ? (
+						{'subtitle' in preview && preview.subtitle ? (
 							<p className={styles.muted}>{preview.subtitle}</p>
 						) : null}
 						{preview.kind === 'location' && preview.variants?.length ? (

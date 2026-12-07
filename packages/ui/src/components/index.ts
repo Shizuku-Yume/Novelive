@@ -69,6 +69,7 @@ export {
 	SlidingIndicator,
 	type SlidingIndicatorRect,
 } from './SlidingIndicator'
+export { SourceParagraphPopover } from './SourceParagraphPopover'
 export { type ToastFn, ToastProvider, useToast } from './Toast'
 export {
 	coverImageUrl,

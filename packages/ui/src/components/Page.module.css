@@ -114,11 +114,11 @@
 	line-height: 1.6;
 }
 
+/* emptyCard 已收敛为无卡空态：不加 24px 大卡框，保持 borderless/transparent */
 .emptyCard {
-	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-2xl);
-	background: var(--panel-70);
-	box-shadow: var(--shadow-glass);
+	border: 0;
+	background: transparent;
+	box-shadow: none;
 }
 
 .emptyActions {
@@ -131,8 +131,10 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	width: var(--space-8);
-	height: var(--space-8);
+	width: 56px;
+	height: 56px;
 	margin-bottom: var(--space-3);
-	border-radius: var(--radius-full);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	background: var(--surface-sunken);
 }

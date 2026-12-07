@@ -235,7 +235,7 @@ export function SettingsPage() {
 									<small>
 										{config.providers.length > 0
 											? t(
-													'{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个角色',
+													'{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个模型角色',
 													{
 														providers: config.providers.length,
 														assigned: countConfiguredSlots(config),

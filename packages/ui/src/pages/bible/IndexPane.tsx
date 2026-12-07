@@ -1,6 +1,6 @@
-import { Minus, Plus, RotateCcw, Search } from 'lucide-react'
+import { Check, RotateCcw, Search } from 'lucide-react'
 import { type CSSProperties, memo, useEffect, useRef } from 'react'
-import { ScrollArea, Tooltip } from '../../components'
+import { CompactSelect, ScrollArea, Tooltip } from '../../components'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import { coverGradientVar } from './bibleHelpers'
@@ -17,7 +17,7 @@ function IndexAvatar({
 	portraitUrl?: string
 }) {
 	const style = {
-		'--avatar-bg': coverGradientVar(row.id),
+		'--avatar-bg': coverGradientVar(row.avatarEntryId ?? row.id),
 	} as CSSProperties
 	const initial = (row.title.trim().charAt(0) || '·').toUpperCase()
 	return (
@@ -31,7 +31,8 @@ function IndexAvatar({
 	)
 }
 
-/** 单行索引行（React.memo）：标题 / 次行 / 状态标签；冲突与未核对安静区分 */
+/** 单行索引行（React.memo）：标题 / 次行 / 状态。
+ *  未核对是默认底色不再渲染徽章；已确认留 12px 安静对勾；只有冲突出警示标签。 */
 const IndexRowButton = memo(function IndexRowButton({
 	row,
 	active,
@@ -67,8 +68,10 @@ const IndexRowButton = memo(function IndexRowButton({
 				<span className={`${styles.indexTag} ${styles.indexTagConflict}`}>
 					{t('冲突')}
 				</span>
-			) : row.status === 'candidate' ? (
-				<span className={styles.indexTag}>{t('未核对')}</span>
+			) : row.status === 'confirmed' ? (
+				<span className={styles.indexCheck} title={t('已确认')}>
+					<Check aria-hidden="true" size={12} strokeWidth={2} />
+				</span>
 			) : null}
 		</button>
 	)
@@ -81,7 +84,7 @@ function IndexGroup({
 	portraitUrlOf,
 	onSelect,
 }: {
-	label: string
+	label?: string
 	rows: readonly IndexRow[]
 	activeId: string
 	portraitUrlOf: (row: IndexRow) => string | undefined
@@ -90,7 +93,9 @@ function IndexGroup({
 	if (!rows.length) return null
 	return (
 		<div>
-			<div className={`label-caps-zh ${styles.indexGroupLabel}`}>{label}</div>
+			{label && (
+				<div className={`label-caps-zh ${styles.indexGroupLabel}`}>{label}</div>
+			)}
 			{rows.map((row) => (
 				<IndexRowButton
 					key={`${row.category}/${row.id}`}
@@ -105,8 +110,8 @@ function IndexGroup({
 }
 
 /**
- * 288px 索引面板：搜索（`/` 聚焦）、冲突 → 主要 → 其他分组、
- * 章节截止步进器钉在底部。滚动区独立，不污染主档案滚动。
+ * 264px 索引面板：搜索（`/` 聚焦）、冲突 → 主要 → 其他分组、
+ * 章节截止紧凑下拉钉在底部。滚动区独立，不污染主档案滚动。
  */
 export function IndexPane({
 	groups,
@@ -163,6 +168,19 @@ export function IndexPane({
 	const empty =
 		!groups.conflicts.length && !groups.primary.length && !groups.other.length
 
+	// 只有一个分组可显示时隐藏「其他」组头：冲突/主要/其他三段并存才需要标签
+	const visibleGroups = [
+		groups.conflicts.length ? ('conflicts' as const) : null,
+		groups.primary.length ? ('primary' as const) : null,
+		groups.other.length ? ('other' as const) : null,
+	].filter(Boolean)
+	const singleGroup = visibleGroups.length === 1
+
+	const cutoffOptions = Array.from({ length: totalChapters }, (_, index) => ({
+		value: String(index + 1),
+		label: t('显示到 第 {{chapter}} 章', { chapter: index + 1 }),
+	}))
+
 	return (
 		<aside className={styles.indexPane} data-testid="bible-index">
 			<div className={styles.indexSearch}>
@@ -194,21 +212,27 @@ export function IndexPane({
 					) : (
 						<>
 							<IndexGroup
-								label={t('存在冲突')}
+								label={singleGroup ? undefined : t('存在冲突')}
 								rows={groups.conflicts}
 								activeId={activeId}
 								portraitUrlOf={portraitUrlOf}
 								onSelect={onSelect}
 							/>
 							<IndexGroup
-								label={t('主要')}
+								label={singleGroup ? undefined : t('主要角色')}
 								rows={groups.primary}
 								activeId={activeId}
 								portraitUrlOf={portraitUrlOf}
 								onSelect={onSelect}
 							/>
 							<IndexGroup
-								label={t('其他')}
+								label={
+									singleGroup
+										? undefined
+										: groups.primary.length
+											? t('其他角色')
+											: t('其他')
+								}
 								rows={groups.other}
 								activeId={activeId}
 								portraitUrlOf={portraitUrlOf}
@@ -224,46 +248,25 @@ export function IndexPane({
 						'只显示截至所选章节的设定；模型写第 N 章时也只会拿到这些设定',
 					)}
 				>
-					<span className={styles.indexCutoffLabel}>
-						{t('截至第 {{chapter}} 章', { chapter: chapterCutoff })}
-					</span>
+					<CompactSelect
+						aria-label={t('显示到的章节')}
+						className={styles.indexCutoffSelect}
+						value={String(chapterCutoff)}
+						onChange={(value) => onCutoffChange(Number(value))}
+						options={cutoffOptions}
+					/>
 				</Tooltip>
-				<span className={styles.indexCutoffStepper}>
+				{manualCutoff && (
 					<button
 						type="button"
-						className={styles.indexCutoffBtn}
-						aria-label={t('提前一章')}
-						disabled={chapterCutoff <= 1}
-						onClick={() => onCutoffChange(Math.max(1, chapterCutoff - 1))}
+						className={styles.indexCutoffReset}
+						aria-label={t('重置为最新章')}
+						title={t('重置为最新章')}
+						onClick={onResetCutoff}
 					>
-						<Minus aria-hidden="true" size={12} strokeWidth={1.8} />
+						<RotateCcw aria-hidden="true" size={12} strokeWidth={1.8} />
 					</button>
-					<span className={`tabular-nums ${styles.indexCutoffValue}`}>
-						{chapterCutoff}
-					</span>
-					<button
-						type="button"
-						className={styles.indexCutoffBtn}
-						aria-label={t('推后一章')}
-						disabled={chapterCutoff >= totalChapters}
-						onClick={() =>
-							onCutoffChange(Math.min(totalChapters, chapterCutoff + 1))
-						}
-					>
-						<Plus aria-hidden="true" size={12} strokeWidth={1.8} />
-					</button>
-					{manualCutoff && (
-						<button
-							type="button"
-							className={styles.indexCutoffBtn}
-							aria-label={t('重置为最新章')}
-							title={t('重置为最新章')}
-							onClick={onResetCutoff}
-						>
-							<RotateCcw aria-hidden="true" size={12} strokeWidth={1.8} />
-						</button>
-					)}
-				</span>
+				)}
 			</div>
 		</aside>
 	)

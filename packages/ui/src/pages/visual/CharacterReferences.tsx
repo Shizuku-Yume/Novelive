@@ -1,5 +1,12 @@
 import type { CommandOutput } from '@novelive/creator/contract'
-import { ImagePlus, Images, RefreshCw, Trash2, Upload } from 'lucide-react'
+import {
+	ImagePlus,
+	Images,
+	RefreshCw,
+	Trash2,
+	TriangleAlert,
+	Upload,
+} from 'lucide-react'
 import { useState } from 'react'
 import { useToast } from '../../components/Toast'
 import {
@@ -121,7 +128,14 @@ export function CharacterReferences({
 		setDropSlot(null)
 		if (readonly) return
 		const file = event.dataTransfer.files[0]
-		const path = file ? window.novelive.filePathForFile?.(file) : undefined
+		if (!file) return
+		// 非图片文件以前被静默吞掉——创作者不知道是没拖上还是不认，
+		// 现在明确提示只收图片。
+		if (file.type && !file.type.startsWith('image/')) {
+			toast(t('只能拖入图片文件'), TriangleAlert)
+			return
+		}
+		const path = window.novelive.filePathForFile?.(file)
 		if (path) void upload(slot, path)
 	}
 

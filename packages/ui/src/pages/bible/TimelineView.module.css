@@ -1,10 +1,114 @@
-/* 时间线：纵向章节轨道，章节刻度在左侧竖轨上，内容干净内联编辑 */
+/* 时间线：满宽视图，左 200px 吸顶章节迷你图 + 右侧按章分组事件列表 */
 
 .card {
 	padding: var(--space-4) var(--space-5);
 }
 
+.layout {
+	display: grid;
+	grid-template-columns: 200px minmax(0, 1fr);
+	column-gap: var(--space-5);
+	align-items: start;
+}
+
+/* 章节迷你图：吸顶，点击滚动到对应章节组 */
+.map {
+	position: sticky;
+	top: var(--space-4);
+	min-width: 0;
+}
+
+.mapList {
+	display: grid;
+	gap: var(--space-px-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.mapItem {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	column-gap: var(--space-2);
+	width: 100%;
+	padding: var(--space-1) var(--space-2);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	font: inherit;
+	font-size: var(--text-12);
+	text-align: start;
+	cursor: pointer;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.mapItem:hover {
+	background: var(--white-40);
+	color: var(--color-on-surface);
+}
+
+.mapItem:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.mapChapter {
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mapDots {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-3);
+}
+
+.mapDot {
+	width: 5px;
+	height: 5px;
+	border-radius: var(--radius-full);
+	background: var(--color-outline);
+}
+
+.mapCount {
+	grid-column: 1 / -1;
+	color: var(--color-outline);
+	font-size: var(--text-10);
+	font-variant-numeric: tabular-nums;
+}
+
+/* 右侧：按章分组的事件列表 */
+.chapters {
+	display: grid;
+	gap: var(--space-5);
+	min-width: 0;
+}
+
+.chapterGroup {
+	display: grid;
+	gap: var(--space-2);
+	min-width: 0;
+	scroll-margin-top: var(--space-4);
+}
+
+.chapterHead {
+	margin: 0;
+	padding-block-end: var(--space-1);
+	border-bottom: 1px solid var(--hairline);
+	font-size: var(--text-13);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
 .list {
+	display: grid;
 	margin: 0;
 	padding: 0;
 	list-style: none;
@@ -13,7 +117,7 @@
 .row {
 	position: relative;
 	display: grid;
-	grid-template-columns: 72px 20px minmax(0, 1fr);
+	grid-template-columns: 20px minmax(0, 1fr);
 	column-gap: var(--space-3);
 	padding: var(--space-2) 0;
 }
@@ -26,24 +130,14 @@
 	background: var(--white-40);
 }
 
-/* 章节刻度：竖轨左侧的章节标签，tabular-nums 不跳位 */
-.tick {
-	align-self: start;
-	padding-block-start: 3px;
-	color: var(--color-outline);
-	font-size: var(--text-11);
-	font-weight: 600;
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
-}
-
-/* 竖轨与节点：整条时间线一根细线，事件落在节点上 */
+/* 竖轨节点：组内一条细线，事件落在节点上 */
 .rail {
 	position: relative;
 	align-self: stretch;
 }
 
-.railLine {
+.rail::before {
+	content: "";
 	position: absolute;
 	inset-block: 0;
 	inset-inline-start: 50%;
@@ -52,16 +146,16 @@
 	transform: translateX(-50%);
 }
 
-.row:first-child .railLine {
+.row:first-child .rail::before {
 	inset-block-start: 14px;
 }
 
-.row:last-child .railLine {
+.row:last-child .rail::before {
 	inset-block-end: auto;
 	height: 14px;
 }
 
-.row:first-child:last-child .railLine {
+.row:first-child:last-child .rail::before {
 	display: none;
 }
 
@@ -94,20 +188,10 @@
 	line-height: 1.7;
 }
 
-.meta {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--space-2);
-	min-height: 20px;
-}
-
-.unreviewed {
-	color: var(--color-outline);
-	font-size: var(--text-11);
-}
-
 .rowActions {
+	position: absolute;
+	inset-block-start: var(--space-2);
+	inset-inline-end: var(--space-2);
 	display: inline-flex;
 	align-items: center;
 }

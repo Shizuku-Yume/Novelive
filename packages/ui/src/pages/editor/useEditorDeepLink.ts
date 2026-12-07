@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { buildParagraphFirstLine } from './scene-assets'
 import type { EditorOpening } from './types'
 
 type Opening = EditorOpening
@@ -16,9 +17,12 @@ export function useEditorDeepLink({
 	draft,
 	sceneIdParam,
 	lineIdParam,
+	paragraphParam,
 	chooseScene,
 	setLine,
 	setPosition,
+	setSource,
+	setFocusParagraphId,
 }: {
 	opening: Opening | undefined
 	chapter: Chapter | undefined
@@ -29,6 +33,7 @@ export function useEditorDeepLink({
 	draft: string
 	sceneIdParam: string | null
 	lineIdParam: string | null
+	paragraphParam: string | null
 	chooseScene(index: number, targetLine?: number): void
 	setLine(value: number): void
 	setPosition(
@@ -37,6 +42,8 @@ export function useEditorDeepLink({
 			key: number
 		},
 	): void
+	setSource(value: boolean | ((v: boolean) => boolean)): void
+	setFocusParagraphId(value: string | undefined): void
 }) {
 	const deepLinkRef = useRef({ sceneIndex, line, dirty, draft, scene })
 	deepLinkRef.current = { sceneIndex, line, dirty, draft, scene }
@@ -45,6 +52,34 @@ export function useEditorDeepLink({
 	useEffect(() => {
 		if (!opening || !chapter) return
 		const current = deepLinkRef.current
+
+		// ?paragraph=<id>：设定集/运行记录的原文弹层深链——
+		// 切到包含该段的场景、跳到该段首句、打开原文面板并定位段落。
+		if (paragraphParam) {
+			const targetSceneIdx = chapter.scenes.findIndex((item) =>
+				item.sourceIds.includes(paragraphParam),
+			)
+			if (targetSceneIdx >= 0) {
+				const targetScene = chapter.scenes[targetSceneIdx]
+				const firstLine = buildParagraphFirstLine(
+					targetScene.nvs,
+					targetScene.sourceIds,
+				)[paragraphParam]
+				setSource(true)
+				setFocusParagraphId(paragraphParam)
+				if (targetSceneIdx !== current.sceneIndex) {
+					if (current.dirty) return
+					chooseSceneRef.current(targetSceneIdx, firstLine)
+					return
+				}
+				if (firstLine && firstLine !== current.line) {
+					setLine(firstLine)
+					setPosition((prev) => ({ line: firstLine, key: prev.key + 1 }))
+				}
+				return
+			}
+		}
+
 		if (sceneIdParam) {
 			const idx = chapter.scenes.findIndex((s) => s.sceneId === sceneIdParam)
 			if (idx >= 0 && idx !== current.sceneIndex) {
@@ -81,5 +116,15 @@ export function useEditorDeepLink({
 				}
 			}
 		}
-	}, [sceneIdParam, lineIdParam, opening, chapter, setLine, setPosition])
+	}, [
+		sceneIdParam,
+		lineIdParam,
+		paragraphParam,
+		opening,
+		chapter,
+		setLine,
+		setPosition,
+		setSource,
+		setFocusParagraphId,
+	])
 }

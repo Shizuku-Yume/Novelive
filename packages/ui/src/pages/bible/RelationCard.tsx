@@ -9,7 +9,7 @@ import {
 	chapterText,
 	coverGradientVar,
 } from './bibleHelpers'
-import { ChangeList, ClampedText } from './ChangeList'
+import { ChangeList } from './ChangeList'
 import { ConflictCompare } from './ConflictCompare'
 import { type EditableSaveResult, EditableText } from './EditableText'
 import { AskAgentButton, LayerChip, StatusChip } from './EntryChips'
@@ -48,7 +48,9 @@ const handledRelationKeys = [
 	'to',
 	'description',
 	'changes',
+	'firstSeenChapter',
 	'revealedChapter',
+	'evidence',
 ] as const
 
 /** 24px 字母章：角色名首字符落在按 id 散列的渐变上，永不渲染裸线框图标 */
@@ -91,6 +93,7 @@ export const RelationCard = memo(function RelationCard({
 	chapterCutoff,
 	chapterOrder,
 	occurrences,
+	workId,
 	onAskAgent,
 	onPatch,
 	onReload,
@@ -102,6 +105,7 @@ export const RelationCard = memo(function RelationCard({
 	chapterCutoff?: number
 	chapterOrder?: ReadonlyMap<string, number>
 	occurrences?: ReactNode
+	workId?: string
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
 		entryId: string,
@@ -110,28 +114,14 @@ export const RelationCard = memo(function RelationCard({
 	onReload?: () => unknown
 	conflict?: ConflictRenderProps
 }) {
-	const fromCharacter = characters.find((item) => item.id === relation.from)
-	const toCharacter = characters.find((item) => item.id === relation.to)
-	const fromName = fromCharacter?.name ?? t('未命名角色')
-	const toName = toCharacter?.name ?? t('未命名角色')
 	return (
 		<article
-			className={styles.card}
+			className={`hover-row ${styles.card}`}
 			id={`bible-entry-${relation.id}`}
 			data-focused={focused || undefined}
 		>
 			<header className={styles.cardHead}>
-				<span className={styles.relationPair}>
-					<RelationEndpoint characterId={relation.from} name={fromName} />
-					<ArrowLeftRight
-						aria-hidden="true"
-						size={16}
-						strokeWidth={1.8}
-						className={styles.pairArrow}
-					/>
-					<RelationEndpoint characterId={relation.to} name={toName} />
-				</span>
-				<StatusChip status={relation.status} />
+				<StatusChip status={relation.status} conflict={relation.conflict} />
 				<LayerChip entry={relation} />
 				{relation.revealedChapter && (
 					<span className={styles.muted}>
@@ -139,37 +129,30 @@ export const RelationCard = memo(function RelationCard({
 						{chapterText(relation.revealedChapter, chapterOrder)}
 					</span>
 				)}
-				<span className={styles.cardActions}>
-					<AskAgentButton onAskAgent={onAskAgent} entryId={relation.id} />
-				</span>
+				{occurrences}
+				{onAskAgent && (
+					<span className={`row-actions ${styles.rowActions}`}>
+						<AskAgentButton onAskAgent={onAskAgent} entryId={relation.id} />
+					</span>
+				)}
 			</header>
 
 			{relation.conflict && (
 				<p className={styles.conflictBox}>{relation.conflict}</p>
 			)}
 
-			<div>
-				<span className={`label-caps-zh ${styles.descriptionLabel}`}>
-					{t('关系描述')}
-				</span>
-				{onPatch ? (
-					<div className={styles.description}>
-						<EditableText
-							text={relation.description}
-							entryId={relation.id}
-							field="description"
-							label={t('关系描述')}
-							onSave={onPatch}
-							onReload={onReload}
-						/>
-					</div>
-				) : (
-					<ClampedText
-						className={styles.detailText}
-						text={relation.description}
-					/>
-				)}
-			</div>
+			{onPatch ? (
+				<EditableText
+					text={relation.description}
+					entryId={relation.id}
+					field="description"
+					label={t('关系描述')}
+					onSave={onPatch}
+					onReload={onReload}
+				/>
+			) : (
+				<p className={styles.description}>{relation.description}</p>
+			)}
 
 			<ChangeList
 				changes={relation.changes}
@@ -182,16 +165,22 @@ export const RelationCard = memo(function RelationCard({
 				omit={handledRelationKeys}
 				chapterOrder={chapterOrder}
 				characters={characters}
+				workId={workId}
 			/>
 
 			<EntryConflicts conflict={conflict} />
-
-			{occurrences}
 		</article>
 	)
 })
 
-/** 关系列表：按「从」角色分组，组头是安静的字母章 + 角色名 */
+type RelationGroup = {
+	pairKey: string
+	/** 两个端点的角色 id（未排序原序，渲染顺序以第一对为准） */
+	charIds: readonly [string, string]
+	items: BibleRelation[]
+}
+
+/** 关系列表：按 counterpart 对分组——A ⇄ B 无向配对，组头双方字母章 + 计数 */
 export const RelationList = memo(function RelationList({
 	relations,
 	characters,
@@ -199,6 +188,7 @@ export const RelationList = memo(function RelationList({
 	chapterCutoff,
 	chapterOrder,
 	renderOccurrences,
+	workId,
 	onAskAgent,
 	onPatch,
 	onReload,
@@ -206,10 +196,12 @@ export const RelationList = memo(function RelationList({
 }: {
 	relations: readonly BibleRelation[]
 	characters: readonly BibleCharacter[]
+	/** 条目 id，或 `char:<characterId>` 定位参与该角色的配对组 */
 	focused?: string
 	chapterCutoff?: number
 	chapterOrder?: ReadonlyMap<string, number>
 	renderOccurrences?: (entry: BibleRelation) => ReactNode
+	workId?: string
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
 		entryId: string,
@@ -218,23 +210,36 @@ export const RelationList = memo(function RelationList({
 	onReload?: () => unknown
 	conflictFor?: (entryId: string) => ConflictRenderProps | undefined
 }) {
-	const groups = useMemo(() => {
+	const groups = useMemo<RelationGroup[]>(() => {
 		const order: string[] = []
-		const byFrom = new Map<string, BibleRelation[]>()
+		const byPair = new Map<string, BibleRelation[]>()
 		for (const relation of relations) {
-			const bucket = byFrom.get(relation.from)
+			const pairKey = [relation.from, relation.to].sort().join('⇄')
+			const bucket = byPair.get(pairKey)
 			if (bucket) bucket.push(relation)
 			else {
-				byFrom.set(relation.from, [relation])
-				order.push(relation.from)
+				byPair.set(pairKey, [relation])
+				order.push(pairKey)
 			}
 		}
-		return order.map((from) => ({
-			from,
-			character: characters.find((item) => item.id === from),
-			items: byFrom.get(from) ?? [],
-		}))
-	}, [relations, characters])
+		return order.map((pairKey) => {
+			const [a, b] = pairKey.split('⇄') as [string, string]
+			return { pairKey, charIds: [a, b], items: byPair.get(pairKey) ?? [] }
+		})
+	}, [relations])
+
+	// `char:<id>` 聚焦：落在第一个包含该角色的配对组上
+	const focusedCharId = focused?.startsWith('char:')
+		? focused.slice('char:'.length)
+		: undefined
+	const focusedGroupKey = focusedCharId
+		? groups.find((group) => group.charIds.includes(focusedCharId))?.pairKey
+		: undefined
+
+	const nameById = useMemo(
+		() => new Map(characters.map((item) => [item.id, item.name])),
+		[characters],
+	)
 
 	if (!relations.length)
 		return (
@@ -249,13 +254,37 @@ export const RelationList = memo(function RelationList({
 	return (
 		<div className={styles.groups}>
 			{groups.map((group) => {
-				const name = group.character?.name ?? t('未命名角色')
+				const [fromId, toId] = group.charIds
+				const groupFocused = group.pairKey === focusedGroupKey
 				return (
-					<section key={group.from} className={styles.group}>
+					<section
+						key={group.pairKey}
+						className={styles.group}
+						id={
+							groupFocused && focusedCharId
+								? `bible-entry-char-${focusedCharId}`
+								: undefined
+						}
+						data-focused={groupFocused || undefined}
+					>
 						<h4 className={styles.groupHead}>
-							<EndpointMonogram characterId={group.from} name={name} />
-							<span className={styles.groupName}>{name}</span>
-							<span className={styles.groupCount}>{group.items.length}</span>
+							<RelationEndpoint
+								characterId={fromId}
+								name={nameById.get(fromId) ?? t('未命名角色')}
+							/>
+							<ArrowLeftRight
+								aria-hidden="true"
+								size={16}
+								strokeWidth={1.8}
+								className={styles.pairArrow}
+							/>
+							<RelationEndpoint
+								characterId={toId}
+								name={nameById.get(toId) ?? t('未命名角色')}
+							/>
+							<span className={styles.groupCount}>
+								{t('{{count}} 条', { count: group.items.length })}
+							</span>
 						</h4>
 						<div className={styles.groupItems}>
 							{group.items.map((relation) => (
@@ -267,6 +296,7 @@ export const RelationList = memo(function RelationList({
 									chapterCutoff={chapterCutoff}
 									chapterOrder={chapterOrder}
 									occurrences={renderOccurrences?.(relation)}
+									workId={workId}
 									onAskAgent={onAskAgent}
 									onPatch={onPatch}
 									onReload={onReload}

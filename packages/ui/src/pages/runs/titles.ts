@@ -90,6 +90,14 @@ export function itemTitle(
 	const names = subject.names.filter(Boolean).join(' · ')
 	if (subject.assetId && operation.startsWith('art.'))
 		return visualItemTitle(subject)
+	if (operation === 'import.illustration-crops') {
+		// 插图人物裁切：文件名（sourcePath 的 basename）是作品内容而非内部 id。
+		const file = subject.sourcePath?.split('/').pop() ?? ''
+		const label = names || file
+		return label
+			? t('插图人物裁切 · {{names}}', { names: label })
+			: t('插图人物裁切') + ordinalSuffix(subject)
+	}
 	if (operation === 'import.screening') {
 		// 原书插图没有内容名：用归档里的文件名区分，它是作品内容而非内部 id。
 		const file = subject.sourcePath?.split('/').pop() ?? ''

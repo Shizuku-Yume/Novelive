@@ -44,7 +44,13 @@ function EntryConflicts({
 	)
 }
 
-const handledStyleKeys = ['description', 'narration', 'references'] as const
+const handledStyleKeys = [
+	'description',
+	'narration',
+	'references',
+	'evidence',
+	'name',
+] as const
 
 const StyleRefThumb = memo(function StyleRefThumb({
 	path,
@@ -79,6 +85,7 @@ const StyleCard = memo(function StyleCard({
 	focused,
 	chapterOrder,
 	renderOccurrences,
+	workId,
 	onPreview,
 	onAskAgent,
 	onPatch,
@@ -89,6 +96,7 @@ const StyleCard = memo(function StyleCard({
 	focused?: boolean
 	chapterOrder?: ReadonlyMap<string, number>
 	renderOccurrences?: (entry: BibleStyle) => ReactNode
+	workId?: string
 	onPreview?: (target: PreviewTarget) => void
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
@@ -98,6 +106,11 @@ const StyleCard = memo(function StyleCard({
 	onReload?: () => unknown
 	conflict?: ConflictRenderProps
 }) {
+	const customName = (style as Record<string, unknown>).name
+	const title =
+		typeof customName === 'string' && customName.trim()
+			? customName
+			: t('风格设定')
 	return (
 		<article
 			className={styles.card}
@@ -111,7 +124,7 @@ const StyleCard = memo(function StyleCard({
 					strokeWidth={1.8}
 					className={styles.headIcon}
 				/>
-				<h3>{t('风格设定')}</h3>
+				<h3>{title}</h3>
 				<StatusChip status={style.status} />
 				<LayerChip entry={style} />
 				<span className={styles.cardActions}>
@@ -205,6 +218,7 @@ const StyleCard = memo(function StyleCard({
 				entry={style as unknown as Record<string, unknown>}
 				omit={handledStyleKeys}
 				chapterOrder={chapterOrder}
+				workId={workId}
 			/>
 
 			<EntryConflicts conflict={conflict} />
@@ -219,6 +233,7 @@ export const StylesView = memo(function StylesView({
 	focused,
 	chapterOrder,
 	renderOccurrences,
+	workId,
 	onPreview,
 	onAskAgent,
 	onPatch,
@@ -229,6 +244,7 @@ export const StylesView = memo(function StylesView({
 	focused?: string
 	chapterOrder?: ReadonlyMap<string, number>
 	renderOccurrences?: (entry: BibleStyle) => ReactNode
+	workId?: string
 	onPreview?: (target: PreviewTarget) => void
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
@@ -249,7 +265,7 @@ export const StylesView = memo(function StylesView({
 			</Card>
 		)
 	return (
-		<>
+		<div className={styles.cards}>
 			{entries.map((style) => (
 				<StyleCard
 					key={style.id}
@@ -257,6 +273,7 @@ export const StylesView = memo(function StylesView({
 					focused={focused === style.id}
 					chapterOrder={chapterOrder}
 					renderOccurrences={renderOccurrences}
+					workId={workId}
 					onPreview={onPreview}
 					onAskAgent={onAskAgent}
 					onPatch={onPatch}
@@ -264,6 +281,6 @@ export const StylesView = memo(function StylesView({
 					conflict={conflictFor?.(style.id)}
 				/>
 			))}
-		</>
+		</div>
 	)
 })

@@ -1,96 +1,176 @@
-/* 伏笔：埋设 → 回收 生命周期行，未回收状态一眼可读 */
+/* 伏笔：满宽表格 + 埋设/回收生命周期 + 分段筛选 */
 
 .card {
+	display: grid;
+	gap: var(--space-3);
 	padding: var(--space-4) var(--space-5);
 }
 
-.list {
+/* 分段筛选：--radius-control 容器 + --radius-tag 项，与页头分类页签同构 */
+.segmented {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	justify-self: start;
 	margin: 0;
-	padding: 0;
-	list-style: none;
+	padding: 2px;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-control);
+	background: var(--surface-sunken);
 }
 
-.row {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto;
-	column-gap: var(--space-4);
-	align-items: start;
-	padding: var(--space-3) 0;
-}
-
-.row + .row {
-	border-top: 1px solid var(--divider);
-}
-
-.row[data-focused] {
-	background: var(--white-40);
-}
-
-.body {
-	display: grid;
-	gap: var(--space-1);
-	min-width: 0;
-}
-
-.description {
-	font-size: var(--text-13);
-	line-height: 1.7;
-}
-
-.meta {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--space-2);
-	min-height: 20px;
-}
-
-.unreviewed {
-	color: var(--color-outline);
-	font-size: var(--text-11);
-}
-
-.rowActions {
-	display: inline-flex;
-	align-items: center;
-}
-
-/* 生命周期：埋于 第N章 → 第M章 已回收 / 未回收 */
-.lifecycle {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-px-6);
-	flex-shrink: 0;
-	padding-block-start: 2px;
+.segmented legend {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
 	white-space: nowrap;
 }
 
-.lifecycleStage {
+.segmentedItem {
+	padding: var(--space-1) var(--space-px-10);
+	border: 0;
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	font: inherit;
+	font-size: var(--text-12);
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.segmentedItem:hover {
+	color: var(--color-on-surface);
+}
+
+.segmentedItem:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.segmentedItem[aria-pressed="true"] {
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-chip);
+	color: var(--color-on-surface);
+}
+
+.emptyFilter {
+	margin: 0;
+	padding: var(--space-4) 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+	text-align: center;
+}
+
+.tableWrap {
+	max-width: 100%;
+}
+
+.table {
+	width: 100%;
+	table-layout: fixed;
+	border-collapse: collapse;
+	font-size: var(--text-13);
+}
+
+/* 列宽挂首行表头：fixed 布局按第一行定宽 */
+.table thead th {
+	padding: var(--space-1) var(--space-2);
+	color: var(--color-outline);
+	font-size: var(--text-12);
+	font-weight: 600;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.colChapter {
+	width: 7em;
+}
+
+.colSource {
+	width: 8.5em;
+}
+
+.colStatus {
+	width: 4.5em;
+}
+
+.colActions {
+	width: 2.5em;
+}
+
+.table tbody :is(td, th) {
+	height: 40px;
+	padding: var(--space-px-6) var(--space-2);
+	border-top: 1px solid var(--divider);
+	font-weight: 400;
+	text-align: left;
+	vertical-align: middle;
+}
+
+/* 内容列任意断行兜底：fixed 布局下长内容绝不撑出横向滚动 */
+.table tbody :is(td, th) {
+	overflow-wrap: anywhere;
+}
+
+.table tbody th {
+	font-weight: 400;
+	line-height: 1.6;
+}
+
+.table tbody tr[data-focused] {
+	background: var(--white-40);
+}
+
+/* 生命周期：埋设 Eye 描边色，回收 CircleCheck 绿/描边 */
+.stage {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--space-px-3);
-	font-size: var(--text-11);
-	font-weight: 600;
+	font-size: var(--text-12);
 	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 .planted {
 	color: var(--color-outline);
 }
 
-.lifecycleArrow {
-	color: var(--color-outline);
-	flex-shrink: 0;
-}
-
 .resolved {
 	color: var(--color-success);
 }
 
-.unresolved {
-	color: var(--color-error);
+.mutedCell {
+	color: var(--color-outline);
 }
 
-.occurrences {
-	grid-column: 1 / -1;
+.sourceCell {
+	white-space: nowrap;
+}
+
+.conflictTag {
+	display: inline-flex;
+	align-items: center;
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-tag);
+	background: var(--color-error-container, var(--white-60));
+	color: var(--color-error);
+	font-size: var(--text-11);
+	font-weight: 600;
+}
+
+.statusIcon {
+	display: inline-flex;
+	align-items: center;
+	color: var(--color-success);
+}
+
+.rowActions {
+	display: inline-flex;
+	align-items: center;
 }

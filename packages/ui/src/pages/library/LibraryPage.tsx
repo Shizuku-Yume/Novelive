@@ -978,6 +978,7 @@ export function LibraryPage() {
 	return (
 		<Page
 			title={t('书库')}
+			width="workbench"
 			actions={
 				<div className={styles.actions}>
 					{share && (
@@ -1095,7 +1096,10 @@ export function LibraryPage() {
 									</Banner>
 									<ul className={styles.unreadableList}>
 										{store.unreadable.map((entry) => (
-											<li key={entry.workId} className={styles.unreadableRow}>
+											<li
+												key={entry.workId}
+												className={`hover-row ${styles.unreadableRow}`}
+											>
 												<span className={styles.unreadableInfo}>
 													<strong className={styles.unreadableTitle}>
 														{entry.title ?? entry.workId}
@@ -1107,7 +1111,9 @@ export function LibraryPage() {
 															: ''}
 													</span>
 												</span>
-												<span className={styles.unreadableActions}>
+												<span
+													className={`row-actions ${styles.unreadableActions}`}
+												>
 													<Button
 														variant="ghost"
 														size="sm"
@@ -1148,6 +1154,15 @@ export function LibraryPage() {
 									icon={NotebookPen}
 									text={t('没有符合搜索的作品')}
 									card
+									actions={
+										<Button
+											variant="ghost"
+											size="sm"
+											onClick={() => setQuery('')}
+										>
+											{t('清除搜索')}
+										</Button>
+									}
 								/>
 							) : (
 								groups.map((group) => (
@@ -1162,9 +1177,29 @@ export function LibraryPage() {
 													strokeWidth={1.8}
 												/>
 												{group.title}
-												<span className={styles.groupPath}>
-													· {formatPath(group.key, home)}
-												</span>
+												<Dropdown
+													label={t('更多')}
+													className={styles.groupMenu}
+													trigger={
+														<Ellipsis
+															aria-hidden="true"
+															size={15}
+															strokeWidth={1.8}
+														/>
+													}
+													items={[
+														{
+															label: t('在文件夹中显示'),
+															icon: FolderSearch,
+															disabled: !window.novelive.host.revealPath,
+															onSelect: () =>
+																void window.novelive.host.revealPath?.({
+																	root: group.key,
+																	path: '.',
+																}),
+														},
+													]}
+												/>
 											</h2>
 										)}
 										{group.volumes.map((volume) => (
@@ -1217,6 +1252,15 @@ export function LibraryPage() {
 									icon={PlayCircle}
 									text={t('没有符合搜索的作品')}
 									card
+									actions={
+										<Button
+											variant="ghost"
+											size="sm"
+											onClick={() => setQuery('')}
+										>
+											{t('清除搜索')}
+										</Button>
+									}
 								/>
 							) : (
 								<ul className={styles.grid}>

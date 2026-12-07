@@ -219,7 +219,7 @@ export function ProductionQueuePanel({
 							<ol className={styles.rows} aria-label={t('排队中')}>
 								{queue.queued.map((work, index) => (
 									<li
-										className={`glass-panel ${styles.row}`}
+										className={`glass-panel hover-row ${styles.row}`}
 										key={work.link.workId}
 									>
 										<Cover workId={work.link.workId} />
@@ -236,18 +236,20 @@ export function ProductionQueuePanel({
 												})}
 											</span>
 										</span>
-										<IconButton
-											icon={ArrowUp}
-											label={t('提前：{{title}}', { title: work.title })}
-											disabled={busy || index === 0}
-											onClick={() => onMove(work.link.workId, -1)}
-										/>
-										<IconButton
-											icon={ArrowDown}
-											label={t('延后：{{title}}', { title: work.title })}
-											disabled={busy || index === queue.queued.length - 1}
-											onClick={() => onMove(work.link.workId, 1)}
-										/>
+										<span className={`row-actions ${styles.reorder}`}>
+											<IconButton
+												icon={ArrowUp}
+												label={t('提前：{{title}}', { title: work.title })}
+												disabled={busy || index === 0}
+												onClick={() => onMove(work.link.workId, -1)}
+											/>
+											<IconButton
+												icon={ArrowDown}
+												label={t('延后：{{title}}', { title: work.title })}
+												disabled={busy || index === queue.queued.length - 1}
+												onClick={() => onMove(work.link.workId, 1)}
+											/>
+										</span>
 									</li>
 								))}
 							</ol>

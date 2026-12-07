@@ -391,6 +391,17 @@ export function humanizeError(input: unknown): HumanizedError {
 				/[㐀-鿿]/.test(record.message)
 			)
 				return render({ message: msg(record.message) }, undefined, count)
+			// invalid_config 的中文本地化 message（表单校验、后端按场景写好的
+			// 病因句）同样比通用「配置无效」句具体：非机器串直接透出来当正文；
+			// 英文或机器前缀串仍落回结构化解析／通用码映射。
+			if (
+				record.code === 'invalid_config' &&
+				typeof record.message === 'string' &&
+				record.message.trim() !== '' &&
+				/[㐀-鿿]/.test(record.message) &&
+				!/^(invalid_config|vision_unsupported):/.test(record.message)
+			)
+				return render({ message: msg(record.message) }, undefined, count)
 			const entry = commandEntryFor(record.code)
 			if (entry) return render(entry, detail, count)
 		}

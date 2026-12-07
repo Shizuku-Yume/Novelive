@@ -35,15 +35,23 @@
 	color: var(--color-primary);
 }
 
-.groupPath {
-	overflow: hidden;
+.groupMenu {
+	display: inline-flex;
+	width: 22px;
+	height: 22px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-tag);
+	background: transparent;
 	color: var(--color-outline);
-	font-size: var(--text-11);
-	font-weight: 400;
-	letter-spacing: normal;
-	text-overflow: ellipsis;
-	text-transform: none;
-	white-space: nowrap;
+	cursor: pointer;
+}
+
+.groupMenu:hover {
+	background: var(--white-90);
+	color: var(--color-on-surface);
 }
 
 .volume {
@@ -61,12 +69,14 @@
 
 .grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
 	gap: var(--space-4);
 	margin: 0;
 	padding: 0;
 	list-style: none;
 }
+
+/* 页面宽度上限（workbench ≈1200px）天然把 auto-fill 封在最多三栏。 */
 
 .card {
 	display: flex;
@@ -74,7 +84,7 @@
 	gap: var(--space-4);
 	height: 100%;
 	padding: var(--space-3);
-	border-radius: var(--radius-2xl);
+	border-radius: var(--radius-card);
 	color: inherit;
 	text-decoration: none;
 }
@@ -92,7 +102,7 @@
 	aspect-ratio: 3 / 4;
 	overflow: hidden;
 	border: 1px solid var(--hairline);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	box-shadow: var(--shadow-glass);
 }
 
@@ -201,7 +211,7 @@
 	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	color: var(--color-primary);
 }
 
@@ -232,7 +242,7 @@
 	justify-content: space-between;
 	gap: var(--space-3);
 	padding: var(--space-2) var(--space-3);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--white-50);
 }
 
@@ -300,6 +310,7 @@
 
 .search {
 	width: 220px;
+	height: 36px;
 	margin-left: auto;
 }
 
@@ -338,7 +349,7 @@
 	gap: var(--space-3);
 	min-height: 52px;
 	padding: var(--space-2) var(--space-4);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: var(--white-50);
 }
 

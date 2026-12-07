@@ -7,6 +7,7 @@ import { projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import type { CommandInput, CommandOutput } from '../contract/index.js'
 import { extractEpub } from '../import/epub/index.js'
+import { readIllustrationCropIndex } from '../import/wizard/illustration-crops.js'
 import type { Project } from '../project/index.js'
 import { cache as cacheProductionFile } from '../project/production/bindings.js'
 import { resolveRegistry } from '../project/series/resolve.js'
@@ -665,7 +666,8 @@ function projectRuns(
 		if (
 			run.stage === 'preview' ||
 			run.stage === 'synthesis' ||
-			run.stage === 'import-screening'
+			run.stage === 'import-screening' ||
+			run.stage === 'import-illustration-crops'
 		) {
 			preparationRuns.push(run)
 			continue
@@ -827,6 +829,59 @@ function projectRuns(
 			}
 			items.screening.push(
 				buildItem(`screening:${path}`, 'screening', group, subject, null, now),
+			)
+		}
+		// Illustration crops: one item per cropped source, sharing the
+		// screening step (the crop pass boxes characters on the very images
+		// screening selected). The scope key carries the stable illustration
+		// id — EPUB imports `illustration-N`, creator uploads their
+		// project-relative path — which `cropSourceImage` resolves to the
+		// stored PNG so the item detail can draw the boxes on the real image.
+		const cropGroups = new Map<string, RunRow[]>()
+		for (const run of preparationRuns.filter(
+			(run) => run.stage === 'import-illustration-crops',
+		)) {
+			const id = run.scopeKey.replace(/^import-illustration-crops:/, '')
+			const list = cropGroups.get(id) ?? []
+			list.push(run)
+			cropGroups.set(id, list)
+		}
+		for (const [id, group] of cropGroups) {
+			const subject = { ...emptySubject(), sourcePath: id }
+			// The wire result lists every recognized character id; resolve the
+			// ones the committed bible still names, then the file basename as
+			// the honest fallback when nothing matched.
+			const recognized = new Set<string>()
+			for (const run of group) {
+				const characters =
+					run.result &&
+					typeof run.result === 'object' &&
+					'characters' in run.result &&
+					Array.isArray(run.result.characters)
+						? run.result.characters
+						: []
+				for (const entry of characters) {
+					const characterId =
+						entry &&
+						typeof entry === 'object' &&
+						'characterId' in entry &&
+						typeof entry.characterId === 'string'
+							? entry.characterId
+							: undefined
+					const resolved =
+						characterId !== undefined
+							? names.entityName(characterId)
+							: undefined
+					if (resolved) recognized.add(resolved)
+				}
+			}
+			if (recognized.size) subject.names = [...recognized]
+			else {
+				const file = id.split('/').pop()
+				if (file) subject.names = [file]
+			}
+			items.screening.push(
+				buildItem(`crop:${id}`, 'screening', group, subject, null, now),
 			)
 		}
 		// Candidates: one draw item per candidate unit.
@@ -1475,14 +1530,11 @@ export async function readWorkflowCommand(
 									cacheDir,
 									item.itemKey.replace(/^draw:/, ''),
 								)
-							else if (
-								item.stepId === 'screening' &&
-								item.subject.sourcePath !== null
-							)
-								thumbnail = await screeningSourceImage(
+							else if (item.stepId === 'screening')
+								thumbnail = await screeningItemSourceImage(
 									project,
 									cacheDir,
-									item.subject.sourcePath,
+									item,
 								)
 						}
 						return { ...itemJson(item), thumbnail }
@@ -1652,6 +1704,75 @@ async function screeningSourceImage(
 	} catch {
 		return null
 	}
+}
+
+/**
+ * The project file of a crop item's source illustration. The crop scope key
+ * is the stable illustration id: EPUB imports keep
+ * `source/imports/illustrations/<id>.png` and creator uploads carry their
+ * own project-relative path as id. The persisted crop index records the
+ * exact stored path (`illustrations[].cachePath`) — it is authoritative;
+ * the direct probes cover items cropped before the index existed or whose
+ * index write was lost.
+ */
+async function cropSourcePath(
+	project: Project,
+	illustrationId: string,
+): Promise<string | null> {
+	const indexed = (
+		await readIllustrationCropIndex(project)
+	)?.illustrations.find((entry) => entry.id === illustrationId)
+	const candidates = [
+		indexed?.cachePath,
+		`source/imports/illustrations/${illustrationId}.png`,
+		// Upload ids are already project-relative paths.
+		illustrationId.startsWith('source/') ? illustrationId : undefined,
+	]
+	for (const candidate of candidates) {
+		if (candidate === undefined) continue
+		try {
+			await project.statFile(candidate)
+			return candidate
+		} catch {
+			// 文件已不在盘上：尝试下一个候选路径。
+		}
+	}
+	return null
+}
+
+/**
+ * The content-addressed cache copy of a crop item's source illustration —
+ * the image the Runs UI overlays the model's crop boxes on.
+ */
+async function cropSourceImage(
+	project: Project,
+	cacheDir: string,
+	illustrationId: string,
+): Promise<string | null> {
+	const sourcePath = await cropSourcePath(project, illustrationId)
+	if (sourcePath === null) return null
+	try {
+		return await cacheProductionFile({ cacheDir }, project, sourcePath)
+	} catch {
+		return null
+	}
+}
+
+/**
+ * Screening-step items thumbnail the source illustration of both runs that
+ * produced it: screening verdicts resolve through the EPUB archive path,
+ * crop passes through the stable illustration id. `subject.sourcePath`
+ * stores whichever key the item's runs used.
+ */
+async function screeningItemSourceImage(
+	project: Project,
+	cacheDir: string,
+	item: Item,
+): Promise<string | null> {
+	if (item.subject.sourcePath === null) return null
+	if (item.runs.some((run) => run.stage === 'import-illustration-crops'))
+		return await cropSourceImage(project, cacheDir, item.subject.sourcePath)
+	return await screeningSourceImage(project, cacheDir, item.subject.sourcePath)
 }
 
 /**
@@ -1835,12 +1956,8 @@ export async function readItemCommand(
 	}
 
 	let sourceImage: string | null = null
-	if (item.stepId === 'screening' && item.subject.sourcePath)
-		sourceImage = await screeningSourceImage(
-			project,
-			cacheDir,
-			item.subject.sourcePath,
-		)
+	if (item.stepId === 'screening')
+		sourceImage = await screeningItemSourceImage(project, cacheDir, item)
 
 	let thumbnail = item.thumbnail
 	if (thumbnail !== null && !(await cacheExists(cacheDir, thumbnail)))

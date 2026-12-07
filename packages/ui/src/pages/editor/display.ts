@@ -1,4 +1,8 @@
-import { type AssetLabelInfo, humanizeSlug } from '../../format/asset'
+import {
+	type AssetLabelInfo,
+	assetSlugLabel,
+	humanizeSlug,
+} from '../../format/asset'
 
 export type { AssetLabelInfo }
 
@@ -28,6 +32,7 @@ export function expressionLabel(assetId: string, info: AssetLabelInfo): string {
 	const [characterId, , expressionId] = parts
 	return (
 		info.expressions?.[`${characterId}/${expressionId}`] ??
-		humanizeSlug(expressionId)
+		assetSlugLabel(expressionId) ??
+		''
 	)
 }

@@ -1,5 +1,5 @@
 import type { CommandOutput } from '@novelive/creator/contract'
-import { humanizeSlug } from '../../format/asset'
+import { formatAssetLabel } from '../../format/asset'
 import { formatChapterLabel, formatParagraphLabel } from '../../format/chapter'
 
 export type Bible = CommandOutput<'bible.get'>
@@ -49,6 +49,18 @@ export type PreviewTarget =
 			title: string
 			path: string
 			gradientIndex: number
+	  }
+	| {
+			// 设定集参考图（角色/地点 references）：走文件路径直读，
+			// 与 styleRef 同一解码路径；index/count/onStep 驱动灯箱 ‹ › 翻页
+			kind: 'reference'
+			title: string
+			description?: string
+			path: string
+			gradientIndex: number
+			index?: number
+			count?: number
+			onStep?: (delta: 1 | -1) => void
 	  }
 
 /** 确定性 FNV-1a 风格散列，返回 0..modulo-1，用于封面渐变取色 */
@@ -105,10 +117,11 @@ export function occurrenceText(
 
 /**
  * 造型 / 表情 / 变体的展示名：优先用描述，
- * 描述缺失时把 slug 人性化，绝不原样渲染内部 id。
+ * 描述缺失时走共享中文资产词典（formatAssetLabel），绝不原样渲染
+ * 内部 id，也绝不把英文 slug 拆词上屏。
  */
 export function nameOrSlug(item: { id: string; description?: string }): string {
-	return item.description?.trim() || humanizeSlug(item.id)
+	return item.description?.trim() || formatAssetLabel(item.id)
 }
 
 /** 章节序号：优先取播放器章节顺序表（1 基），否则退化为章节 ID 里的数字 */

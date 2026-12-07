@@ -162,19 +162,13 @@ textarea:focus,
 /* ---- 质感工具类（来自样稿） ---- */
 .glass-panel {
 	background: var(--panel-70);
-	backdrop-filter: blur(16px);
-	-webkit-backdrop-filter: blur(16px);
 	border: 1px solid var(--glass-border);
 	box-shadow: var(--shadow-glass);
 }
 
-/* 暗色下表面不透明且自带阶梯（--surface-*），玻璃模糊只对叠在画面上的
-   内容（播放器覆盖层、灯箱）有意义——它们不引用 .glass-panel 基础规则，
-   自行声明模糊。实底 chrome 不再浪费 GPU 合成层。 */
-:root[data-theme="dark"] .glass-panel {
-	backdrop-filter: none;
-	-webkit-backdrop-filter: none;
-}
+/* 实底 chrome（侧边栏、卡片、按钮、弹窗、抽屉）不用 backdrop-filter：
+   不透明表面上的模糊读不出层次，只是浪费合成层。
+   模糊只留给真正叠在画面上的内容（播放器覆盖层、灯箱），它们自行声明。 */
 button.glass-panel {
 	transition:
 		background var(--dur-fast) var(--ease-in-out),

@@ -142,7 +142,9 @@ function PhaseCard({ position }: { position?: number }) {
 											? t('准备已完成')
 											: t('尚未开始制作')}
 					</p>
-					{chapters.length > 0 && (
+					{/* 尚未开始制作时章节都在 waiting：0% 空条是不说任何事的孤儿元素，只在
+					    已有发布进度时才渲染进度条。 */}
+					{chapters.length > 0 && published > 0 && (
 						<div className={local.phaseProgress}>
 							<ProgressBar value={published / chapters.length} height={6} />
 						</div>
@@ -279,7 +281,7 @@ function HeroCard() {
 						})}
 					</p>
 				)}
-				<p className={local.heroTitle}>{title}</p>
+				<h1 className={local.heroTitle}>{title}</h1>
 				<span className={local.muted}>
 					<CircleCheck aria-hidden="true" size={13} />{' '}
 					{t('已发布 {{published}} / {{length}} 章', {
@@ -397,7 +399,8 @@ export function WorkPage() {
 	const canExport = Boolean(share && pickDestination && exportTarget)
 	return (
 		<Page
-			title={title}
+			title={<span className={local.srOnly}>{title}</span>}
+			compactHeader
 			actions={
 				<div className={local.actions}>
 					<Dropdown

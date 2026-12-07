@@ -807,7 +807,6 @@ export function ImportPage() {
 					)}
 				</Card>
 				<footer className={styles.footer}>
-					<span />
 					{blocker && !busy ? <Tooltip text={blocker}>{next}</Tooltip> : next}
 				</footer>
 			</div>

@@ -38,7 +38,7 @@
 	align-items: center;
 	gap: var(--space-5);
 	padding: var(--space-8) var(--space-6);
-	border-radius: var(--radius-2xl);
+	border-radius: var(--radius-card);
 	text-align: center;
 }
 
@@ -47,7 +47,7 @@
 	width: 52px;
 	height: 52px;
 	place-items: center;
-	border-radius: var(--radius-xl);
+	border-radius: var(--radius-card);
 	color: var(--color-primary);
 }
 
@@ -167,7 +167,7 @@
 .card {
 	overflow: hidden;
 	min-width: 0;
-	border-radius: var(--radius-2xl);
+	border-radius: var(--radius-card);
 }
 
 .cardBody {

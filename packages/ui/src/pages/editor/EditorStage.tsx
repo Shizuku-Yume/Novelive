@@ -144,16 +144,6 @@ export function EditorStage({
 							</button>
 						)
 					})}
-					{snapshot.sceneTitle ? (
-						<span className="editor-stage-chip editor-stage-chip-left label-caps label-caps-zh">
-							{snapshot.sceneTitle}
-						</span>
-					) : null}
-					{sentences.length > 0 && (
-						<span className="editor-stage-chip editor-stage-chip-right label-caps">
-							{activeIdx + 1} / {sentences.length}
-						</span>
-					)}
 					<button
 						type="button"
 						className="editor-stage-nav-btn editor-stage-nav-prev"

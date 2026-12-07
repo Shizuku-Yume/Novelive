@@ -173,7 +173,13 @@ const visualWorkbench = obj({
 	}),
 	style: obj({
 		sourceKind: oneOf(['library', 'illustration', 'sample', 'none']),
+		// 库来源画风的人类显示名（库条目的 name）；被删/读不出时省略。
 		sourceLabel: opt(str()),
+		// 库来源画风的画风库 id（sourceKind 'library' 时存在），界面用它
+		// 链接 /styles/<styleId>。
+		styleId: opt(str()),
+		// sourceKind 'library' 且画风库中已不存在该条目（被删除）时为 true。
+		styleMissing: opt(bool()),
 		// 自动选择的理由（界面展示）
 		reason: str(),
 		noReferenceImage: opt(lit(true)),

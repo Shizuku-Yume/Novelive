@@ -1,5 +1,6 @@
 import { type CommandOutput, commandError } from '@novelive/creator/contract'
 import {
+	ArrowUpRight,
 	Check,
 	Expand,
 	History,
@@ -10,10 +11,11 @@ import {
 	TriangleAlert,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import {
 	Banner,
 	Button,
+	ButtonLink,
 	Card,
 	CompactSelect,
 	Details,
@@ -134,6 +136,10 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 	// 无参考图警示：快照标了 noReferenceImage，或来源本身就是纯文字兜底。
 	const noReference =
 		visual.style.noReferenceImage === true || visual.style.sourceKind === 'none'
+	// 画风库来源但条目已被删除：不再链接 /styles/<id>（会落到不存在的
+	// 详情页），改为警示条 + 去画风库重选（契约 styleMissing 字段）。
+	const styleMissing =
+		visual.style.sourceKind === 'library' && visual.style.styleMissing === true
 
 	// 来源行（研究 §一）：自动选择 · 来源 · 因为…；来源库/插图/样张/无。
 	const sourceKindLabel = {
@@ -153,9 +159,11 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 	const sampleGroup = visual.groups.find(
 		(group) => group.cardId === 'style' && group.costumeId === 'sample',
 	)
-	// 样张组的滚动锚：组已存在时「画几张画风样张」退化为定位锚
-	// （批次在飞/已有候选时触发无意义）；组不存在时按钮经
-	// production.drawStyleSamples 真正起批。
+	// 样张组已在画或已有候选：「画几张画风样张」退化为定位锚，文案
+	// 换成「查看画风样张」说明这一按是滚动过去而不是又起一批。
+	const hasSampleGroup =
+		sampleGroup !== undefined &&
+		(sampleGroup.versions.length > 0 || sampleGroup.drawing === true)
 	const samplesRef = useRef<HTMLDivElement | null>(null)
 
 	return (
@@ -171,152 +179,185 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 				title={t('画风')}
 			/>
 			<div className={local.body}>
-				{/* 来源行：自动选择 · 来源 · 因为…（研究 §一——一行，不做横幅） */}
-				<p className={local.source} data-testid="style-source">
-					<Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
-					<span>
-						{visual.style.sourceKind === 'library'
-							? t('你的选择 · {{source}}', { source: sourceText })
-							: t('自动选择 · {{source}} · 因为{{reason}}', {
-									source: sourceText,
-									reason: visual.style.reason,
-								})}
-					</span>
-				</p>
+				<div className={local.textColumn}>
+					{/* 来源行：自动选择 · 来源 · 因为…（研究 §一——一行，不做横幅） */}
+					<p className={local.source} data-testid="style-source">
+						<Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+						<span>
+							{visual.style.sourceKind === 'library'
+								? t('你的选择 · {{source}}', { source: sourceText })
+								: t('自动选择 · {{source}} · 因为{{reason}}', {
+										source: sourceText,
+										reason: visual.style.reason,
+									})}
+						</span>
+					</p>
 
-				{noReference && (
-					<Banner
-						kind="warning"
-						className={local.warning}
-						action={
-							<span className={local.warningActions}>
-								<Button
+					{styleMissing && (
+						<Banner
+							kind="warning"
+							className={local.warning}
+							action={
+								<ButtonLink
 									variant="secondary"
 									size="sm"
 									icon={Library}
+									to="/styles"
 									data-testid="style-go-library"
-									onClick={() => navigate('/styles')}
 								>
-									{t('去画风库新建')}
-								</Button>
-								<Button
-									variant="secondary"
-									size="sm"
-									icon={Palette}
-									data-testid="style-draw-samples"
-									disabled={commands.busy || sampleGroup?.drawing === true}
-									onClick={() => {
-										// 样张组已有候选或正在画：按钮退化为定位锚（迭代走组内
-										// 「在这张基础上改」）；组不存在或为空组（准备批次
-										// 失败/作品在视觉工作台落地前已完成准备）才真正触发
-										// 一批——05 接口的按需入口。
-										if (
-											sampleGroup &&
-											(sampleGroup.versions.length > 0 ||
-												sampleGroup.drawing === true)
-										) {
-											samplesRef.current?.scrollIntoView({
-												block: 'nearest',
-												behavior: 'smooth',
-											})
-											return
-										}
-										void commands.drawSamples()
-									}}
-								>
-									{t('画几张画风样张')}
-								</Button>
+									{t('去画风库选择')}
+								</ButtonLink>
+							}
+						>
+							<span data-testid="style-missing-warning">
+								{t('画风库里的这套画风已被删除')}
 							</span>
-						}
-					>
-						<span data-testid="style-no-reference-warning">
-							{t('没有参考图，画风会偏 AI 默认')}
-						</span>
-					</Banner>
-				)}
+						</Banner>
+					)}
 
-				{/* 画风描述：画风库来源时只读 + 「在画风库中编辑」链接 + 本作补充 */}
-				{isLibrary || storedDescription ? (
-					<div className={local.block}>
-						<SectionLabel>{t('画风描述')}</SectionLabel>
-						{isLibrary ? (
-							<>
+					{!styleMissing && noReference && (
+						<Banner
+							kind="warning"
+							className={local.warning}
+							action={
+								<span className={local.warningActions}>
+									<Button
+										variant="secondary"
+										size="sm"
+										icon={Library}
+										data-testid="style-go-library"
+										onClick={() => navigate('/styles')}
+									>
+										{t('去画风库新建')}
+									</Button>
+									<Button
+										variant="secondary"
+										size="sm"
+										icon={Palette}
+										data-testid="style-draw-samples"
+										disabled={commands.busy || sampleGroup?.drawing === true}
+										onClick={() => {
+											// 样张组已有候选或正在画：按钮退化为定位锚（迭代
+											// 走组内「在这张基础上改」）；组不存在或为空组
+											// （准备批次失败/落地前已完成准备）才真正起批——
+											// 05 接口的按需入口。
+											if (hasSampleGroup) {
+												samplesRef.current?.scrollIntoView({
+													block: 'nearest',
+													behavior: 'smooth',
+												})
+												return
+											}
+											void commands.drawSamples()
+										}}
+									>
+										{hasSampleGroup ? t('查看画风样张') : t('画几张画风样张')}
+									</Button>
+								</span>
+							}
+						>
+							<span data-testid="style-no-reference-warning">
+								{t('没有参考图，画风会偏 AI 默认')}
+							</span>
+						</Banner>
+					)}
+
+					{/* 画风描述：画风库来源时只读 + 「在画风库中编辑」入口（右对齐
+						在区块标题行，链向 /styles/<styleId>）+ 本作补充；
+						描述为空时不渲染空卡片。 */}
+					{isLibrary || storedDescription.trim() ? (
+						<div className={local.block}>
+							<div className={local.blockHead}>
+								<SectionLabel>{t('画风描述')}</SectionLabel>
+								{isLibrary && !styleMissing && visual.style.styleId ? (
+									<ButtonLink
+										variant="ghost"
+										size="sm"
+										icon={ArrowUpRight}
+										to={`/styles/${visual.style.styleId}`}
+										data-testid="style-edit-in-library"
+									>
+										{t('在画风库中编辑')}
+									</ButtonLink>
+								) : null}
+							</div>
+							{isLibrary ? (
+								<>
+									{storedDescription.trim() ? (
+										<Card className={local.descriptionReadonly}>
+											<p className={local.descriptionText}>
+												{storedDescription}
+											</p>
+										</Card>
+									) : null}
+									{!final && (
+										<div className={local.supplement}>
+											<Textarea
+												value={draft ?? supplement}
+												onChange={setDraft}
+												onBlur={() => void saveSupplement()}
+												placeholder={t(
+													'本作补充：写这部作品在画风上的额外要求。',
+												)}
+												rows={3}
+												disabled={saving}
+												aria-label={t('本作补充')}
+												data-testid="style-supplement"
+											/>
+										</div>
+									)}
+									{final && supplement ? (
+										<p className={local.supplementReadonly}>
+											{t('本作补充：{{text}}', { text: supplement })}
+										</p>
+									) : null}
+								</>
+							) : (
 								<Card className={local.descriptionReadonly}>
 									<p className={local.descriptionText}>{storedDescription}</p>
 								</Card>
-								{visual.style.sourceLabel ? (
-									<Link
-										className={local.libraryLink}
-										to={`/styles/${visual.style.sourceLabel}`}
-									>
-										{t('在画风库中编辑')}
-									</Link>
-								) : null}
-								{!final && (
-									<div className={local.supplement}>
-										<Textarea
-											value={draft ?? supplement}
-											onChange={setDraft}
-											onBlur={() => void saveSupplement()}
-											placeholder={t(
-												'本作补充：写这部作品在画风上的额外要求。',
-											)}
-											rows={3}
-											disabled={saving}
-											aria-label={t('本作补充')}
-											data-testid="style-supplement"
-										/>
-									</div>
-								)}
-								{final && supplement ? (
-									<p className={local.supplementReadonly}>
-										{t('本作补充：{{text}}', { text: supplement })}
-									</p>
-								) : null}
-							</>
-						) : (
-							<Card className={local.descriptionReadonly}>
-								<p className={local.descriptionText}>{storedDescription}</p>
-							</Card>
-						)}
-					</div>
-				) : null}
-
-				{/* 参考图（画风库样本/原作插图等选定来源的图）：大图不裁切、
-					点开预览 Modal 放大检视（D-05）。 */}
-				{styleEntry?.references && styleEntry.references.length > 0 ? (
-					<div className={local.block}>
-						<SectionLabel>{t('参考图')}</SectionLabel>
-						<div className={local.refs}>
-							{dedupeRefs(styleEntry.references)
-								.slice(0, 6)
-								.map((ref) => (
-									<ReferenceThumb
-										key={ref.path}
-										path={ref.path}
-										label={ref.description}
-										onPreview={setRefPreview}
-									/>
-								))}
+							)}
 						</div>
-					</div>
-				) : null}
-
-				{/* 画风样张候选组：无参考兜底路径的候选网格、重画与选用 */}
-				<div ref={samplesRef} className={local.samplesAnchor}>
-					{sampleGroup ? (
-						<StyleSampleGroup
-							workId={workId}
-							group={sampleGroup}
-							final={final}
-							busy={commands.busy}
-						/>
-					) : noReference ? (
-						<p className={local.sampleHint}>
-							<Palette size={13} strokeWidth={1.8} aria-hidden="true" />
-							{t('准备阶段会用书中主要角色画几张画风样张，完成后列在这里。')}
-						</p>
 					) : null}
+				</div>
+
+				<div className={local.mediaColumn}>
+					{/* 参考图（画风库样本/原作插图等选定来源的图）：大图不裁切、
+						点开预览 Modal 放大检视（D-05）。 */}
+					{styleEntry?.references && styleEntry.references.length > 0 ? (
+						<div className={local.block}>
+							<SectionLabel>{t('参考图')}</SectionLabel>
+							<div className={local.refs}>
+								{dedupeRefs(styleEntry.references)
+									.slice(0, 6)
+									.map((ref) => (
+										<ReferenceThumb
+											key={ref.path}
+											path={ref.path}
+											label={ref.description}
+											onPreview={setRefPreview}
+										/>
+									))}
+							</div>
+						</div>
+					) : null}
+
+					{/* 画风样张候选组：无参考兜底路径的候选网格、重画与选用 */}
+					<div ref={samplesRef} className={local.samplesAnchor}>
+						{sampleGroup ? (
+							<StyleSampleGroup
+								workId={workId}
+								group={sampleGroup}
+								final={final}
+								busy={commands.busy}
+							/>
+						) : noReference ? (
+							<p className={local.sampleHint}>
+								<Palette size={13} strokeWidth={1.8} aria-hidden="true" />
+								{t('准备阶段会用书中主要角色画几张画风样张，完成后列在这里。')}
+							</p>
+						) : null}
+					</div>
 				</div>
 			</div>
 			<Modal

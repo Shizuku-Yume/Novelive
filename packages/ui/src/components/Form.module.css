@@ -17,7 +17,7 @@
 	width: 100%;
 	padding: var(--space-px-10) var(--space-px-14);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
@@ -118,7 +118,7 @@
 	appearance: none;
 	padding: var(--space-px-10) 34px var(--space-px-10) var(--space-px-14);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
@@ -130,7 +130,7 @@
 	appearance: none;
 	padding: var(--space-px-7) 30px var(--space-px-7) var(--space-px-10);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
@@ -185,11 +185,9 @@
 	margin-block: var(--space-px-6);
 	padding: var(--space-px-6);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-lg);
-	background: var(--veil-95);
+	border-radius: var(--radius-card);
+	background: var(--surface-overlay);
 	box-shadow: var(--shadow-pop);
-	backdrop-filter: blur(16px);
-	-webkit-backdrop-filter: blur(16px);
 	color: var(--color-on-surface);
 	scrollbar-width: thin;
 	scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -208,12 +206,8 @@
 	translate: 0 0;
 }
 
-/* 暗色下 picker 底色近乎不透明（--veil-95 → 0.96），模糊无合成对象，纯浪费 GPU */
-:global(:root[data-theme="dark"]) .select::picker(select),
-:global(:root[data-theme="dark"]) .compactSelect::picker(select) {
-	backdrop-filter: none;
-	-webkit-backdrop-filter: none;
-}
+/* 实底 chrome 不用 backdrop-filter（DESIGN.md）：picker 是不透明浮层，
+   亮暗两套都直接画 --surface-overlay。 */
 @starting-style {
 	.select:open::picker(select),
 	.compactSelect:open::picker(select) {
@@ -229,7 +223,7 @@
 	gap: var(--space-px-10);
 	min-height: 34px;
 	padding: var(--space-px-7) var(--space-px-10);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	color: var(--color-on-surface);
 	font-size: var(--text-13);
 	white-space: nowrap;

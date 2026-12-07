@@ -16,7 +16,7 @@
 	align-items: center;
 	gap: var(--space-2);
 	padding: var(--space-px-10) var(--space-4);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: var(--veil-95);
 	box-shadow: var(--shadow-pop);
 	font-size: var(--text-13);
@@ -34,7 +34,7 @@
 
 .action {
 	padding: var(--space-px-3) var(--space-3);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--accent-wash);
 	font-size: var(--text-13);
 	font-weight: 600;
@@ -51,7 +51,7 @@
 	justify-content: center;
 	width: 20px;
 	height: 20px;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-tag);
 	font-size: var(--text-13);
 	line-height: 1;
 	opacity: 0.6;

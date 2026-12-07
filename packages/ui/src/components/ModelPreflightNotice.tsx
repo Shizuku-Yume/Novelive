@@ -6,7 +6,7 @@ import { Settings2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { msg, scoped } from '../i18n'
 import { Banner } from './Extended'
-import { ButtonLink } from './Feedback'
+import { ButtonLink, Details } from './Feedback'
 
 const t = scoped('components')
 
@@ -33,46 +33,35 @@ const problemCopy: Record<PreflightProblemKind, string> = {
 	vision_required: msg('需要支持识图的模型'),
 }
 
-/** 每个角色收敛成一条可读问题：同角色多个问题合并为「、」连接的短语。 */
-function roleProblems(
-	result: PreflightResult,
-): Map<string, Set<PreflightProblemKind>> {
-	const byRole = new Map<string, Set<PreflightProblemKind>>()
-	for (const role of result.roles) {
-		if (!role.problems.length) continue
-		const entry = byRole.get(role.role) ?? new Set<PreflightProblemKind>()
-		for (const { problem } of role.problems) entry.add(problem)
-		byRole.set(role.role, entry)
-	}
-	return byRole
-}
-
 /**
- * 有问题的角色 → 一行「角色名（问题、问题）」；键不在表里时回退通用措辞，
- * 绝不渲染原始枚举拼接长句。chat-* 角色经生产角色解析，问题与来源角色重复，
- * 统一合并为一条「Agent」。
+ * 有问题的角色按**问题种类**分组 → 「未分配模型：整理、主控…（11）」。
+ * 同类问题一次说完，不再 12× 重复角色（问题）清单。chat-* 角色并入「Agent」。
  */
 export function formatPreflightSummary(result: PreflightResult): string {
-	const byRole = roleProblems(result)
+	const byProblem = new Map<PreflightProblemKind, Set<string>>()
+	for (const role of result.roles) {
+		if (!role.problems.length) continue
+		const name = role.role.startsWith('chat-')
+			? t('Agent')
+			: roleNames[role.role]
+				? t(roleNames[role.role])
+				: t('未命名角色')
+		for (const { problem } of role.problems) {
+			const entry = byProblem.get(problem) ?? new Set<string>()
+			entry.add(name)
+			byProblem.set(problem, entry)
+		}
+	}
 	const parts: string[] = []
-	const chatProblems = new Set<PreflightProblemKind>()
-	for (const [role, problems] of [...byRole]) {
-		if (!role.startsWith('chat-')) continue
-		for (const problem of problems) chatProblems.add(problem)
-		byRole.delete(role)
-	}
-	if (chatProblems.size) {
-		const detail = [...chatProblems]
-			.map((problem) => t(problemCopy[problem]))
-			.join(t('、'))
-		parts.push(t('{{role}}（{{detail}}）', { role: t('Agent'), detail }))
-	}
-	for (const [role, problems] of byRole) {
-		const name = roleNames[role] ? t(roleNames[role]) : t('未命名角色')
-		const detail = [...problems]
-			.map((problem) => t(problemCopy[problem]))
-			.join(t('、'))
-		parts.push(t('{{role}}（{{detail}}）', { role: name, detail }))
+	for (const [problem, names] of byProblem) {
+		const roleList = [...names].join(t('、'))
+		parts.push(
+			t('{{problem}}：{{roles}}（{{count}}）', {
+				problem: t(problemCopy[problem]),
+				roles: roleList,
+				count: names.size,
+			}),
+		)
 	}
 	return parts.join(t('；'))
 }
@@ -133,21 +122,41 @@ export function ModelPreflightNotice() {
 	if (!result || result.ok) return null
 	const summary = formatPreflightSummary(result)
 	if (!summary) return null
+	const broken = result.roles.filter((role) => role.problems.length > 0)
+	// 单行摘要：1 个角色指名带原因，多个角色只报数；分组明细收进折叠区。
+	const headline =
+		broken.length === 1
+			? t('「{{role}}」角色尚未完成模型配置：{{reason}}', {
+					role: broken[0].role.startsWith('chat-')
+						? t('Agent')
+						: roleNames[broken[0].role]
+							? t(roleNames[broken[0].role])
+							: t('未命名角色'),
+					reason: [...new Set(broken[0].problems.map((p) => p.problem))]
+						.map((problem) => t(problemCopy[problem]))
+						.join(t('、')),
+				})
+			: t('{{count}} 个模型角色尚未完成配置', { count: broken.length })
 	return (
-		<Banner
-			kind="warning"
-			action={
-				<ButtonLink
-					size="sm"
-					variant="primary"
-					to="/settings/models?tab=roles"
-					icon={Settings2}
-				>
-					{t('前往模型设置')}
-				</ButtonLink>
-			}
-		>
-			{t('以下模型角色无法运行：{{summary}}', { summary })}
-		</Banner>
+		<div>
+			<Banner
+				kind="warning"
+				action={
+					<ButtonLink
+						size="sm"
+						variant="primary"
+						to="/settings/models?tab=roles"
+						icon={Settings2}
+					>
+						{t('前往模型设置')}
+					</ButtonLink>
+				}
+			>
+				{headline}
+			</Banner>
+			<Details summary={t('查看明细')} maxHeight={160}>
+				{summary}
+			</Details>
+		</div>
 	)
 }

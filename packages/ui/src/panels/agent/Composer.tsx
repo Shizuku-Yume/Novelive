@@ -1,4 +1,12 @@
-import { ImagePlus, Maximize2, Minimize2, Send, Square, X } from 'lucide-react'
+import {
+	ImagePlus,
+	Link2,
+	Maximize2,
+	Minimize2,
+	Send,
+	Square,
+	X,
+} from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Chip } from '../../components/Card'
 import { Tooltip } from '../../components/Extended'
@@ -263,12 +271,15 @@ export function Composer({
 		<div className={styles.composer} data-expanded={expanded}>
 			{contextLabel && (
 				<div className={styles.contextRow}>
-					<Chip active={!contextStale}>
+					<Chip>
 						<span
 							className={styles.contextChip}
 							data-stale={contextStale || undefined}
 						>
-							{t('附带：{{context}}', { context: contextLabel })}
+							<Link2 aria-hidden="true" size={12} strokeWidth={1.8} />
+							<span className={styles.contextChipText}>
+								{t('附带：{{context}}', { context: contextLabel })}
+							</span>
 							{onDetachContext && (
 								<button
 									type="button"

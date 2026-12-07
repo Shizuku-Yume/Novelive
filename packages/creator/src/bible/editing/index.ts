@@ -12,7 +12,7 @@ import { isFsError } from '../../fs-error'
 import { Project } from '../../project'
 import { type Binding, parseBinding } from '../../project/binding'
 import { type IndexedParagraph, SourceIndex } from '../../source-index'
-import { type Bible, readCommittedBible } from '../../synthesis/patch'
+import { type Bible, existing, readCommittedBible } from '../../synthesis/patch'
 import { prepareStaleness } from '../staleness'
 import { prepareBiblePatch } from './patch'
 import {

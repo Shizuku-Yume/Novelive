@@ -38,10 +38,9 @@
 .panel {
 	min-width: 0;
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-xl);
+	border-radius: var(--radius-card);
 	background: var(--panel-70);
 	box-shadow: var(--shadow-glass);
-	backdrop-filter: blur(16px);
 }
 
 .panelBody {
@@ -208,7 +207,7 @@
 
 .waitChip {
 	padding: var(--space-px-2) var(--space-2);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--color-surface-container-high);
 	color: var(--color-outline);
 	font-size: var(--text-11);
@@ -236,7 +235,7 @@
 	position: relative;
 	overflow: hidden;
 	padding: var(--space-4);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 }
 
 .staleRow {
@@ -251,7 +250,7 @@
 	height: calc(var(--space-8) + var(--space-2));
 	overflow: hidden;
 	border: 1px solid var(--divider);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: linear-gradient(
 		180deg,
 		var(--color-surface-container-high),
@@ -411,7 +410,7 @@
 	padding: 0;
 	overflow: hidden;
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--color-surface-container-high);
 	cursor: pointer;
 	transition:
@@ -460,7 +459,7 @@
 	top: 6px;
 	left: 6px;
 	padding: 2px 8px;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: color-mix(in srgb, var(--color-surface) 72%, transparent);
 	color: var(--color-on-surface);
 	font-size: var(--text-10);
@@ -476,7 +475,7 @@
 .attentionPreview img {
 	display: block;
 	width: 100%;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 }
 
 .recordSteps {
@@ -558,7 +557,7 @@
 
 .recordCard {
 	overflow: hidden;
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 }
 
 .recordCardMain {

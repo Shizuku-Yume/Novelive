@@ -33,6 +33,7 @@ export function useEditorPage() {
 	const chapterIdParam = params.get('chapterId')
 	const sceneIdParam = params.get('sceneId')
 	const lineIdParam = params.get('lineId')
+	const paragraphParam = params.get('paragraph')
 	const toast = useToast()
 
 	const [opening, setOpening] = useState<EditorOpening>()
@@ -94,6 +95,9 @@ export function useEditorPage() {
 	const [editedLineIds, setEditedLineIds] = useState<ReadonlySet<string>>(
 		new Set(),
 	)
+	// 窄容器（<1100px）下右轨收入抽屉的开关；深链段落定位的一次性焦点。
+	const [railDrawerOpen, setRailDrawerOpen] = useState(false)
+	const [focusParagraphId, setFocusParagraphId] = useState<string | undefined>()
 
 	const { workEyebrow, workVolumeId, workChapters } = useEditorWorkInfo({
 		id,
@@ -473,6 +477,9 @@ export function useEditorPage() {
 		chooseScene,
 		setLine,
 		setPosition,
+		paragraphParam,
+		setSource,
+		setFocusParagraphId,
 	})
 
 	const {
@@ -605,7 +612,15 @@ export function useEditorPage() {
 	// 纯草稿更新不依赖任何状态闭包：useCallback 固定引用，
 	// 句子行的 memo 才能按行隔离重渲染。
 	const updateSentence = useCallback(
-		(lineNumber: number, patch: { text?: string; displayAs?: string }) => {
+		(
+			lineNumber: number,
+			patch: {
+				text?: string
+				displayAs?: string
+				kind?: SentenceLine['kind']
+				speaker?: string | null
+			},
+		) => {
 			setDraft((current) => updateSentenceLine(current, lineNumber, patch))
 		},
 		[],
@@ -694,15 +709,9 @@ export function useEditorPage() {
 			next.set('chapterId', value)
 			next.delete('sceneId')
 			next.delete('lineId')
+			next.delete('paragraph')
 			return next
 		})
-
-	// Active portrait for SceneImages
-	const speakingCastMember = activeSentence?.speaker
-		? snapshot.cast.find((m) => m.charId === activeSentence.speaker)
-		: undefined
-	const activePortraitId =
-		speakingCastMember?.assetId ?? snapshot.cast[0]?.assetId
 
 	const rewriting = rewriteOpen || !!proposal
 
@@ -834,6 +843,9 @@ export function useEditorPage() {
 		regeneratingTarget,
 		setRegeneratingTarget,
 		rewriteSourceParagraph,
+		railDrawerOpen,
+		setRailDrawerOpen,
+		focusParagraphId,
 		setRewriteSourceParagraph,
 		sourceAskParagraph,
 		setSourceAskParagraph,
@@ -876,7 +888,6 @@ export function useEditorPage() {
 		compare,
 		setCompare,
 		handleAskAgent,
-		activePortraitId,
 		rewriting,
 		toast,
 	}

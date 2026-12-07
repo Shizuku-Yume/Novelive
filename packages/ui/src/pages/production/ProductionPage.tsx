@@ -24,6 +24,8 @@ import {
 	ModelPreflightNotice,
 	Page,
 	ProgressBar,
+	Tooltip,
+	usePreflight,
 	useToast,
 } from '../../components'
 import {
@@ -127,6 +129,7 @@ const ChapterRow = memo(function ChapterRow({
 	onRetry,
 	onPrioritize,
 	onUnprioritize,
+	hasProducing,
 	onRedo,
 }: {
 	chapter: Chapter
@@ -143,6 +146,8 @@ const ChapterRow = memo(function ChapterRow({
 		prioritize: boolean
 		unprioritize: boolean
 	}
+	/** 队列中是否真有章节在制作：priority 章的「等上一章」只在有制作进行时成立。 */
+	hasProducing: boolean
 	onRetry(workId: string, chapterId: string): void
 	onPrioritize(workId: string, chapterId: string): void
 	onUnprioritize(workId: string, chapterId: string): void
@@ -150,8 +155,12 @@ const ChapterRow = memo(function ChapterRow({
 	onRedo(chapter: Chapter): void
 }) {
 	const { chapterId, issue, priority, status } = chapter
+	// 第一章没有上一章（previous 缺席）时永不显示「等上一章」；
+	// 有上一章时只在它还在制作、或本章被提优先且队列里确有在制作章时显示。
 	const waitForPrev =
-		status === 'waiting' && (priority || previous?.status === 'producing')
+		status === 'waiting' &&
+		previous !== undefined &&
+		(previous.status === 'producing' || (priority && hasProducing))
 	const canPrioritize =
 		phase === 'producing' && status === 'waiting' && !priority && !blocked
 	const drawText = drawProgressText(chapter)
@@ -216,14 +225,6 @@ const ChapterRow = memo(function ChapterRow({
 							{t('编辑')}
 						</ButtonLink>
 					)}
-					<ButtonLink
-						variant="ghost"
-						size="sm"
-						icon={History}
-						to={`${workRoute('runs', workId)}?chapter=${encodeURIComponent(chapterId)}`}
-					>
-						{t('运行记录')}
-					</ButtonLink>
 					<Dropdown
 						label={t('更多')}
 						trigger={
@@ -325,6 +326,7 @@ export function ProductionPage() {
 		snapshot
 	const primary = productionPrimaryAction(snapshot)
 	const queue = useProductionQueue()
+	const { preflight } = usePreflight()
 	const {
 		assets: staleAssets,
 		error: staleError,
@@ -395,6 +397,10 @@ export function ProductionPage() {
 		(chapter) => chapter.status === 'published',
 	).length
 	const flagged = chapters.filter((chapter) => chapter.issue)
+	// 「等上一章」的判定事实：优先章只在队列确实有章节在制作时才显示等待。
+	const hasProducingChapter = chapters.some(
+		(chapter) => chapter.status === 'producing',
+	)
 	const writing = chapters.find(
 		(chapter) => chapter.status === 'producing' && chapter.step !== 'draw',
 	)
@@ -500,7 +506,7 @@ export function ProductionPage() {
 					volume: formatVolumeLabel({ index: project.volumeIndex }),
 				})
 			}
-			title={snapshot.title ? `${snapshot.title} · ${t('制作')}` : t('制作')}
+			title={t('制作')}
 			actions={
 				<div className={styles.actions}>
 					<ButtonLink
@@ -520,20 +526,31 @@ export function ProductionPage() {
 							{stopCopy.title}
 						</Button>
 					)}
-					{primary.id === 'start' && (
-						<Button
-							variant="primary"
-							icon={Play}
-							disabled={pending('production.start')}
-							onClick={() =>
-								void run('production.start', { workId }).then((done) => {
-									if (done) toast(t('开始制作'), Play)
-								})
-							}
-						>
-							{t('开始制作')}
-						</Button>
-					)}
+					{primary.id === 'start' &&
+						(() => {
+							const startBlocked = preflight !== undefined && !preflight.ok
+							const button = (
+								<Button
+									variant="primary"
+									icon={Play}
+									disabled={pending('production.start') || startBlocked}
+									onClick={() =>
+										void run('production.start', { workId }).then((done) => {
+											if (done) toast(t('开始制作'), Play)
+										})
+									}
+								>
+									{t('开始制作')}
+								</Button>
+							)
+							return startBlocked ? (
+								<Tooltip text={t('模型配置未完成，请先到设置里修好预检项')}>
+									{button}
+								</Tooltip>
+							) : (
+								button
+							)
+						})()}
 					{primary.id === 'continuePreparation' && (
 						<Button
 							variant="primary"
@@ -737,6 +754,7 @@ export function ProductionPage() {
 									chapter={chapter}
 									index={index}
 									previous={index > 0 ? chapters[index - 1] : undefined}
+									hasProducing={hasProducingChapter}
 									title={
 										chapterTitles.get(chapter.chapterId) ?? chapter.chapterId
 									}

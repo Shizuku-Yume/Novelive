@@ -1,5 +1,5 @@
-import { ArrowRight, CircleCheck, Eye } from 'lucide-react'
-import { memo, type ReactNode } from 'react'
+import { Check, CircleCheck, Eye } from 'lucide-react'
+import { memo, type ReactNode, useId, useState } from 'react'
 import { Card, EmptyState } from '../../components'
 import { scoped } from '../../i18n'
 import type { ConflictRenderProps } from './BibleProjectionView'
@@ -12,6 +12,7 @@ import { ConflictCompare } from './ConflictCompare'
 import { type EditableSaveResult, EditableText } from './EditableText'
 import { AskAgentButton } from './EntryChips'
 import styles from './ForeshadowingView.module.css'
+import { OccurrenceExpandedRow, OccurrenceToggle } from './occurrences'
 
 const t = scoped('bible')
 /** 条目内联冲突块：挂在卡片/行内部，渲染该条目的全部冲突对比 */
@@ -40,12 +41,19 @@ function EntryConflicts({
 	)
 }
 
-const ForeshadowingRow = memo(function ForeshadowingRow({
+type LifecycleFilter = 'all' | 'unresolved' | 'resolved'
+
+/**
+ * 单条伏笔的两行：主行放字段与「出现位置」开关，
+ * 展开的引文列表整行铺开，不影响主行行高。
+ */
+const ForeshadowingRows = memo(function ForeshadowingRows({
 	entry,
 	focused,
 	chapterCutoff,
 	chapterOrder,
-	renderOccurrences,
+	colSpan,
+	workId,
 	onAskAgent,
 	onPatch,
 	onReload,
@@ -55,7 +63,8 @@ const ForeshadowingRow = memo(function ForeshadowingRow({
 	focused?: boolean
 	chapterCutoff?: number
 	chapterOrder?: ReadonlyMap<string, number>
-	renderOccurrences?: (entry: BibleForeshadowing) => ReactNode
+	colSpan: number
+	workId?: string
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
 		entryId: string,
@@ -64,18 +73,20 @@ const ForeshadowingRow = memo(function ForeshadowingRow({
 	onReload?: () => unknown
 	conflict?: ConflictRenderProps
 }) {
+	const [open, setOpen] = useState(false)
+	const contentId = useId()
 	const closed =
 		Boolean(entry.resolvedChapter) &&
 		isWithinChapter(entry.resolvedChapter, chapterCutoff, chapterOrder)
-	const resolvedLabel = chapterText(entry.resolvedChapter, chapterOrder)
+	const hasConflict = Boolean(conflict && conflict.conflicts.length > 0)
 	return (
-		<li
-			id={`bible-entry-${entry.id}`}
-			data-focused={focused || undefined}
-			className={styles.row}
-		>
-			<div className={`hover-row ${styles.body}`}>
-				<span className={styles.description}>
+		<tbody>
+			<tr
+				id={`bible-entry-${entry.id}`}
+				data-focused={focused || undefined}
+				className="hover-row"
+			>
+				<th scope="row">
 					{onPatch ? (
 						<EditableText
 							text={entry.description}
@@ -88,85 +99,118 @@ const ForeshadowingRow = memo(function ForeshadowingRow({
 					) : (
 						entry.description
 					)}
-				</span>
-				<span className={styles.meta}>
-					{entry.status !== 'confirmed' && (
-						<span className={styles.unreviewed}>{t('未核对')}</span>
+				</th>
+				<td>
+					<span className={`${styles.stage} ${styles.planted}`}>
+						<Eye aria-hidden="true" size={12} strokeWidth={1.8} />
+						{chapterText(entry.plantedChapter, chapterOrder) || '—'}
+					</span>
+				</td>
+				<td>
+					{entry.resolvedChapter ? (
+						<span
+							className={`${styles.stage} ${closed ? styles.resolved : styles.planted}`}
+						>
+							<CircleCheck aria-hidden="true" size={12} strokeWidth={1.8} />
+							{chapterText(entry.resolvedChapter, chapterOrder)}
+						</span>
+					) : (
+						<span className={styles.mutedCell}>—</span>
 					)}
+				</td>
+				<td>
+					<div className={styles.sourceCell}>
+						<OccurrenceToggle
+							entry={entry}
+							open={open}
+							contentId={contentId}
+							onToggle={() => setOpen((value) => !value)}
+						/>
+					</div>
+				</td>
+				<td>
+					{hasConflict ? (
+						<span className={styles.conflictTag}>{t('冲突')}</span>
+					) : closed ? (
+						<span className={styles.statusIcon} title={t('已回收')}>
+							<CircleCheck aria-hidden="true" size={14} strokeWidth={1.8} />
+						</span>
+					) : entry.status === 'confirmed' ? (
+						<span className={styles.statusIcon} title={t('已确认')}>
+							<Check aria-hidden="true" size={14} strokeWidth={1.8} />
+						</span>
+					) : null}
+				</td>
+				<td>
 					{onAskAgent && (
 						<span className={`row-actions ${styles.rowActions}`}>
 							<AskAgentButton onAskAgent={onAskAgent} entryId={entry.id} />
 						</span>
 					)}
-				</span>
-			</div>
-			<span className={styles.lifecycle}>
-				<span className={`${styles.lifecycleStage} ${styles.planted}`}>
-					<Eye aria-hidden="true" size={13} strokeWidth={1.8} />
-					{t('埋于 {{chapter}}', {
-						chapter: chapterText(entry.plantedChapter, chapterOrder),
-					})}
-				</span>
-				<ArrowRight
-					aria-hidden="true"
-					size={13}
-					strokeWidth={1.8}
-					className={styles.lifecycleArrow}
-				/>
-				{closed ? (
-					<span className={`${styles.lifecycleStage} ${styles.resolved}`}>
-						<CircleCheck aria-hidden="true" size={13} strokeWidth={1.8} />
-						{t('{{chapter}} 已回收', { chapter: resolvedLabel })}
-					</span>
-				) : entry.resolvedChapter ? (
-					<span className={`${styles.lifecycleStage} ${styles.planted}`}>
-						<CircleCheck aria-hidden="true" size={13} strokeWidth={1.8} />
-						{t('{{chapter}} 回收', { chapter: resolvedLabel })}
-					</span>
-				) : (
-					<span className={`${styles.lifecycleStage} ${styles.unresolved}`}>
-						<Eye aria-hidden="true" size={13} strokeWidth={1.8} />
-						{t('未回收')}
-					</span>
-				)}
-			</span>
-			{renderOccurrences && (
-				<div className={styles.occurrences}>{renderOccurrences(entry)}</div>
+				</td>
+			</tr>
+			<OccurrenceExpandedRow
+				entry={entry}
+				open={open}
+				contentId={contentId}
+				chapterOrder={chapterOrder}
+				workId={workId}
+				colSpan={colSpan}
+			/>
+			{hasConflict && (
+				<tr>
+					<td colSpan={colSpan}>
+						<EntryConflicts conflict={conflict} compact />
+					</td>
+				</tr>
 			)}
-			<EntryConflicts conflict={conflict} compact />
-		</li>
+		</tbody>
 	)
 })
 
-/** 伏笔：埋设 → 回收 生命周期行视图，未回收状态一眼可读 */
+/** 伏笔：满宽表格视图 + 全部/未回收/已回收分段筛选 */
 export const ForeshadowingView = memo(function ForeshadowingView({
 	entries,
 	focused,
 	chapterCutoff,
 	chapterOrder,
-	renderOccurrences,
 	onAskAgent,
 	onPatch,
 	onReload,
 	conflictFor,
+	workId,
 }: {
 	entries: readonly BibleForeshadowing[]
 	focused?: string
 	chapterCutoff?: number
 	chapterOrder?: ReadonlyMap<string, number>
-	renderOccurrences?: (entry: BibleForeshadowing) => ReactNode
 	onAskAgent?: (entryId: string) => void
+	// renderOccurrences 保留在 props 表面：满宽表格改用 OccurrenceToggle +
+	// OccurrenceExpandedRow 行内展开，父层如仍传入该回调则忽略
+	renderOccurrences?: (entry: BibleForeshadowing) => ReactNode
 	onPatch?: (
 		entryId: string,
 		changes: Record<string, string>,
 	) => Promise<EditableSaveResult>
 	onReload?: () => unknown
 	conflictFor?: (entryId: string) => ConflictRenderProps | undefined
+	workId?: string
 }) {
-	const shown = entries.filter((entry) =>
+	const [filter, setFilter] = useState<LifecycleFilter>('all')
+	const inRange = entries.filter((entry) =>
 		isWithinChapter(entry.plantedChapter, chapterCutoff, chapterOrder),
 	)
-	if (!shown.length)
+	const shown = inRange.filter(
+		(entry) =>
+			filter === 'all' ||
+			(filter === 'resolved') ===
+				Boolean(
+					entry.resolvedChapter &&
+						isWithinChapter(entry.resolvedChapter, chapterCutoff, chapterOrder),
+				),
+	)
+
+	if (!inRange.length)
 		return (
 			<Card>
 				<EmptyState
@@ -176,24 +220,75 @@ export const ForeshadowingView = memo(function ForeshadowingView({
 				/>
 			</Card>
 		)
+
+	const colCount = 6
+	const filterOptions: { key: LifecycleFilter; label: string }[] = [
+		{ key: 'all', label: t('全部') },
+		{ key: 'unresolved', label: t('未回收') },
+		{ key: 'resolved', label: t('已回收') },
+	]
+
 	return (
 		<Card className={styles.card}>
-			<ul className={styles.list}>
-				{shown.map((entry) => (
-					<ForeshadowingRow
-						key={entry.id}
-						entry={entry}
-						focused={focused === entry.id}
-						chapterCutoff={chapterCutoff}
-						chapterOrder={chapterOrder}
-						renderOccurrences={renderOccurrences}
-						onAskAgent={onAskAgent}
-						onPatch={onPatch}
-						onReload={onReload}
-						conflict={conflictFor?.(entry.id)}
-					/>
+			<fieldset className={styles.segmented}>
+				<legend>{t('按回收状态筛选')}</legend>
+				{filterOptions.map((option) => (
+					<button
+						key={option.key}
+						type="button"
+						className={styles.segmentedItem}
+						aria-pressed={filter === option.key}
+						onClick={() => setFilter(option.key)}
+					>
+						{option.label}
+					</button>
 				))}
-			</ul>
+			</fieldset>
+			{shown.length === 0 ? (
+				<p className={styles.emptyFilter}>
+					{filter === 'resolved'
+						? t('没有已回收的伏笔')
+						: t('没有未回收的伏笔')}
+				</p>
+			) : (
+				<div className={styles.tableWrap}>
+					<table className={styles.table}>
+						<thead>
+							<tr>
+								<th scope="col">{t('伏笔内容')}</th>
+								<th scope="col" className={styles.colChapter}>
+									{t('埋设')}
+								</th>
+								<th scope="col" className={styles.colChapter}>
+									{t('回收')}
+								</th>
+								<th scope="col" className={styles.colSource}>
+									{t('出现')}
+								</th>
+								<th scope="col" className={styles.colStatus}>
+									{t('状态')}
+								</th>
+								<th scope="col" className={styles.colActions} />
+							</tr>
+						</thead>
+						{shown.map((entry) => (
+							<ForeshadowingRows
+								key={entry.id}
+								entry={entry}
+								focused={focused === entry.id}
+								chapterCutoff={chapterCutoff}
+								chapterOrder={chapterOrder}
+								colSpan={colCount}
+								workId={workId}
+								onAskAgent={onAskAgent}
+								onPatch={onPatch}
+								onReload={onReload}
+								conflict={conflictFor?.(entry.id)}
+							/>
+						))}
+					</table>
+				</div>
+			)}
 		</Card>
 	)
 })

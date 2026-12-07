@@ -96,6 +96,7 @@ const sharedAssetInfo = {}
 function rowProps(line: SentenceLine, overrides = {}) {
 	return {
 		sentence: line,
+		index: 0,
 		savedRaw: line.raw,
 		active: false,
 		playing: false,
@@ -351,11 +352,10 @@ describe('SentenceRow memo isolation', () => {
 		)
 		const list = view.host.querySelector('.editor-sentence-list')
 		expect(list?.getAttribute('data-windowed')).toBe('true')
-		// 活跃行照常展开编辑区。
+		// 活跃行标记选中态（不再就地展开编辑区——编辑在左栏检查器）。
 		expect(
 			view.host.querySelector('.editor-sentence-card[data-active]'),
 		).toBeTruthy()
-		expect(view.host.querySelector('textarea')).toBeTruthy()
 		await view.unmount()
 
 		const shortLines = scriptLines(

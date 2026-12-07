@@ -10,7 +10,7 @@
 	"{{ctx}} 上下文 · 默认输出": "{{ctx}} コンテキスト · 自動出力",
 	"{{name}} 副本": "{{name}} のコピー",
 	"{{name}}模型": "{{name}}モデル",
-	"{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个角色": "{{providers}} 件のプロバイダー · {{assigned}} / 5 役割を設定済み",
+	"{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个模型角色": "{{providers}} 件のプロバイダー · {{assigned}} / 5 モデル役割を設定済み",
 	"{{provider}} · {{model}}": "{{provider}} · {{model}}",
 	"{{role}}（{{detail}}）": "{{role}}（{{detail}}）",
 	"{{source}} 补全失败：{{message}}": "{{source}} の補完に失敗しました：{{message}}",

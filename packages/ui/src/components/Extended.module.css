@@ -6,7 +6,7 @@
 	align-items: center;
 	gap: var(--space-px-10);
 	padding: var(--space-px-11) var(--space-4);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	font-size: var(--text-13);
 	animation: fade-up var(--dur-base) var(--ease-out);
 }
@@ -52,7 +52,7 @@
 	display: block;
 	max-width: calc(100vw - var(--space-5));
 	padding: var(--space-px-5) var(--space-px-10);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--color-primary);
 	box-shadow: var(--shadow-pop);
 	color: var(--color-on-primary);
@@ -94,7 +94,7 @@
 	width: 18px;
 	height: 18px;
 	border: 1px solid var(--color-outline-variant);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--white-60);
 	transition:
 		border-color var(--dur-fast) var(--ease-out),
@@ -187,7 +187,7 @@
 	gap: var(--space-2);
 	padding: var(--space-px-7) var(--space-px-14);
 	border: 1px solid var(--white-60);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-tag);
 	transition:
 		border-color var(--dur-base) var(--ease-out),
 		background var(--dur-base) var(--ease-out),
@@ -283,7 +283,7 @@
 	flex-direction: column;
 	max-width: 90vw;
 	/* 左缘描边由 --shadow-overlay 自带的 1px hairline 环承担，不叠 border */
-	border-radius: var(--radius-2xl) 0 0 var(--radius-2xl);
+	border-radius: var(--radius-shell) 0 0 var(--radius-shell);
 	background: var(--surface-overlay);
 	box-shadow: var(--shadow-overlay);
 }
@@ -327,7 +327,7 @@
 	display: flex;
 	padding: var(--space-px-6);
 	border: none;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-tag);
 	background: transparent;
 	color: var(--color-on-surface-variant);
 	cursor: pointer;

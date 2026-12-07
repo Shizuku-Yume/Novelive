@@ -92,7 +92,7 @@
 	width: 100%;
 	max-width: 680px;
 	padding: var(--space-7) var(--space-7) var(--space-6);
-	border-radius: var(--radius-2xl);
+	border-radius: var(--radius-shell);
 	animation: fade-up var(--dur-slow) var(--ease-out);
 }
 
@@ -140,13 +140,16 @@
 	gap: var(--space-3);
 	padding: var(--space-5);
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-xl);
+	border-radius: var(--radius-card);
 	background: var(--white-40);
 	color: inherit;
 	font: inherit;
 	text-align: left;
 	cursor: pointer;
-	transition: all var(--dur-base) var(--ease-in-out);
+	transition:
+		border-color var(--dur-base) var(--ease-in-out),
+		background var(--dur-base) var(--ease-in-out),
+		box-shadow var(--dur-base) var(--ease-in-out);
 }
 
 .path[aria-pressed="true"] {

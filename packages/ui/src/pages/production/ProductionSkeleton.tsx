@@ -24,7 +24,7 @@ export function ProductionSkeleton() {
 						<Skeleton height={6} />
 						<Skeleton width={128} height={13} />
 					</div>
-					<Skeleton width={64} height={24} radius="var(--radius-md)" />
+					<Skeleton width={64} height={24} radius="var(--radius-tag)" />
 				</div>
 			</section>
 			<div className={styles.sectionHead}>

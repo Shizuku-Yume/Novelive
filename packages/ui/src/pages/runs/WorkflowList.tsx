@@ -13,11 +13,12 @@ import {
 	EmptyState,
 	ErrorNotice,
 	Skeleton,
+	Tooltip,
 } from '../../components'
 import { i18n, msg, scoped } from '../../i18n'
 import styles from './Runs.module.css'
 import { FlowChip } from './StatusMark'
-import { formatDurationMs, formatRelativeTime } from './traceText'
+import { formatDurationMs, formatRelativeTime, stepLabel } from './traceText'
 import type { WorkflowListState, WorkflowSummary } from './useWorkflows'
 
 const t = scoped('runs')
@@ -37,10 +38,10 @@ export const kindFilterName = {
 } as const
 
 /**
- * 执行行：与制作页章节行同一形态——类型图标 + 标题 + muted 内联元信息
- * （相对时间 · 用时）+ 右侧状态 Chip，整行是进视图 B 的按钮。
- * memo 行：列表刷新时未变的行（同一份 workflow 记录 + 同一个 title）
- * 不重渲染；onSelect 是行内 useCallback 键住的稳定闭包。
+ * 执行行：64px 行高（--radius-card 容器，--radius-inset 悬停行），
+ * 类型图标 + 标题 + 一行紧凑 meta（相对时间 · 用时 · N 项）+
+ * 步骤进度条（每步一条 24×4 语义色段，Tooltip 给步骤名）+
+ * 状态 Chip + chevron。memo 行：列表刷新时未变的行不重渲染。
  */
 const WorkflowRow = memo(function WorkflowRow({
 	workflow,
@@ -60,7 +61,7 @@ const WorkflowRow = memo(function WorkflowRow({
 	return (
 		<button type="button" className={styles.runRow} onClick={handleSelect}>
 			<span className={styles.kindIcon}>
-				<Icon aria-hidden="true" size={16} strokeWidth={1.8} />
+				<Icon aria-hidden="true" size={20} strokeWidth={1.8} />
 			</span>
 			<span className={styles.runLabel}>
 				<span className={styles.runTitle}>{title}</span>
@@ -69,8 +70,12 @@ const WorkflowRow = memo(function WorkflowRow({
 						{formatRelativeTime(workflow.startedAt)}
 					</time>
 					{duration ? ` · ${t('用时 {{duration}}', { duration })}` : null}
+					{workflow.runCount > 0
+						? ` · ${t('{{count}} 项', { count: workflow.runCount })}`
+						: null}
 				</span>
 			</span>
+			<StepProgressStrip steps={workflow.steps} />
 			<FlowChip status={workflow.status} />
 			<ChevronRight
 				className={styles.runChevron}
@@ -81,6 +86,29 @@ const WorkflowRow = memo(function WorkflowRow({
 		</button>
 	)
 })
+
+/**
+ * 步骤进度条：流水线次序的 24×4 语义色段，每段一个 Tooltip 给步骤名。
+ * done → --color-success，running → --color-primary，
+ * attention → --color-error，waiting/stopped → --hairline-strong。
+ */
+function StepProgressStrip({ steps }: { steps: WorkflowSummary['steps'] }) {
+	if (steps.length === 0) return null
+	return (
+		<ul className={styles.progressStrip} aria-hidden="true">
+			{steps.map((step) => (
+				<li key={step.id} className={styles.progressSegmentWrap}>
+					<Tooltip text={stepLabel(step.id)}>
+						<span
+							className={styles.progressSegment}
+							data-status={step.status}
+						/>
+					</Tooltip>
+				</li>
+			))}
+		</ul>
+	)
+}
 
 /** 日期分组：今天 / 昨天 / 本地化的绝对日期。 */
 function dayLabel(at: number, now: number): string {

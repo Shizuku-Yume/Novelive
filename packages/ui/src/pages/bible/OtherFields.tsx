@@ -1,6 +1,7 @@
 import { ChevronDown } from 'lucide-react'
 import { useId, useState } from 'react'
 import { Collapse } from '../../components'
+import { hiddenBibleKeys } from '../../format/bible-fields'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
 import { StructuredValue } from './StructuredValue'
@@ -8,7 +9,7 @@ import { labelFor } from './valueFormat'
 
 const t = scoped('bible')
 
-const otherFieldOmit = [
+const otherFieldOmit: readonly string[] = [
 	'id',
 	'status',
 	'occurrences',
@@ -16,23 +17,29 @@ const otherFieldOmit = [
 	'layer',
 	'scope',
 	'path',
-] as const
+]
 
-/** 未被策展处理的开放键统一收进默认折叠的「其他信息」 */
+/** 未被策展处理的开放键统一收进默认折叠的「其他信息」；未知键与内部细节永不渲染 */
 export function OtherFields({
 	entry,
 	omit = [],
 	chapterOrder,
 	characters,
+	workId,
 }: {
 	entry: Record<string, unknown>
 	omit?: readonly string[]
 	chapterOrder?: ReadonlyMap<string, number>
 	characters?: readonly { id: string; name: string }[]
+	workId?: string
 }) {
-	const hidden = [...otherFieldOmit, ...omit]
 	const items = Object.entries(entry).filter(
-		([key, value]) => !hidden.includes(key) && value !== undefined,
+		([key, value]) =>
+			value !== undefined &&
+			!otherFieldOmit.includes(key) &&
+			!omit.includes(key) &&
+			!hiddenBibleKeys.has(key) &&
+			labelFor(key) !== undefined,
 	)
 	if (!items.length) return null
 	return (
@@ -40,6 +47,7 @@ export function OtherFields({
 			items={items}
 			chapterOrder={chapterOrder}
 			characters={characters}
+			workId={workId}
 		/>
 	)
 }
@@ -48,10 +56,12 @@ function OtherFieldsDisclosure({
 	items,
 	chapterOrder,
 	characters,
+	workId,
 }: {
 	items: [string, unknown][]
 	chapterOrder?: ReadonlyMap<string, number>
 	characters?: readonly { id: string; name: string }[]
+	workId?: string
 }) {
 	const [open, setOpen] = useState(false)
 	const id = useId()
@@ -89,7 +99,7 @@ function OtherFieldsDisclosure({
 							<dd>
 								<StructuredValue
 									value={value}
-									ctx={{ key, chapterOrder, characters }}
+									ctx={{ key, chapterOrder, characters, workId }}
 								/>
 							</dd>
 						</div>

@@ -12,6 +12,31 @@
 	min-width: 0;
 }
 
+/* 宽余量（容器 >= 960px）：文字栏（来源/警示/描述/补充）固定 560px，
+   参考图与样张候选占余量——两栏并排，不再出现右侧大段空白。 */
+@container (min-width: 960px) {
+	.body {
+		grid-template-columns: minmax(0, 560px) minmax(0, 1fr);
+		align-items: start;
+	}
+}
+
+.textColumn,
+.mediaColumn {
+	display: grid;
+	gap: var(--space-5);
+	min-width: 0;
+	align-content: start;
+}
+
+/* 区块标题行：SectionLabel 居左，右侧可挂安静入口（在画风库中编辑）。 */
+.blockHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
 /* 来源行：Sparkles + 一行安静的来源说明（研究 §一，不做横幅） */
 .source {
 	display: flex;
@@ -52,17 +77,6 @@
 	font-size: var(--text-14);
 	line-height: 1.7;
 	white-space: pre-wrap;
-}
-
-.libraryLink {
-	justify-self: start;
-	color: var(--color-primary);
-	font-size: var(--text-13);
-	text-decoration: none;
-}
-
-.libraryLink:hover {
-	text-decoration: underline;
 }
 
 .supplement {
@@ -257,10 +271,9 @@
 
 .cellActions {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--space-2);
-	overflow-x: auto;
-	scrollbar-width: none;
 }
 
 .caption {

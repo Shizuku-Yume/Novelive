@@ -76,7 +76,10 @@ export function ModelSettingsPage() {
 				</Link>
 			}
 			actions={
-				config && !('configError' in config) && tab === 'providers' ? (
+				config &&
+				!('configError' in config) &&
+				tab === 'providers' &&
+				config.providers.length > 0 ? (
 					<Button
 						variant="primary"
 						icon={Plus}

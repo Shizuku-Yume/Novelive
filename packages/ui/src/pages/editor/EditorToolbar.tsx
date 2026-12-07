@@ -1,16 +1,19 @@
 import {
 	BookmarkPlus,
 	BookOpen,
+	Check,
 	History,
 	MoreHorizontal,
+	Pause,
 	Play,
 	Redo2,
 	RotateCcw,
+	ScrollText,
+	Square,
 	Undo2,
 	WandSparkles,
 } from 'lucide-react'
-import { Button } from '../../components/Button'
-import { Chip } from '../../components/Card'
+import { Button, IconButton } from '../../components/Button'
 import { Dropdown } from '../../components/Dropdown'
 import { Tooltip } from '../../components/Extended'
 import { scoped } from '../../i18n'
@@ -21,6 +24,7 @@ export interface EditorToolbarProps {
 	hasScene: boolean
 	source: boolean
 	preview: boolean
+	paused: boolean
 	undoLinesCount: number
 	redoStackCount: number
 	dirty: boolean
@@ -28,6 +32,8 @@ export interface EditorToolbarProps {
 	busy: boolean
 	onToggleSource(): void
 	onStartPreview(): void
+	onTogglePause(): void
+	onStopPreview(): void
 	onUndo(): void
 	onRedo(): void
 	onOpenHistory(): void
@@ -35,12 +41,15 @@ export interface EditorToolbarProps {
 	onOpenRewrite(): void
 	onDiscard(): void
 	onSave(): void
+	/** 窄容器（<1100px）下剧本轨收成右侧抽屉：按钮只在该档显示（CSS 控制）。 */
+	onOpenRailDrawer(): void
 }
 
 export function EditorToolbar({
 	hasScene,
 	source,
 	preview,
+	paused,
 	undoLinesCount,
 	redoStackCount,
 	dirty,
@@ -48,6 +57,8 @@ export function EditorToolbar({
 	busy,
 	onToggleSource,
 	onStartPreview,
+	onTogglePause,
+	onStopPreview,
 	onUndo,
 	onRedo,
 	onOpenHistory,
@@ -55,31 +66,58 @@ export function EditorToolbar({
 	onOpenRewrite,
 	onDiscard,
 	onSave,
+	onOpenRailDrawer,
 }: EditorToolbarProps) {
 	return (
 		<div className="editor-actions">
-			<Tooltip text={t('打开 / 收起原文对照')}>
-				<Button
-					icon={BookOpen}
-					aria-label={t('原文对照')}
-					aria-expanded={source}
-					data-active={source || undefined}
-					disabled={!hasScene}
-					onClick={onToggleSource}
-				/>
-			</Tooltip>
-			<Tooltip
-				text={
-					preview ? t('重新从当前句预览') : t('预览：从当前句开始在舞台上播放')
-				}
+			<Button
+				icon={BookOpen}
+				aria-label={t('原文')}
+				aria-pressed={source}
+				data-active={source || undefined}
+				disabled={!hasScene}
+				onClick={onToggleSource}
 			>
+				{t('原文')}
+			</Button>
+			<Button
+				icon={ScrollText}
+				className="editor-rail-toggle"
+				aria-label={t('剧本')}
+				disabled={!hasScene}
+				onClick={onOpenRailDrawer}
+			>
+				{t('剧本')}
+			</Button>
+			{preview ? (
+				<>
+					<Button
+						icon={paused ? Play : Pause}
+						aria-label={paused ? t('继续') : t('暂停')}
+						disabled={!hasScene || busy}
+						onClick={onTogglePause}
+					>
+						{paused ? t('继续') : t('暂停')}
+					</Button>
+					<Button
+						icon={Square}
+						aria-label={t('停止预览')}
+						disabled={!hasScene}
+						onClick={onStopPreview}
+					>
+						{t('停止')}
+					</Button>
+				</>
+			) : (
 				<Button
 					icon={Play}
 					aria-label={t('从当前句预览')}
 					disabled={!hasScene || busy}
 					onClick={onStartPreview}
-				/>
-			</Tooltip>
+				>
+					{t('预览')}
+				</Button>
+			)}
 			<Tooltip
 				text={
 					undoLinesCount || dirty
@@ -87,9 +125,9 @@ export function EditorToolbar({
 						: t('没有可撤销的修改')
 				}
 			>
-				<Button
+				<IconButton
 					icon={Undo2}
-					aria-label={t('撤销')}
+					label={t('撤销')}
 					disabled={(!undoLinesCount && !dirty) || busy}
 					onClick={onUndo}
 				/>
@@ -99,16 +137,16 @@ export function EditorToolbar({
 					redoStackCount ? t('重做（Ctrl/⌘+Shift+Z）') : t('没有可重做的修改')
 				}
 			>
-				<Button
+				<IconButton
 					icon={Redo2}
-					aria-label={t('重做')}
+					label={t('重做')}
 					disabled={!redoStackCount || dirty || busy}
 					onClick={onRedo}
 				/>
 			</Tooltip>
 			<Dropdown
 				label={t('更多')}
-				className="editor-toolbar-dropdown nl-btn glass-panel"
+				className="editor-toolbar-dropdown nl-btn"
 				trigger={
 					<MoreHorizontal aria-hidden="true" size={16} strokeWidth={1.8} />
 				}
@@ -128,35 +166,41 @@ export function EditorToolbar({
 				]}
 			/>
 			<Button
-				variant="primary"
+				variant="secondary"
 				icon={WandSparkles}
 				disabled={!hasScene || busy || dirty}
 				onClick={onOpenRewrite}
 			>
-				{t('让 Agent 重写本场景')}
+				{t('重写本场景')}
 			</Button>
-			{(dirty || pendingRefresh) && (
-				<div className="editor-draft-actions">
-					{dirty && <Chip>{t('未保存')}</Chip>}
-					<Button
-						variant="ghost"
-						icon={RotateCcw}
-						disabled={busy}
-						onClick={onDiscard}
-					>
-						{t('放弃修改')}
-					</Button>
-					<Tooltip text={t('保存修改（Ctrl/⌘+S）')}>
+			<div className="editor-save-slot">
+				{dirty || pendingRefresh ? (
+					<>
 						<Button
-							variant="primary"
-							disabled={!dirty || busy}
-							onClick={onSave}
+							variant="ghost"
+							icon={RotateCcw}
+							disabled={busy}
+							onClick={onDiscard}
 						>
-							{t('保存')}
+							{t('放弃')}
 						</Button>
-					</Tooltip>
-				</div>
-			)}
+						<Tooltip text={t('保存修改（Ctrl/⌘+S）')}>
+							<Button
+								variant="primary"
+								disabled={!dirty || busy}
+								onClick={onSave}
+							>
+								{t('保存')}
+							</Button>
+						</Tooltip>
+					</>
+				) : (
+					<span className="editor-saved-note">
+						<Check aria-hidden="true" size={13} strokeWidth={1.8} />
+						{t('已保存')}
+					</span>
+				)}
+			</div>
 		</div>
 	)
 }

@@ -7,6 +7,7 @@ import {
 	EmptyState,
 	ErrorNotice,
 	Page,
+	ScrollArea,
 	Skeleton,
 	useToast,
 } from '../../components'
@@ -158,8 +159,37 @@ export function RunsPage() {
 		[setParams],
 	)
 
+	// 详情容器宽度达到 ≥960px 时内联分栏显示条目检查器；低于时退回右侧抽屉。
+	// 用回调 ref：detail 异步加载完成后挂载 .detailSplit 时才会触发监听。
+	const [splitEl, setSplitEl] = useState<HTMLDivElement | null>(null)
+	const [inlineInspector, setInlineInspector] = useState(false)
+	useEffect(() => {
+		if (!splitEl) return
+		setInlineInspector(splitEl.clientWidth >= 960)
+		const observer = new ResizeObserver((entries) => {
+			for (const entry of entries) {
+				setInlineInspector(entry.contentRect.width >= 960)
+			}
+		})
+		observer.observe(splitEl)
+		return () => observer.disconnect()
+	}, [splitEl])
+
 	const detailState = useWorkflowDetail(workId, runParam)
 	const detail = detailState.detail
+
+	// Auto-seleção no modo inline (≥1100px): ao abrir o detalhe sem item na URL,
+	// seleciona o primeiro item que precisa de atenção → running → done → primeiro.
+	useEffect(() => {
+		if (!inlineInspector || !detail || itemParam) return
+		const flat = detail.steps.flatMap((step) => step.items)
+		const pick =
+			flat.find((item) => item.status === 'attention') ??
+			flat.find((item) => item.status === 'running') ??
+			flat.find((item) => item.status === 'done') ??
+			flat[0]
+		if (pick) selectItem(pick.itemKey)
+	}, [inlineInspector, detail, itemParam, selectItem])
 
 	// 条目标题/副行：全部步骤合在一张表（标题只依赖条目自身，与展开状态无关）。
 	const itemLabels = useMemo(() => {
@@ -267,12 +297,26 @@ export function RunsPage() {
 		(itemState.detail && itemTitle(itemState.detail.item, chapters)) ||
 		t('条目详情')
 
+	const inspector = itemParam ? (
+		<ItemInspector
+			workId={workId}
+			detail={itemState.detail}
+			missing={itemState.missing}
+			failure={itemState.failure}
+			loaded={itemState.loaded}
+			title={itemDrawerTitle}
+			onActionDone={refreshAll}
+			openAgent={openAgent}
+		/>
+	) : null
+
 	return (
 		<Page
-			width="list"
+			width="full"
 			eyebrow={
 				<Link className={styles.backLink} to={workRoute('runs', workId)}>
-					{t('← 运行记录')}
+					<ArrowLeft aria-hidden="true" size={13} strokeWidth={1.8} />
+					{t('运行记录')}
 				</Link>
 			}
 			title={detail ? titleFor(detail.summary) : t('运行记录')}
@@ -337,33 +381,43 @@ export function RunsPage() {
 							/>
 						</div>
 					) : (
-						<WorkflowSteps
-							steps={detail.steps}
-							identity={detail.summary.workflowKey}
-							labels={itemLabels}
-							subtitles={itemSubtitles}
-							onSelectItem={selectItem}
-						/>
+						<div
+							ref={setSplitEl}
+							className={styles.detailSplit}
+							data-inline={inlineInspector ? 'true' : undefined}
+						>
+							<WorkflowSteps
+								steps={detail.steps}
+								identity={detail.summary.workflowKey}
+								labels={itemLabels}
+								subtitles={itemSubtitles}
+								workflowStatus={detail.summary.status}
+								onSelectItem={selectItem}
+							/>
+							{inlineInspector ? (
+								<aside className={styles.inspectorPane}>
+									{itemParam ? (
+										<ScrollArea className={styles.inspectorScroll}>
+											{inspector}
+										</ScrollArea>
+									) : (
+										<div className={styles.inspectorEmpty}>
+											<p>{t('选择左侧条目查看详情')}</p>
+										</div>
+									)}
+								</aside>
+							) : null}
+						</div>
 					)}
 				</>
 			)}
 			<Drawer
-				open={itemParam !== null}
+				open={itemParam !== null && !inlineInspector}
 				title={itemDrawerTitle}
 				width={560}
 				onClose={() => selectItem(null)}
 			>
-				{itemParam ? (
-					<ItemInspector
-						workId={workId}
-						detail={itemState.detail}
-						missing={itemState.missing}
-						failure={itemState.failure}
-						loaded={itemState.loaded}
-						onActionDone={refreshAll}
-						openAgent={openAgent}
-					/>
-				) : null}
+				{inspector}
 			</Drawer>
 		</Page>
 	)

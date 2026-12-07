@@ -1080,4 +1080,122 @@ describe('agent workflow projection', () => {
 			expect(repeated).toBe(item?.thumbnail)
 		}
 	})
+
+	it('groups import-illustration-crops runs into the preparation screening step with the source image resolved', async () => {
+		using project = await openProject()
+		const db = project.database
+		seedWorkRow(db)
+		const cacheDir = join(dataDir, 'cache')
+		const png = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+			'base64',
+		)
+		// The stored source illustration plus the persisted crop index naming
+		// its project path — the resolver's authoritative mapping.
+		const illustrationPath = 'source/imports/illustrations/illustration-1.png'
+		await project.writeFile(illustrationPath, png)
+		await project.writeFile(
+			'source/imports/illustrations/crops/index.json',
+			JSON.stringify({
+				formatVersion: 1,
+				illustrations: [
+					{
+						id: 'illustration-1',
+						cachePath: illustrationPath,
+						colorMode: 'color',
+						sightings: [],
+					},
+				],
+				characters: [],
+				failures: [],
+			}),
+		)
+		insertRuns(db, ref.workId, [
+			{
+				runId: 'crop1',
+				stage: 'import-illustration-crops',
+				promptId: 'import.illustration-crops',
+				scopeKey: 'import-illustration-crops:illustration-1',
+				result: {
+					colorMode: 'color',
+					characters: [
+						{
+							characterId: 'traveler',
+							body: { ymin: 0, xmin: 0, ymax: 900, xmax: 500 },
+							face: { ymin: 0, xmin: 0, ymax: 200, xmax: 200 },
+							confidence: 0.9,
+						},
+					],
+				},
+				startedAt: 1000,
+				endedAt: 2000,
+			},
+		])
+
+		const list = await listWorkflowsCommand(project, { workId: ref.workId })
+		// The crop pass is preparation work, never a standalone Agent 对话.
+		expect(
+			list.workflows.find((workflow) => workflow.kind === 'agent'),
+		).toBeUndefined()
+		const preparation = list.workflows.find(
+			(workflow) => workflow.kind === 'preparation',
+		)
+		expect(preparation).toBeDefined()
+
+		const detail = await readWorkflowCommand(project, cacheDir, {
+			workId: ref.workId,
+			workflowKey: preparation?.workflowKey ?? '',
+		})
+		if (!detail.found) throw new Error('preparation missing')
+		const screening = detail.steps.find((step) => step.id === 'screening')
+		const item = screening?.items.find(
+			(entry) => entry.itemKey === 'crop:illustration-1',
+		)
+		expect(item).toBeDefined()
+		// Recognized character ids resolve to committed-bible names.
+		expect(item?.subject.names).toEqual(['旅人'])
+		expect(item?.subject.sourcePath).toBe('illustration-1')
+		expect(item?.thumbnail).toMatch(/^production\/[0-9a-f]{64}\.png$/)
+
+		// The item detail serves the same cached copy so the Runs UI draws
+		// the crop boxes over the real illustration.
+		const itemDetail = await readItemCommand(project, cacheDir, {
+			workId: ref.workId,
+			workflowKey: 'preparation',
+			itemKey: 'crop:illustration-1',
+		})
+		if (itemDetail.found)
+			expect(itemDetail.sourceImage).toBe(item?.thumbnail ?? null)
+	})
+
+	it('falls back to the illustration file name when crop runs recognized nobody', async () => {
+		using project = await openProject()
+		const db = project.database
+		seedWorkRow(db)
+		insertRuns(db, ref.workId, [
+			{
+				runId: 'crop1',
+				stage: 'import-illustration-crops',
+				promptId: 'import.illustration-crops',
+				scopeKey: 'import-illustration-crops:source/references/visual-01.png',
+				result: { colorMode: 'color', characters: [] },
+				startedAt: 1000,
+				endedAt: 2000,
+			},
+		])
+		const list = await listWorkflowsCommand(project, { workId: ref.workId })
+		const preparation = list.workflows.find(
+			(workflow) => workflow.kind === 'preparation',
+		)
+		const detail = await readWorkflowCommand(project, join(dataDir, 'cache'), {
+			workId: ref.workId,
+			workflowKey: preparation?.workflowKey ?? '',
+		})
+		if (!detail.found) throw new Error('preparation missing')
+		const screening = detail.steps.find((step) => step.id === 'screening')
+		const item = screening?.items.find(
+			(entry) => entry.itemKey === 'crop:source/references/visual-01.png',
+		)
+		expect(item?.subject.names).toEqual(['visual-01.png'])
+	})
 })

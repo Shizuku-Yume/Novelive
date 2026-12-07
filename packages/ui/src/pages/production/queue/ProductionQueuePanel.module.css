@@ -28,7 +28,7 @@
 	align-items: center;
 	gap: var(--space-3);
 	padding: var(--space-px-10) var(--space-3);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 }
 
 a.row {
@@ -40,7 +40,7 @@ a.row {
 	width: 28px;
 	height: 38px;
 	flex-shrink: 0;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-inset);
 }
 
 .rowText {
@@ -86,6 +86,11 @@ a.rowLink {
 .chevron {
 	flex-shrink: 0;
 	color: var(--color-outline);
+}
+
+.reorder {
+	display: inline-flex;
+	gap: var(--space-px-2);
 }
 
 .topAction {

@@ -93,7 +93,12 @@ export function parseSentenceLines(nvs: string): SentenceLine[] {
 export function updateSentenceLine(
 	nvs: string,
 	lineNumber: number,
-	patch: { text?: string; displayAs?: string },
+	patch: {
+		text?: string
+		displayAs?: string
+		kind?: SentenceKind
+		speaker?: string | null
+	},
 ): string {
 	const parts = nvs.split(/(\r\n?|\n)/)
 	const lineIndex = (lineNumber - 1) * 2
@@ -102,13 +107,27 @@ export function updateSentenceLine(
 	const parsed = parseRawSentence(raw, lineNumber)
 	if (!parsed) return nvs
 
+	const nextKind = patch.kind ?? parsed.kind
+	const nextSpeaker =
+		patch.speaker !== undefined ? (patch.speaker ?? undefined) : parsed.speaker
+
 	let prefix = parsed.prefix
-	if (patch.displayAs !== undefined && parsed.speaker) {
-		const sanitizedAlias = patch.displayAs.replace(/[:\r\n]+/g, '').trim()
+	if (
+		patch.displayAs !== undefined ||
+		patch.kind !== undefined ||
+		patch.speaker !== undefined
+	) {
+		const alias =
+			patch.displayAs !== undefined ? patch.displayAs : (parsed.displayAs ?? '')
+		const sanitizedAlias = alias.replace(/[:\r\n]+/g, '').trim()
 		const colonSpace = parsed.prefix.match(/:\s*$/)?.[0] ?? ': '
-		prefix = `${parsed.speaker}${parsed.kind === 'inner' ? ' (inner)' : ''}${
-			sanitizedAlias ? ` as ${sanitizedAlias}` : ''
-		}${colonSpace}`
+		if (nextSpeaker) {
+			prefix = `${nextSpeaker}${nextKind === 'inner' ? ' (inner)' : ''}${
+				sanitizedAlias ? ` as ${sanitizedAlias}` : ''
+			}${colonSpace}`
+		} else {
+			prefix = colonSpace
+		}
 	}
 
 	const nextText = (patch.text ?? parsed.text).replace(/[\r\n]+/g, ' ')

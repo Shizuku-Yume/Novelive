@@ -1,6 +1,6 @@
-import { Maximize2, Mountain, RefreshCw } from 'lucide-react'
-import { memo, type ReactNode } from 'react'
-import { Button, Chip, Spinner, Tooltip } from '../../components'
+import { ImageIcon, Maximize2, Mountain, RefreshCw } from 'lucide-react'
+import { memo, type ReactNode, useState } from 'react'
+import { Button, SectionLabel, Spinner } from '../../components'
 import { Dropdown, type DropdownItem } from '../../components/Dropdown'
 import { scoped } from '../../i18n'
 import type { ConflictRenderProps } from './BibleProjectionView'
@@ -8,6 +8,7 @@ import {
 	assetResourceUrl,
 	type BibleLocation,
 	chapterText,
+	hashIndex,
 	isWithinChapter,
 	locationCandidateAssetIds,
 	nameOrSlug,
@@ -56,7 +57,64 @@ const handledLocationKeys = [
 	'changes',
 	'firstSeenChapter',
 	'revealedChapter',
+	'evidence',
 ] as const
+
+/** 变体 16:9 缩略图块：有素材渲染真图，未出图给渐变占位 + 名称说明条 */
+const VariantThumb = memo(function VariantThumb({
+	location,
+	variant,
+	resolvedAssets,
+	assetVersions,
+	onPreview,
+}: {
+	location: BibleLocation
+	variant: { id: string; description: string }
+	resolvedAssets?: ResolvedAssetMap
+	assetVersions?: Readonly<Record<string, number>>
+	onPreview?: (target: PreviewTarget) => void
+}) {
+	const assetId = `${location.id}/${variant.id}`
+	const cachePath = resolvedAssets?.[assetId] ?? undefined
+	const url = cachePath
+		? assetResourceUrl(cachePath, assetVersions?.[assetId])
+		: undefined
+	const label = nameOrSlug(variant)
+	const open = () =>
+		onPreview?.({
+			kind: 'location',
+			locId: location.id,
+			assetId,
+			title: `${location.name} · ${label}`,
+			variants: location.variants,
+			description: variant.description,
+		})
+	return (
+		<button
+			type="button"
+			className={`${styles.variantTile} ${url ? styles.tileHasImg : ''}`}
+			onClick={open}
+		>
+			{url ? (
+				<>
+					<img
+						className={styles.tileImg}
+						src={url}
+						alt={label}
+						loading="lazy"
+						decoding="async"
+					/>
+					<span className={styles.tileScrim} aria-hidden="true" />
+				</>
+			) : (
+				<span className={styles.variantEmpty} aria-hidden="true">
+					<Mountain size={18} strokeWidth={1.8} />
+				</span>
+			)}
+			<span className={styles.variantCaption}>{label}</span>
+		</button>
+	)
+})
 
 export const LocationCard = memo(function LocationCard({
 	location,
@@ -67,6 +125,7 @@ export const LocationCard = memo(function LocationCard({
 	assetVersions,
 	regenKeys,
 	occurrences,
+	workId,
 	onPreview,
 	regenMenuItems,
 	onAskAgent,
@@ -82,6 +141,7 @@ export const LocationCard = memo(function LocationCard({
 	assetVersions?: Readonly<Record<string, number>>
 	regenKeys?: Readonly<Record<string, boolean>>
 	occurrences?: ReactNode
+	workId?: string
 	onPreview?: (target: PreviewTarget) => void
 	regenMenuItems?: (assetId: string, label: string) => DropdownItem[]
 	onAskAgent?: (entryId: string) => void
@@ -155,8 +215,7 @@ export const LocationCard = memo(function LocationCard({
 				<p className={styles.conflictBox}>{location.conflict}</p>
 			)}
 
-			{/* 16:9 基准图图块：宽高比容器先占位，图片解码完成也不推挤布局。
-			    外壳网格（一行最多 3 张）由分类视图层提供。 */}
+			{/* 16:9 基准图图块：宽高比容器先占位，图片解码完成也不推挤布局 */}
 			{/* biome-ignore lint/a11y/useSemanticElements: 媒体块内嵌预览/重绘子操作，不能用原生 button 嵌套 */}
 			<div
 				className={`${styles.tile} ${imgUrl ? styles.tileHasImg : ''}`}
@@ -252,20 +311,21 @@ export const LocationCard = memo(function LocationCard({
 			)}
 
 			{variants.length > 0 && (
-				<div className={styles.variantChips}>
-					{variants.map((variant) => {
-						const text = nameOrSlug(variant)
-						const tip = variant.description?.trim()
-						// 描述全文已在 chip 上时不重复浮层；chip 为人性化缩写时浮层给描述
-						if (!tip || tip === text)
-							return <Chip key={variant.id}>{text}</Chip>
-						return (
-							<Tooltip key={variant.id} text={tip}>
-								<Chip>{text}</Chip>
-							</Tooltip>
-						)
-					})}
-				</div>
+				<section className={styles.variantSection}>
+					<SectionLabel>{t('时段变体')}</SectionLabel>
+					<div className={styles.variantGrid}>
+						{variants.map((variant) => (
+							<VariantThumb
+								key={variant.id}
+								location={location}
+								variant={variant}
+								resolvedAssets={resolvedAssets}
+								assetVersions={assetVersions}
+								onPreview={onPreview}
+							/>
+						))}
+					</div>
+				</section>
 			)}
 
 			<ChangeList
@@ -278,11 +338,124 @@ export const LocationCard = memo(function LocationCard({
 				entry={location as unknown as Record<string, unknown>}
 				omit={handledLocationKeys}
 				chapterOrder={chapterOrder}
+				workId={workId}
 			/>
 
 			{occurrences}
 
 			<EntryConflicts conflict={conflict} />
 		</article>
+	)
+})
+
+/** 侧栏参考图缩略块：真图直读，加载失败退渐变 + 图标占位 */
+const RailRefThumb = memo(function RailRefThumb({
+	reference,
+	references,
+	index,
+	onPreview,
+}: {
+	reference: { path: string; description: string }
+	references: readonly { path: string; description: string }[]
+	index: number
+	onPreview?: (target: PreviewTarget) => void
+}) {
+	const [failed, setFailed] = useState(false)
+	const url = assetResourceUrl(reference.path)
+	const previewAt = (i: number): PreviewTarget => {
+		const ref = references[i]
+		return {
+			kind: 'reference',
+			title: ref.description,
+			description: ref.description,
+			path: ref.path,
+			gradientIndex: hashIndex(ref.path, 6),
+			index: i,
+			count: references.length,
+			onStep: (delta) => onPreview?.(previewAt(i + delta)),
+		}
+	}
+	const open = () => onPreview?.(previewAt(index))
+	return (
+		<button
+			type="button"
+			className={styles.railThumb}
+			style={{ background: `var(--cover-${hashIndex(reference.path, 6)})` }}
+			onClick={open}
+		>
+			{url && !failed ? (
+				<img
+					className={styles.railImg}
+					src={url}
+					alt={reference.description}
+					loading="lazy"
+					decoding="async"
+					onError={() => setFailed(true)}
+				/>
+			) : (
+				<span className={styles.railThumbEmpty} aria-hidden="true">
+					<ImageIcon size={16} strokeWidth={1.8} />
+				</span>
+			)}
+			<span className={styles.railThumbCaption}>{reference.description}</span>
+		</button>
+	)
+})
+
+/** 地点情境侧栏：参考图缩略网格 + 出现位置；column 竖排 / strip 横条 */
+export const LocationRail = memo(function LocationRail({
+	location,
+	occurrences,
+	onPreview,
+	variant,
+}: {
+	location: BibleLocation
+	occurrences?: ReactNode
+	resolvedAssets?: ResolvedAssetMap
+	assetVersions?: Readonly<Record<string, number>>
+	onPreview?: (target: PreviewTarget) => void
+	chapterOrder?: ReadonlyMap<string, number>
+	workId?: string
+	variant: 'column' | 'strip'
+}) {
+	const references = location.references ?? []
+	if (!references.length && !occurrences) return null
+	return (
+		<aside
+			className={`${styles.rail} ${variant === 'strip' ? styles.railStrip : ''}`}
+			data-variant={variant}
+			aria-label={t('情境侧栏')}
+		>
+			{references.length > 0 && (
+				<section className={styles.railSection}>
+					<SectionLabel>{t('参考图')}</SectionLabel>
+					<div className={styles.railThumbGrid}>
+						{(() => {
+							const seen = new Map<string, number>()
+							return references.map((ref, index) => {
+								const base = `${ref.path}-${ref.description}`
+								const dup = (seen.get(base) ?? 0) + 1
+								seen.set(base, dup)
+								return (
+									<RailRefThumb
+										key={`${base}-${dup}`}
+										reference={ref}
+										references={references}
+										index={index}
+										onPreview={onPreview}
+									/>
+								)
+							})
+						})()}
+					</div>
+				</section>
+			)}
+			{occurrences && (
+				<section className={styles.railSection}>
+					<SectionLabel>{t('出现位置')}</SectionLabel>
+					{occurrences}
+				</section>
+			)}
+		</aside>
 	)
 })

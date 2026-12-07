@@ -76,6 +76,8 @@ export interface IndexRow {
 	subtitle?: string
 	entry: BibleEntry
 	status: 'conflict' | 'candidate' | 'confirmed'
+	/** 头像素材的宿主条目 id：关系索引行挂角色 id（`char:<id>` 行不直接对应条目 id） */
+	avatarEntryId?: string
 }
 
 /** 索引分组：存在冲突 → 主要 → 其他（搜索与章节截止已应用） */
@@ -161,6 +163,9 @@ export interface BibleProjectionData {
 	setSearchQuery: (query: string) => void
 	/** 索引分组（冲突 → 主要 → 其他；搜索词与章节截止已应用） */
 	indexGroups: IndexGroups
+	/** 「N 条未核对」过滤芯片：开启后索引/列表只留候选与冲突条目 */
+	unreviewedOnly: boolean
+	setUnreviewedOnly: (value: boolean | ((v: boolean) => boolean)) => void
 	/** 全部待定冲突的有序列表（分类标签页顺序 → 条目名），J/K 导航按此顺序 */
 	conflicts: ConflictItem[]
 	/** 当前键盘审阅聚焦的冲突 key */
@@ -286,7 +291,9 @@ function proposalChanges(proposal: Proposal): ProposalChangeRow[] {
 }
 
 /** 字段级差异提取：新值相对原值的每个顶层键一行；状态/证据等内部键
- *  不上屏，章节、角色引用、枚举、参考图全部经 valueFormat 转可读文本。 */
+ *  不上屏，章节、角色引用、枚举、参考图全部经 valueFormat 转可读文本。
+ *  字段词典不认识的键（bibleFieldLabel → undefined）整行省略，
+ *  绝不把英文键名拆词上屏。 */
 function diffFields(
 	before: Record<string, unknown> | undefined,
 	after: Record<string, unknown>,
@@ -307,6 +314,8 @@ function diffFields(
 	const fields: ConflictField[] = []
 	for (const key of Object.keys(after)) {
 		if (hidden.has(key)) continue
+		const label = labelFor(key)
+		if (label === undefined) continue
 		const afterValue = after[key]
 		if (afterValue === undefined) continue
 		const beforeValue = before?.[key]
@@ -315,7 +324,7 @@ function diffFields(
 			formatConflictValue(value, { ...ctx, key })
 		fields.push({
 			key,
-			label: labelFor(key),
+			label,
 			before: beforeValue === undefined ? undefined : format(beforeValue),
 			after: format(afterValue),
 		})
@@ -338,17 +347,33 @@ interface DeferredReject {
 export function useBibleProjection({
 	workId,
 	volumeId,
+	initialCategory,
+	initialEntry,
 }: {
 	workId: string | undefined
 	volumeId: string
+	/** URL 深链（`?category=`）：非法值回落默认分类 */
+	initialCategory?: string
+	/** URL 深链（`?entry=`）：定位具体条目或关系角色组（`char:<id>`） */
+	initialEntry?: string
 }) {
 	const toast = useToast()
 	const outlet = useOutletContext<AgentOutlet | undefined>()
-	const [category, setCategory] = useState<CategoryKey>('characters')
+	// URL 深链：?category= 非法值回落 characters；?entry= 首帧聚焦（含关系
+	// 角色组 `char:<id>` 约定——Runs/编辑器链接可直接落到目标条目）。
+	const [category, setCategory] = useState<CategoryKey>(() =>
+		(categories as readonly (readonly [CategoryKey, unknown])[]).some(
+			([key]) => key === initialCategory,
+		)
+			? (initialCategory as CategoryKey)
+			: 'characters',
+	)
 	const [error, setError] = useState<HumanizedError>()
-	const [focused, setFocused] = useState('')
+	const [focused, setFocused] = useState(initialEntry ?? '')
 	const [preview, setPreview] = useState<PreviewTarget | null>(null)
 	const [searchQuery, setSearchQuery] = useState('')
+	// 「N 条未核对」过滤芯片：开启后索引/列表只留未核对候选与冲突条目
+	const [unreviewedOnly, setUnreviewedOnly] = useState(false)
 
 	// 卷切换选项
 	const [works, setWorks] = useState<
@@ -833,18 +858,25 @@ export function useBibleProjection({
 		return result
 	}, [bible, chapterCutoff, chapterOrder])
 
-	const entries = useMemo(
-		() =>
-			(filteredCache[category] ?? []) as
-				| Bible['characters']
-				| Bible['relations']
-				| Bible['locations']
-				| Bible['timeline']
-				| Bible['foreshadowing']
-				| Bible['styles']
-				| Bible['glossary'],
-		[filteredCache, category],
-	)
+	const entries = useMemo(() => {
+		const list = filteredCache[category] ?? []
+		// 未核对过滤：只留候选与带冲突条目（冲突需要处理，不属于「已核对」噪音）
+		const visible = unreviewedOnly
+			? list.filter(
+					(entry) =>
+						entry.status === 'candidate' ||
+						conflictEntryKeys.has(`${category}/${entry.id}`),
+				)
+			: list
+		return visible as
+			| Bible['characters']
+			| Bible['relations']
+			| Bible['locations']
+			| Bible['timeline']
+			| Bible['foreshadowing']
+			| Bible['styles']
+			| Bible['glossary']
+	}, [filteredCache, category, unreviewedOnly, conflictEntryKeys])
 	const selected = entries.find((entry) => entry.id === focused) ?? entries[0]
 	const selectedCharacter =
 		category === 'characters' && selected
@@ -859,10 +891,63 @@ export function useBibleProjection({
 	}, [filteredCache])
 
 	/* —— 索引分组：搜索（标题/副标题/别名）+ 截止已应用；
-	 * 冲突在最上，主要角色居中，其余垫底。 —— */
+	 * 冲突在最上，主要角色居中，其余垫底。
+	 * 关系分类特殊：索引列出的是「角色」（头像 + 名字 + N 条关系），
+	 * 行 id 采用 `char:<characterId>` 约定，RelationList 据此定位分组；
+	 * 未核对过滤开启时只留候选与带冲突条目。 —— */
 	const indexGroups = useMemo<IndexGroups>(() => {
 		const groups: IndexGroups = { conflicts: [], primary: [], other: [] }
 		const query = searchQuery.trim().toLowerCase()
+
+		if (category === 'relations' && bible) {
+			const relations = filteredCache.relations as Bible['relations']
+			const countByCharacter = new Map<string, number>()
+			for (const relation of relations) {
+				for (const endpoint of [relation.from, relation.to]) {
+					countByCharacter.set(
+						endpoint,
+						(countByCharacter.get(endpoint) ?? 0) + 1,
+					)
+				}
+			}
+			for (const character of bible.characters) {
+				const relationCount = countByCharacter.get(character.id) ?? 0
+				if (relationCount === 0) continue
+				const title = character.name
+				const subtitle = t('{{count}} 条关系', { count: relationCount })
+				const aliases = Array.isArray(character.aliases)
+					? character.aliases.filter(
+							(item): item is string => typeof item === 'string',
+						)
+					: []
+				if (query) {
+					const haystack = [title, subtitle, ...aliases]
+						.join('\n')
+						.toLowerCase()
+					if (!haystack.includes(query)) continue
+				}
+				const hasConflict = conflictEntryKeys.has(`characters/${character.id}`)
+				const row: IndexRow = {
+					id: `char:${character.id}`,
+					category,
+					title,
+					subtitle,
+					entry: character,
+					status: hasConflict
+						? 'conflict'
+						: character.status === 'candidate'
+							? 'candidate'
+							: 'confirmed',
+					avatarEntryId: character.id,
+				}
+				if (unreviewedOnly && row.status === 'confirmed') continue
+				if (hasConflict) groups.conflicts.push(row)
+				else if (character.major === true) groups.primary.push(row)
+				else groups.other.push(row)
+			}
+			return groups
+		}
+
 		for (const entry of filteredCache[category] ?? []) {
 			const title = entryDisplayTitle(entry, category)
 			const aliases =
@@ -896,6 +981,7 @@ export function useBibleProjection({
 						? 'candidate'
 						: 'confirmed',
 			}
+			if (unreviewedOnly && row.status === 'confirmed') continue
 			if (hasConflict) groups.conflicts.push(row)
 			else if (
 				category === 'characters' &&
@@ -906,7 +992,14 @@ export function useBibleProjection({
 			else groups.other.push(row)
 		}
 		return groups
-	}, [filteredCache, category, searchQuery, conflictEntryKeys])
+	}, [
+		bible,
+		filteredCache,
+		category,
+		searchQuery,
+		conflictEntryKeys,
+		unreviewedOnly,
+	])
 
 	// 懒解引素材：当前选中角色的造型表情 + 地点视图里的地点基准图
 	useEffect(() => {
@@ -1297,16 +1390,17 @@ export function useBibleProjection({
 		? { [runningAssetId]: true }
 		: {}
 	const previewRegen =
-		preview && preview.kind !== 'styleRef'
+		preview && preview.kind !== 'styleRef' && preview.kind !== 'reference'
 			? Boolean(derivedRegenKeys[preview.assetId])
 			: false
 	const previewVersion =
-		preview && preview.kind !== 'styleRef'
+		preview && preview.kind !== 'styleRef' && preview.kind !== 'reference'
 			? (assetVersions[preview.assetId] ?? 0)
 			: 0
 	const previewUrl = (() => {
 		if (!preview) return undefined
-		if (preview.kind === 'styleRef') return assetResourceUrl(preview.path)
+		if (preview.kind === 'styleRef' || preview.kind === 'reference')
+			return assetResourceUrl(preview.path)
 		const cachePath = resolvedAssets[preview.assetId]
 		return assetResourceUrl(cachePath, previewVersion)
 	})()
@@ -1427,5 +1521,7 @@ export function useBibleProjection({
 		confirmBatch,
 		confirmBatchPending,
 		agentOpen: outlet?.agentOpen ?? false,
+		unreviewedOnly,
+		setUnreviewedOnly,
 	}
 }

@@ -5,8 +5,8 @@
 	top: 0;
 	left: 0;
 	z-index: 0;
-	border-radius: var(--radius-md);
-	background: var(--white-90);
+	border-radius: var(--radius-inset);
+	background: var(--surface-raised);
 	box-shadow: var(--shadow-chip);
 	pointer-events: none;
 	opacity: 0;

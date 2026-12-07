@@ -68,11 +68,11 @@ export function JumpPoints({
 	}
 	return (
 		<div className="editor-jumps">
-			<span>{t('快捷位置')}</span>
 			<button
 				ref={trigger}
 				type="button"
-				aria-label={t('快捷位置')}
+				className="editor-jump-trigger"
+				aria-label={t('跳转到句子')}
 				aria-haspopup="menu"
 				aria-expanded={expanded}
 				popoverTarget={id}

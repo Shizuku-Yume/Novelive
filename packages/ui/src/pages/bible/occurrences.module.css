@@ -1,4 +1,9 @@
-/* 出现位置折叠/展开区样式（从共享 BiblePage.module.css 独立出来） */
+/* 出现位置：分章折叠组 + 36px 出处行 + 术语表计数 chip */
+
+.root {
+	display: grid;
+	gap: var(--space-2);
+}
 
 .muted {
 	margin: 0;
@@ -6,40 +11,185 @@
 	font-size: var(--text-12);
 }
 
-.disclosure {
-	padding: var(--space-1) 0;
+.group {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.groupToggle {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	min-height: 28px;
+	padding: 0 var(--space-1);
 	border: 0;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-control);
 	background: transparent;
-	color: var(--color-primary);
+	color: var(--color-on-surface-variant);
 	font: inherit;
 	font-size: var(--text-12);
 	font-weight: 600;
+	text-align: start;
 	cursor: pointer;
+	transition: background var(--dur-fast) var(--ease-out);
 }
 
-.disclosure:focus-visible {
+.groupToggle:hover {
+	background: var(--white-60);
+}
+
+.groupToggle:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.groupChevron {
+	flex-shrink: 0;
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.groupChevron[data-open="false"] {
+	transform: rotate(-90deg);
+}
+
+.groupLabel {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.groupCount {
+	margin-inline-start: auto;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 500;
+}
+
+.allToggle {
+	justify-self: end;
+	min-height: 24px;
+	padding: 0 var(--space-2);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: var(--color-outline);
+	font: inherit;
+	font-size: var(--text-11);
+	font-weight: 600;
+	cursor: pointer;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.allToggle:hover {
+	background: var(--white-60);
+	color: var(--color-on-surface);
+}
+
+.allToggle:focus-visible {
 	outline: none;
 	box-shadow: var(--shadow-focus);
 }
 
 .list {
 	display: grid;
-	gap: var(--space-2);
+	gap: var(--space-1);
 	margin: 0;
 	padding: 0;
 	list-style: none;
 }
 
 .item {
-	display: grid;
-	gap: var(--space-px-2);
-	font-size: var(--text-12);
+	min-width: 0;
 }
 
-.item p {
-	margin: 0;
+/* 出处行：36px 高三列，段落标签固定 + 引文单行省略 + 右箭头 */
+.row,
+.rowStatic {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr) max-content;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-width: 0;
+	min-height: 36px;
+	padding: 0 var(--space-2);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: transparent;
+	font: inherit;
+	text-align: start;
+}
+
+.row {
+	color: var(--color-on-surface);
+	cursor: pointer;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.row:hover {
+	background: var(--white-60);
+}
+
+.row:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.rowStatic {
 	color: var(--color-on-surface-variant);
+}
+
+.rowLabel {
+	flex-shrink: 0;
+	font-size: var(--text-12);
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.rowQuote {
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.rowChevron {
+	flex-shrink: 0;
+	color: var(--color-outline);
+}
+
+/* 术语表计数 chip：安静描边标签，仍是带 aria-expanded 的按钮 */
+.countChip {
+	display: inline-flex;
+	align-items: center;
+	min-height: 24px;
+	padding: 0 var(--space-2);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: var(--color-outline);
+	font: inherit;
+	font-size: var(--text-11);
+	font-weight: 600;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.countChip:hover {
+	background: var(--white-60);
+	color: var(--color-on-surface);
+}
+
+.countChip:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
 }
 
 /* 术语表展开行：整行铺开，主行保持紧凑 */

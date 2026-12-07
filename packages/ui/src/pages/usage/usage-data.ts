@@ -1,4 +1,4 @@
-import type { CommandOutput } from '@novelive/creator/contract'
+import type { CommandOutput, MaskedConfig } from '@novelive/creator/contract'
 import { msg, scoped } from '../../i18n'
 
 const t = scoped('usage')
@@ -65,4 +65,30 @@ export function totals(records: UsageRecord[]): UsageTotals {
 		cacheWrite,
 		images,
 	}
+}
+
+/** 用量行的模型显示名：优先供应商目录里的 label/name，退回连接串里
+    「/ 」或「 (」前的模型段，再退回裸 model id 的最后一段（「/」或「:」后）。
+    连接串与 provider 名是人读标签的后备来源，绝不直接进表格。 */
+export function modelLabel(record: UsageRecord, config?: MaskedConfig): string {
+	const providers = config?.providers ?? []
+	if (record.provider) {
+		const provider = providers.find((p) => p.name === record.provider)
+		const hit = provider?.models.find((m) => m.name === record.model)
+		if (hit) return hit.label?.trim() || hit.name
+	} else {
+		const hits = providers.flatMap((p) =>
+			p.models.filter((m) => m.name === record.model),
+		)
+		if (hits.length === 1) return hits[0].label?.trim() || hits[0].name
+	}
+	const connection = record.connection?.trim()
+	if (connection?.includes(' / ')) {
+		const segment = connection.slice(connection.lastIndexOf(' / ') + 3)
+		if (segment) return segment
+	}
+	const id = record.model
+	if (id.includes('/')) return id.slice(id.lastIndexOf('/') + 1) || id
+	if (id.includes(':')) return id.slice(id.lastIndexOf(':') + 1) || id
+	return id
 }

@@ -33,7 +33,7 @@ function cssToProperties(css: string): CSSProperties {
 	return properties as CSSProperties
 }
 
-function MarkSample({ mark }: { mark: MarkProposal }) {
+export function MarkSample({ mark }: { mark: MarkProposal }) {
 	const css = effectiveMarkCss(mark.name, mark.css)
 	if (!css)
 		return <span className="editor-mark-sample-empty">{t('无可渲染样式')}</span>

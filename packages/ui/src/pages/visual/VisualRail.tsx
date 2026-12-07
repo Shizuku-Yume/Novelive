@@ -1,6 +1,6 @@
 import { CircleAlert, CircleCheck, PenLine } from 'lucide-react'
 import { memo } from 'react'
-import { ScrollArea, Spinner } from '../../components'
+import { InfoTooltip, ScrollArea, Spinner } from '../../components'
 import { Toggle } from '../../components/Form'
 import { scoped } from '../../i18n'
 import { visualCardName } from './FinalizeAllButton'
@@ -175,7 +175,15 @@ export function VisualRail({
 				</div>
 			</ScrollArea>
 			<div className={styles.railFooter}>
-				<span className={styles.railFooterLabel}>{t('自动定稿')}</span>
+				<span className={styles.railFooterLabel}>
+					{t('自动定稿')}
+					<InfoTooltip
+						label={t('自动定稿说明')}
+						text={t(
+							'打开后，每张卡的候选准备好时会自动定稿；画风与第一章主要角色全部定稿后会自动开始制作第一章。',
+						)}
+					/>
+				</span>
 				<Toggle
 					on={autoFinalize.on}
 					disabled={!autoFinalize.loaded || autoFinalize.saving}

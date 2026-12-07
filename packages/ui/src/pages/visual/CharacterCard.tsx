@@ -11,6 +11,7 @@ import { CharacterAppearance, CharacterFigure } from './CharacterAppearance'
 import styles from './CharacterCard.module.css'
 import { CharacterReferences } from './CharacterReferences'
 import { CostumeSection } from './CostumeSection'
+import { visualCardName } from './FinalizeAllButton'
 import type { CardProps } from './types'
 import { useSelectedCard } from './useVisualWorkbench'
 import { VersionHistoryDrawer } from './VersionHistoryDrawer'
@@ -71,7 +72,7 @@ export function CharacterCard({ workId, visual, card }: CardProps) {
 
 	const final = card.status === 'final'
 	const styleFinal = visual.gates.styleFinal
-	const name = character?.name ?? groups[0]?.characterName ?? ''
+	const name = character?.name ?? visualCardName(visual, card)
 
 	// 人物标签/外形卡的插图来源判定：这个角色有插图裁出的人物参考时，
 	// 视觉字段以插图为准（03 实体卡写作契约：看得见的细节以插图为准）。

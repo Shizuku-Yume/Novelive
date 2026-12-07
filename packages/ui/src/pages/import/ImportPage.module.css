@@ -53,7 +53,7 @@
 	width: 100%;
 	padding: var(--space-6) var(--space-4);
 	border: 1.5px dashed var(--color-outline-variant);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: var(--white-35);
 	color: var(--color-on-surface-variant);
 	font: inherit;
@@ -100,7 +100,7 @@
 	min-height: 52px;
 	padding: 0 var(--space-4);
 	border: 1px solid var(--white-60);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	color: var(--color-on-surface-variant);
 }
 
@@ -122,7 +122,7 @@
 .fileTag {
 	flex-shrink: 0;
 	padding: var(--space-px-3) var(--space-2);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--color-tertiary-fixed);
 	color: var(--color-on-secondary-container);
 	font-size: var(--text-11);
@@ -149,18 +149,17 @@
 	min-height: 42px;
 	padding: var(--space-1) var(--space-1) var(--space-1) var(--space-px-14);
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 }
 
-/* formatPath 已按宽度中间省略；这里只兜底头向省略，保住最有意义的末尾 */
+/* formatPath 已按宽度中间省略；这里只兜底尾向省略，保住最有意义的末尾 */
 .pickerValue {
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
 	color: var(--color-on-surface);
-	direction: rtl;
 	font-size: var(--text-13);
 	text-align: left;
 	text-overflow: ellipsis;
@@ -169,7 +168,6 @@
 
 .pickerValue[data-placeholder] {
 	color: var(--color-outline);
-	direction: ltr;
 }
 
 .seriesValue {
@@ -193,7 +191,7 @@
 	margin: 0;
 	padding: var(--space-4);
 	border: 0;
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: var(--white-35);
 }
 
@@ -235,7 +233,7 @@
 .footer {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
+	justify-content: flex-end;
 	gap: var(--space-3);
 }
 
@@ -245,12 +243,16 @@
 	gap: var(--space-3);
 }
 
+.footerBack {
+	margin-right: auto;
+}
+
 /* ---- 第二步：核对信息 ---- */
 .findings {
 	display: grid;
 	gap: var(--space-2);
 	padding: var(--space-4);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: var(--accent-wash);
 }
 
@@ -278,7 +280,7 @@
 
 .volume {
 	padding: var(--space-3);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: var(--white-35);
 }
 
@@ -287,7 +289,7 @@
 	align-items: center;
 	gap: var(--space-2);
 	padding: var(--space-1) var(--space-2) var(--space-2);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 }
 
 /* 覆盖共享 .input 的宽度、内边距与字号（原内联样式移入此处） */
@@ -315,7 +317,7 @@
 	padding: 0 var(--space-2);
 	border: 0;
 	border-top: 1px solid var(--divider);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 }
 
 .chapterTitle {
@@ -407,7 +409,7 @@ label.illustration {
 	width: 100%;
 	height: 140px;
 	border: 1px solid var(--divider);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--color-surface-container-high);
 	object-fit: cover;
 }
@@ -423,7 +425,7 @@ label.illustration {
 	gap: var(--space-4);
 	padding: var(--space-3) var(--space-4);
 	border: 1px solid var(--white-60);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: var(--white-40);
 }
 

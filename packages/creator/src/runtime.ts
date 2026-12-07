@@ -10,7 +10,11 @@ import {
 	readItemCommand,
 	readWorkflowCommand,
 } from './agent/workflows'
-import { getBible, openBibleProject } from './bible/editing'
+import {
+	getBible,
+	openBibleProject,
+	readSourceParagraphs,
+} from './bible/editing'
 import { confirmBibleBatch } from './bible/editing/patch'
 import { patchBibleEntry } from './bible/editing/patch-entry'
 import { keepStaleAsset } from './bible/staleness'
@@ -914,6 +918,10 @@ export function createCreatorRuntime(
 			// 无从得知是去制作页重试还是继续等。
 			...(preparation !== undefined ? { preparation } : {}),
 		}
+	})
+	registry.register('bible.sourceParagraphs', async (input) => {
+		using project = await openBibleProject(dataDir, input.workId)
+		return await readSourceParagraphs(project, input)
 	})
 	registry.register('bible.patch', async (input) => {
 		using project = await openBibleProject(dataDir, input.workId)

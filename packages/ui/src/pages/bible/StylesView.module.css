@@ -1,11 +1,18 @@
-/* 风格设定：正式卡片标题 + 画风色板/参考缩略图 */
+/* 风格设定：两列卡片网格 + 画风色板/参考缩略图 */
+
+.cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+	gap: var(--space-5);
+}
 
 .card {
 	display: grid;
+	align-content: start;
 	gap: var(--space-4);
 	padding: var(--space-5);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-xl);
+	border-radius: var(--radius-card);
 	background: var(--surface-raised);
 	box-shadow: var(--shadow-glass);
 	container-type: inline-size;
@@ -46,7 +53,7 @@
 	margin: 0;
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--white-40);
 	color: var(--color-error);
 	font-size: var(--text-12);
@@ -86,7 +93,7 @@
 .refCard {
 	padding: 0;
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: var(--surface-raised);
 	font: inherit;
 	text-align: start;

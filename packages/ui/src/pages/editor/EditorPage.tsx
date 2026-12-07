@@ -1,5 +1,4 @@
 import { ArrowLeft, BookOpen, FileText, Hammer } from 'lucide-react'
-import { Button } from '../../components/Button'
 import { Banner } from '../../components/Extended'
 import {
 	ButtonLink,
@@ -15,7 +14,7 @@ import { EditorMain } from './EditorMain'
 import { EditorModals } from './EditorModals'
 import { EditorSubtitle } from './EditorSubtitle'
 import { EditorToolbar } from './EditorToolbar'
-import { MarkBannerList } from './MarkBannerList'
+import { PendingTray } from './PendingTray'
 import { useEditorPage } from './useEditorPage'
 import '../player/player.css'
 import './editor.css'
@@ -26,7 +25,6 @@ export function EditorPage() {
 	const editor = useEditorPage()
 	const {
 		id,
-		workEyebrow,
 		workChapters,
 		chapterId,
 		chapterIdParam,
@@ -54,52 +52,128 @@ export function EditorPage() {
 
 	return (
 		<Page
-			title={t('编辑器')}
-			width="full"
-			eyebrow={workEyebrow}
-			subtitle={
-				scene &&
-				chapter && (
-					<EditorSubtitle
-						chapter={chapter}
-						chapterId={chapterId}
-						chapters={editor.chapters}
-						sceneIndex={editor.sceneIndex}
-						busy={editBusy}
-						dirty={dirty}
-						onChooseChapter={editor.chooseChapter}
-						onChooseScene={editor.chooseScene}
-					/>
-				)
+			title={
+				<>
+					<span className="editor-sr-only">{t('编辑器')}</span>
+					{scene && chapter ? (
+						<EditorSubtitle
+							chapter={chapter}
+							chapterId={chapterId}
+							chapters={editor.chapters}
+							sceneIndex={editor.sceneIndex}
+							busy={editBusy}
+							dirty={dirty}
+							onChooseChapter={editor.chooseChapter}
+							onChooseScene={editor.chooseScene}
+						/>
+					) : (
+						<span className="editor-header-placeholder">{t('编辑器')}</span>
+					)}
+				</>
 			}
+			width="full"
+			compactHeader
 			actions={
-				<EditorToolbar
-					hasScene={!!scene}
-					source={editor.source}
-					preview={editor.preview > 0}
-					undoLinesCount={editor.undoLines.length}
-					redoStackCount={editor.redoStack.length}
-					dirty={dirty}
-					pendingRefresh={editor.pendingRefresh}
-					busy={editBusy}
-					onToggleSource={() => editor.setSource((v) => !v)}
-					onStartPreview={() => {
-						editor.previewStartLineRef.current = editor.line
-						editor.liveBeatLineRef.current = editor.line
-						editor.setPaused(false)
-						editor.setPreview((v) => v + 1)
-					}}
-					onUndo={editor.undo}
-					onRedo={editor.redo}
-					onOpenHistory={() => editor.setHistoryOpen(true)}
-					onOpenRules={() => editor.setRulesOpen(true)}
-					onOpenRewrite={() => {
-						editor.setRewriteSourceParagraph(undefined)
-						editor.setRewriteOpen(true)
-					}}
-					onDiscard={editor.discard}
-					onSave={editor.saveAndRun}
-				/>
+				<>
+					{chapter && opening && (
+						<PendingTray
+							marks={chapter.markSuggestions}
+							pendingRewrites={editor.pendingRewrites}
+							pendingCandidates={editor.pendingCandidates}
+							disabled={editBusy || dirty}
+							onAcceptMark={(mark) =>
+								void editor.run(async () => {
+									if (!editor.target) return
+									const resolved = await window.novelive.call(
+										'editor.resolveMark',
+										{
+											...editor.target,
+											suggestionId: mark.id,
+											decision: 'accept',
+										},
+									).promise
+									const fresh = await window.novelive.call('editor.snapshot', {
+										workId: id,
+										chapterId: editor.target.chapterId,
+										editorId: opening.editorId,
+									}).promise
+									editor.setOpening((value) =>
+										value
+											? {
+													...value,
+													settings: fresh.settings,
+													settingsRevision: fresh.settingsRevision,
+												}
+											: value,
+									)
+									editor.accept(resolved)
+								})
+							}
+							onRejectMark={(mark) =>
+								void editor.run(async () => {
+									if (!editor.target) return
+									const resolved = await window.novelive.call(
+										'editor.resolveMark',
+										{
+											...editor.target,
+											suggestionId: mark.id,
+											decision: 'reject',
+										},
+									).promise
+									editor.accept(resolved)
+								})
+							}
+							onViewRewrite={editor.viewPendingRewrite}
+							onDiscardRewrite={editor.discardPendingRewrite}
+							onViewCandidates={editor.setPendingPicker}
+							onDiscardCandidates={editor.discardPendingCandidates}
+						/>
+					)}
+					<EditorToolbar
+						hasScene={!!scene}
+						source={editor.source}
+						preview={editor.preview > 0}
+						paused={editor.paused}
+						undoLinesCount={editor.undoLines.length}
+						redoStackCount={editor.redoStack.length}
+						dirty={dirty}
+						pendingRefresh={editor.pendingRefresh}
+						busy={editBusy}
+						onToggleSource={() => editor.setSource((v) => !v)}
+						onStartPreview={() => {
+							editor.previewStartLineRef.current = editor.line
+							editor.liveBeatLineRef.current = editor.line
+							editor.setPaused(false)
+							editor.setPreview((v) => v + 1)
+						}}
+						onTogglePause={() => {
+							if (!editor.paused) {
+								const atLine = editor.liveBeatLineRef.current
+								editor.setLine(atLine)
+								editor.setPosition((p) => ({
+									line: atLine,
+									key: p.key + 1,
+								}))
+								editor.setPaused(true)
+							} else {
+								editor.previewStartLineRef.current = editor.line
+								editor.setPaused(false)
+							}
+						}}
+						onStopPreview={editor.stopPreview}
+						onUndo={editor.undo}
+						onRedo={editor.redo}
+						onOpenHistory={() => editor.setHistoryOpen(true)}
+						onOpenRules={() => editor.setRulesOpen(true)}
+						onOpenRewrite={() => {
+							editor.setRewriteSourceParagraph(undefined)
+							editor.setRewriteOpen(true)
+						}}
+						onDiscard={editor.discard}
+						onSave={editor.saveAndRun}
+						onOpenRailDrawer={() => editor.setRailDrawerOpen(true)}
+					/>
+				</>
 			}
 		>
 			<div className="editor-workbench" aria-busy={busy}>
@@ -144,80 +218,17 @@ export function EditorPage() {
 					))}
 				{opening && (
 					<>
-						{chapter && (
-							<>
-								<MarkBannerList
-									chapter={chapter}
-									target={editor.target}
-									workId={id}
-									editorId={opening.editorId}
-									disabled={editBusy || dirty}
-									run={editor.run}
-									accept={editor.accept}
-									setOpening={editor.setOpening}
-								/>
-								{editor.pendingRewrites.map((row) => (
-									<Banner
-										key={row.pendingId}
-										kind="info"
-										className="editor-pending-rewrite"
-										action={
-											<>
-												<Button
-													size="sm"
-													variant="secondary"
-													onClick={() => editor.viewPendingRewrite(row)}
-												>
-													{t('查看')}
-												</Button>
-												<Button
-													size="sm"
-													variant="ghost"
-													onClick={() => editor.discardPendingRewrite(row)}
-												>
-													{t('丢弃')}
-												</Button>
-											</>
-										}
-									>
-										{t('有一份未处理的重写结果（{{count}} 处改动）', {
-											count: row.hunks,
-										})}
-									</Banner>
-								))}
-								{editor.pendingCandidates.map((row) => (
-									<Banner
-										key={row.pendingId}
-										kind="info"
-										className="editor-pending-candidates"
-										action={
-											<>
-												<Button
-													size="sm"
-													variant="secondary"
-													onClick={() => editor.setPendingPicker(row)}
-												>
-													{t('查看')}
-												</Button>
-												<Button
-													size="sm"
-													variant="ghost"
-													onClick={() => editor.discardPendingCandidates(row)}
-												>
-													{t('丢弃')}
-												</Button>
-											</>
-										}
-									>
-										{t('有一组未处理的候选图（{{count}} 张）', {
-											count: row.candidates.length,
-										})}
-									</Banner>
-								))}
-							</>
-						)}
 						{!scene ? (
-							<EmptyState icon={FileText} text={t('本章还没有剧本')} />
+							<EmptyState
+								icon={FileText}
+								title={t('本章还没有剧本')}
+								text={t('剧本在制作面板里生成后再回到这里编辑。')}
+								actions={
+									<PageAction icon={Hammer} to={`/work/${id}/production`}>
+										{t('前往制作面板')}
+									</PageAction>
+								}
+							/>
 						) : (
 							chapter && (
 								<EditorMain
@@ -241,7 +252,6 @@ export function EditorPage() {
 									busy={editBusy}
 									dirty={dirty}
 									line={editor.line}
-									activePortraitId={editor.activePortraitId}
 									advancedMode={editor.advancedMode}
 									pendingRefresh={editor.pendingRefresh}
 									editedLineIds={editor.editedLineIds}
@@ -299,6 +309,9 @@ export function EditorPage() {
 									onSave={editor.saveAndRun}
 									discard={editor.discard}
 									handleAskAgent={editor.handleAskAgent}
+									railDrawerOpen={editor.railDrawerOpen}
+									onRailDrawerChange={editor.setRailDrawerOpen}
+									focusParagraphId={editor.focusParagraphId}
 								/>
 							)
 						)}

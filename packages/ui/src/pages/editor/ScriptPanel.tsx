@@ -1,13 +1,13 @@
 import type { WorkSettings } from '@novelive/format/model'
 import { MoreHorizontal } from 'lucide-react'
-import { Chip } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
 import { CompactSelect } from '../../components/Form'
 import { scoped } from '../../i18n'
 import { type AssetLabelInfo, expressionLabel } from './display'
 import { JumpPoints } from './JumpPoints'
 import { ScriptEditor } from './ScriptEditor'
-import { builtinMarks, markDisplayName, SentenceList } from './SentenceList'
+import { builtinMarks, markDisplayName } from './SentenceInspector'
+import { SentenceList } from './SentenceList'
 import type { SentenceLine } from './sentence-lines'
 
 const t = scoped('editor')
@@ -91,28 +91,40 @@ export function ScriptPanel({
 	return (
 		<section className="editor-panel editor-script-panel">
 			<header className="editor-panel-head">
-				<span className="editor-label">
-					{advancedMode ? t('剧本文本') : t('这一场的句子')}
-				</span>
-				<span className="editor-panel-note">
-					{advancedMode
-						? t('当前行 {{line}}', { line })
-						: t('共 {{count}} 句', { count: sentenceCount })}
-				</span>
-				<button
-					type="button"
-					className="editor-mode-toggle"
-					aria-pressed={advancedMode}
-					disabled={busy}
-					onClick={onToggleAdvanced}
-				>
-					{t('高级模式')}
-				</button>
+				<div className="editor-view-segment">
+					<button
+						type="button"
+						className="editor-view-item"
+						data-active={!advancedMode || undefined}
+						disabled={busy}
+						onClick={() => {
+							if (advancedMode) onToggleAdvanced()
+						}}
+					>
+						{t('句子 {{count}}', { count: sentenceCount })}
+					</button>
+					<button
+						type="button"
+						className="editor-view-item"
+						data-active={advancedMode || undefined}
+						disabled={busy}
+						onClick={() => {
+							if (!advancedMode) onToggleAdvanced()
+						}}
+					>
+						{t('脚本')}
+					</button>
+				</div>
+				{advancedMode && (
+					<span className="editor-panel-note">
+						{t('当前行 {{line}}', { line })}
+					</span>
+				)}
 			</header>
 			{advancedMode ? (
 				<>
 					<div
-						className="editor-marks"
+						className="editor-marks editor-script-toolbar"
 						role="toolbar"
 						aria-label={t('文本效果')}
 					>
@@ -120,34 +132,30 @@ export function ScriptPanel({
 							[
 								['em', '{em}', '{/em}'],
 								['b', '{b}', '{/b}'],
-								['ruby', t('{ruby よみ}'), '{/ruby}'],
+								['ruby', t('{ruby 读音}'), '{/ruby}'],
 								['wait', '{wait 0.5}', ''],
 								['speed', '{speed 0.5}', '{/speed}'],
 							] as const
 						).map(([mark, before, after]) => (
-							<Chip
+							<button
 								key={mark}
-								onClick={
-									busy
-										? undefined
-										: () => onInsert({ before, after, key: Date.now() })
-								}
+								type="button"
+								className="editor-mark-btn"
+								disabled={busy}
+								onClick={() => onInsert({ before, after, key: Date.now() })}
 							>
 								{markDisplayName(mark)}
-							</Chip>
+							</button>
 						))}
 						<Dropdown
 							label={t('文本标记')}
-							className="editor-more-marks-trigger nl-btn glass-panel"
+							className="editor-script-moremarks nl-btn"
 							trigger={
-								<span className="editor-more-marks-btn">
-									<MoreHorizontal
-										aria-hidden="true"
-										size={14}
-										strokeWidth={1.8}
-									/>
-									{t('更多标记')}
-								</span>
+								<MoreHorizontal
+									aria-hidden="true"
+									size={14}
+									strokeWidth={1.8}
+								/>
 							}
 							items={[
 								...builtinMarks.map((item) => item.id),

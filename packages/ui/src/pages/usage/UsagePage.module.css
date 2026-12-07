@@ -81,7 +81,7 @@
 	min-width: 0;
 	height: 100%;
 	padding: 0 0 var(--space-5);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-inset);
 	color: var(--color-outline);
 	font-size: var(--text-11);
 	text-align: center;
@@ -98,7 +98,6 @@
 	align-items: flex-end;
 	justify-content: center;
 	width: 100%;
-	max-width: 64px;
 	min-height: 0;
 }
 
@@ -108,10 +107,10 @@
    原先的 height 过渡与 bar-grow 挂载关键帧均已移除——前者每帧触发
    整图重排，后者与 transform 过渡写同一属性会互相覆盖。 */
 .barFill {
-	width: 100%;
+	width: min(24px, 60%);
 	height: 100%;
-	border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-	background: color-mix(in srgb, var(--color-primary) 78%, transparent);
+	border-radius: var(--radius-tag) var(--radius-tag) 0 0;
+	background: color-mix(in srgb, var(--color-on-surface) 55%, transparent);
 	transform: scaleY(var(--bar-scale));
 	transform-origin: bottom;
 	transition:
@@ -120,7 +119,7 @@
 }
 
 .barFillActive {
-	background: var(--color-primary);
+	background: color-mix(in srgb, var(--color-on-surface) 78%, transparent);
 }
 
 .barTime {
@@ -144,10 +143,8 @@
 	flex-direction: column;
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-card);
 	background: var(--veil-95);
-	backdrop-filter: blur(14px);
-	-webkit-backdrop-filter: blur(14px);
 	box-shadow: var(--shadow-pop);
 	color: var(--color-on-surface);
 	font-size: var(--text-12);
@@ -228,7 +225,7 @@
 	width: 136px;
 	padding: var(--space-px-7) var(--space-px-10);
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);

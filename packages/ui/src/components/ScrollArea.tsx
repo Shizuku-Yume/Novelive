@@ -18,7 +18,7 @@ export function OverlayScrollbar({
 	targetRef,
 	insetTop = 4,
 	insetBottom = 4,
-	insetRight = 3,
+	insetRight = 4,
 }: {
 	targetRef: RefObject<HTMLElement | null>
 	insetTop?: number
@@ -207,7 +207,7 @@ export function ScrollArea({
 	viewportRef,
 	insetTop = 4,
 	insetBottom = 4,
-	insetRight = 3,
+	insetRight = 4,
 }: {
 	children: ReactNode
 	style?: CSSProperties

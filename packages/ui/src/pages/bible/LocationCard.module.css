@@ -1,11 +1,11 @@
-/* 地点卡：16:9 图块网格（一行最多 3 张）+ 干净的详情/编辑区 */
+/* 地点档案卡：16:9 基准图块 + 变体缩略网格 + 干净的详情/编辑区 */
 
 .card {
 	display: grid;
 	gap: var(--space-4);
 	padding: var(--space-5);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-xl);
+	border-radius: var(--radius-card);
 	background: var(--surface-raised);
 	box-shadow: var(--shadow-glass);
 	container-type: inline-size;
@@ -56,7 +56,7 @@
 	margin: 0;
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--hairline-strong);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--white-40);
 	color: var(--color-error);
 	font-size: var(--text-12);
@@ -69,7 +69,7 @@
 	width: 100%;
 	padding: 0;
 	border: 1px solid var(--white-80);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: linear-gradient(
 		135deg,
 		var(--color-surface-container-high),
@@ -213,8 +213,174 @@
 	white-space: pre-wrap;
 }
 
-.variantChips {
-	display: flex;
-	flex-wrap: wrap;
+/* 时段变体：16:9 缩略网格，替代旧 chip 列表 */
+.variantSection {
+	display: grid;
 	gap: var(--space-2);
+}
+
+.variantGrid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+	gap: var(--space-3);
+}
+
+.variantTile {
+	position: relative;
+	display: block;
+	width: 100%;
+	padding: 0;
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-inset);
+	background: linear-gradient(
+		135deg,
+		var(--color-surface-container-high),
+		var(--color-secondary-container)
+	);
+	aspect-ratio: 16 / 9;
+	overflow: hidden;
+	font: inherit;
+	cursor: pointer;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.variantTile:hover {
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-glass);
+}
+
+.variantTile:focus-visible {
+	outline: none;
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-focus);
+}
+
+.variantEmpty {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-outline);
+}
+
+/* 变体底部说明条：有图压暗 scrim，无图压在渐变上 */
+.variantCaption {
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: 0;
+	z-index: 1;
+	padding: var(--space-1) var(--space-2);
+	background: linear-gradient(180deg, transparent, var(--scrim));
+	color: var(--stage-text);
+	font-size: var(--text-11);
+	font-weight: 600;
+	text-align: start;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.variantTile:not(.tileHasImg) .variantCaption {
+	background: transparent;
+	color: var(--color-on-surface-variant);
+}
+
+/* 情境侧栏：参考图缩略网格（136×168 两列）+ 出现位置 */
+.rail {
+	display: grid;
+	align-content: start;
+	gap: var(--space-5);
+	padding: var(--space-4);
+	background: var(--surface-sunken);
+	border-inline-start: 1px solid var(--hairline);
+	min-width: 0;
+}
+
+.railStrip {
+	border-inline-start: 0;
+	border-block-start: 1px solid var(--hairline);
+	grid-auto-flow: column;
+	grid-auto-columns: minmax(0, 1fr);
+	overflow-x: auto;
+}
+
+.railSection {
+	display: grid;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.railThumbGrid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-2);
+}
+
+.railStrip .railThumbGrid {
+	grid-auto-flow: column;
+	grid-template-columns: none;
+	grid-auto-columns: 136px;
+}
+
+.railThumb {
+	position: relative;
+	display: block;
+	width: 100%;
+	padding: 0;
+	border: 1px solid var(--white-80);
+	border-radius: var(--radius-inset);
+	aspect-ratio: 136 / 168;
+	overflow: hidden;
+	font: inherit;
+	cursor: pointer;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.railThumb:hover {
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-glass);
+}
+
+.railThumb:focus-visible {
+	outline: none;
+	border-color: var(--accent-border-30);
+	box-shadow: var(--shadow-focus);
+}
+
+.railImg {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.railThumbEmpty {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-outline);
+}
+
+.railThumbCaption {
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: 0;
+	z-index: 1;
+	padding: var(--space-px-6) var(--space-2);
+	background: linear-gradient(180deg, transparent, var(--scrim));
+	color: var(--stage-text);
+	font-size: var(--text-10);
+	font-weight: 600;
+	text-align: start;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }

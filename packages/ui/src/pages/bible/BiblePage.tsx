@@ -59,6 +59,8 @@ export function BiblePage() {
 			workId={workId}
 			volumeId={volumeId}
 			changeVolume={(volume) => setParams({ volume })}
+			initialCategory={params.get('category') ?? undefined}
+			initialEntry={params.get('entry') ?? undefined}
 		/>
 	)
 }
@@ -67,12 +69,21 @@ function BibleProjection({
 	workId,
 	volumeId,
 	changeVolume,
+	initialCategory,
+	initialEntry,
 }: {
 	workId: string | undefined
 	volumeId: string
 	changeVolume(volume: string): void
+	initialCategory?: string
+	initialEntry?: string
 }) {
-	const projection = useBibleProjection({ workId, volumeId })
+	const projection = useBibleProjection({
+		workId,
+		volumeId,
+		initialCategory,
+		initialEntry,
+	})
 	return (
 		<BibleProjectionView
 			projection={projection}

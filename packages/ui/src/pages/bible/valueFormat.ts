@@ -1,95 +1,27 @@
-import { msg, scoped } from '../../i18n'
-import { chapterText } from './bibleHelpers'
+import {
+	bibleEnumLabel,
+	bibleFieldLabel,
+	isSourceRef,
+} from '../../format/bible-fields'
+import { scoped } from '../../i18n'
+import { chapterText, occurrenceText } from './bibleHelpers'
 
 const t = scoped('bible')
 
-export const fieldLabels: Record<string, string> = {
-	name: msg('名字'),
-	originalName: msg('原文名字'),
-	aliases: msg('别名'),
-	major: msg('主要角色'),
-	addresses: msg('称呼'),
-	speakerId: msg('说话人'),
-	identity: msg('身份'),
-	personality: msg('性格'),
-	speech: msg('说话方式'),
-	appearance: msg('外貌'),
-	description: msg('描述'),
-	anchorFeatures: msg('锚点特征'),
-	keyColors: msg('关键颜色'),
-	hair: msg('发色'),
-	eyes: msg('瞳色'),
-	clothing: msg('服装'),
-	figure: msg('人物标签'),
-	gender: msg('性别'),
-	age: msg('年龄段'),
-	costumes: msg('造型'),
-	fromChapter: msg('起始章'),
-	expressions: msg('表情'),
-	references: msg('参考图'),
-	reuse: msg('复用方式'),
-	knows: msg('已知事实'),
-	fact: msg('事实'),
-	changes: msg('剧情变化'),
-	chapterId: msg('章节'),
-	field: msg('字段'),
-	value: msg('内容'),
-	firstSeenChapter: msg('首次出场'),
-	revealedChapter: msg('揭示章节'),
-	from: msg('角色'),
-	to: msg('关联角色'),
-	variants: msg('变体'),
-	event: msg('事件'),
-	storyTime: msg('故事时间'),
-	plantedChapter: msg('埋设章节'),
-	resolvedChapter: msg('回收章节'),
-	narration: msg('旁白语气'),
-	original: msg('原文写法'),
-	written: msg('作品写法'),
-	pronunciation: msg('注音'),
-	category: msg('类别'),
-	note: msg('备注'),
-}
-
 /**
- * 未知键的人性化兜底：拆 camelCase / snake / kebab 为词并首字母大写，
- * 绝不把原始英文键名当界面文案。
+ * 已知字段 → 本地化标签；未知键返回 undefined，
+ * 由调用方整行省略，绝不把英文键名 humanize 后上屏。
  */
-function humanizeKey(key: string): string {
-	const words = key
-		.replace(/[-_]+/g, ' ')
-		.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-		.toLowerCase()
-		.trim()
-	if (!words) return key
-	return words.charAt(0).toUpperCase() + words.slice(1)
+export function labelFor(key: string): string | undefined {
+	return bibleFieldLabel(key)
 }
 
-export function labelFor(key: string): string {
-	return fieldLabels[key] ? t(fieldLabels[key]) : humanizeKey(key)
-}
-
-/** 结构化/冲突渲染共用的上下文：章节序号表 + 角色名查找 */
+/** 结构化/冲突渲染共用的上下文：章节序号表 + 角色名查找 + 出处浮层所需的作品 id */
 export type ValueCtx = {
 	key?: string
 	chapterOrder?: ReadonlyMap<string, number>
 	characters?: readonly { id: string; name: string }[]
-}
-
-/** 内部实现细节永不渲染的键：任意深度一律舍弃（内部 id 与素材路径对创作者无意义） */
-export const hiddenValueKeys: ReadonlySet<string> = new Set(['id', 'path'])
-
-/** 枚举值的人性化映射：后端枚举绝不原样上屏；未知枚举按原样透出（无法通用地翻译） */
-const enumValueMap: Record<string, Record<string, string>> = {
-	reuse: { reusable: msg('可复用'), 'one-off': msg('一次性') },
-	status: { confirmed: msg('已确认'), candidate: msg('候选') },
-	gender: { male: msg('男性'), female: msg('女性') },
-	age: {
-		child: msg('儿童'),
-		teen: msg('少年'),
-		adult: msg('成年'),
-		elder: msg('老年'),
-	},
+	workId?: string
 }
 
 /** 引用角色条目的键：值必须解析为角色名，绝不渲染原始 slug */
@@ -101,8 +33,7 @@ export const characterRefKeys: ReadonlySet<string> = new Set([
 
 export function enumText(value: string, ctx?: ValueCtx): string | undefined {
 	if (!ctx?.key) return undefined
-	const mapped = enumValueMap[ctx.key]?.[value]
-	return mapped ? t(mapped) : undefined
+	return bibleEnumLabel(ctx.key, value)
 }
 
 /** 角色引用解析：查得到给角色名；查不到返回 undefined，由调用方决定省略或兜底 */
@@ -153,15 +84,17 @@ export function formatConflictValue(value: unknown, ctx?: ValueCtx): string {
 		if (descriptions)
 			return descriptions.length ? descriptions.join(t('；')) : t('无')
 	}
+	// 出处引用渲染为「第 N 章 · 第 M 段」，不拆成 chapterId/paragraphId 键值
+	if (isSourceRef(value))
+		return occurrenceText(value.chapterId, value.paragraphId, ctx?.chapterOrder)
 	if (Array.isArray(value))
 		return value.length
 			? value.map((item) => formatConflictValue(item, ctx)).join(t('；'))
 			: t('无')
 	if (value && typeof value === 'object') {
-		// id / path 是内部实现细节，任意深度一律舍弃；
+		// 未知键与内部实现细节一律舍弃；
 		// 角色引用解析不出时整条省略，绝不渲染原始 slug
 		return Object.entries(value)
-			.filter(([key]) => !hiddenValueKeys.has(key))
 			.map(([key, item]) => {
 				if (
 					characterRefKeys.has(key) &&
@@ -169,8 +102,10 @@ export function formatConflictValue(value: unknown, ctx?: ValueCtx): string {
 					!characterRefText(item, { ...ctx, key })
 				)
 					return undefined
+				const label = labelFor(key)
+				if (label === undefined) return undefined
 				return t('{{value}}：{{value2}}', {
-					value: labelFor(key),
+					value: label,
 					value2: formatConflictValue(item, { ...ctx, key }),
 				})
 			})

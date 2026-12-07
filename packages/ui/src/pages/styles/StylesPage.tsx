@@ -561,14 +561,16 @@ export function StylesPage() {
 			title={t('画风库')}
 			width="list"
 			actions={
-				<Button
-					variant="primary"
-					icon={Plus}
-					onClick={() => setCreateOpen(true)}
-					data-testid="style-create-open"
-				>
-					{t('新建画风')}
-				</Button>
+				styleList !== undefined && styleList.length === 0 ? undefined : (
+					<Button
+						variant="primary"
+						icon={Plus}
+						onClick={() => setCreateOpen(true)}
+						data-testid="style-create-open"
+					>
+						{t('新建画风')}
+					</Button>
+				)
 			}
 		>
 			{styleList === undefined ? (

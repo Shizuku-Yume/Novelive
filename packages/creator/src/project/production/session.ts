@@ -948,9 +948,26 @@ export async function open(
 			const bible = (await productionBible(project, volumeId, workId)).art
 			bibleCharacters = bible.characters
 			const source = bible.style.source
+			// 库来源画风：把库 id 翻译成界面能显示/链接的三个字段——
+			// styleId 永远透出（链接 /styles/<id>），sourceLabel 用库条目的
+			// 人类显示名（绝不透裸 id），库条目被删/读不出时 styleMissing 替代
+			// sourceLabel 让界面按「画风已不在库中」呈现而不是沉默。
+			let library: { label?: string; missing?: true } = {}
+			if (source?.kind === 'library') {
+				try {
+					const record = await createStyleLibraryStore(
+						join(host.dataDir, 'styles'),
+					).get(source.styleId)
+					library = { label: record.name }
+				} catch {
+					library = { missing: true }
+				}
+			}
 			styleSourceInfo = {
 				sourceKind: source?.kind ?? 'none',
-				...(source?.kind === 'library' ? { sourceLabel: source.styleId } : {}),
+				...(source?.kind === 'library' ? { styleId: source.styleId } : {}),
+				...(library.label !== undefined ? { sourceLabel: library.label } : {}),
+				...(library.missing ? { styleMissing: true as const } : {}),
 				reason:
 					source?.kind === 'library'
 						? '创作者在画风库指定的画风'

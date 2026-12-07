@@ -10,7 +10,7 @@
 	"{{ctx}} 上下文 · 默认输出": "{{ctx}} ctx · auto out",
 	"{{name}} 副本": "{{name}} copy",
 	"{{name}}模型": "{{name}} model",
-	"{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个角色": "{{providers}} providers · {{assigned}} / 5 roles assigned",
+	"{{providers}} 个供应商 · 已分配 {{assigned}} / 5 个模型角色": "{{providers}} providers · {{assigned}} / 5 model roles assigned",
 	"{{provider}} · {{model}}": "{{provider}} · {{model}}",
 	"{{role}}（{{detail}}）": "{{role}} ({{detail}})",
 	"{{source}} 补全失败：{{message}}": "{{source}} enrichment failed: {{message}}",

@@ -1,5 +1,7 @@
-/* 运行记录页：视图 A 执行列表 / 视图 B 单次执行（纵向步骤 + 条目抽屉）。
-   与制作页同一套面板语言：玻璃卡片、52px 行、label-caps 分节标签。 */
+/* 运行记录页：视图 A 执行列表 / 视图 B 单次执行（纵向步骤 + 条目详情）。
+   面板语言 do design system：raio semântico (--radius-card para containers,
+   --radius-inset para linhas/quadros internos, --radius-tag para chips),
+   sem backdrop-filter em chrome sólido. */
 
 .flow {
 	display: grid;
@@ -22,11 +24,9 @@
 
 .panel {
 	min-width: 0;
-	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-xl);
-	background: var(--panel-70);
-	box-shadow: var(--shadow-glass);
-	backdrop-filter: blur(16px);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	background: var(--color-surface-container-low);
 }
 
 .rows {
@@ -39,8 +39,11 @@
 	border-top: 1px solid var(--divider);
 }
 
-/* 视图 B 眉行返回链接：继承眉行小字样式，悬停提亮 */
+/* 视图 B 眉行返回链接：ícone + texto, herda o estilo de eyebrow */
 .backLink {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
 	color: inherit;
 	text-decoration: none;
 }
@@ -62,9 +65,10 @@
 	align-items: center;
 	gap: var(--space-3);
 	width: 100%;
-	min-height: 52px;
+	min-height: 64px;
 	padding: var(--space-2) var(--space-4);
 	border: none;
+	border-radius: var(--radius-inset);
 	background: transparent;
 	cursor: pointer;
 	font: inherit;
@@ -74,7 +78,7 @@
 }
 
 .runRow:hover {
-	background: var(--white-50);
+	background: var(--color-surface-container-high);
 }
 
 .kindIcon {
@@ -94,7 +98,7 @@
 .runTitle {
 	overflow: hidden;
 	font-size: var(--text-14);
-	font-weight: 500;
+	font-weight: 600;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -108,6 +112,41 @@
 	white-space: nowrap;
 }
 
+/* —— 步骤进度条：24×4 语义色段 por passo —— */
+
+.progressStrip {
+	display: flex;
+	flex-shrink: 0;
+	gap: var(--space-1);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.progressSegmentWrap {
+	display: inline-flex;
+}
+
+.progressSegment {
+	display: inline-block;
+	width: 24px;
+	height: 4px;
+	border-radius: var(--radius-full);
+	background: var(--hairline-strong);
+}
+
+.progressSegment[data-status="done"] {
+	background: var(--color-success);
+}
+
+.progressSegment[data-status="running"] {
+	background: var(--color-primary);
+}
+
+.progressSegment[data-status="attention"] {
+	background: var(--color-error);
+}
+
 .runChevron {
 	flex-shrink: 0;
 	color: var(--color-outline);
@@ -118,14 +157,14 @@
 	justify-content: center;
 }
 
-/* —— 首读骨架：与真实行同尺寸同间距（52px 行、图标/标题/Chip 位），不挪布局 —— */
+/* —— 首读骨架：与真实行同尺寸同间距（64px 行、图标/标题/Chip 位），不挪布局 —— */
 
 .skeletonRow {
 	display: flex;
 	align-items: center;
 	gap: var(--space-3);
 	width: 100%;
-	min-height: 52px;
+	min-height: 64px;
 	padding: var(--space-2) var(--space-4);
 }
 
@@ -160,7 +199,7 @@
 	align-items: center;
 	gap: var(--space-px-5);
 	padding: var(--space-px-3) var(--space-2);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	font-size: var(--text-11);
 	font-weight: 500;
 	letter-spacing: 0.02em;
@@ -210,7 +249,45 @@
 	gap: var(--space-2) var(--space-3);
 }
 
-/* —— 视图 B：纵向步骤 —— */
+/* —— 视图 B：split (≥960px → timeline 420px + inspector inline) —— */
+
+.detailSplit {
+	display: block;
+}
+
+.detailSplit[data-inline="true"] {
+	display: grid;
+	grid-template-columns: 420px minmax(0, 1fr);
+	gap: var(--space-4);
+	align-items: start;
+}
+
+.inspectorPane {
+	min-width: 0;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	background: var(--color-surface-container-low);
+}
+
+.inspectorScroll {
+	max-height: calc(100vh - 220px);
+}
+
+.inspectorEmpty {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: calc(var(--space-8) * 4);
+	padding: var(--space-6);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.inspectorEmpty p {
+	margin: 0;
+}
+
+/* —— 视图 B：纵向步骤 (stepper rail 24px + 1px connector + glyph) —— */
 
 .stepRows {
 	margin: 0;
@@ -220,6 +297,22 @@
 
 .stepRows > li + li {
 	border-top: 1px solid var(--divider);
+}
+
+.stepItem {
+	position: relative;
+}
+
+/* stepper rail: 1px connector na gutter de 24px do glyph, do centro do
+   glyph ao centro do próximo — some no último passo */
+.stepItem:not(:last-child)::before {
+	content: "";
+	position: absolute;
+	top: calc(52px / 2 + 10px);
+	inset-inline-start: calc(var(--space-5) + 12px - 0.5px);
+	bottom: 0;
+	width: 1px;
+	background: var(--hairline-strong);
 }
 
 .stepRow {
@@ -239,7 +332,16 @@
 }
 
 .stepRow:hover {
-	background: var(--white-50);
+	background: var(--color-surface-container-high);
+}
+
+/* Passo não expansível (waiting sem itens): mesma linha, sem cursor/chevron */
+div.stepRow {
+	cursor: default;
+}
+
+div.stepRow:hover {
+	background: transparent;
 }
 
 .stepGlyph {
@@ -247,6 +349,7 @@
 	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
+	width: 24px;
 }
 
 .stepGlyph[data-tone="done"] {
@@ -268,6 +371,21 @@
 .stepGlyph[data-tone="waiting"] {
 	color: var(--color-outline);
 	opacity: 0.55;
+}
+
+/* Passo pulado (workflow terminou sem rodar): chip "已跳过" no lugar do glyph */
+.skippedTag {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	padding: var(--space-px-2) var(--space-px-3);
+	border-radius: var(--radius-tag);
+	background: var(--color-surface-container-high);
+	color: var(--color-outline);
+	font-size: var(--text-10);
+	font-weight: 600;
+	white-space: nowrap;
 }
 
 .stepName {
@@ -305,9 +423,10 @@
 	transform: rotate(180deg);
 }
 
-/* 展开的条目区缩进到步骤名的起始位置（状态字形 + 行内间距之后） */
+/* 展开的条目区缩进到步骤名的起始位置（状态字形 24px + 行内间距之后） */
 .stepBody {
-	padding: 0 var(--space-5) var(--space-4) calc(var(--space-5) + var(--space-6));
+	padding: 0 var(--space-5) var(--space-4)
+		calc(var(--space-5) + 24px + var(--space-3));
 }
 
 /* —— 视觉步骤：缩略图网格 —— */
@@ -326,7 +445,7 @@
 	width: 100%;
 	padding: 0;
 	border: none;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: transparent;
 	cursor: pointer;
 	font: inherit;
@@ -344,7 +463,7 @@
 	display: block;
 	width: 100%;
 	overflow: hidden;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	aspect-ratio: 3 / 4;
 	background: var(--color-surface-container-high);
 }
@@ -414,7 +533,7 @@
 	white-space: nowrap;
 }
 
-/* —— 文本步骤：行 —— */
+/* —— 文本步骤：行 (min 48px) —— */
 
 .itemRows {
 	margin: 0;
@@ -431,20 +550,20 @@
 	align-items: center;
 	gap: var(--space-3);
 	width: 100%;
-	min-height: 52px;
-	padding: var(--space-2) 0;
+	min-height: 48px;
+	padding: var(--space-2) var(--space-3);
 	border: none;
+	border-radius: var(--radius-inset);
 	background: transparent;
 	cursor: pointer;
 	font: inherit;
 	color: inherit;
 	text-align: start;
-	border-radius: var(--radius-md);
 	transition: background var(--dur-fast) var(--ease-out);
 }
 
 .itemRow:hover {
-	background: var(--white-50);
+	background: var(--color-surface-container-high);
 }
 
 .itemRowLabel {
@@ -484,7 +603,87 @@
 	white-space: nowrap;
 }
 
-/* —— 条目抽屉 —— */
+/* —— Sub-grupo de itens meta (整理过程 N) —— */
+
+.metaGroup {
+	margin-top: var(--space-2);
+	border-top: 1px solid var(--divider);
+}
+
+.metaGroupToggle {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	padding: var(--space-2) var(--space-3);
+	border: none;
+	border-radius: var(--radius-inset);
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-weight: 500;
+}
+
+.metaGroupToggle:hover {
+	background: var(--color-surface-container-high);
+}
+
+/* —— 条目详情 (ItemInspector) —— */
+
+.inspectorBody {
+	display: grid;
+	gap: var(--space-4);
+	padding: var(--space-4);
+}
+
+.inspectorHead {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-3);
+}
+
+.inspectorTitle {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	gap: var(--space-1);
+}
+
+.inspectorName {
+	margin: 0;
+	font-size: var(--text-16);
+	font-weight: 600;
+	line-height: 1.3;
+	overflow-wrap: anywhere;
+}
+
+.inspectorMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-variant-numeric: tabular-nums;
+}
+
+.contextLink {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-primary);
+	font-size: var(--text-13);
+	font-weight: 500;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.contextLink:hover {
+	text-decoration: underline;
+}
 
 .drawerBody {
 	display: grid;
@@ -532,7 +731,7 @@
 	padding: 0;
 	overflow: hidden;
 	border: none;
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 	background: var(--color-surface-container-low);
 	cursor: zoom-in;
 }
@@ -545,10 +744,28 @@
 
 .sourceImage {
 	width: 100%;
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-card);
 }
 
 /* —— 尝试记录 —— */
+
+.singleAttempt {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+}
+
+.singleAttemptLabel {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.singleAttemptStats {
+	font-size: var(--text-13);
+	font-variant-numeric: tabular-nums;
+}
 
 .attemptList {
 	margin: 0;
@@ -568,16 +785,16 @@
 	min-height: 52px;
 	padding: var(--space-2) 0;
 	border: none;
+	border-radius: var(--radius-inset);
 	background: transparent;
 	cursor: pointer;
 	font: inherit;
 	color: inherit;
 	text-align: start;
-	border-radius: var(--radius-md);
 }
 
 .attemptHead:hover {
-	background: var(--white-50);
+	background: var(--color-surface-container-high);
 }
 
 .attemptTitle {
@@ -663,7 +880,7 @@
 	padding: 0;
 	overflow: hidden;
 	border: none;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	background: var(--color-surface-container-high);
 	cursor: zoom-in;
 }
@@ -685,8 +902,9 @@
 	font-size: var(--text-11);
 }
 
-/* 审核结论：徽标 + 失败检查 Chip + 分数条 + 反馈，不用灰盒子 */
-.auditView {
+/* —— 审核结论：徽标 + 失败检查 Chip + 分数条 + 反馈 —— */
+
+.auditCard {
 	display: grid;
 	gap: var(--space-2);
 	font-size: var(--text-12);
@@ -701,7 +919,7 @@
 
 .verdictBadge {
 	padding: var(--space-px-2) var(--space-2);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	font-size: var(--text-10);
 	font-weight: 600;
 	white-space: nowrap;
@@ -771,7 +989,7 @@
 
 .checkChip {
 	padding: var(--space-px-2) var(--space-2);
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	background: var(--color-error-container);
 	color: var(--color-on-error-container);
 	font-size: var(--text-10);
@@ -789,6 +1007,19 @@
 .muted {
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-13);
+}
+
+/* —— 事件日志 (dentro de 技术详情) —— */
+
+.eventLog {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.eventLogLabel {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
 }
 
 .eventList {
@@ -820,6 +1051,11 @@
 	overflow-wrap: anywhere;
 }
 
+.technicalDetails {
+	border-top: 1px solid var(--divider);
+	padding-top: var(--space-3);
+}
+
 .mono {
 	font-family: var(--font-mono, monospace);
 	font-size: var(--text-11);
@@ -847,4 +1083,323 @@
 	justify-content: center;
 	min-height: calc(var(--space-8) * 4);
 	padding: var(--space-6);
+}
+
+/* —— 整理设定卡 (synthesis.entity-card) —— */
+
+.entityCard {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.entityHead {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.entityAvatar {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: 40px;
+	height: 40px;
+	border-radius: var(--radius-card);
+	background: var(--accent-wash);
+	color: var(--color-primary);
+	font-size: var(--text-16);
+	font-weight: 600;
+}
+
+.entityHeading {
+	display: grid;
+	min-width: 0;
+}
+
+.entityName {
+	font-size: var(--text-15);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.entityFigure {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.entitySection {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.entitySectionLabel {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+}
+
+.entityAliasList {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+}
+
+.entityProse {
+	display: -webkit-box;
+	margin: 0;
+	font-size: var(--text-13);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: unset;
+}
+
+.entityProse[data-clamped="true"] {
+	-webkit-line-clamp: 4;
+}
+
+.expandToggle {
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: var(--color-primary);
+	cursor: pointer;
+	font: inherit;
+	font-size: var(--text-13);
+	font-weight: 500;
+	text-align: start;
+}
+
+.expandToggle:hover {
+	text-decoration: underline;
+}
+
+.refChips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.refChip {
+	padding: var(--space-px-3) var(--space-2);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-tag);
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	font-size: var(--text-11);
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.refChip:hover {
+	background: var(--color-surface-container-high);
+}
+
+.refMore {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+}
+
+/* —— 插图人物裁切 (import.illustration-crops) —— */
+
+.cropsCard {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.cropStage {
+	position: relative;
+	display: inline-block;
+	max-width: 100%;
+}
+
+.cropImage {
+	display: block;
+	width: 100%;
+	max-height: 360px;
+	border-radius: var(--radius-inset);
+	object-fit: contain;
+}
+
+.cropBox {
+	position: absolute;
+	border: 1px solid var(--color-primary);
+}
+
+.cropBoxFace {
+	border-style: dashed;
+}
+
+.cropTag {
+	position: absolute;
+	top: calc(0px - var(--space-3));
+	inset-inline-start: var(--space-1);
+	padding: var(--space-px-2) var(--space-1);
+	border-radius: var(--radius-tag);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+	font-size: var(--text-10);
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.cropMeta {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.cropBadge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: flex-start;
+	padding: var(--space-px-2) var(--space-2);
+	border-radius: var(--radius-tag);
+	background: var(--color-surface-container-high);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+	width: fit-content;
+}
+
+.cropList {
+	display: grid;
+	gap: var(--space-1);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.cropRow {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-3);
+	font-size: var(--text-13);
+}
+
+.cropName {
+	font-weight: 500;
+}
+
+.cropKinds {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
+.cropConfidence {
+	font-variant-numeric: tabular-nums;
+	font-size: var(--text-12);
+}
+
+.cropConfidence[data-level="high"] {
+	color: var(--color-success);
+}
+
+.cropConfidence[data-level="mid"] {
+	color: var(--color-on-surface-variant);
+}
+
+.cropConfidence[data-level="low"] {
+	color: var(--color-error);
+}
+
+/* —— 写剧本 (writing.scene-write / revise-scene) —— */
+
+.sceneCard {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.sceneMeta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2) var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+}
+
+.sceneLines {
+	display: grid;
+	gap: var(--space-1);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.sceneLine {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	font-size: var(--text-13);
+	line-height: 1.5;
+}
+
+.sceneSpeaker {
+	flex-shrink: 0;
+	min-width: 4em;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-weight: 600;
+}
+
+.sceneText {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.sceneActions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-4);
+}
+
+.inlineLink {
+	color: var(--color-primary);
+	font-size: var(--text-13);
+	font-weight: 500;
+	text-decoration: none;
+}
+
+.inlineLink:hover {
+	text-decoration: underline;
+}
+
+/* —— 绘制 (art.painter) —— */
+
+.painterCard {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.candidateGrid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, 88px);
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.candidateThumb {
+	display: block;
+	width: 88px;
+	height: 88px;
+	padding: 0;
+	overflow: hidden;
+	border: none;
+	border-radius: var(--radius-inset);
+	background: var(--color-surface-container-high);
+	cursor: zoom-in;
+}
+
+.candidateThumb img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
 }

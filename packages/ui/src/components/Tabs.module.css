@@ -1,12 +1,13 @@
 .tabs {
 	position: relative;
 	display: inline-flex;
+	align-items: center;
+	height: 36px;
 	gap: var(--space-1);
-	padding: var(--space-1);
-	border: 1px solid var(--white-60);
-	border-radius: var(--radius-lg);
-	background: var(--white-40);
-	box-shadow: var(--shadow-glass);
+	padding: 3px;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-control);
+	background: var(--surface-sunken);
 }
 
 /* 选中底色由共享 <SlidingIndicator> 承载（transform 滑动），
@@ -18,7 +19,7 @@
 	align-items: center;
 	gap: var(--space-px-6);
 	padding: var(--space-2) var(--space-px-14);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-tag);
 	color: var(--color-on-surface-variant);
 	transition: color var(--dur-fast) var(--ease-out);
 }

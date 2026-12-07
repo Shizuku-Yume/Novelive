@@ -6,7 +6,10 @@ import {
 	labelFor,
 	OtherFields,
 } from '../../packages/ui/src/pages/bible/BibleFields'
-import { CharacterDetail } from '../../packages/ui/src/pages/bible/CharacterDetail'
+import {
+	CharacterDetail,
+	CharacterRail,
+} from '../../packages/ui/src/pages/bible/CharacterDetail'
 
 type BibleCharacter = CommandOutput<'bible.get'>['characters'][number]
 
@@ -82,18 +85,27 @@ describe('Story Bible structured character details', () => {
 	})
 
 	it('never shows raw reference file paths or raw chapter ids', () => {
-		const html = renderToStaticMarkup(
+		const dossier = renderToStaticMarkup(
 			createElement(CharacterDetail, {
 				character: xia,
 				characters: [xia, lin],
 			}),
 		)
+		// 参考图缩略块在情境侧栏：描述上屏、路径绝不上屏
+		const rail = renderToStaticMarkup(
+			createElement(CharacterRail, {
+				character: xia,
+				characters: [xia, lin],
+				variant: 'column',
+			}),
+		)
 
-		expect(html).toContain('半身正面参考')
-		expect(html).not.toContain('refs/xia-base.png')
-		expect(html).not.toContain('ch01')
-		expect(html).not.toContain('ch02')
-		expect(html).toContain('第 1 章')
+		expect(rail).toContain('半身正面参考')
+		expect(rail).not.toContain('refs/xia-base.png')
+		expect(dossier).not.toContain('refs/xia-base.png')
+		expect(dossier).not.toContain('ch01')
+		expect(dossier).not.toContain('ch02')
+		expect(dossier).toContain('第 1 章')
 	})
 
 	it('keeps leftover open-schema keys inside a collapsed 其他信息 disclosure without raw English keys', () => {
@@ -108,15 +120,27 @@ describe('Story Bible structured character details', () => {
 			}),
 		)
 
-		// 其余键收进「其他信息」折叠区，正文仍在 DOM 里（默认收起）
+		// 已知键收进「其他信息」折叠区，正文仍在 DOM 里（默认收起）
 		expect(html).toContain('其他信息')
 		expect(html).toContain('大雾清晨')
-		// 未知键人性化，绝不出现原始 camelCase
+		// 未知键整行舍弃，绝不出现原始 camelCase 或 humanize 后的英文
 		expect(html).not.toContain('signatureMove')
-		expect(html).toContain('Signature move')
+		expect(html).not.toContain('Signature move')
+		expect(html).not.toContain('撑伞回头')
 		// id 不作为标签展示
 		expect(html).not.toContain('<dt>ID</dt>')
 		expect(html).not.toContain('>id</dt>')
+	})
+
+	it('hides 其他信息 entirely when every leftover key is unknown', () => {
+		const html = renderToStaticMarkup(
+			createElement(OtherFields, {
+				entry: { name: 'x', totallyUnknown: 1 },
+				omit: ['name'],
+			}),
+		)
+
+		expect(html).not.toContain('其他信息')
 	})
 
 	it('formats chapter-valued keys in 其他信息 as ordinals, never raw ids', () => {
@@ -131,10 +155,9 @@ describe('Story Bible structured character details', () => {
 		expect(html).not.toContain('ch03')
 	})
 
-	it('humanizes unknown keys and keeps localized labels for known keys', () => {
+	it('returns undefined for unknown keys and keeps localized labels for known keys', () => {
 		expect(labelFor('personality')).toBe('性格')
 		expect(labelFor('firstSeenChapter')).toBe('首次出场')
-		expect(labelFor('someNewField')).toBe('Some new field')
-		expect(labelFor('snake_case_key')).toBe('Snake case key')
+		expect(labelFor('someNewField')).toBeUndefined()
 	})
 })

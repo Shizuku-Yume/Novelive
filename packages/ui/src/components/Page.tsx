@@ -96,7 +96,7 @@ export function EmptyState({
 		<div
 			className={card ? `${styles.empty} ${styles.emptyCard}` : styles.empty}
 		>
-			<span className={`glass-panel ${styles.icon}`}>
+			<span className={styles.icon}>
 				<Icon aria-hidden="true" size={28} strokeWidth={1.8} />
 			</span>
 			{title && <h2 className="headline">{title}</h2>}

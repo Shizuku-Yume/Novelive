@@ -1,12 +1,13 @@
 import { Languages } from 'lucide-react'
-import { memo, useId, useState } from 'react'
-import { Card, EmptyState } from '../../components'
+import { memo, useId, useMemo, useState } from 'react'
+import { Card, CompactSelect, EmptyState } from '../../components'
+import { glossaryCategoryLabel } from '../../format/bible-fields'
 import { scoped } from '../../i18n'
 import type { ConflictRenderProps } from './BibleProjectionView'
 import type { BibleGlossary } from './bibleHelpers'
 import { ConflictCompare } from './ConflictCompare'
 import { type EditableSaveResult, EditableText } from './EditableText'
-import { AskAgentButton } from './EntryChips'
+import { AskAgentButton, StatusChip } from './EntryChips'
 import styles from './GlossaryTable.module.css'
 import { OccurrenceExpandedRow, OccurrenceToggle } from './occurrences'
 
@@ -37,14 +38,26 @@ function EntryConflicts({
 	)
 }
 
+/** 出现位置计数：evidence（原文锚点）与 occurrences（段落命中）取并集上限 */
+function occurrenceCount(entry: unknown): number {
+	if (!entry || typeof entry !== 'object') return 0
+	const record = entry as Record<string, unknown>
+	const occurrences = Array.isArray(record.occurrences)
+		? record.occurrences.length
+		: 0
+	const evidence = Array.isArray(record.evidence) ? record.evidence.length : 0
+	return Math.max(occurrences, evidence)
+}
+
 /**
- * 单条术语的两行：主行放字段与「原文出处」开关，
+ * 单条术语的两行：主行放字段与「出现」开关，
  * 展开的引文列表整行铺开，不影响主行行高。
  */
 const GlossaryEntryRows = memo(function GlossaryEntryRows({
 	entry,
 	focused,
 	chapterOrder,
+	workId,
 	colSpan,
 	onAskAgent,
 	onPatch,
@@ -54,6 +67,7 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 	entry: BibleGlossary
 	focused?: boolean
 	chapterOrder?: ReadonlyMap<string, number>
+	workId?: string
 	colSpan: number
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
@@ -65,6 +79,7 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 }) {
 	const [open, setOpen] = useState(false)
 	const contentId = useId()
+	const count = occurrenceCount(entry)
 	return (
 		<tbody>
 			<tr
@@ -73,12 +88,7 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 				className="hover-row"
 			>
 				<td>{entry.original}</td>
-				<th scope="row">
-					{entry.written}
-					{entry.status !== 'confirmed' && (
-						<span className={styles.unreviewed}>{t('未核对')}</span>
-					)}
-				</th>
+				<th scope="row">{entry.written}</th>
 				<td>
 					{onPatch ? (
 						<EditableText
@@ -87,14 +97,15 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 							field="pronunciation"
 							multiline={false}
 							label={t('注音')}
+							placeholder="—"
 							onSave={onPatch}
 							onReload={onReload}
 						/>
 					) : (
-						entry.pronunciation || '—'
+						entry.pronunciation || <span className={styles.muted}>—</span>
 					)}
 				</td>
-				<td>{entry.category}</td>
+				<td>{glossaryCategoryLabel(entry.category)}</td>
 				<td>
 					{onPatch ? (
 						<EditableText
@@ -107,23 +118,36 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 							onReload={onReload}
 						/>
 					) : (
-						entry.note || '—'
+						entry.note || <span className={styles.muted}>—</span>
 					)}
 				</td>
-				<td>
-					<div className={styles.sourceCell}>
+				<td className={styles.occurrenceCell}>
+					{count > 0 ? (
 						<OccurrenceToggle
 							entry={entry}
 							open={open}
 							contentId={contentId}
 							onToggle={() => setOpen((value) => !value)}
 						/>
-						{onAskAgent && (
-							<span className={`row-actions ${styles.rowActions}`}>
-								<AskAgentButton onAskAgent={onAskAgent} entryId={entry.id} />
-							</span>
-						)}
-					</div>
+					) : (
+						<span className={styles.muted}>—</span>
+					)}
+				</td>
+				<td className={styles.statusCell}>
+					<StatusChip
+						status={entry.status}
+						conflict={
+							entry.conflict ||
+							(conflict ? conflict.conflicts.length > 0 : undefined)
+						}
+					/>
+				</td>
+				<td className={styles.actionsCell}>
+					{onAskAgent && (
+						<span className={`row-actions ${styles.rowActions}`}>
+							<AskAgentButton onAskAgent={onAskAgent} entryId={entry.id} />
+						</span>
+					)}
 				</td>
 			</tr>
 			<OccurrenceExpandedRow
@@ -131,6 +155,8 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 				open={open}
 				contentId={contentId}
 				chapterOrder={chapterOrder}
+				workId={workId}
+				highlightTerms={[entry.written, entry.original]}
 				colSpan={colSpan}
 			/>
 			{conflict && conflict.conflicts.length > 0 && (
@@ -148,6 +174,8 @@ export const GlossaryTable = memo(function GlossaryTable({
 	entries,
 	focused,
 	chapterOrder,
+	workId,
+	unreviewedOnly,
 	onAskAgent,
 	onPatch,
 	onReload,
@@ -156,6 +184,9 @@ export const GlossaryTable = memo(function GlossaryTable({
 	entries: readonly BibleGlossary[]
 	focused?: string
 	chapterOrder?: ReadonlyMap<string, number>
+	workId?: string
+	/** 只显示未核对候选（状态页「N 条未核对」联动筛选用） */
+	unreviewedOnly?: boolean
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
 		entryId: string,
@@ -164,6 +195,35 @@ export const GlossaryTable = memo(function GlossaryTable({
 	onReload?: () => unknown
 	conflictFor?: (entryId: string) => ConflictRenderProps | undefined
 }) {
+	const [query, setQuery] = useState('')
+	const [category, setCategory] = useState('')
+
+	// 类别下拉：按本地化类别名去重（place/location 同归「地点」合并为一项），
+	// 选中项比对本地化名，绝不让原始英文类别值上屏。
+	const categoryOptions = useMemo(() => {
+		const labels = new Set<string>()
+		for (const entry of entries) {
+			labels.add(glossaryCategoryLabel(entry.category))
+		}
+		return [
+			{ value: '', label: t('全部类别') },
+			...[...labels].sort().map((label) => ({ value: label, label })),
+		]
+	}, [entries])
+
+	const visible = useMemo(() => {
+		const needle = query.trim().toLowerCase()
+		return entries.filter((entry) => {
+			if (unreviewedOnly && entry.status !== 'candidate') return false
+			if (category && glossaryCategoryLabel(entry.category) !== category)
+				return false
+			if (!needle) return true
+			return [entry.original, entry.written, entry.pronunciation, entry.note]
+				.filter((field): field is string => typeof field === 'string')
+				.some((field) => field.toLowerCase().includes(needle))
+		})
+	}, [entries, query, category, unreviewedOnly])
+
 	if (!entries.length)
 		return (
 			<Card>
@@ -174,10 +234,26 @@ export const GlossaryTable = memo(function GlossaryTable({
 				/>
 			</Card>
 		)
-	const colCount = 6
+	const colCount = 8
 	return (
 		<Card className={styles.card}>
-			<p className={styles.note}>{t('角色名和地名只记在角色和地点条目里。')}</p>
+			<div className={styles.toolbar}>
+				<input
+					type="search"
+					className={`nl-input ${styles.search}`}
+					value={query}
+					placeholder={t('搜索术语…')}
+					aria-label={t('搜索术语…')}
+					onChange={(event) => setQuery(event.target.value)}
+				/>
+				<CompactSelect
+					className={styles.categorySelect}
+					aria-label={t('类别')}
+					value={category}
+					onChange={setCategory}
+					options={categoryOptions}
+				/>
+			</div>
 			<div className={styles.tableWrap}>
 				<table className={styles.table}>
 					<thead>
@@ -195,17 +271,28 @@ export const GlossaryTable = memo(function GlossaryTable({
 								{t('类别')}
 							</th>
 							<th scope="col">{t('备注')}</th>
-							<th scope="col" className={styles.colSource}>
-								{t('原文出处')}
+							<th scope="col" className={styles.colOccurrence}>
+								{t('出现')}
+							</th>
+							<th scope="col" className={styles.colStatus}>
+								{t('状态')}
+							</th>
+							<th
+								scope="col"
+								className={styles.colActions}
+								aria-label={t('更多操作')}
+							>
+								<span aria-hidden="true">⋯</span>
 							</th>
 						</tr>
 					</thead>
-					{entries.map((entry) => (
+					{visible.map((entry) => (
 						<GlossaryEntryRows
 							key={entry.id}
 							entry={entry}
 							focused={focused === entry.id}
 							chapterOrder={chapterOrder}
+							workId={workId}
 							colSpan={colCount}
 							onAskAgent={onAskAgent}
 							onPatch={onPatch}
@@ -213,6 +300,15 @@ export const GlossaryTable = memo(function GlossaryTable({
 							conflict={conflictFor?.(entry.id)}
 						/>
 					))}
+					{!visible.length && (
+						<tbody>
+							<tr>
+								<td colSpan={colCount} className={styles.emptyRow}>
+									{t('没有匹配的条目')}
+								</td>
+							</tr>
+						</tbody>
+					)}
 				</table>
 			</div>
 		</Card>

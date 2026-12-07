@@ -335,6 +335,33 @@ export const editorCommands = {
 			defaultVolumeId: entityId,
 		}),
 	},
+	// Source paragraphs behind bible occurrence refs (UX overhaul): the
+	// occurrence popover quotes one paragraph with its immediate neighbors.
+	// Refs that vanished since the occurrence list was built are skipped
+	// silently; results preserve input order.
+	'bible.sourceParagraphs': {
+		input: obj({
+			...workTarget,
+			refs: arr(obj({ chapterId: entityId, paragraphId }), {
+				minItems: 1,
+				maxItems: 20,
+			}),
+		}),
+		output: obj({
+			paragraphs: arr(
+				obj({
+					chapterId: entityId,
+					paragraphId,
+					chapterIndex: int({ minimum: 0 }),
+					chapterTitle: str(),
+					text: str(),
+					before: opt(str()),
+					after: opt(str()),
+					hasScript: bool(),
+				}),
+			),
+		}),
+	},
 	// Audited direct edit of one entry's description fields (no model):
 	// same optimistic-revision machinery as proposal resolution. `changes`
 	// maps field names to their new text; nested fields use dotted paths

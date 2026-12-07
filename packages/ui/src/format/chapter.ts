@@ -12,9 +12,15 @@ export function formatChapterNumeral(index: number): string {
 	return String(index + 1).padStart(2, '0')
 }
 
+// 标题本身已带章节前缀（`第1章 …`、`第一章 …`、`序章`、`楔子`、`尾声`、`番外`）
+// 时不再叠加生成的「第 N 章 · 」，直接展示原标题。
+const chapterPrefix =
+	/^(?:第[零一二三四五六七八九十百千\d]+章|序章|楔子|尾声|番外)/
+
 /**
  * 章节标签：`第 N 章 · 标题`。index 为 1 起的序数；
  * 只有标题时返回标题本身，两者都缺时退回「未命名章节」。
+ * 标题已带章节前缀或与生成的序数前缀重复时不再叠加。
  */
 export function formatChapterLabel(chapter: {
 	index?: number
@@ -22,10 +28,14 @@ export function formatChapterLabel(chapter: {
 }): string {
 	const index = chapter.index
 	const title = chapter.title?.trim()
-	if (index !== undefined && Number.isFinite(index) && index >= 1)
-		return title
-			? t('第 {{index}} 章 · {{title}}', { index, title })
-			: t('第 {{index}} 章', { index })
+	if (index !== undefined && Number.isFinite(index) && index >= 1) {
+		const prefix = t('第 {{index}} 章', { index })
+		if (title) {
+			if (title === prefix || chapterPrefix.test(title)) return title
+			return t('第 {{index}} 章 · {{title}}', { index, title })
+		}
+		return prefix
+	}
 	if (title) return title
 	return t('未命名章节')
 }
@@ -87,20 +97,43 @@ export function formatParagraphRange(
 	return t('第 {{start}}–{{end}} 段', { start: first, end: last })
 }
 
+// 标题已带卷／部／季前缀（`第2卷 …`、`第一卷 …`、`第三部 …`）时不再叠加
+// 生成的「第 N 卷 · 」。
+const volumePrefix = /^第[零一二三四五六七八九十百千\d]+[卷部季]/
+
+// EPUB 目录页残留的模板标题（小写键做大小写不敏感匹配）：
+// 不是真正的卷名，按没有标题处理，只显示生成的「第 N 卷」。
+const tocTitles: Record<string, true> = {
+	contents: true,
+	'table of contents': true,
+	目录: true,
+	目次: true,
+	もくじ: true,
+}
+
 /**
  * 卷标签：`第 N 卷 · 标题`。index 为 1 起的序数；
  * 只有标题时返回标题本身，两者都缺时退回「未命名卷」。
+ * 标题已带卷／部／季前缀或与生成前缀重复时不再叠加；
+ * EPUB 目录模板标题（CONTENTS、目录、目次…）视为无标题。
  */
 export function formatVolumeLabel(volume: {
 	index?: number
 	title?: string
 }): string {
 	const index = volume.index
-	const title = volume.title?.trim()
-	if (index !== undefined && Number.isFinite(index) && index >= 1)
-		return title
-			? t('第 {{index}} 卷 · {{title}}', { index, title })
-			: t('第 {{index}} 卷', { index })
+	const rawTitle = volume.title?.trim()
+	// 目录模板标题不是卷名，按缺省处理
+	const title =
+		rawTitle && !tocTitles[rawTitle.toLowerCase()] ? rawTitle : undefined
+	if (index !== undefined && Number.isFinite(index) && index >= 1) {
+		const prefix = t('第 {{index}} 卷', { index })
+		if (title) {
+			if (title === prefix || volumePrefix.test(title)) return title
+			return t('第 {{index}} 卷 · {{title}}', { index, title })
+		}
+		return prefix
+	}
 	if (title) return title
 	return t('未命名卷')
 }

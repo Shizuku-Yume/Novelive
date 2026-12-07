@@ -85,7 +85,8 @@ function VisualEmpty({ workId }: { workId: string }) {
 			<WorkbenchHeader />
 			<EmptyState
 				icon={Palette}
-				text={t('目前没有视觉设定候选。')}
+				title={t('还没有视觉设定卡')}
+				text={t('准备制作完成后，这里会出现画风与主要角色定稿卡。')}
 				actions={
 					<button
 						type="button"
@@ -208,10 +209,10 @@ function WorkbenchHeader({
 	const firstChapterReady = visual?.gates.firstChapterReady ?? false
 
 	const eyebrow = project
-		? `${t('{{series}} · {{volume}}', {
+		? t('{{series}} · {{volume}}', {
 				series: project.seriesTitle,
 				volume: formatVolumeLabel({ index: project.volumeIndex }),
-			})} · ${t('视觉设定')}`
+			})
 		: t('视觉设定')
 
 	return (
@@ -247,7 +248,7 @@ function WorkbenchHeader({
 								{t('已定稿 {{finalized}} / {{total}}', { finalized, total })}
 							</span>
 						)}
-						<FinalizeAllButton workId={workId} visual={visual} />
+						{total > 1 && <FinalizeAllButton workId={workId} visual={visual} />}
 						<Dropdown
 							label={t('更多')}
 							className={buttonClasses('ghost')}

@@ -112,6 +112,7 @@
 	"有章节失败，制作已暂停，请在失败的章节中重试。": "A chapter failed and production is paused; retry in the failed chapter.",
 	"未在排队": "Not queued",
 	"未能重试：{{failed}}": "Could not retry: {{failed}}",
+	"模型配置未完成，请先到设置里修好预检项": "Model configuration incomplete — fix the preflight items in Settings first",
 	"正在准备": "Preparing",
 	"正在准备制作": "Preparing production",
 	"正在制作": "Producing",

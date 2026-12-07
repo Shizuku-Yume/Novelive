@@ -27,10 +27,10 @@
 	user-select: none;
 }
 
+/* 只在正在滚动/拖拽或悬停轨道本身时浮现；host 悬停不再触发，
+   鼠标在页面任意处滑动不会再甩出一条滚轮 */
 .track[data-active="true"],
-.track:hover,
-.host:hover > .track,
-.host:focus-within > .track[data-active="true"] {
+.track:hover {
 	opacity: 1;
 	pointer-events: auto;
 }

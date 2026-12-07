@@ -3,483 +3,36 @@ import {
 	AlignLeft,
 	ArrowDown,
 	ArrowUp,
-	Check,
-	ChevronDown,
-	Clock3,
-	Gauge,
-	Info,
-	Languages,
 	type LucideIcon,
 	MessageSquare,
 	MessageSquareText,
 	MoreHorizontal,
-	Plus,
 	Sparkles,
 	Subtitles,
 	Trash2,
 } from 'lucide-react'
-import { memo, type RefObject, useEffect, useRef, useState } from 'react'
-import { Button, IconButton } from '../../components/Button'
-import { Chip, SectionLabel } from '../../components/Card'
-import { Collapse } from '../../components/Collapse'
+import { memo, type RefObject, useEffect, useRef } from 'react'
+import { IconButton } from '../../components/Button'
+import { Chip } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
 import { Tooltip } from '../../components/Extended'
-import { CompactSelect, Field, TextInput } from '../../components/Form'
 import { EmptyState } from '../../components/Page'
-import { OverlayScrollbar, ScrollArea } from '../../components/ScrollArea'
-import { humanizeSlug } from '../../format/asset'
+import { ScrollArea } from '../../components/ScrollArea'
 import { msg, scoped } from '../../i18n'
-import {
-	type AssetLabelInfo,
-	expressionLabel,
-	speakerDisplayName,
-} from './display'
+import { type AssetLabelInfo, speakerDisplayName } from './display'
 import { RichText } from './RichText'
-import {
-	type MarkSpan,
-	removeMarkSpan,
-	rewriteMarkSpan,
-	type SentenceKind,
-	type SentenceLine,
-	scanMarks,
-} from './sentence-lines'
+import type { SentenceKind, SentenceLine } from './sentence-lines'
 
 const t = scoped('editor')
 
-const kindMeta: Record<SentenceKind, { label: string; icon: LucideIcon }> = {
+export const kindMeta: Record<
+	SentenceKind,
+	{ label: string; icon: LucideIcon }
+> = {
 	dialogue: { label: msg('对白'), icon: MessageSquare },
 	inner: { label: msg('内心独白'), icon: Sparkles },
 	narration: { label: msg('旁白'), icon: AlignLeft },
 	caption: { label: msg('字幕'), icon: Subtitles },
-}
-
-export const builtinMarks = [
-	{ id: 'em', label: msg('强调') },
-	{ id: 'b', label: msg('加粗') },
-	{ id: 'dim', label: msg('弱化') },
-	{ id: 'whisper', label: msg('小声') },
-	{ id: 'shout', label: msg('大喊') },
-	{ id: 'glitch', label: msg('扭曲') },
-	{ id: 'hl', label: msg('高亮') },
-] as const
-
-export function markDisplayName(id: string): string {
-	const found = builtinMarks.find((item) => item.id === id)
-	if (found) return t(found.label)
-	if (id === 'ruby') return t('注音')
-	if (id === 'speed') return t('变速')
-	if (id === 'wait') return t('停顿')
-	return id
-}
-
-function ActiveSentenceCard({
-	sentence,
-	speakerName,
-	lineDirty,
-	dirty,
-	pendingRefresh,
-	busy,
-	assetInfo,
-	expression,
-	customMarks,
-	onUpdateLine,
-	onChangeExpression,
-	onSave,
-	onDiscard,
-	onUndo,
-}: {
-	sentence: SentenceLine
-	speakerName: string | undefined
-	lineDirty: boolean
-	dirty: boolean
-	pendingRefresh: boolean
-	busy: boolean
-	expression: { lineId: string; current: string; choices: string[] } | undefined
-	assetInfo: AssetLabelInfo
-	customMarks: WorkSettings['customMarks']
-	onUpdateLine: (
-		lineNumber: number,
-		patch: { text?: string; displayAs?: string },
-	) => void
-	onChangeExpression: (nextExpression: string) => void
-	onSave: () => void
-	onDiscard: () => void
-	onUndo: () => void
-}) {
-	const textRef = useRef<HTMLTextAreaElement>(null)
-	const [activeMark, setActiveMark] = useState<number | null>(null)
-	const [markEdits, setMarkEdits] = useState<Record<number, string>>({})
-	const [paramEdits, setParamEdits] = useState<Record<number, string>>({})
-	const markSpans = scanMarks(sentence.text)
-	const customNames = Object.keys(customMarks)
-	const lockedByOtherDirty = dirty && !lineDirty
-
-	// State resets naturally when active sentence changes via key={sentence.lineId ?? sentence.lineNumber}.
-
-	// markEdits/paramEdits are keyed by index into markSpans; any text change
-	// can shift span indices, so drop stale drafts whenever text is rewritten.
-	function clearMarkDrafts() {
-		setMarkEdits({})
-		setParamEdits({})
-	}
-	function wrapOrInsert(before: string, after: string) {
-		if (busy || lockedByOtherDirty) return
-		const el = textRef.current
-		const start = el?.selectionStart ?? sentence.text.length
-		const end = el?.selectionEnd ?? sentence.text.length
-		const selected = sentence.text.slice(start, end)
-		const nextText =
-			sentence.text.slice(0, start) +
-			before +
-			selected +
-			after +
-			sentence.text.slice(end)
-		onUpdateLine(sentence.lineNumber, { text: nextText })
-		clearMarkDrafts()
-		requestAnimationFrame(() => {
-			if (!textRef.current) return
-			textRef.current.focus()
-			const caretStart = start + before.length
-			const caretEnd = caretStart + selected.length
-			textRef.current.setSelectionRange(caretStart, caretEnd)
-		})
-	}
-
-	function insertWait() {
-		if (busy || lockedByOtherDirty) return
-		const tag = '{wait 0.4}'
-		const el = textRef.current
-		const at = el?.selectionEnd ?? sentence.text.length
-		const nextText = sentence.text.slice(0, at) + tag + sentence.text.slice(at)
-		onUpdateLine(sentence.lineNumber, { text: nextText })
-		clearMarkDrafts()
-		requestAnimationFrame(() => {
-			if (!textRef.current) return
-			textRef.current.focus()
-			textRef.current.setSelectionRange(at + tag.length, at + tag.length)
-		})
-	}
-
-	function applySpanEdit(index: number, span: MarkSpan, nextMark?: string) {
-		const targetMark = nextMark ?? span.mark
-		const nextInner = markEdits[index] ?? span.inner
-		const nextParam = paramEdits[index] ?? span.param
-		const nextText = rewriteMarkSpan(
-			sentence.text,
-			span,
-			targetMark,
-			nextParam,
-			nextInner,
-		)
-		onUpdateLine(sentence.lineNumber, { text: nextText })
-		clearMarkDrafts()
-	}
-
-	return (
-		<div className="editor-sentence-body">
-			<div className="editor-sentence-chips">
-				<Chip active>{t(kindMeta[sentence.kind].label)}</Chip>
-				{sentence.speaker && <Chip>{sentence.displayAs || speakerName}</Chip>}
-			</div>
-
-			{sentence.speaker && (
-				<div
-					className="editor-sentence-meta"
-					data-two-col={expression ? 'true' : undefined}
-				>
-					{expression && (
-						<Field label={t('表情')}>
-							<CompactSelect
-								aria-label={t('表情')}
-								value={expression.current}
-								disabled={busy || dirty}
-								onChange={onChangeExpression}
-								options={expression.choices.map((id) => ({
-									value: id,
-									label:
-										expressionLabel(id, assetInfo) ||
-										humanizeSlug(id.split('/').pop() ?? ''),
-								}))}
-							/>
-						</Field>
-					)}
-					<Field label={t('显示名')}>
-						<TextInput
-							aria-label={t('显示名')}
-							value={sentence.displayAs ?? ''}
-							placeholder={speakerName}
-							disabled={busy || lockedByOtherDirty}
-							onChange={(value) =>
-								onUpdateLine(sentence.lineNumber, { displayAs: value })
-							}
-						/>
-					</Field>
-				</div>
-			)}
-
-			<Field label={t('文本')}>
-				<div className="editor-textarea-wrap nl-scroll-host">
-					<textarea
-						ref={textRef}
-						className="nl-input editor-textarea nl-scroll-hidden"
-						aria-label={t('文本')}
-						rows={3}
-						value={sentence.text}
-						disabled={busy || lockedByOtherDirty}
-						onChange={(event) => {
-							clearMarkDrafts()
-							onUpdateLine(sentence.lineNumber, { text: event.target.value })
-						}}
-						onKeyDown={(event) => {
-							if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-								event.preventDefault()
-								if (lineDirty && sentence.text.trim() && sentence.lineId)
-									onSave()
-							} else if (
-								(event.metaKey || event.ctrlKey) &&
-								event.key.toLowerCase() === 'z' &&
-								!event.shiftKey &&
-								!dirty
-							) {
-								event.preventDefault()
-								onUndo()
-							}
-						}}
-					/>
-					<OverlayScrollbar targetRef={textRef} />
-				</div>
-			</Field>
-
-			<div className="editor-field">
-				<span className="editor-marks-head">
-					<SectionLabel>{t('加标记')}</SectionLabel>
-					<Tooltip
-						text={t('先选中文字再点标记；也可以直接输入 {标记}…{/标记}')}
-					>
-						<Info
-							aria-hidden="true"
-							size={14}
-							strokeWidth={1.8}
-							className="editor-info-icon"
-						/>
-					</Tooltip>
-				</span>
-				<div className="editor-marks" role="toolbar" aria-label={t('文本效果')}>
-					{builtinMarks.map((mark) => (
-						// biome-ignore lint/a11y/noStaticElementInteractions: mousedown 只是为了阻止文本域选区丢失，不承担交互
-						<span key={mark.id} onMouseDown={(event) => event.preventDefault()}>
-							<Chip
-								onClick={
-									busy || lockedByOtherDirty
-										? undefined
-										: () => wrapOrInsert(`{${mark.id}}`, `{/${mark.id}}`)
-								}
-							>
-								{t(mark.label)}
-							</Chip>
-						</span>
-					))}
-					{customNames.map((name) => (
-						// biome-ignore lint/a11y/noStaticElementInteractions: mousedown 只是为了阻止文本域选区丢失，不承担交互
-						<span key={name} onMouseDown={(event) => event.preventDefault()}>
-							<Chip
-								onClick={
-									busy || lockedByOtherDirty
-										? undefined
-										: () => wrapOrInsert(`{${name}}`, `{/${name}}`)
-								}
-							>
-								{name}
-							</Chip>
-						</span>
-					))}
-					{/* biome-ignore lint/a11y/noStaticElementInteractions: mousedown 只是为了阻止文本域选区丢失，不承担交互 */}
-					<span onMouseDown={(event) => event.preventDefault()}>
-						<Dropdown
-							label={t('更多标记')}
-							className="editor-more-marks-trigger nl-btn glass-panel"
-							trigger={
-								<span className="editor-more-marks-btn">
-									<MoreHorizontal
-										aria-hidden="true"
-										size={14}
-										strokeWidth={1.8}
-									/>
-									{t('更多标记')}
-								</span>
-							}
-							items={[
-								{
-									label: t('注音'),
-									icon: Languages,
-									disabled: busy || lockedByOtherDirty,
-									onSelect: () => wrapOrInsert(t('{ruby よみ}'), '{/ruby}'),
-								},
-								{
-									label: t('变速 ×0.6'),
-									icon: Gauge,
-									disabled: busy || lockedByOtherDirty,
-									onSelect: () => wrapOrInsert('{speed 0.6}', '{/speed}'),
-								},
-								{
-									label: t('停顿 0.4 秒'),
-									icon: Clock3,
-									disabled: busy || lockedByOtherDirty,
-									onSelect: insertWait,
-								},
-							]}
-						/>
-					</span>
-				</div>
-			</div>
-
-			{markSpans.length > 0 && (
-				<div className="editor-field">
-					<SectionLabel>{t('这句里的标记')}</SectionLabel>
-					<div className="editor-mark-spans">
-						{markSpans.map((span, index) => {
-							const open = activeMark === index
-							const summary =
-								span.mark === 'wait'
-									? t('停顿 {{seconds}} 秒', {
-											seconds: span.param ?? '0.4',
-										})
-									: span.mark === 'ruby'
-										? `${span.inner} · ${span.param ?? ''}`
-										: span.mark === 'speed'
-											? `${span.inner} · ×${span.param ?? '1'}`
-											: span.inner
-							const isParametric =
-								span.mark === 'wait' ||
-								span.mark === 'ruby' ||
-								span.mark === 'speed'
-							const innerValue = markEdits[index] ?? span.inner
-							const paramValue = paramEdits[index] ?? span.param ?? ''
-							const spanDirty =
-								innerValue !== span.inner || paramValue !== (span.param ?? '')
-							return (
-								<div
-									key={`${span.start}-${span.mark}`}
-									className="editor-mark-span"
-									data-open={open || undefined}
-								>
-									<button
-										type="button"
-										className="editor-mark-span-toggle"
-										aria-expanded={open}
-										onClick={() => setActiveMark(open ? null : index)}
-									>
-										<Chip active={open}>{markDisplayName(span.mark)}</Chip>
-										<span className="editor-mark-span-summary">{summary}</span>
-										<ChevronDown
-											aria-hidden="true"
-											size={14}
-											strokeWidth={1.8}
-											className="nl-chevron"
-											data-open={open ? 'true' : 'false'}
-										/>
-									</button>
-									<Collapse open={open}>
-										<div className="editor-mark-span-editor">
-											{isParametric ? (
-												<Chip>{markDisplayName(span.mark)}</Chip>
-											) : (
-												<CompactSelect
-													aria-label={t('选择标记')}
-													value={span.mark}
-													disabled={busy || lockedByOtherDirty}
-													onChange={(nextMark) =>
-														applySpanEdit(index, span, nextMark)
-													}
-													options={[
-														...builtinMarks.map((item) => ({
-															value: item.id,
-															label: t(item.label),
-														})),
-														...customNames.map((name) => ({
-															value: name,
-															label: name,
-														})),
-													]}
-												/>
-											)}
-											{span.mark !== 'wait' && (
-												<TextInput
-													aria-label={t('标记文字')}
-													value={innerValue}
-													disabled={busy || lockedByOtherDirty}
-													onChange={(value) =>
-														setMarkEdits((current) => ({
-															...current,
-															[index]: value,
-														}))
-													}
-												/>
-											)}
-											{isParametric && (
-												<TextInput
-													aria-label={t('标记参数')}
-													className="editor-mark-param"
-													value={paramValue}
-													disabled={busy || lockedByOtherDirty}
-													onChange={(value) =>
-														setParamEdits((current) => ({
-															...current,
-															[index]: value,
-														}))
-													}
-												/>
-											)}
-											<Button
-												size="sm"
-												icon={Check}
-												disabled={busy || lockedByOtherDirty || !spanDirty}
-												onClick={() => applySpanEdit(index, span)}
-											>
-												{t('应用')}
-											</Button>
-											<Tooltip text={t('移除标记')}>
-												<IconButton
-													icon={Trash2}
-													size={28}
-													iconSize={14}
-													label={t('移除标记')}
-													disabled={busy || lockedByOtherDirty}
-													onClick={() => {
-														onUpdateLine(sentence.lineNumber, {
-															text: removeMarkSpan(sentence.text, span),
-														})
-														clearMarkDrafts()
-														setActiveMark(null)
-													}}
-												/>
-											</Tooltip>
-										</div>
-									</Collapse>
-								</div>
-							)
-						})}
-					</div>
-				</div>
-			)}
-
-			{(lineDirty || pendingRefresh) && (
-				<div className="editor-sentence-actions">
-					<Button size="sm" variant="ghost" disabled={busy} onClick={onDiscard}>
-						{t('放弃修改')}
-					</Button>
-					<Button
-						size="sm"
-						variant="primary"
-						disabled={busy || !lineDirty || !sentence.raw.trim()}
-						onClick={onSave}
-					>
-						{t('保存')}
-					</Button>
-				</div>
-			)}
-		</div>
-	)
 }
 
 type RowUpdateLine = (
@@ -498,6 +51,7 @@ type RowAskAgent = (sentence: SentenceLine) => void
 interface SentenceRowProps {
 	sentence: SentenceLine
 	savedRaw: string
+	index: number
 	active: boolean
 	playing: boolean
 	dirty: boolean
@@ -528,6 +82,7 @@ function sentenceRowEqual(
 	return (
 		prev.sentence === next.sentence &&
 		prev.savedRaw === next.savedRaw &&
+		prev.index === next.index &&
 		prev.active === next.active &&
 		prev.playing === next.playing &&
 		prev.dirty === next.dirty &&
@@ -552,30 +107,23 @@ function sentenceRowEqual(
 	)
 }
 
-/** 单句行：memo 隔离使一句的输入不再连带重渲染整章其余行。 */
+/** 剧本轨单句行：序号 + 类型图标 + 说话人 + 两行截断预览。
+ * 选中句不再就地展开（编辑在左栏检查器），行高保持紧凑。 */
 export const SentenceRow = memo(function SentenceRow({
 	sentence,
 	savedRaw,
+	index,
 	active,
 	playing,
-	dirty,
-	pendingRefresh,
 	busy,
 	editedLineIds,
 	speakerNames,
 	customMarks,
-	expression,
-	assetInfo,
 	cardRef,
 	onSelectLine,
-	onUpdateLine,
 	onInsertLine,
 	onDeleteLine,
 	onMoveLine,
-	onChangeExpression,
-	onSave,
-	onDiscard,
-	onUndo,
 	onAskAgent,
 }: SentenceRowProps) {
 	const lineDirty = sentence.raw !== savedRaw
@@ -600,16 +148,19 @@ export const SentenceRow = memo(function SentenceRow({
 				<button
 					type="button"
 					className="editor-sentence-trigger"
-					aria-expanded={active}
+					aria-current={active || undefined}
 					onClick={() => onSelectLine(sentence.lineNumber)}
 				>
-					<span
-						className="editor-sentence-kind label-caps label-caps-zh"
-						data-active={active || undefined}
-					>
-						<KindIcon aria-hidden="true" size={13} strokeWidth={1.8} />
-						{t(meta.label)}
+					<span className="editor-sentence-index tabular-nums">
+						{index + 1}
 					</span>
+					<KindIcon
+						aria-hidden="true"
+						size={15}
+						strokeWidth={1.8}
+						className="editor-sentence-kind-icon"
+						data-active={active || undefined}
+					/>
 					<span className="editor-sentence-summary">
 						{sentence.speaker && (
 							<span className="editor-sentence-speaker">
@@ -619,10 +170,7 @@ export const SentenceRow = memo(function SentenceRow({
 									: ''}
 							</span>
 						)}
-						<span
-							className="editor-sentence-preview"
-							data-expanded={active || undefined}
-						>
+						<span className="editor-sentence-preview">
 							<RichText
 								src={sentence.text}
 								base="list"
@@ -637,45 +185,56 @@ export const SentenceRow = memo(function SentenceRow({
 					)}
 					{lineDirty && <Chip>{t('未保存')}</Chip>}
 				</button>
-				{(onInsertLine || onDeleteLine || onMoveLine) && (
+				{(onInsertLine || onDeleteLine || onMoveLine || onAskAgent) && (
 					<span className="row-actions editor-sentence-row-actions">
-						<Dropdown
-							label={t('句子操作')}
-							className="editor-more-marks-trigger nl-btn glass-panel"
-							trigger={<Plus aria-hidden="true" size={14} strokeWidth={1.8} />}
-							items={[
-								{
-									label: t('在上方插入一句'),
-									icon: Plus,
-									disabled: busy || !onInsertLine,
-									onSelect: () => onInsertLine?.(sentence.lineNumber, 'above'),
-								},
-								{
-									label: t('在下方插入一句'),
-									icon: Plus,
-									disabled: busy || !onInsertLine,
-									onSelect: () => onInsertLine?.(sentence.lineNumber, 'below'),
-								},
-								{
-									label: t('上移一句'),
-									icon: ArrowUp,
-									disabled: busy || !onMoveLine,
-									onSelect: () => onMoveLine?.(sentence.lineNumber, 'up'),
-								},
-								{
-									label: t('下移一句'),
-									icon: ArrowDown,
-									disabled: busy || !onMoveLine,
-									onSelect: () => onMoveLine?.(sentence.lineNumber, 'down'),
-								},
-								{
-									label: t('删除这句'),
-									icon: Trash2,
-									disabled: busy || !onDeleteLine,
-									onSelect: () => onDeleteLine?.(sentence.lineNumber),
-								},
-							]}
-						/>
+						{(onInsertLine || onDeleteLine || onMoveLine) && (
+							<Dropdown
+								label={t('句子操作')}
+								className="editor-row-menu-trigger nl-btn"
+								trigger={
+									<MoreHorizontal
+										aria-hidden="true"
+										size={14}
+										strokeWidth={1.8}
+									/>
+								}
+								items={[
+									{
+										label: t('在上方插入一句'),
+										icon: ArrowUp,
+										disabled: busy || !onInsertLine,
+										onSelect: () =>
+											onInsertLine?.(sentence.lineNumber, 'above'),
+									},
+									{
+										label: t('在下方插入一句'),
+										icon: ArrowDown,
+										disabled: busy || !onInsertLine,
+										onSelect: () =>
+											onInsertLine?.(sentence.lineNumber, 'below'),
+									},
+									{
+										label: t('上移一句'),
+										icon: ArrowUp,
+										disabled: busy || !onMoveLine,
+										onSelect: () => onMoveLine?.(sentence.lineNumber, 'up'),
+									},
+									{
+										label: t('下移一句'),
+										icon: ArrowDown,
+										disabled: busy || !onMoveLine,
+										onSelect: () => onMoveLine?.(sentence.lineNumber, 'down'),
+									},
+									{
+										label: t('删除这句'),
+										icon: Trash2,
+										danger: true,
+										disabled: busy || !onDeleteLine,
+										onSelect: () => onDeleteLine?.(sentence.lineNumber),
+									},
+								]}
+							/>
+						)}
 						{onAskAgent && (
 							<Tooltip text={t('问 Agent（带着这句的上下文）')}>
 								<IconButton
@@ -690,42 +249,7 @@ export const SentenceRow = memo(function SentenceRow({
 						)}
 					</span>
 				)}
-				{!(onInsertLine || onDeleteLine || onMoveLine) && onAskAgent && (
-					<span className="row-actions editor-sentence-row-actions">
-						<Tooltip text={t('问 Agent（带着这句的上下文）')}>
-							<IconButton
-								icon={Sparkles}
-								size={28}
-								iconSize={14}
-								label={t('问 Agent')}
-								disabled={busy}
-								onClick={() => onAskAgent(sentence)}
-							/>
-						</Tooltip>
-					</span>
-				)}
 			</div>
-			<Collapse open={active}>
-				{active && (
-					<ActiveSentenceCard
-						key={sentence.lineId ?? sentence.lineNumber}
-						sentence={sentence}
-						speakerName={speakerName}
-						lineDirty={lineDirty}
-						dirty={dirty}
-						pendingRefresh={pendingRefresh}
-						busy={busy}
-						assetInfo={assetInfo}
-						expression={expression}
-						customMarks={customMarks}
-						onUpdateLine={onUpdateLine}
-						onChangeExpression={onChangeExpression}
-						onSave={onSave}
-						onDiscard={onDiscard}
-						onUndo={onUndo}
-					/>
-				)}
-			</Collapse>
 		</div>
 	)
 }, sentenceRowEqual)
@@ -817,13 +341,14 @@ export function SentenceList({
 				className="editor-sentence-list"
 				data-windowed={sentences.length > 80 || undefined}
 			>
-				{sentences.map((sentence) => {
+				{sentences.map((sentence, index) => {
 					const active = sentence.lineNumber === activeLine
 					return (
 						<SentenceRow
 							key={sentence.lineId ?? sentence.lineNumber}
 							sentence={sentence}
 							savedRaw={savedLines[sentence.lineNumber - 1] ?? ''}
+							index={index}
 							active={active}
 							playing={playing}
 							dirty={dirty}

@@ -22,7 +22,7 @@
 .card {
 	overflow: hidden;
 	min-width: 0;
-	border-radius: var(--radius-2xl);
+	border-radius: var(--radius-card);
 }
 
 .navCard {
@@ -696,8 +696,6 @@ span.rowSelect {
 	padding: var(--space-px-14) var(--space-5);
 	border-top: 1px solid var(--white-60);
 	background: var(--veil-95);
-	backdrop-filter: blur(12px);
-	-webkit-backdrop-filter: blur(12px);
 }
 
 /* ---- 第三方许可 ---- */

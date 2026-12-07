@@ -763,14 +763,14 @@ describe('usePreflight 的 config.changed 刷新（polish2612 gate）', () => {
 		await act(async () => {
 			await Promise.resolve()
 		})
-		expect(view.host.textContent).toContain('以下模型角色无法运行')
+		expect(view.host.textContent).toContain('尚未完成模型配置')
 		expect(bridge.calls()).toBe(1)
 		await act(async () => {
 			bridge.emit('config.changed')
 			await Promise.resolve()
 		})
 		expect(bridge.calls()).toBe(2)
-		expect(view.host.textContent ?? '').not.toContain('以下模型角色无法运行')
+		expect(view.host.textContent ?? '').not.toContain('尚未完成配置')
 		await view.unmount()
 	})
 

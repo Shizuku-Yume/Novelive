@@ -17,6 +17,7 @@ import { Collapse } from '../../components/Collapse'
 import { ConfirmDialog, Tooltip } from '../../components/Extended'
 import { ButtonLink, ErrorNotice } from '../../components/Feedback'
 import { Modal } from '../../components/Modal'
+import { EmptyState } from '../../components/Page'
 import { ScrollArea } from '../../components/ScrollArea'
 import { formatChapterLabel } from '../../format/chapter'
 import { humanizeError } from '../../format/errors'
@@ -261,6 +262,7 @@ function contextLabelOf(
 	chapterTitles: Record<string, string>,
 	chapterOrder: Record<string, number>,
 	entryNames: Record<string, string>,
+	visualCards?: { cardId: string; kind: string; characterName?: string }[],
 ): string | null {
 	if (!position) return null
 	if (position.kind === 'editor') {
@@ -278,7 +280,15 @@ function contextLabelOf(
 				})
 			: t('编辑器 · {{chapter}}', { chapter })
 	}
-	if (position.kind === 'visual') return t('视觉设定')
+	if (position.kind === 'visual') {
+		const card = visualCards?.find((c) => c.cardId === position.cardId)
+		const name = card
+			? card.kind === 'character'
+				? card.characterName
+				: t('画风')
+			: undefined
+		return name ? t('视觉设定 · {{card}}', { card: name }) : t('视觉设定')
+	}
 	if (!position.entryId) return t('设定集')
 	const entry = entryNames[position.entryId]
 	return entry ? t('设定集 · {{entry}}', { entry }) : t('设定集')
@@ -484,6 +494,7 @@ export function AgentPanel({
 				chat.chapterTitles,
 				chat.chapterOrder,
 				chat.entryNames,
+				chat.production?.visual?.cards,
 			)
 	// 位置来源（编辑器/设定集）卸载后：chip 仍在但灰显失效，
 	// 发送时不再附带——创作者能看见为什么上下文没了。
@@ -601,16 +612,15 @@ export function AgentPanel({
 						</p>
 					)}
 					{chat.loaded && modelMissing && (
-						<div className={styles.empty}>
-							<p>
-								{t(
-									'先在设置里给主要角色分配模型，Novelive Agent 才能开始工作。',
-								)}
-							</p>
-							<ButtonLink variant="secondary" size="sm" to="/settings/models">
-								{t('前往模型设置')}
-							</ButtonLink>
-						</div>
+						<EmptyState
+							icon={Sparkles}
+							text={t('先在设置里配置主模型，Novelive Agent 才能开始工作。')}
+							actions={
+								<ButtonLink variant="secondary" size="sm" to="/settings/models">
+									{t('前往模型设置')}
+								</ButtonLink>
+							}
+						/>
 					)}
 					{snapshot &&
 						path.map((entry) => {

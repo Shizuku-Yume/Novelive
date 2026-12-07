@@ -47,6 +47,21 @@ describe('chapter labels', () => {
 		)
 	})
 
+	it('does not double-prefix titles that already carry a chapter marker', () => {
+		expect(formatChapterLabel({ index: 1, title: '第1章 雾' })).toBe('第1章 雾')
+		expect(formatChapterLabel({ index: 1, title: '第一章 末班车的汽笛' })).toBe(
+			'第一章 末班车的汽笛',
+		)
+		expect(formatChapterLabel({ index: 1, title: '序章' })).toBe('序章')
+		expect(formatChapterLabel({ index: 1, title: '楔子' })).toBe('楔子')
+		expect(formatChapterLabel({ index: 2, title: '尾声' })).toBe('尾声')
+		expect(formatChapterLabel({ index: 3, title: '番外 雨后' })).toBe(
+			'番外 雨后',
+		)
+		// 标题与生成前缀相同也直接返回，不出现「第 2 章 · 第 2 章」
+		expect(formatChapterLabel({ index: 2, title: '第 2 章' })).toBe('第 2 章')
+	})
+
 	it('falls back to the ordinal when the title is missing', () => {
 		expect(formatChapterLabel({ index: 3 })).toBe('第 3 章')
 		expect(formatChapterLabel({ index: 3, title: '  ' })).toBe('第 3 章')
@@ -110,6 +125,21 @@ describe('volume and scene labels', () => {
 		expect(formatVolumeLabel({ index: 2 })).toBe('第 2 卷')
 		expect(formatVolumeLabel({ title: '夏日篇' })).toBe('夏日篇')
 		expect(formatVolumeLabel({})).toBe('未命名卷')
+	})
+
+	it('does not double-prefix volume titles or echo TOC boilerplate', () => {
+		expect(formatVolumeLabel({ index: 1, title: '第一卷 风起' })).toBe(
+			'第一卷 风起',
+		)
+		expect(formatVolumeLabel({ index: 2, title: '第2部 雪' })).toBe('第2部 雪')
+		expect(formatVolumeLabel({ index: 2, title: '第 2 卷' })).toBe('第 2 卷')
+		expect(formatVolumeLabel({ index: 2, title: 'CONTENTS' })).toBe('第 2 卷')
+		expect(formatVolumeLabel({ index: 2, title: 'Table of Contents' })).toBe(
+			'第 2 卷',
+		)
+		expect(formatVolumeLabel({ index: 2, title: '目录' })).toBe('第 2 卷')
+		expect(formatVolumeLabel({ index: 2, title: '目次' })).toBe('第 2 卷')
+		expect(formatVolumeLabel({ index: 2, title: 'もくじ' })).toBe('第 2 卷')
 	})
 
 	it('formats scene ordinals and drops the segment when unknown', () => {
@@ -198,13 +228,14 @@ describe('asset labels', () => {
 		expect(formatAssetLabel('room/day', info)).toBe('活动室 · 白天')
 	})
 
-	it('humanizes slugs when the bible lookup misses', () => {
-		expect(formatAssetLabel('school-rooftop/night')).toBe(
-			'School rooftop · Night',
-		)
-		expect(formatAssetLabel('ada/uniform/neutral')).toBe(
-			'Ada · Uniform · Neutral',
-		)
+	it('uses Chinese fallbacks instead of humanized English when the bible lookup misses', () => {
+		expect(formatAssetLabel('school-rooftop/night')).toBe('场景 · 夜晚')
+		expect(formatAssetLabel('ada/uniform/neutral')).toBe('角色 · 制服 · 常态')
+	})
+
+	it('translates known slug words and keeps the generic fallback for unknown ones', () => {
+		expect(formatAssetLabel('room/rain/dusk')).toBe('角色 · 雨天 · 黄昏')
+		expect(formatAssetLabel('someone/robe')).toBe('场景 · 长袍')
 	})
 
 	it('never returns raw separator keys and uses one separator', () => {
@@ -217,7 +248,8 @@ describe('asset labels', () => {
 		expect(formatAssetLabel('cg-9f2e', { cgs: { 'cg-9f2e': '祭典' } })).toBe(
 			'祭典',
 		)
-		expect(formatAssetLabel('cg-school-festival')).toBe('School festival')
+		expect(formatAssetLabel('cg-school-festival')).toBe('插画')
+		expect(formatAssetLabel('cg-dusk-rain')).toBe('黄昏·雨天')
 		expect(formatAssetLabel('cg-')).toBe('插画')
 	})
 
@@ -451,13 +483,14 @@ describe('humanizeError', () => {
 		expect(localized.detail).toBe(
 			'图片编辑能力不支持；请换图片模型或调低原生长边上限。',
 		)
-		// 显式 localized 标记同样不影响通用映射
+		// invalid_config 的中文本地化 message 按场景直接透出，不被通用
+		// 「配置无效」句覆盖；显式 localized 标记同样走透传。
 		const flagged = humanizeError({
 			code: 'invalid_config',
 			localized: true,
 			message: '请输入不小于 1 的整数。',
 		})
-		expect(flagged.message).toBe('模型请求的配置无效，请在设置中检查模型参数。')
+		expect(flagged.message).toBe('请输入不小于 1 的整数。')
 		// 未知码退回通用句，原文进 detail
 		const unlisted = humanizeError({
 			code: 'unlisted_code',

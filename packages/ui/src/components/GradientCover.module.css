@@ -62,7 +62,7 @@
 	margin: 12% 14% 12% calc(14% + var(--space-2));
 	padding: var(--space-3);
 	border: 1px solid var(--cover-frame);
-	border-radius: 3px;
+	border-radius: var(--radius-sm);
 }
 
 .motif {

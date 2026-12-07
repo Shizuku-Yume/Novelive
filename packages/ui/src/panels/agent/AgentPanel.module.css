@@ -16,7 +16,7 @@
 	width: min(420px, calc(100% - var(--space-6)));
 	border: 1px solid var(--hairline-strong);
 	overflow: hidden;
-	border-radius: var(--radius-2xl);
+	border-radius: var(--radius-shell);
 	background: var(--surface-overlay);
 	box-shadow: var(--shadow-overlay);
 	animation: drawerIn var(--dur-sheet) var(--ease-enter) both;
@@ -41,7 +41,7 @@
 	width: 34px;
 	height: 34px;
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-full);
+	border-radius: var(--radius-card);
 	color: var(--color-primary);
 	background: var(--panel-70);
 	box-shadow: var(--shadow-glass);
@@ -96,7 +96,7 @@
 	min-width: 0;
 	padding: var(--space-1) var(--space-2);
 	border: 0;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	color: var(--color-on-surface);
 	background: transparent;
 	font: 700 var(--text-14) var(--font-display);
@@ -124,7 +124,7 @@
 	height: 28px;
 	padding: 0;
 	border: 0;
-	border-radius: var(--radius-full);
+	border-radius: var(--radius-control);
 	color: var(--color-on-surface-variant);
 	background: transparent;
 	cursor: pointer;
@@ -164,7 +164,7 @@
 	display: flex;
 	align-items: center;
 	gap: var(--space-1);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 }
 
 .rowActions {
@@ -183,7 +183,7 @@
 	min-width: 0;
 	padding: var(--space-2);
 	border: 0;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 	color: var(--color-on-surface);
 	background: transparent;
 	text-align: start;
@@ -326,7 +326,7 @@
 	min-width: 0;
 	padding: var(--space-2);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-control);
 	color: var(--color-on-surface);
 	background: var(--color-surface-container-lowest);
 	font: inherit;
@@ -370,6 +370,14 @@
 	display: inline-flex;
 	align-items: center;
 	gap: var(--space-1);
+}
+
+.contextChipText {
+	min-width: 0;
+	overflow: hidden;
+	max-width: 320px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 /* 位置失效的 chip：灰显——去掉高亮底色的同时整体降不透明度。 */
@@ -439,7 +447,7 @@
 	height: 24px;
 	padding: 0;
 	border: 0;
-	border-radius: var(--radius-sm);
+	border-radius: var(--radius-tag);
 	color: var(--color-outline);
 	background: transparent;
 	cursor: pointer;
@@ -476,7 +484,7 @@
 	padding: var(--space-2) calc(var(--space-6) + var(--space-1)) var(--space-2)
 		var(--space-3);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-control);
 	color: var(--color-on-surface);
 	background: var(--color-surface-container-lowest);
 	font: inherit;
@@ -499,7 +507,7 @@
 	height: 36px;
 	padding: 0;
 	border: 0;
-	border-radius: var(--radius-full);
+	border-radius: var(--radius-control);
 	color: var(--color-on-primary);
 	background: var(--color-primary);
 	cursor: pointer;
@@ -516,7 +524,7 @@
 	justify-content: center;
 	padding: var(--space-3);
 	border: 1px solid var(--divider);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: var(--color-surface-container-low);
 }
 
@@ -525,5 +533,5 @@
 	max-width: 100%;
 	max-height: 68vh;
 	object-fit: contain;
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-inset);
 }

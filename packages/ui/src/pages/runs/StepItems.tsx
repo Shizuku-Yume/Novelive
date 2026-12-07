@@ -1,8 +1,9 @@
-import { ImageOff } from 'lucide-react'
-import { memo, useCallback } from 'react'
+import { ChevronDown, ImageOff } from 'lucide-react'
+import { memo, useCallback, useState } from 'react'
 import { scoped } from '../../i18n'
 import styles from './Runs.module.css'
 import { FlowChip, StatusIcon } from './StatusMark'
+import { formatDurationMs } from './traceText'
 import type { ItemSummary, WorkflowStep } from './useWorkflows'
 
 const t = scoped('runs')
@@ -18,6 +19,15 @@ export function attentionFirst(items: readonly ItemSummary[]): ItemSummary[] {
 		const score = (item: ItemSummary) => (item.status === 'attention' ? 0 : 1)
 		return score(a) - score(b)
 	})
+}
+
+/**
+ * Itens "meta" do pipeline (classificação interna, auditorias auxiliares)
+ * não entram na lista principal — viram um sub-grupo `整理过程 (N)`
+ * colapsado, para a lista de entidades ficar limpa.
+ */
+const metaOperations: Record<string, true> = {
+	'synthesis.importance': true,
 }
 
 function resourceUrl(cachePath: string): string {
@@ -81,8 +91,8 @@ const ThumbCard = memo(function ThumbCard({
 	)
 })
 
-/** 文本条目行：标题 + 右侧单行 muted 摘录 + 仅非完成态的状态 Chip。
- * memo 行：步骤刷新时未变的条目（同一份 item 记录）不重渲染。 */
+/** 文本条目行 (min 48px)：字形 de status + título + 单行 muted 摘录 +
+ * 右侧 status Chip/tentativa + duração. */
 const ItemRow = memo(function ItemRow({
 	item,
 	label,
@@ -99,8 +109,10 @@ const ItemRow = memo(function ItemRow({
 		[onSelectKey, item.itemKey],
 	)
 	const excerpt = item.excerpt || subtitle
+	const duration = item.activeMs > 0 ? formatDurationMs(item.activeMs) : ''
 	return (
 		<button type="button" className={styles.itemRow} onClick={handleSelect}>
+			<StatusIcon status={item.status} size={14} />
 			<span className={styles.itemRowLabel}>
 				<span className={styles.itemRowTitle}>{label}</span>
 			</span>
@@ -114,12 +126,14 @@ const ItemRow = memo(function ItemRow({
 					<span>{t('第 {{count}} 次', { count: item.attempts })}</span>
 				) : null}
 				{item.status !== 'done' ? <FlowChip status={item.status} /> : null}
+				{duration ? <span>{duration}</span> : null}
 			</span>
 		</button>
 	)
 })
 
-/** 展开步骤的条目区：缩略图网格（绘制/候选/筛选）或行列表（文本步骤）。 */
+/** 展开步骤的条目区：缩略图网格（绘制/候选/筛选）或行列表（文本步骤）。
+ * Itens meta do pipeline viram o sub-grupo colapsado `整理过程 (N)`. */
 export function StepItems({
 	step,
 	labels,
@@ -131,8 +145,10 @@ export function StepItems({
 	subtitles: ReadonlyMap<string, string>
 	onSelect(itemKey: string): void
 }) {
+	const [metaOpen, setMetaOpen] = useState(false)
 	const items = attentionFirst(step.items)
 	if (items.length === 0) return null
+
 	if (isVisualStep(step.id))
 		return (
 			<ul className={styles.thumbGrid}>
@@ -148,18 +164,57 @@ export function StepItems({
 				))}
 			</ul>
 		)
+
+	const main = items.filter((item) => !metaOperations[item.operation])
+	const meta = items.filter((item) => metaOperations[item.operation])
+
 	return (
-		<ul className={styles.itemRows}>
-			{items.map((item) => (
-				<li key={item.itemKey}>
-					<ItemRow
-						item={item}
-						label={labels.get(item.itemKey) ?? ''}
-						subtitle={subtitles.get(item.itemKey) ?? ''}
-						onSelectKey={onSelect}
-					/>
-				</li>
-			))}
-		</ul>
+		<>
+			<ul className={styles.itemRows}>
+				{main.map((item) => (
+					<li key={item.itemKey}>
+						<ItemRow
+							item={item}
+							label={labels.get(item.itemKey) ?? ''}
+							subtitle={subtitles.get(item.itemKey) ?? ''}
+							onSelectKey={onSelect}
+						/>
+					</li>
+				))}
+			</ul>
+			{meta.length > 0 ? (
+				<div className={styles.metaGroup}>
+					<button
+						type="button"
+						className={styles.metaGroupToggle}
+						aria-expanded={metaOpen}
+						onClick={() => setMetaOpen((open) => !open)}
+					>
+						<span>{t('整理过程 ({{count}})', { count: meta.length })}</span>
+						<ChevronDown
+							className={styles.stepChevron}
+							data-open={metaOpen}
+							aria-hidden="true"
+							size={14}
+							strokeWidth={1.8}
+						/>
+					</button>
+					{metaOpen ? (
+						<ul className={styles.itemRows}>
+							{meta.map((item) => (
+								<li key={item.itemKey}>
+									<ItemRow
+										item={item}
+										label={labels.get(item.itemKey) ?? ''}
+										subtitle={subtitles.get(item.itemKey) ?? ''}
+										onSelectKey={onSelect}
+									/>
+								</li>
+							))}
+						</ul>
+					) : null}
+				</div>
+			) : null}
+		</>
 	)
 }

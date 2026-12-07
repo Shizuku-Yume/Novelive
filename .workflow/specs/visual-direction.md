@@ -1,6 +1,6 @@
 # 视觉设定：画风库、插图人物参考与视觉设定工作台
 
-**Status:** done
+**Status:** in progress
 **Accepted:** 2026-12-06 by user (maintainer)
 
 调研、实测和全部已定选择见 [visual-direction-workflow](../research/visual-direction-workflow.md)（第 1–9 轮出图对比、Re0 实跑诊断、画风库与工作台的所有者决定）。

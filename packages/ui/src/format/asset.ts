@@ -147,7 +147,7 @@ export function formatAssetLabel(
 	if (!assetKey) return ''
 	if (assetKey.startsWith('cg-'))
 		return (
-			info?.cgs?.[assetKey] ?? (humanizeSlug(assetKey.slice(3)) || t('插画'))
+			info?.cgs?.[assetKey] ?? assetSlugLabel(assetKey.slice(3)) ?? t('插画')
 		)
 	const parts = assetKey.split('/').filter(Boolean)
 	if (parts.length === 0) return ''
@@ -177,6 +177,10 @@ export function formatAssetLabel(
 				(headIsCharacter ? t('造型') : t('场景')),
 		)
 	if (third)
-		labels.push(segment(third, [info?.expressions?.[`${first}/${third}`]]))
+		labels.push(
+			info?.expressions?.[`${first}/${third}`] ??
+				assetSlugLabel(third) ??
+				t('表情'),
+		)
 	return labels.filter(Boolean).join(' · ')
 }

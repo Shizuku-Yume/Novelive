@@ -718,9 +718,9 @@ export function OperationResult({
 		operation === 'synthesis.entity-card' ||
 		operation === 'synthesis.disambiguate'
 	) {
-		// 实体卡：entry/card 字段是卡的内容；直接平铺也是卡字段。
-		const card = asObject(object?.entry) ?? asObject(object?.card) ?? object
-		return card ? <StructuredResult value={card} /> : null
+		return (
+			<EntityCardResult result={result} fallbackName={item?.subject.names[0]} />
+		)
 	}
 
 	if (operation === 'import.illustration-crops' && item) {

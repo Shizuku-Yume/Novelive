@@ -257,6 +257,116 @@ export async function getBible(
 	}
 }
 
+/**
+ * `bible.sourceParagraphs`：设定集出处引用背后的原文段（出处气泡引用一段
+ * 原文加前后邻段）。SourceIndex 一次载入一章的全部段落（同一章多个引用
+ * 只查一次），按文档顺序取前后邻段；引用已失效（章节/段落消失）静默跳过，
+ * 结果保持输入顺序。
+ */
+export async function readSourceParagraphs(
+	project: Project,
+	input: CommandInput<'bible.sourceParagraphs'>,
+): Promise<CommandOutput<'bible.sourceParagraphs'>> {
+	const { work, homeVolumeId } = await workContext(project, input.workId)
+	const index = new SourceIndex(project.database)
+	// 系列级设定集的出处可能指向同工程里其他卷/作品的章节（如第 1 卷的 ch0002）。
+	// 优先在当前作品查找，找不到时回退扫描同工程的其他作品，避免原文弹窗空白。
+	const locations = new Map<
+		string,
+		{ volumeId: string; workId: string; position: number }
+	>()
+	for (const [position, chapterId] of work.chapterIds.entries()) {
+		locations.set(chapterId, {
+			volumeId: homeVolumeId,
+			workId: input.workId,
+			position,
+		})
+	}
+	const missingInWork = input.refs.some((ref) => !locations.has(ref.chapterId))
+	if (missingInWork) {
+		const series = await existing(() => project.read(projectFiles.series))
+		for (const volId of series?.volumeIds ?? []) {
+			const vol = await existing(() => project.read(projectFiles.volume(volId)))
+			for (const otherWorkId of vol?.workIds ?? []) {
+				if (otherWorkId === input.workId) continue
+				const other = await existing(() =>
+					project.read(projectFiles.work(volId, otherWorkId)),
+				)
+				for (const [position, chapterId] of (
+					other?.chapterIds ?? []
+				).entries()) {
+					if (!locations.has(chapterId)) {
+						locations.set(chapterId, {
+							volumeId: volId,
+							workId: otherWorkId,
+							position,
+						})
+					}
+				}
+			}
+		}
+	}
+	type ChapterInfo = {
+		paragraphs: IndexedParagraph[]
+		title: string
+		hasScript: boolean
+		position: number
+		sameWork: boolean
+	}
+	const chapterCache = new Map<string, Promise<ChapterInfo | undefined>>()
+	const chapterInfo = (chapterId: string) => {
+		let pending = chapterCache.get(chapterId)
+		if (!pending) {
+			pending = (async (): Promise<ChapterInfo | undefined> => {
+				const loc = locations.get(chapterId)
+				if (!loc) return undefined
+				const chapter = await existing(() =>
+					project.read(
+						projectFiles.chapter({
+							volumeId: loc.volumeId,
+							workId: loc.workId,
+							chapterId,
+						}),
+					),
+				)
+				if (!chapter) return undefined
+				return {
+					paragraphs: index.paragraphs(loc.workId, [chapterId]),
+					title: chapter.title,
+					hasScript: loc.workId === input.workId && chapter.sceneIds.length > 0,
+					position: loc.position,
+					sameWork: loc.workId === input.workId,
+				}
+			})()
+			chapterCache.set(chapterId, pending)
+		}
+		return pending
+	}
+	const paragraphs: CommandOutput<'bible.sourceParagraphs'>['paragraphs'] = []
+	for (const ref of input.refs) {
+		const info = await chapterInfo(ref.chapterId)
+		if (!info) continue
+		const at = info.paragraphs.findIndex(
+			(row) => row.paragraphId === ref.paragraphId,
+		)
+		if (at === -1) continue
+		const row = info.paragraphs[at]
+		paragraphs.push({
+			chapterId: ref.chapterId,
+			paragraphId: ref.paragraphId,
+			chapterIndex: info.position,
+			chapterTitle: info.title,
+			text: row.text,
+			...(at > 0 ? { before: info.paragraphs[at - 1].text } : {}),
+			...(at < info.paragraphs.length - 1
+				? { after: info.paragraphs[at + 1].text }
+				: {}),
+			hasScript: info.hasScript,
+		})
+	}
+	return { paragraphs }
+}
+
 async function apply(
 	project: Project,
 	proposal: Proposal,

@@ -26,66 +26,100 @@ function wmRunning(display: string): boolean | null {
 }
 
 /**
- * Start openbox on `display` unless a window manager already runs there, and
- * wait until it is managing the screen. The returned `close` kills only the
- * openbox instance this call spawned; a pre-existing WM is left alone.
+ * One shared openbox launch per display. The X server offers no way to ask
+ * "is a WM starting up?": `_NET_SUPPORTING_WM_CHECK` appears only once
+ * openbox has fully registered, and under parallel-suite load that can take
+ * seconds. Any second openbox spawned for the same screen in that window
+ * exits code 1 the moment it notices the race — sometimes even when the
+ * winner never becomes visible to xprop — so spawning twice is a guaranteed
+ * lose. The first caller's launch is shared with every later caller on the
+ * same display; the last close kills the instance this module started.
+ */
+const launches = new Map<
+	string,
+	{ users: number; ready: Promise<void>; kill(): void }
+>()
+
+async function awaitManaged(
+	display: string,
+	wm: { exitCode: number | null; kill(): void },
+	observedExit: Promise<unknown>,
+): Promise<void> {
+	const deadline = Date.now() + 10_000
+	for (;;) {
+		// The screen is managed once the atom appears — regardless of which
+		// openbox instance won. A spawned instance exiting code 1 in the
+		// meantime is the expected race outcome, not a failure.
+		if (wmRunning(display) === true) return
+		if (wm.exitCode !== null && wm.exitCode !== 1)
+			throw new Error(
+				`openbox exited (code ${wm.exitCode}) before managing ${display}`,
+			)
+		if (Date.now() >= deadline) {
+			if (wm.exitCode === null) {
+				wm.kill()
+				await observedExit.catch(() => {})
+			}
+			throw new Error(
+				`no window manager ever registered on ${display} ` +
+					'(_NET_SUPPORTING_WM_CHECK absent after 10s)',
+			)
+		}
+		await delay(100)
+	}
+}
+
+/**
+ * Ensure a window manager runs on `display`, sharing one openbox launch
+ * across concurrent callers. The returned `close` releases this caller's
+ * share; the instance dies with the last release.
  */
 export async function startWindowManager(display: string): Promise<{
 	close(): Promise<void>
 }> {
-	if (wmRunning(display) === true) {
-		return { close: () => Promise.resolve() }
-	}
-	const probe = spawnSync('openbox', ['--version'], { encoding: 'utf8' })
-	if (probe.error)
-		throw new Error(
-			'window manager required for minimize/maximize e2e: install openbox',
-		)
-	const wm = spawn('openbox', [], {
-		env: { ...process.env, DISPLAY: display },
-		stdio: 'ignore',
-	})
-	const exit = once(wm, 'exit')
-	const deadline = Date.now() + 10_000
-	let registered = false
-	while (Date.now() < deadline) {
-		const running = wmRunning(display)
-		if (running === true) {
-			registered = true
-			break
-		}
-		// openbox exits code 1 when a WM already owns the screen — and a
-		// falsy or inconclusive xprop probe is exactly how a running openbox
-		// gets missed under load (xprop failing is not evidence of absence).
-		// That outcome means the screen IS managed, not a failure.
-		if (wm.exitCode === 1) {
-			if (running === false)
-				throw new Error(
-					`openbox exited (code 1) on ${display} yet no window manager ` +
-						'is registered — another process may be fighting over the screen',
-				)
-			registered = true
-			break
-		}
-		if (wm.exitCode !== null)
+	if (wmRunning(display) !== true) {
+		const probe = spawnSync('openbox', ['--version'], { encoding: 'utf8' })
+		if (probe.error)
 			throw new Error(
-				`openbox exited (code ${wm.exitCode}) before managing ${display}`,
+				'window manager required for minimize/maximize e2e: install openbox',
 			)
-		await delay(100)
 	}
-	if (!registered) {
-		if (wm.exitCode === null) wm.kill()
-		throw new Error(
-			`openbox never registered as the window manager on ${display} ` +
-				'(_NET_SUPPORTING_WM_CHECK absent after 10s)',
-		)
+	let entry = launches.get(display)
+	if (!entry) {
+		const wm = spawn('openbox', [], {
+			env: { ...process.env, DISPLAY: display },
+			stdio: 'ignore',
+		})
+		const observedExit = once(wm, 'exit')
+		observedExit.catch(() => {})
+		const ready = awaitManaged(display, wm, observedExit)
+		entry = {
+			users: 0,
+			ready,
+			kill() {
+				if (wm.exitCode === null) wm.kill()
+			},
+		}
+		launches.set(display, entry)
+		ready.catch(() => {
+			if (launches.get(display) === entry) launches.delete(display)
+		})
 	}
+	entry.users += 1
+	await entry.ready
+	let released = false
 	return {
-		async close() {
-			if (wm.exitCode === null) {
-				wm.kill()
-				await exit
+		close() {
+			if (released) return Promise.resolve()
+			released = true
+			const current = launches.get(display)
+			if (!current) return Promise.resolve()
+			current.users -= 1
+			if (current.users <= 0) {
+				launches.delete(display)
+				current.kill()
 			}
+			return Promise.resolve()
 		},
 	}
 }

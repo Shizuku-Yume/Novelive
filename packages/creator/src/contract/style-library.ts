@@ -131,6 +131,31 @@ export const styleDtoSchema = obj(
 )
 export type StyleDto = Static<typeof styleDtoSchema>
 
+export type StyleConfirmBlocker = 'unfinished_analysis' | 'no_confirmed_sample'
+
+/**
+ * 「确认入库」前置门槛（后端 confirmTrial 与详情页共用）：
+ * 1. 四步全部 done；
+ * 2. 无论 samples 还是 originals 模式，都至少有一张已确认样本
+ *    （originals 模式导出作品包不带原图，导入新工程后靠已确认样本与描述继续出图）。
+ */
+export function styleConfirmBlockers(style: {
+	steps: Record<(typeof styleStepNameValues)[number], { state: string }>
+	references: readonly { origin: string; sampleStatus?: string }[]
+}): StyleConfirmBlocker[] {
+	const blockers: StyleConfirmBlocker[] = []
+	if (!styleStepNameValues.every((name) => style.steps[name].state === 'done'))
+		blockers.push('unfinished_analysis')
+	if (
+		!style.references.some(
+			(reference) =>
+				reference.origin === 'sample' && reference.sampleStatus === 'confirmed',
+		)
+	)
+		blockers.push('no_confirmed_sample')
+	return blockers
+}
+
 const styleId = { styleId: id }
 const referenceId = { referenceId: id }
 

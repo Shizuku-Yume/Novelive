@@ -257,6 +257,21 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 		const confirmHint = page.getByTestId('style-confirm-hint')
 		await expect(confirmHint).toBeVisible()
 		await expect(confirmHint).toContainText('样本')
+		// T14-01：切换到用原图（originals）模式且 0 确认样本时，「确认入库」同样禁用并带可见原因。
+		const originalsRadio = page
+			.getByTestId('style-mode-originals')
+			.locator('xpath=../input[@type="radio"]')
+		const samplesRadio = page
+			.getByTestId('style-mode-samples')
+			.locator('xpath=../input[@type="radio"]')
+		await originalsRadio.click({ force: true })
+		await expect(originalsRadio).toBeChecked()
+		await expect(confirmBeforeSamples).toBeDisabled()
+		await expect(confirmHint).toBeVisible()
+		await expect(confirmHint).toContainText('样本')
+		await samplesRadio.click({ force: true })
+		await expect(samplesRadio).toBeChecked()
+		await expect(confirmBeforeSamples).toBeDisabled()
 		// 列表行同口径：回到列表，这一行是「待确认」且无 spinner。
 		await page.getByTestId('nav-styles').click()
 		const reviewRow = page.getByTestId(`style-row-${styleId}`)
@@ -323,6 +338,13 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 			.getByTestId('style-mode-originals')
 			.locator('xpath=../input[@type="radio"]')
 			.click({ force: true })
+		await expect(
+			page
+				.getByTestId('style-mode-originals')
+				.locator('xpath=../input[@type="radio"]'),
+		).toBeChecked()
+		await expect(page.getByTestId('style-confirm-library')).toBeEnabled()
+		await expect(page.getByTestId('style-confirm-hint')).toHaveCount(0)
 		await page
 			.getByRole('button', { name: /关于样本与原图|样本与原图/ })
 			.click()

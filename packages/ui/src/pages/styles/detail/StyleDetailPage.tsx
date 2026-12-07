@@ -1,4 +1,8 @@
-import type { StyleDto, StyleReferenceDto } from '@novelive/creator/contract'
+import {
+	type StyleDto,
+	type StyleReferenceDto,
+	styleConfirmBlockers,
+} from '@novelive/creator/contract'
 import { ArrowLeft, Ellipsis, Palette } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -251,22 +255,19 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 		}
 	}
 
-	/* 「确认入库」前置门槛的 UI 镜像（后端 confirmTrial 同款规则）：四步全部
-	   done 且 samples 模式下至少一张已确认样本。不满足时按钮禁用 + 可见
-	   提示指向样本区/分析进度——创作者不靠撞错误发现前置（M2 rework）。
-	   门槛用合并后的 steps（live running 也算没跑完），与页头 Stepper 同口径。 */
-	const confirmedSampleCount = style.references.filter(
-		(reference) =>
-			reference.origin === 'sample' && reference.sampleStatus === 'confirmed',
-	).length
-	const sampleGateOpen =
-		style.referenceMode !== 'samples' || confirmedSampleCount > 0
-	const confirmBlockers: string[] = [
-		...(allDone ? [] : [t('分析还没有跑完，等四步全部完成后再确认入库')]),
-		...(sampleGateOpen
-			? []
-			: [t('还没有确认任何样本，先在下方样本区挑出要保留的样本')]),
-	]
+	/* 「确认入库」前置门槛（与后端 confirmTrial 共用 styleConfirmBlockers）：
+	   四步全部 done 且无论 samples 还是 originals 模式至少一张已确认样本。
+	   不满足时按钮禁用 + 可见提示指向样本区/分析进度——创作者不靠撞错误
+	   发现前置（M2 rework）。门槛用合并后的 steps（live running 也算没跑完），
+	   与页头 Stepper 同口径。 */
+	const confirmBlockers = styleConfirmBlockers({
+		steps,
+		references: style.references,
+	}).map((blocker) =>
+		blocker === 'unfinished_analysis'
+			? t('分析还没有跑完，等四步全部完成后再确认入库')
+			: t('还没有确认任何样本，先在下方样本区挑出要保留的样本'),
+	)
 	const confirmDisabledReason =
 		confirmBlockers.length > 0 ? confirmBlockers.join(t('；')) : undefined
 

@@ -7,6 +7,10 @@ import {
 	type Drawing,
 	type PainterSlots,
 } from '../../pipeline/art/prompt'
+import {
+	rankSpriteStyleReferences,
+	styleReferenceSelectionLimit,
+} from '../../style-reference-ranking'
 import type { StepContext, StyleReferenceRecord } from '../types'
 
 /**
@@ -37,55 +41,29 @@ export function usableOriginals(
 	)
 }
 
-/** 性别匹配分数：性别一致 2 分；无性别标签 1 分（场景/男装女装不明的图仍可用）；不符 0 分。 */
-function genderScore(reference: StyleReferenceRecord, gender: string): number {
-	const tagged = reference.tags?.gender
-	if (!tagged) return 1
-	return tagged === gender ? 2 : 0
-}
-
-/**
- * 年龄段匹配加分：一致 +1。无年龄段标签不加不减——年龄段是参考特征
- * 不是硬约束（性别决定画出来像不像，年龄影响小得多）。
- */
-function ageScore(reference: StyleReferenceRecord, age: string): number {
-	const tagged = reference.tags?.age
-	if (!tagged) return 0
-	return tagged === age ? 1 : 0
-}
-
 /**
  * 给一张待出的图挑画风参考图（契约与 spec W4：按素材类型挑、立绘再按
  * figure 标签的性别/年龄段、最多 4 张）：
  * - 只在同 assetType 的可用原图里挑——立绘参考用立绘、场景用场景、CG 用 CG。
- * - 立绘按性别过滤（0 分的排除），再按（性别分 + 年龄分）降序、
- *   库内顺序平分 tiebreak，取前 4 张；不到 4 张时若排除后池子空了，
- *   放宽性别限制（无标签图兜底已在 1 分档）。
- * - 场景/CG 不按性别——多人场景图里的角色也是画风载体。
+ * - 立绘调用与生产线共用的 {@link rankSpriteStyleReferences}：按性别、
+ *   年龄段两维分别评档（匹配 > 未标 > 冲突，性别优先于年龄段），同档位
+ *   按库内顺序平分；同性别/同年龄段不足 4 张时，用未标与异性/年龄段不符
+ *   的参考按序补满，不排除任何可用参考；没有任何参考匹配到已给出的维度时
+ *   按库内顺序取前 `limit` 张。
+ * - 场景/CG 不按性别——只按库内顺序取前 `limit` 张。
  */
 export function pickStyleReferences(
 	references: readonly StyleReferenceRecord[],
 	assetType: 'sprite' | 'scene' | 'cg',
-	figure?: { gender: 'male' | 'female'; age?: string },
-	limit = 4,
+	figure?: { gender?: 'male' | 'female'; age?: string },
+	limit = styleReferenceSelectionLimit,
 ): StyleReferenceRecord[] {
 	const pool = usableOriginals(references).filter(
 		(reference) => reference.assetType === assetType,
 	)
-	if (assetType !== 'sprite' || !figure) return pool.slice(0, limit)
-	const scored = pool.map((reference, index) => ({
-		reference,
-		index,
-		score:
-			genderScore(reference, figure.gender) * 10 +
-			(figure.age ? ageScore(reference, figure.age) : 0),
-		excluded: genderScore(reference, figure.gender) === 0,
-	}))
-	const available = scored.filter((entry) => !entry.excluded)
-	const ranked = (available.length ? available : scored)
-		.sort((a, b) => b.score - a.score || a.index - b.index)
-		.slice(0, limit)
-	return ranked.map((entry) => entry.reference)
+	return assetType === 'sprite'
+		? rankSpriteStyleReferences(pool, figure, limit)
+		: pool.slice(0, limit)
 }
 
 /**

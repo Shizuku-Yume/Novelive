@@ -27,9 +27,9 @@ Both audits compare against the four female yuzusoft style references
 references, as production selects them. Briefs, painter slots and the
 compiled image prompts are the ones the respective rounds actually used
 (copied verbatim from `preset-r1/run.ts` and `preset-r9/run.ts`); the audit
-image preprocessing (edge binding, checkerboard compositing of the
-transparent candidate) and the audit-time prompt compilation with
-`firstReference = 2` follow `pipeline/art/paint.ts` exactly. Raw audits,
+image preprocessing (edge binding in `paint.ts`, solid `#e5e5e5` light-gray
+flattening of transparent images in `review.ts`) and the audit-time prompt
+compilation with `firstReference = 2` follow production `pipeline/art/` exactly. Raw audits,
 compiled prompts and briefs are in the main checkout at
 `.workflow/evidence/visual-direction/task02/`.
 

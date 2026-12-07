@@ -152,47 +152,16 @@ async function placeholderRef(index: number) {
 		.toBuffer()
 }
 
-// Audit image preprocessing, copied from pipeline/art/paint.ts
-// (`boundAuditImage` / `auditPreview`) so the bytes hashed into the request
-// key are exactly what the same code produces in production.
 async function boundAuditImage(png: Buffer) {
 	const image = sharp(png)
-	const metadata = await image.metadata()
-	let { width, height } = metadata
+	const { width, height } = await image.metadata()
 	const edge = 1536
-	if (width > edge || height > edge) {
-		const { data, info } = await image
-			.resize({ width: edge, height: edge, fit: 'inside' })
-			.png()
-			.toBuffer({ resolveWithObject: true })
-		png = data
-		width = info.width
-		height = info.height
-	}
-	return { png, width, height, hasAlpha: metadata.hasAlpha }
+	if (width <= edge && height <= edge) return png
+	return image
+		.resize({ width: edge, height: edge, fit: 'inside' })
+		.png()
+		.toBuffer()
 }
-
-async function auditPreview(image: Buffer) {
-	const { png, width, height, hasAlpha } = await boundAuditImage(image)
-	if (!hasAlpha)
-		return { png, transparencyHint: undefined as string | undefined }
-	const tile = Math.max(1, Math.round(Math.min(width, height) / 24))
-	const checkerboard = Buffer.from(
-		`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><defs><pattern id="checker" width="${tile * 2}" height="${tile * 2}" patternUnits="userSpaceOnUse"><rect width="${tile * 2}" height="${tile * 2}" fill="#ddd"/><path d="M0 0h${tile}v${tile}H0z M${tile} ${tile}h${tile}v${tile}h-${tile}z" fill="#aaa"/></pattern></defs><rect width="100%" height="100%" fill="url(#checker)"/></svg>`,
-	)
-	return {
-		png: await sharp(checkerboard)
-			.composite([{ input: png }])
-			.removeAlpha()
-			.png()
-			.toBuffer(),
-		transparencyHint:
-			'The gray checkerboard in Image 1 shows transparency; it is not part of the artwork.' as
-				| string
-				| undefined,
-	}
-}
-
 async function auditWithPlaceholders(
 	visualCtx: Parameters<typeof auditImage>[0],
 	label: string,
@@ -201,11 +170,11 @@ async function auditWithPlaceholders(
 ) {
 	const drawing = drawingFor(person)
 	const refs = await Promise.all(
-		[0, 1, 2, 3].map(
-			async (index) => (await boundAuditImage(await placeholderRef(index))).png,
+		[0, 1, 2, 3].map(async (index) =>
+			boundAuditImage(await placeholderRef(index)),
 		),
 	)
-	const preview = await auditPreview(await placeholderCandidate())
+	const candidate = await boundAuditImage(await placeholderCandidate())
 	// paint.ts compiles the audit prompt with firstReference = 2 so Image 1
 	// stays the candidate; for a character sprite the compiler-owned framing
 	// replaces the camera slot exactly as in production.
@@ -217,14 +186,11 @@ async function auditWithPlaceholders(
 	)
 	return auditImage(
 		visualCtx,
-		[{ png: preview.png }, ...refs.map((png) => ({ png }))],
+		[{ png: candidate }, ...refs.map((png) => ({ png }))],
 		{
 			kind: 'character sprite',
 			imagePrompt: auditDrawingPrompt,
 			brief: `${person.name}：${person.costume}`,
-			...(preview.transparencyHint
-				? { transparencyHint: preview.transparencyHint }
-				: {}),
 		},
 		`audit:${label}:0:0`,
 		workId,

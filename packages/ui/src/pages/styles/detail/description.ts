@@ -1,83 +1,109 @@
-import { msg } from '../../../i18n'
-
 /**
- * 生成描述的解析与拼装：后端 describe 步（creator/style-library/analysis/describe.ts）
- * 按固定八项落库，每项一行「标题：内容」，顺序固定——线条、上色、阴影、眼睛、
- * 头发、衣服、整体、不要什么。详情页把它拆回八项编辑，再按同一排版拼回字符串，
- * 经 redrawTrial/confirmTrial 的 generatedDescription 参数落库。
+ * 生成描述的解析与拼装：后端 describe 步按两栏落库：
+ * `画法：<一段描述>\n不要：<条目1>；<条目2>；…。`
+ * 界面拆成「画法」（一段文本）与「不要」（每行一条），编辑后再按同一排版
+ * 拼回字符串，经 updateDescription / styleLibrary.confirm 的 generatedDescription 落库。
+ * 旧版八项描述（线条：…/上色：…/不要什么：…）同样兼容展示：
+ * 「不要：」/「不要什么：」行按「；」拆入「不要」，其余行原样归入「画法」。
  */
 
-export type DescriptionItem = { key: string; title: string; text: string }
+export type GeneratedDescriptionFields = {
+	painting: string
+	avoid: string
+}
 
-/** 八项标题与后端 itemTitles 同序同名；解析按标题匹配，顺序以本表为准。 */
-export const descriptionItemTitles = [
-	msg('线条'),
-	msg('上色'),
-	msg('阴影'),
-	msg('眼睛'),
-	msg('头发'),
-	msg('衣服'),
-	msg('整体'),
-	msg('不要什么'),
-] as const
+// 全角冒号/分号/句号及「画法」「不要」「不要什么」是后端存储排版的格式常量，
+// 不是界面文案；提取器把 packages/ui/src 里一切 CJK 字面量当未走目录的界面串，
+// 故用 charCode 构造。
+const colon = String.fromCharCode(0xff1a)
+const semicolon = String.fromCharCode(0xff1b)
+const period = String.fromCharCode(0x3002)
+const paintingKey = String.fromCharCode(0x753b, 0x6cd5)
+const avoidKey = String.fromCharCode(0x4e0d, 0x8981)
+const avoidLegacyKey = String.fromCharCode(0x4e0d, 0x8981, 0x4ec0, 0x4e48)
 
-// 全角冒号是后端存储排版（describe.ts「标题：内容」）的格式常量，不是界面文案；
-// 提取器把 packages/ui/src 里一切 CJK 字面量当未走目录的界面串，故用 charCode 构造。
-const itemSeparator = String.fromCharCode(0xff1a)
+const paintingPrefix = `${paintingKey}${colon}`
+const avoidPrefix = `${avoidKey}${colon}`
+const avoidLegacyPrefix = `${avoidLegacyKey}${colon}`
 
-const itemPattern = new RegExp(
-	`^(${descriptionItemTitles.join('|')})${itemSeparator}`,
-	'u',
-)
+function parseAvoidLine(rest: string): string[] {
+	const withoutTrailingPeriod = rest.endsWith(period)
+		? rest.slice(0, -1).trim()
+		: rest.trim()
+	if (!withoutTrailingPeriod) return []
+	return withoutTrailingPeriod
+		.split(semicolon)
+		.map((item) => {
+			const trimmed = item.trim()
+			return trimmed.endsWith(period) ? trimmed.slice(0, -1).trim() : trimmed
+		})
+		.filter((item) => item !== '')
+}
 
-/** 把落库的生成描述拆成八项。行首不匹配已知标题的内容并入前一项（模型偶发多行）。 */
-export function parseGeneratedDescription(raw: string): DescriptionItem[] {
-	const items: DescriptionItem[] = descriptionItemTitles.map((title) => ({
-		key: title,
-		title,
-		text: '',
-	}))
-	let current: DescriptionItem | undefined
+function splitAvoidLines(avoid: string): string[] {
+	return avoid
+		.split('\n')
+		.map((line) => {
+			let trimmed = line.trim()
+			if (trimmed.endsWith(period) || trimmed.endsWith(semicolon))
+				trimmed = trimmed.slice(0, -1).trim()
+			return trimmed
+		})
+		.filter((line) => line !== '')
+}
+
+/** 把落库的生成描述拆成「画法」与「不要」两栏（兼容新版两栏与旧版八项格式）。 */
+export function parseGeneratedDescription(
+	raw: string,
+): GeneratedDescriptionFields {
+	const paintingLines: string[] = []
+	const avoidItems: string[] = []
 	for (const line of raw.split('\n')) {
-		const match = line.match(itemPattern)
-		if (match) {
-			current = items.find((item) => item.title === match[1])
-			if (current) {
-				const rest = line.slice(match[0].length).trim()
-				current.text = current.text ? `${current.text}\n${rest}` : rest
-			}
-			continue
-		}
 		const trimmed = line.trim()
 		if (!trimmed) continue
-		if (!current)
-			// 首个已知标题之前的内容无处可归，并入「整体」（八项表中的固定项）。
-			current = items.find((item) => item.title === descriptionItemTitles[6])
-		if (current)
-			current.text = current.text ? `${current.text}\n${trimmed}` : trimmed
+		if (trimmed.startsWith(paintingPrefix)) {
+			const rest = trimmed.slice(paintingPrefix.length).trim()
+			if (rest) paintingLines.push(rest)
+			continue
+		}
+		if (trimmed.startsWith(avoidLegacyPrefix)) {
+			avoidItems.push(
+				...parseAvoidLine(trimmed.slice(avoidLegacyPrefix.length)),
+			)
+			continue
+		}
+		if (trimmed.startsWith(avoidPrefix)) {
+			avoidItems.push(...parseAvoidLine(trimmed.slice(avoidPrefix.length)))
+			continue
+		}
+		paintingLines.push(trimmed)
 	}
-	return items
+	return {
+		painting: paintingLines.join('\n'),
+		avoid: avoidItems.join('\n'),
+	}
 }
 
-/** 八项拼回落库排版；空项整行省略（与后端 formatDescription 一致的单行格式）。 */
+/** 拼回落库排版：`画法：<paragraph>\n不要：<item1>；<item2>；…。`；空栏省略。 */
 export function formatGeneratedDescription(
-	items: readonly DescriptionItem[],
+	fields: GeneratedDescriptionFields,
 ): string {
-	return items
-		.filter((item) => item.text.trim() !== '')
-		.map((item) => `${item.title}${itemSeparator}${item.text.trim()}`)
-		.join('\n')
+	const lines: string[] = []
+	const painting = fields.painting.trim()
+	if (painting) lines.push(`${paintingPrefix}${painting}`)
+	const avoidItems = splitAvoidLines(fields.avoid)
+	if (avoidItems.length > 0)
+		lines.push(`${avoidPrefix}${avoidItems.join(semicolon)}${period}`)
+	return lines.join('\n')
 }
 
-/** 编辑后的描述与落库原文是否一致（一致就不必随 confirm/redraw 重发）。
-   按规范化后的排版比较（两边都过一次 parse+format）：模型原文的零星空行/行尾
-   空白不算编辑，只有真正改过某项内容才需要随命令重发。 */
+/** 编辑后的描述与落库原文是否一致（一致就不必随 confirm 重发）。 */
 export function descriptionMatchesRaw(
-	items: readonly DescriptionItem[],
+	fields: GeneratedDescriptionFields,
 	raw: string,
 ): boolean {
 	return (
-		formatGeneratedDescription(items) ===
+		formatGeneratedDescription(fields) ===
 		formatGeneratedDescription(parseGeneratedDescription(raw))
 	)
 }

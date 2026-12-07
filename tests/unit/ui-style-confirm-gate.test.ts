@@ -42,7 +42,6 @@ type StyleShape = {
 		classify: { state: string }
 		describe: { state: string }
 		samples: { state: string }
-		trial: { state: string }
 	}
 	references: SampleShape[]
 	trials: unknown[]
@@ -96,7 +95,7 @@ function makeSample(
 	}
 }
 
-/** 四步全 done、review 态、samples 模式的画风；样本状态由参数定。 */
+/** 三步全 done、review 态、samples 模式的画风；样本状态由参数定（试画可跳过）。 */
 function makeStyle(samples: SampleShape[]): StyleShape {
 	return {
 		id: 'style-1',
@@ -110,7 +109,6 @@ function makeStyle(samples: SampleShape[]): StyleShape {
 			classify: { state: 'done' },
 			describe: { state: 'done' },
 			samples: { state: 'done' },
-			trial: { state: 'done' },
 		},
 		references: samples,
 		trials: [],
@@ -223,10 +221,9 @@ describe('StyleDetailPage 确认入库前置门槛', () => {
 	})
 
 	it('mentions the unfinished analysis when steps are not all done', async () => {
-		// review 态但 trial 步被重画重置回 pending（redrawTrial 路径）：
-		// 分析门槛报「分析还没有跑完」。
+		// review 态但 samples 步未完成：分析门槛报「分析还没有跑完」。
 		const style = makeStyle([makeSample('s1', 'confirmed')])
-		style.steps.trial = { state: 'pending' }
+		style.steps.samples = { state: 'pending' }
 		const view = await renderDetail(style)
 		const button = view.host.querySelector(
 			'[data-testid="style-confirm-library"]',
@@ -236,5 +233,61 @@ describe('StyleDetailPage 确认入库前置门槛', () => {
 			view.host.querySelector('[data-testid="style-confirm-hint"]')
 				?.textContent,
 		).toContain('分析还没有跑完')
+	})
+
+	it('calls styleLibrary.confirm even when trials is empty', async () => {
+		const calls: { command: string; input: unknown }[] = []
+		const style = makeStyle([makeSample('s1', 'confirmed')])
+		Object.assign(window, {
+			novelive: {
+				call(command: string, input: unknown) {
+					calls.push({ command, input })
+					if (command === 'styleLibrary.list')
+						return {
+							promise: Promise.resolve({ styles: [style] }),
+							cancel() {},
+						}
+					if (command === 'styleLibrary.readFile')
+						return {
+							promise: Promise.resolve({
+								bytesBase64: '',
+								mimeType: 'image/webp',
+							}),
+							cancel() {},
+						}
+					return { promise: Promise.resolve(style), cancel() {} }
+				},
+				on() {
+					return () => {}
+				},
+			},
+		})
+		const view = await mount(
+			createElement(
+				MemoryRouter,
+				{ initialEntries: ['/styles/style-1'] },
+				createElement(
+					Routes,
+					null,
+					createElement(Route, {
+						path: '/styles/:id',
+						element: createElement(StyleDetailPage),
+					}),
+				),
+			),
+		)
+		await act(flush)
+		const button = view.host.querySelector<HTMLButtonElement>(
+			'[data-testid="style-confirm-library"]',
+		)
+		expect(button?.disabled).toBe(false)
+		await act(async () => {
+			button?.click()
+			await flush()
+		})
+		const confirmCall = calls.find(
+			(entry) => entry.command === 'styleLibrary.confirm',
+		)
+		expect(confirmCall?.input).toEqual({ styleId: 'style-1' })
 	})
 })

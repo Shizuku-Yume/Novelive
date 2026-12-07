@@ -14,11 +14,9 @@ import {
 import type { StepContext, StyleReferenceRecord } from '../types'
 
 /**
- * samples/trial 共用的出图基建：参考图挑选、提示词拼装（生产线同一套
- * compileImagePrompt）、无损 webp 落盘。步内条目级断点由各步自己
- * 实现（samples 按 slot 键查样本条目，trial 按版本号查 trials 记录）。
+ * 样本与手动试画共用的出图基建：参考图挑选、提示词拼装（生产线同一套
+ * compileImagePrompt）、无损 webp 落盘。
  */
-
 /** 图片渲染句柄不可用时的步骤失败原因（配置缺失是 invalid_config 语义）。 */
 export function renderUnavailable(): never {
 	throw {
@@ -66,6 +64,35 @@ export function pickStyleReferences(
 		: pool.slice(0, limit)
 }
 
+/**
+ * 补画无立绘原图时降级从全部可用彩色原图（cg/scene）里按人物维度挑参考。
+ */
+export function pickFillStyleReferences(
+	references: readonly StyleReferenceRecord[],
+	figure?: { gender?: 'male' | 'female'; age?: string },
+	limit = styleReferenceSelectionLimit,
+): StyleReferenceRecord[] {
+	const spriteFirst = pickStyleReferences(references, 'sprite', figure, limit)
+	if (spriteFirst.length) return spriteFirst
+	return rankSpriteStyleReferences(usableOriginals(references), figure, limit)
+}
+
+/**
+ * 读一组参考图为 PNG 字节（render 句柄的 refs 协议是 PNG buffer）。
+ */
+export async function readReferencePngBuffers(
+	inside: (file: string) => string,
+	references: readonly StyleReferenceRecord[],
+): Promise<Buffer[]> {
+	return Promise.all(
+		references.map(async (reference) => {
+			const path = inside(reference.file)
+			const bytes = await readFile(path)
+			if (reference.file.endsWith('.png')) return bytes
+			return sharp(bytes).png().toBuffer()
+		}),
+	)
+}
 /**
  * 读参考图文件为 PNG 字节（render 句柄的 refs 协议是 PNG buffer，
  * pipeline/art/models.ts 按 image/png 上传）。原图是 jpg/webp 时经

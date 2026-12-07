@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { arr, bool, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import sharp from 'sharp'
 import { type AgentContext, runStructured } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
 
@@ -83,10 +84,60 @@ export type AuditInput = {
 	preservation?: string
 	/** Non-graphic adaptation guidance when the work is desensitized. */
 	moderationGuidance?: string
-	/** Transparency hint when the candidate has an alpha channel. */
+	/**
+	 * Transparency note describing how transparent pixels in the audit stack
+	 * were composited for vision review. Populated automatically by
+	 * {@link auditImage} whenever any candidate or reference image has alpha.
+	 */
 	transparencyHint?: string
 }
 
+/**
+ * Neutral light gray onto which transparent audit images are flattened before
+ * sending to the vision model. Keeps white garments and edge halos visible
+ * against the backdrop (unlike pure white) without introducing dark-background
+ * misreads or checkerboard pattern noise.
+ */
+export const auditTransparentBackground = '#e5e5e5'
+
+function formatTransparencyHint(
+	imageNumbers: readonly number[],
+): string | undefined {
+	if (imageNumbers.length === 0) return undefined
+	const label =
+		imageNumbers.length === 1
+			? `Image ${imageNumbers[0]}`
+			: `Images ${imageNumbers.join(', ')}`
+	return `Transparent areas in ${label} are flattened onto a solid light gray (${auditTransparentBackground}) background for review; that light gray background is not part of the artwork.`
+}
+
+async function prepareAuditImages(
+	images: readonly { png: Buffer; mimeType?: string }[],
+) {
+	const results = await Promise.all(
+		images.map(async (image) => {
+			const { hasAlpha } = await sharp(image.png).metadata()
+			if (!hasAlpha) return { image, wasTransparent: false }
+			return {
+				image: {
+					png: await sharp(image.png)
+						.flatten({ background: auditTransparentBackground })
+						.png()
+						.toBuffer(),
+					mimeType: 'image/png' as const,
+				},
+				wasTransparent: true,
+			}
+		}),
+	)
+	const flattened = results.flatMap((entry, index) =>
+		entry.wasTransparent ? [index + 1] : [],
+	)
+	return {
+		images: results.map((entry) => entry.image),
+		transparencyHint: formatTransparencyHint(flattened),
+	}
+}
 export const reviewVisualPrompt = loadPrompt('art.review-visual')
 
 function verdict(output: {
@@ -197,6 +248,8 @@ export async function auditImage(
 ): Promise<VisualAudit> {
 	const candidate = images[0]
 	if (!candidate) throw new Error('visual audit requires the candidate image')
+	const prepared = await prepareAuditImages(images)
+	const transparencyHint = input.transparencyHint ?? prepared.transparencyHint
 	const digest = createHash('sha256')
 	for (const image of images) {
 		digest.update(String(image.png.length))
@@ -205,6 +258,7 @@ export async function auditImage(
 	}
 	const inputWithDigest: AuditInput = {
 		...input,
+		...(transparencyHint ? { transparencyHint } : {}),
 		candidateDigest: digest.digest('hex'),
 	}
 	const result = await runStructured(
@@ -244,7 +298,7 @@ export async function auditImage(
 						.filter(Boolean)
 						.join('\n'),
 				},
-				...images.map((image) => ({
+				...prepared.images.map((image) => ({
 					type: 'image' as const,
 					mimeType: image.mimeType ?? ('image/png' as const),
 					data: image.png.toString('base64'),

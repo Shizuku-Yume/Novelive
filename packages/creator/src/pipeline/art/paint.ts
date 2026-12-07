@@ -38,37 +38,13 @@ import {
 
 async function boundAuditImage(png: Buffer) {
 	const image = sharp(png)
-	const metadata = await image.metadata()
-	let { width, height } = metadata
+	const { width, height } = await image.metadata()
 	const edge = 1536
-	if (width > edge || height > edge) {
-		const { data, info } = await image
-			.resize({ width: edge, height: edge, fit: 'inside' })
-			.png()
-			.toBuffer({ resolveWithObject: true })
-		png = data
-		width = info.width
-		height = info.height
-	}
-	return { png, width, height, hasAlpha: metadata.hasAlpha }
-}
-
-async function auditPreview(image: Buffer) {
-	const { png, width, height, hasAlpha } = await boundAuditImage(image)
-	if (!hasAlpha) return { png }
-	const tile = Math.max(1, Math.round(Math.min(width, height) / 24))
-	const checkerboard = Buffer.from(
-		`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><defs><pattern id="checker" width="${tile * 2}" height="${tile * 2}" patternUnits="userSpaceOnUse"><rect width="${tile * 2}" height="${tile * 2}" fill="#ddd"/><path d="M0 0h${tile}v${tile}H0z M${tile} ${tile}h${tile}v${tile}h-${tile}z" fill="#aaa"/></pattern></defs><rect width="100%" height="100%" fill="url(#checker)"/></svg>`,
-	)
-	return {
-		png: await sharp(checkerboard)
-			.composite([{ input: png }])
-			.removeAlpha()
-			.png()
-			.toBuffer(),
-		transparencyHint:
-			'The gray checkerboard in Image 1 shows transparency; it is not part of the artwork.',
-	}
+	if (width <= edge && height <= edge) return png
+	return image
+		.resize({ width: edge, height: edge, fit: 'inside' })
+		.png()
+		.toBuffer()
 }
 
 export async function paint(
@@ -182,13 +158,8 @@ export async function paint(
 		index: number,
 		roundSlots: PainterSlots,
 	): Promise<VisualAudit> => {
-		boundedRefs ??= Promise.all(
-			auditRefs.map(
-				async (reference) => (await boundAuditImage(reference)).png,
-			),
-		)
-		const preview = await auditPreview(png)
-		// Persist the technically-valid round candidate for the run history
+		boundedRefs ??= Promise.all(auditRefs.map(boundAuditImage))
+		const boundedCandidate = await boundAuditImage(png)
 		// before the audit runs: the journal row keys on the audit scope key
 		// (`audit:<unit>:<round>:<index>`), the bytes live in the creator
 		// cache content-addressed. Persistence is observability — it logs and
@@ -213,7 +184,10 @@ export async function paint(
 		)
 		return auditImage(
 			visualCtx,
-			[{ png: preview.png }, ...(await boundedRefs).map((png) => ({ png }))],
+			[
+				{ png: boundedCandidate },
+				...(await boundedRefs).map((png) => ({ png })),
+			],
 			{
 				kind: drawing.kind,
 				imagePrompt: auditDrawingPrompt,
@@ -229,9 +203,6 @@ export async function paint(
 					: {}),
 				...(moderationGuidance || moderated
 					? { moderationGuidance: moderationGuidance ?? nonGraphic }
-					: {}),
-				...(preview.transparencyHint
-					? { transparencyHint: preview.transparencyHint }
 					: {}),
 			},
 			`audit:${unit}:${round}:${index}`,

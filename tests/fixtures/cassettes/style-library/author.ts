@@ -1,23 +1,27 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createConfigStore } from '../../../../packages/creator/src/config'
 import {
 	imageSize,
 	resolveImageCapabilities,
 } from '../../../../packages/creator/src/models/image'
+import { createRegistry } from '../../../../packages/creator/src/registry'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import { runClassify } from '../../../../packages/creator/src/style-library/analysis/classify'
 import { runDescribe } from '../../../../packages/creator/src/style-library/analysis/describe'
 import { runSamples } from '../../../../packages/creator/src/style-library/analysis/samples'
-import { runTrial } from '../../../../packages/creator/src/style-library/analysis/trial'
+import { registerStyleLibraryCommands } from '../../../../packages/creator/src/style-library/commands'
 import { createStyleLibraryStore } from '../../../../packages/creator/src/style-library/store'
+import { createTestCipher } from '../../test-cipher'
 import {
 	connection,
 	directory,
 	e2eEditedGeneratedDescription,
 	e2eGeneratedDescription,
+	e2eTrialInputPrompt,
 	e2eUserDescription,
 	imageModel,
 	referenceKeys,
@@ -27,28 +31,11 @@ import { referencePng } from './images'
 import { syntheticProvider, visionFor } from './provider'
 
 /**
- * Cassette author entry: drives the real analysis step implementations
- * against the scripted provider in record mode. Every byte the pipeline
- * writes is synthetic; the cassette never sees a provider. Regenerate from
- * the repository root:
+ * Cassette author entry: drives the real 3-step analysis pipeline and manual
+ * trial/compose commands against the in-process scripted provider in record mode.
  *
+ * Regenerate from the repository root:
  *   pnpm exec tsx tests/fixtures/cassettes/style-library/author.ts
- *
- * What gets recorded, per scenario (model id varied per scenario so replay
- * keys never collide across scenarios):
- *  - happy:   full four-step run over heroine/hero/rival/ink.
- *  - edited:  same uploads; classify runs once (the test re-runs it after a
- *             user edit — the rerun only classifies un-edited references,
- *             which are byte-identical repeats served by cursor position).
- *  - failing: describe answers the banned word once, then clean on retry.
- *  - runner-full: the runner orchestration set (runnerReferenceKeys — scene
- *             and cg originals join the sprites) so every sample slot type
- *             has usable originals and the ten-slot sample plan records.
- *             The runner tests replay these rows through the real
- *             startAnalysis/stopAnalysis/resumeAnalysis chain; repeated
- *             identical requests replay in recorded cursor order.
- *  - resume:  same uploads as happy; the test aborts mid-run and resumes —
- *             repeated identical requests replay in recorded cursor order.
  */
 process.env.NL_REPLAY = ''
 
@@ -61,30 +48,38 @@ async function main() {
 			force: true,
 		})
 
-		for (const scenario of [
+		const scenarios = [
 			'happy',
 			'edited',
 			'failing',
+			'failing-effect',
+			'female-only',
+			'review-retry-pass',
+			'review-fail-drop',
 			'runner-full',
 			'runner-edited',
+			'trial-commands',
 			'e2e',
-		] as const) {
+		] as const
+		for (const scenario of scenarios) {
 			const stylesDir = join(scratch, scenario, 'styles')
 			const store = createStyleLibraryStore(stylesDir)
-			// The e2e scenario creates the style with the user description the
-			// spec types into the create dialog: the describe request embeds it,
-			// so its rows differ from the unit-test scenarios and must be
-			// recorded with exactly this text.
 			const style = await store.create({
 				name: `作者-${scenario}`,
 				...(scenario === 'e2e' ? { userDescription: e2eUserDescription } : {}),
 			})
-			const keys =
+			const keys: readonly string[] =
 				scenario === 'runner-full' ||
 				scenario === 'runner-edited' ||
 				scenario === 'e2e'
 					? runnerReferenceKeys
-					: referenceKeys
+					: scenario === 'female-only'
+						? ['heroine', 'rival']
+						: scenario === 'review-retry-pass' ||
+								scenario === 'review-fail-drop'
+							? ['rival']
+							: referenceKeys
+
 			for (const key of keys) {
 				await store.addReference(style.id, {
 					fileName: `${key}.png`,
@@ -93,6 +88,7 @@ async function main() {
 					),
 				})
 			}
+
 			const fetch = createReplayFetch({
 				mode: 'record',
 				directory,
@@ -104,25 +100,12 @@ async function main() {
 			globalThis.fetch = fetch
 			try {
 				const vision = visionFor(scenario)
-				// 图片渲染句柄：与 commands.ts 的工厂同协议（prompt/refs/size/
-				// transparent → { bytes } | { error }），底层走同一个 replay
-				// fetch——样本/试画的图像请求因此进同一盒式磁带，回放键由
-				// 请求内容（提示词 + 参考图字节散列）派生。
 				const render = async (
 					prompt: string,
 					refs: readonly Buffer[],
 					size: { width: number; height: number },
 					transparent: boolean,
 				) => {
-					// JSON 请求体（seedream 协议的 data-url 参考图同形状）：
-					// 录制身份按规范化 JSON 派生，回放键稳定覆盖提示词与
-					// 参考图字节——multipart 边界在重放的 Request 重建中
-					// 丢失，formData 解析不出边界，不能用表单协议录制。
-					// e2e 场景按生产 wire 形状录制：真正的 imageRenderer 在
-					// seedream 协议下除了作者的字段外还发 watermark:false 与
-					// response_format:'b64_json'，且端点是 /images/generations
-					// 而不是 /images/edits（生成端点）——回放键覆盖路径与规范化
-					// 请求体，字段或路径不符都匹配不上 Electron 里的真实客户端。
 					const productionWire = scenario === 'e2e'
 					const wireSize = productionWire
 						? imageSize(
@@ -152,26 +135,29 @@ async function main() {
 							}),
 						},
 					)
-					if (!response.ok)
+					if (!response.ok) {
 						return {
 							error: {
 								code: 'unknown' as never,
 								message: `图片生成失败：HTTP ${response.status}`,
 							},
 						}
+					}
 					const payload = (await response.json()) as {
 						data?: { b64_json?: string }[]
 					}
 					const b64 = payload.data?.[0]?.b64_json
-					if (!b64)
+					if (!b64) {
 						return {
 							error: {
 								code: 'unknown' as never,
 								message: '图片生成失败：空响应',
 							},
 						}
+					}
 					return { bytes: Buffer.from(b64, 'base64') }
 				}
+
 				const ctx = {
 					styleId: style.id,
 					store,
@@ -181,12 +167,8 @@ async function main() {
 					progress: () => {},
 					recordUsage: { text() {}, image() {} },
 				}
+
 				if (scenario === 'runner-edited') {
-					// The picking test applies the user edit before analysis starts:
-					// heroine becomes a mono cg (classificationEdited pins it against
-					// the classify rerun, and mono never enters style references).
-					// Recording with the edit in place captures the exact describe
-					// image set and sample reference picks the test produces.
 					await store.update(style.id, (draft) => {
 						const heroine = draft.references[0]
 						heroine.assetType = 'cg'
@@ -195,42 +177,232 @@ async function main() {
 						heroine.classificationEdited = true
 					})
 				}
+
 				await runClassify(ctx)
 				await runDescribe(ctx)
 				await runSamples(ctx)
-				await runTrial(ctx)
-				let recorded = await store.get(style.id)
-				assert.equal(recorded.steps.classify.state, 'done')
+				const recorded = await store.get(style.id)
 				assert.equal(recorded.steps.describe.state, 'done')
 				assert.equal(recorded.steps.samples.state, 'done')
-				assert.equal(recorded.steps.trial.state, 'done')
 				assert.ok(recorded.generatedDescription.length > 0)
-				assert.equal(recorded.trials.length, 1)
-				if (scenario === 'e2e') {
-					// The spec redraws the trial after editing the generated
-					// description on the detail page: the exact edited text is a
-					// shared constant, and the redraw draws the v2 pair with it.
-					// Recording it here captures the two v2 image rows; the v1
-					// rows above double as the analysis-run rows.
-					assert.equal(
-						recorded.generatedDescription,
-						e2eGeneratedDescription,
-						'scripted describe must land the clean eight items verbatim',
-					)
-					await store.update(style.id, (draft) => {
-						draft.generatedDescription = e2eEditedGeneratedDescription
+
+				if (scenario === 'trial-commands') {
+					const dataDir = join(scratch, 'trial-cmd')
+					const config = createConfigStore(dataDir, createTestCipher(), true)
+					await config.update({
+						models: {
+							visual: {
+								baseUrl: connection.baseUrl,
+								apiKey: connection.apiKey,
+								model: vision.model,
+								format: 'openai-completions',
+								compat: 'auto',
+								contextWindow: 100_000,
+								inheritFast: false,
+							},
+						},
 					})
-					await runTrial(ctx)
-					recorded = await store.get(style.id)
-					assert.equal(recorded.trials.length, 2)
+					const registry = createRegistry()
+					registerStyleLibraryCommands(registry, {
+						dataDir,
+						config,
+						publish: () => {},
+						strictReplayOptions: () => undefined,
+					})
+					const cmdStore = createStyleLibraryStore(join(dataDir, 'styles'))
+					const cmdStyle = await cmdStore.create({ name: 'trial-cmd' })
+					for (const key of referenceKeys) {
+						await cmdStore.addReference(cmdStyle.id, {
+							fileName: `${key}.png`,
+							bytes: new Uint8Array(
+								await referencePng(key, { mono: key === 'ink' }),
+							),
+						})
+					}
+					await cmdStore.update(cmdStyle.id, (draft) => {
+						draft.generatedDescription = recorded.generatedDescription
+						draft.references.forEach((ref, i) => {
+							const src = recorded.references[i]
+							if (src) {
+								ref.assetType = src.assetType
+								ref.color = src.color
+								ref.tags = src.tags
+								ref.cleanSprite = src.cleanSprite
+								ref.figures = src.figures
+								ref.classified = src.classified
+							}
+						})
+					})
+					const signal = new AbortController().signal
+					await registry.run(
+						'styleLibrary.composeTrialPrompt',
+						{
+							styleId: cmdStyle.id,
+							assetType: 'sprite',
+							mode: 'polish',
+							prompt: '少女站在教室窗边',
+							characterDescription: '黑长发，红瞳',
+						},
+						signal,
+					)
+					await registry.run(
+						'styleLibrary.composeTrialPrompt',
+						{
+							styleId: cmdStyle.id,
+							assetType: 'scene',
+							mode: 'suggest',
+						},
+						signal,
+					)
 				}
-				assert.equal(recorded.trials.length, scenario === 'e2e' ? 2 : 1)
+
+				if (scenario === 'e2e') {
+					assert.equal(recorded.generatedDescription, e2eGeneratedDescription)
+					const dataDir = join(scratch, 'e2e-cmd')
+					const config = createConfigStore(dataDir, createTestCipher(), true)
+					await config.update({
+						models: {
+							visual: {
+								baseUrl: connection.baseUrl,
+								apiKey: connection.apiKey,
+								model: vision.model,
+								format: 'openai-completions',
+								compat: 'auto',
+								contextWindow: 100_000,
+								inheritFast: false,
+							},
+							image: {
+								baseUrl: connection.baseUrl,
+								apiKey: connection.apiKey,
+								model: imageModel,
+								nativeMaxEdge: 1536,
+								concurrency: 1,
+								retries: 0,
+								quality: 'medium',
+								postProcess: 'off',
+								upscaleTier: 'anime',
+								family: 'seedream',
+							},
+						},
+					})
+					const registry = createRegistry()
+					registerStyleLibraryCommands(registry, {
+						dataDir,
+						config,
+						publish: () => {},
+						strictReplayOptions: () => undefined,
+					})
+					const cmdStore = createStyleLibraryStore(join(dataDir, 'styles'))
+					const cmdStyle = await cmdStore.create({
+						name: 'e2e-cmd',
+						userDescription: e2eUserDescription,
+					})
+					for (const key of runnerReferenceKeys) {
+						await cmdStore.addReference(cmdStyle.id, {
+							fileName: `${key}.png`,
+							bytes: new Uint8Array(
+								await referencePng(key, { mono: key === 'ink' }),
+							),
+						})
+					}
+					await cmdStore.update(cmdStyle.id, (draft) => {
+						draft.generatedDescription = e2eEditedGeneratedDescription
+						draft.references.forEach((ref, i) => {
+							const src = recorded.references[i]
+							if (src) {
+								ref.assetType = src.assetType
+								ref.color = src.color
+								ref.tags = src.tags
+								ref.cleanSprite = src.cleanSprite
+								ref.figures = src.figures
+								ref.classified = src.classified
+							}
+						})
+						for (const sample of recorded.references.filter(
+							(r) => r.origin === 'sample',
+						)) {
+							draft.references.push({
+								...sample,
+								sampleStatus: 'confirmed',
+							})
+						}
+						draft.steps.classify = { state: 'done' }
+						draft.steps.describe = { state: 'done' }
+						draft.steps.samples = { state: 'done' }
+					})
+					// 复制 sample 文件以防 drawTrial 读 samples/。
+					for (const sample of recorded.references.filter(
+						(r) => r.origin === 'sample',
+					)) {
+						const bytes = await readFile(join(stylesDir, style.id, sample.file))
+						const target = join(dataDir, 'styles', cmdStyle.id, sample.file)
+						await mkdir(dirname(target), { recursive: true })
+						await writeFile(target, bytes)
+					}
+					const signal = new AbortController().signal
+					for (const desc of [
+						e2eEditedGeneratedDescription,
+						e2eGeneratedDescription,
+					]) {
+						await cmdStore.update(cmdStyle.id, (draft) => {
+							draft.generatedDescription = desc
+						})
+						const polished = (await registry.run(
+							'styleLibrary.composeTrialPrompt',
+							{
+								styleId: cmdStyle.id,
+								assetType: 'sprite',
+								mode: 'polish',
+								prompt: e2eTrialInputPrompt,
+							},
+							signal,
+						)) as { prompt: string }
+						const suggested = (await registry.run(
+							'styleLibrary.composeTrialPrompt',
+							{
+								styleId: cmdStyle.id,
+								assetType: 'sprite',
+								mode: 'suggest',
+							},
+							signal,
+						)) as { prompt: string }
+						for (const trialPrompt of [
+							polished.prompt,
+							suggested.prompt,
+							e2eTrialInputPrompt,
+						]) {
+							await cmdStore.update(cmdStyle.id, (draft) => {
+								draft.referenceMode = 'samples'
+							})
+							await registry.run(
+								'styleLibrary.drawTrial',
+								{
+									styleId: cmdStyle.id,
+									assetType: 'sprite',
+									prompt: trialPrompt,
+								},
+								signal,
+							)
+							await cmdStore.update(cmdStyle.id, (draft) => {
+								draft.referenceMode = 'originals'
+							})
+							await registry.run(
+								'styleLibrary.drawTrial',
+								{
+									styleId: cmdStyle.id,
+									assetType: 'sprite',
+									prompt: trialPrompt,
+								},
+								signal,
+							)
+						}
+					}
+				}
 			} finally {
 				globalThis.fetch = previousFetch
 			}
 		}
 
-		// Let lazy cassette writes land, then report coverage.
 		await delay(500)
 		const rows = (await readFile(join(directory, 'cassette.jsonl'), 'utf8'))
 			.split('\n')

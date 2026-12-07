@@ -29,9 +29,9 @@ import { RenameStyleModal } from '../RenameStyleModal'
 import { StyleStatusChip } from '../StyleStatusChip'
 import { DescriptionSection } from './DescriptionSection'
 import {
-	type DescriptionItem,
 	descriptionMatchesRaw,
 	formatGeneratedDescription,
+	type GeneratedDescriptionFields,
 	parseGeneratedDescription,
 } from './description'
 import { ReferenceModeSection } from './ReferenceModeSection'
@@ -92,7 +92,7 @@ function failureDetailLine(detail: StepFailureDetail): string {
 
 export function StyleDetailPage() {
 	const { id } = useParams<{ id: string }>()
-	const { style } = useStyle(id ?? '')
+	const { style, reload } = useStyle(id ?? '')
 
 	if (!id) return null
 	if (style === undefined)
@@ -116,9 +116,15 @@ export function StyleDetailPage() {
 			</Page>
 		)
 	// key 按画风 id：路由参数切换到另一个画风时整页状态（描述编辑态等）重建。
-	return <LoadedDetailPage key={style.id} style={style} />
+	return <LoadedDetailPage key={style.id} style={style} onReload={reload} />
 }
-function LoadedDetailPage({ style }: { style: StyleDto }) {
+function LoadedDetailPage({
+	style,
+	onReload,
+}: {
+	style: StyleDto
+	onReload: () => void
+}) {
 	const navigate = useNavigate()
 	const toast = useToast()
 	const liveProgress = useStyleProgress(style.id)
@@ -138,7 +144,6 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 			classify: { ...style.steps.classify },
 			describe: { ...style.steps.describe },
 			samples: { ...style.steps.samples },
-			trial: { ...style.steps.trial },
 		}
 		for (const name of stepOrder) {
 			const live = liveProgress[name]
@@ -162,25 +167,26 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 	const failedStep = stepOrder.find((name) => steps[name].state === 'failed')
 	const anyRunning = runningStep !== undefined
 	const allDone = stepOrder.every((name) => steps[name].state === 'done')
-	// 停止/从未开始：没有在跑的步、四步未全 done、也没有失败——
+	// 停止/从未开始：没有在跑的步、三步未全 done、也没有失败——
 	// 页面给出「继续分析」，只补没完成的部分（契约 startAnalysis 语义）。
 	const stopped = !anyRunning && !allDone && failedStep === undefined
-	// 从未开跑（四步全 pending 且无已有产物）时「开始分析」，中断过的分析才是「继续分析」。
+	// 从未开跑（三步全 pending 且无已有产物）时「开始分析」，中断过的分析才是「继续分析」。
 	const neverStarted =
 		stepOrder.every((name) => steps[name].state === 'pending') &&
 		!style.generatedDescription &&
 		style.trials.length === 0
 
-	// 生成描述的八项编辑态：落库原文变化时（仅当没有本地未存改动或重生成了新描述）
+	// 生成描述的两栏编辑态：落库原文变化时（仅当没有本地未存改动或重生成了新描述）
 	// 同步；DescriptionSection 失焦自动落库，离开页面也补存。
-	const [items, setItems] = useState<DescriptionItem[]>(() =>
-		parseGeneratedDescription(style.generatedDescription),
-	)
+	const [descriptionFields, setDescriptionFields] =
+		useState<GeneratedDescriptionFields>(() =>
+			parseGeneratedDescription(style.generatedDescription),
+		)
 	const syncedRawRef = useRef(style.generatedDescription)
 	useEffect(() => {
 		if (style.generatedDescription === syncedRawRef.current) return
 		syncedRawRef.current = style.generatedDescription
-		setItems((current) =>
+		setDescriptionFields((current) =>
 			descriptionMatchesRaw(current, style.generatedDescription)
 				? current
 				: parseGeneratedDescription(style.generatedDescription),
@@ -189,9 +195,11 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 
 	/** 编辑后与落库原文不同才带 generatedDescription（契约：两命令可顺带改描述）。 */
 	const descriptionPatch = () =>
-		descriptionMatchesRaw(items, style.generatedDescription)
+		descriptionMatchesRaw(descriptionFields, style.generatedDescription)
 			? {}
-			: { generatedDescription: formatGeneratedDescription(items) }
+			: {
+					generatedDescription: formatGeneratedDescription(descriptionFields),
+				}
 	const runCommand = (command: () => Promise<unknown>) => {
 		if (actionBusy) return
 		setActionBusy(true)
@@ -217,23 +225,12 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 				window.novelive.call('styleLibrary.stopAnalysis', { styleId: style.id })
 					.promise,
 		)
-	const redraw = () =>
-		runCommand(() => {
-			const pending = descriptionFlushRef.current?.()
-			const patch = descriptionPatch()
-			const run = () =>
-				window.novelive.call('styleLibrary.redrawTrial', {
-					styleId: style.id,
-					...patch,
-				}).promise
-			return pending ? pending.then(run) : run()
-		})
 	const confirmLibrary = () =>
 		runCommand(() => {
 			const pending = descriptionFlushRef.current?.()
 			const patch = descriptionPatch()
 			const run = () =>
-				window.novelive.call('styleLibrary.confirmTrial', {
+				window.novelive.call('styleLibrary.confirm', {
 					styleId: style.id,
 					...patch,
 				}).promise
@@ -270,21 +267,21 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 		}
 	}
 
-	/* 「确认入库」前置门槛（与后端 confirmTrial 共用 styleConfirmBlockers）：
-	   四步全部 done 且无论 samples 还是 originals 模式至少一张已确认样本。 */
+	/* 「确认入库」前置门槛（与后端 styleLibrary.confirm 共用 styleConfirmBlockers）：
+	   三步全部 done 且无论 samples 还是 originals 模式至少一张已确认样本（试画可跳过）。 */
 	const confirmBlockers = styleConfirmBlockers({
 		steps,
 		references: style.references,
 	}).map((blocker) =>
 		blocker === 'unfinished_analysis'
-			? t('分析还没有跑完，等四步全部完成后再确认入库')
+			? t('分析还没有跑完，等三步全部完成后再确认入库')
 			: t('还没有确认任何样本，先在下方样本区挑出要保留的样本'),
 	)
 	const confirmDisabledReason =
 		confirmBlockers.length > 0 ? confirmBlockers.join(t('；')) : undefined
 
 	/* 页头主操作随状态迁移：analyzing 且在跑无（停止在 ⋯ 菜单）；analyzing 但
-	   停止/未开始为「继续分析」/「开始分析」；review 确认入库；ready 重新试画；
+	   停止/未开始为「继续分析」/「开始分析」；review 确认入库；ready 无主按钮；
 	   needs_attention 的「重试这一步」已在错误横幅上，页头不重复放第二个重试钮。 */
 	const primary =
 		style.status === 'review' ? (
@@ -311,15 +308,6 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 					{t('确认入库')}
 				</Button>
 			)
-		) : style.status === 'ready' ? (
-			<Button
-				variant="primary"
-				loading={actionBusy}
-				data-testid="style-redraw"
-				onClick={redraw}
-			>
-				{t('重新试画')}
-			</Button>
 		) : style.status === 'analyzing' && stopped ? (
 			<Button
 				variant="primary"
@@ -485,23 +473,19 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 				/>
 				<DescriptionSection
 					style={style}
-					items={items}
-					onItemsChange={setItems}
+					fields={descriptionFields}
+					onFieldsChange={setDescriptionFields}
 					flushRef={descriptionFlushRef}
 				/>
 				<SamplesSection style={style} />
 				{steps.samples.state === 'done' ? (
 					<ReferenceModeSection style={style} />
 				) : null}
-				{style.trials.length > 0 || steps.trial.state !== 'pending' ? (
-					<TrialSection
-						style={style}
-						trialRunning={steps.trial.state === 'running'}
-						showRedraw={style.status === 'review'}
-						redrawBusy={actionBusy}
-						onRedraw={redraw}
-					/>
-				) : null}
+				<TrialSection
+					style={style}
+					analysisRunning={anyRunning}
+					onReload={onReload}
+				/>
 			</div>
 
 			<RenameStyleModal

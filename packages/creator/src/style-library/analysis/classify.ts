@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
 import {
 	AgentRunError,
 	pool,
@@ -12,19 +12,19 @@ import type { TextConnection } from '../../models/text/index.js'
 import { SpendBudgetError } from '../../usage/spend.js'
 import {
 	type StepContext,
+	type StyleFigure,
 	type StyleReferenceRecord,
 	StyleStepError,
 	type StyleStepFailureDetail,
 } from '../types.js'
 import {
-	mimeTypeOf,
+	prepareVisionImage,
 	totalsToUsage,
 	usageCapture,
 	visionAgentContext,
 } from './vision.js'
 
 /**
- * 第 1 步：视觉模型逐张给 original 参考图分类——素材类型（立绘 / 场景 / CG）、
  * 人物标签（性别、年龄段，仅有人物时）、彩色还是黑白。黑白图（mono）不作
  * 画风参考（导出给作品时排除，样本生成也不参与），但仍留在库里。
  *
@@ -42,22 +42,31 @@ import {
 
 const classifyOutput = obj({
 	assetType: oneOf(['sprite', 'scene', 'cg'] as const),
+	colorMode: oneOf(['color', 'mono'] as const),
+	cleanSprite: bool(),
 	hasPerson: bool(),
 	gender: opt(oneOf(['male', 'female'] as const)),
 	age: opt(oneOf(['child', 'teen', 'adult', 'elder'] as const)),
-	colorMode: oneOf(['color', 'mono'] as const),
+	characters: arr(
+		obj({
+			locator: str({ minLength: 1 }),
+			gender: oneOf(['male', 'female'] as const),
+			age: oneOf(['child', 'teen', 'adult', 'elder'] as const),
+		}),
+	),
 	reason: str({ minLength: 1 }),
 })
 
 type Classification = {
 	assetType: 'sprite' | 'scene' | 'cg'
+	colorMode: 'color' | 'mono'
+	cleanSprite: boolean
 	hasPerson: boolean
 	gender?: 'male' | 'female'
 	age?: 'child' | 'teen' | 'adult' | 'elder'
-	colorMode: 'color' | 'mono'
+	characters: StyleFigure[]
 	reason: string
 }
-
 type ClassifyInput = {
 	/** sha256 of the image bytes: pins the picture into the input hash. */
 	imageHash: string
@@ -75,9 +84,10 @@ async function classifyOne(
 	const capture = usageCapture()
 	const agentCtx = visionAgentContext(connection, ctx.signal, capture.events)
 	const path = ctx.store.referenceFilePath(ctx.styleId, reference.file)
-	const bytes = await readFile(path)
+	const rawBytes = await readFile(path)
+	const prepared = await prepareVisionImage(rawBytes, reference.file)
 	const input: ClassifyInput = {
-		imageHash: createHash('sha256').update(bytes).digest('hex'),
+		imageHash: createHash('sha256').update(prepared.bytes).digest('hex'),
 		fileName: reference.file,
 	}
 	const result: RunResult<Classification> = await runStructured(
@@ -98,15 +108,15 @@ async function classifyOne(
 				},
 				{
 					type: 'image' as const,
-					mimeType: mimeTypeOf(reference.file),
-					data: Buffer.from(bytes).toString('base64'),
+					mimeType: prepared.mimeType,
+					data: prepared.bytes.toString('base64'),
 				},
 			],
 			task: () =>
 				'Classify the reference image and submit the verdict through the submit_classification tool.',
 			tools: [],
 			output: classifyOutput,
-			verifierVersion: '1',
+			verifierVersion: '2',
 			budget: { turns: 2, softAt: 1 },
 			onExhausted: 'escalate',
 			scope: {
@@ -127,9 +137,13 @@ async function classifyOne(
 		agentCtx.model,
 	)
 	const value = result.value
-	// 没有人物时标签一律抹掉：分类器的 gender/age 只在 hasPerson 为 true 时有意义。
-	const gender = value.hasPerson ? value.gender : undefined
-	const age = value.hasPerson ? value.age : undefined
+	const cleanSprite = value.assetType === 'sprite' && value.cleanSprite
+	const figures = cleanSprite ? [] : value.characters.slice(0, 3)
+	const main = figures[0]
+	// tags 与主人物（characters[0]）保持一致；cleanSprite 为 true 时
+	// characters 为空，此时由 hasPerson/gender/age 给出立绘人物标签。
+	const gender = main?.gender ?? (value.hasPerson ? value.gender : undefined)
+	const age = main?.age ?? (value.hasPerson ? value.age : undefined)
 	await ctx.store.update(ctx.styleId, (style) => {
 		const entry = style.references.find(
 			(candidate) => candidate.id === reference.id,
@@ -145,6 +159,9 @@ async function classifyOne(
 			delete entry.tags
 		}
 		entry.color = value.colorMode
+		entry.cleanSprite = cleanSprite
+		if (figures.length) entry.figures = figures
+		else delete entry.figures
 		entry.classified = true
 	})
 }

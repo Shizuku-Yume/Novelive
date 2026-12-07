@@ -18,7 +18,8 @@ import {
 	test,
 } from '@playwright/test'
 import {
-	e2eEditedColoring,
+	e2eEditedPainting,
+	e2eTrialInputPrompt,
 	e2eUserDescription,
 	imageModel,
 	runnerReferenceKeys,
@@ -31,8 +32,7 @@ const require = createRequire(
 )
 
 /**
- * 画风库 e2e：真实 Electron 里走「新建 → 分析四步 → 确认入库」与
- * 「中途停止 → 继续」。模型调用全部 strict 回放合成磁带
+ * 画风库 e2e：真实 Electron 里走「新建 → 分析三步 → 确认入库 → 手动试画」与
  * （tests/fixtures/cassettes/style-library，e2e 场景行由 author.ts 的
  * e2e 分支按生产 wire 形状录制）；磁带在运行时复制进临时目录，
  * NL_REPLAY=strict + NL_CASSETTE_DIR 指向副本，脱漏的请求 fail closed。
@@ -212,13 +212,13 @@ async function createStyle(
 	return styleId as string
 }
 
-const stepIds = ['classify', 'describe', 'samples', 'trial'] as const
+const stepIds = ['classify', 'describe', 'samples'] as const
 
 function step(page: Page, name: (typeof stepIds)[number]) {
 	return page.getByTestId(`style-step-${name}`)
 }
 
-/** 等四步全部 done：Stepper 每步的 data-state 落盘驱动，轮询到齐。 */
+/** 等三步全部 done：Stepper 每步的 data-state 落盘驱动，轮询到齐。 */
 async function expectAllStepsDone(page: Page, timeout = 90_000) {
 	for (const name of stepIds)
 		await expect(step(page, name)).toHaveAttribute('data-state', 'done', {
@@ -226,18 +226,18 @@ async function expectAllStepsDone(page: Page, timeout = 90_000) {
 		})
 }
 
-test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 → 确认入库', async () => {
+test('画风库：新建 → 分析 → 改分类 → 确认样本 → 确认入库 → 手动试画', async () => {
 	test.setTimeout(300_000)
 	const { app, page, root } = await launchApp(0)
 	try {
 		const styleId = await createStyle(page, root, '柚子社')
 		await expect(page.getByTestId('style-detail')).toBeVisible()
 
-		// 四步依次跑完：Stepper 全部 done。
+		// 三步依次跑完：Stepper 全部 done。
 		await expectAllStepsDone(page)
 
-		// D-01：四步全 done、样本未确认——状态即「待确认」（review），
-		// 不带 spinner、绝不假「分析中」；试画区的「改描述后重画」在该态可用。
+		// 三步全 done、样本未确认——状态即「待确认」（review），
+		// 不带 spinner、绝不假「分析中」；手动试画区可见且未禁用。
 		await expect(page.getByTestId('style-status')).toHaveAttribute(
 			'data-status',
 			'review',
@@ -247,17 +247,18 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 		await expect(reviewChip).toContainText('待确认')
 		await expect(reviewChip).not.toContainText('分析中')
 		await expect(reviewChip.locator('svg.lucide-loader-circle')).toHaveCount(0)
-		// 试画区在 review 态给出「改描述后重画」（showRedraw 不受样本确认门）。
-		await expect(page.getByTestId('style-redraw').first()).toBeVisible()
-		// M2 rework：还没有确认任何样本时，「确认入库」禁用并带可见前置提示
-		// （指向样本区）——创作者不靠撞错误发现门槛。
+		await expect(page.getByTestId('style-trial-section')).toBeVisible()
+		await expect(page.getByTestId('style-trial-polish')).toBeDisabled()
+		await expect(page.getByTestId('style-trial-suggest')).toBeEnabled()
+		await expect(page.getByTestId('style-trial-draw')).toBeDisabled()
+		// 还没有确认任何样本时，「确认入库」禁用并带可见前置提示。
 		const confirmBeforeSamples = page.getByTestId('style-confirm-library')
 		await expect(confirmBeforeSamples).toBeVisible()
 		await expect(confirmBeforeSamples).toBeDisabled()
 		const confirmHint = page.getByTestId('style-confirm-hint')
 		await expect(confirmHint).toBeVisible()
 		await expect(confirmHint).toContainText('样本')
-		// T14-01：切换到用原图（originals）模式且 0 确认样本时，「确认入库」同样禁用并带可见原因。
+		// 切换到用原图（originals）模式且 0 确认样本时，「确认入库」同样禁用。
 		const originalsRadio = page
 			.getByTestId('style-mode-originals')
 			.locator('xpath=../input[@type="radio"]')
@@ -281,61 +282,47 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 		// 回详情页继续主流程。
 		await reviewRow.click()
 		await expect(page.getByTestId('style-detail')).toBeVisible()
-		// 分类与标签可改： heroine 是第一张上传的参考图，年龄 少女 → 成年。
-		// 编辑只动年龄段（性别/类型/彩色不变），样本与试画的参考挑选不受
-		// 影响——重放键逐字节稳定（录制同样只改年龄，见 author.ts e2e 分支）。
+		// 分类与标签可改：heroine 是第一张上传的参考图，年龄 少女 → 成年。
 		const heroineRef = page.locator('[data-testid^="style-ref-"]').first()
 		await expect(heroineRef).toBeVisible()
 		const tagChip = heroineRef.locator('[data-testid^="style-ref-tag-"]')
 		const before = await tagChip.textContent()
 		expect(before).toContain('少女')
 		await tagChip.click()
-		// 标签弹层（role=dialog）里四组 CompactSelect 按 素材类型/性别/年龄段/
-		// 彩色 顺序排——年龄段是第三个原生 select；选择即生效（无需保存）。
 		const popover = page.getByRole('dialog').last()
 		await expect(popover).toBeVisible()
 		const ageSelect = popover.locator('select').nth(2)
 		await ageSelect.selectOption('adult')
 		await expect(tagChip).toContainText('成年', { timeout: 10_000 })
 
-		// 确认样本：样本区出现（10 张待确认），逐张默认保留，一次提交。
+		// 确认样本：样本区出现（11 张待确认），带来源标签（原图/转换/补画），一次提交。
 		const sampleConfirm = page.getByTestId('style-sample-confirm')
 		await expect(sampleConfirm).toBeVisible()
-		// style-sample-confirm 与卡片同前缀——卡片按 refId（12 位小写十六进制）命名，
-		// 用完整 testid 形状排除确认按钮。
-		const sampleCount = await page
-			.locator(
-				'[data-testid^="style-sample-"]:not([data-testid="style-sample-confirm"])',
-			)
+		const samplesSection = page.getByTestId('style-samples-section')
+		const sampleCount = await samplesSection
+			.locator('li[data-testid^="style-sample-"]')
 			.count()
-		expect(sampleCount).toBe(10)
+		expect(sampleCount).toBe(11)
+		await expect(
+			samplesSection.getByText('原图', { exact: true }).first(),
+		).toBeVisible()
+		await expect(
+			samplesSection.getByText('转换', { exact: true }).first(),
+		).toBeVisible()
+		await expect(
+			samplesSection.getByText('补画', { exact: true }).first(),
+		).toBeVisible()
+		await expect(
+			samplesSection.getByText(/来自参考图 \d+/).first(),
+		).toBeVisible()
 		await sampleConfirm.click()
 		await expect(sampleConfirm).toHaveCount(0, { timeout: 10_000 })
 
-		// 样本确认后门槛放行：「确认入库」启用、提示消失。
+		// 样本确认后门槛放行（无需试画）：「确认入库」启用、提示消失。
 		await expect(page.getByTestId('style-confirm-library')).toBeEnabled()
 		await expect(page.getByTestId('style-confirm-hint')).toHaveCount(0)
 
-		// 试画与同性别参考并排：男/女各一行，试画图与同性别参考同时可见。
-		await expect(page.getByTestId('style-trial-male')).toBeVisible()
-		await expect(page.getByTestId('style-trial-female')).toBeVisible()
-
-		// 改描述后重画：生成描述八项里把「上色」改成规格的编辑文本，
-		// 点重画——trial 步回到 running 再 done，试画版本号 +1。
-		const generated = page.getByTestId('style-generated-description')
-		await expect(generated).toBeVisible()
-		const coloring = generated.getByLabel('上色', { exact: true })
-		await coloring.fill(e2eEditedColoring)
-		await page.getByTestId('style-redraw').first().click()
-		await expect(page.getByText('试画 · v2').first()).toBeVisible({
-			timeout: 60_000,
-		})
-		await expect(step(page, 'trial')).toHaveAttribute('data-state', 'done', {
-			timeout: 60_000,
-		})
-
 		// 用生成样本 / 用原图切换：ⓘ 说明原图效果更好、导出只带样本。
-		// InfoTooltip 点击触发，说明文字在 role=tooltip 的浮层里。
 		await expect(page.getByTestId('style-mode-samples')).toBeVisible()
 		await page
 			.getByTestId('style-mode-originals')
@@ -363,13 +350,75 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 			.locator('xpath=../input[@type="radio"]')
 			.click({ force: true })
 
-		// 确认入库：状态 ready，列表里显示「可用」。
+		// 不试画直接确认入库：状态 ready。
 		await page.getByTestId('style-confirm-library').click()
 		await expect(page.getByTestId('style-status')).toHaveAttribute(
 			'data-status',
 			'ready',
 			{ timeout: 10_000 },
 		)
+
+		// 两栏描述：「画法」编辑失焦保存。
+		const generated = page.getByTestId('style-generated-description')
+		await expect(generated).toBeVisible()
+		const painting = generated.getByLabel('画法', { exact: true })
+		const avoid = generated.getByLabel('不要', { exact: true })
+		await expect(avoid).toHaveValue(/不要厚涂笔触/)
+		await painting.fill(e2eEditedPainting)
+		await painting.blur()
+		await expect
+			.poll(async () => {
+				const res = (await page.evaluate(
+					() => window.novelive.call('styleLibrary.list', {}).promise,
+				)) as { styles: { id: string; generatedDescription: string }[] }
+				return (
+					res.styles.find((entry) => entry.id === styleId)
+						?.generatedDescription ?? ''
+				)
+			})
+			.toContain(e2eEditedPainting)
+		const promptBox = page.getByTestId('style-trial-prompt')
+		await promptBox.fill(e2eTrialInputPrompt)
+		await expect(page.getByTestId('style-trial-polish')).toBeEnabled()
+		await page.getByTestId('style-trial-polish').click()
+		await expect(promptBox).toHaveValue(/藏青色立领学院制服/, {
+			timeout: 15_000,
+		})
+		await page.getByTestId('style-trial-draw').click()
+		const trialHistory = page.getByTestId('style-trial-history')
+		await expect(trialHistory).toBeVisible({ timeout: 60_000 })
+		await expect(
+			trialHistory.locator('li[data-testid^="style-trial-item-"]'),
+		).toHaveCount(1)
+
+		// 点开试画大图预览 Modal 再关闭，确认大图预览可用。
+		await trialHistory
+			.locator('li[data-testid^="style-trial-item-"]')
+			.first()
+			.getByRole('button', { name: '放大预览' })
+			.first()
+			.click()
+		await expect(page.getByTestId('style-image-preview')).toBeVisible()
+		await page.keyboard.press('Escape')
+		await expect(page.getByTestId('style-image-preview')).toHaveCount(0)
+		await page.getByTestId('style-trial-suggest').click()
+		await expect(promptBox).toHaveValue(/低马尾的少年/, {
+			timeout: 15_000,
+		})
+		await page.getByTestId('style-trial-draw').click()
+		await expect(
+			trialHistory.locator('li[data-testid^="style-trial-item-"]'),
+		).toHaveCount(2, { timeout: 60_000 })
+
+		// 删除最新一条试画记录，剩余 1 条。
+		await trialHistory
+			.locator('button[data-testid^="style-trial-delete-"]')
+			.first()
+			.click()
+		await expect(
+			trialHistory.locator('li[data-testid^="style-trial-item-"]'),
+		).toHaveCount(1, { timeout: 10_000 })
+
 		await page.getByTestId('nav-styles').click()
 		const row = page.getByTestId(`style-row-${styleId}`)
 		await expect(row).toBeVisible()
@@ -400,8 +449,11 @@ test('画风库：中途停止后继续只补没完成的步骤', async () => {
 		)
 		await expect(step(page, 'classify')).toHaveAttribute('data-state', 'done')
 		await expect(step(page, 'describe')).toHaveAttribute('data-state', 'done')
+		// 分析进行中：试画区禁用并提示原因。
+		await expect(page.getByTestId('style-trial-disabled-reason')).toBeVisible()
+		await expect(page.getByTestId('style-trial-suggest')).toBeDisabled()
 
-		// 停止：中断的样本步落回 pending（不是 failed），试画仍 pending。
+		// 停止：中断的样本步落回 pending（不是 failed）。
 		// 「停止」在页头 ⋯ 菜单里（菜单项只在展开后渲染），先开菜单再点。
 		await page
 			.getByRole('button', { name: /更多操作|more actions/i })
@@ -417,23 +469,17 @@ test('画风库：中途停止后继续只补没完成的步骤', async () => {
 			'data-state',
 			'failed',
 		)
-		await expect(step(page, 'trial')).toHaveAttribute('data-state', 'pending')
 		// 停止后出现「继续分析」。
 		const continueButton = page.getByTestId('style-continue')
 		await expect(continueButton).toBeVisible()
 
-		// 继续：只补没完成的步骤——样本与试画跑完，分类/描述不重新进
-		// running（它们从 pending/done 直接保持 done，事件流不再发 running）。
-		// 断言方式：点击继续后分类/描述步自始至终保持 done，样本/试画最终 done。
+		// 继续：只补没完成的步骤——样本跑完，分类/描述不重新进 running。
 		await continueButton.click()
-		// 样本步重新进入 running（继续确实在补跑），随后四步全部 done。
 		await expect(step(page, 'samples')).toHaveAttribute(
 			'data-state',
 			'running',
 			{ timeout: 30_000 },
 		)
-		// 在整个补跑过程中，分类/描述从未离开 done——
-		// 这里的断言点在样本 running 期间，最有力地捕捉「重跑前两步」的回归。
 		await expect(step(page, 'classify')).toHaveAttribute('data-state', 'done')
 		await expect(step(page, 'describe')).toHaveAttribute('data-state', 'done')
 		await expectAllStepsDone(page)

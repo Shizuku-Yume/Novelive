@@ -4,13 +4,13 @@ import {
 	type Model,
 	type Usage,
 } from '@earendil-works/pi-ai'
+import sharp from 'sharp'
 import type { AgentContext } from '../../agent/index.js'
 import {
 	buildTextModel,
 	createTextStream,
 	type TextConnection,
 } from '../../models/text/index.js'
-
 /**
  * classify/describe 共用的视觉模型调用基建。
  *
@@ -95,4 +95,24 @@ export function mimeTypeOf(file: string): string {
 	if (file.endsWith('.webp')) return 'image/webp'
 	if (file.endsWith('.jpg') || file.endsWith('.jpeg')) return 'image/jpeg'
 	return 'image/png'
+}
+
+/**
+ * 透明 PNG/WebP 直接发给视觉模型会被误判成深色渐变背景（research 第 3 轮）：
+ * 带 alpha 通道时先铺纯白底再转 PNG，不带 alpha 的图保持原字节不重编码。
+ */
+export async function prepareVisionImage(
+	bytes: Buffer | Uint8Array,
+	fileName: string,
+): Promise<{ mimeType: string; bytes: Buffer }> {
+	const input = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
+	const metadata = await sharp(input).metadata()
+	if (metadata.hasAlpha) {
+		const flattened = await sharp(input)
+			.flatten({ background: '#ffffff' })
+			.png()
+			.toBuffer()
+		return { mimeType: 'image/png', bytes: flattened }
+	}
+	return { mimeType: mimeTypeOf(fileName), bytes: input }
 }

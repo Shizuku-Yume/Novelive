@@ -1,9 +1,18 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Usage } from '@earendil-works/pi-ai'
+import { obj, str } from '@earendil-works/pi-schema'
+import sharp from 'sharp'
+import { AgentRunError, runStructured } from '../agent/index.js'
+import { loadPrompt } from '../agent/prompts.js'
 import type { ConfigStore } from '../config'
 import type { EventEnvelope } from '../contract'
-import { styleConfirmBlockers } from '../contract/style-library'
+import {
+	type StyleDto,
+	styleConfirmBlockers,
+	styleStepNameValues,
+} from '../contract/style-library'
 import {
 	type ImageConfig,
 	imageSize,
@@ -12,35 +21,42 @@ import {
 import type { TextConnection } from '../models/text'
 import { imageRenderer } from '../pipeline/art/models'
 import type { RenderImage } from '../pipeline/art/production'
+import { compileImagePrompt, type Drawing } from '../pipeline/art/prompt'
 import type { Registry } from '../registry'
 import type { ReplayOptions } from '../replay'
+import {
+	rankSpriteStyleReferences,
+	styleReferenceSelectionLimit,
+} from '../style-reference-ranking'
+import { SpendBudgetError } from '../usage/spend.js'
 import { usageConnections, usagePricing } from '../usage/text-slots'
 import {
 	activeAnalysisStep,
+	isAnalysisBusy,
 	type RunnerDeps,
 	resumeAnalysis,
 	startAnalysis,
-	stopAnalysis,
 	stopAnalysisAndWait,
 } from './analysis/runner'
-import { redrawTrial } from './analysis/trial'
-import { deriveStyleStatus } from './status'
-import { createStyleLibraryStore } from './store'
 import {
-	type StepProgress,
-	type StyleRecord,
-	type StyleStepName,
-	type StyleStepState,
-	stepFailureDetails,
-	stepFailureSummary,
-	styleRecordFile,
-	type UsageRecorder,
-} from './types'
+	readReferencePngBuffers,
+	renderUnavailable,
+	sampleSize,
+	toLosslessWebp,
+	usableOriginals,
+} from './analysis/steps'
+import {
+	prepareVisionImage,
+	totalsToUsage,
+	usageCapture,
+	visionAgentContext,
+} from './analysis/vision'
+import { deriveStyleStatus } from './status'
+import { createStyleLibraryStore, effectiveDescription } from './store'
+import { parseStyleRecord, type StyleRecord, type UsageRecorder } from './types'
 
 /**
- * 画风库命令实现：存储读写、事件发布与分析调度接线；分析逻辑本身
- * （视觉分类、画风描述、样本、试画）在 analysis/*，本文件不含分析逻辑。
- * 契约：`.workflow/evidence/visual-direction/task04/contract.md`。
+ * 画风库命令实现：存储读写、事件发布、分析调度与手动试画接线。
  */
 
 type Publish = (envelope: EventEnvelope) => void
@@ -57,25 +73,8 @@ function notFound(message: string): never {
 	throw { code: 'not_found', message }
 }
 
-function isAbortError(error: unknown): boolean {
-	return (
-		error instanceof Error &&
-		(error.name === 'AbortError' || error.name === 'APIUserAbortError')
-	)
-}
-
 /**
- * 画风库用量记录（契约 §6）：画风库不属于任何作品，用量行不进任何工程的
- * project.db——那会污染作品的按作品花费统计，还要开一个 runtime 可能
- * 并发写的 SQLite 句柄。落地形态是应用级追加文件
- * `<dataDir>/usage-style-library.jsonl`：一行一条 JSON（timestamp/styleId/
- * kind/model/tokens 或 imageCount/cost），文件在画风目录之外，删画风不删
- * 用量。单行几百字节，appendFile 一次性写（O_APPEND 下单次 write 不撕裂），
- * 不做串行链；写失败 catch 后记日志（仓库惯例，同 desktop 主进程
- * captureWindowState）——creator 跑在没有 unhandledRejection 处理器的
- * utilityProcess 里，放任 reject 会整个杀掉后端进程，而用量只是统计参考，
- * 丢一行绝不能带走在飞的生产与编辑会话，也不能反过来阻塞分析。styleId 经
- * 调用点绑定：runner/重画都知道自己在跑哪个画风。
+ * 画风库用量记录（契约 §6）：应用级追加文件 `<dataDir>/usage-style-library.jsonl`。
  */
 function createStyleLibraryUsageRecorder(
 	dataDir: string,
@@ -129,7 +128,18 @@ const mimeTypes: Record<string, string> = {
 	'.webp': 'image/webp',
 }
 
-const stepNames = ['classify', 'describe', 'samples', 'trial'] as const
+const stepNames = styleStepNameValues
+const composeTrialPromptAsset = loadPrompt('style.compose-trial')
+const composeTrialOutput = obj({ prompt: str({ minLength: 1 }) })
+
+function imageExtension(fileName: string): string {
+	const uploaded = fileName.includes('.')
+		? fileName.slice(fileName.lastIndexOf('.')).toLowerCase()
+		: ''
+	return ['.png', '.jpg', '.jpeg', '.webp'].includes(uploaded)
+		? uploaded
+		: '.png'
+}
 
 export function registerStyleLibraryCommands(
 	registry: Registry,
@@ -138,39 +148,54 @@ export function registerStyleLibraryCommands(
 	const { dataDir, config, publish, strictReplayOptions } = deps
 	const stylesDir = join(dataDir, 'styles')
 	const store = createStyleLibraryStore(stylesDir)
-	// 用量按画风绑定：jsonl 行带 styleId，runner 与重画各自绑定自己
-	// 在跑的画风（契约定稿见 contract.md §6）。
 	const bindUsage = createStyleLibraryUsageRecorder(dataDir)
-	// 在跑的试画重画（styleId → { controller, promise }）：stopAnalysis
-	// 与重复重画/删库都经它 abort 与收尾等待——防止并发试画或删目录竞态。
-	const redrawRuns = new Map<
+	const analysisStarting = new Map<string, number>()
+	const deletingStyles = new Map<string, number>()
+	const activeTrials = new Map<
 		string,
-		{ controller: AbortController; promise: Promise<void> }
+		Set<{ controller: AbortController; done: Promise<void> }>
 	>()
 
-	function toDto(style: StyleRecord): StyleRecord {
-		const redrawActive = redrawRuns.has(style.id)
-			? ('trial' as const)
-			: undefined
-		const running = activeAnalysisStep(style.id) ?? redrawActive
-		if (!running) return style
+	function isDeleting(styleId: string): boolean {
+		return (deletingStyles.get(styleId) ?? 0) > 0
+	}
+
+	function incrementMap(map: Map<string, number>, key: string): void {
+		map.set(key, (map.get(key) ?? 0) + 1)
+	}
+
+	function decrementMap(map: Map<string, number>, key: string): void {
+		const next = (map.get(key) ?? 0) - 1
+		if (next <= 0) map.delete(key)
+		else map.set(key, next)
+	}
+
+	function toDto(style: StyleRecord): StyleDto {
+		const running = activeAnalysisStep(style.id)
 		const steps = { ...style.steps }
-		if (steps[running].state === 'pending')
+		if (running && steps[running].state === 'pending')
 			steps[running] = { state: 'running' }
 		return {
-			...style,
-			status: style.status === 'ready' ? 'ready' : 'analyzing',
+			id: style.id,
+			name: style.name,
+			userDescription: style.userDescription,
+			generatedDescription: style.generatedDescription,
+			status: running && style.status !== 'ready' ? 'analyzing' : style.status,
+			referenceMode: style.referenceMode,
+			version: style.version,
 			steps,
+			references: style.references.map(
+				({
+					figures: _figures,
+					slot: _slot,
+					classified: _classified,
+					...rest
+				}) => rest,
+			),
+			trials: style.trials,
 		}
 	}
 
-	async function stopRedrawAndWait(styleId: string): Promise<void> {
-		const current = redrawRuns.get(styleId)
-		if (!current) return
-		redrawRuns.delete(styleId)
-		current.controller.abort()
-		await current.promise.catch(() => {})
-	}
 	function publishChanged(styleId: string) {
 		publish({
 			scope: 'app',
@@ -181,52 +206,10 @@ export function registerStyleLibraryCommands(
 		})
 	}
 
-	function publishProgress(
-		styleId: string,
-		step: StyleStepName,
-		state: StyleStepState,
-		update: { detail?: string; imagesDone?: number; imagesTotal?: number } = {},
-	) {
-		publish({
-			scope: 'app',
-			scopeId: 'app',
-			seq: 0,
-			at: new Date().toISOString(),
-			event: {
-				type: 'styleLibrary.progress',
-				payload: {
-					styleId,
-					step,
-					state,
-					...(update.detail !== undefined ? { detail: update.detail } : {}),
-					...(update.imagesDone !== undefined
-						? { imagesDone: update.imagesDone }
-						: {}),
-					...(update.imagesTotal !== undefined
-						? { imagesTotal: update.imagesTotal }
-						: {}),
-				},
-			},
-		})
-	}
-
-	// 视觉模型连接工厂（reviewer-visual 角色槽位，契约 §6）：按需惰性解析——
-	// 配置可能在分析排队期间被创作者改好；解析失败（配置不全）在步骤实现的
-	// 使用点抛 invalid_config，这里只做空值/异常传播。
 	async function vision(): Promise<TextConnection | undefined> {
 		return config.resolveRoleModel('reviewer-visual')
 	}
 
-	// 图片渲染句柄工厂（按 signal 造句柄）：samples/trial 出图用。模型/地址
-	// 没填时返回 undefined，步骤实现据此把步骤标 failed（needs_attention），
-	// 而不是在组装期炸掉命令。signal 直达 imageRenderer——RenderImage 的调用
-	// 签名不带 signal，只能在构造期绑；绑定后停止才能中断在飞的付费生成
-	// （imageError 把 abort 归成 {code:'cancelled'}，步骤按中断处理）。
-	// 用量在这里记（decisions：画风库分析步骤不知道图片模型是哪个）——
-	// imageRenderer 内部的 recordImageUsage 依赖 withUsage 的工程上下文，
-	// 画风库没有工程，那里的记录是空操作；只在真正出图（'bytes' in result）
-	// 时记一行，失败/取消不记。成本记 null：渲染句柄的返回不含端点上报的
-	// token 用量，拿不到 imageBatchCost 的定价输入，诚实不猜价。
 	async function render(
 		signal: AbortSignal,
 		recordUsage: UsageRecorder,
@@ -276,7 +259,7 @@ export function registerStyleLibraryCommands(
 	registry.register('styleLibrary.create', async (input) => {
 		const style = await store.create(input)
 		publishChanged(style.id)
-		return style
+		return toDto(style)
 	})
 
 	registry.register('styleLibrary.uploadReference', async (input) => {
@@ -284,8 +267,6 @@ export function registerStyleLibraryCommands(
 			fileName: input.fileName,
 			bytes: new Uint8Array(Buffer.from(input.bytesBase64, 'base64')),
 		})
-		// 若此前已做过分类/描述/样本/试画，新增原图必须让未在跑的步回落
-		// pending，使「继续分析」出现并把新图纳入分类、描述与后续产物。
 		const style = await store.update(input.styleId, (draft) => {
 			const needsReset = stepNames.some(
 				(name) => draft.steps[name].state !== 'pending',
@@ -295,6 +276,8 @@ export function registerStyleLibraryCommands(
 				if (draft.steps[name].state !== 'running')
 					draft.steps[name] = { state: 'pending' }
 			}
+			draft.droppedSampleSlots = []
+			draft.conversionPending = []
 			if (draft.status === 'ready') draft.status = 'analyzing'
 			draft.status = deriveStyleStatus(draft)
 		})
@@ -315,22 +298,23 @@ export function registerStyleLibraryCommands(
 	})
 
 	registry.register('styleLibrary.updateReference', async (input) =>
-		updateAndPublish(input.styleId, (style) => {
-			const reference = style.references.find(
-				(entry) => entry.id === input.referenceId,
-			)
-			if (!reference) notFound('画风库中找不到这张参考图')
-			if (input.assetType !== undefined) reference.assetType = input.assetType
-			if (input.tags !== undefined) {
-				reference.tags =
-					input.tags.gender !== undefined || input.tags.age !== undefined
-						? input.tags
-						: undefined
-			}
-			if (input.color !== undefined) reference.color = input.color
-			// 用户改过分类/标签/彩色标记后为 true：重跑 classify 不再覆盖。
-			reference.classificationEdited = true
-		}),
+		toDto(
+			await updateAndPublish(input.styleId, (style) => {
+				const reference = style.references.find(
+					(entry) => entry.id === input.referenceId,
+				)
+				if (!reference) notFound('画风库中找不到这张参考图')
+				if (input.assetType !== undefined) reference.assetType = input.assetType
+				if (input.tags !== undefined) {
+					reference.tags =
+						input.tags.gender !== undefined || input.tags.age !== undefined
+							? input.tags
+							: undefined
+				}
+				if (input.color !== undefined) reference.color = input.color
+				reference.classificationEdited = true
+			}),
+		),
 	)
 
 	registry.register('styleLibrary.rename', async (input) => {
@@ -355,57 +339,51 @@ export function registerStyleLibraryCommands(
 	)
 
 	registry.register('styleLibrary.startAnalysis', async (input) => {
-		// 先停掉可能正在跑的单独试画重画，避免与 runner 并发写同一版试画。
-		await stopRedrawAndWait(input.styleId)
-		// 开始或继续：只跑非 done 的步骤（failed 归零重跑该步）；已在跑则
-		// 幂等返回现状（runner 内部对同一画风只维持一个 run）。ready 的画风
-		// 重新分析：状态归零，重新走「四步完成 → review」的迁移。
-		const style = await updateAndPublish(input.styleId, (draft) => {
-			if (draft.status === 'ready') draft.status = 'analyzing'
-			for (const name of stepNames) {
-				if (draft.steps[name].state === 'failed')
-					draft.steps[name] = { state: 'pending' }
+		if (isDeleting(input.styleId)) notFound('画风库中找不到这个画风')
+		if (activeTrials.get(input.styleId)?.size) {
+			throw {
+				code: 'invalid_state',
+				message: '试画正在进行中，请等待试画完成后再开始分析',
 			}
-			draft.status = deriveStyleStatus(draft)
-		})
-		void startAnalysis(runnerDeps(input.styleId), input.styleId).catch(
-			(error: unknown) => {
-				console.error('style-library analysis failed to start', error)
-			},
-		)
-		return toDto(style)
+		}
+		incrementMap(analysisStarting, input.styleId)
+		try {
+			const style = await updateAndPublish(input.styleId, (draft) => {
+				if (draft.status === 'ready') draft.status = 'analyzing'
+				for (const name of stepNames) {
+					if (draft.steps[name].state === 'failed')
+						draft.steps[name] = { state: 'pending' }
+				}
+				draft.status = deriveStyleStatus(draft)
+			})
+			if (isDeleting(input.styleId)) notFound('画风库中找不到这个画风')
+			void startAnalysis(runnerDeps(input.styleId), input.styleId).catch(
+				(error: unknown) => {
+					console.error('style-library analysis failed to start', error)
+				},
+			)
+			return toDto(style)
+		} finally {
+			decrementMap(analysisStarting, input.styleId)
+		}
 	})
 
 	registry.register('styleLibrary.stopAnalysis', async (input) => {
-		// 立即停止：abort 在跑 controller（分析 runner 的与重画试画的），
-		// 被中断的步骤落回 pending（「立即停止，重跑被中断的任务」，
-		// decisions 2026-11-20）。重画的 abort 反应是异步的：先把它从
-		// 登记处除名（owns() 变 false），它醒来后一个字也不再写——否则
-		// 先置 running 后醒来的中断反应会把 pending 覆盖回 running。
-		stopAnalysis(input.styleId)
-		const redraw = redrawRuns.get(input.styleId)
-		if (redraw) {
-			redrawRuns.delete(input.styleId)
-			redraw.controller.abort()
-		}
-		// 命令侧与 runner 侧都把 running 落回 pending，两处并存不是冗余：
-		// 重画被除名后 owns() 为 false，它的中断反应一个字也不再写——若
-		// 命令侧不归零，重画写下的 running 会永远留在盘上（只能等启动
-		// 扫描兜）；分析 run 的中断反应虽然会自己归零，但那是异步的，
-		// 本命令要立即返回停后的快照——不在这里归零，调用方读到的就是
-		// 已停止却仍写着 running 的陈旧状态。两边的写都是幂等的 pending。
-		return updateAndPublish(input.styleId, (draft) => {
-			for (const name of stepNames) {
-				if (draft.steps[name].state === 'running')
-					draft.steps[name] = { state: 'pending' }
-			}
-			draft.status = deriveStyleStatus(draft)
-		})
+		await stopAnalysisAndWait(input.styleId)
+		return toDto(
+			await updateAndPublish(input.styleId, (draft) => {
+				for (const name of stepNames) {
+					if (draft.steps[name].state === 'running')
+						draft.steps[name] = { state: 'pending' }
+				}
+				draft.status = deriveStyleStatus(draft)
+			}),
+		)
 	})
 
 	registry.register('styleLibrary.confirmSamples', async (input) => {
-		// 逐张确认/弃用样本；弃用样本条目移除、文件删除（契约 §3）。
 		const deletions: string[] = []
+		let clearedAll = false
 		const style = await store.update(input.styleId, (draft) => {
 			for (const referenceId of new Set([...input.keep, ...input.discard])) {
 				const reference = draft.references.find(
@@ -428,17 +406,244 @@ export function registerStyleLibraryCommands(
 						...draft.references.splice(index, 1).map((entry) => entry.file),
 					)
 			}
-			// 全部样本都被弃用且没有任何待确认/已确认样本留下时，把 samples 步
-			// 回落 pending，避免样式死锁在无法确认入库的 review 态。
 			const hasRemainingSamples = draft.references.some(
 				(entry) =>
 					entry.origin === 'sample' && entry.sampleStatus !== 'discarded',
 			)
 			if (!hasRemainingSamples) {
+				clearedAll = true
 				draft.steps.samples = { state: 'pending' }
+				draft.droppedSampleSlots = []
+				draft.conversionPending = []
 				if (draft.status === 'ready') draft.status = 'analyzing'
 			}
 			draft.status = deriveStyleStatus(draft)
+		})
+		for (const file of deletions) {
+			await rm(store.referenceFilePath(input.styleId, file), { force: true })
+		}
+		if (clearedAll) {
+			const samplesDir = join(store.styleDir(input.styleId), 'samples')
+			const entries = await readdir(samplesDir).catch(() => [] as string[])
+			for (const name of entries) {
+				if (name.startsWith('pending-') && name.endsWith('.img')) {
+					await rm(join(samplesDir, name), { force: true })
+				}
+			}
+		}
+		publishChanged(input.styleId)
+		return toDto(style)
+	})
+
+	registry.register('styleLibrary.confirm', async (input) =>
+		toDto(
+			await updateAndPublish(input.styleId, (style) => {
+				const blockers = styleConfirmBlockers(style)
+				if (blockers.includes('unfinished_analysis'))
+					throw {
+						code: 'invalid_state',
+						message: '分析还没有跑完，等三步全部完成后再确认入库',
+					}
+				if (blockers.includes('no_confirmed_sample'))
+					throw {
+						code: 'invalid_state',
+						message: '还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+					}
+				if (input.generatedDescription !== undefined)
+					style.generatedDescription = input.generatedDescription
+				style.version += 1
+				style.status = 'ready'
+			}),
+		),
+	)
+
+	registry.register('styleLibrary.drawTrial', async (input, signal) => {
+		const trimmedPrompt = input.prompt.trim()
+		if (!trimmedPrompt)
+			throw { code: 'invalid_state', message: '请先输入试画内容描述' }
+		if (isDeleting(input.styleId)) notFound('画风库中找不到这个画风')
+		if (
+			(analysisStarting.get(input.styleId) ?? 0) > 0 ||
+			isAnalysisBusy(input.styleId)
+		) {
+			throw {
+				code: 'invalid_state',
+				message: '分析正在进行中，请等待完成或停止后再试画',
+			}
+		}
+
+		const trialController = new AbortController()
+		const forwardAbort = () => trialController.abort()
+		if (signal.aborted) trialController.abort()
+		else signal.addEventListener('abort', forwardAbort, { once: true })
+		const done = Promise.withResolvers<void>()
+		const trialEntry = { controller: trialController, done: done.promise }
+		let set = activeTrials.get(input.styleId)
+		if (!set) {
+			set = new Set()
+			activeTrials.set(input.styleId, set)
+		}
+		set.add(trialEntry)
+
+		try {
+			const style = await store.get(input.styleId)
+			if (stepNames.some((name) => style.steps[name].state === 'running')) {
+				throw {
+					code: 'invalid_state',
+					message: '分析正在进行中，请等待完成或停止后再试画',
+				}
+			}
+			trialController.signal.throwIfAborted()
+
+			const recordUsage = bindUsage(input.styleId)
+			const renderFn = await render(trialController.signal, recordUsage)
+			if (!renderFn) renderUnavailable()
+
+			// 与正式出图同一套参考图挑选规则：samples 模式取未弃用样本，originals 模式取可用彩色原图。
+			const pool =
+				style.referenceMode === 'samples'
+					? style.references.filter(
+							(reference) =>
+								reference.origin === 'sample' &&
+								reference.color !== 'mono' &&
+								reference.sampleStatus !== 'discarded',
+						)
+					: usableOriginals(style.references)
+			const typed = pool.filter(
+				(reference) => reference.assetType === input.assetType,
+			)
+			const picked =
+				input.assetType === 'sprite'
+					? rankSpriteStyleReferences(
+							typed,
+							undefined,
+							styleReferenceSelectionLimit,
+						)
+					: typed.slice(0, styleReferenceSelectionLimit)
+
+			const refBuffers = await readReferencePngBuffers(
+				(file) => store.referenceFilePath(input.styleId, file),
+				picked,
+			)
+			const drawingReferences: Drawing['references'] = picked.map(
+				(_, index) => ({
+					path: `reference-${index + 1}.png`,
+					role: 'style' as const,
+					label: `style reference ${index + 1}`,
+				}),
+			)
+
+			let characterRefRaw: Buffer | undefined
+			let characterRefExtension = '.png'
+			if (input.characterReference) {
+				characterRefRaw = Buffer.from(
+					input.characterReference.bytesBase64,
+					'base64',
+				)
+				characterRefExtension = imageExtension(
+					input.characterReference.fileName,
+				)
+				const identityPng =
+					characterRefExtension === '.png'
+						? characterRefRaw
+						: await sharp(characterRefRaw).png().toBuffer()
+				refBuffers.push(identityPng)
+				drawingReferences.push({
+					path: 'character-ref.png',
+					role: 'identity',
+					label: 'character identity reference',
+				})
+			}
+
+			const trimmedCharacter = input.characterDescription?.trim()
+			const kind =
+				input.assetType === 'sprite'
+					? 'character'
+					: input.assetType === 'scene'
+						? 'location'
+						: 'cg'
+			const compiledPrompt = compileImagePrompt(
+				{
+					kind,
+					description: trimmedPrompt,
+					...(trimmedCharacter
+						? { characterDescriptionFallback: trimmedCharacter }
+						: {}),
+					style: effectiveDescription(style),
+					references: drawingReferences,
+					characters: [],
+					keep: [],
+				},
+				{
+					subject: trimmedPrompt,
+					pose: '',
+					camera: '',
+					lighting: '',
+					mood: '',
+				},
+			)
+
+			trialController.signal.throwIfAborted()
+			const portrait = input.assetType === 'sprite'
+			const result = await renderFn(
+				compiledPrompt,
+				refBuffers,
+				sampleSize(portrait),
+				portrait,
+			)
+			if ('error' in result) {
+				if (result.error.code === 'cancelled')
+					trialController.signal.throwIfAborted()
+				throw { code: result.error.code, message: result.error.message }
+			}
+			trialController.signal.throwIfAborted()
+
+			const trialId = randomUUID().replaceAll('-', '').slice(0, 12)
+			const file = `trials/${trialId}.webp`
+			const characterRefFile = characterRefRaw
+				? `trials/${trialId}-ref${characterRefExtension}`
+				: undefined
+			const webp = await toLosslessWebp(result.bytes)
+			trialController.signal.throwIfAborted()
+
+			const updated = await store.addTrial(input.styleId, {
+				trial: {
+					id: trialId,
+					assetType: input.assetType,
+					prompt: trimmedPrompt,
+					...(trimmedCharacter
+						? { characterDescription: trimmedCharacter }
+						: {}),
+					...(characterRefFile ? { characterReference: characterRefFile } : {}),
+					file,
+					at: Date.now(),
+				},
+				imageBytes: webp,
+				...(characterRefRaw ? { characterRefBytes: characterRefRaw } : {}),
+			})
+			publishChanged(input.styleId)
+			return toDto(updated)
+		} finally {
+			signal.removeEventListener('abort', forwardAbort)
+			const entries = activeTrials.get(input.styleId)
+			if (entries) {
+				entries.delete(trialEntry)
+				if (entries.size === 0) activeTrials.delete(input.styleId)
+			}
+			done.resolve()
+		}
+	})
+
+	registry.register('styleLibrary.deleteTrial', async (input) => {
+		const deletions: string[] = []
+		const style = await store.update(input.styleId, (draft) => {
+			const index = draft.trials.findIndex(
+				(entry) => entry.id === input.trialId,
+			)
+			if (index < 0) notFound('画风库中找不到这张试画')
+			const [removed] = draft.trials.splice(index, 1)
+			deletions.push(removed.file)
+			if (removed.characterReference) deletions.push(removed.characterReference)
 		})
 		for (const file of deletions) {
 			await rm(store.referenceFilePath(input.styleId, file), { force: true })
@@ -447,171 +652,184 @@ export function registerStyleLibraryCommands(
 		return toDto(style)
 	})
 
-	registry.register('styleLibrary.redrawTrial', async (input) => {
-		const current = await store.get(input.styleId)
-		if (
-			current.steps.classify.state !== 'done' ||
-			current.steps.describe.state !== 'done' ||
-			current.steps.samples.state !== 'done'
-		) {
-			throw {
-				code: 'invalid_state',
-				message: '请先完成前面的分析步骤，再重画试画',
+	registry.register(
+		'styleLibrary.composeTrialPrompt',
+		async (input, signal) => {
+			if (input.mode === 'polish' && !input.prompt?.trim()) {
+				throw { code: 'invalid_state', message: '先填写一段画面想法再润色' }
 			}
-		}
-		// 若 runner 正在跑试画，先停并等其收尾再重画，避免并发写同一版试画。
-		await stopAnalysisAndWait(input.styleId)
-		// 用当前（或新写入的）生成描述重画试画一男一女；trial 步由本次运行
-		// 重新走 running → done。已确认入库（ready）的画风重画后回到 review
-		// 前置状态——新版本要再次 confirmTrial 才入库。
-		const style = await updateAndPublish(input.styleId, (draft) => {
-			if (input.generatedDescription !== undefined)
-				draft.generatedDescription = input.generatedDescription
-			if (draft.status === 'ready') draft.status = 'analyzing'
-			draft.steps.trial = { state: 'running' }
-			draft.status = deriveStyleStatus(draft)
-		})
-		void runTrialRedraw(input.styleId).catch((error) => {
-			console.error('style-library trial redraw failed', error)
-		})
-		return toDto(style)
-	})
+			const style = await store.get(input.styleId)
+			const connection = await vision()
+			if (!connection) {
+				throw {
+					code: 'invalid_config',
+					message: '视觉模型未配置，无法生成试画提示词',
+				}
+			}
 
-	function runTrialRedraw(styleId: string): Promise<void> {
-		// 重画 controller 登记在本模块的 Map 里：stopAnalysis 的「立即停止」
-		// 语义同样盖到重画（trial 是四步之一）；幂等——同一画风同时在跑的
-		// 重画只有这一个，重复触发先 abort 旧的、等旧的收尾后再画新的。
-		const previous = redrawRuns.get(styleId)
-		if (previous) {
-			redrawRuns.delete(styleId)
-			previous.controller.abort()
-		}
-		const controller = new AbortController()
-		const owns = () => redrawRuns.get(styleId)?.controller === controller
-		const entry = { controller, promise: Promise.resolve() }
-		redrawRuns.set(styleId, entry)
-		const promise = (async () => {
-			if (previous) await previous.promise.catch(() => {})
-			if (!owns() || controller.signal.aborted) return
-			await store.update(styleId, (draft) => {
-				draft.steps.trial = { state: 'running' }
-				if (draft.status !== 'ready') draft.status = deriveStyleStatus(draft)
+			const styleText = effectiveDescription(style).trim()
+			const originals = usableOriginals(style.references)
+			const typedOriginals = originals.filter(
+				(reference) => reference.assetType === input.assetType,
+			)
+			const pickedOriginals =
+				input.mode === 'suggest'
+					? (typedOriginals.length ? typedOriginals : originals).slice(0, 4)
+					: []
+			const preparedOriginals = await Promise.all(
+				pickedOriginals.map(async (reference) => {
+					const raw = await readFile(
+						store.referenceFilePath(input.styleId, reference.file),
+					)
+					return prepareVisionImage(raw, reference.file)
+				}),
+			)
+			const imageHashes = preparedOriginals.map((img) =>
+				createHash('sha256').update(img.bytes).digest('hex'),
+			)
+
+			const capture = usageCapture()
+			const agentCtx = visionAgentContext(connection, signal, capture.events)
+			const recordUsage = bindUsage(input.styleId)
+			const contextText = [
+				`模式：${input.mode}；素材类型：${input.assetType}`,
+				styleText
+					? `画风描述（仅作题材参考，禁止抄画风词进结果）：\n${styleText}`
+					: undefined,
+				input.characterDescription?.trim()
+					? `角色描述：\n${input.characterDescription.trim()}`
+					: undefined,
+				input.prompt?.trim()
+					? `创作者输入：\n${input.prompt.trim()}`
+					: undefined,
+				preparedOriginals.length
+					? `附有 ${preparedOriginals.length} 张画风原图，按编号附在后面。`
+					: undefined,
+			]
+				.filter(Boolean)
+				.join('\n\n')
+
+			const result = await runStructured(
+				{
+					prompt: composeTrialPromptAsset.ref,
+					role: 'visual',
+					cache: 'long',
+					finishTool: {
+						name: 'submit_trial_prompt',
+						description:
+							'Submit the composed visible-content trial prompt in Chinese. Submit exactly once.',
+					},
+					system: () => [
+						{
+							title: 'role',
+							body: composeTrialPromptAsset.render({
+								mode: input.mode,
+								assetType: input.assetType,
+							}),
+						},
+					],
+					context: () => [
+						{ type: 'text' as const, text: contextText },
+						...preparedOriginals.flatMap((img, index) => [
+							{ type: 'text' as const, text: `原图 ${index + 1}：` },
+							{
+								type: 'image' as const,
+								mimeType: img.mimeType,
+								data: img.bytes.toString('base64'),
+							},
+						]),
+					],
+					task: () =>
+						'Compose the concrete visible-content prompt in Chinese and submit it via submit_trial_prompt.',
+					tools: [],
+					output: composeTrialOutput,
+					verifierVersion: '1',
+					budget: { turns: 2, softAt: 1 },
+					onExhausted: 'escalate',
+					scope: {
+						stage: 'style-library-compose-trial',
+						key: `style-library-compose-trial:${input.styleId}:${input.mode}:${input.assetType}`,
+					},
+				},
+				{
+					mode: input.mode,
+					assetType: input.assetType,
+					prompt: input.prompt ?? '',
+					characterDescription: input.characterDescription ?? '',
+					styleText,
+					imageHashes,
+				},
+				agentCtx,
+			).catch((error) => {
+				if (error instanceof AgentRunError && error.kind === 'cancelled')
+					throw error
+				for (
+					let current: unknown = error;
+					current instanceof Error;
+					current = current.cause
+				) {
+					if (current instanceof SpendBudgetError) throw current
+				}
+				throw error
 			})
-			publishProgress(styleId, 'trial', 'running')
-			publishChanged(styleId)
-			const recordUsage = bindUsage(styleId)
-			try {
-				await redrawTrial({
-					styleId,
-					store,
-					signal: controller.signal,
-					vision: await vision(),
-					render: await render(controller.signal, recordUsage),
-					progress: (update: Parameters<StepProgress>[0]) =>
-						publishProgress(styleId, 'trial', 'running', update),
-					recordUsage,
-				})
-				if (!owns()) return
-				await store.update(styleId, (draft) => {
-					draft.steps.trial = { state: 'done' }
-					draft.status = deriveStyleStatus(draft)
-				})
-				publishProgress(styleId, 'trial', 'done')
-			} catch (error) {
-				if (!owns()) return
-				if (isAbortError(error) || controller.signal.aborted) {
-					await store.update(styleId, (draft) => {
-						draft.steps.trial = { state: 'pending' }
-						if (draft.status !== 'ready')
-							draft.status = deriveStyleStatus(draft)
-					})
-					publishProgress(styleId, 'trial', 'pending')
-				} else {
-					const detail = stepFailureSummary(error)
-					const details = stepFailureDetails(error)
-					await store.update(styleId, (draft) => {
-						draft.steps.trial = {
-							state: 'failed',
-							error: detail,
-							...(details?.length ? { details } : {}),
-						}
-						draft.status = deriveStyleStatus(draft)
-					})
-					publishProgress(styleId, 'trial', 'failed', { detail })
-				}
-			} finally {
-				if (owns()) {
-					redrawRuns.delete(styleId)
-					publishChanged(styleId)
-				}
-			}
-		})()
-		entry.promise = promise
-		return promise
-	}
-	registry.register('styleLibrary.confirmTrial', async (input) =>
-		updateAndPublish(input.styleId, (style) => {
-			// 确认入库的前置（契约 §2/§3）：四步全部跑完；无论 samples 还是
-			// originals 模式，都至少有一张已确认样本（originals 模式导出作品包
-			// 不带原图，导入新工程后靠已确认样本与描述继续出图）。样本确认
-			// 只是这道入库门槛——它不再是 review 状态的门。
-			const blockers = styleConfirmBlockers(style)
-			if (blockers.includes('unfinished_analysis'))
-				throw {
-					code: 'invalid_state',
-					message: '分析还没有跑完，等四步全部完成后再确认入库',
-				}
-			if (blockers.includes('no_confirmed_sample'))
-				throw {
-					code: 'invalid_state',
-					message: '还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
-				}
-			if (input.generatedDescription !== undefined)
-				style.generatedDescription = input.generatedDescription
-			// 确认入库：版本 +1、状态 ready（契约 §3）。
-			style.version += 1
-			style.status = 'ready'
-		}),
+
+			if (result.status === 'escalated')
+				throw new Error(`试画提示词模型没有给出结果：${result.reason}`)
+			if (result.status === 'policy_blocked')
+				throw new Error('试画提示词被内容策略拦截')
+
+			recordUsage.text(
+				connection.model,
+				totalsToUsage(capture.totals, agentCtx.model),
+				agentCtx.model,
+			)
+			return { prompt: result.value.prompt.trim() }
+		},
 	)
 
 	registry.register('styleLibrary.setReferenceMode', async (input) =>
-		updateAndPublish(input.styleId, (style) => {
-			style.referenceMode = input.mode
-			style.status = deriveStyleStatus(style)
-		}),
+		toDto(
+			await updateAndPublish(input.styleId, (style) => {
+				style.referenceMode = input.mode
+				style.status = deriveStyleStatus(style)
+			}),
+		),
 	)
 
 	registry.register('styleLibrary.deleteStyle', async (input) => {
-		// 先停并等待在跑分析与试画重画收尾，再动目录。
-		await stopAnalysisAndWait(input.styleId)
-		await stopRedrawAndWait(input.styleId)
-		const directory = await store.remove(input.styleId)
-		if (input.trash) {
-			// 回收站语义（契约 §1）：明确要进回收站而没有回收站/回收站失败
-			// 时拒绝并报告——抛错在移除动作之前，目录原样留在 userData，
-			// 画风还在库里；输出类型里 removed 恒为 true，所以拒绝只能抛错。
-			if (!deps.trashItems)
-				throw { code: 'unsupported', message: '当前环境没有系统回收站' }
-			try {
-				await deps.trashItems([directory])
-			} catch (error) {
-				throw {
-					code: 'internal',
-					message: `回收站拒绝了这个画风目录：${error instanceof Error ? error.message : String(error)}`,
-				}
+		incrementMap(deletingStyles, input.styleId)
+		try {
+			await stopAnalysisAndWait(input.styleId)
+			const trialsInFlight = activeTrials.get(input.styleId)
+			if (trialsInFlight?.size) {
+				const pending = [...trialsInFlight]
+				for (const entry of pending) entry.controller.abort()
+				await Promise.all(pending.map((entry) => entry.done))
 			}
+			const directory = await store.remove(input.styleId)
+			if (input.trash) {
+				if (!deps.trashItems)
+					throw { code: 'unsupported', message: '当前环境没有系统回收站' }
+				try {
+					await deps.trashItems([directory])
+				} catch (error) {
+					throw {
+						code: 'internal',
+						message: `回收站拒绝了这个画风目录：${error instanceof Error ? error.message : String(error)}`,
+					}
+				}
+				publishChanged(input.styleId)
+				return { removed: true as const, trashed: true }
+			}
+			await rm(directory, { recursive: true, force: true })
 			publishChanged(input.styleId)
-			return { removed: true as const, trashed: true }
+			return { removed: true as const, trashed: false }
+		} finally {
+			decrementMap(deletingStyles, input.styleId)
 		}
-		// trash 缺省/false：目录在 userData 里（应用自己的数据，不是创作者
-		// 的工程文件夹），忘掉不删就成孤儿垃圾——直接彻底删除。
-		await rm(directory, { recursive: true, force: true })
-		publishChanged(input.styleId)
-		return { removed: true as const, trashed: false }
 	})
 
 	registry.register('styleLibrary.readFile', async (input) => {
-		// file 必须落在该 style 目录内（契约 §3），越界由 store 抛 not_found。
 		await store.get(input.styleId)
 		const path = store.referenceFilePath(input.styleId, input.file)
 		let bytes: Buffer
@@ -631,14 +849,7 @@ export function registerStyleLibraryCommands(
 		}
 	})
 
-	// 启动扫描恢复（契约 §2/§6）：进程重启时被打断的分析自动补跑——
-	// 「失败只补没完成的部分」。中断信号是落盘原文里的 running：store 读侧
-	// 会把 running 回落成 pending（内存视图），但文件原文在崩溃瞬间仍写着
-	// running，这里读原文判断。绝不能用「有非 done 步」当信号：新建画风
-	// 不自动开始分析（契约 §3），全 pending 是初始状态，误扫会在用户
-	// 从没点过开始时白烧接口费用。failed 不自动补跑（配置错误要用户先
-	// 修，重跑是 startAnalysis 的本分）。runner 内部幂等，同一画风同时
-	// 在跑只会有一个 run。
+	// 启动扫描恢复（契约 §2/§6）：进程重启时被打断的分析自动补跑。
 	void (async () => {
 		try {
 			await mkdir(stylesDir, { recursive: true })
@@ -655,16 +866,27 @@ export function registerStyleLibraryCommands(
 				} catch {
 					continue
 				}
-				if (!styleRecordFile.check(parsed)) continue
+				const parsedRecord = parseStyleRecord(parsed)
+				if (!parsedRecord) continue
 				const interrupted = stepNames.some(
-					(name) => parsed.steps[name].state === 'running',
+					(name) => parsedRecord.record.steps[name].state === 'running',
 				)
 				if (!interrupted) continue
-				void resumeAnalysis(runnerDeps(parsed.id), parsed.id).catch(
-					(error: unknown) => {
-						console.error(`style-library resume failed for ${parsed.id}`, error)
-					},
-				)
+				if (
+					isDeleting(parsedRecord.record.id) ||
+					activeTrials.get(parsedRecord.record.id)?.size
+				) {
+					continue
+				}
+				void resumeAnalysis(
+					runnerDeps(parsedRecord.record.id),
+					parsedRecord.record.id,
+				).catch((error: unknown) => {
+					console.error(
+						`style-library resume failed for ${parsedRecord.record.id}`,
+						error,
+					)
+				})
 			}
 		} catch (error) {
 			console.error('style-library startup scan failed', error)

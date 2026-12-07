@@ -10,26 +10,23 @@ export const stepOrder: readonly StyleStepName[] = [
 	'classify',
 	'describe',
 	'samples',
-	'trial',
 ]
 
 export const stepTestId: Record<StyleStepName, string> = {
 	classify: 'style-step-classify',
 	describe: 'style-step-describe',
 	samples: 'style-step-samples',
-	trial: 'style-step-trial',
 }
 
 // msg() 标记提取键：t() 的实参是非字面量，提取器靠 msg 把这些串收进目录。
 const stepLabelKey: Record<StyleStepName, string> = {
-	classify: msg('整理参考图'),
+	classify: msg('分类'),
 	describe: msg('写描述'),
 	samples: msg('生成样本'),
-	trial: msg('试画'),
 }
 
 /**
- * 四步进度指示：视觉沿用控件库 Stepper 的编号 + 连接线做法，
+ * 三步进度指示：视觉沿用控件库 Stepper 的编号 + 连接线做法，
  * 但步骤项需要携带 data-state / data-testid（e2e 锚点）与失败图标，
  * 共享 Stepper 不开放这些属性，因此详情页自带这一份实现。
  * 停止（中断）的步在落盘上是 pending，与尚未跑的步同样呈现——不是失败。

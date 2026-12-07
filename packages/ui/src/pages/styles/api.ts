@@ -178,7 +178,7 @@ export function useStyleProgress(styleId: string): StyleProgressMap {
 }
 
 /* 参考图 blob URL 缓存：键 `styleId/file`。图片内容按文件路径区分版本
-   （trials 按版本号命名、样本/原图按 refId 命名），同一路径重写不存在——
+   （trials 按 id 命名、样本/原图按 refId 命名），同一路径重写不存在——
    确认样本/重画都产生新路径，所以缓存不需要随 version 失效。 */
 const imageCache = new Map<
 	string,

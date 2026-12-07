@@ -2083,20 +2083,16 @@ test('removes an opaque sprite background before validating and auditing the res
 					.toBuffer({ resolveWithObject: true })
 				if (info.height > info.width) {
 					expect(request.text).toContain(
-						'checkerboard in Image 1 shows transparency',
+						'Transparent areas in Image 1 are flattened onto a solid light gray (#e5e5e5) background for review',
 					)
 					expect(info.channels).toBe(3)
-					expect([...data.subarray(0, 3)]).toEqual([170, 170, 170])
-					const tile = Math.round(info.width / 24)
-					expect([...data.subarray(tile * 3, (tile + 1) * 3)]).toEqual([
-						221, 221, 221,
-					])
+					expect([...data.subarray(0, 3)]).toEqual([229, 229, 229])
 					const center =
 						Math.floor(info.height / 2) * info.width +
 						Math.floor(info.width / 2)
-					expect(data[center * 3]).not.toBe(data[center * 3 + 1])
+					expect(data[center * 3]).not.toBe(229)
 				} else {
-					expect(request.text).not.toContain('checkerboard')
+					expect(request.text).not.toContain('Transparent areas')
 				}
 			})()
 			return passingAudit()
@@ -4317,6 +4313,72 @@ test('visual review candidateDigest distinguishes reference image changes in the
 			'ada/uniform/neutral',
 		)
 		expect(fetch).toHaveBeenCalledTimes(2)
+	})
+})
+
+test('auditImage flattens transparent candidates and references onto #e5e5e5 and skips hint for opaque stacks', async () => {
+	const seen: { text: string; images: Buffer[] }[] = []
+	const fetch = kernelFetch({
+		audit: (request) => {
+			seen.push({
+				text: request.text,
+				images: kernelImageBuffers(request.body),
+			})
+			return passingAudit()
+		},
+	})
+	await projectTest(async (project) => {
+		const stream = createTextStream({
+			fetch: createReplayFetch({ mode: 'replay', fetch }),
+		})
+		const ctx = {
+			model: buildTextModel({ ...main, vision: true }),
+			stream: (current, context, streamOptions) =>
+				stream(current, context, {
+					...streamOptions,
+					apiKey: main.apiKey,
+				} as Parameters<typeof stream>[2]),
+			apiKey: main.apiKey,
+			db: project.database,
+		} satisfies Parameters<typeof auditImage>[0]
+
+		const transparentCandidate = await picture(64, 96, true)
+		const transparentBase = await picture(64, 96, true)
+		await auditImage(
+			ctx,
+			[{ png: transparentCandidate }, { png: transparentBase }],
+			{ kind: 'expression', imagePrompt: 'Ada', brief: 'Ada' },
+			'audit:flatten-both',
+			'w1',
+			'ada/uniform/smile',
+		)
+		expect(seen).toHaveLength(1)
+		expect(seen[0].text).toContain(
+			'Transparent areas in Images 1, 2 are flattened onto a solid light gray (#e5e5e5) background for review',
+		)
+		expect(seen[0].images).toHaveLength(2)
+		for (const buf of seen[0].images) {
+			const { data, info } = await sharp(buf)
+				.raw()
+				.toBuffer({ resolveWithObject: true })
+			expect(info.channels).toBe(3)
+			expect([...data.subarray(0, 3)]).toEqual([229, 229, 229])
+		}
+
+		const opaqueA = await picture(64, 48, false)
+		const opaqueB = await picture(64, 48, false)
+		await auditImage(
+			ctx,
+			[{ png: opaqueA }, { png: opaqueB }],
+			{ kind: 'cg', imagePrompt: 'Room', brief: 'Room' },
+			'audit:opaque-both',
+			'w1',
+			'cg-room',
+		)
+		expect(seen).toHaveLength(2)
+		expect(seen[1].text).not.toContain('Transparent areas')
+		expect(seen[1].images[0].equals(opaqueA)).toBe(true)
+		expect(seen[1].images[1].equals(opaqueB)).toBe(true)
 	})
 })
 

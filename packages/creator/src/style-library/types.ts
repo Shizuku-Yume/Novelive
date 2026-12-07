@@ -34,12 +34,8 @@ export const styleStatuses = [
 	'needs_attention',
 ] as const
 export const styleReferenceModes = ['samples', 'originals'] as const
-export const styleStepNames = [
-	'classify',
-	'describe',
-	'samples',
-	'trial',
-] as const
+export const styleStepNames = ['classify', 'describe', 'samples'] as const
+export const styleSampleSources = ['original', 'converted', 'fill'] as const
 export const styleStepStates = ['pending', 'running', 'done', 'failed'] as const
 export const styleSampleStatuses = [
 	'pending',
@@ -56,12 +52,45 @@ const status = oneOf(styleStatuses)
 const referenceMode = oneOf(styleReferenceModes)
 const stepState = oneOf(styleStepStates)
 const sampleStatus = oneOf(styleSampleStatuses)
-
+const sampleSource = oneOf(styleSampleSources)
 export const styleFigureTagsSchema = obj(
 	{ gender: opt(gender), age: opt(age) },
 	{ open: true },
 )
 export type StyleFigureTags = Static<typeof styleFigureTagsSchema>
+
+export const styleFigureSchema = obj(
+	{
+		locator: str({ minLength: 1 }),
+		gender,
+		age,
+	},
+	{ open: true },
+)
+export type StyleFigure = Static<typeof styleFigureSchema>
+
+export const styleFillDesignSchema = obj(
+	{
+		key: str({ minLength: 1 }),
+		gender,
+		age,
+		name: str({ minLength: 1 }),
+		hair: str({ minLength: 1 }),
+		eyes: str({ minLength: 1 }),
+		build: str({ minLength: 1 }),
+		costume: str({ minLength: 1 }),
+		colors: obj(
+			{
+				hair: str({ minLength: 1 }),
+				eyes: str({ minLength: 1 }),
+				clothing: str({ minLength: 1 }),
+			},
+			{ open: true },
+		),
+	},
+	{ open: true },
+)
+export type StyleFillDesign = Static<typeof styleFillDesignSchema>
 
 export const styleReferenceRecordSchema = obj(
 	{
@@ -74,15 +103,18 @@ export const styleReferenceRecordSchema = obj(
 		origin: referenceOrigin,
 		// 用户改过分类/标签/彩色标记后为 true：重跑 classify 不再覆盖。
 		classificationEdited: bool(),
-		// 仅 origin=sample 的条目有；原图条目没有此字段。
-		// classify 跑完这张后为 true：中断或失败的分析重跑时跳过已分类的图，
-		// 只补没分类的（用户改分类置 classificationEdited，与此独立）。
+		// 仅原图：classify 跑完这张后为 true。
 		classified: opt(bool()),
-		// 仅 origin=sample 的条目有：生成它的样本槽位键（samples.ts 的
-		// slot plan，如 sprite-female-dark / scene-classroom），断点续跑
-		// 按它跳过已生成的槽位。
+		// 仅原图：本来就是干净立绘（单人、站姿、空背景、至少到大腿、无遮挡），
+		// 样本步直接原样拷贝不重画。
+		cleanSprite: opt(bool()),
+		// 仅原图（内部字段）：图里可转成立绘样本的主要人物列表（≤3）。
+		figures: opt(arr(styleFigureSchema)),
+		// 仅样本（内部字段）：稳定槽位键，断点续跑按它跳过已生成的槽位。
 		slot: opt(str({ minLength: 1 })),
 		sampleStatus: opt(sampleStatus),
+		sampleSource: opt(sampleSource),
+		sourceReferenceId: opt(str({ minLength: 1 })),
 	},
 	{ open: true },
 )
@@ -161,9 +193,12 @@ export function stepFailureDetails(
 
 export const styleTrialSchema = obj(
 	{
-		version: int({ minimum: 1 }),
-		male: str({ minLength: 1 }),
-		female: str({ minLength: 1 }),
+		id: str({ minLength: 1 }),
+		assetType,
+		prompt: str({ minLength: 1 }),
+		characterDescription: opt(str()),
+		characterReference: opt(str({ minLength: 1 })),
+		file: str({ minLength: 1 }),
 		// Epoch milliseconds。
 		at: num(),
 	},
@@ -187,9 +222,24 @@ export const styleRecordSchema = obj(
 			classify: styleStepRecordSchema,
 			describe: styleStepRecordSchema,
 			samples: styleStepRecordSchema,
-			trial: styleStepRecordSchema,
 		}),
 		references: arr(styleReferenceRecordSchema),
+		// 内部字段：补画阶段由视觉模型设计的新角色，断点续跑时复用。
+		fillDesigns: opt(arr(styleFillDesignSchema)),
+		// 内部字段：第 1 次转换审核未通过的意见，断点续跑直接进第 2 次重画。
+		conversionPending: opt(
+			arr(
+				obj(
+					{
+						slot: str({ minLength: 1 }),
+						issues: arr(str()),
+					},
+					{ open: true },
+				),
+			),
+		),
+		// 内部字段：重画仍未通过审核而放弃的样本槽位，续跑跳过（重设样本时清空）。
+		droppedSampleSlots: opt(arr(str({ minLength: 1 }))),
 		trials: arr(styleTrialSchema),
 	},
 	{ open: true },
@@ -198,11 +248,61 @@ export type StyleRecord = Static<typeof styleRecordSchema>
 
 export const styleRecordFile = compile(styleRecordSchema)
 
+export type ParsedStyleRecord = {
+	record: StyleRecord
+	migrated: boolean
+	legacyTrialFiles: string[]
+}
+
+/**
+ * 解析并兼容旧版 style.json：丢弃已移除的 `steps.trial` 与旧版
+ * `{version, male, female}` 试画条目（保留已有样本），返回迁移标记与
+ * 待删旧试画文件路径，供 store 落盘清理及启动扫描共用。
+ */
+export function parseStyleRecord(raw: unknown): ParsedStyleRecord | null {
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+	const draft: Record<string, unknown> = { ...raw }
+	let migrated = false
+	const legacyTrialFiles: string[] = []
+	if (
+		typeof draft.steps === 'object' &&
+		draft.steps !== null &&
+		!Array.isArray(draft.steps) &&
+		'trial' in draft.steps
+	) {
+		const { trial: _removed, ...restSteps } = draft.steps as Record<
+			string,
+			unknown
+		>
+		draft.steps = restSteps
+		migrated = true
+	}
+	if (Array.isArray(draft.trials)) {
+		const kept: unknown[] = []
+		for (const item of draft.trials) {
+			const isRecord = typeof item === 'object' && item !== null
+			const hasId = isRecord && 'id' in item && typeof item.id === 'string'
+			const legacy = isRecord && 'version' in item && !hasId
+			if (legacy) {
+				migrated = true
+				if ('male' in item && typeof item.male === 'string')
+					legacyTrialFiles.push(item.male)
+				if ('female' in item && typeof item.female === 'string')
+					legacyTrialFiles.push(item.female)
+			} else {
+				kept.push(item)
+			}
+		}
+		if (migrated) draft.trials = kept
+	}
+	if (!styleRecordFile.check(draft)) return null
+	return { record: draft, migrated, legacyTrialFiles }
+}
 export type StyleStatus = Static<typeof status>
 export type StyleReferenceMode = Static<typeof referenceMode>
 export type StyleStepName = (typeof styleStepNames)[number]
 export type StyleStepState = Static<typeof stepState>
-
+export type StyleSampleSource = (typeof styleSampleSources)[number]
 /**
  * 步骤内颗粒进度：runner 转发为 styleLibrary.progress 事件。
  * imagesDone/imagesTotal 用于 samples/trial 的每张图计数。
@@ -230,8 +330,8 @@ export type UsageRecorder = {
 }
 
 /**
- * 分析四步共用的上下文。classify/describe 用 vision（reviewer-visual
- * 角色槽位的文本连接），samples/trial 用 render（图片渲染句柄）。
+ * 分析三步共用的上下文。classify/describe 用 vision（reviewer-visual
+ * 角色槽位的文本连接），samples 用 render（图片渲染句柄）与 vision（转换审核与补画设计）。
  * signal 遵循「立即停止」：abort 即中断，步骤实现把中断当控制流
  * （抛错由 runner 归为 pending 而非 failed）。
  */

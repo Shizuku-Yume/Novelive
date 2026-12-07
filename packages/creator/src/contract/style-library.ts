@@ -32,11 +32,19 @@ export const styleStatusValues = [
 	'needs_attention',
 ] as const
 export const styleReferenceModeValues = ['samples', 'originals'] as const
-export const styleStepNameValues = [
-	'classify',
-	'describe',
-	'samples',
-	'trial',
+// 分析流程三步：试画不再是步骤，是详情页手动、可跳过的区域
+// （decisions 2026-12-07「画风库样本改为原图立绘化……」）。
+export const styleStepNameValues = ['classify', 'describe', 'samples'] as const
+export const styleAssetTypeValues = ['sprite', 'scene', 'cg'] as const
+/**
+ * 样本来源：`original` 原图本来就是干净立绘，原样拷成样本；`converted`
+ * 从原图转换（人物重画成同一人物的立绘、场景/CG 重画成同一画面的 16:9
+ * 版本）；`fill` 立绘不够时按原图设计习惯设计的新角色补画。
+ */
+export const styleSampleSourceValues = [
+	'original',
+	'converted',
+	'fill',
 ] as const
 export const styleStepStateValues = [
 	'pending',
@@ -62,16 +70,41 @@ export const styleReferenceDtoSchema = obj(
 		id,
 		// 画风目录内相对路径（originals/<refId>.<ext> 或 samples/<refId>.webp）。
 		file: id,
-		assetType: oneOf(['sprite', 'scene', 'cg']),
+		assetType: oneOf(styleAssetTypeValues),
 		tags: opt(styleReferenceTagsDtoSchema),
 		color: oneOf(['color', 'mono']),
 		origin: oneOf(['original', 'sample']),
 		classificationEdited: bool(),
+		// 仅原图：分类判定它本来就是干净立绘（单人、站姿、空背景、至少到
+		// 大腿、无道具遮挡），样本步原样拷贝不重画。
+		cleanSprite: opt(bool()),
 		sampleStatus: opt(oneOf(['pending', 'confirmed', 'discarded'])),
+		// 仅样本：来源类型与来源原图（fill 没有来源原图）。
+		sampleSource: opt(oneOf(styleSampleSourceValues)),
+		sourceReferenceId: opt(id),
 	},
 	{ open: true },
 )
 export type StyleReferenceDto = Static<typeof styleReferenceDtoSchema>
+
+/**
+ * 一次手动试画：与作品正式出图同一套参考图和提示词通道，只用来看效果，
+ * 不进样本。file / characterReference 是画风目录内相对路径（trials/）。
+ */
+export const styleTrialDtoSchema = obj(
+	{
+		id,
+		assetType: oneOf(styleAssetTypeValues),
+		prompt: id,
+		characterDescription: opt(str()),
+		characterReference: opt(id),
+		file: id,
+		// Epoch milliseconds。
+		at: num(),
+	},
+	{ open: true },
+)
+export type StyleTrialDto = Static<typeof styleTrialDtoSchema>
 
 /**
  * 步骤失败的结构化细节（契约文档 §2）：一张参考图/一个出图单元一条。
@@ -112,20 +145,9 @@ export const styleDtoSchema = obj(
 			classify: stepRecord,
 			describe: stepRecord,
 			samples: stepRecord,
-			trial: stepRecord,
 		}),
 		references: arr(styleReferenceDtoSchema),
-		trials: arr(
-			obj(
-				{
-					version: int({ minimum: 1 }),
-					male: id,
-					female: id,
-					at: num(),
-				},
-				{ open: true },
-			),
-		),
+		trials: arr(styleTrialDtoSchema),
 	},
 	{ open: true },
 )
@@ -134,8 +156,8 @@ export type StyleDto = Static<typeof styleDtoSchema>
 export type StyleConfirmBlocker = 'unfinished_analysis' | 'no_confirmed_sample'
 
 /**
- * 「确认入库」前置门槛（后端 confirmTrial 与详情页共用）：
- * 1. 四步全部 done；
+ * 「确认入库」前置门槛（后端 styleLibrary.confirm 与详情页共用）：
+ * 1. 三步分析全部 done（试画可以跳过，不是门槛）；
  * 2. 无论 samples 还是 originals 模式，都至少有一张已确认样本
  *    （originals 模式导出作品包不带原图，导入新工程后靠已确认样本与描述继续出图）。
  */
@@ -212,13 +234,38 @@ export const styleLibraryCommands = {
 		input: obj({ ...styleId, keep: arr(id), discard: arr(id) }),
 		output: styleDtoSchema,
 	},
-	'styleLibrary.redrawTrial': {
+	'styleLibrary.confirm': {
+		// 确认入库：可顺带落库对生成描述的修改；version +1、status ready。
 		input: obj({ ...styleId, generatedDescription: opt(str()) }),
 		output: styleDtoSchema,
 	},
-	'styleLibrary.confirmTrial': {
-		input: obj({ ...styleId, generatedDescription: opt(str()) }),
+	'styleLibrary.drawTrial': {
+		// 画一张试画并等它画完；分析进行中拒绝。characterReference 是可选的
+		// 人物参考图（上传原文件），存进 trials/ 作身份参考。
+		input: obj({
+			...styleId,
+			assetType: oneOf(styleAssetTypeValues),
+			prompt: id,
+			characterDescription: opt(str()),
+			characterReference: opt(obj({ fileName: id, bytesBase64: str() })),
+		}),
 		output: styleDtoSchema,
+	},
+	'styleLibrary.deleteTrial': {
+		input: obj({ ...styleId, trialId: id }),
+		output: styleDtoSchema,
+	},
+	'styleLibrary.composeTrialPrompt': {
+		// 只产出提示词文本，界面填回提示词框，由创作者自己点试画：
+		// polish 润色创作者写的 prompt；suggest 按这套画风想一张图的内容。
+		input: obj({
+			...styleId,
+			assetType: oneOf(styleAssetTypeValues),
+			mode: oneOf(['polish', 'suggest']),
+			prompt: opt(str()),
+			characterDescription: opt(str()),
+		}),
+		output: obj({ prompt: id }),
 	},
 	'styleLibrary.setReferenceMode': {
 		input: obj({ ...styleId, mode: referenceMode }),
@@ -261,7 +308,7 @@ export type StyleLibraryChangedEvent = Static<
 export const styleLibraryChangedEvent = compile(styleLibraryChangedEventSchema)
 
 /**
- * 步骤开始/完成/失败，以及步骤内的颗粒进度（samples/trial 的每张图），
+ * 步骤开始/完成/失败，以及步骤内的颗粒进度（samples 的每张图），
  * 界面用它驱动 Stepper 实时进度。
  */
 export const styleLibraryProgressEventSchema = obj({

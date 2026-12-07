@@ -11,10 +11,13 @@ import {
 import { join, normalize, sep } from 'node:path'
 import { deriveStyleStatus } from './status'
 import {
+	type ParsedStyleRecord,
+	parseStyleRecord,
 	type StyleRecord,
 	type StyleReferenceMode,
 	type StyleReferenceRecord,
-	styleRecordFile,
+	type StyleTrial,
+	styleStepNames,
 } from './types'
 
 /**
@@ -44,6 +47,14 @@ export interface StyleLibraryStore {
 		input: { fileName: string; bytes: Uint8Array },
 	): Promise<StyleRecord>
 	removeReference(styleId: string, referenceId: string): Promise<StyleRecord>
+	addTrial(
+		styleId: string,
+		input: {
+			trial: StyleTrial
+			imageBytes: Uint8Array
+			characterRefBytes?: Uint8Array
+		},
+	): Promise<StyleRecord>
 	/** 解析画风目录内相对路径为绝对路径；越界抛 not_found。 */
 	referenceFilePath(styleId: string, file: string): string
 	styleDir(styleId: string): string
@@ -119,7 +130,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 		return resolved
 	}
 
-	async function read(styleId: string): Promise<StyleRecord> {
+	async function readRaw(styleId: string): Promise<ParsedStyleRecord> {
 		let text: string
 		try {
 			text = await readFile(jsonPath(styleId), 'utf8')
@@ -134,10 +145,107 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 		} catch {
 			notFound('画风库中找不到这个画风')
 		}
-		if (!styleRecordFile.check(parsed)) notFound('画风库中找不到这个画风')
-		return parsed
+		const record = parseStyleRecord(parsed)
+		if (!record) notFound('画风库中找不到这个画风')
+		return record
 	}
 
+	async function cleanupLegacyTrials(
+		styleId: string,
+		legacyTrialFiles: readonly string[],
+	): Promise<void> {
+		for (const file of legacyTrialFiles) {
+			try {
+				await rm(inside(styleId, file), { force: true })
+			} catch {
+				// 越界旧路径直接忽略，不让迁移失败。
+			}
+		}
+		const trialsDir = join(dir(styleId), 'trials')
+		let entries: string[]
+		try {
+			entries = await readdir(trialsDir)
+		} catch {
+			return
+		}
+		for (const name of entries) {
+			if (/^v\d+-(male|female)\.webp$/.test(name)) {
+				await rm(join(trialsDir, name), { force: true })
+			}
+		}
+	}
+
+	async function writeAtomicFile(
+		target: string,
+		bytes: Uint8Array,
+	): Promise<void> {
+		const temporary = `${target}.tmp-${randomUUID()}`
+		try {
+			await writeFile(temporary, bytes, { flag: 'wx', flush: true })
+			await rename(temporary, target)
+		} catch (error) {
+			await rm(temporary, { force: true })
+			throw error
+		}
+	}
+
+	async function cleanupOrphanTrials(
+		styleId: string,
+		trials: readonly StyleTrial[],
+	): Promise<void> {
+		const trialsDir = join(dir(styleId), 'trials')
+		let entries: string[]
+		try {
+			entries = await readdir(trialsDir)
+		} catch {
+			return
+		}
+		const expected = new Set<string>()
+		for (const trial of trials) {
+			expected.add(trial.file)
+			if (trial.characterReference) expected.add(trial.characterReference)
+		}
+		for (const name of entries) {
+			const relative = `trials/${name}`
+			if (!expected.has(relative)) {
+				await rm(join(trialsDir, name), { force: true })
+			}
+		}
+	}
+
+	async function hasOrphanTrialFiles(
+		styleId: string,
+		trials: readonly StyleTrial[],
+	): Promise<boolean> {
+		const trialsDir = join(dir(styleId), 'trials')
+		let entries: string[]
+		try {
+			entries = await readdir(trialsDir)
+		} catch {
+			return false
+		}
+		const expected = new Set<string>()
+		for (const trial of trials) {
+			expected.add(trial.file)
+			if (trial.characterReference) expected.add(trial.characterReference)
+		}
+		return entries.some((name) => !expected.has(`trials/${name}`))
+	}
+
+	async function readAndMigrate(styleId: string): Promise<StyleRecord> {
+		const initial = await readRaw(styleId)
+		const hasOrphans = await hasOrphanTrialFiles(styleId, initial.record.trials)
+		if (!initial.migrated && !hasOrphans) return initial.record
+		return serialize(styleId, async () => {
+			const fresh = await readRaw(styleId)
+			if (fresh.migrated) {
+				await write(styleId, fresh.record)
+				await cleanupLegacyTrials(styleId, fresh.legacyTrialFiles)
+			}
+			await cleanupOrphanTrials(styleId, fresh.record.trials)
+			return fresh.record
+		})
+	}
 	async function write(styleId: string, style: StyleRecord) {
 		// 不 mkdir：目录只在 create 时建。deleteStyle 挪走目录后，在跑分析的
 		// 中断反应若姗姗来迟，写盘必须 ENOENT 失败（runner 顶层记日志），
@@ -159,7 +267,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 	// 落盘的 running 是进程崩溃时启动扫描补跑的唯一信号（commands.ts
 	// 启动扫描读原文判断），写路径若把它抹掉，崩溃恢复就永远失明。
 	function settleRunning(style: StyleRecord) {
-		for (const name of ['classify', 'describe', 'samples', 'trial'] as const) {
+		for (const name of styleStepNames) {
 			if (style.steps[name].state === 'running')
 				style.steps[name] = { state: 'pending' }
 		}
@@ -180,7 +288,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 			for (const entry of entries) {
 				if (!entry.isDirectory()) continue
 				try {
-					styles.push(settleRunning(await read(entry.name)))
+					styles.push(settleRunning(await readAndMigrate(entry.name)))
 				} catch {
 					// 读不了的目录（半截写入、非画风目录）不进列表：
 					// 列表是书库式枚举，坏目录不应打翻整页。
@@ -189,7 +297,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 			return styles
 		},
 		async get(styleId) {
-			return settleRunning(await read(styleId))
+			return settleRunning(await readAndMigrate(styleId))
 		},
 		async create(input) {
 			const name = input.name.trim()
@@ -207,7 +315,6 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 					classify: emptyStep(),
 					describe: emptyStep(),
 					samples: emptyStep(),
-					trial: emptyStep(),
 				},
 				references: [],
 				trials: [],
@@ -220,10 +327,12 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 		},
 		update(styleId, mutate) {
 			return serialize(styleId, async () => {
-				const style = await read(styleId)
-				mutate(style)
-				await write(styleId, style)
-				return style
+				const parsed = await readRaw(styleId)
+				mutate(parsed.record)
+				await write(styleId, parsed.record)
+				if (parsed.migrated)
+					await cleanupLegacyTrials(styleId, parsed.legacyTrialFiles)
+				return parsed.record
 			})
 		},
 		async addReference(styleId, input) {
@@ -239,7 +348,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 			const file = `originals/${referenceId}${extension}`
 			const target = inside(styleId, file)
 			return serialize(styleId, async () => {
-				const style = await read(styleId)
+				const { record: style } = await readRaw(styleId)
 				await mkdir(join(dir(styleId), 'originals'), { recursive: true })
 				await writeFile(target, input.bytes, { flag: 'wx' })
 				try {
@@ -261,7 +370,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 		},
 		async removeReference(styleId, referenceId) {
 			return serialize(styleId, async () => {
-				const style = await read(styleId)
+				const { record: style } = await readRaw(styleId)
 				const index = style.references.findIndex(
 					(reference) => reference.id === referenceId,
 				)
@@ -272,6 +381,39 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 				return style
 			})
 		},
+		async addTrial(styleId, input) {
+			return serialize(styleId, async () => {
+				const { record: style } = await readRaw(styleId)
+				await cleanupOrphanTrials(styleId, style.trials)
+				const trialsDir = join(dir(styleId), 'trials')
+				await mkdir(trialsDir).catch((error: unknown) => {
+					if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+				})
+				const imageTarget = inside(styleId, input.trial.file)
+				const refTarget =
+					input.trial.characterReference && input.characterRefBytes
+						? inside(styleId, input.trial.characterReference)
+						: undefined
+				await writeAtomicFile(imageTarget, input.imageBytes)
+				if (refTarget && input.characterRefBytes) {
+					try {
+						await writeAtomicFile(refTarget, input.characterRefBytes)
+					} catch (error) {
+						await rm(imageTarget, { force: true })
+						throw error
+					}
+				}
+				try {
+					style.trials.push(input.trial)
+					await write(styleId, style)
+					return style
+				} catch (error) {
+					await rm(imageTarget, { force: true })
+					if (refTarget) await rm(refTarget, { force: true })
+					throw error
+				}
+			})
+		},
 		referenceFilePath(styleId, file) {
 			return inside(styleId, file)
 		},
@@ -280,7 +422,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 		},
 		async remove(styleId) {
 			return serialize(styleId, async () => {
-				await read(styleId)
+				await readRaw(styleId)
 				return dir(styleId)
 			})
 		},

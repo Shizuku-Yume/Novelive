@@ -4,8 +4,8 @@ import { Field, SectionLabel, Textarea, useToast } from '../../../components'
 import { humanizeError } from '../../../format/errors'
 import { scoped } from '../../../i18n'
 import {
-	type DescriptionItem,
 	formatGeneratedDescription,
+	type GeneratedDescriptionFields,
 	parseGeneratedDescription,
 } from './description'
 import styles from './StyleDetailPage.module.css'
@@ -18,21 +18,21 @@ function normalizedGenerated(raw: string): string {
 
 /**
  * 画风描述区：
- * - 「你的描述（优先）」与生成描述八项（线条/上色/阴影/眼睛/头发/衣服/整体/不要什么）
+ * - 「你的描述（优先）」与生成描述两栏（「画法」与「不要」）
  *   均支持失焦自动保存（styleLibrary.updateDescription），离开页面时也补存未失焦改动；
- * - 生成描述八项的编辑态由页面持有，点击「改描述后重画」/「确认入库」时先刷新未落盘
+ * - 生成描述两栏的编辑态由页面持有，点击「确认入库」时先刷新未落盘
  *   用户描述，再随命令带出最新生成描述，避免改完未失焦的竞态。
  */
 export function DescriptionSection({
 	style,
-	items,
-	onItemsChange,
+	fields,
+	onFieldsChange,
 	flushRef,
 }: {
 	style: StyleDto
-	/** 八项编辑状态由页面持有：试画区的重画/确认入库要读它一起发。 */
-	items: DescriptionItem[]
-	onItemsChange: (items: DescriptionItem[]) => void
+	/** 两栏编辑状态由页面持有：确认入库时可一起提交。 */
+	fields: GeneratedDescriptionFields
+	onFieldsChange: (fields: GeneratedDescriptionFields) => void
 	flushRef?: MutableRefObject<(() => Promise<void> | undefined) | null>
 }) {
 	const toast = useToast()
@@ -43,8 +43,8 @@ export function DescriptionSection({
 	const userFocusedRef = useRef(false)
 	const savingUserRef = useRef<Promise<void> | null>(null)
 
-	const itemsRef = useRef(items)
-	itemsRef.current = items
+	const fieldsRef = useRef(fields)
+	fieldsRef.current = fields
 	const savedGeneratedRef = useRef(
 		normalizedGenerated(style.generatedDescription),
 	)
@@ -95,7 +95,7 @@ export function DescriptionSection({
 	}
 
 	const saveGeneratedDescription = () => {
-		const next = formatGeneratedDescription(itemsRef.current)
+		const next = formatGeneratedDescription(fieldsRef.current)
 		if (next === savedGeneratedRef.current) return Promise.resolve()
 		if (savingGeneratedRef.current) return savingGeneratedRef.current
 		const promise = window.novelive
@@ -126,8 +126,16 @@ export function DescriptionSection({
 	useEffect(() => {
 		if (!flushRef) return
 		flushRef.current = () => {
-			if (userRef.current === savedUserRef.current) return undefined
-			return saveUserDescription()
+			const tasks: Promise<void>[] = []
+			if (userRef.current !== savedUserRef.current)
+				tasks.push(saveUserDescription())
+			if (
+				formatGeneratedDescription(fieldsRef.current) !==
+				savedGeneratedRef.current
+			)
+				tasks.push(saveGeneratedDescription())
+			if (tasks.length === 0) return undefined
+			return Promise.all(tasks).then(() => undefined)
 		}
 		return () => {
 			flushRef.current = null
@@ -138,7 +146,7 @@ export function DescriptionSection({
 	useEffect(
 		() => () => {
 			const nextUser = userRef.current
-			const nextGen = formatGeneratedDescription(itemsRef.current)
+			const nextGen = formatGeneratedDescription(fieldsRef.current)
 			const userDirty = nextUser !== savedUserRef.current
 			const genDirty = nextGen !== savedGeneratedRef.current
 			if (!userDirty && !genDirty) return
@@ -176,27 +184,38 @@ export function DescriptionSection({
 					className={styles.descriptionGrid}
 					data-testid="style-generated-description"
 				>
-					{items.map((item, index) => (
-						<div key={item.key} className={styles.descriptionItem}>
-							<Field label={item.title}>
-								<Textarea
-									value={item.text}
-									rows={3}
-									onChange={(value) =>
-										onItemsChange(
-											items.map((entry, at) =>
-												at === index ? { ...entry, text: value } : entry,
-											),
-										)
-									}
-									onBlur={() => {
-										void saveGeneratedDescription()
-									}}
-									aria-label={item.title}
-								/>
-							</Field>
-						</div>
-					))}
+					<div className={styles.descriptionItem}>
+						<Field label={t('画法')}>
+							<Textarea
+								value={fields.painting}
+								rows={4}
+								maxRows={14}
+								onChange={(value) =>
+									onFieldsChange({ ...fields, painting: value })
+								}
+								onBlur={() => {
+									void saveGeneratedDescription()
+								}}
+								aria-label={t('画法')}
+							/>
+						</Field>
+					</div>
+					<div className={styles.descriptionItem}>
+						<Field label={t('不要')} hint={t('每行一条，建议不超过 4 条')}>
+							<Textarea
+								value={fields.avoid}
+								rows={4}
+								maxRows={14}
+								onChange={(value) =>
+									onFieldsChange({ ...fields, avoid: value })
+								}
+								onBlur={() => {
+									void saveGeneratedDescription()
+								}}
+								aria-label={t('不要')}
+							/>
+						</Field>
+					</div>
 				</div>
 			) : null}
 		</section>

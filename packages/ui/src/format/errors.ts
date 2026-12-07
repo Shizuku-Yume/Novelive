@@ -382,7 +382,7 @@ export function humanizeError(input: unknown): HumanizedError {
 				if (structured) return structured
 			}
 			// 状态门禁错误（stateErrorCodes）的 message 是抛出方写好的可操作
-			// 中文指引（confirmTrial 的「先在样本区挑出要保留的样本…」、工作台
+			// 中文指引（styleLibrary.confirm 的「先在样本区挑出要保留的样本…」、工作台
 			// 门禁的「画风定稿后才能…」）——它比码映射的通用句具体，优先取；
 			// 通用句只兜 message 意外丢失/非中文的情形。
 			if (

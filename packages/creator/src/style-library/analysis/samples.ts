@@ -1,11 +1,35 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+	access,
+	mkdir,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	writeFile,
+} from 'node:fs/promises'
+import { join } from 'node:path'
+import { arr, bool, obj, oneOf, str } from '@earendil-works/pi-schema'
+import {
+	AgentRunError,
+	type RunResult,
+	runStructured,
+} from '../../agent/index.js'
+import { loadPrompt } from '../../agent/prompts.js'
+import type { TextConnection } from '../../models/text/index.js'
+import { spriteMargins } from '../../pipeline/art/prompt'
+import { SpendBudgetError } from '../../usage/spend.js'
 import { effectiveDescription } from '../store'
-import { type StepContext, StyleStepError } from '../types'
+import {
+	type StepContext,
+	type StyleFigure,
+	type StyleFillDesign,
+	type StyleReferenceRecord,
+	StyleStepError,
+} from '../types'
 import {
 	compileStylePrompt,
-	pickStyleReferences,
+	pickFillStyleReferences,
 	readReferencePngs,
 	renderUnavailable,
 	sampleCharacter,
@@ -13,242 +37,609 @@ import {
 	toLosslessWebp,
 	usableOriginals,
 } from './steps'
+import {
+	prepareVisionImage,
+	totalsToUsage,
+	usageCapture,
+	visionAgentContext,
+} from './vision'
 
 /**
- * 第 3 步：样本生成。只从原图出样本（usableOriginals 排除样本与黑白图）
- * ——样本是原图的派生，拿样本再生成样本会逐层加 GPT 味（research 第 6
- * 轮）。样本集固定（prompts/style.sample.md 的 slot plan，与正式出图同
- * 一套 compileImagePrompt 提示词通道）：立绘女性三名、男性三名，发色
- * 覆盖深/浅/鲜艳三档；场景两张（无人）；CG 两张。内容越普通越好——
- * 样本展示的是这套画风怎么画人画景，不是角色性格。
+ * 第 3 步：样本生成（原图直用 / 立绘化与 16:9 转换 / 缺性别补画）。
  *
- * 断点粒度是槽位：每张样本落盘并写入 references（origin=sample、
- * sampleStatus=pending、slot=槽位键）后才走下一张；中断/失败重跑时
- * 已有非 discarded 样本条目的槽位整槽跳过。槽位素材类型没有可用原图
- * 时整槽跳过并在进度里说明——缺的槽位不是失败，步骤照样完成。
+ * 1. 干净彩色立绘原图（cleanSprite）：直接无损转 webp 拷成样本（sampleSource: 'original'），
+ *    零模型调用。
+ * 2. 非干净立绘的彩色立绘/CG 原图里列出的主要人物（按原图轮流取主人物优先，
+ *    上限 12 张）：用 r3 转换提示词重画成站姿透明立绘，视觉模型铺白底对照原图
+ *    审核（style.review-convert）；不通过时附带审核意见重画 1 次，二次不通过则
+ *    放弃该张并在进度说明里提示（不失败整步）。
+ * 3. 彩色场景原图（上限 4 张）重画为 16:9 无人空背景；彩色 CG 原图（上限 4 张）
+ *    重画为 16:9 完整插画；均由视觉模型（style.review-scene）对照原图审核，
+ *    同样最多重画 1 次。
+ * 4. 补画：统计全部非弃用立绘样本的男女张数，目标总数 ≥ 6 且男女各 ≥ 3。
+ *    不足且存在彩色原图时，一次视觉调用按缺的年龄段（先 teen/adult 后 child/elder）
+ *    设计新角色并落盘（fillDesigns 断点复用），经 compileStylePrompt 画成样本
+ *    （sampleSource: 'fill'）。
  */
 
-type SampleSlot = {
-	/** 稳定槽位键：落在样本条目的 slot 字段上，断点续跑按它识别。 */
-	key: string
-	assetType: 'sprite' | 'scene' | 'cg'
-	/** 写入样本条目的 tags——样本替原图当参考时按它匹配。 */
-	tags?: { gender: 'male' | 'female' }
-	/** compileImagePrompt 的 kind。 */
-	kind: 'character' | 'location' | 'cg'
-	/** 槽位内容简述，进进度事件的 detail。 */
-	label: string
-	/** 挑参考时的 figure 匹配参数（仅立绘）。 */
-	figure?: { gender: 'male' | 'female' }
-	/** 外形锁/颜色锁进提示词的固定角色（仅带人物的槽位）。 */
-	character?: {
-		name: string
-		anchorFeatures: string[]
-		keyColors: { hair: string; eyes: string; clothing: string }
-	}
-	/** 槽位中文描述（compileStylePrompt 的 description）。 */
-	description: string
-	/** PainterSlots：主体/姿势/光线/氛围固定写死，样本可复现。 */
-	slots: {
-		subject: string
-		pose: string
-		camera: string
-		lighting: string
-		mood: string
-	}
-	/** 立绘竖向、场景/CG 横向。 */
-	portrait: boolean
-	/** 立绘要透明底（正式立绘出图同样要求）；场景/CG 不透明。 */
-	transparent: boolean
+const maxConvertedSprites = 12
+const maxConvertedScenes = 4
+const maxConvertedCgs = 4
+const targetSpritePerGender = 3
+const maxFillDesignReferences = 8
+
+type AgeBand = 'child' | 'teen' | 'adult' | 'elder'
+type Gender = 'male' | 'female'
+
+const primaryAgeBands: readonly AgeBand[] = ['teen', 'adult']
+const secondaryAgeBands: readonly AgeBand[] = ['child', 'elder']
+
+const ageLabels: Record<AgeBand, string> = {
+	child: '儿童',
+	teen: '少年',
+	adult: '成年',
+	elder: '年长',
 }
 
-function spriteSlot(input: {
+const genderLabels: Record<Gender, string> = {
+	female: '女性',
+	male: '男性',
+}
+
+// 复用与 compileImagePrompt 同一句中性均匀光线要求，避免把环境光带进立绘样本。
+const spriteConversionLighting =
+	'Light the character with even, neutral light from the front, with no strong directional shadows or colored cast, so the sprite sits naturally on any background.'
+
+export function convertSpritePrompt(
+	locator: string,
+	retryNote?: string,
+): string {
+	const base = `Image 1 is the source illustration. Redraw ${locator} from Image 1 as a standing character sprite of the same character. Keep the character exactly as in Image 1: face, hairstyle, hair and eye color, outfit, accessories and every design detail, including small ornaments, lace, trims and patterns; draw any part of the outfit that Image 1 hides so it matches the visible parts. Keep the drawing exactly as in Image 1: line weight and line color, coloring, shading, highlights, the way eyes and hair are rendered, color saturation and level of detail. Do not simplify, restyle or redesign anything. The character stands on their own feet in a natural standing pose facing the viewer: remove the chair, furniture, wall or anything else the character sits on, kneels on or leans against, every object the character holds, and the whole scene around the character. ${spriteConversionLighting} Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees. ${spriteMargins} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
+	return retryNote
+		? `${base} Fix these issues from the previous attempt: ${retryNote}`
+		: base
+}
+
+export function convertScenePrompt(retryNote?: string): string {
+	const base =
+		'Image 1 is the source background illustration. Redraw the exact same place from Image 1 as a 16:9 empty background. Keep the location, architecture, furniture, props, time of day, weather, lighting, color palette and composition from Image 1, extending the surroundings naturally to the left and right edges if needed to fill the 16:9 canvas. Keep the drawing exactly as in Image 1: line weight and line color, coloring, shading, brushwork, perspective and level of detail. Do not simplify, restyle or redesign anything. Remove all people and characters from the scene, filling in what is behind them naturally.'
+	return retryNote
+		? `${base} Fix these issues from the previous attempt: ${retryNote}`
+		: base
+}
+
+export function convertCgPrompt(retryNote?: string): string {
+	const base =
+		'Image 1 is the source illustration. Redraw the exact same picture from Image 1 as a 16:9 full scene illustration. Keep every character (face, hairstyle, outfit, pose, expression), object, background, lighting, color palette and overall composition from Image 1, extending the surroundings naturally to the left and right edges if needed to fill the 16:9 canvas. Keep the drawing exactly as in Image 1: line weight and line color, coloring, shading, highlights, brushwork and level of detail. Do not simplify, restyle or redesign anything.'
+	return retryNote
+		? `${base} Fix these issues from the previous attempt: ${retryNote}`
+		: base
+}
+
+type PassThroughUnit = {
+	kind: 'passthrough'
 	key: string
+	source: StyleReferenceRecord
 	label: string
-	gender: 'male' | 'female'
-	name: string
-	/** 发色特征描述（外形锁锚点）。 */
-	hairFeature: string
-	hairColor: string
-	eyeColor: string
-	/** 服装中文描述：颜色锁与内容描述共用同一措辞。 */
-	costume: string
-}): SampleSlot {
+}
+
+type ConversionUnit =
+	| {
+			kind: 'convert-sprite'
+			key: string
+			source: StyleReferenceRecord
+			figure: StyleFigure
+			label: string
+	  }
+	| {
+			kind: 'convert-scene'
+			key: string
+			source: StyleReferenceRecord
+			label: string
+	  }
+	| {
+			kind: 'convert-cg'
+			key: string
+			source: StyleReferenceRecord
+			label: string
+	  }
+
+function buildPhaseOnePlan(usable: readonly StyleReferenceRecord[]): {
+	passThroughs: PassThroughUnit[]
+	conversions: ConversionUnit[]
+} {
+	const passThroughs: PassThroughUnit[] = []
+	const spriteSources: {
+		source: StyleReferenceRecord
+		figures: StyleFigure[]
+	}[] = []
+	const sceneUnits: ConversionUnit[] = []
+	const cgUnits: ConversionUnit[] = []
+
+	for (const ref of usable) {
+		if (ref.assetType === 'sprite' && ref.cleanSprite) {
+			passThroughs.push({
+				kind: 'passthrough',
+				key: `orig:${ref.id}`,
+				source: ref,
+				label: '干净立绘直用',
+			})
+			continue
+		}
+		if (
+			(ref.assetType === 'sprite' || ref.assetType === 'cg') &&
+			ref.figures?.length
+		) {
+			spriteSources.push({ source: ref, figures: ref.figures })
+		}
+		if (ref.assetType === 'scene' && sceneUnits.length < maxConvertedScenes) {
+			sceneUnits.push({
+				kind: 'convert-scene',
+				key: `convert:scene:${ref.id}`,
+				source: ref,
+				label: `场景重画（${sceneUnits.length + 1}）`,
+			})
+		} else if (ref.assetType === 'cg' && cgUnits.length < maxConvertedCgs) {
+			cgUnits.push({
+				kind: 'convert-cg',
+				key: `convert:cg:${ref.id}`,
+				source: ref,
+				label: `CG重画（${cgUnits.length + 1}）`,
+			})
+		}
+	}
+
+	// 轮流抽取各原图中的人物（先取每张第 1 个主人物），总数封顶 12。
+	const convertedSprites: ConversionUnit[] = []
+	const maxFigures = Math.max(
+		0,
+		...spriteSources.map((entry) => entry.figures.length),
+	)
+	for (let fi = 0; fi < maxFigures; fi++) {
+		for (const entry of spriteSources) {
+			if (convertedSprites.length >= maxConvertedSprites) break
+			if (fi >= entry.figures.length) continue
+			const figure = entry.figures[fi]
+			convertedSprites.push({
+				kind: 'convert-sprite',
+				key: `convert:sprite:${entry.source.id}:${fi}`,
+				source: entry.source,
+				figure,
+				label: `立绘转换·${genderLabels[figure.gender]}（${convertedSprites.length + 1}）`,
+			})
+		}
+		if (convertedSprites.length >= maxConvertedSprites) break
+	}
+
 	return {
-		key: input.key,
-		assetType: 'sprite',
-		tags: { gender: input.gender },
-		kind: 'character',
-		label: input.label,
-		figure: { gender: input.gender },
-		character: {
-			name: input.name,
-			anchorFeatures: [input.hairFeature, `${input.eyeColor}眼睛，表情中性`],
-			keyColors: {
-				hair: input.hairColor,
-				eyes: input.eyeColor,
-				clothing: input.costume,
-			},
-		},
-		// 主体句只写一次：compileImagePrompt 的内容段全部来自 slots
-		// （description 不进 character/location/cg 的最终提示词），主体句
-		// 放在 slots.subject；description 是槽位的任务简报，不进提示词，
-		// 两边写同一句话是内容段自我重复。
-		description: `${input.name}的立绘。`,
-		slots: {
-			subject: `${input.name}穿着${input.costume}。`,
-			pose: '自然站立，双手垂在身侧，面向观者，表情中性。',
-			camera: '',
-			lighting: '均匀中性光，适合放在任何背景上，没有方向性强的投影。',
-			mood: '平静、中性。',
-		},
-		portrait: true,
-		transparent: true,
+		passThroughs,
+		conversions: [...convertedSprites, ...sceneUnits, ...cgUnits],
 	}
 }
 
-// 槽位 plan 与 prompts/style.sample.md 的 sample-roster 一一对应——提示词
-// 文件描述契约，这里是契约的确定性实现；改 roster 两边一起改。
-const slotPlan: readonly SampleSlot[] = [
-	spriteSlot({
-		key: 'sprite-female-dark',
-		label: '立绘·女性·深发色（沈梧）',
-		gender: 'female',
-		name: '沈梧',
-		hairFeature: '黑色长发扎成低马尾',
-		hairColor: '黑色',
-		eyeColor: '深棕色',
-		costume: '藏青色立领制服',
-	}),
-	spriteSlot({
-		key: 'sprite-female-light',
-		label: '立绘·女性·浅发色（白榆）',
-		gender: 'female',
-		name: '白榆',
-		hairFeature: '淡金色长直发',
-		hairColor: '淡金色',
-		eyeColor: '灰绿色',
-		costume: '米白色针织连衣裙',
-	}),
-	spriteSlot({
-		key: 'sprite-female-vivid',
-		label: '立绘·女性·鲜艳发色（朱离）',
-		gender: 'female',
-		name: '朱离',
-		hairFeature: '酒红色短发',
-		hairColor: '酒红色',
-		eyeColor: '琥珀色',
-		costume: '深灰色连帽衫',
-	}),
-	spriteSlot({
-		key: 'sprite-male-dark',
-		label: '立绘·男性·深发色（陈松）',
-		gender: 'male',
-		name: '陈松',
-		hairFeature: '黑色短发',
-		hairColor: '黑色',
-		eyeColor: '深棕色',
-		costume: '深灰色立领制服',
-	}),
-	spriteSlot({
-		key: 'sprite-male-light',
-		label: '立绘·男性·浅发色（苏杭）',
-		gender: 'male',
-		name: '苏杭',
-		hairFeature: '浅亚麻色短发',
-		hairColor: '浅亚麻色',
-		eyeColor: '灰蓝色',
-		costume: '浅灰色西装外套',
-	}),
-	spriteSlot({
-		key: 'sprite-male-vivid',
-		label: '立绘·男性·鲜艳发色（唐枫）',
-		gender: 'male',
-		name: '唐枫',
-		hairFeature: '赤褐色中长碎发',
-		hairColor: '赤褐色',
-		eyeColor: '深绿色',
-		costume: '深蓝色工装夹克',
-	}),
-	{
-		key: 'scene-classroom',
-		assetType: 'scene',
-		kind: 'location',
-		label: '场景·白昼教室',
-		description: '一间普通的学校教室，白昼，里面没有人。',
-		slots: {
-			subject: '一间学校教室：课桌椅整齐排列，黑板在正前方，侧面是一排大窗户。',
-			pose: '',
-			camera: '从教室后方向讲台方向看的平视广角构图。',
-			lighting: '白昼明亮的自然光从窗户照进来。',
-			mood: '安静、空旷。',
-		},
-		portrait: false,
-		transparent: false,
+const reviewOutput = obj({
+	pass: bool(),
+	issues: arr(str({ minLength: 1 })),
+})
+
+type ReviewVerdict = {
+	pass: boolean
+	issues: string[]
+}
+
+const reviewConvertPrompt = loadPrompt('style.review-convert')
+const reviewScenePrompt = loadPrompt('style.review-scene')
+
+function propagateHardStop(error: unknown, signal: AbortSignal): never {
+	if (error instanceof AgentRunError && error.kind === 'cancelled') throw error
+	for (
+		let current: unknown = error;
+		current instanceof Error;
+		current = current.cause
+	) {
+		if (current instanceof SpendBudgetError) throw current
+	}
+	signal.throwIfAborted()
+	throw error
+}
+
+async function reviewConversion(
+	ctx: StepContext,
+	connection: TextConnection,
+	kind: ConversionUnit['kind'],
+	source: { mimeType: string; bytes: Buffer },
+	candidate: { mimeType: string; bytes: Buffer },
+	unitKey: string,
+	attempt: number,
+): Promise<ReviewVerdict> {
+	const capture = usageCapture()
+	const agentCtx = visionAgentContext(connection, ctx.signal, capture.events)
+	const promptAsset =
+		kind === 'convert-sprite' ? reviewConvertPrompt : reviewScenePrompt
+	const promptVars =
+		kind === 'convert-sprite'
+			? ({} as Record<string, string>)
+			: { kind: kind === 'convert-scene' ? 'scene' : 'cg' }
+	const sourceHash = createHash('sha256').update(source.bytes).digest('hex')
+	const candidateHash = createHash('sha256')
+		.update(candidate.bytes)
+		.digest('hex')
+
+	let result: RunResult<ReviewVerdict>
+	try {
+		result = await runStructured(
+			{
+				prompt: promptAsset.ref,
+				role: 'visual',
+				cache: 'long',
+				finishTool: {
+					name: 'submit_sample_review',
+					description:
+						'Submit the pass/fail review verdict for the converted sample against the source image. Submit exactly once.',
+				},
+				system: () => [{ title: 'role', body: promptAsset.render(promptVars) }],
+				context: () => [
+					{
+						type: 'text' as const,
+						text: '图 A 是原图，图 B 是转换结果。对比图 A 和图 B，通过 submit_sample_review 提交审核结果。',
+					},
+					{ type: 'text' as const, text: '图 A：' },
+					{
+						type: 'image' as const,
+						mimeType: source.mimeType,
+						data: source.bytes.toString('base64'),
+					},
+					{ type: 'text' as const, text: '图 B：' },
+					{
+						type: 'image' as const,
+						mimeType: candidate.mimeType,
+						data: candidate.bytes.toString('base64'),
+					},
+				],
+				task: () =>
+					'Compare Image B against Image A and submit the review verdict via submit_sample_review.',
+				tools: [],
+				output: reviewOutput,
+				verifierVersion: '1',
+				budget: { turns: 2, softAt: 1 },
+				onExhausted: 'escalate',
+				scope: {
+					stage: 'style-library-sample-review',
+					key: `style-library-sample-review:${ctx.styleId}:${unitKey}:${attempt}`,
+				},
+			},
+			{ kind, sourceHash, candidateHash, attempt },
+			agentCtx,
+		)
+	} catch (error) {
+		propagateHardStop(error, ctx.signal)
+	}
+	if (result.status === 'escalated')
+		throw new Error(`样本审核模型没有给出判定：${result.reason}`)
+	if (result.status === 'policy_blocked')
+		throw new Error('样本审核被内容策略拦截')
+	ctx.recordUsage.text(
+		connection.model,
+		totalsToUsage(capture.totals, agentCtx.model),
+		agentCtx.model,
+	)
+	return result.value
+}
+
+const fillDesignOutput = obj({
+	characters: arr(
+		obj({
+			name: str({ minLength: 1 }),
+			gender: oneOf(['male', 'female'] as const),
+			age: oneOf(['child', 'teen', 'adult', 'elder'] as const),
+			hair: str({ minLength: 1 }),
+			eyes: str({ minLength: 1 }),
+			build: str({ minLength: 1 }),
+			costume: str({ minLength: 1 }),
+			colors: obj({
+				hair: str({ minLength: 1 }),
+				eyes: str({ minLength: 1 }),
+				clothing: str({ minLength: 1 }),
+			}),
+		}),
+	),
+})
+
+type FillDesignPayload = {
+	characters: Omit<StyleFillDesign, 'key'>[]
+}
+
+const fillDesignPrompt = loadPrompt('style.fill-design')
+
+function pickMissingAges(presentAges: Set<AgeBand>, count: number): AgeBand[] {
+	const missingPrimary = primaryAgeBands.filter((age) => !presentAges.has(age))
+	const missingSecondary = secondaryAgeBands.filter(
+		(age) => !presentAges.has(age),
+	)
+	const ordered: AgeBand[] = [...missingPrimary, ...missingSecondary]
+	let cycleIndex = 0
+	while (ordered.length < count) {
+		ordered.push(primaryAgeBands[cycleIndex % primaryAgeBands.length])
+		cycleIndex += 1
+	}
+	return ordered.slice(0, count)
+}
+
+function selectFillDesignReferences(
+	usable: readonly StyleReferenceRecord[],
+): StyleReferenceRecord[] {
+	const characterOriginals = usable.filter(
+		(ref) => ref.assetType === 'sprite' || ref.assetType === 'cg',
+	)
+	const sceneOriginals = usable.filter((ref) => ref.assetType === 'scene')
+	return [...characterOriginals, ...sceneOriginals].slice(
+		0,
+		maxFillDesignReferences,
+	)
+}
+
+async function designFillCharacters(
+	ctx: StepContext,
+	connection: TextConnection,
+	usable: readonly StyleReferenceRecord[],
+	slots: readonly { key: string; gender: Gender; age: AgeBand }[],
+): Promise<StyleFillDesign[]> {
+	const refs = selectFillDesignReferences(usable)
+	const preparedRefs = await Promise.all(
+		refs.map(async (ref) => {
+			const path = ctx.store.referenceFilePath(ctx.styleId, ref.file)
+			const raw = await readFile(path)
+			return prepareVisionImage(raw, ref.file)
+		}),
+	)
+	const refHashes = preparedRefs.map((img) =>
+		createHash('sha256').update(img.bytes).digest('hex'),
+	)
+	const slotSummary = slots
+		.map(
+			(slot, index) =>
+				`${index + 1}. gender=${slot.gender}, age=${slot.age}（${ageLabels[slot.age]}${genderLabels[slot.gender]}）`,
+		)
+		.join('\n')
+
+	const capture = usageCapture()
+	const agentCtx = visionAgentContext(connection, ctx.signal, capture.events)
+	let result: RunResult<FillDesignPayload>
+	try {
+		result = await runStructured(
+			{
+				prompt: fillDesignPrompt.ref,
+				role: 'visual',
+				cache: 'long',
+				finishTool: {
+					name: 'submit_fill_designs',
+					description:
+						'Submit the designed character sheets matching the requested slots. Submit exactly once.',
+				},
+				system: () => [{ title: 'role', body: fillDesignPrompt.render({}) }],
+				context: () => [
+					{
+						type: 'text' as const,
+						text: `请设计 ${slots.length} 个新角色，按编号与性别、年龄段要求一一对应：\n${slotSummary}\n\n通过 submit_fill_designs 提交。`,
+					},
+					...preparedRefs.flatMap((img, index) => [
+						{ type: 'text' as const, text: `参考图 ${index + 1}：` },
+						{
+							type: 'image' as const,
+							mimeType: img.mimeType,
+							data: img.bytes.toString('base64'),
+						},
+					]),
+				],
+				task: () =>
+					'Design the requested new characters consistent with the reference style and submit via submit_fill_designs.',
+				tools: [],
+				output: fillDesignOutput,
+				verifierVersion: '1',
+				budget: { turns: 2, softAt: 1 },
+				onExhausted: 'escalate',
+				scope: {
+					stage: 'style-library-fill-design',
+					key: `style-library-fill-design:${ctx.styleId}`,
+				},
+			},
+			{ slots, refHashes },
+			agentCtx,
+		)
+	} catch (error) {
+		propagateHardStop(error, ctx.signal)
+	}
+	if (result.status === 'escalated')
+		throw new Error(`补画角色设计模型没有给出结果：${result.reason}`)
+	if (result.status === 'policy_blocked')
+		throw new Error('补画角色设计被内容策略拦截')
+	ctx.recordUsage.text(
+		connection.model,
+		totalsToUsage(capture.totals, agentCtx.model),
+		agentCtx.model,
+	)
+
+	const designed = result.value.characters
+	if (designed.length < slots.length) {
+		throw new Error(
+			`补画角色设计数量不足：需要 ${slots.length} 个，模型返回 ${designed.length} 个`,
+		)
+	}
+	return slots.map((slot, index) => ({
+		...designed[index],
+		key: slot.key,
+		gender: slot.gender,
+		age: slot.age,
+	}))
+}
+
+type SampleMetadata = {
+	assetType: 'sprite' | 'scene' | 'cg'
+	tags?: { gender?: Gender; age?: AgeBand }
+	slot: string
+	sampleSource: 'original' | 'converted' | 'fill'
+	sourceReferenceId?: string
+}
+
+function slotRefId(slot: string): string {
+	return createHash('sha256').update(slot).digest('hex').slice(0, 12)
+}
+
+function pendingConversionPath(
+	styleDir: string,
+	slot: string,
+	attempt: 1 | 2,
+): string {
+	return join(styleDir, 'samples', `pending-${slotRefId(slot)}-${attempt}.img`)
+}
+
+async function fileExists(path: string): Promise<boolean> {
+	try {
+		await access(path)
+		return true
+	} catch {
+		return false
+	}
+}
+
+async function writeAtomicFile(
+	target: string,
+	bytes: Uint8Array,
+): Promise<void> {
+	const samplesDir = join(target, '..')
+	await mkdir(samplesDir).catch((error: unknown) => {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+	})
+	const temporary = `${target}.tmp-${randomUUID()}`
+	try {
+		await writeFile(temporary, bytes, { flag: 'wx', flush: true })
+		await rename(temporary, target)
+	} catch (error) {
+		await rm(temporary, { force: true })
+		throw error
+	}
+}
+
+async function cleanupTempSampleFiles(styleDir: string): Promise<void> {
+	const samplesDir = join(styleDir, 'samples')
+	let entries: string[]
+	try {
+		entries = await readdir(samplesDir)
+	} catch {
+		return
+	}
+	for (const name of entries) {
+		if (name.includes('.tmp-')) {
+			await rm(join(samplesDir, name), { force: true })
+		}
+	}
+}
+
+async function cleanupPendingConversionFiles(
+	styleDir: string,
+	slot: string,
+): Promise<void> {
+	await rm(pendingConversionPath(styleDir, slot, 1), { force: true })
+	await rm(pendingConversionPath(styleDir, slot, 2), { force: true })
+}
+
+function pushSampleRecord(
+	draft: {
+		references: StyleReferenceRecord[]
+		conversionPending?: { slot: string; issues: string[] }[]
 	},
-	{
-		key: 'scene-residential',
-		assetType: 'scene',
-		kind: 'location',
-		label: '场景·傍晚住宅街',
-		description: '一条安静的住宅街，傍晚，路上没有人。',
-		slots: {
-			subject: '一条住宅街：两旁是低矮的住宅楼和电线杆，路面向远处延伸。',
-			pose: '',
-			camera: '沿街面向远处看的平视构图。',
-			lighting: '傍晚的暖色天光，天空带一点橙色渐变。',
-			mood: '安静、日常。',
-		},
-		portrait: false,
-		transparent: false,
-	},
-	{
-		key: 'cg-desk',
-		assetType: 'cg',
-		kind: 'cg',
-		label: 'CG·窗边书桌',
-		description: '一名少年坐在房间窗边的书桌前，房间里只有他一人。',
-		slots: {
-			subject: '一名短发的少年坐在窗边的书桌前，手边摊着一本书。',
-			pose: '他坐在椅子上，上身微微前倾，目光落在书页上。',
-			camera: '从房间斜后方看向窗边的半身构图。',
-			lighting: '白昼柔和的自然光从窗户照进房间。',
-			mood: '安静、专注。',
-		},
-		portrait: false,
-		transparent: false,
-	},
-	{
-		key: 'cg-window',
-		assetType: 'cg',
-		kind: 'cg',
-		label: 'CG·窗边站立',
-		description: '一名少女站在房间的窗边望向窗外，房间里只有她一人。',
-		slots: {
-			subject: '一名长发的少女站在窗边，望着窗外。',
-			pose: '她侧身站着，一只手轻轻搭在窗框上。',
-			camera: '从房间内部看向她背影方向的全身构图。',
-			lighting: '白昼柔和的自然光从窗户照进房间。',
-			mood: '安静、日常。',
-		},
-		portrait: false,
-		transparent: false,
-	},
-]
+	refId: string,
+	file: string,
+	metadata: SampleMetadata,
+): void {
+	const already = draft.references.some(
+		(ref) =>
+			ref.origin === 'sample' &&
+			ref.slot === metadata.slot &&
+			ref.sampleStatus !== 'discarded',
+	)
+	if (!already) {
+		draft.references.push({
+			id: refId,
+			file,
+			assetType: metadata.assetType,
+			...(metadata.tags ? { tags: { ...metadata.tags } } : {}),
+			color: 'color',
+			origin: 'sample',
+			classificationEdited: false,
+			slot: metadata.slot,
+			sampleStatus: 'pending',
+			sampleSource: metadata.sampleSource,
+			...(metadata.sourceReferenceId
+				? { sourceReferenceId: metadata.sourceReferenceId }
+				: {}),
+		})
+	}
+	if (draft.conversionPending?.length) {
+		draft.conversionPending = draft.conversionPending.filter(
+			(entry) => entry.slot !== metadata.slot,
+		)
+	}
+}
+
+async function tryAdoptExistingSample(
+	ctx: StepContext,
+	metadata: SampleMetadata,
+): Promise<boolean> {
+	const refId = slotRefId(metadata.slot)
+	const file = `samples/${refId}.webp`
+	const path = join(ctx.store.styleDir(ctx.styleId), file)
+	if (!(await fileExists(path))) return false
+	await ctx.store.update(ctx.styleId, (draft) => {
+		pushSampleRecord(draft, refId, file, metadata)
+	})
+	await cleanupPendingConversionFiles(
+		ctx.store.styleDir(ctx.styleId),
+		metadata.slot,
+	)
+	return true
+}
+
+async function persistSample(
+	ctx: StepContext,
+	bytes: Buffer,
+	metadata: SampleMetadata,
+): Promise<void> {
+	const webp = await toLosslessWebp(bytes)
+	const current = await ctx.store.get(ctx.styleId)
+	const candidateId = slotRefId(metadata.slot)
+	const idTaken = current.references.some(
+		(ref) => ref.id === candidateId && ref.slot !== metadata.slot,
+	)
+	const refId = idTaken
+		? randomUUID().replaceAll('-', '').slice(0, 12)
+		: candidateId
+	const file = `samples/${refId}.webp`
+	const path = join(ctx.store.styleDir(ctx.styleId), file)
+	await writeAtomicFile(path, webp)
+	try {
+		await ctx.store.update(ctx.styleId, (draft) => {
+			pushSampleRecord(draft, refId, file, metadata)
+		})
+	} catch (error) {
+		await rm(path, { force: true })
+		throw error
+	}
+}
 
 export async function runSamples(ctx: StepContext): Promise<void> {
 	if (!ctx.render) renderUnavailable()
 	const render = ctx.render
+	const styleDir = ctx.store.styleDir(ctx.styleId)
+	await cleanupTempSampleFiles(styleDir)
 	const style = await ctx.store.get(ctx.styleId)
 	const styleText = effectiveDescription(style)
 	if (!styleText.trim())
 		throw new Error('还没有画风描述，先让前两步跑出画风描述再生成样本')
+	const usable = usableOriginals(style.references)
+	if (!usable.length) throw new Error('没有可用的彩色原图参考，无法生成样本')
 
-	// 断点：已有非 discarded 样本条目的槽位视为已生成（样本文件随条目
-	// 一并落盘才算完成——写文件在 update 之前，崩溃的极端情况是多一份
-	// 孤儿文件，不会缺样本）。discarded 是创作者明确不要这张，重跑补
-	// 生成新的一张。
-	const existing = new Set(
+	const existingSlots = new Set(
 		style.references.flatMap((reference) =>
 			reference.origin === 'sample' &&
 			reference.slot &&
@@ -257,135 +648,392 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 				: [],
 		),
 	)
-	const usable = usableOriginals(style.references)
-	// 没有可用原图的素材类型整槽跳过：样本的意义是替原图当参考，
-	// 没有该类参考的画风库不假装有该类样本（契约 §6：步仍完成，
-	// 进度里说明跳过原因）。
-	const slots = slotPlan.filter((slot) => !existing.has(slot.key))
-	const skippedType = new Set<'sprite' | 'scene' | 'cg'>()
-	for (const slot of slots) {
-		if (!usable.some((reference) => reference.assetType === slot.assetType))
-			skippedType.add(slot.assetType)
-	}
-	const runnable = slots.filter((slot) => !skippedType.has(slot.assetType))
-	const total = runnable.length
-	if (skippedType.size) {
-		const names = [...skippedType]
-			.map((type) => ({ sprite: '立绘', scene: '场景', cg: 'CG' })[type])
-			.join('、')
+	const droppedSlots = new Set(style.droppedSampleSlots ?? [])
+
+	const plan = buildPhaseOnePlan(usable)
+	const pendingPassThroughs = plan.passThroughs.filter(
+		(unit) => !existingSlots.has(unit.key),
+	)
+	const pendingConversions = plan.conversions.filter(
+		(unit) => !existingSlots.has(unit.key) && !droppedSlots.has(unit.key),
+	)
+
+	if (pendingConversions.length && !ctx.vision)
+		throw new Error('视觉模型未配置，无法审核转换样本')
+
+	let done = 0
+	let total = pendingPassThroughs.length + pendingConversions.length
+	ctx.progress({ detail: '准备生成样本', imagesDone: 0, imagesTotal: total })
+
+	// 1. 干净立绘原图直用（无模型调用）。
+	for (const unit of pendingPassThroughs) {
+		ctx.signal.throwIfAborted()
+		const metadata: SampleMetadata = {
+			assetType: 'sprite',
+			...(unit.source.tags ? { tags: unit.source.tags } : {}),
+			slot: unit.key,
+			sampleSource: 'original',
+			sourceReferenceId: unit.source.id,
+		}
+		if (!(await tryAdoptExistingSample(ctx, metadata))) {
+			const path = ctx.store.referenceFilePath(ctx.styleId, unit.source.file)
+			const rawBytes = await readFile(path)
+			await persistSample(ctx, rawBytes, metadata)
+		}
+		done += 1
 		ctx.progress({
-			detail: `生成样本（${names}类没有可用的彩色原图参考，对应槽位跳过）`,
-			imagesDone: 0,
+			detail: `已复用原图立绘：${unit.label}`,
+			imagesDone: done,
 			imagesTotal: total,
 		})
-	} else {
-		ctx.progress({ detail: '生成样本', imagesDone: 0, imagesTotal: total })
 	}
 
-	let generated = 0
-	for (const [slotPosition, slot] of runnable.entries()) {
+	// 2. 非干净立绘人物转换 + 场景/CG 16:9 转换（先落盘候选字节再审核，最多重画 1 次）。
+	for (const [position, unit] of pendingConversions.entries()) {
 		ctx.signal.throwIfAborted()
-		// 每张图参考在生成时现取：创作者中途删参考图时，下一张立刻按
-		// 最新列表挑（契约 §3：分析中也可删，运行中的步骤读到最新列表）。
 		const current = await ctx.store.get(ctx.styleId)
-		const picked = pickStyleReferences(
-			current.references,
-			slot.assetType,
-			slot.figure,
+		const source = current.references.find(
+			(candidate) => candidate.id === unit.source.id,
 		)
-		if (!picked.length) {
-			// 跑到一半该类参考被删光：与开工时的跳过同语义——跳过并在
-			// 进度里说明，步骤照样完成剩下的槽位。
+		if (!source) {
 			ctx.progress({
-				detail: `生成样本（${slot.label}没有可用的彩色原图参考，跳过）`,
-				imagesDone: generated,
+				detail: `生成样本（${unit.label}对应原图已删除，跳过）`,
+				imagesDone: done,
 				imagesTotal: total,
 			})
 			continue
 		}
-		const refs = await readReferencePngs(ctx, picked)
-		const prompt = compileStylePrompt({
-			kind: slot.kind,
-			description: slot.description,
-			style: styleText,
-			referenceCount: refs.length,
-			characters: slot.character
-				? [
-						sampleCharacter(
-							slot.character.name,
-							slot.character.anchorFeatures,
-							slot.character.keyColors,
-						),
-					]
-				: [],
-			slots: slot.slots,
-		})
+
+		const assetType =
+			unit.kind === 'convert-sprite'
+				? 'sprite'
+				: unit.kind === 'convert-scene'
+					? 'scene'
+					: 'cg'
+		const tags =
+			unit.kind === 'convert-sprite'
+				? { gender: unit.figure.gender, age: unit.figure.age }
+				: source.tags
+		const metadata: SampleMetadata = {
+			assetType,
+			...(tags ? { tags } : {}),
+			slot: unit.key,
+			sampleSource: 'converted',
+			sourceReferenceId: source.id,
+		}
+
+		// 若上次在「写出最终样本文件」与「写入 style.json」之间中断，直接收编不重画不重审。
+		if (await tryAdoptExistingSample(ctx, metadata)) {
+			done += 1
+			ctx.progress({
+				detail: `生成样本：${unit.label}`,
+				imagesDone: done,
+				imagesTotal: total,
+			})
+			continue
+		}
+
+		if (!ctx.vision) throw new Error('视觉模型未配置，无法审核转换样本')
+		const vision = ctx.vision
+		const [sourcePng] = await readReferencePngs(ctx, [source])
+		const sourceVision = await prepareVisionImage(sourcePng, source.file)
+		const isSprite = unit.kind === 'convert-sprite'
+		const size = sampleSize(isSprite)
+		const buildPrompt = (retryNote?: string) => {
+			if (unit.kind === 'convert-sprite')
+				return convertSpritePrompt(unit.figure.locator, retryNote)
+			if (unit.kind === 'convert-scene') return convertScenePrompt(retryNote)
+			return convertCgPrompt(retryNote)
+		}
+
 		ctx.progress({
-			detail: `生成样本：${slot.label}`,
-			imagesDone: generated,
+			detail: `生成样本：${unit.label}`,
+			imagesDone: done,
 			imagesTotal: total,
 		})
 		ctx.signal.throwIfAborted()
-		const result = await render(
-			prompt,
-			refs,
-			sampleSize(slot.portrait),
-			slot.transparent,
+
+		const savedPending = current.conversionPending?.find(
+			(entry) => entry.slot === unit.key,
 		)
-		if ('error' in result) {
-			// 取消是中断不是失败：signal 中止后渲染句柄返回 cancelled，
-			// 抛 AbortError 让 runner 把步落回 pending 而不是 failed。
-			if (result.error.code === 'cancelled') ctx.signal.throwIfAborted()
-			// 底层 provider 原文不进给创作者看的摘要：按槽位中文名指代，
-			// 原文落 details（界面 Details 折叠展示）。
-			throw new StyleStepError(
-				`生成样本「${slot.label}」失败，点重试可以只补没画出来的`,
-				[
-					{
-						index: slotPosition + 1,
-						unit: `样本·${slot.label}`,
-						message: result.error.message,
-					},
-				],
+		const attempts: readonly (1 | 2)[] = savedPending ? [2] : [1, 2]
+		let lastIssues: string[] = savedPending ? [...savedPending.issues] : []
+		let acceptedBytes: Buffer | undefined
+
+		for (const attempt of attempts) {
+			const pendingFile = pendingConversionPath(styleDir, unit.key, attempt)
+			let candidateBytes: Buffer
+			if (await fileExists(pendingFile)) {
+				candidateBytes = await readFile(pendingFile)
+			} else {
+				const retryNote =
+					attempt === 2 && lastIssues.length ? lastIssues.join('；') : undefined
+				const renderResult = await render(
+					buildPrompt(retryNote),
+					[sourcePng],
+					size,
+					isSprite,
+				)
+				if ('error' in renderResult) {
+					if (renderResult.error.code === 'cancelled')
+						ctx.signal.throwIfAborted()
+					throw new StyleStepError(
+						`生成样本「${unit.label}」失败，点重试可以只补没画出来的`,
+						[
+							{
+								index: position + 1,
+								unit: `样本·${unit.label}`,
+								message: renderResult.error.message,
+							},
+						],
+					)
+				}
+				// 已付费画出的候选图先落盘再检查中断，重跑只补审核而不重新付费画图。
+				await writeAtomicFile(pendingFile, renderResult.bytes)
+				candidateBytes = renderResult.bytes
+			}
+			ctx.signal.throwIfAborted()
+
+			const candidateVision = await prepareVisionImage(
+				candidateBytes,
+				'candidate.png',
 			)
-		}
-		const webp = await toLosslessWebp(result.bytes)
-		const refId = randomUUID().replaceAll('-', '').slice(0, 12)
-		const file = `samples/${refId}.webp`
-		const path = join(ctx.store.styleDir(ctx.styleId), file)
-		await mkdir(dirname(path)).catch((error: unknown) => {
-			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-		})
-		await writeFile(path, webp)
-		try {
-			await ctx.store.update(ctx.styleId, (draft) => {
-				draft.references.push({
-					id: refId,
-					file,
-					assetType: slot.assetType,
-					...(slot.tags ? { tags: { ...slot.tags } } : {}),
-					color: 'color',
-					origin: 'sample',
-					classificationEdited: false,
-					slot: slot.key,
-					sampleStatus: 'pending',
+			const verdict = await reviewConversion(
+				ctx,
+				vision,
+				unit.kind,
+				sourceVision,
+				candidateVision,
+				unit.key,
+				attempt,
+			)
+			if (verdict.pass) {
+				acceptedBytes = candidateBytes
+				break
+			}
+			lastIssues = verdict.issues
+			if (attempt === 1) {
+				await ctx.store.update(ctx.styleId, (draft) => {
+					const rest = (draft.conversionPending ?? []).filter(
+						(entry) => entry.slot !== unit.key,
+					)
+					draft.conversionPending = [
+						...rest,
+						{ slot: unit.key, issues: [...lastIssues] },
+					]
 				})
-			})
-		} catch (error) {
-			await rm(path, { force: true })
-			throw error
+				await rm(pendingFile, { force: true })
+				ctx.progress({
+					detail: `样本未通过审核，正在重画：${unit.label}`,
+					imagesDone: done,
+					imagesTotal: total,
+				})
+				ctx.signal.throwIfAborted()
+			}
 		}
-		// 已完成的付费生成先落盘（上面的写文件 + 条目），再响应中断——
-		// 中断丢弃已付费的字节会在重跑时重复烧钱；abort 打断在飞请求由
-		// render 句柄的 signal 负责，这里保住的是「打断前已经画完」的图。
+
+		if (!acceptedBytes) {
+			await ctx.store.update(ctx.styleId, (draft) => {
+				const dropped = new Set(draft.droppedSampleSlots ?? [])
+				dropped.add(unit.key)
+				draft.droppedSampleSlots = [...dropped]
+				if (draft.conversionPending?.length) {
+					draft.conversionPending = draft.conversionPending.filter(
+						(entry) => entry.slot !== unit.key,
+					)
+				}
+			})
+			await cleanupPendingConversionFiles(styleDir, unit.key)
+			done += 1
+			const reason = lastIssues.length ? `（${lastIssues.join('；')}）` : ''
+			ctx.progress({
+				detail: `样本重画后仍未通过审核，已跳过：${unit.label}${reason}`,
+				imagesDone: done,
+				imagesTotal: total,
+			})
+			continue
+		}
+
+		await persistSample(ctx, acceptedBytes, metadata)
+		await cleanupPendingConversionFiles(styleDir, unit.key)
 		ctx.signal.throwIfAborted()
-		generated += 1
+		done += 1
 		ctx.progress({
-			detail: `生成样本：${slot.label}`,
-			imagesDone: generated,
+			detail: `生成样本：${unit.label}`,
+			imagesDone: done,
 			imagesTotal: total,
 		})
 	}
+
+	// 3. 补画：立绘目标总计 ≥ 6 且男女各 ≥ 3。
+	const afterPhaseOne = await ctx.store.get(ctx.styleId)
+	const spriteSamples = afterPhaseOne.references.filter(
+		(ref) =>
+			ref.origin === 'sample' &&
+			ref.assetType === 'sprite' &&
+			ref.sampleStatus !== 'discarded',
+	)
+	const femaleSprites = spriteSamples.filter(
+		(ref) => ref.tags?.gender === 'female',
+	)
+	const maleSprites = spriteSamples.filter((ref) => ref.tags?.gender === 'male')
+	const needFemale = Math.max(0, targetSpritePerGender - femaleSprites.length)
+	const needMale = Math.max(0, targetSpritePerGender - maleSprites.length)
+
+	if (needFemale > 0 || needMale > 0) {
+		const currentUsable = usableOriginals(afterPhaseOne.references)
+		if (currentUsable.length > 0) {
+			const drawnSlots = new Set(
+				afterPhaseOne.references.flatMap((ref) =>
+					ref.origin === 'sample' &&
+					ref.slot &&
+					ref.sampleStatus !== 'discarded'
+						? [ref.slot]
+						: [],
+				),
+			)
+			const unfulfilled = (afterPhaseOne.fillDesigns ?? []).filter(
+				(design) => !drawnSlots.has(design.key),
+			)
+			const reusedFemale = unfulfilled
+				.filter((design) => design.gender === 'female')
+				.slice(0, needFemale)
+			const reusedMale = unfulfilled
+				.filter((design) => design.gender === 'male')
+				.slice(0, needMale)
+			const shortFemale = needFemale - reusedFemale.length
+			const shortMale = needMale - reusedMale.length
+
+			let newlyDesigned: StyleFillDesign[] = []
+			if (shortFemale > 0 || shortMale > 0) {
+				if (!ctx.vision) throw new Error('视觉模型未配置，无法设计补画角色')
+				const femaleAgesPresent = new Set<AgeBand>([
+					...femaleSprites.flatMap((r) => (r.tags?.age ? [r.tags.age] : [])),
+					...reusedFemale.map((d) => d.age),
+				])
+				const maleAgesPresent = new Set<AgeBand>([
+					...maleSprites.flatMap((r) => (r.tags?.age ? [r.tags.age] : [])),
+					...reusedMale.map((d) => d.age),
+				])
+				const existingCount = (afterPhaseOne.fillDesigns ?? []).length
+				const slotsToDesign: { key: string; gender: Gender; age: AgeBand }[] =
+					[]
+				for (const age of pickMissingAges(femaleAgesPresent, shortFemale)) {
+					slotsToDesign.push({
+						key: `fill:female:${existingCount + slotsToDesign.length}`,
+						gender: 'female',
+						age,
+					})
+				}
+				for (const age of pickMissingAges(maleAgesPresent, shortMale)) {
+					slotsToDesign.push({
+						key: `fill:male:${existingCount + slotsToDesign.length}`,
+						gender: 'male',
+						age,
+					})
+				}
+				ctx.progress({
+					detail: '设计补画角色',
+					imagesDone: done,
+					imagesTotal:
+						total +
+						slotsToDesign.length +
+						reusedFemale.length +
+						reusedMale.length,
+				})
+				ctx.signal.throwIfAborted()
+				newlyDesigned = await designFillCharacters(
+					ctx,
+					ctx.vision,
+					currentUsable,
+					slotsToDesign,
+				)
+				await ctx.store.update(ctx.styleId, (draft) => {
+					draft.fillDesigns = [...(draft.fillDesigns ?? []), ...newlyDesigned]
+				})
+				ctx.signal.throwIfAborted()
+			}
+
+			const fillJobs = [...reusedFemale, ...reusedMale, ...newlyDesigned]
+			total += fillJobs.length
+			for (const [fillIndex, design] of fillJobs.entries()) {
+				ctx.signal.throwIfAborted()
+				const current = await ctx.store.get(ctx.styleId)
+				const currentStyleText = effectiveDescription(current)
+				const picked = pickFillStyleReferences(current.references, {
+					gender: design.gender,
+					age: design.age,
+				})
+				if (!picked.length) {
+					ctx.progress({
+						detail: `生成补画样本（${design.name}没有可用的彩色原图参考，跳过）`,
+						imagesDone: done,
+						imagesTotal: total,
+					})
+					continue
+				}
+				const refs = await readReferencePngs(ctx, picked)
+				const prompt = compileStylePrompt({
+					kind: 'character',
+					description: `${design.name}的立绘。`,
+					style: currentStyleText,
+					referenceCount: refs.length,
+					characters: [
+						sampleCharacter(
+							design.name,
+							[design.hair, design.eyes, design.build],
+							design.colors,
+						),
+					],
+					slots: {
+						subject: `${design.name}，一名${ageLabels[design.age]}${genderLabels[design.gender]}，穿着${design.costume}`,
+						pose: '自然站立，面向观者，表情平静。',
+						camera: '',
+						lighting: '',
+						mood: '平静。',
+					},
+				})
+				const unitLabel = `补画·${genderLabels[design.gender]}（${design.name}）`
+				ctx.progress({
+					detail: `生成样本：${unitLabel}`,
+					imagesDone: done,
+					imagesTotal: total,
+				})
+				const metadata: SampleMetadata = {
+					assetType: 'sprite',
+					tags: { gender: design.gender, age: design.age },
+					slot: design.key,
+					sampleSource: 'fill',
+				}
+				if (!(await tryAdoptExistingSample(ctx, metadata))) {
+					ctx.signal.throwIfAborted()
+					const result = await render(prompt, refs, sampleSize(true), true)
+					if ('error' in result) {
+						if (result.error.code === 'cancelled') ctx.signal.throwIfAborted()
+						throw new StyleStepError(
+							`生成样本「${unitLabel}」失败，点重试可以只补没画出来的`,
+							[
+								{
+									index: pendingConversions.length + fillIndex + 1,
+									unit: `样本·${unitLabel}`,
+									message: result.error.message,
+								},
+							],
+						)
+					}
+					await persistSample(ctx, result.bytes, metadata)
+				}
+				ctx.signal.throwIfAborted()
+				done += 1
+				ctx.progress({
+					detail: `生成样本：${unitLabel}`,
+					imagesDone: done,
+					imagesTotal: total,
+				})
+			}
+		}
+	}
+
 	await ctx.store.update(ctx.styleId, (draft) => {
 		draft.steps.samples = { state: 'done' }
 	})

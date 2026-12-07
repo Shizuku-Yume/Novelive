@@ -7,13 +7,11 @@ import type { StyleStatus } from './types'
  * commands（方向相反），因此推导落在这个无依赖的纯模块里。
  *
  * 规则：
- * - ready 是粘性的：只有 confirmTrial 能进入，确认后不因后续编辑自动
- *   退出（重新分析/重画试画把状态归零由 startAnalysis/redrawTrial
- *   显式做）。
+ * - ready 是粘性的：只有 styleLibrary.confirm 能进入，确认后不因后续编辑
+ *   自动退出（重新分析由 startAnalysis 显式归零）。
  * - 任一步 failed → needs_attention。
- * - 四步全部 done（且无 failed 步）→ review（待确认）：样本确认只是
- *   confirmTrial 的前置门槛，不再是状态门槛——四步跑完分析就已经
- *   结束，停在 analyzing 是界面对创作者撒谎。
+ * - 三步全部 done（且无 failed 步）→ review（待确认）：样本确认只是
+ *   confirm 入库的前置门槛，不再是状态门槛。
  * - 其余（步未跑完/被中断）为 analyzing。
  */
 export function deriveStyleStatus(style: {

@@ -38,7 +38,8 @@ const require = createRequire(
  */
 
 const cassetteSource = 'tests/fixtures/cassettes/style-library/cassette.jsonl'
-const outputDir = process.env.NL_STYLE_SHOT_DIR ?? '/tmp/vd-07/e2e/screenshots'
+const outputDir =
+	process.env.NL_STYLE_SHOT_DIR ?? '.workflow/evidence/style-samples/ui'
 
 /**
  * 启动前预写的 config.json：只负责把主题落盘。形状严格对齐应用自己写出的
@@ -372,7 +373,7 @@ for (const theme of ['dark', 'light'] as const) {
 		try {
 			// 第一个画风跑完分析到 review（样本待确认），第二个停在分析中。
 			const reviewId = await seedStyle(page, root, '柚子社')
-			// 等 review：四步 done 且有 pending 样本。直接轮询 IPC 快照。
+			// 等 review：三步 done 且有 pending 样本。直接轮询 IPC 快照。
 			await expect
 				.poll(
 					async () => {
@@ -398,7 +399,7 @@ for (const theme of ['dark', 'light'] as const) {
 				)
 				.toBe(true)
 
-			// 列表页：一个 review（四步完成、样本待确认）+ 一个分析中。
+			// 列表页：一个 review（三步完成、样本待确认）+ 一个分析中。
 			const analyzingId = await seedStyle(page, root, '新海诚动画')
 			await page.evaluate((hash) => {
 				location.hash = hash
@@ -436,7 +437,7 @@ for (const theme of ['dark', 'light'] as const) {
 				.toBeGreaterThan(0)
 			await shotDetail(app, page, `detail-analysis-${theme}`)
 
-			// 列表页：review（四步完成、样本待确认）+ 分析中两状态同框。
+			// 列表页：review（三步完成、样本待确认）+ 分析中两状态同框。
 			await page.evaluate((hash) => {
 				location.hash = hash
 			}, '#/styles')
@@ -450,8 +451,7 @@ for (const theme of ['dark', 'light'] as const) {
 			await shot(page, `create-dialog-${theme}`)
 			await page.keyboard.press('Escape')
 
-			// review 详情：样本待确认 + 试画对比并排。先把第一个画风确认样本
-			// 推进到 review 态界面（样本区 + 试画对比同时可见即 review 前夜）。
+			// review 详情：两栏描述 + 带来源标记的样本 + 试画区（空记录）。
 			await page.evaluate((hash) => {
 				location.hash = hash
 			}, `#/styles/${reviewId}`)
@@ -459,10 +459,10 @@ for (const theme of ['dark', 'light'] as const) {
 			await expect(page.getByTestId('style-sample-confirm')).toBeVisible({
 				timeout: 60_000,
 			})
-			await expect(page.getByTestId('style-trial-male')).toBeVisible()
-			await expect(page.getByTestId('style-trial-female')).toBeVisible()
-			// D-01 断言（截图同时是视觉证据）：review 态页头 chip 是「待确认」——
-			// 不带 spinner、不假「分析中」；试画区的重画在该态可见。
+			await expect(
+				page.getByTestId('style-generated-description'),
+			).toBeVisible()
+			await expect(page.getByTestId('style-trial-section')).toBeVisible()
 			await expect(page.getByTestId('style-status')).toHaveAttribute(
 				'data-status',
 				'review',
@@ -471,7 +471,6 @@ for (const theme of ['dark', 'light'] as const) {
 			await expect(
 				page.getByTestId('style-status').locator('svg.lucide-loader-circle'),
 			).toHaveCount(0)
-			await expect(page.getByTestId('style-redraw').first()).toBeVisible()
 			// 等图片加载完再截（blob URL 经 readFile 逐张出）。
 			await expect
 				.poll(() =>
@@ -490,9 +489,9 @@ for (const theme of ['dark', 'light'] as const) {
 				.toBe(true)
 			await shotDetail(app, page, `detail-review-${theme}`)
 
-			// 确认样本 → 确认入库 → ready 详情。
+			// 确认样本 → 确认入库 → AI 想一张并试画一次 → ready 详情（含试画历史）。
 			await page.getByTestId('style-sample-confirm').click()
-			await expect(page.getByTestId('style-confirm-library')).toBeVisible({
+			await expect(page.getByTestId('style-confirm-library')).toBeEnabled({
 				timeout: 15_000,
 			})
 			await page.getByTestId('style-confirm-library').click()
@@ -501,6 +500,32 @@ for (const theme of ['dark', 'light'] as const) {
 				'ready',
 				{ timeout: 15_000 },
 			)
+			await page.getByTestId('style-trial-suggest').click()
+			await expect(page.getByTestId('style-trial-prompt')).toHaveValue(
+				/低马尾的少年/,
+				{ timeout: 15_000 },
+			)
+			await page.getByTestId('style-trial-draw').click()
+			await expect(
+				page
+					.getByTestId('style-trial-history')
+					.locator('li[data-testid^="style-trial-item-"]'),
+			).toHaveCount(1, { timeout: 60_000 })
+			await expect
+				.poll(() =>
+					page
+						.getByTestId('style-detail')
+						.locator('img')
+						.evaluateAll((images) =>
+							images.every(
+								(image) =>
+									image instanceof HTMLImageElement &&
+									image.complete &&
+									image.naturalWidth > 0,
+							),
+						),
+				)
+				.toBe(true)
 			await shotDetail(app, page, `detail-ready-${theme}`)
 		} finally {
 			await app.close().catch(() => {})

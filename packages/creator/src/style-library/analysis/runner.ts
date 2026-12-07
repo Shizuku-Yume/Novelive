@@ -14,12 +14,10 @@ import { stepFailureDetails, stepFailureSummary } from '../types'
 import { runClassify } from './classify'
 import { runDescribe } from './describe'
 import { runSamples } from './samples'
-import { runTrial } from './trial'
 
 /**
- * 画风库分析编排：classify → describe → samples → trial 四步顺序执行。
+ * 画风库分析编排：classify → describe → samples 三步顺序执行。
  * 契约：`.workflow/evidence/visual-direction/task04/contract.md` §6。
- *
  * - 一步一态（pending/running/done/failed）落在 style.json 的 steps 上；
  *   runner 只写 running 与失败/中断的归零，done 由各步实现自己在
  *   全部产物落盘后写（与 classify/describe 既有做法一致）。
@@ -46,20 +44,13 @@ export type RunnerDeps = {
 	recordUsage: UsageRecorder
 }
 
-const stepOrder: readonly StyleStepName[] = [
-	'classify',
-	'describe',
-	'samples',
-	'trial',
-]
+const stepOrder: readonly StyleStepName[] = ['classify', 'describe', 'samples']
 
 const stepRunners: Record<StyleStepName, StepRunner> = {
 	classify: runClassify,
 	describe: runDescribe,
 	samples: runSamples,
-	trial: runTrial,
 }
-
 function isAbortError(error: unknown): boolean {
 	return (
 		error instanceof Error &&
@@ -126,10 +117,8 @@ async function runPipeline(
 	const { store, signal } = { store: deps.store, signal: controller.signal }
 	const owns = () => liveRuns.get(styleId)?.controller === controller
 	if (signal.aborted || !owns()) return
-	// 进循环前先收敛一次派生状态：四步早已全 done 的画风（比如规则调整
+	// 进循环前先收敛一次派生状态：三步早已全 done 的画风（比如规则调整
 	// 前落盘的 analyzing）不会再有任何一步进 running，循环里没有任何
-	// 写操作——不在这里补写，状态会永远停在 analyzing。状态真的变了要发
-	// changed，否则界面读不到这次收敛。
 	const before = await store.get(styleId)
 	const converged = await store.update(styleId, (draft) => {
 		const derived = deriveStyleStatus(draft)
@@ -195,7 +184,7 @@ async function runPipeline(
 		if (owns()) run.activeStep = undefined
 		if (!owns()) return
 		// 步实现自己在产物落盘后写 done；这里补写是双保险（幂等），
-		// 同时推进派生状态——四步全部 done 后风格转入 review。
+		// 同时推进派生状态——三步全部 done 后风格转入 review。
 		await store.update(styleId, (draft) => {
 			if (draft.steps[step].state === 'running')
 				draft.steps[step] = { state: 'done' }
@@ -257,9 +246,16 @@ export function resumeAnalysis(
 }
 
 /**
- * 查询当前进程内正在跑的步（供命令层在 list DTO 上叠加真实 running 态，
- * 不影响磁盘崩溃恢复的 settleRunning 语义）。
+ * 查询当前进程内是否有分析任务尚未结束（含正在中止收尾的 run，供与试画互斥）。
  */
+export function isAnalysisBusy(styleId: string): boolean {
+	return liveRuns.has(styleId)
+}
+
+export function isAnalysisRunning(styleId: string): boolean {
+	const live = liveRuns.get(styleId)
+	return Boolean(live && !live.controller.signal.aborted)
+}
 export function activeAnalysisStep(styleId: string): StyleStepName | undefined {
 	const live = liveRuns.get(styleId)
 	if (!live || live.controller.signal.aborted) return undefined

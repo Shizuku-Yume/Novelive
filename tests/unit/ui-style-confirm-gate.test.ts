@@ -14,9 +14,10 @@ const { StyleDetailPage } = await import(
 )
 
 /**
- * 「确认入库」前置门槛的 UI 镜像（M2 rework）：review 态、samples 模式下
- * 没有已确认样本时按钮禁用并带可见提示（不靠撞错误发现前置）；确认一张
- * 样本后按钮启用、提示消失。全部走真组件渲染 + 内存版 IPC stub。
+ * 「确认入库」前置门槛的 UI 镜像（M2 rework + T14-01）：review 态、无论
+ * samples 还是 originals 模式，没有已确认样本时按钮禁用并带可见提示
+ * （不靠撞错误发现前置）；确认一张样本后按钮启用、提示消失。全部走
+ * 真组件渲染 + 内存版 IPC stub。
  */
 
 type SampleShape = {
@@ -190,8 +191,25 @@ describe('StyleDetailPage 确认入库前置门槛', () => {
 		).toBeNull()
 	})
 
-	it('enables the confirm button in originals mode without any samples', async () => {
-		const style = makeStyle([])
+	it('disables the confirm button with a visible hint in originals mode without confirmed samples', async () => {
+		for (const references of [[], [makeSample('s1', 'pending')]]) {
+			const style = makeStyle(references)
+			style.referenceMode = 'originals'
+			const view = await renderDetail(style)
+			const button = view.host.querySelector(
+				'[data-testid="style-confirm-library"]',
+			) as HTMLButtonElement | null
+			expect(button).toBeTruthy()
+			expect(button?.disabled).toBe(true)
+			const hint = view.host.querySelector('[data-testid="style-confirm-hint"]')
+			expect(hint).toBeTruthy()
+			expect(hint?.textContent).toContain('样本')
+			expect(hint?.textContent).not.toContain('模式')
+		}
+	})
+
+	it('enables the confirm button in originals mode once a sample is confirmed and all steps are done', async () => {
+		const style = makeStyle([makeSample('s1', 'confirmed')])
 		style.referenceMode = 'originals'
 		const view = await renderDetail(style)
 		const button = view.host.querySelector(
@@ -199,6 +217,9 @@ describe('StyleDetailPage 确认入库前置门槛', () => {
 		) as HTMLButtonElement | null
 		expect(button).toBeTruthy()
 		expect(button?.disabled).toBe(false)
+		expect(
+			view.host.querySelector('[data-testid="style-confirm-hint"]'),
+		).toBeNull()
 	})
 
 	it('mentions the unfinished analysis when steps are not all done', async () => {

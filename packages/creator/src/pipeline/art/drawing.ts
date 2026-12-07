@@ -1,4 +1,8 @@
 import type { Character, Style } from '@novelive/format/model'
+import {
+	rankSpriteStyleReferences,
+	styleReferenceSelectionLimit,
+} from '../../style-reference-ranking'
 import type { ArtBible } from './plan'
 import type { Drawing } from './prompt'
 
@@ -13,7 +17,7 @@ export type StyleReferenceSelectionKind =
 	| 'main-visual'
 
 /** Hard cap of style reference images per drawing (spec: 每次最多 4 张). */
-export const styleReferenceSelectionLimit = 4
+export { styleReferenceSelectionLimit }
 
 type StyleAssetType = 'sprite' | 'scene' | 'cg'
 
@@ -27,8 +31,6 @@ const assetTypeFor: Partial<
 	cg: 'cg',
 }
 
-type FigureFacet = 'male' | 'female' | 'child' | 'teen' | 'adult' | 'elder'
-
 /**
  * Pick the style references one drawing carries (docs/visuals.md §2.5).
  *
@@ -37,14 +39,17 @@ type FigureFacet = 'male' | 'female' | 'child' | 'teen' | 'adult' | 'elder'
  * without an `assetType` is usable for every type. The main visual
  * establishes the style itself and keeps the whole library.
  *
- * Sprite ranking (only `character`/`expression` with a `figure`): for each
+ * Sprite ranking (only `character`/`expression` with a `figure`, shared with
+ * `pickStyleReferences` via {@link rankSpriteStyleReferences}): for each
  * present facet a reference is tagged matching, untagged or conflicting — a
  * conflicting tag ranks *below* untagged, since it is evidence the reference
  * depicts a different kind of person, while silence carries no information.
- * The per-facet ranks sort lexicographically with gender weighing most, then
- * age; ties keep the library order. The ranking only applies when at least
- * one reference matches a present facet — with no matching group the type's
- * references go in library order.
+ * When fewer than {@link styleReferenceSelectionLimit} same-kind references
+ * exist, opposite-gender / age-mismatched references fill the remaining slots
+ * instead of being excluded. The per-facet ranks sort lexicographically with
+ * gender weighing most, then age; ties keep the library order. The ranking
+ * only applies when at least one reference matches a present facet — with no
+ * matching group the type's references go in library order.
  *
  * Either way the selection truncates to at most
  * {@link styleReferenceSelectionLimit} entries, in style-first order so the
@@ -60,41 +65,15 @@ export function selectStyleReferences(
 		(reference) =>
 			!assetType || !reference.assetType || reference.assetType === assetType,
 	)
-	let picked = typed
-	if (assetType === 'sprite' && figure && (figure.gender || figure.age)) {
-		const facetRank = (
-			expected: FigureFacet | undefined,
-			tagged: FigureFacet | undefined,
-		) => {
-			if (!expected) return 0
-			if (tagged === undefined) return 1
-			return tagged === expected ? 2 : 0
-		}
-		const scored = typed.map((reference) => ({
-			reference,
-			ranks: [
-				facetRank(figure.gender, reference.tags?.gender),
-				facetRank(figure.age, reference.tags?.age),
-			],
-		}))
-		if (scored.some(({ ranks }) => ranks.some((rank) => rank === 2)))
-			picked = scored
-				.map((entry, index) => ({ ...entry, index }))
-				.sort(
-					(a, b) =>
-						b.ranks[0] - a.ranks[0] ||
-						b.ranks[1] - a.ranks[1] ||
-						a.index - b.index,
-				)
-				.map(({ reference }) => reference)
-	}
-	return picked
-		.slice(0, styleReferenceSelectionLimit)
-		.map(({ path, description }) => ({
-			path,
-			role: 'style',
-			label: description,
-		}))
+	const picked =
+		assetType === 'sprite'
+			? rankSpriteStyleReferences(typed, figure, styleReferenceSelectionLimit)
+			: typed.slice(0, styleReferenceSelectionLimit)
+	return picked.map(({ path, description }) => ({
+		path,
+		role: 'style',
+		label: description,
+	}))
 }
 
 /**

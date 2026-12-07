@@ -112,6 +112,36 @@ test('sprite references rank figure matches first, untagged before conflicting, 
 	])
 })
 
+test('an age-only figure ranks matching-age first, untagged before conflicting-age', () => {
+	const style = library([
+		{ assetType: 'sprite', tags: { age: 'adult' } }, // conflicting age
+		{ assetType: 'sprite', tags: { age: 'teen' } }, // age match
+		{ assetType: 'sprite', tags: { age: 'teen' } }, // age match, library order tie
+		{ assetType: 'sprite' }, // silent on age
+	])
+	const figure = { age: 'teen' as const }
+	expect(pathsOf(selectStyleReferences(style, 'character', figure))).toEqual([
+		'assets/style/1.png', // age match, first in library order
+		'assets/style/2.png', // age match, library order tie
+		'assets/style/3.png', // untagged outranks a conflicting age
+		'assets/style/0.png', // conflicting age last
+	])
+})
+
+test('an age-only figure keeps library order when no reference matches the age', () => {
+	const style = library([
+		{ assetType: 'sprite', tags: { age: 'adult' } },
+		{ assetType: 'sprite' },
+		{ assetType: 'sprite', tags: { age: 'elder' } },
+	])
+	const figure = { age: 'teen' as const }
+	expect(pathsOf(selectStyleReferences(style, 'character', figure))).toEqual([
+		'assets/style/0.png',
+		'assets/style/1.png',
+		'assets/style/2.png',
+	])
+})
+
 test('matching groups keep library order on equal ranks', () => {
 	const style = library([
 		{ assetType: 'sprite', tags: { gender: 'female' } },
@@ -182,6 +212,46 @@ test('the selection truncates to at most four references', () => {
 		'assets/style/1.png',
 		'assets/style/2.png',
 		'assets/style/3.png',
+	])
+})
+test('sprite pools with fewer than four same-gender references fill up to four with opposite-gender ones', () => {
+	const style = library([
+		{ assetType: 'sprite', tags: { gender: 'male' } },
+		{ assetType: 'sprite' },
+		{ assetType: 'sprite', tags: { gender: 'male', age: 'adult' } },
+		{ assetType: 'sprite', tags: { gender: 'female' } },
+		{ assetType: 'sprite', tags: { gender: 'male' } },
+	])
+	expect(
+		pathsOf(selectStyleReferences(style, 'character', { gender: 'female' })),
+	).toEqual([
+		'assets/style/3.png',
+		'assets/style/1.png',
+		'assets/style/0.png',
+		'assets/style/2.png',
+	])
+})
+
+test('scene and cg selections ignore figure ranking and keep library order', () => {
+	const style = library([
+		{ assetType: 'scene', tags: { gender: 'male' } },
+		{ assetType: 'scene', tags: { gender: 'female' } },
+		{ assetType: 'scene' },
+		{ assetType: 'scene', tags: { gender: 'female' } },
+		{ assetType: 'scene', tags: { gender: 'female' } },
+		{ assetType: 'cg', tags: { gender: 'male' } },
+		{ assetType: 'cg', tags: { gender: 'female' } },
+	])
+	const figure = { gender: 'female' as const, age: 'teen' as const }
+	expect(pathsOf(selectStyleReferences(style, 'location', figure))).toEqual([
+		'assets/style/0.png',
+		'assets/style/1.png',
+		'assets/style/2.png',
+		'assets/style/3.png',
+	])
+	expect(pathsOf(selectStyleReferences(style, 'cg', figure))).toEqual([
+		'assets/style/5.png',
+		'assets/style/6.png',
 	])
 })
 

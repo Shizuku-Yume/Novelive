@@ -17,6 +17,7 @@ import {
 	startAnalysis,
 	stopAnalysis,
 } from '../../packages/creator/src/style-library/analysis/runner'
+import { pickStyleReferences } from '../../packages/creator/src/style-library/analysis/steps'
 import { redrawTrial } from '../../packages/creator/src/style-library/analysis/trial'
 import { registerStyleLibraryCommands } from '../../packages/creator/src/style-library/commands'
 import { deriveStyleStatus } from '../../packages/creator/src/style-library/status'
@@ -28,6 +29,7 @@ import {
 import {
 	type StepContext,
 	type StyleRecord,
+	type StyleReferenceRecord,
 	type StyleStepName,
 	stepFailureSummary,
 	type UsageRecorder,
@@ -229,6 +231,126 @@ test('concurrent updates serialize without torn writes', async () => {
 	)
 	const current = await store.get(style.id)
 	expect(current.userDescription).toMatch(/^edit-\d$/)
+})
+
+// --- pickStyleReferences ---------------------------------------------------
+
+function styleRef(
+	id: string,
+	overrides: Partial<StyleReferenceRecord> = {},
+): StyleReferenceRecord {
+	return {
+		id,
+		file: `originals/${id}.png`,
+		assetType: 'sprite',
+		color: 'color',
+		origin: 'original',
+		classificationEdited: false,
+		...overrides,
+	}
+}
+
+test('pickStyleReferences fills fewer than 4 same-gender sprite references with opposite-gender ones', () => {
+	// Trial-style figure (gender only): same-gender first, then untagged,
+	// then opposite-gender in library order, cut to 4.
+	const trialPool = [
+		styleRef('male-0', { tags: { gender: 'male' } }),
+		styleRef('untagged'),
+		styleRef('female-0', { tags: { gender: 'female' } }),
+		styleRef('male-1', { tags: { gender: 'male' } }),
+		styleRef('female-1', { tags: { gender: 'female' } }),
+		styleRef('male-2', { tags: { gender: 'male' } }),
+	]
+	expect(
+		pickStyleReferences(trialPool, 'sprite', { gender: 'female' }).map(
+			(reference) => reference.id,
+		),
+	).toEqual(['female-0', 'female-1', 'untagged', 'male-0'])
+
+	// With age present: gender outweighs age, mono/sample/scene are excluded,
+	// and an age-matching opposite-gender entry ranks ahead of silent/conflicting ones.
+	const agedPool = [
+		styleRef('male-teen', { tags: { gender: 'male', age: 'teen' } }),
+		styleRef('untagged'),
+		styleRef('female-adult', { tags: { gender: 'female', age: 'adult' } }),
+		styleRef('male-only', { tags: { gender: 'male' } }),
+		styleRef('female-teen', { tags: { gender: 'female', age: 'teen' } }),
+		styleRef('male-adult', { tags: { gender: 'male', age: 'adult' } }),
+		styleRef('mono-female', {
+			color: 'mono',
+			tags: { gender: 'female', age: 'teen' },
+		}),
+		styleRef('sample-female', {
+			origin: 'sample',
+			tags: { gender: 'female', age: 'teen' },
+		}),
+		styleRef('scene-ref', { assetType: 'scene' }),
+	]
+	expect(
+		pickStyleReferences(agedPool, 'sprite', {
+			gender: 'female',
+			age: 'teen',
+		}).map((reference) => reference.id),
+	).toEqual(['female-teen', 'female-adult', 'untagged', 'male-teen'])
+})
+
+test('pickStyleReferences keeps library order when no reference matches any present facet or figure is omitted', () => {
+	const pool = [
+		styleRef('male-adult', { tags: { gender: 'male', age: 'adult' } }),
+		styleRef('untagged'),
+		styleRef('male-only', { tags: { gender: 'male' } }),
+	]
+	expect(
+		pickStyleReferences(pool, 'sprite', {
+			gender: 'female',
+			age: 'elder',
+		}).map((reference) => reference.id),
+	).toEqual(['male-adult', 'untagged', 'male-only'])
+	expect(
+		pickStyleReferences(pool, 'sprite').map((reference) => reference.id),
+	).toEqual(['male-adult', 'untagged', 'male-only'])
+})
+
+test('pickStyleReferences ranks an age-only figure matching-age first, untagged before conflicting-age', () => {
+	const pool = [
+		styleRef('adult', { tags: { age: 'adult' } }),
+		styleRef('teen-0', { tags: { age: 'teen' } }),
+		styleRef('teen-1', { tags: { age: 'teen' } }),
+		styleRef('untagged'),
+	]
+	expect(
+		pickStyleReferences(pool, 'sprite', { age: 'teen' }).map(
+			(reference) => reference.id,
+		),
+	).toEqual(['teen-0', 'teen-1', 'untagged', 'adult'])
+	// No reference matches the age: the sprite pool keeps library order.
+	expect(
+		pickStyleReferences(pool, 'sprite', { age: 'child' }).map(
+			(reference) => reference.id,
+		),
+	).toEqual(['adult', 'teen-0', 'teen-1', 'untagged'])
+})
+
+test('pickStyleReferences keeps scene and cg selections in library order regardless of tags', () => {
+	const pool = [
+		styleRef('scene-0', { assetType: 'scene', tags: { gender: 'male' } }),
+		styleRef('scene-1', { assetType: 'scene', tags: { gender: 'female' } }),
+		styleRef('scene-2', { assetType: 'scene' }),
+		styleRef('scene-3', { assetType: 'scene', tags: { gender: 'female' } }),
+		styleRef('scene-4', { assetType: 'scene', tags: { gender: 'female' } }),
+		styleRef('cg-0', { assetType: 'cg', tags: { gender: 'male' } }),
+		styleRef('cg-1', { assetType: 'cg', tags: { gender: 'female' } }),
+	]
+	expect(
+		pickStyleReferences(pool, 'scene', { gender: 'female', age: 'teen' }).map(
+			(reference) => reference.id,
+		),
+	).toEqual(['scene-0', 'scene-1', 'scene-2', 'scene-3'])
+	expect(
+		pickStyleReferences(pool, 'cg', { gender: 'female', age: 'teen' }).map(
+			(reference) => reference.id,
+		),
+	).toEqual(['cg-0', 'cg-1'])
 })
 
 // --- Cassette-backed analysis steps (strict replay; network forbidden) ------
@@ -689,20 +811,23 @@ test('runner samples pick user-edited classification and skip mono images', asyn
 		expect(refHashes).not.toContain(inkHash)
 		expect(refHashes).not.toContain(heroineHash)
 	}
-	// 女性立绘样本与女性试画参考同性别立绘：hero（男）不应出现在
-	// 女性样本的参考里（性别不符 0 分排除，池子非空）。
-	const femaleSpriteCalls = harness.calls.filter(
+	// 同性别立绘不足 4 张时用异性立绘补满，同性别排在前面：女性立绘样本
+	// 与女性试画是 [rival, hero]，男性立绘样本与男性试画是 [hero, rival]。
+	const spriteCalls = harness.calls.filter(
 		(call) => call.transparent && call.size.height > call.size.width,
 	)
-	expect(femaleSpriteCalls.length).toBeGreaterThan(0)
-	const rivalInSome = femaleSpriteCalls.some((call) =>
-		call.refs.map((ref) => sha256(ref)).includes(rivalHash),
-	)
-	expect(rivalInSome).toBe(true)
-	for (const call of femaleSpriteCalls.slice(0, 3)) {
-		// 前三个透明竖向调用是女性立绘样本（槽位序：女性三人先行）。
-		const refHashes = call.refs.map((ref) => sha256(ref))
-		expect(refHashes).not.toContain(heroHash)
+	expect(spriteCalls).toHaveLength(8)
+	for (const index of [0, 1, 2, 6]) {
+		expect(spriteCalls[index].refs.map((ref) => sha256(ref))).toEqual([
+			rivalHash,
+			heroHash,
+		])
+	}
+	for (const index of [3, 4, 5, 7]) {
+		expect(spriteCalls[index].refs.map((ref) => sha256(ref))).toEqual([
+			heroHash,
+			rivalHash,
+		])
 	}
 	// 样本只从原图生成：所有渲染参考图字节都能对回原图，样本 webp
 	// 字节永不出现在参考里。

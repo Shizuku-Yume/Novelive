@@ -323,6 +323,19 @@ function statusLine({
 	}
 }
 
+function coverImageUrl(
+	mainVisual: LibraryWork['mainVisual'],
+): string | undefined {
+	if (!mainVisual?.src) return undefined
+	if (
+		typeof window === 'undefined' ||
+		typeof window.novelive?.resourceUrl !== 'function'
+	)
+		return undefined
+	const base = window.novelive.resourceUrl(mainVisual.src)
+	return `${base}${base.includes('?') ? '&' : '?'}v=${encodeURIComponent(String(mainVisual.version))}`
+}
+
 type WorkCardProps = {
 	id: string
 	title: string
@@ -331,6 +344,7 @@ type WorkCardProps = {
 	chapters: number
 	state?: QueueState | null
 	reading?: ReadingProgress
+	mainVisual?: LibraryWork['mainVisual']
 	badge?: ReactNode
 	imported?: boolean
 	/** 卡片右上角 ⋯ 菜单（移除／卸载）。 */
@@ -353,6 +367,8 @@ function shallowWorkCardProps(
 		a.chapters === b.chapters &&
 		a.state === b.state &&
 		a.reading === b.reading &&
+		a.mainVisual?.src === b.mainVisual?.src &&
+		a.mainVisual?.version === b.mainVisual?.version &&
 		a.badge === b.badge &&
 		a.imported === b.imported &&
 		a.actions === b.actions
@@ -373,10 +389,13 @@ const WorkCard = memo(function WorkCard({
 	chapters,
 	state,
 	reading,
+	mainVisual,
 	badge,
 	imported,
 	actions,
 }: WorkCardProps) {
+	const [failedUrl, setFailedUrl] = useState<string | null>(null)
+	const coverUrl = coverImageUrl(mainVisual)
 	const line = statusLine({
 		state: state ?? null,
 		published,
@@ -393,7 +412,19 @@ const WorkCard = memo(function WorkCard({
 	const body = (
 		<>
 			<span className={`cover-tilt ${styles.cover}`}>
-				<GradientCover seed={id} compact />
+				{coverUrl && failedUrl !== coverUrl ? (
+					<img
+						src={coverUrl}
+						alt=""
+						aria-hidden="true"
+						className={styles.coverImage}
+						data-testid="library-cover-image"
+						decoding="async"
+						onError={() => setFailedUrl(coverUrl)}
+					/>
+				) : (
+					<GradientCover seed={id} compact />
+				)}
 			</span>
 			<span className={styles.cardBody}>
 				<span className={styles.cardHead}>
@@ -508,7 +539,7 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 	onRelocate(entry: UnreadableEntry): void
 }) {
 	const navigate = useNavigate()
-	const { workId, title, published, chapters } = work
+	const { workId, title, published, chapters, mainVisual } = work
 	return (
 		<WorkCard
 			id={workId}
@@ -522,6 +553,7 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 			chapters={chapters}
 			state={state}
 			reading={reading}
+			mainVisual={mainVisual}
 			badge={
 				<>
 					{work.reviewPending && <Chip active>{t('导入尚未核对')}</Chip>}

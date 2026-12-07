@@ -368,6 +368,7 @@
 .settingChips {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
 	justify-content: flex-end;
 	gap: var(--space-2);
 }
@@ -388,8 +389,25 @@
 	flex-shrink: 0;
 	width: 22px;
 	height: 22px;
-	border: 1px solid var(--white-60);
+	border: 1px solid var(--hairline-strong);
 	border-radius: var(--radius-full);
+}
+
+.accentMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	margin-top: var(--space-2);
+}
+
+.accentSource {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
 }
 
 .mark {
@@ -473,7 +491,8 @@
 }
 
 .accentInput {
-	width: 110px;
+	width: 128px;
+	font-family: var(--font-mono);
 }
 
 .markForm {

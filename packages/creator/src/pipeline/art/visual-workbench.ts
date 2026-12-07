@@ -449,9 +449,10 @@ export async function mainVisualPath(
 export async function drawMainVisual(
 	ctx: ArtContext,
 	bible: ArtBible,
+	options?: { force?: boolean },
 ): Promise<{ cachePath: string }> {
 	const path = await mainVisualPath(ctx, bible)
-	if (await file(ctx, path)) return { cachePath: path }
+	if (!options?.force && (await file(ctx, path))) return { cachePath: path }
 	const result = await paint(
 		ctx,
 		{

@@ -1,7 +1,16 @@
 import { type CommandOutput, commandError } from '@novelive/creator/contract'
 import type { WorkSettings } from '@novelive/format/model'
 import { effectiveMarkCss } from '@novelive/player'
-import { Check, CircleAlert, ListPlus, Plus, RotateCcw, X } from 'lucide-react'
+import {
+	Check,
+	CircleAlert,
+	ListPlus,
+	Palette,
+	Plus,
+	RotateCcw,
+	SlidersHorizontal,
+	X,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button, IconButton } from '../../components/Button'
 import { Chip } from '../../components/Card'
@@ -156,6 +165,7 @@ function useSettingsSaver({
 	const toast = useToast()
 	const [draft, setDraft] = useState<WorkSettings | undefined>()
 	const [saving, setSaving] = useState(false)
+	const [restoringAccent, setRestoringAccent] = useState(false)
 	const [savedVisible, setSavedVisible] = useState(false)
 	const state = useRef<SavedState | undefined>(undefined)
 	// 与规则面板共用的修订号载体：editor.saveRules 与 work.saveSettings
@@ -166,6 +176,8 @@ function useSettingsSaver({
 	// 记下它的代；写回失败只在「期间没有更新的编辑」时才恢复它。
 	const generation = useRef(0)
 	const pumping = useRef(false)
+	const pumpPromise = useRef<Promise<void> | null>(null)
+	const restorePromise = useRef<Promise<void> | null>(null)
 	const saveTimer = useRef<number | null>(null)
 
 	useEffect(() => {
@@ -191,10 +203,11 @@ function useSettingsSaver({
 		saveTimer.current = window.setTimeout(() => setSavedVisible(false), 1800)
 	}
 
-	const pump = async (retried = false) => {
+	const runPump = async (retried = false) => {
 		if (pumping.current) return
 		pumping.current = true
 		try {
+			if (restorePromise.current) await restorePromise.current
 			while (dirty.current) {
 				const next = dirty.current
 				const writing = generation.current
@@ -241,6 +254,15 @@ function useSettingsSaver({
 		}
 	}
 
+	const pump = (retried = false) => {
+		if (pumping.current && pumpPromise.current) return pumpPromise.current
+		const running = runPump(retried).finally(() => {
+			if (pumpPromise.current === running) pumpPromise.current = null
+		})
+		pumpPromise.current = running
+		return running
+	}
+
 	const edit: SettingsEdit = (apply) => {
 		setDraft((current) => {
 			if (!current) return current
@@ -253,6 +275,59 @@ function useSettingsSaver({
 		})
 	}
 
+	const restoreAccent = async () => {
+		if (restorePromise.current) return restorePromise.current
+		const running = (async () => {
+			setRestoringAccent(true)
+			try {
+				if (pumpPromise.current) await pumpPromise.current
+				const result = await window.novelive.call('work.restoreDerivedAccent', {
+					workId,
+				}).promise
+				state.current = { saved: structuredClone(result.settings) }
+				sharedRevision.current.current = result.revision
+				if (dirty.current) {
+					if (result.settings.accent !== undefined)
+						dirty.current.accent = result.settings.accent
+					else delete dirty.current.accent
+					if (result.settings.accentSource !== undefined)
+						dirty.current.accentSource = result.settings.accentSource
+					else delete dirty.current.accentSource
+				}
+				setDraft((current) => {
+					if (!current) return current
+					if (dirty.current) {
+						const merged = structuredClone(current)
+						if (result.settings.accent !== undefined)
+							merged.accent = result.settings.accent
+						else delete merged.accent
+						if (result.settings.accentSource !== undefined)
+							merged.accentSource = result.settings.accentSource
+						else delete merged.accentSource
+						return merged
+					}
+					return structuredClone(result.settings)
+				})
+				markSaved()
+			} catch (error) {
+				if (commandError.check(error) && error.code === 'stale_revision') {
+					onConflict(dirty.current !== undefined)
+					return
+				}
+				console.error('novelive: unable to restore derived accent', error)
+				toast(
+					`${t('恢复主色失败，请重试。')} ${formatErrorText(humanizeError(error))}`,
+					CircleAlert,
+				)
+			} finally {
+				setRestoringAccent(false)
+			}
+		})().finally(() => {
+			if (restorePromise.current === running) restorePromise.current = null
+		})
+		restorePromise.current = running
+		return running
+	}
 	/** 规则面板写回成功后同步最新修订号与设置快照，避免互相顶出冲突。 */
 	const adoptRevision = (revision: string, settings: WorkSettings) => {
 		if (!state.current) return
@@ -320,7 +395,9 @@ function useSettingsSaver({
 		draft,
 		edit,
 		saving,
+		restoringAccent,
 		savedVisible,
+		restoreAccent,
 		adoptRevision,
 		resolveKeep,
 		sharedRevision: sharedRevision.current,
@@ -338,11 +415,17 @@ function SettingsPanels({
 	edit,
 	presets,
 	disabled,
+	hasMainVisual,
+	restoringAccent,
+	onRestoreAccent,
 }: {
 	draft: WorkSettings
 	edit: SettingsEdit
 	presets: { id: string; name: string }[]
 	disabled?: boolean
+	hasMainVisual: boolean
+	restoringAccent: boolean
+	onRestoreAccent(): void
 }) {
 	const toast = useToast()
 	const [accentDraft, setAccentDraft] = useState(draft.accent ?? '')
@@ -361,9 +444,10 @@ function SettingsPanels({
 		const value = accentDraft.trim()
 		if (!value) {
 			setAccentInvalid(false)
-			if (draft.accent !== undefined)
+			if (draft.accent !== undefined || draft.accentSource !== undefined)
 				edit((settings) => {
 					delete settings.accent
+					delete settings.accentSource
 				})
 			return
 		}
@@ -376,8 +460,21 @@ function SettingsPanels({
 		if (value !== draft.accent)
 			edit((settings) => {
 				settings.accent = value
+				settings.accentSource = 'manual'
 			})
 	}
+
+	const accentSourceKind =
+		draft.accentSource === 'main-visual'
+			? 'main-visual'
+			: draft.accentSource === 'manual' || draft.accent
+				? 'manual'
+				: 'unset'
+	const canRestoreAccent =
+		!disabled &&
+		!restoringAccent &&
+		hasMainVisual &&
+		accentSourceKind !== 'main-visual'
 
 	const addMark = () => {
 		const name = markName.trim()
@@ -550,33 +647,75 @@ function SettingsPanels({
 				<span className={`label-caps label-caps-zh ${local.settingsGroup}`}>
 					{t('播放器')}
 				</span>
-				<SettingRow label={t('作品主色')}>
-					<span className={local.settingChips}>
-						{draft.accent && hexColor.test(draft.accent) ? (
-							<span
-								className={local.accentSwatch}
-								style={{ background: draft.accent }}
+				<div>
+					<SettingRow label={t('作品主色')}>
+						<span className={local.settingChips}>
+							{draft.accent && hexColor.test(draft.accent) ? (
+								<span
+									className={local.accentSwatch}
+									style={{ background: draft.accent }}
+								/>
+							) : null}
+							<TextInput
+								value={accentDraft}
+								onChange={setAccentDraft}
+								onBlur={commitAccent}
+								onKeyDown={(event) => {
+									if (
+										event.key === 'Enter' &&
+										event.target === event.currentTarget
+									)
+										commitAccent()
+								}}
+								placeholder={t('未设置')}
+								disabled={disabled}
+								aria-label={t('作品主色')}
+								aria-invalid={accentInvalid}
+								className={local.accentInput}
 							/>
-						) : null}
-						<TextInput
-							value={accentDraft}
-							onChange={setAccentDraft}
-							onBlur={commitAccent}
-							onKeyDown={(event) => {
-								if (
-									event.key === 'Enter' &&
-									event.target === event.currentTarget
-								)
-									commitAccent()
+						</span>
+					</SettingRow>
+					<div className={local.accentMeta}>
+						<span
+							className={local.accentSource}
+							data-testid="accent-source"
+							data-accent-source={accentSourceKind}
+						>
+							{accentSourceKind === 'main-visual' ? (
+								<>
+									<Palette size={13} strokeWidth={1.8} aria-hidden="true" />
+									{t('来自主视觉')}
+								</>
+							) : accentSourceKind === 'manual' ? (
+								<>
+									<SlidersHorizontal
+										size={13}
+										strokeWidth={1.8}
+										aria-hidden="true"
+									/>
+									{t('手动设置')}
+								</>
+							) : (
+								t('未设置')
+							)}
+						</span>
+						<Button
+							size="sm"
+							variant="secondary"
+							icon={RotateCcw}
+							loading={restoringAccent}
+							disabled={!canRestoreAccent}
+							onClick={() => {
+								setAccentInvalid(false)
+								setAccentDraft(draft.accent ?? '')
+								onRestoreAccent()
 							}}
-							placeholder={t('未设置')}
-							disabled={disabled}
-							aria-label={t('作品主色')}
-							aria-invalid={accentInvalid}
-							className={local.accentInput}
-						/>
-					</span>
-				</SettingRow>
+							data-testid="restore-derived-accent"
+						>
+							{t('恢复为主视觉取色')}
+						</Button>
+					</div>
+				</div>
 				<div>
 					<SettingRow label={t('自定义标记')}>
 						<span className={local.settingValue}>
@@ -933,6 +1072,9 @@ export function WorkSettingsDrawer({
 						edit={saver.edit}
 						presets={presets}
 						disabled={conflict.conflicted}
+						hasMainVisual={Boolean(snapshot.visual?.mainVisual)}
+						restoringAccent={saver.restoringAccent}
+						onRestoreAccent={() => void saver.restoreAccent()}
 					/>
 					<RulesPanel
 						workId={workId}

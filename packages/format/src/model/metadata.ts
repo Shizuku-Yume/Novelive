@@ -69,6 +69,9 @@ export const workSettingsSchema = obj(
 		accent: opt(
 			str({ pattern: '^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$' }),
 		),
+		// 主色来源：'main-visual' 由主视觉自动取色写入，'manual' 为创作者手动设置；
+		// 缺省表示尚未设置主色（或引入来源标记前的旧工程手动设定）。
+		accentSource: opt(oneOf(['main-visual', 'manual'])),
 	},
 	open,
 )

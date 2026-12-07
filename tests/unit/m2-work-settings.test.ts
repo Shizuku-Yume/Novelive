@@ -100,10 +100,11 @@ test('work.saveSettings round trip persists every editable field and bumps the r
 		settings: next,
 	})
 	expect(saved.revision).not.toBe(before.revision)
-	expect(saved.settings).toEqual(next)
+	const expected = { ...next, accentSource: 'manual' as const }
+	expect(saved.settings).toEqual(expected)
 	// 落盘的是整份设置；重开工程读回一致。
 	const persisted = (await project.read(workFile)).settings
-	expect(persisted).toEqual(next)
+	expect(persisted).toEqual(expected)
 	// settings_rev 行已递增：再次用旧修订号写回必须冲突。
 	await expect(
 		saveSettings(project, volumeId, {
@@ -417,4 +418,36 @@ test('agent proposal writes fire the settings-changed hook only after a successf
 		status: 'stale',
 	})
 	expect(fired).toEqual(['changed'])
+})
+
+test('manual accent edit flips accentSource to manual and clearing accent removes accentSource', async () => {
+	using project = await fixture({
+		accent: '#3b6ea5',
+		accentSource: 'main-visual',
+	})
+	const first = await snapshotRevision(project)
+	// 修改无关字段时保留现有的 main-visual 来源标记。
+	const unrelated = await saveSettings(project, volumeId, {
+		workId,
+		revision: first.revision,
+		settings: { ...first.settings, adaptation: 'condensed' },
+	})
+	expect(unrelated.settings.accentSource).toBe('main-visual')
+	// 手动修改 accent 必须切到 manual（即使调用方未改 accentSource）。
+	const manual = await saveSettings(project, volumeId, {
+		workId,
+		revision: unrelated.revision,
+		settings: { ...unrelated.settings, accent: '#c04030' },
+	})
+	expect(manual.settings.accent).toBe('#c04030')
+	expect(manual.settings.accentSource).toBe('manual')
+	// 清空 accent 同时清空 accentSource，行为与旧契约一致。
+	const { accent: _dropped, ...withoutAccent } = manual.settings
+	const cleared = await saveSettings(project, volumeId, {
+		workId,
+		revision: manual.revision,
+		settings: withoutAccent,
+	})
+	expect(cleared.settings.accent).toBeUndefined()
+	expect(cleared.settings.accentSource).toBeUndefined()
 })

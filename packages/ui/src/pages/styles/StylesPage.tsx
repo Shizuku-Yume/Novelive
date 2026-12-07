@@ -32,7 +32,13 @@ import {
 import { humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { base64Encode } from '../../panels/agent/session'
-import { useStyleImage, useStyles } from './api'
+import {
+	type StyleProgressMap,
+	useStyleImage,
+	useStyleProgress,
+	useStyles,
+} from './api'
+import { RenameStyleModal } from './RenameStyleModal'
 import { StyleStatusChip } from './StyleStatusChip'
 import styles from './StylesPage.module.css'
 
@@ -80,14 +86,31 @@ function referenceCount(style: StyleDto): number {
 	).length
 }
 
+function isStyleRunning(
+	style: StyleDto,
+	liveProgress: StyleProgressMap,
+): boolean {
+	if (Object.values(style.steps).some((step) => step.state === 'running'))
+		return true
+	return Object.values(liveProgress).some((step) => step?.state === 'running')
+}
+
 function StyleRow({
 	style,
+	onRename,
 	onDelete,
 }: {
 	style: StyleDto
+	onRename: (style: StyleDto) => void
 	onDelete: (style: StyleDto) => void
 }) {
 	const files = collageFiles(style)
+	const liveProgress = useStyleProgress(style.id)
+	const running = isStyleRunning(style, liveProgress)
+	const neverStarted =
+		Object.values(style.steps).every((step) => step.state === 'pending') &&
+		!style.generatedDescription &&
+		style.trials.length === 0
 	return (
 		<li className={styles.row} data-testid={`style-row-${style.id}`}>
 			<Link
@@ -114,7 +137,11 @@ function StyleRow({
 						<strong className={styles.rowName} data-testid="style-row-name">
 							{style.name}
 						</strong>
-						<StyleStatusChip status={style.status} />
+						<StyleStatusChip
+							status={style.status}
+							running={running}
+							neverStarted={neverStarted}
+						/>
 					</span>
 					<span className={styles.rowMeta}>
 						<span>
@@ -134,6 +161,10 @@ function StyleRow({
 					className={styles.menuButton}
 					trigger={<Ellipsis aria-hidden="true" size={15} strokeWidth={1.8} />}
 					items={[
+						{
+							label: t('重命名…'),
+							onSelect: () => onRename(style),
+						},
 						{
 							label: t('删除…'),
 							danger: true,
@@ -183,7 +214,7 @@ type PendingFile = {
 /** 创建向导的分步进度：跨重试保留，已完成的步骤不重跑。 */
 type CreateProgress = {
 	created: StyleDto | undefined
-	uploaded: Set<string>
+	uploaded: Map<string, string>
 }
 
 type CreateStep = 'create' | 'upload' | 'start'
@@ -206,7 +237,7 @@ function CreateStyleDialog({
 	const dragDepth = useRef(0)
 	const progressRef = useRef<CreateProgress>({
 		created: undefined,
-		uploaded: new Set(),
+		uploaded: new Map(),
 	})
 	// 关闭/卸载时释放缩略图 object URL；files 清空同样回收。
 	const filesRef = useRef<PendingFile[]>([])
@@ -219,6 +250,7 @@ function CreateStyleDialog({
 	)
 
 	const addFiles = (incoming: File[]) => {
+		if (busy) return
 		const images = incoming.filter((file) =>
 			acceptExtensions.includes(extensionOf(file.name)),
 		)
@@ -226,11 +258,17 @@ function CreateStyleDialog({
 			setError({ message: t('参考图只支持 PNG、JPG、WebP。') })
 			return
 		}
-		setError(undefined)
+		if (images.length < incoming.length) {
+			setError({
+				message: t('部分文件格式不支持，已跳过；参考图只支持 PNG、JPG、WebP。'),
+			})
+		} else {
+			setError(undefined)
+		}
 		setFiles((current) => [
 			...current,
 			...images.map((file) => ({
-				id: `${Date.now()}-${file.name}-${file.size}`,
+				id: crypto.randomUUID(),
 				file,
 				url: URL.createObjectURL(file),
 			})),
@@ -253,11 +291,18 @@ function CreateStyleDialog({
 		setError(undefined)
 		setDragging(false)
 		dragDepth.current = 0
-		progressRef.current = { created: undefined, uploaded: new Set() }
+		progressRef.current = { created: undefined, uploaded: new Map() }
 	}
 
 	const close = () => {
 		if (busy) return
+		// 若中途失败后用户放弃创建，清理半成品画风目录，避免列表留下空壳条目。
+		const orphan = progressRef.current.created
+		if (orphan) {
+			void window.novelive
+				.call('styleLibrary.deleteStyle', { styleId: orphan.id })
+				.promise.catch(() => {})
+		}
 		reset()
 		onClose()
 	}
@@ -268,33 +313,66 @@ function CreateStyleDialog({
 			setError({ message: t('先给画风起个名字。') })
 			return
 		}
+		if (files.length === 0) {
+			setError({ message: t('先上传至少一张参考图。') })
+			return
+		}
 		setBusy(true)
 		setError(undefined)
-		// 分步推进并记录进度：失败重试时只补没完成的步骤——
-		// 已创建的画风不重复创建（否则会建出重复条目），已上传的参考图不重复传。
 		const progress = progressRef.current
-		// step 追踪进行到哪一步：失败时错误横幅写清是哪一步失败的。
 		let step: CreateStep = 'create'
 		try {
+			const trimmedDescription = description.trim()
 			if (!progress.created) {
 				progress.created = await window.novelive.call('styleLibrary.create', {
 					name: trimmed,
-					...(description.trim()
-						? { userDescription: description.trim() }
+					...(trimmedDescription
+						? { userDescription: trimmedDescription }
 						: {}),
 				}).promise
+			} else {
+				// 重试时同步用户在失败后修改过的名称和描述。
+				if (progress.created.name !== trimmed) {
+					progress.created = await window.novelive.call('styleLibrary.rename', {
+						styleId: progress.created.id,
+						name: trimmed,
+					}).promise
+				}
+				if (progress.created.userDescription !== trimmedDescription) {
+					progress.created = await window.novelive.call(
+						'styleLibrary.updateDescription',
+						{
+							styleId: progress.created.id,
+							userDescription: trimmedDescription,
+						},
+					).promise
+				}
 			}
 			const styleId = progress.created.id
 			step = 'upload'
+			// 若用户在重试前移除了已上传过的图，先从后端删除。
+			const keepLocalIds = new Set(files.map((entry) => entry.id))
+			for (const [localId, refId] of [...progress.uploaded.entries()]) {
+				if (keepLocalIds.has(localId)) continue
+				await window.novelive.call('styleLibrary.deleteReference', {
+					styleId,
+					referenceId: refId,
+				}).promise
+				progress.uploaded.delete(localId)
+			}
 			for (const entry of files) {
 				if (progress.uploaded.has(entry.id)) continue
 				const bytes = new Uint8Array(await entry.file.arrayBuffer())
-				await window.novelive.call('styleLibrary.uploadReference', {
-					styleId,
-					fileName: entry.file.name,
-					bytesBase64: base64Encode(bytes),
-				}).promise
-				progress.uploaded.add(entry.id)
+				const updated = await window.novelive.call(
+					'styleLibrary.uploadReference',
+					{
+						styleId,
+						fileName: entry.file.name,
+						bytesBase64: base64Encode(bytes),
+					},
+				).promise
+				const added = updated.references.at(-1)
+				if (added) progress.uploaded.set(entry.id, added.id)
 			}
 			step = 'start'
 			await window.novelive.call('styleLibrary.startAnalysis', {
@@ -329,6 +407,7 @@ function CreateStyleDialog({
 		event.preventDefault()
 		dragDepth.current = 0
 		setDragging(false)
+		if (busy) return
 		addFiles([...event.dataTransfer.files])
 	}
 
@@ -350,7 +429,7 @@ function CreateStyleDialog({
 					<Button
 						variant="primary"
 						loading={busy}
-						disabled={!name.trim()}
+						disabled={!name.trim() || files.length === 0}
 						onClick={() => void submit()}
 						data-testid="style-create-submit"
 					>
@@ -379,12 +458,13 @@ function CreateStyleDialog({
 						onClick={() => picker.current?.click()}
 						onDragEnter={(event) => {
 							event.preventDefault()
+							if (busy) return
 							dragDepth.current += 1
 							setDragging(true)
 						}}
 						onDragOver={(event) => {
 							event.preventDefault()
-							event.dataTransfer.dropEffect = 'copy'
+							if (!busy) event.dataTransfer.dropEffect = 'copy'
 						}}
 						onDragLeave={() => {
 							dragDepth.current = Math.max(0, dragDepth.current - 1)
@@ -451,6 +531,7 @@ export function StylesPage() {
 	const { styles: styleList, reload } = useStyles()
 	const toast = useToast()
 	const [createOpen, setCreateOpen] = useState(false)
+	const [renaming, setRenaming] = useState<StyleDto>()
 	const [removal, setRemoval] = useState<StyleDto>()
 	const [removeBusy, setRemoveBusy] = useState(false)
 
@@ -514,7 +595,12 @@ export function StylesPage() {
 			) : (
 				<ul className={styles.list}>
 					{styleList.map((style) => (
-						<StyleRow key={style.id} style={style} onDelete={setRemoval} />
+						<StyleRow
+							key={style.id}
+							style={style}
+							onRename={setRenaming}
+							onDelete={setRemoval}
+						/>
 					))}
 				</ul>
 			)}
@@ -522,11 +608,16 @@ export function StylesPage() {
 				open={createOpen}
 				onClose={() => setCreateOpen(false)}
 			/>
+			<RenameStyleModal
+				style={renaming}
+				onClose={() => setRenaming(undefined)}
+				onRenamed={reload}
+			/>
 			<ConfirmDialog
 				open={removal !== undefined}
 				title={t('删除「{{name}}」？', { name: removal?.name ?? '' })}
 				message={t('参考图、样本和试画会一起彻底删除，无法恢复。')}
-				confirmLabel={t('删除')}
+				confirmLabel={t('彻底删除')}
 				danger
 				busy={removeBusy}
 				onConfirm={() => void confirmRemoval()}

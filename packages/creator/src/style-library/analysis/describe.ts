@@ -171,7 +171,7 @@ async function requestDescription(
 		throw new Error('画风描述被内容策略拦截')
 	ctx.recordUsage.text(
 		ctx.vision.model,
-		totalsToUsage(capture.totals),
+		totalsToUsage(capture.totals, agentCtx.model),
 		agentCtx.model,
 	)
 	return result.value

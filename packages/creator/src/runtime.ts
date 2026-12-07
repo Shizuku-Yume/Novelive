@@ -807,6 +807,7 @@ export function createCreatorRuntime(
 		// 校验先行：目标文件夹确实装着这部作品才动内存里的会话与绑定。
 		const relocated = await relocateLibraryBinding(dataDir, workId, directory)
 		await evictWorkSessions(workId)
+		if (production) await (await production).restoreBinding(workId)
 		publishLibraryChanged(workId)
 		return relocated
 	})

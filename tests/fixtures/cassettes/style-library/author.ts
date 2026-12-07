@@ -3,6 +3,10 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import {
+	imageSize,
+	resolveImageCapabilities,
+} from '../../../../packages/creator/src/models/image'
 import { createReplayFetch } from '../../../../packages/creator/src/replay'
 import { runClassify } from '../../../../packages/creator/src/style-library/analysis/classify'
 import { runDescribe } from '../../../../packages/creator/src/style-library/analysis/describe'
@@ -120,6 +124,13 @@ async function main() {
 					// 而不是 /images/edits（生成端点）——回放键覆盖路径与规范化
 					// 请求体，字段或路径不符都匹配不上 Electron 里的真实客户端。
 					const productionWire = scenario === 'e2e'
+					const wireSize = productionWire
+						? imageSize(
+								resolveImageCapabilities('seedream'),
+								1536,
+								size.height > size.width,
+							)
+						: size
 					const response = await fetch(
 						`${connection.baseUrl}/images/${productionWire ? 'generations' : 'edits'}`,
 						{
@@ -128,7 +139,7 @@ async function main() {
 							body: JSON.stringify({
 								model: imageModel,
 								prompt,
-								size: `${size.width}x${size.height}`,
+								size: `${wireSize.width}x${wireSize.height}`,
 								...(transparent
 									? { background: 'transparent', output_format: 'png' }
 									: {}),

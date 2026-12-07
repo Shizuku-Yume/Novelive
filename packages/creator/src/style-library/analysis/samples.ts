@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { effectiveDescription } from '../store'
 import { type StepContext, StyleStepError } from '../types'
@@ -353,21 +353,28 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 		const refId = randomUUID().replaceAll('-', '').slice(0, 12)
 		const file = `samples/${refId}.webp`
 		const path = join(ctx.store.styleDir(ctx.styleId), file)
-		await mkdir(dirname(path), { recursive: true })
-		await writeFile(path, webp)
-		await ctx.store.update(ctx.styleId, (draft) => {
-			draft.references.push({
-				id: refId,
-				file,
-				assetType: slot.assetType,
-				...(slot.tags ? { tags: { ...slot.tags } } : {}),
-				color: 'color',
-				origin: 'sample',
-				classificationEdited: false,
-				slot: slot.key,
-				sampleStatus: 'pending',
-			})
+		await mkdir(dirname(path)).catch((error: unknown) => {
+			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
 		})
+		await writeFile(path, webp)
+		try {
+			await ctx.store.update(ctx.styleId, (draft) => {
+				draft.references.push({
+					id: refId,
+					file,
+					assetType: slot.assetType,
+					...(slot.tags ? { tags: { ...slot.tags } } : {}),
+					color: 'color',
+					origin: 'sample',
+					classificationEdited: false,
+					slot: slot.key,
+					sampleStatus: 'pending',
+				})
+			})
+		} catch (error) {
+			await rm(path, { force: true })
+			throw error
+		}
 		// 已完成的付费生成先落盘（上面的写文件 + 条目），再响应中断——
 		// 中断丢弃已付费的字节会在重跑时重复烧钱；abort 打断在飞请求由
 		// render 句柄的 signal 负责，这里保住的是「打断前已经画完」的图。

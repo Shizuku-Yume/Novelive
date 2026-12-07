@@ -1417,3 +1417,50 @@ test('chooseStyleSample keeps a library source untouched and only replaces the n
 	const replaced = await chooseStyleSample(project, again)
 	expect(replaced.source).toEqual({ kind: 'sample' })
 })
+
+test('rebinding a library style removes stale previously bound reference files while keeping main-visual.webp', async () => {
+	const root = await tempRoot()
+	using project = await createProject(root)
+	const first = await seedStyle({
+		userDescription: '第一套画风',
+		samples: [
+			{ id: 'oldsample1', status: 'confirmed', bytes: await png('#112233') },
+		],
+	})
+	const second = await seedStyle({
+		userDescription: '第二套画风',
+		samples: [
+			{ id: 'newsample2', status: 'confirmed', bytes: await png('#445566') },
+		],
+	})
+	await project.writeFile('assets/style/main-visual.webp', await png('#778899'))
+
+	await bindLibraryStyle(
+		artContext(project),
+		first.store,
+		first.stylesDir,
+		first.styleId,
+	)
+	await expect(
+		project.statFile('assets/style/oldsample1.webp'),
+	).resolves.toBeDefined()
+
+	const bound = await bindLibraryStyle(
+		artContext(project),
+		second.store,
+		second.stylesDir,
+		second.styleId,
+	)
+	expect(bound.references?.map((reference) => reference.path)).toEqual([
+		'assets/style/newsample2.webp',
+	])
+	await expect(
+		project.statFile('assets/style/oldsample1.webp'),
+	).rejects.toMatchObject({ code: 'ENOENT' })
+	await expect(
+		project.statFile('assets/style/newsample2.webp'),
+	).resolves.toBeDefined()
+	await expect(
+		project.statFile('assets/style/main-visual.webp'),
+	).resolves.toBeDefined()
+})

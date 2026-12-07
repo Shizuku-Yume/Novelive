@@ -113,6 +113,22 @@ async function restoreOne(
 	}
 }
 
+function register(host: ProductionHost, entry: RestoreOutcome) {
+	if (entry.status === 'restored') host.workQueue.restore(entry.entry)
+	if (entry.status !== 'unavailable') return
+	host.workQueue.restore({
+		// The series/volume/work link cannot be resolved without opening the
+		// project; the only honest identity is the binding file name under
+		// projects/, which is not constrained to the work-id shape.
+		bindingKey: entry.bindingKey,
+		...(entry.projectDir !== undefined ? { projectDir: entry.projectDir } : {}),
+		title: entry.title,
+		status: 'unavailable',
+		reason: 'unreadable',
+		detail: failureDetail(entry.error),
+	})
+}
+
 export async function restore(host: ProductionHost) {
 	const bindings =
 		(await existing(() =>
@@ -123,23 +139,15 @@ export async function restore(host: ProductionHost) {
 			.filter((file) => file.isFile())
 			.map(({ name: bindingKey }) => restoreOne(host, bindingKey)),
 	)
-	for (const entry of entries) {
-		if (entry.status === 'restored') host.workQueue.restore(entry.entry)
-		if (entry.status !== 'unavailable') continue
-		host.workQueue.restore({
-			// The series/volume/work link cannot be resolved without opening the
-			// project; the only honest identity is the binding file name under
-			// projects/, which is not constrained to the work-id shape.
-			bindingKey: entry.bindingKey,
-			...(entry.projectDir !== undefined
-				? { projectDir: entry.projectDir }
-				: {}),
-			title: entry.title,
-			status: 'unavailable',
-			reason: 'unreadable',
-			detail: failureDetail(entry.error),
-		})
-	}
+	for (const entry of entries) register(host, entry)
+}
+
+/** Re-registers one binding after it moved (library.relocate): the queue row
+ * the startup restore made for the old folder was evicted with the session. */
+export async function restoreBinding(host: ProductionHost, bindingKey: string) {
+	await ready(host)
+	register(host, await restoreOne(host, bindingKey))
+	host.workQueue.changed()
 }
 
 export function ready(host: ProductionHost) {

@@ -1358,3 +1358,212 @@ test('confirmTrial gate errors survive the IPC boundary with message verbatim', 
 	})
 	expect(unknown.code).toBe('internal')
 })
+
+// --- Audit regression tests --------------------------------------------------
+
+test('stopAnalysis immediately followed by startAnalysis starts a fresh run instead of returning the aborted one', async () => {
+	strictReplayEnv()
+	const style = await store.create({ name: 'stop-start-race' })
+	await uploadReferences(style.id, ['heroine'])
+	await store.update(style.id, (draft) => {
+		draft.steps.classify = { state: 'done' }
+		draft.steps.describe = { state: 'done' }
+		draft.generatedDescription = '线条：细线'
+	})
+	const gate = Promise.withResolvers<void>()
+	const gateEntered = Promise.withResolvers<void>()
+	const firstHarness = runnerHarness({
+		holdAt: 0,
+		onHoldEntered: () => gateEntered.resolve(),
+		holdRelease: gate.promise,
+	})
+	const firstRun = startAnalysis(firstHarness.deps, style.id)
+	await gateEntered.promise
+	stopAnalysis(style.id)
+	const secondHarness = runnerHarness({ failOn: [0] })
+	const secondRun = startAnalysis(secondHarness.deps, style.id)
+	gate.resolve()
+	await Promise.all([firstRun, secondRun])
+	expect(secondHarness.calls).toHaveLength(1)
+})
+
+test('addReference on a missing styleId rejects without creating orphan directories', async () => {
+	await expect(
+		store.addReference('nonexistent-style', {
+			fileName: 'x.png',
+			bytes: new Uint8Array([1, 2, 3]),
+		}),
+	).rejects.toMatchObject({ code: 'not_found' })
+	await expect(
+		access(join(stylesDir, 'nonexistent-style')),
+	).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('uploadReference, deleteReference, confirmSamples, rename and updateDescription maintain consistent step states', async () => {
+	const registry = createRegistry()
+	registerStyleLibraryCommands(registry, {
+		dataDir: directory,
+		config: createConfigStore(directory, createTestCipher(), true),
+		publish: () => {},
+		strictReplayOptions: () => undefined,
+	})
+	const signal = new AbortController().signal
+	const style = (await registry.run(
+		'styleLibrary.create',
+		{ name: '  原始画风  ' },
+		signal,
+	)) as StyleRecord
+	expect(style.name).toBe('原始画风')
+
+	const renamed = (await registry.run(
+		'styleLibrary.rename',
+		{ styleId: style.id, name: '  新画风  ' },
+		signal,
+	)) as StyleRecord
+	expect(renamed.name).toBe('新画风')
+
+	await expect(
+		registry.run(
+			'styleLibrary.rename',
+			{ styleId: style.id, name: '   ' },
+			signal,
+		),
+	).rejects.toMatchObject({ code: 'invalid_state' })
+
+	// Upload a reference when all four steps are done and ready: steps reset to pending, status becomes analyzing.
+	await store.update(style.id, (draft) => {
+		draft.status = 'ready'
+		draft.version = 1
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+		draft.references.push({
+			id: 'sample-1',
+			file: 'samples/sample-1.webp',
+			assetType: 'sprite',
+			color: 'color',
+			origin: 'sample',
+			classificationEdited: false,
+			sampleStatus: 'pending',
+		})
+	})
+	const afterUpload = (await registry.run(
+		'styleLibrary.uploadReference',
+		{
+			styleId: style.id,
+			fileName: 'new.png',
+			bytesBase64: (await referencePng('heroine')).toString('base64'),
+		},
+		signal,
+	)) as StyleRecord
+	expect(afterUpload.status).toBe('analyzing')
+	for (const step of Object.values(afterUpload.steps))
+		expect(step.state).toBe('pending')
+
+	// Deleting a reference clears stale classify failure.
+	const uploadedRef = afterUpload.references.find(
+		(reference) => reference.origin === 'original',
+	)
+	if (!uploadedRef) throw new Error('expected uploaded original')
+	await store.update(style.id, (draft) => {
+		draft.steps.classify = { state: 'failed', error: '1 / 1 张参考图分类失败' }
+		draft.status = 'needs_attention'
+	})
+	const afterDelete = (await registry.run(
+		'styleLibrary.deleteReference',
+		{ styleId: style.id, referenceId: uploadedRef.id },
+		signal,
+	)) as StyleRecord
+	expect(afterDelete.steps.classify.state).toBe('pending')
+	expect(afterDelete.status).toBe('analyzing')
+
+	// Discarding all samples resets samples step to pending so the style is not deadlocked.
+	await store.update(style.id, (draft) => {
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+		draft.status = 'review'
+	})
+	const afterDiscardAll = (await registry.run(
+		'styleLibrary.confirmSamples',
+		{ styleId: style.id, keep: [], discard: ['sample-1'] },
+		signal,
+	)) as StyleRecord
+	expect(afterDiscardAll.steps.samples.state).toBe('pending')
+	expect(afterDiscardAll.status).toBe('analyzing')
+
+	// updateDescription updates generatedDescription independently when userDescription is omitted.
+	const afterDesc = (await registry.run(
+		'styleLibrary.updateDescription',
+		{ styleId: style.id, generatedDescription: '线条：更新后' },
+		signal,
+	)) as StyleRecord
+	expect(afterDesc.generatedDescription).toBe('线条：更新后')
+
+	// redrawTrial rejects when upstream steps are not done.
+	await expect(
+		registry.run('styleLibrary.redrawTrial', { styleId: style.id }, signal),
+	).rejects.toMatchObject({ code: 'invalid_state' })
+})
+
+test('styleLibrary.list overlays the active in-process running step on top of settled disk state', async () => {
+	const registry = createRegistry()
+	const config = createConfigStore(directory, createTestCipher(), true)
+	registerStyleLibraryCommands(registry, {
+		dataDir: directory,
+		config,
+		publish: () => {},
+		strictReplayOptions: () => undefined,
+	})
+	const signal = new AbortController().signal
+	const style = (await registry.run(
+		'styleLibrary.create',
+		{ name: 'live-overlay' },
+		signal,
+	)) as StyleRecord
+	await uploadReferences(style.id, ['heroine'])
+	await store.update(style.id, (draft) => {
+		draft.steps.classify = { state: 'done' }
+		draft.steps.describe = { state: 'done' }
+		draft.steps.samples = { state: 'done' }
+		draft.generatedDescription = '线条：细线'
+	})
+	const gate = Promise.withResolvers<void>()
+	const entered = Promise.withResolvers<void>()
+	vi.stubGlobal('fetch', async () => {
+		entered.resolve()
+		await gate.promise
+		return new Response(
+			JSON.stringify({
+				data: [{ b64_json: Buffer.from('x').toString('base64') }],
+			}),
+			{ status: 200, headers: { 'content-type': 'application/json' } },
+		)
+	})
+	await config.update({
+		models: {
+			image: {
+				baseUrl: 'https://relay.invalid/v1',
+				apiKey: 'offline-placeholder',
+				model: imageModel,
+				nativeMaxEdge: 1536,
+				concurrency: 1,
+				retries: 0,
+				quality: 'low',
+				postProcess: 'off',
+				upscaleTier: 'anime',
+			},
+		},
+	})
+	const redrawPromise = registry.run(
+		'styleLibrary.redrawTrial',
+		{ styleId: style.id },
+		signal,
+	)
+	await redrawPromise
+	await entered.promise
+	const listed = (await registry.run('styleLibrary.list', {}, signal)) as {
+		styles: StyleRecord[]
+	}
+	const active = listed.styles.find((entry) => entry.id === style.id)
+	expect(active?.steps.trial.state).toBe('running')
+	expect(active?.status).toBe('analyzing')
+	await registry.run('styleLibrary.stopAnalysis', { styleId: style.id }, signal)
+	gate.resolve()
+})

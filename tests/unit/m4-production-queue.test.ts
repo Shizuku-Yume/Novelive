@@ -273,6 +273,28 @@ test('WorkQueue move persists positions that survive a reopen', () => {
 	])
 })
 
+test('evicting a removed work drops its startup-restored row and unavailable row', () => {
+	const queue = new WorkQueue(() => {})
+	// Restored at startup, never opened this run (no participant) — the
+	// state a work awaiting confirm-first is in when the creator deletes it.
+	queue.restore({
+		...queueWork(),
+		status: 'awaiting_confirm',
+		reason: 'confirm_first',
+	})
+	queue.restore({
+		bindingKey: 'gone-work',
+		title: '读不到的作品',
+		status: 'unavailable',
+		reason: 'unreadable',
+		detail: 'ENOENT',
+	})
+	expect(queue.snapshot().inactive).toHaveLength(2)
+	queue.evict(workId)
+	queue.evict('gone-work')
+	expect(queue.snapshot()).toEqual({ active: null, queued: [], inactive: [] })
+})
+
 test('unprioritize clears the priority badge and re-prioritizing still works', async () => {
 	const worker = new ScriptedWorker()
 	const target = open(worker)

@@ -1,5 +1,5 @@
 import { Check, RotateCcw, Square } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Spinner } from '../../components/Button'
 import { Card, SectionLabel } from '../../components/Card'
 import { Details } from '../../components/Feedback'
@@ -15,37 +15,6 @@ import type { VisualGroup } from './types'
 import { useVisualCommands } from './useVisualCommands'
 
 const t = scoped('visual')
-
-/** 单行起步、随输入自适应增高的修改意见框（研究 §一「单行自适应
- *  Textarea」）：量高模式与 Agent 输入框同一实现（scrollHeight 上下限
- *  夹取），上限后内部滚动——多行输入框的滚动条交给全局 nl-scroll 兜底。 */
-function AutoGrowTextarea({
-	value,
-	onChange,
-	...rest
-}: Omit<
-	React.TextareaHTMLAttributes<HTMLTextAreaElement>,
-	'value' | 'onChange'
-> & {
-	value: string
-	onChange(next: string): void
-}) {
-	const wrapper = useRef<HTMLSpanElement>(null)
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 文字变化时重新量高
-	useLayoutEffect(() => {
-		// 共享 Textarea 不透传 ref 类型——经包裹层取到唯一的 textarea
-		// 节点量高（组件复用规则优先：样式全套共享，这里只量尺寸）。
-		const node = wrapper.current?.querySelector('textarea')
-		if (!node) return
-		node.style.height = '36px'
-		node.style.height = `${Math.min(Math.max(node.scrollHeight, 36), 120)}px`
-	}, [value])
-	return (
-		<span ref={wrapper} className={styles.redrawNoteGrow}>
-			<Textarea {...rest} rows={1} value={value} onChange={onChange} />
-		</span>
-	)
-}
 
 function isCurrent(
 	group: VisualGroup,
@@ -430,7 +399,9 @@ export function CostumeSection({
 							) : null}
 						</span>
 						<span className={styles.redrawNote}>
-							<AutoGrowTextarea
+							<Textarea
+								rows={1}
+								maxRows={4}
 								value={note}
 								onChange={setNote}
 								placeholder={t('在这张基础上改：写哪里不对、改成什么样。')}

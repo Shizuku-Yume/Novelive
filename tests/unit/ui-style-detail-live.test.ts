@@ -70,9 +70,11 @@ type EventHandler = (envelope: unknown) => void
 
 function stubNovelive(style: unknown) {
 	const handlers = new Set<EventHandler>()
+	const calls: { command: string; input: unknown }[] = []
 	Object.assign(window, {
 		novelive: {
-			call(command: string) {
+			call(command: string, input: unknown) {
+				calls.push({ command, input })
 				if (command === 'styleLibrary.list')
 					return { promise: Promise.resolve({ styles: [style] }), cancel() {} }
 				if (command === 'styleLibrary.readFile')
@@ -92,6 +94,7 @@ function stubNovelive(style: unknown) {
 		},
 	})
 	return {
+		calls,
 		emitProgress(payload: Record<string, unknown>) {
 			for (const handler of handlers)
 				handler({
@@ -168,5 +171,86 @@ describe('StyleDetailPage live progress overlay', () => {
 			await flush()
 		})
 		expect(document.querySelector('[data-testid="style-stop"]')).toBeTruthy()
+	})
+
+	it('shows static 已停止 chip when stopped and switches to 分析中 once running', async () => {
+		const bus = stubNovelive(makeStyle())
+		const view = await mount(
+			createElement(
+				MemoryRouter,
+				{ initialEntries: ['/styles/style-1'] },
+				createElement(
+					Routes,
+					null,
+					createElement(Route, {
+						path: '/styles/:id',
+						element: createElement(StyleDetailPage),
+					}),
+				),
+			),
+		)
+		await act(flush)
+		const status = view.host.querySelector('[data-testid="style-status"]')
+		expect(status?.textContent).toBe('已停止')
+		expect(status?.querySelector('svg.lucide-loader-circle')).toBeNull()
+
+		await act(async () => {
+			bus.emitProgress({
+				styleId: 'style-1',
+				step: 'samples',
+				state: 'running',
+			})
+			await flush()
+		})
+		expect(status?.textContent).toBe('分析中')
+		expect(status?.querySelector('svg.lucide-loader-circle')).toBeTruthy()
+	})
+
+	it('flushes unsaved generatedDescription edits on unmount', async () => {
+		const style = {
+			...makeStyle(),
+			status: 'review',
+			generatedDescription: '线条：原线条',
+			steps: {
+				classify: { state: 'done' },
+				describe: { state: 'done' },
+				samples: { state: 'done' },
+				trial: { state: 'done' },
+			},
+		}
+		const bus = stubNovelive(style)
+		const view = await mount(
+			createElement(
+				MemoryRouter,
+				{ initialEntries: ['/styles/style-1'] },
+				createElement(
+					Routes,
+					null,
+					createElement(Route, {
+						path: '/styles/:id',
+						element: createElement(StyleDetailPage),
+					}),
+				),
+			),
+		)
+		await act(flush)
+		const textarea = view.host.querySelector<HTMLTextAreaElement>(
+			'[data-testid="style-generated-description"] textarea[aria-label="线条"]',
+		)
+		expect(textarea).toBeTruthy()
+		await act(async () => {
+			if (!textarea) return
+			textarea.value = '新线条描述'
+			textarea.dispatchEvent(new Event('input', { bubbles: true }))
+		})
+		await view.unmount()
+		await flush()
+		const update = bus.calls.find(
+			(entry) => entry.command === 'styleLibrary.updateDescription',
+		)
+		expect(update?.input).toEqual({
+			styleId: 'style-1',
+			generatedDescription: '线条：新线条描述',
+		})
 	})
 })

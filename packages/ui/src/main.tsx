@@ -1,3 +1,9 @@
+// Global layers first: component modules must come later in the bundle so
+// their same-specificity rules (e.g. a menu's opaque background) override the
+// base utilities (.glass-panel) instead of being overridden by them.
+import './styles/tokens.css'
+import './styles/shell.css'
+import './styles/base.css'
 import type { Novelive } from '@novelive/creator/contract'
 import { CircleAlert } from 'lucide-react'
 import { StrictMode, useEffect } from 'react'
@@ -41,9 +47,6 @@ import '@fontsource/noto-sans-tc/chinese-traditional-700.css'
 import '@fontsource/noto-sans-jp/japanese-400.css'
 import '@fontsource/noto-sans-jp/japanese-500.css'
 import '@fontsource/noto-sans-jp/japanese-700.css'
-import './styles/tokens.css'
-import './styles/shell.css'
-import './styles/base.css'
 
 declare global {
 	interface Window {

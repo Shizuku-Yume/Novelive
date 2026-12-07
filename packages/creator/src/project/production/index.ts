@@ -17,7 +17,7 @@ import { forget, readBinding, remember } from './bindings'
 import { fail } from './fail'
 import { checkOpen, publishBusy, runJob } from './lifecycle'
 import { settlePlayerLoads, trackPlayerLoad } from './player-loads'
-import { ready } from './recovery'
+import { ready, restoreBinding } from './recovery'
 import { resynthesizeVolume, watchVolumeResynthesis } from './resynthesis'
 import { get } from './session'
 import type { ProductionHost, ProductionStage } from './types'
@@ -259,16 +259,21 @@ export function createProduction(
 				const [settled] = await Promise.allSettled([session])
 				if (settled.status === 'fulfilled') {
 					settled.value.queue.dispose()
-					host.workQueue.detach(workId)
 					settled.value.project.close()
 				}
 			}
+			// Also drops the row restored at startup: a work whose session was
+			// never opened this run still sits in the queue (等你确认) otherwise.
+			host.workQueue.evict(workId)
 			host.chapterRecords.delete(workId)
 			// CON-2：在途播放器加载也得在释放返回之前了结（语义见
 			// player-loads.ts）——否则回收站挪目录/卷合并重写文件时，
 			// 慢一拍的素材拷贝还在对着这个工程读写。
 			await settlePlayerLoads(host, workId)
 		},
+		/** library.relocate: the binding points at a new folder; re-read its
+		 * queue row from there (release evicted the old one). */
+		restoreBinding: (workId: string) => restoreBinding(host, workId),
 		async refreshSettings() {
 			host.checkOpen()
 			await Promise.all(

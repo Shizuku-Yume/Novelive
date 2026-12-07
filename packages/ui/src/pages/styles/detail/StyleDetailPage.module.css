@@ -97,6 +97,7 @@
 /* 当前步的颗粒进度：进度条 + 真实计数（样本 3/8） */
 .stepProgress {
 	display: grid;
+	justify-items: start;
 	gap: var(--space-2);
 	max-width: 420px;
 	margin-top: var(--space-3);
@@ -137,18 +138,22 @@
 .confirmHint {
 	flex: 0 1 auto;
 	min-width: 0;
-	max-width: 290px;
+	max-width: 360px;
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-12);
 	line-height: 1.5;
 	text-align: right;
-	text-wrap: pretty;
+	text-wrap: balance;
 	overflow-wrap: break-word;
 }
 
 .stepError {
 	max-width: 640px;
 	margin-top: var(--space-3);
+}
+
+.stepErrorBanner {
+	align-items: flex-start;
 }
 
 /* 失败摘要一行 + Details 折叠（原始细节：按上传序号/单元名指代，无内部路径） */
@@ -176,7 +181,9 @@
 
 .sectionHead {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
+	justify-content: space-between;
 	gap: var(--space-2);
 }
 
@@ -296,6 +303,12 @@
 	gap: var(--space-3);
 }
 
+.uploadButton[data-dragging="true"] {
+	border-color: var(--color-primary);
+	background: var(--accent-wash);
+	color: var(--color-on-surface);
+}
+
 .dropHint {
 	color: var(--color-outline);
 	font-size: var(--text-12);
@@ -360,7 +373,7 @@
 }
 
 .sampleImageShell[data-kept="true"] {
-	border-color: var(--color-primary);
+	border-color: var(--accent-border-35);
 }
 
 .sampleImage {
@@ -451,10 +464,7 @@
 	object-fit: contain;
 }
 
-.trialEmpty {
-	display: grid;
-	place-items: center;
-	height: 320px;
+.trialEmptyText {
 	color: var(--color-outline);
 	font-size: var(--text-13);
 }

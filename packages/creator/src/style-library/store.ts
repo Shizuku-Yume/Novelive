@@ -9,6 +9,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { join, normalize, sep } from 'node:path'
+import { deriveStyleStatus } from './status'
 import {
 	type StyleRecord,
 	type StyleReferenceMode,
@@ -162,6 +163,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 			if (style.steps[name].state === 'running')
 				style.steps[name] = { state: 'pending' }
 		}
+		if (style.status !== 'ready') style.status = deriveStyleStatus(style)
 		return style
 	}
 
@@ -190,10 +192,12 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 			return settleRunning(await read(styleId))
 		},
 		async create(input) {
+			const name = input.name.trim()
+			if (!name) throw { code: 'invalid_state', message: '画风名称不能为空' }
 			const styleId = newId()
 			const style: StyleRecord = {
 				id: styleId,
-				name: input.name,
+				name,
 				userDescription: input.userDescription ?? '',
 				generatedDescription: '',
 				status: 'analyzing',
@@ -234,11 +238,11 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 			const referenceId = newId()
 			const file = `originals/${referenceId}${extension}`
 			const target = inside(styleId, file)
-			await mkdir(join(dir(styleId), 'originals'), { recursive: true })
-			await writeFile(target, input.bytes, { flag: 'wx' })
-			try {
-				return await serialize(styleId, async () => {
-					const style = await read(styleId)
+			return serialize(styleId, async () => {
+				const style = await read(styleId)
+				await mkdir(join(dir(styleId), 'originals'), { recursive: true })
+				await writeFile(target, input.bytes, { flag: 'wx' })
+				try {
 					style.references.push({
 						id: referenceId,
 						file,
@@ -249,11 +253,11 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 					})
 					await write(styleId, style)
 					return style
-				})
-			} catch (error) {
-				await rm(target, { force: true })
-				throw error
-			}
+				} catch (error) {
+					await rm(target, { force: true })
+					throw error
+				}
+			})
 		},
 		async removeReference(styleId, referenceId) {
 			return serialize(styleId, async () => {
@@ -275,8 +279,10 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 			return dir(styleId)
 		},
 		async remove(styleId) {
-			await read(styleId)
-			return dir(styleId)
+			return serialize(styleId, async () => {
+				await read(styleId)
+				return dir(styleId)
+			})
 		},
 	}
 }

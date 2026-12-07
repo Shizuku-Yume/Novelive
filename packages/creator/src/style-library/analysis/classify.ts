@@ -123,7 +123,7 @@ async function classifyOne(
 	// 用量每张图记一行：即使后面的落盘失败，已花的钱也不丢。
 	ctx.recordUsage.text(
 		connection.model,
-		totalsToUsage(capture.totals),
+		totalsToUsage(capture.totals, agentCtx.model),
 		agentCtx.model,
 	)
 	const value = result.value
@@ -151,27 +151,6 @@ async function classifyOne(
 export async function runClassify(ctx: StepContext): Promise<void> {
 	if (!ctx.vision) throw new Error('视觉模型未配置，无法分类参考图')
 	const vision = ctx.vision
-	const style = await ctx.store.get(ctx.styleId)
-	const pending = style.references.filter(
-		(reference) =>
-			reference.origin === 'original' &&
-			reference.classified !== true &&
-			!reference.classificationEdited,
-	)
-	const total = style.references.filter(
-		(reference) => reference.origin === 'original',
-	).length
-	let done = total - pending.length
-	ctx.progress({ detail: '分类参考图', imagesDone: done, imagesTotal: total })
-	// 参考图按上传顺序的 1-based 序号指代（含已分类/用户改过的条目——
-	// 序号在创作者眼里就是参考图区从左到右的第几张）；失败细节落
-	// step.details 供界面 Details 折叠展示，底层原文只进 details，
-	// 不进抛给创作者的简短摘要。
-	const ordinalOf = new Map(
-		style.references
-			.filter((reference) => reference.origin === 'original')
-			.map((reference, position) => [reference.id, position + 1] as const),
-	)
 	const lanes = pool(3)
 	const failures: StyleStepFailureDetail[] = []
 	await Promise.all(
@@ -192,25 +171,40 @@ export async function runClassify(ctx: StepContext): Promise<void> {
 					)
 						if (current instanceof SpendBudgetError) throw current
 					ctx.signal.throwIfAborted()
-					const index = ordinalOf.get(reference.id)
-					if (index === undefined)
-						throw new Error('分类失败的参考图不在原图列表里')
-					failures.push({
-						index,
-						referenceId: reference.id,
-						message: error instanceof Error ? error.message : String(error),
+					try {
+						await classifyOne(ctx, vision, reference)
+					} catch (error) {
+						// 取消与用量拒绝是整批的硬停止，不是单张的分类结果：
+						// 中断按 pending 处理（runner 负责），不记失败。
+						if (error instanceof AgentRunError && error.kind === 'cancelled')
+							throw error
+						for (
+							let current: unknown = error;
+							current instanceof Error;
+							current = current.cause
+						)
+							if (current instanceof SpendBudgetError) throw current
+						ctx.signal.throwIfAborted()
+						const index = ordinalOf.get(reference.id)
+						if (index === undefined)
+							throw new Error('分类失败的参考图不在原图列表里')
+						failures.push({
+							index,
+							referenceId: reference.id,
+							message: error instanceof Error ? error.message : String(error),
+						})
+						return
+					}
+					done += 1
+					ctx.progress({
+						detail: '分类参考图',
+						imagesDone: done,
+						imagesTotal: total,
 					})
-					return
-				}
-				done += 1
-				ctx.progress({
-					detail: '分类参考图',
-					imagesDone: done,
-					imagesTotal: total,
 				})
 			}),
-		),
-	)
+		)
+	}
 	if (failures.length)
 		throw new StyleStepError(
 			`${failures.length} / ${total} 张参考图分类失败，点重试可以只补没分类的`,

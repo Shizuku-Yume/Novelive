@@ -132,7 +132,9 @@ async function drawTrial(
 		ctx.store.styleDir(ctx.styleId),
 		`trials/v${version}-${figure.gender}.webp`,
 	)
-	await mkdir(dirname(path), { recursive: true })
+	await mkdir(dirname(path)).catch((error: unknown) => {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+	})
 	await writeFile(path, webp)
 	// 已完成的付费生成先落盘，再响应中断——文件按版本号命名、trials
 	// 记录按版本幂等，中断在这里浮出时重跑能直接补写记录而不重画。

@@ -187,8 +187,16 @@ export const styleLibraryCommands = {
 		}),
 		output: styleDtoSchema,
 	},
+	'styleLibrary.rename': {
+		input: obj({ ...styleId, name: id }),
+		output: styleDtoSchema,
+	},
 	'styleLibrary.updateDescription': {
-		input: obj({ ...styleId, userDescription: str() }),
+		input: obj({
+			...styleId,
+			userDescription: opt(str()),
+			generatedDescription: opt(str()),
+		}),
 		output: styleDtoSchema,
 	},
 	'styleLibrary.startAnalysis': {

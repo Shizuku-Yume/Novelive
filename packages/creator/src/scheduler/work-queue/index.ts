@@ -295,6 +295,21 @@ export class WorkQueue {
 		this.changed()
 	}
 
+	/**
+	 * Drops every trace of a work: the live participant and the entry restored
+	 * at startup (keyed by work id, or `unavailable:<bindingKey>` — the binding
+	 * file name is the work id). Used when the work leaves the library or its
+	 * binding moves; without this the restored row outlives the binding and the
+	 * queue keeps asking the creator to confirm a work that no longer exists.
+	 */
+	evict(workId: string) {
+		this.participants.delete(workId)
+		this.restored.delete(workId)
+		this.restored.delete(`unavailable:${workId}`)
+		this.order = this.order.filter((id) => id !== workId)
+		this.changed()
+	}
+
 	enqueueFirst(workId: string) {
 		this.order = [workId, ...this.order.filter((id) => id !== workId)]
 	}

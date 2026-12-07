@@ -4,7 +4,7 @@ import {
 	styleConfirmBlockers,
 } from '@novelive/creator/contract'
 import { ArrowLeft, Ellipsis, Palette } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
 	Banner,
@@ -25,6 +25,7 @@ import { useDelayedVisible } from '../../../components/Motion'
 import { humanizeError } from '../../../format/errors'
 import { scoped } from '../../../i18n'
 import { type StyleStepName, useStyle, useStyleProgress } from '../api'
+import { RenameStyleModal } from '../RenameStyleModal'
 import { StyleStatusChip } from '../StyleStatusChip'
 import { DescriptionSection } from './DescriptionSection'
 import {
@@ -117,23 +118,21 @@ export function StyleDetailPage() {
 	// key 按画风 id：路由参数切换到另一个画风时整页状态（描述编辑态等）重建。
 	return <LoadedDetailPage key={style.id} style={style} />
 }
-
 function LoadedDetailPage({ style }: { style: StyleDto }) {
 	const navigate = useNavigate()
 	const toast = useToast()
 	const liveProgress = useStyleProgress(style.id)
+	const [renaming, setRenaming] = useState(false)
 	const [confirmingDelete, setConfirmingDelete] = useState(false)
 	const [deletingReference, setDeletingReference] =
 		useState<StyleReferenceDto>()
 	const [deleteBusy, setDeleteBusy] = useState(false)
 	const [actionBusy, setActionBusy] = useState(false)
-
-	/* 步骤进度的合并视图。注意 store 的读侧把 running 一律回落成 pending
-	   （崩溃恢复设计，store.ts settleRunning）——IPC DTO 里永远不会出现
-	   running，所以「在跑」只能来自 styleLibrary.progress 事件流：
-	   live.state === 'running' 时该步就是在跑（叠加 detail/imagesDone/
-	   imagesTotal 颗粒进度）；live 报终态（done/failed/pending）时不强制，
-	   终态以落盘重读为准（styleLibrary.changed 驱动的重读随即收敛）。 */
+	const descriptionFlushRef = useRef<(() => Promise<void> | undefined) | null>(
+		null,
+	)
+	/* 步骤进度的合并视图：以快照为底，叠加实时 progress 事件里的在跑状态与
+	   颗粒进度（detail、imagesDone/imagesTotal）。终态收敛以 style.steps 为准。 */
 	const steps = useMemo(() => {
 		const merged: Record<StyleStepName, MergedStep> = {
 			classify: { ...style.steps.classify },
@@ -144,6 +143,10 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 		for (const name of stepOrder) {
 			const live = liveProgress[name]
 			if (live?.state !== 'running') continue
+			// 若落盘态已是 done/failed，只在确认当前确有在跑事件时保留；若后端
+			// 已在内存态标成 running，优先保留最新颗粒进度。
+			if (merged[name].state !== 'pending' && merged[name].state !== 'running')
+				continue
 			merged[name] = {
 				...merged[name],
 				state: 'running',
@@ -162,17 +165,21 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 	// 停止/从未开始：没有在跑的步、四步未全 done、也没有失败——
 	// 页面给出「继续分析」，只补没完成的部分（契约 startAnalysis 语义）。
 	const stopped = !anyRunning && !allDone && failedStep === undefined
-	// 从未开跑（四步全 pending）时「继续」在语义上是「开始」；中断过的分析才是继续。
-	const neverStarted = stepOrder.every(
-		(name) => steps[name].state === 'pending',
-	)
+	// 从未开跑（四步全 pending 且无已有产物）时「开始分析」，中断过的分析才是「继续分析」。
+	const neverStarted =
+		stepOrder.every((name) => steps[name].state === 'pending') &&
+		!style.generatedDescription &&
+		style.trials.length === 0
 
-	// 生成描述的八项编辑态：落库原文变化（重画/确认入库回写、或重新生成）时重同步；
-	// 编辑本身不落库，随 redrawTrial/confirmTrial 的 generatedDescription 参数发。
+	// 生成描述的八项编辑态：落库原文变化时（仅当没有本地未存改动或重生成了新描述）
+	// 同步；DescriptionSection 失焦自动落库，离开页面也补存。
 	const [items, setItems] = useState<DescriptionItem[]>(() =>
 		parseGeneratedDescription(style.generatedDescription),
 	)
+	const syncedRawRef = useRef(style.generatedDescription)
 	useEffect(() => {
+		if (style.generatedDescription === syncedRawRef.current) return
+		syncedRawRef.current = style.generatedDescription
 		setItems((current) =>
 			descriptionMatchesRaw(current, style.generatedDescription)
 				? current
@@ -185,8 +192,8 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 		descriptionMatchesRaw(items, style.generatedDescription)
 			? {}
 			: { generatedDescription: formatGeneratedDescription(items) }
-
 	const runCommand = (command: () => Promise<unknown>) => {
+		if (actionBusy) return
 		setActionBusy(true)
 		void command()
 			.catch((failure: unknown) => {
@@ -196,12 +203,14 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 	}
 
 	const startAnalysis = () =>
-		runCommand(
-			() =>
+		runCommand(() => {
+			const pending = descriptionFlushRef.current?.()
+			const run = () =>
 				window.novelive.call('styleLibrary.startAnalysis', {
 					styleId: style.id,
-				}).promise,
-		)
+				}).promise
+			return pending ? pending.then(run) : run()
+		})
 	const stopAnalysis = () =>
 		runCommand(
 			() =>
@@ -209,21 +218,27 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 					.promise,
 		)
 	const redraw = () =>
-		runCommand(
-			() =>
+		runCommand(() => {
+			const pending = descriptionFlushRef.current?.()
+			const patch = descriptionPatch()
+			const run = () =>
 				window.novelive.call('styleLibrary.redrawTrial', {
 					styleId: style.id,
-					...descriptionPatch(),
-				}).promise,
-		)
+					...patch,
+				}).promise
+			return pending ? pending.then(run) : run()
+		})
 	const confirmLibrary = () =>
-		runCommand(
-			() =>
+		runCommand(() => {
+			const pending = descriptionFlushRef.current?.()
+			const patch = descriptionPatch()
+			const run = () =>
 				window.novelive.call('styleLibrary.confirmTrial', {
 					styleId: style.id,
-					...descriptionPatch(),
-				}).promise,
-		)
+					...patch,
+				}).promise
+			return pending ? pending.then(run) : run()
+		})
 
 	const deleteStyle = async () => {
 		setDeleteBusy(true)
@@ -256,10 +271,7 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 	}
 
 	/* 「确认入库」前置门槛（与后端 confirmTrial 共用 styleConfirmBlockers）：
-	   四步全部 done 且无论 samples 还是 originals 模式至少一张已确认样本。
-	   不满足时按钮禁用 + 可见提示指向样本区/分析进度——创作者不靠撞错误
-	   发现前置（M2 rework）。门槛用合并后的 steps（live running 也算没跑完），
-	   与页头 Stepper 同口径。 */
+	   四步全部 done 且无论 samples 还是 originals 模式至少一张已确认样本。 */
 	const confirmBlockers = styleConfirmBlockers({
 		steps,
 		references: style.references,
@@ -271,14 +283,11 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 	const confirmDisabledReason =
 		confirmBlockers.length > 0 ? confirmBlockers.join(t('；')) : undefined
 
-	/* 页头主操作随状态迁移：analyzing 无（停止在 ⋯ 菜单）；review 确认入库；
-	   ready 重新试画；needs_attention 继续/重试（与「重试这一步」同款 startAnalysis，
-	   只跑非 done 的步骤）。 */
+	/* 页头主操作随状态迁移：analyzing 且在跑无（停止在 ⋯ 菜单）；analyzing 但
+	   停止/未开始为「继续分析」/「开始分析」；review 确认入库；ready 重新试画；
+	   needs_attention 的「重试这一步」已在错误横幅上，页头不重复放第二个重试钮。 */
 	const primary =
 		style.status === 'review' ? (
-			// 前置未满足时禁用并给可见提示：Tooltip（悬停/聚焦浮层）+ 按钮下方
-			// 的提示行（Tooltip 触屏点不到，提示行常驻可见）。禁用的 button 不
-			// 触发悬停/聚焦事件，所以 Tooltip 套在外层 span 上而不是按钮本身。
 			confirmDisabledReason ? (
 				<Tooltip text={confirmDisabledReason}>
 					<span className={styles.confirmDisabledShell}>
@@ -311,9 +320,14 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 			>
 				{t('重新试画')}
 			</Button>
-		) : style.status === 'needs_attention' ? (
-			<Button variant="primary" loading={actionBusy} onClick={startAnalysis}>
-				{t('重试')}
+		) : style.status === 'analyzing' && stopped ? (
+			<Button
+				variant="primary"
+				loading={actionBusy}
+				data-testid="style-continue"
+				onClick={startAnalysis}
+			>
+				{neverStarted ? t('开始分析') : t('继续分析')}
 			</Button>
 		) : null
 
@@ -327,6 +341,11 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 					},
 				]
 			: []),
+		{
+			label: t('重命名…'),
+			testId: 'style-rename',
+			onSelect: () => setRenaming(true),
+		},
 		{
 			label: t('删除画风…'),
 			danger: true,
@@ -351,7 +370,11 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 				<span className={styles.titleRow}>
 					{style.name}
 					<span data-testid="style-status" data-status={style.status}>
-						<StyleStatusChip status={style.status} />
+						<StyleStatusChip
+							status={style.status}
+							running={anyRunning}
+							neverStarted={neverStarted}
+						/>
 					</span>
 					{style.version > 0 ? (
 						<span className={styles.version}>v{style.version}</span>
@@ -414,6 +437,7 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 						<div className={styles.stepError}>
 							<Banner
 								kind="error"
+								className={styles.stepErrorBanner}
 								action={
 									<Button
 										variant="secondary"
@@ -452,30 +476,18 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 							</Banner>
 						</div>
 					) : null}
-					{stopped ? (
-						<div className={styles.stepProgress}>
-							<Button
-								variant="secondary"
-								data-testid="style-continue"
-								loading={actionBusy}
-								onClick={startAnalysis}
-							>
-								{neverStarted ? t('开始分析') : t('继续分析')}
-							</Button>
-						</div>
-					) : null}
 				</div>
 
-				{/* 各区随步骤完成逐个出现（创作者边等边检查）；参考图与描述区常显——
-				   参考图区带着上传入口，你的描述随时可写，生成描述的八项在写出后出现。 */}
 				<ReferencesSection
 					style={style}
+					running={anyRunning}
 					onDeleteReference={(reference) => setDeletingReference(reference)}
 				/>
 				<DescriptionSection
 					style={style}
 					items={items}
 					onItemsChange={setItems}
+					flushRef={descriptionFlushRef}
 				/>
 				<SamplesSection style={style} />
 				{steps.samples.state === 'done' ? (
@@ -492,6 +504,10 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 				) : null}
 			</div>
 
+			<RenameStyleModal
+				style={renaming ? style : undefined}
+				onClose={() => setRenaming(false)}
+			/>
 			<ConfirmDialog
 				open={confirmingDelete}
 				title={t('删除这个画风？')}

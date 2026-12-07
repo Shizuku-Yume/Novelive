@@ -7,10 +7,12 @@ import type {
 	SelectHTMLAttributes,
 	TextareaHTMLAttributes,
 } from 'react'
+import { useRef } from 'react'
 import { scoped } from '../i18n'
 import { IconButton } from './Button'
 import { SectionLabel } from './Card'
 import styles from './Form.module.css'
+import { OverlayScrollbar } from './ScrollArea'
 import { Tabs, tabPanel } from './Tabs'
 
 export { SectionLabel, Tabs, tabPanel }
@@ -107,26 +109,51 @@ export function PasswordInput({
 	)
 }
 
+/**
+ * 多行输入：高度随内容增长（`rows` 是最小行数，`maxRows` 是上限），超过上限
+ * 时滚动——滚动条用 OverlayScrollbar，原生滚动条隐藏（全项目禁止系统滚动条）。
+ */
 export function Textarea({
 	value,
 	onChange,
 	className,
 	style,
+	rows = 2,
+	maxRows = 12,
 	...rest
 }: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'> & {
 	value: string
 	onChange?: (v: string) => void
+	maxRows?: number
 }) {
+	const field = useRef<HTMLTextAreaElement>(null)
 	return (
-		<textarea
-			{...rest}
-			className={['nl-input', styles.input, styles.textarea, className]
-				.filter(Boolean)
-				.join(' ')}
-			style={style}
-			value={value}
-			onChange={(event) => onChange?.(event.target.value)}
-		/>
+		<span className={styles.textareaShell}>
+			<textarea
+				{...rest}
+				ref={field}
+				rows={rows}
+				className={[
+					'nl-input',
+					'nl-scroll-hidden',
+					styles.input,
+					styles.textarea,
+					className,
+				]
+					.filter(Boolean)
+					.join(' ')}
+				style={
+					{
+						...style,
+						'--textarea-rows': rows,
+						'--textarea-max-rows': maxRows,
+					} as CSSProperties
+				}
+				value={value}
+				onChange={(event) => onChange?.(event.target.value)}
+			/>
+			<OverlayScrollbar targetRef={field} />
+		</span>
 	)
 }
 

@@ -533,15 +533,6 @@
 	min-width: 0;
 }
 
-.redrawNoteGrow {
-	display: block;
-}
-
-.redrawNote textarea {
-	resize: none;
-	overflow-y: auto;
-}
-
 .redrawProgress {
 	display: flex;
 	align-items: center;

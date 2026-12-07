@@ -3,6 +3,40 @@ import { createPortal } from 'react-dom'
 import { ScrollArea, usePresence } from '../../../components'
 import styles from './TagEditorPopover.module.css'
 
+type PopoverPosition = {
+	left: number
+	top?: number
+	bottom?: number
+	maxHeight: number
+}
+
+const popoverWidth = 300
+const topMargin = 48
+const bottomMargin = 16
+const panelChromeHeight = 34
+const preferredHeight = 320
+
+function computePosition(rect: DOMRect): PopoverPosition {
+	const left = Math.max(
+		12,
+		Math.min(rect.left, window.innerWidth - popoverWidth - 12),
+	)
+	const spaceBelow = window.innerHeight - rect.bottom - 6 - bottomMargin
+	const spaceAbove = rect.top - 6 - topMargin
+	if (spaceBelow < preferredHeight && spaceAbove > spaceBelow) {
+		return {
+			left,
+			bottom: window.innerHeight - rect.top + 6,
+			maxHeight: Math.max(120, spaceAbove - panelChromeHeight),
+		}
+	}
+	return {
+		left,
+		top: rect.bottom + 6,
+		maxHeight: Math.max(120, spaceBelow - panelChromeHeight),
+	}
+}
+
 /**
  * 标签编辑弹层：共享 Dropdown 只支持菜单项列表（DropdownItem[]），装不下
  * 分类/性别/年龄段/彩色四组表单控件；这里按同一交互与视觉模式（fixed 定位、
@@ -24,10 +58,20 @@ export function TagEditorPopover({
 	onOpen?: () => void
 }) {
 	const [open, setOpen] = useState(false)
-	const [position, setPosition] = useState({ top: 0, left: 0, maxHeight: 0 })
+	const [position, setPosition] = useState<PopoverPosition>({
+		top: 0,
+		left: 0,
+		maxHeight: 280,
+	})
 	const button = useRef<HTMLButtonElement>(null)
 	const menu = useRef<HTMLDivElement>(null)
 	const { mounted, state } = usePresence(open, 140)
+
+	useLayoutEffect(() => {
+		if (!open) return
+		const rect = button.current?.getBoundingClientRect()
+		if (rect) setPosition(computePosition(rect))
+	}, [open])
 
 	useEffect(() => {
 		if (!open) return
@@ -89,15 +133,7 @@ export function TagEditorPopover({
 				aria-expanded={open}
 				onClick={() => {
 					const rect = button.current?.getBoundingClientRect()
-					if (rect)
-						setPosition({
-							top: rect.bottom + 6,
-							left: Math.max(
-								12,
-								Math.min(rect.left, window.innerWidth - 300 - 12),
-							),
-							maxHeight: window.innerHeight - rect.bottom - 18,
-						})
+					if (rect) setPosition(computePosition(rect))
 					if (!open) onOpen?.()
 					setOpen((value) => !value)
 				}}
@@ -112,7 +148,13 @@ export function TagEditorPopover({
 						aria-label={label}
 						className={`glass-panel ${styles.panel}`}
 						data-state={state}
-						style={{ top: position.top, left: position.left }}
+						style={{
+							left: position.left,
+							...(position.top !== undefined ? { top: position.top } : {}),
+							...(position.bottom !== undefined
+								? { bottom: position.bottom }
+								: {}),
+						}}
 					>
 						<ScrollArea viewportStyle={{ maxHeight: position.maxHeight }}>
 							{children(() => setOpen(false))}

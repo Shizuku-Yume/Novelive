@@ -7,7 +7,7 @@ import {
 	styleLibraryChangedEvent,
 	styleLibraryProgressEvent,
 } from '@novelive/creator/contract'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { invalidateCachedQuery, useCachedQuery } from '../../components'
 
 /** 步骤名/状态类型契约里没有单独导出具名类型，从 progress 事件 payload 推导。 */
@@ -99,40 +99,82 @@ export function useStyle(styleId: string): {
 	}
 }
 
+/* 模块级实时步骤进度：在列表页与详情页之间来回切换时保留进行中的
+   detail / imagesDone / imagesTotal，避免回到详情页时短暂丢失进度；
+   若测试替换了 window.novelive stub，则自动重置并重新订阅。 */
+export type StyleProgressMap = Partial<Record<StyleStepName, StyleStepProgress>>
+const emptyProgress: StyleProgressMap = {}
+const progressByStyle = new Map<string, StyleProgressMap>()
+const progressListeners = new Set<() => void>()
+let boundNovelive: unknown
+let offProgressBus: (() => void) | undefined
+function resetProgressOnNewHost() {
+	if (boundNovelive === window.novelive) return
+	offProgressBus?.()
+	offProgressBus = undefined
+	progressByStyle.clear()
+	boundNovelive = window.novelive
+}
+
+function ensureProgressSubscription() {
+	resetProgressOnNewHost()
+	if (offProgressBus || typeof window === 'undefined' || !window.novelive)
+		return
+	const offEvent = window.novelive.on('event', (envelope) => {
+		if (
+			envelope.scope !== 'app' ||
+			!styleLibraryProgressEvent.check(envelope.event)
+		)
+			return
+		const { payload } = envelope.event
+		const prev = progressByStyle.get(payload.styleId) ?? {}
+		progressByStyle.set(payload.styleId, {
+			...prev,
+			[payload.step]: {
+				state: payload.state,
+				detail: payload.detail,
+				imagesDone: payload.imagesDone,
+				imagesTotal: payload.imagesTotal,
+			},
+		})
+		for (const listener of progressListeners) listener()
+	})
+	const offReady = window.novelive.on('creator.ready', () => {
+		progressByStyle.clear()
+		for (const listener of progressListeners) listener()
+	})
+	offProgressBus = () => {
+		offEvent()
+		offReady()
+	}
+}
+
+function subscribeProgress(listener: () => void) {
+	ensureProgressSubscription()
+	progressListeners.add(listener)
+	return () => {
+		progressListeners.delete(listener)
+		if (progressListeners.size === 0) {
+			offProgressBus?.()
+			offProgressBus = undefined
+		}
+	}
+}
+
 /**
  * 单个画风的实时步骤进度：消费 `styleLibrary.progress` 事件流。
- * 进度只是增量信号——步骤的最终状态以 style.steps（落盘）为准，
+ * 进度只是增量信号——步骤的最终状态以 style.steps（落盘/内存态）为准，
  * 这里只叠加 running 过程中的颗粒进度（detail、imagesDone/Total）。
  */
-export function useStyleProgress(
-	styleId: string,
-): Partial<Record<StyleStepName, StyleStepProgress>> {
-	const [progress, setProgress] = useState<
-		Partial<Record<StyleStepName, StyleStepProgress>>
-	>({})
-	useEffect(() => {
-		setProgress({})
-		const offEvent = window.novelive.on('event', (envelope) => {
-			if (
-				envelope.scope !== 'app' ||
-				!styleLibraryProgressEvent.check(envelope.event)
-			)
-				return
-			const { payload } = envelope.event
-			if (payload.styleId !== styleId) return
-			setProgress((current) => ({
-				...current,
-				[payload.step]: {
-					state: payload.state,
-					detail: payload.detail,
-					imagesDone: payload.imagesDone,
-					imagesTotal: payload.imagesTotal,
-				},
-			}))
-		})
-		return offEvent
-	}, [styleId])
-	return progress
+export function useStyleProgress(styleId: string): StyleProgressMap {
+	return useSyncExternalStore(
+		subscribeProgress,
+		() => {
+			resetProgressOnNewHost()
+			return progressByStyle.get(styleId) ?? emptyProgress
+		},
+		() => emptyProgress,
+	)
 }
 
 /* 参考图 blob URL 缓存：键 `styleId/file`。图片内容按文件路径区分版本
@@ -227,28 +269,45 @@ function acquireStyleImage(
 	}
 }
 
+export type StyleImageState = {
+	url: string | undefined
+	loading: boolean
+}
+
 /**
- * 读画风目录内一张图片的 blob URL；卸载时释放引用，
- * 最后一个订阅者离开时 revoke。文件不存在（已弃用/删除）返回 undefined。
+ * 读画风目录内一张图片的 blob URL 及加载状态；卸载时释放引用，
+ * 最后一个订阅者离开时 revoke。文件不存在（已弃用/删除）返回 url: undefined, loading: false。
  */
-export function useStyleImage(
+export function useStyleImageState(
 	styleId: string,
 	file: string,
-): string | undefined {
-	const [url, setUrl] = useState<string | undefined>(undefined)
+): StyleImageState {
+	const [state, setState] = useState<StyleImageState>(() => ({
+		url: undefined,
+		loading: Boolean(file),
+	}))
 	useEffect(() => {
-		setUrl(undefined)
-		if (!file) return
+		if (!file) {
+			setState({ url: undefined, loading: false })
+			return
+		}
+		const cached = imageCache.get(`${styleId}/${file}`)
+		if (cached?.url) {
+			setState({ url: cached.url, loading: false })
+		} else {
+			setState({ url: undefined, loading: true })
+		}
 		let active = true
 		const lease = acquireStyleImage(styleId, file)
 		void lease.promise.then(
 			(loaded) => {
-				if (active) setUrl(loaded)
+				if (active) setState({ url: loaded, loading: false })
 			},
 			(error: unknown) => {
-				// creator_down/cancelled 之外的错误沿浮空 promise 进 shell 边界；
-				// 断开时图片留空，重连后 styleLibrary.changed 驱动整页重读。
-				if (isCreatorDown(error)) return
+				if (isCreatorDown(error)) {
+					if (active) setState({ url: undefined, loading: false })
+					return
+				}
 				throw error
 			},
 		)
@@ -257,5 +316,16 @@ export function useStyleImage(
 			lease.release()
 		}
 	}, [styleId, file])
-	return url
+	return state
+}
+
+/**
+ * 读画风目录内一张图片的 blob URL；卸载时释放引用，
+ * 最后一个订阅者离开时 revoke。文件不存在（已弃用/删除）返回 undefined。
+ */
+export function useStyleImage(
+	styleId: string,
+	file: string,
+): string | undefined {
+	return useStyleImageState(styleId, file).url
 }

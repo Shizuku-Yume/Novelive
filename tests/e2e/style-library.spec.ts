@@ -327,6 +327,9 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 		const coloring = generated.getByLabel('上色', { exact: true })
 		await coloring.fill(e2eEditedColoring)
 		await page.getByTestId('style-redraw').first().click()
+		await expect(page.getByText('试画 · v2').first()).toBeVisible({
+			timeout: 60_000,
+		})
 		await expect(step(page, 'trial')).toHaveAttribute('data-state', 'done', {
 			timeout: 60_000,
 		})

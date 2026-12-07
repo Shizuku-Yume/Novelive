@@ -1,4 +1,9 @@
-import type { Usage } from '@earendil-works/pi-ai'
+import {
+	type Api,
+	calculateCost,
+	type Model,
+	type Usage,
+} from '@earendil-works/pi-ai'
 import type { AgentContext } from '../../agent/index.js'
 import {
 	buildTextModel,
@@ -56,6 +61,8 @@ export function totalsToUsage(totals: UsageTotals): Usage {
 		totalTokens: totals.input + totals.output,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	}
+	if (model) usage.cost = calculateCost(model, usage)
+	return usage
 }
 
 /**

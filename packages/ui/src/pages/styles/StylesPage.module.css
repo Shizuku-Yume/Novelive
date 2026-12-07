@@ -82,6 +82,7 @@
 	flex-direction: column;
 	min-width: 0;
 	gap: var(--space-1);
+	padding-right: var(--space-7);
 }
 
 .rowHead {
@@ -89,8 +90,6 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--space-2);
-	/* 右上角留给 ⋯ 菜单，标题不会被它盖住 */
-	padding-right: var(--space-6);
 }
 
 .rowName {
@@ -119,9 +118,10 @@
 
 .rowMenu {
 	position: absolute;
-	top: var(--space-3);
+	top: 50%;
 	right: var(--space-3);
 	z-index: 1;
+	transform: translateY(-50%);
 }
 
 .menuButton {

@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
 	formatVersion,
 	overlayEntries,
@@ -105,6 +106,12 @@ export async function bindLibraryStyle(
 		'style',
 	)
 	const base = projectFiles.style(owner).path.replace(/bible\/style\.json$/, '')
+	const previousStyleDoc = await optionalFile(() =>
+		ctx.project.read(projectFiles.style(owner)),
+	)
+	const previousReferences =
+		previousStyleDoc?.entries.find((entry) => entry.id === 'style')
+			?.references ?? []
 	const images = new Map<string, Uint8Array>()
 	const references: NonNullable<Style['references']> = []
 	const copyReference = async (
@@ -159,6 +166,14 @@ export async function bindLibraryStyle(
 		target,
 		images,
 	)
+	const keepPaths = new Set(references.map((reference) => reference.path))
+	const boundPrefix = `${base}assets/style/`
+	for (const oldRef of previousReferences) {
+		if (keepPaths.has(oldRef.path)) continue
+		if (!oldRef.path.startsWith(boundPrefix)) continue
+		if (oldRef.path === `${boundPrefix}main-visual.webp`) continue
+		await rm(join(ctx.project.root, oldRef.path), { force: true })
+	}
 	return target
 }
 

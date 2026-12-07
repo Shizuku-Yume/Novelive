@@ -78,6 +78,16 @@ function ReferenceCard({
 }) {
 	const url = useStyleImage(styleId, reference.file)
 	const toast = useToast()
+	const inFlight = useRef(0)
+
+	/* tags 整组替换：契约按 tags 对象整体落库；连续改两个字段时第二次合并
+	   读本地编辑态——在途请求未落定前不让旧重读覆盖本地修改，失败时回滚。 */
+	const [tags, setTags] = useState(reference.tags)
+	const latestRefTags = useRef(reference.tags)
+	latestRefTags.current = reference.tags
+	useEffect(() => {
+		if (inFlight.current === 0) setTags(reference.tags)
+	}, [reference.tags])
 
 	const update = (patch: {
 		assetType?: StyleReferenceDto['assetType']
@@ -87,25 +97,26 @@ function ReferenceCard({
 			age?: 'child' | 'teen' | 'adult' | 'elder'
 		}
 	}) => {
-		// 失败经 toast 浮出；styleLibrary.changed 事件会驱动重读，
-		// 成功的修改因此自动出现在 Chip 上（不手工回写本地快照）。
+		inFlight.current += 1
 		void window.novelive
 			.call('styleLibrary.updateReference', {
 				styleId,
 				referenceId: reference.id,
 				...patch,
 			})
-			.promise.catch((failure: unknown) => {
-				const error = humanizeError(failure)
-				toast(error.message)
-			})
+			.promise.then(
+				() => {
+					inFlight.current = Math.max(0, inFlight.current - 1)
+				},
+				(failure: unknown) => {
+					inFlight.current = Math.max(0, inFlight.current - 1)
+					if (inFlight.current === 0) setTags(latestRefTags.current)
+					const error = humanizeError(failure)
+					toast(error.message)
+				},
+			)
 	}
 
-	/* tags 整组替换：契约按 tags 对象整体落库；optional 键缺省即没有这个标签。
-	   连续改两个字段时第二次合并必须读本地编辑态——重读往返期间
-	   reference.tags 还是旧值，直接合并会丢掉刚改的那一项。 */
-	const [tags, setTags] = useState(reference.tags)
-	useEffect(() => setTags(reference.tags), [reference.tags])
 	const updateTags = (next: { gender?: string; age?: string }) => {
 		const merged: {
 			gender?: 'male' | 'female'
@@ -145,7 +156,7 @@ function ReferenceCard({
 					trigger={
 						<Chip className={styles.refTagChip}>
 							<span data-testid={`style-ref-tag-${reference.id}`}>
-								{tagSummary(reference)}
+								{tagSummary({ ...reference, tags })}
 							</span>
 							<ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
 						</Chip>
@@ -214,13 +225,15 @@ function ReferenceCard({
  * 参考图区：按 立绘/场景/CG 分组（SectionLabel），行尾「添加参考图」。
  * 只列原图——样本是生成产物，在样本区确认；上传走 file input / 拖放，
  * 字节经 file.arrayBuffer() 读成 base64 调 uploadReference，
- * 之后由创作者「继续分析」补跑（契约：上传不自动开始分析）。
+ * 后端回落未在跑的步到 pending，之后由创作者「继续分析」补跑。
  */
 export function ReferencesSection({
 	style,
+	running,
 	onDeleteReference,
 }: {
 	style: StyleDto
+	running: boolean
 	onDeleteReference: (reference: StyleReferenceDto) => void
 }) {
 	const toast = useToast()
@@ -235,12 +248,16 @@ export function ReferencesSection({
 	const groups = groupReferencesByAssetType(originals)
 
 	const upload = async (files: File[]) => {
+		if (uploading) return
 		const images = files.filter((file) =>
 			acceptExtensions.includes(extensionOf(file.name)),
 		)
 		if (images.length === 0) {
 			if (files.length > 0) toast(t('参考图只支持 PNG、JPG、WebP。'))
 			return
+		}
+		if (images.length < files.length) {
+			toast(t('部分文件格式不支持，已跳过；参考图只支持 PNG、JPG、WebP。'))
 		}
 		setUploading(true)
 		try {
@@ -252,7 +269,11 @@ export function ReferencesSection({
 					bytesBase64: base64Encode(bytes),
 				}).promise
 			}
-			toast(t('已上传。分析还没跑完时，「继续分析」会把新图补进去。'))
+			toast(
+				running
+					? t('已上传参考图。')
+					: t('已上传参考图，点「继续分析」后会把新图纳入分析。'),
+			)
 		} catch (failure) {
 			toast(humanizeError(failure).message)
 		} finally {
@@ -269,6 +290,7 @@ export function ReferencesSection({
 		event.preventDefault()
 		dragDepth.current = 0
 		setDragging(false)
+		if (uploading) return
 		void upload([...event.dataTransfer.files])
 	}
 
@@ -309,16 +331,18 @@ export function ReferencesSection({
 						icon={ImagePlus}
 						loading={uploading}
 						disabled={uploading}
+						className={styles.uploadButton}
 						data-dragging={dragging || undefined}
 						onClick={() => picker.current?.click()}
 						onDragEnter={(event) => {
 							event.preventDefault()
+							if (uploading) return
 							dragDepth.current += 1
 							setDragging(true)
 						}}
 						onDragOver={(event) => {
 							event.preventDefault()
-							event.dataTransfer.dropEffect = 'copy'
+							if (!uploading) event.dataTransfer.dropEffect = 'copy'
 						}}
 						onDragLeave={() => {
 							dragDepth.current = Math.max(0, dragDepth.current - 1)

@@ -120,9 +120,9 @@ export async function toLosslessWebp(png: Buffer): Promise<Buffer> {
 }
 
 /**
- * 样本/试画出图尺寸：立绘竖向、场景与 CG 横向。与 production 的
- * 原生出图档位一致（gpt-image 类 1024×1536 / 1536×1024），不依赖
- * 工程侧的 outputSize——画风库没有工程，后处理/缩放不在这里做。
+ * 样本/试画出图尺寸：立绘竖向 2:3、场景与 CG 横向 16:9。与 production 的
+ * 原生出图档位一致（OpenAI 1024×1536 / 1536×864），命令层按配置协议族
+ * 经 imageSize 吸附到合法像素范围。
  */
 export function sampleSize(portrait: boolean): Dimensions {
 	return portrait

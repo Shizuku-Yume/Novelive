@@ -70,9 +70,10 @@ function isAbortError(error: unknown): boolean {
 type LiveRun = {
 	controller: AbortController
 	promise: Promise<void>
+	activeStep?: StyleStepName
 }
 
-// 在跑的 run（styleId → controller/promise）。模块级 Map：runner 与
+// 在跑的 run（styleId → controller/promise/activeStep）。模块级 Map：runner 与
 // commands 在同一进程，stopAnalysis 不持 deps，凭 styleId 找到在跑 run。
 const liveRuns = new Map<string, LiveRun>()
 
@@ -119,10 +120,12 @@ function publishChanged(deps: RunnerDeps, styleId: string) {
 async function runPipeline(
 	deps: RunnerDeps,
 	styleId: string,
-	controller: AbortController,
+	run: LiveRun,
 ): Promise<void> {
+	const { controller } = run
 	const { store, signal } = { store: deps.store, signal: controller.signal }
 	const owns = () => liveRuns.get(styleId)?.controller === controller
+	if (signal.aborted || !owns()) return
 	// 进循环前先收敛一次派生状态：四步早已全 done 的画风（比如规则调整
 	// 前落盘的 analyzing）不会再有任何一步进 running，循环里没有任何
 	// 写操作——不在这里补写，状态会永远停在 analyzing。状态真的变了要发
@@ -134,14 +137,16 @@ async function runPipeline(
 	})
 	if (converged.status !== before.status) publishChanged(deps, styleId)
 	for (const step of stepOrder) {
-		if (signal.aborted) break
+		if (signal.aborted || !owns()) break
 		// 只跑非 done 的步：resume 的「只补没完成的部分」在步级由这里
 		// 保证，步内条目级跳过由各步实现自己查 references/trials。
 		const current = await store.get(styleId)
 		if (current.steps[step].state === 'done') continue
 		if (!owns()) return
+		run.activeStep = step
 		await store.update(styleId, (draft) => {
 			draft.steps[step] = { state: 'running' }
+			if (draft.status !== 'ready') draft.status = deriveStyleStatus(draft)
 		})
 		publishEvent(deps, styleId, step, 'running')
 		publishChanged(deps, styleId)
@@ -158,12 +163,14 @@ async function runPipeline(
 		try {
 			await stepRunners[step](ctx)
 		} catch (error) {
+			if (owns()) run.activeStep = undefined
 			if (!owns()) return
 			if (isAbortError(error) || signal.aborted) {
 				// 中断不是失败：落回 pending 等重跑，已落盘的步内产物保留，
 				// 重跑时各步实现按条目跳过已完成的。
 				await store.update(styleId, (draft) => {
 					draft.steps[step] = { state: 'pending' }
+					if (draft.status !== 'ready') draft.status = deriveStyleStatus(draft)
 				})
 				publishEvent(deps, styleId, step, 'pending')
 				publishChanged(deps, styleId)
@@ -185,6 +192,7 @@ async function runPipeline(
 			// 一步失败，后续步不跑；已完成的步保持 done。
 			return
 		}
+		if (owns()) run.activeStep = undefined
 		if (!owns()) return
 		// 步实现自己在产物落盘后写 done；这里补写是双保险（幂等），
 		// 同时推进派生状态——四步全部 done 后风格转入 review。
@@ -201,9 +209,16 @@ async function runPipeline(
 
 function launch(deps: RunnerDeps, styleId: string): Promise<void> {
 	const live = liveRuns.get(styleId)
-	if (live) return live.promise
+	if (live && !live.controller.signal.aborted) return live.promise
+	const previous = live?.promise
 	const controller = new AbortController()
-	const promise = runPipeline(deps, styleId, controller)
+	const run: LiveRun = { controller, promise: Promise.resolve() }
+	liveRuns.set(styleId, run)
+	const promise = (async () => {
+		if (previous) await previous.catch(() => {})
+		if (liveRuns.get(styleId)?.controller !== controller) return
+		await runPipeline(deps, styleId, run)
+	})()
 		.catch((error: unknown) => {
 			// 编排层自身的异常（步实现之外，例如 store 读取失败）：整条
 			// 流水线没有落点，只记日志——步状态保持原样等下次重跑。
@@ -213,7 +228,7 @@ function launch(deps: RunnerDeps, styleId: string): Promise<void> {
 			if (liveRuns.get(styleId)?.controller === controller)
 				liveRuns.delete(styleId)
 		})
-	liveRuns.set(styleId, { controller, promise })
+	run.promise = promise
 	return promise
 }
 
@@ -242,10 +257,28 @@ export function resumeAnalysis(
 }
 
 /**
+ * 查询当前进程内正在跑的步（供命令层在 list DTO 上叠加真实 running 态，
+ * 不影响磁盘崩溃恢复的 settleRunning 语义）。
+ */
+export function activeAnalysisStep(styleId: string): StyleStepName | undefined {
+	const live = liveRuns.get(styleId)
+	if (!live || live.controller.signal.aborted) return undefined
+	return live.activeStep
+}
+
+/**
  * 立即停止：abort 在跑 run。被中断步的 pending 归零由 run 自己的
  * 中断反应异步完成；没有 run 时是空操作（stopAnalysis 同时被
  * deleteStyle 等命令调用）。
  */
 export function stopAnalysis(styleId: string): void {
 	liveRuns.get(styleId)?.controller.abort()
+}
+
+/** 立即停止并等待当前在跑 run 收尾（供删库与试画切换串行化）。 */
+export async function stopAnalysisAndWait(styleId: string): Promise<void> {
+	const live = liveRuns.get(styleId)
+	if (!live) return
+	live.controller.abort()
+	await live.promise.catch(() => {})
 }

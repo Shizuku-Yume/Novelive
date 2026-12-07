@@ -517,6 +517,16 @@ export interface Novelive {
 					version: number
 					chapters: number
 					published: number
+					/**
+					 * 包内主视觉（`assets/style/main-visual.webp` 随包安装时存在）：
+					 * 与书库封面同一形状——`src` 为缓存相对路径，界面经
+					 * `window.novelive.resourceUrl(mainVisual.src)` 加版本 query
+					 * 取图；包里没有主视觉时字段缺席，界面回退渐变封面。
+					 */
+					mainVisual?: {
+						src: string
+						version: number
+					}
 				}[]
 			>
 			chapter(

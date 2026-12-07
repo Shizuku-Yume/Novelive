@@ -42,6 +42,7 @@
 	width: 168px;
 	height: 224px;
 	overflow: hidden;
+	border: 1px solid var(--hairline);
 	border-radius: var(--radius-md);
 	box-shadow: var(--shadow-glass);
 }

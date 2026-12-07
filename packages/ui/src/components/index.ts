@@ -70,3 +70,9 @@ export {
 	type SlidingIndicatorRect,
 } from './SlidingIndicator'
 export { type ToastFn, ToastProvider, useToast } from './Toast'
+export {
+	coverImageUrl,
+	WorkCover,
+	type WorkCoverMainVisual,
+	type WorkCoverProps,
+} from './WorkCover'

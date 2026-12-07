@@ -15,6 +15,7 @@ import { applyDerivedAccent } from '../../packages/creator/src/editor/rules/sett
 import { deriveAccentFromImage } from '../../packages/creator/src/pipeline/art/accent'
 import { Project } from '../../packages/creator/src/project'
 import { registerCards } from '../../packages/creator/src/project/visual-workbench'
+import { exportProject } from '../../packages/creator/src/share/project'
 import {
 	defaultWorkSettings,
 	formatVersion,
@@ -28,6 +29,9 @@ const require = createRequire(
 
 const shotDir = process.env.NL_MAIN_VISUAL_SHOT_DIR
 const workWithCoverId = '11111111-1111-4111-8111-111111111111'
+const packageWithCoverId = '33333333-3333-4333-8333-333333333333'
+const packageWithoutCoverId = '44444444-4444-4444-8444-444444444444'
+const workBrokenCoverId = '55555555-5555-4555-8555-555555555555'
 const workWithoutCoverId = '22222222-2222-4222-8222-222222222222'
 const volumeId = 'v0001'
 const chapterId = 'ch0001'
@@ -245,6 +249,205 @@ async function seedLibraryWorks(root: string) {
 	}
 }
 
+async function seedBrokenCoverWork(root: string) {
+	const projectsDir = join(root, 'projects')
+	const registryDir = join(root, 'profile', 'projects')
+	await mkdir(projectsDir, { recursive: true })
+	await mkdir(registryDir, { recursive: true })
+
+	const brokenProjectDir = join(projectsDir, 'broken-work')
+	const brokenProject = await Project.create(brokenProjectDir, {
+		formatVersion,
+		seriesId: 'series-broken',
+		title: '残页手札',
+		volumeIds: [volumeId],
+	})
+	brokenProject.tasks.registerWork({
+		workId: workBrokenCoverId,
+		title: '残页手札',
+	})
+	await brokenProject.write(projectFiles.volume(volumeId), {
+		formatVersion,
+		volumeId,
+		title: '第一卷',
+		workIds: [workBrokenCoverId],
+	})
+	await brokenProject.write(projectFiles.work(volumeId, workBrokenCoverId), {
+		formatVersion,
+		workId: workBrokenCoverId,
+		title: '残页手札',
+		version: 0,
+		appVersion: '0.1.0',
+		minReaderVersion: 1,
+		language: 'zh',
+		chapterIds: [chapterId],
+		settings: defaultWorkSettings(),
+	})
+	await brokenProject.write(
+		projectFiles.chapter({ volumeId, workId: workBrokenCoverId, chapterId }),
+		{
+			formatVersion,
+			chapterId,
+			title: '第一章',
+			published: true,
+			sceneIds: [sceneId],
+			paragraphIds: ['p0001'],
+			cg: [],
+		},
+	)
+	await brokenProject.writeFile(
+		projectFiles.chapterText(chapterId),
+		'残页被海风吹散。\n',
+	)
+	await brokenProject.writeFile(
+		projectFiles.scene(
+			{ volumeId, workId: workBrokenCoverId, chapterId },
+			sceneId,
+		),
+		'scene 海岸\nsource p0001\n\n: 残页被海风吹散。 #0001\n',
+	)
+	await brokenProject.write(projectFiles.style({ level: 'series' }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'style',
+				status: 'confirmed',
+				description: '残破书页风格',
+			},
+		],
+	})
+	await brokenProject.writeFile(
+		'assets/style/main-visual.webp',
+		Buffer.from('not-a-valid-webp-image'),
+	)
+	brokenProject.close()
+	await writeFile(join(registryDir, workBrokenCoverId), brokenProjectDir)
+	return { projectsDir }
+}
+
+async function seedPackages(root: string) {
+	const sourcesDir = join(root, 'package-sources')
+	const outDir = join(root, 'packages-out')
+	await mkdir(sourcesDir, { recursive: true })
+	await mkdir(outDir, { recursive: true })
+
+	const createPackage = async (
+		dirName: string,
+		workId: string,
+		title: string,
+		coverBytes?: Buffer,
+	) => {
+		const dir = join(sourcesDir, dirName)
+		const project = await Project.create(dir, {
+			formatVersion,
+			seriesId: `series-${dirName}`,
+			title,
+			volumeIds: [volumeId],
+		})
+		project.tasks.registerWork({ workId, title })
+		await project.write(projectFiles.volume(volumeId), {
+			formatVersion,
+			volumeId,
+			title: '第一卷',
+			workIds: [workId],
+		})
+		await project.write(projectFiles.work(volumeId, workId), {
+			formatVersion,
+			workId,
+			title,
+			version: 0,
+			appVersion: '0.1.0',
+			minReaderVersion: 1,
+			language: 'zh',
+			chapterIds: [chapterId],
+			settings: defaultWorkSettings(),
+		})
+		await project.write(projectFiles.chapter({ volumeId, workId, chapterId }), {
+			formatVersion,
+			chapterId,
+			title: '第一章',
+			published: true,
+			sceneIds: [sceneId],
+			paragraphIds: ['p0001'],
+			cg: [],
+		})
+		await project.writeFile(
+			projectFiles.chapterText(chapterId),
+			`${title}的故事。\n`,
+		)
+		await project.writeFile(
+			projectFiles.scene({ volumeId, workId, chapterId }, sceneId),
+			`scene 海岸\nsource p0001\n\n: ${title}的故事。 #0001\n`,
+		)
+		if (coverBytes) {
+			await project.write(projectFiles.style({ level: 'series' }), {
+				formatVersion,
+				entries: [
+					{
+						id: 'style',
+						status: 'confirmed',
+						description: '清透海风赛璐璐',
+					},
+				],
+			})
+			await project.writeFile('assets/style/main-visual.webp', coverBytes)
+		}
+		project.database
+			.prepare(
+				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, ?, 0, 'published')",
+			)
+			.run(workId, chapterId)
+		project.database
+			.prepare("UPDATE work SET status = 'done' WHERE work_id = ?")
+			.run(workId)
+		project.close()
+
+		const destination = join(outDir, `${dirName}.novelive`)
+		await exportProject({
+			projectRoot: dir,
+			destination,
+			scope: { level: 'work', volumeId, workId },
+			includeSource: false,
+		})
+		return destination
+	}
+
+	const withCoverPath = await createPackage(
+		'pkg-with-cover',
+		packageWithCoverId,
+		'潮汐来信',
+		await renderIllustrationWebp('twilight'),
+	)
+	const withoutCoverPath = await createPackage(
+		'pkg-without-cover',
+		packageWithoutCoverId,
+		'静默航线',
+	)
+	return { withCoverPath, withoutCoverPath }
+}
+
+async function importPackageThroughUi(
+	app: ElectronApplication,
+	page: Page,
+	packagePath: string,
+) {
+	await app.evaluate(({ dialog }, filePath) => {
+		dialog.showOpenDialog = async () => ({
+			canceled: false,
+			filePaths: [filePath],
+		})
+	}, packagePath)
+	await page.getByRole('button', { name: '导入作品包' }).click()
+	const importButton = page.getByRole('button', { name: '导入', exact: true })
+	await expect(importButton).toBeVisible({ timeout: 15_000 })
+	await importButton.click()
+	await expect(page.getByText('已导入或更新 1 部作品。')).toBeVisible({
+		timeout: 30_000,
+	})
+	await page.keyboard.press('Escape')
+	await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 10_000 })
+}
+
 async function launchWithTheme(
 	root: string,
 	projectsDir: string,
@@ -252,7 +455,17 @@ async function launchWithTheme(
 ) {
 	const profile = join(root, 'profile')
 	const home = join(root, 'home')
+	const documents = join(root, 'Documents')
+	const xdgConfig = join(root, 'xdg-config')
+	const xdgData = join(root, 'xdg-data')
 	await mkdir(home, { recursive: true })
+	await mkdir(documents, { recursive: true })
+	await mkdir(xdgConfig, { recursive: true })
+	await mkdir(xdgData, { recursive: true })
+	await writeFile(
+		join(xdgConfig, 'user-dirs.dirs'),
+		`XDG_DOCUMENTS_DIR="${documents}"\n`,
+	)
 	skipOnboarding(profile)
 	await writeFile(
 		join(profile, 'config.json'),
@@ -265,6 +478,8 @@ async function launchWithTheme(
 			...process.env,
 			ELECTRON_RENDERER_URL: '',
 			HOME: home,
+			XDG_CONFIG_HOME: xdgConfig,
+			XDG_DATA_HOME: xdgData,
 			NL_REPLAY: 'strict',
 			NL_E2E: '1',
 		},
@@ -327,6 +542,28 @@ async function expectCoverLoaded(img: Locator) {
 		.toBe(true)
 }
 
+async function expectSurfaceCoverLoaded(
+	container: Locator,
+	imageTestId: string,
+	pattern = /^novelive:\/\/cache\/.+\.webp\?v=\d+$/,
+) {
+	const img = container.getByTestId(imageTestId)
+	await expectCoverLoaded(img)
+	await expect(container.locator('[data-palette]')).toHaveCount(0)
+	const src = await img.getAttribute('src')
+	expect(src).toMatch(pattern)
+	return src ?? ''
+}
+
+async function expectSurfaceFallback(container: Locator, imageTestId: string) {
+	await expect(container.locator('[data-palette]')).toHaveCount(1, {
+		timeout: 15_000,
+	})
+	await expect(container.getByTestId(imageTestId)).toHaveCount(0, {
+		timeout: 15_000,
+	})
+}
+
 test.describe('主视觉书库封面与作品默认主色', () => {
 	test.setTimeout(180_000)
 
@@ -358,6 +595,30 @@ test.describe('主视觉书库封面与作品默认主色', () => {
 
 			await maybeShot(page, 'library-dark')
 
+			// 进入有主视觉作品概览：HeroCard 与侧栏“当前作品”缩略图均显示同一主视觉
+			await coverCard.click()
+			const heroCover = page.getByTestId('work-hero-cover')
+			const sidebarWorkCover = page.getByTestId('sidebar-work-cover')
+			const heroSrcBefore = await expectSurfaceCoverLoaded(
+				heroCover,
+				'work-hero-cover-image',
+				/^novelive:\/\/cache\/production\/[0-9a-f]{64}\.webp\?v=\d+$/,
+			)
+			const sidebarSrcBefore = await expectSurfaceCoverLoaded(
+				sidebarWorkCover,
+				'sidebar-work-cover-image',
+				/^novelive:\/\/cache\/production\/[0-9a-f]{64}\.webp\?v=\d+$/,
+			)
+			expect(heroSrcBefore).toBe(srcBefore)
+			expect(sidebarSrcBefore).toBe(srcBefore)
+
+			// 返回书库进入无主视觉作品概览：HeroCard 与侧栏缩略图均回退 GradientCover
+			await page.getByRole('link', { name: '书库' }).click()
+			await page.getByRole('link', { name: '星夜草稿' }).first().click()
+			await expectSurfaceFallback(heroCover, 'work-hero-cover-image')
+			await expectSurfaceFallback(sidebarWorkCover, 'sidebar-work-cover-image')
+			await page.getByRole('link', { name: '书库' }).click()
+
 			// 替换主视觉文件并推进修改时间，验证封面 URL 与版本号随之更新
 			const redrawnBytes = await renderIllustrationWebp('crimson')
 			await writeFile(mainVisualFile, redrawnBytes)
@@ -382,6 +643,24 @@ test.describe('主视觉书库封面与作品默认主色', () => {
 
 			// 进入作品页打开作品设置抽屉：主色来自主视觉，支持手动改写与恢复
 			await coverCardAfter.click()
+			const heroSrcAfter = await expectSurfaceCoverLoaded(
+				heroCover,
+				'work-hero-cover-image',
+				/^novelive:\/\/cache\/production\/[0-9a-f]{64}\.webp\?v=\d+$/,
+			)
+			const sidebarSrcAfter = await expectSurfaceCoverLoaded(
+				sidebarWorkCover,
+				'sidebar-work-cover-image',
+				/^novelive:\/\/cache\/production\/[0-9a-f]{64}\.webp\?v=\d+$/,
+			)
+			expect(heroSrcAfter).toBe(srcAfter)
+			expect(sidebarSrcAfter).toBe(srcAfter)
+			expect(Number(heroSrcAfter.split('?v=')[1] ?? 0)).toBeGreaterThan(
+				versionBefore,
+			)
+			expect(Number(sidebarSrcAfter.split('?v=')[1] ?? 0)).toBeGreaterThan(
+				versionBefore,
+			)
 			await page.getByRole('button', { name: '更多' }).click()
 			await page.getByRole('menuitem', { name: '作品设置' }).click()
 
@@ -444,6 +723,102 @@ test.describe('主视觉书库封面与作品默认主色', () => {
 			await expect(plainCard.locator('[data-palette]')).toHaveCount(1)
 
 			await maybeShot(page, 'library-light')
+		} finally {
+			if (app) await app.close()
+			await rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test('broken main visual file falls back to GradientCover across library, hero, and sidebar', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'novelive-main-visual-broken-'))
+		let app: ElectronApplication | undefined
+		try {
+			const { projectsDir } = await seedBrokenCoverWork(root)
+			const launched = await launchWithTheme(root, projectsDir, 'dark')
+			app = launched.app
+			const { page } = launched
+
+			const brokenCard = page.getByRole('link', { name: '残页手札' }).first()
+			await expect(brokenCard).toBeVisible({ timeout: 20_000 })
+			await expectSurfaceFallback(
+				brokenCard.getByTestId('library-cover'),
+				'library-cover-image',
+			)
+
+			await brokenCard.click()
+			await expectSurfaceFallback(
+				page.getByTestId('work-hero-cover'),
+				'work-hero-cover-image',
+			)
+			await expectSurfaceFallback(
+				page.getByTestId('sidebar-work-cover'),
+				'sidebar-work-cover-image',
+			)
+		} finally {
+			if (app) await app.close()
+			await rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test('installed packages render main visual vs GradientCover fallback on imported tab and sidebar', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'novelive-main-visual-pkg-'))
+		let app: ElectronApplication | undefined
+		try {
+			const projectsDir = join(root, 'projects')
+			await mkdir(projectsDir, { recursive: true })
+			const { withCoverPath, withoutCoverPath } = await seedPackages(root)
+			const launched = await launchWithTheme(root, projectsDir, 'dark')
+			app = launched.app
+			const { page } = launched
+
+			await importPackageThroughUi(app, page, withoutCoverPath)
+			await importPackageThroughUi(app, page, withCoverPath)
+
+			const pkgCoverCard = page.getByRole('link', { name: '潮汐来信' }).first()
+			const pkgPlainCard = page.getByRole('link', { name: '静默航线' }).first()
+			await expect(pkgCoverCard).toBeVisible({ timeout: 20_000 })
+			await expect(pkgPlainCard).toBeVisible({ timeout: 20_000 })
+
+			const importedCoverSrc = await expectSurfaceCoverLoaded(
+				pkgCoverCard.getByTestId('imported-cover'),
+				'library-cover-image',
+			)
+			await expectSurfaceFallback(
+				pkgPlainCard.getByTestId('imported-cover'),
+				'library-cover-image',
+			)
+
+			// 打开含主视觉的作品包再返回书库，侧栏作品包缩略图显示同源主视觉
+			await pkgCoverCard.click()
+			await expect(page.locator('.nl-text-display')).toHaveText(
+				'潮汐来信的故事。',
+				{ timeout: 20_000 },
+			)
+			await page.keyboard.press('Escape')
+			await page.getByRole('button', { name: '返回书库' }).click()
+
+			const sidebarPackageCover = page.getByTestId('sidebar-package-cover')
+			const sidebarPkgSrc = await expectSurfaceCoverLoaded(
+				sidebarPackageCover,
+				'sidebar-package-cover-image',
+			)
+			expect(sidebarPkgSrc).toBe(importedCoverSrc)
+
+			// 打开无主视觉的作品包再返回书库，侧栏作品包缩略图回退 GradientCover
+			const importedTab = page.getByRole('tab', { name: '导入的作品' })
+			if (await importedTab.isVisible()) await importedTab.click()
+			await page.getByRole('link', { name: '静默航线' }).first().click()
+			await expect(page.locator('.nl-text-display')).toHaveText(
+				'静默航线的故事。',
+				{ timeout: 20_000 },
+			)
+			await page.keyboard.press('Escape')
+			await page.getByRole('button', { name: '返回书库' }).click()
+
+			await expectSurfaceFallback(
+				sidebarPackageCover,
+				'sidebar-package-cover-image',
+			)
 		} finally {
 			if (app) await app.close()
 			await rm(root, { recursive: true, force: true })

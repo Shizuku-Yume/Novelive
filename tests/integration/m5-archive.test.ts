@@ -116,7 +116,9 @@ describe('M5 .novelive archive', () => {
 			async (_, publish) => publish(),
 			async () => {},
 		)
-		expect(installed.list()).toMatchObject([{ chapters: 1, published: 0 }])
+		expect(await installed.list()).toMatchObject([
+			{ chapters: 1, published: 0 },
+		])
 		// 章节存在但未发布：player 现在区分 unpublished 与 not_found，
 		// 让读者端能分辨「还没出版」与「根本没有这一章」。
 		await expect(

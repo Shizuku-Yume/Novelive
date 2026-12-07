@@ -53,9 +53,10 @@ export async function installShareIpc(
 		app.getPath('documents'),
 	)
 	const versions = new Map(
-		library
-			.list()
-			.map(({ workId, version }) => [packageProgressId(workId), version]),
+		(await library.list()).map(({ workId, version }) => [
+			packageProgressId(workId),
+			version,
+		]),
 	)
 	await store.recoverPackageMigration(
 		(workId, version) => versions.get(workId) === version,
@@ -191,6 +192,8 @@ export async function installShareIpc(
 									report('copying', 0, null, done, total),
 							},
 						)
+						// 导入/更新已安装包后由宿主代发 library.changed，书库与侧栏缩略图即时刷新。
+						for (const { workId } of works) emitLibraryChanged(window, workId)
 						return { ok: true, result: { operation: request.operation, works } }
 					} finally {
 						untrackOperation(request)

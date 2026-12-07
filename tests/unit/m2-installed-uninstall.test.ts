@@ -104,8 +104,12 @@ test('uninstall of a shared multi-work package keeps the install dir until the l
 	expect((await stat(archivePath)).isFile()).toBe(true)
 	expect(trashed).toEqual([])
 	// 索引里只剩其余作品（卸载先写新索引再碰磁盘，绝不反过来）。
-	expect(library.list().map((work) => work.workId)).not.toContain(first.workId)
-	expect(library.list().map((work) => work.workId)).toContain(last.workId)
+	expect((await library.list()).map((work) => work.workId)).not.toContain(
+		first.workId,
+	)
+	expect((await library.list()).map((work) => work.workId)).toContain(
+		last.workId,
+	)
 
 	// 中间每一部（共享安装尚未清空）同样不动磁盘。
 	for (const work of rest.slice(0, -1)) {
@@ -128,7 +132,7 @@ test('uninstall of a shared multi-work package keeps the install dir until the l
 	expect(
 		(await readdir(installationRoot)).filter((name) => name !== 'library.json'),
 	).toEqual([])
-	expect(library.list()).toEqual([])
+	expect(await library.list()).toEqual([])
 })
 
 test('uninstall keeps the archive in place when the system trash fails', async () => {
@@ -155,5 +159,5 @@ test('uninstall keeps the archive in place when the system trash fails', async (
 	const archiveDir = join(documents, 'Novelive', '导入的作品')
 	const remaining = await readdir(archiveDir)
 	expect(remaining.filter((name) => name.endsWith('.novelive')).length).toBe(1)
-	expect(library.list()).toEqual([])
+	expect(await library.list()).toEqual([])
 })

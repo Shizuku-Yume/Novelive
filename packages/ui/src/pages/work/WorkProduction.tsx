@@ -117,6 +117,8 @@ type WorkProductionContext = {
 	/** 最近一次操作失败（命令 + 错误），由各页面就近渲染。 */
 	actionError?: { command: ProductionAction; error: unknown }
 	clearActionError(): void
+	/** 作品主视觉（`library.list` 与实时 `snapshot.visual.mainVisual` 合并后的最新值）。 */
+	mainVisual?: LibraryStore['works'][number]['mainVisual']
 	/** 导入向导未完成核对且制作未开始（IMP-1）；书库与作品页都给回到核对的路。 */
 	reviewPending?: boolean
 	// —— 壳层 Agent 面板语境透传：useOutletContext 只拿得到最近一层
@@ -166,6 +168,8 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 	const [snapshot, setSnapshotState] = useState<ProductionSnapshot>()
 	const [project, setProject] = useState<WorkProductionContext['project']>()
 	const [reviewPending, setReviewPending] = useState(false)
+	const [libraryMainVisual, setLibraryMainVisual] =
+		useState<WorkProductionContext['mainVisual']>()
 	const [failure, setFailure] = useState<unknown>()
 	const [offline, setOffline] = useState<string>()
 	// 逐操作进行中集合：同一操作重入才忽略，互不阻塞（IPC-08）。
@@ -285,6 +289,12 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 			(previous) => reconcileDeep(previous, row?.project) as typeof previous,
 		)
 		setReviewPending(row?.reviewPending ?? false)
+		setLibraryMainVisual((previous) =>
+			previous?.src === row?.mainVisual?.src &&
+			previous?.version === row?.mainVisual?.version
+				? previous
+				: row?.mainVisual,
+		)
 	}, [workId, libraryWorks, libraryStatus])
 
 	const run = useCallback(
@@ -332,6 +342,20 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 		[pendingSet],
 	)
 
+	const snapshotSrc = snapshot?.visual?.mainVisual?.cachePath
+	const snapshotVersion = snapshot?.visual?.mainVisual?.createdAt
+	const mainVisual = useMemo(() => {
+		const snapshotMainVisual =
+			snapshotSrc !== undefined && snapshotVersion !== undefined
+				? { src: snapshotSrc, version: snapshotVersion }
+				: undefined
+		return snapshotMainVisual &&
+			(!libraryMainVisual ||
+				snapshotMainVisual.version >= libraryMainVisual.version)
+			? snapshotMainVisual
+			: libraryMainVisual
+	}, [snapshotSrc, snapshotVersion, libraryMainVisual])
+
 	const context = useMemo(
 		(): WorkProductionContext => ({
 			snapshot: snapshot as ProductionSnapshot,
@@ -340,6 +364,7 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 			actionError,
 			clearActionError,
 			pending,
+			mainVisual,
 			reviewPending,
 			agentOpen: outlet?.agentOpen,
 			openAgent: outlet?.openAgent,
@@ -353,6 +378,7 @@ function Projection({ workId, retry }: { workId: string; retry(): void }) {
 			clearActionError,
 			pending,
 			reviewPending,
+			mainVisual,
 			outlet?.agentOpen,
 			outlet?.openAgent,
 			outlet?.setAgentPosition,

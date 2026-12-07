@@ -5,12 +5,19 @@ import type { BrowserWindow } from 'electron'
 import { afterEach, expect, test, vi } from 'vitest'
 import { characterDesignReference } from '../../packages/creator/src/pipeline/art/drawing'
 import { Project } from '../../packages/creator/src/project'
-import { importProject } from '../../packages/creator/src/share/project'
+import {
+	exportProject,
+	importProject,
+	initializeExtractedProject,
+} from '../../packages/creator/src/share/project'
 import { projectFiles } from '../../packages/format/src/model'
 import { openPackage } from '../../packages/format/src/package/codec'
 import { exportPackage } from '../../packages/format/src/package/codec/export'
 import {
 	scope as fixtureScope,
+	workA,
+	workB,
+	workC,
 	writeProject,
 } from '../fixtures/work-packages/series'
 
@@ -27,7 +34,7 @@ vi.mock('electron', () => ({
 			name === 'userData' ? state.userData : state.documents,
 	},
 	ipcMain: { handle: state.handle, on: vi.fn() },
-	shell: { trashItem: vi.fn() },
+	shell: { trashItem: async () => {} },
 }))
 
 const directories: string[] = []
@@ -46,10 +53,12 @@ async function setup() {
 	state.userData = join(root, 'user-data')
 	state.documents = join(root, 'documents')
 	const sent: unknown[] = []
+	const hostEvents: unknown[] = []
 	const webContents = {
 		mainFrame: {},
 		send: (channel: string, payload: unknown) => {
 			if (channel === 'novelive:share-progress') sent.push(payload)
+			if (channel === 'novelive:host-event') hostEvents.push(payload)
 		},
 	}
 	const { installShareIpc } = await import('../../apps/desktop/src/main/share')
@@ -73,6 +82,7 @@ async function setup() {
 	return {
 		invoke: (input: unknown) => handle(event, input),
 		sent,
+		hostEvents,
 		root,
 	}
 }
@@ -466,4 +476,90 @@ test('W6: import drops dangling character and location references pointing at om
 			description: '原作插图参考',
 		},
 	])
+})
+
+test('import broadcasts library.changed for every installed or updated work', async () => {
+	const { invoke, hostEvents, root } = await setup()
+	const project = join(root, 'project')
+	await writeProject(project)
+	await rm(join(project, 'project.db'), { force: true })
+	initializeExtractedProject(project)
+	// 清空已发布章节标记，避免测试夹具非可编译剧本在更新迁移时触发编译失败。
+	const chapterFile = join(
+		project,
+		`volumes/vol-a/works/${workA}/chapters/ch-1/chapter.json`,
+	)
+	const chapter = JSON.parse(await readFile(chapterFile, 'utf8'))
+	await writeFile(
+		chapterFile,
+		JSON.stringify({ ...chapter, sceneIds: [], published: false }),
+	)
+
+	const v1 = join(root, 'series-v1.novelive')
+	await exportProject({
+		projectRoot: project,
+		destination: v1,
+		scope: { level: 'series' },
+	})
+	const first = await invoke({
+		operation: 'import',
+		packagePath: v1,
+		approvedUpdates: [],
+		operationId: 'op-import-1',
+	})
+	expect(first.ok).toBe(true)
+	expect(hostEvents).toEqual(
+		[workA, workB, workC].map((workId) => ({
+			seq: 0,
+			scope: 'app',
+			scopeId: 'library',
+			at: expect.any(String),
+			event: { type: 'library.changed', payload: { workId } },
+		})),
+	)
+
+	hostEvents.length = 0
+	const v2 = join(root, 'series-v2.novelive')
+	await exportProject({
+		projectRoot: project,
+		destination: v2,
+		scope: { level: 'series' },
+	})
+	const inspect = await invoke({
+		operation: 'inspectImport',
+		packagePath: v2,
+	})
+	expect(inspect.ok).toBe(true)
+	const approvedUpdates = inspect.result.works.flatMap(
+		(entry: {
+			relation: string
+			work: { workId: string; version: number }
+			installedVersion?: number
+		}) =>
+			entry.relation === 'update'
+				? [
+						{
+							workId: entry.work.workId,
+							installedVersion: entry.installedVersion,
+							incomingVersion: entry.work.version,
+						},
+					]
+				: [],
+	)
+	const second = await invoke({
+		operation: 'import',
+		packagePath: v2,
+		approvedUpdates,
+		operationId: 'op-import-2',
+	})
+	expect(second.ok).toBe(true)
+	expect(hostEvents).toEqual(
+		[workA, workB, workC].map((workId) => ({
+			seq: 0,
+			scope: 'app',
+			scopeId: 'library',
+			at: expect.any(String),
+			event: { type: 'library.changed', payload: { workId } },
+		})),
+	)
 })

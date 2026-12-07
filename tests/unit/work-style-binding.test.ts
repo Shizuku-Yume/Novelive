@@ -10,9 +10,11 @@ import {
 import { exportPackage, openPackage } from '@novelive/format/package/codec'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
+import * as artModels from '../../packages/creator/src/pipeline/art/models'
 import {
 	type ArtContext,
 	createArtContext,
+	type RenderImage,
 } from '../../packages/creator/src/pipeline/art/production'
 import {
 	adoptIllustrationStyle,
@@ -31,7 +33,9 @@ import { registerCards } from '../../packages/creator/src/project/visual-workben
 import { createCreatorRuntime } from '../../packages/creator/src/runtime'
 import { importProject } from '../../packages/creator/src/share/project'
 import { createStyleLibraryStore } from '../../packages/creator/src/style-library/store'
+import { service } from '../fixtures/cassettes/m1b-art/fixture'
 import { model as wireModel } from '../fixtures/cassettes/m2-chat/fixture'
+import { kernelSse } from '../fixtures/kernel-sse'
 import { createTestCipher } from '../fixtures/test-cipher'
 import { writeProject } from '../fixtures/work-packages/series'
 
@@ -707,6 +711,219 @@ test('imported package drops references to missing local files and the work goes
 	)
 	expect(art.style.noReferenceImage).toBeUndefined()
 })
+
+type KernelBody = {
+	tools?: { function?: { name?: string } }[]
+}
+
+function spriteKernelFetch() {
+	return vi.fn<typeof globalThis.fetch>(async (input, init) => {
+		const body = (await new Request(input, init).json()) as KernelBody
+		const tools = (body.tools ?? [])
+			.map((tool) => tool.function?.name)
+			.filter((name): name is string => typeof name === 'string')
+		if (tools.includes('submit_image_slots'))
+			return kernelSse('submit_image_slots', {
+				subject: 'Ada 站在画面中央。',
+				pose: '自然站立。',
+				camera: '半身。',
+				lighting: '柔光。',
+				mood: '平静。',
+			})
+		if (tools.includes('submit_visual_audit'))
+			return kernelSse('submit_visual_audit', {
+				identity: 1,
+				anchors: 1,
+				description: 1,
+				style: 1,
+				artifacts: 1,
+				styleItems: {
+					lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+					skin: { pass: true, reason: '肤色与参考一致。' },
+					shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+					fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+				},
+				failedChecks: [],
+				feedback: '',
+			})
+		throw new Error(`Unexpected kernel request: ${tools.join(',')}`)
+	})
+}
+
+async function spritePicture(width: number, height: number, hex: string) {
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+	<rect x="${width / 3}" y="${height / 8}" width="${width / 3}" height="${(height * 7) / 8}" fill="${hex}"/>
+	</svg>`
+	return sharp(Buffer.from(svg)).png().toBuffer()
+}
+
+test('originals-mode library style round-trips with includeSource on: drops uploaded originals, keeps confirmed samples, and draws sprites with sample + style description', async () => {
+	const root = await tempRoot()
+	const source = join(root, 'source-project')
+	using project = await Project.create(source, seriesSeed)
+	await seedWork(project)
+	await writeCharacterFile(project, [
+		{
+			...majorCharacter('ada', 'ch-1'),
+			figure: { gender: 'female', age: 'teen' },
+		},
+	])
+
+	const originalBytes = await png('#c06060')
+	const sampleBytes = await png('#2a6fb8')
+	const wizardUploadBytes = await png('#d94040')
+	const epubIllustrationBytes = await png('#208060')
+	const seeded = await seedStyle({
+		userDescription: '厚涂笔触，色彩明快',
+		generatedDescription: '线条：干净\n阴影：硬边',
+		referenceMode: 'originals',
+		version: 2,
+		originals: [
+			{
+				fileName: 'upload.png',
+				assetType: 'sprite',
+				tags: { gender: 'female', age: 'teen' },
+				bytes: originalBytes,
+			},
+		],
+		samples: [
+			{
+				id: 'w6roundtrip1',
+				status: 'confirmed',
+				assetType: 'sprite',
+				tags: { gender: 'female', age: 'teen' },
+				bytes: sampleBytes,
+			},
+		],
+	})
+	const originalRefId = seeded.record.references[0].id
+
+	await bindLibraryStyle(
+		artContext(project),
+		seeded.store,
+		seeded.stylesDir,
+		seeded.styleId,
+	)
+	await expect(
+		project.statFile(`assets/style/local/${originalRefId}.png`),
+	).resolves.toBeDefined()
+	await expect(
+		project.statFile('assets/style/w6roundtrip1.webp'),
+	).resolves.toBeDefined()
+
+	// 模拟导入向导「视觉想法」上传的参考图，以及包含原文时的原作正文与 EPUB 插图。
+	await project.writeFile('source/original.txt', '第一章\n窗外在下雨。')
+	await project.writeFile('source/images/epub-01.png', epubIllustrationBytes)
+	await project.writeFile('source/references/visual-01.png', wizardUploadBytes)
+
+	const destination = join(root, 'roundtrip.novelive')
+	await exportPackage({
+		projectRoot: project.root,
+		destination,
+		scope: { level: 'series' },
+		includeSource: true,
+	})
+
+	using archive = await openPackage(destination)
+	const archiveEntries = [...archive.entries()]
+	// 任何导出选项下（含勾选「包含原文」）都不能带走上传原图：
+	// 既没有 assets/style/local/*，也没有向导上传的 source/references/*。
+	expect(
+		archiveEntries.some((entry) => entry.startsWith('assets/style/local/')),
+	).toBe(false)
+	expect(
+		archiveEntries.some((entry) => entry.startsWith('source/references/')),
+	).toBe(false)
+	// 已确认样本随包导出；勾选「包含原文」时原作与 EPUB 插图仍按既有规则导出。
+	expect(archiveEntries).toContain('assets/style/w6roundtrip1.webp')
+	expect(archiveEntries).toContain('source/original.txt')
+	expect(archiveEntries).toContain('source/images/epub-01.png')
+
+	const parent = join(root, 'imported-library')
+	const dataDir = join(root, 'user-data')
+	await mkdir(parent, { recursive: true })
+	const { projectRoot } = await importProject(archive, parent, dataDir)
+	using imported = await Project.open(projectRoot)
+
+	const localExists = await stat(join(projectRoot, 'assets/style/local')).then(
+		() => true,
+		() => false,
+	)
+	expect(localExists).toBe(false)
+	const visualUploadExists = await stat(
+		join(projectRoot, 'source/references/visual-01.png'),
+	).then(
+		() => true,
+		() => false,
+	)
+	expect(visualUploadExists).toBe(false)
+
+	const importedSeries = await imported.read(projectFiles.series)
+	const importedVolumeId = importedSeries.volumeIds[0]
+	const importedVolume = await imported.read(
+		projectFiles.volume(importedVolumeId),
+	)
+	const importedWorkId = importedVolume.workIds[0]
+	const { art: artBible } = await productionBible(
+		imported,
+		importedVolumeId,
+		importedWorkId,
+	)
+	expect(artBible.style.description).toBe(
+		'厚涂笔触，色彩明快\n线条：干净\n阴影：硬边',
+	)
+	expect(artBible.style.references?.map((reference) => reference.path)).toEqual(
+		['assets/style/w6roundtrip1.webp'],
+	)
+
+	const render = vi
+		.fn<RenderImage>()
+		.mockImplementation(async (_prompt, _refs, { width, height }) => ({
+			bytes: await spritePicture(width, height, '#456def'),
+		}))
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	try {
+		const art = service(
+			imported,
+			{
+				directory: 'tests/fixtures/cassettes/m1b-art',
+				mode: 'replay',
+				fetch: spriteKernelFetch(),
+			},
+			undefined,
+			undefined,
+			undefined,
+			0,
+			1,
+		)
+		const [job] = await art.register(
+			[
+				{
+					id: 'ada/default/neutral',
+					kind: 'character',
+					description: 'Ada 常服立绘',
+				},
+			],
+			artBible,
+		)
+		expect(await art.draw(job, artBible)).toEqual({ status: 'drawn' })
+
+		expect(render).toHaveBeenCalledTimes(1)
+		const [prompt, refs] = render.mock.calls[0]
+		expect(refs).toHaveLength(1)
+		const expectedSamplePng = await sharp(
+			await imported.readFile('assets/style/w6roundtrip1.webp'),
+		)
+			.png()
+			.toBuffer()
+		expect(refs[0].equals(expectedSamplePng)).toBe(true)
+		expect(prompt).toContain('Image 1 is a style reference only.')
+		expect(prompt).toContain('厚涂笔触，色彩明快')
+		expect(prompt).toContain('线条：干净\n阴影：硬边')
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
 
 test('productionBible validates references per file and keeps drawing with what survives', async () => {
 	const root = await tempRoot()

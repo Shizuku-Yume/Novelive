@@ -570,4 +570,77 @@ describe('M5 .novelive archive', () => {
 			migratePackageJson('series.json', source, steps.slice(1), 3),
 		).toThrow('missing migration')
 	})
+
+	it('skips legacy creator uploads under source/references/ on open and import while keeping EPUB illustrations and rejecting bogus/unsafe entries', async () => {
+		const legacyEntries: RawEntry[] = [
+			marker,
+			['source/references/visual-01.png', 'old wizard upload'],
+			['source/references/01.png', 'old legacy upload'],
+			['source/references/upload-0123456789ab.png', 'old workbench upload'],
+			['source/references/illustration-1.png', 'epub illustration copy'],
+			...releasedEntries(),
+		]
+		await rawArchive(legacyEntries)
+		using archive = await openPackage(destination)
+		const listed = Array.from(archive.entries())
+		expect(listed).not.toContain('source/references/visual-01.png')
+		expect(listed).not.toContain('source/references/01.png')
+		expect(listed).not.toContain('source/references/upload-0123456789ab.png')
+		expect(listed).toContain('source/references/illustration-1.png')
+		const { projectRoot: importedRoot } = await importProject(
+			archive,
+			directory,
+			directory,
+		)
+		expect(await readdir(join(importedRoot, 'source/references'))).toEqual([
+			'illustration-1.png',
+		])
+		expect(
+			await readFile(
+				join(importedRoot, 'source/references/illustration-1.png'),
+				'utf8',
+			),
+		).toBe('epub illustration copy')
+
+		// Bogus entries elsewhere still reject.
+		await rawArchive([
+			marker,
+			['source/references/visual-01.png', 'old wizard upload'],
+			['source/production/private.json', '{}'],
+			...releasedEntries(),
+		])
+		await expect(openPackage(destination)).rejects.toMatchObject({
+			code: 'corrupt_package',
+		})
+
+		// Unsafe entries under source/references/ still reject (symlink, device name, case conflict).
+		await rawArchive([
+			marker,
+			['source/references/visual-01.png', '/outside', true, 0o120777],
+			...releasedEntries(),
+		])
+		await expect(openPackage(destination)).rejects.toMatchObject({
+			code: 'corrupt_package',
+			message: expect.stringContaining('regular ZIP file'),
+		})
+		await rawArchive([
+			marker,
+			['source/references/NUL.png', 'device'],
+			...releasedEntries(),
+		])
+		await expect(openPackage(destination)).rejects.toMatchObject({
+			code: 'corrupt_package',
+			message: expect.stringContaining('not portable'),
+		})
+		await rawArchive([
+			marker,
+			['source/references/visual-01.png', 'one'],
+			['source/references/VISUAL-01.png', 'two'],
+			...releasedEntries(),
+		])
+		await expect(openPackage(destination)).rejects.toMatchObject({
+			code: 'corrupt_package',
+			message: expect.stringContaining('conflicting entry name'),
+		})
+	})
 })

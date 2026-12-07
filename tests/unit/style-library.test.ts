@@ -1112,13 +1112,40 @@ test('confirmTrial in samples mode rejects without a confirmed sample', async ()
 	expect(confirmed.version).toBe(1)
 })
 
-test('confirmTrial in originals mode succeeds with four steps done and no samples at all', async () => {
+test('confirmTrial in originals mode rejects without a confirmed sample and succeeds once one is confirmed', async () => {
 	const style = await store.create({ name: 'confirm-originals' })
 	await uploadReferences(style.id, ['heroine'])
-	// originals 模式不用样本、无样本前置：四步全 done 即可入库。
+	// originals 模式导出作品包不带原图，同样需要至少一张已确认样本才能入库。
 	await store.update(style.id, (draft) => {
 		draft.referenceMode = 'originals'
 		for (const step of Object.values(draft.steps)) step.state = 'done'
+	})
+	const noSample = await confirmTrialError(style.id)
+	expect(noSample.code).toBe('invalid_state')
+	expect(noSample.message).toContain('还没有确认任何样本')
+
+	// 仅有 pending 样本时同样拒绝，与 samples 模式同一道门槛。
+	await store.update(style.id, (draft) => {
+		draft.references.push({
+			id: 'sample-unconfirmed',
+			file: 'samples/sample-unconfirmed.webp',
+			assetType: 'sprite',
+			color: 'color',
+			origin: 'sample',
+			classificationEdited: false,
+			sampleStatus: 'pending',
+		})
+	})
+	const pendingOnly = await confirmTrialError(style.id)
+	expect(pendingOnly.code).toBe('invalid_state')
+	expect(pendingOnly.message).toContain('还没有确认任何样本')
+
+	// 确认一张样本后放行：version +1、status ready。
+	await store.update(style.id, (draft) => {
+		const sample = draft.references.find(
+			(reference) => reference.origin === 'sample',
+		)
+		if (sample) sample.sampleStatus = 'confirmed'
 	})
 	const result = (await commandHarness().run('styleLibrary.confirmTrial', {
 		styleId: style.id,
@@ -1166,6 +1193,23 @@ test('confirmTrial gate errors survive the IPC boundary with message verbatim', 
 	expect(sampleWire.code).toBe('invalid_state')
 	expect(sampleWire.code).not.toBe('internal')
 	expect(sampleWire.message).toBe(
+		'还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+	)
+
+	// originals 模式无已确认样本同样走同一门槛与在册码。
+	const unsampledOriginals = await store.create({
+		name: 'boundary-originals',
+	})
+	await uploadReferences(unsampledOriginals.id, ['heroine'])
+	await store.update(unsampledOriginals.id, (draft) => {
+		draft.referenceMode = 'originals'
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+	})
+	const originalsError = await confirmTrialError(unsampledOriginals.id)
+	const originalsWire = creatorCommandError(originalsError)
+	expect(originalsWire.code).toBe('invalid_state')
+	expect(originalsWire.code).not.toBe('internal')
+	expect(originalsWire.message).toBe(
 		'还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
 	)
 

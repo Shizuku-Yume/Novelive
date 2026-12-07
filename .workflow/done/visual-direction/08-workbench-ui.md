@@ -81,13 +81,13 @@ Base commit: 9ec18ae23eb640bad54be58fa244abf2179a168d
 
 Check after:
 - 合并前终验（task 08 树，2026-12-07，worker f6-final-e2e）：`pnpm typecheck` / `pnpm lint` / `pnpm build` exit 0；任务 Check（visual-workbench + m1b-creation-ui + m1b-gate）9 passed (43.4s) exit 0；`NL_REPLAY=strict pnpm check` 191/191 文件、2408 passed / 2 skipped exit 0。证据：`/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/e2e-final/SUMMARY.md`（含全套 e2e 的负载型抖动隔离复核表）与同目录 `17-check-specs-final.log`、`27-check-final2.log` 及全部 `.exit`。
-- 合并 integration（task 09）后落地复核（2026-12-07，worker landing，/tmp/vd-08/landing/ 日志）：合并解冲突修了两处真语义——(1) 队列「准备 done」停放可见性以放行门为界（闸门已开即退场，与 visualPending 同一 firstChapterReadyAt 边界，契约注释同义）；(2) 两个 spec 里三处旧确认页习惯的误植（草稿期 rail 行按角色名匹配、中区单卡导航、候选图计数范围、受控 radio 改选手法）。m4-gate/epub-screening 磁带在合并后的树上重录（零真实付费调用）。终态：
+- 合并 integration（task 09）后落地复核（2026-12-07，worker landing，.workflow/evidence/visual-direction/task08/landing/ 日志）：合并解冲突修了两处真语义——(1) 队列「准备 done」停放可见性以放行门为界（闸门已开即退场，与 visualPending 同一 firstChapterReadyAt 边界，契约注释同义）；(2) 两个 spec 里三处旧确认页习惯的误植（草稿期 rail 行按角色名匹配、中区单卡导航、候选图计数范围、受控 radio 改选手法）。m4-gate/epub-screening 磁带在合并后的树上重录（零真实付费调用）。终态：
   - `pnpm typecheck` exit 0、`pnpm lint` exit 0（typecheck.log / lint2.log）。
   - `NL_REPLAY=strict pnpm check`：run1/run2/run3 均只剩 `m1b-offline-dry-run concurrent-sunburst` 一列失败（2415 passed）；该例合并前树上同样整文件跑败（同一断言逐字——实证非回归）、`-t` 单跑与合并后整文件重跑 31/31 全绿（sunburst-premerge-full.log / sunburst-merged-full2.log），是 f6 记录在案的文件内并发时序抖动。终跑 **exit 0**：191/191 文件、2416 passed / 2 skipped（check-final.log / .exit，机器负载 0.88 单次跑通，sunburst 在内全绿）。
   - 任务 Check 三 spec 合并后重跑：9 passed (51.2s) exit 0（e2e-check-specs.log / .exit）。
   - 合并波及的 spec（m4-gate、m5-a11y、m5-delivery、polish-journey、prototype-parity、m4-epub-screening）修复后重跑全绿：polish-journey 全文件过、m4-gate EPUB 用例过（e2e-fixed-rerun.log、e2e-epub-fixed4.log）；终跑汇总 **27 passed exit 0**（任务 Check 三 spec + 全部波及 spec 一次跑通，e2e-final-all.log / .exit）。两份证据已复制进 evidence/visual-direction/task08/e2e-final/。
 - 截图证据：`/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/shots/index.md`（45 张：深色/浅色 × 1440×900/1920×1080 × Agent 面板开/关，逐张程序化布局核查——卡不被面板遮挡、无横向溢出、无原生滚动条、rail 行全部可见）。
-- design-advisor 复核（R2，2026-12-07，/tmp/vd-08/design-advisor/review.md）：**复核无 blocking/major**——R1 的 M1（定稿卡锁定态）、M2（参考图 caption 截断/对齐）、M3（窄宽度候选格按钮竖排）与 m1/m2/m4 全部修复确认。剩余 minor 如实记录为已知遗留：
+- design-advisor 复核（R2，2026-12-07，.workflow/evidence/visual-direction/task08/design-advisor/review.md）：**复核无 blocking/major**——R1 的 M1（定稿卡锁定态）、M2（参考图 caption 截断/对齐）、M3（窄宽度候选格按钮竖排）与 m1/m2/m4 全部修复确认。剩余 minor 如实记录为已知遗留：
   - n1：本作补充 textarea 草稿态缺可见字段标签，与只读画风描述盒子视觉几乎同形（StyleCard）。
   - n2：窄宽度下纯文字告警 banner 文字被按钮挤压成竖条、断词别扭。
   - n3：空槽位「没有参考图」与槽外 caption「还没有参考图」语义重复、措辞不一致。
@@ -95,13 +95,13 @@ Check after:
   - n5：页头「去制作页」仍是 underline 文字链接，与玻璃 chrome 语言略不协调。
   - n6：对话框 scrim 使用 backdrop-filter 模糊——全局 Modal 组件问题、非本工作台引入，是否按 DESIGN.md 字面收紧留维护者裁决。
 
-Review: pass (base 9ec18ae2, reviewer reviewer)——两轮：R1 四缺口（B1 stale 计数闭环、M1 visualPending 投影、M2 样张门禁/命令、M3 supplement 结构化 + m1–m3）全部修复并经 R2 逐项复核 FIXED（/tmp/vd-08/reviewer/findings-r2.md），设计复核无 blocking/major。
+Review: pass (base 9ec18ae2, reviewer reviewer)——两轮：R1 四缺口（B1 stale 计数闭环、M1 visualPending 投影、M2 样张门禁/命令、M3 supplement 结构化 + m1–m3）全部修复并经 R2 逐项复核 FIXED（.workflow/evidence/visual-direction/task08/reviewer/findings-r2.md），设计复核无 blocking/major。
 
 ## 返工第 1 轮 — 2026-12-07
 
 Base commit: f516cc08524328a9b8afcb5ad91fcc30c585c1d0
 
-Check after（落地 worker vd08-rework-landing，日志与 .exit 在 /tmp/vd-08/landing2/；合并 visual-direction/integration 为 Already up to date——integration HEAD 即 base，磁带无需再验）：
+Check after（落地 worker vd08-rework-landing，日志与 .exit 在 .workflow/evidence/visual-direction/task08/landing2/；合并 visual-direction/integration 为 Already up to date——integration HEAD 即 base，磁带无需再验）：
 
 - `pnpm typecheck` exit 0（typecheck.log/.exit；flake 修复后复跑 typecheck-final.log/.exit 同 0）。
 - `pnpm lint` exit 0，17 warnings 0 errors（lint.log/.exit；flake 修复后复跑 lint-final.log/.exit 同 0）。
@@ -110,4 +110,4 @@ Check after（落地 worker vd08-rework-landing，日志与 .exit 在 /tmp/vd-08
 - 全套 e2e `headless npx playwright test`：run1/run2 各 2 例 m4-window-state 负载型抖动（初映射中间态被 debounce 写盘 + xprop 在负载下失灵导致重复 spawn openbox），修复见 f6942017 与 524b3939 两提交，终跑 **121 passed / 3 skipped / 0 failed exit 0**（e2e-final2.log/.exit）。抖动修复本身：m4-window-state 两个用例在断言持久化文件前先等 live 几何/最大化态落稳再让 debounce 窗口走完（f6942017）；openbox 启动按显示号共享单次启动、xprop 探测失败与真空缺分流（524b3939+cffe5985）——两者皆是 e2e 基建的真实竞态修复，非遮断言。
 - 截图证据：`/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task08/shots/`（rw08-* 84 张，深色/浅色 × 1440×900/1920×1080 × Agent 开/关 × 草稿/候选/定稿等状态，shots/index.md 索引含程序化布局核查）。
 
-Review: pass (base f516cc08, reviewer vd08-rework-reviewer)——逐项验收 15/15 已修复（/tmp/vd-08/rework-reviewer/findings.md）；唯一 blocking **B-1**（m4-gate/epub-screening 磁带漏重录，strict 回放必脱键）已由 fix worker 重录并验证（/tmp/vd-08/rework-fix/rerecord.log、epub-verify.log、epub-after.log）；minor m-1..m-5（biome 特异性警告、e2e 锚点收紧、slotOf 锚定后缀、Form 注释勘误、refThumb 超宽约束）全部修复（/tmp/vd-08/rework-fix/、/tmp/vd-08/rework-impl/）。
+Review: pass (base f516cc08, reviewer vd08-rework-reviewer)——逐项验收 15/15 已修复（.workflow/evidence/visual-direction/task08/rework-reviewer/findings.md）；唯一 blocking **B-1**（m4-gate/epub-screening 磁带漏重录，strict 回放必脱键）已由 fix worker 重录并验证（.workflow/evidence/visual-direction/task08/rework-fix/rerecord.log、epub-verify.log、epub-after.log）；minor m-1..m-5（biome 特异性警告、e2e 锚点收紧、slotOf 锚定后缀、Form 注释勘误、refThumb 超宽约束）全部修复（.workflow/evidence/visual-direction/task08/rework-fix/、.workflow/evidence/visual-direction/task08/rework-impl/）。

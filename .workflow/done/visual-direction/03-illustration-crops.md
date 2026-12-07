@@ -38,4 +38,4 @@ gemini-4-neon 重跑：17 张 146.6s、0 failure、64 张裁图、识别 11 个�
 实际可用 gemini-3.5-flash-lite 与 gemini-4-carbon/hydrogen/neon，本次选 gemini-4-neon。
 模型选型与成本（neon 比 flash-lite 慢约 8 倍但更准）需在决策层权衡。验收达成。
 
-**Review:** 两轮审核。第一轮 vd03-reviewer 发现一处 blocker（裁切坐标契约用像素框，模型坐标精度不足导致真实运行不达标——已按根因修复为归一化网格契约 + 提示词 v2 + 几何校验 + 置信度门槛，重跑验收达标）；第二轮 vd03-reviewer2 终审通过。pass (base f4a4d56572260268ffd78981e9dac58ee2aff054, reviewer vd03-reviewer2)
+**Review:** pass (base f4a4d56572260268ffd78981e9dac58ee2aff054, reviewer vd03-reviewer2)；两轮审核：第一轮 vd03-reviewer 发现一处 blocker（裁切坐标契约用像素框，模型坐标精度不足导致真实运行不达标——已按根因修复为归一化网格契约 + 提示词 v2 + 几何校验 + 置信度门槛，重跑验收达标），第二轮终审通过。

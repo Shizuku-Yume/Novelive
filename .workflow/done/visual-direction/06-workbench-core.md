@@ -70,7 +70,7 @@
 
 **新增测试：** tests/unit/m1b-art.test.ts +6（预算重抛×2、cause 链包裹预算重抛、样张批次同通道、非预算爆炸计数、自环不挂死、环前预算仍重抛）；tests/integration/production-reopen-gate.test.ts +1（准备腿恢复批次全成后快照 failed 清零，变异验证非空转）。
 
-**Check after:** 证据在 `/tmp/vd-06/fix-06/`：
+**Check after:** 证据在 `.workflow/evidence/visual-direction/task06/fix-06/`：
 
 - `06-changed-tests.log` — 变更测试文件 87/87 过，退出 0
 - `07-task-vitest.log` / `08-typecheck.log` — 任务 Check vitest 28/28 过 + `pnpm typecheck` 均退出 0

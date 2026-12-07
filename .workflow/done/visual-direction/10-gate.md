@@ -15,7 +15,7 @@
 
 **Base commit:** 241c722205512bcba2047c07396b7e7523b123a3（visual-direction/integration 头，含两轮返工修复）
 
-**Check after:**
+**Check after:** 证据存于 `.workflow/evidence/visual-direction/task10/`：
 
 - `NL_REPLAY=strict pnpm check` 退出 0（194 文件，2458 通过 / 2 跳过）
 - `pnpm build` 退出 0

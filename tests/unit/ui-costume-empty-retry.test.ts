@@ -183,3 +183,134 @@ describe('CostumeSection 空组重试入口（W2-04）', () => {
 		).toBeNull()
 	})
 })
+
+describe('CostumeSection 永久失败放弃自动重试（task 18）', () => {
+	it('unsupported 空组：展示模型不支持原因与停试提示，英文原错进折叠详情，保留手动重画入口', async () => {
+		const view = await mount(
+			createElement(CostumeSection, {
+				workId: 'w1',
+				group: emptyGroup({
+					failed: 3,
+					autoRetryGivenUp: {
+						reason: 'unsupported',
+						message: 'transparent background unsupported by model',
+					},
+				}),
+				readonly: false,
+			}),
+		)
+		const fieldset = view.host.querySelector(
+			'[data-testid="costume-block-default"]',
+		)
+		expect(fieldset?.textContent).toContain('3 张失败')
+		const status = view.host.querySelector(
+			'[data-testid="costume-empty-default"]',
+		)
+		expect(status?.textContent).toContain('当前图像模型不支持该造型的出图要求')
+		expect(status?.textContent).toContain('已停止自动重试')
+		expect(status?.textContent).toContain('更换图像模型后会重新自动出图')
+		expect(status?.textContent).not.toContain(
+			'transparent background unsupported',
+		)
+
+		const detailToggle = view.host.querySelector<HTMLButtonElement>(
+			'[data-testid="costume-given-up-detail-default"]',
+		)
+		expect(detailToggle?.getAttribute('aria-expanded')).toBe('false')
+		expect(fieldset?.textContent).toContain(
+			'transparent background unsupported by model',
+		)
+
+		const retry = view.host.querySelector<HTMLElement>(
+			'[data-testid="costume-retry-default"]',
+		)
+		expect(retry).not.toBeNull()
+		await act(async () => {
+			retry?.click()
+		})
+		expect(redraw).toHaveBeenCalledTimes(1)
+		expect(redraw.mock.calls[0]?.[0]).toMatchObject({
+			cardId: 'traveler',
+			costumeId: 'default',
+			note: '',
+			count: 2,
+		})
+	})
+
+	it('content_policy 空组：展示审核拒绝原因与停试提示，已本地化中文附在正文，不重复折叠详情', async () => {
+		const view = await mount(
+			createElement(CostumeSection, {
+				workId: 'w1',
+				group: emptyGroup({
+					failed: 2,
+					autoRetryGivenUp: {
+						reason: 'content_policy',
+						message: '内容触及审核规则',
+					},
+				}),
+				readonly: false,
+			}),
+		)
+		const status = view.host.querySelector(
+			'[data-testid="costume-empty-default"]',
+		)
+		expect(status?.textContent).toContain('内容审核拒绝了该造型的出图请求')
+		expect(status?.textContent).toContain('已停止自动重试')
+		expect(status?.textContent).toContain('内容触及审核规则')
+		expect(
+			view.host.querySelector(
+				'[data-testid="costume-given-up-detail-default"]',
+			),
+		).toBeNull()
+		expect(
+			view.host.querySelector('[data-testid="costume-retry-default"]'),
+		).not.toBeNull()
+	})
+
+	it('普通失败空组保持原空态文案，不显示停止自动重试', async () => {
+		const view = await mount(
+			createElement(CostumeSection, {
+				workId: 'w1',
+				group: emptyGroup({ failed: 2 }),
+				readonly: false,
+			}),
+		)
+		const status = view.host.querySelector(
+			'[data-testid="costume-empty-default"]',
+		)
+		expect(status?.textContent).toContain('这套造型还没有画出来的候选')
+		expect(status?.textContent).not.toContain('已停止自动重试')
+		expect(
+			view.host.querySelector('[data-testid="costume-retry-default"]'),
+		).not.toBeNull()
+	})
+
+	it('手动重画进行中：即使仍带 autoRetryGivenUp 也切回正在画并隐藏重试按钮与详情', async () => {
+		const view = await mount(
+			createElement(CostumeSection, {
+				workId: 'w1',
+				group: emptyGroup({
+					failed: 2,
+					drawing: true,
+					autoRetryGivenUp: {
+						reason: 'unsupported',
+						message: 'transparent background unsupported',
+					},
+				}),
+				readonly: false,
+			}),
+		)
+		const status = view.host.querySelector(
+			'[data-testid="costume-empty-default"]',
+		)
+		expect(status?.textContent).toContain('这套造型的候选正在画')
+		expect(
+			view.host.querySelector('[data-testid="costume-retry-default"]'),
+		).toBeNull()
+		expect(
+			view.host.querySelector(
+				'[data-testid="costume-given-up-detail-default"]',
+			),
+		).toBeNull()
+	})
+})

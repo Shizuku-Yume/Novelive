@@ -614,6 +614,12 @@
 	display: inline-flex;
 }
 
+.noticeDetail {
+	margin: 0;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
 .pickerItem:hover img,
 .pickerItem:focus-visible img {
 	border-color: var(--accent-border-30);

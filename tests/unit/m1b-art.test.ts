@@ -42,6 +42,7 @@ import {
 	drawCostumeBatch,
 	drawMainVisual,
 	drawStyleSampleBatch,
+	redrawCostumeBatch,
 } from '../../packages/creator/src/pipeline/art/visual-workbench'
 import * as upscale from '../../packages/creator/src/pipeline/postprocess'
 import { Project } from '../../packages/creator/src/project'
@@ -4318,3 +4319,261 @@ test('visual review candidateDigest distinguishes reference image changes in the
 		expect(fetch).toHaveBeenCalledTimes(2)
 	})
 })
+
+// --- 工作台造型批次永久性失败分类（visual-direction 任务 18）---
+
+test('classifies unsupported-only costume batch and redraw batch as permanent unsupported failure', async () => {
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockResolvedValue({
+			error: {
+				code: 'unsupported',
+				message: '透明底能力不支持；请换图片模型。',
+			},
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.candidates).toHaveLength(0)
+			expect(batch.failed).toBe(3)
+			expect(batch.permanentFailure).toEqual({
+				reason: 'unsupported',
+				message: '透明底能力不支持；请换图片模型。',
+			})
+
+			// 手动重画通道共享 CostumeBatchResult 与同一分类逻辑。
+			const redraw = await redrawCostumeBatch(ctx, bible, ada, costumeOf(ada), {
+				note: '换一下姿势',
+				count: 2,
+				version: 1,
+			})
+			expect(redraw.candidates).toHaveLength(0)
+			expect(redraw.failed).toBe(2)
+			expect(redraw.permanentFailure).toEqual({
+				reason: 'unsupported',
+				message: '透明底能力不支持；请换图片模型。',
+			})
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('classifies content-policy-only costume batch as permanent content_policy failure', async () => {
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockResolvedValue({
+			error: {
+				code: 'moderation',
+				message: '透明底被内容审核拒绝。',
+			},
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.candidates).toHaveLength(0)
+			expect(batch.failed).toBe(3)
+			expect(batch.permanentFailure).toEqual({
+				reason: 'content_policy',
+				message: '透明底被内容审核拒绝。',
+			})
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('omits permanentFailure when all costume jobs fail from transient network/provider-outcome errors', async () => {
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockResolvedValue({
+			error: {
+				code: 'network',
+				message: '图片服务暂时不可用，请检查接口地址、Key 和模型名后重试。',
+			},
+			doNotRegenerate: true,
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.candidates).toHaveLength(0)
+			expect(batch.failed).toBe(3)
+			expect(batch.permanentFailure).toBeUndefined()
+			expect('permanentFailure' in batch).toBe(false)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('omits permanentFailure on mixed permanent and transient failures', async () => {
+	let call = 0
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async () => {
+			call++
+			if (call === 1)
+				return {
+					error: {
+						code: 'unsupported',
+						message: '透明底能力不支持；请换图片模型。',
+					},
+				}
+			if (call === 2)
+				return {
+					error: {
+						code: 'network',
+						message: '图片连接失败，请检查接口地址、Key 和模型名。',
+					},
+					doNotRegenerate: true,
+				}
+			return {
+				error: {
+					code: 'moderation',
+					message: '透明底被内容审核拒绝。',
+				},
+			}
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			// 并发 1 保证 3 张候选依次命中 unsupported / network / moderation。
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.candidates).toHaveLength(0)
+			expect(batch.failed).toBe(3)
+			expect(batch.permanentFailure).toBeUndefined()
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('omits permanentFailure on partial success even when every failed job is permanent', async () => {
+	const portrait = await picture(320, 480, true)
+	let call = 0
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async () => {
+			call++
+			if (call === 1) return { bytes: portrait }
+			return {
+				error: {
+					code: 'unsupported',
+					message: '透明底能力不支持；请换图片模型。',
+				},
+			}
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.candidates).toHaveLength(1)
+			expect(batch.failed).toBe(2)
+			expect(batch.permanentFailure).toBeUndefined()
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('picks the first permanent reason when mixed permanent reasons fail the whole group', async () => {
+	let call = 0
+	const render = vi
+		.fn<ReturnType<typeof artModels.imageRenderer>>()
+		.mockImplementation(async () => {
+			call++
+			if (call === 1)
+				return {
+					error: {
+						code: 'unsupported',
+						message: '透明底能力不支持；请换图片模型。',
+					},
+				}
+			return {
+				error: {
+					code: 'moderation',
+					message: '透明底被内容审核拒绝。',
+				},
+			}
+		})
+	const renderer = vi.spyOn(artModels, 'imageRenderer').mockReturnValue(render)
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.candidates).toHaveLength(0)
+			expect(batch.failed).toBe(3)
+			expect(batch.permanentFailure).toEqual({
+				reason: 'unsupported',
+				message: '透明底能力不支持；请换图片模型。',
+			})
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
+import type { PermanentFailureReason } from '../../packages/creator/src/contract/production'
 import {
 	importFileProject,
 	type WizardReport,
@@ -70,6 +71,18 @@ const mainVisualDraw = vi.fn<() => void | Promise<void>>()
 /** 整批失败的造型组 key（cardId/costumeId）：mock 批次对它返回
  * {candidates: [], failed: N} 的落空形状（提供方失败，与爆炸两个形状）。 */
 const failedGroups = new Set<string>()
+/** 永久性整批失败的造型组 key（cardId/costumeId）：drawCostumeBatch
+ * 返回带 permanentFailure 的 {candidates: [], failed: N, permanentFailure}。 */
+const permanentGroups = new Map<
+	string,
+	{ reason: PermanentFailureReason; message: string }
+>()
+/** 手动重画永久性失败的造型组 key（cardId/costumeId）：redrawCostumeBatch
+ * 返回带 permanentFailure 的落空结果，用于覆盖「永久性重败覆写标记」。 */
+const permanentRedraws = new Map<
+	string,
+	{ reason: PermanentFailureReason; message: string }
+>()
 
 /** Deterministic candidate bytes with a generation counter: a repaint
  * always produces new bytes, so tests can tell a no-op redraw apart from
@@ -109,6 +122,9 @@ vi.mock('../../packages/creator/src/pipeline/art/visual-workbench', () => ({
 		// 整批失败形状（提供方失败）：候选零产出、张数计入 failed——真实
 		// 批次的 {candidates: [], failed: N} 落空语义（task06-d），与爆炸
 		// （throw 传播杀整批）是两个形状，用例各取其一。
+		const permanent = permanentGroups.get(`${character.id}/${costume.id}`)
+		if (permanent)
+			return { candidates: [], failed: count, permanentFailure: permanent }
 		if (failedGroups.has(`${character.id}/${costume.id}`))
 			return { candidates: [], failed: count }
 		const generation = costumeBatch.mock.calls.filter(
@@ -150,6 +166,13 @@ vi.mock('../../packages/creator/src/pipeline/art/visual-workbench', () => ({
 	) => {
 		await redrawBatch()
 		ctx.options.signal?.throwIfAborted()
+		const permanent = permanentRedraws.get(`${character.id}/${costume.id}`)
+		if (permanent)
+			return {
+				candidates: [],
+				failed: input.count,
+				permanentFailure: permanent,
+			}
 		const generation = redrawBatch.mock.calls.length
 		const candidates: { cachePath: string }[] = []
 		for (const index of Array.from({ length: input.count }, (_, i) => i + 1)) {
@@ -183,6 +206,13 @@ vi.mock('../../packages/creator/src/pipeline/art/visual-workbench', () => ({
 	) => {
 		await styleSampleBatch()
 		ctx.options.signal?.throwIfAborted()
+		const permanent = permanentGroups.get('style/sample')
+		if (permanent)
+			return {
+				candidates: [],
+				failed: input.count,
+				permanentFailure: permanent,
+			}
 		const generation = styleSampleBatch.mock.calls.length
 		// Mirror the real batch's layout: candidates/style/sample/v<version>/<id>.webp
 		// with random hex ids — the mock makes them deterministic per index.
@@ -240,7 +270,7 @@ vi.mock('../../packages/creator/src/project/production-worker', () => ({
 	productionModels: async () => ({
 		organizer: connection,
 		director: connection,
-		image: { concurrency: 1 },
+		image: { ...mockImageModel },
 	}),
 	productionBible: async (project: Project) => {
 		// The real productionBible re-reads the persisted style entry every
@@ -315,6 +345,15 @@ let requests: string[]
  * paint context carries no work identity, and this seam's books are
  * single-work. */
 let batchWorkId = ''
+let mockImageModel: {
+	model?: string
+	family?: 'openai' | 'seedream'
+	concurrency: number
+} = {
+	model: 'offline-art-image',
+	family: 'openai',
+	concurrency: 1,
+}
 
 beforeEach(async () => {
 	root = await tempdir('novelive-reopen-gate-')
@@ -327,6 +366,13 @@ beforeEach(async () => {
 	mainVisualDraw.mockReset()
 	bibleRoster = [adaCharacter]
 	failedGroups.clear()
+	permanentGroups.clear()
+	permanentRedraws.clear()
+	mockImageModel = {
+		model: 'offline-art-image',
+		family: 'openai',
+		concurrency: 1,
+	}
 })
 afterEach(async () => {
 	for (const host of hosts) await host.close()
@@ -1422,58 +1468,58 @@ test('crash recovery draws only the missing costume of a multi-costume character
 }, 30_000)
 
 /**
- * 整批失败不自杀循环（task06 修复轮）：提供方失败的组在数据库里不留
- * 任何版本行（失败候选不占行是契约语义）——缺口判定对它们恒真，恢复
- * 探针每次重开都会重启批次。这是诚实行为（提供方恢复后重启自然补画）
- * 而不是循环：同一次会话内探针只跑在开启路径一次，批次火忘落定后没
- * 有任何东西再次触发它；落空组经 emptyCostumeGroups 透出快照（界面
- * 重试入口），重启后集合清空由恢复批次重新填充。
+ * 整批失败不自杀循环 + 区分一时性失败与永久性失败（task06 修复轮 + task18）：
+ * - 一时性失败（网络/超时/限流）：数据库不留版本行也不打永久标记，同一次会话内
+ *   探针只在开启路径跑一次（无会话内自杀循环），重开工程后恢复探针仍按缺口重启一轮。
+ * - 永久性失败（模型不支持/内容审核拒绝）：持久化「已放弃自动重试」标记（autoRetryGivenUp），
+ *   重开工程与恢复探针不再自动重画（零出图请求、零 costumeBatch 调用），快照仍保留空组、
+ *   failed 计数与 autoRetryGivenUp 供界面展示失败原因与手动重画入口。
  */
-test('wholly failed costume groups relaunch once per session without an in-session loop', async () => {
+test('wholly failed costume groups (transient) relaunch once per session without an in-session loop', async () => {
 	const { book, workId, host, session } = await prepareToWorkbench()
-	// 批次整批失败（提供方失败形状）：候选零落盘、版本行零登记——
-	// ada/uniform 成为落空组。
+	// 批次整批一时性失败（提供方网络/限流形状）：候选零落盘、版本行零登记、
+	// 不写永久性失败标记——ada/uniform 成为普通落空组。
 	failedGroups.add('ada/uniform')
 	await session.finalizeCard({ workId, cardId: 'style' }).catch(() => {})
-	// 等火忘批次落定：落空组透出快照（versions 空 + 无版本行）。
+	// 等火忘批次落定：落空组透出快照（versions 空 + 无版本行 + 无永久标记）。
 	await vi.waitFor(
 		() => {
-			const groups = session.snapshot().visual?.groups ?? []
-			expect(
-				groups.some(
-					(group) =>
-						group.cardId === 'ada' &&
-						group.costumeId === 'uniform' &&
-						group.versions.length === 0,
-				),
-			).toBe(true)
+			const group = session
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group).toBeDefined()
+			expect(group?.versions.length).toBe(0)
+			expect(group?.failed).toBeGreaterThan(0)
+			expect(group?.autoRetryGivenUp).toBeUndefined()
 		},
 		{ timeout: 10_000 },
 	)
 	const batchesInSession = costumeBatch.mock.calls.length
-	// 会话内不重试：批次落定后再等一拍，没有第二次启动（在飞守卫 +
+	// 会话内不重试：批次落定后再等一拍，确认没有第二次启动（在飞守卫 +
 	// 探针只在开启路径跑——自杀循环不存在）。
 	await new Promise((resolve) => setTimeout(resolve, 500))
 	expect(costumeBatch.mock.calls.length).toBe(batchesInSession)
 	await host.close()
 	hosts.splice(hosts.indexOf(host), 1)
 
-	// 重开工程：探针看到缺口（全败组没有版本行）再跑一轮——仍然全败，
-	// 落空组重新透出，但同一次会话内依旧只跑一轮。
+	// 重开工程：探针看到缺口（全败组没有版本行且无永久标记）再跑一轮——
+	// 仍然全败，落空组重新透出，但同一次会话内依旧只跑一轮。
 	const reopened = await production()
 	await reopened.remember(workId, book.projectDir)
 	const session2 = await reopened.get(workId)
 	await vi.waitFor(
 		() => {
-			const groups = session2.snapshot().visual?.groups ?? []
-			expect(
-				groups.some(
-					(group) =>
-						group.cardId === 'ada' &&
-						group.costumeId === 'uniform' &&
-						group.versions.length === 0,
-				),
-			).toBe(true)
+			const group = session2
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group).toBeDefined()
+			expect(group?.versions.length).toBe(0)
+			expect(group?.failed).toBeGreaterThan(0)
+			expect(group?.autoRetryGivenUp).toBeUndefined()
 		},
 		{ timeout: 10_000 },
 	)
@@ -1484,6 +1530,286 @@ test('wholly failed costume groups relaunch once per session without an in-sessi
 	await reopened.close()
 	hosts.splice(hosts.indexOf(reopened), 1)
 }, 30_000)
+
+test('wholly failed costume groups (permanent) do not relaunch on reopen and burn zero requests', async () => {
+	const { book, workId, host, session } = await prepareToWorkbench()
+	const failure = {
+		reason: 'unsupported' as const,
+		message: '透明底能力不支持；请换图片模型。',
+	}
+	permanentGroups.set('ada/uniform', failure)
+	await session.finalizeCard({ workId, cardId: 'style' }).catch(() => {})
+	await vi.waitFor(
+		() => {
+			const group = session
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.versions.length).toBe(0)
+			expect(group?.failed).toBe(3)
+			expect(group?.autoRetryGivenUp).toEqual(failure)
+		},
+		{ timeout: 10_000 },
+	)
+	const batchesBeforeReopen = costumeBatch.mock.calls.length
+	const requestsBeforeReopen = requests.length
+	// 等一拍：确认同一次会话内没有第二次自动启动。
+	await new Promise((resolve) => setTimeout(resolve, 500))
+	expect(costumeBatch.mock.calls.length).toBe(batchesBeforeReopen)
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	// 重开工程：恢复探针跳过已放弃自动重试的组——零出图请求、零批次调用，
+	// 但工作台快照仍完整投影空组、failed 计数与 autoRetryGivenUp 原因。
+	const reopened = await production()
+	await reopened.remember(workId, book.projectDir)
+	const session2 = await reopened.get(workId)
+	// 等一拍：开启路径探针是异步后置检查，留一拍确认没有发出新批次。
+	await new Promise((resolve) => setTimeout(resolve, 300))
+	expect(costumeBatch.mock.calls.length).toBe(batchesBeforeReopen)
+	expect(requests.length).toBe(requestsBeforeReopen)
+	const groupAfterReopen = session2
+		.snapshot()
+		.visual?.groups.find(
+			(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+		)
+	expect(groupAfterReopen?.versions).toEqual([])
+	expect(groupAfterReopen?.failed).toBe(3)
+	expect(groupAfterReopen?.autoRetryGivenUp).toEqual(failure)
+	await reopened.close()
+	hosts.splice(hosts.indexOf(reopened), 1)
+}, 30_000)
+
+/**
+ * 永久性失败后的手动重画语义（task18）：
+ * - 重开后仍可发起手动重画（空组重试）；
+ * - 若手动重画再次因永久性原因整组失败，覆写持久化标记并继续阻止后续重开自动重试；
+ * - 若手动重画成功产出候选，清掉永久性失败标记与 failed 计数，之后再次重开直接投影真实版本且零重画。
+ */
+test('permanent failure supports manual redraw: permanent re-failure rewrites marker and success clears it across reopen', async () => {
+	const { book, workId, host, session } = await prepareToWorkbench()
+	const initialFailure = {
+		reason: 'content_policy' as const,
+		message: '内容审核拒绝了该造型的请求',
+	}
+	permanentGroups.set('ada/uniform', initialFailure)
+	await session.finalizeCard({ workId, cardId: 'style' })
+	await vi.waitFor(
+		() => {
+			const group = session
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.versions).toEqual([])
+			expect(group?.failed).toBe(3)
+			expect(group?.autoRetryGivenUp).toEqual(initialFailure)
+		},
+		{ timeout: 10_000 },
+	)
+	const batchesAfterFirstRun = costumeBatch.mock.calls.length
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	// 第一次重开：不自动出图，仍透出 failed + autoRetryGivenUp。
+	const second = await production()
+	await second.remember(workId, book.projectDir)
+	const session2 = await second.get(workId)
+	await new Promise((resolve) => setTimeout(resolve, 200))
+	expect(costumeBatch.mock.calls.length).toBe(batchesAfterFirstRun)
+	expect(
+		session2
+			.snapshot()
+			.visual?.groups.find(
+				(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+			)?.autoRetryGivenUp,
+	).toEqual(initialFailure)
+
+	// 手动重画再次整组永久性失败：覆写 reason / message / failed 计数，标记不丢。
+	const secondFailure = {
+		reason: 'unsupported' as const,
+		message: '该模型不支持透明底生成',
+	}
+	permanentRedraws.set('ada/uniform', secondFailure)
+	await session2.redrawCandidates({
+		workId,
+		cardId: 'ada',
+		costumeId: 'uniform',
+		baseVersion: 1,
+		baseCandidateIndex: 1,
+		note: '',
+		count: 2,
+	})
+	await vi.waitFor(
+		() => {
+			const group = session2
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.drawing).toBeUndefined()
+			expect(group?.versions).toEqual([])
+			expect(group?.failed).toBe(2)
+			expect(group?.autoRetryGivenUp).toEqual(secondFailure)
+		},
+		{ timeout: 10_000 },
+	)
+	await second.close()
+	hosts.splice(hosts.indexOf(second), 1)
+
+	// 再次重开：覆写后的标记生效，依旧不自动出图且展示最新原因与失败张数。
+	const third = await production()
+	await third.remember(workId, book.projectDir)
+	const session3 = await third.get(workId)
+	await new Promise((resolve) => setTimeout(resolve, 200))
+	expect(costumeBatch.mock.calls.length).toBe(batchesAfterFirstRun)
+	const beforeManualSuccess = session3
+		.snapshot()
+		.visual?.groups.find(
+			(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+		)
+	expect(beforeManualSuccess?.failed).toBe(2)
+	expect(beforeManualSuccess?.autoRetryGivenUp).toEqual(secondFailure)
+
+	// 手动重画成功：产出候选版本并清除永久性失败标记与 failed 计数。
+	permanentRedraws.clear()
+	await session3.redrawCandidates({
+		workId,
+		cardId: 'ada',
+		costumeId: 'uniform',
+		baseVersion: 1,
+		baseCandidateIndex: 1,
+		note: '',
+		count: 2,
+	})
+	await vi.waitFor(
+		() => {
+			const group = session3
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.drawing).toBeUndefined()
+			expect(group?.versions.length).toBe(1)
+			expect(group?.failed).toBeUndefined()
+			expect(group?.autoRetryGivenUp).toBeUndefined()
+		},
+		{ timeout: 10_000 },
+	)
+	{
+		using project = await Project.open(book.projectDir)
+		expect(
+			project.database
+				.prepare('SELECT 1 FROM visual_group_failure WHERE work_id = ?')
+				.get(workId),
+		).toBeUndefined()
+	}
+	await third.close()
+	hosts.splice(hosts.indexOf(third), 1)
+
+	// 清除标记后再次重开：直接从库里恢复真实版本，不重画、无 failed/autoRetryGivenUp。
+	const fourth = await production()
+	await fourth.remember(workId, book.projectDir)
+	const session4 = await fourth.get(workId)
+	await new Promise((resolve) => setTimeout(resolve, 200))
+	expect(costumeBatch.mock.calls.length).toBe(batchesAfterFirstRun)
+	const finalGroup = session4
+		.snapshot()
+		.visual?.groups.find(
+			(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+		)
+	expect(finalGroup?.versions.length).toBe(1)
+	expect(finalGroup?.failed).toBeUndefined()
+	expect(finalGroup?.autoRetryGivenUp).toBeUndefined()
+	await fourth.close()
+	hosts.splice(hosts.indexOf(fourth), 1)
+}, 45_000)
+
+/**
+ * 更换图片模型使永久性失败标记失效（task18）：
+ * 同模型重开不重画；更换图片模型（model 或 family 改变）后重开，旧标记被清掉，
+ * 恢复探针重新起批画图并收敛到真实版本。
+ */
+test('changing the image model clears stale permanent failure markers and lets reopen recovery draw again', async () => {
+	mockImageModel = {
+		model: 'image-model-a',
+		family: 'openai',
+		concurrency: 1,
+	}
+	const { book, workId, host, session } = await prepareToWorkbench()
+	permanentGroups.set('ada/uniform', {
+		reason: 'unsupported',
+		message: '模型 A 不支持透明底',
+	})
+	await session.finalizeCard({ workId, cardId: 'style' })
+	await vi.waitFor(
+		() => {
+			const group = session
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.versions).toEqual([])
+			expect(group?.autoRetryGivenUp?.reason).toBe('unsupported')
+		},
+		{ timeout: 10_000 },
+	)
+	const batchesAfterFailure = costumeBatch.mock.calls.length
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	// 同一模型重开：仍不重画。
+	const sameModelReopen = await production()
+	await sameModelReopen.remember(workId, book.projectDir)
+	const sameSession = await sameModelReopen.get(workId)
+	await new Promise((resolve) => setTimeout(resolve, 200))
+	expect(costumeBatch.mock.calls.length).toBe(batchesAfterFailure)
+	expect(
+		sameSession
+			.snapshot()
+			.visual?.groups.find(
+				(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+			)?.autoRetryGivenUp?.reason,
+	).toBe('unsupported')
+	await sameModelReopen.close()
+	hosts.splice(hosts.indexOf(sameModelReopen), 1)
+
+	// 更换图片模型后重开：陈旧标记被清除，恢复探针重新起批并产出真实版本。
+	mockImageModel = {
+		model: 'image-model-b',
+		family: 'openai',
+		concurrency: 1,
+	}
+	permanentGroups.clear()
+	const switchedReopen = await production()
+	await switchedReopen.remember(workId, book.projectDir)
+	const switchedSession = await switchedReopen.get(workId)
+	await vi.waitFor(
+		() => {
+			const group = switchedSession
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.versions.length).toBe(1)
+			expect(group?.failed).toBeUndefined()
+			expect(group?.autoRetryGivenUp).toBeUndefined()
+		},
+		{ timeout: 10_000 },
+	)
+	expect(costumeBatch.mock.calls.length).toBe(batchesAfterFailure + 1)
+	{
+		using project = await Project.open(book.projectDir)
+		expect(
+			project.database
+				.prepare('SELECT 1 FROM visual_group_failure WHERE work_id = ?')
+				.get(workId),
+		).toBeUndefined()
+	}
+	await switchedReopen.close()
+	hosts.splice(hosts.indexOf(switchedReopen), 1)
+}, 45_000)
 
 /**
  * 准备腿批次重跑清陈旧失败计数：首轮批次落空（failed 计入快照）后，
@@ -1577,4 +1903,104 @@ test('a fully successful recovery batch clears the stale failed count of the pre
 	expect(settled?.failed).toBeUndefined()
 	await second.close()
 	hosts.splice(hosts.indexOf(second), 1)
+}, 30_000)
+
+/**
+ * 画风样张组（style/sample）永久性失败后的重开与手动重画语义（task 18）：
+ * - 样张整组因永久性原因失败后记入 emptyCostumeGroups + visual_group_failure；
+ * - 关闭再重开工程时零出图请求、快照仍保留空组、failed 与 autoRetryGivenUp；
+ * - 手动调用 drawStyleSamples 若再次永久性失败则覆写标记，成功则清除标记与失败计数。
+ */
+test('permanent style/sample failure skips auto-redraw on reopen and supports manual drawStyleSamples recovery', async () => {
+	const initialFailure = {
+		reason: 'unsupported' as const,
+		message: '当前模型不支持画风样张出图',
+	}
+	permanentGroups.set('style/sample', initialFailure)
+	const { book, workId, host, session } = await prepareToWorkbench({
+		references: false,
+	})
+	await vi.waitFor(
+		() => {
+			const group = session
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'style' && entry.costumeId === 'sample',
+				)
+			expect(group?.versions).toEqual([])
+			expect(group?.failed).toBe(1)
+			expect(group?.autoRetryGivenUp).toEqual(initialFailure)
+		},
+		{ timeout: 10_000 },
+	)
+	const samplesBeforeReopen = styleSampleBatch.mock.calls.length
+	const requestsBeforeReopen = requests.length
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	const reopened = await production()
+	await reopened.remember(workId, book.projectDir)
+	const session2 = await reopened.get(workId)
+	// 开启路径探针是异步后置检查，留一拍确认没有发出新批次。
+	await new Promise((resolve) => setTimeout(resolve, 250))
+	expect(styleSampleBatch.mock.calls.length).toBe(samplesBeforeReopen)
+	expect(requests.length).toBe(requestsBeforeReopen)
+	const reopenedGroup = session2
+		.snapshot()
+		.visual?.groups.find(
+			(entry) => entry.cardId === 'style' && entry.costumeId === 'sample',
+		)
+	expect(reopenedGroup?.versions).toEqual([])
+	expect(reopenedGroup?.failed).toBe(1)
+	expect(reopenedGroup?.autoRetryGivenUp).toEqual(initialFailure)
+
+	const secondFailure = {
+		reason: 'content_policy' as const,
+		message: '样张触发审核规则',
+	}
+	permanentGroups.set('style/sample', secondFailure)
+	await session2.drawStyleSamples({ workId })
+	await vi.waitFor(
+		() => {
+			const group = session2
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'style' && entry.costumeId === 'sample',
+				)
+			expect(group?.drawing).toBeUndefined()
+			expect(group?.versions).toEqual([])
+			expect(group?.failed).toBe(1)
+			expect(group?.autoRetryGivenUp).toEqual(secondFailure)
+		},
+		{ timeout: 10_000 },
+	)
+
+	permanentGroups.clear()
+	await session2.drawStyleSamples({ workId })
+	await vi.waitFor(
+		() => {
+			const group = session2
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'style' && entry.costumeId === 'sample',
+				)
+			expect(group?.drawing).toBeUndefined()
+			expect(group?.versions.length).toBe(1)
+			expect(group?.failed).toBeUndefined()
+			expect(group?.autoRetryGivenUp).toBeUndefined()
+		},
+		{ timeout: 10_000 },
+	)
+	{
+		using project = await Project.open(book.projectDir)
+		expect(
+			project.database
+				.prepare(
+					"SELECT 1 FROM visual_group_failure WHERE work_id = ? AND card_id = 'style' AND costume_id = 'sample'",
+				)
+				.get(workId),
+		).toBeUndefined()
+	}
+	await reopened.close()
+	hosts.splice(hosts.indexOf(reopened), 1)
 }, 30_000)

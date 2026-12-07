@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { projectFiles } from '@novelive/format/model'
 import type { StateErrorCode } from '../../contract/errors'
+import type { PermanentFailureReason } from '../../contract/production'
 import { isFsError } from '../../fs-error'
 import type { Project } from '../index'
 
@@ -74,6 +75,17 @@ export type WorkbenchState = {
 	groups: CandidateGroup[]
 	notes: WorkbenchNote[]
 	gates: { styleFinal: boolean; firstChapterReady: boolean }
+}
+
+/** 造型组永久性失败的持久标记：重开后重建快照与阻止自动重试。 */
+export type GroupPermanentFailure = {
+	cardId: string
+	costumeId: string
+	reason: PermanentFailureReason
+	message: string
+	failedCount: number
+	modelKey: string
+	updatedAt: number
 }
 
 /** 命令校验失败的抛出形状——与 production/fail 的 {code, message} 一致，
@@ -797,4 +809,136 @@ export function resolveVersionCandidate(
 		) as { cache_path: string } | undefined
 	if (!row) workbenchFail('invalid_config', '没有这个版本的候选，请刷新后重试')
 	return { cachePath: row.cache_path }
+}
+
+// ---- 永久性失败标记（visual-direction 任务 18）----
+
+type GroupFailureRow = {
+	card_id: string
+	costume_id: string
+	reason: PermanentFailureReason
+	message: string
+	failed_count: number
+	model_key: string
+	updated_at: number
+}
+
+export function readGroupFailures(
+	project: Project,
+	workId: string,
+): GroupPermanentFailure[] {
+	const rows = project.database
+		.prepare(
+			`SELECT card_id, costume_id, reason, message, failed_count, model_key, updated_at
+			FROM visual_group_failure WHERE work_id = ?`,
+		)
+		.all(workId) as GroupFailureRow[]
+	return rows.map((row) => ({
+		cardId: row.card_id,
+		costumeId: row.costume_id,
+		reason: row.reason,
+		message: row.message,
+		failedCount: row.failed_count,
+		modelKey: row.model_key,
+		updatedAt: row.updated_at,
+	}))
+}
+
+export function hasGroupFailure(
+	project: Project,
+	workId: string,
+	cardId: string,
+	costumeId: string,
+): boolean {
+	return (
+		project.database
+			.prepare(
+				`SELECT 1 FROM visual_group_failure
+				WHERE work_id = ? AND card_id = ? AND costume_id = ?`,
+			)
+			.get(workId, cardId, costumeId) !== undefined
+	)
+}
+
+/**
+ * 记录或刷新某造型组的永久性失败标记（模型不支持或内容审核拒绝）。
+ * 外键依赖 visual_card：卡未注册时静默跳过，避免在无卡边界炸掉批次。
+ */
+export function markGroupPermanentFailure(
+	project: Project,
+	workId: string,
+	input: {
+		cardId: string
+		costumeId: string
+		reason: PermanentFailureReason
+		message: string
+		failedCount: number
+		modelKey: string
+	},
+): void {
+	if (!readCard(project, workId, input.cardId)) return
+	project.database
+		.prepare(
+			`INSERT INTO visual_group_failure
+				(work_id, card_id, costume_id, reason, message, failed_count, model_key, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (work_id, card_id, costume_id)
+			DO UPDATE SET
+				reason = excluded.reason,
+				message = excluded.message,
+				failed_count = excluded.failed_count,
+				model_key = excluded.model_key,
+				updated_at = excluded.updated_at`,
+		)
+		.run(
+			workId,
+			input.cardId,
+			input.costumeId,
+			input.reason,
+			input.message,
+			Math.max(1, input.failedCount),
+			input.modelKey,
+			Date.now(),
+		)
+}
+
+export function clearGroupFailure(
+	project: Project,
+	workId: string,
+	cardId: string,
+	costumeId: string,
+): void {
+	project.database
+		.prepare(
+			`DELETE FROM visual_group_failure
+			WHERE work_id = ? AND card_id = ? AND costume_id = ?`,
+		)
+		.run(workId, cardId, costumeId)
+}
+
+/**
+ * 清理与当前图片模型不匹配的陈旧标记，返回被清理的 (cardId, costumeId) 列表。
+ */
+export function clearStaleGroupFailures(
+	project: Project,
+	workId: string,
+	modelKey: string,
+): { cardId: string; costumeId: string }[] {
+	const stale = project.database
+		.prepare(
+			`SELECT card_id, costume_id FROM visual_group_failure
+			WHERE work_id = ? AND model_key <> ?`,
+		)
+		.all(workId, modelKey) as { card_id: string; costume_id: string }[]
+	if (!stale.length) return []
+	project.database
+		.prepare(
+			`DELETE FROM visual_group_failure
+			WHERE work_id = ? AND model_key <> ?`,
+		)
+		.run(workId, modelKey)
+	return stale.map((row) => ({
+		cardId: row.card_id,
+		costumeId: row.costume_id,
+	}))
 }

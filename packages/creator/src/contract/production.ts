@@ -117,6 +117,11 @@ const visualVersion = obj({
 	),
 })
 
+export const permanentFailureReasons = [
+	'unsupported',
+	'content_policy',
+] as const
+export type PermanentFailureReason = (typeof permanentFailureReasons)[number]
 const visualGroup = obj({
 	cardId: entityId,
 	// 角色卡为造型 id；画风兜底样张固定 'sample'
@@ -138,6 +143,14 @@ const visualGroup = obj({
 	// 该组最近一次重画批次的失败（命令已返回成功快照后批次在后台爆炸：
 	// 失败经快照透出，直到同组下一次重画启动/成功）。界面据它提示重画失败。
 	error: opt(obj({ code: str(), message: str() })),
+	// 永久性失败导致自动重试已放弃（模型不支持或内容审核拒绝等重试不变的失败）：
+	// 重开工程与恢复探针不再自动出图，直到创作者手动重画成功或更换图片模型。
+	autoRetryGivenUp: opt(
+		obj({
+			reason: oneOf(permanentFailureReasons),
+			message: str(),
+		}),
+	),
 })
 
 const visualNote = obj({

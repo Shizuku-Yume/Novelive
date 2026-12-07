@@ -2,6 +2,7 @@ import { Check, RotateCcw, Square } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Spinner } from '../../components/Button'
 import { Card, SectionLabel } from '../../components/Card'
+import { Details } from '../../components/Feedback'
 import { CompactSelect, Textarea } from '../../components/Form'
 import { ActionProgressLine } from '../../components/regenerate/useRegenerate'
 import { localizedMessage } from '../../format/errors'
@@ -9,6 +10,7 @@ import { scoped } from '../../i18n'
 import { ProductionNotice } from '../production/ProductionNotice'
 import { useWorkProduction } from '../work/WorkProduction'
 import styles from './CharacterCard.module.css'
+import { givenUpReasonCopy, rawGivenUpDetail } from './givenUpCopy'
 import type { VisualGroup } from './types'
 import { useVisualCommands } from './useVisualCommands'
 
@@ -157,7 +159,8 @@ export function CostumeSection({
 	}
 
 	const failed = group.failed ?? 0
-
+	const givenUp = group.autoRetryGivenUp
+	const givenUpDetail = group.drawing ? undefined : rawGivenUpDetail(givenUp)
 	// 空组（W2-04 界面侧）：批次整组失败/崩溃后一张候选都没落下时
 	// 原来什么都不渲染——界面内没有可发现的恢复路径，定稿又被后端
 	// 「还没有候选」挡住。这里渲染可见的重画入口：走 redrawCandidates
@@ -219,9 +222,16 @@ export function CostumeSection({
 					<span role="status" data-testid={`costume-empty-${group.costumeId}`}>
 						{group.drawing === true
 							? t('这套造型的候选正在画。')
-							: t('这套造型还没有画出来的候选。')}
+							: givenUp
+								? givenUpReasonCopy(givenUp)
+								: t('这套造型还没有画出来的候选。')}
 					</span>
 				</ProductionNotice>
+				{givenUpDetail ? (
+					<Details testId={`costume-given-up-detail-${group.costumeId}`}>
+						<pre className={styles.noticeDetail}>{givenUpDetail}</pre>
+					</Details>
+				) : null}
 			</fieldset>
 		)
 	}
@@ -337,7 +347,41 @@ export function CostumeSection({
 					</span>
 				</ProductionNotice>
 			)}
-			{failed > 0 && !group.error && (
+			{!group.error && !drawing && givenUp && (
+				<>
+					<ProductionNotice
+						kind="warning"
+						action={
+							readonly ? undefined : (
+								<span className={styles.noticeActions}>
+									<Button
+										variant="ghost"
+										size="sm"
+										icon={RotateCcw}
+										disabled={redrawDisabled}
+										onClick={() => void redraw()}
+									>
+										{t('重出失败的候选')}
+									</Button>
+								</span>
+							)
+						}
+					>
+						<span
+							role="status"
+							data-testid={`costume-given-up-${group.costumeId}`}
+						>
+							{givenUpReasonCopy(givenUp)}
+						</span>
+					</ProductionNotice>
+					{givenUpDetail ? (
+						<Details testId={`costume-given-up-detail-${group.costumeId}`}>
+							<pre className={styles.noticeDetail}>{givenUpDetail}</pre>
+						</Details>
+					) : null}
+				</>
+			)}
+			{failed > 0 && !group.error && (drawing || !givenUp) && (
 				<ProductionNotice
 					kind="warning"
 					action={

@@ -583,6 +583,10 @@ test('workbench snapshot validates against productionSnapshotSchema and old visu
 					costumeName: '礼服',
 					characterName: '旅人',
 					versions: [],
+					autoRetryGivenUp: {
+						reason: 'unsupported' as const,
+						message: '透明底能力不支持',
+					},
 					failed: 3,
 				},
 			],
@@ -620,6 +624,26 @@ test('workbench snapshot validates against productionSnapshotSchema and old visu
 		},
 	})
 	expect(legacy.ok).toBe(false)
+	// autoRetryGivenUp 只接受永久性失败原因（unsupported / content_policy）。
+	const invalidGivenUp = validate.validate({
+		...snapshot,
+		visual: {
+			...snapshot.visual,
+			groups: [
+				{
+					cardId: 'traveler',
+					costumeId: 'formal',
+					versions: [],
+					failed: 3,
+					autoRetryGivenUp: {
+						reason: 'network',
+						message: 'timeout',
+					},
+				},
+			],
+		},
+	})
+	expect(invalidGivenUp.ok).toBe(false)
 })
 
 test('contract registers the four workbench commands and drops the confirm-point commands', () => {

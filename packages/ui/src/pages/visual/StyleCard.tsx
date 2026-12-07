@@ -16,6 +16,7 @@ import {
 	Button,
 	Card,
 	CompactSelect,
+	Details,
 	IconButton,
 	invalidateCachedQuery,
 	Modal,
@@ -25,8 +26,10 @@ import {
 } from '../../components'
 import { useToast } from '../../components/Toast'
 import { scoped } from '../../i18n'
+import { ProductionNotice } from '../production/ProductionNotice'
 import { useWorkProduction } from '../work/WorkProduction'
 import { CardHeader } from './CardHeader'
+import { givenUpReasonCopy, rawGivenUpDetail } from './givenUpCopy'
 import local from './StyleCard.module.css'
 import type {
 	CardProps,
@@ -203,11 +206,15 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 									data-testid="style-draw-samples"
 									disabled={commands.busy || sampleGroup?.drawing === true}
 									onClick={() => {
-										// 样张组已有候选：按钮退化为定位锚（批次由准备/定稿
-										// 自动起批，迭代走组内「在这张基础上改」）；组不存在
-										// （准备批次失败/作品在视觉工作台落地前已完成准备）
-										// 才真正触发一批——05 接口的按需入口。
-										if (sampleGroup) {
+										// 样张组已有候选或正在画：按钮退化为定位锚（迭代走组内
+										// 「在这张基础上改」）；组不存在或为空组（准备批次
+										// 失败/作品在视觉工作台落地前已完成准备）才真正触发
+										// 一批——05 接口的按需入口。
+										if (
+											sampleGroup &&
+											(sampleGroup.versions.length > 0 ||
+												sampleGroup.drawing === true)
+										) {
 											samplesRef.current?.scrollIntoView({
 												block: 'nearest',
 												behavior: 'smooth',
@@ -462,6 +469,9 @@ function StyleSampleGroup({
 		}
 	}
 
+	const givenUp = group.autoRetryGivenUp
+	const givenUpDetail = group.drawing ? undefined : rawGivenUpDetail(givenUp)
+
 	if (!version) {
 		// 首批样张在飞：快照投影的空版本组（drawing 标记）——候选项还没
 		// 落库，网格无可渲染，但正在画的事实要看得见。
@@ -472,7 +482,50 @@ function StyleSampleGroup({
 					<p className={local.drawingNote}>{t('正在重画…')}</p>
 				</div>
 			)
-		return null
+		return (
+			<div className={local.block} data-testid="style-sample-empty-block">
+				<SectionLabel>
+					{t('画风样张')}
+					{(group.failed ?? 0) > 0 && (
+						<span className={local.failed}>
+							{t('{{count}} 张失败', { count: group.failed ?? 0 })}
+						</span>
+					)}
+				</SectionLabel>
+				<ProductionNotice
+					kind="warning"
+					action={
+						final ? undefined : (
+							<span className={local.noticeActions}>
+								<Button
+									variant="secondary"
+									size="sm"
+									icon={RotateCcw}
+									disabled={busy || commands.busy}
+									data-testid="style-sample-retry"
+									onClick={() => void commands.drawSamples()}
+								>
+									{t('重画')}
+								</Button>
+							</span>
+						)
+					}
+				>
+					<span role="status" data-testid="style-sample-empty">
+						{group.error
+							? t('上一次重画失败，可以换个修改意见再试。')
+							: givenUp
+								? givenUpReasonCopy(givenUp, 'sample')
+								: t('还没有候选版本。')}
+					</span>
+				</ProductionNotice>
+				{!group.error && givenUpDetail ? (
+					<Details testId="style-sample-given-up-detail">
+						<pre className={local.noticeDetail}>{givenUpDetail}</pre>
+					</Details>
+				) : null}
+			</div>
+		)
 	}
 	const older = group.versions.filter(
 		(entry) => entry.version !== version.version,
@@ -494,6 +547,38 @@ function StyleSampleGroup({
 				<Banner kind="error" className={local.warning}>
 					{t('上一次重画失败，可以换个修改意见再试。')}
 				</Banner>
+			) : null}
+			{!group.error && !group.drawing && givenUp ? (
+				<>
+					<ProductionNotice
+						kind="warning"
+						action={
+							final ? undefined : (
+								<span className={local.noticeActions}>
+									<Button
+										variant="ghost"
+										size="sm"
+										icon={RotateCcw}
+										disabled={busy || commands.busy}
+										data-testid="style-sample-retry"
+										onClick={() => void commands.drawSamples()}
+									>
+										{t('重出失败的候选')}
+									</Button>
+								</span>
+							)
+						}
+					>
+						<span role="status" data-testid="style-sample-given-up">
+							{givenUpReasonCopy(givenUp, 'sample')}
+						</span>
+					</ProductionNotice>
+					{givenUpDetail ? (
+						<Details testId="style-sample-given-up-detail">
+							<pre className={local.noticeDetail}>{givenUpDetail}</pre>
+						</Details>
+					) : null}
+				</>
 			) : null}
 			{version.note ? (
 				<p className={local.versionNote}>

@@ -44,3 +44,17 @@
 - `build.log`、`e2e.log` — `pnpm build` 退出 0 + headless Playwright `style-library.spec.ts style-library.screenshots.spec.ts m1b-gate.spec.ts m1b-creation-ui.spec.ts` 10 过退出 0
 
 **Review:** pass (base 5cdda3ba7c94b3717085ea140601cc656f8382d7, reviewer vd04-review) — 评审三项 minor 已修复：`stepFailureSummary` 对 `{code,message}` plain-object 取中文 message（proper type narrowing，无 `as any`）+ 单元测试；confirmTrial 守卫三个单元测试（samples 无确认样本拒「还没有确认任何样本」/步未跑完拒「分析还没有跑完」/originals 四步 done 入库成功）；contract.md 补非参考图单元 `details[].index` 为 1-based 生成顺序位次、`unit` 为中文标识标签的语义行。
+
+### Rework round 2（M2：invalid_state 等门槛码正式入册跨 IPC + 「确认入库」前置禁用提示）
+
+**Base commit:**（rework 提交见本分支 git log：stateErrorCodes 入册 contract/errors、wire schema 派生吸纳、workbenchFail 类型共用、humanizeError 门禁文案优先、StyleDetailPage 禁用 + 提示行 + Tooltip、四 locale 补全、单元/e2e 断言）
+
+**Check after:** 证据在 `/home/shizuku/Project/Novelive/.workflow/evidence/visual-direction/task04/rework-r2/`：
+
+- `task-check.log` — 任务 Check：`pnpm exec vitest run tests/unit/style-library.test.ts`（27 过，新增 IPC 边界用例：两道 confirmTrial 门槛经真实 `creatorCommandError` 后 code 保持 `invalid_state`、message 原文保留；visual_style_not_final / visual_busy 同断；未在册码对照仍抹 internal）+ `tests/unit/ui-style-confirm-gate.test.ts`（4 过：无确认样本禁用+提示/确认后启用/originals 无门槛/步未跑完报分析）+ `tests/unit/ui-format.test.ts`（52 过，新增 stateErrorCodes 全码本地化覆盖与门禁中文 message 优先用例）+ `pnpm typecheck` 均退出 0
+- `pnpm-check.log` — `NL_REPLAY=strict pnpm check` 退出 0（194 文件 2451 过 2 跳过，一轮即绿；无 m1b-art/agent-workflows 超时，无需 flake 复跑）
+- `build.log`、`e2e-style-library.log` — `pnpm build` 退出 0 + headless Playwright `tests/e2e/style-library.spec.ts` 3 过退出 0（新增断言：样本未确认时 `style-confirm-library` disabled 且 `style-confirm-hint` 可见含「样本」；确认样本后 enabled 且提示消失）
+- `e2e-full.log` — 全量 e2e（124 测试 8 workers）：119 过 / 3 跳过 / 2 失败——`m4-single-instance`（215 行 reload 表面化）与 `m4-window-state`（95 行最大化持久化，打回反馈点名的已知负载 flake）均为负载型抖动，与本 diff 零交集（m4 模块，不触 style-library/visual/workbench）
+- `e2e-flake-rerun.log` — 两失败 spec 单跑 6/6 全过退出 0，证实负载 flake 非回归
+
+**Review:** 待评审（rework round 2）

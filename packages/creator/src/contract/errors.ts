@@ -86,6 +86,26 @@ export const importErrorCodes = [
 	'join_empty_sections',
 ] as const
 export type ImportErrorCode = (typeof importErrorCodes)[number]
+/**
+ * State-gate command failures: the command is well-formed and the models are
+ * fine, but the target resource is not in the state the action requires.
+ * Carrying the original Chinese guidance across the IPC boundary is the
+ * point of registering these codes — otherwise `creatorCommandError` erases
+ * them into `internal`「创作端命令失败」and the creator loses the actionable
+ * sentence. The UI falls back to the localized `message` for these gates
+ * (the thrown message is the actionable copy), so no fixed locale entry is
+ * needed; the list exists so the wire schema admits them verbatim.
+ */
+export const stateErrorCodes = [
+	// 动作要求的前置状态不满足（例：confirmTrial 要求四步跑完、
+	// samples 模式至少一张已确认样本）。
+	'invalid_state',
+	// 视觉工作台门禁：角色定稿/造型重画要求画风已定稿。
+	'visual_style_not_final',
+	// 视觉工作台门禁：另一批出图在跑，动作需要独占。
+	'visual_busy',
+] as const
+export type StateErrorCode = (typeof stateErrorCodes)[number]
 
 /** Structured failure of an exported work package (share/export). */
 export const shareErrorCodes = [

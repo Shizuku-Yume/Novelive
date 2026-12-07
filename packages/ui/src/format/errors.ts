@@ -8,7 +8,10 @@ import type {
 	ShareErrorCode,
 	UnreadableProjectReason,
 } from '@novelive/creator/contract'
-import { parseInvalidConfigMessage } from '@novelive/creator/contract'
+import {
+	parseInvalidConfigMessage,
+	stateErrorCodes,
+} from '@novelive/creator/contract'
 import { msg, scoped } from '../i18n'
 
 const t = scoped('format')
@@ -201,6 +204,17 @@ const table: Record<AnyCode, Entry> = {
 		message: msg('这部作品还没有可以游玩的章节。'),
 		hint: msg('章节制作完成并发布后即可游玩。'),
 	},
+	// 状态门禁错误（stateErrorCodes）：抛出方的 message 本身就是可操作的
+	// 中文指引（humanizeError 优先取它），这里的码映射只是 message 意外
+	// 丢失/非中文时的兜底，绝不露枚举值。
+	invalid_state: { message: msg('当前状态不支持这个操作，请稍后重试。') },
+	visual_style_not_final: {
+		message: msg('画风定稿后才能继续这个操作。'),
+		hint: msg('请先在视觉工作台定稿画风。'),
+	},
+	visual_busy: {
+		message: msg('视觉工作台正在出图，等这一批画完再操作。'),
+	},
 	creator_down: { message: msg('无法连接创作端，请重试。') },
 	validation: { message: msg('无法完成操作，输入不符合要求。') },
 	creator_slow: {
@@ -367,6 +381,16 @@ export function humanizeError(input: unknown): HumanizedError {
 				const structured = structuredInvalidConfig(record.code, record.message)
 				if (structured) return structured
 			}
+			// 状态门禁错误（stateErrorCodes）的 message 是抛出方写好的可操作
+			// 中文指引（confirmTrial 的「先在样本区挑出要保留的样本…」、工作台
+			// 门禁的「画风定稿后才能…」）——它比码映射的通用句具体，优先取；
+			// 通用句只兜 message 意外丢失/非中文的情形。
+			if (
+				(stateErrorCodes as readonly string[]).includes(record.code) &&
+				typeof record.message === 'string' &&
+				/[㐀-鿿]/.test(record.message)
+			)
+				return render({ message: msg(record.message) }, undefined, count)
 			const entry = commandEntryFor(record.code)
 			if (entry) return render(entry, detail, count)
 		}

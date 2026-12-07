@@ -18,6 +18,7 @@
 	"关于样本与原图": "About samples and originals",
 	"写描述": "Write description",
 	"分析中": "Analyzing",
+	"分析还没有跑完，等四步全部完成后再确认入库": "Analysis is not finished yet; confirm into the library after all four steps complete",
 	"创建画风失败。": "Failed to create the art style.",
 	"删除": "Delete",
 	"删除…": "Delete…",
@@ -98,6 +99,7 @@
 	"试画 · v{{version}}": "Trial · v{{version}}",
 	"试画对比": "Trial comparison",
 	"还没有画风": "No art styles yet",
+	"还没有确认任何样本，先在下方样本区挑出要保留的样本": "No samples confirmed yet; pick the samples to keep in the samples section below first",
 	"还没有试画": "No trial drawing yet",
 	"这个画风已经被删除，或者链接写错了。": "This art style was deleted, or the link is wrong.",
 	"这张参考图会一起从分析里移除，无法恢复。": "This reference image will be removed from analysis. This cannot be undone.",
@@ -108,5 +110,6 @@
 	"阴影": "Shading",
 	"需要处理": "Needs attention",
 	"青少年": "Teen",
-	"黑白": "Monochrome"
+	"黑白": "Monochrome",
+	"；": "; "
 }

@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConfigStore } from '../../packages/creator/src/config'
-import type { EventEnvelope } from '../../packages/creator/src/contract'
+import {
+	creatorCommandError,
+	type EventEnvelope,
+} from '../../packages/creator/src/contract'
 import { createRegistry } from '../../packages/creator/src/registry'
 import { runClassify } from '../../packages/creator/src/style-library/analysis/classify'
 import { runDescribe } from '../../packages/creator/src/style-library/analysis/describe'
@@ -1126,4 +1129,63 @@ test('confirmTrial in originals mode succeeds with four steps done and no sample
 	const persisted = await store.get(style.id)
 	expect(persisted.status).toBe('ready')
 	expect(persisted.version).toBe(1)
+})
+
+// --- confirmTrial 门槛错误跨 IPC 边界（M2 rework）------------------------
+// 复核实证：invalid_state 曾是未在册码，传输边界 creatorCommandError 把它
+// 抹成 {code:'internal', message:'创作端命令失败'}，可操作的中文指引全丢。
+// stateErrorCodes 在册后，两道门槛的 {code, message} 必须原样穿过边界。
+
+test('confirmTrial gate errors survive the IPC boundary with message verbatim', async () => {
+	// 门槛一：四步未跑完。
+	const unfinished = await store.create({ name: 'boundary-steps' })
+	await uploadReferences(unfinished.id, ['heroine'])
+	const pendingError = await confirmTrialError(unfinished.id)
+	const pendingWire = creatorCommandError(pendingError)
+	expect(pendingWire.code).toBe('invalid_state')
+	expect(pendingWire.code).not.toBe('internal')
+	expect(pendingWire.message).toBe('分析还没有跑完，等四步全部完成后再确认入库')
+
+	// 门槛二：samples 模式无已确认样本。
+	const unsampled = await store.create({ name: 'boundary-samples' })
+	await uploadReferences(unsampled.id, ['heroine'])
+	await store.update(unsampled.id, (draft) => {
+		for (const step of Object.values(draft.steps)) step.state = 'done'
+		draft.references.push({
+			id: 'sample-unconfirmed',
+			file: 'samples/sample-unconfirmed.webp',
+			assetType: 'sprite',
+			color: 'color',
+			origin: 'sample',
+			classificationEdited: false,
+			sampleStatus: 'pending',
+		})
+	})
+	const sampleError = await confirmTrialError(unsampled.id)
+	const sampleWire = creatorCommandError(sampleError)
+	expect(sampleWire.code).toBe('invalid_state')
+	expect(sampleWire.code).not.toBe('internal')
+	expect(sampleWire.message).toBe(
+		'还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+	)
+
+	// 视觉工作台门禁码同样在册（同一批修入 stateErrorCodes）：不被抹成
+	// internal，中文指引原样穿过。
+	for (const gate of [
+		{ code: 'visual_style_not_final', message: '画风定稿后才能定稿角色' },
+		{ code: 'visual_busy', message: '另一批出图还在跑' },
+	]) {
+		const wire = creatorCommandError(gate)
+		expect(wire.code).toBe(gate.code)
+		expect(wire.code).not.toBe('internal')
+		expect(wire.message).toBe(gate.message)
+	}
+
+	// 对照：真正不认识的普通对象仍被抹成 internal（边界行为没有放宽——
+	// 只有在册码才能带原文穿过）。
+	const unknown = creatorCommandError({
+		code: 'totally_unregistered',
+		message: 'x',
+	})
+	expect(unknown.code).toBe('internal')
 })

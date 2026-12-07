@@ -4,6 +4,7 @@ import {
 	issueKinds,
 	projectErrorCodes,
 	shareErrorCodes,
+	stateErrorCodes,
 } from '../../packages/creator/src/contract'
 import {
 	formatAssetLabel,
@@ -302,6 +303,41 @@ describe('humanizeError', () => {
 			expect(result.message, code).not.toBe(code)
 			expect(result.message, code).not.toContain(code)
 		}
+		for (const code of stateErrorCodes) {
+			const result = humanizeError(code)
+			expect(result.message, code).not.toBe('')
+			expect(result.message, code).not.toBe(code)
+			expect(result.message, code).not.toContain(code)
+		}
+	})
+
+	it('prefers the actionable Chinese message of state-gate errors over the generic code copy', () => {
+		// 状态门禁错误（invalid_state / visual_style_not_final / visual_busy）
+		// 的 message 是抛出方写好的可操作中文指引——它比码映射的通用句具体，
+		// 创作者读到的是「先做什么」，不是「当前状态不支持」。
+		const gate = humanizeError({
+			code: 'invalid_state',
+			message: '还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+		})
+		expect(gate.message).toBe(
+			'还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+		)
+		expect(gate.message).not.toContain('当前状态不支持')
+		// message 丢失或非中文时退回码映射的通用本地化句，绝不露枚举值。
+		const blank = humanizeError({ code: 'invalid_state', message: '' })
+		expect(blank.message).toBe('当前状态不支持这个操作，请稍后重试。')
+		const english = humanizeError({
+			code: 'visual_busy',
+			message: 'redraw in flight',
+		})
+		expect(english.message).toBe('视觉工作台正在出图，等这一批画完再操作。')
+		expect(english.message).not.toContain('redraw in flight')
+		expect(english.message).not.toContain('visual_busy')
+		const styleGate = humanizeError({
+			code: 'visual_style_not_final',
+			message: '',
+		})
+		expect(styleGate.message).toContain('画风定稿')
 	})
 
 	it('reads issue objects with kind and detail', () => {

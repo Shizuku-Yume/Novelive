@@ -249,6 +249,14 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 		await expect(reviewChip.locator('svg.lucide-loader-circle')).toHaveCount(0)
 		// 试画区在 review 态给出「改描述后重画」（showRedraw 不受样本确认门）。
 		await expect(page.getByTestId('style-redraw').first()).toBeVisible()
+		// M2 rework：还没有确认任何样本时，「确认入库」禁用并带可见前置提示
+		// （指向样本区）——创作者不靠撞错误发现门槛。
+		const confirmBeforeSamples = page.getByTestId('style-confirm-library')
+		await expect(confirmBeforeSamples).toBeVisible()
+		await expect(confirmBeforeSamples).toBeDisabled()
+		const confirmHint = page.getByTestId('style-confirm-hint')
+		await expect(confirmHint).toBeVisible()
+		await expect(confirmHint).toContainText('样本')
 		// 列表行同口径：回到列表，这一行是「待确认」且无 spinner。
 		await page.getByTestId('nav-styles').click()
 		const reviewRow = page.getByTestId(`style-row-${styleId}`)
@@ -288,6 +296,10 @@ test('画风库：新建 → 分析 → 改分类 → 确认样本 → 重画 �
 		expect(sampleCount).toBe(10)
 		await sampleConfirm.click()
 		await expect(sampleConfirm).toHaveCount(0, { timeout: 10_000 })
+
+		// 样本确认后门槛放行：「确认入库」启用、提示消失。
+		await expect(page.getByTestId('style-confirm-library')).toBeEnabled()
+		await expect(page.getByTestId('style-confirm-hint')).toHaveCount(0)
 
 		// 试画与同性别参考并排：男/女各一行，试画图与同性别参考同时可见。
 		await expect(page.getByTestId('style-trial-male')).toBeVisible()

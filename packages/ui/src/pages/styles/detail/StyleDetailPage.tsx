@@ -14,6 +14,7 @@ import {
 	Page,
 	ProgressBar,
 	Skeleton,
+	Tooltip,
 	useToast,
 } from '../../../components'
 import { useDelayedVisible } from '../../../components/Motion'
@@ -250,19 +251,63 @@ function LoadedDetailPage({ style }: { style: StyleDto }) {
 		}
 	}
 
+	/* 「确认入库」前置门槛的 UI 镜像（后端 confirmTrial 同款规则）：四步全部
+	   done 且 samples 模式下至少一张已确认样本。不满足时按钮禁用 + 可见
+	   提示指向样本区/分析进度——创作者不靠撞错误发现前置（M2 rework）。
+	   门槛用合并后的 steps（live running 也算没跑完），与页头 Stepper 同口径。 */
+	const confirmedSampleCount = style.references.filter(
+		(reference) =>
+			reference.origin === 'sample' && reference.sampleStatus === 'confirmed',
+	).length
+	const sampleGateOpen =
+		style.referenceMode !== 'samples' || confirmedSampleCount > 0
+	const confirmBlockers: string[] = [
+		...(allDone ? [] : [t('分析还没有跑完，等四步全部完成后再确认入库')]),
+		...(sampleGateOpen
+			? []
+			: [t('还没有确认任何样本，先在下方样本区挑出要保留的样本')]),
+	]
+	const confirmDisabledReason =
+		confirmBlockers.length > 0 ? confirmBlockers.join(t('；')) : undefined
+
 	/* 页头主操作随状态迁移：analyzing 无（停止在 ⋯ 菜单）；review 确认入库；
 	   ready 重新试画；needs_attention 继续/重试（与「重试这一步」同款 startAnalysis，
 	   只跑非 done 的步骤）。 */
 	const primary =
 		style.status === 'review' ? (
-			<Button
-				variant="primary"
-				loading={actionBusy}
-				data-testid="style-confirm-library"
-				onClick={confirmLibrary}
-			>
-				{t('确认入库')}
-			</Button>
+			// 前置未满足时禁用并给可见提示：Tooltip（悬停/聚焦浮层）+ 按钮下方
+			// 的提示行（Tooltip 触屏点不到，提示行常驻可见）。禁用的 button 不
+			// 触发悬停/聚焦事件，所以 Tooltip 套在外层 span 上而不是按钮本身。
+			<span className={styles.confirmWrap}>
+				{confirmDisabledReason ? (
+					<Tooltip text={confirmDisabledReason}>
+						<span className={styles.confirmDisabledShell}>
+							<Button
+								variant="primary"
+								disabled
+								data-testid="style-confirm-library"
+								onClick={confirmLibrary}
+							>
+								{t('确认入库')}
+							</Button>
+						</span>
+					</Tooltip>
+				) : (
+					<Button
+						variant="primary"
+						loading={actionBusy}
+						data-testid="style-confirm-library"
+						onClick={confirmLibrary}
+					>
+						{t('确认入库')}
+					</Button>
+				)}
+				{confirmDisabledReason ? (
+					<span className={styles.confirmHint} data-testid="style-confirm-hint">
+						{confirmDisabledReason}
+					</span>
+				) : null}
+			</span>
 		) : style.status === 'ready' ? (
 			<Button
 				variant="primary"

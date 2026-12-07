@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { projectFiles } from '@novelive/format/model'
+import type { StateErrorCode } from '../../contract/errors'
 import { isFsError } from '../../fs-error'
 import type { Project } from '../index'
 
@@ -79,7 +80,12 @@ export type WorkbenchState = {
  * session 层捕获后走 creatorCommandError 跨过 IPC。必须是 function 声明：
  * TS 只对函数声明（不是 const 箭头）做 never 返回的调用后收窄。 */
 export function workbenchFail(
-	code: 'invalid_config' | 'visual_style_not_final' | 'visual_busy',
+	// invalid_config 是通用命令码；两个视觉门禁码在册于
+	// contract/errors 的 stateErrorCodes——wire schema 从同一份列表派生，
+	// 门槛错误的中文指引因此能原样穿过 IPC（不被抹成 internal）。
+	code:
+		| 'invalid_config'
+		| Extract<StateErrorCode, 'visual_style_not_final' | 'visual_busy'>,
 	message: string,
 ): never {
 	throw { code, message }

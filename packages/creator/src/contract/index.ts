@@ -26,7 +26,7 @@ import { usageCommands } from '../usage/contract'
 import { agentTraceCommands } from './agent-trace'
 import { chatCommands } from './chat'
 import { editorCommands } from './editor'
-import { importErrorCodes } from './errors'
+import { importErrorCodes, stateErrorCodes } from './errors'
 import {
 	actionProgressEventSchema,
 	bibleChangedEventSchema,
@@ -142,8 +142,10 @@ const envelope = obj({
 	]),
 })
 const error = obj({
-	// 命令错误的机器码：通用命令码之外，导入／工程错误码也能原样穿过
-	// IPC 边界，UI 按码本地化（派生自导出列表，禁止重复字面量）。
+	// 命令错误的机器码：通用命令码之外，导入／工程错误码与状态门禁码
+	// （invalid_state / visual_style_not_final / visual_busy）也能原样穿过
+	// IPC 边界，UI 按码本地化或取门槛错误自带的可操作中文文案
+	// （全部派生自导出列表，禁止重复字面量）。
 	code: oneOf([
 		'auth',
 		'not_found',
@@ -163,6 +165,7 @@ const error = obj({
 		'internal',
 		...importErrorCodes,
 		...projectErrorCodes,
+		...stateErrorCodes,
 	]),
 	message: str(),
 })

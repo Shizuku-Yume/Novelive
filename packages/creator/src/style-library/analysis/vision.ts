@@ -52,8 +52,8 @@ export function usageCapture(): {
 	}
 }
 
-export function totalsToUsage(totals: UsageTotals): Usage {
-	return {
+export function totalsToUsage(totals: UsageTotals, model?: Model<Api>): Usage {
+	const usage: Usage = {
 		input: totals.input,
 		output: totals.output,
 		cacheRead: totals.cacheRead,

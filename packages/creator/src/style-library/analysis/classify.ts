@@ -153,23 +153,43 @@ export async function runClassify(ctx: StepContext): Promise<void> {
 	const vision = ctx.vision
 	const lanes = pool(3)
 	const failures: StyleStepFailureDetail[] = []
-	await Promise.all(
-		pending.map((reference) =>
-			lanes.run(async () => {
-				ctx.signal.throwIfAborted()
-				try {
-					await classifyOne(ctx, vision, reference)
-				} catch (error) {
-					// 取消与用量拒绝是整批的硬停止，不是单张的分类结果：
-					// 中断按 pending 处理（runner 负责），不记失败。
-					if (error instanceof AgentRunError && error.kind === 'cancelled')
-						throw error
-					for (
-						let current: unknown = error;
-						current instanceof Error;
-						current = current.cause
-					)
-						if (current instanceof SpendBudgetError) throw current
+	const attempted = new Set<string>()
+	let done = 0
+	let total = 0
+
+	for (;;) {
+		const style = await ctx.store.get(ctx.styleId)
+		const originals = style.references.filter(
+			(reference) => reference.origin === 'original',
+		)
+		total = originals.length
+		const pending = originals.filter(
+			(reference) =>
+				reference.classified !== true &&
+				!reference.classificationEdited &&
+				!attempted.has(reference.id),
+		)
+		done = originals.filter(
+			(reference) =>
+				reference.classified === true || reference.classificationEdited,
+		).length
+		if (attempted.size === 0) {
+			ctx.progress({
+				detail: '分类参考图',
+				imagesDone: done,
+				imagesTotal: total,
+			})
+		}
+		if (!pending.length) break
+		const ordinalOf = new Map(
+			originals.map(
+				(reference, position) => [reference.id, position + 1] as const,
+			),
+		)
+		await Promise.all(
+			pending.map((reference) => {
+				attempted.add(reference.id)
+				return lanes.run(async () => {
 					ctx.signal.throwIfAborted()
 					try {
 						await classifyOne(ctx, vision, reference)

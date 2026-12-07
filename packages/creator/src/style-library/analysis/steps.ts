@@ -125,9 +125,7 @@ export async function toLosslessWebp(png: Buffer): Promise<Buffer> {
  * 经 imageSize 吸附到合法像素范围。
  */
 export function sampleSize(portrait: boolean): Dimensions {
-	return portrait
-		? { width: 1024, height: 1536 }
-		: { width: 1536, height: 1024 }
+	return portrait ? { width: 1024, height: 1536 } : { width: 1536, height: 864 }
 }
 
 /**

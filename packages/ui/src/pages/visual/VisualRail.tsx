@@ -21,7 +21,12 @@ function rowStatus(
 	groups: readonly VisualGroup[],
 	preparationRunning: boolean,
 ): 'failed' | 'generating' | 'final' | 'draft' {
-	if (groups.some((group) => (group.failed ?? 0) > 0 || group.error))
+	if (
+		groups.some(
+			(group) =>
+				(group.failed ?? 0) > 0 || group.error || group.autoRetryGivenUp,
+		)
+	)
 		return 'failed'
 	if (groups.some((group) => group.drawing === true)) return 'generating'
 	// 准备阶段的候选批次在画首批：卡还没有任何版本时，准备运行即生成中；

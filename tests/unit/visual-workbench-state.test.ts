@@ -8,13 +8,18 @@ import { projectDatabaseVersion } from '../../packages/creator/src/project/datab
 import {
 	addCandidateVersion,
 	type CandidateSource,
+	clearGroupFailure,
+	clearStaleGroupFailures,
 	finalizeCard,
 	firstChapterReady,
+	hasGroupFailure,
 	isCardFinal,
 	latestVersion,
 	listVersions,
 	markCurrentVersion,
+	markGroupPermanentFailure,
 	prepareRedraw,
+	readGroupFailures,
 	readWorkbenchState,
 	registerCards,
 	reopenCard,
@@ -99,6 +104,7 @@ test('migration creates the workbench tables at version 17 with foreign keys int
 		'visual_candidate',
 		'visual_note',
 		'visual_current',
+		'visual_group_failure',
 	])
 		expect(
 			db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(table)
@@ -546,4 +552,128 @@ test('prepareRedraw exempts the style sample group from the style-final gate', a
 			count: 2,
 		}).cachePath,
 	).toBe('candidates/style/sample/v1/aabbccddeeff.webp')
+})
+
+test('migrating a pre-19 database adds visual_group_failure', async () => {
+	{
+		using db = new DatabaseSync(join(root, projectFiles.database))
+		db.exec('DROP TABLE visual_group_failure;')
+		db.exec('PRAGMA user_version = 18')
+	}
+	using reopened = await Project.open(root)
+	expect(
+		reopened.database.prepare('PRAGMA user_version').get()?.user_version,
+	).toBe(projectDatabaseVersion)
+	registerStyleAndEmilia(reopened)
+	markGroupPermanentFailure(reopened, ref.workId, {
+		cardId: 'emilia',
+		costumeId: 'default',
+		reason: 'unsupported',
+		message: '不支持透明底',
+		failedCount: 3,
+		modelKey: '["m1","openai"]',
+	})
+	expect(readGroupFailures(reopened, ref.workId)).toHaveLength(1)
+})
+
+test('permanent group failure markers persist across reopen, overwrite on re-failure, and clear by group or model change', async () => {
+	{
+		using project = await Project.open(root)
+		// 未注册卡时静默跳过，不在外键层炸掉批次。
+		markGroupPermanentFailure(project, ref.workId, {
+			cardId: 'unknown',
+			costumeId: 'default',
+			reason: 'unsupported',
+			message: 'ignored',
+			failedCount: 1,
+			modelKey: '["m1","openai"]',
+		})
+		expect(readGroupFailures(project, ref.workId)).toEqual([])
+
+		registerStyleAndEmilia(project)
+		markGroupPermanentFailure(project, ref.workId, {
+			cardId: 'emilia',
+			costumeId: 'default',
+			reason: 'content_policy',
+			message: '触发审核拦截',
+			failedCount: 3,
+			modelKey: '["m1","openai"]',
+		})
+		markGroupPermanentFailure(project, ref.workId, {
+			cardId: 'subaru',
+			costumeId: 'casual',
+			reason: 'unsupported',
+			message: '不支持透明底',
+			failedCount: 2,
+			modelKey: '["m2","seedream"]',
+		})
+	}
+
+	// 重开工程：持久标记、failedCount、modelKey 全部保留。
+	using reopened = await Project.open(root)
+	expect(hasGroupFailure(reopened, ref.workId, 'emilia', 'default')).toBe(true)
+	expect(hasGroupFailure(reopened, ref.workId, 'emilia', 'dress')).toBe(false)
+	expect(readGroupFailures(reopened, ref.workId)).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				cardId: 'emilia',
+				costumeId: 'default',
+				reason: 'content_policy',
+				message: '触发审核拦截',
+				failedCount: 3,
+				modelKey: '["m1","openai"]',
+			}),
+			expect.objectContaining({
+				cardId: 'subaru',
+				costumeId: 'casual',
+				reason: 'unsupported',
+				message: '不支持透明底',
+				failedCount: 2,
+				modelKey: '["m2","seedream"]',
+			}),
+		]),
+	)
+
+	// 再次永久性失败覆写同一组（ON CONFLICT DO UPDATE）。
+	markGroupPermanentFailure(reopened, ref.workId, {
+		cardId: 'emilia',
+		costumeId: 'default',
+		reason: 'unsupported',
+		message: '新模型仍不支持透明底',
+		failedCount: 2,
+		modelKey: '["m2","seedream"]',
+	})
+	const updated = readGroupFailures(reopened, ref.workId).find(
+		(item) => item.cardId === 'emilia' && item.costumeId === 'default',
+	)
+	expect(updated).toMatchObject({
+		reason: 'unsupported',
+		message: '新模型仍不支持透明底',
+		failedCount: 2,
+		modelKey: '["m2","seedream"]',
+	})
+
+	// 换模型清理陈旧标记：只清与当前模型不同的组；模型一致的组保留。
+	markGroupPermanentFailure(reopened, ref.workId, {
+		cardId: 'emilia',
+		costumeId: 'dress',
+		reason: 'content_policy',
+		message: '旧模型审核拒绝',
+		failedCount: 3,
+		modelKey: '["m1","openai"]',
+	})
+	const clearedByModel = clearStaleGroupFailures(
+		reopened,
+		ref.workId,
+		'["m2","seedream"]',
+	)
+	expect(clearedByModel).toEqual([{ cardId: 'emilia', costumeId: 'dress' }])
+	expect(hasGroupFailure(reopened, ref.workId, 'emilia', 'dress')).toBe(false)
+	expect(hasGroupFailure(reopened, ref.workId, 'emilia', 'default')).toBe(true)
+	expect(hasGroupFailure(reopened, ref.workId, 'subaru', 'casual')).toBe(true)
+
+	// 按组清除（手动重画成功路径）：只清目标组。
+	clearGroupFailure(reopened, ref.workId, 'emilia', 'default')
+	expect(hasGroupFailure(reopened, ref.workId, 'emilia', 'default')).toBe(false)
+	expect(hasGroupFailure(reopened, ref.workId, 'subaru', 'casual')).toBe(true)
 })

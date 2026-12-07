@@ -11,7 +11,7 @@ import {
 } from '../contract/project'
 import { ProjectError } from './error'
 
-export const projectDatabaseVersion = 18
+export const projectDatabaseVersion = 19
 
 const checkpointTables = (stages: string) =>
 	[
@@ -109,6 +109,23 @@ const visualWorkbenchTables = [
 		FOREIGN KEY (work_id, card_id) REFERENCES visual_card(work_id, card_id) ON DELETE CASCADE
 	) STRICT`,
 ] as const
+
+// 造型组永久性失败后的「已放弃自动重试」标记（visual-direction 任务 18）：
+// 模型不支持或内容审核拒绝导致整组零产出时落库，记录失败原因、失败张数与
+// 当时的图片模型标识；重开工程与恢复探针不再自动出图，直到创作者换模型或
+// 手动重画成功才清掉。
+const visualGroupFailureTable = `CREATE TABLE visual_group_failure (
+		work_id TEXT NOT NULL,
+		card_id TEXT NOT NULL,
+		costume_id TEXT NOT NULL,
+		reason TEXT NOT NULL CHECK (reason IN ('unsupported','content_policy')),
+		message TEXT NOT NULL,
+		failed_count INTEGER NOT NULL CHECK (failed_count >= 1),
+		model_key TEXT NOT NULL,
+		updated_at INTEGER NOT NULL,
+		PRIMARY KEY (work_id, card_id, costume_id),
+		FOREIGN KEY (work_id, card_id) REFERENCES visual_card(work_id, card_id) ON DELETE CASCADE
+	) STRICT`
 
 const schema = `
 	CREATE TABLE work (
@@ -342,6 +359,7 @@ const schema = `
 	${resynthesisJobs};
 	${productionCheckpointSchema.join(';\n')};
 	${visualWorkbenchTables.join(';\n')};
+	${visualGroupFailureTable};
 `
 
 // The exact framing-exhausted issue sentence the art review writes as the
@@ -628,6 +646,11 @@ const migrations: readonly Migration[] = [
 	{
 		version: 18,
 		statements: ['ALTER TABLE asset ADD COLUMN depicts TEXT'],
+	},
+	{
+		// 造型组永久性失败「已放弃自动重试」标记（visual-direction 任务 18）。
+		version: 19,
+		statements: [visualGroupFailureTable],
 	},
 ]
 

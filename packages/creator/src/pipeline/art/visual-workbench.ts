@@ -20,6 +20,7 @@ import {
 	file,
 	nativeSize,
 	outputSize,
+	type PaintStop,
 	writeRegistry,
 } from './production'
 import type { Drawing } from './prompt'
@@ -51,11 +52,18 @@ export type CostumeBatchProgress = {
 	jobDone: (id: string, failed: boolean) => void
 }
 
+export type PermanentFailureReason = 'unsupported' | 'content_policy'
+
 export type CostumeBatchResult = {
 	/** 画成并落盘的候选（含存在性检查直接复用的），按批内顺序。 */
 	candidates: { cachePath: string }[]
 	/** 本批失败张数（PREP-9 语义）。 */
 	failed: number
+	/** 整组零产出且全部失败均为永久性原因时附带；存在任意成功或一时性失败时缺省。 */
+	permanentFailure?: {
+		reason: PermanentFailureReason
+		message: string
+	}
 }
 
 type CostumeJob = {
@@ -64,6 +72,33 @@ type CostumeJob = {
 	fallbackPath: string
 	drawing: Drawing
 	optionalReference: boolean
+}
+
+type PermanentFailure = { reason: PermanentFailureReason; message: string }
+
+/**
+ * 判定单张候选的 paint 停机是否属于永久性失败（同一模型/内容下重试不会改变结论）：
+ * - 模型/能力不支持（provider-unsupported / unsupported / matting）：换模型前重开不会成功。
+ * - 内容审核拒绝（moderation / reference）：paint 内部已完成去血腥重写，再次被拒即永久拒绝。
+ * 其余停机（retries / provider-outcome / escalated）及异常均视为一时性失败（维持既有恢复语义）。
+ */
+function classifyPermanentStop(
+	stop: PaintStop,
+	message: string,
+): PermanentFailure | undefined {
+	switch (stop) {
+		case 'provider-unsupported':
+		case 'unsupported':
+		case 'matting':
+			return { reason: 'unsupported', message }
+		case 'moderation':
+		case 'reference':
+			return { reason: 'content_policy', message }
+		case 'retries':
+		case 'provider-outcome':
+		case 'escalated':
+			return undefined
+	}
 }
 
 async function runCostumeJobs(
@@ -89,7 +124,10 @@ async function runCostumeJobs(
 		await writeRegistry(ctx, () => recordProfile(ctx.project, path, profile))
 	}
 	let failed = 0
-	const draw = async (job: CostumeJob) => {
+	type JobOutcome =
+		| { job: CostumeJob; saved: true }
+		| { job: CostumeJob; saved: false; permanent?: PermanentFailure }
+	const draw = async (job: CostumeJob): Promise<JobOutcome> => {
 		if (await file(ctx, job.path)) return { job, saved: true }
 		const result = await paint(
 			ctx,
@@ -108,12 +146,23 @@ async function runCostumeJobs(
 		// 后续角色的批次照常画完，快照按组透出失败计数供重试入口。
 		if ('issue' in result && result.stop === 'provider-unsupported') {
 			failed += 1
-			return { job, saved: false }
+			return {
+				job,
+				saved: false,
+				permanent: classifyPermanentStop(result.stop, result.issue),
+			}
 		}
 		const retained = 'png' in result ? result.png : result.reviewed
 		if (!retained) {
 			failed += 1
-			return { job, saved: false }
+			return {
+				job,
+				saved: false,
+				permanent:
+					'issue' in result
+						? classifyPermanentStop(result.stop, result.issue)
+						: undefined,
+			}
 		}
 		await persistCandidate(job.path, retained, true)
 		return { job, saved: true }
@@ -160,6 +209,8 @@ async function runCostumeJobs(
 				if (current instanceof SpendBudgetError) throw current
 			console.error('造型候选绘制失败', result.reason)
 		}
+	let firstPermanent: PermanentFailure | undefined
+	let hasTransientFailure = false
 	for (const [index, result] of settled.entries()) {
 		const saved = result.status === 'fulfilled' && result.value.saved
 		// 存在性检查兜底：批次重跑时未画就存在的文件同样算候选（确定性路径）。
@@ -169,9 +220,27 @@ async function runCostumeJobs(
 		// 不计数的话爆炸的候选既不落盘也不进失败计数，界面连重试入口都
 		// 没有，批次黑洞。幸存者文件与失败计数互斥：爆炸却留下可用文件
 		// 的候选已经进了候选集，failed 语义是没画成的张数（PREP-9）。
-		else if (result.status === 'rejected') failed += 1
+		else if (result.status === 'rejected') {
+			failed += 1
+			hasTransientFailure = true
+		} else if (!result.value.saved && result.value.permanent) {
+			firstPermanent ??= result.value.permanent
+		} else {
+			hasTransientFailure = true
+		}
 	}
-	return { candidates, failed }
+	const permanentFailure =
+		candidates.length === 0 &&
+		failed > 0 &&
+		!hasTransientFailure &&
+		firstPermanent
+			? firstPermanent
+			: undefined
+	return {
+		candidates,
+		failed,
+		...(permanentFailure ? { permanentFailure } : {}),
+	}
 }
 /**
  * 画风样张的一批候选（spec「画风怎么定」末档：「用书中主要角色画几张画风

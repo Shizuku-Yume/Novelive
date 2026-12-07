@@ -37,6 +37,7 @@ import {
 	knownCharacterRoster,
 	readIllustrationCropIndex,
 } from '../../import/wizard/illustration-crops'
+import { resolveImageCapabilities } from '../../models/image'
 import type { ArtBible } from '../../pipeline/art'
 import { installBase } from '../../pipeline/art/install'
 import { createArtContext, writeRegistry } from '../../pipeline/art/production'
@@ -71,12 +72,17 @@ import {
 import { persistOwnedEntries } from '../series/ownership'
 import {
 	addCandidateVersion,
+	clearGroupFailure,
+	clearStaleGroupFailures,
 	finalizeCard,
 	firstChapterReady,
+	hasGroupFailure,
 	isCardFinal,
 	latestVersion,
 	markCurrentVersion,
+	markGroupPermanentFailure,
 	prepareRedraw,
+	readGroupFailures,
 	readWorkbenchState,
 	registerCards,
 	reopenCard,
@@ -107,7 +113,17 @@ import {
 import type { Preparation, ProductionHost, ProductionSession } from './types'
 import { admitVisual, approvedVisual, visualOwner } from './visual'
 
+function imageModelIdentity(
+	image: { model?: string; family?: 'openai' | 'seedream' } | undefined,
+): string {
+	return JSON.stringify([
+		image?.model ?? '',
+		resolveImageCapabilities(image?.family).family,
+	])
+}
+
 /**
+
  * Session assembly: open a project, wire the chapter scheduler to the work
  * queue, run the visual confirmation flow and expose the per-work command
  * surface (confirm/continue/retry/redo/pick/rewrite/redraw/adopt/asset).
@@ -151,6 +167,7 @@ export async function open(
 				host.stages,
 			)
 		const models = await settings()
+		let currentImageModel = imageModelIdentity(models.image)
 		const projectReplay = host.productionReplay(project)
 		const {
 			art,
@@ -672,10 +689,25 @@ export async function open(
 					.run(position, workId)
 			},
 		})
-		async function refresh() {
+		async function refresh(emitOnInvalidation = false) {
 			const next = await settings()
 			host.checkOpen()
 			setModels(next)
+			artOptions.main = next.main
+			artOptions.portrait = next.portrait
+			artOptions.fast = next.fast
+			artOptions.visual = next.visual
+			artOptions.image = next.image
+			currentImageModel = imageModelIdentity(next.image)
+			// 图片模型变更时清掉旧模型留下的「已放弃自动重试」标记与陈旧失败计数；
+			// 保留 emptyCostumeGroups 中的空组占位，界面仍可见手动重画入口。
+			const cleared = clearStaleGroupFailures(
+				project,
+				workId,
+				currentImageModel,
+			)
+			for (const { cardId, costumeId } of cleared)
+				workbenchFailed.delete(`${cardId}/${costumeId}`)
 			// 同步换上新读出的 work：作品设置（输出分辨率等）对还没开始的
 			// 任务生效，进行中的任务不受影响（PRD-7）。与 settings() 一样
 			// 在 settings: 资源锁下读，与写回同一粒度。
@@ -685,6 +717,13 @@ export async function open(
 				),
 			)
 			queue.setImageConcurrency(next.image.concurrency)
+			if (
+				emitOnInvalidation &&
+				admitted &&
+				cleared.length &&
+				!host.shutdown.signal.aborted
+			)
+				emit()
 		}
 		/**
 		 * 工作台候选/主视觉的展示副本：数据库行记的是工程内路径
@@ -757,6 +796,38 @@ export async function open(
 			const mainVisualExists =
 				mainVisualFile !== undefined &&
 				existsSync(join(project.root, mainVisualFile.path))
+			const groupFailures = new Map(
+				readGroupFailures(project, workId).map((failure) => [
+					`${failure.cardId}/${failure.costumeId}`,
+					failure,
+				]),
+			)
+			const groupRuntimeFields = (key: string) => {
+				const failure = groupFailures.get(key)
+				const failed = workbenchFailed.get(key)
+				return {
+					...(failed ? { failed } : {}),
+					...(failure
+						? {
+								autoRetryGivenUp: {
+									reason: failure.reason,
+									message: failure.message,
+								},
+							}
+						: {}),
+					...(regenerating?.key === key ||
+					(sampleBatch !== undefined && key === 'style/sample')
+						? {
+								drawing: true as const,
+								...(regenerating?.key === key && regenerating.error
+									? { error: regenerating.error }
+									: {}),
+							}
+						: lastRedrawError?.key === key
+							? { error: lastRedrawError.error }
+							: {}),
+				}
+			}
 			return {
 				cards: state.cards.map((card) => ({
 					...card,
@@ -800,26 +871,7 @@ export async function open(
 							}),
 						})),
 						...(group.current ? { current: group.current } : {}),
-						...(workbenchFailed.get(`${group.cardId}/${group.costumeId}`)
-							? {
-									failed: workbenchFailed.get(
-										`${group.cardId}/${group.costumeId}`,
-									),
-								}
-							: {}),
-						...(regenerating?.key === `${group.cardId}/${group.costumeId}` ||
-						(sampleBatch !== undefined &&
-							`${group.cardId}/${group.costumeId}` === 'style/sample')
-							? {
-									drawing: true as const,
-									...(regenerating?.key ===
-										`${group.cardId}/${group.costumeId}` && regenerating.error
-										? { error: regenerating.error }
-										: {}),
-								}
-							: lastRedrawError?.key === `${group.cardId}/${group.costumeId}`
-								? { error: lastRedrawError.error }
-								: {}),
+						...groupRuntimeFields(`${group.cardId}/${group.costumeId}`),
 					})),
 					// 首批样张在飞时组还没有任何版本行（落库在绘制完成后）——
 					// 界面「画几张画风样张」的 busy 状态依赖 drawing 标记，补一个
@@ -834,7 +886,7 @@ export async function open(
 									cardId: 'style',
 									costumeId: 'sample',
 									versions: [],
-									drawing: true as const,
+									...groupRuntimeFields('style/sample'),
 								},
 							]
 						: []),
@@ -846,6 +898,8 @@ export async function open(
 					// 与样张在飞组同一形状（versions 空数组是契约合法形状）。
 					...[...emptyCostumeGroups]
 						.filter((key) => {
+							if (sampleBatch !== undefined && key === 'style/sample')
+								return false
 							const [cardId, costumeId] = key.split('/')
 							return !state.groups.some(
 								(group) =>
@@ -864,9 +918,7 @@ export async function open(
 									? { characterName: characterNames.get(cardId) }
 									: {}),
 								versions: [],
-								...(workbenchFailed.get(key)
-									? { failed: workbenchFailed.get(key) }
-									: {}),
+								...groupRuntimeFields(key),
 							}
 						}),
 				],
@@ -1264,7 +1316,7 @@ export async function open(
 							firstVolumeChapters: work.chapterIds,
 						},
 					)
-					if (result.candidates.length)
+					if (result.candidates.length) {
 						addCandidateVersion(project, workId, {
 							cardId: 'style',
 							costumeId: 'sample',
@@ -1273,6 +1325,20 @@ export async function open(
 								source: 'batch' as const,
 							})),
 						})
+						clearGroupFailure(project, workId, 'style', 'sample')
+						emptyCostumeGroups.delete(key)
+					} else if (result.failed > 0 && result.permanentFailure) {
+						if (!latestVersion(project, workId, 'style', 'sample'))
+							emptyCostumeGroups.add(key)
+						markGroupPermanentFailure(project, workId, {
+							cardId: 'style',
+							costumeId: 'sample',
+							reason: result.permanentFailure.reason,
+							message: result.permanentFailure.message,
+							failedCount: result.failed,
+							modelKey: currentImageModel,
+						})
+					}
 					if (result.failed) workbenchFailed.set(key, result.failed)
 					else workbenchFailed.delete(key)
 				} catch (error) {
@@ -1389,7 +1455,10 @@ export async function open(
 				// 末档不再成立，无需补；仍是纯文字兜底且样张组为空/被清空时补
 				// 一批——创作者总要在一批真实样张里挑，而不是面对空组。
 				if (sampleBatch) await sampleBatch.done
-				if (!latestVersion(project, workId, 'style', 'sample')) {
+				if (
+					!latestVersion(project, workId, 'style', 'sample') &&
+					!hasGroupFailure(project, workId, 'style', 'sample')
+				) {
 					const bible = (await productionBible(project, volumeId, workId)).art
 					if (!bible.style.references?.length) {
 						const count = bible.characters.filter(
@@ -1536,7 +1605,10 @@ export async function open(
 					(entry) => entry.id === card.cardId,
 				)
 				for (const costume of character?.costumes ?? [])
-					if (!latestVersion(project, workId, card.cardId, costume.id))
+					if (
+						!latestVersion(project, workId, card.cardId, costume.id) &&
+						!hasGroupFailure(project, workId, card.cardId, costume.id)
+					)
 						missing.push({ characterId: card.cardId, costumeId: costume.id })
 			}
 			return missing
@@ -1808,8 +1880,14 @@ export async function open(
 			live?.progress.setTotal('candidates', groups.length)
 			for (const [character, costume] of groups) {
 				signal.throwIfAborted()
+				const key = `${character.id}/${costume.id}`
 				if (latestVersion(project, workId, character.id, costume.id)) {
 					live?.progress.advance('candidates', {})
+					continue
+				}
+				// 永久性失败标记仍在有效期内：准备腿重跑直接跳过，不再重复烧图片请求。
+				if (hasGroupFailure(project, workId, character.id, costume.id)) {
+					live?.progress.advance('candidates', { failed: true })
 					continue
 				}
 				const batch = await drawCostumeBatch(
@@ -1821,7 +1899,7 @@ export async function open(
 						illustration: characterReferences.get(character.id),
 					},
 				)
-				if (batch.candidates.length)
+				if (batch.candidates.length) {
 					addCandidateVersion(project, workId, {
 						cardId: character.id,
 						costumeId: costume.id,
@@ -1832,11 +1910,12 @@ export async function open(
 								: ('batch' as const),
 						})),
 					})
-				if (batch.failed)
-					workbenchFailed.set(`${character.id}/${costume.id}`, batch.failed)
+					clearGroupFailure(project, workId, character.id, costume.id)
+				}
+				if (batch.failed) workbenchFailed.set(key, batch.failed)
 				// 全成的恢复批次必须清掉上一轮的失败计数——只 set 不 delete
 				// 会把陈旧计数永远留在快照里（与样张批次/重画批次同一语义）。
-				else workbenchFailed.delete(`${character.id}/${costume.id}`)
+				else workbenchFailed.delete(key)
 				// 整批失败/全废的组在数据库里没有任何版本行——快照从不出组，
 				// 界面连重试入口都渲染不出来（task06-d）。补进内存投影：
 				// 空版本数组 + failed 计数是契约合法形状，重画/重启补齐后
@@ -1844,9 +1923,18 @@ export async function open(
 				if (
 					!batch.candidates.length &&
 					!latestVersion(project, workId, character.id, costume.id)
-				)
-					emptyCostumeGroups.add(`${character.id}/${costume.id}`)
-				else emptyCostumeGroups.delete(`${character.id}/${costume.id}`)
+				) {
+					emptyCostumeGroups.add(key)
+					if (batch.failed > 0 && batch.permanentFailure)
+						markGroupPermanentFailure(project, workId, {
+							cardId: character.id,
+							costumeId: costume.id,
+							reason: batch.permanentFailure.reason,
+							message: batch.permanentFailure.message,
+							failedCount: batch.failed,
+							modelKey: currentImageModel,
+						})
+				} else emptyCostumeGroups.delete(key)
 				live?.progress.advance('candidates', { failed: batch.failed > 0 })
 			}
 			live?.progress.finish('candidates')
@@ -2113,7 +2201,11 @@ export async function open(
 			// 样张经 chooseStyleSample 写成本作画风参考。样张不堵准备完成：
 			// 批次在后台画，失败按组透出快照。已有真实参考/继承画风/已有版本
 			// 时跳过（重跑零成本）。
-			if (!inherited && !latestVersion(project, workId, 'style', 'sample')) {
+			if (
+				!inherited &&
+				!latestVersion(project, workId, 'style', 'sample') &&
+				!hasGroupFailure(project, workId, 'style', 'sample')
+			) {
 				const current = (await productionBible(project, volumeId, workId)).art
 				if (!current.style.references?.length) {
 					const count = current.characters.filter(
@@ -2388,6 +2480,16 @@ export async function open(
 				// 开启会话不为主视觉探测失败：下一次定稿/重画会重新解析。
 			}
 		}
+		// 重开恢复前先按当前图片模型核对持久化的「已放弃自动重试」标记：
+		// 换了模型就清掉旧标记（让恢复探针重新尝试）；同一模型则重建
+		// workbenchFailed 与 emptyCostumeGroups，重开后快照照旧显示失败与重试入口。
+		clearStaleGroupFailures(project, workId, currentImageModel)
+		for (const failure of readGroupFailures(project, workId)) {
+			const key = `${failure.cardId}/${failure.costumeId}`
+			workbenchFailed.set(key, failure.failedCount)
+			if (!latestVersion(project, workId, failure.cardId, failure.costumeId))
+				emptyCostumeGroups.add(key)
+		}
 		// 崩溃恢复（task06-d）：画风已定稿而候选批次死在崩溃/关机窗口时，
 		// 唯一的补画触发（定稿 IPC 副作用）永远不会再来——准备已 done 的
 		// 作品不会重跑准备腿，工作台只剩空组且无路可恢复。会话开启即恢复
@@ -2419,7 +2521,7 @@ export async function open(
 		emit()
 
 		host.chapterRecords.set(workId, records)
-		host.settingsRefreshers.add(refresh)
+		host.settingsRefreshers.add(() => refresh(true))
 		function continueProduction() {
 			continuing ??= host
 				.runJob(async () => {
@@ -2562,6 +2664,7 @@ export async function open(
 					if (regenerating)
 						return fail('invalid_config', '候选正在重画，请等这次完成')
 					const base = prepareRedraw(project, workId, input)
+					await refresh()
 					const version =
 						latestVersion(project, workId, input.cardId, input.costumeId) + 1
 					// 重画是异步出图（契约 §3）：控制器挂在这次命令上，
@@ -2625,7 +2728,7 @@ export async function open(
 											},
 										)
 									})()
-							if (batch.candidates.length)
+							if (batch.candidates.length) {
 								addCandidateVersion(project, workId, {
 									cardId: input.cardId,
 									costumeId: input.costumeId,
@@ -2645,6 +2748,31 @@ export async function open(
 											}
 										: {}),
 								})
+								clearGroupFailure(
+									project,
+									workId,
+									input.cardId,
+									input.costumeId,
+								)
+								emptyCostumeGroups.delete(key)
+							} else if (batch.failed > 0 && batch.permanentFailure) {
+								if (
+									!latestVersion(project, workId, input.cardId, input.costumeId)
+								)
+									emptyCostumeGroups.add(key)
+								markGroupPermanentFailure(project, workId, {
+									cardId: input.cardId,
+									costumeId: input.costumeId,
+									reason: batch.permanentFailure.reason,
+									message: batch.permanentFailure.message,
+									failedCount: batch.failed,
+									modelKey: currentImageModel,
+								})
+							} else if (
+								!latestVersion(project, workId, input.cardId, input.costumeId)
+							) {
+								emptyCostumeGroups.add(key)
+							}
 							if (batch.failed) workbenchFailed.set(key, batch.failed)
 							else workbenchFailed.delete(key)
 						} catch (error) {

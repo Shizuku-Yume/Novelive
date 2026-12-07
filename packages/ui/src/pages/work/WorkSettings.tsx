@@ -429,7 +429,6 @@ function SettingsPanels({
 }) {
 	const toast = useToast()
 	const [accentDraft, setAccentDraft] = useState(draft.accent ?? '')
-	const [accentInvalid, setAccentInvalid] = useState(false)
 	const [markName, setMarkName] = useState('')
 	const [markCss, setMarkCss] = useState('')
 	const [markPerChar, setMarkPerChar] = useState(false)
@@ -437,13 +436,15 @@ function SettingsPanels({
 
 	useEffect(() => {
 		setAccentDraft(draft.accent ?? '')
-		setAccentInvalid(false)
 	}, [draft.accent])
 
+	const trimmedAccent = accentDraft.trim()
+	const accentInvalid =
+		trimmedAccent.length > 0 && !hexColor.test(trimmedAccent)
+
 	const commitAccent = () => {
-		const value = accentDraft.trim()
+		const value = trimmedAccent
 		if (!value) {
-			setAccentInvalid(false)
 			if (draft.accent !== undefined || draft.accentSource !== undefined)
 				edit((settings) => {
 					delete settings.accent
@@ -452,11 +453,9 @@ function SettingsPanels({
 			return
 		}
 		if (!hexColor.test(value)) {
-			setAccentInvalid(true)
 			toast(t('主色需要是 # 开头的十六进制颜色。'), CircleAlert)
 			return
 		}
-		setAccentInvalid(false)
 		if (value !== draft.accent)
 			edit((settings) => {
 				settings.accent = value
@@ -497,7 +496,7 @@ function SettingsPanels({
 
 	return (
 		<>
-			<div className={`glass-panel ${local.settingsPanel}`}>
+			<div className={local.settingsPanel}>
 				<span className={`label-caps label-caps-zh ${local.settingsGroup}`}>
 					{t('改编')}
 				</span>
@@ -592,7 +591,7 @@ function SettingsPanels({
 					/>
 				</SettingRow>
 			</div>
-			<div className={`glass-panel ${local.settingsPanel}`}>
+			<div className={local.settingsPanel}>
 				<span className={`label-caps label-caps-zh ${local.settingsGroup}`}>
 					{t('出图')}
 				</span>
@@ -643,7 +642,7 @@ function SettingsPanels({
 					/>
 				</SettingRow>
 			</div>
-			<div className={`glass-panel ${local.settingsPanel}`}>
+			<div className={local.settingsPanel}>
 				<span className={`label-caps label-caps-zh ${local.settingsGroup}`}>
 					{t('播放器')}
 				</span>
@@ -699,21 +698,22 @@ function SettingsPanels({
 								t('未设置')
 							)}
 						</span>
-						<Button
-							size="sm"
-							variant="secondary"
-							icon={RotateCcw}
-							loading={restoringAccent}
-							disabled={!canRestoreAccent}
-							onClick={() => {
-								setAccentInvalid(false)
-								setAccentDraft(draft.accent ?? '')
-								onRestoreAccent()
-							}}
-							data-testid="restore-derived-accent"
-						>
-							{t('恢复为主视觉取色')}
-						</Button>
+						{hasMainVisual ? (
+							<Button
+								size="sm"
+								variant="secondary"
+								icon={RotateCcw}
+								loading={restoringAccent}
+								disabled={!canRestoreAccent}
+								onClick={() => {
+									setAccentDraft(draft.accent ?? '')
+									onRestoreAccent()
+								}}
+								data-testid="restore-derived-accent"
+							>
+								{t('恢复为主视觉取色')}
+							</Button>
+						) : null}
 					</div>
 				</div>
 				<div>
@@ -863,7 +863,7 @@ function RulesPanel({
 	}
 
 	return (
-		<div className={`glass-panel ${local.settingsPanel}`}>
+		<div className={local.settingsPanel}>
 			<span className={`label-caps label-caps-zh ${local.settingsGroup}`}>
 				{t('本作品规则')}
 			</span>

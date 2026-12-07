@@ -16,6 +16,8 @@
 	--color-primary: #181916;
 	--color-on-primary: #ffffff;
 	--color-primary-container: #2d2d2a;
+	--color-primary-disabled: #e3e2e0;
+	--color-on-primary-disabled: #575751;
 	--color-secondary-container: #e8e2d9;
 	--color-on-secondary-container: #67645d;
 	--color-tertiary-fixed: #eae1d5;
@@ -112,6 +114,8 @@
 	--color-primary: #e3e1dc;
 	--color-on-primary: #1c1c19;
 	--color-primary-container: #cfcdc8;
+	--color-primary-disabled: #2a2a2f;
+	--color-on-primary-disabled: #a3a29b;
 	--color-secondary-container: #3a382f;
 	--color-on-secondary-container: #cbc6bd;
 	--color-tertiary-fixed: #3a352c;

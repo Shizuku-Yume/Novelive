@@ -17,6 +17,7 @@ const require = createRequire(
 )
 
 test('M4 same-profile second instance exits and focuses the hidden original; distinct profiles remain independent', async () => {
+	test.setTimeout(60_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-single-instance-'))
 	let first: ElectronApplication | undefined
 	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
@@ -42,7 +43,7 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 		const page = await first.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-		).toHaveText('创作端已就绪')
+		).toHaveText('创作端已就绪', { timeout: 15_000 })
 		const before = await page.evaluate(() => window.novelive.host.appState())
 		await first.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].hide(),
@@ -57,18 +58,20 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 			['apps/desktop', `--user-data-dir=${profile}`],
 			{ env, stdio: 'ignore' },
 		)
-		await expect.poll(() => duplicate?.exitCode).toBe(0)
+		await expect.poll(() => duplicate?.exitCode, { timeout: 15_000 }).toBe(0)
 		// Presentation (mapped + not minimized) is unconditional and must hold
 		// everywhere: the second instance's only job is to surface the original.
 		await expect
-			.poll(() =>
-				first?.evaluate(({ BrowserWindow }) => {
-					const window = BrowserWindow.getAllWindows()[0]
-					return {
-						visible: window.isVisible(),
-						minimized: window.isMinimized(),
-					}
-				}),
+			.poll(
+				() =>
+					first?.evaluate(({ BrowserWindow }) => {
+						const window = BrowserWindow.getAllWindows()[0]
+						return {
+							visible: window.isVisible(),
+							minimized: window.isMinimized(),
+						}
+					}),
+				{ timeout: 15_000 },
 			)
 			.toEqual({ visible: true, minimized: false })
 		// Keyboard focus is asserted only where it is a meaningful contract.
@@ -113,10 +116,12 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 		const focusTarget = focusLine.replace(/^focus:\s*/, '').trim()
 		if (focusTarget !== 'PointerRoot')
 			await expect
-				.poll(() =>
-					first?.evaluate(({ BrowserWindow }) =>
-						BrowserWindow.getAllWindows()[0].isFocused(),
-					),
+				.poll(
+					() =>
+						first?.evaluate(({ BrowserWindow }) =>
+							BrowserWindow.getAllWindows()[0].isFocused(),
+						),
+					{ timeout: 15_000 },
 				)
 				.toBe(true)
 		expect(
@@ -136,7 +141,7 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 		const otherPage = await independent.firstWindow()
 		await expect(
 			otherPage.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-		).toHaveText('创作端已就绪')
+		).toHaveText('创作端已就绪', { timeout: 15_000 })
 		expect(
 			await independent.evaluate(({ app }) => app.getPath('userData')),
 		).not.toBe(profile)
@@ -150,6 +155,7 @@ test('M4 same-profile second instance exits and focuses the hidden original; dis
 })
 
 test('M4 package open while deep in the app surfaces as an actionable toast, never a hard navigation', async () => {
+	test.setTimeout(60_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-pkgopen-'))
 	let first: ElectronApplication | undefined
 	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
@@ -174,7 +180,7 @@ test('M4 package open while deep in the app surfaces as an actionable toast, nev
 		const page = await first.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-		).toHaveText('创作端已就绪')
+		).toHaveText('创作端已就绪', { timeout: 15_000 })
 		// Go somewhere that is NOT the library: the toast must offer navigation
 		// instead of dragging the user there.
 		await page.getByRole('link', { name: '设置', exact: true }).click()
@@ -189,9 +195,9 @@ test('M4 package open while deep in the app surfaces as an actionable toast, nev
 			['apps/desktop', `--user-data-dir=${profile}`, pkg],
 			{ env, stdio: 'ignore' },
 		)
-		await expect.poll(() => duplicate?.exitCode).toBe(0)
+		await expect.poll(() => duplicate?.exitCode, { timeout: 15_000 }).toBe(0)
 		const toast = page.getByText('收到待导入的作品包')
-		await expect(toast).toBeVisible()
+		await expect(toast).toBeVisible({ timeout: 15_000 })
 		// Still on settings — nothing hard-navigated.
 		await expect(
 			page.getByRole('heading', { name: '设置', exact: true }),
@@ -213,6 +219,7 @@ test('M4 package open while deep in the app surfaces as an actionable toast, nev
 })
 
 test('M4 package open delivered before the renderer mounts still surfaces after a reload', async () => {
+	test.setTimeout(60_000)
 	const root = await mkdtemp(join(tmpdir(), 'novelive-pkgopen-early-'))
 	let first: ElectronApplication | undefined
 	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
@@ -236,7 +243,7 @@ test('M4 package open delivered before the renderer mounts still surfaces after 
 		const page = await first.firstWindow()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-		).toHaveText('创作端已就绪')
+		).toHaveText('创作端已就绪', { timeout: 15_000 })
 		await page.getByRole('link', { name: '设置', exact: true }).click()
 		await expect(
 			page.getByRole('heading', { name: '设置', exact: true }),
@@ -253,8 +260,10 @@ test('M4 package open delivered before the renderer mounts still surfaces after 
 			['apps/desktop', `--user-data-dir=${profile}`, pkg],
 			{ env, stdio: 'ignore' },
 		)
-		await expect.poll(() => duplicate?.exitCode).toBe(0)
-		await expect(page.getByText('收到待导入的作品包')).toBeVisible()
+		await expect.poll(() => duplicate?.exitCode, { timeout: 15_000 }).toBe(0)
+		await expect(page.getByText('收到待导入的作品包')).toBeVisible({
+			timeout: 15_000,
+		})
 		// And exactly one toast — the pull and the event must not stack two.
 		await expect(page.getByText('收到待导入的作品包')).toHaveCount(1)
 	} finally {

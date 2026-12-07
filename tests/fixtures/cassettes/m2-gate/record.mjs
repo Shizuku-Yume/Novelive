@@ -442,9 +442,7 @@ try {
 	// Second redraw: two candidates, pick the second.
 	await page.getByRole('button', { name: '重新生成立绘' }).click()
 	await page.getByRole('menuitem', { name: '带要求重绘…' }).click()
-	await page
-		.getByRole('combobox', { name: '图片', exact: true })
-		.selectOption('ada/uniform/neutral')
+	// 共享重绘流程的菜单已从立绘卡片点开，目标图片随卡片确定，不再有「图片」下拉。
 	await expect(
 		page.getByRole('region', { name: '场景图片' }).getByRole('status'),
 	).toHaveCount(0)
@@ -491,7 +489,7 @@ try {
 	await page.keyboard.insertText('{ruby はし}')
 	await reopenedScript.press('ArrowRight')
 	await page.keyboard.insertText('{/ruby}')
-	await page.getByRole('button', { name: '保存', exact: true }).click()
+	await page.getByRole('button', { name: '保存', exact: true }).first().click()
 	await expect(
 		page.getByRole('button', { name: '保存', exact: true }),
 	).toHaveCount(0)
@@ -503,9 +501,7 @@ try {
 	await page.getByLabel('场景', { exact: true }).selectOption('1')
 	await page.getByRole('button', { name: '重新生成立绘' }).click()
 	await page.getByRole('menuitem', { name: '带要求重绘…' }).click()
-	await expect(
-		page.getByRole('combobox', { name: '图片', exact: true }).locator('option'),
-	).toHaveText('Ada · Uniform · Neutral')
+	await expect(page.getByRole('textbox', { name: '重绘要求' })).toBeVisible()
 	await page.keyboard.press('Escape')
 	await page.getByRole('button', { name: '快捷位置', exact: true }).click()
 	await page.getByRole('menuitem').filter({ hasText: '夜风吹过岸边' }).click()

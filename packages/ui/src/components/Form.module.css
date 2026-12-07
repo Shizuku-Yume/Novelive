@@ -32,6 +32,18 @@
 	background: var(--surface-sunken);
 }
 
+.input[aria-invalid="true"] {
+	border-color: var(--color-error);
+	background: color-mix(in srgb, var(--color-error-container) 35%, transparent);
+}
+:global(:root:not([data-theme="dark"])) .input[aria-invalid="true"] {
+	background: color-mix(
+		in srgb,
+		var(--color-error-container) 45%,
+		var(--surface-sunken)
+	);
+}
+
 .secretShell {
 	position: relative;
 	display: flex;
@@ -78,7 +90,7 @@
 	width: 100%;
 	appearance: none;
 	padding: var(--space-px-10) 34px var(--space-px-10) var(--space-px-14);
-	border: 1px solid var(--white-80);
+	border: 1px solid var(--hairline-strong);
 	border-radius: var(--radius-md);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
@@ -90,7 +102,7 @@
 	width: 100%;
 	appearance: none;
 	padding: var(--space-px-7) 30px var(--space-px-7) var(--space-px-10);
-	border: 1px solid var(--white-80);
+	border: 1px solid var(--hairline-strong);
 	border-radius: var(--radius-md);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);

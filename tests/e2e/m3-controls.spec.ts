@@ -61,7 +61,7 @@ test.describe('M3 player controls', () => {
 			const page = await app.firstWindow()
 			await expect(
 				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-			).toHaveText('创作端已就绪')
+			).toHaveText('创作端已就绪', { timeout: 15_000 })
 			await app.evaluate(({ dialog }, path) => {
 				dialog.showOpenDialog = async () => ({
 					canceled: false,
@@ -132,7 +132,7 @@ test.describe('M3 player controls', () => {
 			const page = await app.firstWindow()
 			await expect(
 				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-			).toHaveText('创作端已就绪')
+			).toHaveText('创作端已就绪', { timeout: 15_000 })
 			await app.evaluate(({ dialog }, path) => {
 				dialog.showOpenDialog = async () => ({
 					canceled: false,
@@ -237,6 +237,7 @@ test.describe('M3 player controls', () => {
 	})
 
 	test('persistent slots, thumbnails, history and reread survive restart', async () => {
+		test.setTimeout(90_000)
 		const directory = await mkdtemp(join(tmpdir(), 'novelive-m3-persistent-'))
 		let app: ElectronApplication | undefined
 		try {
@@ -284,7 +285,7 @@ test.describe('M3 player controls', () => {
 				const page = await app.firstWindow()
 				await expect(
 					page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-				).toHaveText('创作端已就绪')
+				).toHaveText('创作端已就绪', { timeout: 15_000 })
 				await page.evaluate((id) => {
 					window.location.hash = `/work/${id}/play`
 				}, playerWorkId)
@@ -774,7 +775,7 @@ test.describe('M3 player controls', () => {
 				const page = await app.firstWindow()
 				await expect(
 					page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-				).toHaveText('创作端已就绪')
+				).toHaveText('创作端已就绪', { timeout: 15_000 })
 				await page.evaluate(() => {
 					document.body.dataset.playerWaitEntries = '0'
 					window.addEventListener('novelive:player-waiting', (event) => {

@@ -1,4 +1,12 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -141,7 +149,7 @@ describe('loadWindowState / saveWindowState', () => {
 
 	it('round-trips persisted bounds through the JSON file', async () => {
 		const file = join(dir, 'window-state.json')
-		await saveWindowState(file, {
+		saveWindowState(file, {
 			x: 30,
 			y: 40,
 			width: 1280,
@@ -175,7 +183,7 @@ describe('loadWindowState / saveWindowState', () => {
 
 	it('applies display validation while loading', async () => {
 		const file = join(dir, 'window-state.json')
-		await saveWindowState(file, {
+		saveWindowState(file, {
 			x: 4000,
 			y: 4000,
 			width: 1080,
@@ -184,5 +192,40 @@ describe('loadWindowState / saveWindowState', () => {
 		const loaded = await loadWindowState(file, [display])
 		expect(loaded).not.toHaveProperty('x')
 		expect(loaded).toMatchObject({ width: 1080, height: 720 })
+	})
+
+	it('overwrites atomically without leaving temp files or truncating on failure', async () => {
+		const file = join(dir, 'window-state.json')
+		saveWindowState(file, { x: 10, y: 20, width: 700, height: 500 })
+		expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
+			width: 700,
+			height: 500,
+		})
+		saveWindowState(file, { x: 30, y: 40, width: 900, height: 600 })
+		expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
+			width: 900,
+			height: 600,
+		})
+		expect(await readdir(dir)).toEqual(['window-state.json'])
+
+		// Blocking the temp file path must leave the prior target file intact.
+		const tmpPath = `${file}.${process.pid}.tmp`
+		await mkdir(tmpPath)
+		expect(() =>
+			saveWindowState(file, { x: 50, y: 60, width: 1000, height: 700 }),
+		).toThrow()
+		expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
+			width: 900,
+			height: 600,
+		})
+		await rm(tmpPath, { recursive: true, force: true })
+
+		// A rename failure must clean up the temp file it created.
+		const dirTarget = join(dir, 'dir-target')
+		await mkdir(dirTarget)
+		expect(() =>
+			saveWindowState(dirTarget, { x: 0, y: 0, width: 800, height: 600 }),
+		).toThrow()
+		expect(await readdir(dir)).toEqual(['dir-target', 'window-state.json'])
 	})
 })

@@ -31,6 +31,14 @@
 	color: var(--color-on-primary);
 }
 
+.primary:disabled {
+	opacity: 1;
+	border-color: var(--hairline-strong);
+	background: var(--color-primary-disabled);
+	box-shadow: none;
+	color: var(--color-on-primary-disabled);
+}
+
 .secondary {
 	color: var(--color-primary);
 }

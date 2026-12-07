@@ -307,9 +307,11 @@ function captureWindowState(window: BrowserWindow) {
 		height: normal.height,
 		...(window.isMaximized() ? { maximized: true } : {}),
 	}
-	saveWindowState(windowStateFile(), bounds).catch((error: unknown) =>
-		console.error('Novelive could not persist the window state', error),
-	)
+	try {
+		saveWindowState(windowStateFile(), bounds)
+	} catch (error: unknown) {
+		console.error('Novelive could not persist the window state', error)
+	}
 }
 
 async function openLibrary() {

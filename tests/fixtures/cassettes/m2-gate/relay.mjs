@@ -164,6 +164,34 @@ function toolStream(id, name, args) {
 		},
 	])
 }
+function toolTurnStream(content, id, name, args) {
+	return sse([
+		{
+			choices: [
+				{
+					index: 0,
+					delta: {
+						role: 'assistant',
+						content,
+						tool_calls: [
+							{
+								index: 0,
+								id,
+								type: 'function',
+								function: { name, arguments: JSON.stringify(args) },
+							},
+						],
+					},
+					finish_reason: null,
+				},
+			],
+		},
+		{
+			choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+			usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 },
+		},
+	])
+}
 
 // ---------------------------------------------------------------------------
 // Request bookkeeping: every POST body is flattened into searchable text so
@@ -215,10 +243,20 @@ function allText(body) {
 
 const rewrittenScene = [
 	'scene 纸船',
-	'source p0001',
+	'source p0001-p0001',
 	'',
 	'@show ada/uniform/neutral center',
-	': 暮色里，一只纸船慢慢漂过。',
+	': 暮色里，一只纸船从桥下慢慢漂过。',
+	': 桥下很安静。',
+	': 远处传来笛声。',
+].join('\n')
+
+const chatRewrittenScene = [
+	'scene 纸船',
+	'source p0001-p0001',
+	'',
+	'@show ada/uniform/neutral center',
+	': 暮色里，一只纸船缓缓漂过。',
 	': 桥下很安静。',
 	': 远处传来笛声。',
 ].join('\n')
@@ -232,13 +270,16 @@ function dispatchChat(body) {
 	const system = systemText(body)
 	const tools = toolNames(body)
 	const lastUser = lastUserText(body)
-	const _everything = allText(body)
-	const finishTool = (body.tools ?? [])
+	const everything = allText(body)
+	const declaredTools = (body.tools ?? [])
 		.map((tool) => tool.function?.name)
-		.find((name) => typeof name === 'string')
+		.filter((name) => typeof name === 'string')
+	const toolResults = (body.messages ?? []).filter(
+		(message) => message.role === 'tool',
+	).length
 
 	// Kernel structured runs finish through their own submit tools.
-	if (finishTool === 'submit_summary') {
+	if (declaredTools.includes('submit_summary')) {
 		_summaryCount++
 		return toolStream('call_summary', 'submit_summary', {
 			goals: ['Revise the paper-boat scene.'],
@@ -250,11 +291,64 @@ function dispatchChat(body) {
 			lastActions: [],
 		})
 	}
-	if (finishTool === 'submit_title') {
+	if (declaredTools.includes('submit_title')) {
 		return toolStream('call_title', 'submit_title', { title: '纸船改写' })
 	}
-	if (finishTool === 'submit_rule_drafts') {
+	if (declaredTools.includes('submit_rule_drafts')) {
 		return toolStream('call_rules', 'submit_rule_drafts', { drafts: [] })
+	}
+	if (declaredTools.includes('submit_scene')) {
+		const forChat = everything.includes('保留第二句及所有演出指令')
+		const nvs = forChat ? chatRewrittenScene : rewrittenScene
+		if (toolResults === 0)
+			return toolTurnStream(
+				'Rewriting the scene.',
+				'call_fixture_0',
+				'check_nvs',
+				{
+					nvs,
+				},
+			)
+		return toolTurnStream(
+			'The rewrite compiles; submitting.',
+			'call_fixture_0',
+			'submit_scene',
+			{ nvs, proposedMarks: [] },
+		)
+	}
+	if (declaredTools.includes('submit_ledger')) {
+		return toolTurnStream(
+			'Recording the chapter delta.',
+			'call_fixture_0',
+			'submit_ledger',
+			{ facts: [], injuries: [], openThreads: [] },
+		)
+	}
+	if (declaredTools.includes('submit_image_slots')) {
+		return toolStream('call_fixture', 'submit_image_slots', {
+			subject: '柔和的暮光照着 Ada。',
+			pose: 'standing',
+			camera: 'portrait framing',
+			lighting: 'dusk light',
+			mood: 'quiet',
+		})
+	}
+	if (declaredTools.includes('submit_visual_audit')) {
+		return toolStream('call_fixture', 'submit_visual_audit', {
+			identity: 1,
+			anchors: 1,
+			description: 1,
+			style: 1,
+			artifacts: 1,
+			styleItems: {
+				lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+				skin: { pass: true, reason: '肤色与参考一致。' },
+				shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+				fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+			},
+			failedChecks: [],
+			feedback: '',
+		})
 	}
 	// Agent main loop: system prompt from chat.main asset.
 	assert.ok(
@@ -448,12 +542,13 @@ const server = createServer((req, res) => {
 				const body = JSON.parse(raw.toString('utf8'))
 				const system = systemText(body)
 				const kinds = []
-				const finishTool = (body.tools ?? [])
+				const declaredTools = (body.tools ?? [])
 					.map((tool) => tool.function?.name)
-					.find((name) => typeof name === 'string')
+					.filter((name) => typeof name === 'string')
 				if (system.includes('You are Novelive Agent')) kinds.push('agent')
-				else if (finishTool === 'submit_summary') kinds.push('summarize')
-				else if (finishTool) kinds.push('kernel')
+				else if (declaredTools.includes('submit_summary'))
+					kinds.push('summarize')
+				else if (declaredTools.length > 0) kinds.push('kernel')
 				else kinds.push('writer')
 				requests.push({
 					seq: requests.length,

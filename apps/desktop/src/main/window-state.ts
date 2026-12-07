@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 /**
@@ -113,10 +114,25 @@ export async function loadWindowState(
 	return validateWindowBounds(parsed, displays)
 }
 
-export async function saveWindowState(
+/**
+ * Atomically persists window bounds via a same-directory temp file + rename
+ * so an exit mid-write (such as window close) never truncates `file`.
+ */
+export function saveWindowState(
 	file: string,
 	bounds: PersistedWindowBounds,
-): Promise<void> {
-	await mkdir(dirname(file), { recursive: true })
-	await writeFile(file, JSON.stringify(bounds), 'utf8')
+): void {
+	mkdirSync(dirname(file), { recursive: true })
+	const tmp = `${file}.${process.pid}.tmp`
+	try {
+		writeFileSync(tmp, JSON.stringify(bounds), 'utf8')
+		renameSync(tmp, file)
+	} catch (error) {
+		try {
+			rmSync(tmp, { force: true })
+		} catch {
+			// Preserve the primary write/rename failure.
+		}
+		throw error
+	}
 }

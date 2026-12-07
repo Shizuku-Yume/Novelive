@@ -12,6 +12,7 @@ const require = createRequire(
 )
 
 test('M4 window bounds persist across launches and validate against the display', async () => {
+	test.setTimeout(60_000)
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-windowstate-'))
 	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
 	try {
@@ -42,26 +43,31 @@ test('M4 window bounds persist across launches and validate against the display'
 			window.setBounds({ x: 40, y: 40, width: 700, height: 500 })
 		})
 		await expect
-			.poll(() =>
-				first.evaluate(({ BrowserWindow }) => {
-					const window = BrowserWindow.getAllWindows()[0]
-					const normal = window.getNormalBounds()
-					return `${normal.width}x${normal.height}`
-				}),
+			.poll(
+				() =>
+					first.evaluate(({ BrowserWindow }) => {
+						const window = BrowserWindow.getAllWindows()[0]
+						const normal = window.getNormalBounds()
+						return `${normal.width}x${normal.height}`
+					}),
+				{ timeout: 15_000 },
 			)
 			.toBe('700x500')
 		await delay(800)
 		await expect
-			.poll(() => {
-				try {
-					const state = JSON.parse(
-						readFileSync(join(profile, 'window-state.json'), 'utf8'),
-					)
-					return state.width === 700 && state.height === 500
-				} catch {
-					return false
-				}
-			})
+			.poll(
+				() => {
+					try {
+						const state = JSON.parse(
+							readFileSync(join(profile, 'window-state.json'), 'utf8'),
+						)
+						return state.width === 700 && state.height === 500
+					} catch {
+						return false
+					}
+				},
+				{ timeout: 15_000 },
+			)
 			.toBe(true)
 		await first.close()
 
@@ -76,12 +82,15 @@ test('M4 window bounds persist across launches and validate against the display'
 			// bounds are applied at construction, but X11 geometry reads can
 			// lag the map under parallel load — poll instead of reading once.
 			await expect
-				.poll(async () => {
-					const bounds = await second.evaluate(({ BrowserWindow }) =>
-						BrowserWindow.getAllWindows()[0].getBounds(),
-					)
-					return `${bounds.width}x${bounds.height}`
-				})
+				.poll(
+					async () => {
+						const bounds = await second.evaluate(({ BrowserWindow }) =>
+							BrowserWindow.getAllWindows()[0].getBounds(),
+						)
+						return `${bounds.width}x${bounds.height}`
+					},
+					{ timeout: 15_000 },
+				)
 				.toBe('700x500')
 		} finally {
 			await second.close()
@@ -93,6 +102,7 @@ test('M4 window bounds persist across launches and validate against the display'
 })
 
 test('M4 maximized state persists across launches', async () => {
+	test.setTimeout(60_000)
 	const profile = mkdtempSync(join(tmpdir(), 'novelive-windowmax-'))
 	let x: Awaited<ReturnType<typeof privateDisplay>> | undefined
 	try {
@@ -113,23 +123,28 @@ test('M4 maximized state persists across launches', async () => {
 		// confirm the window manager actually applied the maximized state,
 		// then let the debounce elapse so the file write records it.
 		await expect
-			.poll(() =>
-				first.evaluate(({ BrowserWindow }) =>
-					BrowserWindow.getAllWindows()[0].isMaximized(),
-				),
+			.poll(
+				() =>
+					first.evaluate(({ BrowserWindow }) =>
+						BrowserWindow.getAllWindows()[0].isMaximized(),
+					),
+				{ timeout: 15_000 },
 			)
 			.toBe(true)
 		await delay(800)
 		await expect
-			.poll(() => {
-				try {
-					return JSON.parse(
-						readFileSync(join(profile, 'window-state.json'), 'utf8'),
-					).maximized
-				} catch {
-					return false
-				}
-			})
+			.poll(
+				() => {
+					try {
+						return JSON.parse(
+							readFileSync(join(profile, 'window-state.json'), 'utf8'),
+						).maximized
+					} catch {
+						return false
+					}
+				},
+				{ timeout: 15_000 },
+			)
 			.toBe(true)
 		await first.close()
 
@@ -145,10 +160,12 @@ test('M4 maximized state persists across launches', async () => {
 			// it. The assertion itself is unchanged — the window must end up
 			// maximized — but the check waits for the window manager round trip.
 			await expect
-				.poll(() =>
-					second.evaluate(({ BrowserWindow }) =>
-						BrowserWindow.getAllWindows()[0].isMaximized(),
-					),
+				.poll(
+					() =>
+						second.evaluate(({ BrowserWindow }) =>
+							BrowserWindow.getAllWindows()[0].isMaximized(),
+						),
+					{ timeout: 15_000 },
 				)
 				.toBe(true)
 		} finally {

@@ -99,7 +99,7 @@ export async function revisionProject(folder: string, replay: ReplayOptions) {
 	const config = createConfigStore(folder, createTestCipher(), true)
 	await config.update(configuration)
 	const work = await project.read(projectFiles.work(volumeId, workId))
-	const { rewriteScene, redraw, adoptImage } = chapterWorker(
+	const { rewriteScene, redraw, adoptImage, imageConcurrency } = chapterWorker(
 		project,
 		volumeId,
 		work,
@@ -113,6 +113,7 @@ export async function revisionProject(folder: string, replay: ReplayOptions) {
 		redraw,
 		adoptImage,
 		redo: async (id) => redone.push(id),
+		imageConcurrency,
 	})
 	return { project, workId, ref, editor, revisions, redone, path }
 }

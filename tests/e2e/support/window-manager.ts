@@ -1,6 +1,10 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { availableParallelism, loadavg } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
 
 /**
  * Minimize, maximize, unmaximize and input focus are window-manager-mediated
@@ -13,16 +17,33 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 /**
  * `_NET_SUPPORTING_WM_CHECK` exists exactly while a compliant WM runs.
- * `null` means the probe itself could not answer (xprop spawn failure, X
- * connection backlog under load) — which is NOT evidence of absence.
+ * `unreachable` means the probe itself could not answer (xprop spawn failure,
+ * X server gone, or connection backlog under load) — NOT evidence of absence.
  */
-function wmRunning(display: string): boolean | null {
-	const probe = spawnSync('xprop', ['-root', '_NET_SUPPORTING_WM_CHECK'], {
-		encoding: 'utf8',
-		env: { ...process.env, DISPLAY: display },
-	})
-	if (probe.error || probe.status !== 0) return null
-	return probe.stdout.includes('WINDOW')
+async function wmState(
+	display: string,
+): Promise<'managed' | 'unmanaged' | 'unreachable'> {
+	try {
+		const { stdout } = await run(
+			'xprop',
+			['-root', '_NET_SUPPORTING_WM_CHECK'],
+			{
+				encoding: 'utf8',
+				env: { ...process.env, DISPLAY: display },
+				timeout: 3000,
+			},
+		)
+		return stdout.includes('WINDOW') ? 'managed' : 'unmanaged'
+	} catch {
+		return 'unreachable'
+	}
+}
+
+function wmStartupBudgetMs(): number {
+	const cores = Math.max(1, availableParallelism())
+	const load = loadavg()[0] ?? 0
+	const factor = Math.max(1, Math.min(3, load / cores))
+	return Math.round(15_000 * factor)
 }
 
 /**
@@ -37,32 +58,50 @@ function wmRunning(display: string): boolean | null {
  */
 const launches = new Map<
 	string,
-	{ users: number; ready: Promise<void>; kill(): void }
+	{
+		users: number
+		ready: Promise<void>
+		stop(): Promise<void>
+	}
 >()
 
 async function awaitManaged(
 	display: string,
-	wm: { exitCode: number | null; kill(): void },
+	wm: { exitCode: number | null; kill(signal?: NodeJS.Signals): boolean },
 	observedExit: Promise<unknown>,
+	isPrivate: boolean,
 ): Promise<void> {
-	const deadline = Date.now() + 10_000
+	const budgetMs = wmStartupBudgetMs()
+	const deadline = Date.now() + budgetMs
+	let exitObservedAt: number | undefined
 	for (;;) {
+		const state = await wmState(display)
 		// The screen is managed once the atom appears — regardless of which
-		// openbox instance won. A spawned instance exiting code 1 in the
-		// meantime is the expected race outcome, not a failure.
-		if (wmRunning(display) === true) return
-		if (wm.exitCode !== null && wm.exitCode !== 1)
-			throw new Error(
-				`openbox exited (code ${wm.exitCode}) before managing ${display}`,
-			)
+		// openbox instance won.
+		if (state === 'managed') return
+		if (wm.exitCode !== null) {
+			if (isPrivate || wm.exitCode !== 1 || state === 'unreachable')
+				throw new Error(
+					`openbox exited (code ${wm.exitCode}, state=${state}) before managing ${display}`,
+				)
+			// Shared display race: another openbox may be winning the WM selection.
+			// Allow a short grace window for it to register, then fail rather than
+			// spinning until the full budget expires.
+			exitObservedAt ??= Date.now()
+			if (Date.now() - exitObservedAt >= 5_000)
+				throw new Error(
+					`openbox exited (code 1) and no competing WM registered on ${display}`,
+				)
+		}
 		if (Date.now() >= deadline) {
 			if (wm.exitCode === null) {
-				wm.kill()
-				await observedExit.catch(() => {})
+				wm.kill('SIGTERM')
+				await Promise.race([observedExit, delay(2_000)]).catch(() => {})
+				if (wm.exitCode === null) wm.kill('SIGKILL')
 			}
 			throw new Error(
 				`no window manager ever registered on ${display} ` +
-					'(_NET_SUPPORTING_WM_CHECK absent after 10s)',
+					`(_NET_SUPPORTING_WM_CHECK absent after ${Math.round(budgetMs / 1000)}s)`,
 			)
 		}
 		await delay(100)
@@ -74,30 +113,44 @@ async function awaitManaged(
  * across concurrent callers. The returned `close` releases this caller's
  * share; the instance dies with the last release.
  */
-export async function startWindowManager(display: string): Promise<{
+export async function startWindowManager(
+	display: string,
+	options?: { private?: boolean },
+): Promise<{
 	close(): Promise<void>
 }> {
-	if (wmRunning(display) !== true) {
+	let entry = launches.get(display)
+	if (!entry) {
+		const initial = await wmState(display)
+		if (initial === 'managed') return { close: async () => {} }
 		const probe = spawnSync('openbox', ['--version'], { encoding: 'utf8' })
 		if (probe.error)
 			throw new Error(
 				'window manager required for minimize/maximize e2e: install openbox',
 			)
-	}
-	let entry = launches.get(display)
-	if (!entry) {
-		const wm = spawn('openbox', [], {
+		const wm = spawn('openbox', ['--sm-disable'], {
 			env: { ...process.env, DISPLAY: display },
 			stdio: 'ignore',
 		})
 		const observedExit = once(wm, 'exit')
 		observedExit.catch(() => {})
-		const ready = awaitManaged(display, wm, observedExit)
+		const ready = awaitManaged(
+			display,
+			wm,
+			observedExit,
+			options?.private ?? false,
+		)
 		entry = {
 			users: 0,
 			ready,
-			kill() {
-				if (wm.exitCode === null) wm.kill()
+			async stop() {
+				if (wm.exitCode !== null) return
+				wm.kill('SIGTERM')
+				await Promise.race([observedExit, delay(2_000)]).catch(() => {})
+				if (wm.exitCode === null) {
+					wm.kill('SIGKILL')
+					await Promise.race([observedExit, delay(1_000)]).catch(() => {})
+				}
 			},
 		}
 		launches.set(display, entry)
@@ -106,20 +159,26 @@ export async function startWindowManager(display: string): Promise<{
 		})
 	}
 	entry.users += 1
-	await entry.ready
+	try {
+		await entry.ready
+	} catch (error) {
+		entry.users -= 1
+		if (entry.users <= 0 && launches.get(display) === entry)
+			launches.delete(display)
+		throw error
+	}
 	let released = false
 	return {
-		close() {
-			if (released) return Promise.resolve()
+		async close() {
+			if (released) return
 			released = true
 			const current = launches.get(display)
-			if (!current) return Promise.resolve()
+			if (!current) return
 			current.users -= 1
 			if (current.users <= 0) {
 				launches.delete(display)
-				current.kill()
+				await current.stop()
 			}
-			return Promise.resolve()
 		},
 	}
 }

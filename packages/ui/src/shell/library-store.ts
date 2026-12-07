@@ -48,7 +48,9 @@ function sameWork(a: LibraryWork, b: LibraryWork): boolean {
 		a.chapters !== b.chapters ||
 		a.reviewPending !== b.reviewPending ||
 		a.imported !== b.imported ||
-		a.lastActivityAt !== b.lastActivityAt
+		a.lastActivityAt !== b.lastActivityAt ||
+		a.mainVisual?.src !== b.mainVisual?.src ||
+		a.mainVisual?.version !== b.mainVisual?.version
 	)
 		return false
 	if (a.project === b.project) return true

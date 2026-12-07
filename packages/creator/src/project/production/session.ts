@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Style } from '@novelive/format/model'
@@ -16,6 +22,7 @@ import {
 	withResourceLock,
 	writeAuditedFiles,
 } from '../../editor/history/storage'
+import { applyDerivedAccent } from '../../editor/rules/settings'
 import { isFsError } from '../../fs-error'
 import {
 	classifyVisualIdeaUploads,
@@ -279,6 +286,7 @@ export async function open(
 		// 会话内缓存一次：一张作品的主视觉路径在定稿后不再变化（画风条目
 		// 的所有权在定稿时落定）；还没定稿的会话探测不到文件，与此前一致。
 		let mainVisualFile: { path: string; drawnAt: number } | undefined
+		let styleRedrawPending = false
 		let admitted = false
 
 		// Volume preparation (chapter previews, synthesis, visual candidates)
@@ -909,7 +917,7 @@ export async function open(
 		 * 不决定画风）。失败只记日志、不阻塞定稿——快照没有 mainVisual；
 		 * v1 不定义主视觉重画命令（contract.md Revision (s2) §3）。
 		 */
-		function launchMainVisual() {
+		function launchMainVisual(force = false) {
 			if (mainVisualJob) return
 			const job = (async () => {
 				try {
@@ -918,12 +926,26 @@ export async function open(
 						...artOptions,
 						signal: host.shutdown.signal,
 					})
-					// 路径判定先于绘制：文件已存在时 drawMainVisual 零成本收敛，
-					// 快照同样需要路径报告已落盘的主视觉（重启后 drawnAt 归零，
-					// 消费方只读文件路径）。
+					// 路径判定先于绘制：文件已存在时（非重画）drawMainVisual 零成本
+					// 收敛，快照同样需要路径报告已落盘的主视觉。
 					const path = await mainVisualPath(ctx, bible)
-					await drawMainVisual(ctx, bible)
-					mainVisualFile = { path, drawnAt: Date.now() }
+					await drawMainVisual(ctx, bible, force ? { force: true } : undefined)
+					const absolute = join(project.root, path)
+					const mtime = existsSync(absolute)
+						? Math.max(0, Math.floor(statSync(absolute).mtimeMs))
+						: Date.now()
+					mainVisualFile = {
+						path,
+						drawnAt: Math.max((mainVisualFile?.drawnAt ?? 0) + 1, mtime),
+					}
+					if (existsSync(absolute)) {
+						try {
+							const bytes = await project.readFile(path)
+							await applyDerivedAccent(project, volumeId, workId, bytes)
+						} catch (accentError) {
+							console.error(`主视觉提取主色失败（${workId}）`, accentError)
+						}
+					}
 				} catch (error) {
 					console.error(`主视觉绘制失败（${workId}）`, error)
 				} finally {
@@ -945,7 +967,8 @@ export async function open(
 				| { controller: AbortController; done: Promise<void>; error?: unknown }
 				| undefined
 			if (cardId === 'style') {
-				launchMainVisual()
+				launchMainVisual(styleRedrawPending)
+				styleRedrawPending = false
 				// 画风经命令定稿（默认 autoFinalize 关）时准备阶段的首批
 				// 造型候选从来没画过——候选是角色定稿与开工的前提，在这里补。
 				launched = launchFirstCostumeBatch()
@@ -2338,15 +2361,29 @@ export async function open(
 		// 重解一次——文件还在（落盘即永久）就把 mainVisual 还给快照；
 		// 画风卡没定稿的作品没有主视觉，探测不到就不报（与此前一致）。
 		// 判定失败（bible 还没合成出来等准备期状态）不影响会话开启。
-		if (styleFinal(project, workId)) {
+		const styleFinalNow = styleFinal(project, workId)
+		const styleDraftNow =
+			!styleFinalNow &&
+			project.database
+				.prepare(
+					"SELECT 1 FROM visual_card WHERE work_id = ? AND card_id = 'style' AND status = 'draft'",
+				)
+				.get(workId) !== undefined
+		if (styleFinalNow || styleDraftNow) {
 			try {
 				const bible = (await productionBible(project, volumeId, workId)).art
 				const resolved = await mainVisualPath(
 					createArtContext(project, artOptions),
 					bible,
 				)
-				if (existsSync(join(project.root, resolved)))
-					mainVisualFile = { path: resolved, drawnAt: 0 }
+				const absolute = join(project.root, resolved)
+				if (existsSync(absolute)) {
+					mainVisualFile = {
+						path: resolved,
+						drawnAt: Math.max(0, Math.floor(statSync(absolute).mtimeMs)),
+					}
+					if (styleDraftNow) styleRedrawPending = true
+				}
 			} catch {
 				// 开启会话不为主视觉探测失败：下一次定稿/重画会重新解析。
 			}
@@ -2514,6 +2551,7 @@ export async function open(
 			reopenCard: (input: CommandInput<'production.reopenCard'>) =>
 				host.runJob(async () => {
 					reopenCard(project, workId, input.cardId)
+					if (input.cardId === 'style') styleRedrawPending = true
 					queue.wake()
 					emit()
 					return snapshot()

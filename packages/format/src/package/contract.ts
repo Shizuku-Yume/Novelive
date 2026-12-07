@@ -137,9 +137,13 @@ function sourceContent(parts: string[]) {
 	if (parts.length === 2) {
 		if (folder === 'chapters') return file.endsWith('.txt')
 		if (folder === 'preview') return file.endsWith('.json')
-		return (
-			(folder === 'images' || folder === 'references') && imageFile.test(file)
-		)
+		// `source/references/` 下只有向导复制进来的 EPUB 插图副本
+		// （`illustration-<正整数>.png`）随「包含原文」导出；向导上传
+		// （`visual-NN.*`）、工作台上传（`upload-<12hex>.*`）、旧版
+		// `01.png` 等创作者上传参考图绝不进作品包。
+		if (folder === 'references')
+			return /^illustration-[1-9]\d*\.png$/.test(file)
+		return folder === 'images' && imageFile.test(file)
 	}
 	return (
 		parts.length === 3 &&
@@ -150,9 +154,9 @@ function sourceContent(parts: string[]) {
 	)
 }
 
-export function packageEntry(path: string): PackageEntry | undefined {
+function isSafePackagePath(path: string): boolean {
 	const parts = path.split('/')
-	if (
+	return !(
 		/[\\:]/.test(path) ||
 		Array.from(path).some(
 			(character) => character < ' ' || character === '\u007f',
@@ -161,7 +165,27 @@ export function packageEntry(path: string): PackageEntry | undefined {
 			(part) => !part || part === '.' || part === '..' || /[ .]$/.test(part),
 		)
 	)
-		return
+}
+
+/**
+ * 历史旧版导出的 `.novelive` 包可能把创作者上传的参考图打进
+ * `source/references/`；新契约已不再把它们视为可打包条目，导入校验在
+ * 确认路径本身词法安全后静默跳过、不解出。
+ */
+export function isIgnoredLegacySourceReference(path: string): boolean {
+	if (!isSafePackagePath(path)) return false
+	const parts = path.split('/')
+	return (
+		parts.length >= 3 &&
+		parts[0] === 'source' &&
+		parts[1] === 'references' &&
+		!packageEntry(path)
+	)
+}
+
+export function packageEntry(path: string): PackageEntry | undefined {
+	if (!isSafePackagePath(path)) return
+	const parts = path.split('/')
 	if (path === packageMimetype.path)
 		return { kind: 'mimetype', compression: packageMimetype.compression }
 	const isSource = parts[0] === 'source'

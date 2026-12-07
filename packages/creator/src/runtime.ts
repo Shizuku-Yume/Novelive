@@ -487,6 +487,13 @@ export function createCreatorRuntime(
 		refreshProductionSettings()
 		return saved
 	})
+	registry.register('work.restoreDerivedAccent', async (input) => {
+		const { project, volumeId } = await editorWork(input.workId)
+		const { restoreDerivedAccent } = await import('./editor/rules/settings')
+		const saved = await restoreDerivedAccent(project, volumeId, input)
+		refreshProductionSettings()
+		return saved
+	})
 	const chats = new Map<string, ReturnType<typeof openChat>>()
 	const events = new EventReplay()
 	// Sequences belong to this creator generation. Reopened sessions republish their

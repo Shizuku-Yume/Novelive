@@ -98,7 +98,7 @@ export type ImportErrorCode = (typeof importErrorCodes)[number]
  */
 export const stateErrorCodes = [
 	// 动作要求的前置状态不满足（例：confirmTrial 要求四步跑完、
-	// samples 模式至少一张已确认样本）。
+	// samples 与 originals 模式均至少一张已确认样本）。
 	'invalid_state',
 	// 视觉工作台门禁：角色定稿/造型重画要求画风已定稿。
 	'visual_style_not_final',

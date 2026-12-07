@@ -204,6 +204,14 @@ export const commands = {
 					reviewPending: bool(),
 					imported: bool(),
 					lastActivityAt: num(),
+					mainVisual: opt(
+						obj({
+							// 缓存相对路径（`production/<sha256>.webp`），界面经
+							// `window.novelive.resourceUrl(mainVisual.src)` 转为 `novelive://cache/...`。
+							src: str({ minLength: 1 }),
+							version: num(),
+						}),
+					),
 				}),
 			),
 			// 读不了的绑定逐条列出（LIB-1/NAV-2）：workId、最后已知的目录、
@@ -261,6 +269,16 @@ export const commands = {
 			revision: str({ minLength: 1 }),
 			settings: workSettingsSchema,
 		}),
+		output: obj({
+			revision: str({ minLength: 1 }),
+			settings: workSettingsSchema,
+		}),
+	},
+	'work.restoreDerivedAccent': {
+		// 从当前主视觉重新提取默认主色，写入 settings.accent 并标记
+		// accentSource: 'main-visual'；返回最新修订号与整份设置。
+		// 尚未生成主视觉时抛 invalid_state。
+		input: obj({ workId: str({ minLength: 1 }) }),
 		output: obj({
 			revision: str({ minLength: 1 }),
 			settings: workSettingsSchema,

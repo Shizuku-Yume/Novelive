@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import {
 	mkdir,
 	readdir,
@@ -9,12 +10,14 @@ import {
 } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
+import { type CacheCopyMemo, contentCopy } from '../cache-copy'
 import { isFsError } from '../fs-error'
 import { isImportReviewPending } from '../import/wizard'
 import { existing } from '../synthesis/patch'
 import { formatBinding, parseBinding } from './binding'
 import { Project } from './index'
 import { chapterStates, isChapterPublished } from './publication'
+import { resolveWorkMainVisualPath } from './series/main-visual'
 
 export type LibraryWorkEntry = {
 	workId: string
@@ -32,6 +35,16 @@ export type LibraryWorkEntry = {
 	reviewPending: boolean
 	imported: boolean
 	lastActivityAt: number
+	/**
+	 * 作品主视觉（`assets/style/main-visual.webp` 已生成时存在）：
+	 * `src` 为缓存相对路径（界面经 `window.novelive.resourceUrl(mainVisual.src)`
+	 * 转为 `novelive://cache/...` URL），`version` 为版本号（文件 mtimeMs / drawnAt），
+	 * 主视觉重画后随之变化以刷新封面缓存。
+	 */
+	mainVisual?: {
+		src: string
+		version: number
+	}
 }
 
 export type LibraryUnreadableEntry = {
@@ -194,6 +207,42 @@ async function diagnose(
 	}
 }
 
+const mainVisualCopyMemos = new Map<string, CacheCopyMemo>()
+
+async function resolveLibraryMainVisual(
+	dataDir: string,
+	project: Project,
+	volumeId: string,
+	workId: string,
+): Promise<LibraryWorkEntry['mainVisual']> {
+	const relPath = await resolveWorkMainVisualPath(project, volumeId, workId)
+	const absolutePath = join(project.root, relPath)
+	const stats = await existing(() => stat(absolutePath))
+	if (!stats?.isFile()) return undefined
+	const cacheDir = join(dataDir, 'cache')
+	let memo = mainVisualCopyMemos.get(cacheDir)
+	if (!memo) {
+		memo = new Map()
+		mainVisualCopyMemos.set(cacheDir, memo)
+	}
+	const key = `${absolutePath}:${stats.mtimeMs}:${stats.size}`
+	const memoized = memo.get(key)
+	if (memoized && !existsSync(join(cacheDir, memoized))) memo.delete(key)
+	const src = await contentCopy(
+		memo,
+		cacheDir,
+		absolutePath,
+		absolutePath,
+		'.webp',
+		() => project.readFile(relPath),
+	)
+	if (!src) return undefined
+	return {
+		src,
+		version: Math.max(0, Math.floor(stats.mtimeMs)),
+	}
+}
+
 export async function listLibrary(dataDir: string) {
 	const bindings = bindingsDir(dataDir)
 	const entries = await existing(() =>
@@ -213,6 +262,12 @@ export async function listLibrary(dataDir: string) {
 				throw new LibraryError('work-not-found', '工程中找不到这部作品')
 			const { series, volume, volumeId, work, published } = found
 			const reviewPending = await isImportReviewPending(project, workId)
+			const mainVisual = await resolveLibraryMainVisual(
+				dataDir,
+				project,
+				volumeId,
+				workId,
+			)
 			const entry: LibraryWorkEntry = {
 				workId,
 				title: work.title,
@@ -229,6 +284,7 @@ export async function listLibrary(dataDir: string) {
 				reviewPending,
 				imported: Boolean(work.derivedFrom),
 				lastActivityAt: lastActivity(project, workId),
+				...(mainVisual ? { mainVisual } : {}),
 			}
 			return entry
 		}),

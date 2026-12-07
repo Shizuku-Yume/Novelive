@@ -442,8 +442,9 @@ export function registerStyleLibraryCommands(
 	}
 	registry.register('styleLibrary.confirmTrial', async (input) =>
 		updateAndPublish(input.styleId, (style) => {
-			// 确认入库的前置（契约 §2/§3）：四步全部跑完；samples 模式下至少
-			// 有一张已确认样本（originals 模式不用样本，无此前置）。样本确认
+			// 确认入库的前置（契约 §2/§3）：四步全部跑完；无论 samples 还是
+			// originals 模式，都至少有一张已确认样本（originals 模式导出作品包
+			// 不带原图，导入新工程后靠已确认样本与描述继续出图）。样本确认
 			// 只是这道入库门槛——它不再是 review 状态的门。
 			if (!stepNames.every((name) => style.steps[name].state === 'done'))
 				throw {
@@ -451,7 +452,6 @@ export function registerStyleLibraryCommands(
 					message: '分析还没有跑完，等四步全部完成后再确认入库',
 				}
 			if (
-				style.referenceMode === 'samples' &&
 				!style.references.some(
 					(reference) =>
 						reference.origin === 'sample' &&

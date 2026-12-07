@@ -90,9 +90,16 @@
 	flex-shrink: 0;
 	aspect-ratio: 3 / 4;
 	overflow: hidden;
-	border: 1px solid var(--white-40);
+	border: 1px solid var(--hairline);
 	border-radius: var(--radius-md);
 	box-shadow: var(--shadow-glass);
+}
+
+.coverImage {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
 }
 
 .cardBody {

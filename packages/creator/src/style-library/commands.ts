@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Usage } from '@earendil-works/pi-ai'
 import type { ConfigStore } from '../config'
 import type { EventEnvelope } from '../contract'
+import { styleConfirmBlockers } from '../contract/style-library'
 import type { ImageConfig } from '../models/image'
 import type { TextConnection } from '../models/text'
 import { imageRenderer } from '../pipeline/art/models'
@@ -446,18 +447,13 @@ export function registerStyleLibraryCommands(
 			// originals 模式，都至少有一张已确认样本（originals 模式导出作品包
 			// 不带原图，导入新工程后靠已确认样本与描述继续出图）。样本确认
 			// 只是这道入库门槛——它不再是 review 状态的门。
-			if (!stepNames.every((name) => style.steps[name].state === 'done'))
+			const blockers = styleConfirmBlockers(style)
+			if (blockers.includes('unfinished_analysis'))
 				throw {
 					code: 'invalid_state',
 					message: '分析还没有跑完，等四步全部完成后再确认入库',
 				}
-			if (
-				!style.references.some(
-					(reference) =>
-						reference.origin === 'sample' &&
-						reference.sampleStatus === 'confirmed',
-				)
-			)
+			if (blockers.includes('no_confirmed_sample'))
 				throw {
 					code: 'invalid_state',
 					message: '还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',

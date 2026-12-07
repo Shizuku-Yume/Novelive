@@ -1678,16 +1678,45 @@ test('restores a narrow expression crown without accepting clipped bases or shif
 	expect(
 		await checkImage(hairEdit, target, { ...checks, base: hairBase }),
 	).toHaveProperty('png')
+	// 2px ahoge tip (0.5% of width) with no base is now tolerated as a stray tip,
+	// and rejected crown restorations of 2px tips leave y=0 un-restored rather than
+	// copying base's top rows.
+	expect(await checkImage(drift, target, checks)).toHaveProperty('png')
 	for (const [input, reference] of [
-		[drift, undefined],
-		[clipped, base],
 		[misalignedSeam, base],
 		[drift, disconnectedTip],
+	] as const) {
+		const out = await checkImage(input, target, { ...checks, base: reference })
+		expect(out).toHaveProperty('png')
+		if ('png' in out) {
+			const raw = (bytes: Buffer) => sharp(bytes).raw().toBuffer()
+			expect((await raw(out.png)).subarray(0, 400 * 4 * 3)).not.toEqual(
+				(await raw(reference)).subarray(0, 400 * 4 * 3),
+			)
+		}
+	}
+	// Wider crowns (2.5% of width: within restoreExpressionCrown's 5% cap, above
+	// the 1.2% edge-contact tolerance) still fail when restoration rejects them.
+	const wideJoin = 'M195 3h10v4h-10Z'
+	const wideBase = await sprite('M195 1h10v2h-10Z', wideJoin)
+	const wideDrift = await sprite('M195 0h10v3h-10Z', wideJoin)
+	const wideMisaligned = await sprite('M195 0h10v3h-10Z', 'M215 3h10v4h-10Z')
+	const wideDisconnected = await sprite(
+		'M185 1h2v1h-2Z M195 1h10v2h-10Z',
+		wideJoin,
+	)
+	expect(
+		await checkImage(wideDrift, target, { ...checks, base: wideBase }),
+	).toHaveProperty('png')
+	for (const [input, reference] of [
+		[clipped, base],
+		[wideMisaligned, wideBase],
+		[wideDrift, wideDisconnected],
 	] as const) {
 		expect(
 			await checkImage(input, target, { ...checks, base: reference }),
 		).toEqual({
-			issue: '立绘主体缺失，或头部、侧面超出画布。',
+			issue: spriteFrameIssue,
 		})
 	}
 })

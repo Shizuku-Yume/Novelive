@@ -32,6 +32,37 @@ function bounds({ data, width, height }: Pixels) {
 	return { left, right, top, bottom }
 }
 
+// Measured on labelled samples in
+// .workflow/evidence/visual-direction/task17/measure.md (alpha >= 128 on the
+// resized target raster, matching checkImage; alpha 1-127 halo pixels exist on
+// clean production edges so alpha < 128 is ignored):
+// - labelled synthetic tip positives: <= 0.59% (syn-pos-realplus-ahoge 0.10%,
+//   syn-pos-hairtips 0.59%)
+// - W3-01 small ahoge-tip contact frame-fix/run2-gen1: 0.78% raw / ~0.68%
+//   after resize (14px at 2048w)
+// - labelled negatives: syn-neg-scale-crop at 1.66% (34px at 2048w); all other
+//   labelled negatives (head/shoulder/handdrawn cuts) >= 26.9%
+// 0.012 (1.2%) sits in the (0.78%, 1.66%) gap.
+const maxEdgeContactRatio = 0.012
+
+function edgeContactCount(
+	{ data, width, height }: Pixels,
+	edge: 'top' | 'left' | 'right',
+) {
+	let count = 0
+	if (edge === 'top') {
+		for (let x = 0; x < width; x++) {
+			if (data[x * 4 + 3] >= 128) count++
+		}
+		return count
+	}
+	const x = edge === 'left' ? 0 : width - 1
+	for (let y = 0; y < height; y++) {
+		if (data[(y * width + x) * 4 + 3] >= 128) count++
+	}
+	return count
+}
+
 function crownConnects(raster: Pixels, base: Pixels, rows: number) {
 	const { width } = base
 	const visited = new Uint8Array(rows * width)
@@ -231,9 +262,13 @@ export async function checkImage(
 		}
 		if (
 			frame.right < 0 ||
-			frame.top === 0 ||
-			frame.left === 0 ||
-			frame.right === target.width - 1
+			(frame.top === 0 &&
+				edgeContactCount(raster, 'top') > raster.width * maxEdgeContactRatio) ||
+			(frame.left === 0 &&
+				edgeContactCount(raster, 'left') >
+					raster.height * maxEdgeContactRatio) ||
+			(frame.right === raster.width - 1 &&
+				edgeContactCount(raster, 'right') > raster.height * maxEdgeContactRatio)
 		)
 			return { issue: spriteFrameIssue }
 		if (base) {

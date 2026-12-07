@@ -11,13 +11,18 @@ import { setTimeout as delay } from 'node:timers/promises'
  * uses.
  */
 
-/** `_NET_SUPPORTING_WM_CHECK` exists exactly while a compliant WM runs. */
-function wmRunning(display: string): boolean {
+/**
+ * `_NET_SUPPORTING_WM_CHECK` exists exactly while a compliant WM runs.
+ * `null` means the probe itself could not answer (xprop spawn failure, X
+ * connection backlog under load) — which is NOT evidence of absence.
+ */
+function wmRunning(display: string): boolean | null {
 	const probe = spawnSync('xprop', ['-root', '_NET_SUPPORTING_WM_CHECK'], {
 		encoding: 'utf8',
 		env: { ...process.env, DISPLAY: display },
 	})
-	return !probe.error && probe.status === 0 && probe.stdout.includes('WINDOW')
+	if (probe.error || probe.status !== 0) return null
+	return probe.stdout.includes('WINDOW')
 }
 
 /**
@@ -28,7 +33,7 @@ function wmRunning(display: string): boolean {
 export async function startWindowManager(display: string): Promise<{
 	close(): Promise<void>
 }> {
-	if (wmRunning(display)) {
+	if (wmRunning(display) === true) {
 		return { close: () => Promise.resolve() }
 	}
 	const probe = spawnSync('openbox', ['--version'], { encoding: 'utf8' })
@@ -42,15 +47,33 @@ export async function startWindowManager(display: string): Promise<{
 	})
 	const exit = once(wm, 'exit')
 	const deadline = Date.now() + 10_000
+	let registered = false
 	while (Date.now() < deadline) {
-		if (wmRunning(display)) break
+		const running = wmRunning(display)
+		if (running === true) {
+			registered = true
+			break
+		}
+		// openbox exits code 1 when a WM already owns the screen — and a
+		// falsy or inconclusive xprop probe is exactly how a running openbox
+		// gets missed under load (xprop failing is not evidence of absence).
+		// That outcome means the screen IS managed, not a failure.
+		if (wm.exitCode === 1) {
+			if (running === false)
+				throw new Error(
+					`openbox exited (code 1) on ${display} yet no window manager ` +
+						'is registered — another process may be fighting over the screen',
+				)
+			registered = true
+			break
+		}
 		if (wm.exitCode !== null)
 			throw new Error(
 				`openbox exited (code ${wm.exitCode}) before managing ${display}`,
 			)
 		await delay(100)
 	}
-	if (!wmRunning(display)) {
+	if (!registered) {
 		if (wm.exitCode === null) wm.kill()
 		throw new Error(
 			`openbox never registered as the window manager on ${display} ` +
@@ -59,9 +82,10 @@ export async function startWindowManager(display: string): Promise<{
 	}
 	return {
 		async close() {
-			if (wm.exitCode !== null) return
-			wm.kill()
-			await exit
+			if (wm.exitCode === null) {
+				wm.kill()
+				await exit
+			}
 		},
 	}
 }

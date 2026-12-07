@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { afterEach, expect, test, vi } from 'vitest'
+import { characterDesignReference } from '../../packages/creator/src/pipeline/art/drawing'
 import { Project } from '../../packages/creator/src/project'
 import { importProject } from '../../packages/creator/src/share/project'
 import { projectFiles } from '../../packages/format/src/model'
@@ -322,4 +323,147 @@ test('W6: import of a round-trip package drops dangling local/ references and ke
 		const style = await opened.read(projectFiles.style({ level: 'series' }))
 		expect(style.entries[0].references).toHaveLength(1)
 	}
+})
+
+test('W6: include-source export omits wizard/legacy uploads in source/references/ while keeping chapters and EPUB illustrations', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'novelive-share-host-'))
+	directories.push(root)
+	const project = join(root, 'project')
+	await writeProject(project)
+	await mkdir(join(project, 'source/references'), { recursive: true })
+	await mkdir(join(project, 'source/chapters'), { recursive: true })
+	await mkdir(join(project, 'source/images'), { recursive: true })
+	await mkdir(join(project, 'source/imports/illustrations'), {
+		recursive: true,
+	})
+	await writeFile(
+		join(project, 'source/references/visual-01.png'),
+		'wizard upload',
+	)
+	await writeFile(join(project, 'source/references/01.png'), 'legacy upload')
+	await writeFile(
+		join(project, 'source/references/upload-abc123.png'),
+		'workbench upload',
+	)
+	await writeFile(join(project, 'source/chapters/ch0001.txt'), 'Chapter 1 text')
+	await writeFile(join(project, 'source/images/cover.png'), 'epub image')
+	await writeFile(
+		join(project, 'source/imports/illustrations/illustration-1.png'),
+		'epub illustration',
+	)
+	await writeFile(
+		join(project, 'source/references/illustration-1.png'),
+		'epub illustration copy',
+	)
+	for (const includeSource of [false, true]) {
+		const destination = join(root, `out-${String(includeSource)}.novelive`)
+		await exportPackage({
+			projectRoot: project,
+			destination,
+			scope: fixtureScope,
+			includeSource,
+		})
+		using archive = await openPackage(destination)
+		const entries = [...archive.entries()]
+		expect(entries).not.toContain('source/references/visual-01.png')
+		expect(entries).not.toContain('source/references/01.png')
+		expect(entries).not.toContain('source/references/upload-abc123.png')
+		expect(entries.includes('source/references/illustration-1.png')).toBe(
+			includeSource,
+		)
+		expect(entries.includes('source/chapters/ch0001.txt')).toBe(includeSource)
+		expect(entries.includes('source/images/cover.png')).toBe(includeSource)
+		expect(
+			entries.includes('source/imports/illustrations/illustration-1.png'),
+		).toBe(includeSource)
+	}
+})
+
+test('W6: import drops dangling character and location references pointing at omitted uploads while keeping surviving references', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'novelive-share-host-'))
+	directories.push(root)
+	const project = join(root, 'project')
+	await writeProject(project)
+	await mkdir(join(project, 'source/references'), { recursive: true })
+	await writeFile(
+		join(project, 'source/references/upload-0123456789ab.png'),
+		'workbench upload',
+	)
+	await writeFile(
+		join(project, 'source/references/illustration-1.png'),
+		'epub illustration copy',
+	)
+	await mkdir(join(project, 'bible/characters'), { recursive: true })
+	await mkdir(join(project, 'bible/locations'), { recursive: true })
+	await writeFile(
+		join(project, 'bible/characters/ada.json'),
+		JSON.stringify({
+			formatVersion: 1,
+			entries: [
+				{
+					id: 'ada',
+					status: 'confirmed',
+					name: 'Ada',
+					aliases: [],
+					references: [
+						{
+							path: 'source/references/upload-0123456789ab.png',
+							description: '创作者上传 · 全身参考',
+						},
+					],
+				},
+			],
+		}),
+	)
+	await writeFile(
+		join(project, 'bible/locations/classroom.json'),
+		JSON.stringify({
+			formatVersion: 1,
+			entries: [
+				{
+					id: 'classroom',
+					status: 'confirmed',
+					name: '教室',
+					description: '午后教室',
+					references: [
+						{
+							path: 'source/references/upload-0123456789ab.png',
+							description: '创作者上传 · 场景参考',
+						},
+						{
+							path: 'source/references/illustration-1.png',
+							description: '原作插图参考',
+						},
+					],
+				},
+			],
+		}),
+	)
+	const destination = join(root, 'char-loc-scrub.novelive')
+	await exportPackage({
+		projectRoot: project,
+		destination,
+		scope: fixtureScope,
+		includeSource: true,
+	})
+	using archive = await openPackage(destination)
+	const parent = join(root, 'projects-parent')
+	const dataDir = join(root, 'user-data')
+	await mkdir(parent, { recursive: true })
+	const { projectRoot } = await importProject(archive, parent, dataDir)
+	using opened = await Project.open(projectRoot)
+	const adaDoc = await opened.read(
+		projectFiles.character({ level: 'series' }, 'ada'),
+	)
+	expect(adaDoc.entries[0].references).toBeUndefined()
+	expect(characterDesignReference(adaDoc.entries[0])).toBeUndefined()
+	const classroomDoc = await opened.read(
+		projectFiles.location({ level: 'series' }, 'classroom'),
+	)
+	expect(classroomDoc.entries[0].references).toEqual([
+		{
+			path: 'source/references/illustration-1.png',
+			description: '原作插图参考',
+		},
+	])
 })

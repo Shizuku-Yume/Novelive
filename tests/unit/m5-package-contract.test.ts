@@ -99,8 +99,28 @@ describe('M5 package contract', () => {
 			kind: 'source',
 			compression: 'store',
 		})
+		expect(includePackageEntry('source/images/插图.webp')).toBe(false)
+		expect(includePackageEntry('source/images/插图.webp', true)).toBe(true)
+		expect(
+			includePackageEntry('source/imports/illustrations/illustration-1.png'),
+		).toBe(false)
+		expect(
+			includePackageEntry(
+				'source/imports/illustrations/illustration-1.png',
+				true,
+			),
+		).toBe(true)
+		expect(packageEntry('source/references/illustration-1.png')).toEqual({
+			kind: 'source',
+			compression: 'deflate',
+		})
+		expect(includePackageEntry('source/references/illustration-1.png')).toBe(
+			false,
+		)
+		expect(
+			includePackageEntry('source/references/illustration-1.png', true),
+		).toBe(true)
 		expect(includePackageEntry('source/original.epub')).toBe(false)
-		expect(includePackageEntry('source/original.epub', true)).toBe(true)
 		expect(
 			includePackageEntry('source/imports/vol_1/original.epub', true),
 		).toBe(true)
@@ -112,6 +132,13 @@ describe('M5 package contract', () => {
 		'save-data/progress.json',
 		'source/production/private.json',
 		'source/preview/private.exe',
+		'source/references/visual-01.png',
+		'source/references/01.png',
+		'source/references/upload-0123456789ab.png',
+		'source/references/illustration-0.png',
+		'source/references/illustration-1.jpg',
+		'source/references/sub/illustration-1.png',
+		'assets/style/local/x.png',
 		'../series.json',
 		'/series.json',
 		'C:/series.json',

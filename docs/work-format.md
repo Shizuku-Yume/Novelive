@@ -159,7 +159,9 @@ lin-xiao as 神秘少女: 你终于来了。 #d77e
   source/                    原文与导入产物：
                              original.<ext> 原始文件、chapters/<章节 ID>.txt 分段纯文本、
                              chapters/<章节 ID>.notes.txt 章附注（导入时剔除的注释、脚注、版权页等非正文段）、
-                             preview/ 全书预览结果、images/ EPUB 插图（EPUB 在 M4）、导入报告文件（M1a 写入核对与分卷建议，供向导读取）
+                             preview/ 全书预览结果、images/ 与 imports/illustrations/ EPUB 插图、
+                             references/ 参考图目录：其中 EPUB 入选插图副本（illustration-<n>.png）按“包含原文”选项随包导出，创作者上传的参考原图（向导 visual-NN.*、工作台 upload-*.png、旧版上传文件等）仅本地使用、绝不随包导出、
+                             import-report.json 导入报告文件（写入核对与分卷建议，供向导读取）
   candidates/                候选图
   series.json                系列信息
   bible/  glossary.json  styles.css  assets/        系列级共享（assets 内含素材登记表 asset-registry.json，见下）
@@ -207,10 +209,10 @@ assets/
 
 ### 导出
 
-导出功能将工程中可以分享的部分打包为 `.novelive` 文件（ZIP），目录结构与工程相同，不含 `project.db`、`candidates/` 和 `assets/style/local/`（画风原图不随作品包分发）。分享只靠文件，不记录、不展示版权或署名信息。
+导出功能将工程中可以分享的部分打包为 `.novelive` 文件（ZIP），目录结构与工程相同，不含 `project.db`、`candidates/`、`assets/style/local/`（画风原图）以及 `source/references/` 下除 EPUB 入选插图副本（`illustration-<n>.png`）之外的任何创作者上传参考原图（向导、工作台、旧版上传等）；打包边界拒收这两类上传原图路径，任何导出选项下（包括勾选“包含原文”）都不会随作品包分发；解包校验对 `assets/style/local/` 仍拒收，对历史旧包中残留的 `source/references/` 非插图上传条目则静默跳过（仍做路径安全校验且不解出）。分享只靠文件，不记录、不展示版权或署名信息。
 
 - **导出范围**：可选单部作品、整卷或整个系列；导出单部作品或整卷时，带上它继承的上级共享内容。
-- **原文选项**：导出时可选是否带上 `source/`，默认不带。
+- **原文选项**：导出时可选是否带上 `source/` 下的原文与原作产物（原始文件、分章纯文本、预览与导入报告，以及 `source/images/`、`source/imports/illustrations/`、`source/references/illustration-<n>.png` 里的原作 EPUB 插图），默认不带；即使勾选“包含原文”，`source/references/` 下创作者上传的参考原图仍不进包，EPUB 插图则按此选项随“包含原文”一并决定是否导出。
 - **需要处理章节提醒**：图片最终失败的章节标为“需要处理”（见[创作流水线](./creation-pipeline.md)），导出时会列出这些章节提醒创作者，但不阻止导出。
 
 ### 包内约定
@@ -232,7 +234,7 @@ assets/
 
 ### 导入为工程
 
-`.novelive` 作品包可以导入为新工程继续编辑；再导出就是一部新作品，有新的作品 ID，`work.json` 里记录它来自哪部作品。作品包不含 `assets/style/local/` 里的原图：samples 模式的参考图随包导出，导入后的工程照常出图；originals 模式的 references 前半指向 `local/` 下的原图，导入后这批引用失去文件，导入时与出图前都按缺失文件跳过，后半的样本引用随包到达、与画风描述一起继续出图。
+`.novelive` 作品包可以导入为新工程继续编辑；再导出就是一部新作品，有新的作品 ID，`work.json` 里记录它来自哪部作品。作品包不含任何创作者上传的原图（既没有 `assets/style/local/` 里的画风原图，也没有 `source/references/` 里的上传参考图）：samples 模式的已确认样本随包导出，导入后的工程照常出图；originals 模式的画风入库时同样要求至少有一张已确认样本，绑定进作品时原图进 `assets/style/local/`、已确认样本进 `assets/style/`，导出后包内只留 `assets/style/` 下的已确认样本，导入时会清理 `bible/style.json` 与 `bible/characters/`、`bible/locations/` 中指向缺失文件（如未导出的 `local/` 或上传参考图）的悬空引用，出图前也会按缺失文件跳过——导入后的工程持有画风描述与已确认样本并继续据此出图，不会退化为纯文字兜底。
 
 `.novelive` 包本身不带可执行内容（只有文本、JSON、WebP、CSS），导入时解出的路径按上面“包内约定”的校验走。
 

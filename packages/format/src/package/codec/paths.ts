@@ -1,4 +1,8 @@
-import { packageEntry } from '../contract'
+import {
+	isIgnoredLegacySourceReference,
+	type PackageEntry,
+	packageEntry,
+} from '../contract'
 import { packageDocumentCheck } from './documents'
 import { corrupt } from './error'
 
@@ -8,9 +12,24 @@ const windowsDevice =
 export class PackagePaths {
 	private readonly paths = new Map<string, { name: string; file: boolean }>()
 
-	add(path: string) {
+	add(path: string): PackageEntry
+	add(
+		path: string,
+		options: { skipUnsupportedSourceReferences?: boolean },
+	): PackageEntry | undefined
+	add(
+		path: string,
+		options?: { skipUnsupportedSourceReferences?: boolean },
+	): PackageEntry | undefined {
 		const rule = packageEntry(path)
-		if (!rule) throw corrupt(path, 'unexpected or unsafe entry name')
+		if (
+			!rule &&
+			!(
+				options?.skipUnsupportedSourceReferences &&
+				isIgnoredLegacySourceReference(path)
+			)
+		)
+			throw corrupt(path, 'unexpected or unsafe entry name')
 
 		const parts = path.split('/')
 		let name = ''

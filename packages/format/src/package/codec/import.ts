@@ -33,15 +33,16 @@ async function indexEntries(zip: ZipFile) {
 		const path = utf8.decode(entry.fileNameRaw)
 		const invalid = validateFileName(path)
 		if (invalid) throw corrupt(path, invalid)
-		const { compression } = paths.add(path)
-		if (
-			!entry.canDecodeFileData() ||
-			entry.compressionMethod !== (compression === 'store' ? 0 : 8)
-		)
-			throw corrupt(path, 'unsupported ZIP entry compression or encryption')
+		const rule = paths.add(path, { skipUnsupportedSourceReferences: true })
 		const unixType = (entry.externalFileAttributes >>> 28) & 0xf
 		if (entry.versionMadeBy >>> 8 === 3 && unixType && unixType !== 8)
 			throw corrupt(path, 'expected a regular ZIP file entry')
+		if (!rule) continue
+		if (
+			!entry.canDecodeFileData() ||
+			entry.compressionMethod !== (rule.compression === 'store' ? 0 : 8)
+		)
+			throw corrupt(path, 'unsupported ZIP entry compression or encryption')
 		entries.set(path, entry)
 	}
 	const marker = entries.get(packageMimetype.path)

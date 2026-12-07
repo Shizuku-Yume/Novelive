@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
+	type ProjectDocument,
 	type ProjectScope,
 	projectFiles,
-	type Style,
 } from '@novelive/format/model'
 import { forkWorkIdentity } from '@novelive/format/package'
 import {
@@ -84,50 +84,80 @@ export async function exportProject(options: PackageExportOptions) {
 	return released.map(({ work: { workId, version } }) => ({ workId, version }))
 }
 
-// 导入的工程永远没有 `assets/style/local/` 原图（导出侧始终跳过，W6）。
-// 手工组装的包可能只带 style.json 引用而不带图片本体，乃至还引用 local/
-// 下的路径：这类引用在导入工程里永远解析不到文件，留在 style 条目里只会
-// 让每次出图重复告警（validateStyleReferences 逐个丢弃），导入时直接删掉，
-// 样本与描述照常保留。
-async function scrubDanglingStyleReferences(
+// 导入的工程永远没有 `assets/style/local/` 原图与 `source/references/` 下的
+// 创作者上传参考图（导出侧始终跳过，W6；旧包残留也会在解包时跳过）。
+// 旧包或手工组装的包可能在 `style.json`、`characters/<id>.json` 或
+// `locations/<id>.json` 里留有指向已跳过文件的引用：在导入工程里永远解析不到，
+// 留在条目里会让出图报错（如 characterDesignReference → paint 读到 ENOENT）
+// 或重复告警，导入时直接删掉缺失文件的引用条目，已有文件与文字描述照常保留。
+async function scrubDanglingBibleReferences(
 	project: Project,
 	scopes: ProjectScope[],
 ) {
-	for (const scope of scopes) {
-		const file = projectFiles.style(scope)
+	const existsCache = new Map<string, Promise<boolean>>()
+	const fileExists = (relativePath: string) => {
+		if (!isProjectRelativePath(relativePath)) return Promise.resolve(false)
+		let pending = existsCache.get(relativePath)
+		if (!pending) {
+			pending = project
+				.statFile(relativePath)
+				.then((stats) => stats.isFile())
+				.catch((error: unknown) => {
+					if (isFsError(error, 'ENOENT', 'ENOTDIR')) return false
+					throw error
+				})
+			existsCache.set(relativePath, pending)
+		}
+		return pending
+	}
+
+	async function scrubDocument<
+		T extends { references?: { path: string; description: string }[] },
+	>(file: ProjectDocument<{ formatVersion: number; entries: T[] }>) {
 		const document = await optionalFile(() => project.read(file))
-		if (!document) continue
+		if (!document) return
 		let changed = false
-		const entries = []
+		const entries: T[] = []
 		for (const entry of document.entries) {
 			if (!entry.references?.length) {
 				entries.push(entry)
 				continue
 			}
-			const kept: NonNullable<Style['references']> = []
+			const kept: NonNullable<T['references']> = []
 			for (const reference of entry.references) {
-				if (!isProjectRelativePath(reference.path)) {
-					changed = true
-					continue
-				}
-				const missing = await project
-					.statFile(reference.path)
-					.then(() => false)
-					.catch((error: unknown) => {
-						if (isFsError(error, 'ENOENT', 'ENOTDIR')) return true
-						throw error
-					})
-				if (missing) changed = true
-				else kept.push(reference)
+				if (await fileExists(reference.path)) kept.push(reference)
+				else changed = true
 			}
 			if (kept.length === entry.references.length) {
 				entries.push(entry)
 				continue
 			}
 			const { references: _, ...rest } = entry
-			entries.push(kept.length ? { ...rest, references: kept } : rest)
+			entries.push((kept.length ? { ...rest, references: kept } : rest) as T)
 		}
 		if (changed) await project.write(file, { ...document, entries })
+	}
+
+	async function scrubDirectory<
+		T extends { references?: { path: string; description: string }[] },
+	>(
+		file: (
+			id: string,
+		) => ProjectDocument<{ formatVersion: number; entries: T[] }>,
+	) {
+		const dir = dirname(file('entry').path)
+		const names = await optionalFile(() => project.listDirectory(dir))
+		if (!names) return
+		for (const name of names) {
+			if (!/^[a-z0-9][a-z0-9_-]*\.json$/.test(name)) continue
+			await scrubDocument(file(name.slice(0, -5)))
+		}
+	}
+
+	for (const scope of scopes) {
+		await scrubDocument(projectFiles.style(scope))
+		await scrubDirectory((id) => projectFiles.character(scope, id))
+		await scrubDirectory((id) => projectFiles.location(scope, id))
 	}
 }
 
@@ -234,7 +264,7 @@ export async function importProject(
 				}),
 			})
 		}
-		await scrubDanglingStyleReferences(project, [
+		await scrubDanglingBibleReferences(project, [
 			{ level: 'series' },
 			...archive.series.volumeIds.map((volumeId) => ({
 				level: 'volume' as const,

@@ -616,6 +616,8 @@ export async function cropSelectedIllustrations(
 	connection: () => Promise<TextConnection>,
 	options: ModelOptions & {
 		concurrency?: number
+		/** 每张插图裁切落定（含失败）时回调一次——准备进度按它推进。 */
+		onProgress?: () => void
 	},
 	characterIds: readonly string[] = [],
 ): Promise<IllustrationCropIndex | undefined> {
@@ -663,6 +665,7 @@ export async function cropSelectedIllustrations(
 			...(options.concurrency !== undefined
 				? { concurrency: options.concurrency }
 				: {}),
+			...(options.onProgress ? { onProgress: options.onProgress } : {}),
 			db: project.database,
 			workId,
 		},

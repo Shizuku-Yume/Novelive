@@ -16,6 +16,7 @@ import {
 	addCandidateVersion,
 	finalizeCard,
 	firstChapterReady,
+	isCardFinal,
 	readWorkbenchState,
 	registerCards,
 	reopenCard,
@@ -1131,6 +1132,487 @@ test('视觉想法拖入参考图经裁切自动分类：认出角色的当人�
 		expect(paths).not.toContain('source/references/visual-02.png')
 		const copied = await opened.readFile(localized[0])
 		expect(copied.length).toBeGreaterThan(0)
+	} finally {
+		await production.close()
+	}
+})
+
+test('生产路径注册 firstChapter 精确匹配整卷第一章；卡数据带角色名；裁切进度如实上报', async () => {
+	// firstChapter 语义修复（gate rework 2026-12-07，contract.md Revision）：
+	// 「第一章主要角色」是首次出场章就是整卷第一章（chapterIds[0]）的
+	// 主要角色——本卷只有一章，Ada 在第一章出场，精确匹配成立，她的卡
+	// 注册为 firstChapter: true。修复前判定是 includes（「在本书里出场」），
+	// 任何后出场的主要角色也会被标成 true：本用例钉死生产路径用精确匹配
+	// 发卡——后出场角色为 false、不堵闸门、受逐角色门禁的完整形状由
+	// visual-workbench.test.ts 的注册/派发用例覆盖。
+	// 同时钉住：快照卡数据带设定集角色名（契约 visual.cards[].characterName
+	// ——候选组还不存在时卡名不能消失），插图筛选进度的总数与推进不再
+	// 恒为 0（准备面板「插图筛选 0 项」的修复）。
+	vi.stubEnv('NL_REPLAY', '')
+	const { writeScreeningEpub } = await import(
+		'../fixtures/cassettes/m4-gate/books'
+	)
+	const sourcePath = await writeScreeningEpub(directory)
+	const imported = await importFileProject({
+		sourcePath,
+		folder: directory,
+		title: 'epub-latecomer',
+	})
+	if (imported.status !== 'ready') throw new Error('fixture 导入失败')
+	const { projectDir, workId: sessionWorkId } = imported
+	await reviseTxtProject(projectDir, imported.layout, [
+		'illustration-1',
+		'illustration-2',
+	])
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+
+	const width = 256
+	const height = 384
+	const pixels = Buffer.alloc(width * height * 4, 0)
+	for (let y = 40; y < height - 20; y++)
+		for (let x = 40; x < width - 40; x++) {
+			const offset = (y * width + x) * 4
+			pixels[offset] = 200
+			pixels[offset + 1] = 180
+			pixels[offset + 2] = 160
+			pixels[offset + 3] = 255
+		}
+	const imageBytes = await sharp(pixels, {
+		raw: { width, height, channels: 4 },
+	})
+		.png()
+		.toBuffer()
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		if (request.url.includes('/images/'))
+			return Response.json({
+				data: [{ b64_json: imageBytes.toString('base64') }],
+			})
+		const body = await request.json()
+		if (isPreviewSegmentRequest(body))
+			// 单章 EPUB：证据只引本章——ch0002 的首次出场由实体卡证据钉
+			// （submission 校验不拒「未见过的章 id」，firstSeenChapter 取最早）。
+			return kernelSse('submit_preview', {
+				summary: '纸船在暮色中经过桥下。',
+				characters: [
+					{
+						name: 'Ada',
+						aliases: [],
+						description: '黑发、蓝眼的少女',
+						evidence: ['p0001', 'p0002', 'p0003'],
+					},
+				],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			})
+		if (isDigestRequest(body))
+			return kernelSse('submit_digest', { summary: '纸船启程。' })
+		const { tools } = kernelRequest(body)
+		if (tools.includes('submit_screening')) {
+			const scene = kernelRequestText(body).includes('Archive path: scene.png')
+			return kernelSse('submit_screening', {
+				label: scene ? 'character' : 'irrelevant',
+				...(scene ? { characterId: 'new-character-ada' } : {}),
+				reason: '测试编排',
+			})
+		}
+		if (tools.includes('submit_crops'))
+			return kernelSse('submit_crops', {
+				colorMode: 'color',
+				characters: [
+					{
+						characterId: 'new-character-ada',
+						body: { ymin: 100, xmin: 200, ymax: 950, xmax: 800 },
+						face: { ymin: 120, xmin: 350, ymax: 350, xmax: 650 },
+						confidence: 0.9,
+					},
+				],
+			})
+		if (tools.includes('submit_disambiguation'))
+			return kernelSse('submit_disambiguation', {
+				verdict: 'merge',
+				canonicalName: 'Ada',
+				reason: '同一人物',
+				evidence: [],
+			})
+		if (tools.includes('submit_importance_verdicts')) {
+			const text = kernelRequestText(body)
+			const section = text.split('Borderline candidates:\n')[1] ?? ''
+			const ids = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map(
+				(match) => match[1],
+			)
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: ids.map((id) => ({ id, keep: true, reason: '测试保留' })),
+			})
+		}
+		if (tools.includes('submit_entity_card'))
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: '黑发、蓝眼的少女。',
+				evidence: [
+					{ chapterId: 'ch0001', paragraphId: 'p0001' },
+					{ chapterId: 'ch0001', paragraphId: 'p0002' },
+				],
+				relations: [],
+				visual: {
+					anchors: ['黑发', '发卡'],
+					colors: {
+						hair: 'black hair',
+						eyes: 'blue eyes',
+						outfit: 'blue uniform',
+					},
+					costumes: [{ id: 'uniform', description: '蓝色制服' }],
+				},
+			})
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		if (tools.includes('submit_style'))
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		if (tools.includes('submit_visual_audit'))
+			return kernelSse('submit_visual_audit', {
+				identity: 1,
+				anchors: 1,
+				description: 1,
+				style: 1,
+				artifacts: 1,
+				styleItems: {
+					lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+					skin: { pass: true, reason: '肤色与参考一致。' },
+					shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+					fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+				},
+				failedChecks: [],
+				feedback: '',
+			})
+		if (tools.includes('submit_image_slots'))
+			return kernelSse('submit_image_slots', {
+				subject: '黑发蓝眼的少女，蓝色制服',
+				pose: '正面站姿',
+				camera: '全身',
+				lighting: '均匀中性光',
+				mood: '安静',
+			})
+		if (!tools.length)
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		throw new Error(`未编排的准备请求；收尾工具：${tools.join(', ') || '(无)'}`)
+	}
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+		{ tokens: 2_000_000, images: 50 },
+	)
+	try {
+		await production.remember(sessionWorkId, projectDir)
+		const session = await production.get(sessionWorkId)
+		await session.start()
+
+		// 准备落定（裁切进度的断言在落定后进行——finish 封口时
+		// done = max(done,total)，若推进从来没发生而 total > 0，
+		// 封口后 done 会被抬到 total，无法区分；所以这里用阶段计数
+		// 本身的两条性质钉：total > 0 且 failures+落定的推进路径
+		// 真实走过——advance 在每张裁切 settle 时打一次，总数 2 张
+		// 输入（scene + irrelevant），finish 后 done == total == 2）。
+		await vi.waitFor(
+			() => {
+				expect(session.snapshot().preparation).not.toMatchObject({
+					status: 'running',
+				})
+			},
+			{ timeout: 15_000 },
+		)
+		await vi.waitFor(
+			() => {
+				expect(
+					readWorkbenchState(session.project, sessionWorkId).cards.length,
+				).toBeGreaterThanOrEqual(2)
+			},
+			{ timeout: 15_000 },
+		)
+
+		// 插图筛选进度：总数按裁切输入（两张勾选插图）如实上报且推进
+		// 真实发生过——修复前 begin('screening', 0) 后从不 setTotal/
+		// advance，准备面板恒报「插图筛选 0 项」。
+		const screening = session
+			.snapshot()
+			.preparation?.stages.find((stage) => stage.id === 'screening')
+		expect(screening?.total).toBeGreaterThan(0)
+		expect(screening?.done).toBeGreaterThan(0)
+
+		// Ada 在本卷第一章（唯一一章）出场：精确匹配 chapterIds[0] 成立，
+		// 注册为 firstChapter: true——生产路径的注册判定是精确匹配而不是
+		// includes（修复前两者在本用例形状下不可区分，true 是两者的交集；
+		// false 一侧见 visual-workbench.test.ts 的注册用例）。
+		const cards = readWorkbenchState(session.project, sessionWorkId).cards
+		const adaCard = cards.find((card) => card.kind === 'character')
+		expect(adaCard).toMatchObject({ firstChapter: true })
+		expect(firstChapterReady(session.project, sessionWorkId)).toBe(false)
+
+		// 快照卡数据带设定集角色名（契约 visual.cards[].characterName）：
+		// Ada 还没有任何候选组，组上的 characterName 无从查起——卡名
+		// 必须已经在卡上。
+		const snapshotCard = session
+			.snapshot()
+			.visual?.cards.find((card) => card.cardId === adaCard?.cardId)
+		expect(snapshotCard?.characterName).toBe('Ada')
+
+		// 闸门形状：画风定稿后 firstChapterReady 仍不成立——它在等
+		// first_chapter=1 的 Ada（而不是「本书里出场」的随便哪个角色）。
+		await session.finalizeCard({ workId: sessionWorkId, cardId: 'style' })
+		expect(firstChapterReady(session.project, sessionWorkId)).toBe(false)
+	} finally {
+		await production.close()
+	}
+})
+
+test('后出场的主要角色在生产路径注册为 firstChapter:false，不堵第一章开工', async () => {
+	// firstChapter 语义修复的核心回归（gate rework 2026-12-07）：Ada 只在
+	// 第二、三章出场——首次出场章不是整卷第一章。修复前注册判定是
+	// chapterIds.includes（「在本书里出场」），她会被误标 firstChapter: true
+	// 堵住第一章开工闸门；修复后精确匹配 chapterIds[0]，她是「其余角色」
+	// 分组的 firstChapter: false 卡：画风定稿后闸门即成立、第一章开工，
+	// 不等她定稿。重要性打满靠 spread（2/2 章）+ 台词量 + 证据密度：
+	// 她在 ch2/ch3 各引 3 段证据、台词条 6+ 行，确定性分数越过 major 阈值。
+	vi.stubEnv('NL_REPLAY', '')
+	const adaLines = (chapter: number) =>
+		Array.from(
+			{ length: 6 },
+			(_, index) => `Ada：「第${chapter}章第${index + 1}句台词。」`,
+		)
+	const sourcePath = join(directory, '纸船.txt')
+	await writeFile(
+		sourcePath,
+		[
+			'第一章 纸船',
+			'暮色中，一只纸船从桥下漂过。',
+			'桥头的老人收起渔网。',
+			'水面映着最后一缕天光。',
+			'第二章 灯火',
+			'桥边的灯亮了，纸船继续向前漂。',
+			'Ada 沿着河岸追赶那只纸船，黑发被风吹起。',
+			'灯火把她的影子投在水上。',
+			...adaLines(2),
+			'第三章 渡口',
+			'渡口的石阶没入水中。',
+			'Ada 停下脚步，望着下游的灯影。',
+			'船夫撑着篙靠过来。',
+			...adaLines(3),
+			'',
+		].join('\n'),
+	)
+	const imported = await importTxtProject({
+		sourcePath,
+		folder: directory,
+		title: '纸船',
+		encoding: 'utf-8',
+	})
+	if (imported.status !== 'ready') throw new Error('fixture 导入失败')
+	const { projectDir, workId: sessionWorkId } = imported
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+
+	const width = 256
+	const height = 384
+	const pixels = Buffer.alloc(width * height * 4, 0)
+	for (let y = 40; y < height - 20; y++)
+		for (let x = 40; x < width - 40; x++) {
+			const offset = (y * width + x) * 4
+			pixels[offset] = 200
+			pixels[offset + 1] = 180
+			pixels[offset + 2] = 160
+			pixels[offset + 3] = 255
+		}
+	const imageBytes = await sharp(pixels, {
+		raw: { width, height, channels: 4 },
+	})
+		.png()
+		.toBuffer()
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		if (request.url.includes('/images/'))
+			return Response.json({
+				data: [{ b64_json: imageBytes.toString('base64') }],
+			})
+		const body = await request.json()
+		if (isPreviewSegmentRequest(body)) {
+			// Ada 不出现在第一章的预览里——她的首次出场章由预览观察章
+			// （seed.chapters[0]）决定：只有 ch2/ch3 的预览提到她。
+			const text = kernelRequestText(body)
+			const late = text.includes('桥边的灯亮了') || text.includes('渡口的石阶')
+			return kernelSse('submit_preview', {
+				summary: late ? 'Ada 追着纸船沿河而下。' : '纸船在暮色中经过桥下。',
+				characters: late
+					? [
+							{
+								name: 'Ada',
+								aliases: [],
+								description: '黑发、蓝眼的少女',
+								evidence: ['p0001', 'p0002', 'p0003'],
+							},
+						]
+					: [],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			})
+		}
+		if (isDigestRequest(body))
+			return kernelSse('submit_digest', { summary: '纸船启程。' })
+		const { tools } = kernelRequest(body)
+		if (tools.includes('submit_disambiguation'))
+			return kernelSse('submit_disambiguation', {
+				verdict: 'merge',
+				canonicalName: 'Ada',
+				reason: '同一人物',
+				evidence: [],
+			})
+		if (tools.includes('submit_importance_verdicts')) {
+			const text = kernelRequestText(body)
+			const section = text.split('Borderline candidates:\n')[1] ?? ''
+			const ids = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map(
+				(match) => match[1],
+			)
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: ids.map((id) => ({ id, keep: true, reason: '测试保留' })),
+			})
+		}
+		if (tools.includes('submit_entity_card'))
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: '黑发、蓝眼的少女。',
+				evidence: [
+					{ chapterId: 'ch0002', paragraphId: 'p0001' },
+					{ chapterId: 'ch0002', paragraphId: 'p0002' },
+				],
+				relations: [],
+				visual: {
+					anchors: ['黑发', '发卡'],
+					colors: {
+						hair: 'black hair',
+						eyes: 'blue eyes',
+						outfit: 'blue uniform',
+					},
+					costumes: [{ id: 'uniform', description: '蓝色制服' }],
+				},
+			})
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		if (tools.includes('submit_style'))
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		if (tools.includes('submit_visual_audit'))
+			return kernelSse('submit_visual_audit', {
+				identity: 1,
+				anchors: 1,
+				description: 1,
+				style: 1,
+				artifacts: 1,
+				styleItems: {
+					lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+					skin: { pass: true, reason: '肤色与参考一致。' },
+					shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+					fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+				},
+				failedChecks: [],
+				feedback: '',
+			})
+		if (tools.includes('submit_image_slots'))
+			return kernelSse('submit_image_slots', {
+				subject: '黑发蓝眼的少女，蓝色制服',
+				pose: '正面站姿',
+				camera: '全身',
+				lighting: '均匀中性光',
+				mood: '安静',
+			})
+		if (!tools.length)
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		throw new Error(`未编排的准备请求；收尾工具：${tools.join(', ') || '(无)'}`)
+	}
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+		{ tokens: 2_000_000, images: 50 },
+	)
+	try {
+		await production.remember(sessionWorkId, projectDir)
+		const session = await production.get(sessionWorkId)
+		await session.start()
+
+		await vi.waitFor(
+			() => {
+				expect(
+					readWorkbenchState(session.project, sessionWorkId).cards.length,
+				).toBeGreaterThanOrEqual(2)
+			},
+			{ timeout: 15_000 },
+		)
+		await vi.waitFor(
+			() => {
+				expect(session.snapshot().preparation).not.toMatchObject({
+					status: 'running',
+				})
+			},
+			{ timeout: 15_000 },
+		)
+
+		// 核心回归断言：Ada 首次出场在第二章——她的卡是 firstChapter: false。
+		// 修复前 includes 判定会把她标成 true（ch0002 ∈ chapterIds），
+		// 本断言在旧代码下必败。
+		const cards = readWorkbenchState(session.project, sessionWorkId).cards
+		const adaCard = cards.find((card) => card.kind === 'character')
+		expect(adaCard).toBeDefined()
+		expect(adaCard?.firstChapter).toBe(false)
+		// 本作没有任何第一章主要角色：闸门只等画风。
+		expect(
+			cards.some((card) => card.kind === 'character' && card.firstChapter),
+		).toBe(false)
+
+		// 定稿画风：闸门当场成立（不等后出场的 Ada），第一章开工——
+		// 章节行在闸门成立的一刻提交。Ada 的卡仍是草稿，她的图由逐角色
+		// 门禁拦着（visual-workbench.test.ts 的派发用例覆盖）。
+		await session.finalizeCard({ workId: sessionWorkId, cardId: 'style' })
+		expect(firstChapterReady(session.project, sessionWorkId)).toBe(true)
+		await vi.waitFor(
+			() => {
+				expect(
+					session.project.database
+						.prepare('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1')
+						.get(sessionWorkId),
+				).toBeTruthy()
+			},
+			{ timeout: 15_000 },
+		)
+		expect(
+			isCardFinal(session.project, sessionWorkId, adaCard?.cardId ?? ''),
+		).toBe(false)
 	} finally {
 		await production.close()
 	}

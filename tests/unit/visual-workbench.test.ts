@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
 import { formatVersion, projectFiles } from '@novelive/format/model'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
 	applyBibleProposal,
 	bibleRevision,
@@ -160,6 +160,125 @@ test('character without any candidate version cannot finalize', () => {
 	expect(failCode(() => finalizeCard(project, workId, 'traveler'))).toBe(
 		'invalid_config',
 	)
+})
+
+// ---- firstChapter 语义：后出场的主要角色不堵第一章（gate rework，2026-12-07）----
+
+test('a major character first appearing in a later chapter registers as firstChapter:false and does not block firstChapterReady', async () => {
+	// 注册语义本身（session 的 workbenchCharacterCards 按同一份规则发卡）：
+	// 第一章出场的标 true，第五章才出场的主要角色标 false——它是「其余
+	// 角色」分组的载体，绝不能进第一章开工闸门。
+	registerCards(project, workId, [
+		{ cardId: 'style', kind: 'style' },
+		{ cardId: 'traveler', kind: 'character', firstChapter: true },
+		// latecomer：第五章才出场的主要角色——注册即 firstChapter: false。
+		{ cardId: 'latecomer', kind: 'character', firstChapter: false },
+	])
+
+	await writeCandidateFile('candidates/traveler/default/v1/1.webp')
+	addCandidateVersion(project, workId, {
+		cardId: 'traveler',
+		costumeId: 'default',
+		entries: [
+			{ cachePath: 'candidates/traveler/default/v1/1.webp', source: 'batch' },
+		],
+	})
+	finalizeCard(project, workId, 'style')
+	finalizeCard(project, workId, 'traveler')
+	// latecomer 仍是草稿：firstChapterReady 照样成立——闸门只等
+	// first_chapter=1 的卡，后出场角色在工作台里继续调。
+	expect(isCardFinal(project, workId, 'latecomer')).toBe(false)
+	expect(firstChapterReady(project, workId)).toBe(true)
+})
+
+test('a late-appearing character card holds its images at the per-character dispatch gate until finalized', async () => {
+	// 逐角色门禁（draw-dispatch，contract Revision (s2) §2）因注册修复而
+	// 真实生效：latecomer 有卡行（firstChapter false）且未定稿——用到它的
+	// 表情保持排队；已开工的第一章不等它（第一章开工闸门里根本没有它）。
+	registerCards(project, workId, [
+		{ cardId: 'style', kind: 'style' },
+		{ cardId: 'traveler', kind: 'character', firstChapter: true },
+		{ cardId: 'latecomer', kind: 'character', firstChapter: false },
+	])
+	await writeCandidateFile('candidates/traveler/default/v1/1.webp')
+	addCandidateVersion(project, workId, {
+		cardId: 'traveler',
+		costumeId: 'default',
+		entries: [
+			{ cachePath: 'candidates/traveler/default/v1/1.webp', source: 'batch' },
+		],
+	})
+	finalizeCard(project, workId, 'style')
+	finalizeCard(project, workId, 'traveler')
+	expect(firstChapterReady(project, workId)).toBe(true)
+
+	// 造型基准在定稿时已安装（installCostumeCandidate 写 asset-registry）：
+	// 直接落 drawn 基准行，表情差分的 base_status 门禁由此放行——被测的
+	// 是逐角色定稿门禁，不是基准依赖（与 visual-workbench-scheduling 同一
+	// 固定装置）。
+	for (const key of ['traveler/default/neutral', 'latecomer/default/neutral'])
+		project.database
+			.prepare(
+				`INSERT INTO asset (work_id, asset_key, kind, status)
+				VALUES (?, ?, 'base', 'drawn')`,
+			)
+			.run(workId, key)
+	const worker = new ScriptedWorker({
+		[ref.chapterId]: [
+			{
+				assetId: 'traveler/default/neutral/smile',
+				kind: 'expression',
+				baseAssetId: 'traveler/default/neutral',
+			},
+			{
+				assetId: 'latecomer/default/neutral/smile',
+				kind: 'expression',
+				baseAssetId: 'latecomer/default/neutral',
+			},
+		],
+	})
+	const queue = new ChapterScheduler(project.database, worker, {
+		slot: undefined,
+	})
+	try {
+		queue.start(workId, [ref.chapterId])
+		queue.confirmVisual(workId)
+		await vi.waitFor(async () => {
+			await queue.idle()
+			expect(worker.count('draw:traveler/default/neutral/smile')).toBe(1)
+		})
+		// latecomer 未定稿：用到它的图被门禁拦在 queued——第一章照常制作，
+		// 它的图等角色定稿（spec：其余角色定稿后用到它的图才开工）。
+		expect(worker.count('draw:latecomer/default/neutral/smile')).toBe(0)
+		expect(
+			project.database
+				.prepare(
+					"SELECT status FROM task WHERE kind = 'image' AND ref_id = 'latecomer/default/neutral/smile'",
+				)
+				.get(),
+		).toMatchObject({ status: 'queued' })
+
+		// 定稿后下一次派发即放行（派发循环现读 visual_card，不需要事件）。
+		await writeCandidateFile('candidates/latecomer/default/v1/1.webp')
+		addCandidateVersion(project, workId, {
+			cardId: 'latecomer',
+			costumeId: 'default',
+			entries: [
+				{
+					cachePath: 'candidates/latecomer/default/v1/1.webp',
+					source: 'batch',
+				},
+			],
+		})
+		finalizeCard(project, workId, 'latecomer')
+		queue.wake()
+		await vi.waitFor(async () => {
+			await queue.idle()
+			expect(worker.count('draw:latecomer/default/neutral/smile')).toBe(1)
+		})
+	} finally {
+		queue.dispose()
+	}
 })
 test('finalizeCard with the bible costume list rejects a character whose other costumes have no candidates', async () => {
 	registerCards(project, workId, [
@@ -455,6 +574,16 @@ test('workbench snapshot validates against productionSnapshotSchema and old visu
 						},
 					],
 					current: { version: 2, candidateIndex: 1 },
+				},
+				// 整批失败的组（task06-d）：没有任何版本行也要出组——
+				// versions 空数组 + failed 计数是界面重试入口的数据源。
+				{
+					cardId: 'traveler',
+					costumeId: 'formal',
+					costumeName: '礼服',
+					characterName: '旅人',
+					versions: [],
+					failed: 3,
 				},
 			],
 			notes: [

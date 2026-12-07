@@ -322,10 +322,31 @@ test.each(scenarios)(
 				() => expect(session.snapshot().phase).not.toBe('preview'),
 				{ timeout: 30_000 },
 			)
-			// 工作台开工前的终态（从快照事件的记忆取——开工后快照的 visual
-			// 退役为 null）：画风卡与角色卡全部定稿、造型候选版本落库——
-			// 取代旧的「3 主视觉 + 1 角色候选」定点断言。
-			const lastVisual = visualSnapshots.at(-1)
+			// 工作台开工前的终态（从快照事件的记忆取）：画风卡与角色卡全部
+			// 定稿、造型候选版本落库——取代旧的「3 主视觉 + 1 角色候选」定点
+			// 断言。两个时序事实必须先钉住，否则并发下断言必败：
+			// 1. 相位离开 preview 只说明章节行已提交（开工）。准备腿的定稿/
+			//    安装/收尾发射与开工在同一轮微任务里——高并发下绘制足够快，
+			//    整轮定稿发射都能落在开门之后，立刻读记忆会抓到定稿前的瞬态。
+			//    开工即制作推进，没有任何公共句柄能「只等准备腿落定而不动
+			//    在飞绘制」，所以这里等的是放行门成立的快照帧本身——发射全部
+			//    同步，帧一到记忆即完整，无需额外收干。
+			// 2. 开工后工作台快照并不退役为 null（视觉活动持久行让它全程
+			//    存活），高并发下样张/造型批次的补画帧在定稿之后继续交错进
+			//    记忆——`.at(-1)` 抓到的是绘制中途的瞬态（角色卡仍在草稿、
+			//    造型版本未落齐）。定位必须钉在放行门成立的那帧：它只在全卡
+			//    定稿后成立，此后不再翻回 false（重开卡只在开工后且本测试
+			//    从不触发），最后一帧即定稿序列的收尾帧。
+			await vi.waitFor(
+				() =>
+					expect(
+						visualSnapshots.some((visual) => visual.gates.firstChapterReady),
+					).toBe(true),
+				{ timeout: 30_000 },
+			)
+			const lastVisual = visualSnapshots.findLast(
+				(visual) => visual.gates.firstChapterReady,
+			)
 			expect(lastVisual?.cards.length).toBeGreaterThan(0)
 			expect(lastVisual?.cards.every((card) => card.status === 'final')).toBe(
 				true,

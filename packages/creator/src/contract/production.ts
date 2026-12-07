@@ -91,6 +91,10 @@ const visualCard = obj({
 	// 0 时对话框走无计数文案）。快照装配时现查 asset 表，与 reopenCard
 	// 实际翻的行同一查询。
 	staleCount: opt(int({ minimum: 0 })),
+	// 设定集角色名（角色卡才有）：卡行自身不存名字——名字在设定集里，
+	// 快照装配时投影上卡，界面不必为卡名反查候选组（候选组在还没有
+	// 任何候选时不存在，卡的名称不能因此消失）。
+	characterName: opt(str()),
 })
 
 const visualVersion = obj({

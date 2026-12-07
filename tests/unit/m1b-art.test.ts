@@ -14,7 +14,6 @@ import { ArtProduction } from '../../packages/creator/src/pipeline/art'
 import * as background from '../../packages/creator/src/pipeline/art/background'
 import {
 	checkImage,
-	framingRecoveryNote,
 	spriteFrameIssue,
 } from '../../packages/creator/src/pipeline/art/check'
 import {
@@ -36,6 +35,7 @@ import {
 	resizeProfile,
 	writeRegistry,
 } from '../../packages/creator/src/pipeline/art/production'
+import { spriteMargins } from '../../packages/creator/src/pipeline/art/prompt'
 import { auditImage } from '../../packages/creator/src/pipeline/art/review'
 import { trimStagingToBudget } from '../../packages/creator/src/pipeline/art/trim'
 import {
@@ -1856,8 +1856,10 @@ test('a sprite touching the top edge retries with the margin instruction', async
 			)
 			expect((await art.draw(base, bible)).status).toBe('drawn')
 			expect(render).toHaveBeenCalledTimes(4)
-			expect(render.mock.calls[0][0]).not.toContain(framingRecoveryNote)
-			expect(render.mock.calls[2][0]).toContain(framingRecoveryNote)
+			// The framing sentence carries the margin requirement once; the
+			// retry after an edge touch sends it again, never the check message.
+			expect(render.mock.calls[0][0].split(spriteMargins)).toHaveLength(2)
+			expect(render.mock.calls[2][0].split(spriteMargins)).toHaveLength(3)
 			expect(render.mock.calls[2][0]).not.toContain(spriteFrameIssue)
 		})
 	} finally {

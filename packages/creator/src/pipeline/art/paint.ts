@@ -6,12 +6,7 @@ import {
 	resolveImageCapabilities,
 } from '../../models/image'
 import { MattingUnavailableError, removeBackground } from './background'
-import {
-	checkImage,
-	type Dimensions,
-	framingRecoveryNote,
-	spriteFrameIssue,
-} from './check'
+import { checkImage, type Dimensions, spriteFrameIssue } from './check'
 import { imageRenderer } from './models'
 import {
 	type ArtContext,
@@ -29,6 +24,7 @@ import {
 	painterSlotInput,
 	painterSlotSpec,
 	type RetryAdjustment,
+	spriteMargins,
 } from './prompt'
 import {
 	auditImage,
@@ -149,7 +145,7 @@ export async function paint(
 		throw new Error('drawing requested for a run without the art stage')
 	const visualCtx = agentContext(ctx, ctx.options.visual)
 	let issue = '没有生成可用图片。'
-	let feedback = framingRecovery ? framingRecoveryNote : ''
+	let feedback = framingRecovery ? spriteMargins : ''
 	let reviewed: Buffer | undefined
 	let neededUnavailableMatting = false
 	// Every technically valid candidate across all rounds, best-audit first;
@@ -366,12 +362,10 @@ export async function paint(
 					continue
 				}
 				roundIssue = checked.issue
-				// A framing failure retries with the explicit margin instruction
-				// rather than the Chinese check message.
+				// A framing failure resends the margin requirement instead of the
+				// Chinese check message.
 				feedback =
-					checked.issue === spriteFrameIssue
-						? framingRecoveryNote
-						: checked.issue
+					checked.issue === spriteFrameIssue ? spriteMargins : checked.issue
 				continue
 			}
 			reviewed = checked.png

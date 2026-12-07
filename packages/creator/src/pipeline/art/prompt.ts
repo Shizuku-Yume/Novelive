@@ -59,6 +59,12 @@ import type { ArtJob } from './plan'
 export const finish =
 	'Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.'
 
+// Sprite edge clearance. Part of every sprite's framing; a sprite the
+// technical check rejects for touching the top or a side edge gets the same
+// requirement again as its retry note.
+export const spriteMargins =
+	'Leave clear empty space above the head and on both sides of the character: the top of the head, every loose hair strand, ahoge, ponytail, twin tail and hair ornament, the shoulders, elbows and hands stay inside the canvas and never touch the top, left or right edge.'
+
 // Sprites and expression variants sit on arbitrary backgrounds, so their
 // light must not carry a direction or a cast: one fixed sentence replaces
 // whatever the painter wrote in the lighting slot.
@@ -227,7 +233,7 @@ function compose(
 			: []
 	const framing =
 		kind === 'character'
-			? 'Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees. Keep the whole head, including hair strands, ponytails and hair ornaments, at least 5% of the canvas height below the top edge, and keep at least 5% of the canvas width clear on each side. Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.'
+			? `Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees. ${spriteMargins} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
 			: kind === 'variant'
 				? `Keep everything else aligned to Image ${firstReference}: ${keep.join('；')}.`
 				: `Keep the subject in the central 4:3 safe area of the 16:9 canvas; extend only the surroundings to the left and right.${kind === 'location' ? ' Show an empty scene without people.' : ''}`

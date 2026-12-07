@@ -37,6 +37,7 @@ import { trimStagingToBudget } from '../../packages/creator/src/pipeline/art/tri
 import {
 	drawCostumeBatch,
 	drawMainVisual,
+	drawStyleSampleBatch,
 } from '../../packages/creator/src/pipeline/art/visual-workbench'
 import * as upscale from '../../packages/creator/src/pipeline/postprocess'
 import { Project } from '../../packages/creator/src/project'
@@ -2416,6 +2417,255 @@ test('other characters proceed when one costume group has a failing candidate', 
 			expect(adaBatch.candidates).toHaveLength(2)
 			expect(beaBatch.failed).toBe(0)
 			expect(beaBatch.candidates).toHaveLength(3)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('a candidate budget refusal rejects the whole costume batch instead of counting into failed', async () => {
+	// gate 反馈（M1）：paint 把 SpendBudgetError 原样重抛（models.ts——SDK
+	// 重试包装之外保预算语义），批次必须在计数 failed 之前把它从拒绝里
+	// 找回来原样抛出，否则一次预算耗尽被静默吞掉：批次报成功、准备腿报
+	// done、budget_paused 永远透不出来（failure-kind.ts 的 budgetRefusal
+	// 契约）。并发 1 使三张候选的渲染顺序确定：第二张渲染器 throw
+	// （渲染器契约外行为——真实预算拒绝正是这样穿过 paint 的 Promise.all
+	// 到达批次的），第一张与第三张画成落盘，批次整体以同一个
+	// SpendBudgetError 实例拒绝。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	const budgetError = new SpendBudgetError('超出工程预算')
+	let portraitRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			portraitRenders++
+			if (portraitRenders === 2) throw budgetError
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			await expect(
+				drawCostumeBatch(ctx, bible, ada, costumeOf(ada)),
+			).rejects.toBe(budgetError)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('a budget refusal nested in the cause chain also rejects the batch', async () => {
+	// budgetRefusal（failure-kind.ts）沿 cause 链判预算拒绝，批次的扫描
+	// 同一契约：SpendBudgetError 被包装进外层错误的 cause 时一样原样抛出，
+	// 不降级成单张失败计数。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	const budgetError = new SpendBudgetError('超出工程预算')
+	const wrapped = new Error('渲染管线失败', { cause: budgetError })
+	let portraitRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			portraitRenders++
+			if (portraitRenders === 2) throw wrapped
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			// 原样抛出的是链上的 SpendBudgetError 本身，不是包装它的外层错误。
+			await expect(
+				drawCostumeBatch(ctx, bible, ada, costumeOf(ada)),
+			).rejects.toBe(budgetError)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('a style sample batch shares the budget hard-stop through runCostumeJobs', async () => {
+	// drawStyleSampleBatch 与造型候选共用 runCostumeJobs：预算拒绝自动
+	// 受益——样张批次同样以 SpendBudgetError 整体拒绝，而不是把耗尽的
+	// 那张候选计进 failed 报成功。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	const budgetError = new SpendBudgetError('超出工程预算')
+	let portraitRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			portraitRenders++
+			if (portraitRenders === 2) throw budgetError
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			await expect(
+				drawStyleSampleBatch(ctx, bible, {
+					version: 1,
+					count: 3,
+					firstVolumeChapters: ['c1'],
+				}),
+			).rejects.toBe(budgetError)
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('a single non-budget job explosion counts into failed without rejecting the batch', async () => {
+	// 预算之外的单候选爆炸保持原语义：计进 failed（与 provider-unsupported
+	// 同一透出通道），批次本身不抛——其余候选照常画成落盘。爆炸的是
+	// 普通 Error，不是预算拒绝。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	let portraitRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			portraitRenders++
+			if (portraitRenders === 2) throw new Error('抠图进程崩溃')
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.failed).toBe(1)
+			expect(batch.candidates.map(({ cachePath }) => cachePath)).toEqual([
+				expect.stringContaining('costume-1'),
+				expect.stringContaining('costume-3'),
+			])
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('a self-cyclic cause chain does not hang the scan and counts as a normal failure', async () => {
+	// 评审反馈（minor）：cause 链成环（自环 a.cause = a）时沿链扫描必须
+	// 有界——无界深走挂死整个批次。环上是普通错误时：扫描在层数封顶处
+	// 放弃，该张候选按非预算爆炸计进 failed，批次不抛。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	const cyclic = new Error('抠图进程崩溃')
+	cyclic.cause = cyclic
+	let portraitRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			portraitRenders++
+			if (portraitRenders === 2) throw cyclic
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			const batch = await drawCostumeBatch(ctx, bible, ada, costumeOf(ada))
+			expect(batch.failed).toBe(1)
+			expect(batch.candidates.map(({ cachePath }) => cachePath)).toEqual([
+				expect.stringContaining('costume-1'),
+				expect.stringContaining('costume-3'),
+			])
+		})
+	} finally {
+		renderer.mockRestore()
+	}
+}, 30_000)
+
+test('a budget refusal reachable before a cycle in the cause chain is still rethrown', async () => {
+	// 环不在链首时扫描仍然先遇预算拒绝：SpendBudgetError 藏在环上游的
+	// 链节里（wrapper.cause = budgetError，budgetError.cause = cyclic，
+	// cyclic 自环），必须在撞上环之前就被原样抛出——层数封顶只是防挂死
+	// 的兜底，不改变可达链节的语义。
+	const portrait = await picture(320, 480, true)
+	const landscape = await picture(320, 180, false)
+	const cyclic = new Error('循环节')
+	cyclic.cause = cyclic
+	const budgetError = new SpendBudgetError('超出工程预算')
+	budgetError.cause = cyclic
+	const wrapped = new Error('渲染管线失败', { cause: budgetError })
+	let portraitRenders = 0
+	const renderer = vi
+		.spyOn(artModels, 'imageRenderer')
+		.mockReturnValue(async (_prompt, _refs, _size, transparent) => {
+			if (!transparent) return { bytes: landscape }
+			portraitRenders++
+			if (portraitRenders === 2) throw wrapped
+			return { bytes: portrait }
+		})
+	const fetch = kernelFetch({
+		slots: () => painterSlots('Ada'),
+		audit: () => passingAudit(),
+	})
+	try {
+		await projectTest(async (project) => {
+			const ctx = workbenchContext(
+				project,
+				{ ...replay, mode: 'replay', fetch },
+				0,
+				1,
+			)
+			const [ada] = bible.characters
+			await expect(
+				drawCostumeBatch(ctx, bible, ada, costumeOf(ada)),
+			).rejects.toBe(budgetError)
 		})
 	} finally {
 		renderer.mockRestore()

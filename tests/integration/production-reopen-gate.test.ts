@@ -1484,3 +1484,97 @@ test('wholly failed costume groups relaunch once per session without an in-sessi
 	await reopened.close()
 	hosts.splice(hosts.indexOf(reopened), 1)
 }, 30_000)
+
+/**
+ * 准备腿批次重跑清陈旧失败计数：首轮批次落空（failed 计入快照）后，
+ * 重开工程触发的恢复批次全成时必须把组的 failed 透出清掉——准备腿
+ * 的记账只 set 不 delete 会把陈旧计数永远留在快照里，界面对着画成的
+ * 候选还挂着上一轮的失败张数。恢复经探针 + 首批补画通道（session 的
+ * 准备腿批次路径），不是重画命令——两者的记账代码是两段。
+ */
+test('a fully successful recovery batch clears the stale failed count of the preparation leg', async () => {
+	const { book, workId, host, session } = await prepareToWorkbench()
+	// 首轮批次整批落空：快照透出落空组 + failed 计数（task06-d 的重试
+	// 入口形状）。落空先于定稿挂好——定稿副作用的首批补画就是第一轮。
+	failedGroups.add('ada/uniform')
+	await session.finalizeCard({ workId, cardId: 'style' })
+	await vi.waitFor(
+		() => {
+			const group = session
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.versions.length).toBe(0)
+			expect(group?.failed).toBeGreaterThan(0)
+		},
+		{ timeout: 10_000 },
+	)
+	// 崩溃窗口的持久形状：批次死在落空之后，工程数据库里没有任何版本行
+	// （落空本来就不建行）——与「wholly failed costume groups」同一形状。
+	// 新一轮会话内存清空：workbenchFailed 归零，恢复批次由开启探针启动。
+	await host.close()
+	hosts.splice(hosts.indexOf(host), 1)
+
+	// 第二轮恢复仍落空：落空计数落进新会话的 workbenchFailed（同一次
+	// 会话内探针只跑一轮——计数在内存里留到会话结束，快照透出它）。
+	const second = await production()
+	await second.remember(workId, book.projectDir)
+	const session2 = await second.get(workId)
+	await vi.waitFor(
+		() => {
+			const group = session2
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.versions.length).toBe(0)
+			expect(group?.failed).toBeGreaterThan(0)
+		},
+		{ timeout: 10_000 },
+	)
+	// 关键截面：同一个会话内提供方恢复，再定稿画风卡触发首批补画——
+	// 画风已 final 时 finalizeCard 幂等不重启批次，所以改用探针语义之外
+	// 的恢复通道不成立；这里直接在库层把画风卡退回草稿再重新定稿，
+	// 让全成批次走 runCostumeBatches 的准备腿记账路径（else-delete）。
+	// 不这么做的话全成只能经重画命令验证——那是另一段记账代码。
+	{
+		using project = await Project.open(book.projectDir)
+		project.database
+			.prepare(
+				`UPDATE visual_card SET status = 'draft'
+				WHERE work_id = ? AND card_id = 'style'`,
+			)
+			.run(workId)
+	}
+	// 计数探针：重新定稿必须真的重启首批补画批次（重开再定稿会再次
+	// 到达 launchFirstCostumeBatch）——不增计数说明全成走的是别的通道，
+	// 本测试对 else-delete 的验证即告失效。
+	const batchesBefore = costumeBatch.mock.calls.length
+	failedGroups.delete('ada/uniform')
+	await session2.finalizeCard({ workId, cardId: 'style' })
+	await vi.waitFor(
+		() => {
+			const group = session2
+				.snapshot()
+				.visual?.groups.find(
+					(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+				)
+			expect(group?.drawing).toBeUndefined()
+			expect(group?.versions.length).toBeGreaterThan(0)
+		},
+		{ timeout: 10_000 },
+	)
+	expect(costumeBatch.mock.calls.length).toBeGreaterThan(batchesBefore)
+	// 全成落定后快照不得再透出失败计数：版本行已在库里，failed 来自
+	// 会话内存的 workbenchFailed——else-delete 缺失时这轮全成不会清掉
+	// 第二轮留下的陈旧计数。
+	const settled = session2
+		.snapshot()
+		.visual?.groups.find(
+			(entry) => entry.cardId === 'ada' && entry.costumeId === 'uniform',
+		)
+	expect(settled?.failed).toBeUndefined()
+	await second.close()
+	hosts.splice(hosts.indexOf(second), 1)
+}, 30_000)

@@ -58,3 +58,23 @@
 - 06-e 卡名：卡片命名修正
 - 06-f 套件确定性：m1b-offline-dry-run 等套件在 strict replay 下连续 3 次确定性通过
 - 06-g m4-usage-staleness 回归：chapterWorker/ArtProduction 无调用方 usage scope 的异步模型用量归属性修复
+
+**Gate 第 2 轮返工：**
+
+**Base commit:** 178700cda0055c7f7fe3bde2646f11ade00e9642（本轮落地前 integration 已前移——fast-forward 合入后重跑 strict check 退出 0）
+
+**修复项：**
+
+- M1 预算拒绝硬停止吞没：`runCostumeJobs`（visual-workbench.ts）在计数 failed 之前扫描每条拒绝的 cause 链，命中 `SpendBudgetError` 原样重抛（整批拒绝、`budget_paused` 经 failure-kind/classify 契约透出）；`drawStyleSampleBatch` 共用 `runCostumeJobs` 自动受益（测试证实）。评审 minor：cause 链成环挂死——深走封 8 层，环上普通错误计进 failed 不挂死，环上游的预算拒绝仍在撞环前原样抛出（变异测试证实无界循环下用例挂死）。
+- session.ts 准备腿 `workbenchFailed` 补 `else delete`：全成恢复批次清掉陈旧失败计数（与样张批次/重画批次同语义；变异测试证实缺 delete 时快照残留 failed: 3）。
+
+**新增测试：** tests/unit/m1b-art.test.ts +6（预算重抛×2、cause 链包裹预算重抛、样张批次同通道、非预算爆炸计数、自环不挂死、环前预算仍重抛）；tests/integration/production-reopen-gate.test.ts +1（准备腿恢复批次全成后快照 failed 清零，变异验证非空转）。
+
+**Check after:** 证据在 `/tmp/vd-06/fix-06/`：
+
+- `06-changed-tests.log` — 变更测试文件 87/87 过，退出 0
+- `07-task-vitest.log` / `08-typecheck.log` — 任务 Check vitest 28/28 过 + `pnpm typecheck` 均退出 0
+- `09-strict-check.log` / `12-strict-check-postmerge.log` — `NL_REPLAY=strict pnpm check` 退出 0（合并 integration 前 2452 过 2 跳过 0 失败；合并后重跑亦退出 0），m1b-art 与 agent-workflows 同跑通过，无 flake 复跑
+- `10-build.log` + `11-e2e.log` — `pnpm build` 退出 0 + headless Playwright `m1b-gate.spec.ts m1b-creation-ui.spec.ts` 6/6 过，退出 0
+
+**Review:** pass (base 178700cda0055c7f7fe3bde2646f11ade00e9642, reviewer review-06)

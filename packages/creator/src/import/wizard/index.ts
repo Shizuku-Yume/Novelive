@@ -575,29 +575,47 @@ export async function screenImportedIllustrations(
 		return fallback(error instanceof Error ? error.message : String(error))
 	}
 }
-/** Roster the crop model identifies characters against: id, name and the
- * bible's appearance text. Kept stable across the batch so the per-image
- * requests share one cached prefix. */
-export function cropRoster(
-	characters: readonly {
-		id: string
-		name: string
-		originalName?: string | undefined
-		aliases?: readonly string[]
-		appearance?: { description: string } | undefined
-	}[],
-): string {
-	return characters
-		.map((character) => {
-			const names = [character.originalName, ...(character.aliases ?? [])]
-				.filter((name): name is string => name !== undefined)
-				.join(', ')
-			const head = `- ${character.id}: ${character.name}${names ? ` (${names})` : ''}`
-			return character.appearance?.description
-				? `${head}\n  ${character.appearance.description}`
-				: head
-		})
-		.join('\n')
+export type VisualIdeaUploadKind = 'character' | 'style' | 'mono'
+
+export type VisualIdeaUploadClassification = {
+	style: string[]
+	character: string[]
+	mono: string[]
+}
+
+/**
+ * Classify one visual-idea upload from the crop index (spec「导入向导的
+ * 视觉想法」): recognizing any known bible character (regardless of `major`
+ * or first-seen volume) marks it as `'character'`, a monochrome image with
+ * no recognized characters marks it as `'mono'` (excluded from style), and
+ * any remaining colour or unindexed image is `'style'`.
+ */
+export function classifyVisualIdeaUpload(
+	path: string,
+	cropIndex: IllustrationCropIndex | undefined,
+): VisualIdeaUploadKind {
+	const entry = cropIndex?.illustrations.find(({ id }) => id === path)
+	if (entry && entry.sightings.length > 0) return 'character'
+	if (entry?.colorMode === 'mono') return 'mono'
+	return 'style'
+}
+
+/** Partition visual-idea uploads into style references, character
+ * references, and monochrome non-style images using the crop index. */
+export function classifyVisualIdeaUploads(
+	references: readonly string[],
+	cropIndex: IllustrationCropIndex | undefined,
+): VisualIdeaUploadClassification {
+	const style: string[] = []
+	const character: string[] = []
+	const mono: string[] = []
+	for (const path of references) {
+		const kind = classifyVisualIdeaUpload(path, cropIndex)
+		if (kind === 'character') character.push(path)
+		else if (kind === 'mono') mono.push(path)
+		else style.push(path)
+	}
+	return { style, character, mono }
 }
 /**
  * 插图人物参考的框选 + 裁切（规格「插图裁切」）：筛选之后对每张入选插图

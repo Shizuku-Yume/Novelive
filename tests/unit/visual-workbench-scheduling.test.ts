@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
@@ -10,6 +11,7 @@ import {
 	importTxtProject,
 	reviseTxtProject,
 } from '../../packages/creator/src/import/wizard'
+import { readIllustrationCropIndex } from '../../packages/creator/src/import/wizard/illustration-crops'
 import { Project } from '../../packages/creator/src/project'
 import { createProduction } from '../../packages/creator/src/project/production'
 import {
@@ -56,6 +58,7 @@ beforeEach(async () => {
 	project.tasks.registerWork({ workId, title: series.title })
 })
 afterEach(async () => {
+	vi.unstubAllEnvs()
 	scheduler?.dispose()
 	scheduler = undefined
 	project.close()
@@ -1613,6 +1616,309 @@ test('后出场的主要角色在生产路径注册为 firstChapter:false，不�
 		expect(
 			isCardFinal(session.project, sessionWorkId, adaCard?.cardId ?? ''),
 		).toBe(false)
+	} finally {
+		await production.close()
+	}
+})
+
+test('视觉想法拖入参考图经裁切自动分类：只认出非主要角色的图归为人物参考，不误判为画风参考', async () => {
+	vi.stubEnv('NL_REPLAY', '')
+	const sourcePath = join(directory, '纸船与渡口.txt')
+	await writeFile(
+		sourcePath,
+		[
+			'第一章 纸船',
+			'暮色中，一只纸船从桥下漂过。',
+			'Ada 站在桥头，黑发被风吹起。',
+			'Ada：「纸船快漂远了。」',
+			'Ada：「我们顺着岸边走吧。」',
+			'Ada：「前面就是渡口。」',
+			'Ada：「把灯笼提起来。」',
+			'Ada：「别落下。」',
+			'第二章 渡口',
+			'Ada 沿着河岸追赶纸船。',
+			'Ada：「第六句台词。」',
+			'Bob 站在渡口守望，深蓝斗篷被风吹起。',
+			'Bob 提着灯笼看向河面。',
+			'Bob 扶了扶肩上的背包。',
+			'Bob 沿着石阶走近河边。',
+			'Bob：「你们终于到了。」',
+			'Bob：「河水涨得很快。」',
+			'Bob：「先到棚屋避风吧。」',
+			'Bob：「灯笼交给我。」',
+			'',
+		].join('\n'),
+	)
+	const imported = await importTxtProject({
+		sourcePath,
+		folder: directory,
+		title: '纸船与渡口',
+		encoding: 'utf-8',
+	})
+	if (imported.status !== 'ready') throw new Error('fixture 导入失败')
+	const { projectDir, workId: sessionWorkId } = imported
+	const upload = async (name: string, color: string) => {
+		const path = join(directory, name)
+		await writeFile(
+			path,
+			await sharp({
+				create: { width: 128, height: 128, channels: 3, background: color },
+			})
+				.png()
+				.toBuffer(),
+		)
+		return path
+	}
+	const styleUpload = await upload('style-upload.png', '#406080')
+	const supportingUpload = await upload('supporting-upload.png', '#804060')
+	const styleDigest = createHash('sha256')
+		.update(await readFile(styleUpload))
+		.digest('hex')
+		.slice(0, 16)
+	const supportingDigest = createHash('sha256')
+		.update(await readFile(supportingUpload))
+		.digest('hex')
+		.slice(0, 16)
+	const revised = await reviseTxtProject(
+		projectDir,
+		imported.layout,
+		undefined,
+		undefined,
+		undefined,
+		{ references: [styleUpload, supportingUpload] },
+	)
+	if (revised.status !== 'ready') throw new Error('Expected a ready wizard')
+	expect(revised.visualIdea.references).toEqual([
+		'source/references/visual-01.png',
+		'source/references/visual-02.png',
+	])
+	const config = createConfigStore(directory, createTestCipher(), true)
+	await config.update(configuration)
+
+	const spriteBytes = await sharp({
+		create: {
+			width: 256,
+			height: 384,
+			channels: 4,
+			background: { r: 200, g: 180, b: 160, alpha: 1 },
+		},
+	})
+		.png()
+		.toBuffer()
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		if (request.url.includes('/images/'))
+			return Response.json({
+				data: [{ b64_json: spriteBytes.toString('base64') }],
+			})
+		const body = await request.json()
+		const promptText = kernelRequestText(body)
+		if (isPreviewSegmentRequest(body)) {
+			const paragraphs = [...promptText.matchAll(/^\[(p\d+)\] (.+)$/gm)].map(
+				(match) => ({ id: match[1], text: match[2] }),
+			)
+			const adaIds = paragraphs
+				.filter((p) => p.text.includes('Ada'))
+				.map((p) => p.id)
+			const bobIds = paragraphs
+				.filter((p) => p.text.includes('Bob'))
+				.map((p) => p.id)
+			return kernelSse('submit_preview', {
+				summary: bobIds.length ? '众人在渡口汇合。' : '纸船在暮色中经过桥下。',
+				characters: [
+					...(adaIds.length
+						? [
+								{
+									name: 'Ada',
+									aliases: [],
+									description: '黑发、蓝眼的少女',
+									evidence: adaIds,
+								},
+							]
+						: []),
+					...(bobIds.length
+						? [
+								{
+									name: 'Bob',
+									aliases: [],
+									description: '深蓝斗篷的旅人',
+									evidence: bobIds,
+								},
+							]
+						: []),
+				],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			})
+		}
+		if (isDigestRequest(body))
+			return kernelSse('submit_digest', { summary: '纸船与渡口。' })
+		const { tools } = kernelRequest(body)
+		if (tools.includes('submit_crops')) {
+			const serialized = JSON.stringify(body)
+			const supportingOnly = serialized.includes('visual-02')
+			return kernelSse('submit_crops', {
+				colorMode: 'color',
+				characters: supportingOnly
+					? [
+							{
+								characterId: 'new-character-bob',
+								body: { ymin: 100, xmin: 200, ymax: 950, xmax: 800 },
+								face: { ymin: 120, xmin: 350, ymax: 350, xmax: 650 },
+								confidence: 0.9,
+							},
+						]
+					: [],
+			})
+		}
+		if (tools.includes('submit_disambiguation')) {
+			const isBob = promptText.includes('Bob')
+			return kernelSse('submit_disambiguation', {
+				verdict: 'merge',
+				canonicalName: isBob ? 'Bob' : 'Ada',
+				reason: '同一人物',
+				evidence: [],
+			})
+		}
+		if (tools.includes('submit_importance_verdicts')) {
+			const section = promptText.split('Borderline candidates:\n')[1] ?? ''
+			const ids = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map(
+				(match) => match[1],
+			)
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: ids.map((id) => ({ id, keep: true, reason: '测试保留' })),
+			})
+		}
+		if (tools.includes('submit_entity_card')) {
+			const isBob = promptText.includes('id new-character-bob')
+			const passages = [...promptText.matchAll(/^\[(ch\d+) (p\d+)\]/gm)].map(
+				(match) => ({ chapterId: match[1], paragraphId: match[2] }),
+			)
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: isBob ? '深蓝斗篷的旅人。' : '黑发、蓝眼的少女。',
+				evidence: passages.slice(0, 2),
+				relations: [],
+				visual: {
+					anchors: isBob ? ['深蓝斗篷', '提灯'] : ['黑发', '发卡'],
+					colors: isBob
+						? { hair: 'silver hair', eyes: 'amber eyes', outfit: 'blue cloak' }
+						: { hair: 'black hair', eyes: 'blue eyes', outfit: 'blue uniform' },
+					costumes: [
+						{
+							id: isBob ? 'cloak' : 'uniform',
+							description: isBob ? '深蓝斗篷' : '蓝色制服',
+						},
+					],
+				},
+			})
+		}
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		if (tools.includes('submit_style'))
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		if (tools.includes('submit_visual_audit'))
+			return kernelSse('submit_visual_audit', {
+				identity: 1,
+				anchors: 1,
+				description: 1,
+				style: 1,
+				artifacts: 1,
+				styleItems: {
+					lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
+					skin: { pass: true, reason: '肤色与参考一致。' },
+					shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
+					fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
+				},
+				failedChecks: [],
+				feedback: '',
+			})
+		if (tools.includes('submit_image_slots'))
+			return kernelSse('submit_image_slots', {
+				subject: '黑发蓝眼的少女，蓝色制服',
+				pose: '正面站姿',
+				camera: '全身',
+				lighting: '均匀中性光',
+				mood: '安静',
+			})
+		if (!tools.length)
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		throw new Error(`未编排的准备请求；收尾工具：${tools.join(', ') || '(无)'}`)
+	}
+	const production = createProduction(
+		directory,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+		{ tokens: 2_000_000, images: 50 },
+	)
+	try {
+		await production.remember(sessionWorkId, projectDir)
+		const session = await production.get(sessionWorkId)
+		await session.start()
+		await vi.waitFor(
+			() => {
+				expect(session.snapshot().preparation?.status).toBe('done')
+			},
+			{ timeout: 20_000 },
+		)
+
+		using opened = await Project.open(projectDir)
+		const index = await readIllustrationCropIndex(opened)
+		const entries = new Map(
+			(index?.illustrations ?? []).map((entry) => [entry.id, entry]),
+		)
+		const styleEntry = entries.get('source/references/visual-01.png')
+		const supportingEntry = entries.get('source/references/visual-02.png')
+		expect(styleEntry?.sightings).toEqual([])
+		expect(supportingEntry?.sightings.length).toBeGreaterThan(0)
+		expect(supportingEntry?.sightings[0].characterId).toBe('new-character-bob')
+
+		const bobDoc = await opened.read(
+			projectFiles.character({ level: 'series' }, 'new-character-bob'),
+		)
+		const bobEntry = bobDoc.entries.find(
+			(entry) => entry.id === 'new-character-bob',
+		)
+		expect(bobEntry?.major).toBeFalsy()
+		expect(bobEntry?.references).toHaveLength(2)
+		expect(bobEntry?.references?.[0].description).toContain('全身参考')
+		expect(bobEntry?.references?.[1].description).toContain('脸部参考')
+
+		await session.finalizeCard({ workId: sessionWorkId, cardId: 'style' })
+		const styleFile = await opened.read(
+			projectFiles.style({
+				level: 'work',
+				volumeId: 'v0001',
+				workId: sessionWorkId,
+			}),
+		)
+		const confirmed = styleFile.entries.find(
+			(entry) => entry.status === 'confirmed',
+		)
+		const paths = (confirmed?.references ?? []).map(({ path }) => path)
+		const localized = paths.filter((path) =>
+			path.startsWith('assets/style/local/visual-'),
+		)
+		expect(localized).toEqual([`assets/style/local/visual-${styleDigest}.png`])
+		expect(paths).not.toContain(
+			`assets/style/local/visual-${supportingDigest}.png`,
+		)
+		expect(paths).not.toContain('source/references/visual-01.png')
+		expect(paths).not.toContain('source/references/visual-02.png')
 	} finally {
 		await production.close()
 	}

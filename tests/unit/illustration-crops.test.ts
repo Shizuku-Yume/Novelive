@@ -1,17 +1,44 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { projectFiles } from '@novelive/format/model'
+import {
+	TextReader,
+	Uint8ArrayReader,
+	Uint8ArrayWriter,
+	ZipWriter,
+} from '@zip.js/zip.js'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
+import { createConfigStore } from '../../packages/creator/src/config'
+import {
+	classifyVisualIdeaUpload,
+	classifyVisualIdeaUploads,
+	importFileProject,
+	reviseTxtProject,
+} from '../../packages/creator/src/import/wizard'
 import {
 	cropIllustrationCharacters,
 	gridSubmissionToPixels,
 	ILLUSTRATION_CROPS_INDEX_PATH,
+	type IllustrationCropIndex,
 	type IllustrationCropInput,
+	knownCharacterRoster,
 	MIN_CROP_CONFIDENCE,
 	readIllustrationCropIndex,
 } from '../../packages/creator/src/import/wizard/illustration-crops'
 import { Project } from '../../packages/creator/src/project'
+import { createProduction } from '../../packages/creator/src/project/production'
+import { readWorkbenchState } from '../../packages/creator/src/project/visual-workbench'
+import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
+import {
+	isDigestRequest,
+	isPreviewSegmentRequest,
+	kernelRequest,
+	kernelRequestText,
+	kernelSse,
+} from '../fixtures/kernel-sse'
 import {
 	cropBible,
 	cropCharacterIds,
@@ -21,6 +48,7 @@ import {
 	cropFixtureVerdicts,
 	cropRosterText,
 } from '../fixtures/source/illustration-crops/index'
+import { createTestCipher } from '../fixtures/test-cipher'
 
 // The crop pass speaks openai-completions SSE with a finish-tool call,
 // exactly like the screening tests: fabricating it locally exercises the
@@ -57,6 +85,7 @@ function cropSSE(verdict: object) {
 
 const directories: string[] = []
 afterEach(async () => {
+	vi.unstubAllEnvs()
 	for (const directory of directories.splice(0))
 		await rm(directory, { recursive: true, force: true })
 })
@@ -643,4 +672,484 @@ test('sightings below the minimum confidence are dropped before cropping', async
 			'bob',
 		])
 	}
+})
+
+test('多人插图同时裁切主要角色与非主要角色，双方都写入全身/脸部参考并标明来自插图的外貌字段', async () => {
+	vi.stubEnv('NL_REPLAY', '')
+	const base = await mkdtemp(join(tmpdir(), 'novelive-crops-multi-'))
+	directories.push(base)
+
+	const duoBytes = await readFile(join(cropFixtureDirectory, 'duo.png'))
+	const ch1Lines = [
+		'Ada 站在桥头，黑发被风吹起。',
+		'Ada：「纸船快漂远了。」',
+		'Ada：「我们顺着岸边走吧。」',
+		'Ada：「前面就是渡口。」',
+		'Ada：「把灯笼提起来。」',
+		'Ada：「别落下。」',
+	]
+	const ch2Lines = [
+		'Ada 沿着河岸追赶纸船。',
+		'Ada：「第六句台词。」',
+		'Bob 站在渡口守望，深蓝斗篷被风吹起。',
+		'Bob 提着灯笼看向河面。',
+		'Bob 扶了扶肩上的背包。',
+		'Bob 沿着石阶走近河边。',
+		'Bob：「你们终于到了。」',
+		'Bob：「河水涨得很快。」',
+		'Bob：「先到棚屋避风吧。」',
+		'Bob：「灯笼交给我。」',
+	]
+	const zip = new ZipWriter(new Uint8ArrayWriter())
+	const epubParts: Record<string, string | Uint8Array> = {
+		'META-INF/container.xml':
+			'<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+		'book.opf':
+			'<package><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">双人插图测试</dc:title></metadata><manifest><item id="body" href="body.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="duo" href="images/duo.png" media-type="image/png"/></manifest><spine><itemref idref="body"/></spine></package>',
+		'nav.xhtml':
+			'<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="body.xhtml#one">第一章 纸船</a></li><li><a href="body.xhtml#two">第二章 渡口</a></li></ol></nav></body></html>',
+		'body.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="one">第一章 纸船</h1>${ch1Lines.map((line) => `<p>${line}</p>`).join('')}<img src="images/duo.png"/><h1 id="two">第二章 渡口</h1>${ch2Lines.map((line) => `<p>${line}</p>`).join('')}</body></html>`,
+		'images/duo.png': duoBytes,
+	}
+	for (const [name, data] of Object.entries(epubParts))
+		await zip.add(
+			name,
+			typeof data === 'string'
+				? new TextReader(data)
+				: new Uint8ArrayReader(data),
+		)
+	const epubPath = join(base, 'duo-cast.epub')
+	await writeFile(epubPath, await zip.close())
+
+	const imported = await importFileProject({
+		sourcePath: epubPath,
+		folder: base,
+		title: '双人插图测试',
+		encoding: 'utf-8',
+	})
+	if (imported.status !== 'ready') throw new Error('EPUB 导入失败')
+	const { projectDir, workId: sessionWorkId } = imported
+	await reviseTxtProject(projectDir, imported.layout, ['illustration-1'])
+
+	const config = createConfigStore(base, createTestCipher(), true)
+	await config.update(configuration)
+
+	const spriteBytes = await sharp({
+		create: {
+			width: 256,
+			height: 384,
+			channels: 4,
+			background: { r: 200, g: 180, b: 160, alpha: 1 },
+		},
+	})
+		.png()
+		.toBuffer()
+
+	let eligibleCropRosterLine = ''
+	const cropReauthoredCharacters: string[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		if (request.url.includes('/images/'))
+			return Response.json({
+				data: [{ b64_json: spriteBytes.toString('base64') }],
+			})
+		const body = await request.json()
+		const promptText = kernelRequestText(body)
+		if (isPreviewSegmentRequest(body)) {
+			const paragraphs = [...promptText.matchAll(/^\[(p\d+)\] (.+)$/gm)].map(
+				(match) => ({ id: match[1], text: match[2] }),
+			)
+			const adaIds = paragraphs
+				.filter((p) => p.text.includes('Ada'))
+				.map((p) => p.id)
+			const bobIds = paragraphs
+				.filter((p) => p.text.includes('Bob'))
+				.map((p) => p.id)
+			return kernelSse('submit_preview', {
+				summary: bobIds.length ? '众人在渡口汇合。' : '纸船在暮色中经过桥下。',
+				characters: [
+					...(adaIds.length
+						? [
+								{
+									name: 'Ada',
+									aliases: [],
+									description: '黑发、蓝眼的少女',
+									evidence: adaIds,
+								},
+							]
+						: []),
+					...(bobIds.length
+						? [
+								{
+									name: 'Bob',
+									aliases: [],
+									description: '深蓝斗篷的旅人',
+									evidence: bobIds,
+								},
+							]
+						: []),
+				],
+				locations: [],
+				timelineNotes: [],
+				foreshadowingHints: [],
+			})
+		}
+		if (isDigestRequest(body))
+			return kernelSse('submit_digest', { summary: '纸船与渡口。' })
+		const { tools } = kernelRequest(body)
+		if (tools.includes('submit_screening')) {
+			return kernelSse('submit_screening', {
+				label: 'character',
+				characterId: 'new-character-ada',
+				reason: '双人角色插图',
+			})
+		}
+		if (tools.includes('submit_crops')) {
+			const serialized = JSON.stringify(body)
+			const match = /Character IDs eligible for characterId: ([^\n\\"]+)/.exec(
+				serialized,
+			)
+			if (match) eligibleCropRosterLine = match[1]
+			return kernelSse('submit_crops', {
+				colorMode: 'color',
+				characters: [
+					{
+						characterId: 'new-character-ada',
+						body: cropFixtureVerdicts.duo.characters[0].body,
+						face: cropFixtureVerdicts.duo.characters[0].face,
+						confidence: 0.9,
+					},
+					{
+						characterId: 'new-character-bob',
+						body: cropFixtureVerdicts.duo.characters[1].body,
+						face: cropFixtureVerdicts.duo.characters[1].face,
+						confidence: 0.85,
+					},
+				],
+			})
+		}
+		if (tools.includes('submit_disambiguation')) {
+			const isBob = promptText.includes('Bob')
+			return kernelSse('submit_disambiguation', {
+				verdict: 'merge',
+				canonicalName: isBob ? 'Bob' : 'Ada',
+				reason: '同一人物',
+				evidence: [],
+			})
+		}
+		if (tools.includes('submit_importance_verdicts')) {
+			const section = promptText.split('Borderline candidates:\n')[1] ?? ''
+			const ids = [...section.matchAll(/^([\w-]+) \(\w+,/gm)].map(
+				(match) => match[1],
+			)
+			return kernelSse('submit_importance_verdicts', {
+				verdicts: ids.map((id) => ({ id, keep: true, reason: '测试保留' })),
+			})
+		}
+		if (tools.includes('submit_entity_card')) {
+			const serialized = JSON.stringify(body)
+			const isBob = promptText.includes('id new-character-bob')
+			const hasCrops = serialized.includes('Illustration crop — full body of')
+			if (hasCrops)
+				cropReauthoredCharacters.push(
+					isBob ? 'new-character-bob' : 'new-character-ada',
+				)
+			const passages = [...promptText.matchAll(/^\[(ch\d+) (p\d+)\]/gm)].map(
+				(match) => ({ chapterId: match[1], paragraphId: match[2] }),
+			)
+			return kernelSse('submit_entity_card', {
+				aliases: [],
+				description: isBob ? '深蓝斗篷的旅人。' : '黑发、蓝眼的少女。',
+				evidence: passages.slice(0, 2),
+				relations: [],
+				visual: {
+					anchors: isBob ? ['深蓝斗篷', '提灯'] : ['黑发', '发卡'],
+					colors: isBob
+						? {
+								hair: hasCrops ? 'silver-blue hair (crop)' : 'dark hair',
+								eyes: hasCrops ? 'amber eyes (crop)' : 'brown eyes',
+								outfit: hasCrops
+									? 'crimson-trimmed cloak (crop)'
+									: 'dark cloak',
+							}
+						: {
+								hair: hasCrops ? 'crimson hair (crop)' : 'black hair',
+								eyes: hasCrops ? 'emerald eyes (crop)' : 'blue eyes',
+								outfit: hasCrops ? 'white dress (crop)' : 'blue uniform',
+							},
+					costumes: [
+						{
+							id: isBob ? 'cloak' : 'uniform',
+							description: isBob ? '深蓝斗篷' : '蓝色制服',
+						},
+					],
+				},
+			})
+		}
+		if (tools.includes('submit_volume_arcs'))
+			return kernelSse('submit_volume_arcs', {
+				arcs: [],
+				timeline: [],
+				foreshadowing: [],
+				glossary: [],
+			})
+		if (tools.includes('submit_style'))
+			return kernelSse('submit_style', {
+				description: '柔和赛璐璐插画。',
+				narration: '柔和',
+			})
+		throw new Error(`未编排的请求；工具：${tools.join(', ') || '(无)'}`)
+	}
+
+	const production = createProduction(
+		base,
+		config,
+		{ fetch },
+		() => {},
+		() => {},
+		{ tokens: 2_000_000, images: 50 },
+	)
+	try {
+		await production.remember(sessionWorkId, projectDir)
+		const session = await production.get(sessionWorkId)
+		await session.start()
+		await vi.waitFor(
+			() => {
+				expect(session.snapshot().preparation?.status).toBe('done')
+			},
+			{ timeout: 20_000 },
+		)
+
+		using opened = await Project.open(projectDir)
+		expect(eligibleCropRosterLine).toContain('new-character-ada')
+		expect(eligibleCropRosterLine).toContain('new-character-bob')
+
+		const cropIndex = await readIllustrationCropIndex(opened)
+		const adaCrop = cropIndex?.characters.find(
+			({ characterId }) => characterId === 'new-character-ada',
+		)
+		const bobCrop = cropIndex?.characters.find(
+			({ characterId }) => characterId === 'new-character-bob',
+		)
+		expect(adaCrop).toBeDefined()
+		expect(bobCrop).toBeDefined()
+		if (!adaCrop || !bobCrop) throw new Error('裁切索引缺少主要或非主要角色')
+
+		expect(await cropPngDimensions(opened, adaCrop.bodyCropPath)).toMatchObject(
+			{
+				width: 170,
+				height: 420,
+			},
+		)
+		expect(await cropPngDimensions(opened, adaCrop.faceCropPath)).toMatchObject(
+			{
+				width: 120,
+				height: 110,
+			},
+		)
+		expect(await cropPngDimensions(opened, bobCrop.bodyCropPath)).toMatchObject(
+			{
+				width: 170,
+				height: 420,
+			},
+		)
+		expect(await cropPngDimensions(opened, bobCrop.faceCropPath)).toMatchObject(
+			{
+				width: 120,
+				height: 110,
+			},
+		)
+
+		const adaDoc = await opened.read(
+			projectFiles.character({ level: 'series' }, 'new-character-ada'),
+		)
+		const bobDoc = await opened.read(
+			projectFiles.character({ level: 'series' }, 'new-character-bob'),
+		)
+		const adaEntry = adaDoc.entries.find(
+			(entry) => entry.id === 'new-character-ada',
+		)
+		const bobEntry = bobDoc.entries.find(
+			(entry) => entry.id === 'new-character-bob',
+		)
+		expect(adaEntry?.major).toBe(true)
+		expect(bobEntry?.major).toBeFalsy()
+
+		for (const [label, entry] of [
+			['Ada', adaEntry],
+			['Bob', bobEntry],
+		] as const) {
+			expect(entry, `${label} missing from bible`).toBeDefined()
+			expect(entry?.references).toHaveLength(2)
+			expect(entry?.references?.[0].description).toContain('全身参考')
+			expect(entry?.references?.[1].description).toContain('脸部参考')
+			expect(entry?.appearance?.sources).toEqual({
+				description: 'illustration',
+				hair: 'illustration',
+				eyes: 'illustration',
+				clothing: 'illustration',
+			})
+		}
+		expect(bobEntry?.appearance?.keyColors).toEqual({
+			hair: 'silver-blue hair (crop)',
+			eyes: 'amber eyes (crop)',
+			clothing: 'crimson-trimmed cloak (crop)',
+		})
+		expect(cropReauthoredCharacters).toContain('new-character-ada')
+		expect(cropReauthoredCharacters).toContain('new-character-bob')
+
+		// 工作台左栏仍只注册主要角色，非主要角色不进左栏。
+		const cards = readWorkbenchState(opened, sessionWorkId).cards
+		expect(cards.some((card) => card.cardId === 'new-character-ada')).toBe(true)
+		expect(cards.some((card) => card.cardId === 'new-character-bob')).toBe(
+			false,
+		)
+		// sanity: verify crop paths are distinct files
+		const adaHash = createHash('sha256')
+			.update(await opened.readFile(adaCrop.bodyCropPath))
+			.digest('hex')
+		const bobHash = createHash('sha256')
+			.update(await opened.readFile(bobCrop.bodyCropPath))
+			.digest('hex')
+		expect(adaHash).not.toBe(bobHash)
+	} finally {
+		await production.close()
+	}
+})
+
+test('knownCharacterRoster includes major, non-major, and multi-volume characters and deduplicates by id', () => {
+	const roster = knownCharacterRoster([
+		{
+			id: 'emilia',
+			name: '爱蜜莉雅',
+			originalName: 'エミリア',
+			aliases: ['艾米莉亚'],
+			major: true,
+			firstSeenChapter: 'ch0001',
+			appearance: { description: '银发紫瞳的半精灵少女' },
+		},
+		{
+			id: 'felt',
+			name: '菲鲁特',
+			aliases: ['Felt'],
+			major: false,
+			firstSeenChapter: 'ch0002',
+			appearance: { description: '金发红瞳的少女' },
+		},
+		{
+			id: 'reinhard',
+			name: '莱因哈鲁特',
+		},
+		{
+			id: 'felt',
+			name: '菲鲁特（重复）',
+		},
+	])
+	expect(roster.characterIds).toEqual(['emilia', 'felt', 'reinhard'])
+	expect(roster.characters.map(({ id }) => id)).toEqual([
+		'emilia',
+		'felt',
+		'reinhard',
+	])
+	expect(roster.roster).toContain('- emilia: 爱蜜莉雅 (エミリア, 艾米莉亚)')
+	expect(roster.roster).toContain('- felt: 菲鲁特 (Felt)')
+	expect(roster.roster).toContain('- reinhard: 莱因哈鲁特')
+})
+
+test('classifyVisualIdeaUploads partitions character, mono, and style uploads including mono character hits and unindexed fallbacks', () => {
+	const sighting = (characterId: string, id: string) => ({
+		characterId,
+		confidence: 0.9,
+		bodyBox: { x: 10, y: 10, width: 100, height: 200 },
+		faceBox: { x: 30, y: 20, width: 40, height: 40 },
+		bodyCropPath: `source/imports/illustrations/crops/${id}-${characterId}-body.png`,
+		faceCropPath: `source/imports/illustrations/crops/${id}-${characterId}-face.png`,
+	})
+	const cropIndex: IllustrationCropIndex = {
+		formatVersion: 1,
+		illustrations: [
+			{
+				id: 'source/references/illust-001.png',
+				cachePath: 'source/imports/illustrations/illust-001.png',
+				colorMode: 'color',
+				sightings: [],
+			},
+			{
+				id: 'source/references/visual-01.png',
+				cachePath: 'source/references/visual-01.png',
+				colorMode: 'color',
+				sightings: [sighting('hero', 'visual-01')],
+			},
+			{
+				id: 'source/references/visual-02.png',
+				cachePath: 'source/references/visual-02.png',
+				colorMode: 'mono',
+				sightings: [sighting('sidekick', 'visual-02')],
+			},
+			{
+				id: 'source/references/visual-03.png',
+				cachePath: 'source/references/visual-03.png',
+				colorMode: 'mono',
+				sightings: [],
+			},
+			{
+				id: 'source/references/visual-04.jpg',
+				cachePath: 'source/references/visual-04.jpg',
+				colorMode: 'color',
+				sightings: [],
+			},
+		],
+		characters: [],
+		failures: [
+			{
+				id: 'source/references/visual-05.png',
+				message: 'decode failed',
+			},
+		],
+	}
+
+	const uploads = [
+		'source/references/visual-04.jpg',
+		'source/references/visual-02.png',
+		'source/references/visual-03.png',
+		'source/references/visual-01.png',
+		'source/references/visual-05.png',
+	]
+
+	expect(
+		classifyVisualIdeaUpload('source/references/visual-01.png', cropIndex),
+	).toBe('character')
+	expect(
+		classifyVisualIdeaUpload('source/references/visual-02.png', cropIndex),
+	).toBe('character')
+	expect(
+		classifyVisualIdeaUpload('source/references/visual-03.png', cropIndex),
+	).toBe('mono')
+	expect(
+		classifyVisualIdeaUpload('source/references/visual-04.jpg', cropIndex),
+	).toBe('style')
+	expect(
+		classifyVisualIdeaUpload('source/references/visual-05.png', cropIndex),
+	).toBe('style')
+
+	expect(classifyVisualIdeaUploads(uploads, cropIndex)).toEqual({
+		character: [
+			'source/references/visual-02.png',
+			'source/references/visual-01.png',
+		],
+		mono: ['source/references/visual-03.png'],
+		style: [
+			'source/references/visual-04.jpg',
+			'source/references/visual-05.png',
+		],
+	})
+
+	expect(
+		classifyVisualIdeaUpload('source/references/visual-03.png', undefined),
+	).toBe('style')
+	expect(classifyVisualIdeaUploads(uploads, undefined)).toEqual({
+		character: [],
+		mono: [],
+		style: uploads,
+	})
 })

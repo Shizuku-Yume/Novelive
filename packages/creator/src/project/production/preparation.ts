@@ -1,8 +1,11 @@
 import { projectFiles } from '@novelive/format/model'
 import { InvalidConfigError } from '../../config/preflight'
 import { withResourceLock } from '../../editor/history/storage'
-import { cropRoster, cropSelectedIllustrations } from '../../import/wizard'
-import { readIllustrationCropIndex } from '../../import/wizard/illustration-crops'
+import { cropSelectedIllustrations } from '../../import/wizard'
+import {
+	knownCharacterRoster,
+	readIllustrationCropIndex,
+} from '../../import/wizard/illustration-crops'
 import { createReplayFetch } from '../../replay'
 import { prepareSeries } from '../../synthesis/incremental'
 import { existing, readCommittedBible } from '../../synthesis/patch'
@@ -203,15 +206,7 @@ export function startPreparation(
 					const bible = await readCommittedBible(project)
 					const volume = await project.read(projectFiles.volume(cropVolumeId))
 					const workId = volume.workIds[0]
-					const cropWork = workId
-						? await project.read(projectFiles.work(cropVolumeId, workId))
-						: undefined
-					const screenable = bible.character.filter(
-						({ major, firstSeenChapter }) =>
-							major &&
-							firstSeenChapter &&
-							(cropWork?.chapterIds.includes(firstSeenChapter) ?? false),
-					)
+					const { roster, characterIds } = knownCharacterRoster(bible.character)
 					// The digest comparison must bracket exactly one crop pass, so
 					// the pass itself runs under the project-wide resource lock the
 					// visual lane's invocation shares: a stop/restart overlapping
@@ -230,14 +225,14 @@ export function startPreparation(
 									cropSelectedIllustrations(
 										project,
 										JSON.stringify(bible),
-										cropRoster(screenable),
+										roster,
 										() =>
 											host.config.resolveRoleModel('illustration-screening'),
 										{
 											replay: host.productionReplay(project),
 											signal: controller.signal,
 										},
-										screenable.map(({ id }) => id),
+										characterIds,
 									),
 								)
 							} catch (error) {

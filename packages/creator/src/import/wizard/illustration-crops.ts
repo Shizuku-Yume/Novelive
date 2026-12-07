@@ -596,3 +596,51 @@ export async function readIllustrationCropIndex(
 		return undefined
 	}
 }
+
+export type RosterCharacter = {
+	id: string
+	name: string
+	originalName?: string | undefined
+	aliases?: readonly string[]
+	appearance?: { description: string } | undefined
+}
+
+export type CharacterRoster<T extends RosterCharacter = RosterCharacter> = {
+	characters: T[]
+	roster: string
+	characterIds: string[]
+}
+
+/**
+ * Build the full known-character crop roster from a bible character list
+ * (every known character — regardless of `major` or `firstSeenChapter`).
+ * Deduplicates by `id` (preserving input order) and produces both the prompt
+ * roster text (`roster`) and the accepted ID allowlist (`characterIds`).
+ */
+export function knownCharacterRoster<T extends RosterCharacter>(
+	characters: readonly T[],
+): CharacterRoster<T> {
+	const seen = new Set<string>()
+	const deduped: T[] = []
+	for (const character of characters) {
+		if (!character.id || seen.has(character.id)) continue
+		seen.add(character.id)
+		deduped.push(character)
+	}
+	const roster = deduped
+		.map((character) => {
+			const names = [character.originalName, ...(character.aliases ?? [])]
+				.filter((name): name is string => Boolean(name?.trim()))
+				.join(', ')
+			const head = `- ${character.id}: ${character.name}${names ? ` (${names})` : ''}`
+			return character.appearance?.description
+				? `${head}\n  ${character.appearance.description}`
+				: head
+		})
+		.join('\n')
+	return {
+		characters: deduped,
+		roster,
+		characterIds: deduped.map(({ id }) => id),
+	}
+}

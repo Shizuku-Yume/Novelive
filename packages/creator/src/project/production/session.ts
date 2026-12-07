@@ -18,7 +18,7 @@ import {
 } from '../../editor/history/storage'
 import { isFsError } from '../../fs-error'
 import {
-	cropRoster,
+	classifyVisualIdeaUploads,
 	cropSelectedIllustrations,
 	readImportWizard,
 	reportVisualIdea,
@@ -27,6 +27,7 @@ import {
 } from '../../import/wizard'
 import {
 	type IllustrationCropIndex,
+	knownCharacterRoster,
 	readIllustrationCropIndex,
 } from '../../import/wizard/illustration-crops'
 import type { ArtBible } from '../../pipeline/art'
@@ -1047,12 +1048,10 @@ export async function open(
 			const illustrationCopies = wizard.selectedIllustrations
 				.filter((id) => cropEntries.get(id)?.colorMode !== 'mono')
 				.map((id) => `source/references/${id}.png`)
-			const uploadReferences = wizard.visualIdea.references.filter((path) => {
-				const entry = cropEntries.get(path)
-				if (entry?.colorMode === 'mono') return false
-				if (entry && entry.sightings.length > 0) return false
-				return true
-			})
+			const uploadReferences = classifyVisualIdeaUploads(
+				wizard.visualIdea.references,
+				cropIndex,
+			).style
 			// 创作者上传的视觉想法参考图（visual-NN）绝不随作品包分发——
 			// 它们多为第三方作品图，而 `source/` 原文可选随包导出
 			// （spec「导出作品包不带用户上传的原图」）。定稿前先把它们按
@@ -1578,12 +1577,7 @@ export async function open(
 			concurrency: number,
 			progress?: PreparationProgress,
 		): Promise<IllustrationCropIndex | undefined> {
-			const screenable = bible.characters.filter(
-				({ major, firstSeenChapter }) =>
-					major &&
-					firstSeenChapter &&
-					work.chapterIds.includes(firstSeenChapter),
-			)
+			const { roster, characterIds } = knownCharacterRoster(bible.characters)
 			try {
 				return await withResourceLock(project, 'illustration-crops', () =>
 					withUsage(project, workId, 'draw', async () => {
@@ -1601,7 +1595,7 @@ export async function open(
 						return await cropSelectedIllustrations(
 							project,
 							JSON.stringify(bible),
-							cropRoster(screenable),
+							roster,
 							() => host.config.resolveRoleModel('illustration-screening'),
 							{
 								replay: projectReplay,
@@ -1611,7 +1605,7 @@ export async function open(
 									? { onProgress: () => progress.advance('screening') }
 									: {}),
 							},
-							screenable.map(({ id }) => id),
+							characterIds,
 						)
 					}),
 				)

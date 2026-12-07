@@ -211,21 +211,25 @@ function AppearanceField({
 				<span className={`label-caps label-caps-zh ${styles.fieldLabelRow}`}>
 					{spec.label}
 					{spec.source === 'illustration' ? (
-						<span className={styles.sourceMark}>
-							<ImageIcon
-								size={13}
-								strokeWidth={1.8}
-								aria-label={t('来自插图')}
-							/>
-						</span>
+						<Tooltip text={t('来自插图')}>
+							<span className={styles.sourceMark}>
+								<ImageIcon
+									size={13}
+									strokeWidth={1.8}
+									aria-label={t('来自插图')}
+								/>
+							</span>
+						</Tooltip>
 					) : (
-						<span className={styles.sourceMark}>
-							<BookOpen
-								size={13}
-								strokeWidth={1.8}
-								aria-label={t('来自原文')}
-							/>
-						</span>
+						<Tooltip text={t('来自原文')}>
+							<span className={styles.sourceMark}>
+								<BookOpen
+									size={13}
+									strokeWidth={1.8}
+									aria-label={t('来自原文')}
+								/>
+							</span>
+						</Tooltip>
 					)}
 					{spec.original !== undefined && (
 						<Tooltip text={t('原文：{{text}}', { text: spec.original })}>
@@ -254,13 +258,25 @@ function AppearanceField({
 			<span className={`label-caps label-caps-zh ${styles.fieldLabelRow}`}>
 				{spec.label}
 				{spec.source === 'illustration' ? (
-					<span className={styles.sourceMark}>
-						<ImageIcon size={13} strokeWidth={1.8} aria-label={t('来自插图')} />
-					</span>
+					<Tooltip text={t('来自插图')}>
+						<span className={styles.sourceMark}>
+							<ImageIcon
+								size={13}
+								strokeWidth={1.8}
+								aria-label={t('来自插图')}
+							/>
+						</span>
+					</Tooltip>
 				) : (
-					<span className={styles.sourceMark}>
-						<BookOpen size={13} strokeWidth={1.8} aria-label={t('来自原文')} />
-					</span>
+					<Tooltip text={t('来自原文')}>
+						<span className={styles.sourceMark}>
+							<BookOpen
+								size={13}
+								strokeWidth={1.8}
+								aria-label={t('来自原文')}
+							/>
+						</span>
+					</Tooltip>
 				)}
 				{spec.original !== undefined && (
 					<Tooltip text={t('原文：{{text}}', { text: spec.original })}>

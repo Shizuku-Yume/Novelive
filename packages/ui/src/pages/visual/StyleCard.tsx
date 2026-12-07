@@ -77,6 +77,12 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 	const isLibrary = visual.style.sourceKind === 'library'
 	const supplement = isLibrary ? (styleEntry?.supplement ?? '') : ''
 
+	// 参考图放大预览（与样张组同一 Modal 范式）。
+	const [refPreview, setRefPreview] = useState<{
+		path: string
+		label: string
+	} | null>(null)
+
 	// 补充编辑：本地草稿 + 失焦保存（与作品设置抽屉一致的自动保存）。
 	const [draft, setDraft] = useState<string | null>(null)
 	const [saving, setSaving] = useState(false)
@@ -269,7 +275,8 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 					</div>
 				) : null}
 
-				{/* 参考图缩略图（画风库样本/原作插图等选定来源的图） */}
+				{/* 参考图（画风库样本/原作插图等选定来源的图）：大图不裁切、
+					点开预览 Modal 放大检视（D-05）。 */}
 				{styleEntry?.references && styleEntry.references.length > 0 ? (
 					<div className={local.block}>
 						<SectionLabel>{t('参考图')}</SectionLabel>
@@ -281,6 +288,7 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 										key={ref.path}
 										path={ref.path}
 										label={ref.description}
+										onPreview={setRefPreview}
 									/>
 								))}
 						</div>
@@ -304,6 +312,26 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 					) : null}
 				</div>
 			</div>
+			<Modal
+				open={refPreview !== null}
+				title={refPreview?.label ?? ''}
+				onClose={() => setRefPreview(null)}
+				width={640}
+				footer={
+					<Button variant="ghost" onClick={() => setRefPreview(null)}>
+						{t('关闭')}
+					</Button>
+				}
+			>
+				{refPreview ? (
+					<div className={local.preview}>
+						<img
+							src={window.novelive.resourceUrl(refPreview.path)}
+							alt={refPreview.label}
+						/>
+					</div>
+				) : null}
+			</Modal>
 		</section>
 	)
 }
@@ -318,8 +346,18 @@ function dedupeRefs(refs: readonly { path: string; description: string }[]) {
 	})
 }
 
-/** 参考图缩略图：工程内路径经 resourceUrl 直出，失败时退回安静的占位。 */
-function ReferenceThumb({ path, label }: { path: string; label: string }) {
+/** 参考图：与样张组同一查看范式（D-05）——横躺一排的大图（contain 不
+ *  裁切、随槽宽 160–220px 高），点击图或 Expand IconButton 开预览 Modal
+ *  放大；加载失败时退回安静的占位。 */
+function ReferenceThumb({
+	path,
+	label,
+	onPreview,
+}: {
+	path: string
+	label: string
+	onPreview(preview: { path: string; label: string }): void
+}) {
 	const [failed, setFailed] = useState(false)
 	const url =
 		typeof window.novelive?.resourceUrl === 'function'
@@ -328,13 +366,30 @@ function ReferenceThumb({ path, label }: { path: string; label: string }) {
 	return (
 		<div className={local.refThumb} title={label}>
 			{url && !failed ? (
-				<img
-					src={url}
-					alt={label}
-					loading="lazy"
-					decoding="async"
-					onError={() => setFailed(true)}
-				/>
+				<>
+					<button
+						type="button"
+						className={local.refThumbButton}
+						aria-label={label}
+						onClick={() => onPreview({ path, label })}
+					>
+						<img
+							src={url}
+							alt={label}
+							loading="lazy"
+							decoding="async"
+							onError={() => setFailed(true)}
+						/>
+					</button>
+					<IconButton
+						icon={Expand}
+						label={t('放大预览 {{label}}', { label })}
+						size={26}
+						iconSize={13}
+						className={local.refZoom}
+						onClick={() => onPreview({ path, label })}
+					/>
+				</>
 			) : (
 				<span className={local.refFallback}>
 					<Palette size={15} strokeWidth={1.8} aria-hidden="true" />
@@ -511,7 +566,7 @@ function StyleSampleGroup({
 									{!current && (
 										<button
 											type="button"
-											className={local.action}
+											className={`${local.action} ${local.actionPrimary}`}
 											disabled={busy}
 											onClick={() =>
 												void restore(version.version, candidate.candidateIndex)

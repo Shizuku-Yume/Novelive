@@ -156,9 +156,76 @@ export function CostumeSection({
 		})
 	}
 
-	if (!latest) return null
-
 	const failed = group.failed ?? 0
+
+	// 空组（W2-04 界面侧）：批次整组失败/崩溃后一张候选都没落下时
+	// 原来什么都不渲染——界面内没有可发现的恢复路径，定稿又被后端
+	// 「还没有候选」挡住。这里渲染可见的重画入口：走 redrawCandidates
+	// 同一命令，基底缺失时后端按首批语义起批（prepareRedraw 的空组
+	// 放行，与本组件「在这张基础上改」同一条车道）。
+	if (!latest) {
+		return (
+			<fieldset
+				className={styles.costume}
+				data-testid={`costume-block-${group.costumeId}`}
+				aria-label={group.costumeName ?? group.costumeId}
+			>
+				<legend className={styles.costumeHeader}>
+					<span className={styles.costumeTitle}>
+						<SectionLabel>{group.costumeName ?? t('造型')}</SectionLabel>
+						{failed > 0 && (
+							<span className={styles.costumeFailed}>
+								{t('{{count}} 张失败', { count: failed })}
+							</span>
+						)}
+					</span>
+				</legend>
+				<ProductionNotice
+					kind="warning"
+					action={
+						readonly || group.drawing === true ? undefined : (
+							<span className={styles.noticeActions}>
+								<Button
+									variant="secondary"
+									size="sm"
+									icon={RotateCcw}
+									disabled={commands.busy}
+									data-testid={`costume-retry-${group.costumeId}`}
+									onClick={() => {
+										const input = {
+											cardId: group.cardId,
+											costumeId: group.costumeId,
+											baseVersion: 1,
+											baseCandidateIndex: 1,
+											// 空组重试没有修改意见可写——note 留空，后端按首批
+											// 语义起批并代写默认意见（prepareRedraw 的空组放行）。
+											note: note.trim(),
+											count: Number(count),
+										}
+										void commands.redraw(input).then((result) => {
+											if (result !== false) {
+												setStartedAt(new Date().toISOString())
+												setNote('')
+											}
+										})
+									}}
+								>
+									{t('重新画这套造型的候选')}
+								</Button>
+							</span>
+						)
+					}
+				>
+					<span role="status" data-testid={`costume-empty-${group.costumeId}`}>
+						{group.drawing === true
+							? t('这套造型的候选正在画。')
+							: t('这套造型还没有画出来的候选。')}
+					</span>
+				</ProductionNotice>
+			</fieldset>
+		)
+	}
+
 	const redrawDisabled =
 		readonly || commands.busy || drawing || !note.trim() || !baseCandidate
 
@@ -226,10 +293,12 @@ export function CostumeSection({
 									{current && <Check size={14} aria-hidden="true" />}
 								</span>
 							</label>
-							{current && (
+							{current ? (
 								<span className={styles.candidateBadge} aria-hidden="true">
 									<Check size={13} strokeWidth={1.8} />
 								</span>
+							) : (
+								<span className={styles.candidateCircle} aria-hidden="true" />
 							)}
 							{showProgress && isBase && (
 								<span className={styles.shimmerOverlay}>
@@ -245,6 +314,17 @@ export function CostumeSection({
 					)
 				})}
 			</Card>
+
+			<p
+				className={styles.selectionHint}
+				data-testid={`costume-selection-hint-${group.costumeId}`}
+			>
+				{group.current
+					? t('已选用方案 {{value}} · 点其他方案可以改选', {
+							value: group.current.candidateIndex,
+						})
+					: t('点一张选用 · 不选时定稿将采用方案 1')}
+			</p>
 
 			{group.error && (
 				<ProductionNotice kind="warning">

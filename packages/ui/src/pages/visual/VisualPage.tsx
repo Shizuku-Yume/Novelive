@@ -251,6 +251,7 @@ function WorkbenchHeader({
 						<Dropdown
 							label={t('更多')}
 							className={buttonClasses('ghost')}
+							triggerTestId="visual-more"
 							trigger={
 								<>
 									<Ellipsis aria-hidden="true" size={16} />

@@ -87,7 +87,9 @@
 	box-shadow: var(--shadow-glass);
 }
 
-/* 空槽：可拖放上传区。虚线下沉底 + 居中天平图标，悬停/聚焦/拖入提亮。 */
+/* 空槽：可拖放上传区。虚线下沉底 + 居中天平图标，悬停/聚焦/拖入提亮。
+   虚线用 color-outline 一档（D-11）——上传区是创作者唯一能补参考的入口，
+   hairline-strong 在深色下几近消失。 */
 .refEmpty {
 	display: flex;
 	flex-direction: column;
@@ -95,7 +97,7 @@
 	justify-content: center;
 	gap: var(--space-2);
 	padding: var(--space-3);
-	border: 1px dashed var(--hairline-strong);
+	border: 1.5px dashed var(--color-outline);
 	border-radius: var(--radius-md);
 	background: var(--surface-sunken);
 	color: var(--color-outline);
@@ -438,6 +440,32 @@
 	background: var(--color-primary);
 	color: var(--color-on-primary);
 	pointer-events: none;
+}
+
+/* 未选中候选的空圈（视觉门禁 D-03）：与选中对勾徽章同一位置同一
+   尺寸的细线圆环——「这是单选、点我选用」的静态可供性不再只靠
+   悬停浮起。玻璃 veil 底让圆环在任何候选图上都看得出来。 */
+.candidateCircle {
+	position: absolute;
+	z-index: 2;
+	top: var(--space-px-6);
+	right: var(--space-px-6);
+	width: 20px;
+	height: 20px;
+	border: 1.5px solid var(--color-outline);
+	border-radius: var(--radius-full);
+	background: var(--veil-90);
+	box-shadow: var(--shadow-chip);
+	pointer-events: none;
+}
+
+/* 选用状态行（D-03）：网格下方一句恒显的状态说明——未选时明示
+   「不选时定稿将采用方案 1」（installCostumeCandidate 首次安装退回
+   最新版第一张的事实），已选时指出可以改选。 */
+.selectionHint {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
 }
 
 /* 重画进行中的覆盖：与 bible 页 shimmerOverlay 同一语言——

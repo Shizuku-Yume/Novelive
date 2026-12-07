@@ -515,10 +515,10 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 				).toHaveCount(0)
 				// Ada 的角色卡：EPUB 筛选把人设图裁进造型候选（source 'epub'，
 				// 批次第一张）——筛选裁决真的跑过。rail 项 testid 按 cardId
-				// 命名，按可见文本进卡：候选组落库前角色名回退成「角色 N」，
-				// 首批造型候选是画风定稿的尾随效果、按盒带速度烧完，名字的
-				// 出现本身就要开闸 draining——裸 click 的默认超时会在并发
-				//  sweep 下确定性超时。
+				// 命名，按可见文本进卡。任务 08 返工（W2-06）后设定集角色名
+				// 直接投影在卡数据上——rail 行名从候选批次落库前起就是真名，
+				// 「名字出现」不再是批次落库的代理，这个 drain 只剩「行进卡」
+				// 的语义；批次的落定由后面 costume-block 的开闸 drain 覆盖。
 				const adaItem = page2
 					.getByTestId('visual-rail')
 					.locator('[data-testid^="visual-rail-item-"]', { hasText: 'Ada' })
@@ -526,12 +526,26 @@ test('polish gate journey: the maintainer path end to end in one serial flow', a
 					gateDir,
 					() => adaItem.isVisible().catch(() => false),
 					Date.now() + 240_000,
-					'Ada 角色卡候选组落库（rail 行带角色名）',
+					'Ada 角色卡出现在左栏',
 				)
 				await adaItem.click()
 				const characterCard = page2.getByTestId('character-card')
 				await expect(characterCard).toBeVisible()
 				const costumeBlocks = page2.locator('[data-testid^="costume-block-"]')
+				// 首批批次在定稿画风时同步点火、请求扣在关着的门内——
+				// costume-block 的出现（版本落库）本身是批次落定的证据，
+				// 开闸 draining 等它，不能裸等（批次请求不到闸外永不落库；
+				// 空组渲染 testid 也在——W2-04——有版本才有候选图可等）。
+				await drainOpen(
+					gateDir,
+					() =>
+						costumeBlocks
+							.first()
+							.isVisible()
+							.catch(() => false),
+					Date.now() + 240_000,
+					'首批造型候选组落库（costume-block 出现）',
+				)
 				const costumeTestId = await costumeBlocks
 					.first()
 					.getAttribute('data-testid', { timeout: 60_000 })

@@ -199,6 +199,12 @@ test.describe('视觉设定工作台', () => {
 				.slice(1)
 				.map((id) => id.replace('visual-rail-item-', ''))
 			expect(characterIds.length).toBeGreaterThanOrEqual(2)
+			// 左栏实名（W2-06）：任务 06 把设定集角色名直接投影到卡数据上，
+			// 候选批次落库前左栏也必须显示真名——「角色 N」序号回落永不出现
+			// （磁带世界里 Ada/Bob 的名字在综合阶段就已解析进设定集）。
+			await expect(railItem(page, characterIds[0])).toContainText('Ada')
+			await expect(railItem(page, characterIds[1])).toContainText('Bob')
+			await expect(rail).not.toContainText(/角色 \d/)
 
 			// ---- 一次一张卡：选中态跟左栏 aria-current 与 URL ?card= 同步 ----
 			await expect(railItem(page, 'style')).toHaveAttribute(
@@ -332,6 +338,16 @@ test.describe('视觉设定工作台', () => {
 			)
 			await expect(firstBatch.first()).toBeVisible({ timeout: 120_000 })
 			await expectImagesLoaded(costumeBlocks.first().locator('img'))
+
+			// ---- 造型候选的选择可供性（D-03）：未选用时网格下方恒显提示
+			// 「不选时定稿将采用方案 1」（installCostumeCandidate 首次安装退回
+			// 最新版第一张的事实），每张未选中候选图右上角是空圈、选中态
+			// 同一位置是对勾徽章——静态可供性不再只靠悬停浮起。初始没有任何
+			// current 指针（首次安装前），提示必须走未选用分支。
+			const hint = page.getByTestId(`costume-selection-hint-${costumeId}`)
+			await expect(hint).toBeVisible()
+			await expect(hint).toContainText('方案 1')
+			await expect(hint).not.toContainText('已选用')
 			// ---- 参考图操作：换一张（可选其他角色的裁图）、删除、上传 ----
 			// 顺序按磁带录制（drive.ts）：参考图操作在重画之前，上传随即卸除
 			// ——它们本身不产生模型请求，但上传的随机落盘路径会泄进演出请求体
@@ -542,6 +558,27 @@ test.describe('视觉设定工作台', () => {
 					Math.min(cardBox.x + cardBox.width, panelBox.x + panelBox.width) -
 					Math.max(cardBox.x, panelBox.x)
 				expect(overlapX).toBeLessThanOrEqual(0)
+			}
+
+			// ---- 页头操作组让位（D-04）：Agent 面板打开时页头的计数 /
+			// 全部定稿 / 更多仍然完整可见、不与面板 bounding box 水平重叠
+			// （padding-inline-end 与 centerColumn 同链）。
+			const headerTargets = [
+				page.getByTestId('visual-count'),
+				page.getByTestId('finalize-all'),
+				// 页头「更多」触发钮有专属 testid（卡头同名 Dropdown 并存时不串）。
+				page.getByTestId('visual-more'),
+			]
+			for (const target of headerTargets) {
+				await expect(target).toBeVisible()
+				const box = await target.boundingBox()
+				expect(box).not.toBeNull()
+				if (box && panelBox) {
+					const overlapX =
+						Math.min(box.x + box.width, panelBox.x + panelBox.width) -
+						Math.max(box.x, panelBox.x)
+					expect(overlapX).toBeLessThanOrEqual(0)
+				}
 			}
 			// 发条消息：chat.send 带 visual position（卡语境）；面板里用户消息
 			// 上屏即证明整条 send 链路走完（strict 回放覆盖 Agent 的应答轮）。

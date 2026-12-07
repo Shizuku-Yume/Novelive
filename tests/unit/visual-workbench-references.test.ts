@@ -238,7 +238,7 @@ test('setCharacterReference installs another character’s crop (multi-person mi
 	)
 	expect(references[0]).toEqual({
 		path: 'source/imports/illustrations/crops/duo-subaru-body.png',
-		description: '全身参考（裁自插图 duo）',
+		description: 'duo · 全身参考',
 	})
 	// 持久化到设定集（03 的同一条写路径）。
 	expect((await readReferences('traveler'))[0]?.path).toBe(
@@ -252,10 +252,10 @@ test('setCharacterReference installs another character’s crop (multi-person mi
 		'face',
 		'solo:traveler:face',
 	)
-	expect(next[0]?.description.startsWith('全身参考')).toBe(true)
+	expect(next[0]?.description.endsWith('全身参考')).toBe(true)
 	expect(next[1]).toEqual({
 		path: 'source/imports/illustrations/crops/solo-emilia-face.png',
-		description: '脸部参考（裁自插图 solo）',
+		description: 'solo · 脸部参考',
 	})
 })
 
@@ -348,10 +348,10 @@ test('removeCharacterReference drops only the target slot and never touches the 
 		'full',
 	)
 	expect(
-		references.some((entry) => entry.description.startsWith('全身参考')),
+		references.some((entry) => entry.description.endsWith('全身参考')),
 	).toBe(false)
 	expect(
-		references.some((entry) => entry.description.startsWith('脸部参考')),
+		references.some((entry) => entry.description.endsWith('脸部参考')),
 	).toBe(true)
 	// companion 的引用与裁图文件本身都不受影响。
 	expect((await readReferences('companion'))[0]?.path).toBe(
@@ -377,7 +377,7 @@ test('uploadCharacterReference validates, normalizes and installs the upload', a
 		'full',
 		source,
 	)
-	expect(references[0]?.description).toBe('全身参考（创作者上传）')
+	expect(references[0]?.description).toBe('创作者上传 · 全身参考')
 	expect(references[0]?.path).toMatch(/^source\/references\/upload-.+\.png$/)
 	// 归一化复制真实落在工程里，且是 sharp 可解码的 PNG。
 	const uploadedPath = references[0]?.path

@@ -678,6 +678,11 @@ export function addCandidateVersion(
  * 样张组的全部意义就是画风未定稿的纯文字兜底作品的画风探索——对它
  * 适用门禁会让无参考作品唯一的画风迭代入口必然报错（契约 §3 的字面
  * 规则以角色造型候选为对象；修订见任务文件 Notes）。
+ *
+ * 空组重试（视觉门禁 W2-04 界面侧）：组还没有任何候选版本时（首批整组
+ * 失败/崩溃、数据库没有版本行）没有基底可指——返回无基底形状，session
+ * 按首批语义起批（人物参考沿用插图裁图通道，与首批补画同源）；版本
+ * 已存在时指定候选不存在仍是调用方错误（「没有这个版本的候选」不变）。
  */
 export function prepareRedraw(
 	project: Project,
@@ -690,12 +695,22 @@ export function prepareRedraw(
 		note: string
 		count: number
 	},
-): { cachePath: string } {
+): { cachePath?: string; note: string } {
 	if (input.cardId !== 'style' && !styleFinal(project, workId))
 		workbenchFail('visual_style_not_final', '画风定稿后才能重画造型候选')
 	const card = readCard(project, workId, input.cardId)
 	if (!card) workbenchFail('invalid_config', '这张卡不存在，请刷新后重试')
-	if (!input.note.trim()) workbenchFail('invalid_config', '修改意见不能为空')
+	const firstBatch = !latestVersion(
+		project,
+		workId,
+		input.cardId,
+		input.costumeId,
+	)
+	// 空组重试（首批整组失败/崩溃后没有任何候选版本）没有基底可指、
+	// 也没有修改意见可写——豁免 note 非空校验并代写一句事实描述
+	// （直进模型提示词的指令属后端职责，UI 不代写模型指令）。
+	if (!input.note.trim() && !firstBatch)
+		workbenchFail('invalid_config', '修改意见不能为空')
 	const row = project.database
 		.prepare(
 			`SELECT cache_path FROM visual_candidate
@@ -709,8 +724,11 @@ export function prepareRedraw(
 			input.baseVersion,
 			input.baseCandidateIndex,
 		) as { cache_path: string } | undefined
-	if (!row) workbenchFail('invalid_config', '没有这个版本的候选，请刷新后重试')
-	return { cachePath: row.cache_path }
+	if (!row) {
+		if (firstBatch) return { note: input.note.trim() || '重出这套造型的候选' }
+		workbenchFail('invalid_config', '没有这个版本的候选，请刷新后重试')
+	}
+	return { cachePath: row.cache_path, note: input.note }
 }
 
 /**

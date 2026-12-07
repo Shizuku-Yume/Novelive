@@ -1454,11 +1454,11 @@ export async function open(
 					references: [
 						{
 							path: crop.bodyCropPath,
-							description: `全身参考（裁自插图 ${crop.sourceIllustrationId}）`,
+							description: `${crop.sourceIllustrationId} · 全身参考`,
 						},
 						{
 							path: crop.faceCropPath,
-							description: `脸部参考（裁自插图 ${crop.sourceIllustrationId}）`,
+							description: `${crop.sourceIllustrationId} · 脸部参考`,
 						},
 						...(character.references ?? []).filter(
 							(reference) =>
@@ -2564,7 +2564,7 @@ export async function open(
 											version,
 											count: input.count,
 											firstVolumeChapters: work.chapterIds,
-											note: input.note,
+											note: base.note,
 											baseCachePath: base.cachePath,
 										},
 									)
@@ -2584,7 +2584,7 @@ export async function open(
 											costume,
 											{
 												baseCachePath: base.cachePath,
-												note: input.note,
+												note: base.note,
 												count: input.count,
 												version,
 											},
@@ -2598,11 +2598,17 @@ export async function open(
 										cachePath: candidate.cachePath,
 										source: 'redraw' as const,
 									})),
-									note: input.note,
-									base: {
-										version: input.baseVersion,
-										candidateIndex: input.baseCandidateIndex,
-									},
+									note: base.note,
+									// 空组重试没有真实基底——版本历史不虚指 base
+									// （prepareRedraw 无 cachePath 即首批语义）。
+									...(base.cachePath
+										? {
+												base: {
+													version: input.baseVersion,
+													candidateIndex: input.baseCandidateIndex,
+												},
+											}
+										: {}),
 								})
 							if (batch.failed) workbenchFailed.set(key, batch.failed)
 							else workbenchFailed.delete(key)

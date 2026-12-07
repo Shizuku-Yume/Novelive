@@ -305,6 +305,63 @@ test('prepareRedraw validates the style gate, the note and the base candidate', 
 	).toBe('candidates/characters/emilia/default/costume-1.webp')
 })
 
+test('prepareRedraw tolerates a missing base for empty groups and supplies the default note', async () => {
+	// 空组重试（W2-04 后端）：首批整组失败/崩溃后组没有任何候选版本——
+	// 指定的基底必然不存在，但这不是调用方错误：返回无基底形状（首批
+	// 语义），note 缺省时后端代写事实描述（直进模型提示词，UI 不代写）。
+	using project = await Project.open(root)
+	registerStyleAndEmilia(project)
+	finalizeCard(project, ref.workId, 'style')
+	// 不 seedVersion——组是空的。
+	const empty = prepareRedraw(project, ref.workId, {
+		cardId: 'emilia',
+		costumeId: 'default',
+		baseVersion: 1,
+		baseCandidateIndex: 1,
+		note: '',
+		count: 2,
+	})
+	expect(empty.cachePath).toBeUndefined()
+	expect(empty.note).toBe('重出这套造型的候选')
+	// 创作者写了意见时原样采用（trim 后非空）。
+	const withNote = prepareRedraw(project, ref.workId, {
+		cardId: 'emilia',
+		costumeId: 'default',
+		baseVersion: 1,
+		baseCandidateIndex: 1,
+		note: ' 换一种姿势 ',
+		count: 2,
+	})
+	expect(withNote.cachePath).toBeUndefined()
+	expect(withNote.note).toBe('换一种姿势')
+	// 组已有版本后：未知基底恢复为调用方错误（空 note 也恢复门禁）。
+	seedVersion(project)
+	expect(
+		failCode(() =>
+			prepareRedraw(project, ref.workId, {
+				cardId: 'emilia',
+				costumeId: 'default',
+				baseVersion: 9,
+				baseCandidateIndex: 1,
+				note: '改',
+				count: 2,
+			}),
+		),
+	).toBe('invalid_config')
+	expect(
+		failCode(() =>
+			prepareRedraw(project, ref.workId, {
+				cardId: 'emilia',
+				costumeId: 'default',
+				baseVersion: 1,
+				baseCandidateIndex: 1,
+				note: '',
+				count: 2,
+			}),
+		),
+	).toBe('invalid_config')
+})
+
 test('resolveVersionCandidate returns the stored path and rejects unknown versions', async () => {
 	using project = await Project.open(root)
 	registerStyleAndEmilia(project)

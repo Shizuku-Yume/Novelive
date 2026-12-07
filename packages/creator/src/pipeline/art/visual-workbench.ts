@@ -336,6 +336,9 @@ export async function drawCostumeBatch(
  * 「在这张基础上改」：以基底候选为身份参考重画 count 张，修改意见进内容段
  * （第一张参考图即基底——模型照着它改）。候选 id 按版本号命名
  * （redraw-v<version>-<i>），版本之间路径互不覆盖，历史完整保留。
+ * 空组重试（视觉门禁 W2-04）：组没有任何候选版本时没有基底可指——
+ * baseCachePath 缺省即首批语义（无身份参考，修改意见仍进内容段），
+ * 参考图与 drawCostumeBatch 同一 selectStyleReferences 来源。
  */
 export async function redrawCostumeBatch(
 	ctx: ArtContext,
@@ -343,7 +346,7 @@ export async function redrawCostumeBatch(
 	character: ArtBible['characters'][number],
 	costume: NonNullable<ArtBible['characters'][number]['costumes']>[number],
 	input: {
-		baseCachePath: string
+		baseCachePath?: string
 		note: string
 		count: number
 		version: number
@@ -377,11 +380,15 @@ export async function redrawCostumeBatch(
 				character,
 				costume,
 				[
-					{
-						role: 'identity',
-						path: input.baseCachePath,
-						label: `${character.id} base candidate to modify`,
-					},
+					...(input.baseCachePath
+						? [
+								{
+									role: 'identity' as const,
+									path: input.baseCachePath,
+									label: `${character.id} base candidate to modify`,
+								},
+							]
+						: []),
 					...selectStyleReferences(bible.style, 'character', character.figure),
 				],
 				input.note,

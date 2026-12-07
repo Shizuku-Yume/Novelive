@@ -16,12 +16,20 @@
 .input {
 	width: 100%;
 	padding: var(--space-px-10) var(--space-px-14);
-	border: 1px solid var(--white-80);
+	border: 1px solid var(--hairline-strong);
 	border-radius: var(--radius-md);
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
 	font-size: var(--text-14);
+}
+/* 亮色下白色透明层（--white-*）画在纯白抬升卡（--surface-raised）上
+   时边框与底色全部不可见（视觉门禁 D-02）——输入框就是「可编辑」
+   的语义本身，改用 hairline-strong 边框 + 纸感下沉底让人看见。
+   边框替换对暗色同样生效（white-80 α.08 → hairline-strong α.11 微提
+   一档，深卡上依然清晰）；只有下沉底是亮色限定，暗色背景保持原样。 */
+:global(:root:not([data-theme="dark"])) .input {
+	background: var(--surface-sunken);
 }
 
 .secretShell {

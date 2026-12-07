@@ -203,10 +203,11 @@ test.describe('M4 longform and queue', () => {
 					name: '画风',
 					exact: true,
 				})
-				// 角色卡的左栏标题取自候选组的角色名：草稿状态还没有候选组，
-				// 回退成「角色 N」（角色名在定稿画风、候选落库后才出现）——不能
-				// 按名字匹配。本书第一章只有 Ada 一个主要角色，画风卡之后的第一
-				// 个非画风 rail 行就是她的卡（visual-workbench.spec 的枚举手法）。
+				// 角色卡的左栏标题是设定集投影的角色名（任务 08 返工 W2-06：
+				// 候选组落库前也是真名）——但磁带夹具的合成设定集 responder
+				// 起的名字按内容漂移、不宜当成定位锚：本书第一章只有 Ada 一个
+				// 主要角色，画风卡之后的第一个非画风 rail 行就是她的卡
+				//（visual-workbench.spec 的枚举手法）。
 				const adaItem = page
 					.getByTestId('visual-rail')
 					.locator(

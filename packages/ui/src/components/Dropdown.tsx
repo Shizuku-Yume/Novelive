@@ -20,11 +20,14 @@ export function Dropdown({
 	label,
 	items,
 	className,
+	triggerTestId,
 }: {
 	trigger: ReactNode
 	label: string
 	items: DropdownItem[]
 	className?: string
+	/** e2e 锚点：透传到触发钮的 data-testid（多个同名「更多」并屏时区分宿主）。 */
+	triggerTestId?: string
 }) {
 	const [open, setOpen] = useState(false)
 	const [position, setPosition] = useState({ top: 0, right: 0, maxHeight: 0 })
@@ -107,6 +110,7 @@ export function Dropdown({
 				title={label}
 				aria-haspopup="menu"
 				aria-expanded={open}
+				data-testid={triggerTestId}
 				onClick={() => {
 					const rect = button.current?.getBoundingClientRect()
 					if (rect)

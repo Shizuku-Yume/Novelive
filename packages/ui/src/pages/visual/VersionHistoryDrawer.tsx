@@ -1,4 +1,5 @@
 import { History } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { Button } from '../../components/Button'
 import { Drawer } from '../../components/Extended'
 import { scoped } from '../../i18n'
@@ -8,8 +9,15 @@ import { useVisualCommands } from './useVisualCommands'
 
 const t = scoped('visual')
 
-function formatTime(epochMs: number): string {
-	return new Date(epochMs).toLocaleString()
+/** 时间戳跟随界面语言（模式同 packages/ui/src/format/cost.ts:9）——
+ *  不传 locale 时 Electron 落到 en-US，中文界面里出现
+ *  「12/7/2026, 3:25:15 AM」式歧义日期（视觉门禁 D-07）；
+ *  dateStyle medium + timeStyle short 去掉秒与 AM/PM 噪音。 */
+function formatTime(epochMs: number, language: string): string {
+	return new Date(epochMs).toLocaleString(language, {
+		dateStyle: 'medium',
+		timeStyle: 'short',
+	})
 }
 
 /**
@@ -37,6 +45,7 @@ export function VersionHistoryDrawer({
 	onClose(): void
 }) {
 	const commands = useVisualCommands(workId)
+	const { i18n } = useTranslation()
 
 	async function restore(version: number, candidateIndex: number) {
 		if (!group) return
@@ -74,7 +83,7 @@ export function VersionHistoryDrawer({
 										? t('版本 {{value}}（最新）', { value: version.version })
 										: t('版本 {{value}}', { value: version.version })}
 								</span>
-								<span>{formatTime(version.createdAt)}</span>
+								<span>{formatTime(version.createdAt, i18n.language)}</span>
 								{version.base ? (
 									<span className={styles.versionBase}>
 										{t('基于版本 {{value}}', { value: version.base.version })}

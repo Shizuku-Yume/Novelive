@@ -9,9 +9,13 @@ import { finalizeTriggeredStart, useVisualCommands } from './useVisualCommands'
 
 const t = scoped('visual')
 
-/** 卡名解析：角色卡用候选组带的角色名，缺失退回序数，绝不显示内部 id。 */
+/** 卡名解析：任务 06 返工把设定集角色名直接投影到卡数据上
+ *  （`card.characterName`——候选批次落库前左栏与确认弹窗也能显示真名，
+ *  视觉门禁 W2-06）；快照缺该字段时回落候选组带的名字，
+ *  再缺退回序数，绝不显示内部 id。 */
 export function visualCardName(visual: Visual, card: VisualCard): string {
 	if (card.kind === 'style') return t('画风')
+	if (card.characterName) return card.characterName
 	const group = visual.groups.find((entry) => entry.cardId === card.cardId)
 	if (group?.characterName) return group.characterName
 	const index = visual.cards

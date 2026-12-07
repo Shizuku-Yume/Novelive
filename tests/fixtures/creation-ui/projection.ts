@@ -600,11 +600,11 @@ export async function installProjection(app: ElectronApplication) {
 							references: [
 								{
 									path: 'creation-ui/reference-1.png',
-									description: '全身参考（裁自插图 cover）',
+									description: 'cover · 全身参考',
 								},
 								{
 									path: 'creation-ui/reference-2.png',
-									description: '脸部参考（裁自插图 cover）',
+									description: 'cover · 脸部参考',
 								},
 							],
 						})
@@ -761,7 +761,7 @@ export async function installProjection(app: ElectronApplication) {
 					// 脸部第二——出图管线拿 references[0] 当身份参考）；路径指向
 					// 各 spec 写进 userData 缓存的 creation-ui/reference-N.png，
 					// 与候选 cachePath 同一份可服务副本语义。description 沿用后端
-					// 写入格式「全身参考（裁自插图 …）」。appearance 填满三类字段：
+					// 写入格式「插图 N · 全身参考」。appearance 填满三类字段：
 					// 描述句是原文事实，锚点/主色是插图看得见的细节——工作台按
 					// 字段标明来自插图还是原文时需要两类都有得渲染。
 					case 'bible.get':
@@ -794,11 +794,11 @@ export async function installProjection(app: ElectronApplication) {
 									references: [
 										{
 											path: 'creation-ui/reference-1.png',
-											description: '全身参考（裁自插图 cover）',
+											description: 'cover · 全身参考',
 										},
 										{
 											path: 'creation-ui/reference-2.png',
-											description: '脸部参考（裁自插图 cover）',
+											description: 'cover · 脸部参考',
 										},
 									],
 								},

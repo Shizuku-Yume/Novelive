@@ -78,68 +78,6 @@
 	white-space: pre-wrap;
 }
 
-/* 参考图缩略图行 */
-.refs {
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--space-2);
-}
-
-.refThumb {
-	position: relative;
-	width: 72px;
-	height: 96px;
-	overflow: hidden;
-	border: 1px solid var(--divider);
-	border-radius: var(--radius-md);
-	background: var(--color-surface-container-high);
-}
-
-.refThumb img {
-	display: block;
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
-}
-
-.refFallback {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 100%;
-	height: 100%;
-	color: var(--color-outline);
-}
-
-/* 样张候选网格（沿用确认页的 3 列网格与候选卡语义） */
-.grid {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: var(--space-4);
-}
-
-/* 窄宽度（1440 + Agent 面板打开时中区约 500px）：候选降为两列，
-   操作按钮永远一行排开，不逐字竖折（文字不换行、省字距保形）。 */
-@container (max-width: 660px) {
-	.grid {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-}
-
-.cell {
-	display: grid;
-	gap: var(--space-1);
-	min-width: 0;
-}
-
-.cellActions {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	overflow-x: auto;
-	scrollbar-width: none;
-}
-
 .preview {
 	border-radius: var(--radius-lg);
 	overflow: hidden;
@@ -185,6 +123,18 @@
 		box-shadow var(--dur-fast) var(--ease-out);
 }
 
+.refThumbButton img {
+	display: block;
+	width: auto;
+	max-width: 100%;
+	height: 100%;
+	/* 宽度触顶（超宽图）时高度退让，由 object-fit contain 在钉死的高框里
+	   缩放——不出现横向溢出，也不拉伸变形。 */
+	max-height: 100%;
+	object-fit: contain;
+	transition: box-shadow var(--dur-fast) var(--ease-out);
+}
+
 .thumbButton:hover img {
 	box-shadow: var(--shadow-glass);
 }
@@ -195,8 +145,122 @@
 	box-shadow: var(--shadow-focus);
 }
 
+.refThumbButton:hover img {
+	box-shadow: var(--shadow-glass);
+}
+
+.refThumbButton:focus-visible img {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
 .thumb[data-selected="true"] .thumbButton img {
 	border-color: var(--accent-border-20);
+}
+
+/* 参考图横排（D-05）：不再是 72×96 cover 裁切拇指图——让创作者判断
+   「这组参考图代表的画风对不对」需要看得清线条与上色，改为横躺一排
+   的大图（contain 不裁切、高度随容器 160–220px，宽度按图比例自适应），
+   点击或 Expand 角标开预览 Modal 放大（与样张组同一查看范式）。 */
+.refs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: var(--space-3);
+}
+
+.refThumb {
+	position: relative;
+	height: 160px;
+	/* 超宽横幅参考（横版彩插）宽度按纵横比撑开时可超出行宽——wrap 行内
+	   max-width 只有在自身有确定宽度上限时才生效，钉死后 img 的
+	   max-width:100% 链条才咬得住（contain 缩小不裁切）。 */
+	max-width: 100%;
+	overflow: hidden;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-container-high);
+}
+
+/* 宽余量（容器 >= 1100px，1920 无面板）：再放大一档，与角色参考槽
+   的容器查询同一模式。 */
+@container (min-width: 1100px) {
+	.refThumb {
+		height: 200px;
+	}
+}
+
+.refThumbButton {
+	display: block;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: zoom-in;
+}
+
+.refThumbButton:focus-visible {
+	outline: none;
+}
+
+/* Expand 角标：与样张组 .zoom 同一语言——悬停/聚焦浮现的玻璃圆钮。 */
+.refZoom {
+	position: absolute;
+	z-index: 2;
+	top: var(--space-2);
+	left: var(--space-2);
+	width: 26px;
+	height: 26px;
+	border: 1px solid var(--divider);
+	border-radius: var(--radius-full);
+	background: var(--veil-90);
+	box-shadow: var(--shadow-chip);
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.refThumb:hover .refZoom,
+.refThumb:focus-within .refZoom {
+	opacity: 1;
+}
+
+.refFallback {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 160px;
+	height: 100%;
+	color: var(--color-outline);
+}
+
+/* 样张候选网格（沿用确认页的 3 列网格与候选卡语义） */
+.grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-4);
+}
+
+/* 窄宽度（1440 + Agent 面板打开时中区约 500px）：候选降为两列，
+   操作按钮永远一行排开，不逐字竖折（文字不换行、省字距保形）。 */
+@container (max-width: 660px) {
+	.grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+.cell {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.cellActions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	overflow-x: auto;
+	scrollbar-width: none;
 }
 
 .caption {
@@ -256,6 +320,14 @@
 	font-size: var(--text-12);
 	white-space: nowrap;
 	cursor: pointer;
+}
+
+/* 「用这张」是决定性操作、「在这张基础上改」是次要操作——两个同权重
+   文字按钮并排时分不出主次（D-11）：用这张升半档（primary 色 +
+   600 字重），改留在 ghost 安静档。 */
+.actionPrimary {
+	color: var(--color-primary);
+	font-weight: 600;
 }
 
 .action:hover:not(:disabled) {

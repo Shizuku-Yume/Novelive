@@ -142,8 +142,15 @@ export async function listCharacterCrops(
  * 写入同源，不依赖位置启发。
  */
 export function slotOf(description: string): ReferenceSlot | undefined {
-	if (description.startsWith('全身参考')) return 'full'
-	if (description.startsWith('脸部参考')) return 'face'
+	// 写入格式是「<来源> · 全身参考」（识别信息前置，V-02）；旧工程与旧
+	// 磁带里的「全身参考（…）」持久条目不迁移——两种格式都识别为同一
+	// 槽位，写入端只产生新格式。新格式锚定后缀（· 全身参考$）而非子串：
+	// 杂项/历史自定义描述只要含这几个字就会被归槽，后缀锚定把匹配面
+	// 收窄到写入端真正产生的形状。
+	if (description.startsWith('全身参考') || description.endsWith('· 全身参考'))
+		return 'full'
+	if (description.startsWith('脸部参考') || description.endsWith('· 脸部参考'))
+		return 'face'
 	return undefined
 }
 
@@ -241,7 +248,9 @@ export async function setCharacterReference(
 	const slotLabel = slot === 'full' ? '全身参考' : '脸部参考'
 	const entry: ReferenceEntry = {
 		path: match.cachePath,
-		description: `${slotLabel}（裁自插图 ${match.illustrationId}）`,
+		// 识别信息前置（V-02）：槽位 caption 宽有限，插图编号必须在
+		// 省略号之前，「插图 N · 全身参考」式的可见前缀才带区分信息。
+		description: `${match.illustrationId} · ${slotLabel}`,
 	}
 	const references = installReference(character.references ?? [], slot, entry)
 	await writeCharacterEntry(project, characterId, {
@@ -310,7 +319,7 @@ export async function uploadCharacterReference(
 	const slotLabel = slot === 'full' ? '全身参考' : '脸部参考'
 	const entry: ReferenceEntry = {
 		path,
-		description: `${slotLabel}（创作者上传）`,
+		description: `创作者上传 · ${slotLabel}`,
 	}
 	const references = installReference(character.references ?? [], slot, entry)
 	await writeCharacterEntry(project, characterId, {

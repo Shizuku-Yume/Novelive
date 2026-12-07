@@ -358,6 +358,9 @@ export const productionCommands = {
 	// 重画 count 张，写为新版本（历史保留）。画风未定稿报
 	// visual_style_not_final；画风兜底样张用 cardId 'style' +
 	// costumeId 'sample'。批次落库后即返回快照，绘制完成后快照再推。
+	// 空组重试（W2-04：首批整组失败/崩溃后没有任何候选版本）：基底缺失时
+	// 后端按首批语义起批（无 identity 参考），note 可空——后端代写默认
+	// 意见；组已有版本时 note 为空仍报 invalid_config。
 	'production.redrawCandidates': {
 		input: obj({
 			...work,
@@ -365,7 +368,7 @@ export const productionCommands = {
 			costumeId: entityId,
 			baseVersion: int({ minimum: 1 }),
 			baseCandidateIndex: int({ minimum: 1 }),
-			note: str({ minLength: 1 }),
+			note: str(),
 			count: int({ minimum: 1, maximum: 4 }),
 		}),
 		output: productionSnapshotSchema,

@@ -350,7 +350,7 @@ test('production.setCharacterReference assigns a crop and returns updated refere
 		expect(result.references[0]?.path).toMatch(
 			/^production\/[0-9a-f]{64}\.png$/,
 		)
-		expect(result.references[0]?.description).toBe('全身参考（裁自插图 duo）')
+		expect(result.references[0]?.description).toBe('duo · 全身参考')
 		// 删除同一槽位后 references 里不再有全身条目。
 		const removed = (await runtime.registry.run(
 			'production.removeCharacterReference',
@@ -451,7 +451,7 @@ test('production.uploadCharacterReference rejects non-image input with invalid_c
 			},
 			new AbortController().signal,
 		)) as { references: { path: string; description: string }[] }
-		expect(result.references[0]?.description).toBe('脸部参考（创作者上传）')
+		expect(result.references[0]?.description).toBe('创作者上传 · 脸部参考')
 		expect(result.references[0]?.path).toMatch(
 			/^production\/[0-9a-f]{64}\.png$/,
 		)
@@ -530,7 +530,7 @@ test('reference outputs and bible.get derive the structured slot server-side in 
 		)
 		expect(traveler).toBeDefined()
 		const slotted = traveler?.references?.find((reference) =>
-			reference.description.startsWith('全身参考'),
+			reference.description.endsWith('全身参考'),
 		)
 		const legacy = traveler?.references?.find(
 			(reference) => reference.description === '创作者早年提供的参考',

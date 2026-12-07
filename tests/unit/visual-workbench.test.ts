@@ -633,7 +633,10 @@ test('contract registers the four workbench commands and drops the confirm-point
 	expect(commands).not.toHaveProperty('production.confirmVisual')
 	expect(commands).not.toHaveProperty('production.regenerateCandidates')
 
-	// redrawCandidates 的输入校验：note 必填、count 1–4。
+	// redrawCandidates 的输入校验：count 1–4；note 在契约层可空——
+	// 空组重试（W2-04：首批整组失败/崩溃后没有任何候选版本）没有修改
+	// 意见可写，后端按首批语义起批并代写默认意见；组已有版本时空 note
+	// 仍被 prepareRedraw 的运行期门禁 invalid_config 拦下（非 schema 层）。
 	const redraw = compile(commands['production.redrawCandidates'].input)
 	expect(
 		redraw.check({
@@ -656,7 +659,7 @@ test('contract registers the four workbench commands and drops the confirm-point
 			note: '',
 			count: 2,
 		}),
-	).toBe(false)
+	).toBe(true)
 	expect(
 		redraw.check({
 			workId,

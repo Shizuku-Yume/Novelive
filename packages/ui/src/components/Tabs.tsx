@@ -52,6 +52,7 @@ export function Tabs<Key extends string>({
 				containerRef={listRef}
 				activeSelector='[aria-selected="true"]'
 				axis="both"
+				className={styles.indicator}
 			/>
 			{tabs.map(({ key, label: text, icon: Icon }) => (
 				<button

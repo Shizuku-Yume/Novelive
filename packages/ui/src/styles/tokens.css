@@ -222,28 +222,28 @@
 		"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
 		"Source Han Sans SC", "WenQuanYi Micro Hei", monospace;
 
-	/* 圆角：物理阶梯（sm→xl）只被语义层引用，组件一律写语义 Token */
-	--radius-sm: 0.25rem;
-	--radius-md: 0.5rem;
-	--radius-lg: 0.75rem;
-	--radius-xl: 1rem;
+	/* 圆角：物理阶梯只被语义层引用，组件一律写语义 Token */
+	--radius-sm: 6px;
+	--radius-md: 10px;
+	--radius-lg: 12px;
+	--radius-xl: 16px;
+	--radius-shell-px: 20px;
 	--radius-full: 9999px;
 
-	/* 语义圆角（DESIGN.md 五档约定）：
-	   shell 16px 壳层（侧边栏、Agent 面板、Modal、抽屉前缘）
-	   card 12px 卡片层（卡片、面板、舞台、浮层菜单/Toast/空态图标）
-	   inset 8px 内嵌层（嵌套子卡、行悬停、缩略图、瓷贴）
-	   control 8px 控件层（按钮、输入框、下拉、搜索、分段容器）
-	   tag 4px 标签层（Chip、状态标签、角标、kbd、≤24px 控件、分段项） */
-	--radius-shell: var(--radius-xl);
-	--radius-card: var(--radius-lg);
-	--radius-inset: var(--radius-md);
+	/* 语义圆角（同心圆角五档约定，告别生硬 4px/8px 方块感）：
+	   shell 20px 壳层（侧边栏、Agent 面板、Modal、抽屉前缘）
+	   card 16px 卡片层（卡片、面板、横幅、舞台、浮层菜单/Toast/空态图标）
+	   inset 12px 内嵌层（拖放区、嵌套子卡、导航项、行悬停、缩略图、瓷贴）
+	   control 10px 控件层（按钮、图标按钮、输入框、下拉、搜索、步骤条、分段/主题容器）
+	   tag 6px 标签层（Chip、状态标签、角标、kbd；10px 容器内激活项按同心减内边距取 7–8px） */
+	--radius-shell: var(--radius-shell-px);
+	--radius-card: var(--radius-xl);
+	--radius-inset: var(--radius-lg);
 	--radius-control: var(--radius-md);
 	--radius-tag: var(--radius-sm);
 
-	/* 历史别名：未迁移页面仍引用 2xl，钉到 shell 保证界面不再出现 24px 圆角 */
+	/* 历史别名：未迁移页面仍引用 2xl，钉到 shell 保证视觉统一 */
 	--radius-2xl: var(--radius-shell);
-
 	--container-max: 1280px;
 
 	/* 间距：页面留白和区块间距统一从这里取 */

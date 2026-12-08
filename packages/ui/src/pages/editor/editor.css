@@ -1433,20 +1433,10 @@
 	transition: background var(--dur-fast) var(--ease-out);
 }
 
-/* 活跃行：--surface-sunken + 2px 左强调条（不展开） */
+/* 活跃行：柔和抬升底面 + 细边，亮暗一致（不画生硬左白边） */
 .editor-sentence-card[data-active] {
-	background: var(--surface-sunken);
-}
-
-.editor-sentence-card[data-active]::before {
-	content: "";
-	position: absolute;
-	top: 8px;
-	bottom: 8px;
-	left: 0;
-	width: 2px;
-	border-radius: var(--radius-full);
-	background: var(--color-primary);
+	background: var(--color-surface-container-high);
+	box-shadow: inset 0 0 0 1px var(--hairline);
 }
 
 .editor-sentence-card[data-playing="true"] {
@@ -1588,23 +1578,16 @@
 		opacity var(--dur-fast) var(--ease-in-out);
 }
 
-/* 已关联段：沉入面板一层的实面 + 全明度；只有「当前句那一段」再给
-   2px 左强调条（多段同起一句时无法区分，不亮）。 */
+/* 已关联段：沉入面板一层的实面；当前句对应段微提描边，不画生硬左白边。 */
 .editor-source-card[data-linked] {
 	border-color: var(--hairline);
 	background: var(--surface-sunken);
 	opacity: 1;
 }
 
-.editor-source-card[data-linked][data-active]::before {
-	content: "";
-	position: absolute;
-	top: 8px;
-	bottom: 8px;
-	left: 0;
-	width: 2px;
-	border-radius: var(--radius-full);
-	background: var(--color-primary);
+.editor-source-card[data-linked][data-active] {
+	border-color: var(--hairline-strong);
+	background: var(--color-surface-container-high);
 }
 
 .editor-workbench .editor-source-item {

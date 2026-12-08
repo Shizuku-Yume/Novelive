@@ -7,8 +7,7 @@
 	z-index: 0;
 	border-radius: var(--radius-inset);
 	background: var(--color-surface-container-highest);
-	/* 暗色下容器与指示器同阶，1.05:1 看不见选中块——加一道内描边。 */
-	box-shadow: inset 0 0 0 1px var(--hairline-strong);
+	box-shadow: inset 0 0 0 1px var(--hairline);
 	pointer-events: none;
 	opacity: 0;
 	transition: none;

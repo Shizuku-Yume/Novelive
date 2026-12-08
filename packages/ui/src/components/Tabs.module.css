@@ -19,9 +19,13 @@
 	align-items: center;
 	gap: var(--space-px-6);
 	padding: var(--space-2) var(--space-px-14);
-	border-radius: var(--radius-tag);
+	border-radius: calc(var(--radius-control) - 3px);
 	color: var(--color-outline);
 	transition: color var(--dur-fast) var(--ease-out);
+}
+
+.indicator {
+	border-radius: calc(var(--radius-control) - 3px);
 }
 
 .tab[aria-selected="true"] {

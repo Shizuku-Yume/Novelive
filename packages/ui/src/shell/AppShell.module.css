@@ -99,7 +99,7 @@
 
 .navLink {
 	display: block;
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	color: inherit;
 	text-decoration: none;
 }
@@ -113,7 +113,7 @@
 	align-items: center;
 	gap: var(--space-3);
 	padding: var(--space-px-9) var(--space-3);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-14);
 	font-weight: 500;
@@ -123,11 +123,8 @@
 }
 
 .navBody[data-active="true"] {
-	/* 滑动指示器已有 surface-container-highest 底；此处再补 accent-wash
-	   与左侧 2px 主色条，保证暗色下激活态一眼可辨。 */
-	background: var(--accent-wash);
-	box-shadow: inset 2px 0 0 var(--color-primary);
-	color: var(--color-primary);
+	/* 选中底色完全交给 <SlidingIndicator>，不叠白边也不画二次底色，亮暗一致。 */
+	color: var(--color-on-surface);
 	font-weight: 600;
 }
 
@@ -203,7 +200,7 @@
 	gap: var(--space-2);
 	margin-top: var(--space-3);
 	padding: var(--space-px-9) var(--space-3);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	color: var(--color-primary);
 	font-size: var(--text-14);
 	font-weight: 600;
@@ -251,7 +248,7 @@
 	align-items: center;
 	justify-content: center;
 	height: 28px;
-	border-radius: var(--radius-tag);
+	border-radius: calc(var(--radius-control) - 2px);
 	color: var(--color-outline);
 	transition:
 		background var(--dur-fast) var(--ease-out),
@@ -259,10 +256,8 @@
 }
 
 .themes button[aria-pressed="true"] {
-	/* 与 SlidingIndicator / Tabs 选中态一致：highest 底 + 内描边 + 实色图标，
-	   亮暗两套主题下激活项都一眼可辨。 */
 	background: var(--color-surface-container-highest);
-	box-shadow: inset 0 0 0 1px var(--hairline-strong);
+	box-shadow: inset 0 0 0 1px var(--hairline);
 	color: var(--color-on-surface);
 }
 

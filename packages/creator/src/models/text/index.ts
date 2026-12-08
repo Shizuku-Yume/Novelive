@@ -13,3 +13,11 @@ export {
 } from './model.js'
 export { probeTextCapabilities, testTextConnection } from './probe.js'
 export { createTextStream } from './stream.js'
+export {
+	compactContextImages,
+	type LlmImageMimeType,
+	llmImageDefaults,
+	type PreparedLlmImage,
+	type PrepareLlmImageOptions,
+	prepareLlmImage,
+} from './vision-image.js'

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { arr, bool, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
-import sharp from 'sharp'
 import { type AgentContext, runStructured } from '../../agent/index.js'
 import { loadPrompt } from '../../agent/prompts.js'
+import { prepareLlmImage } from '../../models/text/index.js'
 
 /**
  * Visual review of one candidate image on the agent kernel (spec §4.6): the
@@ -116,17 +116,16 @@ async function prepareAuditImages(
 ) {
 	const results = await Promise.all(
 		images.map(async (image) => {
-			const { hasAlpha } = await sharp(image.png).metadata()
-			if (!hasAlpha) return { image, wasTransparent: false }
+			const prepared = await prepareLlmImage(image.png, {
+				background: auditTransparentBackground,
+				flattenAlpha: true,
+			})
 			return {
 				image: {
-					png: await sharp(image.png)
-						.flatten({ background: auditTransparentBackground })
-						.png()
-						.toBuffer(),
-					mimeType: 'image/png' as const,
+					png: prepared.bytes,
+					mimeType: prepared.mimeType,
 				},
-				wasTransparent: true,
+				wasTransparent: prepared.wasTransparent,
 			}
 		}),
 	)

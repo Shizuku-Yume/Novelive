@@ -2,6 +2,7 @@ import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
 import { isFsError } from '../../fs-error'
+import { prepareLlmImage } from '../../models/text'
 import { assetEntries } from './lookup'
 import type { ReadToolsOptions } from './options'
 import { maximumLimit, page } from './paging'
@@ -92,17 +93,11 @@ export function viewAssetTool(
 					)
 				throw error
 			}
-			const mime = entry.path.endsWith('.png')
-				? 'image/png'
-				: entry.path.endsWith('.webp')
-					? 'image/webp'
-					: entry.path.endsWith('.jpg') || entry.path.endsWith('.jpeg')
-						? 'image/jpeg'
-						: 'image/png'
+			const prepared = await prepareLlmImage(bytes)
 			const image: ImageContent = {
 				type: 'image',
-				data: bytes.toString('base64'),
-				mimeType: mime,
+				data: prepared.bytes.toString('base64'),
+				mimeType: prepared.mimeType,
 			}
 			return toolImage(
 				`${meta}\n[image attached — look at it before judging]`,

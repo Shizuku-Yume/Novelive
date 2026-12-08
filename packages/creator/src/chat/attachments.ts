@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ImageContent } from '@earendil-works/pi-ai'
 import type { CommandInput } from '../contract'
+import { prepareLlmImage } from '../models/text'
 import { type Attachment, chatError } from './store'
 
 const maxBytes = 10 * 1024 * 1024
@@ -65,7 +66,12 @@ export class ChatAttachments {
 
 	async image({ id, mimeType }: Attachment): Promise<ImageContent> {
 		const bytes = await readFile(join(this.directory, cachePath(id, mimeType)))
-		return { type: 'image', mimeType, data: bytes.toString('base64') }
+		const prepared = await prepareLlmImage(bytes)
+		return {
+			type: 'image',
+			mimeType: prepared.mimeType,
+			data: prepared.bytes.toString('base64'),
+		}
 	}
 
 	remove({ id, mimeType }: Attachment) {

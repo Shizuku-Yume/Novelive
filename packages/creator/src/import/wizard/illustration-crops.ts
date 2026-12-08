@@ -14,6 +14,7 @@ import { loadPrompt } from '../../agent/prompts.js'
 import {
 	buildTextModel,
 	createTextStream,
+	prepareLlmImage,
 	type TextConnection,
 } from '../../models/text'
 import type { ModelOptions } from '../../pipeline/art/models'
@@ -277,6 +278,7 @@ export function gridSubmissionToPixels(
 // payload (too heavy for the input hash) is captured by the closure while
 function cropSpec(
 	imageData: string,
+	mimeType: string,
 ): Omit<AgentSpec<CropInput, CropSubmissionWire>, 'scope'> {
 	return {
 		prompt: cropsPrompt.ref,
@@ -310,7 +312,7 @@ function cropSpec(
 					`Image dimensions: ${input.width} x ${input.height} pixels. ` +
 					'Report all boxes on the normalized 0–1000 grid in the order [ymin, xmin, ymax, xmax] as the role instructions specify — never in pixels.',
 			},
-			{ type: 'image', mimeType: 'image/png', data: imageData },
+			{ type: 'image', mimeType, data: imageData },
 		],
 		task: () =>
 			'Locate every recognizable roster character and submit the boxes through the submit_crops tool.',
@@ -455,9 +457,13 @@ export async function cropIllustrationCharacters(
 				}
 				let result: RunResult<CropSubmissionWire>
 				try {
+					const visionImage = await prepareLlmImage(normalized)
 					result = await runStructured(
 						{
-							...cropSpec(Buffer.from(normalized).toString('base64')),
+							...cropSpec(
+								visionImage.bytes.toString('base64'),
+								visionImage.mimeType,
+							),
 							scope: {
 								...(options.workId !== undefined
 									? { workId: options.workId }

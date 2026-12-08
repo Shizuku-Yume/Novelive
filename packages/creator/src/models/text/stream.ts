@@ -32,6 +32,7 @@ import {
 } from './errors.js'
 import { supportsLongCacheRetention } from './model.js'
 import { sumUsage } from './usage.js'
+import { compactContextImages } from './vision-image.js'
 
 type Code = TextModelErrorCode
 
@@ -183,11 +184,16 @@ export function createTextStream(
 				error,
 			})
 		}
+		let preparedContextPromise: Promise<typeof context> | undefined
 		async function attempt(
 			retryReason: ModelAttemptTrace['retryReason'] = null,
 		): Promise<void> {
 			if (isDeadlineExceeded()) return fail('timed_out')
 			if (isCallerCancelled()) return fail('cancelled')
+			if (!preparedContextPromise) {
+				preparedContextPromise = compactContextImages(context)
+			}
+			const effectiveContext = await preparedContextPromise
 			const remBeforeAttempt = remainingDeadlineMs()
 			const baseHeaderDeadline =
 				options?.timeoutMs ??
@@ -253,7 +259,7 @@ export function createTextStream(
 			try {
 				// Header-stage transport retry (connection errors, 408/429/5xx
 				// rejections before the response starts) is delegated to pi-ai.
-				const stream = streamSimple(model, context, {
+				const stream = streamSimple(model, effectiveContext, {
 					...options,
 					...(cacheRetention !== undefined ? { cacheRetention } : {}),
 					maxTokens,

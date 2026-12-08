@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isFsError } from '../../fs-error'
+import { type LlmImageMimeType, prepareLlmImage } from '../../models/text'
 import type { Project } from '../../project'
 
 /**
@@ -23,7 +24,7 @@ export type LoadedCrop = {
 	/** sha256 of the image bytes: pins the picture into the journal input hash. */
 	sha256: string
 	data: string
-	mimeType: 'image/png'
+	mimeType: LlmImageMimeType
 }
 
 function blankPng(): Uint8Array {
@@ -67,11 +68,12 @@ export async function loadCropImages(
 		if (!path) return undefined
 		const { bytes, missing } = await readCrop(project, path)
 		if (missing) return undefined
+		const prepared = await prepareLlmImage(bytes)
 		return {
 			path,
 			sha256: createHash('sha256').update(bytes).digest('hex'),
-			data: Buffer.from(bytes).toString('base64'),
-			mimeType: 'image/png' as const,
+			data: prepared.bytes.toString('base64'),
+			mimeType: prepared.mimeType,
 		}
 	}
 	const fullBody = await load(paths.fullBody)

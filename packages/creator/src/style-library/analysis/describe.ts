@@ -190,7 +190,11 @@ export async function runDescribe(ctx: StepContext): Promise<void> {
 		ctx.signal.throwIfAborted()
 		const path = ctx.store.referenceFilePath(ctx.styleId, reference.file)
 		const rawBytes = await readFile(path)
-		const prepared = await prepareVisionImage(rawBytes, reference.file)
+		const prepared = await prepareVisionImage(
+			rawBytes,
+			reference.file,
+			batchOptions,
+		)
 		images.push({
 			mimeType: prepared.mimeType,
 			data: prepared.bytes.toString('base64'),

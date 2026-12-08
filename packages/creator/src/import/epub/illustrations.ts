@@ -20,6 +20,7 @@ import { ImportFailureError } from '../../contract/errors'
 import {
 	buildTextModel,
 	createTextStream,
+	prepareLlmImage,
 	type TextConnection,
 } from '../../models/text'
 import type { ModelOptions } from '../../pipeline/art/models'
@@ -73,6 +74,7 @@ const screeningPrompt = loadPrompt('import.screening')
 // while `imageHash` inside the input pins the picture for journal reuse.
 function screeningSpec(
 	imageData: string,
+	mimeType = 'image/png',
 ): Omit<AgentSpec<ScreeningInput, Classification>, 'scope'> {
 	return {
 		prompt: screeningPrompt.ref,
@@ -111,7 +113,7 @@ function screeningSpec(
 						: `Chapter: ${input.chapter}\nNearby source text:\n${input.nearby}`,
 				].join('\n'),
 			},
-			{ type: 'image', mimeType: 'image/png', data: imageData },
+			{ type: 'image', mimeType, data: imageData },
 		],
 		task: () =>
 			'Classify the illustration and submit the verdict through the submit_screening tool.',
@@ -235,9 +237,13 @@ export async function classifyIllustrations(
 				}
 				let result: RunResult<Classification>
 				try {
+					const visionImage = await prepareLlmImage(image.png)
 					result = await runStructured(
 						{
-							...screeningSpec(Buffer.from(image.png).toString('base64')),
+							...screeningSpec(
+								visionImage.bytes.toString('base64'),
+								visionImage.mimeType,
+							),
 							scope: {
 								...(options.workId !== undefined
 									? { workId: options.workId }

@@ -33,8 +33,8 @@ const cardPrompt = loadPrompt('synthesis.entity-card')
  * input pins their sha256 for journal reuse.
  */
 export type CropPayloads = {
-	fullBody?: { data: string; mimeType: 'image/png' }
-	face?: { data: string; mimeType: 'image/png' }
+	fullBody?: { data: string; mimeType: string }
+	face?: { data: string; mimeType: string }
 }
 
 export function renderCardContext(

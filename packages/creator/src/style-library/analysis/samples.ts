@@ -755,8 +755,11 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 
 		if (!ctx.vision) throw new Error('视觉模型未配置，无法审核转换样本')
 		const vision = ctx.vision
+		const sourceRaw = await readFile(
+			ctx.store.referenceFilePath(ctx.styleId, source.file),
+		)
 		const [sourcePng] = await readReferencePngs(ctx, [source])
-		const sourceVision = await prepareVisionImage(sourcePng, source.file)
+		const sourceVision = await prepareVisionImage(sourceRaw, source.file)
 		const isSprite = unit.kind === 'convert-sprite'
 		const size = sampleSize(isSprite)
 		const buildPrompt = (retryNote?: string) => {

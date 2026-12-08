@@ -4,11 +4,12 @@ import {
 	type Model,
 	type Usage,
 } from '@earendil-works/pi-ai'
-import sharp from 'sharp'
 import type { AgentContext } from '../../agent/index.js'
 import {
 	buildTextModel,
 	createTextStream,
+	type PrepareLlmImageOptions,
+	prepareLlmImage,
 	type TextConnection,
 } from '../../models/text/index.js'
 /**
@@ -90,29 +91,19 @@ export function visionAgentContext(
 	}
 }
 
-/** 上传图 infer 线格式 mimeType：画风库只收 png/jpg/jpeg/webp（契约 §1）。 */
-export function mimeTypeOf(file: string): string {
-	if (file.endsWith('.webp')) return 'image/webp'
-	if (file.endsWith('.jpg') || file.endsWith('.jpeg')) return 'image/jpeg'
-	return 'image/png'
-}
-
 /**
  * 透明 PNG/WebP 直接发给视觉模型会被误判成深色渐变背景（research 第 3 轮）：
- * 带 alpha 通道时先铺纯白底再转 PNG，不带 alpha 的图保持原字节不重编码。
+ * 统一走 prepareLlmImage 铺纯白底并按长边/体积上限压缩，避免高分原图撑爆请求体。
  */
 export async function prepareVisionImage(
 	bytes: Buffer | Uint8Array,
-	fileName: string,
+	_fileName?: string,
+	options?: PrepareLlmImageOptions,
 ): Promise<{ mimeType: string; bytes: Buffer }> {
-	const input = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
-	const metadata = await sharp(input).metadata()
-	if (metadata.hasAlpha) {
-		const flattened = await sharp(input)
-			.flatten({ background: '#ffffff' })
-			.png()
-			.toBuffer()
-		return { mimeType: 'image/png', bytes: flattened }
-	}
-	return { mimeType: mimeTypeOf(fileName), bytes: input }
+	const prepared = await prepareLlmImage(bytes, {
+		background: '#ffffff',
+		flattenAlpha: true,
+		...options,
+	})
+	return { mimeType: prepared.mimeType, bytes: prepared.bytes }
 }

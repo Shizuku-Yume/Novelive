@@ -36,16 +36,6 @@ import {
 	worstFailure,
 } from './review'
 
-async function boundAuditImage(png: Buffer) {
-	const image = sharp(png)
-	const { width, height } = await image.metadata()
-	const edge = 1536
-	if (width <= edge && height <= edge) return png
-	return image
-		.resize({ width: edge, height: edge, fit: 'inside' })
-		.png()
-		.toBuffer()
-}
 
 export async function paint(
 	ctx: ArtContext,
@@ -151,15 +141,13 @@ export async function paint(
 	// the original drawing stays untouched for the audit prompt.
 	let working = promptDrawing
 	let identityStrengthened = false
-	let boundedRefs: Promise<Buffer[]> | undefined
 	const auditOne = async (
 		png: Buffer,
 		round: number,
 		index: number,
 		roundSlots: PainterSlots,
 	): Promise<VisualAudit> => {
-		boundedRefs ??= Promise.all(auditRefs.map(boundAuditImage))
-		const boundedCandidate = await boundAuditImage(png)
+		// prepareAuditImages 内部统一缩放压缩并铺底，这里直接传原始字节给审核。
 		// before the audit runs: the journal row keys on the audit scope key
 		// (`audit:<unit>:<round>:<index>`), the bytes live in the creator
 		// cache content-addressed. Persistence is observability — it logs and
@@ -184,10 +172,7 @@ export async function paint(
 		)
 		return auditImage(
 			visualCtx,
-			[
-				{ png: boundedCandidate },
-				...(await boundedRefs).map((png) => ({ png })),
-			],
+			[{ png }, ...auditRefs.map((ref: Buffer) => ({ png: ref }))],
 			{
 				kind: drawing.kind,
 				imagePrompt: auditDrawingPrompt,

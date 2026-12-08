@@ -984,7 +984,13 @@ export function createCreatorRuntime(
 	}
 	registry.register('config.update', async (patch) => {
 		const value = await config.update(patch)
-		await (await production)?.refreshSettings()
+		const affectsProduction =
+			'models' in patch ||
+			'providers' in patch ||
+			'assignments' in patch ||
+			'production' in patch ||
+			'projectDir' in patch
+		if (affectsProduction) refreshProductionSettings()
 		publishConfigChanged()
 		return value
 	})

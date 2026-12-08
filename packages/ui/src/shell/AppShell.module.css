@@ -97,6 +97,10 @@
 	gap: var(--space-px-2);
 }
 
+.navigation > span {
+	width: 100%;
+}
+
 .navLink {
 	display: block;
 	border-radius: var(--radius-inset);
@@ -326,7 +330,8 @@
 
 .navDisabled {
 	display: block;
-	border-radius: var(--radius-lg);
+	width: 100%;
+	border-radius: var(--radius-inset);
 	cursor: default;
 }
 

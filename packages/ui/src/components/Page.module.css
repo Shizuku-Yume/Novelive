@@ -18,6 +18,11 @@
 	margin-inline: 0;
 }
 
+/* 空态横跨整页内容宽居中，不随 list/form 窄内容列左偏 */
+.body:has(.empty) {
+	max-width: none !important;
+}
+
 /* compactHeader：64px 单行工作台标题栏，配 width="full" 使用 */
 .pageCompact {
 	padding-top: 0;
@@ -103,11 +108,10 @@
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	justify-content: center;
+	justify-content: flex-start;
 	gap: var(--space-2);
-	/* 空态垂直居中在视口偏上的稳定基线，避免头顶大片留白。 */
-	min-height: 55vh;
-	padding: var(--space-8) var(--space-5);
+	/* 固定顶距锚定图标位置：各空页无论正文行数或按钮有无，图标与标题落点完全一致。 */
+	padding: clamp(112px, 18vh, 180px) var(--space-5) var(--space-8);
 	color: var(--color-on-surface-variant);
 	text-align: center;
 }

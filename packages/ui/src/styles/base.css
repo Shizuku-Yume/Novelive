@@ -230,7 +230,7 @@ button.glass-panel:active:not(:disabled) {
 		color var(--dur-fast) var(--ease-out),
 		box-shadow var(--dur-fast) var(--ease-out);
 }
-.nl-nav-item[data-active="false"]:hover {
+.nl-nav-item[data-active="false"]:not([data-disabled="true"]):hover {
 	background: var(--white-55) !important;
 	color: var(--color-on-surface) !important;
 }

@@ -746,8 +746,25 @@ span.rowSelect {
 
 /* ---- 高级区 ---- */
 
-/* 「高级设置」现在是独立卡片行：按钮撑满整行充当行首（大命中区），
-   标题与其余设置行同字重字号，右侧 chevron 指示展开态 */
+/* 「高级设置」折叠整卡：头部与展开体在同一容器内，展开区用下沉底面 + 细分隔线
+   清楚收拢二级子卡（文本并发 / 生图参数 / 写手预设），不再裸浮在画布上。 */
+.advancedGroup {
+	overflow: hidden;
+	border-radius: var(--radius-card);
+}
+
+.advancedBody {
+	padding: var(--space-4);
+	border-top: 1px solid var(--hairline);
+	background: var(--surface-sunken);
+}
+
+.advancedBody .card {
+	border-radius: var(--radius-inset);
+	background: var(--surface-raised);
+	box-shadow: none;
+}
+
 .page h2.advanced {
 	margin: 0;
 	font-size: inherit;

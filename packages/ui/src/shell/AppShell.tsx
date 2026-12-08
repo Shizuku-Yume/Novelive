@@ -170,11 +170,7 @@ function NavItem({
 	if (disabledReason)
 		return (
 			<Tooltip text={disabledReason}>
-				<span
-					className={styles.navDisabled}
-					aria-disabled="true"
-					title={disabledReason}
-				>
+				<span className={styles.navDisabled} aria-disabled="true">
 					<span
 						className={`nl-nav-item ${styles.navBody}`}
 						data-active="false"
@@ -408,6 +404,9 @@ export function AppShell() {
 	const [agentPosition, setAgentPosition] =
 		useState<CommandInput<'chat.send'>['position']>()
 	const [pendingTheme, setPendingTheme] = useState<ThemeMode>()
+	const themeWriteRef = useRef<{ running: boolean; next?: ThemeMode }>({
+		running: false,
+	})
 	const { theme, setTheme } = useAppearance(config)
 	const { i18n } = useTranslation()
 	const updateConfig = useCallback(async (patch: ConfigUpdate) => {
@@ -415,6 +414,48 @@ export function AppShell() {
 		setConfig(saved)
 		return saved
 	}, [])
+	const persistTheme = useCallback(
+		(value: ThemeMode) => {
+			const queue = themeWriteRef.current
+			if (queue.running) {
+				queue.next = value
+				return
+			}
+			queue.running = true
+			void (async () => {
+				let current: ThemeMode | undefined = value
+				try {
+					while (current) {
+						const target = current
+						current = undefined
+						try {
+							await updateConfig({ theme: target })
+							setHostError((prev) => (prev === t('无法保存主题') ? '' : prev))
+						} catch (error) {
+							const code =
+								error && typeof error === 'object' && 'code' in error
+									? error.code
+									: undefined
+							if (code === 'creator_down' || code === 'cancelled') {
+								setPendingTheme(queue.next ?? target)
+								queue.next = undefined
+								return
+							}
+							console.error('novelive: unable to save theme', error)
+							setHostError(t('无法保存主题'))
+						}
+						if (queue.next) {
+							current = queue.next
+							queue.next = undefined
+						}
+					}
+				} finally {
+					queue.running = false
+				}
+			})()
+		},
+		[updateConfig],
+	)
 	const resetConfig = useCallback(async () => {
 		setConfig(await window.novelive.call('config.reset', {}).promise)
 	}, [])
@@ -596,11 +637,8 @@ export function AppShell() {
 		if (!pendingTheme || !ready || !config || 'configError' in config) return
 		const value = pendingTheme
 		setPendingTheme(undefined)
-		void updateConfig({ theme: value }).catch((error) => {
-			console.error('novelive: unable to save theme', error)
-			setHostError(t('无法保存主题'))
-		})
-	}, [pendingTheme, ready, config, updateConfig])
+		persistTheme(value)
+	}, [pendingTheme, ready, config, persistTheme])
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
@@ -964,10 +1002,7 @@ export function AppShell() {
 											setTheme(value)
 											if (ready && config && !('configError' in config)) {
 												setPendingTheme(undefined)
-												void updateConfig({ theme: value }).catch((error) => {
-													console.error('novelive: unable to save theme', error)
-													setHostError(t('无法保存主题'))
-												})
+												persistTheme(value)
 											} else {
 												setPendingTheme(value)
 											}
@@ -1016,7 +1051,9 @@ export function AppShell() {
 						</Banner>
 					</div>
 				)}
-				{hostError && <ErrorNotice message={hostError} />}
+				{hostError && (
+					<ErrorNotice message={hostError} onDismiss={() => setHostError('')} />
+				)}
 				<CreatorSlowNotice />
 				{unhandledError && (
 					<ErrorNotice

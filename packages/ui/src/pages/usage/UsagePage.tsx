@@ -325,210 +325,230 @@ export function UsagePage() {
 								</Details>
 							</div>
 						)}
-						<div className={styles.filters}>
-							<CompactSelect<Granularity>
-								aria-label={t('统计粒度')}
-								options={[
-									{ value: 'day', label: t('按天') },
-									{ value: 'month', label: t('按月') },
-								]}
-								value={granularity}
-								onChange={(value) => {
-									setGranularity(value)
-									setFrom('')
-									setTo('')
-								}}
-							/>
-							<CompactSelect
-								aria-label={t('作品')}
-								options={selectOptions(
-									(r) => r.link.workId,
-									t('全部作品'),
-									titleOf,
-								)}
-								value={workId}
-								onChange={setWorkId}
-							/>
-							<CompactSelect
-								aria-label={t('阶段')}
-								options={selectOptions(
-									(r) => r.phase,
-									t('全部阶段'),
-									phaseLabel,
-								)}
-								value={phase}
-								onChange={setPhase}
-							/>
-							<CompactSelect
-								aria-label={t('模型')}
-								options={selectOptions(
-									connectionKey,
-									t('全部模型'),
-									(key) => modelLabels.get(key) ?? key,
-								)}
-								value={model}
-								onChange={setModel}
-							/>
-							<span className={styles.range}>
-								<RangeInput
-									granularity={granularity}
-									ariaLabel={t('开始日期')}
-									value={from || effFrom}
-									max={to || effTo || undefined}
-									onChange={setFrom}
-								/>
-								<span>{t('到')}</span>
-								<RangeInput
-									granularity={granularity}
-									ariaLabel={t('结束日期')}
-									value={to || effTo}
-									min={from || effFrom || undefined}
-									onChange={setTo}
-								/>
-							</span>
-						</div>
-						{!shown.length ? (
+						{records.length === 0 ? (
 							<EmptyState
 								icon={BarChart3}
 								title={t('暂无用量记录')}
-								text={t('换个过滤条件试试。')}
+								text={t('开始创作后，这里会记录每次模型调用。')}
 								card
 							/>
 						) : (
 							<>
-								<div className={styles.totals}>
-									<Stat
-										icon={Activity}
-										label={t('调用次数')}
-										value={sum.calls.toLocaleString(i18n.language)}
-										unit={t('次')}
+								<div className={styles.filters}>
+									<CompactSelect<Granularity>
+										aria-label={t('统计粒度')}
+										options={[
+											{ value: 'day', label: t('按天') },
+											{ value: 'month', label: t('按月') },
+										]}
+										value={granularity}
+										onChange={(value) => {
+											setGranularity(value)
+											setFrom('')
+											setTo('')
+										}}
 									/>
-									<Stat
-										icon={FileText}
-										label={t('文本 tokens')}
-										value={(sum.input + sum.output).toLocaleString(
-											i18n.language,
+									<CompactSelect
+										aria-label={t('作品')}
+										options={selectOptions(
+											(r) => r.link.workId,
+											t('全部作品'),
+											titleOf,
 										)}
-										hint={t('输入 {{input}} / 输出 {{output}}', {
-											input: sum.input.toLocaleString(i18n.language),
-											output: sum.output.toLocaleString(i18n.language),
-										})}
+										value={workId}
+										onChange={setWorkId}
 									/>
-									<Stat
-										icon={Image}
-										label={t('图片')}
-										value={sum.images.toLocaleString(i18n.language)}
-										unit={t('张')}
+									<CompactSelect
+										aria-label={t('阶段')}
+										options={selectOptions(
+											(r) => r.phase,
+											t('全部阶段'),
+											phaseLabel,
+										)}
+										value={phase}
+										onChange={setPhase}
 									/>
+									<CompactSelect
+										aria-label={t('模型')}
+										options={selectOptions(
+											connectionKey,
+											t('全部模型'),
+											(key) => modelLabels.get(key) ?? key,
+										)}
+										value={model}
+										onChange={setModel}
+									/>
+									<span className={styles.range}>
+										<RangeInput
+											granularity={granularity}
+											ariaLabel={t('开始日期')}
+											value={from || effFrom}
+											max={to || effTo || undefined}
+											onChange={setFrom}
+										/>
+										<span>{t('到')}</span>
+										<RangeInput
+											granularity={granularity}
+											ariaLabel={t('结束日期')}
+											value={to || effTo}
+											min={from || effFrom || undefined}
+											onChange={setTo}
+										/>
+									</span>
 								</div>
-								<Card
-									className={styles.panel}
-									role="region"
-									aria-label={
-										granularity === 'month'
-											? t('每月调用次数')
-											: t('每日调用次数')
-									}
-								>
-									<h2 className={styles.sectionTitle}>
-										{granularity === 'month'
-											? t('每月调用次数')
-											: t('每日调用次数')}
-									</h2>
-									<UsageChart
-										granularity={granularity}
-										perPeriod={perPeriod}
-										tip={tip}
-										onShowTip={showTip}
-										onHideTip={hideTip}
-										onTogglePin={togglePin}
-										tooltipId={tooltipId}
+								{!shown.length ? (
+									<EmptyState
+										icon={BarChart3}
+										title={t('暂无用量记录')}
+										text={t('换个过滤条件试试。')}
+										card
 									/>
-								</Card>
-								<Card
-									className={styles.panel}
-									role="region"
-									aria-label={
-										granularity === 'month' ? t('按月汇总') : t('按日汇总')
-									}
-								>
-									<h2 className={styles.sectionTitle}>
-										{granularity === 'month' ? t('按月汇总') : t('按日汇总')}
-									</h2>
-									<AggregateTable
-										leadHeader={granularity === 'month' ? t('月份') : t('日期')}
-										rows={perPeriod
-											.filter((row) => row.calls > 0)
-											.reverse()
-											.map((row) => ({
-												key: row.period,
-												label: formatPeriodDisplay(row.period, granularity),
-												dateTime: row.period,
-												totals: row,
-											}))}
-									/>
-								</Card>
-								<Card
-									className={styles.panel}
-									role="region"
-									aria-label={t('按模型汇总')}
-								>
-									<h2 className={styles.sectionTitle}>{t('按模型汇总')}</h2>
-									<AggregateTable
-										leadHeader={t('模型')}
-										quietLead
-										rows={perModel}
-									/>
-								</Card>
-								<Card
-									className={styles.panel}
-									role="region"
-									aria-label={t('按作品 × 阶段')}
-								>
-									<h2 className={styles.sectionTitle}>{t('按作品 × 阶段')}</h2>
-									<table className={styles.table}>
-										<thead>
-											<tr>
-												<th>{t('作品')}</th>
-												{phases.map((p) => (
-													<th key={p}>{phaseLabel(p)}</th>
-												))}
-											</tr>
-										</thead>
-										<tbody>
-											{works.map(([work, bucket]) => {
-												return (
-													<tr key={work} className="hover-row">
-														<td>{titleOf(work)}</td>
-														{phases.map((p) => {
-															const cell = totals(bucket.phases.get(p) ?? [])
-															return (
-																<td key={p} data-label={phaseLabel(p)}>
-																	{cell.calls ? (
-																		t('{{calls}} 次', {
-																			calls: cell.calls.toLocaleString(
-																				i18n.language,
-																			),
-																		}) +
-																		(cell.images
-																			? t(' · {{images}} 张', {
-																					images: cell.images.toLocaleString(
+								) : (
+									<>
+										<div className={styles.totals}>
+											<Stat
+												icon={Activity}
+												label={t('调用次数')}
+												value={sum.calls.toLocaleString(i18n.language)}
+												unit={t('次')}
+											/>
+											<Stat
+												icon={FileText}
+												label={t('文本 tokens')}
+												value={(sum.input + sum.output).toLocaleString(
+													i18n.language,
+												)}
+												hint={t('输入 {{input}} / 输出 {{output}}', {
+													input: sum.input.toLocaleString(i18n.language),
+													output: sum.output.toLocaleString(i18n.language),
+												})}
+											/>
+											<Stat
+												icon={Image}
+												label={t('图片')}
+												value={sum.images.toLocaleString(i18n.language)}
+												unit={t('张')}
+											/>
+										</div>
+										<Card
+											className={styles.panel}
+											role="region"
+											aria-label={
+												granularity === 'month'
+													? t('每月调用次数')
+													: t('每日调用次数')
+											}
+										>
+											<h2 className={styles.sectionTitle}>
+												{granularity === 'month'
+													? t('每月调用次数')
+													: t('每日调用次数')}
+											</h2>
+											<UsageChart
+												granularity={granularity}
+												perPeriod={perPeriod}
+												tip={tip}
+												onShowTip={showTip}
+												onHideTip={hideTip}
+												onTogglePin={togglePin}
+												tooltipId={tooltipId}
+											/>
+										</Card>
+										<Card
+											className={styles.panel}
+											role="region"
+											aria-label={
+												granularity === 'month' ? t('按月汇总') : t('按日汇总')
+											}
+										>
+											<h2 className={styles.sectionTitle}>
+												{granularity === 'month'
+													? t('按月汇总')
+													: t('按日汇总')}
+											</h2>
+											<AggregateTable
+												leadHeader={
+													granularity === 'month' ? t('月份') : t('日期')
+												}
+												rows={perPeriod
+													.filter((row) => row.calls > 0)
+													.reverse()
+													.map((row) => ({
+														key: row.period,
+														label: formatPeriodDisplay(row.period, granularity),
+														dateTime: row.period,
+														totals: row,
+													}))}
+											/>
+										</Card>
+										<Card
+											className={styles.panel}
+											role="region"
+											aria-label={t('按模型汇总')}
+										>
+											<h2 className={styles.sectionTitle}>{t('按模型汇总')}</h2>
+											<AggregateTable
+												leadHeader={t('模型')}
+												quietLead
+												rows={perModel}
+											/>
+										</Card>
+										<Card
+											className={styles.panel}
+											role="region"
+											aria-label={t('按作品 × 阶段')}
+										>
+											<h2 className={styles.sectionTitle}>
+												{t('按作品 × 阶段')}
+											</h2>
+											<table className={styles.table}>
+												<thead>
+													<tr>
+														<th>{t('作品')}</th>
+														{phases.map((p) => (
+															<th key={p}>{phaseLabel(p)}</th>
+														))}
+													</tr>
+												</thead>
+												<tbody>
+													{works.map(([work, bucket]) => {
+														return (
+															<tr key={work} className="hover-row">
+																<td>{titleOf(work)}</td>
+																{phases.map((p) => {
+																	const cell = totals(
+																		bucket.phases.get(p) ?? [],
+																	)
+																	return (
+																		<td key={p} data-label={phaseLabel(p)}>
+																			{cell.calls ? (
+																				t('{{calls}} 次', {
+																					calls: cell.calls.toLocaleString(
 																						i18n.language,
 																					),
-																				})
-																			: '')
-																	) : (
-																		<span className={styles.none}>—</span>
-																	)}
-																</td>
-															)
-														})}
-													</tr>
-												)
-											})}
-										</tbody>
-									</table>
-								</Card>
+																				}) +
+																				(cell.images
+																					? t(' · {{images}} 张', {
+																							images:
+																								cell.images.toLocaleString(
+																									i18n.language,
+																								),
+																						})
+																					: '')
+																			) : (
+																				<span className={styles.none}>—</span>
+																			)}
+																		</td>
+																	)
+																})}
+															</tr>
+														)
+													})}
+												</tbody>
+											</table>
+										</Card>
+									</>
+								)}
 							</>
 						)}
 					</>

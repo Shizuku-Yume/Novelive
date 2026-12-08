@@ -6,7 +6,6 @@ import {
 	type ModelSlot,
 	type PreflightRole,
 	type ProductionRole,
-	type RoleModelBinding,
 	roleModelDefaults,
 	type TextSlot,
 } from '@novelive/creator/contract'
@@ -37,12 +36,7 @@ import { msg, scoped } from '../../../i18n'
 import { ImageResults } from '../SettingsPage'
 import { type TestError, testError } from '../test-error'
 import styles from './ModelSettings.module.css'
-import {
-	coreSlotLabels,
-	findAssignedModel,
-	modelDisplayName,
-	textSlotOrder,
-} from './presets'
+import { coreSlotLabels, findAssignedModel, modelDisplayName } from './presets'
 
 const t = scoped('settings')
 
@@ -107,22 +101,6 @@ function decodeRef(value: string): ModelRef | null {
 	const sep = value.indexOf('::')
 	if (sep <= 0) return null
 	return { providerId: value.slice(0, sep), modelId: value.slice(sep + 2) }
-}
-
-function encodeRoleBinding(
-	binding: RoleModelBinding | undefined,
-	fallback: TextSlot,
-): string {
-	if (typeof binding === 'object' && binding !== null) {
-		return `ref:${encodeRef(binding)}`
-	}
-	return `slot:${binding ?? fallback}`
-}
-
-function decodeRoleBinding(value: string): RoleModelBinding | null {
-	if (value.startsWith('ref:')) return decodeRef(value.slice(4))
-	if (value.startsWith('slot:')) return value.slice(5) as TextSlot
-	return null
 }
 
 export function RolesTab({
@@ -495,33 +473,29 @@ export function RolesTab({
 						aria-label={t('角色模型配置')}
 					>
 						{productionRoles.map(([role, name]) => {
+							const defaultSlot = roleModelDefaults[role]
 							const currentBinding = config.production.roleModels[role]
-							const currentValue = encodeRoleBinding(
-								currentBinding,
-								roleModelDefaults[role],
-							)
+							const currentValue =
+								typeof currentBinding === 'object' && currentBinding !== null
+									? encodeRef(currentBinding)
+									: currentBinding && currentBinding !== defaultSlot
+										? encodeRef(config.assignments[currentBinding])
+										: ''
+							const defaultBound = slotBoundName(defaultSlot)
 							const effective = preflightByRole.get(role)
 							const needsVision = Boolean(visionProductionRoles[role])
-							const modelOptions = (needsVision ? visualOptions : textOptions)
-								.filter((option) => option.value !== '')
-								.map((option) => ({
-									value: `ref:${option.value}`,
-									label: option.label,
-									group: option.group,
-								}))
-							const slotOptions = textSlotOrder.map((slot) => {
-								const title = t(coreSlotLabels[slot])
-								const bound = slotBoundName(slot)
-								const base =
-									slot === roleModelDefaults[role]
-										? t('{{title}}（默认）', { title })
-										: title
-								return {
-									value: `slot:${slot}`,
-									label: bound ? `${base} · ${bound}` : base,
-									group: t('核心角色'),
-								}
-							})
+							const modelOptions = (
+								needsVision ? visualOptions : textOptions
+							).filter((option) => option.value !== '')
+							const options = [
+								{
+									value: '',
+									label: defaultBound
+										? `${t('默认')} · ${defaultBound}`
+										: t('默认'),
+								},
+								...modelOptions,
+							]
 							return (
 								<div className={styles.subRoleRow} key={role}>
 									<div className={styles.subRoleMeta}>
@@ -572,10 +546,10 @@ export function RolesTab({
 										aria-label={t('{{name}}模型', { name: t(name) })}
 										className={styles.subRoleSelect}
 										value={currentValue}
-										options={[...slotOptions, ...modelOptions]}
+										options={options}
 										disabled={busy}
 										onChange={(encoded) => {
-											const next = decodeRoleBinding(encoded)
+											const next = encoded ? decodeRef(encoded) : defaultSlot
 											if (!next) return
 											setBusy(true)
 											void update({

@@ -13,6 +13,8 @@ const t = scoped('editor')
 export interface SourcePanelProps {
 	paragraphs: readonly { id: string; text: string }[]
 	activeSourceIds: readonly string[]
+	/** 当前句所属段：左强调条只亮这一段（undefined 时不亮）。 */
+	activeParagraphId?: string | undefined
 	/** 深链打开时要求滚动到的段落 id（打开后自动清除）。 */
 	focusParagraphId?: string | undefined
 	disabled: boolean
@@ -24,6 +26,7 @@ export interface SourcePanelProps {
 
 export function SourcePanel({
 	paragraphs,
+	activeParagraphId,
 	activeSourceIds,
 	focusParagraphId,
 	disabled,
@@ -92,6 +95,7 @@ export function SourcePanel({
 								data-paragraph={paragraph.id}
 								className="hover-row editor-source-card"
 								data-linked={linked || undefined}
+								data-active={paragraph.id === activeParagraphId || undefined}
 							>
 								<button
 									type="button"

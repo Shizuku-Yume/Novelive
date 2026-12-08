@@ -50,6 +50,7 @@ import { usePresence } from '../components/Motion'
 import { ScrollArea } from '../components/ScrollArea'
 import { SlidingIndicator } from '../components/SlidingIndicator'
 import { WorkCover } from '../components/WorkCover'
+import { formatVolumeLabel } from '../format/chapter'
 import type { HumanizedError } from '../format/errors'
 import { formatWorkTitle, workTitlesFromList } from '../format/work'
 import { msg, scoped } from '../i18n'
@@ -134,6 +135,15 @@ function writeRecentWork(ref: string) {
 	localStorage.setItem(recentWorkKey, ref)
 }
 
+/** 平台快捷键提示：macOS 用 ⌘，其余用 Ctrl（navigator.platform 在新浏览器上
+   可能为空，故同时看 userAgent）。 */
+function isMacPlatform(): boolean {
+	if (typeof navigator === 'undefined') return false
+	const platform = navigator.platform ?? ''
+	const ua = navigator.userAgent ?? ''
+	return /mac/i.test(platform) || /mac os x/i.test(ua)
+}
+
 function NavItem({
 	to,
 	end,
@@ -160,7 +170,11 @@ function NavItem({
 	if (disabledReason)
 		return (
 			<Tooltip text={disabledReason}>
-				<span className={styles.navDisabled} aria-disabled="true">
+				<span
+					className={styles.navDisabled}
+					aria-disabled="true"
+					title={disabledReason}
+				>
 					<span
 						className={`nl-nav-item ${styles.navBody}`}
 						data-active="false"
@@ -864,10 +878,12 @@ export function AppShell() {
 										{work && (
 											<div className={styles.workMeta}>
 												{work.project
-													? t('{{series}} · 第 {{index}} 卷', {
-															series: work.project.seriesTitle,
+													? `${formatVolumeLabel({
 															index: work.project.volumeIndex,
-														})
+														})} · ${t('{{published}}/{{chapters}} 章', {
+															published: work.published,
+															chapters: work.chapters,
+														})}`
 													: t('已发布 {{published}} / {{chapters}} 章', {
 															published: work.published,
 															chapters: work.chapters,
@@ -898,7 +914,7 @@ export function AppShell() {
 									>
 										<Sparkles aria-hidden="true" size={17} strokeWidth={1.8} />
 										<span>Novelive Agent</span>
-										<kbd>Ctrl/⌘+J</kbd>
+										<kbd>{isMacPlatform() ? '⌘J' : 'Ctrl+J'}</kbd>
 									</button>
 								)}
 							</>

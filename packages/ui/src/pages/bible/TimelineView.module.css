@@ -1,4 +1,4 @@
-/* 时间线：满宽视图，左 200px 吸顶章节迷你图 + 右侧按章分组事件列表 */
+/* 时间线：满宽视图，左 140px 吸顶章节迷你图 + 右侧按章分组事件列表 */
 
 .card {
 	padding: var(--space-4) var(--space-5);
@@ -6,7 +6,7 @@
 
 .layout {
 	display: grid;
-	grid-template-columns: 200px minmax(0, 1fr);
+	grid-template-columns: 140px minmax(0, 1fr);
 	column-gap: var(--space-5);
 	align-items: start;
 }
@@ -27,9 +27,9 @@
 }
 
 .mapItem {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto;
+	display: flex;
 	align-items: center;
+	justify-content: space-between;
 	column-gap: var(--space-2);
 	width: 100%;
 	padding: var(--space-1) var(--space-2);
@@ -56,32 +56,18 @@
 	box-shadow: var(--shadow-focus);
 }
 
+.mapItem[data-active] {
+	background: var(--white-60);
+	color: var(--color-primary);
+	font-weight: 600;
+}
+
 .mapChapter {
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-}
-
-.mapDots {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-px-3);
-}
-
-.mapDot {
-	width: 5px;
-	height: 5px;
-	border-radius: var(--radius-full);
-	background: var(--color-outline);
-}
-
-.mapCount {
-	grid-column: 1 / -1;
-	color: var(--color-outline);
-	font-size: var(--text-10);
-	font-variant-numeric: tabular-nums;
 }
 
 /* 右侧：按章分组的事件列表 */
@@ -102,7 +88,7 @@
 	margin: 0;
 	padding-block-end: var(--space-1);
 	border-bottom: 1px solid var(--hairline);
-	font-size: var(--text-13);
+	font-size: var(--text-14);
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
 }
@@ -114,11 +100,12 @@
 	list-style: none;
 }
 
+/* 事件行：圆点符号 + 内容（故事时间在事件上方，11px muted） */
 .row {
 	position: relative;
 	display: grid;
-	grid-template-columns: 20px minmax(0, 1fr);
-	column-gap: var(--space-3);
+	grid-template-columns: 14px minmax(0, 1fr);
+	column-gap: var(--space-2);
 	padding: var(--space-2) 0;
 }
 
@@ -130,62 +117,32 @@
 	background: var(--white-40);
 }
 
-/* 竖轨节点：组内一条细线，事件落在节点上 */
-.rail {
-	position: relative;
-	align-self: stretch;
-}
-
-.rail::before {
-	content: "";
-	position: absolute;
-	inset-block: 0;
-	inset-inline-start: 50%;
-	width: 1px;
-	background: var(--hairline-strong);
-	transform: translateX(-50%);
-}
-
-.row:first-child .rail::before {
-	inset-block-start: 14px;
-}
-
-.row:last-child .rail::before {
-	inset-block-end: auto;
-	height: 14px;
-}
-
-.row:first-child:last-child .rail::before {
-	display: none;
-}
-
-.node {
-	position: absolute;
-	inset-block-start: 10px;
-	inset-inline-start: 50%;
-	width: 7px;
-	height: 7px;
+.bullet {
+	width: 6px;
+	height: 6px;
+	margin-top: 9px;
+	justify-self: center;
 	border-radius: var(--radius-full);
 	background: var(--color-outline);
-	transform: translateX(-50%);
 }
 
 .body {
 	display: grid;
-	gap: var(--space-1);
+	gap: var(--space-px-2);
 	min-width: 0;
 	padding-inline-end: var(--space-2);
 }
 
 .storyTime {
 	color: var(--color-outline);
-	font-size: var(--text-12);
+	font-size: var(--text-11);
 	font-weight: 500;
 }
 
 .event {
-	font-size: var(--text-13);
-	line-height: 1.7;
+	max-width: 68ch;
+	font-size: var(--text-14);
+	line-height: 1.75;
 }
 
 .rowActions {

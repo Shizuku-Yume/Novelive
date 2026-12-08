@@ -43,10 +43,39 @@
 }
 
 .hero {
+	position: relative;
 	display: flex;
 	flex-wrap: wrap;
 	gap: var(--space-5);
 	padding: var(--space-5);
+}
+
+.heroMenu {
+	position: absolute;
+	top: var(--space-3);
+	inset-inline-end: var(--space-3);
+}
+
+.heroMenuButton {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--color-outline);
+	cursor: pointer;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.heroMenuButton:hover {
+	background: var(--white-90);
+	color: var(--color-on-surface);
 }
 
 .cover {
@@ -242,15 +271,6 @@
 	white-space: nowrap;
 }
 
-.priority {
-	display: inline-flex;
-	flex-shrink: 0;
-	align-items: center;
-	gap: var(--space-1);
-	color: var(--color-primary);
-	font-size: var(--text-11);
-}
-
 .step {
 	flex-shrink: 0;
 	color: var(--color-primary);
@@ -258,6 +278,14 @@
 	white-space: nowrap;
 }
 
+.playableMark {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	color: var(--color-success);
+	font-size: var(--text-11);
+	white-space: nowrap;
+}
 /* 需要处理标记壳：Tooltip 触发区包住状态标，不额外渲染文字 */
 .issueWrap {
 	display: inline-flex;

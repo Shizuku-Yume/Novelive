@@ -29,6 +29,7 @@ import {
 import { useToast } from '../../components/Toast'
 import { scoped } from '../../i18n'
 import { ProductionNotice } from '../production/ProductionNotice'
+import { useStyles } from '../styles/api'
 import { useWorkProduction } from '../work/WorkProduction'
 import { CardHeader } from './CardHeader'
 import { givenUpReasonCopy, rawGivenUpDetail } from './givenUpCopy'
@@ -41,9 +42,9 @@ import type {
 } from './types'
 import { useVisualCommands } from './useVisualCommands'
 
-const t = scoped('visual')
-
 type Bible = CommandOutput<'bible.get'>
+
+const t = scoped('visual')
 
 /**
  * 画风卡（spec「视觉设定工作台」）：来源与自动选择理由、画风描述
@@ -58,6 +59,7 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 	const navigate = useNavigate()
 	const toast = useToast()
 	const { project } = useWorkProduction()
+	const { styles: libraryStyles } = useStyles()
 
 	// 画风描述与参考图：设定集唯一事实源。bible.get 需要 volumeId——
 	// 归属卷来自 library.list 投影（WorkProduction context）；投影还
@@ -140,7 +142,9 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 	// 详情页），改为警示条 + 去画风库重选（契约 styleMissing 字段）。
 	const styleMissing =
 		visual.style.sourceKind === 'library' && visual.style.styleMissing === true
-
+	// 库为空且条目已被删：主操作是「新建画风」（库里已无可选），
+	// 次要「改用自动选择」回到自动兜底（回到库来源之前的自动判定）。
+	const libraryEmpty = styleMissing && (libraryStyles?.length ?? 0) === 0
 	// 来源行（研究 §一）：自动选择 · 来源 · 因为…；来源库/插图/样张/无。
 	const sourceKindLabel = {
 		library: t('画风库'),
@@ -180,9 +184,14 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 			/>
 			<div className={local.body}>
 				<div className={local.textColumn}>
-					{/* 来源行：自动选择 · 来源 · 因为…（研究 §一——一行，不做横幅） */}
+					{/* 来源行：库来源用 Library 图标 + 画风名；自动来源用 Sparkles
+					    + 来源 · 因为…（研究 §一——一行，不做横幅） */}
 					<p className={local.source} data-testid="style-source">
-						<Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+						{visual.style.sourceKind === 'library' ? (
+							<Library size={14} strokeWidth={1.8} aria-hidden="true" />
+						) : (
+							<Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+						)}
 						<span>
 							{visual.style.sourceKind === 'library'
 								? t('你的选择 · {{source}}', { source: sourceText })
@@ -198,15 +207,38 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 							kind="warning"
 							className={local.warning}
 							action={
-								<ButtonLink
-									variant="secondary"
-									size="sm"
-									icon={Library}
-									to="/styles"
-									data-testid="style-go-library"
-								>
-									{t('去画风库选择')}
-								</ButtonLink>
+								libraryEmpty ? (
+									<span className={local.warningActions}>
+										<ButtonLink
+											variant="primary"
+											size="sm"
+											icon={Library}
+											to="/styles?create=1"
+											data-testid="style-go-library"
+										>
+											{t('新建画风')}
+										</ButtonLink>
+										<Button
+											variant="secondary"
+											size="sm"
+											icon={Sparkles}
+											data-testid="style-use-auto"
+											onClick={() => navigate('/styles')}
+										>
+											{t('改用自动选择')}
+										</Button>
+									</span>
+								) : (
+									<ButtonLink
+										variant="secondary"
+										size="sm"
+										icon={Library}
+										to="/styles"
+										data-testid="style-go-library"
+									>
+										{t('去画风库选择')}
+									</ButtonLink>
+								)
 							}
 						>
 							<span data-testid="style-missing-warning">
@@ -319,6 +351,11 @@ export function StyleCard({ workId, visual, card }: CardProps) {
 							)}
 						</div>
 					) : null}
+					{styleMissing && (
+						<p className={local.missingHint}>
+							{t('选好画风后这里显示描述与样张')}
+						</p>
+					)}
 				</div>
 
 				<div className={local.mediaColumn}>

@@ -22,6 +22,10 @@
 	animation: drawerIn var(--dur-sheet) var(--ease-enter) both;
 }
 
+:global(:root[data-titlebar]) .panel {
+	inset-block-start: 0;
+}
+
 @keyframes drawerIn {
 	from {
 		transform: translateX(24px);
@@ -38,13 +42,7 @@
 	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
-	width: 34px;
-	height: 34px;
-	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-card);
 	color: var(--color-primary);
-	background: var(--panel-70);
-	box-shadow: var(--shadow-glass);
 }
 
 .panel[data-full="true"] {
@@ -514,7 +512,10 @@
 }
 
 .send:disabled {
-	opacity: 0.4;
+	border: 1px solid var(--hairline);
+	background: transparent;
+	color: var(--color-outline);
+	opacity: 1;
 	cursor: default;
 }
 

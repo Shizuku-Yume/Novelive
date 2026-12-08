@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { useId, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import { Collapse, SourceParagraphPopover } from '../../components'
 import { formatParagraphLabel, paragraphOrdinal } from '../../format/chapter'
 import { scoped } from '../../i18n'
@@ -23,6 +23,8 @@ type OccurrenceProps = {
 	chapterOrder?: ReadonlyMap<string, number>
 	workId?: string
 	highlightTerms?: readonly string[]
+	/** 整组区的节头（侧栏「出现位置」SectionLabel）：与全部展开开关同一行 */
+	header?: ReactNode
 }
 
 function sourceRef(value: unknown): Occurrence | undefined {
@@ -119,11 +121,14 @@ function groupedOccurrences(
 function OccurrenceRow({
 	refValue,
 	chapterOrder,
+	chapterLabel,
 	workId,
 	highlightTerms,
 }: {
 	refValue: Occurrence
 	chapterOrder?: ReadonlyMap<string, number>
+	/** 卷限定章节标签（前卷 · 第 N 章）：与分组标题同源 */
+	chapterLabel?: string
 	workId?: string
 	highlightTerms?: readonly string[]
 }) {
@@ -148,8 +153,9 @@ function OccurrenceRow({
 			) : null}
 		</>
 	)
+	const hasQuote = Boolean(refValue.quote?.trim())
 	return (
-		<li className={styles.item}>
+		<li className={styles.item} data-compact={hasQuote ? undefined : 'true'}>
 			{workId ? (
 				<button
 					type="button"
@@ -170,7 +176,8 @@ function OccurrenceRow({
 					chapterId={refValue.chapterId}
 					paragraphId={refValue.paragraphId}
 					chapterLabel={
-						chapterText(refValue.chapterId, chapterOrder) || undefined
+						chapterLabel ??
+						(chapterText(refValue.chapterId, chapterOrder) || undefined)
 					}
 					fallbackQuote={refValue.quote}
 					highlightTerms={highlightTerms}
@@ -186,11 +193,13 @@ function OccurrenceRow({
 function OccurrenceRows({
 	items,
 	chapterOrder,
+	chapterLabel,
 	workId,
 	highlightTerms,
 }: {
 	items: readonly Occurrence[]
 	chapterOrder?: ReadonlyMap<string, number>
+	chapterLabel?: string
 	workId?: string
 	highlightTerms?: readonly string[]
 }) {
@@ -201,6 +210,7 @@ function OccurrenceRows({
 					key={`${ref.chapterId}/${ref.paragraphId}`}
 					refValue={ref}
 					chapterOrder={chapterOrder}
+					chapterLabel={chapterLabel}
 					workId={workId}
 					highlightTerms={highlightTerms}
 				/>
@@ -251,6 +261,7 @@ function OccurrenceGroup({
 					<OccurrenceRows
 						items={group.items}
 						chapterOrder={chapterOrder}
+						chapterLabel={group.label}
 						workId={workId}
 						highlightTerms={highlightTerms}
 					/>
@@ -286,6 +297,7 @@ export function Occurrences({
 	chapterOrder,
 	workId,
 	highlightTerms,
+	header,
 }: OccurrenceProps) {
 	const occurrences = occurrencesOfEntry(entry, chapterOrder)
 	const groups = groupedOccurrences(occurrences, chapterOrder)
@@ -313,14 +325,19 @@ export function Occurrences({
 		})
 	return (
 		<div className={styles.root}>
-			{groups.length > 1 ? (
-				<button
-					type="button"
-					className={styles.allToggle}
-					onClick={() => setAll(!allOpen)}
-				>
-					{allOpen ? t('全部收起') : t('全部展开')}
-				</button>
+			{header || groups.length > 1 ? (
+				<div className={styles.headRow}>
+					{header}
+					{groups.length > 1 ? (
+						<button
+							type="button"
+							className={styles.allToggle}
+							onClick={() => setAll(!allOpen)}
+						>
+							{allOpen ? t('全部收起') : t('全部展开')}
+						</button>
+					) : null}
+				</div>
 			) : null}
 			{groups.map((group) => (
 				<OccurrenceGroup
@@ -363,16 +380,17 @@ export function OccurrenceToggle({
 	onToggle: () => void
 }) {
 	const count = occurrencesOfEntry(entry).length
-	if (count === 0) return <span className={styles.muted}>—</span>
+	if (count === 0) return null
 	return (
 		<button
 			type="button"
-			className={styles.countChip}
+			className={`tabular-nums ${styles.countChip}`}
 			aria-expanded={open}
 			aria-controls={contentId}
+			title={t('{{count}} 处', { count })}
 			onClick={onToggle}
 		>
-			{t('{{count}} 处', { count })}
+			{count}
 		</button>
 	)
 }

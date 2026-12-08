@@ -20,10 +20,11 @@
 	gap: var(--space-px-6);
 	padding: var(--space-2) var(--space-px-14);
 	border-radius: var(--radius-tag);
-	color: var(--color-on-surface-variant);
+	color: var(--color-outline);
 	transition: color var(--dur-fast) var(--ease-out);
 }
 
 .tab[aria-selected="true"] {
-	color: var(--color-primary);
+	color: var(--color-on-surface);
+	font-weight: 600;
 }

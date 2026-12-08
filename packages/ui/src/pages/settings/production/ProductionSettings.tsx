@@ -65,21 +65,22 @@ export function ProductionSettings({
 
 	return (
 		<section aria-labelledby="production-settings">
-			<h2 id="production-settings" className={styles.advanced}>
-				<button
-					className={styles.expand}
-					type="button"
-					aria-label={t('高级设置')}
-					aria-expanded={open}
-					aria-controls="production-settings-panel"
-					onClick={() => setOpen((value) => !value)}
-				>
-					<span className="label-caps label-caps-zh">{t('高级')}</span>{' '}
-					<span className="nl-chevron" data-open={open}>
-						<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />
-					</span>
-				</button>
-			</h2>
+			<div className={`glass-panel ${styles.card}`}>
+				<h2 id="production-settings" className={styles.advanced}>
+					<button
+						className={styles.expand}
+						type="button"
+						aria-expanded={open}
+						aria-controls="production-settings-panel"
+						onClick={() => setOpen((value) => !value)}
+					>
+						<span className={styles.advancedTitle}>{t('高级设置')}</span>{' '}
+						<span className="nl-chevron" data-open={open}>
+							<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />
+						</span>
+					</button>
+				</h2>
+			</div>
 			<Collapse open={open}>
 				<div className={styles.cards} id="production-settings-panel">
 					<section

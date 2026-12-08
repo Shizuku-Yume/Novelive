@@ -131,17 +131,29 @@ export function SourceParagraphPopover({
 	}, [open, onClose, anchorEl])
 
 	// 锚定定位：默认贴锚点下方，放不下翻到上方；无锚点居中偏上。
-	// open 依赖刻意保留：每次重新打开都按当前锚点位置重算。
+	// 锚点在右侧栏（>65% 视口宽）时优先弹在锚点左边，避免盖住被点行、
+	// 章节头和引用缩略图。open 依赖刻意保留：每次重新打开都按当前锚点重算。
 	const position = useMemo((): CSSProperties => {
 		if (!open || !anchorEl)
 			return { top: '30%', left: '50%', transform: 'translateX(-50%)' }
 		const rect = anchorEl.getBoundingClientRect()
 		const width = 400
-		const height = 320
+		// 与 .panel 的 max-height 上限同步（min(440px, 60vh)）。
+		const maxHeight = Math.min(440, window.innerHeight * 0.6)
 		const gap = 8
+		const sidePlaced =
+			rect.left > window.innerWidth * 0.65 && rect.left - width - gap >= gap
+		if (sidePlaced) {
+			// 右栏锚点：贴在被点行左侧，顶部对齐该行且夹在视口内，不浮到页头页签上。
+			const top = Math.max(
+				gap,
+				Math.min(rect.top, window.innerHeight - maxHeight - gap),
+			)
+			return { top, left: Math.max(gap, rect.left - width - gap) }
+		}
 		let top = rect.bottom + gap
-		if (top + height > window.innerHeight - gap)
-			top = Math.max(gap, rect.top - height - gap)
+		if (top + maxHeight > window.innerHeight - gap)
+			top = Math.max(gap, rect.top - maxHeight - gap)
 		let left = rect.left
 		if (left + width > window.innerWidth - gap)
 			left = window.innerWidth - width - gap
@@ -184,7 +196,16 @@ export function SourceParagraphPopover({
 		>
 			<div className={styles.header}>
 				<span className={styles.titleText}>{title}</span>
-				<IconButton icon={X} label={t('关闭')} onClick={onClose} />
+				<div className={styles.headerActions}>
+					<IconButton
+						icon={Copy}
+						label={t('复制')}
+						size={28}
+						disabled={!text}
+						onClick={() => void copyText()}
+					/>
+					<IconButton icon={X} label={t('关闭')} size={28} onClick={onClose} />
+				</div>
 			</div>
 			<ScrollArea className={styles.body}>
 				{data?.before ? <p className={styles.context}>{data.before}</p> : null}
@@ -197,17 +218,9 @@ export function SourceParagraphPopover({
 				)}
 				{data?.after ? <p className={styles.context}>{data.after}</p> : null}
 			</ScrollArea>
-			<div className={styles.footer}>
-				<button
-					type="button"
-					className={styles.action}
-					disabled={!text}
-					onClick={() => void copyText()}
-				>
-					<Copy size={14} strokeWidth={1.8} aria-hidden="true" />
-					{t('复制')}
-				</button>
-				{canOpenInEditor ? (
+			{/* 没有「在编辑器中打开」时整条 footer 不渲染，不留半截空栏。 */}
+			{canOpenInEditor ? (
+				<div className={styles.footer}>
 					<Link
 						className={styles.action}
 						to={`/work/${workId}/edit?chapterId=${chapterId}&paragraph=${paragraphId}`}
@@ -216,8 +229,8 @@ export function SourceParagraphPopover({
 						<ExternalLink size={14} strokeWidth={1.8} aria-hidden="true" />
 						{t('在编辑器中打开')}
 					</Link>
-				) : null}
-			</div>
+				</div>
+			) : null}
 		</div>,
 		document.body,
 	)

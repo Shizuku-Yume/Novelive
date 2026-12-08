@@ -141,6 +141,10 @@
 	gap: var(--space-4);
 }
 
+.fieldFull {
+	grid-column: 1 / -1;
+}
+
 .picker {
 	display: flex;
 	align-items: center;
@@ -148,10 +152,16 @@
 	width: 100%;
 	min-height: 42px;
 	padding: var(--space-1) var(--space-1) var(--space-1) var(--space-px-14);
-	border: 1px solid var(--white-80);
+	border: 1px solid var(--hairline-strong);
 	border-radius: var(--radius-control);
 	background: var(--white-60);
-	box-shadow: var(--shadow-glass);
+}
+:global(:root:not([data-theme="dark"])) .picker {
+	background: var(--surface-sunken);
+}
+/* 第二行字段（作品名 / 工程文件夹）对齐 42px 控件高度。 */
+.grid .field :global(.nl-input) {
+	min-height: 42px;
 }
 
 /* formatPath 已按宽度中间省略；这里只兜底尾向省略，保住最有意义的末尾 */

@@ -172,6 +172,33 @@ export function formatTime(at: number): string {
 	}).format(date)
 }
 
+const sameDay = (a: Date, b: Date): boolean =>
+	a.getFullYear() === b.getFullYear() &&
+	a.getMonth() === b.getMonth() &&
+	a.getDate() === b.getDate()
+
+const clockText = (date: Date): string =>
+	new Intl.DateTimeFormat(i18n.language, {
+		hour: '2-digit',
+		minute: '2-digit',
+	}).format(date)
+
+/** 检查器 meta 行时间：当天给「今天 HH:mm」（省掉年份），跨天退回日期+时间。 */
+export function formatMetaTime(at: number): string {
+	const date = new Date(at)
+	if (Number.isNaN(date.getTime())) return ''
+	if (sameDay(date, new Date()))
+		return t('今天 {{time}}', { time: clockText(date) })
+	return formatTime(at)
+}
+
+/** 尝试行时间：当天只给 HH:mm，跨天退回日期+时间。 */
+export function formatClock(at: number): string {
+	const date = new Date(at)
+	if (Number.isNaN(date.getTime())) return ''
+	if (sameDay(date, new Date())) return clockText(date)
+	return formatTime(at)
+}
 /** 相对时间：刚发生的运行按分钟/小时/天近似，超出两天退回绝对日期。 */
 export function formatRelativeTime(at: number): string {
 	const diff = Date.now() - at

@@ -35,6 +35,7 @@ import type {
 } from './bibleHelpers'
 import {
 	assetResourceUrl,
+	chapterText,
 	isWithinChapter,
 	locationCandidateAssetIds,
 	parseChapterNumber,
@@ -957,11 +958,14 @@ export function useBibleProjection({
 						)
 					: []
 			const chapter = entryChapter(entry, category)
-			const ordinal = parseChapterNumber(chapter)
-			const subtitle =
-				ordinal === undefined
-					? undefined
-					: t('第 {{chapter}} 章', { chapter: ordinal })
+			const baseLabel = chapterText(chapter, chapterOrder)
+			const inCurrentWork =
+				!chapter || !chapterOrder?.size || chapterOrder.has(chapter)
+			const subtitle = !chapter
+				? undefined
+				: inCurrentWork
+					? baseLabel
+					: `${t('前卷')} · ${baseLabel}`
 			if (query) {
 				const haystack = [title, subtitle ?? '', ...aliases]
 					.join('\n')
@@ -999,6 +1003,7 @@ export function useBibleProjection({
 		searchQuery,
 		conflictEntryKeys,
 		unreviewedOnly,
+		chapterOrder,
 	])
 
 	// 懒解引素材：当前选中角色的造型表情 + 地点视图里的地点基准图

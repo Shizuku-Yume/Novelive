@@ -102,7 +102,7 @@ export function EditorStage({
 							onError={() => markBroken(backdrop.path ?? '')}
 						/>
 					)}
-					<div className="editor-stage-horizon" />
+					{!backdrop?.path && <div className="editor-stage-horizon" />}
 					{snapshot.cast.map((member, index) => {
 						const speaking =
 							isSpeakerLine && activeSentence?.speaker === member.charId
@@ -138,9 +138,6 @@ export function EditorStage({
 										<User aria-hidden="true" size={30} strokeWidth={1.8} />
 									</span>
 								)}
-								<span className="editor-stage-cast-badge label-caps label-caps-zh">
-									{badgeText}
-								</span>
 							</button>
 						)
 					})}

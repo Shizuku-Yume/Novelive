@@ -73,7 +73,7 @@ type UnreadableEntry = LibraryUnreadable[number]
 interface Group {
 	key: string
 	title?: string
-	volumes: { key: string; title?: string; works: LibraryWork[] }[]
+	works: LibraryWork[]
 }
 
 function matchesNeedle(needle: string, title: string, series?: string) {
@@ -96,35 +96,16 @@ function groupWorks(works: LibraryWork[]) {
 		}
 		let group = groups.find(({ key }) => key === project.directory)
 		if (!group) {
-			group = {
-				key: project.directory,
-				title: project.seriesTitle,
-				volumes: [],
-			}
+			group = { key: project.directory, title: project.seriesTitle, works: [] }
 			groups.push(group)
 		}
-		let volume = group.volumes.find(({ key }) => key === project.volumeId)
-		if (!volume) {
-			volume = {
-				key: project.volumeId,
-				title: formatVolumeLabel({
-					index: project.volumeIndex,
-					title: project.volumeTitle,
-				}),
-				works: [],
-			}
-			group.volumes.push(volume)
-		}
-		volume.works.push(work)
+		group.works.push(work)
 	}
 	for (const group of groups)
-		group.volumes.sort(
-			(a, b) =>
-				(a.works[0]?.project?.volumeIndex ?? 0) -
-				(b.works[0]?.project?.volumeIndex ?? 0),
+		group.works.sort(
+			(a, b) => (a.project?.volumeIndex ?? 0) - (b.project?.volumeIndex ?? 0),
 		)
-	if (loose.length)
-		groups.push({ key: '', volumes: [{ key: '', works: loose }] })
+	if (loose.length) groups.push({ key: '', works: loose })
 	return groups
 }
 
@@ -327,6 +308,8 @@ type WorkCardProps = {
 	id: string
 	title: string
 	to?: string
+	/** 卷标签（「第 2 卷 · 正文」）：卡内标题上方的安静首行。 */
+	volume?: string
 	published: number
 	chapters: number
 	state?: QueueState | null
@@ -349,6 +332,7 @@ function shallowWorkCardProps(
 	return (
 		a.id === b.id &&
 		a.title === b.title &&
+		a.volume === b.volume &&
 		a.to === b.to &&
 		a.published === b.published &&
 		a.chapters === b.chapters &&
@@ -371,6 +355,7 @@ function shallowWorkCardProps(
 const WorkCard = memo(function WorkCard({
 	id,
 	title,
+	volume,
 	to,
 	published,
 	chapters,
@@ -411,6 +396,9 @@ const WorkCard = memo(function WorkCard({
 			<span className={styles.cardBody}>
 				<span className={styles.cardHead}>
 					<span className={styles.cardTitles}>
+						{volume ? (
+							<span className={styles.cardVolume}>{volume}</span>
+						) : null}
 						<strong
 							className={`headline ${styles.title}`}
 							id={`work-title-${id}`}
@@ -436,8 +424,9 @@ const WorkCard = memo(function WorkCard({
 						</span>
 						{badge ? <span className={styles.cardBadge}>{badge}</span> : null}
 					</div>
-					{/* 卡内只保留一条进度：制作中展示发布进度，其余情况有阅读进度时展示阅读进度 */}
-					{showProduction ? (
+					{/* 卡内只保留一条进度：制作中展示发布进度（0%/100% 时隐藏，
+					    空条与满条都不携带信息），其余情况有阅读进度时展示阅读进度 */}
+					{showProduction && published > 0 && published < chapters ? (
 						<ProgressBar
 							value={chapters ? published / chapters : 0}
 							height={5}
@@ -521,11 +510,18 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 	onRelocate(entry: UnreadableEntry): void
 }) {
 	const navigate = useNavigate()
-	const { workId, title, published, chapters, mainVisual } = work
+	const { workId, title, published, chapters, mainVisual, project } = work
+	const volume = project
+		? formatVolumeLabel({
+				index: project.volumeIndex,
+				title: project.volumeTitle,
+			})
+		: undefined
 	return (
 		<WorkCard
 			id={workId}
 			title={title}
+			volume={volume}
 			to={
 				state?.kind === 'visual-pending'
 					? workRoute('visual', workId)
@@ -539,9 +535,7 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 			badge={
 				<>
 					{work.reviewPending && <Chip active>{t('导入尚未核对')}</Chip>}
-					{state?.kind === 'visual-pending' ? (
-						<Chip active>{t('视觉设定')}</Chip>
-					) : state?.kind === 'confirm-first' ? (
+					{state?.kind === 'confirm-first' ? (
 						<Chip active>{t('确认点 2')}</Chip>
 					) : undefined}
 				</>
@@ -1168,12 +1162,10 @@ export function LibraryPage() {
 								groups.map((group) => (
 									<div key={group.key} className={styles.group}>
 										{group.title && (
-											<h2
-												className={`label-caps label-caps-zh ${styles.groupTitle}`}
-											>
+											<h2 className={styles.groupTitle}>
 												<BookMarked
 													aria-hidden="true"
-													size={15}
+													size={16}
 													strokeWidth={1.8}
 												/>
 												{group.title}
@@ -1202,26 +1194,19 @@ export function LibraryPage() {
 												/>
 											</h2>
 										)}
-										{group.volumes.map((volume) => (
-											<div key={volume.key} className={styles.volume}>
-												{volume.title && (
-													<h3 className={styles.volumeTitle}>{volume.title}</h3>
-												)}
-												<ul className={styles.grid}>
-													{volume.works.map((work) => (
-														<li key={work.workId}>
-															<ProjectWorkCard
-																work={work}
-																state={queueStateMemoized(queue, work.workId)}
-																reading={reading[work.workId]}
-																onRequestRemoval={requestRemoval}
-																onRelocate={relocateEntry}
-															/>
-														</li>
-													))}
-												</ul>
-											</div>
-										))}
+										<ul className={styles.grid}>
+											{group.works.map((work) => (
+												<li key={work.workId}>
+													<ProjectWorkCard
+														work={work}
+														state={queueStateMemoized(queue, work.workId)}
+														reading={reading[work.workId]}
+														onRequestRemoval={requestRemoval}
+														onRelocate={relocateEntry}
+													/>
+												</li>
+											))}
+										</ul>
 									</div>
 								))
 							)}

@@ -5,6 +5,7 @@ import {
 	ArrowUp,
 	type LucideIcon,
 	MessageSquare,
+	MessageSquareDashed,
 	MessageSquareText,
 	MoreHorizontal,
 	Sparkles,
@@ -30,7 +31,7 @@ export const kindMeta: Record<
 	{ label: string; icon: LucideIcon }
 > = {
 	dialogue: { label: msg('对白'), icon: MessageSquare },
-	inner: { label: msg('内心独白'), icon: Sparkles },
+	inner: { label: msg('内心独白'), icon: MessageSquareDashed },
 	narration: { label: msg('旁白'), icon: AlignLeft },
 	caption: { label: msg('字幕'), icon: Subtitles },
 }
@@ -178,7 +179,7 @@ export const SentenceRow = memo(function SentenceRow({
 							/>
 						</span>
 					</span>
-					{edited && (
+					{edited && !lineDirty && (
 						<Tooltip text={t('这句改过了')}>
 							<span className="editor-edited-dot" />
 						</Tooltip>

@@ -52,7 +52,6 @@
 	display: block;
 	padding-inline-end: var(--space-5);
 	color: var(--color-outline);
-	opacity: 0.75;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;

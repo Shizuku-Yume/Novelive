@@ -150,13 +150,20 @@ export function CastStrip({
 	for (const member of cast) {
 		const asset = assets.find((entry) => entry.id === member.assetId)
 		const charName = speakerDisplayName(speakerNames, member.charId)
+		// 瓷贴主标签已是角色名，副标签去掉重复的角色名前缀（礼服 · 平静）。
+		const sublabel = asset
+			? formatAssetLabel(asset.id, assetInfo)
+					.split(' · ')
+					.slice(1)
+					.join(' · ') || formatAssetLabel(asset.id, assetInfo)
+			: ''
 		tiles.push({
 			key: `cast-${member.slot}-${member.charId}`,
 			kind: 'portrait',
 			asset,
 			charId: member.charId,
 			label: charName,
-			sublabel: asset ? formatAssetLabel(asset.id, assetInfo) : '',
+			sublabel,
 			speaking: member.charId === activeSpeakerId,
 		})
 	}
@@ -241,22 +248,30 @@ export function CastStrip({
 			<>
 				{expressionChoices.length > 0 && (
 					<div className="editor-cast-expression-grid">
-						{expressionChoices.map((asset) => (
-							<button
-								key={asset.id}
-								type="button"
-								className="editor-cast-expression"
-								data-active={asset.id === openTileDef.asset?.id || undefined}
-								disabled={disabled}
-								onClick={() => {
-									onExpressionChange?.(asset.id)
-									setOpenKey(null)
-								}}
-							>
-								<img src={assetUrl(asset.path)} alt="" decoding="async" />
-								<span>{formatAssetLabel(asset.id, assetInfo)}</span>
-							</button>
-						))}
+						{expressionChoices.map((asset) => {
+							const fullLabel = formatAssetLabel(asset.id, assetInfo)
+							const parts = fullLabel.split(' · ')
+							const shortLabel =
+								parts.length > 1 ? parts.slice(1).join(' · ') : fullLabel
+							return (
+								<button
+									key={asset.id}
+									type="button"
+									className="editor-cast-expression"
+									data-active={asset.id === openTileDef.asset?.id || undefined}
+									disabled={disabled}
+									title={fullLabel}
+									aria-label={fullLabel}
+									onClick={() => {
+										onExpressionChange?.(asset.id)
+										setOpenKey(null)
+									}}
+								>
+									<img src={assetUrl(asset.path)} alt="" decoding="async" />
+									<span>{shortLabel}</span>
+								</button>
+							)
+						})}
 					</div>
 				)}
 				<div className="editor-cast-row-actions">

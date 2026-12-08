@@ -2,10 +2,11 @@ import type { CommandInput } from '@novelive/creator/contract'
 import { ArrowLeft, Ellipsis, Palette } from 'lucide-react'
 import { useEffect } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
+import { InfoTooltip, ScrollArea } from '../../components'
 import { buttonClasses } from '../../components/Button'
 import { Dropdown } from '../../components/Dropdown'
+import { Toggle } from '../../components/Form'
 import { EmptyState } from '../../components/Page'
-import { ScrollArea } from '../../components/ScrollArea'
 import { formatVolumeLabel } from '../../format/chapter'
 import { scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
@@ -15,7 +16,7 @@ import { CharacterCard } from './CharacterCard'
 import { FinalizeAllButton } from './FinalizeAllButton'
 import { StyleCard } from './StyleCard'
 import type { Visual } from './types'
-import { useAutoFinalize } from './useAutoFinalize'
+import { type AutoFinalizeHandle, useAutoFinalize } from './useAutoFinalize'
 import { useSelectedCard, useVisualWorkbench } from './useVisualWorkbench'
 import styles from './Visual.module.css'
 import { VisualRail } from './VisualRail'
@@ -129,6 +130,9 @@ function Workbench({
 
 	const selected = visual.cards.find((card) => card.cardId === selectedId)
 	const agentOpen = outlet?.agentOpen ?? false
+	// 只有一张卡（画风卡，角色卡还没长出来）时左栏只剩一行，徒占 220px：
+	// 收掉整栏，把「自动定稿」挪到页头计数旁。
+	const singleCard = visual.cards.length === 1
 
 	return (
 		<div
@@ -136,7 +140,11 @@ function Workbench({
 			data-testid="visual-page"
 			data-agent-open={agentOpen ? 'true' : undefined}
 		>
-			<WorkbenchHeader visual={visual} workId={workId} />
+			<WorkbenchHeader
+				visual={visual}
+				workId={workId}
+				autoFinalize={singleCard ? autoFinalize : undefined}
+			/>
 			<div className={styles.root}>
 				{/* 准备没跑完（或失败/停止）时页头下方先放准备进度（研究 §一）——
 				    卡已存在但批次还在画时，面板说清整批跑到哪一步；
@@ -145,16 +153,18 @@ function Workbench({
 				{snapshot.preparation && snapshot.preparation.status !== 'done' && (
 					<PreparationPanel />
 				)}
-				<div className={styles.workbench}>
-					<VisualRail
-						visual={visual}
-						sections={sections}
-						groupsOf={groupsOf}
-						preparationRunning={snapshot.preparation?.status === 'running'}
-						selectedId={selectedId}
-						onSelect={select}
-						autoFinalize={autoFinalize}
-					/>
+				<div className={styles.workbench} data-single={singleCard || undefined}>
+					{!singleCard && (
+						<VisualRail
+							visual={visual}
+							sections={sections}
+							groupsOf={groupsOf}
+							preparationRunning={snapshot.preparation?.status === 'running'}
+							selectedId={selectedId}
+							onSelect={select}
+							autoFinalize={autoFinalize}
+						/>
+					)}
 					<div
 						className={styles.center}
 						data-testid="visual-card"
@@ -199,9 +209,12 @@ function finalizedCount(visual: Visual | undefined) {
 function WorkbenchHeader({
 	visual,
 	workId,
+	autoFinalize,
 }: {
 	visual?: Visual
 	workId?: string
+	/** 单卡时「自动定稿」挪进页头（左栏整栏隐藏时由这里渲染开关）。 */
+	autoFinalize?: AutoFinalizeHandle
 }) {
 	const { project } = useWorkProduction()
 	const navigate = useNavigate()
@@ -246,6 +259,26 @@ function WorkbenchHeader({
 								data-testid="visual-count"
 							>
 								{t('已定稿 {{finalized}} / {{total}}', { finalized, total })}
+							</span>
+						)}
+						{autoFinalize && (
+							<span className={styles.headerToggle}>
+								<span className={styles.headerToggleLabel}>
+									{t('自动定稿')}
+									<InfoTooltip
+										label={t('自动定稿说明')}
+										text={t(
+											'打开后，每张卡的候选准备好时会自动定稿；画风与第一章主要角色全部定稿后会自动开始制作第一章。',
+										)}
+									/>
+								</span>
+								<Toggle
+									on={autoFinalize.on}
+									disabled={!autoFinalize.loaded || autoFinalize.saving}
+									aria-label={t('自动定稿')}
+									data-testid="visual-auto-finalize"
+									onChange={(next) => autoFinalize.toggle(next)}
+								/>
 							</span>
 						)}
 						{total > 1 && <FinalizeAllButton workId={workId} visual={visual} />}

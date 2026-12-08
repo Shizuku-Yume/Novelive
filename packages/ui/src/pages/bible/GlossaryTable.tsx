@@ -59,6 +59,8 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 	chapterOrder,
 	workId,
 	colSpan,
+	showPronunciation,
+	showStatus,
 	onAskAgent,
 	onPatch,
 	onReload,
@@ -69,6 +71,8 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 	chapterOrder?: ReadonlyMap<string, number>
 	workId?: string
 	colSpan: number
+	showPronunciation: boolean
+	showStatus: boolean
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
 		entryId: string,
@@ -87,25 +91,33 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 				data-focused={focused || undefined}
 				className="hover-row"
 			>
-				<td>{entry.original}</td>
-				<th scope="row">{entry.written}</th>
-				<td>
-					{onPatch ? (
-						<EditableText
-							text={entry.pronunciation}
-							entryId={entry.id}
-							field="pronunciation"
-							multiline={false}
-							label={t('注音')}
-							placeholder="—"
-							onSave={onPatch}
-							onReload={onReload}
-						/>
-					) : (
-						entry.pronunciation || <span className={styles.muted}>—</span>
+				<th scope="row">
+					<span className={styles.termWritten}>{entry.written}</span>
+					{entry.original && entry.original !== entry.written && (
+						<span className={styles.termOriginal}>{entry.original}</span>
 					)}
+				</th>
+				{showPronunciation && (
+					<td>
+						{onPatch ? (
+							<EditableText
+								text={entry.pronunciation}
+								entryId={entry.id}
+								field="pronunciation"
+								multiline={false}
+								label={t('注音')}
+								placeholder="—"
+								onSave={onPatch}
+								onReload={onReload}
+							/>
+						) : (
+							entry.pronunciation || <span className={styles.muted}>—</span>
+						)}
+					</td>
+				)}
+				<td className={styles.categoryCell}>
+					{glossaryCategoryLabel(entry.category)}
 				</td>
-				<td>{glossaryCategoryLabel(entry.category)}</td>
 				<td>
 					{onPatch ? (
 						<EditableText
@@ -118,30 +130,30 @@ const GlossaryEntryRows = memo(function GlossaryEntryRows({
 							onReload={onReload}
 						/>
 					) : (
-						entry.note || <span className={styles.muted}>—</span>
+						entry.note || ''
 					)}
 				</td>
 				<td className={styles.occurrenceCell}>
-					{count > 0 ? (
+					{count > 0 && (
 						<OccurrenceToggle
 							entry={entry}
 							open={open}
 							contentId={contentId}
 							onToggle={() => setOpen((value) => !value)}
 						/>
-					) : (
-						<span className={styles.muted}>—</span>
 					)}
 				</td>
-				<td className={styles.statusCell}>
-					<StatusChip
-						status={entry.status}
-						conflict={
-							entry.conflict ||
-							(conflict ? conflict.conflicts.length > 0 : undefined)
-						}
-					/>
-				</td>
+				{showStatus && (
+					<td className={styles.statusCell}>
+						<StatusChip
+							status={entry.status}
+							conflict={
+								entry.conflict ||
+								(conflict ? conflict.conflicts.length > 0 : undefined)
+							}
+						/>
+					</td>
+				)}
 				<td className={styles.actionsCell}>
 					{onAskAgent && (
 						<span className={`row-actions ${styles.rowActions}`}>
@@ -234,9 +246,18 @@ export const GlossaryTable = memo(function GlossaryTable({
 				/>
 			</Card>
 		)
-	const colCount = 8
+	// 列开关：整列没有可见注音/冲突时隐藏（保持表格安静）
+	const showPronunciation = visible.some(
+		(entry) => Boolean(entry.pronunciation?.trim()) || Boolean(onPatch),
+	)
+	const showStatus = visible.some(
+		(entry) =>
+			Boolean(entry.conflict) ||
+			Boolean(conflictFor?.(entry.id)?.conflicts.length),
+	)
+	const colCount = 6 + (showPronunciation ? 1 : 0) + (showStatus ? 1 : 0)
 	return (
-		<Card className={styles.card}>
+		<div className={styles.card}>
 			<div className={styles.toolbar}>
 				<input
 					type="search"
@@ -258,15 +279,14 @@ export const GlossaryTable = memo(function GlossaryTable({
 				<table className={styles.table}>
 					<thead>
 						<tr>
-							<th scope="col" className={styles.colOriginal}>
-								{t('原文写法')}
+							<th scope="col" className={styles.colTerm}>
+								{t('术语')}
 							</th>
-							<th scope="col" className={styles.colWritten}>
-								{t('作品写法')}
-							</th>
-							<th scope="col" className={styles.colPronunciation}>
-								{t('注音')}
-							</th>
+							{showPronunciation && (
+								<th scope="col" className={styles.colPronunciation}>
+									{t('注音')}
+								</th>
+							)}
 							<th scope="col" className={styles.colCategory}>
 								{t('类别')}
 							</th>
@@ -274,9 +294,11 @@ export const GlossaryTable = memo(function GlossaryTable({
 							<th scope="col" className={styles.colOccurrence}>
 								{t('出现')}
 							</th>
-							<th scope="col" className={styles.colStatus}>
-								{t('状态')}
-							</th>
+							{showStatus && (
+								<th scope="col" className={styles.colStatus}>
+									{t('状态')}
+								</th>
+							)}
 							<th
 								scope="col"
 								className={styles.colActions}
@@ -294,6 +316,8 @@ export const GlossaryTable = memo(function GlossaryTable({
 							chapterOrder={chapterOrder}
 							workId={workId}
 							colSpan={colCount}
+							showPronunciation={showPronunciation}
+							showStatus={showStatus}
 							onAskAgent={onAskAgent}
 							onPatch={onPatch}
 							onReload={onReload}
@@ -311,6 +335,6 @@ export const GlossaryTable = memo(function GlossaryTable({
 					)}
 				</table>
 			</div>
-		</Card>
+		</div>
 	)
 })

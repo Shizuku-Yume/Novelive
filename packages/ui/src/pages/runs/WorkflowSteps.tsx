@@ -1,4 +1,4 @@
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, MinusCircle } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { Collapse } from '../../components'
 import { scoped } from '../../i18n'
@@ -21,6 +21,8 @@ const StepRow = memo(function StepRow({
 	labels,
 	subtitles,
 	workflowEnded,
+	chapterOrder,
+	selectedKey,
 	onToggle,
 	onSelectItem,
 }: {
@@ -30,6 +32,8 @@ const StepRow = memo(function StepRow({
 	subtitles: ReadonlyMap<string, string>
 	/** Workflow já terminou: passos `waiting` viram `已跳过`. */
 	workflowEnded: boolean
+	chapterOrder?: ReadonlyMap<string, number>
+	selectedKey?: string | null
 	onToggle(stepId: string): void
 	onSelectItem(itemKey: string): void
 }) {
@@ -44,12 +48,17 @@ const StepRow = memo(function StepRow({
 	const head = (
 		<>
 			{skipped ? (
-				<span className={styles.skippedTag}>{t('已跳过')}</span>
+				<span className={styles.stepGlyph} data-tone="skipped">
+					<MinusCircle aria-hidden="true" size={16} strokeWidth={1.8} />
+				</span>
 			) : (
 				<StepGlyph status={step.status} />
 			)}
 			<span className={styles.stepName}>{stepLabel(step.id)}</span>
 			<span className={styles.stepMeta}>
+				{skipped ? (
+					<span className={styles.skippedMeta}>{t('已跳过')}</span>
+				) : null}
 				{step.total > 0 ? (
 					<span>
 						{t('{{done}} / {{total}}', {
@@ -96,6 +105,8 @@ const StepRow = memo(function StepRow({
 						step={step}
 						labels={labels}
 						subtitles={subtitles}
+						chapterOrder={chapterOrder}
+						selectedKey={selectedKey}
 						onSelect={onSelectItem}
 					/>
 				</div>
@@ -116,6 +127,8 @@ export function WorkflowSteps({
 	labels,
 	subtitles,
 	workflowStatus,
+	chapterOrder,
+	selectedKey,
 	onSelectItem,
 }: {
 	steps: readonly WorkflowStep[]
@@ -125,6 +138,9 @@ export function WorkflowSteps({
 	subtitles: ReadonlyMap<string, string>
 	/** 执行状态：`waiting` 的步骤标 `已跳过`  quando o workflow já terminou. */
 	workflowStatus: string
+	/** 章节序号表：条目行按阅读次序排序（序章 → 第 N 章）。 */
+	chapterOrder?: ReadonlyMap<string, number>
+	selectedKey?: string | null
 	onSelectItem(itemKey: string): void
 }) {
 	const defaultOpen = useMemo(() => {
@@ -181,11 +197,7 @@ export function WorkflowSteps({
 	const workflowEnded = workflowStatus !== 'running'
 
 	return (
-		<section
-			className={styles.panel}
-			aria-label={t('工作流步骤')}
-			style={{ marginTop: 'var(--space-4)' }}
-		>
+		<section className={styles.panel} aria-label={t('工作流步骤')}>
 			<ol className={styles.stepRows}>
 				{steps.map((step) => (
 					<li key={step.id} className={styles.stepItem}>
@@ -195,6 +207,8 @@ export function WorkflowSteps({
 							labels={labels}
 							subtitles={subtitles}
 							workflowEnded={workflowEnded}
+							chapterOrder={chapterOrder}
+							selectedKey={selectedKey}
 							onToggle={toggle}
 							onSelectItem={onSelectItem}
 						/>

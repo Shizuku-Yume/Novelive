@@ -1348,7 +1348,10 @@ describe('Page & EmptyState', () => {
 			),
 		)
 		const section = view.host.querySelector('section') as HTMLElement
-		expect(section.style.maxWidth).toBe('none')
+		// 满幅工作台：外容器无居中上限（max-width 由 .pageFull 覆盖为 none，
+		// 不写内联样式；JSDOM 读不到 class 计算值，断言无内联上限即可）。
+		expect(section.style.maxWidth).toBe('')
+		expect(section.className).toContain('pageFull')
 		await view.unmount()
 	})
 
@@ -1366,8 +1369,14 @@ describe('Page & EmptyState', () => {
 				}),
 			),
 		)
-		const section = view.host.querySelector('section') as HTMLElement
-		expect(section.style.maxWidth).toContain('var(--page-width-list)')
+		// 外容器统一工作台宽（样式表内，非内联）；form/list 收窄作用于内层 body
+		// （即 children 的父级）。mini-dom 不支持 [class*=] 选择器，经正文节点取父级。
+		const paragraph = [...view.host.querySelectorAll('p')].find(
+			(node) => node.textContent === '正文',
+		)
+		expect(paragraph?.parentElement?.style.maxWidth).toContain(
+			'var(--page-width-list)',
+		)
 		await view.unmount()
 	})
 

@@ -2,7 +2,6 @@ import { ArrowLeft, Clapperboard, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 import {
-	ButtonLink,
 	Drawer,
 	EmptyState,
 	ErrorNotice,
@@ -11,7 +10,6 @@ import {
 	Skeleton,
 	useToast,
 } from '../../components'
-import { formatVolumeLabel } from '../../format/chapter'
 import { formatErrorText, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
@@ -22,7 +20,7 @@ import { ItemInspector } from './ItemInspector'
 import styles from './Runs.module.css'
 import { FlowChip } from './StatusMark'
 import { itemSubtitle, itemTitle, workflowTitle } from './titles'
-import { formatDurationMs, formatTime, formatTokens } from './traceText'
+import { formatDurationMs, formatMetaTime, formatTokens } from './traceText'
 import {
 	useItemDetail,
 	useRunsFallbackPoll,
@@ -38,24 +36,26 @@ const t = scoped('runs')
 function WorkflowDetailSkeleton() {
 	return (
 		<div aria-busy="true">
-			<div className={styles.skeletonMeta}>
-				<Skeleton width={64} height={22} radius="var(--radius-md)" />
-				<Skeleton width={140} height={14} />
-				<Skeleton width={80} height={14} />
+			<div className={styles.detailSplit}>
+				<div className={styles.skeletonMeta}>
+					<Skeleton width={64} height={22} radius="var(--radius-md)" />
+					<Skeleton width={140} height={14} />
+					<Skeleton width={80} height={14} />
+				</div>
+				<section className={styles.panel}>
+					<ol className={styles.stepRows}>
+						{[0, 1, 2, 3].map((index) => (
+							<li key={index}>
+								<div className={styles.skeletonStepRow}>
+									<Skeleton width={16} height={16} radius="var(--radius-sm)" />
+									<Skeleton width={96} height={14} style={{ flex: 1 }} />
+									<Skeleton width={56} height={13} />
+								</div>
+							</li>
+						))}
+					</ol>
+				</section>
 			</div>
-			<section className={styles.panel} style={{ marginTop: 'var(--space-4)' }}>
-				<ol className={styles.stepRows}>
-					{[0, 1, 2, 3].map((index) => (
-						<li key={index}>
-							<div className={styles.skeletonStepRow}>
-								<Skeleton width={16} height={16} radius="var(--radius-sm)" />
-								<Skeleton width={96} height={14} style={{ flex: 1 }} />
-								<Skeleton width={56} height={13} />
-							</div>
-						</li>
-					))}
-				</ol>
-			</section>
 		</div>
 	)
 }
@@ -69,7 +69,7 @@ function WorkflowDetailSkeleton() {
  */
 export function RunsPage() {
 	const [params, setParams] = useSearchParams()
-	const { snapshot, project, actionError } = useWorkProduction()
+	const { snapshot, actionError } = useWorkProduction()
 	const shell = useOutletContext<ShellOutletContext | undefined>()
 	const toast = useToast()
 	const { workId } = snapshot
@@ -98,6 +98,18 @@ export function RunsPage() {
 				chapterId: chapter.chapterId,
 				title: chapterTitle(snapshot, chapter.chapterId),
 			})),
+		[snapshot],
+	)
+
+	// 章节序号表（snapshot 顺序 → 1 基序数）：条目排序与 chapterText 标签共用。
+	const chapterOrder = useMemo(
+		() =>
+			new Map(
+				snapshot.chapters.map((chapter, index) => [
+					chapter.chapterId,
+					index + 1,
+				]),
+			),
 		[snapshot],
 	)
 
@@ -192,14 +204,15 @@ export function RunsPage() {
 	}, [inlineInspector, detail, itemParam, selectItem])
 
 	// 条目标题/副行：全部步骤合在一张表（标题只依赖条目自身，与展开状态无关）。
+	// 步骤内的条目剥掉重复的操作前缀（itemTitle 的 step 参数）。
 	const itemLabels = useMemo(() => {
 		const map = new Map<string, string>()
 		if (!detail) return map
 		for (const step of detail.steps)
 			for (const item of step.items)
-				map.set(item.itemKey, itemTitle(item, chapters))
+				map.set(item.itemKey, itemTitle(item, chapterOrder, step.id))
 		return map
-	}, [detail, chapters])
+	}, [detail, chapterOrder])
 
 	// 副行：造型描述等长文本（仅视觉素材有），muted 单行省略渲染。
 	const itemSubtitles = useMemo(() => {
@@ -247,31 +260,23 @@ export function RunsPage() {
 		toast(formatErrorText(failure), TriangleAlert)
 	}, [actionError, toast])
 
-	const eyebrow =
-		project &&
-		t('{{series}} · {{volume}}', {
-			series: project.seriesTitle,
-			volume: formatVolumeLabel({ index: project.volumeIndex }),
-		})
-
 	// —— 视图 A：执行列表 ——
 	if (!runParam) {
 		// chapter 重定向等待列表首读期间不闪列表/空态。
 		const redirecting = chapterParam !== null && chapterLatest === undefined
 		return (
 			<Page
-				width="list"
-				eyebrow={eyebrow}
-				title={t('运行记录')}
-				actions={
-					<ButtonLink
-						variant="ghost"
-						icon={ArrowLeft}
+				width="full"
+				eyebrow={
+					<Link
+						className={styles.backLink}
 						to={workRoute('production', workId)}
 					>
+						<ArrowLeft aria-hidden="true" size={13} strokeWidth={1.8} />
 						{t('返回制作')}
-					</ButtonLink>
+					</Link>
 				}
+				title={t('运行记录')}
 			>
 				{redirecting ? (
 					<WorkflowListSkeleton />
@@ -292,9 +297,22 @@ export function RunsPage() {
 
 	// —— 视图 B：单次执行 ——
 	const duration = detail ? formatDurationMs(detail.summary.activeMs) : ''
+	// 详情标题剥掉步骤前缀与 ` · 第 1 项`：检查器头部只留内容名。
+	const itemStepEntry = itemParam
+		? detail?.steps
+				.flatMap((step) => step.items.map((item) => ({ step, item })))
+				.find((entry) => entry.item.itemKey === itemParam)
+		: undefined
 	const itemDrawerTitle =
+		(itemStepEntry &&
+			itemTitle(itemStepEntry.item, chapterOrder, itemStepEntry.step.id, {
+				inspector: true,
+			})) ||
 		(itemParam && itemLabels.get(itemParam)) ||
-		(itemState.detail && itemTitle(itemState.detail.item, chapters)) ||
+		(itemState.detail &&
+			itemTitle(itemState.detail.item, chapterOrder, undefined, {
+				inspector: true,
+			})) ||
 		t('条目详情')
 
 	const inspector = itemParam ? (
@@ -305,6 +323,7 @@ export function RunsPage() {
 			failure={itemState.failure}
 			loaded={itemState.loaded}
 			title={itemDrawerTitle}
+			chapterOrder={chapterOrder}
 			onActionDone={refreshAll}
 			openAgent={openAgent}
 		/>
@@ -313,15 +332,44 @@ export function RunsPage() {
 	return (
 		<Page
 			width="full"
-			eyebrow={
-				<Link className={styles.backLink} to={workRoute('runs', workId)}>
-					<ArrowLeft aria-hidden="true" size={13} strokeWidth={1.8} />
-					{t('运行记录')}
-				</Link>
+			compactHeader
+			title={
+				<span className={styles.detailHeading}>
+					<Link className={styles.detailBack} to={workRoute('runs', workId)}>
+						<ArrowLeft aria-hidden="true" size={14} strokeWidth={1.8} />
+						{t('运行记录')}
+					</Link>
+					<span className={styles.detailHeadingTitle}>
+						{detail ? titleFor(detail.summary) : t('运行记录')}
+					</span>
+					{detail ? <FlowChip status={detail.summary.status} /> : null}
+				</span>
 			}
-			title={detail ? titleFor(detail.summary) : t('运行记录')}
 			actions={
 				<div className={styles.executionActions}>
+					{detail ? (
+						<span className={styles.headerMeta}>
+							<time dateTime={new Date(detail.summary.startedAt).toISOString()}>
+								{formatMetaTime(detail.summary.startedAt)}
+							</time>
+							{duration ? (
+								<span>{t('用时 {{duration}}', { duration })}</span>
+							) : null}
+							{detail.summary.usage ? (
+								<span>
+									{t('输入 {{input}} / 输出 {{output}}', {
+										input: formatTokens(detail.summary.usage.input),
+										output: formatTokens(detail.summary.usage.output),
+									})}
+								</span>
+							) : null}
+							{detail.summary.images > 0 ? (
+								<span>
+									{t('{{count}} 张图', { count: detail.summary.images })}
+								</span>
+							) : null}
+						</span>
+					) : null}
 					{detail ? (
 						<ExecutionActions
 							workflow={detail.summary}
@@ -346,71 +394,46 @@ export function RunsPage() {
 				</div>
 			) : !detail ? (
 				<WorkflowDetailSkeleton />
+			) : detail.steps.length === 0 ? (
+				<div className={`${styles.panel} ${styles.emptyCenter}`}>
+					<EmptyState
+						icon={Clapperboard}
+						title={t('还没有步骤')}
+						text={t('这次执行还没有产生步骤记录。')}
+					/>
+				</div>
 			) : (
-				<>
-					<div className={styles.executionMeta}>
-						<FlowChip status={detail.summary.status} />
-						<time dateTime={new Date(detail.summary.startedAt).toISOString()}>
-							{t('开始于 {{time}}', {
-								time: formatTime(detail.summary.startedAt),
-							})}
-						</time>
-						{duration ? (
-							<span>{t('用时 {{duration}}', { duration })}</span>
-						) : null}
-						{detail.summary.usage ? (
-							<span>
-								{t('输入 {{input}} · 输出 {{output}}', {
-									input: formatTokens(detail.summary.usage.input),
-									output: formatTokens(detail.summary.usage.output),
-								})}
-							</span>
-						) : null}
-						{detail.summary.images > 0 ? (
-							<span>
-								{t('{{count}} 张图', { count: detail.summary.images })}
-							</span>
-						) : null}
-					</div>
-					{detail.steps.length === 0 ? (
-						<div className={`${styles.panel} ${styles.emptyCenter}`}>
-							<EmptyState
-								icon={Clapperboard}
-								title={t('还没有步骤')}
-								text={t('这次执行还没有产生步骤记录。')}
-							/>
-						</div>
-					) : (
-						<div
-							ref={setSplitEl}
-							className={styles.detailSplit}
-							data-inline={inlineInspector ? 'true' : undefined}
-						>
-							<WorkflowSteps
-								steps={detail.steps}
-								identity={detail.summary.workflowKey}
-								labels={itemLabels}
-								subtitles={itemSubtitles}
-								workflowStatus={detail.summary.status}
-								onSelectItem={selectItem}
-							/>
-							{inlineInspector ? (
-								<aside className={styles.inspectorPane}>
-									{itemParam ? (
-										<ScrollArea className={styles.inspectorScroll}>
-											{inspector}
-										</ScrollArea>
-									) : (
-										<div className={styles.inspectorEmpty}>
-											<p>{t('选择左侧条目查看详情')}</p>
-										</div>
-									)}
-								</aside>
-							) : null}
-						</div>
-					)}
-				</>
+				<div
+					ref={setSplitEl}
+					className={styles.detailSplit}
+					data-inline={inlineInspector ? 'true' : undefined}
+				>
+					<WorkflowSteps
+						steps={detail.steps}
+						identity={detail.summary.workflowKey}
+						labels={itemLabels}
+						subtitles={itemSubtitles}
+						workflowStatus={detail.summary.status}
+						chapterOrder={chapterOrder}
+						selectedKey={itemParam}
+						onSelectItem={selectItem}
+					/>
+					{inlineInspector ? (
+						<aside className={styles.inspectorPane}>
+							{itemParam ? (
+								<ScrollArea className={styles.inspectorScroll}>
+									{inspector}
+								</ScrollArea>
+							) : (
+								<div className={styles.inspectorEmpty}>
+									<p>{t('选择左侧条目查看详情')}</p>
+								</div>
+							)}
+						</aside>
+					) : null}
+				</div>
 			)}
+
 			<Drawer
 				open={itemParam !== null && !inlineInspector}
 				title={itemDrawerTitle}

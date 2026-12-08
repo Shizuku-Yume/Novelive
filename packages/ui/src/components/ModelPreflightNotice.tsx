@@ -116,7 +116,12 @@ export function usePreflight(): {
  * 一切正常、读取中、读取失败（此时创作端横幅已在别处说明）时不渲染，
  * 绝不出现只有错误没有下一步的表面。
  */
-export function ModelPreflightNotice() {
+export function ModelPreflightNotice({
+	hideAction = false,
+}: {
+	/** 页面已把「前往模型设置」提为页头主操作时置 true，横幅内不再重复。 */
+	hideAction?: boolean
+}) {
 	const { preflight: result } = usePreflight()
 
 	if (!result || result.ok) return null
@@ -138,25 +143,25 @@ export function ModelPreflightNotice() {
 				})
 			: t('{{count}} 个模型角色尚未完成配置', { count: broken.length })
 	return (
-		<div>
-			<Banner
-				kind="warning"
-				action={
+		<Banner
+			kind="warning"
+			action={
+				hideAction ? undefined : (
 					<ButtonLink
 						size="sm"
-						variant="primary"
+						variant="secondary"
 						to="/settings/models?tab=roles"
 						icon={Settings2}
 					>
 						{t('前往模型设置')}
 					</ButtonLink>
-				}
-			>
-				{headline}
-			</Banner>
+				)
+			}
+		>
+			{headline}
 			<Details summary={t('查看明细')} maxHeight={160}>
 				{summary}
 			</Details>
-		</div>
+		</Banner>
 	)
 }

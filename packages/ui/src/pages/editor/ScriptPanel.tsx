@@ -91,9 +91,11 @@ export function ScriptPanel({
 	return (
 		<section className="editor-panel editor-script-panel">
 			<header className="editor-panel-head">
-				<div className="editor-view-segment">
+				<div className="editor-view-segment" role="tablist">
 					<button
 						type="button"
+						role="tab"
+						aria-selected={!advancedMode}
 						className="editor-view-item"
 						data-active={!advancedMode || undefined}
 						disabled={busy}
@@ -101,10 +103,13 @@ export function ScriptPanel({
 							if (advancedMode) onToggleAdvanced()
 						}}
 					>
-						{t('句子 {{count}}', { count: sentenceCount })}
+						{t('句子')}
+						<span className="editor-view-count">{sentenceCount}</span>
 					</button>
 					<button
 						type="button"
+						role="tab"
+						aria-selected={advancedMode}
 						className="editor-view-item"
 						data-active={advancedMode || undefined}
 						disabled={busy}

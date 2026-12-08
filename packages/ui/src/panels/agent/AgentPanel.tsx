@@ -274,11 +274,11 @@ function contextLabelOf(
 				: null
 		if (!chapter) return null
 		return position.sourceIds?.length
-			? t('编辑器 · {{chapter}} · {{count}} 段', {
+			? t('{{chapter}} · {{count}} 段', {
 					chapter,
 					count: position.sourceIds.length,
 				})
-			: t('编辑器 · {{chapter}}', { chapter })
+			: chapter
 	}
 	if (position.kind === 'visual') {
 		const card = visualCards?.find((c) => c.cardId === position.cardId)
@@ -526,7 +526,7 @@ export function AgentPanel({
 		>
 			<header className={styles.header}>
 				<span className={styles.badge} aria-hidden="true">
-					<Sparkles size={17} strokeWidth={1.8} />
+					<Sparkles size={16} strokeWidth={1.8} />
 				</span>
 				{renamingCurrent && snapshot ? (
 					<RenameInput
@@ -557,16 +557,18 @@ export function AgentPanel({
 						</span>
 					</button>
 				)}
-				<Tooltip text={t('重命名会话')}>
-					<IconButton
-						icon={Pencil}
-						label={t('重命名会话')}
-						size={28}
-						iconSize={15}
-						disabled={!snapshot || renamingCurrent}
-						onClick={() => setRenamingCurrent(true)}
-					/>
-				</Tooltip>
+				{snapshot && (
+					<Tooltip text={t('重命名会话')}>
+						<IconButton
+							icon={Pencil}
+							label={t('重命名会话')}
+							size={28}
+							iconSize={15}
+							disabled={renamingCurrent}
+							onClick={() => setRenamingCurrent(true)}
+						/>
+					</Tooltip>
+				)}
 				<Tooltip text={full ? t('退出全屏') : t('全屏')}>
 					<button
 						type="button"
@@ -616,7 +618,7 @@ export function AgentPanel({
 							icon={Sparkles}
 							text={t('先在设置里配置主模型，Novelive Agent 才能开始工作。')}
 							actions={
-								<ButtonLink variant="secondary" size="sm" to="/settings/models">
+								<ButtonLink variant="primary" to="/settings/models">
 									{t('前往模型设置')}
 								</ButtonLink>
 							}
@@ -796,6 +798,7 @@ export function AgentPanel({
 				streaming={streaming ?? false}
 				sessionId={snapshot?.session.sessionId ?? null}
 				disabled={!chat.loaded}
+				blocked={modelMissing}
 				contextLabel={contextChipLabel}
 				contextStale={positionStale}
 				expanded={composerExpanded}

@@ -91,6 +91,7 @@ export function UsageChart({
 				{perPeriod.map((dayRow, index) => {
 					const active = tip?.day === dayRow.period
 					const pinned = active && tip.pinned
+					const isMax = dayRow.calls === maxDay && dayRow.calls > 0
 					return (
 						<button
 							key={dayRow.period}
@@ -122,6 +123,9 @@ export function UsageChart({
 								onTogglePin(dayRow.period, dayRow, event.currentTarget)
 							}
 						>
+							{isMax ? (
+								<span className={styles.barPeak}>{dayRow.calls}</span>
+							) : null}
 							<span className={styles.barTrack}>
 								<span
 									className={
@@ -131,7 +135,7 @@ export function UsageChart({
 									}
 									style={
 										{
-											'--bar-scale': Math.max(0.04, dayRow.calls / maxDay),
+											'--bar-scale': dayRow.calls / maxDay,
 										} as CSSProperties
 									}
 								/>

@@ -2,12 +2,13 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
+	height: 36px;
 	gap: var(--space-2);
-	padding: var(--space-px-10) var(--space-px-20);
+	padding: 0 var(--space-4);
 	border-radius: var(--radius-md);
-	font-size: var(--text-12);
-	font-weight: 600;
-	letter-spacing: 0.08em;
+	font-size: var(--text-13);
+	font-weight: 500;
+	letter-spacing: 0;
 	white-space: nowrap;
 	text-decoration: none;
 	cursor: pointer;
@@ -19,9 +20,10 @@
 }
 
 .sm {
+	height: 28px;
 	gap: var(--space-px-5);
-	padding: var(--space-px-5) var(--space-px-10);
-	font-size: var(--text-11);
+	padding: 0 var(--space-px-10);
+	font-size: var(--text-12);
 }
 
 .primary {

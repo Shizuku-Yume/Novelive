@@ -32,6 +32,7 @@ export function Composer({
 	streaming,
 	sessionId,
 	disabled,
+	blocked,
 	contextLabel,
 	contextStale,
 	expanded,
@@ -45,6 +46,8 @@ export function Composer({
 	streaming: boolean
 	sessionId: string | null
 	disabled: boolean
+	/** 主模型未配置（AG-8）：输入区整体禁用并换占位提示。 */
+	blocked?: boolean
 	contextLabel?: string | null
 	/** 位置来源已卸载：chip 灰显（不再用生效中的高亮底色）。 */
 	contextStale?: boolean
@@ -169,7 +172,7 @@ export function Composer({
 				type="button"
 				className={styles.iconButton}
 				aria-label={t('添加图片')}
-				disabled={disabled}
+				disabled={disabled || blocked}
 				onClick={() => picker.current?.click()}
 			>
 				<ImagePlus aria-hidden="true" size={17} strokeWidth={1.8} />
@@ -193,7 +196,9 @@ export function Composer({
 				type="button"
 				className={styles.send}
 				aria-label={t('发送')}
-				disabled={disabled || busy || (!text.trim() && pending.length === 0)}
+				disabled={
+					disabled || blocked || busy || (!text.trim() && pending.length === 0)
+				}
 				onClick={() => void send()}
 			>
 				<Send aria-hidden="true" size={17} strokeWidth={1.8} />
@@ -209,11 +214,13 @@ export function Composer({
 				ref={input}
 				className={`nl-input nl-scroll-hidden ${styles.input}`}
 				aria-label={t('给 Novelive Agent 发消息')}
-				placeholder={t('说说想改什么，可以直接贴图')}
+				placeholder={
+					blocked ? t('配置主模型后即可对话') : t('说说想改什么，可以直接贴图')
+				}
 				rows={1}
 				data-expanded={expanded}
 				value={text}
-				disabled={disabled}
+				disabled={disabled || blocked}
 				onChange={(event) => setText(event.target.value)}
 				onPaste={(event) => {
 					const files = [...event.clipboardData.files]

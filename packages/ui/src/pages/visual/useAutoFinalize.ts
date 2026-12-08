@@ -7,7 +7,6 @@ import { formatErrorText, humanizeError } from '../../format/errors'
 import { scoped } from '../../i18n'
 
 const t = scoped('visual')
-
 /**
  * 「自动定稿」开关的读写：作品级路径——`work.getSettings` 读整份设置与
  * 修订号（不需章节行：视觉待定稿期间章节文件尚未提交，editor.snapshot
@@ -20,7 +19,14 @@ const t = scoped('visual')
  * 修订冲突不重载面板：开关是单值布尔，别处的修改随下一轮读写自动跟上，
  * 不存在「未保存草稿」要保。
  */
-export function useAutoFinalize(workId: string) {
+export interface AutoFinalizeHandle {
+	on: boolean
+	loaded: boolean
+	saving: boolean
+	toggle(next: boolean): void
+}
+
+export function useAutoFinalize(workId: string): AutoFinalizeHandle {
 	const toast = useToast()
 	const [on, setOn] = useState(false)
 	const [loaded, setLoaded] = useState(false)

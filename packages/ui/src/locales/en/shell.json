@@ -4,7 +4,7 @@
 	"{{count}} 部作品在排队": "{{count}} works queued",
 	"{{count}} 部作品已暂停": "{{count}} works paused",
 	"{{count}} 部作品等你确认": "{{count}} works awaiting your confirmation",
-	"{{series}} · 第 {{index}} 卷": "{{series}} · Vol. {{index}}",
+	"{{published}}/{{chapters}} 章": "{{published}}/{{chapters}} ch",
 	"{{title}} · v{{version}}": "{{title}} · v{{version}}",
 	"{{title}} · 准备中": "{{title}} · preparing",
 	"{{title}} · 准备中 · {{summary}}": "{{title}} · preparing · {{summary}}",

@@ -24,6 +24,7 @@ import {
 	type BibleCharacter,
 	chapterText,
 	coverGradientVar,
+	coverInkVar,
 	hashIndex,
 	isWithinChapter,
 	nameOrSlug,
@@ -107,6 +108,7 @@ export function CharacterAvatar({
 	const avatarStyle = {
 		'--avatar-size': `${size}px`,
 		'--avatar-bg': coverGradientVar(character.id),
+		'--avatar-ink': coverInkVar(character.id),
 	} as CSSProperties
 	const initial = (character.name.trim().charAt(0) || '·').toUpperCase()
 	return (
@@ -449,6 +451,8 @@ export function CharacterDetail({
 	conflict?: ConflictRenderProps
 	workId?: string
 }) {
+	const [showAllAliases, setShowAllAliases] = useState(false)
+
 	const beforeFirst =
 		Boolean(character.firstSeenChapter) &&
 		!isWithinChapter(character.firstSeenChapter, chapterCutoff, chapterOrder)
@@ -468,25 +472,49 @@ export function CharacterDetail({
 			label: t('原文名字'),
 			content: character.originalName,
 		})
-	if (character.aliases.length > 0)
+	if (character.aliases.length > 0) {
+		const visibleAliases = showAllAliases
+			? character.aliases
+			: character.aliases.slice(0, 6)
+		const hiddenCount = character.aliases.length - visibleAliases.length
 		profileRows.push({
 			key: 'aliases',
 			label: t('别名'),
 			content: (
 				<ul className={styles.chipList}>
-					{character.aliases.map((alias) => (
+					{visibleAliases.map((alias) => (
 						<li key={alias}>
 							<Chip>{alias}</Chip>
 						</li>
 					))}
+					{hiddenCount > 0 && (
+						<li>
+							<button
+								type="button"
+								className={ownStyles.aliasToggle}
+								onClick={() => setShowAllAliases(true)}
+							>
+								+{hiddenCount}
+							</button>
+						</li>
+					)}
 				</ul>
 			),
 		})
+	}
 	if (figureParts.length > 0)
 		profileRows.push({
 			key: 'figure',
 			label: t('人物标签'),
-			content: figureParts.join(' · '),
+			content: (
+				<ul className={styles.chipList}>
+					{figureParts.map((part) => (
+						<li key={part}>
+							<Chip>{part}</Chip>
+						</li>
+					))}
+				</ul>
+			),
 		})
 	if (character.identity || onPatch)
 		profileRows.push({
@@ -543,6 +571,8 @@ export function CharacterDetail({
 	const knows = (character.knows ?? []).filter((item) =>
 		isWithinChapter(item.chapterId, chapterCutoff, chapterOrder),
 	)
+
+	const hasAppearanceText = Boolean(character.appearance?.description?.trim())
 
 	const metaParts = [
 		character.firstSeenChapter
@@ -644,53 +674,74 @@ export function CharacterDetail({
 				<section className={styles.detailSection}>
 					<SectionLabel>{t('外貌')}</SectionLabel>
 					<FieldConflicts conflict={conflict} affectedKeys={['appearance']} />
-					{onPatch ? (
+					{/* 锚点特征/关键颜色与身份/性格同一 dl.fields 两列网格；
+					    描述有值时在前，空描述的可编辑幽灵行挪到子字段之后，不压在上面 */}
+					{hasAppearanceText && (
+						<div className={styles.prose}>
+							{onPatch ? (
+								<EditableText
+									text={character.appearance.description}
+									entryId={character.id}
+									field="appearance.description"
+									label={t('外貌')}
+									onSave={onPatch}
+									onReload={onReload}
+								/>
+							) : (
+								<ClampedText
+									className={styles.detailText}
+									text={character.appearance.description}
+								/>
+							)}
+						</div>
+					)}
+					<dl className={`${styles.fields} ${ownStyles.profileFields}`}>
+						{character.appearance.anchorFeatures &&
+							character.appearance.anchorFeatures.length > 0 && (
+								<Fragment key="anchorFeatures">
+									<dt>{t('锚点特征')}</dt>
+									<dd>
+										<ul className={ownStyles.anchorList}>
+											{character.appearance.anchorFeatures.map((feature) => (
+												<li key={feature}>{feature}</li>
+											))}
+										</ul>
+									</dd>
+								</Fragment>
+							)}
+						{character.appearance.keyColors && (
+							<Fragment key="keyColors">
+								<dt>{t('关键颜色')}</dt>
+								<dd>
+									<dl className={ownStyles.keyColors}>
+										<div>
+											<dt>{t('发色')}</dt>
+											<dd>{character.appearance.keyColors.hair}</dd>
+										</div>
+										<div>
+											<dt>{t('瞳色')}</dt>
+											<dd>{character.appearance.keyColors.eyes}</dd>
+										</div>
+										<div>
+											<dt>{t('服装')}</dt>
+											<dd>{character.appearance.keyColors.clothing}</dd>
+										</div>
+									</dl>
+								</dd>
+							</Fragment>
+						)}
+					</dl>
+					{!hasAppearanceText && onPatch && (
 						<div className={styles.prose}>
 							<EditableText
 								text={character.appearance.description}
 								entryId={character.id}
 								field="appearance.description"
 								label={t('外貌')}
+								placeholder={t('补充外貌描述…')}
 								onSave={onPatch}
 								onReload={onReload}
 							/>
-						</div>
-					) : (
-						<ClampedText
-							className={styles.detailText}
-							text={character.appearance.description}
-						/>
-					)}
-					{character.appearance.anchorFeatures &&
-						character.appearance.anchorFeatures.length > 0 && (
-							<div className={styles.subGroup}>
-								<span className={styles.subLabel}>{t('锚点特征')}</span>
-								<ul className={styles.chipList}>
-									{character.appearance.anchorFeatures.map((feature) => (
-										<li key={feature}>
-											<Chip>{feature}</Chip>
-										</li>
-									))}
-								</ul>
-							</div>
-						)}
-					{character.appearance.keyColors && (
-						<div className={styles.subGroup}>
-							<span className={styles.subLabel}>{t('关键颜色')}</span>
-							<dl className={styles.keyColors}>
-								<div>
-									<dt>{t('发色')}</dt>
-									<dd>{character.appearance.keyColors.hair}</dd>
-								</div>
-								<div>
-									<dt>{t('瞳色')}</dt>
-									<dd>{character.appearance.keyColors.eyes}</dd>
-								</div>
-								<div>
-									<dt>{t('服装')}</dt>
-									<dd>{character.appearance.keyColors.clothing}</dd>
-								</div>
-							</dl>
 						</div>
 					)}
 				</section>
@@ -891,6 +942,13 @@ export function CharacterRail({
 	variant: 'column' | 'strip'
 }) {
 	const thumbs = galleryThumbs(character, undefined, chapterOrder)
+	// 一张都没画出来时收起整个网格：只留一行「N 套造型未出图」
+	const drawnThumbs = resolvedAssets
+		? thumbs.filter(
+				(thumb) =>
+					resolvedAssets[`${character.id}/${thumb.costumeId}/${thumb.expr.id}`],
+			).length
+		: 0
 	const relatedCharacters: { other: BibleCharacter; addressName: string }[] = []
 	if (character.addresses) {
 		const seen = new Set<string>()
@@ -910,9 +968,9 @@ export function CharacterRail({
 	]
 	if (!sections.some(Boolean)) return null
 	return (
-		<aside
+		<div
 			className={`${ownStyles.rail} ${variant === 'strip' ? ownStyles.railStrip : ''}`}
-			aria-label={t('情境侧栏')}
+			data-variant={variant}
 		>
 			{references.length > 0 && (
 				<section className={ownStyles.railSection}>
@@ -941,20 +999,27 @@ export function CharacterRail({
 			{thumbs.length > 0 && (
 				<section className={ownStyles.railSection}>
 					<SectionLabel>{t('造型与表情')}</SectionLabel>
-					<div className={ownStyles.asideThumbs}>
-						{thumbs.map((thumb) => (
-							<AsideThumb
-								key={thumb.key}
-								character={character}
-								costumeId={thumb.costumeId}
-								costumeName={thumb.costumeName}
-								expr={thumb.expr}
-								resolvedAssets={resolvedAssets}
-								assetVersions={assetVersions}
-								onPreview={onPreview}
-							/>
-						))}
-					</div>
+					{drawnThumbs === 0 ? (
+						<p className={ownStyles.railQuiet}>
+							{t('{{count}} 套造型未出图', { count: thumbs.length })}
+						</p>
+					) : null}
+					{drawnThumbs > 0 && (
+						<div className={ownStyles.asideThumbs}>
+							{thumbs.map((thumb) => (
+								<AsideThumb
+									key={thumb.key}
+									character={character}
+									costumeId={thumb.costumeId}
+									costumeName={thumb.costumeName}
+									expr={thumb.expr}
+									resolvedAssets={resolvedAssets}
+									assetVersions={assetVersions}
+									onPreview={onPreview}
+								/>
+							))}
+						</div>
+					)}
 				</section>
 			)}
 			{relatedCharacters.length > 0 && (
@@ -973,6 +1038,7 @@ export function CharacterRail({
 									style={
 										{
 											'--avatar-bg': coverGradientVar(other.id),
+											'--avatar-ink': coverInkVar(other.id),
 										} as CSSProperties
 									}
 									aria-hidden="true"
@@ -991,11 +1057,8 @@ export function CharacterRail({
 				</section>
 			)}
 			{occurrences && (
-				<section className={ownStyles.railSection}>
-					<SectionLabel>{t('出现位置')}</SectionLabel>
-					{occurrences}
-				</section>
+				<section className={ownStyles.railSection}>{occurrences}</section>
 			)}
-		</aside>
+		</div>
 	)
 }

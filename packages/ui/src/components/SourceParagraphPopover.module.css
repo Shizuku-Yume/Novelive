@@ -6,7 +6,7 @@
 	flex-direction: column;
 	width: 400px;
 	max-width: calc(100vw - var(--space-4));
-	max-height: 320px;
+	max-height: min(440px, 60vh);
 	overflow: hidden;
 	border-radius: var(--radius-card);
 	background: var(--surface-overlay);
@@ -32,15 +32,31 @@
 }
 
 .titleText {
+	flex: 1;
+	min-width: 0;
 	font-size: var(--text-13);
 	font-weight: 600;
 	color: var(--color-on-surface-variant);
+}
+
+.headerActions {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-px-2);
 }
 
 .body {
 	flex: 1;
 	min-height: 0;
 	padding: var(--space-3);
+	/* 底部渐隐：滚动时文字不被硬切断在半路。 */
+	mask-image: linear-gradient(
+		to bottom,
+		black 0%,
+		black calc(100% - 28px),
+		transparent 100%
+	);
 }
 
 .context {
@@ -58,14 +74,20 @@
 	line-height: 1.75;
 }
 
-.context + .target,
+/* 前序上下文与目标段落拉开 8px，读后不落进同一段里。 */
+.context:has(+ .target) {
+	margin-bottom: var(--space-2);
+}
+
 .target + .context {
 	margin-top: var(--space-1);
 }
 
 .mark {
+	padding: 0 1px;
 	border-radius: var(--radius-tag);
-	background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+	background: color-mix(in srgb, var(--color-primary) 22%, transparent);
+	box-shadow: inset 0 -1.5px 0 var(--color-primary);
 	color: inherit;
 }
 

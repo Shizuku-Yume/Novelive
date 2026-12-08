@@ -24,7 +24,7 @@
 
 	--color-on-surface: #1a1c1b;
 	--color-on-surface-variant: #474741;
-	--color-outline: #777770;
+	--color-outline: #6b6b64;
 	--color-outline-variant: #c8c7bf;
 
 	/* 强调色 — 陶土与苔绿，贴合暖纸拟物质感（替代高饱和红绿） */
@@ -175,18 +175,13 @@
 	--shadow-overlay:
 		0 24px 48px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--hairline-strong);
 
-	/* 黑曜石的冷色反光，左上方一片、右下方一片 */
-	--page-texture:
-		radial-gradient(
-			ellipse 70% 50% at 15% -5%,
-			rgba(130, 140, 165, 0.09),
-			transparent 70%
-		),
-		radial-gradient(
-			ellipse 60% 50% at 100% 110%,
-			rgba(110, 100, 140, 0.06),
-			transparent 70%
-		);
+	/* 黑曜石的冷色反光只留左上方一片；右下角的紫色径向光曾经把
+	   暗色卡片洗得发灰（P0 对比度审计），这里不再铺第二层。 */
+	--page-texture: radial-gradient(
+		ellipse 70% 50% at 15% -5%,
+		rgba(130, 140, 165, 0.09),
+		transparent 70%
+	);
 }
 
 :root {
@@ -323,12 +318,20 @@
 
 /* Printed cover ink: artwork colors that intentionally ignore the UI theme. */
 :root {
-	--cover-0: linear-gradient(160deg, #5b7a99 0%, #8fa9c2 55%, #c9d6e2 100%);
-	--cover-1: linear-gradient(160deg, #8a6a3f 0%, #c7a46c 55%, #e8d5b0 100%);
-	--cover-2: linear-gradient(160deg, #3f6b5e 0%, #6f9c8c 55%, #c3d9cf 100%);
-	--cover-3: linear-gradient(160deg, #c97b5a 0%, #e6a77f 50%, #f5dcc4 100%);
-	--cover-4: linear-gradient(160deg, #2f3550 0%, #59608a 55%, #a9acc9 100%);
-	--cover-5: linear-gradient(160deg, #6d6a73 0%, #a8a3ad 55%, #e4e1e6 100%);
+	--cover-0: linear-gradient(160deg, #627a92 0%, #95a9bc 55%, #ccd6df 100%);
+	--cover-1: linear-gradient(160deg, #826947 0%, #bda276 55%, #e2d3b6 100%);
+	--cover-2: linear-gradient(160deg, #44665c 0%, #74978b 55%, #c5d7cf 100%);
+	--cover-3: linear-gradient(160deg, #bd8066 0%, #dbaa8a 50%, #f0dcc9 100%);
+	--cover-4: linear-gradient(160deg, #33374c 0%, #5e6485 55%, #adafc5 100%);
+	--cover-5: linear-gradient(160deg, #6d6b72 0%, #a8a4ac 55%, #e4e2e5 100%);
+	/* 每个调色的封面文字墨色：亮/暗主题下都不换，按各自渐变的
+	   明暗挑出 ≥6:1 对比度的一档（浅底用近黑墨、深底用白纸）。 */
+	--cover-0-ink: #1c1c19;
+	--cover-1-ink: #1c1c19;
+	--cover-2-ink: #1c1c19;
+	--cover-3-ink: #1c1c19;
+	--cover-4-ink: #ffffff;
+	--cover-5-ink: #1c1c19;
 	--cover-spine-shade: linear-gradient(
 		90deg,
 		rgba(0, 0, 0, 0.28),

@@ -38,6 +38,7 @@
 	"供应商列表": "Providers",
 	"供应商名称": "Provider name",
 	"供应商配置已保存": "Provider saved",
+	"供应商提供模型服务，添加后再给各角色分配模型。": "Providers supply the models — add one, then assign models to each role.",
 	"保存": "Save",
 	"保存并切换": "Save and switch",
 	"保存预设": "Save preset",
@@ -103,7 +104,8 @@
 	"已补全 {{count}} 个模型信息": "Enriched {{count}} model(s)",
 	"已补全 {{matched}} / {{total}} 个模型信息": "Enriched {{matched}} / {{total}} models",
 	"已选 {{count}} 个": "{{count}} selected",
-	"已配置 {{assigned}} / 5 个模型 · 点击管理供应商": "{{assigned}} / 5 models configured · Manage providers",
+	"已配置 {{assigned}} / 5 个模型角色 · 点击管理供应商": "{{assigned}} / 5 model roles configured · Manage providers",
+	"需要配置": "Needs configuration",
 	"并发 {{concurrency}} · 重试 {{retries}} · {{postProcess}}": "Concurrency {{concurrency}} · Retries {{retries}} · {{postProcess}}",
 	"开源许可": "Open source licenses",
 	"当前供应商的连接设置有未保存的修改，切换页签将丢失这些修改。": "The current provider's connection settings have unsaved changes; switching tabs will discard them.",
@@ -245,8 +247,7 @@
 	"需要支持识图的模型": "needs a vision-capable model",
 	"预设名称": "Preset name",
 	"高": "High",
-	"高级": "Advanced",
 	"高级设置": "Advanced settings",
 	"高级设置已保存": "Advanced settings saved",
-	"默认工程位置": "Default project location"
+	"工程文件夹": "Project folder"
 }

@@ -2,14 +2,13 @@ import {
 	type CommandOutput,
 	usageRecordedEvent,
 } from '@novelive/creator/contract'
-import { ArrowUpRight, BarChart3, FileText, Image } from 'lucide-react'
+import { Activity, BarChart3, FileText, Image } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
-import { Card, SectionLabel } from '../../components/Card'
+import { Card } from '../../components/Card'
 import { Banner } from '../../components/Extended'
 import { Details, ErrorNotice, LoadingState } from '../../components/Feedback'
 import { CompactSelect } from '../../components/Form'
-import { InfoTooltip } from '../../components/InfoTooltip'
 import { EmptyState, Page } from '../../components/Page'
 import {
 	formatUnreadableProjectReason,
@@ -284,24 +283,7 @@ export function UsagePage() {
 	}, [tip, tipGone])
 
 	return (
-		<Page
-			title={t('用量统计')}
-			actions={
-				<CompactSelect<Granularity>
-					aria-label={t('统计粒度')}
-					options={[
-						{ value: 'day', label: t('按天') },
-						{ value: 'month', label: t('按月') },
-					]}
-					value={granularity}
-					onChange={(value) => {
-						setGranularity(value)
-						setFrom('')
-						setTo('')
-					}}
-				/>
-			}
-		>
+		<Page title={t('用量')}>
 			<div className={styles.content}>
 				{error && <ErrorNotice error={error} />}
 				{!data && !error && <LoadingState text={t('正在读取用量')} />}
@@ -344,6 +326,19 @@ export function UsagePage() {
 							</div>
 						)}
 						<div className={styles.filters}>
+							<CompactSelect<Granularity>
+								aria-label={t('统计粒度')}
+								options={[
+									{ value: 'day', label: t('按天') },
+									{ value: 'month', label: t('按月') },
+								]}
+								value={granularity}
+								onChange={(value) => {
+									setGranularity(value)
+									setFrom('')
+									setTo('')
+								}}
+							/>
 							<CompactSelect
 								aria-label={t('作品')}
 								options={selectOptions(
@@ -391,10 +386,6 @@ export function UsagePage() {
 									onChange={setTo}
 								/>
 							</span>
-							<InfoTooltip
-								label={t('用量说明')}
-								text={t('文本按 tokens，图片按张数；不设预算或自动停机。')}
-							/>
 						</div>
 						{!shown.length ? (
 							<EmptyState
@@ -407,9 +398,10 @@ export function UsagePage() {
 							<>
 								<div className={styles.totals}>
 									<Stat
-										icon={ArrowUpRight}
+										icon={Activity}
 										label={t('调用次数')}
 										value={sum.calls.toLocaleString(i18n.language)}
+										unit={t('次')}
 									/>
 									<Stat
 										icon={FileText}
@@ -425,23 +417,24 @@ export function UsagePage() {
 									<Stat
 										icon={Image}
 										label={t('图片')}
-										value={t('{{images}} 张', {
-											images: sum.images.toLocaleString(i18n.language),
-										})}
+										value={sum.images.toLocaleString(i18n.language)}
+										unit={t('张')}
 									/>
 								</div>
 								<Card
 									className={styles.panel}
 									role="region"
 									aria-label={
-										granularity === 'month' ? t('各月调用量') : t('各天调用量')
+										granularity === 'month'
+											? t('每月调用次数')
+											: t('每日调用次数')
 									}
 								>
-									<SectionLabel>
+									<h2 className={styles.sectionTitle}>
 										{granularity === 'month'
-											? t('各月调用量')
-											: t('各天调用量')}
-									</SectionLabel>
+											? t('每月调用次数')
+											: t('每日调用次数')}
+									</h2>
 									<UsageChart
 										granularity={granularity}
 										perPeriod={perPeriod}
@@ -459,9 +452,9 @@ export function UsagePage() {
 										granularity === 'month' ? t('按月汇总') : t('按日汇总')
 									}
 								>
-									<SectionLabel>
+									<h2 className={styles.sectionTitle}>
 										{granularity === 'month' ? t('按月汇总') : t('按日汇总')}
-									</SectionLabel>
+									</h2>
 									<AggregateTable
 										leadHeader={granularity === 'month' ? t('月份') : t('日期')}
 										rows={perPeriod
@@ -480,7 +473,7 @@ export function UsagePage() {
 									role="region"
 									aria-label={t('按模型汇总')}
 								>
-									<SectionLabel>{t('按模型汇总')}</SectionLabel>
+									<h2 className={styles.sectionTitle}>{t('按模型汇总')}</h2>
 									<AggregateTable
 										leadHeader={t('模型')}
 										quietLead
@@ -492,7 +485,7 @@ export function UsagePage() {
 									role="region"
 									aria-label={t('按作品 × 阶段')}
 								>
-									<SectionLabel>{t('按作品 × 阶段')}</SectionLabel>
+									<h2 className={styles.sectionTitle}>{t('按作品 × 阶段')}</h2>
 									<table className={styles.table}>
 										<thead>
 											<tr>

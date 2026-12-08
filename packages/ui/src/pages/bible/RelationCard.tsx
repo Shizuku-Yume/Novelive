@@ -8,6 +8,8 @@ import {
 	type BibleRelation,
 	chapterText,
 	coverGradientVar,
+	coverInkVar,
+	entryLayer,
 } from './bibleHelpers'
 import { ChangeList } from './ChangeList'
 import { ConflictCompare } from './ConflictCompare'
@@ -63,6 +65,7 @@ function EndpointMonogram({
 }) {
 	const style = {
 		'--avatar-bg': coverGradientVar(characterId ?? name),
+		'--avatar-ink': coverInkVar(characterId ?? name),
 	} as CSSProperties
 	return (
 		<span className={styles.monogram} style={style} aria-hidden="true">
@@ -86,7 +89,41 @@ function RelationEndpoint({
 	)
 }
 
-export const RelationCard = memo(function RelationCard({
+/** Cabeçalho da linha de relação: chips + capítulos; só renderiza quando há algo a mostrar */
+function RelationRowHead({
+	relation,
+	chapterOrder,
+	occurrences,
+}: {
+	relation: BibleRelation
+	chapterOrder?: ReadonlyMap<string, number>
+	occurrences?: ReactNode
+}) {
+	const showStatus =
+		Boolean(relation.conflict) || relation.status === 'confirmed'
+	const showLayer = entryLayer(relation) !== undefined
+	const revealed = relation.revealedChapter
+		? chapterText(relation.revealedChapter, chapterOrder)
+		: ''
+	if (!showStatus && !showLayer && !revealed && !occurrences) return null
+	return (
+		<div className={styles.rowHead}>
+			{showStatus && (
+				<StatusChip status={relation.status} conflict={relation.conflict} />
+			)}
+			<LayerChip entry={relation} />
+			{revealed && (
+				<span className={styles.muted}>
+					{t('揭示章节')} {revealed}
+				</span>
+			)}
+			{occurrences}
+		</div>
+	)
+}
+
+/** Uma relação dentro do cartão do par: tag do tipo + chips + descrição/editável */
+const RelationRow = memo(function RelationRow({
 	relation,
 	characters,
 	focused,
@@ -114,62 +151,59 @@ export const RelationCard = memo(function RelationCard({
 	onReload?: () => unknown
 	conflict?: ConflictRenderProps
 }) {
+	const firstSeen = relation.firstSeenChapter
+		? chapterText(relation.firstSeenChapter, chapterOrder)
+		: ''
 	return (
-		<article
-			className={`hover-row ${styles.card}`}
+		<div
+			className={`hover-row ${styles.relationRow}`}
 			id={`bible-entry-${relation.id}`}
 			data-focused={focused || undefined}
 		>
-			<header className={styles.cardHead}>
-				<StatusChip status={relation.status} conflict={relation.conflict} />
-				<LayerChip entry={relation} />
-				{relation.revealedChapter && (
-					<span className={styles.muted}>
-						{t('揭示章节')}{' '}
-						{chapterText(relation.revealedChapter, chapterOrder)}
-					</span>
-				)}
-				{occurrences}
-				{onAskAgent && (
-					<span className={`row-actions ${styles.rowActions}`}>
-						<AskAgentButton onAskAgent={onAskAgent} entryId={relation.id} />
-					</span>
-				)}
-			</header>
-
-			{relation.conflict && (
-				<p className={styles.conflictBox}>{relation.conflict}</p>
-			)}
-
-			{onPatch ? (
-				<EditableText
-					text={relation.description}
-					entryId={relation.id}
-					field="description"
-					label={t('关系描述')}
-					onSave={onPatch}
-					onReload={onReload}
+			<div className={styles.rowTag}>
+				{firstSeen ? <span className={styles.muted}>{firstSeen}</span> : null}
+			</div>
+			<div className={styles.rowBody}>
+				<RelationRowHead
+					relation={relation}
+					chapterOrder={chapterOrder}
+					occurrences={occurrences}
 				/>
-			) : (
-				<p className={styles.description}>{relation.description}</p>
+				{relation.conflict && (
+					<p className={styles.conflictBox}>{relation.conflict}</p>
+				)}
+				{onPatch ? (
+					<EditableText
+						text={relation.description}
+						entryId={relation.id}
+						field="description"
+						label={t('关系描述')}
+						onSave={onPatch}
+						onReload={onReload}
+					/>
+				) : (
+					<p className={styles.description}>{relation.description}</p>
+				)}
+				<ChangeList
+					changes={relation.changes}
+					chapterCutoff={chapterCutoff}
+					chapterOrder={chapterOrder}
+				/>
+				<OtherFields
+					entry={relation as unknown as Record<string, unknown>}
+					omit={handledRelationKeys}
+					chapterOrder={chapterOrder}
+					characters={characters}
+					workId={workId}
+				/>
+				<EntryConflicts conflict={conflict} />
+			</div>
+			{onAskAgent && (
+				<span className={`row-actions ${styles.rowActions}`}>
+					<AskAgentButton onAskAgent={onAskAgent} entryId={relation.id} />
+				</span>
 			)}
-
-			<ChangeList
-				changes={relation.changes}
-				chapterCutoff={chapterCutoff}
-				chapterOrder={chapterOrder}
-			/>
-
-			<OtherFields
-				entry={relation as unknown as Record<string, unknown>}
-				omit={handledRelationKeys}
-				chapterOrder={chapterOrder}
-				characters={characters}
-				workId={workId}
-			/>
-
-			<EntryConflicts conflict={conflict} />
-		</article>
+		</div>
 	)
 })
 
@@ -288,7 +322,7 @@ export const RelationList = memo(function RelationList({
 						</h4>
 						<div className={styles.groupItems}>
 							{group.items.map((relation) => (
-								<RelationCard
+								<RelationRow
 									key={relation.id}
 									relation={relation}
 									characters={characters}

@@ -36,7 +36,7 @@ function segStyle(
 				background:
 					base === 'stage'
 						? 'color-mix(in srgb, var(--stage-accent) 28%, transparent)'
-						: 'var(--color-tertiary-fixed)',
+						: 'var(--accent-wash)',
 				padding: '0 3px',
 				borderRadius: 'var(--radius-sm)',
 			}
@@ -46,8 +46,7 @@ function segStyle(
 					background:
 						base === 'stage'
 							? 'color-mix(in srgb, var(--stage-text) 14%, transparent)'
-							: 'var(--color-secondary-container)',
-					borderBottom: `1px dashed ${accent}`,
+							: 'var(--accent-wash)',
 					padding: '0 4px',
 					borderRadius: 'var(--radius-sm)',
 				}

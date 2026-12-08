@@ -11,6 +11,7 @@
 	"从原文开始": "Start from source text",
 	"从此分卷": "Start volume here",
 	"作品名": "Work title",
+	"默认使用文件名": "Defaults to the file name",
 	"例如：线条细一些，发色按原作，整体亮一点": "E.g.: finer lines, hair colors per the original, brighter overall",
 	"候选画完后自动定稿并开工，不用逐张确认。": "Once candidates are drawn they are finalized automatically and production starts — no per-card confirmation.",
 	"先填写作品名": "Enter a title first",

@@ -1,6 +1,7 @@
 import { ChevronDown, ImageOff } from 'lucide-react'
 import { memo, useCallback, useState } from 'react'
 import { scoped } from '../../i18n'
+import { resolveChapterOrdinal } from '../bible/bibleHelpers'
 import styles from './Runs.module.css'
 import { FlowChip, StatusIcon } from './StatusMark'
 import { formatDurationMs } from './traceText'
@@ -13,12 +14,19 @@ export function isVisualStep(stepId: string): boolean {
 	return stepId === 'draw' || stepId === 'candidates' || stepId === 'screening'
 }
 
-/** 需要处理的条目排在最前；其余保持流水线原始次序。 */
-export function attentionFirst(items: readonly ItemSummary[]): ItemSummary[] {
-	return [...items].sort((a, b) => {
-		const score = (item: ItemSummary) => (item.status === 'attention' ? 0 : 1)
-		return score(a) - score(b)
-	})
+/**
+ * 需要处理的条目排在最前；其余按章节阅读次序（序章 → 第 N 章），
+ * 没有章节归属的条目保持流水线原始次序（稳定排序兜底）。
+ */
+export function attentionFirst(
+	items: readonly ItemSummary[],
+	chapterOrder?: ReadonlyMap<string, number>,
+): ItemSummary[] {
+	const score = (item: ItemSummary) => (item.status === 'attention' ? 0 : 1)
+	const order = (item: ItemSummary) =>
+		resolveChapterOrdinal(item.subject.chapterId ?? undefined, chapterOrder) ??
+		Number.MAX_SAFE_INTEGER
+	return [...items].sort((a, b) => score(a) - score(b) || order(a) - order(b))
 }
 
 /**
@@ -40,11 +48,13 @@ const ThumbCard = memo(function ThumbCard({
 	item,
 	label,
 	subtitle,
+	selected,
 	onSelectKey,
 }: {
 	item: ItemSummary
 	label: string
 	subtitle: string
+	selected: boolean
 	onSelectKey(itemKey: string): void
 }) {
 	const handleSelect = useCallback(
@@ -59,6 +69,7 @@ const ThumbCard = memo(function ThumbCard({
 		<button
 			type="button"
 			className={styles.thumbCard}
+			aria-current={selected || undefined}
 			onClick={handleSelect}
 			aria-label={label}
 		>
@@ -91,38 +102,40 @@ const ThumbCard = memo(function ThumbCard({
 	)
 })
 
-/** 文本条目行 (min 48px)：字形 de status + título + 单行 muted 摘录 +
- * 右侧 status Chip/tentativa + duração. */
+/** 文本条目行 (min 48px)：状态字形 + 标题 + 右侧状态 Chip/耗时。
+ * 摘录不再进列表行——右侧检查器已经展示完整内容。 */
 const ItemRow = memo(function ItemRow({
 	item,
 	label,
-	subtitle,
+	selected,
 	onSelectKey,
 }: {
 	item: ItemSummary
 	label: string
-	subtitle: string
+	selected: boolean
 	onSelectKey(itemKey: string): void
 }) {
 	const handleSelect = useCallback(
 		() => onSelectKey(item.itemKey),
 		[onSelectKey, item.itemKey],
 	)
-	const excerpt = item.excerpt || subtitle
 	const duration = item.activeMs > 0 ? formatDurationMs(item.activeMs) : ''
+	// 尝试计数徽章只在失败/需要处理时出现——成功条目的重跑次数是噪音。
+	const needsAttention =
+		item.status === 'attention' || item.status === 'stopped'
 	return (
-		<button type="button" className={styles.itemRow} onClick={handleSelect}>
+		<button
+			type="button"
+			className={styles.itemRow}
+			aria-current={selected || undefined}
+			onClick={handleSelect}
+		>
 			<StatusIcon status={item.status} size={14} />
 			<span className={styles.itemRowLabel}>
 				<span className={styles.itemRowTitle}>{label}</span>
 			</span>
-			{excerpt ? (
-				<span className={styles.itemRowExcerpt}>{excerpt}</span>
-			) : (
-				<span style={{ flex: 1 }} />
-			)}
 			<span className={styles.itemRowMeta}>
-				{item.attempts > 1 ? (
+				{item.attempts > 1 && needsAttention ? (
 					<span>{t('第 {{count}} 次', { count: item.attempts })}</span>
 				) : null}
 				{item.status !== 'done' ? <FlowChip status={item.status} /> : null}
@@ -138,15 +151,19 @@ export function StepItems({
 	step,
 	labels,
 	subtitles,
+	chapterOrder,
+	selectedKey,
 	onSelect,
 }: {
 	step: WorkflowStep
 	labels: ReadonlyMap<string, string>
 	subtitles: ReadonlyMap<string, string>
+	chapterOrder?: ReadonlyMap<string, number>
+	selectedKey?: string | null
 	onSelect(itemKey: string): void
 }) {
 	const [metaOpen, setMetaOpen] = useState(false)
-	const items = attentionFirst(step.items)
+	const items = attentionFirst(step.items, chapterOrder)
 	if (items.length === 0) return null
 
 	if (isVisualStep(step.id))
@@ -158,6 +175,7 @@ export function StepItems({
 							item={item}
 							label={labels.get(item.itemKey) ?? ''}
 							subtitle={subtitles.get(item.itemKey) ?? ''}
+							selected={item.itemKey === selectedKey}
 							onSelectKey={onSelect}
 						/>
 					</li>
@@ -176,7 +194,7 @@ export function StepItems({
 						<ItemRow
 							item={item}
 							label={labels.get(item.itemKey) ?? ''}
-							subtitle={subtitles.get(item.itemKey) ?? ''}
+							selected={item.itemKey === selectedKey}
 							onSelectKey={onSelect}
 						/>
 					</li>
@@ -206,7 +224,7 @@ export function StepItems({
 									<ItemRow
 										item={item}
 										label={labels.get(item.itemKey) ?? ''}
-										subtitle={subtitles.get(item.itemKey) ?? ''}
+										selected={item.itemKey === selectedKey}
 										onSelectKey={onSelect}
 									/>
 								</li>

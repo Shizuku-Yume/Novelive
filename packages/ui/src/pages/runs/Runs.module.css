@@ -6,6 +6,7 @@
 .flow {
 	display: grid;
 	gap: var(--space-4);
+	max-width: var(--page-width-list);
 	margin-top: var(--space-6);
 }
 
@@ -147,6 +148,12 @@
 	background: var(--color-error);
 }
 
+/* 执行已结束时没跑的步骤是「跳过」：空心描边段，不与完成段争色 */
+.progressSegment[data-status="skipped"] {
+	background: transparent;
+	box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
 .runChevron {
 	flex-shrink: 0;
 	color: var(--color-outline);
@@ -230,12 +237,43 @@
 
 /* —— 视图 B：执行头 —— */
 
-.executionMeta {
+/* compactHeader 的标题行：返回链接 + 20px 标题 + 状态 Chip 同一行 */
+.detailHeading {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.detailBack {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-outline);
+	font-size: var(--text-13);
+	font-weight: 500;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.detailBack:hover {
+	color: var(--color-on-surface-variant);
+}
+
+.detailHeadingTitle {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 详情头 meta（compactHeader 的 actions 侧）：时间 · 用时 · tokens · 图数 */
+.headerMeta {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--space-2) var(--space-3);
-	margin-top: calc(0px - var(--space-3));
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-13);
 	font-variant-numeric: tabular-nums;
@@ -253,6 +291,7 @@
 
 .detailSplit {
 	display: block;
+	margin-top: var(--space-4);
 }
 
 .detailSplit[data-inline="true"] {
@@ -270,7 +309,7 @@
 }
 
 .inspectorScroll {
-	max-height: calc(100vh - 220px);
+	max-height: calc(100vh - 150px);
 }
 
 .inspectorEmpty {
@@ -373,19 +412,15 @@ div.stepRow:hover {
 	opacity: 0.55;
 }
 
-/* Passo pulado (workflow terminou sem rodar): chip "已跳过" no lugar do glyph */
-.skippedTag {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 24px;
-	padding: var(--space-px-2) var(--space-px-3);
-	border-radius: var(--radius-tag);
-	background: var(--color-surface-container-high);
+/* Passo pulado (workflow terminou sem rodar)：24px glyph 槽位放
+   MinusCircle，「已跳过」三字移到右侧 meta 列，不再塞进 glyph 位。 */
+.stepGlyph[data-tone="skipped"] {
 	color: var(--color-outline);
-	font-size: var(--text-10);
-	font-weight: 600;
-	white-space: nowrap;
+}
+
+.skippedMeta {
+	color: var(--color-outline);
+	font-size: var(--text-12);
 }
 
 .stepName {
@@ -546,6 +581,7 @@ div.stepRow:hover {
 }
 
 .itemRow {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: var(--space-3);
@@ -566,28 +602,32 @@ div.stepRow:hover {
 	background: var(--color-surface-container-high);
 }
 
+.itemRow[aria-current="true"] {
+	background: var(--surface-sunken);
+}
+
+.itemRow[aria-current="true"]::before {
+	content: "";
+	position: absolute;
+	top: 8px;
+	bottom: 8px;
+	left: 0;
+	width: 2px;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+}
+
 .itemRowLabel {
 	display: grid;
-	flex-shrink: 0;
+	flex: 1;
 	min-width: 0;
-	max-width: 45%;
+	max-width: none;
 }
 
 .itemRowTitle {
 	overflow: hidden;
 	font-size: var(--text-14);
 	font-weight: 500;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.itemRowExcerpt {
-	flex: 1;
-	min-width: 0;
-	overflow: hidden;
-	color: var(--color-on-surface-variant);
-	font-size: var(--text-13);
-	text-align: end;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -667,6 +707,11 @@ div.stepRow:hover {
 	color: var(--color-on-surface-variant);
 	font-size: var(--text-13);
 	font-variant-numeric: tabular-nums;
+}
+
+/* 状态 Chip 左缘与检查器标题对齐 */
+.inspectorMeta .flowChip {
+	margin-inline-start: 0;
 }
 
 .contextLink {
@@ -749,20 +794,8 @@ div.stepRow:hover {
 
 /* —— 尝试记录 —— */
 
-.singleAttempt {
-	display: flex;
-	align-items: baseline;
-	gap: var(--space-2);
-}
-
-.singleAttemptLabel {
-	color: var(--color-on-surface-variant);
-	font-size: var(--text-11);
-	font-weight: 600;
-	white-space: nowrap;
-}
-
 .singleAttemptStats {
+	margin: 0;
 	font-size: var(--text-13);
 	font-variant-numeric: tabular-nums;
 }
@@ -782,7 +815,7 @@ div.stepRow:hover {
 	align-items: center;
 	gap: var(--space-2) var(--space-3);
 	width: 100%;
-	min-height: 52px;
+	min-height: 44px;
 	padding: var(--space-2) 0;
 	border: none;
 	border-radius: var(--radius-inset);
@@ -801,7 +834,7 @@ div.stepRow:hover {
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
-	font-size: var(--text-14);
+	font-size: var(--text-13);
 	font-weight: 500;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -996,10 +1029,11 @@ div.stepRow:hover {
 	font-weight: 600;
 }
 
-/* 文本结果：剧本正文用正文字体、保留换行 */
+/* 文本结果：与设定集正文同一读感（14px / 1.75 / 68ch），保留换行 */
 .scriptText {
+	max-width: 68ch;
 	margin: 0;
-	font: 400 var(--text-14) / 1.8 var(--font-body);
+	font: 400 var(--text-14) / 1.75 var(--font-body);
 	overflow-wrap: anywhere;
 	white-space: pre-wrap;
 }
@@ -1106,8 +1140,10 @@ div.stepRow:hover {
 	width: 40px;
 	height: 40px;
 	border-radius: var(--radius-card);
+	/* 与设定集头像同一配方：确定性封面渐变 + 白墨首字 */
 	background: var(--accent-wash);
-	color: var(--color-primary);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-primary);
 	font-size: var(--text-16);
 	font-weight: 600;
 }
@@ -1118,7 +1154,7 @@ div.stepRow:hover {
 }
 
 .entityName {
-	font-size: var(--text-15);
+	font-size: var(--text-16);
 	font-weight: 600;
 	overflow-wrap: anywhere;
 }
@@ -1147,32 +1183,37 @@ div.stepRow:hover {
 
 .entityProse {
 	display: -webkit-box;
+	max-width: 68ch;
 	margin: 0;
-	font-size: var(--text-13);
-	line-height: 1.6;
+	font-size: var(--text-14);
+	line-height: 1.75;
 	overflow-wrap: anywhere;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: unset;
 }
 
 .entityProse[data-clamped="true"] {
-	-webkit-line-clamp: 4;
+	overflow: hidden;
+	-webkit-line-clamp: 3;
 }
 
 .expandToggle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
 	padding: 0;
 	border: none;
 	background: transparent;
-	color: var(--color-primary);
+	color: var(--color-outline);
 	cursor: pointer;
 	font: inherit;
-	font-size: var(--text-13);
+	font-size: var(--text-12);
 	font-weight: 500;
 	text-align: start;
 }
 
 .expandToggle:hover {
-	text-decoration: underline;
+	color: var(--color-on-surface-variant);
 }
 
 .refChips {

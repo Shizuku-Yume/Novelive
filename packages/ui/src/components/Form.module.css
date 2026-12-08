@@ -122,7 +122,10 @@
 	background: var(--white-60);
 	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
+	font-family: var(--font-body);
 	font-size: var(--text-14);
+	font-weight: 400;
+	line-height: 1.4;
 }
 
 .compactSelect {
@@ -132,9 +135,11 @@
 	border: 1px solid var(--hairline-strong);
 	border-radius: var(--radius-control);
 	background: var(--white-60);
-	box-shadow: var(--shadow-glass);
 	color: var(--color-on-surface);
+	font-family: var(--font-body);
 	font-size: var(--text-13);
+	font-weight: 400;
+	line-height: 1.4;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -294,7 +299,9 @@
 	height: 23px;
 	flex-shrink: 0;
 	border-radius: var(--radius-full);
-	background: var(--color-surface-container-highest);
+	/* OFF 轨道用 outline-variant：暗色下 surface-container-highest
+	   与页面底色几乎同阶看不见，换成更高对比的中性档。 */
+	background: var(--color-outline-variant);
 	transition: background var(--dur-base) var(--ease-out);
 	cursor: pointer;
 }
@@ -315,9 +322,15 @@
 	width: 17px;
 	height: 17px;
 	border-radius: var(--radius-full);
-	background: var(--color-surface-container-lowest);
+	/* OFF 滑块用 on-surface-variant：在 outline-variant 轨道上可读；
+	   ON 态由 .toggleOn .knob 换成 on-primary 贴住实色轨道。 */
+	background: var(--color-on-surface-variant);
 	box-shadow: var(--shadow-raised);
 	transition: left var(--dur-base) var(--ease-out);
+}
+
+.toggleOn .knob {
+	background: var(--color-on-primary);
 }
 
 .knobOn {

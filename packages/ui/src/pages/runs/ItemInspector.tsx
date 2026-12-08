@@ -17,6 +17,7 @@ import { workRoute } from '../../routes/production'
 import {
 	AuditView,
 	OperationResult,
+	setInspectorChapterOrder,
 	setInspectorWorkId,
 } from './InspectorResults'
 import styles from './Runs.module.css'
@@ -25,8 +26,9 @@ import {
 	eventErrorMessage,
 	eventKindLabel,
 	eventText,
+	formatClock,
 	formatDurationMs,
-	formatTime,
+	formatMetaTime,
 	formatTokens,
 	operationLabel,
 } from './traceText'
@@ -209,7 +211,7 @@ function AttemptRow({
 				</span>
 				<span className={styles.attemptMeta}>
 					<time dateTime={new Date(run.summary.startedAt).toISOString()}>
-						{formatTime(run.summary.startedAt)}
+						{formatClock(run.summary.startedAt)}
 					</time>
 					{duration ? <span>{duration}</span> : null}
 				</span>
@@ -299,17 +301,19 @@ function AttemptHistory({
 		return next
 	}
 
-	// 单次尝试：一行统计，不再包一层手风琴。
+	// 单次尝试：小节标签在上、一行统计在下，与多尝试折叠区同一截面形态。
 	if (runs.length === 1) {
 		const run = runs[0]
 		const stats = attemptStatsText(run)
 		return (
-			<section aria-label={t('尝试记录')} className={styles.singleAttempt}>
-				<span className={styles.singleAttemptLabel}>{t('尝试记录')}</span>
-				<span className={styles.singleAttemptStats}>
+			<section aria-label={t('尝试记录')}>
+				<h3 className={`label-caps label-caps-zh ${styles.sectionLabel}`}>
+					{t('尝试记录')}
+				</h3>
+				<p className={styles.singleAttemptStats}>
 					{t('{{count}} 次尝试', { count: 1 })}
 					{stats ? ` · ${stats}` : ''}
-				</span>
+				</p>
 			</section>
 		)
 	}
@@ -416,6 +420,7 @@ export function ItemInspector({
 	failure,
 	loaded,
 	title,
+	chapterOrder,
 	onActionDone,
 	openAgent,
 }: {
@@ -426,6 +431,8 @@ export function ItemInspector({
 	loaded: boolean
 	/** 顶部标题（条目名 + 类型标签），缺省用 operation 标签。 */
 	title?: string
+	/** 章节序号表：出处芯片排序与 `第 N 章` 标签共用。 */
+	chapterOrder?: ReadonlyMap<string, number>
 	onActionDone(): void
 	openAgent?(sessionId: string): void
 }) {
@@ -525,10 +532,23 @@ export function ItemInspector({
 	if (missing) return <ErrorNotice message={t('这一条目的详情已经不存在。')} />
 	if (!detail) return null
 
-	// 出处引用芯片的浮层需要 workId：在渲染结果视图前注入到 InspectorResults。
+	// 出处引用芯片的浮层需要 workId、出处排序需要章节序号表：
+	// 在渲染结果视图前注入到 InspectorResults。
 	setInspectorWorkId(workId)
+	setInspectorChapterOrder(chapterOrder)
 
 	const itemDuration = formatDurationMs(detail.item.activeMs)
+	// meta 行：今天只留 HH:mm（不写年份），段间统一 ` · ` 分隔。
+	const metaParts = [
+		formatMetaTime(detail.item.startedAt),
+		itemDuration ? t('用时 {{duration}}', { duration: itemDuration }) : '',
+		detail.item.usage
+			? t('输入 {{input}} / 输出 {{output}}', {
+					input: formatTokens(detail.item.usage.input),
+					output: formatTokens(detail.item.usage.output),
+				})
+			: '',
+	].filter(Boolean)
 	const latestRun = detail.runs[detail.runs.length - 1]
 	const heading = title || operationLabel(detail.item.operation)
 
@@ -564,9 +584,8 @@ export function ItemInspector({
 					<div className={styles.inspectorMeta}>
 						<FlowChip status={detail.item.status} />
 						<time dateTime={new Date(detail.item.startedAt).toISOString()}>
-							{formatTime(detail.item.startedAt)}
+							{metaParts.join(' · ')}
 						</time>
-						{itemDuration ? <span>{itemDuration}</span> : null}
 						{detail.item.reused ? (
 							<span className={styles.reusedTag}>{t('复用结果')}</span>
 						) : null}

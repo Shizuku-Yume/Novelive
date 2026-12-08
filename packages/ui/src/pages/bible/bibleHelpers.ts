@@ -77,6 +77,11 @@ export function coverGradientVar(seed: string): string {
 	return `var(--cover-${hashIndex(seed, 6)})`
 }
 
+/** 头像字母墨色：与 --cover-N 渐变配对的可读前景（tokens.css 按明度分组） */
+export function coverInkVar(seed: string): string {
+	return `var(--cover-${hashIndex(seed, 6)}-ink)`
+}
+
 /** 从章节 ID 里抽出第一串整数（`ch01` → 1）；抽不到返回 undefined */
 export function parseChapterNumber(chapterId?: string): number | undefined {
 	if (!chapterId) return undefined

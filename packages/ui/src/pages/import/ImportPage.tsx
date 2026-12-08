@@ -21,7 +21,7 @@ import {
 } from 'react-router-dom'
 import { Button } from '../../components/Button'
 import { Card, ProgressBar } from '../../components/Card'
-import { Checkbox, RadioGroup, Tooltip } from '../../components/Extended'
+import { Checkbox, RadioGroup } from '../../components/Extended'
 import { ErrorNotice } from '../../components/Feedback'
 import { Field, TextInput } from '../../components/Form'
 import { InfoTooltip } from '../../components/InfoTooltip'
@@ -587,12 +587,12 @@ export function ImportPage() {
 	const next = (
 		<Button
 			variant="primary"
-			icon={ArrowRight}
 			disabled={!ready}
 			loading={busy}
 			onClick={() => void start()}
 		>
 			{t('下一步')}
+			<ArrowRight aria-hidden="true" size={16} strokeWidth={1.8} />
 		</Button>
 	)
 	return (
@@ -626,7 +626,7 @@ export function ImportPage() {
 						</div>
 					)}
 					<div className={styles.grid}>
-						<div className={styles.field}>
+						<div className={`${styles.field} ${styles.fieldFull}`}>
 							<span className={styles.placementLabel}>
 								<span
 									className={`label-caps label-caps-zh ${styles.fieldLabel}`}
@@ -708,7 +708,11 @@ export function ImportPage() {
 							)
 						) : (
 							<Field label={t('作品名')}>
-								<TextInput value={title} onChange={setTitle} />
+								<TextInput
+									value={title}
+									placeholder={t('默认使用文件名')}
+									onChange={setTitle}
+								/>
 							</Field>
 						)}
 					</div>
@@ -807,7 +811,8 @@ export function ImportPage() {
 					)}
 				</Card>
 				<footer className={styles.footer}>
-					{blocker && !busy ? <Tooltip text={blocker}>{next}</Tooltip> : next}
+					{blocker && !busy && <span className={styles.hint}>{blocker}</span>}
+					{next}
 				</footer>
 			</div>
 		</Page>

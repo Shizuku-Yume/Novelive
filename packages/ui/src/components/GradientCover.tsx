@@ -45,6 +45,7 @@ export function GradientCover({
 	compact,
 	motif,
 	gradient,
+	surface,
 	style,
 	className,
 }: {
@@ -54,6 +55,8 @@ export function GradientCover({
 	compact?: boolean
 	motif?: CoverMotif
 	gradient?: string
+	/** 封面所在界面区域；'hero' 时只渲染 motif 图标，不渲染标题/作者（避免 CJK 长标题断行破碎） */
+	surface?: string
 	style?: CSSProperties
 	className?: string
 }) {
@@ -61,6 +64,7 @@ export function GradientCover({
 	const Motif = motif
 		? motifIcons[motif]
 		: (motifs[value % motifs.length] ?? Lightbulb)
+	const isHero = surface === 'hero'
 	const coverClass = compact
 		? `${styles.cover} ${styles.compact}`
 		: styles.cover
@@ -80,8 +84,12 @@ export function GradientCover({
 					strokeWidth={1.8}
 					className={styles.motif}
 				/>
-				{!compact && title && <div className={styles.title}>{title}</div>}
-				{!compact && author && <div className={styles.author}>{author}</div>}
+				{!compact && !isHero && title && (
+					<div className={styles.title}>{title}</div>
+				)}
+				{!compact && !isHero && author && (
+					<div className={styles.author}>{author}</div>
+				)}
 			</div>
 		</div>
 	)

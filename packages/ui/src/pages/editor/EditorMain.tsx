@@ -259,10 +259,28 @@ export function EditorMain(props: EditorMainProps) {
 		/>
 	)
 
+	// 当前句对应的原文段：左强调条只亮它；多段同起一句时视为无法区分、不亮。
+	const paragraphFirstLine = buildParagraphFirstLine(scene.nvs, scene.sourceIds)
+	const activeLineNumber = activeSentence?.lineNumber ?? 0
+	const activeParagraphEntry = scene.sourceIds
+		.map((id) => ({
+			id,
+			first: paragraphFirstLine[id] ?? Number.MAX_SAFE_INTEGER,
+		}))
+		.filter((entry) => entry.first <= activeLineNumber)
+		.sort((a, b) => b.first - a.first)
+	const activeParagraphId =
+		activeParagraphEntry.length === 1 ||
+		(activeParagraphEntry.length > 1 &&
+			activeParagraphEntry[0]?.first !== activeParagraphEntry[1]?.first)
+			? activeParagraphEntry[0]?.id
+			: undefined
+
 	const sourcePanel = (
 		<SourcePanel
 			paragraphs={chapter.paragraphs}
 			activeSourceIds={scene.sourceIds}
+			activeParagraphId={activeParagraphId}
 			focusParagraphId={focusParagraphId}
 			disabled={busy}
 			viewportRef={sourceViewportRef}
@@ -454,7 +472,9 @@ export function EditorMain(props: EditorMainProps) {
 				</div>
 			)}
 			{threeCol && (
-				<div className="editor-rail editor-source-column">{sourcePanel}</div>
+				<div className="editor-rail editor-rail-pane editor-source-column">
+					{sourcePanel}
+				</div>
 			)}
 
 			{/* <1100px：剧本轨整体进抽屉，页头「剧本」开关。 */}

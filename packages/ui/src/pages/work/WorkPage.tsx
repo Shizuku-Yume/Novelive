@@ -2,7 +2,6 @@ import type { CommandOutput } from '@novelive/creator/contract'
 import {
 	BookOpen,
 	ChevronDown,
-	ChevronsUp,
 	CircleCheck,
 	Clapperboard,
 	Ellipsis,
@@ -12,9 +11,9 @@ import {
 	Play,
 	Settings2,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Button, buttonClasses } from '../../components/Button'
+import { Button } from '../../components/Button'
 import {
 	Card,
 	ChapterStatusMark,
@@ -120,6 +119,11 @@ function PhaseCard({ position }: { position?: number }) {
 		)
 	}
 	if (phase === 'preview') {
+		// 相位 preview + 尚未开工：不再渲染整行相位卡，主操作是 hero 内的
+		// 「去制作」按钮；开始过（published > 0 或队列有位置）时仍保留卡片
+		// ——等待下一章/准备中的状态需要这一行实话。
+		const notStarted = published === 0 && status !== 'producing'
+		if (notStarted) return null
 		return (
 			<Card className={local.phase}>
 				<span className={local.phaseIcon}>
@@ -127,7 +131,7 @@ function PhaseCard({ position }: { position?: number }) {
 				</span>
 				<div>
 					<p className={`label-caps label-caps-zh ${local.phaseLabel}`}>
-						{t('当前阶段 · 预览')}
+						{t('当前阶段 · 未开始')}
 					</p>
 					<p className={local.phaseText}>
 						{snapshot.preparation?.status === 'running'
@@ -223,7 +227,15 @@ function PhaseCard({ position }: { position?: number }) {
 	return null
 }
 
-function HeroCard() {
+function HeroCard({
+	notStarted,
+	menu,
+}: {
+	/** 尚未开工（preview + published 0）：hero 里放主操作「去制作」。 */
+	notStarted: boolean
+	/** 页头 ⋯ 菜单（导出/作品设置）渲染为 hero 右上角 32px 图标钮。 */
+	menu?: ReactNode
+}) {
 	const { snapshot, project, mainVisual } = useWorkProduction()
 	const { workId, summary, chapters } = snapshot
 	const [expanded, setExpanded] = useState(false)
@@ -232,6 +244,10 @@ function HeroCard() {
 		(chapter) => chapter.status === 'published',
 	).length
 	const title = snapshot.title ?? t('作品概览')
+	// 作品名与系列名重复（单卷作品常以系列为名）：eyebrow 只留卷标，
+	// 不重复同一行字。
+	const dedupeSeries =
+		snapshot.title !== undefined && snapshot.title === project?.seriesTitle
 
 	useEffect(() => {
 		let active = true
@@ -272,13 +288,18 @@ function HeroCard() {
 			<div className={local.heroText}>
 				{project && (
 					<p className={`label-caps label-caps-zh ${local.heroEyebrow}`}>
-						{t('{{series}} · {{volume}}', {
-							series: project.seriesTitle,
-							volume: formatVolumeLabel({
-								index: project.volumeIndex,
-								title: project.volumeTitle,
-							}),
-						})}
+						{dedupeSeries
+							? formatVolumeLabel({
+									index: project.volumeIndex,
+									title: project.volumeTitle,
+								})
+							: t('{{series}} · {{volume}}', {
+									series: project.seriesTitle,
+									volume: formatVolumeLabel({
+										index: project.volumeIndex,
+										title: project.volumeTitle,
+									}),
+								})}
 					</p>
 				)}
 				<h1 className={local.heroTitle}>{title}</h1>
@@ -289,6 +310,15 @@ function HeroCard() {
 						length: chapters.length,
 					})}
 				</span>
+				{notStarted && (
+					<ButtonLink
+						variant="primary"
+						icon={Clapperboard}
+						to={workRoute('production', workId)}
+					>
+						{t('去制作')}
+					</ButtonLink>
+				)}
 				{summary && (
 					<p className={local.synopsis} data-expanded={expanded}>
 						{summary}
@@ -316,6 +346,7 @@ function HeroCard() {
 					</div>
 				)}
 			</div>
+			{menu ? <span className={local.heroMenu}>{menu}</span> : null}
 		</Card>
 	)
 }
@@ -334,12 +365,6 @@ function ChapterRow({
 		<>
 			<span className={local.index}>{formatChapterNumeral(index)}</span>
 			<span className={local.name}>{title}</span>
-			{chapter.priority && chapter.status === 'waiting' && (
-				<span className={`label-caps label-caps-zh ${local.priority}`}>
-					<ChevronsUp aria-hidden="true" size={13} strokeWidth={1.8} />
-					{t('优先')}
-				</span>
-			)}
 			{chapter.status === 'producing' && (
 				<span className={local.step}>{t(stepLabel[chapter.step])}</span>
 			)}
@@ -350,9 +375,12 @@ function ChapterRow({
 						<ChapterStatusMark status={chapter.status} attention />
 					</span>
 				</Tooltip>
-			) : (
-				<ChapterStatusMark status={chapter.status} />
-			)}
+			) : chapter.status === 'published' ? (
+				<span className={`label-caps label-caps-zh ${local.playableMark}`}>
+					<CircleCheck size={13} strokeWidth={1.8} aria-hidden="true" />
+					{t('可游玩')}
+				</span>
+			) : null}
 			<span className={`row-actions ${local.rowActions}`}>
 				{playable && (
 					<span className={local.playAffordance} aria-hidden="true">
@@ -382,7 +410,7 @@ function ChapterRow({
 
 export function WorkPage() {
 	const { snapshot, project, reviewPending } = useWorkProduction()
-	const { workId, chapters, exportTarget } = snapshot
+	const { workId, chapters, exportTarget, phase, status } = snapshot
 	const share = window.novelive.host.share
 	const pickDestination = window.novelive.pickPackageDestination
 	const queue = useProductionQueue()
@@ -397,38 +425,41 @@ export function WorkPage() {
 	const [exporting, setExporting] = useState(false)
 	const [settingsOpen, setSettingsOpen] = useState(false)
 	const canExport = Boolean(share && pickDestination && exportTarget)
+	const publishedCount = chapters.filter(
+		(chapter) => chapter.status === 'published',
+	).length
+	// 尚未开工：相位 preview 且一章未发（与 PhaseCard 的 notStarted 同一判定）。
+	const notStarted =
+		phase === 'preview' && publishedCount === 0 && status !== 'producing'
+	const heroMenu = (
+		<Dropdown
+			label={t('更多')}
+			className={local.heroMenuButton}
+			trigger={<Ellipsis aria-hidden="true" size={16} strokeWidth={1.8} />}
+			items={[
+				...(canExport
+					? [
+							{
+								label: t('导出作品包'),
+								icon: Package,
+								onSelect: () => setExporting(true),
+							},
+						]
+					: []),
+				{
+					label: t('作品设置'),
+					icon: Settings2,
+					onSelect: () => setSettingsOpen(true),
+				},
+			]}
+		/>
+	)
 	return (
 		<Page
 			title={<span className={local.srOnly}>{title}</span>}
 			compactHeader
 			actions={
 				<div className={local.actions}>
-					<Dropdown
-						label={t('更多')}
-						className={buttonClasses('secondary')}
-						trigger={
-							<>
-								<Ellipsis aria-hidden="true" size={16} />
-								{t('更多')}
-							</>
-						}
-						items={[
-							...(canExport
-								? [
-										{
-											label: t('导出作品包'),
-											icon: Package,
-											onSelect: () => setExporting(true),
-										},
-									]
-								: []),
-							{
-								label: t('作品设置'),
-								icon: Settings2,
-								onSelect: () => setSettingsOpen(true),
-							},
-						]}
-					/>
 					{exporting && share && pickDestination && exportTarget && (
 						<ExportPackage
 							api={share}
@@ -454,7 +485,7 @@ export function WorkPage() {
 			}
 		>
 			<div className={local.flow}>
-				<HeroCard />
+				<HeroCard notStarted={notStarted} menu={heroMenu} />
 				{reviewPending && (
 					<Banner
 						kind="warning"
@@ -475,7 +506,7 @@ export function WorkPage() {
 				<PhaseCard position={queuePosition(queue, workId)} />
 				<div className={local.sectionLabel} id="work-chapters">
 					<SectionLabel>
-						{t('章节目录 · 共 {{length}} 章', { length: chapters.length })}
+						{t('目录 · {{length}} 章', { length: chapters.length })}
 					</SectionLabel>
 				</div>
 				<Card aria-labelledby="work-chapters">

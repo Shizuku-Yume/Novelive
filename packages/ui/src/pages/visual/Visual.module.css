@@ -11,7 +11,7 @@
 	height: calc(100vh - var(--titlebar-height));
 	min-height: 320px;
 	overflow: hidden;
-	padding: 0 var(--space-6) 0;
+	padding: 0 var(--space-7) 0;
 }
 
 /* 页头：标题组 + 右侧控件（计数 / 全部定稿 / ⋯）。
@@ -41,7 +41,7 @@
 .headerTitle {
 	margin: 0;
 	overflow: hidden;
-	font-size: var(--text-20);
+	font-size: var(--text-24);
 	font-weight: 600;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -86,6 +86,21 @@
 	transition: background-color var(--dur-fast) var(--ease-out);
 }
 
+.headerToggle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	white-space: nowrap;
+}
+
+.headerToggleLabel {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+}
+
 .countLink:hover {
 	background: var(--white-90);
 }
@@ -108,7 +123,15 @@
 	align-items: stretch;
 	flex: 1;
 	min-height: 0;
-	border-top: 1px solid var(--hairline);
+	overflow: hidden;
+	margin-bottom: var(--space-3);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-shell);
+}
+
+/* 单卡（只有画风卡）：整页一列，左栏整栏隐藏 */
+.workbench[data-single] {
+	grid-template-columns: minmax(0, 1fr);
 }
 
 /* ---- 左栏：画风 + 角色卡列表 ---- */

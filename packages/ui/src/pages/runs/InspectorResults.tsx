@@ -1,9 +1,17 @@
-import { useState } from 'react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Chip, SourceParagraphPopover } from '../../components'
 import { bibleEnumLabel, isSourceRef } from '../../format/bible-fields'
+import { paragraphOrdinal } from '../../format/chapter'
 import { scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
+import {
+	coverGradientVar,
+	coverInkVar,
+	occurrenceText,
+	resolveChapterOrdinal,
+} from '../bible/bibleHelpers'
 import { StructuredResult } from './ResultView'
 import styles from './Runs.module.css'
 import { auditCheckLabel } from './traceText'
@@ -118,6 +126,60 @@ export function AuditView({
 }
 
 /**
+ * 钳制段落 + 「展开」开关：真实溢出才给开关——用 scrollHeight > clientHeight
+ * 实测（不走 length > 120 的字数猜测），容器宽度变化时经 ResizeObserver 重测。
+ */
+function ClampedProse({
+	text,
+	className,
+}: {
+	text: string
+	className: string
+}) {
+	const [expanded, setExpanded] = useState(false)
+	const [overflow, setOverflow] = useState(false)
+	const ref = useRef<HTMLParagraphElement>(null)
+	useEffect(() => {
+		const el = ref.current
+		if (!el) return
+		const measure = () => {
+			if (!expanded) setOverflow(el.scrollHeight > el.clientHeight + 1)
+		}
+		measure()
+		const observer = new ResizeObserver(measure)
+		observer.observe(el)
+		return () => observer.disconnect()
+		// text 变化时同一份元素重测：data-clamped 翻转即改变 clientHeight。
+	}, [expanded])
+	return (
+		<>
+			<p ref={ref} className={className} data-clamped={!expanded}>
+				{text}
+			</p>
+			{overflow || expanded ? (
+				<button
+					type="button"
+					className={styles.expandToggle}
+					onClick={() => setExpanded((open) => !open)}
+				>
+					{expanded ? (
+						<>
+							{t('收起')}
+							<ChevronUp aria-hidden="true" size={12} strokeWidth={1.8} />
+						</>
+					) : (
+						<>
+							{t('展开')}
+							<ChevronDown aria-hidden="true" size={12} strokeWidth={1.8} />
+						</>
+					)}
+				</button>
+			) : null}
+		</>
+	)
+}
+
+/**
  * 整理设定卡（synthesis.entity-card / disambiguate）：角色档案的中文结果卡。
  * 顶部：40px 圆角首字头像 + 实体名 + 人物标签（性别 · 年龄）；
  * 别名超出 6 枚折叠为 +N；性格与描述各自独立展开；
@@ -132,9 +194,7 @@ function EntityCardResult({
 	fallbackName?: string
 }) {
 	const [showAllAliases, setShowAllAliases] = useState(false)
-	const [showAllDescription, setShowAllDescription] = useState(false)
-	const [showAllPersonality, setShowAllPersonality] = useState(false)
-
+	const chapterOrder = useContextChapterOrder()
 	const object = asObject(result)
 	if (!object) return null
 	// entity-card 的 result 是 { entry/card | ... } 或平铺的卡字段。
@@ -164,14 +224,33 @@ function EntityCardResult({
 	const occurrences = Array.isArray(card.occurrences)
 		? card.occurrences.filter(isSourceRef)
 		: []
-	const refs = [...evidence, ...occurrences]
-	const visibleAliases = showAllAliases ? aliases : aliases.slice(0, 6)
+	// 出处芯片按（章节序、段序）排列；别名长的在前——真名先于单字代词。
+	const refs = [...evidence, ...occurrences].sort(
+		(a, b) =>
+			(resolveChapterOrdinal(a.chapterId, chapterOrder) ??
+				Number.MAX_SAFE_INTEGER) -
+				(resolveChapterOrdinal(b.chapterId, chapterOrder) ??
+					Number.MAX_SAFE_INTEGER) ||
+			(paragraphOrdinal(a.paragraphId) ?? Number.MAX_SAFE_INTEGER) -
+				(paragraphOrdinal(b.paragraphId) ?? Number.MAX_SAFE_INTEGER),
+	)
+	const sortedAliases = [...aliases].sort((a, b) => b.length - a.length)
+	const visibleAliases = showAllAliases
+		? sortedAliases
+		: sortedAliases.slice(0, 6)
 
 	return (
 		<div className={styles.entityCard}>
 			{/* 头像 + 实体名 + 人物标签 */}
 			<div className={styles.entityHead}>
-				<span className={styles.entityAvatar} aria-hidden="true">
+				<span
+					className={styles.entityAvatar}
+					style={{
+						background: coverGradientVar(name || '?'),
+						color: coverInkVar(name || '?'),
+					}}
+					aria-hidden="true"
+				>
 					{name ? name.slice(0, 1) : '?'}
 				</span>
 				<div className={styles.entityHeading}>
@@ -205,18 +284,7 @@ function EntityCardResult({
 			{description ? (
 				<div className={styles.entitySection}>
 					<span className={styles.entitySectionLabel}>{t('描述')}</span>
-					<p className={styles.entityProse} data-clamped={!showAllDescription}>
-						{description}
-					</p>
-					{description.length > 120 ? (
-						<button
-							type="button"
-							className={styles.expandToggle}
-							onClick={() => setShowAllDescription((open) => !open)}
-						>
-							{showAllDescription ? t('收起') : t('展开')}
-						</button>
-					) : null}
+					<ClampedProse text={description} className={styles.entityProse} />
 				</div>
 			) : null}
 
@@ -224,18 +292,7 @@ function EntityCardResult({
 			{personality ? (
 				<div className={styles.entitySection}>
 					<span className={styles.entitySectionLabel}>{t('性格')}</span>
-					<p className={styles.entityProse} data-clamped={!showAllPersonality}>
-						{personality}
-					</p>
-					{personality.length > 120 ? (
-						<button
-							type="button"
-							className={styles.expandToggle}
-							onClick={() => setShowAllPersonality((open) => !open)}
-						>
-							{showAllPersonality ? t('收起') : t('展开')}
-						</button>
-					) : null}
+					<ClampedProse text={personality} className={styles.entityProse} />
 				</div>
 			) : null}
 
@@ -271,14 +328,14 @@ function SourceRefChip({
 }) {
 	const [open, setOpen] = useState(false)
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-	const chapterNo = refValue.chapterId.replace(/^ch0*(\d+)$/, '$1')
-	const paraNo = refValue.paragraphId.replace(/^p0*(\d+)$/, '$1')
-	const label = /^\d+$/.test(chapterNo)
-		? t('第 {{chapter}} 章 · 段落 {{index}}', {
-				chapter: chapterNo,
-				index: paraNo,
-			})
-		: `${refValue.chapterId} · ${refValue.paragraphId}`
+	const chapterOrder = useContextChapterOrder()
+	// 芯片标签与设定集同一格式：`第 N 章 · 第 M 段`；id 解析不出时
+	// 由 occurrenceText 退化为干净的章节标签，绝不渲染 `ch0004`/`p0122`。
+	const label = occurrenceText(
+		refValue.chapterId,
+		refValue.paragraphId,
+		chapterOrder,
+	)
 	return (
 		<>
 			<button
@@ -339,13 +396,24 @@ function SourceRefPopover({
  * （ItemInspector → OperationResult → 各卡片 → SourceRefChip 链路很深）。
  */
 let pendingWorkId = ''
+let pendingChapterOrder: ReadonlyMap<string, number> | undefined
 
 export function setInspectorWorkId(workId: string) {
 	pendingWorkId = workId
 }
 
+export function setInspectorChapterOrder(
+	order: ReadonlyMap<string, number> | undefined,
+) {
+	pendingChapterOrder = order
+}
+
 function useContextWorkId(): string {
 	return pendingWorkId
+}
+
+function useContextChapterOrder(): ReadonlyMap<string, number> | undefined {
+	return pendingChapterOrder
 }
 
 /**
@@ -551,6 +619,11 @@ function SceneWriteResult({
 						onClick={() => setShowAll((open) => !open)}
 					>
 						{showAll ? t('收起') : t('展开全部')}
+						{showAll ? (
+							<ChevronUp aria-hidden="true" size={12} strokeWidth={1.8} />
+						) : (
+							<ChevronDown aria-hidden="true" size={12} strokeWidth={1.8} />
+						)}
 					</button>
 				) : null}
 				{editorLink ? (

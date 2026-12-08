@@ -92,6 +92,7 @@ export function WorkCover({
 			compact={compact}
 			motif={motif}
 			gradient={gradient}
+			surface={surface}
 			className={className}
 		/>
 	)

@@ -104,7 +104,7 @@ function NextGlyph({ host }: { host: RefObject<HTMLDivElement | null> }) {
 	}, [host])
 	return (
 		<span ref={glyph} className="nl-next-glyph" aria-hidden="true">
-			<ChevronDown size={13} strokeWidth={1.8} />
+			<ChevronDown size={14} strokeWidth={1.8} />
 		</span>
 	)
 }

@@ -13,7 +13,7 @@
 	border-radius: var(--radius-card);
 	background: var(--avatar-bg);
 	box-shadow: var(--shadow-glass);
-	color: var(--color-on-primary);
+	color: var(--avatar-ink, var(--color-on-primary));
 }
 
 .avatarBadge img {
@@ -26,7 +26,7 @@
 }
 
 .avatarInitial {
-	color: var(--color-on-primary);
+	color: var(--avatar-ink, var(--color-on-primary));
 	font-weight: 600;
 	line-height: 1;
 }
@@ -34,7 +34,7 @@
 /* 72px 吸顶档案头：在 ScrollArea 视口顶部贴住，底部细分隔线 */
 .stickyHeader {
 	position: sticky;
-	top: calc(var(--space-5) * -1);
+	top: 0;
 	z-index: 10;
 	display: flex;
 	align-items: center;
@@ -56,7 +56,7 @@
 .characterName {
 	margin: 0;
 	margin-inline-end: var(--space-1);
-	font-size: var(--text-22);
+	font-size: var(--text-20);
 	font-weight: 700;
 	line-height: 1.2;
 }
@@ -70,9 +70,79 @@
 	white-space: nowrap;
 }
 
-/* 档案 dl：72px 标签列 + 内容列，行距 20px */
+/* 档案 dl：64px 标签列 + 内容列，行距 20px */
 .profileFields {
-	grid-template-columns: 72px minmax(0, 68ch);
+	grid-template-columns: 64px minmax(0, 68ch);
+}
+
+/* 别名「+N」展开：与 Chip 同高的安静描边钮 */
+.aliasToggle {
+	display: inline-flex;
+	align-items: center;
+	min-height: 22px;
+	padding: 0 var(--space-2);
+	border: 1px dashed var(--hairline-strong);
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: var(--color-outline);
+	font: inherit;
+	font-size: var(--text-11);
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.aliasToggle:hover {
+	background: var(--white-60);
+	color: var(--color-on-surface);
+}
+
+.aliasToggle:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+/* 锚点特征：13px 项目符号列表（不再压进 11px chips） */
+.anchorList {
+	display: grid;
+	gap: var(--space-px-2);
+	margin: 0;
+	padding-inline-start: 1.1em;
+	font-size: var(--text-13);
+	line-height: 1.6;
+}
+
+/* 关键颜色：标签/值列自适应 + 余量列，三对同一行 */
+.keyColors {
+	display: grid;
+	grid-template-columns: auto auto 1fr;
+	gap: var(--space-1) var(--space-3);
+	margin: 0;
+	font-size: var(--text-13);
+}
+
+.keyColors > div {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.keyColors dt {
+	flex-shrink: 0;
+	color: var(--color-outline);
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.keyColors dd {
+	margin: 0;
+}
+
+/* 造型未出图：一行安静说明，替代一排空铅笔框 */
+.railQuiet {
+	margin: 0;
+	color: var(--color-outline);
+	font-size: var(--text-12);
 }
 
 /* 声音示例：2px 左强调条 + 引文 + 章段引用 chip */
@@ -137,17 +207,17 @@ button.citationChip:focus-visible {
 	min-width: 0;
 }
 
-/* 参考图：136×168 两列缩略块 */
+/* 参考图：两列弹性缩略块，列宽跟随栏宽自适应 */
 .refThumbGrid {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 136px));
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: var(--space-2);
 }
 
 .refThumb {
 	position: relative;
 	display: block;
-	width: 136px;
+	width: 100%;
 	padding: 0;
 	border: 1px solid var(--white-80);
 	border-radius: var(--radius-inset);
@@ -177,6 +247,7 @@ button.citationChip:focus-visible {
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
+	object-position: 50% 15%;
 }
 
 .refThumbEmpty {
@@ -193,10 +264,10 @@ button.citationChip:focus-visible {
 	inset-inline: 0;
 	inset-block-end: 0;
 	z-index: 1;
-	padding: var(--space-px-6) var(--space-2);
-	background: linear-gradient(180deg, transparent, var(--scrim));
+	padding: var(--space-4) var(--space-2) var(--space-px-6);
+	background: linear-gradient(180deg, transparent, var(--stage-scrim) 55%);
 	color: var(--stage-text);
-	font-size: var(--text-10);
+	font-size: var(--text-11);
 	font-weight: 600;
 	text-align: start;
 	overflow: hidden;
@@ -204,16 +275,16 @@ button.citationChip:focus-visible {
 	white-space: nowrap;
 }
 
-/* 造型与表情缩略清单：88×108 媒体块 */
+/* 造型与表情缩略清单：三列弹性网格，跟随栏宽自适应 */
 .asideThumbs {
-	display: flex;
-	flex-wrap: wrap;
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
 	gap: var(--space-2);
 }
 
 .asideThumb {
 	position: relative;
-	width: 88px;
+	width: 100%;
 	overflow: hidden;
 	padding: 0;
 	border: 1px solid var(--hairline);
@@ -303,7 +374,7 @@ button.citationChip:focus-visible {
 	height: 24px;
 	border-radius: var(--radius-tag);
 	background: var(--avatar-bg, var(--color-secondary-container));
-	color: var(--color-on-secondary-container);
+	color: var(--avatar-ink, var(--color-on-secondary-container));
 	font-size: var(--text-11);
 	font-weight: 600;
 }

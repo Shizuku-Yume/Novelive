@@ -18,7 +18,10 @@
 
 .header {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+	grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(
+			max-content,
+			1fr
+		);
 	align-items: center;
 	gap: var(--space-3);
 	height: var(--space-8);
@@ -67,6 +70,10 @@
 	min-width: 0;
 }
 
+.headerControls > * {
+	flex-shrink: 0;
+}
+
 .root {
 	display: flex;
 	flex-direction: column;
@@ -90,7 +97,9 @@
 	align-items: stretch;
 	flex: 1;
 	min-height: 0;
-	border-top: 1px solid var(--hairline);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-shell);
+	overflow: hidden;
 }
 
 .workbench[data-layout="two"] {
@@ -229,7 +238,7 @@
 }
 
 .indexRow:hover {
-	background: var(--white-60);
+	background: var(--white-35);
 }
 
 .indexRow:focus-visible {
@@ -238,7 +247,8 @@
 }
 
 .indexRow[data-active="true"] {
-	background: var(--accent-wash);
+	background: var(--white-90);
+	box-shadow: inset 2px 0 0 var(--color-primary);
 }
 
 .indexRowBody {
@@ -280,7 +290,7 @@
 	overflow: hidden;
 	border-radius: var(--radius-inset);
 	background: var(--avatar-bg, var(--color-secondary-container));
-	color: var(--color-on-secondary-container);
+	color: var(--avatar-ink, var(--color-on-secondary-container));
 	font-size: var(--text-12);
 	font-weight: 600;
 }
@@ -360,22 +370,9 @@
 	text-align: center;
 }
 
-/* 章节截止紧凑下拉：钉在索引面板底部 */
+/* 章节截止重置：页头里紧贴截止下拉的 24px 方钮（控件移自原索引页脚） */
 
-.indexFooter {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	padding: var(--space-2) var(--space-3);
-	border-top: 1px solid var(--hairline);
-}
-
-.indexCutoffSelect {
-	flex: 1;
-	min-width: 0;
-}
-
-.indexCutoffReset {
+.cutoffReset {
 	display: inline-flex;
 	flex-shrink: 0;
 	align-items: center;
@@ -390,12 +387,12 @@
 	cursor: pointer;
 }
 
-.indexCutoffReset:hover {
+.cutoffReset:hover {
 	background: var(--white-60);
 	color: var(--color-on-surface);
 }
 
-.indexCutoffReset:focus-visible {
+.cutoffReset:focus-visible {
 	outline: none;
 	box-shadow: var(--shadow-focus);
 }
@@ -528,7 +525,7 @@
 	height: 24px;
 	border-radius: var(--radius-tag);
 	background: var(--avatar-bg, var(--color-secondary-container));
-	color: var(--color-on-secondary-container);
+	color: var(--avatar-ink, var(--color-on-secondary-container));
 	font-size: var(--text-11);
 	font-weight: 600;
 }
@@ -777,7 +774,12 @@
 .categoryTabCount {
 	font-variant-numeric: tabular-nums;
 	color: var(--color-outline);
-	font-size: var(--text-10);
+	font-size: var(--text-11);
+}
+
+/* 计数 0 不抢注意：弱化成占位（「风格 0」不再念成一个标签） */
+.categoryTabCount[data-empty="true"] {
+	opacity: 0.45;
 }
 
 .categoryTabCountConflict {
@@ -824,20 +826,30 @@
 .filterChip {
 	display: inline-flex;
 	align-items: center;
-	gap: var(--space-1);
+	gap: var(--space-2);
 	padding: var(--space-px-4) var(--space-px-10);
-	border: 1px solid var(--hairline);
+	border: 1px solid var(--hairline-strong);
 	border-radius: var(--radius-tag);
 	background: transparent;
-	color: var(--color-on-surface-variant);
+	color: var(--color-on-surface);
 	font: inherit;
 	font-size: var(--text-12);
+	font-weight: 600;
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
 	cursor: pointer;
 	transition:
 		background-color var(--dur-press) var(--ease-enter),
 		color var(--dur-press) var(--ease-enter);
+}
+
+/* 小圆点：用 error-container 墨色提醒「有待核对」 */
+.filterChip::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: var(--radius-full);
+	background: var(--color-on-error-container);
 }
 
 .filterChip:hover {
@@ -1661,21 +1673,23 @@
 	margin-inline-start: auto;
 }
 
-/* 定义列表字段：72px 标签列 + 68ch 内容列，行距 20px（单栏阅读档案） */
+/* 定义列表字段：64px 标签列 + 68ch 内容列，行距 20px（单栏阅读档案） */
 
 .fields {
 	display: grid;
-	grid-template-columns: 72px minmax(0, 1fr);
+	grid-template-columns: 64px minmax(0, 1fr);
 	margin: 0;
 	column-gap: 24px;
 	row-gap: 20px;
 	font-size: var(--text-14);
 }
 
+/* 标签 12px / 24.5px 行高：基线与 14px×1.75 的内容列第一行对齐 */
 .fields dt {
 	color: var(--color-outline);
-	font-size: var(--text-11);
+	font-size: var(--text-12);
 	font-weight: 600;
+	line-height: 24.5px;
 }
 
 .fields dd {
@@ -1855,4 +1869,19 @@
 	.conflictDiffRow {
 		grid-template-columns: minmax(0, 1fr);
 	}
+}
+
+/* 档案栏内部的条目卡不再重复描边/阴影/底板——工作台已带外框，
+   卡片边框叠面板边框制造双层框；留白统一由 .dossierBody 提供 */
+.dossierPane .card {
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
+}
+
+/* 满幅页签（术语/时间线/伏笔）的表格左缘对齐页标题 */
+.workbench[data-layout="full"] .dossierBody {
+	padding-inline: 0;
 }

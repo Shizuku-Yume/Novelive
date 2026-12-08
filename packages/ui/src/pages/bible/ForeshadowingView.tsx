@@ -7,6 +7,7 @@ import {
 	type BibleForeshadowing,
 	chapterText,
 	isWithinChapter,
+	resolveChapterOrdinal,
 } from './bibleHelpers'
 import { ConflictCompare } from './ConflictCompare'
 import { type EditableSaveResult, EditableText } from './EditableText'
@@ -43,6 +44,16 @@ function EntryConflicts({
 
 type LifecycleFilter = 'all' | 'unresolved' | 'resolved'
 
+/** evidence/occurrences 里有没有可展开的出现位置 */
+function hasOccurrences(entry: unknown): boolean {
+	if (!entry || typeof entry !== 'object') return false
+	const record = entry as Record<string, unknown>
+	return (
+		(Array.isArray(record.occurrences) && record.occurrences.length > 0) ||
+		(Array.isArray(record.evidence) && record.evidence.length > 0)
+	)
+}
+
 /**
  * 单条伏笔的两行：主行放字段与「出现位置」开关，
  * 展开的引文列表整行铺开，不影响主行行高。
@@ -53,6 +64,8 @@ const ForeshadowingRows = memo(function ForeshadowingRows({
 	chapterCutoff,
 	chapterOrder,
 	colSpan,
+	showOccurrences,
+	showStatus,
 	workId,
 	onAskAgent,
 	onPatch,
@@ -64,6 +77,8 @@ const ForeshadowingRows = memo(function ForeshadowingRows({
 	chapterCutoff?: number
 	chapterOrder?: ReadonlyMap<string, number>
 	colSpan: number
+	showOccurrences: boolean
+	showStatus: boolean
 	workId?: string
 	onAskAgent?: (entryId: string) => void
 	onPatch?: (
@@ -102,7 +117,6 @@ const ForeshadowingRows = memo(function ForeshadowingRows({
 				</th>
 				<td>
 					<span className={`${styles.stage} ${styles.planted}`}>
-						<Eye aria-hidden="true" size={12} strokeWidth={1.8} />
 						{chapterText(entry.plantedChapter, chapterOrder) || '—'}
 					</span>
 				</td>
@@ -118,29 +132,29 @@ const ForeshadowingRows = memo(function ForeshadowingRows({
 						<span className={styles.mutedCell}>—</span>
 					)}
 				</td>
-				<td>
-					<div className={styles.sourceCell}>
-						<OccurrenceToggle
-							entry={entry}
-							open={open}
-							contentId={contentId}
-							onToggle={() => setOpen((value) => !value)}
-						/>
-					</div>
-				</td>
-				<td>
-					{hasConflict ? (
-						<span className={styles.conflictTag}>{t('冲突')}</span>
-					) : closed ? (
-						<span className={styles.statusIcon} title={t('已回收')}>
-							<CircleCheck aria-hidden="true" size={14} strokeWidth={1.8} />
-						</span>
-					) : entry.status === 'confirmed' ? (
-						<span className={styles.statusIcon} title={t('已确认')}>
-							<Check aria-hidden="true" size={14} strokeWidth={1.8} />
-						</span>
-					) : null}
-				</td>
+				{showOccurrences && (
+					<td>
+						<div className={styles.sourceCell}>
+							<OccurrenceToggle
+								entry={entry}
+								open={open}
+								contentId={contentId}
+								onToggle={() => setOpen((value) => !value)}
+							/>
+						</div>
+					</td>
+				)}
+				{showStatus && (
+					<td>
+						{hasConflict ? (
+							<span className={styles.conflictTag}>{t('冲突')}</span>
+						) : entry.status === 'confirmed' ? (
+							<span className={styles.statusIcon} title={t('已确认')}>
+								<Check aria-hidden="true" size={14} strokeWidth={1.8} />
+							</span>
+						) : null}
+					</td>
+				)}
 				<td>
 					{onAskAgent && (
 						<span className={`row-actions ${styles.rowActions}`}>
@@ -200,16 +214,34 @@ export const ForeshadowingView = memo(function ForeshadowingView({
 	const inRange = entries.filter((entry) =>
 		isWithinChapter(entry.plantedChapter, chapterCutoff, chapterOrder),
 	)
-	const shown = inRange.filter(
+	const isResolved = (entry: BibleForeshadowing) =>
+		Boolean(
+			entry.resolvedChapter &&
+				isWithinChapter(entry.resolvedChapter, chapterCutoff, chapterOrder),
+		)
+	const resolvedCount = inRange.filter(isResolved).length
+	const shown = inRange
+		.filter(
+			(entry) =>
+				filter === 'all' || (filter === 'resolved') === isResolved(entry),
+		)
+		// 未回收优先，同级按埋设章节序排（前卷排最前）
+		.sort((left, right) => {
+			const openDiff = Number(isResolved(left)) - Number(isResolved(right))
+			if (openDiff !== 0) return openDiff
+			return (
+				(resolveChapterOrdinal(left.plantedChapter, chapterOrder) ??
+					Number.MAX_SAFE_INTEGER) -
+				(resolveChapterOrdinal(right.plantedChapter, chapterOrder) ??
+					Number.MAX_SAFE_INTEGER)
+			)
+		})
+	const showOccurrences = inRange.some((entry) => hasOccurrences(entry))
+	const showStatus = inRange.some(
 		(entry) =>
-			filter === 'all' ||
-			(filter === 'resolved') ===
-				Boolean(
-					entry.resolvedChapter &&
-						isWithinChapter(entry.resolvedChapter, chapterCutoff, chapterOrder),
-				),
+			entry.status === 'confirmed' ||
+			Boolean(conflictFor?.(entry.id)?.conflicts.length),
 	)
-
 	if (!inRange.length)
 		return (
 			<Card>
@@ -221,15 +253,18 @@ export const ForeshadowingView = memo(function ForeshadowingView({
 			</Card>
 		)
 
-	const colCount = 6
+	const colCount = 4 + (showOccurrences ? 1 : 0) + (showStatus ? 1 : 0)
 	const filterOptions: { key: LifecycleFilter; label: string }[] = [
-		{ key: 'all', label: t('全部') },
-		{ key: 'unresolved', label: t('未回收') },
-		{ key: 'resolved', label: t('已回收') },
+		{ key: 'all', label: `${t('全部')} ${inRange.length}` },
+		{
+			key: 'unresolved',
+			label: `${t('未回收')} ${inRange.length - resolvedCount}`,
+		},
+		{ key: 'resolved', label: `${t('已回收')} ${resolvedCount}` },
 	]
 
 	return (
-		<Card className={styles.card}>
+		<div className={styles.card}>
 			<fieldset className={styles.segmented}>
 				<legend>{t('按回收状态筛选')}</legend>
 				{filterOptions.map((option) => (
@@ -262,12 +297,16 @@ export const ForeshadowingView = memo(function ForeshadowingView({
 								<th scope="col" className={styles.colChapter}>
 									{t('回收')}
 								</th>
-								<th scope="col" className={styles.colSource}>
-									{t('出现')}
-								</th>
-								<th scope="col" className={styles.colStatus}>
-									{t('状态')}
-								</th>
+								{showOccurrences && (
+									<th scope="col" className={styles.colSource}>
+										{t('出现')}
+									</th>
+								)}
+								{showStatus && (
+									<th scope="col" className={styles.colStatus}>
+										{t('状态')}
+									</th>
+								)}
 								<th scope="col" className={styles.colActions} />
 							</tr>
 						</thead>
@@ -279,6 +318,8 @@ export const ForeshadowingView = memo(function ForeshadowingView({
 								chapterCutoff={chapterCutoff}
 								chapterOrder={chapterOrder}
 								colSpan={colCount}
+								showOccurrences={showOccurrences}
+								showStatus={showStatus}
 								workId={workId}
 								onAskAgent={onAskAgent}
 								onPatch={onPatch}
@@ -289,6 +330,6 @@ export const ForeshadowingView = memo(function ForeshadowingView({
 					</table>
 				</div>
 			)}
-		</Card>
+		</div>
 	)
 })

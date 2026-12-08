@@ -16,7 +16,7 @@
 .search {
 	flex: 1;
 	min-width: 0;
-	height: 32px;
+	height: 36px;
 	padding: var(--space-px-6) var(--space-px-10);
 	border: 1px solid var(--white-80);
 	border-radius: var(--radius-control);
@@ -52,12 +52,26 @@
 	white-space: nowrap;
 }
 
-.colOriginal {
-	width: 11%;
+/* 术语列：作品写法为主行，原文写法不同才在第二行（muted 12px） */
+.colTerm {
+	width: 20%;
 }
 
-.colWritten {
-	width: 12%;
+.termWritten {
+	display: block;
+	font-weight: 600;
+}
+
+.termOriginal {
+	display: block;
+	margin-top: 1px;
+	color: var(--color-outline);
+	font-size: var(--text-12);
+	font-weight: 400;
+}
+
+.categoryCell {
+	white-space: nowrap;
 }
 
 .colPronunciation {
@@ -65,8 +79,9 @@
 	min-width: 7em;
 }
 
+/* 「出版平台」等四字节类别不换行 */
 .colCategory {
-	width: 4.5em;
+	width: 5.5em;
 }
 
 .colOccurrence {

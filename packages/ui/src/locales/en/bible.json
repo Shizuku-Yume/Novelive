@@ -13,7 +13,6 @@
 	"伏笔": "Foreshadowing",
 	"伏笔内容": "Foreshadowing content",
 	"作品": "Work",
-	"作品写法": "In-work wording",
 	"保存中…": "Saving…",
 	"保存理由": "Save reason",
 	"保留原值": "Keep original",
@@ -35,7 +34,6 @@
 	"前往制作状态页": "Go to production status",
 	"剧情变化": "Plot changes",
 	"卷": "Volume",
-	"原文写法": "Source-text wording",
 	"原文名字": "Source-text name",
 	"参考图": "Reference image",
 	"发色": "Hair color",
@@ -110,7 +108,6 @@
 	"相关角色": "Related characters",
 	"瞳色": "Eye color",
 	"称呼": "Forms of address",
-	"第 {{chapter}} 章": "Chapter {{chapter}}",
 	"类别": "Category",
 	"系列": "Series",
 	"综合提取的专名会列在这里。": "Proper nouns extracted during synthesis are listed here.",
@@ -185,5 +182,7 @@
 	"章节导航": "Chapter navigation",
 	"问 Agent": "Ask Agent",
 	"前卷": "Earlier volume",
-	"插图": "Illustration"
+	"插图": "Illustration",
+	"{{count}} 套造型未出图": "{{count}} outfit(s) not drawn yet",
+	"补充外貌描述…": "Add appearance description…"
 }

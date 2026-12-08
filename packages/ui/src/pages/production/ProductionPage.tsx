@@ -9,6 +9,7 @@ import {
 	ImageOff,
 	Play,
 	RotateCcw,
+	Settings2,
 	SquarePen,
 	TriangleAlert,
 } from 'lucide-react'
@@ -24,7 +25,6 @@ import {
 	ModelPreflightNotice,
 	Page,
 	ProgressBar,
-	Tooltip,
 	usePreflight,
 	useToast,
 } from '../../components'
@@ -33,8 +33,9 @@ import {
 	formatChapterNumeral,
 	formatVolumeLabel,
 } from '../../format/chapter'
+import { formatCost } from '../../format/cost'
 import { formatErrorText, humanizeError } from '../../format/errors'
-import { msg, scoped } from '../../i18n'
+import { i18n, msg, scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
 import { queuePosition, useProductionQueue } from '../work/queue'
 import { chapterTitle, useWorkProduction } from '../work/WorkProduction'
@@ -52,7 +53,7 @@ import {
 	stepProgress,
 	steps,
 } from './ChapterState'
-import { formatSpend, PreparationPanel } from './PreparationPanel'
+import { PreparationPanel } from './PreparationPanel'
 import styles from './Production.module.css'
 import { ProductionNotice } from './ProductionNotice'
 import { StaleAssetsDrawer, useStaleAssets } from './StaleAssets'
@@ -66,6 +67,9 @@ const workStatus = {
 	stopped: msg('已停止'),
 	confirm: msg('待确认'),
 }
+
+const formatInt = (value: number) =>
+	new Intl.NumberFormat(i18n.language).format(value)
 
 type Chapter = ProductionSnapshot['chapters'][number]
 
@@ -171,10 +175,7 @@ const ChapterRow = memo(function ChapterRow({
 				<span className={styles.index}>{formatChapterNumeral(index)}</span>
 				<span className={styles.name}>{title}</span>
 				{priority ? (
-					<span className={styles.priorityMark}>
-						<ChevronsUp aria-hidden="true" size={13} strokeWidth={1.8} />
-						{t('优先')}
-					</span>
+					<span className={styles.priorityMark}>{t('优先')}</span>
 				) : null}
 				{waitForPrev ? (
 					<span className={styles.waitChip}>{t('等上一章')}</span>
@@ -192,7 +193,9 @@ const ChapterRow = memo(function ChapterRow({
 						/>
 					</span>
 				)}
-				<ChapterState chapter={chapter} />
+				{status !== 'waiting' || chapter.issue ? (
+					<ChapterState chapter={chapter} />
+				) : null}
 				<span className={`row-actions ${styles.rowActions}`}>
 					{status === 'published' && (
 						<ButtonLink
@@ -449,7 +452,12 @@ export function ProductionPage() {
 			preparation.status === 'blocked')
 	// 已花费：整部作品跨准备与章节制作的累计用量（快照的 spend 字段由
 	// 后端无时间窗汇总 usage 表，重启后依然完整）；各阶段分列仍在准备面板。
-	const spendText = formatSpend(snapshot.spend)
+	const spendCost =
+		snapshot.spend.referenceCostUsd !== null &&
+		snapshot.spend.referenceCostUsd > 0
+			? formatCost(snapshot.spend.referenceCostUsd)
+			: undefined
+	const spendTokens = snapshot.spend.inputTokens + snapshot.spend.outputTokens
 
 	// 操作失败一律 toast（不替换页面）；成功提示由调用方按命令给。
 	useEffect(() => {
@@ -529,11 +537,21 @@ export function ProductionPage() {
 					{primary.id === 'start' &&
 						(() => {
 							const startBlocked = preflight !== undefined && !preflight.ok
-							const button = (
+							if (startBlocked)
+								return (
+									<ButtonLink
+										variant="primary"
+										icon={Settings2}
+										to="/settings/models?tab=roles"
+									>
+										{t('前往模型设置')}
+									</ButtonLink>
+								)
+							return (
 								<Button
 									variant="primary"
 									icon={Play}
-									disabled={pending('production.start') || startBlocked}
+									disabled={pending('production.start')}
 									onClick={() =>
 										void run('production.start', { workId }).then((done) => {
 											if (done) toast(t('开始制作'), Play)
@@ -542,13 +560,6 @@ export function ProductionPage() {
 								>
 									{t('开始制作')}
 								</Button>
-							)
-							return startBlocked ? (
-								<Tooltip text={t('模型配置未完成，请先到设置里修好预检项')}>
-									{button}
-								</Tooltip>
-							) : (
-								button
 							)
 						})()}
 					{primary.id === 'continuePreparation' && (
@@ -580,7 +591,7 @@ export function ProductionPage() {
 			}
 		>
 			<div className={styles.flow}>
-				<ModelPreflightNotice />
+				<ModelPreflightNotice hideAction />
 				<PreparationPanel />
 				{/* 暂停提示条只解释原因，不放动作：恢复制作的入口在头部主操作
 				    （stopped/crashed）或失败章节的行内重试（chapter_failed），
@@ -631,7 +642,9 @@ export function ProductionPage() {
 										? t('全部章节已发布')
 										: prepRunning
 											? t('正在准备制作')
-											: t('等待下一个章节')}
+											: published === 0 && !live
+												? t('尚未开始制作')
+												: t('等待下一个章节')}
 								</h2>
 							) : (
 								<>
@@ -694,7 +707,7 @@ export function ProductionPage() {
 									) : null}
 								</>
 							)}
-							{totalChapters > 0 && (
+							{totalChapters > 0 && published > 0 && (
 								<ProgressBar
 									value={totalChapters ? published / totalChapters : 0}
 									label={t('已发布章节进度')}
@@ -707,9 +720,16 @@ export function ProductionPage() {
 									length: totalChapters,
 								})}
 							</span>
-							{spendText ? (
+							{spendCost || spendTokens > 0 ? (
 								<span className={styles.spendLine}>
-									{t('已花费 {{spend}}', { spend: spendText })}
+									{spendCost
+										? t('已花费 约 {{cost}}', { cost: spendCost })
+										: t('已花费')}
+									{spendTokens > 0
+										? t('（{{tokens}} tokens）', {
+												tokens: formatInt(spendTokens),
+											})
+										: ''}
 								</span>
 							) : null}
 						</div>

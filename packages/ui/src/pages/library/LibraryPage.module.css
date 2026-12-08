@@ -32,7 +32,10 @@
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
-	color: var(--color-primary);
+	margin: 0;
+	color: var(--color-on-surface);
+	font-size: var(--text-18);
+	font-weight: 600;
 }
 
 .groupMenu {
@@ -52,19 +55,6 @@
 .groupMenu:hover {
 	background: var(--white-90);
 	color: var(--color-on-surface);
-}
-
-.volume {
-	display: flex;
-	flex-direction: column;
-	gap: var(--space-3);
-}
-
-.volumeTitle {
-	color: var(--color-on-surface-variant);
-	font-family: var(--font-body);
-	font-size: var(--text-13);
-	font-weight: 600;
 }
 
 .grid {
@@ -126,13 +116,26 @@
 	min-width: 0;
 }
 
-.cardBody .title {
+/* 卡内卷行：系列名之下、作品名之上的安静首行 */
+.cardVolume {
 	display: block;
 	overflow: hidden;
 	margin-bottom: var(--space-px-2);
-	font-size: var(--text-16);
+	color: var(--color-outline);
+	font-size: var(--text-12);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.cardBody .title {
+	display: -webkit-box;
+	overflow: hidden;
+	margin-bottom: var(--space-px-2);
+	font-size: var(--text-16);
+	line-height: 1.35;
+	text-wrap: pretty;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 }
 
 /* 状态行：状态文字在左，确认点等标记在右，放不下时整体换行 */
@@ -306,6 +309,19 @@
 	border-radius: var(--radius-full);
 	background: var(--white-90);
 	box-shadow: var(--shadow-glass);
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-in-out);
+}
+
+.cardWrap:hover .cardMenu,
+.cardWrap:focus-within .cardMenu {
+	opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+	.cardMenu {
+		opacity: 1;
+	}
 }
 
 .search {

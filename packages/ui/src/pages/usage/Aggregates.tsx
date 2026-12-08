@@ -10,11 +10,13 @@ export function Stat({
 	icon: Icon,
 	label,
 	value,
+	unit,
 	hint,
 }: {
 	icon: LucideIcon
 	label: string
 	value: string
+	unit?: string
 	hint?: string
 }) {
 	return (
@@ -23,7 +25,10 @@ export function Stat({
 				<Icon size={15} strokeWidth={1.8} aria-hidden="true" />
 				<span className="label-caps label-caps-zh">{label}</span>
 			</span>
-			<div className={styles.statValue}>{value}</div>
+			<div className={styles.statValue}>
+				{value}
+				{unit ? <span className={styles.statUnit}>{unit}</span> : null}
+			</div>
 			{hint && <div className={styles.statHint}>{hint}</div>}
 		</Card>
 	)

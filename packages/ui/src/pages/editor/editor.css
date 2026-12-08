@@ -33,6 +33,8 @@
 	align-items: center;
 	gap: var(--space-2);
 	min-width: 0;
+	font: 500 var(--text-13) / 1.4 var(--font-body);
+	letter-spacing: 0;
 }
 
 .editor-sr-only {
@@ -57,7 +59,11 @@
 }
 
 .editor-chapter-select select {
+	padding-block: 6px;
 	overflow: hidden;
+	font-size: var(--text-13);
+	font-weight: 500;
+	line-height: 18px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -67,7 +73,11 @@
 }
 
 .editor-scene-select select {
+	padding-block: 6px;
 	overflow: hidden;
+	font-size: var(--text-13);
+	font-weight: 500;
+	line-height: 18px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -89,7 +99,7 @@
 	align-items: center;
 	justify-content: flex-end;
 	gap: var(--space-2);
-	min-width: 96px;
+	min-width: 140px;
 }
 
 .editor-saved-note {
@@ -207,14 +217,16 @@
 	align-items: center;
 	justify-content: center;
 	gap: var(--space-2);
-	min-height: 36px;
-	padding: 0 var(--space-4);
-	border: 1px solid var(--hairline-strong);
+	height: 32px;
+	min-height: 32px;
+	padding: 0 8px;
+	border: 1px solid var(--glass-border);
 	border-radius: var(--radius-control);
-	background: var(--surface-raised);
+	background: var(--panel-70);
+	box-shadow: var(--shadow-glass);
 	color: var(--color-primary);
 	font-size: var(--text-13);
-	font-weight: 600;
+	font-weight: 500;
 	white-space: nowrap;
 	cursor: pointer;
 	transition:
@@ -223,31 +235,48 @@
 }
 
 .editor-toolbar-dropdown:hover:not(:disabled) {
-	background: var(--surface-sunken);
+	background: var(--white-90);
 }
 
-:is(.editor-workbench, .editor-actions, .editor-subtitle)
-	:is(button, select, input, textarea) {
+/* 控件重置用 :where()（特异度 0）：页头按钮/下拉的组件样式必须能盖过它。 */
+:where(.editor-workbench, .editor-actions, .editor-subtitle)
+	:where(button, select, input, textarea) {
 	font: inherit;
 	color: inherit;
 }
 
-:is(.editor-workbench, .editor-actions, .editor-subtitle)
-	:is(button, select, input, textarea):focus-visible {
+:where(.editor-workbench, .editor-actions, .editor-subtitle)
+	:where(button, select, input, textarea):focus-visible {
 	outline: none;
 	box-shadow: var(--shadow-focus);
 }
 
-:is(.editor-workbench, .editor-actions, .editor-subtitle)
-	:is(select, input, textarea):focus {
+:where(.editor-workbench, .editor-actions, .editor-subtitle)
+	:where(select, input, textarea):focus {
 	outline: none;
 	background: var(--white-90);
 	box-shadow: var(--shadow-focus);
 }
 
-:is(.editor-workbench, .editor-actions, .editor-subtitle) button:disabled {
+:where(.editor-workbench, .editor-actions, .editor-subtitle) button:disabled {
 	opacity: 0.45;
 	cursor: default;
+}
+
+/* 页头按钮统一 32px / 13px / 500：与章节场景下拉同一行高阶梯。 */
+.editor-actions .nl-btn {
+	height: 32px;
+	padding: 0 12px;
+	font-size: var(--text-13);
+	font-weight: 500;
+	letter-spacing: 0;
+}
+
+/* 「原文」开关的按下态：accent 洗色，和旁边分段高亮同一语言。 */
+.editor-actions .nl-btn[aria-pressed="true"] {
+	background: var(--accent-wash);
+	border-color: var(--accent-border-30);
+	color: var(--color-primary);
 }
 
 .editor-panel-note {
@@ -537,26 +566,14 @@
 		color-mix(in srgb, var(--color-on-secondary-container) 12%, transparent)
 	);
 }
-
-.editor-stage-cast-badge {
-	position: absolute;
-	top: -6px;
-	left: 50%;
-	transform: translateX(-50%);
-	padding: 3px 8px;
-	border-radius: var(--radius-tag);
-	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
-	color: var(--stage-accent);
-	font-size: var(--text-10);
-	letter-spacing: 0.02em;
-	white-space: nowrap;
-	opacity: 0;
-	transition: opacity var(--dur-base) var(--ease-out);
-	pointer-events: none;
+.editor-stage-cast:focus-visible {
+	outline: none;
+	box-shadow: none;
 }
 
-.editor-stage-cast[data-speaking="true"] .editor-stage-cast-badge {
-	opacity: 1;
+.editor-stage-cast:focus-visible .editor-stage-portrait,
+.editor-stage-cast:focus-visible .editor-stage-silhouette {
+	filter: drop-shadow(0 0 3px var(--stage-accent));
 }
 
 /* ---- 上一句 / 下一句悬浮导航钮：只在悬停/聚焦舞台时出现 ---- */
@@ -593,6 +610,7 @@
 }
 
 .editor-stage-nav-btn:disabled {
+	visibility: hidden;
 	cursor: default;
 }
 
@@ -663,10 +681,6 @@
 
 .editor-stage-textbox[data-kind="inner"] {
 	border-style: dashed;
-}
-
-.editor-stage-textbox[data-kind="narration"] {
-	font-style: italic;
 }
 
 /* ---- 播放中的浮动控制 ---- */
@@ -818,7 +832,7 @@
 .editor-cast-sub {
 	overflow: hidden;
 	color: var(--color-outline);
-	font-size: var(--text-10);
+	font-size: var(--text-11);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -911,7 +925,7 @@
 
 .editor-cast-expression span {
 	overflow: hidden;
-	font-size: var(--text-10);
+	font-size: var(--text-11);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -964,8 +978,8 @@
 
 .editor-inspector {
 	display: grid;
-	grid-template-rows: 32px auto 24px;
-	align-content: start;
+	grid-template-rows: auto minmax(72px, 1fr) auto;
+	align-content: stretch;
 	gap: var(--space-2);
 	min-width: 0;
 	min-height: 0;
@@ -992,6 +1006,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 2px;
+	height: 28px;
 	padding: 2px;
 	border: 1px solid var(--hairline);
 	border-radius: var(--radius-control);
@@ -1021,8 +1036,12 @@
 }
 
 .editor-alias-reveal {
-	padding: 3px 6px;
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	padding: 0 8px;
 	border: 0;
+	border-radius: var(--radius-control);
 	background: transparent;
 	color: var(--color-outline);
 	font-size: var(--text-12);
@@ -1036,6 +1055,14 @@
 
 .editor-alias-input {
 	max-width: 140px;
+}
+
+/* 顶行控件统一 28px：分段钮、说话人/表情下拉与图标钮同一行高。 */
+.editor-inspector-top select,
+.editor-inspector-top .nl-input {
+	height: 28px;
+	padding-block: 0;
+	font-size: var(--text-12);
 }
 
 .editor-inspector-actions {
@@ -1088,7 +1115,9 @@
 
 .editor-inspector-editor {
 	display: grid;
+	grid-template-rows: auto minmax(0, 1fr);
 	min-width: 0;
+	min-height: 0;
 }
 
 .editor-marks-attached {
@@ -1128,18 +1157,20 @@
 
 .editor-textarea-wrap {
 	position: relative;
+	height: 100%;
 }
 
 .editor-textarea {
 	display: block;
 	width: 100%;
+	height: 100%;
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--hairline);
 	border-radius: var(--radius-control);
 	background: var(--surface-raised);
 	font-size: var(--text-14);
 	line-height: 1.6;
-	resize: vertical;
+	resize: none;
 }
 
 /* 贴住工具条：文本域上沿与工具条合一 */
@@ -1261,10 +1292,29 @@
 }
 
 .editor-rail-divider {
+	position: relative;
+	width: 100%;
+	height: 6px;
+	margin: 0;
+	border: 0;
+	overflow: visible;
 	cursor: row-resize;
 	border-radius: var(--radius-full);
-	background: var(--hairline);
+	background: transparent;
 	transition: background var(--dur-fast) var(--ease-out);
+}
+
+/* 可拖识别：6px 分隔条正中放一枚 32×4 把手丸 */
+.editor-rail-divider::after {
+	content: "";
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	width: 32px;
+	height: 4px;
+	border-radius: 999px;
+	background: var(--hairline-strong);
+	transform: translate(-50%, -50%);
 }
 
 .editor-rail-divider:hover,
@@ -1330,6 +1380,12 @@
 	color: var(--color-on-surface);
 	box-shadow: 0 0 0 1px var(--hairline-strong);
 }
+.editor-view-count {
+	margin-left: 4px;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 400;
+}
 
 .editor-script-toolbar {
 	display: flex;
@@ -1345,6 +1401,13 @@
 .editor-sentences-scroll {
 	flex: 1;
 	min-height: 0;
+	/* 底部 16px 渐隐：提示列表在滚动 */
+	mask-image: linear-gradient(180deg, black calc(100% - 16px), transparent);
+	-webkit-mask-image: linear-gradient(
+		180deg,
+		black calc(100% - 16px),
+		transparent
+	);
 }
 
 .editor-sentence-list {
@@ -1456,11 +1519,11 @@
 }
 
 .editor-sentence-row-actions {
+	position: absolute;
+	top: 8px;
+	right: 4px;
 	display: inline-flex;
 	align-items: center;
-	flex-shrink: 0;
-	margin-top: 8px;
-	margin-inline-end: var(--space-1);
 }
 
 .editor-edited-dot {
@@ -1476,7 +1539,8 @@
    原文对照（SourcePanel.tsx）
    ============================================================ */
 
-.editor-source-column {
+.editor-source-column,
+.editor-rail-pane.editor-source-pane {
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
@@ -1517,7 +1581,6 @@
 	padding: 10px 12px;
 	border: 1px solid transparent;
 	border-radius: var(--radius-inset);
-	background: var(--surface-sunken);
 	opacity: 0.6;
 	transition:
 		background var(--dur-fast) var(--ease-in-out),
@@ -1525,14 +1588,15 @@
 		opacity var(--dur-fast) var(--ease-in-out);
 }
 
-/* 已关联段：2px 左条 + 全明度 */
+/* 已关联段：沉入面板一层的实面 + 全明度；只有「当前句那一段」再给
+   2px 左强调条（多段同起一句时无法区分，不亮）。 */
 .editor-source-card[data-linked] {
 	border-color: var(--hairline);
-	background: var(--surface-raised);
+	background: var(--surface-sunken);
 	opacity: 1;
 }
 
-.editor-source-card[data-linked]::before {
+.editor-source-card[data-linked][data-active]::before {
 	content: "";
 	position: absolute;
 	top: 8px;
@@ -1557,9 +1621,11 @@
 }
 
 .editor-source-actions {
+	position: absolute;
+	top: 6px;
+	right: 6px;
 	display: flex;
 	justify-content: flex-end;
-	margin-top: var(--space-1);
 }
 
 /* 「让 Agent 按这段修改」只在行悬停/聚焦出现（.hover-row + .row-actions 约定） */
@@ -1572,7 +1638,7 @@
 	border-radius: var(--radius-tag);
 	background: var(--white-60);
 	color: var(--color-on-surface-variant);
-	font-size: var(--text-10);
+	font-size: var(--text-11);
 	letter-spacing: 0.02em;
 	cursor: pointer;
 	transition: background var(--dur-fast) var(--ease-out);
@@ -1627,7 +1693,7 @@
 	border-radius: var(--radius-tag);
 	background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-scrim));
 	color: var(--stage-accent);
-	font-size: var(--text-10);
+	font-size: var(--text-11);
 }
 /* ============================================================
    修改历史抽屉 / 存为规则（EditorPanels.tsx）
@@ -1724,7 +1790,7 @@
 	display: block;
 	margin-bottom: var(--space-1);
 	color: var(--color-outline);
-	font-size: var(--text-10);
+	font-size: var(--text-11);
 }
 
 .editor-source-rewrite-body {
@@ -1812,7 +1878,7 @@
 	display: block;
 	margin-bottom: var(--space-1);
 	color: var(--color-outline);
-	font-size: var(--text-10);
+	font-size: var(--text-11);
 }
 
 .editor-hunk-old {
@@ -1952,7 +2018,6 @@
 
 @media (prefers-reduced-motion: reduce) {
 	.editor-stage-cast,
-	.editor-stage-cast-badge,
 	.editor-stage-nav-btn,
 	.editor-cast-tile,
 	.editor-cast-expression,

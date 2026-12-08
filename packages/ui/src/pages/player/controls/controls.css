@@ -241,6 +241,7 @@
 
 .nl-player .nl-text-viewport {
 	font-size: var(--player-font-size, 30px);
+	text-wrap: pretty;
 }
 
 /* 字幕卡视觉强调：正文的 1.2 倍，随 --player-font-size 设置按比例缩放
@@ -263,12 +264,12 @@
 	flex-direction: column;
 	justify-content: flex-start;
 	width: 100%;
-	min-height: 34%;
-	padding: 8.5vh 8% var(--space-6);
+	min-height: 24%;
+	padding: 4.5vh 8% 64px;
 	background: linear-gradient(
 		180deg,
 		transparent 0%,
-		color-mix(in srgb, var(--stage-scrim) 82%, var(--color-primary)) 68%,
+		color-mix(in srgb, var(--stage-scrim) 82%, var(--color-primary)) 28%,
 		color-mix(
 				in srgb,
 				var(--stage-frame) calc(var(--player-dialogue-opacity, 0.9) * 100%),
@@ -285,12 +286,12 @@
 	animation: nl-box-in 0.32s var(--ease-out) both;
 }
 
-.nl-player .nl-player-textbox::after {
+.nl-player .nl-player-textbox:has(.nl-player-name)::after {
 	content: "";
 	position: absolute;
 	top: 15%;
-	left: 9%;
-	right: 9%;
+	left: 11%;
+	right: 11%;
 	height: 1px;
 	background: linear-gradient(
 		90deg,
@@ -303,8 +304,12 @@
 
 .nl-player .nl-player-name {
 	align-self: flex-start;
+	margin-inline-start: 11%;
 	margin-bottom: var(--space-3);
 	padding: 0 var(--space-1) var(--space-1);
+	text-shadow:
+		0 1px 2px color-mix(in srgb, black 70%, transparent),
+		0 0 10px color-mix(in srgb, black 50%, transparent);
 	border-bottom: 2px solid var(--color-primary);
 	color: color-mix(in srgb, white 98%, transparent);
 	font-family: var(--font-display);
@@ -465,7 +470,7 @@
 }
 
 .nl-qbtn:disabled {
-	opacity: 0.32;
+	opacity: 0.45;
 	cursor: default;
 }
 

@@ -1,9 +1,17 @@
-/* 关系列表：按 counterpart 配对分组，组头 A ⇄ B · N 条；
-   行内描述两行夹、悬停露出 row-actions（全局 .hover-row/.row-actions 语义） */
+/* 关系列表：按 counterpart 配对分组。同一对 A ⇄ B 的所有关系进一张卡：
+   组头是双方字母章 + 计数，组内每条关系一行（64px 标签列 + 内容列，
+   --divider 分隔），悬停露出 row-actions（全局 .hover-row/.row-actions 语义） */
 
-.card {
+.groups {
 	display: grid;
-	gap: var(--space-2);
+	gap: var(--space-7);
+}
+
+/* 一张卡装下同一对的全部关系 */
+.group {
+	position: relative;
+	display: grid;
+	gap: var(--space-3);
 	padding: var(--space-3) var(--space-4);
 	border: 1px solid var(--glass-border);
 	border-radius: var(--radius-card);
@@ -11,17 +19,31 @@
 	overflow-wrap: anywhere;
 }
 
-.card[data-focused] {
+.group[data-focused] {
 	border-color: var(--accent-border-30);
 	box-shadow: var(--shadow-focus);
 }
 
-.cardHead {
+.groupHead {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--space-2);
-	min-height: 20px;
+	margin: 0;
+	font-size: var(--text-14);
+	font-weight: 600;
+	min-width: 0;
+}
+
+.group[data-focused] .groupHead {
+	color: var(--color-primary);
+}
+
+.groupCount {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+	flex-shrink: 0;
 }
 
 .endpoint {
@@ -40,7 +62,7 @@
 	flex-shrink: 0;
 	border-radius: var(--radius-tag);
 	background: var(--avatar-bg, var(--color-secondary-container));
-	color: var(--color-on-primary);
+	color: var(--avatar-ink, var(--color-on-primary));
 	font-size: var(--text-11);
 	font-weight: 700;
 	line-height: 1;
@@ -59,6 +81,63 @@
 	color: var(--color-outline);
 }
 
+/* 组内行：64px 标签列 + 内容列；行间 --divider 细线分隔 */
+.groupItems {
+	display: grid;
+}
+
+.relationRow {
+	position: relative;
+	display: grid;
+	grid-template-columns: 64px minmax(0, 1fr);
+	column-gap: var(--space-3);
+	padding: var(--space-3) 0;
+}
+
+.relationRow + .relationRow {
+	border-top: 1px solid var(--divider);
+}
+
+.relationRow[data-focused] {
+	background: var(--white-40);
+}
+
+.rowTag {
+	min-width: 0;
+}
+
+.tag {
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	padding: 1px var(--space-1);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-tag);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 600;
+	line-height: 1.6;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.rowBody {
+	display: grid;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+/* 行头只在有内容时出现：状态/层级 chip + 首次/揭示章节 + 出现位置 */
+.rowHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 20px;
+	padding-inline-end: var(--space-8);
+}
+
 .muted {
 	margin: 0;
 	color: var(--color-outline);
@@ -66,7 +145,9 @@
 }
 
 .rowActions {
-	margin-inline-start: auto;
+	position: absolute;
+	top: var(--space-2);
+	right: var(--space-2);
 	display: inline-flex;
 	align-items: center;
 }
@@ -81,51 +162,14 @@
 	font-size: var(--text-12);
 }
 
-/* 只读态描述：两行夹（line-clamp 需要 -webkit-box 显示上下文） */
+/* 只读态描述：两行夹，行长封顶 68ch（line-clamp 需要 -webkit-box 显示上下文） */
 .description {
 	margin: 0;
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 2;
 	overflow: hidden;
+	max-width: 68ch;
 	font-size: var(--text-13);
 	line-height: 1.75;
-}
-
-/* 配对分组 */
-.groups {
-	display: grid;
-	gap: var(--space-6);
-}
-
-.group {
-	display: grid;
-	gap: var(--space-3);
-}
-
-.groupHead {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	margin: 0;
-	font-size: var(--text-13);
-	font-weight: 600;
-	min-width: 0;
-}
-
-.group[data-focused] .groupHead {
-	color: var(--color-primary);
-}
-
-.groupCount {
-	color: var(--color-outline);
-	font-size: var(--text-11);
-	font-weight: 500;
-	font-variant-numeric: tabular-nums;
-	flex-shrink: 0;
-}
-
-.groupItems {
-	display: grid;
-	gap: var(--space-3);
 }

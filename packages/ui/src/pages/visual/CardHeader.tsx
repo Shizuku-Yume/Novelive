@@ -13,6 +13,7 @@ import { useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
 import { Button, buttonClasses, IconButton } from '../../components/Button'
 import { Dropdown, type DropdownItem } from '../../components/Dropdown'
+import { Tooltip } from '../../components/Extended'
 import { useToast } from '../../components/Toast'
 import { scoped } from '../../i18n'
 import styles from './CardHeader.module.css'
@@ -63,6 +64,12 @@ export function CardHeader({
 	const [startedOpen, setStartedOpen] = useState(false)
 
 	const final = card.status === 'final'
+	// 画风卡引用的库画风已被删除：定稿会绑死一个失效来源，先禁用并说明去向。
+	const styleMissing =
+		card.kind === 'style' &&
+		visual.style.sourceKind === 'library' &&
+		visual.style.styleMissing === true
+	const finalizeBlocked = styleMissing && !final
 
 	async function finalize() {
 		const result = await commands.finalize(card.cardId)
@@ -126,18 +133,37 @@ export function CardHeader({
 					data-testid="card-ask-agent"
 					onClick={askAgent}
 				/>
-				{!final && (
-					<Button
-						variant="secondary"
-						size="sm"
-						icon={Check}
-						disabled={commands.busy}
-						data-testid="card-finalize"
-						onClick={() => void finalize()}
-					>
-						{t('定稿')}
-					</Button>
-				)}
+				{!final &&
+					(finalizeBlocked ? (
+						<Tooltip
+							text={t(
+								'画风库里的这套画风已被删除，先去画风库重选或改用自动选择',
+							)}
+						>
+							<span>
+								<Button
+									variant="secondary"
+									size="sm"
+									icon={Check}
+									disabled
+									data-testid="card-finalize"
+								>
+									{t('定稿')}
+								</Button>
+							</span>
+						</Tooltip>
+					) : (
+						<Button
+							variant="secondary"
+							size="sm"
+							icon={Check}
+							disabled={commands.busy}
+							data-testid="card-finalize"
+							onClick={() => void finalize()}
+						>
+							{t('定稿')}
+						</Button>
+					))}
 				{menuItems.length > 0 && (
 					<Dropdown
 						label={t('更多')}

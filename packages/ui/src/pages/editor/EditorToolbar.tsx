@@ -118,32 +118,14 @@ export function EditorToolbar({
 					{t('预览')}
 				</Button>
 			)}
-			<Tooltip
-				text={
-					undoLinesCount || dirty
-						? t('撤销（Ctrl/⌘+Z）')
-						: t('没有可撤销的修改')
-				}
+			<Button
+				variant="secondary"
+				icon={WandSparkles}
+				disabled={!hasScene || busy || dirty}
+				onClick={onOpenRewrite}
 			>
-				<IconButton
-					icon={Undo2}
-					label={t('撤销')}
-					disabled={(!undoLinesCount && !dirty) || busy}
-					onClick={onUndo}
-				/>
-			</Tooltip>
-			<Tooltip
-				text={
-					redoStackCount ? t('重做（Ctrl/⌘+Shift+Z）') : t('没有可重做的修改')
-				}
-			>
-				<IconButton
-					icon={Redo2}
-					label={t('重做')}
-					disabled={!redoStackCount || dirty || busy}
-					onClick={onRedo}
-				/>
-			</Tooltip>
+				{t('重写本场景')}
+			</Button>
 			<Dropdown
 				label={t('更多')}
 				className="editor-toolbar-dropdown nl-btn"
@@ -165,14 +147,34 @@ export function EditorToolbar({
 					},
 				]}
 			/>
-			<Button
-				variant="secondary"
-				icon={WandSparkles}
-				disabled={!hasScene || busy || dirty}
-				onClick={onOpenRewrite}
+			<Tooltip
+				text={
+					undoLinesCount || dirty
+						? t('撤销（Ctrl/⌘+Z）')
+						: t('没有可撤销的修改')
+				}
 			>
-				{t('重写本场景')}
-			</Button>
+				<IconButton
+					icon={Undo2}
+					size={32}
+					label={t('撤销')}
+					disabled={(!undoLinesCount && !dirty) || busy}
+					onClick={onUndo}
+				/>
+			</Tooltip>
+			<Tooltip
+				text={
+					redoStackCount ? t('重做（Ctrl/⌘+Shift+Z）') : t('没有可重做的修改')
+				}
+			>
+				<IconButton
+					icon={Redo2}
+					size={32}
+					label={t('重做')}
+					disabled={!redoStackCount || dirty || busy}
+					onClick={onRedo}
+				/>
+			</Tooltip>
 			<div className="editor-save-slot">
 				{dirty || pendingRefresh ? (
 					<>

@@ -84,7 +84,8 @@
 	"已暂停：模型预算不足": "Paused: model budget exhausted",
 	"已立即停止": "Stopped immediately",
 	"已立即停止 · 中断 {{running}} 项，取消 {{queued}} 项": "Stopped immediately · aborted {{running}}, cancelled {{queued}}",
-	"已花费 {{spend}}": "Spent {{spend}}",
+	"已花费": "Spent",
+	"已花费 约 {{cost}}": "Spent about {{cost}}",
 	"已跳过": "Skipped",
 	"已重画": "Redrawn",
 	"已重试 {{count}} 章": "Retried {{count}} chapters",
@@ -112,7 +113,8 @@
 	"有章节失败，制作已暂停，请在失败的章节中重试。": "A chapter failed and production is paused; retry in the failed chapter.",
 	"未在排队": "Not queued",
 	"未能重试：{{failed}}": "Could not retry: {{failed}}",
-	"模型配置未完成，请先到设置里修好预检项": "Model configuration incomplete — fix the preflight items in Settings first",
+	"尚未开始制作": "Production has not started",
+	"前往模型设置": "Open model settings",
 	"正在准备": "Preparing",
 	"正在准备制作": "Preparing production",
 	"正在制作": "Producing",
@@ -158,5 +160,6 @@
 	"重绘中…": "Redrawing…",
 	"重试": "Retry",
 	"需要先继续制作{{label}}，完成后回到这里点「继续准备」。制作不会自动继续。": "{{label}} must be produced first. Once it finishes, come back here and press \"Resume preparation\" — production does not resume on its own.",
-	"（{{step}}）": "({{step}})"
+	"（{{step}}）": "({{step}})",
+	"（{{tokens}} tokens）": "({{tokens}} tokens)"
 }

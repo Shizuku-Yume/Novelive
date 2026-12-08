@@ -62,6 +62,14 @@
 	gap: var(--space-2);
 }
 
+/* 画风已删的安静占位：文字栏下方一句居中提示，不留大块空白 */
+.missingHint {
+	margin: var(--space-6) 0 0;
+	color: var(--color-outline);
+	font-size: var(--text-13);
+	text-align: center;
+}
+
 .block {
 	display: grid;
 	gap: var(--space-3);

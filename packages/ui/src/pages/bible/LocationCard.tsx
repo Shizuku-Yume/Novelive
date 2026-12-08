@@ -451,10 +451,7 @@ export const LocationRail = memo(function LocationRail({
 				</section>
 			)}
 			{occurrences && (
-				<section className={styles.railSection}>
-					<SectionLabel>{t('出现位置')}</SectionLabel>
-					{occurrences}
-				</section>
+				<section className={styles.railSection}>{occurrences}</section>
 			)}
 		</aside>
 	)

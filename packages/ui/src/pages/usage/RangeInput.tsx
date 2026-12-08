@@ -1,3 +1,4 @@
+import { Calendar } from 'lucide-react'
 import { i18n } from '../../i18n'
 import { formatPeriodDisplay, formatPlaceholder } from './date-format'
 import styles from './UsagePage.module.css'
@@ -42,6 +43,12 @@ export function RangeInput({
 					</span>
 				)}
 			</span>
+			<Calendar
+				className={styles.dateIcon}
+				size={14}
+				strokeWidth={1.8}
+				aria-hidden="true"
+			/>
 		</span>
 	)
 }

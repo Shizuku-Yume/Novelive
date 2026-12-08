@@ -5,6 +5,7 @@ import {
 	Hammer,
 	Image as ImageIcon,
 	RefreshCw,
+	RotateCcw,
 } from 'lucide-react'
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -24,8 +25,10 @@ import {
 	IconButton,
 	Modal,
 	ScrollArea,
+	SectionLabel,
 	Skeleton,
 	Spinner,
+	Tooltip,
 } from '../../components'
 import { Dropdown } from '../../components/Dropdown'
 import { SlidingIndicator } from '../../components/SlidingIndicator'
@@ -169,6 +172,7 @@ function CategoryTabs({
 							className={`tabular-nums ${styles.categoryTabCount} ${
 								conflicted > 0 ? styles.categoryTabCountConflict : ''
 							}`}
+							data-empty={categoryCounts[key] === 0 ? 'true' : undefined}
 						>
 							{categoryCounts[key]}
 						</span>
@@ -367,6 +371,20 @@ export function BibleProjectionView({
 		[chapterOrder, projection.workId],
 	)
 
+	// 侧栏版出现位置：带「出现位置」节头 + 内联全部展开开关（表内展开行不走此路）
+	const railOccurrencesOf = useCallback(
+		(entry: BibleEntry, highlightTerms?: readonly string[]) => (
+			<Occurrences
+				entry={entry}
+				chapterOrder={chapterOrder}
+				workId={projection.workId}
+				highlightTerms={highlightTerms}
+				header={<SectionLabel>{t('出现位置')}</SectionLabel>}
+			/>
+		),
+		[chapterOrder, projection.workId],
+	)
+
 	// 其他分类的冲突跳转条：本类之外还存在冲突时给出 1 击可达入口
 	const otherConflicts = conflicts.filter((item) => item.category !== category)
 
@@ -414,10 +432,26 @@ export function BibleProjectionView({
 	]
 
 	const layout = layoutOf[category]
+	// 「显示到 第 N 章」选项：页头控件（原索引页脚移来），与卷选择器并排
+	const cutoffOptions = Array.from({ length: totalChapters }, (_, index) => ({
+		value: String(index + 1),
+		label: t('显示到 第 {{chapter}} 章', { chapter: index + 1 }),
+	}))
 	const selectedLocation =
 		category === 'locations' && selected
 			? (selected as BibleLocation)
 			: undefined
+
+	// 索引高亮：关系分类的索引行 id 是 `char:<characterId>`——focused 若是
+	// `char:<id>` 直接用；若是 relation id，回指到该关系的第一个端点角色。
+	const indexActiveId = (() => {
+		if (category !== 'relations') return selected?.id ?? focused
+		if (focused.startsWith('char:')) return focused
+		const relation = (entries as Bible['relations']).find(
+			(item) => item.id === focused,
+		)
+		return relation ? `char:${relation.from}` : focused
+	})()
 
 	// 灯箱主图：styleRef/reference 走文件路径直读，其余走已解引素材缓存
 	const previewIsFileRef =
@@ -456,6 +490,32 @@ export function BibleProjectionView({
 						onChange={changeVolume}
 						options={volumeOptions}
 					/>
+					<Tooltip
+						text={t(
+							'只显示截至所选章节的设定；模型写第 N 章时也只会拿到这些设定',
+						)}
+					>
+						<CompactSelect
+							aria-label={t('显示到的章节')}
+							value={String(chapterCutoff)}
+							onChange={(value) => {
+								manualCutoff.current = true
+								setChapterCutoff(Number(value))
+							}}
+							options={cutoffOptions}
+						/>
+					</Tooltip>
+					{manualCutoff.current && (
+						<button
+							type="button"
+							className={styles.cutoffReset}
+							aria-label={t('重置为最新章')}
+							title={t('重置为最新章')}
+							onClick={resetCutoff}
+						>
+							<RotateCcw aria-hidden="true" size={12} strokeWidth={1.8} />
+						</button>
+					)}
 					{unreviewedCount > 0 && (
 						<button
 							type="button"
@@ -517,17 +577,9 @@ export function BibleProjectionView({
 						{layout !== 'full' && (
 							<IndexPane
 								groups={indexGroups}
-								activeId={selected?.id ?? focused}
+								activeId={indexActiveId}
 								searchQuery={searchQuery}
 								onSearchChange={setSearchQuery}
-								chapterCutoff={chapterCutoff}
-								totalChapters={totalChapters}
-								manualCutoff={manualCutoff.current}
-								onCutoffChange={(value) => {
-									manualCutoff.current = true
-									setChapterCutoff(value)
-								}}
-								onResetCutoff={resetCutoff}
 								portraitUrlOf={portraitUrlOf}
 								onSelect={onSelectRow}
 							/>
@@ -587,7 +639,7 @@ export function BibleProjectionView({
 													<CharacterRail
 														character={selectedCharacter}
 														characters={bible.characters}
-														occurrences={occurrencesOf(selectedCharacter, [
+														occurrences={railOccurrencesOf(selectedCharacter, [
 															selectedCharacter.name,
 															...selectedCharacter.aliases,
 														])}
@@ -639,7 +691,7 @@ export function BibleProjectionView({
 												<div className={styles.railStrip}>
 													<LocationRail
 														location={selectedLocation}
-														occurrences={occurrencesOf(selectedLocation, [
+														occurrences={railOccurrencesOf(selectedLocation, [
 															selectedLocation.name,
 														])}
 														resolvedAssets={resolvedAssets}
@@ -718,7 +770,7 @@ export function BibleProjectionView({
 										<CharacterRail
 											character={selectedCharacter}
 											characters={bible.characters}
-											occurrences={occurrencesOf(selectedCharacter, [
+											occurrences={railOccurrencesOf(selectedCharacter, [
 												selectedCharacter.name,
 												...selectedCharacter.aliases,
 											])}
@@ -734,7 +786,7 @@ export function BibleProjectionView({
 									{category === 'locations' && selectedLocation && (
 										<LocationRail
 											location={selectedLocation}
-											occurrences={occurrencesOf(selectedLocation, [
+											occurrences={railOccurrencesOf(selectedLocation, [
 												selectedLocation.name,
 											])}
 											resolvedAssets={resolvedAssets}

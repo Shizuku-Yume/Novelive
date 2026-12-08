@@ -3,6 +3,7 @@ import { KeyRound, Link2, Plus, Server, Sparkles } from 'lucide-react'
 import { Button } from '../../../components/Button'
 import { Banner, ConfirmDialog } from '../../../components/Extended'
 import { Modal } from '../../../components/Modal'
+import { EmptyState } from '../../../components/Page'
 import { scoped } from '../../../i18n'
 import { formatLabel } from '../ModelFields'
 import { ModelListCard } from './ModelListCard'
@@ -111,19 +112,21 @@ export function ProvidersTab({
 			)}
 
 			{config.providers.length === 0 ? (
-				<section className={`glass-panel ${styles.emptyWrap}`}>
-					<span className={`glass-panel ${styles.emptyIcon}`}>
-						<Server size={24} strokeWidth={1.8} aria-hidden="true" />
-					</span>
-					<h2 className={styles.emptyTitle}>{t('还没有添加供应商')}</h2>
-					<Button
-						variant="primary"
-						icon={Plus}
-						onClick={() => setAddOpen(true)}
-					>
-						{t('添加供应商')}
-					</Button>
-				</section>
+				<EmptyState
+					card
+					icon={Server}
+					title={t('还没有添加供应商')}
+					text={t('供应商提供模型服务，添加后再给各角色分配模型。')}
+					actions={
+						<Button
+							variant="primary"
+							icon={Plus}
+							onClick={() => setAddOpen(true)}
+						>
+							{t('添加供应商')}
+						</Button>
+					}
+				/>
 			) : (
 				<div className={styles.split}>
 					<nav className={styles.rail} aria-label={t('供应商列表')}>

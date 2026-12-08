@@ -66,8 +66,17 @@
 	font-weight: 500;
 }
 
+/* 节头行：左侧 SectionLabel + 右侧全部展开/收起，同一基线省一行 */
+.headRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	min-height: 24px;
+}
+
 .allToggle {
-	justify-self: end;
+	margin-inline-start: auto;
 	min-height: 24px;
 	padding: 0 var(--space-2);
 	border: 1px solid var(--hairline-strong);
@@ -147,6 +156,15 @@
 	font-size: var(--text-12);
 	font-weight: 600;
 	white-space: nowrap;
+}
+
+/* 无引文出处（仅 evidence 锚点）：28px 安静紧凑行，省一行高度 */
+.item[data-compact="true"] :is(.row, .rowStatic) {
+	min-height: 28px;
+}
+
+.item[data-compact="true"] .rowLabel {
+	font-weight: 500;
 }
 
 .rowQuote {

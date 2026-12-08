@@ -67,9 +67,7 @@ const TimelineRow = memo(function TimelineRow({
 			data-focused={focused || undefined}
 			className={styles.row}
 		>
-			<span className={styles.rail} aria-hidden="true">
-				<span className={styles.node} />
-			</span>
+			<span className={styles.bullet} aria-hidden="true" />
 			<div className={`hover-row ${styles.body}`}>
 				{entry.storyTime && (
 					<span className={styles.storyTime}>
@@ -163,6 +161,10 @@ export const TimelineView = memo(function TimelineView({
 		groups.set(entry.chapterId, list)
 	}
 	const sortedGroups = [...groups.entries()].sort(([a], [b]) => {
+		// 前卷（不在本卷章节表）排在本卷章节之前，组内保持序号升序
+		const aPrev = Boolean(chapterOrder?.size) && !chapterOrder?.has(a)
+		const bPrev = Boolean(chapterOrder?.size) && !chapterOrder?.has(b)
+		if (aPrev !== bPrev) return aPrev ? -1 : 1
 		const oa = resolveChapterOrdinal(a, chapterOrder) ?? Number.MAX_SAFE_INTEGER
 		const ob = resolveChapterOrdinal(b, chapterOrder) ?? Number.MAX_SAFE_INTEGER
 		return oa - ob
@@ -180,31 +182,30 @@ export const TimelineView = memo(function TimelineView({
 	}
 
 	return (
-		<Card className={styles.card}>
+		<div className={styles.card}>
 			<div className={styles.layout}>
 				<nav className={styles.map} aria-label={t('章节导航')}>
 					<ul className={styles.mapList}>
-						{sortedGroups.map(([chapterId, items]) => (
-							<li key={chapterId}>
-								<button
-									type="button"
-									className={styles.mapItem}
-									onClick={() => scrollToGroup(chapterId)}
-								>
-									<span className={styles.mapChapter}>
-										{chapterHeading(chapterId)}
-									</span>
-									<span className={styles.mapDots} aria-hidden="true">
-										{items.map((entry) => (
-											<span key={entry.id} className={styles.mapDot} />
-										))}
-									</span>
-									<span className={styles.mapCount}>
-										{t('{{count}} 条', { count: items.length })}
-									</span>
-								</button>
-							</li>
-						))}
+						{sortedGroups.map(([chapterId, items]) => {
+							const chapterActive = items.some((entry) => entry.id === focused)
+							return (
+								<li key={chapterId}>
+									<button
+										type="button"
+										className={styles.mapItem}
+										data-active={chapterActive || undefined}
+										onClick={() => scrollToGroup(chapterId)}
+									>
+										<span className={styles.mapChapter}>
+											{chapterHeading(chapterId)}
+										</span>
+										{items.length > 1 && (
+											<span className="tabular-nums">{items.length}</span>
+										)}
+									</button>
+								</li>
+							)
+						})}
 					</ul>
 				</nav>
 				<div className={styles.chapters}>
@@ -236,6 +237,6 @@ export const TimelineView = memo(function TimelineView({
 					))}
 				</div>
 			</div>
-		</Card>
+		</div>
 	)
 })

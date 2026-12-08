@@ -1,6 +1,7 @@
 import type { CommandOutput } from '@novelive/creator/contract'
 import { formatChapterLabelFor } from '../../format/chapter'
 import { scoped } from '../../i18n'
+import { chapterText } from '../bible/bibleHelpers'
 import { operationLabel } from './traceText'
 
 const t = scoped('runs')
@@ -44,10 +45,11 @@ export function workflowTitle(
 	}
 }
 
-function ordinalSuffix(subject: Subject): string {
-	return subject.ordinal
-		? t(' · 第 {{ordinal}} 项', { ordinal: subject.ordinal })
-		: ''
+function ordinalSuffix(subject: Subject, inspector?: boolean): string {
+	if (!subject.ordinal) return ''
+	// 详情头里的单个条目不需要批次序号；列表行仍保留 ` · 第 N 项`。
+	if (inspector && subject.ordinal === 1) return ''
+	return t(' · 第 {{ordinal}} 项', { ordinal: subject.ordinal })
 }
 
 /**
@@ -81,56 +83,49 @@ export function itemSubtitle(item: { subject: Subject }): string {
 	return item.subject.names.filter(Boolean)[1] ?? ''
 }
 
-/** 条目标题：视觉素材用候选号/内容名为主体，其余操作名打头，绝无 id。 */
+/**
+ * 条目标题：视觉素材用候选号/内容名为主体，绝无 id。
+ * `step` 给出条目所在步骤 id 时剥掉冗余的操作前缀——步骤行已经
+ * 说过「章节预读 / 整理设定卡」，子条目只留内容名（章节、人名、文件名）。
+ * `inspector` 模式下再剥掉 ` · 第 1 项`：单个条目在详情头不需要批次序号。
+ * 章节标签统一走 chapterText（`第 N 章`，与设定集芯片同一套事实）。
+ */
 export function itemTitle(
 	item: { operation: string; subject: Subject },
-	chapters: readonly { chapterId: string; title?: string }[],
+	chapterOrder?: ReadonlyMap<string, number>,
+	step?: string,
+	options?: { inspector?: boolean },
 ): string {
 	const { operation, subject } = item
 	const names = subject.names.filter(Boolean).join(' · ')
+	const opText = operationLabel(operation)
+	// 步骤内的子条目不再重复操作名；步骤外的调用（详情兜底等）保留。
+	const op = step === undefined ? opText : ''
+	const ordinal = ordinalSuffix(subject, options?.inspector)
+	const chapter = chapterText(subject.chapterId ?? undefined, chapterOrder)
+	const prefixed = (label: string) =>
+		op ? t('{{operation}} · {{names}}', { operation: op, names: label }) : label
+
 	if (subject.assetId && operation.startsWith('art.'))
 		return visualItemTitle(subject)
 	if (operation === 'import.illustration-crops') {
 		// 插图人物裁切：文件名（sourcePath 的 basename）是作品内容而非内部 id。
 		const file = subject.sourcePath?.split('/').pop() ?? ''
 		const label = names || file
-		return label
-			? t('插图人物裁切 · {{names}}', { names: label })
-			: t('插图人物裁切') + ordinalSuffix(subject)
+		return label ? prefixed(label) : opText + ordinal
 	}
 	if (operation === 'import.screening') {
 		// 原书插图没有内容名：用归档里的文件名区分，它是作品内容而非内部 id。
 		const file = subject.sourcePath?.split('/').pop() ?? ''
 		const label = names || file
-		return label
-			? t('插图筛选 · {{names}}', { names: label })
-			: t('插图筛选') + ordinalSuffix(subject)
+		return label ? prefixed(label) : opText + ordinal
 	}
 	if (operation.startsWith('preview.'))
-		return subject.chapterId
-			? t('{{operation}} · {{chapter}}', {
-					operation: operationLabel(operation),
-					chapter: formatChapterLabelFor(chapters, subject.chapterId),
-				}) + ordinalSuffix(subject)
-			: operationLabel(operation) + ordinalSuffix(subject)
+		return (chapter ? prefixed(chapter) : opText) + ordinal
 	if (operation.startsWith('synthesis.'))
-		return names
-			? t('{{operation}} · {{names}}', {
-					operation: operationLabel(operation),
-					names,
-				})
-			: operationLabel(operation) + ordinalSuffix(subject)
-	if (subject.chapterId && !names)
-		return t('{{operation}} · {{chapter}}', {
-			operation: operationLabel(operation),
-			chapter: formatChapterLabelFor(chapters, subject.chapterId),
-		})
-	return names
-		? t('{{operation}} · {{names}}', {
-				operation: operationLabel(operation),
-				names,
-			})
-		: operationLabel(operation) + ordinalSuffix(subject)
+		return names ? prefixed(names) : opText + ordinal
+	if (subject.chapterId && !names) return chapter ? prefixed(chapter) : opText
+	return names ? prefixed(names) : opText + ordinal
 }
 
 /** 场景序数：从 scene id 里解析数字段；解析不了就舍弃这一段。 */

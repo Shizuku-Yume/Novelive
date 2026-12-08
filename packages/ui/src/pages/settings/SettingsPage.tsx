@@ -116,16 +116,22 @@ export function ImageResults({ results }: { results: ImageTests }) {
 function SettingRow({
 	title,
 	icon,
+	description,
 	children,
 }: {
 	title: string
 	icon: LucideIcon
+	/** 行标题下的次级说明（与「模型配置」卡的 summary 小字同款）。 */
+	description?: ReactNode
 	children: ReactNode
 }) {
 	return (
 		<div className={styles.row}>
 			<IconTile icon={icon} />
-			<strong>{title}</strong>
+			<span className={styles.rowMeta}>
+				<strong>{title}</strong>
+				{description}
+			</span>
 			{children}
 		</div>
 	)
@@ -227,7 +233,11 @@ export function SettingsPage() {
 							<Link
 								to="/settings/models"
 								aria-label={t('模型配置')}
-								className={`glass-panel ${styles.card} ${styles.navCard}`}
+								className={`glass-panel ${styles.card} ${styles.navCard} ${
+									config.providers.length === 0 && !hasLegacyModels(config)
+										? styles.navCardAttention
+										: ''
+								}`}
 							>
 								<IconTile icon={Cpu} />
 								<span className={styles.summary}>
@@ -242,17 +252,23 @@ export function SettingsPage() {
 													},
 												)
 											: hasLegacyModels(config)
-												? t('已配置 {{assigned}} / 5 个模型 · 点击管理供应商', {
-														assigned: countConfiguredSlots(config),
-													})
+												? t(
+														'已配置 {{assigned}} / 5 个模型角色 · 点击管理供应商',
+														{ assigned: countConfiguredSlots(config) },
+													)
 												: t('尚未配置供应商与模型')}
 									</small>
 								</span>
-								{countConfiguredSlots(config) === 5 && (
+								{countConfiguredSlots(config) === 5 ? (
 									<span className={`${styles.navBadge} ${styles.configured}`}>
 										{t('已就绪')}
 									</span>
-								)}
+								) : config.providers.length === 0 &&
+									!hasLegacyModels(config) ? (
+									<span className={`${styles.navBadge} ${styles.navTag}`}>
+										{t('需要配置')}
+									</span>
+								) : null}
 								<ChevronRight
 									className={styles.navChevron}
 									size={17}
@@ -301,17 +317,21 @@ export function SettingsPage() {
 								{t('工程')}
 							</h2>
 							<Card>
-								<SettingRow title={t('默认工程位置')} icon={FolderOpen}>
-									<small
-										className={styles.path}
-										title={config.projectDir || undefined}
-									>
-										{config.projectDir
-											? formatPath(config.projectDir, home)
-											: t('未设置')}
-									</small>
+								<SettingRow
+									title={t('工程文件夹')}
+									icon={FolderOpen}
+									description={
+										<small
+											className={styles.path}
+											title={config.projectDir || undefined}
+										>
+											{config.projectDir
+												? formatPath(config.projectDir, home)
+												: t('未设置')}
+										</small>
+									}
+								>
 									<Button
-										size="sm"
 										icon={FolderOpen}
 										onClick={() =>
 											void apply(async () => {
@@ -351,6 +371,23 @@ export function SettingsPage() {
 									{t('把小说改编为视觉小说并直接游玩。')}
 								</small>
 							</div>
+							{aboutHost && (
+								<Button
+									size="sm"
+									variant="secondary"
+									icon={RefreshCw}
+									loading={checkingUpdates}
+									className={styles.aboutUpdate}
+									onClick={() => {
+										setCheckingUpdates(true)
+										void apply(() => aboutHost.checkUpdates()).finally(() =>
+											setCheckingUpdates(false),
+										)
+									}}
+								>
+									{checkingUpdates ? t('正在检查…') : t('检查更新')}
+								</Button>
+							)}
 						</div>
 						{aboutError && <ErrorNotice error={aboutError} />}
 						{aboutHost && (
@@ -384,19 +421,6 @@ export function SettingsPage() {
 										aria-hidden="true"
 									/>
 									{t('源代码')}
-								</button>
-								<button
-									type="button"
-									disabled={checkingUpdates}
-									onClick={() => {
-										setCheckingUpdates(true)
-										void apply(() => aboutHost.checkUpdates()).finally(() =>
-											setCheckingUpdates(false),
-										)
-									}}
-								>
-									<RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
-									{checkingUpdates ? t('正在检查…') : t('检查更新')}
 								</button>
 							</div>
 						)}

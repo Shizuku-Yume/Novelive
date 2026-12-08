@@ -69,7 +69,7 @@ export function Banner({
 			style={style}
 		>
 			<Icon size={17} strokeWidth={1.8} aria-hidden="true" />
-			<span className={styles.bannerBody}>{children}</span>
+			<div className={styles.bannerBody}>{children}</div>
 			{action}
 		</div>
 	)

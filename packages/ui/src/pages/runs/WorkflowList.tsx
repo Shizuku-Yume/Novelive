@@ -75,7 +75,7 @@ const WorkflowRow = memo(function WorkflowRow({
 						: null}
 				</span>
 			</span>
-			<StepProgressStrip steps={workflow.steps} />
+			<StepProgressStrip steps={workflow.steps} status={workflow.status} />
 			<FlowChip status={workflow.status} />
 			<ChevronRight
 				className={styles.runChevron}
@@ -92,20 +92,38 @@ const WorkflowRow = memo(function WorkflowRow({
  * done → --color-success，running → --color-primary，
  * attention → --color-error，waiting/stopped → --hairline-strong。
  */
-function StepProgressStrip({ steps }: { steps: WorkflowSummary['steps'] }) {
+function StepProgressStrip({
+	steps,
+	status,
+}: {
+	steps: WorkflowSummary['steps']
+	status: WorkflowSummary['status']
+}) {
 	if (steps.length === 0) return null
+	// 执行已结束（done/stopped/failed→attention 之外的终态）时还没跑的
+	// `waiting` 段是「跳过」而不是「未完成」：空心描边段 + 已跳过 tooltip。
+	const ended = status !== 'running'
 	return (
 		<ul className={styles.progressStrip} aria-hidden="true">
-			{steps.map((step) => (
-				<li key={step.id} className={styles.progressSegmentWrap}>
-					<Tooltip text={stepLabel(step.id)}>
-						<span
-							className={styles.progressSegment}
-							data-status={step.status}
-						/>
-					</Tooltip>
-				</li>
-			))}
+			{steps.map((step) => {
+				const skipped = ended && step.status === 'waiting'
+				return (
+					<li key={step.id} className={styles.progressSegmentWrap}>
+						<Tooltip
+							text={
+								skipped
+									? `${t('已跳过')} · ${stepLabel(step.id)}`
+									: stepLabel(step.id)
+							}
+						>
+							<span
+								className={styles.progressSegment}
+								data-status={skipped ? 'skipped' : step.status}
+							/>
+						</Tooltip>
+					</li>
+				)
+			})}
 		</ul>
 	)
 }
@@ -208,30 +226,34 @@ export function WorkflowListView({
 
 	return (
 		<div className={styles.flow}>
-			<div className={styles.filterBar}>
-				<CompactSelect
-					value={kindFilter}
-					onChange={onKindFilter}
-					options={[
-						{ value: '', label: t('全部类型') },
-						{ value: 'preparation', label: t(kindFilterName.preparation) },
-						{ value: 'chapter', label: t(kindFilterName.chapter) },
-						{ value: 'agent', label: t(kindFilterName.agent) },
-						{ value: 'redraw', label: t(kindFilterName.redraw) },
-					]}
-					aria-label={t('类型')}
-				/>
-				<CompactSelect
-					value={statusFilter}
-					onChange={onStatusFilter}
-					options={[
-						{ value: '', label: t('全部状态') },
-						{ value: 'running', label: t('进行中') },
-						{ value: 'attention', label: t('需要处理') },
-					]}
-					aria-label={t('状态')}
-				/>
-			</div>
+			{/* 记录不足两条时没有可筛选的对象，筛选行整行隐藏；
+			    用户已选筛选条件时保留，避免结果收窄后无法复位。 */}
+			{workflows.length >= 2 || kindFilter !== '' || statusFilter !== '' ? (
+				<div className={styles.filterBar}>
+					<CompactSelect
+						value={kindFilter}
+						onChange={onKindFilter}
+						options={[
+							{ value: '', label: t('全部类型') },
+							{ value: 'preparation', label: t(kindFilterName.preparation) },
+							{ value: 'chapter', label: t(kindFilterName.chapter) },
+							{ value: 'agent', label: t(kindFilterName.agent) },
+							{ value: 'redraw', label: t(kindFilterName.redraw) },
+						]}
+						aria-label={t('类型')}
+					/>
+					<CompactSelect
+						value={statusFilter}
+						onChange={onStatusFilter}
+						options={[
+							{ value: '', label: t('全部状态') },
+							{ value: 'running', label: t('进行中') },
+							{ value: 'attention', label: t('需要处理') },
+						]}
+						aria-label={t('状态')}
+					/>
+				</div>
+			) : null}
 			{workflows.length === 0 ? (
 				<EmptyState
 					icon={Clock}

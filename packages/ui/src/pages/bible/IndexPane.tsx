@@ -1,9 +1,9 @@
-import { Check, RotateCcw, Search } from 'lucide-react'
+import { Check, Search } from 'lucide-react'
 import { type CSSProperties, memo, useEffect, useRef } from 'react'
-import { CompactSelect, ScrollArea, Tooltip } from '../../components'
+import { ScrollArea } from '../../components'
 import { scoped } from '../../i18n'
 import styles from './BiblePage.module.css'
-import { coverGradientVar } from './bibleHelpers'
+import { coverGradientVar, coverInkVar } from './bibleHelpers'
 import type { IndexRow } from './useBibleProjection'
 
 const t = scoped('bible')
@@ -18,6 +18,7 @@ function IndexAvatar({
 }) {
 	const style = {
 		'--avatar-bg': coverGradientVar(row.avatarEntryId ?? row.id),
+		'--avatar-ink': coverInkVar(row.avatarEntryId ?? row.id),
 	} as CSSProperties
 	const initial = (row.title.trim().charAt(0) || '·').toUpperCase()
 	return (
@@ -110,19 +111,14 @@ function IndexGroup({
 }
 
 /**
- * 264px 索引面板：搜索（`/` 聚焦）、冲突 → 主要 → 其他分组、
- * 章节截止紧凑下拉钉在底部。滚动区独立，不污染主档案滚动。
+ * 264px 索引面板：搜索（`/` 聚焦）、冲突 → 主要 → 其他分组。
+ * 章节截止选择器移到了页头（headerControls），面板不再渲染页脚。
  */
 export function IndexPane({
 	groups,
 	activeId,
 	searchQuery,
 	onSearchChange,
-	chapterCutoff,
-	totalChapters,
-	manualCutoff,
-	onCutoffChange,
-	onResetCutoff,
 	portraitUrlOf,
 	onSelect,
 }: {
@@ -134,11 +130,6 @@ export function IndexPane({
 	activeId: string
 	searchQuery: string
 	onSearchChange: (query: string) => void
-	chapterCutoff: number
-	totalChapters: number
-	manualCutoff: boolean
-	onCutoffChange: (value: number) => void
-	onResetCutoff: () => void
 	portraitUrlOf: (row: IndexRow) => string | undefined
 	onSelect: (row: IndexRow) => void
 }) {
@@ -175,11 +166,6 @@ export function IndexPane({
 		groups.other.length ? ('other' as const) : null,
 	].filter(Boolean)
 	const singleGroup = visibleGroups.length === 1
-
-	const cutoffOptions = Array.from({ length: totalChapters }, (_, index) => ({
-		value: String(index + 1),
-		label: t('显示到 第 {{chapter}} 章', { chapter: index + 1 }),
-	}))
 
 	return (
 		<aside className={styles.indexPane} data-testid="bible-index">
@@ -242,32 +228,6 @@ export function IndexPane({
 					)}
 				</div>
 			</ScrollArea>
-			<div className={styles.indexFooter}>
-				<Tooltip
-					text={t(
-						'只显示截至所选章节的设定；模型写第 N 章时也只会拿到这些设定',
-					)}
-				>
-					<CompactSelect
-						aria-label={t('显示到的章节')}
-						className={styles.indexCutoffSelect}
-						value={String(chapterCutoff)}
-						onChange={(value) => onCutoffChange(Number(value))}
-						options={cutoffOptions}
-					/>
-				</Tooltip>
-				{manualCutoff && (
-					<button
-						type="button"
-						className={styles.indexCutoffReset}
-						aria-label={t('重置为最新章')}
-						title={t('重置为最新章')}
-						onClick={onResetCutoff}
-					>
-						<RotateCcw aria-hidden="true" size={12} strokeWidth={1.8} />
-					</button>
-				)}
-			</div>
 		</aside>
 	)
 }

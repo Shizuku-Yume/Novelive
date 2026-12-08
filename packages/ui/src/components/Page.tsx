@@ -7,10 +7,11 @@ import styles from './Page.module.css'
    工作台 `full` 占满；数值取自 tokens.css 的 --page-width-*。 */
 export type PageWidth = 'form' | 'list' | 'workbench' | 'full'
 
-const widthValue: Record<Exclude<PageWidth, 'full'>, string> = {
-	form: 'calc(var(--page-width-form) + 96px)',
-	list: 'calc(var(--page-width-list) + 96px)',
-	workbench: 'calc(var(--page-width-workbench) + 96px)',
+/** 非 full 页面共用同一只外容器（工作台宽度 + 页边距），页头/标题的左缘
+   在所有页面间对齐；form/list 只收窄内容体，不移动外缘。 */
+const bodyWidth: Partial<Record<PageWidth, string>> = {
+	form: 'var(--page-width-form)',
+	list: 'var(--page-width-list)',
 }
 
 export function Page({
@@ -64,7 +65,6 @@ export function Page({
 			]
 				.filter(Boolean)
 				.join(' ')}
-			style={{ maxWidth: width === 'full' ? 'none' : widthValue[width] }}
 		>
 			{actionsNote && !compactHeader ? (
 				<div className={styles.headerGroup}>
@@ -74,7 +74,12 @@ export function Page({
 			) : (
 				header
 			)}
-			{children}
+			<div
+				className={styles.body}
+				style={bodyWidth[width] ? { maxWidth: bodyWidth[width] } : undefined}
+			>
+				{children}
+			</div>
 		</section>
 	)
 }

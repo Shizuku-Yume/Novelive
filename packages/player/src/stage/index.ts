@@ -172,25 +172,6 @@ export async function mountPlayerStage(
 	const assets = new AssetWindow(resources, (error) => assetFailure(error))
 	await renderer.mount(viewport)
 	element.append(overlay)
-	const resizeObserver = new ResizeObserver(clipViewport)
-	function clipViewport() {
-		const box = overlay.querySelector<HTMLElement>('.nl-player-textbox')
-		const bottom = box
-			? Math.max(
-					0,
-					viewport.getBoundingClientRect().bottom -
-						box.getBoundingClientRect().top,
-				)
-			: 0
-		viewport.style.clipPath = `inset(0px 0px ${bottom}px 0px)`
-	}
-	function observeOverlay() {
-		resizeObserver.disconnect()
-		resizeObserver.observe(element)
-		const box = overlay.querySelector<HTMLElement>('.nl-player-textbox')
-		if (box) resizeObserver.observe(box)
-		clipViewport()
-	}
 
 	let state = emptyStage()
 	let generation = 0
@@ -388,7 +369,6 @@ export async function mountPlayerStage(
 						content.dataset.textFinished = 'true'
 				})
 			}
-			observeOverlay()
 		}
 		const restartText: SnapshotRenderer['restartText'] = (text) =>
 			renderText(text)
@@ -412,7 +392,6 @@ export async function mountPlayerStage(
 					renderText(null)
 					if (!signal.aborted) {
 						overlay.textContent = params.endText ?? '本章结束'
-						observeOverlay()
 					}
 					params.onBeat?.(undefined)
 					return
@@ -583,7 +562,6 @@ export async function mountPlayerStage(
 			++generation
 			current?.stop()
 			assetFailure = () => {}
-			resizeObserver.disconnect()
 			element.remove()
 			renderer.destroy()
 			await assets.destroy()

@@ -195,8 +195,12 @@
 }
 
 .stepCurrent {
-	background: var(--color-primary);
-	color: var(--color-on-primary);
+	/* 当前步骤是状态而非主操作：实心主色会和页面唯一主 CTA 抢注意力，
+	   改用 accent-wash 淡底 + 主色文字 + 一档描边。 */
+	border-color: var(--accent-border-30);
+	background: var(--accent-wash);
+	color: var(--color-primary);
+	font-weight: 600;
 }
 
 .stepPassed {

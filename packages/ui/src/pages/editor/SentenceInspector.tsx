@@ -11,7 +11,6 @@ import {
 	type LucideIcon,
 	MessageSquare,
 	MoreHorizontal,
-	Plus,
 	Sparkles,
 	Subtitles,
 	Trash2,
@@ -256,7 +255,7 @@ export function SentenceInspector({
 								disabled={fieldBusy}
 								onClick={() => setAliasOpen(true)}
 							>
-								{t('以其他名字显示…')}
+								{t('显示名…')}
 							</button>
 						)}
 						{kindValue !== 'narration' && showAlias && (
@@ -288,33 +287,29 @@ export function SentenceInspector({
 							/>
 						)}
 						<span className="editor-inspector-actions">
-							<Tooltip text={t('上移一句')}>
-								<IconButton
-									icon={ArrowUp}
-									size={28}
-									iconSize={14}
-									label={t('上移一句')}
-									disabled={busy}
-									onClick={() => onMoveLine(sentence.lineNumber, 'up')}
-								/>
-							</Tooltip>
-							<Tooltip text={t('下移一句')}>
-								<IconButton
-									icon={ArrowDown}
-									size={28}
-									iconSize={14}
-									label={t('下移一句')}
-									disabled={busy}
-									onClick={() => onMoveLine(sentence.lineNumber, 'down')}
-								/>
-							</Tooltip>
 							<Dropdown
-								label={t('插入')}
+								label={t('句子操作')}
 								className="editor-inspector-insert nl-btn"
 								trigger={
-									<Plus aria-hidden="true" size={14} strokeWidth={1.8} />
+									<MoreHorizontal
+										aria-hidden="true"
+										size={14}
+										strokeWidth={1.8}
+									/>
 								}
 								items={[
+									{
+										label: t('上移一句'),
+										icon: ArrowUp,
+										disabled: busy,
+										onSelect: () => onMoveLine(sentence.lineNumber, 'up'),
+									},
+									{
+										label: t('下移一句'),
+										icon: ArrowDown,
+										disabled: busy,
+										onSelect: () => onMoveLine(sentence.lineNumber, 'down'),
+									},
 									{
 										label: t('在上方插入一句'),
 										icon: ArrowUp,
@@ -327,18 +322,15 @@ export function SentenceInspector({
 										disabled: busy,
 										onSelect: () => onInsertLine(sentence.lineNumber, 'below'),
 									},
+									{
+										label: t('删除这句'),
+										icon: Trash2,
+										danger: true,
+										disabled: busy,
+										onSelect: () => onDeleteLine(sentence.lineNumber),
+									},
 								]}
 							/>
-							<Tooltip text={t('删除这句')}>
-								<IconButton
-									icon={Trash2}
-									size={28}
-									iconSize={14}
-									label={t('删除这句')}
-									disabled={busy}
-									onClick={() => onDeleteLine(sentence.lineNumber)}
-								/>
-							</Tooltip>
 							<span className="editor-inspector-divider" />
 							<Button
 								size="sm"

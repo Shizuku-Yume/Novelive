@@ -45,6 +45,23 @@
 	font-weight: 500;
 }
 
+/* 未配置时整行强调：标题与标签都用注意色，一眼看出还差一步 */
+.navCardAttention strong,
+.navTag {
+	color: var(--color-on-error-container);
+}
+
+.navTag {
+	padding: var(--space-px-2) var(--space-px-8);
+	border-radius: var(--radius-tag);
+	background: color-mix(
+		in srgb,
+		var(--color-on-error-container) 10%,
+		transparent
+	);
+	font-size: var(--text-11);
+}
+
 .navChevron {
 	flex-shrink: 0;
 	color: var(--color-outline);
@@ -58,18 +75,27 @@
 	transform: translateX(2px);
 }
 
-.cardHeader,
 .row {
 	display: flex;
 	align-items: center;
 	gap: var(--space-px-14);
+	min-height: 64px;
 	padding: var(--space-px-14) var(--space-px-18);
 }
 
-.cardHeader {
-	position: relative;
-	padding: var(--space-4) var(--space-5);
-	padding-inline-end: calc(var(--space-5) + var(--space-4));
+.rowMeta {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--space-px-2);
+	min-width: 0;
+}
+
+.rowMeta small {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--text-12);
 }
 
 .expand {
@@ -82,17 +108,6 @@
 	border-radius: var(--radius-md);
 	color: inherit;
 	text-align: start;
-}
-
-.chevron {
-	position: absolute;
-	inset-inline-end: var(--space-5);
-	color: var(--color-outline);
-	transition: transform var(--dur-fast) var(--ease-out);
-}
-
-.expand[aria-expanded="true"] > .chevron {
-	transform: rotate(180deg);
 }
 
 .summary {
@@ -292,9 +307,7 @@
 	content: "";
 }
 
-.row strong {
-	flex: 1;
-	min-width: 0;
+.rowMeta strong {
 	font-size: var(--text-14);
 	font-weight: 600;
 }
@@ -332,6 +345,11 @@ span.rowSelect {
 	flex-direction: column;
 	gap: var(--space-px-2);
 	min-width: 0;
+}
+
+.aboutUpdate {
+	flex-shrink: 0;
+	align-self: center;
 }
 
 .aboutTitleRow {
@@ -386,12 +404,9 @@ span.rowSelect {
 
 .muted,
 .path {
-	color: var(--color-on-surface-variant);
-}
-
-.path {
 	min-width: 0;
 	overflow-wrap: anywhere;
+	color: var(--color-on-surface-variant);
 }
 
 .configured,
@@ -731,17 +746,28 @@ span.rowSelect {
 
 /* ---- 高级区 ---- */
 
+/* 「高级设置」现在是独立卡片行：按钮撑满整行充当行首（大命中区），
+   标题与其余设置行同字重字号，右侧 chevron 指示展开态 */
 .page h2.advanced {
-	margin: 0 0 var(--space-2);
+	margin: 0;
 	font-size: inherit;
+	font-weight: 400;
 }
 
 .advanced .expand {
+	display: flex;
 	flex: none;
-	display: inline-flex;
 	align-items: center;
-	gap: var(--space-px-6);
-	color: var(--color-on-surface-variant);
+	justify-content: space-between;
+	width: 100%;
+	min-height: 64px;
+	padding: var(--space-px-14) var(--space-px-18);
+	color: var(--color-on-surface);
+}
+
+.advancedTitle {
+	font-size: var(--text-14);
+	font-weight: 600;
 }
 
 @media (width < 740px) {

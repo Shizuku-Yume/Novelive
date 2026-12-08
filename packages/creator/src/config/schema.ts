@@ -10,6 +10,7 @@ import {
 	type Schema,
 	type Static,
 	str,
+	union,
 } from '@earendil-works/pi-schema'
 import { entityId } from '@novelive/format/model'
 
@@ -81,17 +82,25 @@ export const roleModelDefaults = {
 } as const satisfies Record<string, (typeof textSlots)[number]>
 export type ProductionRole = keyof typeof roleModelDefaults
 
+export const modelRefSchema = obj({
+	providerId: str({ minLength: 1 }),
+	modelId: str({ minLength: 1 }),
+})
+
+export const roleModelBindingSchema = union([oneOf(textSlots), modelRefSchema])
+export type RoleModelBinding = Static<typeof roleModelBindingSchema>
+
 const roleModels = obj({
-	organizer: opt(oneOf(textSlots)),
-	director: opt(oneOf(textSlots)),
-	writer: opt(oneOf(textSlots)),
-	'reviewer-script': opt(oneOf(textSlots)),
-	artist: opt(oneOf(textSlots)),
-	'painter-portrait': opt(oneOf(textSlots)),
-	'painter-scene': opt(oneOf(textSlots)),
-	'painter-variant': opt(oneOf(textSlots)),
-	'reviewer-visual': opt(oneOf(textSlots)),
-	'illustration-screening': opt(oneOf(textSlots)),
+	organizer: opt(roleModelBindingSchema),
+	director: opt(roleModelBindingSchema),
+	writer: opt(roleModelBindingSchema),
+	'reviewer-script': opt(roleModelBindingSchema),
+	artist: opt(roleModelBindingSchema),
+	'painter-portrait': opt(roleModelBindingSchema),
+	'painter-scene': opt(roleModelBindingSchema),
+	'painter-variant': opt(roleModelBindingSchema),
+	'reviewer-visual': opt(roleModelBindingSchema),
+	'illustration-screening': opt(roleModelBindingSchema),
 })
 const writerReplacement = obj({
 	name: opt(str()),
@@ -173,11 +182,6 @@ function providerFields<K extends Record<string, Schema>>(key: K) {
 		models: arr(providerModelSchema),
 	}
 }
-
-export const modelRefSchema = obj({
-	providerId: str({ minLength: 1 }),
-	modelId: str({ minLength: 1 }),
-})
 
 export const modelAssignmentsSchema = obj({
 	fast: opt(nullable(modelRefSchema)),

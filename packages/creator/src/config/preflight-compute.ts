@@ -12,6 +12,7 @@ import {
 	findProviderModel,
 	imageModel,
 	type ResolvedTextModel,
+	resolveRoleBinding,
 	textModel,
 	visionRoles,
 } from './resolve'
@@ -73,13 +74,17 @@ function sourceOf(
 	return legacy.model.trim() ? { source: 'legacy' } : { source: 'unassigned' }
 }
 
-function textRoleRow(
-	config: Config,
+function buildTextRoleRow(
 	role: string,
 	slot: TextSlot,
+	resolved: ResolvedTextModel,
+	meta: {
+		source: PreflightRole['source']
+		provider?: { id: string; name: string }
+		modelLabel?: string
+	},
 ): PreflightRole {
-	const resolved = textModel(config, slot)
-	const { source, provider, modelLabel } = sourceOf(config, slot)
+	const { source, provider, modelLabel } = meta
 	const catalog = catalogCapabilities(resolved)
 	const contextWindow = resolved.contextWindow ?? catalog?.contextWindow ?? null
 	const effectiveContext =
@@ -123,6 +128,32 @@ function textRoleRow(
 	}
 }
 
+function textRoleRow(
+	config: Config,
+	role: string,
+	slot: TextSlot,
+): PreflightRole {
+	return buildTextRoleRow(
+		role,
+		slot,
+		textModel(config, slot),
+		sourceOf(config, slot),
+	)
+}
+
+function productionRoleRow(
+	config: Config,
+	role: string,
+	productionRole: ProductionRole,
+): PreflightRole {
+	const bound = resolveRoleBinding(config, productionRole)
+	return buildTextRoleRow(role, bound.slot, bound.resolved, {
+		source: bound.source,
+		provider: bound.provider,
+		modelLabel: bound.modelLabel,
+	})
+}
+
 function imageRoleRow(config: Config): PreflightRole {
 	const resolved = imageModel(config)
 	const { source, provider, modelLabel } = sourceOf(config, 'image')
@@ -152,10 +183,6 @@ function imageRoleRow(config: Config): PreflightRole {
 	}
 }
 
-function productionSlot(config: Config, role: ProductionRole): TextSlot {
-	return config.production?.roleModels[role] ?? roleModelDefaults[role]
-}
-
 /**
  * The full preflight table: one row per production role (10), one per chat
  * connection (5, `chat-`-prefixed), plus the image model. Rows are computed
@@ -164,14 +191,18 @@ function productionSlot(config: Config, role: ProductionRole): TextSlot {
 export function computePreflight(config: Config): PreflightResult {
 	const roles: PreflightRole[] = []
 	for (const role of Object.keys(roleModelDefaults) as ProductionRole[]) {
-		roles.push(textRoleRow(config, role, productionSlot(config, role)))
+		roles.push(productionRoleRow(config, role, role))
 	}
 	for (const entry of chatRoleResolutions) {
-		const slot =
+		roles.push(
 			entry.kind === 'slot'
-				? (entry.slot as TextSlot)
-				: productionSlot(config, entry.productionRole as ProductionRole)
-		roles.push(textRoleRow(config, entry.role, slot))
+				? textRoleRow(config, entry.role, entry.slot as TextSlot)
+				: productionRoleRow(
+						config,
+						entry.role,
+						entry.productionRole as ProductionRole,
+					),
+		)
 	}
 	roles.push(imageRoleRow(config))
 	return { roles, ok: roles.every((row) => row.problems.length === 0) }

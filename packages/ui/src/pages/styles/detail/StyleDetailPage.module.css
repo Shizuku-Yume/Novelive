@@ -41,12 +41,21 @@
 	align-items: center;
 	gap: var(--space-2);
 	padding: var(--space-px-7) var(--space-px-14);
-	border: 1px solid var(--white-60);
-	border-radius: var(--radius-md);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-control);
 	transition:
 		border-color var(--dur-base) var(--ease-out),
 		background var(--dur-base) var(--ease-out),
 		color var(--dur-base) var(--ease-out);
+}
+
+.stepButton {
+	cursor: pointer;
+}
+
+.stepButton:hover {
+	border-color: var(--accent-border-30);
+	color: var(--color-on-surface);
 }
 
 /* running 步是被动进度指示：accent-wash 底 + 细线 spinner，视觉权重压在
@@ -67,16 +76,50 @@
 }
 
 .stepFuture {
-	background: var(--white-50);
+	background: var(--surface-raised);
+	color: var(--color-on-surface-variant);
+}
+
+.stepMuted {
+	background: transparent;
 	color: var(--color-on-surface-variant);
 }
 
 .stepFailed {
 	border-color: var(--color-error);
-	background: var(--white-50);
+	background: var(--surface-raised);
 	color: var(--color-error);
 }
 
+.stepperDivider {
+	width: 1px;
+	height: 20px;
+	margin-inline: var(--space-2);
+	background: var(--hairline-strong);
+}
+
+.trialTab {
+	background: var(--surface-raised);
+	color: var(--color-on-surface-variant);
+}
+
+.trialTabActive {
+	border-color: var(--color-primary);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+.trialTabActive:hover {
+	border-color: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+.trialTabCount {
+	font-size: var(--text-11);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	opacity: 0.78;
+}
 .stepIndex {
 	font-size: var(--text-12);
 	font-weight: 700;

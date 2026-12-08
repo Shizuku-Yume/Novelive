@@ -304,12 +304,25 @@ export function registerStyleLibraryCommands(
 					(entry) => entry.id === input.referenceId,
 				)
 				if (!reference) notFound('画风库中找不到这张参考图')
-				if (input.assetType !== undefined) reference.assetType = input.assetType
+				if (
+					input.assetType !== undefined &&
+					input.assetType !== reference.assetType
+				) {
+					reference.assetType = input.assetType
+					// 类型改为非立绘（如误判的立绘改为 CG/场景）或从 CG/场景改成立绘时，
+					// 不能再沿用原先的 cleanSprite 直用标记，交由样本生成按新类型转换。
+					reference.cleanSprite = false
+				}
 				if (input.tags !== undefined) {
 					reference.tags =
 						input.tags.gender !== undefined || input.tags.age !== undefined
 							? input.tags
 							: undefined
+					if (reference.figures?.length === 1) {
+						const [only] = reference.figures
+						if (input.tags.gender) only.gender = input.tags.gender
+						if (input.tags.age) only.age = input.tags.age
+					}
 				}
 				if (input.color !== undefined) reference.color = input.color
 				reference.classificationEdited = true

@@ -68,8 +68,7 @@
 	--shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.06);
 	--shadow-chip: 0 1px 3px rgba(0, 0, 0, 0.08);
 	--shadow-pop: 0 6px 20px rgba(0, 0, 0, 0.1);
-	--shadow-focus:
-		0 4px 16px rgba(24, 25, 22, 0.09), 0 0 0 3px var(--accent-wash);
+	--shadow-focus: 0 0 0 2px var(--accent-wash);
 
 	/* 语义表面阶梯（D5）：纸面从画布依次抬高；hairline 是分隔细线 */
 	--surface-canvas: #faf9f7;
@@ -163,7 +162,7 @@
 	--shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.4);
 	--shadow-chip: 0 1px 3px rgba(0, 0, 0, 0.35);
 	--shadow-pop: 0 6px 20px rgba(0, 0, 0, 0.5);
-	--shadow-focus: 0 4px 18px rgba(0, 0, 0, 0.45), 0 0 0 3px var(--accent-wash);
+	--shadow-focus: 0 0 0 2px var(--accent-wash);
 	--glass-border: rgba(120, 118, 140, 0.1);
 	/* 语义表面阶梯（D5）：不透明深色阶梯，无需模糊即可读出层级 */
 	--surface-canvas: #0f0f12;

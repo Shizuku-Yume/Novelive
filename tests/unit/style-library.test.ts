@@ -1971,3 +1971,88 @@ test('stopAnalysis waits for in-flight runner unwind so immediate drawTrial does
 	runnerGate.resolve()
 	expect((await store.get(style.id)).steps.samples.state).toBe('pending')
 })
+
+test('user correcting a misclassified clean sprite to cg clears cleanSprite and converts both sprite and 16:9 cg', async () => {
+	const { registry, signal } = await setupCommandRegistry()
+	const style = await store.create({ name: '误判修正测试' })
+	await store.addReference(style.id, {
+		fileName: 'illus.png',
+		bytes: await referencePng('festival'),
+	})
+	// 模拟分类把插画误判为干净立绘（cleanSprite=true 且无 figures）
+	await store.update(style.id, (draft) => {
+		draft.generatedDescription = '画法：赛璐璐平涂\n不要：不要灰调。'
+		draft.steps.classify = { state: 'done' }
+		draft.steps.describe = { state: 'done' }
+		const ref = draft.references[0]
+		ref.classified = true
+		ref.assetType = 'sprite'
+		ref.cleanSprite = true
+		ref.tags = { gender: 'female', age: 'teen' }
+		delete ref.figures
+	})
+
+	const refId = (await store.get(style.id)).references[0].id
+	await registry.run(
+		'styleLibrary.updateReference',
+		{ styleId: style.id, referenceId: refId, assetType: 'cg' },
+		signal,
+	)
+	const edited = (await store.get(style.id)).references[0]
+	expect(edited.assetType).toBe('cg')
+	expect(edited.cleanSprite).toBe(false)
+	expect(edited.classificationEdited).toBe(true)
+
+	const renderedPrompts: string[] = []
+	vi.stubGlobal(
+		'fetch',
+		async (_url: RequestInfo | URL, init?: RequestInit) => {
+			const body = String(init?.body ?? '')
+			if (body.includes('submit_fill_designs')) {
+				return kernelSse('submit_fill_designs', {
+					characters: Array.from({ length: 5 }, (_, idx) => ({
+						name: `补画角色${idx}`,
+						gender: idx < 3 ? 'male' : 'female',
+						age: 'teen',
+						hair: '短发',
+						eyes: '深色瞳',
+						build: '标准体型',
+						costume: '日常校服',
+						colors: { hair: '黑', eyes: '棕', clothing: '藏青' },
+					})),
+				})
+			}
+			return kernelSse('submit_sample_review', { pass: true, issues: [] })
+		},
+	)
+	try {
+		await runSamples(
+			stepContext(style.id, 'happy', {
+				render: async (prompt) => {
+					renderedPrompts.push(prompt)
+					return { bytes: await sampleWebp(`fix-${renderedPrompts.length}`) }
+				},
+			}),
+		)
+	} finally {
+		vi.unstubAllGlobals()
+	}
+	const finalStyle = await store.get(style.id)
+	const samples = finalStyle.references.filter((r) => r.origin === 'sample')
+	// 不会把误判的原图当干净立绘直用（sampleSource='original'），而是同时产出转立绘 + 16:9 CG
+	expect(samples.some((s) => s.sampleSource === 'original')).toBe(false)
+	expect(
+		samples.some(
+			(s) => s.assetType === 'sprite' && s.sampleSource === 'converted',
+		),
+	).toBe(true)
+	expect(
+		samples.some((s) => s.assetType === 'cg' && s.sampleSource === 'converted'),
+	).toBe(true)
+	expect(
+		renderedPrompts.some((p) => p.includes('standing character sprite')),
+	).toBe(true)
+	expect(
+		renderedPrompts.some((p) => p.includes('16:9 full scene illustration')),
+	).toBe(true)
+})

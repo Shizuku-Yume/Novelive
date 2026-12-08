@@ -487,3 +487,98 @@ describe('structured invalid_config errors', () => {
 		).toThrow(/cannot contain/)
 	})
 })
+
+describe('direct provider model binding for production roles', () => {
+	test('production role can bind directly to any configured provider text model and prunes on model removal', async () => {
+		const cfgStore = store()
+		await cfgStore.update({
+			providers: [
+				{
+					id: 'p1',
+					name: 'CPA',
+					format: 'openai-completions',
+					compat: 'auto',
+					baseUrl: 'https://api.example.com/v1',
+					apiKey: 'sk-test-key',
+					models: [
+						{
+							id: 'm-fast',
+							name: 'deepseek-v4.1-flash',
+							kind: 'text',
+							contextWindow: 128000,
+						},
+						{
+							id: 'm-extra',
+							name: 'custom-specialist-model',
+							label: 'Specialist',
+							kind: 'text',
+							vision: true,
+							contextWindow: 128000,
+						},
+					],
+				},
+			],
+			assignments: {
+				fast: { providerId: 'p1', modelId: 'm-fast' },
+				main: { providerId: 'p1', modelId: 'm-fast' },
+				writing: { providerId: 'p1', modelId: 'm-fast' },
+				visual: { providerId: 'p1', modelId: 'm-extra' },
+			},
+			production: {
+				roleModels: {
+					artist: { providerId: 'p1', modelId: 'm-extra' },
+					'reviewer-visual': { providerId: 'p1', modelId: 'm-fast' },
+				},
+			},
+		})
+
+		const artistModel = await cfgStore.resolveRoleModel('artist')
+		expect(artistModel.model).toBe('custom-specialist-model')
+		expect(artistModel.vision).toBe(true)
+
+		// Vision-required role bound directly to non-vision model reports vision_required in preflight and throws on resolve
+		const preflight = await cfgStore.preflight()
+		const artistRow = preflight.roles.find((r) => r.role === 'artist')
+		expect(artistRow?.source).toBe('provider')
+		expect(artistRow?.model).toEqual({
+			id: 'custom-specialist-model',
+			label: 'Specialist',
+		})
+		expect(artistRow?.problems).toEqual([])
+		const reviewerRow = preflight.roles.find(
+			(r) => r.role === 'reviewer-visual',
+		)
+		expect(reviewerRow?.model?.id).toBe('deepseek-v4.1-flash')
+		expect(reviewerRow?.problems.map((p) => p.problem)).toContain(
+			'vision_required',
+		)
+		await expect(cfgStore.resolveRoleModel('reviewer-visual')).rejects.toThrow(
+			/vision_required/,
+		)
+
+		// Removing m-extra prunes artist's direct binding cleanly back to its default core slot
+		const updated = await cfgStore.update({
+			providers: [
+				{
+					id: 'p1',
+					name: 'CPA',
+					format: 'openai-completions',
+					compat: 'auto',
+					baseUrl: 'https://api.example.com/v1',
+					apiKey: 'sk-test-key',
+					models: [
+						{
+							id: 'm-fast',
+							name: 'deepseek-v4.1-flash',
+							kind: 'text',
+							contextWindow: 128000,
+						},
+					],
+				},
+			],
+		})
+		expect(updated.production.roleModels.artist).toBeUndefined()
+		const fallbackArtist = await cfgStore.resolveRoleModel('artist')
+		expect(fallbackArtist.model).toBe('deepseek-v4.1-flash')
+	})
+})

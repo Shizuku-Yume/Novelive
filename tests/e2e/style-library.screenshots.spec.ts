@@ -462,7 +462,7 @@ for (const theme of ['dark', 'light'] as const) {
 			await expect(
 				page.getByTestId('style-generated-description'),
 			).toBeVisible()
-			await expect(page.getByTestId('style-trial-section')).toBeVisible()
+			await expect(page.getByTestId('style-tab-trial')).toBeVisible()
 			await expect(page.getByTestId('style-status')).toHaveAttribute(
 				'data-status',
 				'review',
@@ -500,6 +500,8 @@ for (const theme of ['dark', 'light'] as const) {
 				'ready',
 				{ timeout: 15_000 },
 			)
+			await page.getByTestId('style-tab-trial').click()
+			await expect(page.getByTestId('style-trial-section')).toBeVisible()
 			await page.getByTestId('style-trial-suggest').click()
 			await expect(page.getByTestId('style-trial-prompt')).toHaveValue(
 				/低马尾的少年/,

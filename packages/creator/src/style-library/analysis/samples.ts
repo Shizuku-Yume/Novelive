@@ -144,6 +144,25 @@ type ConversionUnit =
 			label: string
 	  }
 
+function effectiveFigures(ref: StyleReferenceRecord): StyleFigure[] {
+	if (ref.figures?.length) return ref.figures
+	// 创作者把误判的干净立绘/场景手动改成 CG 或非干净立绘时，分类阶段原本
+	// 没保留 figures 列表：补出主人物转换条目，确保插画仍会转成站姿立绘。
+	if (
+		ref.classificationEdited &&
+		(ref.assetType === 'cg' || (ref.assetType === 'sprite' && !ref.cleanSprite))
+	) {
+		return [
+			{
+				locator: 'the main character',
+				gender: ref.tags?.gender ?? 'female',
+				age: ref.tags?.age ?? 'teen',
+			},
+		]
+	}
+	return []
+}
+
 function buildPhaseOnePlan(usable: readonly StyleReferenceRecord[]): {
 	passThroughs: PassThroughUnit[]
 	conversions: ConversionUnit[]
@@ -166,11 +185,12 @@ function buildPhaseOnePlan(usable: readonly StyleReferenceRecord[]): {
 			})
 			continue
 		}
-		if (
-			(ref.assetType === 'sprite' || ref.assetType === 'cg') &&
-			ref.figures?.length
-		) {
-			spriteSources.push({ source: ref, figures: ref.figures })
+		const figures =
+			ref.assetType === 'sprite' || ref.assetType === 'cg'
+				? effectiveFigures(ref)
+				: []
+		if (figures.length) {
+			spriteSources.push({ source: ref, figures })
 		}
 		if (ref.assetType === 'scene' && sceneUnits.length < maxConvertedScenes) {
 			sceneUnits.push({

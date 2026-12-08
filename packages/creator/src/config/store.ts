@@ -20,7 +20,9 @@ import {
 	findProviderModel,
 	imageModel,
 	pruneAssignments,
+	pruneRoleModels,
 	requireVisionForRole,
+	resolveRoleBinding,
 	textModel,
 	validProviders,
 	validWriter,
@@ -35,7 +37,6 @@ import {
 	type ModelProvider,
 	type ProductionRole,
 	privateConfigSchema,
-	roleModelDefaults,
 	type TextSlot,
 } from './schema'
 import { fileContainsLegacySecrets, mapKeys, migrateKeys } from './secrets'
@@ -385,6 +386,19 @@ export function createConfigStore(
 					providers !== undefined || assignments !== undefined
 						? pruneAssignments(nextProviders ?? [], mergedAssignments)
 						: current.assignments
+				const nextProduction =
+					production || (providers !== undefined && current.production)
+						? {
+								roleModels: pruneRoleModels(nextProviders ?? [], {
+									...currentProduction.roleModels,
+									...production?.roleModels,
+								}),
+								writer: production?.writer ?? currentProduction.writer,
+								textConcurrency:
+									production?.textConcurrency ??
+									currentProduction.textConcurrency,
+							}
+						: current.production
 				const next: Config = {
 					...current,
 					...app,
@@ -392,17 +406,9 @@ export function createConfigStore(
 					...(nextAssignments !== undefined
 						? { assignments: nextAssignments }
 						: {}),
-					...(production && {
-						production: {
-							roleModels: {
-								...currentProduction.roleModels,
-								...production.roleModels,
-							},
-							writer: production.writer ?? currentProduction.writer,
-							textConcurrency:
-								production.textConcurrency ?? currentProduction.textConcurrency,
-						},
-					}),
+					...(nextProduction !== undefined
+						? { production: nextProduction }
+						: {}),
 					models: {
 						fast: updateModel(current.models.fast, models?.fast),
 						main: updateModel(current.models.main, models?.main),
@@ -480,11 +486,10 @@ export function createConfigStore(
 		},
 		async resolveRoleModel(role: ProductionRole) {
 			const config = requireConfig(await read())
-			const slot =
-				config.production?.roleModels[role] ?? roleModelDefaults[role]
-			const resolved = requireVisionForRole(role, slot, textModel(config, slot))
-			usageRoles.set(resolved, { role, slot })
-			return resolved
+			const { slot, resolved } = resolveRoleBinding(config, role)
+			const checked = requireVisionForRole(role, slot, resolved)
+			usageRoles.set(checked, { role, slot })
+			return checked
 		},
 		async resolveWriterPreset(presetId?: string) {
 			const { writer } =

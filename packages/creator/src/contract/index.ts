@@ -87,6 +87,7 @@ export {
 	type ProductionRole,
 	type ProductionSettings,
 	type ProviderModel,
+	type RoleModelBinding,
 	roleModelDefaults,
 	type TextSlot,
 	type WriterPreset,

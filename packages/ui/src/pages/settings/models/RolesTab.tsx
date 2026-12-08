@@ -5,6 +5,8 @@ import {
 	type ModelRef,
 	type ModelSlot,
 	type PreflightRole,
+	type ProductionRole,
+	type RoleModelBinding,
 	roleModelDefaults,
 	type TextSlot,
 } from '@novelive/creator/contract'
@@ -91,6 +93,11 @@ const productionRoles = [
 	['illustration-screening', msg('EPUB 插图筛选')],
 ] as const
 
+const visionProductionRoles: Partial<Record<ProductionRole, true>> = {
+	'reviewer-visual': true,
+	'illustration-screening': true,
+}
+
 function encodeRef(ref: ModelRef | null | undefined): string {
 	return ref ? `${ref.providerId}::${ref.modelId}` : ''
 }
@@ -100,6 +107,22 @@ function decodeRef(value: string): ModelRef | null {
 	const sep = value.indexOf('::')
 	if (sep <= 0) return null
 	return { providerId: value.slice(0, sep), modelId: value.slice(sep + 2) }
+}
+
+function encodeRoleBinding(
+	binding: RoleModelBinding | undefined,
+	fallback: TextSlot,
+): string {
+	if (typeof binding === 'object' && binding !== null) {
+		return `ref:${encodeRef(binding)}`
+	}
+	return `slot:${binding ?? fallback}`
+}
+
+function decodeRoleBinding(value: string): RoleModelBinding | null {
+	if (value.startsWith('ref:')) return decodeRef(value.slice(4))
+	if (value.startsWith('slot:')) return value.slice(5) as TextSlot
+	return null
 }
 
 export function RolesTab({
@@ -124,11 +147,14 @@ export function RolesTab({
 		}
 		return map
 	}, [preflight])
-	// 槽位级问题 = 落到该槽的所有生产角色的问题并集（视觉问题只属视觉槽）。
+	// 槽位级问题 = 落到该槽的所有生产角色的问题并集（直接绑具体供应商模型的
+	// 细分角色不挂回核心槽，避免把细分角色的问题误报到核心槽位）。
 	const slotProblems = useMemo(() => {
 		const map = new Map<ModelSlot, Set<string>>()
 		for (const row of preflight?.roles ?? []) {
 			if (!(row.role in roleModelDefaults)) continue
+			const override = config.production.roleModels[row.role as ProductionRole]
+			if (typeof override === 'object' && override !== null) continue
 			const entry = map.get(row.slot) ?? new Set<string>()
 			for (const { problem } of row.problems) entry.add(problem)
 			if (entry.size) map.set(row.slot, entry)
@@ -140,7 +166,7 @@ export function RolesTab({
 			map.set('image', entry)
 		}
 		return map
-	}, [preflight])
+	}, [preflight, config.production.roleModels])
 	const [tests, setTests] = useState<Partial<Record<ModelSlot, RoleTestState>>>(
 		{},
 	)
@@ -469,9 +495,33 @@ export function RolesTab({
 						aria-label={t('角色模型配置')}
 					>
 						{productionRoles.map(([role, name]) => {
-							const currentSlot =
-								config.production.roleModels[role] ?? roleModelDefaults[role]
+							const currentBinding = config.production.roleModels[role]
+							const currentValue = encodeRoleBinding(
+								currentBinding,
+								roleModelDefaults[role],
+							)
 							const effective = preflightByRole.get(role)
+							const needsVision = Boolean(visionProductionRoles[role])
+							const modelOptions = (needsVision ? visualOptions : textOptions)
+								.filter((option) => option.value !== '')
+								.map((option) => ({
+									value: `ref:${option.value}`,
+									label: option.label,
+									group: option.group,
+								}))
+							const slotOptions = textSlotOrder.map((slot) => {
+								const title = t(coreSlotLabels[slot])
+								const bound = slotBoundName(slot)
+								const base =
+									slot === roleModelDefaults[role]
+										? t('{{title}}（默认）', { title })
+										: title
+								return {
+									value: `slot:${slot}`,
+									label: bound ? `${base} · ${bound}` : base,
+									group: t('核心角色'),
+								}
+							})
 							return (
 								<div className={styles.subRoleRow} key={role}>
 									<div className={styles.subRoleMeta}>
@@ -521,24 +571,15 @@ export function RolesTab({
 									<CompactSelect
 										aria-label={t('{{name}}模型', { name: t(name) })}
 										className={styles.subRoleSelect}
-										value={currentSlot}
-										options={textSlotOrder.map((slot) => {
-											const title = t(coreSlotLabels[slot])
-											const bound = slotBoundName(slot)
-											const base =
-												slot === roleModelDefaults[role]
-													? t('{{title}}（默认）', { title })
-													: title
-											return {
-												value: slot,
-												label: bound ? `${base} · ${bound}` : base,
-											}
-										})}
+										value={currentValue}
+										options={[...slotOptions, ...modelOptions]}
 										disabled={busy}
-										onChange={(slot) => {
+										onChange={(encoded) => {
+											const next = decodeRoleBinding(encoded)
+											if (!next) return
 											setBusy(true)
 											void update({
-												production: { roleModels: { [role]: slot } },
+												production: { roleModels: { [role]: next } },
 											})
 												.then(
 													() => {

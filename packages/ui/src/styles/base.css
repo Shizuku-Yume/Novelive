@@ -148,7 +148,7 @@ select:focus,
 textarea:focus,
 .nl-input:focus {
 	outline: none;
-	background: var(--white-90) !important;
+	border-color: var(--accent-border-35);
 	box-shadow: var(--shadow-focus) !important;
 }
 

@@ -1,15 +1,18 @@
 import { type UsageConnection, withTextSlot } from '../usage/text-slots'
 import { InvalidConfigError } from './preflight'
 import { validateReplacementRegex } from './replacements'
-import type {
-	Config,
-	ModelAssignments,
-	ModelProvider,
-	ModelRef,
-	ProductionSettings,
-	TextSlot,
+import {
+	type Config,
+	type ModelAssignments,
+	type ModelProvider,
+	type ModelRef,
+	type ProductionRole,
+	type ProductionSettings,
+	type ProviderModel,
+	type RoleModelBinding,
+	roleModelDefaults,
+	type TextSlot,
 } from './schema'
-
 export const defaultProduction: ProductionSettings = {
 	roleModels: {},
 	writer: {
@@ -62,6 +65,12 @@ export function findProviderModel(
 	return provider && model ? { provider, model } : undefined
 }
 
+export function isModelRef(
+	binding: RoleModelBinding | null | undefined,
+): binding is ModelRef {
+	return typeof binding === 'object' && binding !== null
+}
+
 export function pruneAssignments(
 	providers: ModelProvider[],
 	assignments: ModelAssignments | undefined,
@@ -78,34 +87,60 @@ export function pruneAssignments(
 	return next
 }
 
+export function pruneRoleModels(
+	providers: ModelProvider[],
+	roleModels: ProductionSettings['roleModels'] | undefined,
+): ProductionSettings['roleModels'] {
+	if (!roleModels) return {}
+	const next: ProductionSettings['roleModels'] = {}
+	for (const role of Object.keys(roleModelDefaults) as ProductionRole[]) {
+		const binding = roleModels[role]
+		if (!binding) continue
+		if (isModelRef(binding)) {
+			const hit = findProviderModel(providers, binding)
+			if (hit && hit.model.kind === 'text') next[role] = binding
+		} else {
+			next[role] = binding
+		}
+	}
+	return next
+}
+
 export type ResolvedTextModel = Config['models']['fast'] & {
 	/** Provider-model vision capability; legacy visual slot implies it. */
 	vision?: boolean
 }
 
+function textModelFromProviderHit(
+	hit: { provider: ModelProvider; model: ProviderModel },
+	slot: TextSlot,
+): ResolvedTextModel {
+	const modelName = hit.model.label?.trim() || hit.model.name
+	return withTextSlot(
+		{
+			format: hit.provider.format,
+			compat: hit.provider.compat,
+			baseUrl: hit.provider.baseUrl,
+			apiKey: hit.provider.apiKey,
+			model: hit.model.name,
+			contextWindow: hit.model.contextWindow ?? null,
+			...(hit.model.maxOutputTokens !== undefined
+				? { maxOutputTokens: hit.model.maxOutputTokens }
+				: {}),
+			...(hit.model.vision !== undefined ? { vision: hit.model.vision } : {}),
+		},
+		slot,
+		{
+			providerName: hit.provider.name,
+			connection: `${hit.provider.name} / ${modelName}`,
+		},
+	)
+}
+
 export function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 	const hit = findProviderModel(config.providers, config.assignments?.[slot])
 	if (hit && hit.model.kind === 'text') {
-		const modelName = hit.model.label?.trim() || hit.model.name
-		return withTextSlot(
-			{
-				format: hit.provider.format,
-				compat: hit.provider.compat,
-				baseUrl: hit.provider.baseUrl,
-				apiKey: hit.provider.apiKey,
-				model: hit.model.name,
-				contextWindow: hit.model.contextWindow ?? null,
-				...(hit.model.maxOutputTokens !== undefined
-					? { maxOutputTokens: hit.model.maxOutputTokens }
-					: {}),
-				...(hit.model.vision !== undefined ? { vision: hit.model.vision } : {}),
-			},
-			slot,
-			{
-				providerName: hit.provider.name,
-				connection: `${hit.provider.name} / ${modelName}`,
-			},
-		)
+		return textModelFromProviderHit(hit, slot)
 	}
 	const { models } = config
 	const legacy = (resolved: Config['models']['fast']): ResolvedTextModel =>
@@ -137,6 +172,54 @@ export function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 	const { format, compat, baseUrl, apiKey } = models.fast
 	const inherited = { ...model, format, compat, baseUrl, apiKey }
 	return withTextSlot(legacy(inherited), slot, legacyUsage(inherited))
+}
+
+export type ResolvedRoleBinding = {
+	slot: TextSlot
+	directRef?: ModelRef
+	resolved: ResolvedTextModel
+	provider?: { id: string; name: string }
+	modelLabel?: string
+	source: 'provider' | 'legacy' | 'unassigned'
+}
+
+export function resolveRoleBinding(
+	config: Config,
+	role: ProductionRole,
+): ResolvedRoleBinding {
+	const defaultSlot = roleModelDefaults[role]
+	const binding = config.production?.roleModels[role]
+	if (isModelRef(binding)) {
+		const hit = findProviderModel(config.providers, binding)
+		if (hit && hit.model.kind === 'text') {
+			return {
+				slot: defaultSlot,
+				directRef: binding,
+				resolved: textModelFromProviderHit(hit, defaultSlot),
+				provider: { id: hit.provider.id, name: hit.provider.name },
+				modelLabel: hit.model.label?.trim() || undefined,
+				source: 'provider',
+			}
+		}
+	}
+	const slot = isModelRef(binding) ? defaultSlot : (binding ?? defaultSlot)
+	const hit = findProviderModel(config.providers, config.assignments?.[slot])
+	const resolved = textModel(config, slot)
+	if (hit && hit.model.kind === 'text') {
+		return {
+			slot,
+			resolved,
+			provider: { id: hit.provider.id, name: hit.provider.name },
+			modelLabel: hit.model.label?.trim() || undefined,
+			source: 'provider',
+		}
+	}
+	const legacy = config.models[slot]
+	return {
+		slot,
+		resolved,
+		source: legacy.model.trim() ? 'legacy' : 'unassigned',
+	}
 }
 
 // Roles whose duties require image input; resolution validates the

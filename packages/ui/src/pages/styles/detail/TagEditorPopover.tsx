@@ -117,7 +117,7 @@ export function TagEditorPopover({
 		window.addEventListener('keydown', onKey, true)
 		window.addEventListener('scroll', onScroll, true)
 		window.addEventListener('resize', close)
-		menu.current?.querySelector<HTMLSelectElement>('select')?.focus()
+		menu.current?.focus({ preventScroll: true })
 		return () => {
 			document.removeEventListener('mousedown', onPointer)
 			document.removeEventListener('focusin', onFocus)
@@ -150,9 +150,10 @@ export function TagEditorPopover({
 				createPortal(
 					<div
 						ref={menu}
+						tabIndex={-1}
 						role="dialog"
 						aria-label={label}
-						className={`glass-panel ${styles.panel}`}
+						className={styles.panel}
 						data-state={state}
 						style={{
 							left: position.left,

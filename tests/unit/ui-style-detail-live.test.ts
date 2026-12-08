@@ -402,6 +402,16 @@ describe('StyleDetailPage live progress overlay', () => {
 			})
 			await flush()
 		})
+		// 默认分析视图下不再把试画堆在阶段下方；点击顶部「试画」栏再进入试画页
+		expect(
+			runningView.host.querySelector('[data-testid="style-trial-section"]'),
+		).toBeNull()
+		await act(async () => {
+			runningView.host
+				.querySelector<HTMLButtonElement>('[data-testid="style-tab-trial"]')
+				?.click()
+			await flush()
+		})
 		expect(
 			runningView.host.querySelector(
 				'[data-testid="style-trial-disabled-reason"]',
@@ -501,6 +511,15 @@ describe('StyleDetailPage live progress overlay', () => {
 			),
 		)
 		await act(flush)
+		expect(
+			idleView.host.querySelector('[data-testid="style-trial-section"]'),
+		).toBeNull()
+		await act(async () => {
+			idleView.host
+				.querySelector<HTMLButtonElement>('[data-testid="style-tab-trial"]')
+				?.click()
+			await flush()
+		})
 
 		// 试画记录按最新在前展示
 		const historyItems = [

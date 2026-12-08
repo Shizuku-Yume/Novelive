@@ -134,9 +134,26 @@ function LoadedDetailPage({
 		useState<StyleReferenceDto>()
 	const [deleteBusy, setDeleteBusy] = useState(false)
 	const [actionBusy, setActionBusy] = useState(false)
+	const [activeView, setActiveView] = useState<'analysis' | 'trial'>('analysis')
+	const sectionRefs = useRef<Record<StyleStepName, HTMLDivElement | null>>({
+		classify: null,
+		describe: null,
+		samples: null,
+	})
 	const descriptionFlushRef = useRef<(() => Promise<void> | undefined) | null>(
 		null,
 	)
+	const selectStep = (step: StyleStepName) => {
+		const wasTrial = activeView === 'trial'
+		setActiveView('analysis')
+		const scroll = () =>
+			sectionRefs.current[step]?.scrollIntoView?.({
+				behavior: 'smooth',
+				block: 'start',
+			})
+		if (wasTrial) requestAnimationFrame(scroll)
+		else scroll()
+	}
 	/* 步骤进度的合并视图：以快照为底，叠加实时 progress 事件里的在跑状态与
 	   颗粒进度（detail、imagesDone/imagesTotal）。终态收敛以 style.steps 为准。 */
 	const steps = useMemo(() => {
@@ -395,7 +412,13 @@ function LoadedDetailPage({
 		>
 			<div className={styles.content} data-testid="style-detail">
 				<div>
-					<StyleStepper steps={steps} />
+					<StyleStepper
+						steps={steps}
+						activeView={activeView}
+						trialCount={style.trials.length}
+						onSelectStep={selectStep}
+						onSelectTrial={() => setActiveView('trial')}
+					/>
 					{runningStep ? (
 						<div className={styles.stepProgress}>
 							<ProgressBar
@@ -466,26 +489,51 @@ function LoadedDetailPage({
 					) : null}
 				</div>
 
-				<ReferencesSection
-					style={style}
-					running={anyRunning}
-					onDeleteReference={(reference) => setDeletingReference(reference)}
-				/>
-				<DescriptionSection
-					style={style}
-					fields={descriptionFields}
-					onFieldsChange={setDescriptionFields}
-					flushRef={descriptionFlushRef}
-				/>
-				<SamplesSection style={style} />
-				{steps.samples.state === 'done' ? (
-					<ReferenceModeSection style={style} />
-				) : null}
-				<TrialSection
-					style={style}
-					analysisRunning={anyRunning}
-					onReload={onReload}
-				/>
+				{activeView === 'trial' ? (
+					<TrialSection
+						style={style}
+						analysisRunning={anyRunning}
+						onReload={onReload}
+					/>
+				) : (
+					<>
+						<div
+							ref={(node) => {
+								sectionRefs.current.classify = node
+							}}
+						>
+							<ReferencesSection
+								style={style}
+								running={anyRunning}
+								onDeleteReference={(reference) =>
+									setDeletingReference(reference)
+								}
+							/>
+						</div>
+						<div
+							ref={(node) => {
+								sectionRefs.current.describe = node
+							}}
+						>
+							<DescriptionSection
+								style={style}
+								fields={descriptionFields}
+								onFieldsChange={setDescriptionFields}
+								flushRef={descriptionFlushRef}
+							/>
+						</div>
+						<div
+							ref={(node) => {
+								sectionRefs.current.samples = node
+							}}
+						>
+							<SamplesSection style={style} />
+						</div>
+						{steps.samples.state === 'done' ? (
+							<ReferenceModeSection style={style} />
+						) : null}
+					</>
+				)}
 			</div>
 
 			<RenameStyleModal

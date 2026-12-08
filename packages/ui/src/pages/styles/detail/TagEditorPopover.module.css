@@ -1,12 +1,18 @@
-/* 标签编辑弹层：与 Dropdown 同一视觉（glass-panel + veil 底 + 圆角浮层）；
-   外层 fixed 定位壳与内层 fade 入场分离（DESIGN.md 动效规则）。 */
+/* 标签编辑弹层：实底浮层（--surface-overlay + --shadow-overlay），内边距放在
+   ScrollArea 内部的 .form 上，避免焦点环与下拉控件阴影在滚动视口边缘被裁切。 */
 .panel {
 	position: fixed;
 	z-index: 150;
 	width: 300px;
-	padding: var(--space-4);
-	border-radius: var(--radius-lg);
-	background: var(--veil-95);
+	padding: 0;
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-card);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
+}
+
+.panel:focus {
+	outline: none;
 }
 
 .panel[data-state="enter"] {
@@ -19,5 +25,6 @@
 
 .form {
 	display: grid;
-	gap: var(--space-4);
+	gap: var(--space-3);
+	padding: var(--space-4);
 }

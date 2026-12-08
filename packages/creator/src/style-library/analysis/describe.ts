@@ -186,6 +186,8 @@ export async function runDescribe(ctx: StepContext): Promise<void> {
 	if (!picked.length) throw new Error('没有可用的彩色参考图，无法写画风描述')
 	ctx.progress({ detail: '读取参考图', imagesDone: 0, imagesTotal: 1 })
 	const images: { mimeType: string; data: string }[] = []
+	const batchOptions =
+		picked.length > 6 ? { maxEdge: 1280, maxBytes: 512 * 1024 } : undefined
 	for (const reference of picked) {
 		ctx.signal.throwIfAborted()
 		const path = ctx.store.referenceFilePath(ctx.styleId, reference.file)

@@ -36,7 +36,6 @@ import {
 	worstFailure,
 } from './review'
 
-
 export async function paint(
 	ctx: ArtContext,
 	drawing: Drawing,

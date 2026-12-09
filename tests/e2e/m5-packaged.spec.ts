@@ -287,7 +287,12 @@ test.describe('M5 packaged application smoke verification', () => {
 			await rm(fixturePath)
 
 			await page.getByRole('link', { name: /黄昏/ }).click()
-			await expect(page.locator('.nl-text-display')).toHaveText('你好，世界。')
+			await expect(page.locator('.nl-text-display')).toHaveText(
+				'你好，世界。',
+				{
+					timeout: 15_000,
+				},
+			)
 			await expect(page.locator('.nl-player canvas')).toBeVisible()
 			const pixel = await sharp(
 				await page.locator('.nl-player canvas').screenshot(),

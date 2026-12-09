@@ -222,7 +222,7 @@ export function stageSpend(
 				FROM usage WHERE work_id = ? AND purpose = ? AND at >= ? AND at < ?
 				${kind === 'text' ? 'AND image_count IS NULL' : kind === 'image' ? 'AND image_count IS NOT NULL' : ''}`,
 			)
-			.get(workId, purpose, since, until ?? Date.now()) as {
+			.get(workId, purpose, since, until ?? Date.now() + 1) as {
 			input: number
 			output: number
 			images: number

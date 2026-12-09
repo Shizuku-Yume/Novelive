@@ -61,15 +61,18 @@
 /* compactHeader：64px 单行工作台标题栏（置于基础规则之后，避免降序特异性） */
 .headerCompact {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
+	row-gap: var(--space-2);
 	min-height: var(--space-8); /* 64px 工作台标题栏 */
+	padding-block: var(--space-2);
 	margin-bottom: var(--space-4);
 }
 
 .headerCompact .heading {
 	display: flex;
-	flex: 1 1 auto;
+	flex: 1 1 280px;
 	align-items: center;
 	min-width: 0;
 	gap: var(--space-3);

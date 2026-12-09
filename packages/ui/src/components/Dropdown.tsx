@@ -30,7 +30,12 @@ export function Dropdown({
 	triggerTestId?: string
 }) {
 	const [open, setOpen] = useState(false)
-	const [position, setPosition] = useState({ top: 0, right: 0, maxHeight: 0 })
+	const [position, setPosition] = useState<{
+		top?: number
+		bottom?: number
+		right: number
+		maxHeight: number
+	}>({ top: 0, right: 0, maxHeight: 0 })
 	const button = useRef<HTMLButtonElement>(null)
 	const menu = useRef<HTMLDivElement>(null)
 	const { mounted, state } = usePresence(open, 140)
@@ -90,7 +95,9 @@ export function Dropdown({
 		window.addEventListener('keydown', onKey, true)
 		window.addEventListener('scroll', onScroll, true)
 		window.addEventListener('resize', close)
-		menu.current?.querySelector<HTMLButtonElement>('button')?.focus()
+		menu.current
+			?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+			?.focus()
 		return () => {
 			document.removeEventListener('mousedown', onPointer)
 			document.removeEventListener('focusin', onFocus)
@@ -113,12 +120,24 @@ export function Dropdown({
 				data-testid={triggerTestId}
 				onClick={() => {
 					const rect = button.current?.getBoundingClientRect()
-					if (rect)
-						setPosition({
-							top: rect.bottom + 6,
-							right: window.innerWidth - rect.right,
-							maxHeight: window.innerHeight - rect.bottom - 18,
-						})
+					if (rect) {
+						const spaceBelow = window.innerHeight - rect.bottom - 18
+						const spaceAbove = rect.top - 18
+						const openUp = spaceBelow < 180 && spaceAbove > spaceBelow
+						setPosition(
+							openUp
+								? {
+										bottom: window.innerHeight - rect.top + 6,
+										right: window.innerWidth - rect.right,
+										maxHeight: Math.max(120, spaceAbove),
+									}
+								: {
+										top: rect.bottom + 6,
+										right: window.innerWidth - rect.right,
+										maxHeight: Math.max(120, spaceBelow),
+									},
+						)
+					}
 					setOpen((value) => !value)
 				}}
 			>
@@ -132,7 +151,11 @@ export function Dropdown({
 						aria-label={label}
 						className={`glass-panel ${styles.menu}`}
 						data-state={state}
-						style={{ top: position.top, right: position.right }}
+						style={{
+							top: position.top,
+							bottom: position.bottom,
+							right: position.right,
+						}}
 					>
 						<ScrollArea viewportStyle={{ maxHeight: position.maxHeight }}>
 							{items.map(

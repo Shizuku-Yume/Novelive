@@ -57,4 +57,5 @@ inputs: []
 - `age`：主要人物年龄段（`child` / `teen` / `adult` / `elder`），无人或无法判断时留空。
 - `characters`：可转成立绘样本的人物数组（最多 3 个），`cleanSprite` 为 true 或无人物时给空数组。
 - `reason`：一句中文事实说明，只写画面里看得到的内容。
+
 </output-requirements>

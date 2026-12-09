@@ -302,7 +302,7 @@ function HeroCard({
 								})}
 					</p>
 				)}
-				<h1 className={local.heroTitle}>{title}</h1>
+				<h2 className={local.heroTitle}>{title}</h2>
 				<span className={local.muted}>
 					<CircleCheck aria-hidden="true" size={13} />{' '}
 					{t('已发布 {{published}} / {{length}} 章', {

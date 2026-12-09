@@ -77,7 +77,7 @@ test('M5 locales switch the interface through four languages and persist', async
 				const label = text(locale, 'shell', key)
 				await page.getByRole('link', { name: label, exact: true }).click()
 				await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-					name === 'usage' ? text(locale, 'usage', '用量统计') : label,
+					name === 'usage' ? text(locale, 'usage', '用量') : label,
 				)
 				expect(await overflowing(page), `${locale} ${name}`).toEqual([])
 				await page.screenshot({

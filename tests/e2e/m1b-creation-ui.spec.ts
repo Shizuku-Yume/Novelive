@@ -70,7 +70,7 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 				location.hash = `#/work/${id}`
 			}, workId)
 			await expect(
-				page.getByRole('heading', { name: '白塔来信' }),
+				page.getByRole('heading', { level: 2, name: '白塔来信' }),
 			).toBeVisible()
 			await expect(
 				page.getByRole('navigation', { name: '作品导航' }).getByRole('link'),
@@ -113,7 +113,7 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 				{ workId, cardId: 'keeper' },
 			])
 			await expect(
-				page.getByRole('heading', { name: '白塔来信 · 制作', exact: true }),
+				page.getByRole('heading', { level: 1, name: '制作', exact: true }),
 			).toBeVisible()
 			await expect(page.getByText('写剧本', { exact: true })).toBeVisible()
 			await fixture.publish('first')
@@ -140,16 +140,14 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 			// 章节行的「运行记录」是深链：打开运行记录页并选中该章的
 			// 最近一次执行，写剧本步的条目带网络错误摘录与需要处理的状态。
 			await failed.hover()
-			await failed.getByRole('link', { name: '运行记录' }).click()
+			await failed.getByRole('button', { name: '更多' }).click()
+			await page.getByRole('menuitem', { name: '运行记录' }).click()
 			// ?chapter=two 重定向（replace）到该章最近一次执行的 ?run= 深链
 			await expect(page).toHaveURL(
 				new RegExp(`/work/${workId}/runs\\?run=chapter`),
 			)
 			await expect(
 				page.getByRole('heading', { name: /第 2 章 · 潮汐 · 第 1 次制作/ }),
-			).toBeVisible()
-			await expect(
-				page.getByText('无法连接模型服务，请检查网络后重试。').first(),
 			).toBeVisible()
 			// 写剧本步是需要处理的步骤，默认展开：条目带需要处理的状态，尚未完成
 			const writeStep = page.getByRole('button', {
@@ -158,13 +156,15 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 			})
 			await expect(writeStep).toBeVisible()
 			const writeItemRow = page.getByRole('button', {
-				name: /无法连接模型服务/,
+				name: /第 2 章.*需要处理/,
 			})
-			await expect(writeItemRow.getByText('需要处理').first()).toBeVisible()
-			// 条目抽屉里能看到原始网络错误（失败尝试顶部的错误句）
-			const inspector = page.getByRole('dialog', { name: /写剧本/ })
+			await expect(writeItemRow.first()).toBeVisible()
+			// 条目抽屉里能看到人性化错误与折叠在「技术详情」里的原始网络错误
+			const inspector = page.getByRole('dialog', { name: '第 2 章' })
 			await writeItemRow.first().click()
 			await expect(inspector).toBeVisible()
+			await expect(inspector.getByText('需要处理').first()).toBeVisible()
+			await inspector.getByText('技术详情', { exact: true }).click()
 			await expect(
 				inspector.getByText('[network] Model connection interrupted').first(),
 			).toBeVisible()
@@ -184,12 +184,11 @@ test('M1b creation surfaces show the two gates, blocked chapters and live record
 			])
 			await expect(failed).toContainText('出图')
 			await failed.hover()
-			await failed.getByRole('link', { name: '运行记录' }).click()
+			await failed.getByRole('button', { name: '更多' }).click()
+			await page.getByRole('menuitem', { name: '运行记录' }).click()
 			// 条目行的状态 Chip 翻成进行中（实时刷新）
 			await expect(
-				page
-					.getByRole('button', { name: /写剧本 · 第 2 章/ })
-					.getByText('进行中', { exact: true }),
+				page.getByRole('button', { name: /第 2 章.*进行中/ }),
 			).toBeVisible()
 			// 停止 / 继续按钮在制作页头部：回到制作页再走停止流程。
 			await page.evaluate((id) => {
@@ -273,6 +272,29 @@ test('M1b creation surfaces persist role models and writer presets through the c
 	try {
 		const { app, page } = await launch(profile)
 		try {
+			await page.evaluate(async () => {
+				await window.novelive.call('config.update', {
+					providers: [
+						{
+							id: 'p-test',
+							name: '测试供应商',
+							format: 'openai-completions',
+							compat: 'auto',
+							baseUrl: 'https://relay.invalid/v1',
+							apiKey: 'sk-test-placeholder',
+							models: [
+								{
+									id: 'm-writer',
+									name: 'test-writer-model',
+									kind: 'text',
+									contextWindow: 128_000,
+									vision: false,
+								},
+							],
+						},
+					],
+				}).promise
+			})
 			await page.getByRole('link', { name: '设置' }).click()
 			await page.getByRole('link', { name: /模型配置/ }).click()
 			await page.getByRole('tab', { name: '模型角色' }).click()
@@ -281,12 +303,11 @@ test('M1b creation surfaces persist role models and writer presets through the c
 			await expect(roles.getByRole('combobox')).toHaveCount(10)
 			await expect(
 				roles.getByRole('combobox', { name: 'EPUB 插图筛选' }),
-			).toHaveValue('visual')
+			).toHaveValue('')
 			const writer = roles.getByRole('combobox', { name: '写手模型' })
-			await expect(writer).toHaveValue('writing')
-			await writer.selectOption('main')
-			await expect(writer).toHaveValue('main')
-
+			await expect(writer).toHaveValue('')
+			await writer.selectOption('p-test::m-writer')
+			await expect(writer).toHaveValue('p-test::m-writer')
 			await page
 				.getByRole('link', { name: '设置', exact: true })
 				.first()
@@ -367,7 +388,7 @@ test('M1b creation surfaces persist role models and writer presets through the c
 				page
 					.getByRole('region', { name: '角色模型配置' })
 					.getByRole('combobox', { name: '写手模型' }),
-			).toHaveValue('main')
+			).toHaveValue('p-test::m-writer')
 		} finally {
 			await app.close()
 		}

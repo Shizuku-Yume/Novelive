@@ -470,11 +470,8 @@ export function AppShell() {
 	useEffect(() => {
 		let active = true
 		let revision = 0
-		const onReady = () => {
+		const loadConfig = () => {
 			const current = ++revision
-			setReady(true)
-			setInterruption(undefined)
-			setHostError('')
 			void window.novelive.call('config.get', {}).promise.then(
 				(saved) => {
 					if (active && current === revision) setConfig(saved)
@@ -486,7 +483,16 @@ export function AppShell() {
 				},
 			)
 		}
+		const onReady = () => {
+			setReady(true)
+			setInterruption(undefined)
+			setHostError('')
+			loadConfig()
+		}
 		const unsubscribeReady = window.novelive.on('creator.ready', onReady)
+		const unsubscribeConfig = window.novelive.on('event', (envelope) => {
+			if (envelope.event.type === 'config.changed') loadConfig()
+		})
 		const unsubscribeDown = window.novelive.on('creator.down', () => {
 			const current = ++revision
 			setReady(false)
@@ -519,6 +525,7 @@ export function AppShell() {
 		return () => {
 			active = false
 			unsubscribeReady()
+			unsubscribeConfig()
 			unsubscribeDown()
 		}
 	}, [])

@@ -1,7 +1,6 @@
 import type { CommandOutput } from '@novelive/creator/contract'
 import { User } from 'lucide-react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
-import { Drawer } from '../../components/Extended'
 import type { ToastFn } from '../../components/Toast'
 import { scoped } from '../../i18n'
 import { CastStrip } from './CastStrip'
@@ -30,6 +29,8 @@ function useContainerWidth(ref: RefObject<HTMLElement | null>) {
 	useEffect(() => {
 		const el = ref.current
 		if (!el) return
+		const initial = el.getBoundingClientRect().width
+		if (initial > 0) setWidth(initial)
 		const observer = new ResizeObserver((entries) => {
 			const next = entries[0]?.contentRect.width
 			if (next !== undefined) setWidth(next)
@@ -167,18 +168,15 @@ export function EditorMain(props: EditorMainProps) {
 		onSave,
 		discard,
 		handleAskAgent,
-		railDrawerOpen,
-		onRailDrawerChange,
 		focusParagraphId,
 	} = props
 
 	const mainRef = useRef<HTMLDivElement>(null)
 	const containerWidth = useContainerWidth(mainRef)
-	const wide = containerWidth >= 1100
+	const wide = containerWidth === 0 || containerWidth >= 960
 	const threeCol = containerWidth >= 1600 && source
-	// 窄档（<1100px）：右轨整列收入抽屉，页头「剧本」按钮打开。
+	// 窄档（<960px）：切换为纵向堆叠（舞台列在上、剧本/原文轨在下），保持剧本与原文始终可达。
 	const railInDrawer = !wide
-
 	const sceneAssetList = sceneAssets(
 		chapter.scenes.map((item) => item.nvs).join('\n\n'),
 		{
@@ -427,65 +425,53 @@ export function EditorMain(props: EditorMainProps) {
 				{inspector}
 			</div>
 
-			{/* 右轨：句子/脚本列；<1600px 且原文开时上下 50/50 分屏，≥1600px 原文独立第三栏。 */}
-			{!railInDrawer && (
-				<div className="editor-rail">
-					{source && !threeCol ? (
-						<div
-							className="editor-rail-split"
-							ref={splitRef}
-							style={{
-								gridTemplateRows: `minmax(180px, ${splitRatio * 100}%) 6px minmax(180px, 1fr)`,
-							}}
-						>
-							<div className="editor-rail-pane">{scriptPanel}</div>
-							<hr
-								className="editor-rail-divider"
-								tabIndex={0}
-								aria-orientation="horizontal"
-								aria-label={t('调整原文分屏')}
-								aria-valuenow={Math.round(splitRatio * 100)}
-								onPointerDown={onDividerDown}
-								onPointerMove={onDividerMove}
-								onPointerUp={onDividerUp}
-								onKeyDown={(event) => {
-									const delta =
-										event.key === 'ArrowUp'
-											? -0.05
-											: event.key === 'ArrowDown'
-												? 0.05
-												: 0
-									if (!delta) return
-									event.preventDefault()
-									const next = Math.min(0.8, Math.max(0.2, splitRatio + delta))
-									setSplitRatio(next)
-									window.localStorage.setItem(SPLIT_KEY, String(next))
-								}}
-							/>
-							<div className="editor-rail-pane editor-source-pane">
-								{sourcePanel}
-							</div>
-						</div>
-					) : (
+			{/* 右轨：句子/脚本列；≥960px 居右满高，窄档（<960px）自然堆叠在舞台下方；<1600px 且原文开时上下 50/50 分屏，≥1600px 原文独立第三栏。 */}
+			<div className="editor-rail">
+				{source && !threeCol ? (
+					<div
+						className="editor-rail-split"
+						ref={splitRef}
+						style={{
+							gridTemplateRows: `minmax(180px, ${splitRatio * 100}%) 6px minmax(180px, 1fr)`,
+						}}
+					>
 						<div className="editor-rail-pane">{scriptPanel}</div>
-					)}
-				</div>
-			)}
+						<hr
+							className="editor-rail-divider"
+							tabIndex={0}
+							aria-orientation="horizontal"
+							aria-label={t('调整原文分屏')}
+							aria-valuenow={Math.round(splitRatio * 100)}
+							onPointerDown={onDividerDown}
+							onPointerMove={onDividerMove}
+							onPointerUp={onDividerUp}
+							onKeyDown={(event) => {
+								const delta =
+									event.key === 'ArrowUp'
+										? -0.05
+										: event.key === 'ArrowDown'
+											? 0.05
+											: 0
+								if (!delta) return
+								event.preventDefault()
+								const next = Math.min(0.8, Math.max(0.2, splitRatio + delta))
+								setSplitRatio(next)
+								window.localStorage.setItem(SPLIT_KEY, String(next))
+							}}
+						/>
+						<div className="editor-rail-pane editor-source-pane">
+							{sourcePanel}
+						</div>
+					</div>
+				) : (
+					<div className="editor-rail-pane">{scriptPanel}</div>
+				)}
+			</div>
 			{threeCol && (
 				<div className="editor-rail editor-rail-pane editor-source-column">
 					{sourcePanel}
 				</div>
 			)}
-
-			{/* <1100px：剧本轨整体进抽屉，页头「剧本」开关。 */}
-			<Drawer
-				open={railInDrawer && railDrawerOpen}
-				title={t('剧本')}
-				onClose={() => onRailDrawerChange(false)}
-				width={420}
-			>
-				{scriptPanel}
-			</Drawer>
 		</div>
 	)
 }

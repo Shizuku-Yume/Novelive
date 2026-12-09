@@ -109,6 +109,7 @@ export function CastStrip({
 		const onPointer = (event: MouseEvent) => {
 			const target = event.target as Node
 			if (panelRef.current?.contains(target)) return
+			if (target instanceof Element && target.closest('[role="menu"]')) return
 			if (
 				stripRef.current
 					?.querySelector(`[data-tile="${openKey}"]`)
@@ -240,7 +241,15 @@ export function CastStrip({
 								{t('重新生成')}
 							</span>
 						}
-						items={flow.menuItems(targetFor(openTileDef.asset, 'bg'), disabled)}
+						items={flow
+							.menuItems(targetFor(openTileDef.asset, 'bg'), disabled)
+							.map((item) => ({
+								...item,
+								onSelect: () => {
+									setOpenKey(null)
+									item.onSelect()
+								},
+							}))}
 					/>
 				)}
 			</>
@@ -285,10 +294,15 @@ export function CastStrip({
 									{t('重新生成')}
 								</span>
 							}
-							items={flow.menuItems(
-								targetFor(openTileDef.asset, 'portrait'),
-								disabled,
-							)}
+							items={flow
+								.menuItems(targetFor(openTileDef.asset, 'portrait'), disabled)
+								.map((item) => ({
+									...item,
+									onSelect: () => {
+										setOpenKey(null)
+										item.onSelect()
+									},
+								}))}
 						/>
 					)}
 					{openTileDef.charId && (

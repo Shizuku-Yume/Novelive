@@ -326,17 +326,17 @@
    主区编排：左栏（舞台 + 资产条 + 检查器）+ 右轨（句子/脚本 [+ 原文]）
    ============================================================ */
 
-/* ≥1100px：两栏工作台，满高不滚动。 */
-@container (min-width: 1100px) {
+/* ≥960px：两栏工作台，满高不滚动。 */
+@container (min-width: 960px) {
 	.editor-main {
 		grid-template-columns: minmax(520px, 1fr) 420px;
 		height: calc(100vh - var(--titlebar-height) - 64px - 24px);
 	}
 }
 
-@container (min-width: 1100px) and (max-width: 1360px) {
+@container (min-width: 960px) and (max-width: 1360px) {
 	.editor-main {
-		grid-template-columns: minmax(520px, 1fr) 360px;
+		grid-template-columns: minmax(480px, 1fr) 360px;
 	}
 }
 
@@ -347,11 +347,10 @@
 	}
 }
 
-/* <1100px：右轨收进抽屉，左列单列滚动（舞台 + 资产条 + 检查器）。 */
+/* <960px：单列纵向堆叠（舞台 + 资产条 + 检查器，下方紧跟剧本/原文轨）。 */
 .editor-main[data-rail-drawer] {
 	height: auto;
 }
-
 /* ---- 左列：舞台 / 56px 资产条 / 检查器 ---- */
 
 .editor-stage-column {
@@ -1268,16 +1267,9 @@
 }
 
 .editor-main[data-rail-drawer] .editor-rail {
-	display: none;
+	min-height: 440px;
+	max-height: 70vh;
 }
-
-/* <1100px：「剧本」按钮出现，面板进抽屉 */
-@container (max-width: 1099px) {
-	.editor-actions .editor-rail-toggle {
-		display: inline-flex;
-	}
-}
-
 .editor-rail-split {
 	display: grid;
 	min-height: 0;

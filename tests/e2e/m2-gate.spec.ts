@@ -173,19 +173,17 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			await page.evaluate((id) => {
 				window.location.hash = `/work/${id}/edit`
 			}, workId)
-			await expect(
-				page.getByText('这一场的句子', { exact: true }),
-			).toBeVisible()
+			await expect(page.getByRole('tab', { name: /^句子/ })).toBeVisible()
 			await expect(
 				page.locator('.editor-sentence-trigger').filter({ hasText: '纸船' }),
 			).toBeVisible()
-			await page.getByRole('button', { name: '高级模式', exact: true }).click()
+			await page.getByRole('tab', { name: '脚本', exact: true }).click()
 			await expect(
 				page.getByRole('textbox', { name: '剧本文本' }),
 			).toContainText('纸船')
 		}
 		await openEditor()
-		await page.getByRole('button', { name: '原文对照' }).click()
+		await page.getByRole('button', { name: '原文', exact: true }).click()
 		await expect(page.getByRole('button', { name: /^暮色中/ })).toBeVisible()
 		await page.getByLabel('场景', { exact: true }).selectOption('1')
 		await expect(
@@ -196,9 +194,16 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			'aria-pressed',
 			'true',
 		)
-		await page.getByRole('button', { name: '快捷位置', exact: true }).click()
+		await page.getByRole('button', { name: '跳转到句子', exact: true }).click()
 		await page.getByRole('menuitem').filter({ hasText: '暮色中' }).click()
-		await page.getByRole('button', { name: '从当前句预览' }).click()
+		const startPreview = async () => {
+			const stop = page
+				.getByRole('button', { name: '停止预览', exact: true })
+				.first()
+			if (await stop.isVisible()) await stop.click()
+			await page.getByRole('button', { name: '从当前句预览' }).click()
+		}
+		await startPreview()
 		await expect(page.locator('.nl-player-text')).toHaveText(
 			'暮色中，一只纸船从桥下漂过。',
 			{ useInnerText: true },
@@ -206,10 +211,10 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		await capture(page, '01-source-and-preview')
 		const script = page.getByRole('textbox', { name: '剧本文本' })
 		await page.getByRole('button', { name: '注音', exact: true }).click()
-		await expect(script).toContainText('{ruby よみ}{/ruby}')
-		await page.getByRole('button', { name: '放弃修改', exact: true }).click()
+		await expect(script).toContainText('{ruby 读音}{/ruby}')
+		await page.getByRole('button', { name: '放弃', exact: true }).click()
 		await expect(script).not.toContainText('{ruby')
-		await page.getByRole('button', { name: '让 Agent 重写本场景' }).click()
+		await page.getByRole('button', { name: '重写本场景', exact: true }).click()
 		await page.getByRole('textbox', { name: '重写要求' }).fill(instruction)
 		await page.getByRole('button', { name: '重写场景', exact: true }).click()
 		const diffs = page.getByRole('region', { name: '重写差异' })
@@ -365,9 +370,9 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		await page.getByRole('button', { name: /^Novelive Agent Ctrl/ }).click()
 		await script.fill(beforeAgent)
 		await expect(
-			page.getByRole('button', { name: '放弃修改', exact: true }),
+			page.getByRole('button', { name: '放弃', exact: true }),
 		).toBeEnabled()
-		await page.getByRole('button', { name: '放弃修改', exact: true }).click()
+		await page.getByRole('button', { name: '放弃', exact: true }).click()
 		await expect(script).toContainText('笛声')
 		await expect(script).toContainText('慢慢')
 		await expect(script).not.toContainText('缓缓')
@@ -470,6 +475,10 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			})
 			observer.observe(document.body, { childList: true, subtree: true })
 		})
+		await page
+			.getByRole('toolbar', { name: '场景图片' })
+			.getByRole('button', { name: /Ada/ })
+			.click()
 		await page.getByRole('button', { name: '重新生成立绘' }).click()
 		await page.getByRole('menuitem', { name: '带要求重绘…' }).click()
 		await page.getByRole('textbox', { name: '重绘要求' }).fill('光线更柔和')
@@ -560,6 +569,10 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			{ useInnerText: true },
 		)
 		await capture(page, '07-image-redrawn')
+		await page
+			.getByRole('toolbar', { name: '场景图片' })
+			.getByRole('button', { name: /Ada/ })
+			.click()
 		await page.getByRole('button', { name: '重新生成立绘' }).click()
 		await page.getByRole('menuitem', { name: '带要求重绘…' }).click()
 		// 共享重绘流程的菜单已从立绘卡片点开，目标图片随卡片确定，
@@ -619,7 +632,7 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			{ useInnerText: true },
 		)
 		await capture(page, '08-image-candidate-applied')
-		await page.getByRole('button', { name: '快捷位置', exact: true }).click()
+		await page.getByRole('button', { name: '跳转到句子', exact: true }).click()
 		await page.getByRole('menuitem').filter({ hasText: '桥下很安静' }).click()
 		const reopenedScript = page.getByRole('textbox', { name: '剧本文本' })
 		await reopenedScript.press('End')
@@ -638,22 +651,26 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 		await expect(
 			page.getByRole('button', { name: '保存', exact: true }),
 		).toHaveCount(0)
-		await page.getByRole('button', { name: '从当前句预览' }).click()
+		await startPreview()
 		const rubyReading = page.locator('.nl-text-display ruby rt').first()
 		await expect(rubyReading).toHaveText('はし')
 		await expect(rubyReading).toBeVisible()
 		await page.getByRole('button', { name: '撤销', exact: true }).click()
 		await expect(reopenedScript).not.toContainText('{ruby')
 		await page.getByLabel('场景', { exact: true }).selectOption('1')
+		await page
+			.getByRole('toolbar', { name: '场景图片' })
+			.getByRole('button', { name: /Ada/ })
+			.click()
 		await page.getByRole('button', { name: '重新生成立绘' }).click()
 		await page.getByRole('menuitem', { name: '带要求重绘…' }).click()
 		// 共享重绘流程里目标图片随卡片菜单确定（此处是立绘卡），
 		// 「图片」下拉已随旧对话框一起移除；验证带要求对话框本身打开。
 		await expect(page.getByRole('textbox', { name: '重绘要求' })).toBeVisible()
 		await page.keyboard.press('Escape')
-		await page.getByRole('button', { name: '快捷位置', exact: true }).click()
+		await page.getByRole('button', { name: '跳转到句子', exact: true }).click()
 		await page.getByRole('menuitem').filter({ hasText: '夜风吹过岸边' }).click()
-		await page.getByRole('button', { name: '从当前句预览' }).click()
+		await startPreview()
 		await expect(page.locator('.nl-player-text')).toHaveText('夜风吹过岸边。', {
 			useInnerText: true,
 		})
@@ -685,15 +702,17 @@ test('M2 revise a work through editor and Agent in real Electron', async () => {
 			window.location.hash = `/work/${id}`
 		}, workId)
 		await openEditor()
-		await page.getByRole('button', { name: '快捷位置', exact: true }).click()
+		await page.getByRole('button', { name: '跳转到句子', exact: true }).click()
 		await page.getByRole('menuitem').filter({ hasText: '桥下很安静' }).click()
-		const expressionSelect = page.getByLabel('表情', { exact: true })
+		const expressionSelect = page
+			.getByRole('region', { name: '选中的句子' })
+			.getByLabel('表情', { exact: true })
 		await expect(expressionSelect).toHaveValue('ada/uniform/neutral')
 		await expressionSelect.selectOption('ada/uniform/smile')
 		await expect(page.getByRole('textbox', { name: '剧本文本' })).toContainText(
 			'@show ada/uniform/smile center',
 		)
-		await page.getByRole('button', { name: '从当前句预览' }).click()
+		await startPreview()
 		await expect(page.locator('.nl-player-text')).toHaveText('桥下很安静。', {
 			useInnerText: true,
 		})

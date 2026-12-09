@@ -62,6 +62,7 @@ let stylesDir: string
 let store: StyleLibraryStore
 
 beforeEach(async () => {
+	vi.stubEnv('NL_REPLAY', '')
 	directory = await mkdtemp(join(tmpdir(), 'novelive-style-library-'))
 	stylesDir = join(directory, 'styles')
 	store = createStyleLibraryStore(stylesDir)
@@ -1175,8 +1176,8 @@ test('drawTrial and deleteTrial select refs by referenceMode, attach identity re
 	busyGate.resolve()
 	await busyRun
 	vi.unstubAllEnvs()
+	vi.stubEnv('NL_REPLAY', '')
 	vi.unstubAllGlobals()
-	// Capture outgoing image requests.
 	const requests: { prompt: string; imageCount: number }[] = []
 	const outWebp = await sampleWebp('trial-out')
 	vi.stubGlobal(

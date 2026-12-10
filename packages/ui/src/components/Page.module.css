@@ -18,6 +18,11 @@
 	margin-inline: 0;
 }
 
+/* 表单/设置页：页面外宽不变（标题位置保持原样），只把内容列在页内水平居中。 */
+.bodyForm {
+	margin-inline: auto;
+}
+
 /* 空态横跨整页内容宽居中，不随 list/form 窄内容列左偏 */
 .body:has(.empty) {
 	max-width: none !important;

@@ -81,6 +81,7 @@ export function sceneReferences(
 	const references = new Map<string, CgReferences>()
 	const cast = new Map<string, string>()
 	let location: string | undefined
+	let locationKey: string | undefined
 	const baseFor = (id: string, kind: 'character' | 'location') => {
 		const prefix = id.split('/').slice(0, -1).join('/')
 		return registry.entries.find(
@@ -88,13 +89,23 @@ export function sceneReferences(
 		)?.id
 	}
 	for (const scene of parseScript(script, options).scenes) {
+		let seenBg = false
 		for (const line of scene.lines) {
 			if (line.type !== 'action') continue
 			const asset = String(line.args.asset)
 			switch (line.name) {
-				case 'bg':
-					location = baseFor(asset, 'location')
+				case 'bg': {
+					const base = baseFor(asset, 'location')
+					const nextKey = (base ?? asset).split('/')[0]
+					if (!seenBg) {
+						seenBg = true
+						if (locationKey !== undefined && nextKey !== locationKey)
+							cast.clear()
+					}
+					locationKey = nextKey
+					location = base
 					break
+				}
 				case 'show': {
 					const base = baseFor(asset, 'character')
 					if (base) cast.set(String(line.args.slot), base)

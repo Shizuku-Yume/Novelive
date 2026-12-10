@@ -52,7 +52,10 @@
 }
 
 .navTag {
-	padding: var(--space-px-2) var(--space-px-8);
+	display: inline-flex;
+	align-items: center;
+	/* 11px 字号配 2px 内边距时文字几乎贴住底纹，按 4px 网格给足上下呼吸 */
+	padding: var(--space-1) var(--space-px-10);
 	border-radius: var(--radius-tag);
 	background: color-mix(
 		in srgb,
@@ -60,6 +63,7 @@
 		transparent
 	);
 	font-size: var(--text-11);
+	line-height: 1.4;
 }
 
 .navChevron {

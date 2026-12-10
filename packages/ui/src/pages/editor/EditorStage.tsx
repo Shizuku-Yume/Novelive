@@ -85,7 +85,9 @@ export function EditorStage({
 			aria-label={t('舞台预览')}
 		>
 			<div
-				className="editor-stage-surface"
+				/* 播放态补上 .nl-player 祖先类：播放器的文本框与字幕带样式限定在
+				   .nl-player 后代下；暂停回退静态预览时移除，避免遮挡静态预览。 */
+				className={`editor-stage-surface${playing && !paused ? ' nl-player' : ''}`}
 				ref={stageRef}
 				data-playing={playing ? 'true' : undefined}
 				data-paused={playing && paused ? 'true' : undefined}

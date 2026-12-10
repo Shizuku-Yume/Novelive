@@ -20,7 +20,7 @@ describe('prompt assets', () => {
 		)
 		for (const name of onDisk) {
 			expect(promptAssets[name.replace(/\.md$/, '')]).toBe(
-				readFileSync(join(dir, name), 'utf8'),
+				readFileSync(join(dir, name), 'utf8').replace(/\r\n?/g, '\n'),
 			)
 		}
 	})

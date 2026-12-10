@@ -227,9 +227,39 @@ function compileScene(
 ): CompiledScene {
 	const beats: Beat[] = []
 	let actions: CompiledAction[] = []
+	let seenBg = false
 	for (const line of scene.lines) {
 		if (line.type === 'action') {
-			actions.push(compileAction(line, stage, find, report))
+			const prevLocation = stage.location
+			const compiled = compileAction(line, stage, find, report)
+			actions.push(compiled)
+			// 换地点清场：本场首个合法 `@bg` 指向与上一场不同的 location 时，
+			// 当前舞台上的立绘随背景一起退场（见 work-format「槽位规则」）。
+			if (line.name === 'bg' && !seenBg && compiled.assets.length > 0) {
+				seenBg = true
+				if (
+					prevLocation !== undefined &&
+					stage.location !== prevLocation &&
+					stage.cast.size > 0
+				) {
+					const characters = [
+						...new Set(
+							[...stage.cast.values()].map((sprite) => sprite.character),
+						),
+					]
+					stage.cast.clear()
+					for (const character of characters) {
+						actions.push({
+							type: 'action',
+							line: compiled.line,
+							col: compiled.col,
+							name: 'hide',
+							args: { target: character, transition: 'none', duration: 0 },
+							assets: [],
+						})
+					}
+				}
+			}
 			continue
 		}
 		if (line.type === 'text' && line.speaker && !speakers.has(line.speaker)) {

@@ -351,3 +351,107 @@ test('accepts positional strength and permits a named duration without strength'
 		[0.35, 1.2],
 	])
 })
+
+test('换地点清场：不同地点自动隐去上一场立绘，同地点续场保留', () => {
+	const withStreet = {
+		...context,
+		assets: [
+			...context.assets,
+			{
+				id: 'street/day',
+				type: 'location' as const,
+				aliases: [],
+				path: 'assets/street/day.webp',
+				status: 'pending' as const,
+			},
+		],
+	}
+	// 同一 location 换 variant：立绘继续留在舞台上
+	const samePlace = compileScript(
+		'scene 空屋\nsource p0001\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n\nscene 夜晚的空屋\nsource p0002\n@bg room/night\ntraveler: 还在。\n',
+		{ ...withStreet, sceneIds: ['aaaabbbb', 'ccccdddd'] },
+	)
+	if (!samePlace.ok) throw new Error(JSON.stringify(samePlace.diagnostics))
+	expect(samePlace.scenes[1].beats[0].actions.map(({ name }) => name)).toEqual([
+		'bg',
+	])
+
+	// 换到不同 location：紧跟 @bg 注入一条瞬时 hide
+	const moved = compileScript(
+		'scene 空屋\nsource p0001\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n\nscene 街口\nsource p0002\n@bg street/day\ntraveler: 出门了。\n',
+		{ ...withStreet, sceneIds: ['aaaabbbb', 'ccccdddd'] },
+	)
+	if (!moved.ok) throw new Error(JSON.stringify(moved.diagnostics))
+	const actions = moved.scenes[1].beats[0].actions
+	expect(actions.map(({ name }) => name)).toEqual(['bg', 'hide'])
+	expect(actions[1]).toMatchObject({
+		name: 'hide',
+		args: { target: 'traveler', transition: 'none', duration: 0 },
+		assets: [],
+	})
+})
+
+test('换地点清场边界：首个 @bg 前的动作保留上一场立绘，显式 @hide 不重复注入，换景后重出场顺序为 bg→hide→show', () => {
+	const withStreet = {
+		...context,
+		assets: [
+			...context.assets,
+			{
+				id: 'street/day',
+				type: 'location' as const,
+				aliases: [],
+				path: 'assets/street/day.webp',
+				status: 'pending' as const,
+			},
+		],
+	}
+
+	// 首个 @bg 之前的 @face 仍可引用上一场在场角色，切到新地点后再注入 hide
+	const beforeBg = compileScript(
+		'scene 空屋\nsource p0001\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n\nscene 离开\nsource p0002\n@face traveler/calm\ntraveler: 我走了。\n@bg street/day\n: 门关上了。\n',
+		{ ...withStreet, sceneIds: ['aaaabbbb', 'ccccdddd'] },
+	)
+	if (!beforeBg.ok) throw new Error(JSON.stringify(beforeBg.diagnostics))
+	expect(beforeBg.scenes[1].beats[0].actions.map(({ name }) => name)).toEqual([
+		'face',
+	])
+	expect(beforeBg.scenes[1].beats[1].actions.map(({ name }) => name)).toEqual([
+		'bg',
+		'hide',
+	])
+
+	// 首个 @bg 之前已显式 @hide：不再重复注入 hide
+	const explicitHide = compileScript(
+		'scene 空屋\nsource p0001\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n\nscene 街口\nsource p0002\n@hide traveler\n@bg street/day\n: 空无一人。\n',
+		{ ...withStreet, sceneIds: ['aaaabbbb', 'ccccdddd'] },
+	)
+	if (!explicitHide.ok)
+		throw new Error(JSON.stringify(explicitHide.diagnostics))
+	expect(
+		explicitHide.scenes[1].beats[0].actions.map(({ name }) => name),
+	).toEqual(['hide', 'bg'])
+
+	// 换地点后紧跟 @show 同一角色：顺序为 bg → hide → show，且后续 @face 仍有效
+	const reshow = compileScript(
+		'scene 空屋\nsource p0001\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n\nscene 街口\nsource p0002\n@bg street/day\n@show traveler/coat/smile right\n@face traveler/calm\ntraveler: 出门了。\n',
+		{ ...withStreet, sceneIds: ['aaaabbbb', 'ccccdddd'] },
+	)
+	if (!reshow.ok) throw new Error(JSON.stringify(reshow.diagnostics))
+	expect(reshow.scenes[1].beats[0].actions.map(({ name }) => name)).toEqual([
+		'bg',
+		'hide',
+		'show',
+		'face',
+	])
+
+	// 换地点后未重新 @show，直接 @face 必须报 E_STAGE
+	const missingAfterMove = compileScript(
+		'scene 空屋\nsource p0001\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n\nscene 街口\nsource p0002\n@bg street/day\n@face traveler/calm\ntraveler: 出门了。\n',
+		{ ...withStreet, sceneIds: ['aaaabbbb', 'ccccdddd'] },
+	)
+	expect(missingAfterMove.ok).toBe(false)
+	if (!missingAfterMove.ok)
+		expect(missingAfterMove.diagnostics.map(({ code }) => code)).toContain(
+			'E_STAGE',
+		)
+})

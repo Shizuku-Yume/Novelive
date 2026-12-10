@@ -394,6 +394,13 @@
 	color: var(--color-on-surface);
 }
 
+/* 覆写 .nl-player 的全屏 fixed 定位与底色，避免依赖 CSS 导入顺序导致编辑器舞台逃逸 */
+.editor-stage-surface.nl-player {
+	position: absolute;
+	inset: 0;
+	background: transparent;
+}
+
 /* 静态预览下 PixiJS 挂载点是空 div，不能拦截舞台角色/剪影的点击 */
 .editor-stage-surface:not([data-playing="true"]),
 .editor-stage-surface[data-paused="true"] {
@@ -1062,6 +1069,12 @@
 	height: 28px;
 	padding-block: 0;
 	font-size: var(--text-12);
+}
+
+/* 28px 高、1px 上下边框 → 内容区 26px；行盒不占满时原生 select 的文本会贴顶，
+   这里仅给 select 显式等高行高，让说话人/表情下拉与 28px 分段控件对齐 */
+.editor-inspector-top select {
+	line-height: 26px;
 }
 
 .editor-inspector-actions {

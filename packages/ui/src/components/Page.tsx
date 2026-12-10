@@ -75,12 +75,7 @@ export function Page({
 				header
 			)}
 			<div
-				className={[
-					styles.body,
-					width === 'form' ? styles.bodyForm : '',
-				]
-					.filter(Boolean)
-					.join(' ')}
+				className={styles.body}
 				style={bodyWidth[width] ? { maxWidth: bodyWidth[width] } : undefined}
 			>
 				{children}

@@ -49,6 +49,9 @@ Submit via the `submit_staging` tool:
   - `costume`: `{ asset: "character/costume" }`
   - `cg`: `{ asset: "cg-name" }` or `{ asset: "none" }` to leave the CG
     Do not restate state that is already in place from an earlier directive or a previous scene.
+    Exception: when a scene's first `bg` switches to a different location than where the previous
+    scene ended, the compiler automatically clears all carried characters from the previous scene —
+    do not emit `hide` for that, and emit `show` for any character who appears in the new location.
 - `newAssets`: only assets actually referenced by your directives that are not already
   registered. Asset id shapes are strict:
   - `character` (a costume base) and `expression`: `character/costume/expression` — three

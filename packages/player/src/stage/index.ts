@@ -275,7 +275,7 @@ export async function mountPlayerStage(
 		let displayedText: StageState['text'] = null
 		let displayedAuto = false
 		let displayedSkip = false
-		let textSpeed = 30
+		let textSpeed: number = playerPlaybackDefaults.textMillisecondsPerCharacter
 		function setting(name: string, fallback: number) {
 			const value = Number.parseFloat(host.style.getPropertyValue(name))
 			return Number.isFinite(value) ? value : fallback

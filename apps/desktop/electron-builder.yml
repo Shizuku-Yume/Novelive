@@ -79,7 +79,7 @@ win:
     - "!**/node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**"
     - "!**/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
 nsis:
-  # 受助式安装：让用户选安装位置、决定是否创建桌面快捷方式。
+  # 受助式安装：允许选择安装目录，并默认创建桌面与开始菜单快捷方式。
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

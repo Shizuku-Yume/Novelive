@@ -38,13 +38,6 @@
 	"等待确认": "Awaiting confirmation",
 	"继续制作": "Resume production",
 	"退出 Novelive": "Quit Novelive",
-	"关闭 Novelive": "Close Novelive",
-	"最小化到托盘": "Minimize to tray",
-	"下次不再提醒": "Don't ask again",
 	"重启安装": "Restart and install",
-	"需要处理": "Needs attention",
-	"关闭窗口，还是退出应用？": "Close the window, or quit Novelive?",
-	"最小化到托盘会保留后台制作；退出应用会停止并结束全部任务。": "Minimizing to the tray keeps background production running; quitting stops and ends every task.",
-	"最小化到托盘会保留后台任务；退出应用会结束它们。": "Minimizing to the tray keeps background tasks; quitting ends them.",
-	"退出应用": "Quit app"
+	"需要处理": "Needs attention"
 }

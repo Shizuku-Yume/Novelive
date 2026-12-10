@@ -356,7 +356,10 @@ export function WelcomePage() {
 					</section>
 				)}
 				{step === 2 && (
-					<section className={`glass-panel ${styles.card} ${styles.cardFlow}`} key={2}>
+					<section
+						className={`glass-panel ${styles.card} ${styles.cardFlow}`}
+						key={2}
+					>
 						<Steps current={2} path={path} />
 						<h1 className="headline">{t(flow.title)}</h1>
 						<ol className={styles.flow}>

@@ -1,5 +1,6 @@
 import type { WorkSettings } from '@novelive/format/model'
 import type { Inline } from '@novelive/format/script'
+import { playerPlaybackDefaults } from '../contract/playback'
 import { glyphProperties, markDeclarations } from './custom-marks'
 import { textTiming } from './timing'
 import './text.css'
@@ -25,7 +26,8 @@ export function mountText(
 	const glyphs: HTMLElement[] = []
 	const { delays, trailingPause } = textTiming(
 		content,
-		options.millisecondsPerCharacter ?? 30,
+		options.millisecondsPerCharacter ??
+			playerPlaybackDefaults.textMillisecondsPerCharacter,
 	)
 	const styles = new Map<string, ReturnType<typeof markDeclarations>>()
 	let styledMetrics = false

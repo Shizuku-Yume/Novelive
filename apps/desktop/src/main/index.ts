@@ -24,7 +24,6 @@ import { type CreatorWatchdog, createCreatorWatchdog } from './creator-watchdog'
 import { collectPackageOpens } from './file-association'
 import { isFsError } from './fs-error'
 import { initLocale, t } from './i18n'
-import { initClosePreference } from './close-preference'
 import { loadAppIcon, loadTrayIcon } from './icons'
 import { installNotifications } from './notifications'
 import { resolveRevealPath } from './reveal'
@@ -64,8 +63,6 @@ const primaryInstance = app.requestSingleInstanceLock()
 // dialog or the tray — module-load-time `t()` calls included. `initLocale`
 // is synchronous and `app.getPath('userData')` answers without app ready.
 initLocale(app.getPath('userData'))
-// 关闭偏好在第一次点关闭时就要用，同样在 app ready 前同步读入。
-initClosePreference(app.getPath('userData'))
 /**
  * Forwards a pending package open to the renderer. Files collected while the
  * window is still loading (or before it exists) are never dropped: they stay

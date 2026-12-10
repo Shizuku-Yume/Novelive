@@ -72,7 +72,6 @@
 	min-height: 100%;
 	flex-direction: column;
 	align-items: center;
-	justify-content: center;
 	/* 内容比窗口高时退回顶端对齐：居中会让上下两半都被裁掉，且滚不到顶部 */
 	justify-content: safe center;
 	gap: var(--space-4);
@@ -200,46 +199,6 @@
 	margin-top: var(--space-6);
 }
 
-/*
- * 矮窗口（默认 720 高、以及笔记本 1366×768 一类的可用高度）下，四步流程的英文
- * 文案会换行变高，页脚的「继续」被挤到折叠线以下；悬浮滚动条平时又不可见，
- * 看起来就像被裁掉了。只压「使用流程」那张高卡片，欢迎页等矮卡片保持原始留白。
- */
-@media (max-height: 820px) {
-	.cardFlow {
-		padding: var(--space-4) var(--space-5) var(--space-3);
-	}
-
-	.cardFlow h1 {
-		margin-bottom: var(--space-2);
-	}
-
-	.cardFlow .steps {
-		margin-bottom: var(--space-2);
-	}
-
-	.flow {
-		gap: 6px;
-	}
-
-	.flowItem p {
-		line-height: 1.45;
-	}
-
-	.sidebarPreview {
-		margin-top: var(--space-2);
-		padding: var(--space-2) var(--space-3);
-	}
-
-	.sidebarPreview ul {
-		margin-top: var(--space-2);
-	}
-
-	.cardFlow .footer {
-		margin-top: var(--space-2);
-	}
-}
-
 .footerActions {
 	display: flex;
 	gap: var(--space-3);
@@ -352,4 +311,45 @@
 	margin: 0 0 var(--space-3);
 	color: var(--color-on-surface);
 	font-size: var(--text-13);
+}
+
+/*
+ * 矮窗口（默认 720 高、以及笔记本 1366×768 一类的可用高度）下，四步流程的英文
+ * 文案会换行变高，页脚的「继续」被挤到折叠线以下；悬浮滚动条平时又不可见，
+ * 看起来就像被裁掉了。只压「使用流程」那张高卡片，欢迎页等矮卡片保持原始留白。
+ * 放在 .flow / .sidebarPreview 等基础规则之后，确保同特异性媒体查询生效。
+ */
+@media (max-height: 820px) {
+	.cardFlow {
+		padding: var(--space-4) var(--space-5) var(--space-3);
+	}
+
+	.cardFlow h1 {
+		margin-bottom: var(--space-2);
+	}
+
+	.cardFlow .steps {
+		margin-bottom: var(--space-2);
+	}
+
+	.flow {
+		gap: var(--space-px-6);
+	}
+
+	.flowItem p {
+		line-height: 1.45;
+	}
+
+	.sidebarPreview {
+		margin-top: var(--space-2);
+		padding: var(--space-2) var(--space-3);
+	}
+
+	.sidebarPreview ul {
+		margin-top: var(--space-2);
+	}
+
+	.cardFlow .footer {
+		margin-top: var(--space-2);
+	}
 }

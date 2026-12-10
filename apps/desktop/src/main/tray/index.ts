@@ -10,10 +10,6 @@ import {
 	Tray,
 } from 'electron'
 import { onLanguage, t } from '../i18n'
-import {
-	closePreference,
-	persistClosePreference,
-} from '../close-preference'
 
 const run = promisify(execFile)
 
@@ -139,48 +135,8 @@ export function installLifecycle(options: {
 						!tray.isDestroyed() &&
 						(process.platform !== 'linux' || (await linuxTrayAvailable()))
 					if (quitting || window.isDestroyed()) return
-					if (!available) {
-						// 没有托盘就没有「最小化到托盘」这个选项，维持原有的最小化行为。
-						window.minimize()
-						return
-					}
-					const preference = closePreference()
-					if (preference === 'quit') {
-						void quit()
-						return
-					}
-					if (preference === 'tray') {
-						window.hide()
-						return
-					}
-					const { response, checkboxChecked } = await dialog.showMessageBox(
-						window,
-						{
-							type: 'question',
-							title: t('关闭 Novelive'),
-							message: t('关闭窗口，还是退出应用？'),
-							detail: options.active()
-								? t('最小化到托盘会保留后台制作；退出应用会停止并结束全部任务。')
-								: t('最小化到托盘会保留后台任务；退出应用会结束它们。'),
-							buttons: [t('最小化到托盘'), t('退出应用')],
-							defaultId: 0,
-							cancelId: 0,
-							noLink: true,
-							checkboxLabel: t('下次不再提醒'),
-							checkboxChecked: false,
-						},
-					)
-					if (quitting || window.isDestroyed()) return
-					if (checkboxChecked) {
-						// 记住选择：写盘失败只影响下次是否再问，不打断本次关闭。
-						void persistClosePreference(
-							response === 1 ? 'quit' : 'tray',
-						).catch((error: unknown) =>
-							console.error('Novelive could not persist close preference', error),
-						)
-					}
-					if (response === 1) void quit()
-					else window.hide()
+					if (available) window.hide()
+					else window.minimize()
 				})()
 			})
 		},

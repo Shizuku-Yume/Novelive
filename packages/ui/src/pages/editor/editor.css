@@ -1062,6 +1062,9 @@
 	height: 28px;
 	padding-block: 0;
 	font-size: var(--text-12);
+	/* 28px 高、1px 上下边框 → 内容区 26px；行盒不占满时原生 select 的文本会贴顶，
+	   这里显式给等高的行高，让「佐仓遥 / 思考」与旁边的 28px 分段控件对齐 */
+	line-height: 26px;
 }
 
 .editor-inspector-actions {

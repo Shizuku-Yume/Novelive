@@ -309,6 +309,15 @@ const api: Novelive = {
 		onboarding: {
 			done: () => ipcRenderer.invoke('novelive:onboarding-done'),
 		},
+		closeAction: {
+			get: () => ipcRenderer.invoke('novelive:close-action-get'),
+			set: (action) => ipcRenderer.invoke('novelive:close-action-set', action),
+			respond: (choice, remember) =>
+				ipcRenderer.invoke('novelive:close-action-respond', {
+					choice,
+					remember,
+				}),
+		},
 		revealPath: (target) => ipcRenderer.invoke('novelive:reveal', target),
 		openLogDir: () => ipcRenderer.invoke('novelive:open-log-dir'),
 		restartCreator: () => ipcRenderer.invoke('novelive:restart'),
@@ -318,6 +327,14 @@ const api: Novelive = {
 contextBridge.exposeInMainWorld('novelive', api)
 
 ipcRenderer.on('novelive:package-open', () => emit('package.open', undefined))
+ipcRenderer.on('novelive:close-prompt', () =>
+	emit('window.closePrompt', undefined),
+)
+ipcRenderer.on(
+	'novelive:close-action-changed',
+	(_event, action: 'ask' | 'tray' | 'quit') =>
+		emit('window.closeActionChanged', action),
+)
 
 ipcRenderer.on('novelive:locate', (_event, path: string) => {
 	// 不直接改写 hash：宿主只是想“带用户过去”，而正在播放/编辑的页面

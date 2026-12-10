@@ -1203,6 +1203,21 @@ export function createCreatorRuntime(
 		const { resumeImportWizard } = await import('./import/wizard')
 		return resumeImportWizard(projectDir)
 	})
+	registry.register('import.readParagraphs', async ({ projectDir, ranges }) => {
+		const { readImportParagraphs } = await import('./import/wizard')
+		return readImportParagraphs(projectDir, ranges)
+	})
+	registry.register('import.discard', async ({ projectDir }) => {
+		const { discardImportDraft } = await import('./import/wizard')
+		const service = await getProduction()
+		return discardImportDraft(projectDir, async (dropped) => {
+			for (const workId of dropped) {
+				await evictWorkSessions(workId)
+				await service.forget(workId)
+				publishLibraryChanged(workId)
+			}
+		})
+	})
 	// IMP-7：加入系列前的只读结构预览。
 	registry.register('import.previewJoin', async (payload, signal) => {
 		const { previewJoinStructure } = await import('./import/wizard')

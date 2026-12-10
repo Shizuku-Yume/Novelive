@@ -1,4 +1,4 @@
-import type { CommandOutput } from '@novelive/creator/contract'
+import type { CloseAction, CommandOutput } from '@novelive/creator/contract'
 import {
 	AlertTriangle,
 	BookOpen,
@@ -10,6 +10,7 @@ import {
 	FolderOpen,
 	Globe,
 	type LucideIcon,
+	Power,
 	RefreshCw,
 	RotateCcw,
 } from 'lucide-react'
@@ -149,10 +150,26 @@ export function SettingsPage() {
 	const [licensesOpen, setLicensesOpen] = useState(false)
 	const home = useHomeDir()
 	const aboutHost = window.novelive.host.about
+	const closeActionHost = window.novelive.host.closeAction
+	const [closeAction, setCloseAction] = useState<CloseAction>('ask')
+	useEffect(() => {
+		if (!closeActionHost) return
+		let active = true
+		void closeActionHost.get().then((saved) => {
+			if (active) setCloseAction(saved)
+		})
+		const off = window.novelive.on('window.closeActionChanged', (next) => {
+			setCloseAction(next)
+		})
+		return () => {
+			active = false
+			off()
+		}
+	}, [closeActionHost])
 	useEffect(() => {
 		if (!aboutHost) return
 		let active = true
-		aboutHost.info().then(
+		void aboutHost.info().then(
 			(info) => {
 				if (active) setAbout(info)
 			},
@@ -310,6 +327,25 @@ export function SettingsPage() {
 										}
 									/>
 								</SettingRow>
+								{closeActionHost && (
+									<SettingRow title={t('关闭窗口时')} icon={Power}>
+										<CompactSelect
+											aria-label={t('关闭窗口时')}
+											className={styles.rowSelect}
+											options={[
+												{ value: 'ask', label: t('每次询问') },
+												{ value: 'tray', label: t('最小化到托盘') },
+												{ value: 'quit', label: t('直接退出程序') },
+											]}
+											value={closeAction}
+											onChange={(next) => {
+												const value = next as CloseAction
+												setCloseAction(value)
+												void apply(() => closeActionHost.set(value))
+											}}
+										/>
+									</SettingRow>
+								)}
 							</Card>
 						</section>
 						<section aria-labelledby="project-settings">

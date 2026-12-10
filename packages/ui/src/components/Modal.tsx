@@ -47,21 +47,12 @@ export function Modal({
 	if (!mounted) return null
 	return createPortal(
 		<div className={styles.overlay} data-state={state}>
-			<button
-				type="button"
-				tabIndex={-1}
-				aria-hidden="true"
-				className={styles.scrim}
-				data-state={state}
-				onClick={() => {
-					if (!closeDisabled) onClose()
-				}}
-			/>
+			<div aria-hidden="true" className={styles.scrim} data-state={state} />
 			<div
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby={headingId}
-				className={`glass-panel ${styles.panel}`}
+				className={styles.panel}
 				data-state={state}
 				style={{ width: shown.width }}
 			>

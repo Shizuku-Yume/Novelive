@@ -11,7 +11,6 @@ import {
 	Upload,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { Button } from '../../../components/Button'
 import { ProgressBar } from '../../../components/Card'
 import { Banner } from '../../../components/Extended'
@@ -84,15 +83,12 @@ export function ImportPackage({
 	}>()
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<HumanizedError>()
-	const [imported, setImported] = useState<number>()
-	const [projectImported, setProjectImported] = useState<string[]>()
 	// SHR-2：导入是长操作（复制 + 解压数百 MB）——真实进度 + 可取消。
 	const [progress, setProgress] = useState<ShareProgress>()
 	// 取消点击的反馈：预取消（操作还排在队列里，宿主回报 found:false）
 	// 也必须让创作者看见——点过取消的行不再显示成一切照常。
 	const [cancelPending, setCancelPending] = useState(false)
 	const operationId = useRef<string | undefined>(undefined)
-	const navigate = useNavigate()
 	const busyRef = useRef(false)
 	useEffect(() => {
 		if (!api.onProgress) return
@@ -114,9 +110,6 @@ export function ImportPackage({
 	)
 	const canImport =
 		updates.length > 0 || works.some((entry) => entry.relation === 'new')
-	const canImportAsProject =
-		imported !== undefined || (review !== undefined && !canImport)
-
 	async function inspect() {
 		try {
 			const packagePath = await pickPackage()
@@ -136,8 +129,6 @@ export function ImportPackage({
 		setOpen(true)
 		setError(undefined)
 		setReview(undefined)
-		setImported(undefined)
-		setProjectImported(undefined)
 		setCancelPending(false)
 		let response: ShareResponse | undefined
 		try {
@@ -209,8 +200,10 @@ export function ImportPackage({
 						setError(humanizeError(response.error))
 					return
 				}
-				setProjectImported(response.result.workIds)
-				toast(t('工程副本已创建'), NotebookPen)
+				setOpen(false)
+				setReview(undefined)
+				onImported('asProject')
+				toast(t('已导入为工程'), NotebookPen)
 			} else {
 				const response = await api.call({
 					operation: 'import',
@@ -223,10 +216,11 @@ export function ImportPackage({
 						setError(humanizeError(response.error))
 					return
 				}
-				setImported(response.result.works.length)
+				setOpen(false)
+				setReview(undefined)
+				onImported('package')
 				toast(t('作品包导入完成'), CircleCheck)
 			}
-			onImported(asProject ? 'asProject' : 'package')
 		} catch (failure) {
 			setError(humanizeError(failure))
 		} finally {
@@ -264,27 +258,24 @@ export function ImportPackage({
 					if (!busy) setOpen(false)
 				}}
 				footer={
-					review &&
-					!projectImported &&
-					(imported === undefined && canImport ? (
-						<Button
-							variant="primary"
-							disabled={busy}
-							onClick={() => void importPackage(false)}
-						>
-							{updates.length ? t('确认导入与更新') : t('导入')}
-						</Button>
-					) : (
-						canImportAsProject && (
+					review ? (
+						<>
 							<Button
-								variant="primary"
+								variant="secondary"
 								disabled={busy}
 								onClick={() => void importPackage(true)}
 							>
 								{t('导入为工程')}
 							</Button>
-						)
-					))
+							<Button
+								variant="primary"
+								disabled={busy || !canImport}
+								onClick={() => void importPackage(false)}
+							>
+								{updates.length ? t('更新作品') : t('导入作品')}
+							</Button>
+						</>
+					) : undefined
 				}
 			>
 				<div className={styles.packageContent}>
@@ -334,37 +325,6 @@ export function ImportPackage({
 						) : (
 							<LoadingState text={t('正在检查作品包…')} />
 						)
-					) : projectImported ? (
-						<div role="status" className={styles.packageDone}>
-							<p>{t('已导入为新工程，可以在我的工程中编辑。')}</p>
-							{projectImported.length === 1 ? (
-								<Button
-									variant="primary"
-									onClick={() => {
-										setOpen(false)
-										navigate(`/work/${projectImported[0]}`)
-									}}
-								>
-									{t('打开工程')}
-								</Button>
-							) : (
-								// 多部作品没有唯一的工程页可去：直接带创作者落到
-								// 我的工程标签页，新建的几部工程都在那里。
-								<Button
-									variant="primary"
-									onClick={() => {
-										setOpen(false)
-										navigate('/?tab=projects')
-									}}
-								>
-									{t('查看我的工程')}
-								</Button>
-							)}
-						</div>
-					) : imported !== undefined ? (
-						<p role="status" className={styles.packageDone}>
-							{t('已导入或更新 {{count}} 部作品。', { count: imported })}
-						</p>
 					) : (
 						review && (
 							<>
@@ -437,9 +397,11 @@ export function ImportPackage({
 							</>
 						)
 					)}
-					{review && canImportAsProject && !projectImported && (
+					{review && !busy && (
 						<p className={styles.packageNote}>
-							{t('导入为工程会创建可编辑的副本，再次导出时会作为一部新作品。')}
+							{t(
+								'「导入作品」可直接游玩；「导入为工程」会解压到指定文件夹以便编辑。',
+							)}
 						</p>
 					)}
 					{error !== undefined && <ErrorNotice error={error} />}

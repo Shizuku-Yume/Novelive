@@ -23,12 +23,16 @@ export function searchSourceTool(
 		name: 'search_source',
 		label: 'search_source',
 		description:
-			'Full-text search over the original novel text of this work. Every whitespace-separated token must appear verbatim in the paragraph. ' +
+			'Full-text search over the complete original novel text of this work (including any omitted front-matter, character profiles, or appendices indexed as orig*). Every whitespace-separated token must appear verbatim in the paragraph. ' +
 			'Use it to locate scenes, quotes, names or facts before drawing conclusions; returns paragraph ids for read_source. ' +
 			'Do not use it for bible/setting content (use search_bible) or script content (use read_script).',
 		parameters,
 		async execute(_id, { query, chapterId, limit, cursor }) {
-			if (chapterId !== undefined) await requireChapter(options, chapterId)
+			if (
+				chapterId !== undefined &&
+				!options.sourceIndex.hasChapter(options.workId, chapterId)
+			)
+				await requireChapter(options, chapterId)
 			const result = options.sourceIndex.search(options.workId, query, {
 				...(chapterId !== undefined ? { chapterIds: [chapterId] } : {}),
 				...(limit !== undefined ? { limit } : {}),
@@ -64,32 +68,37 @@ export function readSourceTool(
 		name: 'read_source',
 		label: 'read_source',
 		description:
-			'Read an inclusive paragraph range of the original novel text, in document order. ' +
+			'Read an inclusive paragraph range of the original novel text, in document order (supports both arranged chapters and omitted original reference sections orig*). ' +
 			'Use it after search_source gave you paragraph ids, or to read around a scene. ' +
 			'Returns a revision-bound evidence handle and optional cursor; continue with the same range and cursor.',
 		parameters,
 		async execute(_id, { chapterId, from, to, cursor }) {
-			await requireChapter(options, chapterId)
+			const isIndexedOmitted = options.sourceIndex.hasChapter(
+				options.workId,
+				chapterId,
+			)
+			if (!isIndexedOmitted) await requireChapter(options, chapterId)
 			let rows: SourceParagraphRow[]
 			try {
 				rows = options.sourceIndex.read(options.workId, chapterId, from, to)
 			} catch (error) {
-				const chapter = await options.project.read(
-					projectFiles.chapter({
-						volumeId: options.volumeId,
-						workId: options.workId,
-						chapterId,
-					}),
-				)
 				if (
 					error instanceof Error &&
 					/not found|out of order/.test(error.message)
-				)
-					throw notFound(
-						'paragraph range',
-						`${from}–${to}`,
-						chapter.paragraphIds,
-					)
+				) {
+					const knownParagraphs = isIndexedOmitted
+						? options.sourceIndex.chapterParagraphIds(options.workId, chapterId)
+						: (
+								await options.project.read(
+									projectFiles.chapter({
+										volumeId: options.volumeId,
+										workId: options.workId,
+										chapterId,
+									}),
+								)
+							).paragraphIds
+					throw notFound('paragraph range', `${from}–${to}`, knownParagraphs)
+				}
 				throw error
 			}
 			return evidencePage(

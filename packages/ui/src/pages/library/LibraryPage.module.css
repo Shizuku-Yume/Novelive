@@ -85,6 +85,67 @@
 	opacity: 0.72;
 }
 
+.cardSelectable {
+	width: 100%;
+	border: 1px solid var(--glass-border);
+	background: var(--panel-70);
+	box-shadow: var(--shadow-glass);
+	text-align: left;
+	cursor: pointer;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out),
+		transform var(--dur-fast) var(--ease-out);
+}
+
+.cardSelectable:hover {
+	border-color: var(--hairline-strong);
+	box-shadow: var(--shadow-raised);
+}
+
+.cardSelectable:active {
+	transform: scale(0.995);
+}
+
+.cardSelected,
+.cardSelected:hover {
+	border-color: var(--accent-border-35);
+	background: var(--accent-wash);
+	box-shadow:
+		0 0 0 1px var(--accent-border-30),
+		var(--shadow-raised);
+}
+.selectBadge {
+	position: absolute;
+	top: var(--space-3);
+	right: var(--space-3);
+	z-index: 2;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border: 1.5px solid var(--hairline-strong);
+	border-radius: var(--radius-tag);
+	background: var(--surface-raised);
+	color: var(--color-on-primary);
+	pointer-events: none;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		border-color var(--dur-fast) var(--ease-out);
+}
+
+.selectBadgeChecked {
+	border-color: var(--color-primary);
+	background: var(--color-primary);
+}
+
+.groupSelectBtn {
+	margin-left: var(--space-1);
+	font-weight: 500;
+}
+
 .cover {
 	width: 88px;
 	align-self: flex-start;
@@ -327,25 +388,51 @@
 .search {
 	width: 220px;
 	height: 36px;
-	margin-left: auto;
 }
 
 .tabs {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
+	justify-content: space-between;
 	gap: var(--space-3);
-	margin-bottom: var(--space-6);
+	margin-bottom: var(--space-5);
+}
+
+.tabsTools {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-left: auto;
+}
+
+.batchBar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	margin-bottom: var(--space-5);
+	padding: var(--space-2) var(--space-4);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-inset);
+	background: var(--surface-sunken);
+}
+.batchActions {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.removalMessage {
+	display: grid;
+	gap: var(--space-3);
 }
 
 .trashChoice {
 	display: flex;
 	align-items: center;
-	gap: var(--space-2);
-	margin-top: var(--space-3);
-	font-size: var(--text-13);
-	cursor: pointer;
 }
-
 /* ---- 无法读取的作品逐条列出（LIB-1/NAV-2/IPC-07） ---- */
 
 .unreadableList {

@@ -7,6 +7,8 @@ import {
 import {
 	BookMarked,
 	BookOpen,
+	Check,
+	CheckSquare,
 	CircleAlert,
 	CircleCheck,
 	Clapperboard,
@@ -43,7 +45,7 @@ import { Banner, Details, ErrorNotice, Skeleton } from '../../components'
 import { Button } from '../../components/Button'
 import { Chip, ProgressBar } from '../../components/Card'
 import { Dropdown } from '../../components/Dropdown'
-import { ConfirmDialog } from '../../components/Extended'
+import { Checkbox, ConfirmDialog } from '../../components/Extended'
 import { TextInput } from '../../components/Form'
 import { EmptyState, Page, PageAction } from '../../components/Page'
 import { Tabs, tabPanel } from '../../components/Tabs'
@@ -319,6 +321,10 @@ type WorkCardProps = {
 	imported?: boolean
 	/** 卡片右上角 ⋯ 菜单（移除／卸载）。 */
 	actions?: ReactNode
+	/** 书库批量多选态。 */
+	selectable?: boolean
+	selected?: boolean
+	onToggleSelect?: () => void
 }
 
 /**
@@ -342,10 +348,12 @@ function shallowWorkCardProps(
 		a.mainVisual?.version === b.mainVisual?.version &&
 		a.badge === b.badge &&
 		a.imported === b.imported &&
-		a.actions === b.actions
+		a.actions === b.actions &&
+		a.selectable === b.selectable &&
+		a.selected === b.selected &&
+		a.onToggleSelect === b.onToggleSelect
 	)
 }
-
 /**
  * 书库作品卡：memo 生效的前提是父级把标量 props（id/title/计数/状态键）
  * 稳定下来——badge/actions 的 jsx 由父级按卡片参数缓存（见 useMemo），
@@ -365,6 +373,9 @@ const WorkCard = memo(function WorkCard({
 	badge,
 	imported,
 	actions,
+	selectable,
+	selected,
+	onToggleSelect,
 }: WorkCardProps) {
 	const line = statusLine({
 		state: state ?? null,
@@ -466,6 +477,27 @@ const WorkCard = memo(function WorkCard({
 	// 卡片主体是整卡链接；⋯ 菜单不是链接内容，绝对定位盖在卡片角落，
 	// 与链接平级（嵌套交互元素既不可用也不合法）。
 	const cardClass = `glass-panel nl-card-interactive ${styles.card}`
+	if (selectable)
+		return (
+			<div className={styles.cardWrap}>
+				<button
+					type="button"
+					className={`${styles.card} ${styles.cardSelectable} ${selected ? styles.cardSelected : ''}`}
+					aria-pressed={Boolean(selected)}
+					aria-labelledby={`work-title-${id}`}
+					aria-describedby={`work-progress-${id}`}
+					onClick={onToggleSelect}
+				>
+					{body}
+				</button>
+				<span
+					aria-hidden="true"
+					className={`${styles.selectBadge} ${selected ? styles.selectBadgeChecked : ''}`}
+				>
+					{selected && <Check size={12} strokeWidth={2.6} />}
+				</span>
+			</div>
+		)
 	if (!to)
 		return (
 			<div
@@ -500,17 +532,27 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 	work,
 	state,
 	reading,
+	selectable,
+	selected,
+	onToggleSelect,
 	onRequestRemoval,
 	onRelocate,
 }: {
 	work: LibraryWork
 	state: QueueState | null
 	reading?: ReadingProgress
+	selectable?: boolean
+	selected?: boolean
+	onToggleSelect?(workId: string): void
 	onRequestRemoval(target: RemoveTarget): void
 	onRelocate(entry: UnreadableEntry): void
 }) {
 	const navigate = useNavigate()
 	const { workId, title, published, chapters, mainVisual, project } = work
+	const handleToggle = useCallback(
+		() => onToggleSelect?.(workId),
+		[onToggleSelect, workId],
+	)
 	const volume = project
 		? formatVolumeLabel({
 				index: project.volumeIndex,
@@ -520,6 +562,9 @@ const ProjectWorkCard = memo(function ProjectWorkCard({
 	return (
 		<WorkCard
 			id={workId}
+			selectable={selectable}
+			selected={selected}
+			onToggleSelect={selectable ? handleToggle : undefined}
 			title={title}
 			volume={volume}
 			to={
@@ -589,6 +634,9 @@ const PackageWorkCard = memo(function PackageWorkCard({
 	chapters,
 	reading,
 	mainVisual,
+	selectable,
+	selected,
+	onToggleSelect,
 	onRequestRemoval,
 }: {
 	workId: string
@@ -598,8 +646,16 @@ const PackageWorkCard = memo(function PackageWorkCard({
 	chapters: number
 	reading?: ReadingProgress
 	mainVisual?: LibraryWork['mainVisual']
+	selectable?: boolean
+	selected?: boolean
+	onToggleSelect?(key: string): void
 	onRequestRemoval(target: RemoveTarget): void
 }) {
+	const key = `${workId}/${version}`
+	const handleToggle = useCallback(
+		() => onToggleSelect?.(key),
+		[onToggleSelect, key],
+	)
 	return (
 		<WorkCard
 			id={workId}
@@ -611,6 +667,9 @@ const PackageWorkCard = memo(function PackageWorkCard({
 			mainVisual={mainVisual}
 			badge={<Chip>v{version}</Chip>}
 			imported
+			selectable={selectable}
+			selected={selected}
+			onToggleSelect={selectable ? handleToggle : undefined}
 			actions={
 				<CardMenu
 					label={t('更多操作')}
@@ -649,11 +708,16 @@ function CardMenu({
 
 type RemoveTarget =
 	| { kind: 'work'; workId: string; title: string }
+	| { kind: 'works-batch'; works: { workId: string; title: string }[] }
 	| {
 			kind: 'package'
 			workId: string
 			version: number
 			title: string
+	  }
+	| {
+			kind: 'packages-batch'
+			packages: { workId: string; version: number; title: string }[]
 	  }
 	| { kind: 'unreadable'; entry: UnreadableEntry }
 
@@ -714,6 +778,29 @@ export function LibraryPage() {
 	const [removal, setRemoval] = useState<RemoveTarget>()
 	const [removeTrash, setRemoveTrash] = useState(false)
 	const [removeBusy, setRemoveBusy] = useState(false)
+	const [selectMode, setSelectMode] = useState(false)
+	const [selectedWorkIds, setSelectedWorkIds] = useState<Set<string>>(
+		() => new Set(),
+	)
+	const [selectedPackageKeys, setSelectedPackageKeys] = useState<Set<string>>(
+		() => new Set(),
+	)
+
+	const exitSelectMode = useCallback(() => {
+		setSelectMode(false)
+		setSelectedWorkIds(new Set())
+		setSelectedPackageKeys(new Set())
+	}, [])
+
+	useEffect(() => {
+		if (!selectMode) return
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape' || removal !== undefined) return
+			exitSelectMode()
+		}
+		window.addEventListener('keydown', onKeyDown)
+		return () => window.removeEventListener('keydown', onKeyDown)
+	}, [selectMode, removal, exitSelectMode])
 
 	useEffect(() => {
 		if (!installed) return
@@ -879,6 +966,90 @@ export function LibraryPage() {
 		(entry: UnreadableEntry) => void relocateUnreadable(entry),
 		[relocateUnreadable],
 	)
+	const toggleSelectWork = useCallback((workId: string) => {
+		setSelectedWorkIds((prev) => {
+			const next = new Set(prev)
+			if (next.has(workId)) next.delete(workId)
+			else next.add(workId)
+			return next
+		})
+	}, [])
+	const toggleSelectPackage = useCallback((key: string) => {
+		setSelectedPackageKeys((prev) => {
+			const next = new Set(prev)
+			if (next.has(key)) next.delete(key)
+			else next.add(key)
+			return next
+		})
+	}, [])
+	const toggleSelectGroup = useCallback((workIds: string[]) => {
+		setSelectedWorkIds((prev) => {
+			const next = new Set(prev)
+			const allSelected = workIds.every((id) => prev.has(id))
+			for (const id of workIds) {
+				if (allSelected) next.delete(id)
+				else next.add(id)
+			}
+			return next
+		})
+	}, [])
+
+	const activeVisibleCount =
+		tab === 'projects' ? visibleWorks.length : visiblePackages.length
+	const selectedVisibleCount =
+		tab === 'projects'
+			? visibleWorks.filter((w) => selectedWorkIds.has(w.workId)).length
+			: visiblePackages.filter((p) =>
+					selectedPackageKeys.has(`${p.workId}/${p.version}`),
+				).length
+	const allVisibleSelected =
+		activeVisibleCount > 0 && selectedVisibleCount === activeVisibleCount
+	const canMultiSelect =
+		(tab === 'projects' && store.works.length > 0) ||
+		(tab === 'imported' && packages.length > 0)
+
+	const toggleSelectAllVisible = () => {
+		if (tab === 'projects') {
+			setSelectedWorkIds((prev) => {
+				const next = new Set(prev)
+				if (allVisibleSelected) {
+					for (const w of visibleWorks) next.delete(w.workId)
+				} else {
+					for (const w of visibleWorks) next.add(w.workId)
+				}
+				return next
+			})
+		} else {
+			setSelectedPackageKeys((prev) => {
+				const next = new Set(prev)
+				if (allVisibleSelected) {
+					for (const p of visiblePackages)
+						next.delete(`${p.workId}/${p.version}`)
+				} else {
+					for (const p of visiblePackages) next.add(`${p.workId}/${p.version}`)
+				}
+				return next
+			})
+		}
+	}
+
+	const requestBatchRemoval = () => {
+		if (tab === 'projects') {
+			const works = store.works
+				.filter((w) => selectedWorkIds.has(w.workId))
+				.map((w) => ({ workId: w.workId, title: w.title }))
+			if (works.length) setRemoval({ kind: 'works-batch', works })
+		} else {
+			const items = packages
+				.filter((p) => selectedPackageKeys.has(`${p.workId}/${p.version}`))
+				.map((p) => ({
+					workId: p.workId,
+					version: p.version,
+					title: p.title,
+				}))
+			if (items.length) setRemoval({ kind: 'packages-batch', packages: items })
+		}
+	}
 
 	async function confirmRemoval() {
 		if (!removal) return
@@ -887,11 +1058,6 @@ export function LibraryPage() {
 			if (removal.kind === 'package') {
 				if (!installed) return
 				const outcome = await installed.remove(removal.workId, removal.version)
-				// 卸载结果必须照实说：系统没有回收站（或回收站失败）时归档的
-				// .novelive 原地保留在 文档/Novelive/导入的作品——不告诉创作者，
-				// 他们会以为文件已经没了。共享安装（系列包多部作品）在最后一部
-				// 卸载前按设计保留安装内容与归档（keptForSeries）——那是正常
-				// 路径，不需要警告，也不算「没有回收站」。
 				if (outcome.archived || 'keptForSeries' in outcome)
 					toast(t('已卸载，存档与已读记录保留'))
 				else
@@ -910,6 +1076,88 @@ export function LibraryPage() {
 							),
 					),
 				)
+			} else if (removal.kind === 'packages-batch') {
+				if (!installed) return
+				const removedKeys = new Set<string>()
+				let failed = 0
+				for (const item of removal.packages) {
+					try {
+						await installed.remove(item.workId, item.version)
+						removedKeys.add(`${item.workId}/${item.version}`)
+					} catch {
+						failed += 1
+					}
+				}
+				setPackages((current) =>
+					current.filter(
+						(pack) => !removedKeys.has(`${pack.workId}/${pack.version}`),
+					),
+				)
+				if (failed > 0) {
+					toast(
+						t('已卸载 {{ok}} 部作品，{{failed}} 部卸载失败', {
+							ok: removedKeys.size,
+							failed,
+						}),
+						CircleAlert,
+					)
+				} else {
+					toast(
+						t('已卸载 {{count}} 部作品，存档与已读记录保留', {
+							count: removedKeys.size,
+						}),
+					)
+				}
+				exitSelectMode()
+			} else if (removal.kind === 'works-batch') {
+				let ok = 0
+				let trashed = 0
+				let trashFailed = 0
+				let failed = 0
+				for (const item of removal.works) {
+					try {
+						const result = await window.novelive.call('library.remove', {
+							workId: item.workId,
+							trash: removeTrash,
+						}).promise
+						ok += 1
+						if (result.trashError) trashFailed += 1
+						else if (result.trashed) trashed += 1
+					} catch {
+						failed += 1
+					}
+				}
+				if (failed > 0) {
+					toast(
+						t('已移除 {{ok}} 部作品，{{failed}} 部移除失败', { ok, failed }),
+						CircleAlert,
+					)
+				} else if (trashFailed > 0) {
+					toast(
+						t(
+							'已从书库移除 {{ok}} 部作品；有 {{count}} 个工程文件夹没能移入回收站',
+							{
+								ok,
+								count: trashFailed,
+							},
+						),
+						CircleAlert,
+					)
+				} else if (trashed > 0) {
+					toast(
+						t('已从书库移除 {{count}} 部作品，工程文件夹已移入回收站', {
+							count: ok,
+						}),
+					)
+				} else {
+					toast(
+						t('已从书库移除 {{count}} 部作品，工程文件保留在原位置', {
+							count: ok,
+						}),
+					)
+				}
+				void refreshLibrary()
+				exitSelectMode()
 			} else {
 				const workId =
 					removal.kind === 'unreadable' ? removal.entry.workId : removal.workId
@@ -928,8 +1176,6 @@ export function LibraryPage() {
 				void refreshLibrary()
 			}
 			setRemoval(undefined)
-			// 回收站勾选按次生效：成功移除后复位，下一部作品的移除对话框
-			// 不能带着上一部留下的破坏性默认勾选打开。
 			setRemoveTrash(false)
 		} catch (failure) {
 			const error = humanizeError(failure)
@@ -952,6 +1198,52 @@ export function LibraryPage() {
 				),
 				confirm: t('卸载'),
 			}
+		if (removal.kind === 'packages-batch') {
+			const sample = removal.packages
+				.slice(0, 5)
+				.map((item) => `《${item.title}》`)
+				.join('、')
+			const listText =
+				removal.packages.length > 5
+					? t('{{sample}} 等 {{count}} 部作品', {
+							sample,
+							count: removal.packages.length,
+						})
+					: sample
+			return {
+				title: t('批量卸载 {{count}} 部作品？', {
+					count: removal.packages.length,
+				}),
+				message: t(
+					'确定卸载 {{list}}？安装内容与作品包文件会移入回收站，存档和已读记录都会保留。',
+					{ list: listText },
+				),
+				confirm: t('批量卸载'),
+			}
+		}
+		if (removal.kind === 'works-batch') {
+			const sample = removal.works
+				.slice(0, 5)
+				.map((item) => `《${item.title}》`)
+				.join('、')
+			const listText =
+				removal.works.length > 5
+					? t('{{sample}} 等 {{count}} 部作品', {
+							sample,
+							count: removal.works.length,
+						})
+					: sample
+			return {
+				title: t('从书库移除这 {{count}} 部作品？', {
+					count: removal.works.length,
+				}),
+				message: t(
+					'书库会忘掉 {{list}}，默认工程文件原样保留在磁盘上，之后可以重新导入或重新定位找回。',
+					{ list: listText },
+				),
+				confirm: t('批量移除'),
+			}
+		}
 		if (removal.kind === 'unreadable')
 			return {
 				title: t('从书库移除这部作品？'),
@@ -968,7 +1260,6 @@ export function LibraryPage() {
 			confirm: t('移除'),
 		}
 	})()
-
 	return (
 		<Page
 			title={t('书库')}
@@ -1046,23 +1337,81 @@ export function LibraryPage() {
 							id="library"
 							label={t('书库')}
 							active={tab}
-							onChange={setTab}
+							onChange={(nextTab) => {
+								setTab(nextTab)
+								exitSelectMode()
+							}}
 							tabs={[
 								{ key: 'projects', label: t('我的工程'), icon: NotebookPen },
 								{ key: 'imported', label: t('导入的作品'), icon: PlayCircle },
 							]}
 						/>
-						{(store.works.length > 1 || packages.length > 1) && (
-							<TextInput
-								type="search"
-								className={styles.search}
-								value={query}
-								onChange={setQuery}
-								placeholder={t('搜索作品或系列')}
-								aria-label={t('搜索作品或系列')}
-							/>
-						)}
+						<div className={styles.tabsTools}>
+							{(store.works.length > 1 || packages.length > 1) && (
+								<TextInput
+									type="search"
+									className={styles.search}
+									value={query}
+									onChange={setQuery}
+									placeholder={t('搜索作品或系列')}
+									aria-label={t('搜索作品或系列')}
+								/>
+							)}
+							{canMultiSelect && (
+								<Button
+									size="sm"
+									variant={selectMode ? 'primary' : 'secondary'}
+									icon={CheckSquare}
+									onClick={() => {
+										if (selectMode) exitSelectMode()
+										else setSelectMode(true)
+									}}
+								>
+									{selectMode ? t('退出多选') : t('多选')}
+								</Button>
+							)}
+						</div>
 					</div>
+					{selectMode && canMultiSelect && (
+						<div className={styles.batchBar}>
+							<Checkbox
+								checked={allVisibleSelected}
+								label={
+									selectedVisibleCount > 0
+										? t('已选 {{count}} / {{total}} 部', {
+												count: selectedVisibleCount,
+												total: activeVisibleCount,
+											})
+										: t('全选当前列表')
+								}
+								onChange={toggleSelectAllVisible}
+							/>
+							<div className={styles.batchActions}>
+								<Button
+									size="sm"
+									variant="danger"
+									icon={tab === 'projects' ? Trash2 : PackageX}
+									disabled={
+										tab === 'projects'
+											? selectedWorkIds.size === 0
+											: selectedPackageKeys.size === 0
+									}
+									onClick={requestBatchRemoval}
+								>
+									{tab === 'projects'
+										? t('批量移除 ({{count}})', {
+												count: selectedWorkIds.size,
+											})
+										: t('批量卸载 ({{count}})', {
+												count: selectedPackageKeys.size,
+											})}
+								</Button>
+								<Button size="sm" variant="ghost" onClick={exitSelectMode}>
+									{t('完成')}
+								</Button>
+							</div>
+						</div>
+					)}
 					{tab === 'projects' ? (
 						<section
 							{...tabPanel('library', 'projects')}
@@ -1169,29 +1518,48 @@ export function LibraryPage() {
 													strokeWidth={1.8}
 												/>
 												{group.title}
-												<Dropdown
-													label={t('更多')}
-													className={styles.groupMenu}
-													trigger={
-														<Ellipsis
-															aria-hidden="true"
-															size={15}
-															strokeWidth={1.8}
-														/>
-													}
-													items={[
-														{
-															label: t('在文件夹中显示'),
-															icon: FolderSearch,
-															disabled: !window.novelive.host.revealPath,
-															onSelect: () =>
-																void window.novelive.host.revealPath?.({
-																	root: group.key,
-																	path: '.',
-																}),
-														},
-													]}
-												/>
+												{selectMode && group.works.length > 1 ? (
+													<Button
+														size="sm"
+														variant="ghost"
+														className={styles.groupSelectBtn}
+														onClick={() =>
+															toggleSelectGroup(
+																group.works.map((w) => w.workId),
+															)
+														}
+													>
+														{group.works.every((w) =>
+															selectedWorkIds.has(w.workId),
+														)
+															? t('取消本系列')
+															: t('全选本系列')}
+													</Button>
+												) : (
+													<Dropdown
+														label={t('更多')}
+														className={styles.groupMenu}
+														trigger={
+															<Ellipsis
+																aria-hidden="true"
+																size={15}
+																strokeWidth={1.8}
+															/>
+														}
+														items={[
+															{
+																label: t('在文件夹中显示'),
+																icon: FolderSearch,
+																disabled: !window.novelive.host.revealPath,
+																onSelect: () =>
+																	void window.novelive.host.revealPath?.({
+																		root: group.key,
+																		path: '.',
+																	}),
+															},
+														]}
+													/>
+												)}
 											</h2>
 										)}
 										<ul className={styles.grid}>
@@ -1201,6 +1569,9 @@ export function LibraryPage() {
 														work={work}
 														state={queueStateMemoized(queue, work.workId)}
 														reading={reading[work.workId]}
+														selectable={selectMode}
+														selected={selectedWorkIds.has(work.workId)}
+														onToggleSelect={toggleSelectWork}
 														onRequestRemoval={requestRemoval}
 														onRelocate={relocateEntry}
 													/>
@@ -1269,6 +1640,11 @@ export function LibraryPage() {
 														reading[installedProgressKey(workId, version)]
 													}
 													mainVisual={mainVisual}
+													selectable={selectMode}
+													selected={selectedPackageKeys.has(
+														`${workId}/${version}`,
+													)}
+													onToggleSelect={toggleSelectPackage}
 													onRequestRemoval={requestRemoval}
 												/>
 											</li>
@@ -1284,18 +1660,22 @@ export function LibraryPage() {
 				open={removal !== undefined}
 				title={removalCopy.title}
 				message={
-					removal?.kind === 'work' ? (
-						<>
-							{removalCopy.message}
-							<label className={styles.trashChoice}>
-								<input
-									type="checkbox"
+					removal?.kind === 'work' || removal?.kind === 'works-batch' ? (
+						<div className={styles.removalMessage}>
+							<span>{removalCopy.message}</span>
+							<div className={styles.trashChoice}>
+								<Checkbox
 									checked={removeTrash}
-									onChange={(event) => setRemoveTrash(event.target.checked)}
+									disabled={removeBusy}
+									label={
+										removal.kind === 'works-batch'
+											? t('同时把所选工程文件夹移入回收站')
+											: t('同时把工程文件夹移入回收站')
+									}
+									onChange={setRemoveTrash}
 								/>
-								{t('同时把工程文件夹移入回收站')}
-							</label>
-						</>
+							</div>
+						</div>
 					) : (
 						removalCopy.message
 					)

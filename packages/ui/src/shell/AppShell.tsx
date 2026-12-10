@@ -1073,6 +1073,11 @@ export function AppShell() {
 				</ScrollArea>
 				{agentPresence.mounted && panelWorkId && (
 					<div className={styles.agentOverlay} data-state={agentPresence.state}>
+						<div
+							aria-hidden="true"
+							className={styles.agentScrim}
+							data-state={agentPresence.state}
+						/>
 						<AgentPanel
 							key={panelWorkId}
 							workId={panelWorkId}

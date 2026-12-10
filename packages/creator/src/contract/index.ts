@@ -467,6 +467,8 @@ export interface WindowState {
 	fullscreen: boolean
 }
 
+export type CloseAction = 'ask' | 'tray' | 'quit'
+
 export interface NoveliveEvents {
 	'creator.ready': { generation: number }
 	'creator.down': { generation: number }
@@ -483,8 +485,11 @@ export interface NoveliveEvents {
 	 * 把用户从当前页面拽走。
 	 */
 	'shell.navigate': { path: string }
+	/** 点击关闭窗口且偏好为「每次询问」时，通知界面弹出关闭确认框。 */
+	'window.closePrompt': undefined
+	/** 关闭窗口偏好变更时同步给设置页。 */
+	'window.closeActionChanged': CloseAction
 }
-
 export interface Novelive {
 	call<K extends Command>(
 		command: K,
@@ -567,8 +572,16 @@ export interface Novelive {
 		onboarding?: {
 			done(): Promise<void>
 		}
+		/** Window close behavior: ask every time, minimize to tray, or quit directly. */
+		closeAction?: {
+			get(): Promise<CloseAction>
+			set(action: CloseAction): Promise<void>
+			respond(
+				choice: 'tray' | 'quit' | 'cancel',
+				remember: boolean,
+			): Promise<void>
+		}
 		appState(): Promise<HostState>
-		/** Reveals a project file in the OS file manager (desktop only). */
 		revealPath?(target: { root: string; path: string }): Promise<void>
 		openLogDir(): Promise<void>
 		restartCreator(): Promise<void>

@@ -25,12 +25,18 @@ export interface IllustrationImportFinding {
 
 /** Thumbnails are generated for at most this many illustrations (document
  * order); every illustration is still imported to the cache and selectable. */
-export const ILLUSTRATION_PREVIEW_LIMIT = 40
+export const ILLUSTRATION_PREVIEW_LIMIT = 120
 
 export async function importIllustrations(
 	project: Project,
 	bytes: Uint8Array,
 	book: ExtractedBook,
+	offsets: {
+		idStart?: number
+		volumeOffset?: number
+		chapterOffset?: number
+		previewRemaining?: number
+	} = {},
 ): Promise<{
 	illustrations: StoredIllustration[]
 	findings: IllustrationImportFinding[]
@@ -50,8 +56,13 @@ export async function importIllustrations(
 		)
 		const illustrations: StoredIllustration[] = []
 		const findings: IllustrationImportFinding[] = []
+		const idStart = offsets.idStart ?? 0
+		const volumeOffset = offsets.volumeOffset ?? 0
+		const chapterOffset = offsets.chapterOffset ?? 0
+		const previewLimit = offsets.previewRemaining ?? ILLUSTRATION_PREVIEW_LIMIT
+		let previewCount = 0
 		for (const [index, location] of book.illustrations.entries()) {
-			const id = `illustration-${index + 1}`
+			const id = `illustration-${idStart + index + 1}`
 			const fail = (reason: string) =>
 				findings.push({ note: `插图 ${location.archivePath} ${reason}` })
 			const entry = entries.find(
@@ -81,7 +92,7 @@ export async function importIllustrations(
 					})
 					.png()
 					.toBuffer()
-				if (index < ILLUSTRATION_PREVIEW_LIMIT)
+				if (previewCount < previewLimit) {
 					preview = await sharp(image)
 						.resize({
 							width: 192,
@@ -91,6 +102,8 @@ export async function importIllustrations(
 						})
 						.png()
 						.toBuffer()
+					previewCount++
+				}
 			} catch (error) {
 				// A corrupt or undecodable image does not vanish: it reaches the
 				// wizard as a visible finding with the decoder's reason (documented
@@ -111,8 +124,8 @@ export async function importIllustrations(
 			await project.writeFile(cachePath, image)
 			illustrations.push({
 				id,
-				volume: location.volume,
-				chapter: location.chapter,
+				volume: location.volume + volumeOffset,
+				chapter: location.chapter + chapterOffset,
 				...(location.paragraph === undefined
 					? {}
 					: { paragraph: location.paragraph }),

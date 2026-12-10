@@ -41,7 +41,6 @@ import { extractPdf } from '../pdf'
 import {
 	decodeTxt,
 	detectTxtEncoding,
-	importTxt,
 	parseTxt,
 	type TxtEncoding,
 	TxtEncodingError,
@@ -61,6 +60,15 @@ import {
 	type WizardIllustration,
 } from './illustrations'
 import { joinImportedVolumes, type RegisterImported } from './join'
+import { indexOmittedSource } from './omitted-source'
+
+export {
+	indexOmittedSource,
+	OMITTED_CHAPTER_PREFIX,
+	type OmittedSourceSection,
+	omittedOriginalChapters,
+	projectOmittedSections,
+} from './omitted-source'
 
 /** 导入向导的持久状态（可恢复向导 / 未核对标记共用） */
 type WizardState = {
@@ -124,13 +132,26 @@ export async function isImportReviewPending(
 	return !started
 }
 
+export interface ParagraphRange {
+	start: number
+	end: number
+}
+
+export interface ImportLayoutChapter {
+	title: string
+	start: number
+	end?: number
+	ranges?: ParagraphRange[]
+}
+
 export interface ImportLayout {
 	title: string
 	language: string
 	autoFinalize: boolean
 	confirmFirstChapter: boolean
-	/** `start` is the chapter's first paragraph across the whole book. */
-	chapters: { title: string; start: number }[]
+	/** `start` is the chapter's first paragraph across the whole book; `end` (exclusive)
+	 * or `ranges` allows deleting chapters or merging across deleted gaps. */
+	chapters: ImportLayoutChapter[]
 	/** `start` is the index of the volume's first chapter. */
 	volumes: { title: string; start: number }[]
 }
@@ -255,6 +276,17 @@ function sameVisualReference(a: string, b: string) {
 	return resolve(a) === resolve(b)
 }
 
+export function resolvedChapterRanges(
+	chapters: readonly ImportLayoutChapter[],
+	index: number,
+	totalParagraphs: number,
+): ParagraphRange[] {
+	const chapter = chapters[index]
+	if (chapter.ranges?.length) return chapter.ranges
+	const end = chapter.end ?? chapters[index + 1]?.start ?? totalParagraphs
+	return [{ start: chapter.start, end }]
+}
+
 function suggestedLayout(
 	structure: TxtStructure,
 	title: string,
@@ -277,6 +309,7 @@ function suggestedLayout(
 		chapters: chapters.map(({ chapter, start }) => ({
 			title: chapter.title,
 			start,
+			end: start + chapter.paragraphs.length,
 		})),
 		volumes,
 	}
@@ -285,16 +318,22 @@ function suggestedLayout(
 export function validateLayout(layout: ImportLayout, paragraphs: number) {
 	const { chapters, volumes } = layout
 	if (!layout.title.trim()) throw invalid('invalid_layout', '作品名不能为空')
-	if (!chapters.length || chapters[0].start !== 0)
-		throw invalid('invalid_layout', '第一章必须从正文开头开始')
+	if (!chapters.length) throw invalid('invalid_layout', '至少保留一个章节')
+	let prevEnd = 0
 	for (const [i, chapter] of chapters.entries()) {
 		if (!chapter.title.trim())
 			throw invalid('invalid_layout', `第 ${i + 1} 章缺少标题`)
-		if (
-			chapter.start > paragraphs ||
-			(i && chapter.start < chapters[i - 1].start)
-		)
-			throw invalid('invalid_layout', '章节划分顺序无效')
+		const ranges = resolvedChapterRanges(chapters, i, paragraphs)
+		if (!ranges.length) throw invalid('invalid_layout', '章节划分顺序无效')
+		for (const range of ranges) {
+			if (
+				range.start < prevEnd ||
+				range.end < range.start ||
+				range.end > paragraphs
+			)
+				throw invalid('invalid_layout', '章节划分顺序无效')
+			prevEnd = range.end
+		}
 	}
 	if (!volumes.length || volumes[0].start !== 0)
 		throw invalid('invalid_layout', '第一卷必须从第一章开始')
@@ -309,7 +348,7 @@ export function validateLayout(layout: ImportLayout, paragraphs: number) {
 	}
 }
 
-/** Rebuilds volumes and chapters from the M1a structure; the suggested layout reproduces it exactly. */
+/** Rebuilds volumes and chapters from the M1a structure; supports deleted chapters and exact paragraph ranges. */
 export function applyLayout(
 	structure: TxtStructure,
 	layout: ImportLayout,
@@ -318,7 +357,9 @@ export function applyLayout(
 	const paragraphs = sources.flatMap(({ chapter }) => chapter.paragraphs)
 	validateLayout(layout, paragraphs.length)
 	const { chapters } = layout
-	const end = (i: number) => chapters[i + 1]?.start ?? paragraphs.length
+	const chapterRangeList = chapters.map((_, i) =>
+		resolvedChapterRanges(chapters, i, paragraphs.length),
+	)
 	const notes = chapters.map(() => [] as string[])
 	const lines = chapters.map(() => 1)
 	const seen = new Map<number, number>()
@@ -328,9 +369,13 @@ export function applyLayout(
 		const exact = chapters.flatMap((item, i) =>
 			item.start === start ? [i] : [],
 		)
-		const target = exact.length
-			? exact[Math.min(rank, exact.length - 1)]
-			: chapters.findLastIndex((item) => item.start < start)
+		let target = exact.length ? exact[Math.min(rank, exact.length - 1)] : -1
+		if (target === -1) {
+			target = chapterRangeList.findIndex((ranges) =>
+				ranges.some((range) => start >= range.start && start < range.end),
+			)
+		}
+		if (target === -1) continue
 		notes[target].push(...chapter.notes)
 		if (!rank && exact.length) lines[target] = chapter.line
 	}
@@ -341,22 +386,22 @@ export function applyLayout(
 			.slice(volume.start, layout.volumes[v + 1]?.start ?? chapters.length)
 			.map((chapter, offset) => {
 				const i = volume.start + offset
+				const selectedParagraphs = chapterRangeList[i].flatMap((range) =>
+					paragraphs.slice(range.start, range.end),
+				)
 				return {
 					chapterId: `ch${String(i + 1).padStart(4, '0')}`,
 					title: chapter.title.trim(),
 					line: lines[i],
-					paragraphs: paragraphs
-						.slice(chapter.start, end(i))
-						.map((paragraph, p) => ({
-							id: `p${String(p + 1).padStart(4, '0')}`,
-							text: paragraph.text,
-						})),
+					paragraphs: selectedParagraphs.map((paragraph, p) => ({
+						id: `p${String(p + 1).padStart(4, '0')}`,
+						text: paragraph.text,
+					})),
 					notes: notes[i],
 				}
 			}),
 	}))
 }
-
 function findingParagraphs(structure: TxtStructure) {
 	const sources = originals(structure)
 	return structure.findings.map((finding) => {
@@ -746,34 +791,116 @@ export async function resumeImportWizard(projectDir: string) {
 	}
 }
 
-/**
- * 加入已有系列前的只读结构预览（IMP-7）：把原文按提取/标题规则拆成
- * 卷与章节，让创作者在确认前看到将要新增的划分。不落盘、不注册。
- */
-export async function previewJoinStructure(options: {
-	sourcePath: string
-	encoding?: TxtEncoding
-	signal?: AbortSignal
-}) {
-	const extension = extname(options.sourcePath).toLowerCase()
+/** 读取指定段落范围的正文（核对页右侧内容查看器按章按需加载）。 */
+export async function readImportParagraphs(
+	projectDir: string,
+	ranges: readonly ParagraphRange[],
+): Promise<{ paragraphs: { index: number; text: string }[] }> {
+	using project = await Project.open(projectDir)
+	const report = (await project.read(projectFiles.importReport)) as WizardReport
+	const all = originals(report.structure).flatMap(({ chapter }) =>
+		chapter.paragraphs.map((paragraph) => paragraph.text),
+	)
+	const result: { index: number; text: string }[] = []
+	for (const range of ranges) {
+		const from = Math.max(0, Math.min(range.start, all.length))
+		const to = Math.max(from, Math.min(range.end, all.length))
+		for (let index = from; index < to; index++) {
+			result.push({ index, text: all[index] })
+		}
+	}
+	return { paragraphs: result }
+}
+
+/** 清理未完成核对且未开始制作的导入草稿工程（向导回退第一步改文件后重新导入用）。 */
+export async function discardImportDraft(
+	projectDir: string,
+	release?: (workIds: string[]) => Promise<void>,
+): Promise<{ discarded: boolean }> {
+	let ids: string[] = []
+	try {
+		using project = await Project.open(projectDir)
+		const state = await readWizardState(project.root)
+		if (!state || state.reviewed) return { discarded: false }
+		ids = await workIds(project)
+		for (const id of ids) {
+			const started = project.database
+				.prepare('SELECT 1 FROM chapter WHERE work_id = ? LIMIT 1')
+				.get(id)
+			if (started) return { discarded: false }
+		}
+	} catch (error) {
+		if (isFsError(error, 'ENOENT', 'ENOTDIR')) return { discarded: false }
+		throw error
+	}
+	await release?.(ids)
+	await rm(projectDir, { recursive: true, force: true })
+	return { discarded: true }
+}
+
+const genericVolumeTitles: Record<string, true> = {
+	'': true,
+	正文: true,
+	全文: true,
+	contents: true,
+	内容: true,
+	第一卷: true,
+	前言: true,
+}
+
+function detectSourceFormat(
+	sourcePath: string,
+): ImportWizardView['format'] | undefined {
+	const extension = extname(sourcePath).toLowerCase()
 	const format =
 		extension === '.md' || extension === '.markdown'
 			? 'markdown'
 			: extension.slice(1)
-	if (!['txt', 'epub', 'markdown', 'docx', 'pdf'].includes(format))
+	if (['txt', 'epub', 'markdown', 'docx', 'pdf'].includes(format))
+		return format as ImportWizardView['format']
+	return undefined
+}
+
+function fileStem(sourcePath: string) {
+	const name = basename(sourcePath)
+	const ext = extname(name)
+	return (ext ? name.slice(0, -ext.length) : name).trim() || name
+}
+
+type ParsedSource = {
+	sourcePath: string
+	format: ImportWizardView['format']
+	bytes: Buffer
+	encoding?: TxtEncoding
+	book?: ExtractedBook
+	structure: TxtStructure
+	findings: { note: string }[]
+}
+
+async function parseOneSource(
+	sourcePath: string,
+	encoding: TxtEncoding | undefined,
+	signal: AbortSignal | undefined,
+): Promise<
+	| { status: 'ok'; source: ParsedSource }
+	| {
+			status: 'encoding'
+			candidates: { encoding: TxtEncoding; preview: string }[]
+	  }
+	| { status: 'unsupported'; format: 'pdf'; reason: 'no_extractable_text' }
+	| ReturnType<typeof importFailure>
+> {
+	const format = detectSourceFormat(sourcePath)
+	if (!format)
 		return importFailure(
-			extension.slice(1) || 'txt',
+			extname(sourcePath).slice(1) || 'txt',
 			invalid('unsupported_source_format', '不支持的原文格式'),
 		)
-	options.signal?.throwIfAborted()
-	const bytes = await readFile(options.sourcePath)
-	options.signal?.throwIfAborted()
-	let book: ExtractedBook | undefined
-	let decodedText: string | undefined
+	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+	const bytes = await readFile(sourcePath)
+	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 	if (format === 'txt') {
-		// 与 import.file 同一套编码门：多候选时先让创作者选编码再预览，
-		// 否则预览的章节标题可能全是乱码。
-		if (!options.encoding) {
+		if (!encoding) {
 			const candidates = detectTxtEncoding(bytes)
 			if (!candidates.length)
 				return importFailure(
@@ -782,50 +909,163 @@ export async function previewJoinStructure(options: {
 				)
 			if (candidates.length > 1)
 				return {
-					status: 'encoding' as const,
+					status: 'encoding',
 					candidates: candidates.map(({ encoding, preview }) => ({
 						encoding,
 						preview,
 					})),
 				}
 		}
+		let decoded: ReturnType<typeof decodeTxt>
 		try {
-			decodedText = decodeTxt(bytes, options.encoding).text
+			decoded = decodeTxt(bytes, encoding)
 		} catch (error) {
 			if (error instanceof TxtEncodingError)
 				return importFailure(format, invalid(error.code, error.message))
 			throw error
 		}
-	} else {
-		let extraction: ImportExtraction
-		try {
-			extraction = await {
-				epub: extractEpub,
-				markdown: extractMarkdown,
-				docx: extractDocx,
-				pdf: extractPdf,
-			}[format as 'epub' | 'markdown' | 'docx' | 'pdf'](bytes)
-		} catch (error) {
-			return importFailure(format, error)
+		const structure = parseTxt(decoded.text)
+		return {
+			status: 'ok',
+			source: {
+				sourcePath,
+				format,
+				bytes,
+				encoding: decoded.encoding,
+				structure,
+				findings: [],
+			},
 		}
-		if (extraction.status === 'unsupported') return extraction
-		book = extraction.book
 	}
-	options.signal?.throwIfAborted()
-	const volumes =
-		book?.volumes ??
-		parseTxt(decodedText ?? '').volumes.map((volume) => ({
+	let extraction: ImportExtraction
+	try {
+		extraction = await {
+			epub: extractEpub,
+			markdown: extractMarkdown,
+			docx: extractDocx,
+			pdf: extractPdf,
+		}[format](bytes)
+	} catch (error) {
+		return importFailure(format, error)
+	}
+	if (extraction.status === 'unsupported') return extraction
+	const book = extraction.book
+	const findings: { note: string }[] = []
+	if (format === 'epub' && 'findings' in extraction) {
+		findings.push(
+			...(extraction.findings as { note: string }[]).map(({ note }) => ({
+				note,
+			})),
+		)
+	}
+	let chapterIndex = 0
+	const structure: TxtStructure = {
+		findings: [],
+		volumes: book.volumes.map((volume, v) => ({
+			volumeId: `v${String(v + 1).padStart(4, '0')}`,
 			title: volume.title,
 			chapters: volume.chapters.map((chapter) => ({
+				chapterId: `ch${String(++chapterIndex).padStart(4, '0')}`,
 				title: chapter.title,
-				paragraphs: chapter.paragraphs.map((paragraph) => paragraph.text),
+				line: chapterIndex,
+				paragraphs: chapter.paragraphs.map((text, p) => ({
+					id: `p${String(p + 1).padStart(4, '0')}`,
+					text,
+				})),
 				notes: chapter.notes,
 			})),
-		}))
+		})),
+	}
+	return {
+		status: 'ok',
+		source: {
+			sourcePath,
+			format,
+			bytes,
+			book,
+			structure,
+			findings,
+		},
+	}
+}
+
+function combineStructures(sources: readonly ParsedSource[]): {
+	structure: TxtStructure
+	volumeOffsets: number[]
+	chapterOffsets: number[]
+} {
+	const multi = sources.length > 1
+	const volumes: TxtVolume[] = []
+	const findings: TxtStructure['findings'] = []
+	const volumeOffsets: number[] = []
+	const chapterOffsets: number[] = []
+	let volumeCounter = 0
+	let chapterCounter = 0
+	let lineOffset = 0
+	for (const source of sources) {
+		volumeOffsets.push(volumeCounter)
+		chapterOffsets.push(chapterCounter)
+		const stem = fileStem(source.sourcePath)
+		const singleVolume = source.structure.volumes.length === 1
+		for (const finding of source.structure.findings) {
+			findings.push({ ...finding, line: finding.line + lineOffset })
+		}
+		let maxLineInSource = 0
+		for (const volume of source.structure.volumes) {
+			volumeCounter++
+			const rawTitle = volume.title.trim()
+			const volumeTitle =
+				multi && singleVolume && genericVolumeTitles[rawTitle.toLowerCase()]
+					? stem
+					: rawTitle || stem
+			const chapters = volume.chapters.map((chapter) => {
+				chapterCounter++
+				if (chapter.line > maxLineInSource) maxLineInSource = chapter.line
+				return {
+					...chapter,
+					chapterId: `ch${String(chapterCounter).padStart(4, '0')}`,
+					line: chapter.line + lineOffset,
+				}
+			})
+			volumes.push({
+				volumeId: `v${String(volumeCounter).padStart(4, '0')}`,
+				title: volumeTitle,
+				chapters,
+			})
+		}
+		lineOffset += Math.max(maxLineInSource, 1) + 10
+	}
+	return {
+		structure: { volumes, findings },
+		volumeOffsets,
+		chapterOffsets,
+	}
+}
+
+/**
+ * 加入已有系列前的只读结构预览（IMP-7）：把原文（支持多文件）按提取/标题规则拆成
+ * 卷与章节，让创作者在确认前看到将要新增的划分。不落盘、不注册。
+ */
+export async function previewJoinStructure(options: {
+	sourcePath: string
+	sourcePaths?: string[]
+	encoding?: TxtEncoding
+	signal?: AbortSignal
+}) {
+	const paths = options.sourcePaths?.length
+		? options.sourcePaths
+		: [options.sourcePath]
+	const parsedSources: ParsedSource[] = []
+	for (const path of paths) {
+		const parsed = await parseOneSource(path, options.encoding, options.signal)
+		if (parsed.status !== 'ok') return parsed
+		parsedSources.push(parsed.source)
+	}
+	const { structure } = combineStructures(parsedSources)
 	return {
 		status: 'preview' as const,
-		format: format as ImportWizardView['format'],
-		volumes: volumes.map((volume) => ({
+		format: parsedSources[0].format,
+		volumes: structure.volumes.map((volume) => ({
 			title: volume.title,
 			chapters: volume.chapters.map((chapter) => chapter.title),
 		})),
@@ -844,8 +1084,10 @@ function folderName(title: string) {
 export async function importTxtProject(
 	options: {
 		sourcePath: string
+		sourcePaths?: string[]
 		folder: string
 		title: string
+		language?: string
 		encoding?: TxtEncoding
 		join?: ImportJoinTarget
 		/** 取消信号：中断后工程目录整体回滚（IMP-3/IPC-11） */
@@ -855,97 +1097,58 @@ export async function importTxtProject(
 	},
 	register?: RegisterImported,
 ) {
-	return importProject(options, 'txt', register)
+	return importProject(options, register)
 }
 
 export async function importFileProject(
 	options: Parameters<typeof importTxtProject>[0],
 	register?: RegisterImported,
 ) {
-	const extension = extname(options.sourcePath).toLowerCase()
-	const format =
-		extension === '.md' || extension === '.markdown'
-			? 'markdown'
-			: extension.slice(1)
-	if (!['txt', 'epub', 'markdown', 'docx', 'pdf'].includes(format))
-		return importFailure(
-			extname(options.sourcePath).slice(1) || 'txt',
-			invalid('unsupported_source_format', '不支持的原文格式'),
-		)
-	return importProject(options, format as ImportWizardView['format'], register)
+	return importProject(options, register)
 }
 
 async function importProject(
 	options: Parameters<typeof importTxtProject>[0],
-	format: ImportWizardView['format'],
 	register?: RegisterImported,
 ) {
 	// 取消贯穿四个真实阶段（IMP-3）：读文件 / 解析提取 / 写入工程 / 复制素材。
-	// 提取器本身还不支持中断，但每个阶段边界都会检查信号；取消或失败都会
-	// 走到末尾的整体回滚——不留下半个工程文件夹，也不留下作品绑定。
 	const { signal, progress } = options
 	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+	const paths = options.sourcePaths?.length
+		? options.sourcePaths
+		: [options.sourcePath]
 	progress?.('read')
-	const bytes = await readFile(options.sourcePath)
-	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
-	if (format === 'txt' && !options.encoding) {
-		const candidates = detectTxtEncoding(bytes)
-		if (!candidates.length)
-			return importFailure(
-				format,
-				invalid('unknown_encoding', '无法识别原文编码'),
-			)
-		if (candidates.length > 1)
-			return {
-				status: 'encoding' as const,
-				candidates: candidates.map(({ encoding, preview }) => ({
-					encoding,
-					preview,
-				})),
-			}
-	}
 	progress?.('parse')
-	let book: ExtractedBook | undefined
-	const extractionFindings: { note: string }[] = []
-	if (format !== 'txt') {
-		let extraction: ImportExtraction
-		try {
-			extraction = await {
-				epub: extractEpub,
-				markdown: extractMarkdown,
-				docx: extractDocx,
-				pdf: extractPdf,
-			}[format](bytes)
-		} catch (error) {
-			// Every import failure — extraction or wizard — surfaces through the
-			// same command-output shape; the UI maps the code to localized copy.
-			// importFailure keeps any typed code (ImportFailureError, and the
-			// format-specific Docx/Markdown errors) and falls back per format.
-			return importFailure(format, error)
-		}
-		if (extraction.status === 'unsupported') return extraction
-		book = extraction.book
-		if (format === 'epub' && 'findings' in extraction)
-			// The extraction finding keeps a machine-readable code internally;
-			// the wizard contract is strict about keys, so only the localized
-			// note crosses into the report and the UI.
-			extractionFindings.push(
-				...(extraction.findings as { note: string }[]).map(({ note }) => ({
-					note,
-				})),
-			)
+	const parsedSources: ParsedSource[] = []
+	for (const path of paths) {
+		const parsed = await parseOneSource(path, options.encoding, signal)
+		if (parsed.status !== 'ok') return parsed
+		parsedSources.push(parsed.source)
 	}
 	if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+	const primaryFormat = parsedSources[0].format
+	const { structure, volumeOffsets, chapterOffsets } =
+		combineStructures(parsedSources)
 	if (options.join) {
 		try {
-			// 加入系列同样推进四个阶段（IMP-3）：写入新卷是大型加入里最慢的
-			// 一段，build/copy 必须在 join 前后如实发布，进度条不能冻在 2/4。
 			progress?.('build')
+			const combinedVolumes = structure.volumes.map((volume) => ({
+				title: volume.title,
+				chapters: volume.chapters.map((chapter) => ({
+					title: chapter.title,
+					paragraphs: chapter.paragraphs.map((p) => p.text),
+					notes: chapter.notes,
+				})),
+			}))
 			const result = await joinImportedVolumes(
 				options,
-				bytes,
-				format,
-				book,
+				parsedSources[0].bytes,
+				primaryFormat,
+				{
+					format: 'markdown',
+					metadata: { language: options.language },
+					volumes: combinedVolumes,
+				},
 				register,
 			)
 			if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
@@ -953,7 +1156,7 @@ async function importProject(
 			return result
 		} catch (error) {
 			if (error instanceof ImportFailureError)
-				return importFailure(format, error)
+				return importFailure(primaryFormat, error)
 			throw error
 		}
 	}
@@ -977,7 +1180,7 @@ async function importProject(
 	} catch (error) {
 		if (isFsError(error, 'EEXIST'))
 			return importFailure(
-				format,
+				primaryFormat,
 				invalid('project_folder_exists', `该位置已有同名文件夹：${root}`),
 			)
 		throw error
@@ -989,78 +1192,88 @@ async function importProject(
 		// readImportWizard 完整还原继续核对。
 		await writeWizardState(root, { reviewed: false })
 		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
-		if (book) {
-			let chapterIndex = 0
-			const structure: TxtStructure = {
-				findings: [],
-				volumes: book.volumes.map((volume, v) => ({
-					volumeId: `v${String(v + 1).padStart(4, '0')}`,
-					title: volume.title,
-					chapters: volume.chapters.map((chapter) => ({
-						chapterId: `ch${String(++chapterIndex).padStart(4, '0')}`,
-						title: chapter.title,
-						line: chapterIndex,
-						paragraphs: chapter.paragraphs.map((text, p) => ({
-							id: `p${String(p + 1).padStart(4, '0')}`,
-							text,
-						})),
-						notes: chapter.notes,
-					})),
-				})),
+		const title = options.title.trim()
+		const firstEncoding = parsedSources.find((s) => s.encoding)?.encoding
+		// 目标语言优先使用向导传入的应用语言，不再盲目猜测原著语言。
+		const language = options.language?.trim() || 'zh-CN'
+		await writeTxtLayout(opened, structure.volumes, {
+			title,
+			language,
+			signal,
+		})
+		await opened.writeFile(
+			projectFiles.original(
+				primaryFormat === 'markdown' ? 'md' : primaryFormat,
+			),
+			parsedSources[0].bytes,
+		)
+		if (parsedSources.length > 1) {
+			for (const [index, source] of parsedSources.entries()) {
+				const ext = source.format === 'markdown' ? 'md' : source.format
+				await opened.writeFile(
+					`source/originals/${String(index + 1).padStart(2, '0')}-${folderName(fileStem(source.sourcePath))}.${ext}`,
+					source.bytes,
+				)
 			}
-			const title = options.title.trim()
-			const language = book.metadata.language ?? 'zh-CN'
-			await writeTxtLayout(opened, structure.volumes, { title, language })
-			await opened.writeFile(
-				projectFiles.original(format === 'markdown' ? 'md' : format),
-				bytes,
+		}
+		const series = await opened.read(projectFiles.series)
+		await opened.write(projectFiles.series, {
+			...series,
+			volumeIds: structure.volumes.map((volume) => volume.volumeId),
+		})
+		progress?.('copy')
+		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
+		const allIllustrations: StoredIllustration[] = []
+		const importFindings: { note: string }[] = []
+		let previewRemaining = 120
+		for (const [index, source] of parsedSources.entries()) {
+			importFindings.push(...source.findings)
+			if (!source.book) continue
+			const imported = await importIllustrations(
+				opened,
+				source.bytes,
+				source.book,
+				{
+					idStart: allIllustrations.length,
+					volumeOffset: volumeOffsets[index],
+					chapterOffset: chapterOffsets[index],
+					previewRemaining,
+				},
 			)
-			const report: WizardReport = {
-				formatVersion,
-				format,
-				structure,
-				volumeSuggestions: structure.volumes.map((volume) => ({
+			const withPreviews = imported.illustrations.filter(
+				(item) => item.preview !== undefined,
+			).length
+			previewRemaining = Math.max(0, previewRemaining - withPreviews)
+			allIllustrations.push(...imported.illustrations)
+			importFindings.push(...imported.findings)
+		}
+		const allChapters = structure.volumes.flatMap((volume) => volume.chapters)
+		const report: WizardReport = {
+			formatVersion,
+			format: primaryFormat,
+			...(firstEncoding ? { encoding: firstEncoding } : {}),
+			structure,
+			volumeSuggestions: structure.volumes
+				.filter((volume) => volume.chapters.length)
+				.map((volume) => ({
 					title: volume.title,
 					firstChapterId: volume.chapters[0].chapterId,
 					lastChapterId: volume.chapters[volume.chapters.length - 1].chapterId,
 				})),
-				check: { title, language, chapterFindings: [] },
-			}
-			await opened.write(projectFiles.importReport, report)
-			const series = await opened.read(projectFiles.series)
-			await opened.write(projectFiles.series, {
-				...series,
-				volumeIds: structure.volumes.map((volume) => volume.volumeId),
-			})
-		} else {
-			try {
-				await importTxt(opened, bytes, {
-					title: options.title.trim(),
-					encoding: options.encoding,
-				})
-			} catch (error) {
-				if (error instanceof ImportFailureError) throw error
-				if (error instanceof TxtEncodingError)
-					throw new ImportFailureError(error.code, error.message)
-				throw error
-			}
-		}
-		progress?.('copy')
-		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
-		const report = (await opened.read(
-			projectFiles.importReport,
-		)) as WizardReport
-		const imported = book
-			? await importIllustrations(opened, bytes, book)
-			: { illustrations: [], findings: [] }
-		const importFindings = [...extractionFindings, ...imported.findings]
-		const next: WizardReport = {
-			...report,
-			illustrations: imported.illustrations,
-			selectedIllustrations: [],
+			check: {
+				title,
+				language,
+				chapterFindings: findingParagraphs(structure).map((finding) => ({
+					chapterId: allChapters[0]?.chapterId ?? 'ch0001',
+					note: finding.record,
+				})),
+			},
+			illustrations: allIllustrations,
+			// 默认选中全部提取出的原书插画，作为人物与设计的核心参考；用户可按需取消不需要的图。
+			selectedIllustrations: allIllustrations.map((item) => item.id),
 			...(importFindings.length ? { importFindings } : {}),
 		}
-		await opened.write(projectFiles.importReport, next)
+		await opened.write(projectFiles.importReport, report)
 		const result = await readImportWizard(opened)
 		await register?.(result.workIds, result.projectDir)
 		return result
@@ -1069,7 +1282,8 @@ async function importProject(
 		// 然后把中断转成类型化 cancelled 抛给命令层（IMP-3）。
 		await rm(root, { recursive: true, force: true })
 		if (signal?.aborted) throw { code: 'cancelled', message: '已取消' }
-		if (error instanceof ImportFailureError) return importFailure(format, error)
+		if (error instanceof ImportFailureError)
+			return importFailure(primaryFormat, error)
 		throw error
 	}
 }
@@ -1120,7 +1334,7 @@ async function reviseProject(
 			throw invalid('invalid_illustration_selection', '插图选择无效')
 		return candidate
 	})
-	if (selected.length > 3) throw invalid('reference_limit', '最多选择 3 张插图')
+	// 不再限制原书插图选择数量：所有勾选插图都会在准备阶段进入裁切与人物对应。
 	// 视觉想法（spec「导入向导的视觉想法」）：输入缺省时沿用报告里的现状
 	// （核对中途的恢复不丢已落盘的选择）；给了就以输入为准整份替换。
 	// references 里混着两种路径：已入库的工程内路径（恢复向导重新核对时
@@ -1185,8 +1399,8 @@ async function reviseProject(
 		uploads.push({ target, bytes: await readFile(entry) })
 		ideaReferences.push(target)
 	}
-	if (ideaReferences.length > 8)
-		throw invalid('reference_limit', '视觉想法参考图最多 8 张')
+	if (ideaReferences.length > 50)
+		throw invalid('reference_limit', '参考图最多 50 张')
 	const volumes = applyLayout(report.structure, layout)
 	const ids = await workIds(project)
 	if (
@@ -1303,7 +1517,7 @@ async function reviseProject(
 							starts.findLastIndex((start) => start <= finding.paragraph),
 							0,
 						)
-					].chapterId,
+					]?.chapterId ?? chapters[0].chapterId,
 				note: finding.record,
 			})),
 		},
@@ -1316,6 +1530,9 @@ async function reviseProject(
 		title,
 		volumeIds: volumes.map((volume) => volume.volumeId),
 	})
+	// 删除的章节/分卷只影响编排顺序与展示内容；把未纳入展示目录的原书片段同步写入
+	// SourceIndex，保证后续通读、设定集整理与所有 Agent 始终掌握完整原文。
+	await indexOmittedSource(project)
 	// writeTxtLayout reuses work ids by volume index, so merging volumes drops
 	// the trailing works along with their files — 它们已在文件交换之前
 	// 释放完毕（见上方的 CON-2 顺序说明）。

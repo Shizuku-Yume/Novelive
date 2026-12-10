@@ -456,8 +456,15 @@ export function WorkPage() {
 	)
 	return (
 		<Page
-			title={<span className={local.srOnly}>{title}</span>}
-			compactHeader
+			eyebrow={
+				project
+					? t('{{series}} · {{volume}}', {
+							series: project.seriesTitle,
+							volume: formatVolumeLabel({ index: project.volumeIndex }),
+						})
+					: title
+			}
+			title={t('概览')}
 			actions={
 				<div className={local.actions}>
 					{exporting && share && pickDestination && exportTarget && (

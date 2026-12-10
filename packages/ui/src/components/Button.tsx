@@ -96,8 +96,8 @@ export function IconButton({
 		<button
 			type="button"
 			aria-label={label}
-			title={label}
 			{...rest}
+			title={'title' in rest ? rest.title : label}
 			className={['nl-icon-btn', styles.icon, className]
 				.filter(Boolean)
 				.join(' ')}

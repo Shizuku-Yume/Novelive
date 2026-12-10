@@ -127,13 +127,22 @@ const flows: Record<
 	},
 }
 
-function Steps({ current, path }: { current: number; path: Path }) {
+function Steps({
+	current,
+	path,
+	onSelect,
+}: {
+	current: number
+	path: Path
+	onSelect?: (step: number) => void
+}) {
 	const steps = [t('界面语言'), t('创作还是游玩'), t('使用流程')]
 	return (
 		<Stepper
 			className={styles.steps}
 			steps={path === 'play' ? steps : [...steps, t('模型配置')]}
 			current={current}
+			onStepClick={onSelect}
 		/>
 	)
 }
@@ -273,7 +282,7 @@ export function WelcomePage() {
 				</div>
 				{step === 0 && (
 					<section className={`glass-panel ${styles.card}`} key={0}>
-						<Steps current={0} path={path} />
+						<Steps current={0} path={path} onSelect={setStep} />
 						<h1 className="headline">{t('欢迎使用 Novelive')}</h1>
 						<fieldset className={styles.languages}>
 							<legend className="label-caps label-caps-zh">
@@ -311,7 +320,7 @@ export function WelcomePage() {
 				)}
 				{step === 1 && (
 					<section className={`glass-panel ${styles.card}`} key={1}>
-						<Steps current={1} path={path} />
+						<Steps current={1} path={path} onSelect={setStep} />
 						<h1 className="headline">{t('创作还是游玩')}</h1>
 						<div className={styles.paths}>
 							{(
@@ -360,7 +369,7 @@ export function WelcomePage() {
 						className={`glass-panel ${styles.card} ${styles.cardFlow}`}
 						key={2}
 					>
-						<Steps current={2} path={path} />
+						<Steps current={2} path={path} onSelect={setStep} />
 						<h1 className="headline">{t(flow.title)}</h1>
 						<ol className={styles.flow}>
 							{flow.steps.map(([Icon, title, desc], index) => (
@@ -409,7 +418,7 @@ export function WelcomePage() {
 				)}
 				{step === 3 && (
 					<section className={`glass-panel ${styles.card}`} key={3}>
-						<Steps current={3} path="create" />
+						<Steps current={3} path="create" onSelect={setStep} />
 						<div className={styles.modelTitle}>
 							<h1 className="headline">{t('模型配置')}</h1>
 							<Tooltip text={t('Key 只保存在本机配置文件中')}>

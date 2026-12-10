@@ -290,29 +290,56 @@
 	clip-path: inset(50%);
 }
 
+/* Novelive Agent 侧窗与制作队列 Drawer、Modal 统一遮罩暗度与层叠关系（z-index: 90，低于 Modal 的 100） */
 .agentOverlay {
+	position: fixed;
+	inset: var(--titlebar-height) 0 0;
+	z-index: 90;
+}
+
+.agentScrim {
 	position: absolute;
 	inset: 0;
-	z-index: 50;
-	pointer-events: none;
+	background: var(--overlay-scrim);
 }
 
-.agentOverlay > * {
-	pointer-events: auto;
+.agentScrim[data-state="enter"] {
+	animation: scrim-in var(--dur-fast) var(--ease-enter) forwards;
 }
 
-.agentOverlay[data-state="exit"] > * {
-	pointer-events: none;
-}
-
-.agentOverlay[data-state="enter"] {
-	animation: drawer-in var(--dur-sheet) var(--ease-enter) forwards;
+.agentScrim[data-state="exit"] {
+	animation: scrim-out var(--dur-exit) var(--ease-exit) forwards;
 }
 
 .agentOverlay[data-state="exit"] {
-	animation: drawer-out var(--dur-exit) var(--ease-exit) forwards;
+	pointer-events: none;
 }
 
+.agentOverlay[data-state="enter"] > aside {
+	animation: agent-edge-in var(--dur-sheet) var(--ease-enter) forwards;
+}
+
+.agentOverlay[data-state="exit"] > aside {
+	animation: agent-edge-out var(--dur-exit) var(--ease-exit) forwards;
+}
+
+@keyframes agent-edge-in {
+	from {
+		transform: translateX(100%);
+	}
+	to {
+		transform: translateX(0);
+	}
+}
+
+@keyframes agent-edge-out {
+	from {
+		transform: translateX(0);
+	}
+	to {
+		transform: translateX(100%);
+	}
+}
 /* 切换菜单的分组标题（禁用菜单项）不参与悬停高亮，呈现为安静的分组标签。
    `.nl-dropdown-item` 是全局工具类，这条规则语义上适用于所有禁用菜单项。 */
 :global(.nl-dropdown-item):disabled:hover {

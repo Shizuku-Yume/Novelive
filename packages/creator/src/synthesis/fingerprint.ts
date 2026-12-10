@@ -118,6 +118,8 @@ export interface SynthesisOptions {
 	language: string
 	requirements?: string
 	incremental?: boolean
+	/** Omitted original reference sections (`origNNNN`) included in reading/evidence so synthesis sees the full book. */
+	referenceChapterIds?: readonly string[]
 	/** Digests of earlier volumes, carried into the arcs pass as context. */
 	previousDigests?: readonly { summary: string }[]
 	scope?: ProjectScope

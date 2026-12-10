@@ -5,6 +5,10 @@ import {
 	type VolumeDigest,
 } from '@novelive/format/model'
 import { withAgentWorkflow } from '../agent/trace-context.js'
+import {
+	indexOmittedSource,
+	projectOmittedSections,
+} from '../import/wizard/omitted-source'
 import type { TextConnection } from '../models/text'
 import {
 	type PreviewChapter,
@@ -45,10 +49,11 @@ export interface PrepareVolumeOptions
 /** Everything the synthesis of one volume needs, previews already stored. */
 export interface PreparedVolume {
 	chapterIds: string[]
+	/** Deleted/omitted original sections preserved so synthesis and Agents see the full book. */
+	referenceChapterIds?: string[]
 	previews: ChapterPreview[]
 	digests: PreviewDigest[]
 }
-
 /**
  * First phase of volume preparation: read the volume's chapter texts and run
  * the per-chapter previews plus volume digest. Independent per volume — the
@@ -66,8 +71,8 @@ export async function prepareChapters(
 	}: PrepareVolumeOptions,
 ): Promise<PreparedVolume> {
 	const series = await project.read(projectFiles.series)
-	if (!series.volumeIds.includes(volumeId))
-		throw new Error(`Unknown project volume: ${volumeId}`)
+	const volumeIndex = series.volumeIds.indexOf(volumeId)
+	if (volumeIndex === -1) throw new Error(`Unknown project volume: ${volumeId}`)
 	const volume = await project.read(projectFiles.volume(volumeId))
 	const works = await Promise.all(
 		volume.workIds.map((workId) =>
@@ -75,8 +80,22 @@ export async function prepareChapters(
 		),
 	)
 	const chapterIds = works.flatMap((work) => work.chapterIds)
-	if (!chapterIds.length) return { chapterIds, previews: [], digests: [] }
-	const chapters: PreviewChapter[] = []
+	if (!chapterIds.length)
+		return { chapterIds, referenceChapterIds: [], previews: [], digests: [] }
+	// 创作者在核对阶段删掉的章节/分卷只影响编排顺序与展示内容；
+	// 对应分卷的被删原书片段（人物表、设定附录等）在此一并送入通读与索引，
+	// 保证设定集合成与所有 Agent 始终掌握完整原文。
+	const omittedSections = (await projectOmittedSections(project)).filter(
+		(section) => section.volumeIndex === volumeIndex,
+	)
+	if (omittedSections.length) await indexOmittedSource(project)
+	const workId = volume.workIds[0]
+	const chapters: PreviewChapter[] = omittedSections.map((section) => ({
+		chapterId: section.id,
+		volumeId,
+		paragraphs: section.paragraphs,
+		...(workId ? { workId } : {}),
+	}))
 	for (const chapterId of chapterIds) {
 		options.signal?.throwIfAborted()
 		const body = (
@@ -105,13 +124,15 @@ export async function prepareChapters(
 				? { onChapterDone: previewProgress.onChapterDone }
 				: {}),
 		})
-	const workId = volume.workIds[0]
 	const preview = workId
 		? await withUsage(project, workId, 'preview', runPreview)
 		: await runPreview()
-	return { chapterIds, ...preview }
+	return {
+		chapterIds,
+		referenceChapterIds: omittedSections.map((section) => section.id),
+		...preview,
+	}
 }
-
 /**
  * Second phase: synthesize a prepared volume. Runs in volume order in the
  * series preparer so volume N+1's bible patch builds on volume N's
@@ -159,6 +180,7 @@ export async function synthesizePreparedVolume(
 		prepared.chapterIds,
 		{
 			...options,
+			referenceChapterIds: prepared.referenceChapterIds,
 			scope:
 				options.scope ??
 				(works.length === 1

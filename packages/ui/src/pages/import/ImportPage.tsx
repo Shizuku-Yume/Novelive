@@ -5,6 +5,7 @@ import {
 	type VisualIdea,
 } from '@novelive/creator/contract'
 import {
+	ArrowLeft,
 	ArrowRight,
 	FileText,
 	FolderOpen,
@@ -29,18 +30,18 @@ import { ModelPreflightNotice } from '../../components/ModelPreflightNotice'
 import { Page } from '../../components/Page'
 import { useToast } from '../../components/Toast'
 import { type HumanizedError, humanizeError } from '../../format/errors'
-import { msg, scoped } from '../../i18n'
+import { i18n, msg, scoped } from '../../i18n'
 import { workRoute } from '../../routes/production'
 import type { ShellOutletContext } from '../../shell/AppShell'
 import styles from './ImportPage.module.css'
-import type { ImportLayout } from './layout'
+import { chapterRanges, type ImportLayout } from './layout'
 import { Review } from './Review'
+import { SortableSourceList } from './SortableSourceList'
 import {
 	DropZone,
 	encodingNames,
 	extensionOf,
 	extIcon,
-	FileRow,
 	fileName,
 	PickerField,
 	WizardStepper,
@@ -71,34 +72,47 @@ const stageLabels: Record<ImportStage, string> = {
 	copy: msg('正在复制参考素材'),
 }
 
-/** 布局是否与后端建议完全一致（IMP-6）：恢复建议划分后与建议相同就不再付一次完整重写。 */
-function sameLayout(a: ImportLayout, b: ImportLayout) {
-	return (
-		a.title.trim() === b.title.trim() &&
-		a.language === b.language &&
-		a.autoFinalize === b.autoFinalize &&
-		a.confirmFirstChapter === b.confirmFirstChapter &&
-		a.chapters.length === b.chapters.length &&
-		a.chapters.every(
-			(chapter, i) =>
-				chapter.title === b.chapters[i].title &&
-				chapter.start === b.chapters[i].start,
-		) &&
-		a.volumes.length === b.volumes.length &&
-		a.volumes.every(
-			(volume, i) =>
-				volume.title === b.volumes[i].title &&
-				volume.start === b.volumes[i].start,
-		)
+/** 布局是否与后端建议完全一致（IMP-6）：包含章节范围与删章对比，防止改动被误判为未修改。 */
+function sameLayout(a: ImportLayout, b: ImportLayout, paragraphs: number) {
+	if (
+		a.title.trim() !== b.title.trim() ||
+		a.language !== b.language ||
+		a.autoFinalize !== b.autoFinalize ||
+		a.confirmFirstChapter !== b.confirmFirstChapter ||
+		a.chapters.length !== b.chapters.length ||
+		a.volumes.length !== b.volumes.length
 	)
+		return false
+	for (let i = 0; i < a.volumes.length; i++) {
+		if (
+			a.volumes[i].title !== b.volumes[i].title ||
+			a.volumes[i].start !== b.volumes[i].start
+		)
+			return false
+	}
+	for (let i = 0; i < a.chapters.length; i++) {
+		if (a.chapters[i].title !== b.chapters[i].title) return false
+		const ra = chapterRanges(a, i, paragraphs)
+		const rb = chapterRanges(b, i, paragraphs)
+		if (ra.length !== rb.length) return false
+		for (let j = 0; j < ra.length; j++) {
+			if (ra[j].start !== rb[j].start || ra[j].end !== rb[j].end) return false
+		}
+	}
+	return true
 }
 
+function formatTagFor(path: string) {
+	const ext = extensionOf(path)
+	if (ext === 'markdown' || ext === 'md') return 'MD'
+	return ext ? ext.toUpperCase() : t('原文')
+}
 export function ImportPage() {
 	const { config, library } = useOutletContext<ShellOutletContext>()
 	const navigate = useNavigate()
 	const [searchParams] = useSearchParams()
 	const toast = useToast()
-	const [source, setSource] = useState('')
+	const [sources, setSources] = useState<string[]>([])
 	const [title, setTitleState] = useState('')
 	// 创作者一旦亲手碰过作品名（哪怕清空），自动填名就永久让位——
 	// 对话框应答是异步的，晚到的文件名绝不能盖掉创作者的手笔。
@@ -115,6 +129,11 @@ export function ImportPage() {
 	const [candidates, setCandidates] = useState<Candidates>()
 	const [encoding, setEncoding] = useState<Encoding>()
 	const [wizard, setWizard] = useState<Wizard>()
+	// 记住当前草稿工程对应的第一步输入签名，回退第一步未改文件时可直接切回核对/插图步，
+	// 修改后再点「下一步」会自动清理未核对草稿并重新导入。
+	const [importedSignature, setImportedSignature] = useState<string>()
+	const [activeStep, setActiveStep] = useState<0 | 1 | 2>(0)
+	const [maxStep, setMaxStep] = useState<0 | 1 | 2>(0)
 	const [joining, setJoining] = useState(false)
 	const [joinTarget, setJoinTarget] = useState<CommandOutput<'import.target'>>()
 	const [joinTargetError, setJoinTargetError] = useState<string>()
@@ -132,7 +151,18 @@ export function ImportPage() {
 	const activeCall = useRef<{ cancel(): void } | undefined>(undefined)
 	const location =
 		folder ?? (config && 'projectDir' in config ? config.projectDir : '')
-
+	const defaultLanguage =
+		(config && 'language' in config && config.language) ||
+		i18n.language ||
+		'zh-CN'
+	const currentSignature = JSON.stringify({
+		sources,
+		location,
+		title: title.trim(),
+		encoding: encoding ?? '',
+		joining,
+		joinTarget: joinTarget?.projectDir ?? '',
+	})
 	// IMP-1 / IPC-11：从书库或作品页带着 ?resume=<projectDir> 进来时，
 	// 后端重建向导视图，直接从核对步骤继续——不重新开始、不重复创建工程。
 	const resumeDir = searchParams.get('resume') ?? ''
@@ -161,6 +191,8 @@ export function ImportPage() {
 					setSelectedIllustrations(result.selectedIllustrations)
 					setVisualIdea(result.visualIdea)
 					setLayout(result.layout)
+					setActiveStep(1)
+					setMaxStep(2)
 					setResuming(undefined)
 				},
 				(failure) => {
@@ -228,34 +260,39 @@ export function ImportPage() {
 		}
 	}
 
-	const acceptSource = useCallback((path: string) => {
-		// 自动填名只在创作者还没碰过作品名时生效：对话框应答是异步的，
-		// 创作者可能在应答落定前已经开始输入/清空——晚到的自动填名
-		// 绝不能覆盖创作者的手笔（把清空改回文件名会让「下一步」在
-		// 作品名其实被清空的情况下错误放行）。
-		setSource(path)
-		setTitleState((current) =>
-			titleTouched.current
-				? current
-				: fileName(path).replace(/\.(txt|epub|md|markdown|docx|pdf)$/i, ''),
+	const addSources = useCallback((paths: string[]) => {
+		const valid = paths.filter((item) =>
+			sourceExtensions.includes(extensionOf(item)),
 		)
+		if (!valid.length) return false
+		setSources((prev) => {
+			const next = [...prev]
+			for (const path of valid) {
+				if (!next.includes(path)) next.push(path)
+			}
+			if (!titleTouched.current && next.length > 0) {
+				setTitleState(
+					fileName(next[0]).replace(/\.(txt|epub|md|markdown|docx|pdf)$/i, ''),
+				)
+			}
+			return next
+		})
 		setCandidates(undefined)
 		setEncoding(undefined)
 		setJoinPreview(undefined)
 		setJoinConfirmed(false)
+		return true
 	}, [])
 
 	const pickSource = () =>
 		run(async () => {
-			const [path] = await window.novelive.pickFiles('source')
-			if (!path) return
-			acceptSource(path)
+			const picked = await window.novelive.pickFiles('source')
+			if (!picked.length) return
+			addSources(picked)
 		})
 	const dropSource = (paths: string[]) => {
-		const path = paths.find((item) =>
-			sourceExtensions.includes(extensionOf(item)),
-		)
-		if (!path) {
+		const added = addSources(paths)
+		if (!added) {
 			setError({
 				message: t('这份文件不是支持的原文格式。'),
 				hint: t('支持 TXT、EPUB、Markdown、DOCX、PDF'),
@@ -263,12 +300,34 @@ export function ImportPage() {
 			return
 		}
 		setError(undefined)
-		acceptSource(path)
 	}
-	const removeSource = () => {
-		setSource('')
+	const removeSource = (path: string) => {
+		setSources((prev) => prev.filter((item) => item !== path))
 		setCandidates(undefined)
 		setEncoding(undefined)
+		setJoinPreview(undefined)
+		setJoinConfirmed(false)
+	}
+	const reorderSources = (fromIndex: number, toIndex: number) => {
+		if (fromIndex === toIndex) return
+		setSources((prev) => {
+			if (
+				fromIndex < 0 ||
+				fromIndex >= prev.length ||
+				toIndex < 0 ||
+				toIndex >= prev.length
+			)
+				return prev
+			const next = [...prev]
+			const [item] = next.splice(fromIndex, 1)
+			next.splice(toIndex, 0, item)
+			if (!titleTouched.current && next.length > 0) {
+				setTitleState(
+					fileName(next[0]).replace(/\.(txt|epub|md|markdown|docx|pdf)$/i, ''),
+				)
+			}
+			return next
+		})
 		setJoinPreview(undefined)
 		setJoinConfirmed(false)
 	}
@@ -297,9 +356,11 @@ export function ImportPage() {
 	// 错误就地显示，创作者可以换文件或先选编码。
 	const loadJoinPreview = (chosen?: Encoding) =>
 		run(async () => {
+			if (!sources.length) return
 			setJoinTargetError(undefined)
 			const result = await window.novelive.call('import.previewJoin', {
-				sourcePath: source,
+				sourcePath: sources[0],
+				sourcePaths: sources,
 				encoding: chosen ?? encoding,
 			}).promise
 			if (result.status === 'error') {
@@ -321,6 +382,27 @@ export function ImportPage() {
 
 	const start = () =>
 		run(async () => {
+			if (!sources.length) return
+			// 回退第一步但未修改任何文件或位置：直接回到既有核对状态，不重复创建工程。
+			if (
+				!joining &&
+				wizard &&
+				layout &&
+				importedSignature === currentSignature
+			) {
+				setActiveStep(1)
+				return
+			}
+			// 回退第一步并修改了文件/名称/目录：先清理上次未核对的草稿工程，避免同名目录报错。
+			if (!joining && wizard && !resumeDir) {
+				await window.novelive.call('import.discard', {
+					projectDir: wizard.projectDir,
+				}).promise
+				setWizard(undefined)
+				setLayout(undefined)
+				setImportedSignature(undefined)
+				setMaxStep(0)
+			}
 			// IMP-4：提交前重新校验 join 目标——选择后目标工程可能被移动或删除。
 			if (joining && joinTarget) {
 				try {
@@ -336,9 +418,11 @@ export function ImportPage() {
 				}
 			}
 			const call = window.novelive.call('import.file', {
-				sourcePath: source,
+				sourcePath: sources[0],
+				sourcePaths: sources,
 				folder: joining ? (joinTarget?.projectDir ?? '') : location,
 				title: joining ? (joinTarget?.title ?? '') : title.trim(),
+				language: defaultLanguage,
 				encoding,
 				join:
 					joining && joinTarget
@@ -387,6 +471,9 @@ export function ImportPage() {
 			setSelectedIllustrations(result.selectedIllustrations)
 			setVisualIdea(result.visualIdea)
 			setLayout(result.layout)
+			setImportedSignature(currentSignature)
+			setActiveStep(1)
+			setMaxStep(2)
 		})
 	const finish = () =>
 		run(async () => {
@@ -403,7 +490,11 @@ export function ImportPage() {
 			// 还是旧值。视觉想法同理：只改了画风/补充要求/参考图也触发一次 revise。
 			// 补充要求按落盘形状比较——后端只持久化非空白(trim 后)的文本，用户
 			// 敲入又清空、或只敲了空白都不该白白付一次整卷重写。
-			const layoutUnchanged = sameLayout(layout, wizard.layout)
+			const layoutUnchanged = sameLayout(
+				layout,
+				wizard.layout,
+				wizard.paragraphs,
+			)
 			const visualIdeaChanged =
 				visualIdea.styleId !== wizard.visualIdea.styleId ||
 				(visualIdea.extraStyleText?.trim() || undefined) !==
@@ -460,9 +551,16 @@ export function ImportPage() {
 			navigate(workRoute('work', wizard.workId))
 		})
 
+	const backToLibrary = (
+		<Link to="/" className={styles.backLink}>
+			<ArrowLeft size={14} strokeWidth={1.8} aria-hidden="true" />
+			{t('返回书库')}
+		</Link>
+	)
+
 	if (resuming === 'loading')
 		return (
-			<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
+			<Page eyebrow={backToLibrary} title={t('新建工程')} width="form">
 				<Card className={styles.cardBody}>
 					<span className={styles.progressLine}>{t('正在恢复导入向导…')}</span>
 				</Card>
@@ -476,7 +574,7 @@ export function ImportPage() {
 			(entry) => entry.project?.directory === resumeDir,
 		)
 		return (
-			<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
+			<Page eyebrow={backToLibrary} title={t('新建工程')} width="form">
 				<Card className={styles.cardBody}>
 					<ErrorNotice error={humanizeError('import_reviewed')} />
 					<div className={styles.footerActions}>
@@ -497,7 +595,7 @@ export function ImportPage() {
 	if (joined)
 		return (
 			<Page
-				eyebrow={t('从原文开始')}
+				eyebrow={backToLibrary}
 				title={t('已加入系列')}
 				width="form"
 				actions={
@@ -541,10 +639,22 @@ export function ImportPage() {
 			</Page>
 		)
 
-	if (wizard && layout)
+	if (wizard && layout && activeStep > 0)
 		return (
 			<Review
 				wizard={wizard}
+				step={activeStep === 2 ? 2 : 1}
+				canReturnToFiles={!resumeDir}
+				onStepChange={(nextStep) => {
+					if (nextStep === 0 && !resumeDir) {
+						setActiveStep(0)
+						return
+					}
+					if (nextStep === 1 || nextStep === 2) {
+						setActiveStep(nextStep)
+						setMaxStep((prev) => Math.max(nextStep, prev) as 0 | 1 | 2)
+					}
+				}}
 				selectedIllustrations={selectedIllustrations}
 				onSelectIllustrations={setSelectedIllustrations}
 				visualIdea={visualIdea}
@@ -563,15 +673,16 @@ export function ImportPage() {
 	// 而是「先选工程文件夹」，并贴在字段旁。
 	const missingLocation = !joining && !location
 	const missingJoinTarget = joining && !joinTarget
+	const hasSources = sources.length > 0
 	const ready =
-		source &&
+		hasSources &&
 		(joining || title.trim()) &&
 		!missingLocation &&
 		!missingJoinTarget &&
 		(!candidates || encoding) &&
 		(!joining || (joinPreview !== undefined && joinConfirmed)) &&
 		!busy
-	const blocker = !source
+	const blocker = !hasSources
 		? t('先选至少一份原文文件')
 		: missingLocation
 			? t('先选择工程文件夹')
@@ -584,6 +695,10 @@ export function ImportPage() {
 						: joining || title.trim()
 							? undefined
 							: t('先填写作品名')
+	const step0Reachable =
+		!joining && wizard && layout && importedSignature === currentSignature
+			? maxStep
+			: 0
 	const next = (
 		<Button
 			variant="primary"
@@ -596,18 +711,39 @@ export function ImportPage() {
 		</Button>
 	)
 	return (
-		<Page eyebrow={t('从原文开始')} title={t('新建工程')} width="form">
+		<Page eyebrow={backToLibrary} title={t('新建工程')} width="form">
 			<div className={styles.flow}>
-				<WizardStepper current={0} />
+				<WizardStepper
+					current={0}
+					maxReachable={step0Reachable}
+					disabled={busy}
+					onSelectStep={(target) => {
+						if (
+							(target === 1 || target === 2) &&
+							!joining &&
+							wizard &&
+							layout &&
+							importedSignature === currentSignature
+						) {
+							setActiveStep(target)
+						}
+					}}
+				/>
 				<ModelPreflightNotice />
 				{error && <ErrorNotice error={error} />}
 				<Card className={styles.cardBody}>
 					<div className={`${styles.drops} ${styles.dropsSingle}`}>
 						<DropZone
 							icon={Upload}
-							title={t('选择原文文件')}
+							title={
+								hasSources
+									? t('继续添加原文文件（已选 {{count}} 份）', {
+											count: sources.length,
+										})
+									: t('选择原文文件（支持多选）')
+							}
 							caption={t(
-								'支持 TXT、EPUB、Markdown、DOCX、PDF，也可以直接拖进来',
+								'支持同时选择或拖入多个 TXT、EPUB、Markdown、DOCX、PDF 文件，将按顺序合并为一个作品工程',
 							)}
 							aria-label={t('选择原文')}
 							disabled={busy}
@@ -615,15 +751,17 @@ export function ImportPage() {
 							onDropFiles={dropSource}
 						/>
 					</div>
-					{source && (
-						<div className={styles.files}>
-							<FileRow
-								path={source}
-								icon={extIcon[extensionOf(source)] ?? FileText}
-								tag={t('原文')}
-								onRemove={removeSource}
-							/>
-						</div>
+					{hasSources && (
+						<SortableSourceList
+							items={sources.map((path) => ({
+								path,
+								icon: extIcon[extensionOf(path)] ?? FileText,
+								tag: formatTagFor(path),
+							}))}
+							disabled={busy}
+							onReorder={reorderSources}
+							onRemove={removeSource}
+						/>
 					)}
 					<div className={styles.grid}>
 						<div className={`${styles.field} ${styles.fieldFull}`}>
@@ -716,7 +854,7 @@ export function ImportPage() {
 							</Field>
 						)}
 					</div>
-					{joining && joinTarget && source && (
+					{joining && joinTarget && hasSources && (
 						<div className={styles.field}>
 							<span className={`label-caps label-caps-zh ${styles.fieldLabel}`}>
 								{t('新卷划分')}
@@ -748,7 +886,7 @@ export function ImportPage() {
 									<Button
 										size="sm"
 										variant="secondary"
-										disabled={busy || !source}
+										disabled={busy || !hasSources}
 										onClick={() => void loadJoinPreview()}
 									>
 										{t('预览新卷的划分')}

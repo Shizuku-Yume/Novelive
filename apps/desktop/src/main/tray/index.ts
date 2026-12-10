@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import type { CloseAction } from '@novelive/creator/contract'
 import {
 	app,
 	type BrowserWindow,
-	dialog,
 	Menu,
 	type NativeImage,
 	nativeImage,
@@ -33,11 +33,6 @@ async function linuxTrayAvailable() {
 		)
 		return stdout.includes('true')
 	} catch (error) {
-		// Probing the desktop's status-notifier host: any failure (gdbus
-		// missing, D-Bus unreachable, host not registered) means no tray is
-		// available — that absence IS the answer, and the probe error itself
-		// carries no information beyond it. The caller degrades to minimizing
-		// instead of hiding to the tray.
 		console.error(
 			'Novelive tray probe failed; treating the tray as unavailable',
 			error,
@@ -48,12 +43,13 @@ async function linuxTrayAvailable() {
 
 export function installLifecycle(options: {
 	window(): BrowserWindow | undefined
-	active(): boolean
 	cleanup(): void | Promise<void>
 	icon?: NativeImage
+	getCloseAction?(): CloseAction
+	onAskClose?(window: BrowserWindow): void
 }) {
 	let quitting = false
-	let prompting = false
+	let exiting = false
 	let tray: Tray | undefined
 	const show = () => {
 		const window = options.window()
@@ -62,32 +58,29 @@ export function installLifecycle(options: {
 		window.show()
 		window.focus()
 	}
+	const hideToTray = async (window: BrowserWindow) => {
+		const available =
+			tray &&
+			!tray.isDestroyed() &&
+			(process.platform !== 'linux' || (await linuxTrayAvailable()))
+		if (quitting || window.isDestroyed()) return
+		if (available) window.hide()
+		else window.minimize()
+	}
 	const quit = async (
 		exit = () => app.quit(),
 		canQuit?: () => Promise<boolean>,
 	) => {
-		if (quitting || prompting) return
-		prompting = true
+		if (quitting || exiting) return
+		exiting = true
 		try {
-			if (options.active()) {
-				const { response } = await dialog.showMessageBox({
-					type: 'question',
-					title: t('退出 Novelive'),
-					message: t('制作仍在进行，确定停止制作并退出？'),
-					buttons: [t('继续制作'), t('停止并退出')],
-					defaultId: 0,
-					cancelId: 0,
-					noLink: true,
-				})
-				if (response !== 1) return
-			}
 			if (canQuit && !(await canQuit())) return
 			await options.cleanup()
 			quitting = true
 			tray?.destroy()
 			exit()
 		} finally {
-			prompting = false
+			exiting = false
 		}
 	}
 	const menu = () =>
@@ -106,11 +99,6 @@ export function installLifecycle(options: {
 		onLanguage(() => tray?.setContextMenu(menu()))
 		tray.on('click', show)
 	} catch (error) {
-		// The tray is an optional desktop integration: environments without a
-		// system tray make the Tray constructor throw, and the app then runs
-		// without one (closing the window minimizes instead of hiding). There
-		// is no narrower condition to distinguish — any construction failure
-		// means no tray.
 		console.error(
 			'Novelive tray unavailable; continuing without a system tray',
 			error,
@@ -125,19 +113,29 @@ export function installLifecycle(options: {
 	return {
 		quit,
 		show,
+		hideToTray,
 		attach(window: BrowserWindow) {
 			window.on('close', (event) => {
 				if (quitting) return
 				event.preventDefault()
-				void (async () => {
-					const available =
-						tray &&
-						!tray.isDestroyed() &&
-						(process.platform !== 'linux' || (await linuxTrayAvailable()))
-					if (quitting || window.isDestroyed()) return
-					if (available) window.hide()
-					else window.minimize()
-				})()
+				const action = options.getCloseAction?.() ?? 'ask'
+				if (action === 'quit') {
+					void quit()
+					return
+				}
+				if (action === 'tray') {
+					void hideToTray(window)
+					return
+				}
+				if (
+					options.onAskClose &&
+					!window.isDestroyed() &&
+					!window.webContents.isLoading()
+				) {
+					options.onAskClose(window)
+					return
+				}
+				void quit()
 			})
 		},
 	}

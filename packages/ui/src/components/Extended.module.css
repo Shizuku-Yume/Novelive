@@ -208,11 +208,31 @@
 	color: var(--color-primary);
 }
 
+.stepReachable {
+	background: var(--white-70);
+	color: var(--color-on-surface-variant);
+}
+
 .stepFuture {
 	background: var(--white-50);
 	color: var(--color-outline);
 }
 
+.stepButton {
+	font: inherit;
+	cursor: pointer;
+}
+
+.stepButton:hover {
+	border-color: var(--accent-border-30);
+	background: var(--white-90);
+	color: var(--color-on-surface);
+}
+
+.stepButton:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
 .stepIndex {
 	display: inline-flex;
 	align-items: center;
@@ -237,27 +257,18 @@
 	background: var(--color-primary);
 }
 
-/* ---- Drawer：真实边缘滑入（translateX 100% → 0），scrim 压暗到 0.35 ---- */
+/* ---- Drawer：真实边缘滑入（translateX 100% → 0），遮罩与弹窗统一使用 --overlay-scrim ---- */
 .drawerRoot {
 	position: fixed;
-	z-index: 100;
+	z-index: 90;
 	inset: var(--titlebar-height) 0 0;
 }
 
 .drawerScrim {
 	position: absolute;
 	inset: 0;
-	padding: 0;
-	border: 0;
-	background: var(--scrim);
-	cursor: default;
+	background: var(--overlay-scrim);
 }
-
-/* scrim 统一压到 0.35：暗色 token 是 0.55 黑，按 0.35/0.55 用 transparent 稀释（token-based color-mix，不写死 hex） */
-:global(:root[data-theme="dark"]) .drawerScrim {
-	background: color-mix(in srgb, var(--scrim) 63.6%, transparent);
-}
-
 /* 真实边缘滑入/滑出：keyframes 定义在本模块内（base.css 的全局 drawer-in/out 是旧的 24px 淡入版本） */
 @keyframes drawer-edge-in {
 	from {

@@ -95,12 +95,23 @@ export const importExtractionSchema = union([
 ])
 export type ImportExtraction = Static<typeof importExtractionSchema>
 
+const paragraphRangeSchema = obj({ start, end: start })
+export type ParagraphRange = Static<typeof paragraphRangeSchema>
+
 export const importLayoutSchema = obj({
 	title: text,
 	language: text,
 	autoFinalize: bool(),
 	confirmFirstChapter: bool(),
-	chapters: arr(obj({ title: text, start }), { minItems: 1 }),
+	chapters: arr(
+		obj({
+			title: text,
+			start,
+			end: opt(start),
+			ranges: opt(arr(paragraphRangeSchema, { minItems: 1 })),
+		}),
+		{ minItems: 1 },
+	),
 	volumes: arr(obj({ title: text, start }), { minItems: 1 }),
 })
 
@@ -111,7 +122,7 @@ export const importLayoutSchema = obj({
 export const visualIdeaSchema = obj({
 	styleId: opt(text),
 	extraStyleText: opt(str()),
-	references: arr(text, { maxItems: 8, uniqueItems: true }),
+	references: arr(text, { maxItems: 50, uniqueItems: true }),
 })
 export type VisualIdea = Static<typeof visualIdeaSchema>
 
@@ -141,9 +152,8 @@ export const importWizardSchema = obj({
 			),
 		}),
 	),
-	selectedIllustrations: arr(text, { maxItems: 3, uniqueItems: true }),
+	selectedIllustrations: arr(text, { uniqueItems: true }),
 })
-
 const importJoinedSchema = obj({
 	status: lit('joined'),
 	format: oneOf(['txt', 'epub', 'markdown', 'docx', 'pdf']),
@@ -166,8 +176,10 @@ export type ImportJoined = Static<typeof importJoinedSchema>
 const fileImport = {
 	input: obj({
 		sourcePath: text,
+		sourcePaths: opt(arr(text, { minItems: 1 })),
 		folder: text,
 		title: text,
+		language: opt(text),
 		encoding: opt(encoding),
 		join: opt(importJoinTargetSchema),
 	}),
@@ -197,7 +209,7 @@ export const importCommands = {
 		input: obj({
 			projectDir: text,
 			layout: importLayoutSchema,
-			selectedIllustrations: opt(arr(text, { maxItems: 3, uniqueItems: true })),
+			selectedIllustrations: opt(arr(text, { uniqueItems: true })),
 			visualIdea: opt(visualIdeaSchema),
 		}),
 		output: union([importWizardSchema, importFailureSchema]),
@@ -207,10 +219,29 @@ export const importCommands = {
 		input: obj({ projectDir: text }),
 		output: union([importWizardSchema, importFailureSchema]),
 	},
+	// 核对信息右侧正文查看器按段范围读取原文段落，避免整书正文随向导首屏一次性跨 IPC。
+	'import.readParagraphs': {
+		input: obj({
+			projectDir: text,
+			ranges: arr(paragraphRangeSchema, { minItems: 1 }),
+		}),
+		output: obj({
+			paragraphs: arr(obj({ index: start, text: str() })),
+		}),
+	},
+	// 向导回退第一步并修改文件/名称后清理未核对草稿工程，避免同名目录冲突。
+	'import.discard': {
+		input: obj({ projectDir: text }),
+		output: obj({ discarded: bool() }),
+	},
 	// IMP-7：加入已有系列前的只读结构预览，不落盘、不注册。
 	// TXT 编码多候选时与 import.file 一样先返回候选，选定后再预览。
 	'import.previewJoin': {
-		input: obj({ sourcePath: text, encoding: opt(encoding) }),
+		input: obj({
+			sourcePath: text,
+			sourcePaths: opt(arr(text, { minItems: 1 })),
+			encoding: opt(encoding),
+		}),
 		output: union([
 			obj({
 				status: lit('preview'),

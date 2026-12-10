@@ -1,9 +1,23 @@
+.backLink {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-weight: 500;
+	letter-spacing: 0;
+	text-decoration: none;
+	transition: color var(--dur-fast) var(--ease-out);
+}
+
+.backLink:hover {
+	color: var(--color-on-surface);
+}
+
 .flow {
 	display: grid;
 	gap: var(--space-5);
-	margin-top: var(--space-5);
 }
-
 .stepperHost {
 	margin-bottom: var(--space-1);
 }
@@ -88,20 +102,125 @@
 	box-shadow: var(--shadow-focus);
 }
 
-.files {
+.filesWrap {
 	display: grid;
 	gap: var(--space-2);
 }
 
+.filesHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 var(--space-1);
+}
+
+.filesHint {
+	color: var(--color-outline);
+	font-size: var(--text-12);
+}
+
+.files {
+	position: relative;
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.filesDragging {
+	user-select: none;
+}
+
 .fileRow {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: var(--space-3);
 	min-height: 52px;
-	padding: 0 var(--space-4);
-	border: 1px solid var(--white-60);
+	padding: 0 var(--space-3);
+	border: 1px solid var(--hairline);
 	border-radius: var(--radius-inset);
+	background: var(--surface-raised);
 	color: var(--color-on-surface-variant);
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+/* 只有拖动进行中才给让位的兄弟行加 transform 过渡；松手提交瞬间撤掉该类，
+   DOM 换位与 transform 归零同帧完成，彻底杜绝松手弹跳。 */
+.filesDragging .fileRow:not(.fileRowDragging) {
+	transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.fileRowSortable {
+	cursor: grab;
+	touch-action: none;
+}
+
+.fileRowSortable:hover {
+	border-color: var(--hairline-strong);
+}
+
+.fileRowDragging {
+	transition:
+		box-shadow var(--dur-fast) var(--ease-out),
+		border-color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+	border-color: var(--accent-border-30);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-pop);
+	cursor: grabbing;
+}
+
+.fileRowSettling {
+	transition:
+		transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+		box-shadow 150ms var(--ease-out),
+		border-color 150ms var(--ease-out);
+	border-color: var(--hairline);
+	background: var(--surface-raised);
+	box-shadow: none;
+	cursor: default;
+}
+.dragHandle {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 28px;
+	margin-left: calc(-1 * var(--space-1));
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: var(--color-outline);
+	cursor: grab;
+	transition:
+		color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+}
+
+.dragHandle:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-on-surface);
+}
+
+.fileRowDragging .dragHandle {
+	color: var(--color-primary);
+	cursor: grabbing;
+}
+
+.fileOrder {
+	flex-shrink: 0;
+	width: 20px;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
 }
 
 .fileIcon {
@@ -128,6 +247,22 @@
 	font-size: var(--text-11);
 }
 
+.fileRemoveBtn {
+	flex-shrink: 0;
+	opacity: 0.6;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.fileRow:hover .fileRemoveBtn,
+.fileRemoveBtn:focus-visible {
+	opacity: 1;
+}
+
+.fileActions {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-px-2);
+}
 .meta {
 	flex-shrink: 0;
 	color: var(--color-outline);
@@ -268,11 +403,17 @@
 
 .sectionHead {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--space-3);
 }
 
+.sectionTools {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
 .finding {
 	display: flex;
 	gap: var(--space-3);
@@ -288,25 +429,128 @@
 	color: var(--color-on-surface-variant);
 }
 
-.volume {
-	padding: var(--space-3);
+/* ---- 第二步：左目录 + 右正文查看器 ---- */
+.reviewSplit {
+	display: grid;
+	grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
+	gap: var(--space-4);
+	min-height: 520px;
+	height: clamp(500px, 62vh, 720px);
+}
+
+@media (max-width: 960px) {
+	.reviewSplit {
+		grid-template-columns: 1fr;
+		height: auto;
+	}
+}
+
+.outlinePane,
+.viewerPane {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	border: 1px solid var(--hairline);
 	border-radius: var(--radius-inset);
-	background: var(--white-35);
+	background: var(--surface-sunken);
+	overflow: hidden;
+}
+
+.outlineScroll,
+.viewerScroll {
+	flex: 1;
+	min-height: 0;
+}
+
+.outlineBatchBar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-3);
+	border-bottom: 1px solid var(--hairline);
+	background: var(--surface-raised);
+}
+
+.outlineBatchActions {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.batchLimitHint {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.volumeCheck {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+}
+
+.chapterCheck {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	padding-left: var(--space-2);
+}
+
+.outlineList {
+	display: grid;
+	gap: var(--space-3);
+	padding: var(--space-3);
+}
+
+.volume {
+	display: grid;
+	gap: var(--space-1);
 }
 
 .volumeHead {
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
-	padding: var(--space-1) var(--space-2) var(--space-2);
-	border-radius: var(--radius-inset);
+	min-height: 34px;
+	padding: var(--space-1) var(--space-2);
+	border-radius: var(--radius-control);
 }
 
-/* 覆盖共享 .input 的宽度、内边距与字号（原内联样式移入此处） */
-.volumeTitle {
+.volumeHeading {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	font: inherit;
+	text-align: left;
+	cursor: default;
+}
+
+.volumeName {
+	overflow: hidden;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	font-weight: 700;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.volumeMeta {
 	flex-shrink: 0;
-	width: 150px;
-	padding: var(--space-px-5) var(--space-px-10);
+	color: var(--color-outline);
+	font-size: var(--text-11);
+}
+
+.volumeTitleInput {
+	flex: 1;
+	min-width: 100px;
+	padding: var(--space-px-3) var(--space-2);
 	font-size: var(--text-13);
 	font-weight: 600;
 }
@@ -318,23 +562,90 @@
 	flex-shrink: 0;
 }
 
+.chapterList {
+	display: grid;
+	gap: var(--space-px-2);
+}
+
 .chapter {
+	position: relative;
+	display: flex;
+	align-items: center;
+	min-height: 38px;
+	padding-right: var(--space-1);
+	border-radius: var(--radius-control);
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.chapterSelected {
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-chip);
+}
+
+.chapterChecked {
+	background: var(--accent-wash);
+}
+.chapterMain {
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
-	min-height: 44px;
-	margin: 0;
-	padding: 0 var(--space-2);
-	border: 0;
-	border-top: 1px solid var(--divider);
-	border-radius: var(--radius-inset);
-}
-
-.chapterTitle {
 	flex: 1;
 	min-width: 0;
-	padding: var(--space-px-7) var(--space-px-10);
+	padding: var(--space-px-7) var(--space-2);
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.chapterEditRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex: 1;
+	min-width: 0;
+	padding: var(--space-px-3) var(--space-2);
+}
+
+.chapterTitleInput {
+	flex: 1;
+	min-width: 0;
+	padding: var(--space-px-3) var(--space-2);
 	font-size: var(--text-13);
+}
+
+.index {
+	flex-shrink: 0;
+	width: 22px;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.chapterName {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chapterSelected .chapterName {
+	font-weight: 600;
+}
+
+.chapterCount {
+	flex-shrink: 0;
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-variant-numeric: tabular-nums;
 }
 
 .chapterActions {
@@ -343,50 +654,196 @@
 	flex-shrink: 0;
 }
 
-.index {
+.chapter:hover .chapterCount,
+.chapter:focus-within .chapterCount {
+	display: none;
+}
+
+.viewerHeader {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border-bottom: 1px solid var(--hairline);
+	background: var(--surface-raised);
+}
+
+.viewerTitleGroup {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	min-width: 0;
+	flex: 1;
+}
+
+.viewerTitle {
+	overflow: hidden;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.viewerTools {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
 	flex-shrink: 0;
-	width: 26px;
+}
+
+.splitNotice {
+	padding: var(--space-2) var(--space-4);
+	border-bottom: 1px solid var(--hairline);
+	background: var(--accent-wash);
+	color: var(--color-primary);
+	font-size: var(--text-12);
+	line-height: 1.5;
+}
+
+.viewerState {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 240px;
+	padding: var(--space-5);
+}
+
+.paragraphList {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-4);
+}
+
+.paragraphItem {
+	position: relative;
+	display: grid;
+	grid-template-columns: 32px minmax(0, 1fr);
+	gap: var(--space-3);
+	align-items: baseline;
+	width: 100%;
+	padding: var(--space-2) var(--space-3) var(--space-2) var(--space-1);
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	text-align: left;
+	font: inherit;
+}
+
+.paragraphNum {
+	color: var(--color-outline);
+	font-size: var(--text-11);
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+	user-select: none;
+}
+
+.paragraphText {
+	margin: 0;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	line-height: 1.75;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+/* 仅拆分模式下激活：零高度变化（纯阴影+底色+绝对定位提示），绝不抖动排版 */
+.paragraphSplitTarget {
+	cursor: pointer;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.paragraphSplitTarget:hover,
+.paragraphSplitTarget:focus-visible {
+	outline: none;
+	background: var(--accent-wash);
+	box-shadow: inset 0 2px 0 var(--color-primary);
+}
+
+.splitHoverBadge {
+	position: absolute;
+	top: var(--space-1);
+	right: var(--space-2);
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: var(--space-px-2) var(--space-2);
+	border-radius: var(--radius-tag);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+	font-size: var(--text-11);
+	font-weight: 600;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.paragraphSplitTarget:hover .splitHoverBadge,
+.paragraphSplitTarget:focus-visible .splitHoverBadge {
+	opacity: 1;
+}
+
+.splitConfirmBody {
+	display: grid;
+	gap: var(--space-4);
+}
+
+.splitConfirmSummary {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	line-height: 1.6;
+}
+
+.splitConfirmExcerpt {
+	display: grid;
+	gap: var(--space-1);
+	padding: var(--space-3);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-inset);
+	background: var(--surface-sunken);
+}
+
+.splitConfirmLabel {
 	color: var(--color-outline);
 	font-size: var(--text-11);
 	font-weight: 600;
-	letter-spacing: 0.08em;
 }
 
-/* ---- 第三步：视觉想法 ---- */
+.splitConfirmExcerpt p {
+	margin: 0;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	line-height: 1.6;
+}
+/* ---- 第三步：插图与参考 ---- */
 .ideaSection {
 	display: grid;
 	gap: var(--space-2);
 }
 
-.ideaEmptyLine {
+.illustrationBatchActions {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--space-2);
-	color: var(--color-outline);
-	font-size: var(--text-12);
 }
 
-.ideaLink {
-	color: var(--color-primary);
-	font-size: var(--text-12);
-}
-
-.ideaLink:hover {
-	text-decoration: underline;
-}
-
-/* ---- 第三步：插图与参考 ---- */
 .illustrations {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
 	gap: var(--space-3);
-	margin: 0;
+	margin: var(--space-1) 0 0;
 	padding: 0;
-	border: 0;
 }
 
-.illustrations legend {
-	margin-bottom: var(--space-2);
+.illustrationCard {
+	position: relative;
+	min-width: 0;
 }
 
 label.illustration {
@@ -400,13 +857,38 @@ label.illustration {
 	font-size: var(--text-12);
 }
 
-/* 复选框圆点叠在缩略图左上角 */
+/* 复选框叠在缩略图左上角 */
 .illustration :global(.nl-check-box) {
 	position: absolute;
 	z-index: 1;
 	top: var(--space-2);
 	left: var(--space-2);
 	box-shadow: var(--shadow-chip);
+}
+
+.illustrationZoom {
+	position: absolute;
+	z-index: 2;
+	top: var(--space-2);
+	right: var(--space-2);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-tag);
+	background: var(--veil-90);
+	color: var(--color-on-surface);
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.illustrationCard:hover .illustrationZoom,
+.illustrationZoom:focus-visible {
+	opacity: 1;
 }
 
 .illustrationBody {
@@ -417,7 +899,7 @@ label.illustration {
 
 .illustrationBody img {
 	width: 100%;
-	height: 140px;
+	height: 152px;
 	border: 1px solid var(--divider);
 	border-radius: var(--radius-inset);
 	background: var(--color-surface-container-high);
@@ -428,6 +910,26 @@ label.illustration {
 	border: 2px solid var(--color-primary);
 }
 
+.illustrationCaption {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.zoomBody {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.zoomImage {
+	max-width: 100%;
+	max-height: 68vh;
+	border-radius: var(--radius-inset);
+	object-fit: contain;
+}
 .toggleRow {
 	display: flex;
 	align-items: center;

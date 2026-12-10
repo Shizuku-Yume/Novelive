@@ -1,6 +1,7 @@
 import { projectFiles, type VolumeDigest } from '@novelive/format/model'
 import { withAgentWorkflow } from '../../agent/trace-context.js'
 import { readIllustrationCropIndex } from '../../import/wizard/illustration-crops'
+import { projectOmittedSections } from '../../import/wizard/omitted-source'
 import { buildTextModel } from '../../models/text'
 import type { Project } from '../../project'
 import { optionalFile } from '../../project/series/resolve'
@@ -182,10 +183,13 @@ async function prepareSeriesVolumes(
 		// (wired in the production preparation driver), because synthesis is
 		// strictly sequential after the previews — marking it running now would
 		// show two spinning stages for work that has not started.
+		const omittedSections = await projectOmittedSections(project)
 		const chapterCounts = await Promise.all(
 			series.volumeIds.map(async (volumeId, index) => {
 				if (skips[index]) return 0
-				let count = 0
+				let count = omittedSections.filter(
+					(section) => section.volumeIndex === index,
+				).length
 				for (const workId of volumes[index].workIds)
 					count += (await project.read(projectFiles.work(volumeId, workId)))
 						.chapterIds.length

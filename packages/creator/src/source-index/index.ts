@@ -124,12 +124,37 @@ export class SourceIndex {
 			.run(workId, chapterId)
 	}
 
+	removeChaptersByPrefix(workId: string, prefix: string): void {
+		this.database
+			.prepare(
+				'DELETE FROM source_paragraph WHERE work_id = ? AND chapter_id LIKE ?',
+			)
+			.run(workId, `${prefix}%`)
+	}
+
+	hasChapter(workId: string, chapterId: string): boolean {
+		const row = this.database
+			.prepare(
+				'SELECT 1 FROM source_paragraph WHERE work_id = ? AND chapter_id = ? LIMIT 1',
+			)
+			.get(workId, chapterId)
+		return row !== undefined
+	}
+
+	chapterParagraphIds(workId: string, chapterId: string): string[] {
+		const rows = this.database
+			.prepare(
+				'SELECT paragraph_id AS paragraphId FROM source_paragraph WHERE work_id = ? AND chapter_id = ? ORDER BY rowid',
+			)
+			.all(workId, chapterId) as { paragraphId: string }[]
+		return rows.map((row) => row.paragraphId)
+	}
+
 	removeWork(workId: string): void {
 		this.database
 			.prepare('DELETE FROM source_paragraph WHERE work_id = ?')
 			.run(workId)
 	}
-
 	/** Idempotent maintenance after import: reads the stored chapter text. */
 	async importChapter(
 		project: Project,
@@ -369,8 +394,9 @@ export async function backfillSourceIndex(project: Project): Promise<void> {
 			}
 		}
 	}
+	const { indexOmittedSource } = await import('../import/wizard/omitted-source')
+	await indexOmittedSource(project)
 }
-
 async function readOptional(
 	project: Project,
 	path: string,

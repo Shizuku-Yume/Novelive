@@ -30,6 +30,7 @@ import { WorkPage } from './pages/work/WorkPage'
 import { WorkProduction } from './pages/work/WorkProduction'
 import { productionRoutes } from './routes/production'
 import { AppShell } from './shell/AppShell'
+import { ClosePromptModal } from './shell/ClosePromptModal'
 import { HeldRoutes } from './shell/HeldRoutes'
 import { TitleBar } from './shell/TitleBar'
 import '@fontsource/hanken-grotesk/400.css'
@@ -79,6 +80,7 @@ if (root)
 				<HashRouter>
 					<div className="nl-frame">
 						<TitleBar />
+						<ClosePromptModal />
 						<div className="nl-frame-body">
 							<HeldRoutes>
 								<Route path={productionRoutes.play} element={<PlayerPage />} />

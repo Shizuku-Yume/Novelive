@@ -6,7 +6,7 @@ import {
 	type LucideIcon,
 	X,
 } from 'lucide-react'
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { IconButton } from '../../components/Button'
 import { Stepper } from '../../components/Extended'
 import { formatPath, useHomeDir } from '../../format/path'
@@ -26,22 +26,29 @@ export const encodingNames: Record<Encoding, string> = {
 	'utf-16be': 'UTF-16 BE',
 }
 
-const steps = [msg('选择文件'), msg('核对信息'), msg('视觉想法')]
+const steps = [msg('选择文件'), msg('核对信息'), msg('插图与参考')]
 
-/** 向导步骤指示：共享 Stepper 负责视觉，这里补上 aria-current 步骤语义。 */
-export function WizardStepper({ current }: { current: number }) {
-	const host = useRef<HTMLDivElement>(null)
-	useLayoutEffect(() => {
-		const root = host.current?.firstElementChild
-		if (!root) return
-		for (const [index, item] of [...root.children].entries()) {
-			if (index === current) item.setAttribute('aria-current', 'step')
-			else item.removeAttribute('aria-current')
-		}
-	}, [current])
+/** 向导步骤指示：支持点击已走过或可达的步骤自由回退与切换。 */
+export function WizardStepper({
+	current,
+	maxReachable,
+	disabled,
+	onSelectStep,
+}: {
+	current: number
+	maxReachable?: number
+	disabled?: boolean
+	onSelectStep?: (step: number) => void
+}) {
 	return (
-		<div ref={host} className={styles.stepperHost}>
-			<Stepper steps={steps.map((step) => t(step))} current={current} />
+		<div className={styles.stepperHost}>
+			<Stepper
+				steps={steps.map((step) => t(step))}
+				current={current}
+				maxReachable={maxReachable}
+				disabled={disabled}
+				onStepClick={onSelectStep}
+			/>
 		</div>
 	)
 }
@@ -55,16 +62,18 @@ export const extIcon: Record<string, LucideIcon> = {
 	pdf: FileImage,
 }
 
-/** 文件行：图标 + 文件名 + 类型标签，悬停/聚焦浮出移除按钮 */
+/** 文件行：图标 + 文件名 + 类型标签 + 可选额外操作与移除按钮 */
 export function FileRow({
 	path,
 	icon: Icon,
 	tag,
+	actions,
 	onRemove,
 }: {
 	path: string
 	icon: LucideIcon
 	tag: string
+	actions?: ReactNode
 	onRemove?: () => void
 }) {
 	return (
@@ -75,19 +84,24 @@ export function FileRow({
 				strokeWidth={1.8}
 				className={styles.fileIcon}
 			/>
-			<span className={styles.fileName}>{fileName(path)}</span>
+			<span className={styles.fileName} title={path}>
+				{fileName(path)}
+			</span>
 			<span className={`label-caps label-caps-zh ${styles.fileTag}`}>
 				{tag}
 			</span>
-			{onRemove ? (
-				<span className="row-actions">
-					<IconButton
-						icon={X}
-						label={t('移除 {{value}}', { value: fileName(path) })}
-						size={26}
-						iconSize={13}
-						onClick={onRemove}
-					/>
+			{actions || onRemove ? (
+				<span className={`row-actions ${styles.fileActions}`}>
+					{actions}
+					{onRemove ? (
+						<IconButton
+							icon={X}
+							label={t('移除 {{value}}', { value: fileName(path) })}
+							size={26}
+							iconSize={13}
+							onClick={onRemove}
+						/>
+					) : null}
 				</span>
 			) : null}
 		</div>

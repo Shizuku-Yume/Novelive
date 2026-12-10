@@ -6,35 +6,20 @@
    展开/收起不再逐帧动画 width（每帧触发整栏重排）；宽度瞬时切换，
    视觉连续性由纯 transform 的入场滑移承担（drawerIn，合成器动画）——
    宽度跳变本身快于一次入场的 280ms，不造作宽度插值。 */
+/* 与 Drawer（制作队列/作品设置等）完全统一的右缘抽屉表面：不透明 --surface-overlay + --shadow-overlay + 左侧壳层圆角 */
 .panel {
 	position: absolute;
-	inset-block: var(--space-3);
-	inset-inline-end: var(--space-3);
-	z-index: 20;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 1;
 	display: flex;
 	flex-direction: column;
-	width: min(420px, calc(100% - var(--space-6)));
-	border: 1px solid var(--hairline-strong);
+	width: min(440px, 90vw);
 	overflow: hidden;
-	border-radius: var(--radius-shell);
+	border-radius: var(--radius-shell) 0 0 var(--radius-shell);
 	background: var(--surface-overlay);
 	box-shadow: var(--shadow-overlay);
-	animation: drawerIn var(--dur-sheet) var(--ease-enter) both;
-}
-
-:global(:root[data-titlebar]) .panel {
-	inset-block-start: 0;
-}
-
-@keyframes drawerIn {
-	from {
-		transform: translateX(24px);
-		opacity: 0;
-	}
-	to {
-		transform: translateX(0);
-		opacity: 1;
-	}
 }
 
 .badge {
@@ -46,26 +31,9 @@
 }
 
 .panel[data-full="true"] {
-	width: calc(100% - var(--space-6));
-}
-
-/* 全屏展开的宽变动效：宽度属性瞬时到位（布局立刻正确，不逐帧重排），
-   视觉连续性由 clip-path 揭示承担——paint-only 动画，不触发重排，
-   且与 scaleX 不同，内容字形全程不被横向压缩变形。面板锚定右缘
-   （inset-inline-end），inset 左侧收缩量与宽度比一致（0.68 ≈ 1 − 420/1320，
-   常态宽/全宽）：揭示期右缘不动、可见左缘从最终位置内侧展开到位
-   （220ms，读作「面板向全宽展开」）。溢出由基类的 overflow: hidden 裁剪。
-   clip-path 独立于 transform，不与 drawerIn 的 translateX 互相覆盖；
-   drawerIn 与基类同参重复声明，同名同参动画在切换时按原时间线继续，
-   不重启——切全屏只追加 panel-width-expand 这一程。挂载安全性：面板
-   挂载时 full 恒为 false（关闭即重置、只能开着切全屏），此选择器首次
-   挂载永不命中，动画只在用户切全屏时触发。收起方向宽度瞬时回落：
-   false 态选择器在挂载时必然命中、CSS 无法区分挂载与收起，不造作收回
-   动画。 */
-.panel[data-full="true"] {
-	animation:
-		drawerIn var(--dur-sheet) var(--ease-enter) both,
-		panel-width-expand var(--dur-move) var(--ease-enter) both;
+	width: 100%;
+	border-radius: 0;
+	animation: panel-width-expand var(--dur-move) var(--ease-enter) both;
 }
 
 @keyframes panel-width-expand {

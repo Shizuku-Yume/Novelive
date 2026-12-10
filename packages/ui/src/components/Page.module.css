@@ -1,9 +1,20 @@
 .page {
 	width: 100%;
-	/* 所有非 full 页面共用工作台外宽：页头左缘不随 width 档位跳动（R2）。 */
-	max-width: calc(var(--page-width-workbench) + 96px);
 	margin: 0 auto;
 	padding: var(--space-7) var(--space-7) var(--space-8);
+}
+
+/* 所有非 full 页面按自身内容宽度档在主内容区内水平居中 */
+.pageForm {
+	max-width: calc(var(--page-width-form) + 96px);
+}
+
+.pageList {
+	max-width: calc(var(--page-width-list) + 96px);
+}
+
+.pageWorkbench {
+	max-width: calc(var(--page-width-workbench) + 96px);
 }
 
 /* width="full"：满幅工作台，无居中宽度上限，横向 padding 收窄让工作台贴边布局 */
@@ -13,16 +24,10 @@
 	padding-left: var(--space-6);
 }
 
-/* form/list 只收窄内容体，左缘与页头对齐（margin-inline 保持 0）。 */
 .body {
-	margin-inline: 0;
+	width: 100%;
+	min-width: 0;
 }
-
-/* 空态横跨整页内容宽居中，不随 list/form 窄内容列左偏 */
-.body:has(.empty) {
-	max-width: none !important;
-}
-
 /* compactHeader：64px 单行工作台标题栏，配 width="full" 使用 */
 .pageCompact {
 	padding-top: 0;

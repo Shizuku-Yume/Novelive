@@ -11,18 +11,15 @@
 .scrim {
 	position: absolute;
 	inset: 0;
-	padding: 0;
-	border: 0;
-	background: var(--scrim);
-	cursor: default;
+	background: var(--overlay-scrim);
 }
 
 .scrim[data-state="enter"] {
-	animation: scrim-in var(--dur-fast) var(--ease-out) forwards;
+	animation: scrim-in var(--dur-fast) var(--ease-enter) forwards;
 }
 
 .scrim[data-state="exit"] {
-	animation: scrim-out var(--dur-fast) var(--ease-out) forwards;
+	animation: scrim-out var(--dur-exit) var(--ease-exit) forwards;
 }
 
 .panel {
@@ -34,15 +31,16 @@
 	max-height: 100%;
 	border-radius: var(--radius-shell);
 	overflow: hidden;
-	background: var(--veil-95);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
 }
 
 .panel[data-state="enter"] {
-	animation: fade-up var(--dur-base) var(--ease-out) forwards;
+	animation: fade-up var(--dur-base) var(--ease-enter) forwards;
 }
 
 .panel[data-state="exit"] {
-	animation: fade-down-out 160ms var(--ease-out) forwards;
+	animation: fade-down-out var(--dur-exit) var(--ease-exit) forwards;
 }
 
 .header {

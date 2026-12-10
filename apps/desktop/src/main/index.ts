@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import type { HostState } from '@novelive/creator/contract'
+import type { CloseAction, HostState } from '@novelive/creator/contract'
 import {
 	app,
 	BrowserWindow,
@@ -20,6 +20,11 @@ import { updateRepository } from '../../package.json'
 import { installProgressIpc } from '../progress-ipc'
 import { createDesktopProgressStore } from '../save-data'
 import { PackageWrites } from '../save-data/package-writes'
+import {
+	loadPersistedCloseAction,
+	parseCloseAction,
+	persistCloseAction,
+} from './close-action-store'
 import { type CreatorWatchdog, createCreatorWatchdog } from './creator-watchdog'
 import { collectPackageOpens } from './file-association'
 import { isFsError } from './fs-error'
@@ -55,6 +60,7 @@ let library: BrowserWindow | undefined
 let failures = 0
 let blocker: number | undefined
 let lifecycle: ReturnType<typeof installLifecycle>
+let closeAction: CloseAction = 'ask'
 let closeNotifications: (() => void) | undefined
 const failureLimit = 3
 const handshakeTimeoutMs = 10_000
@@ -401,10 +407,15 @@ app.whenReady().then(async () => {
 	const appIcon = loadAppIcon()
 	if (process.platform === 'darwin' && !app.isPackaged && appIcon)
 		app.dock?.setIcon(appIcon)
+	closeAction = loadPersistedCloseAction(app.getPath('userData'))
 	lifecycle = installLifecycle({
 		window: () => library,
-		active: () => blocker !== undefined,
 		icon: loadTrayIcon(),
+		getCloseAction: () => closeAction,
+		onAskClose: (window) => {
+			if (!window.isDestroyed())
+				window.webContents.send('novelive:close-prompt')
+		},
 		cleanup: async () => {
 			closeNotifications?.()
 			await drainCreator()
@@ -444,6 +455,39 @@ app.whenReady().then(async () => {
 	ipcMain.handle('novelive:onboarding-done', () =>
 		writeFile(onboardingMarker(), ''),
 	)
+	const setCloseAction = async (next: CloseAction) => {
+		closeAction = next
+		await persistCloseAction(app.getPath('userData'), next)
+		if (library && !library.isDestroyed()) {
+			library.webContents.send('novelive:close-action-changed', next)
+		}
+	}
+	ipcMain.handle('novelive:close-action-get', () => closeAction)
+	ipcMain.handle('novelive:close-action-set', async (_event, next: unknown) => {
+		const parsed = parseCloseAction(next)
+		if (!parsed) return
+		await setCloseAction(parsed)
+	})
+	ipcMain.handle(
+		'novelive:close-action-respond',
+		async (_event, payload: unknown) => {
+			if (typeof payload !== 'object' || payload === null) return
+			const { choice, remember } = payload as {
+				choice?: unknown
+				remember?: unknown
+			}
+			if (choice === 'cancel') return
+			if (choice !== 'tray' && choice !== 'quit') return
+			if (remember === true) await setCloseAction(choice)
+			if (choice === 'quit') {
+				await lifecycle.quit()
+				return
+			}
+			if (library && !library.isDestroyed()) {
+				await lifecycle.hideToTray(library)
+			}
+		},
+	)
 	installWindowControls()
 	const rendererOrigin = rendererUrl ? new URL(rendererUrl).origin : 'null'
 	protocol.handle('novelive', async (request) => {
@@ -473,8 +517,7 @@ app.whenReady().then(async () => {
 		}
 		if (kind !== 'source' && kind !== 'txt' && kind !== 'image') return []
 		const result = await dialog.showOpenDialog({
-			properties:
-				kind === 'image' ? ['openFile', 'multiSelections'] : ['openFile'],
+			properties: ['openFile', 'multiSelections'],
 			filters:
 				kind === 'image'
 					? [{ name: t('图片'), extensions: ['png', 'jpg', 'jpeg', 'webp'] }]

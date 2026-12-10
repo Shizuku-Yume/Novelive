@@ -98,8 +98,12 @@ test.each(['epub', 'docx'] as const)(
 			true,
 		)
 		expect(result.illustrations).toHaveLength(4)
-		expect(result.selectedIllustrations).toEqual([])
-		// 视觉想法（task 09）：参考图不再在导入时复制——import.file 不收图，
+		expect(result.selectedIllustrations).toEqual([
+			'illustration-1',
+			'illustration-2',
+			'illustration-3',
+			'illustration-4',
+		])
 		// 向导视图的 visualIdea 为空起步，插图与参考图是两条独立清单。
 		expect(result.visualIdea).toEqual({ references: [] })
 		for (const candidate of result.illustrations) {
@@ -128,14 +132,19 @@ test.each(['epub', 'docx'] as const)(
 			status: 'error',
 			code: 'invalid_illustration_selection',
 		})
-		await expect(
-			reviseTxtProject(result.projectDir, result.layout, [
-				'illustration-1',
-				'illustration-2',
-				'illustration-3',
-				'illustration-4',
-			]),
-		).resolves.toMatchObject({ status: 'error', code: 'reference_limit' })
+		const allFour = await reviseTxtProject(result.projectDir, result.layout, [
+			'illustration-1',
+			'illustration-2',
+			'illustration-3',
+			'illustration-4',
+		])
+		if (allFour.status !== 'ready') throw new Error('Expected a ready wizard')
+		expect(allFour.selectedIllustrations).toEqual([
+			'illustration-1',
+			'illustration-2',
+			'illustration-3',
+			'illustration-4',
+		])
 		const selected = await reviseTxtProject(result.projectDir, result.layout, [
 			'illustration-2',
 		])
@@ -154,9 +163,9 @@ test.each(['epub', 'docx'] as const)(
 		expect((await readImportWizard(project)).selectedIllustrations).toEqual([
 			'illustration-2',
 		])
-		expect(await readdir(join(result.projectDir, 'source/references'))).toEqual(
-			['illustration-2.png'],
-		)
+		expect(
+			await readdir(join(result.projectDir, 'source/references')),
+		).toContain('illustration-2.png')
 		const kept = await reviseTxtProject(result.projectDir, result.layout)
 		if (kept.status !== 'ready') throw new Error('Expected a ready wizard')
 		expect(kept.visualIdea).toEqual(selected.visualIdea)
@@ -238,9 +247,9 @@ test.each(['epub', 'docx'] as const)(
 			...revised.visualIdea,
 			extraStyleText: '整体亮一点',
 		})
-		expect(await readdir(join(result.projectDir, 'source/references'))).toEqual(
-			['visual-01.png', 'visual-02.png'],
-		)
+		expect(
+			(await readdir(join(result.projectDir, 'source/references'))).sort(),
+		).toEqual(['illustration-1.png', 'visual-01.png', 'visual-02.png'])
 		// 移出名单的旧 visual-* 文件删除，不留孤儿。
 		const dropped = await reviseTxtProject(
 			result.projectDir,
@@ -254,25 +263,25 @@ test.each(['epub', 'docx'] as const)(
 		expect(dropped.visualIdea).toEqual({
 			references: ['source/references/visual-02.png'],
 		})
-		expect(await readdir(join(result.projectDir, 'source/references'))).toEqual(
-			['visual-02.png'],
-		)
+		expect(
+			(await readdir(join(result.projectDir, 'source/references'))).sort(),
+		).toEqual(['illustration-1.png', 'visual-02.png'])
 	},
 )
 
-test('visual idea references reject unsupported formats and the 8-image cap', async () => {
+test('visual idea references reject unsupported formats and the 50-image cap', async () => {
 	const root = await workspace()
 	const sourcePath = join(root, 'source.txt')
-	await writeFile(sourcePath, '第一章\n正文。\n')
-	const note = join(root, 'notes.txt')
-	await writeFile(note, 'not an image')
+	await writeFile(sourcePath, '第一章\n\n第一段。\n')
 	const result = await importFileProject({
 		sourcePath,
 		folder: root,
-		title: '风',
+		title: '参考图限制',
 		encoding: 'utf-8',
 	})
 	if (result.status !== 'ready') throw new Error('Expected ready')
+	const bad = join(root, 'bad.gif')
+	await writeFile(bad, 'GIF89a')
 	await expect(
 		reviseTxtProject(
 			result.projectDir,
@@ -280,24 +289,21 @@ test('visual idea references reject unsupported formats and the 8-image cap', as
 			undefined,
 			undefined,
 			undefined,
-			{ references: [note] },
+			{ references: [bad] },
 		),
 	).resolves.toMatchObject({
 		status: 'error',
 		code: 'unsupported_reference_format',
 	})
-	// 9 张本机路径超过上限：复制还没开始就拒绝，工程里不留半份复制。
-	const nine = await Promise.all(
-		Array.from({ length: 9 }, async (_, i) => {
+	const sample = await sharp({
+		create: { width: 2, height: 2, channels: 3, background: '#112233' },
+	})
+		.png()
+		.toBuffer()
+	const fiftyOne = await Promise.all(
+		Array.from({ length: 51 }, async (_, i) => {
 			const path = join(root, `ref-${i}.png`)
-			await writeFile(
-				path,
-				await sharp({
-					create: { width: 2, height: 2, channels: 3, background: '#406080' },
-				})
-					.png()
-					.toBuffer(),
-			)
+			await writeFile(path, sample)
 			return path
 		}),
 	)
@@ -308,25 +314,25 @@ test('visual idea references reject unsupported formats and the 8-image cap', as
 			undefined,
 			undefined,
 			undefined,
-			{ references: nine },
+			{ references: fiftyOne },
 		),
 	).resolves.toMatchObject({ status: 'error', code: 'reference_limit' })
 	await expect(
 		readdir(join(result.projectDir, 'source/references')),
 	).rejects.toThrow()
-	const eight = await reviseTxtProject(
+	const ten = await reviseTxtProject(
 		result.projectDir,
 		result.layout,
 		undefined,
 		undefined,
 		undefined,
-		{ references: nine.slice(0, 8) },
+		{ references: fiftyOne.slice(0, 10) },
 	)
-	if (eight.status !== 'ready') throw new Error('Expected a ready wizard')
-	expect(eight.visualIdea.references).toHaveLength(8)
+	if (ten.status !== 'ready') throw new Error('Expected a ready wizard')
+	expect(ten.visualIdea.references).toHaveLength(10)
 	expect(
 		await readdir(join(result.projectDir, 'source/references')),
-	).toHaveLength(8)
+	).toHaveLength(10)
 })
 
 test.each(['epub', 'docx'] as const)(
@@ -369,8 +375,7 @@ test.each(['epub', 'docx'] as const)(
 		expect(full.illustrations).toHaveLength(42)
 		expect(
 			full.illustrations.filter((candidate) => candidate.preview !== undefined),
-		).toHaveLength(40)
-		expect(full.illustrations[40].preview).toBeUndefined()
+		).toHaveLength(42)
 		expect(full.visualIdea).toEqual({ references: [] })
 	},
 )

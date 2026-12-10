@@ -119,11 +119,19 @@ export async function synthesizeVolume(
 	const files = synthesisFiles(volumeId)
 	const provenance = await seriesChapterIds(project, volumeId, chapterIds)
 	const chapterSet = new Set(chapterIds)
-	const previews = await Promise.all(
-		chapterIds.map((id) => project.read(projectFiles.preview(id))),
+	const referenceChapterIds = (options.referenceChapterIds ?? []).filter(
+		(id) => !chapterSet.has(id),
 	)
-	if (previews.some((preview, i) => preview.chapterId !== chapterIds[i]))
+	const referenceSet = new Set(referenceChapterIds)
+	const allChapterIds = [...referenceChapterIds, ...chapterIds]
+	const previews = await Promise.all(
+		allChapterIds.map((id) => project.read(projectFiles.preview(id))),
+	)
+	if (previews.some((preview, i) => preview.chapterId !== allChapterIds[i]))
 		throw new Error('Stored preview chapter ID does not match its file')
+	const playablePreviews = previews.filter((preview) =>
+		chapterSet.has(preview.chapterId),
+	)
 	const digest = await existing(() =>
 		project.read(projectFiles.digest(volumeId)),
 	)
@@ -131,7 +139,7 @@ export async function synthesizeVolume(
 	const contextBible = options.scope
 		? await readBible(project, options.scope)
 		: bible
-	const progress = chapterProgress(previews)
+	const progress = chapterProgress(playablePreviews)
 	const overview = digest?.summary.trim()
 		? digest.summary.trim()
 		: progress.map(({ progress: text }) => text).join('；')
@@ -147,22 +155,29 @@ export async function synthesizeVolume(
 		throw new Error(
 			`Volume ${volumeId} has no work; synthesis needs indexed source paragraphs`,
 		)
-	// chapter.json paragraphIds feed both the card tools' exact ranges and the
-	// deterministic voice/dialogue signals of step 4.
-	const chapterParagraphIds = await Promise.all(
-		chapterIds.map(async (chapterId) => ({
+	const index = new SourceIndex(project.database)
+	// chapter.json paragraphIds feed playable chapters; omitted reference sections
+	// (`origNNNN`) read their paragraph ids straight from SourceIndex so entity
+	// card tools can cite and inspect deleted character-bio/lore pages verbatim.
+	const chapterParagraphIds = [
+		...referenceChapterIds.map((chapterId) => ({
 			chapterId,
-			paragraphIds: (
-				await project.read(
-					projectFiles.chapter({ volumeId, workId, chapterId }),
-				)
-			).paragraphIds,
+			paragraphIds: index.chapterParagraphIds(workId, chapterId),
 		})),
-	)
+		...(await Promise.all(
+			chapterIds.map(async (chapterId) => ({
+				chapterId,
+				paragraphIds: (
+					await project.read(
+						projectFiles.chapter({ volumeId, workId, chapterId }),
+					)
+				).paragraphIds,
+			})),
+		)),
+	]
 
 	// --- Steps 1+2: deterministic clustering, concurrent disambiguation ---
 	const observations = previewEntities(previews)
-	const index = new SourceIndex(project.database)
 	const clustered = clusterEntities(observations, {
 		existing: [
 			...contextBible.character.map((entry) => ({
@@ -178,7 +193,7 @@ export async function synthesizeVolume(
 				aliases: entry.variants?.map((variant) => variant.description) ?? [],
 			})),
 		],
-		chapterOrder: chapterIds,
+		chapterOrder: allChapterIds,
 	})
 	const evidence = createSourceEvidence(index, workId)
 	const volumeStats = { attempted: 0, succeeded: 0, errors: [] as unknown[] }
@@ -374,7 +389,7 @@ export async function synthesizeVolume(
 			language: options.language,
 			workId,
 			volumeId,
-			chapterIds,
+			chapterIds: allChapterIds,
 			paragraphIds: chapterParagraphIds,
 			entities: keptSeeds,
 			previews,
@@ -413,13 +428,13 @@ export async function synthesizeVolume(
 				(digestEntry) => digestEntry.summary,
 			),
 			chapters: progress,
-			timelineNotes: previews.flatMap((preview) =>
+			timelineNotes: playablePreviews.flatMap((preview) =>
 				preview.timelineNotes.map((text) => ({
 					chapterId: preview.chapterId,
 					text,
 				})),
 			),
-			foreshadowingHints: previews.flatMap((preview) =>
+			foreshadowingHints: playablePreviews.flatMap((preview) =>
 				preview.foreshadowingHints.map((text) => ({
 					chapterId: preview.chapterId,
 					text,
@@ -486,23 +501,97 @@ export async function synthesizeVolume(
 			.map(({ seed }) => seed.id),
 	)
 	const keptEntityIds = new Set<string>()
+	const seedFirstPlayable = new Map(
+		keptSeeds.map((seed) => [
+			`${seed.kind}:${seed.id}`,
+			seed.chapters.find((id) => chapterSet.has(id)) ?? chapterIds[0],
+		]),
+	)
+	const mapPlayableChapter = (
+		id: string | undefined,
+		fallback: string,
+	): string | undefined =>
+		id !== undefined && referenceSet.has(id) ? fallback : id
 	const cardPatch: BiblePatch = []
 	for (const entry of cards.entries) {
 		const isExisting = existingEntityKeys.has(`${entry.kind}:${entry.entityId}`)
 		keptEntityIds.add(entry.entityId)
 		const isMajor = !isExisting && majorCharacterIds.has(entry.entityId)
+		const fallbackChapter =
+			seedFirstPlayable.get(`${entry.kind}:${entry.entityId}`) ?? chapterIds[0]
 		cardPatch.push(
-			...entry.patch.map((item) =>
-				isMajor &&
-				item.op === 'add' &&
-				item.kind === 'character' &&
-				item.entry.id === entry.entityId
+			...entry.patch.map((item) => {
+				let next = item
+				if (
+					referenceSet.size > 0 &&
+					next.op !== 'delete' &&
+					next.op !== 'none'
+				) {
+					const base = {
+						...next.entry,
+						...(next.entry.firstSeenChapter !== undefined
+							? {
+									firstSeenChapter: mapPlayableChapter(
+										next.entry.firstSeenChapter,
+										fallbackChapter,
+									),
+								}
+							: {}),
+						...(next.entry.revealedChapter !== undefined
+							? {
+									revealedChapter: mapPlayableChapter(
+										next.entry.revealedChapter,
+										fallbackChapter,
+									),
+								}
+							: {}),
+					}
+					if (next.kind === 'character') {
+						next = {
+							...next,
+							entry: {
+								...base,
+								...(next.entry.knows
+									? {
+											knows: next.entry.knows.map((fact) => ({
+												...fact,
+												chapterId:
+													mapPlayableChapter(fact.chapterId, fallbackChapter) ??
+													fallbackChapter,
+											})),
+										}
+									: {}),
+								...(next.entry.costumes
+									? {
+											costumes: next.entry.costumes.map((costume) => ({
+												...costume,
+												...(costume.fromChapter !== undefined
+													? {
+															fromChapter: mapPlayableChapter(
+																costume.fromChapter,
+																fallbackChapter,
+															),
+														}
+													: {}),
+											})),
+										}
+									: {}),
+							},
+						} as BiblePatch[number]
+					} else {
+						next = { ...next, entry: base } as BiblePatch[number]
+					}
+				}
+				return isMajor &&
+					next.op === 'add' &&
+					next.kind === 'character' &&
+					next.entry.id === entry.entityId
 					? ({
-							...item,
-							entry: { ...item.entry, major: true },
+							...next,
+							entry: { ...next.entry, major: true },
 						} as BiblePatch[number])
-					: item,
-			),
+					: next
+			}),
 		)
 	}
 	const survivingCharacterIds = new Set([

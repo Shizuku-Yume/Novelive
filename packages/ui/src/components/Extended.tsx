@@ -353,7 +353,9 @@ export function Stepper({
 						].join(' ')}
 					>
 						{index < current ? (
-							<Check size={14} strokeWidth={1.8} aria-hidden="true" />
+							<span className={styles.stepIndex}>
+								<Check size={14} strokeWidth={1.8} aria-hidden="true" />
+							</span>
 						) : (
 							<span className={styles.stepIndex}>{index + 1}</span>
 						)}

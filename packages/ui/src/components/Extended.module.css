@@ -214,13 +214,20 @@
 }
 
 .stepIndex {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	/* 已完成用 ✓、未开始用数字：固定同宽，避免换到某一步时整条步骤条多出几像素而折行 */
+	min-width: 14px;
 	font-size: var(--text-12);
 	font-weight: 700;
 	font-variant-numeric: tabular-nums;
 }
 
 .connector {
-	width: 24px;
+	/* 12px 而非 24px：英文四步标签在欢迎页 630px 的卡片内宽下只剩个位数余量，
+	   连接线一宽就会在切到第 2 步（✓ 比数字宽）时折行 */
+	width: 12px;
 	height: 1px;
 	background: var(--color-outline-variant);
 	transition: background var(--dur-base) var(--ease-out);

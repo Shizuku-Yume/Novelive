@@ -253,6 +253,59 @@ function compileScene(
 	return { scene, beats }
 }
 
+/**
+ * 换地点清场：本场首个 `@bg` 指向与上一场不同的 location 时，上一场的立绘随
+ * 背景一起退场（见 work-format「槽位规则」）。返回值是需要隐去的角色 ID；
+ * 同时清空编译期 `cast`，让本场的校验按「空舞台」重新开始。
+ */
+function carriedCharactersOnLocationChange(
+	scene: Scene,
+	stage: Stage,
+	find: ReturnType<typeof lookup>,
+): string[] {
+	if (stage.cast.size === 0 || stage.location === undefined) return []
+	const bg = scene.lines.find(
+		(line): line is StageAction => line.type === 'action' && line.name === 'bg',
+	)
+	if (bg === undefined) return []
+	const asset = find(String(bg.args.asset))
+	// 无效素材由 compileAction 报 E_ASSET，这里不重复诊断
+	if (!asset) return []
+	if (asset.id.split('/')[0] === stage.location) return []
+	const characters = [
+		...new Set([...stage.cast.values()].map((sprite) => sprite.character)),
+	]
+	stage.cast.clear()
+	return characters
+}
+
+/** 把隐去上一场立绘的动作插在该场换背景的那一拍里、紧跟 `@bg` 之后。 */
+function insertBoundaryHides(
+	beats: readonly Beat[],
+	characters: readonly string[],
+): void {
+	for (const beat of beats) {
+		const index = beat.actions.findIndex((action) => action.name === 'bg')
+		if (index === -1) continue
+		const reference = beat.actions[index]
+		beat.actions.splice(
+			index + 1,
+			0,
+			...characters.map(
+				(character): CompiledAction => ({
+					type: 'action',
+					line: reference.line,
+					col: reference.col,
+					name: 'hide',
+					args: { target: character, transition: 'none', duration: 0 },
+					assets: [],
+				}),
+			),
+		)
+		return
+	}
+}
+
 export function compileScript(input: string, options: CompileOptions) {
 	const parsed = parseScript(input, options)
 	const diagnostics = [...parsed.diagnostics]
@@ -264,9 +317,12 @@ export function compileScript(input: string, options: CompileOptions) {
 	const find = lookup(options.assets)
 	const stage: Stage = { cast: new Map() }
 	const speakers = new Set(options.speakers)
-	const semantic = parsed.scenes.map((scene) =>
-		compileScene(scene, stage, find, speakers, report),
-	)
+	const semantic = parsed.scenes.map((scene) => {
+		const cleared = carriedCharactersOnLocationChange(scene, stage, find)
+		const compiled = compileScene(scene, stage, find, speakers, report)
+		if (cleared.length > 0) insertBoundaryHides(compiled.beats, cleared)
+		return compiled
+	})
 	if (errors()) return { ok: false as const, diagnostics }
 	const assigned = assignScriptIds(parsed.scenes, options)
 	diagnostics.push(...assigned.diagnostics)

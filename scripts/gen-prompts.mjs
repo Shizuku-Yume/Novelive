@@ -3,8 +3,11 @@
 // A unit test asserts the generated file is in sync, so CI catches a stale registry.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const dir = new URL('../packages/creator/src/prompts/', import.meta.url).pathname
+// fileURLToPath 而不是 URL.pathname：后者在 Windows 上给 `/D:/...` 且保留百分号编码，
+// 中文/空格路径下直接读目录失败。
+const dir = fileURLToPath(new URL('../packages/creator/src/prompts/', import.meta.url))
 const files = readdirSync(dir)
 	.filter((name) => name.endsWith('.md'))
 	.sort()

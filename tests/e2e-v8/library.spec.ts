@@ -1,4 +1,4 @@
-import { rename, stat, writeFile } from 'node:fs/promises'
+import { realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { withLibrary } from './support/library-window'
@@ -152,8 +152,20 @@ test('C02/C03/C44 R:595–596 · 真实制作、目录、指定章、分享与�
 		expect((await stat(destination)).size).toBeGreaterThan(0)
 		await page.getByRole('link', { name: '书库' }).click()
 		await first.getByText('简介与目录').click()
+		// 无桌面会话时文件管理器可能一直持有 Electron 的管道。只记录交给系统的路径。
+		const revealed = await app?.evaluateHandle(({ shell }) => {
+			const paths: string[] = []
+			shell.showItemInFolder = (path) => {
+				paths.push(path)
+			}
+			return paths
+		})
 		await first.getByText('在文件夹中显示').click()
-		if (!app) await expect(first).toContainText(fixture.projectDir)
+		if (revealed) {
+			const directory = await realpath(fixture.projectDir)
+			await expect.poll(() => revealed.jsonValue()).toEqual([directory])
+			await revealed.dispose()
+		} else await expect(first).toContainText(fixture.projectDir)
 		const moved = join(root, '迁移后的工程')
 		await rename(fixture.projectDir, moved)
 		await page.reload()

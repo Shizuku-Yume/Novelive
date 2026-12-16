@@ -12,10 +12,9 @@
          registry keys created by NSIS in HKCU/HKLM.
       4. Verifies LICENSE.txt, THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt, and
          LICENSES.chromium.html in the installation directory.
-      5. Launches the installed Novelive.exe with a fixture `.novelive` package,
-         throwaway user-data dir, NL_REPLAY=strict, and a local update feed serving
-         latest.yml to verify import, offline playback, notices, and update-metadata
-         checks (via Playwright `tests/e2e/m5-packaged.spec.ts` and `tests/e2e/m5-share.spec.ts`).
+      5. Launches the installed Novelive.exe with isolated user data and a local
+         update feed serving latest.yml. Verifies licenses, updates, export, import,
+         offline playback, and save migration through the current desktop UI.
       6. Silently uninstalls (`Uninstall Novelive.exe /S`), waits for NSIS background
          cleanup (`Au_.exe`) to complete, and verifies clean removal of the install
          directory and registry keys.
@@ -35,8 +34,8 @@
     Defaults to `$env:RUNNER_TEMP\windows-package-verification.json` (or system temp).
 
 .PARAMETER SkipShareE2E
-    If specified, runs `tests/e2e/m5-packaged.spec.ts` only and skips the full
-    multi-instance author/reader migration suite in `tests/e2e/m5-share.spec.ts`.
+    Skips the additional install and migration suite. The packaged runtime and
+    offline author/reader journey still run.
 
 .EXAMPLE
     # Exact invocation for .github/workflows/package.yml (on windows-2025 after `package:windows`):
@@ -565,10 +564,10 @@ try {
     }
 
     # -------------------------------------------------------------------------
-    # Step 5: Launch installed Novelive.exe with fixture .novelive, NL_REPLAY=strict,
-    #         throwaway user-data dir, offline playback & update-metadata check
+    # Step 5: Run the packaged updater, offline reader and migration checks.
     # -------------------------------------------------------------------------
     $packagedReportPath = Join-Path $baseTemp ("nl-win-packaged-report-$PID-" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+    $playwrightOutput = Join-Path $baseTemp ("nl-win-runtime-" + [System.Guid]::NewGuid().ToString('N'))
     $stepName = 'packaged-runtime-smoke'
     try {
         $envVarsToSet = @{
@@ -585,7 +584,7 @@ try {
         Push-Location $repoRoot
         try {
             Write-Host "Running packaged smoke spec against $installedExe..."
-            & pnpm exec playwright test tests/e2e/m5-packaged.spec.ts --reporter=list
+            & pnpm exec playwright test -c playwright.v8.config.ts tests/e2e-v8/packaged.spec.ts tests/e2e-v8/journey-package.spec.ts --reporter=list --output="$playwrightOutput"
             if ($LASTEXITCODE -ne 0) {
                 throw "Playwright packaged smoke test failed with exit code $LASTEXITCODE"
             }
@@ -596,10 +595,10 @@ try {
             }
 
             if (-not $SkipShareE2E) {
-                Write-Host "Running M5 share and offline playback E2E spec against $installedExe..."
-                & pnpm exec playwright test tests/e2e/m5-share.spec.ts --reporter=list
+                Write-Host "Verifying package installation and save migration against $installedExe..."
+                & pnpm exec playwright test -c playwright.v8.config.ts tests/e2e-v8/install.spec.ts --reporter=list --output="$playwrightOutput"
                 if ($LASTEXITCODE -ne 0) {
-                    throw "Playwright m5-share.spec.ts failed with exit code $LASTEXITCODE"
+                    throw "Packaged install and migration test failed with exit code $LASTEXITCODE"
                 }
                 $summary.runtimeVerification.shareE2ESpec = 'passed'
             } else {
@@ -632,6 +631,9 @@ try {
         Add-StepResult -Step 5 -Name $stepName -Status 'failed' -Detail $_.Exception.Message
         throw
     } finally {
+        if (Test-Path -LiteralPath $playwrightOutput) {
+            Remove-Item -LiteralPath $playwrightOutput -Recurse -Force
+        }
         if (Test-Path -LiteralPath $packagedReportPath) {
             Remove-Item -LiteralPath $packagedReportPath -Force -ErrorAction SilentlyContinue
         }

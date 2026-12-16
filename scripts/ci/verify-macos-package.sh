@@ -16,10 +16,9 @@
 #      `Contents/Resources/licenses/THIRD_PARTY_NOTICES.txt`, and `app-update.yml`
 #      are present and non-empty in the app bundle (plus Electron license files if present).
 #   5. Launches the copied app binary (`Contents/MacOS/Novelive`) via Playwright
-#      (`tests/e2e/m5-packaged.spec.ts` and optionally `tests/e2e/m5-share.spec.ts`)
-#      with a fixture `.novelive` package path, throwaway HOME/user-data dir,
-#      `NL_REPLAY=strict`, and a local `NL_UPDATE_URL` serving `latest-mac.yml` to verify
-#      import, offline playback, packaged about/licenses, and update-metadata checks.
+#      with isolated user data. Verify the packaged licenses and a local update feed,
+#      then export, install, play offline and import a separate project. The optional
+#      install suite exercises selective updates, save migration and uninstall.
 #   6. Verifies the unsigned macOS manual-update prompt branch (does NOT auto-download or
 #      auto-install; shows manual download prompt and invokes `shell.openExternal`).
 #   7. Detaches the DMG explicitly (also guarded by `trap`) and writes a machine-readable
@@ -40,7 +39,7 @@
 #   Environment variables:
 #     ARTIFACTS_DIR    Overrides auto-discovery under apps/desktop/dist/darwin-*/artifacts
 #     SUMMARY_PATH     Overrides summary JSON path (default: $RUNNER_TEMP/macos-package-verification.json)
-#     SKIP_SHARE_E2E   Set to 1 to skip tests/e2e/m5-share.spec.ts (still runs m5-packaged.spec.ts)
+#     SKIP_SHARE_E2E   Set to 1 to skip the additional install and migration suite.
 
 set -euo pipefail
 
@@ -51,7 +50,7 @@ Usage: bash scripts/ci/verify-macos-package.sh [options]
 Options:
   --artifacts-dir <dir>   Path to artifacts directory (default: newest apps/desktop/dist/darwin-*/artifacts)
   --summary-path <file>   Output path for JSON summary (default: ${RUNNER_TEMP:-/tmp}/macos-package-verification.json)
-  --skip-share-e2e        Skip tests/e2e/m5-share.spec.ts (still runs tests/e2e/m5-packaged.spec.ts)
+  --skip-share-e2e        Skip the additional install and migration suite
   -h, --help              Show this help text
 EOF
 }
@@ -588,9 +587,9 @@ export NL_M5_UPDATE_METADATA="$LATEST_MAC_YML"
 export NL_M5_HOME="$THROWAWAY_HOME"
 export NL_M5_PACKAGED_REPORT="$PACKAGED_REPORT"
 
-if ! (cd "$REPO_ROOT" && pnpm exec playwright test tests/e2e/m5-packaged.spec.ts); then
+if ! (cd "$REPO_ROOT" && pnpm exec playwright test -c playwright.v8.config.ts tests/e2e-v8/packaged.spec.ts tests/e2e-v8/journey-package.spec.ts --output="$TEMP_ROOT/runtime"); then
 	PACKAGED_SPEC_STATUS="failed"
-	ERROR_MESSAGE="Packaged smoke spec tests/e2e/m5-packaged.spec.ts failed"
+	ERROR_MESSAGE="Packaged runtime or offline playback verification failed"
 	record_step 5 "packaged-runtime-and-playback" "failed" "$ERROR_MESSAGE"
 	exit 1
 fi
@@ -615,14 +614,14 @@ MANUAL_PROMPT_VERIFIED=1
 record_step 6 "unsigned-manual-update-prompt" "passed" "Verified unsigned macOS update check prompts manual download without auto-downloading"
 
 if [[ "$SKIP_SHARE_E2E" != "1" ]]; then
-	if ! (cd "$REPO_ROOT" && pnpm exec playwright test tests/e2e/m5-share.spec.ts); then
+	if ! (cd "$REPO_ROOT" && pnpm exec playwright test -c playwright.v8.config.ts tests/e2e-v8/install.spec.ts --output="$TEMP_ROOT/migration"); then
 		SHARE_E2E_STATUS="failed"
-		ERROR_MESSAGE="Share and migration E2E spec tests/e2e/m5-share.spec.ts failed"
+		ERROR_MESSAGE="Package installation and save migration verification failed"
 		record_step 6 "share-e2e-replay" "failed" "$ERROR_MESSAGE"
 		exit 1
 	fi
 	SHARE_E2E_STATUS="passed"
-	record_step 6 "share-e2e-replay" "passed" "Verified tests/e2e/m5-share.spec.ts against packaged binary"
+	record_step 6 "share-e2e-replay" "passed" "Verified package installation and save migration against the packaged binary"
 else
 	SHARE_E2E_STATUS="skipped"
 fi

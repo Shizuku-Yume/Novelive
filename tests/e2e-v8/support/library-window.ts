@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import {
 	chromium,
 	type ElectronApplication,
@@ -117,22 +117,43 @@ export async function openLibraryBrowser(
 	}
 }
 
+// 系统文档目录可能在临时目录之外，只移除本次独立档案记录的安装副本。
+async function removeTestArchives(root: string, documents: string) {
+	const index = join(root, 'profile', 'installed-works', 'library.json')
+	const saved = await readFile(index, 'utf8').catch(
+		(error: NodeJS.ErrnoException) => {
+			if (error.code !== 'ENOENT') throw error
+		},
+	)
+	if (saved === undefined) return
+	const works: { installation: string }[] = JSON.parse(saved)
+	const directory = join(documents, 'Novelive', '导入的作品')
+	for (const id of new Set(works.map((work) => work.installation))) {
+		expect(id).toMatch(
+			/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+		)
+		await rm(join(directory, `${id}.novelive`), { force: true })
+	}
+}
+
 export async function withLibrary(
 	run: (ctx: LibraryWindow) => Promise<void>,
 	firstRun = false,
 ) {
 	const root = await mkdtemp(join(tmpdir(), 'v8-library-'))
-	const clean: Array<() => Promise<unknown>> = []
+	const clean = new AsyncDisposableStack()
+	clean.defer(() => rm(root, { recursive: true, force: true }))
 	let page: Page
 	let app: ElectronApplication | undefined
 	let pending: string[] | undefined
 	try {
 		const executablePath = process.env.NL_CHROMIUM
-		if (executablePath) {
+		const packaged = process.env.NL_M5_EXECUTABLE
+		if (executablePath && !packaged) {
 			const browser = await openLibraryBrowser(root, executablePath, firstRun)
 			page = browser.page
 			pending = browser.pending
-			clean.push(browser.close)
+			clean.defer(browser.close)
 		} else {
 			const desktop = await launchV8Electron(
 				join(root, 'profile'),
@@ -141,7 +162,14 @@ export async function withLibrary(
 			)
 			app = desktop.app
 			page = desktop.page
-			clean.push(() => desktop.app.close())
+			let documents: string | undefined
+			clean.defer(() => {
+				if (documents && !documents.startsWith(root + sep))
+					return removeTestArchives(root, documents)
+			})
+			clean.defer(() => desktop.app.close())
+			if (packaged)
+				documents = await app.evaluate(({ app }) => app.getPath('documents'))
 		}
 		const shot = async (name: string) => {
 			if (app) return shootMatrix(app, page, name)
@@ -190,7 +218,6 @@ export async function withLibrary(
 		page.setDefaultTimeout(12000)
 		await run({ root, page, app, shot, pick, pending })
 	} finally {
-		for (const close of clean.reverse()) await close()
-		await rm(root, { recursive: true, force: true })
+		await clean.disposeAsync()
 	}
 }

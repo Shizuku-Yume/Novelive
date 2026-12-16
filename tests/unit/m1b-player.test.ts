@@ -13,10 +13,6 @@ import { projectFiles } from '../../packages/format/src/model'
 import { type Beat, compileScript } from '../../packages/format/src/script'
 import { createPlayback } from '../../packages/player/src/minimal/playback'
 import {
-	containsSentence,
-	restoredChapterMode,
-} from '../../packages/ui/src/pages/player/controls/position'
-import {
 	playerRef,
 	playerScript,
 	playerWorkId,
@@ -25,41 +21,6 @@ import {
 import { context } from '../fixtures/script/context'
 
 const directories: string[] = []
-
-test('restoring history selects main mode for the mainline and unread chapters', () => {
-	const first = { chapterId: 'ch1', sceneId: 'scene', sentenceId: 'line' }
-	const second = { ...first, chapterId: 'ch2' }
-	const progress = { mainline: second, read: [first, second], saves: [] }
-	expect(restoredChapterMode(progress, 'ch1')).toBe('reread')
-	expect(restoredChapterMode(progress, 'ch2')).toBe('main')
-	expect(restoredChapterMode(progress, 'ch3')).toBe('main')
-	expect(
-		restoredChapterMode({ mainline: null, read: [], saves: [] }, 'ch1'),
-	).toBe('main')
-})
-
-test('persisted resume positions are checked against the current chapter', () => {
-	const result = compileScript('scene 空屋\nsource p0001\n: 开始。', {
-		...context,
-		paragraphIds: ['p0001'],
-		sceneIds: ['aaaabbbb'],
-	})
-	if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-	const scene = result.scenes[0]
-	const position = {
-		chapterId: 'ch1',
-		sceneId: scene.scene.id ?? '',
-		sentenceId: scene.beats[0].line?.id ?? '',
-	}
-	expect(containsSentence(result.scenes, position)).toBe(true)
-	expect(
-		containsSentence(result.scenes, { ...position, sentenceId: 'removed' }),
-	).toBe(false)
-	expect(
-		containsSentence(result.scenes, { ...position, sceneId: 'rewritten' }),
-	).toBe(false)
-	expect(containsSentence([], position)).toBe(false)
-})
 
 test('desktop progress IPC validates empty progress, slots, snapshots and capture bounds', () => {
 	const snapshot = {
@@ -121,7 +82,7 @@ test('desktop progress IPC validates empty progress, slots, snapshots and captur
 		playerProgressRequest.check({
 			operation: 'thumbnail',
 			workId: playerWorkId,
-			slot: { kind: 'manual', slot: 60 },
+			slot: { kind: 'manual', slot: 610 },
 		}),
 	).toBe(true)
 	for (const input of [
@@ -130,7 +91,7 @@ test('desktop progress IPC validates empty progress, slots, snapshots and captur
 		{
 			operation: 'thumbnail',
 			workId: playerWorkId,
-			slot: { kind: 'manual', slot: 61 },
+			slot: { kind: 'manual', slot: 0 },
 		},
 		{
 			operation: 'save',
@@ -203,12 +164,13 @@ test('library counts the same published chapters as the player with and without 
 	await expectPublication([true, true, false])
 	project.database
 		.prepare(
-			"INSERT INTO work (work_id, title, queue_pos, created_at) VALUES (?, '测试', 0, 0)",
+			"INSERT INTO work (work_id, volume_id, title, status, revision, metadata_json, created_at, updated_at) VALUES (?, 'v1', '测试', 'idle', 1, '{}', 0, 0)",
 		)
 		.run(playerWorkId)
 	project.database
 		.prepare(
-			"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'waiting'), (?, 'ch3', 3, 'published')",
+			`INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at)
+			 VALUES (?, 'ch1', 'v1', '第一章', 1, 'pending', 0, 1, 0, 0), (?, 'ch3', 'v1', '第三章', 3, 'published', 1, 1, 0, 0)`,
 		)
 		.run(playerWorkId, playerWorkId)
 	await expectPublication([false, false, true])
@@ -245,29 +207,32 @@ test('player chapter selection defaults to first and only admits published produ
 		)
 		project.database
 			.prepare(
-				'INSERT INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 0)',
+				"INSERT INTO work (work_id, volume_id, title, status, revision, metadata_json, created_at, updated_at) VALUES (?, 'v1', ?, 'idle', 1, '{}', 0, 0)",
 			)
 			.run(playerWorkId, '测试')
 		project.database
 			.prepare(
-				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'published'), (?, 'ch2', 2, 'producing')",
+				`INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at)
+				 VALUES (?, 'ch1', 'v1', '空屋', 1, 'published', 1, 1, 0, 0), (?, 'ch2', 'v1', '第二章', 2, 'writing', 0, 1, 0, 0)`,
 			)
 			.run(playerWorkId, playerWorkId)
-		project.database
-			.prepare(
-				"INSERT INTO task (task_id, work_id, kind, ref_id, seq, created_at, phase) VALUES ('next-chapter', ?, 'chapter', 'ch2', 1, 0, 'review')",
-			)
-			.run(playerWorkId)
 	}
 	const first = await loadPlayerChapter(root, playerWorkId, cache)
 	expect(first.chapter.chapterId).toBe('ch1')
 	expect(first.chapters).toEqual([
-		{ chapterId: 'ch1', title: '空屋', published: true, progress: '已发布' },
+		{
+			chapterId: 'ch1',
+			title: '空屋',
+			published: true,
+			playable: true,
+			progress: '已发布',
+		},
 		{
 			chapterId: 'ch2',
 			title: '第二章',
 			published: false,
-			progress: '制作中 · 审稿',
+			playable: false,
+			progress: '制作中 · 写作',
 		},
 	])
 	await expect(
@@ -280,7 +245,7 @@ test('player chapter selection defaults to first and only admits published produ
 		using project = await Project.open(root)
 		project.database
 			.prepare(
-				"UPDATE chapter SET user_state = 'published' WHERE chapter_id = 'ch2'",
+				"UPDATE chapter SET status = 'published', published = 1 WHERE chapter_id = 'ch2'",
 			)
 			.run()
 	}
@@ -292,7 +257,7 @@ test('player chapter selection defaults to first and only admits published produ
 		using project = await Project.open(root)
 		project.database
 			.prepare(
-				"UPDATE chapter SET user_state = 'waiting' WHERE chapter_id = 'ch1'",
+				"UPDATE chapter SET status = 'pending', published = 0 WHERE chapter_id = 'ch1'",
 			)
 			.run()
 	}
@@ -307,7 +272,7 @@ test('player chapter selection defaults to first and only admits published produ
 		using project = await Project.open(root)
 		project.database
 			.prepare(
-				"UPDATE chapter SET user_state = 'waiting' WHERE chapter_id = 'ch2'",
+				"UPDATE chapter SET status = 'pending', published = 0 WHERE chapter_id = 'ch2'",
 			)
 			.run()
 	}
@@ -319,7 +284,7 @@ test('player chapter selection defaults to first and only admits published produ
 		using project = await Project.open(root)
 		project.database
 			.prepare(
-				"UPDATE chapter SET user_state = 'published' WHERE chapter_id = 'ch2'",
+				"UPDATE chapter SET status = 'published', published = 1 WHERE chapter_id = 'ch2'",
 			)
 			.run()
 	}

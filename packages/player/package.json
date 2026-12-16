@@ -3,7 +3,11 @@
 	"private": true,
 	"type": "module",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./contract": "./src/contract/index.ts",
+		"./progress": "./src/progress/index.ts",
+		"./progress/migrations": "./src/progress/migrations/index.ts",
+		"./stage": "./src/stage/index.ts"
 	},
 	"dependencies": {
 		"@novelive/format": "workspace:*",

@@ -1,0 +1,142 @@
+.cover {
+	position: relative;
+	display: flex;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	background: var(--cover-0);
+}
+
+.cover[data-palette="1"] {
+	background: var(--cover-1);
+}
+
+.cover[data-palette="2"] {
+	background: var(--cover-2);
+}
+
+.cover[data-palette="3"] {
+	background: var(--cover-3);
+}
+
+.cover[data-palette="4"] {
+	background: var(--cover-4);
+}
+
+.cover[data-palette="5"] {
+	background: var(--cover-5);
+}
+
+.spine {
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: var(--space-px-14);
+	background: var(--cover-spine-shade);
+}
+
+.spineLine {
+	position: absolute;
+	inset: 0 auto 0 var(--space-px-14);
+	width: calc(var(--space-px-3) / 2);
+	background: var(--cover-spine-line);
+}
+
+.gloss {
+	position: absolute;
+	inset: 0;
+	background: var(--cover-gloss);
+}
+
+.frame {
+	position: relative;
+	display: flex;
+	flex: 1;
+	align-self: stretch;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-3);
+	margin: 12% 14% 12% calc(14% + var(--space-2));
+	padding: var(--space-3);
+	border: 1px solid var(--cover-frame);
+	border-radius: var(--radius-tag);
+}
+
+.motif {
+	color: var(--cover-motif);
+}
+
+.author {
+	color: var(--cover-author);
+	font-size: var(--text-10);
+	letter-spacing: 0.25em;
+}
+
+.title {
+	color: var(--cover-0-ink);
+	font: 500 var(--text-13) / 1.4 var(--font-body);
+	letter-spacing: 0.04em;
+	text-align: center;
+	text-shadow: none;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	word-break: break-word;
+}
+
+.cover .motif {
+	color: var(--cover-0-ink);
+}
+
+.cover .author {
+	color: var(--cover-0-ink);
+}
+
+.cover[data-palette="1"] .title,
+.cover[data-palette="1"] .motif,
+.cover[data-palette="1"] .author {
+	color: var(--cover-1-ink);
+}
+
+.cover[data-palette="2"] .title,
+.cover[data-palette="2"] .motif,
+.cover[data-palette="2"] .author {
+	color: var(--cover-2-ink);
+}
+
+.cover[data-palette="3"] .title,
+.cover[data-palette="3"] .motif,
+.cover[data-palette="3"] .author {
+	color: var(--cover-3-ink);
+}
+
+.cover[data-palette="4"] .title,
+.cover[data-palette="4"] .motif,
+.cover[data-palette="4"] .author {
+	color: var(--cover-4-ink);
+}
+
+.cover[data-palette="5"] .title,
+.cover[data-palette="5"] .motif,
+.cover[data-palette="5"] .author {
+	color: var(--cover-5-ink);
+}
+
+.compact .spine {
+	width: var(--space-2);
+}
+
+.compact .spineLine {
+	left: var(--space-2);
+	width: var(--space-px-1);
+}
+
+.compact .frame {
+	gap: 0;
+	margin: 10% 10% 10% calc(10% + var(--space-px-5));
+	padding: var(--space-px-6);
+}

@@ -1,0 +1,283 @@
+/* KitLayoutMediaViews：版面/媒体原语整页演示的局部排版。
+   仅允许 Token 尺寸与颜色；原语自身样式由 kit 层负责。 */
+
+.stack {
+	display: grid;
+	gap: var(--space-7);
+	align-content: start;
+}
+
+.sec {
+	display: grid;
+	gap: var(--space-3);
+	align-content: start;
+	min-width: 0;
+}
+
+.colHeading {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-18);
+	font-weight: 700;
+	line-height: 1.4;
+	color: var(--color-on-surface);
+}
+
+.paneStack {
+	display: grid;
+	gap: var(--space-3);
+	align-content: start;
+	min-width: 0;
+}
+
+.mainStack {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-6);
+	align-content: start;
+	min-width: 0;
+}
+
+.profileStack {
+	display: grid;
+	gap: var(--space-5);
+	align-content: start;
+	min-width: 0;
+}
+
+.asideStack {
+	display: grid;
+	gap: var(--space-5);
+	align-content: start;
+	min-width: 0;
+}
+
+.note {
+	margin: 0;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	line-height: 1.75;
+}
+
+.tileRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: var(--space-5) var(--space-6);
+}
+
+.tileDemo {
+	display: grid;
+	gap: var(--space-2);
+	justify-items: center;
+	align-content: start;
+}
+
+.tileCaption {
+	margin: 0;
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+	line-height: 1.4;
+	text-align: center;
+}
+
+.crewRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: var(--space-5);
+}
+
+.crewItem {
+	display: grid;
+	gap: var(--space-2);
+	justify-items: center;
+	align-content: start;
+}
+
+.coverCard {
+	display: block;
+	width: var(--tile-portrait-w);
+	height: var(--tile-portrait-h);
+}
+
+.coverRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: var(--space-6);
+}
+
+.rows {
+	display: grid;
+	gap: var(--space-1);
+	align-content: start;
+}
+
+.rowNum {
+	min-width: var(--chapter-num-w);
+	text-align: center;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	font-variant-numeric: tabular-nums;
+}
+
+.profileHead {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-6);
+}
+
+.profileFields {
+	flex: 1;
+	min-width: 0;
+}
+
+.bioGroup {
+	display: block;
+}
+
+.bio {
+	margin: 0;
+	margin-block: var(--space-3);
+	font-size: var(--text-14);
+	line-height: 1.75;
+}
+
+.bio:first-child {
+	margin-top: 0;
+}
+
+.bio:last-child {
+	margin-bottom: 0;
+}
+
+.chipBar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.relatedRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.relatedName {
+	font-size: var(--text-14);
+	font-weight: 500;
+	flex: none;
+}
+
+.relatedMeta {
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+.stripRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: var(--space-4);
+}
+
+.errorCol {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	gap: var(--space-4);
+}
+
+.spread {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.actionStack {
+	display: grid;
+	gap: var(--space-5);
+	align-content: start;
+}
+
+.actionItem {
+	display: grid;
+	gap: var(--space-2);
+	align-content: start;
+	justify-items: stretch;
+}
+
+.actionBtn {
+	width: 100%;
+}
+
+.stageWrap {
+	display: grid;
+	gap: var(--space-4);
+	align-content: start;
+	justify-items: start;
+}
+
+/* 内嵌舞台预览：16:9 观感由主图上限 Token 供高，宽随列。 */
+.stageFrame {
+	width: 100%;
+	max-width: var(--reading-w-720);
+	height: var(--image-max-h);
+	margin-inline: auto;
+}
+
+.stageInner {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+}
+
+.stageBg {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+}
+
+.stageDialog {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	padding: var(--space-7) var(--space-7) var(--space-6);
+	background: linear-gradient(to top, var(--stage-scrim), transparent);
+}
+
+.stageSpeaker {
+	font-size: var(--text-14);
+	font-weight: 500;
+	color: var(--stage-accent);
+	text-decoration: underline;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 3px;
+	margin-bottom: var(--space-1);
+}
+
+.stageText {
+	font-size: var(--text-22);
+	line-height: 1.6;
+	color: var(--stage-text);
+}
+
+.stageClose {
+	position: absolute;
+	top: calc(var(--titlebar-height) + var(--space-4));
+	right: var(--space-4);
+}

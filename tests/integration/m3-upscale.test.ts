@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import {
 	postprocess,
 	resolveUpscale,
-} from '../../packages/creator/src/pipeline/postprocess'
+} from '../../packages/creator/src/models/image'
 // @ts-expect-error 开发工具的 ESM 入口
 import { fetchUpscale } from '../../tools/upscale/fetch.mjs'
 import { tempdir } from '../fixtures/tempdir'

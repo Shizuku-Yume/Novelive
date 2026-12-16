@@ -1,0 +1,58 @@
+/* 会话附件缩略条：固定 --tile-strip-h（64px）方格 + 1px hairline 内描边，
+   移除按钮只在悬停 / focus-within 时浮现（同 TileActions 约定）。 */
+
+.strip {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.item {
+	position: relative;
+	flex: none;
+}
+
+.thumb {
+	position: relative;
+	display: block;
+	width: var(--tile-strip-h);
+	height: var(--tile-strip-h);
+	padding: 0;
+	overflow: hidden;
+	border-radius: var(--radius-media-tile);
+}
+
+/* 1px hairline 内描边叠在图片上方（与 Tile.frame 同一手法） */
+.thumb::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	pointer-events: none;
+}
+
+.thumb img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+button.thumb {
+	cursor: pointer;
+}
+
+.remove {
+	position: absolute;
+	top: var(--space-px-2);
+	right: var(--space-px-2);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.item:is(:hover, :focus-within) .remove {
+	opacity: 1;
+	pointer-events: auto;
+}

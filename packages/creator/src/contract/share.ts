@@ -19,7 +19,7 @@ export type {
 	LegacySaveGroup,
 	ProgressMigrationInput,
 	ProgressMigrationResult,
-} from '../../../player/src/contract'
+} from '@novelive/format/playback'
 
 const path = str({ minLength: 1, pattern: '^[^\\u0000]+$' })
 const title = str({ minLength: 1 })
@@ -34,19 +34,74 @@ const workUpdate = obj({
 	installedVersion: releasedVersion,
 	incomingVersion: releasedVersion,
 })
+const count = int({ minimum: 0 })
+const stat = obj({ count, bytes: count })
+const assetStats = obj({
+	sprite: stat,
+	expression: stat,
+	background: stat,
+	cg: stat,
+})
+const file = obj({ path, bytes: count, sha256: title })
+const chapter = obj({
+	chapterId: entityId,
+	title,
+	order: count,
+	content: oneOf(['playable', 'directory_only']),
+	publicationId: nullable(title),
+	chapterRevision: nullable(count),
+	sceneRefs: arr(path),
+	assetRefs: arr(path),
+	placeholderIds: arr(title),
+})
+const details = {
+	volumeId: entityId,
+	order: count,
+	chapterCount: count,
+	playableCount: count,
+	chapters: arr(chapter),
+	coverRef: nullable(path),
+	adoptedAssets: arr(path),
+	sourceEntries: arr(path),
+	assetStats,
+}
+export const releaseSchema = obj({
+	workId,
+	title,
+	version: releasedVersion,
+	...details,
+})
+export type Release = Static<typeof releaseSchema>
+export const releaseCheck = compile(releaseSchema)
+const importDetails = {
+	...details,
+	coverUrl: opt(str({ pattern: '^data:image/webp;base64,[A-Za-z0-9+/]+=*$' })),
+}
 const importWorks = arr(
 	union([
-		obj({ relation: lit('new'), work: packageWorkIdentity, title }),
+		obj({
+			relation: lit('new'),
+			work: packageWorkIdentity,
+			title,
+			...importDetails,
+		}),
 		obj({
 			relation: oneOf(['update', 'current', 'older']),
 			work: packageWorkIdentity,
 			title,
+			...importDetails,
 			installedVersion: releasedVersion,
 		}),
 	]),
 	{ minItems: 1 },
 )
-const chapterWarning = obj({ workId, chapterId: entityId, title })
+const chapterWarning = obj({
+	workId,
+	chapterId: opt(entityId),
+	title,
+	reason: oneOf(['missing', 'placeholder', 'stale']),
+	assetId: opt(title),
+})
 const error = obj({
 	code: oneOf([
 		'corrupt_package',
@@ -54,6 +109,7 @@ const error = obj({
 		'unsupported_reader',
 		'write_failed',
 		'stale_import',
+		'stale_export',
 		'invalid_selection',
 		'internal',
 		'cancelled',
@@ -85,7 +141,7 @@ const previewExport = obj({
 })
 const exportPackage = obj({
 	operation: lit('export'),
-	...exportSelection,
+	manifestId: title,
 	destination: path,
 	operationId,
 })
@@ -96,6 +152,7 @@ const inspectImport = obj({
 const importPackage = obj({
 	operation: lit('import'),
 	packagePath: path,
+	packageId: title,
 	approvedUpdates: arr(workUpdate, { uniqueItems: true }),
 	operationId,
 })
@@ -124,16 +181,33 @@ export type ShareRequest = Static<typeof requests>
 
 const previewed = obj({
 	operation: lit('previewExport'),
+	manifestId: title,
+	scope,
+	includeSource: bool(),
+	seriesId: entityId,
+	volumes: arr(
+		obj({ volumeId: entityId, title, order: count, works: arr(releaseSchema) }),
+	),
+	entries: arr(file),
 	warnings: arr(chapterWarning),
 })
+export type ExportPreview = Omit<Static<typeof previewed>, 'operation'>
 const exported = obj({
 	operation: lit('export'),
 	works: arr(packageWorkIdentity, { minItems: 1 }),
 })
-const inspected = obj({ operation: lit('inspectImport'), works: importWorks })
+const inspected = obj({
+	operation: lit('inspectImport'),
+	packageId: title,
+	works: importWorks,
+})
 const imported = obj({
 	operation: lit('import'),
 	works: arr(packageWorkIdentity),
+	installed: arr(packageWorkIdentity),
+	skipped: arr(
+		obj({ workId, reason: oneOf(['current', 'older', 'not_approved']) }),
+	),
 })
 const projectImported = obj({
 	operation: lit('importAsProject'),
@@ -176,8 +250,18 @@ export function checkShareResponse<Operation extends ShareRequest['operation']>(
 	)
 }
 
+// 书库的「仅安装新作」快捷入口不提交更新授权，由 preload 绑定同一路径刚查验的内容标识。
+// 主进程的 import 和任何带更新授权的调用都必须显式携带 packageId。
+export type DesktopShareInput =
+	| ShareRequest
+	| {
+			operation: 'import'
+			packagePath: string
+			approvedUpdates: []
+			packageId?: never
+	  }
 export interface DesktopShareApi {
-	call<Request extends ShareRequest>(
+	call<Request extends DesktopShareInput>(
 		request: Request,
 	): Promise<ShareResponseFor<Request['operation']>>
 	/** 长时间操作的进度事件；返回退订函数。 */

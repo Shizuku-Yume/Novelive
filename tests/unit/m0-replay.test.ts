@@ -77,7 +77,7 @@ test.each([
 		using laterWork = new DatabaseSync(replayDb)
 		for (const database of [live, offline])
 			database.exec(
-				"CREATE TABLE chapter (work_id TEXT, user_state TEXT); INSERT INTO chapter VALUES ('w', 'producing'), ('later', 'producing')",
+				"CREATE TABLE chapter (work_id TEXT, status TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0); INSERT INTO chapter VALUES ('w', 'writing', 0), ('later', 'writing', 0)",
 			)
 		const upstream = vi.fn<typeof globalThis.fetch>(async (input, init) => {
 			const request = new Request(input, init)

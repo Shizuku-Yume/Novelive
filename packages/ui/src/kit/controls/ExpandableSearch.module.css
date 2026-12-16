@@ -1,0 +1,55 @@
+/* 页头展开式搜索：默认是一枚图标按钮，展开后原位变成 240px 无边框输入条。 */
+.search {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.open {
+	width: var(--search-open-w);
+	height: var(--control-h);
+	padding-left: var(--space-3);
+	border-radius: var(--radius-control);
+	background: var(--color-surface-container-low);
+	animation: search-in var(--dur-fast) var(--ease-out);
+}
+
+.leading {
+	display: inline-flex;
+	flex: none;
+	color: var(--color-on-surface-variant);
+}
+
+.input {
+	width: 0;
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	border: 0;
+	background: none;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 400;
+	outline: none;
+	box-shadow: none;
+}
+
+.input::-webkit-search-cancel-button {
+	-webkit-appearance: none;
+	appearance: none;
+	display: none;
+}
+
+.input::placeholder {
+	color: var(--color-outline);
+}
+
+@keyframes search-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}

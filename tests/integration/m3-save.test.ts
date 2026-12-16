@@ -212,7 +212,7 @@ test('empty history and slots are empty, invalid moves and slots are rejected', 
 	expect(progress.forward()).toBeNull()
 	expect(progress.jump(Number.NaN)).toBeNull()
 	expect(progress.loadSave({ kind: 'quick' })).toBeNull()
-	for (const slot of [0, 61, -1, 1.5, Number.NaN])
+	for (const slot of [0, Number.POSITIVE_INFINITY, -1, 1.5, Number.NaN])
 		expect(() => slotKey({ kind: 'manual', slot })).toThrow(RangeError)
 })
 

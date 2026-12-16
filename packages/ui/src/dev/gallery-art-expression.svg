@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img">
+  <title>沈听雨 · 安静的表情</title>
+  <!-- 画廊样张 · 1:1 表情格：兜帽下的垂眸微笑 -->
+  <defs>
+    <linearGradient id="e-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#263445"/>
+      <stop offset="1" stop-color="#161f2a"/>
+    </linearGradient>
+    <radialGradient id="e-glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#f0c06a" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#f0c06a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="e-hood" x1="0" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#4a6076"/>
+      <stop offset="1" stop-color="#2c3c4e"/>
+    </linearGradient>
+    <linearGradient id="e-face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4e2cd"/>
+      <stop offset="1" stop-color="#e8cdb4"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="240" height="240" fill="url(#e-bg)"/>
+  <circle cx="52" cy="44" r="60" fill="url(#e-glow)"/>
+  <g fill="#aebfcc" opacity="0.14">
+    <rect x="-10" y="86" width="140" height="10" rx="5"/>
+    <rect x="140" y="60" width="120" height="8" rx="4"/>
+    <rect x="160" y="196" width="110" height="10" rx="5"/>
+  </g>
+
+  <!-- 兜帽 -->
+  <path d="M120 30 Q176 30 194 84 Q204 114 200 148 Q196 190 176 214 L64 214 Q44 190 40 148 Q36 114 46 84 Q64 30 120 30 Z" fill="url(#e-hood)"/>
+  <path d="M120 34 Q172 34 190 86 Q168 62 120 60 Q72 62 50 86 Q68 34 120 34 Z" fill="#22303f" opacity="0.85"/>
+
+  <!-- 脸 -->
+  <path d="M120 62 Q158 62 166 102 Q170 128 164 152 Q152 186 120 190 Q88 186 76 152 Q70 128 74 102 Q82 62 120 62 Z" fill="url(#e-face)"/>
+  <!-- 额前碎发 -->
+  <path d="M78 96 Q84 66 120 60 Q156 66 162 96 Q150 76 138 82 Q142 70 128 66 Q112 62 100 70 Q86 78 78 96 Z" fill="#2c3644"/>
+  <path d="M80 92 Q76 116 78 134 L84 132 Q80 112 82 96 Z" fill="#2c3644"/>
+  <path d="M160 92 Q164 116 162 134 L156 132 Q160 112 158 96 Z" fill="#2c3644"/>
+
+  <!-- 眉眼：低垂的安静神情 -->
+  <g fill="none" stroke="#4a3a30" stroke-linecap="round">
+    <path d="M94 112 Q103 107 112 111" stroke-width="2.4"/>
+    <path d="M128 111 Q137 107 146 112" stroke-width="2.4"/>
+    <path d="M92 128 Q102 135 114 128" stroke-width="3"/>
+    <path d="M126 128 Q138 135 148 128" stroke-width="3"/>
+  </g>
+  <path d="M118 132 Q116 141 114 145" stroke="#c9a183" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M110 158 Q120 163 130 158" stroke="#8a5a44" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+  <ellipse cx="94" cy="142" rx="9" ry="4.6" fill="#d9a08c" opacity="0.35"/>
+  <ellipse cx="146" cy="142" rx="9" ry="4.6" fill="#d9a08c" opacity="0.35"/>
+
+  <!-- 围巾领口 -->
+  <path d="M64 214 Q84 196 120 196 Q156 196 176 214 L176 240 L64 240 Z" fill="#c98a52"/>
+  <path d="M64 214 Q84 198 120 198 Q156 198 176 214 L176 224 Q156 208 120 208 Q84 208 64 224 Z" fill="#a86f3e"/>
+  <path d="M96 214 L104 240 L114 240 L106 212 Z" fill="#a86f3e" opacity="0.7"/>
+
+  <!-- 兜帽前缘压边 -->
+  <path d="M120 30 Q176 30 194 84 Q196 92 198 102 Q180 56 120 52 Q60 56 42 102 Q44 92 46 84 Q64 30 120 30 Z" fill="#22303f" opacity="0.4"/>
+
+  <!-- 雨珠 -->
+  <g stroke="#c2d0db" stroke-width="1.4" opacity="0.4" stroke-linecap="round">
+    <path d="M60 66 l-4 12"/><path d="M186 76 l-4 12"/><path d="M44 128 l-4 12"/>
+    <path d="M198 140 l-4 12"/><path d="M152 44 l-4 12"/><path d="M90 42 l-4 12"/>
+  </g>
+</svg>

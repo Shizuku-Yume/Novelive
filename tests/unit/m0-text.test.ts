@@ -45,7 +45,7 @@ describe('M0 text model adapter', () => {
 			model: 'devin-swe-2-1',
 			contextWindow: 32_768,
 		}
-		expect(buildTextModel(privateModel).maxTokens).toBe(16_384)
+		expect(buildTextModel(privateModel).maxTokens).toBe(32_768)
 		expect(
 			buildTextModel({ ...privateModel, maxOutputTokens: 12_000 }).maxTokens,
 		).toBe(12_000)
@@ -247,9 +247,12 @@ describe('M0 text model adapter', () => {
 		expect(
 			catalogCapabilities({ ...options, model: 'offline-private' }),
 		).toBeNull()
-		expect(() =>
+		expect(
 			buildTextModel({ ...options, model: 'offline-private' }),
-		).toThrow('invalid_config:problem=missing_context:role=-:slot=-')
+		).toMatchObject({
+			contextWindow: 262_144,
+			maxTokens: 65_536,
+		})
 		expect(() =>
 			buildTextModel({ ...options, baseUrl: 'file:///tmp/key' }),
 		).toThrow('invalid_config:problem=missing_url:role=-:slot=-')
@@ -271,6 +274,78 @@ describe('M0 text model adapter', () => {
 			),
 		).rejects.toMatchObject({ code })
 		expect(fetch).toHaveBeenCalledTimes(1)
+	})
+
+	it('92 · pi serializes supported effort and off per wire format, never a stale effort', async () => {
+		const send = async (overrides: Partial<typeof configured>) => {
+			let body: unknown
+			const fetch: typeof globalThis.fetch = async (input, init) => {
+				body = await new Request(input, init).json()
+				return Response.json(
+					{ error: { message: 'unauthorized' } },
+					{ status: 401 },
+				)
+			}
+			await expect(
+				testTextConnection({ ...configured, ...overrides }, { fetch }),
+			).rejects.toMatchObject({ code: 'auth' })
+			return body
+		}
+		const chat = { model: 'gpt-5.5', thinkingLevel: 'off' } as const
+		expect(await send({ model: chat.model })).not.toHaveProperty(
+			'reasoning_effort',
+		)
+		expect(await send({ ...chat, thinkingLevel: 'max' })).not.toHaveProperty(
+			'reasoning_effort',
+		)
+		expect(await send(chat)).toHaveProperty('reasoning_effort', 'none')
+		expect(
+			await send({ model: 'qwen/qwen3.6-27b', thinkingLevel: 'high' }),
+		).toHaveProperty('reasoning_effort', 'default')
+		expect(
+			await send({
+				model: 'gpt-4o',
+				thinkingLevel: 'high',
+				thinkingLevels: ['high'],
+			}),
+		).not.toHaveProperty('reasoning_effort')
+		const responses = {
+			format: 'openai-responses',
+			model: 'private-proxy',
+		} as const
+		expect(
+			await send({
+				...responses,
+				thinkingLevels: ['max'],
+				thinkingLevel: 'max',
+			}),
+		).toHaveProperty('reasoning.effort', 'max')
+		expect(
+			await send({
+				...responses,
+				thinkingLevels: ['max'],
+				thinkingLevel: 'off',
+			}),
+		).toHaveProperty('reasoning.effort', 'none')
+		expect(
+			await send({
+				format: 'openai-responses',
+				model: 'deepseek-v4.1-flash',
+				thinkingLevel: 'off',
+			}),
+		).not.toHaveProperty('reasoning')
+		const messages = {
+			format: 'anthropic-messages',
+			model: 'claude-opus-4-8',
+		} as const
+		expect(await send({ ...messages, thinkingLevel: 'max' })).toHaveProperty(
+			'output_config.effort',
+			'max',
+		)
+		expect(await send({ ...messages, thinkingLevel: 'off' })).toHaveProperty(
+			'thinking.type',
+			'disabled',
+		)
 	})
 
 	it.each(['gemini-3.8-flash', 'deepseek-v4.1-flash', 'devin-swe-2-1'])(

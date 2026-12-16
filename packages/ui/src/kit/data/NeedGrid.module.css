@@ -1,0 +1,81 @@
+/* 「需要你」：单项保持卡片宽，多项最多三列，窄面板自动换行。 */
+
+.root {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.heading {
+	margin-bottom: var(--space-4);
+	font-size: var(--text-20);
+	font-weight: 700;
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(
+			auto-fill,
+			minmax(
+				min(
+					100%,
+					max(var(--pane-w-240), calc(100% / 3 - var(--space-4) * 2 / 3))
+				),
+				1fr
+			)
+		);
+	gap: var(--space-4);
+}
+
+.grid[data-count="single"] {
+	grid-template-columns: minmax(0, var(--pane-w-340));
+}
+
+.card {
+	display: grid;
+	gap: var(--space-4);
+	align-content: start;
+	text-align: start;
+}
+
+.top {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
+
+.role {
+	flex: 1;
+	min-width: 0;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
+.body {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.title {
+	font-size: var(--text-14);
+	font-weight: 500;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.title.urgent {
+	color: var(--color-error);
+}
+
+.detail {
+	margin: 0;
+	overflow-wrap: anywhere;
+	font-size: var(--text-13);
+	line-height: 1.6;
+	color: var(--color-on-surface-variant);
+}

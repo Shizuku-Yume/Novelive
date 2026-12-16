@@ -1,0 +1,16 @@
+/* 元信息行：安静 12px 变体色 + tabular-nums，条目间默认 · 分隔 */
+
+.meta {
+	display: inline-flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.5;
+}
+
+.sep {
+	margin-inline: var(--space-px-5);
+	user-select: none;
+}

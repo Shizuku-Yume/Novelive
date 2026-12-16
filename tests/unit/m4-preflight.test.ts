@@ -27,17 +27,10 @@ afterEach(async () => {
 	await rm(userData, { recursive: true, force: true })
 })
 
-const writerPreset = {
-	defaultPresetId: 'default',
-	presets: [
-		{
-			id: 'default',
-			name: '默认',
-			style: '简洁',
-			constraints: '',
-			replacements: [],
-		},
-	],
+const writerDefaults = {
+	style: '简洁',
+	constraints: '',
+	replacements: [],
 }
 
 const completeTextModel = {
@@ -82,8 +75,8 @@ describe('config preflight', () => {
 	test('a fresh default config reports every role unassigned with missing model/key problems', async () => {
 		const result = await store().preflight()
 		expect(result.ok).toBe(false)
-		// 10 production roles + 5 chat connections + the image model.
-		expect(result.roles).toHaveLength(16)
+		// 7 crew roles + painterVariant + 5 chat connections + the image model.
+		expect(result.roles).toHaveLength(14)
 		const writer = result.roles.find((row) => row.role === 'writer')
 		expect(writer).toMatchObject({
 			slot: 'writing',
@@ -103,7 +96,7 @@ describe('config preflight', () => {
 		// Visual-duty roles on an empty connection report the connection
 		// problems only — vision_required would be noise here; it fires once
 		// the connection is otherwise complete (covered below).
-		const visual = result.roles.find((row) => row.role === 'reviewer-visual')
+		const visual = result.roles.find((row) => row.role === 'art_supervisor')
 		expect(visual?.problems.map((problem) => problem.problem)).toEqual(
 			expect.arrayContaining(['missing_model', 'missing_key']),
 		)
@@ -128,7 +121,7 @@ describe('config preflight', () => {
 				visual: { providerId: 'p1', modelId: 'm-text' },
 				image: { providerId: 'p1', modelId: 'm-image' },
 			},
-			production: { writer: writerPreset },
+			production: { writer: writerDefaults },
 		})
 		const result = await config.preflight()
 		const writer = result.roles.find((row) => row.role === 'writer')
@@ -167,8 +160,8 @@ describe('config preflight', () => {
 			},
 		})
 		const result = await config.preflight()
-		const organizer = result.roles.find((row) => row.role === 'organizer')
-		expect(organizer).toMatchObject({
+		const archivist = result.roles.find((row) => row.role === 'archivist')
+		expect(archivist).toMatchObject({
 			slot: 'fast',
 			source: 'legacy',
 			model: { id: 'legacy-fast-model' },
@@ -211,7 +204,7 @@ describe('config preflight', () => {
 			assignments: {
 				writing: { providerId: 'p1', modelId: 'm-text' },
 			},
-			production: { writer: writerPreset },
+			production: { writer: writerDefaults },
 		})
 		const result = await config.preflight()
 		const writer = result.roles.find((row) => row.role === 'writer')
@@ -233,18 +226,16 @@ describe('config preflight', () => {
 				main: { providerId: 'p1', modelId: 'm-text' },
 				visual: { providerId: 'p1', modelId: 'm-text' },
 			},
-			production: { writer: writerPreset },
+			production: { writer: writerDefaults },
 		})
 		const result = await config.preflight()
-		const screening = result.roles.find(
-			(row) => row.role === 'illustration-screening',
-		)
+		const screening = result.roles.find((row) => row.role === 'art_supervisor')
 		// The connection is complete — model, key, url, context all resolve —
 		// so the one honest blocker is the missing image-input capability.
 		expect(screening?.problems).toEqual([
 			{
 				problem: 'vision_required',
-				role: 'illustration-screening',
+				role: 'art_supervisor',
 				slot: 'visual',
 			},
 		])
@@ -264,15 +255,13 @@ describe('config preflight', () => {
 			assignments: {
 				visual: { providerId: 'p1', modelId: 'm-text' },
 			},
-			production: { writer: writerPreset },
+			production: { writer: writerDefaults },
 		})
 		// Deleting the provider prunes the assignment; the role silently fell
 		// back to legacy before preflight — now the table says why.
 		await config.update({ providers: [] })
 		const result = await config.preflight()
-		const screening = result.roles.find(
-			(row) => row.role === 'illustration-screening',
-		)
+		const screening = result.roles.find((row) => row.role === 'art_supervisor')
 		expect(screening).toMatchObject({ slot: 'visual', source: 'unassigned' })
 		expect(screening?.problems.map((problem) => problem.problem)).toEqual(
 			expect.arrayContaining(['missing_model', 'missing_key']),
@@ -290,15 +279,89 @@ describe('config preflight', () => {
 				visual: { providerId: 'p1', modelId: 'm-text' },
 			},
 			production: {
-				writer: writerPreset,
-				roleModels: { organizer: 'writing' },
+				writer: writerDefaults,
+				roleModels: { archivist: 'writing' },
 			},
 		})
 		const result = await config.preflight()
-		// chat-organizer follows the organizer production role, remapped to writing.
+		// chat-archivist follows the archivist production role, remapped to writing.
 		expect(
-			result.roles.find((row) => row.role === 'chat-organizer'),
+			result.roles.find((row) => row.role === 'chat-archivist'),
 		).toMatchObject({ slot: 'writing', source: 'provider', problems: [] })
+	})
+
+	test('fast and writing unconfigured fall back to main in preflight, and art_supervisor falls back to vision-capable main', async () => {
+		const config = store()
+		await config.update({
+			providers: [
+				provider({
+					models: [
+						{
+							...completeTextModel,
+							id: 'm-plain',
+							name: 'plain-main',
+							vision: false,
+						},
+						{
+							...completeTextModel,
+							id: 'm-vis',
+							name: 'vision-main',
+							vision: true,
+						},
+					],
+				}),
+			],
+			assignments: {
+				main: { providerId: 'p1', modelId: 'm-plain' },
+			},
+		})
+		const plainPreflight = await config.preflight()
+		expect(
+			plainPreflight.roles.find((r) => r.role === 'archivist'),
+		).toMatchObject({
+			slot: 'main',
+			source: 'provider',
+			model: { id: 'plain-main' },
+			problems: [],
+		})
+		expect(plainPreflight.roles.find((r) => r.role === 'writer')).toMatchObject(
+			{
+				slot: 'main',
+				source: 'provider',
+				model: { id: 'plain-main' },
+				problems: [],
+			},
+		)
+		expect(
+			plainPreflight.roles.find((r) => r.role === 'chat-fast'),
+		).toMatchObject({
+			slot: 'main',
+			source: 'provider',
+			model: { id: 'plain-main' },
+			problems: [],
+		})
+		expect(
+			plainPreflight.roles.find((r) => r.role === 'art_supervisor'),
+		).toMatchObject({
+			slot: 'visual',
+			source: 'unassigned',
+		})
+
+		await config.update({
+			assignments: {
+				main: { providerId: 'p1', modelId: 'm-vis' },
+			},
+		})
+		const visionPreflight = await config.preflight()
+		expect(
+			visionPreflight.roles.find((r) => r.role === 'art_supervisor'),
+		).toMatchObject({
+			slot: 'main',
+			source: 'provider',
+			model: { id: 'vision-main' },
+			vision: true,
+			problems: [],
+		})
 	})
 })
 
@@ -352,7 +415,7 @@ describe('structured invalid_config errors', () => {
 			assignments: {
 				writing: { providerId: 'p1', modelId: 'm-text' },
 			},
-			production: { writer: writerPreset },
+			production: { writer: writerDefaults },
 		})
 		const connection = await config.resolveRoleModel('writer')
 		expect(() => buildTextModel(connection)).toThrow(
@@ -360,7 +423,7 @@ describe('structured invalid_config errors', () => {
 		)
 	})
 
-	test('context window falls back to the catalog entry before reporting missing_context', async () => {
+	test('preflight and the wire use catalog capacity before independent private-model defaults', async () => {
 		const config = store()
 		await config.update({
 			models: {
@@ -376,16 +439,24 @@ describe('structured invalid_config errors', () => {
 		})
 		const connection = await config.resolveRoleModel('writer')
 		expect(() => buildTextModel(connection)).not.toThrow()
-		// An unknown model without a manual window is missing_context.
+		// An unknown model without manual limits receives both defaults.
 		await config.update({
 			models: {
 				writing: { model: 'offline-private-model', contextWindow: null },
 			},
 		})
-		const unresolved = await config.resolveRoleModel('writer')
-		expect(() => buildTextModel(unresolved)).toThrow(
-			'invalid_config:problem=missing_context:role=writer:slot=writing',
-		)
+		const resolved = await config.resolveRoleModel('writer')
+		expect(buildTextModel(resolved)).toMatchObject({
+			contextWindow: 262_144,
+			maxTokens: 65_536,
+		})
+		expect(
+			(await config.preflight()).roles.find((row) => row.role === 'writer'),
+		).toMatchObject({
+			contextWindow: 262_144,
+			maxOutputTokens: 65_536,
+			problems: [],
+		})
 	})
 
 	test('vision_required resolution errors parse as machine strings carrying role and slot', async () => {
@@ -414,14 +485,14 @@ describe('structured invalid_config errors', () => {
 			assignments: { visual: { providerId: 'p1', modelId: 'm-text' } },
 		})
 		try {
-			await config.resolveRoleModel('reviewer-visual')
+			await config.resolveRoleModel('art_supervisor')
 			throw new Error('expected resolution to throw')
 		} catch (error) {
 			const failure = error as { code?: unknown; message?: unknown }
 			expect(failure.code).toBe('vision_unsupported')
 			expect(parseInvalidConfigMessage(String(failure.message))).toEqual({
 				problem: 'vision_required',
-				role: 'reviewer-visual',
+				role: 'art_supervisor',
 				slot: 'visual',
 			})
 		}
@@ -526,33 +597,33 @@ describe('direct provider model binding for production roles', () => {
 			},
 			production: {
 				roleModels: {
-					artist: { providerId: 'p1', modelId: 'm-extra' },
-					'reviewer-visual': { providerId: 'p1', modelId: 'm-fast' },
+					painter: { providerId: 'p1', modelId: 'm-extra' },
+					art_supervisor: { providerId: 'p1', modelId: 'm-fast' },
 				},
 			},
 		})
 
-		const artistModel = await cfgStore.resolveRoleModel('artist')
-		expect(artistModel.model).toBe('custom-specialist-model')
-		expect(artistModel.vision).toBe(true)
+		const painterModel = await cfgStore.resolveRoleModel('painter')
+		expect(painterModel.model).toBe('custom-specialist-model')
+		expect(painterModel.vision).toBe(true)
 
 		// Vision-required role bound directly to non-vision model reports vision_required in preflight and throws on resolve
 		const preflight = await cfgStore.preflight()
-		const artistRow = preflight.roles.find((r) => r.role === 'artist')
-		expect(artistRow?.source).toBe('provider')
-		expect(artistRow?.model).toEqual({
+		const painterRow = preflight.roles.find((r) => r.role === 'painter')
+		expect(painterRow?.source).toBe('provider')
+		expect(painterRow?.model).toEqual({
 			id: 'custom-specialist-model',
 			label: 'Specialist',
 		})
-		expect(artistRow?.problems).toEqual([])
-		const reviewerRow = preflight.roles.find(
-			(r) => r.role === 'reviewer-visual',
+		expect(painterRow?.problems).toEqual([])
+		const supervisorRow = preflight.roles.find(
+			(r) => r.role === 'art_supervisor',
 		)
-		expect(reviewerRow?.model?.id).toBe('deepseek-v4.1-flash')
-		expect(reviewerRow?.problems.map((p) => p.problem)).toContain(
+		expect(supervisorRow?.model?.id).toBe('deepseek-v4.1-flash')
+		expect(supervisorRow?.problems.map((p) => p.problem)).toContain(
 			'vision_required',
 		)
-		await expect(cfgStore.resolveRoleModel('reviewer-visual')).rejects.toThrow(
+		await expect(cfgStore.resolveRoleModel('art_supervisor')).rejects.toThrow(
 			/vision_required/,
 		)
 
@@ -577,8 +648,8 @@ describe('direct provider model binding for production roles', () => {
 				},
 			],
 		})
-		expect(updated.production.roleModels.artist).toBeUndefined()
-		const fallbackArtist = await cfgStore.resolveRoleModel('artist')
-		expect(fallbackArtist.model).toBe('deepseek-v4.1-flash')
+		expect(updated.production.roleModels.painter).toBeUndefined()
+		const fallbackPainter = await cfgStore.resolveRoleModel('painter')
+		expect(fallbackPainter.model).toBe('deepseek-v4.1-flash')
 	})
 })

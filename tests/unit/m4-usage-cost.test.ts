@@ -18,8 +18,30 @@ import {
 	withUsage,
 	workSpend,
 } from '../../packages/creator/src/usage'
-import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
 import { createTestCipher } from '../fixtures/test-cipher'
+
+const configuration = {
+	models: {
+		fast: {
+			baseUrl: 'https://relay.invalid/v1',
+			apiKey: 'offline-placeholder',
+			format: 'openai-completions' as const,
+			compat: 'auto' as const,
+			model: 'offline-art-fast',
+			contextWindow: 12_000,
+			maxOutputTokens: 4096,
+		},
+		image: {
+			baseUrl: 'https://relay.invalid/v1',
+			apiKey: 'offline-placeholder',
+			model: 'offline-art-image',
+			nativeMaxEdge: 1536 as const,
+			quality: 'medium' as const,
+			upscaleTier: 'anime' as const,
+			family: 'openai' as const,
+		},
+	},
+}
 
 const workId = '00000000-0000-0000-0000-000000000001'
 let root: string | undefined
@@ -70,7 +92,7 @@ async function fixture(
 		language: 'en',
 		settings: defaultWorkSettings(),
 	})
-	project.tasks.registerWork({ workId, title: 'Work' })
+	project.registerWork({ workId, title: 'Work' })
 	const profile = join(root, 'profile')
 	await mkdir(join(profile, 'projects'), { recursive: true })
 	await writeFile(join(profile, 'projects', workId), project.root)
@@ -117,42 +139,44 @@ async function recordOneTextCall(
 	return fetch
 }
 
-test('a priced catalog model persists usage cost and connection identity', async () => {
+test('a catalog model persists only usage counters and connection identity', async () => {
 	await fixture(async (project, profile) => {
-		// deepseek-flash carries real catalog rates ($0.3/M in, $1.2/M out), so
-		// pi-ai derives a nonzero cost for any billable reply.
 		await recordOneTextCall(project, profile, 'deepseek-flash')
-		const rows = project.database
-			.prepare(
-				'SELECT cost_usd, cost_priced, provider_name, connection, model FROM usage',
-			)
-			.all()
+		const rows = project.database.prepare('SELECT * FROM usage').all()
 		expect(rows).toHaveLength(1)
 		const row = rows[0]
-		expect(row.cost_priced).toBe(1)
-		// 11 input tokens at $0.3/M + 7 output tokens at $1.2/M = $0.0000117.
-		expect(Number(row.cost_usd)).toBeCloseTo(1.17e-5, 8)
+		expect(row).toMatchObject({
+			input_tokens: 11,
+			output_tokens: 7,
+			settled: 1,
+		})
+		expect(Object.keys(row)).not.toEqual(
+			expect.arrayContaining(['cost_usd', 'cost_priced']),
+		)
 		// Legacy-slot resolution carries no provider, but the connection label
 		// names the model and the endpoint host.
-		expect(row.provider_name).toBeNull()
 		expect(row.connection).toBe('deepseek-flash (relay.invalid)')
 		const [listed] = (await listUsage(profile)).records
-		expect(listed.usage.costUsd).toBeCloseTo(1.17e-5, 8)
+		expect(listed.usage).toMatchObject({
+			requestCount: 1,
+			inputTokens: 11,
+			outputTokens: 7,
+		})
 		expect(listed.usage.kind === 'text' && listed.usage.connection).toBe(
 			'deepseek-flash (relay.invalid)',
 		)
 	})
 })
 
-test('a model without catalog rates records honestly unpriced rows', async () => {
+test('a model without catalog rates counts the request identically', async () => {
 	await fixture(async (project, profile) => {
 		await recordOneTextCall(project, profile, 'never-heard-of-this-model')
 		const row = project.database
-			.prepare('SELECT cost_usd, cost_priced FROM usage')
+			.prepare('SELECT input_tokens,output_tokens FROM usage')
 			.get()
-		expect(row).toMatchObject({ cost_priced: 0 })
+		expect(row).toMatchObject({ input_tokens: 11, output_tokens: 7 })
 		const [listed] = (await listUsage(profile)).records
-		expect(listed.usage.costUsd).toBeNull()
+		expect(listed.usage).not.toHaveProperty('costUsd')
 	})
 })
 
@@ -188,12 +212,11 @@ test('provider-resolved models record the provider name in the connection identi
 			testTextConnection(connection, { fetch }),
 		)
 		const row = project.database
-			.prepare('SELECT provider_name, connection, cost_priced FROM usage')
+			.prepare('SELECT connection,input_tokens FROM usage')
 			.get()
 		expect(row).toMatchObject({
-			provider_name: '测试供应商',
 			connection: '测试供应商 / Flash',
-			cost_priced: 1,
+			input_tokens: 11,
 		})
 		const [listed] = (await listUsage(profile)).records
 		expect(
@@ -204,7 +227,7 @@ test('provider-resolved models record the provider name in the connection identi
 	})
 })
 
-test('image rows carry connection identity and stay unpriced without a rate card', async () => {
+test('image rows retain connection and count a multi-image batch once', async () => {
 	await fixture(async (project, profile) => {
 		const store = createConfigStore(profile, createTestCipher(), true)
 		await store.update(configuration)
@@ -215,18 +238,19 @@ test('image rows carry connection identity and stay unpriced without a rate card
 			recordImageUsage(image.model, 2, { source: image }),
 		)
 		const row = project.database
-			.prepare(
-				'SELECT image_count, cost_priced, connection, provider_name FROM usage',
-			)
+			.prepare('SELECT image_count, kind, connection FROM usage')
 			.get()
 		expect(row).toMatchObject({
 			image_count: 2,
-			cost_priced: 0,
+			kind: 'image',
 			connection: 'offline-art-image (relay.invalid)',
-			provider_name: null,
 		})
 		const [listed] = (await listUsage(profile)).records
-		expect(listed.usage.kind === 'image' && listed.usage.costUsd).toBeNull()
+		expect(listed.usage).toMatchObject({
+			kind: 'image',
+			requestCount: 1,
+			imageCount: 2,
+		})
 		expect(events).toHaveLength(1)
 		expect(events[0].workId).toBe(workId)
 	})
@@ -251,10 +275,10 @@ test('usage.list filters rows by work and since', async () => {
 			...volume,
 			workIds: [workId, otherWork],
 		})
-		project.tasks.registerWork({ workId: otherWork, title: 'Other' })
+		project.registerWork({ workId: otherWork, title: 'Other' })
 		const insert = project.database.prepare(
-			`INSERT INTO usage(usage_id, work_id, at, slot, purpose, model, usage_input, usage_output, usage_cache_read, usage_cache_write)
-			 VALUES (?, ?, ?, 'main', 'write', 'fixture', 1, 1, 0, 0)`,
+			`INSERT INTO usage(request_key, work_id, created_at, role, model, connection, input_tokens, output_tokens, cache_read_tokens, kind,settled)
+			 VALUES (?, ?, ?, 'writer', 'fixture', '', 1, 1, 0, 'text',1)`,
 		)
 		insert.run('old', workId, 1_000)
 		insert.run('new', workId, 2_000)
@@ -281,59 +305,59 @@ test('usage rows written before the connection column migrate with no identity',
 		// insert path of the era never wrote it.
 		project.database
 			.prepare(
-				`INSERT INTO usage(usage_id, work_id, at, slot, purpose, model, usage_input, usage_output, usage_cache_read, usage_cache_write, cost_usd, cost_priced)
-				 VALUES ('legacy', ?, 1, 'main', 'write', 'fixture', 5, 3, 0, 0, 0, 0)`,
+				`INSERT INTO usage(request_key,work_id,created_at,role,model,connection,input_tokens,output_tokens,cache_read_tokens,kind,settled)
+				 VALUES ('legacy', ?, 1, 'writer', 'fixture', '', 5, 3, 0, 'text', 1)`,
 			)
 			.run(workId)
 		const [listed] = (await listUsage(profile)).records
-		expect(listed.usage.costUsd).toBeNull()
+		expect(listed.usage).not.toHaveProperty('costUsd')
 		expect('connection' in listed.usage).toBe(false)
 		expect('provider' in listed.usage).toBe(false)
 	})
 })
 
-test('workSpend aggregates tokens, images and priced cost per phase', async () => {
+test('workSpend aggregates requests, tokens and images by role', async () => {
 	await fixture(async (project, profile) => {
-		const insert = project.database.prepare(
-			`INSERT INTO usage(usage_id, work_id, at, slot, purpose, model, usage_input, usage_output, usage_cache_read, usage_cache_write, image_count, cost_usd, cost_priced)
-			 VALUES (?, ?, ?, 'main', ?, 'fixture', ?, ?, 0, 0, ?, ?, ?)`,
-		)
-		insert.run('w1', workId, 1, 'write', 100, 50, null, 0.001, 1)
-		insert.run('w2', workId, 2, 'write', 200, 80, null, 0.002, 1)
-		insert.run('u1', workId, 3, 'write', 500, 500, null, 0, 0)
-		insert.run('d1', workId, 4, 'draw', 0, 0, 3, 0, 0)
-		insert.run('p1', workId, 5, 'preview', 40, 10, null, 0.0004, 1)
-		const spend = await workSpend(profile, workId)
-		expect(spend.totals).toEqual({
+		const insert =
+			project.database.prepare(`INSERT INTO usage(request_key,work_id,created_at,role,model,connection,input_tokens,output_tokens,cache_read_tokens,image_count,kind,settled)
+			VALUES(?,?,?,?,'fixture','',?,?,0,?,?,1)`)
+		insert.run('w1', workId, 1, 'writer', 100, 50, 0, 'text')
+		insert.run('w2', workId, 2, 'writer', 200, 80, 0, 'text')
+		insert.run('u1', workId, 3, 'writer', 500, 500, 0, 'text')
+		insert.run('d1', workId, 4, 'painter', 0, 0, 3, 'image')
+		insert.run('p1', workId, 5, 'art_supervisor', 40, 10, 0, 'text')
+		const report = await workSpend(profile, { workId, groupBy: 'role' })
+		expect(report.totals).toEqual({
+			requestCount: 5,
 			inputTokens: 840,
 			outputTokens: 640,
 			cacheReadTokens: 0,
-			cacheWriteTokens: 0,
 			imageCount: 3,
-			costUsd: expect.closeTo(0.0034, 6),
 		})
-		const write = spend.byPhase.find((row) => row.phase === 'write')
-		expect(write).toMatchObject({
-			inputTokens: 800,
-			outputTokens: 630,
-			costUsd: expect.closeTo(0.003, 6),
-		})
-		// The draw phase has only unpriced rows: null cost, real images.
-		const draw = spend.byPhase.find((row) => row.phase === 'draw')
-		expect(draw).toMatchObject({ imageCount: 3, costUsd: null })
-		// An unknown work yields zeros rather than an error.
+		expect(
+			report.groups.find((row) => row.groupKey === 'writer'),
+		).toMatchObject({ inputTokens: 800, outputTokens: 630, requestCount: 3 })
+		expect(
+			report.groups.find((row) => row.groupKey === 'painter'),
+		).toMatchObject({ imageCount: 3, requestCount: 1 })
 		const missing = await workSpend(profile, 'missing-work')
-		expect(missing.totals.costUsd).toBeNull()
-		expect(missing.totals.inputTokens).toBe(0)
+		expect(missing.totals).toEqual({
+			requestCount: 0,
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			imageCount: 0,
+		})
 	})
 })
 
-test('text rows notify the usage.recorded listener with the row timestamp', async () => {
+test('text dispatch and settlement notify with the same request timestamp', async () => {
 	await fixture(async (project, profile) => {
 		const events: { workId: string; at: number }[] = []
 		listenForTest(events)
 		await recordOneTextCall(project, profile, 'deepseek-flash')
-		expect(events).toHaveLength(1)
+		expect(events).toHaveLength(2)
+		expect(events[1]).toEqual(events[0])
 		expect(events[0].workId).toBe(workId)
 		expect(events[0].at).toBeGreaterThan(0)
 	})
@@ -341,7 +365,7 @@ test('text rows notify the usage.recorded listener with the row timestamp', asyn
 
 test('the creator runtime publishes one debounced usage.recorded event per burst', async () => {
 	const { createCreatorRuntime } = await import(
-		'../../packages/creator/src/runtime'
+		'../../packages/creator/src/app/host'
 	)
 	const { createAesGcmCipher } = await import(
 		'../../packages/creator/src/config'
@@ -407,7 +431,7 @@ test('the creator runtime publishes one debounced usage.recorded event per burst
 
 test('overlapping runtimes each fan out usage.recorded, and out-of-order shutdown keeps the survivor live', async () => {
 	const { createCreatorRuntime } = await import(
-		'../../packages/creator/src/runtime'
+		'../../packages/creator/src/app/host'
 	)
 	const { createAesGcmCipher } = await import(
 		'../../packages/creator/src/config'
@@ -468,47 +492,35 @@ test('overlapping runtimes each fan out usage.recorded, and out-of-order shutdow
 	})
 })
 
-test('image rows price token usage against the pi-ai catalog when a rate card exists', async () => {
+test('even a catalog rate never leaks into production counters', async () => {
 	const { imageBatchCost } = await import(
-		'../../packages/creator/src/pipeline/art/models'
+		'../../packages/creator/src/models/image'
 	)
 	await fixture(async (project, profile) => {
-		const store = createConfigStore(profile, createTestCipher(), true)
-		await store.update(configuration)
-		const image = await store.resolveImageModel()
-		// openrouter google/gemini-3-pro-image carries catalog rates
-		// ($2/M input, $12/M output); a batch reporting 1000 input + 500
-		// output tokens costs 0.002 + 0.006 = $0.008.
-		const cost = imageBatchCost('google/gemini-3-pro-image', {
-			input_tokens: 1000,
-			output_tokens: 500,
+		const model = 'google/gemini-3-pro-image'
+		expect(
+			imageBatchCost(model, { input_tokens: 1000, output_tokens: 500 }),
+		).toBeCloseTo(0.008, 8)
+		await withUsage(project, workId, 'draw', () => recordImageUsage(model, 1))
+		const row = project.database.prepare('SELECT * FROM usage').get()
+		expect(row).toMatchObject({ kind: 'image', image_count: 1 })
+		expect(row).not.toHaveProperty('cost_priced')
+		expect(row).not.toHaveProperty('cost_usd')
+		const report = await workSpend(profile, workId)
+		expect(report.records[0].usage).not.toHaveProperty('costUsd')
+		expect(report.totals).toEqual({
+			requestCount: 1,
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			imageCount: 1,
 		})
-		expect(cost).toBeCloseTo(0.008, 8)
-		await withUsage(project, workId, 'draw', () =>
-			recordImageUsage('google/gemini-3-pro-image', 1, {
-				costUsd: cost,
-				source: image,
-			}),
-		)
-		const row = project.database
-			.prepare('SELECT cost_usd, cost_priced, image_count FROM usage')
-			.get() as { cost_usd: number; cost_priced: number; image_count: number }
-		expect(row).toMatchObject({ cost_priced: 1, image_count: 1 })
-		expect(Number(row.cost_usd)).toBeCloseTo(0.008, 8)
-		const [listed] = (await listUsage(profile)).records
-		expect(listed.usage.kind === 'image' && listed.usage.costUsd).toBeCloseTo(
-			0.008,
-			8,
-		)
-		const spend = await workSpend(profile, workId)
-		expect(spend.totals.imageCount).toBe(1)
-		expect(spend.totals.costUsd).toBeCloseTo(0.008, 8)
 	})
 })
 
 test('imageBatchCost stays honest for unknown models, zero-rate entries and missing usage', async () => {
 	const { imageBatchCost } = await import(
-		'../../packages/creator/src/pipeline/art/models'
+		'../../packages/creator/src/models/image'
 	)
 	// No token usage in the response: nothing to price against.
 	expect(imageBatchCost('google/gemini-3-pro-image', undefined)).toBeNull()

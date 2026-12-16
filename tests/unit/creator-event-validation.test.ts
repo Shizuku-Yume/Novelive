@@ -1,37 +1,18 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { createCreatorRuntime } from '../../packages/creator/src/app/host'
 import {
 	type CreatorFrame,
 	creatorFrame,
 	type EventEnvelope,
 	validatedEvent,
 } from '../../packages/creator/src/contract'
-import { createCreatorRuntime } from '../../packages/creator/src/runtime'
-import { model } from '../fixtures/cassettes/m2-chat/fixture'
 import { ref, seed } from '../fixtures/project-schema/seed'
 import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const at = '2026-11-30T00:00:00.000Z'
-
-function chatMessagePayload(overrides: Record<string, unknown> = {}) {
-	return {
-		workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
-		sessionId: 'session',
-		headId: 'head',
-		message: {
-			id: 'm-1',
-			parentId: null,
-			at,
-			kind: 'message',
-			role: 'assistant',
-			parts: [{ type: 'text', text: '你好' }],
-		},
-		status: 'streaming',
-		...overrides,
-	}
-}
 
 function envelopeWith(event: {
 	type: string
@@ -57,18 +38,24 @@ function frameOf(event: { type: string; payload: unknown }) {
 describe('event payload schemas at the transport boundaries', () => {
 	test('every event kind passes validation with a valid payload', () => {
 		const events = [
-			{ type: 'chat.message', payload: chatMessagePayload() },
 			{
-				type: 'production.queue',
-				payload: { active: null, queued: [], inactive: [] },
+				type: 'library.changed',
+				payload: { workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a' },
 			},
 			{
-				type: 'production.chapterRecord',
+				type: 'bible.changed',
+				payload: {
+					workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
+					volumeId: 'v1',
+					reason: 'proposal',
+				},
+			},
+			{
+				type: 'chapter.changed',
 				payload: {
 					workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
 					chapterId: 'ch0001',
-					step: 'write',
-					status: 'done',
+					reason: 'edit',
 				},
 			},
 		]
@@ -78,53 +65,45 @@ describe('event payload schemas at the transport boundaries', () => {
 		}
 	})
 
-	test('production.snapshot validates its full snapshot payload', () => {
-		const snapshot = {
-			workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
-			phase: 'producing',
-			status: 'producing',
-			chapters: [],
-			visual: null,
-			spend: {
-				inputTokens: 0,
-				outputTokens: 0,
-				images: 0,
-				referenceCostUsd: null,
+	test('crew.summary validates its summary payload', () => {
+		const event = {
+			type: 'crew.summary',
+			payload: {
+				workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
+				roles: [],
+				updatedAt: 1,
 			},
 		}
-		const event = { type: 'production.snapshot', payload: snapshot }
-		expect(validatedEvent(event).type).toBe('production.snapshot')
+		expect(validatedEvent(event).type).toBe('crew.summary')
 		expect(creatorFrame.check(frameOf(event))).toBe(true)
 	})
 
 	test('receiver-side frame validation rejects an invalid payload of a known kind', () => {
-		// 接收端边界：creatorFrame 是界面/dev-bridge 入口的唯一帧校验，
-		// payload 缺字段、类型错误的已知事件必须整帧被拒（界面据此丢弃帧）。
-		for (const payload of [
-			{ ...chatMessagePayload(), message: { parts: [] } },
-			{ ...chatMessagePayload(), status: 'not-a-status' },
-			{ type: 'not-a-payload-object' },
-			null,
-		]) {
-			const frame = frameOf({ type: 'chat.message', payload })
-			expect(creatorFrame.check(frame), JSON.stringify(payload)).toBe(false)
-		}
-		const badQueue = frameOf({
-			type: 'production.queue',
-			payload: { active: null, queued: 'not-an-array', inactive: [] },
+		const badBible = frameOf({
+			type: 'bible.changed',
+			payload: { workId: '', volumeId: 'v1', reason: 'proposal' },
 		})
-		expect(creatorFrame.check(badQueue)).toBe(false)
-		const badRecord = frameOf({
-			type: 'production.chapterRecord',
-			payload: {
-				workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
-				chapterId: 'ch0001',
-				step: 'write',
-				status: 'done',
-				errorKind: 'not-a-kind',
-			},
+		expect(creatorFrame.check(badBible)).toBe(false)
+		const badLibrary = frameOf({
+			type: 'library.changed',
+			payload: { workId: '' },
 		})
-		expect(creatorFrame.check(badRecord)).toBe(false)
+		expect(creatorFrame.check(badLibrary)).toBe(false)
+	})
+
+	test('rejects the obsolete manual Bible patch event reason', () => {
+		expect(
+			creatorFrame.check(
+				frameOf({
+					type: 'bible.changed',
+					payload: {
+						workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a',
+						volumeId: 'v1',
+						reason: 'patch',
+					},
+				}),
+			),
+		).toBe(false)
 	})
 
 	test('receiver-side frame validation rejects unknown event kinds', () => {
@@ -165,9 +144,7 @@ describe('sender-side event validation in the creator runtime', () => {
 		})
 	}
 
-	test('production queue events reach the sink schema-valid and replayable', async () => {
-		// 真实发布路径：remember + get 让作品进入队列，production.queue 事件
-		// 经 publish 的发送端校验后到达事件 sink。
+	test('library.relocate events reach the sink schema-valid and replayable', async () => {
 		const projectDir = join(dataDir, 'project')
 		await seed(projectDir)
 		await mkdir(join(dataDir, 'projects'), { recursive: true })
@@ -175,24 +152,14 @@ describe('sender-side event validation in the creator runtime', () => {
 		const frames: CreatorFrame[] = []
 		const runtime = openRuntime((frame) => frames.push(frame))
 		try {
-			await runtime.config.update({
-				models: { main: { ...model, inheritFast: false } },
-			})
-			// production.get 会尝试推进流水线并因离线环境失败；队列事件
-			// 在作品加入队列时即已发布，不关心命令成败。
-			await runtime.registry
-				.run(
-					'production.get',
-					{ workId: ref.workId },
-					new AbortController().signal,
-				)
-				.catch(() => undefined)
-			// 等队列快照事件异步发布到 sink。
-			await new Promise((resolve) => setTimeout(resolve, 100))
+			await runtime.registry.run(
+				'library.relocate',
+				{ workId: ref.workId, directory: projectDir },
+				new AbortController().signal,
+			)
 			const published = frames.filter((frame) => frame.type === 'event')
 			expect(published.length).toBeGreaterThan(0)
 			for (const frame of published) {
-				// 发送端校验过的每一条事件也必须能穿过接收端帧校验（同一份 schema）。
 				expect(creatorFrame.check(frame)).toBe(true)
 				if (frame.type !== 'event') continue
 				expect(() => validatedEvent(frame.envelope.event)).not.toThrow()
@@ -201,7 +168,7 @@ describe('sender-side event validation in the creator runtime', () => {
 				published.some(
 					(frame) =>
 						frame.type === 'event' &&
-						frame.envelope.event.type === 'production.queue',
+						frame.envelope.event.type === 'library.changed',
 				),
 			).toBe(true)
 		} finally {
@@ -216,24 +183,16 @@ describe('sender-side event validation in the creator runtime', () => {
 		await writeFile(join(dataDir, 'projects', ref.workId), projectDir)
 		const runtime = openRuntime(() => {})
 		try {
-			await runtime.config.update({
-				models: { main: { ...model, inheritFast: false } },
-			})
-			await runtime.registry
-				.run(
-					'production.get',
-					{ workId: ref.workId },
-					new AbortController().signal,
-				)
-				.catch(() => undefined)
-			await new Promise((resolve) => setTimeout(resolve, 100))
+			await runtime.registry.run(
+				'library.relocate',
+				{ workId: ref.workId, directory: projectDir },
+				new AbortController().signal,
+			)
 			const result = (await runtime.registry.run(
 				'events.list',
-				{ scope: 'app', scopeId: 'app', afterSeq: 0 },
+				{ scope: 'app', scopeId: 'library', afterSeq: 0 },
 				new AbortController().signal,
 			)) as { events: EventEnvelope[] }
-			// registry 输出校验保证 events.list 的 envelope 数组全部 schema 合法；
-			// 这里断言事件确实回放到了响应里而不是被静默丢弃。
 			expect(result.events.length).toBeGreaterThan(0)
 			for (const envelope of result.events)
 				expect(() => validatedEvent(envelope.event)).not.toThrow()
@@ -243,14 +202,12 @@ describe('sender-side event validation in the creator runtime', () => {
 	})
 
 	test('config.update publishes a schema-valid config.changed event', async () => {
-		// polish2612 gate：预检横幅靠这个事件在配置修复后刷新——事件必须
-		// 真实穿过发布边界校验并到达 sink，而不是只在命令返回里可见。
 		const frames: CreatorFrame[] = []
 		const runtime = openRuntime((frame) => frames.push(frame))
 		try {
 			await runtime.registry.run(
 				'config.update',
-				{ models: { main: { ...model, inheritFast: false } } },
+				{ theme: 'dark' },
 				new AbortController().signal,
 			)
 			const events = frames.filter(
@@ -275,7 +232,7 @@ describe('sender-side event validation in the creator runtime', () => {
 		try {
 			await runtime.registry.run(
 				'config.update',
-				{ models: { main: { ...model, inheritFast: false } } },
+				{ theme: 'dark' },
 				new AbortController().signal,
 			)
 			frames.length = 0

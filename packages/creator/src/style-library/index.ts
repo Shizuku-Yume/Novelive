@@ -1,3 +1,4 @@
+export { registerStyleLibraryCommands } from './commands'
 export { deriveStyleStatus } from './status'
 export {
 	createStyleLibraryStore,

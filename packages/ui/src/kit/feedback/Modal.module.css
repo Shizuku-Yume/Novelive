@@ -1,0 +1,115 @@
+.overlay {
+	position: fixed;
+	inset: var(--titlebar-height) 0 0;
+	z-index: 100;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-5);
+}
+
+.scrim {
+	position: absolute;
+	inset: 0;
+	background: var(--overlay-scrim);
+}
+
+.scrim[data-state="enter"] {
+	animation: scrim-in var(--dur-fast) var(--ease-enter) forwards;
+}
+
+.scrim[data-state="exit"] {
+	animation: scrim-out var(--dur-exit) var(--ease-exit) forwards;
+}
+
+.panel {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	width: var(--modal-default-w);
+	max-width: 100%;
+	max-height: 100%;
+	border-radius: var(--radius-shell);
+	overflow: hidden;
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
+}
+
+.panel[data-size="confirm"] {
+	width: var(--modal-confirm-w);
+}
+
+.panel[data-size="compact"] {
+	width: var(--modal-compact-w);
+}
+
+.panel[data-size="input"] {
+	width: var(--modal-input-w);
+}
+
+.panel[data-size="wide"] {
+	width: var(--modal-wide-w);
+}
+
+.panel[data-size="picker"] {
+	width: var(--modal-picker-w);
+}
+
+.pickerBody {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.scroll {
+	flex: 1;
+}
+
+.viewport {
+	padding: var(--space-2) var(--space-5) var(--space-px-20);
+}
+
+.panel[data-state="enter"] {
+	animation: fade-up var(--dur-base) var(--ease-enter) forwards;
+}
+
+.panel[data-state="exit"] {
+	animation: fade-down-out var(--dur-exit) var(--ease-exit) forwards;
+}
+
+.header {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-px-20) var(--space-5) var(--space-3);
+}
+
+.header .title {
+	margin: 0;
+	font-size: var(--text-20);
+	font-weight: 700;
+	overflow-wrap: anywhere;
+}
+
+.footer {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--space-3);
+	padding: var(--space-px-14) var(--space-5) var(--space-px-20);
+}
+
+.panel[data-size="picker"] .header {
+	border-bottom: 1px solid var(--hairline);
+	padding: var(--space-4) var(--space-5);
+}
+
+.panel[data-size="picker"] .footer {
+	border-top: 1px solid var(--hairline);
+	padding: var(--space-3) var(--space-5);
+}

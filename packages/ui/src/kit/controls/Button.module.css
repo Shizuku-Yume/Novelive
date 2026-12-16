@@ -1,0 +1,129 @@
+/* 按钮：常规与紧凑两档高度，次按钮按原型 = raised 底 + hairline 描边 + 微影 */
+
+.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	height: var(--control-h);
+	gap: var(--space-2);
+	padding-inline: var(--space-4);
+	border-radius: var(--radius-control);
+	font-size: var(--text-13);
+	font-weight: 500;
+	letter-spacing: 0;
+	white-space: nowrap;
+	text-decoration: none;
+	cursor: pointer;
+	user-select: none;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out),
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out),
+		transform var(--dur-fast) var(--ease-out),
+		opacity var(--dur-fast) var(--ease-out),
+		filter var(--dur-fast) var(--ease-out);
+}
+
+.button:active:not(:disabled) {
+	transform: scale(0.985);
+}
+
+.button:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.sm {
+	height: var(--control-h-sm);
+	padding-inline: var(--space-px-10);
+}
+
+.primary {
+	background: var(--color-primary);
+	box-shadow: var(--shadow-raised);
+	color: var(--color-on-primary);
+}
+
+.primary:hover:not(:disabled) {
+	background: var(--color-primary-container);
+}
+
+.primary:disabled {
+	opacity: 1;
+	background: var(--color-primary-disabled);
+	box-shadow: none;
+	color: var(--color-on-primary-disabled);
+}
+
+.secondary {
+	border: 1px solid var(--glass-border);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-surface);
+}
+
+.secondary:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.ghost {
+	color: var(--color-on-surface-variant);
+}
+
+.ghost:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.navigation {
+	position: relative;
+	z-index: 1;
+	justify-content: flex-start;
+	height: var(--shell-nav-row);
+	gap: var(--space-3);
+	padding-inline: var(--space-3);
+	border-radius: var(--radius-inset);
+	font-size: var(--text-14);
+	color: var(--color-on-surface-variant);
+}
+
+.navigation:hover:not([aria-current]) {
+	background: var(--accent-wash);
+}
+
+.navigation[aria-current] {
+	color: var(--color-on-surface);
+	font-weight: 700;
+}
+
+/* 主导航链接的选中底由 SlidingIndicator 绘制。 */
+button.navigation[aria-current] {
+	background: var(--color-surface-container-highest);
+	box-shadow: inset 0 0 0 var(--space-px-1) var(--hairline);
+}
+
+@media (max-height: 600px) {
+	.navigation {
+		padding-inline: var(--space-1);
+		gap: var(--space-1);
+		font-size: var(--text-13);
+	}
+}
+
+.danger {
+	border: 1px solid
+		color-mix(in srgb, var(--color-on-error-container) 20%, transparent);
+	background: var(--color-error-container);
+	color: var(--color-on-error-container);
+}
+
+.danger:hover:not(:disabled) {
+	filter: brightness(0.96);
+}
+
+:global(:root[data-theme="dark"]) .danger:hover:not(:disabled) {
+	filter: brightness(1.08);
+}

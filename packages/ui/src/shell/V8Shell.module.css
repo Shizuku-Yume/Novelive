@@ -1,0 +1,232 @@
+.shell {
+	display: grid;
+	grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+	height: 100%;
+	min-height: 0;
+	gap: var(--space-6);
+	padding: 0 var(--space-6) var(--space-3) var(--space-3);
+}
+
+.sidebar {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	background: var(--surface-sunken);
+	border: var(--space-px-1) solid var(--hairline);
+	border-radius: var(--radius-shell);
+	box-shadow: var(--shadow-glass);
+	padding: var(--space-4) var(--space-3);
+	min-height: 0;
+	overflow: hidden;
+}
+
+.brand {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex: none;
+	padding-inline: var(--space-3) var(--space-1);
+	margin-bottom: var(--space-1);
+}
+
+.wordmark {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	font-family: var(--font-display);
+	font-size: var(--text-16);
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	line-height: 1;
+}
+
+.wordmark img {
+	inline-size: var(--shell-brand-mark);
+	block-size: var(--shell-brand-mark);
+}
+
+.darkMark,
+:global([data-theme="dark"]) .lightMark {
+	display: none;
+}
+
+:global([data-theme="dark"]) .darkMark {
+	display: block;
+}
+
+.navList,
+.navigation,
+.footer {
+	display: flex;
+	flex-direction: column;
+}
+
+.navList {
+	position: relative;
+	flex: none;
+}
+
+.navigation {
+	flex: 1;
+	min-height: 0;
+	gap: var(--space-2);
+	overflow: hidden;
+}
+
+/* 只有成员行可以收缩和滚动；菜单紧随成员，不占用侧栏余下的留白。 */
+.currentWork {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: auto auto minmax(0, max-content) auto;
+	gap: var(--space-1);
+	min-height: 0;
+}
+
+.sectionLabel {
+	padding: var(--space-3) var(--space-3) var(--space-1);
+	font-size: var(--text-12);
+	font-weight: 500;
+	color: var(--color-on-surface-variant);
+}
+
+.workCard {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-3);
+	min-block-size: var(--shell-work-card-h);
+	padding-inline: var(--space-3);
+	border-radius: var(--radius-inset);
+	color: var(--color-on-surface-variant);
+	text-decoration: none;
+}
+
+.workCard:hover {
+	background: var(--accent-wash);
+	color: var(--color-on-surface);
+}
+
+.workName {
+	min-width: 0;
+	display: grid;
+}
+
+.workName strong {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+}
+
+.workName strong,
+.workMeta {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.workMeta {
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+}
+
+.workChevron {
+	inline-size: var(--text-14);
+	block-size: var(--text-14);
+	color: var(--color-on-surface-variant);
+}
+
+.footer {
+	flex: none;
+	gap: var(--space-2);
+}
+
+.content {
+	--workbench-bottom-gap: 0px;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.shell[data-notifications-open] .content {
+	--shell-heading-wrap: wrap;
+	--shell-title-inline-offset: calc(
+		var(--popover-notifications-w) +
+		var(--space-2)
+	);
+}
+
+@media (max-width: 1399px) {
+	.shell {
+		gap: var(--space-5);
+		padding-right: var(--space-5);
+	}
+}
+
+@media (max-width: 900px) {
+	.shell[data-notifications-open] .content {
+		--shell-title-inline-offset: 0px;
+		--shell-title-block-offset: calc(
+			var(--popover-notifications-max-h) +
+			var(--space-5)
+		);
+	}
+}
+
+.emptyNotifications {
+	margin: 0;
+	padding-block: var(--space-2);
+	color: var(--color-on-surface-variant);
+}
+
+.attachmentFooter {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-2);
+}
+
+.currentWork > [data-work-links] {
+	display: flex;
+	flex-direction: column;
+	margin-top: var(--space-1);
+}
+
+@media (max-height: 850px) {
+	.sidebar {
+		padding-block: var(--space-3);
+	}
+
+	.sidebar,
+	.navigation,
+	.footer {
+		gap: var(--space-1);
+	}
+
+	.sectionLabel {
+		padding-block: var(--space-1) 0;
+	}
+}
+
+@media (max-height: 600px) {
+	.sidebar {
+		--shell-nav-row: var(--control-h-sm);
+		--shell-work-card-h: var(--kv-row-h);
+		padding: var(--space-2);
+	}
+
+	.navList,
+	.currentWork > [data-work-links] {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: var(--space-1);
+	}
+
+	.sectionLabel {
+		padding: 0 var(--space-2);
+	}
+
+	.workCard {
+		padding: var(--space-1) var(--space-2);
+	}
+}

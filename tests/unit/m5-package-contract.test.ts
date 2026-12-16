@@ -170,10 +170,20 @@ describe('M5 desktop share and migration contracts', () => {
 	it('validates host requests for preview, export, inspect, import, and import-as-project', () => {
 		for (const request of [
 			{ operation: 'previewExport', ...selection },
-			{ operation: 'export', ...selection, destination: packagePath },
+			{ operation: 'export', manifestId: 'preview', destination: packagePath },
 			{ operation: 'inspectImport', packagePath },
-			{ operation: 'import', packagePath, approvedUpdates: [] },
-			{ operation: 'import', packagePath, approvedUpdates: [approval] },
+			{
+				operation: 'import',
+				packageId: 'inspect',
+				packagePath,
+				approvedUpdates: [],
+			},
+			{
+				operation: 'import',
+				packageId: 'inspect',
+				packagePath,
+				approvedUpdates: [approval],
+			},
 			{
 				operation: 'importAsProject',
 				packagePath,
@@ -182,10 +192,16 @@ describe('M5 desktop share and migration contracts', () => {
 		])
 			expect(shareRequest.check(request)).toBe(true)
 		for (const request of [
-			{ operation: 'export', ...selection },
+			{ operation: 'export', ...selection, destination: packagePath },
 			{ operation: 'previewExport', ...selection, scope: { level: 'volume' } },
 			{ operation: 'inspectImport', packagePath: '' },
-			{ operation: 'import', packagePath, approvedUpdates: true },
+			{ operation: 'import', packagePath, approvedUpdates: [] },
+			{
+				operation: 'import',
+				packageId: 'inspect',
+				packagePath,
+				approvedUpdates: true,
+			},
 			{
 				operation: 'import',
 				packagePath,
@@ -200,18 +216,49 @@ describe('M5 desktop share and migration contracts', () => {
 		for (const result of [
 			{
 				operation: 'previewExport',
+				manifestId: 'preview',
+				scope: selection.scope,
+				includeSource: false,
+				seriesId: 'series',
+				volumes: [],
+				entries: [],
 				warnings: [
-					{ workId: work.workId, chapterId: 'ch_1', title: 'Chapter 1' },
+					{
+						workId: work.workId,
+						chapterId: 'ch_1',
+						title: 'Chapter 1',
+						reason: 'placeholder',
+					},
 				],
 			},
 			{ operation: 'export', works: [work] },
 			{
 				operation: 'inspectImport',
+				packageId: 'inspect',
 				works: [
-					{ relation: 'update', work, title: 'Book', installedVersion: 1 },
+					{
+						relation: 'update',
+						work,
+						title: 'Book',
+						installedVersion: 1,
+						volumeId: 'vol-a',
+						order: 0,
+						chapterCount: 0,
+						playableCount: 0,
+						chapters: [],
+						coverRef: null,
+						adoptedAssets: [],
+						sourceEntries: [],
+						assetStats: {
+							sprite: { count: 0, bytes: 0 },
+							expression: { count: 0, bytes: 0 },
+							background: { count: 0, bytes: 0 },
+							cg: { count: 0, bytes: 0 },
+						},
+					},
 				],
 			},
-			{ operation: 'import', works: [work] },
+			{ operation: 'import', works: [work], installed: [work], skipped: [] },
 			{
 				operation: 'importAsProject',
 				projectRoot: '/projects/copy',

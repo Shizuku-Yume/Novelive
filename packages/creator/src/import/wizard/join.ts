@@ -1,11 +1,24 @@
 import { defaultWorkSettings, projectFiles } from '@novelive/format/model'
-import { type ImportErrorCode, ImportFailureError } from '../../contract/errors'
+import { ImportFailureError } from '../../app/import-errors'
+import type { ImportErrorCode } from '../../contract/errors'
 import type { ExtractedBook, ImportJoined } from '../../contract/import'
 import { isFsError } from '../../fs-error'
-import { Project, ProjectError } from '../../project'
-import { joinSeriesVolumes } from '../../project/series'
+import {
+	type ExtractedIllustrationAsset,
+	extractBookIllustrations,
+} from '../../infra/import'
+import { joinSeriesVolumes, Project, ProjectError } from '../../project'
+import {
+	creationPlan,
+	seedPreferences,
+	stageImportIdea,
+} from '../bootstrap/creation'
+import type {
+	ImportProjectOptions,
+	ImportWizardView,
+	ParsedSource,
+} from '../bootstrap/types'
 import { decodeTxt, parseTxt, TxtEncodingError } from '../txt'
-import type { ImportWizardView, importTxtProject } from './index'
 
 const invalid = (code: ImportErrorCode, message: string) =>
 	new ImportFailureError(code, message)
@@ -64,11 +77,12 @@ export async function readImportTarget(projectDir: string) {
 }
 
 export async function joinImportedVolumes(
-	options: Parameters<typeof importTxtProject>[0],
+	options: ImportProjectOptions,
 	bytes: Uint8Array,
 	format: ImportWizardView['format'],
 	book?: ExtractedBook,
 	register?: RegisterImported,
+	sources?: readonly ParsedSource[],
 ): Promise<ImportJoined> {
 	if (!options.join) throw invalid('join_target_missing', '请选择要加入的系列')
 	using project = await openTarget(
@@ -86,7 +100,7 @@ export async function joinImportedVolumes(
 			)
 		: undefined
 	let decoded: ReturnType<typeof decodeTxt> | undefined
-	if (format === 'txt') {
+	if (format === 'txt' && !book) {
 		try {
 			decoded = decodeTxt(bytes, options.encoding)
 		} catch (error) {
@@ -114,7 +128,9 @@ export async function joinImportedVolumes(
 		)
 	)
 		throw invalid('join_empty_sections', '原文含无正文的卷或章节，无法加入系列')
+	const creation = creationPlan(options)
 	const language =
+		creation.language ??
 		firstWork?.language ??
 		book?.metadata.language ??
 		(decoded
@@ -127,16 +143,66 @@ export async function joinImportedVolumes(
 	// 取消贯穿加入写入（IMP-3/IPC-11）：joinSeriesVolumes 内部在每个
 	// 卷/章写边界检查信号，命中即整体回滚——新卷、series.json 与绑定
 	// 都不会留下半个结果。
+	const originals: {
+		format: ImportWizardView['format']
+		bytes: Uint8Array
+		images: ExtractedIllustrationAsset[]
+	}[] = []
+	for (const source of sources ?? []) {
+		const extracted = source.book
+			? await extractBookIllustrations(source.bytes, source.book, {
+					previewRemaining: 0,
+				})
+			: undefined
+		if (extracted?.findings.length)
+			throw invalid(
+				'illustration_mismatch',
+				extracted.findings.map((x) => x.note).join('；'),
+			)
+		for (const [v] of source.structure.volumes.entries()) {
+			originals.push({
+				format: source.format,
+				bytes: source.bytes,
+				images:
+					extracted?.illustrations.filter((img) => img.volume === v) ?? [],
+			})
+		}
+	}
+	const idea = await stageImportIdea(project.root, options.visualIdea)
 	const links = await joinSeriesVolumes(
 		project,
-		volumes.map((volume) => ({
-			...volume,
-			language,
-			settings: firstWork ? firstWork.settings : defaultWorkSettings(),
-			original: { extension: format === 'markdown' ? 'md' : format, bytes },
-		})),
-		register && ((workIds) => register(workIds, project.root)),
+		volumes.map((volume, index) => {
+			const original = originals[index] ?? { format, bytes, images: [] }
+			return {
+				...volume,
+				language,
+				settings:
+					options.creation || options.defaults
+						? creation.settings
+						: firstWork
+							? firstWork.settings
+							: defaultWorkSettings(),
+				original: {
+					extension:
+						original.format === 'markdown' ? ('md' as const) : original.format,
+					bytes: original.bytes,
+				},
+				images: original.images,
+			}
+		}),
+		creation.steps,
+		async (workIds) => {
+			for (const id of workIds)
+				seedPreferences(project.database, id, options, idea?.visualIdea)
+			await register?.(workIds, project.root)
+		},
 		options.signal,
+		{
+			onCopy: () => options.progress?.('copy'),
+			readingOrder: options.readingOrder,
+			preset: creation.workflowPreset,
+			uploads: idea?.uploads,
+		},
 	)
 	const joined = links.map(({ volumeId, workId }, index) => ({
 		volumeId,

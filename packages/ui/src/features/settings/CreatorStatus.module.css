@@ -1,0 +1,7 @@
+.creatorStatus {
+	position: absolute;
+	inline-size: var(--space-px-1);
+	block-size: var(--space-px-1);
+	clip-path: inset(50%);
+	overflow: hidden;
+}

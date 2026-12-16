@@ -6,46 +6,29 @@
 	align-items: center;
 	justify-content: flex-end;
 	height: var(--titlebar-height);
-	padding: 0 var(--space-px-6);
 	-webkit-app-region: drag;
 	user-select: none;
 }
 
 .controls {
 	display: flex;
-	gap: var(--space-px-2);
 	-webkit-app-region: no-drag;
 }
 
-.control {
-	display: grid;
-	place-items: center;
-	width: 36px;
-	height: 26px;
-	border-radius: var(--radius-md);
-	color: var(--color-on-surface-variant);
-	transition:
-		background var(--dur-fast) var(--ease-out),
-		color var(--dur-fast) var(--ease-out);
-}
-
-.control:hover {
-	background: var(--white-70);
-	color: var(--color-on-surface);
+.bar:not([data-player]) .control {
+	height: var(--titlebar-h);
+	border-radius: 0;
 }
 
 .control:active {
 	background: var(--white-90);
 }
 
-.close:hover,
-.close:active {
+/* IconButton 的 :hover 特异性更高（.class:pseudo:not()），关闭红要再多垫一层 */
+.controls .control.close:hover,
+.controls .control.close:active {
 	background: var(--color-error-container);
 	color: var(--color-on-error-container);
-}
-
-.restore {
-	transform: scaleX(-1);
 }
 
 /* 播放器铺满窗口：只在右上角浮一组控件，不占位也不拦截画面点击，移上去才出现 */
@@ -53,7 +36,7 @@
 	position: fixed;
 	top: 0;
 	right: 0;
-	height: 36px;
+	height: var(--titlebar-h);
 	-webkit-app-region: no-drag;
 	opacity: 0;
 	transition: opacity var(--dur-base) var(--ease-out);
@@ -67,14 +50,13 @@
 .bar[data-player] .controls {
 	padding: var(--space-px-2);
 	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-inset);
 	background: var(--veil-95);
 	box-shadow: var(--shadow-glass);
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.bar[data-player],
-	.control {
+	.bar[data-player] {
 		transition: none;
 	}
 }

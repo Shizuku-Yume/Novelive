@@ -1,0 +1,195 @@
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import type {
+	DecisionSelection,
+	ResolutionInput,
+} from '../../contract/decisions'
+import type { DecisionRef } from '../../contract/refs'
+import { getAssetCandidate } from '../assets'
+import { getDraft } from '../drafts'
+import { gateParts, illustrationSources, readGate } from '../gates'
+import { decisionRefFor } from '../items'
+import { readOutlineDraft } from '../outline'
+import type { DomainProject } from '../project'
+import { payloadFor } from './validate'
+
+function ordinal(text: string) {
+	const match =
+		/^(?:(?:我)?(?:选|要|采用|就用))?第([1-9][0-9]*|[一二三四五六七八九十])张(?:图)?$/.exec(
+			text,
+		)
+	if (!match) return
+	return Number(match[1]) || '一二三四五六七八九十'.indexOf(match[1]) + 1
+}
+
+// 只解析本条用户正文的完整指令。标题、引文、附件和模型输出都不是决定。
+export function oralDecision(
+	project: DomainProject,
+	workId: string,
+	sessionId: string,
+	stored: DecisionRef,
+	body?: string,
+): ResolutionInput | undefined {
+	const text = body?.trim().replace(/[。！!]$/, '')
+	if (!text || workId !== stored.workId) return
+	const { selectedCandidateId, ...bound } = stored
+	const ref = decisionRefFor(project, workId, stored.proposalId)
+	const proposal = project.store.getProposal(stored.proposalId)
+	if (
+		!ref ||
+		!proposal ||
+		proposal.sessionId !== sessionId ||
+		!isDeepStrictEqual(bound, ref) ||
+		(selectedCandidateId &&
+			!ref.orderedCandidateIds?.includes(selectedCandidateId))
+	)
+		return
+	const {
+		proposalId,
+		itemId,
+		gateId,
+		partId,
+		target,
+		resultRevision: expectedRevision,
+		decisionKind: kind,
+	} = ref
+	const base = {
+		decisionId: randomUUID(),
+		workId,
+		proposalId,
+		itemId,
+		gateId,
+		partId,
+		target,
+		expectedRevision,
+	}
+	const back = /^退回[：:]\s*(.+)$/.exec(text)
+	if (back && ref.allowedActions.includes('return') && back[1].trim())
+		return { ...base, decision: 'return', reason: back[1].trim() }
+	if (text === '拒绝' && ref.allowedActions.includes('reject'))
+		return { ...base, decision: 'reject' }
+	if (!ref.allowedActions.includes('approve')) return
+	let selection: DecisionSelection | undefined
+	const data = payloadFor(proposal)
+	if (['choose_style', 'choose_outfit', 'choose_asset'].includes(kind)) {
+		const index = ordinal(text)
+		const candidateId =
+			index !== undefined
+				? ref.orderedCandidateIds?.[index - 1]
+				: /^(?:就这张|选这张|就用这张|确认采用这张)$/.test(text)
+					? selectedCandidateId
+					: undefined
+		if (!candidateId) return
+		const candidate = getAssetCandidate(project, candidateId)
+		if (!candidate) return
+		selection = {
+			assetId: target.id,
+			candidateId,
+			...(candidate.styleRef ? { styleRef: candidate.styleRef } : {}),
+		}
+	} else if (kind === 'execute_batch' || kind === 'downstream_chapter_rework') {
+		if (!/^(?:同意|确认)执行这批返工$/.test(text)) return
+		selection = {
+			batchId: typeof data.batchId === 'string' ? data.batchId : proposalId,
+			choice: kind === 'execute_batch' ? 'execute' : 'restart_new',
+		}
+	} else if (kind === 'change_visual') {
+		if (
+			!/^(?:同意|确认)按新方案改画面$/.test(text) ||
+			typeof data.failedAttemptId !== 'string' ||
+			typeof data.planRevision !== 'string'
+		)
+			return
+		selection = {
+			assetId: target.id,
+			failedAttemptId: data.failedAttemptId,
+			planRevision: data.planRevision,
+		}
+	} else {
+		if (!/^(?:同意|确认|批准|通过|确认并继续)$/.test(text)) return
+		if (kind === 'outline' && typeof target.revision === 'number') {
+			// 首次落盘后草稿已清空；重复批准按认领时保存的选择比对。
+			const claimed = project.database
+				.prepare(
+					'SELECT selection FROM decision WHERE work_id=? AND proposal_id=?',
+				)
+				.get(workId, proposalId)
+			selection = claimed
+				? claimed.selection
+					? (JSON.parse(String(claimed.selection)) as DecisionSelection)
+					: undefined
+				: (readOutlineDraft(project, workId) ?? {
+						baseRevisions: [{ workId, outlineRevision: target.revision }],
+					})
+		} else if (kind === 'screen_illustrations') {
+			const claimed = project.database
+				.prepare(
+					'SELECT selection FROM decision WHERE work_id=? AND proposal_id=?',
+				)
+				.get(workId, proposalId)
+			if (claimed) {
+				selection = claimed.selection
+					? (JSON.parse(String(claimed.selection)) as DecisionSelection)
+					: undefined
+			} else {
+				const draft =
+					getDraft(project, {
+						workId,
+						kind: 'review',
+						ownerId: 'illustrations',
+						baseRevision: expectedRevision,
+						partId,
+					}) ??
+					(partId
+						? getDraft(project, {
+								workId,
+								kind: 'review',
+								ownerId: 'illustrations',
+								baseRevision: expectedRevision,
+							})
+						: null)
+				const saved = new Map(
+					(draft?.content.illustrations ?? []).map((c) => [
+						c.illustrationId,
+						c,
+					]),
+				)
+				selection = {
+					illustrations: illustrationSources(project, workId).map((row) => {
+						const choice = saved.get(row.illustrationId)
+						const keep = choice?.selected ?? row.keep
+						return {
+							illustrationId: row.illustrationId,
+							keep,
+							use: keep
+								? row.use && row.use !== '不采用'
+									? row.use
+									: '制作参考'
+								: '不采用',
+							category: choice?.category ?? row.category,
+							note: choice?.note ?? row.note,
+						}
+					}),
+				}
+			}
+		} else if (kind === 'playtest' && gateId) {
+			const id = gateParts(project, readGate(project, workId, gateId)).find(
+				(p) => p.partId === partId,
+			)?.publicationId
+			if (!id) return
+			selection = { publicationId: id }
+		} else if (
+			![
+				'accept_style',
+				'accept_outfit',
+				'checkpoint',
+				'redo_chapter',
+				'resynthesize_volume',
+				'propose_marks',
+				'generic_confirm',
+			].includes(kind)
+		)
+			return
+	}
+	return { ...base, decision: 'approve', ...(selection ? { selection } : {}) }
+}

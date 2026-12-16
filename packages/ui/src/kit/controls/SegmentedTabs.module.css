@@ -1,0 +1,86 @@
+/* 分段控件：常规 3px 内衬、紧凑 2px 内衬、sunken 底 + hairline；
+   选中块由 <SlidingIndicator> 滑动承担（--radius-control-inset 同心圆角）。 */
+.tabs {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	width: fit-content;
+	align-self: flex-start;
+	height: var(--control-h);
+	gap: var(--space-px-2);
+	padding: var(--space-px-3);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-control);
+	background: var(--surface-sunken);
+	min-width: 0;
+}
+
+.sm {
+	height: var(--control-h-sm);
+	padding-block: var(--space-px-2);
+}
+
+.tab {
+	position: relative;
+	z-index: 1;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-1);
+	min-height: var(--control-h-tab);
+	padding-inline: var(--space-3);
+	border-radius: var(--radius-control-inset);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-weight: 500;
+	white-space: nowrap;
+	transition:
+		color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+}
+
+.tab:hover:not(:disabled):not([aria-selected="true"]) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.tab[aria-selected="true"] {
+	color: var(--color-on-surface);
+}
+
+.tab:disabled {
+	color: var(--color-outline);
+	cursor: default;
+	opacity: 0.6;
+}
+
+@media (max-width: 1399px) {
+	.tab {
+		padding-inline: var(--space-2);
+	}
+}
+
+.sm .tab {
+	min-height: calc(var(--control-h-tab) - var(--space-1));
+	padding-inline: var(--space-2);
+}
+
+.fullWidth {
+	display: flex;
+	width: 100%;
+	align-self: stretch;
+}
+
+.fullWidth .tab {
+	flex: 1;
+}
+
+.indicator {
+	border-radius: var(--radius-control-inset);
+}
+
+.badge {
+	display: inline-flex;
+	align-items: center;
+	flex: none;
+}

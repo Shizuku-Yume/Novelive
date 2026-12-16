@@ -12,10 +12,12 @@ import { text } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import { projectFiles } from '@novelive/format/model'
 import { packageMimetype } from '@novelive/format/package'
-import { exportPackage, openPackage } from '@novelive/format/package/codec'
+import { openPackage } from '@novelive/format/package/codec'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type Entry, openPromise } from 'yauzl'
 import { ZipFile } from 'yazl'
+import { DomainProject } from '../../packages/creator/src/domain'
+import { publishChapter } from '../../packages/creator/src/domain/publication'
 import { Project } from '../../packages/creator/src/project'
 import {
 	loadPlayerChapter,
@@ -23,12 +25,13 @@ import {
 } from '../../packages/creator/src/project/player'
 import { InstalledPackages } from '../../packages/creator/src/share/installed'
 import {
-	exportProject,
 	importProject,
 	initializeExtractedProject,
 } from '../../packages/creator/src/share/project'
 import { migratePackageJson } from '../../packages/format/src/package/migrations'
 import { tempdir } from '../fixtures/tempdir'
+import { exportPackage } from '../fixtures/work-packages/codec'
+import { release as exportProject } from '../fixtures/work-packages/release'
 import {
 	artPath,
 	chapterPath,
@@ -102,17 +105,22 @@ describe('M5 .novelive archive', () => {
 		await rm(join(projectRoot, 'project.db'))
 		initializeExtractedProject(projectRoot)
 		using project = await Project.open(projectRoot)
-		project.tasks.registerWork({ workId: workA, title: work.title })
+		project.registerWork({
+			workId: workA,
+			title: work.title,
+			volumeId: scope.volumeId,
+		})
 		project.database
 			.prepare(
-				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, ?, 0, 'producing')",
+				"INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at) VALUES (?, ?, ?, 'Ch1', 1, 'writing', 0, 1, 0, 0)",
 			)
-			.run(workA, work.chapterIds[0])
+			.run(workA, work.chapterIds[0], scope.volumeId)
 		await exportProject({ projectRoot, destination, scope })
 		const installed = await InstalledPackages.open(directory, directory)
 		await installed.install(
 			destination,
 			[],
+			(await installed.inspectPackage(destination)).packageId,
 			async (_, publish) => publish(),
 			async () => {},
 		)
@@ -151,17 +159,32 @@ describe('M5 .novelive archive', () => {
 			...first,
 			chapterId: second.chapterId,
 		})
-		project.tasks.registerWork({ workId: workA, title: work.title })
+		project.registerWork({
+			workId: workA,
+			title: work.title,
+			volumeId: scope.volumeId,
+		})
 		project.database
 			.prepare(
-				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, ?, 0, 'producing'), (?, ?, 1, 'published')",
+				"INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at) VALUES (?, ?, ?, 'Ch1', 1, 'writing', 0, 1, 0, 0), (?, ?, ?, 'Ch2', 2, 'writing', 0, 1, 0, 0)",
 			)
-			.run(workA, ref.chapterId, workA, second.chapterId)
+			.run(
+				workA,
+				ref.chapterId,
+				scope.volumeId,
+				workA,
+				second.chapterId,
+				scope.volumeId,
+			)
 		for (const sceneId of first.sceneIds)
 			await project.writeFile(
 				projectFiles.scene(second, sceneId),
-				await project.readFile(projectFiles.scene(ref, sceneId)),
+				Buffer.from('scene 雨\nsource p0001-p0001\n\n: 雨天。 #cafe\n'),
 			)
+		using domain = await DomainProject.open(projectRoot)
+		expect((await publishChapter(domain, second, 'production')).changed).toBe(
+			true,
+		)
 		await exportProject({ projectRoot, destination, scope })
 		using archive = await openPackage(destination)
 		const { projectRoot: fork, workIds } = await importProject(
@@ -169,14 +192,28 @@ describe('M5 .novelive archive', () => {
 			directory,
 			directory,
 		)
+		using copy = await Project.open(fork)
+		const mapped = (
+			await copy.read(projectFiles.work(ref.volumeId, workIds[0]))
+		).chapterIds
+		expect(mapped[1]).not.toBe(second.chapterId)
+		expect(
+			await copy.read(
+				projectFiles.chapter({
+					...second,
+					workId: workIds[0],
+					chapterId: mapped[1],
+				}),
+			),
+		).toMatchObject({ sourceChapterId: second.chapterId })
 		const cache = join(directory, 'cache')
 		await expect(
 			loadPlayerChapter(fork, workIds[0], cache),
 		).resolves.toMatchObject({
-			chapter: { chapterId: second.chapterId },
+			chapter: { chapterId: mapped[1] },
 		})
 		await expect(
-			loadPlayerChapter(fork, workIds[0], cache, ref.chapterId),
+			loadPlayerChapter(fork, workIds[0], cache, mapped[0]),
 		).rejects.toMatchObject({ code: 'unpublished' })
 	})
 

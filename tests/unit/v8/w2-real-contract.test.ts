@@ -1,0 +1,1585 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+	type Chapter,
+	type Character,
+	formatVersion,
+	type Location,
+	projectFiles,
+	type Series,
+	type Style,
+	type Volume,
+	type Work,
+} from '@novelive/format/model'
+import sharp from 'sharp'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+	type ArtImageEngine,
+	checkStepExecutor,
+	createArtTools,
+	createPresetWorkflowSteps,
+	createScriptTools,
+	createWriterChapterDraftHook,
+	evaluateWorkflowPlan,
+	reviewGate,
+	runStyleVisualInspection,
+	runStyleVisualPaint,
+	type StepExecutionContext,
+} from '../../../packages/creator/src/crew'
+import {
+	ConcurrentAssetPool,
+	collectPendingChapterAssets,
+	findOrCreateAssetSessions,
+} from '../../../packages/creator/src/crew/workflow'
+import {
+	DomainProject,
+	listAssetCandidates,
+	readSceneScript,
+	resolveInheritedAssetRegistry,
+	saveSceneScript,
+} from '../../../packages/creator/src/domain'
+import { listItems } from '../../../packages/creator/src/domain/items'
+import { noChapterModel, replayScenario } from '../../fixtures/crew-decisions'
+import {
+	artTransport,
+	chapterId,
+	plan,
+	start,
+	volumeId,
+	workId,
+} from '../../fixtures/v8-k6'
+import {
+	bo,
+	firstChapterCast,
+	offlineOutfitTurn,
+} from '../../fixtures/v8-w2/outfits'
+import { acceptVisual } from '../../fixtures/v8-w2/recording'
+
+const SERIES_ID = 'series-real-contract'
+const VOLUME_ID = 'vol01'
+const WORK_ID = 'a88f688b-58b9-4dfb-9765-84e364254832'
+const CHAPTER_ID = 'ch0001'
+const SCENE_ID = '0001abcd'
+
+const tempRoots: string[] = []
+const openedProjects: DomainProject[] = []
+
+afterEach(async () => {
+	while (openedProjects.length > 0) {
+		openedProjects.pop()?.close()
+	}
+	while (tempRoots.length > 0) {
+		const dir = tempRoots.pop()
+		if (dir) await rm(dir, { recursive: true, force: true })
+	}
+})
+
+function readVersionId(result: { details?: unknown }): string {
+	if (
+		result.details &&
+		typeof result.details === 'object' &&
+		'versionId' in result.details &&
+		typeof result.details.versionId === 'string'
+	) {
+		return result.details.versionId
+	}
+	throw new Error('Expected string versionId in tool result details')
+}
+
+function readFirstText(result: { content: readonly unknown[] }): string {
+	const first = result.content[0]
+	if (
+		first &&
+		typeof first === 'object' &&
+		'text' in first &&
+		typeof first.text === 'string'
+	) {
+		return first.text
+	}
+	throw new Error('Expected text block in tool result content')
+}
+
+async function makeOpaquePng(width = 320, height = 180): Promise<Buffer> {
+	return sharp({
+		create: {
+			width,
+			height,
+			channels: 4,
+			background: { r: 120, g: 140, b: 170, alpha: 1 },
+		},
+	})
+		.png()
+		.toBuffer()
+}
+
+async function makeTransparentSpritePng(
+	width = 256,
+	height = 384,
+): Promise<Buffer> {
+	const subject = await sharp({
+		create: {
+			width: Math.floor(width * 0.45),
+			height: Math.floor(height * 0.72),
+			channels: 4,
+			background: { r: 190, g: 70, b: 60, alpha: 1 },
+		},
+	})
+		.png()
+		.toBuffer()
+	return sharp({
+		create: {
+			width,
+			height,
+			channels: 4,
+			background: { r: 0, g: 0, b: 0, alpha: 0 },
+		},
+	})
+		.composite([
+			{
+				input: subject,
+				left: Math.floor(width * 0.27),
+				top: Math.floor(height * 0.14),
+			},
+		])
+		.png()
+		.toBuffer()
+}
+
+async function createFixtureProject(tag: string): Promise<DomainProject> {
+	const root = await mkdtemp(join(tmpdir(), `v8-48-real-${tag}-`))
+	tempRoots.push(root)
+	const seriesDoc: Series = {
+		formatVersion,
+		seriesId: SERIES_ID,
+		title: '纸鸢渡',
+		volumeIds: [VOLUME_ID],
+	}
+	const project = await DomainProject.create(join(root, 'project'), seriesDoc)
+	openedProjects.push(project)
+	const volumeDoc: Volume = {
+		formatVersion,
+		volumeId: VOLUME_ID,
+		title: '第 1 卷',
+		workIds: [WORK_ID],
+	}
+	const workDoc: Work = {
+		formatVersion,
+		workId: WORK_ID,
+		title: '纸鸢渡',
+		chapterIds: [CHAPTER_ID],
+		version: 1,
+		minReaderVersion: formatVersion,
+		appVersion: '0.1.0',
+		language: 'zh-CN',
+		settings: {
+			adaptation: 'balanced',
+			stagingDensity: 'standard',
+			requirements: '',
+			rules: [],
+			chapterRules: {},
+			fidelityReview: true,
+			styleReview: true,
+			autoFinalize: false,
+			confirmFirstChapter: true,
+			customMarks: {},
+			outputResolution: '2K',
+		},
+	}
+	const chapterDoc: Chapter = {
+		formatVersion,
+		chapterId: CHAPTER_ID,
+		title: '第一章 风起',
+		sceneIds: [SCENE_ID],
+		paragraphIds: ['p0001', 'p0002'],
+		cg: [],
+	}
+	const characters: Character[] = [
+		{
+			id: 'jiang_xiaoman',
+			status: 'confirmed',
+			name: '江小满',
+			aliases: ['小满'],
+			identity: '学徒',
+			personality: '专注倔强',
+			appearance: {
+				description: '齐耳短发，脑后系靛蓝布带',
+				anchorFeatures: ['齐耳短发', '靛蓝布带'],
+				keyColors: { hair: '深黑', eyes: '深褐', clothing: '靛蓝粗布短衫' },
+			},
+		},
+	]
+	const locations: Location[] = [
+		{
+			id: 'cangbo_workshop',
+			status: 'confirmed',
+			name: '苍伯的纸鸢作坊',
+			description: '满墙未点睛的鸢面与竹篾工作台',
+		},
+	]
+	const style: Style = {
+		id: 'style_volume1',
+		status: 'confirmed',
+		description: '抒情写实的乡土幻想基调，主色朱红与靛蓝',
+	}
+
+	// series.json already written by DomainProject.create
+	await project.write(projectFiles.volume(VOLUME_ID), volumeDoc)
+	await project.write(projectFiles.work(VOLUME_ID, WORK_ID), workDoc)
+	await project.write(
+		projectFiles.chapter({
+			volumeId: VOLUME_ID,
+			workId: WORK_ID,
+			chapterId: CHAPTER_ID,
+		}),
+		chapterDoc,
+	)
+	const workScope = {
+		level: 'work',
+		volumeId: VOLUME_ID,
+		workId: WORK_ID,
+	} as const
+	await project.write(projectFiles.character(workScope, 'jiang_xiaoman'), {
+		formatVersion,
+		entries: characters,
+	})
+	await project.write(projectFiles.location(workScope, 'cangbo_workshop'), {
+		formatVersion,
+		entries: locations,
+	})
+	await project.write(projectFiles.style(workScope), {
+		formatVersion,
+		entries: [style],
+	})
+
+	project.store.upsertWork({
+		workId: WORK_ID,
+		volumeId: VOLUME_ID,
+		title: '纸鸢渡',
+		status: 'running',
+	})
+	project.store.upsertChapter({
+		workId: WORK_ID,
+		volumeId: VOLUME_ID,
+		chapterId: CHAPTER_ID,
+		title: '第一章 风起',
+		seq: 1,
+		status: 'directing',
+		revision: 1,
+	})
+	return project
+}
+
+function makeTools(
+	project: DomainProject,
+	role: 'painter' | 'art_supervisor' | 'director',
+	sessionId: string,
+	imageEngine?: ArtImageEngine,
+) {
+	const list = createArtTools({
+		project,
+		workId: WORK_ID,
+		volumeId: VOLUME_ID,
+		role,
+		sessionId,
+		imageEngine,
+		targetDimensions: {
+			portrait: { width: 256, height: 384 },
+			landscape: { width: 320, height: 180 },
+		},
+	})
+	const byName = new Map(list.map((t) => [t.name, t]))
+	return {
+		exec: async (name: string, args: Record<string, unknown>) => {
+			const tool = byName.get(name)
+			if (!tool) throw new Error(`missing tool ${name}`)
+			return tool.execute(`call-${name}`, args as never)
+		},
+	}
+}
+
+const PASS_SCORES = {
+	identity: 0.9,
+	anchors: 0.9,
+	description: 0.9,
+	style: 0.9,
+	artifacts: 0.95,
+}
+const PASS_STYLE_ITEMS = {
+	lineWeight: { pass: true, reason: '线宽一致' },
+	skin: { pass: true, reason: '肤色自然' },
+	shadowDepth: { pass: true, reason: '暗部层次清晰' },
+	fragmentTexture: { pass: true, reason: '无杂乱碎纹' },
+}
+
+describe('Task 48 real-run contract fixes', () => {
+	it('art_paint rejects bare/invalid assetIds before invoking imageEngine so malformed portraits never reach reviewGate', async () => {
+		const project = await createFixtureProject('invalid-ids')
+		const painterSession = project.store.createSession({
+			workId: WORK_ID,
+			role: 'painter',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '原画师 · 美术定调',
+			origin: 'pipeline',
+		})
+		let renderCalls = 0
+		const engine: ArtImageEngine = {
+			async renderImage({ transparent }) {
+				renderCalls += 1
+				return {
+					bytes: transparent
+						? await makeTransparentSpritePng()
+						: await makeOpaquePng(),
+					mimeType: 'image/png',
+				}
+			},
+		}
+		const painter = makeTools(
+			project,
+			'painter',
+			painterSession.sessionId,
+			engine,
+		)
+
+		const badCases = [
+			{ assetId: WORK_ID, kind: 'main-visual' },
+			{ assetId: 'jiang_xiaoman_base', kind: 'character' },
+			{ assetId: 'cangbo_workshop_day', kind: 'location' },
+			{ assetId: 'ch0001_cg_bamboo_tube', kind: 'cg', chapterId: CHAPTER_ID },
+			{
+				assetId: 'jiang_xiaoman/default/neutral',
+				kind: 'character',
+				characterId: 'other_char',
+			},
+		]
+
+		for (const bad of badCases) {
+			const res = await painter.exec('art_paint', {
+				...bad,
+				subject: '江小满在作坊中站立',
+				pose: '正面自然站立',
+				mood: '温暖静谧',
+			})
+			expect(res.isError, `expected error for ${bad.assetId}`).toBe(true)
+		}
+		expect(renderCalls).toBe(0)
+		expect(project.store.listAssets(WORK_ID)).toHaveLength(0)
+	})
+
+	it('art_paint derives characterId/outfitId/locationId metadata when omitted, adopts cleanly, registers in assets.json, and passes visual reviewGate', async () => {
+		const project = await createFixtureProject('derive-ownership')
+		const painterSession = project.store.createSession({
+			workId: WORK_ID,
+			role: 'painter',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '原画师 · 美术定调',
+			origin: 'pipeline',
+		})
+		const supervisorSession = project.store.createSession({
+			workId: WORK_ID,
+			role: 'art_supervisor',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '美术总监 · 美术定调',
+			origin: 'pipeline',
+			linkedSessionId: painterSession.sessionId,
+		})
+		const engine: ArtImageEngine = {
+			async renderImage({ transparent }) {
+				return {
+					bytes: transparent
+						? await makeTransparentSpritePng()
+						: await makeOpaquePng(),
+					mimeType: 'image/png',
+				}
+			},
+		}
+		const painter = makeTools(
+			project,
+			'painter',
+			painterSession.sessionId,
+			engine,
+		)
+		const supervisor = makeTools(
+			project,
+			'art_supervisor',
+			supervisorSession.sessionId,
+		)
+
+		// 1. Paint & adopt main_visual first
+		const stylePaint = await painter.exec('art_paint', {
+			assetId: 'main_visual',
+			kind: 'main-visual',
+			subject: '暮色栖风镇与红鲤主鸢',
+			pose: 'none',
+			mood: '温暖而物哀的暮色',
+		})
+		expect(stylePaint.isError).toBeFalsy()
+		const styleVer = readVersionId(stylePaint)
+		const styleInspect = await supervisor.exec('art_inspect', {
+			assetId: 'main_visual',
+			versionId: styleVer,
+			verdict: 'pass',
+			scores: PASS_SCORES,
+			styleItems: PASS_STYLE_ITEMS,
+			failedChecks: [],
+			feedback: '画风定调通过',
+		})
+		expect(styleInspect.isError).toBeFalsy()
+
+		// 2. Paint character and location WITHOUT explicit characterId/outfitId/locationId
+		const charPaint = await painter.exec('art_paint', {
+			assetId: 'jiang_xiaoman/default/neutral',
+			kind: 'character',
+			subject: '江小满穿靛蓝粗布短衫',
+			pose: '正面自然站立',
+			camera: 'fixed',
+			lighting: 'fixed',
+			mood: '专注沉静',
+		})
+		expect(charPaint.isError).toBeFalsy()
+		const charAsset = project.store.getAsset(
+			WORK_ID,
+			'jiang_xiaoman/default/neutral',
+		)
+		expect(charAsset?.metadata.characterId).toBe('jiang_xiaoman')
+		expect(charAsset?.metadata.outfitId).toBe('default')
+
+		const locPaint = await painter.exec('art_paint', {
+			assetId: 'cangbo_workshop/day',
+			kind: 'location',
+			subject: '苍伯的纸鸢作坊日景',
+			pose: 'none',
+			mood: '明朗静谧',
+		})
+		expect(locPaint.isError).toBeFalsy()
+		const locAsset = project.store.getAsset(WORK_ID, 'cangbo_workshop/day')
+		expect(locAsset?.metadata.locationId).toBe('cangbo_workshop')
+
+		// 3. Adopt both from style-anchored supervisor session (must not throw missing anchor)
+		const charVer = readVersionId(charPaint)
+		const locVer = readVersionId(locPaint)
+		expect(
+			(
+				await supervisor.exec('art_inspect', {
+					assetId: 'jiang_xiaoman/default/neutral',
+					versionId: charVer,
+					verdict: 'pass',
+					scores: PASS_SCORES,
+					styleItems: PASS_STYLE_ITEMS,
+					failedChecks: [],
+					feedback: '立绘通过',
+				})
+			).isError,
+		).toBeFalsy()
+		expect(
+			(
+				await supervisor.exec('art_inspect', {
+					assetId: 'cangbo_workshop/day',
+					versionId: locVer,
+					verdict: 'pass',
+					scores: PASS_SCORES,
+					styleItems: PASS_STYLE_ITEMS,
+					failedChecks: [],
+					feedback: '场景通过',
+				})
+			).isError,
+		).toBeFalsy()
+
+		const { registry } = await resolveInheritedAssetRegistry(project, {
+			level: 'work',
+			volumeId: VOLUME_ID,
+			workId: WORK_ID,
+		})
+		expect(registry.entries.map((e) => e.id)).toEqual(
+			expect.arrayContaining([
+				'jiang_xiaoman/default/neutral',
+				'cangbo_workshop/day',
+			]),
+		)
+
+		// 4. Visual reviewGate evaluates outfits without throwing '待审立绘缺少角色或造型归属。'
+		const plan = evaluateWorkflowPlan(project, {
+			workId: WORK_ID,
+			volumeId: VOLUME_ID,
+		})
+		expect(() =>
+			reviewGate(
+				{ project, emit: () => {} },
+				WORK_ID,
+				plan,
+				'first_chapter_visual',
+				'first_chapter_visual',
+			),
+		).not.toThrow()
+	})
+
+	it('art_paint requires valid chapterId for CG (explicit or from chapter session) and persists it so art_inspect adoption succeeds', async () => {
+		const project = await createFixtureProject('cg-chapter-owner')
+		const stylePainter = project.store.createSession({
+			workId: WORK_ID,
+			role: 'painter',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '原画师 · 美术定调',
+			origin: 'pipeline',
+		})
+		const styleSupervisor = project.store.createSession({
+			workId: WORK_ID,
+			role: 'art_supervisor',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '美术总监 · 美术定调',
+			origin: 'pipeline',
+			linkedSessionId: stylePainter.sessionId,
+		})
+		const chapterPainter = project.store.createSession({
+			workId: WORK_ID,
+			role: 'painter',
+			anchorKind: 'chapter',
+			anchorId: CHAPTER_ID,
+			title: '原画师 · 第一章',
+			origin: 'pipeline',
+		})
+
+		let renderCalls = 0
+		const engine: ArtImageEngine = {
+			async renderImage() {
+				renderCalls += 1
+				return { bytes: await makeOpaquePng(), mimeType: 'image/png' }
+			},
+		}
+		const pStyle = makeTools(project, 'painter', stylePainter.sessionId, engine)
+		const pChapter = makeTools(
+			project,
+			'painter',
+			chapterPainter.sessionId,
+			engine,
+		)
+		const supervisor = makeTools(
+			project,
+			'art_supervisor',
+			styleSupervisor.sessionId,
+		)
+
+		// Missing chapterId from non-chapter session -> rejected BEFORE renderImage
+		const missingChapter = await pStyle.exec('art_paint', {
+			assetId: 'cg-bamboo-tube',
+			kind: 'cg',
+			subject: '骆星递出火漆印星竹筒',
+			pose: '双手捧出竹筒',
+			mood: '郑重悬疑',
+		})
+		expect(missingChapter.isError).toBe(true)
+		expect(renderCalls).toBe(0)
+
+		// Nonexistent chapterId -> rejected BEFORE renderImage
+		const unknownChapter = await pStyle.exec('art_paint', {
+			assetId: 'cg-bamboo-tube',
+			kind: 'cg',
+			chapterId: 'ch9999',
+			subject: '骆星递出火漆印星竹筒',
+			pose: '双手捧出竹筒',
+			mood: '郑重悬疑',
+		})
+		expect(unknownChapter.isError).toBe(true)
+		expect(renderCalls).toBe(0)
+
+		// Explicit chapterId -> succeeds, persists metadata.chapterId, and adopts cleanly
+		const explicitCg = await pStyle.exec('art_paint', {
+			assetId: 'cg-bamboo-tube',
+			kind: 'cg',
+			chapterId: CHAPTER_ID,
+			subject: '骆星递出火漆印星竹筒',
+			pose: '双手捧出竹筒',
+			mood: '郑重悬疑',
+		})
+		expect(explicitCg.isError).toBeFalsy()
+		expect(
+			project.store.getAsset(WORK_ID, 'cg-bamboo-tube')?.metadata.chapterId,
+		).toBe(CHAPTER_ID)
+		const cgVer = readVersionId(explicitCg)
+		const adoptRes = await supervisor.exec('art_inspect', {
+			assetId: 'cg-bamboo-tube',
+			versionId: cgVer,
+			verdict: 'pass',
+			scores: PASS_SCORES,
+			styleItems: PASS_STYLE_ITEMS,
+			failedChecks: [],
+			feedback: '首章 CG 通过',
+		})
+		expect(adoptRes.isError).toBeFalsy()
+		expect(project.store.getAsset(WORK_ID, 'cg-bamboo-tube')?.status).toBe(
+			'drawn',
+		)
+
+		// Chapter-anchored session without explicit chapterId -> auto-derives chapterId
+		const sessionCg = await pChapter.exec('art_paint', {
+			assetId: 'cg-night-trial',
+			kind: 'cg',
+			subject: '夜试红鲤主鸢',
+			pose: '放飞纸鸢',
+			mood: '夜风微凉',
+		})
+		expect(sessionCg.isError).toBeFalsy()
+		expect(
+			project.store.getAsset(WORK_ID, 'cg-night-trial')?.metadata.chapterId,
+		).toBe(CHAPTER_ID)
+	})
+
+	it('assets_read surfaces pending candidates in list and supports list_candidates without assetId; art_inspect returns structured error on stale style', async () => {
+		const project = await createFixtureProject('assets-read-inspect')
+		const painterSession = project.store.createSession({
+			workId: WORK_ID,
+			role: 'painter',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '原画师 · 美术定调',
+			origin: 'pipeline',
+		})
+		const supervisorSession = project.store.createSession({
+			workId: WORK_ID,
+			role: 'art_supervisor',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '美术总监 · 美术定调',
+			origin: 'pipeline',
+			linkedSessionId: painterSession.sessionId,
+		})
+		const engine: ArtImageEngine = {
+			async renderImage({ transparent }) {
+				return {
+					bytes: transparent
+						? await makeTransparentSpritePng()
+						: await makeOpaquePng(),
+					mimeType: 'image/png',
+				}
+			},
+		}
+		const painter = makeTools(
+			project,
+			'painter',
+			painterSession.sessionId,
+			engine,
+		)
+		const supervisor = makeTools(
+			project,
+			'art_supervisor',
+			supervisorSession.sessionId,
+		)
+
+		const styleRes = await painter.exec('art_paint', {
+			assetId: 'main_visual',
+			kind: 'main-visual',
+			subject: '暮色山脊与纸鸢',
+			pose: 'none',
+			mood: '抒情静谧',
+		})
+		const charRes = await painter.exec('art_paint', {
+			assetId: 'jiang_xiaoman/default/neutral',
+			kind: 'character',
+			subject: '江小满',
+			pose: '正面站姿',
+			mood: '沉静',
+		})
+		const styleVer = readVersionId(styleRes)
+		const charVer = readVersionId(charRes)
+
+		// assets_read(list) must clearly show pending candidates instead of only '待绘制'
+		const listRes = await supervisor.exec('assets_read', { action: 'list' })
+		expect(listRes.isError).toBeFalsy()
+		const listText = readFirstText(listRes)
+		expect(listText).toContain('待审候选 1 张')
+
+		// assets_read(list_candidates) without assetId returns all pending candidates
+		const allCands = await supervisor.exec('assets_read', {
+			action: 'list_candidates',
+		})
+		expect(allCands.isError).toBeFalsy()
+		const candText = readFirstText(allCands)
+		expect(candText).toContain(styleVer)
+		expect(candText).toContain(charVer)
+
+		// Adopt style -> char candidate painted before style is now stale.
+		// art_inspect should return structured artError with Chinese reason instead of throwing.
+		await supervisor.exec('art_inspect', {
+			assetId: 'main_visual',
+			versionId: styleVer,
+			verdict: 'pass',
+			scores: PASS_SCORES,
+			styleItems: PASS_STYLE_ITEMS,
+			failedChecks: [],
+			feedback: '主视觉通过',
+		})
+		const staleInspect = await supervisor.exec('art_inspect', {
+			assetId: 'jiang_xiaoman/default/neutral',
+			versionId: charVer,
+			verdict: 'pass',
+			scores: PASS_SCORES,
+			styleItems: PASS_STYLE_ITEMS,
+			failedChecks: [],
+			feedback: '拟通过',
+		})
+		expect(staleInspect.isError).toBe(true)
+		expect(readFirstText(staleInspect)).toContain('正式画风已变')
+	})
+
+	it('runStyleVisualPaint scopes prompt to main_visual without leaking workId, and runStyleVisualInspection attaches main_visual image', async () => {
+		const project = await createFixtureProject('style-step-prompts')
+		const prompts: Array<{
+			role: string
+			text: string
+			images?: unknown[]
+		}> = []
+		const fakeCtx = {
+			project,
+			runtime: {} as StepExecutionContext['runtime'],
+			options: {},
+			emit: () => {},
+			runRoleTurn: async (
+				input: Parameters<StepExecutionContext['runRoleTurn']>[0],
+			) => {
+				prompts.push({
+					role: input.session.role,
+					text:
+						typeof input.prompt === 'string' ? input.prompt : input.prompt.text,
+					images:
+						typeof input.prompt === 'string' ? undefined : input.prompt.images,
+				})
+				if (input.session.role === 'painter') {
+					const painter = makeTools(
+						project,
+						'painter',
+						input.session.sessionId,
+						{
+							async renderImage() {
+								return { bytes: await makeOpaquePng(), mimeType: 'image/png' }
+							},
+						},
+					)
+					await painter.exec('art_paint', {
+						assetId: 'main_visual',
+						kind: 'main-visual',
+						subject: '暮色山脊与纸鸢',
+						pose: 'none',
+						mood: '抒情静谧',
+					})
+				}
+				return { reused: false }
+			},
+		} as unknown as StepExecutionContext
+
+		const plan = evaluateWorkflowPlan(project, {
+			workId: WORK_ID,
+			volumeId: VOLUME_ID,
+		})
+		const painted = await runStyleVisualPaint(fakeCtx, {
+			workId: WORK_ID,
+			volumeId: VOLUME_ID,
+			workTitle: '纸鸢渡',
+			plan,
+		})
+		await runStyleVisualInspection(fakeCtx, {
+			workId: WORK_ID,
+			volumeId: VOLUME_ID,
+			workTitle: '纸鸢渡',
+			plan,
+			painterSessionId: painted.painterSessionId,
+			painterInputHash: painted.painterInputHash,
+		})
+
+		expect(prompts).toHaveLength(2)
+		expect(prompts[0].text).toContain('首章视觉定调')
+		expect(prompts[0].text).toContain('main_visual')
+		expect(prompts[0].text).not.toContain(WORK_ID)
+		expect(prompts[1].text).toContain('首章视觉定调')
+		expect(prompts[1].text).not.toContain(WORK_ID)
+		expect(prompts[1].images?.length).toBe(1)
+	})
+
+	it('art_direct derives missing characterId/outfitId/locationId for planned assets and normalizes #xxxx afterLineId', async () => {
+		const project = await createFixtureProject('direct-contract')
+		const ref = { volumeId: VOLUME_ID, workId: WORK_ID, chapterId: CHAPTER_ID }
+		await saveSceneScript(project, {
+			ref,
+			sceneId: SCENE_ID,
+			source: [
+				'scene 作坊风起',
+				'source p0001-p0002',
+				'',
+				': 秋风掠过屋檐，纸鸢轻响。 #0001',
+				'jiang_xiaoman: “师父，风起了。” #0002',
+			].join('\n'),
+			actor: 'writer',
+		})
+
+		const directorSession = project.store.createSession({
+			workId: WORK_ID,
+			role: 'director',
+			anchorKind: 'chapter',
+			anchorId: CHAPTER_ID,
+			title: '导演 · 第一章',
+			origin: 'pipeline',
+		})
+		const director = makeTools(project, 'director', directorSession.sessionId)
+
+		const res = await director.exec('art_direct', {
+			chapterId: CHAPTER_ID,
+			sceneId: SCENE_ID,
+			directives: [
+				{ afterLineId: '', op: 'bg', asset: 'cangbo_workshop/day' },
+				{
+					afterLineId: '#0001',
+					op: 'show',
+					asset: 'jiang_xiaoman/default/neutral',
+					slot: 'center',
+				},
+			],
+			newAssets: [
+				{
+					id: 'cangbo_workshop/day',
+					kind: 'location',
+					description: '纸鸢作坊日景',
+				},
+				{
+					id: 'cangbo_workshop/dusk',
+					kind: 'variant',
+					description: '纸鸢作坊暮色',
+				},
+				{
+					id: 'jiang_xiaoman/default/neutral',
+					kind: 'character',
+					description: '江小满常服立绘',
+				},
+			],
+		})
+		expect(res.isError).toBeFalsy()
+
+		const updated = await readSceneScript(project, ref, SCENE_ID)
+		expect(updated.source).toContain('@show jiang_xiaoman/default/neutral')
+
+		const charAsset = project.store.getAsset(
+			WORK_ID,
+			'jiang_xiaoman/default/neutral',
+		)
+		expect(charAsset?.metadata.characterId).toBe('jiang_xiaoman')
+		expect(charAsset?.metadata.outfitId).toBe('default')
+
+		const locAsset = project.store.getAsset(WORK_ID, 'cangbo_workshop/day')
+		expect(locAsset?.metadata.locationId).toBe('cangbo_workshop')
+
+		const varAsset = project.store.getAsset(WORK_ID, 'cangbo_workshop/dusk')
+		expect(varAsset?.metadata.locationId).toBe('cangbo_workshop')
+		expect(varAsset?.baseAssetId).toBe('cangbo_workshop/day')
+
+		// Downstream chapter_paint session resolution must succeed without missing anchor errors
+		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
+		if (!chapter) throw new Error('expected fixture chapter')
+		const tasks = collectPendingChapterAssets(project, WORK_ID, chapter, false)
+		expect(tasks).toHaveLength(3)
+		for (const task of tasks) {
+			const sessions = await findOrCreateAssetSessions(project, WORK_ID, task)
+			expect(sessions.anchor.anchorId).toBeTruthy()
+		}
+	})
+
+	it('adopts a location with a planned base despite painter kind and base drift', async () => {
+		const project = await createFixtureProject('location-gate')
+		const day = 'cangbo_workshop/day'
+		const gate = 'cangbo_workshop/gate'
+		const session = project.store.createSession({
+			workId: WORK_ID,
+			role: 'director',
+			anchorKind: 'chapter',
+			anchorId: CHAPTER_ID,
+			title: '导演 · 第一章',
+			origin: 'pipeline',
+		})
+		const director = makeTools(project, 'director', session.sessionId)
+		const planned = await director.exec('art_direct', {
+			chapterId: CHAPTER_ID,
+			sceneId: SCENE_ID,
+			directives: [],
+			newAssets: [
+				{ id: gate, kind: 'location', base: day, description: '作坊大门' },
+				{ id: day, kind: 'location', description: '作坊日景' },
+			],
+		})
+		expect(planned.isError).toBeFalsy()
+		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
+		if (!chapter) throw new Error('expected fixture chapter')
+		const tasks = collectPendingChapterAssets(project, WORK_ID, chapter, false)
+		expect(tasks.find((t) => t.assetId === gate)).toMatchObject({
+			kind: 'variant',
+			baseAssetId: day,
+		})
+		const renderedBases: Buffer[] = []
+		const engine: ArtImageEngine = {
+			async renderImage({ references }) {
+				for (const ref of references)
+					if (ref.role === 'base') renderedBases.push(ref.bytes)
+				return { bytes: await makeOpaquePng(), mimeType: 'image/png' }
+			},
+		}
+		const batch = await new ConcurrentAssetPool(2).runBatch(tasks, {
+			project,
+			workId: WORK_ID,
+			maxRetries: 0,
+			async paintAsset({ task, painterSession }) {
+				const painter = makeTools(
+					project,
+					'painter',
+					painterSession.sessionId,
+					engine,
+				)
+				const { assetId } = task
+				const painted = await painter.exec('art_paint', {
+					assetId,
+					kind: 'location',
+					...(assetId === gate ? { baseAssetId: 'cangbo_workshop/dusk' } : {}),
+					subject: task.promptSummary,
+					pose: '正面全景',
+					mood: '明朗静谧',
+				})
+				const versionId = readVersionId(painted)
+				const [candidate] = listAssetCandidates(project, WORK_ID, assetId)
+				return { ok: true, versionId, filePath: candidate.filePath }
+			},
+			async inspectAsset({ task, versionId, supervisorSession }) {
+				const supervisor = makeTools(
+					project,
+					'art_supervisor',
+					supervisorSession.sessionId,
+				)
+				const inspected = await supervisor.exec('art_inspect', {
+					assetId: task.assetId,
+					versionId,
+					verdict: 'pass',
+					scores: PASS_SCORES,
+					styleItems: PASS_STYLE_ITEMS,
+					failedChecks: [],
+					feedback: '场景通过',
+				})
+				return inspected.isError
+					? { approved: false, feedback: readFirstText(inspected) }
+					: { approved: true }
+			},
+		})
+		expect(batch.startedOrder).toEqual([day, gate])
+		expect(batch.approvedAssetIds).toEqual(expect.arrayContaining([day, gate]))
+		const base = project.store.getAsset(WORK_ID, day)
+		if (!base?.currentContent) throw new Error('expected adopted day')
+		expect(renderedBases).toEqual([await project.readFile(base.filePath)])
+		expect(listAssetCandidates(project, WORK_ID, gate)).toMatchObject([
+			{
+				state: 'adopted',
+				baseAssetId: day,
+				baseRef: { contentId: base.currentContent.contentId },
+			},
+		])
+	})
+
+	it('first_chapter_visual retries main_visual with supervisor rejection feedback and distinct inputHashes, then opens style gate on pass', async () => {
+		const project = await createFixtureProject('style-reject-rework')
+		const turns: Array<{
+			role: string
+			text: string
+			inputHash?: string
+			imageCount: number
+		}> = []
+		let painterCall = 0
+		let supervisorCall = 0
+		const engine: ArtImageEngine = {
+			async renderImage() {
+				return { bytes: await makeOpaquePng(), mimeType: 'image/png' }
+			},
+		}
+		const fakeCtx = {
+			project,
+			runtime: {} as StepExecutionContext['runtime'],
+			options: {},
+			emit: () => {},
+			runRoleTurn: async (
+				input: Parameters<StepExecutionContext['runRoleTurn']>[0],
+			) => {
+				const text =
+					typeof input.prompt === 'string' ? input.prompt : input.prompt.text
+				const images =
+					typeof input.prompt === 'string' ? undefined : input.prompt.images
+				turns.push({
+					role: input.session.role,
+					text,
+					inputHash: input.inputHash,
+					imageCount: images?.length ?? 0,
+				})
+				if (input.session.role === 'painter') {
+					painterCall += 1
+					const painter = makeTools(
+						project,
+						'painter',
+						input.session.sessionId,
+						engine,
+					)
+					const painted = await painter.exec('art_paint', {
+						assetId: 'main_visual',
+						kind: 'main-visual',
+						subject:
+							painterCall === 1
+								? '暮色望风台与红鲤主鸢（初版）'
+								: '暮色望风台与齐耳短发江小满、红鲤主鸢（修正版）',
+						pose: 'none',
+						mood: '抒情静谧',
+					})
+					project.store.appendSessionEntry({
+						sessionId: input.session.sessionId,
+						kind: 'tool',
+						actor: 'painter',
+						content: {
+							message: {
+								role: 'toolResult',
+								toolName: 'art_paint',
+								isError: painted.isError === true,
+								details: painted.details,
+								content: painted.content,
+							},
+						},
+					})
+				} else if (input.session.role === 'art_supervisor') {
+					supervisorCall += 1
+					const supervisor = makeTools(
+						project,
+						'art_supervisor',
+						input.session.sessionId,
+					)
+					const latestCandidate = listAssetCandidates(
+						project,
+						WORK_ID,
+						'main_visual',
+					)
+						.filter((c) => c.state === 'pending')
+						.at(-1)
+					if (!latestCandidate) throw new Error('expected pending main_visual')
+					const inspected =
+						supervisorCall === 1
+							? await supervisor.exec('art_inspect', {
+									assetId: 'main_visual',
+									versionId: latestCandidate.candidateId,
+									verdict: 'reject',
+									scores: { ...PASS_SCORES, anchors: 0.4 },
+									styleItems: PASS_STYLE_ITEMS,
+									failedChecks: ['anchors'],
+									feedback:
+										'江小满设定为齐耳短发扎靛蓝布带，候选图画成长辫，请改为齐耳短发并体现十指青黛色。',
+									retriesExhausted: false,
+								})
+							: await supervisor.exec('art_inspect', {
+									assetId: 'main_visual',
+									versionId: latestCandidate.candidateId,
+									verdict: 'pass',
+									scores: PASS_SCORES,
+									styleItems: PASS_STYLE_ITEMS,
+									failedChecks: [],
+									feedback: '修正后锚点与画风全部达标。',
+								})
+					project.store.appendSessionEntry({
+						sessionId: input.session.sessionId,
+						kind: 'tool',
+						actor: 'art_supervisor',
+						content: {
+							message: {
+								role: 'toolResult',
+								toolName: 'art_inspect',
+								isError: inspected.isError === true,
+								details: inspected.details,
+								content: inspected.content,
+							},
+						},
+					})
+				}
+				return { reused: false }
+			},
+		} as unknown as StepExecutionContext
+
+		const result = await checkStepExecutor.execute(fakeCtx, {
+			workId: WORK_ID,
+			volumeId: VOLUME_ID,
+			workTitle: '纸鸢渡',
+			stepId: 'first_chapter_visual',
+		})
+
+		expect(painterCall).toBe(2)
+		expect(supervisorCall).toBe(2)
+		expect(result.needsAttention).toBeFalsy()
+		expect(result.haltOutcome?.status).toBe('waiting_confirm')
+		expect(project.store.getAsset(WORK_ID, 'main_visual')?.status).toBe('drawn')
+
+		const painterTurns = turns.filter((t) => t.role === 'painter')
+		const supervisorTurns = turns.filter((t) => t.role === 'art_supervisor')
+		expect(painterTurns[1].text).toContain('齐耳短发')
+		expect(painterTurns[1].inputHash).not.toBe(painterTurns[0].inputHash)
+		expect(supervisorTurns[1].inputHash).not.toBe(supervisorTurns[0].inputHash)
+		expect(supervisorTurns[0].imageCount).toBe(1)
+		expect(supervisorTurns[1].imageCount).toBe(1)
+	})
+
+	it('first_chapter_visual respects getStepRetryCap on exhaustion, records a recoverable asset_failure item, and attaches all uninspected style candidates', async () => {
+		const project = await createFixtureProject('style-retry-exhausted')
+		const customSteps = createPresetWorkflowSteps('default').map((step) =>
+			step.stepId === 'first_chapter_visual'
+				? { ...step, maxRetries: 1 }
+				: step,
+		)
+		project.store.upsertWorkflowPlan({
+			workId: WORK_ID,
+			scopeKind: 'work',
+			scopeId: WORK_ID,
+			steps: customSteps,
+			updatedBy: 'user',
+		})
+
+		let painterCall = 0
+		let supervisorCall = 0
+		const supervisorImageCounts: number[] = []
+		const engine: ArtImageEngine = {
+			async renderImage() {
+				return { bytes: await makeOpaquePng(), mimeType: 'image/png' }
+			},
+		}
+		const fakeCtx = {
+			project,
+			runtime: {} as StepExecutionContext['runtime'],
+			options: {},
+			emit: () => {},
+			runRoleTurn: async (
+				input: Parameters<StepExecutionContext['runRoleTurn']>[0],
+			) => {
+				const images =
+					typeof input.prompt === 'string' ? undefined : input.prompt.images
+				if (input.session.role === 'painter') {
+					painterCall += 1
+					const painter = makeTools(
+						project,
+						'painter',
+						input.session.sessionId,
+						engine,
+					)
+					// Attempt 1 paints 2 candidates to verify supervisor receives all uninspected candidates
+					const count = painterCall === 1 ? 2 : 1
+					for (let i = 0; i < count; i++) {
+						const painted = await painter.exec('art_paint', {
+							assetId: 'main_visual',
+							kind: 'main-visual',
+							subject: `暮色主视觉尝试 ${painterCall}-${i + 1}`,
+							pose: 'none',
+							mood: '抒情静谧',
+						})
+						project.store.appendSessionEntry({
+							sessionId: input.session.sessionId,
+							kind: 'tool',
+							actor: 'painter',
+							content: {
+								message: {
+									role: 'toolResult',
+									toolName: 'art_paint',
+									isError: painted.isError === true,
+									details: painted.details,
+									content: painted.content,
+								},
+							},
+						})
+					}
+				} else if (input.session.role === 'art_supervisor') {
+					supervisorCall += 1
+					supervisorImageCounts.push(images?.length ?? 0)
+					const supervisor = makeTools(
+						project,
+						'art_supervisor',
+						input.session.sessionId,
+					)
+					const pendings = listAssetCandidates(
+						project,
+						WORK_ID,
+						'main_visual',
+					).filter((c) => c.state === 'pending')
+					for (const cand of pendings) {
+						const inspected = await supervisor.exec('art_inspect', {
+							assetId: 'main_visual',
+							versionId: cand.candidateId,
+							verdict: 'reject',
+							scores: { ...PASS_SCORES, anchors: 0.35 },
+							styleItems: PASS_STYLE_ITEMS,
+							failedChecks: ['anchors'],
+							feedback: `第 ${supervisorCall} 轮仍缺少齐耳短发与青黛色手指锚点。`,
+							retriesExhausted: false,
+						})
+						project.store.appendSessionEntry({
+							sessionId: input.session.sessionId,
+							kind: 'tool',
+							actor: 'art_supervisor',
+							content: {
+								message: {
+									role: 'toolResult',
+									toolName: 'art_inspect',
+									isError: inspected.isError === true,
+									details: inspected.details,
+									content: inspected.content,
+								},
+							},
+						})
+					}
+				}
+				return { reused: false }
+			},
+		} as unknown as StepExecutionContext
+
+		const result = await checkStepExecutor.execute(fakeCtx, {
+			workId: WORK_ID,
+			volumeId: VOLUME_ID,
+			workTitle: '纸鸢渡',
+			stepId: 'first_chapter_visual',
+		})
+
+		// maxRetries: 1 => 1 initial + 1 retry = 2 attempts
+		expect(painterCall).toBe(2)
+		expect(supervisorCall).toBe(2)
+		expect(supervisorImageCounts).toEqual([2, 1])
+		expect(result.needsAttention).toBe(true)
+		expect(result.haltOutcome?.status).toBe('needs_attention')
+		expect(result.haltOutcome?.detail).toContain('第 2 轮仍缺少齐耳短发')
+		expect(project.store.getWork(WORK_ID)?.status).toBe('needs_attention')
+
+		const { items: openItems } = listItems(project, {
+			workId: WORK_ID,
+			status: 'open',
+		})
+		expect(
+			openItems.some(
+				(item) =>
+					item.sourceKind === 'asset_failure' &&
+					item.target.id === 'main_visual' &&
+					item.reason.includes('第 2 轮仍缺少齐耳短发'),
+			),
+		).toBe(true)
+	})
+
+	it('writer plain-text NVS auto-assigns #xxxx line IDs on save so script_read_chapter & art_direct anchor directly, and bad afterLineId lists available anchors', async () => {
+		const project = await createFixtureProject('writer-line-ids')
+		const ref = { volumeId: VOLUME_ID, workId: WORK_ID, chapterId: CHAPTER_ID }
+		const savedSceneIds: string[] = []
+		const finishTurn = createWriterChapterDraftHook({
+			project,
+			ref,
+			knownCharacterIds: new Set(['jiang_xiaoman']),
+			paragraphIds: ['p0001', 'p0002'],
+			onSteerFix: () => {},
+			onSaved(saved) {
+				savedSceneIds.push(...saved.sceneIds)
+			},
+		})
+
+		const plainDraft = [
+			'scene 风镇',
+			'source p0001-p0002',
+			'',
+			': 人们把写给远方的信封进竹筒，系在纸鸢的尾巴上。',
+			'jiang_xiaoman: “师父，风起了。”',
+		].join('\n')
+
+		const decision = await finishTurn({
+			message: {
+				role: 'assistant',
+				content: [{ type: 'text', text: plainDraft }],
+				api: 'openai-completions',
+				provider: 'custom',
+				model: 'test',
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: 'stop',
+				timestamp: Date.now(),
+			},
+			toolResults: [],
+			context: { messages: [] },
+			newMessages: [],
+		})
+		expect(decision).toEqual({ action: 'end' })
+		expect(savedSceneIds).toHaveLength(1)
+		const sceneId = savedSceneIds[0]
+
+		// 1. script_read_chapter returns every dialogue/narration line with a 4-hex #xxxx anchor
+		const directorSession = project.store.createSession({
+			workId: WORK_ID,
+			role: 'director',
+			anchorKind: 'chapter',
+			anchorId: CHAPTER_ID,
+			title: '导演 · 第一章',
+			origin: 'pipeline',
+		})
+		const scriptTools = createScriptTools({
+			project,
+			workId: WORK_ID,
+			volumeId: VOLUME_ID,
+			role: 'director',
+			sessionId: directorSession.sessionId,
+		})
+		const readTool = scriptTools.find((t) => t.name === 'script_read_chapter')
+		if (!readTool) throw new Error('missing script_read_chapter')
+		const readRes = await readTool.execute('call-read', {
+			chapterId: CHAPTER_ID,
+		} as never)
+		expect(readRes.isError).toBeFalsy()
+		const readText = readFirstText(readRes)
+		const lineIds = Array.from(
+			readText.matchAll(/#([0-9a-f]{4})\b/g),
+			(m) => m[1],
+		)
+		expect(lineIds).toHaveLength(2)
+		expect(new Set(lineIds).size).toBe(2)
+
+		// 2. Wrong afterLineId (e.g. raw sentence text) returns actionable error listing available #xxxx anchors
+		const director = makeTools(project, 'director', directorSession.sessionId)
+		const badAnchor = await director.exec('art_direct', {
+			chapterId: CHAPTER_ID,
+			sceneId,
+			directives: [
+				{
+					afterLineId: '人们把写给远方的信封进竹筒，系在纸鸢的尾巴上。',
+					op: 'show',
+					asset: 'jiang_xiaoman/default/neutral',
+					slot: 'center',
+				},
+			],
+		})
+		expect(badAnchor.isError).toBe(true)
+		const badMsg = readFirstText(badAnchor)
+		expect(badMsg).toContain(`#${lineIds[0]}`)
+		expect(badMsg).toContain(`#${lineIds[1]}`)
+		expect(badMsg).toContain('""')
+
+		// 3. Valid auto-assigned #xxxx anchor succeeds in art_direct
+		const goodDirect = await director.exec('art_direct', {
+			chapterId: CHAPTER_ID,
+			sceneId,
+			directives: [
+				{ afterLineId: '', op: 'bg', asset: 'cangbo_workshop/day' },
+				{
+					afterLineId: `#${lineIds[0]}`,
+					op: 'show',
+					asset: 'jiang_xiaoman/default/neutral',
+					slot: 'center',
+				},
+			],
+			newAssets: [
+				{
+					id: 'cangbo_workshop/day',
+					kind: 'location',
+					description: '纸鸢作坊日景',
+				},
+				{
+					id: 'jiang_xiaoman/default/neutral',
+					kind: 'character',
+					description: '江小满常服立绘',
+				},
+			],
+		})
+		expect(goodDirect.isError).toBeFalsy()
+		const updated = await readSceneScript(project, ref, sceneId)
+		expect(updated.source).toContain('@show jiang_xiaoman/default/neutral')
+		expect(updated.source).toContain(`#${lineIds[0]}`)
+		expect(updated.source).toContain(`#${lineIds[1]}`)
+	})
+})
+
+describe('71 首章主要角色造型', () => {
+	it('监修前中断：重启后验收原候选，不能再发一次出图请求', async () => {
+		let entered: PromiseWithResolvers<void>,
+			release: PromiseWithResolvers<void>,
+			images: string[]
+		await replayScenario(
+			async (h, p) => {
+				await plan(h, p, { paint: false, inspect: true })
+				const assetId = 'bo/default/neutral'
+				await p.write(projectFiles.character({ level: 'series' }, 'bo'), {
+					formatVersion,
+					entries: [bo],
+				})
+				await h.call('crew.start', { workId })
+				await entered.promise
+				const stop = h.call('crew.stop', { workId })
+				try {
+					await expect
+						.poll(
+							() =>
+								p.database
+									.prepare('SELECT manual_stop FROM work WHERE work_id=?')
+									.get(workId)?.manual_stop,
+						)
+						.toBe(1)
+				} finally {
+					release.resolve()
+				}
+				await stop
+				const initial = listAssetCandidates(p, workId, assetId)
+				expect(initial).toMatchObject([
+					{ state: 'pending', inspectionSummary: null },
+				])
+				await h.restart()
+				await h.call('crew.resume', { workId })
+				await h.idle()
+				expect(p.store.getChapter(workId, chapterId)?.published).toBe(true)
+				expect(listAssetCandidates(p, workId, assetId)).toMatchObject([
+					{ candidateId: initial[0].candidateId, state: 'adopted' },
+				])
+				expect(images).toHaveLength(1)
+			},
+			(p, _, mode) => {
+				entered = Promise.withResolvers<void>()
+				release = Promise.withResolvers<void>()
+				const transport = artTransport(p, mode, () => 'draw', undefined, true)
+				images = transport.requests
+				return {
+					imageEngine: transport.imageEngine,
+					offlineTurn: offlineOutfitTurn,
+					beforeModel: async (_, role) => {
+						if (role === 'art_supervisor') {
+							entered.resolve()
+							await release.promise
+						}
+					},
+				}
+			},
+		)
+	})
+
+	it.each([
+		{ scenario: '逐项人工选择，重启不重画', manual: true, cast: true },
+		{ scenario: '全自动仍生产、监修和采用', manual: false, cast: true },
+		{ scenario: '没有首章主要角色，直接继续', manual: true, cast: false },
+		{ scenario: '空设定集无造型任务', manual: true, cast: false, empty: true },
+	])('$scenario', async ({ manual, cast, empty }) => {
+		let images: string[]
+		await replayScenario(
+			async (h, p) => {
+				await plan(h, p, { paint: false, inspect: true })
+				if (manual)
+					await h.call('workflow.update', {
+						workId,
+						scopeKind: 'work',
+						steps: [
+							...noChapterModel,
+							{
+								stepId: 'outline',
+								role: 'archivist',
+								enabled: true,
+								gate: 'auto',
+							},
+							{
+								stepId: 'first_chapter_visual',
+								role: 'painter',
+								enabled: true,
+								gate: 'auto',
+								confirmCharacters: true,
+							},
+							{
+								stepId: 'ch1_playtest',
+								role: 'producer',
+								enabled: true,
+								gate: 'auto',
+							},
+						],
+					})
+				const scope = { level: 'work', volumeId, workId } as const
+				for (const person of empty ? [] : firstChapterCast(cast))
+					await p.write(projectFiles.character(scope, person.id), {
+						formatVersion,
+						entries: [person],
+					})
+				await start(h)
+				const ids = cast
+					? [
+							'bo/default/neutral',
+							'xiaoman/coat/neutral',
+							'xiaoman/shirt/neutral',
+						]
+					: []
+				const portraits = () =>
+					p.store.listAssets(workId, { kind: 'character' })
+				expect(
+					portraits()
+						.map((a) => a.assetId)
+						.sort(),
+				).toEqual(ids)
+				expect(images).toHaveLength(ids.length)
+				if (manual && cast) {
+					const gate = await h.item()
+					const view = await h.call('canvas.get', {
+						workId,
+						itemId: gate.itemId,
+					})
+					const parts =
+						view.requiredParts?.filter((p) => p.kind === 'outfit') ?? []
+					expect(new Set(parts.map((p) => p.proposalId)).size).toBe(ids.length)
+					expect(parts.map((p) => p.target.id).sort()).toEqual(ids)
+					expect(
+						p.database
+							.prepare(
+								"SELECT status FROM asset_attempt WHERE usage='choose_outfit'",
+							)
+							.all(),
+					).toEqual(ids.map(() => ({ status: 'candidate' })))
+					for (const part of parts) {
+						expect(part.status).toBe('ready')
+						expect(part.inspection).toBe('passed')
+						expect(part.candidates).toHaveLength(1)
+					}
+					expect(
+						portraits().every(
+							(a) => a.status === 'pending' && !a.currentContent,
+						),
+					).toBe(true)
+					for (const [index, id] of ids.entries()) {
+						expect(p.store.getChapter(workId, chapterId)?.published).toBe(false)
+						const next = await h.item()
+						const part = await acceptVisual(h.call, next)
+						expect(part.target.id).toBe(id)
+						await h.idle()
+						expect(portraits().filter((a) => a.currentContent)).toHaveLength(
+							index + 1,
+						)
+						if (index === 0) await h.restart()
+					}
+				}
+				expect(p.store.getChapter(workId, chapterId)?.published).toBe(true)
+				expect((await h.call('crew.items', { workId })).actionableCount).toBe(0)
+				expect(
+					p.database.prepare('SELECT status FROM asset_attempt').all(),
+				).toEqual(ids.map(() => ({ status: 'adopted' })))
+				const style = p.store.getAsset(workId, 'main_visual')?.currentContent
+				expect(style).toBeTruthy()
+				for (const asset of portraits()) {
+					expect(asset.status).toBe('drawn')
+					expect(asset.metadata.styleRef).toEqual(style)
+					expect(listAssetCandidates(p, workId, asset.assetId)).toMatchObject([
+						{ state: 'adopted', styleRef: style },
+					])
+				}
+				expect(images).toHaveLength(ids.length)
+			},
+			(p, _, mode) => {
+				const transport = artTransport(p, mode, () => 'draw', undefined, true)
+				images = transport.requests
+				return {
+					imageEngine: transport.imageEngine,
+					offlineTurn: offlineOutfitTurn,
+				}
+			},
+		)
+	})
+})

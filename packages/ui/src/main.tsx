@@ -1,3 +1,6 @@
+import { Alerts, notificationPath } from './features/alerts'
+import { BibleLink, PlayLink } from './features/bible'
+import { PackageNotice } from './features/install'
 // Global layers first: component modules must come later in the bundle so
 // their same-specificity rules (e.g. a menu's opaque background) override the
 // base utilities (.glass-panel) instead of being overridden by them.
@@ -6,33 +9,33 @@ import './styles/shell.css'
 import './styles/base.css'
 import type { Novelive } from '@novelive/creator/contract'
 import { CircleAlert } from 'lucide-react'
-import { StrictMode, useEffect } from 'react'
+import { StrictMode, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, Route, useNavigate } from 'react-router-dom'
-import { ToastProvider, useToast } from './components/Toast'
-import { scoped } from './i18n'
-import { BiblePage } from './pages/bible/BiblePage'
-import { ConfirmFirstPage } from './pages/confirm/ConfirmFirstPage'
-import { EditorPage } from './pages/editor/EditorPage'
-import { ImportPage } from './pages/import/ImportPage'
-import { LibraryPage } from './pages/library/LibraryPage'
-import { PlayerPage } from './pages/player/PlayerPage'
-import { ProductionPage } from './pages/production/ProductionPage'
-import { RunsPage } from './pages/runs/RunsPage'
-import { ModelSettingsPage } from './pages/settings/models/ModelSettingsPage'
-import { SettingsPage } from './pages/settings/SettingsPage'
-import { StyleDetailPage } from './pages/styles/detail/StyleDetailPage'
-import { StylesPage } from './pages/styles/StylesPage'
-import { UsagePage } from './pages/usage/UsagePage'
-import { VisualPage } from './pages/visual/VisualPage'
-import { WelcomePage } from './pages/welcome/WelcomePage'
-import { WorkPage } from './pages/work/WorkPage'
-import { WorkProduction } from './pages/work/WorkProduction'
-import { productionRoutes } from './routes/production'
-import { AppShell } from './shell/AppShell'
-import { ClosePromptModal } from './shell/ClosePromptModal'
-import { HeldRoutes } from './shell/HeldRoutes'
-import { TitleBar } from './shell/TitleBar'
+import { HashRouter, Navigate, useLocation } from 'react-router-dom'
+import { ProductionSlot, QueueProvider, queueRoute } from './features/queue'
+import { SessionsProvider } from './features/sessions'
+import { CreatorStatus, ThemeControl, useSettings } from './features/settings'
+import {
+	DocumentNav,
+	SourceLanding,
+	SourceLink,
+	SourceProvider,
+} from './features/source'
+import { Crew } from './features/studio'
+import { StylesProvider } from './features/styles'
+import { isPlayOnly, welcomeRoute } from './features/welcome'
+import type { HumanizedError } from './format/errors'
+import { ToastProvider, useToast } from './kit'
+import { appRoutes } from './routes/registry'
+import {
+	ClosePromptModal,
+	CreatorSlowNotice,
+	markDark,
+	markLight,
+	TitleBar,
+	useUnhandledRejectionNotice,
+	V8Shell,
+} from './shell'
 import '@fontsource/hanken-grotesk/400.css'
 import '@fontsource/hanken-grotesk/500.css'
 import '@fontsource/hanken-grotesk/600.css'
@@ -55,83 +58,145 @@ declare global {
 	}
 }
 
-const t = scoped('shell')
-
-const root = document.getElementById('root')
-
-/**
- * 未知路由（NAV-4）：深链接笔误或过期 hash 不再无声跳回书库，
- * 先 toast 说明「页面不存在」，再重定向。
- */
-function UnknownRouteRedirect() {
-	const navigate = useNavigate()
+function App() {
+	const { pathname, search, state } = useLocation()
+	const settings = useSettings(pathname !== welcomeRoute.path)
 	const toast = useToast()
-	useEffect(() => {
-		toast(t('页面不存在，已返回书库'), CircleAlert)
-		navigate('/', { replace: true })
-	}, [navigate, toast])
-	return null
+	const notify = useCallback(
+		(error: HumanizedError) => toast(error.message, CircleAlert),
+		[toast],
+	)
+	useUnhandledRejectionNotice(notify)
+	const target = notificationPath(pathname, search)
+	const route = appRoutes.find((item) => item.path === pathname)
+
+	const frame = (
+		<div className="nl-frame">
+			{route?.kind !== 'player' && <TitleBar />}
+			<ClosePromptModal />
+			<CreatorSlowNotice />
+			<CreatorStatus ready={settings.ready} />
+			<div className="nl-frame-body">
+				{!route ? (
+					<Navigate to={target ?? '/'} replace />
+				) : route.kind === 'kit' ? (
+					<route.Component />
+				) : route.kind === 'welcome' ? (
+					<route.Component
+						ready={settings.canFinishWelcome}
+						onConfig={settings.acceptConfig}
+						markDark={markDark}
+						markLight={markLight}
+					/>
+				) : (
+					<QueueProvider ready={settings.ready}>
+						<PackageNotice />
+						<SourceProvider>
+							<SessionsProvider SourceLink={SourceLink}>
+								<V8Shell
+									notifications={(close) => <Alerts close={close} />}
+									nav={appRoutes.flatMap((item) =>
+										'nav' in item ? [item.nav] : [],
+									)}
+									parent={
+										route.kind === 'export' && state?.from === 'studio'
+											? '/studio'
+											: 'parent' in route
+												? route.parent
+												: undefined
+									}
+									slot={(go) => (
+										<ProductionSlot onOpen={() => go(queueRoute.path)} />
+									)}
+									themeControl={
+										<ThemeControl
+											theme={settings.theme}
+											changeTheme={settings.changeTheme}
+										/>
+									}
+									renderWork={(work) => (
+										<>
+											<Crew key={work.workId} workId={work.workId} />
+											<div data-work-links="">
+												<BibleLink />
+												<DocumentNav />
+												<PlayLink workId={work.workId} />
+											</div>
+										</>
+									)}
+									render={({ go, back, currentWork, selectWork }) => (
+										<SourceLanding>
+											{route.kind === 'player' ? (
+												<route.Component />
+											) : route.kind === 'settings' ? (
+												<route.Component
+													key={route.path}
+													config={settings.config}
+													onConfig={settings.acceptConfig}
+													selectedWork={currentWork}
+													onSelectWork={selectWork}
+													go={go}
+													back={back}
+												/>
+											) : route.kind === 'queue' ? (
+												<route.Component
+													back={back}
+													onSelectWork={selectWork}
+													go={go}
+												/>
+											) : route.kind === 'studio' ? (
+												<route.Component
+													key={currentWork?.workId}
+													work={currentWork}
+													back={back}
+													onSelectWork={selectWork}
+												/>
+											) : route.kind === 'source' ? (
+												<route.Component
+													key={currentWork?.workId}
+													selectedWork={currentWork}
+												/>
+											) : (
+												<route.Component
+													go={go}
+													back={back}
+													hasModel={settings.hasModel}
+													play={isPlayOnly()}
+													selectedWork={currentWork}
+													onSelectWork={selectWork}
+												/>
+											)}
+										</SourceLanding>
+									)}
+								/>
+							</SessionsProvider>
+						</SourceProvider>
+					</QueueProvider>
+				)}
+			</div>
+		</div>
+	)
+	return (
+		<StylesProvider
+			ready={
+				settings.ready &&
+				(route?.kind === 'library' ||
+					route?.kind === 'styles' ||
+					route?.kind === 'style-detail')
+			}
+		>
+			{frame}
+		</StylesProvider>
+	)
 }
 
+const root = document.getElementById('root')
 if (root)
 	createRoot(root).render(
 		<StrictMode>
 			<ToastProvider>
 				<HashRouter>
-					<div className="nl-frame">
-						<TitleBar />
-						<ClosePromptModal />
-						<div className="nl-frame-body">
-							<HeldRoutes>
-								<Route path={productionRoutes.play} element={<PlayerPage />} />
-								<Route path="/package/:id/:version" element={<PlayerPage />} />
-								<Route path="/welcome" element={<WelcomePage />} />
-								<Route element={<AppShell />}>
-									<Route index element={<LibraryPage />} />
-									<Route path="import" element={<ImportPage />} />
-									<Route path="styles" element={<StylesPage />} />
-									<Route path="styles/:id" element={<StyleDetailPage />} />
-									<Route path="usage" element={<UsagePage />} />
-									<Route path="settings" element={<SettingsPage />} />
-									<Route
-										path="settings/models"
-										element={<ModelSettingsPage />}
-									/>
-									<Route
-										path={productionRoutes.editor}
-										element={<EditorPage />}
-									/>
-									<Route
-										path={productionRoutes.bible}
-										element={<BiblePage />}
-									/>
-									<Route element={<WorkProduction />}>
-										<Route
-											path={productionRoutes.work}
-											element={<WorkPage />}
-										/>
-										<Route
-											path={productionRoutes.runs}
-											element={<RunsPage />}
-										/>
-										<Route
-											path={productionRoutes.production}
-											element={<ProductionPage />}
-										/>
-										<Route
-											path={productionRoutes.visual}
-											element={<VisualPage />}
-										/>
-										<Route
-											path={productionRoutes.confirmFirst}
-											element={<ConfirmFirstPage />}
-										/>
-									</Route>
-									<Route path="*" element={<UnknownRouteRedirect />} />
-								</Route>
-							</HeldRoutes>
-						</div>
-					</div>
+					<App />
 				</HashRouter>
 			</ToastProvider>
 		</StrictMode>,

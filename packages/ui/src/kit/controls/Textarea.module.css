@@ -1,0 +1,33 @@
+.textareaShell {
+	position: relative;
+	display: flex;
+	width: 100%;
+	min-width: 0;
+}
+
+/* 高度随内容：min = rows 行，max = maxRows 行（--textarea-rows / --textarea-max-rows
+   由 Textarea 写入），超出部分用 OverlayScrollbar 滚动。 */
+.textarea {
+	--textarea-line: calc(var(--text-14) * 1.6);
+	flex: 1;
+	min-width: 0;
+	height: auto;
+	padding: var(--space-px-10);
+	line-height: 1.6;
+	field-sizing: content;
+	min-height: calc(
+		var(--textarea-rows) *
+		var(--textarea-line) +
+		2 *
+		var(--space-px-10) +
+		var(--space-px-2)
+	);
+	max-height: calc(
+		var(--textarea-max-rows) *
+		var(--textarea-line) +
+		2 *
+		var(--space-px-10) +
+		var(--space-px-2)
+	);
+	resize: none;
+}

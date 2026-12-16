@@ -1,0 +1,321 @@
+.roles {
+	display: flex;
+	justify-content: center;
+	flex-wrap: wrap;
+	align-items: start;
+	gap: clamp(var(--space-3), 1.2vw, var(--space-5));
+	margin: 0 0 var(--space-5);
+	padding: 0;
+	list-style: none;
+}
+.roles li {
+	display: grid;
+	justify-items: center;
+	gap: var(--space-3);
+	min-width: var(--space-8);
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
+.avatar {
+	--empty-icon-size: var(--space-8);
+	background: var(--surface-sunken);
+	box-shadow: var(--shadow-chip);
+}
+.avatar img {
+	object-position: 50% 40%;
+}
+.stack {
+	container-type: inline-size;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-content: start;
+	gap: var(--space-6);
+	padding-block-end: var(--space-6);
+}
+.shelfHead {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-3);
+	margin-bottom: calc(var(--space-3) * -1);
+	background: var(--surface-canvas);
+}
+@media (min-height: 640px) {
+	.shelfHead {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+	}
+}
+.arrows {
+	display: flex;
+	gap: var(--space-3);
+}
+.works {
+	display: grid;
+	grid-template-columns: repeat(
+			auto-fill,
+			minmax(min(100%, var(--library-card-min-w)), 1fr)
+		);
+	gap: var(--space-4);
+	align-items: start;
+}
+.details {
+	grid-template-columns: minmax(0, 1fr);
+	display: grid;
+	min-width: 0;
+}
+.stack h2,
+.series {
+	font-size: var(--text-16);
+	line-height: 1.4;
+	font-weight: 700;
+}
+.lineup,
+.tools,
+.title,
+.mini,
+.series {
+	display: flex;
+	gap: var(--space-3);
+	align-items: center;
+	min-width: 0;
+}
+.lineup {
+	justify-content: space-between;
+	flex-wrap: wrap;
+}
+.series {
+	text-align: start;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	padding: 0;
+	gap: var(--space-1);
+	margin-bottom: var(--space-3);
+}
+.rail {
+	scroll-snap-type: x mandatory;
+}
+.recent {
+	--per-row: 5;
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: calc(
+		(100% + var(--space-3)) /
+		var(--per-row) -
+		var(--space-3)
+	);
+	padding-block: var(--space-3) var(--space-1);
+	gap: var(--space-3);
+}
+@container (max-width: 1130px) {
+	.recent {
+		--per-row: 4;
+	}
+	.works .book:last-child:nth-child(odd) {
+		grid-column: 1 / -1;
+	}
+}
+@container (max-width: 880px) {
+	.recent {
+		--per-row: 3;
+	}
+}
+@container (max-width: 640px) {
+	.recent {
+		--per-row: 2;
+	}
+}
+.recent .mini {
+	padding: var(--space-3);
+	scroll-snap-align: start;
+}
+.mini .smallArt[data-cover-size] {
+	width: calc(var(--space-7) - var(--space-px-6));
+	height: calc(var(--space-7) + var(--space-2));
+	border-radius: var(--radius-media-tile);
+}
+.mini strong {
+	margin-bottom: var(--space-1);
+}
+.mini strong,
+.mini p {
+	display: block;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+.fill {
+	flex: 1;
+	min-width: 0;
+}
+.title {
+	width: 100%;
+	padding: 0;
+	align-items: center;
+	text-align: start;
+}
+.title .fill {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-px-6);
+}
+.title strong {
+	display: block;
+	font-size: var(--text-16);
+	font-family: var(--font-display);
+	line-height: 1.4;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.title[aria-pressed="true"] strong,
+.series:hover {
+	color: var(--color-primary);
+}
+.metaRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	min-width: 0;
+}
+.volumeLabel {
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.actionLine {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.progressRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+.progressRow .meter {
+	background: var(--hairline-strong);
+	flex: 1;
+	min-width: 0;
+}
+.progressLabel {
+	flex: none;
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+}
+.fill p,
+.details .lineup {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+.excerpt {
+	font-size: var(--text-14);
+	color: var(--color-on-surface);
+	line-height: 1.5;
+}
+.book {
+	--jacket: calc(var(--space-8) + var(--space-2));
+	overflow-wrap: anywhere;
+	display: grid;
+	min-width: 0;
+}
+.book:hover {
+	border-color: var(--hairline-strong);
+}
+.book[data-marked] {
+	background: var(--accent-wash);
+	border-color: var(--accent-border-30);
+}
+.book[data-open] {
+	grid-column: 1 / -1;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+	gap: var(--space-6);
+}
+.summary {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-2);
+	min-width: 0;
+	align-items: start;
+}
+.book[data-open] .summary {
+	grid-template-rows: 1fr 1fr;
+}
+.art {
+	flex: none;
+	width: var(--jacket);
+	height: calc(var(--jacket) * 4 / 3);
+	overflow: hidden;
+	border-radius: var(--radius-media-tile);
+	box-shadow: var(--shadow-chip);
+}
+.tools {
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+.details {
+	padding-inline-start: var(--space-5);
+	border-inline-start: var(--space-px-1) solid var(--hairline);
+	gap: var(--space-3);
+	align-content: start;
+}
+.location {
+	padding: var(--space-3);
+	background: var(--surface-sunken);
+	border-radius: var(--radius-inset);
+}
+.chaptersScroll {
+	max-height: calc(var(--details-compact-max-h) - var(--space-1));
+}
+.chaptersList {
+	display: flex;
+	flex-direction: column;
+}
+.chaptersList .chapterRow {
+	min-height: var(--row-h);
+	padding-block: var(--space-1);
+}
+.chapterNumber {
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
+.bookActions {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	padding-inline-start: calc(var(--jacket) + var(--space-3));
+	min-height: var(--control-h);
+	flex-wrap: wrap;
+}
+.disclosure {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: 0;
+	min-height: var(--control-h);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+.disclosure:hover {
+	color: var(--color-primary);
+}
+@container (max-width: 760px) {
+	.book[data-open] {
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--space-3);
+	}
+	.book[data-open] .summary {
+		grid-template-rows: auto;
+	}
+	.details {
+		border-inline-start: 0;
+		padding-inline-start: 0;
+		border-top: var(--space-px-1) solid var(--hairline);
+		padding-top: var(--space-3);
+	}
+}

@@ -57,3 +57,15 @@ export const rewriteProposalSchema = obj({
 })
 export type RewriteRequest = Static<typeof rewriteRequestSchema>
 export type RewriteProposal = Static<typeof rewriteProposalSchema>
+
+/**
+ * 把联合类型折叠成交叉类型：commands.ts 与 event-assembly.ts 的装配泛型
+ * 共用这一份定义。
+ */
+export type UnionToIntersection<U> = (
+	U extends unknown
+		? (value: U) => void
+		: never
+) extends (value: infer I) => void
+	? I
+	: never

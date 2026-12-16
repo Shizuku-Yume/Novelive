@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { LibraryWork } from '../../packages/ui/src/shell/library-store'
+import type { LibraryWork } from '../../packages/ui/src/features/library'
 import {
 	packageMemoryStale,
 	parsePackageMemoryRef,
@@ -56,22 +56,15 @@ describe('workNavDisabledReason (NAV-1)', () => {
 			).toBeUndefined()
 	})
 
-	it('keeps overview and production always reachable', () => {
-		for (const route of ['work', 'production'] as const)
-			expect(
-				workNavDisabledReason(route, work(), true, identity),
-			).toBeUndefined()
+	it('keeps crew always reachable', () => {
+		expect(
+			workNavDisabledReason('crew', work(), true, identity),
+		).toBeUndefined()
 	})
 
 	it('enables everything for a work with chapters and publications', () => {
 		const ready = work({ published: 2, chapters: 5 })
-		for (const route of [
-			'work',
-			'play',
-			'production',
-			'editor',
-			'bible',
-		] as const)
+		for (const route of ['play', 'editor', 'bible', 'crew'] as const)
 			expect(
 				workNavDisabledReason(route, ready, true, identity),
 			).toBeUndefined()

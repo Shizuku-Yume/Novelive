@@ -27,7 +27,6 @@ if (action === 'create') {
 		(await project.read(projectFiles.chapter(ref))).paragraphIds,
 		['p0001', 'p0002'],
 	)
-	assert.equal(project.tasks.list(ref.workId)[0]?.status, 'queued')
 	assert.equal(
 		project.database.prepare('PRAGMA integrity_check').get()?.integrity_check,
 		'ok',

@@ -2,10 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import {
-	readSourceTool,
-	searchSourceTool,
-} from '../../packages/creator/src/chat/read-tools/source'
+import { SourceIndex } from '../../packages/creator/src/domain/source'
 import {
 	discardImportDraft,
 	importFileProject,
@@ -13,22 +10,11 @@ import {
 	omittedOriginalChapters,
 	projectOmittedSections,
 	readImportParagraphs,
+	resolvedChapterRanges,
 	reviseTxtProject,
 	validateLayout,
 } from '../../packages/creator/src/import/wizard'
 import { Project } from '../../packages/creator/src/project'
-import { SourceIndex } from '../../packages/creator/src/source-index'
-import {
-	chapterRanges,
-	deleteChapter,
-	deleteChapters,
-	mergeChapter,
-	mergeVolume,
-	renameChapter,
-	splitChapter,
-	splitChapterAt,
-	startVolume,
-} from '../../packages/ui/src/pages/import/layout'
 
 const fixture = new URL(
 	'../fixtures/source/txt/multivolume.txt',
@@ -117,7 +103,10 @@ test('merging volumes releases exactly the dropped works', async () => {
 	const released: string[][] = []
 	const merged = await reviseTxtProject(
 		view.projectDir,
-		mergeVolume(view.layout, 2),
+		{
+			...view.layout,
+			volumes: view.layout.volumes.filter((_, i) => i !== 2),
+		},
 		undefined,
 		async (workIds) => {
 			released.push(workIds)
@@ -161,19 +150,23 @@ test('revisions rewrite chapters, volumes, settings and findings', async () => {
 		{ paragraph: 7, note: '疑似标题，保留在正文待核对：Chapter One 余波' },
 	])
 	expect(view.layout.autoFinalize).toBe(false)
-	let layout = renameChapter(ideaView.layout, 1, '序章 门')
-	layout = splitChapter(layout, 2, ideaView.paragraphs)
-	layout = mergeChapter(layout, 6)
-	layout = mergeVolume(layout, 1)
-	layout = startVolume(layout, 1)
-	layout = {
-		...layout,
+	const layout = {
+		...ideaView.layout,
 		title: '风 修订',
 		autoFinalize: true,
-		volumes: layout.volumes.map((volume, i) => ({
-			...volume,
-			title: ['上卷', '风起', '第二卷 风止'][i],
-		})),
+		chapters: [
+			{ title: '前言', start: 0, end: 1 },
+			{ title: '序章 门', start: 1, end: 2 },
+			{ title: '第一章 归来', start: 2, end: 3 },
+			{ title: '第一章 归来（续）', start: 3, end: 4 },
+			{ title: '第二章 远方', start: 4, end: 5 },
+			{ title: '楔子', start: 5, end: 8 },
+		],
+		volumes: [
+			{ title: '上卷', start: 0 },
+			{ title: '风起', start: 1 },
+			{ title: '第二卷 风止', start: 5 },
+		],
 	}
 	const revised = await reviseTxtProject(view.projectDir, layout)
 	if (revised.status !== 'ready') throw new Error('Expected a ready wizard')
@@ -246,10 +239,14 @@ test('a finding follows its paragraph into a split chapter', async () => {
 		title: '风',
 	})
 	if (view.status !== 'ready') throw new Error('expected a project')
-	await reviseTxtProject(
-		view.projectDir,
-		splitChapter(view.layout, 5, view.paragraphs),
-	)
+	await reviseTxtProject(view.projectDir, {
+		...view.layout,
+		chapters: [
+			...view.layout.chapters.slice(0, 5),
+			{ title: '第一章 再会', start: 6, end: 7 },
+			{ title: '第一章 再会（续）', start: 7, end: 8 },
+		],
+	})
 	const report = await json(view.projectDir, 'source/import-report.json')
 	expect(
 		report.check.chapterFindings.map((f: { chapterId: string }) => f.chapterId),
@@ -310,7 +307,11 @@ test('multi-file import, chapter deletion, exact paragraph split, readParagraphs
 	expect(view.layout.volumes.map((v) => v.title)).toEqual(['vol1', 'vol2'])
 	expect(view.layout.chapters).toHaveLength(3)
 	// Read chapter 1 paragraphs for the text content viewer
-	const ch1Ranges = chapterRanges(view.layout, 1, view.paragraphs)
+	const ch1Ranges = resolvedChapterRanges(
+		view.layout.chapters,
+		1,
+		view.paragraphs,
+	)
 	const preview = await readImportParagraphs(view.projectDir, ch1Ranges)
 	expect(preview.paragraphs.map((p) => p.text)).toEqual([
 		'第一段正文。',
@@ -318,8 +319,18 @@ test('multi-file import, chapter deletion, exact paragraph split, readParagraphs
 		'第三段正文。',
 	])
 	// Split chapter 1 exactly after paragraph 1, then delete junk chapter 0 ("封面")
-	let edited = splitChapterAt(view.layout, 1, 1, view.paragraphs)
-	edited = deleteChapter(edited, 0, view.paragraphs)
+	const edited = {
+		...view.layout,
+		chapters: [
+			{ title: '第一章 开始', start: 2, end: 3 },
+			{ title: '第一章 开始（续）', start: 3, end: 5 },
+			{ title: '第二章 续篇', start: 5, end: 6 },
+		],
+		volumes: [
+			{ title: 'vol1', start: 0 },
+			{ title: 'vol2', start: 2 },
+		],
+	}
 	const revised = await reviseTxtProject(view.projectDir, edited)
 	if (revised.status !== 'ready') throw new Error('expected ready revised')
 	expect(revised.layout.chapters.map((c) => c.title)).toEqual([
@@ -350,43 +361,6 @@ test('multi-file import, chapter deletion, exact paragraph split, readParagraphs
 	})
 	expect(await readdir(dir)).not.toContain('临时草稿')
 })
-
-test('deleteChapters batch-deletes across volumes, drops empty volumes, preserves bounds, and refuses deleting all', () => {
-	const base = {
-		title: '多卷测试',
-		language: 'zh-CN',
-		autoFinalize: false,
-		confirmFirstChapter: true,
-		chapters: [
-			{ title: '封面', start: 0 },
-			{ title: '简介', start: 2 },
-			{ title: '第一章', start: 5 },
-			{ title: '第二章', start: 10 },
-			{ title: '彩页', start: 15 },
-			{ title: '第三章', start: 18 },
-		],
-		volumes: [
-			{ title: '前言', start: 0 },
-			{ title: '第一卷', start: 2 },
-			{ title: '第二卷', start: 4 },
-		],
-	}
-	// Deleting all chapters is a no-op
-	expect(deleteChapters(base, [0, 1, 2, 3, 4, 5], 25)).toBe(base)
-	// Delete entire first volume (0, 1) + junk chapter 4 ("彩页") in volume 3
-	const pruned = deleteChapters(base, [0, 1, 4], 25)
-	expect(pruned.chapters).toEqual([
-		{ title: '第一章', start: 5, end: 10 },
-		{ title: '第二章', start: 10, end: 15 },
-		{ title: '第三章', start: 18, end: 25 },
-	])
-	expect(pruned.volumes).toEqual([
-		{ title: '第一卷', start: 0 },
-		{ title: '第二卷', start: 2 },
-	])
-	expect(() => validateLayout(pruned, 25)).not.toThrow()
-})
-
 test('deleting chapters/volumes keeps full original text indexed and readable by Agents', async () => {
 	const dir = await workspace()
 	const file = join(dir, 'novel-with-profiles.txt')
@@ -410,7 +384,12 @@ test('deleting chapters/volumes keeps full original text indexed and readable by
 	if (view.status !== 'ready') throw new Error('expected ready wizard')
 	expect(view.layout.chapters).toHaveLength(2)
 	// Delete the character-profile intro chapter so it won't appear as Chapter 1 in playable arrangement
-	const edited = deleteChapter(view.layout, 0, view.paragraphs)
+	const ch1 = view.layout.chapters[1]
+	const edited = {
+		...view.layout,
+		chapters: [{ ...ch1, end: ch1.end ?? view.paragraphs }],
+		volumes: [{ title: view.layout.volumes[0].title, start: 0 }],
+	}
 	const revised = await reviseTxtProject(view.projectDir, edited)
 	if (revised.status !== 'ready') throw new Error('expected ready revised')
 	expect(revised.layout.chapters.map((c) => c.title)).toEqual([
@@ -464,28 +443,16 @@ test('deleting chapters/volumes keeps full original text indexed and readable by
 	const hits = sourceIndex.search(workId, '银发紫瞳')
 	expect(hits.hits).toHaveLength(1)
 	expect(hits.hits[0].chapterId).toBe('orig0001')
-	// Novelive Agent chat search_source & read_source both work over omitted orig0001
-	const readToolsOpts = {
-		project,
-		workId,
-		volumeId: 'v0001',
-		sourceIndex,
-		bible: {} as never,
-	}
-	const searchRes = await searchSourceTool(readToolsOpts).execute(
-		'call-1',
-		{ query: '黑橙运动服' },
-		undefined,
+	// SourceIndex readParagraphPage works over omitted orig0001
+	const secondHits = sourceIndex.search(workId, '黑橙运动服')
+	expect(secondHits.hits).toHaveLength(1)
+	expect(secondHits.hits[0].chapterId).toBe('orig0001')
+	const page = sourceIndex.readParagraphPage(workId, 'orig0001', {
+		anchorParagraphId: 'p0002',
+		before: 1,
+		after: 1,
+	})
+	expect(page.paragraphs.map((p) => p.text).join('\n')).toContain(
+		'银发紫瞳的半精灵少女',
 	)
-	const searchText =
-		searchRes.content[0].type === 'text' ? searchRes.content[0].text : ''
-	expect(searchText).toContain('orig0001')
-	const readRes = await readSourceTool(readToolsOpts).execute(
-		'call-2',
-		{ chapterId: 'orig0001', from: 'p0001', to: 'p0003' },
-		undefined,
-	)
-	const readText =
-		readRes.content[0].type === 'text' ? readRes.content[0].text : ''
-	expect(readText).toContain('银发紫瞳的半精灵少女')
 })

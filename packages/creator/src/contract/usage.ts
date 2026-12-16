@@ -1,0 +1,114 @@
+import {
+	arr,
+	compile,
+	int,
+	lit,
+	nullable,
+	obj,
+	oneOf,
+	opt,
+	type Schema,
+	type Static,
+	str,
+	union,
+} from '@earendil-works/pi-schema'
+import { chapterStepSchema, entityId } from '@novelive/format/model'
+import { workVolumeLinkSchema } from './import'
+import { crewRoleSchema } from './refs'
+
+const text = str({ minLength: 1 })
+const count = int({ minimum: 0 })
+
+const counters = {
+	requestCount: count,
+	inputTokens: count,
+	outputTokens: count,
+	cacheReadTokens: count,
+	imageCount: count,
+}
+
+export const productionUsageSchema = obj({
+	...counters,
+	requestKey: text,
+	kind: oneOf(['text', 'image']),
+	link: workVolumeLinkSchema,
+	chapterId: nullable(text),
+	taskId: nullable(text),
+	sessionId: nullable(text),
+	role: crewRoleSchema,
+	at: count,
+	phase: union([
+		oneOf(['import', 'preview', 'synthesize', 'chat']),
+		chapterStepSchema,
+	]),
+	model: text,
+	provider: opt(str()),
+	connection: opt(str()),
+})
+export type ProductionUsage = Static<typeof productionUsageSchema>
+
+// 用量统计里读不了的工程只报机器原因：UI 按枚举本地化，
+// 后端绝不把简体中文句子写进 contract。
+export const unreadableProjectReasons = ['moved', 'unreadable'] as const
+export type UnreadableProjectReason = (typeof unreadableProjectReasons)[number]
+
+// App-scoped liveness signal for the usage panel (USG-2 / IPC-05): emitted
+// whenever a usage row is recorded, coalesced by the runtime within a few
+// seconds; `at` is the epoch-ms of the newest recorded row. Consumers refetch
+// `usage.list` / `usage.workSpend` on arrival — the event carries no rows.
+export const usageRecordedEventSchema = obj({
+	type: lit('usage.recorded'),
+	payload: obj({
+		workId: entityId,
+		at: int({ minimum: 0 }),
+	}),
+})
+export type UsageRecordedEvent = Static<typeof usageRecordedEventSchema>
+export const usageRecordedEvent = compile(usageRecordedEventSchema)
+
+export const usageEventSchemas = {
+	'usage.recorded': usageRecordedEventSchema,
+} as const satisfies Record<string, Schema>
+
+const filter = obj({
+	workId: opt(entityId),
+	model: opt(text),
+	// Epoch milliseconds; the upper bound is exclusive.
+	since: opt(count),
+	until: opt(count),
+	groupBy: opt(oneOf(['work', 'chapter', 'model', 'role'])),
+	interval: opt(oneOf(['day', 'week', 'month'])),
+})
+const dimension = { groupKey: nullable(text), workId: opt(text) }
+const report = obj({
+	workId: opt(entityId),
+	totals: obj(counters),
+	groups: arr(obj({ ...dimension, ...counters })),
+	buckets: arr(obj({ ...dimension, since: count, until: count, ...counters })),
+	records: arr(obj({ id: text, usage: productionUsageSchema })),
+	staleAssets: arr(obj({ workId: str(), assetKey: str() })),
+	unreadableProjects: arr(
+		obj({
+			projectId: str(),
+			reason: oneOf(unreadableProjectReasons),
+			title: opt(str()),
+			directory: opt(str()),
+		}),
+	),
+})
+
+export const usageCommands = {
+	'usage.list': { input: filter, output: report },
+	'usage.workSpend': { input: filter, output: report },
+	// Asset reference scan of published chapters: how many scenes of how
+	// many chapters use one asset key. Powers the cascade warning of the
+	// shared regenerate flow (base images referenced in many places).
+	'usage.assetRefs': {
+		input: obj({ workId: str(), assetId: str() }),
+		output: obj({
+			sceneCount: int({ minimum: 0 }),
+			chapterCount: int({ minimum: 0 }),
+			firstChapterIndex: opt(int({ minimum: 1 })),
+		}),
+	},
+}

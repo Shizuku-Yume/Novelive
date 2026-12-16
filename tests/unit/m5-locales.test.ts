@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { i18n, scoped } from '../../packages/ui/src/i18n'
-import { locales, namespaces } from '../../packages/ui/src/locales'
+import { locales, namespaces, resources } from '../../packages/ui/src/locales'
 import {
 	collect,
 	placeholders,
@@ -21,6 +21,10 @@ describe('M5 locales', () => {
 		)
 		expect([...namespaces].sort()).toEqual(Object.keys(messages).sort())
 		expect(locales).toEqual([sourceLocale, ...targetLocales])
+		for (const locale of locales)
+			expect(Object.keys(resources[locale]).sort()).toEqual(
+				[...namespaces].sort(),
+			)
 	})
 
 	it('keeps the source catalog identical to the source copy', () => {
@@ -35,12 +39,30 @@ describe('M5 locales', () => {
 		(locale) => {
 			for (const [ns, keys] of Object.entries(messages)) {
 				const table = readLocale(locale, ns)
-				expect(Object.keys(table).sort(), `${locale}/${ns}`).toEqual(keys)
-				for (const key of keys) {
+				const localeKeys = Object.keys(table)
+				const pluralKeys = localeKeys.filter((key) => /_(one|other)$/.test(key))
+				const regularKeys = localeKeys.filter(
+					(key) => !/_(one|other)$/.test(key),
+				)
+				expect(regularKeys.sort(), `${locale}/${ns}`).toEqual(keys)
+				for (const key of pluralKeys) {
+					const base = key.replace(/_(one|other)$/, '')
+					expect(keys, `${locale}/${ns}: ${key} base`).toContain(base)
+					expect(
+						table[`${base}_one`],
+						`${locale}/${ns}: ${base}_one`,
+					).toBeDefined()
+					expect(
+						table[`${base}_other`],
+						`${locale}/${ns}: ${base}_other`,
+					).toBeDefined()
+				}
+				for (const key of localeKeys) {
+					const base = key.replace(/_(one|other)$/, '')
 					const value = table[key]
 					expect(value.trim(), `${locale}/${ns}: ${key}`).not.toBe('')
 					expect(placeholders(value), `${locale}/${ns}: ${key}`).toEqual(
-						placeholders(key),
+						placeholders(base),
 					)
 					if (locale === 'en')
 						expect(value, `en/${ns}: ${key}`).not.toMatch(cjk)
@@ -51,17 +73,29 @@ describe('M5 locales', () => {
 
 	it('switches language at runtime and falls back to the source copy', async () => {
 		const shell = scoped('shell')
+		const studio = scoped('studio')
+		const idle = '空闲成员（{{count}}）'
+		const labels = {
+			shell: '通知',
+			welcome: '选择界面语言',
+			library: '书库',
+			studio: '制作台',
+			queue: '制作队列',
+			settings: '跟随系统',
+		}
 		try {
 			for (const locale of locales) {
 				await i18n.changeLanguage(locale)
-				expect(shell('书库')).toBe(readLocale(locale, 'shell')['书库'])
+				for (const [ns, key] of Object.entries(labels)) {
+					expect(scoped(ns)(key), `${locale}/${ns}: ${key}`).toBe(
+						readLocale(locale, ns)[key],
+					)
+				}
+				expect(studio(idle, { count: 2 })).toBe(
+					readLocale(locale, 'studio')[idle].replace('{{count}}', '2'),
+				)
 			}
 			await i18n.changeLanguage('en')
-			expect(
-				scoped('library')('有 {{count}} 部作品无法读取', {
-					count: 2,
-				}),
-			).toContain('2')
 			expect(shell('未登记的文案')).toBe('未登记的文案')
 		} finally {
 			await i18n.changeLanguage(sourceLocale)

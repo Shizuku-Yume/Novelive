@@ -1,35 +1,25 @@
-/**
- * Image-generation size and reference-input capabilities. These are explicit
- * per-family wire facts (docs/visuals.md §3.2), declared as data — never
- * derived at runtime from endpoint hostnames or model-name substrings. The
- * family itself is an explicit operator/preset declaration carried on the
- * image connection config (`family`); the tables below only map that declared
- * family to its capability values.
- */
-export type ImageFamily = 'openai' | 'seedream'
+import {
+	type ImageProfile,
+	imageProfiles,
+	imageVariant,
+} from '../../contract/image-profile'
 
-export type NativeMaxEdge = 1536 | 2048 | 2560 | 2816 | 3840
+export type ImageFamily = ImageProfile['family']
+export type NativeMaxEdge = ImageProfile['edges'][number]
 
+// Novelive generates 16:9 scenes and 2:3 portraits. The providers' tables
+// differ even for nominally identical tiers; a portrait is not a rotated scene.
+type Dimensions = readonly [number, number, number, number]
 export type ImageCapabilities = {
-	/** Wire protocol family the connection speaks. */
 	family: ImageFamily
-	/** Maximum reference images accepted by one generation/edit request. */
 	referenceLimit: number
-	/** Minimum total pixels the endpoint accepts for a generation. */
 	minPixels: number
-	/** Maximum total pixels the endpoint accepts for a generation. */
 	maxPixels: number
+	native?: Dimensions | 'edge'
 }
 
-/**
- * Capability declarations per family:
- * - OpenAI `/edits` multipart: at most 16 reference images; no provider pixel
- *   floor; output bounded by the 4K output ceiling.
- * - Seedream generations: at most 10 reference images, a 921600-pixel floor
- *   and a 4624220-pixel ceiling.
- * Unknown generations are treated as the OpenAI images protocol, the explicit
- * default family.
- */
+// Unrecognized names (including opaque Ark endpoint IDs) retain the previous
+// protocol defaults. Seedream's intersection is only for these opaque IDs.
 const capabilities: Record<ImageFamily, ImageCapabilities> = {
 	openai: {
 		family: 'openai',
@@ -39,17 +29,43 @@ const capabilities: Record<ImageFamily, ImageCapabilities> = {
 	},
 	seedream: {
 		family: 'seedream',
-		// The intersected safe range accepted by every Seedream generation:
-		// reference cap is the lowest across versions (5.5 admits 10, 4.x admit
-		// 14 — 10 never overflows any of them), and the pixel bounds are the
-		// highest floor and lowest ceiling so a sized image is legal for the
-		// strictest endpoint. Version-specific wider bounds are not recoverable
-		// without per-version declarations, which the wire family intentionally
-		// does not carry.
 		referenceLimit: 10,
 		minPixels: 3686400,
 		maxPixels: 4624220,
 	},
+	gemini: {
+		family: 'gemini',
+		referenceLimit: 14,
+		minPixels: 688 * 384,
+		maxPixels: 8192 * 8192,
+	},
+}
+
+// https://docs.byteplus.com/docs/en/modelark/image-generation-api.md
+const seedream: Record<string, Dimensions> = {
+	'1K': [1280, 720, 832, 1248],
+	'2K': [2848, 1600, 1664, 2496],
+	'3K': [4096, 2304, 2496, 3744],
+	'4K': [5504, 3040, 3328, 4992],
+}
+const seedream55: Record<string, Dimensions> = {
+	'1K': [1424, 800, 832, 1248],
+	'1.5K': [2048, 1152, 1248, 1872],
+	'2K': [2816, 1584, 1664, 2496],
+}
+
+// https://ai.google.dev/gemini-api/docs/image-generation
+const banana: Record<string, Dimensions> = {
+	'512px': [688, 384, 424, 632],
+	'1K': [1376, 768, 848, 1264],
+	'2K': [2752, 1536, 1696, 2528],
+	'4K': [5504, 3072, 3392, 5056],
+}
+const banana3: Record<string, Dimensions> = {
+	'1K': [1344, 756, 832, 1248],
+	'2K': [2720, 1530, 1664, 2496],
+	'4K': [5440, 3060, 3328, 4992],
+	'8K': [10880, 6120, 6656, 9984],
 }
 
 export function imageCapabilities(family: ImageFamily): ImageCapabilities {
@@ -60,25 +76,80 @@ export function imageReferenceLimit(caps: ImageCapabilities): number {
 	return caps.referenceLimit
 }
 
-/**
- * The declared default wire family for image connections that do not pin one.
- * This is the single place the OpenAI-images-protocol default lives; it is a
- * documented product default (unknown endpoints are treated as the OpenAI
- * images protocol), not a runtime guess. Resolution of a connection's
- * capabilities goes through {@link resolveImageCapabilities}.
- */
 export const defaultImageFamily: ImageFamily = 'openai'
 
-/**
- * Resolve capabilities for a connection from its explicitly declared `family`
- * field, falling back only to the documented {@link defaultImageFamily} when
- * the operator left the optional field unset. No hostname or model-name
- * inference happens here.
- */
 export function resolveImageCapabilities(
 	family: ImageFamily | undefined,
+	model = '',
+	resolution?: string,
 ): ImageCapabilities {
-	return capabilities[family ?? defaultImageFamily]
+	const variant = imageVariant(model)
+	if (!variant) return capabilities[family ?? defaultImageFamily]
+	const profile: ImageProfile = imageProfiles[variant]
+	// A relay can expose, e.g., Seedream through OpenAI multipart edits.
+	// An explicit protocol controls the wire, not the model's native tiers.
+	const wire = family ?? profile.family
+	const tiers = profile.resolutions
+	const tier = resolution && tiers.includes(resolution) ? resolution : tiers[0]
+	switch (variant) {
+		case 'gpt1':
+			return {
+				...capabilities.openai,
+				family: wire,
+				minPixels: 1024 * 1024,
+				maxPixels: 1536 * 1024,
+				native: [1536, 1024, 1024, 1536],
+			}
+		case 'gpt2':
+			return {
+				...capabilities.openai,
+				family: wire,
+				minPixels: 655360,
+				native: 'edge',
+			}
+		case 'seed40':
+		case 'seed45':
+		case 'seed50Lite':
+			return {
+				family: wire,
+				referenceLimit: 14,
+				minPixels: variant === 'seed40' ? 1280 * 720 : 2560 * 1440,
+				maxPixels: 4096 * 4096,
+				native: seedream[tier],
+			}
+		case 'seed55':
+			return {
+				family: wire,
+				referenceLimit: 10,
+				minPixels: 1280 * 720,
+				maxPixels: 2880 * 2880,
+				native: seedream55[tier],
+			}
+		case 'banana':
+			return {
+				family: wire,
+				referenceLimit: 3,
+				minPixels: 1344 * 768,
+				maxPixels: 1024 * 1024,
+				native: [1344, 768, 832, 1248],
+			}
+		case 'banana2':
+		case 'bananaPro':
+			return {
+				family: wire,
+				referenceLimit: 14,
+				minPixels: variant === 'banana2' ? 688 * 384 : 1024 * 1024,
+				maxPixels: 5504 * 3072,
+				native: banana[tier],
+			}
+		case 'banana3':
+			return {
+				...capabilities.gemini,
+				family: wire,
+				minPixels: 1344 * 756,
+				native: banana3[tier],
+			}
+	}
 }
 
 export function imageSize(
@@ -86,6 +157,12 @@ export function imageSize(
 	edge: NativeMaxEdge,
 	portrait = false,
 ) {
+	if (caps.native && caps.native !== 'edge') {
+		const [width, height, portraitWidth, portraitHeight] = caps.native
+		return portrait
+			? { width: portraitWidth, height: portraitHeight }
+			: { width, height }
+	}
 	const ratio = portrait ? 2 / 3 : 9 / 16
 	const { minPixels: min, maxPixels: max } = caps
 	let long = edge as number

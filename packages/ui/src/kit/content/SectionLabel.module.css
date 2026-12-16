@@ -1,0 +1,11 @@
+/* 分区小标题：12px/500 变体色 + 微字距 */
+
+.section {
+	margin-bottom: var(--space-2);
+	color: var(--color-on-surface-variant);
+	font-family: var(--font-body);
+	font-size: var(--text-12);
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	line-height: 1.2;
+}

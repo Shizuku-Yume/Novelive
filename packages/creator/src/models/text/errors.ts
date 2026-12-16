@@ -1,7 +1,7 @@
 import type { Api, AssistantMessage, Model, Usage } from '@earendil-works/pi-ai'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
-import type { SpendBudgetError } from '../../usage/spend'
+import type { SpendBudgetError } from '../../infra/usage'
 import { noUsage } from './usage.js'
 
 /**

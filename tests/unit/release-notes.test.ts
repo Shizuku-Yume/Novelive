@@ -40,22 +40,52 @@ describe('release notes', () => {
 		expect(() => changelogSection(changelog, 'Unreleased')).toThrow('empty')
 	})
 
-	it('fills every version placeholder', () => {
-		expect(
-			renderNotes(
-				'{{changes}}\n\n`Novelive-{{version}}.exe` `Novelive-{{version}}.dmg`\n',
-				'0.2.0',
-				'- 改动',
+	const template = '## English\n{{changes_en}}\n## 简体中文\n{{changes_zh}}'
+	const render = (body: string) =>
+		renderNotes({
+			template,
+			version: '0.3.0',
+			changelog: `## [0.3.0]\n${body}\n## [0.2.0]\n旧版`.replaceAll(
+				'\n',
+				'\r\n',
 			),
-		).toBe('- 改动\n\n`Novelive-0.2.0.exe` `Novelive-0.2.0.dmg`\n')
+		})
+
+	it('keeps only CRLF changes isolated and replacement text literal', () => {
+		const en = '#### Added\n- $& $$ $1 {{changes_zh}}'
+		const zh = '#### 新增\n- $& $$ $1 {{version}}'
+		expect(render(`### English\n\n${en}\n\n### 简体中文\n\n${zh}`)).toBe(
+			`## English\n${en}\n## 简体中文\n${zh}\n`,
+		)
 	})
 
-	it('has a changelog entry for the current desktop version', async () => {
+	it.each([
+		'### English\nAdded',
+		'### 简体中文\n新增',
+		'### 简体中文\n新增\n### English\nAdded',
+		'### English\n \n### 简体中文\n新增',
+		'### English\nAdded\n### 简体中文\n#### 新增',
+		'### English\nAdded\n### 简体中文\n新增\n### English\nMore',
+		'### English\n### Added\nItem\n### 简体中文\n新增',
+	])('rejects incomplete or misordered changes: %s', (body) => {
+		expect(() => render(body)).toThrow('0.3.0')
+	})
+
+	it('lists the current desktop installers in both languages, English first', async () => {
 		const { version } = JSON.parse(
 			await readFile('apps/desktop/package.json', 'utf8'),
 		) as { version: string }
 		const notes = await releaseNotes(version)
 		expect(notes).not.toContain('{{')
-		expect(notes).toContain(`Novelive-${version}-win-x64.exe`)
+		expect(notes.match(/^## (?:English|简体中文)$/gm)).toEqual([
+			'## English',
+			'## 简体中文',
+		])
+		const [, en, zh] = notes.split(/^## (?:English|简体中文)$/m)
+		for (const section of [en, zh]) {
+			expect(section).toContain(`Novelive-${version}-win-x64.exe`)
+			expect(section).toContain(`Novelive-${version}-mac-arm64.dmg`)
+			expect(section).toContain(`Novelive-${version}-linux-x86_64.AppImage`)
+		}
 	})
 })

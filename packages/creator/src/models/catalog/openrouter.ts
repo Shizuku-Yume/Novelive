@@ -10,8 +10,11 @@ import {
 export interface OpenRouterModelEntry {
 	id: string
 	canonical_slug?: string | null
+	supported_parameters?: string[]
 	name?: string
 	context_length?: number | null
+	max_completion_tokens?: number
+	max_output_tokens?: number
 	top_provider?: {
 		context_length?: number | null
 		max_completion_tokens?: number | null
@@ -117,7 +120,12 @@ export function extractOpenRouterCapabilities(
 		toPositiveInt(entry.context_length, MIN_CONTEXT_WINDOW) ??
 		toPositiveInt(entry.top_provider?.context_length, MIN_CONTEXT_WINDOW)
 	const maxOutputTokens = clampMaxOutput(
-		toPositiveInt(entry.top_provider?.max_completion_tokens, 1),
+		toPositiveInt(
+			entry.top_provider?.max_completion_tokens ??
+				entry.max_completion_tokens ??
+				entry.max_output_tokens,
+			1,
+		),
 		contextWindow,
 	)
 	const inputModalities = entry.architecture?.input_modalities
@@ -126,6 +134,12 @@ export function extractOpenRouterCapabilities(
 		: undefined
 	return {
 		matchedId: entry.id,
+		...(Array.isArray(entry.supported_parameters) &&
+		!entry.supported_parameters.some(
+			(key) => key === 'reasoning' || key === 'reasoning_effort',
+		)
+			? { thinkingLevels: [] }
+			: {}),
 		...(contextWindow !== undefined ? { contextWindow } : {}),
 		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
 		...(vision !== undefined ? { vision } : {}),

@@ -14,7 +14,6 @@ import { FileProgressStore } from '../../apps/desktop/src/save-data'
 import { packageProgressId } from '../../apps/desktop/src/save-data/package-writes'
 import { workProgress } from '../../packages/creator/src/contract/player-progress'
 import { InstalledPackages } from '../../packages/creator/src/share/installed'
-import { exportProject } from '../../packages/creator/src/share/project'
 import type {
 	PlaybackBeat,
 	SentenceRef,
@@ -29,6 +28,7 @@ import {
 } from '../../packages/player/src/stage/state'
 import { playerWorkId, seedPlayerProject } from '../fixtures/minimal-player'
 import { tempdir } from '../fixtures/tempdir'
+import { release as exportProject } from '../fixtures/work-packages/release'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -217,7 +217,13 @@ test.each([false, true])(
 		await exportProject({ projectRoot, destination: release2, scope })
 		const library = await InstalledPackages.open(userData, documents)
 		const trash = async () => {}
-		await library.install(release1, [], async (_, publish) => publish(), trash)
+		await library.install(
+			release1,
+			[],
+			(await library.inspectPackage(release1)).packageId,
+			async (_, publish) => publish(),
+			trash,
+		)
 		const key = packageProgressId(playerWorkId)
 		await store.saveSlot(key, quick, snapshot(first), image)
 		const before = await store.load(key)
@@ -227,6 +233,7 @@ test.each([false, true])(
 		const migration = library.install(
 			release2,
 			[{ workId: playerWorkId, installedVersion: 2, incomingVersion: 3 }],
+			(await library.inspectPackage(release2)).packageId,
 			(migrations, publish) =>
 				store.migrateAndPublish(
 					migrations.map(
@@ -292,7 +299,13 @@ test('keeps a committed update when the old package cannot be trashed', async ()
 	await exportProject({ projectRoot, destination: release2, scope })
 	const library = await InstalledPackages.open(userData, documents)
 	const publish = async (_: unknown, run: () => Promise<void>) => run()
-	await library.install(release1, [], publish, async () => {})
+	await library.install(
+		release1,
+		[],
+		(await library.inspectPackage(release1)).packageId,
+		publish,
+		async () => {},
+	)
 	const archives = join(documents, 'Novelive', '导入的作品')
 	const [oldArchive] = await readdir(archives)
 	const unsupported = new Error(
@@ -302,12 +315,16 @@ test('keeps a committed update when the old package cannot be trashed', async ()
 		library.install(
 			release2,
 			[{ workId: playerWorkId, installedVersion: 2, incomingVersion: 3 }],
+			(await library.inspectPackage(release2)).packageId,
 			publish,
 			async () => {
 				throw unsupported
 			},
 		),
-	).resolves.toEqual([{ workId: playerWorkId, version: 3 }])
+	).resolves.toEqual({
+		installed: [{ workId: playerWorkId, version: 3 }],
+		skipped: [],
+	})
 	const reopened = await InstalledPackages.open(userData, documents)
 	expect(await reopened.list()).toMatchObject([
 		{ workId: playerWorkId, version: 3 },

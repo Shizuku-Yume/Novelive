@@ -1,10 +1,7 @@
+import { playerProgressRequest, workProgress } from '@novelive/creator/contract'
+import type { WorkProgress } from '@novelive/player/contract'
+import { slotKey } from '@novelive/player/progress'
 import { type BrowserWindow, ipcMain } from 'electron'
-import {
-	playerProgressRequest,
-	workProgress,
-} from '../../../packages/creator/src/contract/player-progress'
-import type { WorkProgress } from '../../../packages/player/src/contract'
-import { slotKey } from '../../../packages/player/src/progress'
 import { createDesktopProgressStore } from './save-data'
 import {
 	type PackageWrites,

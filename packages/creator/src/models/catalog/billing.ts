@@ -1,11 +1,11 @@
-import type { SpendModelBilling } from '../../usage/spend'
+import type { SpendModelBilling } from '../../infra/usage'
 
 /**
  * Explicit billing declarations for the models this repository is operated
  * with, keyed by exact model id. Reservation accounting depends on which
  * model serves a request, so every parameter is declared here as data on the
  * catalog entry (spec §2) instead of being inferred from the model id at
- * quote time; `usage/spend` itself never compares model-id strings.
+ * quote time; `quoteSpend` itself never compares model-id strings.
  *
  * - `devin-swe-2-1` reports usage that routinely overshoots the requested
  *   output tokens, so output reservations carry a factor of 5.

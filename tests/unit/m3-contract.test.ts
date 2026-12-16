@@ -5,7 +5,6 @@ import {
 	assetLookahead,
 	type ChapterEnd,
 	historyLimit,
-	manualSaveSlots,
 	type PlaybackHistory,
 	type PlayerChapters,
 	type PlayerResources,
@@ -14,7 +13,8 @@ import {
 	toPlaybackBeats,
 	type WorkProgress,
 } from '../../packages/player/src/contract'
-import { playerEditorRoute } from '../../packages/ui/src/routes/player'
+import { slotKey } from '../../packages/player/src/progress'
+import { playerEditorRoute } from '../../packages/ui/src/shell'
 import { context } from '../fixtures/script/context'
 
 const sceneIds = ['aaaabbbb', 'ccccdddd']
@@ -222,7 +222,7 @@ test('save and cross-chapter history use sentence-addressed JSON snapshots with 
 	expect(JSON.parse(JSON.stringify(progress))).toEqual(progress)
 	expectTypeOf<StageSnapshot['position']>().not.toHaveProperty('page')
 	expect(historyLimit).toBe(200)
-	expect(manualSaveSlots).toBe(60)
+	expect(slotKey({ kind: 'manual', slot: 600 })).toBe('manual-600')
 	expect(saveThumbnail).toEqual({ width: 480, height: 270, mime: 'image/webp' })
 })
 

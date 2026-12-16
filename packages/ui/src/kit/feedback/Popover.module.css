@@ -1,0 +1,102 @@
+/* Popover：锚定浮层（铃铛通知 380px × ≤70vh、原文引用浮层、通用锚定浮层共用）。
+   外层 .shell 只做 fixed 定位与 translate3d（--popover-x/--popover-y 由组件测量写入），
+   内层 .surface 负责尺寸/表面/进出场动画——定位 transform 与位移动画严格分离。 */
+
+.shell {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 150;
+	max-width: calc(100% - var(--space-5));
+	transform: translate3d(var(--popover-x, 0px), var(--popover-y, 0px), 0);
+}
+
+.surface {
+	display: flex;
+	flex-direction: column;
+	max-width: 100%;
+	overflow: hidden;
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-card);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
+}
+
+.surface[data-state="enter"] {
+	animation: fade-up var(--dur-fast) var(--ease-enter) forwards;
+}
+
+.surface[data-state="exit"] {
+	animation: fade-down-out var(--dur-exit) var(--ease-exit) forwards;
+}
+
+.surface[data-size="notifications"] {
+	background: light-dark(var(--surface-sunken), var(--surface-overlay));
+	width: var(--popover-notifications-w);
+	max-height: var(--popover-notifications-max-h);
+}
+
+.surface[data-size="source"] {
+	width: var(--popover-source-w);
+	max-height: var(--popover-source-max-h);
+}
+
+.surface[data-size="auto"] {
+	max-height: var(--popover-notifications-max-h);
+}
+
+.surface[data-placement-y="below"] {
+	transform-origin: top center;
+}
+
+.header {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4) var(--space-2);
+}
+
+.title {
+	font-size: var(--text-16);
+	font-weight: 700;
+}
+
+/* 关闭钮始终钉在页头右侧（无标题时 space-between 不会自动右推） */
+.headerClose {
+	flex: none;
+	margin-inline-start: auto;
+}
+
+.body {
+	flex: 1;
+	min-height: 0;
+}
+
+.surface[data-size="notifications"] .header {
+	padding: var(--space-4) var(--space-4) var(--space-1) var(--space-5);
+}
+
+.surface[data-size="notifications"] .title {
+	font-family: var(--font-display);
+	font-size: var(--text-20);
+}
+
+.surface[data-size="notifications"] .body {
+	padding: var(--space-2) var(--space-4) var(--space-4);
+}
+
+.footer {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	border-top: 1px solid var(--hairline);
+	padding: var(--space-2) var(--space-3);
+}
+
+.footer[data-align="center"] {
+	justify-content: center;
+}

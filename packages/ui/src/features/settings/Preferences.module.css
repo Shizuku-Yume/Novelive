@@ -1,0 +1,369 @@
+.stack,
+.formContent,
+.group {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	gap: var(--space-4);
+}
+.group {
+	gap: var(--space-2);
+}
+.title {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	font-size: var(--text-20);
+	font-weight: 700;
+	line-height: 1.4;
+	margin: 0;
+}
+.heading {
+	font-size: var(--text-16);
+	font-weight: 700;
+	margin: 0;
+}
+.inline,
+.between {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+	flex-wrap: wrap;
+}
+.between {
+	justify-content: space-between;
+}
+.grow {
+	overflow-wrap: anywhere;
+	min-width: 0;
+	flex: 1;
+}
+.fields .ruleRow {
+	min-height: var(--form-row-h);
+	padding-inline: 0;
+}
+.lines {
+	font-weight: 400;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	line-height: 1.75;
+}
+.fields {
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	padding-inline: var(--space-4);
+}
+.formContent > .group + .group,
+.formContent > .fields + .fields {
+	margin-block-start: var(--space-2);
+}
+.fields > * + *,
+.notificationGrid > .settingRow:nth-child(n + 3) {
+	border-block-start: 1px solid var(--hairline);
+}
+.settingRow {
+	color: var(--color-on-surface);
+	font-weight: 400;
+	display: flex;
+	align-items: center;
+	min-height: var(--form-row-h);
+	font-size: var(--text-14);
+	gap: var(--space-3);
+	padding-block: var(--space-2);
+}
+.fields .formRow {
+	min-height: var(--form-row-h);
+	justify-content: center;
+}
+.settingName,
+.fieldLabelStack > strong,
+.markRow > .between > strong {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+}
+.settingIcon {
+	color: var(--color-on-surface-variant);
+	flex: none;
+}
+.muted,
+.description,
+.modelSpecs {
+	font-size: var(--text-13);
+	font-weight: 400;
+	line-height: 1.6;
+	color: var(--color-on-surface-variant);
+	overflow-wrap: anywhere;
+}
+.settingName + .description,
+.modelSpecs {
+	margin-block-start: var(--space-1);
+}
+.notificationGrid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	column-gap: var(--space-6);
+}
+.pair {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	column-gap: var(--space-5);
+	row-gap: var(--space-2);
+}
+.end {
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
+.settingsNav,
+.returnNav {
+	padding: var(--space-4) var(--space-3);
+}
+.navGroup {
+	margin: var(--space-5) var(--space-3) var(--space-2);
+}
+.returnNav .navGroup {
+	margin-block-start: var(--space-3);
+}
+.settingsNav > :first-child .navGroup,
+.returnNav > :first-child .navGroup {
+	margin-block-start: var(--space-2);
+}
+.navItem {
+	min-height: var(--nav-row-h);
+	padding: var(--space-1) var(--space-3);
+}
+.navText {
+	font-weight: 500;
+}
+.navCurrent {
+	font-weight: 700;
+}
+.navGlyph {
+	display: flex;
+	margin-inline-start: var(--space-1);
+	color: var(--color-on-surface-variant);
+}
+.returnNav .navItem {
+	min-height: var(--control-h);
+}
+.number {
+	width: var(--kv-label-w-wide);
+	flex: none;
+}
+.bindingPicker {
+	width: min(100% / 2, var(--pane-w-420));
+	min-width: 0;
+}
+.bindingControls,
+.levels {
+	display: flex;
+	min-width: 0;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+.bindingControls > :first-child {
+	flex: 1 1 var(--pane-w-240);
+}
+.levels {
+	gap: var(--space-4);
+	padding-block-end: var(--space-2);
+}
+.bindingSource {
+	padding-block-end: var(--space-3);
+}
+.providers {
+	display: grid;
+	grid-template-columns: min(100% / 4, var(--pane-w-240)) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+	flex: 1;
+	min-height: 0;
+	gap: var(--space-4);
+}
+.providerName {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+.providerTitle {
+	flex: 1;
+	font-weight: 500;
+	text-overflow: ellipsis;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.warnIcon {
+	display: flex;
+	flex: none;
+	color: var(--color-error);
+}
+.problem {
+	color: var(--color-error);
+	font-size: var(--text-13);
+	overflow-wrap: anywhere;
+}
+.providerHeading,
+.connectionActions,
+.listActions,
+.testResult {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+.providerHeading {
+	justify-content: space-between;
+	padding-block: var(--space-2);
+	min-height: var(--form-row-h);
+}
+.connectionForm {
+	display: grid;
+	gap: var(--space-3);
+	padding-block-start: var(--space-4);
+}
+.connectionFields {
+	display: grid;
+	grid-template-columns: repeat(
+			auto-fit,
+			minmax(min(100%, var(--pane-w-240)), 1fr)
+		);
+	gap: var(--space-4);
+}
+.connectionActions {
+	justify-content: space-between;
+	border-block-start: 1px solid var(--hairline);
+	padding-block: var(--space-3);
+}
+.connectionActions > :last-child {
+	margin-inline-start: auto;
+}
+.modelEntry {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto auto;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: var(--form-row-h);
+	padding-block: var(--space-2);
+}
+.modelMeta {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.modelSpecs {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: var(--space-3);
+}
+.modelEmpty {
+	text-align: center;
+	padding-block: var(--space-6);
+}
+.slotTest,
+.slotPassed {
+	grid-column: 3;
+	grid-row: 1;
+}
+.slotPassed {
+	align-self: end;
+	justify-self: center;
+}
+.slotRow:has(.slotPassed) .slotTest {
+	margin-bottom: var(--space-5);
+}
+.testResult {
+	grid-column: 1 / -1;
+	grid-row: 2;
+	margin-block-start: var(--space-2);
+}
+.resultText {
+	max-width: var(--pane-w-340);
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.fetchList {
+	max-height: var(--pane-w-420);
+}
+.fetchChoice {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.fetchRow {
+	min-height: var(--row-h);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding-block: var(--space-2);
+	border-bottom: 1px solid var(--hairline);
+}
+.fetchRow:last-child {
+	border-bottom: 0;
+}
+.fetchFooter {
+	width: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+.slotRow {
+	display: grid;
+	align-items: center;
+	grid-template-columns: minmax(0, 1fr) min(100% / 2, var(--pane-w-420)) minmax(
+			var(--kv-label-w),
+			max-content
+		);
+	gap: var(--space-3);
+	min-height: var(--form-row-h);
+	padding-block: var(--space-2);
+}
+.slotMeta {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+}
+.slotIcon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--control-h);
+	height: var(--control-h);
+	flex: none;
+	border-radius: var(--radius-inset);
+	background: var(--surface-sunken);
+	color: var(--color-on-surface-variant);
+}
+.rangeCombo {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: var(--pane-w-420);
+	min-width: 0;
+}
+.rangeSlider {
+	flex: 1;
+	min-width: 0;
+}
+.fieldLabelStack {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-2);
+	min-width: 0;
+}
+.markRow {
+	min-height: var(--form-row-h);
+	justify-content: center;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding-block: var(--space-2);
+}
+.cardPad {
+	padding-block: var(--space-4);
+}

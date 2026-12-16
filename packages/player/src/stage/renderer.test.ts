@@ -1,5 +1,5 @@
 import type { CompiledAction } from '@novelive/format/script'
-import { type Container, Texture } from 'pixi.js'
+import { type Container, type Sprite, Texture } from 'pixi.js'
 import { expect, it } from 'vitest'
 import type { AssetWindow } from './assets'
 import { PixiStage } from './renderer'
@@ -120,4 +120,29 @@ it('finishes concurrent shake and zoom at the focused camera position', async ()
 	await finished
 	expect(internals(stage).world.scale.x).toBe(1.5)
 	expect(internals(stage).world.x).toBe(-120)
+})
+
+it('replaces sprite textures in place when commit is called with new Texture instances for the same asset ids', async () => {
+	const stage = createStage()
+	const v1 = new Texture()
+	const v2 = new Texture()
+	let current = v1
+	const dynamicAssets = { get: () => current } as unknown as AssetWindow
+	const state = direct(
+		direct(emptyStage(), action('bg', { transition: 'none' }, 'room')),
+		action('show', { slot: 'center' }, 'hero/coat/calm'),
+	)
+	await stage.commit(state, dynamicAssets, [], true)
+	const firstBg = internals(stage).pictures.children[0] as Sprite
+	const firstPortrait = (internals(stage).pictures.children[1] as Container)
+		.children[0] as Sprite
+	expect(firstBg.texture).toBe(v1)
+	expect(firstPortrait.texture).toBe(v1)
+	current = v2
+	await stage.commit(state, dynamicAssets, [], true)
+	const nextBg = internals(stage).pictures.children[0] as Sprite
+	const nextPortrait = (internals(stage).pictures.children[1] as Container)
+		.children[0] as Sprite
+	expect(nextBg.texture).toBe(v2)
+	expect(nextPortrait.texture).toBe(v2)
 })

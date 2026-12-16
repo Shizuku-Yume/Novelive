@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { hasWorkingTextModel } from '../../packages/ui/src/pages/welcome/WelcomePage'
+import { hasWorkingTextModel } from '../../packages/ui/src/format/models'
 
 // WLC-1：「完成，新建工程」之前的文本模型检查。image 槽位是出图模型——
 // 旧版迁移会自动填上它（providers.ts 的 legacy 迁移），只配过出图的人

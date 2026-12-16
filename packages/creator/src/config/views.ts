@@ -1,10 +1,10 @@
-import { defaultProduction } from './resolve'
 import {
 	apiKeyMasked,
 	type Config,
 	type MaskedConfig,
 	type ModelProvider,
-} from './schema'
+} from '../contract/config-schema'
+import { defaultProduction } from './resolve'
 
 export type SecretStorageState = { protected: boolean }
 

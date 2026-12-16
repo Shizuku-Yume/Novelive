@@ -1,0 +1,38 @@
+/* 「跟随全局 / 本作自定」单控件字段：
+   三列固定栅格（标签 / 固定宽分段开关 / 跟随态全局值），所有行垂直对齐；
+   自定态在下方展开本作控件，保留底边距与相邻行清晰分隔。 */
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding-block: var(--space-2);
+}
+
+.head {
+	display: grid;
+	grid-template-columns: var(--kv-label-w-wide) auto minmax(0, 1fr);
+	align-items: center;
+	gap: var(--space-3);
+	min-height: var(--control-h);
+}
+
+.label {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+	min-width: 0;
+}
+
+.value {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 400;
+	line-height: 1.5;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.custom {
+	min-width: 0;
+	padding-bottom: var(--space-1);
+}

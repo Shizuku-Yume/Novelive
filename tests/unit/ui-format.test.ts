@@ -11,6 +11,7 @@ import {
 	humanizeSlug,
 } from '../../packages/ui/src/format/asset'
 import {
+	chapterNumberLabel,
 	formatChapterLabel,
 	formatChapterLabelFor,
 	formatChapterNumeral,
@@ -34,11 +35,13 @@ import {
 	formatPath,
 	middleEllipsis,
 } from '../../packages/ui/src/format/path'
+import { testError } from '../../packages/ui/src/format/test-error'
+import { formatTime } from '../../packages/ui/src/format/time'
 import {
 	formatWorkTitle,
 	workTitlesFromList,
 } from '../../packages/ui/src/format/work'
-import { testError } from '../../packages/ui/src/pages/settings/test-error'
+import { locales } from '../../packages/ui/src/locales'
 
 describe('chapter labels', () => {
 	it('formats index and title together with half-width spaces', () => {
@@ -60,6 +63,12 @@ describe('chapter labels', () => {
 		)
 		// 标题与生成前缀相同也直接返回，不出现「第 2 章 · 第 2 章」
 		expect(formatChapterLabel({ index: 2, title: '第 2 章' })).toBe('第 2 章')
+	})
+	it('只省略与目录顺位相同的原题章号，调序后保留两者', () => {
+		expect(chapterNumberLabel('第十二章 风雪', '12')).toBe('')
+		expect(chapterNumberLabel('第十二章 风雪', '04')).toBe('04')
+		expect(chapterNumberLabel('Chapter 3', '03')).toBe('')
+		expect(chapterNumberLabel('Chapter 3', '01')).toBe('01')
 	})
 
 	it('falls back to the ordinal when the title is missing', () => {
@@ -509,7 +518,7 @@ describe('humanizeError', () => {
 			message: 'invalid_config:problem=missing_model:role=writer:slot=writing',
 		})
 		expect(missing.message).toBe(
-			'「写手」角色的模型配置不完整：没有填写模型名称。',
+			'「编剧」角色的模型配置不完整：没有填写模型名称。',
 		)
 		expect(missing.hint).toBe('请到「设置 → 模型角色」中修复后重试。')
 		// 机器串被完全消费，不落入 detail 的英文技术细节。
@@ -522,10 +531,10 @@ describe('humanizeError', () => {
 		const issue = humanizeError({
 			kind: 'invalid_config',
 			detail:
-				'invalid_config:problem=missing_url:role=illustration-screening:slot=visual',
+				'invalid_config:problem=missing_url:role=art_supervisor:slot=visual',
 		})
 		expect(issue.message).toBe(
-			'「EPUB 插图筛选」角色的模型配置不完整：接口地址无效。',
+			'「美术监修」角色的模型配置不完整：接口地址无效。',
 		)
 		expect(issue.detail).toBeUndefined()
 	})
@@ -534,10 +543,10 @@ describe('humanizeError', () => {
 		const vision = humanizeError({
 			code: 'vision_unsupported',
 			message:
-				'vision_unsupported:problem=vision_required:role=reviewer-visual:slot=visual',
+				'vision_unsupported:problem=vision_required:role=art_supervisor:slot=visual',
 		})
 		expect(vision.message).toBe(
-			'「视觉审核」角色的模型配置不完整：所选模型不支持图片输入。',
+			'「美术监修」角色的模型配置不完整：所选模型不支持图片输入。',
 		)
 	})
 
@@ -687,5 +696,33 @@ describe('testError', () => {
 		).toBe(
 			'该角色所选模型不支持图片输入，请在模型设置中开启识图或更换支持识图的模型。',
 		)
+	})
+})
+
+describe('formatTime', () => {
+	// 24 小时制，按界面语言取 Intl 部件顺序；各语言下都输出
+	// `HH:MM` 形态且不带 12 小时制标记。
+	const afternoon = new Date(2026, 5, 15, 14, 5)
+	const dawn = new Date(2026, 5, 15, 2, 5)
+	const ampm = /[AP]M|上午|下午|午前|午後|오전|오후/i
+
+	for (const locale of locales) {
+		it(`${locale} 输出 24 小时制 HH:MM`, () => {
+			const fmt = formatTime(locale)
+			expect(fmt(afternoon)).toMatch(/(^|\D)14:05/)
+			expect(fmt(dawn)).toMatch(/(^|\D)02:05/)
+			expect(fmt(afternoon)).not.toMatch(ampm)
+		})
+	}
+
+	it('缺省时间戳返回空串，不抛错', () => {
+		const fmt = formatTime('zh-CN')
+		expect(fmt(0)).toBe('')
+		expect(fmt(Number.NaN)).toBe('')
+	})
+
+	it('时间戳与 Date 输入输出一致', () => {
+		const fmt = formatTime('en')
+		expect(fmt(afternoon.getTime())).toBe(fmt(afternoon))
 	})
 })

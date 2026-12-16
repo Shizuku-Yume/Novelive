@@ -15,13 +15,15 @@ import {
 
 /**
  * 画风库 IPC 契约：命令命名统一 `styleLibrary.<verb>`，事件经
- * `styleLibraryEventSchemas` / `styleLibraryEventValidators` 并入运行时校验
- * （common.md 禁止编辑 contract/events.ts，注册方式见 contract/index.ts 与
- * runtime.ts 的注册行）。契约文档：
+ * `styleLibraryEventSchemas` 登记进 events.ts 的 `CONTRACT_EVENT_MODULES`
+ * （并入信封 union 与 `validatedEvent`；runtime.ts 的 publish 对这两个
+ * kind 另走 `validatedStyleLibraryEvent` 的分片本地校验）。契约文档：
  * `.workflow/evidence/visual-direction/task04/contract.md`。
  * 枚举值与任务 01 的 styleReference schema（@novelive/format/model/bible.ts）
  * 同名同值。
  */
+
+import { contentRefSchema } from './refs'
 
 const id = str({ minLength: 1 })
 
@@ -45,6 +47,7 @@ export const styleSampleSourceValues = [
 	'original',
 	'converted',
 	'fill',
+	'adopted',
 ] as const
 export const styleStepStateValues = [
 	'pending',
@@ -138,6 +141,7 @@ export const styleDtoSchema = obj(
 		name: id,
 		userDescription: str(),
 		generatedDescription: str(),
+		negativePrompts: arr(str()),
 		status,
 		referenceMode,
 		version: int({ minimum: 0 }),
@@ -181,13 +185,56 @@ export function styleConfirmBlockers(style: {
 const styleId = { styleId: id }
 const referenceId = { referenceId: id }
 
+export const workStyleReferenceSchema = obj({
+	styleId: id,
+	name: id,
+	version: int({ minimum: 1 }),
+	description: str(),
+	negativePrompts: arr(str()),
+	samples: arr(
+		obj({
+			referenceId: id,
+			assetType: oneOf(styleAssetTypeValues),
+			contentRef: contentRefSchema,
+		}),
+	),
+})
+export type WorkStyleReference = Static<typeof workStyleReferenceSchema>
 export const styleLibraryCommands = {
+	'styleLibrary.selectForWork': {
+		input: obj({ workId: id, styleId: id }),
+		output: workStyleReferenceSchema,
+	},
+	'styleLibrary.workReference': {
+		input: obj({ workId: id }),
+		output: workStyleReferenceSchema,
+	},
+	'styleLibrary.adoptForWork': {
+		input: obj({
+			workId: id,
+			referenceId: id,
+			expectedRevision: int({ minimum: 0 }),
+		}),
+		output: obj({
+			styleRef: contentRefSchema,
+			revision: int({ minimum: 1 }),
+			staleDependentAssetIds: arr(id),
+		}),
+	},
+	'styleLibrary.createFromWork': {
+		input: obj({ workId: id, styleRef: contentRefSchema, name: id }),
+		output: styleDtoSchema,
+	},
 	'styleLibrary.list': {
 		input: obj({}),
 		output: obj({ styles: arr(styleDtoSchema) }),
 	},
 	'styleLibrary.create': {
-		input: obj({ name: id, userDescription: opt(str()) }),
+		input: obj({
+			name: id,
+			userDescription: opt(str()),
+			negativePrompts: opt(arr(str())),
+		}),
 		output: styleDtoSchema,
 	},
 	'styleLibrary.uploadReference': {
@@ -217,6 +264,7 @@ export const styleLibraryCommands = {
 		input: obj({
 			...styleId,
 			userDescription: opt(str()),
+			negativePrompts: opt(arr(str())),
 			generatedDescription: opt(str()),
 		}),
 		output: styleDtoSchema,
@@ -330,11 +378,10 @@ export const styleLibraryProgressEvent = compile(
 )
 
 /**
- * 两个事件 schema 的聚合对象：contract/index.ts 的注册行把它们并入传输
- * 信封的 event union（common.md 禁止编辑 contract/events.ts，所以 events.ts
- * 的 eventSchemas/validators 不含这两个 kind；运行时发布侧的校验在
- * runtime.ts 的 publish 里对这两个 kind 走本模块的 validators 补充检查，
- * 接收侧按事件类型查本表）。
+ * 两个事件 schema 的聚合对象：已登记进 events.ts 的
+ * `CONTRACT_EVENT_MODULES`（capability `styleLibrary`），随之并入传输
+ * 信封的 event union 与 `validatedEvent`；接收侧亦可按事件类型直接查
+ * 本表或下方的 compiled validators。
  */
 export const styleLibraryEventSchemas = {
 	'styleLibrary.changed': styleLibraryChangedEventSchema,
@@ -347,9 +394,10 @@ export const styleLibraryEventValidators = {
 } as const
 
 /**
- * 与 events.ts 的 validatedEvent 同合同的画风库事件校验：未知 kind 或
- * payload 不符即抛错。runtime.ts 的 publish 在 events.ts 校验之外对
- * 这两个 kind 调用本函数；UI 接收侧同理。
+ * 与 events.ts 的 `validatedEvent` 同合同的画风库事件校验：未知 kind 或
+ * payload 不符即抛错。两个 kind 已随 `CONTRACT_EVENT_MODULES` 登记、
+ * `validatedEvent` 同样覆盖它们；runtime.ts 的 publish 仍对这两个 kind
+ * 走本函数的分片本地校验，UI 接收侧同理。
  */
 export function validatedStyleLibraryEvent(event: unknown): {
 	[K in keyof typeof styleLibraryEventSchemas]: Static<

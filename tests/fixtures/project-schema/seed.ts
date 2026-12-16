@@ -95,12 +95,5 @@ export async function seed(root: string) {
 			},
 		],
 	})
-	project.tasks.registerWork(work, 1)
-	project.tasks.enqueue({
-		taskId: 'preview-ch1',
-		workId: ref.workId,
-		kind: 'preview',
-		refId: ref.chapterId,
-		createdAt: 2,
-	})
+	project.registerWork(work)
 }

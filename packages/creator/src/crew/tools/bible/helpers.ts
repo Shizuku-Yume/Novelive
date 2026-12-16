@@ -1,0 +1,176 @@
+import type {
+	Character,
+	ProjectScope,
+	VolumeDigest,
+	VolumeSkeleton,
+} from '@novelive/format/model'
+import type {
+	BibleCollectionName,
+	BibleEntryByCollection,
+	GlossaryEntry,
+	ResolvedBible,
+} from '../../../domain/bible'
+import { COLLECTION_LABELS, STANDARD_COLLECTIONS } from './constants'
+import type { BibleToolsContext } from './types'
+
+export function isPlainRecord(
+	value: unknown,
+): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function clampLimit(
+	value: number | undefined,
+	fallback: number,
+	max: number,
+): number {
+	if (value === undefined || !Number.isFinite(value)) return fallback
+	return Math.min(Math.max(1, Math.floor(value)), max)
+}
+
+export function normalizeOffset(value: number | undefined): number {
+	if (value === undefined || !Number.isFinite(value)) return 0
+	return Math.max(0, Math.floor(value))
+}
+
+export function buildScope(
+	ctx: BibleToolsContext,
+	level: ProjectScope['level'] | undefined,
+): ProjectScope {
+	if (level === 'series') return { level: 'series' }
+	if (level === 'volume') return { level: 'volume', volumeId: ctx.volumeId }
+	return { level: 'work', volumeId: ctx.volumeId, workId: ctx.workId }
+}
+
+export function isOutlineReady(
+	ctx: BibleToolsContext,
+	skeleton?: VolumeSkeleton,
+	digest?: VolumeDigest,
+): boolean {
+	if (!skeleton?.overview.trim() || !digest?.summary.trim()) return false
+	const covered = new Set(
+		skeleton.chapters
+			.filter(({ progress }) => progress.trim())
+			.map(({ chapterId }) => chapterId),
+	)
+	return (
+		covered.size > 0 &&
+		ctx.project.store
+			.listChapters(ctx.workId)
+			.every(
+				({ volumeId, chapterId }) =>
+					volumeId !== ctx.volumeId || covered.has(chapterId),
+			)
+	)
+}
+
+export function getCollectionArray(
+	resolved: ResolvedBible,
+	collection: BibleCollectionName,
+): BibleEntryByCollection[BibleCollectionName][] {
+	switch (collection) {
+		case 'character':
+			return resolved.character
+		case 'location':
+			return resolved.location
+		case 'relation':
+			return resolved.relation
+		case 'timeline':
+			return resolved.timeline
+		case 'foreshadowing':
+			return resolved.foreshadowing
+		case 'style':
+			return resolved.style
+		case 'glossary':
+			return resolved.glossary
+	}
+}
+
+export function describeBibleWriteProgress(
+	resolved: ResolvedBible,
+	outlineReady: boolean,
+	insertedCollection?: BibleCollectionName,
+): string {
+	const saved: string[] = []
+	const missing: string[] = []
+	;(outlineReady ? saved : missing).push(COLLECTION_LABELS.outline)
+	for (const collection of STANDARD_COLLECTIONS) {
+		const count =
+			getCollectionArray(resolved, collection).length +
+			(collection === insertedCollection ? 1 : 0)
+		const label = COLLECTION_LABELS[collection]
+		if (count > 0) saved.push(`${label}（${count} 条）`)
+		else missing.push(label)
+	}
+	const next =
+		missing.length > 0
+			? '初次导入时，只补本轮计划中尚未保存、原文有依据的必要条目；没有适用条目就如实汇报，不必凑齐类别。'
+			: '核心设定类别已齐，不要重写已保存的条目。初次导入的必要条目完成后，下一步是向制片汇报一次并结束本轮。'
+	return `已保存的核心设定：${saved.join('、') || '无'}。尚缺类别：${missing.join('、') || '无'}。${next}`
+}
+
+export function normalizeGlossaryView(
+	entry: GlossaryEntry,
+): Record<string, unknown> {
+	const rec = entry as Record<string, unknown>
+	const translated =
+		typeof rec.translated === 'string' ? rec.translated : entry.written
+	const ruby = typeof rec.ruby === 'string' ? rec.ruby : entry.pronunciation
+	return {
+		...entry,
+		translated,
+		...(ruby !== undefined ? { ruby } : {}),
+	}
+}
+
+export function normalizeBibleEntryPayload(
+	collection: BibleCollectionName,
+	rawInput: Record<string, unknown>,
+	existing?: BibleEntryByCollection[BibleCollectionName],
+): BibleEntryByCollection[BibleCollectionName] {
+	const merged: Record<string, unknown> = existing
+		? { ...existing, ...rawInput }
+		: { ...rawInput }
+
+	if (merged.status !== 'candidate' && merged.status !== 'confirmed') {
+		merged.status = existing?.status ?? 'confirmed'
+	}
+
+	if (collection === 'character') {
+		if (!Array.isArray(merged.aliases)) {
+			merged.aliases = existing ? (existing as Character).aliases : []
+		}
+	}
+
+	if (collection === 'glossary') {
+		const written =
+			typeof rawInput.written === 'string'
+				? rawInput.written
+				: typeof rawInput.translated === 'string'
+					? rawInput.translated
+					: typeof merged.written === 'string'
+						? merged.written
+						: undefined
+		const pronunciation =
+			typeof rawInput.pronunciation === 'string'
+				? rawInput.pronunciation
+				: typeof rawInput.ruby === 'string'
+					? rawInput.ruby
+					: typeof merged.pronunciation === 'string'
+						? merged.pronunciation
+						: undefined
+		if (written !== undefined) {
+			merged.written = written
+			merged.translated = written
+		}
+		if (pronunciation !== undefined) {
+			merged.pronunciation = pronunciation
+			merged.ruby = pronunciation
+		}
+		if (typeof merged.category !== 'string' || merged.category.length === 0) {
+			merged.category = 'term'
+		}
+	}
+
+	return merged as unknown as BibleEntryByCollection[BibleCollectionName]
+}

@@ -8,6 +8,7 @@ import {
 	projectFiles,
 } from '@novelive/format/model'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { createCreatorRuntime } from '../../packages/creator/src/app/host'
 import {
 	type CreatorFrame,
 	validatedEvent,
@@ -16,9 +17,8 @@ import {
 	bibleChangedEvent,
 	chapterChangedEvent,
 } from '../../packages/creator/src/contract/events'
-import { ProjectEditor } from '../../packages/creator/src/editor/history'
+import { ProjectEditor } from '../../packages/creator/src/editor/revisions/editor'
 import { Project } from '../../packages/creator/src/project'
-import { createCreatorRuntime } from '../../packages/creator/src/runtime'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const volumeId = 'v0001'
@@ -53,7 +53,7 @@ async function fixture({ published = true } = {}) {
 		volumeIds: [volumeId],
 	})
 	try {
-		project.tasks.registerWork({ workId, title: '灯火' })
+		project.registerWork({ workId, title: '灯火' })
 		await project.write(projectFiles.volume(volumeId), {
 			formatVersion,
 			volumeId,
@@ -158,7 +158,7 @@ describe('chapter.changed / bible.changed event schemas', () => {
 })
 
 describe('ProjectEditor chapter.changed notifications', () => {
-	test('editLine and undo publish the committed revision with their reason', async () => {
+	test('editLine publishes the committed revision with its reason', async () => {
 		using project = await fixture()
 		const fired: { chapterId: string; revision: string; reason: string }[] = []
 		const editor = new ProjectEditor(
@@ -185,18 +185,6 @@ describe('ProjectEditor chapter.changed notifications', () => {
 		expect(fired).toEqual([
 			{ chapterId, revision: edited.revision, reason: 'edit' },
 		])
-		const undone = await editor.undo({
-			workId,
-			chapterId,
-			editorId: opened.editorId,
-			expectedRevision: edited.revision,
-		})
-		expect(fired.at(-1)).toEqual({
-			chapterId,
-			revision: undone.chapter.revision,
-			reason: 'undo',
-		})
-		expect(fired).toHaveLength(2)
 	})
 
 	test('opening a chapter whose scene files were never written throws unpublished', async () => {
@@ -264,7 +252,7 @@ describe('runtime event publication', () => {
 				(frame) => frame.envelope.event.type === 'chapter.changed',
 			)
 			expect(changed).toBeDefined()
-			if (!changed || changed.envelope.event.type !== 'chapter.changed')
+			if (changed?.envelope.event.type !== 'chapter.changed')
 				throw new Error('chapter.changed missing')
 			expect(changed.envelope.scope).toBe('work')
 			expect(changed.envelope.scopeId).toBe(workId)

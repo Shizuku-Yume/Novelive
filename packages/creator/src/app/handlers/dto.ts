@@ -1,0 +1,562 @@
+import type { ImageContent } from '@earendil-works/pi-ai'
+import { compile } from '@earendil-works/pi-schema'
+import { looksLikeScriptText, type UiCard } from '../../agent-runtime'
+import type { DraftContent } from '../../contract'
+import {
+	type CrewQueueSnapshotDto,
+	formatAttachmentUrl,
+	type ProposalDto,
+	type RoleModelBinding,
+	type RoleRuleDto,
+	type SessionEntryDto,
+	type SessionSummaryDto,
+} from '../../contract'
+import { roleModelBindingSchema } from '../../contract/settings'
+import {
+	CREW_ROLE_MODEL_DEFAULTS,
+	type CrewProductionRoleKey,
+	type CrewRoleModelBinding,
+	type EffectiveWorkflowPlan,
+	getRoleDefinition,
+	listClearedGates,
+	manualChecks,
+	PAINTER_VARIANT_DEFAULT_SLOT,
+	type ProductionQueueSnapshot,
+	type WorkRoleModelOverrides,
+} from '../../crew'
+import {
+	type AnchorKind,
+	type AssetRecord,
+	actionKindDisplayLabel,
+	CREW_ROLES,
+	type CrewRole,
+	createDisplayTextResolver,
+	type DomainProject,
+	type ProposalRecord,
+	type RoleRuleRecord,
+	type SessionEntryRecord,
+	type SessionRecord,
+} from '../../domain'
+import { chapterAssetIds } from '../../domain/board'
+import { resolveAssetAnchor } from '../../domain/sessions'
+import {
+	CREW_TOOL_DISPLAY_OPTIONS,
+	inferAssetKindFromId,
+	resolveCardDisplayText,
+	sanitizeFocus,
+	sessionActivity,
+	stripRawErrorFromCard,
+} from '../services'
+import type { CrewHandlerContext } from './types'
+
+export {
+	CREW_TOOL_DISPLAY_OPTIONS,
+	inferAssetKindFromId,
+	resolveCardDisplayText,
+	stripRawErrorFromCard,
+}
+
+export const IMAGE_EXT_TO_MIME: Record<string, ImageContent['mimeType']> = {
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.webp': 'image/webp',
+	'.gif': 'image/gif',
+}
+
+export const ALL_MEMBER_MODEL_ROLES: readonly CrewProductionRoleKey[] = [
+	...CREW_ROLES,
+	'painterVariant',
+]
+
+export function isPlainRecord(
+	value: unknown,
+): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function defaultBindingForMemberRole(
+	role: CrewProductionRoleKey,
+): RoleModelBinding {
+	if (role === 'painterVariant') {
+		return PAINTER_VARIANT_DEFAULT_SLOT
+	}
+	return CREW_ROLE_MODEL_DEFAULTS[role]
+}
+
+const modelBinding = compile(roleModelBindingSchema)
+
+export function readWorkMemberOverrides(
+	metadata: Record<string, unknown> | undefined,
+): WorkRoleModelOverrides {
+	if (!metadata || !isPlainRecord(metadata.memberModelOverrides)) {
+		return {}
+	}
+	const raw = metadata.memberModelOverrides
+	const out: WorkRoleModelOverrides = {}
+	for (const role of ALL_MEMBER_MODEL_ROLES) {
+		const val = raw[role]
+		if (modelBinding.check(val)) out[role] = val
+	}
+	return out
+}
+
+export function toMemberModelBindingDto(
+	role: CrewProductionRoleKey,
+	workOverrides: WorkRoleModelOverrides,
+	globalRoleModels?: Partial<
+		Record<CrewProductionRoleKey, CrewRoleModelBinding>
+	>,
+) {
+	const workOverride = workOverrides[role] ?? null
+	const globalBinding = globalRoleModels?.[role]
+	const effectiveBinding =
+		workOverride ?? globalBinding ?? defaultBindingForMemberRole(role)
+	return {
+		role,
+		binding: workOverride as RoleModelBinding | null,
+		effectiveBinding: effectiveBinding as RoleModelBinding,
+		overridden: workOverride !== null,
+	}
+}
+
+function extractTextFromPiMessage(
+	workId: string,
+	rawMessage: Record<string, unknown>,
+): {
+	messageRole?: 'user' | 'assistant' | 'toolResult' | 'system'
+	text?: string
+	attachments?: SessionEntryDto['attachments']
+	isError?: boolean
+} {
+	const role =
+		rawMessage.role === 'user' ||
+		rawMessage.role === 'assistant' ||
+		rawMessage.role === 'toolResult' ||
+		rawMessage.role === 'system'
+			? rawMessage.role
+			: undefined
+
+	const textParts: string[] = []
+	const attachments: NonNullable<SessionEntryDto['attachments']> = []
+
+	if (typeof rawMessage.content === 'string') {
+		textParts.push(rawMessage.content)
+	} else if (isPlainRecord(rawMessage.content)) {
+		if (
+			rawMessage.content.type === 'text_ref' &&
+			typeof rawMessage.content.preview === 'string'
+		) {
+			textParts.push(rawMessage.content.preview)
+		} else if (
+			rawMessage.content.type === 'text' &&
+			typeof rawMessage.content.text === 'string'
+		) {
+			textParts.push(rawMessage.content.text)
+		}
+	} else if (Array.isArray(rawMessage.content)) {
+		for (const block of rawMessage.content) {
+			if (!isPlainRecord(block)) continue
+			if (block.type === 'text' && typeof block.text === 'string') {
+				textParts.push(block.text)
+			} else if (
+				block.type === 'text_ref' &&
+				typeof block.preview === 'string'
+			) {
+				textParts.push(block.preview)
+			} else if (
+				block.type === 'attachment_ref' &&
+				typeof (block.attachmentPath ?? block.relativePath) === 'string'
+			) {
+				const relPath =
+					typeof block.attachmentPath === 'string'
+						? block.attachmentPath
+						: (block.relativePath as string)
+				attachments.push({
+					relativePath: relPath,
+					url: formatAttachmentUrl(workId, relPath),
+					mimeType:
+						typeof block.mimeType === 'string' ? block.mimeType : 'image/png',
+				})
+			}
+		}
+	}
+
+	return {
+		...(role ? { messageRole: role } : {}),
+		...(textParts.length > 0 ? { text: textParts.join('\n') } : {}),
+		...(attachments.length > 0 ? { attachments } : {}),
+		...(typeof rawMessage.isError === 'boolean'
+			? { isError: rawMessage.isError }
+			: {}),
+	}
+}
+
+export function toSessionEntryDto(
+	project: DomainProject,
+	workId: string,
+	entry: SessionEntryRecord,
+): SessionEntryDto {
+	const focus = sanitizeFocus(entry.focus)
+	const resolveDisplay = createDisplayTextResolver(
+		project,
+		workId,
+		CREW_TOOL_DISPLAY_OPTIONS,
+	)
+	if (focus?.label !== undefined) {
+		focus.label = resolveDisplay(focus.label)
+	}
+	const context = entry.content.context as DraftContent | undefined
+	const requested = entry.content.requestedMode
+	const base: SessionEntryDto = {
+		...(requested === 'auto' ||
+		requested === 'steer' ||
+		requested === 'follow_up'
+			? { requestedMode: requested }
+			: {}),
+		...(context?.citations ? { citations: context.citations } : {}),
+		...(context?.page ? { page: context.page } : {}),
+		...(entry.decisionRef ? { decisionRef: entry.decisionRef } : {}),
+		...(entry.replyToEntryId ? { replyToEntryId: entry.replyToEntryId } : {}),
+		origin: entry.origin,
+		executorRole: entry.executorRole,
+		taskId: entry.taskId,
+		executionId: entry.executionId,
+		effectiveAt: entry.effectiveAt,
+		entryId: entry.entryId,
+		sessionId: entry.sessionId,
+		seq: entry.seq,
+		kind: entry.kind,
+		actor: entry.actor,
+		focus,
+		createdAt: entry.createdAt,
+	}
+
+	if (entry.kind === 'card' && isPlainRecord(entry.content.card)) {
+		return {
+			...base,
+			card: resolveCardDisplayText(
+				stripRawErrorFromCard(entry.content.card as unknown as UiCard, {
+					project,
+					workId,
+					sessionId: entry.sessionId,
+					executionId: entry.executionId,
+					taskId: entry.taskId,
+				}),
+				resolveDisplay,
+			),
+		}
+	}
+
+	if (entry.kind === 'compaction') {
+		return {
+			...base,
+			compactionSummary: resolveDisplay(
+				typeof entry.content.summary === 'string' ? entry.content.summary : '',
+			),
+			...(typeof entry.content.droppedCount === 'number'
+				? { droppedCount: entry.content.droppedCount }
+				: {}),
+		}
+	}
+
+	if (entry.kind === 'sync') {
+		const syncKind =
+			typeof entry.content.kind === 'string' ? entry.content.kind : 'sync'
+		const syncTitle =
+			typeof entry.content.title === 'string'
+				? resolveDisplay(entry.content.title)
+				: undefined
+		const syncSummary =
+			syncKind === 'review_return_to_writer' &&
+			typeof entry.content.instructions === 'string'
+				? entry.content.instructions
+				: typeof entry.content.summary === 'string'
+					? entry.content.summary
+					: typeof entry.content.reason === 'string'
+						? entry.content.reason
+						: typeof entry.content.message === 'string'
+							? entry.content.message
+							: '同步更新'
+		return {
+			...base,
+			syncKind,
+			...(syncTitle ? { syncTitle } : {}),
+			syncSummary: resolveDisplay(syncSummary),
+		}
+	}
+
+	if (
+		(entry.kind === 'message' || entry.kind === 'tool') &&
+		isPlainRecord(entry.content.message)
+	) {
+		const dto: SessionEntryDto = {
+			...base,
+			...extractTextFromPiMessage(workId, entry.content.message),
+		}
+		if (entry.kind === 'tool') {
+			// 工具结果原文面向模型，界面展示走工具卡；不下发以免带出英文或内部标识。
+			delete dto.text
+			return dto
+		}
+		const displaySummary =
+			typeof entry.content.displaySummary === 'string'
+				? resolveDisplay(entry.content.displaySummary.trim())
+				: ''
+		if (displaySummary.length > 0) {
+			// 派发条目只把创作者摘要下发给界面，模型指令原文留在持久层。
+			dto.displaySummary = displaySummary
+			dto.text = displaySummary
+		} else if (dto.text !== undefined) {
+			const resolved = resolveDisplay(dto.text)
+			// 原始 .nvs 剧本正文只面向模型与校验管线，时间线换创作者可读摘要。
+			dto.text = looksLikeScriptText(resolved)
+				? '剧本草稿已提交，等待校验与落盘。'
+				: resolved
+		}
+		const thinkingDurationMs = entry.content.thinkingDurationMs
+		if (typeof thinkingDurationMs === 'number' && thinkingDurationMs > 0) {
+			dto.thinkingDurationMs = thinkingDurationMs
+		}
+		return dto
+	}
+
+	return base
+}
+
+export function toProposalDto(
+	project: DomainProject,
+	proposal: ProposalRecord,
+): ProposalDto {
+	const resolveDisplay = createDisplayTextResolver(
+		project,
+		proposal.workId,
+		CREW_TOOL_DISPLAY_OPTIONS,
+	)
+	const rawTitle =
+		typeof proposal.summary.title === 'string'
+			? proposal.summary.title.trim()
+			: ''
+	const title =
+		rawTitle.length > 0
+			? resolveDisplay(rawTitle)
+			: actionKindDisplayLabel(proposal.actionKind)
+	const rawSummary =
+		typeof proposal.summary.summary === 'string'
+			? proposal.summary.summary.trim()
+			: ''
+	const summary = rawSummary.length > 0 ? resolveDisplay(rawSummary) : title
+	const fields = Array.isArray(proposal.summary.fields)
+		? proposal.summary.fields
+				.filter(
+					(f): f is { label: string; value: string } =>
+						isPlainRecord(f) &&
+						typeof f.label === 'string' &&
+						typeof f.value === 'string',
+				)
+				.map((f) => ({ ...f, value: resolveDisplay(f.value) }))
+		: undefined
+	return {
+		proposalId: proposal.proposalId,
+		workId: proposal.workId,
+		sessionId: proposal.sessionId,
+		entryId: proposal.entryId,
+		actionKind: proposal.actionKind,
+		status: proposal.status,
+		targetKind: proposal.targetKind,
+		targetId: proposal.targetId,
+		targetRevision: proposal.targetRevision,
+		title,
+		summary,
+		...(fields && fields.length > 0 ? { fields } : {}),
+		createdAt: proposal.createdAt,
+		resolvedAt: proposal.resolvedAt,
+	}
+}
+
+export function toRoleRuleDto(rule: RoleRuleRecord): RoleRuleDto {
+	return {
+		ruleId: rule.ruleId,
+		workId: rule.workId,
+		role: rule.role,
+		scopeChapterId: rule.scopeChapterId,
+		text: rule.text,
+		enabled: rule.enabled,
+		sourceSessionId: rule.sourceSessionId,
+		...(rule.firstChapterEdit && { firstChapterEdit: rule.firstChapterEdit }),
+		createdAt: rule.createdAt,
+	}
+}
+
+export function toSessionSummaryDto(
+	project: DomainProject,
+	session: SessionRecord,
+	pendingBySession?: Map<string, number>,
+): SessionSummaryDto {
+	const pendingCount =
+		pendingBySession?.get(session.sessionId) ??
+		Number(
+			project.database
+				.prepare(
+					"SELECT count(*) n FROM proposal WHERE session_id=? AND status='pending'",
+				)
+				.get(session.sessionId)?.n,
+		)
+	const entry = project.store.sessions.preview(session.sessionId)
+	const resolveDisplay = createDisplayTextResolver(
+		project,
+		session.workId,
+		CREW_TOOL_DISPLAY_OPTIONS,
+	)
+	const dto = entry
+		? toSessionEntryDto(project, session.workId, entry)
+		: undefined
+	const candidate =
+		dto?.text ??
+		dto?.card?.summary ??
+		dto?.syncSummary ??
+		dto?.compactionSummary
+	const lastTextPreview =
+		candidate && resolveDisplay(candidate.trim()).slice(0, 140)
+	return {
+		...sessionActivity(project, session, resolveDisplay),
+		...(lastTextPreview ? { lastTextPreview } : {}),
+		pendingConfirmCount: pendingCount,
+	}
+}
+
+export function toCrewQueueSnapshotDto(
+	snapshot: ProductionQueueSnapshot,
+): CrewQueueSnapshotDto {
+	return {
+		slotState: snapshot.slotState,
+		activeWorkId: snapshot.activeWorkId,
+		entries: snapshot.entries,
+	}
+}
+
+import { describeStep, hasValidInput, latestCheck } from '../../domain/settings'
+export function toWorkflowPlanDto(
+	project: DomainProject,
+	workId: string,
+	volumeId: string,
+	plan: EffectiveWorkflowPlan,
+	chapterId?: string,
+) {
+	return {
+		workId,
+		volumeId,
+		...(chapterId ? { chapterId } : {}),
+		preset: plan.preset,
+		planRevision: plan.planRevision,
+		sourceRevisions: plan.sourceRevisions,
+		manualChecks: manualChecks(plan),
+		batchingMode: plan.batchingMode,
+		steps: plan.steps.map((step, order) => ({
+			...describeStep(
+				step,
+				order,
+				plan.steps,
+				chapterId ? hasValidInput(project, workId, chapterId, step) : false,
+			),
+			...(chapterId && step.options?.kind === 'custom_check'
+				? { check: latestCheck(project, workId, chapterId, step) }
+				: {}),
+			stepId: step.stepId,
+			role: step.role,
+			enabled: step.enabled,
+			gate: step.gate,
+			maxRetries: step.maxRetries,
+			maxReviewRounds: step.maxReviewRounds,
+			batchingMode: step.batchingMode,
+			sourceScope: step.sourceScope,
+			pauseAfter: step.pauseAfter,
+			...(typeof step.options?.pauseNote === 'string'
+				? { pauseNote: step.options.pauseNote }
+				: {}),
+		})),
+		clearedGates: [...listClearedGates(project, workId)],
+	}
+}
+
+export const ANCHOR_KIND_LABELS: Record<AnchorKind, string> = {
+	work: '作品',
+	import: '原文导入',
+	volume: '分卷',
+	bible: '设定集',
+	chapter: '章节',
+	style: '画风',
+	character: '角色',
+	location: '场景',
+	cg: '插画',
+	rule_topic: '规则主题',
+}
+
+export function defaultSessionTitle(
+	role: CrewRole,
+	anchorKind: AnchorKind,
+	anchorLabel: string,
+): string {
+	const title = getRoleDefinition(role).title
+	switch (anchorKind) {
+		case 'work':
+		case 'import':
+		case 'style':
+			return title
+		case 'character':
+			return `${title} · 角色「${anchorLabel}」`
+		case 'location':
+			return `${title} · 场景「${anchorLabel}」`
+		case 'cg':
+			return `${title} · 插画「${anchorLabel}」`
+		default:
+			return `${title} · ${anchorLabel}`
+	}
+}
+
+export function collectChapterRelatedAssetIds(
+	project: DomainProject,
+	workId: string,
+	chapterId: string,
+): string[] {
+	const ids = new Set<string>()
+	for (const id of chapterAssetIds(project, workId, chapterId)) {
+		const asset = project.store.getAsset(workId, id)
+		if (!asset) continue
+		ids.add(asset.assetId)
+		if (
+			asset.kind === 'character' ||
+			asset.kind === 'expression' ||
+			asset.kind === 'location' ||
+			asset.kind === 'variant'
+		) {
+			ids.add(resolveAssetAnchor(workId, asset).anchorId)
+		}
+	}
+	return Array.from(ids)
+}
+
+export async function toBibleAssetDto(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	asset: AssetRecord,
+	provenance?: 'series' | 'volume' | 'work',
+) {
+	const cachePath = await ctx.copyProjectImageToCache(project, asset.filePath)
+	return {
+		assetId: asset.assetId,
+		workId: asset.workId,
+		kind: asset.kind,
+		scopeLevel: asset.scopeLevel,
+		scopeId: asset.scopeId,
+		baseAssetId: asset.baseAssetId,
+		filePath: asset.filePath,
+		...(cachePath ? { cachePath } : {}),
+		status: asset.status,
+		currentContent: asset.currentContent,
+		revision: asset.revision,
+		...(provenance ? { provenance } : {}),
+		...(asset.depicts !== undefined ? { depicts: asset.depicts } : {}),
+		updatedAt: asset.updatedAt,
+	}
+}

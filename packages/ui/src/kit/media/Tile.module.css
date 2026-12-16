@@ -1,0 +1,184 @@
+/* 固定图格：各档尺寸全部取 --tile-* Token，
+   图格不随窗口拉伸；caption 渲染在图框下方；选中外圈描边 + 右上角勾选标。 */
+
+.tile {
+	display: inline-flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	margin: 0;
+	min-width: 0;
+}
+
+/* ---- 固定尺寸图框：data-tile-frame + data-tile-variant 落在此盒上 ---- */
+.frame {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	padding: 0;
+	overflow: hidden;
+	background: var(--color-surface-container);
+	border-radius: var(--radius-media-tile);
+}
+
+.frame::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	pointer-events: none;
+}
+
+.frame img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.frame[data-image-fit="contain"] img,
+.frame:where(:not([data-image-fit])):is(
+		[data-tile-variant="portrait"],
+		[data-tile-variant="look"],
+		[data-strip-aspect="cast"]
+	)
+	img {
+	object-fit: contain;
+	object-position: center;
+}
+
+.frame[data-tile-variant="avatar"] img,
+.frame[data-tile-variant="redraw"] img,
+.frame[data-tile-variant="thumb"] img,
+.frame[data-tile-variant="cover"] img {
+	object-position: top;
+}
+
+.frame[data-tile-variant="expression"] {
+	width: var(--tile-expression);
+	height: var(--tile-expression);
+}
+
+.frame[data-tile-variant="portrait"] {
+	width: var(--tile-portrait-w);
+	height: var(--tile-portrait-h);
+}
+
+.frame[data-tile-variant="scene"] {
+	width: var(--tile-scene-w);
+	height: var(--tile-scene-h);
+}
+
+.frame[data-tile-variant="look"] {
+	width: var(--tile-look-w);
+	height: var(--tile-look-h);
+}
+
+.frame[data-tile-variant="style"] {
+	width: var(--tile-style-w);
+	height: var(--tile-style-h);
+}
+
+.frame[data-tile-variant="redraw"] {
+	width: var(--tile-redraw-w);
+	height: var(--tile-redraw-h);
+}
+
+.frame[data-tile-variant="strip"] {
+	width: calc(var(--tile-strip-h) * 16 / 9);
+	height: var(--tile-strip-h);
+}
+
+.frame[data-tile-variant="strip"][data-strip-aspect="cast"] {
+	width: calc(var(--tile-strip-h) * 3 / 4);
+}
+
+.frame[data-tile-variant="thumb"] {
+	width: var(--tile-strip-h);
+	height: calc(var(--tile-strip-h) * 9 / 16);
+	border-radius: var(--radius-media-thumb);
+}
+
+.frame[data-tile-variant="cover"] {
+	width: var(--tile-cover-w);
+	height: calc(var(--tile-cover-w) * 4 / 3);
+	border-radius: var(--radius-media-thumb);
+	box-shadow: var(--shadow-chip);
+}
+
+.frame[data-tile-variant="cover"][data-cover-size="notice"] {
+	width: var(--tile-cover-notice-w);
+	height: calc(var(--tile-cover-notice-w) * 4 / 3);
+}
+
+.frame[data-tile-variant="avatar"] {
+	width: var(--tile-avatar-md);
+	height: var(--tile-avatar-md);
+	border-radius: var(--radius-full);
+}
+
+.frame[data-tile-variant="avatar"][data-avatar-size="sm"] {
+	width: var(--tile-avatar-sm);
+	height: var(--tile-avatar-sm);
+}
+
+/* ---- 交互：onClick 时整图按钮铺满图框，焦点环画在图框外圈（overflow:hidden 会裁掉按钮外描边） ---- */
+.hit {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+}
+
+.frame:focus-within {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+/* ---- 选中 / 出错外圈 ---- */
+.frame[data-selected="true"] {
+	outline: 2px solid var(--color-primary);
+	outline-offset: 2px;
+}
+
+.frame[data-invalid="true"] {
+	outline: 2px solid var(--color-error);
+	outline-offset: 2px;
+}
+
+.selectedCheck {
+	position: absolute;
+	pointer-events: none;
+	top: var(--space-1);
+	right: var(--space-1);
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-px-2);
+	border-radius: var(--radius-tag);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+/* ---- 图框下方说明 ---- */
+.caption {
+	font-size: var(--text-12);
+	line-height: 1.5;
+	color: var(--color-on-surface-variant);
+}
+
+.tile:has([data-tile-variant="style"]) .caption {
+	text-align: center;
+}
+
+.tile:has([data-tile-variant="style"][data-selected="true"]) .caption {
+	color: var(--color-on-surface);
+	font-weight: 700;
+}

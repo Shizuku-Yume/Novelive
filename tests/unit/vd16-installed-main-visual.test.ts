@@ -3,11 +3,9 @@ import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Project } from '../../packages/creator/src/project'
 import { InstalledPackages } from '../../packages/creator/src/share/installed'
-import {
-	exportProject,
-	initializeExtractedProject,
-} from '../../packages/creator/src/share/project'
+import { initializeExtractedProject } from '../../packages/creator/src/share/project'
 import { tempdir } from '../fixtures/tempdir'
+import { release as exportProject } from '../fixtures/work-packages/release'
 import {
 	workA,
 	workB,
@@ -25,7 +23,7 @@ afterEach(async () => {
 	)
 })
 
-const noopWrites: Parameters<InstalledPackages['install']>[2] = async (
+const noopWrites: Parameters<InstalledPackages['install']>[3] = async (
 	_migrations,
 	publish,
 ) => {
@@ -82,7 +80,13 @@ test('installed package with a main visual exposes src and version in list()', a
 		scope: { level: 'series' },
 	})
 	const { dataDir, library } = await openInstalled(root)
-	await library.install(destination, [], noopWrites, trash)
+	await library.install(
+		destination,
+		[],
+		(await library.inspectPackage(destination)).packageId,
+		noopWrites,
+		trash,
+	)
 
 	const works = await library.list()
 	const entry = works.find((work) => work.workId === workA)
@@ -113,7 +117,13 @@ test('installed package without a main visual exposes no mainVisual field', asyn
 		scope: { level: 'series' },
 	})
 	const { library } = await openInstalled(root)
-	await library.install(destination, [], noopWrites, trash)
+	await library.install(
+		destination,
+		[],
+		(await library.inspectPackage(destination)).packageId,
+		noopWrites,
+		trash,
+	)
 
 	const works = await library.list()
 	expect(works.length).toBeGreaterThan(0)
@@ -134,7 +144,13 @@ test('a newer package version with a redrawn main visual yields a different vers
 		scope: { level: 'series' },
 	})
 	const { library } = await openInstalled(root)
-	await library.install(first, [], noopWrites, trash)
+	await library.install(
+		first,
+		[],
+		(await library.inspectPackage(first)).packageId,
+		noopWrites,
+		trash,
+	)
 	const before = (await library.list()).find((work) => work.workId === workA)
 	if (!before?.mainVisual) throw new Error('Expected mainVisual before update')
 
@@ -146,7 +162,7 @@ test('a newer package version with a redrawn main visual yields a different vers
 		destination: second,
 		scope: { level: 'series' },
 	})
-	const inspection = await library.inspectPath(second)
+	const { works: inspection, packageId } = await library.inspectPackage(second)
 	const approved = inspection.flatMap((entry) =>
 		entry.relation === 'update'
 			? [
@@ -159,7 +175,7 @@ test('a newer package version with a redrawn main visual yields a different vers
 			: [],
 	)
 	expect(approved.some((entry) => entry.workId === workA)).toBe(true)
-	await library.install(second, approved, noopWrites, trash)
+	await library.install(second, approved, packageId, noopWrites, trash)
 	const after = (await library.list()).find((work) => work.workId === workA)
 	if (!after?.mainVisual) throw new Error('Expected mainVisual after update')
 	expect(after.version).toBe(before.version + 1)
@@ -181,7 +197,13 @@ test('second list() call reuses memoized installation visual paths without reope
 		scope: { level: 'series' },
 	})
 	const { library } = await openInstalled(root)
-	await library.install(destination, [], noopWrites, trash)
+	await library.install(
+		destination,
+		[],
+		(await library.inspectPackage(destination)).packageId,
+		noopWrites,
+		trash,
+	)
 
 	const openSpy = vi.spyOn(Project, 'open')
 	const first = (await library.list()).find((work) => work.workId === workA)
@@ -205,7 +227,13 @@ test('old library.json index without mainVisual resolves visuals on open and ski
 		scope: { level: 'series' },
 	})
 	const { dataDir, library: initial } = await openInstalled(root)
-	await initial.install(destination, [], noopWrites, trash)
+	await initial.install(
+		destination,
+		[],
+		(await initial.inspectPackage(destination)).packageId,
+		noopWrites,
+		trash,
+	)
 
 	const indexFile = join(dataDir, 'installed-works', 'library.json')
 	const existingIndex = JSON.parse(await readFile(indexFile, 'utf8')) as Record<

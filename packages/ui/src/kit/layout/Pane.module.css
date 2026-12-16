@@ -1,0 +1,127 @@
+/* T2 面板分列：固定列宽取 --pane-w-*，主列 flex: 1 抬起背景，相邻列以 1px hairline 分隔，
+   各自通过 ScrollArea 独立滚动，并支持 1440 / 1600 两档响应式收起与内嵌折叠区。 */
+
+.pane {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.pane + .pane {
+	border-left: 1px solid var(--hairline);
+}
+
+.main {
+	flex: 1;
+	background: var(--surface-raised);
+}
+
+.main[data-tone="sunken"] {
+	background: var(--surface-sunken);
+}
+
+.fixed {
+	flex: none;
+}
+
+.w240 {
+	width: var(--pane-w-240);
+}
+
+.w260 {
+	width: var(--pane-w-260);
+}
+
+.w280 {
+	width: var(--pane-w-280);
+}
+
+.w300 {
+	width: var(--pane-w-300);
+}
+
+.w320 {
+	width: var(--pane-w-320);
+}
+
+.w340 {
+	width: var(--pane-w-340);
+}
+
+.w420 {
+	width: var(--pane-w-420);
+}
+
+.wIndex {
+	width: var(--pane-w-index);
+}
+
+.wErrorActions {
+	width: var(--pane-w-error-actions);
+}
+
+.wNav {
+	width: var(--pane-w-nav);
+}
+
+.wAside {
+	width: var(--pane-w-aside);
+}
+
+.wInspector {
+	width: var(--pane-w-inspector);
+}
+
+.wExport {
+	width: var(--pane-w-export);
+}
+
+.wForm {
+	width: var(--pane-w-form);
+}
+
+.scroll {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+}
+
+.padDefault {
+	padding: var(--space-5);
+}
+
+.padCompact {
+	padding: var(--space-3);
+}
+
+.padNone {
+	padding: 0;
+}
+
+.collapsedAside {
+	display: none;
+	flex: none;
+	margin-bottom: var(--space-4);
+}
+
+@media (max-width: 1599px) {
+	.collapseBelow1600 {
+		display: none;
+	}
+
+	.collapsedAsideBelow1600 {
+		display: block;
+	}
+}
+
+@media (max-width: 1439px) {
+	.collapseBelow1440 {
+		display: none;
+	}
+
+	.collapsedAsideBelow1440 {
+		display: block;
+	}
+}

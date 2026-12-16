@@ -1,0 +1,11 @@
+.spin {
+	display: inline-flex;
+	flex-shrink: 0;
+	animation: spin var(--dur-spin) linear infinite;
+}
+
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}

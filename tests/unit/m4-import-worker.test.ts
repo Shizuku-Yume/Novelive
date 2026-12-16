@@ -1,5 +1,5 @@
 import { EventEmitter, once } from 'node:events'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
@@ -9,28 +9,21 @@ import { testCipherKey } from '../fixtures/test-cipher'
 const registration = vi.hoisted(() => ({ attempted: [] as string[] }))
 
 vi.mock(
-	'../../packages/creator/src/project/production',
+	'../../packages/creator/src/project/binding',
 	async (importOriginal) => {
 		const actual =
 			await importOriginal<
-				typeof import('../../packages/creator/src/project/production')
+				typeof import('../../packages/creator/src/project/binding')
 			>()
 		return {
 			...actual,
-			createProduction(...args: Parameters<typeof actual.createProduction>) {
-				const service = actual.createProduction(...args)
-				return {
-					...service,
-					async remember(workId: string, projectDir: string) {
-						registration.attempted.push(workId)
-						if (registration.attempted.length === 2) {
-							const first = join(args[0], 'projects', registration.attempted[0])
-							expect(await readFile(first, 'utf8')).toBe(projectDir)
-							throw { code: 'invalid_config', message: 'Registration failed' }
-						}
-						await service.remember(workId, projectDir)
-					},
+			formatBinding(directory: string, title?: string) {
+				const count = registration.attempted.length + 1
+				registration.attempted.push(String(count))
+				if (count === 2) {
+					throw { code: 'invalid_config', message: 'Registration failed' }
 				}
+				return actual.formatBinding(directory, title)
 			},
 		}
 	},

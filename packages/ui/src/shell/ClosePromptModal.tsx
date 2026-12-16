@@ -1,46 +1,19 @@
-import { useEffect, useState } from 'react'
-import { Button } from '../components/Button'
-import { Checkbox } from '../components/Extended'
-import { Modal } from '../components/Modal'
+import { useClosePrompt } from '../features/settings'
 import { scoped } from '../i18n'
+import { Button, Checkbox, Modal } from '../kit'
 import styles from './ClosePromptModal.module.css'
 
 const t = scoped('shell')
 
 /** 关闭窗口询问弹窗：仅在「关闭窗口时」设为每次询问时弹出。 */
 export function ClosePromptModal() {
-	const [open, setOpen] = useState(false)
-	const [remember, setRemember] = useState(false)
-	const [busy, setBusy] = useState(false)
-
-	useEffect(() => {
-		if (!window.novelive?.on) return
-		return window.novelive.on('window.closePrompt', () => {
-			setRemember(false)
-			setBusy(false)
-			setOpen(true)
-		})
-	}, [])
-
-	const respond = (choice: 'tray' | 'quit' | 'cancel') => {
-		if (busy) return
-		if (choice === 'cancel') {
-			setOpen(false)
-			void window.novelive.host.closeAction?.respond('cancel', false)
-			return
-		}
-		setBusy(true)
-		setOpen(false)
-		void window.novelive.host.closeAction
-			?.respond(choice, remember)
-			.finally(() => setBusy(false))
-	}
+	const { open, remember, setRemember, busy, respond } = useClosePrompt()
 
 	return (
 		<Modal
 			open={open}
 			title={t('关闭 Novelive')}
-			width={440}
+			size="compact"
 			closeDisabled={busy}
 			onClose={() => respond('cancel')}
 			footer={

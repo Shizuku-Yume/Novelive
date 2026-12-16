@@ -1,0 +1,131 @@
+.scroll {
+	flex: 1;
+	min-height: 0;
+}
+.bannerWrap {
+	flex: none;
+}
+.stack,
+.memberGroup {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	min-width: 0;
+	gap: var(--space-3);
+	font-size: var(--text-14);
+	overflow-wrap: anywhere;
+}
+.stack {
+	gap: var(--space-4);
+	padding: var(--space-1);
+}
+.heading {
+	font-size: var(--text-16);
+	font-weight: 700;
+}
+.hint {
+	font-size: var(--text-13);
+	line-height: 1.6;
+	color: var(--color-on-surface-variant);
+}
+.decisionActions {
+	display: grid;
+	gap: var(--space-2);
+	width: 100%;
+	flex: 1 1 100%;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.reviewNotes {
+	display: grid;
+	gap: var(--space-3);
+	font-size: var(--text-14);
+	color: var(--color-on-surface);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+.history {
+	padding: var(--space-3);
+	font-size: var(--text-16);
+	font-weight: 700;
+	color: var(--color-on-surface);
+	margin: 0;
+}
+.error {
+	color: var(--color-error);
+	font-size: var(--text-13);
+}
+.actions {
+	display: flex;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+.moreRow {
+	display: flex;
+	justify-content: center;
+}
+.frame {
+	display: flex;
+	align-items: center;
+	gap: var(--space-5);
+	padding-bottom: var(--space-4);
+	border-bottom: 1px solid var(--hairline);
+	line-height: 1.75;
+	overflow-wrap: anywhere;
+}
+.frameText {
+	display: grid;
+	gap: var(--space-2);
+	min-width: 0;
+}
+.frameText span {
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.greeting {
+	margin-block: var(--space-2);
+	font-size: var(--text-14);
+	line-height: 1.75;
+	color: var(--color-on-surface);
+}
+.dock {
+	display: flex;
+	gap: var(--space-2);
+	align-items: center;
+	margin-inline: auto;
+	max-width: var(--reading-w-820);
+}
+.compose {
+	flex: 1;
+	min-width: 0;
+}
+.dockAvatar {
+	width: calc(var(--tile-avatar-md) - var(--space-1));
+	height: calc(var(--tile-avatar-md) - var(--space-1));
+}
+.dockPlaceholder {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	background: var(--surface-sunken);
+}
+.dockPlaceholder .dockTrigger {
+	flex: 1;
+	min-width: 0;
+	min-height: var(--icon-btn-size);
+	padding-inline: var(--space-1);
+	justify-content: flex-start;
+	text-align: start;
+	color: var(--color-outline);
+	font-size: var(--text-14);
+	cursor: pointer;
+}

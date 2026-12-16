@@ -1,3 +1,5 @@
+import { projectErrorCodes } from './project'
+
 /**
  * Machine-readable error kinds and codes the creator backend classifies at
  * the source. The UI maps every entry to a localized sentence; the raw
@@ -119,28 +121,6 @@ export const shareErrorCodes = [
 ] as const
 export type ShareErrorCode = (typeof shareErrorCodes)[number]
 
-function errorCode(error: unknown): string | undefined {
-	if (typeof error !== 'object' || error === null) return undefined
-	if (!('code' in error)) return undefined
-	const { code } = error
-	return typeof code === 'string' ? code : undefined
-}
-
-/**
- * An import/extraction failure carrying its machine-readable code. Import
- * code sites throw this; the command boundary surfaces it as `importFailure`.
- */
-export class ImportFailureError extends Error {
-	override name = 'ImportFailureError'
-	constructor(
-		readonly code: ImportErrorCode,
-		message: string,
-		options?: ErrorOptions,
-	) {
-		super(message, options)
-	}
-}
-
 export type ImportFailure = {
 	status: 'error'
 	format: string
@@ -148,29 +128,40 @@ export type ImportFailure = {
 	detail?: string
 }
 
-/** Classify a raw extraction failure into its import error code. */
-export function importFailure(format: string, error: unknown): ImportFailure {
-	const message = error instanceof Error ? error.message : String(error)
-	return {
-		status: 'error',
-		format,
-		code: importErrorCode(format, error),
-		...(message ? { detail: message } : {}),
-	}
-}
+/** Structured command error codes introduced for the Agent Crew v2 boundary. */
+export const crewErrorCodes = [
+	'rate_limited',
+	'service_unavailable',
+	'tool_loop_stall',
+	'model_stream_idle',
+	'model_repetition_stall',
+	'insufficient_balance',
+	'role_boundary',
+	'proposal_conflict',
+	'attachment_invalid',
+] as const
+export type CrewErrorCode = (typeof crewErrorCodes)[number]
 
-function importErrorCode(format: string, error: unknown): ImportErrorCode {
-	const code = errorCode(error)
-	if (code && (importErrorCodes as readonly string[]).includes(code))
-		return code as ImportErrorCode
-	switch (format) {
-		case 'epub':
-			return 'invalid_epub'
-		case 'pdf':
-			return 'invalid_pdf'
-		case 'markdown':
-			return 'no_body_text'
-		default:
-			return 'invalid_docx'
-	}
-}
+export const commandErrorCodes = [
+	'auth',
+	'not_found',
+	'unsupported',
+	'network',
+	'moderation',
+	'invalid_config',
+	'vision_unsupported',
+	'context_limit',
+	'reasoning_limit',
+	'stale_revision',
+	'unpublished',
+	'cancelled',
+	'validation',
+	'creator_down',
+	'creator_slow',
+	'internal',
+	...importErrorCodes,
+	...projectErrorCodes,
+	...stateErrorCodes,
+	...crewErrorCodes,
+] as const
+export type CommandErrorCode = (typeof commandErrorCodes)[number]

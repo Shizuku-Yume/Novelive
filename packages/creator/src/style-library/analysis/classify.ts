@@ -1,28 +1,16 @@
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
-import {
-	AgentRunError,
-	pool,
-	type RunResult,
-	runStructured,
-} from '../../agent/index.js'
-import { loadPrompt } from '../../agent/prompts.js'
-import type { TextConnection } from '../../models/text/index.js'
-import { SpendBudgetError } from '../../usage/spend.js'
+import { AgentRuntimeError, createConcurrencyPool } from '../../agent-runtime'
+import type { TextConnection } from '../../models'
+import { SpendBudgetError } from '../../usage'
 import {
 	type StepContext,
-	type StyleFigure,
 	type StyleReferenceRecord,
 	StyleStepError,
 	type StyleStepFailureDetail,
 } from '../types.js'
-import {
-	prepareVisionImage,
-	totalsToUsage,
-	usageCapture,
-	visionAgentContext,
-} from './vision.js'
+import { loadPrompt } from './prompts.js'
+import { prepareVisionImage, runVisionStructured } from './vision.js'
 
 /**
  * 人物标签（性别、年龄段，仅有人物时）、彩色还是黑白。黑白图（mono）不作
@@ -57,22 +45,6 @@ const classifyOutput = obj({
 	reason: str({ minLength: 1 }),
 })
 
-type Classification = {
-	assetType: 'sprite' | 'scene' | 'cg'
-	colorMode: 'color' | 'mono'
-	cleanSprite: boolean
-	hasPerson: boolean
-	gender?: 'male' | 'female'
-	age?: 'child' | 'teen' | 'adult' | 'elder'
-	characters: StyleFigure[]
-	reason: string
-}
-type ClassifyInput = {
-	/** sha256 of the image bytes: pins the picture into the input hash. */
-	imageHash: string
-	fileName: string
-}
-
 const classifyPrompt = loadPrompt('style.classify')
 
 async function classifyOne(
@@ -80,62 +52,31 @@ async function classifyOne(
 	connection: TextConnection,
 	reference: StyleReferenceRecord,
 ): Promise<void> {
-	// 用量按图归属：每张图独立的 capture 与内核上下文，并发 lanes 互不相串。
-	const capture = usageCapture()
-	const agentCtx = visionAgentContext(connection, ctx.signal, capture.events)
 	const path = ctx.store.referenceFilePath(ctx.styleId, reference.file)
 	const rawBytes = await readFile(path)
 	const prepared = await prepareVisionImage(rawBytes, reference.file)
-	const input: ClassifyInput = {
-		imageHash: createHash('sha256').update(prepared.bytes).digest('hex'),
-		fileName: reference.file,
-	}
-	const result: RunResult<Classification> = await runStructured(
-		{
-			prompt: classifyPrompt.ref,
-			role: 'visual',
-			cache: 'long',
-			finishTool: {
-				name: 'submit_classification',
-				description:
-					'Submit the classification verdict for this reference image. Submit exactly once.',
+	const result = await runVisionStructured({
+		connection,
+		signal: ctx.signal,
+		systemPrompt: classifyPrompt.render({}),
+		userMessage: [
+			{
+				type: 'text',
+				text: '判定这张参考图，通过 submit_classification 提交。\n\nClassify the reference image and submit the verdict through the submit_classification tool.',
 			},
-			system: () => [{ title: 'role', body: classifyPrompt.render({}) }],
-			context: () => [
-				{
-					type: 'text' as const,
-					text: '判定这张参考图，通过 submit_classification 提交。',
-				},
-				{
-					type: 'image' as const,
-					mimeType: prepared.mimeType,
-					data: prepared.bytes.toString('base64'),
-				},
-			],
-			task: () =>
-				'Classify the reference image and submit the verdict through the submit_classification tool.',
-			tools: [],
-			output: classifyOutput,
-			verifierVersion: '2',
-			budget: { turns: 2, softAt: 1 },
-			onExhausted: 'escalate',
-			scope: {
-				stage: 'style-library-classify',
-				key: `style-library-classify:${ctx.styleId}:${reference.id}`,
+			{
+				type: 'image',
+				mimeType: prepared.mimeType,
+				data: prepared.bytes.toString('base64'),
 			},
-		},
-		input,
-		agentCtx,
-	)
-	if (result.status === 'escalated')
-		throw new Error(`分类模型没有给出判定：${result.reason}`)
+		],
+		toolName: 'submit_classification',
+		toolDescription:
+			'Submit the classification verdict for this reference image. Submit exactly once.',
+		outputSchema: classifyOutput,
+		recordUsage: ctx.recordUsage,
+	})
 	if (result.status === 'policy_blocked') throw new Error('分类被内容策略拦截')
-	// 用量每张图记一行：即使后面的落盘失败，已花的钱也不丢。
-	ctx.recordUsage.text(
-		connection.model,
-		totalsToUsage(capture.totals, agentCtx.model),
-		agentCtx.model,
-	)
 	const value = result.value
 	const cleanSprite = value.assetType === 'sprite' && value.cleanSprite
 	const figures = cleanSprite ? [] : value.characters.slice(0, 3)
@@ -168,7 +109,7 @@ async function classifyOne(
 export async function runClassify(ctx: StepContext): Promise<void> {
 	if (!ctx.vision) throw new Error('视觉模型未配置，无法分类参考图')
 	const vision = ctx.vision
-	const lanes = pool(3)
+	const lanes = createConcurrencyPool(3)
 	const failures: StyleStepFailureDetail[] = []
 	const attempted = new Set<string>()
 	let done = 0
@@ -213,7 +154,7 @@ export async function runClassify(ctx: StepContext): Promise<void> {
 					} catch (error) {
 						// 取消与用量拒绝是整批的硬停止，不是单张的分类结果：
 						// 中断按 pending 处理（runner 负责），不记失败。
-						if (error instanceof AgentRunError && error.kind === 'cancelled')
+						if (error instanceof AgentRuntimeError && error.code === 'aborted')
 							throw error
 						for (
 							let current: unknown = error;

@@ -140,6 +140,7 @@ export interface PlayerStage {
 	 * 渲染器、画布与未变化素材的纹理保留；资源地址变化的素材重新加载。
 	 */
 	play(params: PlaybackParams): Promise<PlayerPlayback>
+	reloadAssets(assetIds?: readonly string[]): Promise<void>
 	thumbnail(visibleHeight?: number): Promise<Uint8Array>
 	destroy(): Promise<void>
 }
@@ -175,7 +176,9 @@ export async function mountPlayerStage(
 
 	let state = emptyStage()
 	let generation = 0
-	let current: { stop(): void } | undefined
+	let current:
+		| { playback: PlayerPlayback; stop(): void; upcoming(): readonly string[] }
+		| undefined
 	let destroyed = false
 
 	function commit(
@@ -187,6 +190,7 @@ export async function mountPlayerStage(
 		onReady?: () => void,
 	) {
 		return (async () => {
+			if (destroyed || gen !== generation) return
 			renderer.complete()
 			await assets.sync([...stageAssets(state), ...stageAssets(next)], upcoming)
 			if (destroyed || gen !== generation) return
@@ -194,6 +198,9 @@ export async function mountPlayerStage(
 			state = structuredClone(next)
 			onReady?.()
 			await animation
+			// reset() completes the previous animation during play(). Its cleanup
+			// must not evict assets already requested by the new playback.
+			if (destroyed || gen !== generation) return
 			await assets.sync(stageAssets(state), upcoming)
 		})()
 	}
@@ -542,19 +549,36 @@ export async function mountPlayerStage(
 				controller.abort()
 				// 播放结束即暗场：文本与画布都从 DOM 撤下，效果等同旧实现的
 				// 整体销毁；渲染器状态由下一轮 play 的 reset 统一清理。
-				if (current === playback) {
+				if (current?.playback === playback) {
 					overlay.replaceChildren()
 					renderer.app.canvas.remove()
 				}
 			},
 		}
-		current = playback
+		current = {
+			playback,
+			stop: () => playback.stop(),
+			upcoming: () => lookahead(beats, (index >= 0 ? index : startIndex) + 1),
+		}
 		await advance()
 		return playback
 	}
 
+	async function reloadAssets(assetIds?: readonly string[]) {
+		if (destroyed) return
+		const gen = generation
+		assets.invalidate(assetIds)
+		const stageIds = stageAssets(state)
+		const upcoming = current?.upcoming() ?? []
+		await assets.sync(stageIds, upcoming)
+		if (destroyed || gen !== generation) return
+		if (!current || !renderer.app.canvas.isConnected) return
+		renderer.complete()
+		await renderer.commit(state, assets, [], true)
+	}
 	return {
 		play,
+		reloadAssets,
 		thumbnail: (visibleHeight = 1) => renderer.thumbnail(visibleHeight),
 		async destroy() {
 			if (destroyed) return

@@ -1,4 +1,4 @@
-import type { Command } from './index'
+import type { Command } from './commands'
 
 /**
  * 快读命令的软超时白名单（唯一的一处定义）。这里的命令都只读本地状态、
@@ -14,20 +14,11 @@ export const softTimeoutCommands = [
 	'usage.list',
 	'bible.get',
 	'bible.sourceParagraphs',
-	'agentTrace.workflows',
-	'agentTrace.workflow',
-	'agentTrace.item',
-	'production.get',
-	'production.getQueue',
 	'production.playerStatus',
 	'production.playerChapter',
 	'production.resolveAsset',
-	'chat.list',
-	'chat.get',
 	'editor.snapshot',
-	'editor.history',
 	'editor.imageRevision',
-	'proposal.get',
 	'import.target',
 	'events.list',
 ] as const satisfies readonly Command[]

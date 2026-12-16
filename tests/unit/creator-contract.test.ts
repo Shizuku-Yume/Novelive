@@ -1,21 +1,17 @@
 import { describe, expect, test } from 'vitest'
+import { creatorCommandError } from '../../packages/creator/src/app/command-errors'
+import {
+	ImportFailureError,
+	importFailure,
+} from '../../packages/creator/src/app/import-errors'
 import {
 	clientFrame,
-	creatorCommandError,
 	creatorFrame,
 	importErrorCodes,
-	importFailure,
 	issueKinds,
-	productionChapterRecordEvent,
 	projectErrorCodes,
 } from '../../packages/creator/src/contract'
-import { ImportFailureError } from '../../packages/creator/src/contract/errors'
 import { TextModelError } from '../../packages/creator/src/models/text'
-import {
-	failureKind,
-	ProductionTaskError,
-} from '../../packages/creator/src/scheduler/chapter'
-import { SpendBudgetError } from '../../packages/creator/src/usage/spend'
 
 describe('creator transport schemas', () => {
 	test('call and cancel carry the current generation and request identity', () => {
@@ -44,8 +40,8 @@ describe('creator transport schemas', () => {
 				scopeId: 'app',
 				at: '2026-11-22T00:00:00Z',
 				event: {
-					type: 'production.queue',
-					payload: { active: null, queued: [], inactive: [] },
+					type: 'library.changed',
+					payload: { workId: '1b4833c0-f854-4ca4-aec8-eea2752f030a' },
 				},
 			},
 		}
@@ -137,113 +133,6 @@ describe('structured error kinds', () => {
 			'placeholder',
 		])
 			expect(issueKinds).toContain(code)
-	})
-
-	test('failureKind classifies model and scheduler failures at the source', () => {
-		const wrapped = (
-			code: 'network' | 'moderation' | 'auth' | 'not_found' | 'invalid_config',
-		) =>
-			new ProductionTaskError(
-				code === 'moderation' ? 'moderation' : 'transient',
-				`[${code}] detail`,
-				code,
-			)
-		expect(failureKind(new SpendBudgetError('超出工程预算'))).toBe(
-			'budget_paused',
-		)
-		expect(
-			failureKind(
-				new ProductionTaskError('reasoning_limit', '[reasoning_limit] none'),
-			),
-		).toBe('reasoning_limit')
-		expect(failureKind(wrapped('moderation'))).toBe('moderation')
-		expect(failureKind(wrapped('network'))).toBe('network')
-		expect(failureKind(wrapped('auth'))).toBe('auth')
-		expect(failureKind(wrapped('not_found'))).toBe('not_found')
-		expect(failureKind(wrapped('invalid_config'))).toBe('invalid_config')
-		expect(failureKind(new ProductionTaskError('final', 'parse failure'))).toBe(
-			'unknown',
-		)
-		expect(failureKind(new Error('plain'))).toBe('unknown')
-	})
-
-	test('bare model errors classify into their issue kinds on the real path', () => {
-		// Production steps rethrow most TextModelErrors bare (only network and
-		// moderation are wrapped into ProductionTaskError); every remaining model
-		// error code must still reach its kind.
-		for (const [code, kind] of [
-			['auth', 'auth'],
-			['not_found', 'not_found'],
-			['invalid_config', 'invalid_config'],
-			['cancelled', 'cancelled'],
-			['internal', 'internal'],
-			['network', 'network'],
-			['moderation', 'moderation'],
-			['reasoning_limit', 'reasoning_limit'],
-			['context_limit', 'context_limit'],
-		] as const)
-			expect(failureKind(new TextModelError(code, `[${code}] detail`))).toBe(
-				kind,
-			)
-		// The chapter overflowing the model context is its own kind, carried by
-		// the model error code itself since the writing-specific subclass is gone.
-		expect(failureKind(new TextModelError('context_limit', 'overflow'))).toBe(
-			'context_limit',
-		)
-	})
-
-	test('chapter records carry errorKind and raw detail, not a localized message', () => {
-		const payload = {
-			workId: '12345678-0000-4000-8000-000000000001',
-			chapterId: 'ch0001',
-			step: 'write',
-			status: 'failed',
-			errorKind: 'network',
-			detail: '[network] Model connection interrupted or unavailable',
-		}
-		expect(
-			productionChapterRecordEvent.check({
-				type: 'production.chapterRecord',
-				payload,
-			}),
-		).toBe(true)
-		expect(
-			productionChapterRecordEvent.check({
-				type: 'production.chapterRecord',
-				payload: { ...payload, errorKind: 'not-a-kind' },
-			}),
-		).toBe(false)
-		expect(
-			productionChapterRecordEvent.check({
-				type: 'production.chapterRecord',
-				payload: { ...payload, message: '运行失败' },
-			}),
-		).toBe(false)
-		expect(
-			productionChapterRecordEvent.check({
-				type: 'production.chapterRecord',
-				payload: {
-					workId: payload.workId,
-					chapterId: 'ch0001',
-					step: 'review',
-					status: 'done',
-				},
-			}),
-		).toBe(true)
-		// IPC-09: the step-identity runId is optional (draw events omit it)
-		// but when present it validates as the journal/event alignment key.
-		expect(
-			productionChapterRecordEvent.check({
-				type: 'production.chapterRecord',
-				payload: { ...payload, runId: 'step-attempt-1' },
-			}),
-		).toBe(true)
-		expect(
-			productionChapterRecordEvent.check({
-				type: 'production.chapterRecord',
-				payload: { ...payload, runId: 42 },
-			}),
-		).toBe(false)
 	})
 
 	test('importFailure classifies typed import errors into importErrorCodes', () => {

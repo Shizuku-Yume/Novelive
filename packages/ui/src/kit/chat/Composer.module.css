@@ -1,0 +1,119 @@
+/* 会话输入条：卡片容器贴在会话面板底部；展开（data-expanded）后在面板内
+   向上长高，上限为面板高度的 --composer-fill（50%），不改变面板盒。
+   --composer-fill 是本模块的局部常量（50% 相对面板，不是物理尺寸）。 */
+
+.composer {
+	--composer-fill: 50%;
+
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	max-height: var(--composer-fill);
+	padding: var(--space-px-10);
+	border: 1px solid var(--glass-border);
+	box-shadow: var(--shadow-glass);
+	border-radius: var(--radius-card);
+	background: var(--surface-raised);
+	transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.composer[data-variant="dock"] {
+	padding: var(--space-2) var(--space-3);
+	background: var(--surface-sunken);
+	border-color: var(--hairline);
+	box-shadow: none;
+}
+
+.extras {
+	max-height: calc(2 * var(--tile-strip-h) + var(--space-2));
+}
+
+.extrasContent {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.extrasContent > * {
+	flex: none;
+}
+
+.leading {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+}
+
+/* 聚焦反馈抬到卡层级：textarea 本体保持无框无晕影 */
+.composer:focus-within {
+	border-color: var(--hairline-strong);
+}
+
+.composer[data-expanded="true"] {
+	height: var(--composer-fill);
+	max-height: var(--composer-fill);
+}
+
+/* 输入行：附件 / 展开 / 发送按钮贴底对齐，随框体长高 */
+.line {
+	display: flex;
+	align-items: flex-end;
+	flex: 1 1 auto;
+	min-height: var(--control-h);
+	gap: var(--space-1);
+}
+
+.textareaShell {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	max-height: 100%;
+}
+
+.textarea {
+	flex: 1;
+	min-width: 0;
+	height: auto;
+	min-height: var(--control-h);
+	max-height: var(--composer-max-h);
+	padding: var(--space-1);
+	border: 0;
+	resize: none;
+	field-sizing: content;
+	background: none;
+	box-shadow: none;
+	outline: none;
+	color: inherit;
+	font-size: var(--text-14);
+	line-height: 1.6;
+}
+
+.composer[data-variant="dock"] .line {
+	align-items: center;
+	min-height: var(--icon-btn-size);
+	gap: var(--space-3);
+}
+
+.composer[data-variant="dock"] .textarea {
+	min-height: var(--icon-btn-size);
+	padding-block: var(--space-1);
+}
+
+/* 卡片已给聚焦反馈；输入本体不出现实线描边或聚焦晕影 */
+.textarea:focus {
+	border-color: transparent;
+	box-shadow: none;
+	outline: none;
+}
+
+.composer[data-expanded="true"] .textareaShell {
+	height: 100%;
+}
+
+.composer[data-expanded="true"] .textarea {
+	height: 100%;
+	max-height: none;
+}

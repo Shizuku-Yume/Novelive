@@ -87,6 +87,23 @@ export const workSchema = obj(
 		appVersion: str({ minLength: 1 }),
 		language: str({ minLength: 1 }),
 		settings: workSettingsSchema,
+		styleReference: opt(
+			obj({
+				styleId: str(),
+				name: str(),
+				version: int({ minimum: 1 }),
+				description: str(),
+				negativePrompts: arr(str()),
+				samples: arr(
+					obj({
+						referenceId: str(),
+						assetType: oneOf(['sprite', 'scene', 'cg']),
+						contentRef: obj({ contentId: str(), path: str() }),
+					}),
+				),
+			}),
+		),
+		sourceWorkId: opt(workId),
 	},
 	open,
 )
@@ -97,6 +114,8 @@ export const chapterSchema = obj(
 		...heading,
 		sceneIds: arr(sceneId, { uniqueItems: true }),
 		published: opt(bool()),
+		sourceChapterId: opt(entityId),
+		sourcePublicationId: opt(str()),
 		paragraphIds: arr(paragraphId, { uniqueItems: true }),
 		cg: arr(obj({ id: entityId, description: str() }, open)),
 	},

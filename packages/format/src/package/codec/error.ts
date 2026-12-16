@@ -4,6 +4,8 @@ export class PackageCodecError extends Error {
 			| 'corrupt_package'
 			| 'unsupported_format'
 			| 'unsupported_reader'
+			| 'stale_export'
+			| 'stale_import'
 			| 'invalid_selection'
 			| 'write_failed'
 			| 'cancelled',

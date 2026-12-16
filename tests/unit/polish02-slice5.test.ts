@@ -6,12 +6,11 @@ import { FileProgressStore } from '../../apps/desktop/src/save-data'
 import { playerProgressRequest } from '../../packages/creator/src/contract/player-progress'
 import { extractPackageContained } from '../../packages/creator/src/share/extract'
 import { openPackage } from '../../packages/format/src/package/codec'
-import { exportPackage } from '../../packages/format/src/package/codec/export'
 import type {
 	SaveEntry,
 	WorkProgress,
 } from '../../packages/player/src/contract'
-import { stageCaptureRect } from '../../packages/ui/src/pages/player/stage-capture'
+import { exportPackage } from '../fixtures/work-packages/codec'
 import { scope, writeProject } from '../fixtures/work-packages/series'
 
 const directories: string[] = []
@@ -226,13 +225,7 @@ test('SHR-1/SHR-2: share contract admits operationId, cancel and progress shapes
 	expect(
 		shareRequest.check({
 			operation: 'export',
-			projectRoot: '/tmp/project',
-			scope: {
-				level: 'work',
-				volumeId: 'vol-a',
-				workId: '00000000-0000-4000-8000-000000000001',
-			},
-			includeSource: false,
+			manifestId: 'preview',
 			destination: '/tmp/x.novelive',
 			operationId: 'op-1',
 		}),
@@ -241,40 +234,6 @@ test('SHR-1/SHR-2: share contract admits operationId, cancel and progress shapes
 		true,
 	)
 	expect(shareRequest.check({ operation: 'cancel' })).toBe(false)
-})
-
-// ---------- IPC-13 / IPC-12：事件驱动的章末等待与装载串行化（UI 行为） ----------
-
-test('IPC-12: serialized chapter loads cancel the superseded call and drop stale results', async () => {
-	const { LoadSerializer } = await import(
-		'../../packages/ui/src/pages/player/load-serializer'
-	)
-	const serializer = new LoadSerializer()
-	const cancelled: string[] = []
-	const makeCall = (name: string) => ({
-		cancel: () => cancelled.push(name),
-	})
-
-	// 第一次装载开始并在途；第二次装载开始时必须取消第一次的在途调用。
-	const first = serializer.begin()
-	const firstCall = makeCall('first')
-	serializer.track(firstCall)
-	const second = serializer.begin()
-	expect(cancelled).toEqual(['first'])
-	// 第一次装载已被超越：它的结果必须丢弃，不得落地。
-	expect(serializer.isCurrent(first)).toBe(false)
-	expect(serializer.isCurrent(second)).toBe(true)
-
-	// finish 只清除仍是当前登记的调用；迟到的 finish 不清掉新装载的在途。
-	const secondCall = makeCall('second')
-	serializer.track(secondCall)
-	serializer.finish(firstCall)
-	const third = serializer.begin()
-	expect(cancelled).toEqual(['first', 'second'])
-	serializer.finish(secondCall)
-	// 已经被第三次 begin 取消过的 second：finish 幂等，不影响第三次。
-	expect(serializer.isCurrent(third)).toBe(true)
-	expect(serializer.isCurrent(second)).toBe(false)
 })
 
 test('PLY-2: an unpublished deep-linked chapter and a work without playable chapters fail distinctly', async () => {
@@ -317,12 +276,13 @@ test('PLY-2: an unpublished deep-linked chapter and a work without playable chap
 		)
 		project.database
 			.prepare(
-				'INSERT INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 0)',
+				"INSERT INTO work (work_id, volume_id, title, status, revision, metadata_json, created_at, updated_at) VALUES (?, 'v1', ?, 'idle', 1, '{}', 0, 0)",
 			)
 			.run(playerWorkId, '测试')
 		project.database
 			.prepare(
-				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'waiting'), (?, 'ch2', 2, 'producing')",
+				`INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at)
+				 VALUES (?, 'ch1', 'v1', '空屋', 1, 'pending', 0, 1, 0, 0), (?, 'ch2', 'v1', '第二章', 2, 'writing', 0, 1, 0, 0)`,
 			)
 			.run(playerWorkId, playerWorkId)
 	}
@@ -400,13 +360,14 @@ test('PLY-2: with no explicit chapter the player loads the first published chapt
 		)
 		project.database
 			.prepare(
-				'INSERT INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 0)',
+				"INSERT INTO work (work_id, volume_id, title, status, revision, metadata_json, created_at, updated_at) VALUES (?, 'v1', ?, 'idle', 1, '{}', 0, 0)",
 			)
 			.run(playerWorkId, '测试')
 		// ch1 制作中、ch2 已发布：无章节参数的装载必须选 ch2。
 		project.database
 			.prepare(
-				"INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, 'ch1', 1, 'producing'), (?, 'ch2', 2, 'published')",
+				`INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at)
+				 VALUES (?, 'ch1', 'v1', '空屋', 1, 'writing', 0, 1, 0, 0), (?, 'ch2', 'v1', '第二章', 2, 'published', 1, 1, 0, 0)`,
 			)
 			.run(playerWorkId, playerWorkId)
 	}
@@ -416,7 +377,9 @@ test('PLY-2: with no explicit chapter the player loads the first published chapt
 	{
 		using project = await Project.open(root)
 		project.database
-			.prepare("UPDATE chapter SET user_state = 'producing' WHERE work_id = ?")
+			.prepare(
+				"UPDATE chapter SET status = 'writing', published = 0 WHERE work_id = ?",
+			)
 			.run(playerWorkId)
 	}
 	const rejected = await loadPlayerChapter(root, playerWorkId, cache).then(
@@ -523,50 +486,4 @@ test('IPC-12: a cancelled chapter load stops copying assets instead of running t
 		join(directory, 'cache-warm'),
 	)
 	expect(loaded.chapter.chapterId).toBe('ch1')
-})
-
-test('PLY-3: the stage capture rect never overflows the content size', () => {
-	// 宿主（progress-ipc）对截图范围有硬校验：x+width / y+height 超出内容
-	// 尺寸即拒。亚像素圆整方向错了就会越界——Math.ceil(x)+Math.floor(width)
-	// 在 x 与 width 同为亚像素时合起来比内容宽多出一个物理像素，存档随之
-	// 失败。换算必须同向 floor 并按视口收钳：舞台 inset:0 贴满视口，测量
-	// 噪声再偏，x+width 也绝不越过内容尺寸。
-	const viewport = { width: 960, height: 540 }
-	// 布局精度 1/64 CSS 像素：inset:0 舞台所有可实现的亚像素漂移下，
-	// x+width 都必须 ≤ 内容宽，且整数对齐时一像素不丢。
-	const cases: { x: number; y: number; width: number; height: number }[] = [
-		{ x: 0, y: 0, width: 960, height: 540 },
-	]
-	for (const k of [1, 7, 19, 32, 63]) {
-		const x = k / 64
-		cases.push({ x, y: x, width: 960 - x, height: 540 - x })
-	}
-	for (const bounds of cases) {
-		const rect = stageCaptureRect(bounds, viewport)
-		expect(Number.isInteger(rect.x)).toBe(true)
-		expect(Number.isInteger(rect.width)).toBe(true)
-		expect(rect.x).toBeGreaterThanOrEqual(0)
-		expect(rect.y).toBeGreaterThanOrEqual(0)
-		expect(rect.x + rect.width).toBeLessThanOrEqual(viewport.width)
-		expect(rect.y + rect.height).toBeLessThanOrEqual(viewport.height)
-		expect(rect.width).toBeGreaterThanOrEqual(1)
-		expect(rect.height).toBeGreaterThanOrEqual(1)
-	}
-	// 恰好整数对齐时不丢尺寸：960×540 的舞台必须截出完整的 960×540。
-	expect(
-		stageCaptureRect({ x: 0, y: 0, width: 960, height: 540 }, viewport),
-	).toEqual({ x: 0, y: 0, width: 960, height: 540 })
-	// float 噪声把右边缘量出视口一 ulp 也不许越界：钳到视口为止。
-	// （0.1+0.2 的经典噪声值 0.30000000000000004，刻意不用精度丢失的字面量。）
-	const drift = 0.1 + 0.2
-	const noisy = stageCaptureRect(
-		{ x: 0.75, y: 0.75, width: 539.25 + drift, height: 539.25 + drift },
-		viewport,
-	)
-	expect(noisy.x + noisy.width).toBeLessThanOrEqual(viewport.width)
-	expect(noisy.y + noisy.height).toBeLessThanOrEqual(viewport.height)
-	// 负起点（窗口边框/滚动偏移）裁剪到 0 时宽度等比收窄，右边缘不动。
-	expect(
-		stageCaptureRect({ x: -10, y: -20, width: 970, height: 560 }, viewport),
-	).toEqual({ x: 0, y: 0, width: 960, height: 540 })
 })

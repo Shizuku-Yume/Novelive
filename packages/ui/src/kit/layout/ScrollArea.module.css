@@ -1,0 +1,52 @@
+.host {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.viewport {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+}
+
+/* Pane 直接放空态，StandardPage 多一层内容容器；只在整页空态时分配剩余高度。 */
+.viewport:has(> [data-empty-placement="page"]),
+.viewport > :has(> [data-empty-placement="page"]) {
+	display: flex;
+	flex-direction: column;
+}
+
+.viewport > :has(> [data-empty-placement="page"]) {
+	min-height: 100%;
+}
+
+.viewport[data-direction="horizontal"] {
+	overflow: auto hidden;
+}
+
+.viewport[data-direction="both"] {
+	overflow: auto;
+}
+
+.viewport[data-fade="true"] {
+	mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		currentColor var(--fade-top),
+		currentColor calc(100% - var(--fade-bottom)),
+		transparent
+	);
+}
+
+.viewport::-webkit-scrollbar {
+	display: none;
+}
+
+/* reduced-motion 由全局 token collapse 统一覆盖（base.css） */

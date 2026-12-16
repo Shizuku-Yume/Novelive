@@ -1,6 +1,6 @@
+import { AgentRuntimeError } from '../../agent-runtime'
 import type { EventEnvelope } from '../../contract'
-import type { TextConnection } from '../../models/text'
-import type { RenderImage } from '../../pipeline/art/production'
+import type { RenderImage, TextConnection } from '../../models'
 import { deriveStyleStatus } from '../status'
 import type { StyleLibraryStore } from '../store'
 import type {
@@ -53,8 +53,9 @@ const stepRunners: Record<StyleStepName, StepRunner> = {
 }
 function isAbortError(error: unknown): boolean {
 	return (
-		error instanceof Error &&
-		(error.name === 'AbortError' || error.name === 'APIUserAbortError')
+		(error instanceof AgentRuntimeError && error.code === 'aborted') ||
+		(error instanceof Error &&
+			(error.name === 'AbortError' || error.name === 'APIUserAbortError'))
 	)
 }
 

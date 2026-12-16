@@ -25,10 +25,32 @@ export function changelogSection(changelog, version) {
 	return body
 }
 
-export function renderNotes(template, version, changes) {
+export function renderNotes({ template, version, changelog }) {
+	const section = changelogSection(changelog, version)
+	const [intro, first, en, second, zh, ...extra] = section
+		.split(/^(###(?:[ \t].*)?)$/m)
+		.map((part) => part.trim())
+	const hasChanges = (body) =>
+		!/^(?:#{1,2}|#{5,6})(?:[ \t]|$)/m.test(body) &&
+		body.replace(/^####(?:[ \t].*)?$/gm, '').trim() !== ''
+	if (
+		intro ||
+		first !== '### English' ||
+		second !== '### 简体中文' ||
+		extra.length ||
+		!hasChanges(en) ||
+		!hasChanges(zh)
+	)
+		throw new Error(
+			`CHANGELOG.md section ${version} requires ### English then ### 简体中文, each with changes and only #### subheadings`,
+		)
+
+	const values = { version, changes_en: en, changes_zh: zh }
 	return `${template
-		.replaceAll('{{changes}}', changes)
-		.replaceAll('{{version}}', version)
+		.replace(
+			/\{\{(version|changes_en|changes_zh)\}\}/g,
+			(_, key) => values[key],
+		)
 		.trim()}\n`
 }
 
@@ -37,7 +59,7 @@ export async function releaseNotes(version) {
 		readFile(`${root}CHANGELOG.md`, 'utf8'),
 		readFile(`${root}.github/release-notes.md`, 'utf8'),
 	])
-	return renderNotes(template, version, changelogSection(changelog, version))
+	return renderNotes({ template, version, changelog })
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

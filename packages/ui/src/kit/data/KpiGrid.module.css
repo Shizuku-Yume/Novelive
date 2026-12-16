@@ -1,0 +1,68 @@
+/* KPI 指标格：raised 小卡，auto-fit 自适应列数（最小列宽取 --tile-redraw-w，
+   常规五格在标准页一行放下，窄容器自然换行不溢出） */
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(
+			auto-fit,
+			minmax(min(var(--tile-redraw-w), 100%), 1fr)
+		);
+	gap: var(--space-3);
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.card {
+	display: grid;
+	gap: var(--space-1);
+	align-content: start;
+	grid-template-columns: minmax(0, 1fr);
+	min-width: 0;
+	padding: var(--space-4) var(--space-5);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	background: var(--surface-raised);
+}
+
+.card[aria-pressed] {
+	cursor: pointer;
+	color: inherit;
+	text-align: start;
+}
+.card[aria-pressed="false"]:hover {
+	background: var(--accent-wash);
+}
+.card[aria-pressed="true"] {
+	border-color: var(--color-primary);
+}
+
+@media (max-width: 1399px) {
+	.card {
+		padding-inline: var(--space-3);
+	}
+}
+
+.label {
+	overflow: hidden;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.value {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+	font-family: var(--font-display);
+	font-size: var(--text-24);
+	font-weight: 700;
+	line-height: 1.4;
+}
+
+.detail {
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+}

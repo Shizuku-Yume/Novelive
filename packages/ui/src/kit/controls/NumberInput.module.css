@@ -1,0 +1,24 @@
+.shell {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+}
+
+/* 原生 number 输入的步进箭头：外观收进控件体系，不要浏览器默认旋转钮 */
+.input {
+	appearance: textfield;
+}
+
+.shell .input {
+	flex: 1;
+	min-width: 0;
+}
+
+.suffix {
+	flex: none;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}

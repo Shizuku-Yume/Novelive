@@ -1,6 +1,5 @@
-import { type UsageConnection, withTextSlot } from '../usage/text-slots'
-import { InvalidConfigError } from './preflight'
-import { validateReplacementRegex } from './replacements'
+import { InvalidConfigError } from '../contract/config-preflight'
+import { validateReplacementRegex } from '../contract/config-replacements'
 import {
 	type Config,
 	type ModelAssignments,
@@ -12,31 +11,40 @@ import {
 	type RoleModelBinding,
 	roleModelDefaults,
 	type TextSlot,
-} from './schema'
+} from '../contract/config-schema'
+import {
+	providerTextConnection,
+	type ResolvedCrewTextModel,
+} from '../infra/config'
+import { type UsageConnection, withTextSlot } from '../infra/usage'
+import { catalogCapabilities, textCapabilities } from './catalog'
 export const defaultProduction: ProductionSettings = {
 	roleModels: {},
 	writer: {
-		defaultPresetId: 'default',
-		presets: [
-			{
-				id: 'default',
-				name: '默认',
-				style: '叙述简洁，对白贴合角色口吻。',
-				constraints: '',
-				replacements: [],
-			},
-		],
+		style: '叙述简洁，对白贴合角色口吻。',
+		constraints: '',
+		replacements: [],
 	},
 }
 
 export function validWriter({ writer }: ProductionSettings) {
-	const ids = new Set(writer.presets.map(({ id }) => id))
-	if (ids.size !== writer.presets.length || !ids.has(writer.defaultPresetId))
-		return false
-	for (const preset of writer.presets) {
-		for (const rule of preset.replacements) {
-			if (validateReplacementRegex(rule.find, rule.flags) !== null) return false
-		}
+	const { sampling } = writer
+	if (sampling) {
+		if (
+			sampling.temperature !== undefined &&
+			sampling.temperature !== null &&
+			!Number.isFinite(sampling.temperature)
+		)
+			return false
+		if (
+			sampling.topP !== undefined &&
+			sampling.topP !== null &&
+			!Number.isFinite(sampling.topP)
+		)
+			return false
+	}
+	for (const rule of writer.replacements) {
+		if (validateReplacementRegex(rule.find, rule.flags) !== null) return false
 	}
 	return true
 }
@@ -68,7 +76,29 @@ export function findProviderModel(
 export function isModelRef(
 	binding: RoleModelBinding | null | undefined,
 ): binding is ModelRef {
-	return typeof binding === 'object' && binding !== null
+	return (
+		typeof binding === 'object' && binding !== null && 'providerId' in binding
+	)
+}
+
+function validLevel(
+	hit: { provider: ModelProvider; model: ProviderModel },
+	level: ModelRef['thinkingLevel'],
+) {
+	return (
+		!level ||
+		textCapabilities(providerTextConnection(hit, level)).thinkingLevel !==
+			undefined
+	)
+}
+
+function pruneRef(
+	hit: { provider: ModelProvider; model: ProviderModel },
+	ref: ModelRef,
+): ModelRef {
+	return validLevel(hit, ref.thinkingLevel)
+		? ref
+		: { providerId: ref.providerId, modelId: ref.modelId }
 }
 
 export function pruneAssignments(
@@ -82,14 +112,18 @@ export function pruneAssignments(
 		if (!ref) continue
 		const hit = findProviderModel(providers, ref)
 		const expectedKind = slot === 'image' ? 'image' : 'text'
-		if (hit && hit.model.kind === expectedKind) next[slot] = ref
+		if (hit && hit.model.kind === expectedKind)
+			next[slot] = slot === 'image' ? ref : pruneRef(hit, ref)
 	}
 	return next
 }
 
 export function pruneRoleModels(
 	providers: ModelProvider[],
-	roleModels: ProductionSettings['roleModels'] | undefined,
+	roleModels:
+		| Partial<Record<ProductionRole, RoleModelBinding | null>>
+		| undefined,
+	assignments: ModelAssignments | undefined,
 ): ProductionSettings['roleModels'] {
 	if (!roleModels) return {}
 	const next: ProductionSettings['roleModels'] = {}
@@ -98,7 +132,11 @@ export function pruneRoleModels(
 		if (!binding) continue
 		if (isModelRef(binding)) {
 			const hit = findProviderModel(providers, binding)
-			if (hit && hit.model.kind === 'text') next[role] = binding
+			if (hit && hit.model.kind === 'text') next[role] = pruneRef(hit, binding)
+		} else if (typeof binding === 'object') {
+			const hit = findProviderModel(providers, assignments?.[binding.slot])
+			next[role] =
+				hit && !validLevel(hit, binding.thinkingLevel) ? binding.slot : binding
 		} else {
 			next[role] = binding
 		}
@@ -106,41 +144,28 @@ export function pruneRoleModels(
 	return next
 }
 
-export type ResolvedTextModel = Config['models']['fast'] & {
-	/** Provider-model vision capability; legacy visual slot implies it. */
-	vision?: boolean
-}
+export type ResolvedTextModel = ResolvedCrewTextModel
 
 function textModelFromProviderHit(
 	hit: { provider: ModelProvider; model: ProviderModel },
 	slot: TextSlot,
+	thinkingLevel?: ModelRef['thinkingLevel'],
 ): ResolvedTextModel {
 	const modelName = hit.model.label?.trim() || hit.model.name
-	return withTextSlot(
-		{
-			format: hit.provider.format,
-			compat: hit.provider.compat,
-			baseUrl: hit.provider.baseUrl,
-			apiKey: hit.provider.apiKey,
-			model: hit.model.name,
-			contextWindow: hit.model.contextWindow ?? null,
-			...(hit.model.maxOutputTokens !== undefined
-				? { maxOutputTokens: hit.model.maxOutputTokens }
-				: {}),
-			...(hit.model.vision !== undefined ? { vision: hit.model.vision } : {}),
-		},
-		slot,
-		{
-			providerName: hit.provider.name,
-			connection: `${hit.provider.name} / ${modelName}`,
-		},
-	)
+	return withTextSlot(providerTextConnection(hit, thinkingLevel), slot, {
+		providerName: hit.provider.name,
+		connection: `${hit.provider.name} / ${modelName}`,
+	})
 }
 
 export function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 	const hit = findProviderModel(config.providers, config.assignments?.[slot])
 	if (hit && hit.model.kind === 'text') {
-		return textModelFromProviderHit(hit, slot)
+		return textModelFromProviderHit(
+			hit,
+			slot,
+			config.assignments?.[slot]?.thinkingLevel,
+		)
 	}
 	const { models } = config
 	const legacy = (resolved: Config['models']['fast']): ResolvedTextModel =>
@@ -166,7 +191,7 @@ export function textModel(config: Config, slot: TextSlot): ResolvedTextModel {
 		}
 	}
 	if (slot === 'fast')
-		return withTextSlot(legacy(models.fast), slot, legacyUsage(models.fast))
+		return withTextSlot({ ...models.fast }, slot, legacyUsage(models.fast))
 	const { inheritFast, ...model } = models[slot]
 	if (!inheritFast) return withTextSlot(legacy(model), slot, legacyUsage(model))
 	const { format, compat, baseUrl, apiKey } = models.fast
@@ -183,29 +208,37 @@ export type ResolvedRoleBinding = {
 	source: 'provider' | 'legacy' | 'unassigned'
 }
 
-export function resolveRoleBinding(
+function providerTextHit(
 	config: Config,
-	role: ProductionRole,
-): ResolvedRoleBinding {
-	const defaultSlot = roleModelDefaults[role]
-	const binding = config.production?.roleModels[role]
-	if (isModelRef(binding)) {
-		const hit = findProviderModel(config.providers, binding)
-		if (hit && hit.model.kind === 'text') {
-			return {
-				slot: defaultSlot,
-				directRef: binding,
-				resolved: textModelFromProviderHit(hit, defaultSlot),
-				provider: { id: hit.provider.id, name: hit.provider.name },
-				modelLabel: hit.model.label?.trim() || undefined,
-				source: 'provider',
-			}
-		}
-	}
-	const slot = isModelRef(binding) ? defaultSlot : (binding ?? defaultSlot)
+	slot: TextSlot,
+): { provider: ModelProvider; model: ProviderModel } | undefined {
 	const hit = findProviderModel(config.providers, config.assignments?.[slot])
+	return hit && hit.model.kind === 'text' ? hit : undefined
+}
+
+function isSlotConfigured(config: Config, slot: TextSlot): boolean {
+	if (providerTextHit(config, slot)) return true
+	return Boolean(config.models[slot].model.trim())
+}
+
+export function hasVision(resolved: ResolvedTextModel): boolean {
+	if (resolved.vision !== undefined) return resolved.vision === true
+	return catalogCapabilities(resolved)?.vision === true
+}
+
+function resolveArtSupervisorSlot(config: Config): TextSlot {
+	if (isSlotConfigured(config, 'visual')) return 'visual'
+	if (isSlotConfigured(config, 'main')) {
+		const mainResolved = textModel(config, 'main')
+		if (hasVision(mainResolved)) return 'main'
+	}
+	return 'visual'
+}
+
+function buildSlotBinding(config: Config, slot: TextSlot): ResolvedRoleBinding {
+	const hit = providerTextHit(config, slot)
 	const resolved = textModel(config, slot)
-	if (hit && hit.model.kind === 'text') {
+	if (hit) {
 		return {
 			slot,
 			resolved,
@@ -222,13 +255,68 @@ export function resolveRoleBinding(
 	}
 }
 
+export function resolveSlotBinding(
+	config: Config,
+	requestedSlot: TextSlot,
+): ResolvedRoleBinding {
+	const effectiveSlot =
+		!isSlotConfigured(config, requestedSlot) &&
+		(requestedSlot === 'fast' || requestedSlot === 'writing') &&
+		isSlotConfigured(config, 'main')
+			? 'main'
+			: requestedSlot
+	return buildSlotBinding(config, effectiveSlot)
+}
+
+export function resolveRoleBinding(
+	config: Config,
+	role: ProductionRole,
+): ResolvedRoleBinding {
+	const defaultSlot = roleModelDefaults[role]
+	const binding = config.production?.roleModels[role]
+	if (isModelRef(binding)) {
+		const hit = findProviderModel(config.providers, binding)
+		if (hit && hit.model.kind === 'text') {
+			return {
+				slot: defaultSlot,
+				directRef: binding,
+				resolved: textModelFromProviderHit(
+					hit,
+					defaultSlot,
+					binding.thinkingLevel,
+				),
+				provider: { id: hit.provider.id, name: hit.provider.name },
+				modelLabel: hit.model.label?.trim() || undefined,
+				source: 'provider',
+			}
+		}
+	}
+	const override = typeof binding === 'object' && 'slot' in binding
+	const slot = override
+		? binding.slot
+		: typeof binding === 'string'
+			? binding
+			: defaultSlot
+	const bound =
+		role === 'art_supervisor' && slot === 'visual'
+			? buildSlotBinding(config, resolveArtSupervisorSlot(config))
+			: resolveSlotBinding(config, slot)
+	if (
+		role === 'art_supervisor' &&
+		bound.slot === 'main' &&
+		hasVision(bound.resolved)
+	)
+		bound.resolved.vision = true
+	if (override) bound.resolved.thinkingLevel = binding.thinkingLevel
+	return bound
+}
+
 // Roles whose duties require image input; resolution validates the
 // capability for exactly these. Exported for the preflight table, which
 // reports the same violation as data instead of throwing.
 export const visionRoles: Record<string, true> = {
 	visual: true,
-	'reviewer-visual': true,
-	'illustration-screening': true,
+	art_supervisor: true,
 }
 
 export function requireVisionForRole(
@@ -236,7 +324,7 @@ export function requireVisionForRole(
 	slot: TextSlot,
 	resolved: ResolvedTextModel,
 ): ResolvedTextModel {
-	if (visionRoles[role] && resolved.vision !== true)
+	if (visionRoles[role] && !hasVision(resolved))
 		// Structured problem (CFG-5): the UI localizes and names the role with
 		// a settings deep link; no sentence crosses the wire here. The wire
 		// code stays `vision_unsupported` so existing UI mappings keep their
@@ -247,25 +335,28 @@ export function requireVisionForRole(
 		)
 	return resolved
 }
+export function providerImageConnection(
+	defaults: Config['models']['image'],
+	{ provider, model }: { provider: ModelProvider; model: ProviderModel },
+): Config['models']['image'] {
+	return {
+		...defaults,
+		baseUrl: provider.baseUrl,
+		apiKey: provider.apiKey,
+		model: model.name,
+		quality: model.quality ?? defaults.quality,
+		nativeMaxEdge: model.nativeMaxEdge ?? defaults.nativeMaxEdge,
+		family: model.family,
+		resolution: model.resolution,
+	}
+}
 
 export function imageModel(config: Config): Config['models']['image'] {
 	const hit = findProviderModel(config.providers, config.assignments?.image)
 	if (hit && hit.model.kind === 'image') {
 		const modelName = hit.model.label?.trim() || hit.model.name
 		return withTextSlot(
-			{
-				...config.models.image,
-				baseUrl: hit.provider.baseUrl,
-				apiKey: hit.provider.apiKey,
-				model: hit.model.name,
-				...(hit.model.quality !== undefined
-					? { quality: hit.model.quality }
-					: {}),
-				...(hit.model.nativeMaxEdge !== undefined
-					? { nativeMaxEdge: hit.model.nativeMaxEdge }
-					: {}),
-				...(hit.model.family !== undefined ? { family: hit.model.family } : {}),
-			},
+			providerImageConnection(config.models.image, hit),
 			'image',
 			{
 				providerName: hit.provider.name,
@@ -300,6 +391,34 @@ export function defaultConfig(): Config {
 		theme: 'system',
 		language: 'zh-CN',
 		projectDir: '',
+		purpose: 'create',
+		closeAction: 'ask',
+		creationDefaults: {
+			adaptation: 'balanced',
+			stagingDensity: 'standard',
+			requirements: '',
+			outputResolution: '2K',
+			fidelityReview: true,
+			styleReview: false,
+			workflowPreset: 'default',
+			batchingMode: 'chapter_by_chapter',
+		},
+		notifications: {
+			confirm: true,
+			attention: true,
+			chapterReady: true,
+			workDone: true,
+			sound: true,
+		},
+		playerDefaults: {
+			textMillisecondsPerCharacter: 70,
+			autoPlaySpeedMultiplier: 1,
+			fontSize: 24,
+			dialogueOpacity: 0.9,
+			dialogueStyle: 'default',
+			skipRead: false,
+			fullscreen: false,
+		},
 		models: {
 			fast,
 			main: { ...fast, inheritFast: true },

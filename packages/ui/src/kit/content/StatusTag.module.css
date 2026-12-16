@@ -1,0 +1,50 @@
+/* 语义状态标签：--radius-tag 同心小胶囊 + text 500/tabular-nums + nowrap，
+   无圆点指示，纯 Tokens 配色（原 Card.module.css .chip + StatusTag.module.css 合并） */
+
+.tag {
+	display: inline-flex;
+	align-items: center;
+	flex: none;
+	border-radius: var(--radius-tag);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.35;
+	white-space: nowrap;
+}
+
+.sizeSm {
+	gap: var(--space-1);
+	padding: var(--space-px-2) var(--space-px-6);
+	font-size: var(--text-12);
+}
+
+.sizeMd {
+	gap: var(--space-px-5);
+	padding: var(--space-px-3) var(--space-2);
+	font-size: var(--text-13);
+}
+
+.toneNeutral {
+	background: var(--surface-sunken);
+	color: var(--color-on-surface-variant);
+}
+
+.toneActive {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.toneSuccess {
+	background: var(--color-success-container);
+	color: var(--color-success);
+}
+
+.toneWarning {
+	background: var(--color-warning-container);
+	color: var(--color-on-warning-container);
+}
+
+.toneError {
+	background: var(--color-error-container);
+	color: var(--color-on-error-container);
+}

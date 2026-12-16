@@ -43,8 +43,9 @@ test('M0 desktop shell renders the empty library and connects to a real creator'
 			page.getByRole('heading', { name: '书库', exact: true }),
 		).toBeVisible()
 		await expect(
-			page.getByRole('heading', { name: '书库还是空的' }),
+			page.getByRole('button', { name: '前往模型设置' }),
 		).toBeVisible()
+		await expect(page.getByRole('button', { name: '导入作品包' })).toBeVisible()
 		await expect(
 			page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
 		).toHaveText('创作端已就绪')

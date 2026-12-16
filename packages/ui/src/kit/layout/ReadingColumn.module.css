@@ -1,0 +1,44 @@
+/* 主列阅读宽容器：居中限宽 720 / 760 / 820 / 880 / board（1120px）。 */
+
+.column {
+	width: 100%;
+	min-width: 0;
+	margin-inline: auto;
+}
+
+.w720 {
+	max-width: var(--reading-w-720);
+}
+
+.w760 {
+	max-width: var(--reading-w-760);
+}
+
+.w820 {
+	max-width: var(--reading-w-820);
+}
+
+.w880 {
+	max-width: var(--reading-w-880);
+}
+
+.wBoard {
+	max-width: var(--board-w);
+}
+
+.form {
+	max-width: var(--container-max);
+	margin-inline: 0;
+}
+
+.form:has([data-empty-placement="page"]) {
+	max-width: none;
+	min-height: 100%;
+}
+
+.fillHeight {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}

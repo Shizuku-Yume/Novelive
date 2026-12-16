@@ -1,0 +1,38 @@
+.banner {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-10);
+	padding: var(--space-px-11) var(--space-4);
+	border-radius: var(--radius-card);
+	font-size: var(--text-13);
+	animation: fade-up var(--dur-base) var(--ease-out);
+}
+
+.bannerInfo {
+	background: var(--accent-wash);
+	color: var(--color-on-surface-variant);
+}
+
+.bannerWarning {
+	background: var(--color-warning-container);
+	color: var(--color-on-warning-container);
+	--details-toggle-color: var(--color-on-warning-container);
+	--details-toggle-hover: var(--color-on-warning-container);
+}
+
+.bannerError {
+	background: var(--color-error-container);
+	color: var(--color-on-error-container);
+	--details-toggle-color: var(--color-on-error-container);
+	--details-toggle-hover: var(--color-on-error-container);
+}
+
+.bannerSuccess {
+	background: var(--color-success-container);
+	color: var(--color-success);
+}
+
+.bannerBody {
+	flex: 1;
+	min-width: 0;
+}

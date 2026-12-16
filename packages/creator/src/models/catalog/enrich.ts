@@ -1,7 +1,11 @@
+import { defaultContextWindow, defaultMaxOutputTokens } from '../../config'
 import {
-	getBuiltinModels,
-	getBuiltinProviders,
-} from '@earendil-works/pi-ai/providers/all'
+	type CrewTextCompat,
+	type CrewTextFormat,
+	catalogModel,
+	defaultThinkingLevels,
+	supportedLevels,
+} from '../../infra/config'
 import {
 	clampMaxOutput,
 	type EnrichedModelResult,
@@ -9,7 +13,6 @@ import {
 	type FailedSource,
 	MIN_CONTEXT_WINDOW,
 	type ModelCapabilities,
-	stripVendor,
 	toPositiveInt,
 } from './match'
 import {
@@ -24,21 +27,18 @@ import {
 	type OpenRouterModelEntry,
 } from './openrouter'
 
+type Wire = { format: CrewTextFormat; compat: CrewTextCompat }
+
 /**
  * Exact-only match against the pi-ai built-in catalog: full id, then
  * vendor-stripped id. No key normalization — a name that differs from the
  * catalog id by punctuation does not match.
  */
-function matchBuiltinCatalog(queryName: string): ModelCapabilities | undefined {
-	const raw = queryName.trim().toLowerCase()
-	if (!raw) return undefined
-	const queryBare = stripVendor(raw)
-	const allModels = getBuiltinProviders().flatMap((provider) =>
-		getBuiltinModels(provider),
-	)
-	const hit =
-		allModels.find((model) => model.id.toLowerCase() === raw) ??
-		allModels.find((model) => stripVendor(model.id.toLowerCase()) === queryBare)
+function matchBuiltinCatalog(
+	model: string,
+	wire: Wire,
+): ModelCapabilities | undefined {
+	const hit = catalogModel({ model, ...wire })
 	if (!hit) return undefined
 	const contextWindow = toPositiveInt(hit.contextWindow, MIN_CONTEXT_WINDOW)
 	const maxOutputTokens = clampMaxOutput(
@@ -50,6 +50,7 @@ function matchBuiltinCatalog(queryName: string): ModelCapabilities | undefined {
 		: undefined
 	return {
 		matchedId: hit.id,
+		thinkingLevels: supportedLevels(hit, wire.format),
 		...(contextWindow !== undefined ? { contextWindow } : {}),
 		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
 		...(vision !== undefined ? { vision } : {}),
@@ -72,6 +73,7 @@ function enrichOne(
 	model: { id: string; name: string },
 	data: SourceData,
 	providerHost: string | undefined,
+	wire: Wire,
 ): EnrichedModelResult {
 	const modelName = model.name
 	const layers: {
@@ -94,16 +96,17 @@ function enrichOne(
 			: undefined,
 	})
 	layers.push({ source: 'models.dev', caps: modelsDev?.cross })
-	layers.push({ source: 'builtin', caps: matchBuiltinCatalog(modelName) })
+	layers.push({ source: 'builtin', caps: matchBuiltinCatalog(modelName, wire) })
 
 	const present = layers.filter(
 		(layer): layer is { source: EnrichSource; caps: ModelCapabilities } =>
 			layer.caps !== undefined,
 	)
-	if (present.length === 0) return { id: model.id, matched: false }
 
 	const fieldSources: EnrichSource[] = []
-	const pick = <K extends 'contextWindow' | 'maxOutputTokens' | 'vision'>(
+	const pick = <
+		K extends 'contextWindow' | 'maxOutputTokens' | 'vision' | 'thinkingLevels',
+	>(
 		key: K,
 	): ModelCapabilities[K] | undefined => {
 		for (const layer of present) {
@@ -116,17 +119,22 @@ function enrichOne(
 		return undefined
 	}
 
-	const contextWindow = pick('contextWindow')
-	const maxOutputTokens = clampMaxOutput(pick('maxOutputTokens'), contextWindow)
+	const contextWindow = pick('contextWindow') ?? defaultContextWindow
+	const maxOutputTokens = Math.min(
+		pick('maxOutputTokens') ?? defaultMaxOutputTokens,
+		contextWindow,
+	)
 	const vision = pick('vision')
+	const thinkingLevels = pick('thinkingLevels') ?? defaultThinkingLevels
 	const sources = [...new Set(fieldSources)]
 	return {
 		id: model.id,
-		matched: true,
-		matchedId: present[0].caps.matchedId,
+		matched: present.length > 0,
+		...(present.length ? { matchedId: present[0].caps.matchedId } : {}),
 		...(sources.length > 0 ? { sources } : {}),
-		...(contextWindow !== undefined ? { contextWindow } : {}),
-		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+		contextWindow,
+		maxOutputTokens,
+		thinkingLevels,
 		...(vision !== undefined ? { vision } : {}),
 	}
 }
@@ -152,13 +160,15 @@ function isCancellation(error: unknown, signal: AbortSignal | undefined) {
 /**
  * Fetches both catalogs concurrently and fills model capabilities per field
  * by source precedence. A source that fails (network, HTTP, malformed
- * payload) is reported in `failedSources` while the other still contributes;
- * if every network source fails the command throws `{ code: 'network' }`.
+ * payload) is reported in `failedSources`. Offline additions still use pi's
+ * catalog and the per-field defaults for private models.
  */
 export async function enrichModels(
 	models: { id: string; name: string }[],
 	options: {
 		providerBaseUrl?: string
+		format?: CrewTextFormat
+		compat?: CrewTextCompat
 		signal?: AbortSignal
 		fetch?: typeof fetch
 		openrouterUrl?: string
@@ -225,17 +235,16 @@ export async function enrichModels(
 		})
 	}
 
-	if (!data.openrouter && !data.modelsDev) {
-		throw {
-			code: 'network',
-			message: failedSources.map(({ message }) => message).join('；'),
-		}
-	}
-
 	const providerHost = options.providerBaseUrl
 		? new URL(options.providerBaseUrl).host.toLowerCase()
 		: undefined
-	const results = models.map((model) => enrichOne(model, data, providerHost))
+	const wire: Wire = {
+		format: options.format ?? 'openai-completions',
+		compat: options.compat ?? 'auto',
+	}
+	const results = models.map((model) =>
+		enrichOne(model, data, providerHost, wire),
+	)
 	return {
 		results,
 		...(failedSources.length > 0 ? { failedSources } : {}),

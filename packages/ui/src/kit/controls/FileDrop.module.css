@@ -1,0 +1,82 @@
+/* 文件拖放区：虚线 hairline 框 + 下沉底，悬停/拖入/聚焦时 accent-wash 提示 */
+.shell {
+	display: block;
+	width: 100%;
+}
+
+.drop {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-height: var(--file-drop-min-h);
+	padding: var(--space-4);
+	border: 1px dashed var(--hairline-strong);
+	border-radius: var(--radius-inset);
+	background: var(--surface-sunken);
+	color: var(--color-on-surface-variant);
+	text-align: center;
+	cursor: pointer;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.drop:hover,
+.drop:focus-visible,
+.drop[data-dragging="true"] {
+	border-color: var(--accent-border-35);
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.drop[data-dragging="true"] {
+	border-style: solid;
+}
+
+.drop[aria-disabled="true"] {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--icon-btn-header-size);
+	height: var(--icon-btn-header-size);
+	border-radius: var(--radius-control);
+	background: var(--surface-raised);
+	color: var(--color-on-surface-variant);
+}
+
+.title {
+	font-size: var(--text-14);
+	font-weight: 500;
+	color: var(--color-on-surface);
+}
+
+.description {
+	font-size: var(--text-13);
+	font-weight: 400;
+	line-height: 1.5;
+	color: var(--color-on-surface-variant);
+}
+
+.action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: var(--control-h-sm);
+	padding-inline: var(--space-px-10);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-control);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-primary);
+	font-size: var(--text-13);
+	font-weight: 500;
+}

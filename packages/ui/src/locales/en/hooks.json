@@ -1,0 +1,14 @@
+{
+	"{{count}} 个模型角色尚未完成配置": "{{count}} model roles are not fully configured",
+	"{{problem}}：{{roles}}（{{count}}）": "{{problem}}: {{roles}} ({{count}})",
+	"、": ", ",
+	"「{{role}}」角色尚未完成模型配置：{{reason}}": "The {{role}} role is not fully configured: {{reason}}",
+	"上下文长度未知": "context length unknown",
+	"前往模型设置": "Open model settings",
+	"接口地址无效": "invalid endpoint URL",
+	"未分配模型": "no model assigned",
+	"未填写 API Key": "API key missing",
+	"需要支持识图的模型": "needs a vision-capable model",
+	"；": "; ",
+	"查看明细": "View details"
+}

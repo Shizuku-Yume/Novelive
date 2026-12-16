@@ -25,23 +25,9 @@ body,
 }
 
 body {
-	background-color: var(--color-background);
+	background-color: var(--surface-canvas);
 	background-image: var(--page-texture);
 	color: var(--color-on-surface);
 	font: var(--text-14) / 1.5 var(--font-body);
 	-webkit-font-smoothing: antialiased;
-}
-
-button,
-input,
-textarea,
-select {
-	font: inherit;
-}
-
-pre,
-code,
-kbd,
-samp {
-	font-family: var(--font-mono);
 }

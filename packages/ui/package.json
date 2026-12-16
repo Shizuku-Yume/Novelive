@@ -2,6 +2,9 @@
 	"name": "@novelive/ui",
 	"private": true,
 	"type": "module",
+	"exports": {
+		"./locales/*": "./src/locales/*"
+	},
 	"dependencies": {
 		"@assistant-ui/react": "0.15.37",
 		"@codemirror/state": "6.7.6",

@@ -1,7 +1,7 @@
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ImageConfig } from '../../packages/creator/src/models/image'
-import { imageRenderer } from '../../packages/creator/src/pipeline/art/models'
+import { imageRenderer } from '../../packages/creator/src/models/image'
 
 // 本文件的上游全部是注入的 fetch——既不回放（NL_REPLAY 环境在门模式
 // 下是 strict，缺盒带会在注入 fetch 之前抛出；m1b-spend 同款起手式）

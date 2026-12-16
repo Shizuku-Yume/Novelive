@@ -8,23 +8,13 @@ import {
 } from '@novelive/format/model'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
-import { createConfigStore } from '../../packages/creator/src/config'
-import {
-	applyDerivedAccent,
-	saveSettings,
-} from '../../packages/creator/src/editor/rules/settings'
-import { importTxtProject } from '../../packages/creator/src/import/wizard'
+import { createCreatorRuntime } from '../../packages/creator/src/app/host'
+import { applyDerivedAccent } from '../../packages/creator/src/editor/rules/settings'
 import {
 	deriveAccentFromImage,
 	deriveAccentFromPixels,
-} from '../../packages/creator/src/pipeline/art/accent'
+} from '../../packages/creator/src/models/image'
 import { Project } from '../../packages/creator/src/project'
-import { listLibrary } from '../../packages/creator/src/project/library'
-import { createProduction } from '../../packages/creator/src/project/production'
-import { registerCards } from '../../packages/creator/src/project/visual-workbench'
-import { createCreatorRuntime } from '../../packages/creator/src/runtime'
-import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
-import { kernelRequest, kernelSse } from '../fixtures/kernel-sse'
 import { createTestCipher } from '../fixtures/test-cipher'
 
 const workId = 'f947f6e9-b854-4b16-b322-6aad47eb5df8'
@@ -97,7 +87,7 @@ async function seedWorkProject(options?: {
 		title: '海灯',
 		volumeIds: [volumeId],
 	})
-	project.tasks.registerWork({ workId, title: '海灯' })
+	project.registerWork({ workId, title: '海灯' })
 	await project.write(projectFiles.volume(volumeId), {
 		formatVersion,
 		volumeId,
@@ -288,183 +278,5 @@ test('work.restoreDerivedAccent restores derived color over IPC registry when ac
 		expect(restored.settings.accentSource).toBe('main-visual')
 	} finally {
 		await runtime.shutdown()
-	}
-})
-
-test('finalizing and reopening style redraws main visual, updates snapshots, and respects manual accent', async () => {
-	vi.stubEnv('NL_REPLAY', '')
-	const root = await makeTempDir('novelive-main-visual-session-')
-	const sourcePath = join(root, 'book.txt')
-	await writeFile(sourcePath, '第一章 海灯\n海风吹过港口。\n')
-	const imported = await importTxtProject({
-		sourcePath,
-		folder: root,
-		title: '海灯',
-		encoding: 'utf-8',
-	})
-	if (imported.status !== 'ready') throw new Error('Expected ready import')
-	const { projectDir, workId: sessionWorkId } = imported
-	{
-		using seeded = await Project.open(projectDir)
-		await seeded.write(
-			projectFiles.style({ level: 'work', volumeId, workId: sessionWorkId }),
-			{
-				formatVersion,
-				entries: [
-					{
-						id: 'style',
-						status: 'candidate',
-						description: '水彩插画风',
-					},
-				],
-			},
-		)
-		seeded.tasks.registerWork({ workId: sessionWorkId, title: '海灯' })
-		registerCards(seeded, sessionWorkId, [
-			{ cardId: 'style', kind: 'style', firstChapter: false },
-		])
-	}
-
-	const bluePng = await sharp({
-		create: {
-			width: 32,
-			height: 32,
-			channels: 3,
-			background: { r: 25, g: 105, b: 220 },
-		},
-	})
-		.png()
-		.toBuffer()
-	const redPng = await sharp({
-		create: {
-			width: 32,
-			height: 32,
-			channels: 3,
-			background: { r: 220, g: 45, b: 60 },
-		},
-	})
-		.png()
-		.toBuffer()
-
-	let imageCalls = 0
-	const fetch: typeof globalThis.fetch = async (input, init) => {
-		const request = new Request(input, init)
-		if (request.url.includes('/images/')) {
-			imageCalls++
-			const bytes = imageCalls === 1 ? bluePng : redPng
-			return Response.json({
-				data: [{ b64_json: bytes.toString('base64') }],
-			})
-		}
-		const body = await request.json()
-		const { tools } = kernelRequest(body)
-		if (tools.includes('submit_image_slots')) {
-			return kernelSse('submit_image_slots', {
-				subject: '港口灯塔与海面',
-				pose: '自然构图',
-				camera: '远景',
-				lighting: '暮色柔和光线',
-				mood: '宁静',
-			})
-		}
-		if (tools.includes('submit_visual_audit')) {
-			return kernelSse('submit_visual_audit', {
-				identity: 1,
-				anchors: 1,
-				description: 1,
-				style: 1,
-				artifacts: 1,
-				styleItems: {
-					lineWeight: { pass: true, reason: '线条粗细与参考一致。' },
-					skin: { pass: true, reason: '肤色与参考一致。' },
-					shadowDepth: { pass: true, reason: '暗部深浅与参考一致。' },
-					fragmentTexture: { pass: true, reason: '没有参考之外的碎纹理。' },
-				},
-				failedChecks: [],
-				feedback: '',
-			})
-		}
-		throw new Error(`Unexpected text tools: ${tools.join(', ')}`)
-	}
-
-	const config = createConfigStore(root, createTestCipher(), true)
-	await config.update(configuration)
-
-	const production = createProduction(
-		root,
-		config,
-		{ fetch },
-		() => {},
-		() => {},
-		{ tokens: 1_000_000, images: 20 },
-	)
-	try {
-		await production.remember(sessionWorkId, projectDir)
-		const session = await production.get(sessionWorkId)
-		const snap1 = await session.finalizeCard({
-			workId: sessionWorkId,
-			cardId: 'style',
-		})
-		const mv1 = snap1.visual?.mainVisual
-		expect(mv1).toBeTruthy()
-		expect(mv1?.cachePath).toMatch(/^production\/[0-9a-f]{64}\.webp$/)
-		expect(mv1?.createdAt).toBeGreaterThan(0)
-
-		const lib1 = await listLibrary(root)
-		expect(lib1.works[0]?.mainVisual?.src).toBe(mv1?.cachePath)
-		expect(lib1.works[0]?.mainVisual?.version).toBeGreaterThan(0)
-
-		const visualPath = `volumes/${volumeId}/works/${sessionWorkId}/assets/style/main-visual.webp`
-		using pCheck1 = await Project.open(projectDir)
-		const expectedBlue = await deriveAccentFromImage(
-			await pCheck1.readFile(visualPath),
-		)
-		const work1 = await pCheck1.read(projectFiles.work(volumeId, sessionWorkId))
-		expect(work1.settings.accent).toBe(expectedBlue)
-		expect(work1.settings.accentSource).toBe('main-visual')
-		// Reopen style & finalize again -> redraws main visual, updates cachePath + createdAt, re-derives accent
-		await session.reopenCard({ workId: sessionWorkId, cardId: 'style' })
-		const snap2 = await session.finalizeCard({
-			workId: sessionWorkId,
-			cardId: 'style',
-		})
-		const mv2 = snap2.visual?.mainVisual
-		expect(mv2).toBeTruthy()
-		expect(mv2?.cachePath).not.toBe(mv1?.cachePath)
-		expect(mv2?.createdAt).toBeGreaterThan(mv1?.createdAt ?? 0)
-
-		const lib2 = await listLibrary(root)
-		expect(lib2.works[0]?.mainVisual?.src).toBe(mv2?.cachePath)
-
-		using pCheck2 = await Project.open(projectDir)
-		const expectedRed = await deriveAccentFromImage(
-			await pCheck2.readFile(visualPath),
-		)
-		expect(expectedRed).not.toBe(expectedBlue)
-		const work2 = await pCheck2.read(projectFiles.work(volumeId, sessionWorkId))
-		expect(work2.settings.accent).toBe(expectedRed)
-		expect(work2.settings.accentSource).toBe('main-visual')
-
-		// Now set a manual accent via saveSettings -> reopen + finalize must NOT override manual accent
-		const rev = pCheck2.database
-			.prepare('SELECT settings_rev FROM work WHERE work_id = ?')
-			.get(sessionWorkId) as { settings_rev: number }
-		const { contentRevision } = await import(
-			'../../packages/creator/src/editor/history/storage'
-		)
-		await saveSettings(pCheck2, volumeId, {
-			workId: sessionWorkId,
-			revision: contentRevision([rev.settings_rev, work2.settings]),
-			settings: { ...work2.settings, accent: '#228855' },
-		})
-
-		await session.reopenCard({ workId: sessionWorkId, cardId: 'style' })
-		await session.finalizeCard({ workId: sessionWorkId, cardId: 'style' })
-		using pCheck3 = await Project.open(projectDir)
-		const work3 = await pCheck3.read(projectFiles.work(volumeId, sessionWorkId))
-		expect(work3.settings.accent).toBe('#228855')
-		expect(work3.settings.accentSource).toBe('manual')
-	} finally {
-		await production.close()
 	}
 })

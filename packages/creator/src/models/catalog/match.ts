@@ -7,6 +7,10 @@
  * none. Anything looser invents matches the user did not ask for.
  */
 
+import type { ThinkingLevel } from '@earendil-works/pi-ai'
+
+export { stripVendor } from '../../infra/config'
+
 export type EnrichSource = 'models.dev' | 'openrouter' | 'builtin'
 
 export interface ModelCapabilities {
@@ -14,6 +18,7 @@ export interface ModelCapabilities {
 	contextWindow?: number
 	maxOutputTokens?: number
 	vision?: boolean
+	thinkingLevels?: ThinkingLevel[]
 }
 
 export interface EnrichedModelResult {
@@ -24,6 +29,7 @@ export interface EnrichedModelResult {
 	contextWindow?: number
 	maxOutputTokens?: number
 	vision?: boolean
+	thinkingLevels?: ThinkingLevel[]
 }
 
 export interface FailedSource {
@@ -32,11 +38,6 @@ export interface FailedSource {
 }
 
 export const MIN_CONTEXT_WINDOW = 4096
-
-export function stripVendor(id: string): string {
-	const slash = id.indexOf('/')
-	return slash >= 0 ? id.slice(slash + 1) : id
-}
 
 export function stripVariant(id: string): string {
 	const colon = id.indexOf(':')

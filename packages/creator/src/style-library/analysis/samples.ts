@@ -10,15 +10,9 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { arr, bool, obj, oneOf, str } from '@earendil-works/pi-schema'
-import {
-	AgentRunError,
-	type RunResult,
-	runStructured,
-} from '../../agent/index.js'
-import { loadPrompt } from '../../agent/prompts.js'
-import type { TextConnection } from '../../models/text/index.js'
-import { spriteMargins } from '../../pipeline/art/prompt'
-import { SpendBudgetError } from '../../usage/spend.js'
+import { AgentRuntimeError } from '../../agent-runtime'
+import type { TextConnection } from '../../models'
+import { SpendBudgetError } from '../../usage'
 import { effectiveDescription } from '../store'
 import {
 	type StepContext,
@@ -27,6 +21,8 @@ import {
 	type StyleReferenceRecord,
 	StyleStepError,
 } from '../types'
+import { spriteMargins } from './prompt-compiler'
+import { loadPrompt } from './prompts'
 import {
 	compileStylePrompt,
 	pickFillStyleReferences,
@@ -37,12 +33,7 @@ import {
 	toLosslessWebp,
 	usableOriginals,
 } from './steps'
-import {
-	prepareVisionImage,
-	totalsToUsage,
-	usageCapture,
-	visionAgentContext,
-} from './vision'
+import { prepareVisionImage, runVisionStructured } from './vision'
 
 /**
  * 第 3 步：样本生成（原图直用 / 立绘化与 16:9 转换 / 缺性别补画）。
@@ -251,7 +242,8 @@ const reviewConvertPrompt = loadPrompt('style.review-convert')
 const reviewScenePrompt = loadPrompt('style.review-scene')
 
 function propagateHardStop(error: unknown, signal: AbortSignal): never {
-	if (error instanceof AgentRunError && error.kind === 'cancelled') throw error
+	if (error instanceof AgentRuntimeError && error.code === 'aborted')
+		throw error
 	for (
 		let current: unknown = error;
 		current instanceof Error;
@@ -272,77 +264,52 @@ async function reviewConversion(
 	unitKey: string,
 	attempt: number,
 ): Promise<ReviewVerdict> {
-	const capture = usageCapture()
-	const agentCtx = visionAgentContext(connection, ctx.signal, capture.events)
+	void unitKey
+	void attempt
 	const promptAsset =
 		kind === 'convert-sprite' ? reviewConvertPrompt : reviewScenePrompt
 	const promptVars =
 		kind === 'convert-sprite'
 			? ({} as Record<string, string>)
 			: { kind: kind === 'convert-scene' ? 'scene' : 'cg' }
-	const sourceHash = createHash('sha256').update(source.bytes).digest('hex')
-	const candidateHash = createHash('sha256')
-		.update(candidate.bytes)
-		.digest('hex')
 
-	let result: RunResult<ReviewVerdict>
+	let result: Awaited<
+		ReturnType<typeof runVisionStructured<typeof reviewOutput>>
+	>
 	try {
-		result = await runStructured(
-			{
-				prompt: promptAsset.ref,
-				role: 'visual',
-				cache: 'long',
-				finishTool: {
-					name: 'submit_sample_review',
-					description:
-						'Submit the pass/fail review verdict for the converted sample against the source image. Submit exactly once.',
+		result = await runVisionStructured({
+			connection,
+			signal: ctx.signal,
+			systemPrompt: promptAsset.render(promptVars),
+			userMessage: [
+				{
+					type: 'text',
+					text: '图 A 是原图，图 B 是转换结果。对比图 A 和图 B，通过 submit_sample_review 提交审核结果。\n\nCompare Image B against Image A and submit the review verdict via submit_sample_review.',
 				},
-				system: () => [{ title: 'role', body: promptAsset.render(promptVars) }],
-				context: () => [
-					{
-						type: 'text' as const,
-						text: '图 A 是原图，图 B 是转换结果。对比图 A 和图 B，通过 submit_sample_review 提交审核结果。',
-					},
-					{ type: 'text' as const, text: '图 A：' },
-					{
-						type: 'image' as const,
-						mimeType: source.mimeType,
-						data: source.bytes.toString('base64'),
-					},
-					{ type: 'text' as const, text: '图 B：' },
-					{
-						type: 'image' as const,
-						mimeType: candidate.mimeType,
-						data: candidate.bytes.toString('base64'),
-					},
-				],
-				task: () =>
-					'Compare Image B against Image A and submit the review verdict via submit_sample_review.',
-				tools: [],
-				output: reviewOutput,
-				verifierVersion: '1',
-				budget: { turns: 2, softAt: 1 },
-				onExhausted: 'escalate',
-				scope: {
-					stage: 'style-library-sample-review',
-					key: `style-library-sample-review:${ctx.styleId}:${unitKey}:${attempt}`,
+				{ type: 'text', text: '图 A：' },
+				{
+					type: 'image',
+					mimeType: source.mimeType,
+					data: source.bytes.toString('base64'),
 				},
-			},
-			{ kind, sourceHash, candidateHash, attempt },
-			agentCtx,
-		)
+				{ type: 'text', text: '图 B：' },
+				{
+					type: 'image',
+					mimeType: candidate.mimeType,
+					data: candidate.bytes.toString('base64'),
+				},
+			],
+			toolName: 'submit_sample_review',
+			toolDescription:
+				'Submit the pass/fail review verdict for the converted sample against the source image. Submit exactly once.',
+			outputSchema: reviewOutput,
+			recordUsage: ctx.recordUsage,
+		})
 	} catch (error) {
 		propagateHardStop(error, ctx.signal)
 	}
-	if (result.status === 'escalated')
-		throw new Error(`样本审核模型没有给出判定：${result.reason}`)
 	if (result.status === 'policy_blocked')
 		throw new Error('样本审核被内容策略拦截')
-	ctx.recordUsage.text(
-		connection.model,
-		totalsToUsage(capture.totals, agentCtx.model),
-		agentCtx.model,
-	)
 	return result.value
 }
 
@@ -364,10 +331,6 @@ const fillDesignOutput = obj({
 		}),
 	),
 })
-
-type FillDesignPayload = {
-	characters: Omit<StyleFillDesign, 'key'>[]
-}
 
 const fillDesignPrompt = loadPrompt('style.fill-design')
 
@@ -412,9 +375,6 @@ async function designFillCharacters(
 			return prepareVisionImage(raw, ref.file)
 		}),
 	)
-	const refHashes = preparedRefs.map((img) =>
-		createHash('sha256').update(img.bytes).digest('hex'),
-	)
 	const slotSummary = slots
 		.map(
 			(slot, index) =>
@@ -422,63 +382,39 @@ async function designFillCharacters(
 		)
 		.join('\n')
 
-	const capture = usageCapture()
-	const agentCtx = visionAgentContext(connection, ctx.signal, capture.events)
-	let result: RunResult<FillDesignPayload>
+	let result: Awaited<
+		ReturnType<typeof runVisionStructured<typeof fillDesignOutput>>
+	>
 	try {
-		result = await runStructured(
-			{
-				prompt: fillDesignPrompt.ref,
-				role: 'visual',
-				cache: 'long',
-				finishTool: {
-					name: 'submit_fill_designs',
-					description:
-						'Submit the designed character sheets matching the requested slots. Submit exactly once.',
+		result = await runVisionStructured({
+			connection,
+			signal: ctx.signal,
+			systemPrompt: fillDesignPrompt.render({}),
+			userMessage: [
+				{
+					type: 'text',
+					text: `请设计 ${slots.length} 个新角色，按编号与性别、年龄段要求一一对应：\n${slotSummary}\n\n通过 submit_fill_designs 提交。\n\nDesign the requested new characters consistent with the reference style and submit via submit_fill_designs.`,
 				},
-				system: () => [{ title: 'role', body: fillDesignPrompt.render({}) }],
-				context: () => [
+				...preparedRefs.flatMap((img, index) => [
+					{ type: 'text' as const, text: `参考图 ${index + 1}：` },
 					{
-						type: 'text' as const,
-						text: `请设计 ${slots.length} 个新角色，按编号与性别、年龄段要求一一对应：\n${slotSummary}\n\n通过 submit_fill_designs 提交。`,
+						type: 'image' as const,
+						mimeType: img.mimeType,
+						data: img.bytes.toString('base64'),
 					},
-					...preparedRefs.flatMap((img, index) => [
-						{ type: 'text' as const, text: `参考图 ${index + 1}：` },
-						{
-							type: 'image' as const,
-							mimeType: img.mimeType,
-							data: img.bytes.toString('base64'),
-						},
-					]),
-				],
-				task: () =>
-					'Design the requested new characters consistent with the reference style and submit via submit_fill_designs.',
-				tools: [],
-				output: fillDesignOutput,
-				verifierVersion: '1',
-				budget: { turns: 2, softAt: 1 },
-				onExhausted: 'escalate',
-				scope: {
-					stage: 'style-library-fill-design',
-					key: `style-library-fill-design:${ctx.styleId}`,
-				},
-			},
-			{ slots, refHashes },
-			agentCtx,
-		)
+				]),
+			],
+			toolName: 'submit_fill_designs',
+			toolDescription:
+				'Submit the designed character sheets matching the requested slots. Submit exactly once.',
+			outputSchema: fillDesignOutput,
+			recordUsage: ctx.recordUsage,
+		})
 	} catch (error) {
 		propagateHardStop(error, ctx.signal)
 	}
-	if (result.status === 'escalated')
-		throw new Error(`补画角色设计模型没有给出结果：${result.reason}`)
 	if (result.status === 'policy_blocked')
 		throw new Error('补画角色设计被内容策略拦截')
-	ctx.recordUsage.text(
-		connection.model,
-		totalsToUsage(capture.totals, agentCtx.model),
-		agentCtx.model,
-	)
-
 	const designed = result.value.characters
 	if (designed.length < slots.length) {
 		throw new Error(

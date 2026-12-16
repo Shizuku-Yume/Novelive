@@ -168,6 +168,19 @@ function isSafePackagePath(path: string): boolean {
 }
 
 /**
+ * `<project>/attachments/` 存放聊天与剧组参考附件（创作者私有素材），
+ * 无论导出范围（work / volume / series）与是否勾选「包含原文」都绝不进
+ * `.novelive` 包；包内任何层级都不允许出现 attachments 目录。
+ * 下方的条目规则本就不会匹配这些路径——这个显式护栏是防回归保险：
+ * 未来契约扩展（新目录、新文件类型）不得意外放行 attachments。
+ * 作品包内所有 id 都是生成值（UUID / 十六进制），不会与字面量
+ * `attachments` 冲突。
+ */
+export function isAttachmentsEntry(path: string): boolean {
+	return path.split('/').includes('attachments')
+}
+
+/**
  * 历史旧版导出的 `.novelive` 包可能把创作者上传的参考图打进
  * `source/references/`；新契约已不再把它们视为可打包条目，导入校验在
  * 确认路径本身词法安全后静默跳过、不解出。
@@ -188,6 +201,7 @@ export function packageEntry(path: string): PackageEntry | undefined {
 	const parts = path.split('/')
 	if (path === packageMimetype.path)
 		return { kind: 'mimetype', compression: packageMimetype.compression }
+	if (isAttachmentsEntry(path)) return
 	const isSource = parts[0] === 'source'
 	if (!(isSource ? sourceContent(parts.slice(1)) : projectContent(parts)))
 		return

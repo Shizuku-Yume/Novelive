@@ -125,7 +125,11 @@ export class AssetWindow {
 					this.pending.delete(id)
 				}
 			})()
-			if (!this.entries.has(id) || this.entries.get(id)?.failed)
+			if (
+				!this.entries.has(id) ||
+				this.entries.get(id)?.failed ||
+				this.entries.get(id)?.revalidate
+			)
 				this.pending.set(id, request)
 			return request
 		}
@@ -144,7 +148,15 @@ export class AssetWindow {
 	 * 地址未变则沿用纹理，变了（内容哈希变化）则释放旧纹理重新加载。
 	 * 上报去重一并重置，行为与全新挂载一致。
 	 */
-	invalidate() {
+	invalidate(ids?: readonly string[]) {
+		if (ids) {
+			for (const id of ids) {
+				const entry = this.entries.get(id)
+				if (entry) entry.revalidate = true
+				this.reported.delete(id)
+			}
+			return
+		}
 		for (const entry of this.entries.values()) entry.revalidate = true
 		this.reported.clear()
 	}

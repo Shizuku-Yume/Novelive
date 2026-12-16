@@ -1,0 +1,59 @@
+import {
+	ChevronRight,
+	CirclePause,
+	ListOrdered,
+	Loader,
+	Moon,
+} from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { Button, ErrorNotice } from '../../kit'
+import styles from './ProductionSlot.module.css'
+import { useQueueSnapshot } from './QueueProvider'
+
+export function ProductionSlot({ onOpen }: { onOpen: () => void }) {
+	const { t } = useTranslation('queue')
+	const snapshot = useQueueSnapshot()
+	const queue = snapshot?.queue
+	const active = queue?.entries.find(
+		({ workId }) => workId === queue.activeWorkId,
+	)
+	const state = {
+		idle: { label: t('空闲'), icon: Moon },
+		running: { label: t('制作中'), icon: Loader },
+		stopped: { label: t('已停止'), icon: CirclePause },
+		waiting_confirm: { label: t('待确认'), icon: ListOrdered },
+	}
+	const status = queue
+		? state[queue.slotState]
+		: {
+				label: snapshot?.error ? t('无法读取制作槽') : t('正在连接创作端'),
+				icon: ListOrdered,
+			}
+	return (
+		<div>
+			<Button
+				variant="unstyled"
+				icon={status.icon}
+				className={styles.slot}
+				aria-label={t('打开制作队列')}
+				onClick={onOpen}
+			>
+				<span className={styles.copy}>
+					<strong>{status.label}</strong>
+					{queue && (
+						<span className={styles.detail}>
+							{active?.title ??
+								(queue.entries.length
+									? t('队列中有 {{count}} 部作品', {
+											count: queue.entries.length,
+										})
+									: t('没有排队的作品'))}
+						</span>
+					)}
+				</span>
+				<ChevronRight className={styles.chevron} aria-hidden="true" />
+			</Button>
+			{snapshot?.error && <ErrorNotice error={snapshot.error} />}
+		</div>
+	)
+}

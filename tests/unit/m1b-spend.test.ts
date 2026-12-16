@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
+import { imageRenderer } from '../../packages/creator/src/models/image'
 import {
 	buildTextModel,
 	createTextStream,
 } from '../../packages/creator/src/models/text'
-import { imageRenderer } from '../../packages/creator/src/pipeline/art/models'
-import { auditImage } from '../../packages/creator/src/pipeline/art/review'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import {
 	chapterImageBudget,
@@ -19,7 +19,35 @@ import {
 	quoteSpend,
 	type RunBudget,
 } from '../../packages/creator/src/usage/spend'
-import { configuration } from '../fixtures/cassettes/m1b-gate/fixture'
+
+const textCfg = {
+	baseUrl: 'https://relay.invalid/v1',
+	apiKey: 'offline-placeholder',
+	format: 'openai-completions' as const,
+	compat: 'auto' as const,
+	contextWindow: 12_000,
+	maxOutputTokens: 4096,
+}
+const configuration = {
+	models: {
+		fast: { ...textCfg, model: 'offline-art-fast' },
+		main: { ...textCfg, model: 'offline-art-main', inheritFast: false },
+		writing: { ...textCfg, model: 'devin-swe-2-1', inheritFast: false },
+		visual: { ...textCfg, model: 'offline-art-visual', inheritFast: false },
+		image: {
+			baseUrl: textCfg.baseUrl,
+			apiKey: textCfg.apiKey,
+			model: 'offline-art-image',
+			nativeMaxEdge: 1536 as const,
+			concurrency: 1,
+			retries: 0,
+			postProcess: 'off' as const,
+			quality: 'medium' as const,
+			upscaleTier: 'anime' as const,
+			family: 'openai' as const,
+		},
+	},
+}
 
 const caps = (
 	tokens: number,
@@ -582,8 +610,8 @@ test('a new usage window preserves unresolved history without charging it to new
 			actual_tokens INTEGER, actual_images INTEGER
 		) STRICT;
 		INSERT INTO spend_reservation VALUES (1, 1083614, 3, 1083614, 3), (2, 724974, 0, NULL, NULL);
-		CREATE TABLE chapter (work_id TEXT, user_state TEXT);
-		INSERT INTO chapter VALUES ('w', 'producing'), ('w', 'waiting'), ('w', 'waiting'), ('w', 'waiting'), ('other', 'waiting');
+		CREATE TABLE chapter (work_id TEXT, status TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0);
+		INSERT INTO chapter VALUES ('w', 'writing', 0), ('w', 'pending', 0), ('w', 'pending', 0), ('w', 'pending', 0), ('other', 'pending', 0);
 	`)
 	expect(chapterImageBudget(database, 'w', budget)).toBe(11)
 	const request = () =>
@@ -595,7 +623,7 @@ test('a new usage window preserves unresolved history without charging it to new
 	await projectSpend(database, budget)(request(), send)
 	expect(chapterImageBudget(database, 'w', budget)).toBe(9)
 	database.exec(
-		"UPDATE chapter SET user_state = 'published' WHERE work_id = 'w' AND user_state = 'producing'",
+		"UPDATE chapter SET status = 'published', published = 1 WHERE work_id = 'w' AND status = 'writing'",
 	)
 	expect(chapterImageBudget(database, 'w', budget)).toBe(13)
 	const tight = { ...budget, images: 10 }
@@ -661,8 +689,8 @@ test('continuing an existing CSV conservatively counts legacy reservations witho
 			INSERT INTO spend_reservation VALUES (1, 99000, 3, NULL, NULL),
 				(2, 16000, 1, 11000, 1), (3, 7000, 1, NULL, NULL),
 				(4, 16000, 1, 15000, 1), (5, 7000, 1, 6000, 1);
-			CREATE TABLE chapter (work_id TEXT, user_state TEXT);
-			INSERT INTO chapter VALUES ('w', 'producing');
+			CREATE TABLE chapter (work_id TEXT, status TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0);
+			INSERT INTO chapter VALUES ('w', 'writing', 0);
 		`)
 		const continuing = budget('continuing', csv)
 		expect(chapterImageBudget(database, 'w', continuing)).toBe(0)
@@ -721,7 +749,7 @@ test('a settled one-image Sunburst response frees two slots but unresolved calls
 	}
 	using database = new DatabaseSync(':memory:')
 	database.exec(
-		"CREATE TABLE chapter (work_id TEXT, user_state TEXT); INSERT INTO chapter VALUES ('w', 'producing')",
+		"CREATE TABLE chapter (work_id TEXT, status TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0); INSERT INTO chapter VALUES ('w', 'writing', 0)",
 	)
 	const request = () =>
 		new Request('https://example.invalid/v1/images/generations', {
@@ -1138,14 +1166,14 @@ test.each([false, true])(
 				])
 			await beforeRenderSettles(admitted.promise, 'budget admission')
 			await setImmediate()
-			await vi.advanceTimersByTimeAsync(90_001)
+			await vi.advanceTimersByTimeAsync(300_001)
 			expect(send).not.toHaveBeenCalled()
 			expect(deadline).not.toHaveBeenCalled()
 			release.resolve()
 			await first
 			await beforeRenderSettles(dispatched.promise, 'provider dispatch')
-			expect(deadline).toHaveBeenCalledExactlyOnceWith(90_000)
-			await vi.advanceTimersByTimeAsync(90_000)
+			expect(deadline).toHaveBeenCalledExactlyOnceWith(300_000)
+			await vi.advanceTimersByTimeAsync(300_000)
 			if (timesOut) {
 				// The first timed-out attempt's reservation never settles (the
 				// provider may still bill it), so the SDK's automatic retry hits
@@ -1244,28 +1272,22 @@ test('exhausted image and token caps block image edits, generation, and visual r
 	await expect(
 		image('edit', [Buffer.from('fixture')], size, false),
 	).rejects.toThrow('超出工程预算')
-	const review = await sharp({
-		create: { width: 32, height: 32, channels: 3, background: '#fff' },
-	})
-		.png()
-		.toBuffer()
 	const stream = createTextStream({ fetch: createReplayFetch(replay) })
-	await expect(
-		auditImage(
-			{
-				model: buildTextModel({ ...configuration.models.visual, vision: true }),
-				stream: (current, context, streamOptions) =>
-					stream(current, context, {
-						...streamOptions,
-						apiKey: configuration.models.visual.apiKey,
-					} as Parameters<typeof stream>[2]),
-				apiKey: configuration.models.visual.apiKey,
-			},
-			[{ png: review }],
-			{ kind: 'character', imagePrompt: 'review', brief: 'review' },
-			'audit:spend-test',
-		),
-	).rejects.toThrow('超出工程预算')
+	const visualResult = await stream(
+		buildTextModel({ ...configuration.models.visual, vision: true }),
+		normalizeContext({
+			messages: [
+				{
+					role: 'user',
+					content: [{ type: 'text', text: 'review' }],
+					timestamp: Date.now(),
+				},
+			],
+		}),
+		{ apiKey: configuration.models.visual.apiKey },
+	).result()
+	expect(visualResult.stopReason).toBe('error')
+	expect(visualResult.errorMessage).toContain('超出工程预算')
 	expect(fetch).not.toHaveBeenCalled()
 })
 

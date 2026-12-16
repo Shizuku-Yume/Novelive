@@ -11,9 +11,7 @@ import {
 	type Static,
 	str,
 } from '@earendil-works/pi-schema'
-import type { TextConnection } from '../models/text'
-import type { RenderImage } from '../pipeline/art/production'
-import type { StyleLibraryStore } from './store'
+import type { RenderImage, TextConnection } from '../models'
 
 /**
  * 画风库数据类型（style.json 的形状）与分析步骤的上下文接口。
@@ -35,7 +33,12 @@ export const styleStatuses = [
 ] as const
 export const styleReferenceModes = ['samples', 'originals'] as const
 export const styleStepNames = ['classify', 'describe', 'samples'] as const
-export const styleSampleSources = ['original', 'converted', 'fill'] as const
+export const styleSampleSources = [
+	'original',
+	'converted',
+	'fill',
+	'adopted',
+] as const
 export const styleStepStates = ['pending', 'running', 'done', 'failed'] as const
 export const styleSampleStatuses = [
 	'pending',
@@ -212,6 +215,7 @@ export const styleRecordSchema = obj(
 		name: str({ minLength: 1 }),
 		// 用户写的画风描述，可空串。
 		userDescription: str(),
+		negativePrompts: opt(arr(str())),
 		// 第 2 步生成（可在确认入库时改）的画风描述，可空串。
 		generatedDescription: str(),
 		status,
@@ -321,12 +325,47 @@ export type StepProgress = (update: {
  */
 export type UsageRecorder = {
 	text(model: string, usage: Usage, source?: object): void
-	image(
-		model: string,
-		imageCount: number,
-		costUsd?: number | null,
-		source?: object,
-	): void
+	image(model: string, imageCount: number, source?: object): void
+}
+
+export interface StyleLibraryStore {
+	list(): Promise<StyleRecord[]>
+	get(styleId: string): Promise<StyleRecord>
+	create(input: {
+		name: string
+		userDescription?: string
+		negativePrompts?: string[]
+		adopted?: {
+			bytes: Uint8Array
+			assetType: StyleReferenceRecord['assetType']
+		}[]
+	}): Promise<StyleRecord>
+	/**
+	 * 唯一写路径：调用方改字段，store 原子落盘。per-style 串行化，
+	 * 同一画风的并发命令不会写出撕裂的 style.json。
+	 */
+	update(
+		styleId: string,
+		mutate: (style: StyleRecord) => void,
+	): Promise<StyleRecord>
+	addReference(
+		styleId: string,
+		input: { fileName: string; bytes: Uint8Array },
+	): Promise<StyleRecord>
+	removeReference(styleId: string, referenceId: string): Promise<StyleRecord>
+	addTrial(
+		styleId: string,
+		input: {
+			trial: StyleTrial
+			imageBytes: Uint8Array
+			characterRefBytes?: Uint8Array
+		},
+	): Promise<StyleRecord>
+	/** 解析画风目录内相对路径为绝对路径；越界抛 not_found。 */
+	referenceFilePath(styleId: string, file: string): string
+	styleDir(styleId: string): string
+	/** 返回目录绝对路径；删除动作（回收站）由调用方做。 */
+	remove(styleId: string): Promise<string>
 }
 
 /**

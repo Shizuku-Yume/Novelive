@@ -8,8 +8,13 @@ import {
 	projectFiles,
 	type WorkSettings,
 } from '@novelive/format/model'
-import { SourceIndex } from '../../source-index'
-import type { Project } from '../index'
+import type {
+	ExtractedIllustrationAsset,
+	WorkflowStep,
+} from '../../domain/project'
+import { indexImportedSource, SourceIndex } from '../../domain/source'
+import type { Project } from '../document'
+import { seedImportedWorkInDomainDb } from './crew-seed'
 
 export type JoinBook = {
 	title: string
@@ -23,16 +28,25 @@ export type JoinBook = {
 		extension: 'txt' | 'epub' | 'md' | 'docx' | 'pdf'
 		bytes: Uint8Array
 	}
+	images?: readonly ExtractedIllustrationAsset[]
 	settings?: WorkSettings
 }
 
+interface JoinOptions {
+	onCopy?: () => void
+	readingOrder?: number
+	preset?: string
+	uploads?: { target: string; bytes: Buffer }[]
+}
 const pendingJoins = new Map<string, Promise<unknown>>()
 
 export async function joinSeriesVolumes(
 	project: Project,
 	books: readonly JoinBook[],
+	workflowSteps: readonly WorkflowStep[],
 	beforePublish?: (workIds: string[]) => Promise<void>,
 	signal?: AbortSignal,
+	options?: JoinOptions,
 ) {
 	const previous = pendingJoins.get(project.root)
 	// Serialize joins per project. The rejection handler only sequences the
@@ -40,8 +54,24 @@ export async function joinSeriesVolumes(
 	// the promise it awaits, while the next join must start regardless of how
 	// the previous one settled.
 	const running = (previous ?? Promise.resolve()).then(
-		() => appendVolumes(project, books, beforePublish, signal),
-		() => appendVolumes(project, books, beforePublish, signal),
+		() =>
+			appendVolumes(
+				project,
+				books,
+				workflowSteps,
+				beforePublish,
+				signal,
+				options,
+			),
+		() =>
+			appendVolumes(
+				project,
+				books,
+				workflowSteps,
+				beforePublish,
+				signal,
+				options,
+			),
 	)
 	pendingJoins.set(project.root, running)
 	try {
@@ -86,8 +116,10 @@ function planVolume(book: JoinBook): PlannedVolume {
 async function appendVolumes(
 	project: Project,
 	books: readonly JoinBook[],
+	workflowSteps: readonly WorkflowStep[],
 	beforePublish?: (workIds: string[]) => Promise<void>,
 	signal?: AbortSignal,
+	options?: JoinOptions,
 ) {
 	const volumes = books.map(planVolume)
 	// 取消（IMP-3/IPC-11）：信号贯穿整条写入链。每个卷/章写边界都检查一次，
@@ -99,27 +131,88 @@ async function appendVolumes(
 	}
 	checkAborted()
 	const series = await project.read(projectFiles.series)
+	const order = (options?.readingOrder ?? series.volumeIds.length + 1) - 1
+	if (!Number.isInteger(order) || order < 0 || order > series.volumeIds.length)
+		throw { code: 'validation', message: '目标阅读顺位超出当前系列。' }
+	const uploaded: string[] = []
 	const staged = []
 	try {
 		for (const volume of volumes) {
 			checkAborted()
 			staged.push(volume)
-			await writeVolume(project, volume, checkAborted)
+			await writeVolume(
+				project,
+				volume,
+				checkAborted,
+				volume === volumes[0] ? options?.onCopy : undefined,
+			)
+			const { workId, volumeId, chapterIds, book } = volume
+			indexImportedSource(
+				project.database,
+				[
+					{
+						workId,
+						volumeId,
+						chapters: book.chapters.map((chapter, i) => ({
+							chapterId: chapterIds[i],
+							title: chapter.title,
+							paragraphs: chapter.paragraphs.map((text, p) => ({
+								id: `p${String(p + 1).padStart(4, '0')}`,
+								text,
+							})),
+						})),
+					},
+				],
+				(book.images ?? []).map((image) => ({
+					...image,
+					volume: 0,
+					id: `${volumeId}-${image.id}`,
+					cachePath: joinedImagePath(volumeId, image.id),
+				})),
+			)
+			seedImportedWorkInDomainDb(project.database, {
+				workId,
+				volumeId,
+				title: book.title,
+				chapters: book.chapters.map((chapter, idx) => ({
+					chapterId: chapterIds[idx],
+					title: chapter.title,
+				})),
+				sourceFormat: book.original?.extension,
+				volumeCount: 1,
+				preset: options?.preset,
+				illustrationCount: book.images?.length,
+				workflowSteps,
+			})
 		}
-		checkAborted()
+		for (const upload of options?.uploads ?? []) {
+			checkAborted()
+			await writeExclusive(project, upload.target, upload.bytes)
+			uploaded.push(upload.target)
+		}
 		await beforePublish?.(volumes.map(({ workId }) => workId))
 		checkAborted()
 		await project.write(projectFiles.series, {
 			...series,
 			volumeIds: [
-				...series.volumeIds,
+				...series.volumeIds.slice(0, order),
 				...volumes.map(({ volumeId }) => volumeId),
+				...series.volumeIds.slice(order),
 			],
 		})
 	} catch (error) {
 		// Cleanup path: the primary error propagates from the rethrow below;
 		// this only removes the half-written staged volume files, and each
 		// deletion failure is logged rather than silently dropped.
+		for (const target of uploaded) await project.removeFile(target)
+		const sourceIndex = new SourceIndex(project.database)
+		for (const { workId } of staged) {
+			project.database.prepare('DELETE FROM work WHERE work_id = ?').run(workId)
+			sourceIndex.removeWork(workId)
+			project.database
+				.prepare('DELETE FROM source_anchor WHERE source_work_id=?')
+				.run(workId)
+		}
 		await Promise.all(
 			staged.flatMap(({ volumeId, chapterIds }) =>
 				[
@@ -164,10 +257,15 @@ async function writeExclusive(
 	})
 }
 
+function joinedImagePath(volumeId: string, id: string) {
+	return `source/imports/${volumeId}/illustrations/${id}.png`
+}
+
 async function writeVolume(
 	project: Project,
 	{ book, volumeId, workId, chapterIds }: PlannedVolume,
 	checkAborted?: () => void,
+	onCopy?: () => void,
 ) {
 	const sourceDir = `source/imports/${volumeId}`
 	await mkdir(join(project.root, 'volumes'), { recursive: true })
@@ -200,16 +298,18 @@ async function writeVolume(
 			sceneIds: [],
 			cg: [],
 		})
-		new SourceIndex(project.database).updateChapter(
-			workId,
-			chapterId,
-			chapter.paragraphs.map((text, i) => ({
-				id: `p${String(i + 1).padStart(4, '0')}`,
-				text,
-			})),
-		)
 	}
 	checkAborted?.()
+	onCopy?.()
+	checkAborted?.()
+	for (const image of book.images ?? []) {
+		checkAborted?.()
+		await writeExclusive(
+			project,
+			joinedImagePath(volumeId, image.id),
+			image.image,
+		)
+	}
 	if (book.original)
 		await writeExclusive(
 			project,

@@ -1,0 +1,110 @@
+/* 右侧会话面板：392px 不透明 sunken 实底（同侧栏材质，无 backdrop、
+   圆角外无遮罩）；最大化铺满同底色，内容限宽 --chat-max-content 居中；
+   translateX 边缘滑入/滑出，不动 width/height。 */
+
+@keyframes chat-panel-in {
+	from {
+		transform: translateX(calc(100% + var(--chat-gap)));
+	}
+	to {
+		transform: translateX(0);
+	}
+}
+
+@keyframes chat-panel-out {
+	from {
+		transform: translateX(0);
+	}
+	to {
+		transform: translateX(calc(100% + var(--chat-gap)));
+	}
+}
+
+.panel {
+	position: fixed;
+	z-index: 20;
+	inset: var(--titlebar-height) var(--chat-gap) var(--chat-gap) auto;
+	display: flex;
+	flex-direction: column;
+	width: min(var(--chat-width), 100% - 2 * var(--chat-gap));
+	gap: var(--space-4);
+	padding: var(--space-4);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-shell);
+	background: var(--surface-sunken);
+	box-shadow: var(--shadow-overlay);
+}
+
+/* 覆盖 T3 舞台时不让顶栏：顶距收紧为 --chat-gap */
+.panel[data-over-stage="true"] {
+	top: var(--chat-gap);
+}
+
+/* 内联预览容器（KitGallery / 工作台内嵌）：absolute 随容器 */
+.contained {
+	position: absolute;
+}
+
+:root:has(.panel[data-maximized="false"]:not(.contained)) {
+	--chat-overlay-inset: calc(var(--chat-width) + 2 * var(--chat-gap));
+}
+
+/* 最大化：铺满主区域、去圆角；底色保持同一块 --surface-sunken */
+.panel[data-maximized="true"] {
+	inset: 0;
+	width: auto;
+	border-radius: 0;
+	padding: var(--space-5);
+}
+
+/* 常态下 100% < 820px 恒成立，等于无约束；最大化后内容收进 820px 居中 */
+.panel > * {
+	width: min(100%, var(--chat-max-content));
+	margin-inline: auto;
+}
+
+.enter {
+	animation: chat-panel-in var(--dur-sheet) var(--ease-enter) forwards;
+}
+
+.exit {
+	animation: chat-panel-out var(--dur-exit) var(--ease-exit) forwards;
+}
+
+.header {
+	display: flex;
+	align-items: center;
+	flex: none;
+	flex-wrap: wrap;
+	gap: var(--space-1) var(--space-2);
+	padding-bottom: var(--space-3);
+	border-bottom: 1px solid var(--hairline);
+}
+
+.headerActions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+	margin-inline-start: auto;
+}
+
+.title {
+	margin: 0;
+	flex: 1;
+	min-width: min(100%, var(--kv-label-w));
+	font-size: var(--text-20);
+	font-weight: 700;
+	line-height: 1.35;
+	overflow-wrap: anywhere;
+}
+
+.subtitle {
+	flex-basis: 100%;
+	min-width: 0;
+	margin: 0;
+	font-size: var(--text-13);
+	line-height: 1.4;
+	color: var(--color-on-surface-variant);
+	overflow-wrap: anywhere;
+}

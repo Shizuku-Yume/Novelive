@@ -1,0 +1,9 @@
+/* 会话上下文标签：--radius-tag 小胶囊（container-low 底，非高亮容器），
+   移除按钮常显，键盘焦点走全局 :focus-visible 环。 */
+
+.chips {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1);
+}

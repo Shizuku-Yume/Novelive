@@ -1,0 +1,22 @@
+.field {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 400;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-6);
+}
+
+.fieldLabel {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	line-height: 1.2;
+}
+
+.hint {
+	font-size: var(--text-13);
+	font-weight: 400;
+	color: var(--color-on-surface-variant);
+}

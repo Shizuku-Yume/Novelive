@@ -1,0 +1,156 @@
+.blank {
+	display: flex;
+	flex-direction: column;
+	flex: 1 0 auto;
+}
+.stack,
+.group {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	gap: var(--space-4);
+	font-size: var(--text-14);
+}
+.group {
+	gap: var(--space-2);
+}
+.presetName,
+.blockName {
+	flex: 1 1 var(--kv-label-w-wide);
+	min-width: var(--kv-label-w-wide);
+}
+.blockName {
+	max-width: var(--pane-w-280);
+}
+.inline,
+.between {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+	flex-wrap: wrap;
+}
+.between {
+	justify-content: space-between;
+}
+.grow {
+	flex: 1 1 var(--kv-label-w-wide);
+	min-width: 0;
+}
+.title {
+	font-size: var(--text-16);
+	font-weight: 700;
+	line-height: 1.4;
+	margin: 0;
+}
+.muted {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-weight: 400;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.fields,
+.block {
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	padding-inline: var(--space-4);
+}
+.fields > * + *,
+.blockOptions {
+	border-block-start: 1px solid var(--hairline);
+}
+.blockHead,
+.blockOptions,
+.regexRow,
+.material,
+.sampleRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+	min-height: var(--form-row-h);
+	padding-block: var(--space-2);
+}
+.block {
+	display: flex;
+	flex-direction: column;
+	padding-bottom: var(--space-4);
+}
+.blockHead {
+	display: grid;
+	grid-template-columns: auto auto minmax(0, 1fr) var(--icon-btn-size);
+	min-height: var(--row-h);
+}
+.blockTitle,
+.materialText > span:first-child,
+.sampleLabel,
+.regexRow > .muted:not([aria-hidden]) {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+}
+.blockTitle {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) var(--kv-label-w) var(--kv-label-w-wide) auto;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: var(--control-h);
+	text-align: left;
+	overflow-wrap: anywhere;
+	min-width: 0;
+	border-radius: var(--radius-control);
+}
+.blockTitle:focus-visible {
+	box-shadow: var(--shadow-focus);
+}
+.blockTitle:hover {
+	background: var(--accent-wash);
+}
+.blockOptions,
+.regexRow {
+	flex-wrap: wrap;
+}
+.blockOptions {
+	gap: var(--space-4);
+	padding-block: var(--space-3) var(--space-4);
+}
+
+.material {
+	justify-content: space-between;
+}
+.materialText {
+	display: grid;
+	gap: var(--space-1);
+	overflow-wrap: anywhere;
+}
+.flagsInput,
+.sampleNumber {
+	flex: 0 0 var(--kv-label-w);
+}
+.sampleLabel {
+	flex: 0 0 var(--kv-label-w-wide);
+	overflow-wrap: anywhere;
+}
+.sampleSlider {
+	flex: 1;
+	min-width: 0;
+}
+
+.resultBox {
+	display: grid;
+	gap: var(--space-2);
+}
+.resultBox + .resultBox {
+	border-top: 1px solid var(--hairline);
+	padding-top: var(--space-4);
+}
+.result {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 400;
+	white-space: pre-wrap;
+	line-height: 1.75;
+	overflow-wrap: anywhere;
+}

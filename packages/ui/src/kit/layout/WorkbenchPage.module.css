@@ -1,0 +1,28 @@
+/* T2 工作台页：满高列容器 = 64px CompactHeader + 可选流程轨 + 悬浮 Panel（底部留 12px）。 */
+
+.page {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.bottomGap {
+	padding-bottom: var(--workbench-bottom-gap, var(--space-3));
+}
+
+.rail {
+	flex: none;
+	min-height: var(--control-h);
+	margin-bottom: var(--space-3);
+}
+
+.bareBody {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}

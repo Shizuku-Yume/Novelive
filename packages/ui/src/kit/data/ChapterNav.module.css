@@ -1,0 +1,349 @@
+/* 统一卷/章/场次目录：制作台看板、剧本、审阅与播放器覆盖层共用 */
+
+.root {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.rootFill {
+	height: 100%;
+	min-height: 0;
+}
+
+.scrollFill {
+	flex: 1;
+	height: 100%;
+	min-height: 0;
+}
+
+.list {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.volumeSection {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.volumeHeader {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.volumeTitle {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-family: var(--font-display);
+	font-size: var(--text-13);
+	font-weight: 700;
+	line-height: 1.4;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.volumeMeta {
+	flex: none;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.volumeToggle {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+	padding: var(--space-1) var(--space-2);
+	margin: calc(var(--space-1) * -1) calc(var(--space-2) * -1);
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition: background var(--dur-press) var(--ease-out);
+}
+
+.volumeToggle:hover {
+	background: var(--accent-wash);
+}
+
+.volumeToggle:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.volumeChevron {
+	flex: none;
+	color: var(--color-on-surface-variant);
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.volumeChevronCollapsed {
+	transform: rotate(-90deg);
+}
+
+.chapterEntry {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.divided .chapterEntry {
+	scroll-margin-block-start: calc(var(--control-h) + var(--space-2));
+	box-shadow: inset 0 var(--space-px-1) 0 var(--hairline);
+}
+
+.divided .volumeHeader {
+	padding-inline: 0;
+}
+
+.chapterLine {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	min-width: 0;
+	border-radius: var(--radius-inset);
+}
+
+.rowCheck {
+	flex: none;
+	margin-left: var(--space-2);
+}
+
+.chapterRow {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-width: 0;
+	min-height: var(--chapter-row-h);
+	padding: var(--space-2) var(--space-3);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: transparent;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background var(--dur-press) var(--ease-out),
+		color var(--dur-press) var(--ease-out);
+}
+
+.chapterRow:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.chapterRow:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+/* 选中章只加粗字重，不堆重底色（kit.css:108） */
+.chapterRowSelected,
+.chapterRowSelected:hover:not(:disabled) {
+	background: transparent;
+	box-shadow: none;
+	color: var(--color-on-surface);
+	font-weight: 700;
+}
+
+.chapterRowExcluded {
+	color: var(--color-on-surface-variant);
+}
+
+.chapterNum {
+	flex: none;
+	width: var(--chapter-num-w);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+	text-align: left;
+}
+
+.chapterRowSelected .chapterNum {
+	color: var(--color-on-surface);
+	font-weight: 700;
+}
+
+.chapterTitle {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chapterExtra {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.chapterStatus {
+	flex: none;
+}
+
+.divided .chapterStatus {
+	inline-size: calc(var(--chapter-row-h) + var(--space-2));
+	justify-content: flex-end;
+	text-align: end;
+	white-space: normal;
+	line-height: 1.2;
+}
+
+/* 行尾悬浮操作条：常态隐藏，行 hover 或键盘 focus-within 时浮现 */
+.rowActions {
+	position: absolute;
+	top: 50%;
+	right: var(--space-2);
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: var(--space-px-2);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-control);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+	opacity: 0;
+	pointer-events: none;
+	transform: translateY(-50%);
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.chapterLine:hover > .rowActions,
+.chapterLine:focus-within > .rowActions {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+	.rowActions {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}
+
+.chapterDetail {
+	padding: var(--space-1) var(--space-3) var(--space-2) var(--space-6);
+}
+
+.divided .chapterDetail {
+	padding-inline: 0;
+}
+
+.chapterScenes {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-2);
+	padding-block: var(--space-1);
+}
+
+.sceneRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-width: 0;
+	min-height: var(--nav-row-h);
+	padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-weight: 500;
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background var(--dur-press) var(--ease-out),
+		color var(--dur-press) var(--ease-out);
+}
+
+.sceneRow:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.sceneRow:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.sceneRowActive,
+.sceneRowActive:hover:not(:disabled) {
+	background: var(--color-surface-container-highest);
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	color: var(--color-on-surface);
+	font-weight: 700;
+}
+
+.sceneIcon {
+	flex: none;
+	color: var(--color-on-surface-variant);
+}
+
+.sceneRowActive .sceneIcon {
+	color: var(--color-on-surface);
+}
+
+.sceneNum {
+	flex: none;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-variant-numeric: tabular-nums;
+}
+
+.sceneRowActive .sceneNum {
+	color: var(--color-on-surface-variant);
+}
+
+.sceneTitle {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sceneMeta {
+	flex: none;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-12);
+	font-weight: 400;
+	white-space: nowrap;
+}
+
+.empty {
+	margin: 0;
+	padding: var(--space-4) var(--space-3);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.virtualSpacer {
+	flex: none;
+	height: var(--virtual-spacer-h, 0px);
+	pointer-events: none;
+}

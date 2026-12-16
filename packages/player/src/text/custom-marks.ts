@@ -1,4 +1,4 @@
-import { builtInMarks } from '../../../format/src/script/grammar'
+import { builtInMarks } from '@novelive/format/script'
 
 const reserved = new Set<string>([...builtInMarks, 'ruby', 'speed', 'wait'])
 const textProperties = new Set([

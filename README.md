@@ -30,30 +30,32 @@
   </p>
 </div>
 
-When reading a favorite novel, it's easy to picture the characters standing right there, speaking their lines. Novelive is a desktop app built to turn that feeling into a playable visual novel. Import a book and **Novelive Agent** handles the script adaptation and artwork while you step in at two quick checkpoints, or open a shared `.novelive` package and start reading right away.
+When reading a favorite novel, it's easy to picture the characters standing right there, speaking their lines. Novelive is a desktop app built to turn that feeling into a playable visual novel. Adapt a book with the **Novelive Agent** crew and playtest each chapter as it's published, or open a shared `.novelive` package and read offline.
 
 ## What It Does
 
-- **Create**: Import a novel and let Novelive Agent build out character sprites, backgrounds, CGs, scripts, and stage direction, pausing twice for your sign-off. You can refine any scene afterward in the built-in editor.
+- **Create**: Import a novel and let the crew produce the script, character sprites, backgrounds, CGs, and stage direction. Choose which steps need your approval and refine scenes in the built-in editor.
 - **Play**: Open shared `.novelive` story packages offline with no setup or API keys required.
 
 The interface supports English, Simplified Chinese, Traditional Chinese, and Japanese, with Light, Dark, and System themes.
 
 ## Getting Started
 
-Download the installer for your platform from [GitHub Releases](https://github.com/Shizuku-Yume/Novelive/releases) (Windows x64, macOS Apple Silicon, or Linux x64). On first launch, the welcome screen lets you choose between **Create** and **Play**.
+Download the installer for your platform from [GitHub Releases](https://github.com/Shizuku-Yume/Novelive/releases) (Windows x64, macOS Apple Silicon, or Linux x64). On the welcome screen, choose your interface language, then select **Create** or **Just play**. You can also select **Skip setup**.
 
 ### Play a Story
 
-Double-click a `.novelive` file or import it inside the app. Novelive keeps an isolated local copy, so moving or deleting the original file won't interrupt playback.
+Double-click a `.novelive` file or choose **Library → Import package**. Select **Install in library**, then **Install package**. Novelive keeps a local copy, so moving or deleting the original file won't interrupt playback.
 
 ### Adapt Your Own Novel
 
-1. Open **Settings → Models**, add your model providers, and assign models to roles.
-2. Create a project and import your manuscript, reviewing the book info and chapter splits if needed.
-3. The agent reads through the book to build a story bible and glossary per volume, then pauses at **Checkpoint 1** for you to confirm key visuals and main character designs.
-4. Once Chapter 1 is ready, it pauses at **Checkpoint 2** so you can playtest it before clicking **Continue production**.
-5. Remaining chapters finish in the background. Edit any scene whenever you like, then export your work as a `.novelive` package.
+1. Open **Settings → Models and providers**. Add your providers and API keys under **Providers**, then assign models under **Role models**.
+2. In **Library → New work**, import your manuscript, choose a **Workflow** preset, and select **Start production**.
+3. Track chapters in **Studio**. Your workflow determines which steps pause for review. To adjust it for this work, open **Work settings → All work settings → Production stages**.
+4. Playtest published chapters while the crew works on the rest. Use **Ask the crew** to discuss a line or request a change.
+5. In **Studio**, select **Export & share** to create a `.novelive` package.
+
+Before upgrading, back up your project folders. Novelive doesn't migrate projects from older formats. Keep the previous app if you need to continue editing those projects or play older packages.
 
 ## Features
 
@@ -62,33 +64,33 @@ Double-click a `.novelive` file or import it inside the app. Novelive keeps an i
 - **Ready out of the box**: Requires no API keys or configuration. Double-click a file or import it in-app with an isolated local copy.
 - **Expressive visual stage**: Renders layered backgrounds, transparent character sprites, CGs, foregrounds, camera movement, particles, and visual filters.
 - **Rich text presentation**: Distinguishes dialogue, inner monologue, narration, and captions, with custom text styles, ruby annotations, pauses, and adjustable pacing.
-- **Comfortable reading and saves**: Includes autoplay, skip-read, backlog jump-back, hide UI, font size and speed controls, quick save, save slots, cross-chapter rollback, chapter replay, and automatic save migration when updating a package.
+- **Comfortable reading and saves**: Includes autoplay, skip-read, backlog jump-back, hide UI, font size and speed controls, quick saves, manual saves, cross-chapter rollback, and chapter replay. When you update a package, saves that still match a line carry over. Unmatched saves are kept separately and can't be loaded in the new version.
 
 ### Novelive Agent Adaptation
 
 - **Broad format support and series hierarchy**: Imports TXT, EPUB, Markdown, DOCX, and text-based PDF files. Projects follow a Series → Volume → Work → Chapter structure so sequels can share characters and worldbuilding.
-- **Full-book understanding with two stops**: Previews every chapter and builds a per-volume story bible and glossary, pausing only for main character designs and key visuals, then again for a playable Chapter 1 preview before finishing the rest in the background.
+- **Crew conversations**: In Studio, select any of the seven crew roles to open a chat: Producer, Archivist, Writer, Reviewer, Director, Painter, or Art supervisor.
 - **Organized visual assets**: Keeps character outfits, expressions, locations, and CGs structured, with built-in local HD upscaling and background removal so character sprites sit cleanly on stage.
-- **Script editor and conversational refinement**: Edit lines, narration, expressions, and text styling directly, save writing rules, jump between the script and source text, or ask the Agent to rewrite a scene or redraw an illustration.
-- **Background production and flexible export**: Supports work queues, system tray background operation, sleep prevention, and crash recovery. Export by work, volume, or entire series as `.novelive` (source text is excluded by default, with an option to include it), and re-import exported packages anytime for editing.
+- **Script editor and conversational refinement**: Edit lines, narration, expressions, and text styling directly, save writing rules, jump between the script and source text, or ask the crew to rewrite a scene or redraw an illustration.
+- **Background production and flexible export**: Supports work queues, system tray background operation, sleep prevention, and crash recovery. Export by work, volume, or entire series as `.novelive` (source text is optional and off by default). To edit a supported package, import it as a **Separate project**.
 
 ### Models & Usage
 
 - **Multiple AI providers**: Connect OpenAI-compatible, OpenAI Responses, and Anthropic providers, fetch and test models, and match model metadata automatically.
-- **Role-based assignment**: Assign different models to core creative roles or specific production steps as needed.
-- **Local key security and cost tracking**: API keys are stored encrypted locally and masked in the interface. The Usage view tracks token consumption and estimated cost per work, stage, and model.
+- **Role-based assignment**: Assign different models to crew roles or specific production steps as needed.
+- **Local key security and usage**: API keys are stored encrypted locally and masked in the interface. **Usage** shows requests, tokens, cache reads, and images by work, chapter, model, or role.
 
 ## Creation Workflow
 
 ```mermaid
 flowchart LR
-  A["Import Book<br/>TXT / EPUB / MD / DOCX / PDF"] --> B["Full-Book Preview<br/>Per-Volume Bible & Glossary"]
-  B --> C["Checkpoint 1<br/>Key Visuals & Main Characters"]
-  C --> D["Produce Chapter 1<br/>Script & Visual Assets"]
-  D --> E["Checkpoint 2<br/>Playtest Chapter 1"]
-  E --> F["Background Production<br/>Remaining Chapters"]
-  F --> G["Editor Refinement<br/>Scene Rewrites & Redraws"]
-  G --> H["Export .novelive<br/>Work / Volume / Series"]
+  A["Import Book"] --> B["Choose Workflow"]
+  B --> C["Studio<br/>Production & Review"]
+  C <--> D["Crew Conversations"]
+  C --> E["Playtest Published Chapters"]
+  E --> F["Refine Scenes"]
+  F --> C
+  C --> G["Export .novelive<br/>Work / Volume / Series"]
 ```
 
 ## Tech Stack
@@ -162,9 +164,7 @@ pnpm --filter @novelive/desktop run package:macos
 
 ## Documentation
 
-The changelog and architecture/design documents below are currently written in Chinese:
-
-- [Changelog](./CHANGELOG.md) (Chinese)
+- [Changelog](./CHANGELOG.md) (new entries: English first, then Simplified Chinese)
 - [Product Overview](./docs/product.md) (Chinese)
 - [UX & Flows](./docs/ux.md) (Chinese)
 - [Creation Pipeline](./docs/creation-pipeline.md) (Chinese)

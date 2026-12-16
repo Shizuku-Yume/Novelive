@@ -3,16 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { afterEach, expect, test, vi } from 'vitest'
-import { characterDesignReference } from '../../packages/creator/src/pipeline/art/drawing'
 import { Project } from '../../packages/creator/src/project'
 import {
-	exportProject,
 	importProject,
 	initializeExtractedProject,
+	previewExport,
 } from '../../packages/creator/src/share/project'
 import { projectFiles } from '../../packages/format/src/model'
 import { openPackage } from '../../packages/format/src/package/codec'
-import { exportPackage } from '../../packages/format/src/package/codec/export'
+import { exportPackage } from '../fixtures/work-packages/codec'
+import { release as exportProject } from '../fixtures/work-packages/release'
+
 import {
 	scope as fixtureScope,
 	workA,
@@ -104,9 +105,26 @@ test('SHR-1: cancel bypasses the serial queue, aborts the in-flight export and r
 	// 确定性取消窗口：放大素材让 zip 写入耗时远超一个宏任务，
 	// cancel 必然在导出仍在途时到达（小夹具的导出是微秒级竞态）。
 	const { writeFile: write, mkdir: mk } = await import('node:fs/promises')
-	await mk(join(project, 'assets/style'), { recursive: true })
+	await mk(
+		join(
+			project,
+			'volumes',
+			scope.volumeId,
+			'works',
+			scope.workId,
+			'assets/style',
+		),
+		{ recursive: true },
+	)
 	await write(
-		join(project, 'assets/style/插图.webp'),
+		join(
+			project,
+			'volumes',
+			scope.volumeId,
+			'works',
+			scope.workId,
+			'assets/style/main-visual.webp',
+		),
 		Buffer.alloc(64 * 1024 * 1024, 7),
 	)
 
@@ -114,9 +132,8 @@ test('SHR-1: cancel bypasses the serial queue, aborts the in-flight export and r
 	// 行为的缩小版），cancel 必须不排在它后面等死——直接并行到达。
 	const exporting = invoke({
 		operation: 'export',
-		projectRoot: project,
-		scope,
-		includeSource: false,
+		manifestId: (await previewExport({ projectRoot: project, scope }))
+			.manifestId,
 		destination: join(root, 'out.novelive'),
 		operationId: 'op-export',
 	})
@@ -170,18 +187,35 @@ test('SHR-1: a cancel for a still-queued operation is recorded and the operation
 	// 放大素材让操作 A 的导出耗时远超一个宏任务：操作 B 排进队列后，
 	// cancel 必须赶在 A 完成之前到达。
 	const { writeFile: write, mkdir: mk, stat } = await import('node:fs/promises')
-	await mk(join(project, 'assets/style'), { recursive: true })
+	await mk(
+		join(
+			project,
+			'volumes',
+			scope.volumeId,
+			'works',
+			scope.workId,
+			'assets/style',
+		),
+		{ recursive: true },
+	)
 	await write(
-		join(project, 'assets/style/插图.webp'),
+		join(
+			project,
+			'volumes',
+			scope.volumeId,
+			'works',
+			scope.workId,
+			'assets/style/main-visual.webp',
+		),
 		Buffer.alloc(64 * 1024 * 1024, 7),
 	)
 
 	// 操作 A 占住串行队列。
+	const previewA = await previewExport({ projectRoot: project, scope })
+	const previewB = await previewExport({ projectRoot: project, scope })
 	const exportingA = invoke({
 		operation: 'export',
-		projectRoot: project,
-		scope,
-		includeSource: false,
+		manifestId: previewA.manifestId,
 		destination: join(root, 'a.novelive'),
 		operationId: 'op-a',
 	})
@@ -189,9 +223,7 @@ test('SHR-1: a cancel for a still-queued operation is recorded and the operation
 	// 操作 B 排进队列：若它照跑，b.novelive 会被写出来。
 	const exportingB = invoke({
 		operation: 'export',
-		projectRoot: project,
-		scope,
-		includeSource: false,
+		manifestId: previewB.manifestId,
 		destination: join(root, 'b.novelive'),
 		operationId: 'op-b',
 	})
@@ -466,7 +498,6 @@ test('W6: import drops dangling character and location references pointing at om
 		projectFiles.character({ level: 'series' }, 'ada'),
 	)
 	expect(adaDoc.entries[0].references).toBeUndefined()
-	expect(characterDesignReference(adaDoc.entries[0])).toBeUndefined()
 	const classroomDoc = await opened.read(
 		projectFiles.location({ level: 'series' }, 'classroom'),
 	)
@@ -504,6 +535,8 @@ test('import broadcasts library.changed for every installed or updated work', as
 	const first = await invoke({
 		operation: 'import',
 		packagePath: v1,
+		packageId: (await invoke({ operation: 'inspectImport', packagePath: v1 }))
+			.result.packageId,
 		approvedUpdates: [],
 		operationId: 'op-import-1',
 	})
@@ -549,6 +582,7 @@ test('import broadcasts library.changed for every installed or updated work', as
 	const second = await invoke({
 		operation: 'import',
 		packagePath: v2,
+		packageId: inspect.result.packageId,
 		approvedUpdates,
 		operationId: 'op-import-2',
 	})

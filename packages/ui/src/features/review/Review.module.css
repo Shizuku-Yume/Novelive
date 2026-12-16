@@ -1,0 +1,338 @@
+.lineup,
+.editRow,
+.head,
+.actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	min-width: 0;
+}
+.editRow {
+	min-height: var(--form-row-h);
+}
+.head {
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+.actions {
+	gap: var(--space-1);
+}
+.stack,
+.list,
+.paper,
+.section {
+	display: grid;
+	min-width: 0;
+	align-content: start;
+	gap: var(--space-4);
+	overflow-wrap: anywhere;
+}
+.paper > h2,
+.head > h2,
+.summaryInfo > h2 {
+	font-size: var(--text-20);
+	font-weight: 700;
+	line-height: 1.4;
+}
+.stack > h3,
+.paper > h3,
+.list > h3,
+.section > h3,
+.head > h3,
+.artSection > h3,
+.candidateGroup > h3,
+.sources > h3,
+.references > h3 {
+	font-size: var(--text-16);
+	font-weight: 700;
+	line-height: 1.4;
+}
+.paper {
+	gap: var(--space-5);
+}
+.list {
+	gap: var(--space-2);
+}
+.muted,
+.note {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	line-height: 1.5;
+}
+.note {
+	white-space: pre-line;
+}
+.section {
+	padding-top: var(--space-5);
+	border-top: 1px solid var(--hairline);
+}
+.paragraph {
+	display: grid;
+	grid-template-columns: var(--space-6) minmax(0, 1fr) auto;
+	line-height: 1.9;
+	font-size: var(--text-16);
+	user-select: text;
+}
+.paragraph p {
+	margin: 0;
+	white-space: pre-wrap;
+}
+.ordinal {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	line-height: var(--control-h-sm);
+}
+.choose {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: var(--row-h);
+	padding: var(--space-2) var(--space-3);
+	font-size: var(--text-14);
+	border-radius: var(--radius-inset);
+	text-align: start;
+	cursor: pointer;
+}
+.description {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	background: transparent;
+	border: none;
+	padding: 0;
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	text-align: start;
+	white-space: pre-wrap;
+	cursor: text;
+	line-height: 1.6;
+}
+.choose:hover {
+	background: var(--color-surface-container-high);
+}
+.choose[aria-pressed="true"] {
+	background: var(--color-surface-container-highest);
+	box-shadow: inset 0 0 0 var(--space-px-1) var(--hairline);
+}
+.flex {
+	flex: 1;
+	min-width: 0;
+}
+.editRow > .flex {
+	flex-basis: var(--pane-w-240);
+}
+.choiceMeta {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-px-2);
+	min-width: 0;
+	flex: 1;
+}
+.choiceTitle {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.choiceSub {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.choiceCheck {
+	flex: none;
+	color: var(--color-primary);
+}
+.kvGroup {
+	display: grid;
+}
+.kvGroup > :not(:first-child) {
+	border-top: 1px solid var(--hairline);
+}
+
+/* Review-local composition: shared reviewStyles also serve Assets and Rework. */
+.headerActions,
+.chapterActions,
+.move,
+.summary {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+}
+.headerActions {
+	gap: var(--space-4);
+}
+.directory {
+	flex: 1;
+	min-height: 0;
+}
+.sideActions {
+	display: grid;
+	flex: none;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-1);
+	border-top: var(--space-px-1) solid var(--hairline);
+	padding-top: var(--space-3);
+	margin-top: var(--space-3);
+}
+.outlineBody,
+.artSection,
+.candidateGroup,
+.styleReview,
+.castReview,
+.profile,
+.gallery,
+.summaryInfo,
+.plate {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-4);
+	align-content: start;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.path {
+	user-select: text;
+}
+.chapterActions {
+	flex-wrap: wrap;
+	padding-bottom: var(--space-5);
+	border-bottom: var(--space-px-1) solid var(--hairline);
+}
+.move {
+	margin-inline-start: auto;
+}
+.sources,
+.references {
+	line-height: 1.7;
+	overflow-wrap: anywhere;
+}
+.sources > h3,
+.references > h3 {
+	padding: var(--space-3);
+}
+.sources .note {
+	display: block;
+	padding-inline: var(--space-3);
+}
+.lookSummary {
+	display: flex;
+	font-size: var(--text-13);
+	align-items: center;
+	min-width: 0;
+	color: var(--color-on-surface-variant);
+	white-space: pre;
+}
+.lookSummary .choiceTitle {
+	flex: 0 1 auto;
+}
+.references {
+	border-top: var(--space-px-1) solid var(--hairline);
+	padding-top: var(--space-5);
+	margin-top: var(--space-5);
+}
+.lookRefs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: start;
+	gap: var(--space-3) var(--space-1);
+}
+.lookRefs .upload {
+	width: 100%;
+}
+.styleReview,
+.castReview {
+	--art-space: var(--space-5);
+	gap: var(--art-space);
+	line-height: 1.7;
+}
+.profile {
+	gap: var(--space-3);
+}
+.artSection,
+.candidateGroup {
+	gap: var(--space-3);
+	padding-top: var(--art-space);
+	border-top: var(--space-px-1) solid var(--hairline);
+}
+.artSection .description {
+	line-height: 1.95;
+}
+.sampleGroup {
+	min-width: 0;
+}
+.samples {
+	gap: var(--space-4);
+	max-width: calc(var(--tile-scene-w) * 2 + var(--space-4));
+}
+.candidates {
+	gap: var(--space-5);
+}
+.caption {
+	display: block;
+	margin-top: var(--space-1);
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	text-align: center;
+}
+.gallery {
+	max-width: var(--container-max);
+	margin-inline: auto;
+	gap: var(--space-5);
+}
+.summary {
+	justify-content: space-between;
+	flex-wrap: wrap;
+	padding-bottom: var(--space-5);
+	border-bottom: var(--space-px-1) solid var(--hairline);
+}
+.summaryInfo {
+	gap: 0;
+}
+.plate {
+	gap: var(--space-1);
+}
+.plate strong {
+	margin-top: var(--space-2);
+}
+.dropped {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	justify-content: flex-end;
+	align-items: flex-start;
+	padding: var(--space-2);
+	background: var(--white-50);
+	pointer-events: none;
+}
+.dropped > span {
+	display: grid;
+	place-items: center;
+	width: var(--space-px-20);
+	height: var(--space-px-20);
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+	border-radius: var(--radius-tag);
+}
+@media (max-width: 1749px) {
+	.wideInspector {
+		display: none;
+	}
+}
+@media (max-width: 1399px) {
+	.candidates {
+		gap: var(--space-4);
+	}
+}
+@media (max-height: 820px) {
+	.styleReview,
+	.castReview {
+		--art-space: var(--space-4);
+	}
+}

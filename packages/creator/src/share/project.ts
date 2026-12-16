@@ -8,81 +8,23 @@ import {
 } from '@novelive/format/model'
 import { forkWorkIdentity } from '@novelive/format/package'
 import {
-	exportPackage,
 	PackageCodecError,
-	type PackageExportOptions,
 	type WorkPackage,
 } from '@novelive/format/package/codec'
+
 import { isFsError } from '../fs-error'
-import { isProjectRelativePath, Project } from '../project'
-import { formatBinding } from '../project/binding'
-import { openProjectDatabase } from '../project/database'
-import { chapterStates, isChapterPublished } from '../project/publication'
-import { optionalFile, scopeLevels } from '../project/series/resolve'
+import {
+	formatBinding,
+	isProjectRelativePath,
+	openProjectDatabase,
+	optionalFile,
+	Project,
+	scopeLevels,
+} from '../project'
 import { extractPackageContained } from './extract'
+import { indexRelease } from './index-release'
 
-export async function previewExport({
-	projectRoot,
-	scope,
-}: Omit<PackageExportOptions, 'destination'>) {
-	using project = await Project.open(projectRoot)
-	const series = await project.read(projectFiles.series)
-	const volumes = scope.level === 'series' ? series.volumeIds : [scope.volumeId]
-	if (volumes.some((id) => !series.volumeIds.includes(id)))
-		throw new PackageCodecError(
-			'invalid_selection',
-			'Volume is not in the series',
-		)
-	const warnings: { workId: string; chapterId: string; title: string }[] = []
-	let selected = 0
-	for (const volumeId of volumes) {
-		const volume = await project.read(projectFiles.volume(volumeId))
-		for (const workId of volume.workIds) {
-			if (scope.level === 'work' && workId !== scope.workId) continue
-			selected++
-			const rows = project.database
-				.prepare(
-					'SELECT chapter_id FROM chapter WHERE work_id = ? AND placeholder = 1 ORDER BY ord',
-				)
-				.all(workId)
-			for (const row of rows) {
-				const chapterId = String(row.chapter_id)
-				const { title } = await project.read(
-					projectFiles.chapter({ volumeId, workId, chapterId }),
-				)
-				warnings.push({ workId, chapterId, title })
-			}
-		}
-	}
-	if (!selected)
-		throw new PackageCodecError(
-			'invalid_selection',
-			'Selection contains no works',
-		)
-	return warnings
-}
-
-export async function exportProject(options: PackageExportOptions) {
-	using project = await Project.open(options.projectRoot)
-	const states = new Map<string, ReturnType<typeof chapterStates>>()
-	const released = await exportPackage({
-		...options,
-		isPublished: ({ workId, chapterId }, hasScenes) => {
-			let chapters = states.get(workId)
-			if (!chapters) {
-				chapters = chapterStates(project, workId)
-				states.set(workId, chapters)
-			}
-			return hasScenes && isChapterPublished(chapters, chapterId, hasScenes)
-		},
-	})
-	for (const { volumeId, work } of released) {
-		const file = projectFiles.work(volumeId, work.workId)
-		const current = await project.read(file)
-		await project.write(file, { ...current, version: work.version })
-	}
-	return released.map(({ work: { workId, version } }) => ({ workId, version }))
-}
+export { exportProject, previewExport } from './manifest'
 
 // 导入的工程永远没有 `assets/style/local/` 原图与 `source/references/` 下的
 // 创作者上传参考图（导出侧始终跳过，W6；旧包残留也会在解包时跳过）。
@@ -184,6 +126,10 @@ export async function importProject(
 		const ids = new Map(
 			archive.works.map(({ work }) => [work.workId, randomUUID()]),
 		)
+		await project.write(projectFiles.series, {
+			...archive.series,
+			seriesId: randomUUID(),
+		})
 		const renamed = new Map<string, string>()
 		const registries = new Map<
 			string,
@@ -200,40 +146,18 @@ export async function importProject(
 				.path.replace(/work\.json$/, '')
 			await rename(join(projectRoot, old), join(projectRoot, next))
 			renamed.set(old, next)
-			await project.write(projectFiles.work(volumeId, workId), {
+			const chapterIds = await indexRelease(project, volumeId, work, workId)
+			const copy = {
 				...work,
+				sourceWorkId: work.workId,
+				chapterIds,
 				...forkWorkIdentity(
 					{ workId: work.workId, version: work.version },
 					workId,
 				),
-			})
-			project.tasks.registerWork({ workId, title: work.title })
-			project.database
-				.prepare("UPDATE work SET status = 'done' WHERE work_id = ?")
-				.run(workId)
-			for (const [ord, chapterId] of work.chapterIds.entries()) {
-				const chapter = await project.read(
-					projectFiles.chapter({ volumeId, workId, chapterId }),
-				)
-				const published = chapter.published ?? chapter.sceneIds.length > 0
-				project.database
-					.prepare(
-						'INSERT INTO chapter (work_id, chapter_id, ord, user_state) VALUES (?, ?, ?, ?)',
-					)
-					.run(workId, chapterId, ord, published ? 'published' : 'waiting')
-				const taskId = randomUUID()
-				project.tasks.enqueue({
-					taskId,
-					workId,
-					kind: 'chapter',
-					refId: chapterId,
-				})
-				project.database
-					.prepare(
-						"UPDATE task SET status = 'done', phase = 'done' WHERE task_id = ?",
-					)
-					.run(taskId)
 			}
+			if ('release' in copy) Reflect.deleteProperty(copy, 'release')
+			await project.write(projectFiles.work(volumeId, workId), copy)
 			for (const level of scopeLevels({ level: 'work', volumeId, workId })) {
 				const file = projectFiles.assetRegistry(level)
 				registries.set(file.path, file)
@@ -277,6 +201,8 @@ export async function importProject(
 				workId: ids.get(work.workId) ?? work.workId,
 			})),
 		])
+		if (options?.signal?.aborted)
+			throw new PackageCodecError('cancelled', '已取消')
 		const bindings = join(dataDir, 'projects')
 		await mkdir(bindings, { recursive: true })
 		for (const { work } of archive.works) {

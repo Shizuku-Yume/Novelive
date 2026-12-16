@@ -1,0 +1,112 @@
+/* 分卷列表：卷行（标题 + 待确认状态词 + 4px 进度计）+ 激活卷内嵌作品导航行 */
+
+.list {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.heading {
+	padding: var(--space-3) var(--space-3) var(--space-4);
+	font-size: var(--text-16);
+	font-weight: 700;
+	color: var(--color-on-surface);
+}
+
+.items {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.item {
+	display: flex;
+	flex-direction: column;
+}
+
+.volume {
+	display: grid;
+	gap: var(--space-3);
+	width: 100%;
+	padding: var(--space-4) var(--space-3);
+	border-radius: var(--radius-inset);
+	text-align: left;
+	transition:
+		background var(--dur-press) var(--ease-out),
+		color var(--dur-press) var(--ease-out);
+}
+
+.volume:hover {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.volume[data-active] {
+	background: var(--color-surface-container-highest);
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	color: var(--color-on-surface);
+}
+
+.volumeTop {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.volumeTitle {
+	overflow: hidden;
+	font-weight: 700;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.volumeMeta {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.progress {
+	flex: 1;
+	min-width: 0;
+}
+
+/* 内嵌作品导航：相对卷行缩进一档，行高收敛 */
+.works {
+	display: flex;
+	flex-direction: column;
+	padding: var(--space-1) var(--space-2) var(--space-2);
+}
+
+.work {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	min-height: var(--control-h);
+	padding: var(--space-1) var(--space-3) var(--space-1) var(--space-5);
+	border-radius: var(--radius-inset);
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	text-align: left;
+	transition:
+		background var(--dur-press) var(--ease-out),
+		color var(--dur-press) var(--ease-out);
+}
+
+.work:hover {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.work[data-active] {
+	background: var(--color-surface-container-highest);
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	color: var(--color-on-surface);
+	font-weight: 700;
+}

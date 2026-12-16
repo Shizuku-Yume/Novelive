@@ -2,13 +2,22 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { type ChapterRef, projectFiles } from '@novelive/format/model'
+import { snapshot } from '../domain/publication'
 import { isFsError } from '../fs-error'
-import { Project } from './index'
+import { Project } from './document'
 import { chapterStates, isChapterPublished } from './publication'
 import { resolveBible, resolveRegistry } from './series/resolve'
 
-const chapterPhaseStatement =
-	"SELECT phase FROM task WHERE work_id = ? AND ref_id = ? AND kind IN ('chapter', 'redo_chapter') ORDER BY seq DESC LIMIT 1"
+const chapterProgressLabels: Record<string, string> = {
+	pending: '等待',
+	writing: '制作中 · 写作',
+	reviewing: '制作中 · 审稿',
+	directing: '制作中 · 演出',
+	illustrating: '制作中 · 出图',
+	ready: '制作中 · 完成',
+	published: '已发布',
+	needs_attention: '等待',
+}
 
 async function playerChapters(
 	project: Project,
@@ -18,38 +27,41 @@ async function playerChapters(
 ) {
 	const states = chapterStates(project, workId)
 	return Promise.all(
-		chapterIds.map(async (chapterId) => {
-			const document = await project.read(
-				projectFiles.chapter({ volumeId, workId, chapterId }),
-			)
-			const state = states.get(chapterId)
-			const task = project.database
-				.prepare(chapterPhaseStatement)
-				.get(workId, chapterId)
-			const phases: Record<string, string> = {
-				write: '写作',
-				review: '审稿',
-				stage: '演出',
-				await_draw: '出图',
-				queued: '等待',
-				done: '完成',
-			}
-			return {
-				chapterId,
-				title: document.title,
-				published: isChapterPublished(
+		chapterIds
+			.filter((id) => states.get(id)?.participates !== false)
+			.map(async (chapterId) => {
+				const publishedSnapshot = snapshot(project.database, workId, chapterId)
+				if (publishedSnapshot)
+					return {
+						chapterId,
+						title: publishedSnapshot.scene.chapter.title,
+						published: true,
+						playable: true,
+						progress: '已发布',
+						publication: publishedSnapshot.publication,
+					}
+				const document = await project.read(
+					projectFiles.chapter({ volumeId, workId, chapterId }),
+				)
+				const published = isChapterPublished(
 					states,
 					chapterId,
 					document.published ?? document.sceneIds.length > 0,
-				),
-				progress:
-					state === 'producing'
-						? `制作中 · ${phases[String(task?.phase)] ?? '等待'}`
-						: state === 'published'
-							? '已发布'
-							: '等待',
-			}
-		}),
+				)
+				const state = states.get(chapterId)
+				const progress = published
+					? '已发布'
+					: state
+						? (chapterProgressLabels[state.status] ?? '等待')
+						: '等待'
+				return {
+					chapterId,
+					title: document.title,
+					published,
+					playable: published,
+					progress,
+				}
+			}),
 	)
 }
 
@@ -211,6 +223,15 @@ export async function* loadPlayerCompilation(
 	const { volumeId, work } = await playerWork(project, workId)
 	const resources = await readPlayerResources(project, volumeId, workId)
 	for (const chapterId of chapterIds) {
+		const frozen = snapshot(project.database, workId, chapterId)
+		if (frozen) {
+			yield {
+				chapterId,
+				...frozen.scene,
+				registry: { formatVersion: 1 as const, entries: frozen.assets },
+			}
+			continue
+		}
 		yield {
 			chapterId,
 			...(await readPlayerScript(project, { volumeId, workId, chapterId })),
@@ -251,11 +272,20 @@ export function loadPlayerChapter(
 			throw { code: 'not_found', message: '找不到这一章' }
 		if (chapterId === undefined || !selected?.published)
 			throw { code: 'unpublished', message: '章节尚未发布' }
-		const [{ chapter, script }, { registry, speakers, speakerNames }] =
-			await Promise.all([
-				readPlayerScript(project, { volumeId, workId, chapterId }),
-				readPlayerResources(project, volumeId, workId),
-			])
+		const frozen = snapshot(project.database, workId, chapterId)
+		const [{ chapter, script }, { registry, speakers, speakerNames }] = frozen
+			? ([
+					frozen.scene,
+					{
+						registry: { entries: frozen.assets },
+						speakers: frozen.scene.speakers,
+						speakerNames: frozen.scene.speakerNames,
+					},
+				] as const)
+			: await Promise.all([
+					readPlayerScript(project, { volumeId, workId, chapterId }),
+					readPlayerResources(project, volumeId, workId),
+				])
 		// 素材拷贝并行但有界（PLY-5）：一份 4K 作品的首次播放要拷贝数百 MB
 		// 纹理，串行是分钟级等待；无界并行又会用数百个并发读写打满磁盘。
 		// 4 路并发在 NVMe 与机械盘上都能吃满带宽而不互相抢占。
@@ -278,7 +308,14 @@ export function loadPlayerChapter(
 				)
 				return { ...entry, path }
 			} catch (error) {
-				if (isFsError(error, 'ENOENT') && !signal?.aborted) return missing()
+				if (isFsError(error, 'ENOENT') && !signal?.aborted) {
+					if (frozen)
+						throw {
+							code: 'unpublished',
+							message: '当前发布所需的素材文件缺失。',
+						}
+					return missing()
+				}
 				throw error
 			}
 		}
@@ -319,7 +356,53 @@ export function loadPlayerChapter(
 			registry: { formatVersion: 1 as const, entries: assets },
 			speakers,
 			speakerNames,
-			customMarks: work.settings.customMarks,
+			customMarks: frozen?.scene.customMarks ?? work.settings.customMarks,
+			...(frozen ? { publication: frozen.publication } : {}),
 		}
 	})
+}
+
+type PlayerLoadLedger = {
+	readonly loads: Set<Promise<unknown>>
+	blocked: boolean
+	invalidated: boolean
+}
+
+const releasedWorkError = () => ({ code: 'cancelled', message: '作品已释放' })
+
+export function createPlayerLoadTracker() {
+	const ledgers = new Map<string, PlayerLoadLedger>()
+	return {
+		track<T>(workId: string, load: () => Promise<T>): Promise<T> {
+			let ledger = ledgers.get(workId)
+			if (ledger?.blocked) return Promise.reject(releasedWorkError())
+			if (!ledger) {
+				ledger = { loads: new Set(), blocked: false, invalidated: false }
+				ledgers.set(workId, ledger)
+			}
+			const current = ledger
+			const running = load()
+			current.loads.add(running)
+			return running.then(
+				(value) => {
+					current.loads.delete(running)
+					if (current.invalidated) throw releasedWorkError()
+					return value
+				},
+				(cause) => {
+					current.loads.delete(running)
+					if (current.invalidated) throw releasedWorkError()
+					throw cause
+				},
+			)
+		},
+		async settle(workId: string): Promise<void> {
+			const ledger = ledgers.get(workId)
+			if (!ledger) return
+			ledger.blocked = true
+			ledger.invalidated = true
+			await Promise.allSettled([...ledger.loads])
+			if (ledgers.get(workId) === ledger) ledgers.delete(workId)
+		},
+	}
 }

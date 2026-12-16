@@ -1,5 +1,5 @@
 import { overlayEntries, projectFiles } from '@novelive/format/model'
-import type { Project } from '../index'
+import type { Project } from '../document'
 import { optionalFile, scopeLevels } from './resolve'
 
 /**

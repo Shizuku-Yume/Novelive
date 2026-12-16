@@ -8,7 +8,6 @@ import sharp from 'sharp'
 import { expect, test } from 'vitest'
 import { catalogBilling } from '../../packages/creator/src/models/catalog/billing'
 import { quoteSpend } from '../../packages/creator/src/usage/spend'
-import { createTaskBudget } from '../../packages/creator/src/usage/task-budget'
 
 function textRequest(model: string, maxTokens = 128) {
 	return new Request('https://relay.invalid/v1/chat/completions', {
@@ -30,20 +29,6 @@ function imageRequest(model: string, n = 1) {
 	})
 }
 
-function sseOk(total: number) {
-	return new Response(
-		`data: ${JSON.stringify({
-			choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }],
-			usage: {
-				prompt_tokens: 1,
-				completion_tokens: total - 1,
-				total_tokens: total,
-			},
-		})}\n\ndata: [DONE]\n\n`,
-		{ headers: { 'content-type': 'text/event-stream' } },
-	)
-}
-
 test('the catalog declares exactly the three specially-billed models of the baseline', () => {
 	// Baseline 7cd5d429 hardcoded: 5× output overshoot for devin-swe-2-1;
 	// images×3 plus a count*31_000 token floor for gpt-image-2.6-sunburst;
@@ -56,97 +41,6 @@ test('the catalog declares exactly the three specially-billed models of the base
 		},
 		'gemini-3.8-flash': { visionTokensPerImage: 1120 },
 	})
-})
-
-test('a production task budget resolves the catalog declaration: 5× reserved output tokens vs an undeclared model', async () => {
-	// The production construction (chat/turn.ts) wraps the transport with the
-	// catalog table. Compare the RESERVED tokens of one identical request
-	// body through that wrapper against a wrapper without the table: the
-	// input-side estimate is identical for the same body, so the difference
-	// is exactly the output-overshoot factor applied to max_tokens.
-	const init = {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({
-			model: 'devin-swe-2-1',
-			messages: [{ role: 'user', content: 'hi' }],
-			max_tokens: 100,
-		}),
-	}
-	const transport = async () => sseOk(100)
-
-	const declaredBudget = createTaskBudget()
-	const declaredFetch = declaredBudget.wrapFetch(transport, {
-		billing: { modelBilling: catalogBilling },
-	})
-	const undeclaredBudget = createTaskBudget()
-	const undeclaredFetch = undeclaredBudget.wrapFetch(transport)
-
-	// Reservations are read before the response body is consumed, while they
-	// still hold their reserved (not yet settled) token counts.
-	const declaredResponse = await declaredFetch(
-		'https://relay.invalid/v1/chat/completions',
-		init,
-	)
-	const declaredReserved = declaredBudget.snapshot().tokens
-	await declaredResponse.text()
-	const undeclaredResponse = await undeclaredFetch(
-		'https://relay.invalid/v1/chat/completions',
-		init,
-	)
-	const undeclaredReserved = undeclaredBudget.snapshot().tokens
-	await undeclaredResponse.text()
-
-	// Same request body → identical input estimate; the reserved output
-	// tokens of the catalog-declared model are exactly 5× the undeclared
-	// model's 1× reservation of the same 100 requested output tokens.
-	expect(declaredReserved - undeclaredReserved).toBe((5 - 1) * 100)
-
-	// Both settle to the same actual usage afterwards.
-	expect(declaredBudget.snapshot().tokens).toBe(100)
-	expect(undeclaredBudget.snapshot().tokens).toBe(100)
-
-	// And through one shared production wrapper the declared model reserves
-	// exactly 5× the output tokens of an undeclared model for the same
-	// request shape: the input-side tokenizer delta of the two bodies is
-	// measured independently with billing disabled, so the remaining
-	// difference is exactly the factor applied to the 100 requested output
-	// tokens.
-	const sharedBudget = createTaskBudget()
-	const sharedFetch = sharedBudget.wrapFetch(transport, {
-		billing: { modelBilling: catalogBilling },
-	})
-	const undeclaredInit = {
-		...init,
-		body: JSON.stringify({
-			model: 'undeclared-offline-model',
-			messages: [{ role: 'user', content: 'hi' }],
-			max_tokens: 100,
-		}),
-	}
-	const declaredThroughShared = await sharedFetch(
-		'https://relay.invalid/v1/chat/completions',
-		init,
-	)
-	const declaredSharedReserved = sharedBudget.snapshot().tokens
-	await declaredThroughShared.text()
-	const undeclaredThroughShared = await sharedFetch(
-		'https://relay.invalid/v1/chat/completions',
-		undeclaredInit,
-	)
-	const undeclaredSharedReserved = sharedBudget.snapshot().tokens - 100 // the first request has settled to 100 by now
-	await undeclaredThroughShared.text()
-
-	// Input-side tokenizer delta of the two bodies, measured with generic 1×
-	// billing where both carry exactly one unit of output reservation.
-	const genericDeclared = await quoteSpend(textRequest('devin-swe-2-1', 100))
-	const genericUndeclared = await quoteSpend(
-		textRequest('undeclared-offline-model', 100),
-	)
-	const inputDelta = genericDeclared.tokens - genericUndeclared.tokens
-	expect(declaredSharedReserved - undeclaredSharedReserved - inputDelta).toBe(
-		(5 - 1) * 100,
-	)
 })
 
 test('an undeclared look-alike string is not treated specially', async () => {

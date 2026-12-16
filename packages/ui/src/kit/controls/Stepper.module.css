@@ -1,0 +1,105 @@
+/* 步骤指示器（向导类流程）：圆形编号/对勾 + 纯文字 + 细连接线 */
+.stepper {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.stepperItem {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.step {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: 0;
+	border: 0;
+	background: transparent;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	transition: color var(--dur-base) var(--ease-out);
+}
+
+.stepCurrent {
+	color: var(--color-on-surface);
+	font-weight: 700;
+}
+
+.stepPassed {
+	color: var(--color-on-surface-variant);
+}
+
+.stepReachable {
+	color: var(--color-on-surface-variant);
+}
+
+.stepFuture {
+	color: var(--color-outline);
+}
+
+.stepButton {
+	border-radius: var(--radius-control);
+	font: inherit;
+	cursor: pointer;
+}
+
+.stepButton:hover {
+	color: var(--color-on-surface);
+}
+
+.stepButton:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.stepIndex {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: var(--stepper-dot-size);
+	height: var(--stepper-dot-size);
+	border-radius: var(--radius-full);
+	font-size: var(--text-12);
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	transition:
+		border-color var(--dur-base) var(--ease-out),
+		background var(--dur-base) var(--ease-out),
+		color var(--dur-base) var(--ease-out);
+}
+
+.stepCurrent .stepIndex {
+	background: var(--color-primary);
+	color: var(--color-on-primary);
+}
+
+.stepPassed .stepIndex {
+	background: var(--color-surface-container-highest);
+	color: var(--color-on-surface-variant);
+}
+
+.stepReachable .stepIndex {
+	background: var(--color-surface-container-high);
+	color: var(--color-on-surface-variant);
+}
+
+.stepFuture .stepIndex {
+	border: 1px solid var(--hairline-strong);
+	color: var(--color-outline);
+}
+
+.connector {
+	width: var(--space-5);
+	height: var(--stepper-line-h);
+	background: var(--hairline);
+	transition: background var(--dur-base) var(--ease-out);
+}
+
+.connectorPassed {
+	background: var(--hairline-strong);
+}

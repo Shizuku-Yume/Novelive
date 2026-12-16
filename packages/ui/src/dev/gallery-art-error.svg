@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" role="img">
+  <title>雨幕中的雾港 · 失焦残影</title>
+  <!-- 画廊样张 · 16:9 出错占位：大雨糊住的港灯与塔影 -->
+  <defs>
+    <linearGradient id="x-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141c25"/>
+      <stop offset="0.55" stop-color="#10161e"/>
+      <stop offset="1" stop-color="#0a0f15"/>
+    </linearGradient>
+    <linearGradient id="x-beam" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#e8c98a" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#e8c98a" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="x-b8" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="x-b16" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="16"/></filter>
+    <filter id="x-b28" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="28"/></filter>
+  </defs>
+
+  <rect width="800" height="450" fill="url(#x-bg)"/>
+
+  <!-- 失焦的灯塔与港灯（重度模糊光斑） -->
+  <g filter="url(#x-b28)">
+    <ellipse cx="620" cy="150" rx="60" ry="90" fill="#3d4a58" opacity="0.7"/>
+    <ellipse cx="620" cy="90" rx="26" ry="20" fill="#e8c98a" opacity="0.5"/>
+  </g>
+  <path d="M600 96 L200 160 L200 240 L600 130 Z" fill="url(#x-beam)" filter="url(#x-b16)" opacity="0.8"/>
+  <g filter="url(#x-b16)">
+    <circle cx="96" cy="190" r="16" fill="#e8b96a" opacity="0.5"/>
+    <circle cx="160" cy="176" r="10" fill="#8fb4d4" opacity="0.4"/>
+    <circle cx="240" cy="186" r="13" fill="#e8b96a" opacity="0.45"/>
+    <circle cx="330" cy="170" r="8" fill="#a86f3e" opacity="0.5"/>
+    <circle cx="430" cy="182" r="11" fill="#8fb4d4" opacity="0.35"/>
+    <circle cx="60" cy="230" r="9" fill="#e8b96a" opacity="0.4"/>
+    <circle cx="510" cy="200" r="7" fill="#e8b96a" opacity="0.35"/>
+    <circle cx="720" cy="210" r="14" fill="#e8b96a" opacity="0.4"/>
+    <circle cx="380" cy="120" r="6" fill="#dfe8ef" opacity="0.3"/>
+  </g>
+
+  <!-- 光斑在水面的拖影 -->
+  <g filter="url(#x-b8)">
+    <ellipse cx="96" cy="246" rx="7" ry="42" fill="#e8b96a" opacity="0.3"/>
+    <ellipse cx="240" cy="250" rx="8" ry="50" fill="#e8b96a" opacity="0.28"/>
+    <ellipse cx="620" cy="260" rx="10" ry="64" fill="#e8c98a" opacity="0.24"/>
+    <ellipse cx="720" cy="262" rx="7" ry="40" fill="#e8b96a" opacity="0.22"/>
+    <ellipse cx="160" cy="242" rx="5" ry="30" fill="#8fb4d4" opacity="0.2"/>
+    <ellipse cx="430" cy="248" rx="6" ry="36" fill="#8fb4d4" opacity="0.18"/>
+  </g>
+
+  <!-- 雨幕 -->
+  <g stroke="#aebfd0" stroke-width="1.3" stroke-linecap="round" opacity="0.34">
+    <path d="M30 20 l-9 30"/><path d="M74 8 l-9 30"/><path d="M118 34 l-9 30"/>
+    <path d="M162 12 l-9 30"/><path d="M206 40 l-9 30"/><path d="M250 18 l-9 30"/>
+    <path d="M294 44 l-9 30"/><path d="M338 10 l-9 30"/><path d="M382 30 l-9 30"/>
+    <path d="M426 14 l-9 30"/><path d="M470 38 l-9 30"/><path d="M514 8 l-9 30"/>
+    <path d="M558 34 l-9 30"/><path d="M602 16 l-9 30"/><path d="M646 42 l-9 30"/>
+    <path d="M690 12 l-9 30"/><path d="M734 36 l-9 30"/><path d="M778 20 l-9 30"/>
+  </g>
+  <g stroke="#aebfd0" stroke-width="1.6" stroke-linecap="round" opacity="0.42">
+    <path d="M52 80 l-11 36"/><path d="M140 96 l-11 36"/><path d="M228 76 l-11 36"/>
+    <path d="M316 100 l-11 36"/><path d="M404 82 l-11 36"/><path d="M492 98 l-11 36"/>
+    <path d="M580 78 l-11 36"/><path d="M668 96 l-11 36"/><path d="M756 84 l-11 36"/>
+    <path d="M30 150 l-11 36"/><path d="M184 160 l-11 36"/><path d="M360 148 l-11 36"/>
+    <path d="M540 156 l-11 36"/><path d="M700 150 l-11 36"/><path d="M770 180 l-11 36"/>
+  </g>
+  <g stroke="#c2d0db" stroke-width="2" stroke-linecap="round" opacity="0.5">
+    <path d="M96 220 l-13 42"/><path d="M270 236 l-13 42"/><path d="M450 224 l-13 42"/>
+    <path d="M620 240 l-13 42"/><path d="M750 226 l-13 42"/><path d="M40 260 l-13 42"/>
+    <path d="M180 280 l-13 42"/><path d="M360 270 l-13 42"/><path d="M540 288 l-13 42"/>
+    <path d="M700 300 l-13 42"/><path d="M300 320 l-13 42"/><path d="M660 340 l-13 42"/>
+  </g>
+
+  <!-- 前景雨痕虚化的缆桩 -->
+  <g filter="url(#x-b8)" opacity="0.85">
+    <rect x="120" y="330" width="26" height="90" rx="8" fill="#0a0e13"/>
+    <rect x="640" y="320" width="30" height="100" rx="9" fill="#0a0e13"/>
+    <rect x="0" y="396" width="800" height="54" fill="#0a0e13"/>
+  </g>
+</svg>

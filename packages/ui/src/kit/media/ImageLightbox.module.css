@@ -1,0 +1,33 @@
+/* ---- 灯箱：全屏 scrim + 模糊（DESIGN 仅允许叠画面的灯箱用 backdrop-filter），Esc 关闭 ---- */
+.lightbox {
+	position: fixed;
+	inset: var(--titlebar-height) 0 0;
+	z-index: 60;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-6);
+	background: var(--stage-scrim);
+	backdrop-filter: blur(var(--space-3));
+}
+
+.lightbox[data-state="enter"] {
+	animation: scrim-in var(--dur-fast) var(--ease-enter) forwards;
+}
+
+.lightbox[data-state="exit"] {
+	animation: scrim-out var(--dur-exit) var(--ease-exit) forwards;
+}
+
+.lightboxZoom {
+	max-width: 100%;
+}
+
+.lightbox .lightboxClose {
+	position: absolute;
+	top: var(--space-4);
+	right: var(--space-4);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-raised);
+	color: var(--color-on-surface);
+}

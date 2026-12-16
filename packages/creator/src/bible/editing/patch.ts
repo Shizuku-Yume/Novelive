@@ -1,28 +1,51 @@
 import {
 	type BiblePatch,
+	type Character,
+	type ForeshadowingEntry,
 	formatVersion,
+	type GlossaryPatch,
+	type Location,
 	projectFiles,
+	type Relation,
+	type Style,
+	type TimelineEntry,
 } from '@novelive/format/model'
-import type { CommandInput, CommandOutput, Proposal } from '../../contract'
+import type { CommandInput, CommandOutput } from '../../contract'
 import {
-	recordHistory,
+	ProjectStore,
 	withResourceLock,
 	writeAuditedFiles,
-} from '../../editor/history/storage'
+} from '../../domain/project'
 import { isFsError } from '../../fs-error'
 import type { Project } from '../../project'
-import {
-	type readBible,
-	readCommittedBible,
-	validatePatch,
-} from '../../synthesis/patch'
+import { type Bible, readCommittedBible, validatePatch } from '../patch'
 import { bibleRevision } from './index'
-import { bridgeBibleSources, fileFor } from './sources'
+import { fileFor } from './sources'
 
-type Bible = Awaited<ReturnType<typeof readBible>>
+export type BiblePatchPayload =
+	| {
+			kind: 'bible'
+			volumeId: string
+			expectedRevision: string
+			changes: BiblePatch
+	  }
+	| {
+			kind: 'glossary'
+			volumeId: string
+			expectedRevision: string
+			changes: GlossaryPatch
+	  }
+
 type Kind = keyof Bible
-type Entry = Bible[Kind][number]
-type Payload = Extract<Proposal['payload'], { kind: 'bible' | 'glossary' }>
+type Entry =
+	| Character
+	| Location
+	| Relation
+	| TimelineEntry
+	| ForeshadowingEntry
+	| Style
+	| GlossaryPatch[number]
+type Payload = BiblePatchPayload
 type MutableEntry = Record<string, unknown>
 type ConfirmInput = CommandInput<'bible.confirmBatch'>
 type ConfirmOutput = CommandOutput<'bible.confirmBatch'>
@@ -123,26 +146,33 @@ export async function pendingConflictTargets(
 ): Promise<Set<string>> {
 	const rows = project.database
 		.prepare(
-			"SELECT payload FROM proposal WHERE work_id = ? AND status = 'pending' AND kind IN ('bible','glossary')",
+			"SELECT target_id, summary_json FROM proposal WHERE work_id = ? AND status = 'pending' AND target_kind = 'bible'",
 		)
-		.all(workId)
+		.all(workId) as Array<{ target_id: string; summary_json: string }>
 	const targets = new Set<string>()
 	for (const row of rows) {
-		const { payload } = JSON.parse(String(row.payload)) as {
+		const parsed = JSON.parse(String(row.summary_json)) as {
 			payload?: Payload
+			volumeId?: string
 		}
-		if (
-			!payload ||
-			(payload.kind !== 'bible' && payload.kind !== 'glossary') ||
-			payload.volumeId !== volumeId
-		)
+		const payload = parsed.payload
+		if (payload && (payload.kind === 'bible' || payload.kind === 'glossary')) {
+			if (payload.volumeId !== volumeId) continue
+			if (payload.kind === 'bible')
+				for (const change of payload.changes)
+					if (change.op !== 'none')
+						targets.add(`${change.kind}/${change.entry.id}`)
+			if (payload.kind === 'glossary')
+				for (const entry of payload.changes) targets.add(`glossary/${entry.id}`)
 			continue
-		if (payload.kind === 'bible')
-			for (const change of payload.changes)
-				if (change.op !== 'none')
-					targets.add(`${change.kind}/${change.entry.id}`)
-		if (payload.kind === 'glossary')
-			for (const entry of payload.changes) targets.add(`glossary/${entry.id}`)
+		}
+		if (parsed.volumeId && parsed.volumeId !== volumeId) continue
+		if (row.target_id.includes(':')) {
+			const [kind, id] = row.target_id.split(':', 2)
+			if (kind && id) targets.add(`${kind}/${id}`)
+		} else if (row.target_id.includes('/')) {
+			targets.add(row.target_id)
+		}
 	}
 	return targets
 }
@@ -190,15 +220,6 @@ export async function confirmBibleBatch(
 		const before = await readCommittedBible(project)
 		// 先把当前综合结果的冲突提议桥接进库（与 getBible 同一前置步骤）：
 		// 冲突提议不落库就拿它当判定依据会漏掉最新一次综合的隔离区。
-		const work = await project.read(
-			projectFiles.work(input.volumeId, input.workId),
-		)
-		await bridgeBibleSources(
-			project,
-			{ workId: input.workId, volumeId: input.volumeId },
-			before,
-			work.chapterIds,
-		)
 		if (bibleRevision(before) !== input.expectedRevision) failStale()
 		const conflicted = await pendingConflictTargets(
 			project,
@@ -224,8 +245,7 @@ export async function confirmBibleBatch(
 
 		const after = structuredClone(before)
 		const skippedConflictIds = new Set<string>()
-		const promotedPrevious: unknown[] = []
-		const promotedNext: unknown[] = []
+		let confirmedCount = 0
 		const touched = new Map<Kind, Set<string>>()
 		for (const { kind, id } of requested.values()) {
 			const versions = (after[kind] as MutableEntry[]).filter(
@@ -248,15 +268,14 @@ export async function confirmBibleBatch(
 				continue
 			}
 			for (const entry of candidates) {
-				promotedPrevious.push(structuredClone(entry))
 				entry.status = 'confirmed'
-				promotedNext.push(structuredClone(entry))
+				confirmedCount++
 			}
 			const ids = touched.get(kind) ?? new Set<string>()
 			ids.add(id)
 			touched.set(kind, ids)
 		}
-		if (!promotedNext.length)
+		if (!confirmedCount)
 			return {
 				revision: input.expectedRevision,
 				confirmedCount: 0,
@@ -286,19 +305,24 @@ export async function confirmBibleBatch(
 					`${JSON.stringify({ formatVersion, entries: after[kind] }, null, '\t')}\n`,
 				)
 		}
-		// 一批一条审计行：previous/next 分别是提升前后的条目数组，
-		// 与 bible-patch:<kind> 的单条目审计同一约定（整份 JSON 快照）。
 		await writeAuditedFiles(project, writes, () => {
-			recordHistory(project, input.workId, {
-				origin: 'creator',
-				kind: 'bible-confirm',
-				previous: JSON.stringify(promotedPrevious),
-				next: JSON.stringify(promotedNext),
+			new ProjectStore(project.database).sessions.recordChange({
+				workId: input.workId,
+				role: 'archivist',
+				anchorKind: 'bible',
+				anchorId: input.volumeId,
+				title: '确认设定条目',
+				summary: `已确认 ${confirmedCount} 条设定`,
+				change: {
+					kind: 'text',
+					before: `${confirmedCount} 条候选`,
+					after: `${confirmedCount} 条已确认`,
+				},
 			})
 		})
 		return {
 			revision: bibleRevision(after),
-			confirmedCount: promotedNext.length,
+			confirmedCount,
 			skippedConflictIds: [...skippedConflictIds],
 		}
 	})

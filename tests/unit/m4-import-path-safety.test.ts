@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
@@ -257,20 +257,22 @@ test('importFileProject completes through a symlinked destination folder (canoni
 	expect(result.status).toBe('ready')
 })
 
-test('importFileProject propagates a typed escape error when the destination cannot be contained', async () => {
+test('importFileProject creates a missing destination folder (and parents) before containment', async () => {
 	const base = await mkdtemp(join(tmpdir(), 'novelive-import-'))
 	roots.push(base)
 	const sourcePath = join(base, 'book.txt')
 	await writeFile(sourcePath, '第一章 开始\n\n正文内容。')
-	// A destination folder that does not exist at all cannot contain anything:
-	// the containment check surfaces the filesystem error rather than writing
-	// into an unverified location.
-	await expect(
-		importFileProject({
-			sourcePath,
-			folder: join(base, 'missing-dest'),
-			title: '目标',
-			encoding: 'utf-8',
-		}),
-	).rejects.toThrow()
+	// 默认工程目录（文档/Novelive）在首跑时不存在：导入负责把目标文件夹
+	// 连同父目录建好，containment 随后在已存在的根上做 realpath 校验。
+	const result = await importFileProject({
+		sourcePath,
+		folder: join(base, 'missing-dest', 'Novelive'),
+		title: '目标',
+		encoding: 'utf-8',
+	})
+	if (result.status === 'error')
+		throw new Error(`Import failed: ${result.code}`)
+	expect(result.status).toBe('ready')
+	if (result.status !== 'ready') return
+	await stat(join(result.projectDir, 'project.db'))
 })

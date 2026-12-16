@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { InstalledPackages } from '../../packages/creator/src/share/installed'
 import { initializeExtractedProject } from '../../packages/creator/src/share/project'
-import { exportPackage } from '../../packages/format/src/package/codec/export'
+import { release as exportPackage } from '../fixtures/work-packages/release'
 import { writeProject } from '../fixtures/work-packages/series'
 
 const directories: string[] = []
@@ -69,9 +69,10 @@ test('uninstall of a shared multi-work package keeps the install dir until the l
 	const trash = async (path: string) => {
 		trashed.push(path)
 	}
-	const installed = await library.install(
+	const { installed } = await library.install(
 		destination,
 		[],
+		(await library.inspectPackage(destination)).packageId,
 		noopWrites as never,
 		trash,
 	)
@@ -143,9 +144,10 @@ test('uninstall keeps the archive in place when the system trash fails', async (
 	const failingTrash = async (path: string) => {
 		throw new Error(`no trash for ${path}`)
 	}
-	const installed = await library.install(
+	const { installed } = await library.install(
 		destination,
 		[],
+		(await library.inspectPackage(destination)).packageId,
 		noopWrites as never,
 		async () => {},
 	)

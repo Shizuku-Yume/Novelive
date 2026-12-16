@@ -8,7 +8,7 @@ import {
 	projectFiles,
 } from '@novelive/format/model'
 import { isFsError } from '../../fs-error'
-import type { Project } from '../index'
+import type { Project } from '../document'
 
 export async function optionalFile<T>(read: () => Promise<T>) {
 	try {

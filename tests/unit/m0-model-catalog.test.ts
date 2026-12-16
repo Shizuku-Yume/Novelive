@@ -185,7 +185,8 @@ describe('enrichModels source precedence', () => {
 				id: '1',
 				matched: true,
 				matchedId: 'deepseek-v4.1-flash',
-				sources: ['models.dev'],
+				sources: ['models.dev', 'builtin'],
+				thinkingLevels: ['low', 'high', 'max'],
 				contextWindow: 512_000,
 				maxOutputTokens: 32_000,
 				vision: false,
@@ -215,7 +216,8 @@ describe('enrichModels source precedence', () => {
 				id: '1',
 				matched: true,
 				matchedId: 'deepseek-v4.1-flash',
-				sources: ['models.dev'],
+				sources: ['models.dev', 'builtin'],
+				thinkingLevels: ['low', 'high', 'max'],
 				contextWindow: 128_000,
 				maxOutputTokens: 8_000,
 				vision: true,
@@ -225,7 +227,7 @@ describe('enrichModels source precedence', () => {
 
 	test('cross-provider agreement fills a field only when all candidates agree', async () => {
 		// `devin-swe-2-1` exists in two providers with the same context window
-		// but different max output: context is filled, max output is not.
+		// but different max output: only the latter gets the private-model default.
 		const fixture: ModelsDevCatalog = {
 			othernet: modelsDevFixture.othernet,
 			thirdhost: modelsDevFixture.thirdhost,
@@ -243,7 +245,7 @@ describe('enrichModels source precedence', () => {
 		const hit = results[0]
 		expect(hit.matched).toBe(true)
 		expect(hit.contextWindow).toBe(1_048_576)
-		expect(hit.maxOutputTokens).toBeUndefined()
+		expect(hit.maxOutputTokens).toBe(65_536)
 		expect(hit.vision).toBe(true)
 		expect(hit.sources).toContain('models.dev')
 	})
@@ -299,7 +301,7 @@ describe('enrichModels source precedence', () => {
 
 	test('sources report names every distinct source that filled a field', async () => {
 		// Endpoint match supplies context/output but reports vision=false;
-		// vision=false is still a filled field, so models.dev is the only source.
+		// only the missing effort levels come from pi-ai.
 		const { results } = await enrichModels(
 			[{ id: '1', name: 'deepseek-v4.1-flash' }],
 			{
@@ -310,7 +312,7 @@ describe('enrichModels source precedence', () => {
 				}),
 			},
 		)
-		expect(results[0].sources).toEqual(['models.dev'])
+		expect(results[0].sources).toEqual(['models.dev', 'builtin'])
 	})
 
 	test('max output is clamped to the context window', async () => {
@@ -341,6 +343,44 @@ describe('enrichModels source precedence', () => {
 		expect(results[0].maxOutputTokens).toBe(8_192)
 	})
 
+	test('92 · explicit unsupported beats defaults; missing capacities are filled independently', async () => {
+		const { results } = await enrichModels(
+			['relay-a', 'relay-b', 'gpt-4o'].map((name) => ({ id: name, name })),
+			{
+				...enrichOptions,
+				fetch: routerFetch({
+					openrouter: jsonResponse({
+						data: [
+							{
+								id: 'relay-b',
+								supported_parameters: ['temperature'],
+								context_length: 128_000,
+							},
+						],
+					}),
+					modelsdev: jsonResponse({
+						relay: {
+							id: 'relay',
+							api: enrichOptions.providerBaseUrl,
+							models: {
+								'relay-a': {
+									id: 'relay-a',
+									reasoning: false,
+									limit: { output: 4096 },
+								},
+							},
+						},
+					}),
+				}),
+			},
+		)
+		expect(results).toMatchObject([
+			{ thinkingLevels: [], contextWindow: 262_144, maxOutputTokens: 4096 },
+			{ thinkingLevels: [], contextWindow: 128_000, maxOutputTokens: 65_536 },
+			{ thinkingLevels: [], contextWindow: 128_000, maxOutputTokens: 16_384 },
+		])
+	})
+
 	test('unmatched models report matched: false and no sources', async () => {
 		const { results } = await enrichModels(
 			[{ id: '1', name: 'totally-unknown-xyz-999' }],
@@ -352,7 +392,15 @@ describe('enrichModels source precedence', () => {
 				}),
 			},
 		)
-		expect(results).toEqual([{ id: '1', matched: false }])
+		expect(results).toEqual([
+			{
+				id: '1',
+				matched: false,
+				contextWindow: 262_144,
+				maxOutputTokens: 65_536,
+				thinkingLevels: ['low', 'medium', 'high'],
+			},
+		])
 	})
 })
 
@@ -424,13 +472,32 @@ describe('enrichModels failure semantics', () => {
 		)
 	})
 
-	test('when every network source fails the command throws network', async () => {
-		await expect(
-			enrichModels([{ id: '1', name: 'devin-swe-2-1' }], {
-				...enrichOptions,
-				fetch: routerFetch({}),
-			}),
-		).rejects.toMatchObject({ code: 'network' })
+	test('offline additions retain known limits and fill missing private model fields', async () => {
+		const { results, failedSources } = await enrichModels(
+			[
+				{ id: '1', name: 'gpt-4o' },
+				{ id: '2', name: 'unknown-relay-model' },
+			],
+			{ ...enrichOptions, fetch: routerFetch({}) },
+		)
+		expect(failedSources?.map(({ source }) => source).sort()).toEqual([
+			'models.dev',
+			'openrouter',
+		])
+		expect(results).toMatchObject([
+			{
+				matched: true,
+				contextWindow: 128000,
+				maxOutputTokens: 16384,
+				thinkingLevels: [],
+			},
+			{
+				matched: false,
+				contextWindow: 262144,
+				maxOutputTokens: 65536,
+				thinkingLevels: ['low', 'medium', 'high'],
+			},
+		])
 	})
 
 	test('an unparseable provider base URL throws invalid_config naming the URL', async () => {

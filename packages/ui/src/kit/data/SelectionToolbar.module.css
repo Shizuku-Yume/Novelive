@@ -1,0 +1,93 @@
+/* 选区/批量操作工具栏：支持选区浮动弹条与批量多选条两种形态 */
+
+@keyframes toolbarEnter {
+	from {
+		opacity: 0;
+		transform: translateY(var(--space-1));
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@keyframes toolbarExit {
+	from {
+		opacity: 1;
+		transform: translateY(0);
+	}
+	to {
+		opacity: 0;
+		transform: translateY(var(--space-1));
+	}
+}
+
+/* 外层仅负责视口坐标定位，不与入场位移混用 transform */
+.floatingAnchor {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 40;
+	pointer-events: none;
+	transform: translate3d(
+		min(var(--sel-x, 0px), 100vw - var(--chat-overlay-inset, 0px) - 100%),
+		var(--sel-y, 0px),
+		0
+	);
+}
+
+.floatingSurface {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: var(--space-1);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-control);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
+	pointer-events: auto;
+	animation: toolbarEnter var(--dur-fast) var(--ease-enter) both;
+}
+
+.floatingSurface[data-state="exit"] {
+	animation: toolbarExit var(--dur-exit) var(--ease-exit) both;
+}
+
+.batchBar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-inset);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-raised);
+	animation: toolbarEnter var(--dur-fast) var(--ease-enter) both;
+}
+
+.batchBar[data-state="exit"] {
+	animation: toolbarExit var(--dur-exit) var(--ease-exit) both;
+}
+
+.count {
+	flex: none;
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.actions {
+	display: flex;
+	flex: 1;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.clearButton {
+	margin-left: auto;
+}

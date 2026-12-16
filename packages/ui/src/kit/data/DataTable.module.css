@@ -1,0 +1,86 @@
+/* 通用数据表：hairline 行线 + 13px/500 muted 表头；横向溢出收进 ScrollArea */
+
+.viewport {
+	min-width: 0;
+}
+
+.table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--text-13);
+}
+
+.table th {
+	padding: var(--space-2) var(--space-3);
+	height: var(--control-h);
+	border-bottom: 1px solid var(--hairline);
+	font-size: var(--text-13);
+	font-weight: 500;
+	color: var(--color-on-surface-variant);
+	text-align: start;
+	white-space: nowrap;
+}
+
+.table td {
+	height: var(--row-h);
+	font-size: var(--text-14);
+	padding: var(--space-2) var(--space-3);
+	border-bottom: 1px solid var(--hairline);
+	vertical-align: middle;
+}
+
+.table :is(th, td):first-child {
+	padding-inline-start: var(--space-5);
+}
+
+.table :is(th, td):last-child {
+	padding-inline-end: var(--space-5);
+}
+
+.table [data-align="end"] {
+	text-align: end;
+}
+
+.sortButton {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: 0;
+	font: inherit;
+	color: inherit;
+	border-radius: var(--radius-tag);
+	transition: color var(--dur-press) var(--ease-out);
+}
+
+.table [data-align="end"] .sortButton {
+	flex-direction: row-reverse;
+}
+
+.sortButton:hover {
+	color: var(--color-primary);
+}
+
+.sortHint {
+	opacity: 0;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.sortButton:hover .sortHint,
+.sortButton:focus-visible .sortHint {
+	opacity: 1;
+}
+
+.clickable {
+	cursor: pointer;
+}
+
+.clickable:hover,
+.clickable:focus-visible {
+	background: var(--accent-wash);
+}
+
+.empty {
+	padding: var(--space-5) var(--space-3);
+	color: var(--color-on-surface-variant);
+	text-align: center;
+}

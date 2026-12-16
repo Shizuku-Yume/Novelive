@@ -1,4 +1,6 @@
-import { assertRealpathContained, isUnsafeArchivePath } from '../containment'
+import { assertRealpathContained } from '../containment'
+
+export { assertSafeZipEntries } from '../infra/import'
 
 /**
  * A path resolved outside its intended destination directory — either
@@ -39,25 +41,4 @@ export async function assertContainedPath(
 		`Path escapes destination directory: ${candidate}`,
 		() => new ImportPathEscapeError(root, candidate),
 	)
-}
-
-/**
- * Zip-slip and symlink rejection for archive entries. A symlink entry's
- * target is attacker-controlled text that any extractor materializing the
- * archive would follow; imports never need links, so the archive is
- * rejected before any entry is consumed. `reject` builds the caller's
- * typed domain error.
- */
-export function assertSafeZipEntries(
-	entries: readonly {
-		filename: string
-		directory: boolean
-		symlink: boolean
-	}[],
-	reject: (message: string) => Error,
-) {
-	for (const entry of entries) {
-		if (entry.symlink) throw reject('Symlink archive entry')
-		if (isUnsafeArchivePath(entry.filename)) throw reject('Unsafe archive path')
-	}
 }

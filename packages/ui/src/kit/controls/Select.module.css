@@ -1,0 +1,162 @@
+/* 下拉（自定义 chevron + appearance:base-select 自绘弹出列表，
+   沿用原生 select 的语义与键盘操作）。只用于表单里的长枚举。 */
+.selectShell {
+	position: relative;
+	display: inline-flex;
+	min-width: 0;
+	width: 100%;
+}
+
+.select {
+	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	height: var(--control-h);
+	padding: 0 calc(var(--space-px-10) + var(--space-5)) 0 var(--space-3);
+	border-radius: var(--radius-control);
+	color: var(--color-on-surface);
+	font-family: var(--font-body);
+	font-size: var(--text-14);
+	font-weight: 400;
+	line-height: normal;
+}
+
+.picker {
+	min-width: 0;
+	border: 1px solid var(--glass-border);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.picker:not(:disabled, :focus):hover {
+	border-color: var(--hairline-strong);
+}
+
+.picker:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+/* 支持可定制 select 的环境（Electron / Chromium）改用自绘弹出列表；
+   其他浏览器保留上面的 appearance。 */
+.picker,
+.picker::picker(select) {
+	appearance: base-select;
+}
+
+.picker::picker-icon {
+	display: none;
+}
+
+.picker::picker(select) {
+	max-height: min(var(--pane-w-320), var(--popover-notifications-max-h));
+	margin-block: var(--space-px-6);
+	padding: var(--space-1);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
+	color: var(--color-on-surface);
+	opacity: 0;
+	translate: 0 -4px;
+	transition:
+		opacity var(--dur-fast) var(--ease-out),
+		translate var(--dur-fast) var(--ease-out),
+		overlay var(--dur-fast) allow-discrete,
+		display var(--dur-fast) allow-discrete;
+}
+
+.picker:open::picker(select) {
+	opacity: 1;
+	translate: 0 0;
+}
+
+/* 实底 chrome 不用 backdrop-filter（DESIGN.md）：picker 是不透明浮层，
+   亮暗两套都直接画 --surface-overlay。 */
+@starting-style {
+	.picker:open::picker(select) {
+		opacity: 0;
+		translate: 0 -4px;
+	}
+}
+
+.picker option {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-10);
+	min-height: calc(var(--control-h) - var(--space-px-2));
+	padding: var(--space-2);
+	border-radius: var(--radius-tag);
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background var(--dur-fast) var(--ease-out);
+}
+
+.picker option:hover,
+.picker option:focus-visible {
+	outline: none;
+	background: var(--accent-wash);
+}
+
+.picker option:checked {
+	color: var(--color-primary);
+	font-weight: 700;
+}
+
+.picker option:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.picker optgroup {
+	padding-top: var(--space-px-6);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-11);
+	font-weight: 500;
+	letter-spacing: 0.04em;
+}
+
+.picker optgroup:first-of-type {
+	padding-top: var(--space-px-2);
+}
+
+.picker optgroup option {
+	font-weight: 400;
+	letter-spacing: normal;
+}
+
+/* 选中项行尾的对勾：lucide check 线稿，颜色跟随文字 */
+.picker option::checkmark {
+	order: 1;
+	width: var(--space-px-14);
+	height: var(--space-px-14);
+	margin-inline-start: auto;
+	background: currentcolor;
+	content: "";
+	mask:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E")
+		center / contain no-repeat;
+}
+
+.chevron {
+	position: absolute;
+	top: 50%;
+	right: var(--chevron-inset, var(--space-px-10));
+	transform: translateY(-50%);
+	pointer-events: none;
+	color: var(--color-on-surface-variant);
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.picker:open + .chevron {
+	transform: translateY(-50%) rotate(180deg);
+}
+
+/* reduced-motion 由全局 token collapse 统一覆盖（base.css） */

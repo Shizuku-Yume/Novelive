@@ -1,0 +1,240 @@
+.play-root {
+	position: fixed;
+	inset: 0;
+	overflow: hidden;
+	background: var(--stage-frame);
+	--play-chat-edge: calc(var(--chat-width) + 2 * var(--chat-gap));
+	color: var(--color-on-surface);
+	font-family: var(--font-body);
+	--player-dialogue-opacity: 0.9;
+}
+
+.play-root[data-producer-open] {
+	--play-hud-end: calc(
+		var(--chat-width) +
+		var(--chat-gap) +
+		var(--space-px-20)
+	);
+}
+
+.play-player-open {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-6);
+}
+
+.play-player-open-reason {
+	max-width: var(--pane-w-420);
+	margin: 0;
+	color: var(--stage-text);
+	font-size: var(--text-13);
+	text-align: center;
+	opacity: 0.85;
+}
+
+.play-enter-veil-loading {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: color-mix(in srgb, var(--stage-text) 72%, transparent);
+	font-size: var(--text-13);
+	letter-spacing: 0.08em;
+}
+
+.play-player-empty,
+.play-player-error {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	display: flex;
+}
+
+.play-player-error {
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-6);
+	background: color-mix(in srgb, var(--color-background) 72%, transparent);
+}
+
+.play-player-error-card {
+	width: min(calc(var(--pane-w-240) * 2), 100%);
+	max-height: 100%;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+	padding: var(--space-5);
+	border-radius: var(--radius-inset);
+	background: var(--veil-95);
+	box-shadow: var(--shadow-pop);
+}
+
+.play-player-error-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	justify-content: center;
+	margin-top: var(--space-3);
+}
+
+/* ---------- 重看角标 ---------- */
+.play-reread-badge {
+	position: absolute;
+	top: var(--space-px-20);
+	left: var(--space-5);
+	z-index: 4;
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--stage-border);
+	border-radius: var(--radius-control);
+	background: var(--stage-scrim);
+	backdrop-filter: blur(6px);
+	color: color-mix(in srgb, var(--stage-text) 72%, transparent);
+	font-family: var(--font-display);
+	font-size: var(--text-11);
+	letter-spacing: 0.22em;
+	pointer-events: none;
+}
+
+/* ---------- 下一句提示 ---------- */
+.play-next-glyph {
+	position: absolute;
+	left: 0;
+	top: 0;
+	z-index: 4;
+	display: inline-flex;
+	color: var(--stage-accent);
+	opacity: 0.7;
+	pointer-events: none;
+	animation: play-next-bob 1.5s ease-in-out infinite;
+}
+
+.play-player-surface[data-ui-hidden="true"] ~ .play-next-glyph {
+	display: none;
+}
+
+.play-player-surface[data-dialogue-style="paper"]:has(
+		[data-kind="dialogue"],
+		[data-kind="inner"],
+		[data-kind="narration"]
+	)
+	~ .play-next-glyph {
+	color: var(--stage-frame);
+}
+
+@keyframes play-next-bob {
+	0%,
+	100% {
+		transform: translateY(0);
+		opacity: 0.7;
+	}
+	50% {
+		transform: translateY(4px);
+		opacity: 1;
+	}
+}
+
+/* ---------- 减弱动态 ---------- */
+@media (prefers-reduced-motion: reduce) {
+	.play-next-glyph {
+		animation: none;
+	}
+}
+
+/* 工程入口只给图标和文字加局部阴影，不在舞台上铺底。 */
+.play-play-actions {
+	position: absolute;
+	top: var(--space-4);
+	right: var(--space-px-20);
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-6);
+}
+
+.play-play-actions .play-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-px-6);
+	height: var(--icon-btn-size);
+	min-width: var(--icon-btn-size);
+	padding: 0;
+	border-radius: var(--radius-control);
+	color: var(--stage-text);
+	font-size: var(--text-13);
+	font-weight: 500;
+	filter: drop-shadow(0 0 1px var(--stage-scrim))
+		drop-shadow(0 0 1px var(--stage-scrim))
+		drop-shadow(0 1px 2px var(--stage-scrim));
+}
+
+.play-play-actions
+	.play-action:is(:hover, :focus-visible, [aria-pressed="true"]) {
+	background: color-mix(in srgb, var(--stage-text) 14%, transparent);
+	color: var(--stage-ink);
+}
+
+.play-play-actions .play-action:disabled {
+	opacity: 0.5;
+}
+
+.play-play-actions .play-approve {
+	padding-inline: var(--space-3);
+}
+
+.play-play-actions[data-panel] {
+	right: var(--play-chat-edge);
+	max-width: calc(100% - var(--play-chat-edge) - var(--space-4));
+}
+
+.play-play-actions[data-panel] .play-action {
+	padding-inline: var(--space-2);
+	white-space: nowrap;
+}
+
+.play-play-actions[data-panel] .play-action[aria-pressed="true"] {
+	box-shadow: inset 0 0 0 1px
+		color-mix(in srgb, var(--stage-text) 60%, transparent);
+}
+
+.play-layer-list {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+
+.play-layer-scroll {
+	max-height: var(--popover-source-max-h);
+}
+
+.play-layer-item {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-px-14);
+	padding: var(--space-px-10);
+	margin-bottom: var(--space-3);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-inset);
+}
+
+.play-layer-item img {
+	width: calc(var(--space-7) * 2);
+	height: calc(var(--control-h-sm) * 2);
+	border-radius: var(--radius-inset);
+	object-fit: cover;
+	object-position: center 25%;
+}
+
+.play-layer-item b {
+	flex: 1;
+}

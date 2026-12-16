@@ -12,20 +12,20 @@ import {
 	str,
 	union,
 } from '@earendil-works/pi-schema'
-import { actionNames } from '../../../format/src/script/grammar'
 import type {
 	LegacySaveGroup,
 	SaveEntry,
 	SaveSlot,
 	StageSnapshot,
 	WorkProgress,
-} from '../../../player/src/contract'
+} from '@novelive/format/playback'
+import { actionNames } from '@novelive/format/script'
 
 const id = str({ minLength: 1, maxLength: 256 })
 const position = obj({ chapterId: id, sceneId: id, sentenceId: id })
 const slot = union([
 	obj({ kind: lit('quick') }),
-	obj({ kind: lit('manual'), slot: int({ minimum: 1, maximum: 60 }) }),
+	obj({ kind: lit('manual'), slot: int({ minimum: 1 }) }),
 ])
 const target = oneOf(['left', 'center', 'right', 'stage'])
 const text = obj({
@@ -130,7 +130,7 @@ const entry = obj({
 export const workProgressSchema = obj({
 	mainline: nullable(position),
 	read: arr(position),
-	saves: arr(entry, { maxItems: 61 }),
+	saves: arr(entry),
 })
 export const workProgress = compile(workProgressSchema)
 export const playerProgressRequest = compile(

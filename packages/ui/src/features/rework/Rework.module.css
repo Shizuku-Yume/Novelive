@@ -1,0 +1,42 @@
+.selectedGrid,
+.usageGrid {
+	display: grid;
+	grid-template-columns: repeat(
+			auto-fill,
+			minmax(min(100%, var(--pane-w-260)), 1fr)
+		);
+	gap: var(--space-3) var(--space-5);
+}
+
+.selectedItem {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-3);
+	min-height: var(--row-h);
+}
+
+.groups {
+	grid-auto-flow: row dense;
+}
+
+.expandRow {
+	justify-content: space-between;
+}
+
+.expanded {
+	grid-column: 1 / -1;
+	padding-block: var(--space-4);
+	border-bottom: 1px solid var(--hairline);
+}
+
+.reasonHead {
+	padding-top: var(--space-4);
+	border-top: 1px solid var(--hairline);
+}
+
+@media (max-width: 1279px) {
+	.scopePane {
+		max-width: var(--redraw-scope-max);
+	}
+}

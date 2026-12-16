@@ -1,0 +1,40 @@
+/* ---- TileGrid：auto-fill + 固定列宽 ---- */
+.grid {
+	--tile-grid-track: var(--tile-grid-cell);
+	display: grid;
+	grid-template-columns: repeat(auto-fill, var(--tile-grid-track));
+	justify-content: start;
+	gap: var(--space-3);
+}
+
+.grid[data-gap="sm"] {
+	gap: var(--space-2);
+}
+
+.grid[data-gap="lg"] {
+	gap: var(--space-4);
+}
+
+.grid[data-cell="expression"] {
+	--tile-grid-track: var(--tile-expression);
+}
+
+.grid[data-cell="portrait"] {
+	--tile-grid-track: var(--tile-portrait-w);
+}
+
+.grid[data-cell="scene"] {
+	--tile-grid-track: var(--tile-scene-w);
+}
+
+.grid[data-cell="look"] {
+	--tile-grid-track: var(--tile-look-w);
+}
+
+.grid[data-cell="style"] {
+	--tile-grid-track: var(--tile-style-w);
+}
+
+.grid[data-cell="redraw"] {
+	--tile-grid-track: var(--tile-redraw-w);
+}

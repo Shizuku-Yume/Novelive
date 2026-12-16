@@ -1,0 +1,36 @@
+.image {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+/* 固定尺寸小封面框（size=sm/notice）：4:3、--radius-media-thumb、chip 微影、hairline 内描边。 */
+.frame {
+	position: relative;
+	display: block;
+	flex: none;
+	overflow: hidden;
+	background: var(--color-surface-container);
+	border-radius: var(--radius-media-thumb);
+	box-shadow: var(--shadow-chip);
+}
+
+.frame::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	pointer-events: none;
+}
+
+.frame[data-cover-size="sm"] {
+	width: var(--tile-cover-w);
+	height: calc(var(--tile-cover-w) * 4 / 3);
+}
+
+.frame[data-cover-size="notice"] {
+	width: var(--tile-cover-notice-w);
+	height: calc(var(--tile-cover-notice-w) * 4 / 3);
+}

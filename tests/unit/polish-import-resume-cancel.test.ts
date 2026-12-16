@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
+import { createCreatorRuntime } from '../../packages/creator/src/app/host'
 import { createAesGcmCipher } from '../../packages/creator/src/config'
 import {
 	importTxtProject,
@@ -18,7 +19,6 @@ import {
 	reviseTxtProject,
 } from '../../packages/creator/src/import/wizard'
 import { Project } from '../../packages/creator/src/project'
-import { createCreatorRuntime } from '../../packages/creator/src/runtime'
 import { projectFiles } from '../../packages/format/src/model'
 
 const temporary: string[] = []
@@ -93,18 +93,12 @@ test('resume refuses a project whose production already started', async () => {
 	})
 	if (first.status !== 'ready') throw new Error('import failed')
 	using project = await Project.open(first.projectDir)
-	// 模拟制作开始：写一行 chapter 任务行（与 scheduler 同表）。
+	// 模拟制作开始：把章节推进到写作态。
 	project.database
 		.prepare(
-			'INSERT OR IGNORE INTO work (work_id, title, queue_pos, created_at) VALUES (?, ?, 0, 0)',
+			"UPDATE chapter SET status = 'writing', updated_at = ? WHERE work_id = ? AND chapter_id = 'ch0001'",
 		)
-		.run(first.workId, '旅途')
-	project.database
-		.prepare(
-			`INSERT INTO chapter (work_id, chapter_id, ord, volume_ord)
-			 VALUES (?, 'ch0001', 0, 0)`,
-		)
-		.run(first.workId)
+		.run(Date.now(), first.workId)
 	const resumed = await resumeImportWizard(first.projectDir)
 	expect(resumed.status).toBe('error')
 	if (resumed.status !== 'error') return

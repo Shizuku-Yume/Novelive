@@ -27,6 +27,13 @@ test('M4 window bounds persist across launches and validate against the display'
 			env,
 		})
 		await first.firstWindow()
+		await expect
+			.poll(() =>
+				first.evaluate(({ BrowserWindow }) =>
+					BrowserWindow.getAllWindows()[0].getSize(),
+				),
+			)
+			.toEqual([1440, 900])
 		// Resize + move the window to a distinctive spot. The placement write
 		// is debounced in the app, and a freshly mapped frameless window's X11
 		// geometry settles asynchronously — under parallel load the initial
@@ -173,41 +180,6 @@ test('M4 maximized state persists across launches', async () => {
 		}
 	} finally {
 		await x?.close()
-		rmSync(profile, { recursive: true, force: true })
-	}
-})
-
-test('M4 locale mirror is written when the interface language changes', async () => {
-	const profile = mkdtempSync(join(tmpdir(), 'novelive-localemirror-'))
-	const env = { ...process.env, NL_REPLAY: 'strict', NL_E2E: '1' }
-	try {
-		skipOnboarding(profile)
-		const desktop = await electron.launch({
-			executablePath: require('electron'),
-			args: ['apps/desktop', `--user-data-dir=${profile}`],
-			env,
-		})
-		try {
-			const page = await desktop.firstWindow()
-			await expect(
-				page.getByRole('status').filter({ hasText: /^创作端已就绪$/ }),
-			).toHaveText('创作端已就绪')
-			await page.getByRole('link', { name: '设置', exact: true }).click()
-			await page.getByLabel('界面语言', { exact: true }).selectOption('en')
-			await expect(page.locator('html')).toHaveAttribute('lang', 'en')
-			await expect
-				.poll(() => {
-					try {
-						return readFileSync(join(profile, 'locale'), 'utf8')
-					} catch {
-						return ''
-					}
-				})
-				.toBe('en')
-		} finally {
-			await desktop.close()
-		}
-	} finally {
 		rmSync(profile, { recursive: true, force: true })
 	}
 })

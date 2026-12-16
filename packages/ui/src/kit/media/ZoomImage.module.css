@@ -1,0 +1,70 @@
+/* 主图：contain + 三档高度上限；outline 内缩 1px 充当 hairline 描边，
+   随图片实际盒贴合（contain 下元素盒始终等于图像比例，描边不会画出空白区）。 */
+.zoom {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: 0;
+	min-width: 0;
+	min-height: 0;
+}
+
+.frame {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	min-height: 0;
+}
+
+.img {
+	display: block;
+	width: auto;
+	height: auto;
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+	border-radius: var(--radius-media-hero);
+	outline: 1px solid var(--hairline);
+	outline-offset: -1px;
+}
+
+.zoom[data-zoom-cap="default"] .img {
+	max-height: var(--image-max-h);
+}
+
+.zoom[data-zoom-cap="location"] .img {
+	max-height: var(--image-location-max-h);
+}
+
+.zoom[data-zoom-cap="remaining"] {
+	flex: 0 1 auto;
+}
+
+.zoom[data-zoom-cap="remaining"] .frame {
+	flex: 0 1 auto;
+	align-items: flex-start;
+	max-height: none;
+}
+
+.zoom[data-zoom-cap="remaining"] .img {
+	max-height: var(--image-error-max-h);
+}
+
+/* 可点击放大：按钮铺满图框；焦点环用全局 button:focus-visible 外描边。 */
+.hit {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+	cursor: zoom-in;
+}
+
+.caption {
+	font-size: var(--text-12);
+	line-height: 1.5;
+	color: var(--color-on-surface-variant);
+}

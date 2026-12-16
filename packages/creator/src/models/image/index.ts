@@ -3,12 +3,44 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import OpenAI, { toFile } from 'openai'
 import sharp from 'sharp'
-import type { MaskedConfig } from '../../config'
-import type { CommandError } from '../../contract'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
 import { imageDownloadUpstream } from './download'
+import {
+	type ImageCapability,
+	type ImageConfig,
+	type ImageResult,
+	imageError,
+	unsupported,
+} from './error'
+import { imageRequestTimeoutMs } from './render'
 import { imageSize, resolveImageCapabilities } from './size'
 
+export { deriveAccentFromImage, deriveAccentFromPixels } from './accent'
+export { MattingUnavailableError, removeBackground } from './background'
+export { imageDownloadUpstream } from './download'
+export {
+	type ImageCapability,
+	type ImageConfig,
+	type ImageResult,
+	imageError,
+} from './error'
+export {
+	type PostprocessOptions,
+	type Profile,
+	postprocess,
+	profileStatePath,
+	type Runtime as PostprocessRuntime,
+	readProfiles,
+	recordProfile,
+	resolveUpscale,
+} from './postprocess'
+export {
+	type ImageDimensions,
+	imageBatchCost,
+	imageRenderer,
+	type ModelOptions,
+	type RenderImage,
+} from './render'
 export type { ImageCapabilities, ImageFamily } from './size'
 export {
 	imageCapabilities,
@@ -16,96 +48,10 @@ export {
 	imageSize,
 	resolveImageCapabilities,
 } from './size'
-export type ImageConfig = Omit<
-	MaskedConfig['models']['image'],
-	'apiKeyMasked'
-> & { apiKey: string }
-export type ImageCapability = 'generate' | 'transparent' | 'edit'
-export type ImageResult =
-	| { ok: true; path: string; thumbnail: string }
-	| { ok: false; error: CommandError }
-const labels = { generate: '文生图', transparent: '透明底', edit: '图片编辑' }
 export const imagePrompts = {
 	generate: '画一个蓝色圆球，白色背景。',
 	transparent: '画一个蓝色圆球，透明背景。',
 	edit: '把图中的蓝色圆球改成红色。',
-}
-
-function unsupported(capability: ImageCapability, detail = ''): CommandError {
-	return {
-		code: 'unsupported',
-		message: `${labels[capability]}能力不支持${detail}；请换图片模型或调低原生长边上限。`,
-	}
-}
-
-export function imageError(
-	error: unknown,
-	capability: ImageCapability,
-	signal?: AbortSignal,
-): CommandError {
-	if (signal?.aborted || error instanceof OpenAI.APIUserAbortError)
-		return { code: 'cancelled', message: '图片测试已取消。' }
-	if (error instanceof OpenAI.APIError) {
-		const code = error.code ?? ''
-		const detail = `${code} ${error.message}`
-		if (
-			/moderation|SensitiveContentDetected|RiskDetection|safety|sensitive|审核|敏感/i.test(
-				detail,
-			)
-		)
-			return {
-				code: 'moderation',
-				message: `${labels[capability]}被内容审核拒绝。`,
-			}
-		if (
-			/service_unavailable|overloaded|rate.?limit/i.test(detail) ||
-			error.status === 429 ||
-			(error.status ?? 0) >= 500
-		)
-			return {
-				code: 'network',
-				message: '图片服务暂时不可用，请检查接口地址、Key 和模型名后重试。',
-			}
-		if (error.status === 401 || error.status === 403)
-			return {
-				code: 'auth',
-				message: '图片鉴权失败，请检查接口地址、Key 和模型名。',
-			}
-		if (code === 'model_not_found')
-			return {
-				code: 'not_found',
-				message: '图片模型不存在，请检查地址和模型名。',
-			}
-		if (
-			code === 'InvalidParameter.UnsupportedParameter' ||
-			(capability === 'edit' && [404, 405].includes(error.status ?? 0))
-		)
-			return unsupported(capability)
-		if (
-			error.status === 400 &&
-			/size|background|quality|output_format/i.test(`${detail} ${error.param}`)
-		)
-			return unsupported(capability, '（尺寸或图片参数）')
-		if (error.status === 404)
-			return {
-				code: 'not_found',
-				message: '图片接口或模型不存在，请检查地址和模型名。',
-			}
-		if (error instanceof OpenAI.APIConnectionError)
-			return {
-				code: 'network',
-				message: '图片连接失败，请检查接口地址、Key 和模型名。',
-			}
-		if (error.status === 400)
-			return {
-				code: 'invalid_config',
-				message: '图片请求参数无效，请检查配置。',
-			}
-	}
-	return {
-		code: 'internal',
-		message: `${labels[capability]}失败，图片响应无效或缓存写入失败。`,
-	}
 }
 
 export async function hasTransparency(bytes: Uint8Array) {
@@ -140,6 +86,14 @@ export async function testImage(
 			}
 		return results
 	}
+	const caps = resolveImageCapabilities(
+		config.family,
+		config.model,
+		config.resolution,
+	)
+	const seedream = caps.family === 'seedream'
+	const quality = caps.family === 'openai' ? { quality: config.quality } : {}
+	const { width, height } = imageSize(caps, config.nativeMaxEdge)
 	const fetch = createReplayFetch(options.replay)
 	const download = createReplayFetch({
 		...options.replay,
@@ -148,16 +102,13 @@ export async function testImage(
 	for (const capability of ['generate', 'transparent', 'edit'] as const) {
 		try {
 			options.signal?.throwIfAborted()
-			const caps = resolveImageCapabilities(config.family)
-			const seedream = caps.family === 'seedream'
 			const client = new OpenAI({
 				baseURL: config.baseUrl,
 				apiKey: config.apiKey,
 				fetch,
 				maxRetries: 2,
-				timeout: 90000,
+				timeout: imageRequestTimeoutMs,
 			})
-			const { width, height } = imageSize(caps, config.nativeMaxEdge)
 			const common = {
 				model: config.model,
 				prompt: imagePrompts[capability],
@@ -194,7 +145,7 @@ export async function testImage(
 							{
 								...common,
 								n: 1,
-								quality: config.quality,
+								...quality,
 								image: await toFile(input, 'test.png', { type: 'image/png' }),
 							},
 							request,
@@ -203,7 +154,7 @@ export async function testImage(
 							{
 								...common,
 								n: 1,
-								quality: config.quality,
+								...quality,
 								...(capability === 'transparent'
 									? {
 											background: 'transparent' as const,

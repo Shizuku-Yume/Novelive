@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { CloseAction, HostState } from '@novelive/creator/contract'
+import { noveliveResourceResponse } from '@novelive/creator/host-runtime/cache'
 import {
 	app,
 	BrowserWindow,
@@ -12,10 +13,10 @@ import {
 	protocol,
 	safeStorage,
 	screen,
+	session,
 	shell,
 	utilityProcess,
 } from 'electron'
-import { cacheResponse } from '../../../../packages/creator/src/host-runtime/cache'
 import { updateRepository } from '../../package.json'
 import { installProgressIpc } from '../progress-ipc'
 import { createDesktopProgressStore } from '../save-data'
@@ -25,6 +26,11 @@ import {
 	parseCloseAction,
 	persistCloseAction,
 } from './close-action-store'
+import {
+	type CreatorLog,
+	createCreatorLog,
+	drainCreatorStreams,
+} from './creator-log'
 import { type CreatorWatchdog, createCreatorWatchdog } from './creator-watchdog'
 import { collectPackageOpens } from './file-association'
 import { isFsError } from './fs-error'
@@ -108,6 +114,19 @@ function logDir() {
 	return join(app.getPath('userData'), 'logs')
 }
 
+let creatorLog: CreatorLog | undefined
+/**
+ * 创作端日志文件：首次 fork 时懒建，写到 userData/logs/creator.log（轮转）。
+ * 进程退出前不主动关闭——链上剩余的异步追加写完即止。
+ */
+function creatorLogSink() {
+	if (!creatorLog)
+		creatorLog = createCreatorLog({
+			file: join(logDir(), 'creator.log'),
+		})
+	return creatorLog
+}
+
 /** Present once the first-run guide has been finished or skipped. */
 function onboardingMarker() {
 	return join(app.getPath('userData'), 'onboarding-done')
@@ -149,11 +168,20 @@ async function drainCreator() {
 	creator = undefined
 	creatorWatchdog?.dispose()
 	creatorWatchdog = undefined
-	if (!worker) return
-	await new Promise<void>((resolve) => {
-		worker.once('exit', () => resolve())
-		worker.postMessage({ type: 'shutdown', generation })
-	})
+	if (!worker) {
+		// 创作端已经不在（崩溃或被杀）：没有流可排，但日志队列里可能
+		// 还压着它死前交付的最后几笔，退出前照样要等落盘。
+		await creatorLog?.flush()
+		return
+	}
+	const exited = Promise.withResolvers<void>()
+	worker.once('exit', () => exited.resolve())
+	worker.postMessage({ type: 'shutdown', generation })
+	await exited.promise
+	// 'exit' 只说明进程死了，管道里缓冲的 stdout/stderr 未必交付完；
+	// 先等两条流排干，再把日志队列 flush 落盘（含上面 'exit' 监听器
+	// 排入的「exited」标记），creator.log 尾部才不会在退出时被截断。
+	await drainCreatorStreams([worker.stdout, worker.stderr], creatorLogSink())
 	keepAwake(false)
 }
 
@@ -184,9 +212,24 @@ function startCreator(window: BrowserWindow) {
 				NL_E2E: !app.isPackaged && process.env.NL_E2E === '1' ? '1' : '0',
 			},
 			serviceName: 'Novelive Creator',
+			stdio: ['ignore', 'pipe', 'pipe'],
 		},
 	)
 	creator = worker
+	// 创作端自己的 stdout/stderr（含 console.* 日志）全部落进
+	// logs/creator.log，不再随主进程标准流共享出去。
+	const log = creatorLogSink()
+	log.write(`=== Novelive creator generation ${current} started ===\n`)
+	for (const stream of [worker.stdout, worker.stderr]) {
+		stream?.on('data', (chunk: Uint8Array) => log.write(chunk))
+		stream?.on('error', (error: unknown) =>
+			console.error('Novelive could not read the creator stream', error),
+		)
+	}
+	worker.once('exit', () =>
+		log.write(`=== Novelive creator generation ${current} exited ===\n`),
+	)
+
 	const { port1, port2 } = new MessageChannelMain()
 	let ready = false
 	// 看门狗：创作端就绪后每 2 秒心跳一次；持续静默意味着进程活着但
@@ -326,9 +369,10 @@ async function openLibrary() {
 		windowStateFile(),
 		screen.getAllDisplays().map((display) => display.bounds),
 	)
+	const available = screen.getPrimaryDisplay().workAreaSize
 	const window = new BrowserWindow({
-		width: saved?.width ?? 1080,
-		height: saved?.height ?? 720,
+		width: saved?.width ?? Math.min(1440, available.width),
+		height: saved?.height ?? Math.min(900, available.height),
 		...(saved?.x !== undefined ? { x: saved.x } : {}),
 		...(saved?.y !== undefined ? { y: saved.y } : {}),
 		...(icon ? { icon } : {}),
@@ -425,6 +469,7 @@ app.whenReady().then(async () => {
 		() => library,
 		lifecycle.show,
 		appIcon,
+		app.getPath('userData'),
 	)
 	const checkUpdates = installUpdates({
 		window: () => library,
@@ -491,14 +536,47 @@ app.whenReady().then(async () => {
 	installWindowControls()
 	const rendererOrigin = rendererUrl ? new URL(rendererUrl).origin : 'null'
 	protocol.handle('novelive', async (request) => {
-		const response = await cacheResponse(
-			join(app.getPath('userData'), 'cache'),
+		const response = await noveliveResourceResponse(
+			{
+				cacheRoot: join(app.getPath('userData'), 'cache'),
+				resolveProjectDir: async (workId) => {
+					if (
+						!workId ||
+						workId === '.' ||
+						workId === '..' ||
+						workId.includes('/') ||
+						workId.includes('\\') ||
+						workId.includes('\0')
+					) {
+						return null
+					}
+					try {
+						const raw = await readFile(
+							join(app.getPath('userData'), 'projects', workId),
+							'utf8',
+						)
+						const firstLine = raw.split('\n')[0]?.trim()
+						return firstLine || null
+					} catch (error) {
+						if (isFsError(error, 'ENOENT', 'ENOTDIR')) return null
+						throw error
+					}
+				},
+			},
 			request.url,
 		)
 		if (request.headers.get('origin') === rendererOrigin) {
 			response.headers.set('access-control-allow-origin', rendererOrigin)
 		}
 		return response
+	})
+	session.defaultSession.on('will-download', (_event, item) => {
+		if (item.getSavePath()) return
+		if (/\.json$/i.test(item.getFilename())) {
+			item.setSaveDialogOptions({
+				filters: [{ name: 'JSON', extensions: ['json'] }],
+			})
+		}
 	})
 	ipcMain.handle('novelive:state', () => appState())
 	ipcMain.handle('novelive:pick-folder', async () => {

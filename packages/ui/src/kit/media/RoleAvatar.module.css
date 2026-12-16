@@ -1,0 +1,38 @@
+/* 剧组头像：圆形框（--radius-full 仅允许用于头像类），1px hairline 内描边。 */
+.avatar {
+	position: relative;
+	display: block;
+	flex: none;
+	width: var(--tile-avatar-md);
+	height: var(--tile-avatar-md);
+	overflow: hidden;
+	border-radius: var(--radius-full);
+	background: var(--color-surface-container);
+}
+
+.avatar[data-size="sm"] {
+	width: var(--tile-avatar-sm);
+	height: var(--tile-avatar-sm);
+}
+
+.avatar[data-size="lg"] {
+	width: var(--empty-icon-size);
+	height: var(--empty-icon-size);
+}
+
+.avatar img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border-radius: inherit;
+	object-fit: cover;
+}
+
+.avatar::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	pointer-events: none;
+}

@@ -1,0 +1,51 @@
+/* 会话内决策卡：复用 Card 材质（raised + hairline + --radius-card），
+   标题 + StatusTag 一行，回执安静小字，操作区按钮横排折行。 */
+
+.card {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.head {
+	display: flex;
+	align-items: flex-start;
+	flex-wrap: wrap;
+	column-gap: var(--space-2);
+	row-gap: var(--space-1);
+}
+
+.title {
+	flex: 1;
+	min-width: min(calc(var(--space-5) * 8), 100%);
+	font-size: var(--text-16);
+	font-weight: 700;
+	line-height: 1.45;
+	color: var(--color-on-surface);
+	overflow-wrap: anywhere;
+}
+
+.detail {
+	font-size: var(--text-14);
+	line-height: 1.75;
+	color: var(--color-on-surface);
+	overflow-wrap: anywhere;
+}
+
+.receipt {
+	padding-top: var(--space-1);
+	border-top: 1px solid var(--hairline);
+	font-size: var(--text-13);
+	line-height: 1.5;
+	color: var(--color-on-surface-variant);
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	padding-top: var(--space-1);
+}

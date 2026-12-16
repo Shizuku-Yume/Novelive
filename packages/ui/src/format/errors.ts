@@ -42,6 +42,10 @@ type Entry = { message: string; hint?: string; countMessage?: string }
 const table: Record<AnyCode, Entry> = {
 	// 模型错误（issueKinds）
 	network: { message: msg('无法连接模型服务，请检查网络后重试。') },
+	rate_limited: { message: msg('模型请求过于频繁，请稍后再试或降低并发数。') },
+	service_unavailable: {
+		message: msg('模型服务暂时不可用，请等待服务恢复或更换模型。'),
+	},
 	auth: { message: msg('无法通过模型服务的验证，请检查设置中的密钥。') },
 	not_found: {
 		message: msg('无法找到所选模型，请在设置中检查模型配置。'),
@@ -221,6 +225,34 @@ const table: Record<AnyCode, Entry> = {
 		message: msg('创作端响应异常缓慢。'),
 		hint: msg('重新启动创作端通常可以恢复。'),
 	},
+	// 制作组与模型运行时错误（crewErrorCodes）
+	tool_loop_stall: {
+		message: msg('角色多次调用工具未取得进展，已自动中止。'),
+		hint: msg('请补充更具体的指令后重试，或换用更强模型。'),
+	},
+	model_stream_idle: {
+		message: msg('模型响应长时间空闲，已中止本次请求。'),
+		hint: msg('请重试或检查模型服务状态。'),
+	},
+	model_repetition_stall: {
+		message: msg('模型输出陷入重复循环，已自动中止。'),
+		hint: msg('请重试或更换模型后继续。'),
+	},
+	insufficient_balance: {
+		message: msg('模型服务余额或额度不足，无法继续执行。'),
+		hint: msg('请充值或前往设置更换模型。'),
+	},
+	role_boundary: {
+		message: msg('当前角色无权执行此操作或访问该范围。'),
+	},
+	proposal_conflict: {
+		message: msg('该提案已被处理或目标内容已更新，无法继续。'),
+		hint: msg('请刷新当前会话状态后重试。'),
+	},
+	attachment_invalid: {
+		message: msg('附件无效或路径不合法，无法读取。'),
+		hint: msg('请重新选择有效的图片文件。'),
+	},
 }
 
 // 命令错误（`{ code, message }` 形状）里与模型错误同码但含义不同的条目：
@@ -236,23 +268,21 @@ const commandOverrides: Partial<Record<AnyCode, Entry>> = {
 // 定段编码，位置不携带含义），这里按 problem+role 拼出指明角色的本地化文案；
 // role/slot 缺失时退回通用句。角色名键与预检横幅一致。
 const invalidConfigRoleNames: Record<string, string> = {
-	organizer: msg('整理'),
-	director: msg('主控'),
-	writer: msg('写手'),
-	'reviewer-script': msg('审稿'),
-	artist: msg('美术导演'),
-	'painter-portrait': msg('立绘画师'),
-	'painter-scene': msg('场景画师'),
-	'painter-variant': msg('差分画师'),
-	'reviewer-visual': msg('视觉审核'),
-	'illustration-screening': msg('EPUB 插图筛选'),
+	producer: msg('制片'),
+	archivist: msg('资料员'),
+	writer: msg('编剧'),
+	reviewer: msg('审稿'),
+	director: msg('导演'),
+	painter: msg('画师'),
+	painterVariant: msg('画师（差分快速模型）'),
+	art_supervisor: msg('美术监修'),
 	image: msg('图片模型'),
 	// 聊天管线的连接角色：预检表里的 chat-* 标识。
 	'chat-main': msg('Agent 主模型'),
 	'chat-fast': msg('Agent 快速模型'),
-	'chat-organizer': msg('Agent 整理'),
-	'chat-director': msg('Agent 主控'),
-	'chat-reviewer-script': msg('Agent 审稿'),
+	'chat-archivist': msg('Agent 资料员'),
+	'chat-director': msg('Agent 导演'),
+	'chat-reviewer': msg('Agent 审稿'),
 }
 
 const invalidConfigProblemCopy: Record<PreflightProblemKind, string> = {

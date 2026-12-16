@@ -11,11 +11,10 @@ import {
 import { dirname, join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { type CacheCopyMemo, contentCopy } from '../cache-copy'
-import { isFsError } from '../fs-error'
-import { isImportReviewPending } from '../import/wizard'
-import { existing } from '../synthesis/patch'
+import { existing, isFsError } from '../fs-error'
 import { formatBinding, parseBinding } from './binding'
-import { Project } from './index'
+import { hasWorkStartedProduction } from './database'
+import { Project } from './document'
 import { chapterStates, isChapterPublished } from './publication'
 import { resolveWorkMainVisualPath } from './series/main-visual'
 
@@ -60,11 +59,6 @@ export type LibraryUnreadableEntry = {
 	message: string
 }
 
-// 绑定格式的权威定义在 ./binding（零依赖叶子模块，usage/编辑器会话路径
-// 直接引用，避免把导入向导依赖图拖进每一条绑定读取）；这里再导出以
-// 保持既有 import 路径不变。
-export { formatBinding, parseBinding }
-
 async function readBinding(dataDir: string, workId: string) {
 	const content = await existing(() =>
 		readFile(join(bindingsDir(dataDir), workId), 'utf8'),
@@ -98,15 +92,40 @@ function lastActivity(project: Project, workId: string): number {
 	const row = project.database
 		.prepare(
 			`SELECT MAX(value) AS activity FROM (
-				SELECT MAX(COALESCE(ended_at, started_at, created_at)) AS value FROM task WHERE work_id = ?
+				SELECT MAX(updated_at) AS value FROM work WHERE work_id = ?
 				UNION ALL
-				SELECT MAX(COALESCE(ended_at, started_at)) AS value FROM run WHERE work_id = ?
+				SELECT MAX(updated_at) AS value FROM chapter WHERE work_id = ?
 				UNION ALL
 				SELECT MAX(updated_at) AS value FROM session WHERE work_id = ?
 			)`,
 		)
 		.get(workId, workId, workId) as { activity: number | null } | undefined
 	return row?.activity ?? 0
+}
+
+async function isImportReviewPending(
+	project: Project,
+	workId: string,
+): Promise<boolean> {
+	const raw = await existing(() =>
+		readFile(join(project.root, '.novelive', 'import-wizard.json'), 'utf8'),
+	)
+	if (!raw) return false
+	try {
+		const parsed: unknown = JSON.parse(raw)
+		if (
+			typeof parsed !== 'object' ||
+			parsed === null ||
+			!('reviewed' in parsed) ||
+			parsed.reviewed !== false
+		)
+			return false
+	} catch {
+		return false
+	}
+	const report = await existing(() => project.read(projectFiles.importReport))
+	if (!report) return false
+	return !hasWorkStartedProduction(project.database, workId)
 }
 
 async function readWorkEntry(project: Project, workId: string) {

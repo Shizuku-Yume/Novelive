@@ -1,0 +1,19 @@
+/* T3 全屏舞台外壳：默认 fixed 铺满视口，contained 模式用于预览或画廊内嵌展示。 */
+
+.stage {
+	overflow: hidden;
+	background: var(--stage-frame);
+	color: var(--stage-text);
+}
+
+.fullscreen {
+	position: fixed;
+	inset: 0;
+	z-index: 15;
+}
+
+.contained {
+	position: relative;
+	width: 100%;
+	height: 100%;
+}

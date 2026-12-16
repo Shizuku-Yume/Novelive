@@ -1,0 +1,93 @@
+/* 通知组：通知浮层中按作品分组的单元（原型 kit.css .notice-group）。
+   组间与页头之间由 hairline 分隔；行透明底、无卡片框、无描边、无状态圆点，
+   暗色下透明行置于 --surface-overlay 浮层上，层级不反转。 */
+
+.group {
+	padding: var(--space-3) 0;
+	border-top: 1px solid var(--hairline);
+}
+
+/* 组头：28px 封面 + 作品名 + 待处理数 */
+.head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: 0 var(--space-2) var(--space-2);
+}
+
+.cover {
+	display: flex;
+	flex: none;
+	align-items: center;
+}
+
+.title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font-size: var(--text-16);
+	font-weight: 700;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pending {
+	flex: none;
+	color: var(--color-error);
+	font-size: var(--text-12);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.rows {
+	display: flex;
+	flex-direction: column;
+}
+
+/* 「已处理」折叠区：summary 隐藏默认 marker，chevron 展开时转 90° */
+.resolvedSummary {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-2);
+	border-radius: var(--radius-inset);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	list-style: none;
+	cursor: pointer;
+	transition:
+		background var(--dur-press) var(--ease-out),
+		color var(--dur-press) var(--ease-out);
+}
+
+.resolvedSummary::-webkit-details-marker {
+	display: none;
+}
+
+.resolvedSummary:hover {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.resolvedSummary:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.chevron {
+	flex: none;
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.resolved[open] .chevron {
+	transform: rotate(90deg);
+}
+
+.resolvedLabel {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

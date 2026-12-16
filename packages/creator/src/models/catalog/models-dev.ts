@@ -9,6 +9,7 @@ import {
 export interface ModelsDevModelEntry {
 	id: string
 	name?: string
+	reasoning?: boolean
 	limit?: { context?: number; input?: number; output?: number }
 	modalities?: { input?: string[]; output?: string[] }
 }
@@ -140,6 +141,7 @@ function extractCapabilities(
 	const vision = Array.isArray(input) ? input.includes('image') : undefined
 	return {
 		matchedId,
+		...(entry.reasoning === false ? { thinkingLevels: [] } : {}),
 		...(contextWindow !== undefined ? { contextWindow } : {}),
 		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
 		...(vision !== undefined ? { vision } : {}),
@@ -253,7 +255,9 @@ export function matchModelsDevEntry(
 		const contextWindow = agree(extracted.map((caps) => caps.contextWindow))
 		const maxOutputTokens = agree(extracted.map((caps) => caps.maxOutputTokens))
 		const vision = agree(extracted.map((caps) => caps.vision))
+		const reasoning = agree(candidates.map((entry) => entry.reasoning))
 		matches.cross = {
+			...(reasoning === false ? { thinkingLevels: [] } : {}),
 			matchedId: extracted[0].matchedId,
 			...(contextWindow !== undefined ? { contextWindow } : {}),
 			...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),

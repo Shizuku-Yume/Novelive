@@ -1,0 +1,329 @@
+import {
+	arr,
+	bool,
+	compile,
+	int,
+	lit,
+	nullable,
+	obj,
+	oneOf,
+	opt,
+	type Schema,
+	type Static,
+	str,
+} from '@earendil-works/pi-schema'
+import { workId } from '@novelive/format/model'
+import { decisionReceiptSchema, resolutionInputSchema } from './decisions'
+import { messageContent, messageContext, sessionDraftRefSchema } from './drafts'
+import {
+	anchorKindSchema,
+	attachmentInfoSchema,
+	crewRoleSchema,
+	nonEmptyId,
+	objectRefSchema,
+	uiCardFieldSchema,
+	uiCardSchema,
+} from './refs'
+import { messageFocusSchema } from './routes'
+
+export const sessionStatuses = [
+	'idle',
+	'running',
+	'waiting_confirm',
+	'done',
+	'interrupted',
+	'error',
+] as const
+export const sessionStatusSchema = oneOf(sessionStatuses)
+export type SessionStatusDto = Static<typeof sessionStatusSchema>
+
+export const sessionOrigins = ['pipeline', 'producer', 'user'] as const
+export const sessionOriginSchema = oneOf(sessionOrigins)
+export type SessionOriginDto = Static<typeof sessionOriginSchema>
+
+export const proposalStatuses = [
+	'pending',
+	'approved',
+	'rejected',
+	'executed',
+	'conflict',
+	'expired',
+] as const
+export const proposalStatusSchema = oneOf(proposalStatuses)
+export type ProposalStatusDto = Static<typeof proposalStatusSchema>
+
+export const effectiveAtSchema = oneOf([
+	'now',
+	'next_turn',
+	'after_turn',
+	'queued',
+])
+export type EffectiveAt = Static<typeof effectiveAtSchema>
+
+const requestedModeSchema = oneOf(['auto', 'steer', 'follow_up'])
+
+const activityFields = {
+	executorRole: opt(crewRoleSchema),
+	taskId: opt(nonEmptyId),
+	executionId: opt(nonEmptyId),
+	effectiveAt: opt(effectiveAtSchema),
+}
+
+export const sessionSummarySchema = obj({
+	...activityFields,
+	lastEntryId: opt(nonEmptyId),
+	tailEntryId: opt(nonEmptyId),
+	focus: opt(nullable(messageFocusSchema)),
+	scopeRefs: opt(arr(objectRefSchema)),
+	redirect: opt(obj({ oldLabel: str(), successorIds: arr(nonEmptyId) })),
+	currentAction: opt(str()),
+	lastResult: opt(str()),
+	sessionId: nonEmptyId,
+	workId,
+	role: crewRoleSchema,
+	anchorKind: anchorKindSchema,
+	anchorId: nonEmptyId,
+	linkedSessionId: nullable(str()),
+	title: str(),
+	status: sessionStatusSchema,
+	origin: sessionOriginSchema,
+	steered: bool(),
+	createdAt: int({ minimum: 0 }),
+	updatedAt: int({ minimum: 0 }),
+	lastTextPreview: opt(str()),
+	pendingConfirmCount: opt(int({ minimum: 0 })),
+})
+export type SessionSummaryDto = Static<typeof sessionSummarySchema>
+
+export const sessionAttachmentDtoSchema = obj({
+	relativePath: str({ minLength: 1 }),
+	url: str({ minLength: 1 }),
+	mimeType: str({ minLength: 1 }),
+	name: opt(str()),
+})
+
+export const sessionEntrySchema = obj({
+	requestedMode: opt(requestedModeSchema),
+	...messageContext,
+	...activityFields,
+	origin: opt(sessionOriginSchema),
+	entryId: nonEmptyId,
+	sessionId: nonEmptyId,
+	seq: int({ minimum: 1 }),
+	kind: oneOf(['message', 'tool', 'card', 'compaction', 'sync']),
+	actor: str(),
+	focus: nullable(messageFocusSchema),
+	createdAt: int({ minimum: 0 }),
+	messageRole: opt(oneOf(['user', 'assistant', 'toolResult', 'system'])),
+	text: opt(str()),
+	displaySummary: opt(str()),
+	thinkingDurationMs: opt(int({ minimum: 0 })),
+	attachments: opt(arr(sessionAttachmentDtoSchema)),
+	isError: opt(bool()),
+	card: opt(uiCardSchema),
+	syncKind: opt(str()),
+	syncTitle: opt(str()),
+	syncSummary: opt(str()),
+	compactionSummary: opt(str()),
+	droppedCount: opt(int({ minimum: 0 })),
+})
+export type SessionEntryDto = Static<typeof sessionEntrySchema>
+
+export const proposalTargetKindSchema = oneOf([
+	'work',
+	'chapter',
+	'asset',
+	'bible',
+	'workflow',
+	'rule',
+])
+
+export const crewProposalSchema = obj({
+	proposalId: nonEmptyId,
+	workId,
+	sessionId: nonEmptyId,
+	entryId: nullable(str()),
+	actionKind: nonEmptyId,
+	status: proposalStatusSchema,
+	targetKind: proposalTargetKindSchema,
+	targetId: nonEmptyId,
+	targetRevision: int({ minimum: 0 }),
+	title: str(),
+	summary: str(),
+	fields: opt(arr(uiCardFieldSchema)),
+	createdAt: int({ minimum: 0 }),
+	resolvedAt: nullable(int({ minimum: 0 })),
+})
+export type CrewProposalDto = Static<typeof crewProposalSchema>
+export type ProposalDto = CrewProposalDto
+
+// --- Session Events ---
+
+export const sessionDeltaEventSchema = obj({
+	type: lit('session.delta'),
+	payload: obj({
+		...activityFields,
+		entryId: opt(nonEmptyId),
+		origin: opt(sessionOriginSchema),
+		focus: opt(nullable(messageFocusSchema)),
+		sessionId: nonEmptyId,
+		workId,
+		role: crewRoleSchema,
+		textDelta: opt(str()),
+		thinkingDurationMs: opt(int({ minimum: 0 })),
+		cards: opt(arr(uiCardSchema)),
+		status: opt(sessionStatusSchema),
+		entrySeq: opt(int({ minimum: 1 })),
+		done: opt(bool()),
+		updatedAt: int({ minimum: 0 }),
+	}),
+})
+export type SessionDeltaEvent = Static<typeof sessionDeltaEventSchema>
+export const sessionDeltaEvent = compile(sessionDeltaEventSchema)
+
+export const sessionEventSchemas = {
+	'session.delta': sessionDeltaEventSchema,
+} as const satisfies Record<string, Schema>
+
+// --- Session Commands ---
+
+export const sessionCommands = {
+	'session.list': {
+		input: obj({
+			workId,
+			role: opt(crewRoleSchema),
+			status: opt(sessionStatusSchema),
+			statuses: opt(arr(sessionStatusSchema)),
+			volumeId: opt(nonEmptyId),
+			query: opt(str()),
+			cursor: opt(nonEmptyId),
+			limit: opt(int({ minimum: 1 })),
+			anchorKind: opt(anchorKindSchema),
+			anchorId: opt(str()),
+		}),
+		output: obj({
+			sessions: arr(sessionSummarySchema),
+			groupCounts: arr(obj({ role: crewRoleSchema, count: int() })),
+			nextCursor: nullable(str()),
+		}),
+	},
+	'session.get': {
+		input: obj({
+			workId,
+			sessionId: nonEmptyId,
+			beforeSeq: opt(int({ minimum: 1 })),
+			aroundEntryId: opt(nonEmptyId),
+			cardId: opt(nonEmptyId),
+			proposalId: opt(nonEmptyId),
+			limit: opt(int({ minimum: 1 })),
+		}),
+		output: obj({
+			session: sessionSummarySchema,
+			entries: arr(sessionEntrySchema),
+			proposals: arr(crewProposalSchema),
+			relatedProposals: arr(crewProposalSchema),
+			nextBeforeSeq: nullable(int()),
+		}),
+	},
+	'session.open': {
+		input: obj({
+			workId,
+			role: crewRoleSchema,
+			anchorKind: anchorKindSchema,
+			anchorId: nonEmptyId,
+			scopeRefs: opt(arr(objectRefSchema)),
+			focus: opt(messageFocusSchema),
+			title: opt(str()),
+			origin: opt(sessionOriginSchema),
+			linkedSessionId: opt(nullable(str())),
+		}),
+		output: obj({
+			session: sessionSummarySchema,
+			created: bool(),
+			focus: opt(messageFocusSchema),
+		}),
+	},
+	'session.send': {
+		input: obj({
+			workId,
+			sessionId: nonEmptyId,
+			...messageContent,
+			assetAttemptId: opt(nonEmptyId),
+			imageTiming: opt(oneOf(['interrupt_one', 'next_image'])),
+			draft: opt(sessionDraftRefSchema),
+			mode: opt(requestedModeSchema),
+			fast: opt(bool()),
+		}),
+		output: obj({
+			sessionId: nonEmptyId,
+			mode: oneOf(['steered', 'follow_up', 'started', 'queued']),
+			entry: sessionEntrySchema,
+			affectedAttemptId: opt(nonEmptyId),
+			effectiveAt: effectiveAtSchema,
+		}),
+	},
+	'session.retry': {
+		input: obj({
+			workId,
+			sessionId: nonEmptyId,
+			tailEntryId: nonEmptyId,
+			instruction: opt(nonEmptyId),
+			interruptedExecutionId: opt(nonEmptyId),
+		}),
+		output: obj({
+			session: sessionSummarySchema,
+			executionId: nonEmptyId,
+			resumesExecutionId: nonEmptyId,
+			status: sessionStatusSchema,
+		}),
+	},
+	'session.abort': {
+		input: obj({
+			workId,
+			sessionId: nonEmptyId,
+		}),
+		output: obj({
+			aborted: bool(),
+			session: sessionSummarySchema,
+		}),
+	},
+	'session.subscribe': {
+		input: obj({
+			workId,
+			sessionId: nonEmptyId,
+		}),
+		output: obj({
+			subscribed: lit(true),
+			sessionId: nonEmptyId,
+		}),
+	},
+	'session.unsubscribe': {
+		input: obj({
+			workId,
+			sessionId: nonEmptyId,
+		}),
+		output: obj({
+			unsubscribed: lit(true),
+			sessionId: nonEmptyId,
+		}),
+	},
+	'session.proposal.resolve': {
+		input: resolutionInputSchema,
+		output: obj({
+			proposal: crewProposalSchema,
+			receipt: decisionReceiptSchema,
+		}),
+	},
+	'session.attachment.upload': {
+		input: obj({
+			workId,
+			filename: nonEmptyId,
+			draft: opt(
+				obj({ workId, sessionId: nonEmptyId, ref: sessionDraftRefSchema }),
+			),
+			mimeType: opt(str({ minLength: 1 })),
+			dataBase64: str({ minLength: 1 }),
+		}),
+		output: attachmentInfoSchema,
+	},
+}

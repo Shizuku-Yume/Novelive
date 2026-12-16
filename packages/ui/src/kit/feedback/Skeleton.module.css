@@ -1,0 +1,14 @@
+.skeleton {
+	display: block;
+	width: 100%;
+	max-width: 100%;
+	height: var(--text-14);
+	background: linear-gradient(
+		90deg,
+		var(--color-surface-container) 25%,
+		var(--color-surface-container-high) 50%,
+		var(--color-surface-container) 75%
+	);
+	background-size: 200% 100%;
+	animation: skeleton-wave 1.4s ease infinite;
+}

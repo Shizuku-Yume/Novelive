@@ -13,7 +13,7 @@ const {
 	findActiveItem,
 	SLIDING_INDICATOR_DEFAULT_SELECTOR,
 	SlidingIndicator,
-} = await import('../../packages/ui/src/components/SlidingIndicator')
+} = await import('../../packages/ui/src/kit')
 
 afterAll(() => {
 	vi.useRealTimers()
@@ -272,15 +272,15 @@ describe('SlidingIndicator 行为', () => {
 
 describe('Tabs 接线滑动指示器', () => {
 	it('tablist 内渲染共享 SlidingIndicator（aria-hidden 指示元素存在）', async () => {
-		const { Tabs } = await import('../../packages/ui/src/components/Tabs')
+		const { SegmentedTabs } = await import('../../packages/ui/src/kit')
 		const view = await mount(
-			createElement(Tabs, {
+			createElement(SegmentedTabs, {
 				id: 'nav',
-				tabs: [
-					{ key: 'one', label: '一' },
-					{ key: 'two', label: '二' },
+				items: [
+					{ value: 'one', label: '一' },
+					{ value: 'two', label: '二' },
 				],
-				active: 'one',
+				value: 'one',
 				onChange: () => {},
 			}),
 		)
@@ -293,16 +293,16 @@ describe('Tabs 接线滑动指示器', () => {
 	})
 
 	it('激活 tab 带 aria-selected=true 供指示器定位，键盘导航翻转选中', async () => {
-		const { Tabs } = await import('../../packages/ui/src/components/Tabs')
+		const { SegmentedTabs } = await import('../../packages/ui/src/kit')
 		const keys: string[] = []
 		const view = await mount(
-			createElement(Tabs, {
+			createElement(SegmentedTabs, {
 				id: 'kb',
-				tabs: [
-					{ key: 'one', label: '一' },
-					{ key: 'two', label: '二' },
+				items: [
+					{ value: 'one', label: '一' },
+					{ value: 'two', label: '二' },
 				],
-				active: 'one',
+				value: 'one',
 				onChange: (key: string) => keys.push(key),
 			}),
 		)

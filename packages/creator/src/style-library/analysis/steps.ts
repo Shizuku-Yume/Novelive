@@ -1,17 +1,17 @@
 import { readFile } from 'node:fs/promises'
 import type { Character } from '@novelive/format/model'
 import sharp from 'sharp'
-import type { Dimensions } from '../../pipeline/art/check'
-import {
-	compileImagePrompt,
-	type Drawing,
-	type PainterSlots,
-} from '../../pipeline/art/prompt'
+import type { ImageDimensions } from '../../models'
 import {
 	rankSpriteStyleReferences,
 	styleReferenceSelectionLimit,
 } from '../../style-reference-ranking'
 import type { StepContext, StyleReferenceRecord } from '../types'
+import {
+	compileImagePrompt,
+	type Drawing,
+	type PainterSlots,
+} from './prompt-compiler'
 
 /**
  * 样本与手动试画共用的出图基建：参考图挑选、提示词拼装（生产线同一套
@@ -95,7 +95,7 @@ export async function readReferencePngBuffers(
 }
 /**
  * 读参考图文件为 PNG 字节（render 句柄的 refs 协议是 PNG buffer，
- * pipeline/art/models.ts 按 image/png 上传）。原图是 jpg/webp 时经
+ * models/image/render.ts 按 image/png 上传）。原图是 jpg/webp 时经
  * sharp 转一次 PNG；已是 PNG 的原样读出。
  */
 export async function readReferencePngs(
@@ -151,7 +151,7 @@ export async function toLosslessWebp(png: Buffer): Promise<Buffer> {
  * 原生出图档位一致（OpenAI 1024×1536 / 1536×864），命令层按配置协议族
  * 经 imageSize 吸附到合法像素范围。
  */
-export function sampleSize(portrait: boolean): Dimensions {
+export function sampleSize(portrait: boolean): ImageDimensions {
 	return portrait ? { width: 1024, height: 1536 } : { width: 1536, height: 864 }
 }
 

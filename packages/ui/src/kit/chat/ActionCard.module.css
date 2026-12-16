@@ -1,0 +1,130 @@
+/* 会话内交付动作卡：文字差异或前后预览图，并排布局随容器宽度自动落列。
+   图片固定 --compare-image-h（220px）格 + contain；纯展示无操作控件。 */
+
+.card {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.head {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	column-gap: var(--space-2);
+	row-gap: var(--space-1);
+}
+
+.title {
+	flex: 1;
+	min-width: min(calc(var(--space-5) * 8), 100%);
+	font-size: var(--text-16);
+	font-weight: 700;
+	line-height: 1.45;
+	color: var(--color-on-surface);
+	overflow-wrap: anywhere;
+}
+
+.origin {
+	flex: none;
+	max-width: 100%;
+	font-size: var(--text-12);
+	line-height: 1.4;
+	color: var(--color-on-surface-variant);
+}
+
+/* 前后对照：容器够宽两列、放不下自动单列（--pane-w-240 一档格子宽） */
+.compare {
+	display: grid;
+	grid-template-columns: repeat(
+			auto-fit,
+			minmax(min(100%, var(--pane-w-240)), 1fr)
+		);
+	gap: var(--space-2);
+}
+
+.cell {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	margin: 0;
+	min-width: 0;
+}
+
+.imageBox {
+	position: relative;
+	display: block;
+	height: var(--compare-image-h);
+	overflow: hidden;
+	border-radius: var(--radius-media-tile);
+	background: var(--color-surface-container-low);
+}
+
+.imageBox::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	pointer-events: none;
+}
+
+.imageBox img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	border-radius: inherit;
+}
+
+.compare[data-single="true"] .imageBox {
+	height: auto;
+	max-height: var(--compare-image-h);
+}
+
+.compare[data-single="true"] .imageBox img {
+	height: auto;
+	max-height: var(--compare-image-h);
+}
+
+.caption {
+	font-size: var(--text-13);
+	line-height: 1.4;
+	color: var(--color-on-surface-variant);
+	overflow-wrap: anywhere;
+}
+
+.pane {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-inset);
+	background: var(--color-surface-container-low);
+}
+
+.paneLabel {
+	font-size: var(--text-14);
+	font-weight: 500;
+	line-height: 1.4;
+	color: var(--color-on-surface);
+}
+
+.paneText {
+	margin: 0;
+	font-size: var(--text-14);
+	line-height: 1.75;
+	color: var(--color-on-surface);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.summary {
+	font-size: var(--text-14);
+	line-height: 1.75;
+	color: var(--color-on-surface);
+	overflow-wrap: anywhere;
+}

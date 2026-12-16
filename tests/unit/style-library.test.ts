@@ -3,11 +3,9 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { creatorCommandError } from '../../packages/creator/src/app/command-errors'
 import { createConfigStore } from '../../packages/creator/src/config'
-import {
-	creatorCommandError,
-	type EventEnvelope,
-} from '../../packages/creator/src/contract'
+import type { EventEnvelope } from '../../packages/creator/src/contract'
 import { createRegistry } from '../../packages/creator/src/registry'
 import { runClassify } from '../../packages/creator/src/style-library/analysis/classify'
 import { runDescribe } from '../../packages/creator/src/style-library/analysis/describe'
@@ -1289,12 +1287,8 @@ test('composeTrialPrompt replays polish and suggest modes via strict cassette an
 	await config.update({
 		models: {
 			visual: {
-				baseUrl: connection.baseUrl,
-				apiKey: connection.apiKey,
+				...connection,
 				model: trialVision.model,
-				format: 'openai-completions',
-				compat: 'auto',
-				contextWindow: 100_000,
 				inheritFast: false,
 			},
 		},
@@ -1910,12 +1904,8 @@ test('stopAnalysis waits for in-flight runner unwind so immediate drawTrial does
 	await config.update({
 		models: {
 			visual: {
-				baseUrl: connection.baseUrl,
-				apiKey: connection.apiKey,
+				...connection,
 				model: visionFor('review-retry-pass').model,
-				format: 'openai-completions',
-				compat: 'auto',
-				contextWindow: 100_000,
 				inheritFast: false,
 			},
 			image: {

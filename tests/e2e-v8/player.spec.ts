@@ -1,0 +1,640 @@
+import { dirname, join } from 'node:path'
+import { installedProgressKey } from '@novelive/creator/contract'
+import { expect, type Page, test } from '@playwright/test'
+import { emptyStage } from '../../packages/player/src/stage/state'
+import { hotPlayback } from './support/hot-playback'
+import { pictureServer } from './support/pictures'
+import {
+	openFollowingProjectChapter,
+	openInstalledSecondChapter,
+	publishProjectThroughGate,
+} from './support/player-paths'
+import { callCreator, installV8Work, publishV8Chapter } from './support/project'
+import { onStudio } from './support/studio'
+
+async function checkSlots(page: Page) {
+	const slots = page.locator('.play-save-slot')
+	const pages = page.getByRole('navigation', { name: '存档分页' })
+	await expect(slots).toHaveCount(6)
+	await expect(pages).toBeInViewport({ ratio: 1 })
+	const lastRow = await slots.evaluateAll((items) =>
+		Math.max(...items.map((item) => item.getBoundingClientRect().bottom)),
+	)
+	expect(
+		await pages.evaluate((item) => item.getBoundingClientRect().top),
+	).toBeGreaterThan(lastRow)
+	await expect(
+		page.getByRole('button', { name: '返回游戏', exact: true }),
+	).toBeVisible()
+	await expect(
+		page.getByRole('button', { name: '返回菜单', exact: true }),
+	).toHaveCount(0)
+}
+
+test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
+	test.setTimeout(300000)
+	const info = test.info()
+
+	await onStudio(
+		info,
+		async (page, fixture, shot) => {
+			page.setDefaultTimeout(20000)
+			const button = (name: string) =>
+				page.getByRole('button', { name, exact: true })
+			const stage = page.locator('.nl-player-stage')
+			const player = page.locator('.nl-player')
+			await publishProjectThroughGate(page, fixture, shot)
+			const saved = () =>
+				page.evaluate(
+					(id) => window.novelive.host.progress?.load(id),
+					fixture.workId,
+				)
+			await expect
+				.poll(async () => (await saved())?.mainline?.chapterId)
+				.toBe('ch0001')
+			await expect(player).toHaveAttribute('data-sentence-id', '0002')
+			await shot('player')
+			await button('菜单').click()
+			await expect(button('返回书库')).toBeVisible()
+			await shot('player-menu')
+			await button('返回游戏').click()
+			await button('隐藏').click()
+			await expect(page.locator('.nl-player-overlay')).toBeHidden()
+			await page.keyboard.press('Space')
+			await expect(page.locator('.nl-player-overlay')).toBeVisible()
+			await button('记录').click()
+			const history = page.locator('.play-history-row')
+			await expect(history.first()).toContainText('夜色沉沉')
+			await expect(history.last()).toContainText('你终于来了')
+			await shot('player-history')
+			await page.keyboard.press('Escape')
+			await button('快存').click()
+			await expect
+				.poll(async () =>
+					(await saved())?.saves.some((entry) => entry.slot.kind === 'quick'),
+				)
+				.toBe(true)
+			await expect(
+				page.getByRole('status').filter({ hasText: '存档成功' }),
+			).toBeVisible()
+			await button('快读').click()
+			await expect(
+				page.getByRole('status').filter({ hasText: '读档完成' }),
+			).toBeVisible()
+			await expect(stage).toBeVisible()
+			await button('存读档').click()
+			await expect(page.getByAltText('快速存档缩略图')).toBeVisible()
+			await expect(button('返回游戏')).toBeFocused()
+			const sixth = button('存入存档 6')
+			await sixth.click()
+			await expect
+				.poll(async () =>
+					(await saved())?.saves.some(
+						({ slot }) => slot.kind === 'manual' && slot.slot === 6,
+					),
+				)
+				.toBe(true)
+			await button('存读档').click()
+			await expect(page.getByAltText('存档 6 缩略图')).toBeVisible()
+			await shot('player-saves', undefined, () => checkSlots(page))
+			await button('读取存档 6').press('Delete')
+			await page
+				.getByTestId('delete-slot')
+				.getByRole('button', { name: '删除', exact: true })
+				.click()
+			await expect
+				.poll(async () => (await saved())?.saves.map(({ slot }) => slot))
+				.toEqual([{ kind: 'quick' }])
+			await expect(button('重命名存档')).toHaveCount(1)
+			await button('重命名存档').click()
+			const nickname = page.getByLabel('存档名称')
+			await nickname.fill('灯下')
+			await nickname.press('Enter')
+			await expect
+				.poll(
+					async () =>
+						(await saved())?.saves.find((s) => s.slot.kind === 'quick')?.label,
+				)
+				.toBe('灯下')
+
+			for (let index = 0; index < 10; index++) await button('下一页').click()
+			await button('存入存档 61').click()
+			await expect
+				.poll(async () =>
+					(await saved())?.saves.some(
+						(entry) => entry.slot.kind === 'manual' && entry.slot.slot === 61,
+					),
+				)
+				.toBe(true)
+			await button('存读档').click()
+			await expect(page.locator('.play-quicksave-strip')).toContainText('灯下')
+			await button('快速读档').press('Delete')
+			await page
+				.getByTestId('delete-slot')
+				.getByRole('button', { name: '删除', exact: true })
+				.click()
+			await expect
+				.poll(async () => (await saved())?.saves.map((s) => s.slot))
+				.toEqual([{ kind: 'manual', slot: 61 }])
+			await page.keyboard.press('Escape')
+			await button('设置').click()
+			await page
+				.getByRole('slider', { name: '自动播放倍率' })
+				.press('ArrowRight')
+			await expect
+				.poll(async () => {
+					const cfg = await callCreator(page, 'config.get', {})
+					return (
+						'playerDefaults' in cfg &&
+						cfg.playerDefaults?.autoPlaySpeedMultiplier
+					)
+				})
+				.toBe(1.25)
+			const font = page.getByRole('slider', { name: '字号' })
+			const opacity = page.getByRole('slider', { name: '对话框不透明度' })
+			const size = Number(await font.inputValue())
+			const alpha = Number(await opacity.inputValue())
+			await font.press('ArrowRight')
+			await opacity.press('ArrowLeft')
+			await page.getByRole('tab', { name: '浅色纸笺' }).click()
+			await expect
+				.poll(async () => {
+					const cfg = await callCreator(page, 'config.get', {})
+					return 'playerDefaults' in cfg && cfg.playerDefaults
+				})
+				.toMatchObject({
+					autoPlaySpeedMultiplier: 1.25,
+					fontSize: size + 1,
+					dialogueOpacity: Math.round((alpha - 0.05) * 100) / 100,
+					dialogueStyle: 'paper',
+				})
+			await shot('player-options')
+			await button('进入全屏').click()
+			await expect
+				.poll(() => page.evaluate(() => Boolean(document.fullscreenElement)))
+				.toBe(true)
+			await button('退出全屏').click()
+			await expect
+				.poll(() => page.evaluate(() => Boolean(document.fullscreenElement)))
+				.toBe(false)
+			await page.keyboard.press('Escape')
+			await button('章节').click()
+			const directory = page.getByTestId('play-chapters')
+			const activeScene = directory.locator(
+				'button[data-scene-id][aria-current]',
+			)
+			const activeChapter = directory.locator(
+				'button[aria-expanded][aria-current]',
+			)
+			await expect(
+				directory.getByText('雾港夜色', { exact: true }),
+			).toBeVisible()
+			await expect(activeChapter).toHaveText('第一章 旧校舍走廊已读')
+			await expect(activeScene).toContainText('雨夜走廊')
+			await expect(page.getByTestId('play-chapters')).toContainText('已读')
+			await expect(page.locator('.play-chapter-thumb')).toBeVisible()
+			await shot('player-chapters')
+			await page.keyboard.press('Escape')
+			const rect = await stage.boundingBox()
+			await button('问制作组').click()
+			await expect(button('关闭会话')).toBeVisible()
+			await expect(page.getByTestId('shell-session')).toBeVisible()
+			expect(await stage.boundingBox()).toEqual(rect)
+			await expect(page.getByTestId('session-compose')).toContainText(
+				'你终于来了',
+			)
+			const session = page.getByTestId('shell-session')
+			await shot('player-chat', undefined, async (width) => {
+				await expect(button('背景')).toBeVisible()
+				await expect(button('立绘')).toBeVisible()
+				await expect(button('菜单')).toBeEnabled()
+				const tools = page.locator('.play-play-actions')
+				const panelLeft = () =>
+					session.evaluate((el) => el.getBoundingClientRect().left)
+				const toolsRight = await tools.evaluate(
+					(el) => el.getBoundingClientRect().right,
+				)
+				await expect.poll(async () => (await panelLeft()) - toolsRight).toBe(12)
+				const menuRight = await button('菜单').evaluate(
+					(el) => el.getBoundingClientRect().right,
+				)
+				expect(menuRight).toBeLessThan(await panelLeft())
+				expect(menuRight).toBeLessThan(
+					await page
+						.locator('.nl-player-textbox')
+						.evaluate((el) => el.getBoundingClientRect().right),
+				)
+				expect(await stage.boundingBox()).toMatchObject({ x: 0, width })
+			})
+			await button('立绘').click()
+			await expect(button('立绘')).toHaveAttribute('aria-pressed', 'true')
+			await expect(page.getByTestId('session-compose')).toContainText('立绘')
+			await button('最大化').click()
+			await expect(page.getByTestId('shell-session')).toHaveAttribute(
+				'data-maximized',
+				'true',
+			)
+			await shot('player-chat-max')
+			await button('还原').click()
+			await button('关闭会话').click()
+			await expect(player).not.toHaveAttribute('data-producer-open', 'true')
+			await button('问制作组').click()
+			await expect(session).toBeVisible()
+			await button('记录').click()
+			await expect(session).toBeHidden()
+			await expect(history.last()).toContainText('你终于来了')
+			await button('返回游戏').click()
+			await expect(player).toHaveAttribute('data-sentence-id', '0002')
+			await button('去剧本').click()
+			const script = page.getByTestId('script')
+			await expect(script).toContainText('你终于来了')
+			await expect
+				.poll(() => page.evaluate(() => window.history.state?.usr?.position))
+				.toMatchObject({ chapterId: 'ch0001', sentenceId: '0002' })
+			await script.getByRole('button', { name: '返回', exact: true }).click()
+			await expect(player).toHaveAttribute('data-sentence-id', '0002')
+			await openFollowingProjectChapter(page, fixture.workId, shot)
+			await shot('player-hover', undefined, async () => {
+				await expect(player).toHaveCSS('background-color', 'rgb(10, 14, 19)')
+				await button('问制作组').hover()
+				await expect(button('问制作组')).toHaveCSS(
+					'color',
+					'rgb(255, 255, 255)',
+				)
+				await button('菜单').hover()
+				await expect(button('菜单')).toHaveCSS('color', 'rgb(10, 14, 19)')
+				await button('问制作组').hover()
+			})
+			await button('章节').click()
+			await expect(activeChapter).toContainText('第二章 雨中的提灯')
+			await expect(activeScene).toContainText('晨光庭院')
+			await directory.getByRole('button', { name: /旧校舍走廊/ }).click()
+			await expect(player).toHaveAttribute('data-mode', 'reread')
+			await expect(stage.locator('.nl-text-display')).toContainText('夜色沉沉')
+			await expect(stage.locator('.nl-player-text')).toHaveAttribute(
+				'data-text-finished',
+				'true',
+			)
+			await page.keyboard.press('PageDown')
+			await expect(player).toHaveAttribute('data-sentence-id', '0002')
+			await button('章节').click()
+			await expect(activeChapter).toContainText('第一章 旧校舍走廊')
+			await expect(activeScene).toContainText('雨夜走廊')
+			await shot('player-chapters-reread')
+			await activeScene.click()
+			await expect(player).toHaveAttribute('data-sentence-id', '0001')
+			await expect(stage.locator('.nl-text-display')).toContainText('夜色沉沉')
+			await expect(player).toHaveAttribute('data-mode', 'reread')
+			expect((await saved())?.mainline?.chapterId).toBe('ch0002')
+			await openInstalledSecondChapter(page, fixture, shot)
+			await button('章节').click()
+			await expect(
+				directory.getByText('雾港夜色', { exact: true }),
+			).toBeVisible()
+			await expect(activeChapter).toContainText('第二章 雨中的提灯')
+			await expect(activeScene).toContainText('晨光庭院')
+			await shot('player-chapters-installed')
+			await directory.getByRole('button', { name: /旧校舍走廊/ }).click()
+			await expect(player).toHaveAttribute('data-chapter-id', 'ch0001')
+			await expect(stage.locator('.nl-text-display')).toContainText('夜色沉沉')
+			await expect(button('问制作组')).toHaveCount(0)
+			await button('章节').click()
+			await expect(activeScene).toContainText('雨夜走廊')
+			await directory.getByRole('button', { name: /雨中的提灯/ }).click()
+			await expect(player).toHaveAttribute('data-chapter-id', 'ch0002')
+			await expect(stage.locator('.nl-text-display')).toContainText(
+				'清晨的阳光',
+			)
+		},
+		undefined,
+		{ libraryHost: true },
+	)
+})
+
+test('S43 · 只响应实际交付的当前发布和图层', async () => {
+	await onStudio(
+		test.info(),
+		async (page, fixture, shot) => {
+			page.setDefaultTimeout(20000)
+			await publishV8Chapter(page, fixture.workId, { artwork: true })
+			await page.getByRole('button', { name: '试玩', exact: true }).click()
+			await hotPlayback(page, fixture.workId, shot)
+			await expect(page.locator('.nl-player-text')).toHaveAttribute(
+				'data-text-finished',
+				'true',
+			)
+			await page.keyboard.press('PageDown')
+			const ready = page.getByRole('button', {
+				name: '下一章已就绪，点击开始',
+				exact: true,
+			})
+			await expect(ready).toBeVisible()
+			await shot('player-next-ready')
+			await ready.click()
+			await expect(page.locator('.nl-player')).toHaveAttribute(
+				'data-chapter-id',
+				'ch0002',
+			)
+		},
+		undefined,
+		{ libraryHost: true },
+	)
+})
+
+test('等待下一章时选择的立绘不会带入新章会话', async () => {
+	await onStudio(test.info(), async (page, { workId }) => {
+		const button = (name: string) =>
+			page.getByRole('button', { name, exact: true })
+		await publishV8Chapter(page, workId, {
+			artwork: true,
+			onPlaytest: async () => {
+				await button('试玩').click()
+				for (const sentence of ['0001', '0002']) {
+					await expect(page.locator('.nl-player')).toHaveAttribute(
+						'data-sentence-id',
+						sentence,
+					)
+					await expect(page.locator('.nl-player-text')).toHaveAttribute(
+						'data-text-finished',
+						'true',
+					)
+					await page.keyboard.press('PageDown')
+				}
+				await expect(
+					page.getByRole('heading', { name: /下一章.*雨中的提灯/ }),
+				).toBeVisible()
+				await button('问制作组').click()
+				await button('立绘').click()
+				const tools = page.getByRole('region', { name: '舞台图层' })
+				await expect(tools.getByRole('button', { name: '画师' })).toBeVisible()
+				const { items } = await callCreator(page, 'crew.items', {
+					workId,
+					status: 'open',
+				})
+				const ref = items.find(
+					(item) => item.decisionRef?.decisionKind === 'playtest',
+				)?.decisionRef
+				if (!ref) throw new Error('缺少首章试玩确认')
+				const { publicationId } = await callCreator(
+					page,
+					'workflow.publication',
+					{ workId, chapterId: 'ch0001' },
+				)
+				if (!publicationId) throw new Error('未找到首章发布记录')
+				await callCreator(page, 'session.proposal.resolve', {
+					workId,
+					proposalId: ref.proposalId,
+					gateId: ref.gateId,
+					itemId: ref.itemId,
+					partId: ref.partId,
+					target: ref.target,
+					expectedRevision: ref.resultRevision,
+					decision: 'approve',
+					selection: { publicationId },
+					decisionId: crypto.randomUUID(),
+				})
+				await expect(button('下一章已就绪，点击开始')).toBeVisible()
+				await expect(tools.getByRole('button', { name: '画师' })).toHaveCount(0)
+				await expect(
+					tools.getByRole('button', { name: '美术监修' }),
+				).toHaveCount(0)
+				await tools.getByRole('button', { name: '编剧' }).click()
+				await expect(page.getByTestId('session-compose')).toContainText(
+					'雨中的提灯',
+				)
+			},
+		})
+	})
+})
+
+test('S47 R625 · 目录包不可玩，升级后查看和清理旧版存档', async () => {
+	await onStudio(
+		test.info(),
+		async (page, { workId, projectDir }, shot) => {
+			const { volumeId } = await callCreator(page, 'workflow.get', { workId })
+			const pack = async (version: number) =>
+				installV8Work(
+					page,
+					projectDir,
+					workId,
+					volumeId,
+					join(dirname(projectDir), 'edition-' + version + '.novelive'),
+					version === 1 ? undefined : 1,
+				)
+			const first = await pack(1)
+			expect(first.book.playableCount).toBe(0)
+			await page.getByRole('link', { name: '书库', exact: true }).click()
+			const installed = page.getByRole('tab', {
+				name: '导入的作品',
+				exact: true,
+			})
+			await installed.click()
+			const card = page
+				.getByTestId('library-book')
+				.filter({ hasText: first.book.title })
+			await card.getByText('简介与目录').click()
+			await expect(card.getByText('未发布')).toHaveCount(2)
+			await expect(card.getByRole('button', { name: /游玩/ })).toHaveCount(0)
+			await shot('player-directory-only')
+			// Same historical fixture as install.spec: a real host slot pointing at a sentence retired in edition 2.
+			const old = await page.evaluate(
+				async ({ key, stage }) => {
+					const progress = window.novelive.host.progress
+					if (!progress) throw new Error('Missing progress store')
+					const position = {
+						chapterId: 'ch0001',
+						sceneId: 'old-scene',
+						sentenceId: 'old-line',
+					}
+					await progress.save(key, {
+						mainline: position,
+						read: [position],
+						saves: [],
+					})
+					return progress.saveSlot(
+						key,
+						{ kind: 'manual', slot: 7 },
+						{
+							position,
+							stage: {
+								...stage,
+								text: {
+									kind: 'narration',
+									content: [{ type: 'text', text: '潮声入梦。' }],
+								},
+							},
+							active: [],
+						},
+						{ x: 0, y: 0, width: 160, height: 90 },
+					)
+				},
+				{ key: installedProgressKey(workId, 1), stage: emptyStage() },
+			)
+			await publishV8Chapter(page, workId)
+			const updated = await pack(2)
+			expect(updated.book.version).toBe(2)
+			const key = installedProgressKey(workId, 2)
+			const legacy = () =>
+				page.evaluate(
+					(k) => window.novelive.host.progress?.listLegacy?.(k),
+					key,
+				)
+			expect(await legacy()).toEqual([{ version: 1, saves: [old] }])
+			await page.reload()
+			await installed.click()
+			await expect(card).toContainText('v2')
+			await card.getByRole('button', { name: '继续游玩', exact: true }).click()
+			await expect(page.locator('.nl-player-stage')).toBeVisible()
+			await page.getByRole('button', { name: '快存', exact: true }).click()
+			await expect(
+				page.getByRole('status').filter({ hasText: '存档成功' }),
+			).toBeVisible()
+			await page.getByRole('button', { name: '存读档', exact: true }).click()
+			const previous = page.getByRole('region', {
+				name: '旧版本存档',
+				exact: true,
+			})
+			const toggle = previous.getByRole('button', {
+				name: '旧版本存档',
+				exact: true,
+			})
+			await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+			await expect(previous.getByText(/潮声入梦/)).toBeHidden()
+			const quick = page.getByRole('button', { name: '快速读档', exact: true })
+			await expect(quick).toBeEnabled()
+			await shot('player-active-saves', undefined, async () => {
+				await checkSlots(page)
+				await expect(toggle).toBeInViewport({ ratio: 1 })
+				await expect(quick).toBeInViewport({ ratio: 1 })
+			})
+			await toggle.click()
+			await expect(previous).toContainText('潮声入梦')
+			await shot('player-legacy', previous)
+			const mainline = () =>
+				page.evaluate(
+					async (k) => (await window.novelive.host.progress?.load(k))?.mainline,
+					key,
+				)
+			const before = await mainline()
+			expect(before?.chapterId).toBe('ch0001')
+			await previous
+				.getByRole('button', { name: '删除版本 1 的存档 7' })
+				.click()
+			await page
+				.getByTestId('delete-legacy')
+				.getByRole('button', { name: '删除', exact: true })
+				.click()
+			await expect.poll(legacy).toEqual([])
+			await expect(previous).toBeHidden()
+			expect(await mainline()).toEqual(before)
+			await expect(quick).toBeEnabled()
+			await quick.click()
+			await expect(
+				page.getByRole('status').filter({ hasText: '读档完成' }),
+			).toBeVisible()
+			expect(await mainline()).toEqual(before)
+		},
+		undefined,
+		{ libraryHost: true },
+	)
+})
+
+test('S41 · 首章背景失败耗尽后，用正式落盘的占位进入真实门禁', async () => {
+	await onStudio(
+		test.info(),
+		async (page, { workId }, shot) => {
+			page.setDefaultTimeout(16000)
+			const server = await pictureServer(page)
+			try {
+				server.rejectBackground = true
+				const plan = await callCreator(page, 'workflow.applyPreset', {
+					workId,
+					preset: 'full_auto',
+				})
+				await callCreator(page, 'workflow.update', {
+					workId,
+					scopeKind: 'work',
+					planRevision: plan.planRevision,
+					manualChecks: { ...plan.manualChecks, firstChapter: true },
+					steps: plan.steps
+						.filter((s) => s.stepId === 'ch1_playtest')
+						.map(({ stepId, role }) => ({
+							stepId,
+							role,
+							enabled: true,
+							gate: 'manual' as const,
+							pauseAfter: true,
+						})),
+				})
+				await callCreator(page, 'crew.start', { workId, autoStart: true })
+				const at = { workId, chapterId: 'ch0001' }
+				const publication = () => callCreator(page, 'workflow.publication', at)
+				await expect.poll(publication, { timeout: 45000 }).toMatchObject({
+					playable: true,
+					published: true,
+					placeholderIds: expect.arrayContaining(['corridor/day']),
+					missingRefs: [],
+				})
+				const real = await callCreator(page, 'production.playerChapter', at)
+				expect(real.publication).toEqual(await publication())
+				const { asset } = await callCreator(page, 'bibleAssets.get', {
+					workId,
+					assetId: 'corridor/day',
+				})
+				expect(asset?.status).toBe('placeholder')
+				if (!asset?.currentContent)
+					throw new Error('Missing committed placeholder content')
+				expect(
+					real.registry.entries.find((row) => row.id === 'corridor/day')?.path,
+				).toContain(asset.currentContent.contentId)
+				await page.getByRole('button', { name: '试玩', exact: true }).click()
+				const confirm = page.getByRole('button', {
+					name: '确认本章',
+					exact: true,
+				})
+				await expect(confirm).toBeVisible()
+				await expect(page.locator('.nl-player-text')).toHaveAttribute(
+					'data-text-finished',
+					'true',
+				)
+				await page.keyboard.press('PageDown')
+				await expect(page.locator('.nl-text-display')).toContainText(
+					'你终于来了',
+				)
+				await expect(page.locator('.nl-player-text')).toHaveAttribute(
+					'data-text-finished',
+					'true',
+				)
+				await shot('review-play-placeholder')
+				await confirm.click()
+				await expect(confirm).toBeHidden()
+				const items = () =>
+					callCreator(page, 'crew.items', { workId, status: 'open' })
+				await expect
+					.poll(async () =>
+						(await items()).items.some(
+							(item) => item.decisionRef?.decisionKind === 'playtest',
+						),
+					)
+					.toBe(false)
+				// Automatic retry exhaustion keeps the classified failure item; 'placeholder' is the explicit user-action route.
+				expect((await items()).items).toContainEqual(
+					expect.objectContaining({
+						sourceKind: 'asset_failure',
+						status: 'open',
+						blockingScope: 'none',
+						target: expect.objectContaining({
+							id: 'corridor/day',
+							kind: 'asset',
+						}),
+					}),
+				)
+			} finally {
+				await callCreator(page, 'crew.stop', { workId })
+				await server.close()
+			}
+		},
+		undefined,
+		{ libraryHost: true },
+	)
+})

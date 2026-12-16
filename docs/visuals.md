@@ -131,28 +131,27 @@
 
 ## 3.2 图片接口适配
 
-生图走 OpenAI 兼容图片接口，但各家实现不一样。图片模型配置只有接口地址、API Key、模型名、接口协议（family：OpenAI images 或 Seedream，默认 OpenAI images）、同时出图数（默认 8）、生图失败重试次数（默认 3）、生图质量（高 / 中 / 低，默认高）、原生长边上限（档位，默认 1536）、后处理（关 / 放大降噪 / 双重放大降噪，默认放大降噪）和放大档位。接口协议是用户在模型设置里的显式声明，适配层只按声明的 family 取能力表，绝不从接口地址或模型名猜测；未声明时按 OpenAI images 协议处理。
+生图走 OpenAI 兼容图片接口。添加模型时按名称识别常见型号，显示该型号可用的尺寸。型号决定可选参数，不代表中转一定支持编辑或透明底；请用模型旁的「测试」确认实际能力。
 
 各家差异的精简对照：
 
 | 接口 | 编辑 | 透明底 | 尺寸 | 返回 |
 | --- | --- | --- | --- | --- |
-| OpenAI（`gpt-image-2.6-{sunburst,flare}`） | `/edits` multipart，最多 16 张参考图 | `background:transparent` | 任意 `WxH` | 恒 `b64_json` |
-| Seedream（火山方舟） | 无 `/edits`，图生图走 generations 的 `image` 字段；参考图上限取各型号交集 10 张（5.0 lite / 4.5 / 4.0 原生 14 张，但适配层不按型号细分） | 5.5 文生图和图生图都能出；5.0 pro / flash 只在输入恰好 1 张透明 PNG 时能出；5.0 lite / 4.5 / 4.0 不能 | `1K/1.5K/2K` 档或 `WxH`，按总像素限范围；适配层对所有 Seedream 型号统一取交集：最低 3686400 像素（各型号上限下限的最高者）、最高 4624220 像素（各型号上限的最低者，约 2153×2153），宽高比 1:16–16:1 | 默认 `url`（24h），可要 `b64_json` |
+| [GPT Image](https://developers.openai.com/api/docs/guides/image-generation) | `/edits` multipart | 取决于型号和渠道 | 1 系列使用固定尺寸；2 系列按长边和比例确定尺寸 | `b64_json` |
+| [Seedream](https://docs.byteplus.com/docs/en/modelark/image-generation-api.md) | generations 的 `image` 字段 | 5.5 支持；5.0 lite、4.5、4.0 不支持 | 4.0：1K / 2K / 4K；4.5：2K / 4K；5.0 lite：2K / 3K / 4K；5.5：1K / 1.5K / 2K | 默认 `url`，可要 `b64_json` |
 | Qwen（阿里百炼兼容模式） | 无 `/edits`，generations 传 `image` | 2.1 系按提示词自动出 alpha | `WxH`（512²–2048²） | 默认 `url`（24h），b64 仅 3.0 系 |
-| Gemini 兼容 | 无 `/edits` | 不支持 | `extra_body.aspect_ratio` | `b64_json` |
+| [Nano Banana](https://ai.google.dev/gemini-api/docs/image-generation) | 由兼容接口提供 | 取决于型号和渠道 | 初代 1K，Pro 和 2.1 有 1K / 2K / 4K，2 另有 512px，3 可到 8K | 取决于兼容接口 |
 | SiliconFlow | 部分模型（`image`/`image2`/`image3` 字段） | 不支持 | `image_size` 固定枚举 | `images[].url`（1h，非 `data[]`） |
 | new-api / one-api 系中转 | 看渠道（透传或翻成 generations+image） | 看上游 | 透传上游语义 | 归一成 `data[]{url,b64_json}` |
 
 适配层在图片调用入口（`pipeline/art/models.ts` 与 `models/image/`）内部做归一化：
 
-- **参考图数量上限**：每次生图或审核携带的参考图总数按适配层识别出的接口能力收口（`imageReferenceLimit`：OpenAI `/edits` 16 张，Seedream 统一取交集 10 张，未声明 family 的连接按 OpenAI 协议 16 张）。管线本身不写死数字；画风参考的张数由 2.5 的挑选规则决定（每次最多 4 张），占用总额度内的前几位。
+- **参考图数量上限**：每次携带的参考图总数按图片模型的能力限制。画风参考按 2.5 的规则挑选，每次最多 4 张，占用总额度内的前几位。
 - 画师只写内容段，不写反向提示词：图片模型没有 negative prompt 参数，写成 `Avoid:` 行易使正向要素丢失（见 2.4）。各家原生的 `negative_prompt` 参数第一版不用。
 - 没有 `/edits` 端点的接口，编辑请求降级为 generations + `image` 字段（Seedream、Qwen、部分中转走这条）。
 - 返回 `url` 的下载成字节归一（Seedream、Qwen、Together 默认 url，SiliconFlow 只有 url）。
-- 尺寸按各家规则吸附到合法值：尺寸一律以像素给出，两边取 16 的倍数。返回的尺寸可能和请求不同：宽高比差在 1% 以内就缩放到目标尺寸；超过 1% 就从中心裁成目标比例，再做安全区检查。主视觉生成后同样先裁成 16:9 再存。
-- **原生长边上限**：图片模型配置里选一个档位，请求尺寸的长边不超过它，超出目标分辨率的部分由本地后处理放大。档位：1536（Codex 渠道，默认）、2048、2560（OpenAI 官方 API）、2816（Seedream 5.x）、3840（4K：OpenAI 官方 API 实验性、Seedream 4.5 / 5.0 lite）。Codex 渠道上游原生生成的长边约 1536 像素，请求更大尺寸只会被上游放大，细节不增加；OpenAI 官方 API 的 `gpt-image-2.6` 支持任意 `WxH`（两边 16 的倍数，宽高比 1:3–3:1，最大 3840×2160，超过 2560×1440 为实验性）；Seedream 5.x 的 2K 档 16:9 为 2816×1584。适配层按档位定长边，短边按画面比例算并取 16 的倍数，再按接口的像素范围吸附：超过上限就等比缩小，低于下限就等比放大（Seedream 4.5 / 5.0 lite 最小 2560×1440，选低档位时也会按这个尺寸请求）。1536 档下 16:9 用 1536×864、立绘用 1024×1536；3840 档下 OpenAI 的 16:9 用 3840×2160。
-- **生图质量**：图片模型配置里的“生图质量”（高 / 中 / 低，默认高）按 `quality: high | medium | low` 发送；声明为没有这个字段的协议族（如 Seedream）时不发，这时这项设置不起作用。
+- **尺寸**：原生尺寸是生成时请求的尺寸，作品输出分辨率另设。分辨率档位不是长边像素数，同一档位横图与立绘的宽高不同。GPT Image 2 系列的宽高为 16 的倍数，比例在 1:3 到 3:1 之间，长边不超过 3840 像素，总像素数在 655,360 至 8,294,400 之间。例如 1536 档的横图请求 1536×864，立绘请求 1024×1536。
+- **生图质量**：支持质量参数的模型可选高、中、低，默认高。Seedream 不发送该参数。
 - **Seedream 的固定参数**：恒传 `watermark:false`（默认会加“AI 生成”水印）和 `response_format:b64_json`；要透明底时同时传 `background:transparent` 和 `output_format:png`（`jpeg` 加透明底会报错，5.0 系默认输出 `jpeg`）；不传 `quality`。返回的 `data[].background` 是实际透明类型，和技术检查的 alpha 检查一起用。参数错误码 `InvalidParameter.UnsupportedParameter` 判为能力不支持；`SensitiveContentDetected`、`*RiskDetection` 一类判为审核拒绝；`RateLimitExceeded`、`ServerOverloaded` 判为临时错误。提示词官方建议中文不超过 300 字、英文不超过 600 词，超出不报错，但细节容易被忽略。
 - 能画全部素材的 Seedream 型号只有 5.5。立绘要透明底又要带画风参考：5.0 pro / flash 只接受 1 张透明 PNG 作参考时才出透明底，会被拒；5.0 lite / 4.5 / 4.0 不能出透明底。图片模型只有一个配置，所以这些型号画到第一张立绘就会按“接口不支持时报错”暂停。
 - **接口不支持时报错**：用到编辑、透明底或某个尺寸时，接口拒绝（端点不存在、参数不支持），就判为“图片模型不支持这项能力”。这类错误不重试、不用占位图顶上，整部作品暂停制作并报错，写明是哪项能力、该怎么处理（换图片模型，或调低原生长边上限），改好后继续。

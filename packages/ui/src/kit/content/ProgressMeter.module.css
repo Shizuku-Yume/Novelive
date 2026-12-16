@@ -1,0 +1,38 @@
+/* 进度计：--radius-full 只用于轨道/填充段（progress 是允许的 pill 场景），
+   determinate 填充恒为 100% 宽、以 --meter-ratio 做 GPU translateX 位移
+   （禁止动画 width，DESIGN.md 动效禁令）；不定态/扫光复用 base.css 的全局
+   progress-indeterminate(-muted)/progress-sheen 类（含全局 reduced-motion 收敛）。 */
+
+.track {
+	width: 100%;
+	height: var(--progress-h);
+	overflow: hidden;
+	border-radius: var(--radius-full);
+	background: var(--color-surface-container-high);
+	box-shadow: var(--shadow-inset);
+}
+
+.trackSm {
+	height: var(--progress-h-sm);
+}
+
+.fill {
+	width: 100%;
+	height: 100%;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+	transform: translateX(calc((var(--meter-ratio, 0) - 1) * 100%));
+	transition: transform var(--dur-slow) var(--ease-out);
+}
+
+.toneSuccess {
+	background: var(--color-success);
+}
+
+.toneWarning {
+	background: var(--color-warning);
+}
+
+.toneDanger {
+	background: var(--color-error);
+}

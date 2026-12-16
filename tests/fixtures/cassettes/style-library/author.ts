@@ -192,12 +192,8 @@ async function main() {
 					await config.update({
 						models: {
 							visual: {
-								baseUrl: connection.baseUrl,
-								apiKey: connection.apiKey,
+								...connection,
 								model: vision.model,
-								format: 'openai-completions',
-								compat: 'auto',
-								contextWindow: 100_000,
 								inheritFast: false,
 							},
 						},
@@ -263,12 +259,8 @@ async function main() {
 					await config.update({
 						models: {
 							visual: {
-								baseUrl: connection.baseUrl,
-								apiKey: connection.apiKey,
+								...connection,
 								model: vision.model,
-								format: 'openai-completions',
-								compat: 'auto',
-								contextWindow: 100_000,
 								inheritFast: false,
 							},
 							image: {

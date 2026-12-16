@@ -1,0 +1,492 @@
+import { getOverflowPatterns } from '@earendil-works/pi-ai'
+import type { FailureExecution } from '../contract/refs'
+
+export type RuntimeErrorCode =
+	| 'tool_loop_stall'
+	| 'model_stream_idle'
+	| 'model_repetition_stall'
+	| 'context_overflow'
+	| 'auth_failed'
+	| 'insufficient_balance'
+	| 'content_policy'
+	| 'model_unsupported'
+	| 'rate_limited'
+	| 'service_unavailable'
+	| 'network_error'
+	| 'aborted'
+	| 'invalid_state'
+	| 'unknown'
+
+export type RuntimeErrorAction =
+	| 'retry'
+	| 'switch_model'
+	| 'open_settings'
+	| 'desensitize_confirm'
+	| 'verify_delivery'
+	| 'none'
+
+export interface StructuredRuntimeError {
+	execution?: FailureExecution
+	code: RuntimeErrorCode
+	title: string
+	message: string
+	suggestion: string
+	actions: RuntimeErrorAction[]
+	retryable: boolean
+	details?: Record<string, string | number | boolean>
+}
+
+export class AgentRuntimeError extends Error {
+	readonly code: RuntimeErrorCode
+	readonly structured: StructuredRuntimeError
+
+	constructor(structured: StructuredRuntimeError, cause?: unknown) {
+		super(structured.message, cause !== undefined ? { cause } : undefined)
+		this.name = 'AgentRuntimeError'
+		this.code = structured.code
+		this.structured = structured
+	}
+}
+
+const CONTENT_POLICY_PATTERNS: readonly RegExp[] = [
+	/content[_ -]?filter/i,
+	/content[_ -]?policy/i,
+	/moderation/i,
+	/safety[_ -]?(?:filter|policy|block|system|violation|check)/i,
+	/data_inspection_failed/i,
+	/inappropriate content/i,
+	/unsafe content/i,
+	/harmful content/i,
+	/prohibited content/i,
+	/output blocked/i,
+	/input blocked/i,
+	/blocked by (?:the )?(?:safety|policy|content)/i,
+	/violates? (?:our )?(?:usage|content|safety) polic(?:y|ies)/i,
+	/against (?:my|our) (?:safety|content|usage) (?:policy|guidelines)/i,
+	/i (?:cannot|can't|am unable to) (?:fulfill|assist|help|generate|comply|provide).*(?:safety|policy|guidelines|harmful|inappropriate)/i,
+	/(?:^|[\s,.:;([{"'])refusal(?:$|[\s,.:;)\]}"'])/i,
+	/(?:^|[\s,.:;([{"'])sensitive(?:$|[\s,.:;)\]}"'])/i,
+	/内容安全/,
+	/安全策略/,
+	/敏感内容/,
+	/违规内容/,
+	/内容审核/,
+	/触发.*安全/,
+	/不符合.*安全/,
+	/抱歉.*(?:无法|不能).*(?:满足|回答|提供|生成|协助|处理|涉及)/,
+]
+
+const INSUFFICIENT_BALANCE_PATTERNS: readonly RegExp[] = [
+	/insufficient[_ -]?(?:balance|quota|funds|credit|credits)/i,
+	/exceeded your current quota/i,
+	/quota[_ -]?exceeded/i,
+	/out of credits/i,
+	/payment required/i,
+	/billing[_ -]?(?:hard_limit|limit|error|required)/i,
+	/余额不足/,
+	/额度不足/,
+	/配额已用尽/,
+	/欠费/,
+]
+
+const AUTH_ERROR_PATTERNS: readonly RegExp[] = [
+	/unauthorized/i,
+	/invalid[_ -]?api[_ -]?key/i,
+	/incorrect api key/i,
+	/authentication[_ -]?(?:failed|error|required)/i,
+	/auth[_ -]?failed/i,
+	/invalid[_ -]?token/i,
+	/token expired/i,
+	/access[_ -]?denied/i,
+	/permission[_ -]?denied/i,
+	/forbidden/i,
+	/鉴权失败/,
+	/认证失败/,
+	/密钥无效/,
+	/API\s*Key\s*无效/i,
+]
+
+const MODEL_UNSUPPORTED_PATTERNS: readonly RegExp[] = [
+	/model[_ -]?not[_ -]?found/i,
+	/not[_ -]?found[_ -]?error/i,
+	/unknown model/i,
+	/invalid model/i,
+	/does not support/i,
+	/not supported/i,
+	/unsupported (?:model|parameter|feature|capability|tool|image|thinking|reasoning)/i,
+	/model\s+\S+\s+(?:is\s+)?not\s+found/i,
+	/不支持该模型/,
+	/模型不存在/,
+	/不支持工具调用/,
+]
+
+const NETWORK_ERROR_CODES: Record<string, true> = {
+	ECONNRESET: true,
+	ECONNREFUSED: true,
+	ENOTFOUND: true,
+	EAI_AGAIN: true,
+	ETIMEDOUT: true,
+	ECONNABORTED: true,
+	EPIPE: true,
+	EHOSTUNREACH: true,
+	ENETUNREACH: true,
+	UND_ERR_CONNECT_TIMEOUT: true,
+	UND_ERR_HEADERS_TIMEOUT: true,
+	UND_ERR_BODY_TIMEOUT: true,
+	UND_ERR_SOCKET: true,
+}
+
+const RATE_LIMIT = /rate[_ -]?limit|too many requests|限流|请求过于频繁/i
+const SERVICE_FAILURE =
+	/service[_ -]?unavailable|bad gateway|gateway timeout|overload|服务不可用|服务过载/i
+
+const NETWORK_ERROR_PATTERNS: readonly RegExp[] = [
+	/fetch failed/i,
+	/network[_ -]?error/i,
+	/connection (?:error|reset|refused|closed|terminated|dropped)/i,
+	/socket hang up/i,
+	/timed? ?out/i,
+	/timeout/i,
+	/stream ended/i,
+	/unexpected eof/i,
+	/malformed server-sent event/i,
+	/econnreset/i,
+	/econnrefused/i,
+	/enotfound/i,
+	/etimedout/i,
+	/网络/,
+	/超时/,
+	/连接失败/,
+]
+
+const EXTRA_CONTEXT_OVERFLOW_PATTERNS: readonly RegExp[] = [
+	/context[_ -]?(?:length|window|limit)[_ -]?(?:exceeded|reached|overflow)/i,
+	/max(?:imum)?[_ -]?(?:context|tokens)/i,
+	/上下文超限/,
+	/上下文长度/,
+	/输入过长/,
+]
+
+const ABORT_PATTERNS: readonly RegExp[] = [
+	/\baborted\b/i,
+	/\bcancelled\b/i,
+	/\bcanceled\b/i,
+	/请求已取消/,
+	/操作已取消/,
+	/用户取消/,
+]
+
+const INVALID_STATE_PATTERNS: readonly RegExp[] = [
+	/invalid[_ -]?state/i,
+	/cannot continue/i,
+	/no messages to continue/i,
+	/状态无效/,
+	/未配置模型/,
+	/模型未配置/,
+]
+
+const STATUS_FROM_TEXT_RE =
+	/(?:API error \((\d{3})\)|status(?:Code)?[:=\s]+(\d{3})|HTTP[/\s]+(\d{3})|^(\d{3})(?:\s|:|$))/i
+
+interface ExtractedErrorInfo {
+	names: string[]
+	codes: string[]
+	statuses: number[]
+	messages: string[]
+}
+
+function readRecordString(
+	record: Record<string, unknown>,
+	key: string,
+): string | undefined {
+	const value = record[key]
+	return typeof value === 'string' && value.trim().length > 0
+		? value.trim()
+		: undefined
+}
+
+function readRecordNumber(
+	record: Record<string, unknown>,
+	key: string,
+): number | undefined {
+	const value = record[key]
+	return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function parseStatusFromMessage(text: string): number | undefined {
+	const match = STATUS_FROM_TEXT_RE.exec(text)
+	if (!match) return undefined
+	const raw = match[1] ?? match[2] ?? match[3] ?? match[4]
+	if (!raw) return undefined
+	const parsed = Number(raw)
+	return Number.isInteger(parsed) && parsed >= 100 && parsed <= 599
+		? parsed
+		: undefined
+}
+
+function collectErrorInfo(
+	error: unknown,
+	info: ExtractedErrorInfo,
+	seen: Set<unknown>,
+	depth: number,
+): void {
+	if (error === null || error === undefined || depth > 4) return
+	if (typeof error === 'string') {
+		const trimmed = error.trim()
+		if (trimmed.length > 0) {
+			info.messages.push(trimmed)
+			const status = parseStatusFromMessage(trimmed)
+			if (status !== undefined) info.statuses.push(status)
+		}
+		return
+	}
+	if (typeof error !== 'object') {
+		info.messages.push(String(error))
+		return
+	}
+	if (seen.has(error)) return
+	seen.add(error)
+
+	if (error instanceof Error && error.name) info.names.push(error.name)
+	const record = error as Record<string, unknown>
+	for (const key of ['status', 'statusCode']) {
+		const value = readRecordNumber(record, key)
+		if (value !== undefined) info.statuses.push(value)
+	}
+	for (const key of [
+		'message',
+		'code',
+		'type',
+		'reason',
+		'rawStopReason',
+		'errorMessage',
+	]) {
+		const value = readRecordString(record, key)
+		if (!value) continue
+		if (key === 'code' || key === 'type') info.codes.push(value)
+		collectErrorInfo(value, info, seen, depth + 1)
+	}
+
+	if ('cause' in record && record.cause !== undefined) {
+		collectErrorInfo(record.cause, info, seen, depth + 1)
+	}
+	if ('error' in record && record.error !== undefined) {
+		collectErrorInfo(record.error, info, seen, depth + 1)
+	}
+	if ('response' in record && record.response !== undefined) {
+		collectErrorInfo(record.response, info, seen, depth + 1)
+	}
+}
+
+export function isContentPolicyMessage(text: string): boolean {
+	if (!text) return false
+	return CONTENT_POLICY_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+function buildDetails(
+	info: ExtractedErrorInfo,
+): Record<string, string | number | boolean> | undefined {
+	const details: Record<string, string | number | boolean> = {}
+	if (info.statuses[0] !== undefined) details.statusCode = info.statuses[0]
+	if (info.codes[0] !== undefined) details.providerCode = info.codes[0]
+	return Object.keys(details).length > 0 ? details : undefined
+}
+
+export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
+	if (error instanceof AgentRuntimeError) {
+		return error.structured
+	}
+
+	const info: ExtractedErrorInfo = {
+		names: [],
+		codes: [],
+		statuses: [],
+		messages: [],
+	}
+	collectErrorInfo(error, info, new Set(), 0)
+
+	const combined = [...info.names, ...info.codes, ...info.messages].join(' ')
+	const primaryStatus = info.statuses[0]
+	const details = buildDetails(info)
+	const hasNetworkCode = info.codes.some(
+		(code) => NETWORK_ERROR_CODES[code] === true,
+	)
+
+	if (
+		!hasNetworkCode &&
+		(info.names.includes('AbortError') ||
+			info.codes.includes('ABORT_ERR') ||
+			ABORT_PATTERNS.some((pattern) => pattern.test(combined)))
+	) {
+		return {
+			code: 'aborted',
+			title: '操作已取消',
+			message: '本次模型请求或任务执行已被取消。',
+			suggestion: '如需继续处理，可重新发起当前任务。',
+			actions: ['retry'],
+			retryable: true,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (
+		primaryStatus === 402 ||
+		INSUFFICIENT_BALANCE_PATTERNS.some((pattern) => pattern.test(combined))
+	) {
+		return {
+			code: 'insufficient_balance',
+			title: '模型账户余额或额度不足',
+			message: '当前模型服务账户余额或可用配额不足，无法继续发起请求。',
+			suggestion:
+				'请前往服务商控制台充值或检查配额后重试，也可以切换为其他可用模型。',
+			actions: ['open_settings', 'switch_model', 'retry'],
+			retryable: false,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (primaryStatus === 401) {
+		return {
+			code: 'auth_failed',
+			title: '模型服务认证失败',
+			message: 'API 密钥无效、已过期或缺少认证信息，无法调用所选模型。',
+			suggestion: '请在设置中检查 API Key、接口地址和模型权限配置后重试。',
+			actions: ['open_settings', 'switch_model', 'retry'],
+			retryable: false,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (isContentPolicyMessage(combined)) {
+		return {
+			code: 'content_policy',
+			title: '内容触发安全审查策略',
+			message: '模型或服务端的安全策略拦截了当前请求或生成内容，未能完成输出。',
+			suggestion:
+				'可尝试对敏感表述进行脱敏确认后重试，或调整提示词与上下文表述，也可切换其他模型。',
+			actions: ['desensitize_confirm', 'switch_model', 'retry'],
+			retryable: true,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (
+		primaryStatus === 403 ||
+		AUTH_ERROR_PATTERNS.some((pattern) => pattern.test(combined))
+	) {
+		return {
+			code: 'auth_failed',
+			title: '模型服务认证失败',
+			message: 'API 密钥无效、已过期或当前账号无访问权限，无法调用所选模型。',
+			suggestion: '请在设置中检查 API Key、接口地址和模型权限配置后重试。',
+			actions: ['open_settings', 'switch_model', 'retry'],
+			retryable: false,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (
+		primaryStatus === 413 ||
+		getOverflowPatterns().some((pattern) => pattern.test(combined)) ||
+		EXTRA_CONTEXT_OVERFLOW_PATTERNS.some((pattern) => pattern.test(combined))
+	) {
+		return {
+			code: 'context_overflow',
+			title: '上下文长度超出模型限制',
+			message:
+				'当前对话历史或单次请求携带的文本量超过了所选模型的最大上下文容量。',
+			suggestion:
+				'请精简输入内容、开启新会话或切换支持更大上下文窗口的模型后重试。',
+			actions: ['switch_model', 'retry'],
+			retryable: false,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (
+		primaryStatus === 404 ||
+		MODEL_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(combined))
+	) {
+		return {
+			code: 'model_unsupported',
+			title: '所选模型不支持当前请求',
+			message:
+				'当前模型不存在，或不支持本次任务所需的工具调用、推理或输入格式等能力。',
+			suggestion: '请在设置中更换兼容的模型后重新运行。',
+			actions: ['switch_model', 'open_settings'],
+			retryable: false,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (
+		primaryStatus === 429 ||
+		(primaryStatus === undefined && RATE_LIMIT.test(combined))
+	) {
+		return {
+			code: 'rate_limited',
+			title: '模型请求过于频繁',
+			message: '模型服务暂时限制了请求频率。',
+			suggestion:
+				'请等限流解除，或在设置中降低并发数。核实本次请求未交付后再重试。',
+			actions: ['retry', 'open_settings'],
+			retryable: true,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (
+		(primaryStatus !== undefined && primaryStatus >= 500) ||
+		(primaryStatus === undefined && SERVICE_FAILURE.test(combined))
+	) {
+		return {
+			code: 'service_unavailable',
+			title: '模型服务暂时不可用',
+			message: '模型服务端未能完成响应。',
+			suggestion:
+				'请等待服务恢复或更换模型，先核对本次请求是否已交付，避免重复发送。',
+			actions: ['switch_model', 'retry'],
+			retryable: true,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (
+		hasNetworkCode ||
+		primaryStatus === 408 ||
+		primaryStatus === 409 ||
+		NETWORK_ERROR_PATTERNS.some((pattern) => pattern.test(combined))
+	) {
+		return {
+			code: 'network_error',
+			title: '模型服务连接中断',
+			message: '连接模型服务时发生网络故障或超时。',
+			suggestion: '请检查网络连接和接口地址，核实本次请求未交付后再重试。',
+			actions: ['retry'],
+			retryable: true,
+			...(details ? { details } : {}),
+		}
+	}
+
+	if (INVALID_STATE_PATTERNS.some((pattern) => pattern.test(combined))) {
+		return {
+			code: 'invalid_state',
+			title: '运行状态异常',
+			message: '当前任务状态或运行参数不完整，无法继续执行。',
+			suggestion: '请检查当前项目与模型配置后重新发起任务。',
+			actions: ['open_settings', 'retry'],
+			retryable: false,
+			...(details ? { details } : {}),
+		}
+	}
+
+	return {
+		code: 'unknown',
+		title: '执行过程中发生未知错误',
+		message: '模型调用或任务执行遇到未预期的异常，当前步骤未能完成。',
+		suggestion: '请稍后重试；如果问题反复出现，可切换其他模型或检查模型配置。',
+		actions: ['retry', 'switch_model', 'open_settings'],
+		retryable: true,
+		...(details ? { details } : {}),
+	}
+}

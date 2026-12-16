@@ -1,0 +1,82 @@
+.body {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-5);
+	min-width: 0;
+}
+.tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+.tools h2 {
+	font-size: var(--text-16);
+	font-weight: 700;
+	margin-inline-end: auto;
+}
+.note {
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
+.choice {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	max-width: var(--pane-w-export);
+}
+
+.controls {
+	display: grid;
+	gap: var(--space-5);
+}
+
+@media (min-width: 1200px) and (min-height: 720px) {
+	.controls {
+		position: sticky;
+		top: 0;
+		z-index: 2;
+		background: var(--surface-canvas);
+		padding-bottom: var(--space-5);
+		margin-bottom: calc(-1 * var(--space-5));
+	}
+}
+
+.filterLabel {
+	max-width: var(--pane-w-index);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.dimension {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	overflow-wrap: anywhere;
+}
+
+.swatch {
+	flex: none;
+	width: var(--space-px-10);
+	height: var(--space-px-10);
+	border-radius: calc(var(--radius-tag) / 2);
+}
+
+.swatch[data-c="1"] {
+	background: var(--c1);
+}
+.swatch[data-c="2"] {
+	background: var(--c2);
+}
+.swatch[data-c="3"] {
+	background: var(--c3);
+}
+.swatch[data-c="4"] {
+	background: var(--c4);
+}
+.swatch[data-c="5"] {
+	background: var(--c5);
+}
+.swatch[data-c="6"] {
+	background: var(--c6);
+}

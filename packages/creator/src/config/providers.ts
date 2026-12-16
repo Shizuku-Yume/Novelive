@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { pruneAssignments, textModel } from './resolve'
 import type {
 	Config,
 	ConfigError,
 	MaskedConfig,
 	ModelAssignments,
 	ModelProvider,
-} from './schema'
+} from '../contract/config-schema'
+import { pruneAssignments, textModel } from './resolve'
 import type { SecretStorageState } from './views'
 import { mask } from './views'
 
@@ -113,6 +113,7 @@ export async function migrateLegacyProviders(deps: {
 				kind: 'image',
 				quality: img.quality,
 				nativeMaxEdge: img.nativeMaxEdge,
+				resolution: img.resolution,
 				...(img.family !== undefined ? { family: img.family } : {}),
 			}
 			provider.models.push(entry)

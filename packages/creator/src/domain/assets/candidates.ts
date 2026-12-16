@@ -1,0 +1,371 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import type { ContentRef } from '../../contract'
+import {
+	assetResourceLockKey,
+	commitDomainWrite,
+	type DomainProject,
+} from '../project'
+import { DomainAssetError } from './webp'
+
+const activeCandidateGroup = new AsyncLocalStorage<{
+	projectRoot: string
+	workId: string
+	groupId: string
+}>()
+
+/** Art tools running inside a batch record their candidates in that dispatch's group. */
+export function withAssetCandidateGroup<T>(
+	project: DomainProject,
+	workId: string,
+	groupId: string,
+	apply: () => Promise<T>,
+): Promise<T> {
+	return activeCandidateGroup.run(
+		{ projectRoot: project.root, workId, groupId },
+		apply,
+	)
+}
+
+export function getActiveAssetCandidateGroup(
+	project: DomainProject,
+	workId: string,
+): string | undefined {
+	const group = activeCandidateGroup.getStore()
+	return group?.projectRoot === project.root && group.workId === workId
+		? group.groupId
+		: undefined
+}
+
+export function listOpenAssetCandidateGroups(
+	project: DomainProject,
+	workId: string,
+	assetId: string,
+): string[] {
+	return (
+		project.database
+			.prepare(
+				`SELECT t.group_id AS groupId FROM asset_candidate_target t
+		 JOIN asset_candidate_group g USING (work_id, group_id)
+		 WHERE t.work_id = ? AND t.asset_id = ? AND t.decision = 'pending'
+		 ORDER BY g.created_at, t.rowid`,
+			)
+			.all(workId, assetId) as Array<{ groupId: string }>
+	).map(({ groupId }) => groupId)
+}
+
+export type AssetCandidateState = 'pending' | 'adopted' | 'rejected'
+type TargetDecision = 'pending' | 'adopted' | 'abandoned'
+
+export interface AssetCandidate {
+	candidateId: string
+	workId: string
+	groupId: string
+	assetId: string
+	filePath: string
+	targetRevision: number
+	baseAssetId: string | null
+	styleRef: ContentRef | null
+	baseRef: ContentRef | null
+	sessionId: string | null
+	promptSummary: string | null
+	inspectionSummary: string | null
+	state: AssetCandidateState
+	createdAt: number
+}
+
+export interface AssetCandidateGroup {
+	groupId: string
+	workId: string
+	state: 'pending' | 'closed'
+	targets: Array<{
+		assetId: string
+		decision: TargetDecision
+		candidates: AssetCandidate[]
+	}>
+}
+
+const candidateFields = `
+	candidate_id AS candidateId, work_id AS workId, group_id AS groupId,
+	asset_id AS assetId, file_path AS filePath, target_revision AS targetRevision, base_asset_id AS baseAssetId, style_ref_json AS styleRef,
+	base_ref_json AS baseRef, session_id AS sessionId,
+	prompt_summary AS promptSummary, inspection_summary AS inspectionSummary,
+	state, created_at AS createdAt`
+
+type CandidateRow = Omit<AssetCandidate, 'styleRef' | 'baseRef'> & {
+	styleRef: string | null
+	baseRef: string | null
+}
+
+function fromRow(row: CandidateRow): AssetCandidate {
+	return {
+		...row,
+		styleRef:
+			row.styleRef === null ? null : (JSON.parse(row.styleRef) as ContentRef),
+		baseRef:
+			row.baseRef === null ? null : (JSON.parse(row.baseRef) as ContentRef),
+	}
+}
+
+export function pendingCandidatePage(
+	project: DomainProject,
+	input: {
+		workId: string
+		assetId: string
+		groupId: string
+		limit?: number
+		cursor?: string
+	},
+) {
+	const { workId, assetId, groupId, cursor, limit = 20 } = input
+	requireOpenCandidateTarget(project, workId, groupId, assetId)
+	const from = cursor ? getAssetCandidate(project, cursor) : undefined
+	if (
+		cursor &&
+		(!from ||
+			from.workId !== workId ||
+			from.assetId !== assetId ||
+			from.groupId !== groupId)
+	)
+		throw new DomainAssetError(
+			'candidate_not_found',
+			'候选翻页位置不属于这张图。',
+			cursor,
+		)
+	const rows = project.database
+		.prepare(`SELECT ${candidateFields} FROM asset_candidate c WHERE work_id=? AND asset_id=? AND group_id=?
+ AND (state='pending' OR EXISTS (SELECT 1 FROM asset_attempt f JOIN crew_item i ON i.work_id=f.work_id AND i.failed_attempt_id=f.attempt_id WHERE f.work_id=c.work_id AND f.candidate_id=c.candidate_id AND i.status='open'))
+ AND (created_at,candidate_id)>(?,?) ORDER BY created_at,candidate_id LIMIT ?`)
+		.all(
+			workId,
+			assetId,
+			groupId,
+			from?.createdAt ?? -1,
+			cursor ?? '',
+			limit + 1,
+		) as unknown as CandidateRow[]
+	const more = rows.length > limit
+	if (more) rows.pop()
+	return {
+		candidates: rows.map(fromRow),
+		nextCursor: more ? rows[limit - 1].candidateId : null,
+	}
+}
+export function createAssetCandidateGroup(
+	project: DomainProject,
+	workId: string,
+	assetIds: readonly string[],
+): string {
+	const groupId = randomUUID()
+	project.store.runInTransaction(() => {
+		project.database
+			.prepare(
+				'INSERT INTO asset_candidate_group (work_id, group_id, created_at) VALUES (?, ?, ?)',
+			)
+			.run(workId, groupId, Date.now())
+		const insert = project.database.prepare(
+			'INSERT INTO asset_candidate_target (work_id, group_id, asset_id) VALUES (?, ?, ?)',
+		)
+		for (const assetId of assetIds) insert.run(workId, groupId, assetId)
+	})
+	return groupId
+}
+
+export function getAssetCandidate(
+	project: DomainProject,
+	candidateId: string,
+): AssetCandidate | undefined {
+	const row = project.database
+		.prepare(
+			`SELECT ${candidateFields} FROM asset_candidate WHERE candidate_id = ?`,
+		)
+		.get(candidateId) as CandidateRow | undefined
+	return row && fromRow(row)
+}
+
+export function listAssetCandidates(
+	project: DomainProject,
+	workId: string,
+	assetId: string,
+): AssetCandidate[] {
+	return (
+		project.database
+			.prepare(
+				`SELECT ${candidateFields} FROM asset_candidate WHERE work_id = ? AND asset_id = ?
+		 ORDER BY created_at, rowid`,
+			)
+			.all(workId, assetId) as unknown as CandidateRow[]
+	).map(fromRow)
+}
+
+export function getAssetCandidateGroup(
+	project: DomainProject,
+	workId: string,
+	groupId: string,
+): AssetCandidateGroup {
+	const targets = project.database
+		.prepare(
+			'SELECT asset_id AS assetId, decision FROM asset_candidate_target WHERE work_id = ? AND group_id = ? ORDER BY rowid',
+		)
+		.all(workId, groupId) as Array<{
+		assetId: string
+		decision: TargetDecision
+	}>
+	if (targets.length === 0) {
+		throw new DomainAssetError(
+			'asset_not_found',
+			'找不到此作品的候选组',
+			groupId,
+		)
+	}
+	const candidates = (
+		project.database
+			.prepare(
+				`SELECT ${candidateFields} FROM asset_candidate WHERE work_id = ? AND group_id = ?
+		 ORDER BY created_at, rowid`,
+			)
+			.all(workId, groupId) as unknown as CandidateRow[]
+	).map(fromRow)
+	return {
+		groupId,
+		workId,
+		state: targets.some((target) => target.decision === 'pending')
+			? 'pending'
+			: 'closed',
+		targets: targets.map((target) => ({
+			...target,
+			candidates: candidates.filter(
+				(candidate) => candidate.assetId === target.assetId,
+			),
+		})),
+	}
+}
+
+export function requireOpenCandidateTarget(
+	project: DomainProject,
+	workId: string,
+	groupId: string,
+	assetId: string,
+): void {
+	const target = project.database
+		.prepare(
+			'SELECT decision FROM asset_candidate_target WHERE work_id = ? AND group_id = ? AND asset_id = ?',
+		)
+		.get(workId, groupId, assetId)
+	if (target?.decision !== 'pending') {
+		throw new DomainAssetError(
+			'candidate_closed',
+			'候选目标不存在或已处理',
+			assetId,
+		)
+	}
+}
+
+export function insertAssetCandidate(
+	project: DomainProject,
+	candidate: AssetCandidate,
+): void {
+	requireOpenCandidateTarget(
+		project,
+		candidate.workId,
+		candidate.groupId,
+		candidate.assetId,
+	)
+	project.database
+		.prepare(
+			`INSERT INTO asset_candidate
+		 (candidate_id, work_id, group_id, asset_id, file_path, target_revision, base_asset_id, style_ref_json, base_ref_json,
+		  session_id, prompt_summary, inspection_summary, state, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		)
+		.run(
+			candidate.candidateId,
+			candidate.workId,
+			candidate.groupId,
+			candidate.assetId,
+			candidate.filePath,
+			candidate.targetRevision,
+			candidate.baseAssetId,
+			candidate.styleRef && JSON.stringify(candidate.styleRef),
+			candidate.baseRef && JSON.stringify(candidate.baseRef),
+			candidate.sessionId,
+			candidate.promptSummary,
+			candidate.inspectionSummary,
+			candidate.state,
+			candidate.createdAt,
+		)
+}
+
+export function decideAssetCandidateTarget(
+	project: DomainProject,
+	workId: string,
+	groupId: string,
+	assetId: string,
+	decision: 'adopted' | 'abandoned',
+	candidateId?: string,
+): void {
+	requireOpenCandidateTarget(project, workId, groupId, assetId)
+	project.database
+		.prepare(
+			'UPDATE asset_candidate_target SET decision = ? WHERE work_id = ? AND group_id = ? AND asset_id = ?',
+		)
+		.run(decision, workId, groupId, assetId)
+	project.database
+		.prepare(
+			`UPDATE asset_candidate SET state = CASE WHEN candidate_id = ? THEN 'adopted' ELSE 'rejected' END
+		 WHERE work_id = ? AND group_id = ? AND asset_id = ? AND (state = 'pending' OR candidate_id=?)`,
+		)
+		.run(candidateId ?? null, workId, groupId, assetId, candidateId ?? null)
+}
+
+export function rejectAssetCandidate(
+	project: DomainProject,
+	candidateId: string,
+	feedback: string,
+): void {
+	project.database
+		.prepare(
+			`UPDATE asset_candidate SET state = 'rejected', inspection_summary = ?
+		 WHERE candidate_id = ? AND state = 'pending'`,
+		)
+		.run(feedback, candidateId)
+}
+
+export function candidateFilesForTarget(
+	project: DomainProject,
+	workId: string,
+	groupId: string,
+	assetId: string,
+): string[] {
+	return listAssetCandidates(project, workId, assetId)
+		.filter((candidate) => candidate.groupId === groupId)
+		.map((candidate) => candidate.filePath)
+}
+
+export function abandonAssetCandidateTarget(
+	project: DomainProject,
+	workId: string,
+	groupId: string,
+	assetId: string,
+): Promise<AssetCandidateGroup> {
+	return project.locks.withLock(
+		assetResourceLockKey(workId, assetId),
+		async () => {
+			await commitDomainWrite(project, {
+				files: candidateFilesForTarget(project, workId, groupId, assetId).map(
+					(path) => [path, null] as const,
+				),
+				record() {
+					decideAssetCandidateTarget(
+						project,
+						workId,
+						groupId,
+						assetId,
+						'abandoned',
+					)
+				},
+			})
+			return getAssetCandidateGroup(project, workId, groupId)
+		},
+	)
+}

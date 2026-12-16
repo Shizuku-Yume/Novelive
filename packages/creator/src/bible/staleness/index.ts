@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import { type ProjectScope, projectFiles } from '@novelive/format/model'
 import type { CommandInput, CommandOutput } from '../../contract'
-import { recordHistory } from '../../editor/history/storage'
+import { ProjectStore } from '../../domain/project'
+import { existing } from '../../fs-error'
 import type { Project } from '../../project'
-import { existing, type readBible } from '../../synthesis/patch'
+import type { Bible } from '../patch'
 
-type Bible = Awaited<ReturnType<typeof readBible>>
 type Family = 'character' | 'location' | 'cg'
 
 function characterDescription(character: Bible['character'][number]) {
@@ -89,7 +89,10 @@ export async function prepareStaleness(
 	const registrations: {
 		workId: string
 		id: string
-		kind: 'base' | 'variant' | 'cg'
+		kind: string
+		scopeLevel: 'series' | 'volume' | 'work'
+		scopeId: string
+		filePath: string
 	}[] = []
 	// Scopes iterate in registry-resolution order — series first, then volume,
 	// then work — so a narrower-scope entry's depiction record overrides a
@@ -136,35 +139,65 @@ export async function prepareStaleness(
 				// through their recorded dependencies. Entries registered before
 				// the record existed have none and never go stale.
 				if (!entry.depicts || !depictsStale(entry.depicts)) continue
+				const scopeId =
+					scope.level === 'series'
+						? 'series'
+						: scope.level === 'volume'
+							? scope.volumeId
+							: scope.workId
 				for (const workId of workIds)
-					registrations.push({ workId, id: entry.id, kind: 'cg' })
+					registrations.push({
+						workId,
+						id: entry.id,
+						kind: 'cg',
+						scopeLevel: scope.level,
+						scopeId,
+						filePath: entry.path,
+					})
 				continue
 			}
 			if (!matches(entry.id, family)) continue
+			const scopeId =
+				scope.level === 'series'
+					? 'series'
+					: scope.level === 'volume'
+						? scope.volumeId
+						: scope.workId
 			for (const workId of workIds)
 				registrations.push({
 					workId,
 					id: entry.id,
-					kind:
-						entry.type === 'expression' || entry.type === 'variant'
-							? 'variant'
-							: 'base',
+					kind: entry.type,
+					scopeLevel: scope.level,
+					scopeId,
+					filePath: entry.path,
 				})
 		}
 	}
 	return () => {
-		for (const { workId, id, kind } of registrations)
+		const now = Date.now()
+		for (const {
+			workId,
+			id,
+			kind,
+			scopeLevel,
+			scopeId,
+			filePath,
+		} of registrations)
 			project.database
-				.prepare(`INSERT OR IGNORE INTO asset (work_id, asset_key, kind, status)
-					SELECT ?, ?, ?, 'drawn' WHERE EXISTS (SELECT 1 FROM work WHERE work_id = ?)`)
-				.run(workId, id, kind, workId)
+				.prepare(
+					`INSERT OR IGNORE INTO asset (
+						work_id, asset_id, kind, scope_level, scope_id, file_path, status, revision, metadata_json, created_at, updated_at
+					) SELECT ?, ?, ?, ?, ?, ?, 'drawn', 1, '{}', ?, ? WHERE EXISTS (SELECT 1 FROM work WHERE work_id = ?)`,
+				)
+				.run(workId, id, kind, scopeLevel, scopeId, filePath, now, now, workId)
 		const assets = project.database
 			.prepare(
-				"SELECT work_id, asset_key, kind FROM asset WHERE status IN ('drawn','stale')",
+				"SELECT work_id, asset_id, kind FROM asset WHERE status IN ('drawn','stale')",
 			)
 			.all()
 		for (const asset of assets) {
-			const id = String(asset.asset_key)
+			const id = String(asset.asset_id)
 			const stale =
 				asset.kind === 'cg'
 					? depictsStale(
@@ -180,9 +213,9 @@ export async function prepareStaleness(
 			if (stale)
 				project.database
 					.prepare(
-						"UPDATE asset SET status = 'stale' WHERE work_id = ? AND asset_key = ?",
+						"UPDATE asset SET status = 'stale', updated_at = ? WHERE work_id = ? AND asset_id = ?",
 					)
-					.run(asset.work_id, asset.asset_key)
+					.run(now, asset.work_id, asset.asset_id)
 		}
 	}
 }
@@ -201,7 +234,7 @@ export async function keepStaleAsset(
 	input: CommandInput<'production.keepStaleAsset'>,
 ): Promise<CommandOutput<'production.keepStaleAsset'>> {
 	const row = project.database
-		.prepare('SELECT status FROM asset WHERE work_id = ? AND asset_key = ?')
+		.prepare('SELECT status FROM asset WHERE work_id = ? AND asset_id = ?')
 		.get(input.workId, input.assetId) as { status: string } | undefined
 	if (!row) throw { code: 'not_found', message: '找不到这张图片的素材记录。' }
 	if (row.status !== 'stale')
@@ -220,18 +253,18 @@ export async function keepStaleAsset(
 				: `${segments[0]}/`
 		for (const candidate of project.database
 			.prepare(
-				"SELECT asset_key FROM asset WHERE work_id = ? AND status = 'stale'",
+				"SELECT asset_id FROM asset WHERE work_id = ? AND status = 'stale'",
 			)
 			.all(input.workId)) {
-			const key = String(candidate.asset_key)
+			const key = String(candidate.asset_id)
 			if (key.startsWith(prefix)) keys.add(key)
 		}
 		for (const dependent of project.database
 			.prepare(
-				"SELECT asset_key FROM asset WHERE work_id = ? AND base_key = ? AND status = 'stale'",
+				"SELECT asset_id FROM asset WHERE work_id = ? AND base_asset_id = ? AND status = 'stale'",
 			)
 			.all(input.workId, input.assetId))
-			keys.add(String(dependent.asset_key))
+			keys.add(String(dependent.asset_id))
 		// CG 没有可匹配的前缀也没有 base_key：它们因 depicts 记录的
 		// 角色/场景过期而连带过期。保留一组基准/差分后，凡是过期 CG 的
 		// 描绘对象全部落在已保留（或本次连带保留）的覆盖之下，一并
@@ -257,10 +290,10 @@ export async function keepStaleAsset(
 			})
 		const staleCgs = project.database
 			.prepare(
-				"SELECT asset_key FROM asset WHERE work_id = ? AND kind = 'cg' AND status = 'stale'",
+				"SELECT asset_id FROM asset WHERE work_id = ? AND kind = 'cg' AND status = 'stale'",
 			)
 			.all(input.workId)
-			.map((row) => String(row.asset_key))
+			.map((row) => String(row.asset_id))
 		if (staleCgs.length) {
 			const series = await project.read(projectFiles.series)
 			const depicts = new Map<
@@ -297,19 +330,22 @@ export async function keepStaleAsset(
 			}
 		}
 	}
+	const now = Date.now()
 	const update = project.database.prepare(
-		"UPDATE asset SET status = 'drawn' WHERE work_id = ? AND asset_key = ?",
+		"UPDATE asset SET status = 'drawn', updated_at = ? WHERE work_id = ? AND asset_id = ?",
 	)
 	const assetIds = [...keys].sort()
 	project.database.exec('BEGIN IMMEDIATE')
 	try {
-		for (const key of assetIds) update.run(input.workId, key)
-		recordHistory(project, input.workId, {
-			origin: 'creator',
-			kind: 'keep-stale-asset',
-			assetId: input.assetId,
-			previous: 'stale',
-			next: `drawn:${assetIds.join(',')}`,
+		for (const key of assetIds) update.run(now, input.workId, key)
+		new ProjectStore(project.database).sessions.recordChange({
+			workId: input.workId,
+			role: 'painter',
+			anchorKind: 'work',
+			anchorId: input.workId,
+			title: '保留原图',
+			summary: `已保留 ${assetIds.length} 张图`,
+			change: { kind: 'text', before: '待更新', after: '保留原图' },
 		})
 		project.database.exec('COMMIT')
 	} catch (error) {

@@ -1,6 +1,6 @@
+import type { Config } from '../contract/config-schema'
 import { type ConfigCipher, isDecryptError } from './cipher'
 import { isLegacySealed, openLegacy } from './legacy-secrets'
-import type { Config } from './schema'
 
 export function collectKeys(
 	config: Config,

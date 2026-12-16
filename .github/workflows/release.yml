@@ -2,8 +2,8 @@ name: Release
 
 # Push a `v<version>` tag matching apps/desktop/package.json to verify CI,
 # build all three platforms, and publish a GitHub Release in `updateRepository`.
-# The release body is the version's CHANGELOG.md section rendered into
-# .github/release-notes.md; a tag without a changelog entry fails in `meta`.
+# Each CHANGELOG.md entry has `### English` followed by `### 简体中文`.
+# Render both into .github/release-notes.md without appending generated notes.
 # Installed apps read update metadata from that repository's latest release.
 on:
   push:
@@ -78,7 +78,6 @@ jobs:
             --repo "$REPOSITORY"
             --title "Novelive $VERSION"
             --notes-file "$RUNNER_TEMP/release-notes.md"
-            --generate-notes
           )
           if [ "$PRERELEASE" = "true" ]; then
             args+=(--prerelease)

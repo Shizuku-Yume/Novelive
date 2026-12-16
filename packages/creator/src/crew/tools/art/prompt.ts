@@ -1,0 +1,163 @@
+import type { Character } from '@novelive/format/model'
+import type { ArtPromptInput } from './types'
+
+export const ART_FINISH_SENTENCE =
+	'Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.'
+
+export const ART_SPRITE_MARGINS =
+	'Leave clear empty space above the head and on both sides of the character: the top of the head, every loose hair strand, ahoge, ponytail, twin tail and hair ornament, the shoulders, elbows and hands stay inside the canvas and never touch the top, left or right edge.'
+
+export const ART_SPRITE_LIGHTING =
+	'Light the character with even, neutral light from the front, with no strong directional shadows or colored cast, so the sprite sits naturally on any background.'
+
+const KIND_DESCRIPTIONS: Record<ArtPromptInput['kind'], string> = {
+	character: 'Draw a costume base sprite.',
+	expression: '',
+	location: 'Draw a location base background.',
+	cg: 'Draw a full scene illustration.',
+	variant: 'Edit only the specified conditions in the base background.',
+	'main-visual':
+		'Draw a landscape main visual that establishes the work’s art style.',
+}
+const NEGATIVE_CLAUSE_RE =
+	/(?:不要|避免|禁止|切勿|不能|不得|严禁|不可)[^。；，,.!！?\n]*/g
+
+const ENGLISH_NEGATIVE_CLAUSE_RE =
+	/\b(?:no|without|avoid|never|do not|don't)\s+[^.;,\n]*/gi
+export function stripNegativePhrasing(text: string): string {
+	return text
+		.replace(NEGATIVE_CLAUSE_RE, '')
+		.replace(ENGLISH_NEGATIVE_CLAUSE_RE, '')
+		.replace(/\s{2,}/g, ' ')
+		.trim()
+}
+
+export function buildAppearanceLock(character: Character): string {
+	const { appearance } = character
+	const anchorList = (appearance?.anchorFeatures ?? [])
+		.map((feature) => feature.trim())
+		.filter(Boolean)
+	const anchors = anchorList.join('；')
+	const legacyDescription = [anchorList.join('; '), anchorList.join(' ; ')]
+	const description = appearance?.description?.trim() || ''
+	const legacy = description !== '' && legacyDescription.includes(description)
+	const base = legacy
+		? ''
+		: description || (appearance ? '' : character.identity?.trim() || '')
+	return [base, anchors].filter(Boolean).join(' ')
+}
+
+export function buildColorLock(character: Character): string {
+	const color = character.appearance?.keyColors
+	if (!color) {
+		return ''
+	}
+	return [color.hair, color.eyes, color.clothing].filter(Boolean).join(', ')
+}
+
+export function compileArtPrompt(input: ArtPromptInput): string {
+	const firstReference = input.firstReference ?? 1
+	const characters = input.characters ?? []
+	const keep = input.keep ?? []
+	const spriteLight = input.kind === 'character' || input.kind === 'expression'
+	const slotParts = [
+		stripNegativePhrasing(input.slots.subject),
+		stripNegativePhrasing(input.slots.pose),
+		...(!spriteLight && input.slots.camera
+			? [stripNegativePhrasing(input.slots.camera)]
+			: []),
+		...(!spriteLight && input.slots.lighting
+			? [stripNegativePhrasing(input.slots.lighting)]
+			: []),
+		stripNegativePhrasing(input.slots.mood),
+	].filter(Boolean)
+	const content = slotParts.join(' ')
+	const feedback = input.retryNote?.trim() ?? ''
+
+	if (input.kind === 'expression') {
+		const cue =
+			stripNegativePhrasing(input.slots.expressionCue ?? '') ||
+			input.description
+		const preservation = [input.characterDescriptionFallback, ...keep]
+			.filter(Boolean)
+			.join('；')
+		return [
+			`Edit only the brows, eyes and mouth of Image ${firstReference}. Expression cue: ${cue}`,
+			content,
+			ART_SPRITE_LIGHTING,
+			feedback,
+			`Use the base as the exact canvas, including the transparent background. Keep the pose, hair, silhouette, position and scale pixel-aligned outside the face. Preserve the base colors, shading and linework; do not restyle it.${preservation ? ` Preserve: ${preservation}.` : ''}`,
+		]
+			.filter(Boolean)
+			.join(' ')
+	}
+
+	const styleIndices = input.references.flatMap(({ role }, index) =>
+		role === 'style' ? [index + firstReference] : [],
+	)
+	const numbered =
+		styleIndices.length === 1
+			? `Image ${styleIndices[0]}`
+			: `Images ${styleIndices[0]}–${styleIndices.at(-1)}`
+	const subjectRule =
+		input.kind === 'character' &&
+		input.references.some(({ role }) => role === 'identity')
+			? 'Use the character description and identity reference for the subject, never the style reference. Compose a pose from the brief, not the style reference’s pose or silhouette.'
+			: `Do not copy the people in ${styleIndices.length === 1 ? 'it' : 'them'}: face, hairstyle, hair and eye color, outfit and accessories come only from the description below.`
+	const declaration = styleIndices.length
+		? `${numbered} ${styleIndices.length === 1 ? 'is a style reference' : 'are style references'} only. Match how ${styleIndices.length === 1 ? 'it is' : 'they are'} drawn: line quality, coloring and shading method, brushwork, level of detail, lighting and overall color treatment, including whether ${styleIndices.length === 1 ? 'it is' : 'they are'} in color or monochrome. ${subjectRule}`
+		: ''
+	const otherRefs = input.references.flatMap(({ role, label }, index) =>
+		role === 'style'
+			? []
+			: [`Image ${index + firstReference} is the ${label}.`],
+	)
+	const appearance = characters.flatMap((character) => {
+		const locked = buildAppearanceLock(character)
+		return locked ? [`${character.name}: ${locked}`] : []
+	})
+	const colors =
+		input.kind === 'character' || input.kind === 'cg'
+			? characters.flatMap((character) => {
+					const locked = buildColorLock(character)
+					return locked
+						? [
+								`${character.name}: ${locked}. These colors come from the description, not from the style references; in a monochrome style, show them as tones.`,
+							]
+						: []
+				})
+			: []
+	const framing =
+		input.kind === 'character'
+			? `Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees. ${ART_SPRITE_MARGINS} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
+			: input.kind === 'variant'
+				? `Keep everything else aligned to Image ${firstReference}: ${keep.join('；')}.`
+				: `Keep the subject in the central 4:3 safe area of the 16:9 canvas; extend only the surroundings to the left and right.${input.kind === 'location' ? ' Show an empty scene without people.' : ''}`
+	const suffix = styleIndices.length
+		? ART_FINISH_SENTENCE.replaceAll('Image 1', numbered)
+		: ART_FINISH_SENTENCE.replace(' of Image 1', '').replace(
+				' exactly as in Image 1',
+				' consistent with the described style',
+			)
+
+	return [
+		[
+			declaration,
+			...otherRefs,
+			input.style,
+			KIND_DESCRIPTIONS[input.kind],
+			content,
+			...(input.kind === 'character' ? [ART_SPRITE_LIGHTING] : []),
+			feedback,
+			input.characterDescriptionFallback,
+			...appearance,
+			framing,
+		]
+			.filter(Boolean)
+			.join(' '),
+		colors.join(' '),
+		suffix,
+	]
+		.filter(Boolean)
+		.join('\n')
+}

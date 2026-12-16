@@ -9,12 +9,8 @@ import {
 	type WorkSettings,
 } from '@novelive/format/model'
 import { afterEach, expect, test } from 'vitest'
-import { projectProposals } from '../../packages/creator/src/chat/project'
 import { commands } from '../../packages/creator/src/contract'
-import {
-	listHistory,
-	ProjectEditor,
-} from '../../packages/creator/src/editor/history'
+import { ProjectEditor } from '../../packages/creator/src/editor/revisions/editor'
 import { saveRules } from '../../packages/creator/src/editor/rules'
 import { saveSettings } from '../../packages/creator/src/editor/rules/settings'
 import { Project } from '../../packages/creator/src/project'
@@ -34,7 +30,7 @@ async function fixture(settings?: Partial<WorkSettings>) {
 		volumeIds: [volumeId],
 	})
 	try {
-		project.tasks.registerWork({ workId, title: '灯火' })
+		project.registerWork({ workId, title: '灯火' })
 		await project.write(projectFiles.volume(volumeId), {
 			formatVersion,
 			volumeId,
@@ -188,7 +184,7 @@ test('a concurrent editor.saveRules write invalidates the settings revision inst
 	expect(saved.settings.adaptation).toBe('condensed')
 })
 
-test('settings writes record a creator-origin history entry', async () => {
+test('settings writes record a user-authored change card', async () => {
 	using project = await fixture()
 	const before = await snapshotRevision(project)
 	await saveSettings(project, volumeId, {
@@ -196,14 +192,14 @@ test('settings writes record a creator-origin history entry', async () => {
 		revision: before.revision,
 		settings: { ...before.settings, requirements: '重写结尾' },
 	})
-	const entries = listHistory(project, { workId }).entries.filter(
-		(entry) => entry.kind === 'settings',
-	)
-	expect(entries).toHaveLength(1)
-	expect(entries[0].origin).toBe('creator')
-	// 历史条目存的是 JSON 文本：设置整份快照，前后各一份。
-	expect(JSON.parse(entries[0].next ?? '').requirements).toBe('重写结尾')
-	expect(JSON.parse(entries[0].previous ?? '').requirements).toBe('')
+	const cards = project.database
+		.prepare(
+			"SELECT actor, json_extract(content_json,'$.card.change.before') AS before, json_extract(content_json,'$.card.change.after') AS after FROM session_entry WHERE kind='card'",
+		)
+		.all()
+	expect(cards).toEqual([
+		{ actor: 'user', before: '要求：未设置', after: '要求：重写结尾' },
+	])
 })
 
 test('field validation: the contract schema accepts every documented field and rejects bad shapes', () => {
@@ -377,47 +373,6 @@ test('a non-hex accent is rejected at the persistence layer even with a matching
 	})
 	expect(saved.settings.accent).toBe('#c04030')
 	expect((await project.read(workFile)).settings.accent).toBe('#c04030')
-})
-
-test('agent proposal writes fire the settings-changed hook only after a successful write', async () => {
-	using project = await fixture()
-	// PRD-7：Agent 通道（requirements / rules 提案）落盘后要触发
-	// production.refreshSettings()——runtime 把这个钩子挂到同一条
-	// 刷新通道；写失败（修订冲突）时绝不能误报。
-	const fired: string[] = []
-	const proposals = projectProposals(
-		project,
-		workId,
-		undefined,
-		undefined,
-		undefined,
-		() => fired.push('changed'),
-	)
-	const signal = new AbortController().signal
-	const prepared = await proposals.prepare(
-		{ kind: 'requirements', text: '删减支线', reason: '精简改编' },
-		signal,
-	)
-	if (prepared.payload.kind !== 'requirements') throw new Error('wrong kind')
-	const proposal = {
-		workId,
-		id: 'proposal-1',
-		sessionId: null,
-		prompt: prepared.prompt,
-		chapterIds: prepared.chapterIds,
-		payload: prepared.payload,
-		status: 'pending' as const,
-	}
-	expect(await proposals.applyIfCurrent(proposal, signal)).toEqual({
-		status: 'applied',
-	})
-	expect(fired).toEqual(['changed'])
-	expect((await project.read(workFile)).settings.requirements).toBe('删减支线')
-	// 冲突的第二次提交（沿用同一修订号）必须 stale 且不再触发钩子。
-	expect(await proposals.applyIfCurrent(proposal, signal)).toEqual({
-		status: 'stale',
-	})
-	expect(fired).toEqual(['changed'])
 })
 
 test('manual accent edit flips accentSource to manual and clearing accent removes accentSource', async () => {

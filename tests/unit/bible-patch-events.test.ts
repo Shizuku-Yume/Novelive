@@ -1,14 +1,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import {
-	bibleRevision,
-	getBible,
-} from '../../packages/creator/src/bible/editing'
+import { createCreatorRuntime } from '../../packages/creator/src/app/host'
 import type { CreatorFrame } from '../../packages/creator/src/contract'
 import { Project } from '../../packages/creator/src/project'
-import { createCreatorRuntime } from '../../packages/creator/src/runtime'
-import { readBible } from '../../packages/creator/src/synthesis/patch'
 import { ref, seed } from '../fixtures/project-schema/seed'
 import { tempdir } from '../fixtures/tempdir'
 import { createTestCipher } from '../fixtures/test-cipher'
@@ -39,56 +34,13 @@ function openRuntime(sink: (frame: CreatorFrame) => void) {
 	})
 }
 
-test('bible.patch publishes a schema-valid bible.changed event and audits the write', async () => {
-	const projectDir = await seedWork()
-	const frames: CreatorFrame[] = []
-	const runtime = openRuntime((frame) => frames.push(frame))
-	try {
-		using project = await Project.open(projectDir)
-		const revision = bibleRevision(await readBible(project))
-		const result = await runtime.registry.run(
-			'bible.patch',
-			{
-				workId: ref.workId,
-				volumeId: ref.volumeId,
-				category: 'characters',
-				entryId: 'traveler',
-				expectedRevision: revision,
-				changes: { personality: '沉稳' },
-			},
-			new AbortController().signal,
-		)
-		expect(result).toHaveProperty('revision')
-		const events = frames.flatMap((frame) =>
-			frame.type === 'event' ? [frame.envelope.event] : [],
-		)
-		const changed = events.find((event) => event.type === 'bible.changed')
-		expect(changed).toBeDefined()
-		if (changed?.type === 'bible.changed') {
-			expect(changed.payload.workId).toBe(ref.workId)
-			expect(changed.payload.reason).toBe('patch')
-		}
-		const after = await getBible(project, {
-			workId: ref.workId,
-			volumeId: ref.volumeId,
-		})
-		expect(
-			after.characters.find(
-				(entry) => entry.id === 'traveler' && entry.status === 'confirmed',
-			)?.personality,
-		).toBe('沉稳')
-	} finally {
-		await runtime.shutdown()
-	}
-})
-
 test('production.keepStaleAsset publishes bible.changed with reason keep', async () => {
 	const projectDir = await seedWork()
 	{
 		using project = await Project.open(projectDir)
 		project.database
 			.prepare(
-				"INSERT INTO asset (work_id, asset_key, kind, status) VALUES (?, ?, 'base', 'stale')",
+				"INSERT INTO asset (work_id, asset_id, kind, scope_level, scope_id, file_path, status, revision, metadata_json, created_at, updated_at) VALUES (?, ?, 'character', 'series', 'series', 'assets/traveler/uniform/base.webp', 'stale', 1, '{}', 0, 0)",
 			)
 			.run(ref.workId, 'traveler/uniform/base')
 	}
@@ -135,7 +87,7 @@ test('keepStaleAsset validation error keeps its code across the command boundary
 		using project = await Project.open(projectDir)
 		project.database
 			.prepare(
-				"INSERT INTO asset (work_id, asset_key, kind, status) VALUES (?, ?, 'base', 'drawn')",
+				"INSERT INTO asset (work_id, asset_id, kind, scope_level, scope_id, file_path, status, revision, metadata_json, created_at, updated_at) VALUES (?, ?, 'character', 'series', 'series', 'assets/traveler/uniform/base.webp', 'drawn', 1, '{}', 0, 0)",
 			)
 			.run(ref.workId, 'traveler/uniform/base')
 	}

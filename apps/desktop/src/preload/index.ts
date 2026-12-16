@@ -3,14 +3,15 @@ import {
 	type CommandError,
 	checkShareResponse,
 	creatorFrame,
+	type DesktopShareInput,
 	type EventEnvelope,
+	formatAttachmentUrl,
 	type HostState,
 	isSoftTimeoutCommand,
 	type Novelive,
 	type NoveliveEvents,
 	resolveSoftTimeoutMs,
 	type ShareProgress,
-	type ShareRequest,
 	type WindowState,
 } from '@novelive/creator/contract'
 import {
@@ -21,6 +22,7 @@ import {
 } from 'electron'
 import { armSoftTimeout } from './soft-timeouts'
 
+const inspectedPackages = new Map<string, string>()
 let generation = 0
 let nextRequest = 0
 let port: MessagePort | undefined
@@ -83,8 +85,8 @@ ipcRenderer.on('novelive:port', (event, current: number) => {
 		}
 		if (data.generation !== generation) return
 		if (data.type === 'event') {
-			if (data.envelope.event.type === 'production.snapshot')
-				ipcRenderer.send('novelive:production-event', data.envelope.event)
+			if (data.envelope.event.type === 'crew.alert')
+				ipcRenderer.send('novelive:crew-alert', data.envelope.event)
 			emit('event', data.envelope)
 			return
 		}
@@ -188,6 +190,7 @@ const api: Novelive = {
 	},
 	resourceUrl: (path) =>
 		`novelive://cache/${path.split('/').map(encodeURIComponent).join('/')}`,
+	attachmentUrl: (workId, path) => formatAttachmentUrl(workId, path),
 	// 拖放文件的系统路径：webUtils 是 Electron 唯一支持的方式；
 	// 解不出来（非本地文件）返回空串，调用方忽略。
 	filePathForFile: (file) => {
@@ -203,15 +206,28 @@ const api: Novelive = {
 		ipcRenderer.invoke('novelive:pick-package-destination'),
 	host: {
 		share: {
-			async call<Request extends ShareRequest>(request: Request) {
+			async call<Request extends DesktopShareInput>(request: Request) {
 				const response: unknown = await ipcRenderer.invoke(
 					'novelive:share',
-					request,
+					request.operation === 'import'
+						? {
+								...request,
+								packageId:
+									request.packageId ??
+									inspectedPackages.get(request.packagePath),
+							}
+						: request,
 				)
 				if (
 					!checkShareResponse<Request['operation']>(request.operation, response)
 				)
 					throw new Error('无效的作品包响应')
+				if (
+					request.operation === 'inspectImport' &&
+					response.ok &&
+					'packageId' in response.result
+				)
+					inspectedPackages.set(request.packagePath, response.result.packageId)
 				return response
 			},
 			onProgress(handler) {
@@ -225,6 +241,8 @@ const api: Novelive = {
 		},
 		installed: {
 			list: () => ipcRenderer.invoke('novelive:installed-list'),
+			outline: (workId, version) =>
+				ipcRenderer.invoke('novelive:installed-outline', workId, version),
 			chapter: (workId, version, chapterId) =>
 				ipcRenderer.invoke(
 					'novelive:installed-chapter',

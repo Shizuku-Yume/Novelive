@@ -1,0 +1,78 @@
+/* 原文引用入口：紧凑标签样式，可带截断摘录与右上箭头 */
+
+.citation {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	max-width: 100%;
+	padding: var(--space-px-3) var(--space-2);
+	border: 0;
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-weight: 500;
+	line-height: 1.4;
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background var(--dur-press) var(--ease-out),
+		color var(--dur-press) var(--ease-out);
+}
+
+.withExcerpt {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--space-px-2);
+	padding: var(--space-1) var(--space-2);
+}
+
+.citation:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.citation:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.citation:disabled {
+	color: var(--color-outline);
+	opacity: 0.6;
+	cursor: default;
+}
+
+.head {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	max-width: 100%;
+}
+
+.label {
+	overflow: hidden;
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.icon {
+	flex: none;
+	transition: transform var(--dur-press) var(--ease-out);
+}
+
+.citation:hover:not(:disabled) .icon {
+	transform: translate(var(--space-px-1), calc(var(--space-px-1) * -1));
+}
+
+.excerpt {
+	display: block;
+	max-width: 100%;
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-14);
+	font-weight: 400;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

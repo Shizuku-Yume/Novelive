@@ -12,14 +12,12 @@ import {
 	isRetryableAssistantError,
 	retryDelayMs,
 } from '@earendil-works/pi-ai/utils/retry'
-import { isDeadlineAbortReason, type RunExecution } from '../../agent/policy.js'
 import {
-	type ModelAttemptTrace,
-	modelAttemptTrace,
-} from '../../agent/trace-context.js'
+	beginContextUsage,
+	SpendBudgetError,
+	type UsageReceipt,
+} from '../../infra/usage'
 import { createReplayFetch } from '../../replay/index.js'
-import { recordTextUsage } from '../../usage'
-import { SpendBudgetError } from '../../usage/spend'
 import {
 	classify,
 	descriptions,
@@ -30,7 +28,10 @@ import {
 	spendRefusals,
 	type TextModelErrorCode,
 } from './errors.js'
-import { supportsLongCacheRetention } from './model.js'
+import { type BoundTextModel, supportsLongCacheRetention } from './model.js'
+import type { RunExecution } from './policy.js'
+import { createStreamBudget } from './stream-budget.js'
+import { type ModelAttemptTrace, modelAttemptTrace } from './trace-context.js'
 import { sumUsage } from './usage.js'
 import { compactContextImages } from './vision-image.js'
 
@@ -84,7 +85,7 @@ export function createTextStream(
 	policy: StreamPolicy = {},
 ): StreamFunction<Api, TextStreamOptions> {
 	const fetch = policy.fetch ?? createReplayFetch()
-	return (model, context, options) => {
+	return (model: BoundTextModel, context, options) => {
 		const output = createAssistantMessageEventStream()
 		const trace = modelAttemptTrace.getStore()
 		let httpAttempts = 0
@@ -105,65 +106,21 @@ export function createTextStream(
 			policy.retryOwner ?? execution?.retryOwner ?? 'transport'
 		const streamStarted = Date.now()
 		const effectiveSignal = options?.signal ?? execution?.signal
-		const remainingDeadlineMs = (): number | undefined => {
-			const execRemaining = execution?.remainingMs()
-			const localRemaining =
-				policy.deadlineMs !== undefined
-					? Math.max(0, policy.deadlineMs - (Date.now() - streamStarted))
-					: undefined
-			if (execRemaining !== undefined && localRemaining !== undefined)
-				return Math.min(execRemaining, localRemaining)
-			return execRemaining ?? localRemaining
-		}
-		const isDeadlineExceeded = () => {
-			if (execution?.timedOut()) return true
-			if (isDeadlineAbortReason(effectiveSignal?.reason)) return true
-			const rem = remainingDeadlineMs()
-			return rem !== undefined && rem <= 0
-		}
-		const canDebitTransportRetry = () =>
-			execution
-				? execution.canRetry('transport', true) ||
-					(execution.retryOwner === 'scheduler' &&
-						execution.remainingRetries() > 0 &&
-						!execution.timedOut() &&
-						!execution.cancelled())
-				: true
-		const debitTransportRetry = (reason: string, errorCode?: string) => {
-			if (!execution) return true
-			if (execution.retryOwner === 'transport') {
-				return (
-					execution.consumeRetry('transport', {
-						...(errorCode ? { errorCode } : {}),
-						reason,
-					}) !== null
-				)
-			}
-			if (
-				execution.retryOwner === 'scheduler' &&
-				execution.remainingRetries() > 0 &&
-				!execution.timedOut() &&
-				!execution.cancelled()
-			) {
-				execution.absorbRetries(1, 'transport', reason)
-				return true
-			}
-			return false
-		}
-		const headerRetryAllowance = () => {
-			if (retryOwner !== 'transport') return 0
-			if (!execution) return 2
-			if (
-				execution.retryOwner !== 'transport' &&
-				execution.retryOwner !== 'scheduler'
-			) {
-				return 0
-			}
-			return Math.min(2, execution.remainingRetries())
-		}
+		const {
+			remainingDeadlineMs,
+			isDeadlineExceeded,
+			isCallerCancelled,
+			canDebitTransportRetry,
+			debitTransportRetry,
+			headerRetryAllowance,
+		} = createStreamBudget({
+			policy,
+			execution,
+			effectiveSignal,
+			retryOwner,
+			streamStarted,
+		})
 		let headerRetries = 0
-		const isCallerCancelled = () =>
-			Boolean(effectiveSignal?.aborted && !isDeadlineExceeded())
 		const fail = (
 			code: Code,
 			detail?: string,
@@ -250,6 +207,7 @@ export function createTextStream(
 				})
 			}
 			let result: AssistantMessage
+			let receipt: UsageReceipt | undefined
 			const cacheRetention =
 				options?.cacheRetention === 'long' && !supportsLongCacheRetention(model)
 					? 'short'
@@ -261,6 +219,9 @@ export function createTextStream(
 				// rejections before the response starts) is delegated to pi-ai.
 				const stream = streamSimple(model, effectiveContext, {
 					...options,
+					reasoning:
+						options?.reasoning ??
+						(model.thinkingLevel === 'off' ? undefined : model.thinkingLevel),
 					...(cacheRetention !== undefined ? { cacheRetention } : {}),
 					maxTokens,
 					signal,
@@ -287,6 +248,7 @@ export function createTextStream(
 								started: performance.now(),
 								firstTokenMs: null,
 							}
+						receipt = beginContextUsage(model.id, 'text', model)
 						const response = await fetch(input, init).catch((error) => {
 							if (httpAttempt) httpAttempt.transportFailedAt = performance.now()
 							if (error instanceof SpendBudgetError) spendError = error
@@ -359,17 +321,11 @@ export function createTextStream(
 				finishAttempt(spendError.code)
 				return fail(spendError.code, spendError.message, undefined, spendError)
 			}
-			// Failed transports report zero usage; recording those rows would
-			// write noise into the consumer-facing usage table, while a reply
-			// that actually carried billable usage must be attributed even when
-			// the stream then failed.
-			if (
-				result.usage.totalTokens +
-					result.usage.cacheRead +
-					result.usage.cacheWrite >
-				0
-			)
-				recordTextUsage(model.id, result.usage, undefined, model)
+			receipt?.({
+				inputTokens: result.usage.input,
+				outputTokens: result.usage.output,
+				cacheReadTokens: result.usage.cacheRead,
+			})
 			usage = usage ? sumUsage(usage, result.usage) : result.usage
 			const empty =
 				(result.stopReason === 'stop' || result.stopReason === 'length') &&

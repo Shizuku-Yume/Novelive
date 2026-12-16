@@ -11,7 +11,6 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { join } from 'node:path'
-import sharp from 'sharp'
 import {
 	type LegacySaveGroup,
 	type PlaybackBeat,
@@ -23,9 +22,10 @@ import {
 	type StageSnapshot,
 	saveThumbnail,
 	type WorkProgress,
-} from '../../../../packages/player/src/contract'
-import { slotKey } from '../../../../packages/player/src/progress'
-import { migrateProgress } from '../../../../packages/player/src/progress/migrations'
+} from '@novelive/player/contract'
+import { slotKey } from '@novelive/player/progress'
+import { migrateProgress } from '@novelive/player/progress/migrations'
+import sharp from 'sharp'
 import { isFsError } from '../main/fs-error'
 
 type ProgressFile = WorkProgress & { legacySaves?: readonly LegacySaveGroup[] }

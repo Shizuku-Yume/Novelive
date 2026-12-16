@@ -17,15 +17,13 @@
 	--color-on-primary: #ffffff;
 	--color-primary-container: #2a2d35;
 	--color-primary-disabled: #e4e7ec;
-	--color-on-primary-disabled: #646873;
+	--color-on-primary-disabled: #626671;
 	--color-secondary-container: #eceef2;
 	--color-on-secondary-container: #555a66;
-	--color-tertiary-fixed: #eef0f4;
 
 	--color-on-surface: #14161a;
 	--color-on-surface-variant: #4a4e57;
-	--color-outline: #6e737f;
-	--color-outline-variant: #cfd4dd;
+	--color-outline: #686d79;
 
 	/* 强调色 — 克制的陶红与苔绿 */
 	--color-error: #a94432;
@@ -34,23 +32,21 @@
 
 	--color-success: #3e6b4c;
 	--color-success-container: #e3efe6;
+	--color-warning: #8a6a2a;
+	--color-warning-container: #f5eedf;
+	--color-on-warning-container: #6a501d;
 
 	/* 表面透明度阶梯 */
 	--white-90: rgba(255, 255, 255, 0.94);
 	--white-80: rgba(255, 255, 255, 0.86);
-	--white-70: rgba(244, 245, 247, 0.85);
 	--white-60: rgba(244, 245, 247, 0.72);
-	--white-55: rgba(244, 245, 247, 0.64);
 	--white-50: rgba(244, 245, 247, 0.56);
 	--white-45: rgba(244, 245, 247, 0.48);
 	--white-40: rgba(244, 245, 247, 0.4);
-	--white-35: rgba(244, 245, 247, 0.32);
 
-	--veil-80: rgba(255, 255, 255, 0.84);
 	--veil-90: rgba(255, 255, 255, 0.92);
 	--veil-95: rgba(255, 255, 255, 0.96);
 	--panel-70: #ffffff;
-	--panel-75: #ffffff;
 	--divider: rgba(20, 22, 26, 0.08);
 	--accent-wash: rgba(22, 24, 29, 0.06);
 	--accent-border-20: rgba(22, 24, 29, 0.18);
@@ -89,6 +85,9 @@
 		rgba(130, 140, 165, 0.04),
 		transparent 70%
 	);
+
+	/* 图表系列色明度：亮色收敛在 0.58，暗色提亮到 0.72 */
+	--series-lightness: 0.58;
 }
 
 /* 暗色：黑曜石——近黑底色，带一点冷色反光 */
@@ -110,12 +109,10 @@
 	--color-on-primary-disabled: #a3a29b;
 	--color-secondary-container: #3a382f;
 	--color-on-secondary-container: #cbc6bd;
-	--color-tertiary-fixed: #3a352c;
 
 	--color-on-surface: #e4e3e0;
 	--color-on-surface-variant: #b3b2ab;
 	--color-outline: #8c8b84;
-	--color-outline-variant: #45443f;
 
 	--color-error: #dba08c;
 	--color-error-container: #45291f;
@@ -123,22 +120,20 @@
 
 	--color-success: #a4c7ad;
 	--color-success-container: #2b3d30;
+	--color-warning: #d9bc82;
+	--color-warning-container: #3a3123;
+	--color-on-warning-container: #e6ce9c;
 
 	--white-90: rgba(255, 255, 255, 0.1);
 	--white-80: rgba(255, 255, 255, 0.08);
-	--white-70: rgba(255, 255, 255, 0.07);
 	--white-60: rgba(255, 255, 255, 0.06);
-	--white-55: rgba(255, 255, 255, 0.055);
 	--white-50: rgba(255, 255, 255, 0.05);
 	--white-45: rgba(255, 255, 255, 0.045);
 	--white-40: rgba(255, 255, 255, 0.04);
-	--white-35: rgba(255, 255, 255, 0.035);
 
-	--veil-80: rgba(14, 14, 16, 0.8);
 	--veil-90: rgba(14, 14, 16, 0.9);
 	--veil-95: rgba(18, 18, 21, 0.96);
 	--panel-70: rgba(22, 22, 26, 0.75);
-	--panel-75: rgba(22, 22, 26, 0.8);
 	--divider: rgba(255, 255, 255, 0.06);
 	--accent-wash: rgba(227, 225, 220, 0.08);
 	--accent-border-20: rgba(227, 225, 220, 0.2);
@@ -175,6 +170,8 @@
 		rgba(130, 140, 165, 0.09),
 		transparent 70%
 	);
+
+	--series-lightness: 0.72;
 }
 
 :root {
@@ -184,7 +181,36 @@
 	--stage-text: #e8eef4;
 	--stage-accent: #8fb4d4;
 	--stage-frame: #0a0e13;
+	/* 舞台文字由游玩设置覆写，不跟随外壳的宽屏字号。 */
+	--player-font-size: 24px;
 	--stage-scrim: rgba(10, 14, 19, 0.72);
+
+	/* 默认对话框样式的固定墨色：独立于界面主题，作品可用自定义 CSS 覆盖 */
+	--stage-ink: #ffffff;
+	--stage-ink-shadow: #000000;
+	--stage-paper-tint: #deb887;
+
+	/* 图表系列色：由主色 --stage-accent 经 oklch 色相偏移派生，明度随主题切换 */
+	--c1: oklch(from var(--stage-accent) var(--series-lightness) 0.13 h);
+	--c2: oklch(
+		from var(--stage-accent) calc(var(--series-lightness) + 0.07) 0.13
+			calc(h - 78)
+	);
+	--c3: oklch(
+		from var(--stage-accent) calc(var(--series-lightness) + 0.12) 0.14
+			calc(h - 165)
+	);
+	--c4: oklch(
+		from var(--stage-accent) var(--series-lightness) 0.14 calc(h + 55)
+	);
+	--c5: oklch(
+		from var(--stage-accent) calc(var(--series-lightness) + 0.04) 0.15
+			calc(h + 138)
+	);
+	--c6: oklch(
+		from var(--stage-accent) calc(var(--series-lightness) + 0.08) 0.1
+			calc(h - 35)
+	);
 
 	/* 字号：排版阶梯，界面只用这一组整数值（见 DESIGN.md 排版） */
 	--text-10: 10px;
@@ -199,7 +225,6 @@
 	--text-24: 24px;
 	--text-28: 28px;
 	--text-32: 32px;
-	--text-36: 36px;
 
 	/* 字体 */
 	--font-display:
@@ -235,8 +260,12 @@
 	--radius-control: var(--radius-md);
 	--radius-tag: var(--radius-sm);
 
-	/* 历史别名：未迁移页面仍引用 2xl，钉到 shell 保证视觉统一 */
-	--radius-2xl: var(--radius-shell);
+	--radius-control-inset: calc(var(--radius-control) - var(--space-px-3));
+
+	/* 图片圆角三档（大主图 16 / 网格图块 12 / 封面与小缩略图 6） */
+	--radius-media-hero: var(--radius-card);
+	--radius-media-tile: var(--radius-inset);
+	--radius-media-thumb: var(--radius-tag);
 	--container-max: 1280px;
 
 	/* 间距：页面留白和区块间距统一从这里取 */
@@ -268,11 +297,164 @@
 	--dur-sheet: 280ms;
 
 	/* 自绘窗口顶栏：桌面端非全屏时为 36px，浮层从它下方开始 */
+	--titlebar-h: 36px;
 	--titlebar-height: 0px;
+
+	/* 反馈层：按用途选档，不把页面传入的像素值写到 DOM。 */
+	--modal-confirm-w: var(--pane-w-420);
+	--modal-compact-w: 440px;
+	--modal-input-w: 460px;
+	--modal-default-w: 520px;
+	--modal-wide-w: 560px;
+	--modal-picker-w: 840px;
+	--drawer-w: 380px;
+	--details-compact-max-h: 160px;
+	--details-default-max-h: 220px;
+
+	/* 会话右侧覆盖面板 */
+	--chat-width: 392px;
+	--chat-gap: var(--space-3);
+	--script-discussion-directory-h: 35%;
+	--chat-max-content: 820px;
+
+	/* 固定图块与主图上限 */
+	--tile-expression: 120px;
+	--tile-portrait-w: 180px;
+	--tile-portrait-h: 240px;
+	--tile-scene-w: 240px;
+	--tile-scene-h: 135px;
+	--tile-look-w: 90px;
+	--tile-look-h: 120px;
+	--tile-style-w: 120px;
+	--tile-style-h: 90px;
+	--tile-redraw-w: 160px;
+	--tile-redraw-h: 120px;
+	--tile-strip-h: 64px;
+	--tile-cover-w: 32px;
+	--tile-cover-notice-w: 28px;
+	--tile-avatar-sm: 24px;
+	--tile-avatar-md: 32px;
+	--tile-grid-cell: 120px;
+	--image-max-h: min(420px, 45vh);
+	--image-location-max-h: min(360px, 40vh);
+	--image-error-max-h: calc(100vh - 360px);
+	--compare-card-min-w: 440px;
+	--compare-image-h: 220px;
+	--library-card-min-w: 360px;
+
+	/* 工作台列宽（七档物理阶梯 + 语义别名）与外壳尺寸 */
+	--pane-w-240: 240px;
+	--pane-w-260: 260px;
+	--pane-w-280: 280px;
+	--pane-w-300: 300px;
+	--pane-w-320: 320px;
+	--pane-w-340: 340px;
+	--pane-w-420: 420px;
+	--pane-w-index: var(--pane-w-240);
+	--pane-w-error-actions: var(--pane-w-260);
+	--pane-w-nav: var(--pane-w-280);
+	--pane-w-aside: var(--pane-w-300);
+	--pane-w-inspector: var(--pane-w-320);
+	--pane-w-export: var(--pane-w-340);
+	--pane-w-form: var(--pane-w-420);
+	--sidebar-w: 248px;
+	--shell-brand-mark: 22px;
+	--shell-work-card-h: 60px;
+	--shell-nav-row: 40px;
+	--popover-notifications-w: 380px;
+	--popover-notifications-max-h: 70vh;
+	--popover-source-w: 400px;
+	--popover-source-max-h: min(440px, 60vh);
+	--search-open-w: 240px;
+
+	/* 阅读宽与看板宽 */
+	--reading-w-720: 720px;
+	--reading-w-760: 760px;
+	--reading-w-820: 820px;
+	--reading-w-880: 880px;
+	--board-w: 1120px;
+	--prose-max-w: 68ch;
+
+	/* 行高、页头与控件尺寸 */
+	--row-h: 52px;
+	--kv-row-h: 44px;
+	--form-row-h: 56px;
+	--kv-label-w: 88px;
+	--kv-label-w-wide: 140px;
+	--chapter-row-h: 52px;
+	--chapter-num-w: 22px;
+	--compact-head-h: 64px;
+	--control-h: 36px;
+	--control-h-sm: 30px;
+	--control-h-tab: 28px;
+	--icon-btn-size: 32px;
+	--icon-btn-header-size: 36px;
+	--nav-row-h: 40px;
+	--empty-icon-size: 56px;
+	--progress-h: 6px;
+	--progress-h-sm: 4px;
+	--toggle-w: 38px;
+	--toggle-h: 22px;
+	--toggle-knob: 16px;
+	--checkbox-size: 16px;
+	--radio-size: 16px;
+	--color-swatch-size: 20px;
+	--slider-track-h: 4px;
+	--stepper-dot-size: 24px;
+	--stepper-line-h: 1px;
+	--file-drop-min-h: 120px;
+	--composer-max-h: 168px;
+	--chart-h: 300px;
+	--window-btn-w: 46px;
+
+	/* 窄窗下为素材预览保留主列空间 */
+	--asset-index-max: 22%;
+	--asset-actions-max: 29%;
+	--redraw-scope-max: 38%;
+
+	/* 滚动渐隐与基础滚动条/指示器尺寸 */
+	--scroll-fade-size: 16px;
+	--fade-top: 0px;
+	--fade-bottom: 0px;
+	--scrollbar-size: 8px;
+	--scrollbar-thumb-size: 4px;
+	--scrollbar-thumb-hover-size: 5px;
+	--progress-sheen-w: 45%;
+	--progress-indeterminate-w: 32%;
+	--caret-h: 1em;
+}
+
+/* 仅当横纵空间都充足时抬一档，固定图块、列宽和章节虚拟行不参与。 */
+@media (min-width: 1680px) and (min-height: 960px) {
+	:root {
+		--text-10: 11px;
+		--text-11: 12px;
+		--text-12: 13px;
+		--text-13: 14px;
+		--text-14: 15px;
+		--text-16: 17px;
+		--text-18: 19px;
+		--text-20: 21px;
+		--text-22: 23px;
+		--text-24: 25px;
+		--text-28: 29px;
+		--text-32: 33px;
+
+		--control-h: 38px;
+		--control-h-sm: 32px;
+		--control-h-tab: 30px;
+		--icon-btn-size: 34px;
+		--icon-btn-header-size: 38px;
+		--nav-row-h: 42px;
+		--shell-nav-row: 42px;
+		--row-h: 56px;
+		--kv-row-h: 48px;
+		--form-row-h: 60px;
+	}
 }
 
 :root[data-titlebar] {
-	--titlebar-height: 36px;
+	--titlebar-height: var(--titlebar-h);
 }
 
 :root:lang(zh-TW) {
@@ -301,14 +483,17 @@
 	--focus-ring-color: var(--accent-border-35);
 }
 
-/* 内容宽度（DESIGN.md 内容宽度）：表单/设置、列表、工作台上限。
-   Page 的 width="form|list|workbench" 从这里取值，页面不写散值。 */
+/* 播放器列表上限 */
 :root {
-	--page-width-form: 760px;
 	--page-width-list: 960px;
-	--page-width-workbench: 1200px;
 }
 
+/* 制片侧边抽屉宽：抽屉本体、Toast 避让、播放器快捷栏避让共用这一个值，
+   改宽时三处不脱节。 */
+:root {
+	--producer-drawer-width: 420px;
+	--drawer-max-w: 90vw;
+}
 /* Printed cover ink: artwork colors that intentionally ignore the UI theme. */
 :root {
 	--cover-0: linear-gradient(160deg, #627a92 0%, #95a9bc 55%, #ccd6df 100%);
@@ -342,14 +527,13 @@
 		radial-gradient(ellipse at 80% 95%, rgba(0, 0, 0, 0.18), transparent 55%);
 	--cover-frame: rgba(255, 255, 255, 0.35);
 	--cover-motif: rgba(255, 255, 255, 0.8);
-	--cover-title: rgba(255, 255, 255, 0.92);
-	--cover-title-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 	--cover-author: rgba(255, 255, 255, 0.55);
 }
 
 /* Off-scale spacing kept from the prototype for exact parity. */
 :root {
 	--space-px-2: 2px;
+	--space-px-1: 1px;
 	--space-px-3: 3px;
 	--space-px-5: 5px;
 	--space-px-6: 6px;
@@ -360,8 +544,13 @@
 	--space-px-14: 14px;
 	--space-px-18: 18px;
 	--space-px-20: 20px;
-	--dur-cover: 300ms;
+	--space-px-22: 22px;
+	--space-px-28: 28px;
+	--space-px-44: 44px;
+	--space-px-46: 46px;
 	--dur-spin: 1200ms;
 	--dur-blink: 1100ms;
 	--dur-sheen: 2400ms;
+	--dur-indeterminate: 1600ms;
+	--dur-vt-exit: 120ms;
 }

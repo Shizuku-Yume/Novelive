@@ -1,0 +1,282 @@
+/* 候选比较卡网格：auto-fill + --compare-card-min-w(440px)，窗口拉宽只增列数不拉伸单卡。
+   卡内图框按素材比例（3:4 / 16:9 / 1:1）并排，高度上限 --compare-image-h(220px)；
+   选中项 2px primary 外圈 + 右上勾标；标签/告警文字渲染在图框下方，永不叠图。 */
+
+.root {
+	min-width: 0;
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(
+			auto-fill,
+			minmax(min(var(--compare-card-min-w), 100%), 1fr)
+		);
+	gap: var(--space-4);
+}
+
+.single {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-5);
+}
+
+/* ---- 单卡：raised 底 + glass 描边 + 微影 ---- */
+.card {
+	--ratio: 3 / 4;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-width: 0;
+	padding: var(--space-4);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-card);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+}
+
+.card[data-aspect="portrait"] {
+	--ratio: 3 / 4;
+}
+
+.card[data-aspect="scene"] {
+	--ratio: 16 / 9;
+}
+
+.card[data-aspect="expression"] {
+	--ratio: 1;
+}
+
+/* ---- 卡头：对象名（截断）+ meta + 详情入口 ---- */
+.head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.title {
+	min-width: 0;
+	margin: 0;
+	overflow: hidden;
+	font-size: var(--text-16);
+	font-weight: 700;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.meta {
+	min-width: 0;
+	margin-left: auto;
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.detail {
+	display: inline-flex;
+	min-height: var(--control-h-sm);
+	flex: none;
+	align-items: center;
+	margin-left: auto;
+	gap: var(--space-px-2);
+	padding: var(--space-1) var(--space-2);
+	border-radius: var(--radius-control);
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	white-space: nowrap;
+	transition:
+		color var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+}
+
+.meta + .detail {
+	margin-left: 0;
+}
+
+.detail:hover {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+/* ---- 状态区：running/独占时占满候选区高度居中；failed 是错误文字 + 重试 ---- */
+.status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+	min-width: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.status[data-solo="true"] {
+	min-height: var(--compare-image-h);
+	justify-content: center;
+}
+
+/* ---- 并排图对：按素材比例定宽（≤ 220 * ratio），绝不按卡宽裁切或单图铺满整卡 ---- */
+.pair {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	align-items: center;
+	justify-items: start;
+	gap: var(--space-4);
+	min-width: 0;
+}
+
+.single .pair {
+	grid-template-columns: repeat(
+			auto-fill,
+			minmax(min(100%, calc(var(--compare-image-h) * var(--ratio))), 1fr)
+		);
+	align-items: start;
+}
+
+.optionWrap {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: min(100%, calc(var(--compare-image-h) * var(--ratio)));
+	min-width: 0;
+}
+
+.option {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	width: 100%;
+	min-width: 0;
+	padding: 0;
+	border-radius: var(--radius-media-tile);
+	text-align: center;
+}
+
+.zoomBtn {
+	position: absolute;
+	top: var(--space-2);
+	left: var(--space-2);
+	z-index: 2;
+	opacity: 0;
+	pointer-events: none;
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-raised);
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.optionWrap:is(:hover, :focus-within) .zoomBtn,
+.zoomBtn:is(:hover, :focus-within) {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* 失败说明与当前图分列；当前图沿用正常对比框的比例。 */
+.statusInline {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+	align-self: center;
+	width: min(100%, calc(var(--compare-image-h) * var(--ratio)));
+	gap: var(--space-3);
+	min-width: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	overflow-wrap: anywhere;
+}
+
+.footer {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	padding-top: var(--space-4);
+	border-top: 1px solid var(--hairline);
+}
+
+.image {
+	position: relative;
+	display: block;
+	overflow: hidden;
+	width: 100%;
+	height: auto;
+	aspect-ratio: var(--ratio);
+	max-height: var(--compare-image-h);
+	border-radius: var(--radius-media-tile);
+	background: var(--color-surface-container);
+}
+
+.image::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	pointer-events: none;
+}
+
+.image img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	max-height: var(--compare-image-h);
+	object-fit: cover;
+}
+
+.card[data-aspect="portrait"] .image img {
+	object-fit: contain;
+	object-position: top;
+}
+
+/* ---- 选中勾标：右上 primary 底块 + raised 描边穿透 ---- */
+.check {
+	position: absolute;
+	top: var(--space-2);
+	right: var(--space-2);
+	display: grid;
+	place-items: center;
+	padding: var(--space-px-5);
+	border-radius: var(--radius-tag);
+	background: var(--color-primary);
+	box-shadow: 0 0 0 2px var(--surface-raised);
+	color: var(--color-on-primary);
+}
+
+/* ---- 图框下方说明（margin 代替 gap，告警行才参与间距） ---- */
+.optionLabel {
+	margin-top: var(--space-2);
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	text-overflow: ellipsis;
+	overflow-wrap: anywhere;
+}
+
+.warning {
+	margin-top: var(--space-1);
+	font-size: var(--text-13);
+	line-height: 1.5;
+	color: var(--color-error);
+	overflow-wrap: anywhere;
+}
+
+/* 保留按钮的全局焦点环，向外多让出图框选中描边的宽度与偏移。 */
+.option:focus-visible {
+	outline-offset: calc(2 * var(--focus-ring-offset) + var(--focus-ring-width));
+}
+
+.option[aria-pressed="true"] .image {
+	outline: var(--focus-ring-width) solid var(--color-primary);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.option[aria-pressed="false"]:hover .image {
+	outline: var(--focus-ring-width) solid var(--accent-border-30);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.option[aria-pressed="true"] .optionLabel {
+	color: var(--color-primary);
+	font-weight: 500;
+}

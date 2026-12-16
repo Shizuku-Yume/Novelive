@@ -1,0 +1,60 @@
+/* 单条通知行：标准行高、最多两行、悬停淡洗 */
+.row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: var(--row-h);
+	padding: var(--space-2);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: transparent;
+	color: var(--color-on-surface);
+	text-align: left;
+}
+
+.interactive {
+	cursor: pointer;
+	transition:
+		background var(--dur-press) var(--ease-out),
+		color var(--dur-press) var(--ease-out);
+}
+
+.interactive:hover {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.lead {
+	display: flex;
+	flex: none;
+	align-items: center;
+}
+
+.rowTitle {
+	display: -webkit-box;
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font-size: var(--text-14);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.unread .rowTitle {
+	font-weight: 500;
+}
+
+.resolved .rowTitle {
+	color: var(--color-on-surface-variant);
+}
+
+.time {
+	flex: none;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}

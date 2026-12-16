@@ -1,0 +1,393 @@
+import { migrateWorkSettings, projectFiles } from '@novelive/format/model'
+import sharp from 'sharp'
+import { AgentRuntimeError } from '../../agent-runtime'
+import type { ConfigStore, ModelRef } from '../../config'
+import {
+	type ArtImageEngine,
+	type ArtImageRenderResult,
+	evaluateWorkflowPlan,
+	resolveCrewRoleModel,
+	type SourceIndexPort,
+	type WriterConfigStore,
+} from '../../crew'
+import {
+	effectiveWork,
+	preferences,
+	writePreferences,
+} from '../../domain/settings'
+import { SourceIndex } from '../../domain/source'
+import {
+	buildTextModel,
+	catalogCapabilities,
+	hasTransparency,
+	imageRenderer,
+	imageSize,
+	MattingUnavailableError,
+	postprocess,
+	removeBackground,
+	resolveImageCapabilities,
+} from '../../models'
+import type { ReplayOptions } from '../../replay'
+import { beginCrewUsage, usageConnections } from '../../usage'
+import type { CrewAppDependencies } from '../runtime'
+
+function hasSourceParagraphTable(
+	database: ConstructorParameters<typeof SourceIndex>[0],
+): boolean {
+	try {
+		const row = database
+			.prepare(
+				"SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'source_paragraph' LIMIT 1",
+			)
+			.get()
+		return row !== undefined
+	} catch {
+		return false
+	}
+}
+
+export function createCrewModelResolver(
+	config: ConfigStore,
+): NonNullable<CrewAppDependencies['resolveModel']> {
+	const resolve: NonNullable<CrewAppDependencies['resolveModel']> = async (
+		role,
+		context,
+	) => {
+		const current = await config.get()
+		if ('configError' in current) {
+			throw { code: 'invalid_config', message: '配置文件损坏，无法解析模型' }
+		}
+		const resolveDirectProvider = async (ref: ModelRef) => {
+			const resolvedProvider = await config.resolveProviderModel(
+				ref.providerId,
+				ref.modelId,
+			)
+			if (resolvedProvider.kind !== 'text') {
+				return undefined
+			}
+			const rawProviderModel = current.providers
+				?.find((p) => p.id === ref.providerId)
+				?.models.find((m) => m.id === ref.modelId)
+			const modelSupportsVision =
+				rawProviderModel?.vision !== undefined
+					? Boolean(rawProviderModel.vision)
+					: resolvedProvider.vision ||
+						Boolean(catalogCapabilities(resolvedProvider.connection)?.vision)
+			if (role === 'art_supervisor' && !modelSupportsVision) {
+				throw {
+					code: 'vision_unsupported',
+					message:
+						'美术监修需要支持识图的模型，请更换支持识图的模型或调整设置。',
+				}
+			}
+			return {
+				model: buildTextModel({
+					...resolvedProvider.connection,
+					thinkingLevel: ref.thinkingLevel,
+					vision: modelSupportsVision,
+				}),
+				apiKey: resolvedProvider.connection.apiKey,
+			}
+		}
+		const slotCheck = resolveCrewRoleModel(current, role, {
+			workOverrides: context.workOverrides,
+			workFastOverrides: context.workFastOverrides,
+			fast: context.fast,
+			stepBinding: context.stepBinding,
+			isPainterVariant: context.isPainterVariant,
+		})
+		if (!slotCheck.ok) {
+			throw {
+				code:
+					slotCheck.reason === 'vision_required'
+						? 'vision_unsupported'
+						: 'invalid_config',
+				message: slotCheck.userMessage,
+			}
+		}
+		if (slotCheck.directRef) {
+			const direct = await resolveDirectProvider(slotCheck.directRef)
+			if (direct) {
+				return direct
+			}
+		}
+		const connection = await config.resolveTextModel(slotCheck.slot)
+		connection.thinkingLevel = slotCheck.resolved.thinkingLevel
+		if (slotCheck.resolved.vision && connection.vision === undefined) {
+			connection.vision = true
+		}
+		return {
+			model: buildTextModel(connection),
+			apiKey: connection.apiKey,
+		}
+	}
+	// 预检与派发绑定同一个配置源。readCrewConfig 只返回脱敏快照，不能验证密钥。
+	resolve.preflight = config.preflight
+	return resolve
+}
+
+export function createCrewToolContextFactory(deps: {
+	config: ConfigStore
+	onPreferenceChange?: (
+		workId: string,
+		revision: string,
+		planRevision: string,
+		changedFields: string[],
+	) => void
+	strictReplayOptions(): ReplayOptions | undefined
+}): NonNullable<CrewAppDependencies['toolContextFactory']> {
+	const { config, strictReplayOptions } = deps
+	return async (ctx) => {
+		const workDoc = await ctx.project.readOptional(
+			projectFiles.work(ctx.volumeId, ctx.workId),
+		)
+		const cfg = await config.get()
+		if ('configError' in cfg)
+			throw { code: 'invalid_config', message: '配置不可读。' }
+		const prefs = () => preferences(ctx.project, ctx.workId)
+		const writerConfigStore: WriterConfigStore = {
+			read: async () =>
+				prefs().writerOverride ?? (await config.resolveWriterDefaults()),
+			update: (change, options) =>
+				ctx.project.locks.withLock(`settings:${ctx.workId}`, async () => {
+					const before = await writerConfigStore.read()
+					const next = change(before)
+					options?.signal?.throwIfAborted()
+					const revision = ctx.project.store.runInTransaction(() => {
+						const rev = writePreferences(ctx.project, ctx.workId, {
+							writerOverride: next,
+						})
+						options?.onCommit?.(before)
+						return rev
+					})
+					const plan = evaluateWorkflowPlan(ctx.project, {
+						workId: ctx.workId,
+						volumeId: ctx.volumeId,
+					})
+					deps.onPreferenceChange?.(
+						ctx.workId,
+						String(revision),
+						plan.planRevision,
+						['writer'],
+					)
+					return next
+				}),
+		}
+		const migratedSettings = workDoc?.settings
+			? migrateWorkSettings(
+					effectiveWork(workDoc, prefs(), cfg.creationDefaults).settings,
+				)
+			: undefined
+		const customMarks = migratedSettings?.customMarks
+			? Object.keys(migratedSettings.customMarks)
+			: undefined
+		const targetDimensions =
+			migratedSettings?.outputResolution === '4K'
+				? {
+						portrait: { width: 2048, height: 3072 },
+						landscape: { width: 3840, height: 2160 },
+					}
+				: undefined
+		const sourceIndex: SourceIndexPort | undefined = hasSourceParagraphTable(
+			ctx.project.database,
+		)
+			? new SourceIndex(ctx.project.database)
+			: undefined
+		const imageEngine: ArtImageEngine = {
+			postprocessEnabled: false,
+			async renderImage(req): Promise<ArtImageRenderResult> {
+				req.signal?.throwIfAborted()
+				const baseImageConfig = await config.resolveImageModel()
+				const baseUrl = URL.parse(baseImageConfig.baseUrl)
+				if (
+					!baseUrl ||
+					(baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') ||
+					!baseImageConfig.apiKey ||
+					!baseImageConfig.model.trim()
+				) {
+					throw new AgentRuntimeError({
+						code: 'invalid_state',
+						title: '图片模型未配置',
+						message:
+							'请先在设置中配置图片接口地址（HTTP 或 HTTPS）、API Key 和模型名。',
+						suggestion: '前往设置页完成图片模型配置后重试。',
+						actions: ['open_settings'],
+						retryable: false,
+					})
+				}
+				const effectiveQuality =
+					req.quality === 'hd'
+						? 'high'
+						: req.quality === 'standard'
+							? 'medium'
+							: baseImageConfig.quality
+				const effectiveImageConfig = {
+					...baseImageConfig,
+					quality: effectiveQuality,
+				}
+				const caps = resolveImageCapabilities(
+					effectiveImageConfig.family,
+					effectiveImageConfig.model,
+					effectiveImageConfig.resolution,
+				)
+				const portrait = req.height > req.width
+				const requestSize = imageSize(
+					caps,
+					effectiveImageConfig.nativeMaxEdge,
+					portrait,
+				)
+				const refPngs = await Promise.all(
+					req.references.slice(0, caps.referenceLimit).map(async (ref) => {
+						req.signal?.throwIfAborted()
+						const meta = await sharp(ref.bytes).metadata()
+						if (meta.format === 'png') {
+							return ref.bytes
+						}
+						return sharp(ref.bytes).png().toBuffer()
+					}),
+				)
+				req.signal?.throwIfAborted()
+				const render = imageRenderer(effectiveImageConfig, {
+					signal: req.signal,
+					requestKey: req.requestKey,
+					onAccepted: req.onAccepted,
+					onDispatch: () =>
+						beginCrewUsage(ctx.project, {
+							requestKey: req.requestKey,
+							kind: 'image',
+							workId: ctx.workId,
+							sessionId: ctx.sessionId,
+							role: ctx.role,
+							model: effectiveImageConfig.model,
+							connection:
+								usageConnections.get(baseImageConfig)?.connection ??
+								effectiveImageConfig.baseUrl,
+						}),
+					replay: strictReplayOptions(),
+				})
+				const rendered = await render(
+					req.prompt,
+					refPngs,
+					requestSize,
+					req.transparent,
+				)
+				if ('error' in rendered) {
+					const { error } = rendered
+					if (error.code === 'cancelled' || req.signal?.aborted) {
+						throw (
+							req.signal?.reason ??
+							new DOMException('图片生成已取消。', 'AbortError')
+						)
+					}
+					if (error.code === 'moderation') {
+						return {
+							bytes: Buffer.alloc(0),
+							refusal: true,
+							refusalReason: error.message,
+						}
+					}
+					if (error.code === 'auth') {
+						throw new AgentRuntimeError({
+							code: 'auth_failed',
+							title: '图片模型鉴权失败',
+							message: error.message,
+							suggestion: '请检查图片接口地址、API Key 和模型名。',
+							actions: ['open_settings', 'switch_model'],
+							retryable: false,
+						})
+					}
+					if (rendered.doNotRegenerate || error.code === 'network') {
+						throw new AgentRuntimeError({
+							code: 'network_error',
+							title: '图片服务连接异常',
+							message: error.message,
+							suggestion: '请先核对这一次请求是否已经交付。',
+							actions: ['none'],
+							retryable: false,
+						})
+					}
+					if (error.code === 'not_found' || error.code === 'unsupported') {
+						throw new AgentRuntimeError({
+							code: 'model_unsupported',
+							title: '图片模型不可用',
+							message: error.message,
+							suggestion: '请检查图片模型名称或更换支持当前能力的模型。',
+							actions: ['open_settings', 'switch_model'],
+							retryable: false,
+						})
+					}
+					throw new AgentRuntimeError({
+						code: 'invalid_state',
+						title: '图片生成失败',
+						message: error.message,
+						suggestion: '请检查图片模型配置后重试。',
+						actions: ['open_settings', 'retry'],
+						retryable: false,
+					})
+				}
+
+				req.signal?.throwIfAborted()
+				let workingBytes = rendered.bytes
+				if (req.transparent && !(await hasTransparency(workingBytes))) {
+					try {
+						workingBytes = await removeBackground(workingBytes, req.signal)
+					} catch (error) {
+						if (!(error instanceof MattingUnavailableError)) {
+							throw error
+						}
+					}
+				}
+
+				req.signal?.throwIfAborted()
+				const meta = await sharp(workingBytes).metadata()
+				const fit =
+					meta.width &&
+					meta.height &&
+					Math.abs(meta.width / meta.height / (req.width / req.height) - 1) <=
+						0.01
+						? 'fill'
+						: 'cover'
+				const processed = await postprocess(
+					workingBytes,
+					{
+						mode: 'off',
+						tier: 'anime',
+						target: { width: req.width, height: req.height },
+						fit,
+					},
+					{ signal: req.signal },
+				)
+				req.signal?.throwIfAborted()
+				const webp = await sharp(processed).webp({ quality: 92 }).toBuffer()
+				return {
+					bytes: webp,
+					mimeType: 'image/webp',
+				}
+			},
+		}
+		return {
+			project: ctx.project,
+			workId: ctx.workId,
+			volumeId: ctx.volumeId,
+			imageEngine,
+			writerConfigStore,
+			roleSettings: cfg.production.roleSettings,
+			readRoleSettings: async () => {
+				const current = await config.get()
+				if ('configError' in current)
+					throw { code: 'invalid_config', message: '配置不可读。' }
+				return current.production.roleSettings
+			},
+			roleModelId: JSON.stringify([
+				cfg.production.roleModels?.[ctx.role],
+				cfg.assignments,
+			]),
+			creationDefaults: cfg.creationDefaults,
+			workflowPresets: cfg.workflowPresets,
+			onPreferenceChange: deps.onPreferenceChange,
+			...(customMarks ? { customMarks } : {}),
+			...(targetDimensions ? { targetDimensions } : {}),
+			...(sourceIndex ? { sourceIndex } : {}),
+		}
+	}
+}

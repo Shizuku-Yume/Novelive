@@ -1,0 +1,5 @@
+.confirmMessage {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	line-height: 1.7;
+}

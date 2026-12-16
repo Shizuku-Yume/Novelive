@@ -1,0 +1,34 @@
+/* 颜色选择：36px 方形控件壳包住原生 <input type="color">；
+   聚焦用 --shadow-focus 而非实线描边。 */
+.colorInputShell {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--control-h);
+	height: var(--control-h);
+	flex-shrink: 0;
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius-control);
+	background: var(--surface-raised);
+	overflow: hidden;
+}
+
+.colorInput {
+	width: 100%;
+	height: 100%;
+	padding: 0;
+	border: none;
+	background: transparent;
+	cursor: pointer;
+}
+
+.colorInput:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}
+
+.colorInput:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}

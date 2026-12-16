@@ -152,6 +152,7 @@ export const styleSchema = obj(
 		...entry,
 		description: str(),
 		narration: opt(str()),
+		negativePrompts: opt(arr(str())),
 		references: opt(arr(styleReference)),
 		// 画风来源（spec「画风怎么定」；均可选，旧工程照常读）：
 		// library = 创作者指定的画风库画风（记画风库 id 与复制时的版本）；

@@ -1,0 +1,36 @@
+/* 与选择框共用抬起纸面；键盘聚焦沿用 base 的柔和光晕。 */
+.input {
+	width: 100%;
+	min-width: 0;
+	height: var(--control-h);
+	padding-inline: var(--space-3);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-control);
+	background: var(--surface-raised);
+	box-shadow: var(--shadow-glass);
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 400;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-fast) var(--ease-out),
+		background var(--dur-fast) var(--ease-out);
+}
+
+.input:not(:disabled, :focus):hover {
+	border-color: var(--hairline-strong);
+}
+
+.input:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+.input[aria-invalid="true"] {
+	border-color: var(--color-error);
+	background: color-mix(
+		in srgb,
+		var(--color-error-container) 45%,
+		var(--surface-raised)
+	);
+}

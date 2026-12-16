@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LibraryStore as Store } from '../../packages/ui/src/shell/library-store'
+import type { LibraryStore as Store } from '../../packages/ui/src/features/library'
 // 注入最小 DOM（见 fixtures/mini-dom.ts）；必须在任何 React 求值之前。
 import '../fixtures/mini-dom'
 
@@ -10,7 +10,7 @@ import '../fixtures/mini-dom'
 const { act, createElement, useEffect } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { useLibraryStore } = await import(
-	'../../packages/ui/src/shell/library-store'
+	'../../packages/ui/src/features/library'
 )
 
 type NoveliveEvent = 'creator.ready' | 'creator.down' | 'event' | 'package.open'
@@ -369,7 +369,7 @@ describe('useLibraryStore', () => {
 			bridge.emit('event', {
 				scope: 'work',
 				scopeId: 'w1',
-				event: { type: 'production.snapshot', payload: {} },
+				event: { type: 'crew.summary', payload: {} },
 			})
 		}
 		await act(async () => {

@@ -224,6 +224,12 @@ importers:
       '@novelive/creator':
         specifier: workspace:*
         version: link:../../packages/creator
+      '@novelive/format':
+        specifier: workspace:*
+        version: link:../../packages/format
+      '@novelive/player':
+        specifier: workspace:*
+        version: link:../../packages/player
       '@novelive/ui':
         specifier: workspace:*
         version: link:../../packages/ui

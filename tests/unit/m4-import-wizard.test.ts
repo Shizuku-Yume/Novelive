@@ -1,4 +1,11 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compile } from '@earendil-works/pi-schema'
@@ -11,12 +18,15 @@ import {
 import sharp from 'sharp'
 import { afterEach, expect, test } from 'vitest'
 import { importCommands } from '../../packages/creator/src/contract/import'
+import { DomainProject } from '../../packages/creator/src/domain'
+import { SourceIndex } from '../../packages/creator/src/domain/source'
 import {
 	importFileProject,
 	readImportWizard,
 	reviseTxtProject,
 } from '../../packages/creator/src/import/wizard'
 import { Project } from '../../packages/creator/src/project'
+import { listUsage, workSpend } from '../../packages/creator/src/usage'
 import { projectFiles } from '../../packages/format/src/model'
 import {
 	documentXml,
@@ -765,4 +775,124 @@ test('duplicate visual idea references are deduplicated and rejected by the comm
 			visualIdea: { references: ['/tmp/a.png', '/tmp/b.png'] },
 		}),
 	).toBe(true)
+})
+test('importFileProject initializes unified DomainProject project.db without editor.db split-brain', async () => {
+	const root = await workspace()
+	const sourcePath = join(root, 'novel.md')
+	await writeFile(
+		sourcePath,
+		'# 第一章 雨夜\n\n灯火摇曳，雨滴敲打窗棂。\n\n# 第二章 晨曦\n\n雾气散去。\n',
+	)
+	const result = await importFileProject({
+		sourcePath,
+		folder: root,
+		title: '统一库测试',
+	})
+	if (result.status !== 'ready') throw new Error('Expected ready')
+
+	// Opening via DomainProject succeeds immediately with work, chapters, plan, anchor sessions & source_paragraph
+	using domain = await DomainProject.open(result.projectDir)
+	const work = domain.store.getWork(result.workId)
+	expect(work).toMatchObject({
+		workId: result.workId,
+		title: '统一库测试',
+		status: 'idle',
+		revision: 1,
+	})
+	const chapters = domain.store.listChapters(result.workId)
+	expect(
+		chapters.map((c) => [c.chapterId, c.seq, c.status, c.published]),
+	).toEqual([
+		['ch0001', 1, 'pending', false],
+		['ch0002', 2, 'pending', false],
+	])
+	const plan = domain.store.getWorkflowPlan(
+		result.workId,
+		'work',
+		result.workId,
+	)
+	expect(plan?.steps.length).toBeGreaterThan(0)
+	const producer = domain.store.findSessionByAnchor(
+		result.workId,
+		'producer',
+		'work',
+		result.workId,
+	)
+	const imported = domain.database
+		.prepare(
+			'SELECT DISTINCT import_id FROM source_anchor WHERE source_work_id=?',
+		)
+		.all(result.workId)
+	expect(imported).toHaveLength(1)
+	expect(imported[0].import_id).not.toBe(result.workId)
+	const archivist = domain.store.findSessionByAnchor(
+		result.workId,
+		'archivist',
+		'import',
+		String(imported[0].import_id),
+	)
+	expect(producer).toBeDefined()
+	expect(archivist).toBeDefined()
+	if (!producer) throw new Error('Expected producer session')
+	expect(domain.store.listSessionEntries(producer.sessionId)).toHaveLength(1)
+
+	const hits = new SourceIndex(domain.database).search(
+		result.workId,
+		'雨滴敲打',
+	)
+	expect(hits.hits).toHaveLength(1)
+	expect(hits.hits[0]?.chapterId).toBe('ch0001')
+
+	// Record usage & stale asset via DomainProject and verify usage.list/workSpend read them without editor.db
+	domain.store.recordUsage({
+		workId: result.workId,
+		sessionId: producer.sessionId,
+		role: 'writer',
+		model: 'test-model',
+		connection: 'Provider / Fast',
+		inputTokens: 120,
+		outputTokens: 45,
+		requestKey: 'test-writer-request',
+		kind: 'text',
+		now: 123456,
+	})
+	domain.store.upsertAsset({
+		workId: result.workId,
+		assetId: 'hero/base',
+		kind: 'character',
+		scopeLevel: 'work',
+		scopeId: result.workId,
+		filePath: 'assets/hero/base.webp',
+		status: 'stale',
+	})
+
+	// Project.open must NOT spawn editor.db
+	using opened = await Project.open(result.projectDir)
+	expect(opened.root).toBe(result.projectDir)
+	expect(await readdir(result.projectDir)).not.toContain('editor.db')
+
+	const profile = join(root, 'profile')
+	await mkdir(join(profile, 'projects'), { recursive: true })
+	await writeFile(join(profile, 'projects', result.workId), result.projectDir)
+
+	const usage = await listUsage(profile)
+	expect(usage.records).toHaveLength(1)
+	expect(usage.records[0]?.usage).toMatchObject({
+		kind: 'text',
+		phase: 'write',
+		provider: 'Provider',
+		connection: 'Provider / Fast',
+		inputTokens: 120,
+		outputTokens: 45,
+		requestCount: 1,
+	})
+	expect(usage.staleAssets).toEqual([
+		{ workId: result.workId, assetKey: 'hero/base' },
+	])
+	const spend = await workSpend(profile, result.workId)
+	expect(spend.totals).toMatchObject({
+		inputTokens: 120,
+		outputTokens: 45,
+		requestCount: 1,
+	})
 })

@@ -1,0 +1,78 @@
+/* T1 标准页：居中限宽 1280px，页头固定，内容独立滚动。 */
+
+.page {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	width: min(calc(100% - var(--space-6)), var(--container-max));
+	margin-inline: auto;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.header {
+	flex: none;
+	margin-bottom: var(--space-5);
+	padding-block-start: calc(
+		var(--space-6) +
+		var(--shell-title-block-offset, 0px)
+	);
+	padding-inline-start: var(--shell-title-inline-offset, 0px);
+}
+
+.backRow {
+	margin-bottom: var(--space-3);
+}
+
+.headRow {
+	display: flex;
+	flex-wrap: var(--shell-heading-wrap, nowrap);
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-4);
+	min-width: 0;
+}
+
+.title {
+	min-width: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-32);
+	font-weight: 700;
+	line-height: 1.4;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: var(--shell-heading-wrap, nowrap);
+	max-width: 100%;
+	flex: none;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.scroll {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+}
+
+.content {
+	min-width: 0;
+	min-height: 100%;
+}
+
+.staticContent {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+	overflow: hidden;
+}
+
+@media (max-width: 900px) {
+	.headRow,
+	.actions {
+		flex-wrap: wrap;
+	}
+}

@@ -1,0 +1,22 @@
+{
+	"{{count}} 章": "{{count}} chapters",
+	"出处索引": "Citation index",
+	"剧本": "Script",
+	"原文": "Source",
+	"原文插图": "Original illustration",
+	"引用给制作组": "Quote to crew",
+	"插图暂不可用": "Illustration unavailable",
+	"搜索全系列原文": "Search the entire series",
+	"搜索结果": "Search results",
+	"更多结果": "More results",
+	"本卷暂无出处。可在原文中选中文字查找。": "No citations in this volume. Select a passage to locate it.",
+	"本章暂无原文。": "No source text for this chapter.",
+	"术语": "Term",
+	"查出处": "Locate source",
+	"没有找到相关段落。": "No matching passages.",
+	"第 {{n}} 段": "Paragraph {{n}}",
+	"结束搜索": "Close search",
+	"设定依据": "Story evidence",
+	"译名": "Translation",
+	"返回原文": "Back to source"
+}

@@ -1,0 +1,34 @@
+/* ---- 悬停操作区：平时隐藏，悬停/聚焦图格或自身时浮现 ---- */
+.tileActions {
+	position: absolute;
+	bottom: var(--space-2);
+	right: var(--space-2);
+	display: flex;
+	gap: var(--space-1);
+	z-index: 2;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+[data-tile-frame]:is(:hover, :focus-within) .tileActions,
+.tileActions:is(:hover, :focus-within) {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+.tileActions :where(button) {
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-raised);
+}
+
+.tileActions :where(button):hover:not(:disabled) {
+	background: var(--color-surface-container-highest);
+}
+
+@media (hover: none), (pointer: coarse) {
+	.tileActions {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}

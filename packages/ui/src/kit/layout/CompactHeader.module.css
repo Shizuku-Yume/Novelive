@@ -1,0 +1,59 @@
+/* T2 紧凑页头：固定 64px 高，左返回按钮 + 20px 标题 + 单行截断上下文 + 分段标签 + 右侧操作。 */
+
+.header {
+	display: flex;
+	flex-wrap: var(--shell-heading-wrap, nowrap);
+	flex: none;
+	align-items: center;
+	gap: var(--space-4);
+	min-height: var(--compact-head-h);
+	padding-inline-start: var(--shell-title-inline-offset, 0px);
+	margin-block-start: var(--shell-title-block-offset, 0px);
+	min-width: 0;
+}
+
+.title {
+	flex: none;
+	font-family: var(--font-display);
+	font-size: var(--text-20);
+	font-weight: 700;
+	line-height: 1.4;
+	white-space: nowrap;
+}
+
+.context {
+	min-width: 0;
+	overflow: hidden;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.spacer {
+	flex: 1;
+	min-width: 0;
+}
+
+.tabs {
+	display: flex;
+	flex: none;
+	align-items: center;
+	min-width: 0;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: var(--shell-heading-wrap, nowrap);
+	max-width: 100%;
+	flex: none;
+	align-items: center;
+	gap: var(--space-4);
+}
+
+@media (max-width: 1399px) {
+	.header,
+	.actions {
+		gap: var(--space-3);
+	}
+}

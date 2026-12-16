@@ -6,33 +6,33 @@ import {
 	projectFiles,
 	type WorkSettings,
 } from '@novelive/format/model'
-import { ImportFailureError } from '../../contract/errors'
-import type { Project } from '../../project'
-import { SourceIndex } from '../../source-index'
-import { decodeTxt, type TxtEncoding } from './encoding'
+import { ImportFailureError } from '../../app/import-errors'
+import { createPresetWorkflowSteps } from '../../crew'
+import { indexImportedSource } from '../../domain/source'
 import {
+	decodeTxt,
 	type HeadingRule,
 	parseTxt,
+	type TxtEncoding,
 	type TxtStructure,
 	type TxtVolume,
-} from './structure'
+} from '../../infra/import'
+import { type Project, seedImportedWorkInDomainDb } from '../../project'
 
 export {
 	decodeTxt,
 	detectTxtEncoding,
 	encodings,
-	isDecodeError,
-	type TxtEncoding,
-	TxtEncodingError,
-} from './encoding'
-export {
 	type HeadingRule,
 	headingRules,
+	isDecodeError,
 	MAX_CHAPTER_CHARS,
 	parseTxt,
+	type TxtEncoding,
+	TxtEncodingError,
 	type TxtStructure,
 	type TxtVolume,
-} from './structure'
+} from '../../infra/import'
 
 export interface TxtImportOptions {
 	title: string
@@ -94,17 +94,35 @@ export async function importTxt(
 		structure,
 	}
 	await project.writeFile(projectFiles.original('txt'), bytes)
-	await writeTxtLayout(project, structure.volumes, {
+	const writtenWorks = await writeTxtLayout(project, structure.volumes, {
 		title: options.title,
 		language,
 		signal: options.signal,
 	})
+	indexImportedSource(project.database, writtenWorks)
+	for (const item of writtenWorks) {
+		seedImportedWorkInDomainDb(project.database, {
+			workId: item.workId,
+			volumeId: item.volumeId,
+			title: options.title,
+			chapters: item.chapters,
+			sourceFormat: 'txt',
+			volumeCount: writtenWorks.length,
+			workflowSteps: createPresetWorkflowSteps('default'),
+		})
+	}
 	await project.write(projectFiles.importReport, report)
 	await project.write(projectFiles.series, {
 		...series,
 		volumeIds: structure.volumes.map((volume) => volume.volumeId),
 	})
 	return report
+}
+
+export interface WrittenVolumeLayout {
+	volumeId: string
+	workId: string
+	chapters: TxtVolume['chapters']
 }
 
 export async function writeTxtLayout(
@@ -118,12 +136,17 @@ export async function writeTxtLayout(
 		/** 取消信号：命中即抛 `{code:'cancelled'}`，调用方负责回滚（IMP-3）。 */
 		signal?: AbortSignal
 	},
-) {
+): Promise<WrittenVolumeLayout[]> {
 	// 每个卷/章写边界都检查取消：中断时正在写的卷是半成品，由 revise 的
 	// 搬开-恢复路径或 import 的整体回滚负责清理，这里只管尽快停笔。
 	const checkAborted = () => {
 		if (options.signal?.aborted) throw { code: 'cancelled', message: '已取消' }
 	}
+	const result: Array<{
+		volumeId: string
+		workId: string
+		chapters: TxtVolume['chapters']
+	}> = []
 	for (const [index, volume] of volumes.entries()) {
 		checkAborted()
 		const workId = options.workIds?.[index] ?? randomUUID()
@@ -170,11 +193,12 @@ export async function writeTxtLayout(
 				projectFiles.chapterNotes(chapter.chapterId),
 				chapter.notes.join('\n') + (chapter.notes.length ? '\n' : ''),
 			)
-			new SourceIndex(project.database).updateChapter(
-				workId,
-				chapter.chapterId,
-				chapter.paragraphs,
-			)
 		}
+		result.push({
+			volumeId: volume.volumeId,
+			workId,
+			chapters: volume.chapters,
+		})
 	}
+	return result
 }

@@ -1,0 +1,13 @@
+/* T2 悬浮工作台面板：圆角 20px、sunken 底、1px hairline 描边与微影。 */
+
+.panel {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	background: var(--surface-sunken);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-shell);
+	box-shadow: var(--shadow-glass);
+	overflow: hidden;
+}

@@ -14,14 +14,22 @@ const root = join(__dirname, '..', '..')
 const read = (path: string) => readFileSync(join(root, path), 'utf8')
 
 function componentCssFiles(): string[] {
-	const dir = join(root, 'packages/ui/src/components')
-	return readdirSync(dir)
-		.filter((name) => name.endsWith('.css'))
-		.map((name) => join(dir, name))
+	// kit 原语的 CSS Module 按 controls/content/… 分子目录，递归收集
+	const kit = join(root, 'packages/ui/src/kit')
+	const out: string[] = []
+	const walk = (dir: string) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name)
+			if (entry.isDirectory()) walk(path)
+			else if (entry.name.endsWith('.css')) out.push(path)
+		}
+	}
+	walk(kit)
+	return out
 }
 
 describe('transition: all 禁令（D6）', () => {
-	it('packages/ui/src/components 下没有任何 transition: all / transition-property: all', () => {
+	it('packages/ui/src/kit 下没有任何 transition: all / transition-property: all', () => {
 		const offenders: string[] = []
 		for (const file of componentCssFiles()) {
 			// 跨整份文件匹配：声明值可能折行，逐行扫描会漏掉
@@ -39,7 +47,7 @@ describe('transition: all 禁令（D6）', () => {
 })
 
 describe('reduced-motion 单一全局覆写（D6）', () => {
-	it('base.css 有全局收敛块，且 components 下没有第二处局部覆写', () => {
+	it('base.css 有全局收敛块，且 kit 下没有第二处局部覆写', () => {
 		const base = read('packages/ui/src/styles/base.css')
 		const mediaIndex = base.indexOf('@media (prefers-reduced-motion: reduce)')
 		expect(mediaIndex).toBeGreaterThanOrEqual(0)

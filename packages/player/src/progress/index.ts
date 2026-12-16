@@ -2,7 +2,6 @@ import type { CompiledAction } from '@novelive/format/script'
 import {
 	type ActivePerformance,
 	historyLimit,
-	manualSaveSlots,
 	type PlaybackHistory,
 	type PlaybackMode,
 	type SaveEntry,
@@ -25,12 +24,8 @@ export function captureSnapshot(
 
 export function slotKey(slot: SaveSlot): string {
 	if (slot.kind === 'quick') return 'quick'
-	if (
-		!Number.isInteger(slot.slot) ||
-		slot.slot < 1 ||
-		slot.slot > manualSaveSlots
-	)
-		throw new RangeError('存档槽位必须在 1 到 60 之间')
+	if (!Number.isSafeInteger(slot.slot) || slot.slot < 1)
+		throw new RangeError('存档槽位必须是正整数')
 	return `manual-${slot.slot}`
 }
 

@@ -1,0 +1,38 @@
+/* 开关：38×22 轨道 + 16px 滑块。OFF 轨道用 --color-outline（≥3:1 边界），
+   滑块为抬起面、无投影（对齐 v8 原型 group-d.js:849）。 */
+.toggle {
+	position: relative;
+	width: var(--toggle-w);
+	height: var(--toggle-h);
+	flex-shrink: 0;
+	border-radius: var(--radius-full);
+	background: var(--color-outline);
+	transition: background var(--dur-base) var(--ease-out);
+	cursor: pointer;
+}
+
+.toggleOn {
+	background: var(--color-primary);
+}
+
+.toggle:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.knob {
+	position: absolute;
+	top: var(--space-px-3);
+	left: var(--space-px-3);
+	width: var(--toggle-knob);
+	height: var(--toggle-knob);
+	border-radius: var(--radius-full);
+	background: var(--surface-raised);
+	box-shadow: none;
+	transition: left var(--dur-base) var(--ease-out);
+}
+
+.toggleOn .knob {
+	left: calc(var(--toggle-w) - var(--toggle-knob) - var(--space-px-3));
+	background: var(--color-on-primary);
+}

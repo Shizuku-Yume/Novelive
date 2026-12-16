@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { compile } from '@earendil-works/pi-schema'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { importExtractionSchema } from '../../packages/creator/src/contract/import'
 import { extractPdf } from '../../packages/creator/src/import/pdf'
 import { parseTxt } from '../../packages/creator/src/import/txt/structure'
@@ -226,3 +228,50 @@ test.each([
 		expect(result.book.volumes[0].chapters[0].paragraphs).toEqual(paragraphs)
 	},
 )
+
+test('extracts CJK PDFs when pdfjs-dist runs inside an Electron utilityProcess', async () => {
+	const require = createRequire(import.meta.url)
+	const pdfEntry = pathToFileURL(
+		require.resolve('pdfjs-dist/legacy/build/pdf.mjs'),
+	).href
+	const electronDesc = Object.getOwnPropertyDescriptor(
+		process.versions,
+		'electron',
+	)
+	const typeDesc = Object.getOwnPropertyDescriptor(process, 'type')
+	Object.defineProperty(process.versions, 'electron', {
+		value: '45.4.1',
+		configurable: true,
+	})
+	Object.defineProperty(process, 'type', {
+		value: 'utility',
+		configurable: true,
+	})
+	vi.resetModules()
+	vi.doMock(
+		'pdfjs-dist/legacy/build/pdf.mjs',
+		() => import(`${pdfEntry}?electron-utility-process`),
+	)
+	try {
+		// Re-load the module graph after faking Electron's utilityProcess globals
+		// so pdfjs-dist evaluates its top-level `isNodeJS` check in that mode.
+		const { extractPdf: extractInUtility } = await import(
+			'../../packages/creator/src/infra/import/parsers/pdf'
+		)
+		const result = await extractInUtility(await fixture('sparse-folios'))
+		if (result.status !== 'ready') throw new Error('Expected text PDF')
+		expect(result.book.volumes[0].chapters[0].paragraphs).toEqual([
+			'正文。',
+			'跨页正文。',
+			'末页正文。',
+		])
+	} finally {
+		vi.doUnmock('pdfjs-dist/legacy/build/pdf.mjs')
+		vi.resetModules()
+		if (electronDesc)
+			Object.defineProperty(process.versions, 'electron', electronDesc)
+		else Reflect.deleteProperty(process.versions, 'electron')
+		if (typeDesc) Object.defineProperty(process, 'type', typeDesc)
+		else Reflect.deleteProperty(process, 'type')
+	}
+})

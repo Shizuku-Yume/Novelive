@@ -2,7 +2,6 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import ts from 'typescript'
 import { isFsError } from '../../packages/creator/src/fs-error'
-import { requireWhitelistedModels } from '../eval/lib/models'
 
 export const root = join(import.meta.dirname, '../..')
 export const localeDir = join(root, 'packages/ui/src/locales')
@@ -18,7 +17,7 @@ export function namespaceOf(file: string) {
 	const parts = relative(root, file).split(sep)
 	if (parts[0] === 'apps') return 'main'
 	const [area, name] = parts.slice(3)
-	if (area === 'pages' || area === 'panels') return name
+	if (area === 'pages' || area === 'panels' || area === 'features') return name
 	return name === undefined ? 'shell' : area
 }
 
@@ -29,7 +28,7 @@ function files(dir: string): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
 		const path = join(dir, entry.name)
 		if (entry.isDirectory())
-			return ['locales', 'i18n'].includes(entry.name) ? [] : files(path)
+			return ['dev', 'i18n', 'locales'].includes(entry.name) ? [] : files(path)
 		return /\.tsx?$/.test(entry.name) && !entry.name.endsWith('.d.ts')
 			? [path]
 			: []
@@ -46,6 +45,7 @@ export function collect(): Collected {
 	const messages: Record<string, Set<string>> = {}
 	const scopes: Collected['scopes'] = []
 	const stray: string[] = []
+	const hasText = (text: string) => cjk.test(text) && text.trim() !== ''
 	for (const file of sources.flatMap(files)) {
 		const text = readFileSync(file, 'utf8')
 		const ns = namespaceOf(file)
@@ -69,23 +69,52 @@ export function collect(): Collected {
 				const name = node.expression.text
 				const key = node.arguments[0].text
 				if (name === 't' || name === 'msg') {
-					messages[ns] ??= new Set()
-					messages[ns].add(key)
-					node.arguments.slice(1).forEach(visit)
+					let target = ns
+					const options = node.arguments[1]
+					if (
+						name === 't' &&
+						options &&
+						ts.isObjectLiteralExpression(options)
+					) {
+						for (const prop of options.properties) {
+							if (
+								ts.isPropertyAssignment(prop) &&
+								(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+								prop.name.text === 'ns' &&
+								ts.isStringLiteralLike(prop.initializer)
+							)
+								target = prop.initializer.text
+						}
+					}
+					messages[target] ??= new Set()
+					messages[target].add(key)
+					for (let i = 1; i < node.arguments.length; i++)
+						visit(node.arguments[i])
 					return
 				}
 				if (name === 'scoped')
 					scopes.push({ file: where(node), scope: key, expected: ns })
 			}
 			if (
+				(ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) &&
+				ts.isNewExpression(node.parent) &&
+				ts.isIdentifier(node.parent.expression) &&
+				node.parent.expression.text === 'RegExp' &&
+				node.parent.arguments?.[0] === node
+			) {
+				// Skip the pattern itself, not expressions inside its interpolations.
+				ts.forEachChild(node, visit)
+				return
+			}
+			if (
 				(ts.isStringLiteralLike(node) || ts.isJsxText(node)) &&
-				cjk.test(node.text)
+				hasText(node.text)
 			)
 				stray.push(`${where(node)} ${node.text.trim()}`)
 			if (
 				ts.isTemplateExpression(node) &&
 				[node.head, ...node.templateSpans.map((span) => span.literal)].some(
-					(part) => cjk.test(part.text),
+					(part) => hasText(part.text),
 				)
 			)
 				stray.push(`${where(node)} ${node.getText()}`)
@@ -125,14 +154,24 @@ export function extract() {
 		mkdirSync(join(localeDir, locale), { recursive: true })
 		for (const [ns, keys] of Object.entries(messages)) {
 			const current = readLocale(locale, ns)
+			const messageKeys = new Set(keys)
+			const pluralKeys =
+				locale === sourceLocale
+					? []
+					: Object.keys(current).filter((key) => {
+							const match = /^(.*)_(one|other)$/.exec(key)
+							return match !== null && messageKeys.has(match[1])
+						})
 			const next = Object.fromEntries(
-				keys.flatMap((key) =>
-					locale === sourceLocale
-						? [[key, key]]
-						: key in current
-							? [[key, current[key]]]
-							: [],
-				),
+				[...keys, ...pluralKeys]
+					.sort()
+					.flatMap((key) =>
+						locale === sourceLocale
+							? [[key, key]]
+							: key in current
+								? [[key, current[key]]]
+								: [],
+					),
 			)
 			writeFileSync(join(localeDir, locale, `${ns}.json`), json(next))
 		}
@@ -168,7 +207,10 @@ ${locales
 			`\t${/^[\w$]+$/.test(locale) ? locale : `'${locale}'`}: {\n${Object.keys(
 				messages,
 			)
-				.map((ns) => `\t\t${ns}: ${id(locale, ns)},`)
+				.map(
+					(ns) =>
+						`\t\t${/^[\w$]+$/.test(ns) ? ns : `'${ns}'`}: ${id(locale, ns)},`,
+				)
 				.join('\n')}\n\t},`,
 	)
 	.join('\n')}
@@ -195,6 +237,11 @@ const guides: Record<(typeof targetLocales)[number], string> = {
 	ja: 'Japanese (ja). Use natural Japanese software UI wording: concise noun labels for buttons and headings, です/ます for full sentences, and 全角 punctuation where Japanese uses it.',
 }
 
+const TRANSLATION_MODEL_WHITELIST = new Set([
+	'devin-swe-2-1',
+	'deepseek-v4.1-flash',
+])
+
 /**
  * The model translation calls are made with: `NL_TRANSLATE_MODEL` or the
  * default. Validated against the eval whitelist before anything is sent —
@@ -203,10 +250,11 @@ const guides: Record<(typeof targetLocales)[number], string> = {
  */
 export function translationModel(env: { NL_TRANSLATE_MODEL?: string }): string {
 	const model = env.NL_TRANSLATE_MODEL ?? 'devin-swe-2-1'
-	requireWhitelistedModels([model], 'NL_TRANSLATE_MODEL')
+	if (!TRANSLATION_MODEL_WHITELIST.has(model)) {
+		throw new Error(`Model "${model}" is not on the eval whitelist`)
+	}
 	return model
 }
-
 async function translateBatch(
 	locale: (typeof targetLocales)[number],
 	ns: string,

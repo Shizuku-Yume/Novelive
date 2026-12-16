@@ -1,0 +1,218 @@
+/* KitCompositeViews：数据/反馈/比较/会话整页演示的局部排版。
+   仅允许 Token 尺寸、间距、颜色与圆角；原语自身样式由 kit 层负责。 */
+
+.stack {
+	display: grid;
+	gap: var(--space-6);
+	align-content: start;
+	min-width: 0;
+}
+
+.sec {
+	display: grid;
+	gap: var(--space-3);
+	align-content: start;
+	min-width: 0;
+}
+
+.colHeading {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-18);
+	font-weight: 700;
+	line-height: 1.4;
+	color: var(--color-on-surface);
+}
+
+.paneStack {
+	display: grid;
+	gap: var(--space-3);
+	align-content: start;
+	min-width: 0;
+}
+
+.scriptBody {
+	display: grid;
+	gap: var(--space-4);
+	align-content: start;
+	min-width: 0;
+}
+
+.scriptLine {
+	margin: 0;
+	font-size: var(--text-14);
+	line-height: 1.75;
+	color: var(--color-on-surface);
+}
+
+.secHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+	min-width: 0;
+}
+
+.inlineRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	min-width: 0;
+}
+
+.note {
+	margin: 0;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	line-height: 1.65;
+}
+
+.orderReadout {
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+	font-variant-numeric: tabular-nums;
+}
+
+/* ---- SortableList 场次卡片 ---- */
+
+.sortRow {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-3);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-inset);
+	background: var(--surface-raised);
+}
+
+.sortCode {
+	min-width: var(--chapter-num-w);
+	text-align: center;
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+	font-variant-numeric: tabular-nums;
+}
+
+.sortTitle {
+	flex: 1;
+	min-width: 0;
+	font-size: var(--text-14);
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sortMeta {
+	flex: none;
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+}
+
+/* ---- ChapterNav 500 章虚拟滚动容器 ---- */
+
+.scaleShell {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.scaleHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	flex: none;
+}
+
+.scaleBody {
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+}
+
+/* ---- Usage 加载骨架展示 ---- */
+
+.loadingBox {
+	display: grid;
+	gap: var(--space-3);
+	padding: var(--space-4);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	background: var(--surface-sunken);
+}
+
+/* ---- Chat 背景舞台卡片（用于验证悬浮 ChatPanel 不挤压宽度） ---- */
+
+.chatUnderlay {
+	display: grid;
+	gap: var(--space-5);
+	align-content: start;
+	width: 100%;
+	min-width: 0;
+}
+
+.stageCard {
+	position: relative;
+	overflow: hidden;
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-card);
+	background: var(--stage-frame);
+}
+
+.stageArt {
+	display: block;
+	width: 100%;
+	max-height: var(--image-max-h);
+	object-fit: cover;
+}
+
+.stageCaption {
+	display: grid;
+	gap: var(--space-2);
+	padding: var(--space-4) var(--space-5);
+	background: var(--stage-panel);
+	color: var(--stage-text);
+}
+
+.stageSpeaker {
+	font-size: var(--text-13);
+	font-weight: 700;
+	color: var(--stage-accent);
+}
+
+.stageLine {
+	margin: 0;
+	font-size: var(--text-16);
+	line-height: 1.65;
+}
+
+/* ---- 预览图框 ---- */
+
+.previewImg {
+	display: block;
+	width: 100%;
+	max-height: var(--image-max-h);
+	object-fit: contain;
+	border-radius: var(--radius-media-tile);
+	background: var(--surface-sunken);
+}
+
+/* ---- Dialog / Drawer 正文排版 ---- */
+
+.dialogBody {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.dialogParagraph {
+	margin: 0;
+	font-size: var(--text-14);
+	line-height: 1.7;
+	color: var(--color-on-surface);
+}

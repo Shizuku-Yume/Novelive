@@ -1,0 +1,97 @@
+.frame {
+	display: grid;
+	align-content: start;
+	gap: var(--space-4);
+	min-width: 0;
+}
+
+.index {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.index > h2 {
+	padding: var(--space-3);
+	font-size: var(--text-16);
+	font-weight: 700;
+	line-height: 1.4;
+}
+
+.actions > h2 {
+	font-size: var(--text-20);
+	font-weight: 700;
+	line-height: 1.4;
+}
+
+.issueLocation {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.strip {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	min-width: 0;
+	padding-block: var(--space-1);
+}
+
+.mainPreview {
+	justify-self: start;
+	max-width: 100%;
+}
+
+.planRows {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-5);
+}
+
+.planRows > div {
+	display: grid;
+	align-content: start;
+	gap: var(--space-2);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.actions {
+	display: grid;
+	align-content: start;
+	gap: var(--space-4);
+	overflow-wrap: anywhere;
+}
+
+.recovery {
+	display: grid;
+	gap: var(--space-3);
+	margin: var(--space-1) 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.recovery li {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.recoveryAction {
+	width: 100%;
+	height: auto;
+	min-height: var(--control-h);
+	padding-block: var(--space-1);
+	white-space: normal;
+	text-align: center;
+}
+
+@media (max-width: 1279px) {
+	.indexPane {
+		max-width: var(--asset-index-max);
+	}
+
+	.actionsPane {
+		max-width: var(--asset-actions-max);
+	}
+}

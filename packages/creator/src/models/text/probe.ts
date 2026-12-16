@@ -1,16 +1,16 @@
 import type { Api, Context, ImageContent, Model } from '@earendil-works/pi-ai'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
-import type {
-	CapabilityCheck,
-	ModelCapability,
-	TextCapabilities,
-} from '../../agent/policy.js'
 import { TextModelError, textResultError } from './errors.js'
 import {
 	buildTextModel,
 	type TextConnection,
 	textConnectionImage,
 } from './model.js'
+import type {
+	CapabilityCheck,
+	ModelCapability,
+	TextCapabilities,
+} from './policy.js'
 import {
 	createTextStream,
 	type StreamPolicy,

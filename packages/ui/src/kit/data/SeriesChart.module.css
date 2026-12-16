@@ -1,0 +1,174 @@
+/* 多系列用量图表：系列色严格 --c1..--c6（data-c / .s0..s5），
+   桶位读数层用真实 button 覆盖在 svg 上（键盘聚焦/点击钉住读数） */
+
+.chart {
+	position: relative;
+	min-width: 0;
+	border-radius: var(--radius-card);
+	background: var(--surface-raised);
+	box-shadow:
+		inset 0 0 0 1px var(--glass-border),
+		var(--shadow-glass);
+}
+
+.head {
+	position: absolute;
+	inset: var(--space-5) var(--space-5) auto;
+	z-index: 1;
+	pointer-events: none;
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--space-4);
+}
+
+.legend {
+	display: flex;
+	min-width: 0;
+	gap: var(--space-5);
+	margin: 0;
+	padding: 0;
+	font-size: var(--text-13);
+	list-style: none;
+	pointer-events: auto;
+}
+
+.legendItem {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.swatch {
+	flex: none;
+	width: var(--space-px-10);
+	height: var(--space-px-10);
+	border-radius: calc(var(--radius-tag) / 2);
+}
+
+.swatch[data-c="1"] {
+	background: var(--c1);
+}
+.swatch[data-c="2"] {
+	background: var(--c2);
+}
+.swatch[data-c="3"] {
+	background: var(--c3);
+}
+.swatch[data-c="4"] {
+	background: var(--c4);
+}
+.swatch[data-c="5"] {
+	background: var(--c5);
+}
+.swatch[data-c="6"] {
+	background: var(--c6);
+}
+
+.legendLabel {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.readout {
+	flex: none;
+	max-width: min(var(--modal-wide-w), calc(100% - var(--pane-w-index)));
+	font-size: var(--text-13);
+	line-height: 1.5;
+	color: var(--color-on-surface-variant);
+	text-align: end;
+	overflow-wrap: anywhere;
+	pointer-events: none;
+}
+
+.readout[data-multiple] {
+	background: var(--surface-overlay);
+	border-radius: var(--radius-control);
+	box-shadow: var(--shadow-pop);
+	padding: var(--space-2) var(--space-3);
+}
+
+.frame {
+	position: relative;
+	height: var(--chart-h);
+}
+
+.svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.s0 {
+	fill: var(--c1);
+	stroke: var(--c1);
+}
+.s1 {
+	fill: var(--c2);
+	stroke: var(--c2);
+}
+.s2 {
+	fill: var(--c3);
+	stroke: var(--c3);
+}
+.s3 {
+	fill: var(--c4);
+	stroke: var(--c4);
+}
+.s4 {
+	fill: var(--c5);
+	stroke: var(--c5);
+}
+.s5 {
+	fill: var(--c6);
+	stroke: var(--c6);
+}
+
+.svg rect {
+	stroke: none;
+}
+
+.crown {
+	clip-path: inset(0 round var(--radius-tag) var(--radius-tag) 0 0);
+}
+
+.linePath {
+	fill: none;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+
+.gridline {
+	stroke: var(--hairline);
+}
+
+.tick {
+	fill: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.hit {
+	position: absolute;
+	top: var(--pad-top);
+	left: var(--hx);
+	width: var(--hw);
+	height: var(--hit-h);
+	border-radius: var(--radius-tag);
+}
+
+.hit:hover,
+.hit[data-active] {
+	background: var(--accent-wash);
+}
+
+.empty {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: var(--chart-h);
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}

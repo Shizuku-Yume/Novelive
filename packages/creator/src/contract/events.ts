@@ -11,17 +11,21 @@ import {
 	str,
 } from '@earendil-works/pi-schema'
 import { entityId } from '@novelive/format/model'
-import { chatJobEventSchema, chatMessageSchema } from './chat'
 
-export { chatJobEventSchema } from './chat'
-
+import { assetEventSchemas } from './assets'
+import { crewEventSchemas } from './crew'
+import { decisionEventSchemas } from './decisions'
 import {
-	productionChapterRecordEvent,
-	productionChapterRecordEventSchema,
-	productionQueueEvent,
-	productionQueueEventSchema,
-	productionSnapshotEventSchema,
-} from './production'
+	type CapabilityEventModule,
+	composeEventRegistry,
+} from './event-assembly'
+import { importEventSchemas } from './import'
+import { itemEventSchemas } from './items'
+import { libraryEventSchemas } from './library'
+import { queueEventSchemas } from './queue'
+import { sessionEventSchemas } from './sessions'
+import { styleLibraryEventSchemas } from './style-library'
+import { usageEventSchemas } from './usage'
 
 /**
  * Payload schema of every creator event kind. The transport envelope stays
@@ -29,29 +33,13 @@ import {
  * publication and what receiver-side boundaries validate before dispatch
  * (`validatedEvent`). Unknown kinds fail validation: every event crossing a
  * boundary must carry a schema-defined payload.
+ *
+ * 事件分片仍按能力归位：usage/styleLibrary/crew/sessions/assets/import/
+ * library 的事件表住在各自分片里，这里只保留无专属分片的 work/actions
+ * 事件与 config.changed（其能力分片 models.ts 经 transport.ts 反向依赖
+ * 本文件，迁入即成环），再在 `CONTRACT_EVENT_MODULES` 统一登记。
  */
 
-const id = str({ minLength: 1 })
-
-export const chatMessageEventSchema = obj({
-	type: lit('chat.message'),
-	payload: obj({
-		workId: entityId,
-		sessionId: id,
-		headId: id,
-		message: chatMessageSchema,
-		status: oneOf(['streaming', 'done', 'cancelled', 'failed']),
-		title: opt(id),
-		// The parent user row when the turn started with a fresh message:
-		// regular sends travel over optimistic echo + a full snapshot refetch,
-		// but workflow-job results are injected purely in the background — an
-		// open panel never learns the user row any other way, and the assistant
-		// message's parentId would dangle, keeping the report invisible.
-		user: opt(chatMessageSchema),
-	}),
-})
-export type ChatMessageEvent = Static<typeof chatMessageEventSchema>
-export const chatMessageEvent = compile(chatMessageEventSchema)
 /**
  * Work-scoped invalidation events: every write path that mutates chapter or
  * bible state publishes one of these so open surfaces (editor, bible page)
@@ -64,15 +52,9 @@ export const chapterChangedEventSchema = obj({
 		workId: entityId,
 		chapterId: entityId,
 		revision: opt(str()),
-		reason: oneOf([
-			'edit',
-			'undo',
-			'rewrite',
-			'redo',
-			'republish',
-			'proposal',
-			'history',
-		]),
+		chapterRevision: opt(int({ minimum: 0 })),
+		publicationId: opt(str({ minLength: 1 })),
+		reason: oneOf(['edit', 'rewrite', 'redo', 'republish', 'proposal']),
 	}),
 })
 export type ChapterChangedEvent = Static<typeof chapterChangedEventSchema>
@@ -86,7 +68,6 @@ export const bibleChangedEventSchema = obj({
 		reason: oneOf([
 			'proposal',
 			'synthesis',
-			'patch',
 			'asset',
 			'keep',
 			'preparation',
@@ -96,7 +77,6 @@ export const bibleChangedEventSchema = obj({
 })
 export type BibleChangedEvent = Static<typeof bibleChangedEventSchema>
 export const bibleChangedEvent = compile(bibleChangedEventSchema)
-export const chatJobEvent = compile(chatJobEventSchema)
 
 /**
  * Live progress of one interactive long action (scene rewrite, image
@@ -116,7 +96,6 @@ export const configChangedEventSchema = obj({
 	payload: obj({}),
 })
 export type ConfigChangedEvent = Static<typeof configChangedEventSchema>
-const configChangedEvent = compile(configChangedEventSchema)
 
 export const actionProgressEventSchema = obj({
 	type: lit('action.progress'),
@@ -133,75 +112,52 @@ export const actionProgressEventSchema = obj({
 export type ActionProgressEvent = Static<typeof actionProgressEventSchema>
 export const actionProgressEvent = compile(actionProgressEventSchema)
 
-const productionSnapshotEventCompiled = compile(productionSnapshotEventSchema)
-// App-scoped liveness signal for the usage panel (USG-2 / IPC-05): emitted
-// whenever a usage row is recorded, coalesced by the runtime within a few
-// seconds; `at` is the epoch-ms of the newest recorded row. Consumers refetch
-// `usage.list` / `usage.workSpend` on arrival — the event carries no rows.
-export const usageRecordedEventSchema = obj({
-	type: lit('usage.recorded'),
-	payload: obj({
-		workId: entityId,
-		at: int({ minimum: 0 }),
-	}),
-})
-export type UsageRecordedEvent = Static<typeof usageRecordedEventSchema>
-export const usageRecordedEvent = compile(usageRecordedEventSchema)
+// --- 能力事件表：每个能力一张 `<name>EventSchemas`，与 contract/* 分片同构 ---
 
-// IMP-3：导入长操作的阶段进度。scopeId 是新建工程的项目目录或加入系列的
-// 目标工程目录（事件打出去时还没有 workId 之外的稳定标识，目录就是当时
-// 唯一双方都确定的键）。
-export const importProgressEventSchema = obj({
-	type: lit('import.progress'),
-	payload: obj({
-		projectDir: id,
-		stage: oneOf(['read', 'parse', 'build', 'copy']),
-	}),
-})
-export type ImportProgressEvent = Static<typeof importProgressEventSchema>
-const importProgressEvent = compile(importProgressEventSchema)
-
-// 书库成员变化（绑定移除/重写、导入为工程注册新作品）：事件本身不携带
-// 数据——书库的唯一事实来源是 library.list，事件只是「重读一次」的信号，
-// 与 production.snapshot 触发共享书库 store 防抖刷新同一条机制。
-export const libraryChangedEventSchema = obj({
-	type: lit('library.changed'),
-	payload: obj({ workId: opt(id) }),
-})
-export type LibraryChangedEvent = Static<typeof libraryChangedEventSchema>
-const libraryChangedEvent = compile(libraryChangedEventSchema)
-
-export const eventSchemas = {
-	'chat.message': chatMessageEventSchema,
-	'chat.job': chatJobEventSchema,
-	'production.snapshot': productionSnapshotEventSchema,
+export const workEventSchemas = {
 	'chapter.changed': chapterChangedEventSchema,
 	'bible.changed': bibleChangedEventSchema,
-	'production.queue': productionQueueEventSchema,
-	'action.progress': actionProgressEventSchema,
-	'production.chapterRecord': productionChapterRecordEventSchema,
-	'import.progress': importProgressEventSchema,
-	'library.changed': libraryChangedEventSchema,
-	'config.changed': configChangedEventSchema,
-	'usage.recorded': usageRecordedEventSchema,
 } as const satisfies Record<string, Schema>
+export const actionEventSchemas = {
+	'action.progress': actionProgressEventSchema,
+} as const satisfies Record<string, Schema>
+
+export const configEventSchemas = {
+	'config.changed': configChangedEventSchema,
+} as const satisfies Record<string, Schema>
+
+/**
+ * 事件装配清单：新增一个能力的事件只需在这里加一行模块声明（没有事件的
+ * 能力写 `{ capability: '<name>', events: {} }`）。未登记的事件 kind 会被
+ * `validatedEvent` 拒绝；同一 kind 被两个能力登记在装配期直接抛错。
+ */
+export const CONTRACT_EVENT_MODULES = [
+	{ capability: 'work', events: workEventSchemas },
+	{ capability: 'actions', events: actionEventSchemas },
+	{ capability: 'import', events: importEventSchemas },
+	{ capability: 'library', events: libraryEventSchemas },
+	{ capability: 'config', events: configEventSchemas },
+	{ capability: 'usage', events: usageEventSchemas },
+	{ capability: 'styleLibrary', events: styleLibraryEventSchemas },
+	{ capability: 'decisions', events: decisionEventSchemas },
+	{ capability: 'items', events: itemEventSchemas },
+	{ capability: 'queue', events: queueEventSchemas },
+	{ capability: 'crew', events: crewEventSchemas },
+	{ capability: 'sessions', events: sessionEventSchemas },
+	{ capability: 'assets', events: assetEventSchemas },
+] as const satisfies readonly CapabilityEventModule[]
+
+const composedEvents = composeEventRegistry(CONTRACT_EVENT_MODULES)
+
+export const eventSchemas = composedEvents.eventSchemas
 
 export type EventKind = keyof typeof eventSchemas
 
-const validators = {
-	'chat.message': chatMessageEvent,
-	'chat.job': chatJobEvent,
-	'production.snapshot': productionSnapshotEventCompiled,
-	'chapter.changed': chapterChangedEvent,
-	'action.progress': actionProgressEvent,
-	'bible.changed': bibleChangedEvent,
-	'production.queue': productionQueueEvent,
-	'production.chapterRecord': productionChapterRecordEvent,
-	'import.progress': importProgressEvent,
-	'library.changed': libraryChangedEvent,
-	'config.changed': configChangedEvent,
-	'usage.recorded': usageRecordedEvent,
-} as const
+/**
+ * `union(Object.values(eventSchemas))`：transport `envelope.event` 的单一
+ * 事实来源——已登记的事件 schema 自动并入信封，不再有第二份手工名单。
+ */
+export const eventUnionSchema = composedEvents.eventUnionSchema
 
 /**
  * Validates `{type, payload}` against the payload schema of its kind at a
@@ -210,25 +166,4 @@ const validators = {
  * dispatch boundaries surface it and drop the frame rather than delivering
  * an invalid event.
  */
-export function validatedEvent(event: unknown): {
-	[K in EventKind]: Static<(typeof eventSchemas)[K]>
-}[EventKind] {
-	if (
-		typeof event !== 'object' ||
-		event === null ||
-		!('type' in event) ||
-		typeof event.type !== 'string' ||
-		!(event.type in validators)
-	)
-		throw new Error(
-			`Invalid creator event: unknown kind ${JSON.stringify(
-				typeof event === 'object' && event !== null && 'type' in event
-					? event.type
-					: undefined,
-			)}`,
-		)
-	const kind = event.type as EventKind
-	if (!validators[kind].check(event))
-		throw new Error(`Invalid creator event payload for kind ${kind}`)
-	return event as never
-}
+export const validatedEvent = composedEvents.validatedEvent

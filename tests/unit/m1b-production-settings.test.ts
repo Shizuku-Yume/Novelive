@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -28,11 +28,16 @@ test('production settings extend a legacy config without changing its model slot
 		expect(await store.resolveRoleModel('writer')).toMatchObject({
 			model: 'offline-writer',
 		})
-		const baseline = await store.resolveWriterPreset()
+		const baseline = await store.resolveWriterDefaults()
+		expect(baseline).toMatchObject({
+			style: '叙述简洁，对白贴合角色口吻。',
+			constraints: '',
+			replacements: [],
+		})
 		const custom = {
-			...baseline,
-			id: 'custom',
-			name: '自定义',
+			style: '短句，克制留白。',
+			constraints: '不要出现现代网络用语。',
+			sampling: { temperature: 0.7, topP: 0.9, maxOutputTokens: 2048 },
 			replacements: [
 				{
 					name: '清理思考标签',
@@ -45,88 +50,41 @@ test('production settings extend a legacy config without changing its model slot
 		await store.update({
 			production: {
 				roleModels: { writer: 'main' },
-				writer: { defaultPresetId: 'custom', presets: [baseline, custom] },
+				writer: custom,
 			},
 		})
-		await store.update({ production: { roleModels: { organizer: 'writing' } } })
+		await store.update({ production: { roleModels: { archivist: 'writing' } } })
 		const reopened = createConfigStore(profile, createTestCipher(), true)
 		expect(await reopened.resolveRoleModel('writer')).toMatchObject({
 			model: 'offline-main',
 			apiKey: 'offline-fixture',
 		})
-		expect(await reopened.resolveRoleModel('organizer')).toMatchObject({
+		expect(await reopened.resolveRoleModel('archivist')).toMatchObject({
 			model: 'offline-writer',
 		})
-		expect(await reopened.resolveWriterPreset('default')).toEqual(baseline)
-		expect(await reopened.resolveWriterPreset('missing')).toEqual(custom)
+		expect(await reopened.resolveWriterDefaults()).toEqual(custom)
 		expect(await reopened.get()).not.toHaveProperty('models.fast.apiKey')
 		await expect(
 			reopened.update({
 				production: {
-					writer: { defaultPresetId: 'missing', presets: [baseline] },
+					writer: {
+						...custom,
+						sampling: { temperature: 3 },
+					},
 				},
 			}),
 		).rejects.toMatchObject({ code: 'invalid_config' })
-		expect(await reopened.resolveWriterPreset()).toEqual(custom)
+		expect(await reopened.resolveWriterDefaults()).toEqual(custom)
 		await expect(
 			reopened.update({
 				production: {
 					writer: {
-						defaultPresetId: 'custom',
-						presets: [
-							baseline,
-							{
-								...custom,
-								replacements: [{ find: '[unclosed', flags: 'g', replace: '' }],
-							},
-						],
+						...custom,
+						replacements: [{ find: '[unclosed', flags: 'g', replace: '' }],
 					},
 				},
 			}),
 		).rejects.toMatchObject({ code: 'invalid_config' })
-	} finally {
-		await rm(profile, { recursive: true, force: true })
-	}
-})
-
-test('legacy config with retired writer preset sampling fields loads cleanly', async () => {
-	const profile = await mkdtemp(join(tmpdir(), 'novelive-legacy-preset-'))
-	try {
-		const store = createConfigStore(profile, createTestCipher(), true)
-		await store.update({ language: 'zh-CN' })
-		const configPath = join(profile, 'config.json')
-		const raw = JSON.parse(await readFile(configPath, 'utf8'))
-		raw.production = {
-			roleModels: {},
-			writer: {
-				defaultPresetId: 'default',
-				presets: [
-					{
-						id: 'default',
-						name: '默认',
-						style: '克制',
-						constraints: '',
-						temperature: 0.7,
-						topP: 0.9,
-						maxTokens: 2048,
-						replacements: [{ find: '……', replace: '…' }],
-					},
-				],
-			},
-		}
-		await writeFile(configPath, JSON.stringify(raw, null, 2), 'utf8')
-
-		const reopened = createConfigStore(profile, createTestCipher(), true)
-		const loaded = await reopened.get()
-		expect(loaded).not.toHaveProperty('configError')
-		const preset = await reopened.resolveWriterPreset()
-		expect(preset).toEqual({
-			id: 'default',
-			name: '默认',
-			style: '克制',
-			constraints: '',
-			replacements: [{ find: '……', replace: '…' }],
-		})
 	} finally {
 		await rm(profile, { recursive: true, force: true })
 	}

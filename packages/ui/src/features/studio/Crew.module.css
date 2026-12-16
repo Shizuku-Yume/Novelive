@@ -1,0 +1,80 @@
+.crew {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-height: 0;
+	overflow: hidden;
+	flex: 1;
+}
+
+.crewButton,
+.idle {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	text-align: start;
+	width: 100%;
+	padding-inline: var(--space-2);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: transparent;
+	color: var(--color-on-surface);
+	cursor: pointer;
+	font: inherit;
+}
+
+.list {
+	flex: 0 1 auto;
+	min-height: 0;
+}
+
+.crewButton,
+.idle {
+	min-block-size: var(--control-h);
+	padding-block: var(--space-1);
+}
+
+.crewButton:hover,
+.idle:hover {
+	background: var(--accent-wash);
+}
+
+.idle {
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
+
+.status {
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+}
+
+.crewButton > :first-child {
+	flex: none;
+}
+
+.crewButton > :nth-child(2) {
+	flex: none;
+	font-size: var(--text-14);
+	font-weight: 500;
+}
+
+.status,
+.statusError {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	margin-inline-start: auto;
+	text-align: end;
+}
+
+.statusError {
+	font-size: var(--text-12);
+	color: var(--color-error);
+}
+
+@media (max-height: 850px) {
+	.crewButton,
+	.idle {
+		min-block-size: var(--icon-btn-size);
+	}
+}

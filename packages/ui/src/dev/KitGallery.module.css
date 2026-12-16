@@ -1,0 +1,291 @@
+/* KitGallery：仅允许 Token 尺寸——宽度/高度/间距/圆角全部来自 tokens.css。
+   交互控件一律走 kit 原语，本文件只负责画廊自身版式。 */
+
+.scroll {
+	flex: 1;
+	min-height: 0;
+}
+
+.gallery {
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+}
+
+.header {
+	display: flex;
+	flex: none;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-4);
+	padding: var(--space-4) var(--space-7);
+	border-bottom: 1px solid var(--hairline);
+}
+
+/* 标准页 / 工作台演示视图：固定顶栏下铺满剩余高度，自身不出滚动。 */
+.viewStage {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+/* T2 外框（M7）：与 AppShell 同构——248px 侧栏占位 + 右/底留白，保证 1280 真实可用内容宽。 */
+.frameBody {
+	display: flex;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	gap: var(--space-6);
+	padding: 0 var(--space-6) var(--space-3) var(--space-3);
+}
+
+@media (max-width: 1399px) {
+	.frameBody {
+		gap: var(--space-5);
+		padding-right: var(--space-5);
+	}
+}
+
+.frameSidebar {
+	width: var(--sidebar-w);
+	flex: none;
+	margin-top: var(--space-3);
+	padding: var(--space-4) var(--space-3);
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	overflow: hidden;
+	background: var(--surface-sunken);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-shell);
+	box-shadow: var(--shadow-glass);
+}
+
+.frameBrand {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: 0 var(--space-3) var(--space-2);
+	font-family: var(--font-display);
+	font-size: var(--text-16);
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	color: var(--color-on-surface);
+}
+
+.frameNavGroup {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-px-2);
+}
+
+.frameNavItem {
+	display: flex;
+	align-items: center;
+	height: var(--nav-row-h);
+	padding: 0 var(--space-3);
+	border-radius: var(--radius-inset);
+	font-size: var(--text-13);
+	font-weight: 500;
+	color: var(--color-on-surface-variant);
+}
+
+.frameNavItem[data-active="true"] {
+	background: var(--color-surface-container-highest);
+	box-shadow: inset 0 0 0 1px var(--hairline);
+	color: var(--color-on-surface);
+	font-weight: 700;
+}
+
+.frameSectionLabel {
+	padding: var(--space-3) var(--space-3) 0;
+	font-size: var(--text-12);
+	font-weight: 500;
+	color: var(--color-on-surface-variant);
+}
+
+.frameWorkItem {
+	display: flex;
+	align-items: center;
+	min-height: var(--row-h);
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-inset);
+	font-size: var(--text-14);
+	font-weight: 700;
+	color: var(--color-on-surface);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.frameQueue {
+	margin-top: auto;
+	padding: var(--space-3);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-inset);
+	background: var(--surface-raised);
+	font-size: var(--text-13);
+	font-weight: 500;
+	color: var(--color-on-surface-variant);
+}
+
+.frameMain {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.brandMark {
+	width: var(--tile-avatar-sm);
+	height: var(--tile-avatar-sm);
+	flex: none;
+}
+
+.title {
+	font: 700 var(--text-20) / 1.4 var(--font-display);
+	margin: 0;
+	margin-right: auto;
+}
+
+.body {
+	flex: 1;
+	padding: var(--space-6) var(--space-7) var(--space-8);
+}
+
+/* 独立双列纵向栈：左列 按钮→分段/流程→内容，右列 表单→下沉表面，
+   消除行高对齐导致的左列空白空洞。 */
+.columns {
+	max-width: var(--container-max);
+	margin-inline: auto;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-7);
+	align-items: start;
+}
+
+.colStack {
+	display: grid;
+	gap: var(--space-7);
+	align-content: start;
+	min-width: 0;
+}
+
+.formGrid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-1) var(--space-5);
+	align-items: start;
+}
+
+.fieldWide {
+	grid-column: 1 / -1;
+	min-width: 0;
+}
+
+.section {
+	display: grid;
+	gap: var(--space-4);
+	align-content: start;
+	min-width: 0;
+}
+
+.sectionTitle {
+	font: 700 var(--text-18) / 1.4 var(--font-display);
+	margin: 0;
+}
+
+.secret {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: var(--space-1);
+	align-items: center;
+}
+
+.group {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.stack {
+	display: grid;
+	gap: var(--space-3);
+	align-content: start;
+}
+
+.rows {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.rowNum {
+	min-width: var(--chapter-num-w);
+	text-align: center;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	font-variant-numeric: tabular-nums;
+}
+
+.note {
+	margin: 0;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+	line-height: 1.75;
+}
+
+.sunkenPanel {
+	background: var(--surface-sunken);
+	border-radius: var(--radius-card);
+	padding: var(--space-5);
+	display: grid;
+	gap: var(--space-4);
+	align-content: start;
+}
+
+.sunkenNote {
+	margin: 0;
+	font-size: var(--text-12);
+	color: var(--color-on-surface-variant);
+	line-height: 1.75;
+}
+.swatchLabel {
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
+
+.swatches {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.swatch {
+	width: var(--color-swatch-size);
+	height: var(--color-swatch-size);
+	border-radius: var(--radius-tag);
+	box-shadow: var(--shadow-chip);
+}
+
+.swatchC1 {
+	background: var(--c1);
+}
+.swatchC2 {
+	background: var(--c2);
+}
+.swatchC3 {
+	background: var(--c3);
+}
+.swatchC4 {
+	background: var(--c4);
+}
+.swatchC5 {
+	background: var(--c5);
+}
+.swatchC6 {
+	background: var(--c6);
+}

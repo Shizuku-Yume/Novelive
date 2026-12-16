@@ -1,0 +1,32 @@
+/* T1 二级页返回链接：单左箭头 + 父级名，13px 次级字色，悬停浅强调底。 */
+
+.back {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	width: fit-content;
+	padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
+	border-radius: var(--radius-tag);
+	font-size: var(--text-13);
+	line-height: 1.4;
+	color: var(--color-on-surface-variant);
+	white-space: nowrap;
+	transition:
+		background var(--dur-fast) var(--ease-out),
+		color var(--dur-fast) var(--ease-out);
+}
+
+.back:hover:not(:disabled) {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}
+
+.back:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.back:disabled {
+	color: var(--color-outline);
+	cursor: default;
+}

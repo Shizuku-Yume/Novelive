@@ -1,20 +1,20 @@
 import { isDeepStrictEqual } from 'node:util'
 import { projectFiles, type WorkSettings } from '@novelive/format/model'
 import type { CommandInput, CommandOutput } from '../../contract'
-import type { Project } from '../../project'
 import {
 	contentRevision,
-	recordHistory,
+	ProjectStore,
 	withResourceLock,
 	writeAuditedFile,
-} from '../history/storage'
+} from '../../domain/project'
+import type { Project } from '../../project'
 
 function settingsVersion(project: Project, workId: string) {
 	const work = project.database
-		.prepare('SELECT settings_rev FROM work WHERE work_id = ?')
+		.prepare('SELECT revision FROM work WHERE work_id = ?')
 		.get(workId)
 	if (!work) throw { code: 'not_found', message: '工程中找不到这部作品。' }
-	return Number(work.settings_rev)
+	return Number(work.revision)
 }
 
 export function settingsRevision(
@@ -96,17 +96,22 @@ export function saveRules(
 				// No transaction of its own: writeAuditedFile commits this together
 				// with the write-intent row in one atomic unit.
 				const db = project.database
-				const id = recordHistory(project, workId, {
-					kind: 'rules',
-					origin: 'creator',
-					chapterId,
-					previous: JSON.stringify(current),
-					next: JSON.stringify(next),
+				new ProjectStore(db).sessions.recordChange({
+					workId: workId,
+					role: 'producer',
+					anchorKind: 'work',
+					anchorId: workId,
+					title: '更新创作规则',
+					summary: '创作规则已保存',
+					change: {
+						kind: 'text',
+						before: current.join('\n'),
+						after: next.join('\n'),
+					},
 				})
 				db.prepare(
-					'UPDATE work SET settings_rev = settings_rev + 1 WHERE work_id = ?',
-				).run(workId)
-				return id
+					'UPDATE work SET revision = revision + 1, updated_at = ? WHERE work_id = ?',
+				).run(Date.now(), workId)
 			},
 		)
 		return {

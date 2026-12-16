@@ -1,0 +1,943 @@
+import {
+	arr,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+} from '@earendil-works/pi-schema'
+import type { Style } from '@novelive/format/model'
+import {
+	AgentRuntimeError,
+	defineCrewTool,
+	isContentPolicyMessage,
+	sanitizeCardText,
+	type UiCard,
+} from '../../../agent-runtime'
+import type { ContentRef } from '../../../contract/refs'
+import {
+	assetCandidateDisplayLabel,
+	assetCardLabel,
+	assetCardLabelNamesFromBible,
+	contentRefForBytes,
+	currentAttempt,
+	getAssetCandidate,
+	listAssetReferences,
+	primaryStyle,
+	registerPainterCandidate,
+	trackImageRequest,
+} from '../../../domain/assets'
+import { resolveInheritedBible } from '../../../domain/bible'
+import {
+	startModelRequest,
+	unverifiedImageRequests,
+} from '../../../domain/execution'
+import { type AssetKind, DomainProjectError } from '../../../domain/project'
+import { roleDisplayName } from '../crew-sync'
+import { assetPrefixOf, validatePaintAssetId } from './directives'
+import { artError, translateArtError } from './errors'
+import {
+	defaultAssetFilePath,
+	readOptionalProjectBytes,
+	resolveLocationBaseAssetId,
+	workScope,
+} from './helpers'
+import {
+	buildAppearanceLock,
+	compileArtPrompt,
+	stripNegativePhrasing,
+} from './prompt'
+import { runDeterministicImageChecks } from './technical-check'
+import type {
+	ArtImageRenderResult,
+	ArtPaintReference,
+	ArtPromptInput,
+	ArtToolsContext,
+} from './types'
+
+const DEFAULT_PORTRAIT_DIMENSIONS = { width: 1024, height: 1536 } as const
+const DEFAULT_LANDSCAPE_DIMENSIONS = { width: 1920, height: 1080 } as const
+
+const EXPLICIT_NEGATIVE_HEADER_RE =
+	/(?:^|\n|\s)(?:negative\s*prompt\s*:|负面提示词\s*[:：]|反向提示词\s*[:：]|--no\s+)/i
+
+const artPaintSchema = obj({
+	assetId: str({ minLength: 1 }),
+	kind: oneOf([
+		'character',
+		'expression',
+		'location',
+		'variant',
+		'cg',
+		'main-visual',
+	] as const),
+	subject: str({ minLength: 1 }),
+	pose: str({ minLength: 1 }),
+	camera: opt(str()),
+	lighting: opt(str()),
+	mood: str({ minLength: 1 }),
+	expressionCue: opt(str()),
+	description: opt(str()),
+	baseAssetId: opt(str({ minLength: 1 })),
+	characterId: opt(str({ minLength: 1 })),
+	outfitId: opt(str({ minLength: 1 })),
+	locationId: opt(str({ minLength: 1 })),
+	chapterId: opt(str({ minLength: 1 })),
+	keep: opt(arr(str())),
+	retryNote: opt(str()),
+	quality: opt(oneOf(['standard', 'hd'] as const)),
+})
+
+type ArtPaintArgs = Static<typeof artPaintSchema>
+
+interface ArtPaintDetails {
+	assetId: string
+	assetLabel?: string
+	versionId?: string
+	width?: number
+	height?: number
+	checkPassed: boolean
+	desensitizationRequired?: boolean
+	unsupported?: boolean
+	requestUncertain?: boolean
+	issue?: string
+	referenceCount: number
+	errorMessage?: string
+}
+
+function selectStyleRefsForKind(
+	style: Style | undefined,
+	kind: ArtPromptInput['kind'],
+	limit: number,
+): ArtPaintReference[] {
+	const refs = style?.references ?? []
+	if (refs.length === 0) {
+		return []
+	}
+	const wantedAssetType =
+		kind === 'character' || kind === 'expression'
+			? 'sprite'
+			: kind === 'location' || kind === 'variant'
+				? 'scene'
+				: kind === 'cg'
+					? 'cg'
+					: undefined
+
+	const matching = wantedAssetType
+		? refs.filter((ref) => !ref.assetType || ref.assetType === wantedAssetType)
+		: refs
+	const pool = matching.length > 0 ? matching : refs
+
+	// 主视觉优先作为第一张风格参考，其余补充风格参考紧随其后（默认最多 3 张：主视觉 + 2 张补充参考）
+	const sorted = [...pool].sort((a, b) => {
+		const aIsMain =
+			a.path.includes('main-visual') || a.description.includes('主视觉')
+		const bIsMain =
+			b.path.includes('main-visual') || b.description.includes('主视觉')
+		return Number(bIsMain) - Number(aIsMain)
+	})
+
+	return sorted.slice(0, limit).map((ref) => ({
+		path: ref.path,
+		role: 'style',
+		label: ref.description,
+	}))
+}
+
+type StyleSnapshot = {
+	selectByKind?: boolean
+	style: Style | null
+	references: { source: string; data: string }[]
+}
+
+async function readFrozenBytes(ctx: ArtToolsContext, ref: ContentRef) {
+	const bytes = await ctx.project.readFile(ref.path)
+	if (contentRefForBytes(ref.path, bytes).contentId !== ref.contentId)
+		throw new DomainProjectError(
+			'invalid_document',
+			'原绘制的参考资料与快照不一致。',
+		)
+	return bytes
+}
+
+async function saveStyleSnapshot(
+	ctx: ArtToolsContext,
+	style: Style | undefined,
+	refs: ArtPaintReference[],
+	signal?: AbortSignal,
+) {
+	const snapshot = Buffer.from(
+		JSON.stringify({
+			style: style ?? null,
+			references: refs.flatMap((ref) =>
+				ref.role === 'style' && ref.bytes
+					? [{ source: ref.path, data: ref.bytes.toString('base64') }]
+					: [],
+			),
+		} satisfies StyleSnapshot),
+	)
+	const prefix = `volumes/${ctx.volumeId}/works/${ctx.workId}/inputs/image-style`
+	const ref = contentRefForBytes(prefix, snapshot)
+	ref.path = `${prefix}/${ref.contentId}.json`
+	if (!(await ctx.project.exists(ref.path)))
+		await ctx.project.writeFile(ref.path, snapshot, signal)
+	return ref
+}
+
+export function createArtPaintTool(ctx: ArtToolsContext) {
+	const artPaint = defineCrewTool<typeof artPaintSchema, ArtPaintDetails>({
+		name: 'art_paint',
+		label: '绘制美术候选图',
+		description:
+			'仅限原画师调用：单次全流程执行参考图组装、设定色锁拼装、调用生图引擎、技术合规校验并写入候选版本。',
+		parameters: artPaintSchema,
+		executionMode: 'sequential',
+		replay: 'never',
+		async execute(_toolCallId, params: ArtPaintArgs, signal) {
+			if (ctx.role !== 'painter') {
+				return artError<ArtPaintDetails>(
+					`权限不足：美术出图仅限原画师执行，当前角色为「${roleDisplayName(ctx.role)}」。`,
+					{
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+					},
+				)
+			}
+
+			if (!ctx.imageEngine) {
+				return artError<ArtPaintDetails>(
+					'当前会话未挂载出图引擎，无法生成美术资产。',
+					{
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+					},
+				)
+			}
+
+			const slotInputs = [
+				params.subject,
+				params.pose,
+				params.camera ?? '',
+				params.lighting ?? '',
+				params.mood,
+				params.expressionCue ?? '',
+			]
+			if (slotInputs.some((slot) => EXPLICIT_NEGATIVE_HEADER_RE.test(slot))) {
+				return artError<ArtPaintDetails>(
+					'绘制槽位中不得包含负面提示词指令（如 negative prompt / 负面提示词），请改用正面画面描述。',
+					{
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+						errorMessage:
+							'绘制描述中不得包含负面提示词指令，请改用正面画面描述。',
+					},
+				)
+			}
+			if (
+				stripNegativePhrasing(params.subject).length === 0 ||
+				stripNegativePhrasing(params.pose).length === 0 ||
+				stripNegativePhrasing(params.mood).length === 0
+			) {
+				return artError<ArtPaintDetails>(
+					'剔除否定表述后主体、动作或氛围槽位为空，请补充明确的正面视觉描述。',
+					{
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+					},
+				)
+			}
+			const existingAsset = ctx.project.store.getAsset(
+				ctx.workId,
+				params.assetId,
+			)
+			const session = ctx.project.store.getSession(ctx.sessionId)
+			const attempt = currentAttempt(ctx.project, ctx.workId, params.assetId)
+			const frozen = attempt?.input
+			// 派生图的类型和基准由计划与本次冻结输入决定，不能随工具参数漂移。
+			let resolvedBaseAssetId =
+				frozen?.baseAssetId ?? existingAsset?.baseAssetId ?? params.baseAssetId
+			if (
+				existingAsset?.kind === 'variant' ||
+				existingAsset?.kind === 'expression'
+			) {
+				if (params.kind !== existingAsset.kind)
+					params = { ...params, kind: existingAsset.kind }
+			} else if (params.kind === 'location' && resolvedBaseAssetId) {
+				params = { ...params, kind: 'variant' }
+			}
+			const idError = validatePaintAssetId(params.assetId, params.kind)
+			if (idError) {
+				return artError<ArtPaintDetails>(idError, {
+					assetId: params.assetId,
+					checkPassed: false,
+					referenceCount: 0,
+					errorMessage: idError,
+				})
+			}
+
+			const [firstSeg, secondSeg] = params.assetId.split('/')
+			let resolvedCharacterId: string | undefined
+			let resolvedOutfitId: string | undefined
+			let resolvedLocationId: string | undefined
+			let resolvedChapterId: string | undefined
+
+			if (params.kind === 'character' || params.kind === 'expression') {
+				if (params.characterId && params.characterId !== firstSeg) {
+					const msg = `角色编号「${params.characterId}」与资产编号「${params.assetId}」首段「${firstSeg}」不一致。`
+					return artError<ArtPaintDetails>(msg, {
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+						errorMessage: '角色编号与资产编号首段不一致。',
+					})
+				}
+				if (params.outfitId && params.outfitId !== secondSeg) {
+					const msg = `造型编号「${params.outfitId}」与资产编号「${params.assetId}」次段「${secondSeg}」不一致。`
+					return artError<ArtPaintDetails>(msg, {
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+						errorMessage: '造型编号与资产编号次段不一致。',
+					})
+				}
+				resolvedCharacterId =
+					params.characterId ??
+					(typeof existingAsset?.metadata.characterId === 'string'
+						? existingAsset.metadata.characterId
+						: undefined) ??
+					firstSeg
+				resolvedOutfitId =
+					params.outfitId ??
+					(typeof existingAsset?.metadata.outfitId === 'string'
+						? existingAsset.metadata.outfitId
+						: undefined) ??
+					secondSeg
+			} else if (params.kind === 'location' || params.kind === 'variant') {
+				if (params.locationId && params.locationId !== firstSeg) {
+					const msg = `地点编号「${params.locationId}」与资产编号「${params.assetId}」首段「${firstSeg}」不一致。`
+					return artError<ArtPaintDetails>(msg, {
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+						errorMessage: '地点编号与资产编号首段不一致。',
+					})
+				}
+				resolvedLocationId =
+					params.locationId ??
+					(typeof existingAsset?.metadata.locationId === 'string'
+						? existingAsset.metadata.locationId
+						: undefined) ??
+					firstSeg
+			} else if (params.kind === 'cg') {
+				resolvedChapterId =
+					params.chapterId ??
+					(typeof existingAsset?.metadata.chapterId === 'string'
+						? existingAsset.metadata.chapterId
+						: undefined) ??
+					frozen?.chapterId ??
+					(session?.anchorKind === 'chapter' ? session.anchorId : undefined)
+				if (!resolvedChapterId) {
+					const msg =
+						'绘制事件 CG 必须归属具体章节：请在章节会话中绘制，或传入有效的 chapterId。'
+					return artError<ArtPaintDetails>(msg, {
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+						errorMessage: msg,
+					})
+				}
+				if (!ctx.project.store.getChapter(ctx.workId, resolvedChapterId)) {
+					const msg = `找不到章节「${resolvedChapterId}」，请传入当前作品中已存在的章节编号。`
+					return artError<ArtPaintDetails>(msg, {
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+						errorMessage: '找不到事件 CG 所属的章节，请核对章节编号。',
+					})
+				}
+				resolvedCharacterId = params.characterId
+				resolvedLocationId = params.locationId
+			}
+
+			const bible = await resolveInheritedBible(ctx.project, workScope(ctx))
+			const snapshot: StyleSnapshot | undefined = frozen?.styleSnapshotRef
+				? JSON.parse(
+						(await readFrozenBytes(ctx, frozen.styleSnapshotRef)).toString(
+							'utf8',
+						),
+					)
+				: undefined
+			const styleEntry = snapshot
+				? (snapshot.style ?? undefined)
+				: bible.style[0]
+			const styleRef = snapshot
+				? (frozen?.styleRef ?? null)
+				: params.kind === 'main-visual'
+					? null
+					: (primaryStyle(ctx.project, ctx.workId)?.currentContent ?? null)
+			const styleText = styleEntry
+				? [styleEntry.description, styleEntry.supplement?.trim()]
+						.filter(Boolean)
+						.join('\n')
+				: ''
+
+			const derived = params.kind === 'expression' || params.kind === 'variant'
+			const transparent =
+				params.kind === 'character' || params.kind === 'expression'
+			const target = transparent
+				? (ctx.targetDimensions?.portrait ?? DEFAULT_PORTRAIT_DIMENSIONS)
+				: (ctx.targetDimensions?.landscape ?? DEFAULT_LANDSCAPE_DIMENSIONS)
+
+			const character = resolvedCharacterId
+				? bible.character.find((item) => item.id === resolvedCharacterId)
+				: undefined
+			const location = resolvedLocationId
+				? bible.location.find((item) => item.id === resolvedLocationId)
+				: undefined
+			const assembledRefs: ArtPaintReference[] = []
+			const styleLimit = Math.min(ctx.maxStyleReferences ?? 3, 3)
+
+			if (derived) {
+				const baseAssetId =
+					resolvedBaseAssetId ??
+					(params.kind === 'expression'
+						? `${assetPrefixOf(params.assetId)}/neutral`
+						: resolveLocationBaseAssetId(
+								ctx.project,
+								ctx.workId,
+								params.assetId.split('/')[0],
+							))
+				resolvedBaseAssetId = baseAssetId
+				const baseRecord = ctx.project.store.getAsset(ctx.workId, baseAssetId)
+				const baseSnapshot = frozen?.baseRef
+				const basePath =
+					baseSnapshot?.path ??
+					baseRecord?.filePath ??
+					defaultAssetFilePath(ctx.volumeId, ctx.workId, baseAssetId)
+				const baseBytes = baseSnapshot
+					? await readFrozenBytes(ctx, baseSnapshot)
+					: await readOptionalProjectBytes(ctx.project, basePath)
+				if (!baseBytes) {
+					return artError<ArtPaintDetails>(
+						`未找到基准资产「${baseAssetId}」的图像文件，请先完成基准图绘制。`,
+						{
+							assetId: params.assetId,
+							checkPassed: false,
+							referenceCount: 0,
+							errorMessage: `未找到基准图「${assetCardLabel(baseAssetId, assetCardLabelNamesFromBible(bible))}」的图像文件，请先完成基准图绘制。`,
+						},
+					)
+				}
+				assembledRefs.push({
+					path: basePath,
+					role: 'base',
+					label: `${baseAssetId} base image`,
+					bytes: baseBytes,
+				})
+			} else {
+				if (snapshot) {
+					const sources = selectStyleRefsForKind(
+						styleEntry,
+						params.kind,
+						styleLimit,
+					)
+					const selected = snapshot.selectByKind
+						? sources.flatMap((r) =>
+								snapshot.references.filter((ref) => ref.source === r.path),
+							)
+						: snapshot.references
+					for (const { source, data } of selected) {
+						const styleRef = styleEntry?.references?.find(
+							(ref) => ref.path === source,
+						)
+						if (!styleRef)
+							throw new DomainProjectError(
+								'invalid_document',
+								'原绘制快照中的画风参考不完整。',
+							)
+						assembledRefs.push({
+							path: source,
+							role: 'style',
+							label: styleRef.description,
+							bytes: Buffer.from(data, 'base64'),
+						})
+					}
+				} else {
+					const styleRefs = selectStyleRefsForKind(
+						styleEntry,
+						params.kind,
+						styleLimit,
+					)
+					for (const ref of styleRefs) {
+						const bytes = await readOptionalProjectBytes(ctx.project, ref.path)
+						if (bytes) {
+							assembledRefs.push({ ...ref, bytes })
+						}
+					}
+				}
+				if (character?.references?.[0]) {
+					const idRef = character.references[0]
+					const bytes = await readOptionalProjectBytes(ctx.project, idRef.path)
+					if (bytes) {
+						assembledRefs.push({
+							path: idRef.path,
+							role: 'identity',
+							label: `${character.id} character design reference`,
+							bytes,
+						})
+					}
+				}
+				if (params.kind === 'cg' && location) {
+					const baseLocationId = resolveLocationBaseAssetId(
+						ctx.project,
+						ctx.workId,
+						location.id,
+					)
+					const baseLocationRecord = ctx.project.store.getAsset(
+						ctx.workId,
+						baseLocationId,
+					)
+					const locPath =
+						location.references?.[0]?.path ??
+						baseLocationRecord?.filePath ??
+						defaultAssetFilePath(ctx.volumeId, ctx.workId, baseLocationId)
+					const bytes = await readOptionalProjectBytes(ctx.project, locPath)
+					if (bytes) {
+						assembledRefs.push({
+							path: locPath,
+							role: 'location',
+							label: `${location.name} location reference`,
+							bytes,
+						})
+					}
+				}
+			}
+
+			if (frozen?.sourceCandidateId) {
+				const c = getAssetCandidate(ctx.project, frozen.sourceCandidateId)
+				if (
+					!c ||
+					c.workId !== ctx.workId ||
+					c.assetId !== params.assetId ||
+					c.state !== 'pending'
+				)
+					throw new Error('候选来源已变更。')
+				assembledRefs.push({
+					role: 'identity',
+					path: c.filePath,
+					label: '选中的原候选',
+					bytes: await ctx.project.readFile(c.filePath),
+				})
+			}
+			for (const ref of listAssetReferences(
+				ctx.project,
+				ctx.workId,
+				params.assetId,
+			)) {
+				if (
+					frozen?.referenceIds &&
+					!frozen.referenceIds.includes(ref.referenceId)
+				)
+					continue
+				assembledRefs.push({
+					path: ref.filePath,
+					role: 'identity',
+					label: [
+						ref.referenceKind === 'face'
+							? '脸部参考'
+							: ref.referenceKind === 'full_body'
+								? '全身参考'
+								: undefined,
+						ref.filename,
+						ref.note,
+					]
+						.filter(Boolean)
+						.join('：'),
+					bytes: await ctx.project.readFile(ref.filePath),
+				})
+			}
+			const compiledPrompt = compileArtPrompt({
+				kind: params.kind,
+				description: params.description ?? params.subject,
+				style: styleText,
+				slots: {
+					subject: params.subject,
+					pose: params.pose,
+					camera: params.camera,
+					lighting: params.lighting,
+					mood: params.mood,
+					expressionCue: params.expressionCue,
+				},
+				references: assembledRefs,
+				characters: character ? [character] : [],
+				characterDescriptionFallback: character
+					? buildAppearanceLock(character)
+					: undefined,
+				keep: params.keep,
+				retryNote: params.retryNote,
+			})
+
+			const baseImage = assembledRefs.find((ref) => ref.role === 'base')
+			const inputDir = `volumes/${ctx.volumeId}/works/${ctx.workId}/inputs`
+			const baseRef = baseImage?.bytes
+				? contentRefForBytes(baseImage.path, baseImage.bytes)
+				: null
+			if (baseRef && baseImage?.bytes) {
+				baseRef.path = `${inputDir}/image-base/${baseRef.contentId}.webp`
+				if (!(await ctx.project.exists(baseRef.path))) {
+					await ctx.project.writeFile(baseRef.path, baseImage.bytes, signal)
+				}
+			}
+			const styleSnapshotRef =
+				frozen?.styleSnapshotRef ??
+				(await saveStyleSnapshot(ctx, styleEntry, assembledRefs, signal))
+			const targetRevision =
+				frozen?.assetRevision ??
+				ctx.project.store.getAsset(ctx.workId, params.assetId)?.revision ??
+				0
+			signal?.throwIfAborted()
+			if (
+				unverifiedImageRequests(ctx.project, ctx.workId).has(params.assetId)
+			) {
+				return artError<ArtPaintDetails>('该图的上一请求尚未核实。', {
+					assetId: params.assetId,
+					checkPassed: false,
+					requestUncertain: true,
+					referenceCount: 0,
+				})
+			}
+
+			const request = startModelRequest(ctx.project, {
+				workId: ctx.workId,
+				sessionId: ctx.sessionId,
+				targetId: params.assetId,
+				resumeImageRequestKey: attempt?.requestKey ?? undefined,
+				inputRef: {
+					assetId: params.assetId,
+					assetRevision: targetRevision,
+					chapterId: frozen?.chapterId ?? resolvedChapterId,
+					inputChapterRevision: frozen?.inputChapterRevision,
+					chapterSnapshotRef: frozen?.chapterSnapshotRef,
+					...(resolvedBaseAssetId ? { baseAssetId: resolvedBaseAssetId } : {}),
+					...(baseRef ? { baseRef } : {}),
+					...(styleRef ? { styleRef } : {}),
+					styleSnapshotRef,
+					upstreamResultRefs: [],
+				},
+			})
+			trackImageRequest(
+				ctx.project,
+				ctx.workId,
+				params.assetId,
+				request.requestKey,
+				{
+					baseAssetId: resolvedBaseAssetId ?? undefined,
+					baseRef: baseRef ?? undefined,
+					styleRef: styleRef ?? undefined,
+					styleSnapshotRef,
+					upstreamResultRefs: [],
+				},
+			)
+			try {
+				signal?.throwIfAborted()
+				let rendered: ArtImageRenderResult
+				try {
+					rendered = await ctx.imageEngine.renderImage({
+						requestKey: request.requestKey,
+						onAccepted: request.accept,
+						prompt: compiledPrompt,
+						references: assembledRefs
+							.filter(
+								(
+									ref,
+								): ref is ArtPaintReference & {
+									bytes: Buffer
+								} => ref.bytes !== undefined,
+							)
+							.map((ref) => ({
+								path: ref.path,
+								role: ref.role,
+								label: ref.label,
+								bytes: ref.bytes,
+							})),
+						width: target.width,
+						height: target.height,
+						transparent,
+						quality: params.quality,
+						signal,
+					})
+				} catch (error) {
+					const rawMessage =
+						error instanceof Error ? error.message : String(error)
+					const knownPolicy = isContentPolicyMessage(rawMessage)
+					if (
+						knownPolicy ||
+						(error instanceof AgentRuntimeError &&
+							error.code !== 'network_error')
+					)
+						request.reject()
+					request.interrupt('图片请求未交付')
+					if (knownPolicy) {
+						return {
+							content: [
+								{
+									type: 'text',
+									text: `资产「${params.assetId}」触发内容安全策略拦截，需由美术总监提交降敏方案并经创作者确认后再调整，严禁静默修改画面内容。`,
+								},
+							],
+							details: {
+								assetId: params.assetId,
+								checkPassed: false,
+								desensitizationRequired: true,
+								issue: '模型内容策略拦截，需要创作者确认降敏方案。',
+								referenceCount: assembledRefs.length,
+								errorMessage: `资产「${assetCardLabel(params.assetId, assetCardLabelNamesFromBible(bible))}」触发内容安全策略拦截，需提交降敏方案并经创作者确认后再调整。`,
+							},
+							isError: true,
+						}
+					}
+					const requestUncertain =
+						!(error instanceof AgentRuntimeError) ||
+						error.code === 'network_error'
+					if (requestUncertain) {
+						return artError<ArtPaintDetails>(
+							'图片请求结果尚未核实，请在确认后再处理。',
+							{
+								assetId: params.assetId,
+								checkPassed: false,
+								requestUncertain: true,
+								referenceCount: assembledRefs.length,
+							},
+						)
+					}
+					const errMsg = translateArtError(
+						error,
+						'调用生图模型失败，请稍后重试或检查模型配置。',
+					)
+					return artError<ArtPaintDetails>(errMsg, {
+						assetId: params.assetId,
+						checkPassed: false,
+						issue: errMsg,
+						referenceCount: assembledRefs.length,
+					})
+				}
+
+				signal?.throwIfAborted()
+				if (rendered.refusal) {
+					request.deliver('refused')
+					return {
+						content: [
+							{
+								type: 'text',
+								text: `资产「${params.assetId}」触发内容审核拒绝，需由美术总监提交降敏确认提案并经创作者同意后再重绘。`,
+							},
+						],
+						details: {
+							assetId: params.assetId,
+							checkPassed: false,
+							desensitizationRequired: true,
+							issue: rendered.refusalReason
+								? translateArtError(
+										rendered.refusalReason,
+										'触发内容审核拒绝，需要创作者确认降敏调整。',
+									)
+								: '触发内容审核拒绝，需要创作者确认降敏调整。',
+							referenceCount: assembledRefs.length,
+							errorMessage: `资产「${assetCardLabel(params.assetId, assetCardLabelNamesFromBible(bible))}」触发内容审核拒绝，需提交降敏确认提案并经创作者同意后再重绘。`,
+						},
+						isError: true,
+					}
+				}
+
+				let workingBytes = rendered.bytes
+				if (
+					ctx.imageEngine.postprocessEnabled &&
+					ctx.imageEngine.upscaleImage
+				) {
+					workingBytes = await ctx.imageEngine.upscaleImage({
+						bytes: workingBytes,
+						targetWidth: target.width,
+						targetHeight: target.height,
+						transparent,
+						signal,
+					})
+				}
+
+				signal?.throwIfAborted()
+				const baseRefBytes = derived ? assembledRefs[0]?.bytes : undefined
+				const checkResult = await runDeterministicImageChecks(
+					workingBytes,
+					target,
+					{
+						transparent,
+						base: baseRefBytes,
+						variant: params.kind === 'variant',
+					},
+				)
+
+				if (!checkResult.ok || !checkResult.png) {
+					request.deliver('technical_check_failed')
+					return {
+						content: [
+							{
+								type: 'text',
+								text: `资产「${params.assetId}」技术校验未通过：${checkResult.issue ?? '图像规范检查失败。'}`,
+							},
+						],
+						details: {
+							assetId: params.assetId,
+							checkPassed: false,
+							unsupported: checkResult.unsupported,
+							issue: checkResult.issue,
+							referenceCount: assembledRefs.length,
+							errorMessage: `资产「${assetCardLabel(params.assetId, assetCardLabelNamesFromBible(bible))}」技术校验未通过：${checkResult.issue ?? '图像规范检查失败。'}`,
+						},
+						isError: true,
+					}
+				}
+
+				signal?.throwIfAborted()
+				const dbKind: AssetKind =
+					params.kind === 'main-visual' ? 'style' : params.kind
+				const registered = await registerPainterCandidate(ctx.project, {
+					workId: ctx.workId,
+					volumeId: ctx.volumeId,
+					assetId: params.assetId,
+					kind: dbKind,
+					metadata: {
+						...(resolvedCharacterId
+							? { characterId: resolvedCharacterId }
+							: {}),
+						...(resolvedOutfitId ? { outfitId: resolvedOutfitId } : {}),
+						...(resolvedLocationId ? { locationId: resolvedLocationId } : {}),
+						...(resolvedChapterId ? { chapterId: resolvedChapterId } : {}),
+					},
+					imageData: checkResult.png,
+					baseAssetId: resolvedBaseAssetId,
+					sessionId: ctx.sessionId,
+					promptSummary: sanitizeCardText(
+						`${params.subject}；${params.pose}；${params.mood}`,
+					),
+					baseRef,
+					styleRef,
+					targetRevision,
+					onRecord: (candidate) => request.deliver(candidate.candidateId),
+					actor: ctx.role,
+					signal,
+				})
+
+				return {
+					content: [
+						{
+							type: 'text',
+							text: `已完成资产「${params.assetId}」绘制并通过技术校验，候选版本为 ${registered.candidate.candidateId}（${checkResult.width}×${checkResult.height}）。`,
+						},
+					],
+					details: {
+						assetId: params.assetId,
+						versionId: registered.candidate.candidateId,
+						width: checkResult.width,
+						assetLabel: assetCardLabel(
+							params.assetId,
+							assetCardLabelNamesFromBible(bible),
+						),
+						height: checkResult.height,
+						checkPassed: true,
+						referenceCount: assembledRefs.length,
+					},
+				}
+			} catch (error) {
+				request.interrupt('图片交付被中断')
+				if (signal?.aborted) throw error
+				return artError<ArtPaintDetails>('图片交付未完成，请先核对这次交付。', {
+					assetId: params.assetId,
+					checkPassed: false,
+					requestUncertain: true,
+					referenceCount: assembledRefs.length,
+				})
+			}
+		},
+		present(args, result, context): UiCard {
+			if (context.status === 'error' || result?.isError) {
+				const details = result?.details
+				return {
+					kind: 'asset_preview',
+					status: details?.desensitizationRequired ? 'warning' : 'error',
+					title: details?.desensitizationRequired
+						? '需要降敏确认'
+						: '资产绘制未通过',
+					summary: sanitizeCardText(
+						details?.errorMessage ?? '出图或技术校验未能完成。',
+					),
+					assetIds: [args.assetId],
+					fields: [
+						{ label: '资产', value: assetCardLabel(args.assetId) },
+						...(details?.unsupported
+							? [{ label: '模型能力', value: '当前模型不支持透明底通道' }]
+							: []),
+					],
+					...(details?.desensitizationRequired
+						? {
+								actions: [
+									{
+										id: 'desensitize_confirm',
+										label: '确认降敏调整',
+										kind: 'danger',
+										actionType: 'desensitize_confirm',
+										payload: { assetId: args.assetId },
+									},
+								],
+							}
+						: {}),
+				}
+			}
+
+			if (!result?.details) {
+				return {
+					kind: 'asset_preview',
+					status: 'running',
+					title: '正在绘制美术资产',
+					summary: `正在组装参考图并绘制「${assetCardLabel(args.assetId)}」…`,
+					assetIds: [args.assetId],
+				}
+			}
+
+			const { details } = result
+			return {
+				kind: 'asset_preview',
+				status: 'success',
+				title: '候选图绘制完成',
+				summary: `资产「${details.assetLabel ?? assetCardLabel(details.assetId)}」已通过技术校验并登记候选版本。`,
+				assetIds: [details.assetId],
+				fields: [
+					{
+						label: '资产',
+						value: details.assetLabel ?? assetCardLabel(details.assetId),
+					},
+					{
+						label: '画布尺寸',
+						value:
+							details.width && details.height
+								? `${details.width} × ${details.height}`
+								: '默认尺寸',
+					},
+					{ label: '技术校验', value: '通过（分辨率/安全区/边缘达标）' },
+					{
+						label: '候选版本',
+						value: assetCandidateDisplayLabel(
+							ctx.project,
+							ctx.workId,
+							details.assetId,
+							details.versionId,
+						),
+					},
+				],
+			}
+		},
+	})
+	return artPaint
+}

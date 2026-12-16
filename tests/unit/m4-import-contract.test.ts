@@ -21,10 +21,8 @@ import {
 	importJoinTargetSchema,
 	workVolumeLinkSchema,
 } from '../../packages/creator/src/contract/import'
-import {
-	productionQueueSchema,
-	productionUsageSchema,
-} from '../../packages/creator/src/contract/queue'
+import { productionUsageSchema } from '../../packages/creator/src/contract/usage'
+import { extractEpub } from '../../packages/creator/src/infra/import/parsers/epub'
 
 const ready = compile(importExtractionSchema)
 const volumes = [
@@ -150,69 +148,46 @@ describe('longform payloads', () => {
 		).toBe(true)
 	})
 
-	test('queue distinguishes the active slot, ordered waiting works and paused works', () => {
-		const queueValidator = compile(productionQueueSchema)
-		const next = {
-			...work,
-			link: { ...link, workId: '12345678-0000-4000-8000-000000000002' },
-		}
-		const queue = {
-			active: { ...work, status: 'active' },
-			queued: [{ ...next, status: 'queued' }],
-			inactive: [
-				{
-					...next,
-					link: { ...link, workId: '12345678-0000-4000-8000-000000000003' },
-					status: 'awaiting_confirm',
-					reason: 'confirm_first',
-				},
-			],
-		}
-		expect(queueValidator.check(queue)).toBe(true)
-		expect(queueValidator.check({ ...queue, active: queue.queued[0] })).toBe(
-			false,
-		)
-		expect(queueValidator.check({ ...queue, queued: queue.inactive })).toBe(
-			false,
-		)
-		expect(
-			queueValidator.check({
-				active: null,
-				queued: queue.queued,
-				inactive: [{ ...work, status: 'paused', reason: 'crashed' }],
-			}),
-		).toBe(true)
-	})
-
-	test('usage records measured counts and distinguishes zero cost from missing prices', () => {
+	test('usage records count every request without monetary or cache write fields', () => {
 		const usage = compile(productionUsageSchema)
 		const text = {
 			link,
-			at: 1_700_000_000_000,
-			phase: 'write',
-			model: 'text-model',
+			at: 1700000000000,
+			requestKey: 't',
 			kind: 'text',
+			phase: 'write',
+			role: 'writer',
+			model: 'text-model',
+			requestCount: 1,
+			chapterId: null,
+			taskId: null,
+			sessionId: null,
 			inputTokens: 100,
 			outputTokens: 30,
 			cacheReadTokens: 60,
-			cacheWriteTokens: 0,
-			costUsd: null,
+			imageCount: 0,
 		}
 		const image = {
-			link,
-			at: text.at,
-			phase: 'draw',
-			model: 'image-model',
+			...text,
+			requestKey: 'i',
 			kind: 'image',
+			phase: 'draw',
+			role: 'painter',
+			model: 'image-model',
 			imageCount: 2,
-			costUsd: 0,
 		}
 		expect(usage.check(text)).toBe(true)
 		expect(usage.check(image)).toBe(true)
-		expect(usage.check({ ...image, costUsd: 0.025 })).toBe(true)
-		expect(usage.check({ ...image, costUsd: -1 })).toBe(false)
-		expect(usage.check({ ...text, inputTokens: 0.5 })).toBe(false)
-		expect(usage.check({ ...image, outputTokens: 0 })).toBe(false)
+		for (const extra of [
+			{ costUsd: 0.025 },
+			{ costUsd: -1 },
+			{ costUsd: null },
+			{ cacheWriteTokens: 1 },
+			{ inputTokens: 0.5 },
+			{ imageCount: -1 },
+			{ requestKey: '' },
+		])
+			expect(usage.check({ ...image, ...extra })).toBe(false)
 	})
 })
 
@@ -286,6 +261,192 @@ function elements(
 		...('childNodes' in node ? node.childNodes.flatMap(elements) : []),
 	]
 }
+
+type EpubTocEntry = {
+	title: string
+	href: string
+	children?: EpubTocEntry[]
+}
+
+const illustrationBytes = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQnVANAAHeASFs8IqdAAAAAElFTkSuQmCC',
+	'base64',
+)
+
+function chapterEntry(title: string, index: number): EpubTocEntry {
+	return { title, href: `chapter-${index}.xhtml#start` }
+}
+
+function syntheticEpubEntries(
+	kind: 'nav' | 'ncx',
+	chapters: readonly string[],
+	toc: EpubTocEntry[],
+) {
+	let playOrder = 0
+	const ncxNode = ({ title, href, children }: EpubTocEntry): string =>
+		`<navPoint id="point-${++playOrder}" playOrder="${playOrder}"><navLabel><text>${title}</text></navLabel><content src="${href}"/>${children?.map(ncxNode).join('') ?? ''}</navPoint>`
+	const navNode = ({ title, href, children }: EpubTocEntry): string =>
+		children
+			? `<li><span>${title}</span><ol>${children.map(navNode).join('')}</ol></li>`
+			: `<li><a href="${href}">${title}</a></li>`
+	const navigation =
+		kind === 'nav'
+			? {
+					path: 'nav.xhtml',
+					entry:
+						'<item id="toc" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+					body: `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目录</title></head><body><nav epub:type="toc"><ol>${toc.map(navNode).join('')}</ol></nav></body></html>`,
+				}
+			: {
+					path: 'toc.ncx',
+					entry:
+						'<item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
+					body: `<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="urn:novelive:synthetic-toc"/></head><docTitle><text>纸船</text></docTitle><navMap>${toc.map(ncxNode).join('')}</navMap></ncx>`,
+				}
+	const manifest = chapters.map(
+		(_, index) =>
+			`<item id="ch-${index}" href="chapter-${index}.xhtml" media-type="application/xhtml+xml"/><item id="img-${index}" href="art-${index}.png" media-type="image/png"/>`,
+	)
+	const spine = chapters.map((_, index) => `<itemref idref="ch-${index}"/>`)
+	const entries = new Map<string, string | Uint8Array>([
+		['mimetype', 'application/epub+zip'],
+		[
+			'META-INF/container.xml',
+			'<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+		],
+		[
+			'OEBPS/book.opf',
+			`<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" unique-identifier="book-id" version="${kind === 'nav' ? '3.0' : '2.0'}"><metadata><dc:identifier id="book-id">urn:novelive:synthetic-toc</dc:identifier><dc:title>纸船</dc:title><dc:language>zh-Hans</dc:language>${kind === 'nav' ? '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>' : ''}</metadata><manifest>${navigation.entry}${manifest.join('')}</manifest><spine${kind === 'ncx' ? ' toc="toc"' : ''}>${spine.join('')}</spine></package>`,
+		],
+		[`OEBPS/${navigation.path}`, navigation.body],
+	])
+	for (const [index, title] of chapters.entries()) {
+		entries.set(
+			`OEBPS/chapter-${index}.xhtml`,
+			`<html xmlns="http://www.w3.org/1999/xhtml"><head><title>${title}</title></head><body><h1 id="start">${title}</h1><p>纸船记下第 ${index + 1} 页。<img src="art-${index}.png" alt="测试图"/></p><div role="doc-footnote">第 ${index + 1} 页附注。</div></body></html>`,
+		)
+		entries.set(`OEBPS/art-${index}.png`, illustrationBytes)
+	}
+	return entries
+}
+
+async function syntheticEpub(
+	kind: 'nav' | 'ncx',
+	chapters: readonly string[],
+	toc: EpubTocEntry[],
+) {
+	const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false })
+	for (const [name, data] of syntheticEpubEntries(kind, chapters, toc)) {
+		const reader =
+			typeof data === 'string'
+				? new TextReader(data)
+				: new Uint8ArrayReader(data)
+		await zip.add(name, reader, name === 'mimetype' ? { level: 0 } : undefined)
+	}
+	return zip.close()
+}
+
+test.each(['nav', 'ncx'] as const)(
+	'EPUB %s keeps front matter and chapter leaves in the same volume as their contents group',
+	async (kind) => {
+		const titles = [
+			'封面',
+			'简介',
+			'序章',
+			...Array.from({ length: 7 }, (_, index) => `第 ${index + 1} 章`),
+		]
+		const chapters = titles.map(chapterEntry)
+		const result = await extractEpub(
+			await syntheticEpub(kind, titles, [
+				chapters[0],
+				chapters[1],
+				{
+					title: kind === 'ncx' ? 'CONTENTS' : '目次',
+					href: chapters[2].href,
+					children: chapters.slice(2),
+				},
+			]),
+		)
+		expect(ready.check({ status: result.status, book: result.book })).toBe(true)
+		expect(result.findings).toEqual([])
+		expect(result.book.navigation).toBe(kind)
+		expect(result.book.volumes).toEqual([
+			{
+				title: '正文',
+				chapters: titles.map((title, index) => ({
+					title,
+					paragraphs: [title, `纸船记下第 ${index + 1} 页。`],
+					notes: [`第 ${index + 1} 页附注。`],
+				})),
+			},
+		])
+		const paths = titles.map((_, index) => `OEBPS/art-${index}.png`)
+		expect(result.book.illustrations).toEqual(
+			paths.map((archivePath, chapter) => ({
+				archivePath,
+				volume: 0,
+				chapter,
+				paragraph: 1,
+			})),
+		)
+		expect(result.images).toEqual(
+			new Map(paths.map((path) => [path, new Uint8Array(illustrationBytes)])),
+		)
+	},
+)
+
+test.each(['nav', 'ncx'] as const)(
+	'EPUB %s preserves nested volume labels and TOC-titled leaf chapters',
+	async (kind) => {
+		const titles = ['目录', '船离岸', '灯照海', '船靠岸']
+		const chapters = titles.map(chapterEntry)
+		const result = await extractEpub(
+			await syntheticEpub(kind, titles, [
+				{
+					title: '  Table  of Contents  ',
+					href: chapters[0].href,
+					children: [
+						{
+							title: 'Contents of the Sea',
+							href: chapters[0].href,
+							children: [
+								{
+									title: '目錄',
+									href: chapters[0].href,
+									children: chapters.slice(0, 2),
+								},
+							],
+						},
+						{
+							title: '第二卷',
+							href: chapters[2].href,
+							children: chapters.slice(2),
+						},
+					],
+				},
+			]),
+		)
+		expect(result.findings).toEqual([])
+		expect(result.book.navigation).toBe(kind)
+		expect(
+			result.book.volumes.map(({ title, chapters }) => ({
+				title,
+				chapters: chapters.map(({ title }) => title),
+			})),
+		).toEqual([
+			{ title: 'Contents of the Sea', chapters: ['目录', '船离岸'] },
+			{ title: '第二卷', chapters: ['灯照海', '船靠岸'] },
+		])
+		expect(result.book.illustrations).toEqual(
+			titles.map((_, index) => ({
+				archivePath: `OEBPS/art-${index}.png`,
+				volume: Math.floor(index / 2),
+				chapter: index % 2,
+				paragraph: 1,
+			})),
+		)
+	},
+)
 
 // Assembly keeps byte offsets correct and lets both PDF cases run offline.
 function onePagePdf(resources: string, content: string, extras: string[]) {

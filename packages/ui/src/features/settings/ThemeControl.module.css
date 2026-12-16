@@ -1,0 +1,15 @@
+.label {
+	display: grid;
+	place-items: center;
+	width: 100%;
+	height: var(--control-h-tab);
+}
+
+.accessible {
+	position: absolute;
+	width: var(--space-px-1);
+	height: var(--space-px-1);
+	overflow: hidden;
+	white-space: nowrap;
+	clip-path: inset(50%);
+}

@@ -1,0 +1,27 @@
+/* 滑杆：原生 input[type=range] + accent-color，读数用 tabular-nums 右对齐 */
+.slider {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+	width: 100%;
+}
+
+.sliderInput {
+	flex: 1;
+	min-width: 0;
+	width: 0;
+	height: var(--slider-track-h);
+	accent-color: var(--color-primary);
+}
+
+.sliderReadout {
+	flex: none;
+	font-size: var(--text-12);
+	font-weight: 500;
+	line-height: 1.2;
+	color: var(--color-primary);
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+	white-space: nowrap;
+}

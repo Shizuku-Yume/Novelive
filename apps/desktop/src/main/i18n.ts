@@ -1,7 +1,7 @@
+import en from '@novelive/ui/locales/en/main.json'
+import ja from '@novelive/ui/locales/ja/main.json'
+import zhTW from '@novelive/ui/locales/zh-TW/main.json'
 import { ipcMain } from 'electron'
-import en from '../../../../packages/ui/src/locales/en/main.json'
-import ja from '../../../../packages/ui/src/locales/ja/main.json'
-import zhTW from '../../../../packages/ui/src/locales/zh-TW/main.json'
 import { loadPersistedLocale, persistLocale } from './locale-store'
 
 const tables: Record<string, Record<string, string>[]> = {

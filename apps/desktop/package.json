@@ -1,6 +1,6 @@
 {
 	"name": "@novelive/desktop",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Novelive desktop",
 	"license": "AGPL-3.0-only",
 	"author": "Novelive",
@@ -34,6 +34,8 @@
 	},
 	"devDependencies": {
 		"@novelive/creator": "workspace:*",
+		"@novelive/format": "workspace:*",
+		"@novelive/player": "workspace:*",
 		"@novelive/ui": "workspace:*",
 		"@vitejs/plugin-react": "5.1.1",
 		"electron": "45.4.1",

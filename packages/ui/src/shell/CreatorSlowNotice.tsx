@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react'
-import { Button } from '../components/Button'
-import { Banner } from '../components/Extended'
+import { useCreatorSlowNotice } from '../features/settings'
 import { scoped } from '../i18n'
+import { Banner, Button } from '../kit'
 import styles from './CreatorSlowNotice.module.css'
 
 const t = scoped('shell')
@@ -13,23 +12,7 @@ const t = scoped('shell')
  * （down，断线横幅接管）后自动消失。
  */
 export function CreatorSlowNotice() {
-	const [slow, setSlow] = useState(false)
-	const [restartError, setRestartError] = useState(false)
-	const [restarting, setRestarting] = useState(false)
-	useEffect(() => {
-		const notice = () => {
-			setSlow(true)
-			setRestartError(false)
-		}
-		const offSlow = window.novelive.on('creator.slow', notice)
-		const offReady = window.novelive.on('creator.ready', () => setSlow(false))
-		const offDown = window.novelive.on('creator.down', () => setSlow(false))
-		return () => {
-			offSlow()
-			offReady()
-			offDown()
-		}
-	}, [])
+	const { slow, restartError, restarting, restart } = useCreatorSlowNotice()
 	if (!slow) return null
 	return (
 		<div className={styles.slow} role="alert">
@@ -40,23 +23,7 @@ export function CreatorSlowNotice() {
 						size="sm"
 						variant="ghost"
 						loading={restarting}
-						onClick={() => {
-							setRestartError(false)
-							setRestarting(true)
-							// 重启请求未落地前按钮保持 loading/disabled，
-							// 双击不会起第二个 fork 周期
-							window.novelive.host.restartCreator().then(
-								() => {
-									setRestarting(false)
-									setSlow(false)
-								},
-								(error) => {
-									console.error('novelive: unable to restart creator', error)
-									setRestarting(false)
-									setRestartError(true)
-								},
-							)
-						}}
+						onClick={() => void restart()}
 					>
 						{t('重新启动创作端')}
 					</Button>

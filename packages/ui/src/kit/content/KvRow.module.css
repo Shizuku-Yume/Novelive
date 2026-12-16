@@ -1,0 +1,33 @@
+/* 键值行：label 列 --kv-label-w(88px) / wide 档 --kv-label-w-wide(140px)，
+   值列 minmax(0,1fr) 允许内部裁切；--kv-row-h(44px) 行高 */
+
+.kv {
+	display: grid;
+	grid-template-columns: var(--kv-label-w) minmax(0, 1fr);
+	align-items: center;
+	min-height: var(--kv-row-h);
+	gap: var(--space-3);
+	padding-block: var(--space-2);
+	line-height: 1.75;
+}
+
+.wide {
+	grid-template-columns: var(--kv-label-w-wide) minmax(0, 1fr);
+}
+
+.alignStart {
+	align-items: start;
+}
+
+.label {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 500;
+}
+
+.value {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	font-weight: 400;
+	min-width: 0;
+}

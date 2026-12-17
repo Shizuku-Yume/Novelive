@@ -283,7 +283,7 @@ describe('共同身份与领域写入接缝', () => {
 						assetIds: ['day', 'night'],
 					}),
 				).toBe(true)
-				// 失败不能悄悄重发；修改当前章节后，只有显式重试才接续原链。
+				// 短暂故障在原执行内恢复，鉴权失败则必须显式接续原链。
 				done = Promise.withResolvers<void>()
 				const failed = await call(registry, 'session.send', {
 					workId,
@@ -293,31 +293,29 @@ describe('共同身份与领域写入接缝', () => {
 				})
 				await done.promise
 				const store = new ExecutionStore(project)
-				const [interrupted] = store.listResumeRefs(workId)
-				expect(interrupted.taskId).toBe(failed.entry.entryId)
 				const requests = project.database.prepare(
 					'SELECT request_key,state FROM model_request ORDER BY rowid',
 				)
-				expect(requests.all().map((row) => row.state)).toEqual([
-					'delivered',
-					status === 503 ? 'unknown' : 'rejected',
-				])
+				const interrupted = store.listResumeRefs(workId)
 				if (status === 503) {
-					await expect(
-						call(registry, 'session.retry', {
-							workId,
-							sessionId,
-							tailEntryId: failed.entry.entryId,
-							interruptedExecutionId: interrupted.executionId,
-						}),
-					).rejects.toMatchObject({
-						message: expect.stringContaining('凭据'),
-					})
-					expect(store.get(interrupted.executionId).status).toBe('interrupted')
-					expect(requests.all()).toHaveLength(2)
-					expect(mode === 'strict' ? replayed.length : responses).toBe(2)
+					expect(interrupted).toEqual([])
+					const rows = requests.all()
+					expect(rows.map((row) => row.state)).toEqual([
+						'delivered',
+						'unknown',
+						'delivered',
+					])
+					expect(new Set(rows.map((row) => row.request_key)).size).toBe(3)
+					expect(store.get(failed.entry.executionId as string).status).toBe(
+						'delivered',
+					)
+					if (mode === 'strict')
+						expect(replayed).toEqual(rows.map((row) => row.request_key))
+					else expect(responses).toBe(3)
 					continue
 				}
+				const [prior] = interrupted
+				expect(prior.taskId).toBe(failed.entry.entryId)
 				expect(mode === 'strict' ? replayed.length : responses).toBe(2)
 				project.store.bumpChapterRevision(workId, chapterId)
 				done = Promise.withResolvers<void>()
@@ -325,17 +323,17 @@ describe('共同身份与领域写入接缝', () => {
 					workId,
 					sessionId,
 					tailEntryId: failed.entry.entryId,
-					interruptedExecutionId: interrupted.executionId,
+					interruptedExecutionId: prior.executionId,
 				})
 				expect(retry.status).toBe('running')
-				expect(retry.resumesExecutionId).toBe(interrupted.executionId)
+				expect(retry.resumesExecutionId).toBe(prior.executionId)
 				await done.promise
 				expect(store.listResumeRefs(workId)).toEqual([])
 				const next = project.database
 					.prepare(
 						'SELECT execution_id FROM task_execution WHERE resumes_execution_id = ?',
 					)
-					.get(interrupted.executionId)
+					.get(prior.executionId)
 				expect(store.get(String(next?.execution_id))).toMatchObject({
 					status: 'delivered',
 					taskId: failed.entry.entryId,

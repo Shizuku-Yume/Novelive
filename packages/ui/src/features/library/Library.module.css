@@ -263,6 +263,9 @@
 	align-content: start;
 }
 .location {
+	display: block;
+	overflow-wrap: anywhere;
+	margin-block-start: var(--space-2);
 	padding: var(--space-3);
 	background: var(--surface-sunken);
 	border-radius: var(--radius-inset);

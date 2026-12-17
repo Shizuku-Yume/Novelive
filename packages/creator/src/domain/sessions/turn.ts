@@ -108,6 +108,10 @@ export function retryableTail(
 	const execution = sessionExecution(project, input.sessionId)
 	if (
 		!execution ||
+		project.database
+			.prepare(`SELECT 1 FROM task_execution WHERE execution_id=? AND
+			(task_kind IS NOT NULL OR json_extract(input_ref,'$.productionExecutionId') IS NOT NULL)`)
+			.get(execution.executionId) ||
 		(session.status !== 'interrupted' && session.status !== 'error') ||
 		execution.status !== 'interrupted' ||
 		!execution.tailEntryId ||
@@ -130,12 +134,17 @@ export function retryableTail(
 		)
 	const receipt = project.database
 		.prepare(
-			`SELECT state,result_ref FROM model_request WHERE execution_id=? AND target_id=? ORDER BY rowid DESC LIMIT 1`,
+			`SELECT state,result_ref,retry_approved_at FROM model_request WHERE execution_id=? AND target_id=? ORDER BY rowid DESC LIMIT 1`,
 		)
 		.get(execution.executionId, input.sessionId)
 	if (
 		receipt &&
 		receipt.state !== 'rejected' &&
+		!(
+			receipt.state === 'unknown' &&
+			(receipt.retry_approved_at != null ||
+				input.interruptedExecutionId === execution.executionId)
+		) &&
 		!(
 			receipt.state === 'delivered' &&
 			execution.resultRef &&

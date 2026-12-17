@@ -192,7 +192,7 @@ it('73 · 开工和恢复都消费同一预检：图片、必需工具、章节�
 		).resolves.toMatchObject({ chapterId: b.chapterId, queued: false })
 		const [unchangedA, retriedB] = (await call('crew.chapters', input)).rows
 		expect(unchangedA.revision).toBe(a.revision)
-		expect(retriedB.revision).toBeGreaterThan(b.revision)
+		expect(retriedB.revision).toBe(b.revision)
 	} finally {
 		await runtime.shutdown()
 		await rm(root, { recursive: true, force: true })
@@ -465,7 +465,7 @@ it('73 · 429 限流、503 服务故障和断网不可混为一类，额度不�
 	).toMatchObject({ code: 'network_error', actions: ['retry'] })
 })
 
-it('73 · 真实会话错误卡定位原执行，429/503 结果未知不得重发，401 只对指定尾轮重试一次', () =>
+it('73 · 临时故障只在本次回复内重试，耗尽后卡片指向原执行，401 等用户处理', () =>
 	replayScenario(
 		async (h, p) => {
 			const failed = async (
@@ -505,12 +505,20 @@ it('73 · 真实会话错误卡定位原执行，429/503 结果未知不得重�
 					sessionId,
 					executionId: entry.executionId,
 					taskId: entry.entryId,
-					resultUnknown: code !== 'auth_failed',
+					resultUnknown: false,
 				}
 				expect(error, JSON.stringify(entries)).toMatchObject({
 					executionId: entry.executionId,
 					sessionId,
-					card: { error: { code, actions, execution, retryable: false } },
+					card: {
+						error: {
+							code,
+							actions,
+							execution,
+							retryable: code !== 'auth_failed',
+							diagnostic: { attempts: code === 'auth_failed' ? 1 : 3 },
+						},
+					},
 				})
 				await expect
 					.poll(() => h.events)
@@ -546,28 +554,16 @@ it('73 · 真实会话错误卡定位原执行，429/503 结果未知不得重�
 				'switch_model',
 				'retry',
 			])
-			const other = await failed('reviewer', 'service_unavailable', [
-				'switch_model',
-				'verify_delivery',
-			])
-			const limited = await failed('director', 'rate_limited', [
-				'verify_delivery',
-				'open_settings',
-			])
-			expect(h.requests).toHaveLength(3)
-			for (const request of [other, limited]) {
-				await expect(h.call('session.retry', request)).rejects.toMatchObject({
-					message: expect.stringContaining('交付凭据'),
-				})
-				expect(h.requests).toHaveLength(3)
-			}
+			await failed('reviewer', 'service_unavailable', ['retry', 'switch_model'])
+			await failed('director', 'rate_limited', ['retry', 'switch_model'])
+			expect(h.requests).toHaveLength(7)
 			const resume = await h.call('session.retry', selected)
 			await h.settled()
 			expect(resume.resumesExecutionId).toBe(selected.interruptedExecutionId)
-			expect(h.requests).toHaveLength(4)
-			expect(h.requests[3]).toContain('writer 的意见')
-			expect(h.requests[3]).not.toContain('reviewer 的意见')
-			expect(h.requests[3]).not.toContain('director 的意见')
+			expect(h.requests).toHaveLength(8)
+			expect(h.requests[7]).toContain('writer 的意见')
+			expect(h.requests[7]).not.toContain('reviewer 的意见')
+			expect(h.requests[7]).not.toContain('director 的意见')
 			const history = () =>
 				p.database
 					.prepare('SELECT request_key,state FROM model_request ORDER BY rowid')
@@ -577,12 +573,16 @@ it('73 · 真实会话错误卡定位原执行，429/503 结果未知不得重�
 				'rejected',
 				'unknown',
 				'unknown',
+				'unknown',
+				'rejected',
+				'rejected',
+				'rejected',
 				'delivered',
 			])
-			expect(new Set(actual.map((x) => x.request_key))).toHaveLength(4)
+			expect(new Set(actual.map((x) => x.request_key))).toHaveLength(8)
 			await h.restart()
 			expect(history()).toEqual(actual)
-			expect(h.requests).toHaveLength(4)
+			expect(h.requests).toHaveLength(8)
 			const after = await h.call('session.get', {
 				sessionId: selected.sessionId,
 				workId,
@@ -595,5 +595,5 @@ it('73 · 真实会话错误卡定位原执行，429/503 结果未知不得重�
 				selected.interruptedExecutionId,
 			)
 		},
-		() => ({ statuses: [401, 503, 429, 200] }),
+		() => ({ statuses: [401, 503, 503, 503, 429, 429, 429, 200] }),
 	))

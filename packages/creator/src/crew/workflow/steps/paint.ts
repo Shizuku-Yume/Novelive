@@ -190,6 +190,16 @@ export async function defaultPaintAsset(
 					errorMessage: '图片请求结果尚未核实。',
 				}
 			}
+			if (
+				details.retryExhausted === true ||
+				details.localDeliveryPending === true
+			)
+				return {
+					ok: false,
+					retryExhausted: true,
+					errorMessage:
+						typeof details.issue === 'string' ? details.issue : undefined,
+				}
 			if (details.unsupported === true) {
 				return {
 					ok: false,
@@ -338,7 +348,7 @@ export async function runSingleAsset(
 		project.database
 			.prepare(`SELECT 1 FROM task_execution e
  WHERE e.execution_id=? AND e.work_id=? AND e.task_id=? AND e.resumes_execution_id=? AND e.status='running'
- AND (? IS NULL OR EXISTS(SELECT 1 FROM model_request WHERE request_key=? AND (state='rejected' OR retry_approved_at IS NOT NULL)))`)
+ AND (? IS NULL OR EXISTS(SELECT 1 FROM model_request WHERE request_key=? AND (state='rejected' OR retry_approved_at IS NOT NULL OR result_ref='local-image-delivery')))`)
 			.get(
 				demand.executionId,
 				workId,
@@ -454,6 +464,7 @@ export interface StyleVisualPaintResult {
 	unsupported?: boolean
 	desensitizationRequired?: boolean
 	requestUncertain?: boolean
+	retryExhausted?: boolean
 	errorMessage?: string
 }
 
@@ -584,6 +595,7 @@ export async function runStyleVisualPaint(
 	let unsupported = false
 	let desensitizationRequired = false
 	let requestUncertain = false
+	let retryExhausted = false
 	let errorMessage: string | undefined
 	if (!painterResult.reused) {
 		const newEntries = ctx.project.store
@@ -605,10 +617,16 @@ export async function runStyleVisualPaint(
 				unsupported = false
 				desensitizationRequired = false
 				requestUncertain = false
+				retryExhausted = false
 				errorMessage = undefined
 				break
 			}
 			if (details.requestUncertain === true) requestUncertain = true
+			if (
+				details.retryExhausted === true ||
+				details.localDeliveryPending === true
+			)
+				retryExhausted = true
 			if (details.unsupported === true) unsupported = true
 			if (details.desensitizationRequired === true)
 				desensitizationRequired = true
@@ -631,6 +649,7 @@ export async function runStyleVisualPaint(
 		...(unsupported ? { unsupported } : {}),
 		...(desensitizationRequired ? { desensitizationRequired } : {}),
 		...(requestUncertain ? { requestUncertain } : {}),
+		...(retryExhausted ? { retryExhausted } : {}),
 		...(errorMessage ? { errorMessage } : {}),
 	}
 }

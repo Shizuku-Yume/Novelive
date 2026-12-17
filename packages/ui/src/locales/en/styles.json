@@ -102,5 +102,8 @@
 	"画风分析": "Style analysis",
 	"管理画风": "Manage style",
 	"写下想试画的画面。": "Describe the image you want to draw.",
-	"根据图片写提示词": "Write prompt from image"
+	"根据图片写提示词": "Write prompt from image",
+	"未收到图片，服务商可能已经生成。再次发送可能重复计费。": "No image arrived. The provider may already have generated it and could charge again if you resend.",
+	"确认重发": "Resend",
+	"重新发送这次试画？": "Resend this trial request?"
 }

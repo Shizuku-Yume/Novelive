@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { app, type BrowserWindow, dialog, shell } from 'electron'
 import updaters from 'electron-updater'
 import { updateRepository } from '../../../package.json'
+import { isFsError } from '../fs-error'
 import { languageReady, t } from '../i18n'
 import { checkUpdate, updatePolicy, updateSource } from './policy'
 
@@ -94,7 +95,22 @@ export function installUpdates(options: {
 			}
 		} catch (error) {
 			console.error('Novelive update check failed', error)
-			if (manual) await prompt(t('检查或下载应用更新失败，请稍后重试。'))
+			if (!manual) return
+			if (isFsError(error, 'ENOSPC', 'EDQUOT'))
+				await prompt(t('存储空间不足，请释放空间后重试更新。'))
+			else if (isFsError(error, 'EACCES', 'EPERM', 'EROFS'))
+				await prompt(t('无法写入更新文件，请检查安装位置权限后重试。'))
+			else if (updateRepository) {
+				if (
+					await prompt(
+						t('无法检查或下载更新，请检查网络，或从发布页手动下载。'),
+						t('打开下载'),
+					)
+				)
+					await shell.openExternal(
+						`https://github.com/${updateRepository}/releases/latest`,
+					)
+			} else await prompt(t('检查或下载应用更新失败，请稍后重试。'))
 		}
 	}
 

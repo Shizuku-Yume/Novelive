@@ -146,26 +146,6 @@
 	line-height: 1.75;
 }
 
-.actions {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--space-1);
-	opacity: 0;
-	transition: opacity var(--dur-fast) var(--ease-out);
-}
-
-.row:hover .actions,
-.row:focus-within .actions {
-	opacity: 1;
-}
-
-@media (hover: none), (pointer: coarse) {
-	.actions {
-		opacity: 1;
-	}
-}
-
 /* 引用上下文：语义边条 + 安静小号字 */
 .quote {
 	display: block;

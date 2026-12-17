@@ -17,6 +17,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
+import { formatErrorText, humanizeError } from '../../format/errors'
 import { localeNames, locales } from '../../i18n'
 import {
 	Button,
@@ -60,6 +61,13 @@ import {
 import s from './Create.module.css'
 
 const draftKey = 'novelive.create.return'
+type ImportProgress = {
+	draft: Draft
+	id: string
+	directory?: string
+	workId?: string
+}
+const progressKey = (join: string | null) => `${draftKey}.import.${join ?? ''}`
 type Navigation = { go: (path: string) => void; back: () => void }
 
 const basename = (p: string) => p.split(/[\\/]/).pop() ?? ''
@@ -75,9 +83,21 @@ export function Create({ go, back }: Navigation) {
 	const [query] = useSearchParams()
 	const join = query.get('join')
 	const restore = query.has('resume')
-	const [d, set] = useState(() => initial(restore))
-	const update = (patch: Partial<Draft>) =>
+	const [progress, setProgress] = useState<ImportProgress | undefined>(() => {
+		const saved = sessionStorage.getItem(progressKey(join))
+		return saved ? JSON.parse(saved) : undefined
+	})
+	const remember = (value: ImportProgress | undefined) => {
+		setProgress(value)
+		if (value) sessionStorage.setItem(progressKey(join), JSON.stringify(value))
+		else sessionStorage.removeItem(progressKey(join))
+	}
+	const seededDefaults = useRef(restore || !!progress)
+	const [d, set] = useState(() => progress?.draft ?? initial(restore))
+	const update = (patch: Partial<Draft>) => {
+		if (progress) remember(undefined)
 		set((prev) => ({ ...prev, ...patch }))
+	}
 	const [config, setConfig] = useState<Awaited<ReturnType<typeof settings>>>()
 	const [result, show] = useState<Inspection>()
 	const [issue, fail] = useState('')
@@ -86,14 +106,26 @@ export function Create({ go, back }: Navigation) {
 	const [busy, lock] = useState(false)
 	const [stage, step] = useState<Stage>()
 	const [paused, pause] = useState(false)
-	const [pending, save] = useState('')
-	const [created, ready] = useState('')
+	const pending = progress?.directory
+	const created = progress?.workId
+	const [reconnected, reconnect] = useState(0)
 	const cancel = useRef<(() => void) | undefined>(undefined)
 
 	const owned = d.ownership === 'join'
 	const project = owned ? d.target?.projectDir : d.folder
 	const parsed = result?.status === 'ready' ? result : undefined
 	const done = !!(pending || created)
+	const errorText = (error: unknown) =>
+		error &&
+		typeof error === 'object' &&
+		'code' in error &&
+		error.code === 'project_not_empty'
+			? t('上次导入留下未完成的工程。原目录未改动，请选择其他位置继续。')
+			: formatErrorText(humanizeError(error))
+	useEffect(
+		() => window.novelive.on('creator.ready', () => reconnect((n) => n + 1)),
+		[],
+	)
 	const stages = {
 		read: t('正在读取'),
 		parse: t('正在解析'),
@@ -104,6 +136,7 @@ export function Create({ go, back }: Navigation) {
 		sessionStorage.setItem(draftKey, JSON.stringify(d))
 		go('/settings/models?returnTo=/create&resume=1')
 	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Re-read after a Creator reconnect.
 	useEffect(() => {
 		let active = true
 		void Promise.all([settings(), join ? series(join) : undefined]).then(
@@ -111,7 +144,8 @@ export function Create({ go, back }: Navigation) {
 				if (!active) return
 				setConfig(info)
 				const def = info.defaults
-				if (!restore)
+				if (!seededDefaults.current) {
+					seededDefaults.current = true
 					set((prev) => ({
 						...prev,
 						folder: prev.folder || info.projectDir,
@@ -121,6 +155,7 @@ export function Create({ go, back }: Navigation) {
 						requirements: def?.requirements ?? prev.requirements,
 						...(target ? { ownership: 'join', target } : {}),
 					}))
+				}
 			},
 			() => {
 				if (active) fail(t('无法读取设置或系列，请返回后重试'))
@@ -129,7 +164,8 @@ export function Create({ go, back }: Navigation) {
 		return () => {
 			active = false
 		}
-	}, [join, restore, t])
+	}, [join, t, reconnected])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Rebuild the read-only preview after a Creator reconnect.
 	useEffect(() => {
 		const paths = d.paths
 		if (!paths.length) {
@@ -142,7 +178,6 @@ export function Create({ go, back }: Navigation) {
 		lock(true)
 		pause(false)
 		show(undefined)
-		fail('')
 		void run.promise
 			.then(
 				(value) => {
@@ -155,7 +190,7 @@ export function Create({ go, back }: Navigation) {
 					if (!active) return
 					if (commandError.check(error) && error.code === 'cancelled')
 						pause(true)
-					else fail(t('无法读取原文，请检查文件和编码'))
+					else fail(formatErrorText(humanizeError(error)))
 				},
 			)
 			.finally(() => {
@@ -168,7 +203,7 @@ export function Create({ go, back }: Navigation) {
 			active = false
 			run.cancel()
 		}
-	}, [d.paths, d.encoding, t])
+	}, [d.paths, d.encoding, reconnected])
 	const files = (paths: (string | undefined)[]) => {
 		if (paths.some((p) => !p)) {
 			fail(t('请选择本地文件'))
@@ -198,62 +233,77 @@ export function Create({ go, back }: Navigation) {
 		pick(false)
 	}
 	const submit = async () => {
-		if (!parsed || !project || busy) return
+		if ((!parsed && !progress) || !project || busy) return
 		lock(true)
 		fail('')
 		pause(false)
 		let draft = pending
 		let id = created
+		const attempt = progress ?? { draft: d, id: crypto.randomUUID() }
 		try {
 			if (!id && !draft) {
-				if (!(await preflight()).ok) {
+				if (!progress && !(await preflight()).ok) {
 					pathForSettings()
 					return
 				}
-				const run = create(d, parsed.parseRef, step)
+				remember(attempt)
+				const run = create(d, parsed?.parseRef, attempt.id, step)
 				cancel.current = run.cancel
 				const imported = await run.promise
 				cancel.current = undefined
 				step(undefined)
 				if (imported.status === 'joined') {
 					id = imported.workId
-					ready(id)
+					remember({ ...attempt, workId: id })
 				} else if (imported.status === 'ready') {
 					draft = imported.projectDir
-					save(draft)
+					remember({ ...attempt, directory: draft })
 					id = await finish(imported)
 				} else {
 					fail(
-						imported.status === 'error' &&
-							imported.code === 'project_folder_exists'
-							? t('已有同名文件夹，请换个位置或名称')
-							: t('导入失败，请检查原文与工程位置'),
+						imported.status === 'error'
+							? errorText(imported)
+							: t('请选择能正确显示原文的编码'),
 					)
+					if (
+						imported.status !== 'error' ||
+						imported.code !== 'project_not_empty'
+					)
+						remember(undefined)
 					return
 				}
-			} else if (draft) {
+			} else if (!id && draft) {
 				const recovered = await resume(draft)
 				if (recovered.status !== 'ready') {
-					fail(t('无法恢复工程，请检查文件夹'))
-					return
-				}
-				id = await finish(recovered)
+					if (recovered.code === 'import_reviewed') {
+						// The previous review write succeeded without an IPC reply.
+						const result = await create(d, parsed?.parseRef, attempt.id, step)
+							.promise
+						if (result.status !== 'joined') throw result
+						id = result.workId
+					} else {
+						fail(errorText(recovered))
+						return
+					}
+				} else id = await finish(recovered)
 			}
-			ready(id)
-			save('')
+			if (!id) return
+			remember({ ...attempt, workId: id })
 			await start(id, d.title.trim())
+			remember(undefined)
 			sessionStorage.removeItem(draftKey)
-			await forget(parsed.parseRef)
+			if (parsed)
+				void forget(parsed.parseRef).catch((error: unknown) => {
+					console.warn('Unable to release the import preview', error)
+				})
 			go('/')
 		} catch (error) {
 			if (commandError.check(error) && error.code === 'cancelled') pause(true)
 			else
 				fail(
 					id
-						? t('作品已导入，未能开始制作，请重试')
-						: draft
-							? t('工程尚未核对，可继续或放弃')
-							: t('导入失败，请检查原文与工程位置'),
+						? `${t('作品已导入，未能开始制作，请重试')} ${errorText(error)}`
+						: errorText(error),
 				)
 		} finally {
 			cancel.current = undefined
@@ -266,7 +316,7 @@ export function Create({ go, back }: Navigation) {
 			fail(t('无法清理工程，请检查文件夹'))
 			return
 		}
-		save('')
+		remember(undefined)
 		files([])
 	}
 	const kinds = [
@@ -390,7 +440,7 @@ export function Create({ go, back }: Navigation) {
 								</p>
 							)}
 							{result?.status === 'error' && (
-								<p role="alert">{t('无法读取原文，请检查文件和编码')}</p>
+								<p role="alert">{errorText(result)}</p>
 							)}
 							{result?.status === 'encoding' && (
 								<div className={s.candidates}>
@@ -462,7 +512,9 @@ export function Create({ go, back }: Navigation) {
 									<Button
 										disabled={busy}
 										onClick={() =>
-											parsed ? void submit() : update({ paths: [...d.paths] })
+											parsed || progress
+												? void submit()
+												: update({ paths: [...d.paths] })
 										}
 									>
 										{t('继续')}
@@ -712,9 +764,9 @@ export function Create({ go, back }: Navigation) {
 							variant="primary"
 							loading={busy}
 							disabled={
-								!config ||
+								(!config && !progress) ||
 								(d.paths.length > 0 &&
-									(!parsed ||
+									((!parsed && !progress) ||
 										!d.title.trim() ||
 										!project?.trim() ||
 										(d.ownership === 'new' && !d.series.trim())))

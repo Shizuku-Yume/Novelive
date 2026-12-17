@@ -1,6 +1,10 @@
-import { Check } from 'lucide-react'
+import { Check, ZoomIn } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
+import { scoped } from '../../i18n'
+import { IconButton } from '../controls/IconButton'
 import styles from './Tile.module.css'
+import { TileActions } from './TileActions'
+import { ImageLightbox } from './ZoomImage'
 
 export type TileVariant =
 	| 'expression'
@@ -133,5 +137,44 @@ export function Tile({
 				<figcaption className={styles.caption}>{caption}</figcaption>
 			) : null}
 		</figure>
+	)
+}
+
+const t = scoped('kit')
+
+/** 结果图直接预览；已有选择或跳转的图格保留主操作，放大入口与它平级。 */
+export function ZoomTile({ onClick, ...props }: Omit<TileProps, 'actions'>) {
+	const [open, setOpen] = useState(false)
+	const { src, alt, ariaLabel } = props
+	if (!src) return <Tile {...props} onClick={onClick} />
+	const preview = () => setOpen(true)
+	const name = alt || ariaLabel || t('查看大图')
+	return (
+		<>
+			<Tile
+				{...props}
+				alt={name}
+				onClick={onClick ?? preview}
+				actions={
+					onClick && (
+						<TileActions className={styles.zoomAction}>
+							<IconButton
+								icon={ZoomIn}
+								size="sm"
+								variant="secondary"
+								label={t('查看大图')}
+								onClick={preview}
+							/>
+						</TileActions>
+					)
+				}
+			/>
+			<ImageLightbox
+				open={open}
+				src={src}
+				alt={name}
+				onClose={() => setOpen(false)}
+			/>
+		</>
 	)
 }

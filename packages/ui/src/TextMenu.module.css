@@ -16,12 +16,20 @@
 		clamp(
 			var(--titlebar-height) +
 			var(--space-2),
-			var(--text-menu-y),
+			var(--selection-y, var(--text-menu-y)),
 			100vh -
 			100% -
 			var(--space-2)
 		)
 	);
+}
+
+.menu[data-placement="above"] {
+	--selection-y: calc(var(--text-menu-y) - 100% - var(--space-2));
+}
+
+.menu[data-placement="below"] {
+	--selection-y: calc(var(--text-menu-y) + var(--space-2));
 }
 
 .menu .item {

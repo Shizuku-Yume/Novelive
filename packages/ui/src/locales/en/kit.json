@@ -4,6 +4,8 @@
 	"{{published}} / {{total}} 章": "{{published}} / {{total}} chapters",
 	"本作自定": "Custom for this work",
 	"编剧": "Writer",
+	"修改前": "Before",
+	"修改后": "After",
 	"查看大图": "View full size",
 	"出错": "Error",
 	"待确认": "Pending confirmation",

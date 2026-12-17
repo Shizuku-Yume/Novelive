@@ -14,19 +14,8 @@ export const importHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 			payload: CommandInput<'import.file'>,
 			signal: AbortSignal,
 		) {
-			const { importFileProject, readParse } = await loadImport()
-			const parsedSources = payload.parseRef
-				? await readParse(ctx.dataDir, payload.parseRef, signal)
-				: undefined
-			const sourcePath = parsedSources?.[0].sourcePath ?? payload.sourcePath
-			if (!sourcePath)
-				throw {
-					code: 'invalid_input',
-					message: '请选择原文或已识别的解析记录。',
-				}
-			const config = await ctx.config.get()
-			if ('configError' in config)
-				throw { code: 'invalid_config', message: '请先恢复损坏的配置。' }
+			const { importFileProject, recoverFileImport, readParse } =
+				await loadImport()
 			const staged: string[] = []
 			async function register(workIds: string[], projectDir: string) {
 				using project = await Project.open(projectDir)
@@ -68,6 +57,21 @@ export const importHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 				})
 			}
 			try {
+				signal.throwIfAborted()
+				const recovered = await recoverFileImport(payload, register)
+				if (recovered) return recovered
+				const config = await ctx.config.get()
+				if ('configError' in config)
+					throw { code: 'invalid_config', message: '请先恢复损坏的配置。' }
+				const parsedSources = payload.parseRef
+					? await readParse(ctx.dataDir, payload.parseRef, signal)
+					: undefined
+				const sourcePath = parsedSources?.[0].sourcePath ?? payload.sourcePath
+				if (!sourcePath)
+					throw {
+						code: 'invalid_input',
+						message: '请选择原文或已识别的解析记录。',
+					}
 				return await importFileProject(
 					{
 						...payload,

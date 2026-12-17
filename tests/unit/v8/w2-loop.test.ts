@@ -660,13 +660,15 @@ it('C01 / S33 / S34：仅接续指定尾轮，真正重发使用新请求，已�
 					tailEntryId: other.tailEntryId,
 				}),
 			).rejects.toThrow()
-			await expect(h.call('session.retry', other)).rejects.toThrow()
+			expect(h.requests.slice(1)).toHaveLength(3)
+			for (const request of h.requests.slice(1))
+				expect(request).toContain('reviewer 的原始意见')
 			const resume = await h.call('session.retry', selected)
 			await h.settled()
 			expect(resume.resumesExecutionId).toBe(selected.interruptedExecutionId)
-			expect(h.requests).toHaveLength(3)
-			expect(h.requests[2]).toContain('writer 的原始意见')
-			expect(h.requests[2]).not.toContain('reviewer 的原始意见')
+			expect(h.requests).toHaveLength(5)
+			expect(h.requests[4]).toContain('writer 的原始意见')
+			expect(h.requests[4]).not.toContain('reviewer 的原始意见')
 			const history = () =>
 				p.database
 					.prepare('SELECT request_key,state FROM model_request ORDER BY rowid')
@@ -674,8 +676,8 @@ it('C01 / S33 / S34：仅接续指定尾轮，真正重发使用新请求，已�
 			const charged = () =>
 				p.database.prepare('SELECT request_key FROM usage ORDER BY rowid').all()
 			const actual = history()
-			expect(actual).toHaveLength(3)
-			expect(new Set(actual.map((r) => r.request_key))).toHaveLength(3)
+			expect(actual).toHaveLength(5)
+			expect(new Set(actual.map((r) => r.request_key))).toHaveLength(5)
 			expect(actual.at(-1)?.state).toBe('delivered')
 			expect(charged()).toEqual(
 				actual.map(({ request_key }) => ({ request_key })),
@@ -702,10 +704,10 @@ it('C01 / S33 / S34：仅接续指定尾轮，真正重发使用新请求，已�
 					.session.status,
 			).not.toBe('done')
 			expect(history()).toEqual(actual)
-			expect(charged()).toHaveLength(3)
-			expect(h.requests).toHaveLength(3)
+			expect(charged()).toHaveLength(5)
+			expect(h.requests).toHaveLength(5)
 		},
-		() => ({ statuses: [401, 503, 200] }),
+		() => ({ statuses: [401, 503, 503, 503, 200] }),
 	)
 })
 

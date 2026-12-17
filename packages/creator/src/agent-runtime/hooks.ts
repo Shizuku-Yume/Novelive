@@ -11,7 +11,8 @@ import type {
 } from '@earendil-works/pi-ai'
 import { createDisplayTextResolver } from '../domain/assets'
 import type { CrewRole, DomainProject } from '../domain/project'
-import { persistCompactionEntry } from './session-store'
+import { queuedInputId } from './session'
+import { persistCompactionEntry, storedMessageSeq } from './session-store'
 
 const CHARS_PER_TOKEN = 2.5
 const IMAGE_TOKENS_ESTIMATE = 1000
@@ -415,64 +416,44 @@ function buildDeterministicDigest(
 	return lines.join('\n')
 }
 
-function isSyntheticSummaryMessage(message: AgentMessage): boolean {
-	if (message.role !== 'user') return false
-	if (typeof message.content === 'string') {
-		return message.content.startsWith(COMPACTION_SUMMARY_PREFIX)
-	}
-	return (
-		message.content.length > 0 &&
-		message.content[0].type === 'text' &&
-		message.content[0].text.startsWith(COMPACTION_SUMMARY_PREFIX)
-	)
-}
-
-function readLatestCompactedUpToSeq(
+function compactionBoundary(
 	project: DomainProject,
 	sessionId: string,
-): number {
-	const session = project.store.getSession(sessionId)
-	if (!session) return 0
-	const entries = project.store.listSessionEntries(sessionId)
-	let latestCompactionSeq = -1
-	let baselineCompactedUpToSeq = 0
-	for (const entry of entries) {
-		if (entry.kind !== 'compaction') continue
-		const { summary, compactedUpToSeq } = entry.content
-		if (
-			typeof summary === 'string' &&
-			typeof compactedUpToSeq === 'number' &&
-			entry.seq > latestCompactionSeq
-		) {
-			latestCompactionSeq = entry.seq
-			baselineCompactedUpToSeq = compactedUpToSeq
+	messages: readonly AgentMessage[],
+	start: number,
+	length: number,
+) {
+	const seqs = new Set<number>()
+	const inputs = new Set<string>()
+	for (let index = start; index < start + length; index++) {
+		const message = messages[index]
+		const seq = storedMessageSeq.get(message)
+		if (seq !== undefined) seqs.add(seq)
+		else {
+			const id = queuedInputId(message)
+			if (id) inputs.add(id)
 		}
 	}
-	return baselineCompactedUpToSeq
-}
-
-function resolveCompactedUpToSeq(
-	project: DomainProject,
-	sessionId: string,
-	olderMessages: readonly AgentMessage[],
-	baselineCompactedUpToSeq: number,
-): number {
+	if (!seqs.size && !inputs.size) return
 	const entries = project.store.listSessionEntries(sessionId)
-	const eligible = entries
-		.filter(
-			(entry) =>
-				entry.seq > baselineCompactedUpToSeq &&
-				(entry.kind === 'message' || entry.kind === 'tool'),
-		)
-		.sort((a, b) => a.seq - b.seq)
-	const realDroppedCount = olderMessages.filter(
-		(msg) => !isSyntheticSummaryMessage(msg),
-	).length
-	if (realDroppedCount <= 0 || eligible.length === 0) {
-		return baselineCompactedUpToSeq
+	const baseline = entries.findLast((e) => e.kind === 'compaction')?.content
+	const through = Number(baseline?.compactedUpToSeq ?? 0)
+	const retained = new Set<number>(
+		Array.isArray(baseline?.retainedSeqs) ? baseline.retainedSeqs : [],
+	)
+	let end = through
+	const retainedSeqs: number[] = []
+	// 逆序扫描：保留比已压缩回执更早落库、但不在摘要中的消息。
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i]
+		if (entry.kind !== 'message' && entry.kind !== 'tool') continue
+		if (entry.seq <= through && !retained.has(entry.seq)) continue
+		if (seqs.has(entry.seq) || inputs.has(entry.entryId))
+			end = Math.max(end, entry.seq)
+		else if (entry.seq <= end) retainedSeqs.push(entry.seq)
 	}
-	const targetIdx = Math.min(realDroppedCount, eligible.length) - 1
-	return eligible[targetIdx].seq
+	if (end > through || retainedSeqs.length < retained.size)
+		return { compactedUpToSeq: end, retainedSeqs }
 }
 
 export function createRoleContextTransform(
@@ -492,12 +473,6 @@ export function createRoleContextTransform(
 	)
 	const stubThresholdChars =
 		options.toolStubThresholdChars ?? DEFAULT_TOOL_STUB_THRESHOLD_CHARS
-
-	const baselineCompactedUpToSeq = readLatestCompactedUpToSeq(
-		options.project,
-		options.sessionId,
-	)
-	let lastPersistedCompactedUpToSeq = baselineCompactedUpToSeq
 
 	return async (messages, signal) => {
 		const rawWindowTokens = resolveWindowTokens()
@@ -585,23 +560,20 @@ export function createRoleContextTransform(
 				const summary = resolveDisplayText(rawSummary)
 				signal?.throwIfAborted()
 
-				const session = options.project.store.getSession(options.sessionId)
-				if (session) {
-					const targetSeq = resolveCompactedUpToSeq(
-						options.project,
-						options.sessionId,
-						olderMessages,
-						baselineCompactedUpToSeq,
-					)
-					if (targetSeq > lastPersistedCompactedUpToSeq) {
-						lastPersistedCompactedUpToSeq = targetSeq
-						persistCompactionEntry(options.project, options.sessionId, {
-							summary,
-							compactedUpToSeq: targetSeq,
-							droppedCount: olderMessages.length,
-						})
-					}
-				}
+				// 软清理会替换工具正文；以替换前的消息身份记录压缩边界。
+				const boundary = compactionBoundary(
+					options.project,
+					options.sessionId,
+					llmMessages,
+					leadingSystemCount,
+					splitIndex,
+				)
+				if (boundary)
+					persistCompactionEntry(options.project, options.sessionId, {
+						summary,
+						...boundary,
+						droppedCount: olderMessages.length,
+					})
 
 				const summaryUserMessage: UserMessage = {
 					role: 'user',

@@ -9,10 +9,20 @@ import { syntheticProvider } from '../../fixtures/cassettes/style-library/provid
 export async function withStyleProvider(
 	run: (
 		url: string,
-		controls: { hold: boolean; refuse: boolean },
+		controls: {
+			hold: boolean
+			refuse: boolean
+			loseImage: boolean
+			imageRequests: number
+		},
 	) => Promise<void>,
 ) {
-	const controls = { hold: false, refuse: false }
+	const controls = {
+		hold: false,
+		refuse: false,
+		loseImage: false,
+		imageRequests: 0,
+	}
 	const reply = syntheticProvider()
 	const errors: Error[] = []
 	const server = createServer(async (req, res) => {
@@ -22,6 +32,13 @@ export async function withStyleProvider(
 				return
 			}
 			const bytes = await buffer(req)
+			if (req.url.includes('/images/')) {
+				controls.imageRequests++
+				if (controls.loseImage) {
+					res.destroy()
+					return
+				}
+			}
 			while (controls.hold && !res.destroyed)
 				await new Promise((resolve) => setTimeout(resolve, 25))
 			if (res.destroyed) return

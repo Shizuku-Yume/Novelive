@@ -75,7 +75,7 @@ function sameNetwork(address: string, base: string) {
 	)
 }
 
-function downloadAgent(baseUrl: string) {
+function downloadAgent(baseUrl: string, allowPrivatePeers: boolean) {
 	const baseHost = new URL(baseUrl).hostname.replace(/^\[|\]$/g, '')
 	return new Agent({
 		connect: {
@@ -98,7 +98,8 @@ function downloadAgent(baseUrl: string) {
 						const blockedAddress = addresses.some(
 							({ address }) =>
 								!publicAddress(address) &&
-								(sensitiveAddress(address) ||
+								(!allowPrivatePeers ||
+									sensitiveAddress(address) ||
 									baseError ||
 									!privateBase.length ||
 									!privateBase.some((base) => sameNetwork(address, base))),
@@ -119,11 +120,11 @@ function downloadAgent(baseUrl: string) {
 }
 
 const agents = new Map<string, Agent>()
-function agentFor(baseUrl: string) {
-	const key = new URL(baseUrl).origin
+function agentFor(baseUrl: string, allowPrivatePeers: boolean) {
+	const key = new URL(baseUrl).origin + ':' + allowPrivatePeers
 	let agent = agents.get(key)
 	if (!agent) {
-		agent = downloadAgent(baseUrl)
+		agent = downloadAgent(baseUrl, allowPrivatePeers)
 		agents.set(key, agent)
 	}
 	return agent
@@ -132,6 +133,7 @@ function agentFor(baseUrl: string) {
 export function imageDownloadUpstream(
 	baseUrl: string,
 	upstream: typeof fetch = globalThis.fetch,
+	allowPrivatePeers = true,
 ): typeof fetch {
 	const origin = new URL(baseUrl).origin
 	return async (input, init) => {
@@ -152,7 +154,8 @@ export function imageDownloadUpstream(
 				external &&
 				isIP(address) &&
 				!publicAddress(address) &&
-				(sensitiveAddress(address) ||
+				(!allowPrivatePeers ||
+					sensitiveAddress(address) ||
 					!(
 						isIP(baseAddress) &&
 						!publicAddress(baseAddress) &&
@@ -165,7 +168,7 @@ export function imageDownloadUpstream(
 				...init,
 				signal,
 				redirect: 'manual' as const,
-				dispatcher: external ? agentFor(baseUrl) : undefined,
+				dispatcher: external ? agentFor(baseUrl, allowPrivatePeers) : undefined,
 			}
 			const response = await upstream(url, options)
 			const location = response.headers.get('location')

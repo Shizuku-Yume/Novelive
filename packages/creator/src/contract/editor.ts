@@ -223,6 +223,10 @@ export const editorCommands = {
 			settingsRevision: revisionSchema,
 		}),
 	},
+	'editor.retrySync': {
+		input: obj(chapterTarget),
+		output: obj({ playable: bool() }),
+	},
 	'editor.saveRules': {
 		input: obj({
 			...workTarget,

@@ -94,5 +94,6 @@
 	"请在制片会话确认返工，应用修改后继续复审。": "Confirm the changes in the producer’s chat. Resume review once the changes are applied.",
 	"查看审稿要求，应用本章修改后再复审。": "Check the reviewer’s notes, then apply your edits before resuming review.",
 	"请先应用实际修改，再继续复审。": "Apply the changes before resuming review.",
-	"继续复审": "Resume review"
+	"继续复审": "Resume review",
+	"已刷新作品设置，并保留你的输入。核对后再保存。": "Work settings refreshed. Your input was kept. Review the settings and save again."
 }

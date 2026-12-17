@@ -29,6 +29,17 @@ export interface HumanizedError {
 	detail?: string
 }
 
+const modelIdleDiagnostics = new Set([
+	msg('连续5分钟未收到首个有效输出，已中止本次请求。'),
+	msg('连续5分钟未收到新的思考进展，已中止本次请求。'),
+	msg('连续5分钟未收到新的正文，已中止本次请求。'),
+	msg('连续5分钟未收到新的工具参数，已中止本次请求。'),
+])
+
+export function modelIdleMessage(message: string) {
+	return modelIdleDiagnostics.has(message) ? t(message) : undefined
+}
+
 type AnyCode =
 	| IssueKind
 	| ProjectErrorCode
@@ -40,6 +51,9 @@ type Entry = { message: string; hint?: string; countMessage?: string }
 
 // 新增 kind/code 时此处会类型报错，必须补上本地化文案。
 const table: Record<AnyCode, Entry> = {
+	image_delivery_unknown: {
+		message: msg('未收到图片，服务商可能已经生成。再次发送可能重复计费。'),
+	},
 	// 模型错误（issueKinds）
 	network: { message: msg('无法连接模型服务，请检查网络后重试。') },
 	rate_limited: { message: msg('模型请求过于频繁，请稍后再试或降低并发数。') },
@@ -393,6 +407,14 @@ export function humanizeError(input: unknown): HumanizedError {
 			typeof record.count === 'number' && Number.isFinite(record.count)
 				? record.count
 				: undefined
+		if (
+			(record.kind === 'model_stream_idle' ||
+				record.code === 'model_stream_idle') &&
+			detail
+		) {
+			const message = modelIdleMessage(detail)
+			if (message) return { message }
+		}
 		if (typeof record.kind === 'string') {
 			// 制作章节 issue 的形状是 {kind, detail}，detail 就是抛出时的
 			// message——结构化 invalid_config 的机器串同样藏在这里。

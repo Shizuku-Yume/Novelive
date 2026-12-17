@@ -10,6 +10,18 @@ import type { SessionEntryRecord } from '../../domain/project'
 // 绑定 pi 实际消费的消息，不把原段身份发给模型，也不从显示文本重建引用。
 const messageCitations = new WeakMap<AgentMessage, SessionCitation[]>()
 
+// Local identity survives Pi's queue without becoming provider payload.
+const queuedInputs = new WeakMap<AgentMessage, string>()
+
+export function bindQueuedInput(message: AgentMessage, entryId: string) {
+	queuedInputs.set(message, entryId)
+	return message
+}
+
+export function queuedInputId(message: AgentMessage) {
+	return queuedInputs.get(message)
+}
+
 export function replyCitations(messages: readonly AgentMessage[]) {
 	const start = messages.findLastIndex((message) => message.role === 'user')
 	// 自动制作指令也使用 pi 的 user 角色，只有创作者的会话消息携带引用上下文。

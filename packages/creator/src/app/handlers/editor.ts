@@ -5,9 +5,14 @@ import {
 	buildPendingProposalCard,
 	findOrCreateProducerSession,
 } from '../../crew'
-import { applyDraft, previewImpact } from '../../domain/impact'
+import {
+	applyDraft,
+	previewImpact,
+	retryDraftPublication,
+} from '../../domain/impact'
 import { decisionRefFor, itemSequence } from '../../domain/items'
 import { DomainProjectError } from '../../domain/project'
+import { currentPublicationId } from '../../domain/publication'
 import {
 	prepareMarkSuggestions,
 	writeMarkSuggestions,
@@ -27,7 +32,7 @@ export const impactHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 			const apply = (i: CommandInput<'editor.applyDraft'>) =>
 				ctx.runWrapped(async () => {
 					const p = await ctx.openProjectForWork(i.workId)
-					const { receipt, demands, abortSessionIds, update } =
+					const { receipt, demands, abortSessionIds, update, syncFailure } =
 						await applyDraft(p, i)
 					if (update) {
 						ctx.publishWorkEvent(i.workId, {
@@ -51,10 +56,38 @@ export const impactHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 							scheduler.queue.enqueue(i.workId, { demand, autoStart: false })
 						if (ctx.deps.resolveModel) scheduler.queue.advance()
 					}
+					if (syncFailure) {
+						// The draft is already committed; preserve the failure for
+						// diagnostics without asking the renderer to save it again.
+						console.error('Editor publication pending', syncFailure.cause)
+						return { ...receipt, syncPending: true }
+					}
 					return receipt
 				})
 			registry.register('editor.previewImpact', preview)
 			registry.register('workflow.stage.preview', preview)
+			registry.register('editor.retrySync', ({ workId, chapterId }) =>
+				ctx.runWrapped(async () => {
+					const project = await ctx.openProjectForWork(workId)
+					const result = await retryDraftPublication(project, workId, chapterId)
+					if (result?.changed) {
+						ctx.publishWorkEvent(workId, {
+							type: 'chapter.changed',
+							payload: {
+								workId,
+								chapterId,
+								chapterRevision: result.publication.chapterRevision,
+								revision: String(result.publication.chapterRevision),
+								publicationId: result.publication.publicationId,
+								reason: 'republish',
+							},
+						})
+					}
+					return {
+						playable: Boolean(currentPublicationId(project, workId, chapterId)),
+					}
+				}),
+			)
 			registry.register('editor.applyDraft', apply)
 			registry.register('workflow.stage.apply', apply)
 			registry.register('editor.proposeMarks', (i) =>

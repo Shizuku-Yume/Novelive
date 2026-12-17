@@ -749,6 +749,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 				}
 				// 已付费画出的候选图先落盘再检查中断，重跑只补审核而不重新付费画图。
 				await writeAtomicFile(pendingFile, renderResult.bytes)
+				await ctx.commitImageDelivery?.()
 				candidateBytes = renderResult.bytes
 			}
 			ctx.signal.throwIfAborted()
@@ -981,6 +982,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 						)
 					}
 					await persistSample(ctx, result.bytes, metadata)
+					await ctx.commitImageDelivery?.()
 				}
 				ctx.signal.throwIfAborted()
 				done += 1

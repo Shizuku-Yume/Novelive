@@ -1,10 +1,14 @@
+import { existsSync } from 'node:fs'
 import {
+	chmod,
 	cp,
 	mkdir,
 	mkdtemp,
+	readFile,
 	rename,
 	rm,
 	stat,
+	symlink,
 	utimes,
 	writeFile,
 } from 'node:fs/promises'
@@ -251,73 +255,9 @@ test('library sorts works by lastActivityAt descending then title', async () => 
 	expect(library.works[1].lastActivityAt).toBe(0)
 })
 
-test('library.remove surfaces trashItems rejection as trashError with the binding still forgotten', async () => {
-	const { directory, root } = await seedLibrary()
-	const signal = new AbortController().signal
-	const runtime = createCreatorRuntime({
-		dataDir: directory,
-		generation: 1,
-		cipher: createTestCipher(),
-		keychainAvailable: true,
-		trashItems: async () => {
-			throw new Error('宿主回收站不可用')
-		},
-	})
-	try {
-		// 合同的核心失败语义：回收站失败不吞也不回滚——绑定已忘掉
-		// （移除本身成功），trashError 带上原因让 UI 说清文件还在原地。
-		const result = (await runtime.registry.run(
-			'library.remove',
-			{ workId: playerWorkId, trash: true },
-			signal,
-		)) as { removed: true; trashed: boolean; trashError?: string }
-		expect(result.trashed).toBe(false)
-		expect(result.trashError).toBe('宿主回收站不可用')
-		const after = await listLibrary(directory)
-		expect(after.works).toEqual([])
-		expect(after.unreadable).toEqual([])
-		// 文件原样留在磁盘上（没有永久删除）。
-		expect((await stat(root)).isDirectory()).toBe(true)
-	} finally {
-		await runtime.shutdown()
-	}
-})
-
-test('library.remove in a no-trash environment reports trashError without deleting anything', async () => {
-	const { directory, root } = await seedLibrary()
-	const signal = new AbortController().signal
-	// trashItems 缺省 = 当前环境没有系统回收站（dev bridge、无 secret
-	// service 的 Linux）：绝不能为了卸载干净而永久删除。
-	const runtime = createCreatorRuntime({
-		dataDir: directory,
-		generation: 1,
-		cipher: createTestCipher(),
-		keychainAvailable: true,
-	})
-	try {
-		const result = (await runtime.registry.run(
-			'library.remove',
-			{ workId: playerWorkId, trash: true },
-			signal,
-		)) as { removed: true; trashed: boolean; trashError?: string }
-		expect(result.trashed).toBe(false)
-		expect(result.trashError).toBe('当前环境没有系统回收站')
-		expect((await stat(root)).isDirectory()).toBe(true)
-		expect((await listLibrary(directory)).works).toEqual([])
-	} finally {
-		await runtime.shutdown()
-	}
-})
-
-test('library.remove/library.relocate round trip through the command registry', async () => {
-	const { directory, root } = await seedLibrary()
-	const signal = new AbortController().signal
-	// trashItems 用假的回收站：移动进 /tmp 下的 trash 目录，绝不碰真实回收站。
-	const trashed: string[] = []
-	// library.changed 事件是共享书库 store 跨路由实时性的依靠
-	// （播放器在 AppShell 之外调不到 refresh()）：remove/relocate
-	// 必须各广播一次。
-	const emitted: string[] = []
+function libraryHost(directory: string) {
+	const events: string[] = []
+	const trashCalls: string[] = []
 	const runtime = createCreatorRuntime({
 		dataDir: directory,
 		generation: 1,
@@ -328,60 +268,230 @@ test('library.remove/library.relocate round trip through the command registry', 
 				frame.type === 'event' &&
 				frame.envelope.event.type === 'library.changed'
 			)
-				emitted.push(frame.envelope.event.payload.workId ?? '')
+				events.push(frame.envelope.event.payload.workId ?? '')
 		},
 		trashItems: async (paths) => {
-			for (const path of paths) {
-				const trashDir = join(directory, 'trash')
-				await mkdir(trashDir, { recursive: true })
-				await rename(path, join(trashDir, path.split('/').pop() ?? 'item'))
-				trashed.push(path)
-			}
+			trashCalls.push(...paths)
 		},
 	})
+	return { runtime, events, trashCalls, signal: new AbortController().signal }
+}
+
+test('library.remove 缺省只解绑定；重新绑定仍能读到原工程', async () => {
+	const { directory, root } = await seedLibrary()
+	const { runtime, events, trashCalls, signal } = libraryHost(directory)
 	try {
-		const relocate = (await runtime.registry.run(
-			'library.relocate',
-			{ workId: playerWorkId, directory: root },
-			signal,
-		)) as { workId: string; directory: string }
-		expect(relocate.workId).toBe(playerWorkId)
-
-		// trash: false — 文件保留，绑定消失，书库清空。
-		const kept = (await runtime.registry.run(
-			'library.remove',
-			{ workId: playerWorkId },
-			signal,
-		)) as { removed: true; trashed: boolean }
-		expect(kept.trashed).toBe(false)
-		expect(trashed).toEqual([])
-		const afterKeep = await listLibrary(directory)
-		expect(afterKeep.works).toEqual([])
-
-		// 恢复绑定后 trash: true —— 工程文件夹进（假）回收站。
-		await writeFile(join(directory, 'projects', playerWorkId), root)
-		const trashedResult = (await runtime.registry.run(
-			'library.remove',
-			{ workId: playerWorkId, trash: true },
-			signal,
-		)) as { removed: true; trashed: boolean; trashError?: string }
-		expect(trashedResult.trashError).toBeUndefined()
-		expect(trashedResult.trashed).toBe(true)
-		expect(trashed).toEqual([root])
-
-		// 事件断言：relocate 一次、remove 两次（trash: false 与 trash: true），
-		// 每次 payload 都带上发生变化的 workId；顺序即命令顺序。
-		expect(emitted).toEqual([playerWorkId, playerWorkId, playerWorkId])
-
+		await expect(
+			runtime.registry.run(
+				'library.relocate',
+				{ workId: playerWorkId, directory: root },
+				signal,
+			),
+		).resolves.toEqual({ workId: playerWorkId, directory: root })
+		await expect(
+			runtime.registry.run('library.remove', { workId: playerWorkId }, signal),
+		).resolves.toEqual({ removed: true, removedWorkIds: [playerWorkId] })
+		expect(await listLibrary(directory)).toEqual({ works: [], unreadable: [] })
+		expect((await stat(root)).isDirectory()).toBe(true)
+		expect(events).toEqual([playerWorkId, playerWorkId])
+		expect(trashCalls).toEqual([])
 		await expect(
 			runtime.registry.run('library.remove', { workId: playerWorkId }, signal),
 		).rejects.toMatchObject({ code: 'not_found' })
-		// 失败路径绝不广播：书库成员没有变化，事件数保持不变。
-		expect(emitted).toHaveLength(3)
+		expect(events).toHaveLength(2)
+		await writeFile(join(directory, 'projects', playerWorkId), root)
+		expect((await listLibrary(directory)).works[0]?.workId).toBe(playerWorkId)
 	} finally {
 		await runtime.shutdown()
 	}
 })
+
+test('library.remove 显式删除真实工程，不走回收站', async () => {
+	const { directory, root } = await seedLibrary()
+	const { runtime, events, trashCalls, signal } = libraryHost(directory)
+	try {
+		await expect(
+			runtime.registry.run(
+				'library.remove',
+				{ workId: playerWorkId, deleteProject: root },
+				signal,
+			),
+		).resolves.toEqual({ removed: true, removedWorkIds: [playerWorkId] })
+		expect(existsSync(root)).toBe(false)
+		expect(existsSync(join(directory, 'projects', playerWorkId))).toBe(false)
+		expect(events).toEqual([playerWorkId])
+		expect(trashCalls).toEqual([])
+	} finally {
+		await runtime.shutdown()
+	}
+})
+
+test('library.remove 拒绝普通目录、不同作品、路径越界，保留绑定且不发事件', async () => {
+	const { directory, root } = await seedLibrary()
+	const plain = join(directory, 'plain')
+	await mkdir(plain)
+	const otherId = 'cccccccc-0000-0000-0000-000000000001'
+	const binding = join(directory, 'projects', playerWorkId)
+	const otherBinding = join(directory, 'projects', otherId)
+	await writeFile(otherBinding, root)
+	const { runtime, events, signal } = libraryHost(directory)
+	const remove = (workId: string, deleteProject = root) =>
+		runtime.registry.run('library.remove', { workId, deleteProject }, signal)
+	try {
+		await expect(remove(playerWorkId, plain)).rejects.toMatchObject({
+			code: 'not-a-project',
+		})
+		await writeFile(binding, plain)
+		await expect(remove(playerWorkId, plain)).rejects.toMatchObject({
+			code: 'not-a-project',
+		})
+		expect(existsSync(plain)).toBe(true)
+		expect(await readFile(binding, 'utf8')).toBe(plain)
+		await expect(remove(otherId)).rejects.toMatchObject({
+			code: 'work-not-found',
+		})
+		expect(await readFile(otherBinding, 'utf8')).toBe(root)
+		const rawParentPath = `${plain}/../project`
+		await writeFile(binding, rawParentPath)
+		await expect(remove(playerWorkId)).rejects.toMatchObject({
+			code: 'not-a-project',
+		})
+		expect(await readFile(binding, 'utf8')).toBe(rawParentPath)
+		const outside = join(directory, 'outside-binding')
+		await writeFile(outside, root)
+		await expect(remove('../outside-binding')).rejects.toBeDefined()
+		expect(await readFile(outside, 'utf8')).toBe(root)
+		expect(existsSync(root)).toBe(true)
+		expect(events).toEqual([])
+	} finally {
+		await runtime.shutdown()
+	}
+})
+
+test('library.remove 一次清除同工程两个卷的绑定，关闭两边的编辑器，保留其他工程', async () => {
+	const { directory, root } = await seedLibrary()
+	const otherVolume = 'v2'
+	const second = 'dddddddd-0000-0000-0000-000000000002'
+	const other = 'dddddddd-0000-0000-0000-000000000003'
+	const otherRoot = join(directory, 'other-project')
+	await seedPlayerProject(
+		otherRoot,
+		Buffer.from('other'),
+		Buffer.from('other'),
+		other,
+	)
+	const firstRef = { workId: playerWorkId, volumeId: 'v1', chapterId: 'ch1' }
+	const secondRef = { workId: second, volumeId: otherVolume, chapterId: 'ch1' }
+	{
+		using project = await Project.open(root)
+		const series = await project.read(projectFiles.series)
+		await project.write(projectFiles.series, {
+			...series,
+			volumeIds: ['v1', otherVolume],
+		})
+		await project.write(projectFiles.volume(otherVolume), {
+			formatVersion,
+			volumeId: otherVolume,
+			title: '卷二',
+			workIds: [second],
+		})
+		const work = await project.read(projectFiles.work('v1', playerWorkId))
+		await project.write(projectFiles.work(otherVolume, second), {
+			...work,
+			workId: second,
+		})
+		await project.writeFile(projectFiles.chapterText('ch1'), '黄昏庭院。\n')
+		const chapter = await project.read(projectFiles.chapter(firstRef))
+		await project.write(projectFiles.chapter(secondRef), {
+			...chapter,
+			sceneIds: [],
+		})
+	}
+	const alias = join(directory, 'project-alias')
+	await symlink(root, alias, 'junction')
+	await writeFile(join(directory, 'projects', second), alias)
+	await writeFile(join(directory, 'projects', other), otherRoot)
+
+	const { runtime, events, signal } = libraryHost(directory)
+	try {
+		const open = (workId: string) =>
+			runtime.registry.run(
+				'editor.open',
+				{ workId, chapterId: 'ch1' },
+				signal,
+			) as Promise<{ editorId: string }>
+		const editors = await Promise.all([open(playerWorkId), open(second)])
+		await expect(
+			runtime.registry.run('library.remove', { workId: playerWorkId }, signal),
+		).resolves.toEqual({ removed: true, removedWorkIds: [playerWorkId] })
+		expect(
+			(await listLibrary(directory)).works.map(({ workId }) => workId),
+		).toEqual(expect.arrayContaining([second, other]))
+		expect(existsSync(root)).toBe(true)
+		// 恢复第一卷绑定并重新打开编辑器，再一次删除整个工程。
+		await writeFile(join(directory, 'projects', playerWorkId), root)
+		editors[0] = await open(playerWorkId)
+		await expect(
+			runtime.registry.run(
+				'library.remove',
+				{ workId: playerWorkId, deleteProject: root },
+				signal,
+			),
+		).resolves.toEqual({
+			removed: true,
+			removedWorkIds: [playerWorkId, second],
+		})
+		expect(existsSync(root)).toBe(false)
+		expect(existsSync(otherRoot)).toBe(true)
+		expect(
+			(await listLibrary(directory)).works.map(({ workId }) => workId),
+		).toEqual([other])
+		expect((await listLibrary(directory)).unreadable).toEqual([])
+		expect(events).toEqual([playerWorkId, playerWorkId, second])
+		for (const [i, { editorId }] of editors.entries()) {
+			const workId = i === 0 ? playerWorkId : second
+			await expect(
+				runtime.registry.run(
+					'editor.close',
+					{ editorId, workId, chapterId: 'ch1' },
+					signal,
+				),
+			).rejects.toMatchObject({ code: 'not_found' })
+		}
+	} finally {
+		await runtime.shutdown()
+	}
+})
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+	'library.remove 文件系统拒绝时保留工程、绑定和事件状态',
+	async () => {
+		const { directory, root } = await seedLibrary()
+		const parent = join(directory, 'protected')
+		const project = join(parent, 'project')
+		const binding = join(directory, 'projects', playerWorkId)
+		await mkdir(parent)
+		await rename(root, project)
+		await writeFile(binding, project)
+		const { runtime, events, signal } = libraryHost(directory)
+		await chmod(parent, 0o555)
+		try {
+			await expect(
+				runtime.registry.run(
+					'library.remove',
+					{ workId: playerWorkId, deleteProject: project },
+					signal,
+				),
+			).rejects.toMatchObject({ code: 'EACCES' })
+			expect(await readFile(binding, 'utf8')).toBe(project)
+			expect((await listLibrary(directory)).works[0]?.workId).toBe(playerWorkId)
+			expect(events).toEqual([])
+		} finally {
+			await chmod(parent, 0o755)
+			await runtime.shutdown()
+		}
+	},
+)
 
 test('listLibrary exposes mainVisual cache path and version, updating when redrawn', async () => {
 	const { directory, root } = await seedLibrary()

@@ -40,6 +40,7 @@ export interface StructuredRunOptions<TSchema extends Schema<unknown>> {
 	signal?: AbortSignal
 	stallGuard?: StallGuardOptions | false
 	onEvent?: (event: AgentEvent) => void | Promise<void>
+	onRequestUsage?: (usage: Usage) => void
 }
 
 export type StructuredRunResult<T> =
@@ -147,6 +148,7 @@ export async function runStructuredOutput<TSchema extends Schema<unknown>>(
 		signal: options.signal,
 		stallGuard: options.stallGuard,
 		onEvent: options.onEvent,
+		onRequestUsage: options.onRequestUsage,
 		finishTurn: (turn) => {
 			if (submitted) {
 				return { action: 'end' }

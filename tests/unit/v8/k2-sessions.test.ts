@@ -1372,6 +1372,11 @@ describe('K2 | 注册表、真实工程、会话运行时与模型严格回放',
 				const one = await fail('producer')
 				const two = await fail('reviewer')
 				const unknown = await fail('director')
+				project.database
+					.prepare(
+						"UPDATE model_request SET state='unknown',retry_approved_at=NULL WHERE execution_id=?",
+					)
+					.run(unknown.interruptedExecutionId ?? '')
 				await expect(
 					call('session.retry', { ...one, tailEntryId: two.tailEntryId }),
 				).rejects.toThrow()
@@ -1381,7 +1386,12 @@ describe('K2 | 注册表、真实工程、会话运行时与模型严格回放',
 						interruptedExecutionId: two.interruptedExecutionId,
 					}),
 				).rejects.toThrow()
-				await expect(call('session.retry', unknown)).rejects.toMatchObject({
+				await expect(
+					call('session.retry', {
+						...unknown,
+						interruptedExecutionId: undefined,
+					}),
+				).rejects.toMatchObject({
 					message: expect.stringContaining('凭据'),
 				})
 				expect(requests).toHaveLength(3)
@@ -1411,7 +1421,7 @@ describe('K2 | 注册表、真实工程、会话运行时与模型严格回放',
 				await expect(call('session.retry', one)).rejects.toThrow()
 				expect(requests).toHaveLength(4)
 			},
-			[401, 401, 503, 200],
+			[401, 401, 401, 200],
 		)
 	})
 })

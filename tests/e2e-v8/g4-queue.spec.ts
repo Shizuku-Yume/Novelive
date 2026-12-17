@@ -237,7 +237,9 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 						.filter({ has: button('第二卷 海港灯影') }),
 				).toBeFocused()
 				await locate(workId, 'no-such-request')
+				await expect(first.getByText('这条请求已不再待处理。')).toBeVisible()
 				await expect(review).not.toBeFocused()
+				await expect(dialog).toHaveCount(0)
 				await locate(workId)
 				await expect(review).toBeFocused()
 				await expect(dialog).toHaveCount(0)
@@ -256,6 +258,11 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 				await dialog.getByRole('button', { name: '确认重试' }).click()
 				await expect(unknown).toHaveCount(0)
 				expect((await getRequest()).status).toBe('resolved')
+				await locate(workId, itemId)
+				await expect(first.getByText('这条请求已不再待处理。')).toBeVisible()
+				await expect(dialog).toHaveCount(0)
+				expect(server.requests).toHaveLength(count)
+				await locate(workId)
 				const held = await entry()
 				expect(held).toMatchObject({
 					manualStop: true,

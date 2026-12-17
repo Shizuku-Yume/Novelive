@@ -5,18 +5,36 @@ import type {
 
 type Card = NonNullable<SessionEntryDto['card']>
 type Delta = SessionDeltaEvent['payload']
-export type LiveActivity = { thinkingDurationMs?: number; card?: Card }
+type Recovery = NonNullable<Delta['recovery']>
+export type LiveActivity = {
+	thinkingDurationMs?: number
+	card?: Card
+	recovery?: Recovery
+}
 
 export function advanceActivity(
 	previous: LiveActivity,
 	event: Delta,
 ): LiveActivity {
-	if (event.done || (event.status && event.status !== 'running')) return {}
+	if (event.status === 'error' || event.status === 'interrupted') return {}
+	if (event.done || (event.status && event.status !== 'running'))
+		return previous.recovery?.state === 'recovered'
+			? { recovery: previous.recovery }
+			: {}
+	if (
+		event.status === 'running' &&
+		!event.recovery &&
+		previous.recovery?.state === 'recovered'
+	)
+		return {}
+	if (event.recovery?.state === 'retrying') return { recovery: event.recovery }
+	if (event.recovery) return { ...previous, recovery: event.recovery }
+	const recovery = previous.recovery
 	const card = event.cards?.at(-1)
-	if (card) return card.status === 'running' ? { card } : {}
-	if (event.entrySeq) return {}
+	if (card) return card.status === 'running' ? { card, recovery } : { recovery }
+	if (event.entrySeq) return { recovery }
 	if (event.thinkingDurationMs !== undefined)
-		return { thinkingDurationMs: event.thinkingDurationMs }
+		return { thinkingDurationMs: event.thinkingDurationMs, recovery }
 	return previous
 }
 

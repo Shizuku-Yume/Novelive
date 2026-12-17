@@ -144,6 +144,7 @@ function textModelFromProviderHit(
 ): ResolvedTextModel {
 	const modelName = hit.model.label?.trim() || hit.model.name
 	return withTextSlot(providerTextConnection(hit, thinkingLevel), slot, {
+		providerId: hit.provider.id,
 		providerName: hit.provider.name,
 		connection: `${hit.provider.name} / ${modelName}`,
 	})

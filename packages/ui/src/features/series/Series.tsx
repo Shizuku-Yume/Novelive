@@ -3,6 +3,7 @@ import { Check, ChevronRight, FolderOpen, Plus, Users } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
+import { humanizeError } from '../../format/errors'
 import { coverImageUrl } from '../../hooks/coverImage'
 import {
 	Button,
@@ -33,24 +34,36 @@ export type Target = CommandOutput<'import.target'> & {
 
 function useSeries(workId?: string) {
 	const [view, setView] = useState<View>()
-	const [error, setError] = useState(false)
+	const [error, setError] = useState('')
 	useEffect(() => {
 		setView(undefined)
-		setError(false)
+		setError('')
 		if (!workId) return
 		let active = true
-		const read = window.novelive.call('crew.series', { workId })
-		void read.promise.then(
-			(value) => {
-				if (active) setView(value)
-			},
-			() => {
-				if (active) setError(true)
-			},
-		)
+		let cancel: (() => void) | undefined
+		const refresh = () => {
+			cancel?.()
+			const read = window.novelive.call('crew.series', { workId })
+			cancel = read.cancel
+			void read.promise.then(
+				(value) => {
+					if (active && cancel === read.cancel) {
+						setView(value)
+						setError('')
+					}
+				},
+				(cause) => {
+					if (active && cancel === read.cancel)
+						setError(humanizeError(cause).message)
+				},
+			)
+		}
+		const off = window.novelive.on('creator.ready', refresh)
+		refresh()
 		return () => {
 			active = false
-			read.cancel()
+			off()
+			cancel?.()
 		}
 	}, [workId])
 	return { view, error }
@@ -390,7 +403,7 @@ export function Series({
 					open={(key) => go(`/?details=${encodeURIComponent(key)}`)}
 				/>
 			) : (
-				(!id || error) && <p role="alert">{t('无法读取系列')}</p>
+				(!id || error) && <p role="alert">{error || t('无法读取系列')}</p>
 			)}
 		</StandardPage>
 	)

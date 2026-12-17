@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
 	arr,
 	obj,
@@ -32,6 +33,8 @@ import {
 import { resolveInheritedBible } from '../../../domain/bible'
 import {
 	approvedPaint,
+	imageDeliveryCheckpoint,
+	pendingStyleImageDeliveryKey,
 	startModelRequest,
 	unverifiedImageRequests,
 } from '../../../domain/execution'
@@ -53,6 +56,7 @@ import {
 } from './prompt'
 import { runDeterministicImageChecks } from './technical-check'
 import type {
+	ArtImageRenderRequest,
 	ArtImageRenderResult,
 	ArtPaintReference,
 	ArtPromptInput,
@@ -104,6 +108,8 @@ interface ArtPaintDetails {
 	desensitizationRequired?: boolean
 	unsupported?: boolean
 	requestUncertain?: boolean
+	retryExhausted?: boolean
+	localDeliveryPending?: boolean
 	issue?: string
 	referenceCount: number
 	errorMessage?: string
@@ -676,9 +682,69 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				ctx.project.store.getAsset(ctx.workId, params.assetId)?.revision ??
 				0
 			signal?.throwIfAborted()
-			if (
-				unverifiedImageRequests(ctx.project, ctx.workId).has(params.assetId)
-			) {
+			const unverifiedKey = unverifiedImageRequests(
+				ctx.project,
+				ctx.workId,
+			).get(params.assetId)
+			const styleDelivery =
+				!attempt &&
+				!retry &&
+				params.kind === 'main-visual' &&
+				params.assetId === 'main_visual' &&
+				session?.origin === 'pipeline' &&
+				session.anchorKind === 'style'
+					? pendingStyleImageDeliveryKey(
+							ctx.project,
+							ctx.workId,
+							targetRevision,
+							ctx.sessionId,
+						)
+					: undefined
+			if (styleDelivery?.ambiguous)
+				return artError<ArtPaintDetails>(
+					'主视觉有多份未交付的本地结果，无法确定应继续哪一份。',
+					{
+						assetId: params.assetId,
+						checkPassed: false,
+						requestUncertain: true,
+						referenceCount: 0,
+					},
+				)
+			const priorKey =
+				attempt?.requestKey ?? retry?.requestKey ?? styleDelivery?.requestKey
+			const priorDelivery = priorKey
+				? imageDeliveryCheckpoint(
+						ctx.project,
+						ctx.workId,
+						params.assetId,
+						targetRevision,
+						priorKey,
+					)
+				: undefined
+			const resumeKey = priorDelivery?.available ? priorKey : undefined
+			const checkpointPath = (requestKey: string) =>
+				`${inputDir}/image-delivery/${createHash('sha256').update(requestKey).digest('hex')}`
+			let resumeImage: { bytes: Buffer } | { url: string } | undefined
+			if (resumeKey) {
+				const path = checkpointPath(resumeKey)
+				if (await ctx.project.exists(path + '.bytes'))
+					resumeImage = { bytes: await ctx.project.readFile(path + '.bytes') }
+				else if (await ctx.project.exists(path + '.url'))
+					resumeImage = {
+						url: (await ctx.project.readFile(path + '.url')).toString('utf8'),
+					}
+				else
+					return artError<ArtPaintDetails>(
+						'这次图片请求的本地成果已缺失，请核对后再处理。',
+						{
+							assetId: params.assetId,
+							checkPassed: false,
+							requestUncertain: true,
+							referenceCount: 0,
+						},
+					)
+			}
+			if (unverifiedKey && unverifiedKey !== resumeKey) {
 				return artError<ArtPaintDetails>('该图的上一请求尚未核实。', {
 					assetId: params.assetId,
 					checkPassed: false,
@@ -687,44 +753,83 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				})
 			}
 
-			const request = startModelRequest(ctx.project, {
-				workId: ctx.workId,
-				sessionId: ctx.sessionId,
-				targetId: params.assetId,
-				resumeImageRequestKey: attempt?.requestKey ?? retry?.requestKey,
-				inputRef: {
-					assetId: params.assetId,
-					assetRevision: targetRevision,
-					chapterId: frozen?.chapterId ?? resolvedChapterId,
-					inputChapterRevision: frozen?.inputChapterRevision,
-					chapterSnapshotRef: frozen?.chapterSnapshotRef,
-					...(resolvedBaseAssetId ? { baseAssetId: resolvedBaseAssetId } : {}),
-					...(baseRef ? { baseRef } : {}),
-					...(styleRef ? { styleRef } : {}),
-					styleSnapshotRef,
-					upstreamResultRefs: [],
-				},
-			})
-			trackImageRequest(
-				ctx.project,
-				ctx.workId,
-				params.assetId,
-				request.requestKey,
-				{
+			const startRequest = (previous?: string) =>
+				startModelRequest(ctx.project, {
+					workId: ctx.workId,
+					sessionId: ctx.sessionId,
+					targetId: params.assetId,
+					resumeImageRequestKey: previous,
+					inputRef: {
+						assetId: params.assetId,
+						assetRevision: targetRevision,
+						chapterId: frozen?.chapterId ?? resolvedChapterId,
+						inputChapterRevision: frozen?.inputChapterRevision,
+						chapterSnapshotRef: frozen?.chapterSnapshotRef,
+						...(resolvedBaseAssetId
+							? { baseAssetId: resolvedBaseAssetId }
+							: {}),
+						...(baseRef ? { baseRef } : {}),
+						...(styleRef ? { styleRef } : {}),
+						styleSnapshotRef,
+						upstreamResultRefs: [],
+					},
+				})
+			const track = (key: string) =>
+				trackImageRequest(ctx.project, ctx.workId, params.assetId, key, {
 					baseAssetId: resolvedBaseAssetId ?? undefined,
 					baseRef: baseRef ?? undefined,
 					styleRef: styleRef ?? undefined,
 					styleSnapshotRef,
 					upstreamResultRefs: [],
-				},
-			)
+				})
+			let fresh = resumeKey
+				? undefined
+				: startRequest(attempt?.requestKey ?? retry?.requestKey)
+			const request =
+				fresh ??
+				(resumeKey &&
+					priorDelivery && {
+						requestKey: resumeKey,
+						deliver: priorDelivery.deliver,
+						interrupt: priorDelivery.interrupt,
+					})
+			if (!request)
+				throw new DomainProjectError(
+					'conflict',
+					'缺少该图片请求的本地交付记录。',
+				)
+			let activeRequest = request
+			track(activeRequest.requestKey)
+			let checkpointWritten = Boolean(resumeKey)
 			try {
 				signal?.throwIfAborted()
 				let rendered: ArtImageRenderResult
 				try {
-					rendered = await ctx.imageEngine.renderImage({
-						requestKey: request.requestKey,
-						onAccepted: request.accept,
+					const imageInput: Omit<
+						ArtImageRenderRequest,
+						'onAccepted' | 'onRefusal' | 'onRefusedRetry'
+					> = {
+						requestKey: activeRequest.requestKey,
+						checkpoint: async (image) => {
+							const path = checkpointPath(activeRequest.requestKey)
+							if ('bytes' in image)
+								await savePaintInput(ctx, path + '.bytes', image.bytes, signal)
+							else
+								await savePaintInput(
+									ctx,
+									path + '.url',
+									Buffer.from(image.url),
+									signal,
+								)
+							imageDeliveryCheckpoint(
+								ctx.project,
+								ctx.workId,
+								params.assetId,
+								targetRevision,
+								activeRequest.requestKey,
+							)?.save()
+							checkpointWritten = true
+						},
 						prompt: compiledPrompt,
 						references: assembledRefs
 							.filter(
@@ -745,7 +850,37 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						transparent,
 						quality: params.quality,
 						signal,
-					})
+					}
+					if (resumeImage) {
+						if (!ctx.imageEngine.resumeImage)
+							throw new DomainProjectError(
+								'conflict',
+								'当前绘图服务无法处理本地交付。',
+							)
+						rendered = await ctx.imageEngine.resumeImage({
+							...imageInput,
+							resumeImage,
+						})
+					} else {
+						if (!fresh)
+							throw new DomainProjectError('conflict', '缺少本次绘图请求。')
+						let generating = fresh
+						rendered = await ctx.imageEngine.renderImage({
+							...imageInput,
+							onAccepted: (providerRef) => generating.accept(providerRef),
+							onRefusal: () => generating.reject(),
+							onRefusedRetry: () => {
+								const previous = generating.requestKey
+								generating.reject()
+								generating.interrupt('图片服务明确限流，未受理绘制。')
+								generating = startRequest(previous)
+								fresh = generating
+								activeRequest = generating
+								track(generating.requestKey)
+								return generating.requestKey
+							},
+						})
+					}
 				} catch (error) {
 					const rawMessage =
 						error instanceof Error ? error.message : String(error)
@@ -755,8 +890,8 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						(error instanceof AgentRuntimeError &&
 							error.code !== 'network_error')
 					)
-						request.reject()
-					request.interrupt('图片请求未交付')
+						fresh?.reject()
+					activeRequest.interrupt('图片请求未交付')
 					if (knownPolicy) {
 						return {
 							content: [
@@ -776,6 +911,24 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 							isError: true,
 						}
 					}
+					if (
+						imageDeliveryCheckpoint(
+							ctx.project,
+							ctx.workId,
+							params.assetId,
+							targetRevision,
+							activeRequest.requestKey,
+						)?.available
+					)
+						return artError<ArtPaintDetails>(
+							'已保留这次绘图结果，可继续下载或处理，不会重新生成。',
+							{
+								assetId: params.assetId,
+								checkPassed: false,
+								localDeliveryPending: true,
+								referenceCount: assembledRefs.length,
+							},
+						)
 					const requestUncertain =
 						!(error instanceof AgentRuntimeError) ||
 						error.code === 'network_error'
@@ -798,13 +951,16 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						assetId: params.assetId,
 						checkPassed: false,
 						issue: errMsg,
+						retryExhausted:
+							error instanceof AgentRuntimeError &&
+							error.code === 'rate_limited',
 						referenceCount: assembledRefs.length,
 					})
 				}
 
 				signal?.throwIfAborted()
 				if (rendered.refusal) {
-					request.deliver('refused')
+					activeRequest.deliver('refused')
 					return {
 						content: [
 							{
@@ -856,7 +1012,8 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				)
 
 				if (!checkResult.ok || !checkResult.png) {
-					request.deliver('technical_check_failed')
+					if (resumeKey) activeRequest.interrupt('本地图片内容未通过技术校验。')
+					else activeRequest.deliver('technical_check_failed')
 					return {
 						content: [
 							{
@@ -901,10 +1058,28 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					baseRef,
 					styleRef,
 					targetRevision,
-					onRecord: (candidate) => request.deliver(candidate.candidateId),
+					onRecord: (candidate) => activeRequest.deliver(candidate.candidateId),
 					actor: ctx.role,
 					signal,
 				})
+
+				if (checkpointWritten) {
+					for (const suffix of ['.bytes', '.url']) {
+						try {
+							await ctx.project.removeFile(
+								checkpointPath(activeRequest.requestKey) + suffix,
+							)
+						} catch (error) {
+							console.warn('Could not remove settled image checkpoint', {
+								suffix,
+								code:
+									error instanceof Error && 'code' in error
+										? error.code
+										: undefined,
+							})
+						}
+					}
+				}
 
 				return {
 					content: [
@@ -927,8 +1102,26 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					},
 				}
 			} catch (error) {
-				request.interrupt('图片交付被中断')
+				activeRequest.interrupt('图片交付被中断')
 				if (signal?.aborted) throw error
+				if (
+					imageDeliveryCheckpoint(
+						ctx.project,
+						ctx.workId,
+						params.assetId,
+						targetRevision,
+						activeRequest.requestKey,
+					)?.available
+				)
+					return artError<ArtPaintDetails>(
+						'已保留这次绘图结果，可继续处理，不会重新生成。',
+						{
+							assetId: params.assetId,
+							checkPassed: false,
+							localDeliveryPending: true,
+							referenceCount: assembledRefs.length,
+						},
+					)
 				return artError<ArtPaintDetails>('图片交付未完成，请先核对这次交付。', {
 					assetId: params.assetId,
 					checkPassed: false,

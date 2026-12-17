@@ -5,9 +5,9 @@
 	"模型": "Model",
 	"职务": "Role",
 	"调用次数": "Requests",
-	"输入 Token": "Input tokens",
+	"总输入 Token": "Total input tokens",
 	"输出 Token": "Output tokens",
-	"缓存读取": "Cache reads",
+	"其中缓存读取": "Cached input",
 	"图片": "Images",
 	"独立请求": "Standalone requests",
 	"未指定": "Unspecified",
@@ -33,5 +33,9 @@
 	"所选范围没有请求记录": "No requests in this range",
 	"调整筛选条件，或在制作后回来查看。": "Change your filters or check back after production.",
 	"前往书库": "Open library",
-	"未命名工程": "Untitled project"
+	"未命名工程": "Untitled project",
+	"未报告": "Not reported",
+	"有未报告": "Some not reported",
+	"{{value}}（有未报告）": "{{value}} (some not reported)",
+	"未报告的请求仍计入调用次数。": "Requests with no usage report still count toward the request total."
 }

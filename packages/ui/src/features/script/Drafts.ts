@@ -35,6 +35,13 @@ export function keyFor(at: Position, revision: number): DraftKey {
 export async function read(at: Position) {
 	const id = chapterKey(at)
 	await writes.get(id)
+	let syncPending = false
+	try {
+		await call('editor.retrySync', at)
+	} catch {
+		// Opening the saved script remains possible; surface the outstanding sync.
+		syncPending = true
+	}
 	const actual = await numericRevision(at)
 	const key = keyFor(at, lastBase.get(id) ?? actual)
 	const { draft } = await call('crew.draft.get', key)
@@ -56,6 +63,7 @@ export async function read(at: Position) {
 		)
 		return {
 			editor,
+			syncPending,
 			key: draft ? key : keyFor(at, actual),
 			base: original,
 			initial,

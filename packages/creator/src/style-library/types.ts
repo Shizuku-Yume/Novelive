@@ -374,12 +374,18 @@ export interface StyleLibraryStore {
  * signal 遵循「立即停止」：abort 即中断，步骤实现把中断当控制流
  * （抛错由 runner 归为 pending 而非 failed）。
  */
+export type StyleRenderReceipt = (
+	clear: () => Promise<void>,
+	release: () => void,
+) => void
+
 export interface StepContext {
 	styleId: string
 	store: StyleLibraryStore
 	signal: AbortSignal
 	vision: TextConnection | undefined
 	render: RenderImage | undefined
+	commitImageDelivery?(): Promise<void>
 	progress: StepProgress
 	recordUsage: UsageRecorder
 }

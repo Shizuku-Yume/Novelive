@@ -194,6 +194,7 @@ const receipt = obj({
 	batchIds: ids,
 	decision: opt(id),
 	publicationId: opt(nullable(id)),
+	syncPending: opt(bool()),
 	ruleId: opt(id),
 })
 const previewCommand = { input: obj(key), output: impact }

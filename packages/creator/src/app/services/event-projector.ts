@@ -48,7 +48,7 @@ function failureExecution({
 	if (!executionId) return
 	const request = project.database
 		.prepare(
-			'SELECT state FROM model_request WHERE execution_id=? AND target_id=? ORDER BY rowid DESC LIMIT 1',
+			'SELECT state, retry_approved_at FROM model_request WHERE execution_id=? AND target_id=? ORDER BY rowid DESC LIMIT 1',
 		)
 		.get(executionId, sessionId)
 	return {
@@ -57,7 +57,10 @@ function failureExecution({
 		executionId,
 		taskId,
 		resultUnknown: Boolean(
-			request && request.state !== 'rejected' && request.state !== 'delivered',
+			request &&
+				request.retry_approved_at === null &&
+				request.state !== 'rejected' &&
+				request.state !== 'delivered',
 		),
 	}
 }
@@ -114,6 +117,7 @@ export function stripRawErrorFromCard(
 				),
 				retryable: !unknown && card.error.retryable,
 				...(execution ? { execution } : {}),
+				...(card.error.diagnostic ? { diagnostic: card.error.diagnostic } : {}),
 			}
 		: undefined
 	return {
@@ -162,6 +166,14 @@ export function resolveCardDisplayText(
 							? { target: resolve(card.error.target) }
 							: {}),
 						...(card.error.step ? { step: resolve(card.error.step) } : {}),
+						...(card.error.diagnostic?.draft
+							? {
+									diagnostic: {
+										...card.error.diagnostic,
+										draft: resolve(card.error.diagnostic.draft),
+									},
+								}
+							: {}),
 						title: resolve(card.error.title),
 						message: resolve(card.error.message),
 						suggestion: resolve(card.error.suggestion),
@@ -281,6 +293,8 @@ export function createCrewEventProjector(
 		// 标识前缀留下，待下一个 delta 或正文收尾边界到达后再下发；
 		// 卡片穿插不清尾（工具卡可能插在正文流中间）。
 		let textDelta = delta.textDelta
+		if (delta.recovery?.state === 'retrying')
+			sessionDeltaTail.delete(delta.sessionId)
 		const pendingTail = sessionDeltaTail.get(delta.sessionId) ?? ''
 		// 只有产生端显式标记的正文收尾（消息开始/结束、工具调用开始、中止、
 		// 出错、回合完成）才能冲刷尾部；entrySeq/status 由合帧而来，可能是
@@ -325,6 +339,7 @@ export function createCrewEventProjector(
 				workId: delta.workId,
 				role: delta.role,
 				...(textDelta !== undefined ? { textDelta } : {}),
+				...(delta.recovery ? { recovery: delta.recovery } : {}),
 				...(delta.thinkingDurationMs !== undefined
 					? { thinkingDurationMs: delta.thinkingDurationMs }
 					: {}),

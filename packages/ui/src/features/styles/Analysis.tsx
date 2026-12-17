@@ -2,6 +2,7 @@ import {
 	type StyleDto,
 	type StyleReferenceDto,
 	styleStepNameValues,
+	uncertainSample,
 } from '@novelive/creator/contract'
 import { CircleStop, Images, Play, Trash2 } from 'lucide-react'
 import { useState } from 'react'
@@ -41,12 +42,16 @@ export function Analysis({
 	const failed = steps.find((x) => x.state === 'failed')
 	const hasImages = style.references.some((r) => r.origin === 'original')
 	const ready = style.references.some((r) => r.sampleStatus === 'confirmed')
+	const unknown = failed?.error === uncertainSample
 	const toggle = () =>
 		void run(async () => {
-			await call(
-				running ? 'styleLibrary.stopAnalysis' : 'styleLibrary.startAnalysis',
-				{ styleId: style.id },
-			)
+			if (running)
+				await call('styleLibrary.stopAnalysis', { styleId: style.id })
+			else
+				await call('styleLibrary.startAnalysis', {
+					styleId: style.id,
+					confirmResend: unknown,
+				})
 			pause(running)
 		})
 	return (
@@ -69,7 +74,9 @@ export function Analysis({
 						{running
 							? t('暂停分析')
 							: failed
-								? t('重试这一步')
+								? unknown
+									? t('确认重发')
+									: t('重试这一步')
 								: paused || done
 									? t('继续分析')
 									: t('开始分析')}
@@ -100,7 +107,9 @@ export function Analysis({
 			{failed && (
 				<div role="alert">
 					<StatusWord tone="danger">
-						{display(failed.error, t('分析失败，请检查模型设置后重试。'))}
+						{unknown
+							? t('未收到图片，服务商可能已经生成。再次发送可能重复计费。')
+							: display(failed.error, t('分析失败，请检查模型设置后重试。'))}
 					</StatusWord>
 					{!!failed.details?.length && (
 						<Details summary={t('失败详情')}>

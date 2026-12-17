@@ -71,13 +71,17 @@ test('画风库读取只留一条折叠活动，展开显示真实缩略图，�
 					await expect(timeline).not.toContainText('晨曦海风')
 					await row.getByRole('button').click()
 					await expect(row).toContainText('晨曦海风')
-					await expect
-						.poll(() =>
-							row
-								.locator('img')
-								.evaluate((image: HTMLImageElement) => image.naturalWidth),
-						)
-						.toBe(240)
+					const picture = row.locator('img')
+					await picture.click()
+					const preview = page.getByRole('dialog').locator('img')
+					await expect(preview).toHaveJSProperty('naturalWidth', 480)
+					await expect(preview).toHaveJSProperty(
+						'src',
+						await picture.evaluate((img: HTMLImageElement) => img.src),
+					)
+					await page.keyboard.press('Escape')
+					await expect(preview).toHaveCount(0)
+					await expect(picture).toBeVisible()
 					await expect(timeline).not.toContainText(
 						/assets_read|list_styles|sample\.png/,
 					)

@@ -1,4 +1,4 @@
-import type { DraftContent } from '@novelive/creator/contract'
+import { commandError, type DraftContent } from '@novelive/creator/contract'
 import {
 	Check,
 	Columns2,
@@ -467,6 +467,8 @@ function Page({
 	const [stack, setStack] = useState<Scene[][]>([])
 	const [error, setError] = useState<string>()
 	const [state, status] = useState<'saving' | 'saved' | 'failed'>('saved')
+	const [syncPending, setSyncPending] = useState(doc.syncPending)
+	const [uncertainSave, setUncertainSave] = useState<number>()
 	const { state: locationState } = useLocation()
 	const target = locationState?.position
 	const arrival = target?.chapterId === chapterId ? target : undefined
@@ -525,6 +527,34 @@ function Page({
 			},
 		)
 	}
+	function retrySync() {
+		run(async () => {
+			const revision = ticket.current
+			if (state === 'failed') save(scenes)
+			const result = await call('editor.retrySync', at)
+			setSyncPending(false)
+			toast(
+				result.playable
+					? t('修改已应用，播放器已更新。')
+					: t('修改已应用，等待可玩内容就绪。'),
+			)
+			if (state === 'saved' && revision === ticket.current) reload()
+		})
+	}
+	useEffect(() =>
+		window.novelive.on('creator.ready', () => {
+			if (syncPending) retrySync()
+			else if (uncertainSave !== undefined)
+				run(async () => {
+					await call('editor.retrySync', at)
+					setUncertainSave(undefined)
+					if (state === 'failed') save(scenes)
+					else if (state === 'saved' && ticket.current === uncertainSave)
+						reload()
+				})
+			else if (state === 'failed') save(scenes)
+		}),
+	)
 	function update(next: Scene[]) {
 		setStack((old) => [...old, scenes])
 		save(next)
@@ -689,18 +719,33 @@ function Page({
 			draftId: review.draftId,
 			impactRef: review.impact.impactRef,
 			choice,
+		}).catch(async (error: unknown) => {
+			if (!commandError.check(error)) throw error
+			if (error.code === 'creator_down' || error.code === 'creator_slow') {
+				setUncertainSave(ticket.current)
+				showReview(undefined)
+				throw error
+			}
+			if (error.code !== 'stale_revision') throw error
+			showReview(undefined)
+			await check()
+			return undefined
 		})
+		if (!receipt) return
+		if (receipt.syncPending) {
+			applied(at)
+			showReview(undefined)
+			toast(t('剧本已保存，同步到播放器未完成。'))
+			reload()
+			return
+		}
 		if (!receipt.writes.length) {
 			setError(t('没有变化'))
 			return
 		}
 		applied(at)
-		const publication = (
-			await call('production.playerStatus', { workId })
-		).chapters.find((c) => c.chapterId === chapterId)?.publication
 		toast(
-			publication?.chapterRevision === receipt.writes[0].revision &&
-				publication?.playable
+			receipt.publicationId
 				? t('修改已应用，播放器已更新。')
 				: t('修改已应用，等待可玩内容就绪。'),
 		)
@@ -951,6 +996,11 @@ function Page({
 					/>
 				)}
 				<ReadingColumn width={820}>
+					{syncPending && (
+						<Button onClick={retrySync} disabled={busy}>
+							{t('重试播放器同步')}
+						</Button>
+					)}
 					{error && <ErrorNotice error={{ message: error }} />}
 					<div
 						className={s.chapter}

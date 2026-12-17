@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { DomainProject, SessionRecord } from '../domain/project'
 import type { ChildRole, RunChildren } from './children-types'
 import { createConcurrencyPool } from './core-runner'
 import { type CrewTool, sanitizeUserFacingError } from './presentation'
+import { loadSessionMessages } from './session-store'
 
 // 父会话等待期间不占这个池的名额。作品内的并发批次共享队列，子助手不能再派发。
 const pools = new WeakMap<
@@ -31,6 +32,22 @@ export function childRunner(
 			? AbortSignal.any([parentSignal, toolSignal])
 			: parentSignal
 		signal.throwIfAborted()
+		const turn = project.database
+			.prepare(`SELECT task_id FROM task_execution
+			WHERE session_id=? AND status='running' AND task_kind IS NULL ORDER BY rowid DESC LIMIT 1`)
+			.get(parent.sessionId)
+		const previous = turn?.task_id
+			? project.database
+					.prepare(`SELECT session_id, json_extract(progress_json,'$.delegateInput') input
+				FROM session WHERE work_id=? AND linked_session_id=? AND role=? AND status='done'
+				AND session_id GLOB 'child:*' AND json_extract(progress_json,'$.delegateTaskId')=? ORDER BY rowid`)
+					.all(parent.workId, parent.sessionId, parent.role, turn.task_id)
+			: []
+		const claimed = new Set<string>()
+		const revisions = project.store
+			.listChapters(parent.workId)
+			.map(({ chapterId, revision }) => [chapterId, revision])
+		const workRevision = project.store.getWork(parent.workId)?.revision
 		let pool = pools.get(project)
 		if (pool) pool.setLimit(concurrency)
 		else {
@@ -44,6 +61,39 @@ export function childRunner(
 					const role = await prepare(sessionId, index)
 					signal.throwIfAborted()
 					const linkedSessionId = parent.sessionId
+					const key = createHash('sha256')
+						.update(
+							JSON.stringify([
+								task,
+								summary,
+								workRevision,
+								revisions,
+								role.systemPrompt,
+								role.tools.map((tool) => tool.name).sort(),
+							]),
+						)
+						.digest('hex')
+					const saved = previous.find(
+						(child) =>
+							child.input === key && !claimed.has(String(child.session_id)),
+					)
+					if (saved) {
+						const savedId = String(saved.session_id)
+						claimed.add(savedId)
+						const messages = await loadSessionMessages(project, savedId)
+						signal.throwIfAborted()
+						const last = messages.at(-1)
+						if (last?.role === 'assistant' && last.stopReason === 'stop') {
+							const conclusion = childText(last)
+							if (conclusion)
+								return {
+									sessionId: savedId,
+									linkedSessionId,
+									summary,
+									conclusion,
+								}
+						}
+					}
 					project.store.createSession({
 						sessionId,
 						linkedSessionId,
@@ -54,6 +104,10 @@ export function childRunner(
 						anchorId: sessionId,
 						title: summary,
 					})
+					if (turn?.task_id)
+						project.store.updateSessionStatus(sessionId, 'idle', {
+							progress: { delegateTaskId: turn.task_id, delegateInput: key },
+						})
 					const identity = { sessionId, linkedSessionId, summary }
 					try {
 						const result = await run({
@@ -62,11 +116,7 @@ export function childRunner(
 							prompt: { text: task, displaySummary: summary },
 							signal,
 						})
-						const conclusion = result.lastAssistantMessage?.content
-							.filter((part) => part.type === 'text')
-							.map((part) => part.text)
-							.join('\n')
-							.trim()
+						const conclusion = childText(result.lastAssistantMessage)
 						if (!conclusion) return { ...identity, error: '子助手未返回结论。' }
 						return { ...identity, conclusion }
 					} catch (error) {
@@ -91,4 +141,12 @@ export function childRunner(
 			return item.value
 		})
 	}
+}
+
+function childText(message?: AssistantMessage) {
+	return message?.content
+		.filter((part) => part.type === 'text')
+		.map((part) => part.text)
+		.join('\n')
+		.trim()
 }

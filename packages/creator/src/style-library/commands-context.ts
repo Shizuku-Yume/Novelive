@@ -45,6 +45,12 @@ export type StyleCommandContext = {
 	render: (
 		signal: AbortSignal,
 		recordUsage: UsageRecorder,
+		trial?: {
+			styleId: string
+			confirmResend?: boolean
+			sample?: boolean
+			delivered: (clear: () => Promise<void>, release: () => void) => void
+		},
 	) => Promise<RenderImage | undefined>
 	runnerDeps: (styleId: string) => RunnerDeps
 	updateAndPublish: (

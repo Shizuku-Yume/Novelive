@@ -192,3 +192,9 @@
 	color: var(--color-on-surface);
 	font-weight: 700;
 }
+
+.frame[data-tile-variant="thumb"] .zoomAction {
+	left: var(--space-px-2);
+	right: auto;
+	bottom: var(--space-1);
+}

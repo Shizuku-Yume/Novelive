@@ -13,6 +13,7 @@ export const textUsageSlots = new WeakMap<object, UsageSlot>()
  * (or legacy-slot host) plus a human label of the concrete connection.
  */
 export type UsageConnection = {
+	providerId?: string
 	providerName: string | null
 	connection: string
 }

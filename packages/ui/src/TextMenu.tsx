@@ -1,6 +1,7 @@
-import { ClipboardPaste, Copy, Scissors, TextSelect } from 'lucide-react'
+import { ClipboardPaste, Copy, Quote, Scissors, TextSelect } from 'lucide-react'
 import {
 	type CSSProperties,
+	type MouseEvent as ReactMouseEvent,
 	useEffect,
 	useEffectEvent,
 	useRef,
@@ -10,7 +11,27 @@ import { useTranslation } from 'react-i18next'
 import { Button, useToast } from './kit'
 import styles from './TextMenu.module.css'
 
-type Command = 'cut' | 'copy' | 'paste' | 'selectAll'
+type Command = 'cut' | 'copy' | 'paste' | 'selectAll' | 'quote'
+
+// React 的正文菜单先于 window 冒泡处理。只把本次右键的选区交给菜单，避免失焦后重读。
+const quotes = new WeakMap<MouseEvent, () => void>()
+
+export function offerQuote(
+	event: ReactMouseEvent<HTMLElement>,
+	append: (excerpt: string, startOffset: number) => void,
+) {
+	const selection = document.getSelection()
+	if (!selection?.rangeCount || selection.isCollapsed) return
+	const range = selection.getRangeAt(0)
+	if (!event.currentTarget.contains(range.commonAncestorContainer)) return
+	const excerpt = selection.toString()
+	if (!excerpt.trim()) return
+	const prefix = range.cloneRange()
+	prefix.selectNodeContents(event.currentTarget)
+	prefix.setEnd(range.startContainer, range.startOffset)
+	const startOffset = prefix.toString().length
+	quotes.set(event.nativeEvent, () => append(excerpt, startOffset))
+}
 
 function menuAt(event: MouseEvent) {
 	const target = event.target
@@ -37,6 +58,8 @@ function menuAt(event: MouseEvent) {
 	const canCopy =
 		field?.type !== 'password' && document.queryCommandEnabled('copy')
 	let block: Node | undefined
+	let y = event.clientY
+	let above = false
 	if (!editor) {
 		if (!canCopy || !selection?.rangeCount || selection.isCollapsed) return
 		const range = selection.getRangeAt(0)
@@ -54,23 +77,32 @@ function menuAt(event: MouseEvent) {
 			return
 		const node = range.commonAncestorContainer
 		block = node instanceof Element ? node : (node.parentElement ?? undefined)
+		const bounds = range.getBoundingClientRect()
+		above = bounds.top > window.innerHeight - bounds.bottom
+		y = above ? bounds.top : bounds.bottom
 	}
 	const writable =
 		!field?.readOnly && !editor?.closest('[aria-readonly="true"]')
+	const quote = quotes.get(event)
 	const commands: Command[] = editor
 		? ['cut', 'copy', 'paste', 'selectAll']
-		: ['copy', 'selectAll']
+		: quote
+			? ['copy', 'quote', 'selectAll']
+			: ['copy', 'selectAll']
 	const enabled = {
 		cut: writable && canCopy && document.queryCommandEnabled('cut'),
 		copy: canCopy,
+		quote: !!quote,
 		paste: writable && !!navigator.clipboard,
 		selectAll: !editor || !!(field ? field.value : editor.textContent),
 	}
 	return {
 		x: event.clientX,
-		y: event.clientY,
+		y,
+		above,
 		editor,
 		block,
+		quote,
 		commands,
 		enabled,
 	}
@@ -86,6 +118,11 @@ export function TextMenu() {
 	async function run(command: Command) {
 		if (!menu) return
 		setMenu(undefined)
+		if (command === 'quote') {
+			menu.quote?.()
+			document.getSelection()?.removeAllRanges()
+			return
+		}
 		if (command === 'selectAll' && menu.block) {
 			document.getSelection()?.selectAllChildren(menu.block)
 			return
@@ -184,6 +221,7 @@ export function TextMenu() {
 	const actions = {
 		cut: [Scissors, t('剪切', { ns: 'kit' })],
 		copy: [Copy, t('复制', { ns: 'kit' })],
+		quote: [Quote, t('引用', { ns: 'sessions' })],
 		paste: [ClipboardPaste, t('粘贴', { ns: 'kit' })],
 		selectAll: [TextSelect, t('全选', { ns: 'kit' })],
 	} as const
@@ -193,6 +231,7 @@ export function TextMenu() {
 			role="menu"
 			aria-label={t('文字操作', { ns: 'kit' })}
 			className={styles.menu}
+			data-placement={menu.editor ? undefined : menu.above ? 'above' : 'below'}
 			style={
 				{
 					'--text-menu-x': `${menu.x}px`,

@@ -19,7 +19,8 @@ export async function inspect(path: string) {
 		operation: 'inspectImport',
 		packagePath: path,
 	})
-	if (!response.ok) return { path, error: response.error.code }
+	if (!response.ok)
+		return { path, error: response.error.code, message: response.error.message }
 	return { path, preview: response.result }
 }
 

@@ -233,6 +233,7 @@ function startCreator(window: BrowserWindow) {
 
 	const { port1, port2 } = new MessageChannelMain()
 	let ready = false
+	let hung = false
 	// 看门狗：创作端就绪后每 2 秒心跳一次；持续静默意味着进程活着但
 	// 事件循环已经卡死（SIGSTOP、死锁、同步死循环），按崩溃路径杀掉
 	// 重启。卡死发生在 ready 之后，不计入启动熔断的失败次数。
@@ -243,20 +244,23 @@ function startCreator(window: BrowserWindow) {
 			if (worker !== creator) return
 			// 从未就绪就静默等同于启动失败：握手超时与熔断器已经覆盖，
 			// 不再误报「响应异常缓慢」；就绪后的静默才是真正的卡死。
-			if (ready && !window.isDestroyed())
-				window.webContents.send('novelive:slow', { generation: current })
+			if (ready) {
+				hung = true
+				if (!window.isDestroyed())
+					window.webContents.send('novelive:slow', { generation: current })
+			}
 			worker.kill()
 		},
 	})
 	creatorWatchdog = watchdog
 	const handshake = setTimeout(() => {
 		if (worker === creator) {
-			down()
+			down('handshake')
 			worker.kill()
 		}
 	}, handshakeTimeoutMs)
 
-	function down() {
+	function down(reason: 'handshake' | 'hang' | 'exit') {
 		clearTimeout(handshake)
 		watchdog.dispose()
 		if (creatorWatchdog === watchdog) creatorWatchdog = undefined
@@ -266,7 +270,7 @@ function startCreator(window: BrowserWindow) {
 		if (!ready) failures += 1
 		state = ready ? 'down' : 'failed'
 		if (window.isDestroyed()) return
-		window.webContents.send('novelive:down', { generation: current })
+		window.webContents.send('novelive:down', { generation: current, reason })
 		if (ready) startCreator(window)
 	}
 
@@ -284,8 +288,7 @@ function startCreator(window: BrowserWindow) {
 			keepAwake(message.active)
 			return
 		}
-		// 创作端没有系统回收站入口（shell 只在主进程）：library.remove 的
-		// trash 步骤经这里执行，结果按 requestId 回传。
+		// 画风库的回收站操作通过 Electron shell 执行。
 		if (
 			ready &&
 			message.type === 'trashItems' &&
@@ -322,7 +325,7 @@ function startCreator(window: BrowserWindow) {
 		if (!window.isDestroyed())
 			window.webContents.send('novelive:ready', { generation: current })
 	})
-	worker.once('exit', down)
+	worker.once('exit', () => down(hung ? 'hang' : 'exit'))
 
 	// The data key is handed to the creator only through this message — never
 	// via env, argv, or a plaintext file. Sent on every fork so respawns get

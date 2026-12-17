@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -33,6 +33,7 @@ export type JoinBook = {
 }
 
 interface JoinOptions {
+	importId?: string
 	onCopy?: () => void
 	readingOrder?: number
 	preset?: string
@@ -90,7 +91,16 @@ export type PlannedVolume = {
 	chapterIds: string[]
 }
 
-function planVolume(book: JoinBook): PlannedVolume {
+function joinId(importId: string, index: number) {
+	const hex = createHash('sha256').update(`${importId}:${index}`).digest('hex')
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+function planVolume(
+	book: JoinBook,
+	importId?: string,
+	index = 0,
+): PlannedVolume {
 	if (
 		!book.title.trim() ||
 		!book.language.trim() ||
@@ -105,8 +115,8 @@ function planVolume(book: JoinBook): PlannedVolume {
 		throw new Error(
 			'Joining a series requires a title, language and nonempty chapters',
 		)
-	const volumeId = `joined-${randomUUID()}`
-	const workId = randomUUID()
+	const workId = importId ? joinId(importId, index) : randomUUID()
+	const volumeId = `joined-${workId}`
 	const chapterIds = book.chapters.map(
 		(_, index) => `${volumeId}-ch${index + 1}`,
 	)
@@ -121,7 +131,7 @@ async function appendVolumes(
 	signal?: AbortSignal,
 	options?: JoinOptions,
 ) {
-	const volumes = books.map(planVolume)
+	const volumes = books.map((book, i) => planVolume(book, options?.importId, i))
 	// 取消（IMP-3/IPC-11）：信号贯穿整条写入链。每个卷/章写边界都检查一次，
 	// 命中取消时走同一个 catch 回滚——已落盘的卷目录、章节文本与原文副本
 	// 全部清掉，series.json 从未改写，beforePublish 的绑定要么还没发生、
@@ -131,6 +141,32 @@ async function appendVolumes(
 	}
 	checkAborted()
 	const series = await project.read(projectFiles.series)
+	const links = volumes.map(({ volumeId, workId, chapterIds }) => ({
+		seriesId: series.seriesId,
+		volumeId,
+		workId,
+		chapterIds,
+	}))
+	if (
+		options?.importId &&
+		volumes.every(({ volumeId }) => series.volumeIds.includes(volumeId))
+	) {
+		return links
+	}
+	if (
+		options?.importId &&
+		volumes.some(
+			({ volumeId }) =>
+				series.volumeIds.includes(volumeId) ||
+				existsSync(join(project.root, 'volumes', volumeId)) ||
+				existsSync(join(project.root, 'source', 'imports', volumeId)),
+		)
+	) {
+		throw {
+			code: 'project_not_empty',
+			message: '上次导入只写入了部分工程，原目录已保留。',
+		}
+	}
 	const order = (options?.readingOrder ?? series.volumeIds.length + 1) - 1
 	if (!Number.isInteger(order) || order < 0 || order > series.volumeIds.length)
 		throw { code: 'validation', message: '目标阅读顺位超出当前系列。' }
@@ -231,12 +267,7 @@ async function appendVolumes(
 		)
 		throw error
 	}
-	return volumes.map(({ volumeId, workId, chapterIds }) => ({
-		seriesId: series.seriesId,
-		volumeId,
-		workId,
-		chapterIds,
-	}))
+	return links
 }
 
 // Joined chapter ids are freshly minted per join, so a pre-existing file at

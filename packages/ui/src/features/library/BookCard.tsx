@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { display } from '../../format/display'
-import { humanizeError } from '../../format/errors'
+import { humanizeError, localizedMessage } from '../../format/errors'
 import {
 	Button,
 	Card,
@@ -136,7 +136,7 @@ export function BookCard({
 	checked: boolean
 	select: () => void
 	toggle: () => void
-	manage: (trash: boolean) => void
+	manage: (deleteProject: boolean) => void
 }) {
 	const { t } = useTranslation('library')
 	const toast = useToast()
@@ -163,14 +163,14 @@ export function BookCard({
 			(value) => {
 				if (active) set(value)
 			},
-			() => {
-				if (active) fail(t('无法读取目录与阅读进度'))
+			(cause) => {
+				if (active) fail(humanizeError(cause).message)
 			},
 		)
 		return () => {
 			active = false
 		}
-	}, [book, open, t])
+	}, [book, open])
 	const play = async (chapterId?: string) => {
 		try {
 			if (!chapterId) {
@@ -179,7 +179,10 @@ export function BookCard({
 					? chapters.last.chapterId
 					: chapters.chapters.find((c) => c.playable)?.chapterId
 			}
-			if (!chapterId) throw new Error('Missing playable chapter')
+			if (!chapterId) {
+				toast(t('这部作品还没有可玩的章节。'))
+				return
+			}
 			await openChapter(book, chapterId)
 			select()
 			// 只传播放身份与指定章；脚本和存档不写进浏览器历史。
@@ -192,8 +195,8 @@ export function BookCard({
 					},
 				},
 			})
-		} catch {
-			toast(t('无法打开这一章，请检查发布状态'))
+		} catch (error) {
+			toast(localizedMessage(error) ?? humanizeError(error).message)
 		}
 	}
 	const share = () => {
@@ -312,19 +315,25 @@ export function BookCard({
 					{data && (
 						<>
 							<p className={s.excerpt}>{data.excerpt || t('暂无简介')}</p>
-							<div className={s.lineup}>
-								<span>
-									{data.last
-										? t('最近阅读 · {{title}}', { title: data.last.title })
-										: t('尚未阅读')}
-								</span>
-								<span className="tabular-nums">
-									{t('已读 {{count}} / {{total}} 章', {
-										count: data.read,
-										total: data.chapters.length,
-									})}
-								</span>
-							</div>
+							{data.progressCorrupt ? (
+								<p role="status">
+									{t('存档已损坏。进入播放器后可备份并重建。')}
+								</p>
+							) : (
+								<div className={s.lineup}>
+									<span>
+										{data.last
+											? t('最近阅读 · {{title}}', { title: data.last.title })
+											: t('尚未阅读')}
+									</span>
+									<span className="tabular-nums">
+										{t('已读 {{count}} / {{total}} 章', {
+											count: data.read,
+											total: data.chapters.length,
+										})}
+									</span>
+								</div>
+							)}
 						</>
 					)}
 					<div className={s.tools}>
@@ -349,11 +358,11 @@ export function BookCard({
 							</>
 						)}
 						<Button size="sm" variant="ghost" onClick={() => manage(false)}>
-							{'version' in book ? t('卸载') : t('移除工程')}
+							{'version' in book ? t('卸载') : t('从书库移除')}
 						</Button>
 						{!('version' in book) && book.project && (
-							<Button size="sm" variant="ghost" onClick={() => manage(true)}>
-								{t('移入回收站')}
+							<Button size="sm" variant="danger" onClick={() => manage(true)}>
+								{t('永久删除工程')}
 							</Button>
 						)}
 					</div>

@@ -1,5 +1,6 @@
 import { rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { expect, test } from '@playwright/test'
 import { withLibrary } from './support/library-window'
 import {
@@ -40,14 +41,26 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 		const metrics = [
 			'requestCount',
 			'inputTokens',
-			'outputTokens',
 			'cacheReadTokens',
+			'outputTokens',
 			'imageCount',
 		] as const
 		const values = metrics.map((k) =>
-			requests.reduce((total, x) => total + x[k], 0).toLocaleString('zh-CN'),
+			requests
+				.reduce(
+					(total, x) =>
+						total + x[k] + (k === 'inputTokens' ? x.cacheReadTokens : 0),
+					0,
+				)
+				.toLocaleString('zh-CN'),
 		)
-		await expect(kpis).toHaveText(values)
+		const missing = requests.filter((row) => row.unreported).length
+		const showValue = (i: number, markPartial = true) => {
+			if (i === 0 || i === 4 || missing === 0) return values[i]
+			if (missing === requests.length) return '未报告'
+			return values[i] + (markPartial ? '（有未报告）' : '')
+		}
+		await expect(kpis).toHaveText(metrics.map((_, i) => showValue(i, false)))
 		const grid = usage.getByRole('group', { name: '图表指标' })
 		const cards = grid.getByRole('button')
 		const chart = usage.getByTestId('usage-chart')
@@ -55,7 +68,13 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 		await expect(usage.getByRole('combobox', { name: '图表指标' })).toHaveCount(
 			0,
 		)
-		const labels = ['调用次数', '输入 Token', '输出 Token', '缓存读取', '图片']
+		const labels = [
+			'调用次数',
+			'总输入 Token',
+			'其中缓存读取',
+			'输出 Token',
+			'图片',
+		]
 		await expect(cards.first()).toHaveAttribute('aria-pressed', 'true')
 		for (const i of [1, 2, 3, 4, 0]) {
 			const card = cards.nth(i)
@@ -76,11 +95,14 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 				chart.getByRole('img', { name: labels[i], exact: true }),
 			).toBeVisible()
 			await expect(chart.getByRole('button').last()).toHaveAccessibleName(
-				new RegExp('雾港夜色 ' + values[i] + '$'),
+				new RegExp('雾港夜色 ' + showValue(i) + '$'),
 			)
 		}
 		await expect(usage).not.toContainText(/费用|金额|成本|价格|[$￥]/)
 		await expect(table).toContainText('雾港夜色')
+		const workRow = table.getByRole('row').filter({ hasText: '雾港夜色' })
+		await expect(workRow.getByRole('cell').nth(2)).toHaveText(showValue(1))
+		await expect(workRow.getByRole('cell').nth(3)).toHaveText(showValue(2))
 		await expect(
 			usage.getByTestId('usage-chart').getByRole('button'),
 		).toHaveCount(7)
@@ -419,5 +441,102 @@ test('C25 / S45 · 铃铛已读不销项，系统深链按真实事项重新定�
 			'data-chapter-id',
 			'ch0002',
 		)
+	})
+})
+
+test('未报告与真零：总计、模型明细和合并柱位不混淆', async () => {
+	await withLibrary(async ({ page, root }) => {
+		const { workId, projectDir } = await createV8Project(page, root)
+		const today = new Date()
+		today.setHours(12, 0, 0, 0)
+		const yesterday = new Date(today)
+		yesterday.setDate(yesterday.getDate() - 1)
+		// 只造隔离工程账本记录；用真实 Creator 查询与用量页面，无需模型。
+		{
+			using db = new DatabaseSync(join(projectDir, 'project.db'))
+			const add = db.prepare(`INSERT INTO usage
+				(request_key, kind, settled, work_id, role, model, connection,
+				 input_tokens, cache_read_tokens, output_tokens, created_at)
+				VALUES (?, 'text', ?, ?, 'writer', ?, 'offline', ?, ?, ?, ?)`)
+			for (let i = 1; i <= 5; i++)
+				add.run(`known-${i}`, 1, workId, `known-${i}`, 8, 3, 2, +today)
+			add.run('one-known-missing', 0, workId, 'known-1', 0, 0, 0, +today)
+			add.run('zero-today', 1, workId, 'fixture-zero', 0, 0, 0, +today)
+			add.run('missing-today', 0, workId, 'fixture-missing', 0, 0, 0, +today)
+			add.run(
+				'missing-yesterday',
+				0,
+				workId,
+				'fixture-missing',
+				0,
+				0,
+				0,
+				+yesterday,
+			)
+		}
+		await page.getByRole('link', { name: '用量' }).click()
+		const usage = page.getByTestId('usage')
+		const kpis = usage.getByTestId('usage-kpis')
+		const table = usage.getByTestId('usage-detail')
+		const chart = usage.getByTestId('usage-chart')
+		await usage.getByRole('tab', { name: '模型', exact: true }).click()
+		await kpis.getByRole('button', { name: /总输入 Token/ }).click()
+		await expect(kpis.locator('strong')).toHaveText([
+			'9',
+			'55',
+			'15',
+			'10',
+			'0',
+		])
+		await expect(kpis.getByText('有未报告', { exact: true })).toHaveCount(3)
+		const row = (name: string) =>
+			table.getByRole('row').filter({ hasText: name })
+		await expect(row('fixture-missing').getByRole('cell')).toHaveText([
+			'fixture-missing',
+			'2',
+			'未报告',
+			'未报告',
+			'未报告',
+			'0',
+		])
+		await expect(row('fixture-zero').getByRole('cell')).toHaveText([
+			'fixture-zero',
+			'1',
+			'0',
+			'0',
+			'0',
+			'0',
+		])
+		await expect(row('known-1').getByRole('cell')).toHaveText([
+			'known-1',
+			'2',
+			'11（有未报告）',
+			'3（有未报告）',
+			'2（有未报告）',
+			'0',
+		])
+		const days = chart.getByRole('button')
+		await expect(days.nth(5)).toHaveAccessibleName(/其他 未报告$/)
+		await expect(days.last()).toHaveAccessibleName(/其他 0（有未报告）$/)
+		await days.last().focus()
+		await expect(chart.locator('[aria-live]')).toContainText(
+			'其他 0（有未报告）',
+		)
+
+		await usage.getByRole('button', { name: '筛选用量' }).click()
+		const models = usage.getByLabel('筛选模型')
+		await models.selectOption('fixture-missing')
+		await expect(kpis.locator('strong')).toHaveText([
+			'2',
+			'未报告',
+			'未报告',
+			'未报告',
+			'0',
+		])
+		await expect(days.last()).toHaveAccessibleName(/fixture-missing 未报告$/)
+		await expect(days.first()).toHaveAccessibleName(/fixture-missing 0$/)
+		await models.selectOption('fixture-zero')
+		await expect(kpis.locator('strong')).toHaveText(['1', '0', '0', '0', '0'])
+		await expect(days.last()).toHaveAccessibleName(/fixture-zero 0$/)
 	})
 })

@@ -85,12 +85,18 @@ const MODEL_UNSUPPORTED_PATTERNS: readonly RegExp[] = [
 	/invalid model/i,
 	/does not support/i,
 	/not supported/i,
-	/unsupported (?:model|parameter|feature|capability|tool|image|thinking|reasoning)/i,
+	/unsupported[_ -](?:model|parameter|feature|capability|tool|image|thinking|reasoning)/i,
 	/model\s+\S+\s+(?:is\s+)?not\s+found/i,
 	/不支持该模型/,
 	/模型不存在/,
 	/不支持工具调用/,
 ]
+
+// Never display a provider-supplied parameter name unless it is a known wire field.
+const SAFE_PARAMETER =
+	/(?:unsupported[_ -]parameter|parameter|["']?param["']?)\s*[:=]?\s*["'`]?\b(max_tokens|max_completion_tokens|max_output_tokens|temperature|top_p|top_k|reasoning_effort|reasoning|thinking|tool_choice|tools|parallel_tool_calls|response_format|stream_options|frequency_penalty|presence_penalty|seed|logprobs|stop)(?=$|[\s"'`,.;}])/i
+const UNSUPPORTED_PARAMETER =
+	/unsupported[_ -](?:parameter|value)|(?:parameter|param).{0,80}(?:not supported|does not support|unsupported)/i
 
 const NETWORK_ERROR_CODES: Record<string, string> = {
 	ECONNRESET: '连接被重置',
@@ -160,6 +166,7 @@ interface ExtractedErrorInfo {
 	codes: string[]
 	statuses: number[]
 	messages: string[]
+	parameters: string[]
 }
 
 function readRecordString(
@@ -240,6 +247,9 @@ function collectErrorInfo(
 		collectErrorInfo(value, info, seen, depth + 1)
 	}
 
+	const param = readRecordString(record, 'param')
+	if (param) info.parameters.push(param)
+
 	if ('cause' in record && record.cause !== undefined) {
 		collectErrorInfo(record.cause, info, seen, depth + 1)
 	}
@@ -295,6 +305,7 @@ export function classifyRuntimeError(
 		codes: [],
 		statuses: [],
 		messages: [],
+		parameters: [],
 	}
 	collectErrorInfo(error, info, new Set(), 0)
 
@@ -368,10 +379,19 @@ export function classifyRuntimeError(
 		}
 	}
 
-	if (
-		primaryStatus === 403 ||
-		AUTH_ERROR_PATTERNS.some((pattern) => pattern.test(combined))
-	) {
+	if (primaryStatus === 403) {
+		return {
+			code: 'auth_failed',
+			title: '模型服务拒绝访问',
+			message: '当前账号无权访问所选模型或接口。',
+			suggestion: '请在服务商控制台检查账号、项目和模型的访问权限。',
+			actions: ['open_settings', 'switch_model', 'retry'],
+			retryable: false,
+			...status,
+		}
+	}
+
+	if (AUTH_ERROR_PATTERNS.some((pattern) => pattern.test(combined))) {
 		return {
 			code: 'auth_failed',
 			title: '模型服务认证失败',
@@ -379,6 +399,28 @@ export function classifyRuntimeError(
 			suggestion: '请在设置中检查 API Key、接口地址和模型权限配置后重试。',
 			actions: ['open_settings', 'switch_model', 'retry'],
 			retryable: false,
+			...status,
+		}
+	}
+
+	if (UNSUPPORTED_PARAMETER.test(combined)) {
+		const parameter =
+			info.parameters
+				.map(
+					(name) => SAFE_PARAMETER.exec(`param: ${JSON.stringify(name)}`)?.[1],
+				)
+				.find((name) => name !== undefined)
+				?.toLowerCase() ?? SAFE_PARAMETER.exec(combined)?.[1]?.toLowerCase()
+		return {
+			code: 'model_unsupported',
+			title: '所选模型不支持请求参数',
+			message: parameter
+				? `所选模型不支持请求参数 ${parameter}。`
+				: '所选模型不支持当前请求的参数。',
+			suggestion: '请检查模型选项或更换兼容的模型后重试。',
+			actions: ['switch_model', 'open_settings'],
+			retryable: false,
+			...(parameter ? { details: { parameter } } : {}),
 			...status,
 		}
 	}
@@ -489,17 +531,6 @@ export function classifyRuntimeError(
 		}
 	}
 
-	if (receivedText) {
-		return {
-			code: 'invalid_output',
-			title: '模型回复中途停止',
-			message: '只收到部分正文，未作为完整结果保存。',
-			suggestion: '请先核对服务商记录和用量，再决定是否重新生成。',
-			actions: ['retry'],
-			retryable: true,
-		}
-	}
-
 	if (INVALID_OUTPUT.test(combined)) {
 		return {
 			code: 'invalid_output',
@@ -508,6 +539,7 @@ export function classifyRuntimeError(
 			suggestion: '请核对输出格式和必填字段，再重新生成本步内容。',
 			actions: ['retry'],
 			retryable: true,
+			details: { format: true },
 			...status,
 		}
 	}
@@ -521,6 +553,17 @@ export function classifyRuntimeError(
 			actions: ['open_settings', 'retry'],
 			retryable: false,
 			...status,
+		}
+	}
+	if (receivedText) {
+		return {
+			code: 'invalid_output',
+			title: '模型回复中途停止',
+			message: '只收到部分正文，未作为完整结果保存。',
+			suggestion: '请先核对服务商记录和用量，再决定是否重新生成。',
+			actions: ['retry'],
+			retryable: true,
+			details: { incomplete: true },
 		}
 	}
 

@@ -20,6 +20,7 @@ export {
 	type TileProps,
 	type TileStripAspect,
 	type TileVariant,
+	ZoomTile,
 } from './Tile'
 export { TileActions, type TileActionsProps } from './TileActions'
 export {

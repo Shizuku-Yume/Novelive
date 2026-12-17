@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { assert, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 import { readChapterScripts } from '../../../packages/creator/src/domain/script'
 import {
 	crewHarness,
@@ -36,7 +36,7 @@ function revise(summary: string) {
 }
 
 it.each(['继续返修', '审稿规则变更'])(
-	'二审退回落笔失败，重开批准重试：%s',
+	'二审退回后落笔连续中断，重开继续：%s',
 	async (mode) => {
 		const root = await tempdir('review-interrupt-')
 		const p = await makeProject(join(root, 'project'), workId, 1)
@@ -52,7 +52,10 @@ it.each(['继续返修', '审稿规则变更'])(
 			revise(guidance),
 			textSse('二审结束。'),
 			textSse('二审返修笔记。'),
-			new Response('离线中断', { status: 503 }),
+			...Array.from(
+				{ length: 3 },
+				() => new Response('离线中断', { status: 503 }),
+			),
 			...(changed ? [] : [textSse(draft('雨夜'))]),
 			kernelSse('script_read_chapter', { chapterId }),
 			kernelSse('review_submit', {
@@ -88,8 +91,8 @@ it.each(['继续返修', '审稿规则变更'])(
 			})
 			await h.call('crew.start', { workId })
 			const [before] = (await h.idle()).entries
-			const [point] = before.resumeRefs
-			assert(point?.requestKey, JSON.stringify(before))
+			expect(before.state).toBe('needs_attention')
+			expect(before.resumeRefs.some((ref) => ref.resultUnknown)).toBe(false)
 			const script = () => readChapterScripts(p, ref)
 			expect((await script()).scenes[0].source).toContain('scene 第二稿')
 			if (changed)
@@ -100,11 +103,7 @@ it.each(['继续返修', '审稿规则变更'])(
 				})
 			await h.restart()
 			const offset = h.requests.length
-			await h.call('crew.request.retry', {
-				workId,
-				executionId: point.executionId,
-				requestKey: point.requestKey,
-			})
+			await h.call('crew.resume', { workId })
 			const [after] = (await h.idle()).entries
 			const resumed = h.requests
 				.slice(offset)

@@ -1,12 +1,19 @@
 import type {
 	CommandInput,
 	CommandOutput,
-	DecisionRef,
 	MaskedConfig,
+	SessionCitation,
 	SessionSummaryDto,
 } from '@novelive/creator/contract'
 import { CircleStop, List, Settings } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { display } from '../../format/display'
@@ -20,10 +27,10 @@ import {
 	IconButton,
 	ScrollArea,
 	Skeleton,
-	Tile,
 	usePresence,
 	useRetained,
 	useToast,
+	ZoomTile,
 } from '../../kit'
 import { Binding, configErrorLabel, RolePrompt } from '../settings'
 import { advanceActivity, type LiveActivity } from './activity-model'
@@ -142,6 +149,14 @@ async function snapshot(target: Target, sessionId: string, limit: number) {
 		detail.proposals.unshift(...page.proposals)
 		detail.nextBeforeSeq = page.nextBeforeSeq
 	}
+	const queueEntry =
+		item ||
+		detail.session.status === 'error' ||
+		detail.session.status === 'interrupted'
+			? (await call('crew.queue', {})).entries.find(
+					(entry) => entry.workId === workId,
+				)
+			: undefined
 	const receipts = new Map<string, Receipt>()
 	const batches = new Map<string, string>()
 	const painting = new Map<string, string>()
@@ -165,7 +180,7 @@ async function snapshot(target: Target, sessionId: string, limit: number) {
 		})
 		for (const receipt of page) receipts.set(receipt.proposalId, receipt)
 	}
-	return { detail, items, receipts, batches, painting }
+	return { detail, items, receipts, batches, painting, queueEntry }
 }
 function Panel({
 	max,
@@ -193,6 +208,23 @@ function Panel({
 	const [data, setData] = useState<Awaited<ReturnType<typeof snapshot>>>()
 	const [error, setError] = useState<string>()
 	const [limit, setLimit] = useState(50)
+	const [modelContinue, setModelContinue] = useState<{
+		run: () => void
+		require: { larger: boolean; vision: boolean }
+		target: Target
+	}>()
+	const recoveryAction = useRef<typeof modelContinue>(undefined)
+	useLayoutEffect(() => {
+		if (
+			!visible ||
+			view !== 'settings' ||
+			recoveryAction.current?.target !== target
+		) {
+			recoveryAction.current = undefined
+			setModelContinue(undefined)
+		}
+	}, [visible, view, target])
+
 	const [delta, setDelta] = useState('')
 	const [activity, setActivity] = useState<LiveActivity>({})
 	const [subscribed, setSubscribed] = useState<{ id: string; target: Target }>()
@@ -204,11 +236,7 @@ function Panel({
 		(reason: unknown) => setError(humanizeError(reason).message),
 		[],
 	)
-	const [quote, setQuote] = useState<{
-		label: string
-		body: string
-		target: DecisionRef['target']
-	}>()
+	const [quote, setQuote] = useState<SessionCitation>()
 	useEffect(() => {
 		if (!visible) return
 		let current = true
@@ -219,19 +247,22 @@ function Panel({
 				event.payload.sessionId === id &&
 				event.payload.workId === workId
 			) {
-				const { textDelta, done, status, entrySeq } = event.payload
-				if (entrySeq || done) setDelta('')
+				const { payload } = event
+				const { textDelta, done, status, entrySeq, recovery } = payload
+				if (entrySeq || done || recovery?.state === 'retrying') setDelta('')
 				else if (textDelta) setDelta((text) => text + textDelta)
 				if (
 					entrySeq ||
 					done ||
 					status ||
-					event.payload.thinkingDurationMs ||
-					event.payload.cards
+					recovery ||
+					payload.thinkingDurationMs ||
+					payload.cards
 				)
-					setActivity((old) => advanceActivity(old, event.payload))
+					setActivity((old) => advanceActivity(old, payload))
 				if (status || done || entrySeq) refresh()
-			} else if (
+			} else if (event.type === 'crew.queueChanged') refresh()
+			else if (
 				(event.type === 'crew.decisionChanged' ||
 					event.type === 'crew.itemsChanged' ||
 					event.type === 'workflow.assetChanged' ||
@@ -252,6 +283,9 @@ function Panel({
 			const sessionId = await (writing ?? locate(target))
 			if (!current) return
 			id = sessionId
+			setModelContinue(undefined)
+			setDelta('')
+			setActivity({})
 			await call('session.subscribe', { workId, sessionId })
 			if (current) setSubscribed({ id: sessionId, target })
 		}
@@ -274,7 +308,11 @@ function Panel({
 							setData(next)
 							if (next.detail.session.status !== 'running') {
 								setDelta('')
-								setActivity({})
+								setActivity((current) =>
+									current.recovery?.state === 'recovered'
+										? { recovery: current.recovery }
+										: {},
+								)
 							}
 						}
 					},
@@ -367,7 +405,10 @@ function Panel({
 			}
 			maximized={max}
 			onMaximizeChange={setMax}
-			onClose={close}
+			onClose={() => {
+				recoveryAction.current = undefined
+				close()
+			}}
 			headerExtra={header}
 			footer={
 				view === 'chat' &&
@@ -405,7 +446,7 @@ function Panel({
 				target.focus?.label && (
 					<div className={s.frame}>
 						{target.playback?.image && (
-							<Tile
+							<ZoomTile
 								variant="scene"
 								src={target.playback.image}
 								alt={t('试玩定位')}
@@ -418,7 +459,22 @@ function Panel({
 					</div>
 				)}
 			{view === 'settings' ? (
-				<SettingsForm key={role} workId={workId} role={role} />
+				<SettingsForm
+					key={active ?? role}
+					recoveryModel={modelContinue?.require}
+					workId={workId}
+					role={role}
+					continueAfterSave={
+						modelContinue &&
+						(() => {
+							if (recoveryAction.current !== modelContinue) return
+							recoveryAction.current = undefined
+							setModelContinue(undefined)
+							setView('chat')
+							modelContinue.run()
+						})
+					}
+				/>
 			) : view === 'list' || view === 'roles' ? (
 				<SwitchList
 					key={view}
@@ -441,7 +497,17 @@ function Panel({
 					busy={busy}
 					more={() => setLimit(data.detail.entries.length + 50)}
 					quote={setQuote}
-					settings={() => setView('settings')}
+					settings={() => {
+						recoveryAction.current = undefined
+						setModelContinue(undefined)
+						setView('settings')
+					}}
+					switchModel={(run, require) => {
+						const action = { run, require, target }
+						recoveryAction.current = action
+						setModelContinue(action)
+						setView('settings')
+					}}
 				/>
 			) : (
 				!error && <Skeleton />
@@ -453,7 +519,12 @@ function Panel({
 function SettingsForm({
 	workId,
 	role,
-}: Pick<SessionSummaryDto, 'workId' | 'role'>) {
+	continueAfterSave,
+	recoveryModel,
+}: Pick<SessionSummaryDto, 'workId' | 'role'> & {
+	continueAfterSave?: () => void
+	recoveryModel?: { larger: boolean; vision: boolean }
+}) {
 	const { t } = useTranslation('sessions')
 	const [settings, setSettings] =
 		useState<CommandOutput<'crew.roleSettings.get'>>()
@@ -463,6 +534,13 @@ function SettingsForm({
 	const [saving, setSaving] = useState(false)
 	const [error, setError] = useState<string>()
 	const [saved, setSaved] = useState(false)
+	const mounted = useRef(false)
+	useEffect(() => {
+		mounted.current = true
+		return () => {
+			mounted.current = false
+		}
+	}, [])
 	const change = (delta: Patch) => {
 		setPatch({ ...patch, ...delta })
 		setSaved(false)
@@ -498,6 +576,7 @@ function SettingsForm({
 			)
 			setPatch({})
 			setSaved(true)
+			if (mounted.current) continueAfterSave?.()
 		} catch (reason) {
 			setError(humanizeError(reason).message)
 		} finally {
@@ -523,29 +602,59 @@ function SettingsForm({
 								config={config}
 								label={t('使用模型')}
 								value={
-									patch.binding === undefined ? settings.binding : patch.binding
+									recoveryModel
+										? patch.binding
+										: patch.binding === undefined
+											? settings.binding
+											: patch.binding
 								}
-								empty={t('跟随全局')}
+								empty={recoveryModel ? t('请选择可用模型') : t('跟随全局')}
+								recovery={
+									recoveryModel && {
+										vision:
+											recoveryModel.vision ||
+											settings.effectiveBinding.capabilities.includes('vision'),
+										minContext: recoveryModel.larger
+											? (config.providers
+													.find(
+														(p) =>
+															p.id === settings.effectiveBinding.providerId,
+													)
+													?.models.find(
+														(m) =>
+															m.id === settings.effectiveBinding.actualModel ||
+															m.name === settings.effectiveBinding.actualModel,
+													)?.contextWindow ?? 0) + 1
+											: undefined,
+									}
+								}
 								change={(binding) => change({ binding })}
 							/>
 						</Card>
-						<Card padding="compact" className={s.memberGroup}>
-							<RolePrompt
-								compact
-								view={settings}
-								globalPrompt={
-									config.production.roleSettings?.[role]?.systemPrompt
-								}
-								draft={patch.systemPrompt}
-								onChange={(systemPrompt) => change({ systemPrompt })}
-							/>
-						</Card>
+						{!recoveryModel && (
+							<Card padding="compact" className={s.memberGroup}>
+								<RolePrompt
+									compact
+									view={settings}
+									globalPrompt={
+										config.production.roleSettings?.[role]?.systemPrompt
+									}
+									draft={patch.systemPrompt}
+									onChange={(systemPrompt) => change({ systemPrompt })}
+								/>
+							</Card>
+						)}
 						<div className={s.actions}>
 							<Button
-								disabled={saving || !Object.keys(patch).length}
+								disabled={
+									saving ||
+									(continueAfterSave
+										? !patch.binding
+										: !Object.keys(patch).length)
+								}
 								onClick={() => void save()}
 							>
-								{t('保存')}
+								{continueAfterSave ? t('切换模型后继续') : t('保存')}
 							</Button>
 							{saved && (
 								<span className={s.hint}>{t('已保存，下次请求生效')}</span>

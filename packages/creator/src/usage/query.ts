@@ -151,6 +151,7 @@ async function projectUsage(directory: string, filter?: UsageFilter) {
 						inputTokens: Number(row.input_tokens),
 						outputTokens: Number(row.output_tokens),
 						cacheReadTokens: Number(row.cache_read_tokens),
+						...(row.settled === 0 ? { unreported: true as const } : {}),
 					},
 				})
 			}

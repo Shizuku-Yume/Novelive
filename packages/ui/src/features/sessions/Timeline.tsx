@@ -4,10 +4,9 @@ import type {
 	DecisionRef,
 	DecisionSelection,
 	GatePart,
-	ObjectRef,
+	SessionCitation,
 	SessionEntryDto,
 } from '@novelive/creator/contract'
-import { Quote } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -17,15 +16,15 @@ import {
 	ActionCard,
 	Button,
 	type ChatMessageItem,
-	Collapse,
 	CREW_ROLE_META,
 	DecisionCard,
 	Details,
 	ErrorNotice,
 	MessageList,
 	Textarea,
-	Tile,
+	ZoomTile,
 } from '../../kit'
+import { offerQuote } from '../../TextMenu'
 import { Activity, type ActivityPart, cardActivity } from './Activity'
 import { activityCompanions, type LiveActivity } from './activity-model'
 import { attachmentUrl, call, imageUrl } from './api'
@@ -34,48 +33,9 @@ import { failureDisplay } from './failureDisplay'
 import { Handoff } from './Handoff'
 import type { Decisions, Target } from './host'
 import { useSessions } from './host'
-import { ItemCard, itemEntry, itemProposal } from './ItemCard'
+import { ItemCard, itemEntry, itemProposal, ReviewNotes } from './ItemCard'
 import { MemberCard } from './MemberCard'
 import s from './Sessions.module.css'
-
-function ReviewNotes({
-	fields,
-}: {
-	fields: NonNullable<SessionEntryDto['card']>['fields']
-}) {
-	const { t } = useTranslation('sessions')
-	const [expanded, setExpanded] = useState(false)
-	const notes = [
-		...new Set(
-			fields
-				?.filter((field) => !field.citation)
-				.map((field) => display(field.value))
-				.filter(Boolean),
-		),
-	]
-	const note = (text: string) => <div key={text}>{text}</div>
-	return (
-		<>
-			{notes.slice(0, 3).map(note)}
-			{notes.length > 3 && (
-				<div>
-					<Collapse open={expanded}>
-						<div className={s.reviewNotes}>{notes.slice(3).map(note)}</div>
-					</Collapse>
-					<Button
-						variant="ghost"
-						aria-expanded={expanded}
-						onClick={() => setExpanded(!expanded)}
-					>
-						{expanded
-							? t('收起修改要求')
-							: t('展开其余 {{count}} 项', { count: notes.length - 3 })}
-					</Button>
-				</div>
-			)}
-		</>
-	)
-}
 
 type Run = (action: () => Promise<void>, conflictHint?: string) => void
 type Receipt = CommandOutput<'crew.decision'>
@@ -514,7 +474,7 @@ function Proposal({
 								{part.candidates.map((candidate, i) => {
 									const label = t('候选 {{n}}', { n: i + 1 })
 									return (
-										<Tile
+										<ZoomTile
 											variant="thumb"
 											key={candidate.candidateId}
 											src={
@@ -579,11 +539,16 @@ type Props = Decisions & {
 	positions: Map<string, number>
 	delta: string
 	activity?: LiveActivity
+	queueEntry?: CommandOutput<'crew.queue'>['entries'][number]
 	more: () => void
 	busy: boolean
 	run: Run
-	quote: (quote: { label: string; body: string; target: ObjectRef }) => void
+	quote: (quote: SessionCitation) => void
 	settings: () => void
+	switchModel: (
+		resume: () => void,
+		require: { larger: boolean; vision: boolean },
+	) => void
 }
 export function Timeline({
 	detail,
@@ -591,6 +556,7 @@ export function Timeline({
 	positions,
 	delta,
 	activity,
+	queueEntry,
 	more,
 	items,
 	receipts,
@@ -599,6 +565,7 @@ export function Timeline({
 	run,
 	quote,
 	settings,
+	switchModel,
 }: Props) {
 	const { t } = useTranslation('sessions')
 	const { SourceLink, closeWork } = useSessions()
@@ -616,37 +583,39 @@ export function Timeline({
 			i.failedAttemptId === target.item?.failedAttemptId,
 	)
 	const destination = useRef<HTMLDivElement>(null)
-	const retry = () =>
+	const interrupted =
+		session.status === 'error' || session.status === 'interrupted'
+	const currentExecution = session.executionId
+	const tailFailure =
+		interrupted &&
+		!session.delegation &&
+		entries.findLast(
+			(e) =>
+				(e.card?.error || e.card?.status === 'error') &&
+				(e.card?.error?.execution?.executionId ?? e.executionId) ===
+					currentExecution,
+		)
+	const retrySession = () =>
 		run(async () => {
 			if (tailEntryId)
 				await call('session.retry', {
 					workId,
 					sessionId,
 					tailEntryId,
-					interruptedExecutionId: session.executionId,
+					interruptedExecutionId: currentExecution,
 				})
-		}, t('请核对交付凭据，只有当前未交付的尾轮可以重试。'))
-	const unverified = entries.some(
-		(e) =>
-			e.card?.error?.actions.includes('verify_delivery') &&
-			e.executionId === session.executionId,
-	)
+		}, t('这次中断已不再可继续，请刷新会话。'))
 	const canRetry =
+		interrupted &&
 		!session.delegation &&
-		!!tailEntryId &&
-		!unverified &&
+		Boolean(tailEntryId) &&
 		!current.some(
 			(item) =>
-				item.sourceKind === 'request' && item.target.id === session.executionId,
-		) &&
-		(session.status === 'error' || session.status === 'interrupted')
-	const tailFailure =
-		canRetry &&
-		entries.findLast(
-			(e) =>
-				(e.card?.error || e.card?.status === 'error') &&
-				e.executionId === session.executionId,
+				(item.sourceKind === 'interruption' || item.sourceKind === 'request') &&
+				(item.target.id === currentExecution ||
+					item.sourceId === currentExecution),
 		)
+
 	const seen = new Set<string>()
 	const proposalCard = (proposal: CrewProposalDto) => {
 		const id = proposal.proposalId
@@ -859,7 +828,79 @@ export function Timeline({
 			card?.status === 'error' || err || entry.isError
 				? failureDisplay(entry)
 				: undefined
-		const attached = current.filter((i) => linked.get(i) === entry)
+		const executionId = err?.execution?.executionId ?? entry.executionId
+		const attached = current.filter((item) => linked.get(item) === entry)
+		const live =
+			tailFailure === entry ||
+			(interrupted &&
+				!session.delegation &&
+				attached.some(
+					(item) =>
+						item.sourceKind === 'interruption' || item.sourceKind === 'request',
+				))
+		const requestKeys = attached.flatMap((item) =>
+			item.sourceKind === 'request'
+				? [item.sourceId]
+				: item.ownerRoute.requestKey
+					? [item.ownerRoute.requestKey]
+					: [],
+		)
+		const queueRef =
+			queueEntry?.resumeRefs.find(
+				(ref) =>
+					ref.requestKey !== undefined && requestKeys.includes(ref.requestKey),
+			) ?? queueEntry?.resumeRefs.find((ref) => ref.executionId === executionId)
+		const blocked = Boolean(
+			queueRef?.resultUnknown || err?.actions.includes('verify_delivery'),
+		)
+		const textRequest =
+			blocked && queueRef?.requestKind === 'text' && queueRef.requestKey
+				? { requestKey: queueRef.requestKey, executionId: queueRef.executionId }
+				: undefined
+		const production =
+			attached.some((item) => item.sourceKind === 'interruption') ||
+			(Boolean(queueRef) &&
+				!queueRef?.requestKey &&
+				queueEntry?.productionRequested === true)
+		const resumeChapter =
+			queueRef?.chapterId ??
+			attached.find((item) => item.chapterId)?.chapterId ??
+			(production && session.anchorKind === 'chapter'
+				? session.anchorId
+				: undefined)
+		const continueWork = textRequest
+			? () =>
+					run(async () => {
+						await call('crew.request.retry', { workId, ...textRequest })
+					})
+			: production
+				? () =>
+						run(async () => {
+							const result = await call('crew.resume', {
+								workId,
+								chapterId: resumeChapter,
+							})
+							if (!result.resumed) {
+								const reason = result.queue.entries.find(
+									(row) => row.workId === workId,
+								)?.reason
+								throw {
+									code: 'invalid_config',
+									message: reason
+										? display(reason)
+										: t('未能继续制作，请检查此步骤的待办或当前状态。'),
+								}
+							}
+						})
+				: canRetry
+					? retrySession
+					: undefined
+		const canContinue =
+			live &&
+			continueWork &&
+			(!blocked || textRequest) &&
+			(production || textRequest || failure?.retry)
+
 		const failedInput = err?.execution?.taskId
 			? entries.find((e) => e.entryId === err.execution?.taskId)
 			: undefined
@@ -915,6 +956,15 @@ export function Timeline({
 					: 'system'
 		const content = proposal ? (
 			proposalCard(proposal)
+		) : failure && !live ? (
+			<Details
+				summary={t('历史失败：{{name}}', {
+					name: failure.title || t('执行失败'),
+				})}
+				size="compact"
+			>
+				{failure.message || failure.suggestion}
+			</Details>
 		) : failure ? (
 			<ActionCard
 				title={failure.title || t('执行失败')}
@@ -930,36 +980,159 @@ export function Timeline({
 						]
 							.filter(Boolean)
 							.join(' · ')}
-						{failure.message && <div>{failure.message}</div>}
-						{failure.suggestion && <div>{failure.suggestion}</div>}
-						{err?.actions.includes('verify_delivery') && (
+						{failure.message &&
+							!(failure.details && err?.code === 'network_error') && (
+								<div>{failure.message}</div>
+							)}
+						{failure.suggestion && !textRequest && (
+							<div>{failure.suggestion}</div>
+						)}
+						{!textRequest && attached.find((item) => item.impact) && (
+							<div>{display(attached.find((item) => item.impact)?.impact)}</div>
+						)}
+						{textRequest && (
+							<div>
+								{t(
+									'只继续未交付的文字请求，已完成内容会保留。重发可能产生额外用量。',
+								)}
+							</div>
+						)}
+						{failure.details && (
+							<Details summary={t('恢复详情')} size="compact">
+								{err?.code === 'network_error' && <div>{failure.message}</div>}
+								{failure.details.provider && (
+									<div>
+										{t('供应商：{{name}}', {
+											name: display(failure.details.provider),
+										})}
+									</div>
+								)}
+								{failure.details.model && (
+									<div>
+										{t('模型：{{name}}', {
+											name: display(failure.details.model),
+										})}
+									</div>
+								)}
+								{failure.details.phase && (
+									<div>
+										{t('中断阶段：{{phase}}', {
+											phase:
+												new Map([
+													['first', t('等待首个输出')],
+													['thinking', t('思考')],
+													['text', t('正文')],
+													['tool', t('工具参数')],
+												]).get(failure.details.phase) ?? t('模型请求'),
+										})}
+									</div>
+								)}
+								{failure.details.attempts !== undefined && (
+									<div>
+										{t('请求次数：{{count}}', {
+											count: failure.details.attempts,
+										})}
+									</div>
+								)}
+								{failure.details.elapsedMs !== undefined && (
+									<div>
+										{t('用时：{{seconds}} 秒', {
+											seconds: new Intl.NumberFormat().format(
+												failure.details.elapsedMs / 1000,
+											),
+										})}
+									</div>
+								)}
+								{failure.details.requestId && (
+									<div>
+										{t('安全请求编号：{{id}}', {
+											id: display(failure.details.requestId),
+										})}
+									</div>
+								)}
+								{failure.details.draft && (
+									<>
+										<strong>{t('已保留的未完成草稿')}</strong>
+										<div>{display(failure.details.draft)}</div>
+									</>
+								)}
+							</Details>
+						)}
+
+						{blocked && !textRequest && (
 							<Details summary={t('核对本次请求')} size="compact">
-								<div data-execution-id={err.execution?.executionId}>
+								<div data-execution-id={executionId}>
 									{display(failedInput?.displaySummary ?? failedInput?.text)}
 								</div>
 								{t('交付情况未核实，请先核对服务商记录，避免重复发送。')}
 							</Details>
 						)}
 						<div className={s.actions}>
-							{!attached.length && tailFailure === entry && failure.retry && (
-								<Button disabled={busy} onClick={retry}>
-									{t('重试尾轮')}
+							{canContinue && (
+								<Button
+									variant="primary"
+									disabled={busy}
+									onClick={continueWork}
+								>
+									{t('继续这次工作')}
 								</Button>
 							)}
-							{failure.settings && (
+							{failure.settings &&
+								(!blocked || textRequest || err?.code === 'auth_failed') &&
+								(err?.actions.includes('switch_model') &&
+								err.code !== 'auth_failed' &&
+								continueWork ? (
+									<Button
+										disabled={busy}
+										onClick={() =>
+											switchModel(continueWork, {
+												larger: err.code === 'context_overflow',
+												vision:
+													err.code === 'model_unsupported' &&
+													role === 'art_supervisor',
+											})
+										}
+									>
+										{t('切换模型后继续')}
+									</Button>
+								) : (
+									<Button
+										disabled={busy}
+										onClick={() => {
+											const provider =
+												failure.details?.providerId ?? failure.details?.provider
+											if (provider || err?.code === 'auth_failed') {
+												closeWork(workId)
+												go(
+													'/settings/models' +
+														(provider
+															? '?' + new URLSearchParams({ provider })
+															: ''),
+												)
+											} else if (
+												err?.code === 'tool_error' &&
+												err.actions.includes('open_settings')
+											) {
+												closeWork(workId)
+												go('/work-settings')
+											} else settings()
+										}}
+									>
+										{failure.details?.provider || err?.code === 'auth_failed'
+											? t('检查供应商设置')
+											: t('这个成员的设置')}
+									</Button>
+								))}
+							{err?.code === 'content_policy' && resumeChapter && (
 								<Button
-									onClick={
-										err?.code === 'rate_limited'
-											? () => {
-													closeWork(workId)
-													go('/settings')
-												}
-											: settings
-									}
+									onClick={() => {
+										closeWork(workId)
+										go('/script', {
+											state: { position: { chapterId: resumeChapter } },
+										})
+									}}
 								>
-									{err?.code === 'rate_limited'
-										? t('前往设置，调整制作高级选项')
-										: t('这个成员的设置')}
+									{t('打开本章剧本')}
 								</Button>
 							)}
 						</div>
@@ -1008,44 +1181,27 @@ export function Timeline({
 		const slot = attached.length ? (
 			<div ref={need && attached.includes(need) ? destination : undefined}>
 				{content}
-				{attached.map((item) => (
-					<ItemCard
-						key={item.itemId}
-						item={item}
-						attached={Boolean(content)}
-						verifiedDetails={err?.actions.includes('verify_delivery')}
-					/>
-				))}
+				{attached
+					.filter(
+						(item) =>
+							!(
+								canContinue &&
+								(item.sourceKind === 'interruption' ||
+									item.sourceKind === 'request')
+							),
+					)
+					.map((item) => (
+						<ItemCard
+							key={item.itemId}
+							item={item}
+							attached={Boolean(content)}
+							verifiedDetails={err?.actions.includes('verify_delivery')}
+						/>
+					))}
 			</div>
 		) : (
 			content
 		)
-		const quoteAction =
-			!session.delegation &&
-			sender === 'assistant' &&
-			text &&
-			!proposal &&
-			!err &&
-			!entry.isError &&
-			!(card && card.kind !== 'proposal') ? (
-				<Button
-					variant="ghost"
-					icon={Quote}
-					onClick={() =>
-						quote({
-							body: text,
-							label: CREW_ROLE_META[role].label,
-							target: {
-								kind: 'session_entry',
-								id: entryId,
-								revision: entry.seq,
-							},
-						})
-					}
-				>
-					{t('引用')}
-				</Button>
-			) : undefined
 		if (
 			!text &&
 			!slot &&
@@ -1063,7 +1219,28 @@ export function Timeline({
 			role: sender === 'assistant' ? role : undefined,
 			text: failure ? undefined : text,
 			originLabel: sender === 'system' && slot ? undefined : originLabel,
-			actions: quoteAction,
+			onTextMenu:
+				!session.delegation &&
+				sender !== 'system' &&
+				!card &&
+				!proposal &&
+				!failure
+					? (event) =>
+							offerQuote(event, (excerpt, startOffset) =>
+								quote({
+									label:
+										sender === 'user' ? t('我') : CREW_ROLE_META[role].label,
+									target: {
+										kind: 'session_entry',
+										id: entryId,
+										revision: entry.seq,
+									},
+									excerpt,
+									startOffset,
+									endOffset: startOffset + excerpt.length,
+								}),
+							)
+					: undefined,
 			slot:
 				card?.fields?.some((f) => f.citation) ||
 				entry.citations?.some((c) => 'citation' in c) ? (
@@ -1118,13 +1295,33 @@ export function Timeline({
 	// 有实际会话但当时没落错误卡（如进程被终止），由仍有效的事项提供操作。
 	for (const item of current) {
 		if (linked.get(item)) continue
+		const pendingText =
+			item.sourceKind === 'request' &&
+			queueEntry?.resumeRefs.find(
+				(ref) => ref.requestKind === 'text' && ref.requestKey === item.sourceId,
+			)
 		flush()
 		messages.push({
 			id: item.itemId,
 			sender: 'system',
 			slot: (
 				<div ref={item === need ? destination : undefined}>
-					<ItemCard item={item} />
+					<ItemCard
+						item={item}
+						resumeText={
+							pendingText
+								? () =>
+										run(async () => {
+											await call('crew.request.retry', {
+												workId,
+												executionId: pendingText.executionId,
+												requestKey: item.sourceId,
+											})
+										})
+								: undefined
+						}
+						busy={busy}
+					/>
 				</div>
 			),
 		})
@@ -1137,8 +1334,20 @@ export function Timeline({
 			parts.push({ ...cardActivity('running', activity.card), live: true })
 	}
 	flush()
+	if (activity?.recovery) {
+		const { state, attempt, limit } = activity.recovery
+		messages.push({
+			id: 'stream-recovery',
+			sender: 'system',
+			text:
+				state === 'retrying'
+					? t('正在尝试恢复（{{attempt}}/{{limit}}）', { attempt, limit })
+					: t('已恢复，继续原有工作'),
+		})
+	}
 	if (
 		session.status === 'running' &&
+		activity?.recovery?.state !== 'retrying' &&
 		((!activity?.card && activity?.thinkingDurationMs === undefined) || delta)
 	)
 		messages.push({
@@ -1155,9 +1364,9 @@ export function Timeline({
 			text: session.status === 'error' ? t('执行失败') : t('已中断'),
 			failed: session.status === 'error',
 			interrupted: session.status === 'interrupted',
-			retryLabel: t('重试尾轮'),
+			retryLabel: t('继续这次工作'),
 			retryDisabled: busy,
-			onRetry: retry,
+			onRetry: retrySession,
 		})
 	const lastId = entries.at(-1)?.entryId
 	const pinned = useRef(true)

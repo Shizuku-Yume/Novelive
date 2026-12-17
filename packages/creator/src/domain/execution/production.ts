@@ -171,15 +171,22 @@ export function assessTasks(
 	const state = intent(project, workId)
 	const items = db
 		.prepare(
-			"SELECT item_id,blocking_scope,blocked_ids,reason FROM crew_item WHERE work_id=? AND status='open' AND blocking_scope!='none' ORDER BY priority DESC,created_at",
+			"SELECT item_id,source_kind,source_id,blocking_scope,blocked_ids,reason FROM crew_item WHERE work_id=? AND status='open' AND blocking_scope!='none' ORDER BY priority DESC,created_at",
 		)
 		.all(workId)
-	const blocked = items.map((i) => ({
-		scope: i.blocking_scope,
-		ids: JSON.parse(String(i.blocked_ids)) as string[],
-		reason: String(i.reason),
-		itemId: String(i.item_id),
-	}))
+	const activeRequestKeys = new Set(requests.map(({ row }) => row.requestKey))
+	const blocked = items
+		.filter(
+			(i) =>
+				i.source_kind !== 'request' ||
+				activeRequestKeys.has(String(i.source_id)),
+		)
+		.map((i) => ({
+			scope: i.blocking_scope,
+			ids: JSON.parse(String(i.blocked_ids)) as string[],
+			reason: String(i.reason),
+			itemId: String(i.item_id),
+		}))
 	const rows = db
 		.prepare(`SELECT execution_id AS executionId,task_id AS taskId,task_kind AS kind,target_id AS targetId,status,interrupt_reason AS interruptReason,input_ref AS inputRef,dependency_ids AS dependencies,
  EXISTS (SELECT 1 FROM crew_item i JOIN model_request r ON r.request_key=i.source_id
@@ -397,7 +404,10 @@ export function queueEntry(
 			(activeTaskIds.length || runnable.length),
 	)
 	const resumeRefs = resumePoints(project, workId, requests)
-	const unknown = resumeRefs.some((r) => r.resultUnknown)
+	const unknown = requests.some(
+		({ owner, ref, row }) =>
+			row.state === 'unknown' && (owner || ref.requestKind !== 'text'),
+	)
 	const state = s.manualStop
 		? 'paused'
 		: active

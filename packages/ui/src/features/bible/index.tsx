@@ -29,6 +29,7 @@ import {
 	StatusWord,
 	Tile,
 	WorkbenchPage,
+	ZoomTile,
 } from '../../kit'
 import type { LibrarySelection } from '../library'
 import { useSessions } from '../sessions'
@@ -512,7 +513,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 		<References key={art.assetId} art={art} refresh={refresh} />
 	)
 	const referenceTiles = detail?.references.map((row) => (
-		<Tile
+		<ZoomTile
 			fit="contain"
 			key={row.referenceId}
 			variant={row.referenceKind === 'full_body' ? 'portrait' : 'expression'}
@@ -613,7 +614,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			</h3>
 			<div className={s.grid}>
 				{detail.candidates.map((c) => (
-					<Tile
+					<ZoomTile
 						fit="contain"
 						key={c.candidateId}
 						variant={
@@ -1472,22 +1473,18 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				{tab === 'gallery' && art && (
 					<Pane width={300} contentClassName={s.main}>
 						<h2>{artName(art)}</h2>
-						{tab === 'gallery' && (
-							<>
-								{art.cachePath && (
-									<Tile
-										variant="scene"
-										fit="contain"
-										src={image(art.cachePath)}
-										alt={artName(art)}
-									/>
-								)}
-								<KvRow align="start" label={t('来源')}>
-									{levels()[art.provenance ?? art.scopeLevel]} ·{' '}
-									{art.kind === 'illustration' ? t('原书插图') : t('剧情插图')}
-								</KvRow>
-							</>
+						{art.cachePath && (
+							<ZoomTile
+								variant="scene"
+								fit="contain"
+								src={image(art.cachePath)}
+								alt={artName(art)}
+							/>
 						)}
+						<KvRow align="start" label={t('来源')}>
+							{levels()[art.provenance ?? art.scopeLevel]} ·{' '}
+							{art.kind === 'illustration' ? t('原书插图') : t('剧情插图')}
+						</KvRow>
 						{artStatus(art)}
 						{aside}
 						{references}

@@ -168,7 +168,8 @@ test('C02/C03/C44 R:595–596 · 真实制作、目录、指定章、分享与�
 		} else await expect(first).toContainText(fixture.projectDir)
 		const moved = join(root, '迁移后的工程')
 		await rename(fixture.projectDir, moved)
-		await page.reload()
+		await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+		await expect(page.getByTestId('shell-current-work')).toHaveCount(0)
 		await expect(page.getByText('重新定位')).toHaveCount(2)
 		for (let i = 2; i > 0; i--) {
 			await pick([moved], () => page.getByText('重新定位').first().click())
@@ -179,15 +180,51 @@ test('C02/C03/C44 R:595–596 · 真实制作、目录、指定章、分享与�
 				(w) => w.project?.directory,
 			),
 		).toEqual([moved, moved])
+		await cards
+			.first()
+			.getByRole('button', { name: '雾港夜色', exact: true })
+			.click()
+		await expect(page.getByTestId('shell-current-work')).toBeVisible()
 		await page.getByText('多选', { exact: true }).click()
 		await page.getByText('全选', { exact: true }).click()
-		await page.getByText('移入回收站', { exact: true }).click()
-		await expect(page.getByRole('dialog')).toContainText('全部 2 部作品')
+		await page.getByText('永久删除工程', { exact: true }).click()
+		await expect(page.getByRole('dialog')).toContainText(moved)
+		await shot('library-delete-project')
+		await page.getByRole('dialog').getByText('取消', { exact: true }).click()
+		expect((await stat(moved)).isDirectory()).toBe(true)
+		await expect(page.getByTestId('shell-current-work')).toBeVisible()
+		await expect(page.getByRole('dialog')).toHaveCount(0)
+		await page
+			.getByRole('button', { name: '永久删除工程', exact: true })
+			.click()
 		await page.getByTestId('library-confirm').click()
+		await expect(page.getByTestId('shell-current-work')).toHaveCount(0)
+		await expect(stat(moved)).rejects.toMatchObject({ code: 'ENOENT' })
 		await expect(cards).toHaveCount(0)
 		expect((await callCreator(page, 'library.list', {})).works).toHaveLength(0)
 	})
 })
+test('移除正在打开的作品立即清空侧栏，保留工程和同系列其他卷', async () => {
+	await withLibrary(async ({ page, root }) => {
+		const { projectDir, secondWorkId } = await createV8Project(page, root)
+		const card = page
+			.getByTestId('library-book')
+			.filter({ hasText: '雾港夜色' })
+			.first()
+		await card.getByRole('button', { name: '雾港夜色', exact: true }).click()
+		const current = page.getByTestId('shell-current-work')
+		await expect(current).toBeVisible()
+		await card.getByText('简介与目录').click()
+		await card.getByText('从书库移除').click()
+		await page.getByTestId('library-confirm').click()
+		await expect(current).toHaveCount(0)
+		expect((await stat(projectDir)).isDirectory()).toBe(true)
+		expect(
+			(await callCreator(page, 'library.list', {})).works.map((w) => w.workId),
+		).toEqual([secondWorkId])
+	})
+})
+
 test('书库与系列各自超过 20 条才启用搜索，批量移除不删原文', async () => {
 	await withLibrary(async ({ root, page }) => {
 		const sourcePath = join(root, '春日.txt')
@@ -230,7 +267,7 @@ test('书库与系列各自超过 20 条才启用搜索，批量移除不删原�
 		await page.getByRole('button', { name: '书库', exact: true }).click()
 		await page.getByText('多选', { exact: true }).click()
 		await page.getByText('全选', { exact: true }).click()
-		await page.getByText('移除工程', { exact: true }).click()
+		await page.getByText('从书库移除', { exact: true }).click()
 		await page.getByTestId('library-confirm').click()
 		await expect(page.getByText('接上模型，制作组就能开工')).toBeVisible()
 		expect((await callCreator(page, 'library.list', {})).works).toHaveLength(0)

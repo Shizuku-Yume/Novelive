@@ -29,6 +29,7 @@ import {
 	Tile,
 	WorkbenchPage,
 	ZoomImage,
+	ZoomTile,
 } from '../../kit'
 import type { LibrarySelection } from '../library'
 import { resolve, reviewStyles as s, useJob } from '../review'
@@ -480,9 +481,10 @@ function Detail({
 							</>
 						) : (
 							<>
-								<Tile
+								<ZoomTile
 									variant="strip"
 									stripAspect={assetAspect}
+									alt={label(assetId)}
 									invalid={!terminal || !!error}
 									src={asset?.cachePath && thumbnail(asset.cachePath)}
 									caption={
@@ -492,7 +494,7 @@ function Detail({
 									}
 								/>
 								{strip.map(({ assetId: id, kind, cachePath }) => (
-									<Tile
+									<ZoomTile
 										variant="strip"
 										stripAspect={
 											kind === 'character' || kind === 'expression'
@@ -500,6 +502,7 @@ function Detail({
 												: 'scene'
 										}
 										key={id}
+										alt={label(id)}
 										src={cachePath && thumbnail(cachePath)}
 										caption={label(id)}
 									/>

@@ -10,6 +10,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
+import { humanizeError, localizedMessage } from '../../format/errors'
 import {
 	invalidateCachedQuery,
 	useCachedQuery,
@@ -101,12 +102,14 @@ function useQueue(enabled: boolean) {
 export function Library({
 	selectedWork,
 	onSelectWork,
+	closeWork,
 	play,
 	go,
 	hasModel,
 }: {
 	selectedWork?: LibrarySelection
-	onSelectWork: (work: LibrarySelection) => void
+	onSelectWork: (work: LibrarySelection | undefined) => void
+	closeWork: (id: string) => void
 	play: boolean
 	go: (path: string) => void
 	hasModel: boolean
@@ -114,6 +117,23 @@ export function Library({
 	const { t } = useTranslation('library')
 	const toast = useToast()
 	const store = useLibraryStore()
+	useEffect(() => {
+		if (!selectedWork || selectedWork.imported) return
+		const { workId } = selectedWork
+		if (
+			store.unreadable.some(
+				(entry) => entry.workId === workId && entry.reason !== 'unreadable',
+			)
+		) {
+			closeWork(workId)
+			onSelectWork(undefined)
+		}
+	}, [selectedWork, store.unreadable, onSelectWork, closeWork])
+	useEffect(() => {
+		const refresh = () => void store.refresh()
+		window.addEventListener('focus', refresh)
+		return () => window.removeEventListener('focus', refresh)
+	}, [store.refresh])
 	const queue = useQueue(store.status === 'ready' && store.works.length > 0)
 	const [params] = useSearchParams()
 	const {
@@ -131,7 +151,9 @@ export function Library({
 	const [query, search] = useState('')
 	const [pending, ask] = useState<Removal[]>([])
 	const [busy, lock] = useState(false)
-	const [readCounts, setReadCounts] = useState<Record<string, number>>({})
+	const [readCounts, setReadCounts] = useState<Record<string, number | null>>(
+		{},
+	)
 	const rail = useRef<HTMLDivElement>(null)
 	const [canPage, setCanPage] = useState(false)
 	const shift = (direction: number) => {
@@ -187,7 +209,7 @@ export function Library({
 						new Set(saved?.read.map((p) => p.chapterId)).size,
 					] as const
 				} catch {
-					return [id, 0] as const
+					return [id, null] as const
 				}
 			}),
 		).then((pairs) => {
@@ -242,8 +264,8 @@ export function Library({
 		mark([])
 		manage(false)
 	}
-	const request = (items: Book[], trash = false) => {
-		if (!trash) {
+	const request = (items: Book[], deleteProject = false) => {
+		if (!deleteProject) {
 			ask(
 				items.map((book) =>
 					'version' in book
@@ -253,33 +275,46 @@ export function Library({
 			)
 			return
 		}
-		// Trash is directory-scoped. Forget sibling bindings before moving that folder once.
-		const paths = new Set(
-			items.flatMap((b) =>
-				'project' in b && b.project ? [b.project.directory] : [],
-			),
-		)
-		ask(
-			[...paths].flatMap((path) => {
-				const siblings = store.works.filter(
-					(w) => w.project?.directory === path,
-				)
-				return siblings.map((w, i) => ({
-					workId: w.workId,
-					trash: i === siblings.length - 1,
-				}))
-			}),
-		)
+		const projects = new Map<string, Removal>()
+		for (const book of items) {
+			if ('project' in book && book.project) {
+				const projectDirectory = book.project.directory
+				projects.set(projectDirectory, {
+					workId: book.workId,
+					projectDirectory,
+				})
+			}
+		}
+		ask([...projects.values()])
 	}
 	const confirm = async () => {
 		lock(true)
+		const removed = new Set<string>()
 		try {
-			for (const item of pending)
-				if (!(await remove(item)))
-					toast(t('已从书库移除，但未能移入回收站。文件仍在原处。'))
-		} catch {
-			toast(t('未能完成全部操作，请检查书库后重试'))
+			for (const item of pending) {
+				const ids = await remove(item)
+				for (const id of ids) {
+					removed.add(id)
+					if (item.version === undefined) closeWork(id)
+				}
+				if (
+					selectedWork &&
+					selectedWork.imported === (item.version !== undefined) &&
+					(item.version === undefined
+						? ids.includes(selectedWork.workId)
+						: item.workId === selectedWork.workId)
+				)
+					onSelectWork(undefined)
+			}
+		} catch (error) {
+			toast(localizedMessage(error) ?? humanizeError(error).message)
 		} finally {
+			if (removed.size) {
+				const next = history.filter((id) => !removed.has(id))
+				remember(next)
+				localStorage.setItem('novelive.recent', JSON.stringify(next))
+				if (removed.has(details)) expand('')
+			}
 			invalidateCachedQuery(installedKey)
 			await Promise.all([refresh(), store.refresh()])
 			lock(false)
@@ -308,7 +343,7 @@ export function Library({
 				}
 				multi={multi}
 				checked={checked}
-				manage={(trash) => request([book], trash)}
+				manage={(deleteProject) => request([book], deleteProject)}
 				select={() =>
 					multi
 						? mark(
@@ -339,7 +374,7 @@ export function Library({
 			{t('新建作品')}
 		</Button>
 	)
-	const trash = pending.some((item) => item.trash)
+	const deleting = pending.some((item) => item.projectDirectory !== undefined)
 	const uninstall = pending.some((item) => item.version !== undefined)
 	return (
 		<StandardPage
@@ -460,9 +495,11 @@ export function Library({
 											const progressLabel =
 												read === undefined
 													? undefined
-													: read > 0
-														? t('已读 {{count}} 章', { count: read })
-														: t('未读')
+													: read === null
+														? t('阅读进度无法读取')
+														: read > 0
+															? t('已读 {{count}} 章', { count: read })
+															: t('未读')
 											const subtitle =
 												[vol, progressLabel].filter(Boolean).join(' · ') ||
 												t('未读')
@@ -527,6 +564,7 @@ export function Library({
 								</Button>
 								{!packages && (
 									<Button
+										variant="danger"
 										size="sm"
 										disabled={!marked.length}
 										onClick={() =>
@@ -536,18 +574,18 @@ export function Library({
 											)
 										}
 									>
-										{t('移入回收站')}
+										{t('永久删除工程')}
 									</Button>
 								)}
 								<Button
-									variant="danger"
+									variant={packages ? 'danger' : 'secondary'}
 									size="sm"
 									disabled={!marked.length}
 									onClick={() =>
 										request(books.filter((w) => marked.includes(identity(w))))
 									}
 								>
-									{packages ? t('卸载') : t('移除工程')}
+									{packages ? t('卸载') : t('从书库移除')}
 								</Button>
 							</SelectionToolbar>
 						)}
@@ -561,14 +599,25 @@ export function Library({
 							{store.unreadable.map((item) => (
 								<Card key={item.workId} className={styles.lineup}>
 									<strong>{item.title || t('失联工程')}</strong>
-									<p>{t('无法访问工程文件夹')}</p>
+									<p>
+										{item.reason === 'missing-directory'
+											? t('工程文件夹找不到了，可能已移动。')
+											: item.reason === 'not-a-project'
+												? t('原位置已不是有效的工程。')
+												: item.reason === 'work-not-found'
+													? t('工程仍在，但找不到这部作品。')
+													: t('工程无法读取，请检查文件或从备份恢复。')}
+									</p>
 									<Button
 										onClick={async () => {
 											try {
 												await relocate(item.workId)
 												await store.refresh()
-											} catch {
-												toast(t('文件夹中没有这部作品，请重新选择'))
+											} catch (error) {
+												toast(
+													localizedMessage(error) ??
+														humanizeError(error).message,
+												)
 											}
 										}}
 									>
@@ -578,7 +627,7 @@ export function Library({
 										variant="ghost"
 										onClick={() => ask([{ workId: item.workId }])}
 									>
-										{t('移除工程')}
+										{t('从书库移除')}
 									</Button>
 								</Card>
 							))}
@@ -625,16 +674,25 @@ export function Library({
 				open={pending.length > 0}
 				busy={busy}
 				danger
-				title={uninstall ? t('卸载') : trash ? t('移入回收站') : t('移除工程')}
+				title={
+					uninstall ? t('卸载') : deleting ? t('永久删除工程') : t('从书库移除')
+				}
+				confirmLabel={deleting ? t('永久删除') : undefined}
 				message={
-					uninstall
-						? t('卸载所选作品，保留存档与已读记录。')
-						: trash
-							? t(
-									'整个工程文件夹将移入回收站，包含同一工程的全部 {{count}} 部作品。',
-									{ count: pending.length },
-								)
-							: t('仅从书库移除，保留工程文件。')
+					uninstall ? (
+						t('卸载所选作品，保留存档与已读记录。')
+					) : deleting ? (
+						<>
+							{t('将永久删除以下工程文件夹及其中的全部作品和文件，无法撤销。')}
+							{pending.map((item) => (
+								<span key={item.workId} className={styles.location}>
+									{item.projectDirectory}
+								</span>
+							))}
+						</>
+					) : (
+						t('仅从书库移除，保留工程文件。')
+					)
 				}
 				onConfirm={confirm}
 				onCancel={() => ask([])}

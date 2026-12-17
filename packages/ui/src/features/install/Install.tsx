@@ -267,13 +267,21 @@ export function Install({
 				)
 				if (!result.ok) {
 					const code = result.error.code
-					setError(
-						code === 'cancelled'
-							? t('已取消，可重试')
-							: code === 'stale_import'
-								? t('版本已变化，请重新选择作品包')
-								: t('写入失败，请检查工程位置和可用空间'),
-					)
+					if (code === 'cancelled') return
+					if (code === 'stale_import' || code === 'invalid_selection') {
+						setPacks((prev) =>
+							prev.map((entry) =>
+								entry.path === pack.path
+									? {
+											path: pack.path,
+											approved: new Set(),
+											error: code,
+											message: result.error.message,
+										}
+									: entry,
+							),
+						)
+					} else setError(result.error.message)
 					return
 				}
 				setPacks((prev) =>
@@ -384,7 +392,7 @@ export function Install({
 										{p.error === 'unsupported_reader' ||
 										p.error === 'unsupported_format'
 											? t('不支持这个版本的作品包')
-											: t('无法查验作品包，请检查文件后重试')}
+											: (p.message ?? t('无法查验作品包，请检查文件后重试'))}
 										<Button disabled={busy} onClick={() => add([p.path])}>
 											{t('重试')}
 										</Button>

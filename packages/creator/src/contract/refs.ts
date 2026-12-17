@@ -142,6 +142,18 @@ const failureExecution = obj({
 export type FailureExecution = Static<typeof failureExecution>
 export const structuredRuntimeErrorSchema = obj({
 	execution: opt(failureExecution),
+	diagnostic: opt(
+		obj({
+			provider: opt(str()),
+			providerId: opt(str()),
+			model: opt(str()),
+			phase: opt(str()),
+			attempts: opt(int({ minimum: 1 })),
+			elapsedMs: opt(int({ minimum: 0 })),
+			requestId: opt(str()),
+			draft: opt(str()),
+		}),
+	),
 	operation: opt(str()),
 	target: opt(str()),
 	step: opt(str()),

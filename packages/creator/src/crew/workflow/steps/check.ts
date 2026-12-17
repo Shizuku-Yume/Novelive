@@ -337,6 +337,7 @@ async function executeFirstChapterVisualStep(
 			if (
 				painted.unsupported ||
 				painted.requestUncertain ||
+				painted.retryExhausted ||
 				painted.desensitizationRequired
 			) {
 				lastFailureDetail =
@@ -395,6 +396,15 @@ async function executeFirstChapterVisualStep(
 					lastFailureDetail =
 						inspected.feedback || '主视觉需要创作者确认降敏方案后再继续绘制。'
 					skipFailureRecord = true
+					break
+				}
+				if (inspected.verdict !== 'reject') {
+					const candidate = uninspected.at(-1)
+					lastCandidateId = candidate?.candidateId
+					lastGroupId = candidate?.groupId
+					lastFailureDetail =
+						inspected.feedback ||
+						'主视觉未收到正式验收结论，请重新验收同一候选。'
 					break
 				}
 				lastFailureDetail =

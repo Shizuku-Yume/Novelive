@@ -1,5 +1,5 @@
 import { Check, RotateCcw } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { MouseEventHandler, ReactNode } from 'react'
 import { scoped } from '../../i18n'
 import { Button } from '../controls/Button'
 import { ScrollArea } from '../layout/ScrollArea'
@@ -28,8 +28,7 @@ export interface ChatMessageItem {
 	readonly quote?: string
 	/** 结构化卡片插槽：DecisionCard / ActionCard / 自定义节点 */
 	readonly slot?: ReactNode
-	/** 悬停或键盘聚焦时浮现的行内操作（如成员回复的引用按钮） */
-	readonly actions?: ReactNode
+	readonly onTextMenu?: MouseEventHandler<HTMLElement>
 	readonly retryLabel?: string
 	readonly retryDisabled?: boolean
 	readonly onRetry?: () => void
@@ -83,7 +82,11 @@ function UserMessage({ message }: { message: ChatMessageItem }) {
 				{message.quote ? (
 					<span className={styles.quote}>{message.quote}</span>
 				) : null}
-				{message.text && <Markdown text={message.text} />}
+				{message.text && (
+					<article onContextMenu={message.onTextMenu}>
+						<Markdown text={message.text} />
+					</article>
+				)}
 				{message.attachments && message.attachments.length > 0 ? (
 					<AttachmentStrip items={message.attachments} />
 				) : null}
@@ -144,22 +147,22 @@ function AssistantMessage({ message }: { message: ChatMessageItem }) {
 						<span className={styles.quote}>{message.quote}</span>
 					) : null}
 					{message.text || streaming ? (
-						<div className={styles.reply}>
+						<article
+							className={styles.reply}
+							onContextMenu={message.onTextMenu}
+						>
 							{message.text && (
 								<Markdown text={message.text} streaming={streaming} />
 							)}
 							{streaming ? (
 								<span className="typing-caret" aria-hidden="true" />
 							) : null}
-						</div>
+						</article>
 					) : null}
 					{message.attachments && message.attachments.length > 0 ? (
 						<AttachmentStrip items={message.attachments} />
 					) : null}
 					{message.slot}
-					{message.actions ? (
-						<div className={styles.actions}>{message.actions}</div>
-					) : null}
 					<MessageTail message={message} />
 				</div>
 			</div>

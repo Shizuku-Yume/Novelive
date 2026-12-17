@@ -70,14 +70,12 @@ export const libraryCommands = {
 		}),
 	},
 	'library.remove': {
-		input: obj({ workId: str({ minLength: 1 }), trash: opt(bool()) }),
-		// 忘掉绑定；trash 时工程文件夹已挪进系统回收站。回收站失败不吞：
-		// 绑定已忘掉（移除本身成功），trashError 带上原因让 UI 说清。
-		output: obj({
-			removed: lit(true),
-			trashed: bool(),
-			trashError: opt(str()),
+		input: obj({
+			workId: str({ minLength: 1 }),
+			deleteProject: opt(str({ minLength: 1 })),
 		}),
+		// 只在显式确认时永久删除工程，返回该次清掉的全部绑定。
+		output: obj({ removed: lit(true), removedWorkIds: arr(str()) }),
 	},
 	'library.relocate': {
 		input: obj({

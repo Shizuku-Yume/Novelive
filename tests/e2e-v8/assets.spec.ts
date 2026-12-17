@@ -82,6 +82,19 @@ test('C21–C24、R610/613、S38–40、S42：同类失败、六种处理、真�
 				'灯塔的光束方向',
 			)
 			await expect(page.getByTestId('failed-image')).toBeInViewport()
+			const stripImage = page
+				.getByTestId('error-content')
+				.locator('[data-tile-variant="strip"] button:has(img)')
+				.first()
+			const original = await stripImage.locator('img').getAttribute('src')
+			if (!original) throw new Error('素材缩略图缺少图源')
+			await stripImage.press('Space')
+			const zoom = page.getByRole('dialog').locator('[data-zoom-img]')
+			await expect(zoom).toBeVisible()
+			await expect(zoom).toHaveAttribute('src', original)
+			await page.keyboard.press('Escape')
+			await expect(zoom).toBeHidden()
+			await expect(stripImage).toBeFocused()
 			await shot('asset-error', undefined, async (width) => {
 				await expect(pickCandidate).toBeInViewport()
 				if (width < 1440) return

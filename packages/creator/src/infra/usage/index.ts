@@ -20,6 +20,7 @@ export {
 	type SpendQuoteOptions,
 	softTokenLimit,
 	totalUsage,
+	valid as validTokenCount,
 } from './spend-quote'
 export {
 	inheritUsageIdentity,

@@ -3,7 +3,7 @@ import {
 	type DraftContent,
 	type DraftKey,
 	type DraftRecord,
-	type ObjectRef,
+	type SessionCitation,
 	type SessionSummaryDto,
 } from '@novelive/creator/contract'
 import {
@@ -29,7 +29,6 @@ import { attachmentUrl, call } from './api'
 import { locate, type Target, useSessions } from './host'
 import s from './Sessions.module.css'
 
-type Quote = { label: string; body: string; target: ObjectRef }
 // Serialize by draft owner (not by mount). A reopened panel waits for an in-flight upload.
 const updates = new Map<string, Promise<void>>()
 // 删除失败时只记住已投递的那一版，重开会话不把它当成待发消息。
@@ -142,7 +141,7 @@ export function Draft({
 	target: Target
 	attempts: Map<string, string>
 	focusInput?: boolean
-	quote?: Quote
+	quote?: SessionCitation
 	clearQuote?: () => void
 	refresh: () => void
 }) {
@@ -227,22 +226,9 @@ export function Draft({
 	)
 	useEffect(() => {
 		if (!quote || !draft || pending) return
-		const selection = document.getSelection()?.toString()
-		const excerpt =
-			selection && quote.body.includes(selection) ? selection : quote.body
-		const startOffset = quote.body.indexOf(excerpt)
 		update({
 			...draft,
-			citations: [
-				...(draft.citations ?? []),
-				{
-					label: quote.label,
-					target: quote.target,
-					excerpt,
-					startOffset,
-					endOffset: startOffset + excerpt.length,
-				},
-			],
+			citations: [...(draft.citations ?? []), quote],
 		})
 		clearQuote?.()
 	}, [quote, draft, update, clearQuote, pending])

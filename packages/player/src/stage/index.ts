@@ -46,7 +46,7 @@ export async function mountStage(
 	host: HTMLElement,
 	resources: PlayerResources,
 	restartText: SnapshotRenderer['restartText'] = () => {},
-	onAssetFailure: (error: unknown) => void,
+	onAssetFailure: (error: unknown, id: string) => void,
 ) {
 	const renderer = new PixiStage()
 	const assets = new AssetWindow(resources, onAssetFailure)
@@ -121,7 +121,7 @@ export interface PlaybackParams {
 	 * 呈现在不阻断播放的可见渠道（toast / 预览错误态）。onError 仍用于
 	 * 中断播放的致命失败。
 	 */
-	onAssetFailure: (error: unknown) => void
+	onAssetFailure: (error: unknown, id: string) => void
 }
 
 export interface PlayerPlayback {
@@ -169,8 +169,10 @@ export async function mountPlayerStage(
 	overlay.style.fontFamily = 'var(--font-body)'
 	const renderer = new PixiStage()
 	// 素材上报转发给当前一轮播放的上报口；已作废轮次的加载收尾不再上报。
-	let assetFailure: (error: unknown) => void = () => {}
-	const assets = new AssetWindow(resources, (error) => assetFailure(error))
+	let assetFailure: (error: unknown, id: string) => void = () => {}
+	const assets = new AssetWindow(resources, (error, id) =>
+		assetFailure(error, id),
+	)
 	await renderer.mount(viewport)
 	element.append(overlay)
 
@@ -219,8 +221,8 @@ export async function mountPlayerStage(
 			viewport.replaceChildren(renderer.app.canvas)
 		const controller = new AbortController()
 		const signal = controller.signal
-		assetFailure = (error) => {
-			if (!signal.aborted) params.onAssetFailure(error)
+		assetFailure = (error, id) => {
+			if (!signal.aborted) params.onAssetFailure(error, id)
 		}
 		const chapterId =
 			params.chapterId ??
@@ -570,7 +572,7 @@ export async function mountPlayerStage(
 		assets.invalidate(assetIds)
 		const stageIds = stageAssets(state)
 		const upcoming = current?.upcoming() ?? []
-		await assets.sync(stageIds, upcoming)
+		await assets.sync(stageIds, upcoming, assetIds)
 		if (destroyed || gen !== generation) return
 		if (!current || !renderer.app.canvas.isConnected) return
 		renderer.complete()

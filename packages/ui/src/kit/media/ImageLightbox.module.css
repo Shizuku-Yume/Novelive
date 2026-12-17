@@ -20,7 +20,14 @@
 }
 
 .lightboxZoom {
-	max-width: 100%;
+	width: 100%;
+	pointer-events: none;
+}
+
+.lightbox .lightboxZoom [data-zoom-img] {
+	min-width: min(100%, var(--image-lightbox-min-w));
+	max-height: var(--image-lightbox-max-h);
+	pointer-events: auto;
 }
 
 .lightbox .lightboxClose {

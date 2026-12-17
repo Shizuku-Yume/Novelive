@@ -2,6 +2,7 @@ import { arr, obj, opt, str } from '@earendil-works/pi-schema'
 import {
 	type CrewTool,
 	defineCrewTool,
+	loadSessionMessages,
 	sanitizeCardText,
 } from '../../agent-runtime'
 import type { DomainProject } from '../../domain/project'
@@ -185,6 +186,32 @@ export function createDelegateTool(scope?: DelegateScope) {
 				},
 				signal,
 			)
+			for (const [i, child] of results.entries()) {
+				const proof = evidence[i]
+				if (!proof || child.error || proof.result().read) continue
+				const messages = await loadSessionMessages(
+					scope.project,
+					child.sessionId,
+				)
+				const argumentsById = new Map<string, unknown>()
+				for (const message of messages) {
+					if (message.role === 'assistant') {
+						for (const part of message.content)
+							if (part.type === 'toolCall')
+								argumentsById.set(part.id, part.arguments)
+						continue
+					}
+					if (
+						message.role !== 'toolResult' ||
+						message.toolName !== 'source_read' ||
+						message.isError
+					)
+						continue
+					const args = argumentsById.get(message.toolCallId)
+					if (args)
+						proof.record(args, message.details as unknown as SourceReadDetails)
+				}
+			}
 			const children: ChildInfo[] = results.map(
 				({ sessionId, linkedSessionId, summary, error }, i) => ({
 					sessionId,

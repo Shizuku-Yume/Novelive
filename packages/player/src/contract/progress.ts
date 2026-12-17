@@ -9,6 +9,8 @@ export type {
 	WorkProgress,
 } from '@novelive/format/playback'
 
+export const corruptProgressMarker = 'NOVELIVE_CORRUPT_PROGRESS'
+
 export const historyLimit = 200
 export const saveThumbnail = {
 	width: 480,

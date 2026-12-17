@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test'
 import { callCreator } from './support/project'
 import { configureCrew, onStudio } from './support/studio'
 
-test('73 · 制作台直达缺配项，两道同职务检查可辨，错误卡仅核对本轮、不重复发请求', async () => {
+test('73 · 制作台直达缺配项，两道同职务检查可辨，临时故障耗尽后原地继续', async () => {
 	await onStudio(
 		test.info(),
 		async (page, { workId }, shot) => {
@@ -12,7 +12,7 @@ test('73 · 制作台直达缺配项，两道同职务检查可辨，错误卡�
 			let requests = 0
 			const server = createServer((request, response) => {
 				request.resume()
-				const status = [429, 503][requests++]
+				const status = [429, 503][Math.floor(requests++ / 3)]
 				if (!status) return request.socket.destroy()
 				response
 					.writeHead(status, { 'content-type': 'application/json' })
@@ -131,38 +131,38 @@ test('73 · 制作台直达缺配项，两道同职务检查可辨，错误卡�
 					await field.press('Enter')
 					await expect(timeline).toContainText(title)
 					await expect(
-						timeline.getByRole('button', { name: '重试尾轮' }),
+						timeline.getByRole('button', { name: /^继续/ }),
+					).toHaveCount(1)
+					await expect(
+						timeline.getByRole('button', { name: '核对本次请求' }),
 					).toHaveCount(0)
-					await timeline
-						.getByRole('button', { name: '核对本次请求' })
-						.nth(index)
-						.click()
-					const target = timeline.locator('[data-execution-id]').nth(index)
-					await expect(target).toContainText(message)
+					await expect(
+						timeline.getByRole('button', { name: '这个成员的设置' }),
+					).toHaveCount(0)
 					const { sessions } = await callCreator(page, 'session.list', {
 						workId,
 						role: 'writer',
 					})
 					const session = sessions.find((s) => s.anchorId === chapterId)
 					if (!session?.executionId) throw new Error('会话缺少本轮执行记录')
-					await expect(target).toHaveAttribute(
-						'data-execution-id',
+					const current = await callCreator(page, 'session.get', {
+						workId,
+						sessionId: session.sessionId,
+					})
+					const error = current.entries.findLast((e) => e.card?.error)
+					expect(error?.card?.error?.execution?.executionId).toBe(
 						session.executionId,
 					)
-					expect(requests).toBe(index + 1)
+					expect(error?.card?.error?.diagnostic?.attempts).toBe(3)
+					expect(requests).toBe((index + 1) * 3)
 				}
 				await shot('g3-73-failures')
-				await timeline.getByRole('button', { name: '这个成员的设置' }).click()
-				await expect(page.getByTestId('member-settings')).toContainText(
-					'使用模型',
+				await timeline.getByRole('button', { name: /换.*模型.*继续/ }).click()
+				await expect(page.getByTestId('shell-session')).not.toContainText(
+					'系统提示词',
 				)
 				await page.getByRole('button', { name: '返回会话' }).click()
-				await timeline
-					.getByRole('button', { name: '前往设置，调整制作高级选项' })
-					.click()
-				await page.getByTestId('nav-advanced').click()
-				await expect(page.getByTestId('settings')).toContainText('文本并发')
-				expect(requests).toBe(3)
+				expect(requests).toBe(9)
 			} finally {
 				server.closeAllConnections()
 				await server[Symbol.asyncDispose]()

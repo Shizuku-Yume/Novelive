@@ -158,5 +158,7 @@
 	"重试": "Retry",
 	"问制作组": "Ask crew",
 	"项": "tasks",
-	"预览": "Preview"
+	"预览": "Preview",
+	"剧本已保存，同步到播放器未完成。": "The script was saved, but the player hasn’t been synced.",
+	"重试播放器同步": "Retry player sync"
 }

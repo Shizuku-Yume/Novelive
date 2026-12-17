@@ -156,12 +156,14 @@ test('M0 creator lifecycle and protocol stops after three failed handshakes unti
 				utilityProcess.fork = Reflect.get(utilityProcess, 'testOriginalFork')
 				Reflect.deleteProperty(utilityProcess, 'testOriginalFork')
 			})
-			await page.evaluate(() => window.novelive.host.restartCreator())
+			await expect(page.getByText('创作端未能启动。')).toBeVisible()
+			await page.getByRole('button', { name: '重新启动创作端' }).click()
 			await expect.poll(state).toMatchObject({
 				creator: 'ready',
 				generation: initial + 4,
 				breakerOpen: false,
 			})
+			await expect(page.getByText('创作端未能启动。')).toHaveCount(0)
 			expect(
 				await page.evaluate(() =>
 					window.novelive

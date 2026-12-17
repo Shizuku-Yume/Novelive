@@ -280,7 +280,7 @@ test('W1 四语 · 离线模型重复卡死，重读会话后的真实异常卡'
 				const read = () =>
 					callCreator(page, 'session.get', { workId, sessionId })
 				expect((await read()).session.status).toBe('error')
-				expect(requests).toBe(1)
+				expect(requests).toBe(2)
 				await audit.take('zh-CN', 'stalled-session', timeline)
 				for (const locale of renderedLocales.slice(1)) {
 					await page.keyboard.press('Escape')
@@ -295,10 +295,10 @@ test('W1 四语 · 离线模型重复卡死，重读会话后的真实异常卡'
 					await expect(timeline).toContainText(reason)
 					await expect(timeline).not.toContainText(internalThought)
 					await expect(
-						namedButton(timeline, readLocale(locale, 'sessions').重试尾轮),
+						namedButton(timeline, readLocale(locale, 'sessions').继续这次工作),
 					).toBeEnabled()
 					expect((await read()).session.status).toBe('error')
-					expect(requests).toBe(1)
+					expect(requests).toBe(2)
 					await audit.take(locale, 'stalled-session', timeline)
 				}
 				await audit.finish(['stalled-session'], renderedLocales)

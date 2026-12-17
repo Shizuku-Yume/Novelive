@@ -10,7 +10,7 @@ import {
 	type WorkStyleReference,
 } from '@novelive/creator/contract'
 import { Plus, Sparkles, Trash2 } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { localeNames } from '../../i18n'
 import {
@@ -272,28 +272,76 @@ export function Creation({ config, save }: PreferencesProps) {
 	return <Fields config={config} draft={draft} set={set} />
 }
 function useWork(workId: string, section: 'work' | 'appearance') {
+	const [conflict, setConflict] = useState(false)
 	const [work, load] = useState<Work>()
 	const [pending, update] = useSettingsDraft('work', workId, section)
+	const latestPending = useRef(pending)
+	latestPending.current = pending
 	const draft = pending?.patch ?? {}
 	const set = (patch: WorkSettingsV2Patch) => {
 		if (work) update({ patch, revision: pending?.revision ?? work.revision })
 	}
-	const reset = () => update(undefined)
+	const reset = () => {
+		update(undefined)
+		setConflict(false)
+	}
 	useEffect(() => {
 		void call('workSettings.get', { workId }).then(load)
 	}, [workId])
 	async function save() {
 		if (pending) {
-			const saved = await call('workSettings.save', {
-				workId,
-				revision: pending.revision,
-				patch: pending.patch,
-			})
-			load(saved)
-			finishWorkSave(workId, pending, saved.revision)
+			try {
+				const saved = await call('workSettings.save', {
+					workId,
+					revision: pending.revision,
+					patch: pending.patch,
+				})
+				load(saved)
+				finishWorkSave(workId, pending, saved.revision)
+				setConflict(false)
+			} catch (error) {
+				if (!commandError.check(error) || error.code !== 'stale_revision')
+					throw error
+				const fresh = await call('workSettings.get', { workId })
+				const current = latestPending.current
+				if (current) {
+					const patch = { ...current.patch }
+					if (work && patch.customMarks) {
+						const before = work.settings.customMarks
+						const ours = patch.customMarks
+						const merged = { ...fresh.settings.customMarks }
+						for (const key of new Set([
+							...Object.keys(before),
+							...Object.keys(ours),
+						])) {
+							const old = before[key]
+							const changed = ours[key]
+							if (!changed) delete merged[key]
+							else if (!old) merged[key] = changed
+							else if (
+								old.css !== changed.css ||
+								old.perChar !== changed.perChar
+							) {
+								merged[key] = {
+									...(merged[key] ?? old),
+									...(old.css !== changed.css ? { css: changed.css } : {}),
+									...(old.perChar !== changed.perChar
+										? { perChar: changed.perChar }
+										: {}),
+								}
+							}
+						}
+						patch.customMarks = merged
+					}
+					update({ patch, revision: fresh.revision })
+				}
+				load(fresh)
+				setConflict(true)
+				throw error
+			}
 		}
 	}
-	return { work, draft, set, reset, save, load }
+	return { work, draft, set, reset, save, load, conflict }
 }
 function useBook(workId: string) {
 	const [book, set] =
@@ -323,8 +371,10 @@ export function WorkPreferences({
 		reset,
 		save,
 		load: setWork,
+		conflict,
 	} = useWork(entry.workId, 'work')
 	const { book, set: updateBook } = useBook(entry.workId)
+	const [renameConflict, setRenameConflict] = useState(false)
 	const [renameDraft, rename] = useSettingsDraft('title', entry.workId)
 	const title = renameDraft?.text
 	const [presets, load] = useState<CommandOutput<'writer.presets.list'>>()
@@ -346,6 +396,7 @@ export function WorkPreferences({
 					reset: () => {
 						reset()
 						rename(undefined)
+						setRenameConflict(false)
 						select(undefined)
 					},
 					save: async () => {
@@ -355,11 +406,30 @@ export function WorkPreferences({
 								workId: entry.workId,
 								expectedOutlineRevision: renameDraft.revision,
 								title: renameDraft.text.trim(),
+							}).catch(async (error: unknown) => {
+								if (
+									commandError.check(error) &&
+									error.code === 'stale_revision'
+								) {
+									const series = await call('crew.series', {
+										workId: entry.workId,
+									})
+									const fresh = series.volumes
+										.flatMap((v) => v.works)
+										.find((w) => w.workId === entry.workId)
+									if (fresh) {
+										updateBook(fresh)
+										rename({ ...renameDraft, revision: fresh.outlineRevision })
+										setRenameConflict(true)
+									}
+								}
+								throw error
 							})
 							updateBook({ ...book, ...result })
 							onSelectWork({ ...entry, title: result.title })
 						}
 						rename(undefined)
+						setRenameConflict(false)
 						if (preset !== undefined) {
 							await call('writer.presets.select', {
 								workId: entry.workId,
@@ -376,6 +446,11 @@ export function WorkPreferences({
 	if (!work || !book) return <Spinner />
 	return (
 		<>
+			{(conflict || renameConflict) && (
+				<Banner kind="warning">
+					{t('已刷新作品设置，并保留你的输入。核对后再保存。')}
+				</Banner>
+			)}
 			<Group>
 				<KvRow className={s.formRow} label={t('作品名称')} labelWidth="wide">
 					<TextInput
@@ -409,7 +484,10 @@ export function WorkAppearance({
 	config,
 }: PreferencesProps & { workId: string }) {
 	const { t } = useTranslation('settings')
-	const { work, draft, set, reset, save } = useWork(workId, 'appearance')
+	const { work, draft, set, reset, save, conflict } = useWork(
+		workId,
+		'appearance',
+	)
 	const [name = '', rename] = useSettingsDraft('mark', workId)
 	const [reference, select] = useState<WorkStyleReference>()
 	const [styles, load] = useState<CommandOutput<'styleLibrary.list'>['styles']>(
@@ -455,6 +533,11 @@ export function WorkAppearance({
 		})
 	return (
 		<>
+			{conflict && (
+				<Banner kind="warning">
+					{t('已刷新作品设置，并保留你的输入。核对后再保存。')}
+				</Banner>
+			)}
 			<Group title={t('画风参考')}>
 				<ListRow
 					leading={<Sparkles size={16} />}

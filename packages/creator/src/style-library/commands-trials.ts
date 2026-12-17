@@ -75,6 +75,7 @@ export function registerTrialCommands(
 			activeTrials.set(input.styleId, set)
 		}
 		set.add(trialEntry)
+		let releaseDelivery: (() => void) | undefined
 
 		try {
 			const style = await store.get(input.styleId)
@@ -87,7 +88,15 @@ export function registerTrialCommands(
 			trialController.signal.throwIfAborted()
 
 			const recordUsage = bindUsage(input.styleId)
-			const renderFn = await render(trialController.signal, recordUsage)
+			let clearDelivery: (() => Promise<void>) | undefined
+			const renderFn = await render(trialController.signal, recordUsage, {
+				styleId: input.styleId,
+				confirmResend: input.confirmResend,
+				delivered: (clear, release) => {
+					clearDelivery = clear
+					releaseDelivery = release
+				},
+			})
 			if (!renderFn) renderUnavailable()
 
 			// 与正式出图同一套参考图挑选规则：samples 模式取未弃用样本，originals 模式取可用彩色原图。
@@ -212,9 +221,13 @@ export function registerTrialCommands(
 				imageBytes: webp,
 				...(characterRefRaw ? { characterRefBytes: characterRefRaw } : {}),
 			})
+			await clearDelivery?.().catch((error: unknown) => {
+				console.error('Could not remove a committed trial checkpoint', error)
+			})
 			publishChanged(input.styleId)
 			return toDto(updated)
 		} finally {
+			releaseDelivery?.()
 			signal.removeEventListener('abort', forwardAbort)
 			const entries = activeTrials.get(input.styleId)
 			if (entries) {

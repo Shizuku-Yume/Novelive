@@ -201,6 +201,9 @@ export async function joinImportedVolumes(
 			onCopy: () => options.progress?.('copy'),
 			readingOrder: options.readingOrder,
 			preset: creation.workflowPreset,
+			...(options.seriesId && options.seriesId !== options.join.seriesId
+				? { importId: options.seriesId }
+				: {}),
 			uploads: idea?.uploads,
 		},
 	)

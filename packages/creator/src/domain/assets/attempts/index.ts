@@ -8,6 +8,7 @@ import type {
 import type { ContentRef, InputRef } from '../../../contract/refs'
 import {
 	ExecutionStore,
+	imageDeliveryCheckpoint,
 	interruptedImageExecution,
 	type ProductionDemand,
 	productionDemand,
@@ -69,6 +70,7 @@ type NewAttempt = Pick<Attempt, 'workId' | 'assetId' | 'input'> &
 			| 'groupId'
 			| 'candidateId'
 			| 'instruction'
+			| 'requestKey'
 		>
 	>
 const controllers = new Map<string, AbortController>()
@@ -201,8 +203,8 @@ export function createAttempt(project: DomainProject, request: NewAttempt) {
 		store.start(executionId)
 	}
 	project.database
-		.prepare(`INSERT INTO asset_attempt(attempt_id,task_id,execution_id,work_id,asset_id,item_id,input_ref,chapter_id,scene_id,usage,session_id,batch_id,status,candidate_id,instruction,created_at,updated_at)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?)`)
+		.prepare(`INSERT INTO asset_attempt(attempt_id,task_id,execution_id,work_id,asset_id,item_id,input_ref,chapter_id,scene_id,usage,session_id,batch_id,status,candidate_id,instruction,request_key,created_at,updated_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`)
 		.run(
 			attemptId,
 			taskId,
@@ -218,6 +220,7 @@ export function createAttempt(project: DomainProject, request: NewAttempt) {
 			request.groupId ?? null,
 			request.candidateId ?? null,
 			request.instruction ?? null,
+			request.requestKey ?? null,
 			now,
 			now,
 		)
@@ -610,6 +613,23 @@ export function failureTarget(project: DomainProject, a: Attempt) {
 		metadata: { ...owner, description: input.description },
 	}
 }
+function hasLocalImageDelivery(
+	project: DomainProject,
+	attempt: Attempt,
+	revision: number,
+) {
+	return Boolean(
+		attempt.requestKey &&
+			attempt.input.assetRevision === revision &&
+			imageDeliveryCheckpoint(
+				project,
+				attempt.workId,
+				attempt.assetId,
+				revision,
+				attempt.requestKey,
+			)?.available,
+	)
+}
 export function validateFailure(project: DomainProject, b: FailureBinding) {
 	const a = getAttempt(project, b.workId, b.failedAttemptId)
 	const asset = failureTarget(project, a)
@@ -628,13 +648,14 @@ export function validateFailure(project: DomainProject, b: FailureBinding) {
 	)
 		throw new DomainProjectError('conflict', '素材或失败记录已更新。')
 	if (
-		a.status === 'unknown' ||
-		(a.requestKey &&
-			project.database
-				.prepare(
-					"SELECT 1 FROM model_request WHERE request_key=? AND state IN ('requested','accepted','unknown')",
-				)
-				.get(a.requestKey))
+		!hasLocalImageDelivery(project, a, asset.revision) &&
+		(a.status === 'unknown' ||
+			(a.requestKey &&
+				project.database
+					.prepare(
+						"SELECT 1 FROM model_request WHERE request_key=? AND state IN ('requested','accepted','unknown')",
+					)
+					.get(a.requestKey)))
 	)
 		throw new DomainProjectError('conflict', '上次请求尚未核实，不能重新发送。')
 	return a
@@ -738,12 +759,32 @@ export function retryDemand(
 	]
 		.filter(Boolean)
 		.join('\n')
+	// 监修明确提出改画面时，候选仍可由用户选用，但不能当成漏审的图自动采用。
+	const reuse =
+		mode === 'same' &&
+		asset.revision === a.input.assetRevision &&
+		!(
+			a.candidateId &&
+			project.database
+				.prepare(
+					`SELECT 1 FROM proposal WHERE work_id=? AND target_id=? AND action_kind='art.desensitize'
+					AND json_extract(summary_json,'$.payload.failedAttemptId')=?
+					AND json_extract(summary_json,'$.payload.originalVisual') IS NOT NULL`,
+				)
+				.get(workId, assetId, a.attemptId)
+		)
 	createAttempt(project, {
 		...demand,
 		workId,
 		assetId,
 		itemId,
 		attemptId,
+		candidateId: reuse ? a.candidateId : null,
+		groupId: reuse ? a.groupId : null,
+		requestKey:
+			reuse && hasLocalImageDelivery(project, a, asset.revision)
+				? a.requestKey
+				: null,
 		sessionId: a.sessionId,
 		instruction: hint || null,
 		input,

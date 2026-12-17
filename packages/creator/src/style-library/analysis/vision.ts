@@ -1,6 +1,6 @@
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai'
 import type { Schema, Static } from '@earendil-works/pi-schema'
-import { runStructuredOutput } from '../../agent-runtime'
+import { AgentRuntimeError, runStructuredOutput } from '../../agent-runtime'
 import {
 	buildTextModel,
 	type PrepareLlmImageOptions,
@@ -46,11 +46,19 @@ export async function runVisionStructured<TSchema extends Schema<unknown>>(
 		apiKey: options.connection.apiKey,
 		cacheRetention: 'long',
 		signal: options.signal,
+		onRequestUsage: (usage) =>
+			options.recordUsage.text(options.connection.model, usage, model),
+	}).catch((error: unknown) => {
+		if (error instanceof AgentRuntimeError && error.code === 'content_policy')
+			return { status: 'policy_blocked' as const, reason: error.message }
+		throw error
 	})
 	if (result.status === 'policy_blocked') {
-		return { status: 'policy_blocked', reason: result.reason }
+		return {
+			status: 'policy_blocked',
+			reason: '模型触发安全审查策略，拒绝生成内容。',
+		}
 	}
-	options.recordUsage.text(options.connection.model, result.usage, model)
 	return { status: 'ok', value: result.value }
 }
 

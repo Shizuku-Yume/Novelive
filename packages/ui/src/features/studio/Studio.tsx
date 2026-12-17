@@ -280,6 +280,10 @@ function BoardPage({
 	const unknownRefs =
 		queued?.resumeRefs.filter((ref) => ref.resultUnknown) ?? []
 	const unknown = unknownRefs.length > 0
+	const onlyText =
+		unknownRefs.length === 1 && unknownRefs[0]?.requestKind === 'text'
+			? unknownRefs[0]
+			: undefined
 	const reviewRecovery = needs.find(
 		(item) => item.sourceKind === 'review_recovery',
 	)
@@ -308,8 +312,21 @@ function BoardPage({
 			workId,
 			chapterId: reviewRecovery?.chapterId,
 		})
-		if (!result.resumed)
-			setError({ message: t('请先应用实际修改，再继续复审。') })
+		if (!result.resumed) {
+			const reason = result.queue.entries.find(
+				(row) => row.workId === workId,
+			)?.reason
+			setError({
+				message: display(
+					reason,
+					reviewRecovery
+						? t('请先应用实际修改，再继续复审。')
+						: t('未能继续制作，请检查此步骤的待办或当前状态。', {
+								ns: 'sessions',
+							}),
+				),
+			})
+		}
 	}
 	function owner(item: CrewItem): CrewRoleDto {
 		return (
@@ -515,42 +532,66 @@ function BoardPage({
 				>
 					<ReadingColumn width="board" className={s.board}>
 						{needs.length > 0 && (
-							<NeedGrid
-								testId="needs"
-								heading={t('需要你')}
-								items={needs.map((item) => {
-									const role = owner(item)
-									const chapterId = item.chapterId ?? item.ownerRoute.chapterId
-									const chapter = chapterId
-										? rowsById.get(chapterId)
-										: undefined
-									const review = item.sourceKind === 'review_recovery'
-									return {
-										id: item.itemId,
-										proposalId: item.proposalId,
-										role,
-										roleLabel: chapter
-											? `${CREW_ROLE_META[role].label} · ${chapter.title}`
-											: undefined,
-										title: review
-											? reviewReason
-											: display(item.reason, t('需要处理')),
-										detail: review
-											? reviewImpact
-											: display(
-													item.impact,
-													item.proposalId
-														? t('打开会话查看提案并确认')
-														: display(item.ownerRoute.focus?.label),
-												),
-										urgent: review || Boolean(item.failedAttemptId),
-									}
-								})}
-								onSelect={(id) => {
-									const item = needs.find((item) => item.itemId === id)
-									if (item) visit(item)
-								}}
-							/>
+							<div data-testid="needs">
+								{[
+									{
+										heading: t('需要你'),
+										items: needs.filter(
+											(item) =>
+												item.proposalId &&
+												item.sourceKind !== 'review_recovery',
+										),
+									},
+									{
+										heading: t('需要处理'),
+										items: needs.filter(
+											(item) =>
+												!item.proposalId ||
+												item.sourceKind === 'review_recovery',
+										),
+									},
+								]
+									.filter((group) => group.items.length > 0)
+									.map((group) => (
+										<NeedGrid
+											key={group.heading}
+											heading={group.heading}
+											items={group.items.map((item) => {
+												const role = owner(item)
+												const chapterId =
+													item.chapterId ?? item.ownerRoute.chapterId
+												const chapter = chapterId
+													? rowsById.get(chapterId)
+													: undefined
+												const review = item.sourceKind === 'review_recovery'
+												return {
+													id: item.itemId,
+													proposalId: item.proposalId,
+													role,
+													roleLabel: chapter
+														? `${CREW_ROLE_META[role].label} · ${chapter.title}`
+														: undefined,
+													title: review
+														? reviewReason
+														: display(item.reason, t('需要处理')),
+													detail: review
+														? reviewImpact
+														: display(
+																item.impact,
+																item.proposalId
+																	? t('打开会话查看提案并确认')
+																	: display(item.ownerRoute.focus?.label),
+															),
+													urgent: review || Boolean(item.failedAttemptId),
+												}
+											})}
+											onSelect={(id) => {
+												const item = needs.find((item) => item.itemId === id)
+												if (item) visit(item)
+											}}
+										/>
+									))}
+							</div>
 						)}
 						{(loadError || error) && (
 							<ErrorNotice
@@ -586,13 +627,31 @@ function BoardPage({
 								action={
 									<Button
 										size="sm"
-										onClick={() => go(queueTarget(workId, unknownRefs))}
+										onClick={() => {
+											if (onlyText?.requestKey) {
+												const { requestKey, executionId } = onlyText
+												void run(async () => {
+													await call('crew.request.retry', {
+														workId,
+														requestKey,
+														executionId,
+													})
+												})
+											} else go(queueTarget(workId, unknownRefs))
+										}}
 									>
-										{t('去制作队列')}
+										{onlyText
+											? t('继续文字请求', { ns: 'queue' })
+											: t('去制作队列')}
 									</Button>
 								}
 							>
-								{t('请求结果不明，请在制作队列核对。')}
+								{onlyText
+									? t(
+											'只继续未交付的文字请求，已完成内容会保留。重发可能产生额外用量。',
+											{ ns: 'sessions' },
+										)
+									: t('请求结果不明，请在制作队列核对。')}
 							</Banner>
 						) : (
 							stopped && (

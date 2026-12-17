@@ -1,5 +1,5 @@
 import { X } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { scoped } from '../../i18n'
 import { IconButton } from '../controls/IconButton'
@@ -39,6 +39,16 @@ export function ImageLightbox({
 }) {
 	const { mounted, state } = usePresence(open)
 	const shown = useRetained({ src, alt }, open)
+	const close = useRef<HTMLButtonElement>(null)
+
+	useEffect(() => {
+		if (!open) return
+		const trigger = document.activeElement
+		close.current?.focus({ preventScroll: true })
+		return () => {
+			if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
+		}
+	}, [open])
 
 	useEffect(() => {
 		if (!open) return
@@ -65,6 +75,7 @@ export function ImageLightbox({
 				if (event.target === event.currentTarget) onClose()
 			}}
 			onKeyDown={(event) => {
+				if (event.key === 'Tab') event.preventDefault()
 				if (event.key === 'Escape') {
 					event.preventDefault()
 					event.stopPropagation()
@@ -79,6 +90,7 @@ export function ImageLightbox({
 				className={imageLightboxStyles.lightboxZoom}
 			/>
 			<IconButton
+				ref={close}
 				icon={X}
 				label={t('关闭')}
 				onClick={onClose}

@@ -94,7 +94,8 @@ export const forget = (parseRef: string) =>
 	window.novelive.call('import.discardParse', { parseRef }).promise
 export function create(
 	d: Draft,
-	parseRef: string,
+	parseRef: string | undefined,
+	requestId: string,
 	progress: (step: Stage) => void,
 ) {
 	const target = d.ownership === 'join' ? d.target : undefined
@@ -104,7 +105,14 @@ export function create(
 			progress(event.payload.stage)
 	})
 	const request = window.novelive.call('import.file', {
-		parseRef,
+		...(parseRef
+			? { parseRef }
+			: {
+					sourcePath: d.paths[0],
+					sourcePaths: d.paths,
+					...(d.encoding ? { encoding: d.encoding } : {}),
+				}),
+		seriesId: requestId,
 		folder,
 		title: d.ownership === 'new' ? d.series.trim() : d.title.trim(),
 		language: d.language,
@@ -120,7 +128,7 @@ export function create(
 					join: { projectDir: target.projectDir, seriesId: target.seriesId },
 					...(d.order ? { readingOrder: d.order } : {}),
 				}
-			: { seriesId: crypto.randomUUID(), readingOrder: 1 }),
+			: { readingOrder: 1 }),
 	})
 	return {
 		promise: request.promise.finally(off),
@@ -140,7 +148,7 @@ export async function finish(
 		selectedIllustrations: value.selectedIllustrations,
 		visualIdea: value.visualIdea,
 	}).promise
-	if (result.status !== 'ready') throw new Error(result.code)
+	if (result.status !== 'ready') throw result
 	return result.workId
 }
 export async function start(workId: string, title: string) {

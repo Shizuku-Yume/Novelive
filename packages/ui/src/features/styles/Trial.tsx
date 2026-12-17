@@ -1,8 +1,15 @@
-import type { StyleDto } from '@novelive/creator/contract'
+import { commandError, type StyleDto } from '@novelive/creator/contract'
 import { Eraser, Sparkles, Trash2, WandSparkles } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Button, FileDrop, IconButton, KvRow, Textarea } from '../../kit'
+import {
+	Button,
+	ConfirmDialog,
+	FileDrop,
+	IconButton,
+	KvRow,
+	Textarea,
+} from '../../kit'
 import { useJob } from '../review'
 import { call, imageFile } from './api'
 import { type Kind, Kinds, Picture } from './Media'
@@ -39,6 +46,26 @@ export function Trial({
 		assetType,
 		characterDescription: characterDescription.trim() || undefined,
 	}
+	const [confirm, ask] = useState(false)
+	const draw = (confirmResend = false) =>
+		void run(async () => {
+			ask(false)
+			try {
+				await call('styleLibrary.drawTrial', {
+					...request,
+					prompt: prompt.trim(),
+					confirmResend,
+					characterReference: ref ? await imageFile(ref) : undefined,
+				})
+			} catch (error) {
+				if (
+					!commandError.check(error) ||
+					error.code !== 'image_delivery_unknown'
+				)
+					throw error
+				ask(true)
+			}
+		})
 	const compose = (mode: 'polish' | 'suggest') =>
 		void run(async () => {
 			const reply = await call('styleLibrary.composeTrialPrompt', {
@@ -130,21 +157,22 @@ export function Trial({
 						<Button
 							icon={WandSparkles}
 							disabled={disabled || !prompt.trim()}
-							onClick={() =>
-								void run(async () =>
-									call('styleLibrary.drawTrial', {
-										...request,
-										prompt: prompt.trim(),
-										characterReference: ref ? await imageFile(ref) : undefined,
-									}),
-								)
-							}
+							onClick={() => draw()}
 						>
 							{busy ? t('正在处理') : t('生成试画')}
 						</Button>
 					</div>
 				</div>
 			</div>
+			<ConfirmDialog
+				open={confirm}
+				title={t('重新发送这次试画？')}
+				message={t('未收到图片，服务商可能已经生成。再次发送可能重复计费。')}
+				confirmLabel={t('确认重发')}
+				busy={busy}
+				onCancel={() => ask(false)}
+				onConfirm={() => draw(true)}
+			/>
 			<div className={s.history}>
 				<h3>{t('试画结果')}</h3>
 				{!style.trials.length && (

@@ -97,14 +97,27 @@ function QueueRow({
 	const members = info?.roles.filter(
 		({ status, detail }) => status === 'running' && detail,
 	)
-	const unknown = row.resumeRefs.flatMap(
-		({ resultUnknown, executionId, requestKey, requestLabel, reason }) =>
-			resultUnknown && requestKey
-				? [{ executionId, requestKey, requestLabel, reason }]
-				: [],
-	)
+	const unknown = row.resumeRefs.flatMap((ref) => {
+		const {
+			resultUnknown,
+			executionId,
+			requestKey,
+			requestLabel,
+			reason,
+			requestKind,
+		} = ref
+		return resultUnknown && requestKey
+			? [{ executionId, requestKey, requestLabel, reason, requestKind }]
+			: []
+	})
 	const selected = target.workId === workId
-	const reviewKey = target.requestKey ?? unknown[0]?.requestKey
+	const staleTarget =
+		selected &&
+		target.requestKey !== null &&
+		!unknown.some((item) => item.requestKey === target.requestKey)
+	const reviewKey = staleTarget
+		? undefined
+		: (target.requestKey ?? unknown[0]?.requestKey)
 	const locateWork =
 		selected && !reviewKey ? { ref: target.work, tabIndex: -1 } : undefined
 	const label = {
@@ -112,7 +125,7 @@ function QueueRow({
 		running: t('制作中'),
 		paused: t('已停止'),
 		waiting_confirm: t('待确认'),
-		needs_attention: t('待确认'),
+		needs_attention: t('需要处理'),
 		done: t('已完成'),
 	}
 	const title = row.title ?? info?.title ?? t('未命名作品')
@@ -165,16 +178,27 @@ function QueueRow({
 	)
 	const details = (
 		<>
+			{staleTarget && (
+				<ErrorNotice error={{ message: t('这条请求已不再待处理。') }} />
+			)}
 			{unknown.map(
-				({ executionId, requestKey, requestLabel, reason }, index) => {
+				(
+					{ executionId, requestKey, requestLabel, reason, requestKind },
+					index,
+				) => {
+					const text = requestKind === 'text'
 					const unbound = reason === 'unbound_image'
-					const warning = unbound
+					const warning = text
 						? t(
-								'未找到原制作任务。确认后只解除这张图的重试限制，不会自动重发。再次绘制可能重复计费。',
+								'继续会保留已完成的工作，仅重发未交付的文字请求，可能产生额外用量。',
 							)
-						: reason === 'no_receipt'
-							? t('没有可查询的供应方凭据。重发请求可能重复计费。')
-							: t('将先核对交付凭据。若仍无法确认，重发请求可能重复计费。')
+						: unbound
+							? t(
+									'未找到原制作任务。确认后只解除这张图的重试限制，不会自动重发。再次绘制可能重复计费。',
+								)
+							: reason === 'no_receipt'
+								? t('没有可查询的供应方凭据。重发请求可能重复计费。')
+								: t('请先核对服务商记录；确认重发可能重复计费。')
 					const descriptionId = `${requestId}-${index}`
 					const subject = [
 						title,
@@ -191,7 +215,7 @@ function QueueRow({
 							data-testid="queue-unknown"
 						>
 							<span className={styles.warn} id={descriptionId}>
-								{t('请求结果不明')} · {subject}
+								{text ? warning : t('请求结果不明')} · {subject}
 							</span>
 							<Button
 								ref={
@@ -201,9 +225,23 @@ function QueueRow({
 								}
 								aria-describedby={descriptionId}
 								disabled={busy}
-								onClick={() => setConfirm(requestKey)}
+								onClick={() => {
+									if (text)
+										run(() =>
+											queueCommand('crew.request.retry', {
+												workId,
+												executionId,
+												requestKey,
+											}),
+										)
+									else setConfirm(requestKey)
+								}}
 							>
-								{unbound ? t('核对并解锁') : t('核对并重试')}
+								{text
+									? t('继续文字请求')
+									: unbound
+										? t('核对并解锁')
+										: t('核对并重试')}
 							</Button>
 							<ConfirmDialog
 								open={confirm === requestKey}
@@ -372,7 +410,23 @@ function QueueRow({
 					<Button
 						icon={Play}
 						disabled={busy}
-						onClick={() => run(() => queueCommand('crew.resume', { workId }))}
+						onClick={() =>
+							run(async () => {
+								const result = await queueCommand('crew.resume', { workId })
+								if (!result.resumed)
+									throw {
+										code: 'invalid_config',
+										message: display(
+											result.queue.entries.find(
+												(entry) => entry.workId === workId,
+											)?.reason,
+											t('未能继续制作，请检查此步骤的待办或当前状态。', {
+												ns: 'sessions',
+											}),
+										),
+									}
+							})
+						}
 					>
 						{row.resumeAction === 'others' ? t('继续其他任务') : t('继续制作')}
 					</Button>
@@ -461,9 +515,13 @@ export function QueuePage({
 		{
 			title: t('待确认'),
 			rows: rest.filter(
-				(row) =>
-					!row.manualStop &&
-					(row.state === 'waiting_confirm' || row.state === 'needs_attention'),
+				(row) => !row.manualStop && row.state === 'waiting_confirm',
+			),
+		},
+		{
+			title: t('需要处理'),
+			rows: rest.filter(
+				(row) => !row.manualStop && row.state === 'needs_attention',
 			),
 		},
 		{
@@ -489,6 +547,12 @@ export function QueuePage({
 			go('/studio')
 		},
 	}
+	const missingRequest = Boolean(
+		queue &&
+			common.target.requestKey &&
+			!queue.entries.some((row) => row.workId === common.target.workId),
+	)
+
 	return (
 		<StandardPage
 			title={t('制作队列')}
@@ -497,6 +561,9 @@ export function QueuePage({
 			testId="production-queue-page"
 			scrollTestId="queue-content-scroll"
 		>
+			{missingRequest && (
+				<ErrorNotice error={{ message: t('这条请求已不再待处理。') }} />
+			)}
 			{snapshot?.error ? (
 				<ErrorNotice error={{ message: snapshot.error.message }} />
 			) : !queue ? (

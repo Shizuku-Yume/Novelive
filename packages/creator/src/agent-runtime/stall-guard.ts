@@ -35,7 +35,7 @@ export interface ToolLoopGuard {
 
 const DEFAULT_REPEAT_TOOL_THRESHOLD = 3
 const DEFAULT_REPEAT_ERROR_THRESHOLD = 3
-const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90_000
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
 const DEFAULT_REPETITION_WINDOW_CHARS = 600
 const DEFAULT_REPETITION_MIN_UNIT_CHARS = 12
 const DEFAULT_REPETITION_MIN_REPEATS = 5
@@ -301,7 +301,14 @@ export function detectTextRepetition(
 	return { repeated: false }
 }
 
-function emptyUsage(): Usage {
+const idleProgress = {
+	first: '首个有效输出',
+	thinking: '新的思考进展',
+	text: '新的正文',
+	tool: '新的工具参数',
+} as const
+
+export function emptyUsage(): Usage {
 	return {
 		input: 0,
 		output: 0,
@@ -336,15 +343,18 @@ export function wrapStreamWithStallGuard(
 		const output = createAssistantMessageEventStream()
 		const guardController = new AbortController()
 		const callerSignal = callOptions?.signal
+		const { promise: stopWaiting, resolve: stop } =
+			Promise.withResolvers<void>()
 
 		const onCallerAbort = () => {
 			if (!guardController.signal.aborted) {
 				guardController.abort(callerSignal?.reason)
 			}
+			stop()
 		}
 
 		if (callerSignal?.aborted) {
-			guardController.abort(callerSignal.reason)
+			onCallerAbort()
 		} else if (callerSignal) {
 			callerSignal.addEventListener('abort', onCallerAbort, { once: true })
 		}
@@ -353,8 +363,7 @@ export function wrapStreamWithStallGuard(
 		let idleTimer: ReturnType<typeof setTimeout> | undefined
 		let lastPartial: AssistantMessage | undefined
 		let repetitionBuffer = ''
-		const { promise: stallWaitPromise, resolve: resolveStall } =
-			Promise.withResolvers<'stall'>()
+		let phase: keyof typeof idleProgress = 'first'
 		const clearIdleTimer = () => {
 			if (idleTimer !== undefined) {
 				clearTimeout(idleTimer)
@@ -372,7 +381,11 @@ export function wrapStreamWithStallGuard(
 
 			const failedMessage: AssistantMessage = {
 				role: 'assistant',
-				content: lastPartial?.content ?? [],
+				content:
+					stallError.code === 'model_stream_idle'
+						? []
+						: (lastPartial?.content ?? []),
+				responseId: lastPartial?.responseId,
 				api: model.api,
 				provider: model.provider,
 				model: model.id,
@@ -388,28 +401,48 @@ export function wrapStreamWithStallGuard(
 				reason: 'error',
 				error: failedMessage,
 			})
-			resolveStall('stall')
+			stop()
 		}
 
 		const resetIdleTimer = () => {
 			clearIdleTimer()
-			if (settled || idleTimeoutMs <= 0 || !Number.isFinite(idleTimeoutMs)) {
+			if (
+				settled ||
+				callerSignal?.aborted ||
+				idleTimeoutMs <= 0 ||
+				!Number.isFinite(idleTimeoutMs)
+			) {
 				return
 			}
 			idleTimer = setTimeout(() => {
+				if (callerSignal?.aborted) return
+				const duration =
+					idleTimeoutMs % 60_000 === 0
+						? `${idleTimeoutMs / 60_000}分钟`
+						: `${idleTimeoutMs / 1000}秒`
 				triggerStall(
 					new AgentRuntimeError({
 						code: 'model_stream_idle',
 						title: '模型响应超时',
-						message: '模型流式响应长时间没有新内容返回，已自动中止本次请求。',
-						suggestion:
-							'请重试当前步骤；如多次超时，可切换其他模型或检查网络状态。',
+						message: `连续${duration}未收到${idleProgress[phase]}，已中止本次请求。`,
+						suggestion: '请先核对服务商记录和用量，再决定是否重新生成。',
 						actions: ['retry', 'switch_model'],
 						retryable: true,
-						details: { idleTimeoutMs },
+						details: { idleTimeoutMs, phase },
 					}),
 				)
 			}, idleTimeoutMs)
+		}
+
+		const trackProgress = (event: AssistantMessageEvent) => {
+			if (!('contentIndex' in event) || ('delta' in event && !event.delta))
+				return
+			phase = event.type.startsWith('thinking_')
+				? 'thinking'
+				: event.type.startsWith('text_')
+					? 'text'
+					: 'tool'
+			resetIdleTimer()
 		}
 
 		const updateLastPartial = (event: AssistantMessageEvent) => {
@@ -425,6 +458,7 @@ export function wrapStreamWithStallGuard(
 		void (async () => {
 			let iterator: AsyncIterator<AssistantMessageEvent> | undefined
 			try {
+				callerSignal?.throwIfAborted()
 				resetIdleTimer()
 				const innerStreamOrPromise = Promise.resolve(
 					streamFn(model, context, {
@@ -434,20 +468,17 @@ export function wrapStreamWithStallGuard(
 				)
 				const innerResult = await Promise.race([
 					innerStreamOrPromise,
-					stallWaitPromise,
+					stopWaiting,
 				])
-				if (innerResult === 'stall' || settled) {
-					return
-				}
+				callerSignal?.throwIfAborted()
+				if (!innerResult || settled) return
 
 				iterator = innerResult[Symbol.asyncIterator]()
 				while (!settled) {
-					const nextOrStall = await Promise.race([
-						iterator.next(),
-						stallWaitPromise,
-					])
-					if (nextOrStall === 'stall' || settled) {
+					const nextOrStall = await Promise.race([iterator.next(), stopWaiting])
+					if (!nextOrStall || settled) {
 						void iterator.return?.()
+						callerSignal?.throwIfAborted()
 						break
 					}
 					if (nextOrStall.done) {
@@ -455,7 +486,7 @@ export function wrapStreamWithStallGuard(
 					}
 
 					const event = nextOrStall.value
-					resetIdleTimer()
+					trackProgress(event)
 					updateLastPartial(event)
 
 					if (event.type === 'text_delta' || event.type === 'thinking_delta') {

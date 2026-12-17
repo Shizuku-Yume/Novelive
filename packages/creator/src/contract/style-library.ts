@@ -201,6 +201,8 @@ export const workStyleReferenceSchema = obj({
 	),
 })
 export type WorkStyleReference = Static<typeof workStyleReferenceSchema>
+export const uncertainSample = '上次生成样本的结果不明，重新生成可能重复计费。'
+
 export const styleLibraryCommands = {
 	'styleLibrary.selectForWork': {
 		input: obj({ workId: id, styleId: id }),
@@ -271,7 +273,7 @@ export const styleLibraryCommands = {
 		output: styleDtoSchema,
 	},
 	'styleLibrary.startAnalysis': {
-		input: obj(styleId),
+		input: obj({ ...styleId, confirmResend: opt(bool()) }),
 		output: styleDtoSchema,
 	},
 	'styleLibrary.stopAnalysis': {
@@ -295,6 +297,7 @@ export const styleLibraryCommands = {
 			...styleId,
 			assetType: oneOf(styleAssetTypeValues),
 			prompt: id,
+			confirmResend: opt(bool()),
 			characterDescription: opt(str()),
 			characterReference,
 		}),

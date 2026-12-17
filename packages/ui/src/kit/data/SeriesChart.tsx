@@ -16,6 +16,8 @@ export interface ChartSeries {
 	readonly id: string
 	readonly label: string
 	readonly values: readonly number[]
+	/** 可选桶位读数：同时用于浮层和键盘可访问名称，不改变绘图值。 */
+	readonly valueLabels?: readonly (string | undefined)[]
 }
 
 export interface SeriesChartProps {
@@ -98,7 +100,10 @@ export function SeriesChart({
 			: t('{{label}}：{{detail}}', {
 					label: labels[activeIndex],
 					detail: series
-						.map((s) => `${s.label} ${format(s.values[activeIndex] ?? 0)}`)
+						.map(
+							(s) =>
+								`${s.label} ${s.valueLabels?.[activeIndex] ?? format(s.values[activeIndex] ?? 0)}`,
+						)
 						.join(' · '),
 				})
 
@@ -330,7 +335,10 @@ export function SeriesChart({
 									data-active={b.id === activeId || undefined}
 									aria-pressed={pinned === b.id}
 									aria-label={`${b.label} ${series
-										.map((s) => `${s.label} ${format(s.values[i] ?? 0)}`)
+										.map(
+											(s) =>
+												`${s.label} ${s.valueLabels?.[i] ?? format(s.values[i] ?? 0)}`,
+										)
 										.join(', ')}`}
 									onClick={() => togglePin(b.id)}
 									onKeyDown={onHitKey}

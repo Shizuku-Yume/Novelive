@@ -1085,6 +1085,48 @@ test('styleLibrary.confirm succeeds without any trials and enforces 3-step + con
 	expect(wire.message).toBe('分析还没有跑完，等三步全部完成后再确认入库')
 })
 
+test('试画生成成功后下载失败，刷新书库和重开后只补下载', async () => {
+	const { registry, config, signal } = await setupCommandRegistry()
+	await config.update({
+		models: {
+			image: {
+				baseUrl: 'https://relay.invalid/v1',
+				apiKey: 'fixture',
+				model: imageModel,
+				retries: 0,
+			},
+		},
+	})
+	const style = await store.create({ name: '下载恢复' })
+	const input = { styleId: style.id, assetType: 'scene', prompt: '雨中的庭院' }
+	const image = await sampleWebp('trial-out')
+	let generations = 0
+	let restored = false
+	vi.stubGlobal('fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+		const req = new Request(url, init)
+		if (req.method === 'POST') {
+			generations++
+			return Response.json({
+				data: [{ url: 'https://relay.invalid/v1/picture.png' }],
+			})
+		}
+		return restored
+			? new Response(new Uint8Array(image))
+			: new Response(null, { status: 503 })
+	})
+	await expect(
+		registry.run('styleLibrary.drawTrial', input, signal),
+	).rejects.toMatchObject({ code: 'network' })
+	expect((await store.get(style.id)).trials).toHaveLength(0)
+	restored = true
+	const reopened = await setupCommandRegistry()
+	await reopened.registry.run('styleLibrary.drawTrial', input, signal)
+	expect((await store.get(style.id)).trials).toMatchObject([
+		{ prompt: input.prompt },
+	])
+	expect(generations).toBe(1)
+})
+
 test('drawTrial and deleteTrial select refs by referenceMode, attach identity ref, persist files and clean up on delete', async () => {
 	const { registry, config, signal } = await setupCommandRegistry()
 	await config.update({

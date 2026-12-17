@@ -1,6 +1,7 @@
 export {
 	discardImportDraft,
 	importFileProject,
+	recoverFileImport,
 	resumeImportWizard,
 } from './bootstrap/create-project'
 export { discardParse, inspectSources, readParse } from './bootstrap/inspect'

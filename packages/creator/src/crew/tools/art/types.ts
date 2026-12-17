@@ -62,6 +62,10 @@ export interface StyleAuditItems {
 export interface ArtImageRenderRequest {
 	requestKey: string
 	onAccepted(providerRef: string): void
+	onRefusal?(): void
+	onRefusedRetry?(): string
+	resumeImage?: never
+	checkpoint?(image: { url: string } | { bytes: Buffer }): Promise<void>
 	prompt: string
 	references: readonly {
 		path: string
@@ -76,6 +80,16 @@ export interface ArtImageRenderRequest {
 	signal?: AbortSignal
 }
 
+type ArtImageResumeRequest = Omit<
+	ArtImageRenderRequest,
+	'resumeImage' | 'onAccepted' | 'onRefusal' | 'onRefusedRetry'
+> & {
+	resumeImage: { url: string } | { bytes: Buffer }
+	onAccepted?: never
+	onRefusal?: never
+	onRefusedRetry?: never
+}
+
 export interface ArtImageRenderResult {
 	bytes: Buffer
 	mimeType?: string
@@ -86,6 +100,7 @@ export interface ArtImageRenderResult {
 export interface ArtImageEngine {
 	getReferenceLimit?(): Promise<number>
 	renderImage(req: ArtImageRenderRequest): Promise<ArtImageRenderResult>
+	resumeImage?(req: ArtImageResumeRequest): Promise<ArtImageRenderResult>
 	upscaleImage?(input: {
 		bytes: Buffer
 		targetWidth: number

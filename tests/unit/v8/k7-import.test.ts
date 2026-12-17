@@ -396,3 +396,64 @@ it('S11 导入后真实 Creator 注册表启动目录门禁，离线录制再严
 			}
 		}
 	}))
+
+it('reopens the same completed import after reconnect without rereading the source or replacing a same-name project', () =>
+	hostTest(async ({ root, call, host }) => {
+		const sourcePath = join(root, 'recover-source.txt')
+		await writeFile(sourcePath, body)
+		const payload = {
+			sourcePath,
+			folder: root,
+			title: '重连导入',
+			seriesId: 'f5601bbd-d2df-491a-a909-a5506e93860c',
+			encoding: 'utf-8' as const,
+		}
+		const first = await call('import.file', payload)
+		expect(first.status).toBe('ready')
+		if (first.status !== 'ready')
+			throw new Error('fixture import did not complete')
+		await rm(sourcePath)
+		await host.shutdown()
+		const reopened = setup(root)
+		try {
+			expect(await reopened.call('import.file', payload)).toMatchObject({
+				status: 'ready',
+				workIds: first.workIds,
+				projectDir: first.projectDir,
+			})
+			await writeFile(sourcePath, body)
+			expect(
+				await reopened.call('import.file', {
+					...payload,
+					seriesId: '6d53ae10-bbfa-429a-9fbd-17f17fd5561d',
+				}),
+			).toMatchObject({ status: 'error', code: 'project_folder_exists' })
+			expect(
+				(await reopened.call('library.list', {})).works.map(
+					(work) => work.workId,
+				),
+			).toEqual(first.workIds)
+		} finally {
+			await reopened.host.shutdown()
+		}
+	}))
+
+it('returns the same joined volume if an acknowledged join reply is requested again', () =>
+	hostTest(async ({ root, call, create }) => {
+		const book = await create()
+		const sourcePath = join(root, 'join-again.txt')
+		await writeFile(sourcePath, body)
+		const target = await call('import.target', { projectDir: book.projectDir })
+		const payload = {
+			sourcePath,
+			folder: root,
+			title: '秋夜',
+			seriesId: '7c4e0545-2819-4195-b311-d660ce14980d',
+			encoding: 'utf-8' as const,
+			join: { projectDir: target.projectDir, seriesId: target.seriesId },
+		}
+		const first = await call('import.file', payload)
+		expect(first.status).toBe('joined')
+		expect(await call('import.file', payload)).toEqual(first)
+		expect((await call('library.list', {})).works).toHaveLength(2)
+	}))

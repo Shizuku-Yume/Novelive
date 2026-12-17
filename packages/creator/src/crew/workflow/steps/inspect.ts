@@ -169,7 +169,7 @@ export async function defaultInspectAsset(
 					contentPolicyRevisionRequired: true,
 				}
 			}
-			return { approved: false, feedback }
+			if (details.verdict === 'reject') return { approved: false, feedback }
 		}
 
 		if (turnNeedsReconciliation()) {
@@ -184,6 +184,7 @@ export async function defaultInspectAsset(
 		)
 		return {
 			approved: false,
+			needsReinspection: true,
 			feedback:
 				assistantText ||
 				'美术总监未调用 art_inspect 提交结构化验收结论，需重新验收。',
@@ -201,9 +202,10 @@ export async function defaultInspectAsset(
 		}
 		return {
 			approved: false,
+			needsReinspection: true,
 			feedback: sanitizeUserFacingError(
 				error,
-				'美术验收过程发生异常，请调整后重试。',
+				'美术验收过程发生异常，请重新验收同一候选。',
 			),
 		}
 	}
@@ -268,6 +270,10 @@ export async function runStyleVisualInspection(
 		plan,
 		extra: {
 			painterInputHash,
+			candidateIds: pendingCandidates.map((candidate) => candidate.candidateId),
+			// 同一候选没有正式验收时，下次显式继续不能复播上次的尾句。
+			executionId: ctx.executionId,
+
 			...(attempt > 1 ? { attempt } : {}),
 		},
 	})
@@ -369,6 +375,14 @@ export async function runStyleVisualInspection(
 				: undefined
 		const versionId =
 			typeof details.versionId === 'string' ? details.versionId : undefined
+		if (
+			versionId
+				? !pendingCandidates.some(
+						(candidate) => candidate.candidateId === versionId,
+					)
+				: verdict !== 'desensitize_proposal' || inspectResult.reused
+		)
+			continue
 		return {
 			supervisorSessionId: supervisorSession.sessionId,
 			verdict,
@@ -377,24 +391,12 @@ export async function runStyleVisualInspection(
 		}
 	}
 
-	const latestStyle = primaryStyle(ctx.project, workId)
-	const latestRejected = latestStyle
-		? listAssetCandidates(ctx.project, workId, latestStyle.assetId)
-				.filter((candidate) => candidate.state === 'rejected')
-				.at(-1)
-		: undefined
-	const fallbackFeedback =
-		latestRejected?.inspectionSummary?.trim() ||
-		(typeof latestStyle?.metadata.inspectionSummary === 'string'
-			? latestStyle.metadata.inspectionSummary.trim()
-			: '') ||
-		extractTextFromAssistantMessage(inspectResult.lastAssistantMessage).trim()
+	const feedback = extractTextFromAssistantMessage(
+		inspectResult.lastAssistantMessage,
+	).trim()
 	return {
 		supervisorSessionId: supervisorSession.sessionId,
-		...(latestRejected
-			? { verdict: 'reject' as const, versionId: latestRejected.candidateId }
-			: {}),
-		...(fallbackFeedback ? { feedback: fallbackFeedback } : {}),
+		feedback: feedback || '主视觉未收到正式验收结论，请重新验收同一候选。',
 	}
 }
 

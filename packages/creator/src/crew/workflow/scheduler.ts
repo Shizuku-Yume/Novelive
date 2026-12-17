@@ -5,7 +5,11 @@ import {
 	type RunRoleSessionResult,
 } from '../../agent-runtime'
 import { executionReturn } from '../../domain/decisions'
-import { type ProductionDemand, stopIntent } from '../../domain/execution'
+import {
+	ExecutionStore,
+	type ProductionDemand,
+	stopIntent,
+} from '../../domain/execution'
 import { retireStartedProposals } from '../../domain/gates'
 import {
 	type ChapterRecord,
@@ -25,6 +29,7 @@ import {
 } from '../roles'
 import type { WorkflowControlHooks } from '../tools'
 import { ConcurrentAssetPool } from './asset-pool'
+import { continuationFor, retainedDirectReceipt } from './continue-turn'
 import { childHandoff, workflowHandoffs } from './handoff'
 import {
 	DEFAULT_ASSET_CONCURRENCY,
@@ -913,11 +918,38 @@ export class CrewWorkflowScheduler {
 					? getLatestEntrySeq(project, session.sessionId)
 					: 0
 			input.verifyInput?.()
+			const recoveryKey = computeStepInputHash({
+				stepId,
+				prompt: input.prompt,
+				systemPrompt: promptFor(assembled.systemPrompt, assembled.tools),
+				tools: assembled.tools.map((tool) => tool.name),
+			})
+			const continuation = await continuationFor(input, recoveryKey)
+			const inputRef =
+				session.role === 'painter' || session.role === 'art_supervisor'
+					? input.inputRef
+					: {
+							chapterId: input.chapterId,
+							inputChapterRevision: input.chapterId
+								? project.store.getChapter(workId, input.chapterId)?.revision
+								: undefined,
+							upstreamResultRefs: [],
+							...input.inputRef,
+							workflowRecoveryKey: recoveryKey,
+						}
 			const result = await runtime.runSession({
-				onStarted,
+				onStarted: continuation
+					? () => {
+							const store = new ExecutionStore(project)
+							for (const old of continuation.replaced) store.supersede(old)
+						}
+					: onStarted,
 				taskId: input.taskId,
 				checkpoint: input.checkpoint,
-				initialMessages: input.initialMessages,
+				initialMessages: continuation?.messages ?? input.initialMessages,
+				pendingInput: continuation?.pending,
+				replayFirst: continuation?.replayFirst,
+				resumeExecutionId: continuation?.executionId,
 				injectMessages: input.writing?.inject,
 				sessionId: session.sessionId,
 				model,
@@ -936,20 +968,25 @@ export class CrewWorkflowScheduler {
 					}
 				},
 				tools: assembled.tools,
-				prompt: input.prompt,
+				prompt: continuation ? undefined : input.prompt,
 				apiKey,
 				streamFn: this.options.streamFn,
 				fetch: this.options.fetch,
 				stallGuard: this.options.stallGuard,
 				chapterId: input.chapterId,
 				finishTurn: input.finishTurn,
-				inputRef: input.inputRef,
+				inputRef,
 				inputHash: input.inputHash,
 				signal,
 			})
 			if (session.role === 'producer' || session.role === 'archivist')
 				retireStartedProposals(project, workId)
-			if (stepId === 'chapter_direct' && input.chapterId && !signal?.aborted)
+			if (
+				stepId === 'chapter_direct' &&
+				input.chapterId &&
+				!signal?.aborted &&
+				!retainedDirectReceipt(continuation?.messages ?? [], input.chapterId)
+			)
 				verifyDirect(
 					project,
 					session.sessionId,

@@ -1,6 +1,40 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
+import { scoped } from '../../i18n'
 import { Card } from '../content/Card'
+import { ImageLightbox } from '../media/ZoomImage'
 import styles from './ActionCard.module.css'
+
+const t = scoped('kit')
+
+function CardImage({
+	src,
+	alt,
+	label,
+}: {
+	src: string
+	alt: string
+	label?: string
+}) {
+	const [open, setOpen] = useState(false)
+	return (
+		<figure className={styles.cell}>
+			<button
+				type="button"
+				className={styles.imageBox}
+				onClick={() => setOpen(true)}
+			>
+				<img src={src} alt={alt} decoding="async" />
+			</button>
+			{label && <figcaption className={styles.caption}>{label}</figcaption>}
+			<ImageLightbox
+				open={open}
+				src={src}
+				alt={alt}
+				onClose={() => setOpen(false)}
+			/>
+		</figure>
+	)
+}
 
 export interface ActionCardProps {
 	title: ReactNode
@@ -20,7 +54,7 @@ export interface ActionCardProps {
 }
 
 /** 会话内交付动作卡：标题 + 来源标注 + 文字差异或前后预览图 + 摘要。
-    纯展示：永远不含撤销 / 还原等操作控件。 */
+    图片可放大，永远不含撤销 / 还原等操作控件。 */
 export function ActionCard({
 	title,
 	originLabel,
@@ -55,32 +89,20 @@ export function ActionCard({
 						Boolean(beforeImage) !== Boolean(afterImage) ? 'true' : undefined
 					}
 				>
-					{beforeImage ? (
-						<figure className={styles.cell}>
-							<span className={styles.imageBox}>
-								<img
-									src={beforeImage}
-									alt={beforeLabel ?? ''}
-									decoding="async"
-								/>
-							</span>
-							{beforeLabel ? (
-								<figcaption className={styles.caption}>
-									{beforeLabel}
-								</figcaption>
-							) : null}
-						</figure>
-					) : null}
-					{afterImage ? (
-						<figure className={styles.cell}>
-							<span className={styles.imageBox}>
-								<img src={afterImage} alt={afterLabel ?? ''} decoding="async" />
-							</span>
-							{afterLabel ? (
-								<figcaption className={styles.caption}>{afterLabel}</figcaption>
-							) : null}
-						</figure>
-					) : null}
+					{beforeImage && (
+						<CardImage
+							src={beforeImage}
+							label={beforeLabel}
+							alt={beforeLabel ?? t('修改前')}
+						/>
+					)}
+					{afterImage && (
+						<CardImage
+							src={afterImage}
+							label={afterLabel}
+							alt={afterLabel ?? t('修改后')}
+						/>
+					)}
 				</div>
 			) : null}
 			{hasText ? (

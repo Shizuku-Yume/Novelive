@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { installedProgressKey } from '@novelive/creator/contract'
 import { expect, type Page, test } from '@playwright/test'
+import { packageProgressId } from '../../apps/desktop/src/save-data/package-writes'
 import { emptyStage } from '../../packages/player/src/stage/state'
 import { hotPlayback } from './support/hot-playback'
 import { pictureServer } from './support/pictures'
@@ -637,4 +640,71 @@ test('S41 · 首章背景失败耗尽后，用正式落盘的占位进入真实�
 		undefined,
 		{ libraryHost: true },
 	)
+})
+
+test('已安装作品的继续游玩和目录均可进入损坏存档重建', async () => {
+	test.skip(Boolean(process.env.NL_STUDIO_WEB), '验证原生 Electron 存档目录')
+	await onStudio(test.info(), async (page, { workId, projectDir }, shot) => {
+		await publishV8Chapter(page, workId)
+		const { volumeId } = await callCreator(page, 'workflow.get', { workId })
+		const { book } = await installV8Work(
+			page,
+			projectDir,
+			workId,
+			volumeId,
+			join(dirname(projectDir), 'corrupt-save.novelive'),
+		)
+		expect(book.playableCount).toBeGreaterThan(0)
+		const key = packageProgressId(book.workId)
+		const hash = createHash('sha256').update(key).digest('hex')
+		const folder = test
+			.info()
+			.outputPath('studio', 'profile', 'player-progress', hash)
+		const path = join(folder, 'progress.json')
+		const corrupt = Buffer.from(
+			'{"mainline":null,"read":[],"saves":[],"legacySaves":[null]}',
+		)
+		await mkdir(folder, { recursive: true })
+		await writeFile(path, corrupt)
+		const backups = async () =>
+			(await readdir(folder)).filter((name) =>
+				name.startsWith('progress-corrupt-'),
+			)
+		const installed = () =>
+			page.getByRole('tab', { name: '导入的作品', exact: true }).click()
+		const card = page
+			.getByTestId('library-book')
+			.filter({ hasText: book.title })
+		const rebuild = page.getByRole('button', {
+			name: '备份并重建存档',
+			exact: true,
+		})
+		await page.getByRole('link', { name: '书库', exact: true }).click()
+		await installed()
+		await card.getByRole('button', { name: '继续游玩', exact: true }).click()
+		await expect(rebuild).toBeVisible()
+		expect(await readFile(path)).toEqual(corrupt)
+		expect(await backups()).toEqual([])
+		await page.getByRole('link', { name: '返回书库', exact: true }).click()
+		await installed()
+		await card.getByText('简介与目录').click()
+		await expect(
+			card.getByText('存档已损坏。进入播放器后可备份并重建。'),
+		).toBeVisible()
+		await shot('installed-save-repair', card)
+		await expect(card.getByText('尚未阅读', { exact: true })).toHaveCount(0)
+		await card
+			.getByRole('button', { name: '游玩', exact: true })
+			.first()
+			.click()
+		await expect(rebuild).toBeVisible()
+		expect(await readFile(path)).toEqual(corrupt)
+		expect(await backups()).toEqual([])
+		await rebuild.click()
+		await expect(page.locator('.nl-player-stage')).toBeVisible()
+		const files = await backups()
+		expect(files).toHaveLength(1)
+		expect(await readFile(join(folder, files[0]))).toEqual(corrupt)
+		expect(JSON.parse(await readFile(path, 'utf8')).saves).toEqual([])
+	})
 })

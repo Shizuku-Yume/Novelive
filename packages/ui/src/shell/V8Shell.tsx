@@ -10,6 +10,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { AlertPopover } from '../features/alerts'
+import { useSessions } from '../features/sessions'
 import {
 	ButtonLink,
 	ChatPanel,
@@ -38,7 +39,8 @@ type ShellContent = {
 	go: (to: string) => void
 	back: () => void
 	currentWork: CurrentWork | undefined
-	selectWork: (work: CurrentWork) => void
+	selectWork: (work: CurrentWork | undefined) => void
+	closeWork: (id: string) => void
 }
 export type SessionHost = {
 	role: CrewRoleId
@@ -82,6 +84,7 @@ export function V8Shell({
 				: '/create'
 			: routeParent
 	const navigate = useNavigate()
+	const { closeWork } = useSessions()
 	const returnToPlayer = pathname === '/script' && state?.fromPlayer === true
 	const { content, go, remember } = useShellNavigation()
 	const bell = useRef<HTMLButtonElement>(null)
@@ -140,6 +143,7 @@ export function V8Shell({
 			back: () => go('/'),
 			currentWork,
 			selectWork: setCurrentWork,
+			closeWork,
 		})
 	return (
 		<div
@@ -248,21 +252,14 @@ export function V8Shell({
 						if (parent) go(parent)
 					},
 					currentWork,
+					closeWork,
 					selectWork: (work) => {
 						if (
-							currentWork?.workId !== work.workId ||
-							currentWork.imported !== work.imported
+							currentWork?.workId !== work?.workId ||
+							currentWork?.imported !== work?.imported
 						)
 							setSession(undefined)
-						setCurrentWork({
-							workId: work.workId,
-							title: work.title,
-							imported: work.imported,
-							coverUrl: work.coverUrl,
-							volumeTitle: work.volumeTitle,
-							published: work.published,
-							chapters: work.chapters,
-						})
+						setCurrentWork(work)
 					},
 				})}
 			</main>

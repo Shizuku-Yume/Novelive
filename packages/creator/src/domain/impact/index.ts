@@ -3,6 +3,7 @@ import { formatVersion, projectFiles } from '@novelive/format/model'
 import type { CommandInput, CommandOutput, DraftRecord } from '../../contract'
 import type { ContentRef, InputRef } from '../../contract/refs'
 import type { Impact } from '../../contract/rework'
+import { isFsError } from '../../fs-error'
 import {
 	adoptFormalAssetCandidate,
 	contentRefForBytes,
@@ -459,6 +460,39 @@ export async function previewImpact(p: DomainProject, key: Key) {
 	return (await prepare(p, key)).impact
 }
 
+function draftSyncPath(workId: string, chapterId: string) {
+	return `.novelive/draft-sync/${encodeURIComponent(workId)}-${encodeURIComponent(chapterId)}.txt`
+}
+
+export async function retryDraftPublication(
+	p: DomainProject,
+	workId: string,
+	chapterId: string,
+) {
+	return p.locks.withLock(`draft-sync:${workId}:${chapterId}`, async () => {
+		const path = draftSyncPath(workId, chapterId)
+		const pendingRevision = async () => {
+			try {
+				return Number((await p.readFile(path)).toString('utf8'))
+			} catch (error) {
+				if (isFsError(error, 'ENOENT')) return undefined
+				throw error
+			}
+		}
+		const revision = await pendingRevision()
+		if (revision === undefined) return
+		const chapter = p.store.getChapter(workId, chapterId)
+		const result =
+			chapter?.revision === revision
+				? await publishChapter(p, chapter, 'draft', revision)
+				: undefined
+		await withChapterWriteLock(p, workId, chapterId, async () => {
+			if ((await pendingRevision()) === revision) await p.removeFile(path)
+		})
+		return result
+	})
+}
+
 export async function applyDraft(
 	p: DomainProject,
 	i: CommandInput<'editor.applyDraft'>,
@@ -672,8 +706,17 @@ export async function applyDraft(
 					})
 				}
 			} else {
+				const toWrite = script?.files ?? layout?.files ?? files
+				if (script) {
+					const nextRevision =
+						(p.store.getChapter(workId, ref.chapterId)?.revision ?? 0) + 1
+					toWrite.set(
+						draftSyncPath(workId, ref.chapterId),
+						String(nextRevision),
+					)
+				}
 				await commitDomainWrite(p, {
-					files: script?.files ?? layout?.files ?? files,
+					files: toWrite,
 					record() {
 						if (script) {
 							const { revision, ruleId } = script.record()
@@ -718,19 +761,28 @@ export async function applyDraft(
 		demands.some((d) => d.executionId === t.executionId),
 	)
 	if (!result) return { receipt, demands, abortSessionIds }
-	const { publication, changed } = await publishChapter(
-		p,
-		result,
-		'draft',
-		Number(receipt.writes[0].revision),
-	)
-	receipt.publicationId = publication.publicationId
-	const update = changed
-		? {
-				chapterId: result.chapterId,
-				chapterRevision: publication.chapterRevision,
-				publicationId: publication.publicationId,
-			}
-		: undefined
-	return { receipt, demands, abortSessionIds, update }
+	try {
+		const published = await retryDraftPublication(p, workId, result.chapterId)
+		if (!published) return { receipt, demands, abortSessionIds }
+		const { publication, changed } = published
+		receipt.publicationId =
+			publication.chapterRevision === receipt.writes[0].revision
+				? publication.publicationId
+				: null
+		const update = changed
+			? {
+					chapterId: result.chapterId,
+					chapterRevision: publication.chapterRevision,
+					publicationId: publication.publicationId,
+				}
+			: undefined
+		return { receipt, demands, abortSessionIds, update }
+	} catch (syncFailure) {
+		return {
+			receipt,
+			demands,
+			abortSessionIds,
+			syncFailure: { cause: syncFailure },
+		}
+	}
 }

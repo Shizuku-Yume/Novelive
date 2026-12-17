@@ -9,6 +9,7 @@ import {
 import { DomainProjectError } from '../../domain/project'
 import { toCrewQueueSnapshotDto } from './dto'
 import { readPreflight, requireProductionReady } from './preflight'
+import { retrySessionTail } from './sessions'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
 
 export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
@@ -187,6 +188,23 @@ export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				const { workId } = input
 				const project = await ctx.openProjectForWork(workId)
 				const scheduler = ctx.ensureScheduler(workId, project)
+				const standalone = project.database
+					.prepare(`SELECT e.session_id,e.tail_entry_id FROM model_request r
+					JOIN task_execution e USING(execution_id)
+					WHERE r.execution_id=? AND r.request_key=? AND r.target_id=e.session_id
+					AND r.state='unknown' AND e.work_id=? AND e.status='interrupted' AND e.task_kind IS NULL
+					AND json_extract(e.input_ref,'$.productionExecutionId') IS NULL AND e.session_id NOT GLOB 'child:*'
+					AND e.tail_entry_id IS NOT NULL`)
+					.get(input.executionId, input.requestKey, workId)
+				if (standalone) {
+					await retrySessionTail(ctx, {
+						workId,
+						sessionId: String(standalone.session_id),
+						tailEntryId: String(standalone.tail_entry_id),
+						interruptedExecutionId: input.executionId,
+					})
+					return toCrewQueueSnapshotDto(scheduler.getQueueSnapshot())
+				}
 				const result = await requestExplicitRetry(
 					project,
 					input,

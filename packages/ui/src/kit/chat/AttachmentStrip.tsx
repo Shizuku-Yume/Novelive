@@ -1,6 +1,8 @@
 import { X } from 'lucide-react'
+import { useState } from 'react'
 import { scoped } from '../../i18n'
 import { IconButton } from '../controls/IconButton'
+import { ImageLightbox } from '../media/ZoomImage'
 import styles from './AttachmentStrip.module.css'
 
 const t = scoped('kit')
@@ -21,7 +23,7 @@ export interface AttachmentStripProps {
 }
 
 /** 会话图片附件条：固定 64px 方格缩略图（--tile-strip-h），
-    悬停/键盘聚焦时右上角浮出移除按钮；传入 onPreview 时整格可点击预览。 */
+    悬停/键盘聚焦时右上角浮出移除按钮；整格可点击预览。 */
 export function AttachmentStrip({
 	items,
 	onRemove,
@@ -30,6 +32,7 @@ export function AttachmentStrip({
 	className,
 	testId,
 }: AttachmentStripProps) {
+	const [preview, setPreview] = useState<ChatAttachment>()
 	if (items.length === 0) return null
 	return (
 		<div
@@ -38,21 +41,15 @@ export function AttachmentStrip({
 		>
 			{items.map((item) => (
 				<span key={item.id} className={styles.item}>
-					{onPreview ? (
-						<button
-							type="button"
-							className={styles.thumb}
-							title={item.name}
-							aria-label={item.name}
-							onClick={() => onPreview(item)}
-						>
-							<img src={item.src} alt={item.name} decoding="async" />
-						</button>
-					) : (
-						<span className={styles.thumb}>
-							<img src={item.src} alt={item.name} decoding="async" />
-						</span>
-					)}
+					<button
+						type="button"
+						className={styles.thumb}
+						title={item.name}
+						aria-label={item.name}
+						onClick={() => (onPreview ?? setPreview)(item)}
+					>
+						<img src={item.src} alt={item.name} decoding="async" />
+					</button>
 					{onRemove ? (
 						<IconButton
 							className={styles.remove}
@@ -65,6 +62,12 @@ export function AttachmentStrip({
 					) : null}
 				</span>
 			))}
+			<ImageLightbox
+				open={!!preview}
+				src={preview?.src ?? ''}
+				alt={preview?.name ?? ''}
+				onClose={() => setPreview(undefined)}
+			/>
 		</div>
 	)
 }

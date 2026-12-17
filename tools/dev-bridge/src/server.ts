@@ -186,9 +186,7 @@ export async function startDevBridge(options: Options = {}) {
 		})
 		next.on('message', (frame) => {
 			if (worker !== next) return
-			// 回收站请求必须立刻有回音：dev 宿主没有系统回收站，诚实作答是
-			// 即时失败（runtime 转成 trashError 呈现），而不是让移除对话框
-			// 转满 30 秒超时才报「宿主进程没有回应」。
+			// 开发宿主不支持将画风移入回收站。
 			if (frame?.type === 'trashItems' && typeof frame.requestId === 'number') {
 				next.postMessage({
 					type: 'trashItemsResult',
@@ -230,7 +228,8 @@ export async function startDevBridge(options: Options = {}) {
 			const json = raw.toString()
 			const frame = decodeClientFrame(json)
 			if (frame) {
-				if (frame.generation !== generation) return
+				// 浏览器调试端共享同一创作进程，单个标签页不能暂停其他客户端。
+				if (frame.generation !== generation || frame.type === 'network') return
 				if (frame.type === 'cancel') {
 					cancel(frame.requestId)
 					return

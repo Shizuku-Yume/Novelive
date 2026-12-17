@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { setNetworkOnline } from './agent-runtime'
 import { creatorCommandError } from './app/command-errors'
 import { createCreatorRuntime } from './app/host'
 import { type ConfigCipher, createAesGcmCipher } from './config'
@@ -224,6 +225,10 @@ export function startCreator(options: StartCreatorOptions) {
 				return
 			}
 			if (data.generation !== generation) return
+			if (data.type === 'network') {
+				setNetworkOnline(data.online)
+				return
+			}
 			const { requestId } = data
 			if (data.type === 'cancel') {
 				pending.get(requestId)?.abort()

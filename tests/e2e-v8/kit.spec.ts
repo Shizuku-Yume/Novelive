@@ -1938,7 +1938,24 @@ test('kit chat: 392px opaque overlay, M1 quote contrast, maximize, 50% composer 
 	await expect(diffCard).toBeVisible()
 	await expect(imgCard).toBeVisible()
 	await expect(diffCard.locator('button')).toHaveCount(0)
-	await expect(imgCard.locator('button')).toHaveCount(0)
+	await expect(imgCard.getByRole('button', { name: /撤销|还原/ })).toHaveCount(
+		0,
+	)
+	const previews = imgCard.getByRole('button')
+	await expect(previews).toHaveCount(2)
+	for (const i of [0, 1]) {
+		const trigger = previews.nth(i)
+		const src = await trigger.locator('img').getAttribute('src')
+		if (!src) throw new Error('缺少对照图')
+		if (i === 0) await trigger.click()
+		else await trigger.press('Enter')
+		const zoom = page.getByRole('dialog').locator('[data-zoom-img]')
+		await expect(zoom).toBeVisible()
+		await expect(zoom).toHaveAttribute('src', src)
+		await page.keyboard.press('Escape')
+		await expect(zoom).toBeHidden()
+		await expect(trigger).toBeFocused()
+	}
 })
 
 test('kit composite matrices (data / chapternav-280 / notifications / usage / compare / chat / chat-max)', async () => {

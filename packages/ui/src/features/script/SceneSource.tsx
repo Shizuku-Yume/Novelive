@@ -9,6 +9,7 @@ import {
 	SortableList,
 	TextInput,
 	Tile,
+	ZoomTile,
 } from '../../kit'
 import { SourceLink } from '../source'
 import {
@@ -89,7 +90,7 @@ export function SceneSource({
 			<div className={s.compact} data-testid="scene-media">
 				<div className={s.compactMedia}>
 					{image && (
-						<Tile
+						<ZoomTile
 							variant="strip"
 							stripAspect="scene"
 							src={assetUrl(image.path)}
@@ -134,7 +135,7 @@ export function SceneSource({
 				<div className={s.stack}>
 					<h3>{t('本场画面')}</h3>
 					{image ? (
-						<Tile
+						<ZoomTile
 							variant="scene"
 							src={assetUrl(image.path)}
 							alt={scene.title}

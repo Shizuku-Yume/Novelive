@@ -192,7 +192,7 @@ export async function executeImage(
 			}
 
 			if (!paintOutcome.ok) {
-				if (paintOutcome.requestUncertain) {
+				if (paintOutcome.requestUncertain || paintOutcome.retryExhausted) {
 					return {
 						assetId: task.assetId,
 						kind: task.kind,
@@ -392,6 +392,7 @@ export async function executeImage(
 					}
 					verdict = {
 						approved: false,
+						needsReinspection: true,
 						feedback: sanitizeChineseFeedback(
 							error instanceof Error ? error.message : String(error),
 							'视觉验收过程发生异常，请调整后重试。',
@@ -413,7 +414,10 @@ export async function executeImage(
 					}
 				}
 
-				if (!verdict.approved && verdict.requestUncertain) {
+				if (
+					!verdict.approved &&
+					(verdict.requestUncertain || verdict.needsReinspection)
+				) {
 					return {
 						assetId: task.assetId,
 						kind: task.kind,

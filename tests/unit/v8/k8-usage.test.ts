@@ -19,8 +19,9 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 			expect(keys).not.toContain('')
 			expect(raw.totals).toEqual({
 				requestCount: 3,
-				inputTokens: 28,
-				outputTokens: 14,
+				unreportedRequestCount: 1,
+				inputTokens: 8,
+				outputTokens: 7,
 				cacheReadTokens: 3,
 				imageCount: 0,
 			})
@@ -38,6 +39,7 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 			expect(archivist).toMatchObject({
 				chapterId: null,
 				inputTokens: 0,
+				unreported: true,
 				outputTokens: 0,
 			})
 			const db = project.database
@@ -107,7 +109,13 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 				}
 				const list = await call('usage.list', filter)
 				expect(list).toEqual(await call('usage.workSpend', filter))
-				expect(list.totals).toEqual({ ...raw.totals, requestCount: 2 })
+				expect(list.totals).toEqual({
+					requestCount: 2,
+					inputTokens: 8,
+					outputTokens: 7,
+					cacheReadTokens: 3,
+					imageCount: 0,
+				})
 				const groupKey = {
 					work: workId,
 					model: 'offline-text',
@@ -135,6 +143,46 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 				},
 				{ workId, groupKey: null, since: until, requestCount: 1 },
 			])
+			// 原始 HTTP 的第三个响应明确上报 0；和首个没有 usage 的响应不是同一状态。
+			const reportedZero = rows.find(
+				(r) => r.role === 'writer' && r.inputTokens === 0,
+			)
+			assert(reportedZero, '需要供应商确实上报的零收据')
+			expect(reportedZero).toMatchObject({
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheReadTokens: 0,
+			})
+			expect(reportedZero).not.toHaveProperty('unreported')
+			update.run(until + 1, reportedZero.requestKey)
+			const mixed = await call('usage.list', {
+				workId,
+				since: until,
+				groupBy: 'model',
+			})
+			for (const counts of [mixed.totals, ...mixed.groups, ...mixed.buckets])
+				expect(counts).toMatchObject({
+					requestCount: 2,
+					unreportedRequestCount: 1,
+					inputTokens: 0,
+				})
+			const onlyMissing = await call('usage.workSpend', {
+				workId,
+				since: until,
+				until: until + 1,
+			})
+			expect(onlyMissing.totals).toMatchObject({
+				requestCount: 1,
+				unreportedRequestCount: 1,
+			})
+			const onlyZero = await call('usage.list', { workId, since: until + 1 })
+			expect(onlyZero.totals).toEqual({
+				requestCount: 1,
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheReadTokens: 0,
+				imageCount: 0,
+			})
 			expect((await call('usage.list', { model: 'absent' })).records).toEqual(
 				[],
 			)
@@ -155,7 +203,7 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 					? ''
 					: n === 2
 						? ',"usage":{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27,"prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":9}}'
-						: ',"usage":{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27}',
+						: ',"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}',
 			)
 			return new Response(body, { headers: reply.headers })
 		},

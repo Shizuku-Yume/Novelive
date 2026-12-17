@@ -1,4 +1,13 @@
-import { appendFile, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+	appendFile,
+	mkdir,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	writeFile,
+} from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Usage } from '@earendil-works/pi-ai'
 import { sanitizeCrewErrorMessage } from '../app/command-errors'
@@ -6,6 +15,7 @@ import {
 	type StyleDto,
 	styleConfirmBlockers,
 	styleStepNameValues,
+	uncertainSample,
 } from '../contract/style-library'
 import {
 	type ImageConfig,
@@ -159,9 +169,11 @@ export function registerStyleLibraryCommands(
 		return config.resolveRoleModel('art_supervisor')
 	}
 
+	const openTrialInputs = new Set<string>()
 	async function render(
 		signal: AbortSignal,
 		recordUsage: UsageRecorder,
+		trial?: Parameters<StyleCommandContext['render']>[2],
 	): Promise<RenderImage | undefined> {
 		const image: ImageConfig = await config.resolveImageModel()
 		if (!image.model.trim() || !image.baseUrl.trim()) return undefined
@@ -176,21 +188,136 @@ export function registerStyleLibraryCommands(
 				image.nativeMaxEdge,
 				size.height > size.width,
 			)
-			const result = await imageRenderer(image, {
-				replay: strictReplayOptions(),
-				signal,
-			})(prompt, refs, targetSize, transparent)
-			if ('bytes' in result) recordUsage.image(image.model, 1, image)
-			return result
+			const directory =
+				trial &&
+				join(
+					store.styleDir(trial.styleId),
+					'.delivery',
+					trial.sample ? 'samples' : 'trials',
+				)
+			const key =
+				directory &&
+				join(
+					directory,
+					'.pending-' +
+						createHash('sha256')
+							.update(
+								JSON.stringify([
+									image.baseUrl,
+									image.model,
+									image.quality,
+									prompt,
+									targetSize,
+									transparent,
+									refs.map((ref) =>
+										createHash('sha256').update(ref).digest('hex'),
+									),
+								]),
+							)
+							.digest('hex'),
+				)
+			if (key && openTrialInputs.has(key))
+				throw { code: 'conflict', message: '这次试画仍在处理中。' }
+			if (key) openTrialInputs.add(key)
+			async function read(path: string) {
+				try {
+					return await readFile(path)
+				} catch (error) {
+					if (
+						error &&
+						typeof error === 'object' &&
+						'code' in error &&
+						error.code === 'ENOENT'
+					)
+						return
+					throw error
+				}
+			}
+			async function save(path: string, content: Uint8Array | string) {
+				if (directory) await mkdir(directory, { recursive: true })
+				const temporary = path + '.tmp-' + randomUUID()
+				try {
+					await writeFile(temporary, content, { flag: 'wx', flush: true })
+					await rename(temporary, path)
+				} catch (error) {
+					await rm(temporary, { force: true })
+					throw error
+				}
+			}
+			if (key && trial)
+				trial.delivered(
+					async () => {
+						await rm(key + '.sent', { force: true })
+						await rm(key + '.url', { force: true })
+						await rm(key + '.bytes', { force: true })
+					},
+					() => {
+						openTrialInputs.delete(key)
+					},
+				)
+			try {
+				const pendingBytes = key ? await read(key + '.bytes') : undefined
+				if (pendingBytes) return { bytes: pendingBytes }
+				const pendingUrl = key
+					? (await read(key + '.url'))?.toString('utf8')
+					: undefined
+				const uncertain = {
+					code: 'image_delivery_unknown',
+					message: trial?.sample
+						? uncertainSample
+						: '上次试画的结果不明，重新生成可能重复计费。',
+				}
+				if (key && !pendingUrl) {
+					if (!trial?.confirmResend && (await read(key + '.sent')))
+						throw uncertain
+					signal.throwIfAborted()
+					await save(key + '.sent', 'sent')
+					if (trial) trial.confirmResend = false
+				}
+				let hasUrl = !!pendingUrl
+				const result = await imageRenderer(image, {
+					replay: strictReplayOptions(),
+					confirmedTransientRetries: image.retries,
+					resumeUrl: pendingUrl,
+					checkpointUrl: key
+						? async (url) => {
+								await save(key + '.url', url)
+								hasUrl = true
+							}
+						: undefined,
+					onImageReturned: () => recordUsage.image(image.model, 1, image),
+					signal,
+				})(prompt, refs, targetSize, transparent)
+				if ('bytes' in result) {
+					if (key) await save(key + '.bytes', result.bytes)
+				} else if (key && !hasUrl) {
+					if (result.doNotRegenerate || signal.aborted) {
+						signal.throwIfAborted()
+						throw uncertain
+					}
+					await rm(key + '.sent', { force: true })
+				}
+				return result
+			} catch (error) {
+				if (key) openTrialInputs.delete(key)
+				throw error
+			}
 		}
 	}
 
-	function runnerDeps(styleId: string): RunnerDeps {
+	function runnerDeps(styleId: string, confirmResend = false): RunnerDeps {
 		const recordUsage = bindUsage(styleId)
 		return {
 			store,
 			vision,
-			render: (signal) => render(signal, recordUsage),
+			render: (signal, delivered) =>
+				render(
+					signal,
+					recordUsage,
+					delivered
+						? { styleId, delivered, sample: true, confirmResend }
+						: undefined,
+				),
 			publish,
 			recordUsage,
 		}
@@ -278,11 +405,12 @@ export function registerStyleLibraryCommands(
 				draft.status = deriveStyleStatus(draft)
 			})
 			if (isDeleting(input.styleId)) notFound('画风库中找不到这个画风')
-			void startAnalysis(runnerDeps(input.styleId), input.styleId).catch(
-				(error: unknown) => {
-					console.error('style-library analysis failed to start', error)
-				},
-			)
+			void startAnalysis(
+				runnerDeps(input.styleId, input.confirmResend),
+				input.styleId,
+			).catch((error: unknown) => {
+				console.error('style-library analysis failed to start', error)
+			})
 			return toDto(style)
 		} finally {
 			decrementMap(analysisStarting, input.styleId)

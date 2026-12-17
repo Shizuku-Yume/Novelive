@@ -2,6 +2,7 @@ import type {
 	Command,
 	CommandInput,
 	ConfigUpdate,
+	NoveliveEvents,
 } from '@novelive/creator/contract'
 
 export const readConfig = () => window.novelive.call('config.get', {}).promise
@@ -10,8 +11,9 @@ export const updateConfig = (patch: ConfigUpdate) =>
 export const hostState = () => window.novelive.host.appState()
 export const onCreatorReady = (callback: () => void) =>
 	window.novelive.on('creator.ready', callback)
-export const onCreatorDown = (callback: () => void) =>
-	window.novelive.on('creator.down', callback)
+export const onCreatorDown = (
+	callback: (event: NoveliveEvents['creator.down']) => void,
+) => window.novelive.on('creator.down', callback)
 
 export const getDesktopWindow = () => window.novelive.host.window
 export const onCreatorSlow = (callback: () => void) =>

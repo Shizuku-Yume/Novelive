@@ -554,7 +554,14 @@ export class SessionStore extends CapabilityStore {
 						: input.actor === 'user'
 							? null
 							: (execution?.focus_json ?? null),
-					JSON.stringify(input.content),
+					JSON.stringify(
+						input.kind === 'message' &&
+							input.actor === 'user' &&
+							(input.effectiveAt === 'next_turn' ||
+								input.effectiveAt === 'after_turn')
+							? { ...input.content, queuedForModel: true }
+							: input.content,
+					),
 					now,
 					input.origin ??
 						(input.actor === 'user' && input.kind !== 'message'

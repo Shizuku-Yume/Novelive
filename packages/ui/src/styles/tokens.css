@@ -338,6 +338,13 @@
 	--image-max-h: min(420px, 45vh);
 	--image-location-max-h: min(360px, 40vh);
 	--image-error-max-h: calc(100vh - 360px);
+	--image-lightbox-min-w: 420px;
+	--image-lightbox-max-h: calc(
+		100vh -
+		var(--titlebar-height) -
+		2 *
+		var(--space-6)
+	);
 	--compare-card-min-w: 440px;
 	--compare-image-h: 220px;
 	--library-card-min-w: 360px;

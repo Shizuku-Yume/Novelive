@@ -1,6 +1,6 @@
 # Agent 运行内核
 
-说明 `packages/creator/src/agent/` 的用法：如何定义一个 agent、提示词资产怎么写、缓存怎么命中、预算与结果语义、run journal 复用规则和错误分类。面向要给新阶段接入内核的开发者——读完这份文档，不读内核实现就能写出一个新 agent。
+当前制作组使用 `packages/creator/src/agent-runtime/` 和按角色保存的会话。请求失败与接续见[停止、错误与退出恢复](./creation-pipeline.md#42-停止错误与退出恢复)。下文 `packages/creator/src/agent/` 的旧接口与预算规则仅用于查阅旧实现，不作为新角色的接入规范。
 
 ## 1. 形态
 
@@ -294,25 +294,11 @@ canonical JSON：对象键排序、undefined 丢弃——结构相等的输入�
 
 旧的各类断点文件（章级续写 checkpoint、review/staging/drawing checkpoint、pending-review 侧车文件、synthesis packetFormat 状态）已全部删除：各阶段不要自造断点。把一个 run 定义成正确的粒度（一章一块、一场、一实体），journal 就是续跑。
 
-### 7.3 错误分类
+### 7.3 当前会话的异常恢复
 
-| 类 | 内核行为 |
-|---|---|
-| Transport（网络、429、5xx、`Retry-After`） | pi-ai `maxRetries`（传输层默认 2）先扛；仍未成功的可重试错误由重试 owner 整轮重发——默认 owner 是传输层（`createTextStream` 内部重发，最多 2 次，受共享重试预算约束）；owner 指定为内核时，内核对未经 `createTextStream` 标记、还没执行过任何 finish 提交的错误整轮重发（重建 Agent、同一份 input），最多 `maxRetries` 次，落 `retry` 事件 |
-| 流中断/模型错误重试耗尽 | 抛 `AgentRunError`（kind `'model_error'`），`run journal` 落 `interrupted`；调用方可整体重跑这个单元，已完成的其他单元靠 `run journal` 复用 |
-| OutputInvalid（schema 校验失败）/ VerifyFailed | 循环内以工具错误反馈，计入轮次预算，不升级为 `escalated` |
-| 输出截断（`length` 且未调 finish 工具） | steering 要求缩小提交继续；强制阶段连续两次截断按到顶处理 |
-| PolicyBlocked（moderation） | 返回 `policy_blocked` + 位置，不重试，`run journal` 落 `interrupted` |
-| 轮次预算到顶 | `partial` 或 `escalated`，不抛异常 |
-| 用量预算超顶（`SpendBudgetError`，仅显式 RunBudget 下存在） | `run journal` 落 `interrupted`，原样重抛 `SpendBudgetError`（调用方的硬停止，不产出 partial/escalated） |
-| 端到端超时（policy `deadlineMs`） | 抛 `AgentRunError`（kind `'timed_out'`），不进任何重试，`run journal` 落 `interrupted`；journal 复用命中在返回前也会重新检查取消与时限 |
-| 用户取消（`ctx.signal`） | 抛 `AgentRunError`（kind `'cancelled'`），不进任何重试，`run journal` 落 `interrupted` |
+文本临时错误只重试未完成的模型回复，不能重新提交整个初始任务。恢复时要包含最后一次模型调用之后已完成的工具结果。中断的工具参数不是调用指令，已执行的写入以实际产物为准。手动对话的继续不启动作品制作；流程会话则回到原步骤，仍然经过对应的确认点。
 
-调用方对 `AgentRunError` 的态度：kind `cancelled` 就不重试（用户不想跑了）；kind `timed_out` 说明端到端时限已到，重跑前要先解决超时原因；kind `model_error` 可以整体重跑这个单元——`run journal` 保证重跑幂等（同输入复用、中断行被取代）。错误实例还带 `retriesUsed` 与 `retryOwner`：重试次数有一份端到端共享预算（`RunExecution`，默认上限 2），传输层、内核与调度器各自记账，嵌套调用不叠加翻倍；未显式指定归属时传输层负责整轮重发，内核只在自身被指定为 owner 时才做整轮重发。参考 `preview/index.ts` 的处理：`policy_blocked` 与 `escalated` 按阶段语义上抛为带位置的错误，`ok`/`partial` 直接用 `result.value`。
-
-### 7.4 聊天会话的失败载荷
-
-聊天会话（`chat.main`）把同一份分类带到创作者面前：一轮回复失败时，会话消息落 `status: 'failed'` 并带 `error: { code, message, detail? }`——`code` 是模型错误分类（授权、额度、上下文超限、moderation、网络等）；`message` 是面向创作者的本地化句子（后端抛出物里中文或显式 `localized` 标记的 `message` 直接采用，否则退回通用的「回复失败」，面板按 `code` 本地化的病因句才是正文）；`detail` 保留 provider / 配置的原始文本（对象字面量错误取其 `message` 字段而非 `String(error)`，绝不落 `[object Object]`），只进界面折叠的“详细信息”。取消与中断（崩溃恢复出的占位）不带 `error`。面板按 `code` 决定行动线：配置类原因给模型设置入口，其余给“重试”（重发父级用户消息成新分支）。工作流类确认卡（重做章节 / 重新综合）的生命周期经 `chat.job` 事件与 `chat.jobs` / `chat.abortJob` 命令暴露：`stopped` 是持久标记，晚到的 watcher 结局不再覆盖它，也不再注入会话。
+恢复进度不作为新用户发言或模型回复。需要人工介入时才显示操作卡，按原因提供对应动作。详情只显示安全的诊断信息，不展示原始服务端响应。
 
 ## 8. 接入清单（新阶段 checklist）
 

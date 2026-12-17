@@ -9,11 +9,12 @@ import {
 import type { WorkSettings } from '@novelive/format/model'
 import { type CompiledScene, compileScript } from '@novelive/format/script'
 import { mountPlayerStage } from '@novelive/player'
-import type {
-	PlaybackMode,
-	SaveSlot,
-	SentenceRef,
-	StageSnapshot,
+import {
+	corruptProgressMarker,
+	type PlaybackMode,
+	type SaveSlot,
+	type SentenceRef,
+	type StageSnapshot,
 } from '@novelive/player/contract'
 import { PlaybackProgress, slotKey } from '@novelive/player/progress'
 import type { PlayerStage } from '@novelive/player/stage'
@@ -195,6 +196,7 @@ function Playback({
 	const [loadError, setLoadError] = useState<{
 		error: HumanizedError
 		retry?: () => void
+		rebuild?: () => void
 	}>()
 	// 作品还没有发布任何可玩章节：这是制作进行中的正常状态，不是错误。
 	const [unplayable, setUnplayable] = useState<false | 'chapter' | 'work'>(
@@ -301,11 +303,12 @@ function Playback({
 			// 播放中途的失败（report: 'none'）不弹全屏错误层——播放器仍在运行，
 			// 全屏层会永久挡住菜单与舞台；只把人话错误存进 transientFailure，
 			// 由调用方以 toast 呈现。初始载入失败（report: 'block'）才用全屏层。
-			const fail = (error: HumanizedError) => {
+			const fail = (error: HumanizedError, rebuild?: () => void) => {
 				transientFailure.current = error
 				if (report === 'block')
 					setLoadError({
 						error,
+						rebuild,
 						retry: () =>
 							void loadProject(
 								directory,
@@ -344,7 +347,67 @@ function Playback({
 					const saved = await progressApi?.load(progressId)
 					if (saved) progress.current = new PlaybackProgress(compare, saved)
 				})()
-				await progressReady.current
+				try {
+					await progressReady.current
+				} catch (error) {
+					if (!loadSerializer.isCurrent(generation)) return false
+					progressReady.current = undefined
+					if (
+						error instanceof Error &&
+						error.message.endsWith(corruptProgressMarker)
+					) {
+						if (progressApi?.rebuild) {
+							const rebuild = progressApi.rebuild
+							const repair = async () => {
+								loadingRef.current = true
+								setLoading(true)
+								try {
+									await rebuild(progressId)
+								} catch {
+									if (loadSerializer.isCurrent(generation))
+										fail(
+											{ message: t('无法备份并重建存档，原存档未被覆盖。') },
+											() => void repair(),
+										)
+									return
+								} finally {
+									if (loadSerializer.isCurrent(generation)) {
+										loadingRef.current = false
+										setLoading(false)
+									}
+								}
+								if (loadSerializer.isCurrent(generation))
+									await loadProject(
+										directory,
+										target,
+										mode,
+										waitForClick,
+										restore,
+										onValidated,
+										fromStart,
+										report,
+										resolveStart,
+									)
+							}
+							fail(
+								{
+									message: t(
+										'存档已损坏。重建前会备份原文件，新存档从空白开始。',
+									),
+								},
+								() => void repair(),
+							)
+						} else {
+							fail({
+								message: t(
+									'存档已损坏。重建前会备份原文件，新存档从空白开始。',
+								),
+							})
+						}
+						return false
+					}
+					throw error
+				}
 				const resume =
 					!fromStart &&
 					!restore &&
@@ -671,10 +734,17 @@ function Playback({
 				start: loaded.start,
 				// 缺失素材已按占位降级、播放继续（产品契约）；原因用 toast 呈现，
 				// 不用全屏错误层——那会永久挡住仍在运行的舞台与菜单。
-				onAssetFailure: (cause) =>
-					toastError(
-						`${t('无法加载舞台素材，已用占位图继续。')} ${formatErrorText(humanizeError(cause))}`,
-					),
+				onAssetFailure: (_cause, assetId) =>
+					toast(t('无法加载舞台素材，已用占位图继续。'), CircleAlert, {
+						label: t('重试此素材'),
+						run() {
+							if (controller.signal.aborted) return
+							void stage.reloadAssets([assetId]).catch(() => {
+								if (!controller.signal.aborted)
+									toastError(t('无法加载舞台素材，已用占位图继续。'))
+							})
+						},
+					}),
 				onSnapshot(snapshot) {
 					latest.current = snapshot
 					if (restoring) restoring = false
@@ -712,6 +782,7 @@ function Playback({
 		progressId,
 		loadProject,
 		toastError,
+		toast,
 	])
 	async function save(slot: SaveSlot) {
 		const api = window.novelive.host.progress
@@ -1251,9 +1322,21 @@ function Playback({
 			{loadError && (
 				<div className="play-player-error">
 					<div className="play-player-error-card nl-scroll-hidden">
-						<ErrorNotice error={loadError.error} onRetry={loadError.retry} />
+						<ErrorNotice
+							error={loadError.error}
+							onRetry={loadError.rebuild ? undefined : loadError.retry}
+						/>
 						<div className="play-player-error-actions">
-							{!version && (
+							{loadError.rebuild && (
+								<Button
+									variant="danger"
+									loading={loading}
+									onClick={loadError.rebuild}
+								>
+									{t('备份并重建存档')}
+								</Button>
+							)}
+							{!version && !loadError.rebuild && (
 								<Button
 									variant="secondary"
 									icon={FolderOpen}

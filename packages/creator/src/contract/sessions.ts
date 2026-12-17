@@ -224,6 +224,14 @@ export const sessionDeltaEventSchema = obj({
 		workId,
 		role: crewRoleSchema,
 		textDelta: opt(str()),
+		recovery: opt(
+			obj({
+				state: oneOf(['retrying', 'recovered'] as const),
+				attempt: int({ minimum: 1, maximum: 2 }),
+				limit: int({ minimum: 2, maximum: 2 }),
+				code: str(),
+			}),
+		),
 		thinkingDurationMs: opt(int({ minimum: 0 })),
 		cards: opt(arr(uiCardSchema)),
 		status: opt(sessionStatusSchema),

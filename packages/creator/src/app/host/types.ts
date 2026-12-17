@@ -43,7 +43,7 @@ export type CreatorRuntimeOptions = {
 	 * only obfuscated (Linux without a secret service).
 	 */
 	keychainAvailable: boolean
-	/** Sends trashed project folders to the OS trash via the host process. */
+	/** Sends deleted styles to the OS trash via the host process. */
 	trashItems?: (paths: readonly string[]) => Promise<void>
 }
 

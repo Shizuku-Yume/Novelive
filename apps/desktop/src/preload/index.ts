@@ -65,6 +65,16 @@ function notifySlow() {
 	emit('creator.slow', { generation })
 }
 
+function reportNetwork() {
+	port?.postMessage({
+		type: 'network',
+		generation,
+		online: navigator.onLine,
+	} satisfies ClientFrame)
+}
+window.addEventListener('online', reportNetwork)
+window.addEventListener('offline', reportNetwork)
+
 ipcRenderer.on('novelive:port', (event, current: number) => {
 	if (current <= generation) {
 		event.ports[0].close()
@@ -75,6 +85,7 @@ ipcRenderer.on('novelive:port', (event, current: number) => {
 	slowNotified = false
 	const [connection] = event.ports
 	port = connection
+	reportNetwork()
 	connection.addEventListener('close', () => {
 		if (connection === port) disconnect()
 	})
@@ -276,6 +287,11 @@ const api: Novelive = {
 				}),
 			load: (workId) =>
 				ipcRenderer.invoke('novelive:progress', { operation: 'load', workId }),
+			rebuild: (workId) =>
+				ipcRenderer.invoke('novelive:progress', {
+					operation: 'rebuild',
+					workId,
+				}),
 			deleteSlot: (workId, slot) =>
 				ipcRenderer.invoke('novelive:progress', {
 					operation: 'deleteSlot',

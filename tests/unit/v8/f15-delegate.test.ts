@@ -15,6 +15,7 @@ import {
 	type CrewToolsetContext,
 	ROLE_TOOL_NAMES,
 } from '../../../packages/creator/src/crew'
+import { upsertItem } from '../../../packages/creator/src/domain/items'
 import { writePreferences } from '../../../packages/creator/src/domain/settings'
 import {
 	indexImportedSource,
@@ -88,8 +89,11 @@ async function book() {
 	indexImportedSource(project.database, [{ workId, volumeId, chapters }])
 	return { root, project, chapters }
 }
-async function chat(transport: typeof fetch) {
-	const { root, project, chapters } = await book()
+function openChat(
+	transport: typeof fetch,
+	root: string,
+	project: Awaited<ReturnType<typeof book>>['project'],
+) {
 	const settled = Promise.withResolvers<void>()
 	const app = createCrewAppRuntime({
 		cacheDir: join(root, 'cache'),
@@ -115,6 +119,12 @@ async function chat(transport: typeof fetch) {
 		registry.run(name, input, new AbortController().signal) as Promise<
 			CommandOutput<K>
 		>
+	return { app, call, settled: settled.promise }
+}
+
+async function chat(transport: typeof fetch) {
+	const { root, project, chapters } = await book()
+	const { app, call, settled } = openChat(transport, root, project)
 	const { session } = await call('session.open', { workId, ...address })
 	const sessionId = session.sessionId
 	await call('session.send', {
@@ -122,7 +132,7 @@ async function chat(transport: typeof fetch) {
 		sessionId,
 		text: '仅父会话的委托：请通读本卷。',
 	})
-	return { sessionId, project, chapters, app, call, settled: settled.promise }
+	return { root, sessionId, project, chapters, app, call, settled }
 }
 
 it('F15 直聊 · 10 章 3257 段按并发 2 核读，父按序收取带出处的结论并独立写入', async () => {
@@ -547,3 +557,237 @@ it('F15 工作流 · 真编剧备料委派，单并发无自锁，落笔仍零�
 			return writerReply(r)
 		},
 	))
+
+it('接续 R02 · 重开工程后只续资料员尾轮，已完成的委派和写入只执行一次', async () => {
+	const conclusion = '核查到真实出处。'
+	const requests = {
+		delegate: 0,
+		read: 0,
+		child: 0,
+		write: 0,
+		failure: 0,
+		continuation: 0,
+	}
+	let ready = false
+	const transport = offline(({ text, toolResults }) => {
+		if (!text.includes('仅父会话的委托')) {
+			if (toolResults === 0) {
+				requests.read++
+				return kernelSse('source_read', {
+					chapterId: 'ch-1',
+					offset: 0,
+					limit: 50,
+				})
+			}
+			requests.child++
+			return textSse(conclusion)
+		}
+		if (!toolResults) {
+			requests.delegate++
+			return kernelSse('crew_delegate', {
+				tasks: [{ task: '核对开头线索', summary: '核对开头' }],
+			})
+		}
+		expect(text).toContain(conclusion)
+		if (toolResults === 1) {
+			requests.write++
+			return kernelSse('bible_write', {
+				collection: 'outline',
+				entry: {
+					overview: '只写入一次',
+					chapters: [{ chapterId: 'ch-1', progress: '出现线索。' }],
+					summary: '核对后的原文线索',
+				},
+			})
+		}
+		expect(toolResults).toBe(2)
+		if (!ready) {
+			requests.failure++
+			return new Response(
+				JSON.stringify({ error: { message: 'temporary failure' } }),
+				{
+					status: 503,
+					headers: { 'content-type': 'application/json', 'retry-after': '0' },
+				},
+			)
+		}
+		requests.continuation++
+		return textSse('从原来核读与写入之后接续。')
+	})
+	const started = await chat(transport)
+	await started.settled
+	const route = { workId, sessionId: started.sessionId }
+	const prior = (await started.call('session.get', route)).session
+	expect(prior.status).toBe('error')
+	if (!prior.tailEntryId || !prior.executionId) throw new Error('未记录原执行')
+	expect(requests).toMatchObject({
+		delegate: 1,
+		read: 1,
+		child: 1,
+		write: 1,
+		continuation: 0,
+	})
+	expect(requests.failure).toBeGreaterThan(0)
+	await started.app.shutdown()
+
+	ready = true
+	const reopened = openChat(transport, started.root, started.project)
+	const request = started.project.database
+		.prepare(`SELECT request_key FROM model_request
+		WHERE execution_id=? AND state='unknown' ORDER BY rowid DESC LIMIT 1`)
+		.get(prior.executionId)
+	if (!request) throw new Error('缺少旧未知文本请求')
+	const itemId = String(request.request_key)
+	upsertItem(started.project, {
+		workId,
+		sessionId: started.sessionId,
+		itemId,
+		sourceKind: 'request',
+		sourceId: itemId,
+		status: 'open',
+		priority: 2,
+		createdAt: Date.now(),
+		blockingScope: 'none',
+		blockedIds: [],
+		target: { kind: 'execution', id: prior.executionId, revision: 1 },
+		reason: '旧文本未核实',
+		impact: '只续原会话',
+		ownerRoute: { workId, view: 'session', sessionId: started.sessionId },
+		actions: ['retry'],
+	})
+	const retry = { workId, executionId: prior.executionId, requestKey: itemId }
+	await reopened.call('crew.request.retry', retry)
+	await reopened.settled
+	expect(
+		started.project.database
+			.prepare('SELECT status FROM crew_item WHERE work_id=? AND item_id=?')
+			.get(workId, itemId)?.status,
+	).toBe('resolved')
+	await expect(reopened.call('crew.request.retry', retry)).rejects.toThrow()
+	const final = await reopened.call('session.get', route)
+	expect(final.session.status).toBe('done')
+	expect(
+		final.entries.filter(
+			(entry) => entry.text === '仅父会话的委托：请通读本卷。',
+		),
+	).toHaveLength(1)
+	expect(
+		final.entries.filter(
+			(entry) => entry.text === '从原来核读与写入之后接续。',
+		),
+	).toHaveLength(1)
+	expect(requests).toMatchObject({
+		delegate: 1,
+		read: 1,
+		child: 1,
+		write: 1,
+		continuation: 1,
+	})
+	expect(
+		(
+			await reopened.call('session.list', {
+				workId,
+				linkedSessionId: started.sessionId,
+			})
+		).sessions,
+	).toHaveLength(1)
+})
+
+it('接续 R02 · 混合委派重开后沿用交付，只请求缺失那一项', async () => {
+	const submitted = [
+		{ task: '查第一项线索', summary: '第一项' },
+		{ task: '查第二项线索', summary: '第二项' },
+	]
+	const count = [0, 0]
+	let recovered = false
+	const transport = offline(({ text, toolResults }) => {
+		if (!text.includes('仅父会话的委托')) {
+			const n = submitted.findIndex(({ task }) => text.includes(task))
+			if (n < 0) throw new Error('不是本次委派任务')
+			count[n]++
+			if (n === 1 && !recovered)
+				return new Response('暂时失败', { status: 503 })
+			return textSse(n === 0 ? '第一项已核查。' : '第二项已核查。')
+		}
+		if (!toolResults || (recovered && toolResults === 1))
+			return kernelSse('crew_delegate', { tasks: submitted })
+		if (!recovered) return new Response('暂时失败', { status: 503 })
+		expect(text).toContain('第一项已核查。')
+		expect(text).toContain('第二项已核查。')
+		return textSse('两项真实结论齐全。')
+	})
+	const started = await chat(transport)
+	await started.settled
+	const route = { workId, sessionId: started.sessionId }
+	const failure = (await started.call('session.get', route)).session
+	expect(failure.status).toBe('error')
+	if (!failure.tailEntryId || !failure.executionId)
+		throw new Error('未记录原执行')
+	expect(count[0]).toBe(1)
+	const failedAttempts = count[1]
+	expect(failedAttempts).toBeGreaterThan(0)
+	await started.app.shutdown()
+
+	recovered = true
+	const reopened = openChat(transport, started.root, started.project)
+	await reopened.call('session.retry', {
+		...route,
+		tailEntryId: failure.tailEntryId,
+		interruptedExecutionId: failure.executionId,
+	})
+	await reopened.settled
+	const done = await reopened.call('session.get', route)
+	expect(done.session.status).toBe('done')
+	expect(
+		done.entries.some((entry) => entry.text === '两项真实结论齐全。'),
+	).toBe(true)
+	expect(count).toEqual([1, failedAttempts + 1])
+})
+
+it('R02c：同一未接续的父执行重调混合委派，只重新请求失败项', async () => {
+	const tasks = [
+		{ task: '核查北门线索', summary: '北门' },
+		{ task: '核查南门线索', summary: '南门' },
+	]
+	const count = { north: 0, south: 0 }
+	let secondBatch = false
+	const started = await chat(
+		offline(({ text, toolResults, body }) => {
+			if (!text.includes('仅父会话的委托')) {
+				if (text.includes(tasks[0].task)) {
+					count.north++
+					return textSse('北门已核查。')
+				}
+				expect(text).toContain(tasks[1].task)
+				count.south++
+				if (!secondBatch) return new Response('未受理', { status: 401 })
+				return textSse('南门已核查。')
+			}
+			if (toolResults === 0) return kernelSse('crew_delegate', { tasks })
+			if (toolResults === 1) {
+				expect(text).toContain('北门已核查。')
+				expect(text).not.toContain('南门已核查。')
+				secondBatch = true
+				return kernelSse('crew_delegate', { tasks })
+			}
+			const second = body.messages?.filter(({ role }) => role === 'tool').at(-1)
+			expect(JSON.stringify(second?.content)).toContain('北门已核查。')
+			expect(JSON.stringify(second?.content)).toContain('南门已核查。')
+			return textSse('同轮检查完毕。')
+		}),
+	)
+	await started.settled
+	const done = await started.call('session.get', {
+		workId,
+		sessionId: started.sessionId,
+	})
+	expect(done.entries.at(-1)?.text).toBe('同轮检查完毕。')
+	expect(count).toEqual({ north: 1, south: 2 })
+	expect(
+		started.project.database
+			.prepare(
+				'SELECT resumes_execution_id FROM task_execution WHERE session_id=?',
+			)
+			.all(started.sessionId),
+	).toEqual([{ resumes_execution_id: null }])
+})

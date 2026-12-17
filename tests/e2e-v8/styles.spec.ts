@@ -295,10 +295,25 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 			await expect(prompt).not.toHaveValue('少女提灯走来')
 			expect((await read()).trials).toHaveLength(0)
 			const accepted = await samples()
+			const imagesBefore = controls.imageRequests
+			controls.loseImage = true
 			await button('生成试画').click()
+			const confirm = page.getByRole('dialog')
+			await expect(confirm).toBeVisible()
+			expect(controls.imageRequests).toBe(imagesBefore + 1)
+			await shot('trial-interrupted')
+			await confirm.getByRole('button', { name: '取消' }).click()
+			await expect(confirm).toHaveCount(0)
+			expect((await read()).trials).toHaveLength(0)
+			controls.loseImage = false
+			await button('生成试画').click()
+			await expect(confirm).toBeVisible()
+			expect(controls.imageRequests).toBe(imagesBefore + 1)
+			await confirm.getByRole('button', { name: '确认重发' }).click()
 			await expect
 				.poll(async () => (await read()).trials.length, { timeout: 45000 })
 				.toBe(1)
+			expect(controls.imageRequests).toBe(imagesBefore + 2)
 			expect((await read()).trials[0]).toMatchObject({
 				assetType: 'sprite',
 				characterDescription: '雨衣少女',

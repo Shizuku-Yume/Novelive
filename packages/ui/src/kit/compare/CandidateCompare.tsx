@@ -56,7 +56,7 @@ export function CandidateCompare({
 	items,
 	onSelect,
 	layout = 'grid',
-	zoomable = false,
+	zoomable = true,
 	empty,
 	className,
 	testId,

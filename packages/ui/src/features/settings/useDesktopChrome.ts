@@ -1,7 +1,8 @@
-import type { WindowState } from '@novelive/creator/contract'
+import type { NoveliveEvents, WindowState } from '@novelive/creator/contract'
 import { useEffect, useState } from 'react'
 import {
 	getDesktopWindow,
+	hostState,
 	onCreatorDown,
 	onCreatorReady,
 	onCreatorSlow,
@@ -58,17 +59,27 @@ export function useClosePrompt() {
 }
 
 export function useCreatorSlowNotice() {
-	const [slow, setSlow] = useState(false)
+	const [notice, setNotice] = useState<
+		NoveliveEvents['creator.down']['reason'] | 'slow' | 'failed'
+	>()
 	const [restartError, setRestartError] = useState(false)
 	const [restarting, setRestarting] = useState(false)
 	useEffect(() => {
-		const offSlow = onCreatorSlow(() => {
-			setSlow(true)
+		let initial = true
+		const show = (next: typeof notice) => {
+			initial = false
+			setRestarting(false)
+			setNotice(next)
 			setRestartError(false)
+		}
+		const offSlow = onCreatorSlow(() => show('slow'))
+		const offReady = onCreatorReady(() => show(undefined))
+		const offDown = onCreatorDown(({ reason }) => show(reason ?? 'failed'))
+		void hostState().then(({ creator }) => {
+			if (initial && creator === 'failed') show('failed')
 		})
-		const offReady = onCreatorReady(() => setSlow(false))
-		const offDown = onCreatorDown(() => setSlow(false))
 		return () => {
+			initial = false
 			offSlow()
 			offReady()
 			offDown()
@@ -79,13 +90,11 @@ export function useCreatorSlowNotice() {
 		setRestarting(true)
 		try {
 			await restartCreator()
-			setSlow(false)
 		} catch (error) {
 			console.error('novelive: unable to restart creator', error)
 			setRestartError(true)
-		} finally {
 			setRestarting(false)
 		}
 	}
-	return { slow, restartError, restarting, restart }
+	return { notice, restartError, restarting, restart }
 }

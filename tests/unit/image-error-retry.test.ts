@@ -158,3 +158,84 @@ it('does not retry non-parameter 400s or moderation refusals on the edit endpoin
 		})
 	}
 })
+
+it('continues a known image download after reopening without sending another generation', async () => {
+	const output = await sharp({
+		create: { width: 8, height: 8, channels: 3, background: '#335577' },
+	})
+		.png()
+		.toBuffer()
+	let generated = 0
+	let downloaded = 0
+	let savedUrl: string | undefined
+	let restored = false
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const req = new Request(input, init)
+		if (req.method === 'POST') {
+			generated++
+			return Response.json({
+				data: [{ url: 'https://relay.invalid/v1/candidate.png' }],
+			})
+		}
+		expect(new URL(req.url).pathname).toBe('/v1/candidate.png')
+		downloaded++
+		return restored
+			? new Response(new Uint8Array(output))
+			: new Response(null, { status: 503 })
+	}
+	const render = imageRenderer(base, {
+		requestKey: 'image-a',
+		replay: { fetch },
+		checkpointUrl: async (url) => {
+			savedUrl = url
+		},
+	})
+	await expect(
+		render('draw candidate', [], size, false),
+	).resolves.toMatchObject({
+		error: { code: 'network' },
+		doNotRegenerate: true,
+	})
+	expect([generated, downloaded]).toEqual([1, 3])
+	expect(savedUrl).toBe('https://relay.invalid/v1/candidate.png')
+	restored = true
+	const resume = imageRenderer(base, {
+		requestKey: 'image-a',
+		resumeUrl: savedUrl,
+		replay: { fetch },
+	})
+	await expect(resume('draw candidate', [], size, false)).resolves.toEqual({
+		bytes: output,
+	})
+	expect([generated, downloaded]).toEqual([1, 4])
+})
+
+it('uses configured recovery only for a confirmed refusal and changes the request key', async () => {
+	const seen: (string | null)[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init)
+		seen.push(request.headers.get('x-client-request-id'))
+		if (seen.length === 1)
+			return Response.json(
+				{ error: { message: 'Rate limit' } },
+				{ status: 429 },
+			)
+		throw new Error('Transport ended before delivery was known')
+	}
+	let refusals = 0
+	const render = imageRenderer(base, {
+		requestKey: 'refused',
+		confirmedTransientRetries: 4,
+		onRefusal: () => {
+			refusals++
+		},
+		onRefusedRetry: () => 'next',
+		replay: { fetch },
+	})
+	await expect(render('draw once', [], size, false)).resolves.toMatchObject({
+		doNotRegenerate: true,
+		error: { code: 'network' },
+	})
+	expect(seen).toEqual(['refused', 'next'])
+	expect(refusals).toBe(1)
+})

@@ -2,6 +2,7 @@ import {
 	type CommandOutput,
 	installedProgressKey,
 } from '@novelive/creator/contract'
+import { corruptProgressMarker } from '@novelive/player/contract'
 import { coverImageUrl } from '../../hooks/coverImage'
 import type { readInstalled } from './api'
 import type { LibraryWork } from './useLibraryStore'
@@ -32,7 +33,6 @@ export function selection(book: Book) {
 export async function details(book: Book) {
 	const { workId } = book
 	const { progress, installed } = window.novelive.host
-	const saved = await progress?.load(identity(book))
 	let chapters: Chapter[]
 	let excerpt = ''
 	if ('version' in book) {
@@ -59,6 +59,16 @@ export async function details(book: Book) {
 			.join(' ')
 			.slice(0, 150)
 	}
+	// Validate the work/catalog independently, then classify only the progress read.
+	let progressCorrupt = false
+	const saved = await progress?.load(identity(book)).catch((error: unknown) => {
+		if (
+			!(error instanceof Error && error.message.endsWith(corruptProgressMarker))
+		)
+			throw error
+		progressCorrupt = true
+		return undefined
+	})
 	const last = chapters.find(
 		(ch) => ch.chapterId === saved?.mainline?.chapterId,
 	)
@@ -66,7 +76,10 @@ export async function details(book: Book) {
 		chapters,
 		last,
 		excerpt,
-		read: new Set(saved?.read.map((p) => p.chapterId)).size,
+		progressCorrupt,
+		read: progressCorrupt
+			? undefined
+			: new Set(saved?.read.map((p) => p.chapterId)).size,
 	}
 }
 export async function openChapter(book: Book, chapterId: string) {
@@ -117,17 +130,21 @@ export async function reveal(directory: string) {
 	if (!show) return directory
 	await show({ root: directory, path: '.' })
 }
-export type Removal = { workId: string; version?: number; trash?: boolean }
-export async function remove({ workId, version, trash }: Removal) {
+export type Removal = {
+	workId: string
+	version?: number
+	projectDirectory?: string
+}
+export async function remove({ workId, version, projectDirectory }: Removal) {
 	if (version !== undefined) {
 		const installed = window.novelive.host.installed
 		if (!installed) throw new Error('Missing installed library')
 		await installed.remove(workId, version)
-		return true
+		return [installedProgressKey(workId, version)]
 	}
 	const result = await window.novelive.call('library.remove', {
 		workId,
-		trash: !!trash,
+		deleteProject: projectDirectory,
 	}).promise
-	return !trash || result.trashed
+	return result.removedWorkIds
 }

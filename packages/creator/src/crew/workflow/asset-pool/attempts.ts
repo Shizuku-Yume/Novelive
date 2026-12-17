@@ -153,6 +153,30 @@ export async function executeAssetTask(
 	const paint = options.paintAsset
 	const hooks = {
 		async paint(input: Parameters<typeof paint>[0]) {
+			if (retry?.candidateId && attemptIsCurrent(project, retry)) {
+				const candidate = getAssetCandidate(project, retry.candidateId)
+				if (
+					candidate?.state === 'pending' &&
+					candidate.targetRevision === retry.input.assetRevision &&
+					candidate.workId === workId &&
+					candidate.assetId === assetId
+				) {
+					current = transition(project, retry, 'inspecting', {
+						executionId: options.executionId,
+						sessionId,
+						supervisorId: supervisorSession.sessionId,
+					})
+					task.currentAttemptId = current.attemptId
+					report(current)
+					return {
+						ok: true as const,
+						versionId: candidate.candidateId,
+						filePath: candidate.filePath,
+						promptSummary: candidate.promptSummary ?? undefined,
+						attempt: current,
+					}
+				}
+			}
 			let a = open()
 			const retryFeedback = [input.retryFeedback, a.instruction]
 				.filter(Boolean)
@@ -266,7 +290,7 @@ export async function executeAssetTask(
 				a.requestKey &&
 					project.database
 						.prepare(
-							"SELECT 1 FROM model_request WHERE request_key=? AND state IN ('requested','accepted','unknown')",
+							"SELECT 1 FROM model_request WHERE request_key=? AND state IN ('requested','accepted','unknown') AND COALESCE(result_ref,'')!='local-image-delivery'",
 						)
 						.get(a.requestKey),
 			)

@@ -29,6 +29,7 @@ const counters = {
 
 export const productionUsageSchema = obj({
 	...counters,
+	unreported: opt(lit(true)),
 	requestKey: text,
 	kind: oneOf(['text', 'image']),
 	link: workVolumeLinkSchema,
@@ -80,11 +81,18 @@ const filter = obj({
 	interval: opt(oneOf(['day', 'week', 'month'])),
 })
 const dimension = { groupKey: nullable(text), workId: opt(text) }
+// Token 数值是已报告的小计；调用数仍包含未报告的下发。
+const aggregateCounters = {
+	...counters,
+	unreportedRequestCount: opt(int({ minimum: 1 })),
+}
 const report = obj({
 	workId: opt(entityId),
-	totals: obj(counters),
-	groups: arr(obj({ ...dimension, ...counters })),
-	buckets: arr(obj({ ...dimension, since: count, until: count, ...counters })),
+	totals: obj(aggregateCounters),
+	groups: arr(obj({ ...dimension, ...aggregateCounters })),
+	buckets: arr(
+		obj({ ...dimension, since: count, until: count, ...aggregateCounters }),
+	),
 	records: arr(obj({ id: text, usage: productionUsageSchema })),
 	staleAssets: arr(obj({ workId: str(), assetKey: str() })),
 	unreadableProjects: arr(

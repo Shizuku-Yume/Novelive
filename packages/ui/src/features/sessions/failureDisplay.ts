@@ -1,9 +1,11 @@
 import type { SessionEntryDto } from '@novelive/creator/contract'
 import { display } from '../../format/display'
+import { modelIdleMessage } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
 
 const t = scoped('sessions')
 const modelDiagnostics = new Set([
+	msg('模型响应超时'),
 	msg('模型上下文已用尽'),
 	msg('输入和回复已占满模型的上下文，回复未完成。'),
 	msg('请缩短输入，或换用上下文更大的模型后重试。'),
@@ -15,7 +17,7 @@ const modelDiagnostics = new Set([
 	msg('请先核对服务商记录和用量，再决定是否重新生成。'),
 ])
 const diagnostic = (text: string) =>
-	modelDiagnostics.has(text) ? t(text) : text
+	modelIdleMessage(text) ?? (modelDiagnostics.has(text) ? t(text) : text)
 
 export function failureDisplay(entry: SessionEntryDto) {
 	const { card } = entry
@@ -44,6 +46,7 @@ export function failureDisplay(entry: SessionEntryDto) {
 		target: display(error?.target),
 		step: display(error?.step),
 		statusCode: error?.statusCode,
+		details: business ? undefined : error?.diagnostic,
 		message: reason === title ? '' : diagnostic(reason),
 		suggestion:
 			suggestion === title || suggestion === reason

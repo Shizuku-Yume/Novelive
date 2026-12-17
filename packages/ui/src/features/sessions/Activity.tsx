@@ -11,7 +11,7 @@ import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { display } from '../../format/display'
 import { formatLanguage } from '../../format/language'
-import { Button, Collapse, CREW_ROLE_META, Tile } from '../../kit'
+import { Button, Collapse, CREW_ROLE_META, ZoomTile } from '../../kit'
 import s from './Activity.module.css'
 import { imageUrl } from './api'
 import { useSessions } from './host'
@@ -157,7 +157,7 @@ function Results({
 				data-reference={citation ? true : undefined}
 			>
 				{cachePath && (
-					<Tile
+					<ZoomTile
 						variant="thumb"
 						fit="contain"
 						alt={label}

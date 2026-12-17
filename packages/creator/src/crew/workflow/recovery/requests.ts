@@ -1,4 +1,8 @@
-import type { RoleSessionRuntime } from '../../../agent-runtime'
+import {
+	continuationEntries,
+	continuationExecutionIds,
+	type RoleSessionRuntime,
+} from '../../../agent-runtime'
 import { approveImageRetry, assetCardLabel } from '../../../domain/assets'
 import {
 	ExecutionStore,
@@ -60,17 +64,37 @@ function applyDelivery(
 	workId: string,
 	request: ModelRequest,
 ) {
-	const { requestKey, executionId, resultRef } = request
+	const { requestKey, executionId, resultRef, targetId } = request
 	const db = project.database
 	db.prepare(
 		"UPDATE crew_item SET status='resolved' WHERE work_id=? AND source_kind='request' AND source_id=? AND status='open'",
 	).run(workId, requestKey)
-	// 一次回合可多次调用模型；前一工具轮的凭据不等于本次执行已经交付。
+	const execution = new ExecutionStore(project).get(executionId)
+	if (execution.sessionId === targetId) {
+		const scope = continuationExecutionIds(project, targetId, executionId)
+		const { unconsumed } = continuationEntries(
+			project.store.listSessionEntries(targetId),
+			scope,
+		)
+		if (
+			unconsumed.some(
+				(entry) => entry.executionId && scope.has(entry.executionId),
+			)
+		)
+			return
+	}
+	// 文本回合的请求回执可能只证明模型发出了工具调用。工具结果即使已落盘，
+	// 也要留给原回合接续；只有该请求自己的最终助手回复才算交付。
 	const delivered = db
 		.prepare(`UPDATE task_execution SET status='delivered',result_ref=?,finished_at=?
  WHERE work_id=? AND execution_id=? AND status IN ('running','interrupted')
  AND (SELECT request_key FROM model_request WHERE execution_id=? ORDER BY rowid DESC LIMIT 1)=?
  AND NOT EXISTS(SELECT 1 FROM model_request WHERE execution_id=? AND state IN ('requested','accepted','unknown'))
+ AND (session_id IS NOT ? OR EXISTS (
+  SELECT 1 FROM session_entry m WHERE m.entry_id=? AND m.session_id=task_execution.session_id
+  AND m.execution_id=task_execution.execution_id AND m.kind='message' AND m.actor='assistant'
+  AND json_extract(m.content_json,'$.message.stopReason')='stop'
+ ))
  RETURNING session_id,task_kind`)
 		.get(
 			resultRef,
@@ -80,6 +104,8 @@ function applyDelivery(
 			executionId,
 			requestKey,
 			executionId,
+			targetId,
+			resultRef,
 		)
 	if (!delivered) return
 	db.prepare(
@@ -115,11 +141,29 @@ export function indexInterruptions(
 			id,
 		)
 	}
-	for (const { ref, ownerTask, request } of recoveryEntries(
-		project,
-		workId,
-		pendingRequests(project, workId, assetCardLabel),
-	)) {
+	const pending = pendingRequests(project, workId, assetCardLabel)
+	const activeKeys = new Set(pending.map(({ row }) => row.requestKey))
+	for (const item of db
+		.prepare(`SELECT source_id FROM crew_item WHERE work_id=? AND status='open'
+			AND source_kind='request' AND EXISTS (
+				SELECT 1 FROM model_request r WHERE r.request_key=crew_item.source_id
+				AND (r.state IN ('delivered','rejected') OR r.retry_approved_at IS NOT NULL OR r.result_ref='local-image-delivery')
+			)`)
+		.all(workId)) {
+		const key = String(item.source_id)
+		if (!activeKeys.has(key)) finishItem(project, workId, key, 'resolved')
+	}
+	const entries = recoveryEntries(project, workId, pending)
+	const activeTurns = new Set(entries.map(({ ref }) => ref.executionId))
+	for (const row of db
+		.prepare(
+			"SELECT source_id FROM crew_item WHERE work_id=? AND source_kind='interruption' AND status='open'",
+		)
+		.all(workId)) {
+		const id = String(row.source_id)
+		if (!activeTurns.has(id)) finishItem(project, workId, id, 'resolved')
+	}
+	for (const { ref, ownerTask, request } of entries) {
 		const { executionId, chapterId } = ref
 		const sessionId = ref.sessionId ?? undefined
 		if (request) {
@@ -141,18 +185,22 @@ export function indexInterruptions(
 		const reason = request
 			? [
 					ref.requestLabel,
-					request.row.unavailable
-						? '暂时无法核实供应方凭据，模型结果不明'
-						: '模型结果不明',
+					ref.requestKind === 'text'
+						? '上次回复未完成'
+						: request.row.unavailable
+							? '暂时无法核实供应方凭据，模型结果不明'
+							: '模型结果不明',
 				]
 					.filter(Boolean)
 					.join(' · ')
 			: '制作中断'
 		const impact = !request
 			? '从本次执行继续。'
-			: ref.reason === 'unbound_image'
-				? '未找到原制作任务，确认后只解除这张图的重试限制。'
-				: '未核实交付前不会自动重发。'
+			: ref.requestKind === 'text'
+				? '继续时保留之前的成果，只补未完成的回复。'
+				: ref.reason === 'unbound_image'
+					? '未找到原制作任务，确认后只解除这张图的重试限制。'
+					: '未核实交付前不会自动重发。'
 		upsertItem(project, {
 			workId,
 			itemId: id,
@@ -169,7 +217,10 @@ export function indexInterruptions(
 			ownerRoute: {
 				workId,
 				itemId: id,
-				view: request?.retryable || !sessionId ? 'queue' : 'session',
+				view:
+					!sessionId || (request?.retryable && ref.requestKind !== 'text')
+						? 'queue'
+						: 'session',
 				sessionId,
 				chapterId,
 			},
@@ -198,7 +249,12 @@ export async function recoverProduction(
 	)
 	const requests = db
 		.prepare(`SELECT r.request_key FROM model_request r JOIN task_execution e USING(execution_id)
- WHERE e.work_id=? AND r.state!='rejected' AND r.retry_approved_at IS NULL AND (e.status IN ('running','interrupted') OR r.state IN ('unknown','requested','accepted')) ORDER BY r.rowid`)
+ WHERE e.work_id=? AND r.state!='rejected' AND r.retry_approved_at IS NULL
+ AND NOT (r.result_ref IS 'local-image-delivery' AND (
+	json_extract(e.input_ref,'$.assetId') IS r.target_id OR EXISTS (
+		SELECT 1 FROM asset_attempt a WHERE a.work_id=e.work_id AND a.asset_id=r.target_id AND a.request_key=r.request_key
+	)))
+ AND (e.status IN ('running','interrupted') OR r.state IN ('unknown','requested','accepted')) ORDER BY r.rowid`)
 		.all(workId)
 	const deliveries: ModelRequest[] = []
 	for (const row of requests) {

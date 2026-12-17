@@ -17,6 +17,7 @@ import {
 	type PackageWrites,
 	packageProgressId,
 } from '../save-data/package-writes'
+import { isFsError } from './fs-error'
 import { t } from './i18n'
 
 // 宿主侧的书库成员变化（导入为工程注册新作品、卸载已安装包）不经过
@@ -250,18 +251,37 @@ export async function installShareIpc(
 				}
 			}
 		} catch (error) {
+			const cause =
+				error instanceof PackageCodecError && error.cause ? error.cause : error
+			const reading =
+				request.operation === 'inspectImport' ||
+				request.operation === 'previewExport'
 			const code =
-				error instanceof PackageCodecError ? error.code : 'write_failed'
+				error instanceof PackageCodecError
+					? error.code
+					: reading
+						? 'internal'
+						: 'write_failed'
 			const message =
 				code === 'cancelled'
 					? t('已取消。')
 					: code === 'unsupported_format' || code === 'unsupported_reader'
 						? t('此作品包需要更新版本的 Novelive。')
-						: code === 'corrupt_package'
-							? t('无法检查作品包，请重新选择。')
-							: code === 'write_failed'
-								? t('无法写入作品包或工程，请检查磁盘空间和目录权限。')
-								: t('作品包或所选范围已变更，请重新检查。')
+						: code === 'stale_import' ||
+								code === 'stale_export' ||
+								code === 'invalid_selection'
+							? t('作品包或所选范围已变更，请重新检查。')
+							: isFsError(cause, 'ENOSPC', 'EDQUOT')
+								? t('存储空间不足，请释放空间或改用其他位置。')
+								: isFsError(cause, 'EACCES', 'EPERM', 'EROFS')
+									? reading || code === 'corrupt_package'
+										? t('没有读取权限，请检查文件权限或重新选择。')
+										: t('没有写入权限，请改用可写的位置。')
+									: code === 'corrupt_package'
+										? t('无法检查作品包，请重新选择。')
+										: reading
+											? t('无法读取工程或作品包，请检查原文件后重试。')
+											: t('无法写入作品包或工程，请检查目标位置后重试。')
 			return { ok: false, error: { code, message } }
 		}
 	}

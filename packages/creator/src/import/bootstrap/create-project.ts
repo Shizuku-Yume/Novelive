@@ -1,4 +1,4 @@
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { ImportFailureError, importFailure } from '../../app/import-errors'
@@ -44,6 +44,67 @@ export async function importFileProject(
 	register?: RegisterImported,
 ) {
 	return importProject(options, register)
+}
+
+export async function recoverFileImport(
+	options: Pick<ImportProjectOptions, 'folder' | 'title' | 'seriesId' | 'join'>,
+	register?: RegisterImported,
+) {
+	if (options.join || !options.seriesId) return
+	const root = join(options.folder, folderName(options.title))
+	let identity: { seriesId?: string }
+	try {
+		await assertContainedPath(options.folder, root)
+		const path = join(root, projectFiles.series.path)
+		await assertContainedPath(root, path)
+		identity = JSON.parse(await readFile(path, 'utf8'))
+	} catch (error) {
+		if (isFsError(error, 'ENOENT', 'ENOTDIR') || error instanceof SyntaxError)
+			return
+		throw error
+	}
+	if (identity?.seriesId !== options.seriesId) return
+	using opened = await Project.open(root)
+	const series = await opened.read(projectFiles.series)
+	if (series.seriesId !== options.seriesId) return
+	const state = await readWizardState(root)
+	if (!state) return
+	const wizard = await readImportWizard(opened).catch((error: unknown) => {
+		if (isFsError(error, 'ENOENT'))
+			return importFailure(
+				'txt',
+				new ImportFailureError(
+					'project_not_empty',
+					'上次导入只写入了部分工程，原目录已保留。',
+				),
+			)
+		throw error
+	})
+	if (wizard.status !== 'ready') return wizard
+	await register?.(wizard.workIds, wizard.projectDir)
+	if (!state.reviewed) return wizard
+	const volumes = await Promise.all(
+		series.volumeIds.map(async (volumeId) => {
+			const volume = await opened.read(projectFiles.volume(volumeId))
+			const [workId] = volume.workIds
+			const work = await opened.read(projectFiles.work(volumeId, workId))
+			return {
+				volumeId,
+				workId,
+				title: volume.title,
+				chapters: work.chapterIds.length,
+			}
+		}),
+	)
+	return {
+		status: 'joined' as const,
+		format: wizard.format,
+		projectDir: root,
+		seriesId: series.seriesId,
+		workId: wizard.workId,
+		workIds: wizard.workIds,
+		volumes,
+	}
 }
 
 async function importProject(
@@ -97,6 +158,19 @@ async function importProject(
 		} catch (error) {
 			if (error instanceof ImportFailureError)
 				return importFailure(primaryFormat, error)
+			if (
+				error &&
+				typeof error === 'object' &&
+				'code' in error &&
+				error.code === 'project_not_empty'
+			)
+				return importFailure(
+					primaryFormat,
+					new ImportFailureError(
+						'project_not_empty',
+						'上次导入只写入了部分工程，原目录已保留。',
+					),
+				)
 			throw error
 		}
 	}
@@ -126,12 +200,15 @@ async function importProject(
 		})
 	} catch (error) {
 		if (isFsError(error, 'EEXIST'))
-			return importFailure(
-				primaryFormat,
-				new ImportFailureError(
-					'project_folder_exists',
-					`该位置已有同名文件夹：${root}`,
-				),
+			return (
+				(await recoverFileImport(options, register)) ??
+				importFailure(
+					primaryFormat,
+					new ImportFailureError(
+						'project_folder_exists',
+						`该位置已有同名文件夹：${root}`,
+					),
+				)
 			)
 		throw error
 	}
@@ -243,7 +320,6 @@ async function importProject(
 			selectedIllustrations: allIllustrations.map((item) => item.id),
 			...(importFindings.length ? { importFindings } : {}),
 		}
-		await opened.write(projectFiles.importReport, report)
 		for (const [index, item] of writtenWorks.entries()) {
 			seedImportedWorkInDomainDb(opened.database, {
 				workId: item.workId,
@@ -263,6 +339,7 @@ async function importProject(
 			})
 			seedPreferences(opened.database, item.workId, options, idea?.visualIdea)
 		}
+		await opened.write(projectFiles.importReport, report)
 		const result = await readImportWizard(opened)
 		signal?.throwIfAborted()
 		await register?.(result.workIds, result.projectDir)

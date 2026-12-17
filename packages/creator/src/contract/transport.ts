@@ -60,6 +60,7 @@ const clientSchema = union([
 		payload: anyValue(),
 	}),
 	obj({ type: lit('cancel'), generation, requestId }),
+	obj({ type: lit('network'), generation, online: bool() }),
 ])
 
 const creatorSchema = union([
@@ -91,7 +92,7 @@ export type CloseAction = 'ask' | 'tray' | 'quit'
 
 export interface NoveliveEvents {
 	'creator.ready': { generation: number }
-	'creator.down': { generation: number }
+	'creator.down': { generation: number; reason?: 'handshake' | 'hang' | 'exit' }
 	/**
 	 * 创作端进程活着但对心跳/读取没有响应（卡住未死）：主进程看门狗
 	 * 或快读命令的软超时都可能触发；界面据此给出重启入口。

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { persistAgentMessage } from '../../../packages/creator/src/agent-runtime'
 import { getAttempt } from '../../../packages/creator/src/domain'
 import {
 	ExecutionStore,
@@ -18,6 +19,7 @@ import {
 	replayScenario,
 	volumeId,
 } from '../../fixtures/crew-decisions'
+import { kernelRequest, kernelSse, textSse } from '../../fixtures/kernel-sse'
 import {
 	artTransport,
 	assistant,
@@ -599,7 +601,17 @@ it('S33 / R:620：只恢复指定会话尾轮，不改变暂停作品，不重�
 			}
 			const one = await fail('writer'),
 				unknown = await fail('reviewer')
-			await expect(h.call('session.retry', unknown)).rejects.toThrow()
+			p.database
+				.prepare(
+					"UPDATE model_request SET state='unknown',retry_approved_at=NULL WHERE execution_id=?",
+				)
+				.run(unknown.interruptedExecutionId ?? '')
+			await expect(
+				h.call('session.retry', {
+					...unknown,
+					interruptedExecutionId: undefined,
+				}),
+			).rejects.toThrow()
 			await expect(
 				h.call('session.retry', { ...one, tailEntryId: unknown.tailEntryId }),
 			).rejects.toThrow()
@@ -621,7 +633,7 @@ it('S33 / R:620：只恢复指定会话尾轮，不改变暂停作品，不重�
 				{ status: 'held', started: null },
 			])
 		},
-		() => ({ statuses: [401, 503, 200] }),
+		() => ({ statuses: [401, 401, 200] }),
 	)
 })
 
@@ -877,6 +889,10 @@ it('G2 B1：制作复用先打开的资料员会话，重启继续不能重发�
 			await h.call('crew.start', { workId })
 			await h.idle()
 			expect(h.requests).toHaveLength(1)
+			p.database
+				.prepare(`UPDATE model_request SET state='unknown',retry_approved_at=NULL
+				WHERE target_id=? AND execution_id IN (SELECT execution_id FROM task_execution WHERE work_id=?)`)
+				.run(session.sessionId, workId)
 			const requests = () =>
 				p.database
 					.prepare(
@@ -897,7 +913,7 @@ it('G2 B1：制作复用先打开的资料员会话，重启继续不能重发�
 				eligible: false,
 			})
 		},
-		() => ({ statuses: [503, 200] }),
+		() => ({ statuses: [401, 200] }),
 	)
 })
 
@@ -1140,3 +1156,332 @@ it('G2R2 N1：批次中两张图都未知，停止期间只授权一张，重启
 		},
 	)
 })
+
+it('R02：明确授权旧文本后续跑制作原角色回合，不重派已有工具', async () => {
+	await replayScenario(
+		async (h, p) => {
+			await h.call('crew.start', { workId })
+			await h.idle()
+			expect(h.requests).toHaveLength(2)
+			p.database
+				.prepare(`UPDATE model_request SET state='unknown',retry_approved_at=NULL
+				WHERE state='rejected' AND execution_id IN (SELECT execution_id FROM task_execution WHERE work_id=?)`)
+				.run(workId)
+			const before = (await h.call('crew.queue', {})).entries.find(
+				(e) => e.workId === workId,
+			)
+			const ref = before?.resumeRefs.find(
+				(entry) => entry.requestKind === 'text' && entry.resultUnknown,
+			)
+			if (!ref?.requestKey || !ref.sessionId)
+				throw new Error('缺少原文本核对入口')
+			const old = new ExecutionStore(p).get(ref.executionId)
+			await h.restart()
+			await h.call('crew.request.retry', {
+				workId,
+				executionId: ref.executionId,
+				requestKey: ref.requestKey,
+			})
+			await h.idle()
+			expect(h.requests.length).toBeGreaterThanOrEqual(3)
+			expect(kernelRequest(JSON.parse(h.requests[2])).toolResults).toBe(1)
+			const resumed = p.database
+				.prepare(`SELECT task_id, resumes_execution_id FROM task_execution
+			WHERE resumes_execution_id=? AND session_id=?`)
+				.get(old.executionId, ref.sessionId)
+			expect(resumed).toMatchObject({
+				task_id: old.taskId,
+				resumes_execution_id: old.executionId,
+			})
+			const logs = p.store
+				.listSessionEntries(ref.sessionId)
+				.filter((entry) => entry.taskId === old.taskId)
+			expect(
+				logs.filter(
+					(entry) => entry.actor === 'user' && entry.kind === 'message',
+				),
+			).toHaveLength(1)
+			expect(logs.filter((entry) => entry.kind === 'tool')).toHaveLength(1)
+		},
+		() => ({
+			statuses: [200, 401, 200],
+			offlineTurn: (n) => {
+				if (n === 1) return kernelSse('source_read', {})
+				return textSse('从真正的断点接续。')
+			},
+		}),
+	)
+})
+
+it('R02：图像已有本地交付标记不再要求核对，无标记未知图仍拦截', async () => {
+	await replayScenario(async (h, p) => {
+		for (const [assetId, marker] of [
+			['main_visual', 'local-image-delivery'],
+			['cg-garden', null],
+		] as const) {
+			const request = startModelRequest(p, {
+				workId,
+				targetId: assetId,
+				requestKey: assetId,
+				inputRef: { assetId, upstreamResultRefs: [] },
+			})
+			new ExecutionStore(p).interrupt(request.executionId, 'process_exit')
+			p.database
+				.prepare('UPDATE model_request SET result_ref=? WHERE request_key=?')
+				.run(marker, request.requestKey)
+		}
+		const entry = (await h.restart()).entries.find(
+			(row) => row.workId === workId,
+		)
+		expect(entry?.resumeRefs.filter((ref) => ref.resultUnknown)).toEqual([
+			expect.objectContaining({
+				requestKey: 'cg-garden',
+				requestKind: 'image',
+			}),
+		])
+		expect(
+			p.database
+				.prepare(
+					'SELECT state,result_ref FROM model_request WHERE request_key=?',
+				)
+				.get('main_visual'),
+		).toMatchObject({
+			state: 'unknown',
+			result_ref: 'local-image-delivery',
+		})
+		expect(h.requests).toHaveLength(0)
+	})
+})
+
+it('R02b：旧外层续跑链中的无回链角色重派合并七份已交付结果', async () => {
+	const markers = Array.from({ length: 7 }, (_, n) => `核读凭据-${n + 1}`)
+	await replayScenario(
+		async (h, p) => {
+			await h.call('crew.start', { workId })
+			await h.idle()
+			expect(h.requests).toHaveLength(2)
+			const db = p.database
+			const executions = new ExecutionStore(p)
+			const t1 = db
+				.prepare(`SELECT execution_id, task_id, session_id, json_extract(input_ref,'$.productionExecutionId') production
+			FROM task_execution WHERE work_id=? AND session_id IS NOT NULL AND status='interrupted'`)
+				.get(workId)
+			if (!t1?.production || !t1.session_id)
+				throw new Error('未记录原制作与角色执行')
+			const sessionId = String(t1.session_id)
+			const t1Id = String(t1.execution_id)
+			const initial = p.store
+				.listSessionEntries(sessionId)
+				.find((entry) => entry.executionId === t1Id && entry.actor === 'user')
+			const result = p.store
+				.listSessionEntries(sessionId)
+				.find((entry) => entry.executionId === t1Id && entry.kind === 'tool')
+			const tail = p.store
+				.listSessionEntries(sessionId)
+				.findLast(
+					(entry) => entry.executionId === t1Id && entry.actor === 'assistant',
+				)
+			if (!initial || !result || !tail)
+				throw new Error('缺少原指令、工具和失败尾句三段记录')
+
+			// Replay the old database shape, not old transport behavior: keep 01's recovery active.
+			db.prepare(
+				`UPDATE task_execution SET input_ref=json_remove(input_ref,'$.workflowRecoveryKey') WHERE execution_id=?`,
+			).run(t1Id)
+			db.prepare(
+				`UPDATE model_request SET state='unknown', retry_approved_at=1 WHERE execution_id=? AND state='rejected'`,
+			).run(t1Id)
+			db.prepare(`UPDATE session_entry SET content_json=json_set(content_json,'$.message.content',json(?))
+			WHERE entry_id=?`).run(
+				JSON.stringify([{ type: 'text', text: markers.join('\n') }]),
+				result.entryId,
+			)
+			const p2 = executions.resume(String(t1.production))
+			executions.interrupt(p2.executionId, 'needs_attention')
+			const old = executions.get(t1Id)
+			const t2Id = 'legacy-role-redispatch'
+			executions.create({
+				workId,
+				executionId: t2Id,
+				sessionId,
+				taskId: 'legacy-redispatch-task',
+				inputRef: old.inputRef,
+			})
+			executions.start(t2Id)
+			db.prepare(
+				`UPDATE task_execution SET input_ref=json_set(input_ref,'$.productionExecutionId',?) WHERE execution_id=?`,
+			).run(p2.executionId, t2Id)
+			const correction = '补充校正：保留已核读段落，不重复委派。'
+			p.store.appendSessionEntry({
+				sessionId,
+				actor: 'user',
+				kind: 'message',
+				content: initial.content,
+				executionId: t2Id,
+				taskId: 'legacy-redispatch-task',
+			})
+			p.store.appendSessionEntry({
+				sessionId,
+				actor: 'user',
+				kind: 'message',
+				content: {
+					...initial.content,
+					message: {
+						role: 'user',
+						content: [{ type: 'text', text: correction }],
+						timestamp: Date.now(),
+					},
+				},
+				executionId: t2Id,
+				taskId: 'legacy-redispatch-task',
+			})
+			p.store.appendSessionEntry({
+				sessionId,
+				actor: tail.actor,
+				kind: tail.kind,
+				content: tail.content,
+				executionId: t2Id,
+				taskId: 'legacy-redispatch-task',
+			})
+			executions.interrupt(t2Id, 'needs_attention')
+			p.store.setSessionInputHash(sessionId, 'legacy-hash-before-model-change')
+
+			await h.restart()
+			const resumed = await h.call('crew.resume', { workId })
+			expect(resumed.resumed).toBe(true)
+			await h.idle()
+			expect(h.requests).toHaveLength(3)
+			const request = kernelRequest(JSON.parse(h.requests[2]))
+			expect(request.toolResults).toBe(1)
+			for (const text of markers)
+				expect(request.text.split(text)).toHaveLength(2)
+			expect(
+				request.body.messages?.filter((message) => message.role === 'user'),
+			).toHaveLength(2)
+			expect(request.text.split(correction)).toHaveLength(2)
+			expect(executions.get(t1Id).status).toBe('superseded')
+			expect(executions.get(t2Id).status).toBe('resumed')
+			const stale = (await h.call('crew.items', { workId, status: 'open' }))
+				.items
+			expect(stale.some((item) => [t1Id, t2Id].includes(item.target.id))).toBe(
+				false,
+			)
+			expect(
+				p.store
+					.listSessionEntries(sessionId)
+					.filter(
+						(entry) => entry.actor === 'user' && entry.kind === 'message',
+					),
+			).toHaveLength(3)
+		},
+		() => ({
+			statuses: [200, 401, 200],
+			offlineTurn: (n) => {
+				if (n === 1) return kernelSse('source_read', {})
+				return textSse('已接续旧核读结果。')
+			},
+		}),
+	)
+})
+
+it.each([false, true])(
+	'R02c：末次模型回执是工具调用；进程退出时工具结果已落盘=%s',
+	async (landed) => {
+		await replayScenario(
+			async (h, p) => {
+				await h.call('crew.start', { workId })
+				await h.idle()
+				expect(h.requests).toHaveLength(2)
+				// 从真实工具轮还原进程退出瞬间：后续请求还未开始。
+				const turn = p.database
+					.prepare(`SELECT e.execution_id,e.session_id,r.result_ref
+				FROM task_execution e JOIN model_request r USING(execution_id)
+				WHERE e.work_id=? AND e.session_id=r.target_id AND r.state='delivered'`)
+					.get(workId)
+				if (!turn) throw new Error('缺少原工具轮回执')
+				const id = String(turn.execution_id)
+				const sessionId = String(turn.session_id)
+				const result = String(turn.result_ref)
+				const entries = p.store.listSessionEntries(sessionId)
+				const user = entries.find((e) => e.actor === 'user')
+				const assistant = entries.find((e) => e.entryId === result)
+				const tool = entries.find((e) => e.kind === 'tool')
+				if (!user || !assistant || !tool)
+					throw new Error('缺少已运行工具的历史')
+				p.database
+					.prepare(
+						"DELETE FROM model_request WHERE execution_id=? AND state='rejected'",
+					)
+					.run(id)
+				p.database
+					.prepare('DELETE FROM session_entry WHERE session_id=? AND seq>?')
+					.run(sessionId, landed ? tool.seq : assistant.seq)
+				p.database
+					.prepare(
+						"UPDATE task_execution SET status='running',tail_entry_id=? WHERE execution_id=?",
+					)
+					.run(landed ? tool.entryId : result, id)
+				// 记录一次退出前的插话，让严格回放区分这次请求和夹具的原 401。
+				const steer = '接着核对，不用重复开头。'
+				if (landed)
+					await persistAgentMessage(p, sessionId, {
+						role: 'user',
+						content: steer,
+						timestamp: Date.now(),
+					})
+				p.store.updateSessionStatus(sessionId, 'running')
+				const queue = await h.restart()
+				expect(
+					queue.entries.find((e) => e.workId === workId)?.resumeRefs,
+				).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({ executionId: id, requestKind: 'text' }),
+					]),
+				)
+				expect(new ExecutionStore(p).get(id).status).toBe('interrupted')
+				await h.call('crew.resume', { workId })
+				await h.idle()
+				const next = kernelRequest(JSON.parse(h.requests[2]))
+				expect(next.toolResults).toBe(1)
+				expect(next.text.includes(steer)).toBe(landed)
+				expect(next.text.includes('该工具调用因应用意外中断而未完成')).toBe(
+					!landed,
+				)
+				const final = p.store.listSessionEntries(sessionId)
+				expect(
+					final.filter((e) => e.kind === 'message' && e.actor === 'user'),
+				).toHaveLength(landed ? 2 : 1)
+				expect(final.filter((e) => e.kind === 'tool')).toHaveLength(1)
+				expect(
+					final.find((e) => e.kind === 'tool')?.entryId === tool.entryId,
+				).toBe(landed)
+				expect(new ExecutionStore(p).get(id).status).toBe('resumed')
+				// 最终回复本身落盘再退出，应核销，而不是暴露另一个继续入口。
+				const complete = p.database
+					.prepare(`SELECT e.execution_id FROM task_execution e
+					JOIN model_request r USING(execution_id) WHERE e.resumes_execution_id=?
+					AND r.state='delivered'`)
+					.get(id)
+				if (!complete) throw new Error('缺少接续后的最终回复回执')
+				const completedId = String(complete.execution_id)
+				p.database
+					.prepare(
+						"UPDATE task_execution SET status='running' WHERE execution_id=?",
+					)
+					.run(completedId)
+				p.store.updateSessionStatus(sessionId, 'running')
+				const count = h.requests.length
+				await h.restart()
+				expect(new ExecutionStore(p).get(completedId).status).toBe('delivered')
+				expect(h.requests).toHaveLength(count)
+			},
+			() => ({
+				statuses: [200, 401, 200],
+				offlineTurn: (n) =>
+					n === 1
+						? kernelSse('source_read', {})
+						: textSse('已从工具断点接续。'),
+			}),
+		)
+	},
+)

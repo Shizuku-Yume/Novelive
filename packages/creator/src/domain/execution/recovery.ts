@@ -79,13 +79,22 @@ export function pendingRequests(
 	LEFT JOIN asset_attempt a ON a.work_id=e.work_id AND a.asset_id=r.target_id AND a.request_key=r.request_key
 		AND a.status IN ('unknown','interrupted','painting')
 	WHERE e.work_id=? AND e.status!='running' AND r.state IN ('unknown','requested','accepted')
-	AND r.retry_approved_at IS NULL ORDER BY r.rowid`)
+	AND r.retry_approved_at IS NULL
+	AND NOT (r.result_ref IS 'local-image-delivery' AND
+		(json_extract(e.input_ref,'$.assetId') IS r.target_id OR a.execution_id IS NOT NULL))
+	ORDER BY r.rowid`)
 		.all(workId) as unknown as RequestRow[]
 	return rows.map((row) => {
 		const owner = ownerOf(project, workId, row)
 		const image = row.assetId === row.targetId
 		const retryable =
-			owner?.status !== 'running' && Boolean(owner || row.attemptOwner || image)
+			owner?.status !== 'running' &&
+			Boolean(
+				owner ||
+					row.attemptOwner ||
+					image ||
+					(row.targetId === row.sessionId && row.tailEntryId),
+			)
 		const label = [
 			row.chapter && !row.title?.includes(row.chapter) && row.chapter,
 			row.title,
@@ -109,6 +118,11 @@ export function pendingRequests(
 						: row.reason,
 			...(row.chapterId ? { chapterId: row.chapterId } : {}),
 			requestKey: row.requestKey,
+			...(image
+				? { requestKind: 'image' as const }
+				: row.targetId === row.sessionId
+					? { requestKind: 'text' as const }
+					: {}),
 			resultUnknown: true,
 			...(label ? { requestLabel: label } : {}),
 		}
@@ -135,16 +149,47 @@ export function recoveryEntries(
 	const interrupted = project.database
 		.prepare(`SELECT e.execution_id executionId,e.task_id taskId,e.session_id sessionId,
 		e.tail_entry_id tailEntryId,e.interrupt_reason reason,e.result_ref lastResult,e.resume_ref resumeRef,
-		json_extract(e.input_ref,'$.chapterId') chapterId,owner.task_id ownerTask
+		json_extract(e.input_ref,'$.chapterId') chapterId,owner.task_id ownerTask,
+		CASE WHEN EXISTS (SELECT 1 FROM model_request r WHERE r.execution_id=e.execution_id
+			AND r.target_id=e.session_id) THEN 'text' END requestKind
 	FROM task_execution e ${productionOwnerJoin}
 	WHERE e.work_id=? AND e.status='interrupted' AND owner.execution_id IS NOT NULL
 	AND (e.task_kind IS NOT NULL OR NOT EXISTS (SELECT 1 FROM model_request r
-	WHERE r.execution_id=e.execution_id AND r.retry_approved_at IS NOT NULL))
+	WHERE r.execution_id=e.execution_id AND r.retry_approved_at IS NOT NULL AND r.target_id IS NOT e.session_id))
 	ORDER BY e.interrupted_at,e.rowid`)
 		.all(workId) as unknown as (Omit<ResumeRef, 'chapterId'> & {
 		chapterId: string | null
 		ownerTask: string
+		requestKind: 'text' | null
 	})[]
+	// Prefer the current role error to earlier siblings and the outer
+	// production interruption. Keep unresolved requests themselves distinct.
+	const textTurns = new Map<string, string>()
+	const roleOwners = new Set<string>()
+	for (const row of interrupted) {
+		if (
+			!row.sessionId ||
+			row.requestKind !== 'text' ||
+			hidden.has(row.executionId)
+		)
+			continue
+		textTurns.set(
+			JSON.stringify([row.ownerTask, row.sessionId, row.chapterId]),
+			row.executionId,
+		)
+		roleOwners.add(row.ownerTask)
+	}
+	for (const request of unknown)
+		if (request.owner && request.ref.requestKind === 'text') {
+			roleOwners.add(request.owner.taskId)
+			textTurns.delete(
+				JSON.stringify([
+					request.owner.taskId,
+					request.row.sessionId,
+					request.row.chapterId,
+				]),
+			)
+		}
 	return [
 		...unknown.map((request) => ({
 			ref: request.ref,
@@ -152,9 +197,22 @@ export function recoveryEntries(
 			request,
 		})),
 		...interrupted
-			.filter((r) => !hidden.has(r.executionId))
-			.map(({ chapterId, ownerTask, ...ref }) => ({
-				ref: chapterId ? { ...ref, chapterId } : ref,
+			.filter((r) => {
+				if (hidden.has(r.executionId)) return false
+				if (!r.sessionId) return !roleOwners.has(r.ownerTask)
+				if (r.requestKind !== 'text') return true
+				return (
+					textTurns.get(
+						JSON.stringify([r.ownerTask, r.sessionId, r.chapterId]),
+					) === r.executionId
+				)
+			})
+			.map(({ chapterId, ownerTask, requestKind, ...ref }) => ({
+				ref: {
+					...ref,
+					...(chapterId ? { chapterId } : {}),
+					...(requestKind ? { requestKind } : {}),
+				},
 				ownerTask,
 				request: undefined,
 			})),

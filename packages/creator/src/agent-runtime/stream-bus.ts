@@ -1,3 +1,4 @@
+import type { SessionDeltaEvent } from '../contract/sessions'
 import {
 	CREW_ROLES,
 	type CrewRole,
@@ -32,6 +33,7 @@ export interface SessionDeltaPayload {
 	workId: string
 	role: CrewRole
 	textDelta?: string
+	recovery?: SessionDeltaEvent['payload']['recovery']
 	/**
 	 * 助手正文片段在此 delta 收尾（消息开始/结束、工具调用开始、中止、出错、
 	 * 回合完成时由产生端置位）。合帧保留该标记，出口据此冲刷按字符类暂存的
@@ -215,6 +217,20 @@ export class CrewStreamBus {
 			return
 		}
 		const pending = this.pendingSessionDeltas.get(delta.sessionId)
+		if (delta.recovery) {
+			const timer = this.sessionTimers.get(delta.sessionId)
+			if (timer !== undefined) clearTimeout(timer)
+			this.sessionTimers.delete(delta.sessionId)
+			if (delta.recovery.state === 'retrying') {
+				// Discard buffered fragments from the failed attempt.
+				this.pendingSessionDeltas.delete(delta.sessionId)
+			} else {
+				this.flushSessionDelta(delta.sessionId)
+			}
+			this.pendingSessionDeltas.set(delta.sessionId, delta)
+			this.flushSessionDelta(delta.sessionId)
+			return
+		}
 		if (
 			pending &&
 			(pending.textEnd === true || pending.done === true) &&

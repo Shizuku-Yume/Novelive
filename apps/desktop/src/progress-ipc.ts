@@ -58,6 +58,11 @@ export async function installProgressIpc(
 				? installed.writes.run(installedId, operation)
 				: operation()
 		if (input.operation === 'load') return load(workId, true)
+		if (input.operation === 'rebuild')
+			return write(async () => {
+				await store.rebuild(workId)
+				progress.delete(workId)
+			})
 		if (input.operation === 'save') {
 			await write(async () => {
 				await store.save(workId, input.progress)

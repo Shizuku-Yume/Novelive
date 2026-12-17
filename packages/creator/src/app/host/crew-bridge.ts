@@ -68,9 +68,10 @@ export function createCrewModelResolver(
 			if (resolvedProvider.kind !== 'text') {
 				return undefined
 			}
-			const rawProviderModel = current.providers
-				?.find((p) => p.id === ref.providerId)
-				?.models.find((m) => m.id === ref.modelId)
+			const provider = current.providers.find((p) => p.id === ref.providerId)
+			const rawProviderModel = provider?.models.find(
+				(m) => m.id === ref.modelId,
+			)
 			const modelSupportsVision =
 				rawProviderModel?.vision !== undefined
 					? Boolean(rawProviderModel.vision)
@@ -83,14 +84,18 @@ export function createCrewModelResolver(
 						'美术监修需要支持识图的模型，请更换支持识图的模型或调整设置。',
 				}
 			}
-			return {
-				model: buildTextModel({
-					...resolvedProvider.connection,
-					thinkingLevel: ref.thinkingLevel,
-					vision: modelSupportsVision,
-				}),
-				apiKey: resolvedProvider.connection.apiKey,
-			}
+			const model = buildTextModel({
+				...resolvedProvider.connection,
+				thinkingLevel: ref.thinkingLevel,
+				vision: modelSupportsVision,
+			})
+			if (provider)
+				usageConnections.set(model, {
+					providerId: provider.id,
+					providerName: provider.name,
+					connection: `${provider.name} / ${rawProviderModel?.label?.trim() || model.id}`,
+				})
+			return { model, apiKey: resolvedProvider.connection.apiKey }
 		}
 		const slotCheck = resolveCrewRoleModel(current, role, {
 			workOverrides: context.workOverrides,
@@ -162,8 +167,8 @@ export function createCrewStyleReader(
 					() =>
 						sharp(path)
 							.resize({
-								width: 240,
-								height: 160,
+								width: 1280,
+								height: 1280,
 								fit: 'inside',
 								withoutEnlargement: true,
 							})
@@ -252,22 +257,28 @@ export function createCrewToolContextFactory(deps: {
 		)
 			? new SourceIndex(ctx.project.database)
 			: undefined
-		const imageEngine: ArtImageEngine = {
+		const engine = {
 			async getReferenceLimit() {
 				const { family, model, resolution } = await config.resolveImageModel()
 				return resolveImageCapabilities(family, model, resolution)
 					.referenceLimit
 			},
 			postprocessEnabled: false,
-			async renderImage(req): Promise<ArtImageRenderResult> {
+			async renderImage(
+				req:
+					| Parameters<ArtImageEngine['renderImage']>[0]
+					| Parameters<NonNullable<ArtImageEngine['resumeImage']>>[0],
+			): Promise<ArtImageRenderResult> {
 				req.signal?.throwIfAborted()
 				const baseImageConfig = await config.resolveImageModel()
 				const baseUrl = URL.parse(baseImageConfig.baseUrl)
+				const resumeBytes = req.resumeImage && 'bytes' in req.resumeImage
 				if (
-					!baseUrl ||
-					(baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') ||
-					!baseImageConfig.apiKey ||
-					!baseImageConfig.model.trim()
+					!resumeBytes &&
+					(!baseUrl ||
+						(baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') ||
+						(!req.resumeImage &&
+							(!baseImageConfig.apiKey || !baseImageConfig.model.trim())))
 				) {
 					throw new AgentRuntimeError({
 						code: 'invalid_state',
@@ -302,7 +313,7 @@ export function createCrewToolContextFactory(deps: {
 				)
 				// 配置在准备和发送之间变化时，不能静默截去提示词和快照中已有的图片；
 				// 这是准备后失败的已知原因，不算请求结果未知。
-				if (req.references.length > caps.referenceLimit)
+				if (!req.resumeImage && req.references.length > caps.referenceLimit)
 					throw new AgentRuntimeError({
 						code: 'invalid_state',
 						title: '图片模型配置已变化',
@@ -311,24 +322,44 @@ export function createCrewToolContextFactory(deps: {
 						actions: ['retry'],
 						retryable: true,
 					})
-				const refPngs = await Promise.all(
-					req.references.map(async (ref) => {
-						req.signal?.throwIfAborted()
-						const meta = await sharp(ref.bytes).metadata()
-						if (meta.format === 'png') {
-							return ref.bytes
-						}
-						return sharp(ref.bytes).png().toBuffer()
-					}),
-				)
+				const refPngs = req.resumeImage
+					? []
+					: await Promise.all(
+							req.references.map(async (ref) => {
+								req.signal?.throwIfAborted()
+								const meta = await sharp(ref.bytes).metadata()
+								if (meta.format === 'png') {
+									return ref.bytes
+								}
+								return sharp(ref.bytes).png().toBuffer()
+							}),
+						)
 				req.signal?.throwIfAborted()
+				let requestKey = req.requestKey
 				const render = imageRenderer(effectiveImageConfig, {
 					signal: req.signal,
 					requestKey: req.requestKey,
 					onAccepted: req.onAccepted,
+					onRefusal: req.onRefusal,
+					confirmedTransientRetries: req.onRefusedRetry
+						? effectiveImageConfig.retries
+						: 0,
+					onRefusedRetry:
+						req.onRefusedRetry &&
+						(() => {
+							requestKey = req.onRefusedRetry?.() ?? requestKey
+							return requestKey
+						}),
+					checkpointUrl:
+						req.checkpoint &&
+						((url) => req.checkpoint?.({ url }) ?? Promise.resolve()),
+					resumeUrl:
+						req.resumeImage && 'url' in req.resumeImage
+							? req.resumeImage.url
+							: undefined,
 					onDispatch: () =>
 						beginCrewUsage(ctx.project, {
-							requestKey: req.requestKey,
+							requestKey,
 							kind: 'image',
 							workId: ctx.workId,
 							sessionId: ctx.sessionId,
@@ -340,12 +371,10 @@ export function createCrewToolContextFactory(deps: {
 						}),
 					replay: strictReplayOptions(),
 				})
-				const rendered = await render(
-					req.prompt,
-					refPngs,
-					requestSize,
-					req.transparent,
-				)
+				const rendered =
+					req.resumeImage && 'bytes' in req.resumeImage
+						? { bytes: req.resumeImage.bytes }
+						: await render(req.prompt, refPngs, requestSize, req.transparent)
 				if ('error' in rendered) {
 					const { error } = rendered
 					if (error.code === 'cancelled' || req.signal?.aborted) {
@@ -369,6 +398,16 @@ export function createCrewToolContextFactory(deps: {
 							suggestion: '请检查图片接口地址、API Key 和模型名。',
 							actions: ['open_settings', 'switch_model'],
 							retryable: false,
+						})
+					}
+					if (rendered.generationRefused) {
+						throw new AgentRuntimeError({
+							code: 'rate_limited',
+							title: '图片服务未受理绘制',
+							message: '图片服务限流，未受理本次绘制。',
+							suggestion: '等待服务恢复后再继续这张图。',
+							actions: ['retry'],
+							retryable: true,
 						})
 					}
 					if (rendered.doNotRegenerate || error.code === 'network') {
@@ -402,6 +441,7 @@ export function createCrewToolContextFactory(deps: {
 				}
 
 				req.signal?.throwIfAborted()
+				await req.checkpoint?.({ bytes: rendered.bytes })
 				let workingBytes = rendered.bytes
 				if (req.transparent && !(await hasTransparency(workingBytes))) {
 					try {
@@ -439,6 +479,10 @@ export function createCrewToolContextFactory(deps: {
 					mimeType: 'image/webp',
 				}
 			},
+		} satisfies ArtImageEngine
+		const imageEngine: ArtImageEngine = {
+			...engine,
+			resumeImage: engine.renderImage,
 		}
 		return {
 			project: ctx.project,

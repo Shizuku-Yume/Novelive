@@ -67,10 +67,14 @@ export class AssetWindow {
 	constructor(
 		private resources: PlayerResources,
 		/** 素材缺失或解码失败的上报口（伴随占位降级）；由宿主接到播放边界的可见渠道。 */
-		private onAssetFailure: (error: unknown) => void,
+		private onAssetFailure: (error: unknown, id: string) => void,
 	) {}
 
-	async sync(stage: readonly string[], upcoming: readonly string[]) {
+	async sync(
+		stage: readonly string[],
+		upcoming: readonly string[],
+		only?: readonly string[],
+	) {
 		if (this.disposed) return
 		const counts = new Map<string, number>()
 		for (const id of [...stage, ...upcoming])
@@ -105,7 +109,7 @@ export class AssetWindow {
 						// 重复上报会把 toast 刷成噪音。
 						if (!this.reported.has(id)) {
 							this.reported.add(id)
-							this.onAssetFailure(error)
+							this.onAssetFailure(error, id)
 						}
 					}
 					if (this.disposed || !this.wanted.has(id)) {
@@ -133,8 +137,8 @@ export class AssetWindow {
 				this.pending.set(id, request)
 			return request
 		}
-		const current = stage.map(load)
-		for (const id of upcoming) void load(id)
+		const current = stage.filter((id) => !only || only.includes(id)).map(load)
+		for (const id of upcoming) if (!only || only.includes(id)) void load(id)
 		for (const [id, entry] of this.entries)
 			if (!counts.has(id)) {
 				this.entries.delete(id)

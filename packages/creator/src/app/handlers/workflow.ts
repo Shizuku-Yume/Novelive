@@ -18,8 +18,7 @@ import {
 	type WorkflowStep,
 } from '../../domain'
 import { chapterAssetIds } from '../../domain/board'
-import { intent, productionDemand } from '../../domain/execution'
-import { finishItem } from '../../domain/items'
+import { intent, productionDemand, resumePoints } from '../../domain/execution'
 import { adaptationChapters } from '../../domain/outline'
 import { resolveAssetAnchor } from '../../domain/sessions'
 import {
@@ -371,44 +370,41 @@ export const workflowHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 							workId: input.workId,
 							chapterId: input.chapterId,
 						})
-					const updated = project.store.runInTransaction(() => {
-						const review = openReviewRecovery(
-							project,
-							input.workId,
-							input.chapterId,
-						)
-						if (review)
-							finishItem(project, input.workId, review.itemId, 'superseded')
-						return project.store.updateChapterStatus(
-							input.workId,
-							input.chapterId,
-							'pending',
-							{ published: false, bumpRevision: true },
-						)
-					})
 					let queued = false
 					if (input.startProduction !== false) {
 						const scheduler = ctx.ensureScheduler(input.workId, project)
 						const saved = intent(project, input.workId)
-						scheduler.enqueueWork(input.workId, {
-							autoStart: Boolean(ctx.deps.resolveModel),
-							demand: {
-								...productionDemand(input.workId, input.chapterId),
-								kind: 'repair',
-								targetId: input.chapterId,
-								inputRef: {
-									chapterId: input.chapterId,
-									inputChapterRevision: updated.revision,
-									upstreamResultRefs: [],
+						const original =
+							resumePoints(project, input.workId).some(
+								(ref) => ref.chapterId === input.chapterId,
+							) || openReviewRecovery(project, input.workId, input.chapterId)
+						if (original) {
+							if (!saved.manualStop && ctx.deps.resolveModel)
+								queued = await scheduler.resumeWork(
+									input.workId,
+									input.chapterId,
+								)
+						} else if (!chapter.published) {
+							scheduler.enqueueWork(input.workId, {
+								autoStart: Boolean(ctx.deps.resolveModel),
+								demand: {
+									...productionDemand(input.workId, input.chapterId),
+									kind: 'repair',
+									targetId: input.chapterId,
+									inputRef: {
+										chapterId: input.chapterId,
+										inputChapterRevision: chapter.revision,
+										upstreamResultRefs: [],
+									},
 								},
-							},
-						})
-						queued = !saved.manualStop
+							})
+							queued = !saved.manualStop
+						}
 					}
 					return {
 						workId: input.workId,
 						chapterId: input.chapterId,
-						status: updated.status,
+						status: chapter.status,
 						queued,
 					}
 				}),

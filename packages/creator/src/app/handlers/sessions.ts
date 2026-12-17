@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { projectFiles } from '@novelive/format/model'
-import { AgentRuntimeError, forSessionModel } from '../../agent-runtime'
+import {
+	AgentRuntimeError,
+	bindQueuedInput,
+	forSessionModel,
+} from '../../agent-runtime'
 import {
 	type CommandInput,
 	type DraftContent,
@@ -91,6 +95,62 @@ async function loadAttachmentImages(
 		})
 	}
 	return images
+}
+
+export async function retrySessionTail(
+	ctx: CrewHandlerContext,
+	input: CommandInput<'session.retry'>,
+) {
+	return ctx.withWorkTurn(input.workId, async (turn) => {
+		const { workId, sessionId } = input
+		const project = await ctx.openProjectForWork(workId)
+		turn.controller.signal.throwIfAborted()
+		turn.sessionId = sessionId
+		const previous = retryableTail(project, input)
+		assertParentSession(sessionId)
+		const session = requireSession(project, workId, sessionId)
+		const runtime = ctx.getRoleRuntime(workId, project)
+		const focus = project.store
+			.listSessionEntries(sessionId)
+			.find((entry) => entry.entryId === previous.taskId)?.focus
+		const start = await prepareSessionTurn(
+			ctx,
+			project,
+			workId,
+			session,
+			turn,
+			{
+				focus,
+				instruction: input.instruction,
+				resumeExecutionId: previous.executionId,
+			},
+		)
+		turn.controller.signal.throwIfAborted()
+		if (
+			runtime.registry.isRunning(sessionId) ||
+			ctx.activeSessionTurns.has(sessionId)
+		)
+			throw new DomainProjectError('conflict', '本轮已经开始执行。')
+		retryableTail(project, input)
+		const executionId = randomUUID()
+		// An exact tail retry is the user's permission to resend unfinished text.
+		project.database
+			.prepare(`UPDATE model_request SET retry_approved_at=?
+			WHERE execution_id=? AND target_id=? AND state='unknown' AND retry_approved_at IS NULL`)
+			.run(Date.now(), previous.executionId, sessionId)
+		await start(executionId)
+		project.database
+			.prepare(`UPDATE crew_item SET status='resolved' WHERE work_id=? AND source_kind='request' AND status='open'
+			AND source_id IN (SELECT request_key FROM model_request WHERE execution_id=? AND target_id=? AND retry_approved_at IS NOT NULL)`)
+			.run(workId, previous.executionId, sessionId)
+		const updated = requireSession(project, workId, sessionId)
+		return {
+			session: toSessionSummaryDto(project, updated),
+			executionId,
+			resumesExecutionId: previous.executionId,
+			status: updated.status,
+		}
+	})
 }
 
 async function prepareSessionTurn(
@@ -369,7 +429,7 @@ async function prepareSessionTurn(
 								focus: promptInput.focus,
 							},
 						}
-					: { continueExisting: true }),
+					: {}),
 				streamFn: ctx.deps.streamFn,
 				fetch: ctx.deps.fetch,
 				chapterId:
@@ -885,6 +945,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 									},
 									content,
 								)
+								bindQueuedInput(message, saved.entryId)
 								const delivered =
 									runtime.registry.get(sessionId) === live &&
 									(mode === 'follow_up'
@@ -915,48 +976,8 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 				}),
 			)
 
-			registry.register('session.retry', async (input) =>
-				ctx.withWorkTurn(input.workId, async (turn) => {
-					const { workId, sessionId } = input
-					const project = await ctx.openProjectForWork(workId)
-					turn.controller.signal.throwIfAborted()
-					turn.sessionId = sessionId
-					const previous = retryableTail(project, input)
-					assertParentSession(sessionId)
-					const session = requireSession(project, workId, sessionId)
-					const runtime = ctx.getRoleRuntime(workId, project)
-					const focus = project.store
-						.listSessionEntries(sessionId)
-						.find((entry) => entry.entryId === previous.taskId)?.focus
-					const start = await prepareSessionTurn(
-						ctx,
-						project,
-						workId,
-						session,
-						turn,
-						{
-							focus,
-							instruction: input.instruction,
-							resumeExecutionId: previous.executionId,
-						},
-					)
-					turn.controller.signal.throwIfAborted()
-					if (
-						runtime.registry.isRunning(sessionId) ||
-						ctx.activeSessionTurns.has(sessionId)
-					)
-						throw new DomainProjectError('conflict', '本轮已经开始执行。')
-					retryableTail(project, input)
-					const executionId = randomUUID()
-					await start(executionId)
-					const updated = requireSession(project, workId, sessionId)
-					return {
-						session: toSessionSummaryDto(project, updated),
-						executionId,
-						resumesExecutionId: previous.executionId,
-						status: updated.status,
-					}
-				}),
+			registry.register('session.retry', (input) =>
+				retrySessionTail(ctx, input),
 			)
 
 			registry.register('session.abort', async (input) =>

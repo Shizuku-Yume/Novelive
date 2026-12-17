@@ -6,6 +6,7 @@ import {
 	shareErrorCodes,
 	stateErrorCodes,
 } from '../../packages/creator/src/contract'
+import { advanceActivity } from '../../packages/ui/src/features/sessions/activity-model'
 import {
 	formatAssetLabel,
 	humanizeSlug,
@@ -725,4 +726,35 @@ describe('formatTime', () => {
 		const fmt = formatTime('en')
 		expect(fmt(afternoon.getTime())).toBe(fmt(afternoon))
 	})
+})
+
+it('clears abandoned activity on one automatic retry and a later terminal error', () => {
+	const payload = {
+		workId: 'work-a',
+		sessionId: 'session-a',
+		role: 'writer' as const,
+		updatedAt: 1,
+	}
+	const draft = advanceActivity({}, { ...payload, thinkingDurationMs: 123 })
+	const retrying = advanceActivity(draft, {
+		...payload,
+		status: 'running',
+		recovery: { state: 'retrying', attempt: 2, limit: 2, code: 'timeout' },
+	})
+	expect(retrying).toEqual({
+		recovery: { state: 'retrying', attempt: 2, limit: 2, code: 'timeout' },
+	})
+	const recovered = advanceActivity(retrying, {
+		...payload,
+		recovery: { state: 'recovered', attempt: 2, limit: 2, code: 'timeout' },
+	})
+	expect(advanceActivity(recovered, { ...payload, done: true })).toEqual(
+		recovered,
+	)
+	expect(advanceActivity(recovered, { ...payload, status: 'error' })).toEqual(
+		{},
+	)
+	expect(advanceActivity(recovered, { ...payload, status: 'running' })).toEqual(
+		{},
+	)
 })

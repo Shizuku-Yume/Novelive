@@ -28,6 +28,7 @@ import {
 	type StallGuardOptions,
 	wrapStreamWithStallGuard,
 } from './stall-guard.js'
+import { recoverTextStream } from './text-recovery.js'
 
 export interface CoreStreamOptions {
 	fetch?: typeof globalThis.fetch
@@ -178,6 +179,7 @@ export interface CoreAgentRunOptions {
 	prepareNextTurnWithContext?: AgentOptions['prepareNextTurnWithContext']
 	onEvent?: (event: AgentEvent) => void | Promise<void>
 	onStallNudge?: (reason: string) => void
+	onRequestUsage?: (usage: Usage) => void
 }
 
 export interface CoreAgentRunResult {
@@ -221,7 +223,7 @@ export async function runCoreAgent(
 		throw createAbortedError(options.signal.reason)
 	}
 
-	const streamFn = createCoreStreamFn({
+	const send = createCoreStreamFn({
 		fetch: options.fetch,
 		streamFn: options.streamFn,
 		apiKey: options.apiKey,
@@ -242,6 +244,26 @@ export async function runCoreAgent(
 	let stallAbortError: AgentRuntimeError | undefined
 	let lastAssistantMessage: AssistantMessage | undefined
 	const usages: Usage[] = []
+	const completedToolCalls = new Set<string>()
+	const onRequestUsage = options.onRequestUsage
+	let streamFailure: AgentRuntimeError | undefined
+	const streamFn = onRequestUsage
+		? recoverTextStream({
+				send,
+				fetch: options.fetch,
+				custom: !!options.streamFn,
+				keepSystemDepth: false,
+				contextWindow: () => options.model.contextWindow,
+				keepToolResult: (id) => completedToolCalls.has(id),
+				recordUsage: (usage) => {
+					usages.push(usage)
+					onRequestUsage(usage)
+				},
+				failure: (error) => {
+					streamFailure = error
+				},
+			})
+		: send
 
 	const agent = new Agent({
 		initialState: {
@@ -306,9 +328,12 @@ export async function runCoreAgent(
 	})
 
 	const unsubscribe = agent.subscribe(async (event) => {
+		if (onRequestUsage && event.type === 'tool_execution_end') {
+			completedToolCalls.add(event.toolCallId)
+		}
 		if (event.type === 'message_end' && event.message.role === 'assistant') {
 			lastAssistantMessage = event.message
-			if (event.message.usage) {
+			if (!onRequestUsage && event.message.usage) {
 				usages.push(event.message.usage)
 			}
 		}
@@ -339,6 +364,7 @@ export async function runCoreAgent(
 		if (options.signal?.aborted) {
 			throw createAbortedError(options.signal.reason)
 		}
+		if (streamFailure) throw streamFailure
 		if (error instanceof AgentRuntimeError) throw error
 		throw new AgentRuntimeError(classifyRuntimeError(error), error)
 	} finally {
@@ -362,6 +388,7 @@ export async function runCoreAgent(
 		throw createAbortedError(options.signal?.reason)
 	}
 
+	if (streamFailure) throw streamFailure
 	if (lastAssistantMessage?.stopReason === 'error') {
 		throw new AgentRuntimeError(
 			classifyRuntimeError(

@@ -1,4 +1,5 @@
 import {
+	deleteLibraryProject,
 	listLibrary,
 	relocateLibraryBinding,
 	removeLibraryBinding,
@@ -22,37 +23,20 @@ export const libraryHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 			return relocated
 		})
 
-		registry.register('library.remove', async ({ workId, trash }) => {
-			// 先读出绑定目标（回收站要用），再把内存里这部作品的一切会话
-			// 关掉——制作（调度器、工程句柄）、Agent 聊天与编辑器——否则
-			// 回收站挪走的文件夹还被人握着，打开的编辑器继续对着不存在的
-			// 文件报错（CON-2 同类）。
-			const bindingTarget = await ctx.readBindingDir(workId)
-			if (!bindingTarget)
-				throw { code: 'not_found', message: '书库里没有这部作品' }
-			await ctx.evictWorkSessions(workId)
-			await removeLibraryBinding(ctx.dataDir, workId)
-			// 绑定已忘：无论回收站步骤成败，书库成员已经变了。
+		registry.register('library.remove', async ({ workId, deleteProject }) => {
+			if (deleteProject) {
+				const removedWorkIds = await deleteLibraryProject(
+					ctx.dataDir,
+					workId,
+					deleteProject,
+					ctx.evictWorkSessions,
+					ctx.publishLibraryChanged,
+				)
+				return { removed: true as const, removedWorkIds }
+			}
+			await removeLibraryBinding(ctx.dataDir, workId, ctx.evictWorkSessions)
 			ctx.publishLibraryChanged(workId)
-			let trashed = false
-			let trashError: string | undefined
-			if (trash) {
-				if (!ctx.trashItems) {
-					trashError = '当前环境没有系统回收站'
-				} else {
-					try {
-						await ctx.trashItems([bindingTarget])
-						trashed = true
-					} catch (error) {
-						trashError = error instanceof Error ? error.message : String(error)
-					}
-				}
-			}
-			return {
-				removed: true as const,
-				trashed,
-				...(trashError ? { trashError } : {}),
-			}
+			return { removed: true as const, removedWorkIds: [workId] }
 		})
 	},
 }

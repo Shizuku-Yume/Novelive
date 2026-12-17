@@ -8,17 +8,22 @@ import {
 	projectFiles,
 } from '@novelive/format/model'
 import sharp from 'sharp'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCreatorRuntime } from '../../packages/creator/src/app/host'
 import { readSourceParagraphs } from '../../packages/creator/src/bible/editing'
 import {
+	type CommandOutput,
 	type CreatorFrame,
 	type SessionEntryDto,
 	type SessionSummaryDto,
 	validatedEvent,
 } from '../../packages/creator/src/contract'
 import { DomainProject } from '../../packages/creator/src/domain'
-import { SourceIndex } from '../../packages/creator/src/domain/source'
+import { publishChapter } from '../../packages/creator/src/domain/publication'
+import {
+	indexImportedSource,
+	SourceIndex,
+} from '../../packages/creator/src/domain/source'
 import { Project } from '../../packages/creator/src/project'
 import { proposalInput } from '../fixtures/crew-decisions'
 import { createTestCipher } from '../fixtures/test-cipher'
@@ -183,6 +188,147 @@ async function createDomainWorkFixture() {
 }
 
 describe('agent-crew editor sync, downstream conflict, asset.changed & source-index', () => {
+	it('keeps a committed draft and only republishes it after a sync failure and a restart', async () => {
+		const { projectDir, dataDir } = await createDomainWorkFixture()
+		const ref = { workId: WORK_ID, volumeId: VOLUME_ID, chapterId: CHAPTER_ID }
+		{
+			using project = await DomainProject.open(projectDir)
+			indexImportedSource(
+				project.database,
+				[
+					{
+						workId: WORK_ID,
+						volumeId: VOLUME_ID,
+						chapters: [
+							{
+								chapterId: CHAPTER_ID,
+								title: '第一章 灯',
+								paragraphs: ['灯亮了。', '风吹过走廊。', '门缓缓合上。'].map(
+									(text, i) => ({ id: `p000${i + 1}`, text }),
+								),
+							},
+						],
+					},
+				],
+				[],
+			)
+			await project.writeFile(
+				projectFiles.scene(ref, SCENE_ID),
+				ORIGINAL_SCENE.replace(/^@show.*\r?\n/m, ''),
+			)
+			expect(
+				(await publishChapter(project, ref, 'production', 1)).publication
+					.playable,
+			).toBe(true)
+		}
+		const runtime = createCreatorRuntime({
+			dataDir,
+			generation: 1,
+			cipher: createTestCipher(),
+			keychainAvailable: true,
+		})
+		const signal = new AbortController().signal
+		const readFile = DomainProject.prototype.readFile
+		const forced = vi
+			.spyOn(DomainProject.prototype, 'readFile')
+			.mockImplementation(function (this: DomainProject, path) {
+				if (path.startsWith('.novelive/draft-sync/'))
+					return Promise.reject(
+						Object.assign(new Error('fixture publication I/O failure'), {
+							code: 'EIO',
+						}),
+					)
+				return readFile.call(this, path)
+			})
+		const key = {
+			workId: WORK_ID,
+			ownerId: CHAPTER_ID,
+			baseRevision: 1,
+			kind: 'script' as const,
+		}
+		try {
+			const { draft } = (await runtime.registry.run(
+				'crew.draft.put',
+				{
+					...key,
+					content: {
+						edits: [
+							{
+								sceneId: SCENE_ID,
+								edit: {
+									kind: 'text',
+									lineId: 'a001',
+									previous: ORIGINAL_LINE,
+									next: 'rin: 灯熄了。',
+								},
+							},
+						],
+					},
+				},
+				signal,
+			)) as CommandOutput<'crew.draft.put'>
+			const input = { workId: WORK_ID, draftId: draft.draftId }
+			const { impactRef } = (await runtime.registry.run(
+				'editor.previewImpact',
+				input,
+				signal,
+			)) as CommandOutput<'editor.previewImpact'>
+			const receipt = (await runtime.registry.run(
+				'editor.applyDraft',
+				{ ...input, impactRef },
+				signal,
+			)) as CommandOutput<'editor.applyDraft'>
+			expect(receipt).toMatchObject({
+				syncPending: true,
+				writes: [expect.objectContaining({ revision: 2 })],
+			})
+			expect(
+				(
+					(await runtime.registry.run(
+						'crew.draft.get',
+						key,
+						signal,
+					)) as CommandOutput<'crew.draft.get'>
+				).draft,
+			).toBeNull()
+		} finally {
+			forced.mockRestore()
+			await runtime.shutdown()
+		}
+		const reopened = createCreatorRuntime({
+			dataDir,
+			generation: 2,
+			cipher: createTestCipher(),
+			keychainAvailable: true,
+		})
+		try {
+			expect(
+				await reopened.registry.run(
+					'editor.retrySync',
+					{
+						workId: WORK_ID,
+						chapterId: CHAPTER_ID,
+					},
+					signal,
+				),
+			).toEqual({ playable: true })
+			using project = await DomainProject.open(projectDir)
+			expect(
+				(await project.readFile(projectFiles.scene(ref, SCENE_ID))).toString(),
+			).toContain('rin: 灯熄了。')
+			expect(project.store.getChapter(WORK_ID, CHAPTER_ID)?.revision).toBe(2)
+			expect(
+				project.database
+					.prepare(
+						'SELECT chapter_revision FROM chapter_publication WHERE work_id=? AND chapter_id=? ORDER BY chapter_revision',
+					)
+					.all(WORK_ID, CHAPTER_ID),
+			).toEqual([{ chapter_revision: 1 }, { chapter_revision: 2 }])
+		} finally {
+			await reopened.shutdown()
+		}
+	})
+
 	it('bumps chapter.revision, emits chapter.changed with chapterRevision, and writes sync entries to writer & producer sessions', async () => {
 		const { projectDir, dataDir } = await createDomainWorkFixture()
 		const frames: CreatorFrame[] = []

@@ -1,4 +1,4 @@
-import { BookImage, Brush, Image, Upload, X } from 'lucide-react'
+import { BookImage, Brush, Image, Upload, X, ZoomIn } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { humanizeError } from '../../format/errors'
@@ -41,6 +41,14 @@ export function ArtView({
 	const toast = useToast()
 	const actions = (
 		<TileActions>
+			{select && src && (
+				<IconButton
+					size="sm"
+					icon={ZoomIn}
+					label={t('查看大图', { ns: 'kit' })}
+					onClick={() => setZoom(true)}
+				/>
+			)}
 			<IconButton
 				size="sm"
 				icon={Upload}

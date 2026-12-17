@@ -393,5 +393,6 @@
 	"委派子助手": "Delegate to subagents",
 	"展示卡片": "Show cards",
 	"展示重要成果，查找或重显已有待办卡。": "Show key results or find and reopen a pending card.",
-	"让同职务的子助手并行查阅资料，只返回结论。": "Let subagents in this role check sources in parallel and return only their findings."
+	"让同职务的子助手并行查阅资料，只返回结论。": "Let subagents in this role check sources in parallel and return only their findings.",
+	"已刷新作品设置，并保留你的输入。核对后再保存。": "Work settings refreshed. Your input was kept. Review the settings and save again."
 }

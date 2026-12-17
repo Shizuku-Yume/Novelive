@@ -1,4 +1,9 @@
 {
+	"这条请求已不再待处理。": "This request is no longer pending.",
+	"请先核对服务商记录；确认重发可能重复计费。": "Check the provider history first. Confirming a resend may incur duplicate charges.",
+	"需要处理": "Needs attention",
+	"继续会保留已完成的工作，仅重发未交付的文字请求，可能产生额外用量。": "Completed work is kept. Only the undelivered text request is sent again, which may add usage.",
+	"继续文字请求": "Continue text request",
 	"{{published}} / {{total}} 章": "{{published}} / {{total}} chapters",
 	"书库": "Library",
 	"制作中": "In production",
@@ -35,7 +40,6 @@
 	"请求结果不明": "Request outcome unknown",
 	"核对并重试": "Check and retry",
 	"确认重试这次请求？": "Retry this request?",
-	"将先核对交付凭据。若仍无法确认，重发请求可能重复计费。": "We’ll check the delivery receipt first. If delivery is still unconfirmed, resending the request may incur a second charge.",
 	"确认重试": "Confirm retry",
 	"中止当前制作，保留成果，原作品回到队列": "Stop the current work and return it to the queue, keeping completed results.",
 	"继续其他任务": "Resume other tasks",

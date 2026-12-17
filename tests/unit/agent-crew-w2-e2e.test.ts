@@ -3502,7 +3502,6 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 			const runtime = scheduler.getRuntime(boot.workId)
 			const resumed = await runtime.runSession({
 				sessionId: crashedSession.sessionId,
-				continueExisting: true,
 				model: makeModel(),
 				systemPrompt: '你是编剧。',
 				tools: [],

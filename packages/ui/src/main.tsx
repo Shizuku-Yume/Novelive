@@ -125,7 +125,13 @@ function App() {
 											</div>
 										</>
 									)}
-									render={({ go, back, currentWork, selectWork }) => (
+									render={({
+										go,
+										back,
+										currentWork,
+										selectWork,
+										closeWork,
+									}) => (
 										<SourceLanding>
 											{route.kind === 'player' ? (
 												<route.Component />
@@ -163,6 +169,7 @@ function App() {
 													back={back}
 													hasModel={settings.hasModel}
 													play={isPlayOnly()}
+													closeWork={closeWork}
 													selectedWork={currentWork}
 													onSelectWork={selectWork}
 												/>

@@ -65,6 +65,7 @@ function Export({
 	const [busy, start] = useState('')
 	const [progress, update] = useState<ShareProgress>()
 	const [failure, fail] = useState<string>()
+	const [cancelled, setCancelled] = useState(false)
 	const [result, finish] = useState<Awaited<ReturnType<typeof write>>>()
 	const host = desktop()
 	const explain = useCallback(
@@ -74,11 +75,13 @@ function Export({
 					case 'stale_export':
 						return t('作品版本已变化，请刷新清单。')
 					case 'write_failed':
-						return t('无法写入作品包，请检查导出位置后重试。')
+					case 'corrupt_package':
+					case 'internal':
+						if ('message' in error && typeof error.message === 'string')
+							return error.message
+						break
 					case 'invalid_selection':
 						return t('无法导出所选范围，请检查工程内容。')
-					case 'cancelled':
-						return t('已取消导出。')
 				}
 			}
 			return humanizeError(error).message
@@ -89,6 +92,7 @@ function Export({
 		let live = true
 		void generation
 		show(undefined)
+		setCancelled(false)
 		fail(undefined)
 		finish(undefined)
 		if (host)
@@ -122,19 +126,17 @@ function Export({
 		if (!preview || !destination) return
 		const id = crypto.randomUUID()
 		start(id)
+		setCancelled(false)
 		fail(undefined)
 		update(undefined)
 		try {
 			finish(await write(preview.manifest.manifestId, destination, id, update))
 		} catch (error) {
+			if (typeof error === 'object' && error && 'code' in error) {
+				if (error.code === 'cancelled') return setCancelled(true)
+				if (error.code === 'stale_export') show(undefined)
+			}
 			fail(explain(error))
-			if (
-				typeof error === 'object' &&
-				error &&
-				'code' in error &&
-				error.code === 'stale_export'
-			)
-				show(undefined)
 		} finally {
 			start('')
 		}
@@ -287,6 +289,7 @@ function Export({
 									</Button>
 								</>
 							)}
+							{cancelled && <p role="status">{t('已取消导出。')}</p>}
 							{failure && <ErrorNotice error={{ message: failure }} />}
 						</Card>
 					</ScrollArea>

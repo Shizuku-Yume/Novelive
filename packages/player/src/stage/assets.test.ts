@@ -37,9 +37,9 @@ describe('asset reference window', () => {
 		await window.sync(['missing'], [])
 		// 占位降级不阻断舞台：sync 正常完成，get 返回占位纹理，原因只上报一次。
 		expect(window.get('missing')).toBeDefined()
-		expect(reported).toHaveBeenCalledExactlyOnceWith(failure)
+		expect(reported).toHaveBeenCalledExactlyOnceWith(failure, 'missing')
 		await window.sync(['missing'], [])
-		expect(reported).toHaveBeenCalledExactlyOnceWith(failure)
+		expect(reported).toHaveBeenCalledExactlyOnceWith(failure, 'missing')
 		await window.destroy()
 	})
 	it('retains stage and lookahead references across aliases and player instances', async () => {
@@ -71,7 +71,7 @@ describe('asset reference window', () => {
 			reported,
 		)
 		await window.sync(['hero'], [])
-		expect(reported).toHaveBeenCalledExactlyOnceWith(failure)
+		expect(reported).toHaveBeenCalledExactlyOnceWith(failure, 'hero')
 		load.mockResolvedValueOnce(texture)
 		// 占位条目不缓存失败：下一次 sync 重新加载，成功后照常入缓存。
 		await window.sync(['hero'], [])

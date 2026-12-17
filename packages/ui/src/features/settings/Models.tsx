@@ -160,21 +160,31 @@ export function Binding({
 	value,
 	change,
 	empty,
+	recovery,
 }: {
 	config: MaskedConfig
 	label: string
 	value?: RoleModelBinding | null
 	empty?: string
+	recovery?: { vision: boolean; minContext?: number }
 	change: (value: RoleModelBinding | null) => void
 }) {
-	const candidates = list(config).filter((i) => i.model.kind === 'text')
+	const candidates = list(config).filter(
+		({ provider, model }) =>
+			model.kind === 'text' &&
+			(!recovery ||
+				(Boolean(provider.apiKeyMasked && provider.baseUrl) &&
+					(!recovery.vision || model.vision === true) &&
+					(recovery.minContext === undefined ||
+						(model.contextWindow ?? 0) >= recovery.minContext))),
+	)
 	const options: {
 		binding: TextSlot | ModelRef | null
 		label: string
 		group?: string
 	}[] = [
 		...(empty ? [{ binding: null, label: empty }] : []),
-		...textSlotOrder.map((slot) => ({
+		...(recovery ? [] : textSlotOrder).map((slot) => ({
 			binding: slot,
 			label: slots()[slot],
 			group: t('模型槽位'),
@@ -1051,16 +1061,25 @@ export function Models({
 	config,
 	save,
 	tab,
+	initialProvider,
 	adding,
 	onAddingChange,
 	onTabChange,
 }: PreferencesProps & {
 	tab: 'providers' | 'slots'
+	initialProvider?: string
 	adding: boolean
 	onAddingChange: (open: boolean) => void
 	onTabChange: (tab: 'slots' | 'providers') => void
 }) {
-	const [selected, select] = useState<string>()
+	const [selected, select] = useState(() => {
+		if (!initialProvider) return undefined
+		const matches = config.providers.filter(
+			(provider) =>
+				provider.id === initialProvider || provider.name === initialProvider,
+		)
+		return matches.length === 1 ? matches[0]?.id : undefined
+	})
 	const [remove, ask] = useState(false)
 	const { run, busy } = useOperation()
 	const active =

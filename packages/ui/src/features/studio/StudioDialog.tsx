@@ -1,7 +1,8 @@
-import type {
-	CommandOutput,
-	MaskedConfig,
-	WorkSettingsV2Patch,
+import {
+	type CommandOutput,
+	commandError,
+	type MaskedConfig,
+	type WorkSettingsV2Patch,
 } from '@novelive/creator/contract'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -113,7 +114,20 @@ export function StudioDialog({
 			}
 			close()
 		} catch (reason) {
-			setError(humanizeError(reason).message)
+			if (
+				target.type === 'settings' &&
+				settings &&
+				commandError.check(reason) &&
+				reason.code === 'stale_revision'
+			) {
+				try {
+					const work = await call('workSettings.get', { workId })
+					setSettings({ ...settings, work })
+					setError(t('已刷新作品设置，并保留你的输入。核对后再保存。'))
+				} catch (refreshError) {
+					setError(humanizeError(refreshError).message)
+				}
+			} else setError(humanizeError(reason).message)
 		} finally {
 			setBusy(false)
 		}

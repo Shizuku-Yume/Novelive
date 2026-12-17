@@ -65,9 +65,9 @@ export function unverifiedImageRequests(
 ) {
 	const rows = project.database
 		.prepare(
-			"SELECT r.target_id, r.request_key FROM model_request r JOIN task_execution e USING(execution_id) WHERE e.work_id=? AND json_extract(e.input_ref,'$.assetId')=r.target_id AND r.state IN ('requested','accepted','unknown') AND r.retry_approved_at IS NULL",
+			"SELECT r.target_id, r.request_key FROM model_request r JOIN task_execution e USING(execution_id) WHERE e.work_id=? AND json_extract(e.input_ref,'$.assetId')=r.target_id AND r.state IN ('requested','accepted','unknown') AND r.retry_approved_at IS NULL AND COALESCE(r.result_ref,'') != ?",
 		)
-		.all(workId)
+		.all(workId, localImageStage)
 	return new Map(rows.map((r) => [String(r.target_id), String(r.request_key)]))
 }
 
@@ -194,6 +194,21 @@ export function startModelRequest(
 				)
 				.run(requestKey)
 		},
+		rejectText() {
+			project.database
+				.prepare(
+					"UPDATE model_request SET state='rejected' WHERE request_key=? AND state IN ('requested','accepted')",
+				)
+				.run(requestKey)
+		},
+		allowTextReplay() {
+			project.database
+				.prepare(
+					`UPDATE model_request SET state=CASE WHEN state='rejected' THEN state ELSE 'unknown' END, retry_approved_at=?
+					 WHERE request_key=? AND state IN ('requested','accepted','unknown','rejected')`,
+				)
+				.run(Date.now(), requestKey)
+		},
 		accept(providerRef: string) {
 			project.database
 				.prepare(
@@ -231,6 +246,96 @@ export function startModelRequest(
 	}
 }
 
+// The marker is written only after bytes or the returned download URL
+// was saved by this work's image delivery path. It is not a provider query.
+const localImageStage = 'local-image-delivery'
+
+// The pipeline's first visual has one slot. Never infer an ordinary
+// candidate's request from a shared asset revision or from a manual session.
+export function pendingStyleImageDeliveryKey(
+	project: DomainProject,
+	workId: string,
+	assetRevision: number,
+	sessionId: string,
+) {
+	if (!currentProductionExecutionId(project, workId)) return
+	const rows = project.database
+		.prepare(`SELECT r.request_key AS requestKey
+		FROM model_request r JOIN task_execution e USING(execution_id)
+		WHERE e.work_id=? AND e.session_id=? AND r.target_id='main_visual' AND r.result_ref=?
+		AND json_extract(e.input_ref,'$.productionExecutionId') IS NOT NULL
+		AND json_extract(e.input_ref,'$.assetId')=r.target_id
+		AND json_extract(e.input_ref,'$.assetRevision')=?
+		AND r.state IN ('requested','accepted','unknown') LIMIT 2`)
+		.all(workId, sessionId, localImageStage, assetRevision)
+	return rows.length > 1
+		? { ambiguous: true as const }
+		: rows[0]
+			? { requestKey: String(rows[0].requestKey) }
+			: undefined
+}
+
+export function imageDeliveryCheckpoint(
+	project: DomainProject,
+	workId: string,
+	assetId: string,
+	assetRevision: number,
+	requestKey: string,
+) {
+	const row = project.database
+		.prepare(`SELECT r.execution_id AS executionId,
+		r.result_ref AS resultRef FROM model_request r JOIN task_execution e USING (execution_id)
+		WHERE r.request_key=? AND r.target_id=? AND e.work_id=? AND e.task_kind IS NULL
+		AND json_extract(e.input_ref,'$.assetId')=r.target_id
+		AND json_extract(e.input_ref,'$.assetRevision')=?
+		AND r.state IN ('requested','accepted','unknown')`)
+		.get(requestKey, assetId, workId, assetRevision)
+	if (!row) return
+	const executionId = String(row.executionId)
+	return {
+		available: row.resultRef === localImageStage,
+		save() {
+			project.database
+				.prepare(`UPDATE model_request SET result_ref=? WHERE request_key=?
+				AND state IN ('requested','accepted','unknown')`)
+				.run(localImageStage, requestKey)
+		},
+		deliver(candidateId: string) {
+			project.store.runInTransaction(() => {
+				const { changes } = project.database
+					.prepare(`UPDATE model_request SET state='delivered',result_ref=?
+					WHERE request_key=? AND result_ref=? AND state IN ('requested','accepted','unknown')
+					AND EXISTS(SELECT 1 FROM asset_candidate WHERE candidate_id=? AND work_id=? AND asset_id=? AND target_revision=?)`)
+					.run(
+						candidateId,
+						requestKey,
+						localImageStage,
+						candidateId,
+						workId,
+						assetId,
+						assetRevision,
+					)
+				if (!changes)
+					throw new DomainProjectError(
+						'conflict',
+						'没有该图片请求的本地交付凭据。',
+					)
+				project.database
+					.prepare(`UPDATE task_execution SET status='delivered',result_ref=?,finished_at=?
+					WHERE execution_id=? AND status IN ('running','interrupted')`)
+					.run(candidateId, Date.now(), executionId)
+				project.database
+					.prepare(`UPDATE crew_item SET status='resolved' WHERE work_id=? AND status='open'
+					AND ((source_kind='request' AND source_id=?) OR (source_kind='interruption' AND source_id=?))`)
+					.run(workId, requestKey, executionId)
+			})
+		},
+		interrupt(reason: string) {
+			new ExecutionStore(project).interrupt(executionId, reason)
+		},
+	}
+}
+
 export type ActiveModelRequest = ReturnType<typeof startModelRequest>
 
 // 只查供应方凭据，不调用模型。未能核实的请求保留凭据，等待明确重试。
@@ -242,7 +347,11 @@ export async function resolveModelRequest(
 	const request = readModelRequest(project, requestKey)
 	if (!request)
 		throw new DomainProjectError('not_found', '找不到模型请求。', requestKey)
-	if (request.state === 'delivered' || request.state === 'rejected')
+	if (
+		request.state === 'delivered' ||
+		request.state === 'rejected' ||
+		request.resultRef === localImageStage
+	)
 		return request
 	const result = request.providerRef
 		? await verify?.(request.providerRef)
@@ -250,12 +359,13 @@ export async function resolveModelRequest(
 	project.database
 		.prepare(
 			`UPDATE model_request SET state = ?, result_ref = ?
-		 WHERE request_key = ? AND state != 'delivered'`,
+		 WHERE request_key = ? AND state != 'delivered' AND COALESCE(result_ref,'') != ?`,
 		)
 		.run(
 			result === undefined ? 'unknown' : 'delivered',
 			result ?? null,
 			requestKey,
+			localImageStage,
 		)
 	return readModelRequest(project, requestKey) as ModelRequest
 }

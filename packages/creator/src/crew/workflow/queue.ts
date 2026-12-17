@@ -8,6 +8,7 @@ import {
 	hasPendingDemand,
 	intent,
 	type ProductionDemand,
+	pendingRequests,
 	productionDemand,
 	queueEntry,
 	requestTask,
@@ -249,7 +250,16 @@ export class ProductionSlotQueue {
 	async resume(workId: string, chapterId?: string, signal?: AbortSignal) {
 		signal?.throwIfAborted()
 		const p = this.project(workId)
-		const requests = resumePoints(p, workId).filter((ref) => ref.resultUnknown)
+		const pending = pendingRequests(p, workId)
+		const blocking = new Set(
+			pending
+				.filter(({ owner, ref }) => owner || ref.requestKind !== 'text')
+				.map(({ row }) => row.requestKey),
+		)
+		const requests = resumePoints(p, workId, pending).filter(
+			(ref) =>
+				ref.resultUnknown && ref.requestKey && blocking.has(ref.requestKey),
+		)
 		if (
 			requests.length &&
 			(!assessTasks(p, workId).resumable ||

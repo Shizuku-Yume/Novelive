@@ -103,17 +103,42 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 			await expect(composer).toContainText('制作台')
 			await action('移除定位焦点').click()
 			await expect(composer).not.toContainText('制作台')
-			await action('引用').last().click()
-			await expect(composer).toContainText('制片统筹已核对')
+			await expect(action('引用')).toHaveCount(0)
+			const reply = timeline
+				.locator('[data-sender="assistant"] p')
+				.filter({ hasText: '制片统筹已核对' })
+			const point = await reply.evaluate((el) => {
+				const range = document.createRange()
+				const text = el.firstChild
+				if (!text) throw new Error('没有回复正文')
+				range.setStart(text, 2)
+				range.setEnd(text, 4)
+				const selection = window.getSelection()
+				selection?.removeAllRanges()
+				selection?.addRange(range)
+				const rect = range.getBoundingClientRect()
+				return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+			})
+			await page.mouse.click(point.x, point.y, { button: 'right' })
+			await page.getByRole('menuitem', { name: '引用' }).click()
+			await expect(composer).toContainText('统筹')
+			await expect(composer).not.toContainText('制片统筹已核对')
 			await expect(field).toHaveValue('')
 			await action('发送').click()
 			await expect
 				.poll(
 					async () =>
 						(await entry(producerId)).findLast((e) => e.messageRole === 'user')
-							?.citations?.length,
+							?.citations,
 				)
-				.toBe(1)
+				.toMatchObject([
+					{
+						excerpt: '统筹',
+						startOffset: 2,
+						endOffset: 4,
+						target: { kind: 'session_entry' },
+					},
+				])
 			await close()
 			await board.getByRole('button', { name: /旧校舍走廊/ }).click()
 			await page.getByRole('button', { name: '讨论本章' }).click()
@@ -418,7 +443,7 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 				await expect
 					.poll(async () => (await reread()).session.status)
 					.toBe('interrupted')
-				await expect(action('重试尾轮')).toBeVisible()
+				await expect(action('继续这次工作')).toBeVisible()
 				await shot('sessions-stopped')
 				reject = 400
 				await field.fill('单独检查这轮')
@@ -426,23 +451,11 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 				await expect
 					.poll(async () => (await reread()).session.status)
 					.toBe('error')
-				// A 400 is *not* proof that a model request was never accepted.
+				// A rejected parameter is not a transport interruption. Never silently resend it.
 				await expect(timeline).toContainText('HTTP 400')
-				const unknown = (await reread()).session
-				if (!unknown.tailEntryId) throw new Error('缺少未交付的消息')
-				const count = requestCount
-				await expect(action('重试尾轮')).toHaveCount(0)
-				await expect(
-					callCreator(page, 'session.retry', {
-						workId: secondWorkId,
-						sessionId: other.sessionId,
-						tailEntryId: unknown.tailEntryId,
-						interruptedExecutionId: unknown.executionId,
-					}),
-				).rejects.toThrow(/交付凭据/)
-				expect(requestCount).toBe(count)
-				expect((await reread()).session.tailEntryId).toBe(unknown.tailEntryId)
-				// Only an explicitly rejected request may be resumed; use the real 401 branch.
+				const rejected = (await reread()).session
+				expect(requestCount).toBe(2)
+				await expect(action('继续这次工作')).toHaveCount(0)
 				reject = 401
 				await field.fill('只恢复明确拒绝的这一轮')
 				await field.press('Enter')
@@ -451,7 +464,7 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 						const { session } = await reread()
 						return (
 							session.status === 'error' &&
-							session.tailEntryId !== unknown.tailEntryId
+							session.tailEntryId !== rejected.tailEntryId
 						)
 					})
 					.toBe(true)
@@ -460,7 +473,7 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 				const previous = (await entry(producerId)).map((row) => row.entryId)
 				await shot('sessions-error')
 				await configureCrew(page, server.baseUrl)
-				await action('重试尾轮').click()
+				await action('继续这次工作').click()
 				await expect
 					.poll(async () => (await reread()).session.status)
 					.toBe('done')
@@ -470,7 +483,7 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 				expect((await entry(producerId)).map((row) => row.entryId)).toEqual(
 					previous,
 				)
-				await expect(action('重试尾轮')).toHaveCount(0)
+				await expect(action('继续这次工作')).toHaveCount(0)
 			} finally {
 				gate.closeAllConnections()
 				await gate[Symbol.asyncDispose]()

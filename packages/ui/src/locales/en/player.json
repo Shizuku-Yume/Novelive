@@ -1,4 +1,8 @@
 {
+	"重试此素材": "Retry this asset",
+	"存档已损坏。重建前会备份原文件，新存档从空白开始。": "The save data is damaged. Rebuilding backs up the original file and starts with empty progress.",
+	"备份并重建存档": "Back up and rebuild saves",
+	"无法备份并重建存档，原存档未被覆盖。": "Could not back up and rebuild saves. The original file was not overwritten.",
 	"CG": "CG",
 	"「{{title}}」": "\"{{title}}\"",
 	"上一页": "Previous page",

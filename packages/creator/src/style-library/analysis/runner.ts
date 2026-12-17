@@ -6,6 +6,7 @@ import type { StyleLibraryStore } from '../store'
 import type {
 	StepContext,
 	StepRunner,
+	StyleRenderReceipt,
 	StyleStepName,
 	StyleStepState,
 	UsageRecorder,
@@ -39,7 +40,10 @@ export type RunnerDeps = {
 	// (prompt, refs, size, transparent) 不带 signal，而 signal 是进 SDK
 	// 请求的唯一中断通道——每个 run 开始/每步开工时用本次 run 的
 	// signal 现造句柄，停止才能把在飞的付费生成断在传输层。
-	render: (signal: AbortSignal) => Promise<RenderImage | undefined>
+	render: (
+		signal: AbortSignal,
+		receipt?: StyleRenderReceipt,
+	) => Promise<RenderImage | undefined>
 	publish: (envelope: EventEnvelope) => void
 	recordUsage: UsageRecorder
 }
@@ -140,12 +144,28 @@ async function runPipeline(
 		})
 		publishEvent(deps, styleId, step, 'running')
 		publishChanged(deps, styleId)
+		let clearDelivery: (() => Promise<void>) | undefined
+		let releaseDelivery: (() => void) | undefined
 		const ctx: StepContext = {
 			styleId,
 			store,
 			signal,
 			vision: await deps.vision(),
-			render: await deps.render(signal),
+			render: await deps.render(signal, (clear, release) => {
+				clearDelivery = clear
+				releaseDelivery = release
+			}),
+			async commitImageDelivery() {
+				try {
+					await clearDelivery?.()
+				} catch (error) {
+					console.error('Could not clear a committed sample checkpoint', error)
+				} finally {
+					releaseDelivery?.()
+					clearDelivery = undefined
+					releaseDelivery = undefined
+				}
+			},
 			progress: (update) =>
 				publishEvent(deps, styleId, step, 'running', update),
 			recordUsage: deps.recordUsage,
@@ -181,6 +201,8 @@ async function runPipeline(
 			publishChanged(deps, styleId)
 			// 一步失败，后续步不跑；已完成的步保持 done。
 			return
+		} finally {
+			releaseDelivery?.()
 		}
 		if (owns()) run.activeStep = undefined
 		if (!owns()) return

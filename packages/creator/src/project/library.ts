@@ -1,16 +1,20 @@
-import { existsSync } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
 import {
+	access,
+	lstat,
 	mkdir,
 	readdir,
 	readFile,
+	realpath,
 	rename,
 	rm,
 	stat,
 	writeFile,
 } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { projectFiles } from '@novelive/format/model'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { idPattern, projectFiles } from '@novelive/format/model'
 import { type CacheCopyMemo, contentCopy } from '../cache-copy'
+import { assertRealpathContained } from '../containment'
 import { existing, isFsError } from '../fs-error'
 import { formatBinding, parseBinding } from './binding'
 import { hasWorkStartedProduction } from './database'
@@ -342,17 +346,131 @@ export async function listLibrary(dataDir: string) {
 	return { works: readable, unreadable }
 }
 
-/**
- * 从书库移除：忘掉绑定（`dataDir/projects/<workId>`），工程文件默认原样保留
- * 在磁盘上；`trash` 时由调用方把工程文件夹移入系统回收站。绑定先删，
- * 回收站失败不会留下“还在书库里但文件没了”的中间态——调用方拿到
- * `trashError` 另行呈现。
- */
-export async function removeLibraryBinding(dataDir: string, workId: string) {
-	const binding = await readBinding(dataDir, workId)
-	if (!binding) throw new LibraryError('not_found', '书库里没有这部作品')
-	await rm(join(bindingsDir(dataDir), workId), { force: true })
+const bindingId = new RegExp(idPattern)
+
+async function libraryBinding(dataDir: string, workId: string) {
+	if (!bindingId.test(workId))
+		throw new LibraryError('not_found', '作品绑定标识无效')
+	const root = bindingsDir(dataDir)
+	await assertRealpathContained(
+		dataDir,
+		root,
+		'书库绑定目录',
+		() => new LibraryError('not_found', '书库绑定目录无效'),
+		{ allowRootTarget: false },
+	)
+	const file = join(root, workId)
+	if (!(await existing(() => lstat(file)))?.isFile())
+		throw new LibraryError('not_found', '书库里没有这部作品')
+	return { file, ...parseBinding(await readFile(file, 'utf8')) }
+}
+
+// 默认只忘掉指定作品，不要求其工程仍可打开。
+export async function removeLibraryBinding(
+	dataDir: string,
+	workId: string,
+	closeWork?: (workId: string) => Promise<void>,
+) {
+	const binding = await libraryBinding(dataDir, workId)
+	await closeWork?.(workId)
+	await rm(binding.file)
 	return { directory: binding.directory }
+}
+
+export async function deleteLibraryProject(
+	dataDir: string,
+	workId: string,
+	confirmedDirectory: string,
+	closeWork: (workId: string) => Promise<void>,
+	onRemoved: (workId: string) => void,
+) {
+	const binding = await libraryBinding(dataDir, workId)
+	const target = binding.directory
+	const invalid = () =>
+		new LibraryError('not-a-project', '绑定位置不是可删除的有效工程文件夹')
+	if (
+		!isAbsolute(target) ||
+		target.split(/[/\\]/).includes('..') ||
+		!(await existing(() => lstat(resolve(target))))?.isDirectory()
+	)
+		throw invalid()
+	const directory = await realpath(target)
+	if (directory !== confirmedDirectory)
+		throw new LibraryError(
+			'not-a-project',
+			'工程文件夹已变化，请重新确认删除位置。',
+		)
+	const appData = relative(directory, await realpath(dataDir))
+	if (
+		dirname(directory) === directory ||
+		(!isAbsolute(appData) &&
+			appData !== '..' &&
+			!appData.startsWith(`..${sep}`))
+	)
+		throw invalid()
+
+	const identity = await lstat(directory, { bigint: true })
+	await assertRealpathContained(
+		directory,
+		join(directory, projectFiles.database),
+		'工程数据库',
+		invalid,
+	)
+	try {
+		using project = await Project.open(directory)
+		const found = await readWorkEntry(project, workId)
+		if (!found || found.work.workId !== workId)
+			throw new LibraryError('work-not-found', '绑定工程里没有这部作品')
+	} catch (error) {
+		if (error instanceof LibraryError) throw error
+		throw new LibraryError('not-a-project', '无法验证工程内容，未删除文件。')
+	}
+
+	// 以真实目录为准，包含通过别名路径绑定的卷，也包含已无法打开的旧卷绑定。
+	const related = async () => {
+		const matches = [workId]
+		const entries = await readdir(bindingsDir(dataDir), { withFileTypes: true })
+		for (const entry of entries) {
+			const id = entry.name
+			if (id === workId || !entry.isFile() || !bindingId.test(id)) continue
+			const path = await readBindingTarget(dataDir, id)
+			if (
+				path &&
+				isAbsolute(path) &&
+				(await existing(() => realpath(path))) === directory
+			)
+				matches.push(id)
+		}
+		return matches
+	}
+	const removedWorkIds = await related()
+	for (const id of removedWorkIds) await closeWork(id)
+
+	// 会话关闭可能耗时。绑定或目标在等候期间改变，就拒绝这次删除。
+	const current = await lstat(directory, { bigint: true })
+	if (
+		!current.isDirectory() ||
+		current.dev !== identity.dev ||
+		current.ino !== identity.ino ||
+		(await libraryBinding(dataDir, workId)).directory !== target ||
+		(await realpath(target)) !== directory
+	)
+		throw new LibraryError('not-a-project', '绑定工程已变化，请重新确认')
+	const latest = new Set(await related())
+	if (
+		latest.size !== removedWorkIds.length ||
+		removedWorkIds.some((id) => !latest.has(id))
+	)
+		throw new LibraryError('not-a-project', '工程的书库绑定已变化，请重新确认')
+
+	// 先删工程，文件系统拒绝时不忘任何绑定，也不发移除事件。
+	await access(dirname(directory), constants.W_OK | constants.X_OK)
+	await rm(directory, { recursive: true })
+	for (const id of removedWorkIds) {
+		await removeLibraryBinding(dataDir, id)
+		onRemoved(id)
+	}
+	return removedWorkIds
 }
 
 /**

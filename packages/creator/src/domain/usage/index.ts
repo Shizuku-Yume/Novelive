@@ -16,10 +16,15 @@ function empty(): Counts {
 }
 function add(total: Counts, usage: ProductionUsage) {
 	total.requestCount += usage.requestCount
-	total.inputTokens += usage.inputTokens
-	total.outputTokens += usage.outputTokens
-	total.cacheReadTokens += usage.cacheReadTokens
 	total.imageCount += usage.imageCount
+	if (usage.unreported) {
+		total.unreportedRequestCount =
+			(total.unreportedRequestCount ?? 0) + usage.requestCount
+	} else {
+		total.inputTokens += usage.inputTokens
+		total.outputTokens += usage.outputTokens
+		total.cacheReadTokens += usage.cacheReadTokens
+	}
 }
 
 // Local calendar arithmetic, not multiples of 24 hours (DST).

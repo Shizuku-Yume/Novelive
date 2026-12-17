@@ -17,6 +17,7 @@ import {
 	TileGrid,
 	Tooltip,
 	WorkbenchPage,
+	ZoomTile,
 } from '../../kit'
 import {
 	type PictureData,
@@ -386,10 +387,11 @@ function Choose({
 									const src = path(row.targetId)
 									return (
 										<div key={row.targetId} className={layout.selectedItem}>
-											<Tile
+											<ZoomTile
 												variant={isCast(row.kind) ? 'cover' : 'thumb'}
 												fit={isCast(row.kind) ? 'contain' : 'cover'}
 												src={src ? thumbnail(src) : undefined}
+												alt={label(row.targetId)}
 											/>
 											<span className={s.choiceMeta}>
 												<strong className={s.choiceTitle}>

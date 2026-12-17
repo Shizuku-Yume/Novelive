@@ -417,6 +417,7 @@ function EditorBody({
 				<Models
 					{...props}
 					tab={modelsTab}
+					initialProvider={params.get('provider') ?? undefined}
 					adding={addingProvider}
 					onAddingChange={setAddingProvider}
 					onTabChange={setModelsTab}

@@ -65,7 +65,34 @@ function midnight(day: string, after = false) {
 	return date.getTime()
 }
 type GroupBy = NonNullable<Filter['groupBy']>
-type Metric = keyof Report['totals']
+type Metric = Exclude<keyof Report['totals'], 'unreportedRequestCount'>
+
+function metricValue(counts: Report['totals'], metric: Metric) {
+	return metric === 'inputTokens'
+		? counts.inputTokens + counts.cacheReadTokens
+		: counts[metric]
+}
+
+type Point = {
+	value: number
+	requestCount: number
+	unreportedRequestCount?: number
+}
+
+function tokenStatus(
+	counts: Pick<Point, 'requestCount' | 'unreportedRequestCount'>,
+	metric: Metric,
+) {
+	if (
+		metric === 'requestCount' ||
+		metric === 'imageCount' ||
+		!counts.unreportedRequestCount
+	)
+		return 'reported'
+	return counts.unreportedRequestCount === counts.requestCount
+		? 'unreported'
+		: 'partial'
+}
 
 function Usage({ go }: { go: (path: string) => void }) {
 	const { t, i18n } = useTranslation('usage')
@@ -137,13 +164,36 @@ function Usage({ go }: { go: (path: string) => void }) {
 	}
 	const metrics = {
 		requestCount: t('调用次数'),
-		inputTokens: t('输入 Token'),
+		inputTokens: t('总输入 Token'),
+		cacheReadTokens: t('其中缓存读取'),
 		outputTokens: t('输出 Token'),
-		cacheReadTokens: t('缓存读取'),
 		imageCount: t('图片'),
 	}
 	const names = Object.keys(metrics) as Metric[]
 	const number = new Intl.NumberFormat(i18n.language)
+	const pointLabel = (
+		status: ReturnType<typeof tokenStatus>,
+		count: number,
+	) => {
+		if (status === 'unreported') return t('未报告')
+		const value = number.format(count)
+		return status === 'partial' ? t('{{value}}（有未报告）', { value }) : value
+	}
+	const countLabel = (counts: Report['totals'], id: Metric) =>
+		pointLabel(tokenStatus(counts, id), metricValue(counts, id))
+	const orderValue = (counts: Report['totals'], id: Metric) =>
+		tokenStatus(counts, id) === 'unreported' ? -1 : metricValue(counts, id)
+	const totalInput = result && metricValue(result.totals, 'inputTokens')
+	const cacheShare =
+		result && totalInput && !result.totals.unreportedRequestCount
+			? (result.totals.cacheReadTokens / totalInput).toLocaleString(
+					i18n.language,
+					{
+						style: 'percent',
+						maximumFractionDigits: 1,
+					},
+				)
+			: undefined
 	const date = new Intl.DateTimeFormat(
 		i18n.language,
 		interval === 'month'
@@ -165,7 +215,9 @@ function Usage({ go }: { go: (path: string) => void }) {
 				: (titles.data?.get(g.workId ?? '')?.get(g.groupKey) ?? t('未命名章'))
 		return workId ? chapter : title(g.workId) + ' · ' + chapter
 	}
-	const rows = [...(result?.groups ?? [])].sort((a, b) => b[metric] - a[metric])
+	const rows = [...(result?.groups ?? [])].sort(
+		(a, b) => orderValue(b, metric) - orderValue(a, metric),
+	)
 	// Creator omits periods without requests. Keep them on the calendar axis,
 	// using local dates to preserve DST and partial weeks/months.
 	const times: number[] = []
@@ -182,15 +234,24 @@ function Usage({ go }: { go: (path: string) => void }) {
 		}
 	}
 	const byDate = new Map(times.map((time, i) => [time, i]))
+	const emptyPoints = () =>
+		times.map<Point>(() => ({ value: 0, requestCount: 0 }))
 	const chart = rows
 		.slice(0, rows.length > 6 ? 5 : 6)
-		.map((r) => ({ id: key(r), label: label(r), values: times.map(() => 0) }))
+		.map((r) => ({ id: key(r), label: label(r), points: emptyPoints() }))
 	if (rows.length > 6)
-		chart.push({ id: 'other', label: t('其他'), values: times.map(() => 0) })
+		chart.push({ id: 'other', label: t('其他'), points: emptyPoints() })
 	for (const bucket of result?.buckets ?? []) {
 		const series = chart.find((c) => c.id === key(bucket)) ?? chart[5]
 		const i = byDate.get(bucket.since)
-		if (series && i !== undefined) series.values[i] += bucket[metric]
+		if (series && i !== undefined) {
+			const point = series.points[i]
+			point.value += metricValue(bucket, metric)
+			point.requestCount += bucket.requestCount
+			if (bucket.unreportedRequestCount)
+				point.unreportedRequestCount =
+					(point.unreportedRequestCount ?? 0) + bucket.unreportedRequestCount
+		}
 	}
 	// 第六色同时表示合并的「其他」；表头排序不改变系列与用色的对应关系。
 	const colors = new Map(rows.map((row, i) => [row, Math.min(i + 1, 6)]))
@@ -288,10 +349,23 @@ function Usage({ go }: { go: (path: string) => void }) {
 								}}
 								items={names.map((id) => ({
 									id,
-									label: metrics[id],
-									value: number.format(result.totals[id]),
+									label:
+										id === 'cacheReadTokens' && cacheShare
+											? `${metrics[id]} · ${cacheShare}`
+											: metrics[id],
+									value:
+										tokenStatus(result.totals, id) === 'unreported'
+											? t('未报告')
+											: number.format(metricValue(result.totals, id)),
+									detail:
+										tokenStatus(result.totals, id) === 'partial'
+											? t('有未报告')
+											: undefined,
 								}))}
 							/>
+							{result.totals.unreportedRequestCount && (
+								<StatusWord>{t('未报告的请求仍计入调用次数。')}</StatusWord>
+							)}
 							<div className={s.tools}>
 								<h2>{metrics[metric]}</h2>
 								{workId && (
@@ -342,7 +416,16 @@ function Usage({ go }: { go: (path: string) => void }) {
 									testId="usage-chart"
 									ariaLabel={metrics[metric]}
 									labels={times.map((time) => date.format(time))}
-									series={chart}
+									series={chart.map(({ id, label, points }) => ({
+										id,
+										label,
+										values: points.map(({ value }) => value),
+										valueLabels: result.totals.unreportedRequestCount
+											? points.map((point) =>
+													pointLabel(tokenStatus(point, metric), point.value),
+												)
+											: undefined,
+									}))}
 									kind="stacked-bar"
 									valueFormatter={number.format}
 								/>
@@ -390,13 +473,13 @@ function Usage({ go }: { go: (path: string) => void }) {
 											header: metrics[id],
 											numeric: true,
 											sortable: true,
-											sortValue: (row: Group) => row[id],
+											sortValue: (row: Group) => orderValue(row, id),
 											align: 'end' as const,
 											render: (row: Group) =>
 												id === metric ? (
-													<strong>{number.format(row[id])}</strong>
+													<strong>{countLabel(row, id)}</strong>
 												) : (
-													number.format(row[id])
+													countLabel(row, id)
 												),
 										})),
 									]}

@@ -8,6 +8,7 @@ export {
 } from './document'
 export { ProjectError } from './error'
 export {
+	deleteLibraryProject,
 	listLibrary,
 	relocateLibraryBinding,
 	removeLibraryBinding,

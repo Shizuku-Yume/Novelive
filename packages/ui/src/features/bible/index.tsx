@@ -585,7 +585,12 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				}
 				return (
 					<div key={row.id} className={s.related}>
-						<Button size="sm" variant="ghost" onClick={() => pick(id)}>
+						<Button
+							className={s.relatedName}
+							size="sm"
+							variant="ghost"
+							onClick={() => pick(id)}
+						>
 							{character && avatar(character)}
 							{names(id) ?? t('角色')}
 						</Button>

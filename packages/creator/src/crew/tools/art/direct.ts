@@ -1,5 +1,6 @@
 import {
 	arr,
+	bool,
 	map,
 	obj,
 	oneOf,
@@ -71,6 +72,7 @@ const artDirectSchema = obj({
 	chapterId: str({ minLength: 1 }),
 	sceneId: str({ minLength: 1 }),
 	directives: arr(directiveItemSchema),
+	replaceScene: opt(bool()),
 	newAssets: opt(arr(plannedAssetItemSchema)),
 	merges: opt(map(str({ minLength: 1 }))),
 })
@@ -92,7 +94,7 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 		name: 'art_direct',
 		label: '舞台调度与资产规划',
 		description:
-			'仅限分镜导演调用：校验并写入场景舞台调度指令，自动合并同义表情并登记待绘制的美术资产清单。',
+			'仅限分镜导演调用：校验并写入场景舞台调度指令，自动合并同义表情并登记待绘制的美术资产清单。默认在原有指令后追加；整场重排或返工时必须传 replaceScene: true 整体替换该场旧指令（此时 directives 为空可清空本场调度），不要在已有指令上重复追加。',
 		parameters: artDirectSchema,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -240,7 +242,8 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 			}
 
 			let sceneUpdated = false
-			if (merged.directives.length > 0) {
+			let clearedDirectives = 0
+			if (merged.directives.length > 0 || params.replaceScene === true) {
 				const ref = {
 					volumeId: ctx.volumeId,
 					workId: ctx.workId,
@@ -254,8 +257,20 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 					)
 					const baseScene = sceneScript.scenes[0]
 					if (baseScene) {
+						const sourceScene =
+							params.replaceScene === true
+								? {
+										...baseScene,
+										lines: baseScene.lines.filter(
+											(line) => line.type !== 'action',
+										),
+									}
+								: baseScene
+						if (params.replaceScene === true)
+							clearedDirectives =
+								baseScene.lines.length - sourceScene.lines.length
 						const nextScene = applyDirectivesToScene(
-							baseScene,
+							sourceScene,
 							merged.directives,
 						)
 						const formatted = formatScript([nextScene])
@@ -352,7 +367,9 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 			const textSummary = [
 				`已完成场景「${params.chapterId}/${params.sceneId}」调度规划：`,
 				sceneUpdated
-					? `已写入 ${merged.directives.length} 条舞台指令；`
+					? params.replaceScene === true
+						? `已清除 ${clearedDirectives} 条旧舞台指令，写入 ${merged.directives.length} 条；`
+						: `已写入 ${merged.directives.length} 条舞台指令；`
 					: `已校验 ${merged.directives.length} 条舞台指令；`,
 				`登记待绘制资产 ${plannedAssetIds.length} 项；`,
 				mergedCount > 0 ? `自动/显式合并同义表情 ${mergedCount} 处。` : '',

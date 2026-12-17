@@ -2015,6 +2015,41 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				project.store.getAsset(WORK_ID, 'starport/night')?.baseAssetId,
 			).toBe('starport/day')
 
+			const artScene = projectFiles.scene(ch1Ref, '00000001')
+			const addedNvs = await readFile(join(project.root, artScene), 'utf8')
+			expect(addedNvs).toContain('@bg starport/day')
+			expect(addedNvs).toContain('@show lin/default/smile center')
+
+			// 整场重排必须能替换旧调度，而不是在重复指令后继续追加。
+			const replaceRes = await directorBox.exec('art_direct', 'ad_replace', {
+				chapterId: CHAPTER_1,
+				sceneId: '00000001',
+				replaceScene: true,
+				directives: [
+					{ afterLineId: '', op: 'bg', asset: 'starport/night' },
+				],
+			})
+			expect(replaceRes.isError).toBeFalsy()
+			const replacedNvs = await readFile(join(project.root, artScene), 'utf8')
+			expect(replacedNvs).toContain('@bg starport/night')
+			expect(replacedNvs).not.toContain('@bg starport/day')
+			expect(replacedNvs).not.toContain('@show')
+			expect(replacedNvs).not.toContain('@face')
+			expect(replacedNvs).toContain('晨雾散去。 #aaaa')
+
+			// replaceScene + directives: [] 应能真正清空舞台调度。
+			const clearRes = await directorBox.exec('art_direct', 'ad_clear', {
+				chapterId: CHAPTER_1,
+				sceneId: '00000001',
+				replaceScene: true,
+				directives: [],
+			})
+			expect(clearRes.isError).toBeFalsy()
+			const clearedNvs = await readFile(join(project.root, artScene), 'utf8')
+			expect(clearedNvs).not.toContain('@bg')
+			expect(clearedNvs).not.toContain('@show')
+			expect(clearedNvs).toContain('lin: 出发吧。 #bbbb')
+
 			const writerBox = makeToolbox({
 				project,
 				workId: WORK_ID,

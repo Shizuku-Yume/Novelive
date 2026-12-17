@@ -352,6 +352,51 @@ export function listItems(
 		seq: itemSequence(project, workId),
 	}
 }
+/**
+ * 目标版本已过期、已经不可能再被展示或执行的 pending 提案不能一直占着
+ * pendingConfirmCount。读制作台概览前按「当前是否还有可操作事项」清理：
+ * 它们被其它步骤推过后只能像孤儿一样留在数据库，还会让发起会话永远停在
+ * waiting_confirm。
+ */
+export function expireStalePendingProposals(
+	project: DomainProject,
+	workId: string,
+): string[] {
+	const actionable = new Set(
+		openItems(project, workId).flatMap((item) =>
+			item.proposalId ? [item.proposalId] : [],
+		),
+	)
+	const pending = project.database
+		.prepare(
+			"SELECT proposal_id, session_id FROM proposal WHERE work_id=? AND status='pending'",
+		)
+		.all(workId) as Array<{ proposal_id: string; session_id: string }>
+	const stale = pending.filter((row) => !actionable.has(row.proposal_id))
+	if (stale.length === 0) return []
+	const now = Date.now()
+	project.store.runInTransaction(() => {
+		for (const row of stale) {
+			project.database
+				.prepare(
+					"UPDATE proposal SET status='expired', resolved_at=? WHERE proposal_id=? AND status='pending'",
+				)
+				.run(now, row.proposal_id)
+		}
+		for (const sessionId of new Set(stale.map((row) => row.session_id))) {
+			if (
+				project.store.getSession(sessionId)?.status === 'waiting_confirm' &&
+				!project.store.listProposals(workId, {
+					sessionId,
+					status: 'pending',
+				}).length
+			)
+				project.store.updateSessionStatus(sessionId, 'idle')
+		}
+	})
+	return stale.map((row) => row.proposal_id)
+}
+
 export function openItemIds(project: DomainProject, workId: string) {
 	return openItems(project, workId).map((i) => i.itemId)
 }

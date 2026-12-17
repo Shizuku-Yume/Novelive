@@ -8,6 +8,7 @@ import {
 	DomainProjectError,
 } from '../../domain'
 import { boardOverview, runningAction } from '../../domain/board'
+import { expireStalePendingProposals } from '../../domain/items'
 import { isChildSession } from '../../domain/sessions'
 import { preferences, writePreferences } from '../../domain/settings'
 import {
@@ -106,6 +107,7 @@ export const crewHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					throw new DomainProjectError('not_found', '找不到作品', input.workId)
 				}
 				const scheduler = ctx.ensureScheduler(input.workId, project)
+				expireStalePendingProposals(project, input.workId)
 				const roles = computeRoleSummaries(ctx, project, input.workId)
 				const { seriesId } = await project.read(projectFiles.series)
 				const runtime = ctx.getRoleRuntime(input.workId, project)

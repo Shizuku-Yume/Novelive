@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -42,6 +42,7 @@ import {
 	saveSceneScript,
 } from '../../../packages/creator/src/domain'
 import { listItems } from '../../../packages/creator/src/domain/items'
+import { resolveImageCapabilities } from '../../../packages/creator/src/models/image/size'
 import { noChapterModel, replayScenario } from '../../fixtures/crew-decisions'
 import {
 	artTransport,
@@ -906,10 +907,13 @@ describe('Task 48 real-run contract fixes', () => {
 			directives: [],
 			newAssets: [
 				{ id: gate, kind: 'location', base: day, description: '作坊大门' },
-				{ id: day, kind: 'location', description: '作坊日景' },
+				{ id: day, kind: 'location', base: day, description: '作坊日景' },
 			],
 		})
 		expect(planned.isError).toBeFalsy()
+		const plannedDay = project.store.getAsset(WORK_ID, day)
+		expect(plannedDay?.kind).toBe('location')
+		expect(plannedDay?.baseAssetId ?? null).toBeNull()
 		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
 		if (!chapter) throw new Error('expected fixture chapter')
 		const tasks = collectPendingChapterAssets(project, WORK_ID, chapter, false)
@@ -940,7 +944,7 @@ describe('Task 48 real-run contract fixes', () => {
 				const painted = await painter.exec('art_paint', {
 					assetId,
 					kind: 'location',
-					...(assetId === gate ? { baseAssetId: 'cangbo_workshop/dusk' } : {}),
+					baseAssetId: assetId === gate ? 'cangbo_workshop/dusk' : day,
 					subject: task.promptSummary,
 					pose: '正面全景',
 					mood: '明朗静谧',
@@ -1613,12 +1617,42 @@ it.each([false, true])(
 			})
 		const base = await replace(256)
 		const bytes = await project.readFile(base.currentContent.path)
+		const { referenceLimit } = resolveImageCapabilities(
+			undefined,
+			'gemini-2.5-flash-image',
+		)
+		expect(referenceLimit).toBe(3)
+		const styles = [1, 2, 3].map((i) => ({
+			path: `references/style-${i}.png`,
+			description: `画风${i}`,
+			assetType: 'sprite' as const,
+		}))
+		for (const ref of styles)
+			await project.writeFile(ref.path, await makeOpaquePng())
+		await project.write(projectFiles.style({ level: 'work', ...scope }), {
+			formatVersion,
+			entries: [
+				{
+					id: 'style_volume1',
+					status: 'confirmed',
+					description: '水彩',
+					references: styles,
+				},
+			],
+		})
 		let received = false
+		let roles: string[] = []
+		let compiled = ''
 		const painter = makeTools(project, 'painter', session.sessionId, {
-			async renderImage({ references }) {
-				received = references.some(
-					(r) => r.role === 'identity' && bytes.equals(r.bytes),
-				)
+			async getReferenceLimit() {
+				return referenceLimit
+			},
+			async renderImage({ references, prompt }) {
+				roles = references.map((r) => r.role)
+				compiled = prompt
+				received = references
+					.slice(0, referenceLimit)
+					.some((r) => r.role === 'identity' && bytes.equals(r.bytes))
 				if (changed) await replace(260)
 				return {
 					bytes: await makeTransparentSpritePng(),
@@ -1639,6 +1673,19 @@ it.each([false, true])(
 		expect(candidate.baseAssetId).toBe(baseAssetId)
 		expect(candidate.baseRef?.contentId).toBe(base.currentContent.contentId)
 		expect(received).toBe(true)
+		expect(roles).toEqual(['style', 'style', 'identity'])
+		expect(compiled).toContain(
+			`Image 3 is the ${baseAssetId} identity reference`,
+		)
+		const dir = `volumes/${VOLUME_ID}/works/${WORK_ID}/inputs/image-style`
+		const files = await readdir(join(project.root, dir))
+		expect(files).toHaveLength(1)
+		const snapshot = JSON.parse(
+			(await project.readFile(`${dir}/${files[0]}`)).toString('utf8'),
+		)
+		expect(
+			snapshot.references.map((r: { source: string }) => r.source),
+		).toEqual(styles.slice(0, 2).map((r) => r.path))
 		if (!candidate.baseRef) throw new Error('缺少参考快照')
 		expect((await project.readFile(candidate.baseRef.path)).equals(bytes)).toBe(
 			true,

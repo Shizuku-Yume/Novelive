@@ -282,6 +282,8 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			// 派生图的类型和基准由计划与本次冻结输入决定，不能随工具参数漂移。
 			let resolvedBaseAssetId =
 				frozen?.baseAssetId ?? existingAsset?.baseAssetId ?? params.baseAssetId
+			if (resolvedBaseAssetId === params.assetId)
+				resolvedBaseAssetId = undefined
 			if (
 				existingAsset?.kind === 'variant' ||
 				existingAsset?.kind === 'expression'
@@ -421,12 +423,16 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				? bible.location.find((item) => item.id === resolvedLocationId)
 				: undefined
 			const assembledRefs: ArtPaintReference[] = []
-			const styleLimit = Math.min(ctx.maxStyleReferences ?? 3, 3)
+			const limit = (await ctx.imageEngine.getReferenceLimit?.()) ?? Infinity
+			const styleLimit = Math.min(
+				ctx.maxStyleReferences ?? 3,
+				3,
+				Math.max(0, limit - (resolvedBaseAssetId ? 1 : 0)),
+			)
 
 			// 换装也要冻结实际送绘的身份参考，不能等候选返回后再读取当前版本。
 			let baseImage: ArtPaintReference | undefined
-			if (!derived && resolvedBaseAssetId === params.assetId)
-				resolvedBaseAssetId = undefined
+
 			if (derived || resolvedBaseAssetId) {
 				const baseAssetId =
 					resolvedBaseAssetId ??
@@ -437,6 +443,11 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 								ctx.workId,
 								params.assetId.split('/')[0],
 							))
+				if (baseAssetId === params.assetId)
+					throw new DomainProjectError(
+						'invalid_document',
+						'派生图不能引用自身作为基准。',
+					)
 				resolvedBaseAssetId = baseAssetId
 				const baseRecord = ctx.project.store.getAsset(ctx.workId, baseAssetId)
 				const baseSnapshot = frozen?.baseRef
@@ -479,7 +490,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 								snapshot.references.filter((ref) => ref.source === r.path),
 							)
 						: snapshot.references
-					for (const { source, data } of selected) {
+					for (const { source, data } of selected.slice(0, styleLimit)) {
 						const styleRef = styleEntry?.references?.find(
 							(ref) => ref.path === source,
 						)
@@ -546,7 +557,19 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				}
 			}
 
-			if (baseImage) assembledRefs.push(baseImage)
+			// 保留画风图的相对顺序，并在模型上限内为实际基准图预留一个位置。
+			if (baseImage) {
+				if (limit < 1)
+					throw new DomainProjectError(
+						'invalid_document',
+						'当前模型不支持所需的基准图。',
+					)
+				assembledRefs.splice(
+					Math.min(assembledRefs.length, limit - 1),
+					0,
+					baseImage,
+				)
+			}
 			if (frozen?.sourceCandidateId) {
 				const c = getAssetCandidate(ctx.project, frozen.sourceCandidateId)
 				if (
@@ -590,6 +613,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					bytes: await ctx.project.readFile(ref.filePath),
 				})
 			}
+			if (assembledRefs.length > limit) assembledRefs.length = limit
 			const compiledPrompt = compileArtPrompt({
 				kind: params.kind,
 				description: params.description ?? params.subject,
@@ -621,9 +645,12 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					await ctx.project.writeFile(baseRef.path, baseImage.bytes, signal)
 				}
 			}
-			const styleSnapshotRef =
-				frozen?.styleSnapshotRef ??
-				(await saveStyleSnapshot(ctx, styleEntry, assembledRefs, signal))
+			const styleSnapshotRef = await saveStyleSnapshot(
+				ctx,
+				styleEntry,
+				assembledRefs,
+				signal,
+			)
 			const targetRevision =
 				frozen?.assetRevision ??
 				ctx.project.store.getAsset(ctx.workId, params.assetId)?.revision ??

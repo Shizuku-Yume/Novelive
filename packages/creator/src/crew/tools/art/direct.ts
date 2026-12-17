@@ -310,7 +310,7 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 					asset.kind === 'location' || asset.kind === 'variant'
 						? (asset.locationId ?? firstSeg)
 						: asset.locationId
-				const inferredBase =
+				const requestedBase =
 					asset.base ??
 					(asset.kind === 'expression'
 						? `${assetPrefixOf(asset.id)}/neutral`
@@ -321,6 +321,8 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 									resolvedLocationId,
 								)
 							: undefined)
+				const inferredBase =
+					requestedBase === asset.id ? undefined : requestedBase
 				signal?.throwIfAborted()
 				ctx.project.store.upsertAsset({
 					workId: ctx.workId,

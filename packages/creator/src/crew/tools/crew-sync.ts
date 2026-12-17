@@ -57,17 +57,7 @@ const ROLE_LABELS: Record<CrewRole, string> = {
 	art_supervisor: '美术总监',
 }
 
-const DOWNSTREAM_ACTIONS = [
-	'restage_chapter',
-	'redraw_chapter_assets',
-	'redraw_character_sprites',
-	're_review_chapter',
-] as const
-
-const DOWNSTREAM_ACTION_LABELS: Record<
-	(typeof DOWNSTREAM_ACTIONS)[number],
-	string
-> = {
+const DOWNSTREAM_ACTION_LABELS: Record<string, string> = {
 	restage_chapter: '重排章节舞台调度',
 	redraw_chapter_assets: '重绘章节关联美术资产',
 	redraw_character_sprites: '重绘角色立绘及差分',
@@ -208,7 +198,7 @@ interface SyncReportDetails {
 }
 
 const proposeDownstreamSchema = obj({
-	actionKind: oneOf(DOWNSTREAM_ACTIONS),
+	actionKind: str({ minLength: 1 }),
 	targetKind: oneOf(PROPOSAL_TARGET_KINDS),
 	targetId: str({ minLength: 1 }),
 	title: opt(str({ minLength: 1 })),
@@ -492,7 +482,7 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 		name: 'crew_propose_downstream',
 		label: '提请下游重跑确认',
 		description:
-			'当当前修改影响其他角色负责的下游内容时，向总控制片提交持久化确认提案卡片，由创作者确认后再调度执行。actionKind 仅可使用 restage_chapter、redraw_chapter_assets、redraw_character_sprites 或 re_review_chapter。',
+			'当当前修改影响其他角色负责的下游内容时，向总控制片提交持久化确认提案卡片，由创作者确认后再调度执行。',
 		parameters: proposeDownstreamSchema,
 		executionMode: 'sequential',
 		replay: 'never',

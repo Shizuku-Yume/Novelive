@@ -434,7 +434,7 @@ export function approveBatch(p: DomainProject, proposal: ProposalRecord) {
 }
 export function freezeLegacy(p: DomainProject, proposal: ProposalRecord) {
 	const kind = actions.find((a) => a === proposal.actionKind)
-	if (!kind) invalid('该提案的动作类型不受支持，无法创建返工计划。')
+	if (!kind) return
 	const { workId, targetId, proposalId } = proposal
 	const id =
 		kind === 'resynthesize_volume'

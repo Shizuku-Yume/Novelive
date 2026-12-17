@@ -175,17 +175,6 @@ function compileAction(
 			const asset = resolve(input, ['character', 'expression'], slot)
 			if (asset) {
 				const [character, costume] = asset.id.split('/')
-				for (const [key, sprite] of cast) {
-					if (key !== slot && sprite.character === character) {
-						report(
-							'E_STAGE',
-							line,
-							`角色「${character}」已在 ${key} 槽位，不能同时占两个槽位。`,
-							'要调整站位请用 @move，或先 @hide 再重新 @show。',
-						)
-						break
-					}
-				}
 				cast.set(slot, { character, costume })
 			}
 			break

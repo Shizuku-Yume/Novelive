@@ -390,7 +390,7 @@ export function expireStalePendingProposals(
 		const route = item
 			? (JSON.parse(item.owner_route) as Record<string, unknown>)
 			: undefined
-		if (!item || item.status !== 'open' || item.superseded_by) {
+		if (item?.status !== 'open' || item?.superseded_by) {
 			stale.push(row)
 			continue
 		}

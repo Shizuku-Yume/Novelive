@@ -29,14 +29,9 @@ async function reviewScriptFingerprint(
 		// 审校也会要求修改布景、站位等舞台指令（@bg/@show）。reviewScript
 		// 为了不把纯排版改动算作返修而只含文本；恢复指纹若也只看文本，
 		// 只改舞台指令后的「继续复审」会把修改误判成“剧本没有变化”。
-		stage: scenes.map(({ sceneId, parsed }) => ({
-			sceneId,
-			actions: parsed.map((scene) =>
-				scene.lines
-					.filter((line) => line.type === 'action')
-					.map(({ name, args }) => ({ name, args })),
-			),
-		})),
+		// 采用场景原文还能保留动作与对白的相对位置：把同一个 @show 从一句
+		// 前移到句后也会被识别为真实修改，而不是只看「动作清单」。
+		source: scenes.map(({ sceneId, source }) => ({ sceneId, source })),
 	})
 }
 

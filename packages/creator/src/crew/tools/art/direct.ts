@@ -79,6 +79,17 @@ const artDirectSchema = obj({
 
 type ArtDirectArgs = Static<typeof artDirectSchema>
 
+// art_direct 只能写回这六种舞台指令；replaceScene 时不能把 @move、镜头、
+// 粒子等既有演出一并删掉——那些动作及其锚点必须原样保留。
+const REPLACEABLE_ACTION_NAMES = new Set([
+	'bg',
+	'show',
+	'hide',
+	'face',
+	'costume',
+	'cg',
+])
+
 interface ArtDirectDetails {
 	chapterId: string
 	sceneId: string
@@ -262,7 +273,9 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 								? {
 										...baseScene,
 										lines: baseScene.lines.filter(
-											(line) => line.type !== 'action',
+											(line) =>
+												line.type !== 'action' ||
+												!REPLACEABLE_ACTION_NAMES.has(line.name),
 										),
 									}
 								: baseScene

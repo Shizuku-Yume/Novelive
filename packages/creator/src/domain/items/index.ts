@@ -367,12 +367,31 @@ export function expireStalePendingProposals(
 			item.proposalId ? [item.proposalId] : [],
 		),
 	)
+	// 一个 gate 的多个 part 可能各有 pending 提案，但 currentProposal 对同一
+	// crew_item 只能展示其中一条；其余已归属到 ready part 的提案仍可逐个处理，
+	// 不能因为不在 openItems 的那一条里就判为过期。
+	const gateValid = new Set(
+		(
+			project.database
+				.prepare(
+					`SELECT p.proposal_id FROM proposal p
+					 JOIN workflow_gate g ON g.gate_id=p.gate_id AND g.work_id=p.work_id
+					 JOIN gate_part part ON part.gate_id=g.gate_id AND part.part_id=p.part_id
+					 WHERE p.work_id=? AND p.status='pending' AND g.status='waiting'
+					 AND part.status='ready' AND part.proposal_id=p.proposal_id
+					 AND part.target_ref=p.result_ref AND part.result_revision=p.result_revision`,
+				)
+				.all(workId) as Array<{ proposal_id: string }>
+		).map((row) => row.proposal_id),
+	)
 	const pending = project.database
 		.prepare(
 			"SELECT proposal_id, session_id FROM proposal WHERE work_id=? AND status='pending'",
 		)
 		.all(workId) as Array<{ proposal_id: string; session_id: string }>
-	const stale = pending.filter((row) => !actionable.has(row.proposal_id))
+	const stale = pending.filter(
+		(row) => !actionable.has(row.proposal_id) && !gateValid.has(row.proposal_id),
+	)
 	if (stale.length === 0) return []
 	const now = Date.now()
 	project.store.runInTransaction(() => {

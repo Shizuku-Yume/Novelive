@@ -1266,6 +1266,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						<KvRow
 							key={c.chapterId}
 							labelWidth="wide"
+							align="start"
 							label={title(c.chapterId)}
 						>
 							{text(display(c.progress), t('分卷大纲'), {
@@ -1277,7 +1278,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						</KvRow>
 					))}
 					{body.location.map((c) => (
-						<KvRow key={c.id} label={c.name}>
+						<KvRow key={c.id} label={c.name} align="start">
 							{text(c.description, t('地点'), {
 								kind: 'location',
 								id: c.id,
@@ -1286,7 +1287,11 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						</KvRow>
 					))}
 					{body.relation.map((c) => (
-						<KvRow key={c.id} label={[names(c.from), names(c.to)].join(' · ')}>
+						<KvRow
+							key={c.id}
+							label={[names(c.from), names(c.to)].join(' · ')}
+							align="start"
+						>
 							{text(c.description, t('相关角色'), {
 								kind: 'relation',
 								id: c.id,
@@ -1296,7 +1301,12 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					))}
 					{body.timeline.length > 0 && <h3>{t('时间线')}</h3>}
 					{body.timeline.map((c) => (
-						<KvRow key={c.id} labelWidth="wide" label={title(c.chapterId)}>
+						<KvRow
+							key={c.id}
+							labelWidth="wide"
+							label={title(c.chapterId)}
+							align="start"
+						>
 							{text(
 								[c.storyTime, c.event].filter(Boolean).join(' '),
 								t('时间线'),
@@ -1311,7 +1321,12 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					))}
 					{body.foreshadowing.length > 0 && <h3>{t('伏笔')}</h3>}
 					{body.foreshadowing.map((c) => (
-						<KvRow key={c.id} labelWidth="wide" label={title(c.plantedChapter)}>
+						<KvRow
+							key={c.id}
+							labelWidth="wide"
+							label={title(c.plantedChapter)}
+							align="start"
+						>
 							{text(c.description, t('伏笔'), {
 								kind: 'foreshadowing',
 								id: c.id,

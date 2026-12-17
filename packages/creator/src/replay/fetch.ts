@@ -266,6 +266,32 @@ function replayFetch(
 		)
 		if (rows.length === 0) {
 			if (mode === 'strict') {
+				if (process.env.CI || process.env.NL_REPLAY_MISSING_LOG) {
+					const body = await request
+						.clone()
+						.json()
+						.catch(() => undefined)
+					const tools = Array.isArray(body?.tools)
+						? body.tools.map((tool: unknown) => {
+								const entry = tool as {
+									name?: string
+									function?: { name?: string }
+								}
+								return entry.function?.name ?? entry.name
+							})
+						: undefined
+					console.error(
+						'NOVELIVE_REPLAY_REQUEST',
+						JSON.stringify({
+							key: identity.key,
+							method: identity.method,
+							reqHash: identity.reqHash,
+							path: new URL(request.url).pathname,
+							model: body?.model,
+							tools,
+						}),
+					)
+				}
 				const message = `Missing strict replay cassette: ${identity.method} ${identity.key} (${directory})`
 				if (
 					options.reportMissing !== false &&

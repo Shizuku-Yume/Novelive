@@ -33,9 +33,11 @@ import {
 	findOrCreateAssetSessions,
 } from '../../../packages/creator/src/crew/workflow'
 import {
+	adoptFormalAssetCandidate,
 	DomainProject,
 	listAssetCandidates,
 	readSceneScript,
+	replaceAssetWithLocalUpload,
 	resolveInheritedAssetRegistry,
 	saveSceneScript,
 } from '../../../packages/creator/src/domain'
@@ -1583,3 +1585,73 @@ describe('71 首章主要角色造型', () => {
 		)
 	})
 })
+
+it.each([false, true])(
+	'跨造型基准图按绘制前的内容校验，绘制时换图=%s',
+	async (changed) => {
+		const project = await createFixtureProject('outfit-reference')
+		const session = project.store.createSession({
+			workId: WORK_ID,
+			role: 'painter',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '造型参考',
+			origin: 'pipeline',
+		})
+		const baseAssetId = 'jiang_xiaoman/default/neutral'
+		const assetId = 'jiang_xiaoman/coat/neutral'
+		const scope = { workId: WORK_ID, volumeId: VOLUME_ID }
+		const replace = async (width: number) =>
+			replaceAssetWithLocalUpload(project, {
+				...scope,
+				kind: 'character',
+				assetId: baseAssetId,
+				targetRevision:
+					project.store.getAsset(WORK_ID, baseAssetId)?.revision ?? 0,
+				metadata: { characterId: 'jiang_xiaoman', outfitId: 'default' },
+				imageData: await makeTransparentSpritePng(width),
+			})
+		const base = await replace(256)
+		const bytes = await project.readFile(base.currentContent.path)
+		let received = false
+		const painter = makeTools(project, 'painter', session.sessionId, {
+			async renderImage({ references }) {
+				received = references.some(
+					(r) => r.role === 'identity' && bytes.equals(r.bytes),
+				)
+				if (changed) await replace(260)
+				return {
+					bytes: await makeTransparentSpritePng(),
+					mimeType: 'image/png',
+				}
+			},
+		})
+		const result = await painter.exec('art_paint', {
+			assetId,
+			baseAssetId,
+			kind: 'character',
+			subject: '江小满穿冬衣',
+			pose: '正面站立',
+			mood: '平静',
+		})
+		expect(result.isError, readFirstText(result)).toBeFalsy()
+		const [candidate] = listAssetCandidates(project, WORK_ID, assetId)
+		expect(candidate.baseAssetId).toBe(baseAssetId)
+		expect(candidate.baseRef?.contentId).toBe(base.currentContent.contentId)
+		expect(received).toBe(true)
+		if (!candidate.baseRef) throw new Error('缺少参考快照')
+		expect((await project.readFile(candidate.baseRef.path)).equals(bytes)).toBe(
+			true,
+		)
+		const adopt = adoptFormalAssetCandidate(project, {
+			...scope,
+			assetId,
+			candidateId: readVersionId(result),
+		})
+		if (changed) await expect(adopt).rejects.toThrow(/基准图已变/)
+		else
+			await expect(adopt).resolves.toMatchObject({
+				asset: { assetId, status: 'drawn' },
+			})
+	},
+)

@@ -423,7 +423,11 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			const assembledRefs: ArtPaintReference[] = []
 			const styleLimit = Math.min(ctx.maxStyleReferences ?? 3, 3)
 
-			if (derived) {
+			// 换装也要冻结实际送绘的身份参考，不能等候选返回后再读取当前版本。
+			let baseImage: ArtPaintReference | undefined
+			if (!derived && resolvedBaseAssetId === params.assetId)
+				resolvedBaseAssetId = undefined
+			if (derived || resolvedBaseAssetId) {
 				const baseAssetId =
 					resolvedBaseAssetId ??
 					(params.kind === 'expression'
@@ -454,13 +458,16 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						},
 					)
 				}
-				assembledRefs.push({
+				baseImage = {
 					path: basePath,
-					role: 'base',
-					label: `${baseAssetId} base image`,
+					role: derived ? 'base' : 'identity',
+					label: derived
+						? `${baseAssetId} base image`
+						: `${baseAssetId} identity reference`,
 					bytes: baseBytes,
-				})
-			} else {
+				}
+			}
+			if (!derived) {
 				if (snapshot) {
 					const sources = selectStyleRefsForKind(
 						styleEntry,
@@ -539,6 +546,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				}
 			}
 
+			if (baseImage) assembledRefs.push(baseImage)
 			if (frozen?.sourceCandidateId) {
 				const c = getAssetCandidate(ctx.project, frozen.sourceCandidateId)
 				if (
@@ -603,7 +611,6 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				retryNote: params.retryNote,
 			})
 
-			const baseImage = assembledRefs.find((ref) => ref.role === 'base')
 			const inputDir = `volumes/${ctx.volumeId}/works/${ctx.workId}/inputs`
 			const baseRef = baseImage?.bytes
 				? contentRefForBytes(baseImage.path, baseImage.bytes)

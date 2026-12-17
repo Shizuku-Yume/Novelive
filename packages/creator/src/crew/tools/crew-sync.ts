@@ -488,6 +488,10 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 		replay: 'never',
 		async execute(_toolCallId, params: ProposeDownstreamArgs, signal) {
 			const cleanReason = readableSummary(params.reason)
+			// 保留已有英文动作别名（包括旧版自定义调用）；不能用中文描述
+			// 自造无法创建返工计划的 actionKind。
+			if (/[぀-ヿ㐀-䶿一-鿿豈-﫿]/u.test(params.actionKind))
+				throw new Error('actionKind 必须是英文动作编号，不能使用中文描述。')
 			if (!cleanReason) throw new Error('请填写创作者可读的提请原因。')
 			const actionLabel =
 				DOWNSTREAM_ACTION_LABELS[params.actionKind] ??

@@ -92,7 +92,7 @@ export const directStepExecutor: StepExecutor = {
 			volumeId: chapter.volumeId,
 			session: directorSession,
 			prompt: {
-				text: `请完成章节「${chapter.title}」（${chapter.chapterId}）的舞台分镜调度：先调用 script_read_chapter 与 assets_read 了解现有剧本与美术资源，再调用 art_direct 为各场景编排背景、立绘站位、表情切换与 CG 指令并登记待绘制的新资产。`,
+				text: `请完成章节「${chapter.title}」（${chapter.chapterId}）的舞台分镜调度：先调用 script_read_chapter 与 assets_read 了解现有剧本与美术资源，再调用 art_direct 为各场景编排背景、立绘站位、表情切换与 CG 指令并登记待绘制的新资产。若该场已有旧调度需要重排（有重复、冲突或返工），请一次传 replaceScene: true 和完整的新指令集整体替换，不要继续追加。`,
 				displaySummary: `编排第 ${chapter.seq} 章「${chapter.title}」舞台分镜与图清单`,
 			},
 			chapterId: chapter.chapterId,

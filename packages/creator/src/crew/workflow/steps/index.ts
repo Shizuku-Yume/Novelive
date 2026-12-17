@@ -44,6 +44,7 @@ export {
 export {
 	extractLatestReviewVerdict,
 	formatReviewRevisionPrompt,
+	type ReviewDownstreamProposal,
 	type ReviewRoundOutcome,
 	reviewStepExecutor,
 } from './review'

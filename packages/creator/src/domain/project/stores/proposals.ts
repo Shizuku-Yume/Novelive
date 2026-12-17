@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type {
 	ProposalRecord,
@@ -256,6 +256,95 @@ export class ProposalStore extends CapabilityStore {
 			reason: 'already_resolved',
 			currentStatus: existing.status,
 		}
+	}
+
+	rebasePendingProposal(
+		proposalId: string,
+		expect: number,
+		targetRevision: number,
+	): boolean {
+		const pending = this.db
+			.prepare(
+				`SELECT work_id, target_kind, target_id FROM proposal
+				WHERE proposal_id = ? AND status = 'pending' AND target_revision = ?`,
+			)
+			.get(proposalId, expect) as
+			| { work_id: string; target_kind: string; target_id: string }
+			| undefined
+		if (
+			!pending ||
+			pending.target_kind !== 'chapter' ||
+			targetRevision <= expect
+		)
+			return false
+		const workId = pending.work_id
+		const chapterId = pending.target_id
+		const batch = this.db
+			.prepare(
+				'SELECT batch_id, preview FROM rework_batch WHERE proposal_id = ? AND work_id = ?',
+			)
+			.get(proposalId, workId) as
+			| { batch_id: string; preview: string }
+			| undefined
+		if (!batch) return false
+		const plan = JSON.parse(batch.preview) as {
+			frozenTargets: Array<{
+				inputRef: { chapterId?: string; inputChapterRevision?: number }
+			}>
+			[key: string]: unknown
+		}
+		let changed = false
+		for (const target of plan.frozenTargets) {
+			if (
+				target.inputRef.chapterId === chapterId &&
+				target.inputRef.inputChapterRevision === expect
+			) {
+				target.inputRef = {
+					...target.inputRef,
+					inputChapterRevision: targetRevision,
+				}
+				changed = true
+			}
+		}
+		if (!changed) return false
+		// 只能对齐审校确认的章节锚点，不能改写素材依据和返工范围。
+		// result_revision、proposal.target 与 rework_* 必须一起更新，因为
+		// validateDecision 和 stillCurrent 分别读两侧版本，不同步仍会判过期。
+		const nextPlan = {
+			...plan,
+			previewRef: createHash('sha256')
+				.update(JSON.stringify({ ...plan, frozenTargets: plan.frozenTargets }))
+				.digest('hex'),
+		}
+		this.transaction(() => {
+			this.db
+				.prepare(`UPDATE proposal
+					SET target_revision = ?, result_revision = ?,
+					result_ref = json_object('id', target_id, 'kind', 'chapter', 'revision', ?),
+					summary_json = json_set(summary_json, '$.payload.frozenTargets', json(?))
+					WHERE proposal_id = ? AND status = 'pending' AND target_revision = ?`)
+				.run(
+					targetRevision,
+					targetRevision,
+					targetRevision,
+					JSON.stringify(plan.frozenTargets),
+					proposalId,
+					expect,
+				)
+			this.db
+				.prepare(
+					'UPDATE rework_batch SET preview = ? WHERE batch_id = ? AND work_id = ?',
+				)
+				.run(JSON.stringify(nextPlan), batch.batch_id, workId)
+			this.db
+				.prepare(`UPDATE rework_target
+					SET input_ref = json_set(input_ref, '$.inputChapterRevision', ?)
+					WHERE batch_id = ? AND work_id = ? AND status = 'proposed'
+					AND json_extract(input_ref, '$.chapterId') = ?
+					AND json_extract(input_ref, '$.inputChapterRevision') = ?`)
+				.run(targetRevision, batch.batch_id, workId, chapterId, expect)
+		})
+		return true
 	}
 
 	getTargetRevision(

@@ -311,6 +311,18 @@ export class ProjectStore {
 		return this.proposals.rejectProposal(proposalId, now)
 	}
 
+	rebasePendingProposal(
+		proposalId: string,
+		expect: number,
+		targetRevision: number,
+	): boolean {
+		return this.proposals.rebasePendingProposal(
+			proposalId,
+			expect,
+			targetRevision,
+		)
+	}
+
 	getTargetRevision(
 		workId: string,
 		targetKind: ProposalTargetKind,

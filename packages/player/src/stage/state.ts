@@ -69,6 +69,11 @@ export function direct(state: StageState, action: CompiledAction): StageState {
 								},
 								layer: Object.keys(slotX).indexOf(slot),
 							}
+			// 同一份素材在别处重复 @show 按换位处理，不再绘成双立绘。
+			// 旧稿没有被编译拒绝，播放时统一收敛到最新目标槽。
+			for (const [key, sprite] of Object.entries(next.sprites))
+				if (key !== slot && sprite.assetId === asset)
+					delete next.sprites[key as StageSlot]
 			break
 		case 'face':
 		case 'costume':

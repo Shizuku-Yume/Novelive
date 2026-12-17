@@ -12,6 +12,8 @@ import { canReusePipelineStep } from '../recovery'
 import {
 	completeAppliedReview,
 	completedReview,
+	reviewDownstreamWaitImpact,
+	reviewDownstreamWaitReason,
 	recordReviewRecovery,
 	requireReviewVersion,
 	reviewRecoveryReason,
@@ -37,6 +39,18 @@ export interface ReviewRoundOutcome {
 	summary: string
 	returnSummary?: string
 	requiredFixes: ReviewRequiredFix[]
+	/** 本轮是否有成功的 review_return_to_writer 回执。 */
+	returnedToWriter: boolean
+	/** 同一轮执行中成功提交的 crew_propose_downstream 确认提案。 */
+	downstreamProposals: ReviewDownstreamProposal[]
+}
+
+export interface ReviewDownstreamProposal {
+	proposalId: string
+	actionKind: string
+	targetKind: string
+	targetId: string
+	targetRevision: number
 }
 
 /** A status card or an assistant's “pass” isn't a signed review. Only
@@ -49,6 +63,7 @@ export function extractLatestReviewVerdict(
 ): ReviewRoundOutcome | undefined {
 	let submission: ReviewSubmitDetails['record']
 	let returned: ReviewReturnToWriterDetails | undefined
+	const downstreamProposals = new Map<string, ReviewDownstreamProposal>()
 	const entries = project.store.listSessionEntries(reviewerSessionId)
 	// 包括复用在内，只读最后一次实际审稿执行的回执；不能借上一轮的退回单。
 	const executionId = entries.findLast(
@@ -71,10 +86,35 @@ export function extractLatestReviewVerdict(
 			!isPlainRecord(message) ||
 			message.role !== 'toolResult' ||
 			message.isError === true ||
-			!isPlainRecord(message.details) ||
-			message.details.chapterId !== chapterId ||
-			message.details.ok !== true
+			!isPlainRecord(message.details)
 		)
+			continue
+		// 下游确认提案不是按章节的回执：成功时 details.proposal 是持久化后的
+		// ProposalRecord（没有 chapterId/ok 字段）。只认同一轮 execution 的成功回执。
+		if (message.toolName === 'crew_propose_downstream') {
+			const proposal = message.details.proposal
+			if (
+				!isPlainRecord(proposal) ||
+				typeof proposal.proposalId !== 'string' ||
+				!proposal.proposalId ||
+				typeof proposal.actionKind !== 'string' ||
+				typeof proposal.targetKind !== 'string' ||
+				typeof proposal.targetId !== 'string'
+			)
+				continue
+			downstreamProposals.set(proposal.proposalId, {
+				proposalId: proposal.proposalId,
+				actionKind: proposal.actionKind,
+				targetKind: proposal.targetKind,
+				targetId: proposal.targetId,
+				targetRevision:
+					typeof proposal.targetRevision === 'number'
+						? proposal.targetRevision
+						: 0,
+			})
+			continue
+		}
+		if (message.details.chapterId !== chapterId || message.details.ok !== true)
 			continue
 		if (message.toolName === 'review_return_to_writer') {
 			returned = message.details as unknown as ReviewReturnToWriterDetails
@@ -88,16 +128,23 @@ export function extractLatestReviewVerdict(
 	const verdict = submission?.verdict ?? 'revise'
 	const requiredFixes = new Map<string, ReviewRequiredFix>()
 	if (verdict === 'revise') {
-		for (const fix of [
-			...(returned?.requiredFixes ?? []),
-			...(submission?.issues.map((issue) => ({
-				sceneId: issue.sceneId,
-				lineId: issue.lineId,
-				sourceParagraphId: issue.sourceParagraphId,
-				issue: issue.description,
-				guidance: issue.suggestion,
-			})) ?? []),
-		]) {
+		// 提交了下游确认提案时，审校已经把问题分流：编剧只接收
+		// review_return_to_writer 明确退回的修改项（没有退回单就一项也没有）。
+		// 没有下游提案时保持原有兜底：review_submit.issues 仍并入编剧返修单。
+		const fixes =
+			downstreamProposals.size > 0
+				? (returned?.requiredFixes ?? [])
+				: [
+						...(returned?.requiredFixes ?? []),
+						...(submission?.issues.map((issue) => ({
+							sceneId: issue.sceneId,
+							lineId: issue.lineId,
+							sourceParagraphId: issue.sourceParagraphId,
+							issue: issue.description,
+							guidance: issue.suggestion,
+						})) ?? []),
+					]
+		for (const fix of fixes) {
 			const key = JSON.stringify([
 				fix.sceneId,
 				fix.lineId,
@@ -116,6 +163,8 @@ export function extractLatestReviewVerdict(
 			? { returnSummary: returned.summary }
 			: {}),
 		requiredFixes: [...requiredFixes.values()],
+		returnedToWriter: Boolean(returned),
+		downstreamProposals: [...downstreamProposals.values()],
 	}
 }
 
@@ -372,6 +421,39 @@ export const reviewStepExecutor: StepExecutor = {
 			)
 			if (consumed.result) return consumed.result
 			const { outcome } = consumed
+			// 审校把问题交给了下游确认提案，却没有 review_return_to_writer：
+			// 本轮没有编剧应改的退回单，不能拿 review_submit.issues 兜底让编剧重写。
+			// 登记复审恢复事项并停机等待：下游确认并改完舞台/素材（剧本指纹变化）
+			// 后「继续复审」才会重新审校，同一个审校结论不会被反复当文本返修。
+			if (
+				outcome?.verdict === 'revise' &&
+				!outcome.returnedToWriter &&
+				outcome.downstreamProposals.length > 0
+			) {
+				const detail = reviewDownstreamWaitReason
+				const itemId = await recordReviewRecovery(
+					ctx.project,
+					chapter,
+					reviewerSession.sessionId,
+					revision,
+					ctx.productionTaskId,
+					signal,
+					{ reason: detail, impact: reviewDownstreamWaitImpact },
+				)
+				ctx.project.store.updateChapterStatus(
+					workId,
+					chapter.chapterId,
+					'needs_attention',
+				)
+				ctx.project.store.updateWorkStatus(workId, 'needs_attention')
+				ctx.emit({ type: 'work_needs_attention', workId, detail, itemId })
+				return {
+					haltOutcome: { status: 'needs_attention', detail },
+					needsAttention: true,
+					ran: true,
+					session: reviewerSession,
+				}
+			}
 			const writerEnabled = isStepEnabled(chapterPlan, 'chapter_write')
 			const equivalent =
 				outcome && writerEnabled && rejectedInputs.has(reviewHash)
@@ -419,7 +501,30 @@ export const reviewStepExecutor: StepExecutor = {
 				?.progress?.validatedOutputRef
 			if (!isPlainRecord(saved) || typeof saved.revision !== 'number')
 				throw new Error('未找到本轮编剧返修交付的剧本版本。')
-			revision = saved.revision
+			// 本轮同时提交了舞台/素材下游提案时，编剧改稿会推进章节 revision。
+			// 把刚提交、仍是本轮审校所看版本的下游提案对齐到新 revision，避免它
+			// 刚提交就因目标版本过期而失效；已处理、已过期或目标不是本章的不动。
+			const nextRevision = saved.revision
+			if (
+				nextRevision !== revision &&
+				ctx.project.store.getChapter(workId, chapterId)?.revision ===
+					nextRevision
+			) {
+				for (const proposal of outcome.downstreamProposals) {
+					if (
+						proposal.targetKind !== 'chapter' ||
+						proposal.targetId !== chapterId ||
+						proposal.targetRevision !== revision
+					)
+						continue
+					ctx.project.store.rebasePendingProposal(
+						proposal.proposalId,
+						revision,
+						nextRevision,
+					)
+				}
+			}
+			revision = nextRevision
 		}
 
 		chapterPlan = evaluateChapterPlan(ctx.project, workId, chapter)

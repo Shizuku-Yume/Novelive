@@ -165,6 +165,23 @@ describe('stage direction state', () => {
 			{},
 		)
 	})
+	it('moves the same portrait asset into its new slot instead of duplicating it', () => {
+		const state = direct(
+			emptyStage(),
+			action('show', { slot: 'center' }, [
+				{ id: 'lu_xingzhou/casual/neutral', slot: 'center' },
+			]),
+		)
+		const moved = direct(
+			state,
+			action('show', { slot: 'left' }, [
+				{ id: 'lu_xingzhou/casual/neutral', slot: 'left' },
+			]),
+		)
+		expect(moved.sprites.center).toBeUndefined()
+		expect(moved.sprites.left?.assetId).toBe('lu_xingzhou/casual/neutral')
+	})
+
 	it('applies intent directions idempotently without accumulating camera offsets', () => {
 		let state = emptyStage()
 		for (const cue of [

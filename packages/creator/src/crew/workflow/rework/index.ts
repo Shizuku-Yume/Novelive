@@ -196,7 +196,7 @@ async function roleWork(
 	}
 	const prompt =
 		role === 'director'
-			? '请用 art_direct 调整本章调度。'
+			? '请用 art_direct 调整本章调度。整场重排时请用 replaceScene: true 一次性替换本场景的旧舞台指令，避免重复追加。'
 			: role === 'reviewer'
 				? '请用 review_submit 重新审校本章。'
 				: '请用 bible_write 只重新综合本卷大纲。'

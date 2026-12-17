@@ -11,7 +11,7 @@ import {
 	DomainProjectError,
 	type SessionRecord,
 } from '../../domain/project'
-import { withChapterWriteLock } from '../../domain/script'
+import { readChapterScripts, withChapterWriteLock } from '../../domain/script'
 import { computeStepInputHash } from './fingerprints'
 import { evaluateChapterPlan, isStepEnabled } from './plan'
 import { reviewScript } from './review-script'
@@ -20,11 +20,27 @@ async function reviewScriptFingerprint(
 	project: DomainProject,
 	chapter: ChapterRef,
 ) {
-	return computeStepInputHash({ script: await reviewScript(project, chapter) })
+	const [script, { scenes }] = await Promise.all([
+		reviewScript(project, chapter),
+		readChapterScripts(project, chapter),
+	])
+	return computeStepInputHash({
+		script,
+		// 审校也会要求修改布景、站位等舞台指令（@bg/@show）。reviewScript
+		// 为了不把纯排版改动算作返修而只含文本；恢复指纹若也只看文本，
+		// 只改舞台指令后的「继续复审」会把修改误判成“剧本没有变化”。
+		// 采用场景原文还能保留动作与对白的相对位置：把同一个 @show 从一句
+		// 前移到句后也会被识别为真实修改，而不是只看「动作清单」。
+		source: scenes.map(({ sceneId, source }) => ({ sceneId, source })),
+	})
 }
 
 export const reviewRecoveryKind = 'review_recovery'
 export const reviewRecoveryReason = '本章审稿重复要求返修，但剧本没有变化。'
+export const reviewDownstreamWaitReason =
+	'审校只提出了舞台或素材等下游问题，已提交下游确认提案；本轮不交编剧改稿，请确认提案并在下游修改后继续复审。'
+export const reviewDownstreamWaitImpact =
+	'确认下游提案；待导演或画师按提案处理后再继续复审。'
 
 function recoveryItem(
 	project: DomainProject,
@@ -79,6 +95,7 @@ export async function recordReviewRecovery(
 	reviewedRevision: number,
 	taskId?: string,
 	signal?: AbortSignal,
+	copy?: { reason?: string; impact?: string },
 ) {
 	const { workId, chapterId } = chapter
 	return withChapterWriteLock(project, workId, chapterId, async () => {
@@ -104,8 +121,8 @@ export async function recordReviewRecovery(
 			blockingScope: taskId ? 'task' : 'none',
 			blockedIds: taskId ? [taskId] : [],
 			target: { kind: 'chapter', id: chapterId, chapterId, revision },
-			reason: reviewRecoveryReason,
-			impact: '查看审稿要求，应用本章修改后再复审。',
+			reason: copy?.reason ?? reviewRecoveryReason,
+			impact: copy?.impact ?? '查看审稿要求，应用本章修改后再复审。',
 			ownerRoute: {
 				workId,
 				itemId,
@@ -196,6 +213,9 @@ export async function resumeAppliedReview(
 					reviewAcceptedScriptHash: script,
 				},
 			})
+			// 本轮只改了舞台指令时，review 的文本输入指纹不变，审校会话的
+			// input_hash 仍会命中旧结论的复用；清零后才会真正重新审校。
+			project.store.setSessionInputHash(reviewer.sessionId, null)
 			finishItem(
 				project,
 				workId,

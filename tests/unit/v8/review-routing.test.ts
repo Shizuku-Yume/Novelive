@@ -6,9 +6,9 @@ import {
 import { kernelSse, kernelSseTurn, textSse } from '../../fixtures/kernel-sse'
 import { chapterId, volumeId, workId } from '../../fixtures/v8-k6'
 import {
+	type Recording,
 	recorded,
 	writerReply,
-	type Recording,
 } from '../../fixtures/writer-runtime'
 
 const ref = { workId, volumeId, chapterId }

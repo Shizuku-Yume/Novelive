@@ -12,10 +12,10 @@ import { canReusePipelineStep } from '../recovery'
 import {
 	completeAppliedReview,
 	completedReview,
-	reviewDownstreamWaitImpact,
-	reviewDownstreamWaitReason,
 	recordReviewRecovery,
 	requireReviewVersion,
+	reviewDownstreamWaitImpact,
+	reviewDownstreamWaitReason,
 	reviewRecoveryReason,
 } from '../review-recovery'
 import {

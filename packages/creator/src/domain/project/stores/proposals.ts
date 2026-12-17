@@ -271,11 +271,7 @@ export class ProposalStore extends CapabilityStore {
 			.get(proposalId, expect) as
 			| { work_id: string; target_kind: string; target_id: string }
 			| undefined
-		if (
-			!pending ||
-			pending.target_kind !== 'chapter' ||
-			targetRevision <= expect
-		)
+		if (pending?.target_kind !== 'chapter' || targetRevision <= expect)
 			return false
 		const workId = pending.work_id
 		const chapterId = pending.target_id

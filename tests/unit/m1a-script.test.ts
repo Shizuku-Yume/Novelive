@@ -455,3 +455,27 @@ test('换地点清场边界：首个 @bg 前的动作保留上一场立绘，显
 			'E_STAGE',
 		)
 })
+
+test('同一角色不能在没有 @hide 的情况下 @show 到另一个槽位', () => {
+	const duplicate = compileScript(
+		'scene 窗边\nsource p0001-p0002\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n@show traveler/coat/calm right\ntraveler: 换到右边。\n',
+		{ ...context, sceneIds: ['aaaabbbb'] },
+	)
+	expect(duplicate.ok).toBe(false)
+	if (!duplicate.ok) {
+		expect(duplicate.diagnostics).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'E_STAGE',
+					message: expect.stringContaining('已在 left 槽位'),
+				}),
+			]),
+		)
+	}
+
+	const moved = compileScript(
+		'scene 窗边\nsource p0001-p0002\n@bg room/dusk\n@show traveler/coat/smile left\ntraveler: 在。\n@hide traveler\n@show traveler/coat/calm right\ntraveler: 换到右边。\n',
+		{ ...context, sceneIds: ['aaaabbbb'] },
+	)
+	expect(moved.ok).toBe(true)
+})

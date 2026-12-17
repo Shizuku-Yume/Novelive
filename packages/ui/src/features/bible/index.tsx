@@ -479,7 +479,8 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			{entry.changes?.length ? (
 				<Details summary={t('变化时间线')}>
 					{entry.changes.map((change) => (
-						<KvRow align="start"
+						<KvRow
+							align="start"
 							key={[change.chapterId, change.value].join(':')}
 							labelWidth="wide"
 							label={title(change.chapterId)}
@@ -948,7 +949,9 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 								</div>
 							</div>
 							{c.identity && (
-								<KvRow align="start" label={t('身份')}>{text(c.identity, t('身份'))}</KvRow>
+								<KvRow align="start" label={t('身份')}>
+									{text(c.identity, t('身份'))}
+								</KvRow>
 							)}
 							{c.personality && (
 								<KvRow align="start" label={t('性格')}>
@@ -1143,9 +1146,13 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				<>
 					<h2>{t('画风')}</h2>
 					{!kind && libraryLabel ? (
-						<KvRow align="start" label={t('本作所选画风')}>{libraryLabel}</KvRow>
+						<KvRow align="start" label={t('本作所选画风')}>
+							{libraryLabel}
+						</KvRow>
 					) : (
-						<KvRow align="start" label={t('参考来源')}>{source}</KvRow>
+						<KvRow align="start" label={t('参考来源')}>
+							{source}
+						</KvRow>
 					)}
 					{pictures(visual, 'scene')}
 					<h3>{t('画风描述')}</h3>
@@ -1153,7 +1160,8 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					{style.narration && <p>{text(style.narration, t('画风'))}</p>}
 					{style.supplement && <p>{text(style.supplement, t('画风'))}</p>}
 					{style.references?.map((r) => (
-						<KvRow align="start"
+						<KvRow
+							align="start"
 							key={r.path}
 							label={
 								r.origin === 'original'

@@ -2025,9 +2025,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				chapterId: CHAPTER_1,
 				sceneId: '00000001',
 				replaceScene: true,
-				directives: [
-					{ afterLineId: '', op: 'bg', asset: 'starport/night' },
-				],
+				directives: [{ afterLineId: '', op: 'bg', asset: 'starport/night' }],
 			})
 			expect(replaceRes.isError).toBeFalsy()
 			const replacedNvs = await readFile(join(project.root, artScene), 'utf8')

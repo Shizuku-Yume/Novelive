@@ -970,7 +970,6 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 							)}
 						</div>
 					</div>
-
 					<div className={s.detailBar}>
 						<SegmentedTabs
 							id={detailsId}

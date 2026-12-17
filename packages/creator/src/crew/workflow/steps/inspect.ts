@@ -7,6 +7,7 @@ import {
 	primaryStyle,
 } from '../../../domain/assets'
 import { ExecutionStore } from '../../../domain/execution'
+import { defaultSessionTitle } from '../../../domain/session-title'
 import type {
 	AssetPoolInspectInput,
 	AssetPoolInspectVerdict,
@@ -21,7 +22,6 @@ import { isAbortError } from '../recovery'
 import {
 	checkStepGate,
 	computeWorkflowStepHash,
-	defaultSessionTitle,
 	emitStepResult,
 	extractTextFromAssistantMessage,
 	findOrCreateAnchoredSession,
@@ -118,6 +118,7 @@ export async function defaultInspectAsset(
 			workId,
 			volumeId,
 			session: input.supervisorSession,
+			handoffFrom: input.painterSession.sessionId,
 			prompt: {
 				text: promptText,
 				displaySummary: `验收美术资产「${assetCardLabel(input.task.assetId)}」候选版本`,
@@ -311,6 +312,7 @@ export async function runStyleVisualInspection(
 		workId,
 		volumeId,
 		session: supervisorSession,
+		handoffFrom: painterSessionId,
 		prompt: {
 			text: promptText,
 			displaySummary: isRetry

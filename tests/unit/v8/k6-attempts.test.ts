@@ -453,7 +453,28 @@ it('S38 / R:613：只中止所选单图，下一张意见绑定另一尝试；�
 					left?.sessionId && right?.sessionId,
 					'两张在绘图片都应绑定画师会话',
 				)
-				expect(left.sessionId).toBe(right.sessionId)
+				expect(left.sessionId).not.toBe(right.sessionId)
+				for (const e of [left, right]) {
+					assert(e.sessionId)
+					expect(p.store.getSession(e.sessionId)).toMatchObject({
+						role: 'painter',
+						anchorKind: 'chapter',
+						anchorId: 'ch-1',
+					})
+					expect(getAttempt(p, workId, e.attemptId)).toMatchObject({
+						assetId: e.assetId,
+						sessionId: e.sessionId,
+					})
+				}
+				await expect(
+					h.call('session.send', {
+						workId,
+						sessionId: right.sessionId,
+						assetAttemptId: left.attemptId,
+						imageTiming: 'interrupt_one',
+						text: '不能从右图会话误停左图',
+					}),
+				).rejects.toThrow()
 				const { session: other } = await h.call('session.open', {
 					workId,
 					role: 'producer',
@@ -493,6 +514,19 @@ it('S38 / R:613：只中止所选单图，下一张意见绑定另一尝试；�
 					mode: 'queued',
 					effectiveAt: 'next_turn',
 				})
+				for (const [{ sessionId, entry }, label] of [
+					[stopped, '只停左边这张。'],
+					[later, '下次保留桥上的石灯。'],
+				] as const) {
+					const { entries } = await h.call('session.get', { workId, sessionId })
+					expect(
+						entries.find((e) => e.entryId === entry.entryId),
+					).toMatchObject({
+						origin: 'user',
+						messageRole: 'user',
+						text: label,
+					})
+				}
 			} finally {
 				release.resolve()
 			}

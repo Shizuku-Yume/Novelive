@@ -69,7 +69,6 @@ export function composeWriting(
 		.sort((a, b) => blockDepth(b) - blockDepth(a))
 	return {
 		prefix,
-		sampling: preset.writerSettings.sampling,
 		inject(messages: AgentMessage[]) {
 			const slots = new Map<number, AgentMessage[]>()
 			const head = messages[0]?.role === 'system' ? 1 : 0

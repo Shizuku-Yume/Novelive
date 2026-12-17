@@ -152,9 +152,9 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
 					await resizeV8Window(app, page, width, height)
 					await expect(sidebar).toHaveCSS('width', '248px')
 					await expect(current).toHaveCSS('height', wide ? '42px' : '40px')
-					await expect(current).toHaveCSS('font-size', wide ? '15px' : '14px')
+					await expect(current).toHaveCSS('font-size', wide ? '14px' : '13px')
 					await expect(bell).toHaveCSS('height', wide ? '34px' : '32px')
-					await expect(themeTabs).toHaveCSS('height', wide ? '38px' : '36px')
+					await expect(themeTabs).toHaveCSS('height', wide ? '36px' : '34px')
 				}
 				const content = page.getByTestId('shell-content-scroll')
 				expect(

@@ -7,12 +7,15 @@ import {
 	primaryStyle,
 	registerInspectionFailure,
 } from '../../../domain/assets'
+import { executionReturn, reviewContent } from '../../../domain/decisions'
 import {
 	currentGate,
 	gateParts,
 	importArchivistScreening,
 } from '../../../domain/gates'
+import { outlineEntries, outlineRevision } from '../../../domain/outline'
 import type { DomainProject } from '../../../domain/project'
+import { defaultSessionTitle } from '../../../domain/session-title'
 import { sourceImportId } from '../../../domain/source'
 import {
 	evaluateChapterPlan,
@@ -21,12 +24,11 @@ import {
 	isStepEnabled,
 } from '../plan'
 import { manualChecks, revisionOf } from '../plan/policy'
-import { currentCompletion, visualAssets } from '../plan/review'
+import { currentCompletion, reviewGate, visualAssets } from '../plan/review'
 import {
 	checkStepGate,
 	collectPendingInitialVisualTasks,
 	computeWorkflowStepHash,
-	defaultSessionTitle,
 	emitStepResult,
 	findOrCreateAnchoredSession,
 } from './helpers'
@@ -76,8 +78,11 @@ async function executeOutlineStep(
 		return { ran: false }
 	}
 
+	const back = executionReturn(ctx.project, workId, ctx.executionId)
+	const screening = back?.ref.decisionKind === 'screen_illustrations'
 	const prior = currentGate(ctx.project, workId, 'outline')
 	if (
+		!back &&
 		prior &&
 		gateParts(ctx.project, prior).some(
 			(p) => p.kind === 'outline' && p.status === 'accepted',
@@ -104,6 +109,10 @@ async function executeOutlineStep(
 		volumeId,
 		role: 'archivist',
 		plan,
+		extra: back && {
+			decisionId: back.input.decisionId,
+			executionId: ctx.executionId,
+		},
 	})
 	signal?.throwIfAborted()
 	ctx.emit({
@@ -114,16 +123,39 @@ async function executeOutlineStep(
 		sessionId: archivistSession.sessionId,
 		origin: archivistSession.origin,
 	})
+	const target = screening ? '原书插图取舍' : '目录'
+	const prompt = back
+		? {
+				text: [
+					`请返修「${workTitle}」的${target}。本次创作者退回意见：${back.input.reason}`,
+					screening
+						? '请用 source_screen_illustrations 读取当前原图清单，按原图编号重新筛选并保存取舍，不改已确认的目录。'
+						: `当前目录（章节编号、标题与改编范围）：\n${outlineEntries(
+								ctx.project,
+								workId,
+							)
+								.map(
+									(c) =>
+										`${c.chapterId} ${c.title}（${c.participatesInAdaptation ? '参与' : '不参与'}）`,
+								)
+								.join(
+									'\n',
+								)}\n请核对当前原文，用 source_edit_volumes 实际修订目录；要求删除的章节只排除出改编范围，保留原文，不得并入其他章节。按新目录同步分卷大纲。`,
+					'只处理本次意见，汇报实际修改；未能修改时说明原因，不要重交旧成果。',
+				].join('\n'),
+				displaySummary: `返修${target}：${back.input.reason}`,
+			}
+		: {
+				text: buildOutlinePrompt(workId, volumeId, workTitle),
+				displaySummary: `整理「${workTitle}」原文，保存分卷大纲与核心设定`,
+			}
 	const outlineResult = await ctx.runRoleTurn({
 		project: ctx.project,
 		runtime: ctx.runtime,
 		workId,
 		volumeId,
 		session: archivistSession,
-		prompt: {
-			text: buildOutlinePrompt(workId, volumeId, workTitle),
-			displaySummary: `整理「${workTitle}」原文，保存分卷大纲与核心设定`,
-		},
+		prompt,
 		inputHash,
 		signal,
 	})
@@ -140,7 +172,7 @@ async function executeOutlineStep(
 	let outlineReused = outlineResult.reused
 	let outlinePersisted = await hasPersistedOutline(ctx.project, volumeId)
 	signal?.throwIfAborted()
-	if (!outlinePersisted) {
+	if (!back && !outlinePersisted) {
 		ctx.emit({
 			type: 'step_started',
 			workId,
@@ -164,15 +196,6 @@ async function executeOutlineStep(
 		signal?.throwIfAborted()
 		outlineReused = retryResult.reused
 	}
-	emitStepResult(
-		ctx,
-		workId,
-		'outline',
-		'archivist',
-		archivistSession.sessionId,
-		undefined,
-		outlineReused,
-	)
 	if (signal?.aborted) {
 		return {
 			haltOutcome: { status: 'paused', detail: '制作流程已中止。' },
@@ -197,7 +220,41 @@ async function executeOutlineStep(
 	plan = evaluateWorkflowPlan(ctx.project, { workId, volumeId })
 	await importArchivistScreening(ctx.project, workId, volumeId, signal)
 	signal?.throwIfAborted()
-	const gateOutcome = checkStepGate(ctx, workId, plan, 'outline', 'outline')
+	if (
+		back &&
+		(reviewContent(ctx.project, workId, back.ref.target.kind) ===
+			back.effect.returnedContent ||
+			(!screening &&
+				outlineRevision(ctx.project, workId) === back.ref.target.revision))
+	) {
+		const detail = `${target}未发生变化，请在资料员会话核对退回意见后继续制作。`
+		ctx.project.store.updateWorkStatus(workId, 'needs_attention')
+		ctx.emit({ type: 'work_needs_attention', workId, detail })
+		return {
+			ran: true,
+			needsAttention: true,
+			session: archivistSession,
+			haltOutcome: { status: 'needs_attention', detail },
+		}
+	}
+	emitStepResult(
+		ctx,
+		workId,
+		'outline',
+		'archivist',
+		archivistSession.sessionId,
+		undefined,
+		outlineReused,
+	)
+	const gateOutcome = reviewGate(
+		ctx,
+		workId,
+		plan,
+		'outline',
+		'outline',
+		undefined,
+		back?.ref,
+	)
 	return {
 		...(gateOutcome ? { haltOutcome: gateOutcome } : {}),
 		ran: true,
@@ -224,6 +281,8 @@ async function executeFirstChapterVisualStep(
 	const skipInspection = !isStepEnabled(plan, 'chapter_inspect')
 	const manual = manualChecks(plan)
 	const { project } = ctx
+	const back = executionReturn(project, workId, ctx.executionId)
+	const feedback = back && `创作者本次退回意见：${back.input.reason}`
 	const pending = (id: string) =>
 		listAssetCandidates(project, workId, id).filter(
 			(c) =>
@@ -265,7 +324,10 @@ async function executeFirstChapterVisualStep(
 				attempt,
 				maxAttempts,
 				rejectedCount,
-				retryFeedback,
+				retryFeedback:
+					back?.ref.target.id === existingStyle?.assetId && feedback
+						? [feedback, retryFeedback].filter(Boolean).join('\n')
+						: retryFeedback,
 				signal,
 			})
 			lastPainterSessionId = painted.painterSessionId
@@ -432,6 +494,7 @@ async function executeFirstChapterVisualStep(
 	const initialTasks = requested
 		.filter(
 			(t) =>
+				(!back || t.assetId === back.ref.target.id) &&
 				t.kind !== 'illustration' &&
 				t.kind !== 'style' &&
 				!pending(t.assetId).some(
@@ -442,6 +505,13 @@ async function executeFirstChapterVisualStep(
 			task.kind === 'character' && !task.baseAssetId
 				? {
 						...task,
+						...(feedback
+							? {
+									promptSummary: [task.promptSummary, feedback]
+										.filter(Boolean)
+										.join('\n'),
+								}
+							: {}),
 						metadata: {
 							...task.metadata,
 							initialVisual: true,

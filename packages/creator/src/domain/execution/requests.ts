@@ -20,6 +20,16 @@ export function duringProduction<T>(
 		run,
 	)
 }
+export function currentProductionExecutionId(
+	project: DomainProject,
+	workId: string,
+) {
+	const current = production.getStore()
+	return current?.project === project && current.workId === workId
+		? current.executionId
+		: undefined
+}
+
 // 自身是队列任务，或在该次队列执行内启动的专业回合/绘图请求。
 export const productionOwnerJoin = `LEFT JOIN task_execution owner
  ON owner.work_id=e.work_id AND owner.task_kind IS NOT NULL
@@ -114,12 +124,35 @@ export function startModelRequest(
 				input.targetId,
 				input.resumeImageRequestKey,
 			)
-			if (!previous)
-				throw new DomainProjectError(
-					'conflict',
-					'该图片请求尚未获准接续，或已经接续。',
-				)
-			executions.resume(previous, id)
+			if (previous) executions.resume(previous, id)
+			else {
+				// 旧工程里子执行有时已收尾，不能把它改写为中断。复用其输入并只接一次后继。
+				const ended = project.database
+					.prepare(`SELECT e.execution_id FROM task_execution e JOIN model_request r USING(execution_id)
+				WHERE e.work_id=? AND r.target_id=? AND r.request_key=? AND json_extract(e.input_ref,'$.assetId')=r.target_id
+				AND e.task_kind IS NULL AND e.status='delivered' AND r.state='unknown' AND r.retry_approved_at IS NOT NULL
+				AND NOT EXISTS(SELECT 1 FROM task_execution n WHERE n.resumes_execution_id=e.execution_id)`)
+					.get(input.workId, input.targetId, input.resumeImageRequestKey)
+				if (!ended)
+					throw new DomainProjectError(
+						'conflict',
+						'该图片请求尚未获准接续，或已经接续。',
+					)
+				const old = executions.get(String(ended.execution_id))
+				executions.create({
+					workId: old.workId,
+					executionId: id,
+					taskId: old.taskId,
+					sessionId: old.sessionId ?? undefined,
+					inputRef: old.inputRef,
+				})
+				project.database
+					.prepare(
+						'UPDATE task_execution SET resumes_execution_id=? WHERE execution_id=?',
+					)
+					.run(old.executionId, id)
+				executions.start(id)
+			}
 		} else if (ownsExecution) {
 			executions.create({
 				taskId: input.taskId ?? randomUUID(),

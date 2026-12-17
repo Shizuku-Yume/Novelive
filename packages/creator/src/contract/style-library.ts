@@ -183,6 +183,7 @@ export function styleConfirmBlockers(style: {
 }
 
 const styleId = { styleId: id }
+const characterReference = opt(obj({ fileName: id, bytesBase64: str() }))
 const referenceId = { referenceId: id }
 
 export const workStyleReferenceSchema = obj({
@@ -295,7 +296,7 @@ export const styleLibraryCommands = {
 			assetType: oneOf(styleAssetTypeValues),
 			prompt: id,
 			characterDescription: opt(str()),
-			characterReference: opt(obj({ fileName: id, bytesBase64: str() })),
+			characterReference,
 		}),
 		output: styleDtoSchema,
 	},
@@ -305,13 +306,14 @@ export const styleLibraryCommands = {
 	},
 	'styleLibrary.composeTrialPrompt': {
 		// 只产出提示词文本，界面填回提示词框，由创作者自己点试画：
-		// polish 润色创作者写的 prompt；suggest 按这套画风想一张图的内容。
+		// polish 润色创作者写的 prompt；suggest 有人物图时按图写，否则按画风构思。
 		input: obj({
 			...styleId,
 			assetType: oneOf(styleAssetTypeValues),
 			mode: oneOf(['polish', 'suggest']),
 			prompt: opt(str()),
 			characterDescription: opt(str()),
+			characterReference,
 		}),
 		output: obj({ prompt: id }),
 	},

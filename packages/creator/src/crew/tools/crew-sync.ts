@@ -165,9 +165,12 @@ export function findOrCreateProducerSession(
 	workId: string,
 	now?: number,
 ): SessionRecord {
-	const existing =
-		project.store.findSessionByAnchor(workId, 'producer', 'work', workId) ??
-		project.store.listSessions(workId, { role: 'producer' }).at(-1)
+	const existing = project.store.findSessionByAnchor(
+		workId,
+		'producer',
+		'work',
+		workId,
+	)
 	if (existing) {
 		return existing
 	}
@@ -184,7 +187,7 @@ export function findOrCreateProducerSession(
 }
 
 const syncReportSchema = obj({
-	summary: str({ minLength: 1 }),
+	summary: str({ minLength: 1, pattern: '\\S' }),
 	focusKind: opt(oneOf(FOCUS_KINDS)),
 	focusId: opt(str({ minLength: 1 })),
 	focusLabel: opt(str()),
@@ -196,7 +199,7 @@ const syncReportSchema = obj({
 type SyncReportArgs = Static<typeof syncReportSchema>
 
 interface SyncReportDetails {
-	producerSessionId: string
+	producerSessionId?: string
 	entryIds: string[]
 	actorRole: CrewRole
 	summary: string
@@ -209,7 +212,7 @@ const proposeDownstreamSchema = obj({
 	targetKind: oneOf(PROPOSAL_TARGET_KINDS),
 	targetId: str({ minLength: 1 }),
 	title: opt(str({ minLength: 1 })),
-	reason: str({ minLength: 1 }),
+	reason: str({ minLength: 1, pattern: '\\S' }),
 	affectedTargets: opt(arr(str({ minLength: 1 }))),
 	targetRole: opt(oneOf(CREW_ROLES)),
 })
@@ -304,6 +307,24 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 		)
 	}
 
+	function readableSummary(input: string) {
+		const text = input?.trim()
+		if (!text || sanitizeCardText(text) !== text) return
+		return sanitizeSyncNarration(resolveDisplayText(text), '')
+	}
+
+	function linkToProducer(
+		kind: 'report' | 'proposal',
+		producer: SessionRecord,
+		summary: string,
+	) {
+		return {
+			kind,
+			from: { role: ctx.role, sessionId: ctx.sessionId },
+			to: { role: producer.role, sessionId: producer.sessionId },
+			summary,
+		}
+	}
 	const crewSyncReport = defineCrewTool<
 		typeof syncReportSchema,
 		SyncReportDetails
@@ -316,10 +337,20 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 		executionMode: 'sequential',
 		replay: 'never',
 		async execute(_toolCallId, params: SyncReportArgs, signal) {
-			const cleanSummary = sanitizeSyncNarration(
-				resolveDisplayText(sanitizeCardText(params.summary)),
-				'本次汇报未提供可展示的进展摘要。',
-			)
+			const cleanSummary = readableSummary(params.summary)
+			if (!cleanSummary) {
+				const summary = '本次汇报未提供可展示的进展摘要。'
+				return {
+					isError: true,
+					content: [{ type: 'text', text: summary }],
+					details: {
+						summary,
+						actorRole: ctx.role,
+						entryIds: [],
+						changedTargets: [],
+					},
+				}
+			}
 			const cleanFocusLabel = params.focusLabel
 				? sanitizeSyncNarration(
 						resolveDisplayText(sanitizeCardText(params.focusLabel)),
@@ -375,6 +406,7 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 				},
 				summary: {
 					kind: 'crew_sync_report',
+					handoff: linkToProducer('report', producerSession, cleanSummary),
 					actorRole: ctx.role,
 					summary: cleanSummary,
 					changedTargets: changedTargetLabels,
@@ -465,10 +497,8 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 		executionMode: 'sequential',
 		replay: 'never',
 		async execute(_toolCallId, params: ProposeDownstreamArgs, signal) {
-			const cleanReason = sanitizeSyncNarration(
-				resolveDisplayText(sanitizeCardText(params.reason)),
-				'未提供可展示的提请原因。',
-			)
+			const cleanReason = readableSummary(params.reason)
+			if (!cleanReason) throw new Error('请填写创作者可读的提请原因。')
 			const actionLabel =
 				DOWNSTREAM_ACTION_LABELS[params.actionKind] ??
 				actionKindDisplayLabel(params.actionKind)
@@ -576,6 +606,7 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 				actor: ctx.role,
 				summary: {
 					kind: 'downstream_proposal',
+					handoff: linkToProducer('proposal', producerSession, cleanReason),
 					reason: cleanReason,
 				},
 				focus: {

@@ -64,8 +64,7 @@
 .blockHead,
 .blockOptions,
 .regexRow,
-.material,
-.sampleRow {
+.material {
 	display: flex;
 	align-items: center;
 	gap: var(--space-3);
@@ -85,7 +84,6 @@
 }
 .blockTitle,
 .materialText > span:first-child,
-.sampleLabel,
 .regexRow > .muted:not([aria-hidden]) {
 	color: var(--color-on-surface);
 	font-size: var(--text-14);
@@ -126,16 +124,8 @@
 	overflow-wrap: anywhere;
 }
 .flagsInput,
-.sampleNumber {
+.depthNumber {
 	flex: 0 0 var(--kv-label-w);
-}
-.sampleLabel {
-	flex: 0 0 var(--kv-label-w-wide);
-	overflow-wrap: anywhere;
-}
-.sampleSlider {
-	flex: 1;
-	min-width: 0;
 }
 
 .resultBox {

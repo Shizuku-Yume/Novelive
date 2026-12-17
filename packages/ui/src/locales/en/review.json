@@ -159,5 +159,11 @@
 	"当前选择": "Selection",
 	"查看详情": "View details",
 	"收起详情": "Close details",
-	"无法读取插图": "Unable to load image"
+	"无法读取插图": "Unable to load image",
+	"CG 插画": "Scene illustration",
+	"其他参考": "Other reference",
+	"地点参考": "Location reference",
+	"待核对": "Needs review",
+	"画风参考": "Style reference",
+	"角色参考": "Character reference"
 }

@@ -3,7 +3,6 @@ import {
 	bool,
 	int,
 	nullable,
-	num,
 	obj,
 	oneOf,
 	opt,
@@ -21,26 +20,10 @@ import {
 	roleModelBindingSchema,
 	stepKindSchema,
 	workflowStepSchema,
+	writerSettings,
 } from './settings'
 
 // 工作流分片：步骤/计划/作用域、角色规则、作品设置 v2 的 DTO 与命令。
-
-const writerReplacementDtoSchema = obj({
-	scope: opt(oneOf(['body', 'full_script'])),
-	name: opt(str()),
-	find: str({ minLength: 1 }),
-	flags: opt(str()),
-	replace: str(),
-	enabled: opt(bool()),
-})
-
-const writerSamplingDtoSchema = obj({
-	temperature: opt(nullable(num({ minimum: 0, maximum: 2 }))),
-	topP: opt(nullable(num({ minimum: 0, maximum: 1 }))),
-	maxOutputTokens: opt(
-		nullable(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-	),
-})
 
 export const workflowScopeKinds = ['work', 'volume', 'chapter'] as const
 export const workflowScopeKindSchema = oneOf(workflowScopeKinds)
@@ -200,14 +183,7 @@ export const crewRulesCommands = {
 		}),
 		output: obj({
 			rules: arr(roleRuleSchema),
-			writerConfig: opt(
-				obj({
-					style: str(),
-					constraints: str(),
-					sampling: opt(writerSamplingDtoSchema),
-					replacements: arr(writerReplacementDtoSchema),
-				}),
-			),
+			writerConfig: opt(writerSettings),
 		}),
 	},
 	'crew.rules.add': {

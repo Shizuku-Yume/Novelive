@@ -130,7 +130,6 @@ it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效�
 						style: '',
 						constraints: '',
 						replacements: [],
-						sampling: { maxOutputTokens: 777 },
 					},
 				},
 			})
@@ -157,8 +156,10 @@ it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效�
 			const writes = bodies.slice(2).filter((b) => b.model === 'private-pen')
 			expect(writes).toHaveLength(4)
 			for (const b of writes)
-				expect(b).toMatchObject({ reasoning_effort: 'xhigh' })
-			expect(writes[1].max_completion_tokens).toBe(777)
+				expect(b).toMatchObject({
+					reasoning_effort: 'xhigh',
+					max_completion_tokens: 65_536,
+				})
 		},
 		(request, n) =>
 			n <= 2

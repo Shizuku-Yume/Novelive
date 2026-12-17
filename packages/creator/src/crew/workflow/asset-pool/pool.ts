@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
 	type ConcurrencyPool,
 	createConcurrencyPool,
@@ -10,6 +11,8 @@ import {
 	DomainAssetError,
 } from '../../../domain/assets'
 import { resolveInheritedBible } from '../../../domain/bible'
+import { unverifiedImageRequests } from '../../../domain/execution'
+import { type DomainProject, DomainProjectError } from '../../../domain/project'
 import { executeAssetTask } from './attempts'
 import { detectCyclicAssets } from './cycles'
 import type {
@@ -17,10 +20,7 @@ import type {
 	AssetTaskExecutionContext,
 } from './executor'
 import { fallbackToPlaceholder } from './placeholder'
-import {
-	findOrCreateAssetSessions,
-	resolveAssetSessionAnchor,
-} from './sessions'
+import { findOrCreateAssetSessions } from './sessions'
 import { sanitizeChineseFeedback } from './shared'
 import {
 	type AssetPoolBatchResult,
@@ -31,28 +31,79 @@ import {
 	DEFAULT_ASSET_POOL_CONCURRENCY,
 } from './types'
 
+const targetLock = (workId: string, id: string) => `image-asset:${workId}:${id}`
+const chainLock = (workId: string, id: string) => `image-chain:${workId}:${id}`
+
 export class ConcurrentAssetPool {
 	private readonly defaultConcurrency: number
 	private readonly sharedPool: ConcurrencyPool
+	private readonly readConcurrency?: () => Promise<number | undefined>
+	private readonly busyPainters = new Set<string>()
 
 	constructor(
 		concurrencyOrOptions:
 			| number
-			| { concurrency?: number } = DEFAULT_ASSET_POOL_CONCURRENCY,
+			| {
+					concurrency?: number
+					readConcurrency?: () => Promise<number | undefined>
+			  } = DEFAULT_ASSET_POOL_CONCURRENCY,
 	) {
 		const requested =
 			typeof concurrencyOrOptions === 'number'
 				? concurrencyOrOptions
 				: (concurrencyOrOptions.concurrency ?? DEFAULT_ASSET_POOL_CONCURRENCY)
+		if (typeof concurrencyOrOptions !== 'number')
+			this.readConcurrency = concurrencyOrOptions.readConcurrency
 		this.defaultConcurrency = requested
 		this.sharedPool = createConcurrencyPool(requested)
 	}
 
+	private async configure(concurrency?: number) {
+		this.sharedPool.setLimit(
+			(await this.readConcurrency?.()) ??
+				concurrency ??
+				this.defaultConcurrency,
+		)
+	}
+
+	// 流水线的 art_paint 已在 runBatch 的槽位内，仅手动画师从这里领槽。
+	async runManual<T>(
+		project: DomainProject,
+		workId: string,
+		assetId: string,
+		baseAssetId: string | undefined,
+		draw: () => Promise<T>,
+		signal?: AbortSignal,
+	): Promise<T> {
+		const target = targetLock(workId, assetId)
+		if (project.locks.isLocked(target))
+			throw new DomainProjectError(
+				'conflict',
+				'这张画面已在绘制中，请勿重复发起。',
+			)
+		return project.locks.withLocks(
+			[target, chainLock(workId, baseAssetId ?? assetId)],
+			async () => {
+				signal?.throwIfAborted()
+				if (
+					baseAssetId &&
+					unverifiedImageRequests(project, workId).has(baseAssetId)
+				)
+					throw new DomainProjectError(
+						'conflict',
+						'基准图请求尚未核实，不能绘制差分。',
+					)
+				await this.configure()
+				return this.sharedPool.run(AsyncLocalStorage.bind(draw), { signal })
+			},
+		)
+	}
+
 	async runBatch(
-		tasks: readonly AssetPoolTask[],
+		requested: readonly AssetPoolTask[],
 		options: AssetPoolRunOptions,
 	): Promise<AssetPoolBatchResult> {
-		if (tasks.length === 0) {
+		if (requested.length === 0) {
 			return {
 				results: new Map(),
 				orderedResults: [],
@@ -80,40 +131,19 @@ export class ConcurrentAssetPool {
 		)
 		const labelAsset = (assetId: string): string =>
 			assetDisplayLabel(assetId, assetNames)
-		const executionPool =
-			options.concurrency !== undefined &&
-			options.concurrency !== this.defaultConcurrency
-				? createConcurrencyPool(options.concurrency)
-				: this.sharedPool
-
+		await this.configure(options.concurrency)
+		const taskByAssetId = new Map(requested.map((task) => [task.assetId, task]))
+		const tasks = [...taskByAssetId.values()]
 		const cyclicAssets = detectCyclicAssets(tasks)
-		const deferredByAssetId = new Map<
-			string,
-			PromiseWithResolvers<AssetPoolTaskResult>
-		>()
-		const taskByAssetId = new Map<string, AssetPoolTask>()
-		const sessionCache = new Map<string, Promise<AssetPoolSessions>>()
+		const deferredByAssetId = new Map(
+			tasks.map((task) => [
+				task.assetId,
+				Promise.withResolvers<AssetPoolTaskResult>(),
+			]),
+		)
 
-		for (const task of tasks) {
-			taskByAssetId.set(task.assetId, task)
-			if (!deferredByAssetId.has(task.assetId)) {
-				deferredByAssetId.set(
-					task.assetId,
-					Promise.withResolvers<AssetPoolTaskResult>(),
-				)
-			}
-		}
-
-		const getSessions = (task: AssetPoolTask): Promise<AssetPoolSessions> => {
-			const anchor = resolveAssetSessionAnchor(task, workId)
-			const key = `${anchor.anchorKind}:${anchor.anchorId}`
-			let cached = sessionCache.get(key)
-			if (!cached) {
-				cached = findOrCreateAssetSessions(project, workId, task, signal)
-				sessionCache.set(key, cached)
-			}
-			return cached
-		}
+		const getSessions = (task: AssetPoolTask) =>
+			findOrCreateAssetSessions(project, workId, task, signal)
 
 		const tracker: AssetPoolConcurrencyTracker = {
 			inFlight: 0,
@@ -183,7 +213,7 @@ export class ConcurrentAssetPool {
 			// Base-before-variant ordering BEFORE claiming a pool slot so variants never deadlock the pool.
 			if (task.baseAssetId) {
 				const baseDeferred = deferredByAssetId.get(task.baseAssetId)
-				if (baseDeferred && taskByAssetId.has(task.baseAssetId)) {
+				if (baseDeferred) {
 					const baseResult = await baseDeferred.promise
 					if (signal?.aborted || baseResult.status === 'aborted') {
 						return settle({
@@ -204,6 +234,22 @@ export class ConcurrentAssetPool {
 							attempts: 0,
 							lastFeedback: `基准资产「${labelAsset(task.baseAssetId)}」不受当前模型支持，已跳过衍生资产绘制。`,
 							baseAssetId: task.baseAssetId,
+						})
+					}
+					if (
+						baseResult.status === 'needs_attention' ||
+						(baseResult.status === 'approved' &&
+							project.store.getAsset(workId, task.baseAssetId)?.status !==
+								'drawn')
+					) {
+						return settle({
+							assetId: task.assetId,
+							kind: task.kind,
+							status: 'needs_attention',
+							needsAttention: true,
+							attempts: 0,
+							baseAssetId: task.baseAssetId,
+							lastFeedback: `基准资产「${labelAsset(task.baseAssetId)}」尚未核实或采用，请先处理基准图。`,
 						})
 					}
 					if (baseResult.status !== 'approved') {
@@ -252,22 +298,43 @@ export class ConcurrentAssetPool {
 				})
 			}
 
-			const { painterSession, supervisorSession } = await getSessions(task)
+			// 同一基准的差分先排队，再占共享槽。独立造型和同章插画各自持有会话对。
+			return project.locks
+				.withLock(chainLock(workId, task.baseAssetId ?? task.assetId), () =>
+					runInPool(task, assetLabel),
+				)
+				.then(settle)
+		}
 
+		const runInPool = async (
+			task: AssetPoolTask,
+			assetLabel: string,
+		): Promise<AssetPoolTaskResult> => {
+			let sessions: AssetPoolSessions | undefined
 			let taskOutcome: AssetPoolTaskResult
 			try {
-				taskOutcome = await executionPool.run(
-					() =>
-						executeAssetTask(
+				taskOutcome = await this.sharedPool.run(
+					AsyncLocalStorage.bind(async () => {
+						sessions = await findOrCreateAssetSessions(
+							project,
+							workId,
+							task,
+							signal,
+							this.busyPainters,
+						)
+						return executeAssetTask(
 							executionContext,
 							task,
-							painterSession,
-							supervisorSession,
+							sessions.painterSession,
+							sessions.supervisorSession,
 							assetLabel,
-						),
+						)
+					}),
 					{ signal, priority: task.priority },
 				)
 			} catch (error) {
+				if (!sessions) throw error
+				const { painterSession, supervisorSession } = sessions
 				if (signal?.aborted) {
 					taskOutcome = {
 						assetId: task.assetId,
@@ -315,16 +382,40 @@ export class ConcurrentAssetPool {
 						supervisorSessionId: supervisorSession.sessionId,
 					}
 				}
+			} finally {
+				if (sessions)
+					this.busyPainters.delete(sessions.painterSession.sessionId)
 			}
-
-			return settle(taskOutcome)
+			return taskOutcome
 		}
 
+		const blocked = unverifiedImageRequests(project, workId)
 		const runSingleTask = async (
 			task: AssetPoolTask,
 		): Promise<AssetPoolTaskResult> => {
+			const target = targetLock(workId, task.assetId)
+
+			if (
+				!signal?.aborted &&
+				(project.locks.isLocked(target) ||
+					blocked.has(task.assetId) ||
+					(task.baseAssetId && blocked.has(task.baseAssetId)))
+			) {
+				return settleResult(task, {
+					assetId: task.assetId,
+					kind: task.kind,
+					status: 'needs_attention',
+					needsAttention: true,
+					attempts: 0,
+					baseAssetId: task.baseAssetId,
+					lastFeedback: '画面正在绘制或有关请求尚未核实，本次未重复发起。',
+				})
+			}
+
 			try {
-				return await runSingleTaskInner(task)
+				return await project.locks.withLock(target, () =>
+					runSingleTaskInner(task),
+				)
 			} catch (error) {
 				if (!signal?.aborted) {
 					throw error
@@ -340,19 +431,7 @@ export class ConcurrentAssetPool {
 			}
 		}
 
-		await Promise.all(tasks.map((task) => runSingleTask(task)))
-
-		const orderedResults = tasks.map(
-			(task) =>
-				results.get(task.assetId) ?? {
-					assetId: task.assetId,
-					kind: task.kind,
-					status: 'aborted' as const,
-					needsAttention: false,
-					attempts: 0,
-					baseAssetId: task.baseAssetId,
-				},
-		)
+		const orderedResults = await Promise.all(tasks.map(runSingleTask))
 
 		const approvedAssetIds: string[] = []
 		const placeholderAssetIds: string[] = []

@@ -40,5 +40,10 @@
 	"中止当前制作，保留成果，原作品回到队列": "Stop the current work and return it to the queue, keeping completed results.",
 	"继续其他任务": "Resume other tasks",
 	"优先制作": "Prioritize",
-	"取消优先": "Remove priority"
+	"取消优先": "Remove priority",
+	"未找到原制作任务。确认后只解除这张图的重试限制，不会自动重发。再次绘制可能重复计费。": "The original production task was not found. Unlocking only allows a new attempt for this image. It will not be resent automatically. Generating it again may incur another charge.",
+	"核对并解锁": "Review and unlock",
+	"没有可查询的供应方凭据。重发请求可能重复计费。": "No provider receipt is available. Sending again may incur another charge.",
+	"确认解锁": "Unlock",
+	"确认解除这张图的重试限制？": "Allow another attempt for this image?"
 }

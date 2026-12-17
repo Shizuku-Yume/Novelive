@@ -644,3 +644,22 @@ test('C17 R611 R612 · 有据的关系和变化由资料员写入，按卷章回
 		{ libraryHost: true },
 	)
 })
+
+test('长篇设定按内容撑开，世界观条目不重叠', async () => {
+	await onStudio(test.info(), async (page, { workId }) => {
+		await publishV8Chapter(page, workId)
+		await page.getByRole('button', { name: '设定集', exact: true }).click()
+		await page.getByRole('tab', { name: '世界与术语' }).click()
+		const pane = page.getByTestId('bible-main')
+		const progress = pane.getByText('晨光启程', { exact: true })
+		await expect(progress).toBeVisible()
+		const overflow = await progress.evaluate((el) => {
+			// 保留实际条目的结构，用长章节摘要触发面板滚动。
+			el.textContent = '清晨的港口，旅人沿着海岸启程。'.repeat(100)
+			const row = el.closest('div')
+			if (!row) throw new Error('缺少章节行')
+			return row.scrollHeight - row.clientHeight
+		})
+		expect(overflow).toBeLessThanOrEqual(1)
+	})
+})

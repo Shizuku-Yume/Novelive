@@ -119,6 +119,7 @@ export type IllustrationCategory =
 
 export interface IllustrationScreeningEntry {
 	illustrationId: string
+	visualDigest: string
 	cachePath?: string
 	decision: IllustrationDecision
 	category?: IllustrationCategory
@@ -130,15 +131,14 @@ export interface IllustrationScreeningEntry {
 
 export interface IllustrationListItem {
 	id: string
-	cachePath?: string
-	volume?: number
-	chapter?: number
-	paragraph?: number
-	decision: IllustrationDecision | 'pending'
-	category?: IllustrationCategory
-	targetEntityId?: string
+	volumeId?: string
 	chapterId?: string
-	note?: string
+	chapterTitle?: string
+	paragraphId?: string
+	decision: IllustrationDecision | 'pending'
+	screenedBy?: 'user' | 'archivist'
+	imageNumber?: number
+	problem?: string
 }
 
 export interface SourceScreenIllustrationsDetails {
@@ -146,6 +146,9 @@ export interface SourceScreenIllustrationsDetails {
 	action: 'list' | 'assign' | 'reject'
 	targetEntityName?: string
 	illustrations?: IllustrationListItem[]
+	total?: number
+	nextOffset?: number
+	vision?: boolean
 	updatedEntry?: IllustrationScreeningEntry
 	proposalId?: string
 	workRevision?: number

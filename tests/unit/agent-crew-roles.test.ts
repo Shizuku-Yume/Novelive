@@ -773,12 +773,16 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					{
 						id: 'ill-01',
 						cachePath: 'source/imports/illustrations/ill-01.png',
-						volume: 1,
-						chapter: 1,
+						volume: 0,
+						chapter: 0,
 					},
 				],
 			}
 			await project.write(projectFiles.importReport, reportDoc)
+			await project.writeFile(
+				reportDoc.illustrations[0].cachePath,
+				await makeOpaquePng(),
+			)
 
 			project.database.exec(`
 				CREATE VIRTUAL TABLE IF NOT EXISTS source_paragraph USING fts5(
@@ -790,20 +794,24 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				);
 			`)
 			const sourceIndex = new SourceIndex(project.database)
-			indexImportedSource(project.database, [
-				{
-					workId: WORK_ID,
-					volumeId: VOLUME_ID,
-					chapters: [
-						{ chapterId: CHAPTER_1, title: '星港', paragraphs },
-						{
-							chapterId: CHAPTER_2,
-							title: '第二章',
-							paragraphs: [{ id: 'p0001', text: '最后一段。' }],
-						},
-					],
-				},
-			])
+			indexImportedSource(
+				project.database,
+				[
+					{
+						workId: WORK_ID,
+						volumeId: VOLUME_ID,
+						chapters: [
+							{ chapterId: CHAPTER_1, title: '星港', paragraphs },
+							{
+								chapterId: CHAPTER_2,
+								title: '第二章',
+								paragraphs: [{ id: 'p0001', text: '最后一段。' }],
+							},
+						],
+					},
+				],
+				reportDoc.illustrations,
+			)
 
 			const indexedBox = makeToolbox({
 				project,
@@ -945,6 +953,8 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				'第一章下：登船',
 			)
 
+			const screen = indexedBox.tool('source_screen_illustrations')
+			screen.onModelInput?.(true, [])
 			const listIll = await indexedBox.exec(
 				'source_screen_illustrations',
 				'tc7',
@@ -956,6 +966,9 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				).illustrations,
 			).toHaveLength(1)
 
+			screen.onModelInput?.(true, [
+				{ toolCallId: 'tc7', content: listIll.content },
+			])
 			const assignIll = await indexedBox.exec(
 				'source_screen_illustrations',
 				'tc8',
@@ -2496,7 +2509,6 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			let writerCfgState: WriterConfigSnapshot = {
 				style: '简洁克制',
 				constraints: '不要现代网络梗',
-				sampling: { temperature: 0.7, topP: 0.9, maxOutputTokens: 4096 },
 				replacements: [],
 			}
 			const writerConfigStore: WriterConfigStore = {
@@ -2580,7 +2592,6 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(badRegexRes.isError).toBe(true)
 
 			const validWcRes = await writerBox.exec('writer_config_write', 'wc_ok', {
-				sampling: { temperature: 0.55, topP: 0.85, maxOutputTokens: 2048 },
 				replacements: [
 					{
 						name: '统一称呼',
@@ -2952,7 +2963,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 		})
 	})
 
-	describe('5. exhaustive CrewTool.present() audit across all 29 tools', () => {
+	describe('5. exhaustive CrewTool.present() audit across all tools', () => {
 		it('never leaks raw JSON, stack trace frames, or raw English error codes across running, success, and error states', async () => {
 			const { project } = await makeTempProject('present-audit')
 			const session = createRoleSession(project, 'producer', 'work', WORK_ID)
@@ -2977,7 +2988,17 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			const nastyStackError =
 				'TypeError: E_SYNTAX at foo.ts:12\n    at runTool (packages/creator/src/foo.ts:12:4)'
 
+			const show = {
+				action: 'result',
+				title: '本卷核对',
+				summary: '已核对原文。',
+				fields: [{ label: '首章', value: '人物关系一致。' }],
+			}
 			const sampleArgsByTool: Record<string, Record<string, unknown>> = {
+				crew_show_card: show,
+				crew_delegate: {
+					tasks: [{ task: '查阅第一章', summary: '核对第一章' }],
+				},
 				source_read: { chapterId: CHAPTER_1, offset: 0, limit: 20 },
 				source_read_notes: { chapterId: CHAPTER_1 },
 				source_search: { query: '星港' },
@@ -3084,6 +3105,16 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			}
 
 			const sampleSuccessDetailsByTool: Record<string, unknown> = {
+				crew_show_card: show,
+				crew_delegate: {
+					children: [
+						{
+							sessionId: 'child:test',
+							linkedSessionId: session.sessionId,
+							summary: '核对第一章',
+						},
+					],
+				},
 				source_read: {
 					ok: true,
 					chapterId: CHAPTER_1,

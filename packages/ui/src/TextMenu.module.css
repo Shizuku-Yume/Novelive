@@ -1,0 +1,36 @@
+.menu {
+	position: fixed;
+	z-index: 250;
+	top: 0;
+	left: 0;
+	display: grid;
+	gap: var(--space-1);
+	padding: var(--space-1);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-inset);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
+	user-select: none;
+	transform: translate(
+		clamp(var(--space-2), var(--text-menu-x), 100vw - 100% - var(--space-2)),
+		clamp(
+			var(--titlebar-height) +
+			var(--space-2),
+			var(--text-menu-y),
+			100vh -
+			100% -
+			var(--space-2)
+		)
+	);
+}
+
+.menu .item {
+	justify-content: flex-start;
+	padding-right: var(--space-5);
+	border-radius: var(--radius-control-inset);
+}
+
+.item[data-active="true"] {
+	background: var(--accent-wash);
+	color: var(--color-primary);
+}

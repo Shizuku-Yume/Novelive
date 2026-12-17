@@ -12,6 +12,26 @@ async function expectFrame(image: Locator, width: number, height: number) {
 	await expect(image).toHaveCSS('height', `${height}px`)
 }
 
+async function expectRingInside(button: Locator) {
+	await button.focus()
+	const gap = await button.evaluate((element) => {
+		const frame = element.closest('[data-tile-frame]')
+		const viewport = element.closest('[data-scroll-viewport]')
+		if (!frame || !viewport) throw new Error('找不到图框或滚动区')
+		const rect = frame.getBoundingClientRect()
+		const area = viewport.getBoundingClientRect()
+		const ring = Number.parseFloat(
+			getComputedStyle(frame, '::after').borderLeftWidth,
+		)
+		return {
+			ring,
+			room: Math.min(rect.left - area.left, area.right - rect.right),
+		}
+	})
+	expect(gap.ring).toBeGreaterThan(0)
+	expect(gap.room).toBeGreaterThanOrEqual(gap.ring)
+}
+
 test('书库与画风库互切：首帧就有正确的正文和新建入口', async () => {
 	await withLibrary(async ({ page }) => {
 		const library = '接上模型，制作组就能开工'
@@ -87,6 +107,24 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 			await page.getByRole('link', { name: '画风库' }).click()
 			await expect(page.getByTestId('styles')).toContainText('自由创作')
 			await button('新建画风').click()
+			const inset = await page.getByRole('dialog').evaluate((dialog) => {
+				const viewport = dialog.querySelector('[data-scroll-viewport]')
+				const form = viewport?.firstElementChild
+				if (!viewport || !form) throw new Error('新建画风缺少滚动内容区')
+				const box = viewport.getBoundingClientRect()
+				const fields = Array.from(form.children, (el) =>
+					el.getBoundingClientRect(),
+				)
+				return Math.min(
+					...fields.flatMap((rect) => [
+						rect.left - box.left,
+						box.right - rect.right,
+						rect.top - box.top,
+						box.bottom - rect.bottom,
+					]),
+				)
+			})
+			expect(inset).toBeGreaterThanOrEqual(16)
 			await page.getByLabel('画风名称').fill('雾港水彩')
 			await page.getByLabel('画法', { exact: true }).fill('雨中的浅色水彩')
 			await page.getByLabel('排除要求').fill('硬边阴影')
@@ -100,7 +138,10 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 				.setInputFiles([await file('heroine'), await file('hero')])
 			await expect.poll(async () => (await originals()).length).toBe(2)
 			await expect(button('确认入库')).toBeDisabled()
+			await button('参考图 1').click()
+			await expectRingInside(button('参考图 1'))
 			await button('参考图 2').click()
+			await expectRingInside(button('参考图 2'))
 			await tab('男性')
 			await expect
 				.poll(async () => (await originals())[1].tags?.gender)
@@ -160,6 +201,7 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 				),
 			).toBe(true)
 			await expect(page.getByTestId('style-samples')).toContainText('原图直用')
+			await expect(button('样本 1')).toBeInViewport({ ratio: 1 })
 			await button('确认').first().click()
 			await expect
 				.poll(async () => (await samples())[0].sampleStatus)
@@ -212,10 +254,26 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 			await expect(prompt).not.toHaveValue('')
 			await tab('立绘')
 			await page.getByLabel('人物描述', { exact: true }).fill('雨衣少女')
-			await page
-				.getByTestId('trial-reference')
-				.locator('input')
-				.setInputFiles(await file('heroine'))
+			const upload = page.getByTestId('trial-reference').locator('input')
+			const fromImage = button('根据图片写提示词')
+			await upload.setInputFiles(await file('rival'))
+			await expect(button('AI 想一张')).toHaveCount(0)
+			await prompt.fill('未完成的构思')
+			controls.hold = true
+			await fromImage.click()
+			await expect(fromImage).toBeDisabled()
+			await button('清除人物参考').click()
+			await expect(button('AI 想一张')).toBeVisible()
+			await expect(fromImage).toHaveCount(0)
+			await upload.setInputFiles(await file('heroine'))
+			controls.hold = false
+			await expect(fromImage).toBeEnabled()
+			await expect(prompt).toHaveValue('未完成的构思')
+			await fromImage.click()
+			await expect(prompt).not.toHaveValue('未完成的构思')
+			await expect(prompt).not.toHaveValue('')
+			await expect(prompt).toBeEditable()
+			expect((await read()).trials).toHaveLength(0)
 			await prompt.fill('少女提灯走来')
 			await tab('场景')
 			const trial = page.getByTestId('style-trial')

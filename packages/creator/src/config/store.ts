@@ -25,6 +25,7 @@ import { migrateLegacyProviders as migrateLegacyProvidersBody } from './provider
 import {
 	defaultConfig,
 	defaultProduction,
+	dropLegacyWriterSampling,
 	findProviderModel,
 	imageModel,
 	providerImageConnection,
@@ -54,6 +55,12 @@ const configValidator = compile(privateConfigSchema)
 const updateValidator = compile(configUpdateSchema)
 
 function isValidStoredConfig(input: unknown): input is Config {
+	const production = (input as Config | null)?.production
+	dropLegacyWriterSampling(production?.writer)
+	const presets = production?.writerCatalog?.presets
+	if (Array.isArray(presets))
+		for (const preset of presets)
+			dropLegacyWriterSampling(preset?.writerSettings)
 	return (
 		configValidator.check(input) &&
 		(!input.production || validWriter(input.production)) &&

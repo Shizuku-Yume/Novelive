@@ -95,13 +95,30 @@ export interface ArtImageEngine {
 	postprocessEnabled?: boolean
 }
 
+export interface CrewStyleSummary {
+	name: string
+	status: string
+	confirmed: number
+	thumbnailKey?: string
+}
 export interface ArtToolsContext {
+	listStyles?: (query: string, limit: number) => Promise<CrewStyleSummary[]>
 	project: DomainProject
 	workId: string
 	volumeId: string
 	role: CrewRole
 	sessionId: string
 	imageEngine?: ArtImageEngine
+	manualImagePool?: {
+		runManual<T>(
+			project: DomainProject,
+			workId: string,
+			assetId: string,
+			baseAssetId: string | undefined,
+			draw: () => Promise<T>,
+			signal?: AbortSignal,
+		): Promise<T>
+	}
 	maxStyleReferences?: number
 	targetDimensions?: {
 		portrait?: { width: number; height: number }

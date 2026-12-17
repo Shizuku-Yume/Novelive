@@ -130,8 +130,23 @@ async function imported(
 				const { projectDir, workId } = result
 				const p = await DomainProject.open(projectDir)
 				const h = crewHarness(root, mode, new Map([[workId, p]]), {
+					imageEngine: screen
+						? {
+								async renderImage() {
+									throw new Error('本路径不应生成图片')
+								},
+							}
+						: undefined,
 					offlineTurn: (n) => {
-						if (!screen || n !== 1) return
+						if (!screen) return
+						if (n === 1)
+							return kernelSseTurn('先看两张原图。', [
+								{
+									name: 'source_screen_illustrations',
+									args: { action: 'list' },
+								},
+							])
+						if (n !== 2) return
 						const [first, second] = illustrationSources(p, workId)
 						return kernelSseTurn('已核对两张原书插图。', [
 							{
@@ -158,7 +173,39 @@ async function imported(
 				try {
 					await readyOutline(p, workId)
 					await run({ workId, p, h, host, mode, layout: result.layout })
-					expect(h.requests).toHaveLength(screen ? 2 : 1)
+					expect(h.requests).toHaveLength(screen ? 3 : 1)
+					if (screen) {
+						const { messages } = JSON.parse(h.requests[1]) as {
+							messages: {
+								role: string
+								content:
+									| string
+									| { type: string; image_url?: { url: string } }[]
+							}[]
+						}
+						const urls = messages.flatMap((m) =>
+							Array.isArray(m.content)
+								? m.content.flatMap((b) =>
+										b.image_url ? [b.image_url.url] : [],
+									)
+								: [],
+						)
+						expect(urls).toHaveLength(2)
+						const rgb = await Promise.all(
+							urls.map(async (url) => {
+								const bytes = Buffer.from(url.split(',')[1], 'base64')
+								return [
+									...(
+										await sharp(bytes).removeAlpha().raw().toBuffer()
+									).subarray(0, 3),
+								]
+							}),
+						)
+						expect(rgb).toEqual([
+							[0x34, 0x77, 0x99],
+							[0x78, 0x44, 0x36],
+						])
+					}
 				} finally {
 					await h.shutdown()
 					p.close()
@@ -867,7 +914,7 @@ it('B05 / C10 / C19 / R:600：插图取舍是目录组的子项，必须包含�
 	}, true)
 })
 
-it('B04 / B05：全自动不停下但仍制作并采用画风、资料员给出整份原书插图结论，关闭人工开关不跳过生产', async () => {
+it('B04 / B05：全自动不停下但仍制作并采用画风、无看图结果时原图保留待核对，关闭人工开关不跳过生产', async () => {
 	await imported(async ({ h, p, workId }) => {
 		await authorChapters(p, workId)
 		const home = p.store.getWork(workId)?.volumeId
@@ -915,10 +962,12 @@ it('B04 / B05：全自动不停下但仍制作并采用画风、资料员给出�
 		expect((await h.idle()).entries[0].state).toBe('done')
 		const all = (await h.call('canvas.get', { workId, kind: 'illustrations' }))
 			.illustrations
-		expect(all?.map((i) => [i.keep, i.screenedBy])).toEqual([
-			[true, 'archivist'],
-			[true, 'archivist'],
-		])
+		expect(all?.map((i) => [i.keep, i.screenedBy, i.category, i.note])).toEqual(
+			[
+				[true, undefined, '未分类', ''],
+				[true, undefined, '未分类', ''],
+			],
+		)
 		expect(
 			p.store.getAsset(workId, 'main_visual')?.currentContent?.contentId,
 		).toBeTruthy()

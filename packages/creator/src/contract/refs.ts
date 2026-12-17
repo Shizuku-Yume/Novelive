@@ -114,6 +114,10 @@ export const runtimeErrorCodes = [
 	'rate_limited',
 	'service_unavailable',
 	'network_error',
+	'request_timeout',
+	'http_error',
+	'invalid_output',
+	'tool_error',
 	'aborted',
 	'invalid_state',
 	'unknown',
@@ -138,6 +142,10 @@ const failureExecution = obj({
 export type FailureExecution = Static<typeof failureExecution>
 export const structuredRuntimeErrorSchema = obj({
 	execution: opt(failureExecution),
+	operation: opt(str()),
+	target: opt(str()),
+	step: opt(str()),
+	statusCode: opt(int({ minimum: 100, maximum: 599 })),
 	code: oneOf(runtimeErrorCodes),
 	title: str(),
 	message: str(),
@@ -149,7 +157,22 @@ export type StructuredRuntimeErrorDto = Static<
 	typeof structuredRuntimeErrorSchema
 >
 
+// 工程实体使用递增修订；编辑器文档使用内容摘要。
+const revision = union([int({ minimum: 0 }), nonEmptyId])
+
 export const uiCardFieldSchema = obj({
+	jump: opt(
+		obj({
+			itemId: nonEmptyId,
+			sessionId: nonEmptyId,
+			role: crewRoleSchema,
+			proposalId: opt(nonEmptyId),
+			failedAttemptId: opt(nonEmptyId),
+			groupId: opt(nonEmptyId),
+			targetId: nonEmptyId,
+			revision,
+		}),
+	),
 	citation: opt(sourceCitationSchema),
 	label: str(),
 	value: str(),
@@ -187,6 +210,7 @@ export const uiCardSchema = obj({
 	kind: oneOf([
 		'tool_progress',
 		'tool_result',
+		'member_card',
 		'proposal',
 		'review',
 		'asset_preview',
@@ -229,8 +253,6 @@ export const contentRefSchema = obj({
 })
 export type ContentRef = Static<typeof contentRefSchema>
 
-// 工程实体使用递增修订；编辑器文档使用内容摘要。
-const revision = union([int({ minimum: 0 }), nonEmptyId])
 export const objectRefSchema = obj({
 	kind: nonEmptyId,
 	id: nonEmptyId,

@@ -53,6 +53,10 @@ async function buildCanvasSnapshot(
 		const assets = project.store.listAssets(workId, {
 			kind: 'illustration',
 		})
+		const illustrations = illustrationSources(project, workId)
+		const selected = new Map(
+			illustrations.map((row) => [row.illustrationId, row.keep]),
+		)
 		const items = await Promise.all(
 			assets.map(async (asset) => {
 				const cachePath = await ctx.copyProjectImageToCache(
@@ -72,7 +76,11 @@ async function buildCanvasSnapshot(
 							: asset.status === 'needs_attention'
 								? ('needs_attention' as const)
 								: ('ready' as const),
-					selected: asset.metadata.selected !== false,
+					selected: selected.get(
+						typeof asset.metadata.illustrationId === 'string'
+							? asset.metadata.illustrationId
+							: asset.assetId,
+					),
 					...(cachePath ? { cachePath } : {}),
 					assetId: asset.assetId,
 					revision: asset.revision,
@@ -84,6 +92,7 @@ async function buildCanvasSnapshot(
 			kind,
 			confirmed: clearedGates.has('illustrations'),
 			title: '原作插图筛选',
+			illustrations,
 			summary:
 				items.length > 0
 					? `共发现 ${items.length} 张原作插图。`
@@ -237,9 +246,6 @@ export const canvasHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 									baseRevisions: outline.baseRevisions,
 									draft: outline.draft,
 								}
-							: {}),
-						...(kind === 'illustrations'
-							? { illustrations: illustrationSources(project, workId) }
 							: {}),
 						...(gate
 							? {

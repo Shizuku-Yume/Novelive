@@ -1,12 +1,10 @@
 import type {
 	CommandOutput,
-	CrewItem,
 	MaskedConfig,
 	WorkSettingsV2Patch,
 } from '@novelive/creator/contract'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { display } from '../../format/display'
 import { humanizeError } from '../../format/errors'
 import { Button, ButtonLink, Checkbox, Dialog, Textarea } from '../../kit'
 import { useSessions } from '../sessions'
@@ -15,7 +13,6 @@ import { type Board, type Chapter, call } from './api'
 import s from './Studio.module.css'
 export type Destination = { title: string } & (
 	| { type: 'stage'; stage: Board['stages'][number] }
-	| { type: 'need'; item: CrewItem }
 	| { type: 'retry'; failed: Chapter[] }
 	| { type: 'redo' | 'redraw'; row?: Chapter }
 	| { type: 'settings' }
@@ -200,30 +197,6 @@ export function StudioDialog({
 							}}
 						>
 							{t('与制片讨论')}
-						</Button>
-					</>
-				)}
-				{target.type === 'need' && (
-					<>
-						<p>{display(target.item.impact)}</p>
-						<Button
-							onClick={() => {
-								const item = target.item
-								open({
-									workId,
-									role:
-										item.ownerRoute.role ??
-										(item.failedAttemptId ? 'painter' : 'producer'),
-									item,
-									page: item.ownerRoute,
-									focus: item.ownerRoute.focus,
-									anchorKind: item.ownerRoute.anchorKind,
-									anchorId: item.ownerRoute.anchorId,
-								})
-								close()
-							}}
-						>
-							{t('查看会话')}
 						</Button>
 					</>
 				)}

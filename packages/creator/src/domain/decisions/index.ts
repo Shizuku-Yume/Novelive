@@ -3,10 +3,11 @@ import { isDeepStrictEqual } from 'node:util'
 import type { DecisionReceipt, ResolutionInput } from '../../contract/decisions'
 import type { CrewQueueSnapshotDto } from '../../contract/queue'
 import type { DecisionRef, ObjectRef } from '../../contract/refs'
-import { claimFailure } from '../assets'
+import { assetCardLabel, claimFailure } from '../assets'
 import { intent, type ProductionDemand, requestTask } from '../execution'
 import { finishItem, openItemIds } from '../items'
 import { type DomainProject, DomainProjectError } from '../project'
+import { assetClaimReceipt } from './asset-receipt'
 import { checkBinding, conflict } from './validate'
 
 export { assetClaimReceipt, lateAssetApproval } from './asset-receipt'
@@ -18,7 +19,7 @@ export {
 	proposalFor,
 	validateDecision,
 } from './validate'
-export { writeDecision } from './write'
+export { reviewContent, writeDecision } from './write'
 
 import type { Decision, QueueEffect } from './types'
 
@@ -33,7 +34,10 @@ function findDecision(
 	const r = project.database
 		.prepare(`SELECT * FROM decision WHERE work_id=? AND ${column}=?`)
 		.get(workId, id)
-	if (!r) return
+	return r && decisionFromRow(workId, r)
+}
+
+function decisionFromRow(workId: string, r: Record<string, unknown>): Decision {
 	const ref = JSON.parse(String(r.target_ref)) as DecisionRef
 	const {
 		proposalId,
@@ -72,6 +76,37 @@ function findDecision(
 			: null,
 	}
 }
+// 按本页提案号读旧记录。重开后不依赖事件回放，也不按会复用的事项号或造型号配对。
+export function proposalReceipts(
+	project: DomainProject,
+	workId: string,
+	proposalIds: string[],
+	queue: CrewQueueSnapshotDto,
+) {
+	const ids = JSON.stringify(proposalIds)
+	const receipts = project.database
+		.prepare(
+			'SELECT * FROM decision WHERE work_id=? AND proposal_id IN (SELECT value FROM json_each(?))',
+		)
+		.all(workId, ids)
+		.map((row) => decisionReceipt(project, decisionFromRow(workId, row), queue))
+	const claims = project.database
+		.prepare(
+			"SELECT claim_id FROM asset_resolution WHERE work_id=? AND choice!='change_visual' AND proposal_id IN (SELECT value FROM json_each(?))",
+		)
+		.all(workId, ids)
+	for (const claim of claims) {
+		const receipt = assetClaimReceipt(
+			project,
+			workId,
+			String(claim.claim_id),
+			queue,
+		)
+		if (receipt) receipts.push(receipt)
+	}
+	return receipts
+}
+
 export function readDecision(
 	project: DomainProject,
 	workId: string,
@@ -81,6 +116,27 @@ export function readDecision(
 	if (!row) throw new DomainProjectError('not_found', '找不到本作品的决定。')
 	return row
 }
+// 重启接续会换 executionId，但仍属同一 task。只认领本次执行对应的退回单和仍待返工的原成果。
+export function executionReturn(
+	project: DomainProject,
+	workId: string,
+	executionId?: string,
+) {
+	if (!executionId) return
+	const row = project.database
+		.prepare(`SELECT d.decision_id
+ FROM task_execution e
+ JOIN task_execution first ON first.work_id=e.work_id AND first.task_id=e.task_id AND first.resumes_execution_id IS NULL
+ JOIN decision d ON d.work_id=e.work_id AND json_extract(d.execution_ids,'$[0]')=first.execution_id
+ JOIN gate_part p ON p.proposal_id=d.proposal_id AND p.target_id=e.target_id AND p.status='returned'
+ JOIN workflow_gate g ON g.gate_id=p.gate_id AND g.status!='superseded'
+ WHERE e.work_id=? AND e.execution_id=? AND e.task_kind IN ('return','visual') AND d.choice='return'
+ AND p.result_revision=json_extract(d.target_ref,'$.resultRevision')`)
+		.get(workId, executionId)
+	if (!row) return
+	return readDecision(project, workId, String(row.decision_id))
+}
+
 export function previousDecision(
 	project: DomainProject,
 	input: ResolutionInput,
@@ -258,6 +314,11 @@ export function decisionReceipt(
 		selection,
 		partId,
 	} = row.input
+	const { target, orderedCandidateIds } = row.ref
+	const candidate =
+		selection && 'candidateId' in selection
+			? orderedCandidateIds?.indexOf(selection.candidateId)
+			: undefined
 	const status = progress(project, row, queue)
 	const descriptions = {
 		claimed: '已记录选择，等待写入',
@@ -291,6 +352,12 @@ export function decisionReceipt(
 		decision,
 		status,
 		acceptedSelection: selection ?? null,
+		history: {
+			reason: row.input.reason,
+			asset: target.kind === 'asset' ? assetCardLabel(target.id) : undefined,
+			candidateNumber:
+				candidate !== undefined && candidate >= 0 ? candidate + 1 : undefined,
+		},
 		writes: row.writes,
 		remainingItemIds: openItemIds(project, workId),
 		executionIds: row.executionIds,

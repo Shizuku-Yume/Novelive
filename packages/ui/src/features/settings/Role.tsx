@@ -423,11 +423,13 @@ function RoleEditor({
 						change({
 							toolPermissions: { ...draft.toolPermissions, [name]: value },
 						})
+					const locked = local && name === 'crew_delegate' && !global
 					const toggle = (
 						<Toggle
 							key={name}
 							aria-label={toolName(name)}
-							on={current ?? global}
+							disabled={locked}
+							on={!locked && (current ?? global)}
 							onChange={update}
 						/>
 					)

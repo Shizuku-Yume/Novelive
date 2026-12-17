@@ -65,6 +65,10 @@
 	flex: 1;
 	min-height: 0;
 }
+.mediaViewport {
+	padding: var(--space-1);
+	scroll-padding: var(--space-1);
+}
 .workspace h2 {
 	font-size: var(--text-20);
 	font-weight: 700;
@@ -166,6 +170,7 @@
 }
 .columns {
 	display: grid;
+	padding: var(--space-5);
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: var(--space-5);
 	align-items: start;

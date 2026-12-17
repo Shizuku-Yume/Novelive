@@ -46,6 +46,8 @@ export function toolName(name: string) {
 	const labels: Record<string, string> = {
 		source_read: t('读取原文'),
 		source_search: t('检索原文'),
+		crew_delegate: t('委派子助手'),
+		crew_show_card: t('展示卡片'),
 		source_read_notes: t('读取笔记'),
 		source_edit_volumes: t('编辑分卷'),
 		source_screen_illustrations: t('筛选插图'),
@@ -81,6 +83,8 @@ export function toolDescription(name: string) {
 	const descriptions: Record<string, string> = {
 		source_read: t('按章节和段落核对原作。'),
 		source_search: t('按词句定位原作中的出处。'),
+		crew_delegate: t('让同职务的子助手并行查阅资料，只返回结论。'),
+		crew_show_card: t('展示重要成果，查找或重显已有待办卡。'),
 		source_read_notes: t('查看已整理的原文笔记。'),
 		source_edit_volumes: t('调整分卷结构与章节归属。'),
 		source_screen_illustrations: t('筛选原作插图并决定取舍。'),

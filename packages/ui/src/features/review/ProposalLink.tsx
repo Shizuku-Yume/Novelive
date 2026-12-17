@@ -2,6 +2,7 @@ import type { DecisionRef } from '@novelive/creator/contract'
 import { MessageSquareText, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Button, Modal, Textarea } from '../../kit'
 import { useSessions } from '../sessions'
 import { type ReviewData, type ReviewDraft, resolve } from './api'
@@ -17,8 +18,13 @@ export function ProposalLink({
 }) {
 	const { t } = useTranslation('review')
 	const { open } = useSessions()
+	const go = useNavigate()
+	const { state } = useLocation()
 	if (!decision || !item) return null
 	const { workId, proposalId } = decision
+	const origin = state?.returnSession
+	const returning =
+		origin?.workId === workId && origin.proposalId === proposalId
 	return (
 		<Button
 			variant="ghost"
@@ -27,6 +33,11 @@ export function ProposalLink({
 			onClick={() =>
 				void draft.run(async () => {
 					await draft.flush()
+					if (returning) {
+						go(-1)
+						open(origin)
+						return
+					}
 					open({
 						workId,
 						role: 'producer',
@@ -38,7 +49,7 @@ export function ProposalLink({
 				})
 			}
 		>
-			{t('查看提案')}
+			{returning ? t('返回会话', { ns: 'sessions' }) : t('查看提案')}
 		</Button>
 	)
 }

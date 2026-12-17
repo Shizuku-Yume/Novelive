@@ -11,6 +11,7 @@ import {
 } from '../../crew'
 import { openReviewRecovery } from '../../crew/workflow'
 import {
+	assetSessions,
 	chapterDisplayLabel,
 	type DomainProject,
 	DomainProjectError,
@@ -469,15 +470,10 @@ export const workflowHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 							input.workId,
 							asset,
 						)
-						const painter = project.store.findSessionByAnchor(
+						const { painter, art_supervisor: supervisor } = assetSessions(
+							project,
 							input.workId,
-							'painter',
-							anchorKind,
-							anchorId,
-						)
-						const supervisor = project.store.findSessionByAnchor(
-							input.workId,
-							'art_supervisor',
+							asset.assetId,
 							anchorKind,
 							anchorId,
 						)

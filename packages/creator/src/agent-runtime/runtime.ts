@@ -14,6 +14,7 @@ import type {
 	Usage,
 } from '@earendil-works/pi-ai'
 import type { InputRef } from '../contract/refs'
+import { runningAction } from '../domain/board'
 import {
 	type ActiveModelRequest,
 	ExecutionStore,
@@ -29,8 +30,10 @@ import {
 	type RejectProposalResult,
 	type SessionRecord,
 } from '../domain/project'
+import { assertParentSession, isChildSession } from '../domain/sessions'
 import type { BoundTextModel } from '../models'
 import { beginCrewUsage, type UsageReceipt } from '../usage'
+import { childRunner } from './children'
 import { createCoreStreamFn, sumUsage } from './core-runner'
 import { AgentRuntimeError, classifyRuntimeError } from './errors'
 import { createRoleContextTransform } from './hooks'
@@ -38,6 +41,7 @@ import {
 	type CrewTool,
 	presentCrewToolCall,
 	presentRuntimeErrorCard,
+	sanitizeUserFacingError,
 	toPiAgentTool,
 	type UiCard,
 } from './presentation'
@@ -73,7 +77,6 @@ export interface ModelSwapTarget {
 export interface RunRoleSessionOptions {
 	taskId?: string
 	injectMessages?: (messages: AgentMessage[]) => AgentMessage[]
-	sampling?: import('../contract/config-schema').WriterSampling
 	checkpoint?: (
 		session: SessionRecord,
 		message?: AssistantMessage,
@@ -201,6 +204,7 @@ export class LiveSessionRegistry {
 	steer(sessionId: string, message: AgentMessage): boolean {
 		const entry = this.entries.get(sessionId)
 		if (!entry) return false
+		assertParentSession(sessionId)
 		entry.agent.steer(message)
 		return true
 	}
@@ -208,6 +212,7 @@ export class LiveSessionRegistry {
 	followUp(sessionId: string, message: AgentMessage): boolean {
 		const entry = this.entries.get(sessionId)
 		if (!entry) return false
+		assertParentSession(sessionId)
 		entry.agent.followUp(message)
 		return true
 	}
@@ -351,7 +356,9 @@ export class RoleSessionRuntime {
 		const roles = createEmptyRoleSummaries()
 		for (const role of CREW_ROLES) {
 			const roleSessions = sessions.filter((s) => s.role === role)
-			const liveForRole = liveActive.filter((e) => e.role === role)
+			const liveForRole = liveActive.filter(
+				(e) => e.role === role && !isChildSession(e.sessionId),
+			)
 			const runningDb = roleSessions.filter((s) => s.status === 'running')
 			const waitingDb = roleSessions.filter(
 				(s) => s.status === 'waiting_confirm',
@@ -397,6 +404,13 @@ export class RoleSessionRuntime {
 	}
 
 	async runSession(
+		options: RunRoleSessionOptions,
+	): Promise<RunRoleSessionResult> {
+		assertParentSession(options.sessionId)
+		return this.runSessionTurn(options)
+	}
+
+	private async runSessionTurn(
 		options: RunRoleSessionOptions,
 	): Promise<RunRoleSessionResult> {
 		const existingSession = this.project.store.getSession(options.sessionId)
@@ -535,7 +549,29 @@ export class RoleSessionRuntime {
 		const toolMap = new Map<string, CrewTool>()
 		const mapTool = (tool: CrewTool) => {
 			toolMap.set(tool.name, tool)
-			return toPiAgentTool(tool)
+			return toPiAgentTool(
+				tool,
+				tool.name === 'crew_delegate' && !isChildSession(options.sessionId)
+					? childRunner(
+							this.project,
+							existingSession,
+							abortController.signal,
+							(child) =>
+								this.runSessionTurn({
+									...child,
+									model: activeModel,
+									apiKey: activeApiKey,
+									thinkingLevel: agent.state.thinkingLevel,
+									fetch: options.fetch,
+									streamFn: options.streamFn,
+									headers: options.headers,
+									cacheRetention: options.cacheRetention,
+									stallGuard: options.stallGuard,
+									chapterId: options.chapterId,
+								}),
+						)
+					: undefined,
+			)
 		}
 
 		let activeApiKey = options.apiKey
@@ -565,14 +601,26 @@ export class RoleSessionRuntime {
 			stallGuard: options.stallGuard === false ? false : stallGuardConfig,
 		})
 
+		let modelFailure: AgentRuntimeError | undefined
+		let transportCause: unknown
+		let responseStatus: number | undefined
 		let activeRequest: ActiveModelRequest | undefined
 		let receipt: UsageReceipt | undefined
 		const streamFn: StreamFn = (model, context, callOptions) => {
+			for (const tool of toolMap.values())
+				tool.onModelInput?.(
+					model.input.includes('image'),
+					context.messages
+						.filter((m) => m.role === 'toolResult')
+						.filter((m) => m.toolName === tool.name && !m.isError),
+				)
 			const request = startModelRequest(this.project, {
 				executionId: execution.executionId,
 				targetId: options.sessionId,
 			})
 			activeRequest = request
+			transportCause = undefined
+			responseStatus = undefined
 			const dispatch = () =>
 				beginCrewUsage(this.project, {
 					requestKey: request.requestKey,
@@ -587,7 +635,6 @@ export class RoleSessionRuntime {
 			// wait until the request actually reaches the transport.
 			receipt = options.streamFn ? dispatch() : undefined
 			const transport = callOptions?.fetch ?? options.fetch ?? globalThis.fetch
-			const sampling = options.sampling
 			// pi-ai folds mid-turn system messages into the leading prompt by
 			// default. OpenAI Chat Completions accepts them at their real depth.
 			const target =
@@ -601,24 +648,16 @@ export class RoleSessionRuntime {
 					: model
 			return send(target, context, {
 				...callOptions,
-				...(sampling?.temperature != null
-					? { temperature: sampling.temperature }
-					: {}),
-				...(sampling?.maxOutputTokens != null
-					? { maxTokens: Math.min(sampling.maxOutputTokens, model.maxTokens) }
-					: {}),
-				...(sampling?.topP != null
-					? {
-							samplingParams: {
-								...callOptions?.samplingParams,
-								[model.api.startsWith('google') ? 'topP' : 'top_p']:
-									sampling.topP,
-							},
-						}
-					: {}),
 				fetch: async (input, init) => {
 					receipt ??= dispatch()
-					const response = await transport(input, init)
+					// SDK 会把底层超时、断连等折成同一个 Connection error。
+					const response = await transport(input, init).catch(
+						(cause: unknown) => {
+							transportCause = cause
+							throw cause
+						},
+					)
+					if (!response.ok) responseStatus = response.status
 					// 认证被明确拒绝时才标记为未受理。超时、网关错误等不能据此重发。
 					if (response.status === 401 || response.status === 403)
 						request.reject()
@@ -652,7 +691,7 @@ export class RoleSessionRuntime {
 			toolDisplayLabel: (name) => toolMap.get(name)?.label,
 		})
 
-		const agent = new Agent({
+		const agent: Agent = new Agent({
 			initialState: {
 				systemPrompt: options.systemPrompt,
 				model: options.model,
@@ -804,6 +843,18 @@ export class RoleSessionRuntime {
 			if (event.type === 'message_end') {
 				if (event.message.role === 'assistant') {
 					lastAssistantMessage = event.message
+					if (event.message.stopReason === 'error') {
+						modelFailure =
+							getStreamStallError(event.message) ??
+							new AgentRuntimeError(
+								classifyRuntimeError({
+									status: responseStatus,
+									errorMessage: event.message.errorMessage,
+									rawStopReason: event.message.rawStopReason,
+									cause: transportCause,
+								}),
+							)
+					}
 					if (thinkingStartedAt !== undefined) {
 						thinkingMs += Date.now() - thinkingStartedAt
 						thinkingStartedAt = undefined
@@ -814,7 +865,14 @@ export class RoleSessionRuntime {
 					const entry = await persistAgentMessage(
 						this.project,
 						options.sessionId,
-						event.message,
+						modelFailure
+							? {
+									...event.message,
+									errorMessage: modelFailure.message,
+									diagnostics: undefined,
+									rawStopReason: undefined,
+								}
+							: event.message,
 						{
 							actor: 'assistant',
 							citations:
@@ -902,6 +960,7 @@ export class RoleSessionRuntime {
 							? { durationMs: event.durationMs }
 							: {}),
 					})
+					if (card.error) this.describeFailure(card, existingSession)
 					const alreadyPersistedProposal =
 						card.kind === 'proposal' &&
 						!event.isError &&
@@ -1079,20 +1138,15 @@ export class RoleSessionRuntime {
 				throw runtimeError
 			}
 
-			if (lastAssistantMessage?.stopReason === 'error') {
-				const modelError = new AgentRuntimeError(
-					classifyRuntimeError(
-						new Error(lastAssistantMessage.errorMessage || '模型请求失败'),
-					),
-				)
+			if (modelFailure) {
 				this.handleFailedRun(
 					existingSession.workId,
 					options.sessionId,
 					existingSession.role,
 					'error',
-					modelError,
+					modelFailure,
 				)
-				throw modelError
+				throw modelFailure
 			}
 
 			const latestSession = this.project.store.getSession(options.sessionId)
@@ -1164,6 +1218,15 @@ export class RoleSessionRuntime {
 		return runPromise
 	}
 
+	// 在执行现场记录步骤；重开历史时不拿当前制作状态覆盖旧卡。
+	private describeFailure(card: UiCard, session: SessionRecord): void {
+		if (!card.error) return
+		const step = runningAction(this.project, session.workId, session.sessionId)
+		card.error.operation ??= '请求模型回复'
+		card.error.target ??= sanitizeUserFacingError(session.title, '当前会话')
+		if (step) card.error.step = sanitizeUserFacingError(step, '当前制作步骤')
+	}
+
 	private handleFailedRun(
 		workId: string,
 		sessionId: string,
@@ -1179,6 +1242,8 @@ export class RoleSessionRuntime {
 			),
 			cardId: randomUUID(),
 		}
+		const session = this.project.store.getSession(sessionId)
+		if (session) this.describeFailure(card, session)
 		const cardEntry = persistUiCard(this.project, sessionId, card, {
 			actor: 'system',
 		})
@@ -1209,6 +1274,7 @@ export class RoleSessionRuntime {
 			  },
 		signal?: AbortSignal,
 	): Promise<{ deliveredLive: boolean }> {
+		assertParentSession(sessionId)
 		const session = this.project.store.getSession(sessionId)
 		if (!session) {
 			throw new AgentRuntimeError({
@@ -1260,6 +1326,7 @@ export class RoleSessionRuntime {
 			  },
 		signal?: AbortSignal,
 	): Promise<{ deliveredLive: boolean }> {
+		assertParentSession(sessionId)
 		const session = this.project.store.getSession(sessionId)
 		if (!session) {
 			throw new AgentRuntimeError({

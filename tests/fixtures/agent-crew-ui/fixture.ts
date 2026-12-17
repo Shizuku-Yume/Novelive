@@ -475,7 +475,6 @@ export function createCrewProjectionFixture(): CrewProjectionFixture {
 			writer: {
 				style: '叙述克制，景物描写融入心理节奏。',
 				constraints: '避免现代网络用语与多余感叹号。',
-				sampling: { temperature: 0.7, topP: 0.9 },
 				replacements: [
 					{
 						name: '省略号规范',

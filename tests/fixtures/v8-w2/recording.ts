@@ -44,7 +44,6 @@ export const preset: WriterPreset = {
 	writerSettings: {
 		style: '清晰自然的中文。',
 		constraints: '保持原段出处。',
-		sampling: { temperature: 0.47, topP: 0.73 },
 		replacements: [
 			{ find: '雨', replace: '雨声', flags: 'g' },
 			{ find: '雨声', replace: '雨音', flags: 'g' },
@@ -263,8 +262,10 @@ export function checkWriter(writer: Sent[], model: string) {
 	expect(prep.length).toBeGreaterThan(0)
 	expect(pens.length).toBeGreaterThan(0)
 	expect(writer.indexOf(prep[0])).toBeLessThan(writer.indexOf(pens[0]))
-	expect(prep.length + pens.length).toBe(writer.length)
+	const children = writer.filter((s) => s.system?.includes('同职务只读子助手'))
+	expect(prep.length + pens.length + children.length).toBe(writer.length)
 	const readOnly = new Set([
+		'crew_delegate',
 		'source_read',
 		'source_search',
 		'bible_read',
@@ -274,6 +275,10 @@ export function checkWriter(writer: Sent[], model: string) {
 		'rules_list',
 		'writer_config_read',
 	])
+	for (const r of children) {
+		expect(r.tools).not.toContain('crew_delegate')
+		expect(r.tools?.every((tool) => readOnly.has(tool))).toBe(true)
+	}
 	for (const r of prep) {
 		expect(r.tools).toContain('source_read')
 		expect(r.tools?.every((t) => readOnly.has(t))).toBe(true)
@@ -281,6 +286,6 @@ export function checkWriter(writer: Sent[], model: string) {
 	for (const r of pens) {
 		expect(r).not.toHaveProperty('tools')
 		expect(r.system?.startsWith(firstParagraph)).toBe(true)
-		expect(r).toMatchObject({ temperature: 0.47, topP: 0.73, model })
+		expect(r).toMatchObject({ temperature: undefined, topP: undefined, model })
 	}
 }

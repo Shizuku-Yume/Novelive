@@ -45,6 +45,9 @@ export function createWorkflowDispatchTool(
 					return blocked
 				}
 
+				const reason = params.reason?.trim()
+				if (!reason || sanitizeCardText(reason) !== reason)
+					throw new Error('请填写创作者可读的任务概要。')
 				if (
 					params.actionKind === 'redo_chapter' ||
 					params.actionKind === 'resynthesize_volume' ||
@@ -75,9 +78,7 @@ export function createWorkflowDispatchTool(
 									targetKind,
 									params.targetId,
 								)
-					const summary = params.reason
-						? deps.resolveDisplayText(sanitizeCardText(params.reason))
-						: `即将对${targetLabel}执行${actionLabel}，可能覆盖既有产出，请创作者确认后继续。`
+					const summary = deps.resolveDisplayText(reason)
 					const fields: UiCardField[] = [
 						{ label: '调度动作', value: actionLabel },
 						{
@@ -139,6 +140,7 @@ export function createWorkflowDispatchTool(
 							summary,
 							fields,
 							payload: {
+								sourceSessionId: ctx.sessionId,
 								actionKind: params.actionKind,
 								targetKind,
 								targetId: params.targetId,

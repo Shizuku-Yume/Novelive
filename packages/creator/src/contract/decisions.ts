@@ -73,6 +73,14 @@ export const decisionReceiptSchema = obj({
 	partId: opt(nonEmptyId),
 	decision: oneOf(['approve', 'reject', 'return']),
 	acceptedSelection: nullable(decisionSelectionSchema),
+	// 只有本人对这份提案做过决定才有历史；其他途径处理素材的回执不代表批准。
+	history: opt(
+		obj({
+			reason: opt(str()),
+			asset: opt(str()),
+			candidateNumber: opt(int({ minimum: 1 })),
+		}),
+	),
 	writes: arr(objectRefSchema),
 	status: decisionState,
 	summary: str(),
@@ -83,6 +91,10 @@ export const decisionReceiptSchema = obj({
 })
 export type DecisionReceipt = Static<typeof decisionReceiptSchema>
 export const decisionCommands = {
+	'crew.decisions': {
+		input: obj({ workId, proposalIds: arr(nonEmptyId, { uniqueItems: true }) }),
+		output: arr(decisionReceiptSchema),
+	},
 	'crew.decision': {
 		input: obj({ workId, decisionId: nonEmptyId }),
 		output: decisionReceiptSchema,

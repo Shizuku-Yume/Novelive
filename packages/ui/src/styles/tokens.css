@@ -212,19 +212,19 @@
 			calc(h - 35)
 	);
 
-	/* 字号：排版阶梯，界面只用这一组整数值（见 DESIGN.md 排版） */
-	--text-10: 10px;
-	--text-11: 11px;
+	/* 字号档名保持稳定；常规窗口比标称小 1px，界面文字最低 12px。 */
+	--text-10: 12px;
+	--text-11: 12px;
 	--text-12: 12px;
-	--text-13: 13px;
-	--text-14: 14px;
-	--text-16: 16px;
-	--text-18: 18px;
-	--text-20: 20px;
-	--text-22: 22px;
-	--text-24: 24px;
-	--text-28: 28px;
-	--text-32: 32px;
+	--text-13: 12px;
+	--text-14: 13px;
+	--text-16: 15px;
+	--text-18: 17px;
+	--text-20: 19px;
+	--text-22: 21px;
+	--text-24: 23px;
+	--text-28: 27px;
+	--text-32: 31px;
 
 	/* 字体 */
 	--font-display:
@@ -384,11 +384,11 @@
 	--chapter-row-h: 52px;
 	--chapter-num-w: 22px;
 	--compact-head-h: 64px;
-	--control-h: 36px;
-	--control-h-sm: 30px;
-	--control-h-tab: 28px;
+	--control-h: 34px;
+	--control-h-sm: 28px;
+	--control-h-tab: 26px;
 	--icon-btn-size: 32px;
-	--icon-btn-header-size: 36px;
+	--icon-btn-header-size: 34px;
 	--nav-row-h: 40px;
 	--empty-icon-size: 56px;
 	--progress-h: 6px;
@@ -427,24 +427,21 @@
 /* 仅当横纵空间都充足时抬一档，固定图块、列宽和章节虚拟行不参与。 */
 @media (min-width: 1680px) and (min-height: 960px) {
 	:root {
-		--text-10: 11px;
-		--text-11: 12px;
-		--text-12: 13px;
-		--text-13: 14px;
-		--text-14: 15px;
-		--text-16: 17px;
-		--text-18: 19px;
-		--text-20: 21px;
-		--text-22: 23px;
-		--text-24: 25px;
-		--text-28: 29px;
-		--text-32: 33px;
+		--text-13: 13px;
+		--text-14: 14px;
+		--text-16: 16px;
+		--text-18: 18px;
+		--text-20: 20px;
+		--text-22: 22px;
+		--text-24: 24px;
+		--text-28: 28px;
+		--text-32: 32px;
 
-		--control-h: 38px;
-		--control-h-sm: 32px;
-		--control-h-tab: 30px;
+		--control-h: 36px;
+		--control-h-sm: 30px;
+		--control-h-tab: 28px;
 		--icon-btn-size: 34px;
-		--icon-btn-header-size: 38px;
+		--icon-btn-header-size: 36px;
 		--nav-row-h: 42px;
 		--shell-nav-row: 42px;
 		--row-h: 56px;

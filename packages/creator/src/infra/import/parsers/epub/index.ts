@@ -243,8 +243,15 @@ function document(path: string, root: Element): Document {
 					text: paragraph,
 					heading: /^h[12]$/.test(node.name),
 				})
-			for (const image of [...all(node, 'img'), ...all(node, 'image')])
-				visit(image)
+			// 文内 HTML 图片与 SVG 图片可能交错，按文档顺序绑定到原段。
+			const visitImages = (parent: Element) => {
+				for (const child of parent.children) {
+					if (typeof child === 'string') continue
+					if (child.name === 'img' || child.name === 'image') visit(child)
+					else visitImages(child)
+				}
+			}
+			visitImages(node)
 			return
 		}
 		let inline: Element['children'] = []
@@ -559,9 +566,15 @@ export async function extractEpub(
 				],
 			})
 			let paragraph = -1
+			// 同一原段的 SVG 和 HTML 可能引用同一资源。跨段、跨章的再次出现保留各自出处。
+			const placed = new Set<string>()
 			for (const block of blocks) {
-				if (block.text && !block.note) paragraph++
-				if (!block.image) continue
+				if (block.text && !block.note) {
+					paragraph++
+					placed.clear()
+				}
+				if (!block.image || placed.has(block.image)) continue
+				placed.add(block.image)
 				await readImage(block.image)
 				const location: Location = {
 					archivePath: block.image,

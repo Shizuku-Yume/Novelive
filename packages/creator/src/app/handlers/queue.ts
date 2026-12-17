@@ -2,7 +2,6 @@ import type { CommandOutput } from '../../contract'
 import { requestExplicitRetry } from '../../crew'
 import {
 	intent,
-	productionDemand,
 	resumeIntent,
 	setChapterPriority,
 	stopIntent,
@@ -194,14 +193,8 @@ export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					ctx.deps.verifyModelRequest,
 				)
 				if (result === 'retry') {
-					const saved = intent(project, workId)
-					if (!saved.manualStop) resumeIntent(project, workId)
-					if (!saved.productionRequested)
-						scheduler.enqueueWork(workId, {
-							demand: productionDemand(workId),
-							autoStart: false,
-						})
-					if (!saved.manualStop) scheduler.queue.advance()
+					scheduler.queue.restore(workId)
+					if (!intent(project, workId).manualStop) scheduler.queue.advance()
 				}
 				scheduler.queue.publish()
 				return toCrewQueueSnapshotDto(scheduler.getQueueSnapshot())

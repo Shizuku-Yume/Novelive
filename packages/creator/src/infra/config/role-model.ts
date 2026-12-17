@@ -70,6 +70,7 @@ export interface CrewConfigLike {
 		steps: import('../../contract/settings').WorkflowStepDto[]
 	}[]
 	models?: {
+		image?: { concurrency: number }
 		fast?: CrewTextSlotConfig
 		main?: CrewInheritedTextSlotConfig
 		writing?: CrewInheritedTextSlotConfig

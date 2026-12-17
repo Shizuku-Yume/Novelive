@@ -1,6 +1,7 @@
 import { anchorDisplayLabel } from '../../../domain/assets'
 import type { ChapterRecord, DomainProject } from '../../../domain/project'
 import { withChapterWriteLock } from '../../../domain/script'
+import { defaultSessionTitle } from '../../../domain/session-title'
 import type {
 	ReviewRequiredFix,
 	ReviewReturnToWriterDetails,
@@ -18,7 +19,6 @@ import {
 import {
 	checkStepGate,
 	computeWorkflowStepHash,
-	defaultSessionTitle,
 	emitStepResult,
 	findOrCreateAnchoredSession,
 	getLatestEntrySeq,
@@ -307,6 +307,7 @@ export const reviewStepExecutor: StepExecutor = {
 				workId,
 				volumeId: chapter.volumeId,
 				session: reviewerSession,
+				handoffFrom: writerSession.sessionId,
 				prompt: {
 					text: `请审校章节「${chapter.title}」（${chapter.chapterId}，第 ${round} 轮审校，计划共 ${chapterPlan.stepMap.chapter_review.maxReviewRounds} 轮）：先调用 source_read 与 script_read_chapter 对照原文与剧本，核对${chapterPlan.stepMap.chapter_review.options?.fidelityReview === false ? '' : '忠实度、'}${chapterPlan.stepMap.chapter_review.options?.styleReview === true ? '文风、' : ''}连贯性、术语与剧本格式，然后调用 review_submit 提交结论；如需编剧修改，请同时调用 review_return_to_writer 说明具体修改项。达到计划轮数不是通过条件。`,
 					displaySummary: `审校第 ${chapter.seq} 章「${chapter.title}」剧本（第 ${round} 轮）`,

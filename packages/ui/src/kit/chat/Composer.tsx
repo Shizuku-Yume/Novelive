@@ -50,7 +50,7 @@ export interface ComposerProps {
 	testId?: string
 }
 
-/** 会话输入条：卡片容器，单行 36px 起随内容长高至 --composer-max-h（168px），
+/** 会话输入条：卡片容器，单行 --control-h 起随内容长高至 --composer-max-h（168px），
     展开后在会话面板内向上长至 50% 高、不推移面板边界；Enter 发送、
     Shift+Enter 换行、isComposing 不发送；图片可粘贴或经隐藏文件框挑选。
     原生滚动条隐藏，滚动交给 OverlayScrollbar。 */
@@ -84,6 +84,8 @@ export function Composer({
 }: ComposerProps) {
 	const field = useRef<HTMLTextAreaElement>(null)
 	const fileInput = useRef<HTMLInputElement>(null)
+	const inPanel = variant === 'default'
+	const buttonSize = inPanel ? 'header' : 'md'
 
 	const canSend =
 		!disabled &&
@@ -159,6 +161,7 @@ export function Composer({
 				{showAttach ? (
 					<IconButton
 						icon={ImagePlus}
+						size={buttonSize}
 						label={attachLabel ?? t('添加图片')}
 						disabled={disabled || !onAttachFiles}
 						onClick={() => fileInput.current?.click()}
@@ -181,6 +184,8 @@ export function Composer({
 				{onExpandedChange ? (
 					<IconButton
 						icon={expanded ? Minimize2 : Maximize2}
+						size={buttonSize}
+						iconSize={inPanel ? 19 : undefined}
 						label={
 							expanded
 								? (collapseLabel ?? t('收起输入框'))
@@ -193,6 +198,8 @@ export function Composer({
 				{busy && onStop ? (
 					<IconButton
 						icon={CircleStop}
+						size={buttonSize}
+						iconSize={inPanel ? 17 : undefined}
 						variant="primary"
 						label={stopLabel ?? t('停止')}
 						onClick={onStop}
@@ -200,6 +207,8 @@ export function Composer({
 				) : (
 					<IconButton
 						icon={ArrowUp}
+						size={buttonSize}
+						iconSize={inPanel ? 24 : undefined}
 						variant="primary"
 						label={sendLabel ?? t('发送')}
 						disabled={!canSend}

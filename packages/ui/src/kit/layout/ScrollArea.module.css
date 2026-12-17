@@ -36,6 +36,8 @@
 }
 
 .viewport[data-fade="true"] {
+	/* 键盘移焦时为上下渐隐留出可视区，不改变内容布局。 */
+	scroll-padding-block: var(--fade-top) var(--fade-bottom);
 	mask-image: linear-gradient(
 		to bottom,
 		transparent,

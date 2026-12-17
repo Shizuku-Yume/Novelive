@@ -31,8 +31,8 @@ export const V8_THEMES = ['light', 'dark'] as const
 export type V8Theme = (typeof V8_THEMES)[number]
 
 /**
- * 启动真实 Electron：与 parity 相同的隔离档案套路——HOME、XDG_CONFIG_HOME、
- * XDG_DATA_HOME 全部指向临时目录，文件对话框宿主目录也不沾真实用户目录。
+ * 开发版与打包版共用隔离的 user-data-dir 和 XDG 目录。打包验收时，
+ * macOS 复用验收脚本准备好钥匙串的 HOME，Windows 保留原环境。
  * skipOnboarding 让应用直接落在书库（`/`），随后等创作端就绪状态出现，
  * 保证 UI 与 creator 工具进程都完成启动。
  */
@@ -53,14 +53,21 @@ export async function launchV8Electron(
 		`XDG_DOCUMENTS_DIR="${documents}"\n`,
 	)
 
+	const packaged = process.env.NL_M5_EXECUTABLE
+	const args = ['--no-sandbox', `--user-data-dir=${profileDir}`]
+	if (!packaged) args.unshift('apps/desktop')
+	const env = { ...process.env }
+	if (!packaged || process.platform === 'linux') env.HOME = homeDir
+	else if (process.platform === 'darwin') env.HOME = env.NL_M5_HOME || homeDir
+	if (packaged) env.NL_UPDATE_URL ||= 'http://127.0.0.1:1/'
+
 	const app = await electron.launch({
-		executablePath: require('electron'),
-		args: ['apps/desktop', '--no-sandbox', `--user-data-dir=${profileDir}`],
+		executablePath: packaged || require('electron'),
+		args,
 		env: {
-			...process.env,
+			...env,
 			ELECTRON_RENDERER_URL: '',
 			NL_REPLAY: options.replay === 'off' ? '' : 'strict',
-			HOME: homeDir,
 			XDG_CONFIG_HOME: xdgConfig,
 			XDG_DATA_HOME: xdgData,
 		},

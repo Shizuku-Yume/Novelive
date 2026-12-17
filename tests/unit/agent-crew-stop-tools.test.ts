@@ -32,7 +32,10 @@ import {
 	registerPainterCandidate,
 } from '../../packages/creator/src/domain/assets'
 import { assertProjectPathContained } from '../../packages/creator/src/domain/project/containment'
-import { SourceIndex } from '../../packages/creator/src/domain/source'
+import {
+	indexImportedSource,
+	SourceIndex,
+} from '../../packages/creator/src/domain/source'
 
 vi.mock(import('node:fs/promises'), async (importOriginal) => {
 	const actual = await importOriginal()
@@ -211,6 +214,7 @@ function makeToolbox(
 	})
 	const byName = new Map(tools.map((tool) => [tool.name, tool]))
 	return {
+		byName,
 		exec(
 			name: string,
 			callId: string,
@@ -834,6 +838,41 @@ describe('crew.stop 工具写入栅栏', () => {
 		const { root, project } = await makeTempProject('stop-screen-mid')
 		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
 		const box = makeToolbox(project, session.sessionId, 'archivist')
+		const cachePath = 'source/imports/illustrations/illu_1.png'
+		await project.writeFile(
+			cachePath,
+			await sharp({
+				create: { width: 32, height: 24, channels: 3, background: '#3178b1' },
+			})
+				.png()
+				.toBuffer(),
+		)
+		indexImportedSource(
+			project.database,
+			[
+				{
+					workId: WORK_ID,
+					volumeId: VOLUME_ID,
+					chapters: [
+						{
+							chapterId: CHAPTER_1,
+							title: '初遇',
+							paragraphs: [{ id: 'p0001', text: '第一段。' }],
+						},
+					],
+				},
+			],
+			[{ id: 'illu_1', cachePath, volume: 0, chapter: 0 }],
+		)
+		const screen = box.byName.get('source_screen_illustrations')
+		if (!screen) throw new Error('缺少插图工具')
+		screen.onModelInput?.(true, [])
+		const page = await box.exec('source_screen_illustrations', 'screen-list', {
+			action: 'list',
+		})
+		screen.onModelInput?.(true, [
+			{ toolCallId: 'screen-list', content: page.content },
+		])
 		const revisionBefore = project.store.getWork(WORK_ID)?.revision
 
 		const controller = new AbortController()

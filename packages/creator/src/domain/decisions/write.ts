@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { projectFiles } from '@novelive/format/model'
 import type { ObjectRef } from '../../contract/refs'
 import {
@@ -18,12 +19,13 @@ import {
 import {
 	commitGatePart,
 	currentGate,
+	illustrationSources,
 	readGate,
 	screenIllustrations,
 	supersedeGate,
 } from '../gates'
 import { finishItem } from '../items'
-import { prepareOutline } from '../outline'
+import { outlineEntries, prepareOutline } from '../outline'
 import {
 	commitDomainWrite,
 	type DomainProject,
@@ -217,6 +219,31 @@ function abandonedGroups(project: DomainProject, row: Decision) {
 	}
 	return [...groups]
 }
+// 只比较创作者实际核对的内容。重写设定、更新时间或原样重存，均不算修订。
+export function reviewContent(
+	project: DomainProject,
+	workId: string,
+	kind: string,
+) {
+	const rows =
+		kind === 'outline'
+			? outlineEntries(project, workId).map((c) => [
+					c.volumeId,
+					c.chapterId,
+					c.title,
+					c.participatesInAdaptation,
+					c.paragraphs.map((p) => p.anchorId),
+				])
+			: illustrationSources(project, workId).map((i) => [
+					i.illustrationId,
+					i.keep,
+					i.category,
+					i.use,
+					i.note,
+				])
+	return createHash('sha256').update(JSON.stringify(rows)).digest('hex')
+}
+
 function recordGate(
 	project: DomainProject,
 	row: Decision,
@@ -297,7 +324,9 @@ function recordGate(
 			kind: 'return',
 			targetId: target.id,
 		}
-		if (asset) {
+		if (!asset) {
+			effect.returnedContent = reviewContent(project, workId, target.kind)
+		} else {
 			const changed = project.store.updateAssetStatus(
 				workId,
 				asset.assetId,

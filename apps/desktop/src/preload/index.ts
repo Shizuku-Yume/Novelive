@@ -20,6 +20,7 @@ import {
 	ipcRenderer,
 	webUtils,
 } from 'electron'
+import { chatLinkHref } from '../chat-link'
 import { armSoftTimeout } from './soft-timeouts'
 
 const inspectedPackages = new Map<string, string>()
@@ -358,6 +359,22 @@ ipcRenderer.on('novelive:locate', (_event, path: string) => {
 	// 不直接改写 hash：宿主只是想“带用户过去”，而正在播放/编辑的页面
 	// 被硬拽走会丢上下文。交给界面决定——给出可点击的提示或直接导航。
 	if (typeof path === 'string') emit('shell.navigate', { path })
+})
+// 不把打开任意地址的方法暴露给渲染层。公开的 about.open 仍只转发 kind；
+// 只有隔离世界内的真实鼠标 / 键盘激活才能带上独立的地址参数。
+window.addEventListener('click', (event) => {
+	if (event.defaultPrevented || !(event.target instanceof Element)) return
+	const link = event.target.closest('a[data-chat-link]')
+	if (!link) return
+	event.preventDefault()
+	if (!event.isTrusted || event.button !== 0) return
+	const href = chatLinkHref(link.getAttribute('href'))
+	if (!href) return
+	void ipcRenderer
+		.invoke('novelive:about-open', 'chat', href)
+		.catch((error: unknown) =>
+			console.error('Novelive could not open the chat link', error),
+		)
 })
 window.addEventListener('novelive:player-waiting', (event) => {
 	ipcRenderer.send('novelive:player-waiting', (event as CustomEvent).detail)

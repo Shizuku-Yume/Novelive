@@ -15,12 +15,14 @@ import {
 	oralDecision,
 	previousDecision,
 	proposalFor,
+	proposalReceipts,
 	readDecision,
 	saveReceipt,
 	scheduleDecision,
 	validateDecision,
 	writeDecision,
 } from '../../domain/decisions'
+import { retireStartedProposals } from '../../domain/gates'
 import { decisionRefFor } from '../../domain/items'
 import { prepareOutline, saveOutlineDraft } from '../../domain/outline'
 import type { DomainProject, SessionEntryRecord } from '../../domain/project'
@@ -202,6 +204,7 @@ export async function recoverDecisions(
 	project: DomainProject,
 	workId: string,
 ) {
+	retireStartedProposals(project, workId)
 	const rows = project.database
 		.prepare(
 			"SELECT decision_id FROM decision WHERE work_id=? AND state!='complete' ORDER BY rowid",
@@ -275,6 +278,18 @@ export const decisionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext>
 				ctx.runWrapped(async () =>
 					resolve(ctx, await ctx.openProjectForWork(input.workId), input),
 				),
+			)
+			registry.register('crew.decisions', async ({ workId, proposalIds }) =>
+				ctx.runWrapped(async () => {
+					const project = await ctx.openProjectForWork(workId)
+					const queue = ctx.ensureScheduler(workId, project).getQueueSnapshot()
+					return proposalReceipts(
+						project,
+						workId,
+						proposalIds,
+						toCrewQueueSnapshotDto(queue),
+					)
+				}),
 			)
 			registry.register('crew.decision', async (input) =>
 				ctx.runWrapped(async () => {

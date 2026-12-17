@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { installedProgressKey } from '@novelive/creator/contract'
 import { expect, test } from '@playwright/test'
@@ -166,6 +166,7 @@ test('W4 / S08 S25 S47 C44 · 跨过仅目录的中间章，无模型安装、�
 		await expect(install).toContainText('灯塔微光')
 		await button('安装作品包').click()
 		await expect(book).toBeVisible()
+		await unlink(received)
 		const tab = page.getByRole('tab', { name: '导入的作品', exact: true })
 		await expect(tab).toHaveAttribute('aria-selected', 'true')
 		const installed = await page.evaluate(async (id) => {
@@ -197,6 +198,7 @@ test('W4 / S08 S25 S47 C44 · 跨过仅目录的中间章，无模型安装、�
 			.click()
 		const player = page.locator('.nl-player')
 		await expect(player).toHaveAttribute('data-chapter-id', last.chapterId)
+		await expect(player.locator('canvas')).toBeVisible()
 		await expect(player.locator('.nl-text-display')).not.toBeEmpty()
 		for (const text of ['问制作组', '去剧本', '确认本章'])
 			await expect(button(text)).toHaveCount(0)
@@ -211,6 +213,7 @@ test('W4 / S08 S25 S47 C44 · 跨过仅目录的中间章，无模型安装、�
 		await button('菜单').click()
 		await button('返回书库').click()
 		await button('导入作品包').click()
+		await copyFile(output, received)
 		await choose()
 		await install.getByRole('tab', { name: '另存独立工程' }).click()
 		const saved = join(root, '另存灯塔')

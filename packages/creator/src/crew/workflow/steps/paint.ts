@@ -23,6 +23,7 @@ import {
 	publishChapter,
 	referencedChapters,
 } from '../../../domain/publication'
+import { defaultSessionTitle } from '../../../domain/session-title'
 import type {
 	AssetPoolBatchResult,
 	AssetPoolInspectInput,
@@ -45,7 +46,6 @@ import {
 	checkStepGate,
 	collectPendingChapterAssets,
 	computeWorkflowStepHash,
-	defaultSessionTitle,
 	emitStepResult,
 	findOrCreateAnchoredSession,
 	getLatestEntrySeq,
@@ -299,7 +299,7 @@ export async function executeAssetBatch(
 		project: ctx.project,
 		workId: input.workId,
 		volumeId: input.volumeId,
-		concurrency: ctx.assetConcurrency,
+		concurrency: ctx.options.assetConcurrency,
 		executionId: ctx.executionId,
 		onImageEvent: ctx.emit,
 		planRevision: (task) =>
@@ -538,6 +538,7 @@ export async function runStyleVisualPaint(
 				.join('\n')
 		: `请完成作品「${workTitle}」的首章视觉定调与主视觉绘制：先查询画风设定与参考图，再调用 art_paint 绘制主视觉样张（assetId 固定填 "main_visual"，kind 填 "main-visual"）。角色立绘、地点背景与章节 CG 须待画风确认后按正式画风统一绘制，本轮只绘制主视觉。`
 	const painterResult = await ctx.runRoleTurn({
+		stepId: 'first_chapter_visual',
 		project: ctx.project,
 		runtime: ctx.runtime,
 		workId,

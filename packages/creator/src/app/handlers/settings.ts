@@ -1,3 +1,4 @@
+import { dropLegacyWriterSampling } from '../../config'
 import type { CommandInput, CommandOutput } from '../../contract'
 import type {
 	ProductionRole,
@@ -30,6 +31,8 @@ import { defaultBindingForMemberRole } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
 
 const toolDescriptions: Record<string, string> = {
+	crew_delegate: '让同职务的子助手并行查阅资料，只返回结论。',
+	crew_show_card: '展示重要成果，查找或重显已有待办卡。',
 	source_read: '按章节和段落核对原作。',
 	source_search: '按词句定位原作中的出处。',
 	source_read_notes: '查看已整理的原文笔记。',
@@ -146,6 +149,7 @@ function roleView(
 		const work = project.store.getWork(workId)
 		if (!work) throw new DomainProjectError('not_found', '找不到作品。', workId)
 		prefs = work.metadata
+		dropLegacyWriterSampling(prefs.writerOverride)
 		plan = evaluateWorkflowPlan(project, {
 			workId,
 			volumeId: work.volumeId,
@@ -201,7 +205,10 @@ function roleView(
 		tools: getRoleDefinition(role).toolNames.map((name) => ({
 			name,
 			description: toolDescriptions[name],
-			enabled: effective.toolPermissions?.[name] !== false,
+			enabled:
+				effective.toolPermissions?.[name] !== false &&
+				((name !== 'crew_delegate' && name !== 'crew_show_card') ||
+					global?.toolPermissions?.[name] !== false),
 			source: own(local?.toolPermissions ?? {}, name)
 				? 'work'
 				: own(global?.toolPermissions ?? {}, name)

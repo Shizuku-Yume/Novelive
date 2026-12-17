@@ -65,3 +65,28 @@ export function listRolePromptTemplates(): Record<CrewRole, string> {
 	)
 	return Object.fromEntries(entries) as Record<CrewRole, string>
 }
+
+export function showCardPrompt(tools: readonly { name: string }[]) {
+	if (!tools.some((tool) => tool.name === 'crew_show_card')) return ''
+	return '\n\n普通说明直接回复。创作者明确要求展示重要成果时，用 crew_show_card 的 result，写标题、摘要和逐项内容，不能伪造审批。询问待办或要求重显审阅时先用 list 查本作现状。要求重显时用 reopen 和查到的 itemId、proposalId 定位原卡；指代不清时不传编号列出可选项，不替用户选择。无可用卡就说明实际状态和查看路径。不要猜测或展示编号、原始参数，不要为重显创建提案、重启制作或重发请求。'
+}
+
+export function delegationPrompt(
+	role: CrewRole,
+	tools: readonly { name: string }[],
+) {
+	if (!tools.some((tool) => tool.name === 'crew_delegate')) return ''
+	const general =
+		'\n\n可通过 crew_delegate 一次委派多项彼此独立的查阅，tasks 每项必填 task（含完整目标、范围与定位，子助手看不到这里的历史）和 summary（给创作者看的简短中文概述，不写内部编号）。子助手同职务且只读，按输入顺序返回结论与出处；由你核对、合并并在本轮权限内写入。'
+	if (role === 'archivist' && tools.some((tool) => tool.name === 'source_read'))
+		return (
+			general +
+			'\n长卷先用 source_read 取本卷目录，再用 crew_delegate 分章并行核读，一章一项并填 chapterId。要求逐页读到正文末尾，提取本章进展、人物、设定和伏笔，标明章节和段落出处。按目录核对覆盖数，父会话只补缺失或冲突处。不以抽样冒充通读；有遗漏必须注明未核实范围。'
+		)
+	if (role === 'writer')
+		return (
+			general +
+			'\n备料时分别委派原文、设定与前文核对，合并为有段落出处的笔记；子助手不得落笔。'
+		)
+	return general
+}

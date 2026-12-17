@@ -1,0 +1,217 @@
+.activity {
+	min-width: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+
+.line,
+.overview,
+.count,
+.label {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.line {
+	width: 100%;
+	min-height: var(--control-h-sm);
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-tag);
+	background: transparent;
+	color: inherit;
+	text-align: start;
+	transition: color var(--dur-fast) var(--ease-out);
+}
+
+.line[aria-expanded]:hover,
+.line[aria-expanded="true"],
+.count b,
+.label {
+	color: var(--color-on-surface);
+}
+
+.icon,
+.arrow {
+	flex: none;
+}
+
+.arrow {
+	color: var(--color-outline);
+	transition: transform var(--dur-fast) var(--ease-enter);
+}
+
+.line[aria-expanded="true"] .arrow {
+	transform: rotate(90deg);
+}
+
+.line:not([aria-expanded]) {
+	padding-inline-start: calc(var(--space-4) + var(--space-px-2));
+}
+
+.overview {
+	flex-wrap: wrap;
+	gap: var(--space-1) var(--space-3);
+	padding-block: var(--space-1);
+}
+
+.count b,
+.name,
+.label {
+	font-weight: 500;
+}
+
+.caption {
+	min-width: 0;
+	padding-inline-start: var(--space-1);
+}
+
+.line[aria-expanded="false"] .caption {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.empty {
+	margin-inline-start: var(--space-2);
+	color: var(--color-on-surface-variant);
+}
+
+.rail,
+.detail {
+	margin-inline-start: calc(var(--space-2) - var(--space-px-1));
+	padding-inline-start: var(--space-2);
+	border-inline-start: 1px solid var(--hairline-strong);
+}
+
+.rail {
+	margin-block: var(--space-1);
+}
+
+.detail {
+	padding-block: var(--space-1) var(--space-2);
+	padding-inline-start: var(--space-3);
+	margin-inline-end: var(--space-1);
+}
+
+.thought,
+.chapter,
+.value {
+	white-space: pre-wrap;
+}
+
+.thought,
+.chapter,
+.value[data-long="true"] {
+	color: var(--color-on-surface);
+	font-size: var(--text-14);
+	line-height: 1.75;
+	max-width: var(--prose-max-w);
+}
+
+.results {
+	max-width: var(--prose-max-w);
+}
+
+.results .line {
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
+
+.results .line:hover {
+	color: var(--color-on-surface);
+}
+
+.chapter {
+	padding-block: var(--space-1) var(--space-3);
+}
+
+.result,
+.summary {
+	padding-block: var(--space-1);
+}
+
+.label {
+	flex-wrap: wrap;
+	white-space: pre-wrap;
+}
+
+.summary,
+.results[data-layout="fields"] .copy,
+.results[data-layout="steps"] .copy,
+.results[data-layout="list"] .copy,
+.results[data-layout="source"] :where(.result:not([data-reference])) .copy {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	column-gap: var(--space-2);
+}
+
+.summary span {
+	color: var(--color-on-surface);
+	font-weight: 500;
+}
+
+.value[data-long="true"] {
+	flex-basis: 100%;
+	margin-block-start: var(--space-1);
+}
+
+.step {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	padding-block: var(--space-1);
+	padding-inline-start: var(--chapter-num-w);
+}
+
+.index {
+	width: var(--chapter-num-w);
+	margin-inline-start: calc(-1 * var(--chapter-num-w));
+	color: var(--color-outline);
+}
+
+.step .label {
+	padding-inline-end: var(--space-2);
+}
+
+.meta {
+	font-size: var(--text-13);
+}
+
+.result[data-image] {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.results[data-layout="media"] .result {
+	padding-block: var(--space-2);
+}
+
+.results[data-layout="source"] :where([data-reference]) .value,
+.results[data-layout="report"] .value {
+	font-size: var(--text-14);
+	line-height: 1.75;
+	margin-block-start: var(--space-1);
+}
+
+.results[data-layout="source"] :where([data-reference]) .value {
+	padding-inline-start: var(--space-2);
+	border-inline-start: var(--space-px-2) solid var(--accent-border-30);
+}
+
+.results[data-layout="list"] .result + .result,
+.results[data-layout="report"] .result + .result {
+	border-block-start: 1px solid var(--hairline);
+}
+
+.results[data-layout="changes"] .copy {
+	border-inline-start: var(--space-px-2) solid var(--hairline-strong);
+	padding-inline-start: var(--space-2);
+}

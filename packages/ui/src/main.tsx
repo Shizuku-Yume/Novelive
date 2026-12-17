@@ -36,6 +36,7 @@ import {
 	useUnhandledRejectionNotice,
 	V8Shell,
 } from './shell'
+import { TextMenu } from './TextMenu'
 import '@fontsource/hanken-grotesk/400.css'
 import '@fontsource/hanken-grotesk/500.css'
 import '@fontsource/hanken-grotesk/600.css'
@@ -195,6 +196,7 @@ if (root)
 	createRoot(root).render(
 		<StrictMode>
 			<ToastProvider>
+				<TextMenu />
 				<HashRouter>
 					<App />
 				</HashRouter>

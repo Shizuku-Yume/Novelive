@@ -194,6 +194,7 @@ export interface CrewWorkflowSchedulerOptions {
 }
 
 export interface StepRunRoleTurnInput {
+	handoffFrom?: string
 	taskId?: string
 	checkpoint?: import('../../../agent-runtime').RunRoleSessionOptions['checkpoint']
 	writing?: ReturnType<typeof import('../../writer').composeWriting>

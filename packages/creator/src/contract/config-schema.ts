@@ -19,7 +19,6 @@ import {
 	rolePreferencesSchema,
 	thinkingLevelsSchema,
 	type writerReplacement,
-	type writerSampling,
 	writerSettings,
 } from './settings'
 export const apiKeyMasked = '••••'
@@ -120,7 +119,6 @@ const productionFields = {
 const productionSettings = obj(productionFields)
 
 export type WriterReplacement = Static<typeof writerReplacement>
-export type WriterSampling = Static<typeof writerSampling>
 export type WriterSettings = Static<typeof writerSettings>
 export type ProductionSettings = Static<typeof productionSettings>
 function modelFields<K extends Record<string, Schema>>(key: K) {

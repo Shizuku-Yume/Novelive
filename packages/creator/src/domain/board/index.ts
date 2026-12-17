@@ -1,6 +1,7 @@
 import type { SQLInputValue } from 'node:sqlite'
 import type { BoardStep } from '../../contract/board'
 import type { CommandInput } from '../../contract/commands'
+import { openItems } from '../items'
 import {
 	type ChapterRecord,
 	type DomainProject,
@@ -74,13 +75,7 @@ export function boardOverview(project: DomainProject, workId: string) {
 	return {
 		seq: Number(controls.projection_seq),
 		totals: totals(project, workId),
-		actionableCount: Number(
-			db
-				.prepare(
-					"SELECT count(*) n FROM crew_item WHERE work_id=? AND status='open'",
-				)
-				.get(workId)?.n,
-		),
+		actionableCount: openItems(project, workId).length,
 		controls: {
 			stopped: Boolean(controls.manual_stop),
 			resumeRequired: Boolean(controls.resume_required),
@@ -150,16 +145,14 @@ export function chaptersPage(
 		workId,
 		page.map((r) => String(r.chapter_id)),
 	)
+	const items = openItems(project, workId)
 	const rows = chapters.map((chapter, index) => {
 		const r = page[index]
 		const { chapterId, volumeId, title, status, seq, revision } = chapter
 		const published = Boolean(r.publication_id)
-		const itemIds = db
-			.prepare(
-				`SELECT item_id FROM crew_item WHERE work_id=? AND chapter_id=? AND status IN ('open','in_progress') ORDER BY priority DESC,created_at,item_id`,
-			)
-			.all(workId, chapterId)
-			.map((row) => String(row.item_id))
+		const itemIds = items
+			.filter((i) => i.chapterId === chapterId)
+			.map((i) => i.itemId)
 		const assets = db
 			.prepare(`SELECT r.asset_id,a.file_path,a.status,a.current_content_json,t.status AS attempt,t.candidate_id,t.supervisor_id,json_extract(t.input_ref,'$.skipInspection') skip
  FROM (SELECT DISTINCT asset_id FROM chapter_asset_ref WHERE work_id=? AND chapter_id=? UNION SELECT asset_id FROM asset_attempt WHERE work_id=? AND chapter_id=?) r

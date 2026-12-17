@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { expect, type Locator, test } from '@playwright/test'
+import sharp from 'sharp'
 import { withLibrary } from './support/library-window'
 import { resizeV8Window, setTheme, waitFontsAndImages } from './support/shoot'
 
@@ -49,7 +50,9 @@ test('同一窗口切页，空态、设置标题和表单行不跳位', async ()
 						animations: 'disabled',
 					})
 			}
+			const bodySize = width === 1280 ? '13px' : '14px'
 			await open('书库')
+			await expect(page.locator('body')).toHaveCSS('font-size', bodySize)
 			const library = page.getByRole('heading', {
 				name: '接上模型，制作组就能开工',
 			})
@@ -76,6 +79,7 @@ test('同一窗口切页，空态、设置标题和表单行不跳位', async ()
 			const nav = await metrics(page.getByRole('region', { name: '设置导航' }))
 			expect(general.x - nav.x - nav.width).toBeCloseTo(25, 0)
 			const language = await metrics(text('界面语言'))
+			expect(language.font).toBe(bodySize)
 			expect(language.color).toBe(general.color)
 			expect(language.weight).toBe('500')
 			const pitch = (await metrics(text('主题'))).y - language.y
@@ -131,6 +135,92 @@ test('同一窗口切页，空态、设置标题和表单行不跳位', async ()
 			await expect(text('接入第一个供应商')).toBeInViewport()
 			await capture('providers')
 			await expectCentered(heading('接入第一个供应商'))
+		}
+	})
+})
+
+test('F6：两档四语的控件与小字，列表和图格贴边时保留选中、键盘焦点两层描边', async () => {
+	await withLibrary(async ({ app, page }) => {
+		await page.emulateMedia({ reducedMotion: 'reduce' })
+		await page.evaluate(() => {
+			window.location.hash = '/__dev/kit'
+		})
+		const byId = (id: string) => page.getByTestId(`kit-${id}`)
+		const checkFocus = async (target: Locator, inset: number) => {
+			await target.focus()
+			await page.keyboard.press('Shift+Tab')
+			await page.keyboard.press('Tab')
+			await expect(target).toBeFocused()
+			await expect(target).toHaveCSS('outline-style', 'solid')
+			await expect(target).toHaveCSS('outline-width', '2px')
+			await expect(target).toHaveCSS('outline-offset', `-${inset}px`)
+		}
+		for (const [width, height] of [
+			[1280, 800],
+			[1920, 1080],
+		]) {
+			if (app) await resizeV8Window(app, page, width, height)
+			else await page.setViewportSize({ width, height })
+			await byId('view-controls').click()
+			for (const lang of ['zh-CN', 'zh-TW', 'en', 'ja']) {
+				await byId(`lang-${lang}`).click()
+				await expect(page.locator('html')).toHaveAttribute('lang', lang)
+				await expect(byId('btn-primary')).toHaveCSS(
+					'height',
+					width === 1280 ? '34px' : '36px',
+				)
+				const sizes = await byId('gallery').evaluate((gallery) =>
+					Array.from(gallery.querySelectorAll('*'))
+						.filter(
+							(el) =>
+								el.firstChild?.nodeType === Node.TEXT_NODE && el.clientHeight,
+						)
+						.map((el) => Number.parseFloat(getComputedStyle(el).fontSize)),
+				)
+				expect(Math.min(...sizes)).toBe(12)
+			}
+			await checkFocus(byId('row-1'), 2)
+			await byId('view-standard').click()
+			const frame = byId('tile-selectable').locator('[data-tile-frame]')
+			const button = frame.getByRole('button')
+			await button.click()
+			await expect(frame).toHaveAttribute('data-selected', 'true')
+			for (const theme of ['light', 'dark']) {
+				await byId(`theme-${theme}`).click()
+				await checkFocus(button, 6)
+				await expect(frame).toHaveCSS('overflow', 'hidden')
+				await expect(frame).toHaveCSS('width', '120px')
+				await expect(frame).toHaveCSS('height', '120px')
+				// 直接检查四边中点的实绘像素；只看 CSS 声明会漏掉上层裁切。
+				const dir = process.env.NL_SHOTS_DIR
+				const image = await frame.screenshot({
+					path: dir && join(dir, `scale-tile-${width}-${theme}.png`),
+					scale: 'css',
+				})
+				const { data, info } = await sharp(image)
+					.removeAlpha()
+					.raw()
+					.toBuffer({ resolveWithObject: true })
+				const pixel = (x: number, y: number) => {
+					const offset = (y * info.width + x) * info.channels
+					return data.subarray(offset, offset + 3).toString('hex')
+				}
+				const edges = (d: number) => [
+					pixel(d, 60),
+					pixel(info.width - 1 - d, 60),
+					pixel(60, d),
+					pixel(60, info.height - 1 - d),
+				]
+				const primary = await frame.evaluate((node) =>
+					getComputedStyle(node)
+						.getPropertyValue('--color-primary')
+						.trim()
+						.slice(1),
+				)
+				expect(edges(1)).toEqual(Array(4).fill(primary))
+				expect(edges(3)).not.toContain(primary)
+				expect(edges(5)).toEqual(Array(4).fill(primary))
+			}
 		}
 	})
 })

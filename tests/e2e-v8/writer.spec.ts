@@ -75,11 +75,7 @@ test('C32–37 / R607 · 编剧预设、备料、排序与真实试写', async (
 				await writer.getByRole('spinbutton', { name: '深度' }).fill('2')
 				await button('排序 风格回顾').press('Alt+ArrowUp')
 				await writer.getByRole('switch', { name: '风格回顾' }).click()
-				await tab('采样').click()
-				await writer.getByRole('spinbutton', { name: '温度' }).fill('0.65')
-				await writer.getByRole('spinbutton', { name: '核采样' }).fill('0.9')
-				await writer.getByRole('spinbutton', { name: '最大输出' }).fill('5000')
-				await writer.getByRole('spinbutton', { name: '最大输出' }).fill('')
+				await expect(tab('采样')).toHaveCount(0)
 				await save()
 				await expect
 					.poll(async () => (await presets()).presets.map((p) => p.name))
@@ -106,8 +102,8 @@ test('C32–37 / R607 · 编剧预设、备料、排序与真实试写', async (
 				expect(first?.writerSettings).toMatchObject({
 					style: '只用动作和短句推进情节。',
 					constraints: '禁止解释人物动机。',
-					sampling: { temperature: 0.65, topP: 0.9, maxOutputTokens: null },
 				})
+				expect(first?.writerSettings).not.toHaveProperty('sampling')
 				await button('设为默认').click()
 				await expect
 					.poll(async () => (await presets()).defaultId)
@@ -129,7 +125,9 @@ test('C32–37 / R607 · 编剧预设、备料、排序与真实试写', async (
 						})
 					).tools.find((t) => t.name === 'source_search')?.enabled
 				const before = await permission()
-				await expect(writer.getByRole('switch')).toHaveCount(8)
+				await expect(
+					writer.getByRole('switch', { name: /子助手/ }),
+				).toBeChecked()
 				await expect(writer.getByText('编辑场景')).toHaveCount(0)
 				await writer
 					.getByRole('switch', { name: '检索原文', exact: true })
@@ -141,7 +139,7 @@ test('C32–37 / R607 · 编剧预设、备料、排序与真实试写', async (
 							(await presets()).presets.find((p) => p.id === first?.id)
 								?.preparationTools,
 					)
-					.toHaveLength(7)
+					.toContain('crew_delegate')
 				expect(
 					(await presets()).presets.find((p) => p.id === first?.id)
 						?.preparationTools,
@@ -233,7 +231,13 @@ test('C32–37 / R607 · 编剧预设、备料、排序与真实试写', async (
 				await upload('{"id":"ignore","name":9,"blocks":[]}')
 				await expect(dialog).toContainText('请检查预设名称与标识。')
 				await expect(dialog).not.toContainText('ignore')
-				await upload(json)
+				const legacy = JSON.parse(json)
+				legacy.writerSettings.sampling = {
+					temperature: 0.65,
+					topP: 0.9,
+					maxOutputTokens: 1,
+				}
+				await upload(JSON.stringify(legacy))
 				await expect(dialog).toHaveCount(0)
 				expect(
 					(await presets()).presets.find((p) => p.id === first?.id),

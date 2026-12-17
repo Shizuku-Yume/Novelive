@@ -49,6 +49,7 @@ import {
 } from './api'
 import { ChapterChain } from './ChapterChain'
 import { actionLabel } from './Crew'
+import { queueTarget } from './queueTarget'
 import s from './Studio.module.css'
 import { type Destination, StudioDialog } from './StudioDialog'
 
@@ -146,6 +147,8 @@ function BoardPage({
 				event.type === 'crew.queueChanged' ||
 				((event.type === 'crew.boardChanged' ||
 					event.type === 'crew.itemsChanged' ||
+					event.type === 'workflow.assetChanged' ||
+					event.type === 'asset.changed' ||
 					event.type === 'crew.decisionChanged' ||
 					event.type === 'crew.settingsChanged' ||
 					event.type === 'crew.reworkChanged') &&
@@ -326,35 +329,18 @@ function BoardPage({
 				setError({ message: t('事项已变化，请重新选择。') })
 				return
 			}
-			if (
-				latest.sourceKind === 'request' &&
-				queued?.resumeRefs.some((ref) => ref.requestKey === latest.sourceId)
-			) {
-				go('/queue')
-				return
-			}
-			if (
-				latest.decisionRef ||
-				latest.sessionId ||
-				latest.ownerRoute.sessionId
-			) {
-				open({
-					workId,
-					role: owner(latest),
-					sessionId: latest.sessionId ?? latest.ownerRoute.sessionId,
-					decisionRef: latest.decisionRef,
-					page: latest.ownerRoute,
-					focus: latest.ownerRoute.focus,
-					anchorKind: latest.ownerRoute.anchorKind,
-					anchorId: latest.ownerRoute.anchorId,
-					item: latest,
-				})
-			} else
-				setDialog({
-					type: 'need',
-					item: latest,
-					title: display(item.reason, t('需要处理')),
-				})
+			open({
+				workId,
+				role: owner(latest),
+				sessionId: latest.sessionId,
+				decisionRef: latest.decisionRef,
+				proposalId: latest.proposalId,
+				page: latest.ownerRoute,
+				focus: latest.ownerRoute.focus,
+				anchorKind: latest.ownerRoute.anchorKind,
+				anchorId: latest.ownerRoute.anchorId,
+				item: latest,
+			})
 		})
 	}
 	const issue = preflight.problems?.[0]
@@ -413,6 +399,18 @@ function BoardPage({
 			context={context}
 			actions={
 				<div className={s.actions}>
+					{state?.returnSession?.workId === workId && (
+						<Button
+							variant="ghost"
+							size="sm"
+							onClick={() => {
+								go(-1)
+								open(state.returnSession)
+							}}
+						>
+							{t('返回会话', { ns: 'sessions' })}
+						</Button>
+					)}
 					<Button
 						variant="ghost"
 						icon={Settings}
@@ -581,7 +579,10 @@ function BoardPage({
 							<Banner
 								testId="studio-unknown"
 								action={
-									<Button size="sm" onClick={() => go('/queue')}>
+									<Button
+										size="sm"
+										onClick={() => go(queueTarget(workId, unknownRefs))}
+									>
 										{t('去制作队列')}
 									</Button>
 								}

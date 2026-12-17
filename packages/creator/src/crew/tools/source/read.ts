@@ -8,6 +8,7 @@ import {
 	chapterDisplayLabel,
 	paragraphDisplayLabel,
 } from '../../../domain/assets'
+import { readOutline } from '../../../domain/outline'
 import { hasSource, paragraphCitation } from '../../../domain/source'
 import {
 	clampInt,
@@ -46,12 +47,12 @@ const sourceReadNotesParams = obj({
 export function createSourceReadTool(ctx: SourceToolsContext) {
 	const sourceReadTool = defineCrewTool<
 		typeof sourceReadParams,
-		SourceReadDetails
+		SourceReadDetails & { actualRange?: string; atChapterEnd?: boolean }
 	>({
 		name: 'source_read',
 		label: '读取章节原文或章节清单',
 		description:
-			'不传 chapterId 时返回本卷与全书的现有章节清单；传 chapterId 时分页读取正文。',
+			'不传 chapterId 时返回当前卷章清单（卷名、卷章标识、完整标题和参与状态）；传 chapterId 时返回实际读取的段落序号和标识范围。续读沿用原范围和下一页 offset，不要重复已读段落。',
 		parameters: sourceReadParams,
 		executionMode: 'parallel',
 		replay: 'safe',
@@ -73,11 +74,29 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 						volumeChapterIds.push(chapter.chapterId)
 				}
 				if (!params.chapterId) {
+					const outline = await readOutline(ctx.project, {
+						workId: ctx.workId,
+						limit: chapters.length,
+					})
+					const volumeTitles = new Map(
+						outline.volumes.map((v) => [v.volumeId, v.title]),
+					)
+					const listing = Array.from(
+						Map.groupBy(outline.chapters, (c) => c.volumeId),
+						([id, rows]) =>
+							[
+								`分卷：${volumeTitles.get(id)}（${id}）`,
+								...rows.map(
+									({ volumeId, chapterId, title, participatesInAdaptation }) =>
+										`${JSON.stringify({ volumeId, chapterId, title })}${participatesInAdaptation ? '' : '（不参与改编）'}`,
+								),
+							].join('\n'),
+					)
 					const lastVolumeChapterId = volumeChapterIds.at(-1)
 					const lastWorkChapterId = availableChapterIds.at(-1)
 					const text = [
 						`本卷章节清单：${volumeChapterIds.join('、') || '无'}`,
-						`全书章节清单：${availableChapterIds.join('、') || '无'}`,
+						`全书章节清单：\n${listing.join('\n') || '无'}`,
 						lastVolumeChapterId
 							? `已到末章（本卷清单）：${lastVolumeChapterId}，正文尚未读取`
 							: undefined,
@@ -86,7 +105,7 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 							: undefined,
 					]
 						.filter(Boolean)
-						.join('；')
+						.join('\n')
 					return {
 						content: [{ type: 'text', text }],
 						details: {
@@ -121,6 +140,8 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 					params.chapterId,
 				)
 
+				let startIdx = 0
+				let chapterLength: number
 				let totalParagraphs = 0
 				let selected: SourceParagraphItem[] = []
 				let hasMore = false
@@ -131,8 +152,8 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 						ctx.workId,
 						params.chapterId,
 					)
-					let startIdx = 0
-					let endIdx = allIds.length - 1
+					chapterLength = allIds.length
+					let endIdx = chapterLength - 1
 
 					if (params.fromParagraph !== undefined) {
 						startIdx = allIds.indexOf(params.fromParagraph)
@@ -197,8 +218,8 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 						params.chapterId,
 					)
 					const allParagraphs = loaded.paragraphs
-					let startIdx = 0
-					let endIdx = allParagraphs.length - 1
+					chapterLength = allParagraphs.length
+					let endIdx = chapterLength - 1
 
 					if (params.fromParagraph !== undefined) {
 						startIdx = allParagraphs.findIndex(
@@ -253,17 +274,26 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 					params.chapterId === volumeChapterIds.at(-1)
 				const isLastChapterInWork =
 					params.chapterId === availableChapterIds.at(-1)
+				const first = startIdx + offset + 1
+				const last = first + selected.length - 1
+				const actualRange = selected.length
+					? `第 ${first}–${last} 段 / 全章 ${chapterLength} 段`
+					: `未返回段落 / 全章 ${chapterLength} 段`
+				const atChapterEnd = selected.length > 0 && last === chapterLength
 				const header = [
-					`章节：${title}（${params.chapterId}）`,
+					`章节：${title}（${volumeId} / ${params.chapterId}）`,
 					targetLanguage ? `目标语言：${targetLanguage}` : undefined,
-					`共 ${totalParagraphs} 段，本次返回 ${selected.length} 段${hasMore && nextOffset !== undefined ? `（下一页 offset=${nextOffset}）` : '（已读至末尾）'}`,
-					`本卷章节清单：${volumeChapterIds.join('、') || '无'}`,
-					`全书章节清单：${availableChapterIds.join('、') || '无'}`,
+					`实际读取：${actualRange}${selected.length ? `（${selected[0].id}–${selected.at(-1)?.id}）` : ''}`,
+					hasMore
+						? `下一页 offset=${nextOffset}（沿用当前范围）`
+						: atChapterEnd
+							? '已读至章末'
+							: '当前范围无后续段落',
 					isLastChapterInVolume ? '已到末章（本卷）' : undefined,
 					isLastChapterInWork ? '已到末章（全书）' : undefined,
 					ctx.role === 'archivist' &&
 					isLastChapterInVolume &&
-					!hasMore &&
+					atChapterEnd &&
 					params.fromParagraph === undefined &&
 					params.toParagraph === undefined
 						? '本卷末章正文已到末尾；如清单中的章节均已读完，下一步保存分卷大纲，不要读取清单外章节。'
@@ -287,6 +317,8 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 						title,
 						...(targetLanguage ? { targetLanguage } : {}),
 						totalParagraphs,
+						actualRange,
+						atChapterEnd,
 						returnedCount: selected.length,
 						hasMore,
 						...(nextOffset !== undefined ? { nextOffset } : {}),
@@ -350,8 +382,8 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 					value: chapterDisplayLabel(ctx.project, ctx.workId, args.chapterId),
 				},
 				{
-					label: '返回段数',
-					value: `${details.returnedCount ?? 0} / ${details.totalParagraphs ?? 0} 段`,
+					label: '实际读取',
+					value: details.actualRange ?? '',
 				},
 			]
 			if (details.targetLanguage) {
@@ -374,7 +406,13 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 					`已读取${chapterDisplayLabel(ctx.project, ctx.workId, args.chapterId)}共 ${details.returnedCount ?? 0} 段原文。`,
 				),
 				fields,
-				badges: details.hasMore ? ['仍有后续段落'] : ['已读至末尾'],
+				badges: [
+					details.hasMore
+						? '仍有后续段落'
+						: details.atChapterEnd
+							? '已读至章末'
+							: '当前范围无后续段落',
+				],
 			}
 		},
 	})

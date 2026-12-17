@@ -1,5 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
-import { map, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema'
+import {
+	arr,
+	map,
+	obj,
+	oneOf,
+	opt,
+	str,
+	unknown,
+} from '@earendil-works/pi-schema'
 import {
 	formatVersion,
 	projectFiles,
@@ -59,7 +67,8 @@ const bibleWriteParams = obj({
 		'glossary',
 		'outline',
 	]),
-	entry: map(unknown()),
+	entry: opt(map(unknown())),
+	entries: opt(arr(map(unknown()), { minItems: 1 })),
 	targetScope: opt(oneOf(['work', 'volume', 'series'])),
 	summary: opt(str()),
 })
@@ -81,19 +90,33 @@ export function createBibleWriteTool(
 		executionMode: 'sequential',
 		replay: 'never',
 		async execute(_toolCallId, params, signal) {
-			if (ctx.role !== 'archivist' && ctx.role !== 'producer') {
-				const msg =
-					'仅资料员（archivist）或制片人（producer）可写入或修改设定集，当前角色无权执行此操作。'
-				return errorResult<BibleWriteDetails>(msg, {
+			const { collection } = params
+			const reject = (errorMessage: string, hint = '') =>
+				errorResult<BibleWriteDetails>(errorMessage + hint, {
 					ok: false,
-					collection: params.collection,
-					errorMessage: msg,
+					collection,
+					errorMessage,
 				})
+			if (ctx.role !== 'archivist' && ctx.role !== 'producer') {
+				return reject(
+					'仅资料员（archivist）或制片人（producer）可写入或修改设定集，当前角色无权执行此操作。',
+				)
+			}
+
+			const entries = params.entries ?? (params.entry ? [params.entry] : [])
+			if (
+				!entries.length ||
+				(params.entries && (params.entry || collection === 'outline'))
+			) {
+				return reject(
+					'请提交单条设定或同类设定列表，分卷大纲只能单条写入。',
+					' entry 与 entries 二选一。',
+				)
 			}
 
 			try {
-				if (params.collection === 'outline') {
-					const raw = params.entry
+				if (collection === 'outline') {
+					const raw = entries[0]
 					const digestText =
 						typeof raw.summary === 'string'
 							? raw.summary
@@ -237,45 +260,115 @@ export function createBibleWriteTool(
 					}
 				}
 
-				const collection = params.collection
-				const rawEntry = params.entry
-				const entryId = rawEntry.id
-				if (typeof entryId !== 'string' || !ENTITY_ID_RE.test(entryId)) {
-					const msg =
-						'设定条目未保存：缺少有效编号，请使用小写字母、数字、下划线或连字符命名。'
-					return errorResult<BibleWriteDetails>(`${msg} 请设置 entry.id。`, {
-						ok: false,
+				const targetScope = buildScope(ctx, params.targetScope)
+				const save = async (rawEntry: Record<string, unknown>) => {
+					const entryId = rawEntry.id
+					if (typeof entryId !== 'string' || !ENTITY_ID_RE.test(entryId)) {
+						return {
+							error:
+								'设定条目未保存：缺少有效编号，请使用小写字母、数字、下划线或连字符命名。',
+						}
+					}
+					const resolved = await resolveInheritedBible(ctx.project, workScope)
+					const existing = getCollectionArray(resolved, collection).find(
+						(item) => item.id === entryId,
+					)
+					signal?.throwIfAborted()
+					const result = await applyManualBibleEdit(ctx.project, {
 						collection,
-						errorMessage: msg,
-					})
+						target: { volumeId: ctx.volumeId, workId: ctx.workId },
+						entry: normalizeBibleEntryPayload(collection, rawEntry, existing),
+						targetScope,
+						actor: ctx.role,
+						sessionId: ctx.sessionId,
+						signal,
+						skipUnchanged: true,
+					} as Parameters<typeof applyManualBibleEdit>[1])
+					return { result, existing, resolved }
 				}
 
-				const [resolved, skeleton, digest] = await Promise.all([
-					resolveInheritedBible(ctx.project, workScope),
+				if (params.entries) {
+					const items: NonNullable<BibleWriteDetails['items']> = []
+					const stale = new Set<string>()
+					const lines: string[] = []
+					let changed = 0
+					let workRevision: number | undefined
+					for (const [index, entry] of entries.entries()) {
+						signal?.throwIfAborted()
+						const entryId = typeof entry.id === 'string' ? entry.id : undefined
+						const position = `第${index + 1}项 ${entryId ?? ''}`
+						try {
+							const { result, error } = await save(entry)
+							if (!result) {
+								items.push({ entryId, ok: false, errorMessage: error })
+								lines.push(`${position}：${error} 请设置 id。`)
+								continue
+							}
+							const { changed: saved, staleAssetIds } = result
+							workRevision = result.workRevision
+							if (saved) changed++
+							for (const id of staleAssetIds) stale.add(id)
+							items.push({ entryId, ok: true, changed: saved, workRevision })
+							lines.push(`${position}：${saved ? '已保存' : '未改动'}`)
+						} catch (error) {
+							signal?.throwIfAborted()
+							const validation = error instanceof BibleEntryValidationError
+							const errorMessage = validation
+								? describeBibleValidation(error, false)
+								: translateBibleError(error, '写入设定集条目失败。')
+							items.push({ entryId, ok: false, errorMessage })
+							lines.push(
+								`${position}：${validation ? describeBibleValidation(error, true) : errorMessage}`,
+							)
+						}
+					}
+					const failed = items.filter((item) => !item.ok).length
+					const summaryText = `${COLLECTION_LABELS[collection]}：更新 ${changed} 条，未改动 ${items.length - changed - failed} 条，失败 ${failed} 条。`
+					if (failed)
+						lines.push('仅修正并补交失败项，不要重复提交已保存的条目。')
+					const text = lines.join('\n')
+					if (workRevision === undefined) {
+						return errorResult<BibleWriteDetails>(text, {
+							ok: false,
+							collection,
+							items,
+							errorMessage: summaryText,
+						})
+					}
+					const proposalId = changed
+						? recordExecutedAction(ctx.project, {
+								workId: ctx.workId,
+								sessionId: ctx.sessionId,
+								actionKind: `bible_write:${collection}`,
+								targetKind: 'work',
+								targetId: ctx.workId,
+								targetRevision: workRevision,
+								title: `更新${COLLECTION_LABELS[collection]}设定`,
+								summary: summaryText,
+								change: { kind: 'text', before: null, after: summaryText },
+							}).proposal.proposalId
+						: undefined
+					const details = {
+						ok: true,
+						collection,
+						items,
+						changed: changed > 0,
+						scopeLevel: targetScope.level,
+						workRevision,
+						staleAssetIds: [...stale],
+						proposalId,
+						summaryText,
+					}
+					return { content: [{ type: 'text', text }], details }
+				}
+
+				const [skeleton, digest] = await Promise.all([
 					ctx.project.readOptional(projectFiles.skeleton(ctx.volumeId)),
 					ctx.project.readOptional(projectFiles.digest(ctx.volumeId)),
 				])
-				const existing = getCollectionArray(resolved, collection).find(
-					(item) => item.id === entryId,
-				)
-				const normalizedEntry = normalizeBibleEntryPayload(
-					collection,
-					rawEntry,
-					existing,
-				)
-				const targetScope = buildScope(ctx, params.targetScope)
-				signal?.throwIfAborted()
-				const result = await applyManualBibleEdit(ctx.project, {
-					collection,
-					target: { volumeId: ctx.volumeId, workId: ctx.workId },
-					entry: normalizedEntry,
-					targetScope,
-					actor: ctx.role,
-					sessionId: ctx.sessionId,
-					signal,
-					skipUnchanged: true,
-				} as Parameters<typeof applyManualBibleEdit>[1])
-
+				const { result, existing, resolved, error } = await save(entries[0])
+				if (!result) return reject(error, ' 请设置 entry.id。')
+				const entryId = result.entry.id
 				const label = entryDisplayLabel(
 					collection,
 					result.entry,
@@ -404,7 +497,10 @@ export function createBibleWriteTool(
 			return {
 				cardId: details.proposalId,
 				kind: 'proposal',
-				status: staleCount > 0 ? 'warning' : 'success',
+				status:
+					staleCount > 0 || details.items?.some((item) => !item.ok)
+						? 'warning'
+						: 'success',
 				title: `${details.changed === false ? '未改动' : '已更新'}${COLLECTION_LABELS[details.collection]}`,
 				summary: sanitizeCardText(details.summaryText ?? '设定条目已保存。'),
 				fields: [

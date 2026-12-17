@@ -48,11 +48,19 @@ export function getDraft(
 	}
 }
 
-export function discardDraft(project: DomainProject, key: DraftKey) {
+export function discardDraft(
+	project: DomainProject,
+	key: CommandInput<'crew.draft.discard'>,
+) {
+	const { expected } = key
+	const version = expected ? ' AND draft_id=? AND updated_at=?' : ''
 	return Boolean(
 		project.database
-			.prepare(`DELETE FROM crew_draft WHERE ${match}`)
-			.run(...params(key)).changes,
+			.prepare(`DELETE FROM crew_draft WHERE ${match}${version}`)
+			.run(
+				...params(key),
+				...(expected ? [expected.draftId, expected.updatedAt] : []),
+			).changes,
 	)
 }
 
@@ -181,9 +189,5 @@ export function consumeDraft(project: DomainProject, sent: DraftRecord) {
 	const current = getDraft(project, sent)
 	if (!current || current.draftId !== sent.draftId)
 		throw new DomainProjectError('conflict', '待发送的草稿已经更换或被丢弃。')
-	project.database
-		.prepare(
-			`DELETE FROM crew_draft WHERE ${match} AND draft_id=? AND updated_at=?`,
-		)
-		.run(...params(sent), sent.draftId, sent.updatedAt)
+	discardDraft(project, { ...sent, expected: sent })
 }

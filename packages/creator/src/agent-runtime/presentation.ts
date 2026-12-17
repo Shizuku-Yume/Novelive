@@ -4,9 +4,11 @@ import type {
 	AgentToolUpdateCallback,
 	ToolExecutionMode,
 } from '@earendil-works/pi-agent-core'
+import type { ToolResultMessage } from '@earendil-works/pi-ai'
 import type { Schema, Static } from '@earendil-works/pi-schema'
-import type { CardChange } from '../contract/refs'
+import type { CardChange, UiCardFieldDto } from '../contract/refs'
 import type { SourceCitation } from '../contract/source'
+import type { RunChildren } from './children-types'
 import {
 	AgentRuntimeError,
 	classifyRuntimeError,
@@ -26,6 +28,7 @@ export type UiCardStatus =
 export type UiCardKind =
 	| 'tool_progress'
 	| 'tool_result'
+	| 'member_card'
 	| 'proposal'
 	| 'review'
 	| 'asset_preview'
@@ -34,6 +37,7 @@ export type UiCardKind =
 	| 'compaction'
 
 export interface UiCardField {
+	jump?: UiCardFieldDto['jump']
 	citation?: SourceCitation
 	label: string
 	value: string
@@ -86,11 +90,17 @@ export interface CrewTool<
 	readonly parameters: TParameters
 	readonly executionMode?: ToolExecutionMode
 	readonly replay?: 'never' | 'safe'
+	/** 本次请求实际采用的能力和进入上下文的本工具成功结果；不是模型自报。 */
+	onModelInput?(
+		vision: boolean,
+		results: readonly Pick<ToolResultMessage, 'toolCallId' | 'content'>[],
+	): void
 	execute(
 		toolCallId: string,
 		params: Static<TParameters>,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TDetails>,
+		runChildren?: RunChildren<CrewTool>,
 	): Promise<AgentToolResult<TDetails>>
 	present(
 		args: Static<TParameters>,
@@ -121,7 +131,10 @@ export function defineCrewTool<
 export function toPiAgentTool<
 	TParameters extends Schema<unknown>,
 	TDetails = unknown,
->(tool: CrewTool<TParameters, TDetails>): AgentTool<TParameters, TDetails> {
+>(
+	tool: CrewTool<TParameters, TDetails>,
+	runChildren?: RunChildren<CrewTool>,
+): AgentTool<TParameters, TDetails> {
 	return {
 		name: tool.name,
 		label: tool.label,
@@ -136,6 +149,7 @@ export function toPiAgentTool<
 				params as unknown as Static<TParameters>,
 				signal,
 				onUpdate,
+				runChildren,
 			)
 			signal?.throwIfAborted()
 			return result
@@ -209,7 +223,9 @@ export function sanitizeUserFacingError(
 			? error.structured.message
 			: error instanceof Error
 				? error.message
-				: undefined
+				: typeof error === 'string'
+					? error
+					: undefined
 	if (!message) {
 		return fallback
 	}
@@ -221,8 +237,10 @@ export function sanitizeUserFacingError(
 			trimmed,
 		) ||
 		STACK_FRAME_RE.test(trimmed) ||
-		trimmed.startsWith('{') ||
-		trimmed.startsWith('[')
+		trimmed === SANITIZED_PLACEHOLDER ||
+		/[{}[\]\r\n]|:\/\/|\b(?:bearer|authorization|sk[-_]|api[-_ ]?key\s*[:=]|(?:key|secret|password|token)\s*[:=])|(?:密钥|令牌)\s*[:：=]/i.test(
+			trimmed,
+		)
 	) {
 		return fallback
 	}
@@ -261,7 +279,9 @@ export function presentRuntimeErrorCard(
 	error: unknown,
 	title?: string,
 ): UiCard {
-	const structured = classifyRuntimeError(error)
+	const { details: _internal, ...structured } = classifyRuntimeError(error)
+	if (structured.statusCode)
+		structured.message = `HTTP ${structured.statusCode}：${structured.message}`
 	const actions = toErrorCardActions(structured.actions)
 	return {
 		kind: 'error',
@@ -277,19 +297,57 @@ export function presentRuntimeErrorCard(
 	}
 }
 
-function extractResultErrorText<TDetails>(
-	result: AgentToolResult<TDetails> | undefined,
-): unknown {
-	if (!result) {
-		return undefined
+function toolFailure(
+	operation: string,
+	card: UiCard,
+	args: unknown,
+	result: AgentToolResult<unknown> | undefined,
+): StructuredRuntimeError {
+	const details = result?.details
+	const uncertain =
+		!!details &&
+		typeof details === 'object' &&
+		'requestUncertain' in details &&
+		details.requestUncertain === true
+	const entry =
+		args && typeof args === 'object' && 'entry' in args ? args.entry : undefined
+	const target = sanitizeUserFacingError(
+		card.fields?.find(
+			(field) => field.label === '资产' || field.label === '目标',
+		)?.value ??
+			(entry && typeof entry === 'object' && 'name' in entry
+				? entry.name
+				: undefined),
+		'',
+	)
+	// 业务工具返回的正文含模型专用字段路径与参数示例。只保留展示卡的中文原因。
+	// Pi 捕获的异常没有工具的 isError 标记，按已知服务错误分类，不回显原文。
+	if (!result?.isError && result?.content[0]?.type === 'text') {
+		const failure = classifyRuntimeError(result.content[0].text)
+		if (failure.code !== 'unknown')
+			return { ...failure, operation, target: target || undefined }
 	}
-	const texts: string[] = []
-	for (const block of result.content) {
-		if (block.type === 'text') {
-			texts.push(block.text)
-		}
+	return {
+		code: 'tool_error',
+		operation,
+		...(target ? { target } : {}),
+		title: sanitizeUserFacingError(card.title, `${operation}失败`),
+		message: sanitizeUserFacingError(
+			card.summary,
+			`${operation}未完成，请核对目标和输入。`,
+		),
+		suggestion: uncertain
+			? '请先在制作队列核对这张图的交付情况，不要重复发送。'
+			: card.summary.includes('请')
+				? ''
+				: '请核对操作目标和输入内容后再处理。',
+		actions: uncertain
+			? ['verify_delivery']
+			: card.actions?.some((a) => a.actionType === 'desensitize_confirm')
+				? ['desensitize_confirm']
+				: [],
+		retryable: false,
 	}
-	return texts.length > 0 ? texts.join('\n') : undefined
 }
 
 export function presentCrewToolCall<
@@ -313,17 +371,25 @@ export function presentCrewToolCall<
 		title: sanitizeCardText(card.title),
 		summary: sanitizeCardText(card.summary),
 		fields: card.fields?.map((field) => ({
+			...(card.kind === 'member_card' && field.jump
+				? { jump: field.jump }
+				: {}),
 			label: field.label,
 			value: sanitizeCardText(field.value),
 		})),
 	}
 	if (isError) {
 		sanitized.status = 'error'
-		if (!sanitized.error) {
-			sanitized.error = classifyRuntimeError(
-				extractResultErrorText(result) ?? new Error(`${tool.label}执行失败`),
-			)
-		}
+		const error =
+			sanitized.error ?? toolFailure(tool.label, sanitized, args, result)
+		sanitized.error = error
+		sanitized.title = error.title
+		sanitized.summary = error.message
+		sanitized.fields = sanitized.fields?.filter((field) =>
+			sanitizeUserFacingError(field.value, ''),
+		)
+		if (!sanitized.actions && error.actions.length)
+			sanitized.actions = toErrorCardActions(error.actions)
 	}
 	return sanitized
 }

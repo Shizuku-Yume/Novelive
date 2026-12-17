@@ -3,12 +3,13 @@ import {
 	sanitizeCardText,
 	type UiCard,
 } from '../../../agent-runtime'
-import type { ContentRef, ObjectRef } from '../../../contract/refs'
+import type { ContentRef, DecisionRef, ObjectRef } from '../../../contract/refs'
 import {
 	listAssetCandidates,
 	primaryStyle,
 	volumeDisplayLabel,
 } from '../../../domain/assets'
+import { reviewContent } from '../../../domain/decisions'
 import {
 	currentGate,
 	ensureGate,
@@ -21,7 +22,7 @@ import {
 	offerResult,
 	outfitOwner,
 	type ReviewResult,
-	screenIllustrations,
+	retireStartedProposals,
 	supersedeGate,
 	syncGate,
 } from '../../../domain/gates'
@@ -50,6 +51,7 @@ import { manualChecks, revisionOf } from './policy'
 type ReviewContext = {
 	project: DomainProject
 	emit: (event: SchedulerEvent) => void
+	sourceEdit?: { rebase?: number; resubmits?: string }
 }
 function resultForVisual(
 	project: DomainProject,
@@ -125,6 +127,47 @@ export function visualAssets(project: DomainProject, workId: string) {
 	return { style, ...initialOutfits(project, workId, assets) }
 }
 
+// 直聊只接续动手前正在等人的目录门禁；不能替已处理的提案重新开工。
+export function beforeSourceEdit(ctx: ReviewContext, workId: string) {
+	const { project } = ctx
+	const gate = currentGate(project, workId, 'outline')
+	if (gate?.status !== 'waiting') return
+	const part = gateParts(project, gate).find((p) => p.status === 'ready')
+	if (!part?.proposalId) return
+	const { proposalId } = part
+	const revision = outlineRevision(project, workId)
+	const outline = reviewContent(project, workId, 'outline')
+	const images =
+		part.kind === 'illustrations'
+			? reviewContent(project, workId, part.kind)
+			: undefined
+	return () => {
+		if (project.store.getProposal(proposalId)?.status !== 'pending') return
+		const plan = evaluateWorkflowPlan(project, {
+			workId,
+			volumeId: project.store.getWork(workId)?.volumeId,
+		})
+		if (revisionOf(plan.stepMap.outline) !== gate.planRevision) return
+		const current = outlineRevision(project, workId)
+		const changed =
+			revision !== current &&
+			reviewContent(project, workId, 'outline') !== outline
+		// 插图待审时若目录本身也变了，走正常换门禁流程，先审新目录。
+		const sourceEdit =
+			images && changed
+				? undefined
+				: {
+						rebase: !changed && current !== revision ? current : undefined,
+						resubmits:
+							images &&
+							reviewContent(project, workId, 'illustrations') !== images
+								? proposalId
+								: undefined,
+					}
+		reviewGate({ ...ctx, sourceEdit }, workId, plan, 'outline', 'outline')
+	}
+}
+
 export function reviewGate(
 	ctx: ReviewContext,
 	workId: string,
@@ -132,6 +175,7 @@ export function reviewGate(
 	stepId: string,
 	gateKey: string,
 	chapter?: ChapterRecord,
+	resubmission?: DecisionRef,
 ): WorkRunOutcome | undefined {
 	const { project } = ctx
 	const work = project.store.getWork(workId)
@@ -180,6 +224,47 @@ export function reviewGate(
 			!gateMatches(project, previous)
 		)
 			supersedeGate(project, previous)
+		// 资料员调整目录或筛图也会更新作品版本。只将自己的返工绑定到新输入，
+		// 不重开已经确认且内容未变的目录，也不让旧返工覆盖后来的决定。
+		if (resubmission) {
+			if (
+				!previous ||
+				previous.gateId !== resubmission.gateId ||
+				!gateParts(project, previous).some(
+					(p) =>
+						p.status === 'returned' &&
+						p.proposalId === resubmission.proposalId &&
+						p.resultRevision === resubmission.resultRevision,
+				)
+			)
+				throw new DomainProjectError(
+					'conflict',
+					'这份成果已更新，请核对当前审阅。',
+				)
+		}
+		if (previous && (resubmission || ctx.sourceEdit)) {
+			project.database
+				.prepare('UPDATE workflow_gate SET input_ref=? WHERE gate_id=?')
+				.run(JSON.stringify(scope), previous.gateId)
+			// 原样重存也会递增目录版本。只对齐基版，不重发卡或改写历史决定。
+			if (ctx.sourceEdit?.rebase !== undefined) {
+				const ref = JSON.stringify({
+					kind: 'outline',
+					id: workId,
+					revision: ctx.sourceEdit.rebase,
+				})
+				project.database
+					.prepare(
+						"UPDATE gate_part SET result_ref=?,target_ref=? WHERE gate_id=? AND kind='outline'",
+					)
+					.run(ref, ref, previous.gateId)
+				project.database
+					.prepare(
+						"UPDATE proposal SET result_ref=? WHERE gate_id=? AND decision_kind='outline' AND status='pending'",
+					)
+					.run(ref, previous.gateId)
+			}
+		}
 		const gate = ensureGate(project, workId, stepId, planRevision, scope)
 		const producer = findOrCreateProducerSession(project, workId)
 		const issuer: GateIssuer = {
@@ -276,7 +361,7 @@ export function reviewGate(
 			})
 			const images = illustrationSources(project, workId)
 			if (outline.status === 'accepted' && images.length) {
-				const part = offer({
+				offer({
 					kind: 'illustrations',
 					target: {
 						kind: 'illustrations',
@@ -286,16 +371,11 @@ export function reviewGate(
 					manual: policy.illustrations,
 					inspection: 'skipped',
 					decisionKind: 'screen_illustrations',
+					resubmits: resubmission?.proposalId ?? ctx.sourceEdit?.resubmits,
 					ready: true,
 					label: '原书插图筛选',
 					summary: '资料员已列出原书插图，请核对取舍和用途。',
 				})
-				if (
-					part.status === 'accepted' &&
-					!policy.illustrations &&
-					images.some((i) => !i.screenedBy)
-				)
-					screenIllustrations(project, workId, images, 'archivist')
 			}
 			return syncGate(project, gate)
 		}
@@ -344,6 +424,7 @@ export function reviewGate(
 		})
 		return syncGate(project, gate)
 	})
+	retireStartedProposals(project, workId)
 	if (state.ready) {
 		project.store.updateWorkStatus(workId, 'waiting_confirm')
 		for (const e of events) ctx.emit(e)

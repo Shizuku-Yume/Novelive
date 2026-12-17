@@ -1,5 +1,9 @@
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { DecisionRef } from '@novelive/creator/contract'
+import { projectFiles } from '@novelive/format/model'
 import { expect, type Page, test } from '@playwright/test'
+import { SessionStore } from '../../packages/creator/src/domain/project'
 import { illustrated } from './support/illustrated'
 import { draw, picture, pictureServer } from './support/pictures'
 import { callCreator } from './support/project'
@@ -99,7 +103,7 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 	test.setTimeout(360_000)
 	await onStudio(
 		test.info(),
-		async (page, { workId }, shot) => {
+		async (page, { workId, projectDir }, shot, resize) => {
 			const b = (name: string) => button(page, name)
 			page.setDefaultTimeout(15_000)
 			const server = await pictureServer(page)
@@ -137,12 +141,66 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 					})
 				const draft = (await shape()).draft
 				await b('返回制作台').click()
-				await page.getByTestId('needs').getByText(outline.item.reason).click()
+				// 原提案后已有超过一页的真实同步消息，不借助 Playwright 点击时的自动滚动。
+				const sessionId = outline.item.sessionId
+				if (!sessionId) throw new Error('缺少目录会话')
+				{
+					using db = new DatabaseSync(join(projectDir, projectFiles.database))
+					const sessions = new SessionStore(db)
+					for (let i = 1; i <= 51; i++)
+						sessions.emitSyncEntry({
+							workId,
+							sessionId,
+							actor: 'archivist',
+							summary: { summary: `整理资料 ${i}` },
+						})
+				}
+				const need = page.getByTestId('needs').getByText(outline.item.reason)
+				await need.click()
 				const panel = page.getByTestId('shell-session')
-				const approve = () =>
-					panel.getByRole('button', { name: '同意', exact: true }).click()
+				const confirm = panel.getByRole('button', { name: '同意', exact: true })
+				await expect(confirm).toBeInViewport({ ratio: 1 })
+				const tail = panel.getByText('整理资料 51', { exact: true })
+				await expect(tail).toHaveCount(1)
+				await expect(tail).not.toBeInViewport()
+				const approve = () => confirm.click()
+				const view = async (ref: DecisionRef, section: string) => {
+					const card = panel.getByTestId('decision').filter({
+						has: page.locator('[data-proposal-id="' + ref.proposalId + '"]'),
+					})
+					await card.getByRole('button', { name: '查看内容' }).click()
+					await expect(panel).toHaveCount(0)
+					await expect(page.getByTestId(section)).toBeVisible()
+					expect(
+						await page.evaluate(() => history.state.usr.review),
+					).toMatchObject({
+						proposalId: ref.proposalId,
+						workId,
+						itemId: ref.itemId,
+						partId: ref.partId,
+						target: ref.target,
+					})
+				}
+				const compose = panel
+					.getByTestId('session-compose')
+					.getByRole('textbox')
+				await compose.fill('先保留这条未发送的意见')
+				await panel.getByPlaceholder('补充意见').fill('核对目录标题')
+				await view(outline.ref, 'outline')
+				await expect(page.getByTestId('outline')).toContainText(
+					'雾夜里的旧校舍',
+				)
+				await b('返回会话').click()
+				await expect(compose).toHaveValue('先保留这条未发送的意见')
+				await expect(panel.getByPlaceholder('补充意见')).toHaveValue(
+					'核对目录标题',
+				)
+				await panel.getByPlaceholder('补充意见').clear()
+				await compose.clear()
 				await approve()
 				const accepted = await receipt(page, outline.ref)
+				await expect(need).toHaveCount(0)
+				await expect(accepted.card).toBeInViewport()
 				expect(accepted.value.acceptedSelection).toEqual({
 					...draft,
 					baseRevisions: base.baseRevisions,
@@ -159,6 +217,12 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 				for (let i = 0; i < 3; i++)
 					await draw(page, workId, 'main_visual', 'main-visual')
 				await b('查看提案').click()
+				await expect(panel).toContainText('保留 5 张，排除 1 张')
+				await view(illustrations.ref, 'illustrations')
+				await expect(page.getByTestId('illustrations')).toContainText(
+					'保留 5 张',
+				)
+				await b('返回会话').click()
 				await expect(panel).toContainText('保留 5 张，排除 1 张')
 				await approve()
 				const screened = await receipt(page, illustrations.ref)
@@ -193,6 +257,9 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 				await expect(
 					panel.getByRole('button', { name: '候选 2' }).locator('..'),
 				).toHaveAttribute('data-selected', 'true')
+				await view(style.ref, 'visual')
+				await expect(page.getByTestId('visual')).toContainText('画风审阅')
+				await b('返回会话').click()
 				const checkVisible = async () => {
 					await expect(
 						panel.getByRole('button', { name: '候选 2' }),
@@ -240,7 +307,12 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 					undefined,
 					async () => await expect(resultLink).toBeInViewport({ ratio: 1 }),
 				)
-				await styleResult.card.getByRole('button', { name: '查看结果' }).click()
+				await panel.getByTestId('message-scroll').hover()
+				await page.mouse.wheel(0, -900)
+				await expect(resultLink).not.toBeInViewport()
+				await resize(1280, 800)
+				await expect(resultLink).not.toBeInViewport()
+				await resultLink.click()
 				await expect(panel).toHaveCount(0)
 				await expect(page.getByTestId('visual')).toContainText('回看画风')
 				await b('返回制作台').click()
@@ -301,6 +373,24 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 					await page.keyboard.press('Escape')
 					return value
 				}
+				const other = before.find(
+					(p) => p.partId !== first.ref.partId,
+				)?.decisionRef
+				if (!other) throw new Error('缺少并行待审造型')
+				await b('查看提案').click()
+				await view(other, 'visual')
+				await expect(
+					page
+						.getByTestId('visual')
+						.getByRole('button', { name: /^爱丽丝/ })
+						.nth(before.findIndex((p) => p.partId === other.partId)),
+				).toHaveAttribute('aria-pressed', 'true')
+				await b('返回会话').click()
+				await expect(
+					panel.locator('[data-proposal-id="' + other.proposalId + '"]'),
+				).toBeVisible()
+				await page.keyboard.press('Escape')
+				await expect(panel).toHaveCount(0)
 				const firstReceipt = await look(first.ref)
 				expect(firstReceipt.remainingItemIds).toContain(first.ref.itemId)
 				const second = await gate(page, workId, 'choose_outfit')
@@ -397,8 +487,34 @@ test('G4 75 · 试玩卡批准当前发布，章节就绪指定章，作品完�
 					chapterId: 'ch0001',
 				})
 				expect(current.publication?.publicationId).toBeTruthy()
-				await notice(page, play.ref)
+				await page.getByTestId('needs').getByText(play.item.reason).click()
+				await page
+					.getByTestId('shell-session')
+					.getByRole('button', { name: '试玩本章' })
+					.click()
 				const player = page.locator('.nl-player')
+				await expect(player).toHaveAttribute('data-chapter-id', 'ch0001')
+				expect(
+					await page.evaluate(() => history.state.usr.returnSession),
+				).toMatchObject({
+					workId,
+					proposalId: play.ref.proposalId,
+					sessionId: play.item.sessionId,
+				})
+				await button(page, '菜单').click()
+				await button(page, '返回会话').click()
+				const replay = page
+					.getByTestId('shell-session')
+					.locator(`[data-proposal-id="${play.ref.proposalId}"]`)
+				await expect(replay).toBeVisible()
+				await page
+					.getByTestId('shell-session')
+					.getByRole('button', { name: '试玩本章' })
+					.click()
+				await expect(player).toHaveAttribute('data-chapter-id', 'ch0001')
+				await button(page, '菜单').click()
+				await button(page, '返回书库').click()
+				await notice(page, play.ref)
 				await expect(player).toHaveAttribute('data-chapter-id', 'ch0001')
 				await expect(button(page, '确认本章')).toBeVisible()
 				await expect(page.locator('.nl-player-text')).toHaveAttribute(
@@ -511,6 +627,70 @@ test('G4 75 · 试玩卡批准当前发布，章节就绪指定章，作品完�
 				expect(server.requests.map((r) => r.roleHint)).toEqual(
 					expect.arrayContaining(['painter', 'image', 'writer']),
 				)
+			} finally {
+				server.releaseHeldImages()
+				await server.close()
+			}
+		},
+		undefined,
+		{ libraryHost: true },
+	)
+})
+
+test('F23 · 制作中断指向本作待核对请求的会话卡，查看队列不重发', async () => {
+	await onStudio(
+		test.info(),
+		async (page, { workId }) => {
+			const server = await localCrew(page)
+			try {
+				server.holdNextImages(true)
+				await callCreator(page, 'workflow.applyPreset', {
+					workId,
+					preset: 'full_auto',
+				})
+				await button(page, '开始制作').click()
+				await server.waitForHeldImage(50_000)
+				await button(page, '立即停止').click()
+				await expect(page.getByTestId('studio-unknown')).toBeVisible()
+				const ref = (await callCreator(page, 'crew.queue', {})).entries
+					.find((row) => row.workId === workId)
+					?.resumeRefs.find((row) => row.resultUnknown)
+				if (!ref?.requestKey) throw new Error('缺少未核对请求')
+				const pending = (
+					await callCreator(page, 'crew.items', { workId, status: 'open' })
+				).items
+				const request = pending.find(
+					(item) =>
+						item.sourceKind === 'request' && item.sourceId === ref.requestKey,
+				)
+				if (!request) throw new Error('未投影到本作待办')
+				const count = server.requests.length
+				expect(request.sessionId).toBe(ref.sessionId)
+				await page
+					.getByTestId('needs')
+					.getByText(request.reason, { exact: true })
+					.click()
+				const panel = page.getByTestId('shell-session')
+				const action = panel
+					.locator(`[data-item-id="${request.itemId}"]`)
+					.getByRole('button', { name: '去制作队列' })
+				await expect(action).toBeInViewport({ ratio: 1 })
+				await action.click()
+				await expect(
+					page
+						.getByTestId('queue-unknown')
+						.getByRole('button', { name: '核对并重试' }),
+				).toBeVisible()
+				await expect(page.getByTestId('shell-session')).toHaveCount(0)
+				expect(
+					await page.evaluate(() =>
+						Object.fromEntries(
+							new URLSearchParams(location.hash.split('?')[1]),
+						),
+					),
+				).toEqual({ workId, requestKey: ref.requestKey })
+				await expect(page.getByRole('dialog')).toHaveCount(0)
+				expect(server.requests).toHaveLength(count)
 			} finally {
 				server.releaseHeldImages()
 				await server.close()

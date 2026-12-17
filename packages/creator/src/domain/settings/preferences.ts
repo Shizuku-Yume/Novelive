@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { defaultWorkSettings, type Work } from '@novelive/format/model'
+import { dropLegacyWriterSampling } from '../../config'
 import type {
 	ProductionRole,
 	RoleModelBinding,
@@ -25,7 +26,9 @@ export function preferences(
 	project: DomainProject,
 	workId: string,
 ): Preferences {
-	return project.store.getWork(workId)?.metadata ?? {}
+	const prefs: Preferences = project.store.getWork(workId)?.metadata ?? {}
+	dropLegacyWriterSampling(prefs.writerOverride)
+	return prefs
 }
 export function writePreferences(
 	project: DomainProject,

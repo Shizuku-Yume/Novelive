@@ -216,9 +216,16 @@ export function scanDtoForLeaks(node: Jsonish): string[] {
 			)
 		)
 			continue
+		if (
+			(key === 'originalChapterId' && /^ch\d+$/u.test(value)) ||
+			(key === 'originalParagraphId' && /^p\d+$/u.test(value))
+		)
+			continue
 		// K1、K2、K3、K5 的机读关联键只有在整个值恰为 UUID 时才不当作可见文字。
 		if (
 			[
+				'sourceWorkId',
+				'importId',
 				'scopeId',
 				'publicationId',
 				'attemptId',

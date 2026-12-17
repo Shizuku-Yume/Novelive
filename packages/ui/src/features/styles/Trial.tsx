@@ -12,8 +12,7 @@ export function useTrialDraft() {
 	return {
 		job: useJob(),
 		kind: useState<Kind>('sprite'),
-		prompt: useState(''),
-		reference: useState<File>(),
+		content: useState<{ prompt: string; ref?: File }>({ prompt: '' }),
 		description: useState(''),
 	}
 }
@@ -30,8 +29,8 @@ export function Trial({
 	const { t } = useTranslation('styles')
 	const { run, busy } = draft.job
 	const [assetType, change] = draft.kind
-	const [prompt, edit] = draft.prompt
-	const [ref, pick] = draft.reference
+	const [content, update] = draft.content
+	const { prompt, ref } = content
 	const [characterDescription, describe] = draft.description
 	const disabled = busy || locked
 	const styleId = style.id
@@ -46,8 +45,15 @@ export function Trial({
 				...request,
 				mode,
 				prompt: mode === 'polish' ? prompt.trim() : undefined,
+				characterReference:
+					mode === 'suggest' && ref ? await imageFile(ref) : undefined,
 			})
-			edit(reply.prompt)
+			// 参考图清除或替换后，旧请求的结果不再属于当前草稿。
+			update((current) =>
+				mode === 'polish' || current === content
+					? { ...current, prompt: reply.prompt }
+					: current,
+			)
 		})
 	return (
 		<div className={s.stack} data-testid="style-trial">
@@ -62,7 +68,7 @@ export function Trial({
 							<IconButton
 								icon={Eraser}
 								label={t('清除人物参考')}
-								onClick={() => pick(undefined)}
+								onClick={() => update({ prompt })}
 							/>
 						</div>
 					) : (
@@ -70,9 +76,9 @@ export function Trial({
 							title={t('上传参考图')}
 							testId="trial-reference"
 							multiple={false}
-							disabled={disabled}
+							disabled={locked}
 							accept="image/png,image/jpeg,image/webp"
-							onFiles={(files) => pick(files[0])}
+							onFiles={(files) => update({ prompt, ref: files[0] })}
 						/>
 					)}
 				</KvRow>
@@ -89,10 +95,14 @@ export function Trial({
 					<Textarea
 						rows={4}
 						value={prompt}
-						onChange={edit}
+						onChange={(prompt) => update({ prompt, ref })}
 						disabled={disabled}
 						aria-label={t('提示词')}
-						placeholder={t('写下想试画的画面，或让 AI 想一张。')}
+						placeholder={
+							ref
+								? t('写下想试画的画面。')
+								: t('写下想试画的画面，或让 AI 想一张。')
+						}
 					/>
 				</KvRow>
 				<div className={s.batch}>
@@ -113,7 +123,7 @@ export function Trial({
 							onClick={() => compose('suggest')}
 							disabled={disabled}
 						>
-							{t('AI 想一张')}
+							{ref ? t('根据图片写提示词') : t('AI 想一张')}
 						</Button>
 					</div>
 					<div>

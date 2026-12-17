@@ -100,5 +100,7 @@
 	"不要：": "Avoid:",
 	"{{originals}} 张参考图 · {{confirmed}} 张已确认样本": "References: {{originals}} · Confirmed samples: {{confirmed}}",
 	"画风分析": "Style analysis",
-	"管理画风": "Manage style"
+	"管理画风": "Manage style",
+	"写下想试画的画面。": "Describe the image you want to draw.",
+	"根据图片写提示词": "Write prompt from image"
 }

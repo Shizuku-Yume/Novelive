@@ -5,6 +5,7 @@ export type QueueEffect = {
 	demand?: ProductionDemand
 	additional?: ProductionDemand[]
 	front: boolean
+	returnedContent?: string
 	abortSessionIds?: string[]
 }
 export type Decision = {

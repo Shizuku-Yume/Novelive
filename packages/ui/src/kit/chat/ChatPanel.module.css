@@ -1,4 +1,4 @@
-/* 右侧会话面板：392px 不透明 sunken 实底（同侧栏材质，无 backdrop、
+/* 右侧会话面板：默认 392px 可调宽 不透明 sunken 实底（同侧栏材质，无 backdrop、
    圆角外无遮罩）；最大化铺满同底色，内容限宽 --chat-max-content 居中；
    translateX 边缘滑入/滑出，不动 width/height。 */
 
@@ -21,6 +21,9 @@
 }
 
 .panel {
+	--chat-inset: var(--space-4);
+	--chat-gutter: max(var(--chat-inset), (100% - var(--chat-max-content)) / 2);
+
 	position: fixed;
 	z-index: 20;
 	inset: var(--titlebar-height) var(--chat-gap) var(--chat-gap) auto;
@@ -28,7 +31,7 @@
 	flex-direction: column;
 	width: min(var(--chat-width), 100% - 2 * var(--chat-gap));
 	gap: var(--space-4);
-	padding: var(--space-4);
+	padding-block: var(--chat-inset);
 	border: 1px solid var(--hairline);
 	border-radius: var(--radius-shell);
 	background: var(--surface-sunken);
@@ -51,16 +54,58 @@
 
 /* 最大化：铺满主区域、去圆角；底色保持同一块 --surface-sunken */
 .panel[data-maximized="true"] {
+	--chat-inset: var(--space-5);
+
 	inset: 0;
 	width: auto;
 	border-radius: 0;
-	padding: var(--space-5);
 }
 
-/* 常态下 100% < 820px 恒成立，等于无约束；最大化后内容收进 820px 居中 */
-.panel > * {
-	width: min(100%, var(--chat-max-content));
+/* 直接子项共用同一居中栏；ScrollArea 铺满面板，留白放在视口内，滚条贴边。 */
+.panel > :not(.resize, :has(> [data-scroll-viewport])) {
+	width: calc(100% - 2 * var(--chat-gutter));
 	margin-inline: auto;
+}
+
+.panel > * > [data-scroll-viewport] {
+	padding-inline: var(--chat-gutter);
+}
+
+.resize {
+	margin: 0;
+	border: 0;
+	position: absolute;
+	inset-block: var(--radius-shell);
+	left: calc(-1 * var(--space-px-6));
+	width: var(--space-3);
+	display: grid;
+	place-items: center;
+	cursor: ew-resize;
+	touch-action: none;
+	user-select: none;
+	-webkit-app-region: no-drag;
+}
+
+.resize::before {
+	content: "";
+	width: var(--space-px-3);
+	height: var(--space-px-44);
+	background: var(--color-outline);
+	border-radius: var(--radius-tag);
+	transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.resize:is(:hover, :focus-visible, :active)::before {
+	background: var(--color-primary);
+}
+
+.resize:focus-visible {
+	outline: none;
+}
+
+.resize:focus-visible::before {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
 }
 
 .enter {
@@ -79,6 +124,24 @@
 	gap: var(--space-1) var(--space-2);
 	padding-bottom: var(--space-3);
 	border-bottom: 1px solid var(--hairline);
+}
+
+.roleSwitch {
+	display: inline-flex;
+	flex: none;
+	border: 0;
+	border-radius: 50%;
+	padding: 0;
+	background: transparent;
+	cursor: pointer;
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+.roleSwitch:is(:hover, :focus-visible) {
+	transform: scale(1.08);
+}
+.roleSwitch:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
 }
 
 .headerActions {

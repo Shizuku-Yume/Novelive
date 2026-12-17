@@ -8,6 +8,7 @@ import {
 	DomainProjectError,
 } from '../../domain'
 import { boardOverview, runningAction } from '../../domain/board'
+import { isChildSession } from '../../domain/sessions'
 import { preferences, writePreferences } from '../../domain/settings'
 import {
 	ALL_MEMBER_MODEL_ROLES,
@@ -35,10 +36,12 @@ function computeRoleSummaries(
 		CREW_TOOL_DISPLAY_OPTIONS,
 	)
 	return CREW_ROLES.map((role) => {
-		const liveForRole = liveActive.filter((e) => e.role === role)
+		const liveForRole = liveActive.filter(
+			(e) => e.role === role && !isChildSession(e.sessionId),
+		)
 		const totals = db
 			.prepare(
-				'SELECT status,count(*) n FROM session WHERE work_id=? AND role=? GROUP BY status',
+				"SELECT status,count(*) n FROM session WHERE work_id=? AND role=? AND session_id NOT GLOB 'child:*' GROUP BY status",
 			)
 			.all(workId, role)
 		const count = (s: string) =>

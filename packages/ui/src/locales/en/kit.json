@@ -40,5 +40,15 @@
 	"制片": "Producer",
 	"重试": "Retry",
 	"资料员": "Archivist",
-	"最大化": "Maximize"
+	"最大化": "Maximize",
+	"全选": "Select all",
+	"剪切": "Cut",
+	"剪贴板中没有文字。": "The clipboard contains no text.",
+	"复制": "Copy",
+	"文字操作": "Text actions",
+	"无法完成文字操作。": "Could not complete the text action.",
+	"无法读取剪贴板，请检查剪贴板权限。": "Could not read the clipboard. Check clipboard permissions.",
+	"粘贴": "Paste",
+	"调整会话宽度": "Resize conversation",
+	"切换角色": "Switch member"
 }

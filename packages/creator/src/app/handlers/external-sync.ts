@@ -7,15 +7,15 @@ import {
 } from '../../agent-runtime'
 import { findOrCreateAnchoredSession, getRoleDefinition } from '../../crew'
 import {
-	anchorDisplayLabel,
 	chapterDisplayLabel,
 	type DomainProject,
 	DomainProjectError,
 	detectActiveDownstream,
 } from '../../domain'
 import { publishChapter } from '../../domain/publication'
+import { defaultSessionTitle } from '../../domain/session-title'
 import { refreshAssetPublications } from './assets'
-import { collectChapterRelatedAssetIds, defaultSessionTitle } from './dto'
+import { collectChapterRelatedAssetIds } from './dto'
 import type { CrewHandlerContext } from './types'
 
 export async function recordManualChapterSave(
@@ -130,12 +130,7 @@ export async function recordManualChapterSave(
 		title: defaultSessionTitle(
 			'writer',
 			'chapter',
-			await anchorDisplayLabel(
-				project,
-				input.workId,
-				'chapter',
-				input.chapterId,
-			),
+			chapterDisplayLabel(project, input.workId, input.chapterId),
 		),
 	})
 	const producerSession = findOrCreateAnchoredSession(project, {
@@ -144,7 +139,7 @@ export async function recordManualChapterSave(
 		anchorKind: 'work',
 		anchorId: input.workId,
 		origin: 'user',
-		title: defaultSessionTitle('producer', 'work', ''),
+		title: defaultSessionTitle('producer', 'work'),
 	})
 
 	const reasonLabels: Record<'edit' | 'rewrite', string> = {

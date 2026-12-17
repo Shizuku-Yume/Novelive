@@ -21,7 +21,6 @@ export {
 	computeStepInputHash,
 	computeWorkflowStepHash,
 	defaultAnchorForRole,
-	defaultSessionTitle,
 	emitStepResult,
 	extractTextFromAssistantMessage,
 	findOrCreateAnchoredSession,

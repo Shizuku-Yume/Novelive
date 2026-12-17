@@ -1,5 +1,7 @@
-import { obj, oneOf, opt, str } from '@earendil-works/pi-schema'
-import { formatVersion, projectFiles } from '@novelive/format/model'
+import { hash } from 'node:crypto'
+import type { ImageContent, TextContent } from '@earendil-works/pi-ai'
+import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { formatVersion } from '@novelive/format/model'
 import {
 	defineCrewTool,
 	recordExecutedAction,
@@ -10,16 +12,21 @@ import {
 	assetCardLabelNamesFromBible,
 } from '../../../domain/assets'
 import { resolveInheritedBible } from '../../../domain/bible'
-import { type DomainProject, isFsError } from '../../../domain/project'
 import {
+	applyArchivistScreening,
+	illustrationFiles,
+} from '../../../domain/gates'
+import { prepareLlmImage } from '../../../models'
+import {
+	clampInt,
 	errorCard,
 	errorResult,
+	normalizeOffset,
 	readOptionalText,
 	translateSourceError,
 } from './helpers'
 import type {
 	IllustrationCategory,
-	IllustrationDecision,
 	IllustrationListItem,
 	IllustrationScreeningEntry,
 	SourceScreenIllustrationsDetails,
@@ -43,99 +50,20 @@ interface ScreeningStoreDocument {
 	entries: Record<string, IllustrationScreeningEntry>
 }
 
-async function readScreeningStore(
-	project: DomainProject,
-	volumeId: string,
-	workId: string,
-): Promise<ScreeningStoreDocument> {
-	const raw = await readOptionalText(
-		project,
-		screeningFilePath(volumeId, workId),
-	)
-	if (!raw) {
-		return { formatVersion, entries: {} }
-	}
-	try {
-		const parsed = JSON.parse(raw) as Partial<ScreeningStoreDocument>
-		if (
-			parsed &&
-			typeof parsed === 'object' &&
-			parsed.entries &&
-			typeof parsed.entries === 'object' &&
-			!Array.isArray(parsed.entries)
-		) {
-			return {
-				formatVersion:
-					typeof parsed.formatVersion === 'number'
-						? parsed.formatVersion
-						: formatVersion,
-				entries: parsed.entries as Record<string, IllustrationScreeningEntry>,
-			}
-		}
-	} catch {
-		// Fall through to clean default if malformed
-	}
-	return { formatVersion, entries: {} }
-}
+const pageSize = 4
 
-interface ReportIllustrationMeta {
-	id: string
-	cachePath?: string
-	volume?: number
-	chapter?: number
-	paragraph?: number
-}
-
-async function collectReportIllustrations(
-	project: DomainProject,
-): Promise<ReportIllustrationMeta[]> {
-	const result: ReportIllustrationMeta[] = []
-	const seen = new Set<string>()
-	const report = await project.readOptional(projectFiles.importReport)
-	if (report && typeof report === 'object') {
-		const rawList = (report as Record<string, unknown>).illustrations
-		if (Array.isArray(rawList)) {
-			for (const item of rawList) {
-				if (!item || typeof item !== 'object') continue
-				const rec = item as Record<string, unknown>
-				if (typeof rec.id !== 'string' || rec.id.length === 0) continue
-				seen.add(rec.id)
-				result.push({
-					id: rec.id,
-					...(typeof rec.cachePath === 'string'
-						? { cachePath: rec.cachePath }
-						: {}),
-					...(typeof rec.volume === 'number' ? { volume: rec.volume } : {}),
-					...(typeof rec.chapter === 'number' ? { chapter: rec.chapter } : {}),
-					...(typeof rec.paragraph === 'number'
-						? { paragraph: rec.paragraph }
-						: {}),
-				})
-			}
-		}
-	}
-
-	try {
-		const names = await project.listDirectory('source/imports/illustrations')
-		for (const name of names.sort()) {
-			if (!/\.(?:png|jpe?g|webp)$/i.test(name)) continue
-			const id = name.replace(/\.[^.]+$/, '')
-			if (seen.has(id)) continue
-			seen.add(id)
-			result.push({
-				id,
-				cachePath: `source/imports/illustrations/${name}`,
-			})
-		}
-	} catch (error) {
-		if (!isFsError(error, 'ENOENT')) throw error
-	}
-
-	return result
+type ImageReceipt = {
+	item: IllustrationListItem
+	cachePath: string
+	visualDigest: string
+	previewDigest: string
+	imageIndex: number
 }
 
 const sourceScreenIllustrationsParams = obj({
 	action: oneOf(['list', 'assign', 'reject']),
+	offset: opt(int({ minimum: 0 })),
+	limit: opt(int({ minimum: 1, maximum: pageSize })),
 	illustrationId: opt(str({ minLength: 1 })),
 	decision: opt(oneOf(['keep', 'reject'])),
 	category: opt(oneOf(['character', 'location', 'cg', 'style', 'other'])),
@@ -145,6 +73,12 @@ const sourceScreenIllustrationsParams = obj({
 })
 
 export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
+	const { project, workId, volumeId } = ctx
+	const path = screeningFilePath(volumeId, workId)
+	const pages = new Map<string, ImageReceipt[]>()
+	const visible = new Map<string, ImageReceipt>()
+	let vision = false
+
 	const sourceScreenIllustrationsTool = defineCrewTool<
 		typeof sourceScreenIllustrationsParams,
 		SourceScreenIllustrationsDetails
@@ -152,154 +86,171 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 		name: 'source_screen_illustrations',
 		label: '筛选原作插图',
 		description:
-			'查看导入的原作插图清单，或决定保留/淘汰并关联到角色、场景、CG 或画风参考（写操作会记录改动前后）。',
+			'list 按当前章节列出原图（offset 从 0 开始，每页最多 4 张；传 illustrationId 可单独复看）。看完一页，下一轮同时发出本页多条 assign（保留归类）或 reject（淘汰）调用，每条指定一个已看编号，不必逐张重读清单。不凭顺序、标题或旧描述猜图；无视觉、缺图或无法判断就留待人工核对。',
 		parameters: sourceScreenIllustrationsParams,
 		executionMode: 'sequential',
 		replay: 'never',
-		async execute(_toolCallId, params, signal) {
-			try {
-				const reportIllustrations = await collectReportIllustrations(
-					ctx.project,
-				)
-				const storeDoc = await readScreeningStore(
-					ctx.project,
-					ctx.volumeId,
-					ctx.workId,
-				)
-
-				if (params.action === 'list') {
-					const items: IllustrationListItem[] = reportIllustrations.map(
-						(meta) => {
-							const saved = storeDoc.entries[meta.id]
-							return {
-								id: meta.id,
-								cachePath: saved?.cachePath ?? meta.cachePath,
-								...(meta.volume !== undefined ? { volume: meta.volume } : {}),
-								...(meta.chapter !== undefined
-									? { chapter: meta.chapter }
-									: {}),
-								...(meta.paragraph !== undefined
-									? { paragraph: meta.paragraph }
-									: {}),
-								decision: saved?.decision ?? 'pending',
-								...(saved?.category ? { category: saved.category } : {}),
-								...(saved?.targetEntityId
-									? { targetEntityId: saved.targetEntityId }
-									: {}),
-								...(saved?.chapterId ? { chapterId: saved.chapterId } : {}),
-								...(saved?.note ? { note: saved.note } : {}),
-							}
-						},
+		onModelInput(supportsImages, results) {
+			vision = supportsImages
+			visible.clear()
+			if (!vision) return
+			// 同批 list + assign 还未把图片送入下一次请求。仅认本工具实际发出、
+			// 仍在当前视觉请求中的图，不能拿另一个会话或只剩文字的旧清单作依据。
+			for (const { toolCallId, content } of results) {
+				const page = pages.get(toolCallId)
+				if (!page) continue
+				for (const receipt of page) {
+					const label = content[receipt.imageIndex - 1]
+					const block = content[receipt.imageIndex]
+					if (
+						label?.type === 'text' &&
+						label.text.includes(`illustrationId=${receipt.item.id}，`) &&
+						block?.type === 'image' &&
+						hash('sha256', block.data) === receipt.previewDigest
 					)
-					for (const [id, saved] of Object.entries(storeDoc.entries)) {
-						if (items.some((item) => item.id === id)) continue
-						items.push({
-							id,
-							...(saved.cachePath ? { cachePath: saved.cachePath } : {}),
-							decision: saved.decision,
-							...(saved.category ? { category: saved.category } : {}),
-							...(saved.targetEntityId
-								? { targetEntityId: saved.targetEntityId }
-								: {}),
-							...(saved.chapterId ? { chapterId: saved.chapterId } : {}),
-							...(saved.note ? { note: saved.note } : {}),
+						visible.set(receipt.item.id, receipt)
+				}
+			}
+		},
+		async execute(toolCallId, params, signal) {
+			const fail = (message: string) =>
+				errorResult<SourceScreenIllustrationsDetails>(message, {
+					ok: false,
+					action: params.action,
+					errorMessage: message,
+				})
+			try {
+				signal?.throwIfAborted()
+				const id = params.illustrationId
+				if (params.action === 'list') {
+					const files = illustrationFiles(project, workId)
+					const file = id ? files.get(id) : undefined
+					if (id && !file) return fail('本作品没有该原图，请重新读取插图清单。')
+					const offset = file ? 0 : normalizeOffset(params.offset)
+					const limit = clampInt(params.limit, pageSize, pageSize)
+					const page = file
+						? [file]
+						: [...files.values()].slice(offset, offset + limit)
+					const end = offset + page.length
+					const nextOffset = !file && end < files.size ? end : undefined
+					const items: IllustrationListItem[] = []
+					const receipts: ImageReceipt[] = []
+					const content: (TextContent | ImageContent)[] = [
+						{
+							type: 'text',
+							text: [
+								`共 ${files.size} 张原作插图，本页 ${page.length} 张。`,
+								vision
+									? '下列图号按本页实际附图顺序编号，逐一对照稳定编号。下一轮可同时提交本页多个图号的独立判断，不必重读。未见图或画面证据不足，留待创作者核对，不得猜测。'
+									: '当前模型不支持视觉，未发送图片。请停止筛选，留待创作者核对，禁止推测内容。',
+								nextOffset !== undefined ? `下一页 offset=${nextOffset}。` : '',
+							].join(''),
+						},
+					]
+					for (const {
+						source,
+						cachePath,
+						chapterTitle,
+						paragraphId,
+						inOutline,
+						visualDigest,
+					} of page) {
+						const { illustrationId, volumeId, chapterId, keep, screenedBy } =
+							source
+						const item: IllustrationListItem = {
+							id: illustrationId,
+							volumeId,
+							chapterId,
+							chapterTitle,
+							paragraphId,
+							decision: screenedBy ? (keep ? 'keep' : 'reject') : 'pending',
+							screenedBy,
+						}
+						items.push(item)
+						let image: ImageContent | undefined
+						if (vision) {
+							signal?.throwIfAborted()
+							try {
+								const original = await project.readFile(cachePath)
+								const digest = hash('sha256', original)
+								if (visualDigest && visualDigest !== digest) {
+									item.screenedBy = undefined
+									item.decision = 'pending'
+								}
+								const prepared = await prepareLlmImage(original, {
+									maxEdge: 1024,
+									maxBytes: 256 * 1024,
+								})
+								image = {
+									type: 'image',
+									mimeType: prepared.mimeType,
+									data: prepared.bytes.toString('base64'),
+								}
+								item.imageNumber = receipts.length + 1
+								receipts.push({
+									item,
+									cachePath,
+									visualDigest: digest,
+									previewDigest: hash('sha256', image.data),
+									imageIndex: content.length + 1,
+								})
+							} catch (error) {
+								item.problem = translateSourceError(
+									error,
+									'原图无法读取，请核对文件。',
+								)
+							}
+						}
+						const position = chapterId
+							? `${volumeId} / ${chapterId}「${chapterTitle}」 / ${paragraphId}${inOutline ? '' : '（未参与改编）'}`
+							: '无原段位置'
+						const status =
+							item.screenedBy === 'user'
+								? '创作者已核对，不得覆盖'
+								: item.screenedBy === 'archivist'
+									? '已看图筛选'
+									: '待核对'
+						content.push({
+							type: 'text',
+							text: `${item.imageNumber ? `附图 ${item.imageNumber}` : '无附图'}：illustrationId=${illustrationId}，${position}，${status}。${item.problem ?? ''}`,
 						})
+						if (image) content.push(image)
 					}
-
-					const text =
-						items.length === 0
-							? '当前作品暂无已导入的原作插图。'
-							: [
-									`共找到 ${items.length} 张原作插图：`,
-									...items.map((item) => {
-										const statusLabel =
-											item.decision === 'keep'
-												? '已保留'
-												: item.decision === 'reject'
-													? '已淘汰'
-													: '待筛选'
-										const extra = [
-											item.category
-												? `分类=${ILLUSTRATION_CATEGORY_LABELS[item.category] ?? item.category}`
-												: undefined,
-											item.targetEntityId
-												? `关联=${item.targetEntityId}`
-												: undefined,
-											item.chapterId ? `章节=${item.chapterId}` : undefined,
-										]
-											.filter(Boolean)
-											.join('，')
-										return `- ${item.id}（${statusLabel}${extra ? `，${extra}` : ''}）`
-									}),
-								].join('\n')
-
+					signal?.throwIfAborted()
+					pages.set(toolCallId, receipts)
 					return {
-						content: [{ type: 'text', text }],
+						content,
 						details: {
 							ok: true,
 							action: 'list',
 							illustrations: items,
+							total: files.size,
+							nextOffset,
+							vision,
 						},
 					}
 				}
-
-				if (!params.illustrationId) {
-					const msg = '筛选或指派插图时必须提供插图编号。'
-					return errorResult(msg, {
-						ok: false,
-						action: params.action,
-						errorMessage: msg,
-					})
-				}
-
-				const knownMeta = reportIllustrations.find(
-					(item) => item.id === params.illustrationId,
-				)
-				if (
-					reportIllustrations.length > 0 &&
-					!knownMeta &&
-					!storeDoc.entries[params.illustrationId]
-				) {
-					const msg = '找不到指定的原作插图，请先使用列表操作核对编号。'
-					return errorResult(msg, {
-						ok: false,
-						action: params.action,
-						errorMessage: msg,
-					})
-				}
-
-				const decision: IllustrationDecision =
+				if (!id) return fail('筛选原图时必须提供插图编号。')
+				if (!vision) return fail('当前模型不支持视觉，不能替创作者筛选原图。')
+				const receipt = visible.get(id)
+				if (!receipt)
+					return fail(
+						'尚未看到这张原图，请先按编号查看，待下一轮看图后再决定。',
+					)
+				if (receipt.item.screenedBy === 'user')
+					return fail('创作者已核对该图，资料员不能覆盖其选择。')
+				if (params.chapterId && params.chapterId !== receipt.item.chapterId)
+					return fail('指定的章节与原图实际位置不符，请重新查看该图。')
+				if (params.action === 'reject' && params.decision === 'keep')
+					return fail('淘汰与保留不能同时提交。')
+				const decision =
 					params.decision ?? (params.action === 'reject' ? 'reject' : 'keep')
-				const previousStore: ScreeningStoreDocument = {
-					formatVersion: storeDoc.formatVersion,
-					entries: { ...storeDoc.entries },
-				}
-				const nextEntry: IllustrationScreeningEntry = {
-					illustrationId: params.illustrationId,
-					...(knownMeta?.cachePath ? { cachePath: knownMeta.cachePath } : {}),
-					decision,
-					...(params.category ? { category: params.category } : {}),
-					...(params.targetEntityId
-						? { targetEntityId: params.targetEntityId }
-						: {}),
-					...(params.chapterId ? { chapterId: params.chapterId } : {}),
-					...(params.note ? { note: params.note } : {}),
-					updatedAt: Date.now(),
-				}
-				const nextStore: ScreeningStoreDocument = {
-					formatVersion,
-					entries: {
-						...storeDoc.entries,
-						[params.illustrationId]: nextEntry,
-					},
-				}
-
 				const targetEntityId = params.targetEntityId
 				const targetEntityName = targetEntityId
-					? await resolveInheritedBible(ctx.project, {
+					? await resolveInheritedBible(project, {
 							level: 'work',
-							volumeId: ctx.volumeId,
-							workId: ctx.workId,
+							volumeId,
+							workId,
 						}).then(
 							(bible) =>
 								bible.character.find((e) => e.id === targetEntityId)?.name ??
@@ -310,76 +261,91 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 								),
 						)
 					: undefined
-
-				signal?.throwIfAborted()
-				// 先写筛选文件（可中止的异步写），再一次性完成同步数据库变更；
-				// 若中止发生在文件写入之后，先还原文件内容再抛出，避免半成品状态。
-				let storeWritten = false
-				try {
-					await ctx.project.writeFile(
-						screeningFilePath(ctx.volumeId, ctx.workId),
-						`${JSON.stringify(nextStore, null, 2)}\n`,
-						signal,
-					)
-					storeWritten = true
-					signal?.throwIfAborted()
-				} catch (error) {
-					if (storeWritten) {
-						await ctx.project
-							.writeFile(
-								screeningFilePath(ctx.volumeId, ctx.workId),
-								`${JSON.stringify(previousStore, null, 2)}\n`,
-							)
-							.catch(() => {})
-					}
-					throw error
+				const entry: IllustrationScreeningEntry = {
+					illustrationId: id,
+					cachePath: receipt.cachePath,
+					visualDigest: receipt.visualDigest,
+					decision,
+					category: params.category,
+					targetEntityId,
+					chapterId: receipt.item.chapterId,
+					note: params.note,
+					updatedAt: Date.now(),
 				}
-
-				const workRevision = ctx.project.store.bumpWorkRevision(ctx.workId)
 				const actionLabel = decision === 'keep' ? '保留并归类' : '淘汰'
 				const summaryText = `已将 1 张原作插图标记为${actionLabel}${targetEntityName ? `（关联对象：${targetEntityName}）` : ''}。`
-				const { proposal } = recordExecutedAction(ctx.project, {
-					workId: ctx.workId,
-					sessionId: ctx.sessionId,
-					actionKind: `source_screen_illustrations:${params.action}`,
-					targetKind: 'work',
-					targetId: ctx.workId,
-					targetRevision: workRevision,
-					title: '筛选原作插图',
-					summary: summaryText,
-					change: {
-						kind: 'text',
-						before:
-							storeDoc.entries[params.illustrationId]?.decision === 'keep'
-								? '保留并归类'
-								: storeDoc.entries[params.illustrationId]?.decision === 'reject'
-									? '淘汰'
-									: '待筛选',
-						after: actionLabel,
-					},
+				const result = await project.locks.withLock(path, async () => {
+					const raw = await readOptionalText(project, path)
+					const store: ScreeningStoreDocument =
+						raw === undefined ? { formatVersion, entries: {} } : JSON.parse(raw)
+					if (
+						!store.entries ||
+						typeof store.entries !== 'object' ||
+						Array.isArray(store.entries)
+					)
+						throw new Error('原图筛选记录损坏，未覆盖原文件。')
+					const original = await project.readFile(receipt.cachePath)
+					if (hash('sha256', original) !== receipt.visualDigest)
+						throw new Error('原图已变更，请重新查看后再筛选。')
+					store.entries[id] = entry
+					return project.withFileRollback(signal, async (files) => {
+						await files.writeFile(path, `${JSON.stringify(store, null, 2)}\n`)
+						return project.store.runInTransaction(() => {
+							const filesById = illustrationFiles(project, workId)
+							const current = filesById.get(id)
+							if (
+								!current ||
+								current.cachePath !== receipt.cachePath ||
+								current.source.chapterId !== receipt.item.chapterId ||
+								current.source.volumeId !== receipt.item.volumeId ||
+								current.paragraphId !== receipt.item.paragraphId ||
+								current.source.screenedBy === 'user'
+							)
+								throw new Error('原图归属或人工取舍已变化，请重新核对。')
+							applyArchivistScreening(
+								project,
+								workId,
+								{ [id]: entry },
+								filesById,
+							)
+							const workRevision = project.store.bumpWorkRevision(workId)
+							const { proposal } = recordExecutedAction(project, {
+								workId,
+								sessionId: ctx.sessionId,
+								actionKind: `source_screen_illustrations:${params.action}`,
+								targetKind: 'work',
+								targetId: workId,
+								targetRevision: workRevision,
+								title: '筛选原作插图',
+								summary: summaryText,
+								change: {
+									kind: 'text',
+									before: current.source.screenedBy
+										? current.source.keep
+											? '保留并归类'
+											: '淘汰'
+										: '待筛选',
+									after: actionLabel,
+								},
+							})
+							return { proposalId: proposal.proposalId, workRevision }
+						})
+					})
 				})
-
 				return {
 					content: [{ type: 'text', text: summaryText }],
 					details: {
 						ok: true,
 						action: params.action,
-						updatedEntry: nextEntry,
-						...(targetEntityName ? { targetEntityName } : {}),
-						proposalId: proposal.proposalId,
-						workRevision,
+						updatedEntry: entry,
+						targetEntityName,
+						...result,
 					},
 				}
 			} catch (error) {
-				const msg = translateSourceError(
-					error,
-					'处理原作插图筛选请求失败，请重试。',
+				return fail(
+					translateSourceError(error, '处理原作插图筛选请求失败，请重试。'),
 				)
-				return errorResult(msg, {
-					ok: false,
-					action: params.action,
-					errorMessage: msg,
-				})
 			}
 		},
 		present(_args, result, context) {
@@ -400,21 +366,17 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 			}
 			if (details.action === 'list') {
 				const list = details.illustrations ?? []
-				const kept = list.filter((i) => i.decision === 'keep').length
-				const rejected = list.filter((i) => i.decision === 'reject').length
-				const pending = list.filter((i) => i.decision === 'pending').length
+				const failed = list.filter((i) => i.problem)
+				const shown = list.filter((i) => i.imageNumber).length
 				return {
 					kind: 'tool_result',
-					status: 'success',
+					status: failed.length || !details.vision ? 'warning' : 'success',
 					title: '原作插图清单',
-					summary: `共 ${list.length} 张原作插图（保留 ${kept} / 淘汰 ${rejected} / 待筛选 ${pending}）。`,
-					fields: [
-						{ label: '总数', value: `${list.length} 张` },
-						{
-							label: '状态分布',
-							value: `保留 ${kept} / 淘汰 ${rejected} / 待定 ${pending}`,
-						},
-					],
+					summary: `共 ${details.total ?? list.length} 张原作插图，本页 ${list.length} 张。${details.vision ? `附图 ${shown} 张。` : '当前模型不支持视觉，留待人工核对。'}`,
+					fields: failed.map((item) => ({
+						label: sanitizeCardText(item.chapterTitle ?? '原图'),
+						value: sanitizeCardText(item.problem ?? ''),
+					})),
 				}
 			}
 			const updated = details.updatedEntry
@@ -436,8 +398,7 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 								{
 									label: '用途分类',
 									value: sanitizeCardText(
-										ILLUSTRATION_CATEGORY_LABELS[updated.category] ??
-											'其他参考',
+										ILLUSTRATION_CATEGORY_LABELS[updated.category],
 									),
 								},
 							]

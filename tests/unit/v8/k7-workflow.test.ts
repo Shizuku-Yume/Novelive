@@ -481,9 +481,11 @@ it('B04/B05 默认先核对目录和原图；全自动仍由资料员记录筛�
 						const images = (
 							await h.call('canvas.get', { workId, kind: 'illustrations' })
 						).illustrations
-						expect(images?.map((i) => i.screenedBy)).toEqual([
-							'archivist',
-							'archivist',
+						expect(
+							images?.map((i) => [i.keep, i.screenedBy, i.category, i.note]),
+						).toEqual([
+							[true, undefined, '未分类', ''],
+							[true, undefined, '未分类', ''],
 						])
 						expect(
 							project.store.getAsset(workId, 'main_visual')?.currentContent

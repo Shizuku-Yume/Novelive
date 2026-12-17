@@ -44,7 +44,6 @@ export {
 	roleModelDefaults,
 	type TextSlot,
 	type WriterReplacement,
-	type WriterSampling,
 	type WriterSettings,
 } from './config-schema'
 export * from './crew'

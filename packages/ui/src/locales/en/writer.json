@@ -43,7 +43,6 @@
 	"替换为": "Replace with",
 	"替换前": "Before",
 	"替换后": "After",
-	"最大输出": "Max output",
 	"末尾": "End",
 	"本章原文": "Chapter source",
 	"本预设的文风说明": "Writing style from this preset",
@@ -53,7 +52,6 @@
 	"查看角色、地点与术语设定。": "Read character, location, and glossary entries.",
 	"标志": "Flags",
 	"校验问题 {{n}}": "Validation issue {{n}}",
-	"核采样": "Top P",
 	"正则": "Regex",
 	"正则规则": "Regex rules",
 	"正文": "Body",
@@ -62,7 +60,6 @@
 	"深度": "Depth",
 	"添加文本": "Add text",
 	"添加正则": "Add regex",
-	"温度": "Temperature",
 	"用户": "User",
 	"空资料：{{names}}": "Empty sources: {{names}}",
 	"第 {{n}} 个提示块：检查名称、角色、位置与深度。": "Block {{n}}: check name, role, position and depth.",
@@ -95,8 +92,8 @@
 	"输入原文": "Enter source text",
 	"输出约束": "Output constraints",
 	"选择或拖入文件": "Choose or drop a file",
-	"采样": "Sampling",
 	"预览编排": "Preview prompts",
 	"预设名称": "Preset name",
-	"默认": "Default"
+	"默认": "Default",
+	"让子助手并行查阅资料，汇总带出处的结论。": "Have subagents check sources in parallel and summarize their findings with citations."
 }

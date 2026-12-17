@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type {
 	CommandInput,
 	CommandOutput,
+	CrewRoleDto,
 	SessionEntryDto,
 } from '@novelive/creator/contract'
 import type { Page } from '@playwright/test'
@@ -120,6 +121,10 @@ function summarize(entry: SessionEntryDto) {
 export async function exportSessions(call: Call, workId: string, audit: Audit) {
 	const sessions = []
 	const seen = new Set<string>()
+	const byRole = new Map<
+		CrewRoleDto,
+		{ sessionId: string; ordinal: number }[]
+	>()
 	let cursor: string | null = null
 	do {
 		const list: CommandOutput<'session.list'> = await call('session.list', {
@@ -151,7 +156,11 @@ export async function exportSessions(call: Call, workId: string, audit: Audit) {
 				entries.every((entry, i) => !i || entry.seq > entries[i - 1].seq),
 				'会话条目重复或乱序。',
 			)
-			sessions.push({ ordinal: sessions.length + 1, role, status, entries })
+			const ordinal = seen.size
+			sessions.push({ ordinal, role, status, entries })
+			const group = byRole.get(role) ?? []
+			group.push({ sessionId, ordinal })
+			byRole.set(role, group)
 		}
 		requireFact(
 			!list.nextCursor ||
@@ -163,7 +172,7 @@ export async function exportSessions(call: Call, workId: string, audit: Audit) {
 	await audit.save('sessions', sessions)
 	return {
 		count: sessions.length,
-		ids: [...seen],
+		byRole,
 		entries: sessions.reduce((n, s) => n + s.entries.length, 0),
 		max: Math.max(0, ...sessions.map((s) => s.entries.length)),
 	}
@@ -188,39 +197,44 @@ export async function inspectSessions(
 	}[] = []
 	audit.facts.readability = findings
 	await page.keyboard.press('Control+j')
-	for (let index = 0; index < sessions.count; index++) {
-		await button('切换会话').click()
-		await until(
-			async () => ((await rows.count()) === sessions.count ? true : undefined),
-			'界面会话数与导出不一致。',
-		)
-		const row = list.getByTestId(`session-row-${sessions.ids[index]}`)
-		const group = row.locator('xpath=ancestor::*[@data-interactive="false"][1]')
-		if (await group.count())
-			await group.getByRole('button', { expanded: false }).click()
-		await row.getByRole('button').click()
+	for (const [role, group] of sessions.byRole) {
+		await button('切换角色').click()
+		await panel.getByTestId(`session-role-${role}`).getByRole('button').click()
 		await timeline.waitFor()
-		for (let n = 0; await button('加载较早消息').isVisible(); n++) {
-			requireFact(n < sessions.max, '会话早期记录未能全部展开。')
-			await button('加载较早消息').click()
-			await delay(300)
+		for (const { sessionId, ordinal } of group) {
+			await button('切换会话').click()
+			await until(
+				async () => ((await rows.count()) === group.length ? true : undefined),
+				'界面成员会话数与导出不一致。',
+			)
+			await list
+				.getByTestId(`session-row-${sessionId}`)
+				.getByRole('button')
+				.click()
+			await timeline.waitFor()
+			for (let n = 0; await button('加载较早消息').isVisible(); n++) {
+				requireFact(n < sessions.max, '会话早期记录未能全部展开。')
+				await button('加载较早消息').click()
+				await delay(300)
+			}
+			const text = (await timeline.allInnerTexts()).join('\n')
+			const problems = new Set<string>()
+			for (const hit of visibleLeaks(text)) problems.add(hit.split(' ')[0])
+			if (/<(?:think|reasoning)>|https?:\/\/|\bBearer\s+/iu.test(text))
+				problems.add('推理标签或接口信息')
+			findings.push({
+				ordinal,
+				characters: text.trim().length,
+				problems: [...problems],
+			})
+			await audit.shot(page, 'session')
 		}
-		const text = (await timeline.allInnerTexts()).join('\n')
-		const problems = new Set<string>()
-		for (const hit of visibleLeaks(text)) problems.add(hit.split(' ')[0])
-		if (/<(?:think|reasoning)>|https?:\/\/|\bBearer\s+/iu.test(text))
-			problems.add('推理标签或接口信息')
-		findings.push({
-			ordinal: index + 1,
-			characters: text.trim().length,
-			problems: [...problems],
-		})
-		await audit.shot(page, 'session')
 	}
 	await page.keyboard.press('Escape')
 	await panel.waitFor({ state: 'hidden' })
 	requireFact(
-		findings.some((f) => f.characters > 0) &&
+		findings.length === sessions.count &&
+			findings.some((f) => f.characters > 0) &&
 			findings.every((f) => !f.problems.length),
 		'可见会话为空或存在内部信息、工具名、JSON 或英文推理。',
 	)

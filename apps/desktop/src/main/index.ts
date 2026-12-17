@@ -18,6 +18,7 @@ import {
 	utilityProcess,
 } from 'electron'
 import { updateRepository } from '../../package.json'
+import { chatLinkHref } from '../chat-link'
 import { installProgressIpc } from '../progress-ipc'
 import { createDesktopProgressStore } from '../save-data'
 import { PackageWrites } from '../save-data/package-writes'
@@ -479,7 +480,19 @@ app.whenReady().then(async () => {
 		version: app.getVersion(),
 		packaged: app.isPackaged,
 	}))
-	ipcMain.handle('novelive:about-open', async (_event, kind: unknown) => {
+	ipcMain.handle('novelive:about-open', async (event, kind, href) => {
+		if (kind === 'chat') {
+			const contents = library?.webContents
+			if (
+				!contents ||
+				event.sender !== contents ||
+				event.senderFrame !== contents.mainFrame
+			)
+				return
+			const target = chatLinkHref(href)
+			if (!target) return
+			return shell.openExternal(target)
+		}
 		if (kind === 'source')
 			return shell.openExternal(
 				`https://github.com/${updateRepository || 'Shizuku-Yume/Novelive'}`,

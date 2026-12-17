@@ -1,10 +1,10 @@
 import { anchorDisplayLabel } from '../../../domain/assets'
+import { defaultSessionTitle } from '../../../domain/session-title'
 import { evaluateChapterPlan, isStepEnabled } from '../plan'
 import { canReusePipelineStep } from '../recovery'
 import {
 	checkStepGate,
 	computeWorkflowStepHash,
-	defaultSessionTitle,
 	emitStepResult,
 	findOrCreateAnchoredSession,
 } from './helpers'

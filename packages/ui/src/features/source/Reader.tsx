@@ -563,7 +563,7 @@ export function Reader({
 												h.paragraphId === row.paragraphId,
 										)
 										return (
-											<div key={row.paragraphId}>
+											<div key={row.paragraphId} className={s.paragraph}>
 												<Images row={row} side="before" />
 												<p>
 													<span aria-hidden="true" className={s.number}>

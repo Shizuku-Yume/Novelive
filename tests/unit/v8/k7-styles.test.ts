@@ -1,5 +1,6 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { expect, it, vi } from 'vitest'
 import { createCreatorRuntime } from '../../../packages/creator/src/app/host'
 import type {
@@ -22,8 +23,12 @@ import {
 	runnerReferenceKeys,
 } from '../../fixtures/cassettes/style-library/fixture'
 import { referencePng } from '../../fixtures/cassettes/style-library/images'
-import { visionFor } from '../../fixtures/cassettes/style-library/provider'
+import {
+	syntheticProvider,
+	visionFor,
+} from '../../fixtures/cassettes/style-library/provider'
 import { makeProject } from '../../fixtures/crew-decisions'
+import { kernelRequest } from '../../fixtures/kernel-sse'
 import { tempdir } from '../../fixtures/tempdir'
 import { createTestCipher } from '../../fixtures/test-cipher'
 import { picture, volumeId, workId } from '../../fixtures/v8-k6'
@@ -115,6 +120,72 @@ it('C11 C13 · 应用级条目不需要工程，排除词按序保留或显式�
 	for (const key of ['assetType', 'color', 'palette', 'tags'])
 		expect(updated).not.toHaveProperty(key)
 })
+it('F5 · 写提示词实传人物图与描述，不拿画风原图顶替；坏图不发请求', async () => {
+	await using host = await setup()
+	const { call, config } = host
+	await config.update({
+		models: { visual: { ...connection, inheritFast: false } },
+	})
+	const { id: styleId } = await call('styleLibrary.create', { name: '雨巷' })
+	await call('styleLibrary.uploadReference', {
+		styleId,
+		fileName: 'style.png',
+		bytesBase64: (await referencePng('park')).toString('base64'),
+	})
+	const portrait = await referencePng('rival')
+	const expected = await sharp(portrait)
+		.flatten({ background: 'white' })
+		.png()
+		.toBuffer()
+	const input = {
+		styleId,
+		assetType: 'sprite',
+		mode: 'suggest',
+		characterDescription: '提着红灯的少女',
+		characterReference: {
+			fileName: 'portrait.png',
+			bytesBase64: portrait.toString('base64'),
+		},
+	} as const
+
+	const provider = syntheticProvider()
+	const requests: ReturnType<typeof kernelRequest>[] = []
+	vi.stubEnv('NL_REPLAY', '')
+	using transport = vi
+		.spyOn(globalThis, 'fetch')
+		.mockImplementation(async (url, init) => {
+			const request = new Request(url, init)
+			requests.push(kernelRequest(await request.clone().json()))
+			return provider(request)
+		})
+	const reply = await call('styleLibrary.composeTrialPrompt', input)
+	expect(reply.prompt).not.toBe('')
+	expect(requests[0].tools).toEqual(['submit_trial_prompt'])
+	expect(requests[0].text).toContain(input.characterDescription)
+	const user = requests[0].body.messages?.find((m) => m.role === 'user')
+	expect(user?.content).toEqual([
+		expect.objectContaining({ type: 'text' }),
+		expect.objectContaining({ type: 'text', text: '人物参考图：' }),
+		expect.objectContaining({
+			type: 'image_url',
+			image_url: expect.objectContaining({
+				url: `data:image/png;base64,${expected.toString('base64')}`,
+			}),
+		}),
+	])
+	expect((await call('styleLibrary.list', {})).styles[0].trials).toHaveLength(0)
+	await expect(
+		call('styleLibrary.composeTrialPrompt', {
+			...input,
+			characterReference: { fileName: 'bad.png', bytesBase64: 'YWJj' },
+		}),
+	).rejects.toMatchObject({
+		code: 'invalid_state',
+		message: expect.stringContaining('无法读取人物参考图'),
+	})
+	expect(transport).toHaveBeenCalledTimes(1)
+})
+
 it('C12 B14 R:614–616 · 未配置失败、停止和重试，严格录制回放完成三步，逐张确认、试画和删除', async () => {
 	await using host = await setup()
 	const { call, config, frames } = host

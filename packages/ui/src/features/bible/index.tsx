@@ -584,14 +584,16 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					label: [names(row.from), names(row.to)].join(' · '),
 				}
 				return (
-					<div key={row.id}>
+					<div key={row.id} className={s.related}>
 						<Button size="sm" variant="ghost" onClick={() => pick(id)}>
 							{character && avatar(character)}
 							{names(id) ?? t('角色')}
 						</Button>
-						{text(row.description, t('相关角色'), relation)}
-						{citations(row.id)}
-						{history(row, relation)}
+						<div className={s.relatedBody}>
+							{text(row.description, t('相关角色'), relation)}
+							{citations(row.id)}
+							{history(row, relation)}
+						</div>
 					</div>
 				)
 			})}

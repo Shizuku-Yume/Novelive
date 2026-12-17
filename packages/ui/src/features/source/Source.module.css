@@ -53,6 +53,9 @@
 	position: absolute;
 	right: calc(100% + var(--space-3));
 	top: var(--space-px-3);
+	min-width: 2ch;
+	text-align: right;
+	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
 }
 .paper mark {

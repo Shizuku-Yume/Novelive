@@ -571,6 +571,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			) as Record<CrewRole, Set<string>>
 
 			expect(byRole.reviewer.has('edit_scene')).toBe(false)
+			expect(byRole.reviewer.has('crew_propose_downstream')).toBe(true)
 
 			expect(byRole.producer.has('edit_scene')).toBe(false)
 			expect(byRole.producer.has('art_paint')).toBe(false)

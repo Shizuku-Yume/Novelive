@@ -89,6 +89,7 @@ export const ROLE_TOOL_NAMES: Readonly<Record<CrewRole, readonly string[]>> = {
 		'crew_show_card',
 		'rules_write',
 		'crew_sync_report',
+		'crew_propose_downstream',
 	],
 	director: [
 		'script_read_chapter',

@@ -11,7 +11,7 @@ import {
 	DomainProjectError,
 	type SessionRecord,
 } from '../../domain/project'
-import { withChapterWriteLock } from '../../domain/script'
+import { readChapterScripts, withChapterWriteLock } from '../../domain/script'
 import { computeStepInputHash } from './fingerprints'
 import { evaluateChapterPlan, isStepEnabled } from './plan'
 import { reviewScript } from './review-script'
@@ -20,7 +20,24 @@ async function reviewScriptFingerprint(
 	project: DomainProject,
 	chapter: ChapterRef,
 ) {
-	return computeStepInputHash({ script: await reviewScript(project, chapter) })
+	const [script, { scenes }] = await Promise.all([
+		reviewScript(project, chapter),
+		readChapterScripts(project, chapter),
+	])
+	return computeStepInputHash({
+		script,
+		// 审校也会要求修改布景、站位等舞台指令（@bg/@show）。reviewScript
+		// 为了不把纯排版改动算作返修而只含文本；恢复指纹若也只看文本，
+		// 只改舞台指令后的「继续复审」会把修改误判成“剧本没有变化”。
+		stage: scenes.map(({ sceneId, parsed }) => ({
+			sceneId,
+			actions: parsed.map((scene) =>
+				scene.lines
+					.filter((line) => line.type === 'action')
+					.map(({ name, args }) => ({ name, args })),
+			),
+		})),
+	})
 }
 
 export const reviewRecoveryKind = 'review_recovery'
